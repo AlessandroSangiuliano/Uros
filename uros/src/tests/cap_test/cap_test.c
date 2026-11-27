@@ -2993,7 +2993,9 @@ a_slot_given_a_name_another_had_is_not_taken_for_it(void)
  *     task lives: the trap refuses each, told of it, and the kernel's count
  *     grows; then the task dies, and the trap must take each again, as
  *     presented by its owner, an identity no task has any more -- the entries
- *     forgotten -- and the count fall;
+ *     forgotten -- and the count fall.  CT63_DATED more are lent to it with a
+ *     lifetime, whose entries the kernel keeps in its list by deadline on a
+ *     clock that is never set: that list must lose them too;
  *   - the second task dies holding its loans: cap_server revokes them on
  *     hearing its port die (#983) and tells the kernel, which must make no
  *     entry for an owner that has died -- the trap takes each, and the count
@@ -3006,6 +3008,7 @@ a_slot_given_a_name_another_had_is_not_taken_for_it(void)
  * each loan's own.
  */
 #define CT63_LOANS	8
+#define CT63_DATED	4
 #define CT63_ID		0x9d30ULL
 #define CT63_UNDATED(c)	((long)(c).kernel - (long)(c).dated)
 
@@ -3027,6 +3030,7 @@ static int
 the_kernel_forgets_what_a_dead_task_owned(void)
 {
     static struct uros_cap first[CT63_LOANS], second[CT63_LOANS];
+    static struct uros_cap dated[CT63_DATED];
     struct uros_cap  mine;
     mach_port_t      t1 = MACH_PORT_NULL, t2 = MACH_PORT_NULL;
     mach_port_t      n1 = MACH_PORT_NULL, s1 = MACH_PORT_NULL;
@@ -3035,10 +3039,11 @@ the_kernel_forgets_what_a_dead_task_owned(void)
     struct ct_census c0, c1, c2, c3, c4;
     unsigned int     i, lent = 0, revoked = 0, waits = 0;
     unsigned int     good = 0, told = 0, again = 0, untold = 0;
+    unsigned int     d_told = 0, d_again = 0;
     kern_return_t    kr, k0 = KERN_FAILURE, k1 = KERN_FAILURE;
     kern_return_t    k2 = KERN_FAILURE, k3 = KERN_FAILURE, k4 = KERN_FAILURE;
     kern_return_t    gone = KERN_FAILURE;
-    long             grew, fell, after;
+    long             grew, fell, after, d_fell;
     int              ok;
 
     kr = cap_request(RESOURCE_BLK_DEVICE, CT63_ID, CAP_OP_BLK_READ, 0, &mine);
@@ -3057,6 +3062,8 @@ the_kernel_forgets_what_a_dead_task_owned(void)
         if (kr == KERN_SUCCESS)
             lent++;
     }
+    for (i = 0; i < CT63_DATED && kr == KERN_SUCCESS; i++)
+        kr = cap_derive_for(&mine, CAP_OP_BLK_READ, CT983_MS, s1, &dated[i]);
     if (MACH_PORT_VALID(s1))
         (void)mach_port_deallocate(mach_task_self(), s1);
     if (MACH_PORT_VALID(s2))
@@ -3077,11 +3084,16 @@ the_kernel_forgets_what_a_dead_task_owned(void)
     for (i = 0; i < CT63_LOANS; i++)
         if (cap_revoke(first[i].cap_id) == KERN_SUCCESS)
             revoked++;
+    for (i = 0; i < CT63_DATED; i++)
+        if (cap_revoke(dated[i].cap_id) == KERN_SUCCESS)
+            revoked++;
     k1 = ct_census(&c1);
     told = ct63_trap(first, CT63_LOANS, id1, CAP_ERR_REVOKED);
+    d_told = ct63_trap(dated, CT63_DATED, id1, CAP_ERR_REVOKED);
     ct983_end(&t1);
     k2 = ct_census(&c2);
     again = ct63_trap(first, CT63_LOANS, id1, KERN_SUCCESS);
+    d_again = ct63_trap(dated, CT63_DATED, id1, KERN_SUCCESS);
 
     /* The second: its task dies, and cap_server revokes its loans after. */
     k3 = ct_census(&c3);
@@ -3103,19 +3115,33 @@ the_kernel_forgets_what_a_dead_task_owned(void)
                 "(#1007)\n", (int)k0, (int)k1, (int)k2, (int)k3, (int)k4);
         return 0;
     }
-    grew  = CT63_UNDATED(c1) - CT63_UNDATED(c0);
-    fell  = CT63_UNDATED(c1) - CT63_UNDATED(c2);
-    after = CT63_UNDATED(c4) - CT63_UNDATED(c3);
-    ok = good == CT63_LOANS && revoked == CT63_LOANS && told == CT63_LOANS &&
+    grew   = CT63_UNDATED(c1) - CT63_UNDATED(c0);
+    fell   = CT63_UNDATED(c1) - CT63_UNDATED(c2);
+    d_fell = (long)c1.dated - (long)c2.dated;
+    after  = CT63_UNDATED(c4) - CT63_UNDATED(c3);
+    /*
+     * Between c1 and c2 this task revokes nothing, so no deadline prunes the
+     * list: what leaves it is what the death took.  On a clock that can be
+     * set every entry is undated, and the dated loans fall with the others.
+     */
+    ok = good == CT63_LOANS && revoked == CT63_LOANS + CT63_DATED &&
+         told == CT63_LOANS && d_told == CT63_DATED &&
          grew >= CT63_LOANS / 2 && again == CT63_LOANS &&
-         fell >= CT63_LOANS / 2 && gone == CAP_ERR_REVOKED &&
-         untold == CT63_LOANS && after < CT63_LOANS / 2;
+         d_again == CT63_DATED && fell >= CT63_LOANS / 2 &&
+         (URMACH_CAP_CLOCK_NEVER_SET ? d_fell >= CT63_DATED / 2
+                                     : fell >= (CT63_LOANS + CT63_DATED) / 2) &&
+         gone == CAP_ERR_REVOKED && untold == CT63_LOANS &&
+         after < CT63_LOANS / 2;
     if (ok) {
         ct_line("cap_test: [63] %u loans with no lifetime, revoked while their "
                 "task lived: refused by the trap, the kernel's undated entries "
                 "%ld, %ld; the task dead, taken again and %ld (#1007)\n",
                 CT63_LOANS, CT63_UNDATED(c0), CT63_UNDATED(c1),
                 CT63_UNDATED(c2));
+        ct_line("cap_test: [63] and %u with a lifetime, refused and then taken "
+                "again the same way: the kernel's dated entries %u, %u at the "
+                "death (#1007)\n", CT63_DATED, (unsigned)c1.dated,
+                (unsigned)c2.dated);
         ct_line("cap_test: [63] %u more, their task dead first: revoked by "
                 "cap_server after %u wait(s) of 10 ms, and given no entry, the "
                 "trap taking each and the undated %ld, %ld (#1007)\n",
@@ -3127,6 +3153,10 @@ the_kernel_forgets_what_a_dead_task_owned(void)
             "task dead, %u taken again and %ld (#1007)\n",
             CT63_LOANS, good, revoked, told, CT63_UNDATED(c0),
             CT63_UNDATED(c1), again, CT63_UNDATED(c2));
+    ct_line("cap_test: [63] WRONG — %u with a lifetime: %u refused by the "
+            "trap, %u taken again once their task died; dated entries %u, %u "
+            "at the death (#1007)\n", CT63_DATED, d_told, d_again,
+            (unsigned)c1.dated, (unsigned)c2.dated);
     ct_line("cap_test: [63] WRONG — %u more, their task dead first: cap_server "
             "%d after %u wait(s), the trap taking %u of them, where all must be "
             "given no entry; the undated %ld, %ld (#1007)\n", CT63_LOANS,
