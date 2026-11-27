@@ -369,6 +369,7 @@
 #include <kern/sync_lock.h>
 #include <kern/sync_sema.h>
 #include <device/device_master.h>	/* #513: a dying task's devices */
+#include <kern/cap.h>			/* #1007: and its revocations */
 #if	MACH_KDB
 #include <ddb/db_sym.h>
 #endif	/* MACH_KDB */
@@ -1178,6 +1179,14 @@ task_terminate(
 	 *	already back, with no handshake needed to say so.
 	 */
 	device_master_task_terminating(task);
+
+	/*
+	 *	#1007: and the revocations of the tokens it owned, which nobody
+	 *	can present again.  Here too, above ipc_task_terminate(): cap_server
+	 *	learns of the death from a dead-name notification, and what it
+	 *	revokes then finds the owner gone and is given no entry (kern/cap.c).
+	 */
+	cap_task_terminating(task);
 
 	/*
 	 *	Destroy all synchronizers owned by the task.

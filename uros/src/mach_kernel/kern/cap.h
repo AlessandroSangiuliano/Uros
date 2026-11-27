@@ -40,6 +40,7 @@
 #include <mach/boolean.h>
 #include <mach/kern_return.h>
 #include <mach/cap_types.h>
+#include <kern/kern_types.h>	/* #1007: task_t */
 
 /*
  * One-time subsystem init — called from startup.c after the basic
@@ -93,6 +94,13 @@ extern kern_return_t urmach_cap_revoke(const struct uros_cap *user_token);
  */
 extern kern_return_t urmach_cap_census(natural_t *user_entries,
                                        natural_t *user_dated);
+
+/*
+ * #1007: `task' is dying, its threads gone and its ports not yet: the kernel
+ * forgets the revocations of the tokens it owned, which nobody can present
+ * again.  Called by task_terminate() beside device_master_task_terminating().
+ */
+extern void cap_task_terminating(task_t task);
 
 /*
  * Setup / bookkeeping entry point:
