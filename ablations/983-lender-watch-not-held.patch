@@ -9,10 +9,10 @@ Expect: cap_test: \[59\] WRONG
 diff --git a/uros/src/servers/cap_server/cap_server.c b/uros/src/servers/cap_server/cap_server.c
 --- a/uros/src/servers/cap_server/cap_server.c
 +++ b/uros/src/servers/cap_server/cap_server.c
-@@ -581,7 +581,7 @@
-      * could revoke any capability.
+@@ -582,7 +582,7 @@
+      * never given again, and not by the port's name, which is.
       */
-     e->sender = g_request_local_port;
+     e->slot   = cap_manifest_table_slot_id(g_request_local_port);
 -    e->lender = cap_watch_hold_slot(g_request_local_port);	/* #983 */
 +    e->lender = 0;
      e->owner  = cap_watch_hold(cap_watch_of_identity(g_request_sender));
