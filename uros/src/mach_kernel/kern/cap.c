@@ -116,8 +116,8 @@ static struct cap_state_entry *cap_state_table[CAP_STATE_BUCKETS];
  *  - an id revoked before its deadline gets one with that deadline, kept in
  *    cap_dated_first's list by deadline, and freed by the first revocation
  *    after the deadline comes (cap_dated_prune_locked());
- *  - an id whose token has no deadline keeps its entry for good: nothing else
- *    would ever refuse the token.
+ *  - an id whose token has no deadline keeps its entry for as long as its
+ *    owner lives: nothing else would refuse the token (#1007, below).
  *
  * ⚠️ ONLY ON A CLOCK THAT IS NEVER SET.  A passed deadline stays passed on
  * x86-64's monotonic clock; i386's REALTIME_CLOCK can be set back
