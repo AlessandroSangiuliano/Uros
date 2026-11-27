@@ -54,6 +54,7 @@
 #include <mach/clock_types.h>	/* #747: URMACH_CAP_CLOCK */
 #include <mach/urmach_identity.h>	/* #747: who presents */
 #include <kern/cpu_number.h>
+#include <kern/processor.h>	/* #1007: the tasks, to ask whether an owner lives */
 #include <cpus.h>		/* NCPUS */
 
 #ifndef PROBE_537_CAP_CONCURRENCY
@@ -141,11 +142,20 @@ static unsigned int             cap_state_dated;	/* in the list */
  * the token and its entry decides nothing.  So:
  *
  *  - an entry names its token's owner, read from the token whose MAC was
- *    checked, and cap_task_terminating() forgets a dying task's entries.
+ *    checked, and cap_task_terminating() forgets a dying task's entries;
+ *  - a revocation of a token whose owner is no live task gets no entry.
+ *
+ * 🔑 AND NO WINDOW BETWEEN THE TWO.  Whether the owner lives is asked outside
+ * cap_lock, which is a leaf: the tasks are walked under the processor sets'
+ * locks.  A task may die between that question and the entry, so each death is
+ * counted under cap_lock before its entries go, and a revocation that finds the
+ * count moved since it asked asks again.  A task is marked inactive before it
+ * gets there, so one asked about after its death is found dead.
  *
  * The epoch need not move: a forgotten entry could answer only a presentation
  * by its token's owner (cap_fields_check()), and the owner is gone.
  */
+static unsigned int             cap_deaths;		/* #1007 */
 
 static uint8_t   cap_hmac_key[CAP_HMAC_SIZE];
 /* #537: the key made ready when it is set -- its two padded blocks hashed once */
@@ -962,6 +972,40 @@ urmach_cap_epoch(void)
 }
 
 /*
+ * #1007: is there a task with identity `id' that has not begun to die?  The
+ * processor sets' tasks, walked under their locks, which cap_lock may not be
+ * held across.  An identity that is no task's -- the kernel's -- is answered
+ * alive, so that an entry is kept for it, as before.
+ */
+static boolean_t
+cap_owner_lives(uint64_t id)
+{
+    processor_set_t pset;
+    task_t          task;
+    boolean_t       found = FALSE;
+
+    if ((id & URMACH_IDENTITY_TASK_BIT) == 0)
+        return TRUE;
+    mutex_lock(&all_psets_lock);
+    for (pset = (processor_set_t)queue_first(&all_psets);
+         !found && !queue_end(&all_psets, (queue_entry_t)pset);
+         pset = (processor_set_t)queue_next(&pset->all_psets)) {
+        pset_lock(pset);
+        for (task = (task_t)queue_first(&pset->tasks);
+             !queue_end(&pset->tasks, (queue_entry_t)task);
+             task = (task_t)queue_next(&task->pset_tasks))
+            if (task->active &&
+                urmach_identity_of(task->sec_token) == id) {
+                found = TRUE;
+                break;
+            }
+        pset_unlock(pset);
+    }
+    mutex_unlock(&all_psets_lock);
+    return found;
+}
+
+/*
  * The revocation of `t', a token in kernel memory: urmach_cap_revoke's, on the
  * copy it made, and the cache's self-test's.
  *
@@ -977,7 +1021,8 @@ cap_revoke_token(const struct uros_cap *t)
     task_t caller = current_task();
     uint64_t cap_id = t->cap_id;
     struct cap_state_entry *e, *gone, *spare = NULL;
-    boolean_t have_now, wanted;
+    boolean_t have_now, wanted, lives = TRUE;
+    unsigned int deaths;
     uint64_t now = 0;
     kern_return_t kr;
 
@@ -1010,15 +1055,30 @@ cap_revoke_token(const struct uros_cap *t)
     }
 
     simple_lock(&cap_lock);
-    if (!cap_key_set || caller != cap_server_task) {
+    for (;;) {
+        if (!cap_key_set || caller != cap_server_task) {
+            simple_unlock(&cap_lock);
+            if (spare != NULL)
+                kfree((vm_offset_t)spare, sizeof(*spare));
+            return CAP_ERR_UNAUTHORIZED;
+        }
+        if (!wanted)
+            break;
+        /*
+         * #1007: and one whose owner has died is presented by nobody again:
+         * no entry either.  Asked outside cap_lock, and asked again if a task
+         * died meanwhile, whose entries may have gone before this one came.
+         */
+        deaths = cap_deaths;
         simple_unlock(&cap_lock);
-        if (spare != NULL)
-            kfree((vm_offset_t)spare, sizeof(*spare));
-        return CAP_ERR_UNAUTHORIZED;
+        lives = cap_owner_lives(t->owner);
+        simple_lock(&cap_lock);
+        if (cap_deaths == deaths)
+            break;
     }
 
     gone = have_now ? cap_dated_prune_locked(now) : NULL;	/* #974 */
-    if (wanted) {
+    if (wanted && lives) {
         e = cap_state_get_or_insert(cap_id, have_now ? t->expires : 0,
                                     t->owner, &spare);
         e->flags |= CAP_FLAG_REVOKED;
@@ -1071,8 +1131,9 @@ urmach_cap_census(natural_t *user_entries, natural_t *user_dated)
 /*
  * #1007: `task' is dying -- its threads gone, its ports not yet, so no death
  * notification has gone out: the revocations of the tokens it owned are
- * forgotten, nobody being able to present those again.  Every bucket is
- * walked: the table holds what live owners may still present.
+ * forgotten, nobody being able to present those again, and its death counted
+ * first, for a revocation that asked whether it lived (cap_revoke_token()).
+ * Every bucket is walked: the table holds what live owners may still present.
  */
 void
 cap_task_terminating(task_t task)
@@ -1082,6 +1143,7 @@ cap_task_terminating(task_t task)
     unsigned int             b;
 
     simple_lock(&cap_lock);
+    cap_deaths++;
     for (b = 0; b < CAP_STATE_BUCKETS; b++) {
         p = &cap_state_table[b];
         while ((e = *p) != NULL) {
