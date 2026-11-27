@@ -38,6 +38,7 @@ struct cap_manifest_slot {
     uint32_t       len;
     int            derived;    /* made by cap_derive_task (#937) */
     uint64_t       family;     /* the provisioned task's lineage (#937) */
+    uint64_t       id;         /* the slot's number, never given again (#1008) */
 };
 
 static struct cap_manifest_slot g_table[CAP_MANIFEST_TABLE_SIZE];
@@ -47,6 +48,15 @@ static struct cap_manifest_slot g_table[CAP_MANIFEST_TABLE_SIZE];
  * family outlives the task at its top, whose port name a new task may take.
  */
 static uint64_t g_next_family = 1;
+
+/*
+ * A slot's number, given when it is made and never given again (#1008).  Its
+ * port's name goes back to the kernel with the port and comes out again for
+ * another: the kernel gives a freed index out first, a generation further on,
+ * and after 64 of them on i386 and 1024 on x86-64 the name is the same.  What
+ * outlives a slot -- a capability asked for on its port -- names it by this.
+ */
+static uint64_t g_next_slot_id = 1;
 
 void
 cap_manifest_table_init(void)
@@ -163,6 +173,7 @@ cap_manifest_table_install(mach_port_t task_cap_port,
     int i;
     void *copy;
     uint64_t family = 0;
+    uint64_t id = 0;
     int derived = MACH_PORT_VALID(parent_cap_port);
 
     if (derived) {
@@ -176,8 +187,13 @@ cap_manifest_table_install(mach_port_t task_cap_port,
         if (!g_table[i].in_use) {
             if (slot < 0) slot = i;
         } else if (g_table[i].port == task_cap_port) {
-            /* Re-install on the same port name — replace in place. */
+            /*
+             * Re-install on the same port name — replace in place.  A name
+             * in use is the same live port, so the slot keeps its number
+             * (#1008).
+             */
             slot = i;
+            id = g_table[i].id;
             free(g_table[i].blob);
             g_table[i].blob = NULL;
             g_table[i].len  = 0;
@@ -195,6 +211,8 @@ cap_manifest_table_install(mach_port_t task_cap_port,
 
     if (!derived)
         family = g_next_family++;
+    if (id == 0)
+        id = g_next_slot_id++;
     g_table[slot].in_use  = 1;
     g_table[slot].port    = task_cap_port;
     g_table[slot].task    = task_port;
@@ -202,6 +220,7 @@ cap_manifest_table_install(mach_port_t task_cap_port,
     g_table[slot].len     = blob_len;
     g_table[slot].derived = derived;
     g_table[slot].family  = family;
+    g_table[slot].id      = id;
     return CAP_ERR_NONE;
 }
 
@@ -213,6 +232,18 @@ cap_manifest_table_task(mach_port_t task_cap_port)
             return g_table[i].task;
 
     return MACH_PORT_NULL;
+}
+
+uint64_t
+cap_manifest_table_slot_id(mach_port_t task_cap_port)
+{
+    if (!MACH_PORT_VALID(task_cap_port))
+        return 0;
+    for (uint32_t i = 0; i < CAP_MANIFEST_TABLE_SIZE; i++)
+        if (g_table[i].in_use && g_table[i].port == task_cap_port)
+            return g_table[i].id;
+
+    return 0;
 }
 
 mach_port_t
