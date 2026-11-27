@@ -1,0 +1,19 @@
+Kind: ablation
+Issue: #1007
+Takes out: the question whether a token's owner lives -- a revocation of a token whose owner has died is given an entry, which nothing will forget; cap_test's [63] must say WRONG
+Accel: tcg,kvm
+Run: --entry 14 600 -smp 4
+Expect: cap_test: \[63\] WRONG
+
+diff --git a/uros/src/mach_kernel/kern/cap.c b/uros/src/mach_kernel/kern/cap.c
+--- a/uros/src/mach_kernel/kern/cap.c
++++ b/uros/src/mach_kernel/kern/cap.c
+@@ -1071,7 +1071,7 @@
+          */
+         deaths = cap_deaths;
+         simple_unlock(&cap_lock);
+-        lives = cap_owner_lives(t->owner);
++        lives = cap_owner_lives(t->owner) || TRUE;
+         simple_lock(&cap_lock);
+         if (cap_deaths == deaths)
+             break;
