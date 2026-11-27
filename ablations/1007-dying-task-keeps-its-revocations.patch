@@ -1,0 +1,19 @@
+Kind: ablation
+Issue: #1007
+Takes out: a dying task's revocations being forgotten -- cap_task_terminating() keeps every entry, so the revocation of a token with no deadline whose owner has died stays for good, as before #1007; cap_test's [63] must say WRONG
+Accel: tcg,kvm
+Run: --entry 14 600 -smp 4
+Expect: cap_test: \[63\] WRONG
+
+diff --git a/uros/src/mach_kernel/kern/cap.c b/uros/src/mach_kernel/kern/cap.c
+--- a/uros/src/mach_kernel/kern/cap.c
++++ b/uros/src/mach_kernel/kern/cap.c
+@@ -1147,7 +1147,7 @@
+     for (b = 0; b < CAP_STATE_BUCKETS; b++) {
+         p = &cap_state_table[b];
+         while ((e = *p) != NULL) {
+-            if (e->owner != id) {
++            if (e->owner != id || 1) {
+                 p = &e->next;
+                 continue;
+             }
