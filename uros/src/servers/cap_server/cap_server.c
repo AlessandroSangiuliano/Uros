@@ -2019,6 +2019,20 @@ cap_census(mach_port_t server, natural_t *entries, natural_t *issued,
     return KERN_SUCCESS;
 }
 
+/*
+ * cap_port_name (#1008).  This server's name for the port the request came in
+ * on, on any port: a name is this server's own, and means nothing in another
+ * task's space.  It is how a test sees a new slot's port given the name an old
+ * slot's had, and asks that the new one is not taken for the old.
+ */
+kern_return_t
+cap_port_name(mach_port_t server, natural_t *name)
+{
+    (void)server;
+    *name = (natural_t)g_request_local_port;
+    return KERN_SUCCESS;
+}
+
 /* ============================================================
  * Entry point.
  * ============================================================ */
