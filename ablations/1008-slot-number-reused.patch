@@ -8,9 +8,11 @@ Expect: cap_test: \[62\] WRONG
 diff --git a/uros/src/servers/cap_server/cap_manifest_table.c b/uros/src/servers/cap_server/cap_manifest_table.c
 --- a/uros/src/servers/cap_server/cap_manifest_table.c
 +++ b/uros/src/servers/cap_server/cap_manifest_table.c
-@@ -212,7 +212,7 @@
+@@ -211,8 +211,9 @@
+ 
      if (!derived)
          family = g_next_family++;
++    (void)g_next_slot_id;
      if (id == 0)
 -        id = g_next_slot_id++;
 +        id = (uint64_t)slot + 1;
