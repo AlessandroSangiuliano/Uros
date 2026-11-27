@@ -1,0 +1,19 @@
+Kind: ablation
+Issue: #1008
+Takes out: a slot's number's never being given again -- a slot is numbered by its place in the table, which the next slot made after it is given back takes, and that slot revokes what was asked for on the first whatever its port's name; cap_test's [62] must say WRONG
+Accel: tcg,kvm
+Run: --entry 14 600 -smp 4
+Expect: cap_test: \[62\] WRONG
+
+diff --git a/uros/src/servers/cap_server/cap_manifest_table.c b/uros/src/servers/cap_server/cap_manifest_table.c
+--- a/uros/src/servers/cap_server/cap_manifest_table.c
++++ b/uros/src/servers/cap_server/cap_manifest_table.c
+@@ -212,7 +212,7 @@
+     if (!derived)
+         family = g_next_family++;
+     if (id == 0)
+-        id = g_next_slot_id++;
++        id = (uint64_t)slot + 1;
+     g_table[slot].in_use  = 1;
+     g_table[slot].port    = task_cap_port;
+     g_table[slot].task    = task_port;
