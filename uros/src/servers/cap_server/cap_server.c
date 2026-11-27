@@ -578,9 +578,10 @@ cap_acquire(mach_port_t             server,
      * #599: who it was issued to -- the per-task port the request came in
      * on -- so that only that task, or one its capability descends from,
      * may revoke it.  This was always written MACH_PORT_NULL, and any task
-     * could revoke any capability.
+     * could revoke any capability.  #1008: by the slot's number, which is
+     * never given again, and not by the port's name, which is.
      */
-    e->sender = g_request_local_port;
+    e->slot   = cap_manifest_table_slot_id(g_request_local_port);
     e->lender = cap_watch_hold_slot(g_request_local_port);	/* #983 */
     e->owner  = cap_watch_hold(cap_watch_of_identity(g_request_sender));
     cap_table_insert(e);
@@ -660,7 +661,7 @@ cap_derive_to(cap_token_t            parent_buf,
     t->next_sibling_cap_id = parent_entry->token.first_child_cap_id;
 
     cap_sign(t);
-    e->sender = g_request_local_port;	/* #599: see cap_acquire */
+    e->slot   = cap_manifest_table_slot_id(g_request_local_port); /* #599, #1008 */
     e->lender = cap_watch_hold_slot(g_request_local_port);	/* #983 */
     e->owner  = cap_watch_hold(watch != NULL ? watch
                                              : cap_watch_of_identity(owner));
@@ -756,17 +757,25 @@ cap_derive_for(mach_port_t             server,
  * issued to, or one a capability it descends from was issued to -- the
  * delegation tree, walked up by parent_cap_id.  A well-known port or an
  * unknown sender authorises nothing.
+ *
+ * #1008: the slot the request came in on, by its number, against the slot
+ * each was asked for on.  The two were compared by the port's name, and once
+ * a slot was given back the kernel gave its name to another port -- after 64
+ * reuses of the index on i386 and 1024 on x86-64 to a later slot's -- whose
+ * task could then revoke what had been asked for on the first.  A port that is
+ * no slot's, the well-known port among them, has number 0 and authorises
+ * nothing; what was asked for on one has 0 too, and is revoked by none.
  */
 static int
 cap_revoke_authorised(const struct cap_entry *e)
 {
+    uint64_t     slot = cap_manifest_table_slot_id(g_request_local_port);
     unsigned int depth = 0;
 
-    if (g_request_local_port == MACH_PORT_NULL ||
-        g_request_local_port == cap_port)
+    if (slot == 0)
         return 0;
     while (e != NULL && depth++ <= CAP_MAX_DEPTH) {
-        if (e->sender == g_request_local_port)
+        if (e->slot == slot)
             return 1;
         e = e->token.parent_cap_id != 0
           ? cap_table_find_by_id(e->token.parent_cap_id) : NULL;

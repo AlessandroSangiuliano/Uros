@@ -38,7 +38,14 @@
 
 struct cap_entry {
     struct uros_cap  token;           /* signed + wire-format */
-    mach_port_t      sender;          /* emission-time requester port */
+    /*
+     * #1008: the slot it was asked for on, by its number
+     * (cap_manifest_table_slot_id()), 0 for a port that is no slot's: who may
+     * revoke it (cap_revoke_authorised()).  It was the port's name, which the
+     * kernel gives another port once this one is gone, and a later slot given
+     * that name could revoke what was asked for here.
+     */
+    uint64_t         slot;
     /*
      * #983: the deaths that end it, as the ids of cap_server's watches
      * ("A capability ends with its lender", cap_server.c): `lender' watches
