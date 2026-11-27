@@ -2898,9 +2898,12 @@ a_slot_given_a_name_another_had_is_not_taken_for_it(void)
         done += 3;
         /* Up to the generation before A's, C's own taking the last step. */
         m = (CT62_WINDOW * 2 - done % CT62_WINDOW - 1) % CT62_WINDOW;
-        for (i = 0; i < m; i++)
-            if (!MACH_PORT_VALID(ct62_name(mach_cap_port)))
+        /* One request each: MACH_PORT_VALID() reads its argument twice. */
+        for (i = 0; i < m && !lost; i++) {
+            ns = ct62_name(mach_cap_port);
+            if (!MACH_PORT_VALID(ns))
                 lost = 1;
+        }
         asks += m;
         if (lost || !ct62_give_up(&spacer, f0 + 1, &waits)) {
             lost = 1;
@@ -2962,9 +2965,9 @@ a_slot_given_a_name_another_had_is_not_taken_for_it(void)
     if (other == CAP_ERR_UNAUTHORIZED && still == KERN_SUCCESS) {
         ct_line("cap_test: [62] a slot given back, and a later one given its "
                 "name 0x%x in round %u, after %u requests of ours: what was "
-                "asked for on the first was refused to it and to %u others, "
-                "%d, and stays good (#1008)\n", (unsigned)na, round, asks,
-                round, (int)other);
+                "asked for on the first was refused to it and to %u slot(s) "
+                "made between, %d, and stays good (#1008)\n", (unsigned)na,
+                round, asks, round, (int)other);
         return 1;
     }
     ct_line("cap_test: [62] WRONG — a later slot given the name 0x%x of a slot "
