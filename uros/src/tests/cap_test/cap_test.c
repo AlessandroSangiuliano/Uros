@@ -2551,7 +2551,8 @@ a_task_that_gives_its_port_up_keeps_what_was_asked_until_it_dies(void)
  * destroyed while the task lives: the first loan must end -- told to the
  * kernel, for its owner could still present it -- and the second must not,
  * since one port's death is not its task's.  Then the task dies, and the
- * second goes with its port.
+ * second goes with its port: read by cap_server's verify, the kernel keeping
+ * no revocation for an owner that has died (#1007, [63]).
  */
 #define CT60_ID		0x9a30ULL
 
@@ -2611,8 +2612,8 @@ a_loan_ends_with_the_port_its_borrower_was_named_by(void)
 
     ct983_end(&task);
     for (w2 = 0; w2 < CT983_WAIT; w2++) {
-        r2 = urmach_cap_verify(&two, who, RESOURCE_BLK_DEVICE,
-                               CAP_OP_BLK_READ, CT60_ID);
+        r2 = cap_verify(&two, who, RESOURCE_BLK_DEVICE, CAP_OP_BLK_READ,
+                        CT60_ID);
         if (r2 == CAP_ERR_REVOKED)
             break;
         (void)thread_switch(MACH_PORT_NULL, SWITCH_OPTION_WAIT, 10);
