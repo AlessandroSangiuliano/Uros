@@ -57,19 +57,28 @@
 #define PROBE_WAIT_MS		1000		/* a second, by the clock */
 
 /*
- * #1009: whether ms of the clock have gone since t0.  The waits were counted,
- * 100 of 10 ms, and since 963ca2cc each lasts 20: "in a second" was two.  A clock refused
- * counts the waits, as before.
+ * #1009: whether the wait has had its chances, ms / 10 waits of 10 ms and ms
+ * of the clock since t0, both, with the milliseconds read in *took.  What it
+ * waits for is the interrupt thread's to do, and a loaded processor stretches
+ * the waits: the clock alone gives up on a thread that has not run, as
+ * uart.so's transmit ring did (#1009, 28/11).  The waits were all of it, 100
+ * of 10 ms, and since 963ca2cc each lasts 20: "in a second" was two.  A clock
+ * refused counts the waits, as before.
  */
 static int
-probe_over(const struct timespec *t0, int clocked, int waits, int ms)
+probe_over(const struct timespec *t0, int *clocked, int waits, int ms,
+	   long *took)
 {
 	struct timespec	t;
 
-	if (clocked && getclock(TIMEOFDAY, &t) == 0)
-		return (t.tv_sec - t0->tv_sec) * 1000 +
-		       (t.tv_nsec - t0->tv_nsec) / 1000000 >= ms;
-	return waits * 10 >= ms;
+	if (*clocked && getclock(TIMEOFDAY, &t) == 0)
+		*took = (long)(t.tv_sec - t0->tv_sec) * 1000 +
+			(t.tv_nsec - t0->tv_nsec) / 1000000;
+	else {
+		*clocked = 0;	/* what *took is, for the line */
+		*took = (long)waits * 10;
+	}
+	return waits >= ms / 10 && *took >= ms;
 }
 
 static volatile uint32_t	*regs;
@@ -115,6 +124,7 @@ probe_attach(struct driver *d)
 	kern_return_t	kr;
 	int		i, clocked;
 	struct timespec	t0;
+	long		took = 0;
 
 	kr = driver_map_region(d, 0, &va, &size);
 	if (kr != KERN_SUCCESS) {
@@ -138,7 +148,9 @@ probe_attach(struct driver *d)
 	reg_write(E1000_IMS, E1000_ICR_LSC | (d->irq_message ? E1000_ICR_OTHER : 0));
 	reg_write(E1000_ICS, E1000_ICR_LSC);
 	clocked = getclock(TIMEOFDAY, &t0) == 0;
-	for (i = 0; rang == 0 && !probe_over(&t0, clocked, i, PROBE_WAIT_MS); i++)
+	for (i = 0;
+	     rang == 0 && !probe_over(&t0, &clocked, i, PROBE_WAIT_MS, &took);
+	     i++)
 		(void)thread_switch(MACH_PORT_NULL, SWITCH_OPTION_WAIT, 10);
 
 	quiet();
@@ -146,8 +158,10 @@ probe_attach(struct driver *d)
 		reg_write(E1000_IVAR, 0);
 
 	if (rang == 0) {
-		driver_log(d, "WRONG -- told to ring, the card sent nothing in a "
-			   "second to %s %u", d->irq_message ? "message slot" :
+		driver_log(d, "WRONG -- told to ring, the card sent nothing in "
+			   "%d waits and %ld ms %s to %s %u", i, took,
+			   clocked ? "of the clock" : "counted, the clock "
+			   "refused", d->irq_message ? "message slot" :
 			   "INTx line", (unsigned)d->irq_slot);
 		return -1;
 	}
