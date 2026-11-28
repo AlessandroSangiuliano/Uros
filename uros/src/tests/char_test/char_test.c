@@ -74,6 +74,13 @@ extern mach_port_t	bootstrap_port;
 extern void		printf_init(mach_port_t device_server_port);
 
 /*
+ * Arm [4]'s writes, and how its fourth line ends: run-x86_64.sh asks for the
+ * end, so the two are changed together (#1009).
+ */
+#define ARM4_WRITES	4
+#define ARM4_END	"-- the end of the 16384 bytes (#1009)"
+
+/*
  * The two scratch registers arm [3] pokes at (#497).
  *
  * 🔑 SCRATCH, so the arm costs nothing if it is WRONGLY ALLOWED.  Register 7
@@ -223,7 +230,7 @@ main(int argc, char **argv)
 		printf("char_test: WRONG — no name server port in this task's "
 		       "registered ports, so char_server cannot be reached "
 		       "from here at all\n");
-		printf("char_test: 0 of 2 arms passed\n");
+		printf("char_test: 0 of 3 arms passed\n");
 		return 1;
 	}
 
@@ -231,14 +238,14 @@ main(int argc, char **argv)
 	if (char_port == MACH_PORT_NULL) {
 		printf("char_test: WRONG — \"char\" never appeared in the "
 		       "name server; char_server did not publish itself\n");
-		printf("char_test: 0 of 2 arms passed\n");
+		printf("char_test: 0 of 3 arms passed\n");
 		return 1;
 	}
 
 	if (wait_for_service("cap_server") == MACH_PORT_NULL) {
 		printf("char_test: WRONG — cap_server never appeared, so no "
 		       "capability can be issued for the tty\n");
-		printf("char_test: 0 of 2 arms passed\n");
+		printf("char_test: 0 of 3 arms passed\n");
 		return 1;
 	}
 
@@ -246,7 +253,7 @@ main(int argc, char **argv)
 		printf("char_test: WRONG — char_server attached no device of "
 		       "class TTY, so there is nothing to move a byte "
 		       "through\n");
-		printf("char_test: 0 of 2 arms passed\n");
+		printf("char_test: 0 of 3 arms passed\n");
 		return 1;
 	}
 	printf("char_test: the tty is device %u\n", (unsigned)dev_id);
@@ -267,7 +274,7 @@ main(int argc, char **argv)
 		printf("char_test: WRONG — cap_request(RESOURCE_SERIAL, "
 		       "dev=%u, TTY_RW) refused (kr=%d)\n",
 		       (unsigned)dev_id, (int)kr);
-		printf("char_test: 0 of 2 arms passed\n");
+		printf("char_test: 0 of 3 arms passed\n");
 		return 1;
 	}
 
@@ -276,7 +283,7 @@ main(int argc, char **argv)
 	if (kr != KERN_SUCCESS) {
 		printf("char_test: WRONG — device_open(dev=%u) refused "
 		       "(kr=%d)\n", (unsigned)dev_id, (int)kr);
-		printf("char_test: 0 of 2 arms passed\n");
+		printf("char_test: 0 of 3 arms passed\n");
 		return 1;
 	}
 
@@ -469,6 +476,63 @@ main(int argc, char **argv)
 				       "way in (#620)\n", (int)mine,
 				       (int)bare, (int)claimed, (int)claim);
 			}
+		}
+	}
+
+	/*
+	 * [4] PAST THE RING (#1009).  Four lines of CHR_BUF_MAX bytes each, one
+	 * tty_write apiece, 16384 bytes against uart.so's transmit ring of 8192:
+	 * the third finds the ring full, and the fourth waits on it from its
+	 * first bytes, its writer kicking the chip itself between yields (#497).
+	 * #1009 gave that wait up after 1280 ms of the clock however few looks
+	 * the writer had had, and a writer kept off the processor that long lost
+	 * what it was writing: the kernel's log, in 6 of 40 boots of entry 14
+	 * @char under TCG on GitHub's runners (28/11).  It now gives up after 64
+	 * yields and the 1280 ms, both.
+	 *
+	 * 🔴 WHAT CAME OUT IS THE ARM, as in [1]: the harness asks for the fourth
+	 * line's end, ARM4_END.  tty_write's answer cannot say it -- char_server
+	 * answers CHR_OK whatever uart.so said of the write -- so the count below
+	 * says only that the four were answered.  A line ends each write, so the
+	 * kernel's lines can fall between these but not inside one.
+	 */
+	arms++;
+	{
+		static char	line[CHR_BUF_MAX];
+		size_t		n, tail = strlen(ARM4_END);
+		int		w;
+
+		result = CHR_OK;
+		kr = KERN_SUCCESS;
+		for (w = 1; w <= ARM4_WRITES; w++) {
+			n = (size_t)snprintf(line, sizeof line, "char_test: [4] "
+					     "write %d of %d, %u bytes, past "
+					     "uart.so's transmit ring ", w,
+					     ARM4_WRITES, (unsigned)CHR_BUF_MAX);
+			memset(line + n, '.', sizeof line - n);
+			if (w == ARM4_WRITES)
+				memcpy(line + sizeof line - 2 - tail, ARM4_END,
+				       tail);
+			line[sizeof line - 2] = '\r';
+			line[sizeof line - 1] = '\n';
+			kr = char_tty_write(char_port, (const char *)&tok,
+					    (mach_msg_type_number_t)sizeof(tok),
+					    dev_id, 0, line,
+					    (mach_msg_type_number_t)sizeof line,
+					    &result);
+			if (kr != KERN_SUCCESS || result != CHR_OK)
+				break;
+		}
+		if (w > ARM4_WRITES) {
+			printf("char_test: [4] tty_write answered the %d writes "
+			       "of %u bytes — the fourth line above ends as "
+			       "the harness asks if none of its bytes was "
+			       "dropped\n", ARM4_WRITES, (unsigned)CHR_BUF_MAX);
+			passed++;
+		} else {
+			printf("char_test: [4] WRONG — tty_write %d of %d: "
+			       "kr=%d result=%d\n", w, ARM4_WRITES, (int)kr,
+			       result);
 		}
 	}
 
