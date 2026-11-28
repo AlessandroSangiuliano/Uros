@@ -1,0 +1,27 @@
+Kind: ablation
+Issue: #1031
+Over: 1031-widen-acquired-line-held.patch
+Takes out: cap_acquire's deadline written after its console line (5eb15b2f) -- it is written before the line again, as it was, so over the widen the 400 ms the line holds the loop come off each of cap_test [62]'s lifetimes, and [62] reads about 600 ms left of 1000
+Run: --entry 14 300
+Expect: cap_test: \[62\] WRONG
+
+diff --git a/uros/src/servers/cap_server/cap_server.c b/uros/src/servers/cap_server/cap_server.c
+index e70433d5..48796de4 100644
+--- a/uros/src/servers/cap_server/cap_server.c
++++ b/uros/src/servers/cap_server/cap_server.c
+@@ -603,6 +603,7 @@ cap_acquire(mach_port_t             server,
+     e->sender = g_request_local_port;
+     e->lender = cap_watch_hold_slot(g_request_local_port);	/* #983 */
+     e->owner  = cap_watch_hold(cap_watch_of_identity(g_request_sender));
++    cap_deadline_at_reply(t, lifetime_ms, 0);	/* #1031 */
+ 
+     printf("cap: acquired id=%llu rtype=%u rid=%llu ops=0x%llx\n",
+            (unsigned long long)t->cap_id, resource_type,
+@@ -614,7 +615,6 @@ cap_acquire(mach_port_t             server,
+                "400 ms (#1031)\n", (unsigned long long)t->cap_id);
+         (void)thread_switch(MACH_PORT_NULL, SWITCH_OPTION_WAIT, 400);
+     }
+-    cap_deadline_at_reply(t, lifetime_ms, 0);	/* #1031 */
+     cap_table_insert(e);
+     cap_expiry_note(t->expires);		/* #747 */
+ 
