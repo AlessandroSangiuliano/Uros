@@ -111,15 +111,18 @@
  *
  * ⚠️ UART_TX_RING_MS is the one wait left, and it is a time of YIELDS and not
  * of polls: a writer that finds the ring full gives the CPU up and looks
- * again, for 640 ms of the clock -- a ring that stays full that long is a
+ * again, for 1280 ms of the clock -- a ring that stays full that long is a
  * chip that has stopped, and the bytes are then dropped and counted rather
  * than waited for (#551).  #1009: it was 64 yields of 1 ms, "some forty FIFOs
  * of wire time", 64 ms; a timed wait lasted a tick, so it was 640 ms, and
- * since 963ca2cc two ticks, 1.28 s.  The 640 that ran are kept.
+ * since 963ca2cc two ticks, 1.28 s.  The 1280 that ran since 963ca2cc are
+ * kept: at 640 the ring stayed full past them in 7 of 32 boots with
+ * char_server on GitHub's runners, where the epic's nightlies met 2 in 72,
+ * and the kernel's log lost the bytes (#1009, 28/11).
  */
 #define UART_TX_RING_SIZE	8192u	/* power of two, > CHR_BUF_MAX */
 #define UART_TX_RING_MASK	(UART_TX_RING_SIZE - 1u)
-#define UART_TX_RING_MS		640u
+#define UART_TX_RING_MS		1280u
 #define UART_TX_YIELD_MS	1
 
 #define UART_RHR	0u	/* DLAB=0: receive holding		*/
