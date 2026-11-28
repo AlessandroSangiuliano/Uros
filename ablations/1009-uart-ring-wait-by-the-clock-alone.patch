@@ -1,0 +1,21 @@
+Kind: ablation
+Issue: #1009
+Over: 1009-widen-uart-writer-held.patch
+Takes out: the yields' count under the clock -- uart_waited() gives the writer up on UART_TX_RING_MS of the clock alone, as 5b8f2c06 and dcac180f had it.  With the widen the fourth write of char_test [4] is given up on at its second look, 1500 ms after its first, and dropped whole: its line never comes, and the harness fails the boot on it
+Accel: tcg
+Expect: merge-test: entry 14 kvm -smp 4 \(@char\) -- WRONG \(char\)
+Note: run as its widen says, by the merge test's entry 14 under KVM: Script: lines are read from the bases too, and written in both they were given twice, the second set left over after getopts.  The verdict line is all a Script: run of the merge test prints; the char build's log of entry 14 says "FAILED: 'char_test: \[4\] write 1 of 4' appeared and 'char_test: \[4\] write 4 of 4.*-- the end of the 16384 bytes (#1009)' never did" beside "uart: dropping 4096 bytes -- the ring stayed full through 1 yields and 1500 ms of the clock", and a reader of the kept logs reads them to see the catch was this.
+
+diff --git a/uros/src/servers/char_server/modules/uart.c b/uros/src/servers/char_server/modules/uart.c
+index 0265030e..e5d75529 100644
+--- a/uros/src/servers/char_server/modules/uart.c
++++ b/uros/src/servers/char_server/modules/uart.c
+@@ -543,8 +543,6 @@ uart_waited(const struct timespec *t0, int *clocked, unsigned int waits,
+ {
+ 	struct timespec	t;
+ 
+-	if (waits < UART_TX_RING_WAITS)
+-		return 0;
+ 	if (*clocked && getclock(TIMEOFDAY, &t) == 0)
+ 		*took = (long)(t.tv_sec - t0->tv_sec) * 1000 +
+ 			(t.tv_nsec - t0->tv_nsec) / 1000000;
