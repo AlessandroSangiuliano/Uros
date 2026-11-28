@@ -30,8 +30,8 @@
 # --share.
 #
 # Usage:
-#   scripts/ci/job.sh [--entries "N ..."] [--rounds R] [--stop-at T] [--accel L]
-#                     [--out DIR] [--no-install] [--dry-run]
+#   scripts/ci/job.sh [--entries "N ..."] [--rounds R] [--smp "N ..."] [--stop-at T]
+#                     [--accel L] [--out DIR] [--no-install] [--dry-run]
 #   scripts/ci/job.sh --ablate "P ..." [--boots N] [--stop-at T] [--accel L]
 #                     [--out DIR] [--no-install] [--dry-run]
 #   scripts/ci/job.sh --sweep all|"P ..." [--share J/N] [--stop-at T] [--accel L]
@@ -40,6 +40,12 @@
 #
 #   --entries "N ..."  only these merge-test entries (default: its whole list)
 #   --rounds R         merge-test rounds, one after the other (default 1)
+#   --smp "N ..."      each round runs the merge test once at each of these
+#                      processor counts, -s N, one after the other; an entry
+#                      that names its own count keeps it (default: one run at
+#                      the merge test's own count, four).  At one processor
+#                      lines can be one boot (#776), so a round is counted
+#                      from merge-test-x86_64.sh -C at each count (#1030)
 #   --stop-at T        stop at T, in seconds since the epoch: the merge test or
 #                      ablate.sh is sent SIGTERM, stops the boot it is running
 #                      and says so, and the job writes its record, where it
@@ -185,6 +191,7 @@ when() {
 
 ENTRIES=""
 ROUNDS=1
+SMPS=""
 ROUNDS_SET=0
 ABLATE=""
 BOOTS=1
@@ -199,11 +206,12 @@ DRY=0
 STOP_AT=""
 while [ $# -gt 0 ]; do
 	case "$1" in
-	--entries|--rounds|--accel|--out|--ablate|--boots|--sweep|--share|--stop-at)
+	--entries|--rounds|--smp|--accel|--out|--ablate|--boots|--sweep|--share|--stop-at)
 		[ $# -ge 2 ] || die 2 "$1 needs a value"
 		case "$1" in
 		--entries)	ENTRIES=$2 ;;
 		--rounds)	ROUNDS=$2; ROUNDS_SET=1 ;;
+		--smp)		SMPS=$2 ;;
 		--stop-at)	STOP_AT=$2 ;;
 		--ablate)	ABLATE=$2 ;;
 		--boots)	BOOTS=$2; BOOTS_SET=1 ;;
@@ -241,6 +249,15 @@ for e in "${WANT[@]}"; do
 	esac
 done
 ENTRIES="${WANT[*]}"
+# #1030: the processor counts of the merge test's runs, each a number of its own.
+read -r -a SMP_LIST <<< "$(tr ',\n\t' '   ' <<< "$SMPS")"
+for n in "${SMP_LIST[@]}"; do
+	case "$n" in
+	''|0*|*[!0-9]*)	die 2 "--smp takes processor counts, not '$n'" ;;
+	esac
+done
+[ ${#SMP_LIST[@]} = 0 ] || [ -z "$ABLATE$SWEEP" ] ||
+	die 2 "--smp chooses the merge test's processor counts, and --ablate and --sweep boot what each patch's Run: line says: leave --smp out"
 # The patches of an A/B, by name, out of this tree's ablations/ and nowhere
 # else: the name comes from a workflow input, and a path would reach outside.
 PATCHES=()
@@ -385,7 +402,23 @@ case $HAS_TCG$HAS_KVM in
 esac
 [ $HAS_KVM = 0 ] || [ "$KVM" = "can be opened" ] ||
 	die 3 "kvm was asked for and /dev/kvm cannot be opened here"
-[ -n "$ABLATE$SWEEP" ] || PER_ROUND=$((NLINES * (HAS_TCG + HAS_KVM)))
+# A round at the merge test's own count is its lines times the accelerators:
+# its -L asks that each line has a boot of its own there.  At a count of
+# --smp's the merge test says how many boots it plans (#1030).
+declare -A SMP_BOOTS=()
+if [ -z "$ABLATE$SWEEP" ]; then
+	if [ ${#SMP_LIST[@]} = 0 ]; then
+		PER_ROUND=$((NLINES * (HAS_TCG + HAS_KVM)))
+	else
+		PER_ROUND=0
+		for n in "${SMP_LIST[@]}"; do
+			c=$("$MT" -C -s "$n" ${ENTRIES:+-e "$ENTRIES"} | sed -n 's/^merge-test: plan: \([0-9][0-9]*\) boots an accelerator at -smp .*/\1/p')
+			[ -n "$c" ] || die 3 "$MT -C -s $n did not say how many boots a run makes at -smp $n"
+			SMP_BOOTS[$n]=$((c * (HAS_TCG + HAS_KVM)))
+			PER_ROUND=$((PER_ROUND + SMP_BOOTS[$n]))
+		done
+	fi
+fi
 
 # The packages before anything reads the tree: git is one of them, and the
 # archlinux image has none -- #653's first run stopped on that very line.  The
@@ -511,8 +544,17 @@ elif [ -n "$SWEEP" ]; then
 		echo "job: ${#METAL[@]} patch(es) left out of all, as judged on a machine's metal (their Machine:), which ablate.sh refuses under QEMU: ${METAL[*]}"
 	echo "job: rows: $CSV; every boot's log: $OUT/ablate/runs/; what ablate.sh said of each patch: $OUT/sweep/"
 else
-	echo "job: $ROUNDS round(s) of $MT -a $MT_ACC -o $OUT/logs/rN${ENTRIES:+ -e \"$ENTRIES\"}"
-	echo "job: $PER_ROUND boots a round ($NLINES of the merge test's lines x $ACCS), $((PER_ROUND * ROUNDS)) in all, each at the merge test's -smp unless it names one:"
+	if [ ${#SMP_LIST[@]} = 0 ]; then
+		echo "job: $ROUNDS round(s) of $MT -a $MT_ACC -o $OUT/logs/rN${ENTRIES:+ -e \"$ENTRIES\"}"
+		echo "job: $PER_ROUND boots a round ($NLINES of the merge test's lines x $ACCS), $((PER_ROUND * ROUNDS)) in all, each at the merge test's -smp unless it names one:"
+	else
+		# #1030: a run of the merge test at each count, one after the other.
+		echo "job: $ROUNDS round(s), each $MT -a $MT_ACC -s N -o $OUT/logs/rN${ENTRIES:+ -e \"$ENTRIES\"} at -s ${SMP_LIST[*]}, one after the other, the count in each boot's log name"
+		for n in "${SMP_LIST[@]}"; do
+			echo "job:   at -s $n: ${SMP_BOOTS[$n]} boots ($((SMP_BOOTS[$n] / (HAS_TCG + HAS_KVM))) of the merge test's lines' boots x $ACCS, as its -C says)"
+		done
+		echo "job: $PER_ROUND boots a round, $((PER_ROUND * ROUNDS)) in all, each at the run's -s unless its line names a count:"
+	fi
 	while read -r e v opt cpus; do
 		[ "$opt" = - ] && opt=""
 		echo "job:   entry $e${opt:+ (${opt//_/ })}${cpus:+ -smp $cpus}, judged by '$v'"
@@ -1039,47 +1081,60 @@ round_line() {	# the line
 	fi
 	return 0
 }
+# #1030: a run at each count of --smp in a round, or one at the merge test's own.
+RUNS=("${SMP_LIST[@]}")
+[ ${#RUNS[@]} -gt 0 ] || RUNS=(-)
 for r in $(seq 1 "$ROUNDS"); do
-	# #951: a round that would start past the time, or after a SIGTERM, is
-	# not started.
-	printf -v now '%(%s)T' -1
-	if [ -n "$TERMINATED" ]; then
-		STOPPED="by SIG$TERMINATED from outside, $(when "$now"), before round $r"
-		break
-	elif [ -n "$STOP_AT" ] && [ "$now" -ge "$STOP_AT" ]; then
-		STOPPED="by its time limit, $(when "$STOP_AT"), before round $r"
-		break
-	fi
-	args=(-a "$MT_ACC" -o "$OUT/logs/r$r")
-	[ -n "$ENTRIES" ] && args+=(-e "$ENTRIES")
-	got=0
-	bad=0
-	halted=0
-	said=""
-	where=""
-	stoppable "$OUT/merge-r$r.out" print round_line "$MT" "${args[@]}"
-	BOOTS=$((BOOTS + got - halted))
-	WRONG=$((WRONG + bad))
-	# #951: a stopped round reported the boots it made, the last one stopped
-	# or none, and its total, and said where it stopped; what it did not say
-	# is said in job.txt instead.
-	if [ -n "$SENT" ]; then
-		total=""
-		[ -n "$said" ] && [ "$said" -eq "$bad" ] ||
-			total="the merge test's own total was ${said:-never printed}, and $bad WRONG were read"
-		STOPPED="$WHY, in round $r, ${where:-where the merge test did not say}${STOPPED_BOOT:+: $STOPPED_BOOT}${KILLED:+; the merge test $KILLED}${total:+; $total}"
-		break
-	fi
-	# The census: a round counts only if it reported every boot it planned
-	# and its own total agrees with the lines read.  A merge test that refused
-	# to start, died, or changed the shape of its lines would otherwise pass
-	# as a short round with nothing wrong in it -- and so would one stopped
-	# by a SIGTERM this script did not send.
-	if [ -z "$said" ] || [ "$got" -ne "$PER_ROUND" ] || [ "$said" -ne "$bad" ] || [ $halted != 0 ]; then
-		echo "job: round $r reported $got of $PER_ROUND boots, $bad WRONG and $halted stopped, and the merge test's own total was ${said:-never printed}: $OUT/merge-r$r.out" >&2
-		SHORT=1
-		break
-	fi
+	for n in "${RUNS[@]}"; do
+		tag=""
+		want=$PER_ROUND
+		if [ "$n" != - ]; then
+			tag="-s$n"
+			want=${SMP_BOOTS[$n]}
+		fi
+		at=${tag:+ at -s $n}
+		# #951: a round that would start past the time, or after a SIGTERM, is
+		# not started; nor is a run of it at another count (#1030).
+		printf -v now '%(%s)T' -1
+		if [ -n "$TERMINATED" ]; then
+			STOPPED="by SIG$TERMINATED from outside, $(when "$now"), before round $r$at"
+			break 2
+		elif [ -n "$STOP_AT" ] && [ "$now" -ge "$STOP_AT" ]; then
+			STOPPED="by its time limit, $(when "$STOP_AT"), before round $r$at"
+			break 2
+		fi
+		args=(-a "$MT_ACC" ${tag:+-s "$n"} -o "$OUT/logs/r$r")
+		[ -n "$ENTRIES" ] && args+=(-e "$ENTRIES")
+		got=0
+		bad=0
+		halted=0
+		said=""
+		where=""
+		stoppable "$OUT/merge-r$r$tag.out" print round_line "$MT" "${args[@]}"
+		BOOTS=$((BOOTS + got - halted))
+		WRONG=$((WRONG + bad))
+		# #951: a stopped round reported the boots it made, the last one stopped
+		# or none, and its total, and said where it stopped; what it did not say
+		# is said in job.txt instead.
+		if [ -n "$SENT" ]; then
+			total=""
+			[ -n "$said" ] && [ "$said" -eq "$bad" ] ||
+				total="the merge test's own total was ${said:-never printed}, and $bad WRONG were read"
+			STOPPED="$WHY, in round $r$at, ${where:-where the merge test did not say}${STOPPED_BOOT:+: $STOPPED_BOOT}${KILLED:+; the merge test $KILLED}${total:+; $total}"
+			break 2
+		fi
+		# The census: a round counts only if it reported every boot it planned
+		# and its own total agrees with the lines read.  A merge test that refused
+		# to start, died, or changed the shape of its lines would otherwise pass
+		# as a short round with nothing wrong in it -- and so would one stopped
+		# by a SIGTERM this script did not send.  At a count of --smp's, what it
+		# planned is what its -C said (#1030).
+		if [ -z "$said" ] || [ "$got" -ne "$want" ] || [ "$said" -ne "$bad" ] || [ $halted != 0 ]; then
+			echo "job: round $r$at reported $got of $want boots, $bad WRONG and $halted stopped, and the merge test's own total was ${said:-never printed}: $OUT/merge-r$r$tag.out" >&2
+			SHORT=1
+			break 2
+		fi
+	done
 	DONE_ROUNDS=$r
 done
 
