@@ -63,6 +63,10 @@ on:
         description: "Merge-test rounds per job (empty: 2)"
         type: string
         required: false
+      smp:
+        description: "Merge-test processor counts, each round a run at each, e.g. 1 or 1 4 (empty: the merge test's own, four)"
+        type: string
+        required: false
       jobs:
         description: "Jobs side by side, 1 to 20 (empty: 6)"
         type: string
@@ -112,6 +116,7 @@ jobs:
       matrix: ${{ steps.plan.outputs.matrix }}
       rounds: ${{ steps.plan.outputs.rounds }}
       entries: ${{ steps.plan.outputs.entries }}
+      smp: ${{ steps.plan.outputs.smp }}
       modes: ${{ steps.plan.outputs.modes }}
       ablate: ${{ steps.plan.outputs.ablate }}
       boots: ${{ steps.plan.outputs.boots }}
@@ -135,6 +140,7 @@ jobs:
           JOBS: ${{ inputs.jobs }}
           ROUNDS: ${{ inputs.rounds }}
           ENTRIES: ${{ inputs.entries }}
+          SMP: ${{ inputs.smp }}
           MODE: ${{ inputs.mode }}
           ABLATE: ${{ inputs.ablate }}
           BOOTS: ${{ inputs.boots }}
@@ -177,6 +183,9 @@ jobs:
           case "$ENTRIES" in
           *[!0-9\ ,]*) echo "::error::entries are entry numbers, not '$ENTRIES'"; exit 1 ;;
           esac
+          case "$SMP" in
+          *[!0-9\ ,]*) echo "::error::smp is processor counts, not '$SMP'"; exit 1 ;;
+          esac
           case "$ABLATE" in
           *[!A-Za-z0-9._\ ,-]*) echo "::error::ablate names patches of ablations/, not '$ABLATE'"; exit 1 ;;
           esac
@@ -204,8 +213,8 @@ jobs:
           # asked for, so that a patch ablate.sh refuses, or more jobs than
           # patches, stops the run before the runners start.
           if [ -n "$SWEEP" ]; then
-            if [ -n "$ABLATE$ENTRIES$ROUNDS$BOOTS" ]; then
-              echo "::error::sweep boots each patch once, in place of the merge test and an A/B: leave entries, rounds, ablate and boots empty"
+            if [ -n "$ABLATE$ENTRIES$ROUNDS$BOOTS$SMP" ]; then
+              echo "::error::sweep boots each patch once, in place of the merge test and an A/B: leave entries, rounds, smp, ablate and boots empty"
               exit 1
             fi
             scripts/ci/job.sh --dry-run --no-install --sweep "$SWEEP"
@@ -213,8 +222,8 @@ jobs:
           # An A/B replaces the merge test: what it boots is its patches'
           # Run: line, so the merge test's two inputs would mean nothing.
           elif [ -n "$ABLATE" ]; then
-            if [ -n "$ENTRIES$ROUNDS" ]; then
-              echo "::error::entries and rounds choose the merge test's boots, and ablate replaces the merge test: leave them empty"
+            if [ -n "$ENTRIES$ROUNDS$SMP" ]; then
+              echo "::error::entries, rounds and smp choose the merge test's boots, and ablate replaces the merge test: leave them empty"
               exit 1
             fi
             scripts/ci/job.sh --dry-run --no-install --ablate "$ABLATE" --boots "$boots"
@@ -223,13 +232,14 @@ jobs:
               echo "::error::boots counts the boots of an A/B, and goes with ablate"
               exit 1
             fi
-            scripts/ci/job.sh --dry-run --no-install --rounds "$rounds" ${ENTRIES:+--entries "$ENTRIES"}
+            scripts/ci/job.sh --dry-run --no-install --rounds "$rounds" ${ENTRIES:+--entries "$ENTRIES"} ${SMP:+--smp "$SMP"}
           fi
           {
             echo "sha=$(git rev-parse HEAD)"
             echo "matrix=[$(seq -s, 1 "$jobs")]"
             echo "rounds=$rounds"
             echo "entries=$ENTRIES"
+            echo "smp=$SMP"
             echo "modes=$modes"
             echo "ablate=$ABLATE"
             echo "boots=$boots"
@@ -317,6 +327,7 @@ jobs:
           JOB_INDEX: ${{ matrix.job }}-${{ matrix.mode }}
           ROUNDS: ${{ needs.plan.outputs.rounds }}
           ENTRIES: ${{ needs.plan.outputs.entries }}
+          SMP: ${{ needs.plan.outputs.smp }}
           ABLATE: ${{ needs.plan.outputs.ablate }}
           BOOTS: ${{ needs.plan.outputs.boots }}
           SWEEP: ${{ needs.plan.outputs.sweep }}
@@ -335,7 +346,7 @@ jobs:
           elif [ -n "$ABLATE" ]; then
             what=(--ablate "$ABLATE" --boots "$BOOTS")
           else
-            what=(--rounds "$ROUNDS" ${ENTRIES:+--entries "$ENTRIES"})
+            what=(--rounds "$ROUNDS" ${ENTRIES:+--entries "$ENTRIES"} ${SMP:+--smp "$SMP"})
           fi
           name=campaign-job
           trap 'docker kill --signal=TERM "$name" > /dev/null 2>&1' INT TERM
@@ -364,6 +375,7 @@ jobs:
           JOB_INDEX: ${{ matrix.job }}-${{ matrix.mode }}
           ROUNDS: ${{ needs.plan.outputs.rounds }}
           ENTRIES: ${{ needs.plan.outputs.entries }}
+          SMP: ${{ needs.plan.outputs.smp }}
           ABLATE: ${{ needs.plan.outputs.ablate }}
           BOOTS: ${{ needs.plan.outputs.boots }}
           SWEEP: ${{ needs.plan.outputs.sweep }}
@@ -387,7 +399,7 @@ jobs:
           elif [ -n "$ABLATE" ]; then
             what=(--ablate "$ABLATE" --boots "$BOOTS")
           else
-            what=(--rounds "$ROUNDS" ${ENTRIES:+--entries "$ENTRIES"})
+            what=(--rounds "$ROUNDS" ${ENTRIES:+--entries "$ENTRIES"} ${SMP:+--smp "$SMP"})
           fi
           pid=""
           trap '[ -z "$pid" ] || kill -TERM "$pid" 2>/dev/null' INT TERM
