@@ -34,7 +34,7 @@
 # to #755 -- so the script refuses to run until each entry of grub.cfg is in
 # exactly one list and each list names only entries grub.cfg has (lists_cover).
 #
-# Usage:  scripts/merge-test-x86_64.sh [-a tcg|kvm|both] [-s SMP] [-o DIR] [-e "N ..."] [-G] [-L] [-P]
+# Usage:  scripts/merge-test-x86_64.sh [-a tcg|kvm|both] [-s SMP] [-o DIR] [-e "N ..."] [-G] [-L] [-P] [-C]
 #   -a  accelerator(s), default both     -s  processors, default 4
 #       (where two lines are then one boot -- -s 1 makes fourteen entries'
 #       line without a count their "- 1" line -- it is booted once, and said)
@@ -50,6 +50,10 @@
 #   -P  only ask whether every patch of ablations/ still applies to this tree,
 #       and whether the sweep of every patch plans (#975), and say so: 0 if
 #       both, 1 if not (#769).  A whole run asks them too
+#   -C  only say how many boots a run makes at -s, an accelerator, of the
+#       entries -e names or of all, and boot none: 2 if two lines would write
+#       one name.  ci/job.sh counts a round from it when it asks a count of
+#       its own, at which lines can be one boot (#1030)
 # UROS_BUILD_DIR is passed through to run-x86_64.sh, so a build other than the
 # default is tested the same way; its char build, which the entries marked @char
 # boot, is that build's path with -char after it (#765).  A run that refuses to
@@ -77,7 +81,8 @@ ONLY=""
 STUB="-s"	# every run with the gdb stub: a run cut short is walked before it is killed (#526); -G turns it off
 LISTS_ONLY=0
 PATCHES_ONLY=0
-while getopts "a:s:o:e:GLP" o; do
+COUNT_ONLY=0
+while getopts "a:s:o:e:GLPC" o; do
 	case $o in
 	a) ACC=$OPTARG ;;
 	s) SMP=$OPTARG ;;
@@ -86,6 +91,7 @@ while getopts "a:s:o:e:GLP" o; do
 	G) STUB="" ;;
 	L) LISTS_ONLY=1 ;;
 	P) PATCHES_ONLY=1 ;;
+	C) COUNT_ONLY=1 ;;
 	*) sed -n '/^# Usage:/,/^# judged wrong/p' "$0"; exit 2 ;;
 	esac
 done
@@ -494,6 +500,19 @@ if [ $PATCHES_ONLY = 1 ]; then
 	echo "$SWEEP_SAID"
 	[ $src -le $rc ] || rc=$src
 	exit $rc
+fi
+# #1030: how many boots a run makes at -s, without booting any.  ci/job.sh
+# counts a round from it at a count of its own: at -s 1 fourteen entries' line
+# without a count and their "- 1" line are one boot (#776), and a round counted
+# as lines times accelerators would come out short.
+if [ $COUNT_ONLY = 1 ]; then
+	plan_boots "$SMP" "$ONLY"
+	if [ ${#CLASH[@]} -gt 0 ]; then
+		printf 'merge-test: %s -- run them at another -s, or give one a last option of its own (#776)\n' "${CLASH[@]}" >&2
+		exit 2
+	fi
+	echo "merge-test: plan: ${#PLAN[@]} boots an accelerator at -smp $SMP"
+	exit 0
 fi
 # #951: a run sent SIGTERM stops the boot it is running, says so of that boot
 # in a verdict line whose result is "stopped", starts no other, prints its
