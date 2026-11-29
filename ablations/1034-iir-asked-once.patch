@@ -1,0 +1,34 @@
+Kind: ablation
+Issue: #1034
+Takes out: IIR asked again after a pass that received -- uart_irq_handler() asks IIR once, first, and makes one pass, so that a byte that came in after the pass's last look at LSR while THRI held IRQ 4 high is never delivered: IIR named a byte in, which outranks THRI and left it pending, and nothing lowers INTR again
+Accel: tcg
+Script: scripts/uart-irq-model.sh
+Expect: uart_irq_model: WRONG
+Note: a host test, src/tests/uart_irq_model, built by each arm and booting nothing; Accel: tcg is only what ablate.sh writes on the rows, and the script does not read the --kvm it would pass.  No boot catches this: three widens tried on 29/11 did not open its window, and one that held every call 20 ms before it asked IIR stopped the fixed tree's sessions too.  Read first by hand on pavillion, 29/11: WRONG in 80 of 1954 scenarios, the fixed tree passing all.
+
+diff --git a/uros/src/servers/char_server/modules/uart.c b/uros/src/servers/char_server/modules/uart.c
+index 72fa109a..5a20ddb6 100644
+--- a/uros/src/servers/char_server/modules/uart.c
++++ b/uros/src/servers/char_server/modules/uart.c
+@@ -788,18 +788,10 @@ uart_irq_handler(void *arg)
+ 	struct uart_priv *p = arg;
+ 	unsigned int	  passes;
+ 
+-	for (passes = 1; ; passes++) {
+-		uint8_t	iir = uart_in(UART_IIR);
+-		int	rx = !(iir & IIR_NO_INT) && (iir & IIR_ID) != IIR_THRI;
++	uint8_t	iir = uart_in(UART_IIR);
+ 
+-		uart_drain(p, 1, rx);
+-		if (!rx)
+-			break;
+-		if (passes == UART_IRQ_PASSES) {
+-			(void)char_core_irq_again(UART_IRQ);
+-			break;
+-		}
+-	}
++	(void)passes;
++	uart_drain(p, 1, !(iir & IIR_NO_INT) && (iir & IIR_ID) != IIR_THRI);
+ }
+ 
+ /* ============================================================
