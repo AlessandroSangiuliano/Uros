@@ -213,6 +213,7 @@ main(int argc, char **argv)
 	chr_u32_t		dev_id = 0;
 	kern_return_t		kr;
 	int			result = 0;
+	int			written = 0;	/* #1032: bytes the tty took */
 	int			passed = 0, arms = 0;
 	char			out[64];
 	char			in[CHR_BUF_MAX];
@@ -298,18 +299,21 @@ main(int argc, char **argv)
 	arms++;
 	strcpy(out, "char_test: [1] this line left through char_server\r\n");
 	result = 0;
+	written = 0;
 	kr = char_tty_write(char_port, (const char *)&tok,
 			    (mach_msg_type_number_t)sizeof(tok), dev_id, 0,
 			    out, (mach_msg_type_number_t)strlen(out),
-			    &result);
-	if (kr == KERN_SUCCESS && result == CHR_OK) {
+			    &result, &written);
+	if (kr == KERN_SUCCESS && result == CHR_OK
+	    && written == (int)strlen(out)) {
 		printf("char_test: [1] tty_write accepted %u bytes — the line "
 		       "above this one is what came out of the port\n",
 		       (unsigned)strlen(out));
 		passed++;
 	} else {
-		printf("char_test: [1] WRONG — tty_write kr=%d result=%d\n",
-		       (int)kr, result);
+		printf("char_test: [1] WRONG — tty_write kr=%d result=%d, "
+		       "%d of %u bytes taken\n", (int)kr, result, written,
+		       (unsigned)strlen(out));
 	}
 
 	/*
@@ -491,9 +495,10 @@ main(int argc, char **argv)
 	 * yields and the 1280 ms, both.
 	 *
 	 * 🔴 WHAT CAME OUT IS THE ARM, as in [1]: the harness asks for the fourth
-	 * line's end, ARM4_END.  tty_write's answer cannot say it -- char_server
-	 * answers CHR_OK whatever uart.so said of the write -- so the count below
-	 * says only that the four were answered.  A line ends each write, so the
+	 * line's end, ARM4_END.  And since #1032 the answer says it too: each
+	 * write must be answered CHR_OK with all its bytes taken, and one that
+	 * uart.so cut short is answered CHR_ERR_DROPPED with the bytes it took,
+	 * which this arm calls WRONG itself.  A line ends each write, so the
 	 * kernel's lines can fall between these but not inside one.
 	 */
 	arms++;
@@ -515,24 +520,32 @@ main(int argc, char **argv)
 				       tail);
 			line[sizeof line - 2] = '\r';
 			line[sizeof line - 1] = '\n';
+			written = 0;
 			kr = char_tty_write(char_port, (const char *)&tok,
 					    (mach_msg_type_number_t)sizeof(tok),
 					    dev_id, 0, line,
 					    (mach_msg_type_number_t)sizeof line,
-					    &result);
-			if (kr != KERN_SUCCESS || result != CHR_OK)
+					    &result, &written);
+			if (kr != KERN_SUCCESS || result != CHR_OK
+			    || written != (int)sizeof line)
 				break;
 		}
 		if (w > ARM4_WRITES) {
-			printf("char_test: [4] tty_write answered the %d writes "
-			       "of %u bytes — the fourth line above ends as "
-			       "the harness asks if none of its bytes was "
+			printf("char_test: [4] tty_write took the %d writes "
+			       "of %u bytes whole — the fourth line above ends "
+			       "as the harness asks if none of its bytes was "
 			       "dropped\n", ARM4_WRITES, (unsigned)CHR_BUF_MAX);
 			passed++;
+		} else if (kr == KERN_SUCCESS && result == CHR_ERR_DROPPED) {
+			printf("char_test: [4] WRONG — write %d of %d was cut "
+			       "short: %d of %u bytes taken and the rest "
+			       "dropped, as tty_write answered (#1032)\n", w,
+			       ARM4_WRITES, written, (unsigned)CHR_BUF_MAX);
 		} else {
 			printf("char_test: [4] WRONG — tty_write %d of %d: "
-			       "kr=%d result=%d\n", w, ARM4_WRITES, (int)kr,
-			       result);
+			       "kr=%d result=%d, %d of %u bytes taken\n", w,
+			       ARM4_WRITES, (int)kr, result, written,
+			       (unsigned)CHR_BUF_MAX);
 		}
 	}
 
