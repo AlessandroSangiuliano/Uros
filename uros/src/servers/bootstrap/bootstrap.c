@@ -1931,7 +1931,14 @@ parse_config_file(char *conf, size_t size)
 	    if ((sp->flags & SERVER_DATA_F) == 0)
 		continue;
 	    s = *sp;
-	    for (spp = sp; spp < datadev; spp++)
+	    /*
+	     * #1005: up to the slot `s' takes, datadev - 1.  To datadev the
+	     * shift read one struct past the array at the first move, where
+	     * datadev is &servers[nservers]: overwritten at once by `s', so
+	     * nothing wrong was kept, but read outside the allocation, a fault
+	     * if the array ends a page.
+	     */
+	    for (spp = sp; spp < datadev - 1; spp++)
 		*spp = *(spp + 1);
 	    *--datadev = s;
 	    ndatadev++;
