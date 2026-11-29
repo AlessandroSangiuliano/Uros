@@ -1,0 +1,29 @@
+Kind: widen
+Issue: #1045
+Holds open: [16]'s first count -- a receive right made after the three traps and before the second listing, and destroyed after it, so that a name comes during the count and is gone 3 s on, as a send right did at four processors under KVM on GitHub's runners.  On a good tree the arm counts again and passes on the second count
+Run: --entry 14 600 -smp 1
+Premise: act_test: \[widen\] \[16\] a name passes through the first count
+
+diff --git a/uros/src/tests/act_test/act_test.c b/uros/src/tests/act_test/act_test.c
+index 03649f9f4..0d6a129f8 100644
+--- a/uros/src/tests/act_test/act_test.c
++++ b/uros/src/tests/act_test/act_test.c
+@@ -7133,7 +7133,18 @@ arm_sixteen_try(int try, vm_address_t ro, int stated,
+ 	    : KERN_FAILURE;
+ 	codes[2] = syscall_task_create(me, 0, 0, FALSE, (mach_port_t *) ro);
+ 
++	/* The widen (#1045): on the first count, a name passes through. */
++	mach_port_t w_name = MACH_PORT_NULL;
++	if (try == 1 && mach_port_allocate(me, MACH_PORT_RIGHT_RECEIVE, &w_name)
++	    == KERN_SUCCESS)
++		printf("act_test: [widen] [16] a name passes through the first "
++		       "count: 0x%x, made before it ends and gone after (#1045)\n",
++		       w_name);
++
+ 	kr = a16_list_take(&a);
++	if (w_name != MACH_PORT_NULL)
++		(void) mach_port_mod_refs(me, w_name, MACH_PORT_RIGHT_RECEIVE,
++					  -1);
+ 	if (kr != KERN_SUCCESS) {
+ 		printf("act_test: [16] mach_port_names after (%d) — WRONG\n",
+ 		       kr);
