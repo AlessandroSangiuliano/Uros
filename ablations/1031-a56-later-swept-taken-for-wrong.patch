@@ -1,0 +1,27 @@
+Kind: ablation
+Issue: #1031
+Over: 1031-widen-a56-later-held.patch
+Takes out: [56]'s reading of the capability it asks for past the deadline as swept by its own, its deadline past by the clock when its revocation is answered as revoked -- over the widen, which holds that capability past its lifetime, [56] must say WRONG on the revocation's 2405, as it did on GitHub's runners in run 46251932188
+Run: --entry 14 600 -smp 4
+Expect: cap_test: \[56\] WRONG .* past the deadline one more capability asked for and revoked: 2405
+
+diff --git a/uros/src/tests/cap_test/cap_test.c b/uros/src/tests/cap_test/cap_test.c
+--- a/uros/src/tests/cap_test/cap_test.c
++++ b/uros/src/tests/cap_test/cap_test.c
+@@ -2125,15 +2125,7 @@
+      * task off its processor longer than the lifetime moves the clock past
+      * it, and the waiter is right to revoke.  The round asks again.
+      */
+-    if (kr == CAP_ERR_REVOKED) {
+-        uint64_t then = ct50_now(clk);
+-
+-        if (then != 0 && then >= later.expires) {
+-            r->later_swept = r->late = 1;
+-            slow = 1;
+-            kr = KERN_SUCCESS;
+-        }
+-    }
++    (void)later.expires;
+     k2 = ct_census(&c2);
+     left = CT_GREW(c0.kernel, c2.kernel);
+ 

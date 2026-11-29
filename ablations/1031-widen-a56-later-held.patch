@@ -1,0 +1,22 @@
+Kind: widen
+Issue: #1031
+Holds open: the time between [56]'s request for the capability it asks for past the deadline and its revocation, its lifetime and 300 ms by a timed wait, so that cap_server's waiter sweeps it first -- what a runner holding the task off its processor did in run 46251932188, job 3, entry 36.  On a good tree [56] takes the round as too slow, asks again, and says NOT ASKED
+Run: --entry 14 600 -smp 4
+Premise: cap_test: \[widen\] \[56\] holds the capability asked for past the deadline [0-9]+ ms before revoking it
+
+diff --git a/uros/src/tests/cap_test/cap_test.c b/uros/src/tests/cap_test/cap_test.c
+index ec8377bd2..7b73e8dc8 100644
+--- a/uros/src/tests/cap_test/cap_test.c
++++ b/uros/src/tests/cap_test/cap_test.c
+@@ -2112,6 +2112,11 @@ ct56_round(mach_port_t clk, unsigned int ms, struct ct56_round *r)
+              ++waits < (ms + 20000u) / 20);
+     memset(&later, 0, sizeof(later));
+     kr = cap_request(RESOURCE_BLK_DEVICE, CT56_ID, CAP_OP_BLK_READ, ms, &later);
++    if (kr == KERN_SUCCESS) {
++        ct_line("cap_test: [widen] [56] holds the capability asked for past the "
++                "deadline %u ms before revoking it (#1031)\n", ms + 300u);
++        (void)thread_switch(MACH_PORT_NULL, SWITCH_OPTION_WAIT, ms + 300u);
++    }
+     if (kr == KERN_SUCCESS)
+         kr = cap_revoke(later.cap_id);
+     /*
