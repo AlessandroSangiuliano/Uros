@@ -51,12 +51,11 @@ function(uros_add_libmach_core LIB_SOURCES)
     "/ctype\\.c$"
     "/getenv\\.c$"
     "/sleep\\.c$"
-    # string family (musl src/string/) — both the consolidated
-    # sa_string.c and the per-function .c files
+    # string family (musl src/string/): sa_string.c, the one copy of
+    # strcat, strcmp, strcpy, strlen, strncat, strncmp and strncpy (#1041),
+    # and strspn.c
     "/sa_string\\.c$"
-    "/strcat\\.c$"   "/strcmp\\.c$"   "/strcpy\\.c$"
-    "/strlen\\.c$"   "/strspn\\.c$"
-    "/strncat\\.c$"  "/strncmp\\.c$"  "/strncpy\\.c$"
+    "/strspn\\.c$"
     "/strlcat\\.c$"  "/strlcpy\\.c$"
     # numeric conversion (musl src/stdlib/strto*.c)
     "/strtol\\.c$"   "/strtoul\\.c$"
