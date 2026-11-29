@@ -224,7 +224,7 @@ int  hal_registry_set_sizes(unsigned int bus, unsigned int slot,
  * Safe to call repeatedly — the registry de-duplicates by BDF.
  */
 void hal_run_discovery(void);
-/* #964's clock, the capability clock asked for once: 0, or -1 with none. */
+/* #964's clock, the capability clock: 0, or the kern_return_t that failed. */
 int hal_now(tvalspec_t *t);
 int  hal_registry_count(void);
 const struct hal_device_info *hal_registry_get(unsigned int bus,

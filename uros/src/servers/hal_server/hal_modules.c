@@ -50,6 +50,7 @@
 #include <mach/bootstrap.h>
 #include <mach/clock.h>			/* how long a chora lived, #964 */
 #include <mach/clock_types.h>		/* URMACH_CAP_CLOCK, time since boot */
+#include <mach/mach_traps.h>		/* mach_host_self(), for the clock (#1040) */
 #include <mach/thread_switch.h>		/* a restart's delay, #964 */
 #include <pthread.h>
 #include <stdio.h>
@@ -286,28 +287,44 @@ module_give(mach_port_t task, vm_offset_t data, mach_msg_type_number_t len,
 }
 
 /*
- * #964: the clock a chora's life is measured by, asked for once.  -1 when
- * there is none: every death then counts as one that came soon.  #1040: and
- * a rescan's length, said on its line (hal_run_discovery()).
+ * #964: the clock a chora's life is measured by; with none, every death
+ * counts as one that came soon.  #1040: and a rescan's length, said on its
+ * line (hal_run_discovery()).  Answers 0, or what failed: the clock service
+ * asked of the host, which is asked again at the next call rather than taken
+ * for absent for good, or the read.
  */
 int
 hal_now(tvalspec_t *t)
 {
 	static mach_port_t	clk = MACH_PORT_NULL;
-	static int		asked;
+	kern_return_t		kr;
 
-	if (!asked) {
-		asked = 1;
-		if (host_get_clock_service(host_port, URMACH_CAP_CLOCK, &clk)
-		    != KERN_SUCCESS)
+	t->tv_sec = 0;
+	t->tv_nsec = 0;
+	if (clk == MACH_PORT_NULL) {
+		/*
+		 * #1040: of mach_host_self(), which every task has.  It was
+		 * asked of host_port, the privileged port bootstrap_ports()
+		 * answers, which is not the HAL's: the request went to no port
+		 * (0x10000003, MACH_SEND_INVALID_DEST), the clock never
+		 * answered, and every chora's death counted as one that came
+		 * soon.  A clock asks for no privilege.
+		 */
+		mach_port_t host = mach_host_self();
+
+		kr = host_get_clock_service(host, URMACH_CAP_CLOCK, &clk);
+		(void)mach_port_deallocate(mach_task_self(), host);
+		if (kr != KERN_SUCCESS) {
 			clk = MACH_PORT_NULL;
+			return kr;
+		}
 	}
-	if (clk == MACH_PORT_NULL || clock_get_time(clk, t) != KERN_SUCCESS) {
+	kr = clock_get_time(clk, t);
+	if (kr != KERN_SUCCESS) {
 		t->tv_sec = 0;
 		t->tv_nsec = 0;
-		return -1;
 	}
-	return 0;
+	return kr;
 }
 
 /*
