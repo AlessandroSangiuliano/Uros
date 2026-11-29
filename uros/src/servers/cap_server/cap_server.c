@@ -365,6 +365,28 @@ cap_deadline(unsigned int lifetime_ms, uint64_t ceiling, uint64_t *out)
     return 0;
 }
 
+/*
+ * #1031: the deadline written again just before the reply, and the token
+ * signed with it.  The first one was written before the console line, and a
+ * line can hold this loop longer than a lifetime: under TCG on GitHub's
+ * runners one held it 189 ms of a capability's 300, and one held it past a
+ * capability's 1000 ms, which the sweep then revoked before its asker had it.
+ * So nothing that can wait is left between this and the reply, and a lifetime
+ * counts from when its asker is handed the capability.  Should the clock not
+ * answer now, the first deadline stands: read a moment before, it is earlier,
+ * never later.
+ */
+static void
+cap_deadline_at_reply(struct uros_cap *t, unsigned int lifetime_ms,
+                      uint64_t ceiling)
+{
+    uint64_t expires;
+
+    if (lifetime_ms != 0 && cap_deadline(lifetime_ms, ceiling, &expires) == 0)
+        t->expires = expires;
+    cap_sign(t);
+}
+
 /* Is the token past its deadline?  One that cannot be read against is. */
 static kern_return_t
 cap_expired(const struct uros_cap *t)
@@ -572,8 +594,6 @@ cap_acquire(mach_port_t             server,
     t->first_child_cap_id = 0;
     t->next_sibling_cap_id = 0;
 
-    cap_sign(t);
-
     /*
      * #599: who it was issued to -- the per-task port the request came in
      * on -- so that only that task, or one its capability descends from,
@@ -584,16 +604,17 @@ cap_acquire(mach_port_t             server,
     e->slot   = cap_manifest_table_slot_id(g_request_local_port);
     e->lender = cap_watch_hold_slot(g_request_local_port);	/* #983 */
     e->owner  = cap_watch_hold(cap_watch_of_identity(g_request_sender));
-    cap_table_insert(e);
-    cap_expiry_note(t->expires);		/* #747 */
-
-    memcpy(token, t, sizeof(*t));
-    *token_len = (mach_msg_type_number_t)sizeof(*t);
 
     printf("cap: acquired id=%llu rtype=%u rid=%llu ops=0x%llx\n",
            (unsigned long long)t->cap_id, resource_type,
            (unsigned long long)resource_id,
            (unsigned long long)ops);
+    cap_deadline_at_reply(t, lifetime_ms, 0);	/* #1031 */
+    cap_table_insert(e);
+    cap_expiry_note(t->expires);		/* #747 */
+
+    memcpy(token, t, sizeof(*t));
+    *token_len = (mach_msg_type_number_t)sizeof(*t);
     return KERN_SUCCESS;
 }
 
@@ -660,11 +681,18 @@ cap_derive_to(cap_token_t            parent_buf,
     t->first_child_cap_id  = 0;
     t->next_sibling_cap_id = parent_entry->token.first_child_cap_id;
 
-    cap_sign(t);
     e->slot   = cap_manifest_table_slot_id(g_request_local_port); /* #599, #1008 */
     e->lender = cap_watch_hold_slot(g_request_local_port);	/* #983 */
     e->owner  = cap_watch_hold(watch != NULL ? watch
                                              : cap_watch_of_identity(owner));
+
+    printf("cap: derived id=%llu from parent=%llu ops=0x%llx depth=%u "
+           "for 0x%llx\n",
+           (unsigned long long)t->cap_id,
+           (unsigned long long)parent.cap_id,
+           (unsigned long long)reduced_ops,
+           t->depth, (unsigned long long)owner);
+    cap_deadline_at_reply(t, lifetime_ms, parent.expires);	/* #1031 */
     cap_table_insert(e);
     cap_expiry_note(t->expires);		/* #747 */
 
@@ -675,13 +703,6 @@ cap_derive_to(cap_token_t            parent_buf,
 
     memcpy(child_buf, t, sizeof(*t));
     *child_len = (mach_msg_type_number_t)sizeof(*t);
-
-    printf("cap: derived id=%llu from parent=%llu ops=0x%llx depth=%u "
-           "for 0x%llx\n",
-           (unsigned long long)t->cap_id,
-           (unsigned long long)parent.cap_id,
-           (unsigned long long)reduced_ops,
-           t->depth, (unsigned long long)owner);
     return KERN_SUCCESS;
 }
 

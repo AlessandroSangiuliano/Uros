@@ -6,9 +6,10 @@ Run: --entry 14 600 -smp 4
 Expect: cap_test: \[62\] WRONG
 
 diff --git a/uros/src/servers/cap_server/cap_server.c b/uros/src/servers/cap_server/cap_server.c
+index 6809e844..fec03739 100644
 --- a/uros/src/servers/cap_server/cap_server.c
 +++ b/uros/src/servers/cap_server/cap_server.c
-@@ -581,7 +581,7 @@
+@@ -601,7 +601,7 @@ cap_acquire(mach_port_t             server,
       * could revoke any capability.  #1008: by the slot's number, which is
       * never given again, and not by the port's name, which is.
       */
@@ -16,17 +17,17 @@ diff --git a/uros/src/servers/cap_server/cap_server.c b/uros/src/servers/cap_ser
 +    e->slot   = g_request_local_port;
      e->lender = cap_watch_hold_slot(g_request_local_port);	/* #983 */
      e->owner  = cap_watch_hold(cap_watch_of_identity(g_request_sender));
-     cap_table_insert(e);
-@@ -661,7 +661,7 @@
+ 
+@@ -681,7 +681,7 @@ cap_derive_to(cap_token_t            parent_buf,
+     t->first_child_cap_id  = 0;
      t->next_sibling_cap_id = parent_entry->token.first_child_cap_id;
  
-     cap_sign(t);
 -    e->slot   = cap_manifest_table_slot_id(g_request_local_port); /* #599, #1008 */
 +    e->slot   = g_request_local_port; /* #599, #1008 */
      e->lender = cap_watch_hold_slot(g_request_local_port);	/* #983 */
      e->owner  = cap_watch_hold(watch != NULL ? watch
                                               : cap_watch_of_identity(owner));
-@@ -769,7 +769,7 @@
+@@ -790,7 +790,7 @@ cap_derive_for(mach_port_t             server,
  static int
  cap_revoke_authorised(const struct cap_entry *e)
  {

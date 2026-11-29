@@ -2272,6 +2272,79 @@ a_forgotten_child_leaves_the_list(void)
 }
 
 /*
+ * Test [64]: a lifetime counts from when its asker has the capability (#1031).
+ *
+ * cap_server wrote a capability's deadline before its console line and
+ * replied after it, and a line can hold its loop: under TCG on GitHub's
+ * runners one held it 189 ms of a capability's 300, which [54] then found
+ * expired, and one held it past a capability's 1000 ms, which cap_server's
+ * own sweep revoked before its asker had it ([56], #1031).  So the deadline a
+ * token carries, read against the clock it is written on as soon as the
+ * token is had, must leave the whole lifetime, within CT64_SLACK_MS: the reply
+ * and one reading of the clock.  [50] cannot see it: the deadline it reads
+ * falls between its two readings whatever held the reply.
+ */
+#define CT64_ID		0x1031ULL
+#define CT64_MS		1000u
+#define CT64_ROUNDS	8
+#define CT64_SLACK_MS	100u
+
+static int
+a_lifetime_counts_from_the_reply(void)
+{
+    mach_port_t     host = mach_host_self(), clk = MACH_PORT_NULL;
+    kern_return_t   kr;
+    struct uros_cap t;
+    uint64_t        now, left, least = 0, most = 0;
+    int             i;
+
+    kr = host_get_clock_service(host, URMACH_CAP_CLOCK, &clk);
+    (void)mach_port_deallocate(mach_task_self(), host);
+    if (kr != KERN_SUCCESS) {
+        printf("cap_test: [64] WRONG — the capability clock could not be "
+               "asked for: %d (#1031)\n", (int)kr);
+        return 0;
+    }
+    for (i = 0; i < CT64_ROUNDS; i++) {
+        memset(&t, 0, sizeof(t));
+        kr = cap_request(RESOURCE_BLK_DEVICE, CT64_ID, CAP_OP_BLK_READ,
+                         CT64_MS, &t);
+        now = ct50_now(clk);
+        if (kr != KERN_SUCCESS || now == 0) {
+            printf("cap_test: [64] WRONG — round %d: the request answered "
+                   "%d, and the clock %s (#1031)\n", i, (int)kr,
+                   now != 0 ? "was read" : "could not be read");
+            (void)mach_port_deallocate(mach_task_self(), clk);
+            return 0;
+        }
+        left = t.expires > now ? t.expires - now : 0;
+        if (i == 0 || left < least)
+            least = left;
+        if (i == 0 || left > most)
+            most = left;
+        (void)cap_revoke(t.cap_id);
+    }
+    (void)mach_port_deallocate(mach_task_self(), clk);
+    if (least + (uint64_t)CT64_SLACK_MS * 1000000ULL <
+        (uint64_t)CT64_MS * 1000000ULL ||
+        most > (uint64_t)CT64_MS * 1000000ULL) {
+        printf("cap_test: [64] WRONG — %d capabilities asked for with %u ms "
+               "had %llu to %llu ms left when their asker had them, where "
+               "each must have its lifetime, within %u ms: the deadline was "
+               "written before what held the reply (#1031)\n", CT64_ROUNDS,
+               CT64_MS, (unsigned long long)(least / 1000000ULL),
+               (unsigned long long)(most / 1000000ULL), CT64_SLACK_MS);
+        return 0;
+    }
+    printf("cap_test: [64] %d capabilities asked for with %u ms had %llu to "
+           "%llu ms left when their asker had them: a lifetime counts from "
+           "the reply (#1031)\n", CT64_ROUNDS, CT64_MS,
+           (unsigned long long)(least / 1000000ULL),
+           (unsigned long long)(most / 1000000ULL));
+    return 1;
+}
+
+/*
  * ── A capability ends with its lender (#983) ──────────────────────────────
  *
  * When a task dies, cap_server revokes and forgets what was asked for on its
@@ -7833,6 +7906,9 @@ main(int argc, char **argv)
     if (!a_revocation_is_kept_until_its_deadline())
         pass = 0;
     if (!a_forgotten_child_leaves_the_list())
+        pass = 0;
+    /* #1031: a lifetime counts from the reply, whatever held it. */
+    if (!a_lifetime_counts_from_the_reply())
         pass = 0;
     /* #983: a capability ends with its lender, and with its owner. */
     if (!a_tasks_death_ends_what_was_asked_on_its_port_and_lent_to_it())
