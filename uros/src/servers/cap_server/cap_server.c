@@ -2046,16 +2046,26 @@ cap_verify(mach_port_t             server,
  * #983: and how many tasks this server watches the deaths of, so that a test
  * sees the watches go with what they were for; and how many revocations it
  * told no subscriber of, their owner dead (cap_revoke_tell()).
+ * #1035: and how many of the watches were made for the family of the slot
+ * the census is asked on, which only that family's tasks make: none on a
+ * port that is no slot's.
  */
 kern_return_t
 cap_census(mach_port_t server, natural_t *entries, natural_t *issued,
-           natural_t *watches, natural_t *untold)
+           natural_t *watches, natural_t *untold, natural_t *family_watches)
 {
+    uint64_t          family = cap_manifest_table_family_of(g_request_local_port);
+    struct cap_watch *w;
+
     (void)server;
     *entries = (natural_t)cap_table_count();
     *issued  = (natural_t)cap_table_issued_count();
     *watches = (natural_t)cap_watch_count;
     *untold  = cap_untold;		/* #983 */
+    *family_watches = 0;
+    for (w = cap_watches; family != 0 && w != NULL; w = w->next)
+        if (w->family == family)
+            (*family_watches)++;
     return KERN_SUCCESS;
 }
 

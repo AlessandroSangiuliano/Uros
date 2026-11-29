@@ -1669,13 +1669,15 @@ a_handle_ends_with_its_deadline(mach_port_t part_port, const char *name)
  */
 struct ct_census {
     natural_t kernel, dated, server, issued, watches, untold;
+    natural_t family;			/* this task's family's watches (#1035) */
 };
 
 static kern_return_t
 ct_census(struct ct_census *c)
 {
     kern_return_t kr = mig_cap_census(cap_server_port(), &c->server,
-                                      &c->issued, &c->watches, &c->untold);
+                                      &c->issued, &c->watches, &c->untold,
+                                      &c->family);
 
     if (kr == KERN_SUCCESS)
         kr = urmach_cap_census(&c->kernel, &c->dated);
