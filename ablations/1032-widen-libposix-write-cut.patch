@@ -1,0 +1,124 @@
+Kind: widen
+Issue: #1032
+Holds open: a write(2) on a tty that uart.so cuts short -- fork_tty_test, which writes through libposix-uros on the /dev/tty it opens from ush's session, gets an arm [w] from this patch: its write [w1] of 115 bytes uart.so takes up to the end of the first line, 73, and its write [w2] not at all, as uart.so drops the rest of a write once its transmit ring has stayed full through its wait (#551), without the wait.  [w] asks that write() answer 73, the short count POSIX gives a write cut short, and then -1 with EIO.  The cut is keyed on the writes' first bytes, so nothing else is cut
+Premise: uart: \[widen\] fork_tty_test's write \[w1\] is cut
+Note: [w] counts among fork_tty_test's arms, and the patch has ush-x86_64.py wait for "2 of 2 arms passed", so that a [w] that fails stops the session there and its WRONG line is in what the script prints, where ablate.sh reads an Expect of a Script: run.  The arms' build must be a ush build: UROS_ABLATE_REF_BUILD names one.
+
+diff --git a/scripts/ush-x86_64.py b/scripts/ush-x86_64.py
+index ca7d76bf..e5fbce9a 100755
+--- a/scripts/ush-x86_64.py
++++ b/scripts/ush-x86_64.py
+@@ -59,7 +59,7 @@ COMMANDS = (
+     # the echo of the command cannot pass for.
+     ("/fork_tty_test",
+      "fork_tty_test: the child's line, on the terminal it inherited (#948)",
+-     "fork_tty_test: 1 of 1 arms passed"),
++     "fork_tty_test: 2 of 2 arms passed"),
+     # #904: a | b, the shell's pipe between two programs it exec'd.  The
+     # reader's own count, of the writer's 200 lines, and end of file once the
+     # writer and the shell have both let the write end go.
+diff --git a/uros/src/servers/char_server/modules/uart.c b/uros/src/servers/char_server/modules/uart.c
+index 388eeed2..d347ea94 100644
+--- a/uros/src/servers/char_server/modules/uart.c
++++ b/uros/src/servers/char_server/modules/uart.c
+@@ -1117,17 +1117,45 @@ uart_tx_unlock(struct uart_priv *p)
+ 		       "the edge that used to be lost (#538)\n");
+ }
+ 
++/* The widen (#1032): fork_tty_test's write [w1] is taken up to the end of its
++ * first line and the rest dropped, and its write [w2] not at all, as a ring
++ * that stayed full through its wait drops them -- without the wait. */
++static size_t
++uart_1032_cut_ftt(const char *buf, size_t len)
++{
++	static const char	w1[] = "fork_tty_test: [w1] ";
++	static const char	w2[] = "fork_tty_test: [w2] ";
++	size_t			k;
++
++	if (len >= sizeof w2 - 1 && memcmp(buf, w2, sizeof w2 - 1) == 0)
++		return 0;
++	if (len < sizeof w1 - 1 || memcmp(buf, w1, sizeof w1 - 1) != 0)
++		return len;
++	for (k = 0; k < len; k++)
++		if (buf[k] == '\n')
++			return k + 1;
++	return len;
++}
++
+ static size_t
+ uart_tty_write(void *priv, const char *buf, size_t len)
+ {
+ 	struct uart_priv *p = priv;
+ 	size_t i;
++	size_t cut = uart_1032_cut_ftt(buf, len);
+ 
+ 	if (!p->tx_lock_ready)
+ 		return 0;
+ 	(void)pthread_mutex_lock(&p->tx_lock);
+ 
+ 	for (i = 0; i < len; i++) {
++		if (i == cut) {
++			printf("uart: [widen] fork_tty_test's write [w%c] is cut, "
++			       "%u of %u bytes taken (#1032)\n", buf[17],
++			       (unsigned)cut, (unsigned)len);
++			p->tx_drops += (uint32_t)(len - i);
++			break;
++		}
+ 		if (((p->tx_head + 1u) & UART_TX_RING_MASK) == p->tx_tail
+ 		    && !uart_tx_wait_ring(p)) {
+ 			/*
+diff --git a/uros/src/tests/fork_tty_test/fork_tty_test.c b/uros/src/tests/fork_tty_test/fork_tty_test.c
+index e1fe5371..8277cce8 100644
+--- a/uros/src/tests/fork_tty_test/fork_tty_test.c
++++ b/uros/src/tests/fork_tty_test/fork_tty_test.c
+@@ -30,6 +30,7 @@
+ #include <fcntl.h>
+ #include <signal.h>
+ #include <stdio.h>
++#include <string.h>
+ #include <sys/wait.h>
+ #include <time.h>
+ #include <unistd.h>
+@@ -143,7 +144,41 @@ main(void)
+ 		       "terminal fd %d it inherited was answered errno %d, where "
+ 		       "it must take the whole line (#948)\n", fd, s);
+ 	}
+-	printf("fork_tty_test: %d of 1 arms passed\n", passed);
++	/*
++	 * [w] WRITE CUT SHORT (#1032), and only under the widen that adds it:
++	 * uart.so takes the first write up to the end of its first line and none
++	 * of the second, and write() must answer the short count, then EIO.
++	 */
++	{
++		static const char w1[] = "fork_tty_test: [w1] this line is what "
++					 "uart.so takes of the write (#1032)\n"
++					 "fork_tty_test: [w1] and this one it "
++					 "drops\n";
++		static const char w2[] = "fork_tty_test: [w2] uart.so takes none "
++					 "of this write (#1032)\n";
++		size_t	k = (size_t)(strchr(w1, '\n') - w1) + 1;
++		ssize_t	r1, r2;
++		int	e2;
++
++		(void)fflush(stdout);
++		r1 = write(fd, w1, sizeof w1 - 1);
++		errno = 0;
++		r2 = write(fd, w2, sizeof w2 - 1);
++		e2 = errno;
++		if (r1 == (ssize_t)k && r2 == -1 && e2 == EIO) {
++			passed++;
++			printf("fork_tty_test: [w] write() answered %d of %u bytes, "
++			       "the short count uart.so took, and EIO for a write "
++			       "it took none of (#1032)\n", (int)r1,
++			       (unsigned)(sizeof w1 - 1));
++		} else {
++			printf("fork_tty_test: [w] WRONG -- write() answered %d of "
++			       "%u bytes where uart.so took %u, and %d, errno %d, "
++			       "for a write it took none of (#1032)\n", (int)r1,
++			       (unsigned)(sizeof w1 - 1), (unsigned)k, (int)r2, e2);
++		}
++	}
++	printf("fork_tty_test: %d of 2 arms passed\n", passed);
+ 	(void)close(fd);
+ 	return 0;
+ }
