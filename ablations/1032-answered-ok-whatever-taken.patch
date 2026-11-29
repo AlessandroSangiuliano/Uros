@@ -1,0 +1,24 @@
+Kind: ablation
+Issue: #1032
+Takes out: tty_write's answer from what the module took -- char_tty_write() answers CHR_OK and every byte written, whatever uart.so took, as before #1032, so that char_test [5], cut short by its widen, is told its 512 bytes went out where 69 did
+Over: 1032-widen-arm-5-write-cut.patch
+Run: --entry 14 1200 -smp 4
+Expect: char_test: \[5\] WRONG — tty_write kr=0 result=0, 512 of 512 bytes taken, where uart\.so took 69
+Note: read first under KVM at four processors on pavillion, 29/11, by a boot of entry 14 with the char build: [5] WRONG in the ablated tree, and in the fixed tree over the widen "tty_write answered CHR_ERR_DROPPED with the 69 bytes uart.so took of 512", 4 of 4 arms.
+
+diff --git a/uros/src/servers/char_server/char_mig.c b/uros/src/servers/char_server/char_mig.c
+index e100b145..601ab587 100644
+--- a/uros/src/servers/char_server/char_mig.c
++++ b/uros/src/servers/char_server/char_mig.c
+@@ -387,8 +387,9 @@ char_tty_write(mach_port_t char_port,
+ 	 * code and the count would not reach the client.
+ 	 */
+ 	taken = dev->module->tty_write(dev->priv, buf, (size_t)buf_count);
+-	*written = (int)taken;
+-	*result = (taken == (size_t)buf_count) ? CHR_OK : CHR_ERR_DROPPED;
++	(void)taken;
++	*written = (int)buf_count;
++	*result = CHR_OK;
+ 	return KERN_SUCCESS;
+ }
+ 
