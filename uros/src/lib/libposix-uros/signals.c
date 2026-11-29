@@ -388,6 +388,16 @@ __uros_post_fork_init(void)
      * we attempt any MIG RPC. */
     mach_task_self_init();
 
+    /*
+     * #1044: the child has no signal thread until init spawns one, and a
+     * new port whose count starts again at 0.  The lock may have been the
+     * parent's signal thread's when the parent forked: made again.
+     */
+    (void)pthread_mutex_init(&__sig_done_lock, NULL);
+    (void)pthread_cond_init(&__sig_done_cond, NULL);
+    __sig_done = 0;
+    __sig_thread_up = 0;
+
     __sig_initialised = 0;
     __uros_signals_init();
 }
