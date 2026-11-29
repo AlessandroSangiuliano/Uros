@@ -2207,8 +2207,7 @@ a_revocation_is_kept_until_its_deadline(void)
                 first.revoked, (unsigned long long)(first.took / 1000000ULL),
                 first.due, CT56_MS, first.swept ? ", one swept by its deadline "
                 "before its revocation was read" : first.later_swept ? ", the "
-                "one asked for past the deadline swept by its own before its "
-                "revocation was read (#1031)" : first.late ? ", the "
+                "late one swept first (#1031)" : first.late ? ", the "
                 "verifications read past the last one's deadline" : "", ms);
         r = ct56_round(clk, ms, &again);
         if (r < 0)
@@ -2219,9 +2218,8 @@ a_revocation_is_kept_until_its_deadline(void)
                     (unsigned long long)(first.took / 1000000ULL), CT56_MS, ms,
                     (unsigned long long)(again.took / 1000000ULL), again.due,
                     again.swept ? ", one swept by its deadline before its "
-                    "revocation was read" : again.later_swept ? ", the one asked "
-                    "for past the deadline swept by its own before its "
-                    "revocation was read (#1031)" : again.late ? ", the "
+                    "revocation was read" : again.later_swept ? ", the late one "
+                    "swept first (#1031)" : again.late ? ", the "
                     "verifications read past the last one's deadline" : "");
     }
     (void)mach_port_deallocate(mach_task_self(), clk);
