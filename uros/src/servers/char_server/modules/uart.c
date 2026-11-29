@@ -155,6 +155,8 @@
 
 /* IIR bits (read) */
 #define IIR_NO_INT	0x01u	/* bit 0 set: no interrupt is pending (#1034) */
+#define IIR_ID		0x0Eu	/* bits 1-3: which one it names */
+#define IIR_THRI	0x02u	/* THR empty, served by the read that names it */
 #define IIR_FIFO_ON	0xC0u	/* both bits: a 16550 with a working FIFO */
 
 /* FCR bits */
@@ -740,14 +742,27 @@ uart_drain(struct uart_priv *p, int from_irq)
  * stopped mid-line with it.  qemu's own I/O APIC, under TCG, delivers at every
  * raise of a line already high, and never showed it.
  *
- * So the call asks IIR after each pass and goes on while bit 0 says an
- * interrupt is pending: when it stops, the line is low, and whatever comes
- * next is a rise.  Reading IIR serves THRI when THRI is what it names, which
- * is what the 16550 is for: the pass after it refills, or a writer holding
- * the ring carries the refill (#538).  UART_IRQ_PASSES bounds the share of
- * one call -- under qemu the transmitter is empty again as soon as it is
- * filled, so the passes drain the ring -- and a call that stops with the chip
- * still asking has itself called again, behind what is queued.
+ * So the call asks IIR after each pass, and goes on while it names a byte in
+ * or a line status.  It stops on bit 0, nothing pending, or on THRI, which the
+ * read that names it serves (Table 5): THRI is the last of the interrupts this
+ * driver enables, so a read that names it leaves the line low.  Either way the
+ * line is low when the call returns, and whatever comes next is a rise; the
+ * pass's kick, when it made one, raised the line before the read and called
+ * the next pass already, and a writer holding the ring carries the refill
+ * when the pass could not (#538).
+ *
+ * ⚠️ NOT PAST THRI.  The first version went on while bit 0 said pending, and
+ * under qemu, whose transmitter is empty again as soon as it is filled, THRI
+ * was pending after every kick: a call drained the ring, a session at four
+ * processors made 38% more passes than calls, each with its port reads, and
+ * its last command answered 0.77 s later than the epic's, in 6 rounds
+ * alternated under KVM on pavillion (29/11).  Stopping on THRI, the passes are
+ * the calls and 44 more, and a whole session took 18.70 s against the epic's
+ * 18.64, 16 of each alternated.
+ *
+ * UART_IRQ_PASSES bounds the passes a stream of bytes in can make, and a call
+ * that stops with the chip still asking has itself called again, behind what
+ * is queued.
  */
 #define UART_IRQ_PASSES	16u
 
@@ -758,8 +773,11 @@ uart_irq_handler(void *arg)
 	unsigned int	  passes;
 
 	for (passes = 1; ; passes++) {
+		uint8_t iir;
+
 		uart_drain(p, 1);
-		if (uart_in(UART_IIR) & IIR_NO_INT)
+		iir = uart_in(UART_IIR);
+		if ((iir & IIR_NO_INT) || (iir & IIR_ID) == IIR_THRI)
 			break;
 		if (passes == UART_IRQ_PASSES) {
 			(void)char_core_irq_again(UART_IRQ);
