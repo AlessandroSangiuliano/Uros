@@ -3878,6 +3878,91 @@ arm_raise_handler(void)
 		r > 0 && (r & RH_NEVER) ? "; a handler never ran in 2 s" : "");
 }
 
+/*
+ * ── [54] raise(SIGTSTP) has stopped the process when it returns (#1044) ───
+ *
+ * [37]'s child, at one processor under TCG, stopped for its raise(SIGTSTP)
+ * only after the SIGSTOP it sent itself 200 ms later: the stop was the signal
+ * thread's to make, after raise() had returned.  A child raises SIGTSTP and,
+ * as raise() returns, writes a byte to a pipe; once waitpid() says it
+ * stopped, the pipe must be empty, and once it is continued the byte must
+ * come.
+ */
+#define RS_TSTP		1	/* not reported stopped by SIGTSTP */
+#define RS_EARLY	2	/* the byte was there before the continue */
+#define RS_NOBYTE	4	/* no byte in WAIT_MS after the continue */
+#define RS_PIPE		8	/* pipe2() refused */
+
+static int
+raise_stop_run(void)
+{
+	struct mt_window w;
+	int		p[2], st = 0, st2 = 0, e_early, wrong = 0;
+	pid_t		c, r;
+	ssize_t		early, late = -1;
+	char		b;
+
+	if (pipe2(p, O_NONBLOCK) != 0)
+		return RS_PIPE;
+	c = fork();
+	if (c < 0)
+		return 64;
+	if (c == 0) {
+		(void)close(p[0]);
+		(void)raise(SIGTSTP);
+		(void)write(p[1], "x", 1);
+		for (;;)
+			nap_ms(100);
+	}
+	(void)close(p[1]);
+	r = waitpid(c, &st, WUNTRACED);
+	errno = 0;
+	early = read(p[0], &b, 1);
+	e_early = errno;
+	(void)kill(c, SIGCONT);
+	mt_window_start(&w, 10);
+	while (!mt_window_over(&w, WAIT_MS)) {
+		late = read(p[0], &b, 1);
+		if (late == 1)
+			break;
+		mt_window_pause(&w);
+	}
+	(void)kill(c, SIGKILL);
+	(void)waitpid(c, &st2, 0);
+	(void)close(p[0]);
+	if (r != c || !WIFSTOPPED(st) || WSTOPSIG(st) != SIGTSTP)
+		wrong |= RS_TSTP;
+	if (early == 1)
+		wrong |= RS_EARLY;
+	if (late != 1)
+		wrong |= RS_NOBYTE;
+	printf("musl_test (raise stop): waitpid() %d status %#x; the pipe read "
+	       "%zd, errno %d, before the continue, and %zd after it\n", (int)r,
+	       (unsigned)st, early, e_early, late);
+	return wrong;
+}
+
+static void
+arm_raise_stop(void)
+{
+	int	r = run_bounded(raise_stop_run, 30);
+
+	if (r == -2 || r == 64) {
+		not_asked(54, "fork refused: no process server on this boot");
+		return;
+	}
+	verdict(54, r == 0, "a child that raised SIGTSTP and then wrote a byte "
+		"answered %d%s%s%s%s%s", r,
+		r < 0 ? ": it did not end in 30 s" : "",
+		r > 0 && (r & RS_TSTP) ? "; its stop NOT reported as SIGTSTP's"
+		: "",
+		r > 0 && (r & RS_EARLY)
+		? "; the byte was in the pipe while it was stopped: raise() "
+		  "returned before the stop" : "",
+		r > 0 && (r & RS_NOBYTE) ? "; no byte once it was continued" : "",
+		r > 0 && (r & RS_PIPE) ? "; pipe2() refused" : "");
+}
+
 int
 main(int argc, char **argv)
 {
@@ -3978,6 +4063,7 @@ main(int argc, char **argv)
 	arm_parked_program(52, "/hello_pie");
 	/* #1044: a signal a process sends itself, delivered before kill() returns. */
 	arm_raise_handler();
+	arm_raise_stop();
 
 	printf("musl_test: %d of %d arms passed\n", arms_passed, arms_run);
 	return 0;
