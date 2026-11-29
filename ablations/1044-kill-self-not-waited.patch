@@ -1,6 +1,6 @@
 Kind: ablation
 Issue: #1044
-Takes out: sig_wait_delivered()'s wait -- kill() of the caller's own process returns once proc_server has queued the signal, as it did: musl_test [53]'s raise() returns before its handler has run, and [54]'s child writes its byte before it stops
+Takes out: sig_wait_delivered()'s wait -- kill() of the caller's own process returns once proc_server has queued the signal, as it did: musl_test [53]'s raise() returns before its handler has run, at one processor or four, and at one [54]'s child writes its byte before it stops; at four processors under KVM its stop came first in the boot of 29/11, the signal thread on another processor, and [54] passed
 Run: --entry 14 600 -smp 1
 Expect: musl_test: \[53\] WRONG -- .* raise\(\) returned before its handler had run
 Expect: musl_test: \[54\] WRONG -- .* raise\(\) returned before the stop
