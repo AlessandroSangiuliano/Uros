@@ -2508,6 +2508,17 @@ ct983_family_back(long n, unsigned int *waits)
  * This task's own capability is untouched, and cap_server's watches come back:
  * a watch kept would be a right and a request kept for each task that died.
  *
+ * #1035: the watches are this task's family's, which only its own tasks make.
+ * [58] read every watch cap_server keeps, allowing 3 for other tasks', and in
+ * 2 of 32 boots of entries 37 and 49 under TCG on GitHub's runners (28/11)
+ * other tests' tasks, made during [58] and alive at its census, held 4.  A
+ * dead task's watch is the exact one its slot made, and the loans to it hang
+ * on it as well (cap_derive_for()): it goes with the slot, in the same
+ * notification, and once the slots are back none of the six may be left.
+ * The family's other watches, an earlier arm's, can only go meanwhile, never
+ * come, for this task makes them one arm at a time: the six are asked gone,
+ * at least.
+ *
  * ⚠️ Kept small: each revocation told is a line or two on the console, and
  * under char_server at one processor and TCG a burst of them overran the
  * kernel's log, with lines other tasks were waiting on in it (#762, #983).
@@ -2532,7 +2543,7 @@ a_tasks_death_ends_what_was_asked_on_its_port_and_lent_to_it(void)
     unsigned int           told = 0, kept = 0, mine_kept = 0;
     unsigned int           a_gone = 0, l_gone = 0, l_untold = 0;
     kern_return_t          kr, k0, k1 = KERN_FAILURE, k2 = KERN_FAILURE;
-    long                   shrank, quiet;
+    long                   shrank, quiet, w_made, w_gone;
     int                    ok;
 
     memset(task, 0, sizeof(task));
@@ -2602,13 +2613,15 @@ a_tasks_death_ends_what_was_asked_on_its_port_and_lent_to_it(void)
 
     shrank = k2 == KERN_SUCCESS ? CT_GREW(c2.server, c1.server) : 0;
     quiet = k2 == KERN_SUCCESS ? CT_GREW(c1.untold, c2.untold) : 0;
+    w_made = (long)c1.family - (long)c0.family;
+    w_gone = k2 == KERN_SUCCESS ? (long)c1.family - (long)c2.family : 0;
     ok = heard && k2 == KERN_SUCCESS && mine_kept &&
          told == CT58_TASKS * CT58_ASKED && a_gone == CT58_TASKS * CT58_ASKED &&
          l_untold == CT58_TASKS * CT58_LENT &&
          l_gone == CT58_TASKS * CT58_LENT &&
          quiet >= (long)(CT58_TASKS * CT58_LENT) &&
          shrank >= (long)(CT58_TASKS * (CT58_ASKED + CT58_LENT)) - CT55_SLACK &&
-         CT_GREW(c0.watches, c2.watches) <= CT58_TASKS / 2;
+         w_gone >= (long)CT58_TASKS;
     if (ok) {
         printf("cap_test: [58] %u tasks died, each with %u capabilities asked "
                "on its port and %u lent to it: their slots came back after %u "
@@ -2621,11 +2634,13 @@ a_tasks_death_ends_what_was_asked_on_its_port_and_lent_to_it(void)
                told, l_untold);
         printf("cap_test: [58] and no subscriber was told of those: the count "
                "of revocations told to none grew by %ld (#983)\n", quiet);
-        printf("cap_test: [58] cap_server's table went %u, %u, %u, its "
-               "watches %u, %u, %u; this task's own capability kept (#983)\n",
-               (unsigned)c0.server, (unsigned)c1.server, (unsigned)c2.server,
-               (unsigned)c0.watches, (unsigned)c1.watches,
-               (unsigned)c2.watches);
+        printf("cap_test: [58] this task's family's watches went %u, %u, %u: "
+               "%ld made for the %u tasks, %ld gone with their deaths (#983, "
+               "#1035)\n", (unsigned)c0.family, (unsigned)c1.family,
+               (unsigned)c2.family, w_made, CT58_TASKS, w_gone);
+        printf("cap_test: [58] cap_server's table went %u, %u, %u; this task's "
+               "own capability kept (#983)\n", (unsigned)c0.server,
+               (unsigned)c1.server, (unsigned)c2.server);
         return 1;
     }
     printf("cap_test: [58] WRONG — %u tasks died: slots back %s after %u "
@@ -2635,11 +2650,15 @@ a_tasks_death_ends_what_was_asked_on_its_port_and_lent_to_it(void)
     printf("cap_test: [58] WRONG — of %u lent to the tasks that died, %u "
            "still good in the trap, %u forgotten, %u still held (#983)\n",
            CT58_TASKS * CT58_LENT, l_untold, l_gone, kept);
-    printf("cap_test: [58] WRONG — cap_server's table %u, %u, %u (census %d), "
-           "its watches %u, %u, %u; this task's own capability %s (#983)\n",
-           (unsigned)c0.server, (unsigned)c1.server, (unsigned)c2.server,
-           (int)k2, (unsigned)c0.watches, (unsigned)c1.watches,
-           (unsigned)c2.watches, mine_kept ? "kept" : "gone");
+    printf("cap_test: [58] WRONG — cap_server's table %u, %u, %u (census %d); "
+           "this task's own capability %s (#983)\n", (unsigned)c0.server,
+           (unsigned)c1.server, (unsigned)c2.server, (int)k2,
+           mine_kept ? "kept" : "gone");
+    printf("cap_test: [58] WRONG — this task's family's watches %u, %u, %u: "
+           "%ld made for the %u tasks, %ld gone with their deaths, where all "
+           "%u must be (#983, #1035)\n", (unsigned)c0.family,
+           (unsigned)c1.family, (unsigned)c2.family, w_made, CT58_TASKS,
+           w_gone, CT58_TASKS);
     printf("cap_test: [58] WRONG — revocations told to no subscriber grew by "
            "%ld, where the %u the dead owned are at least as many (#983)\n",
            quiet, CT58_TASKS * CT58_LENT);
