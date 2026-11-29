@@ -79,6 +79,15 @@ cap_manifest_table_get(mach_port_t task_cap_port);
 mach_port_t cap_manifest_table_task(mach_port_t task_cap_port);
 
 /*
+ * #1008: the number of the slot whose per-task port `task_cap_port' is, given
+ * when the slot was made and never given again, or 0 when the port is no
+ * slot's -- the well-known port, the provisioning port, a port given back.  A
+ * port's name is not such a number: it goes back to the kernel with the port,
+ * and a later slot's port may be given it.
+ */
+uint64_t cap_manifest_table_slot_id(mach_port_t task_cap_port);
+
+/*
  * #983: the per-task port of a slot made for the task `task' names -- the
  * port cap_manifest_table_task() answers -- or MACH_PORT_NULL when no slot
  * is.  A task may hold more than one: a per-task port cap_derive_task() makes

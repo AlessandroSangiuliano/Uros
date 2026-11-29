@@ -1,0 +1,37 @@
+Kind: ablation
+Issue: #1008
+Takes out: the slot's number as what a capability names its slot by -- an entry records the name of the port it was asked for on, and a revocation is authorised by the name of the port it came in on, as before #1008: a later slot given that name revokes what was asked for on the first; cap_test's [62] must say WRONG
+Accel: tcg,kvm
+Run: --entry 14 600 -smp 4
+Expect: cap_test: \[62\] WRONG
+
+diff --git a/uros/src/servers/cap_server/cap_server.c b/uros/src/servers/cap_server/cap_server.c
+--- a/uros/src/servers/cap_server/cap_server.c
++++ b/uros/src/servers/cap_server/cap_server.c
+@@ -581,7 +581,7 @@
+      * could revoke any capability.  #1008: by the slot's number, which is
+      * never given again, and not by the port's name, which is.
+      */
+-    e->slot   = cap_manifest_table_slot_id(g_request_local_port);
++    e->slot   = g_request_local_port;
+     e->lender = cap_watch_hold_slot(g_request_local_port);	/* #983 */
+     e->owner  = cap_watch_hold(cap_watch_of_identity(g_request_sender));
+     cap_table_insert(e);
+@@ -661,7 +661,7 @@
+     t->next_sibling_cap_id = parent_entry->token.first_child_cap_id;
+ 
+     cap_sign(t);
+-    e->slot   = cap_manifest_table_slot_id(g_request_local_port); /* #599, #1008 */
++    e->slot   = g_request_local_port; /* #599, #1008 */
+     e->lender = cap_watch_hold_slot(g_request_local_port);	/* #983 */
+     e->owner  = cap_watch_hold(watch != NULL ? watch
+                                              : cap_watch_of_identity(owner));
+@@ -769,7 +769,7 @@
+ static int
+ cap_revoke_authorised(const struct cap_entry *e)
+ {
+-    uint64_t     slot = cap_manifest_table_slot_id(g_request_local_port);
++    uint64_t     slot = g_request_local_port == cap_port ? 0 : g_request_local_port;
+     unsigned int depth = 0;
+ 
+     if (slot == 0)

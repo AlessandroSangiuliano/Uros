@@ -281,3 +281,17 @@ routine cap_census(
 	out	issued		: natural_t;
 	out	watches		: natural_t;
 	out	untold		: natural_t);
+
+/*
+ *	cap_port_name (#1008) — cap_server's name for the port it is asked
+ *	on.  A name is cap_server's own and means nothing in another task's
+ *	space; nothing in cap_server decides by one a slot leaves behind,
+ *	which the kernel gives to another port once the slot is gone -- to a
+ *	later slot's, after the index has come out again 64 times on i386 and
+ *	1024 on x86-64.  This is how a test sees that happen, and asks that
+ *	the later slot is not taken for the first.  Answered on any port, as
+ *	cap_census is.  Appended: MIG numbers routines by position.
+ */
+routine cap_port_name(
+		cap_server	: mach_port_t;
+	out	name		: natural_t);

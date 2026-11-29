@@ -2329,6 +2329,25 @@ ct983_port_in(mach_port_t task, mach_port_t *name, mach_port_t *send)
 }
 
 /*
+ * A per-task port derived for `task' from this task's, granting block devices
+ * READ, in *slot.  #1008: a task may be given more than one.
+ */
+static kern_return_t
+ct983_slot(mach_port_t task, mach_port_t *slot)
+{
+    static uint64_t                  blob[64];
+    static const cap_manifest_entry_t asks[] = {
+        { RESOURCE_BLK_DEVICE, 0, CAP_MANIFEST_ANY_ID, CAP_OP_BLK_READ },
+    };
+    uint32_t len = manifest_make(blob, sizeof(blob), "cap_test_983", asks, 1,
+                                 NULL, 0);
+
+    *slot = MACH_PORT_NULL;
+    return len == 0 ? KERN_RESOURCE_SHORTAGE
+                    : cap_derive_child(mach_cap_port, task, blob, len, slot);
+}
+
+/*
  * A task made here, and its identity; with a per-task port derived for it
  * from this task's in *slot, granting block devices READ, when `slot' is not
  * NULL.
@@ -2336,13 +2355,6 @@ ct983_port_in(mach_port_t task, mach_port_t *name, mach_port_t *send)
 static kern_return_t
 ct983_task(mach_port_t *task, uint64_t *id, mach_port_t *slot)
 {
-    static uint64_t                  blob[64];
-    static const cap_manifest_entry_t asks[] = {
-        { RESOURCE_BLK_DEVICE, 0, CAP_MANIFEST_ANY_ID, CAP_OP_BLK_READ },
-    };
-    uint32_t               len = manifest_make(blob, sizeof(blob),
-                                               "cap_test_983", asks, 1,
-                                               NULL, 0);
     security_token_t       tok = { { 0, 0 } };
     mach_msg_type_number_t n = TASK_SECURITY_TOKEN_COUNT;
     kern_return_t          kr;
@@ -2357,8 +2369,7 @@ ct983_task(mach_port_t *task, uint64_t *id, mach_port_t *slot)
     if (kr == KERN_SUCCESS)
         *id = urmach_identity_of(tok);
     if (kr == KERN_SUCCESS && slot != NULL)
-        kr = len == 0 ? KERN_RESOURCE_SHORTAGE
-                      : cap_derive_child(mach_cap_port, *task, blob, len, slot);
+        kr = ct983_slot(*task, slot);
     return kr;
 }
 
@@ -2877,6 +2888,220 @@ a_watch_goes_when_nothing_holds_it(void)
            "ports up, slots back %s after %u wait(s): the watches %ld more, "
            "then %ld gone, where at least %u must be (#983)\n", CT61_SLOTS,
            given_up ? "yes" : "no", waits, made_s, gone_s, CT61_SLOTS / 2);
+    return 0;
+}
+
+/*
+ * Test [62]: a slot given a name another slot had is not taken for it (#1008).
+ *
+ * A capability asked for on a per-task port may be revoked through that port,
+ * and the port may be given up while its task lives: the slot goes, and the
+ * capability stays.  The kernel gives the port's name to another port later
+ * -- a freed index is the first given out, a generation on, and after
+ * CT62_WINDOW of them the name is the same -- and a later slot given it must
+ * revoke nothing that was asked for on the first.
+ *
+ * So the arm makes that happen, reading cap_server's names with
+ * cap_port_name().  In cap_server's space every request takes the first free
+ * name for its reply and gives it back, and cap_derive_task() takes the second
+ * for the new slot's port: the reply has the first, and the task's identity
+ * port is one cap_server holds already, through another slot of the same task
+ * kept for the purpose.  Once slot A is given back, its index is the first
+ * free one, and each request moves its generation on by one.  The arm makes a
+ * spacer slot, asks for as many names as bring the index to the generation
+ * before A's, gives the spacer back -- its index now first, A's second -- and
+ * asks for slot C, which is given A's index at A's generation: A's name.
+ * Each spacer is asked to revoke the capability as well, and refused: a slot
+ * made after A must not be A whatever its name, and a slot's number given
+ * again would make it so.
+ *
+ * Other tasks' requests move the generation on too.  C's name says by how
+ * much, and the arm goes round again with that many fewer, up to CT62_ROUNDS
+ * times; then, or if C is given another index, it was not asked.
+ */
+#define CT62_ID		0x9c30ULL
+#define CT62_ROUNDS	8
+#define CT62_WINDOW	(1u << (MACH_PORT_GEN_BITS - MACH_PORT_GEN_SKIP))
+
+static unsigned int
+ct62_index(mach_port_t name)
+{
+    return (unsigned int)name >> MACH_PORT_GEN_BITS;
+}
+
+/* A name's generation, counted in steps of the kernel's. */
+static unsigned int
+ct62_gen(mach_port_t name)
+{
+    return ((unsigned int)name & ((1u << MACH_PORT_GEN_BITS) - 1u)) >>
+           MACH_PORT_GEN_SKIP;
+}
+
+/* cap_server's name for `port', MACH_PORT_NULL when it does not answer. */
+static mach_port_t
+ct62_name(mach_port_t port)
+{
+    natural_t name = 0;
+
+    return mig_cap_port_name(port, &name) == KERN_SUCCESS ? (mach_port_t)name
+                                                          : MACH_PORT_NULL;
+}
+
+/* Give `*slot' up and wait for this task's family to come back to `n'. */
+static int
+ct62_give_up(mach_port_t *slot, long n, unsigned int *waits)
+{
+    *waits = 0;
+    if (!MACH_PORT_VALID(*slot))
+        return 1;
+    (void)mach_port_deallocate(mach_task_self(), *slot);
+    *slot = MACH_PORT_NULL;
+    /* cap_server's no-senders first: a request before it takes the index. */
+    (void)thread_switch(MACH_PORT_NULL, SWITCH_OPTION_WAIT, 20);
+    return ct983_family_back(n, waits);
+}
+
+static int
+a_slot_given_a_name_another_had_is_not_taken_for_it(void)
+{
+    struct uros_cap  asked[2];
+    mach_port_t      t1 = MACH_PORT_NULL, t2 = MACH_PORT_NULL;
+    mach_port_t      a = MACH_PORT_NULL, kept = MACH_PORT_NULL;
+    mach_port_t      spacer = MACH_PORT_NULL, c = MACH_PORT_NULL;
+    mach_port_t      na = MACH_PORT_NULL, nc = MACH_PORT_NULL, ns;
+    uint64_t         id1 = 0, id2 = 0;
+    long             f0;
+    unsigned int     i, done = 0, m, waits = 0, round, asks = 0;
+    kern_return_t    kr, own = KERN_FAILURE, other = KERN_FAILURE;
+    kern_return_t    still = KERN_FAILURE, by_spacer = CAP_ERR_UNAUTHORIZED;
+    int              met = 0, lost = 0, given = -1;
+
+    f0 = ct983_family();
+    kr = ct983_task(&t1, &id1, &a);
+    if (kr == KERN_SUCCESS)
+        kr = ct983_task(&t2, &id2, &kept);
+    if (kr == KERN_SUCCESS) {
+        na = ct62_name(a);
+        if (!MACH_PORT_VALID(na))
+            kr = KERN_FAILURE;
+    }
+    for (i = 0; i < 2 && kr == KERN_SUCCESS; i++)
+        kr = ct983_ask(a, CT62_ID + i, &asked[i]);
+    if (kr == KERN_SUCCESS)
+        own = mig_cap_revoke(a, asked[0].cap_id);
+    if (kr == KERN_SUCCESS && own == KERN_SUCCESS && f0 >= 0)
+        given = ct62_give_up(&a, f0 + 1, &waits);
+    if (given != 1) {
+        ct_line("cap_test: [62] WRONG — two tasks with slots, two capabilities "
+                "asked for on the first's: %d, its own revocation %d, the "
+                "family %ld, the first slot given back %s (#1008)\n", (int)kr,
+                (int)own, f0, given < 0 ? "not tried" : "and not back");
+        if (MACH_PORT_VALID(a))
+            (void)mach_port_deallocate(mach_task_self(), a);
+        if (MACH_PORT_VALID(kept))
+            (void)mach_port_deallocate(mach_task_self(), kept);
+        ct983_end(&t1);
+        ct983_end(&t2);
+        return 0;
+    }
+    /* A's index is the first free name now; the request that saw it took it. */
+    done = 1;
+
+    for (round = 1; round <= CT62_ROUNDS && !met && !lost; round++) {
+        /*
+         * The spacer takes the second free name; its request, ours and its
+         * revocation take A's.
+         */
+        kr = ct983_slot(t2, &spacer);
+        ns = kr == KERN_SUCCESS ? ct62_name(spacer) : MACH_PORT_NULL;
+        if (kr != KERN_SUCCESS || !MACH_PORT_VALID(ns) ||
+            ct62_index(ns) == ct62_index(na)) {
+            lost = 1;
+            break;
+        }
+        by_spacer = mig_cap_revoke(spacer, asked[1].cap_id);
+        if (by_spacer != CAP_ERR_UNAUTHORIZED)
+            break;
+        done += 3;
+        /* Up to the generation before A's, C's own taking the last step. */
+        m = (CT62_WINDOW * 2 - done % CT62_WINDOW - 1) % CT62_WINDOW;
+        /* One request each: MACH_PORT_VALID() reads its argument twice. */
+        for (i = 0; i < m && !lost; i++) {
+            ns = ct62_name(mach_cap_port);
+            if (!MACH_PORT_VALID(ns))
+                lost = 1;
+        }
+        asks += m;
+        if (lost || !ct62_give_up(&spacer, f0 + 1, &waits)) {
+            lost = 1;
+            break;
+        }
+        kr = ct983_slot(t2, &c);
+        nc = kr == KERN_SUCCESS ? ct62_name(c) : MACH_PORT_NULL;
+        if (kr != KERN_SUCCESS || !MACH_PORT_VALID(nc) ||
+            ct62_index(nc) != ct62_index(na)) {
+            lost = 1;
+            break;
+        }
+        if (nc == na) {
+            met = 1;
+            break;
+        }
+        /*
+         * Off by what other requests took: C's generation says how many
+         * steps the index has made since A, and giving C back costs one more.
+         */
+        done = (ct62_gen(nc) + CT62_WINDOW - ct62_gen(na)) % CT62_WINDOW;
+        if (!ct62_give_up(&c, f0 + 1, &waits)) {
+            lost = 1;
+            break;
+        }
+        done += 1;
+    }
+
+    if (met) {
+        other = mig_cap_revoke(c, asked[1].cap_id);
+        still = urmach_cap_verify(&asked[1], cap_self(), RESOURCE_BLK_DEVICE,
+                                  CAP_OP_BLK_READ, asked[1].resource_id);
+    }
+    if (MACH_PORT_VALID(spacer))
+        (void)mach_port_deallocate(mach_task_self(), spacer);
+    if (MACH_PORT_VALID(c))
+        (void)mach_port_deallocate(mach_task_self(), c);
+    (void)mach_port_deallocate(mach_task_self(), kept);
+    ct983_end(&t1);
+    ct983_end(&t2);
+
+    if (by_spacer != CAP_ERR_UNAUTHORIZED) {
+        ct_line("cap_test: [62] WRONG — a slot made after one given back, with "
+                "another name, revoked what was asked for on the first in round "
+                "%u: %d, where it must be CAP_ERR_UNAUTHORIZED(%d) (#1008)\n",
+                round, (int)by_spacer, (int)CAP_ERR_UNAUTHORIZED);
+        return 0;
+    }
+    if (!met) {
+        ct_line("cap_test: [62] NOT ASKED — no later slot was given the name "
+                "0x%x of the slot given back, in %u round(s) and %u request(s) "
+                "of ours: the last had 0x%x, %s (#1008)\n", (unsigned)na,
+                round > CT62_ROUNDS ? CT62_ROUNDS : round, asks, (unsigned)nc,
+                lost ? "another index, other requests having moved "
+                       "cap_server's names" : "other requests moving its "
+                       "generation each round");
+        return 1;
+    }
+    if (other == CAP_ERR_UNAUTHORIZED && still == KERN_SUCCESS) {
+        ct_line("cap_test: [62] a slot given back, and a later one given its "
+                "name 0x%x in round %u, after %u requests of ours: what was "
+                "asked for on the first was refused to it and to %u slot(s) "
+                "made between, %d, and stays good (#1008)\n", (unsigned)na,
+                round, asks, round, (int)other);
+        return 1;
+    }
+    ct_line("cap_test: [62] WRONG — a later slot given the name 0x%x of a slot "
+            "given back revoked what was asked for on the first: %d, where it "
+            "must be CAP_ERR_UNAUTHORIZED(%d), and the trap answers %d for it "
+            "(#1008)\n", (unsigned)na, (int)other, (int)CAP_ERR_UNAUTHORIZED,
+            (int)still);
     return 0;
 }
 
@@ -7431,6 +7656,9 @@ main(int argc, char **argv)
     if (!a_loan_ends_with_the_port_its_borrower_was_named_by())
         pass = 0;
     if (!a_watch_goes_when_nothing_holds_it())
+        pass = 0;
+    /* #1008: a slot given a name another had is not taken for it. */
+    if (!a_slot_given_a_name_another_had_is_not_taken_for_it())
         pass = 0;
 
     /*

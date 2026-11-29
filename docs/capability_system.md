@@ -49,7 +49,7 @@ table on the checking path.
 | actor | holds | does |
 |---|---|---|
 | **kernel** (`kern/cap.c`) | the HMAC key, which task may install it, a revocation table and its epoch, the facts about resources it created | verifies tokens; answers ownership questions; tears down materialised authority on revocation; gives every task an identity of its own and stamps it in the trailer of what the task sends (#747) |
-| **cap_server** | the issuance table, by id (#974: the indexes by owner and by parent were never read), the per-task manifests, a watch on each task it issued to or lent through (#983) | draws the key; applies policy and mints tokens; cascades revocation; ends a task's capabilities when it dies (§6.6) |
+| **cap_server** | the issuance table, by id (#974: the indexes by owner and by parent were never read), the per-task manifests, each slot numbered once (#1008), a watch on each task it issued to or lent through (#983) | draws the key; applies policy and mints tokens; cascades revocation; ends a task's capabilities when it dies (§6.6) |
 | **bootstrap** | the boot bundle, cap_server's port | makes cap_server's port and names its task to the kernel; installs each task's manifest before the task runs |
 | **name server** | the names, the mount registry | publishes "cap_server" for bootstrap's port; checks a mount in only on a capability for its prefix |
 | **resource servers** (block, device master, name server, …) | nothing special | check tokens presented to them |
@@ -71,6 +71,12 @@ send right lands on the matching receive port, so the port name *is* the
 principal. There is no "who is calling" question to answer — and for the same
 reason who may provision is decided by a port too, cap_server's provisioning
 port, whose one send right is bootstrap's (#743).
+
+🔴 **But a name is the principal only while its port lives (#1008).** Once the
+port is gone the kernel gives the name to another: a freed index is the first
+it hands out, a generation on, and after 64 of them on i386 and 1024 on x86-64
+the name is the same. So what outlives a per-task port -- a capability asked
+for on it -- names its slot by a number cap_server gives once and never again.
 
 ---
 
@@ -336,6 +342,7 @@ section is not.
 | `cap_derive_task(task_port, manifest) → cap_port` | a parent, on its per-task port: exec_server with its caller's (#743) | install the child's manifest cut by the parent's `delegatable[]`, for the child its identity port names (#938); refuse a cut that leaves nothing, and one past the bounds on derived ports (#937) |
 | `cap_slots() → in_use, size, derived, quota, family, family_max` | anyone | how many manifest slots are taken, how many by derived ports, and their bounds: how a test sees a slot come back (#743) and a bound met (#937) |
 | `cap_census() → entries, issued, watches, untold` | anyone | how many capabilities the issuance table holds, how many ids it has handed out, how many deaths it watches, and how many revocations at a death it told no subscriber of: how a test sees a revoked capability leave the table (#974), a watch go with the last capability and slot that held it, and a dead owner's capabilities go unannounced (#983) |
+| `cap_port_name() → name` | anyone | cap_server's name for the port it is asked on, which means nothing outside cap_server's space: how a test sees a later slot's port given the name an old slot's had, and that the later slot is not taken for the old (#1008) |
 
 ### Traps — `syscall_sw.h`
 
@@ -508,6 +515,16 @@ seventeen entries, `CAP_MAX_DEPTH + 1`, and a capability with more than
 seventeen children waiting lost the rest of them with their subtrees: the
 revocation answered success and their holders kept their authority.
 `CAP_MAX_DEPTH` bounds how deep a tree goes, not how wide.
+
+🔑 **Who may revoke: the slot it was asked for on (#599, #1008).** A capability
+may be revoked through the per-task port it was asked for on, or through the
+one a capability above it in the tree was asked for on; the well-known port,
+and any port that is no slot's, authorises nothing. cap_server keeps that port
+as its slot's number, given when the slot is made and never again. It kept the
+port's name, and a slot can be given back while its task lives -- its port's
+last sender gone -- with the capabilities asked for on it staying: the name went
+back to the kernel with the port, and a later slot's port given it could revoke
+them.
 
 🔴 **The kernel's answer is heard (#745).** `urmach_cap_revoke` refuses any
 caller but the cap_server that gave it the key, and a revocation its table
@@ -713,9 +730,9 @@ dead-name notification ──▶ cap_server's death port
 on i386 alone since #511 -- has no slot to watch and stays. The kernel keeps,
 for nothing, the revocation of a loan whose borrower with no slot has died, and
 of a capability owned by a third task whose death cap_server has not heard yet:
-both are #1007's, a revocation kept after its owner. And an entry still names
-the per-task port it was asked on by its name, which a later slot can be given:
-#1008.
+both are #1007's, a revocation kept after its owner. An entry named the
+per-task port it was asked on by its name, which a later slot could be given;
+it names its slot by a number now (§6.3, #1008).
 
 `cap_test` [58] to [61] see it: tasks made to die, with capabilities asked on
 their ports and lent to them; one that gives its port up and lives; a loan
@@ -1052,6 +1069,7 @@ this is where to look, and what to break to confirm it still works.
 | a per-task port given up is not a death | `cap_test [59]` | `ablations/983-no-senders-taken-for-a-death`, `983-lender-watch-not-held` |
 | a loan to a task with no slot ends with the port it was named by, and with nothing else | `cap_test [60]` | `ablations/983-port-death-taken-for-the-task`, `983-port-watch-tells-the-kernel-nothing`, `983-owner-watch-not-held` |
 | a watch goes once nothing holds it, while its task lives | `cap_test [61]` | `ablations/983-watch-never-given-up` |
+| a slot given the name another slot had revokes nothing asked for on the first, and nor does any slot made after it | `cap_test [62]` | `ablations/1008-entry-names-slot-by-port`, `1008-slot-number-reused` |
 
 ⚠️ Five guards of #747 have no arm yet. The deadline on #537's cache path
 (`cap_check_in_kernel()`): [50] asks the trap, which has no cache, and no arm
