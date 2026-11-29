@@ -133,7 +133,9 @@ char *data_name = (char *)"(data_server)";
 /* static functions */
 static void parse_path(struct server *, const char *);
 static int parse_config_file(char *, size_t);
+#ifndef NDEBUG
 static void datadev_selftest(void);
+#endif
 static char *parse_boot_args(char **data, struct server **sp);
 static void data_device_loop(void);
 static kern_return_t data_device_load_file(task_port_t, const char *,
@@ -1109,7 +1111,12 @@ main(int argc, char **argv)
 		pthread_detach(exc_th);
 	}
 
+#ifndef NDEBUG
 	datadev_selftest();			/* #1005 */
+#else
+	printf("bootstrap: no self-test of its configuration parser: it is a "
+	       "development build's, and this is a release one (#1005)\n");
+#endif
 
 	/*
 	 * Read our configuration file.
@@ -1952,6 +1959,12 @@ parse_config_file(char *conf, size_t size)
 }
 
 /*
+ * #1005, decided with the user on 29/11: the self-test is a development
+ * build's, and a release one has none.  The flavour reaches the userland as
+ * NDEBUG (#485, CMakeLists.txt): defined in release, dropped in development.
+ */
+#ifndef NDEBUG
+/*
  * #1005: the data-device move asked, on a configuration of its own, before the
  * real one is parsed.  No configuration bootstrap reads has a -d line, so
  * nothing else ever runs the move: three servers, the middle one's line
@@ -2014,6 +2027,7 @@ datadev_selftest(void)
 	datadev = NULL;
 	ndatadev = 0;
 }
+#endif /* NDEBUG */
 
 /*
  *	We have three types of requests:

@@ -869,8 +869,9 @@ must_report "bootstrap: stage-2: waiting for 'disk0a'" "bootstrap: stage-2: 'dis
 # it: without it the pairs on its notices open on nothing, and ask nothing.
 # #1005: bootstrap asks its configuration parser for the data-device move
 # before it reads the real configuration, which has no -d line: the line
-# comes before any server is loaded, and its verdict is the line's end.
-must_report 'bootstrap: loading [^0-9]' 'bootstrap: its configuration parser, given three servers the middle one -d, answered' \
+# comes before any server is loaded, and its verdict is the line's end; a
+# release build, which has no self-test, says so instead.
+must_report 'bootstrap: loading [^0-9]' 'bootstrap: \(its configuration parser, given three servers the middle one -d, answered\|no self-test of its configuration parser\)' \
 	'Bootstrap loaded a server and never said what its configuration parser made of a -d line: its self-test did not run (#1005).' \
 	'bootstrap'"'"'s configuration self-test'
 must_report 'bootstrap: loading [^0-9]' 'bootstrap: making the four notifications it does not ask for' \
