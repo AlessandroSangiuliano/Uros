@@ -1276,6 +1276,7 @@ main(int argc, char **argv)
 		pthread_detach(svc_th);
 	}
 
+
 	/*
 	 * #744: with no cap_server in bootstrap.conf, nobody takes its slot,
 	 * and what waits there would wait for ever.
@@ -2431,10 +2432,19 @@ do_bootstrap_environment(mach_port_t bootstrap,
 	env_size = 0;
 	for (ep = __environment; *ep; ep++)
 		env_size += strlen(*ep) + 1;
-	if (env_size == 0)
-		alloc_size = vm_page_size;
-	else
-		alloc_size = round_page(env_size);
+	/*
+	 * #1000: a reply of nothing allocates nothing.  The reply is Dealloc
+	 * (bootstrap.defs), and the kernel takes out of this task only the
+	 * pages it names: a page allocated for an empty environment, which it
+	 * always is, and a reply of 0 bytes kept the page here, 4 KiB at every
+	 * program start, crt0 asking for it in each.
+	 */
+	if (env_size == 0) {
+		*env = 0;
+		*env_count = 0;
+		return KERN_SUCCESS;
+	}
+	alloc_size = round_page(env_size);
 	kr = vm_allocate(mach_task_self(), env, alloc_size, TRUE);
 	if (kr != KERN_SUCCESS)
 		return kr;
@@ -2536,6 +2546,12 @@ do_bootstrap_list_modules(mach_port_t bootstrap,
 			if (bundle_list(prefix, (char *)*names,
 					(uint32_t)alloc_size, &used,
 					&count) == 0) {
+				/* #1000: an empty list keeps no page. */
+				if (used == 0) {
+					(void) vm_deallocate(mach_task_self(),
+							     *names, alloc_size);
+					*names = 0;
+				}
 				*names_count = used;
 				return KERN_SUCCESS;
 			}
@@ -2552,10 +2568,9 @@ do_bootstrap_list_modules(mach_port_t bootstrap,
 	memset(&f, 0, sizeof(f));
 	rc = open_file(bootstrap_master_device_port, pathname, &f);
 	if (rc != 0) {
-		/* Absent class directory → empty list, not an error */
-		kr = vm_allocate(mach_task_self(), names, vm_page_size, TRUE);
-		if (kr != KERN_SUCCESS)
-			return kr;
+		/* Absent class directory → empty list, not an error, and
+		 * #1000: no page for it. */
+		*names = 0;
 		*names_count = 0;
 		return KERN_SUCCESS;
 	}
@@ -2582,7 +2597,13 @@ do_bootstrap_list_modules(mach_port_t bootstrap,
 		total += strlen(dirents[i].name) + 1;
 	}
 
-	alloc_size = round_page(total == 0 ? 1 : total);
+	if (total == 0) {			/* #1000: no page for nothing */
+		free(dirents);
+		*names = 0;
+		*names_count = 0;
+		return KERN_SUCCESS;
+	}
+	alloc_size = round_page(total);
 	kr = vm_allocate(mach_task_self(), names, alloc_size, TRUE);
 	if (kr != KERN_SUCCESS) {
 		free(dirents);
