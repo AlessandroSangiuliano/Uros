@@ -161,6 +161,10 @@ add_subdirectory(tests/pci_bar_test)
 # function too, compiled into hal_server and judged here.
 add_subdirectory(tests/chora_drives_test)
 
+# uart.so's interrupt handler against a model of the 16550 (#1034): not a pure
+# function, so uart.c is compiled against stand-ins for the calls it makes.
+add_subdirectory(tests/uart_irq_model)
+
 if(OSFMK_BUILD_TOOLS AND UROS_USERLAND_ARCH_OK)
   add_subdirectory(lib)
   add_subdirectory(mach_services/lib)
