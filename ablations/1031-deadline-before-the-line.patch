@@ -1,9 +1,9 @@
 Kind: ablation
 Issue: #1031
 Over: 1031-widen-acquired-line-held.patch
-Takes out: cap_acquire's deadline written after its console line (5eb15b2f) -- it is written before the line again, as it was, so over the widen the 400 ms the line holds the loop come off each of cap_test [62]'s lifetimes, and [62] reads about 600 ms left of 1000
+Takes out: cap_acquire's deadline written after its console line (5eb15b2f) -- it is written before the line again, as it was, so over the widen the 400 ms the line holds the loop come off each of cap_test [64]'s lifetimes, and [64] reads about 600 ms left of 1000
 Run: --entry 14 300
-Expect: cap_test: \[62\] WRONG
+Expect: cap_test: \[64\] WRONG
 
 diff --git a/uros/src/servers/cap_server/cap_server.c b/uros/src/servers/cap_server/cap_server.c
 index e70433d5..48796de4 100644

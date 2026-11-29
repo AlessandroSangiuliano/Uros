@@ -2145,7 +2145,7 @@ a_forgotten_child_leaves_the_list(void)
 }
 
 /*
- * Test [62]: a lifetime counts from when its asker has the capability (#1031).
+ * Test [64]: a lifetime counts from when its asker has the capability (#1031).
  *
  * cap_server wrote a capability's deadline before its console line and
  * replied after it, and a line can hold its loop: under TCG on GitHub's
@@ -2153,14 +2153,14 @@ a_forgotten_child_leaves_the_list(void)
  * expired, and one held it past a capability's 1000 ms, which cap_server's
  * own sweep revoked before its asker had it ([56], #1031).  So the deadline a
  * token carries, read against the clock it is written on as soon as the
- * token is had, must leave the whole lifetime, within CT62_SLACK_MS: the reply
+ * token is had, must leave the whole lifetime, within CT64_SLACK_MS: the reply
  * and one reading of the clock.  [50] cannot see it: the deadline it reads
  * falls between its two readings whatever held the reply.
  */
-#define CT62_ID		0x1031ULL
-#define CT62_MS		1000u
-#define CT62_ROUNDS	8
-#define CT62_SLACK_MS	100u
+#define CT64_ID		0x1031ULL
+#define CT64_MS		1000u
+#define CT64_ROUNDS	8
+#define CT64_SLACK_MS	100u
 
 static int
 a_lifetime_counts_from_the_reply(void)
@@ -2174,17 +2174,17 @@ a_lifetime_counts_from_the_reply(void)
     kr = host_get_clock_service(host, URMACH_CAP_CLOCK, &clk);
     (void)mach_port_deallocate(mach_task_self(), host);
     if (kr != KERN_SUCCESS) {
-        printf("cap_test: [62] WRONG — the capability clock could not be "
+        printf("cap_test: [64] WRONG — the capability clock could not be "
                "asked for: %d (#1031)\n", (int)kr);
         return 0;
     }
-    for (i = 0; i < CT62_ROUNDS; i++) {
+    for (i = 0; i < CT64_ROUNDS; i++) {
         memset(&t, 0, sizeof(t));
-        kr = cap_request(RESOURCE_BLK_DEVICE, CT62_ID, CAP_OP_BLK_READ,
-                         CT62_MS, &t);
+        kr = cap_request(RESOURCE_BLK_DEVICE, CT64_ID, CAP_OP_BLK_READ,
+                         CT64_MS, &t);
         now = ct50_now(clk);
         if (kr != KERN_SUCCESS || now == 0) {
-            printf("cap_test: [62] WRONG — round %d: the request answered "
+            printf("cap_test: [64] WRONG — round %d: the request answered "
                    "%d, and the clock %s (#1031)\n", i, (int)kr,
                    now != 0 ? "was read" : "could not be read");
             (void)mach_port_deallocate(mach_task_self(), clk);
@@ -2198,20 +2198,20 @@ a_lifetime_counts_from_the_reply(void)
         (void)cap_revoke(t.cap_id);
     }
     (void)mach_port_deallocate(mach_task_self(), clk);
-    if (least + (uint64_t)CT62_SLACK_MS * 1000000ULL <
-        (uint64_t)CT62_MS * 1000000ULL ||
-        most > (uint64_t)CT62_MS * 1000000ULL) {
-        printf("cap_test: [62] WRONG — %d capabilities asked for with %u ms "
+    if (least + (uint64_t)CT64_SLACK_MS * 1000000ULL <
+        (uint64_t)CT64_MS * 1000000ULL ||
+        most > (uint64_t)CT64_MS * 1000000ULL) {
+        printf("cap_test: [64] WRONG — %d capabilities asked for with %u ms "
                "had %llu to %llu ms left when their asker had them, where "
                "each must have its lifetime, within %u ms: the deadline was "
-               "written before what held the reply (#1031)\n", CT62_ROUNDS,
-               CT62_MS, (unsigned long long)(least / 1000000ULL),
-               (unsigned long long)(most / 1000000ULL), CT62_SLACK_MS);
+               "written before what held the reply (#1031)\n", CT64_ROUNDS,
+               CT64_MS, (unsigned long long)(least / 1000000ULL),
+               (unsigned long long)(most / 1000000ULL), CT64_SLACK_MS);
         return 0;
     }
-    printf("cap_test: [62] %d capabilities asked for with %u ms had %llu to "
+    printf("cap_test: [64] %d capabilities asked for with %u ms had %llu to "
            "%llu ms left when their asker had them: a lifetime counts from "
-           "the reply (#1031)\n", CT62_ROUNDS, CT62_MS,
+           "the reply (#1031)\n", CT64_ROUNDS, CT64_MS,
            (unsigned long long)(least / 1000000ULL),
            (unsigned long long)(most / 1000000ULL));
     return 1;
