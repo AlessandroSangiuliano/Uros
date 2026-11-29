@@ -3567,6 +3567,73 @@ test_join_survives_abort(void)
  * main
  * ---------------------------------------------------------------- */
 
+/* ----------------------------------------------------------------
+ * #1001: malloc(), realloc() and calloc() answer NULL for a size whose
+ * header and rounding to a page do not fit in a size_t.  The sum and the
+ * rounding were made in size_t: within the header's bytes of SIZE_MAX the
+ * sum wrapped and a block a few bytes long came back; within a page of it
+ * the rounding came to 0 and malloc() read a NULL free list, the task dying
+ * where its caller expected NULL; realloc() made the same count, and calloc()
+ * multiplied its two counts in size_t.  The sums that wrap are asked first,
+ * each line said as it comes, so that a tree that hands out a short block
+ * says so before one that dies on the next size can.
+ * ---------------------------------------------------------------- */
+
+/* libmach defines calloc() with no header that says it, as cfree() (malloc.c). */
+extern void *calloc(size_t nmemb, size_t size);
+
+static void
+test_malloc_size_bounds(void)
+{
+	static const size_t below_max[] = {
+		0, 1, 7, 8, 16,				/* the sum wraps */
+		4095, 4096 - 16, 4096 - 1,		/* the rounding is 0 */
+	};
+	char	detail[160];
+	void	*p, *q;
+	unsigned i, bad = 0;
+
+	detail[0] = 0;
+	for (i = 0; i < sizeof below_max / sizeof below_max[0]; i++) {
+		p = malloc((size_t)-1 - below_max[i]);
+		if (p != NULL) {
+			printf("pthread_test: malloc(SIZE_MAX - %zu) answered %p "
+			       "-- WRONG, a block for a size that does not fit "
+			       "(#1001)\n", below_max[i], p);
+			if (bad++ == 0)
+				snprintf(detail, sizeof detail, "malloc(SIZE_MAX "
+					 "- %zu) answered a block", below_max[i]);
+		}
+	}
+	q = malloc(16);
+	for (i = 0; q != NULL && i < sizeof below_max / sizeof below_max[0];
+	     i++) {
+		p = realloc(q, (size_t)-1 - below_max[i]);
+		if (p != NULL) {
+			printf("pthread_test: realloc(16 bytes, SIZE_MAX - %zu) "
+			       "answered %p -- WRONG, a block for a size that does "
+			       "not fit (#1001)\n", below_max[i], p);
+			if (bad++ == 0)
+				snprintf(detail, sizeof detail, "realloc(SIZE_MAX "
+					 "- %zu) answered a block", below_max[i]);
+			q = p;
+		}
+	}
+	p = calloc((size_t)-1 / 2 + 2, 2);
+	if (p != NULL) {
+		printf("pthread_test: calloc(SIZE_MAX / 2 + 2, 2) answered %p -- "
+		       "WRONG, its product wrapped (#1001)\n", p);
+		if (bad++ == 0)
+			snprintf(detail, sizeof detail, "calloc's product wrapped");
+	}
+	free(q);
+	if (bad == 0)
+		test_ok("malloc, realloc and calloc answer NULL for a size past "
+			"SIZE_MAX less a header and a page (#1001)");
+	else
+		test_fail("malloc's size bounds (#1001)", detail);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -3636,6 +3703,7 @@ main(int argc, char **argv)
 	test_setschedparam();
 	test_explicit_sched();
 	test_malloc_under_threads();
+	test_malloc_size_bounds();
 	test_malloc_bench();
 	test_trap_vs_rpc_bench();
 	test_trap_sweep();
