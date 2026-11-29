@@ -484,6 +484,36 @@ char_core_irq_unregister(uint32_t irq)
 	return -1;
 }
 
+/*
+ * #1034: the notification the kernel sends for `irq', sent by this server to
+ * itself, so that char_core_dispatch_irq() calls the handler again once the
+ * messages queued before it are served.  A queue too full to take it holds
+ * notifications for this line already, so the handler runs again either way.
+ */
+int
+char_core_irq_again(uint32_t irq)
+{
+	mach_msg_header_t	msg;
+	mach_msg_return_t	mr;
+	unsigned int		i;
+
+	for (i = 0; i < CHAR_MAX_IRQ; i++) {
+		if (!irq_slots[i].in_use || irq_slots[i].irq != irq)
+			continue;
+		memset(&msg, 0, sizeof(msg));
+		msg.msgh_bits = MACH_MSGH_BITS(MACH_MSG_TYPE_COPY_SEND, 0);
+		msg.msgh_size = sizeof(msg);
+		msg.msgh_remote_port = irq_slots[i].port;
+		msg.msgh_id = (mach_msg_id_t)(IRQ_NOTIFY_MSGH_BASE + irq);
+		mr = mach_msg(&msg, MACH_SEND_MSG | MACH_SEND_TIMEOUT,
+			      sizeof(msg), 0, MACH_PORT_NULL, 0,
+			      MACH_PORT_NULL);
+		return (mr == MACH_MSG_SUCCESS || mr == MACH_SEND_TIMED_OUT)
+			? 0 : -1;
+	}
+	return -1;
+}
+
 boolean_t
 char_core_dispatch_irq(mach_msg_header_t *in)
 {
