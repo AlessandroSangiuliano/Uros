@@ -92,16 +92,32 @@ proc_pid_t               __uros_my_pid       = 0;
 static mach_port_t       __sig_port          = MACH_PORT_NULL;
 
 /*
- * #1044: how far the signal thread has got.  After it has finished with a
- * message -- its handler run, its default action taken, or dropped -- it sets
- * __sig_done to the port's count of messages taken off it, every one of which
- * it has then finished with, being the port's only receiver.  __sig_thread is
- * set by the signal thread itself, and __sig_thread_up says it is: a thread
- * that waits on __sig_done needs that thread to be there, and must not be it.
+ * #1044: how far the signal thread has got, by marks.  A thread that has sent
+ * its own process a signal takes the next mark, __sig_mark_next, and queues
+ * it on __sig_port behind the signal: a message of its own, SIG_MARK_MSGID.
+ * A port's queue keeps the order messages came in, and proc_server queued the
+ * signal before it answered, so when the signal thread passes the mark into
+ * __sig_mark_done, every message queued before it, the signal among them, has
+ * been finished with -- its handler run, its default action taken, or
+ * dropped.  A higher mark passed says the same of a lower one: it was taken
+ * later, and queued after the lower one's signal.  The port's own counts
+ * cannot say it: a message handed to a receiver that has not yet run is
+ * counted both as taken and as still on the port (urmach_port_message_taken,
+ * #881), and a wait on their sum waited for one message too many, for ever.
+ * __sig_thread is set by the signal thread itself, and __sig_thread_up says it
+ * is: a thread that waits for a mark needs that thread, and must not be it.
  */
+#define SIG_MARK_MSGID   (PROC_SIGNAL_MSGID + 1044)
+
+typedef struct {
+    mach_msg_header_t    head;
+    natural_t            mark;
+} sig_mark_msg_t;
+
 static pthread_mutex_t   __sig_done_lock     = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t    __sig_done_cond     = PTHREAD_COND_INITIALIZER;
-static mach_port_seqno_t __sig_done;
+static natural_t         __sig_mark_next;
+static natural_t         __sig_mark_done;
 static pthread_t         __sig_thread;
 static int               __sig_thread_up;
 
@@ -183,27 +199,13 @@ sig_take(const proc_signal_msg_t *m)
     h(signo);
 }
 
-/*
- * #1044: after each message, finished or refused, the port's count of
- * messages taken off it is the count this thread has finished with.  If the
- * port cannot be read, no waiter can be told when its signal is delivered:
- * __sig_thread_up goes, and each waiter goes on as kill() did before.
- */
+/* #1044: a mark has come through: every message queued before it is done. */
 static void
-sig_done_mark(void)
+sig_mark_passed(natural_t mark)
 {
-    mach_port_status_t     st;
-    mach_msg_type_number_t n = MACH_PORT_RECEIVE_STATUS_COUNT;
-    kern_return_t          kr;
-
-    kr = mach_port_get_attributes(mach_task_self(), __sig_port,
-                                  MACH_PORT_RECEIVE_STATUS,
-                                  (mach_port_info_t)&st, &n);
     pthread_mutex_lock(&__sig_done_lock);
-    if (kr == KERN_SUCCESS)
-        __sig_done = st.mps_seqno;
-    else
-        __sig_thread_up = 0;
+    if ((int)(mark - __sig_mark_done) > 0)
+        __sig_mark_done = mark;
     pthread_cond_broadcast(&__sig_done_cond);
     pthread_mutex_unlock(&__sig_done_lock);
 }
@@ -212,7 +214,11 @@ void
 __uros_sig_loop(void)
 {
     struct {
-        proc_signal_msg_t  msg;
+        union {
+            mach_msg_header_t  head;
+            proc_signal_msg_t  sig;
+            sig_mark_msg_t     mark;            /* #1044 */
+        }                  m;
         char               pad[64];     /* room for full trailer */
     } buf;
 
@@ -222,16 +228,19 @@ __uros_sig_loop(void)
     pthread_mutex_unlock(&__sig_done_lock);
 
     for (;;) {
-        kern_return_t kr = mach_msg(&buf.msg.head,
+        kern_return_t kr = mach_msg(&buf.m.head,
                                     MACH_RCV_MSG,
                                     0,                  /* send size */
                                     sizeof(buf),        /* recv max */
                                     __sig_port,
                                     MACH_MSG_TIMEOUT_NONE,
                                     MACH_PORT_NULL);
-        if (kr == KERN_SUCCESS)
-            sig_take(&buf.msg);
-        sig_done_mark();
+        if (kr != KERN_SUCCESS)
+            continue;
+        if (buf.m.head.msgh_id == SIG_MARK_MSGID)
+            sig_mark_passed(buf.m.mark.mark);
+        else
+            sig_take(&buf.m.sig);
     }
 }
 
@@ -390,12 +399,13 @@ __uros_post_fork_init(void)
 
     /*
      * #1044: the child has no signal thread until init spawns one, and a
-     * new port whose count starts again at 0.  The lock may have been the
+     * new port that no mark has been queued on.  The lock may have been the
      * parent's signal thread's when the parent forked: made again.
      */
     (void)pthread_mutex_init(&__sig_done_lock, NULL);
     (void)pthread_cond_init(&__sig_done_cond, NULL);
-    __sig_done = 0;
+    __sig_mark_next = 0;
+    __sig_mark_done = 0;
     __sig_thread_up = 0;
 
     __sig_initialised = 0;
@@ -570,34 +580,39 @@ __uros_sigprocmask(int how, const void *set_, void *old_, unsigned setsize)
  * signal thread took it when it next ran: a child's raise(SIGTSTP) went on
  * past the call, and its stop came after the SIGSTOP it sent itself 200 ms
  * later.  proc_server queues the signal on __sig_port before it answers, so
- * now the port's count of messages taken plus those still queued counts it
- * in, and the caller waits until the signal thread has finished with that
- * many (sig_done_mark()).  A stop's default action returns once the process
- * is continued, the caller stopped with it.  Not on the signal thread, which
- * would wait for itself: a signal a handler sends its own process is taken
- * once the handler has returned.
+ * the caller queues a mark behind it and waits until the signal thread has
+ * passed it (sig_mark_passed()).  A stop's default action returns once the
+ * process is continued, the caller stopped with it.  Not on the signal
+ * thread, which would wait for itself: a signal a handler sends its own
+ * process is taken once the handler has returned.
  */
 static void
 sig_wait_delivered(void)
 {
-    mach_port_status_t     st;
-    mach_msg_type_number_t n = MACH_PORT_RECEIVE_STATUS_COUNT;
-    mach_port_seqno_t      target;
-    int                    can;
+    sig_mark_msg_t m;
+    natural_t      mark;
 
     pthread_mutex_lock(&__sig_done_lock);
-    can = __sig_thread_up && !pthread_equal(pthread_self(), __sig_thread);
+    if (!__sig_thread_up || pthread_equal(pthread_self(), __sig_thread)) {
+        pthread_mutex_unlock(&__sig_done_lock);
+        return;
+    }
+    mark = ++__sig_mark_next;
     pthread_mutex_unlock(&__sig_done_lock);
-    if (!can)
+
+    memset(&m, 0, sizeof m);
+    m.head.msgh_bits        = MACH_MSGH_BITS(MACH_MSG_TYPE_MAKE_SEND, 0);
+    m.head.msgh_size        = sizeof m;
+    m.head.msgh_remote_port = __sig_port;
+    m.head.msgh_local_port  = MACH_PORT_NULL;
+    m.head.msgh_id          = SIG_MARK_MSGID;
+    m.mark                  = mark;
+    if (mach_msg(&m.head, MACH_SEND_MSG, sizeof m, 0, MACH_PORT_NULL,
+                 MACH_MSG_TIMEOUT_NONE, MACH_PORT_NULL) != MACH_MSG_SUCCESS)
         return;
-    if (mach_port_get_attributes(mach_task_self(), __sig_port,
-                                 MACH_PORT_RECEIVE_STATUS,
-                                 (mach_port_info_t)&st, &n) != KERN_SUCCESS)
-        return;
-    target = st.mps_seqno + st.mps_msgcount;
 
     pthread_mutex_lock(&__sig_done_lock);
-    while (__sig_thread_up && (int)(__sig_done - target) < 0)
+    while (__sig_thread_up && (int)(__sig_mark_done - mark) < 0)
         pthread_cond_wait(&__sig_done_cond, &__sig_done_lock);
     pthread_mutex_unlock(&__sig_done_lock);
 }
