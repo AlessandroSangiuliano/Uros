@@ -564,6 +564,45 @@ __uros_sigprocmask(int how, const void *set_, void *old_, unsigned setsize)
 }
 
 /*
+ * #1044: a signal this process has sent itself is delivered before the kill()
+ * that sent it returns, as POSIX has it -- its handler run, or its default
+ * action taken.  kill() returned once proc_server had queued it, and the
+ * signal thread took it when it next ran: a child's raise(SIGTSTP) went on
+ * past the call, and its stop came after the SIGSTOP it sent itself 200 ms
+ * later.  proc_server queues the signal on __sig_port before it answers, so
+ * now the port's count of messages taken plus those still queued counts it
+ * in, and the caller waits until the signal thread has finished with that
+ * many (sig_done_mark()).  A stop's default action returns once the process
+ * is continued, the caller stopped with it.  Not on the signal thread, which
+ * would wait for itself: a signal a handler sends its own process is taken
+ * once the handler has returned.
+ */
+static void
+sig_wait_delivered(void)
+{
+    mach_port_status_t     st;
+    mach_msg_type_number_t n = MACH_PORT_RECEIVE_STATUS_COUNT;
+    mach_port_seqno_t      target;
+    int                    can;
+
+    pthread_mutex_lock(&__sig_done_lock);
+    can = __sig_thread_up && !pthread_equal(pthread_self(), __sig_thread);
+    pthread_mutex_unlock(&__sig_done_lock);
+    if (!can)
+        return;
+    if (mach_port_get_attributes(mach_task_self(), __sig_port,
+                                 MACH_PORT_RECEIVE_STATUS,
+                                 (mach_port_info_t)&st, &n) != KERN_SUCCESS)
+        return;
+    target = st.mps_seqno + st.mps_msgcount;
+
+    pthread_mutex_lock(&__sig_done_lock);
+    while (__sig_thread_up && (int)(__sig_done - target) < 0)
+        pthread_cond_wait(&__sig_done_cond, &__sig_done_lock);
+    pthread_mutex_unlock(&__sig_done_lock);
+}
+
+/*
  * kill() of a process group (#934): pid 0 is the caller's own group, below
  * -1 the group -pid.  It went to proc_kill() as a pid, which none is, and
  * answered ESRCH; proc_killpg() reaches every process of the group.
@@ -572,9 +611,9 @@ __uros_sigprocmask(int how, const void *set_, void *old_, unsigned setsize)
 int
 __uros_kill_group(int pid, int signo)
 {
-    proc_pid_t group = 0;
+    proc_pid_t group = 0, mine = 0;
     unsigned   n_sent = 0;
-    int        rc = PROC_ERR_INVAL;
+    int        rc = PROC_ERR_INVAL, rc_mine = PROC_ERR_INVAL;
 
     if (__uros_proc_port == MACH_PORT_NULL)
         return -ESRCH;
@@ -593,7 +632,15 @@ __uros_kill_group(int pid, int signo)
         != KERN_SUCCESS)
         return -ESRCH;
     switch (rc) {
-    case PROC_OK:               return 0;
+    case PROC_OK:
+        /* #1044: this process among those the group's signal reached. */
+        if (signo != 0 && n_sent != 0
+            && (pid == 0
+                || (proc_getpgid(__uros_proc_port, __uros_my_pid, &mine,
+                                 &rc_mine) == KERN_SUCCESS
+                    && rc_mine == PROC_OK && mine == group)))
+            sig_wait_delivered();
+        return 0;
     case PROC_ERR_BAD_SIGNO:    return -EINVAL;
     default:                    return -ESRCH;
     }
@@ -612,7 +659,10 @@ __uros_kill(proc_pid_t pid, int signo)
     if (kr != KERN_SUCCESS)
         return -ESRCH;
     switch (rc) {
-    case PROC_OK:               return 0;
+    case PROC_OK:
+        if (signo != 0 && pid == __uros_my_pid)     /* #1044 */
+            sig_wait_delivered();
+        return 0;
     case PROC_ERR_NOT_FOUND:    return -ESRCH;
     case PROC_ERR_BAD_SIGNO:    return -EINVAL;
     case PROC_ERR_NO_SIGPORT:   return 0;   /* target hasn't registered */
