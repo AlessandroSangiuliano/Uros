@@ -2212,7 +2212,7 @@ a_revocation_is_kept_until_its_deadline(void)
         r = ct56_round(clk, ms, &again);
         if (r < 0)
             ct_line("cap_test: [56] NOT ASKED — asking for %u capabilities and "
-                    "revoking them took %llu ms, past half their lifetime of "
+                    "revoking them took %llu ms with lifetimes of "
                     "%u ms, and asked again with %u ms, %llu ms, %ld still "
                     "due%s (#974)\n", first.revoked,
                     (unsigned long long)(first.took / 1000000ULL), CT56_MS, ms,
