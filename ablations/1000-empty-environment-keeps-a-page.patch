@@ -1,0 +1,24 @@
+Kind: ablation
+Issue: #1000
+Takes out: the empty environment's reply of nothing -- a page is allocated for it again and the reply names 0 bytes of it, as before, so the kernel takes nothing out and the page stays, one for each request.  bootstrap's self-test then reads its size grown by about one page for each of its 64 bootstrap_environment requests
+Run: --entry 14 300
+Expect: bootstrap: 64 bootstrap_environment requests to itself .* grew [0-9]+ and [0-9]+ pages .* -- WRONG \(#1000\)
+
+diff --git a/uros/src/servers/bootstrap/bootstrap.c b/uros/src/servers/bootstrap/bootstrap.c
+index f3137e89..58897b3e 100644
+--- a/uros/src/servers/bootstrap/bootstrap.c
++++ b/uros/src/servers/bootstrap/bootstrap.c
+@@ -2506,12 +2506,7 @@ do_bootstrap_environment(mach_port_t bootstrap,
+ 	 * always is, and a reply of 0 bytes kept the page here, 4 KiB at every
+ 	 * program start, crt0 asking for it in each.
+ 	 */
+-	if (env_size == 0) {
+-		*env = 0;
+-		*env_count = 0;
+-		return KERN_SUCCESS;
+-	}
+-	alloc_size = round_page(env_size);
++	alloc_size = env_size == 0 ? vm_page_size : round_page(env_size);
+ 	kr = vm_allocate(mach_task_self(), env, alloc_size, TRUE);
+ 	if (kr != KERN_SUCCESS)
+ 		return kr;
