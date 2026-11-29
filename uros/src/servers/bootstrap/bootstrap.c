@@ -136,6 +136,7 @@ static int parse_config_file(char *, size_t);
 #ifndef NDEBUG
 static void datadev_selftest(void);
 #endif
+static void empty_reply_selftest(void);
 static char *parse_boot_args(char **data, struct server **sp);
 static void data_device_loop(void);
 static kern_return_t data_device_load_file(task_port_t, const char *,
@@ -1276,6 +1277,7 @@ main(int argc, char **argv)
 		pthread_detach(svc_th);
 	}
 
+	empty_reply_selftest();			/* #1000: answered by svc_th */
 
 	/*
 	 * #744: with no cap_server in bootstrap.conf, nobody takes its slot,
@@ -2034,6 +2036,82 @@ datadev_selftest(void)
  *		exceptions from ourself, or our "children"
  *		service requests from our "children"
  */
+
+/*
+ * #1000: bootstrap asks itself, by the path every task's crt0 asks it by,
+ * what a reply of nothing costs it.  Once its service thread runs, and before
+ * any server is started, it sends ER_ASKS bootstrap_environment requests, and
+ * ER_ASKS bootstrap_list_modules for a class no module has, on the drivers'
+ * bootstrap port, which every chora's crt0 asks its environment on -- a port
+ * of no server's is not answered (bootstrap_demux()) -- and reads its size as
+ * the kernel says it, task_info() of itself,
+ * before and after each burst.  Each reply is Dealloc, and the kernel takes
+ * out of this task only the pages a reply names: a page allocated for a reply
+ * of nothing stayed, one for each request, and ER_ASKS of them show here where
+ * the replies keep nothing.  A reply that carries memory is given back by the
+ * asker, as crt0 does.  The bound is half the requests: a few pages the first
+ * request's own buffers may take are not one for each.
+ */
+#define ER_ASKS		64
+
+static vm_size_t
+task_virtual_size(kern_return_t *kr)
+{
+	struct task_basic_info	info;
+	mach_msg_type_number_t	cnt = TASK_BASIC_INFO_COUNT;
+
+	*kr = task_info(mach_task_self(), TASK_BASIC_INFO, (task_info_t)&info,
+			&cnt);
+	return *kr == KERN_SUCCESS ? info.virtual_size : 0;
+}
+
+static void
+empty_reply_selftest(void)
+{
+	mach_port_t		port = drivers_server.bootstrap_port;
+	module_name_t		cls;		/* the stub copies all of it */
+	vm_size_t		v0, v1, v2;
+	vm_offset_t		data;
+	mach_msg_type_number_t	count;
+	kern_return_t		ke = KERN_SUCCESS, km = KERN_SUCCESS;
+	kern_return_t		k0, k1, k2;
+	long			env_pages, mod_pages;
+	int			i, ok;
+
+	memset(cls, 0, sizeof cls);
+	strcpy(cls, "none1000");
+	v0 = task_virtual_size(&k0);
+	for (i = 0; i < ER_ASKS && ke == KERN_SUCCESS; i++) {
+		data = 0;
+		count = 0;
+		ke = bootstrap_environment(port, mach_task_self(), &data, &count);
+		if (ke == KERN_SUCCESS && count != 0)
+			(void) vm_deallocate(mach_task_self(), data, count);
+	}
+	v1 = task_virtual_size(&k1);
+	for (i = 0; i < ER_ASKS && km == KERN_SUCCESS; i++) {
+		data = 0;
+		count = 0;
+		km = bootstrap_list_modules(port, cls, &data, &count);
+		if (km == KERN_SUCCESS && count != 0)
+			(void) vm_deallocate(mach_task_self(), data, count);
+	}
+	v2 = task_virtual_size(&k2);
+
+	env_pages = ((long)v1 - (long)v0) / (long)vm_page_size;
+	mod_pages = ((long)v2 - (long)v1) / (long)vm_page_size;
+	ok = ke == KERN_SUCCESS && km == KERN_SUCCESS && k0 == KERN_SUCCESS &&
+	     k1 == KERN_SUCCESS && k2 == KERN_SUCCESS &&
+	     env_pages < ER_ASKS / 2 && mod_pages < ER_ASKS / 2;
+	BOOTSTRAP_IO_LOCK();
+	printf("%s: %d bootstrap_environment requests to itself and %d "
+	       "bootstrap_list_modules for a class no module has, answered %d "
+	       "and %d: its size as the kernel says it grew %ld and %ld pages "
+	       "(task_info %d, %d, %d) -- %s (#1000)\n", program_name, ER_ASKS,
+	       ER_ASKS, ke, km, env_pages, mod_pages, k0, k1, k2,
+	       ok ? "the replies of nothing kept nothing" : "WRONG");
+	BOOTSTRAP_IO_UNLOCK();
+}
 
 /*
  * #620: a receive right in bootstrap_set, with the send right that
