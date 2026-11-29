@@ -2882,8 +2882,12 @@ a_loan_ends_with_the_port_its_borrower_was_named_by(void)
  *   - CT61_SLOTS tasks given per-task ports with nothing asked on them; then
  *     the ports are given up, and the slots' watches must go with the slots.
  *
- * cap_census() counts the watches, and other tasks move that count meanwhile
- * by one or two, so the arm asks for half of each set made, and gone.
+ * #1035: the watches are counted in this task's family, which only its own
+ * tasks make watches in.  The family's other watches, an earlier arm's, can
+ * only go meanwhile, never come, for this task makes them one arm at a time:
+ * each set is asked gone whole.  Counted in every watch cap_server keeps,
+ * other tasks' moved the count by one or two, and the arm asked for half of
+ * each set, made and gone.
  */
 #define CT61_PORTS	8		/* small: see [58] */
 #define CT61_SLOTS	4		/* under the family's bound of 16 */
@@ -2957,32 +2961,32 @@ a_watch_goes_when_nothing_holds_it(void)
                (int)k0, (int)k1, (int)k2, (int)k3, (int)k4, f0);
         return 0;
     }
-    made_w = CT_GREW(c0.watches, c1.watches);
-    gone_w = CT_GREW(c2.watches, c1.watches);
-    made_s = CT_GREW(c2.watches, c3.watches);
-    gone_s = CT_GREW(c4.watches, c3.watches);
+    made_w = CT_GREW(c0.family, c1.family);
+    gone_w = CT_GREW(c2.family, c1.family);
+    made_s = CT_GREW(c2.family, c3.family);
+    gone_s = CT_GREW(c4.family, c3.family);
     ok = revoked == CT61_PORTS && given_up &&
-         made_w >= CT61_PORTS / 2 && gone_w >= CT61_PORTS / 2 &&
-         made_s >= CT61_SLOTS / 2 && gone_s >= CT61_SLOTS / 2;
+         gone_w >= CT61_PORTS && gone_s >= CT61_SLOTS;
     if (ok) {
         printf("cap_test: [61] %u loans to a living task, each through a port "
-               "of its own: %ld watches more, and %ld of them gone once this "
-               "task, their lender, revoked the loans (#983)\n", CT61_PORTS,
-               made_w, gone_w);
+               "of its own: this task's family's watches %ld more, and %ld of "
+               "them gone once this task, their lender, revoked the loans "
+               "(#983, #1035)\n", CT61_PORTS, made_w, gone_w);
         printf("cap_test: [61] %u living tasks gave their empty per-task ports "
-               "up: %ld watches more, and %ld gone with the slots, back after "
-               "%u wait(s) of 10 ms (#983)\n", CT61_SLOTS, made_s, gone_s,
-               waits);
+               "up: the family's watches %ld more, and %ld gone with the "
+               "slots, back after %u wait(s) of 10 ms (#983, #1035)\n",
+               CT61_SLOTS, made_s, gone_s, waits);
         return 1;
     }
     printf("cap_test: [61] WRONG — %u loans to a living task, %u revoked by "
-           "this task: the watches %ld more, then %ld of them gone, where at "
-           "least %u must be (#983)\n", CT61_PORTS, revoked, made_w, gone_w,
-           CT61_PORTS / 2);
+           "this task: this task's family's watches %ld more, then %ld of "
+           "them gone, where all %u must be (#983, #1035)\n", CT61_PORTS,
+           revoked, made_w, gone_w, CT61_PORTS);
     printf("cap_test: [61] WRONG — %u living tasks gave their empty per-task "
-           "ports up, slots back %s after %u wait(s): the watches %ld more, "
-           "then %ld gone, where at least %u must be (#983)\n", CT61_SLOTS,
-           given_up ? "yes" : "no", waits, made_s, gone_s, CT61_SLOTS / 2);
+           "ports up, slots back %s after %u wait(s): the family's watches "
+           "%ld more, then %ld gone, where all %u must be (#983, #1035)\n",
+           CT61_SLOTS, given_up ? "yes" : "no", waits, made_s, gone_s,
+           CT61_SLOTS);
     return 0;
 }
 
