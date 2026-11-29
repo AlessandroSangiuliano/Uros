@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #998
+Takes out: the stubs' comparison of an out-of-line array's count with its region -- WriteCheckOOLCount() is not called, and every server stub hands the routine the count the client wrote, as before.  msg_server_test [5] and [6] then read vm_write answered KERN_SUCCESS for a count a page past its region and for one a byte short, and the word written
+Run: --entry 14 300
+Expect: msg_server_test: \[[56]\] .* -- WRONG \(#998\)
+Premise: none -- the arms make the condition themselves, a request whose count is not its region's, on every boot that runs msg_server_test
+
+diff --git a/uros/src/lib/migcom/server.c b/uros/src/lib/migcom/server.c
+index 05a1973a..c2d65074 100644
+--- a/uros/src/lib/migcom/server.c
++++ b/uros/src/lib/migcom/server.c
+@@ -2323,7 +2323,7 @@ WriteRoutine(FILE *file, register routine_t *rt)
+     WriteList(file, rt->rtArgs, WriteTypeCheck, akbSendKPD, "\n", "\n");
+ 
+     WriteRequestArgs(file, rt);
+-    WriteList(file, rt->rtArgs, WriteCheckOOLCount, akbSendKPD, "", "");
++    (void)WriteCheckOOLCount;	/* never called: the stubs check nothing */
+ 
+     /*
+      * Initialize the KPD records in the Reply structure with the 
