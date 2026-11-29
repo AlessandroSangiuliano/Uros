@@ -1279,11 +1279,6 @@ main(int argc, char **argv)
 
 #ifndef NDEBUG
 	empty_reply_selftest();			/* #1000: answered by svc_th */
-#else
-	BOOTSTRAP_IO_LOCK();
-	printf("%s: no self-test of its replies of nothing: it is a development "
-	       "build's, and this is a release one (#1000)\n", program_name);
-	BOOTSTRAP_IO_UNLOCK();
 #endif
 
 	/*
