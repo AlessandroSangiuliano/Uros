@@ -1,0 +1,25 @@
+Kind: widen
+Issue: #1039
+Holds open: the HAL's one loop on a dead-name notification a task sent, 25000 ms before it refuses it, by a timed wait -- what a rescan hal_bar asked for did in a development boot on a loaded victus, when notify_forge_test [1] said after 20 s that the HAL had taken the message for the kernel's.  On a good tree [1] waits on and passes, the refusal said with how late it came
+Run: --entry 14 600 -smp 4
+Premise: hal: \[widen\] holds a dead-name notification a task sent 25000 ms before refusing it
+
+diff --git a/uros/src/servers/hal_server/hal_server.c b/uros/src/servers/hal_server/hal_server.c
+index e97a77dc5..9aa9c7107 100644
+--- a/uros/src/servers/hal_server/hal_server.c
++++ b/uros/src/servers/hal_server/hal_server.c
+@@ -333,9 +333,13 @@ hal_demux(mach_msg_header_t *in, mach_msg_header_t *out)
+ 	 * id it does not know, to the sender's reply port.
+ 	 */
+ 	if (in->msgh_id == MACH_NOTIFY_DEAD_NAME &&
+-	    !urmach_notification_from_kernel(in))
++	    !urmach_notification_from_kernel(in)) {
++		printf("hal: [widen] holds a dead-name notification a task sent "
++		       "25000 ms before refusing it (#1039)\n");
++		(void)thread_switch(MACH_PORT_NULL, SWITCH_OPTION_WAIT, 25000);
+ 		printf("hal: refused a message with a dead-name "
+ 		       "notification's id, which the kernel did not send\n");
++	}
+ 	else if (in->msgh_id == MACH_NOTIFY_DEAD_NAME) {
+ 		const mach_dead_name_notification_t *n =
+ 			(const mach_dead_name_notification_t *)in;
