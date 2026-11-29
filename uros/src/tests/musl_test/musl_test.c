@@ -3064,12 +3064,22 @@ arm_waitid(void)
  * ── [40] A waiter that goes away leaves the child (#934) ─────────────────
  *
  * proc_server reaped a child the moment it sent the report, even to a port
- * nobody received on any more.  This program's thread waits for a child
- * that ends after 3 s, and the program then execs itself: the thread is gone
- * with the old image, and the new one, the same process, must find the
- * child's exit.  The 3 s are for the exec to be over first, under TCG too:
- * a report that reached the thread before it was gone would be its own.
+ * nobody received on any more.  This program's thread waits for a child,
+ * and the program then execs itself: the thread is gone with the old image,
+ * and the new one, the same process, must find the child's exit.
+ *
+ * #1036: the child ends when the new image says it is running, on a byte
+ * written to a pipe it inherited across the exec, and not 3 s after it
+ * began.  At one processor under KVM on GitHub's runners an exec took longer
+ * than the 3 s, the old image's thread took the child's report before it was
+ * gone, and the arm said WRONG of a tree that did nothing wrong.  A child
+ * whose pipe closed with no byte on it ends with WGONE_UNTOLD, before the
+ * new image ran, and the arm is NOT ASKED: the order it asks about did not
+ * happen.  run_bounded()'s 30 s bound the whole.
  */
+#define WGONE_TOLD	9	/* the new image's byte came: the child ends */
+#define WGONE_UNTOLD	10	/* its pipe closed with no byte on it */
+
 static pid_t	wgone_child;
 
 static void *
@@ -3086,40 +3096,57 @@ static int
 wait_gone_run(void)
 {
 	pthread_t	t;
-	char		arg[16];
-	char		*argv[4];
+	char		arg[16], wfd[16];
+	char		*argv[5];
 	char		*envp[1];
+	int		p[2];
+	char		c;
 
+	if (pipe(p) != 0)
+		return 67;
 	wgone_child = fork();
 	if (wgone_child < 0)
 		return 64;
 	if (wgone_child == 0) {
-		nap_ms(3000);
-		_exit(9);
+		(void)close(p[1]);
+		_exit(read(p[0], &c, 1) == 1 ? WGONE_TOLD : WGONE_UNTOLD);
 	}
+	(void)close(p[0]);
 	if (pthread_create(&t, NULL, wgone_waiter, NULL) != 0)
 		return 65;
 	nap_ms(100);				/* the thread is waiting */
 	snprintf(arg, sizeof arg, "%d", (int)wgone_child);
+	snprintf(wfd, sizeof wfd, "%d", p[1]);	/* crosses the exec */
 	argv[0] = (char *)"/musl_test";
 	argv[1] = (char *)"waitgone";
 	argv[2] = arg;
-	argv[3] = NULL;
+	argv[3] = wfd;
+	argv[4] = NULL;
 	envp[0] = NULL;
 	(void)execve(argv[0], argv, envp);
 	return 66;
 }
 
+/* The new image: tells the child to end, then waits for it.  0 found, 1 not
+ * found, 2 ended before it was told: NOT ASKED. */
 static int
-as_waitgone_child(const char *arg)
+as_waitgone_child(const char *arg, const char *wfd)
 {
 	pid_t	pid = (pid_t)atoi(arg), got;
-	int	st = 0;
+	int	st = 0, w = atoi(wfd), told;
 
+	told = write(w, "x", 1) == 1;
+	(void)close(w);
 	got = waitpid(pid, &st, 0);
-	printf("musl_test (waiter gone): after the exec, waitpid(%d) gave %d "
-	       "status %#x\n", (int)pid, (int)got, (unsigned)st);
-	return got == pid && WIFEXITED(st) && WEXITSTATUS(st) == 9 ? 0 : 1;
+	printf("musl_test (waiter gone): after the exec the child was %s, and "
+	       "waitpid(%d) gave %d status %#x\n", told ? "told to end" :
+	       "NOT told, the write on its pipe refused", (int)pid, (int)got,
+	       (unsigned)st);
+	if (got == pid && WIFEXITED(st) && WEXITSTATUS(st) == WGONE_TOLD)
+		return 0;
+	if (got == pid && WIFEXITED(st) && WEXITSTATUS(st) == WGONE_UNTOLD)
+		return 2;
+	return 1;
 }
 
 static void
@@ -3134,12 +3161,19 @@ arm_wait_gone(void)
 		not_asked(40, "fork refused: no process server on this boot");
 		return;
 	}
+	if (r == 2) {
+		not_asked(40, "the child's pipe closed with no byte on it, so it "
+			  "ended before the new image was running: the exec came "
+			  "after the child, not before (#1036)");
+		return;
+	}
 	verdict(40, r == 0, "a waiting thread gone with an exec, and the new "
 		"image's wait answered %d: %s", r,
 		r == 0 ? "it found the child's exit"
 		: r == 1 ? "it did NOT find the child's exit"
 		: r == 65 ? "no thread could be made"
-		: r == 66 ? "the exec failed" : "it did not end in 30 s");
+		: r == 66 ? "the exec failed"
+		: r == 67 ? "no pipe could be made" : "it did not end in 30 s");
 }
 
 /*
@@ -3781,8 +3815,8 @@ main(int argc, char **argv)
 		return as_env_child();
 	if (argc > 1 && strcmp(argv[1], "dup") == 0)
 		return as_dup_child();
-	if (argc > 2 && strcmp(argv[1], "waitgone") == 0)
-		return as_waitgone_child(argv[2]);
+	if (argc > 3 && strcmp(argv[1], "waitgone") == 0)
+		return as_waitgone_child(argv[2], argv[3]);
 
 	printf("musl_test: started -- a static C program, on %zu-bit "
 	       "pointers (#414)\n", sizeof(void *) * 8);
