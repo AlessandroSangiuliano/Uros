@@ -32,6 +32,7 @@
 #include <mach/message.h>
 #include <mach/mach_interface.h>
 #include <mach/thread_switch.h>
+#include <mach/clock.h>         /* #1043: host_get_clock_service, clock_get_time */
 #include <servers/netname.h>
 #include <proc_types.h>
 #include <stdio.h>
@@ -121,6 +122,29 @@ register_task(proc_pid_t parent, mach_port_t task, char *cmd,
     return kr;
 }
 static mach_port_t my_sig_recv  = MACH_PORT_NULL;
+
+/*
+ * #1043: milliseconds by the realtime clock, to say how long a wait took; 0
+ * if the clock cannot be read, which the lines that print it say as such.
+ */
+static mach_port_t st_clock = MACH_PORT_NULL;
+
+static unsigned long long
+st_now_ms(void)
+{
+    tvalspec_t ts;
+
+    if (st_clock == MACH_PORT_NULL &&
+        host_get_clock_service(mach_host_self(), REALTIME_CLOCK, &st_clock)
+            != KERN_SUCCESS) {
+        st_clock = MACH_PORT_NULL;
+        return 0;
+    }
+    if (clock_get_time(st_clock, &ts) != KERN_SUCCESS)
+        return 0;
+    return (unsigned long long)ts.tv_sec * 1000ULL +
+           (unsigned long long)ts.tv_nsec / 1000000ULL;
+}
 
 /*
  * Receive one proc_signal_msg_t with a millisecond timeout.
@@ -358,7 +382,16 @@ test_child_kill_sigchld(void)
  * SIGWINCH, whose default is to ignore them: the child must outlive both,
  * and no SIGCHLD come.  Then SIGXCPU, whose default ends it, must, which says
  * this test sees an end when there is one.
+ *
+ * #1043: the end's SIGCHLD is waited for as long as an end may take under
+ * load, ST_END_WAIT_MS, and the line says how long it took.  It was given
+ * test_child_kill_sigchld()'s 2 s, and at one processor under TCG, with
+ * musl_test's four threads of RPCs in proc_server's one loop, the end came
+ * after them: the child was zombied two lines after the FAIL.  The 2 s of
+ * SIGURG and SIGWINCH stay: what they wait for is that nothing comes.
  */
+#define ST_END_WAIT_MS  20000
+
 static void
 test_default_on_bare_child(void)
 {
@@ -368,6 +401,8 @@ test_default_on_bare_child(void)
     int signo = 0;
     proc_pid_t sender = 0;
     kern_return_t kr;
+    unsigned long long t0, t1;
+    int got;
 
     BEGIN_TEST("SIGURG + SIGWINCH ignored, SIGXCPU ends, on a bare child (#953)");
     kr = task_create(mach_task_self(), (ledger_port_array_t)0, 0,
@@ -398,8 +433,17 @@ test_default_on_bare_child(void)
     kr = proc_kill(proc_port, child_pid, PROC_SIGXCPU, &rc);
     EXPECT_KR(kr, KERN_SUCCESS, "proc_kill SIGXCPU kr");
     EXPECT_RC(rc, PROC_OK, "SIGXCPU rc (the child was gone before it)");
-    EXPECT(recv_signal(2000, &signo, &sender) == 0,
-           "SIGXCPU did not end a task with no signal port");
+    t0 = st_now_ms();
+    got = recv_signal(ST_END_WAIT_MS, &signo, &sender);
+    t1 = st_now_ms();
+    if (t0 != 0 && t1 != 0)
+        printf("  SIGXCPU's end: %s after %llu ms, of the %d waited for "
+               "(#1043)\n", got == 0 ? "its SIGCHLD came" : "no SIGCHLD",
+               t1 - t0, ST_END_WAIT_MS);
+    else
+        printf("  SIGXCPU's end: %s, the clock not read (#1043)\n",
+               got == 0 ? "its SIGCHLD came" : "no SIGCHLD");
+    EXPECT(got == 0, "SIGXCPU did not end a task with no signal port");
     EXPECT(signo == PROC_SIGCHLD, "after SIGXCPU, wrong signo (want SIGCHLD)");
     EXPECT(sender == child_pid, "after SIGXCPU, SIGCHLD.sender_pid mismatch");
     PASS();
