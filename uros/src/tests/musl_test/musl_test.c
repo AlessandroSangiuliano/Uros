@@ -3804,8 +3804,15 @@ arm_other_machine(void)
  * child counts SIGUSR1 in a handler and raises it RH_ROUNDS times, looking
  * at the count as each raise() returns: each look must find its own counted.
  * A handler behind is given 2 s to catch up, so each round is asked alone.
+ *
+ * The handler sleeps RH_NAP_MS before it counts.  At one processor the
+ * signal thread, woken by the signal before the caller by proc_server's
+ * answer, ran a handler that never blocked to its end before raise()
+ * returned, and the kill() that did not wait passed by that order alone:
+ * 1044-kill-self-not-waited's first boot, under KVM.
  */
 #define RH_ROUNDS	20
+#define RH_NAP_MS	2
 #define RH_REFUSED	1	/* a raise() answered other than 0 */
 #define RH_BEHIND	2	/* raise() returned before its handler had run */
 #define RH_NEVER	4	/* a handler did not run in 2 s */
@@ -3816,7 +3823,10 @@ static volatile sig_atomic_t	rh_count;
 static void
 rh_handler(int signo)
 {
+	struct timespec	ts = { 0, RH_NAP_MS * 1000 * 1000 };
+
 	(void)signo;
+	(void)nanosleep(&ts, NULL);
 	rh_count++;
 }
 
