@@ -5,10 +5,18 @@ Run: --entry 14 600 -smp 4
 Premise: hal: \[widen\] holds a dead-name notification a task sent 25000 ms before refusing it
 
 diff --git a/uros/src/servers/hal_server/hal_server.c b/uros/src/servers/hal_server/hal_server.c
-index e97a77dc5..9aa9c7107 100644
+index e97a77dc5..75b1f13a4 100644
 --- a/uros/src/servers/hal_server/hal_server.c
 +++ b/uros/src/servers/hal_server/hal_server.c
-@@ -333,9 +333,13 @@ hal_demux(mach_msg_header_t *in, mach_msg_header_t *out)
+@@ -33,6 +33,7 @@
+  */
+ 
+ #include <mach.h>
++#include <mach/thread_switch.h>	/* the widen's hold (#1039) */
+ #include <mach/mach_traps.h>
+ #include <mach/bootstrap.h>
+ #include <mach/mach_port.h>
+@@ -333,9 +334,13 @@ hal_demux(mach_msg_header_t *in, mach_msg_header_t *out)
  	 * id it does not know, to the sender's reply port.
  	 */
  	if (in->msgh_id == MACH_NOTIFY_DEAD_NAME &&
