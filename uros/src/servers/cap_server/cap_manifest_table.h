@@ -88,6 +88,14 @@ mach_port_t cap_manifest_table_task(mach_port_t task_cap_port);
 uint64_t cap_manifest_table_slot_id(mach_port_t task_cap_port);
 
 /*
+ * #1035: the number of the family the slot of `task_cap_port' is in, given
+ * when bootstrap provisioned the family's first task and never given again
+ * (#937), or 0 when the port is no slot's.  What cap_server makes for a slot,
+ * or for a loan asked on its port, is counted under it.
+ */
+uint64_t cap_manifest_table_family_of(mach_port_t task_cap_port);
+
+/*
  * #983: the per-task port of a slot made for the task `task' names -- the
  * port cap_manifest_table_task() answers -- or MACH_PORT_NULL when no slot
  * is.  A task may hold more than one: a per-task port cap_derive_task() makes
