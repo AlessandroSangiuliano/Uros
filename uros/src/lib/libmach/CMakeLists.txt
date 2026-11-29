@@ -76,10 +76,6 @@ function(uros_add_libmach_core LIB_SOURCES)
     # of __environ, which is the name the check stopped the i386 build on,
     # and _mach_init_routine, which mach_init.c defines as well (#733).
     "/i386/crt0\\.c$"
-    # The second mach_init, which no image links: mach_init.c is the one in
-    # all of them, libc.so's and the static programs'.  The two define the
-    # same globals, and a link that met this one first got it (#733).
-    "/mach_init_sa\\.c$"
   )
 
   set(LIBMACH_CORE_SOURCES ${LIB_SOURCES})
