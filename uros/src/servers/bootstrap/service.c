@@ -378,6 +378,12 @@ notify_port_said(mach_port_t notify)
 }
 
 /*
+ * #1037: the self-test below is a development build's, as #1005's and #1000's
+ * are: a release build carries nothing of it, and the harness asks it for
+ * none of its lines.
+ */
+#ifndef NDEBUG
+/*
  * #995: the notifications notify_selftest() makes are owed to their port
  * until a handler takes them, and a handler that takes one says it came from
  * the self-test: the lines every boot prints are then not the lines an
@@ -700,6 +706,10 @@ notify_selftest(void)
     notify_selftest_dead_name(bootstrap_notification_port);
     notify_selftest_dead_name(trusted_notify_port);
 }
+#else	/* NDEBUG */
+/* #1037: no self-test is made, so no notice is owed to one. */
+#define selftest_paid(notify, kind)	""
+#endif	/* NDEBUG */
 
 boolean_t
 service_demux(mach_msg_header_t *request, mach_msg_header_t *reply)
@@ -899,6 +909,7 @@ dead_name_left(mach_port_t name, char *out, size_t size)
 	(void)snprintf(out, size, "the name not asked (0x%x)", kr);
 }
 
+#ifndef NDEBUG
 /*
  * #995: a dead-name notice for the watch a port-destroyed step kept: the
  * port the step's notice brought died, its right destroyed with the refused
@@ -922,6 +933,7 @@ selftest_watch_dead(mach_port_t notify, mach_port_t name)
     BOOTSTRAP_IO_UNLOCK();
     return KERN_SUCCESS;
 }
+#endif	/* NDEBUG */
 
 /*
  * #995: a dead-name notice for a name no port of bootstrap's has, `what' says
@@ -952,8 +964,10 @@ do_mach_notify_dead_name(mach_port_t notify, mach_port_t name)
     unsigned int i;
     kern_return_t kr;
 
+#ifndef NDEBUG
     if (selftest_watch_paid(notify, name))
 	return selftest_watch_dead(notify, name);
+#endif
 
     /*
      * #995: a name no server's task has said nothing and kept its name

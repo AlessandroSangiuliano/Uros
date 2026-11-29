@@ -1069,9 +1069,11 @@ main(int argc, char **argv)
 	 * #995: and the notifications it does not ask for, on the port it asks
 	 * for its servers' deaths on and on the one it asks for its service
 	 * ports' on, made here, where both are in the set the service thread
-	 * receives from.
+	 * receives from.  #1037: a development build's only.
 	 */
+#ifndef NDEBUG
 	notify_selftest();
+#endif
 
 	/*
 	 * #744: libcap asks the cap_server bootstrap starts, not a name.  Every
