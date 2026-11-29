@@ -135,8 +135,8 @@ static void parse_path(struct server *, const char *);
 static int parse_config_file(char *, size_t);
 #ifndef NDEBUG
 static void datadev_selftest(void);
-#endif
 static void empty_reply_selftest(void);
+#endif
 static char *parse_boot_args(char **data, struct server **sp);
 static void data_device_loop(void);
 static kern_return_t data_device_load_file(task_port_t, const char *,
@@ -1277,7 +1277,14 @@ main(int argc, char **argv)
 		pthread_detach(svc_th);
 	}
 
+#ifndef NDEBUG
 	empty_reply_selftest();			/* #1000: answered by svc_th */
+#else
+	BOOTSTRAP_IO_LOCK();
+	printf("%s: no self-test of its replies of nothing: it is a development "
+	       "build's, and this is a release one (#1000)\n", program_name);
+	BOOTSTRAP_IO_UNLOCK();
+#endif
 
 	/*
 	 * #744: with no cap_server in bootstrap.conf, nobody takes its slot,
@@ -2038,6 +2045,11 @@ datadev_selftest(void)
  */
 
 /*
+ * #1000, as #1005's: a development build's, and a release one has none
+ * (decided with the user on 29/11; NDEBUG, #485).
+ */
+#ifndef NDEBUG
+/*
  * #1000: bootstrap asks itself, by the path every task's crt0 asks it by,
  * what a reply of nothing costs it.  Once its service thread runs, and before
  * any server is started, it sends ER_ASKS bootstrap_environment requests, and
@@ -2112,6 +2124,7 @@ empty_reply_selftest(void)
 	       ok ? "the replies of nothing kept nothing" : "WRONG");
 	BOOTSTRAP_IO_UNLOCK();
 }
+#endif /* NDEBUG */
 
 /*
  * #620: a receive right in bootstrap_set, with the send right that
