@@ -62,6 +62,12 @@ REPO=$(cd "$(dirname "$0")/.." && pwd)
 # WORSE THAN NONE -- because the half that ignores it does not fail, it answers
 # about the wrong thing.
 BUILD=${UROS_BUILD_DIR:-$REPO/uros/build-x86_64}
+# #1005: the build's flavour (#485), read off its cache.  The self-tests a
+# server makes inside itself are a development build's, and a release one has
+# none (decided with the user on 29/11): the lines that ask for them are not
+# asked of a release build.  No cache, as a build made by hand may have, is
+# taken for the default, development.
+FLAVOR=$(sed -n 's/^UROS_KERNEL_FLAVOR:[A-Z]*=//p' "$BUILD/CMakeCache.txt" 2>/dev/null)
 LOG=${UROS_X86_64_LOG:-$HOME/uros-tests/run-x86_64.log}
 # The line that separates the guest's output from qemu's own messages, which
 # are kept apart while the guest runs and appended after it (#613).
@@ -869,11 +875,13 @@ must_report "bootstrap: stage-2: waiting for 'disk0a'" "bootstrap: stage-2: 'dis
 # it: without it the pairs on its notices open on nothing, and ask nothing.
 # #1005: bootstrap asks its configuration parser for the data-device move
 # before it reads the real configuration, which has no -d line: the line
-# comes before any server is loaded, and its verdict is the line's end; a
-# release build, which has no self-test, says so instead.
-must_report 'bootstrap: loading [^0-9]' 'bootstrap: \(its configuration parser, given three servers the middle one -d, answered\|no self-test of its configuration parser\)' \
+# comes before any server is loaded, and its verdict is the line's end.  A
+# release build has no such self-test.
+if [ "$FLAVOR" != release ]; then
+must_report 'bootstrap: loading [^0-9]' 'bootstrap: its configuration parser, given three servers the middle one -d, answered' \
 	'Bootstrap loaded a server and never said what its configuration parser made of a -d line: its self-test did not run (#1005).' \
 	'bootstrap'"'"'s configuration self-test'
+fi
 must_report 'bootstrap: loading [^0-9]' 'bootstrap: making the four notifications it does not ask for' \
 	'Bootstrap loaded a server and never said it made the four notifications it does not ask for: its self-test did not run, and the pairs on its notices asked nothing (#995).' \
 	'bootstrap'"'"'s self-test of notifications'

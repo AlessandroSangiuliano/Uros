@@ -1113,9 +1113,6 @@ main(int argc, char **argv)
 
 #ifndef NDEBUG
 	datadev_selftest();			/* #1005 */
-#else
-	printf("bootstrap: no self-test of its configuration parser: it is a "
-	       "development build's, and this is a release one (#1005)\n");
 #endif
 
 	/*
