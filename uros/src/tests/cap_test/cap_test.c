@@ -1988,6 +1988,13 @@ a_deadline_leaves_both_tables(void)
  * said NOT ASKED on i386 under KVM on a laptop on battery, 2753 ms for the
  * 64, where nothing it asked there depended on the time (#974, 22/11).
  *
+ * #1031: and the one more capability is the same: its revocation answered as
+ * revoked with its own deadline past by the clock is a round too slow to ask,
+ * not a WRONG.  On GitHub's runners at one processor under KVM, cap 424 was
+ * swept 109 ms past its deadline, written just before its reply, in a job
+ * whose runner held a clock_event window to 308 per mille (#720): the runner
+ * held this task off its processor longer than the lifetime.
+ *
  * ⚠️ Not the revocation a deadline makes, waited for by asking cap_verify:
  * the deadline is checked before the table, and past it cap_verify answers
  * CAP_ERR_EXPIRED whether the sweep has come or not.
@@ -2011,6 +2018,9 @@ struct ct56_round {
                            past by the clock: the deadline's came first */
     int          late;	/* that, or a verification answered as expired,
                            the last one's deadline past by the clock */
+    int          later_swept;	/* the one asked for past the deadline
+                                   swept by its own before its revocation
+                                   was answered (#1031) */
 };
 
 /*
@@ -2104,6 +2114,21 @@ ct56_round(mach_port_t clk, unsigned int ms, struct ct56_round *r)
     kr = cap_request(RESOURCE_BLK_DEVICE, CT56_ID, CAP_OP_BLK_READ, ms, &later);
     if (kr == KERN_SUCCESS)
         kr = cap_revoke(later.cap_id);
+    /*
+     * #1031: answered as revoked with its own deadline past by the clock: the
+     * sweep came first, as for a round's revocation.  A runner that held this
+     * task off its processor longer than the lifetime moves the clock past
+     * it, and the waiter is right to revoke.  The round asks again.
+     */
+    if (kr == CAP_ERR_REVOKED) {
+        uint64_t then = ct50_now(clk);
+
+        if (then != 0 && then >= later.expires) {
+            r->later_swept = r->late = 1;
+            slow = 1;
+            kr = KERN_SUCCESS;
+        }
+    }
     k2 = ct_census(&c2);
     left = CT_GREW(c0.kernel, c2.kernel);
 
@@ -2181,7 +2206,9 @@ a_revocation_is_kept_until_its_deadline(void)
                 "when they were counted%s: asked again, with %u ms (#974)\n",
                 first.revoked, (unsigned long long)(first.took / 1000000ULL),
                 first.due, CT56_MS, first.swept ? ", one swept by its deadline "
-                "before its revocation was read" : first.late ? ", the "
+                "before its revocation was read" : first.later_swept ? ", the "
+                "one asked for past the deadline swept by its own before its "
+                "revocation was read (#1031)" : first.late ? ", the "
                 "verifications read past the last one's deadline" : "", ms);
         r = ct56_round(clk, ms, &again);
         if (r < 0)
@@ -2192,8 +2219,10 @@ a_revocation_is_kept_until_its_deadline(void)
                     (unsigned long long)(first.took / 1000000ULL), CT56_MS, ms,
                     (unsigned long long)(again.took / 1000000ULL), again.due,
                     again.swept ? ", one swept by its deadline before its "
-                    "revocation was read" : again.late ? ", the verifications "
-                    "read past the last one's deadline" : "");
+                    "revocation was read" : again.later_swept ? ", the one asked "
+                    "for past the deadline swept by its own before its "
+                    "revocation was read (#1031)" : again.late ? ", the "
+                    "verifications read past the last one's deadline" : "");
     }
     (void)mach_port_deallocate(mach_task_self(), clk);
     return r != 0;
