@@ -5,15 +5,15 @@ Run: --entry 14 600 -smp 4
 Expect: musl_test: \[37\] WRONG -- .*the waits did not end in 60 s
 
 diff --git a/uros/src/lib/libposix-uros/signals.c b/uros/src/lib/libposix-uros/signals.c
-index 84982fed..410074e6 100644
+index 30144e11d..0b73b77b3 100644
 --- a/uros/src/lib/libposix-uros/signals.c
 +++ b/uros/src/lib/libposix-uros/signals.c
-@@ -179,7 +179,7 @@ __uros_sig_loop(void)
-                  * reply comes when a SIGCONT resumes it.  The signal was
-                  * dropped here, so a program of musl went on through ^Z.
-                  */
--                __uros_stop_self(signo);
-+                (void)signo;            /* 934-tstp-dropped */
-                 continue;
-             default:
-                 continue;
+@@ -187,7 +187,7 @@ sig_take(const proc_signal_msg_t *m)
+              * reply comes when a SIGCONT resumes it.  The signal was
+              * dropped here, so a program of musl went on through ^Z.
+              */
+-            __uros_stop_self(signo);
++            (void)signo;            /* 934-tstp-dropped */
+             break;
+         default:        /* PROC_SIG_DFL_IGN */
+             break;
