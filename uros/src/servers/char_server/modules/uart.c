@@ -47,11 +47,14 @@
  *   then send ONE header-only Mach msg (CHAR_TTY_NOTIFY_ID) to every
  *   subscriber.  Subscribers wake up and call tty_read to drain.  No
  *   per-byte fan-out — would just multiply IPC cost for no benefit.
+ *   An interrupt is served pass after pass until IIR says nothing is
+ *   pending, a batch each (#1034): see uart_irq_handler().
  *
  * TX model (#497):
  *   tty_write puts bytes in a ring, fills the transmitter once, arms the
  *   THRE interrupt if anything is left, and returns.  The interrupt refills
- *   one FIFO-full per fire and disarms itself on an empty ring.  On a wire
+ *   one FIFO-full each time the chip says THR is empty, and disarms itself
+ *   on an empty ring.  On a wire
  *   the kernel still writes (the claim reply says), the fill is instead
  *   "everything the chip takes right now", so a line stays tight.  The only
  *   wait is a full ring, and it kicks the chip and yields rather than
@@ -151,6 +154,7 @@
 #define IER_LSI		0x04u	/* line status interrupt */
 
 /* IIR bits (read) */
+#define IIR_NO_INT	0x01u	/* bit 0 set: no interrupt is pending (#1034) */
 #define IIR_FIFO_ON	0xC0u	/* both bits: a 16550 with a working FIFO */
 
 /* FCR bits */
@@ -716,10 +720,52 @@ uart_drain(struct uart_priv *p, int from_irq)
 	uart_notify_subscribers(p);
 }
 
+/*
+ * 🔴 SERVED UNTIL THE CHIP SAYS NOTHING IS PENDING (#1034).
+ *
+ * The 16550's INTR is a level: high while any interrupt it has enabled is
+ * pending, low once each is served (PC16550D, SNLS378C, May 2015, the INTR
+ * pin and section 8.6.5).  IRQ 4 is an edge line, and #381 leaves it unmasked
+ * on the I/O APIC, which delivers on a rise of it and on nothing else.  So a
+ * call that returns with something still pending returns with the line high,
+ * and nothing that happens after it is ever delivered: the next byte in, the
+ * next THRE, all of it, for good.
+ *
+ * And one pass can return so.  THRI holds the line while the ring is going
+ * out; a byte that arrives after the pass's look at LSR finds it high and
+ * makes no rise; the pass's kick, or a writer's rescue after a trylock that
+ * failed (#538), writes THR, which serves THRI but not the byte; and the line
+ * never falls.  On GitHub's runners under KVM it took every command of a
+ * session in two boots of entry 14 @ush at the epic on 28/11, and the log
+ * stopped mid-line with it.  qemu's own I/O APIC, under TCG, delivers at every
+ * raise of a line already high, and never showed it.
+ *
+ * So the call asks IIR after each pass and goes on while bit 0 says an
+ * interrupt is pending: when it stops, the line is low, and whatever comes
+ * next is a rise.  Reading IIR serves THRI when THRI is what it names, which
+ * is what the 16550 is for: the pass after it refills, or a writer holding
+ * the ring carries the refill (#538).  UART_IRQ_PASSES bounds the share of
+ * one call -- under qemu the transmitter is empty again as soon as it is
+ * filled, so the passes drain the ring -- and a call that stops with the chip
+ * still asking has itself called again, behind what is queued.
+ */
+#define UART_IRQ_PASSES	16u
+
 static void
 uart_irq_handler(void *arg)
 {
-	uart_drain(arg, 1);
+	struct uart_priv *p = arg;
+	unsigned int	  passes;
+
+	for (passes = 1; ; passes++) {
+		uart_drain(p, 1);
+		if (uart_in(UART_IIR) & IIR_NO_INT)
+			break;
+		if (passes == UART_IRQ_PASSES) {
+			(void)char_core_irq_again(UART_IRQ);
+			break;
+		}
+	}
 }
 
 /* ============================================================
@@ -994,8 +1040,10 @@ uart_tty_read(void *priv, char *buf, size_t max, size_t *out_len)
 	 * ring waits for the subscriber notification.  So the peek runs
 	 * on the first read of each wait and on every read a notification
 	 * causes -- a reader already waiting when the front is lost stays
-	 * waiting until something else reads.  The #381 kernel fix is what
-	 * keeps the front from being lost; this is defense in depth.
+	 * waiting until something else reads, which is how ush lost every
+	 * command it was typed in #1034.  What keeps the front from being
+	 * lost is the #381 kernel fix and the handler served until IIR says
+	 * nothing is pending (#1034); this is defense in depth.
 	 */
 	if (p->ring_tail == p->ring_head && (uart_in(UART_LSR) & LSR_DR))
 		uart_drain(p, 0);
