@@ -201,6 +201,7 @@ def session(a, build):
                   file=sys.stderr)
             return 2
         prompt_at = seen - len(PROMPT)
+        prompt_t = time.time()
         print("ush-x86_64: the prompt is there")
 
         # #958: from the boot's first character -- ext2's line may have come
@@ -222,7 +223,12 @@ def session(a, build):
         answered = 0
         for command, *wants in COMMANDS:
             typed_at = seen
-            os.write(fd_in, (command + "\r").encode("latin-1"))
+            typed = (command + "\r").encode("latin-1")
+            os.write(fd_in, typed)
+            # #1034: what was written, and when, beside what came back.
+            print(f"ush-x86_64: typed {command!r}, {len(typed)} bytes, with "
+                  f"the log at character {len(raw)}, "
+                  f"{time.time() - prompt_t:.1f}s after the prompt")
             # Not the echo.  It comes a character at a time and the kernel's
             # own lines can land in the middle of it: "/hello_", a census,
             # "dyn_world", and the command read as one that never answered
