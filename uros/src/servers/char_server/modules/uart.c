@@ -1117,15 +1117,14 @@ uart_tx_unlock(struct uart_priv *p)
 		       "the edge that used to be lost (#538)\n");
 }
 
-static int
+static size_t
 uart_tty_write(void *priv, const char *buf, size_t len)
 {
 	struct uart_priv *p = priv;
 	size_t i;
-	int dropped = 0;
 
 	if (!p->tx_lock_ready)
-		return -1;
+		return 0;
 	(void)pthread_mutex_lock(&p->tx_lock);
 
 	for (i = 0; i < len; i++) {
@@ -1146,7 +1145,6 @@ uart_tty_write(void *priv, const char *buf, size_t len)
 				       p->tx_gave_up_clocked ? "of the clock"
 				       : "counted, the clock refused");
 			p->tx_drops += (uint32_t)(len - i);
-			dropped = 1;
 			break;
 		}
 		p->tx_ring[p->tx_head] = (uint8_t)buf[i];
@@ -1156,7 +1154,7 @@ uart_tty_write(void *priv, const char *buf, size_t len)
 	uart_tx_kick(p, &p->tx_by_kick);
 
 	uart_tx_unlock(p);
-	return dropped ? -1 : 0;
+	return i;	/* #1032: the bytes in the ring, which go out */
 }
 
 static int

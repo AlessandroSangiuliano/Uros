@@ -348,7 +348,7 @@ console_tty_read(void *priv, char *buf, size_t max, size_t *out_len)
 
 /* tty_write — render to this console's own on-screen surface via
  * libgpu_console, so each shell stays on its own VT and off the log. */
-static int
+static size_t
 console_tty_write(void *priv, const char *buf, size_t len)
 {
 	struct console_priv *p = priv;
@@ -363,7 +363,7 @@ console_tty_write(void *priv, const char *buf, size_t len)
 	}
 
 	gpu_console_puts_surface(p->surface, buf, len);
-	return 0;
+	return len;
 }
 
 /* tty_set_attr — a virtual console has no baud/framing; accept and

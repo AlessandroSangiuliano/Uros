@@ -354,8 +354,10 @@ char_core_tty_write_raw(const char *buf, size_t len)
 			continue;
 		if (devices[i].module->tty_write == NULL)
 			continue;
+		/* #1032: a write the module took only part of is refused, as
+		 * before; the forwarder counts what such a write held (#762). */
 		if (devices[i].module->tty_write(devices[i].priv, buf, len)
-		    != 0)
+		    != len)
 			return -1;
 		return (int)len;
 	}
