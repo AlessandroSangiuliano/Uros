@@ -72,7 +72,8 @@
 #include "pipe_user.h"
 
 #define ARMS		4
-#define FORGE_WAIT_MS	20000		/* for the answers, however loaded the boot */
+#define FORGE_WAIT_MS	20000		/* a slice of the wait for the first answer */
+#define FORGE_STUCK_MS	120000		/* no answer to either in this: stuck (#1039) */
 #define EVENT_WAIT_MS	2000		/* for the endpoint's pump to say a thing */
 #define FORGED_NAME	0x981		/* a name the HAL is not asked to hold */
 #define PROBE_ID	981981		/* an id no server asked here knows */
@@ -100,7 +101,7 @@ struct answer {
 
 #define FORGE_SENT	0		/* answered: *ret holds its code */
 #define FORGE_SILENT	1		/* no answer, the probe after it answered */
-#define FORGE_STUCK	2		/* no answer to either in FORGE_WAIT_MS */
+#define FORGE_STUCK	2		/* no answer to either in FORGE_STUCK_MS */
 #define FORGE_FAILED	3		/* it could not be sent or read */
 
 /* What say_answer() writes in the two longer cases, and its buffer. */
@@ -108,9 +109,11 @@ struct answer {
 			"got one"
 #define SAID_STUCK	"no answer to it or to the message after it in " \
 			"%d ms"
+#define SAID_LATE	" after more than %d ms"
 #define SAID_MAX	160
 _Static_assert(sizeof SAID_SILENT <= SAID_MAX &&
-	       sizeof SAID_STUCK + 11 <= SAID_MAX,
+	       sizeof SAID_STUCK + 11 <= SAID_MAX &&
+	       sizeof "answered -2147483648" + sizeof SAID_LATE + 11 <= SAID_MAX,
 	       "a text of say_answer() would be cut");
 
 /*
@@ -170,15 +173,26 @@ send_one(mach_port_t to, mach_msg_type_name_t disp, mach_port_t reply,
  * the forged message's answer alone could not tell: on 22/11, in a loaded boot,
  * the HAL refused one more than two seconds after it was sent.  A send-once
  * notification, for a reply right destroyed unanswered, is passed over.
+ *
+ * #1039: and no answer to either in a slice is no answer yet, for the order
+ * of the two decides, not the time: in a development boot under load the HAL
+ * was in a rescan hal_bar had asked for, its one loop taking nothing else for
+ * more than 20 s, and it refused the forged message once the rescan was
+ * over, after the arm had said it took it for the kernel's.  The wait goes on
+ * up to FORGE_STUCK_MS, much longer than a rescan, and a receiver that
+ * answers neither in that is stuck; *late says how many ms went by in slices
+ * with no answer.
  */
 static int
 forge(mach_port_t to, mach_msg_type_name_t disp, mach_msg_id_t id,
-      natural_t word, kern_return_t *ret)
+      natural_t word, kern_return_t *ret, int *late)
 {
 	struct answer	a;
 	mach_port_t	reply = MACH_PORT_NULL;
 	kern_return_t	kr;
 	int		r = FORGE_FAILED;
+
+	*late = 0;
 
 	if (mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE,
 			       &reply) != KERN_SUCCESS)
@@ -197,6 +211,9 @@ forge(mach_port_t to, mach_msg_type_name_t disp, mach_msg_id_t id,
 				      sizeof a, reply, FORGE_WAIT_MS,
 				      MACH_PORT_NULL);
 			if (kr == MACH_RCV_TIMED_OUT) {
+				*late += FORGE_WAIT_MS;
+				if (*late < FORGE_STUCK_MS)
+					continue;
 				r = FORGE_STUCK;
 				break;
 			}
@@ -218,16 +235,32 @@ forge(mach_port_t to, mach_msg_type_name_t disp, mach_msg_id_t id,
 }
 
 static void
-say_answer(char *buf, size_t n, int r, kern_return_t ret)
+say_answer(char *buf, size_t n, int r, kern_return_t ret, int late)
 {
 	if (r == FORGE_SILENT)
 		snprintf(buf, n, "%s", SAID_SILENT);
+	else if (r == FORGE_SENT && late > 0)
+		snprintf(buf, n, "answered %d" SAID_LATE, (int)ret, late);
 	else if (r == FORGE_SENT)
 		snprintf(buf, n, "answered %d", (int)ret);
 	else if (r == FORGE_STUCK)
-		snprintf(buf, n, SAID_STUCK, FORGE_WAIT_MS);
+		snprintf(buf, n, SAID_STUCK, FORGE_STUCK_MS);
 	else
 		snprintf(buf, n, "the exchange failed");
+}
+
+/*
+ * #1039: what a receiver that did not refuse did, by how the exchange went:
+ * only an answer to the probe and none to the forged message says it took
+ * the message for the kernel's.  One that answered neither in
+ * FORGE_STUCK_MS is stuck, and one never asked was never asked.
+ */
+static const char *
+took_it(int r)
+{
+	return r == FORGE_STUCK ? "answered neither (#1039)"
+	     : r == FORGE_FAILED ? "was not asked: the exchange failed"
+	     : "took it for the kernel's";
 }
 
 /* ------------------------------------------------------------------ */
@@ -239,6 +272,7 @@ arm_hal(void)
 {
 	mach_port_t	hal = MACH_PORT_NULL;
 	kern_return_t	ret = KERN_SUCCESS;
+	int		late = 0;
 	char		said[SAID_MAX];
 	int		r;
 
@@ -249,8 +283,8 @@ arm_hal(void)
 		return;
 	}
 	r = forge(hal, MACH_MSG_TYPE_COPY_SEND, MACH_NOTIFY_DEAD_NAME,
-		  FORGED_NAME, &ret);
-	say_answer(said, sizeof said, r, ret);
+		  FORGED_NAME, &ret, &late);
+	say_answer(said, sizeof said, r, ret, late);
 	if (r == FORGE_SENT && ret == MIG_BAD_ID) {
 		verdict("notify_forge_test: [1] the HAL refused a message with "
 		        "a dead-name notification's id from a task: %s, "
@@ -259,7 +293,7 @@ arm_hal(void)
 	} else
 		verdict("notify_forge_test: [1] a message with a dead-name "
 		        "notification's id from a task: %s -- WRONG, the HAL "
-		        "took it for the kernel's\n", said);
+		        "%s\n", said, took_it(r));
 	(void)mach_port_deallocate(mach_task_self(), hal);
 }
 
@@ -276,6 +310,7 @@ arm_pipe(void)
 	mach_port_type_t	type = 0;
 	flipc2_channel_t	ch = 0;
 	kern_return_t		kr, ret = KERN_SUCCESS;
+	int			late = 0;
 	char			said[SAID_MAX];
 	int			r, alive;
 
@@ -310,8 +345,8 @@ arm_pipe(void)
 	}
 
 	r = forge(tok[PIPE_END_READ], MACH_MSG_TYPE_COPY_SEND,
-		  MACH_NOTIFY_NO_SENDERS, 1, &ret);
-	say_answer(said, sizeof said, r, ret);
+		  MACH_NOTIFY_NO_SENDERS, 1, &ret, &late);
+	say_answer(said, sizeof said, r, ret, late);
 	(void)mach_port_type(mach_task_self(), tok[PIPE_END_READ], &type);
 	alive = (type & MACH_PORT_TYPE_SEND) != 0;
 	if (r == FORGE_SENT && ret == MIG_BAD_ARGUMENTS && alive) {
@@ -323,9 +358,8 @@ arm_pipe(void)
 	} else
 		verdict("notify_forge_test: [2] a message with a no-senders "
 		        "notification's id from a task, on a token: %s, and the "
-		        "token is %s -- WRONG, pipe_server took it for the "
-		        "kernel's\n", said,
-		        alive ? "still a send right" : "dead");
+		        "token is %s -- WRONG, pipe_server %s\n", said,
+		        alive ? "still a send right" : "dead", took_it(r));
 
 	/* The pipe goes with its tokens' and its port's last senders. */
 	(void)mach_port_deallocate(mach_task_self(), tok[PIPE_END_READ]);
@@ -406,6 +440,7 @@ arm_endpoint(void)
 	flipc2_channel_t	fwd = 0, rev = 0;
 	pthread_t		t;
 	kern_return_t		ret = KERN_SUCCESS;
+	int			late = 0;
 	char			said[SAID_MAX];
 	int			r, dead, took = 0;
 
@@ -443,8 +478,8 @@ arm_endpoint(void)
 	 * already holds a right to keeps that right's name.
 	 */
 	r = forge(flipc2_endpoint_port(ep), MACH_MSG_TYPE_MAKE_SEND,
-		  MACH_NOTIFY_DEAD_NAME, fwd->conn_token, &ret);
-	say_answer(said, sizeof said, r, ret);
+		  MACH_NOTIFY_DEAD_NAME, fwd->conn_token, &ret, &late);
+	say_answer(said, sizeof said, r, ret, late);
 	dead = wait_for(&ep_dead, 1, EVENT_WAIT_MS / 4, WAIT_WINDOW, NULL);
 	if (r == FORGE_SENT && ret == MIG_BAD_ID && !dead) {
 		verdict("notify_forge_test: [3] the endpoint refused a message "
@@ -455,10 +490,9 @@ arm_endpoint(void)
 	} else
 		verdict("notify_forge_test: [3] a message with a dead-name "
 		        "notification's id from a task, naming a live client's "
-		        "token: %s, and the endpoint %s -- WRONG, it took it for "
-		        "the kernel's\n", said,
+		        "token: %s, and the endpoint %s -- WRONG, it %s\n", said,
 		        dead ? "reported the client dead" :
-		        "said nothing of it");
+		        "said nothing of it", took_it(r));
 
 	/* [4] The client really goes: its token's receive right with it. */
 	if (dead)
