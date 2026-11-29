@@ -990,6 +990,12 @@ must_report 'klog: the first write after the flood is refused on purpose' 'char_
 # in its count of arms, so a start with no count is a test that stopped asking.
 must_report 'char_test: started' 'char_test: [0-9]* of [0-9]* arms passed' \
 	'char_test ends in its count of arms, its early refusals too, so a start with none is a test that stopped -- on a tty read, or waiting on char_server (#765).'
+# #1009: char_test [4] writes four lines of 4096 bytes, past uart.so's
+# transmit ring of 8192, and what came out is the arm: char_server answers a
+# write CHR_OK whatever uart.so said of it.  The fourth line's end comes out
+# only if no byte of it was dropped, as a writer given up on drops them.
+must_report 'char_test: \[4\] write 1 of 4' 'char_test: \[4\] write 4 of 4.*-- the end of the 16384 bytes (#1009)' \
+	'char_test [4] wrote four lines past the transmit ring, and the fourth did not come out whole: uart.so dropped bytes of it, or the arm stopped (#1009).'
 
 # ⚠️ The terminator matches either verdict -- `ALL n TESTS PASSED' or `SOME
 # TESTS FAILED' -- and deliberately does not demand the count.  This list asks

@@ -1,0 +1,70 @@
+Kind: widen
+Issue: #1009
+Holds open: a writer kept off the processor while it waits on uart.so's transmit ring, 1500 ms, past UART_TX_RING_MS -- as one was under TCG on GitHub's runners in 6 of 40 boots of entry 14 @char on 28/11, and dropped the kernel's log.  char_test [4]'s fourth write waits on the ring from its first byte, the wait's first look skipped and its first yield 1500 ms by a timed wait.  On a good tree the writer still has its 64 yields under the clock, looks again, makes room, and the fourth line comes out whole
+Accel: tcg
+Script: scripts/merge-test-x86_64.sh
+Script: -a
+Script: kvm
+Script: -e
+Script: 14
+Script: -G
+Note: the boots are under KVM, asked of the merge test with -a kvm, as 765's are; Accel: tcg is only what ablate.sh writes on the rows.  The widen's line, "uart: [widen] char_test [4]'s fourth write waits on the ring", is in the char build's log of entry 14, which ablate.sh does not read for a Script: run.
+Premise: none -- the widen puts its condition in place on every boot that runs char_test [4]: the fourth write waits from its first byte whatever the ring holds, and its first yield lasts 1500 ms; the harness asks for [4]'s fourth line once its first came
+
+diff --git a/uros/src/servers/char_server/modules/uart.c b/uros/src/servers/char_server/modules/uart.c
+index 91d69da1..0265030e 100644
+--- a/uros/src/servers/char_server/modules/uart.c
++++ b/uros/src/servers/char_server/modules/uart.c
+@@ -555,6 +555,24 @@ uart_waited(const struct timespec *t0, int *clocked, unsigned int waits,
+ 	return *took >= (long)ms;
+ }
+ 
++/* The widen (#1009): char_test [4]'s fourth write waits on the ring from its
++ * first byte, its first look skipped and its first yield 1500 ms. */
++static int uart_1009_widen;
++
++static int
++uart_1009_arm4_last(const char *buf, size_t len)
++{
++	static const char m[] = "char_test: [4] write 4 of 4";
++	size_t k;
++
++	if (len < sizeof m - 1)
++		return 0;
++	for (k = 0; k < sizeof m - 1; k++)
++		if (buf[k] != m[k])
++			return 0;
++	return 1;
++}
++
+ static int
+ uart_tx_wait_ring(struct uart_priv *p)
+ {
+@@ -566,6 +584,14 @@ uart_tx_wait_ring(struct uart_priv *p)
+ 	for (tries = 0;
+ 	     !uart_waited(&t0, &clocked, tries, UART_TX_RING_MS, &took);
+ 	     tries++) {
++		if (uart_1009_widen == 1) {
++			uart_1009_widen = 2;
++			printf("uart: [widen] char_test [4]'s fourth write waits "
++			       "on the ring from its first byte, its first look "
++			       "skipped and its first yield 1500 ms (#1009)\n");
++			thread_switch(MACH_PORT_NULL, SWITCH_OPTION_WAIT, 1500);
++			continue;
++		}
+ 		uart_tx_kick(p, &p->tx_by_kick);
+ 		if (((p->tx_head + 1u) & UART_TX_RING_MASK) != p->tx_tail)
+ 			return 1;
+@@ -1046,8 +1072,11 @@ uart_tty_write(void *priv, const char *buf, size_t len)
+ 		return -1;
+ 	(void)pthread_mutex_lock(&p->tx_lock);
+ 
++	if (uart_1009_widen == 0 && uart_1009_arm4_last(buf, len))
++		uart_1009_widen = 1;
+ 	for (i = 0; i < len; i++) {
+-		if (((p->tx_head + 1u) & UART_TX_RING_MASK) == p->tx_tail
++		if ((uart_1009_widen == 1
++		     || ((p->tx_head + 1u) & UART_TX_RING_MASK) == p->tx_tail)
+ 		    && !uart_tx_wait_ring(p)) {
+ 			/*
+ 			 * Counted and REPORTED to the caller, not absorbed:
