@@ -91,6 +91,20 @@ mach_port_t              __uros_proc_port    = MACH_PORT_NULL;
 proc_pid_t               __uros_my_pid       = 0;
 static mach_port_t       __sig_port          = MACH_PORT_NULL;
 
+/*
+ * #1044: how far the signal thread has got.  After it has finished with a
+ * message -- its handler run, its default action taken, or dropped -- it sets
+ * __sig_done to the port's count of messages taken off it, every one of which
+ * it has then finished with, being the port's only receiver.  __sig_thread is
+ * set by the signal thread itself, and __sig_thread_up says it is: a thread
+ * that waits on __sig_done needs that thread to be there, and must not be it.
+ */
+static pthread_mutex_t   __sig_done_lock     = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t    __sig_done_cond     = PTHREAD_COND_INITIALIZER;
+static mach_port_seqno_t __sig_done;
+static pthread_t         __sig_thread;
+static int               __sig_thread_up;
+
 /* ------------------------------------------------------------------ */
 /* netname retry — proc_server may not yet be visible on first probe. */
 /* ------------------------------------------------------------------ */
@@ -124,6 +138,76 @@ lookup_proc_server(mach_port_t *out)
 /* Handler thread bottom — invoked from sig_thread_main (pthread)     */
 /* ------------------------------------------------------------------ */
 
+/* One message off __sig_port: its handler, its default action, or nothing. */
+static void
+sig_take(const proc_signal_msg_t *m)
+{
+    if (m->head.msgh_id != PROC_SIGNAL_MSGID)
+        return;
+
+    int signo = m->signo;
+    if (signo <= 0 || signo >= PROC_NSIG)
+        return;
+
+    void (*h)(int) = __sig_actions[signo].sa_handler;
+    if (h == SIG_IGN)
+        return;
+    if (h == SIG_DFL) {
+        /*
+         * #953: proc_server's answer for a task with no signal port too
+         * (proc_types.h).  This thread had a list of its own, and
+         * dropped the eight signals it left out, whose default ends the
+         * process: a program of musl went on through SIGXCPU or SIGSYS.
+         */
+        switch (proc_sig_default(signo)) {
+        case PROC_SIG_DFL_TERM:
+            __uros_die_of_signal(signo);
+            break;      /* unreachable */
+        case PROC_SIG_DFL_STOP:
+            /*
+             * #934: stopped, as SIGSTOP stops it, with this signal's
+             * number for the parent's WSTOPSIG.  The stop is proc_server's
+             * to make: it suspends the task, this thread with it, and the
+             * reply comes when a SIGCONT resumes it.  The signal was
+             * dropped here, so a program of musl went on through ^Z.
+             */
+            __uros_stop_self(signo);
+            break;
+        default:        /* PROC_SIG_DFL_IGN */
+            break;
+        }
+        return;
+    }
+
+    /* SA_SIGINFO is best-effort in Phase 4 — we don't fill siginfo_t. */
+    h(signo);
+}
+
+/*
+ * #1044: after each message, finished or refused, the port's count of
+ * messages taken off it is the count this thread has finished with.  If the
+ * port cannot be read, no waiter can be told when its signal is delivered:
+ * __sig_thread_up goes, and each waiter goes on as kill() did before.
+ */
+static void
+sig_done_mark(void)
+{
+    mach_port_status_t     st;
+    mach_msg_type_number_t n = MACH_PORT_RECEIVE_STATUS_COUNT;
+    kern_return_t          kr;
+
+    kr = mach_port_get_attributes(mach_task_self(), __sig_port,
+                                  MACH_PORT_RECEIVE_STATUS,
+                                  (mach_port_info_t)&st, &n);
+    pthread_mutex_lock(&__sig_done_lock);
+    if (kr == KERN_SUCCESS)
+        __sig_done = st.mps_seqno;
+    else
+        __sig_thread_up = 0;
+    pthread_cond_broadcast(&__sig_done_cond);
+    pthread_mutex_unlock(&__sig_done_lock);
+}
+
 void
 __uros_sig_loop(void)
 {
@@ -131,6 +215,11 @@ __uros_sig_loop(void)
         proc_signal_msg_t  msg;
         char               pad[64];     /* room for full trailer */
     } buf;
+
+    pthread_mutex_lock(&__sig_done_lock);
+    __sig_thread = pthread_self();
+    __sig_thread_up = 1;
+    pthread_mutex_unlock(&__sig_done_lock);
 
     for (;;) {
         kern_return_t kr = mach_msg(&buf.msg.head,
@@ -140,48 +229,9 @@ __uros_sig_loop(void)
                                     __sig_port,
                                     MACH_MSG_TIMEOUT_NONE,
                                     MACH_PORT_NULL);
-        if (kr != KERN_SUCCESS)
-            continue;
-        if (buf.msg.head.msgh_id != PROC_SIGNAL_MSGID)
-            continue;
-
-        int signo = buf.msg.signo;
-        if (signo <= 0 || signo >= PROC_NSIG)
-            continue;
-
-        void (*h)(int) = __sig_actions[signo].sa_handler;
-        if (h == SIG_IGN)
-            continue;
-        if (h == SIG_DFL) {
-            /*
-             * #953: proc_server's answer for a task with no signal port too
-             * (proc_types.h).  This thread had a list of its own, and
-             * dropped the eight signals it left out, whose default ends the
-             * process: a program of musl went on through SIGXCPU or SIGSYS.
-             */
-            switch (proc_sig_default(signo)) {
-            case PROC_SIG_DFL_IGN:
-                continue;
-            case PROC_SIG_DFL_TERM:
-                __uros_die_of_signal(signo);
-                continue;     /* unreachable */
-            case PROC_SIG_DFL_STOP:
-                /*
-                 * #934: stopped, as SIGSTOP stops it, with this signal's
-                 * number for the parent's WSTOPSIG.  The stop is proc_server's
-                 * to make: it suspends the task, this thread with it, and the
-                 * reply comes when a SIGCONT resumes it.  The signal was
-                 * dropped here, so a program of musl went on through ^Z.
-                 */
-                __uros_stop_self(signo);
-                continue;
-            default:
-                continue;
-            }
-        }
-
-        /* SA_SIGINFO is best-effort in Phase 4 — we don't fill siginfo_t. */
-        h(signo);
+        if (kr == KERN_SUCCESS)
+            sig_take(&buf.msg);
+        sig_done_mark();
     }
 }
 
