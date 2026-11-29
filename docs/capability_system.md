@@ -354,7 +354,7 @@ itself.
 | trap | slot | who | question |
 |---|---|---|---|
 | `urmach_cap_verify(token, presenter, type, op, id)` | 37 | any resource server | is this token good for this, presented by this task? |
-| `urmach_cap_revoke(token)` | 39 | cap_server only | mark its id dead in the kernel, for as long as its deadline does not refuse it first; the token is cap_server's own copy, whose MAC the kernel checks (#974) |
+| `urmach_cap_revoke(token)` | 39 | cap_server only | mark its id dead in the kernel, for as long as its deadline does not refuse it first and its owner lives (#1007); the token is cap_server's own copy, whose MAC the kernel checks (#974) |
 | `urmach_cap_register(setup)` | 40 | the task bootstrap named, once | hand the kernel the HMAC key |
 | `urmach_dma_region_owner(id, task)` | 43 | cap_server | does that task own this DMA buffer? |
 | `urmach_cap_epoch()` | 45 | a server that keeps verified handles | has anything been revoked since I last looked? |
@@ -558,14 +558,28 @@ decide an answer.
   deadline has come -- every revocation a deadline makes -- is given no
   entry; one revoked before it is kept, in a list by deadline, until the first
   revocation after the deadline frees it; one whose token has no deadline is
-  kept for good, since nothing else would ever refuse it. The epoch moves and
-  the mappings are torn down for every revocation all the same.
+  kept while its owner lives, since nothing else would refuse it (#1007,
+  below). The epoch moves and the mappings are torn down for every revocation
+  all the same.
 - ⚠️ **Only on a clock that is never set.** x86-64's capability clock is its
   monotonic clock, which has no `c_settime`. i386's is `REALTIME_CLOCK`, which
   `rtc_settime()` can set back, and with it a deadline that has come; so i386
   keeps every revocation (`URMACH_CAP_CLOCK_NEVER_SET`, `<mach/clock_types.h>`).
+- 🔑 **And no revocation outlives its token's owner (#1007).** A token is good
+  for its owner alone, and an identity is never given again, so once the owner
+  has died nobody can present the token, and its entry decides nothing. Each
+  entry keeps the owner read from the token whose MAC was checked;
+  `task_terminate()` has the kernel forget the dying task's entries, dated ones
+  out of the list too, its threads gone and before any notification of its
+  death goes out; and a revocation of a token whose owner is no live task is
+  given no entry. Whether the owner lives is asked outside the capability lock,
+  a leaf, by walking the tasks: so each death is counted under the lock before
+  its entries go, and a revocation that finds the count moved since it asked
+  asks again, and no entry is made after its owner's went. On i386 as well,
+  where every entry is otherwise kept.
 
-`cap_census` and trap 47 are how `cap_test` [55] to [57] see the entries go.
+`cap_census` and trap 47 are how `cap_test` [55] to [57] and [63] see the
+entries go.
 The capabilities of a task that has died end with it: §6.6.
 
 🔴 **The trap is the half that cannot wait for a message.** Some authority is
@@ -711,8 +725,9 @@ dead-name notification ──▶ cap_server's death port
   and present them, until the watch says the task has died.
 - 🔴 **What the dead task owned is forgotten, not revoked in the kernel, and
   no subscriber is told of it.** The kernel keeps a revocation with no deadline
-  for good (§6.3), and for a token nobody can present again it would keep it
-  for nothing; what the token bought the kernel took back when the task
+  while its owner lives (§6.3), and for a token nobody can present again it
+  makes none (#1007), so telling it would be a walk for nothing; what the token
+  bought the kernel took back when the task
   terminated, and what a subscriber kept for it ends with the dead task's ports
   -- the block server's handle with its no-senders -- as it did before #983,
   when a death revoked nothing. So an exact watch's walk tells the kernel and
@@ -727,10 +742,11 @@ dead-name notification ──▶ cap_server's death port
   tasks were waiting on went with it.
 
 ⚠️ What it does not do. A capability asked for on the well-known port -- a tag,
-on i386 alone since #511 -- has no slot to watch and stays. The kernel keeps,
-for nothing, the revocation of a loan whose borrower with no slot has died, and
-of a capability owned by a third task whose death cap_server has not heard yet:
-both are #1007's, a revocation kept after its owner. An entry named the
+on i386 alone since #511 -- has no slot to watch and stays. The kernel kept,
+for nothing, the revocation of a loan whose borrower with no slot had died, and
+of a capability owned by a third task whose death cap_server had not heard
+yet; it forgets those now, and makes none for an owner already dead (§6.3,
+#1007). An entry named the
 per-task port it was asked on by its name, which a later slot could be given;
 it names its slot by a number now (§6.3, #1008).
 
@@ -1065,11 +1081,12 @@ this is where to look, and what to break to confirm it still works.
 | a capability is good for its owner alone, and is derived to a named task | `cap_test [53]` | `ablations/747-owner-unchecked`, `747-owner-unchecked-rpc`, `747-kernel-port-is-a-delegate`, `747-delegate-ignored` |
 | a forked child holding its parent's capability is refused it, and cannot derive from it | `fork_cap_test [4]`, `[5]` | `ablations/747-blk-trusts-the-token`, `747-derive-by-anyone` |
 | a capability is revoked when its deadline comes: a claim made with it gives back its page and the card, and a block handle opened with it ends | `irq_claim_test [21]`, `cap_test [54]` | `ablations/747-deadline-not-swept`, `747-deadline-not-told` |
-| a task's death ends what was asked on its port and lent to it, and the kernel is told of the first alone | `cap_test [58]` | `ablations/983-death-not-acted-on`, `983-dead-owner-told-to-the-kernel`, `983-owner-watch-not-held`, `983-lender-watch-not-held`, `983-dead-tasks-slots-kept`, `983-task-identity-is-the-callers` |
+| a task's death ends what was asked on its port and lent to it, and the kernel is told of the first alone | `cap_test [58]` | `ablations/983-death-not-acted-on`, `983-owner-watch-not-held`, `983-lender-watch-not-held`, `983-dead-tasks-slots-kept`, `983-task-identity-is-the-callers` |
 | a per-task port given up is not a death | `cap_test [59]` | `ablations/983-no-senders-taken-for-a-death`, `983-lender-watch-not-held` |
 | a loan to a task with no slot ends with the port it was named by, and with nothing else | `cap_test [60]` | `ablations/983-port-death-taken-for-the-task`, `983-port-watch-tells-the-kernel-nothing`, `983-owner-watch-not-held` |
 | a watch goes once nothing holds it, while its task lives | `cap_test [61]` | `ablations/983-watch-never-given-up` |
 | a slot given the name another slot had revokes nothing asked for on the first, and nor does any slot made after it | `cap_test [62]` | `ablations/1008-entry-names-slot-by-port`, `1008-slot-number-reused` |
+| the kernel forgets the revocations of what a dead task owned, dated ones out of their list too, and makes none for it once it is dead | `cap_test [63]` | `ablations/1007-dying-task-keeps-its-revocations`, `1007-dying-tasks-dated-left-listed`, `1007-dead-owner-given-an-entry` |
 
 ⚠️ Five guards of #747 have no arm yet. The deadline on #537's cache path
 (`cap_check_in_kernel()`): [50] asks the trap, which has no cache, and no arm

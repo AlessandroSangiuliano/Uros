@@ -1,0 +1,19 @@
+Kind: ablation
+Issue: #1007
+Takes out: a dying task's dated entries leaving the list by deadline -- they are freed and left in it, the count of dated entries kept; cap_test's [63] must say WRONG
+Accel: tcg,kvm
+Run: --entry 14 600 -smp 4
+Expect: cap_test: \[63\] WRONG
+
+diff --git a/uros/src/mach_kernel/kern/cap.c b/uros/src/mach_kernel/kern/cap.c
+--- a/uros/src/mach_kernel/kern/cap.c
++++ b/uros/src/mach_kernel/kern/cap.c
+@@ -1152,7 +1152,7 @@
+                 continue;
+             }
+             *p = e->next;
+-            if (e->expires != 0)
++            if (e->expires != 0 && 0)
+                 cap_dated_remove(e);
+             cap_state_entries--;
+             e->next = gone;

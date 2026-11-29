@@ -5,14 +5,13 @@ Run: --entry 14 1200 -smp 1
 Expect: WRONG, the cache outlived the revocation
 
 diff --git a/uros/src/mach_kernel/kern/cap.c b/uros/src/mach_kernel/kern/cap.c
-index 0a456ec3..35e16a94 100644
 --- a/uros/src/mach_kernel/kern/cap.c
 +++ b/uros/src/mach_kernel/kern/cap.c
-@@ -989,7 +989,6 @@ cap_revoke_token(const struct uros_cap *t)
-         }
+@@ -1083,7 +1083,6 @@
+                                     t->owner, &spare);
          e->flags |= CAP_FLAG_REVOKED;
      }
 -    cap_epoch++;			/* #537: no verified token outlives it */
      simple_unlock(&cap_lock);
-     cap_state_free(gone);
- 
+     if (spare != NULL)
+         kfree((vm_offset_t)spare, sizeof(*spare));

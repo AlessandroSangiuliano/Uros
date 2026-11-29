@@ -54,6 +54,7 @@
 #include <mach/clock_types.h>	/* #747: URMACH_CAP_CLOCK */
 #include <mach/urmach_identity.h>	/* #747: who presents */
 #include <kern/cpu_number.h>
+#include <kern/processor.h>	/* #1007: the tasks, to ask whether an owner lives */
 #include <cpus.h>		/* NCPUS */
 
 #ifndef PROBE_537_CAP_CONCURRENCY
@@ -90,6 +91,7 @@ struct cap_state_entry {
     struct cap_state_entry *later;
     uint64_t  cap_id;
     uint64_t  expires;			/* #974: 0 -- kept for good */
+    uint64_t  owner;			/* #1007: the token's; its death ends it */
     uint32_t  flags;
 };
 
@@ -114,8 +116,8 @@ static struct cap_state_entry *cap_state_table[CAP_STATE_BUCKETS];
  *  - an id revoked before its deadline gets one with that deadline, kept in
  *    cap_dated_first's list by deadline, and freed by the first revocation
  *    after the deadline comes (cap_dated_prune_locked());
- *  - an id whose token has no deadline keeps its entry for good: nothing else
- *    would ever refuse the token.
+ *  - an id whose token has no deadline keeps its entry for as long as its
+ *    owner lives: nothing else would refuse the token (#1007, below).
  *
  * ⚠️ ONLY ON A CLOCK THAT IS NEVER SET.  A passed deadline stays passed on
  * x86-64's monotonic clock; i386's REALTIME_CLOCK can be set back
@@ -129,6 +131,31 @@ static struct cap_state_entry *cap_state_table[CAP_STATE_BUCKETS];
 static struct cap_state_entry *cap_dated_first, *cap_dated_last;
 static unsigned int             cap_state_entries;	/* all of them */
 static unsigned int             cap_state_dated;	/* in the list */
+
+/*
+ * ── What the kernel forgets when a task dies (#1007) ────────────────────────
+ *
+ * An entry with no deadline was kept for good, and on i386 every entry was,
+ * because its token never stops verifying otherwise.  That holds only while
+ * the token's owner lives: a token is good for its owner alone (#747), and an
+ * identity is never given again, so once the owner has died nobody can present
+ * the token and its entry decides nothing.  So:
+ *
+ *  - an entry names its token's owner, read from the token whose MAC was
+ *    checked, and cap_task_terminating() forgets a dying task's entries;
+ *  - a revocation of a token whose owner is no live task gets no entry.
+ *
+ * 🔑 AND NO WINDOW BETWEEN THE TWO.  Whether the owner lives is asked outside
+ * cap_lock, which is a leaf: the tasks are walked under the processor sets'
+ * locks.  A task may die between that question and the entry, so each death is
+ * counted under cap_lock before its entries go, and a revocation that finds the
+ * count moved since it asked asks again.  A task is marked inactive before it
+ * gets there, so one asked about after its death is found dead.
+ *
+ * The epoch need not move: a forgotten entry could answer only a presentation
+ * by its token's owner (cap_fields_check()), and the owner is gone.
+ */
+static unsigned int             cap_deaths;		/* #1007 */
 
 static uint8_t   cap_hmac_key[CAP_HMAC_SIZE];
 /* #537: the key made ready when it is set -- its two padded blocks hashed once */
@@ -244,6 +271,23 @@ cap_dated_prune_locked(uint64_t now)
     return gone;
 }
 
+/* #1007: `e', a dated entry, out of the list by deadline.  cap_lock held. */
+static void
+cap_dated_remove(struct cap_state_entry *e)
+{
+    if (e->earlier != NULL)
+        e->earlier->later = e->later;
+    else
+        cap_dated_first = e->later;
+    if (e->later != NULL)
+        e->later->earlier = e->earlier;
+    else
+        cap_dated_last = e->earlier;
+    e->earlier = NULL;
+    e->later = NULL;
+    cap_state_dated--;
+}
+
 static void
 cap_state_free(struct cap_state_entry *gone)
 {
@@ -256,34 +300,29 @@ cap_state_free(struct cap_state_entry *gone)
 }
 
 /*
- * Fetch-or-create an entry for cap_id.  Must be called with cap_lock
- * held; may temporarily drop it to kalloc.  Returns NULL on allocation
- * failure.  #974: `expires' is the deadline after which it may be
- * forgotten, 0 for none; an entry already there was made for the same
- * token, with the same deadline.
+ * Fetch an entry for cap_id, or make one of `*spare' and take it, setting
+ * *spare to NULL.  Must be called with cap_lock held, which it never drops.
+ * #974: `expires' is the deadline after which it may be forgotten, 0 for
+ * none; an entry already there was made for the same token, with the same
+ * deadline.  #1007: and the same owner, `owner'.
+ *
+ * ⚠️ #1007: the entry is allocated by the caller before cap_lock, and not
+ * here with the lock dropped: a task dying while it was dropped could forget
+ * its entries before this one went in, and this one would stay for good.
  */
 static struct cap_state_entry *
-cap_state_get_or_create(uint64_t cap_id, uint64_t expires)
+cap_state_get_or_insert(uint64_t cap_id, uint64_t expires, uint64_t owner,
+                        struct cap_state_entry **spare)
 {
     struct cap_state_entry *e = cap_state_lookup(cap_id);
     if (e != NULL)
         return e;
 
-    simple_unlock(&cap_lock);
-    e = (struct cap_state_entry *)kalloc(sizeof(*e));
-    simple_lock(&cap_lock);
-    if (e == NULL)
-        return NULL;
-
-    /* another thread may have raced us to insert the same cap_id */
-    struct cap_state_entry *race = cap_state_lookup(cap_id);
-    if (race != NULL) {
-        kfree((vm_offset_t)e, sizeof(*e));
-        return race;
-    }
-
+    e = *spare;
+    *spare = NULL;
     e->cap_id    = cap_id;
     e->expires   = expires;		/* #974 */
+    e->owner     = owner;		/* #1007 */
     e->flags     = 0;
     e->earlier   = NULL;
     e->later     = NULL;
@@ -933,6 +972,40 @@ urmach_cap_epoch(void)
 }
 
 /*
+ * #1007: is there a task with identity `id' that has not begun to die?  The
+ * processor sets' tasks, walked under their locks, which cap_lock may not be
+ * held across.  An identity that is no task's -- the kernel's -- is answered
+ * alive, so that an entry is kept for it, as before.
+ */
+static boolean_t
+cap_owner_lives(uint64_t id)
+{
+    processor_set_t pset;
+    task_t          task;
+    boolean_t       found = FALSE;
+
+    if ((id & URMACH_IDENTITY_TASK_BIT) == 0)
+        return TRUE;
+    mutex_lock(&all_psets_lock);
+    for (pset = (processor_set_t)queue_first(&all_psets);
+         !found && !queue_end(&all_psets, (queue_entry_t)pset);
+         pset = (processor_set_t)queue_next(&pset->all_psets)) {
+        pset_lock(pset);
+        for (task = (task_t)queue_first(&pset->tasks);
+             !queue_end(&pset->tasks, (queue_entry_t)task);
+             task = (task_t)queue_next(&task->pset_tasks))
+            if (task->active &&
+                urmach_identity_of(task->sec_token) == id) {
+                found = TRUE;
+                break;
+            }
+        pset_unlock(pset);
+    }
+    mutex_unlock(&all_psets_lock);
+    return found;
+}
+
+/*
  * The revocation of `t', a token in kernel memory: urmach_cap_revoke's, on the
  * copy it made, and the cache's self-test's.
  *
@@ -947,8 +1020,9 @@ cap_revoke_token(const struct uros_cap *t)
 {
     task_t caller = current_task();
     uint64_t cap_id = t->cap_id;
-    struct cap_state_entry *e, *gone;
-    boolean_t have_now;
+    struct cap_state_entry *e, *gone, *spare = NULL;
+    boolean_t have_now, wanted, lives = TRUE;
+    unsigned int deaths;
     uint64_t now = 0;
     kern_return_t kr;
 
@@ -968,30 +1042,51 @@ cap_revoke_token(const struct uros_cap *t)
      * it forgets less, never more.
      */
     have_now = URMACH_CAP_CLOCK_NEVER_SET && cap_clock_now(&now);
-
-    simple_lock(&cap_lock);
-    if (!cap_key_set || caller != cap_server_task) {
-        simple_unlock(&cap_lock);
-        return CAP_ERR_UNAUTHORIZED;
-    }
-
-    gone = have_now ? cap_dated_prune_locked(now) : NULL;	/* #974 */
     /*
      * #974: a token whose deadline has come is refused by it before this table
      * is asked, so its id is given no entry.  The deadline's own revocation,
      * which cap_server's sweep makes after it, is always such a one.
      */
-    if (!have_now || t->expires == 0 || now < t->expires) {
-        e = cap_state_get_or_create(cap_id, have_now ? t->expires : 0);
-        if (e == NULL) {
-            simple_unlock(&cap_lock);
-            cap_state_free(gone);
+    wanted = !have_now || t->expires == 0 || now < t->expires;
+    if (wanted) {
+        spare = (struct cap_state_entry *)kalloc(sizeof(*spare));
+        if (spare == NULL)
             return CAP_ERR_NO_MEMORY;
+    }
+
+    simple_lock(&cap_lock);
+    for (;;) {
+        if (!cap_key_set || caller != cap_server_task) {
+            simple_unlock(&cap_lock);
+            if (spare != NULL)
+                kfree((vm_offset_t)spare, sizeof(*spare));
+            return CAP_ERR_UNAUTHORIZED;
         }
+        if (!wanted)
+            break;
+        /*
+         * #1007: and one whose owner has died is presented by nobody again:
+         * no entry either.  Asked outside cap_lock, and asked again if a task
+         * died meanwhile, whose entries may have gone before this one came.
+         */
+        deaths = cap_deaths;
+        simple_unlock(&cap_lock);
+        lives = cap_owner_lives(t->owner);
+        simple_lock(&cap_lock);
+        if (cap_deaths == deaths)
+            break;
+    }
+
+    gone = have_now ? cap_dated_prune_locked(now) : NULL;	/* #974 */
+    if (wanted && lives) {
+        e = cap_state_get_or_insert(cap_id, have_now ? t->expires : 0,
+                                    t->owner, &spare);
         e->flags |= CAP_FLAG_REVOKED;
     }
     cap_epoch++;			/* #537: no verified token outlives it */
     simple_unlock(&cap_lock);
+    if (spare != NULL)
+        kfree((vm_offset_t)spare, sizeof(*spare));
     cap_state_free(gone);
 
     /*
@@ -1031,6 +1126,41 @@ urmach_cap_census(natural_t *user_entries, natural_t *user_dated)
         copyout((char *)&dated, (char *)user_dated, sizeof(dated)) != 0)
         return KERN_INVALID_ADDRESS;
     return KERN_SUCCESS;
+}
+
+/*
+ * #1007: `task' is dying -- its threads gone, its ports not yet, so no death
+ * notification has gone out: the revocations of the tokens it owned are
+ * forgotten, nobody being able to present those again, and its death counted
+ * first, for a revocation that asked whether it lived (cap_revoke_token()).
+ * Every bucket is walked: the table holds what live owners may still present.
+ */
+void
+cap_task_terminating(task_t task)
+{
+    uint64_t                 id = urmach_identity_of(task->sec_token);
+    struct cap_state_entry  *e, **p, *gone = NULL;
+    unsigned int             b;
+
+    simple_lock(&cap_lock);
+    cap_deaths++;
+    for (b = 0; b < CAP_STATE_BUCKETS; b++) {
+        p = &cap_state_table[b];
+        while ((e = *p) != NULL) {
+            if (e->owner != id) {
+                p = &e->next;
+                continue;
+            }
+            *p = e->next;
+            if (e->expires != 0)
+                cap_dated_remove(e);
+            cap_state_entries--;
+            e->next = gone;
+            gone = e;
+        }
+    }
+    simple_unlock(&cap_lock);
+    cap_state_free(gone);
 }
 
 kern_return_t

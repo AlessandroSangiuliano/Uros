@@ -816,8 +816,10 @@ cap_subtree_next(uint64_t root, struct cap_entry *e, int descend)
  *
  * #983: and a watch whose task has died, for that task's capabilities, with
  * `dead' its identity: what the dead task owned is marked and not told to the
- * kernel, which would keep the revocation for nothing ("A capability ends with
- * its lender").  0 tells the kernel of every one.
+ * kernel ("A capability ends with its lender").  0 tells the kernel of every
+ * one.  Since #1007 the kernel gives a revocation whose owner has died no entry
+ * itself, so this saves a trap and a walk of the tasks for each, and changes
+ * no answer.
  */
 static kern_return_t
 cap_revoke_tree(struct cap_entry *root, uint64_t dead, int *count)
@@ -1322,11 +1324,10 @@ cap_subscribe_revoke(mach_port_t server, mach_port_t notify_port)
  * exact watch's walk tells the kernel only of a capability another task owns
  * -- a loan, which that task could still present -- and knows whose death it
  * is by urmach_task_identity() of the identity port.  A port's watch knows no
- * death, and tells the kernel of all it revokes.  ⚠️ So the kernel keeps for
- * nothing the revocation of a loan whose borrower, with no slot, has died; and
- * that of a capability owned by a third task that has died too, whose death
- * this server has not heard yet: both are #1007's, a revocation the kernel
- * keeps after its owner.
+ * death, and tells the kernel of all it revokes: the loan of a borrower with no
+ * slot that has died, and a capability owned by a third task that has died too,
+ * whose death this server has not heard yet, are given no entry there, the
+ * kernel asking whether the owner lives (#1007).
  */
 struct cap_watch {
     uint64_t          id;        /* never given again: what an entry names */
