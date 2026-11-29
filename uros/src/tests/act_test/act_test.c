@@ -7014,20 +7014,185 @@ arm_sixteen_say_difference(mach_port_array_t bn, mach_port_type_array_t bt,
  * copyout.  An earlier version passed a zero-length state, which was refused
  * with KERN_INVALID_ARGUMENT before it created, leaving that trap's fix
  * exercised only by the ablation.
+ *
+ * #1045: a name that came between the two counts and is gone 3 s on was not
+ * the traps': a right they leave stays.  It was another thread's, passing
+ * through -- libpthreads' orphan check is one: a joinable thread that has
+ * exited and is not joined asks task_threads() every 2 s (#513), which hands
+ * this space a send right for each of the task's threads and gives them back.
+ * Then the arm counts again, A16_TRIES times in all, and a count that never
+ * settles is NOT ASKED; WRONG is said only of names that stay.  The state for
+ * thread_create_running is built once, before the first count.
  */
+#define	ARM16_NOT_ASKED	(-1)
+#define	A16_TRIES	3
+#define	A16_SAME	0	/* the count after the traps was the one before */
+#define	A16_STAYED	1	/* a name that came was there 3 s on */
+#define	A16_PASSED	2	/* the names that came were gone 3 s on */
+#define	A16_BROKEN	3	/* a count was refused, and said so */
+
+/* A list of this space's names, from mach_port_names(). */
+struct a16_list {
+	mach_port_array_t	names;
+	mach_port_type_array_t	types;
+	mach_msg_type_number_t	n, nt;
+};
+
+static kern_return_t
+a16_list_take(struct a16_list *l)
+{
+	l->names = 0;
+	l->types = 0;
+	l->n = l->nt = 0;
+	return mach_port_names(mach_task_self(), &l->names, &l->n, &l->types,
+			       &l->nt);
+}
+
+static void
+a16_list_give(struct a16_list *l)
+{
+	if (l->names != 0)
+		(void) vm_deallocate(mach_task_self(), (vm_address_t) l->names,
+				     l->n * sizeof(*l->names));
+	if (l->types != 0)
+		(void) vm_deallocate(mach_task_self(), (vm_address_t) l->types,
+				     l->nt * sizeof(*l->types));
+	l->names = 0;
+	l->types = 0;
+}
+
+static int
+a16_has(const struct a16_list *l, mach_port_t name)
+{
+	mach_msg_type_number_t	i;
+
+	for (i = 0; i < l->n; i++)
+		if (l->names[i] == name)
+			return 1;
+	return 0;
+}
+
+/* Whether a name not in `before' but in `after' is in `later' too. */
+static int
+a16_came_stayed(const struct a16_list *before, const struct a16_list *after,
+		const struct a16_list *later)
+{
+	mach_msg_type_number_t	i;
+
+	for (i = 0; i < after->n; i++)
+		if (!a16_has(before, after->names[i])
+		    && a16_has(later, after->names[i]))
+			return 1;
+	return 0;
+}
+
+/*
+ * This task's threads, by task_threads(), whose rights go back at once; -1 if
+ * refused.  Asked outside the counts: it hands the space a name for each.
+ */
+static int
+a16_threads(void)
+{
+	thread_act_array_t	list = 0;
+	mach_msg_type_number_t	n = 0, i;
+
+	if (task_threads(mach_task_self(), &list, &n) != KERN_SUCCESS)
+		return -1;
+	for (i = 0; i < n; i++)
+		(void) mach_port_deallocate(mach_task_self(), list[i]);
+	(void) vm_deallocate(mach_task_self(), (vm_address_t) list,
+			     n * sizeof(*list));
+	return (int) n;
+}
+
+/* One count of the space across the three traps; A16_* says what it read. */
+static int
+arm_sixteen_try(int try, vm_address_t ro, int stated,
+		struct x86_64_thread_state *rstate, mach_msg_type_number_t rcount,
+		int *before_out, kern_return_t codes[3])
+{
+	mach_port_t		me = mach_task_self();
+	struct a16_list		b, a, l;
+	int			before, after, threads_b, threads_a, stayed;
+	kern_return_t		kr;
+
+	threads_b = a16_threads();
+	kr = a16_list_take(&b);
+	if (kr != KERN_SUCCESS) {
+		printf("act_test: [16] mach_port_names before (%d) — WRONG\n",
+		       kr);
+		return A16_BROKEN;
+	}
+	before = (int) b.n;	/* the list is kept, to say what changed */
+
+	codes[0] = syscall_thread_create(me, (mach_port_t *) ro);
+	codes[1] = stated
+	    ? syscall_thread_create_running(me, x86_64_THREAD_STATE,
+					    (natural_t *) rstate, rcount,
+					    (mach_port_t *) ro)
+	    : KERN_FAILURE;
+	codes[2] = syscall_task_create(me, 0, 0, FALSE, (mach_port_t *) ro);
+
+	kr = a16_list_take(&a);
+	if (kr != KERN_SUCCESS) {
+		printf("act_test: [16] mach_port_names after (%d) — WRONG\n",
+		       kr);
+		a16_list_give(&b);
+		return A16_BROKEN;
+	}
+	after = (int) a.n;
+	*before_out = before;
+	if (after == before) {
+		a16_list_give(&a);
+		a16_list_give(&b);
+		return A16_SAME;
+	}
+
+	/*
+	 * #935: which names, and whether they stay.  #1045: and this task's
+	 * threads around the counts, read after them.
+	 */
+	threads_a = a16_threads();
+	printf("act_test: [16] count %d of %d: %d name(s) came after creations "
+	       "whose name could not be copied out (%d -> %d); this task had %d "
+	       "thread(s) before the count and %d after it (#1045)\n", try,
+	       A16_TRIES, after - before, before, after, threads_b, threads_a);
+	arm_sixteen_say_difference(b.names, b.types, b.n, a.names, a.types, a.n);
+	nap(3000);
+	kr = a16_list_take(&l);
+	if (kr != KERN_SUCCESS) {
+		printf("act_test: [16] mach_port_names 3 s later (%d) — WRONG\n",
+		       kr);
+		a16_list_give(&a);
+		a16_list_give(&b);
+		return A16_BROKEN;
+	}
+	stayed = a16_came_stayed(&b, &a, &l);
+	printf("act_test: [16]   3 s later the space holds %u names (%d before "
+	       "the traps, %d after)%s\n", l.n, before, after,
+	       stayed ? "" : ", none of those that came");
+	a16_list_give(&l);
+	a16_list_give(&a);
+	a16_list_give(&b);
+	if (!stayed)
+		return A16_PASSED;
+	printf("act_test: [16] %d name(s) left behind after creations whose name "
+	       "could not be copied out (%d -> %d): a right the caller was never "
+	       "told and cannot release — WRONG (#662)\n", after - before,
+	       before, after);
+	return A16_STAYED;
+}
+
 static int
 arm_sixteen_name_not_copied_out(void)
 {
 	mach_port_t			me = mach_task_self();
 	vm_address_t			ro = 0, stack = 0;
-	mach_port_array_t		names = 0, bnames = 0;
-	mach_port_type_array_t		types = 0, btypes = 0;
-	mach_msg_type_number_t		nn = 0, nt = 0, bnn = 0, bnt = 0;
 	struct x86_64_thread_state	rstate;
 	mach_msg_type_number_t		rcount = x86_64_THREAD_STATE_COUNT;
 	mach_port_t			tmp = MACH_PORT_NULL;
-	int				before, after;
-	kern_return_t			kr, kc, kcr, ktk;
+	int				before = 0, try, got = A16_BROKEN;
+	kern_return_t			kr, codes[3] = { 0, 0, 0 };
 
 	/* A page the traps cannot write, so each copyout of the name fails. */
 	kr = vm_allocate(me, &ro, vm_page_size, TRUE);
@@ -7039,21 +7204,13 @@ arm_sixteen_name_not_copied_out(void)
 		return 0;
 	}
 
-	kr = mach_port_names(me, &bnames, &bnn, &btypes, &bnt);
-	if (kr != KERN_SUCCESS) {
-		printf("act_test: [16] mach_port_names before (%d) — WRONG\n",
-		       kr);
-		(void) vm_deallocate(me, ro, vm_page_size);
-		return 0;
-	}
-	before = (int) bnn;	/* the list is kept, to say what changed */
-
 	/*
 	 * #756: a valid x86-64 state for thread_create_running, so it creates
 	 * the thread and reaches its copyout.  A fresh stopped thread gives a
 	 * valid baseline (its cs, ss and rflags); rip goes to the spin and rsp
 	 * to a stack of its own, eight below a 16-byte boundary as a call leaves
 	 * it.  If the state cannot be built the arm still tests the other two.
+	 * #1045: built once, before the first count, and not between them.
 	 */
 	kr = thread_create(me, &tmp);
 	if (kr == KERN_SUCCESS)
@@ -7070,69 +7227,34 @@ arm_sixteen_name_not_copied_out(void)
 		rstate.rsp = (uint64_t) (stack + vm_page_size * 4 - 8);
 	}
 
-	kc  = syscall_thread_create(me, (mach_port_t *) ro);
-	kcr = (kr == KERN_SUCCESS)
-	    ? syscall_thread_create_running(me, x86_64_THREAD_STATE,
-					    (natural_t *) &rstate, rcount,
-					    (mach_port_t *) ro)
-	    : KERN_FAILURE;
-	ktk = syscall_task_create(me, 0, 0, FALSE, (mach_port_t *) ro);
-
-	kr = mach_port_names(me, &names, &nn, &types, &nt);
+	for (try = 1; try <= A16_TRIES; try++) {
+		got = arm_sixteen_try(try, ro, kr == KERN_SUCCESS, &rstate,
+				      rcount, &before, codes);
+		if (got != A16_PASSED)
+			break;
+	}
 	(void) vm_protect(me, ro, vm_page_size, FALSE,
 			  VM_PROT_READ | VM_PROT_WRITE);
 	(void) vm_deallocate(me, ro, vm_page_size);
-	if (kr != KERN_SUCCESS) {
-		printf("act_test: [16] mach_port_names after (%d) — WRONG\n",
-		       kr);
-		(void) vm_deallocate(me, (vm_address_t) bnames,
-				     bnn * sizeof(*bnames));
-		(void) vm_deallocate(me, (vm_address_t) btypes,
-				     bnt * sizeof(*btypes));
+
+	switch (got) {
+	case A16_SAME:
+		printf("act_test: [16] a creation whose name could not be "
+		       "copied out left no name behind: %d names before and "
+		       "after, trap codes 0x%x/0x%x/0x%x%s (#662)\n", before,
+		       codes[0], codes[1], codes[2],
+		       try > 1 ? ", in a count after names passed through"
+		       : "");
+		return 1;
+	case A16_PASSED:
+		printf("act_test: [16] NOT ASKED — in each of %d counts names "
+		       "came and were gone 3 s on: another thread's, passing "
+		       "through, and the count never settled (#1045)\n",
+		       A16_TRIES);
+		return ARM16_NOT_ASKED;
+	default:		/* A16_STAYED, A16_BROKEN: said */
 		return 0;
 	}
-	after = (int) nn;
-
-	if (after != before) {
-		mach_port_array_t	lnames = 0;
-		mach_port_type_array_t	ltypes = 0;
-		mach_msg_type_number_t	lnn = 0, lnt = 0;
-
-		printf("act_test: [16] %d name(s) left behind after creations "
-		       "whose name could not be copied out (%d -> %d): a right "
-		       "the caller was never told and cannot release — WRONG "
-		       "(#662)\n", after - before, before, after);
-		/*
-		 * #935: which names, and whether they stay.  A count back
-		 * where it was three seconds on says the names were another
-		 * thread's, passing through, and not rights the traps left.
-		 */
-		arm_sixteen_say_difference(bnames, btypes, bnn, names, types,
-					   nn);
-		nap(3000);
-		if (mach_port_names(me, &lnames, &lnn, &ltypes, &lnt)
-		    == KERN_SUCCESS) {
-			printf("act_test: [16]   3 s later the space holds %u "
-			       "names (%d before the traps, %d after)\n", lnn,
-			       before, after);
-			(void) vm_deallocate(me, (vm_address_t) lnames,
-					     lnn * sizeof(*lnames));
-			(void) vm_deallocate(me, (vm_address_t) ltypes,
-					     lnt * sizeof(*ltypes));
-		}
-	}
-	(void) vm_deallocate(me, (vm_address_t) names, nn * sizeof(*names));
-	(void) vm_deallocate(me, (vm_address_t) types, nt * sizeof(*types));
-	(void) vm_deallocate(me, (vm_address_t) bnames, bnn * sizeof(*bnames));
-	(void) vm_deallocate(me, (vm_address_t) btypes, bnt * sizeof(*btypes));
-
-	if (after != before)
-		return 0;
-
-	printf("act_test: [16] a creation whose name could not be copied out "
-	       "left no name behind: %d names before and after, trap codes "
-	       "0x%x/0x%x/0x%x (#662)\n", before, kc, kcr, ktk);
-	return 1;
 }
 
 /*
@@ -11073,7 +11195,11 @@ main(int argc, char **argv)
 	 * the #752 ablation it provokes the same kind of machine stop arm six
 	 * does, so it belongs down here beside it.
 	 */
-	passed += timed(16, arm_sixteen_name_not_copied_out);
+	r = timed(16, arm_sixteen_name_not_copied_out);
+	if (r == ARM16_NOT_ASKED)	/* #1045: as arms eight and thirteen */
+		arms--;
+	else
+		passed += r;
 
 	passed += timed(15, arm_fifteen_kernel_task_needs_privilege);
 	passed += timed(19, arm_nineteen_last_page_unmapped);
