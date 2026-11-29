@@ -10,16 +10,19 @@ Expect: was never read: 1 of its [0-9]+ bytes reached the UART and [0-9]+ are st
 Note: the arm's build must be a ush build, as for every patch run by scripts/ush-x86_64.py: UROS_ABLATE_REF_BUILD, or UROS_BUILD_DIR, names one configured with OSFMK_BUILD_CHAR_SERVER and UROS_BUNDLE_USH.  Read first under KVM at one, two and four processors on pavillion, 29/11: 3 of 3, 2 of 2 and 2 of 2 caught, the widen's premise in each boot, and the fixed tree over the widen 3 of 3, 2 of 2 and 2 of 2.
 
 diff --git a/uros/src/servers/char_server/modules/uart.c b/uros/src/servers/char_server/modules/uart.c
-index 06e499e6..d272f90d 100644
+index f55adc1c..884b1735 100644
 --- a/uros/src/servers/char_server/modules/uart.c
 +++ b/uros/src/servers/char_server/modules/uart.c
-@@ -757,15 +757,8 @@ uart_irq_handler(void *arg)
+@@ -772,18 +772,8 @@ uart_irq_handler(void *arg)
  	struct uart_priv *p = arg;
  	unsigned int	  passes;
  
 -	for (passes = 1; ; passes++) {
+-		uint8_t iir;
+-
 -		uart_drain(p, 1);
--		if (uart_in(UART_IIR) & IIR_NO_INT)
+-		iir = uart_in(UART_IIR);
+-		if ((iir & IIR_NO_INT) || (iir & IIR_ID) == IIR_THRI)
 -			break;
 -		if (passes == UART_IRQ_PASSES) {
 -			(void)char_core_irq_again(UART_IRQ);
