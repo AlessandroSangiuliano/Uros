@@ -1,0 +1,23 @@
+Kind: ablation
+Issue: #1041
+Takes out: strncat()'s terminator after the n characters it appends, in libmach's sa_string.c -- the copy before #1041 again, which wrote the terminator over the n-th of a source n long or longer; pthread_test must say WRONG of strncat("ab", "cdef", 2) and 4
+Accel: tcg,kvm
+Run: --entry 14 600 -smp 4
+Expect: pthread_test: strncat\("ab", "cdef", 2\) read "abc" where "abcd" is due -- WRONG \(#1041\)
+Expect: pthread_test: strncat\("ab", "cdef", 4\) read "abcde" where "abcdef" is due -- WRONG \(#1041\)
+
+diff --git a/uros/src/lib/libmach/sa_string.c b/uros/src/lib/libmach/sa_string.c
+index 4ae4c6755..bb125005c 100644
+--- a/uros/src/lib/libmach/sa_string.c
++++ b/uros/src/lib/libmach/sa_string.c
+@@ -38,8 +38,8 @@ char *strncpy(char *dst, const char *src, size_t n) {
+ char *strncat(char *dst, const char *src, size_t n) {
+     char *ret = dst;
+     while (*dst) dst++;
+-    while (n-- && *src) *dst++ = *src++;
+-    *dst = '\0';
++    while (n-- && (*dst++ = *src++));
++    if (n == (size_t)-1) dst[-1] = '\0';
+     return ret;
+ }
+ 
