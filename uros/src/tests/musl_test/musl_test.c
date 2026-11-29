@@ -3944,7 +3944,7 @@ raise_stop_run(void)
 		wrong |= RS_TSTP;
 	if (early == 1)
 		wrong |= RS_EARLY;
-	if (late != 1)
+	if (early != 1 && late != 1)	/* a byte read early is not read again */
 		wrong |= RS_NOBYTE;
 	printf("musl_test (raise stop): waitpid() %d status %#x; the pipe read "
 	       "%zd, errno %d, before the continue, and %zd after it\n", (int)r,
