@@ -6,12 +6,13 @@ Run: --entry 14 600 -smp 4
 Expect: cap_test: \[53\] WRONG
 
 diff --git a/uros/src/servers/cap_server/cap_server.c b/uros/src/servers/cap_server/cap_server.c
+index ffd08f8fa..452e59200 100644
 --- a/uros/src/servers/cap_server/cap_server.c
 +++ b/uros/src/servers/cap_server/cap_server.c
-@@ -737,8 +737,8 @@
-         w = cap_watch_get(delegate, id, 0);
+@@ -761,8 +761,8 @@ cap_derive_for(mach_port_t             server,
      if (w == NULL)
          return CAP_ERR_NO_MEMORY;
+     cap_watch_family(w, g_request_local_port);		/* #1035 */
 -    kr = cap_derive_to(parent_buf, parent_len, reduced_ops, lifetime_ms, id,
 -                       w, child_buf, child_len);
 +    kr = cap_derive_to(parent_buf, parent_len, reduced_ops, lifetime_ms,
