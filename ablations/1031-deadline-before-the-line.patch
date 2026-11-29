@@ -6,18 +6,18 @@ Run: --entry 14 300
 Expect: cap_test: \[64\] WRONG
 
 diff --git a/uros/src/servers/cap_server/cap_server.c b/uros/src/servers/cap_server/cap_server.c
-index e70433d5..48796de4 100644
+index d64db7d2..446e9a12 100644
 --- a/uros/src/servers/cap_server/cap_server.c
 +++ b/uros/src/servers/cap_server/cap_server.c
-@@ -603,6 +603,7 @@ cap_acquire(mach_port_t             server,
-     e->sender = g_request_local_port;
+@@ -604,6 +604,7 @@ cap_acquire(mach_port_t             server,
+     e->slot   = cap_manifest_table_slot_id(g_request_local_port);
      e->lender = cap_watch_hold_slot(g_request_local_port);	/* #983 */
      e->owner  = cap_watch_hold(cap_watch_of_identity(g_request_sender));
 +    cap_deadline_at_reply(t, lifetime_ms, 0);	/* #1031 */
  
      printf("cap: acquired id=%llu rtype=%u rid=%llu ops=0x%llx\n",
             (unsigned long long)t->cap_id, resource_type,
-@@ -614,7 +615,6 @@ cap_acquire(mach_port_t             server,
+@@ -615,7 +616,6 @@ cap_acquire(mach_port_t             server,
                 "400 ms (#1031)\n", (unsigned long long)t->cap_id);
          (void)thread_switch(MACH_PORT_NULL, SWITCH_OPTION_WAIT, 400);
      }
