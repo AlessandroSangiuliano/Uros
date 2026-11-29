@@ -12,10 +12,10 @@ Note: the boots are under KVM, asked of the merge test with -a kvm, as 765's are
 Premise: none -- the widen puts its condition in place on every boot that runs char_test [4]: the fourth write waits from its first byte whatever the ring holds, and its first yield lasts 1500 ms; the harness asks for [4]'s fourth line once its first came
 
 diff --git a/uros/src/servers/char_server/modules/uart.c b/uros/src/servers/char_server/modules/uart.c
-index 91d69da1..0265030e 100644
+index 388eeed2..8188a11d 100644
 --- a/uros/src/servers/char_server/modules/uart.c
 +++ b/uros/src/servers/char_server/modules/uart.c
-@@ -555,6 +555,24 @@ uart_waited(const struct timespec *t0, int *clocked, unsigned int waits,
+@@ -561,6 +561,24 @@ uart_waited(const struct timespec *t0, int *clocked, unsigned int waits,
  	return *took >= (long)ms;
  }
  
@@ -40,7 +40,7 @@ index 91d69da1..0265030e 100644
  static int
  uart_tx_wait_ring(struct uart_priv *p)
  {
-@@ -566,6 +584,14 @@ uart_tx_wait_ring(struct uart_priv *p)
+@@ -572,6 +590,14 @@ uart_tx_wait_ring(struct uart_priv *p)
  	for (tries = 0;
  	     !uart_waited(&t0, &clocked, tries, UART_TX_RING_MS, &took);
  	     tries++) {
@@ -55,8 +55,8 @@ index 91d69da1..0265030e 100644
  		uart_tx_kick(p, &p->tx_by_kick);
  		if (((p->tx_head + 1u) & UART_TX_RING_MASK) != p->tx_tail)
  			return 1;
-@@ -1046,8 +1072,11 @@ uart_tty_write(void *priv, const char *buf, size_t len)
- 		return -1;
+@@ -1127,8 +1153,11 @@ uart_tty_write(void *priv, const char *buf, size_t len)
+ 		return 0;
  	(void)pthread_mutex_lock(&p->tx_lock);
  
 +	if (uart_1009_widen == 0 && uart_1009_arm4_last(buf, len))
