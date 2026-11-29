@@ -891,9 +891,13 @@ must_report 'bootstrap: loading [^0-9]' 'bootstrap: its configuration parser, gi
 	'Bootstrap loaded a server and never said what its configuration parser made of a -d line: its self-test did not run (#1005).' \
 	'bootstrap'"'"'s configuration self-test'
 fi
+# #1037: a release build makes no self-test of notifications, and the pairs
+# below open on its line: none is asked of it.
+if [ "$FLAVOR" != release ]; then
 must_report 'bootstrap: loading [^0-9]' 'bootstrap: making the four notifications it does not ask for' \
 	'Bootstrap loaded a server and never said it made the four notifications it does not ask for: its self-test did not run, and the pairs on its notices asked nothing (#995).' \
 	'bootstrap'"'"'s self-test of notifications'
+fi
 must_report 'bootstrap: making the four notifications it does not ask for' 'bootstrap: a send-once notification from its self-test, on its servers. notification port: said, and bootstrap goes on' \
 	'Bootstrap let a send-once right to its notification port go unused and never said the notice it brings as its self-test'"'"'s (#995).' \
 	'bootstrap and a send-once notice, servers'"'"' port'
@@ -943,10 +947,13 @@ must_report 'bootstrap: making the four notifications it does not ask for' 'boot
 # others on its notification port as it starts, and a dead-name notice for a
 # port it does not watch, and says each as its self-test's: each of the four
 # panicked it, and the fifth read a record that was not there.  Its line is
-# asked once bootstrap loads a server, as bootstrap's is.
+# asked once bootstrap loads a server, as bootstrap's is, of a development
+# build alone (#1037).
+if [ "$FLAVOR" != release ]; then
 must_report 'bootstrap: loading [^0-9]' 'name_server: making the four notifications it does not ask for' \
 	'Bootstrap loaded a server and the name server never said it made the notifications it does not ask for: its self-test did not run, and the pairs on its notices asked nothing (#995).' \
 	'the name server'"'"'s self-test of notifications'
+fi
 must_report 'name_server: making the four notifications it does not ask for' 'name_server: a send-once notification from its self-test, on its notification port: said, and the name server goes on' \
 	'The name server let a send-once right to its notification port go unused and never said the notice it brings as its self-test'"'"'s (#995).' \
 	'the name server and a send-once notice'
