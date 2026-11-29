@@ -1,11 +1,11 @@
 Kind: widen
 Issue: #1043
-Holds open: proc_server's one loop, 3000 ms, before it takes SIGXCPU's default action on a task with no signal port -- the end sig_test's bare child waits for, held past the 2 s it was given, as proc_server serving musl_test's four threads of RPCs held it at one processor under TCG on GitHub's runners.  On a good tree the SIGCHLD still comes within the wait, and the line says about 3000 ms
+Holds open: proc_server's one loop, 3000 ms, between the zombie of sig_test's bare child ended by SIGXCPU ("dflchild") and the SIGCHLD it sends the parent -- the end sig_test waits for, come past the 2 s it was given, as when proc_server served musl_test's four threads of RPCs at one processor under TCG on GitHub's runners.  On a good tree the SIGCHLD still comes within the wait, and the line says about 3000 ms.  Held in proc_kill() instead, before the default action, it held the kill's reply and not the SIGCHLD, and the ablation over it was not caught
 Run: --entry 14 600 -smp 1
-Premise: proc: \[widen\] holds SIGXCPU's default action on pid [0-9]+ 3000 ms
+Premise: proc: \[widen\] holds the SIGCHLD of pid [0-9]+, ended by SIGXCPU, 3000 ms
 
 diff --git a/uros/src/servers/proc_server/proc_main.c b/uros/src/servers/proc_server/proc_main.c
-index 49376f10c..424cd5dc0 100644
+index 49376f10c..483d522be 100644
 --- a/uros/src/servers/proc_server/proc_main.c
 +++ b/uros/src/servers/proc_server/proc_main.c
 @@ -32,6 +32,7 @@
@@ -16,16 +16,35 @@ index 49376f10c..424cd5dc0 100644
  #include <sa_mach.h>
  #include <pthread.h>
  #include <servers/netname.h>
-@@ -1090,6 +1091,12 @@ apply_default_disposition(proc_pid_t pid, int signo, mach_port_t task)
+@@ -2436,6 +2437,7 @@ do_mach_notify_dead_name(mach_port_t notify, mach_port_t name)
+     proc_pid_t pid = 0;
+     proc_pid_t ppid = 0;
+     int32_t code = 0;
++    int w_held = 0;                     /* the widen (#1043) */
  
-     switch (proc_sig_default(signo)) {
-     case PROC_SIG_DFL_TERM:
-+        /* The widen (#1043): SIGXCPU's end on a bare task, held 3 s. */
-+        if (signo == PROC_SIGXCPU) {
-+            printf("proc: [widen] holds SIGXCPU's default action on pid %d "
-+                   "3000 ms (#1043)\n", (int)pid);
-+            (void)thread_switch(MACH_PORT_NULL, SWITCH_OPTION_WAIT, 3000);
-+        }
-         kr = terminate_for_signal(pid, signo, task);
-         return (kr == KERN_SUCCESS) ? PROC_OK : PROC_ERR_KERNEL;
-     case PROC_SIG_DFL_STOP:
+     (void)notify;
+ 
+@@ -2471,6 +2473,9 @@ do_mach_notify_dead_name(mach_port_t notify, mach_port_t name)
+         }
+         printf("proc: pid=%u zombied (task=0x%x)\n",
+                pid, (unsigned)name);
++        /* The widen (#1043): sig_test's bare child, ended by SIGXCPU. */
++        w_held = e->end_signal == PROC_SIGXCPU &&
++                 strcmp(e->cmdline, "dflchild") == 0;
+         /* SIGCHLD wiring (v0.2.0 / #238): if the parent has a signal
+          * port registered, snapshot it under the lock — the COPY_SEND
+          * happens later, after we drop the lock. */
+@@ -2518,6 +2523,13 @@ do_mach_notify_dead_name(mach_port_t notify, mach_port_t name)
+     if (pid != 0)
+         wait_drop_parent(pid);
+ 
++    /* The widen (#1043): that death's SIGCHLD held 3000 ms. */
++    if (w_held) {
++        printf("proc: [widen] holds the SIGCHLD of pid %u, ended by SIGXCPU, "
++               "3000 ms (#1043)\n", pid);
++        (void)thread_switch(MACH_PORT_NULL, SWITCH_OPTION_WAIT, 3000);
++    }
++
+     /* Deliver SIGCHLD to parent.  sender_pid carries the dead child's
+      * pid so the parent can waitpid() it.  Best-effort — if the port
+      * is dead, proc_kill will clean it up the next time it's used. */
