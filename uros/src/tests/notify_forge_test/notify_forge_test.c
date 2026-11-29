@@ -244,7 +244,7 @@ say_answer(char *buf, size_t n, int r, kern_return_t ret, int late)
 	else if (r == FORGE_SENT)
 		snprintf(buf, n, "answered %d", (int)ret);
 	else if (r == FORGE_STUCK)
-		snprintf(buf, n, SAID_STUCK, FORGE_STUCK_MS);
+		snprintf(buf, n, SAID_STUCK, late);	/* what it waited */
 	else
 		snprintf(buf, n, "the exchange failed");
 }
