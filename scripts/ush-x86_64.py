@@ -21,10 +21,14 @@ start, or the boot never reached the prompt.
 """
 
 import argparse
+import array
 import fcntl
 import os
+import re
+import socket
 import subprocess
 import sys
+import termios
 import time
 
 sys.dont_write_bytecode = True		# nothing left in scripts/
@@ -69,6 +73,88 @@ COMMANDS = (
      "musl_test (pipe-head): one line read, and gone",
      "musl_test (pipe-yes): write answered EPIPE once the reader had gone"),
 )
+
+
+def unread(fd):
+    """Bytes still in the pipe `fd' is an end of: typed, and not yet taken by
+    qemu."""
+    n = array.array("i", [0])
+    fcntl.ioctl(fd, termios.FIONREAD, n)
+    return n[0]
+
+
+def to_the_prompt(s):
+    got = b""
+    while b"(qemu) " not in got:
+        chunk = s.recv(65536)
+        if not chunk:
+            break
+        got += chunk
+    return got
+
+
+def monitor_ask(path, command):
+    """What qemu's monitor at `path' answers to `command', up to its next
+    prompt."""
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.settimeout(3)
+    try:
+        s.connect(path)
+        to_the_prompt(s)                        # the banner
+        s.sendall(command.encode() + b"\n")
+        return to_the_prompt(s).decode(errors="replace")
+    finally:
+        s.close()
+
+
+def irq4_at_the_ioapic(mon, kvm):
+    """#1034: how the I/O APIC holds IRQ 4, from `info pic': its pin's
+    trigger and mask, and whether the line is high.  The 16550's INTR is a
+    level, high while any interrupt it has enabled is pending (PC16550D,
+    SNLS378C, the INTR pin), and an edge pin delivers on a rise alone: a
+    line that stays high gives nothing more.  KVM's I/O APIC keeps that
+    level in IRR for an edge pin; qemu's own, under TCG, clears it once it
+    has delivered, so there IRR says nothing of the line."""
+    try:
+        text = monitor_ask(mon, "info pic")
+    except OSError as e:
+        return f"the monitor did not answer: {e}"
+    pin = re.search(r"^\s*pin 4\s+0x[0-9a-f]+ .*?\b(edge|level)\b(.*)$",
+                    text, re.M)
+    irr = re.search(r"^\s*IRR\s+(.*?)\s*$", text, re.M)
+    if pin is None or irr is None:
+        return "no pin 4 and IRR in what the monitor said to `info pic'"
+    held = "4" in irr.group(1).split()
+    how = pin.group(1) + (", masked" if "masked" in pin.group(2) else "")
+    if not kvm:
+        return (f"pin 4 {how}; under TCG its IRR keeps no level for an edge "
+                f"pin, so the line is not read")
+    return (f"pin 4 {how}, the line {'HIGH' if held else 'low'} in its IRR"
+            + (" -- held, so no rise is left to deliver" if held else ""))
+
+
+def said_why(command, want, typed, left, irq4):
+    """#1034: a command that did not answer, and where its bytes stopped.
+    qemu hands the 16550 the next byte of the pipe only once the guest has
+    read the one before it (the receive FIFO's trigger is one byte, which
+    serial_can_receive() honours), so bytes left in the pipe mean the
+    machine stopped reading its serial line: the last one it was handed is
+    in the UART, unread."""
+    took = len(typed) - left
+    if left == 0:
+        print(f"ush-x86_64: {command!r} never said {want!r}; all "
+              f"{len(typed)} bytes typed were taken from the pipe; IRQ 4: "
+              f"{irq4}", file=sys.stderr)
+    elif took == 0:
+        print(f"ush-x86_64: {command!r} was never read: none of its "
+              f"{len(typed)} bytes left the pipe, the UART taking none; "
+              f"IRQ 4: {irq4}", file=sys.stderr)
+    else:
+        print(f"ush-x86_64: {command!r} was never read: {took} of its "
+              f"{len(typed)} bytes reached the UART and {left} are still in "
+              f"the pipe, the last one handed over unread -- the machine "
+              f"stopped reading its serial line; IRQ 4: {irq4}",
+              file=sys.stderr)
 
 
 def main():
@@ -137,6 +223,10 @@ def session(a, build):
     # was left to read (#958).
     log = (a.log or os.environ.get("UROS_X86_64_LOG")
            or os.path.join(build, "ush-x86_64.log"))
+    # #1034: asked how IRQ 4 stands when a command is not answered.  In
+    # /tmp, as uart-stall.py's: a socket's path has 108 bytes, and an arm's
+    # build under ablate.sh can be deeper than that.
+    mon = run_lock.remove_at_end(f"/tmp/uros-ush-x86_64-{os.getpid()}.mon")
 
     argv = ["qemu-system-x86_64", "-cpu", "max", "-m", "512M",
             "-smp", str(a.smp),
@@ -151,7 +241,8 @@ def session(a, build):
                       f"id=ahcidisk1,format=raw",
             "-device", "ide-hd,drive=ahcidisk1,bus=ahci0.1",
             "-vga", "std", "-display", "none",
-            "-serial", f"pipe:{fifo}", "-no-reboot"]
+            "-serial", f"pipe:{fifo}",
+            "-monitor", f"unix:{mon},server=on,wait=off", "-no-reboot"]
     if a.kvm:
         argv.insert(1, "-enable-kvm")
 
@@ -236,8 +327,8 @@ def session(a, build):
             # pass for it.
             for want in wants:
                 if not wait_for(want, a.wait):
-                    print(f"ush-x86_64: {command!r} never said {want!r}",
-                          file=sys.stderr)
+                    said_why(command, want, typed, unread(fd_in),
+                             irq4_at_the_ioapic(mon, a.kvm))
                     rc = 1
                     break
             if rc:
