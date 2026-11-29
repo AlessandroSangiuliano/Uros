@@ -75,6 +75,7 @@
  * ================================================================ */
 
 #include <hal_state.h>		/* HAL_DEV_* -- shared with the drivers */
+#include <mach/clock_types.h>	/* tvalspec_t, for hal_now() (#1040) */
 
 /* ================================================================
  * Device record
@@ -223,6 +224,8 @@ int  hal_registry_set_sizes(unsigned int bus, unsigned int slot,
  * Safe to call repeatedly — the registry de-duplicates by BDF.
  */
 void hal_run_discovery(void);
+/* #964's clock, the capability clock asked for once: 0, or -1 with none. */
+int hal_now(tvalspec_t *t);
 int  hal_registry_count(void);
 const struct hal_device_info *hal_registry_get(unsigned int bus,
 					       unsigned int slot,

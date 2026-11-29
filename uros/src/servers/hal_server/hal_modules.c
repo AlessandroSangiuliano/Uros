@@ -287,9 +287,10 @@ module_give(mach_port_t task, vm_offset_t data, mach_msg_type_number_t len,
 
 /*
  * #964: the clock a chora's life is measured by, asked for once.  -1 when
- * there is none: every death then counts as one that came soon.
+ * there is none: every death then counts as one that came soon.  #1040: and
+ * a rescan's length, said on its line (hal_run_discovery()).
  */
-static int
+int
 hal_now(tvalspec_t *t)
 {
 	static mach_port_t	clk = MACH_PORT_NULL;
