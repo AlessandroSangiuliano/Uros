@@ -5,7 +5,7 @@ Run: --entry 14 600 -smp 4
 Expect: musl_test: \[50\] WRONG -- .*of the eight, one or more did NOT end its child by that signal
 
 diff --git a/uros/src/lib/libposix-uros/signals.c b/uros/src/lib/libposix-uros/signals.c
-index 84d5844d..99d5dcb2 100644
+index 30144e11d..2228875ac 100644
 --- a/uros/src/lib/libposix-uros/signals.c
 +++ b/uros/src/lib/libposix-uros/signals.c
 @@ -91,6 +91,26 @@ mach_port_t              __uros_proc_port    = MACH_PORT_NULL;
@@ -32,30 +32,36 @@ index 84d5844d..99d5dcb2 100644
 +    [PROC_SIGTTIN] = 'S', [PROC_SIGTTOU] = 'S',
 +};
 +
- /* ------------------------------------------------------------------ */
- /* netname retry — proc_server may not yet be visible on first probe. */
- /* ------------------------------------------------------------------ */
-@@ -153,19 +173,13 @@ __uros_sig_loop(void)
-         if (h == SIG_IGN)
-             continue;
-         if (h == SIG_DFL) {
--            /*
--             * #953: proc_server's answer for a task with no signal port too
--             * (proc_types.h).  This thread had a list of its own, and
--             * dropped the eight signals it left out, whose default ends the
--             * process: a program of musl went on through SIGXCPU or SIGSYS.
--             */
--            switch (proc_sig_default(signo)) {
--            case PROC_SIG_DFL_IGN:
-+            switch (__sig_default[signo]) {
-+            case 'I':   /* ignore */
-                 continue;
--            case PROC_SIG_DFL_TERM:
-+            case 'T':   /* terminate */
-                 __uros_die_of_signal(signo);
-                 continue;     /* unreachable */
--            case PROC_SIG_DFL_STOP:
-+            case 'S':
-                 /*
-                  * #934: stopped, as SIGSTOP stops it, with this signal's
-                  * number for the parent's WSTOPSIG.  The stop is proc_server's
+ /*
+  * #1044: how far the signal thread has got, by marks.  A thread that has sent
+  * its own process a signal takes the next mark, __sig_mark_next, and queues
+@@ -169,17 +189,11 @@ sig_take(const proc_signal_msg_t *m)
+     if (h == SIG_IGN)
+         return;
+     if (h == SIG_DFL) {
+-        /*
+-         * #953: proc_server's answer for a task with no signal port too
+-         * (proc_types.h).  This thread had a list of its own, and
+-         * dropped the eight signals it left out, whose default ends the
+-         * process: a program of musl went on through SIGXCPU or SIGSYS.
+-         */
+-        switch (proc_sig_default(signo)) {
+-        case PROC_SIG_DFL_TERM:
++        switch (__sig_default[signo]) {
++        case 'T':   /* terminate */
+             __uros_die_of_signal(signo);
+             break;      /* unreachable */
+-        case PROC_SIG_DFL_STOP:
++        case 'S':
+             /*
+              * #934: stopped, as SIGSTOP stops it, with this signal's
+              * number for the parent's WSTOPSIG.  The stop is proc_server's
+@@ -189,7 +203,7 @@ sig_take(const proc_signal_msg_t *m)
+              */
+             __uros_stop_self(signo);
+             break;
+-        default:        /* PROC_SIG_DFL_IGN */
++        default:        /* 'I', or no entry: dropped */
+             break;
+         }
+         return;
