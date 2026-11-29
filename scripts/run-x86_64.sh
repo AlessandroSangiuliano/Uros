@@ -873,6 +873,12 @@ must_report "bootstrap: stage-2: waiting for 'disk0a'" "bootstrap: stage-2: 'dis
 # way than the fix's, or one it took for a notice it did not make.  And the
 # self-test's line itself, once bootstrap loads a server, which it does after
 # it: without it the pairs on its notices open on nothing, and ask nothing.
+# #1000: bootstrap asks itself, before it starts any server, what a reply of
+# nothing costs it, by its size as the kernel says it: the line comes before
+# any server is loaded, and its verdict is the line's end.
+must_report 'bootstrap: loading [^0-9]' 'bootstrap: [0-9]* bootstrap_environment requests to itself' \
+	'Bootstrap loaded a server and never said what its replies of nothing cost it: its self-test did not run (#1000).' \
+	'bootstrap'"'"'s self-test of empty replies'
 # #1005: bootstrap asks its configuration parser for the data-device move
 # before it reads the real configuration, which has no -d line: the line
 # comes before any server is loaded, and its verdict is the line's end.  A
