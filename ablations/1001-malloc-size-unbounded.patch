@@ -1,0 +1,30 @@
+Kind: ablation
+Issue: #1001
+Takes out: malloc()'s and realloc()'s bound -- size_fits() is not asked, and a size within the header's bytes of SIZE_MAX wraps to a few bytes while one within a page of it rounds to 0, as before.  pthread_test's malloc(SIZE_MAX - 0) then answers a block, said as it comes, and the next sizes may kill the task
+Run: --entry 14 300
+Expect: pthread_test: malloc\(SIZE_MAX - [0-9]+\) answered .* -- WRONG, a block for a size that does not fit \(#1001\)
+
+diff --git a/uros/src/lib/libmach/malloc.c b/uros/src/lib/libmach/malloc.c
+index b9f67603..2a81d7b2 100644
+--- a/uros/src/lib/libmach/malloc.c
++++ b/uros/src/lib/libmach/malloc.c
+@@ -373,8 +373,9 @@ malloc(size_t size)
+ 	union header *addr;
+ 	union header *fl;
+ 
+-	if (size == 0 || !size_fits(size))
++	if (size == 0)
+ 		return NULL;
++	(void)size_fits;	/* never asked: the sizes go unbounded */
+ 
+ 	/*
+ 	 * ⚠️ The lazy init is inside the lock, and that is not tidiness.  Two
+@@ -498,8 +499,6 @@ realloc(void *data, size_t size)
+ 
+ 	if (data == NULL)
+ 	    return malloc(size);
+-	if (!size_fits(size))
+-	    return NULL;			/* #1001: `data' stays as it was */
+ 
+ 	oldsize = addr->size;
+ 	allocsize = get_allocsize(size + sizeof(union header), NULL);
