@@ -601,8 +601,13 @@ uart_tx_wait_ring(struct uart_priv *p)
 
 /* Declared in <mach/mach_traps.h>, already included above (#426). */
 
+/*
+ * One pass: what came in, when `rx' says there may be some -- the read-path
+ * peek always looks, an interrupt only when IIR named a byte in or a line
+ * status (#1034) -- and then, for an interrupt, the transmit half.
+ */
 static void
-uart_drain(struct uart_priv *p, int from_irq)
+uart_drain(struct uart_priv *p, int from_irq, int rx)
 {
 	unsigned int budget;
 	int got_any = 0;
@@ -610,7 +615,7 @@ uart_drain(struct uart_priv *p, int from_irq)
 #ifdef UART_DEBUG_TRACE	/* set via -DUART_DEBUG_TRACE for bring-up */
 	mach_print("uart: IRQ fired\n");
 #endif
-	for (budget = 0; budget < 64u; budget++) {
+	for (budget = rx ? 0u : 64u; budget < 64u; budget++) {
 		uint8_t lsr = uart_in(UART_LSR);
 		if ((lsr & LSR_DR) == 0)
 			break;
@@ -742,14 +747,16 @@ uart_drain(struct uart_priv *p, int from_irq)
  * stopped mid-line with it.  qemu's own I/O APIC, under TCG, delivers at every
  * raise of a line already high, and never showed it.
  *
- * So the call asks IIR after each pass, and goes on while it names a byte in
- * or a line status.  It stops on bit 0, nothing pending, or on THRI, which the
- * read that names it serves (Table 5): THRI is the last of the interrupts this
- * driver enables, so a read that names it leaves the line low.  Either way the
- * line is low when the call returns, and whatever comes next is a rise; the
- * pass's kick, when it made one, raised the line before the read and called
- * the next pass already, and a writer holding the ring carries the refill
- * when the pass could not (#538).
+ * So each pass asks IIR first, and looks at LSR only when IIR names a byte in
+ * or a line status; a call goes on, pass after pass, while it does.  It
+ * returns after a pass whose IIR said nothing pending, bit 0, or named THRI,
+ * which the read that names it serves (Table 5): THRI is the last of the
+ * interrupts this driver enables, so the line was low at that read.  Whatever
+ * came after it found the line low and raised it, or found it raised again by
+ * a write of THR after the read -- and that rise has queued a call whose read
+ * comes after it, where a byte in outranks THRI.  The transmit half runs in
+ * every pass, so a THRI the read served is refilled there, or by the writer
+ * holding the ring when the trylock fails (#538).
  *
  * ⚠️ NOT PAST THRI.  The first version went on while bit 0 said pending, and
  * under qemu, whose transmitter is empty again as soon as it is filled, THRI
@@ -759,6 +766,15 @@ uart_drain(struct uart_priv *p, int from_irq)
  * alternated under KVM on pavillion (29/11).  Stopping on THRI, the passes are
  * the calls and 44 more, and a whole session took 18.70 s against the epic's
  * 18.64, 16 of each alternated.
+ *
+ * ⚠️ FIRST, NOT AFTER.  The second version asked IIR after each pass, beside
+ * the pass's look at LSR.  Under qemu every byte written to THR lowers IRQ 4
+ * and raises it again, so a call comes for nearly every byte sent, and most
+ * find nothing in: the look and the read were two port reads where the epic
+ * made one -- 1.33 a byte sent against the epic's 0.97, with the kick's own
+ * look spared, in two sessions of each at four processors under KVM on
+ * pavillion (29/11).  Asked first, IIR takes the look's place: 0.79 and 1.02
+ * a byte sent, against the epic's 0.95 and 0.95, in as many sessions.
  *
  * UART_IRQ_PASSES bounds the passes a stream of bytes in can make, and a call
  * that stops with the chip still asking has itself called again, behind what
@@ -773,11 +789,11 @@ uart_irq_handler(void *arg)
 	unsigned int	  passes;
 
 	for (passes = 1; ; passes++) {
-		uint8_t iir;
+		uint8_t	iir = uart_in(UART_IIR);
+		int	rx = !(iir & IIR_NO_INT) && (iir & IIR_ID) != IIR_THRI;
 
-		uart_drain(p, 1);
-		iir = uart_in(UART_IIR);
-		if ((iir & IIR_NO_INT) || (iir & IIR_ID) == IIR_THRI)
+		uart_drain(p, 1, rx);
+		if (!rx)
 			break;
 		if (passes == UART_IRQ_PASSES) {
 			(void)char_core_irq_again(UART_IRQ);
@@ -1064,7 +1080,7 @@ uart_tty_read(void *priv, char *buf, size_t max, size_t *out_len)
 	 * nothing is pending (#1034); this is defense in depth.
 	 */
 	if (p->ring_tail == p->ring_head && (uart_in(UART_LSR) & LSR_DR))
-		uart_drain(p, 0);
+		uart_drain(p, 0, 1);
 
 	while (n < max && p->ring_tail != p->ring_head) {
 		buf[n++] = (char)p->ring[p->ring_tail];
