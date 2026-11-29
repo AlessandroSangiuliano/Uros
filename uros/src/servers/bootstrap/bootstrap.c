@@ -133,6 +133,7 @@ char *data_name = (char *)"(data_server)";
 /* static functions */
 static void parse_path(struct server *, const char *);
 static int parse_config_file(char *, size_t);
+static void datadev_selftest(void);
 static char *parse_boot_args(char **data, struct server **sp);
 static void data_device_loop(void);
 static kern_return_t data_device_load_file(task_port_t, const char *,
@@ -1108,6 +1109,8 @@ main(int argc, char **argv)
 		pthread_detach(exc_th);
 	}
 
+	datadev_selftest();			/* #1005 */
+
 	/*
 	 * Read our configuration file.
 	 */
@@ -1946,6 +1949,70 @@ parse_config_file(char *conf, size_t size)
 	}
 
 	return -1;
+}
+
+/*
+ * #1005: the data-device move asked, on a configuration of its own, before the
+ * real one is parsed.  No configuration bootstrap reads has a -d line, so
+ * nothing else ever runs the move: three servers, the middle one's line
+ * flagged -d, must come out as the other two in order and the data device
+ * after them.  What the move
+ * read past the array before #1005 left no trace in the order, and no test
+ * sees it: a guard page after the array would.  The parser's state is given
+ * back, as it was, before the real configuration.
+ */
+/* Whether a server's path ends in the file `name', as parse_path() makes it
+ * a path under the boot device. */
+static boolean_t
+server_file_is(const struct server *sp, const char *name)
+{
+	const char	*p, *base;
+
+	if (sp->server_name == NULL)
+		return FALSE;
+	base = sp->server_name;
+	for (p = sp->server_name; *p != '\0'; p++)
+		if (*p == '/')
+			base = p + 1;
+	return strcmp(base, name) == 0;
+}
+
+static void
+datadev_selftest(void)
+{
+	char		conf[] = "first first_server\n"
+				 "-d second second_server\n"
+				 "third third_server\n";
+	int		r, i;
+	boolean_t	ok;
+
+	r = parse_config_file(conf, sizeof conf - 1);
+	ok = r < 0 && nservers == 2 && ndatadev == 1 &&
+	     datadev == &servers[2] &&
+	     server_file_is(&servers[0], "first_server") &&
+	     server_file_is(&servers[1], "third_server") &&
+	     server_file_is(&datadev[0], "second_server");
+	/* A line refused freed the array: nothing of it is read then. */
+	printf("bootstrap: its configuration parser, given three servers the "
+	       "middle one -d, answered %d with %d servers, %s and %s, and %d "
+	       "data device, %s -- %s (#1005)\n", r, r < 0 ? nservers : 0,
+	       r < 0 && nservers > 0 && servers[0].server_name ?
+	       servers[0].server_name : "(none)",
+	       r < 0 && nservers > 1 && servers[1].server_name ?
+	       servers[1].server_name : "(none)",
+	       r < 0 ? ndatadev : 0,
+	       r < 0 && ndatadev > 0 && datadev[0].server_name ?
+	       datadev[0].server_name : "(none)",
+	       ok ? "the data device last, the others in order" : "WRONG");
+	if (r < 0)		/* a line refused freed the array already */
+		for (i = 0; i < nservers + ndatadev; i++)
+			free((void *)servers[i].server_name);	/* parse_path()'s */
+	if (r < 0)
+		free(servers);
+	servers = NULL;
+	nservers = 0;
+	datadev = NULL;
+	ndatadev = 0;
 }
 
 /*
