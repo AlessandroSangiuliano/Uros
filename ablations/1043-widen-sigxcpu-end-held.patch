@@ -1,0 +1,31 @@
+Kind: widen
+Issue: #1043
+Holds open: proc_server's one loop, 3000 ms, before it takes SIGXCPU's default action on a task with no signal port -- the end sig_test's bare child waits for, held past the 2 s it was given, as proc_server serving musl_test's four threads of RPCs held it at one processor under TCG on GitHub's runners.  On a good tree the SIGCHLD still comes within the wait, and the line says about 3000 ms
+Run: --entry 14 600 -smp 1
+Premise: proc: \[widen\] holds SIGXCPU's default action on pid [0-9]+ 3000 ms
+
+diff --git a/uros/src/servers/proc_server/proc_main.c b/uros/src/servers/proc_server/proc_main.c
+index 49376f10c..424cd5dc0 100644
+--- a/uros/src/servers/proc_server/proc_main.c
++++ b/uros/src/servers/proc_server/proc_main.c
+@@ -32,6 +32,7 @@
+ #include <mach/host_reboot.h>
+ #include <mach/mach_host.h>    /* host_reboot user stub */
+ #include <mach/task_rights.h>  /* #927 */
++#include <mach/thread_switch.h>  /* the widen (#1043) */
+ #include <sa_mach.h>
+ #include <pthread.h>
+ #include <servers/netname.h>
+@@ -1090,6 +1091,12 @@ apply_default_disposition(proc_pid_t pid, int signo, mach_port_t task)
+ 
+     switch (proc_sig_default(signo)) {
+     case PROC_SIG_DFL_TERM:
++        /* The widen (#1043): SIGXCPU's end on a bare task, held 3 s. */
++        if (signo == PROC_SIGXCPU) {
++            printf("proc: [widen] holds SIGXCPU's default action on pid %d "
++                   "3000 ms (#1043)\n", (int)pid);
++            (void)thread_switch(MACH_PORT_NULL, SWITCH_OPTION_WAIT, 3000);
++        }
+         kr = terminate_for_signal(pid, signo, task);
+         return (kr == KERN_SUCCESS) ? PROC_OK : PROC_ERR_KERNEL;
+     case PROC_SIG_DFL_STOP:
