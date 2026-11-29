@@ -3794,6 +3794,90 @@ arm_other_machine(void)
  * by itself before it was killed -- refused, or a fault -- is a WRONG.
  */
 
+/*
+ * ── [53] A handler raise() runs has run when raise() returns (#1044) ──────
+ *
+ * kill() of the caller's own process returned once proc_server had queued
+ * the signal, and the signal thread ran its handler when it next ran: the
+ * caller went on first.  POSIX has a signal a process sends itself delivered
+ * before kill() returns, and raise() is a kill() of the calling thread.  A
+ * child counts SIGUSR1 in a handler and raises it RH_ROUNDS times, looking
+ * at the count as each raise() returns: each look must find its own counted.
+ * A handler behind is given 2 s to catch up, so each round is asked alone.
+ */
+#define RH_ROUNDS	20
+#define RH_REFUSED	1	/* a raise() answered other than 0 */
+#define RH_BEHIND	2	/* raise() returned before its handler had run */
+#define RH_NEVER	4	/* a handler did not run in 2 s */
+#define RH_ACTION	8	/* sigaction() refused */
+
+static volatile sig_atomic_t	rh_count;
+
+static void
+rh_handler(int signo)
+{
+	(void)signo;
+	rh_count++;
+}
+
+static int
+raise_handler_run(void)
+{
+	struct sigaction	sa;
+	struct mt_window	w;
+	int			i, behind = 0, first = -1, wrong = 0;
+
+	memset(&sa, 0, sizeof sa);
+	sa.sa_handler = rh_handler;
+	if (sigaction(SIGUSR1, &sa, NULL) != 0)
+		return RH_ACTION;
+	for (i = 0; i < RH_ROUNDS; i++) {
+		if (raise(SIGUSR1) != 0) {
+			wrong |= RH_REFUSED;
+			break;
+		}
+		if (rh_count == i + 1)
+			continue;
+		wrong |= RH_BEHIND;
+		behind++;
+		if (first < 0)
+			first = i;
+		mt_window_start(&w, 10);
+		while (rh_count < i + 1 && !mt_window_over(&w, 2000))
+			mt_window_pause(&w);
+		if (rh_count < i + 1) {
+			wrong |= RH_NEVER;
+			break;
+		}
+	}
+	printf("musl_test (raise handler): %d raise(SIGUSR1) of %d asked, %d "
+	       "returned before the handler had run, the first in round %d; "
+	       "the handler counted %d\n", i, RH_ROUNDS, behind, first,
+	       (int)rh_count);
+	return wrong;
+}
+
+static void
+arm_raise_handler(void)
+{
+	int	r = run_bounded(raise_handler_run, 30);
+
+	if (r == -2) {
+		not_asked(53, "fork refused: no process server on this boot");
+		return;
+	}
+	verdict(53, r == 0, "%d raise(SIGUSR1) calls, each looked at as it "
+		"returned: %s%s%s%s%s", RH_ROUNDS,
+		r == 0 ? "every handler had run when its raise() returned" : "",
+		r < 0 ? "the child did not end in 30 s" : "",
+		r > 0 && (r & RH_BEHIND)
+		? "raise() returned before its handler had run" : "",
+		r > 0 && (r & (RH_REFUSED | RH_ACTION))
+		? (r & RH_BEHIND ? "; a raise() or the sigaction() refused"
+		   : "a raise() or the sigaction() refused") : "",
+		r > 0 && (r & RH_NEVER) ? "; a handler never ran in 2 s" : "");
+}
+
 int
 main(int argc, char **argv)
 {
@@ -3892,6 +3976,8 @@ main(int argc, char **argv)
 	/* #963: what exec_server will not run, and what it relocates. */
 	arm_other_machine();
 	arm_parked_program(52, "/hello_pie");
+	/* #1044: a signal a process sends itself, delivered before kill() returns. */
+	arm_raise_handler();
 
 	printf("musl_test: %d of %d arms passed\n", arms_passed, arms_run);
 	return 0;
