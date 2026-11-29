@@ -351,6 +351,21 @@ get_allocsize(size_t size, union header **flp)
 }
 
 
+/*
+ * #1001: whether `size' bytes, the header and the rounding to a page fit in a
+ * size_t.  The sum and the rounding were made in size_t: within a page of
+ * SIZE_MAX the rounding came to 0 and malloc() read a free list that is NULL,
+ * the task dying where its caller expected NULL; within the header's bytes
+ * the sum wrapped, and a block a few bytes long came back for a request of
+ * nearly all of memory.  On i386 a size made from a client's numbers reaches
+ * such values: ext_server's readdir asked for 4294967032 bytes before #996.
+ */
+static int
+size_fits(size_t size)
+{
+	return size <= (size_t)-1 - sizeof(union header) - (vm_page_size - 1);
+}
+
 void *
 malloc(size_t size)
 {
@@ -358,7 +373,7 @@ malloc(size_t size)
 	union header *addr;
 	union header *fl;
 
-	if (size <= 0)
+	if (size == 0 || !size_fits(size))
 		return NULL;
 
 	/*
@@ -483,6 +498,8 @@ realloc(void *data, size_t size)
 
 	if (data == NULL)
 	    return malloc(size);
+	if (!size_fits(size))
+	    return NULL;			/* #1001: `data' stays as it was */
 
 	oldsize = addr->size;
 	allocsize = get_allocsize(size + sizeof(union header), NULL);
@@ -599,7 +616,16 @@ realloc(void *data, size_t size)
 void *calloc(size_t nmemb, size_t size);
 void *calloc(size_t nmemb, size_t size)
 {
-	void *addr = malloc(nmemb * size);
+	void *addr;
+
+	/*
+	 * #1001: the two counts were multiplied in size_t, and a product that
+	 * wrapped asked malloc() for a few bytes and cleared as many: a caller
+	 * given them wrote its nmemb elements past the block.
+	 */
+	if (size != 0 && nmemb > (size_t)-1 / size)
+		return NULL;
+	addr = malloc(nmemb * size);
 	if (addr != NULL)
 		memset(addr, 0, nmemb * size);
 	return addr;
