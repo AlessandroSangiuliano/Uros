@@ -786,6 +786,12 @@ do_netname_list_mounts(mach_port_t server, netname_path_t out_prefixes,
 }
 
 /*
+ * #1037: the self-test below is a development build's, as bootstrap's is: a
+ * release build carries nothing of it, and the harness asks it for none of
+ * its lines.
+ */
+#ifndef NDEBUG
+/*
  * #995: the notifications the name server makes as it starts, owed to its
  * notification port until a handler takes them, as bootstrap's are: a handler
  * that takes one says it came from the self-test.  The one server loop runs
@@ -1036,6 +1042,10 @@ ns_notify_selftest(void)
     if (MACH_PORT_VALID(prev))
 	(void)mach_port_deallocate(me, prev);
 }
+#else	/* NDEBUG */
+/* #1037: no self-test is made, so no notice is owed to one. */
+#define ns_selftest_paid(notify, kind)	""
+#endif	/* NDEBUG */
 
 /*
  * #995: a notification the name server did not ask for is said, and the
@@ -1102,6 +1112,7 @@ do_mach_notify_dead_name(mach_port_t notify, mach_port_t name)
     if (Debug)
 	printf("%s: do_mach_notify_dead_name: %x\n", program, name);
 
+#ifndef NDEBUG
     /*
      * #995: the watch the self-test kept: the port its port-destroyed notice
      * brought died with the refused message.  Its two references go, its own
@@ -1130,6 +1141,7 @@ do_mach_notify_dead_name(mach_port_t notify, mach_port_t name)
 	       "(#995)\n", program, (unsigned)name, kr, left);
 	return KERN_SUCCESS;
     }
+#endif	/* NDEBUG */
 
     /*
      * #995: a name it does not watch has no record, and remove_port() read

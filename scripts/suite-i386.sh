@@ -71,6 +71,10 @@ set -u
 
 REPO=$(cd "$(dirname "$0")/.." && pwd)
 BUILD=${UROS_BUILD_DIR:-$REPO/uros/build}
+# #1037: the build's flavour (#485), read off its cache as run-x86_64.sh reads
+# it.  A release build makes none of the self-tests bootstrap and the name
+# server make inside themselves, and none of their lines is asked of it.
+FLAVOR=$(sed -n 's/^UROS_KERNEL_FLAVOR:[A-Z]*=//p' "$BUILD/CMakeCache.txt" 2>/dev/null)
 # The tree the build compiles, not this checkout's (#587): with UROS_BUILD_DIR
 # it can be a worktree's.  It names the logs' directory and the summary; each
 # boot builds anew, so each CSV row takes its own from its log (boot_tree).
@@ -166,12 +170,15 @@ PAIRS=(
 	'(hello_server): console: started'	'(hello_server): console: a line of [0-9]* characters, more than the 80 bytes musl formats at a time unbuffered, with a conversion after them: this one (#764)'
 )
 # What every full boot must have said: the tests that are always in the bundle.
-MUST=(
-	# #995: the self-test of the notifications bootstrap does not ask for,
-	# which opens the pairs on its notices.
+MUST=()
+# #995: the self-test of the notifications bootstrap does not ask for, which
+# opens the pairs on its notices, and the name server's, which opens the pairs
+# on its: a development build's alone (#1037).
+[ "$FLAVOR" = release ] || MUST+=(
 	'bootstrap: making the four notifications it does not ask for'
-	# #995: and the name server's, which opens the pairs on its notices.
 	'name_server: making the four notifications it does not ask for'
+)
+MUST+=(
 	'pthread_test: \(ALL [0-9]* TESTS PASSED\|SOME TESTS FAILED\)'
 	'cap_test: \(ALL TESTS PASSED\|SOME TESTS FAILED\)'
 	'(hello_server): exec tests: \([0-9]* of [0-9]* arms passed\|NOT ASKED\)'
@@ -264,6 +271,7 @@ over() {
 
 judge_bundle() {	# judge_bundle LOG CUT -> prints the reasons; status 0 = passed
 	local log=$1 cut=$2 bad=0 m disks unmarked who ann ctl port said controls=
+	local selftests="bootstrap name_server"
 	# #591: every disk controller on the board must have attached, as
 	# run-x86_64.sh asks; run-qemu.sh records the board in the conditions.
 	# First, so that a boot cut short for want of a disk names the disk.
@@ -277,7 +285,9 @@ judge_bundle() {	# judge_bundle LOG CUT -> prints the reasons; status 0 = passed
 	# and the controls read are said, as there (#507, the sixth review round
 	# of 24/11).
 	unmarked=$(clean "$log" | grep -a '\(bootstrap\|name_server\): a \(send-once\|port-deleted\|no-senders\|port-destroyed\|dead-name\) notification\(,\| for\|:\)' || true)
-	for who in bootstrap name_server; do
+	# #1037: a release build has no self-test, and so no control to ask for.
+	[ "$FLAVOR" != release ] || selftests=
+	for who in $selftests; do
 		ann=$(clean "$log" | grep -a "$who: the self-test's control:" | head -n 1)
 		[ -n "$ann" ] || continue
 		ctl=$(printf '%s\n' "$ann" | sed -n 's/.*: the self-test.s control: a port-deleted notification for \(0x[0-9a-f]*\),.*/\1/p')

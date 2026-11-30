@@ -10,14 +10,15 @@ Script: 4
 Expect: FAILED: 'bootstrap: loading \[\^0-9\]' appeared and 'name_server: making the four notifications it does not ask for' never did\.
 
 diff --git a/uros/src/servers/name_server/netname.c b/uros/src/servers/name_server/netname.c
+index 96f2fe66b..9b2b167e2 100644
 --- a/uros/src/servers/name_server/netname.c
 +++ b/uros/src/servers/name_server/netname.c
-@@ -268,7 +268,7 @@
-      * port now that the port is in the set: the service loop below takes
-      * them, before any request.
+@@ -269,7 +269,7 @@ main(int argc, char **argv)
+      * them, before any request.  #1037: a development build's only.
       */
+ #ifndef NDEBUG
 -    ns_notify_selftest();
 +    (void)0;
+ #endif
  
      /*
-      * Let the bootstrap know we are finished.

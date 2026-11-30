@@ -266,9 +266,11 @@ main(int argc, char **argv)
     /*
      * #995: the notifications it does not ask for, made on its notification
      * port now that the port is in the set: the service loop below takes
-     * them, before any request.
+     * them, before any request.  #1037: a development build's only.
      */
+#ifndef NDEBUG
     ns_notify_selftest();
+#endif
 
     /*
      * Let the bootstrap know we are finished.
