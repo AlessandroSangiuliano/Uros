@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #1045
+Over: 1045-widen-a16-name-passes.patch
+Takes out: the count again of a name that came and was gone 3 s on -- [16] says WRONG of any name that came, as before #1045: over the widen, whose name passes through the first count, the arm must say its #662 line
+Run: --entry 14 600 -smp 1
+Expect: act_test: \[16\] [0-9]+ name\(s\) left behind after creations whose name could not be copied out
+
+diff --git a/uros/src/tests/act_test/act_test.c b/uros/src/tests/act_test/act_test.c
+index 03649f9f4..c1ec94816 100644
+--- a/uros/src/tests/act_test/act_test.c
++++ b/uros/src/tests/act_test/act_test.c
+@@ -7174,7 +7174,7 @@ arm_sixteen_try(int try, vm_address_t ro, int stated,
+ 	a16_list_give(&l);
+ 	a16_list_give(&a);
+ 	a16_list_give(&b);
+-	if (!stayed)
++	if (0 && !stayed)	/* 1045-a16-passing-taken-for-left */
+ 		return A16_PASSED;
+ 	printf("act_test: [16] %d name(s) left behind after creations whose name "
+ 	       "could not be copied out (%d -> %d): a right the caller was never "
