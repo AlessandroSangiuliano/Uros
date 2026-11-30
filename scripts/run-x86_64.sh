@@ -69,8 +69,10 @@ BUILD=${UROS_BUILD_DIR:-$REPO/uros/build-x86_64}
 # server makes inside itself are a development build's, and a release one has
 # none (decided with the user on 29/11): the lines that ask for them are not
 # asked of a release build.  No cache, as a build made by hand may have, is
-# taken for the default, development.
-FLAVOR=$(sed -n 's/^UROS_KERNEL_FLAVOR:[A-Z]*=//p' "$BUILD/CMakeCache.txt" 2>/dev/null)
+# taken for the default, development.  #1018: "|| true", or under set -e the
+# assignment of a substitution that failed ends the script with sed's 2 and
+# nothing said: --judge of a log on a machine with no build there did, on 30/11.
+FLAVOR=$(sed -n 's/^UROS_KERNEL_FLAVOR:[A-Z]*=//p' "$BUILD/CMakeCache.txt" 2>/dev/null || true)
 LOG=${UROS_X86_64_LOG:-$HOME/uros-tests/run-x86_64.log}
 # The line that separates the guest's output from qemu's own messages, which
 # are kept apart while the guest runs and appended after it (#613).
