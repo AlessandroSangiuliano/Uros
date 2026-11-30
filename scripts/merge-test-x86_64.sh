@@ -111,13 +111,22 @@ UNASKED=0 UNASKED_WHERE=""
 # and resumed (#742): what armed it was outside the guest, so they are as they
 # should be, and counted apart so that how often it happens stays seen.
 CAMEBACK=0 CAMEBACK_WHERE=""
+# #1018: the boots whose kernel log lost bytes on the way to the wire, passed
+# or failed, and of them those a judge passed on the harness's NOT SEEN WHOLE:
+# neither a pass nor a WRONG, decided in #1018's body, so said as it should
+# be with the words in the note, and counted apart, as a question not asked
+# is.
+LOST=0 UNSEEN=0 LOST_WHERE=""
 
 # The entries, one per line: number, verdict, extra run-x86_64.sh options, and
 # the processor count when it is not the run's.  @char among the options boots
 # the char build instead of the build the run was given (#765; side_build
 # below), and @ush the ush build, typed at by scripts/ush-x86_64.py instead of
 # booted by run-x86_64.sh (#952).
-#   harness   the harness's own verdict: "passed: reached the end, nothing unexplained"
+#   harness   the harness's own verdict: "passed: reached the end, nothing unexplained",
+#             or NOT SEEN WHOLE where the kernel's log lost bytes on the way to
+#             the wire, which every judge that asks for the first takes too,
+#             said in the note and counted apart (#1018)
 #   char      the harness's verdict, of the char build: COM1 handed over to
 #             char_server, its klog forwarder started, and char_test's count of
 #             arms -- what "harness" would pass a build without char_server
@@ -607,6 +616,13 @@ taskpanic_held() {	# full-log
 	fi
 }
 
+# #1018: the harness's verdict on a boot that reached its end with nothing
+# unexplained: "passed", or "NOT SEEN WHOLE" where the kernel's log lost bytes
+# on the way to the wire.  Every judge that asks for the one takes the other.
+harness_ended() {	# log-of-the-harness
+	grep -aqE '(passed|NOT SEEN WHOLE): reached the end, nothing unexplained' "$1"
+}
+
 # #779: a question one processor cannot pose.  There the test says NOT ASKED
 # -- alone, no other processor to pose it with -- and the boot goes on, so the
 # verdict is the harness's and NOT ASKED, counted with the other questions not
@@ -614,7 +630,7 @@ taskpanic_held() {	# full-log
 # came, and the verdict stays WRONG.
 alone_ok() {	# -smp log-of-the-harness full-log the-test's-words-on-one-processor
 	[ "${1%%,*}" = 1 ] &&
-		grep -aq 'passed: reached the end, nothing unexplained' "$2" &&
+		harness_ended "$2" &&
 		grep -aqF "$4" "$3" &&
 		NOTE="NOT ASKED: one processor"
 }
@@ -658,12 +674,12 @@ judge() {	# entry verdict log-of-the-harness full-log accelerator -smp
 	local e=$1 v=$2 h=$3 f=$4 a=$5 n=${6:-} out dma unasked
 	NOTE=""
 	case $v in
-	harness) grep -aq 'passed: reached the end, nothing unexplained' "$h" ;;
+	harness) harness_ended "$h" ;;
 	# #765: the char build -- char_server in the bundle.  Its three lines are
 	# asked for because nothing else does: a bundle without char_server
 	# passes "harness", and run-x86_64.sh's pair for char_test opens only on
 	# its start.  The count goes into the verdict as char_test printed it.
-	char) grep -aq 'passed: reached the end, nothing unexplained' "$h" &&
+	char) harness_ended "$h" &&
 		grep -aq 'console: COM1 handed over to its driver' "$f" &&
 		grep -aq "char_server: forwarding the kernel's klog to the tty it now owns" "$f" &&
 		out=$(grep -aoE 'char_test: [0-9]+ of [0-9]+ arms passed' "$f" | tail -n 1) &&
@@ -691,7 +707,7 @@ judge() {	# entry verdict log-of-the-harness full-log accelerator -smp
 		alone_ok "$n" "$h" "$f" 'ioapic_race: NOT ASKED — alone' ;;
 	# #663: numbered with gaps -- APIC ids 0-2 and 4-6, as pavillion's are
 	# 0-5 and 8-13 -- every processor takes the HPET's tick in window 0.
-	hpetgaps) grep -aq 'passed: reached the end, nothing unexplained' "$h" &&
+	hpetgaps) harness_ended "$h" &&
 		grep -aqE 'cpu 5 took [0-9]+ ticks in window 0' "$f" &&
 		! grep -aqE 'took [0-9] ticks in window 0,' "$f" ;;
 	msirace) grep -aq 'msi_race: PASS' "$f" ||
@@ -702,14 +718,14 @@ judge() {	# entry verdict log-of-the-harness full-log accelerator -smp
 	# not under KVM, where QEMU's intel-iommu remaps nothing without
 	# intremap=on.  The harness reads its WRONG lines; these are the four
 	# lines that make its claims, since a test that never ran says no WRONG.
-	msiplain) grep -aq 'passed: reached the end, nothing unexplained' "$h" &&
+	msiplain) harness_ended "$h" &&
 		grep -aqE 'plain MSI: the edu device at 00:[0-9]+\.0 was given slot [0-9]+, .* enabled, one message, at the local APICs. address' "$f" &&
 		grep -aq 'plain MSI: edu was asked to raise .* a device wrote the message the kernel put in its capability, and it arrived as an interrupt' "$f" &&
 		grep -aq 'plain MSI: asked again, the same function was refused a second slot' "$f" &&
 		grep -aq 'plain MSI: given back, its control word reads .* disabled, so the device can no longer send it' "$f" ;;
 	# #982: a capability for one function claims it and no other, and never
 	# the bus -- the test's count, and the two refusals said by the kernel.
-	pcifn) grep -aq 'passed: reached the end, nothing unexplained' "$h" &&
+	pcifn) harness_ended "$h" &&
 		grep -aq 'pci_function_test: 7 of 7 arms passed' "$f" &&
 		grep -aq 'REFUSED to task .* its capability does not cover this function with any device operation' "$f" &&
 		grep -aq 'device: the bus REFUSED to task .* a capability for one function claims no bus' "$f" ;;
@@ -717,7 +733,7 @@ judge() {	# entry verdict log-of-the-harness full-log accelerator -smp
 	# while interrupts are remapped takes its pin instead, for the reason
 	# it gives: QEMU's tables name no HPET, and its message could not go
 	# through an entry of its own.  On q35 under KVM nothing is remapped.
-	hpetfsb) grep -aq 'passed: reached the end, nothing unexplained' "$h" &&
+	hpetfsb) harness_ended "$h" &&
 		if grep -aq 'interrupt remapping IS ON' "$f"; then
 			grep -aq 'not the FSB message: no table names the HPET for interrupt remapping' "$f"
 		else
@@ -730,7 +746,7 @@ judge() {	# entry verdict log-of-the-harness full-log accelerator -smp
 	# harness and test nothing, so the two lines are asked for -- except on
 	# one processor, where the question does not arise and the verdict says
 	# NOT ASKED (#779).
-	reach) grep -aq 'passed: reached the end, nothing unexplained' "$h" &&
+	reach) harness_ended "$h" &&
 		grep -aq 'entries for 32-bit apic ids' "$f" &&
 		{ [ "$(grep -acE 'aimed at apic id [1-9][0-9]* arrived there [1-9][0-9]* times and elsewhere 0 — it reaches the processor its entry names' "$f")" -ge 2 ] ||
 		  alone_ok "$n" "$h" "$f" 'where an interrupt arrives: NOT ASKED, one processor'; } ;;
@@ -747,17 +763,17 @@ judge() {	# entry verdict log-of-the-harness full-log accelerator -smp
 	# 51 must run without PCID and leave pcid_test NOT ASKED (pcid_judge()).
 	# A renamed flag, or a pcid_test that never ran, failed nothing under
 	# "harness" (#412's review).
-	pcidx) grep -aq 'passed: reached the end, nothing unexplained' "$h" &&
+	pcidx) harness_ended "$h" &&
 		pcid_judge x "$a" "$f" ;;
-	pcidn) grep -aq 'passed: reached the end, nothing unexplained' "$h" &&
+	pcidn) harness_ended "$h" &&
 		pcid_judge n "$a" "$f" ;;
 	# Entry 0, the default: under "harness" a pcid_test that stopped
 	# running, or a default that lost INVPCID, failed nothing (the cloud
 	# audit of 14/10).
-	pcidd) grep -aq 'passed: reached the end, nothing unexplained' "$h" &&
+	pcidd) harness_ended "$h" &&
 		pcid_judge d "$a" "$f" ;;
 	# #666: the boot passed, and with -f the screen drew what came before it.
-	early) grep -aq 'passed: reached the end, nothing unexplained' "$h" &&
+	early) harness_ended "$h" &&
 		grep -aqE 'fbcons: -f: the [1-9][0-9]* lines printed before the screen existed are drawn above: [1-9][0-9]* bytes, [1-9][0-9]* glyphs' "$f" ;;
 	# Its verdict line, not any "PASS": a WRONG quotes the log's line, and
 	# a line run together with "xfile_test: PASS" passed (#661's review).
@@ -767,7 +783,7 @@ judge() {	# entry verdict log-of-the-harness full-log accelerator -smp
 	# plain word say a copy, and copies mixed a byte of each in turn passed
 	# "harness" in 4 boots of 6 -- garbled-lines.awk rarely finds a name
 	# whole in them -- so the copy itself is asked about.
-	halted) grep -aq 'passed: reached the end, nothing unexplained' "$h" &&
+	halted) harness_ended "$h" &&
 		"$HERE/scripts/final-copy-check.sh" "$f" | grep -q '^final-copy-check: PASS' ;;
 	earlypanic) grep -aq 'panic(cpu 0): early_panic: asked for with -p' "$f" &&
 		grep -aq '<x86_64_boot+0x' "$f" &&
@@ -827,7 +843,7 @@ judge() {	# entry verdict log-of-the-harness full-log accelerator -smp
 		elif grep -aqE 'UrMach x86-64: trap |no handler' "$f"; then
 			NOTE="no -t panic, and a trap; $(taskpanic_held "$f")"
 			false
-		elif ! grep -aq 'passed: reached the end, nothing unexplained' "$h"; then
+		elif ! harness_ended "$h"; then
 			NOTE="no -t panic, and the harness did not pass the boot; $(taskpanic_held "$f")"
 			false
 		elif grep -aq 'taskpanic_load: [0-9]* s of load and -t did not ask' "$f"; then
@@ -848,7 +864,7 @@ judge() {	# entry verdict log-of-the-harness full-log accelerator -smp
 		elif grep -aqE 'UrMach x86-64: trap |no handler' "$f"; then
 			NOTE="no -t panic, and a trap"
 			false
-		elif ! grep -aq 'passed: reached the end, nothing unexplained' "$h"; then
+		elif ! harness_ended "$h"; then
 			NOTE="no -t panic, and the harness did not pass the boot"
 			false
 		else
@@ -875,7 +891,7 @@ judge() {	# entry verdict log-of-the-harness full-log accelerator -smp
 	wakee)	out=$(grep -a 'wakee_test: \(PASS\|WRONG\|NOT ASKED\)' "$f" | head -n 1)
 		case $out in
 		*"wakee_test: PASS"*)
-			grep -aq 'passed: reached the end, nothing unexplained' "$h" ;;
+			harness_ended "$h" ;;
 		"")	NOTE="no wakee_test verdict"; false ;;
 		*)	alone_ok "$n" "$h" "$f" 'wakee_test: NOT ASKED — 1 processor(s)' ||
 			{ out=${out#*wakee_test: }; NOTE="wakee_test said ${out%% —*}"; false; } ;;
@@ -905,7 +921,7 @@ judge() {	# entry verdict log-of-the-harness full-log accelerator -smp
 	# ask, so a NOT ASKED is a board, or a line, that changed, and the boot
 	# fails, its arms named (the reviews of 24/11: the update's arms could go
 	# and nothing here said so; the user, 25/11: this entry exists to ask).
-	chora)	grep -aq 'passed: reached the end, nothing unexplained' "$h" &&
+	chora)	harness_ended "$h" &&
 		grep -aq 'bootstrap: configuration [^ ]*chora\.conf, as -f asks' "$f" &&
 		grep -aqE '@[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]: claimed ' "$f" &&
 		grep -aqE '@[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]: mapped region 0, ' "$f" &&
@@ -1161,21 +1177,32 @@ for boot in "${PLAN[@]}"; do
 		# ci/job.sh copies that log.
 		ng_rc=0
 		ng=$("$HERE/scripts/fbcons-no-glyph.py" "$f") || ng_rc=$?
+		# #1018: where the kernel's log lost bytes on the way to the wire,
+		# as the harness reads it: said in the note whatever the verdict,
+		# and the boot counted, passed or failed.
+		lost=$(awk -f "$HERE/scripts/klog-losses.awk" "$f" |
+			sed -n 's/.*is missing \(up to \)\{0,1\}\([0-9]*\) bytes here.*/\2/p' |
+			awk '{ s += $1; n++ } END { if (n) print s " bytes in " n " place(s)" }')
+		lost_said=${lost:+"the kernel's log lost $lost on the way to the wire #1018"}
+		lost_as=""
 		if ! judge "$e" "$v" "$h" "$f" "$a" "$n"; then
-			verdict_line "$e" "$a" "$n" "$shown" WRONG "$v${NOTE:+: $NOTE}" "$h"
+			verdict_line "$e" "$a" "$n" "$shown" WRONG "$v${NOTE:+: $NOTE}${lost_said:+; $lost_said}" "$h"
 			WRONG=$((WRONG + 1))
+			lost_as=WRONG
 		elif [ $ng_rc -ne 0 ]; then
 			# One line, the last, which says why: ci/job.sh reads the
 			# verdict a line at a time.
 			why=$(printf '%s\n' "$ng" | tail -n 1)
 			[ -n "$why" ] || why="nothing said on its output"
 			printf 'NO GLYPH (#661): the check could not run (exit %s): %s\n' "$ng_rc" "$why" >> "$h"
-			verdict_line "$e" "$a" "$n" "$shown" WRONG "the no-glyph check could not run: $why" "$h"
+			verdict_line "$e" "$a" "$n" "$shown" WRONG "the no-glyph check could not run: $why${lost_said:+; $lost_said}" "$h"
 			WRONG=$((WRONG + 1))
+			lost_as=WRONG
 		elif [ -n "$ng" ]; then
 			printf '%s\n' "$ng" | sed 's/^/NO GLYPH (#661): line /' >> "$h"
-			verdict_line "$e" "$a" "$n" "$shown" WRONG "no glyph" "$h"
+			verdict_line "$e" "$a" "$n" "$shown" WRONG "no glyph${lost_said:+; $lost_said}" "$h"
 			WRONG=$((WRONG + 1))
+			lost_as=WRONG
 		else
 			# #742: said in the row as well, which ci/job.sh writes from
 			# this line.
@@ -1184,12 +1211,29 @@ for boot in "${PLAN[@]}"; do
 				CAMEBACK=$((CAMEBACK + 1))
 				CAMEBACK_WHERE="$CAMEBACK_WHERE, entry $e $a -smp $n"
 			fi
+			# #1018: passed on the harness's NOT SEEN WHOLE, said so
+			# after the note, whose NOT ASKED is read off its start.
+			case $lost in
+			"")	;;
+			*)	if grep -aq 'NOT SEEN WHOLE: reached the end' "$h"; then
+					NOTE="${NOTE:+$NOTE; }NOT SEEN WHOLE: $lost_said"
+					UNSEEN=$((UNSEEN + 1))
+					lost_as="not seen whole"
+				else
+					NOTE="${NOTE:+$NOTE; }$lost_said"
+					lost_as="as it should be"
+				fi ;;
+			esac
 			verdict_line "$e" "$a" "$n" "$shown" "as it should be" "$v${NOTE:+: $NOTE}"
 			case $NOTE in
 			"NOT ASKED"*)
 				UNASKED=$((UNASKED + 1))
 				UNASKED_WHERE="$UNASKED_WHERE, entry $e $a -smp $n" ;;
 			esac
+		fi
+		if [ -n "$lost" ]; then
+			LOST=$((LOST + 1))
+			LOST_WHERE="$LOST_WHERE, entry $e $a -smp $n${shown:+ ($shown)} $lost_as"
 		fi
 	done
 done
@@ -1202,6 +1246,7 @@ fi
 # as exactly "merge-test: N wrong".
 echo "merge-test: $CAMEBACK where the debug registers came back (#742)${CAMEBACK_WHERE:+:${CAMEBACK_WHERE#,}}"
 echo "merge-test: $UNASKED not asked${UNASKED_WHERE:+:${UNASKED_WHERE#,}}"
+echo "merge-test: $LOST whose kernel log lost bytes on the way to the wire, $UNSEEN of them not seen whole (#1018)${LOST_WHERE:+:${LOST_WHERE#,}}"
 # #769: said again here, beside the totals a reader looks at, and outside the
 # total: ci/job.sh counts that as the entries' WRONG lines, and asks the
 # patches itself.  #975: the sweep's plan, the same way.
