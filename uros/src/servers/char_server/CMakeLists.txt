@@ -157,7 +157,12 @@ add_library(char_ps2_module SHARED
   modules/ps2.c
   modules/ssp_module_stub.c
 )
-add_dependencies(char_ps2_module mig_mach_public_headers)
+# #1014: ps2.c includes device_master.h as uart.c does, to reach the 8042's
+# ports, and only the order a full build happened to take had the header made
+# first: ps2.so asked for alone in a char build that had built nothing failed
+# at ps2.c, "device_master.h: No such file or directory".
+add_dependencies(char_ps2_module mig_mach_public_headers
+		 char_mig_device_master)
 target_compile_options(char_ps2_module PRIVATE ${CHAR_COMPILE_OPTIONS} -fPIC)
 target_compile_definitions(char_ps2_module PRIVATE MACH_IPC_COMPAT=0)
 # PS2_DEBUG_TRACE (per-scancode console trace) was bring-up scaffolding;
@@ -199,8 +204,13 @@ add_library(char_uart_module SHARED
   modules/uart.c
   modules/ssp_module_stub.c
 )
+# #1014: and uart.c includes <pthread.h>, whose <machine/pthread_impl.h>
+# libpthreads publishes at build time (pthread_impl_published).  uart.so links
+# no libpthreads -- its mutexes are char_server's -- so nothing ordered it after
+# the header, which is the case libpthreads' CMakeLists.txt tells such a target
+# to name itself: asked for alone, uart.c failed on that header.
 add_dependencies(char_uart_module mig_mach_public_headers
-		 char_mig_device_master)
+		 char_mig_device_master pthread_impl_published)
 target_compile_options(char_uart_module PRIVATE ${CHAR_COMPILE_OPTIONS} -fPIC)
 target_compile_definitions(char_uart_module PRIVATE MACH_IPC_COMPAT=0)
 # UART_DEBUG_TRACE (per-RX-byte + per-IRQ console trace) was bring-up
