@@ -1,0 +1,27 @@
+Kind: ablation
+Issue: #1018
+Script: scripts/harness-lifecycle-check.sh
+Script: --only
+Script: klogloss
+Expect: lifecycle: klogloss widen: .* -- WRONG
+Note: klog-losses.awk counts the two losses ablations/762-widen-klog-loss.patch makes on purpose, which run-x86_64.sh's #762 pairs ask for, so every boot of that widen would be NOT SEEN WHOLE and its fixed arm could never pass.  klogloss boots entry 6 once and judges its log with lines put in, so either accelerator reads the same; the run of the fixed arm says PASS
+
+diff --git a/scripts/klog-losses.awk b/scripts/klog-losses.awk
+index cec75045..742b6e55 100755
+--- a/scripts/klog-losses.awk
++++ b/scripts/klog-losses.awk
+@@ -44,14 +44,6 @@
+ 
+ END {
+ 	for (i = 1; i <= n; i++) {
+-		if (kind[i] == "overrun" && flood && !flood_taken) {
+-			flood_taken = 1
+-			continue
+-		}
+-		if (kind[i] == "refused" && refusal && !refusal_taken) {
+-			refusal_taken = 1
+-			continue
+-		}
+ 		sub(/\r$/, "", text[i])
+ 		print at[i] ": " text[i]
+ 	}
