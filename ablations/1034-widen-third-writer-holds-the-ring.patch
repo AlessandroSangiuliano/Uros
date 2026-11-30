@@ -1,0 +1,78 @@
+Kind: widen
+Issue: #1034
+Holds open: a writer of uart.so other than the dispatch thread holding the transmit ring after its kick while ush reads its terminal -- the THRE interrupt the kick raised finds the ring held and steps aside (#538), THRI holding IRQ 4 high, and a byte typed then arrives on a line already high.  The klog forwarder holds the ring so for the length of a write, and longer when it is kept off the processor (#1009), and on GitHub's runners a session typed into that window twice on 28/11; here a third writer, started with ush's subscription, puts a line of spaces in the ring every 10 ms and holds it 200 ms after its kick, so that each command is typed into the window.  On a good tree the interrupt is served until IIR says nothing is pending, the line is low when the byte comes, and its rise is delivered
+Accel: kvm
+Premise: uart: \[widen\] a byte came in while the ring was held, a THRE edge having stepped aside
+Note: the line of spaces is 32 bytes and ends in a newline, so that no line the session waits for is cut by it; the writer's lines go out while the ring is not held, and the prompts with them, up to 210 ms late.  Under TCG qemu's own I/O APIC delivers at every raise of a line already high, so neither arm can show anything there.
+
+diff --git a/uros/src/servers/char_server/modules/uart.c b/uros/src/servers/char_server/modules/uart.c
+index 06e499e6..e2458806 100644
+--- a/uros/src/servers/char_server/modules/uart.c
++++ b/uros/src/servers/char_server/modules/uart.c
+@@ -1158,6 +1158,52 @@ uart_tty_set_attr(void *priv, uint32_t baud, uint32_t data_bits,
+ 	return 0;
+ }
+ 
++/*
++ * The widen (#1034): a third writer, as the klog forwarder is one, started
++ * with ush's subscription.  Every 10 ms it puts a line of spaces in the ring,
++ * kicks the chip and holds the ring 200 ms, so that the THRE interrupt of its
++ * kick finds the ring held and steps aside (#538) while THRI holds IRQ 4 high:
++ * a byte typed then arrives on a line already high.  It says once that a byte
++ * came in while it held the ring after an edge had stepped aside.
++ */
++static void *
++uart_1034_writer(void *arg)
++{
++	static const char line[] = "                               \n";
++	struct uart_priv *p = arg;
++	int		  said = 0;
++
++	printf("uart: [widen] a writer holds the ring 200 ms of every 210 "
++	       "while ush reads its terminal (#1034)\n");
++	for (;;) {
++		uint32_t	head0;
++		unsigned int	i;
++
++		(void)pthread_mutex_lock(&p->tx_lock);
++		if (((p->tx_tail - p->tx_head - 1u) & UART_TX_RING_MASK)
++		    >= sizeof line - 1) {
++			for (i = 0; i < sizeof line - 1; i++) {
++				p->tx_ring[p->tx_head] = (uint8_t)line[i];
++				p->tx_head = (p->tx_head + 1u) & UART_TX_RING_MASK;
++			}
++		}
++		uart_tx_kick(p, &p->tx_by_kick);
++		head0 = p->ring_head;
++		thread_switch(MACH_PORT_NULL, SWITCH_OPTION_WAIT, 200);
++		if (!said
++		    && __atomic_load_n(&p->tx_irq_missed, __ATOMIC_SEQ_CST)
++		    && (p->ring_head != head0
++			|| (uart_in(UART_LSR) & LSR_DR))) {
++			said = 1;
++			printf("uart: [widen] a byte came in while the ring was "
++			       "held, a THRE edge having stepped aside (#1034)\n");
++		}
++		uart_tx_unlock(p);
++		thread_switch(MACH_PORT_NULL, SWITCH_OPTION_WAIT, 10);
++	}
++	return NULL;
++}
++
+ /* ============================================================
+  * tty_subscribe — register a wake-up port.
+  * ============================================================ */
+@@ -1192,6 +1238,13 @@ uart_tty_subscribe(void *priv, mach_port_t notify_port)
+ 	p->subscribers[slot] = notify_port;
+ 	printf("uart: subscriber added (port=0x%x, slot %u of %u)\n",
+ 	       (unsigned)notify_port, slot, UART_MAX_SUBSCRIBERS);
++	{
++		static int started;
++		pthread_t t;
++
++		if (!started && pthread_create(&t, NULL, uart_1034_writer, p) == 0)
++			started = 1;
++	}
+ 	return 0;
+ }
+ 

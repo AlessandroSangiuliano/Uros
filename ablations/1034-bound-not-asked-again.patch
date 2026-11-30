@@ -1,0 +1,24 @@
+Kind: ablation
+Issue: #1034
+Takes out: the call asked again at the bound -- after UART_IRQ_PASSES passes uart_irq_handler() returns with the chip still asking and does not call char_core_irq_again(), so that a sender that keeps the receive FIFO full stops the input after 1024 bytes: INTR stays high and no rise is left to queue a call
+Accel: tcg
+Script: scripts/uart-irq-model.sh
+Expect: uart_irq_model: WRONG -- a flood that keeps the FIFO full
+Note: a host test, src/tests/uart_irq_model, as 1034-iir-asked-once.  Under qemu the bound is never needed: qemu hands the UART a byte only once the one before it is read, so each read lowers INTR and the next byte raises it; a 16550 behind a real line at speed keeps its FIFO full while the reader takes longer than a character time a byte.  Read first by hand on pavillion, 29/11: WRONG in 3 of 1954 scenarios, the flood stopped at 1024 of 1124 bytes, the fixed tree passing all.
+
+diff --git a/uros/src/servers/char_server/modules/uart.c b/uros/src/servers/char_server/modules/uart.c
+index 72fa109a..e885e170 100644
+--- a/uros/src/servers/char_server/modules/uart.c
++++ b/uros/src/servers/char_server/modules/uart.c
+@@ -795,10 +795,8 @@ uart_irq_handler(void *arg)
+ 		uart_drain(p, 1, rx);
+ 		if (!rx)
+ 			break;
+-		if (passes == UART_IRQ_PASSES) {
+-			(void)char_core_irq_again(UART_IRQ);
++		if (passes == UART_IRQ_PASSES)
+ 			break;
+-		}
+ 	}
+ }
+ 

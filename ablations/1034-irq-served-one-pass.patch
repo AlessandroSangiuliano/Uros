@@ -1,0 +1,36 @@
+Kind: ablation
+Issue: #1034
+Takes out: IIR, asked first in each pass of an interrupt and again after a pass that received -- uart_irq_handler() makes one pass that looks at LSR and never asks IIR, as before #1034, so that under 1034-widen-third-writer-holds-the-ring a byte typed while THRI holds IRQ 4 high is never delivered: it stays in the UART, the rest of the command in the pipe, and nothing in or out is delivered again
+Over: 1034-widen-third-writer-holds-the-ring.patch
+Accel: kvm
+Script: scripts/ush-x86_64.py
+Script: --smp
+Script: 4
+Expect: was never read: 1 of its [0-9]+ bytes reached the UART and [0-9]+ are still in the pipe, the last one handed over unread -- the machine stopped reading its serial line; IRQ 4: pin 4 edge, the line HIGH in its IRR
+Note: the arm's build must be a ush build, as for every patch run by scripts/ush-x86_64.py: UROS_ABLATE_REF_BUILD, or UROS_BUILD_DIR, names one configured with OSFMK_BUILD_CHAR_SERVER and UROS_BUNDLE_USH.  Read first under KVM at four processors on pavillion, 29/11, over IIR asked first: caught 2 of 2, the widen's premise in each boot, and the fixed tree over the widen 2 of 2.  The second read of IIR after a pass that received is not taken out by a patch of its own: its window, a byte in between a write of THR and the first read of IIR of the call that write queued, was not opened by a widen without stopping the session on the fixed tree as well
+
+diff --git a/uros/src/servers/char_server/modules/uart.c b/uros/src/servers/char_server/modules/uart.c
+index 72fa109a..f6f9535b 100644
+--- a/uros/src/servers/char_server/modules/uart.c
++++ b/uros/src/servers/char_server/modules/uart.c
+@@ -788,18 +788,8 @@ uart_irq_handler(void *arg)
+ 	struct uart_priv *p = arg;
+ 	unsigned int	  passes;
+ 
+-	for (passes = 1; ; passes++) {
+-		uint8_t	iir = uart_in(UART_IIR);
+-		int	rx = !(iir & IIR_NO_INT) && (iir & IIR_ID) != IIR_THRI;
+-
+-		uart_drain(p, 1, rx);
+-		if (!rx)
+-			break;
+-		if (passes == UART_IRQ_PASSES) {
+-			(void)char_core_irq_again(UART_IRQ);
+-			break;
+-		}
+-	}
++	(void)passes;
++	uart_drain(p, 1, 1);
+ }
+ 
+ /* ============================================================

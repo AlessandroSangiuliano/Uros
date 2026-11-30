@@ -173,6 +173,16 @@ extern int char_core_irq_register(uint32_t irq,
 extern int char_core_irq_unregister(uint32_t irq);
 
 /*
+ * #1034: call the handler of `irq' again, after what is already queued for
+ * the dispatch thread -- for a handler that stops with its device still
+ * asking, because it has done its share for one call.  On an edge line a
+ * device that still asks gives no edge, so a handler that simply returned
+ * would not be called again.  Returns 0 when the call is queued, or one is
+ * already, -1 when `irq' has no handler.
+ */
+extern int char_core_irq_again(uint32_t irq);
+
+/*
  * The device master port (#497).
  *
  * For a module that cannot reach its hardware with an instruction of its own.
