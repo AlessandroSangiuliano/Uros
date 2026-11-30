@@ -1,0 +1,19 @@
+Kind: ablation
+Issue: #1001
+Takes out: calloc()'s look at its product -- nmemb * size is taken as it wraps, as before, and calloc(SIZE_MAX / 2 + 2, 2) asks malloc() for 2 bytes and clears them
+Run: --entry 14 300
+Expect: pthread_test: calloc\(SIZE_MAX / 2 \+ 2, 2\) answered .* -- WRONG, its product wrapped \(#1001\)
+
+diff --git a/uros/src/lib/libmach/malloc.c b/uros/src/lib/libmach/malloc.c
+index b9f67603..ace4993c 100644
+--- a/uros/src/lib/libmach/malloc.c
++++ b/uros/src/lib/libmach/malloc.c
+@@ -623,8 +623,6 @@ void *calloc(size_t nmemb, size_t size)
+ 	 * wrapped asked malloc() for a few bytes and cleared as many: a caller
+ 	 * given them wrote its nmemb elements past the block.
+ 	 */
+-	if (size != 0 && nmemb > (size_t)-1 / size)
+-		return NULL;
+ 	addr = malloc(nmemb * size);
+ 	if (addr != NULL)
+ 		memset(addr, 0, nmemb * size);
