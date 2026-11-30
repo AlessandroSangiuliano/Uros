@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #1039
+Over: 1039-widen-hal-holds-forged-notice.patch
+Takes out: forge()'s waiting on past a slice of 20 s for the first answer -- the arm gives up after the first, as before #1039; over the widen, which holds the HAL's loop 25 s on the forged notification, [1] must say the HAL answered neither
+Run: --entry 14 600 -smp 4
+Expect: notify_forge_test: \[1\] a message with a dead-name notification's id from a task: no answer to it or to the message after it in [0-9]+ ms -- WRONG, the HAL answered neither
+
+diff --git a/uros/src/tests/notify_forge_test/notify_forge_test.c b/uros/src/tests/notify_forge_test/notify_forge_test.c
+index b6c398f44..db55b7c30 100644
+--- a/uros/src/tests/notify_forge_test/notify_forge_test.c
++++ b/uros/src/tests/notify_forge_test/notify_forge_test.c
+@@ -212,8 +212,6 @@ forge(mach_port_t to, mach_msg_type_name_t disp, mach_msg_id_t id,
+ 				      MACH_PORT_NULL);
+ 			if (kr == MACH_RCV_TIMED_OUT) {
+ 				*late += FORGE_WAIT_MS;
+-				if (*late < FORGE_STUCK_MS)
+-					continue;
+ 				r = FORGE_STUCK;
+ 				break;
+ 			}
