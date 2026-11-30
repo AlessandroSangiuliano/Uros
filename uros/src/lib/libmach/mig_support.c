@@ -177,12 +177,10 @@ mig_put_reply_port(
  * issues no capability (#511), and an exec hands exec_server no port, as one
  * from a task without a manifest does.
  *
- * It lives here and not in mach_init.c, where it was.  A caller outside libmach
- * that named a function in mach_init.c pulled that file into libc.so beside
- * mach_init_sa.c, which defines the same globals, and the link failed.
- * mig_reset_after_fork() was put here for that reason, reset only libmach's
- * copy of the reply port, and is gone (#645).  libmach_core has had only
- * mach_init.c since #733.
+ * It came here from mach_init.c when a caller outside libmach that named a
+ * function there pulled that file into libc.so beside mach_init_sa.c, which
+ * defined the same globals, and the link failed (#645).  That second file is
+ * gone (#647), and this stays beside the reply port it gives back.
  *
  * mach_task_self() in <mach_init.h> is a macro that reads the cached global, so
  * it is undefined here and the trap stub runs, returning a name that is valid

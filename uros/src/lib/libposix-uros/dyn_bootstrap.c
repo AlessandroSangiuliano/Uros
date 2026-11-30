@@ -30,19 +30,19 @@
  * binaries link the non-pic libposix-uros (without this file) and
  * keep their explicit mach_init() call path.
  *
- * Why not just call mach_init()?
- * ------------------------------
- * libmach ships two competing mach_init implementations in distinct
- * TUs (mach_init.c and mach_init_sa.c, tracked by
- * [[project_unify_libmach]]).  Naming mach_init from outside libmach
- * pulled both TUs into the umbrella link and exploded on multiple
- * definitions of mach_task_self_/vm_page_size/NDR_record/etc.  Since
- * #733 libmach_core carries only mach_init.c, whose mach_init is static,
- * so the name would not link at all.  The primitives are invoked
- * directly — each lives in its
- * own unambiguous TU: mach_task_self_init() in mig_support.c, which
- * seeds mach_task_self_ through the trap and gives the reply port back
- * to the task (#645), and mach_init_ports() in mach_init_ports.c.
+ * Why not all of mach_init()?
+ * ---------------------------
+ * mach_init() is crt0's start, and a program of libc.so needs two of
+ * its steps: the task's port seeded, with the reply port, by
+ * mach_task_self_init() (mig_support.c, #645), and the well-known ports
+ * looked up by mach_init_ports().  __uros_start_personality() makes
+ * those.  The rest is no program of libc.so's to want: page zero is
+ * reserved by exec_server for every task it loads (#421), and by
+ * bootstrap for what it loads, and vm_page_size and the RPC glue vector
+ * are read by nothing libc.so holds -- its malloc is musl's, and
+ * round_page() rounds by PAGE_MASK.  Two start-up files defined the
+ * same globals once, and that was why this said a name could not be
+ * called; libmach has one now (#647).
  *
  * The Uros personality tail (#375)
  * --------------------------------

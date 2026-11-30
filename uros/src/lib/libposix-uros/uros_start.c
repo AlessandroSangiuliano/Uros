@@ -24,8 +24,8 @@
  * in a dynamic program the second call finds it done.  The references are
  * strong: in a static link a weak one would not pull signals.c and
  * posix_exec_fds.c out of the archive, and the tail would be skipped.
- * mach_init() itself is not called -- libmach_core's is static, see
- * dyn_bootstrap.c for why.
+ * mach_init() itself is crt0's, and the rest of it is no program of
+ * libc.so's to want: see dyn_bootstrap.c (#647).
  */
 
 extern void mach_task_self_init(void);
