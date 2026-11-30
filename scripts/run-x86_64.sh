@@ -17,7 +17,10 @@
 # Exit status: 0 the run passed · 1 the KERNEL failed · 2 this script refused
 # to start (another run is in flight, a command line it cannot use, a build that
 # failed) · 3 QEMU never ran, or ran and produced nothing — which says something
-# about the CALLER and nothing about the kernel.
+# about the CALLER and nothing about the kernel · 4 NOT SEEN WHOLE: the run
+# reached its end with nothing unexplained in what arrived, and the kernel's
+# log lost bytes on the way to the wire, so what they held was never read and
+# the run neither passed nor failed (#1018).
 #
 # 🔑 Three and one are different findings and must not share a status, for the
 # same reason they must not share a sentence.  A rejected command line used to
@@ -1200,7 +1203,31 @@ if [ "$NBAD" -gt 0 ]; then
 	exit 1
 fi
 
-echo "  passed: reached the end, nothing unexplained"
+# 🔴 #1018: A BOOT THAT LOST BYTES OF THE KERNEL'S LOG WAS NOT SEEN WHOLE.
+#
+# The scan for unexplained lines reads the log, and a WRONG in the bytes the
+# forwarder lost is not in it; nor is a line a pair waits for.  So a boot that
+# would pass here and lost any is neither a pass nor a failure: like NOT
+# ASKED, it is said, with where and how much, and the run exits 4.  Decided
+# with the user on 29/11, in #1018's body.  Until #990 ends cap_server's
+# bursts, some boots of entry 14 @char under TCG at one processor will be said
+# so: that is what they are.
+NOT_SEEN_WHOLE=$(klog_losses)
+if [ -n "$NOT_SEEN_WHOLE" ]; then
+	_places=$(printf '%s\n' "$NOT_SEEN_WHOLE" | wc -l)
+	_bytes=$(printf '%s\n' "$NOT_SEEN_WHOLE" |
+		sed -n 's/.*is missing \(up to \)\{0,1\}\([0-9]*\) bytes here.*/\2/p' |
+		awk '{ s += $1 } END { print s + 0 }')
+	_upto=""
+	printf '%s\n' "$NOT_SEEN_WHOLE" | grep -q 'is missing up to ' && _upto="up to "
+	echo "  NOT SEEN WHOLE: reached the end, nothing unexplained in what arrived --"
+	echo "          and the kernel's log lost $_upto$_bytes bytes on the way to the"
+	echo "          wire, in $_places place(s).  What they held was never read, so this"
+	echo "          run neither passed nor failed (#1018, #762):"
+	printf '%s\n' "$NOT_SEEN_WHOLE" | sed 's/^/            line /'
+else
+	echo "  passed: reached the end, nothing unexplained"
+fi
 
 # 🔑 Said on every verdict, and deliberately loudest on a PASSING one (#516).
 #
@@ -1215,6 +1242,7 @@ echo "  passed: reached the end, nothing unexplained"
 echo "  ⓘ this asked ONE accelerator ($VACCEL)."
 echo "    scripts/both-accelerators.sh x86-64 asks both and reports where they"
 echo "    disagree — which is the only thing neither run can say on its own."
+[ -z "$NOT_SEEN_WHOLE" ] || exit 4
 }
 
 if [ "${1:-}" = "--judge" ]; then
