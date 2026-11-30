@@ -1,0 +1,24 @@
+Kind: ablation
+Issue: #1000
+Takes out: the bundle's empty module list giving its page back -- bootstrap_list_modules for a class with no module in the bundle replies 0 bytes of the page it allocated, as before, and the page stays.  bootstrap's self-test then reads its size grown by about one page for each of its 64 bootstrap_list_modules
+Run: --entry 14 300
+Expect: bootstrap: 64 bootstrap_environment requests to itself .* grew [0-9]+ and [0-9]+ pages .* -- WRONG \(#1000\)
+Note: entry 14 boots a bundle, so the class is looked for there, as on every x86-64 boot; the directory's two empty cases, which a boot from a disk reaches, are changed by the same commit and not taken out here.
+
+diff --git a/uros/src/servers/bootstrap/bootstrap.c b/uros/src/servers/bootstrap/bootstrap.c
+index f3137e89..2dbb626a 100644
+--- a/uros/src/servers/bootstrap/bootstrap.c
++++ b/uros/src/servers/bootstrap/bootstrap.c
+@@ -2613,12 +2613,6 @@ do_bootstrap_list_modules(mach_port_t bootstrap,
+ 			if (bundle_list(prefix, (char *)*names,
+ 					(uint32_t)alloc_size, &used,
+ 					&count) == 0) {
+-				/* #1000: an empty list keeps no page. */
+-				if (used == 0) {
+-					(void) vm_deallocate(mach_task_self(),
+-							     *names, alloc_size);
+-					*names = 0;
+-				}
+ 				*names_count = used;
+ 				return KERN_SUCCESS;
+ 			}
