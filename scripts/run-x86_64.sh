@@ -1215,6 +1215,8 @@ fi
 NOT_SEEN_WHOLE=$(klog_losses)
 if [ -n "$NOT_SEEN_WHOLE" ]; then
 	_places=$(printf '%s\n' "$NOT_SEEN_WHOLE" | wc -l)
+	_places="$_places place"
+	[ "$_places" = "1 place" ] || _places="${_places}s"
 	_bytes=$(printf '%s\n' "$NOT_SEEN_WHOLE" |
 		sed -n 's/.*is missing \(up to \)\{0,1\}\([0-9]*\) bytes here.*/\2/p' |
 		awk '{ s += $1 } END { print s + 0 }')
@@ -1222,7 +1224,7 @@ if [ -n "$NOT_SEEN_WHOLE" ]; then
 	printf '%s\n' "$NOT_SEEN_WHOLE" | grep -q 'is missing up to ' && _upto="up to "
 	echo "  NOT SEEN WHOLE: reached the end, nothing unexplained in what arrived --"
 	echo "          and the kernel's log lost $_upto$_bytes bytes on the way to the"
-	echo "          wire, in $_places place(s).  What they held was never read, so this"
+	echo "          wire, in $_places.  What they held was never read, so this"
 	echo "          run neither passed nor failed (#1018, #762):"
 	printf '%s\n' "$NOT_SEEN_WHOLE" | sed 's/^/            line /'
 else

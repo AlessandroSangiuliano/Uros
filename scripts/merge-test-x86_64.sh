@@ -1182,7 +1182,7 @@ for boot in "${PLAN[@]}"; do
 		# and the boot counted, passed or failed.
 		lost=$(awk -f "$HERE/scripts/klog-losses.awk" "$f" |
 			sed -n 's/.*is missing \(up to \)\{0,1\}\([0-9]*\) bytes here.*/\2/p' |
-			awk '{ s += $1; n++ } END { if (n) print s " bytes in " n " place(s)" }')
+			awk '{ s += $1; n++ } END { if (n) print s " bytes in " n (n == 1 ? " place" : " places") }')
 		lost_said=${lost:+"the kernel's log lost $lost on the way to the wire #1018"}
 		lost_as=""
 		if ! judge "$e" "$v" "$h" "$f" "$a" "$n"; then
