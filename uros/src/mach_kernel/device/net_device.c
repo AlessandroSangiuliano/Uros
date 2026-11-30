@@ -76,7 +76,7 @@ MACRO_BEGIN						\
     if ((unit) < 0 ||					\
 	(unit) >= net_board_size ||			\
 	net_board_addr[unit] == (net_device_t)0)	\
-	panic("%s: Incorrect unit number (%d)\n", func);\
+	panic("%s: Incorrect unit number (%d)\n", func, (unit));\
     netp = net_board_addr[unit];			\
     assert(netp->net_status.index == unit);		\
 MACRO_END
