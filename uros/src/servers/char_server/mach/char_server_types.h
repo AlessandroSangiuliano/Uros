@@ -35,11 +35,22 @@ typedef char		chr_buf_t[CHR_BUF_MAX];
  *   CHR_ERR_INVAL       — bad device / class mismatch
  *   CHR_ERR_NO_MODULE   — module hook not wired
  *   CHR_ERR_KERNEL      — underlying Mach call failed
+ *   CHR_ERR_DROPPED     — tty_write only (#1032): the device took the first
+ *                         `written' bytes of the write, possibly none, and
+ *                         dropped the rest.  The bytes taken go out, in
+ *                         order; the rest never will.  uart.so drops them
+ *                         once its transmit ring has stayed full through its
+ *                         wait (#551): a chip that has stopped taking bytes,
+ *                         or a writer kept off the processor that long.  A
+ *                         client may write the rest again; libposix-uros's
+ *                         write() answers the bytes taken as a short count,
+ *                         and EIO when none were.
  */
 #define CHR_OK                 0
 #define CHR_TTY_BACKGROUND    -1
 #define CHR_ERR_INVAL         -2
 #define CHR_ERR_NO_MODULE     -3
 #define CHR_ERR_KERNEL        -4
+#define CHR_ERR_DROPPED       -5
 
 #endif /* _MACH_CHAR_SERVER_TYPES_H_ */

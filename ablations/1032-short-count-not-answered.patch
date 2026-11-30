@@ -1,0 +1,23 @@
+Kind: ablation
+Issue: #1032
+Takes out: libposix-uros's short count -- tty_send() answers EIO for a write the device cut short, whatever it took, as it answered any refusal before #1032, so that fork_tty_test's [w1], 73 of whose 115 bytes went out, is told none did
+Over: 1032-widen-libposix-write-cut.patch
+Script: scripts/ush-x86_64.py
+Script: --smp
+Script: 4
+Expect: fork_tty_test: \[w\] WRONG -- write\(\) answered -1 of 115 bytes where uart\.so took 73
+Note: read first under KVM at four processors on pavillion, 29/11: in the ablated tree [w] WRONG and the session stopped at fork_tty_test, 2 of 5 commands answered; in the fixed tree over the widen "[w] write() answered 73 of 115 bytes, the short count uart.so took, and EIO for a write it took none of", 5 of 5, the widen's premise in both.
+
+diff --git a/uros/src/lib/libposix-uros/posix_fd.c b/uros/src/lib/libposix-uros/posix_fd.c
+index a02b07de..98405f50 100644
+--- a/uros/src/lib/libposix-uros/posix_fd.c
++++ b/uros/src/lib/libposix-uros/posix_fd.c
+@@ -827,8 +827,6 @@ static long tty_send(mach_port_t cport, unsigned dev_id, char *buf, size_t n)
+         return -EIO;
+     if (cres == -1)                       /* CHR_TTY_BACKGROUND (TOSTOP) */
+         return -EINTR;
+-    if (cres == CHR_ERR_DROPPED)
+-        return took > 0 && (size_t)took < n ? (long)took : -EIO;
+     if (cres != 0)
+         return -EIO;
+     return (long)n;

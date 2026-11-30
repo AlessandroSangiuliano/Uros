@@ -343,14 +343,16 @@ char_tty_write(mach_port_t char_port,
 	       char *cap, mach_msg_type_number_t cap_count,
 	       uint32_t dev_id, int caller_pid,
 	       char *buf, mach_msg_type_number_t buf_count,
-	       int *result)
+	       int *result, int *written)
 {
 	struct char_device_entry *dev;
+	size_t taken;
 	int jc;
 
 	(void)char_port;
 
 	*result = CHR_ERR_INVAL;
+	*written = 0;
 
 	dev = char_core_dev_lookup((char_dev_id_t)dev_id);
 	if (dev == NULL)
@@ -376,8 +378,17 @@ char_tty_write(mach_port_t char_port,
 		*result = CHR_ERR_NO_MODULE;
 		return KERN_FAILURE;
 	}
-	(void)dev->module->tty_write(dev->priv, buf, (size_t)buf_count);
-	*result = CHR_OK;
+	/*
+	 * #1032: the module's answer is the client's.  uart.so drops the rest
+	 * of a write once its transmit ring has stayed full through its wait,
+	 * and says how much it took; this answered CHR_OK whatever it said, so
+	 * write(2) succeeded for bytes that never left.  KERN_SUCCESS either
+	 * way, because a MIG reply that is not carries no out arguments: the
+	 * code and the count would not reach the client.
+	 */
+	taken = dev->module->tty_write(dev->priv, buf, (size_t)buf_count);
+	*written = (int)taken;
+	*result = (taken == (size_t)buf_count) ? CHR_OK : CHR_ERR_DROPPED;
 	return KERN_SUCCESS;
 }
 

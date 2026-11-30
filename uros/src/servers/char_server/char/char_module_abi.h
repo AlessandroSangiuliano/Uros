@@ -27,7 +27,7 @@
 #include <mach/message.h>
 #include <char/char_types.h>
 
-#define CHAR_MODULE_ABI_VERSION		3u	/* +mouse_subscribe (#215) */
+#define CHAR_MODULE_ABI_VERSION		4u	/* tty_write says what it took (#1032) */
 
 /* ============================================================
  * Forward decls — module instance state is opaque to char_server
@@ -78,7 +78,11 @@ typedef struct char_module_ops {
 	 * MIG reply ports across the IRQ. */
 	int		(*tty_read)(void *priv, char *buf, size_t max,
 				    size_t *out_len);
-	int		(*tty_write)(void *priv, const char *buf, size_t len);
+	/* #1032: how many of `len' bytes the module took, in order from the
+	 * first: `len' when it took them all, fewer when it dropped the rest
+	 * -- uart.so drops them once its transmit ring has stayed full through
+	 * its wait (#551).  The bytes taken go out; the rest never will. */
+	size_t		(*tty_write)(void *priv, const char *buf, size_t len);
 	int		(*tty_set_attr)(void *priv, uint32_t baud,
 					uint32_t data_bits, uint32_t parity,
 					uint32_t stop_bits);

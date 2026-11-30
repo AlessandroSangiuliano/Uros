@@ -813,17 +813,22 @@ long __uros_read(int fd, void *buf, size_t count)
 
 
 /* One char_tty_write of n bytes, at most the 4096 chr_buf_t carries: the
- * bytes it took, or the error. */
+ * bytes it took, or the error.  #1032: a device that took only the first
+ * bytes and dropped the rest answers how many it took, and that is a short
+ * count, as POSIX gives a write cut short; EIO when it took none. */
 static long tty_send(mach_port_t cport, unsigned dev_id, char *buf, size_t n)
 {
     char cap[256] = { 0 };
     int  cres = 0;
+    int  took = 0;
 
     if (char_tty_write(cport, cap, 0, dev_id, (int)__uros_my_pid,
-                       buf, (unsigned int)n, &cres) != 0)
+                       buf, (unsigned int)n, &cres, &took) != 0)
         return -EIO;
     if (cres == -1)                       /* CHR_TTY_BACKGROUND (TOSTOP) */
         return -EINTR;
+    if (cres == CHR_ERR_DROPPED)
+        return took > 0 && (size_t)took < n ? (long)took : -EIO;
     if (cres != 0)
         return -EIO;
     return (long)n;

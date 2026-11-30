@@ -1,0 +1,105 @@
+Kind: widen
+Issue: #1032
+Holds open: a tty write that uart.so cuts short -- char_test [5], which this patch adds, writes 512 bytes, and uart.so takes them up to the end of the first line, 69, and drops the rest, as it drops the rest of a write once its transmit ring has stayed full through its wait (#551), without the wait.  [5] asks that tty_write answer CHR_ERR_DROPPED with the 69 bytes taken.  Nothing else is cut: the cut is keyed on the write's first bytes, "char_test: [5] ", so the kernel's log, which a stopped chip would hold up too, goes out as ever
+Premise: uart: \[widen\] char_test \[5\]'s write is cut after its first line
+Note: the arm lives in this patch alone: without the widen nothing cuts a write, and an arm that waited for a chip to stop would say NOT ASKED in every boot.  The arms' build must have char_server: UROS_ABLATE_REF_BUILD names one configured with OSFMK_BUILD_CHAR_SERVER, as the merge test's char build is.
+
+diff --git a/uros/src/servers/char_server/modules/uart.c b/uros/src/servers/char_server/modules/uart.c
+index 388eeed2..d24dc6d1 100644
+--- a/uros/src/servers/char_server/modules/uart.c
++++ b/uros/src/servers/char_server/modules/uart.c
+@@ -1117,17 +1117,42 @@ uart_tx_unlock(struct uart_priv *p)
+ 		       "the edge that used to be lost (#538)\n");
+ }
+ 
++/* The widen (#1032): char_test [5]'s write is taken up to the end of its
++ * first line, and the rest dropped, as a ring that stayed full through its
++ * wait drops it -- without the wait. */
++static size_t
++uart_1032_cut(const char *buf, size_t len)
++{
++	static const char	m[] = "char_test: [5] ";
++	size_t			k;
++
++	if (len < sizeof m - 1 || memcmp(buf, m, sizeof m - 1) != 0)
++		return len;
++	for (k = 0; k < len; k++)
++		if (buf[k] == '\n')
++			return k + 1;
++	return len;
++}
++
+ static size_t
+ uart_tty_write(void *priv, const char *buf, size_t len)
+ {
+ 	struct uart_priv *p = priv;
+ 	size_t i;
++	size_t cut = uart_1032_cut(buf, len);
+ 
+ 	if (!p->tx_lock_ready)
+ 		return 0;
+ 	(void)pthread_mutex_lock(&p->tx_lock);
+ 
+ 	for (i = 0; i < len; i++) {
++		if (i == cut) {
++			printf("uart: [widen] char_test [5]'s write is cut after "
++			       "its first line, %u of %u bytes taken (#1032)\n",
++			       (unsigned)cut, (unsigned)len);
++			p->tx_drops += (uint32_t)(len - i);
++			break;
++		}
+ 		if (((p->tx_head + 1u) & UART_TX_RING_MASK) == p->tx_tail
+ 		    && !uart_tx_wait_ring(p)) {
+ 			/*
+diff --git a/uros/src/tests/char_test/char_test.c b/uros/src/tests/char_test/char_test.c
+index 738cdcfb..539bff67 100644
+--- a/uros/src/tests/char_test/char_test.c
++++ b/uros/src/tests/char_test/char_test.c
+@@ -549,6 +549,47 @@ main(int argc, char **argv)
+ 		}
+ 	}
+ 
++	/*
++	 * [5] THE ANSWER IS WHAT WAS TAKEN (#1032), and only under the widen
++	 * that adds it: uart.so takes this write up to the end of its first
++	 * line and drops the rest, as when its transmit ring stays full through
++	 * its wait.  The answer must say so: CHR_ERR_DROPPED, with the first
++	 * line's bytes taken.
++	 */
++	arms++;
++	{
++		static const char first[] = "char_test: [5] this line is what "
++					    "uart.so takes of the write "
++					    "(#1032)\r\n";
++		static char	w5[512];
++		size_t		k = sizeof first - 1;
++
++		memcpy(w5, first, k);
++		memset(w5 + k, '.', sizeof w5 - k - 2);
++		w5[sizeof w5 - 2] = '\r';
++		w5[sizeof w5 - 1] = '\n';
++		result = CHR_OK;
++		written = 0;
++		kr = char_tty_write(char_port, (const char *)&tok,
++				    (mach_msg_type_number_t)sizeof(tok),
++				    dev_id, 0, w5,
++				    (mach_msg_type_number_t)sizeof w5,
++				    &result, &written);
++		if (kr == KERN_SUCCESS && result == CHR_ERR_DROPPED
++		    && written == (int)k) {
++			printf("char_test: [5] tty_write answered "
++			       "CHR_ERR_DROPPED with the %d bytes uart.so took "
++			       "of %u (#1032)\n", written, (unsigned)sizeof w5);
++			passed++;
++		} else {
++			printf("char_test: [5] WRONG — tty_write kr=%d "
++			       "result=%d, %d of %u bytes taken, where uart.so "
++			       "took %u and dropped the rest (#1032)\n",
++			       (int)kr, result, written, (unsigned)sizeof w5,
++			       (unsigned)k);
++		}
++	}
++
+ 	printf("char_test: %d of %d arms passed\n", passed, arms);
+ 	return (passed == arms) ? 0 : 1;
+ }

@@ -103,6 +103,9 @@ routine tty_read(
  * pthread_kill / signal-wait for SIGTTOU delivery).  Today the only
  * caller path is uart.so which never blocks, so the synchronous
  * reply is essentially free.
+ *
+ * #1032: `written' is how many of the bytes the module took, from the
+ * first; with fewer than all of them `result' is CHR_ERR_DROPPED.
  */
 routine tty_write(
 		char_port	: mach_port_t;
@@ -110,7 +113,8 @@ routine tty_write(
 	in	dev_id		: chr_u32_t;
 	in	caller_pid	: int;
 	in	buf		: chr_buf_t;
-	out	result		: int);
+	out	result		: int;
+	out	written		: int);
 
 /*
  * tty_set_tostop — toggle the per-device TOSTOP flag (#275.3).  The
