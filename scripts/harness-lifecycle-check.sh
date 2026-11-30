@@ -70,6 +70,14 @@
 #              Expect lying across a line another writer cut in two, as the
 #              harness's verdict reads it, and not one on no line (#943);
 #              nothing is booted
+#   klogloss   run-x86_64.sh's verdict, by --judge, over a log of its own boot
+#              with lines put in, as if the kernel's log had lost bytes on the
+#              way to the wire (#1018): one loss, and the run is NOT SEEN
+#              WHOLE, exit 4, the loss named; a pair's first line without its
+#              last beside a loss, and the failure names the loss -- and the
+#              same failure without the loss names none; the two losses
+#              ablations/762-widen-klog-loss.patch makes on purpose, with its
+#              lines, and the run passes
 #
 # Each line ends PASS or WRONG; a check that could not be posed says NOT
 # ASKED.  The boots are entry 6's, which ends as soon as ring 3 has answered --
@@ -105,7 +113,7 @@ BUILD=${UROS_BUILD_DIR:-$REPO/uros/build-x86_64}
 LOCK=/tmp/uros-x86_64-run.lock
 ENTRY=6
 KVM=()
-ONLY=bystander,signals,lockover,refuse,tools,endstop,orphan,killed,unitstop,mtstop,abstop,jobstop,jobfail,jobnokvm,deafqemu,expectcut
+ONLY=bystander,signals,lockover,refuse,tools,endstop,orphan,killed,unitstop,mtstop,abstop,jobstop,jobfail,jobnokvm,deafqemu,expectcut,klogloss
 OUT=$HOME/uros-tests/lifecycle/$(date +%Y%m%d-%H%M%S)
 
 while [ $# -gt 0 ]; do
@@ -1127,6 +1135,80 @@ if wanted expectcut; then
 		say expectcut "an Expect on no line of the log MATCHED ($cut)" WRONG
 	else
 		say expectcut "an Expect lying across a line another writer cut in two matched, the line rejoined, and one on no line did not" PASS
+	fi
+fi
+
+# ── klogloss ───────────────────────────────────────────────────────────
+# #1018: run-x86_64.sh's verdict over a log whose kernel log lost bytes on the
+# way to the wire.  A boot cannot be made to lose them without changing
+# char_server, so the losses are put into the log of one boot of entry 6,
+# which must pass as it is, and the harness is asked of each log by --judge:
+#   pass   one loss in the middle: NOT SEEN WHOLE, exit 4, and the loss named
+#          with its line in the log;
+#   fail   taskpanic_load's first line without its last, and a loss after it:
+#          FAILED on that pair, exit 1, the loss named beside it; and the
+#          same log without the loss fails the same way naming none, so that
+#          what names it is the loss;
+#   widen  the two losses ablations/762-widen-klog-loss.patch makes on
+#          purpose, with its two lines: the run passes, exit 0, as the
+#          widen's fixed arm must.
+if wanted klogloss; then
+	UROS_X86_64_LOG="$OUT/klogloss.log" "$REPO/scripts/run-x86_64.sh" "${KVM[@]}" \
+		--entry "$ENTRY" 120 > "$OUT/klogloss.out" 2>&1
+	rc=$?
+	if [ $rc != 0 ] || ! grep -q '^  passed: reached the end, nothing unexplained' "$OUT/klogloss.out"; then
+		say klogloss "the boot of entry $ENTRY did not pass as it is (exit $rc, $OUT/klogloss.out), so nothing put into its log could be asked" "NOT ASKED"
+	else
+		loss="char_server: the kernel's log is missing 4096 bytes here -- the ring overran before they were read (#762)"
+		judged() {	# NAME: --judge of OUT/NAME.log, into OUT/NAME.judge; its status in JRC
+			"$REPO/scripts/run-x86_64.sh" --judge "$OUT/$1.log" > "$OUT/$1.judge" 2>&1
+			JRC=$?
+		}
+		head_of() {	# NAME: the verdict's first line
+			grep -m1 -E '^  (passed|NOT SEEN WHOLE|FAILED)' "$OUT/$1.judge" || echo "no verdict"
+		}
+		mid=$(( $(wc -l < "$OUT/klogloss.log") / 2 ))
+
+		awk -v n="$mid" -v l="$loss" 'NR == n { print l } { print }' "$OUT/klogloss.log" > "$OUT/klogloss-pass.log"
+		judged klogloss-pass
+		if [ $JRC = 4 ] && grep -q '^  NOT SEEN WHOLE: reached the end' "$OUT/klogloss-pass.judge" &&
+		   grep -qF "line $mid: $loss" "$OUT/klogloss-pass.judge"; then
+			say "klogloss pass" "a loss put in at line $mid: NOT SEEN WHOLE, exit 4, the loss named at its line" PASS
+		else
+			say "klogloss pass" "a loss put in at line $mid: exit $JRC, $(head_of klogloss-pass) ($OUT/klogloss-pass.judge)" WRONG
+		fi
+
+		start="taskpanic_load: started"
+		grep -av 'taskpanic_load: .*no load' "$OUT/klogloss.log" > "$OUT/klogloss-nopair.log"
+		awk -v n="$mid" -v s="$start" 'NR == n { print s } { print }' "$OUT/klogloss-nopair.log" > "$OUT/klogloss-control.log"
+		awk -v n="$mid" -v s="$start" -v l="$loss" 'NR == n { print s; print l } { print }' "$OUT/klogloss-nopair.log" > "$OUT/klogloss-fail.log"
+		judged klogloss-control
+		crc=$JRC
+		judged klogloss-fail
+		if [ $crc != 1 ] || ! grep -qF "'$start' appeared" "$OUT/klogloss-control.judge"; then
+			say "klogloss fail" "the pair's first line without its last did not fail on that pair: exit $crc, $(head_of klogloss-control) ($OUT/klogloss-control.judge)" "NOT ASKED"
+		elif grep -q "the kernel's log lost bytes" "$OUT/klogloss-control.judge"; then
+			say "klogloss fail" "the failure with no loss in its log named one ($OUT/klogloss-control.judge)" WRONG
+		elif [ $JRC = 1 ] && grep -qF "'$start' appeared" "$OUT/klogloss-fail.judge" &&
+		     grep -q "the kernel's log lost bytes on the way to the wire" "$OUT/klogloss-fail.judge" &&
+		     grep -qF "line $((mid + 1)): $loss" "$OUT/klogloss-fail.judge"; then
+			say "klogloss fail" "taskpanic_load's first line without its last, a loss after it: FAILED on the pair, the loss named at its line; without the loss, none named" PASS
+		else
+			say "klogloss fail" "taskpanic_load's first line without its last, a loss after it: exit $JRC, and the loss at line $((mid + 1)) not named beside the failure ($OUT/klogloss-fail.judge)" WRONG
+		fi
+
+		awk -v n="$mid" 'NR == n {
+			print "klog: the first write after the flood is refused on purpose (#762)"
+			print "char_server: the kernel'"'"'s log is missing 6130 bytes here -- the ring overran before they were read (#762)"
+			print "char_server: the kernel'"'"'s log is missing up to 4077 bytes here -- the tty refused the writes they were in (#762)"
+			print "klog flood: done -- 320 lines, more than the ring holds (#762)"
+		} { print }' "$OUT/klogloss.log" > "$OUT/klogloss-widen.log"
+		judged klogloss-widen
+		if [ $JRC = 0 ] && grep -q '^  passed: reached the end, nothing unexplained' "$OUT/klogloss-widen.judge"; then
+			say "klogloss widen" "the two losses 762-widen-klog-loss makes on purpose, with its lines: passed, exit 0" PASS
+		else
+			say "klogloss widen" "the two losses 762-widen-klog-loss makes on purpose, with its lines: exit $JRC, $(head_of klogloss-widen) ($OUT/klogloss-widen.judge)" WRONG
+		fi
 	fi
 fi
 
