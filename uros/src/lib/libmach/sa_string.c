@@ -30,11 +30,16 @@ char *strncpy(char *dst, const char *src, size_t n) {
     return ret;
 }
 
+/*
+ * #1041: at most n characters of src, and the terminator after them.  It
+ * copied n of a source n long or longer and then wrote the terminator over
+ * the n-th, which appended n - 1.
+ */
 char *strncat(char *dst, const char *src, size_t n) {
     char *ret = dst;
     while (*dst) dst++;
-    while (n-- && (*dst++ = *src++));
-    if (n == (size_t)-1) dst[-1] = '\0';
+    while (n-- && *src) *dst++ = *src++;
+    *dst = '\0';
     return ret;
 }
 

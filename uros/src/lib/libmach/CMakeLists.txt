@@ -51,12 +51,11 @@ function(uros_add_libmach_core LIB_SOURCES)
     "/ctype\\.c$"
     "/getenv\\.c$"
     "/sleep\\.c$"
-    # string family (musl src/string/) — both the consolidated
-    # sa_string.c and the per-function .c files
+    # string family (musl src/string/): sa_string.c, the one copy of
+    # strcat, strcmp, strcpy, strlen, strncat, strncmp and strncpy (#1041),
+    # and strspn.c
     "/sa_string\\.c$"
-    "/strcat\\.c$"   "/strcmp\\.c$"   "/strcpy\\.c$"
-    "/strlen\\.c$"   "/strspn\\.c$"
-    "/strncat\\.c$"  "/strncmp\\.c$"  "/strncpy\\.c$"
+    "/strspn\\.c$"
     "/strlcat\\.c$"  "/strlcpy\\.c$"
     # numeric conversion (musl src/stdlib/strto*.c)
     "/strtol\\.c$"   "/strtoul\\.c$"
@@ -210,6 +209,20 @@ endfunction()
 # consumers move to `libmach'.  Until then a target that links libmach_traps
 # is saying "I want to reach the kernel and I am bringing my own everything
 # else", which is exactly what boot_probe is.
+# #1041: no strong global defined in two members of libmach.a.  An archive's
+# index picks the first definition for every program, and a second is code
+# nothing runs; a link that pulls its member as well fails on the two.  The
+# build refuses the archive that holds one (cmake/archive-duplicates.cmake),
+# where libmach.a is made, for each target: the x86-64 one below returns
+# before the end of this file.
+function(uros_libmach_refuse_duplicates)
+  add_custom_command(TARGET libmach POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -DNM=${CMAKE_NM} -DARCHIVE=$<TARGET_FILE:libmach>
+            -P ${CMAKE_SOURCE_DIR}/cmake/archive-duplicates.cmake
+    COMMENT "Checking libmach.a for a strong global defined twice (#1041)"
+    VERBATIM)
+endfunction()
+
 if(NOT UROS_TARGET_ARCH STREQUAL "i386")
   set(_K ${CMAKE_SOURCE_DIR}/src/mach_kernel)
   set(_U ${UROS_UAPI_DIR})
@@ -465,6 +478,7 @@ if(NOT UROS_TARGET_ARCH STREQUAL "i386")
   # musl has its own.
   uros_add_libmach_core("${_traps_pp};${_MACH_C};${LIBMACH_MIG_GENERATED}")
 
+  uros_libmach_refuse_duplicates()
   return()
 endif()
 
@@ -763,3 +777,6 @@ set_target_properties(libmach PROPERTIES
 
 # The musl half of this library, from the same list as the target above (#251).
 uros_add_libmach_core("${LIB_SOURCES}")
+
+# #1041: the same check for i386's libmach, defined above.
+uros_libmach_refuse_duplicates()

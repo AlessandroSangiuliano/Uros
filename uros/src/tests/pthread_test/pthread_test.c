@@ -3564,6 +3564,85 @@ test_join_survives_abort(void)
 }
 
 /* ----------------------------------------------------------------
+ * #1041: libmach's string functions, the one copy of each libmach.a holds
+ * now, as a program on libmach's crt0 links them.  strncat() appends at most
+ * n characters and the terminator after them: the copy that ran wrote the
+ * terminator over the n-th when the source was n long or longer.  strcmp()
+ * and strncmp() compare unsigned chars, which the removed copy did not, and
+ * strncpy() pads with zeros up to n.  They are called through volatile
+ * pointers, so that the compiler's own copies of them, which fold constant
+ * arguments, are not what answers.
+ * ---------------------------------------------------------------- */
+
+static char	*(*volatile ls_strncat)(char *, const char *, size_t) = strncat;
+static char	*(*volatile ls_strncpy)(char *, const char *, size_t) = strncpy;
+static int	 (*volatile ls_strcmp)(const char *, const char *) = strcmp;
+static int	 (*volatile ls_strncmp)(const char *, const char *, size_t) = strncmp;
+static size_t	 (*volatile ls_strlen)(const char *) = strlen;
+
+static void
+test_libmach_strings(void)
+{
+	static const struct {
+		size_t		n;
+		const char	*want;
+	} cat[] = {
+		{ 2, "abcd" },			/* n shorter than the source */
+		{ 4, "abcdef" },		/* n the source's length */
+		{ 9, "abcdef" },		/* n longer */
+	};
+	char		buf[16], detail[160];
+	unsigned	i, bad = 0;
+
+	detail[0] = 0;
+	for (i = 0; i < sizeof cat / sizeof cat[0]; i++) {
+		memset(buf, 'z', sizeof buf);
+		buf[0] = 'a';
+		buf[1] = 'b';
+		buf[2] = 0;
+		(void)ls_strncat(buf, "cdef", cat[i].n);
+		if (memcmp(buf, cat[i].want, ls_strlen(cat[i].want) + 1) != 0) {
+			buf[sizeof buf - 1] = 0;
+			printf("pthread_test: strncat(\"ab\", \"cdef\", %zu) read "
+			       "\"%s\" where \"%s\" is due -- WRONG (#1041)\n",
+			       cat[i].n, buf, cat[i].want);
+			if (bad++ == 0)
+				snprintf(detail, sizeof detail, "strncat(\"ab\", "
+					 "\"cdef\", %zu) read \"%s\"", cat[i].n, buf);
+		}
+	}
+	if (ls_strcmp("\x80", "a") <= 0 || ls_strncmp("x\x80", "xa", 2) <= 0) {
+		printf("pthread_test: strcmp(\"\\x80\", \"a\") answered %d and "
+		       "strncmp(\"x\\x80\", \"xa\", 2) %d, where a byte past 0x7f "
+		       "is the greater -- WRONG (#1041)\n", ls_strcmp("\x80", "a"),
+		       ls_strncmp("x\x80", "xa", 2));
+		if (bad++ == 0)
+			snprintf(detail, sizeof detail, "strcmp or strncmp compared "
+				 "signed chars");
+	}
+	memset(buf, 'z', sizeof buf);
+	(void)ls_strncpy(buf, "ab", 5);
+	if (memcmp(buf, "ab\0\0\0z", 6) != 0 || ls_strlen("abcdef") != 6) {
+		printf("pthread_test: strncpy(\"ab\", 5) left %02x %02x %02x %02x "
+		       "%02x %02x, where 61 62 00 00 00 7a are due, and "
+		       "strlen(\"abcdef\") answered %zu -- WRONG (#1041)\n",
+		       (unsigned char)buf[0], (unsigned char)buf[1],
+		       (unsigned char)buf[2], (unsigned char)buf[3],
+		       (unsigned char)buf[4], (unsigned char)buf[5],
+		       ls_strlen("abcdef"));
+		if (bad++ == 0)
+			snprintf(detail, sizeof detail, "strncpy's padding or "
+				 "strlen");
+	}
+	if (bad == 0)
+		test_ok("libmach's strncat appends n characters and the "
+			"terminator, strcmp and strncmp compare unsigned chars, "
+			"strncpy pads (#1041)");
+	else
+		test_fail("libmach's string functions (#1041)", detail);
+}
+
+/* ----------------------------------------------------------------
  * main
  * ---------------------------------------------------------------- */
 
@@ -3710,6 +3789,7 @@ main(int argc, char **argv)
 	test_futex_wait_page_unmapped();
 	test_exit_keeps_own_stack();
 	test_join_survives_abort();
+	test_libmach_strings();				/* #1041 */
 
 	if (pass)
 		printf("pthread_test: ALL %d TESTS PASSED\n", test_num);
