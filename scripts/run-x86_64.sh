@@ -1704,14 +1704,15 @@ give_back() {
 		esac
 	fi
 	QEMU_REAPED=1
-	# #1040: the monitor's socket and the file its answer came back through.
-	[ -z "${QMP_SOCK:-}" ] || rm -f "$QMP_SOCK" "$LOG.qemu-pci"
 	if [ -n "$LOCK_ID" ] && [ "$(lock_id)" = "$LOCK_ID" ]; then
 		rmdir "$LOCK" 2>/dev/null || true
 	elif [ -n "$LOCK_ID" ]; then
 		echo "run-x86_64.sh: the lock was not this run's any more when it ended ($LOCK): left as it is" >&2
 	fi
 	LOCK_ID=""
+	# #1040: the monitor's socket and the file its answer came back through,
+	# named by this script's PID, so no other run's.
+	[ -z "${QMP_SOCK:-}" ] || rm -f "$QMP_SOCK" "$LOG.qemu-pci"
 }
 stopped_by() {
 	trap - EXIT
