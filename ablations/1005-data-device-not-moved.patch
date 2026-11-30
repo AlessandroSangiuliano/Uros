@@ -1,0 +1,19 @@
+Kind: ablation
+Issue: #1005
+Takes out: the data-device move itself -- every server is left where its line put it, so the -d one stays between the others and none is counted a data device.  It takes out the move and not #1005's bound, which no test sees: this asks whether bootstrap's self-test of the move can see a move that does not happen
+Run: --entry 14 300
+Expect: bootstrap: its configuration parser, given three servers the middle one -d, .* -- WRONG \(#1005\)
+
+diff --git a/uros/src/servers/bootstrap/bootstrap.c b/uros/src/servers/bootstrap/bootstrap.c
+index 3af4a04e..e23950a9 100644
+--- a/uros/src/servers/bootstrap/bootstrap.c
++++ b/uros/src/servers/bootstrap/bootstrap.c
+@@ -1931,7 +1931,7 @@ parse_config_file(char *conf, size_t size)
+ 	datadev = sp = &servers[nservers];
+ 	while (sp > servers) {
+ 	    sp--;
+-	    if ((sp->flags & SERVER_DATA_F) == 0)
++	    if (1 || (sp->flags & SERVER_DATA_F) == 0)
+ 		continue;
+ 	    s = *sp;
+ 	    /*
