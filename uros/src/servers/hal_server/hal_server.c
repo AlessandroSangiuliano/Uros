@@ -102,6 +102,8 @@ hal_run_discovery(void)
 		int n, i;
 		int new_devs = 0;
 		int measured = 0;
+		tvalspec_t t0, t1;
+		int tk = hal_now(&t0);
 
 		if (ops->init != NULL && ops->init(master_device) < 0) {
 			printf("hal: module %s init failed\n", ops->name);
@@ -201,9 +203,22 @@ hal_run_discovery(void)
 		 * it produces the second time are identical to the first.  An
 		 * effect that leaves no trace needs its cause counted.
 		 */
-		printf("hal: module %s scanned %d device(s) "
-		       "(%d new, %d measured)\n",
-		       ops->name, n, new_devs, measured);
+		/*
+		 * #1040: and how long it took, the HAL's one loop answering
+		 * nothing else meanwhile: a rescan hal_bar asked for held it
+		 * past notify_forge_test's 20 s in a loaded boot (#1039).
+		 */
+		if (tk == 0 && (tk = hal_now(&t1)) == 0)
+			printf("hal: module %s scanned %d device(s) "
+			       "(%d new, %d measured) in %lld ms (#1040)\n",
+			       ops->name, n, new_devs, measured,
+			       ((long long)t1.tv_sec - t0.tv_sec) * 1000 +
+			       ((long long)t1.tv_nsec - t0.tv_nsec) / 1000000);
+		else
+			printf("hal: module %s scanned %d device(s) "
+			       "(%d new, %d measured), the time not read: 0x%x "
+			       "(#1040)\n", ops->name, n, new_devs, measured,
+			       (unsigned)tk);
 	}
 	discovery_runs++;
 }
