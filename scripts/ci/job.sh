@@ -901,7 +901,13 @@ if [ -n "$SWEEP" ]; then
 		1)	say="NOT CAUGHT" ;;
 		# #1010: a fixed boot without the premise the catch stands on --
 		# a verdict that is no pass, as 1 is, and not a missed defect.
-		4)	say="not askable: the fixed tree did not show the premise its catch stands on"
+		# #1018: or a boot not seen whole, the kernel's log having lost
+		# bytes on the way to the wire, which ablate.sh says on a line.
+		4)	if grep -q 'not seen whole' "$OUT/sweep/$name.out"; then
+				say="not askable: a boot was not seen whole, the kernel's log having lost bytes on the way to the wire (#1018)"
+			else
+				say="not askable: the fixed tree did not show the premise its catch stands on"
+			fi
 			rc=1 ;;
 		2)	say="refused: it does not apply, or ablate.sh will not run it" ;;
 		*)	say="not run: the tree did not build, or a boot could not be made (status $rc)"
