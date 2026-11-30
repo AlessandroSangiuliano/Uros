@@ -135,6 +135,7 @@ static void cap_death_notice(const mach_msg_header_t *in);
 static struct cap_watch *cap_watch_get(mach_port_t port, uint64_t identity,
                                        int exact);
 static struct cap_watch *cap_watch_of_identity(uint64_t identity);
+static void cap_watch_family(struct cap_watch *w, mach_port_t port);
 static void cap_watch_unused(struct cap_watch *w);
 static uint64_t cap_watch_hold(struct cap_watch *w);
 static uint64_t cap_watch_hold_slot(mach_port_t port);
@@ -759,6 +760,7 @@ cap_derive_for(mach_port_t             server,
         w = cap_watch_get(delegate, id, 0);
     if (w == NULL)
         return CAP_ERR_NO_MEMORY;
+    cap_watch_family(w, g_request_local_port);		/* #1035 */
     kr = cap_derive_to(parent_buf, parent_len, reduced_ops, lifetime_ms, id,
                        w, child_buf, child_len);
     if (kr == KERN_SUCCESS)
@@ -1357,6 +1359,7 @@ struct cap_watch {
     int               exact;     /* an identity port: its death is the task's */
     unsigned int      refs;      /* the entries and slots that name it */
     int               firing;    /* its task has died: being acted on */
+    uint64_t          family;    /* the family it was made for (#1035), or 0 */
     struct cap_watch *next;
 };
 
@@ -1444,10 +1447,24 @@ cap_watch_get(mach_port_t port, uint64_t identity, int exact)
     w->exact    = exact;
     w->refs     = 0;
     w->firing   = 0;
+    w->family   = 0;
     w->next     = cap_watches;
     cap_watches = w;
     cap_watch_count++;
     return w;
+}
+
+/*
+ * #1035: `w' counted under the family of the slot whose per-task port is
+ * `port' -- the slot it was made for, or the one the loan it watches was asked
+ * on.  The first family it is given stays: a watch another family comes to
+ * hold as well, an exact one its loans find, is the one that made it.
+ */
+static void
+cap_watch_family(struct cap_watch *w, mach_port_t port)
+{
+    if (w != NULL && w->family == 0)
+        w->family = cap_manifest_table_family_of(port);
 }
 
 /* A hold on `w', for an entry or a slot: its id, 0 for no watch. */
@@ -1711,6 +1728,7 @@ cap_task_port_make(mach_port_t task_port, mach_port_t parent,
         return vrc;
     }
     (void)cap_watch_hold(w);			/* the slot's */
+    cap_watch_family(w, new_port);		/* #1035 */
 
     *out_port = new_port;
     return KERN_SUCCESS;
@@ -2028,16 +2046,26 @@ cap_verify(mach_port_t             server,
  * #983: and how many tasks this server watches the deaths of, so that a test
  * sees the watches go with what they were for; and how many revocations it
  * told no subscriber of, their owner dead (cap_revoke_tell()).
+ * #1035: and how many of the watches were made for the family of the slot
+ * the census is asked on, which only that family's tasks make: none on a
+ * port that is no slot's.
  */
 kern_return_t
 cap_census(mach_port_t server, natural_t *entries, natural_t *issued,
-           natural_t *watches, natural_t *untold)
+           natural_t *watches, natural_t *untold, natural_t *family_watches)
 {
+    uint64_t          family = cap_manifest_table_family_of(g_request_local_port);
+    struct cap_watch *w;
+
     (void)server;
     *entries = (natural_t)cap_table_count();
     *issued  = (natural_t)cap_table_issued_count();
     *watches = (natural_t)cap_watch_count;
     *untold  = cap_untold;		/* #983 */
+    *family_watches = 0;
+    for (w = cap_watches; family != 0 && w != NULL; w = w->next)
+        if (w->family == family)
+            (*family_watches)++;
     return KERN_SUCCESS;
 }
 

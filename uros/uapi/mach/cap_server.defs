@@ -274,13 +274,21 @@ routine cap_derive_for(
  *	that a test sees a watch go with the last entry and slot that named it;
  *	`untold', how many revocations at a death were told to no subscriber,
  *	the capabilities the dead task owned.
+ *
+ *	#1035: `family_watches', how many of those watches were made for the
+ *	family of the slot the census is asked on -- for its slots, and for the
+ *	loans asked on their ports.  Other tasks make and end watches of their
+ *	own all the time, and a test that counted `watches' read theirs with
+ *	its own.  A family's are what its own tasks made: the count says
+ *	nothing they do not know.  On a port that is no slot's, 0.
  */
 routine cap_census(
 		cap_server	: mach_port_t;
 	out	entries		: natural_t;
 	out	issued		: natural_t;
 	out	watches		: natural_t;
-	out	untold		: natural_t);
+	out	untold		: natural_t;
+	out	family_watches	: natural_t);
 
 /*
  *	cap_port_name (#1008) — cap_server's name for the port it is asked

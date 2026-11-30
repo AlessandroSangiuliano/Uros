@@ -246,6 +246,18 @@ cap_manifest_table_slot_id(mach_port_t task_cap_port)
     return 0;
 }
 
+uint64_t
+cap_manifest_table_family_of(mach_port_t task_cap_port)
+{
+    if (!MACH_PORT_VALID(task_cap_port))
+        return 0;
+    for (uint32_t i = 0; i < CAP_MANIFEST_TABLE_SIZE; i++)
+        if (g_table[i].in_use && g_table[i].port == task_cap_port)
+            return g_table[i].family;
+
+    return 0;
+}
+
 mach_port_t
 cap_manifest_table_port_of_task(mach_port_t task)
 {

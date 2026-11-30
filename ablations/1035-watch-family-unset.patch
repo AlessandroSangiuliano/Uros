@@ -1,0 +1,21 @@
+Kind: ablation
+Issue: #1035
+Takes out: the family a watch is made for, in cap_watch_family() -- no watch is given one, and cap_census() counts none for any family; cap_test's [58] and [61] must say WRONG, each with its family's watches never made and never gone
+Accel: tcg,kvm
+Run: --entry 14 600 -smp 4
+Expect: cap_test: \[58\] WRONG .* this task's family's watches 0, 0, 0: 0 made for the 6 tasks, 0 gone with their deaths
+Expect: cap_test: \[61\] WRONG .* this task's family's watches 0 more, then 0 of them gone
+
+diff --git a/uros/src/servers/cap_server/cap_server.c b/uros/src/servers/cap_server/cap_server.c
+index ffd08f8fa..6b9248380 100644
+--- a/uros/src/servers/cap_server/cap_server.c
++++ b/uros/src/servers/cap_server/cap_server.c
+@@ -1463,7 +1463,7 @@ cap_watch_get(mach_port_t port, uint64_t identity, int exact)
+ static void
+ cap_watch_family(struct cap_watch *w, mach_port_t port)
+ {
+-    if (w != NULL && w->family == 0)
++    if (w != NULL && w->family == 0 && 0)
+         w->family = cap_manifest_table_family_of(port);
+ }
+ 
