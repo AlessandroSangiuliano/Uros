@@ -691,11 +691,18 @@ for i in $(seq 1 "$BOOTS"); do
 				# #1018: whether the boot was seen whole.  run-x86_64.sh
 				# says NOT SEEN WHOLE of a boot that would have passed and
 				# lost bytes of the kernel's log, and exits 4; beside a
-				# failure it names the losses; the merge test puts the
-				# words in its note.  An Expect absent from such a boot may
-				# have been among the bytes lost.
+				# failure it names the losses; the merge test puts them in
+				# its verdict line's note.  An Expect absent from such a
+				# boot may have been among the bytes lost.  Read at the
+				# start of their lines, in the shape each writes them: a
+				# script's own output may quote the words, as
+				# harness-lifecycle-check.sh's klogloss does of its --judge,
+				# and a fixed boot of 1018-loss-not-named read NOT SEEN
+				# WHOLE for that.
 				seen=whole
-				grep -aq -e 'NOT SEEN WHOLE' -e "the kernel's log lost bytes on the way to the wire" \
+				grep -aqE -e '^  NOT SEEN WHOLE: reached the end' \
+					-e "^          the kernel.s log lost bytes on the way to the wire" \
+					-e "^merge-test: entry .*the kernel.s log lost [0-9]+ bytes" \
 					"$RUNDIR/$arm-$acc-$i.out" && seen=part
 				if [ "$arm" = ablated ]; then
 					if [ $hit = 1 ]; then
@@ -736,7 +743,9 @@ for i in $(seq 1 "$BOOTS"); do
 					# test's 0 with the words in its note.  A failure
 					# beside a loss stays a failure, as the harness says.
 					elif [ $hit = 0 ] && { [ $rc = 0 ] || [ $rc = 4 ]; } &&
-					     grep -aq 'NOT SEEN WHOLE' "$RUNDIR/$arm-$acc-$i.out"; then
+					     grep -aqE -e '^  NOT SEEN WHOLE: reached the end' \
+						-e '^merge-test: entry .* -- as it should be .*NOT SEEN WHOLE: ' \
+						"$RUNDIR/$arm-$acc-$i.out"; then
 						verdict="NOT SEEN WHOLE"
 						unseen_fixed=$((unseen_fixed + 1))
 						pair_premise=shown
