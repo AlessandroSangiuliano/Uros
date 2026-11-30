@@ -104,8 +104,14 @@ static mach_port_t       __sig_port          = MACH_PORT_NULL;
  * cannot say it: a message handed to a receiver that has not yet run is
  * counted both as taken and as still on the port (urmach_port_message_taken,
  * #881), and a wait on their sum waited for one message too many, for ever.
- * __sig_thread is set by the signal thread itself, and __sig_thread_up says it
- * is: a thread that waits for a mark needs that thread, and must not be it.
+ * __sig_thread names the signal thread, and __sig_thread_up says there is one:
+ * a thread that waits for a mark needs that thread, and must not be it.  Both
+ * are set by spawn_handler_thread() as soon as pthread_create() has made it,
+ * before it may have run: a mark queued then waits on the port for it, behind
+ * the signal.  Set by the thread alone, as it began, they said there was none
+ * to a forked child that signalled itself before its new thread had run, and
+ * its first kill() returned before the signal was delivered.  The thread sets
+ * them as well, for a handler it runs before its maker has.
  */
 #define SIG_MARK_MSGID   (PROC_SIGNAL_MSGID + 1044)
 
@@ -280,8 +286,16 @@ spawn_handler_thread(void)
 
     int rc = pthread_create(&th, &attr, sig_thread_main, NULL);
     (void)pthread_attr_destroy(&attr);
+    if (rc != 0)
+        return KERN_RESOURCE_SHORTAGE;
 
-    return rc == 0 ? KERN_SUCCESS : KERN_RESOURCE_SHORTAGE;
+    /* #1044: there is a signal thread from here on, whether or not it has
+     * run yet: a kill() of this process waits for its mark. */
+    pthread_mutex_lock(&__sig_done_lock);
+    __sig_thread = th;
+    __sig_thread_up = 1;
+    pthread_mutex_unlock(&__sig_done_lock);
+    return KERN_SUCCESS;
 }
 
 /* ------------------------------------------------------------------ */
