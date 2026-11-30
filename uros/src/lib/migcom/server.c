@@ -1837,6 +1837,49 @@ WriteTCheckKPD_ool(FILE *file, register argument_t *arg)
 }
 
 /*
+ * #998: an out-of-line array in a request comes in two halves -- the region,
+ * whose size the kernel writes from what it mapped into this task, and its
+ * count, which the client writes -- and the stub handed the routine the count
+ * without looking at the size.  A count past the region made the server read
+ * past it, and one short of it made a server that keeps the region give back
+ * only part of it.  The two are compared here, once WriteRequestArgs() has
+ * found the count: in bytes, as the client stub writes the size
+ * (OolElementUnit(), WriteKPD_ool_varsize() in user.c), and in 64 bits, so
+ * that no count can wrap to the size.  A mismatch is MIG_TYPE_ERROR, as a
+ * descriptor of the wrong type is.  A fixed-size region's size is checked by
+ * WriteTCheckKPD_ool() above.
+ *
+ * ⚠️ An array OF out-of-line regions, each with a count of its own
+ * (IS_MULTIPLE_KPD), is not checked here: no .defs of this tree declares
+ * one, and migcom says so on its standard error if one comes.
+ */
+static void
+WriteCheckOOLCount(FILE *file, register argument_t *arg)
+{
+    register ipc_type_t *it = arg->argType;
+    register argument_t *count = arg->argCount;
+
+    if (arg->argKPD_Type != MACH_MSG_OOL_DESCRIPTOR)
+	return;
+    if (IS_MULTIPLE_KPD(it)) {
+	if (it->itElement->itVarArray)
+	    fprintf(stderr, "migcom: %s: %s: an array of out-of-line regions "
+		    "is not checked against its counts (#998)\n",
+		    arg->argRoutine->rtName, arg->argMsgField);
+	return;
+    }
+    if (!it->itVarArray || count == argNULL)
+	return;
+    fprintf(file, "#if\tTypeCheck\n");
+    fprintf(file, "\tif ((unsigned long long)In%dP->%s * %u !=\n"
+	    "\t    (unsigned long long)In%dP->%s.size)\n",
+	    count->argRequestPos, count->argMsgField, OolElementUnit(arg),
+	    arg->argRequestPos, arg->argMsgField);
+    WriteReturnMsgError(file, arg->argRoutine, FALSE, arg, "MIG_TYPE_ERROR");
+    fprintf(file, "#endif\t/* TypeCheck */\n\n");
+}
+
+/*
  * argKPD_TypeCheck discipline for out-of-line Port types.
  */
 static void
@@ -2280,6 +2323,7 @@ WriteRoutine(FILE *file, register routine_t *rt)
     WriteList(file, rt->rtArgs, WriteTypeCheck, akbSendKPD, "\n", "\n");
 
     WriteRequestArgs(file, rt);
+    WriteList(file, rt->rtArgs, WriteCheckOOLCount, akbSendKPD, "", "");
 
     /*
      * Initialize the KPD records in the Reply structure with the 

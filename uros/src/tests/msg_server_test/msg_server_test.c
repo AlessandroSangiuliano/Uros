@@ -38,7 +38,9 @@
 #include <mach/mig_errors.h>
 #include <mach/port.h>
 
+#include <stddef.h>
 #include <stdio.h>
+#include <string.h>
 #include <pthread.h>
 
 #define MST_KEEP	7100
@@ -140,6 +142,63 @@ rpc(mach_msg_header_t *req, mach_msg_size_t size, mach_port_t reply_port,
 			sizeof(*rep), reply_port, MST_RCV_MS, MACH_PORT_NULL);
 }
 
+
+/*
+ * #998: an out-of-line array's count against its region.  migcom's server
+ * stubs handed the routine the count the client wrote, and never compared it
+ * with the size of the memory that came, which the kernel writes: a count
+ * past the region made a server read past it.  [5], [6] and [7] make a
+ * vm_write request to this task by hand, as its stub does (mach.defs, id
+ * VMW_ID): libmach's vm_write() goes by a trap first, syscall_vm_write(), and
+ * sends the message only when the trap is interrupted.  Its dataCnt is a page
+ * more than the region it carries, then a byte less, and the kernel's stub,
+ * written by migcom, must refuse both with MIG_TYPE_ERROR before vm_write()
+ * runs, the word it would write staying as it was.  [7] is the control: the
+ * count the region's, KERN_SUCCESS, and the word written.  The members are
+ * the stub's own types, in its order, so that the compiler lays them out as
+ * it lays out the stub's Request, on either target.
+ */
+#define VMW_ID		2027
+
+typedef struct {
+	mach_msg_header_t		head;
+	mach_msg_body_t			body;
+	mach_msg_ool_descriptor_t	data;
+	NDR_record_t			ndr;
+	vm_address_t			address;
+	mach_msg_type_number_t		count;
+} vmw_request_t;
+
+static mach_msg_return_t
+vmw_send(mach_port_t reply_port, vm_address_t to, vm_address_t from,
+	 mach_msg_size_t size, mach_msg_type_number_t count, kern_return_t *ret)
+{
+	vmw_request_t		req;
+	reply_buffer_t		rep;
+	mach_msg_return_t	mr;
+
+	memset(&req, 0, sizeof(req));
+	req.head.msgh_bits = MACH_MSGH_BITS_COMPLEX
+		| MACH_MSGH_BITS(MACH_MSG_TYPE_COPY_SEND,
+				 MACH_MSG_TYPE_MAKE_SEND_ONCE);
+	req.head.msgh_size = (mach_msg_size_t)(offsetof(vmw_request_t, count)
+					       + sizeof(req.count));
+	req.head.msgh_remote_port = mach_task_self();
+	req.head.msgh_local_port = reply_port;
+	req.head.msgh_id = VMW_ID;
+	req.body.msgh_descriptor_count = 1;
+	req.data.address = (void *)from;
+	req.data.size = size;
+	req.data.deallocate = FALSE;
+	req.data.copy = MACH_MSG_VIRTUAL_COPY;
+	req.data.type = MACH_MSG_OOL_DESCRIPTOR;
+	req.ndr = NDR_record;
+	req.address = to;
+	req.count = count;
+	mr = rpc(&req.head, req.head.msgh_size, reply_port, &rep);
+	*ret = mr == MACH_MSG_SUCCESS ? rep.error.RetCode : 0;
+	return mr;
+}
 int
 main(int argc, char **argv)
 {
@@ -248,7 +307,53 @@ main(int argc, char **argv)
 		passed += holds + sender;
 	}
 
+	/* #998: [5], [6] and [7], see vmw_send(). */
+	{
+		vm_address_t		from = 0, to = 0;
+		volatile unsigned	*word;
+		kern_return_t		k1, k2, ret;
+		mach_msg_return_t	m;
+		int			ok;
+
+		k1 = vm_allocate(mach_task_self(), &from, vm_page_size, TRUE);
+		k2 = vm_allocate(mach_task_self(), &to, vm_page_size, TRUE);
+		if (k1 != KERN_SUCCESS || k2 != KERN_SUCCESS) {
+			printf("msg_server_test: [5] WRONG -- no pages to write "
+			       "with: vm_allocate %d and %d (#998)\n", k1, k2);
+		} else {
+			*(volatile unsigned *)from = 0x998;
+			word = (volatile unsigned *)to;
+			m = vmw_send(reply_port, to, from, vm_page_size,
+				     2 * vm_page_size, &ret);
+			ok = m == MACH_MSG_SUCCESS && ret == MIG_TYPE_ERROR
+			     && *word == 0;
+			printf("msg_server_test: [5] vm_write made by hand, its "
+			       "count a page past the region it carries: mr=0x%x "
+			       "ret=%d, the word %#x -- %s (#998)\n", m, ret,
+			       *word, ok ? "ok" : "WRONG");
+			passed += ok;
+			m = vmw_send(reply_port, to, from, vm_page_size,
+				     vm_page_size - 1, &ret);
+			ok = m == MACH_MSG_SUCCESS && ret == MIG_TYPE_ERROR
+			     && *word == 0;
+			printf("msg_server_test: [6] and its count a byte short of "
+			       "the region: mr=0x%x ret=%d, the word %#x -- %s "
+			       "(#998)\n", m, ret, *word, ok ? "ok" : "WRONG");
+			passed += ok;
+			m = vmw_send(reply_port, to, from, vm_page_size,
+				     vm_page_size, &ret);
+			ok = m == MACH_MSG_SUCCESS && ret == KERN_SUCCESS
+			     && *word == 0x998;
+			printf("msg_server_test: [7] and the control, its count the "
+			       "region's: mr=0x%x ret=%d, the word %#x -- %s "
+			       "(#998)\n", m, ret, *word, ok ? "ok" : "WRONG");
+			passed += ok;
+		}
+		(void)vm_deallocate(mach_task_self(), from, vm_page_size);
+		(void)vm_deallocate(mach_task_self(), to, vm_page_size);
+	}
+
 	printf("msg_server_test: %d of %d arms passed\n", passed,
-	       2 * MST_RIGHTS);
-	return passed == 2 * MST_RIGHTS ? 0 : 1;
+	       2 * MST_RIGHTS + 3);
+	return passed == 2 * MST_RIGHTS + 3 ? 0 : 1;
 }
