@@ -3658,6 +3658,86 @@ test_libmach_strings(void)
  * says so before one that dies on the next size can.
  * ---------------------------------------------------------------- */
 
+/* ----------------------------------------------------------------
+ * #1013: libmach's usleep() and sleep() wait the time they are asked
+ * ---------------------------------------------------------------- */
+
+/*
+ * On x86-64 they slept by clock_sleep() on the realtime clock, which has no
+ * alarm there: refused at once, and they returned without waiting.  Each is
+ * timed here by the monotonic clock -- URMACH_MONOTONIC_CLOCK on x86-64, the
+ * realtime clock, time since boot, on i386 -- and must last at least what it
+ * was asked.  No upper bound: TCG and a loaded host lengthen a sleep, and one
+ * that never ends is a silence the harness waits out.
+ */
+/* libmach's, as sa_mach.h says them; this test includes no sa_mach.h. */
+extern void usleep(int);
+extern void sleep(int);
+
+#if defined(__x86_64__)
+#define	US_CLOCK	URMACH_MONOTONIC_CLOCK
+#else
+#define	US_CLOCK	REALTIME_CLOCK
+#endif
+
+static int
+us_now(mach_port_t clk, unsigned long long *us)
+{
+	tvalspec_t	t;
+
+	if (clock_get_time(clk, &t) != KERN_SUCCESS)
+		return -1;
+	*us = (unsigned long long)t.tv_sec * 1000000ULL +
+	      (unsigned long long)t.tv_nsec / 1000ULL;
+	return 0;
+}
+
+static void
+test_usleep_sleeps(void)
+{
+	const char		*name = "usleep() and sleep() wait the time asked (#1013)";
+	mach_port_t		clk = MACH_PORT_NULL;
+	unsigned long long	t0, t1, t2, t3, slept_us, slept_s;
+	char			buf[256];
+
+	if (host_get_clock_service(mach_host_self(), US_CLOCK, &clk) != KERN_SUCCESS) {
+		test_fail(name, "the monotonic clock could not be asked for, so nothing was timed");
+		return;
+	}
+	if (us_now(clk, &t0) != 0) {
+		test_fail(name, "the monotonic clock did not answer, so nothing was timed");
+		(void)mach_port_deallocate(mach_task_self(), clk);
+		return;
+	}
+	usleep(200000);
+	if (us_now(clk, &t1) != 0 || us_now(clk, &t2) != 0) {
+		test_fail(name, "the monotonic clock stopped answering");
+		(void)mach_port_deallocate(mach_task_self(), clk);
+		return;
+	}
+	sleep(1);
+	if (us_now(clk, &t3) != 0) {
+		test_fail(name, "the monotonic clock stopped answering");
+		(void)mach_port_deallocate(mach_task_self(), clk);
+		return;
+	}
+	(void)mach_port_deallocate(mach_task_self(), clk);
+	slept_us = t1 - t0;
+	slept_s = t3 - t2;
+	if (slept_us >= 200000ULL && slept_s >= 1000000ULL) {
+		snprintf(buf, sizeof(buf), "usleep(200000) lasted %llu us and sleep(1) %llu us "
+			 "by the monotonic clock, each at least what it was asked (#1013)",
+			 slept_us, slept_s);
+		test_ok(buf);
+	} else {
+		snprintf(buf, sizeof(buf), "usleep(200000) lasted %llu us and sleep(1) %llu us "
+			 "by the monotonic clock: %s returned before the time it was asked",
+			 slept_us, slept_s,
+			 slept_us < 200000ULL ? (slept_s < 1000000ULL ? "each" : "usleep()") : "sleep()");
+		test_fail(name, buf);
+	}
+}
+
 /* libmach defines calloc() with no header that says it, as cfree() (malloc.c). */
 extern void *calloc(size_t nmemb, size_t size);
 
@@ -3783,6 +3863,7 @@ main(int argc, char **argv)
 	test_explicit_sched();
 	test_malloc_under_threads();
 	test_malloc_size_bounds();
+	test_usleep_sleeps();
 	test_malloc_bench();
 	test_trap_vs_rpc_bench();
 	test_trap_sweep();
