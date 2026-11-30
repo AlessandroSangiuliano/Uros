@@ -23,38 +23,153 @@
  */
 #include <sa_mach.h>
 #include <mach/clock.h>
+#include <mach/clock_types.h>
 #include <mach/mach_traps.h>
 
-static mach_port_t clock_port;
-static int initialized=0;
+/*
+ * #1013: usleep() and sleep() wait by a receive with a timeout on a port of
+ * the call's own, and wait again until the time asked has passed by the
+ * monotonic clock.
+ *
+ * They slept by clock_sleep() on the realtime clock and dropped its answer.
+ * x86-64's realtime clock has no alarm -- clock_dev.c's rtc_ops leaves
+ * c_setalrm unset, an alarm needing a one-shot timer the scheduler has not
+ * claimed -- so clock_sleep() was refused at once, and every usleep() and
+ * sleep() on x86-64 returned without waiting: proc_server's 0.8 s for tasks
+ * to end after SIGTERM at shutdown, and printf's quarter second before the
+ * rest of a line the console took only part of.  A timed wait needs no alarm,
+ * on either target.  Nobody can send to the port, so the receive ends when
+ * its timeout does, or when the thread is aborted; libposix-uros's
+ * nanosleep() sleeps the same way (posix_time.c).  Not thread_switch's
+ * SWITCH_OPTION_WAIT: its trap is libpthreads', which a program of libmach's
+ * need not link -- name_server does not.
+ *
+ * ⚠️ What is said of a refusal goes through mach_print, the console that
+ * needs no port: printf sleeps here when its console is slow, and must not
+ * be called from what it calls.
+ */
+
+/*
+ * The clock the wait is measured by: time since boot, which never goes back.
+ * x86-64's is URMACH_MONOTONIC_CLOCK, its realtime clock being the time of
+ * day; i386's realtime clock is time since boot.  libposix-uros's
+ * clock_gettime() reads the same for CLOCK_MONOTONIC (#923).
+ */
+#if defined(__x86_64__)
+#define	SLEEP_CLOCK	URMACH_MONOTONIC_CLOCK
+#else
+#define	SLEEP_CLOCK	REALTIME_CLOCK
+#endif
+
+static mach_port_t sleep_clock = MACH_PORT_NULL;
+
+/*
+ * The monotonic clock in microseconds, into *us; 0 when it answers, -1 when
+ * it cannot be asked.  The clock's port is asked for once and kept: two
+ * threads that ask at once keep the first, and the second gives its right
+ * back.
+ */
+static int
+sleep_now_us(unsigned long long *us)
+{
+	mach_port_t	port = sleep_clock;
+	tvalspec_t	now;
+
+	if (port == MACH_PORT_NULL) {
+		if (host_get_clock_service(mach_host_self(), SLEEP_CLOCK,
+					   &port) != KERN_SUCCESS)
+			return -1;
+		if (!__sync_bool_compare_and_swap(&sleep_clock,
+						  MACH_PORT_NULL, port)) {
+			(void)mach_port_deallocate(mach_task_self(), port);
+			port = sleep_clock;
+		}
+	}
+	if (clock_get_time(port, &now) != KERN_SUCCESS)
+		return -1;
+	*us = (unsigned long long)now.tv_sec * 1000000ULL +
+	      (unsigned long long)now.tv_nsec / 1000ULL;
+	return 0;
+}
+
+/* What is said of a refusal: the call that refused, and its code, in hex. */
+static void
+sleep_say(const char *what, kern_return_t kr)
+{
+	static int	said;
+	char		line[160];
+	const char	*a = "libmach: usleep() and sleep() do not wait, ";
+	const char	*b = " refused, 0x";
+	const char	*c = " (#1013)\n";
+	char		*p = line;
+	int		shift;
+
+	if (said)
+		return;
+	said = 1;
+	while (*a != '\0')
+		*p++ = *a++;
+	while (*what != '\0')
+		*p++ = *what++;
+	while (*b != '\0')
+		*p++ = *b++;
+	for (shift = 28; shift >= 0; shift -= 4)
+		*p++ = "0123456789abcdef"[((unsigned int)kr >> shift) & 0xf];
+	while (*c != '\0')
+		*p++ = *c++;
+	*p = '\0';
+	mach_print(line);
+}
+
+static void
+sleep_us(unsigned long long us)
+{
+	unsigned long long	start = 0, now = 0, left, ms;
+	int			clocked;
+	mach_port_t		port = MACH_PORT_NULL;
+	mach_msg_header_t	hdr;
+	kern_return_t		kr;
+
+	kr = mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE,
+				&port);
+	if (kr != KERN_SUCCESS) {
+		sleep_say("a port to wait on was", kr);
+		return;
+	}
+	clocked = sleep_now_us(&start) == 0;
+	for (left = us; left > 0; left = us - (now - start)) {
+		/* Whole milliseconds, a remainder rounded up: never less. */
+		ms = (left + 999ULL) / 1000ULL;
+		if (ms > 0x7fffffffULL)
+			ms = 0x7fffffffULL;
+		kr = mach_msg(&hdr, MACH_RCV_MSG | MACH_RCV_TIMEOUT, 0,
+			      sizeof (hdr), port, (mach_msg_timeout_t)ms,
+			      MACH_PORT_NULL);
+		if (kr != MACH_RCV_TIMED_OUT && kr != MACH_RCV_INTERRUPTED) {
+			sleep_say("the receive it waits in was", kr);
+			break;
+		}
+		/*
+		 * Without the clock, the one wait, the whole of it: only an
+		 * abort ends it early.  With it, a wait cut short is made
+		 * again for what is left.
+		 */
+		if (!clocked || sleep_now_us(&now) != 0 || now - start >= us)
+			break;
+	}
+	(void)mach_port_destroy(mach_task_self(), port);
+}
 
 void
 sleep(int seconds)
 {
-	usleep(USEC_PER_SEC*seconds);
+	if (seconds > 0)
+		sleep_us((unsigned long long)seconds * 1000000ULL);
 }
 
 void
 usleep(int useconds)
 {
-	tvalspec_t inval, outval;
-	int seconds;
-
-	/*
-	 * Make sure we initialized ourselves.
-	 */
-	if (!initialized) {
-	    host_get_clock_service(mach_host_self(),
-				   REALTIME_CLOCK, &clock_port);
-	    initialized=1;
-	}
-
-	/*
-	 * Sleep for the specified number of microseconds.
-	 */
-	seconds = useconds/USEC_PER_SEC;
-	useconds -= seconds*USEC_PER_SEC;
-	inval.tv_sec = seconds;
-	inval.tv_nsec = useconds*NSEC_PER_USEC;
-	clock_sleep(clock_port, TIME_RELATIVE, inval, &outval);
+	if (useconds > 0)
+		sleep_us((unsigned long long)useconds);
 }
