@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #1043
+Over: 1043-widen-sigxcpu-end-held.patch
+Takes out: the wait of ST_END_WAIT_MS for SIGXCPU's end -- 2 s again, as before #1043: over the widen, which holds the end 3 s in proc_server, sig_test must say its FAIL
+Run: --entry 14 600 -smp 1
+Expect: FAIL: SIGXCPU did not end a task with no signal port
+
+diff --git a/uros/src/tests/sig_test/sig_test.c b/uros/src/tests/sig_test/sig_test.c
+index 0dde4ee7d..93f814c49 100644
+--- a/uros/src/tests/sig_test/sig_test.c
++++ b/uros/src/tests/sig_test/sig_test.c
+@@ -390,7 +390,7 @@ test_child_kill_sigchld(void)
+  * after them: the child was zombied two lines after the FAIL.  The 2 s of
+  * SIGURG and SIGWINCH stay: what they wait for is that nothing comes.
+  */
+-#define ST_END_WAIT_MS  20000
++#define ST_END_WAIT_MS  2000    /* 1043-end-waited-2-s: the old wait */
+ 
+ static void
+ test_default_on_bare_child(void)
