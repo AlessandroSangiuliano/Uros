@@ -1,0 +1,59 @@
+Kind: widen
+Issue: #1044
+Holds open: a forked child's signal thread, 200 ms before it takes anything -- the time a child that signals itself at once may run before its new thread does, as musl_test [53]'s and [54]'s children did in 26 boots of the union's merge test on GitHub's runners, run 46318806939, each at its first raise().  On a good tree that raise() waits for the thread, and [53] and [54] pass
+Run: --entry 14 600 -smp 4
+Premise: libposix-uros: \[widen\] pid [0-9]+'s signal thread began 200 ms late, [0-9]+ message\(s\) waiting for it
+
+diff --git a/uros/src/lib/libposix-uros/signals.c b/uros/src/lib/libposix-uros/signals.c
+index b7319f8bc..a525eb67f 100644
+--- a/uros/src/lib/libposix-uros/signals.c
++++ b/uros/src/lib/libposix-uros/signals.c
+@@ -48,6 +48,8 @@
+ #include <stddef.h>
+ #include <stdint.h>
+ #include <string.h>
++#include <stdio.h>                       /* the widen (#1044) */
++#include <time.h>                        /* the widen (#1044) */
+ #include <sys/syscall.h>
+ 
+ #include <mach.h>
+@@ -264,10 +266,31 @@ __uros_sig_loop(void)
+  * thread ran with %gs=USER_DS, which left those reads pointing at low
+  * linear addresses — fine only while page 0 happened to be mapped.
+  */
++/* The widen (#1044): a forked child's signal thread begins 200 ms late. */
++static int               w_late;
++
+ static void *
+ sig_thread_main(void *arg)
+ {
+     (void)arg;
++    /* The widen (#1044): it waits 200 ms before it takes anything, and says
++     * so when a message waited for it meanwhile. */
++    if (w_late) {
++        struct timespec        w_ts = { 0, 200 * 1000 * 1000 };
++        mach_port_status_t     w_st;
++        mach_msg_type_number_t w_n = MACH_PORT_RECEIVE_STATUS_COUNT;
++
++        (void)nanosleep(&w_ts, NULL);
++        if (mach_port_get_attributes(mach_task_self(), __sig_port,
++                                     MACH_PORT_RECEIVE_STATUS,
++                                     (mach_port_info_t)&w_st, &w_n) == KERN_SUCCESS
++            && w_st.mps_msgcount > 0) {
++            printf("libposix-uros: [widen] pid %d's signal thread began 200 ms "
++                   "late, %u message(s) waiting for it (#1044)\n",
++                   (int)__uros_my_pid, (unsigned)w_st.mps_msgcount);
++            fflush(stdout);
++        }
++    }
+     __uros_sig_loop();
+     return 0;       /* unreachable */
+ }
+@@ -421,6 +444,7 @@ __uros_post_fork_init(void)
+     __sig_mark_next = 0;
+     __sig_mark_done = 0;
+     __sig_thread_up = 0;
++    w_late = 1;                         /* the widen (#1044) */
+ 
+     __sig_initialised = 0;
+     __uros_signals_init();

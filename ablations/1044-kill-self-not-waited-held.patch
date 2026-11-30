@@ -1,0 +1,22 @@
+Kind: ablation
+Issue: #1044
+Over: 1044-widen-signal-held.patch
+Takes out: sig_wait_delivered()'s wait, over the widen that holds the signal thread 300 ms -- [37]'s child goes on past its raise(SIGTSTP), sends itself SIGSTOP 200 ms later and stops for it first, as at one processor under TCG on GitHub's runners; [53] and [54] say WRONG beside it
+Run: --entry 14 600 -smp 1
+Expect: musl_test: \[37\] WRONG -- .*SIGTSTP's stop NOT reported as one
+Expect: musl_test: \[53\] WRONG -- .* raise\(\) returned before its handler had run
+Expect: musl_test: \[54\] WRONG -- .* raise\(\) returned before the stop
+
+diff --git a/uros/src/lib/libposix-uros/signals.c b/uros/src/lib/libposix-uros/signals.c
+index 30144e11d..d7e4efa65 100644
+--- a/uros/src/lib/libposix-uros/signals.c
++++ b/uros/src/lib/libposix-uros/signals.c
+@@ -592,6 +592,8 @@ sig_wait_delivered(void)
+     sig_mark_msg_t m;
+     natural_t      mark;
+ 
++    return;     /* 1044-kill-self-not-waited: kill() of itself returns at once */
++
+     pthread_mutex_lock(&__sig_done_lock);
+     if (!__sig_thread_up || pthread_equal(pthread_self(), __sig_thread)) {
+         pthread_mutex_unlock(&__sig_done_lock);

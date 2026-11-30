@@ -1,0 +1,40 @@
+Kind: widen
+Issue: #1044
+Holds open: the signal thread, 300 ms before it takes a SIGUSR1 or a SIGTSTP -- the time it took to run at one processor under TCG on GitHub's runners, when musl_test [37]'s child went on past its raise(SIGTSTP) and sent itself SIGSTOP 200 ms later.  On a good tree each raise() waits the 300 ms, and [37], [53] and [54] pass
+Run: --entry 14 600 -smp 1
+Premise: libposix-uros: \[widen\] holds signal [0-9]+ 300 ms before taking it
+
+diff --git a/uros/src/lib/libposix-uros/signals.c b/uros/src/lib/libposix-uros/signals.c
+index db8ed0ee1..0aafc0d3a 100644
+--- a/uros/src/lib/libposix-uros/signals.c
++++ b/uros/src/lib/libposix-uros/signals.c
+@@ -48,6 +48,8 @@
+ #include <stddef.h>
+ #include <stdint.h>
+ #include <string.h>
++#include <stdio.h>                       /* the widen (#1044) */
++#include <time.h>                        /* the widen (#1044) */
+ #include <sys/syscall.h>
+ 
+ #include <mach.h>
+@@ -149,6 +151,20 @@ sig_take(const proc_signal_msg_t *m)
+     if (signo <= 0 || signo >= PROC_NSIG)
+         return;
+ 
++    /* The widen (#1044): SIGUSR1 and SIGTSTP held 300 ms before they are taken. */
++    if (signo == PROC_SIGUSR1 || signo == PROC_SIGTSTP) {
++        static int      w_said;
++        struct timespec w_ts = { 0, 300 * 1000 * 1000 };
++
++        if (!w_said) {
++            w_said = 1;
++            printf("libposix-uros: [widen] holds signal %d 300 ms before "
++                   "taking it (#1044)\n", signo);
++            fflush(stdout);
++        }
++        (void)nanosleep(&w_ts, NULL);
++    }
++
+     void (*h)(int) = __sig_actions[signo].sa_handler;
+     if (h == SIG_IGN)
+         return;

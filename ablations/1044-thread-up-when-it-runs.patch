@@ -1,0 +1,30 @@
+Kind: ablation
+Issue: #1044
+Over: 1044-widen-signal-thread-late.patch
+Takes out: the signal thread known as soon as it is made: spawn_handler_thread() sets neither __sig_thread nor __sig_thread_up, and the thread says it is there only once it runs, as before 3dce79bf.  A forked child that signals itself before then finds no signal thread, and its first raise() returns before the signal is delivered: musl_test [53] and [54] must say WRONG
+Run: --entry 14 600 -smp 4
+Expect: musl_test: \[53\] WRONG -- 20 raise\(SIGUSR1\) calls, each looked at as it returned: raise\(\) returned before its handler had run
+Expect: musl_test: \[54\] WRONG -- a child that raised SIGTSTP and then wrote a byte answered 2
+
+diff --git a/uros/src/lib/libposix-uros/signals.c b/uros/src/lib/libposix-uros/signals.c
+index a525eb67f..51cb12b50 100644
+--- a/uros/src/lib/libposix-uros/signals.c
++++ b/uros/src/lib/libposix-uros/signals.c
+@@ -309,16 +309,7 @@ spawn_handler_thread(void)
+ 
+     int rc = pthread_create(&th, &attr, sig_thread_main, NULL);
+     (void)pthread_attr_destroy(&attr);
+-    if (rc != 0)
+-        return KERN_RESOURCE_SHORTAGE;
+-
+-    /* #1044: there is a signal thread from here on, whether or not it has
+-     * run yet: a kill() of this process waits for its mark. */
+-    pthread_mutex_lock(&__sig_done_lock);
+-    __sig_thread = th;
+-    __sig_thread_up = 1;
+-    pthread_mutex_unlock(&__sig_done_lock);
+-    return KERN_SUCCESS;
++    return rc == 0 ? KERN_SUCCESS : KERN_RESOURCE_SHORTAGE;   /* 1044-thread-up-when-it-runs */
+ }
+ 
+ /* ------------------------------------------------------------------ */

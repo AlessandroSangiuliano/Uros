@@ -3794,6 +3794,185 @@ arm_other_machine(void)
  * by itself before it was killed -- refused, or a fault -- is a WRONG.
  */
 
+/*
+ * ── [53] A handler raise() runs has run when raise() returns (#1044) ──────
+ *
+ * kill() of the caller's own process returned once proc_server had queued
+ * the signal, and the signal thread ran its handler when it next ran: the
+ * caller went on first.  POSIX has a signal a process sends itself delivered
+ * before kill() returns, and raise() is a kill() of the calling thread.  A
+ * child counts SIGUSR1 in a handler and raises it RH_ROUNDS times, looking
+ * at the count as each raise() returns: each look must find its own counted.
+ * A handler behind is given 2 s to catch up, so each round is asked alone.
+ *
+ * The handler sleeps RH_NAP_MS before it counts.  At one processor the
+ * signal thread, woken by the signal before the caller by proc_server's
+ * answer, ran a handler that never blocked to its end before raise()
+ * returned, and the kill() that did not wait passed by that order alone:
+ * 1044-kill-self-not-waited's first boot, under KVM.
+ */
+#define RH_ROUNDS	20
+#define RH_NAP_MS	2
+#define RH_REFUSED	1	/* a raise() answered other than 0 */
+#define RH_BEHIND	2	/* raise() returned before its handler had run */
+#define RH_NEVER	4	/* a handler did not run in 2 s */
+#define RH_ACTION	8	/* sigaction() refused */
+
+static volatile sig_atomic_t	rh_count;
+
+static void
+rh_handler(int signo)
+{
+	struct timespec	ts = { 0, RH_NAP_MS * 1000 * 1000 };
+
+	(void)signo;
+	(void)nanosleep(&ts, NULL);
+	rh_count++;
+}
+
+static int
+raise_handler_run(void)
+{
+	struct sigaction	sa;
+	struct mt_window	w;
+	int			i, behind = 0, first = -1, wrong = 0;
+
+	memset(&sa, 0, sizeof sa);
+	sa.sa_handler = rh_handler;
+	if (sigaction(SIGUSR1, &sa, NULL) != 0)
+		return RH_ACTION;
+	for (i = 0; i < RH_ROUNDS; i++) {
+		if (raise(SIGUSR1) != 0) {
+			wrong |= RH_REFUSED;
+			break;
+		}
+		if (rh_count == i + 1)
+			continue;
+		wrong |= RH_BEHIND;
+		behind++;
+		if (first < 0)
+			first = i;
+		mt_window_start(&w, 10);
+		while (rh_count < i + 1 && !mt_window_over(&w, 2000))
+			mt_window_pause(&w);
+		if (rh_count < i + 1) {
+			wrong |= RH_NEVER;
+			break;
+		}
+	}
+	printf("musl_test (raise handler): %d raise(SIGUSR1) of %d asked, %d "
+	       "returned before the handler had run, the first in round %d; "
+	       "the handler counted %d\n", i, RH_ROUNDS, behind, first,
+	       (int)rh_count);
+	return wrong;
+}
+
+static void
+arm_raise_handler(void)
+{
+	int	r = run_bounded(raise_handler_run, 30);
+
+	if (r == -2) {
+		not_asked(53, "fork refused: no process server on this boot");
+		return;
+	}
+	verdict(53, r == 0, "%d raise(SIGUSR1) calls, each looked at as it "
+		"returned: %s%s%s%s%s", RH_ROUNDS,
+		r == 0 ? "every handler had run when its raise() returned" : "",
+		r < 0 ? "the child did not end in 30 s" : "",
+		r > 0 && (r & RH_BEHIND)
+		? "raise() returned before its handler had run" : "",
+		r > 0 && (r & (RH_REFUSED | RH_ACTION))
+		? (r & RH_BEHIND ? "; a raise() or the sigaction() refused"
+		   : "a raise() or the sigaction() refused") : "",
+		r > 0 && (r & RH_NEVER) ? "; a handler never ran in 2 s" : "");
+}
+
+/*
+ * ── [54] raise(SIGTSTP) has stopped the process when it returns (#1044) ───
+ *
+ * [37]'s child, at one processor under TCG, stopped for its raise(SIGTSTP)
+ * only after the SIGSTOP it sent itself 200 ms later: the stop was the signal
+ * thread's to make, after raise() had returned.  A child raises SIGTSTP and,
+ * as raise() returns, writes a byte to a pipe; once waitpid() says it
+ * stopped, the pipe must be empty, and once it is continued the byte must
+ * come.
+ */
+#define RS_TSTP		1	/* not reported stopped by SIGTSTP */
+#define RS_EARLY	2	/* the byte was there before the continue */
+#define RS_NOBYTE	4	/* no byte in WAIT_MS after the continue */
+#define RS_PIPE		8	/* pipe2() refused */
+
+static int
+raise_stop_run(void)
+{
+	struct mt_window w;
+	int		p[2], st = 0, st2 = 0, e_early, wrong = 0;
+	pid_t		c, r;
+	ssize_t		early, late = -1;
+	char		b;
+
+	if (pipe2(p, O_NONBLOCK) != 0)
+		return RS_PIPE;
+	c = fork();
+	if (c < 0)
+		return 64;
+	if (c == 0) {
+		(void)close(p[0]);
+		(void)raise(SIGTSTP);
+		(void)write(p[1], "x", 1);
+		for (;;)
+			nap_ms(100);
+	}
+	(void)close(p[1]);
+	r = waitpid(c, &st, WUNTRACED);
+	errno = 0;
+	early = read(p[0], &b, 1);
+	e_early = errno;
+	(void)kill(c, SIGCONT);
+	mt_window_start(&w, 10);
+	while (!mt_window_over(&w, WAIT_MS)) {
+		late = read(p[0], &b, 1);
+		if (late == 1)
+			break;
+		mt_window_pause(&w);
+	}
+	(void)kill(c, SIGKILL);
+	(void)waitpid(c, &st2, 0);
+	(void)close(p[0]);
+	if (r != c || !WIFSTOPPED(st) || WSTOPSIG(st) != SIGTSTP)
+		wrong |= RS_TSTP;
+	if (early == 1)
+		wrong |= RS_EARLY;
+	if (early != 1 && late != 1)	/* a byte read early is not read again */
+		wrong |= RS_NOBYTE;
+	printf("musl_test (raise stop): waitpid() %d status %#x; the pipe read "
+	       "%zd, errno %d, before the continue, and %zd after it\n", (int)r,
+	       (unsigned)st, early, e_early, late);
+	return wrong;
+}
+
+static void
+arm_raise_stop(void)
+{
+	int	r = run_bounded(raise_stop_run, 30);
+
+	if (r == -2 || r == 64) {
+		not_asked(54, "fork refused: no process server on this boot");
+		return;
+	}
+	verdict(54, r == 0, "a child that raised SIGTSTP and then wrote a byte "
+		"answered %d%s%s%s%s%s", r,
+		r < 0 ? ": it did not end in 30 s" : "",
+		r > 0 && (r & RS_TSTP) ? "; its stop NOT reported as SIGTSTP's"
+		: "",
+		r > 0 && (r & RS_EARLY)
+		? "; the byte was in the pipe while it was stopped: raise() "
+		  "returned before the stop" : "",
+		r > 0 && (r & RS_NOBYTE) ? "; no byte once it was continued" : "",
+		r > 0 && (r & RS_PIPE) ? "; pipe2() refused" : "");
+}
+
 int
 main(int argc, char **argv)
 {
@@ -3892,6 +4071,9 @@ main(int argc, char **argv)
 	/* #963: what exec_server will not run, and what it relocates. */
 	arm_other_machine();
 	arm_parked_program(52, "/hello_pie");
+	/* #1044: a signal a process sends itself, delivered before kill() returns. */
+	arm_raise_handler();
+	arm_raise_stop();
 
 	printf("musl_test: %d of %d arms passed\n", arms_passed, arms_run);
 	return 0;
