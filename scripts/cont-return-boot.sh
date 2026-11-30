@@ -30,11 +30,12 @@ fi
 SECS=${1:-600}
 LOG=${UROS_X86_64_LOG:-${UROS_BUILD_DIR:-$HERE/uros/build-x86_64}/cont-return-boot.log}
 # -l ends in a panic, which run-x86_64.sh calls the kernel failing: 0 and 1
-# are both a boot that was made.
+# are both a boot that was made, and so is 4, a boot whose kernel log lost
+# bytes on the way to the wire (#1018): the check reads what arrived.
 UROS_X86_64_LOG=$LOG "$HERE/scripts/run-x86_64.sh" "${KVM[@]}" --entry 58 "$SECS" -smp 1
 rc=$?
 case $rc in
-0|1)	;;
+0|1|4)	;;
 *)	echo "cont-return-boot: the boot was not made (run-x86_64.sh status $rc)"
 	exit 2 ;;
 esac

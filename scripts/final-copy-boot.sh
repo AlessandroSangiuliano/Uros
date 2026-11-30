@@ -36,8 +36,10 @@ LOG=${UROS_X86_64_LOG:-${UROS_BUILD_DIR:-$HERE/uros/build-x86_64}/final-copy-boo
 
 UROS_X86_64_LOG=$LOG "$HERE/scripts/run-x86_64.sh" "${KVM[@]}" "$@"
 rc=$?
+# 4 is a boot made too, whose kernel log lost bytes on the way to the wire: it
+# did not pass, as 1 did not (#1018).
 case $rc in
-0|1)	;;
+0|1|4)	;;
 *)	echo "final-copy-boot: the boot was not made (run-x86_64.sh status $rc)"
 	exit 2 ;;
 esac
