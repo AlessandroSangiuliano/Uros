@@ -199,6 +199,27 @@ PANIC_RE='panic\(cpu|cpu [0-9]+ backtrace \(addr2line'
 # Defined here, above verdict() and the --judge path that calls it before the
 # rest of this file has run.
 
+# #1018: where the kernel's log lost bytes on the way to the wire.  char_server's
+# klog forwarder says so where each gap is (#762), and scripts/klog-losses.awk
+# lists those lines, numbered as in the log the verdict names -- RAWLOG inside
+# verdict(), LOG in the silence's verdict, which never rejoins it.  On 26/11
+# eight boots of entry 14 @char under TCG at one processor were read as tests
+# that stopped, and four as passes, every one of them having lost bytes: what
+# they held was never read, by the scan for unexplained lines or by a pair.
+klog_losses() {
+	awk -f "$REPO/scripts/klog-losses.awk" "${RAWLOG:-$LOG}"
+}
+# Said beside a failure that is a line which never arrived, and replacing
+# nothing: a loss somewhere does not prove that the line waited for was in it,
+# as a line in pieces does not (#578).
+klog_loss_context() {
+	_losses=$(klog_losses)
+	[ -n "$_losses" ] || return 0
+	echo "          the kernel's log lost bytes on the way to the wire -- the line"
+	echo "          waited for may have been among them (#1018, #762):"
+	printf '%s\n' "$_losses" | sed 's/^/            line /'
+}
+
 verdict() {
 # 🔑 #757: JUDGED ON THE CONSOLE AS ITS WRITERS WROTE IT.  The kernel no longer
 # splices a line: a writer that prints into another writer's open line closes
@@ -508,6 +529,8 @@ missing_line_context() {
 		echo "          programs' output (#578, #544):"
 		printf '%s\n' "$_garbled" | sed 's/^/            /'
 	fi
+	# #1018: or it never reached the wire at all.
+	klog_loss_context
 }
 
 # 🔴 THE DISK CONTROLLERS ON THE BOARD MUST HAVE ATTACHED (#591).
@@ -2361,6 +2384,10 @@ if [ "$CUT_SHORT" = 1 ]; then
 		echo "          pieces (#578, #544):"
 		printf '%s\n' "$_garbled" | sed 's/^/            /'
 	fi
+	# #1018: and a line in bytes the kernel's log lost never comes at all --
+	# on 29/11 this waited its 1200 s for two counts that were among them,
+	# the machine idle.
+	klog_loss_context
 	echo "  log: ${RAWLOG:-$LOG}"
 	exit 1
 fi
