@@ -1687,6 +1687,11 @@ qemu_end() {	# PID: this script's qemu, sent TERM, waited for, killed if it stay
 	wait "$1" 2>/dev/null || true
 }
 give_back() {
+	# #1040: the monitor's socket and the file its answer came back through,
+	# named by this script's PID, so no other run's.  Unlinked while qemu
+	# may still hold the socket open, which takes nothing from it.
+	[ -z "${QMP_SOCK:-}" ] || rm -f "$QMP_SOCK" "$LOG.qemu-pci"
+
 	# Before the line that sets QPID, the qemu just started is $!, the only
 	# job this script has put in the background by then: the wait's own
 	# (waited(), #801) all come after it.  Asked all the same whether
@@ -1710,9 +1715,6 @@ give_back() {
 		echo "run-x86_64.sh: the lock was not this run's any more when it ended ($LOCK): left as it is" >&2
 	fi
 	LOCK_ID=""
-	# #1040: the monitor's socket and the file its answer came back through,
-	# named by this script's PID, so no other run's.
-	[ -z "${QMP_SOCK:-}" ] || rm -f "$QMP_SOCK" "$LOG.qemu-pci"
 }
 stopped_by() {
 	trap - EXIT
