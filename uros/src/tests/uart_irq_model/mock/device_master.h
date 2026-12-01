@@ -6,7 +6,8 @@
 /*
  * NOT the MIG header: the five device-master routines uart.c calls, with the
  * signatures MIG generates from device_master.defs, answered by the model of
- * the 16550 in uart_irq_model.c (#1034).
+ * the 16550 in uart_irq_model.c (#1034), and by the model of the 8042 in
+ * ps2_mouse_model.c for the ones ps2_mouse.c calls (#1042).
  */
 #ifndef _UART_IRQ_MODEL_DEVICE_MASTER_H_
 #define _UART_IRQ_MODEL_DEVICE_MASTER_H_

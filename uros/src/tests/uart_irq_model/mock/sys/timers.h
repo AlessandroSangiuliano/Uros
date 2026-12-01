@@ -4,7 +4,7 @@
  */
 
 /* NOT sa_mach's <sys/timers.h>: the build machine's struct timespec and the
- * model's clock, for uart_irq_model (#1034). */
+ * model's clock, for uart_irq_model (#1034) and ps2_mouse_model (#1042). */
 #ifndef _UART_IRQ_MODEL_TIMERS_H_
 #define _UART_IRQ_MODEL_TIMERS_H_
 

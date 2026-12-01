@@ -4,8 +4,9 @@
  */
 
 /*
- * NOT MACH.  The few Mach types, constants and calls uart.c and
- * char_module_abi.h name, for uart_irq_model on the build machine (#1034).
+ * NOT MACH.  The few Mach types, constants and calls uart.c, ps2_mouse.c and
+ * char_module_abi.h name, for uart_irq_model (#1034) and ps2_mouse_model
+ * (#1042) on the build machine.
  * The values are Mach's where uart.c compares them; the calls are the
  * model's, in uart_irq_model.c.
  */
