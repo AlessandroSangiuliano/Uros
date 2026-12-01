@@ -385,7 +385,7 @@ case_lost_byte(int dx, int dy, int hole, int pause)
 				feed(p, &b[k], 1);
 		model_ms += 10;			/* 100 packets a second */
 		if (i == 5 && pause)
-			model_ms += 1000;	/* the mouse at rest */
+			model_ms += 3000;	/* the mouse at rest, past PS2_STALE_MS */
 	}
 	/* The packets read as sent: 3 before the hole, and after it. */
 	for (i = 0; i < ev_n; i++) {

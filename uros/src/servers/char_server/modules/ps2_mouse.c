@@ -75,9 +75,16 @@
 #define PS2_SYNC_MASK		0xC8
 #define PS2_SYNC		0x08
 
-/* #1042: how long the rest of a packet may be waited for (Linux's psmouse
- * waits HZ/2 before "throwing N bytes away"). */
-#define PS2_STALE_MS		500u
+/*
+ * #1042: how long the rest of a packet may be waited for.  Linux's psmouse
+ * waits HZ/2 before "throwing N bytes away", from an interrupt handler.
+ * Here the handler is a message on char_server's one dispatch thread,
+ * behind every other device's: under TCG on 01/12 the read of the bytes
+ * after a packet's first took 0 ms in the median and 6 at most, in 300,
+ * and one fourth byte came more than 500 ms after the other three and was
+ * thrown away with them.  A mouse at rest for 2 s still ends a misread.
+ */
+#define PS2_STALE_MS		2000u
 
 /* ============================================================
  * Reaching the controller (#1057).
@@ -361,7 +368,7 @@ ps2_mouse_irq_handler(void *arg)
 #endif
 
 		/*
-		 * #1042: a packet left partial for half a second is dropped,
+		 * #1042: a packet left partial for PS2_STALE_MS is dropped,
 		 * as Linux's psmouse drops one.  The bytes of a packet come
 		 * together, and a reader that lost one and took a later
 		 * packet's for the rest leaves a packet partial at the
