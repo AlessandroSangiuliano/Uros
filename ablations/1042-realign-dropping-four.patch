@@ -7,10 +7,10 @@ Accel: tcg
 Note: a host test: nothing is booted, the build answers the same every time, so one run of each arm is the question, and the accelerator does not enter
 
 diff --git a/uros/src/servers/char_server/modules/ps2_mouse.c b/uros/src/servers/char_server/modules/ps2_mouse.c
-index 51817b0e..8c8af35f 100644
+index b7d46c72..acab1f02 100644
 --- a/uros/src/servers/char_server/modules/ps2_mouse.c
 +++ b/uros/src/servers/char_server/modules/ps2_mouse.c
-@@ -281,8 +281,11 @@ ps2_mouse_handle_packet(struct ps2_mouse_priv *p)
+@@ -288,8 +288,11 @@ ps2_mouse_handle_packet(struct ps2_mouse_priv *p)
  	char_mouse_event_t ev;
  	uint8_t b0 = p->buf[0];
  
@@ -24,7 +24,7 @@ index 51817b0e..8c8af35f 100644
  	memset(&ev, 0, sizeof(ev));
  	ev.dx = motion(p->buf[1], b0 & 0x10);
  	ev.dy = motion(p->buf[2], b0 & 0x20);
-@@ -311,23 +314,6 @@ ps2_mouse_handle_packet(struct ps2_mouse_priv *p)
+@@ -318,23 +321,6 @@ ps2_mouse_handle_packet(struct ps2_mouse_priv *p)
  	ps2_mouse_fanout(p, &ev);
  }
  
@@ -48,7 +48,7 @@ index 51817b0e..8c8af35f 100644
  /* ============================================================
   * IRQ handler — drains AUX bytes from the 8042 OBF queue.
   *
-@@ -347,8 +333,6 @@ ps2_mouse_irq_handler(void *arg)
+@@ -354,8 +340,6 @@ ps2_mouse_irq_handler(void *arg)
  	for (budget = 0; budget < 32u; budget++) {
  		uint8_t status = mouse_in(PS2_STATUS);
  		uint8_t b;
@@ -57,12 +57,12 @@ index 51817b0e..8c8af35f 100644
  
  		if ((status & PS2_STAT_OBF) == 0)
  			break;
-@@ -360,41 +344,6 @@ ps2_mouse_irq_handler(void *arg)
+@@ -367,41 +351,6 @@ ps2_mouse_irq_handler(void *arg)
  		printf("ps2_mouse: rx 0x%02x\n", (unsigned)b);
  #endif
  
 -		/*
--		 * #1042: a packet left partial for half a second is dropped,
+-		 * #1042: a packet left partial for PS2_STALE_MS is dropped,
 -		 * as Linux's psmouse drops one.  The bytes of a packet come
 -		 * together, and a reader that lost one and took a later
 -		 * packet's for the rest leaves a packet partial at the
