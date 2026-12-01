@@ -69,8 +69,10 @@
  *
  * Through the kernel, as ps2.c does and uart.so has since #599: an
  * `in' of the module's own is a general protection on x86-64, where
- * ring 3 has no I/O privilege, and it ended char_server.  A refused
- * access reads as an absent controller, 0xFF, and is said once.
+ * ring 3 has no I/O privilege, and it ended char_server.  A refusal is
+ * said once, and read as ps2.c reads one: a status with nothing waiting,
+ * 0x00 -- 0xFF said a byte was waiting, and after ps2.so gave the ports
+ * back this handler made packets of 0xFF -- and data of 0xFF.
  * ============================================================ */
 
 static unsigned int	mouse_rpc_refusals;
@@ -94,7 +96,7 @@ mouse_in(uint16_t port)
 				 1, &v);
 	if (kr != KERN_SUCCESS) {
 		mouse_rpc_refused("read", port, kr);
-		return 0xFFu;
+		return port == PS2_STATUS ? 0x00u : 0xFFu;
 	}
 	return (uint8_t)v;
 }

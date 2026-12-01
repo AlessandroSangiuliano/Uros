@@ -67,8 +67,12 @@
  * on i386 it went through the `iopl' device, which grants the ports
  * to whoever opens it, claim or not.
  *
- * A refused access reads as an absent controller, 0xFF on every
- * port, and is said once.
+ * A refused access is said once.  A refused read of the status answers
+ * that nothing is waiting and the input buffer is empty, 0x00, so no
+ * handler reads on and a wait for an answer runs out; 0xFF, an absent
+ * chip's floating bus, would have said a byte was waiting, and the
+ * handlers took 0xFF after 0xFF for data.  A refused read of the data
+ * answers 0xFF.
  * ============================================================ */
 
 static unsigned int	ps2_rpc_refusals;
@@ -92,7 +96,7 @@ ps2_in(uint16_t port)
 				 1, &v);
 	if (kr != KERN_SUCCESS) {
 		ps2_rpc_refused("read", port, kr);
-		return 0xFFu;
+		return port == PS2_STATUS ? 0x00u : 0xFFu;
 	}
 	return (uint8_t)v;
 }
