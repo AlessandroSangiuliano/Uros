@@ -623,6 +623,32 @@ harness_ended() {	# log-of-the-harness
 	grep -aqE '(passed|NOT SEEN WHOLE): reached the end, nothing unexplained' "$1"
 }
 
+# #1018: what the kernel's log lost on the way to the wire, from every line
+# scripts/klog-losses.awk lists: "N bytes in K places", "at least N" where a
+# line it lists gives no count -- it lists a loss said in any shape -- and
+# "bytes in K places" where none does; nothing for a log that lost none.
+klog_lost() {	# full-log
+	awk -f "$HERE/scripts/klog-losses.awk" "$1" | awk '
+		{ places++ }
+		match($0, /is missing (up to )?[0-9]+ bytes here/) {
+			t = substr($0, RSTART, RLENGTH)
+			gsub(/[^0-9]/, "", t)
+			bytes += t
+			counted++
+		}
+		END {
+			if (!places)
+				exit
+			p = places == 1 ? " place" : " places"
+			if (!counted)
+				print "bytes in " places p
+			else if (counted < places)
+				print "at least " bytes " bytes in " places p
+			else
+				print bytes " bytes in " places p
+		}'
+}
+
 # #779: a question one processor cannot pose.  There the test says NOT ASKED
 # -- alone, no other processor to pose it with -- and the boot goes on, so the
 # verdict is the harness's and NOT ASKED, counted with the other questions not
@@ -1180,10 +1206,9 @@ for boot in "${PLAN[@]}"; do
 		# #1018: where the kernel's log lost bytes on the way to the wire,
 		# as the harness reads it: said in the note whatever the verdict,
 		# and the boot counted, passed or failed.
-		lost=$(awk -f "$HERE/scripts/klog-losses.awk" "$f" |
-			sed -n 's/.*is missing \(up to \)\{0,1\}\([0-9]*\) bytes here.*/\2/p' |
-			awk '{ s += $1; n++ } END { if (n) print s " bytes in " n (n == 1 ? " place" : " places") }')
+		lost=$(klog_lost "$f")
 		lost_said=${lost:+"the kernel's log lost $lost on the way to the wire #1018"}
+		unseen_said="the kernel's log lost bytes on the way to the wire #1018"
 		lost_as=""
 		if ! judge "$e" "$v" "$h" "$f" "$a" "$n"; then
 			verdict_line "$e" "$a" "$n" "$shown" WRONG "$v${NOTE:+: $NOTE}${lost_said:+; $lost_said}" "$h"
@@ -1211,19 +1236,17 @@ for boot in "${PLAN[@]}"; do
 				CAMEBACK=$((CAMEBACK + 1))
 				CAMEBACK_WHERE="$CAMEBACK_WHERE, entry $e $a -smp $n"
 			fi
-			# #1018: passed on the harness's NOT SEEN WHOLE, said so
+			# #1018: passed on the harness's NOT SEEN WHOLE -- its own
+			# word, whatever this reading of the log counted -- said
 			# after the note, whose NOT ASKED is read off its start.
-			case $lost in
-			"")	;;
-			*)	if grep -aq 'NOT SEEN WHOLE: reached the end' "$h"; then
-					NOTE="${NOTE:+$NOTE; }NOT SEEN WHOLE: $lost_said"
-					UNSEEN=$((UNSEEN + 1))
-					lost_as="not seen whole"
-				else
-					NOTE="${NOTE:+$NOTE; }$lost_said"
-					lost_as="as it should be"
-				fi ;;
-			esac
+			if grep -aq 'NOT SEEN WHOLE: reached the end' "$h"; then
+				NOTE="${NOTE:+$NOTE; }NOT SEEN WHOLE: ${lost_said:-$unseen_said}"
+				UNSEEN=$((UNSEEN + 1))
+				lost_as="not seen whole"
+			elif [ -n "$lost" ]; then
+				NOTE="${NOTE:+$NOTE; }$lost_said"
+				lost_as="as it should be"
+			fi
 			verdict_line "$e" "$a" "$n" "$shown" "as it should be" "$v${NOTE:+: $NOTE}"
 			case $NOTE in
 			"NOT ASKED"*)
@@ -1231,7 +1254,12 @@ for boot in "${PLAN[@]}"; do
 				UNASKED_WHERE="$UNASKED_WHERE, entry $e $a -smp $n" ;;
 			esac
 		fi
-		if [ -n "$lost" ]; then
+		if [ -n "$lost" ] || [ "$lost_as" = "not seen whole" ]; then
+			# A boot not asked and not seen whole is counted in both,
+			# and said so here.
+			case $NOTE in
+			"NOT ASKED"*) lost_as="$lost_as, and among the not asked" ;;
+			esac
 			LOST=$((LOST + 1))
 			LOST_WHERE="$LOST_WHERE, entry $e $a -smp $n${shown:+ ($shown)} $lost_as"
 		fi
