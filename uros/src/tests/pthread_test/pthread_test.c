@@ -3725,6 +3725,17 @@ usleep_measured(const char *name)
 	}
 	slept_us = t1 - t0;
 	slept_s = t3 - t2;
+	/* Said at once: with sleeps that do not wait, the abort below finds
+	 * its thread gone, and would say only that. */
+	if (slept_us < 200000ULL || slept_s < 1000000ULL) {
+		snprintf(buf, sizeof(buf), "usleep(200000) lasted %llu us and sleep(1) "
+			 "%llu us by the monotonic clock: %s returned before the time "
+			 "it was asked", slept_us, slept_s,
+			 slept_us < 200000ULL ?
+			 (slept_s < 1000000ULL ? "each" : "usleep()") : "sleep()");
+		test_fail(name, buf);
+		return;
+	}
 
 	/*
 	 * The aborted one: the sleeper is in its receive once it has said so
@@ -3754,7 +3765,7 @@ usleep_measured(const char *name)
 	slept_ab = us_sleeper_t1 - us_sleeper_t0;
 	at = ta - us_sleeper_t0;
 
-	if (slept_us >= 200000ULL && slept_s >= 1000000ULL && slept_ab >= 1000000ULL) {
+	if (slept_ab >= 1000000ULL) {
 		snprintf(buf, sizeof(buf), "usleep(200000) lasted %llu us, sleep(1) %llu us, "
 			 "and usleep(1000000) aborted at %llu us %llu us, by the monotonic "
 			 "clock: each at least what it was asked (#1013)",
@@ -3763,11 +3774,8 @@ usleep_measured(const char *name)
 	} else {
 		snprintf(buf, sizeof(buf), "usleep(200000) lasted %llu us, sleep(1) %llu us, "
 			 "and usleep(1000000) aborted at %llu us %llu us, by the monotonic "
-			 "clock: %s%s%s returned before the time it was asked",
-			 slept_us, slept_s, at, slept_ab,
-			 slept_us < 200000ULL ? "usleep(200000) " : "",
-			 slept_s < 1000000ULL ? "sleep(1) " : "",
-			 slept_ab < 1000000ULL ? "the aborted usleep(1000000) " : "");
+			 "clock: the aborted usleep(1000000) returned before the time it "
+			 "was asked", slept_us, slept_s, at, slept_ab);
 		test_fail(name, buf);
 	}
 }
