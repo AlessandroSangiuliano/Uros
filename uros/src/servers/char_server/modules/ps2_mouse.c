@@ -36,6 +36,8 @@
 #include <char/char_module_abi.h>
 #include <char/char_types.h>
 
+#include "device_master.h"	/* device_io_port_read/write (#1057) */
+
 /* ============================================================
  * 8042 controller registers and commands (mirror ps2.c)
  * ============================================================ */
@@ -63,19 +65,49 @@
 #define MOUSE_IRQ		12u
 
 /* ============================================================
- * Inline port I/O.
+ * Reaching the controller (#1057).
+ *
+ * Through the kernel, as ps2.c does and uart.so has since #599: an
+ * `in' of the module's own is a general protection on x86-64, where
+ * ring 3 has no I/O privilege, and it ended char_server.  A refused
+ * access reads as an absent controller, 0xFF, and is said once.
  * ============================================================ */
 
-static inline uint8_t inb(uint16_t port)
+static unsigned int	mouse_rpc_refusals;
+
+static void
+mouse_rpc_refused(const char *what, uint16_t port, kern_return_t kr)
 {
-	uint8_t v;
-	__asm__ __volatile__ ("inb %1, %0" : "=a"(v) : "Nd"(port));
-	return v;
+	if (mouse_rpc_refusals++ == 0)
+		printf("ps2_mouse: %s of 0x%x refused by the kernel (kr=%d) -- "
+		       "the 8042 reads as absent from here on (#1057)\n",
+		       what, (unsigned)port, (int)kr);
 }
 
-static inline void outb(uint16_t port, uint8_t v)
+static uint8_t
+mouse_in(uint16_t port)
 {
-	__asm__ __volatile__ ("outb %0, %1" : : "a"(v), "Nd"(port));
+	natural_t	v = 0xFFu;
+	kern_return_t	kr;
+
+	kr = device_io_port_read(char_core_device_port(), (natural_t)port,
+				 1, &v);
+	if (kr != KERN_SUCCESS) {
+		mouse_rpc_refused("read", port, kr);
+		return 0xFFu;
+	}
+	return (uint8_t)v;
+}
+
+static void
+mouse_out(uint16_t port, uint8_t v)
+{
+	kern_return_t	kr;
+
+	kr = device_io_port_write(char_core_device_port(), (natural_t)port,
+				  1, (natural_t)v);
+	if (kr != KERN_SUCCESS)
+		mouse_rpc_refused("write", port, kr);
 }
 
 /* ============================================================
@@ -87,7 +119,7 @@ wait_input_empty(void)
 {
 	unsigned int spins;
 	for (spins = 0; spins < 100000u; spins++)
-		if ((inb(PS2_STATUS) & PS2_STAT_IBF) == 0)
+		if ((mouse_in(PS2_STATUS) & PS2_STAT_IBF) == 0)
 			return 0;
 	return -1;
 }
@@ -97,7 +129,7 @@ wait_output_full(void)
 {
 	unsigned int spins;
 	for (spins = 0; spins < 100000u; spins++)
-		if (inb(PS2_STATUS) & PS2_STAT_OBF)
+		if (mouse_in(PS2_STATUS) & PS2_STAT_OBF)
 			return 0;
 	return -1;
 }
@@ -107,7 +139,7 @@ ctrl_send_cmd(uint8_t cmd)
 {
 	if (wait_input_empty() < 0)
 		return -1;
-	outb(PS2_CMD, cmd);
+	mouse_out(PS2_CMD, cmd);
 	return 0;
 }
 
@@ -116,7 +148,7 @@ ctrl_send_data(uint8_t data)
 {
 	if (wait_input_empty() < 0)
 		return -1;
-	outb(PS2_DATA, data);
+	mouse_out(PS2_DATA, data);
 	return 0;
 }
 
@@ -131,7 +163,7 @@ mouse_write_byte(uint8_t b)
 		return -1;
 	if (wait_output_full() < 0)
 		return -1;
-	resp = inb(PS2_DATA);
+	resp = mouse_in(PS2_DATA);
 	return (resp == MOUSE_ACK) ? 0 : -1;
 }
 
@@ -284,7 +316,7 @@ ps2_mouse_irq_handler(void *arg)
 	unsigned int budget;
 
 	for (budget = 0; budget < 32u; budget++) {
-		uint8_t status = inb(PS2_STATUS);
+		uint8_t status = mouse_in(PS2_STATUS);
 		uint8_t b;
 
 		if ((status & PS2_STAT_OBF) == 0)
@@ -292,7 +324,7 @@ ps2_mouse_irq_handler(void *arg)
 		if ((status & PS2_STAT_AUX) == 0)
 			break;	/* leave KBD byte for ps2.so */
 
-		b = inb(PS2_DATA);
+		b = mouse_in(PS2_DATA);
 #ifdef PS2_MOUSE_DEBUG_TRACE
 		printf("ps2_mouse: rx 0x%02x\n", (unsigned)b);
 #endif
@@ -342,7 +374,7 @@ mouse_try_intellimouse_knock(void)
 		return -1;
 	if (wait_output_full() < 0)
 		return -1;
-	id = inb(PS2_DATA);
+	id = mouse_in(PS2_DATA);
 	return (id == 0x03 || id == 0x04) ? 1 : 0;
 }
 
@@ -365,7 +397,7 @@ ps2_mouse_attach(void *priv)
 		printf("ps2_mouse: read cfg failed\n");
 		return -1;
 	}
-	cfg = inb(PS2_DATA);
+	cfg = mouse_in(PS2_DATA);
 	cfg |=  0x02;	/* enable IRQ 12 */
 	cfg &= ~0x20;	/* clear aux clock disable */
 	if (ctrl_send_cmd(PS2_CMD_WRITE_CFG) < 0 ||
