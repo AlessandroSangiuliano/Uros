@@ -1,0 +1,50 @@
+Kind: widen
+Issue: #936
+Holds open: a boot with no process server, for musl_test [12]'s fork alone: posix_fork() takes the process for one with no port to proc_server.  On a good tree fork() answers ENOSYS, and [12] says NOT ASKED
+Run: --entry 14 600 -smp 1
+Premise: libposix: fork\(\) refused: this process has no port to proc_server
+
+diff --git a/uros/src/lib/libposix-uros/posix_fork.c b/uros/src/lib/libposix-uros/posix_fork.c
+index dde4b9066..b671decb2 100644
+--- a/uros/src/lib/libposix-uros/posix_fork.c
++++ b/uros/src/lib/libposix-uros/posix_fork.c
+@@ -130,6 +130,9 @@ static unsigned int __uros_fork_saved_tp;
+ 
+ extern void mach_print(const char *);
+ 
++/* #936's fourth box: musl_test [12] asks for its fork to be refused. */
++int __uros_fork_probe;
++
+ /*
+  * #936: every step that can refuse a fork answers EAGAIN -- all but the
+  * first, a process with no port to proc_server, which is ENOSYS -- so errno
+@@ -219,7 +222,8 @@ __uros_fork(void)
+      * is made; every refusal after this one is EAGAIN.  musl_test reads the
+      * difference: a refused fork is NOT ASKED there only for ENOSYS.
+      */
+-    if (__uros_proc_port == MACH_PORT_NULL) {
++    if (__uros_fork_probe || __uros_proc_port == MACH_PORT_NULL) {
++        __uros_fork_probe = 0;	/* 936 widen */
+         fork_refused("this process has no port to proc_server");
+         return -ENOSYS;
+     }
+diff --git a/uros/src/tests/musl_test/musl_test.c b/uros/src/tests/musl_test/musl_test.c
+index 785c09bb1..2f10c9d5f 100644
+--- a/uros/src/tests/musl_test/musl_test.c
++++ b/uros/src/tests/musl_test/musl_test.c
+@@ -755,12 +755,15 @@ arm_jump(void)
+  */
+ static int	fork_word = 7;
+ 
++extern int __uros_fork_probe;	/* #936's fourth box */
++
+ static void
+ arm_fork(void)
+ {
+ 	pid_t	pid, got;
+ 	int	status = 0;
+ 
++	__uros_fork_probe = 1;
+ 	pid = fork();
+ 	if (pid < 0) {
+ 		fork_refused(12, errno);
