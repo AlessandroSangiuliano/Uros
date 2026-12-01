@@ -131,10 +131,11 @@ static unsigned int __uros_fork_saved_tp;
 extern void mach_print(const char *);
 
 /*
- * #936: every step that can refuse a fork answers EAGAIN, so errno cannot
- * tell them apart, and a fork refused once in thousands of boots leaves
- * nothing else to go on.  So the step that refused says so, with what it
- * answered, on a line of its own.  mach_print reaches the log whatever state
+ * #936: every step that can refuse a fork answers EAGAIN -- all but the
+ * first, a process with no port to proc_server, which is ENOSYS -- so errno
+ * cannot tell them apart, and a fork refused once in thousands of boots
+ * leaves nothing else to go on.  So the step that refused says so, with what
+ * it answered, on a line of its own.  mach_print reaches the log whatever state
  * stdio is in, and needs no port.  The format attribute has -Wall check each
  * call's arguments against its format.
  */
@@ -209,7 +210,21 @@ __uros_fork(void)
 {
     uros_fork_state_t state = {0};
     kern_return_t kr;
-    int magic = __uros_capture_state(&state);
+    int magic;
+
+    /*
+     * #936: with no port to proc_server, no fork can be made on this boot
+     * at all: ENOSYS, as execve() answers with no exec_server, and not
+     * EAGAIN, which says another try may go through.  Asked before anything
+     * is made; every refusal after this one is EAGAIN.  musl_test reads the
+     * difference: a refused fork is NOT ASKED there only for ENOSYS.
+     */
+    if (__uros_proc_port == MACH_PORT_NULL) {
+        fork_refused("this process has no port to proc_server");
+        return -ENOSYS;
+    }
+
+    magic = __uros_capture_state(&state);
 
     /* ===== Child path ============================================ */
     if (magic == (int)UROS_FORK_MARKER) {
@@ -337,34 +352,30 @@ __uros_fork(void)
      */
     proc_pid_t  new_pid = 0;
     int         prc     = PROC_ERR_INVAL;
-    if (__uros_proc_port == MACH_PORT_NULL) {
-        fork_refused("this process has no port to proc_server");
+    char        cmd[128] = "forked";
+    mach_port_t proc_task = MACH_PORT_NULL;
+    /* #927: by the child's reduced port, never its task port. */
+    kr = __uros_process_port(child_task, &proc_task);
+    if (kr != KERN_SUCCESS) {
+        fork_refused("the child's process port answered %s (0x%08x)",
+                     mach_error_string(kr), (unsigned)kr);
     } else {
-        char cmd[128] = "forked";
-        mach_port_t proc_task = MACH_PORT_NULL;
-        /* #927: by the child's reduced port, never its task port. */
-        kr = __uros_process_port(child_task, &proc_task);
+        /*
+         * #936: the message's own answer too.  When it is not
+         * KERN_SUCCESS, MIG wrote neither new_pid nor prc, and
+         * proc_server may have registered the child all the same.
+         */
+        kr = proc_register(__uros_proc_port, __uros_my_pid,
+                           proc_task, cmd, &new_pid, &prc);
+        (void)mach_port_deallocate(mach_task_self(), proc_task);
         if (kr != KERN_SUCCESS) {
-            fork_refused("the child's process port answered %s (0x%08x)",
+            fork_refused("proc_register() answered %s (0x%08x)",
                          mach_error_string(kr), (unsigned)kr);
-        } else {
-            /*
-             * #936: the message's own answer too.  When it is not
-             * KERN_SUCCESS, MIG wrote neither new_pid nor prc, and
-             * proc_server may have registered the child all the same.
-             */
-            kr = proc_register(__uros_proc_port, __uros_my_pid,
-                               proc_task, cmd, &new_pid, &prc);
-            (void)mach_port_deallocate(mach_task_self(), proc_task);
-            if (kr != KERN_SUCCESS) {
-                fork_refused("proc_register() answered %s (0x%08x)",
-                             mach_error_string(kr), (unsigned)kr);
-                prc = PROC_ERR_INVAL;
-                new_pid = 0;
-            } else if (prc != PROC_OK || new_pid == 0) {
-                fork_refused("proc_register() answered result %d and "
-                             "pid %u", prc, (unsigned)new_pid);
-            }
+            prc = PROC_ERR_INVAL;
+            new_pid = 0;
+        } else if (prc != PROC_OK || new_pid == 0) {
+            fork_refused("proc_register() answered result %d and "
+                         "pid %u", prc, (unsigned)new_pid);
         }
     }
 
