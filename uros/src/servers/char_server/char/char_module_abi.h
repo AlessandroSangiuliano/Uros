@@ -215,6 +215,17 @@ extern int char_core_irq_again(uint32_t irq);
 extern mach_port_t char_core_device_port(void);
 
 /*
+ * #1057: claim a legacy port range that another module may reach too, and
+ * give it back.  The first claim of a range asks the kernel, and *stood_back
+ * says whether the kernel's own reader of it let it go (#599); a claim of the
+ * same range again counts one more holder, and the kernel's claim ends with
+ * the last unclaim.  The 8042's two modules share 0x60 and 0x64 this way.
+ */
+extern kern_return_t char_core_io_claim(unsigned int port, unsigned int count,
+					int *stood_back);
+extern void char_core_io_unclaim(unsigned int port, unsigned int count);
+
+/*
  * A tty module tells core what the kernel answered when it claimed its
  * port (#497): 1 if the kernel's console stepped back and the wire is this
  * server's alone, 0 if the kernel still writes it.  Core starts the klog
