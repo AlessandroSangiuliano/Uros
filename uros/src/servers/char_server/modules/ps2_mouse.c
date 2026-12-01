@@ -256,18 +256,21 @@ ps2_mouse_fanout(struct ps2_mouse_priv *p, const char_mouse_event_t *ev)
  * Packet decoding.
  *
  * Byte 0:  Y_OVF | X_OVF | Y_SIGN | X_SIGN | 1 | MIDDLE | RIGHT | LEFT
- * Byte 1:  X delta (signed via byte 0 X_SIGN bit)
- * Byte 2:  Y delta (signed via byte 0 Y_SIGN bit)
+ * Byte 1:  X delta, its low 8 bits; the 9th, the sign, is byte 0's X_SIGN
+ * Byte 2:  Y delta, its low 8 bits; the 9th, the sign, is byte 0's Y_SIGN
  * Byte 3:  Z delta (IntelliMouse only — 8-bit signed wheel)
  * ============================================================ */
 
+/*
+ * #1042: a motion of 9 bits, -256 to 255.  It was read as the low byte's
+ * int8_t, the sign in byte 0 ignored as "redundant": +200 is 0xC8 with the
+ * sign clear, and read -56.  qemu clamps to +-127 (ps2_mouse_send_packet()),
+ * so only a fast hand on hardware ever showed it.
+ */
 static int32_t
-sign_extend(uint8_t v, int sign_bit)
+motion(uint8_t low, int negative)
 {
-	int32_t s = (int32_t)(int8_t)v;
-	(void)sign_bit;	/* byte 0 sign bits are redundant with the high
-			 * bit of byte 1/2 once interpreted as int8_t */
-	return s;
+	return (int32_t)low - (negative ? 256 : 0);
 }
 
 static void
@@ -279,8 +282,8 @@ ps2_mouse_handle_packet(struct ps2_mouse_priv *p)
 	/* #1042: b0 can start a packet, or the handler would not have
 	 * collected the bytes behind it. */
 	memset(&ev, 0, sizeof(ev));
-	ev.dx = sign_extend(p->buf[1], b0 & 0x10);
-	ev.dy = sign_extend(p->buf[2], b0 & 0x20);
+	ev.dx = motion(p->buf[1], b0 & 0x10);
+	ev.dy = motion(p->buf[2], b0 & 0x20);
 	/* PS/2 reports +Y = up; flip to match screen convention. */
 	ev.dy = -ev.dy;
 
