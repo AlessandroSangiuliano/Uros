@@ -1166,7 +1166,7 @@ if wanted klogloss; then
 			--entry "$ENTRY" 120 > "$OUT/klogloss.out" 2>&1
 		rc=$?
 		[ $rc = 0 ] && grep -q '^  passed: reached the end, nothing unexplained' "$OUT/klogloss.out" && break
-		why=$(grep -m1 -A1 '^  FAILED' "$OUT/klogloss.out" | tr -s ' ' | tr '\n' ' ')
+		why=$(grep -m1 -A1 -e '^  FAILED' -e '^  NOT SEEN WHOLE' "$OUT/klogloss.out" | tr -s ' ' | tr '\n' ' ')
 		failed_why="$failed_why${failed_why:+; }boot $tries: exit $rc, ${why:-no verdict}"
 		cp "$OUT/klogloss.out" "$OUT/klogloss-$tries.out" 2>/dev/null
 		rc=1
