@@ -1,0 +1,22 @@
+Kind: ablation
+Issue: #1042
+Takes out: the test of the byte that comes after the wait -- a partial packet is dropped on the wait alone, and a slow byte of a packet whose others are there, a wheel of 0x00 read late, costs the packet, as it did under TCG at 423c5819
+Script: scripts/ps2-mouse-model.sh
+Expect: ps2_mouse_model: \[5\] \(4, 8\), byte [1-3] of a packet 3 s late: 11 events
+Accel: tcg
+Note: a host test: nothing is booted, the build answers the same every time, so one run of each arm is the question, and the accelerator does not enter
+
+diff --git a/uros/src/servers/char_server/modules/ps2_mouse.c b/uros/src/servers/char_server/modules/ps2_mouse.c
+index cae98046..2678bb9d 100644
+--- a/uros/src/servers/char_server/modules/ps2_mouse.c
++++ b/uros/src/servers/char_server/modules/ps2_mouse.c
+@@ -386,8 +386,7 @@ ps2_mouse_irq_handler(void *arg)
+ 		 */
+ 		clocked = mouse_ms(&now) == 0;
+ 		if (p->buf_n > 0 && clocked && p->last_clocked &&
+-		    (uint32_t)(now - p->last_ms) > PS2_STALE_MS &&
+-		    (b & PS2_SYNC_MASK) == PS2_SYNC) {
++		    (uint32_t)(now - p->last_ms) > PS2_STALE_MS) {
+ 			if (p->stale++ == 0)
+ 				printf("ps2_mouse: a packet's first %u bytes "
+ 				       "waited past %u ms for the rest; dropped "
