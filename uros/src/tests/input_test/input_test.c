@@ -249,11 +249,15 @@ main(int argc, char **argv)
 		return 1;
 	}
 	found = find_devices(char_port, &kbd, &mouse);
+	if (found < 0) {
+		printf("input_test: WRONG -- char_server gave no list of its "
+		       "devices\n");
+		return 1;
+	}
 	if (found != 3) {
-		printf("input_test: WRONG -- char_server attached %s%s%s\n",
-		       found < 0 ? "nothing it would list" : "",
-		       found >= 0 && !(found & 1) ? "no keyboard " : "",
-		       found >= 0 && !(found & 2) ? "no mouse" : "");
+		printf("input_test: WRONG -- char_server attached %s%s\n",
+		       !(found & 1) ? "no keyboard " : "",
+		       !(found & 2) ? "no mouse" : "");
 		return 1;
 	}
 	if (capability(kbd, CHAR_CAP_KBD_READ, "KBD_READ", &ktok) < 0 ||
