@@ -1,0 +1,81 @@
+Kind: ablation
+Issue: #1057
+Over: 1057-widen-keyboard-gives-up.patch
+Takes out: the core's count of a port range's holders -- every claim and every give-back goes to the kernel, which keeps one claim per task and range, so ps2.so giving its claim back, as the widen has it, takes the 8042's ports from ps2_mouse.so, attached before it, and no move reaches input_test
+Script: scripts/ps2-input-x86_64.py
+Script: --apart
+Script: --rounds
+Script: 10
+Expect: ps2-input-x86_64: WRONG -- the mouse moved \(0, 0\)
+Note: asks a build configured with UROS_BUNDLE_PS2: UROS_ABLATE_REF_BUILD=<tree>/uros/build-x86_64-ps2
+
+diff --git a/uros/src/servers/char_server/core.c b/uros/src/servers/char_server/core.c
+index a633562b..3ef94392 100644
+--- a/uros/src/servers/char_server/core.c
++++ b/uros/src/servers/char_server/core.c
+@@ -408,59 +408,25 @@ char_core_device_port(void)
+  * Touched by the discovery loop alone, which attaches and detaches every
+  * module in turn (char_core_run_discovery()), so it takes no lock.
+  */
+-#define	CHAR_IO_SHARED_MAX	4u
+-
+-static struct {
+-	unsigned int	port, count, holders;
+-} io_shared[CHAR_IO_SHARED_MAX];
+-
+ kern_return_t
+ char_core_io_claim(unsigned int port, unsigned int count, int *stood_back)
+ {
+ 	natural_t	released = 0, klog_from = 0;
+-	unsigned int	i, free_slot = CHAR_IO_SHARED_MAX;
+ 	kern_return_t	kr;
+ 
+-	*stood_back = 0;
+-	for (i = 0; i < CHAR_IO_SHARED_MAX; i++) {
+-		if (io_shared[i].holders == 0) {
+-			if (free_slot == CHAR_IO_SHARED_MAX)
+-				free_slot = i;
+-			continue;
+-		}
+-		if (io_shared[i].port == port && io_shared[i].count == count) {
+-			io_shared[i].holders++;
+-			return KERN_SUCCESS;
+-		}
+-	}
+-	if (free_slot == CHAR_IO_SHARED_MAX)
+-		return KERN_RESOURCE_SHORTAGE;
+ 	kr = device_io_port_claim(irq_master_device, port, count, &released,
+ 				  &klog_from);
+-	if (kr != KERN_SUCCESS)
+-		return kr;
+-	io_shared[free_slot].port = port;
+-	io_shared[free_slot].count = count;
+-	io_shared[free_slot].holders = 1;
+-	*stood_back = released != 0;
+-	return KERN_SUCCESS;
++	*stood_back = kr == KERN_SUCCESS && released != 0;
++	return kr;
+ }
+ 
+ void
+ char_core_io_unclaim(unsigned int port, unsigned int count)
+ {
+-	unsigned int	i;
+-
+-	for (i = 0; i < CHAR_IO_SHARED_MAX; i++) {
+-		if (io_shared[i].holders == 0 || io_shared[i].port != port ||
+-		    io_shared[i].count != count)
+-			continue;
+-		printf("char: [widen] 0x%x given back by one of %u holders "
+-		       "(#1057)\n", port, io_shared[i].holders);
+-		if (--io_shared[i].holders == 0)
+-			(void)device_io_port_unclaim(irq_master_device, port);
+-		return;
+-	}
++	(void)count;
++	printf("char: [widen] 0x%x given back, and the kernel's claim with it "
++	       "(#1057)\n", port);
++	(void)device_io_port_unclaim(irq_master_device, port);
+ }
+ 
+ /*
