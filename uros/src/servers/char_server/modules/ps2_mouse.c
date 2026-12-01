@@ -199,21 +199,15 @@ static struct ps2_mouse_priv ps2_mouse_singleton;
  *
  * msgh_id 4300 sits outside the existing ranges (gpu 4000,
  * char_server RPCs 4100, ps2 keyboard 4200, IRQ notifications
- * >= 3000) so subscribers can route by id alone.
+ * >= 3000) so subscribers can route by id alone.  The id and the
+ * layout are char_module_abi.h's, where a subscriber reads them
+ * (#1057).
  * ============================================================ */
-
-#define CHAR_MOUSE_EVENT_MSGH_ID	4300
-
-typedef struct {
-	mach_msg_header_t	head;
-	NDR_record_t		ndr;
-	char_mouse_event_t	event;
-} ps2_mouse_event_msg_t;
 
 static void
 ps2_mouse_fanout(struct ps2_mouse_priv *p, const char_mouse_event_t *ev)
 {
-	ps2_mouse_event_msg_t msg;
+	char_mouse_event_msg_t msg;
 	unsigned int i;
 	mach_msg_return_t mr;
 

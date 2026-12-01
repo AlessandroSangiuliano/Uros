@@ -126,6 +126,20 @@ typedef struct char_kbd_event_msg {
 } char_kbd_event_msg_t;
 
 /*
+ * The mouse's fan-out message, its id and its layout, for the keyboard's
+ * reason above: ps2_mouse.so (#215) sends it to every subscriber of
+ * mouse_subscribe.  Both were private to ps2_mouse.c, so a subscriber
+ * outside it had to declare them again; the first is input_test (#1057).
+ */
+#define CHAR_MOUSE_EVENT_MSGH_ID	4300
+
+typedef struct char_mouse_event_msg {
+	mach_msg_header_t	head;
+	NDR_record_t		ndr;
+	char_mouse_event_t	event;
+} char_mouse_event_msg_t;
+
+/*
  * msgh_id proc_server stamps on the one-way message it sends to a
  * controlling-tty port when the owning session leader exits (#365).  A
  * ctty outlives the shell in char_server's device table until it learns
