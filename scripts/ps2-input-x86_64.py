@@ -204,7 +204,9 @@ def session(a, build):
             m = pattern.search(text)
             if m:
                 return m
-            for bad in (WRONG, DIED):
+            # char_server's end first: input_test may have reached it in
+            # time to be told nothing, and its WRONG is the consequence.
+            for bad in (DIED, WRONG):
                 w = bad.search(text)
                 if w:
                     return w
@@ -225,8 +227,10 @@ def session(a, build):
             print(f"ps2-input-x86_64: {m.group(0)}", file=sys.stderr)
             return 1
         if m.re is DIED:
+            w = WRONG.search(pump())
             print(f"ps2-input-x86_64: WRONG -- char_server ended before "
-                  f"input_test subscribed: {m.group(0)} (#1057)")
+                  f"input_test subscribed: {m.group(0)} (#1057)"
+                  + (f"; and {w.group(0)}" if w else ""))
             return 1
         mx, my = int(m.group(3)), int(m.group(4))
         print(f"ps2-input-x86_64: input_test subscribed to devices "
