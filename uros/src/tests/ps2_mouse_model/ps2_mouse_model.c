@@ -40,6 +40,9 @@
  *   [3] motions past +-127, both signs, on both axes: each read as itself;
  *   [4] a mouse that answers nothing: the attach fails, and port 2 and IRQ
  *       12 are off again; and the detach of one that attached turns them off.
+ *   [5] no byte lost, but one byte of a packet read 3 s late, at each place
+ *       after the first, among packets none of whose bytes but the first can
+ *       start one: every packet as sent -- a slow byte is not a lost one.
  */
 
 #include <stdarg.h>
@@ -463,6 +466,35 @@ case_ports(void)
 	     kbc.cfg, holders, holders == 1 ? "" : "s");
 }
 
+/* [5]: byte `late' of packet 3 of 12 read 3 s after the one before it. */
+static void
+case_slow_byte(int dx, int dy, int late)
+{
+	struct ps2_mouse_priv *p = fresh(1);
+	uint8_t b[4];
+	unsigned int i, k, good = 0;
+
+	if (ps2_mouse_attach(p) != 0) {
+		said(0, "[5] a mouse that answers did not attach");
+		return;
+	}
+	(void)ps2_mouse_subscribe(p, 77);
+	for (i = 0; i < 12; i++) {
+		packet(b, dx, dy);
+		for (k = 0; k < 4; k++) {
+			if (i == 3 && (int)k == late)
+				model_ms += 3000;	/* the handlers held up */
+			feed(p, &b[k], 1);
+		}
+		model_ms += 10;
+	}
+	for (i = 0; i < ev_n; i++)
+		if (event_is(i, dx, dy))
+			good++;
+	said(ev_n == 12 && good == 12, "[5] (%d, %d), byte %d of a packet 3 s late: %u "
+	     "events, %u as sent", dx, dy, late, ev_n, good);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -486,6 +518,8 @@ main(int argc, char **argv)
 	for (i = 0; i < sizeof(big) / sizeof(big[0]); i++)
 		case_motion(big[i][0], big[i][1]);
 	case_ports();
+	for (hole = 1; hole < 4; hole++)
+		case_slow_byte(4, 8, hole);
 	printf("ps2_mouse_model: %u of %u cases as they should be%s\n",
 	       cases - wrong, cases, wrong ? " -- WRONG (#1042)" : "");
 	return wrong ? 1 : 0;

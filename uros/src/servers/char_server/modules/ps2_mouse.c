@@ -375,10 +375,19 @@ ps2_mouse_irq_handler(void *arg)
 		 * mouse's next pause, so the first byte after the pause
 		 * starts a packet again.  The first byte's test below cannot
 		 * do it alone: a dy of +8 is 0x08, which passes it.
+		 *
+		 * And only when the byte that comes after the wait can start
+		 * a packet itself.  A byte that cannot was only slow, and
+		 * completes the packet waiting for it: under TCG on 01/12 a
+		 * fourth byte, a wheel of 0x00, came 2 s after the other
+		 * three, char_server's handlers held up, and the three were
+		 * thrown away and then the fourth.  A slow byte that could
+		 * start a packet -- a dy of +8 again -- still costs one.
 		 */
 		clocked = mouse_ms(&now) == 0;
 		if (p->buf_n > 0 && clocked && p->last_clocked &&
-		    (uint32_t)(now - p->last_ms) > PS2_STALE_MS) {
+		    (uint32_t)(now - p->last_ms) > PS2_STALE_MS &&
+		    (b & PS2_SYNC_MASK) == PS2_SYNC) {
 			if (p->stale++ == 0)
 				printf("ps2_mouse: a packet's first %u bytes "
 				       "waited past %u ms for the rest; dropped "
