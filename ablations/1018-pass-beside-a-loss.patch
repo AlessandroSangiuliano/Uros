@@ -4,7 +4,7 @@ Script: scripts/harness-lifecycle-check.sh
 Script: --only
 Script: klogloss
 Expect: lifecycle: klogloss pass: .* -- WRONG
-Note: the pass beside a loss said "passed" again, as before #1018: the lines the forwarder said it lost are not read for the verdict.  klogloss boots entry 6 once and judges its log with lines put in, so either accelerator reads the same; the run of the fixed arm says PASS
+Note: the pass beside a loss said "passed" again, as before #1018: the lines the forwarder said it lost are not read for the verdict.  klogloss boots entry 6, up to three times for a log that passes as it is, and judges that log with lines put in, so either accelerator reads the same; the run of the fixed arm says PASS
 
 diff --git a/scripts/run-x86_64.sh b/scripts/run-x86_64.sh
 index 93b1a6b6..0aa53d26 100755
