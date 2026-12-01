@@ -372,10 +372,61 @@ mouse_try_intellimouse_knock(void)
 	return (id == 0x03 || id == 0x04) ? 1 : 0;
 }
 
+/*
+ * #1057: the 8042's two ports, claimed by this module as well, through the
+ * core, which shares them with ps2.so.  Without a claim of its own the mouse
+ * reached them only behind ps2.so's, while ps2.so was loaded and attached
+ * first; and the kernel answers a task's second claim of a range as its
+ * first, so the first module to let it go would have taken it from the
+ * other.
+ */
+static kern_return_t
+mouse_claim(void)
+{
+	int stood_back;
+	kern_return_t kr;
+
+	kr = char_core_io_claim(PS2_DATA, 1u, &stood_back);
+	if (kr != KERN_SUCCESS)
+		return kr;
+	kr = char_core_io_claim(PS2_STATUS, 1u, &stood_back);
+	if (kr != KERN_SUCCESS)
+		char_core_io_unclaim(PS2_DATA, 1u);
+	return kr;
+}
+
+static void
+mouse_unclaim(void)
+{
+	char_core_io_unclaim(PS2_STATUS, 1u);
+	char_core_io_unclaim(PS2_DATA, 1u);
+}
+
+static int mouse_attach_steps(struct ps2_mouse_priv *p);
+
 static int
 ps2_mouse_attach(void *priv)
 {
 	struct ps2_mouse_priv *p = priv;
+	kern_return_t kr;
+
+	kr = mouse_claim();
+	if (kr != KERN_SUCCESS) {
+		printf("ps2_mouse: the 8042 (0x%x, 0x%x) refused (kr=%d); not "
+		       "attaching (#1057)\n", PS2_DATA, PS2_STATUS, (int)kr);
+		return -1;
+	}
+	/* core.c calls no detach for an attach that failed. */
+	if (mouse_attach_steps(p) < 0) {
+		mouse_unclaim();
+		return -1;
+	}
+	return 0;
+}
+
+static int
+mouse_attach_steps(struct ps2_mouse_priv *p)
+{
 	uint8_t cfg;
 	int wheel;
 
@@ -443,6 +494,13 @@ ps2_mouse_detach(void *priv)
 	struct ps2_mouse_priv *p = priv;
 	unsigned int i;
 
+	/*
+	 * #1057: the claim is given back only by an instance that attached.
+	 * core.c also calls this for one that was probed and never attached,
+	 * which holds none, and giving one back there would end ps2.so's.
+	 */
+	if (p->attached)
+		mouse_unclaim();
 	(void)char_core_irq_unregister(MOUSE_IRQ);
 
 	for (i = 0; i < p->n_subscribers; i++) {

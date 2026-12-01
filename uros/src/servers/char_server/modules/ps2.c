@@ -467,30 +467,29 @@ ps2_probe(const struct hal_device_info *dev)
 static kern_return_t
 ps2_claim(int *stood_back)
 {
-	natural_t released = 0, klog_from = 0;
+	int sb = 0;
 	kern_return_t kr;
 
+	/* #1057: through the core, which ps2_mouse.so shares them with. */
 	*stood_back = 0;
-	kr = device_io_port_claim(char_core_device_port(), PS2_DATA, 1u,
-				  &released, &klog_from);
+	kr = char_core_io_claim(PS2_DATA, 1u, &sb);
 	if (kr != KERN_SUCCESS)
 		return kr;
-	*stood_back |= released != 0;
-	kr = device_io_port_claim(char_core_device_port(), PS2_STATUS, 1u,
-				  &released, &klog_from);
+	*stood_back |= sb;
+	kr = char_core_io_claim(PS2_STATUS, 1u, &sb);
 	if (kr != KERN_SUCCESS) {
-		(void)device_io_port_unclaim(char_core_device_port(), PS2_DATA);
+		char_core_io_unclaim(PS2_DATA, 1u);
 		return kr;
 	}
-	*stood_back |= released != 0;
+	*stood_back |= sb;
 	return KERN_SUCCESS;
 }
 
 static void
 ps2_unclaim(void)
 {
-	(void)device_io_port_unclaim(char_core_device_port(), PS2_STATUS);
-	(void)device_io_port_unclaim(char_core_device_port(), PS2_DATA);
+	char_core_io_unclaim(PS2_STATUS, 1u);
+	char_core_io_unclaim(PS2_DATA, 1u);
 }
 
 static int
