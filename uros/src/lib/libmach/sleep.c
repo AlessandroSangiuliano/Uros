@@ -39,8 +39,11 @@
  * to end after SIGTERM at shutdown, and printf's quarter second before the
  * rest of a line the console took only part of.  A timed wait needs no alarm,
  * on either target.  Nobody can send to the port, so the receive ends when
- * its timeout does, or when the thread is aborted; libposix-uros's
- * nanosleep() sleeps the same way (posix_time.c).  Not thread_switch's
+ * its timeout does; libposix-uros's nanosleep() sleeps the same way
+ * (posix_time.c).  An abort of the thread ends it early only where the clock
+ * can say what is left: there it is asked with MACH_RCV_INTERRUPT and made
+ * again for the rest.  Without it libmach's mach_msg() makes the receive
+ * again for its whole timeout, which is longer, never shorter.  Not thread_switch's
  * SWITCH_OPTION_WAIT: its trap is libpthreads', which a program of libmach's
  * need not link -- name_server does not.
  *
@@ -50,10 +53,12 @@
  */
 
 /*
- * The clock the wait is measured by: time since boot, which never goes back.
- * x86-64's is URMACH_MONOTONIC_CLOCK, its realtime clock being the time of
- * day; i386's realtime clock is time since boot.  libposix-uros's
- * clock_gettime() reads the same for CLOCK_MONOTONIC (#923).
+ * The clock the wait is measured by: time since boot.  x86-64's is
+ * URMACH_MONOTONIC_CLOCK, which never goes back, its realtime clock being the
+ * time of day; i386's realtime clock is time since boot, and libposix-uros's
+ * clock_gettime() reads it for CLOCK_MONOTONIC (#923).  ⚠️ i386's can be set
+ * (rtclock.c's rtc_settime()): set back, the wait is measured again from then
+ * for what was left; set forward, it ends early, which nothing here can see.
  */
 #if defined(__x86_64__)
 #define	SLEEP_CLOCK	URMACH_MONOTONIC_CLOCK
@@ -151,7 +156,8 @@ sleep_us(unsigned long long us)
 		ms = (left + 999ULL) / 1000ULL;
 		if (ms > 0x7fffffffULL)
 			ms = 0x7fffffffULL;
-		kr = mach_msg(&hdr, MACH_RCV_MSG | MACH_RCV_TIMEOUT, 0,
+		kr = mach_msg(&hdr, MACH_RCV_MSG | MACH_RCV_TIMEOUT |
+			      (clocked ? MACH_RCV_INTERRUPT : 0), 0,
 			      sizeof (hdr), port, (mach_msg_timeout_t)ms,
 			      MACH_PORT_NULL);
 		if (kr != MACH_RCV_TIMED_OUT && kr != MACH_RCV_INTERRUPTED) {
@@ -159,11 +165,17 @@ sleep_us(unsigned long long us)
 			break;
 		}
 		/*
-		 * Without the clock, the one wait, the whole of it: only an
-		 * abort ends it early.  With it, a wait cut short is made
-		 * again for what is left.
+		 * Without the clock, the one wait, the whole of it.  With it,
+		 * a wait an abort cut short is made again for what is left.
 		 */
-		if (!clocked || sleep_now_us(&now) != 0 || now - start >= us)
+		if (!clocked || sleep_now_us(&now) != 0)
+			break;
+		if (now < start) {
+			/* i386's clock set back: measured again from now. */
+			start = now;
+			us = left;
+		}
+		if (now - start >= us)
 			break;
 	}
 	(void)mach_port_destroy(mach_task_self(), port);
