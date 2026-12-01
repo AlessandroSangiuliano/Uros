@@ -3643,22 +3643,6 @@ test_libmach_strings(void)
 }
 
 /* ----------------------------------------------------------------
- * main
- * ---------------------------------------------------------------- */
-
-/* ----------------------------------------------------------------
- * #1001: malloc(), realloc() and calloc() answer NULL for a size whose
- * header and rounding to a page do not fit in a size_t.  The sum and the
- * rounding were made in size_t: within the header's bytes of SIZE_MAX the
- * sum wrapped and a block a few bytes long came back; within a page of it
- * the rounding came to 0 and malloc() read a NULL free list, the task dying
- * where its caller expected NULL; realloc() made the same count, and calloc()
- * multiplied its two counts in size_t.  The sums that wrap are asked first,
- * each line said as it comes, so that a tree that hands out a short block
- * says so before one that dies on the next size can.
- * ---------------------------------------------------------------- */
-
-/* ----------------------------------------------------------------
  * #1013: libmach's usleep() and sleep() wait the time they are asked
  * ---------------------------------------------------------------- */
 
@@ -3667,9 +3651,12 @@ test_libmach_strings(void)
  * alarm there: refused at once, and they returned without waiting.  Each is
  * timed here by the monotonic clock -- URMACH_MONOTONIC_CLOCK on x86-64, the
  * realtime clock, time since boot, on i386 -- and must last at least what it
- * was asked.  No upper bound: TCG and a loaded host lengthen a sleep, and one
+ * was asked.  And a usleep() whose thread is aborted halfway, which ends the
+ * receive it waits in, must still last what it was asked: the rest is waited
+ * again.  No upper bound: TCG and a loaded host lengthen a sleep, and one
  * that never ends is a silence the harness waits out.
  */
+
 /* libmach's, as sa_mach.h says them; this test includes no sa_mach.h. */
 extern void usleep(int);
 extern void sleep(int);
@@ -3692,51 +3679,134 @@ us_now(mach_port_t clk, unsigned long long *us)
 	return 0;
 }
 
-static void
-test_usleep_sleeps(void)
-{
-	const char		*name = "usleep() and sleep() wait the time asked (#1013)";
-	mach_port_t		clk = MACH_PORT_NULL;
-	unsigned long long	t0, t1, t2, t3, slept_us, slept_s;
-	char			buf[256];
+/* The thread whose usleep(1000000) is aborted, and what it measured. */
+static mach_port_t		us_clk = MACH_PORT_NULL;
+static mach_port_t		us_sleeper_port = MACH_PORT_NULL;
+static volatile int		us_sleeper_in;
+static unsigned long long	us_sleeper_t0, us_sleeper_t1;
+static int			us_sleeper_clock_ok;
 
-	if (host_get_clock_service(mach_host_self(), US_CLOCK, &clk) != KERN_SUCCESS) {
-		test_fail(name, "the monotonic clock could not be asked for, so nothing was timed");
-		return;
-	}
-	if (us_now(clk, &t0) != 0) {
+static void *
+us_sleeper(void *arg)
+{
+	(void)arg;
+	us_sleeper_port = mach_thread_self();
+	us_sleeper_clock_ok = us_now(us_clk, &us_sleeper_t0) == 0;
+	us_sleeper_in = 1;
+	usleep(1000000);
+	if (us_now(us_clk, &us_sleeper_t1) != 0)
+		us_sleeper_clock_ok = 0;
+	return NULL;
+}
+
+/* What test_usleep_sleeps() asks, its clock taken: each failure ends it. */
+static void
+usleep_measured(const char *name)
+{
+	kern_return_t		abort_kr;
+	unsigned long long	t0, t1, t2, t3, ta = 0, slept_us, slept_s, slept_ab, at;
+	pthread_t		t;
+	char			buf[320];
+	int			i, ta_ok;
+
+	if (us_now(us_clk, &t0) != 0) {
 		test_fail(name, "the monotonic clock did not answer, so nothing was timed");
-		(void)mach_port_deallocate(mach_task_self(), clk);
 		return;
 	}
 	usleep(200000);
-	if (us_now(clk, &t1) != 0 || us_now(clk, &t2) != 0) {
+	if (us_now(us_clk, &t1) != 0 || us_now(us_clk, &t2) != 0) {
 		test_fail(name, "the monotonic clock stopped answering");
-		(void)mach_port_deallocate(mach_task_self(), clk);
 		return;
 	}
 	sleep(1);
-	if (us_now(clk, &t3) != 0) {
+	if (us_now(us_clk, &t3) != 0) {
 		test_fail(name, "the monotonic clock stopped answering");
-		(void)mach_port_deallocate(mach_task_self(), clk);
 		return;
 	}
-	(void)mach_port_deallocate(mach_task_self(), clk);
 	slept_us = t1 - t0;
 	slept_s = t3 - t2;
-	if (slept_us >= 200000ULL && slept_s >= 1000000ULL) {
-		snprintf(buf, sizeof(buf), "usleep(200000) lasted %llu us and sleep(1) %llu us "
-			 "by the monotonic clock, each at least what it was asked (#1013)",
-			 slept_us, slept_s);
+
+	/*
+	 * The aborted one: the sleeper is in its receive once it has said so
+	 * and half a second has gone by; thread_abort() then ends that receive.
+	 */
+	us_sleeper_in = 0;
+	us_sleeper_port = MACH_PORT_NULL;
+	if (pthread_create(&t, NULL, us_sleeper, NULL) != 0) {
+		test_fail(name, "pthread_create of the thread to abort failed");
+		return;
+	}
+	for (i = 0; i < 500 && !us_sleeper_in; i++)
+		usleep(10000);
+	usleep(500000);
+	ta_ok = us_now(us_clk, &ta) == 0;
+	abort_kr = thread_abort(us_sleeper_port);
+	(void)pthread_join(t, NULL);
+	if (us_sleeper_port != MACH_PORT_NULL)
+		(void)mach_port_deallocate(mach_task_self(), us_sleeper_port);
+	if (!ta_ok || !us_sleeper_clock_ok || abort_kr != KERN_SUCCESS) {
+		snprintf(buf, sizeof(buf), "the aborted sleep could not be asked: "
+			 "thread_abort() answered %d, the clock %s", (int)abort_kr,
+			 ta_ok && us_sleeper_clock_ok ? "answered" : "did not answer");
+		test_fail(name, buf);
+		return;
+	}
+	slept_ab = us_sleeper_t1 - us_sleeper_t0;
+	at = ta - us_sleeper_t0;
+
+	if (slept_us >= 200000ULL && slept_s >= 1000000ULL && slept_ab >= 1000000ULL) {
+		snprintf(buf, sizeof(buf), "usleep(200000) lasted %llu us, sleep(1) %llu us, "
+			 "and usleep(1000000) aborted at %llu us %llu us, by the monotonic "
+			 "clock: each at least what it was asked (#1013)",
+			 slept_us, slept_s, at, slept_ab);
 		test_ok(buf);
 	} else {
-		snprintf(buf, sizeof(buf), "usleep(200000) lasted %llu us and sleep(1) %llu us "
-			 "by the monotonic clock: %s returned before the time it was asked",
-			 slept_us, slept_s,
-			 slept_us < 200000ULL ? (slept_s < 1000000ULL ? "each" : "usleep()") : "sleep()");
+		snprintf(buf, sizeof(buf), "usleep(200000) lasted %llu us, sleep(1) %llu us, "
+			 "and usleep(1000000) aborted at %llu us %llu us, by the monotonic "
+			 "clock: %s%s%s returned before the time it was asked",
+			 slept_us, slept_s, at, slept_ab,
+			 slept_us < 200000ULL ? "usleep(200000) " : "",
+			 slept_s < 1000000ULL ? "sleep(1) " : "",
+			 slept_ab < 1000000ULL ? "the aborted usleep(1000000) " : "");
 		test_fail(name, buf);
 	}
 }
+
+static void
+test_usleep_sleeps(void)
+{
+	const char	*name = "usleep() and sleep() wait the time asked (#1013)";
+	mach_port_t	host;
+	kern_return_t	kr;
+
+	/* mach_host_self() hands a reference each time: given back. */
+	host = mach_host_self();
+	kr = host_get_clock_service(host, US_CLOCK, &us_clk);
+	(void)mach_port_deallocate(mach_task_self(), host);
+	if (kr != KERN_SUCCESS) {
+		test_fail(name, "the monotonic clock could not be asked for, so nothing was timed");
+		return;
+	}
+	usleep_measured(name);
+	(void)mach_port_deallocate(mach_task_self(), us_clk);
+	us_clk = MACH_PORT_NULL;
+}
+
+/* ----------------------------------------------------------------
+ * main
+ * ---------------------------------------------------------------- */
+
+/* ----------------------------------------------------------------
+ * #1001: malloc(), realloc() and calloc() answer NULL for a size whose
+ * header and rounding to a page do not fit in a size_t.  The sum and the
+ * rounding were made in size_t: within the header's bytes of SIZE_MAX the
+ * sum wrapped and a block a few bytes long came back; within a page of it
+ * the rounding came to 0 and malloc() read a NULL free list, the task dying
+ * where its caller expected NULL; realloc() made the same count, and calloc()
+ * multiplied its two counts in size_t.  The sums that wrap are asked first,
+ * each line said as it comes, so that a tree that hands out a short block
+ * says so before one that dies on the next size can.
+ * ---------------------------------------------------------------- */
 
 /* libmach defines calloc() with no header that says it, as cfree() (malloc.c). */
 extern void *calloc(size_t nmemb, size_t size);
