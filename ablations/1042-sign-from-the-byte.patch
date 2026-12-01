@@ -1,0 +1,22 @@
+Kind: ablation
+Issue: #1042
+Takes out: the sign from byte 0 -- dx and dy are their low byte's int8_t again, and a motion of +200, 0xC8 with the sign clear, is read -56
+Script: scripts/ps2-mouse-model.sh
+Expect: ps2_mouse_model: \[3\] a motion of \(200, 0\): read as \(-56, 0\)
+Accel: tcg
+Note: a host test: nothing is booted, the build answers the same every time, so one run of each arm is the question, and the accelerator does not enter
+
+diff --git a/uros/src/servers/char_server/modules/ps2_mouse.c b/uros/src/servers/char_server/modules/ps2_mouse.c
+index 84c4a71b..b862162b 100644
+--- a/uros/src/servers/char_server/modules/ps2_mouse.c
++++ b/uros/src/servers/char_server/modules/ps2_mouse.c
+@@ -271,7 +271,8 @@ ps2_mouse_fanout(struct ps2_mouse_priv *p, const char_mouse_event_t *ev)
+ static int32_t
+ motion(uint8_t low, int negative)
+ {
+-	return (int32_t)low - (negative ? 256 : 0);
++	(void)negative;
++	return (int32_t)(int8_t)low;
+ }
+ 
+ static void
