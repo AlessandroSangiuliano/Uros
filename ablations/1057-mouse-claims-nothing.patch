@@ -1,0 +1,87 @@
+Kind: ablation
+Issue: #1057
+Over: 1057-widen-keyboard-gives-up.patch
+Takes out: ps2_mouse.so's own claim of the 8042's ports -- it reaches them behind ps2.so's alone again, as before #1057's fourth box, and loaded before ps2.so, as the widen loads it, its first read is refused and no mouse attaches
+Script: scripts/ps2-input-x86_64.py
+Script: --apart
+Script: --rounds
+Script: 10
+Expect: ps2-input-x86_64: \| ps2_mouse: read of 0x64 refused by the kernel
+Note: asks a build configured with UROS_BUNDLE_PS2: UROS_ABLATE_REF_BUILD=<tree>/uros/build-x86_64-ps2
+
+diff --git a/uros/src/servers/char_server/modules/ps2_mouse.c b/uros/src/servers/char_server/modules/ps2_mouse.c
+index db1eec24..6c1d3d6c 100644
+--- a/uros/src/servers/char_server/modules/ps2_mouse.c
++++ b/uros/src/servers/char_server/modules/ps2_mouse.c
+@@ -372,56 +372,14 @@ mouse_try_intellimouse_knock(void)
+ 	return (id == 0x03 || id == 0x04) ? 1 : 0;
+ }
+ 
+-/*
+- * #1057: the 8042's two ports, claimed by this module as well, through the
+- * core, which shares them with ps2.so.  Without a claim of its own the mouse
+- * reached them only behind ps2.so's, while ps2.so was loaded and attached
+- * first; and the kernel answers a task's second claim of a range as its
+- * first, so the first module to let it go would have taken it from the
+- * other.
+- */
+-static kern_return_t
+-mouse_claim(void)
+-{
+-	int stood_back;
+-	kern_return_t kr;
+-
+-	kr = char_core_io_claim(PS2_DATA, 1u, &stood_back);
+-	if (kr != KERN_SUCCESS)
+-		return kr;
+-	kr = char_core_io_claim(PS2_STATUS, 1u, &stood_back);
+-	if (kr != KERN_SUCCESS)
+-		char_core_io_unclaim(PS2_DATA, 1u);
+-	return kr;
+-}
+-
+-static void
+-mouse_unclaim(void)
+-{
+-	char_core_io_unclaim(PS2_STATUS, 1u);
+-	char_core_io_unclaim(PS2_DATA, 1u);
+-}
+-
+ static int mouse_attach_steps(struct ps2_mouse_priv *p);
+ 
+ static int
+ ps2_mouse_attach(void *priv)
+ {
+ 	struct ps2_mouse_priv *p = priv;
+-	kern_return_t kr;
+ 
+-	kr = mouse_claim();
+-	if (kr != KERN_SUCCESS) {
+-		printf("ps2_mouse: the 8042 (0x%x, 0x%x) refused (kr=%d); not "
+-		       "attaching (#1057)\n", PS2_DATA, PS2_STATUS, (int)kr);
+-		return -1;
+-	}
+-	/* core.c calls no detach for an attach that failed. */
+-	if (mouse_attach_steps(p) < 0) {
+-		mouse_unclaim();
+-		return -1;
+-	}
+-	return 0;
++	return mouse_attach_steps(p);
+ }
+ 
+ static int
+@@ -494,13 +452,6 @@ ps2_mouse_detach(void *priv)
+ 	struct ps2_mouse_priv *p = priv;
+ 	unsigned int i;
+ 
+-	/*
+-	 * #1057: the claim is given back only by an instance that attached.
+-	 * core.c also calls this for one that was probed and never attached,
+-	 * which holds none, and giving one back there would end ps2.so's.
+-	 */
+-	if (p->attached)
+-		mouse_unclaim();
+ 	(void)char_core_irq_unregister(MOUSE_IRQ);
+ 
+ 	for (i = 0; i < p->n_subscribers; i++) {
