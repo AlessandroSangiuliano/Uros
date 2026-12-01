@@ -7,8 +7,10 @@
  * input_test subscribes to char_server's keyboard and mouse -- ps2.so's
  * and ps2_mouse.so's -- on one port of its own, and counts what comes:
  * the presses and releases of the key `a', every other key, and the
- * mouse's events with the motion they add up to.  The Esc key ends it,
- * and its last line says the counts.
+ * mouse's events with the motion they add up to.  The Esc key ends it --
+ * or, with no keyboard attached, five seconds of quiet after the first
+ * event -- and its last line says the counts.  A device that is not there
+ * is said on the line that says it has subscribed, and not asked.
  *
  * ── Who judges ──
  *
@@ -56,8 +58,12 @@ extern mach_port_t	name_server_port;
 #define	SC_ESC		0x01u
 #define	SC_A		0x1Eu
 
-/* How long a silence ends the count: the script sends Esc well before. */
-#define	QUIET_MS	120000u
+/*
+ * How long a silence ends the count: before the first event, and after one
+ * when there is no keyboard to send Esc with (#1057's widen takes it away).
+ */
+#define	QUIET_MS	30000u
+#define	QUIET_AFTER_MS	5000u
 
 /* Off-line events said one by one, the first of them. */
 #define	OFF_SAID	8u
@@ -222,6 +228,7 @@ main(int argc, char **argv)
 	kern_return_t		kr;
 	struct counts		c;
 	int			mx, my, found, ended = 0;
+	unsigned int		events = 0;
 	union {
 		mach_msg_header_t	head;
 		char_kbd_event_msg_t	k;
@@ -254,30 +261,35 @@ main(int argc, char **argv)
 		       "devices\n");
 		return 1;
 	}
-	if (found != 3) {
-		printf("input_test: WRONG -- char_server attached %s%s\n",
-		       !(found & 1) ? "no keyboard " : "",
-		       !(found & 2) ? "no mouse" : "");
+	/* What is there is asked; what is not is said so on the next line. */
+	if (found == 0) {
+		printf("input_test: WRONG -- char_server attached no keyboard "
+		       "and no mouse\n");
 		return 1;
 	}
-	if (capability(kbd, CHAR_CAP_KBD_READ, "KBD_READ", &ktok) < 0 ||
-	    capability(mouse, CHAR_CAP_MOUSE_READ, "MOUSE_READ", &mtok) < 0)
+	if (((found & 1) &&
+	     capability(kbd, CHAR_CAP_KBD_READ, "KBD_READ", &ktok) < 0) ||
+	    ((found & 2) &&
+	     capability(mouse, CHAR_CAP_MOUSE_READ, "MOUSE_READ", &mtok) < 0))
 		return 1;
 	port = event_port();
 	if (port == MACH_PORT_NULL)
 		return 1;
 
-	kr = char_kbd_subscribe(char_port, (const char *)&ktok,
-				(mach_msg_type_number_t)sizeof(ktok), kbd,
-				port);
+	kr = KERN_SUCCESS;
+	if (found & 1)
+		kr = char_kbd_subscribe(char_port, (const char *)&ktok,
+					(mach_msg_type_number_t)sizeof(ktok),
+					kbd, port);
 	if (kr != KERN_SUCCESS) {
 		printf("input_test: WRONG -- kbd_subscribe(dev=%u) refused "
 		       "(kr=%d)\n", (unsigned)kbd, (int)kr);
 		return 1;
 	}
-	kr = char_mouse_subscribe(char_port, (const char *)&mtok,
-				  (mach_msg_type_number_t)sizeof(mtok),
-				  mouse, port);
+	if (found & 2)
+		kr = char_mouse_subscribe(char_port, (const char *)&mtok,
+					  (mach_msg_type_number_t)sizeof(mtok),
+					  mouse, port);
 	if (kr != KERN_SUCCESS) {
 		printf("input_test: WRONG -- mouse_subscribe(dev=%u) refused "
 		       "(kr=%d)\n", (unsigned)mouse, (int)kr);
@@ -286,22 +298,37 @@ main(int argc, char **argv)
 	/* The modules hold their own copies now. */
 	(void)mach_port_deallocate(mach_task_self(), port);
 
-	/* ⚠️ The script reads the move from this line: keep its shape. */
-	printf("input_test: subscribed to the keyboard (device %u) and the "
-	       "mouse (device %u); one move is (%d, %d) (#1057)\n",
-	       (unsigned)kbd, (unsigned)mouse, mx, my);
+	/* ⚠️ The script reads the devices and the move from this line. */
+	if (found == 3)
+		printf("input_test: subscribed to the keyboard (device %u) and "
+		       "the mouse (device %u); one move is (%d, %d) (#1057)\n",
+		       (unsigned)kbd, (unsigned)mouse, mx, my);
+	else if (found == 1)
+		printf("input_test: subscribed to the keyboard (device %u) and "
+		       "the mouse (none); one move is (%d, %d) (#1057)\n",
+		       (unsigned)kbd, mx, my);
+	else
+		printf("input_test: subscribed to the keyboard (none) and the "
+		       "mouse (device %u); one move is (%d, %d) (#1057)\n",
+		       (unsigned)mouse, mx, my);
 
 	memset(&c, 0, sizeof(c));
 	while (!ended) {
 		mach_msg_return_t	mr;
 
 		mr = mach_msg(&msg.head, MACH_RCV_MSG | MACH_RCV_TIMEOUT, 0,
-			      sizeof(msg), port, QUIET_MS, MACH_PORT_NULL);
+			      sizeof(msg), port,
+			      events ? QUIET_AFTER_MS : QUIET_MS, MACH_PORT_NULL);
 		if (mr == MACH_RCV_TIMED_OUT) {
-			printf("input_test: nothing came for %u s, and no "
-			       "Esc\n", QUIET_MS / 1000u);
+			if (events)
+				printf("input_test: the input went quiet for "
+				       "%u s\n", QUIET_AFTER_MS / 1000u);
+			else
+				printf("input_test: nothing came for %u s\n",
+				       QUIET_MS / 1000u);
 			break;
 		}
+		events++;
 		if (mr != MACH_MSG_SUCCESS) {
 			printf("input_test: the receive failed (0x%x)\n",
 			       (unsigned)mr);
