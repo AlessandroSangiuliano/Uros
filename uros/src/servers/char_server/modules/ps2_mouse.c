@@ -207,7 +207,8 @@ struct ps2_mouse_priv {
 	unsigned int	buf_n;		/* bytes accumulated in `buf` */
 	unsigned int	resyncs;	/* #1042: bytes dropped to realign */
 	unsigned int	stale;		/* #1042: partial packets dropped */
-	long		last_ms;	/* #1042: when the last byte was read */
+	uint32_t	last_ms;	/* #1042: when the last byte was read */
+	int		last_clocked;	/* #1042: and whether the clock said */
 	mach_port_t	subscribers[MOUSE_MAX_SUBSCRIBERS];
 	unsigned int	n_subscribers;
 };
@@ -310,15 +311,21 @@ ps2_mouse_handle_packet(struct ps2_mouse_priv *p)
 	ps2_mouse_fanout(p, &ev);
 }
 
-/* #1042: milliseconds by the clock, or -1 when it is refused. */
-static long
-mouse_ms(void)
+/*
+ * #1042: milliseconds by the clock, kept in 32 bits that wrap, which a
+ * difference of two of them survives; -1 when the clock is refused.  A long
+ * of seconds times 1000 would overflow on i386 once the clock counts past
+ * 24 days.
+ */
+static int
+mouse_ms(uint32_t *ms)
 {
 	struct timespec t;
 
 	if (getclock(TIMEOFDAY, &t) != 0)
 		return -1;
-	return (long)t.tv_sec * 1000 + t.tv_nsec / 1000000;
+	*ms = (uint32_t)t.tv_sec * 1000u + (uint32_t)(t.tv_nsec / 1000000);
+	return 0;
 }
 
 /* ============================================================
@@ -340,7 +347,8 @@ ps2_mouse_irq_handler(void *arg)
 	for (budget = 0; budget < 32u; budget++) {
 		uint8_t status = mouse_in(PS2_STATUS);
 		uint8_t b;
-		long now;
+		uint32_t now = 0;
+		int clocked;
 
 		if ((status & PS2_STAT_OBF) == 0)
 			break;
@@ -361,9 +369,9 @@ ps2_mouse_irq_handler(void *arg)
 		 * starts a packet again.  The first byte's test below cannot
 		 * do it alone: a dy of +8 is 0x08, which passes it.
 		 */
-		now = mouse_ms();
-		if (p->buf_n > 0 && now >= 0 && p->last_ms >= 0 &&
-		    now - p->last_ms > PS2_STALE_MS) {
+		clocked = mouse_ms(&now) == 0;
+		if (p->buf_n > 0 && clocked && p->last_clocked &&
+		    (uint32_t)(now - p->last_ms) > PS2_STALE_MS) {
 			if (p->stale++ == 0)
 				printf("ps2_mouse: a packet's first %u bytes "
 				       "waited past %u ms for the rest; dropped "
@@ -371,6 +379,7 @@ ps2_mouse_irq_handler(void *arg)
 			p->buf_n = 0;
 		}
 		p->last_ms = now;
+		p->last_clocked = clocked;
 
 		/*
 		 * #1042: a packet starts on a byte that can be its first.
