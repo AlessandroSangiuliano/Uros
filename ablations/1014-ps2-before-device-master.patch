@@ -1,0 +1,21 @@
+Kind: ablation
+Issue: #1014
+Takes out: ps2.so's order after char_mig_device_master: it depends on mig_mach_public_headers alone again, as before #1014, and asked for alone compiles ps2.c before device_master.h is made
+Accel: tcg
+Script: scripts/char-modules-alone.sh
+Expect: char-modules-alone: char_ps2_module did NOT build alone: fatal error: device_master\.h
+Note: nothing is booted: the script builds each of char_server's targets alone, in a build of its own, so either accelerator reads the same; the run of the fixed arm says 5 of 5 built alone
+
+diff --git a/uros/src/servers/char_server/CMakeLists.txt b/uros/src/servers/char_server/CMakeLists.txt
+index 5767748c..f2aa6580 100644
+--- a/uros/src/servers/char_server/CMakeLists.txt
++++ b/uros/src/servers/char_server/CMakeLists.txt
+@@ -172,7 +172,7 @@ add_library(char_ps2_module SHARED
+   modules/ps2.c
+   modules/ssp_module_stub.c
+ )
+-add_dependencies(char_ps2_module ${CHAR_MODULE_DEPS})
++add_dependencies(char_ps2_module mig_mach_public_headers)
+ target_compile_options(char_ps2_module PRIVATE ${CHAR_COMPILE_OPTIONS} -fPIC)
+ target_compile_definitions(char_ps2_module PRIVATE MACH_IPC_COMPAT=0)
+ # PS2_DEBUG_TRACE (per-scancode console trace) was bring-up scaffolding;
