@@ -261,12 +261,12 @@ def main(argv):
             if col[5] not in ("ablated", "fixed"):
                 unread += 1
                 continue
-            b = booted.setdefault(col[4], {"ablated": {}, "fixed": {}, "accels": set(), "hosts": set(),
+            b = booted.setdefault(col[4], {"ablated": {}, "fixed": {}, "accels": {}, "hosts": set(),
                                            "runs": set(), "first": col[0] + " " + col[1],
                                            "run": ",".join(col[8:-5]).strip('"')})
             verdict = col[-2]
             b[col[5]][verdict] = b[col[5]].get(verdict, 0) + 1
-            b["accels"].add(col[7])
+            b["accels"][col[7]] = b["accels"].get(col[7], 0) + 1
             b["hosts"].add(col[2])
             b["runs"].add(os.path.dirname(col[-1]))
             b["first"] = min(b["first"], col[0] + " " + col[1])
@@ -287,20 +287,33 @@ def main(argv):
             s += ", booted together"
         return s + (", over " + and_list(under) if under else "")
 
+    def how(b):
+        """Under which accelerators, as far as the rows can say it.  A Run:
+        line is run-x86_64.sh's arguments, and ablate.sh adds --kvm for KVM:
+        the row's accelerator is the boot's.  A Script: is given --kvm for
+        KVM and nothing for TCG, and one that takes no --kvm stops ablate.sh
+        at its first KVM boot, before any row: a script with rows under KVM
+        took it.  One with rows under TCG alone was given nothing, and chose
+        for itself -- 765-char-test-uncounted's merge test says -a kvm -- so
+        it is said by its line, the accelerator its own."""
+        if b["run"].startswith("-") or "kvm" in b["accels"]:
+            return "under " + accels_said(b["accels"])
+        return "through " + b["run"]
+
     groups = {}
     for patches, b in sorted(booted.items(), key=lambda kv: (kv[1]["first"], kv[0])):
         caught, at = b["ablated"].get("CAUGHT", 0), sum(b["ablated"].values())
         passed, ft = b["fixed"].get("PASSED", 0), sum(b["fixed"].values())
-        key = (caught, at, passed, ft, accels_said(b["accels"]), machines(b["hosts"]))
+        key = (caught, at, passed, ft, how(b), machines(b["hosts"]))
         groups.setdefault(key, []).append(said(patches))
     parts = []
     for (caught, at, passed, ft, acc, where), names in groups.items():
         each = " were each" if len(names) > 1 else " was"
         if at:
-            s = "%s%s caught %d of %d under %s on %s" % (and_list(names), each, caught, at, acc, where)
+            s = "%s%s caught %d of %d %s on %s" % (and_list(names), each, caught, at, acc, where)
             s += ", the fixed tree passing %d of %d" % (passed, ft) if ft else ", the fixed tree not booted"
         else:
-            s = "%s, the fixed tree alone booted, passing %d of %d under %s on %s" % (
+            s = "%s, the fixed tree alone booted, passing %d of %d %s on %s" % (
                 and_list(names), passed, ft, acc, where)
         parts.append(s)
     if not booted:
@@ -395,8 +408,10 @@ def main(argv):
         for arm in ("ablated", "fixed"):
             v = b[arm]
             arms.append("%s %s" % (arm, ", ".join("%s %d" % kv for kv in sorted(v.items())) or "none"))
-        print("    %s: %s; %s; on %s; %s; %d run%s: %s" % (
-            said(patches), "; ".join(arms), accels_said(b["accels"]), machines(b["hosts"]), b["run"],
+        print("    %s: %s; ablate.sh given %s; on %s; %s; %d run%s: %s" % (
+            said(patches), "; ".join(arms),
+            ", ".join("%s %d" % kv for kv in sorted(b["accels"].items(), key=lambda kv: ACCEL_ORDER.get(kv[0], 9))),
+            machines(b["hosts"]), b["run"],
             len(b["runs"]), "" if len(b["runs"]) == 1 else "s", " ".join(sorted(b["runs"]))))
     if suite_csvs:
         print("  suite-i386.csv: %s" % ", ".join(suite_csvs))
