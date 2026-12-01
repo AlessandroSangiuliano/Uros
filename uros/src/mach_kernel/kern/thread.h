@@ -925,6 +925,15 @@ extern kern_return_t	act_create_running(
 				thread_state_t          new_state,
 				unsigned int            new_state_count,
 				thread_act_t			*child_act);
+
+/* The right to the new thread's port, made before it runs (#936). */
+extern kern_return_t	thread_create_running_port(
+				task_t			parent_task,
+				int			flavor,
+				thread_state_t		new_state,
+				mach_msg_type_number_t	new_state_count,
+				thread_act_t		*child_act,
+				struct ipc_port		**child_port);
 /*
  * Create a thread and let it run as two steps (#422).
  *

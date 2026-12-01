@@ -13,6 +13,8 @@
  *
  * Each arm reads back what it did.  Where an arm needs something this boot may
  * not have -- a disk, a process server -- it says NOT ASKED and does not count.
+ * A process server is known missing when fork() answers ENOSYS, and by nothing
+ * else: any other refusal of a fork is the arm's WRONG (fork_refused()).
  */
 
 #define _GNU_SOURCE		/* gettid() */
@@ -68,6 +70,62 @@ static void
 not_asked(int arm, const char *why)
 {
 	printf("musl_test: [%d] NOT ASKED -- %s\n", arm, why);
+}
+
+/*
+ * ── A refused fork (#936) ──────────────────────────────────────────────────
+ *
+ * fork() answers ENOSYS on a boot with no process server, where no fork can
+ * be made, and EAGAIN for every other refusal.  Only the first is NOT ASKED.
+ * The arms took every EAGAIN for "no process server", and so a fork refused
+ * with proc_server there -- the kernel's KERN_FAILURE for a child that had
+ * already run (#936) -- was excused in every arm but [21], which counts its
+ * forks: one boot's [12] said NOT ASKED for musl_test's first fork, its child
+ * registered a moment before.
+ *
+ * A child that forks for its arm answers FORK_NO_SERVER or FORK_REFUSED, and
+ * run_bounded() answers RB_NO_SERVER or RB_REFUSED for a fork of its own.
+ */
+#define FORK_NO_SERVER	64	/* a child's fork answered ENOSYS */
+#define FORK_REFUSED	68	/* a child's fork was refused otherwise */
+#define RB_NO_SERVER	(-2)	/* run_bounded()'s fork answered ENOSYS */
+#define RB_REFUSED	(-3)	/* run_bounded()'s fork was refused otherwise */
+
+/* What an arm says of a fork of its own that answered -1 with `err'. */
+static void
+fork_refused(int arm, int err)
+{
+	if (err == ENOSYS)
+		not_asked(arm, "fork refused: no process server on this boot");
+	else
+		verdict(arm, 0, "a fork was refused, errno %d, on a boot with a "
+			"process server (#936)", err);
+}
+
+/* What a child answers its arm with when its own fork answered -1. */
+static int
+fork_refused_status(void)
+{
+	return errno == ENOSYS ? FORK_NO_SERVER : FORK_REFUSED;
+}
+
+/*
+ * What an arm says of run_bounded()'s answer `r' when a fork was refused,
+ * run_bounded()'s or its child's: 1 if it said it, 0 if `r' is no refusal.
+ */
+static int
+bounded_fork_refused(int arm, int r)
+{
+	if (r == RB_NO_SERVER || r == FORK_NO_SERVER) {
+		not_asked(arm, "fork refused: no process server on this boot");
+		return 1;
+	}
+	if (r == RB_REFUSED || r == FORK_REFUSED) {
+		verdict(arm, 0, "a fork was refused on a boot with a process "
+			"server (#936)");
+		return 1;
+	}
+	return 0;
 }
 
 /* The longest a thread is given to do what an arm waits for, by the clock. */
@@ -705,12 +763,7 @@ arm_fork(void)
 
 	pid = fork();
 	if (pid < 0) {
-		if (errno == EAGAIN) {
-			not_asked(12, "fork refused: no process server on "
-				  "this boot");
-			return;
-		}
-		verdict(12, 0, "fork failed, errno %d", errno);
+		fork_refused(12, errno);
 		return;
 	}
 	if (pid == 0) {
@@ -816,7 +869,7 @@ arm_program(int arm, const char *path)
 		return;
 	pid = start_program(path);
 	if (pid < 0) {
-		not_asked(arm, "fork refused: no process server on this boot");
+		fork_refused(arm, errno);
 		return;
 	}
 	got = waitpid(pid, &status, 0);
@@ -834,7 +887,7 @@ arm_parked_program(int arm, const char *path)
 		return;
 	pid = start_program(path);
 	if (pid < 0) {
-		not_asked(arm, "fork refused: no process server on this boot");
+		fork_refused(arm, errno);
 		return;
 	}
 	(void)sleep(1);
@@ -863,7 +916,7 @@ arm_fault(void)
 
 	pid = fork();
 	if (pid < 0) {
-		not_asked(17, "fork refused: no process server on this boot");
+		fork_refused(17, errno);
 		return;
 	}
 	if (pid == 0) {
@@ -892,7 +945,7 @@ arm_fault_with_no_libc(void)
 	envp[0] = NULL;
 	pid = fork();
 	if (pid < 0) {
-		not_asked(18, "fork refused: no process server on this boot");
+		fork_refused(18, errno);
 		return;
 	}
 	if (pid == 0) {
@@ -1328,7 +1381,7 @@ arm_page_zero(void)
 	envp[0] = NULL;
 	pid = fork();
 	if (pid < 0) {
-		not_asked(19, "fork refused: no process server on this boot");
+		fork_refused(19, errno);
 		return;
 	}
 	if (pid == 0) {
@@ -1569,7 +1622,7 @@ arm_environment(void)
 	envp[2] = NULL;
 	pid = fork();
 	if (pid < 0) {
-		not_asked(26, "fork refused: no process server on this boot");
+		fork_refused(26, errno);
 		return;
 	}
 	if (pid == 0) {
@@ -1759,7 +1812,7 @@ arm_dup_across_exec(void)
 	envp[0] = NULL;
 	pid = fork();
 	if (pid < 0) {
-		not_asked(31, "fork refused: no process server on this boot");
+		fork_refused(31, errno);
 		(void)close(20);
 		(void)close(21);
 		(void)close(22);
@@ -2019,14 +2072,15 @@ arm_pipe_writers(void)
 	for (i = 0; i < 3; i++) {
 		pid[i] = fork();
 		if (pid[i] < 0) {
+			int	e = errno;	/* the fork's, before the cleanup */
+
 			while (--i >= 0) {
 				(void)kill(pid[i], SIGKILL);
 				(void)waitpid(pid[i], NULL, 0);
 			}
 			(void)close(fds[0]);
 			(void)close(fds[1]);
-			not_asked(33, "fork refused: no process server on "
-				  "this boot");
+			fork_refused(33, e);
 			return;
 		}
 		if (pid[i] == 0)
@@ -2123,14 +2177,15 @@ arm_pipe_eof(void)
 	for (i = 0; i < 2; i++) {
 		pid[i] = fork();
 		if (pid[i] < 0) {
+			int	e = errno;	/* the fork's, before the cleanup */
+
 			while (--i >= 0) {
 				(void)kill(pid[i], SIGKILL);
 				(void)waitpid(pid[i], NULL, 0);
 			}
 			(void)close(fds[0]);
 			(void)close(fds[1]);
-			not_asked(42, "fork refused: no process server on "
-				  "this boot");
+			fork_refused(42, e);
 			return;
 		}
 		if (pid[i] == 0) {
@@ -2185,13 +2240,14 @@ arm_pipe_epipe(void)
 	for (i = 0; i < 2; i++) {
 		pid[i] = fork();
 		if (pid[i] < 0) {
+			int	e = errno;	/* the fork's, before the cleanup */
+
 			while (--i >= 0) {
 				(void)kill(pid[i], SIGKILL);
 				(void)waitpid(pid[i], NULL, 0);
 			}
 			(void)close(fds[1]);
-			not_asked(43, "fork refused: no process server on "
-				  "this boot");
+			fork_refused(43, e);
 			return;
 		}
 		if (pid[i] == 0) {
@@ -2280,14 +2336,15 @@ arm_pipe_holder_killed(void)
 	for (i = 0; i < 2; i++) {
 		pid[i] = fork();
 		if (pid[i] < 0) {
+			int	e = errno;	/* the fork's, before the cleanup */
+
 			while (--i >= 0) {
 				(void)kill(pid[i], SIGKILL);
 				(void)waitpid(pid[i], NULL, 0);
 			}
 			(void)close(fds[0]);
 			(void)close(fds[1]);
-			not_asked(44, "fork refused: no process server on "
-				  "this boot");
+			fork_refused(44, e);
 			return;
 		}
 		if (pid[i] == 0) {
@@ -2497,14 +2554,15 @@ arm_pipe_exec(void)
 	for (i = 0; i < 2; i++) {
 		pid[i] = fork();
 		if (pid[i] < 0) {
+			int	e = errno;	/* the fork's, before the cleanup */
+
 			while (--i >= 0) {
 				(void)kill(pid[i], SIGKILL);
 				(void)waitpid(pid[i], NULL, 0);
 			}
 			(void)close(fds[0]);
 			(void)close(fds[1]);
-			not_asked(45, "fork refused: no process server on "
-				  "this boot");
+			fork_refused(45, e);
 			return;
 		}
 		if (pid[i] == 0) {
@@ -2595,16 +2653,19 @@ static void
 arm_pipe_stream(void)
 {
 	pid_t	pid[2];
-	int	status[2], fds[2], killed, others, rs, ws;
+	int	status[2], fds[2], killed, others, rs, ws, e = 0;
 
 	if (pipe(fds) != 0) {
 		verdict(34, 0, "pipe failed, errno %d", errno);
 		return;
 	}
 	pid[0] = fork();
+	e = errno;	/* read only if a fork answered -1 */
 	if (pid[0] == 0)
 		_exit(pipe_stream_reader(fds[0]));
 	pid[1] = pid[0] < 0 ? -1 : fork();
+	if (pid[1] < 0 && pid[0] >= 0)
+		e = errno;
 	if (pid[1] == 0)
 		_exit(pipe_stream_writer(fds[1]));
 	(void)close(fds[0]);
@@ -2614,7 +2675,7 @@ arm_pipe_stream(void)
 			(void)kill(pid[0], SIGKILL);
 			(void)waitpid(pid[0], NULL, 0);
 		}
-		not_asked(34, "fork refused: no process server on this boot");
+		fork_refused(34, e);
 		return;
 	}
 	killed = watch_children(pid, 2, 60, status, &others);
@@ -2660,7 +2721,7 @@ run_bounded(int (*fn)(void), int secs)
 
 	pid = fork();
 	if (pid < 0)
-		return -2;
+		return errno == ENOSYS ? RB_NO_SERVER : RB_REFUSED;
 	if (pid == 0)
 		_exit(fn());
 	/* #1009: secs by the clock, which the lines that print them say. */
@@ -2697,7 +2758,7 @@ arm_wait_nohang(void)
 
 	pid = fork();
 	if (pid < 0) {
-		not_asked(35, "fork refused: no process server on this boot");
+		fork_refused(35, errno);
 		return;
 	}
 	if (pid == 0) {
@@ -2765,7 +2826,7 @@ wait_groups_run(void)
 		_exit(12);
 	}
 	if (a < 0 || b < 0 || c < 0)
-		return 64;
+		return fork_refused_status();
 	(void)setpgid(b, b);	/* as a shell does, beside the child's own */
 	gb = waitpid(-b, &sb, 0);
 	g1 = waitpid(0, &s1, 0);
@@ -2797,10 +2858,8 @@ arm_wait_groups(void)
 {
 	int	r = run_bounded(wait_groups_run, 30);
 
-	if (r == -2 || r == 64) {
-		not_asked(36, "fork refused: no process server on this boot");
+	if (bounded_fork_refused(36, r))
 		return;
-	}
 	verdict(36, r == 0, "waits for another group, for this group and for "
 		"any child answered %d: %s, %s, %s", r,
 		r < 0 ? "they did not end in 30 s" : (r & WG_GROUP)
@@ -2838,7 +2897,7 @@ wait_stops_run(void)
 
 	c = fork();
 	if (c < 0)
-		return 64;
+		return fork_refused_status();
 	if (c == 0) {
 		(void)setpgid(0, 0);
 		nap_ms(200);
@@ -2888,10 +2947,8 @@ arm_wait_stops(void)
 {
 	int	r = run_bounded(wait_stops_run, 60);
 
-	if (r == -2 || r == 64) {
-		not_asked(37, "fork refused: no process server on this boot");
+	if (bounded_fork_refused(37, r))
 		return;
-	}
 	verdict(37, r == 0, "a child stopped by SIGTSTP, by SIGSTOP and by "
 		"killpg(), each continued, then killed, answered %d%s%s%s%s%s%s",
 		r, r < 0 ? ": the waits did not end in 60 s" : "",
@@ -2922,7 +2979,7 @@ wait_rusage_run(void)
 	memset(&ru, 0, sizeof ru);
 	c = fork();
 	if (c < 0)
-		return 64;
+		return fork_refused_status();
 	if (c == 0) {
 		struct timespec		t0, t;
 		volatile unsigned long	n = 0;
@@ -2952,10 +3009,8 @@ arm_wait_rusage(void)
 {
 	int	r = run_bounded(wait_rusage_run, 30);
 
-	if (r == -2 || r == 64) {
-		not_asked(38, "fork refused: no process server on this boot");
+	if (bounded_fork_refused(38, r))
 		return;
-	}
 	verdict(38, r == 0, "wait4() of a child that spun for 500 ms answered "
 		"%d: %s", r, r < 0 ? "it did not end in 30 s" : r == 0
 		? "its time was there" : "its time was NOT there");
@@ -2991,7 +3046,7 @@ wait_waitid_run(void)
 	memset(&i7, 0, sizeof i7);
 	c1 = fork();
 	if (c1 < 0)
-		return 64;
+		return fork_refused_status();
 	if (c1 == 0) {
 		nap_ms(100);
 		_exit(3);
@@ -3002,7 +3057,7 @@ wait_waitid_run(void)
 	e3 = errno;
 	c2 = fork();
 	if (c2 < 0)
-		return 64;
+		return fork_refused_status();
 	if (c2 == 0) {
 		(void)setpgid(0, 0);
 		for (;;)
@@ -3050,10 +3105,8 @@ arm_waitid(void)
 {
 	int	r = run_bounded(wait_waitid_run, 30);
 
-	if (r == -2 || r == 64) {
-		not_asked(39, "fork refused: no process server on this boot");
+	if (bounded_fork_refused(39, r))
 		return;
-	}
 	verdict(39, r == 0, "waitid() of an exit with WNOWAIT, a running child "
 		"with WNOHANG, and a stop, a continue and a kill answered %d%s",
 		r, r < 0 ? ": it did not end in 30 s" : r > 0
@@ -3106,7 +3159,7 @@ wait_gone_run(void)
 		return 67;
 	wgone_child = fork();
 	if (wgone_child < 0)
-		return 64;
+		return fork_refused_status();
 	if (wgone_child == 0) {
 		(void)close(p[1]);
 		_exit(read(p[0], &c, 1) == 1 ? WGONE_TOLD : WGONE_UNTOLD);
@@ -3157,10 +3210,8 @@ arm_wait_gone(void)
 	if (!program_is_there(40, "/musl_test"))
 		return;
 	r = run_bounded(wait_gone_run, 30);
-	if (r == -2 || r == 64) {
-		not_asked(40, "fork refused: no process server on this boot");
+	if (bounded_fork_refused(40, r))
 		return;
-	}
 	if (r == 2) {
 		not_asked(40, "the child's pipe closed with no byte on it, so it "
 			  "ended before the new image was running: the exec came "
@@ -3197,7 +3248,7 @@ wait_codes_run(void)
 		_exit(99);
 	}
 	if (a < 0 || b < 0)
-		return 64;
+		return fork_refused_status();
 	ga = waitpid(a, &sa, 0);
 	gb = waitpid(b, &sb, 0);
 	printf("musl_test (codes): exit(130) %d status %#x, raise(SIGINT) %d "
@@ -3211,10 +3262,8 @@ arm_wait_codes(void)
 {
 	int	r = run_bounded(wait_codes_run, 30);
 
-	if (r == -2 || r == 64) {
-		not_asked(41, "fork refused: no process server on this boot");
+	if (bounded_fork_refused(41, r))
 		return;
-	}
 	verdict(41, r == 0, "an exit with 130 and a death by SIGINT answered "
 		"%d: %s, %s", r,
 		r < 0 ? "they did not end in 30 s" : (r & 1)
@@ -3261,7 +3310,7 @@ wait_tty_stops_run(void)
 
 	c = fork();
 	if (c < 0)
-		return 64;
+		return fork_refused_status();
 	if (c == 0) {
 		(void)setpgid(0, 0);
 		nap_ms(200);
@@ -3299,10 +3348,8 @@ arm_wait_tty_stops(void)
 {
 	int	r = run_bounded(wait_tty_stops_run, 60);
 
-	if (r == -2 || r == 64) {
-		not_asked(46, "fork refused: no process server on this boot");
+	if (bounded_fork_refused(46, r))
 		return;
-	}
 	verdict(46, r == 0, "a child stopped by SIGTTIN and by SIGTTOU, each "
 		"continued, then killed, answered %d%s%s%s%s%s", r,
 		r < 0 ? ": the waits did not end in 60 s" : "",
@@ -3379,7 +3426,7 @@ kill_groups_run(void)
 	for (i = 0; i < 3; i++) {
 		c[i] = fork();
 		if (c[i] < 0)
-			return 64;
+			return fork_refused_status();
 		if (c[i] == 0) {
 			(void)setpgid(0, i == 0 ? 0 : c[0]);
 			wait_to_be_killed();
@@ -3388,7 +3435,7 @@ kill_groups_run(void)
 	}
 	out = fork();
 	if (out < 0)
-		return 64;
+		return fork_refused_status();
 	if (out == 0)
 		wait_to_be_killed();
 	rk = kill(-c[0], SIGTERM);
@@ -3414,7 +3461,7 @@ kill_groups_run(void)
 	}
 	z = fork();
 	if (z < 0)
-		return 64;
+		return fork_refused_status();
 	if (z == 0)
 		_exit(kill_zero_leader());
 	got = waitpid(z, &zst, 0);
@@ -3436,10 +3483,8 @@ arm_kill_groups(void)
 {
 	int	r = run_bounded(kill_groups_run, 60);
 
-	if (r == -2 || r == 64) {
-		not_asked(47, "fork refused: no process server on this boot");
+	if (bounded_fork_refused(47, r))
 		return;
-	}
 	verdict(47, r == 0, "kill(-group, SIGTERM) of a group of three and "
 		"kill(0, SIGTERM) from inside a group answered %d: %s, %s, %s", r,
 		r < 0 ? "they did not end in 60 s" : (r & WK_GROUP)
@@ -3479,7 +3524,7 @@ wait_group_nohang_run(void)
 
 	a = fork();
 	if (a < 0)
-		return 64;
+		return fork_refused_status();
 	if (a == 0) {
 		(void)setpgid(0, 0);
 		nap_ms(1500);
@@ -3498,7 +3543,7 @@ wait_group_nohang_run(void)
 		_exit(23);
 	}
 	if (b < 0 || c < 0)
-		return 64;
+		return fork_refused_status();
 	(void)setpgid(b, a);			/* as a shell does */
 	r0g = waitpid(-a, NULL, WNOHANG);
 	r0o = waitpid(0, NULL, WNOHANG);
@@ -3556,10 +3601,8 @@ arm_wait_group_nohang(void)
 {
 	int	r = run_bounded(wait_group_nohang_run, 30);
 
-	if (r == -2 || r == 64) {
-		not_asked(48, "fork refused: no process server on this boot");
+	if (bounded_fork_refused(48, r))
 		return;
-	}
 	verdict(48, r == 0, "WNOHANG for a group and for this group, asked while "
 		"their children ended, answered %d: %s, %s, %s, %s", r,
 		r < 0 ? "they did not end in 30 s" : (r & WN_RUNNING)
@@ -3592,7 +3635,7 @@ wait_killed_rusage_run(void)
 	memset(&ru, 0, sizeof ru);
 	c = fork();
 	if (c < 0)
-		return 64;
+		return fork_refused_status();
 	if (c == 0) {
 		volatile unsigned long	n = 0;
 
@@ -3617,10 +3660,8 @@ arm_wait_killed_rusage(void)
 {
 	int	r = run_bounded(wait_killed_rusage_run, 30);
 
-	if (r == -2 || r == 64) {
-		not_asked(49, "fork refused: no process server on this boot");
+	if (bounded_fork_refused(49, r))
 		return;
-	}
 	verdict(49, r == 0, "wait4() of a child killed by SIGKILL after 600 ms "
 		"of spinning answered %d: %s, %s", r,
 		r < 0 ? "it did not end in 30 s" : (r & 1)
@@ -3683,7 +3724,7 @@ default_actions_run(void)
 	for (i = 0; i < 10; i++) {
 		c[i] = fork();
 		if (c[i] < 0)
-			return 64;
+			return fork_refused_status();
 		if (c[i] == 0)
 			dfl_child(dfl_sig[i]);
 	}
@@ -3711,10 +3752,8 @@ arm_default_actions(void)
 {
 	int	r = run_bounded(default_actions_run, 30);
 
-	if (r == -2 || r == 64) {
-		not_asked(50, "fork refused: no process server on this boot");
+	if (bounded_fork_refused(50, r))
 		return;
-	}
 	verdict(50, r == 0, "eight signals whose default ends a process, and "
 		"SIGURG and SIGWINCH, each raised at SIG_DFL in a child of its own, "
 		"answered %d: %s, %s", r,
@@ -3738,7 +3777,10 @@ arm_default_actions(void)
  */
 #define E32_REFUSED	200	/* [51]'s child's status when execve said ENOEXEC */
 
-/* The status an execve of `path' left its child with, or -1 with no child. */
+/*
+ * The status an execve of `path' left its child with: -1 with no child, errno
+ * as fork() left it, and -2 if the child could not be waited for.
+ */
 static int
 exec_status(const char *path)
 {
@@ -3758,7 +3800,7 @@ exec_status(const char *path)
 		_exit(errno == ENOEXEC ? E32_REFUSED : (errno & 0x7f));
 	}
 	if (waitpid(pid, &status, 0) != pid)
-		return -1;
+		return -2;
 	return status;
 }
 
@@ -3772,13 +3814,17 @@ arm_other_machine(void)
 	    || !program_is_there(51, "/elf32_ldso_probe"))
 		return;
 	program = exec_status("/elf32_probe");
-	ldso = exec_status("/interp_probe");
-	if (program == -1 && ldso == -1) {
-		not_asked(51, "fork refused: no process server on this boot");
+	if (program == -1) {
+		fork_refused(51, errno);
 		return;
 	}
-	verdict(51, program != -1 && WIFEXITED(program)
-		&& WEXITSTATUS(program) == E32_REFUSED && ldso != -1
+	ldso = exec_status("/interp_probe");
+	if (ldso == -1) {
+		fork_refused(51, errno);
+		return;
+	}
+	verdict(51, program >= 0 && WIFEXITED(program)
+		&& WEXITSTATUS(program) == E32_REFUSED && ldso >= 0
 		&& WIFEXITED(ldso) && WEXITSTATUS(ldso) == E32_REFUSED,
 		"an execve of an i386 program left status %#x, and of a program "
 		"whose dynamic linker is i386 %#x; %#x is ENOEXEC's",
@@ -3872,10 +3918,8 @@ arm_raise_handler(void)
 {
 	int	r = run_bounded(raise_handler_run, 30);
 
-	if (r == -2) {
-		not_asked(53, "fork refused: no process server on this boot");
+	if (bounded_fork_refused(53, r))
 		return;
-	}
 	verdict(53, r == 0, "%d raise(SIGUSR1) calls, each looked at as it "
 		"returned: %s%s%s%s%s", RH_ROUNDS,
 		r == 0 ? "every handler had run when its raise() returned" : "",
@@ -3916,7 +3960,7 @@ raise_stop_run(void)
 		return RS_PIPE;
 	c = fork();
 	if (c < 0)
-		return 64;
+		return fork_refused_status();
 	if (c == 0) {
 		(void)close(p[0]);
 		(void)raise(SIGTSTP);
@@ -3957,10 +4001,8 @@ arm_raise_stop(void)
 {
 	int	r = run_bounded(raise_stop_run, 30);
 
-	if (r == -2 || r == 64) {
-		not_asked(54, "fork refused: no process server on this boot");
+	if (bounded_fork_refused(54, r))
 		return;
-	}
 	verdict(54, r == 0, "a child that raised SIGTSTP and then wrote a byte "
 		"answered %d%s%s%s%s%s", r,
 		r < 0 ? ": it did not end in 30 s" : "",

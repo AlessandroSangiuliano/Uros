@@ -1557,17 +1557,40 @@ thread_user_to_kernel(
 	 */
 }
 
+/*
+ * thread_create_running_port:
+ *
+ * Make a thread in parent_task, give it new_state, let it run, and hand back
+ * a send right to its port, made BEFORE it runs.
+ *
+ * 🔴 THE RIGHT BEFORE THE RESUME (#936).  Once resumed, the thread can run to
+ * its end straight away -- a forked child that _exit()s, or execs and ends --
+ * and its end takes its self-port with it.  A right asked for after the
+ * resume then found no port: the traps answered KERN_FAILURE for a thread
+ * that had been made and had run, and posix_fork() told the parent its fork
+ * was refused while the child's program ran to its end.  Made while the
+ * thread is still held, the right is to a port that exists; if the thread
+ * ends after, the right is a dead name in its creator's space, as it would
+ * be had the thread ended a moment after the call returned.
+ *
+ * On success *child_act holds a reference for the caller, who drops it with
+ * act_deallocate() -- the trap keeps it for its own refusals (#919) -- and
+ * *child_port a naked send right.  On a refusal neither is set.
+ */
 kern_return_t
-thread_create_running(
-        register task_t         parent_task,
+thread_create_running_port(
+        task_t                  parent_task,
         int                     flavor,
         thread_state_t          new_state,
         mach_msg_type_number_t  new_state_count,
-        thread_act_t		*child_act)		/* OUT */
+        thread_act_t            *child_act,             /* OUT */
+        ipc_port_t              *child_port)            /* OUT */
 {
-        register kern_return_t  ret;
+        thread_act_t    act;
+        ipc_port_t      port;
+        kern_return_t   ret;
 
-        ret = thread_create(parent_task, child_act);
+        ret = thread_create(parent_task, &act);
         if (ret != KERN_SUCCESS)
                 return(ret);
 
@@ -1575,29 +1598,70 @@ thread_create_running(
          * 🔴 ON A REFUSAL THE CREATOR'S REFERENCE IS OURS TO DROP (#660).
          *
          * thread_create() hands back the activation with a reference for
-         * whoever asked.  On success it goes to our caller, which turns it
-         * into the port it answers with; on a refusal nobody takes it, and
-         * thread_terminate() drops only the reference for being active.
-         * Kept, it held the activation, the activation its thread and its
-         * task, and all three outlived the task: 200 threads in every boot's
-         * census, one for each refused call in pthread_test's sweep.
-         * thread_create()'s own refusal drops it the same way.
+         * whoever asked.  On success it goes to our caller; on a refusal
+         * nobody takes it, and thread_terminate() drops only the reference
+         * for being active.  Kept, it held the activation, the activation
+         * its thread and its task, and all three outlived the task: 200
+         * threads in every boot's census, one for each refused call in
+         * pthread_test's sweep.  thread_create()'s own refusal drops it the
+         * same way.
          */
-        ret = act_set_state(*child_act, flavor, new_state,
-                               new_state_count);
+        ret = act_set_state(act, flavor, new_state, new_state_count);
         if (ret != KERN_SUCCESS) {
-                (void) thread_terminate(*child_act);
-                act_deallocate(*child_act);
+                (void) thread_terminate(act);
+                act_deallocate(act);
                 return(ret);
         }
 
-        ret = thread_resume(*child_act);
+        /*
+         * convert_act_to_port() consumes a reference whatever it answers,
+         * so it is given one of its own.  The thread has not run yet: no
+         * port here means it never had one (#662), and there is nothing to
+         * answer with.
+         */
+        act_reference(act);
+        port = convert_act_to_port(act);
+        if (port == IP_NULL) {
+                (void) thread_terminate(act);
+                act_deallocate(act);
+                return(KERN_FAILURE);
+        }
+
+        ret = thread_resume(act);
         if (ret != KERN_SUCCESS) {
-                (void) thread_terminate(*child_act);
-                act_deallocate(*child_act);
+                ipc_port_release_send(port);
+                (void) thread_terminate(act);
+                act_deallocate(act);
                 return(ret);
         }
 
+        *child_act = act;
+        *child_port = port;
+        return(KERN_SUCCESS);
+}
+
+/*
+ * thread_create_running: the routine of mach.defs.  It answers with the right
+ * thread_create_running_port() made before the thread ran, which is why its
+ * out argument there is an untranslated port: as a thread_act_t, MIG would
+ * convert the activation to its port after this returned, when the thread
+ * may have ended and taken the port with it (#936).
+ */
+kern_return_t
+thread_create_running(
+        task_t                  parent_task,
+        int                     flavor,
+        thread_state_t          new_state,
+        mach_msg_type_number_t  new_state_count,
+        ipc_port_t              *child_port)            /* OUT */
+{
+        thread_act_t    act;
+        kern_return_t   ret;
+
+        ret = thread_create_running_port(parent_task, flavor, new_state,
+                                         new_state_count, &act, child_port);
+        if (ret == KERN_SUCCESS)
+                act_deallocate(act);
         return(ret);
 }
 

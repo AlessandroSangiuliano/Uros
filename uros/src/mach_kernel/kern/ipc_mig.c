@@ -1610,43 +1610,31 @@ syscall_thread_create_running(
 		return KERN_INVALID_ADDRESS;
 	}
 
-	result = thread_create_running(task, flavor, t_state, 
-				       new_state_count, &thr_act);
+	/*
+	 * 🔴 THE RIGHT WAS MADE BEFORE THE THREAD RAN (#936): the thread may
+	 * have run to its end by now, and the right is then a dead name for the
+	 * caller, never a refusal.  thr_act is a reference of our own, for the
+	 * refusal below: by then the thread may have ended and taken every
+	 * other reference with it, and thread_terminate() would run on freed
+	 * memory -- the panic("thread_swapin") of a campaign boot (#919).  It
+	 * goes at the end.
+	 */
+	result = thread_create_running_port(task, flavor, t_state,
+					    new_state_count, &thr_act, &port);
 	if (result == KERN_SUCCESS) {
-		/*
-		 * 🔴 convert_act_to_port() CONSUMES THE CREATOR'S REFERENCE,
-		 * WHATEVER IT ANSWERS.  Both refusals below still hand the
-		 * activation to thread_terminate(), and by then the new thread
-		 * can have terminated itself, or died with its task, and taken
-		 * every other reference with it: convert_act_to_port() then
-		 * answers IP_NULL and frees it, and thread_terminate() ran on
-		 * freed memory -- the panic("thread_swapin") of a campaign boot.
-		 * This reference is ours, for the refusals, and goes at the end.
-		 */
-		act_reference(thr_act);
-		port = (ipc_port_t) convert_act_to_port(thr_act);
-		if (port == IP_NULL) {
-			/* #662: no self-port -- the caller would be told
-			 * MACH_PORT_NULL and the thread would be left with a right
-			 * nobody holds.  Terminate it rather than leak it. */
+		/* always returns a name, even for non-success codes */
+		(void) ipc_kmsg_copyout_object(current_space(),
+					       (ipc_object_t) port,
+					       MACH_MSG_TYPE_PORT_SEND,
+					       &name);
+		if (copyout((char *)&name, (char *)child_thread,
+				    sizeof(mach_port_t))) {
+			/* #662: the caller never learned this name and
+			 * cannot release it; take the right back out of its
+			 * space before terminating. */
+			(void) mach_port_deallocate(current_space(), name);
 			(void) thread_terminate(thr_act);
-			result = KERN_FAILURE;
-		} else {
-			/* always returns a name, even for non-success codes */
-			(void) ipc_kmsg_copyout_object(current_space(),
-						       (ipc_object_t) port,
-						       MACH_MSG_TYPE_PORT_SEND,
-						       &name);
-			if (copyout((char *)&name, (char *)child_thread,
-					    sizeof(mach_port_t))) {
-				/* #662: the caller never learned this name
-				 * and cannot release it; take the right back
-				 * out of its space before terminating. */
-				(void) mach_port_deallocate(current_space(),
-							    name);
-				(void) thread_terminate(thr_act);
-				result = KERN_INVALID_ADDRESS;
-			}
+			result = KERN_INVALID_ADDRESS;
 		}
 		act_deallocate(thr_act);
         }

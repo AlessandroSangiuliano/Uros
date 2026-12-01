@@ -1,0 +1,55 @@
+Kind: ablation
+Issue: #936
+Takes out: nothing -- a probe: musl_test [12]'s fork is refused with EAGAIN while proc_server is there, as the kernel's KERN_FAILURE for a child that had run refused it in one boot's [12], which said NOT ASKED.  An arm that does not count its forks must say WRONG for it all the same: NOT ASKED is for ENOSYS alone
+Premise: none -- the refusal is this patch's own, put in place at [12]'s fork, which the libposix line names
+Run: --entry 14 600 -smp 1
+Expect: musl_test: \[12\] WRONG -- a fork was refused, errno 11, on a boot with a process server \(#936\)
+
+diff --git a/uros/src/lib/libposix-uros/posix_fork.c b/uros/src/lib/libposix-uros/posix_fork.c
+index dde4b9066..0454fff11 100644
+--- a/uros/src/lib/libposix-uros/posix_fork.c
++++ b/uros/src/lib/libposix-uros/posix_fork.c
+@@ -130,6 +130,9 @@ static unsigned int __uros_fork_saved_tp;
+ 
+ extern void mach_print(const char *);
+ 
++/* #936's fourth box: musl_test [12] asks for its fork to be refused. */
++int __uros_fork_probe;
++
+ /*
+  * #936: every step that can refuse a fork answers EAGAIN -- all but the
+  * first, a process with no port to proc_server, which is ENOSYS -- so errno
+@@ -224,6 +227,13 @@ __uros_fork(void)
+         return -ENOSYS;
+     }
+ 
++    /* 936 probe: refused with EAGAIN, as every refusal after the first step is. */
++    if (__uros_fork_probe) {
++        __uros_fork_probe = 0;
++        fork_refused("936 probe: [12]'s fork refused with EAGAIN, proc_server there");
++        return -EAGAIN;
++    }
++
+     magic = __uros_capture_state(&state);
+ 
+     /* ===== Child path ============================================ */
+diff --git a/uros/src/tests/musl_test/musl_test.c b/uros/src/tests/musl_test/musl_test.c
+index 785c09bb1..2f10c9d5f 100644
+--- a/uros/src/tests/musl_test/musl_test.c
++++ b/uros/src/tests/musl_test/musl_test.c
+@@ -755,12 +755,15 @@ arm_jump(void)
+  */
+ static int	fork_word = 7;
+ 
++extern int __uros_fork_probe;	/* #936's fourth box */
++
+ static void
+ arm_fork(void)
+ {
+ 	pid_t	pid, got;
+ 	int	status = 0;
+ 
++	__uros_fork_probe = 1;
+ 	pid = fork();
+ 	if (pid < 0) {
+ 		fork_refused(12, errno);

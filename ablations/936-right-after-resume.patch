@@ -1,0 +1,52 @@
+Kind: ablation
+Issue: #936
+Over: 936-widen-creator-held-after-resume.patch
+Takes out: the right before the resume: thread_create_running_port() resumes the new thread first and asks convert_act_to_port() for its port after, as the traps did before #936.  Under the widen a forked child runs to its end while its parent is held after the resume, its port goes with it, and the trap answers KERN_FAILURE: musl_test [21] must say its first fork failed, and libposix why
+Run: --entry 14 600 -smp 1
+Expect: musl_test: \[21\] WRONG -- fork 0 failed, errno 11
+Expect: libposix: fork\(\) refused: thread_create_running\(\) answered \(os/kern\) failure \(0x00000005\)
+
+diff --git a/uros/src/mach_kernel/kern/thread.c b/uros/src/mach_kernel/kern/thread.c
+index 311ffc9..2556ee9 100644
+--- a/uros/src/mach_kernel/kern/thread.c
++++ b/uros/src/mach_kernel/kern/thread.c
+@@ -1615,23 +1615,8 @@ thread_create_running_port(
+                 return(ret);
+         }
+ 
+-        /*
+-         * convert_act_to_port() consumes a reference whatever it answers,
+-         * so it is given one of its own.  The thread has not run yet: no
+-         * port here means it never had one (#662), and there is nothing to
+-         * answer with.
+-         */
+-        act_reference(act);
+-        port = convert_act_to_port(act);
+-        if (port == IP_NULL) {
+-                (void) thread_terminate(act);
+-                act_deallocate(act);
+-                return(KERN_FAILURE);
+-        }
+-
+         ret = thread_resume(act);
+         if (ret != KERN_SUCCESS) {
+-                ipc_port_release_send(port);
+                 (void) thread_terminate(act);
+                 act_deallocate(act);
+                 return(ret);
+@@ -1661,6 +1646,15 @@ thread_create_running_port(
+                        gone ? "gone" : "there");
+         }
+ 
++        /* 936 ablation: the right asked for after the resume, as before. */
++        act_reference(act);
++        port = convert_act_to_port(act);
++        if (port == IP_NULL) {
++                (void) thread_terminate(act);
++                act_deallocate(act);
++                return(KERN_FAILURE);
++        }
++
+         *child_act = act;
+         *child_port = port;
+         return(KERN_SUCCESS);

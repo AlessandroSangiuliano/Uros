@@ -1,0 +1,50 @@
+Kind: widen
+Issue: #936
+Holds open: the creator of a thread in another task, 200 ms after thread_resume() -- the window in which a forked child ran to its end before its parent's trap asked for the right to the child's thread port, and the fork was refused: musl_test [21] about once in some hundreds of boots on GitHub's runners, and its first fork under this hold.  On a good tree the right was made before the resume, a thread that has ended is a dead name for its creator, and every fork goes through
+Run: --entry 14 600 -smp 1
+Premise: widen-936: held the creator of a thread in task [0-9a-f]+ 200 ms after its resume: the thread's self-port is gone
+
+diff --git a/uros/src/mach_kernel/kern/thread.c b/uros/src/mach_kernel/kern/thread.c
+index 886daff89..311ffc9cf 100644
+--- a/uros/src/mach_kernel/kern/thread.c
++++ b/uros/src/mach_kernel/kern/thread.c
+@@ -516,6 +516,8 @@
+ #include <kern/queue.h>
+ #include <kern/sched.h>
+ #include <kern/sched_prim.h>
++#include <kern/time_out.h>		/* 936 widen */
++#include <mach/urmach_identity.h>	/* 936 widen */
+ #include <kern/syscall_subr.h>	/* thread_depress_timeout (#787) */
+ #include <kern/task.h>
+ #include <kern/thread.h>
+@@ -1635,6 +1637,30 @@ thread_create_running_port(
+                 return(ret);
+         }
+ 
++        /*
++         * 936 widen: the creator of a thread in another task, a fork's
++         * parent among them, held 200 ms after the resume, as a preemption
++         * on the way out of an interrupt, or the host taking the processor,
++         * would hold it there.  A forked child runs to its end meanwhile.
++         */
++        if (parent_task != current_task()) {
++                static int      widen_936_event;
++                boolean_t       gone;
++
++                assert_wait((event_t) &widen_936_event, FALSE);
++                thread_set_timeout(200 * hz / 1000);
++                thread_block((void (*)(void)) 0);
++                reset_timeout_check(&current_thread()->timer);
++                act_lock(act);
++                gone = (act->ith_self == IP_NULL);
++                act_unlock(act);
++                printf("widen-936: held the creator of a thread in task %llx "
++                       "200 ms after its resume: the thread's self-port is "
++                       "%s\n", (unsigned long long)
++                       urmach_identity_of(parent_task->sec_token),
++                       gone ? "gone" : "there");
++        }
++
+         *child_act = act;
+         *child_port = port;
+         return(KERN_SUCCESS);
