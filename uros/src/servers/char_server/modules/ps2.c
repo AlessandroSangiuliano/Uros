@@ -7,7 +7,7 @@
  * char_server/modules/ps2.c — PS/2 keyboard back-end (#206).
  *
  * Owns the i8042 PS/2 controller's port-1 (keyboard) channel.
- * Talks raw to ports 0x60/0x64; takes IRQ 1 via
+ * Reaches ports 0x60/0x64 through the kernel (#1057); takes IRQ 1 via
  * char_core_irq_register().  Translates AT scancode-set 1 into
  * (scancode, keysym, modifiers, pressed) events and fans them out
  * inline as Mach messages to every subscriber.
@@ -57,19 +57,55 @@
 #define PS2_IRQ			1u
 
 /* ============================================================
- * Inline port I/O.
+ * Reaching the controller (#1057).
+ *
+ * Through the kernel, as uart.so reaches COM1 since #599: the
+ * kernel executes the `in' or `out' for the task that claimed the
+ * port, and this module claims 0x60 and 0x64 at attach.  An `in' of
+ * the module's own is a general protection on x86-64, where ring 3
+ * has no I/O privilege, and it ended char_server at the first one;
+ * on i386 it went through the `iopl' device, which grants the ports
+ * to whoever opens it, claim or not.
+ *
+ * A refused access reads as an absent controller, 0xFF on every
+ * port, and is said once.
  * ============================================================ */
 
-static inline uint8_t inb(uint16_t port)
+static unsigned int	ps2_rpc_refusals;
+
+static void
+ps2_rpc_refused(const char *what, uint16_t port, kern_return_t kr)
 {
-	uint8_t v;
-	__asm__ __volatile__ ("inb %1, %0" : "=a"(v) : "Nd"(port));
-	return v;
+	if (ps2_rpc_refusals++ == 0)
+		printf("ps2: %s of 0x%x refused by the kernel (kr=%d) -- the "
+		       "8042 reads as absent from here on (#1057)\n",
+		       what, (unsigned)port, (int)kr);
 }
 
-static inline void outb(uint16_t port, uint8_t v)
+static uint8_t
+ps2_in(uint16_t port)
 {
-	__asm__ __volatile__ ("outb %0, %1" : : "a"(v), "Nd"(port));
+	natural_t	v = 0xFFu;
+	kern_return_t	kr;
+
+	kr = device_io_port_read(char_core_device_port(), (natural_t)port,
+				 1, &v);
+	if (kr != KERN_SUCCESS) {
+		ps2_rpc_refused("read", port, kr);
+		return 0xFFu;
+	}
+	return (uint8_t)v;
+}
+
+static void
+ps2_out(uint16_t port, uint8_t v)
+{
+	kern_return_t	kr;
+
+	kr = device_io_port_write(char_core_device_port(), (natural_t)port,
+				  1, (natural_t)v);
+	if (kr != KERN_SUCCESS)
+		ps2_rpc_refused("write", port, kr);
 }
 
 /* Bounded waits — controller stalls should never block forever. */
@@ -78,7 +114,7 @@ wait_input_empty(void)
 {
 	unsigned int spins;
 	for (spins = 0; spins < 100000u; spins++)
-		if ((inb(PS2_STATUS) & PS2_STAT_IBF) == 0)
+		if ((ps2_in(PS2_STATUS) & PS2_STAT_IBF) == 0)
 			return 0;
 	return -1;
 }
@@ -88,7 +124,7 @@ wait_output_full(void)
 {
 	unsigned int spins;
 	for (spins = 0; spins < 100000u; spins++)
-		if (inb(PS2_STATUS) & PS2_STAT_OBF)
+		if (ps2_in(PS2_STATUS) & PS2_STAT_OBF)
 			return 0;
 	return -1;
 }
@@ -98,9 +134,9 @@ drain_output_buffer(void)
 {
 	unsigned int spins;
 	for (spins = 0; spins < 16u; spins++) {
-		if ((inb(PS2_STATUS) & PS2_STAT_OBF) == 0)
+		if ((ps2_in(PS2_STATUS) & PS2_STAT_OBF) == 0)
 			return;
-		(void)inb(PS2_DATA);
+		(void)ps2_in(PS2_DATA);
 	}
 }
 
@@ -109,7 +145,7 @@ ctrl_send(uint8_t cmd)
 {
 	if (wait_input_empty() < 0)
 		return -1;
-	outb(PS2_CMD, cmd);
+	ps2_out(PS2_CMD, cmd);
 	return 0;
 }
 
@@ -118,7 +154,7 @@ ctrl_write_data(uint8_t v)
 {
 	if (wait_input_empty() < 0)
 		return -1;
-	outb(PS2_DATA, v);
+	ps2_out(PS2_DATA, v);
 	return 0;
 }
 
@@ -384,18 +420,18 @@ ps2_irq_handler(void *arg)
 	/* Drain whatever the controller has queued.  Bounded budget so
 	 * a stuck IRQ doesn't starve the rest of the demux. */
 	for (budget = 0; budget < 32u; budget++) {
-		uint8_t status = inb(PS2_STATUS);
+		uint8_t status = ps2_in(PS2_STATUS);
 		if ((status & PS2_STAT_OBF) == 0)
 			break;
 		if (status & PS2_STAT_AUX) {
 			/* Mouse byte — port 2 not ours.  Drain so the
 			 * controller releases its OBF; future
 			 * ps2_mouse.so will subscribe properly. */
-			(void)inb(PS2_DATA);
+			(void)ps2_in(PS2_DATA);
 			continue;
 		}
 		{
-			uint8_t sc = inb(PS2_DATA);
+			uint8_t sc = ps2_in(PS2_DATA);
 #ifdef PS2_DEBUG_TRACE	/* set via -DPS2_DEBUG_TRACE for bring-up */
 			printf("ps2: sc=0x%02x %s\n",
 			       (unsigned)sc,
@@ -487,7 +523,7 @@ ps2_attach(void *priv)
 		ps2_unclaim();
 		return -1;
 	}
-	cfg = inb(PS2_DATA);
+	cfg = ps2_in(PS2_DATA);
 	p->cfg_found = cfg;
 	cfg |= 0x01;	/* enable port-1 interrupt */
 	cfg |= 0x40;	/* enable scancode translation (set 1 to host) */
@@ -520,7 +556,7 @@ ps2_attach(void *priv)
 	 */
 	ack_seen = wait_output_full() == 0;
 	if (ack_seen)
-		ack = inb(PS2_DATA);
+		ack = ps2_in(PS2_DATA);
 
 	if (char_core_irq_register(PS2_IRQ, ps2_irq_handler, p) < 0) {
 		printf("ps2: IRQ %u register failed\n", PS2_IRQ);
@@ -570,11 +606,11 @@ ps2_read_cfg_answer(uint8_t *cfg)
 	for (n = 0; n < 16; n++) {
 		if (wait_output_full() != 0)
 			return -1;
-		if (inb(PS2_STATUS) & PS2_STAT_AUX) {
-			(void)inb(PS2_DATA);
+		if (ps2_in(PS2_STATUS) & PS2_STAT_AUX) {
+			(void)ps2_in(PS2_DATA);
 			continue;
 		}
-		*cfg = inb(PS2_DATA);
+		*cfg = ps2_in(PS2_DATA);
 		return 0;
 	}
 	return -1;
