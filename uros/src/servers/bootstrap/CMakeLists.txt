@@ -580,6 +580,16 @@ if(NOT UROS_TARGET_ARCH STREQUAL "i386")
     # new one.
     set(_CHAR_DEP   char_server char_uart_module char_test_bin ${_CHAR_CMF}
                     ${_CHAR_SERVER_CMF})
+    # #1057, #1042: the 8042's two modules, ps2.so and ps2_mouse.so, beside
+    # uart.so.  Off, and with a list of its own below, so that every other
+    # bundle with char_server is the one it was.
+    option(UROS_BUNDLE_PS2
+           "The x86-64 bundle boots char_server with ps2.so and ps2_mouse.so (#1057)" OFF)
+    if(UROS_BUNDLE_PS2)
+      list(APPEND _CHAR_FILES "modules/char/ps2.so:${_MOD}/char/ps2.so"
+                              "modules/char/ps2_mouse.so:${_MOD}/char/ps2_mouse.so")
+      list(APPEND _CHAR_DEP   char_ps2_module char_ps2_mouse_module)
+    endif()
   else()
     set(_CHAR_CMF   "")
     set(_CHAR_LINE  "")
@@ -678,6 +688,11 @@ if(NOT UROS_TARGET_ARCH STREQUAL "i386")
   if(UROS_BUNDLE_USH)
     file(GENERATE OUTPUT ${_CONF}
          CONTENT "name_server name_server\ncap_server cap_server\nexec_server exec_server\n-D hal_server hal_server --leave 0x020000 --leave 0x01 --leave 0x00ff\n-D block_device_server block_device_server\n-D ext_server ext_server\n-H proc_server proc_server\npipe_server pipe_server\n-D char_server char_server\nush ush\n")
+  elseif(UROS_BUNDLE_PS2 AND OSFMK_BUILD_CHAR_SERVER)
+    # #1057: char_server with the 8042's modules, and nothing that talks over
+    # the line or takes the processors, for ush's reason above.
+    file(GENERATE OUTPUT ${_CONF}
+         CONTENT "name_server name_server\ncap_server cap_server\n-D char_server char_server\n")
   else()
   file(GENERATE OUTPUT ${_CONF}
        CONTENT "name_server name_server\n-w netname_test netname_test\nboot_ports_test boot_ports_test none\n-D boot_ports_test boot_ports_test device\n-H -D boot_ports_test boot_ports_test both\n-D irq_claim_test irq_claim_test\ncap_server cap_server\npthread_test pthread_test\nmsg_server_test msg_server_test\n-H -D cap_test cap_test\ndl_test dl_test\nfault_test fault_test\nfperr_test fperr_test x87\nfperr_test fperr_test sse\n-H act_test act_test\n-H cow_test cow_test\nexec_server exec_server\n-D hal_server hal_server --leave 0x020000 --leave 0x01 --leave 0x00ff\n-D pci_function_test pci_function_test\n-D driver_port_test driver_port_test\n-D irq_claim_test irq_claim_test msi\n-D dma_reclaim_test dma_reclaim_test holder\n-D dma_reclaim_test dma_reclaim_test check\n-D block_device_server block_device_server\n-D hal_bar_test hal_bar_test\n-D io_claim_race io_claim_race a\n-D io_claim_race io_claim_race b\n-D ext_server ext_server\nxfile_test xfile_test read /mnt/disk2/from_i386.dat\n-H xfile_test xfile_test write /mnt/disk2/from_x86_64.dat\nmount_test mount_test\nmount_test mount_test die\n-H proc_server proc_server\npipe_server pipe_server\nsig_test sig_test\nnotify_forge_test notify_forge_test\n${_MUSL_LINE}-H taskpanic_load taskpanic_load\n${_CHAR_LINE}${_IPC_BENCH_LINE}")
