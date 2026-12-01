@@ -57,8 +57,15 @@ getclock(int clktype, struct timespec *val)
        the clock service was never obtained or a call on it was refused --
        and those have nothing in common but the word failure. */
     if (realtime_clock_port == MACH_PORT_NULL) {
-	if (host_get_clock_service(mach_host_self(), REALTIME_CLOCK,
-				   &realtime_clock_port) != KERN_SUCCESS)
+	/* #1013: mach_host_self() hands a reference to the host port each
+	   time, and one not given back was kept for good -- at every call,
+	   where the clock is refused. */
+	mach_port_t host = mach_host_self();
+	kern_return_t kr = host_get_clock_service(host, REALTIME_CLOCK,
+						  &realtime_clock_port);
+
+	(void)mach_port_deallocate(mach_task_self(), host);
+	if (kr != KERN_SUCCESS)
 	    return ENXIO;
     }
     if (clock_get_time(realtime_clock_port, &now) != KERN_SUCCESS)

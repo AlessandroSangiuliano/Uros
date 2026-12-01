@@ -3643,6 +3643,164 @@ test_libmach_strings(void)
 }
 
 /* ----------------------------------------------------------------
+ * #1013: libmach's usleep() and sleep() wait the time they are asked
+ * ---------------------------------------------------------------- */
+
+/*
+ * On x86-64 they slept by clock_sleep() on the realtime clock, which has no
+ * alarm there: refused at once, and they returned without waiting.  Each is
+ * timed here by the monotonic clock -- URMACH_MONOTONIC_CLOCK on x86-64, the
+ * realtime clock, time since boot, on i386 -- and must last at least what it
+ * was asked.  And a usleep() whose thread is aborted halfway, which ends the
+ * receive it waits in, must still last what it was asked: the rest is waited
+ * again.  No upper bound: TCG and a loaded host lengthen a sleep, and one
+ * that never ends is a silence the harness waits out.
+ */
+
+/* libmach's, as sa_mach.h says them; this test includes no sa_mach.h. */
+extern void usleep(int);
+extern void sleep(int);
+
+#if defined(__x86_64__)
+#define	US_CLOCK	URMACH_MONOTONIC_CLOCK
+#else
+#define	US_CLOCK	REALTIME_CLOCK
+#endif
+
+static int
+us_now(mach_port_t clk, unsigned long long *us)
+{
+	tvalspec_t	t;
+
+	if (clock_get_time(clk, &t) != KERN_SUCCESS)
+		return -1;
+	*us = (unsigned long long)t.tv_sec * 1000000ULL +
+	      (unsigned long long)t.tv_nsec / 1000ULL;
+	return 0;
+}
+
+/* The thread whose usleep(1000000) is aborted, and what it measured. */
+static mach_port_t		us_clk = MACH_PORT_NULL;
+static mach_port_t		us_sleeper_port = MACH_PORT_NULL;
+static volatile int		us_sleeper_in;
+static unsigned long long	us_sleeper_t0, us_sleeper_t1;
+static int			us_sleeper_clock_ok;
+
+static void *
+us_sleeper(void *arg)
+{
+	(void)arg;
+	us_sleeper_port = mach_thread_self();
+	us_sleeper_clock_ok = us_now(us_clk, &us_sleeper_t0) == 0;
+	us_sleeper_in = 1;
+	usleep(1000000);
+	if (us_now(us_clk, &us_sleeper_t1) != 0)
+		us_sleeper_clock_ok = 0;
+	return NULL;
+}
+
+/* What test_usleep_sleeps() asks, its clock taken: each failure ends it. */
+static void
+usleep_measured(const char *name)
+{
+	kern_return_t		abort_kr;
+	unsigned long long	t0, t1, t2, t3, ta = 0, slept_us, slept_s, slept_ab, at;
+	pthread_t		t;
+	char			buf[320];
+	int			i, ta_ok;
+
+	if (us_now(us_clk, &t0) != 0) {
+		test_fail(name, "the monotonic clock did not answer, so nothing was timed");
+		return;
+	}
+	usleep(200000);
+	if (us_now(us_clk, &t1) != 0 || us_now(us_clk, &t2) != 0) {
+		test_fail(name, "the monotonic clock stopped answering");
+		return;
+	}
+	sleep(1);
+	if (us_now(us_clk, &t3) != 0) {
+		test_fail(name, "the monotonic clock stopped answering");
+		return;
+	}
+	slept_us = t1 - t0;
+	slept_s = t3 - t2;
+	/* Said at once: with sleeps that do not wait, the abort below finds
+	 * its thread gone, and would say only that. */
+	if (slept_us < 200000ULL || slept_s < 1000000ULL) {
+		snprintf(buf, sizeof(buf), "usleep(200000) lasted %llu us and sleep(1) "
+			 "%llu us by the monotonic clock: %s returned before the time "
+			 "it was asked", slept_us, slept_s,
+			 slept_us < 200000ULL ?
+			 (slept_s < 1000000ULL ? "each" : "usleep()") : "sleep()");
+		test_fail(name, buf);
+		return;
+	}
+
+	/*
+	 * The aborted one: the sleeper is in its receive once it has said so
+	 * and half a second has gone by; thread_abort() then ends that receive.
+	 */
+	us_sleeper_in = 0;
+	us_sleeper_port = MACH_PORT_NULL;
+	if (pthread_create(&t, NULL, us_sleeper, NULL) != 0) {
+		test_fail(name, "pthread_create of the thread to abort failed");
+		return;
+	}
+	for (i = 0; i < 500 && !us_sleeper_in; i++)
+		usleep(10000);
+	usleep(500000);
+	ta_ok = us_now(us_clk, &ta) == 0;
+	abort_kr = thread_abort(us_sleeper_port);
+	(void)pthread_join(t, NULL);
+	if (us_sleeper_port != MACH_PORT_NULL)
+		(void)mach_port_deallocate(mach_task_self(), us_sleeper_port);
+	if (!ta_ok || !us_sleeper_clock_ok || abort_kr != KERN_SUCCESS) {
+		snprintf(buf, sizeof(buf), "the aborted sleep could not be asked: "
+			 "thread_abort() answered %d, the clock %s", (int)abort_kr,
+			 ta_ok && us_sleeper_clock_ok ? "answered" : "did not answer");
+		test_fail(name, buf);
+		return;
+	}
+	slept_ab = us_sleeper_t1 - us_sleeper_t0;
+	at = ta - us_sleeper_t0;
+
+	if (slept_ab >= 1000000ULL) {
+		snprintf(buf, sizeof(buf), "usleep(200000) lasted %llu us, sleep(1) %llu us, "
+			 "and usleep(1000000) aborted at %llu us %llu us, by the monotonic "
+			 "clock: each at least what it was asked (#1013)",
+			 slept_us, slept_s, at, slept_ab);
+		test_ok(buf);
+	} else {
+		snprintf(buf, sizeof(buf), "usleep(200000) lasted %llu us, sleep(1) %llu us, "
+			 "and usleep(1000000) aborted at %llu us %llu us, by the monotonic "
+			 "clock: the aborted usleep(1000000) returned before the time it "
+			 "was asked", slept_us, slept_s, at, slept_ab);
+		test_fail(name, buf);
+	}
+}
+
+static void
+test_usleep_sleeps(void)
+{
+	const char	*name = "usleep() and sleep() wait the time asked (#1013)";
+	mach_port_t	host;
+	kern_return_t	kr;
+
+	/* mach_host_self() hands a reference each time: given back. */
+	host = mach_host_self();
+	kr = host_get_clock_service(host, US_CLOCK, &us_clk);
+	(void)mach_port_deallocate(mach_task_self(), host);
+	if (kr != KERN_SUCCESS) {
+		test_fail(name, "the monotonic clock could not be asked for, so nothing was timed");
+		return;
+	}
+	usleep_measured(name);
+	(void)mach_port_deallocate(mach_task_self(), us_clk);
+	us_clk = MACH_PORT_NULL;
+}
+
+/* ----------------------------------------------------------------
  * main
  * ---------------------------------------------------------------- */
 
@@ -3783,6 +3941,7 @@ main(int argc, char **argv)
 	test_explicit_sched();
 	test_malloc_under_threads();
 	test_malloc_size_bounds();
+	test_usleep_sleeps();
 	test_malloc_bench();
 	test_trap_vs_rpc_bench();
 	test_trap_sweep();
