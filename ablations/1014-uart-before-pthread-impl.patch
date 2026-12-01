@@ -1,0 +1,21 @@
+Kind: ablation
+Issue: #1014
+Takes out: uart.so's order after pthread_impl_published, as before #1014: asked for alone it compiles uart.c, whose <pthread.h> includes <machine/pthread_impl.h>, before libpthreads publishes it
+Accel: tcg
+Script: scripts/char-modules-alone.sh
+Expect: char-modules-alone: char_uart_module did NOT build alone: fatal error: machine/pthread_impl\.h
+Note: nothing is booted: the script builds each of char_server's targets alone, in a build of its own, so either accelerator reads the same; the run of the fixed arm says 5 of 5 built alone
+
+diff --git a/uros/src/servers/char_server/CMakeLists.txt b/uros/src/servers/char_server/CMakeLists.txt
+index 5767748c..7cd3a392 100644
+--- a/uros/src/servers/char_server/CMakeLists.txt
++++ b/uros/src/servers/char_server/CMakeLists.txt
+@@ -214,7 +214,7 @@ add_library(char_uart_module SHARED
+   modules/uart.c
+   modules/ssp_module_stub.c
+ )
+-add_dependencies(char_uart_module ${CHAR_MODULE_DEPS})
++add_dependencies(char_uart_module mig_mach_public_headers char_mig_device_master)
+ target_compile_options(char_uart_module PRIVATE ${CHAR_COMPILE_OPTIONS} -fPIC)
+ target_compile_definitions(char_uart_module PRIVATE MACH_IPC_COMPAT=0)
+ # UART_DEBUG_TRACE (per-RX-byte + per-IRQ console trace) was bring-up
