@@ -6,10 +6,10 @@ Run: --entry 14 600 -smp 4
 Expect: libposix: fork\(\) refused: the child's process port answered .*\(0x[0-9a-f]{8}\)
 
 diff --git a/uros/src/lib/libposix-uros/posix_fork.c b/uros/src/lib/libposix-uros/posix_fork.c
-index afb5d770..3e8a17be 100644
+index dde4b9066..62899cba1 100644
 --- a/uros/src/lib/libposix-uros/posix_fork.c
 +++ b/uros/src/lib/libposix-uros/posix_fork.c
-@@ -118,6 +118,9 @@ static unsigned int __uros_fork_saved_tp;
+@@ -130,6 +130,9 @@ static unsigned int __uros_fork_saved_tp;
  
  extern void mach_print(const char *);
  
@@ -17,9 +17,9 @@ index afb5d770..3e8a17be 100644
 +int __uros_fork_probe;
 +
  /*
-  * #936: every step that can refuse a fork answers EAGAIN, so errno cannot
-  * tell them apart, and a fork refused once in thousands of boots leaves
-@@ -239,6 +242,10 @@ __uros_fork(void)
+  * #936: every step that can refuse a fork answers EAGAIN -- all but the
+  * first, a process with no port to proc_server, which is ENOSYS -- so errno
+@@ -266,6 +269,10 @@ __uros_fork(void)
  
      /* ===== Parent path =========================================== */
  
@@ -30,20 +30,20 @@ index afb5d770..3e8a17be 100644
  #if defined(__x86_64__)
      /*
       * 0. The FS base is a field of the state, and the TCB is at the same
-@@ -319,7 +326,7 @@ __uros_fork(void)
-         char cmd[128] = "forked";
-         mach_port_t proc_task = MACH_PORT_NULL;
-         /* #927: by the child's reduced port, never its task port. */
--        kr = __uros_process_port(child_task, &proc_task);
-+        kr = __uros_process_port(probe ? MACH_PORT_NULL : child_task, &proc_task);
-         if (kr != KERN_SUCCESS) {
-             fork_refused("the child's process port answered %s (0x%08x)",
-                          mach_error_string(kr), (unsigned)kr);
+@@ -355,7 +362,7 @@ __uros_fork(void)
+     char        cmd[128] = "forked";
+     mach_port_t proc_task = MACH_PORT_NULL;
+     /* #927: by the child's reduced port, never its task port. */
+-    kr = __uros_process_port(child_task, &proc_task);
++    kr = __uros_process_port(probe ? MACH_PORT_NULL : child_task, &proc_task);
+     if (kr != KERN_SUCCESS) {
+         fork_refused("the child's process port answered %s (0x%08x)",
+                      mach_error_string(kr), (unsigned)kr);
 diff --git a/uros/src/tests/musl_test/musl_test.c b/uros/src/tests/musl_test/musl_test.c
-index 85878f4a..8759fa94 100644
+index 785c09bb1..f3518d660 100644
 --- a/uros/src/tests/musl_test/musl_test.c
 +++ b/uros/src/tests/musl_test/musl_test.c
-@@ -1155,6 +1155,8 @@ arm_null_signal(void)
+@@ -1322,6 +1322,8 @@ arm_null_signal(void)
   */
  #define FORKS		200
  
@@ -52,7 +52,7 @@ index 85878f4a..8759fa94 100644
  static void
  arm_many_forks(void)
  {
-@@ -1162,7 +1164,10 @@ arm_many_forks(void)
+@@ -1329,7 +1331,10 @@ arm_many_forks(void)
  
  	for (i = 0; i < FORKS; i++) {
  		int	status = 0;
