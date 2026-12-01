@@ -1142,7 +1142,8 @@ fi
 # #1018: run-x86_64.sh's verdict over a log whose kernel log lost bytes on the
 # way to the wire.  A boot cannot be made to lose them without changing
 # char_server, so the losses are put into the log of one boot of entry 6,
-# which must pass as it is, and the harness is asked of each log by --judge:
+# which must pass as it is -- up to three are made for one that does -- and
+# the harness is asked of each log by --judge:
 #   pass   one loss in the middle: NOT SEEN WHOLE, exit 4, and the loss named
 #          with its line in the log;
 #   fail   taskpanic_load's first line without its last, and a loss after it:
@@ -1153,11 +1154,27 @@ fi
 #          purpose, with its two lines: the run passes, exit 0, as the
 #          widen's fixed arm must.
 if wanted klogloss; then
-	UROS_X86_64_LOG="$OUT/klogloss.log" "$REPO/scripts/run-x86_64.sh" "${KVM[@]}" \
-		--entry "$ENTRY" 120 > "$OUT/klogloss.out" 2>&1
-	rc=$?
-	if [ $rc != 0 ] || ! grep -q '^  passed: reached the end, nothing unexplained' "$OUT/klogloss.out"; then
-		say klogloss "the boot of entry $ENTRY did not pass as it is (exit $rc, $OUT/klogloss.out), so nothing put into its log could be asked" "NOT ASKED"
+	# A boot that fails for a reason of its own takes the question away, and
+	# under TCG on a slow host the kernel's tick self-test does (#654): on
+	# 01/12 one of 1018-loss-not-named's ablated boots read NOT CAUGHT for
+	# "asked for 100 ticks in 200 ms and took 79".  So up to three boots, and
+	# the first that passes is the one asked; what failed the others is said.
+	tries=0 failed_why=""
+	while [ $tries -lt 3 ]; do
+		tries=$((tries + 1))
+		UROS_X86_64_LOG="$OUT/klogloss.log" "$REPO/scripts/run-x86_64.sh" "${KVM[@]}" \
+			--entry "$ENTRY" 120 > "$OUT/klogloss.out" 2>&1
+		rc=$?
+		[ $rc = 0 ] && grep -q '^  passed: reached the end, nothing unexplained' "$OUT/klogloss.out" && break
+		why=$(grep -m1 -A1 '^  FAILED' "$OUT/klogloss.out" | tr -s ' ' | tr '\n' ' ')
+		failed_why="$failed_why${failed_why:+; }boot $tries: exit $rc, ${why:-no verdict}"
+		cp "$OUT/klogloss.out" "$OUT/klogloss-$tries.out" 2>/dev/null
+		rc=1
+	done
+	[ $rc != 0 ] || [ -z "$failed_why" ] ||
+		echo "lifecycle: klogloss: the boot of entry $ENTRY passed at try $tries; before it, $failed_why"
+	if [ $rc != 0 ]; then
+		say klogloss "no boot of entry $ENTRY passed as it is in $tries ($failed_why), so nothing put into its log could be asked" "NOT ASKED"
 	else
 		loss="char_server: the kernel's log is missing 4096 bytes here -- the ring overran before they were read (#762)"
 		judged() {	# NAME: --judge of OUT/NAME.log, into OUT/NAME.judge; its status in JRC
