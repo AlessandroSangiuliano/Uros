@@ -6,10 +6,10 @@ Accel: tcg,kvm
 Expect: usleep\(\) and sleep\(\) wait the time asked \(#1013\): FAIL
 
 diff --git a/uros/src/lib/libmach/sleep.c b/uros/src/lib/libmach/sleep.c
-index 2df027b2..18585521 100644
+index 3c161dba..18585521 100644
 --- a/uros/src/lib/libmach/sleep.c
 +++ b/uros/src/lib/libmach/sleep.c
-@@ -23,153 +23,38 @@
+@@ -23,174 +23,38 @@
   */
  #include <sa_mach.h>
  #include <mach/clock.h>
@@ -29,8 +29,11 @@ index 2df027b2..18585521 100644
 - * to end after SIGTERM at shutdown, and printf's quarter second before the
 - * rest of a line the console took only part of.  A timed wait needs no alarm,
 - * on either target.  Nobody can send to the port, so the receive ends when
-- * its timeout does, or when the thread is aborted; libposix-uros's
-- * nanosleep() sleeps the same way (posix_time.c).  Not thread_switch's
+- * its timeout does; libposix-uros's nanosleep() sleeps the same way
+- * (posix_time.c).  An abort of the thread ends it early only where the clock
+- * can say what is left: there it is asked with MACH_RCV_INTERRUPT and made
+- * again for the rest.  Without it libmach's mach_msg() makes the receive
+- * again for its whole timeout, which is longer, never shorter.  Not thread_switch's
 - * SWITCH_OPTION_WAIT: its trap is libpthreads', which a program of libmach's
 - * need not link -- name_server does not.
 - *
@@ -40,10 +43,12 @@ index 2df027b2..18585521 100644
 - */
 -
 -/*
-- * The clock the wait is measured by: time since boot, which never goes back.
-- * x86-64's is URMACH_MONOTONIC_CLOCK, its realtime clock being the time of
-- * day; i386's realtime clock is time since boot.  libposix-uros's
-- * clock_gettime() reads the same for CLOCK_MONOTONIC (#923).
+- * The clock the wait is measured by: time since boot.  x86-64's is
+- * URMACH_MONOTONIC_CLOCK, which never goes back, its realtime clock being the
+- * time of day; i386's realtime clock is time since boot, and libposix-uros's
+- * clock_gettime() reads it for CLOCK_MONOTONIC (#923).  ⚠️ i386's can be set
+- * (rtclock.c's rtc_settime()): set back, the wait is measured again from then
+- * for what was left; set forward, it ends early, which nothing here can see.
 - */
 -#if defined(__x86_64__)
 -#define	SLEEP_CLOCK	URMACH_MONOTONIC_CLOCK
@@ -63,11 +68,20 @@ index 2df027b2..18585521 100644
 -sleep_now_us(unsigned long long *us)
 -{
 -	mach_port_t	port = sleep_clock;
+-	mach_port_t	host;
+-	kern_return_t	kr;
 -	tvalspec_t	now;
 -
 -	if (port == MACH_PORT_NULL) {
--		if (host_get_clock_service(mach_host_self(), SLEEP_CLOCK,
--					   &port) != KERN_SUCCESS)
+-		/*
+-		 * mach_host_self() hands a reference to the host port each
+-		 * time, given back here: where the clock is refused, every
+-		 * sleep asks again (libposix-uros's posix_time.c does so).
+-		 */
+-		host = mach_host_self();
+-		kr = host_get_clock_service(host, SLEEP_CLOCK, &port);
+-		(void)mach_port_deallocate(mach_task_self(), host);
+-		if (kr != KERN_SUCCESS)
 -			return -1;
 -		if (!__sync_bool_compare_and_swap(&sleep_clock,
 -						  MACH_PORT_NULL, port)) {
@@ -132,7 +146,8 @@ index 2df027b2..18585521 100644
 -		ms = (left + 999ULL) / 1000ULL;
 -		if (ms > 0x7fffffffULL)
 -			ms = 0x7fffffffULL;
--		kr = mach_msg(&hdr, MACH_RCV_MSG | MACH_RCV_TIMEOUT, 0,
+-		kr = mach_msg(&hdr, MACH_RCV_MSG | MACH_RCV_TIMEOUT |
+-			      (clocked ? MACH_RCV_INTERRUPT : 0), 0,
 -			      sizeof (hdr), port, (mach_msg_timeout_t)ms,
 -			      MACH_PORT_NULL);
 -		if (kr != MACH_RCV_TIMED_OUT && kr != MACH_RCV_INTERRUPTED) {
@@ -140,11 +155,17 @@ index 2df027b2..18585521 100644
 -			break;
 -		}
 -		/*
--		 * Without the clock, the one wait, the whole of it: only an
--		 * abort ends it early.  With it, a wait cut short is made
--		 * again for what is left.
+-		 * Without the clock, the one wait, the whole of it.  With it,
+-		 * a wait an abort cut short is made again for what is left.
 -		 */
--		if (!clocked || sleep_now_us(&now) != 0 || now - start >= us)
+-		if (!clocked || sleep_now_us(&now) != 0)
+-			break;
+-		if (now < start) {
+-			/* i386's clock set back: measured again from now. */
+-			start = now;
+-			us = left;
+-		}
+-		if (now - start >= us)
 -			break;
 -	}
 -	(void)mach_port_destroy(mach_task_self(), port);
