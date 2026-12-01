@@ -19,6 +19,12 @@ keyboard's byte before the mouse's (hw/input/pckbd.c, kbd_update_irq), and
 the keyboard's handler then looks at the buffer again (#1042).  --apart
 sends every key first and every move after them.
 
+A device input_test did not find is not asked: no key without a keyboard,
+no move without a mouse, and without a keyboard no Esc either -- input_test
+then ends on five seconds of quiet.  On every WRONG the modules' own lines
+that say why -- a refusal, an attach that failed, a widen's line -- follow,
+for an Expect to read.
+
 It drives qemu itself, for scripts/ush-x86_64.py's reason, and takes the same
 lock.
 
@@ -43,8 +49,8 @@ import run_lock				# noqa: E402
 REPO = os.path.realpath(os.path.join(os.path.dirname(__file__), ".."))
 
 SUBSCRIBED = re.compile(
-    r"input_test: subscribed to the keyboard \(device (\d+)\) and the mouse "
-    r"\(device (\d+)\); one move is \((-?\d+), (-?\d+)\)")
+    r"input_test: subscribed to the keyboard \((?:device (\d+)|none)\) and "
+    r"the mouse \((?:device (\d+)|none)\); one move is \((-?\d+), (-?\d+)\)")
 COUNTED = re.compile(
     r"input_test: a pressed (\d+) and released (\d+), (\d+) other key "
     r"events; the mouse (\d+) events moving \((-?\d+), (-?\d+)\), wheel "
@@ -54,6 +60,10 @@ WRONG = re.compile(r"input_test: WRONG[^\n]*")
 # #1057: char_server ended -- before it, at the first `in' of a module of its
 # own -- and input_test never had anything to subscribe to.
 DIED = re.compile(r"bootstrap: '[^']*char_server' task terminated")
+# The modules' own lines that say why a boot went as it did (#1057).
+MODULES = re.compile(r"^(?:ps2|ps2_mouse|char|char_server): [^\n]*"
+                     r"(?:refused|failed|not attaching|gives up|given back|"
+                     r"\[widen\])[^\n]*$", re.M)
 
 
 class Monitor:
@@ -215,6 +225,13 @@ def session(a, build):
             time.sleep(0.1)
         return None
 
+    def modules_said(why):
+        """The modules' own lines that say why, for an Expect to read: a
+        refusal, an attach that failed, a widen's line."""
+        for line in MODULES.findall(pump()):
+            print(f"ps2-input-x86_64: | {line.strip()}")
+        return why
+
     try:
         m = wait_for(SUBSCRIBED, a.budget)
         if m is None:
@@ -224,48 +241,59 @@ def session(a, build):
                   + (f": {err}" if err else ""), file=sys.stderr)
             return 2
         if m.re is WRONG:
-            print(f"ps2-input-x86_64: {m.group(0)}", file=sys.stderr)
-            return 1
+            print(f"ps2-input-x86_64: WRONG -- {m.group(0)} (#1057)")
+            return modules_said(1)
         if m.re is DIED:
             w = WRONG.search(pump())
             print(f"ps2-input-x86_64: WRONG -- char_server ended before "
                   f"input_test subscribed: {m.group(0)} (#1057)"
                   + (f"; and {w.group(0)}" if w else ""))
-            return 1
+            return modules_said(1)
+        kbd, mouse = m.group(1), m.group(2)
         mx, my = int(m.group(3)), int(m.group(4))
-        print(f"ps2-input-x86_64: input_test subscribed to devices "
-              f"{m.group(1)} and {m.group(2)}; one move is ({mx}, {my})")
+        print(f"ps2-input-x86_64: input_test subscribed to the keyboard "
+              f"({'device ' + kbd if kbd else 'none'}) and the mouse "
+              f"({'device ' + mouse if mouse else 'none'}); one move is "
+              f"({mx}, {my})")
 
+        # What is not there is not asked: no key without a keyboard, no move
+        # without a mouse, and no Esc -- input_test then ends on the quiet.
         mon = Monitor(mon_path, 10)
         t0 = time.time()
         if a.apart:
-            for _ in range(a.rounds):
+            for _ in range(a.rounds if kbd else 0):
                 mon.say("sendkey a 20")
                 time.sleep(a.pace)
-            for _ in range(a.rounds):
+            for _ in range(a.rounds if mouse else 0):
                 mon.say(f"mouse_move {mx} {my}")
                 time.sleep(a.pace)
         else:
             for _ in range(a.rounds):
-                mon.say(f"mouse_move {mx} {my}")
-                mon.say("sendkey a 20")
+                if mouse:
+                    mon.say(f"mouse_move {mx} {my}")
+                if kbd:
+                    mon.say("sendkey a 20")
                 time.sleep(a.pace)
         # Room for the last round's release before Esc ends the count.
         time.sleep(max(a.pace, 0.2))
-        mon.say("sendkey esc 20")
-        print(f"ps2-input-x86_64: sent {a.rounds} moves of ({mx}, {my}) and "
-              f"{a.rounds} keys `a', "
-              f"{'apart' if a.apart else 'a move and a key each round'}, in "
-              f"{time.time() - t0:.1f}s, then Esc")
+        if kbd:
+            mon.say("sendkey esc 20")
+        sent = [f"{a.rounds} moves of ({mx}, {my})" if mouse else None,
+                f"{a.rounds} keys `a'" if kbd else None]
+        print(f"ps2-input-x86_64: sent "
+              f"{' and '.join(x for x in sent if x)}, "
+              f"{'apart' if a.apart else 'together each round'}, in "
+              f"{time.time() - t0:.1f}s, "
+              f"{'then Esc' if kbd else 'then nothing, for input_test to end on the quiet'}")
 
         c = wait_for(COUNTED, a.wait)
         if c is None:
-            print(f"ps2-input-x86_64: input_test never said its count, "
-                  f"{a.wait:.0f}s after Esc", file=sys.stderr)
-            return 1
+            print(f"ps2-input-x86_64: WRONG -- input_test never said its "
+                  f"count, {a.wait:.0f}s after the last it was sent (#1057)")
+            return modules_said(1)
         if c.re is not COUNTED:
             print(f"ps2-input-x86_64: WRONG -- {c.group(0)} (#1057)")
-            return 1
+            return modules_said(1)
         for line in pump().splitlines():
             if line.startswith("input_test: mouse event"):
                 print(f"ps2-input-x86_64: | {line.strip()}")
@@ -274,15 +302,17 @@ def session(a, build):
         events, dx, dy, wheel = (int(c.group(i)) for i in (4, 5, 6, 7))
         buttons, off, msgs = int(c.group(8), 16), int(c.group(9)), \
             int(c.group(10))
+        keys = a.rounds if kbd else 0
+        moves = a.rounds if mouse else 0
         wrong = []
-        if pressed != a.rounds or released != a.rounds:
+        if pressed != keys or released != keys:
             wrong.append(f"the key a pressed {pressed} and released "
-                         f"{released} times, of {a.rounds} sent")
+                         f"{released} times, of {keys} sent")
         if other:
             wrong.append(f"{other} key events of keys not sent")
-        if (dx, dy) != (a.rounds * mx, a.rounds * my):
+        if (dx, dy) != (moves * mx, moves * my):
             wrong.append(f"the mouse moved ({dx}, {dy}), of "
-                         f"({a.rounds * mx}, {a.rounds * my}) sent")
+                         f"({moves * mx}, {moves * my}) sent")
         if off:
             wrong.append(f"{off} of its {events} events not a whole number "
                          f"of moves")
@@ -291,13 +321,15 @@ def session(a, build):
                          f"none sent")
         if msgs:
             wrong.append(f"{msgs} messages that were neither")
-        if c.group(11):
+        if kbd and c.group(11):
             wrong.append("the Esc sent never came")
         if wrong:
             for w in wrong:
                 print(f"ps2-input-x86_64: WRONG -- {w} (#1057)")
-            return 1
-        print(f"ps2-input-x86_64: {a.rounds} keys and {a.rounds} moves "
+            return modules_said(1)
+        said = [f"{keys} keys" if kbd else "no key, there being no keyboard",
+                f"{moves} moves" if mouse else "no move, there being no mouse"]
+        print(f"ps2-input-x86_64: {said[0]} and {said[1]}: what was sent "
               f"arrived as sent, the mouse's in {events} events (#1057)")
         return 0
     finally:
