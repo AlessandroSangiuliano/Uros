@@ -73,11 +73,20 @@ static int
 sleep_now_us(unsigned long long *us)
 {
 	mach_port_t	port = sleep_clock;
+	mach_port_t	host;
+	kern_return_t	kr;
 	tvalspec_t	now;
 
 	if (port == MACH_PORT_NULL) {
-		if (host_get_clock_service(mach_host_self(), SLEEP_CLOCK,
-					   &port) != KERN_SUCCESS)
+		/*
+		 * mach_host_self() hands a reference to the host port each
+		 * time, given back here: where the clock is refused, every
+		 * sleep asks again (libposix-uros's posix_time.c does so).
+		 */
+		host = mach_host_self();
+		kr = host_get_clock_service(host, SLEEP_CLOCK, &port);
+		(void)mach_port_deallocate(mach_task_self(), host);
+		if (kr != KERN_SUCCESS)
 			return -1;
 		if (!__sync_bool_compare_and_swap(&sleep_clock,
 						  MACH_PORT_NULL, port)) {
