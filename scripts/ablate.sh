@@ -846,7 +846,13 @@ elif [ -n "$BEFORE" ] && [ $missed -gt 0 ] && [ -z "$STOP" ]; then
 	elif [ $brc = 2 ]; then
 		echo "ablate: the patches do not apply over $BSHORT, so whether $SHORT lost the catch is not asked (--before)"
 	elif [ $brc = 4 ]; then
-		echo "ablate: over $BSHORT the premise was missing too: not askable there either (--before)"
+		# #1018: 4 is a premise missing (#1010) or a boot not seen whole;
+		# which, said, and what was caught there all the same.
+		why4=""
+		grep -q '^ablate: .*premise was missing' "$RUNDIR/before.out" && why4="the premise was missing"
+		grep -q '^ablate: .*not seen whole' "$RUNDIR/before.out" &&
+			why4="${why4:+$why4, and }a boot was not seen whole, the kernel's log having lost bytes (#1018)"
+		echo "ablate: over $BSHORT ${why4:-the run answered 4}: not askable there in full${basked:+, the ablated tree caught $bcaught of $basked} (--before)"
 	elif [ -z "${basked:-}" ] || [ "$basked" = 0 ] || { [ $brc != 0 ] && [ $brc != 1 ]; }; then
 		echo "ablate: over $BSHORT the run was not made (status $brc), so whether $SHORT lost the catch is not asked (--before)"
 	elif [ "$bcaught" = "$basked" ]; then
