@@ -1,0 +1,323 @@
+#!/usr/bin/env python3
+"""Type and move the mouse at an x86-64 boot, and count what a subscriber gets.
+
+#1057: ps2.so and ps2_mouse.so reach the 8042 through the kernel, and on
+x86-64 nothing had ever subscribed to them.  input_test (uros/src/tests/
+input_test) subscribes to the keyboard and the mouse, and says on the line
+that says so how far one move of the mouse is to go.  This reads that line,
+sends through qemu's monitor `mouse_move DX DY' and `sendkey a', ROUNDS of
+each, then Esc, and compares input_test's last line with what it sent.
+
+    cmake -S uros -B uros/build-x86_64-ps2 -C uros/cmake/presets/x86_64.cmake \\
+          -DOSFMK_BUILD_CHAR_SERVER=ON -DUROS_BUNDLE_PS2=ON
+    ninja -C uros/build-x86_64-ps2
+    scripts/ps2-input-x86_64.py --build uros/build-x86_64-ps2 --kvm
+
+By default each round sends a move and then a key, so that a key comes while
+the mouse's bytes are in the controller's one output buffer: qemu loads the
+keyboard's byte before the mouse's (hw/input/pckbd.c, kbd_update_irq), and
+the keyboard's handler then looks at the buffer again (#1042).  --apart
+sends every key first and every move after them.
+
+It drives qemu itself, for scripts/ush-x86_64.py's reason, and takes the same
+lock.
+
+Exit status: 0 every key and the whole of the motion arrived as sent · 1
+something sent did not arrive, or arrived otherwise, or input_test said WRONG,
+or char_server ended · 2 this script could not ask: it refused to start, or the boot never
+subscribed.
+"""
+
+import argparse
+import fcntl
+import os
+import re
+import socket
+import subprocess
+import sys
+import time
+
+sys.dont_write_bytecode = True		# nothing left in scripts/
+import run_lock				# noqa: E402
+
+REPO = os.path.realpath(os.path.join(os.path.dirname(__file__), ".."))
+
+SUBSCRIBED = re.compile(
+    r"input_test: subscribed to the keyboard \(device (\d+)\) and the mouse "
+    r"\(device (\d+)\); one move is \((-?\d+), (-?\d+)\)")
+COUNTED = re.compile(
+    r"input_test: a pressed (\d+) and released (\d+), (\d+) other key "
+    r"events; the mouse (\d+) events moving \((-?\d+), (-?\d+)\), wheel "
+    r"(-?\d+), buttons 0x([0-9a-f]+), (\d+) of them not a whole number of "
+    r"moves; (\d+) other messages(; no Esc came)? \(#1057\)")
+WRONG = re.compile(r"input_test: WRONG[^\n]*")
+# #1057: char_server ended -- before it, at the first `in' of a module of its
+# own -- and input_test never had anything to subscribe to.
+DIED = re.compile(r"bootstrap: '[^']*char_server' task terminated")
+
+
+class Monitor:
+    """qemu's human monitor on a unix socket, one connection for every
+    command, each answered up to the next prompt."""
+
+    def __init__(self, path, budget):
+        self.s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        end = time.time() + budget
+        while True:
+            try:
+                self.s.connect(path)
+                break
+            except OSError:
+                if time.time() > end:
+                    raise
+                time.sleep(0.1)
+        self.s.settimeout(5)
+        self.prompt()
+
+    def prompt(self):
+        got = b""
+        while b"(qemu) " not in got:
+            chunk = self.s.recv(65536)
+            if not chunk:
+                raise OSError("the monitor closed")
+            got += chunk
+        return got.decode(errors="replace")
+
+    def say(self, command):
+        self.s.sendall(command.encode() + b"\n")
+        return self.prompt()
+
+    def close(self):
+        self.s.close()
+
+
+def main():
+    sys.stdout.reconfigure(line_buffering=True)
+    ap = argparse.ArgumentParser()
+    # ablate.sh runs a Script: with the arm's build in UROS_BUILD_DIR (#948).
+    ap.add_argument("--build",
+                    default=os.environ.get("UROS_BUILD_DIR")
+                    or os.path.join(REPO, "uros/build-x86_64-ps2"),
+                    help="a build configured with UROS_BUNDLE_PS2 (default "
+                         "UROS_BUILD_DIR, else uros/build-x86_64-ps2)")
+    ap.add_argument("--entry", type=int, default=14,
+                    help="GRUB entry to boot (default 14)")
+    ap.add_argument("--kvm", action="store_true", help="boot under KVM")
+    ap.add_argument("--smp", type=int, default=2)
+    ap.add_argument("--rounds", type=int, default=50,
+                    help="keys, and moves, sent (default 50)")
+    ap.add_argument("--apart", action="store_true",
+                    help="every key first, every move after them")
+    ap.add_argument("--pace", type=float, default=0.1,
+                    help="seconds between rounds (default 0.1)")
+    ap.add_argument("--budget", type=float, default=300.0,
+                    help="seconds to wait for input_test to subscribe")
+    ap.add_argument("--wait", type=float, default=60.0,
+                    help="seconds to wait for input_test's count after Esc")
+    ap.add_argument("--log", help="where to keep what the line carried "
+                                  "(default UROS_X86_64_LOG, else "
+                                  "ps2-input-x86_64.log in the build)")
+    a = ap.parse_args()
+
+    build = os.path.realpath(a.build)
+    kernel = os.path.join(build, "export/uros/boot/mach_kernel")
+    if not os.path.exists(kernel):
+        print(f"ps2-input-x86_64: no kernel at {kernel}", file=sys.stderr)
+        return 2
+    if a.rounds < 1:
+        print("ps2-input-x86_64: --rounds is at least 1", file=sys.stderr)
+        return 2
+
+    run_lock.stop_like_ctrl_c()
+    mine = run_lock.take("ps2-input-x86_64")
+    if mine is None:
+        return 2
+    try:
+        return session(a, build)
+    finally:
+        run_lock.give_back(mine, "ps2-input-x86_64")
+
+
+def session(a, build):
+    env = dict(os.environ, UROS_BUILD_DIR=build,
+               UROS_X86_64_BOOT_ENTRY=str(a.entry))
+    subprocess.run([os.path.join(REPO, "scripts/make-disk-x86_64.sh")],
+                   env=env, check=True,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    fifo = os.path.join(build, f"ps2-serial-{os.getpid()}.fifo")
+    for end in (".in", ".out"):
+        try:
+            os.unlink(fifo + end)
+        except FileNotFoundError:
+            pass
+        os.mkfifo(fifo + end)
+        run_lock.remove_at_end(fifo + end)
+    log = (a.log or os.environ.get("UROS_X86_64_LOG")
+           or os.path.join(build, "ps2-input-x86_64.log"))
+    # In /tmp, as ush-x86_64.py's: a socket's path has 108 bytes.
+    mon_path = run_lock.remove_at_end(
+        f"/tmp/uros-ps2-input-x86_64-{os.getpid()}.mon")
+
+    argv = ["qemu-system-x86_64", "-cpu", "max", "-m", "512M",
+            "-smp", str(a.smp),
+            "-drive", f"file={build}/disk-x86_64.img,if=none,id=urosdisk,"
+                      f"format=raw",
+            "-device", "virtio-blk-pci,drive=urosdisk,bootindex=0",
+            "-device", "ich9-ahci,id=ahci0",
+            "-drive", f"file={build}/disk-x86_64-ahci.img,if=none,"
+                      f"id=ahcidisk0,format=raw",
+            "-device", "ide-hd,drive=ahcidisk0,bus=ahci0.0,bootindex=1",
+            "-drive", f"file={build}/disk-x86_64-ahci2.img,if=none,"
+                      f"id=ahcidisk1,format=raw",
+            "-device", "ide-hd,drive=ahcidisk1,bus=ahci0.1",
+            "-vga", "std", "-display", "none",
+            "-serial", f"pipe:{fifo}",
+            "-monitor", f"unix:{mon_path},server=on,wait=off", "-no-reboot"]
+    if a.kvm:
+        argv.insert(1, "-enable-kvm")
+
+    fd_out = os.open(fifo + ".out", os.O_RDONLY | os.O_NONBLOCK)
+    fcntl.fcntl(fd_out, 1031, 1 << 20)          # F_SETPIPE_SZ: a whole boot
+    fd_in = os.open(fifo + ".in", os.O_RDWR | os.O_NONBLOCK)
+
+    q = run_lock.start_qemu(argv, stdout=subprocess.DEVNULL,
+                            stderr=subprocess.PIPE, text=True)
+    raw = bytearray()
+    mon = None
+
+    def pump():
+        try:
+            while True:
+                chunk = os.read(fd_out, 65536)
+                if not chunk:
+                    break
+                raw.extend(chunk)
+        except (BlockingIOError, OSError):
+            pass
+        return raw.decode(errors="replace")
+
+    def wait_for(pattern, budget):
+        end = time.time() + budget
+        while time.time() < end:
+            text = pump()
+            m = pattern.search(text)
+            if m:
+                return m
+            for bad in (WRONG, DIED):
+                w = bad.search(text)
+                if w:
+                    return w
+            if q.poll() is not None:
+                return None
+            time.sleep(0.1)
+        return None
+
+    try:
+        m = wait_for(SUBSCRIBED, a.budget)
+        if m is None:
+            err = (q.stderr.read() if q.poll() is not None else "").strip()
+            print(f"ps2-input-x86_64: input_test never said it had "
+                  f"subscribed, in {a.budget:.0f}s"
+                  + (f": {err}" if err else ""), file=sys.stderr)
+            return 2
+        if m.re is WRONG:
+            print(f"ps2-input-x86_64: {m.group(0)}", file=sys.stderr)
+            return 1
+        if m.re is DIED:
+            print(f"ps2-input-x86_64: WRONG -- char_server ended before "
+                  f"input_test subscribed: {m.group(0)} (#1057)")
+            return 1
+        mx, my = int(m.group(3)), int(m.group(4))
+        print(f"ps2-input-x86_64: input_test subscribed to devices "
+              f"{m.group(1)} and {m.group(2)}; one move is ({mx}, {my})")
+
+        mon = Monitor(mon_path, 10)
+        t0 = time.time()
+        if a.apart:
+            for _ in range(a.rounds):
+                mon.say("sendkey a 20")
+                time.sleep(a.pace)
+            for _ in range(a.rounds):
+                mon.say(f"mouse_move {mx} {my}")
+                time.sleep(a.pace)
+        else:
+            for _ in range(a.rounds):
+                mon.say(f"mouse_move {mx} {my}")
+                mon.say("sendkey a 20")
+                time.sleep(a.pace)
+        # Room for the last round's release before Esc ends the count.
+        time.sleep(max(a.pace, 0.2))
+        mon.say("sendkey esc 20")
+        print(f"ps2-input-x86_64: sent {a.rounds} moves of ({mx}, {my}) and "
+              f"{a.rounds} keys `a', "
+              f"{'apart' if a.apart else 'a move and a key each round'}, in "
+              f"{time.time() - t0:.1f}s, then Esc")
+
+        c = wait_for(COUNTED, a.wait)
+        if c is None:
+            print(f"ps2-input-x86_64: input_test never said its count, "
+                  f"{a.wait:.0f}s after Esc", file=sys.stderr)
+            return 1
+        if c.re is not COUNTED:
+            print(f"ps2-input-x86_64: WRONG -- {c.group(0)} (#1057)")
+            return 1
+        for line in pump().splitlines():
+            if line.startswith("input_test: mouse event"):
+                print(f"ps2-input-x86_64: | {line.strip()}")
+        print(f"ps2-input-x86_64: | {c.group(0)}")
+        pressed, released, other = (int(c.group(i)) for i in (1, 2, 3))
+        events, dx, dy, wheel = (int(c.group(i)) for i in (4, 5, 6, 7))
+        buttons, off, msgs = int(c.group(8), 16), int(c.group(9)), \
+            int(c.group(10))
+        wrong = []
+        if pressed != a.rounds or released != a.rounds:
+            wrong.append(f"the key a pressed {pressed} and released "
+                         f"{released} times, of {a.rounds} sent")
+        if other:
+            wrong.append(f"{other} key events of keys not sent")
+        if (dx, dy) != (a.rounds * mx, a.rounds * my):
+            wrong.append(f"the mouse moved ({dx}, {dy}), of "
+                         f"({a.rounds * mx}, {a.rounds * my}) sent")
+        if off:
+            wrong.append(f"{off} of its {events} events not a whole number "
+                         f"of moves")
+        if wheel or buttons:
+            wrong.append(f"a wheel of {wheel} and buttons 0x{buttons:x}, of "
+                         f"none sent")
+        if msgs:
+            wrong.append(f"{msgs} messages that were neither")
+        if c.group(11):
+            wrong.append("the Esc sent never came")
+        if wrong:
+            for w in wrong:
+                print(f"ps2-input-x86_64: WRONG -- {w} (#1057)")
+            return 1
+        print(f"ps2-input-x86_64: {a.rounds} keys and {a.rounds} moves "
+              f"arrived as sent, the mouse's in {events} events (#1057)")
+        return 0
+    finally:
+        print(f"ps2-input-x86_64: log: {log}")
+        try:
+            open(log, "w").write(pump())
+        except OSError:
+            pass
+        if mon is not None:
+            mon.close()
+        if q.poll() is None:
+            q.terminate()
+            try:
+                q.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                q.kill()
+        os.close(fd_in)
+        os.close(fd_out)
+        for end in (".in", ".out"):
+            try:
+                os.unlink(fifo + end)
+            except FileNotFoundError:
+                pass
+
+
+if __name__ == "__main__":
+    sys.exit(main())
