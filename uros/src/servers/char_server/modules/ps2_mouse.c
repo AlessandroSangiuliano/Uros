@@ -32,6 +32,7 @@
 #include <string.h>
 #include <stdint.h>
 #include <stddef.h>
+#include <sys/timers.h>	/* #1042: getclock(), a partial packet's age */
 
 #include <char/char_module_abi.h>
 #include <char/char_types.h>
@@ -63,6 +64,19 @@
 #define MOUSE_ACK		0xFA
 
 #define MOUSE_IRQ		12u
+
+/*
+ * #1042: a packet's first byte -- bit 3 set, both overflow bits clear.
+ * Bit 3 alone is not enough: qemu's `mouse_move 4 8' is 28 04 F8 00, and
+ * its dy byte, 0xF8, has bit 3 set too.  FreeBSD's sys/sys/mouse.h has
+ * the same pair, MOUSE_PS2_SYNCMASK and MOUSE_PS2_SYNC.
+ */
+#define PS2_SYNC_MASK		0xC8
+#define PS2_SYNC		0x08
+
+/* #1042: how long the rest of a packet may be waited for (Linux's psmouse
+ * waits HZ/2 before "throwing N bytes away"). */
+#define PS2_STALE_MS		500u
 
 /* ============================================================
  * Reaching the controller (#1057).
@@ -190,6 +204,9 @@ struct ps2_mouse_priv {
 	unsigned int	packet_size;	/* 3 or 4 */
 	uint8_t		buf[4];
 	unsigned int	buf_n;		/* bytes accumulated in `buf` */
+	unsigned int	resyncs;	/* #1042: bytes dropped to realign */
+	unsigned int	stale;		/* #1042: partial packets dropped */
+	long		last_ms;	/* #1042: when the last byte was read */
 	mach_port_t	subscribers[MOUSE_MAX_SUBSCRIBERS];
 	unsigned int	n_subscribers;
 };
@@ -259,14 +276,8 @@ ps2_mouse_handle_packet(struct ps2_mouse_priv *p)
 	char_mouse_event_t ev;
 	uint8_t b0 = p->buf[0];
 
-	/* Drop synthesised "sanity" packets where the always-1 bit
-	 * isn't set — likely a stream resync misalignment.  Subsequent
-	 * bytes will probably realign as the controller catches up. */
-	if ((b0 & 0x08) == 0) {
-		p->buf_n = 0;
-		return;
-	}
-
+	/* #1042: b0 can start a packet, or the handler would not have
+	 * collected the bytes behind it. */
 	memset(&ev, 0, sizeof(ev));
 	ev.dx = sign_extend(p->buf[1], b0 & 0x10);
 	ev.dy = sign_extend(p->buf[2], b0 & 0x20);
@@ -295,6 +306,17 @@ ps2_mouse_handle_packet(struct ps2_mouse_priv *p)
 	ps2_mouse_fanout(p, &ev);
 }
 
+/* #1042: milliseconds by the clock, or -1 when it is refused. */
+static long
+mouse_ms(void)
+{
+	struct timespec t;
+
+	if (getclock(TIMEOFDAY, &t) != 0)
+		return -1;
+	return (long)t.tv_sec * 1000 + t.tv_nsec / 1000000;
+}
+
 /* ============================================================
  * IRQ handler — drains AUX bytes from the 8042 OBF queue.
  *
@@ -314,6 +336,7 @@ ps2_mouse_irq_handler(void *arg)
 	for (budget = 0; budget < 32u; budget++) {
 		uint8_t status = mouse_in(PS2_STATUS);
 		uint8_t b;
+		long now;
 
 		if ((status & PS2_STAT_OBF) == 0)
 			break;
@@ -325,6 +348,40 @@ ps2_mouse_irq_handler(void *arg)
 		printf("ps2_mouse: rx 0x%02x\n", (unsigned)b);
 #endif
 
+		/*
+		 * #1042: a packet left partial for half a second is dropped,
+		 * as Linux's psmouse drops one.  The bytes of a packet come
+		 * together, and a reader that lost one and took a later
+		 * packet's for the rest leaves a packet partial at the
+		 * mouse's next pause, so the first byte after the pause
+		 * starts a packet again.  The first byte's test below cannot
+		 * do it alone: a dy of +8 is 0x08, which passes it.
+		 */
+		now = mouse_ms();
+		if (p->buf_n > 0 && now >= 0 && p->last_ms >= 0 &&
+		    now - p->last_ms > PS2_STALE_MS) {
+			if (p->stale++ == 0)
+				printf("ps2_mouse: a packet's first %u bytes "
+				       "waited past %u ms for the rest; dropped "
+				       "(#1042)\n", p->buf_n, PS2_STALE_MS);
+			p->buf_n = 0;
+		}
+		p->last_ms = now;
+
+		/*
+		 * #1042: a packet starts on a byte that can be its first.
+		 * Any other byte where a packet should start belongs to a
+		 * packet whose start was lost, and is dropped alone, so the
+		 * next first byte starts the next packet; dropping the four
+		 * bytes collected kept every later packet a byte late.
+		 */
+		if (p->buf_n == 0 && (b & PS2_SYNC_MASK) != PS2_SYNC) {
+			if (p->resyncs++ == 0)
+				printf("ps2_mouse: 0x%02x cannot start a packet; "
+				       "dropped, and the bytes after it until "
+				       "one can (#1042)\n", (unsigned)b);
+			continue;
+		}
 		if (p->buf_n < p->packet_size)
 			p->buf[p->buf_n++] = b;
 
