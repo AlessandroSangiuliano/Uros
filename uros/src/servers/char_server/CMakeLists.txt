@@ -38,7 +38,8 @@ set(CHAR_INCLUDE_DIRS
 
 # ===========================================================================
 # MIG: device_master.defs — user stubs for back-end modules
-# (ps2.so will use device_intr_register; uart.so the same).
+# (ps2.so claims the 8042's ports through them, uart.so reads and writes
+# COM1's: device_io_port_claim, device_io_port_read/write).
 # ===========================================================================
 
 set(MIG_SCRIPT ${CMAKE_SOURCE_DIR}/../scripts/mig)
@@ -74,8 +75,8 @@ add_custom_command(
 # modules, so the generated header transitively depended on uart.so.  That was
 # harmless for exactly as long as no module included it.
 #
-# uart.so includes it now, to reach device_io_port_read/write, and the graph
-# closed on itself:
+# uart.so includes it now, to reach device_io_port_read/write -- and ps2.so,
+# to claim the 8042's ports -- and the graph closed on itself:
 #
 #	uart.so -> uart.c.o -> device_master.h -> ... -> uart.so
 #
@@ -152,17 +153,26 @@ add_custom_command(
 # `<name>_module_ops` of type char_module_ops_t.
 # ===========================================================================
 
+# 🔴 WHAT EVERY MODULE IS ORDERED AFTER, SAID ONCE (#1014).
+#
+# The modules share CHAR_INCLUDE_DIRS, which puts device_master.h, made by
+# char_mig_device_master, and <pthread.h>, whose <machine/pthread_impl.h>
+# libpthreads publishes at build time (pthread_impl_published), within reach of
+# each -- and none links libpthreads or carries the MIG stubs among its
+# sources.  A module that included either header without being ordered after
+# its maker compiled in a full build, where the header happened to be made
+# first, and failed when built alone: ps2.so at device_master.h, uart.so at
+# machine/pthread_impl.h.  So every module is ordered after all of them, and
+# one that includes either later needs nothing more.
+set(CHAR_MODULE_DEPS mig_mach_public_headers char_mig_device_master
+    pthread_impl_published)
+
 # --- PS/2 keyboard module (#206) ---
 add_library(char_ps2_module SHARED
   modules/ps2.c
   modules/ssp_module_stub.c
 )
-# #1014: ps2.c includes device_master.h as uart.c does, to reach the 8042's
-# ports, and only the order a full build happened to take had the header made
-# first: ps2.so asked for alone in a char build that had built nothing failed
-# at ps2.c, "device_master.h: No such file or directory".
-add_dependencies(char_ps2_module mig_mach_public_headers
-		 char_mig_device_master)
+add_dependencies(char_ps2_module ${CHAR_MODULE_DEPS})
 target_compile_options(char_ps2_module PRIVATE ${CHAR_COMPILE_OPTIONS} -fPIC)
 target_compile_definitions(char_ps2_module PRIVATE MACH_IPC_COMPAT=0)
 # PS2_DEBUG_TRACE (per-scancode console trace) was bring-up scaffolding;
@@ -182,7 +192,7 @@ add_library(char_ps2_mouse_module SHARED
   modules/ps2_mouse.c
   modules/ssp_module_stub.c
 )
-add_dependencies(char_ps2_mouse_module mig_mach_public_headers)
+add_dependencies(char_ps2_mouse_module ${CHAR_MODULE_DEPS})
 target_compile_options(char_ps2_mouse_module PRIVATE ${CHAR_COMPILE_OPTIONS} -fPIC)
 target_compile_definitions(char_ps2_mouse_module PRIVATE MACH_IPC_COMPAT=0)
 # PS2_MOUSE_DEBUG_TRACE (per-packet dx/dy + per-AUX-byte trace) was bring-up
@@ -204,13 +214,7 @@ add_library(char_uart_module SHARED
   modules/uart.c
   modules/ssp_module_stub.c
 )
-# #1014: and uart.c includes <pthread.h>, whose <machine/pthread_impl.h>
-# libpthreads publishes at build time (pthread_impl_published).  uart.so links
-# no libpthreads -- its mutexes are char_server's -- so nothing ordered it after
-# the header, which is the case libpthreads' CMakeLists.txt tells such a target
-# to name itself: asked for alone, uart.c failed on that header.
-add_dependencies(char_uart_module mig_mach_public_headers
-		 char_mig_device_master pthread_impl_published)
+add_dependencies(char_uart_module ${CHAR_MODULE_DEPS})
 target_compile_options(char_uart_module PRIVATE ${CHAR_COMPILE_OPTIONS} -fPIC)
 target_compile_definitions(char_uart_module PRIVATE MACH_IPC_COMPAT=0)
 # UART_DEBUG_TRACE (per-RX-byte + per-IRQ console trace) was bring-up
@@ -233,7 +237,7 @@ add_library(char_console_module SHARED
   modules/console.c
   modules/ssp_module_stub.c
 )
-add_dependencies(char_console_module mig_mach_public_headers)
+add_dependencies(char_console_module ${CHAR_MODULE_DEPS})
 target_compile_options(char_console_module PRIVATE ${CHAR_COMPILE_OPTIONS} -fPIC)
 target_compile_definitions(char_console_module PRIVATE MACH_IPC_COMPAT=0)
 target_include_directories(char_console_module PRIVATE ${CHAR_INCLUDE_DIRS})

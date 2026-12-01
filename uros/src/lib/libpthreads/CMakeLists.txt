@@ -214,7 +214,8 @@ add_dependencies(libpthreads pthread_impl_published)
 # everything it depends on.  What needed saying out loud is the other kind:
 # a target that includes <pthread.h> and links something else entirely.
 # Those name pthread_impl_published themselves; see libvfs, libgpu_console,
-# libsa_fs and libposix-uros.
+# libsa_fs and libposix-uros, and char_server's modules (CHAR_MODULE_DEPS,
+# #1014), whose mutexes are char_server's.
 
 set_target_properties(libpthreads PROPERTIES
   OUTPUT_NAME "pthreads"
