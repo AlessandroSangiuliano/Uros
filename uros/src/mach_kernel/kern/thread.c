@@ -1594,7 +1594,18 @@ thread_create_running_port(
         if (ret != KERN_SUCCESS)
                 return(ret);
 
-        /* The creator's reference is ours to drop on a refusal (#660). */
+        /*
+         * 🔴 ON A REFUSAL THE CREATOR'S REFERENCE IS OURS TO DROP (#660).
+         *
+         * thread_create() hands back the activation with a reference for
+         * whoever asked.  On success it goes to our caller; on a refusal
+         * nobody takes it, and thread_terminate() drops only the reference
+         * for being active.  Kept, it held the activation, the activation
+         * its thread and its task, and all three outlived the task: 200
+         * threads in every boot's census, one for each refused call in
+         * pthread_test's sweep.  thread_create()'s own refusal drops it the
+         * same way.
+         */
         ret = act_set_state(act, flavor, new_state, new_state_count);
         if (ret != KERN_SUCCESS) {
                 (void) thread_terminate(act);
@@ -1629,47 +1640,28 @@ thread_create_running_port(
         return(KERN_SUCCESS);
 }
 
+/*
+ * thread_create_running: the routine of mach.defs.  It answers with the right
+ * thread_create_running_port() made before the thread ran, which is why its
+ * out argument there is an untranslated port: as a thread_act_t, MIG would
+ * convert the activation to its port after this returned, when the thread
+ * may have ended and taken the port with it (#936).
+ */
 kern_return_t
 thread_create_running(
-        register task_t         parent_task,
+        task_t                  parent_task,
         int                     flavor,
         thread_state_t          new_state,
         mach_msg_type_number_t  new_state_count,
-        thread_act_t		*child_act)		/* OUT */
+        ipc_port_t              *child_port)            /* OUT */
 {
-        register kern_return_t  ret;
+        thread_act_t    act;
+        kern_return_t   ret;
 
-        ret = thread_create(parent_task, child_act);
-        if (ret != KERN_SUCCESS)
-                return(ret);
-
-        /*
-         * 🔴 ON A REFUSAL THE CREATOR'S REFERENCE IS OURS TO DROP (#660).
-         *
-         * thread_create() hands back the activation with a reference for
-         * whoever asked.  On success it goes to our caller, which turns it
-         * into the port it answers with; on a refusal nobody takes it, and
-         * thread_terminate() drops only the reference for being active.
-         * Kept, it held the activation, the activation its thread and its
-         * task, and all three outlived the task: 200 threads in every boot's
-         * census, one for each refused call in pthread_test's sweep.
-         * thread_create()'s own refusal drops it the same way.
-         */
-        ret = act_set_state(*child_act, flavor, new_state,
-                               new_state_count);
-        if (ret != KERN_SUCCESS) {
-                (void) thread_terminate(*child_act);
-                act_deallocate(*child_act);
-                return(ret);
-        }
-
-        ret = thread_resume(*child_act);
-        if (ret != KERN_SUCCESS) {
-                (void) thread_terminate(*child_act);
-                act_deallocate(*child_act);
-                return(ret);
-        }
-
+        ret = thread_create_running_port(parent_task, flavor, new_state,
+                                         new_state_count, &act, child_port);
+        if (ret == KERN_SUCCESS)
+                act_deallocate(act);
         return(ret);
 }
 

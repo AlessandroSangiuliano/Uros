@@ -878,15 +878,22 @@ skip;	/* old nmk15_memory_object_change_attributes */
  *      Create a new thread within the target task, returning
  *      the port representing that new thread.  The new thread 
  *	is not suspended; its initial execution state is given
- *	by flavor and new_state. Returns the port representing 
+ *	by flavor and new_state. Returns the port representing
  *	the new thread.
+ *
+ *	The right is made before the thread runs (#936): a thread
+ *	that has already run to its end leaves a dead name, not a
+ *	refusal.  So child_act is an untranslated port, which the
+ *	kernel makes itself -- a thread_act_t would be converted to
+ *	its port after the call, when the thread may have ended and
+ *	taken the port with it.  The message is the same.
  */
 /* was skip; old host_callout_statistics_reset */
 routine thread_create_running(
                 parent_task     : task_t;
                 flavor          : thread_state_flavor_t;
                 new_state       : thread_state_t;
-        out     child_act       : thread_act_t);
+        out     child_act       : mach_port_t);
 
 skip;	/* was vm_map_rep; old port_set_select */
 
