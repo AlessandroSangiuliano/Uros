@@ -635,6 +635,9 @@ if(OSFMK_BUILD_KERNEL AND NOT UROS_USERLAND_ARCH_OK AND OSFMK_BUILD_CHAR_SERVER)
   # none on this target: char_server publishes "char" and nobody looked it up,
   # so "the server starts" was the whole of what a boot could show.
   add_subdirectory(tests/char_test)
+  # And the one that subscribes to the 8042's keyboard and mouse (#1057),
+  # bundled only with UROS_BUNDLE_PS2.
+  add_subdirectory(tests/input_test)
 endif()
 
 # proc_server and the program that exercises it (#496).  The server links
