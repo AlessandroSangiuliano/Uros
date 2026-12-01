@@ -1,0 +1,73 @@
+Kind: ablation
+Issue: #1042
+Takes out: the drop of a packet left partial past 500 ms -- the first byte's test alone is left, and a dy of +8, 0x08, passes it: a reader that lost a byte takes it for a first one packet after packet, the pause notwithstanding
+Script: scripts/ps2-mouse-model.sh
+Expect: ps2_mouse_model: \[1\] \(4, -8\), byte [0-3] of a packet lost, then a pause: .*NOT as sent
+Accel: tcg
+Note: a host test: nothing is booted, the build answers the same every time, so one run of each arm is the question, and the accelerator does not enter
+
+diff --git a/uros/src/servers/char_server/modules/ps2_mouse.c b/uros/src/servers/char_server/modules/ps2_mouse.c
+index 51817b0e..f559329d 100644
+--- a/uros/src/servers/char_server/modules/ps2_mouse.c
++++ b/uros/src/servers/char_server/modules/ps2_mouse.c
+@@ -311,23 +311,6 @@ ps2_mouse_handle_packet(struct ps2_mouse_priv *p)
+ 	ps2_mouse_fanout(p, &ev);
+ }
+ 
+-/*
+- * #1042: milliseconds by the clock, kept in 32 bits that wrap, which a
+- * difference of two of them survives; -1 when the clock is refused.  A long
+- * of seconds times 1000 would overflow on i386 once the clock counts past
+- * 24 days.
+- */
+-static int
+-mouse_ms(uint32_t *ms)
+-{
+-	struct timespec t;
+-
+-	if (getclock(TIMEOFDAY, &t) != 0)
+-		return -1;
+-	*ms = (uint32_t)t.tv_sec * 1000u + (uint32_t)(t.tv_nsec / 1000000);
+-	return 0;
+-}
+-
+ /* ============================================================
+  * IRQ handler — drains AUX bytes from the 8042 OBF queue.
+  *
+@@ -347,8 +330,6 @@ ps2_mouse_irq_handler(void *arg)
+ 	for (budget = 0; budget < 32u; budget++) {
+ 		uint8_t status = mouse_in(PS2_STATUS);
+ 		uint8_t b;
+-		uint32_t now = 0;
+-		int clocked;
+ 
+ 		if ((status & PS2_STAT_OBF) == 0)
+ 			break;
+@@ -360,27 +341,6 @@ ps2_mouse_irq_handler(void *arg)
+ 		printf("ps2_mouse: rx 0x%02x\n", (unsigned)b);
+ #endif
+ 
+-		/*
+-		 * #1042: a packet left partial for half a second is dropped,
+-		 * as Linux's psmouse drops one.  The bytes of a packet come
+-		 * together, and a reader that lost one and took a later
+-		 * packet's for the rest leaves a packet partial at the
+-		 * mouse's next pause, so the first byte after the pause
+-		 * starts a packet again.  The first byte's test below cannot
+-		 * do it alone: a dy of +8 is 0x08, which passes it.
+-		 */
+-		clocked = mouse_ms(&now) == 0;
+-		if (p->buf_n > 0 && clocked && p->last_clocked &&
+-		    (uint32_t)(now - p->last_ms) > PS2_STALE_MS) {
+-			if (p->stale++ == 0)
+-				printf("ps2_mouse: a packet's first %u bytes "
+-				       "waited past %u ms for the rest; dropped "
+-				       "(#1042)\n", p->buf_n, PS2_STALE_MS);
+-			p->buf_n = 0;
+-		}
+-		p->last_ms = now;
+-		p->last_clocked = clocked;
+-
+ 		/*
+ 		 * #1042: a packet starts on a byte that can be its first.
+ 		 * Any other byte where a packet should start belongs to a
