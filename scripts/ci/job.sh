@@ -832,6 +832,8 @@ if [ -n "$ABLATE" ]; then
 	{
 		echo "ablate:   ${PATCHES[*]##*/}, $BOOTS boot(s) per arm and accelerator, $n of $want boots reported, ablate.sh status $rc"
 		grep '^ablate: \(ablated tree caught\|fixed tree passed\)' "$OUT/ablate.out" | sed 's/^ablate: /result:   /'
+		# #1010, #1018: and why an A/B could not be asked whole.
+		grep '^ablate: .*\(not seen whole\|premise was missing\|not askable\)' "$OUT/ablate.out" | sed 's/^ablate: /result:   /'
 		[ -z "$stop" ] || echo "stopped:  $stop"
 	} >> "$OUT/job.txt"
 	echo "job: the A/B reported $n of $want boots, ablate.sh status $rc -- tree $TREE, $CPU, $ACCS"
@@ -843,6 +845,12 @@ if [ -n "$ABLATE" ]; then
 	case $rc in
 	0|1)	[ $n = $want ] || die 3 "the A/B reported $n of the $want boots it was meant to: $OUT/ablate.out"
 		exit $rc ;;
+	# #1010, #1018: a fixed boot without its premise, or a boot not seen
+	# whole, the kernel's log having lost bytes: an A/B that could not be
+	# asked whole, no pass, as 1 is, and no fault of the runner's, which 3
+	# is.  The sweep reads its 4 so as well.
+	4)	[ $n = $want ] || die 3 "the A/B reported $n of the $want boots it was meant to: $OUT/ablate.out"
+		exit 1 ;;
 	2)	exit 2 ;;
 	*)	exit 3 ;;
 	esac
@@ -901,7 +909,13 @@ if [ -n "$SWEEP" ]; then
 		1)	say="NOT CAUGHT" ;;
 		# #1010: a fixed boot without the premise the catch stands on --
 		# a verdict that is no pass, as 1 is, and not a missed defect.
-		4)	say="not askable: the fixed tree did not show the premise its catch stands on"
+		# #1018: or a boot not seen whole, the kernel's log having lost
+		# bytes on the way to the wire, which ablate.sh says on a line.
+		4)	if grep -q 'not seen whole' "$OUT/sweep/$name.out"; then
+				say="not askable: a boot was not seen whole, the kernel's log having lost bytes on the way to the wire (#1018)"
+			else
+				say="not askable: the fixed tree did not show the premise its catch stands on"
+			fi
 			rc=1 ;;
 		2)	say="refused: it does not apply, or ablate.sh will not run it" ;;
 		*)	say="not run: the tree did not build, or a boot could not be made (status $rc)"

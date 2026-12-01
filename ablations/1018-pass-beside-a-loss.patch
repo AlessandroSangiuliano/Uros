@@ -1,0 +1,21 @@
+Kind: ablation
+Issue: #1018
+Script: scripts/harness-lifecycle-check.sh
+Script: --only
+Script: klogloss
+Expect: lifecycle: klogloss pass: .* -- WRONG
+Note: the pass beside a loss said "passed" again, as before #1018: the lines the forwarder said it lost are not read for the verdict.  klogloss boots entry 6, up to three times for a log that passes as it is, and judges that log with lines put in, so either accelerator reads the same; the run of the fixed arm says PASS
+
+diff --git a/scripts/run-x86_64.sh b/scripts/run-x86_64.sh
+index 93b1a6b6..0aa53d26 100755
+--- a/scripts/run-x86_64.sh
++++ b/scripts/run-x86_64.sh
+@@ -1212,7 +1212,7 @@ fi
+ # with the user on 29/11, in #1018's body.  Until #990 ends cap_server's
+ # bursts, some boots of entry 14 @char under TCG at one processor will be said
+ # so: that is what they are.
+-NOT_SEEN_WHOLE=$(klog_losses)
++NOT_SEEN_WHOLE=""
+ if [ -n "$NOT_SEEN_WHOLE" ]; then
+ 	_places=$(printf '%s\n' "$NOT_SEEN_WHOLE" | wc -l)
+ 	_places="$_places place"

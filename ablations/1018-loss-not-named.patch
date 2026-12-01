@@ -1,0 +1,21 @@
+Kind: ablation
+Issue: #1018
+Script: scripts/harness-lifecycle-check.sh
+Script: --only
+Script: klogloss
+Expect: lifecycle: klogloss fail: .* -- WRONG
+Note: missing_line_context() names a panic and lines in pieces beside a line that never arrived, and no longer the bytes the kernel's log lost, as before #1018.  klogloss boots entry 6, up to three times for a log that passes as it is, and judges that log with lines put in, so either accelerator reads the same; the run of the fixed arm says PASS
+
+diff --git a/scripts/run-x86_64.sh b/scripts/run-x86_64.sh
+index ab0d5300..e56afa5a 100755
+--- a/scripts/run-x86_64.sh
++++ b/scripts/run-x86_64.sh
+@@ -532,8 +532,6 @@ missing_line_context() {
+ 		echo "          programs' output (#578, #544):"
+ 		printf '%s\n' "$_garbled" | sed 's/^/            /'
+ 	fi
+-	# #1018: or it never reached the wire at all.
+-	klog_loss_context
+ }
+ 
+ # 🔴 THE DISK CONTROLLERS ON THE BOARD MUST HAVE ATTACHED (#591).

@@ -74,7 +74,9 @@
 # 1 at least one was not · 2 a patch does not apply, or the command line is
 # wrong · 3 a tree did not build, or the harness could not run a boot -- which
 # says nothing about the test · 4 no boot was uncaught or failed, and a fixed
-# boot was without its premise: the ablation could not be asked there.  What
+# boot was without its premise, or a boot was not seen whole, the kernel's log
+# having lost bytes on the way to the wire (#1018): the ablation could not be
+# asked there.  What
 # --before finds over the other tree is said and leaves the status as it is.
 # Sent SIGTERM, it stops what it is doing, the boot it is running or the
 # build, says so -- a stopped boot has a row whose verdict is "stopped" --
@@ -590,6 +592,10 @@ caught=0 missed=0 passed=0 failed=0
 # #1010: fixed boots without their premise, and the ablated boots beside them
 # that were not caught: not asked, rather than uncaught.
 unpremised=0 unaskable=0
+# #1018: boots not seen whole, the kernel's log having lost bytes on the way
+# to the wire: an ablated one is neither caught nor missed, a fixed one
+# neither passed nor failed.
+unseen_ablated=0 unseen_fixed=0
 # #1010: the accelerators under which an ablated boot read NOT CAUGHT, for
 # --before.
 MISSED_ACCS=""
@@ -682,10 +688,29 @@ for i in $(seq 1 "$BOOTS"); do
 				# line another writer cut at byte 256 read NOT CAUGHT (#943).
 				"$REPO/scripts/ablate-match.sh" "$log" "$RUNDIR/expect" && hit=1
 				lacks=""
+				# #1018: whether the boot was seen whole.  run-x86_64.sh
+				# says NOT SEEN WHOLE of a boot that would have passed and
+				# lost bytes of the kernel's log, and exits 4; beside a
+				# failure it names the losses; the merge test puts them in
+				# its verdict line's note.  An Expect absent from such a
+				# boot may have been among the bytes lost.  Read at the
+				# start of their lines, in the shape each writes them: a
+				# script's own output may quote the words, as
+				# harness-lifecycle-check.sh's klogloss does of its --judge,
+				# and a fixed boot of 1018-loss-not-named read NOT SEEN
+				# WHOLE for that.
+				seen=whole
+				grep -aqE -e '^  NOT SEEN WHOLE: reached the end' \
+					-e "^          the kernel.s log lost bytes on the way to the wire" \
+					-e "^merge-test: entry .*the kernel.s log lost [0-9]+ bytes" \
+					"$RUNDIR/$arm-$acc-$i.out" && seen=part
 				if [ "$arm" = ablated ]; then
 					if [ $hit = 1 ]; then
 						verdict=CAUGHT
 						caught=$((caught + 1))
+					elif [ $seen = part ]; then
+						verdict="NOT SEEN WHOLE"
+						unseen_ablated=$((unseen_ablated + 1))
 					elif [ "$pair_premise" = missing ]; then
 						verdict="NOT ASKABLE"
 						unaskable=$((unaskable + 1))
@@ -713,6 +738,17 @@ for i in $(seq 1 "$BOOTS"); do
 						verdict="NO PREMISE"
 						unpremised=$((unpremised + 1))
 						pair_premise=missing
+					# #1018: a boot that would have passed, its kernel
+					# log not seen whole -- the harness's 4, or the merge
+					# test's 0 with the words in its note.  A failure
+					# beside a loss stays a failure, as the harness says.
+					elif [ $hit = 0 ] && { [ $rc = 0 ] || [ $rc = 4 ]; } &&
+					     grep -aqE -e '^  NOT SEEN WHOLE: reached the end' \
+						-e '^merge-test: entry .* -- as it should be .*NOT SEEN WHOLE: ' \
+						"$RUNDIR/$arm-$acc-$i.out"; then
+						verdict="NOT SEEN WHOLE"
+						unseen_fixed=$((unseen_fixed + 1))
+						pair_premise=shown
 					elif [ $rc = 0 ] && [ $hit = 0 ]; then
 						verdict=PASSED
 						passed=$((passed + 1))
@@ -751,7 +787,9 @@ done
 [ -z "$STOP" ] || echo "ablate: stopped by SIG$STOP ${STOPPED_AT:-after its last boot, $MADE of $TOTAL}"
 echo "ablate: ablated tree caught $caught of $((caught + missed))"
 [ $unaskable = 0 ] || echo "ablate: $unaskable ablated boot(s) not askable, not caught beside a fixed boot without its premise (#1010)"
+[ $unseen_ablated = 0 ] || echo "ablate: $unseen_ablated ablated boot(s) not seen whole, neither caught nor missed: the kernel's log lost bytes on the way to the wire, and the Expect may have been among them (#1018)"
 [ $AB = 1 ] && echo "ablate: fixed tree passed $passed of $((passed + failed + unpremised))"
+[ $unseen_fixed = 0 ] || echo "ablate: $unseen_fixed fixed boot(s) not seen whole, neither passed nor failed: the kernel's log lost bytes on the way to the wire (#1018)"
 [ $unpremised = 0 ] || echo "ablate: the premise was missing in $unpremised of $((passed + failed + unpremised)) fixed boot(s): the ablation could not be asked there (#1010)"
 # #1010: --before.  The ablated arm read NOT CAUGHT is booted again over the
 # tree the one under test was made from, by this same script: the same boots,
@@ -808,7 +846,13 @@ elif [ -n "$BEFORE" ] && [ $missed -gt 0 ] && [ -z "$STOP" ]; then
 	elif [ $brc = 2 ]; then
 		echo "ablate: the patches do not apply over $BSHORT, so whether $SHORT lost the catch is not asked (--before)"
 	elif [ $brc = 4 ]; then
-		echo "ablate: over $BSHORT the premise was missing too: not askable there either (--before)"
+		# #1018: 4 is a premise missing (#1010) or a boot not seen whole;
+		# which, said, and what was caught there all the same.
+		why4=""
+		grep -q '^ablate: .*premise was missing' "$RUNDIR/before.out" && why4="the premise was missing"
+		grep -q '^ablate: .*not seen whole' "$RUNDIR/before.out" &&
+			why4="${why4:+$why4, and }a boot was not seen whole, the kernel's log having lost bytes (#1018)"
+		echo "ablate: over $BSHORT ${why4:-the run answered 4}: not askable there in full${basked:+, the ablated tree caught $bcaught of $basked} (--before)"
 	elif [ -z "${basked:-}" ] || [ "$basked" = 0 ] || { [ $brc != 0 ] && [ $brc != 1 ]; }; then
 		echo "ablate: over $BSHORT the run was not made (status $brc), so whether $SHORT lost the catch is not asked (--before)"
 	elif [ "$bcaught" = "$basked" ]; then
@@ -829,5 +873,5 @@ if [ -n "$STOP" ]; then
 	kill -s "$STOP" "$$"
 fi
 [ $missed = 0 ] && [ $failed = 0 ] || exit 1
-[ $unpremised = 0 ] || exit 4
+[ $((unpremised + unseen_ablated + unseen_fixed)) = 0 ] || exit 4
 exit 0

@@ -33,11 +33,12 @@ SECS=${1:-600}
 LOG=${UROS_X86_64_LOG:-${UROS_BUILD_DIR:-$HERE/uros/build-x86_64}/double-panic-boot.log}
 
 # -Z ends in a panic, which run-x86_64.sh calls the kernel failing: 0 and 1
-# are both a boot that was made.
+# are both a boot that was made, and so is 4, a boot whose kernel log lost
+# bytes on the way to the wire (#1018): the check reads what arrived.
 UROS_X86_64_LOG=$LOG "$HERE/scripts/run-x86_64.sh" "${KVM[@]}" --entry 24 "$SECS" -smp 4
 rc=$?
 case $rc in
-0|1)	;;
+0|1|4)	;;
 *)	echo "double-panic-boot: the boot was not made (run-x86_64.sh status $rc)"
 	exit 2 ;;
 esac

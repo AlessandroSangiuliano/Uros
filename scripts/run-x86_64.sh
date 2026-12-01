@@ -17,7 +17,10 @@
 # Exit status: 0 the run passed · 1 the KERNEL failed · 2 this script refused
 # to start (another run is in flight, a command line it cannot use, a build that
 # failed) · 3 QEMU never ran, or ran and produced nothing — which says something
-# about the CALLER and nothing about the kernel.
+# about the CALLER and nothing about the kernel · 4 NOT SEEN WHOLE: the run
+# reached its end with nothing unexplained in what arrived, and the kernel's
+# log lost bytes on the way to the wire, so what they held was never read and
+# the run neither passed nor failed (#1018).
 #
 # 🔑 Three and one are different findings and must not share a status, for the
 # same reason they must not share a sentence.  A rejected command line used to
@@ -66,8 +69,10 @@ BUILD=${UROS_BUILD_DIR:-$REPO/uros/build-x86_64}
 # server makes inside itself are a development build's, and a release one has
 # none (decided with the user on 29/11): the lines that ask for them are not
 # asked of a release build.  No cache, as a build made by hand may have, is
-# taken for the default, development.
-FLAVOR=$(sed -n 's/^UROS_KERNEL_FLAVOR:[A-Z]*=//p' "$BUILD/CMakeCache.txt" 2>/dev/null)
+# taken for the default, development.  #1018: "|| true", or under set -e the
+# assignment of a substitution that failed ends the script with sed's 2 and
+# nothing said: --judge of a log on a machine with no build there did, on 30/11.
+FLAVOR=$(sed -n 's/^UROS_KERNEL_FLAVOR:[A-Z]*=//p' "$BUILD/CMakeCache.txt" 2>/dev/null || true)
 LOG=${UROS_X86_64_LOG:-$HOME/uros-tests/run-x86_64.log}
 # The line that separates the guest's output from qemu's own messages, which
 # are kept apart while the guest runs and appended after it (#613).
@@ -198,6 +203,27 @@ EXPECTED_END='No bootstrap code loaded with the kernel'
 PANIC_RE='panic\(cpu|cpu [0-9]+ backtrace \(addr2line'
 # Defined here, above verdict() and the --judge path that calls it before the
 # rest of this file has run.
+
+# #1018: where the kernel's log lost bytes on the way to the wire.  char_server's
+# klog forwarder says so where each gap is (#762), and scripts/klog-losses.awk
+# lists those lines, numbered as in the log the verdict names -- RAWLOG inside
+# verdict(), LOG in the silence's verdict, which never rejoins it.  On 26/11
+# eight boots of entry 14 @char under TCG at one processor were read as tests
+# that stopped, and four as passes, every one of them having lost bytes: what
+# they held was never read, by the scan for unexplained lines or by a pair.
+klog_losses() {
+	awk -f "$REPO/scripts/klog-losses.awk" "${RAWLOG:-$LOG}"
+}
+# Said beside a failure that is a line which never arrived, and replacing
+# nothing: a loss somewhere does not prove that the line waited for was in it,
+# as a line in pieces does not (#578).
+klog_loss_context() {
+	_losses=$(klog_losses)
+	[ -n "$_losses" ] || return 0
+	echo "          the kernel's log lost bytes on the way to the wire -- the line"
+	echo "          waited for may have been among them (#1018, #762):"
+	printf '%s\n' "$_losses" | sed 's/^/            line /'
+}
 
 verdict() {
 # 🔑 #757: JUDGED ON THE CONSOLE AS ITS WRITERS WROTE IT.  The kernel no longer
@@ -508,6 +534,8 @@ missing_line_context() {
 		echo "          programs' output (#578, #544):"
 		printf '%s\n' "$_garbled" | sed 's/^/            /'
 	fi
+	# #1018: or it never reached the wire at all.
+	klog_loss_context
 }
 
 # 🔴 THE DISK CONTROLLERS ON THE BOARD MUST HAVE ATTACHED (#591).
@@ -1177,7 +1205,47 @@ if [ "$NBAD" -gt 0 ]; then
 	exit 1
 fi
 
-echo "  passed: reached the end, nothing unexplained"
+# 🔴 #1018: A BOOT THAT LOST BYTES OF THE KERNEL'S LOG WAS NOT SEEN WHOLE.
+#
+# The scan for unexplained lines reads the log, and a WRONG in the bytes the
+# forwarder lost is not in it; nor is a line a pair waits for.  So a boot that
+# would pass here and lost any is neither a pass nor a failure: like NOT
+# ASKED, it is said, with where and how much, and the run exits 4.  Decided
+# with the user on 29/11, in #1018's body.  Until #990 ends cap_server's
+# bursts, some boots of entry 14 @char under TCG at one processor will be said
+# so: that is what they are.
+NOT_SEEN_WHOLE=$(klog_losses)
+if [ -n "$NOT_SEEN_WHOLE" ]; then
+	_places=$(printf '%s\n' "$NOT_SEEN_WHOLE" | wc -l)
+	_places="$_places place"
+	[ "$_places" = "1 place" ] || _places="${_places}s"
+	# What the lines count: "up to" where a refusal's count is a bound,
+	# "and more" where a line klog-losses.awk lists gives no count -- it
+	# lists a loss said in any shape -- and no number where none does.
+	_bytes=$(printf '%s\n' "$NOT_SEEN_WHOLE" | awk '
+		{ places++ }
+		match($0, /is missing (up to )?[0-9]+ bytes here/) {
+			t = substr($0, RSTART, RLENGTH)
+			if (t ~ /up to/)
+				upto = "up to "
+			gsub(/[^0-9]/, "", t)
+			bytes += t
+			counted++
+		}
+		END {
+			if (!counted)
+				print "bytes"
+			else
+				print upto bytes " bytes" (counted < places ? " and more" : "")
+		}')
+	echo "  NOT SEEN WHOLE: reached the end, nothing unexplained in what arrived --"
+	echo "          and the kernel's log lost $_bytes on the way to the"
+	echo "          wire, in $_places.  What they held was never read, so this"
+	echo "          run neither passed nor failed (#1018, #762):"
+	printf '%s\n' "$NOT_SEEN_WHOLE" | sed 's/^/            line /'
+else
+	echo "  passed: reached the end, nothing unexplained"
+fi
 
 # 🔑 Said on every verdict, and deliberately loudest on a PASSING one (#516).
 #
@@ -1192,6 +1260,7 @@ echo "  passed: reached the end, nothing unexplained"
 echo "  ⓘ this asked ONE accelerator ($VACCEL)."
 echo "    scripts/both-accelerators.sh x86-64 asks both and reports where they"
 echo "    disagree — which is the only thing neither run can say on its own."
+[ -z "$NOT_SEEN_WHOLE" ] || exit 4
 }
 
 if [ "${1:-}" = "--judge" ]; then
@@ -2361,6 +2430,10 @@ if [ "$CUT_SHORT" = 1 ]; then
 		echo "          pieces (#578, #544):"
 		printf '%s\n' "$_garbled" | sed 's/^/            /'
 	fi
+	# #1018: and a line in bytes the kernel's log lost never comes at all --
+	# on 29/11 this waited its 1200 s for two counts that were among them,
+	# the machine idle.
+	klog_loss_context
 	echo "  log: ${RAWLOG:-$LOG}"
 	exit 1
 fi
