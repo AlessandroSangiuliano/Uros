@@ -9,11 +9,11 @@ Expect: ps2-input-x86_64: WRONG -- char_server ended before input_test subscribe
 Note: asks a build configured with UROS_BUNDLE_PS2: run it with UROS_ABLATE_REF_BUILD=<tree>/uros/build-x86_64-ps2
 
 diff --git a/uros/src/servers/char_server/modules/ps2.c b/uros/src/servers/char_server/modules/ps2.c
-index 08ad85b7..d0d2f4bf 100644
+index 3c861518..fc230632 100644
 --- a/uros/src/servers/char_server/modules/ps2.c
 +++ b/uros/src/servers/char_server/modules/ps2.c
-@@ -71,41 +71,18 @@
-  * port, and is said once.
+@@ -75,41 +75,18 @@
+  * answers 0xFF.
   * ============================================================ */
  
 -static unsigned int	ps2_rpc_refusals;
@@ -37,7 +37,7 @@ index 08ad85b7..d0d2f4bf 100644
 -				 1, &v);
 -	if (kr != KERN_SUCCESS) {
 -		ps2_rpc_refused("read", port, kr);
--		return 0xFFu;
+-		return port == PS2_STATUS ? 0x00u : 0xFFu;
 -	}
 -	return (uint8_t)v;
 +	uint8_t v;
