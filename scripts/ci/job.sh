@@ -832,6 +832,8 @@ if [ -n "$ABLATE" ]; then
 	{
 		echo "ablate:   ${PATCHES[*]##*/}, $BOOTS boot(s) per arm and accelerator, $n of $want boots reported, ablate.sh status $rc"
 		grep '^ablate: \(ablated tree caught\|fixed tree passed\)' "$OUT/ablate.out" | sed 's/^ablate: /result:   /'
+		# #1010, #1018: and why an A/B could not be asked whole.
+		grep '^ablate: .*\(not seen whole\|premise was missing\|not askable\)' "$OUT/ablate.out" | sed 's/^ablate: /result:   /'
 		[ -z "$stop" ] || echo "stopped:  $stop"
 	} >> "$OUT/job.txt"
 	echo "job: the A/B reported $n of $want boots, ablate.sh status $rc -- tree $TREE, $CPU, $ACCS"
@@ -843,6 +845,12 @@ if [ -n "$ABLATE" ]; then
 	case $rc in
 	0|1)	[ $n = $want ] || die 3 "the A/B reported $n of the $want boots it was meant to: $OUT/ablate.out"
 		exit $rc ;;
+	# #1010, #1018: a fixed boot without its premise, or a boot not seen
+	# whole, the kernel's log having lost bytes: an A/B that could not be
+	# asked whole, no pass, as 1 is, and no fault of the runner's, which 3
+	# is.  The sweep reads its 4 so as well.
+	4)	[ $n = $want ] || die 3 "the A/B reported $n of the $want boots it was meant to: $OUT/ablate.out"
+		exit 1 ;;
 	2)	exit 2 ;;
 	*)	exit 3 ;;
 	esac
