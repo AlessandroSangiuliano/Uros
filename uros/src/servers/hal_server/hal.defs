@@ -227,3 +227,27 @@ routine update_driver(
 	in	token		: cap_token_t;
 	in	name		: hal_module_name_t;
 	in	module		: pointer_t);
+
+/*
+ * #533 — whether a device is recorded as held by the driver that receives on
+ * `driver_port': the record report_probe() keeps, by the port the driver
+ * registered with, which only that driver's task receives on.  `held' is 1
+ * for a device recorded BOUND under that port, 0 for any other, held by
+ * another driver or by none.  KERN_INVALID_ARGUMENT for a device the HAL
+ * does not know.
+ *
+ * ⚠️ For a driver to see that the HAL did not record a report it refused,
+ * where the device's state cannot say whose it is: block_device_server's
+ * refusal arm reported BOUND for the host bridge, which <device/test_bdf.h>
+ * reserves for tests that claim it, and a test that took it between the
+ * report and the read made a refusal read as an acceptance.
+ *
+ * Appended at the end so the existing msg ids stay stable.
+ */
+routine is_device_held_by(
+		hal_port	: mach_port_t;
+	in	bus		: unsigned;
+	in	slot		: unsigned;
+	in	func		: unsigned;
+	in	driver_port	: mach_port_t;
+	out	held		: unsigned);

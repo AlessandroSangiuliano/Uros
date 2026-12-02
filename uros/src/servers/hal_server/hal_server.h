@@ -254,6 +254,13 @@ int  hal_registry_driver_state(unsigned int bus, unsigned int slot,
 			       unsigned int func, uint32_t *state);
 
 /*
+ * #533: 1 if the device is recorded BOUND by this driver port, 0 if not --
+ * held by another driver, or by none -- and -1 if there is no such device.
+ */
+int  hal_registry_held_by(unsigned int bus, unsigned int slot,
+			  unsigned int func, mach_port_t driver_port);
+
+/*
  * Release every device bound by this driver port and answer how many.  Called
  * when the kernel says the port is dead.
  */

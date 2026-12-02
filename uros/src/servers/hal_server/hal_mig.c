@@ -325,6 +325,34 @@ hal_get_device_state(mach_port_t hal_port,
 }
 
 /*
+ * #533: whether a device is recorded as held by the driver that receives on
+ * `driver_port' -- for a driver to see that a report the HAL refused was not
+ * recorded, where the state cannot say whose the device is.
+ *
+ * ⚠️ The right the request brought is given back on success alone: on an
+ * error the server loop destroys the request with it, as report_probe()'s
+ * refusals leave theirs.
+ */
+kern_return_t
+hal_is_device_held_by(mach_port_t hal_port,
+		      unsigned int bus, unsigned int slot, unsigned int func,
+		      mach_port_t driver_port, unsigned int *held)
+{
+	int h;
+
+	(void)hal_port;
+
+	h = hal_registry_held_by(bus, slot, func, driver_port);
+	if (h < 0)
+		return KERN_INVALID_ARGUMENT;
+
+	*held = (unsigned int)h;
+	if (MACH_PORT_VALID(driver_port))
+		(void)mach_port_deallocate(mach_task_self(), driver_port);
+	return KERN_SUCCESS;
+}
+
+/*
  * #964: the name of the chora the HAL started for a device, as the task says
  * it -- empty when there is none.  The task's port stays the HAL's: only its
  * name is given.
