@@ -46,9 +46,12 @@ static int	arms_passed;
 
 /*
  * One arm's verdict, one line.  `ok' is the arm's own conclusion and what
- * follows says what was read, either way.  A longer line is cut, and an
- * ablation's Expect: that matches its end then matches nothing: [25]'s is
- * near 300 characters.
+ * follows says what was read, either way.
+ *
+ * #802: no line past 256 bytes.  Past them a line leaves the console in two
+ * holds, and another writer can land between them -- [25], [30], [32], [42]
+ * and [44] said up to 313 bytes.  What an arm has to say past that goes on in
+ * verdict_more(), on a line of its own.
  */
 static void
 verdict(int arm, int ok, const char *fmt, ...)
@@ -63,6 +66,23 @@ verdict(int arm, int ok, const char *fmt, ...)
 	arms_run++;
 	if (ok)
 		arms_passed++;
+	printf("musl_test: [%d] %s%s\n", arm, ok ? "" : "WRONG -- ", text);
+}
+
+/*
+ * #802: the rest of an arm's verdict, a line of its own saying the verdict
+ * again, so that each line reads alone.  It counts nothing: verdict() has.
+ */
+static void
+verdict_more(int arm, int ok, const char *fmt, ...)
+{
+	char	text[400];
+	va_list	ap;
+
+	va_start(ap, fmt);
+	vsnprintf(text, sizeof text, fmt, ap);
+	va_end(ap);
+
 	printf("musl_test: [%d] %s%s\n", arm, ok ? "" : "WRONG -- ", text);
 }
 
@@ -1538,21 +1558,25 @@ arm_clocks(void)
 	else if (finished < made)
 		verdict(25, 0, "of %d threads reading the monotonic clock, %d "
 			"had finished after %lld ms", made, finished, waited);
-	else
-		verdict(25, rc_mono == 0 && rc_cal == 0 && rc_tv == 0 &&
+	else {
+		int ok = rc_mono == 0 && rc_cal == 0 && rc_tv == 0 &&
 			rc_other == -1 && err_other == EINVAL &&
 			clk_refused == 0 && clk_back == 0 && short_both == 0 &&
 			tv.tv_sec - cal.tv_sec >= 0 &&
-			tv.tv_sec - cal.tv_sec <= 1,
-			"monotonic %lld.%09ld, calendar %lld, day %lld; clock "
-			"99: %d errno %d; %d of 100000 readings by %d threads "
-			"went back, by %lld ns at most, %d threads refused, in "
-			"%lld ms; %d of 50 10 ms sleeps short by both clocks, "
-			"%d by the monotonic one, shortest %lld ns",
+			tv.tv_sec - cal.tv_sec <= 1;
+
+		verdict(25, ok, "monotonic %lld.%09ld, calendar %lld, day %lld; "
+			"clock 99: %d errno %d; %d of 100000 readings by %d "
+			"threads went back, by %lld ns at most, %d threads "
+			"refused, in %lld ms",
 			(long long)mono.tv_sec, (long)mono.tv_nsec,
 			(long long)cal.tv_sec, (long long)tv.tv_sec, rc_other,
 			err_other, clk_back, made, clk_worst, clk_refused,
-			took, short_both, short_mono, shortest);
+			took);
+		verdict_more(25, ok, "and %d of 50 10 ms sleeps short by both "
+			"clocks, %d by the monotonic one, shortest %lld ns",
+			short_both, short_mono, shortest);
+	}
 }
 
 /*
@@ -1662,7 +1686,7 @@ arm_dup(void)
 	char	buf[DUP_READ];
 	off_t	shared, by_two, after_close;
 	int	fd, d, two, same, rc_bad, err_bad, rc_neg, err_neg;
-	int	rc_self, err_self, rc_flag, err_flag, rc_gone, err_gone;
+	int	rc_self, err_self, rc_flag, err_flag, rc_gone, err_gone, ok;
 
 	if (!program_is_there(30, F_PATH))
 		return;
@@ -1703,20 +1727,22 @@ arm_dup(void)
 	(void)close(20);
 	rc_gone = (int)lseek(20, 0, SEEK_CUR);
 	err_gone = errno;
-	verdict(30, d >= 0 && d != fd && shared == DUP_READ && two == 20
+	ok = d >= 0 && d != fd && shared == DUP_READ && two == 20
 		&& by_two == DUP_READ && same == fd && rc_neg == -1
 		&& err_neg == EBADF && rc_self == -1 && err_self == EINVAL
 		&& rc_flag == -1 && err_flag == EINVAL
 		&& after_close == DUP_READ && rc_bad == -1 && err_bad == EBADF
-		&& rc_gone == -1 && err_gone == EBADF,
+		&& rc_gone == -1 && err_gone == EBADF;
+	verdict(30, ok,
 		"after %d bytes read on %d, its dup %d was at %ld and dup2's "
 		"20 at %ld; dup2 onto itself gave %d, onto -1 %d errno %d; "
-		"dup3 onto itself %d errno %d, with a bad flag %d errno %d; "
-		"with %d closed, %d was at %ld; dup2 of a closed one %d errno "
-		"%d, and 20 closed read %d errno %d", DUP_READ, fd, d,
-		(long)shared, (long)by_two, same, rc_neg, err_neg, rc_self,
-		err_self, rc_flag, err_flag, fd, d, (long)after_close, rc_bad,
-		err_bad, rc_gone, err_gone);
+		"dup3 onto itself %d errno %d, with a bad flag %d errno %d",
+		DUP_READ, fd, d, (long)shared, (long)by_two, same, rc_neg,
+		err_neg, rc_self, err_self, rc_flag, err_flag);
+	verdict_more(30, ok,
+		"and with %d closed, %d was at %ld; dup2 of a closed one %d "
+		"errno %d, and 20 closed read %d errno %d", fd, d,
+		(long)after_close, rc_bad, err_bad, rc_gone, err_gone);
 }
 
 /*
@@ -1868,7 +1894,7 @@ arm_pipe(void)
 	ssize_t		w_full, r_drain, w_again;
 	int		e_seek, e_rwrong, e_wwrong, e_empty, e_full, fifo;
 	long		filled = 0;
-	int		bytes_ok;
+	int		bytes_ok, ok;
 
 	if (pipe(fds) != 0) {
 		verdict(32, 0, "pipe failed, errno %d", errno);
@@ -1921,21 +1947,23 @@ arm_pipe(void)
 	(void)close(nb[0]);
 	(void)close(nb[1]);
 
-	verdict(32, w1 == 10 && bytes_ok && wv == 5 && wd == 1 && fifo
+	ok = w1 == 10 && bytes_ok && wv == 5 && wd == 1 && fifo
 		&& e_seek == ESPIPE && r_wrong == -1 && e_rwrong == EBADF
 		&& w_wrong == -1 && e_wwrong == EBADF && r_empty == -1
 		&& e_empty == EAGAIN && filled == PIPE_HOLDS && w_full == -1
 		&& e_full == EAGAIN && r_drain == PIPE_BUF
-		&& w_again == PIPE_BUF,
+		&& w_again == PIPE_BUF;
+	verdict(32, ok,
 		"10 bytes read as %zd and %zd, writev's 5 as %zd, a dup's byte "
 		"as %zd, %s; %s, lseek errno %d, read on the write end %zd "
-		"errno %d, write on the read end %zd errno %d; O_NONBLOCK: "
-		"empty read %zd errno %d, took %ld bytes, then %zd errno %d, "
-		"and after a read of %zd a write of %zd", r1, r2, rv, rd,
+		"errno %d, write on the read end %zd errno %d", r1, r2, rv, rd,
 		bytes_ok ? "in order" : "NOT in order",
 		fifo ? "a FIFO" : "NOT a FIFO", e_seek, r_wrong, e_rwrong,
-		w_wrong, e_wwrong, r_empty, e_empty, filled, w_full, e_full,
-		r_drain, w_again);
+		w_wrong, e_wwrong);
+	verdict_more(32, ok,
+		"and with O_NONBLOCK: empty read %zd errno %d, took %ld bytes, "
+		"then %zd errno %d, and after a read of %zd a write of %zd",
+		r_empty, e_empty, filled, w_full, e_full, r_drain, w_again);
 }
 
 /*
@@ -2155,7 +2183,7 @@ arm_pipe_eof(void)
 	char	buf[8];
 	pid_t	pid[2];
 	int	fds[2], status[2], killed, others, i, rstat, wstat;
-	int	r1, r2, r3, e3;
+	int	r1, r2, r3, e3, ok;
 
 	if (pipe2(fds, O_NONBLOCK) != 0) {
 		verdict(42, 0, "pipe2 failed, errno %d", errno);
@@ -2202,16 +2230,18 @@ arm_pipe_eof(void)
 	killed = watch_children(pid, 2, 30, status, &others);
 	rstat = WIFEXITED(status[0]) ? WEXITSTATUS(status[0]) : -1;
 	wstat = WIFEXITED(status[1]) ? WEXITSTATUS(status[1]) : -1;
-	verdict(42, r1 == 2 && r2 == 3 && r3 == 0 && killed == 0 &&
-		others == 0 && rstat == 0 && wstat == 0,
+	ok = r1 == 2 && r2 == 3 && r3 == 0 && killed == 0 &&
+		others == 0 && rstat == 0 && wstat == 0;
+	verdict(42, ok,
 		"in one process, 5 bytes and the write end closed: reads of "
 		"%d, %d and %d (errno %d), %s; across fork the writer of %d "
-		"bytes ended %d and the reader to end of file %d (%s); %d of 2 "
-		"still there after 30 s, %d other children collected",
+		"bytes ended %d and the reader to end of file %d (%s)",
 		r1, r2, r3, e3, r3 == 0 ? "end of file" : "NO end of file",
 		EOF_BYTES, wstat, rstat,
 		rstat == 0 ? "all of them, then 0" : rstat == 2 ? "a WRONG count"
-		: rstat == 1 ? "a read FAILED" : "no answer", killed, others);
+		: rstat == 1 ? "a read FAILED" : "no answer");
+	verdict_more(42, ok, "and %d of 2 still there after 30 s, %d other "
+		"children collected", killed, others);
 }
 
 /*
@@ -2325,7 +2355,7 @@ arm_pipe_holder_killed(void)
 	static char	chunk[4096];
 	char		got[16];
 	pid_t		pid[2], w1, two[2];
-	int		fds[2], status[2], killed, others, i, rstat;
+	int		fds[2], status[2], killed, others, i, rstat, ok;
 	int		n, dstat = -1, w2stat = -1;
 
 	/* A writer that sleeps, killed: the reader's end of file. */
@@ -2410,14 +2440,16 @@ arm_pipe_holder_killed(void)
 				(void)waitpid(two[i], NULL, 0);
 			}
 	}
-	verdict(44, killed == 0 && others == 0 && rstat == 0 && w1 > 0 &&
-		w2stat == 0 && dstat == 0,
+	ok = killed == 0 && others == 0 && rstat == 0 && w1 > 0 &&
+		w2stat == 0 && dstat == 0;
+	verdict(44, ok,
 		"the reader of a pipe whose writer was killed asleep ended %d "
 		"(%s); after a writer was killed holding the writers' lock, a "
-		"second writer of 10 bytes ended %d and the reader of the full "
-		"ring and those 10 ended %d (%s); %d still there after their "
-		"time, %d other children collected",
-		rstat, rstat == 0 ? "end of file" : "NO end of file", w2stat,
+		"second writer of 10 bytes ended %d",
+		rstat, rstat == 0 ? "end of file" : "NO end of file", w2stat);
+	verdict_more(44, ok,
+		"and the reader of the full ring and those 10 ended %d (%s); %d "
+		"still there after their time, %d other children collected",
 		dstat, dstat == 0 ? "the lock was freed"
 		: dstat == 3 ? "WRONG bytes" : "the lock was NOT freed",
 		killed, others);
