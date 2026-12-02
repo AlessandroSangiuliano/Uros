@@ -2010,17 +2010,22 @@ datadev_selftest(void)
 	     server_file_is(&servers[1], "third_server") &&
 	     server_file_is(&datadev[0], "second_server");
 	/* A line refused freed the array: nothing of it is read then. */
+	/*
+	 * #802: the verdict, then the paths, each line under the console's 256
+	 * bytes: with the three paths in it the line was 310.
+	 */
 	printf("bootstrap: its configuration parser, given three servers the "
-	       "middle one -d, answered %d with %d servers, %s and %s, and %d "
-	       "data device, %s -- %s (#1005)\n", r, r < 0 ? nservers : 0,
+	       "middle one -d, answered %d with %d servers and %d data device "
+	       "-- %s (#1005)\n", r, r < 0 ? nservers : 0, r < 0 ? ndatadev : 0,
+	       ok ? "the data device last, the others in order" : "WRONG");
+	printf("bootstrap: its parser's servers %s and %s, and its data device "
+	       "%s (#1005)\n",
 	       r < 0 && nservers > 0 && servers[0].server_name ?
 	       servers[0].server_name : "(none)",
 	       r < 0 && nservers > 1 && servers[1].server_name ?
 	       servers[1].server_name : "(none)",
-	       r < 0 ? ndatadev : 0,
 	       r < 0 && ndatadev > 0 && datadev[0].server_name ?
-	       datadev[0].server_name : "(none)",
-	       ok ? "the data device last, the others in order" : "WRONG");
+	       datadev[0].server_name : "(none)");
 	if (r < 0)		/* a line refused freed the array already */
 		for (i = 0; i < nservers + ndatadev; i++)
 			free((void *)servers[i].server_name);	/* parse_path()'s */
