@@ -1835,8 +1835,9 @@ cap_task_port_gone(mach_port_t port)
         (void)mach_port_deallocate(mach_task_self(), task);
     if (w != NULL)
         cap_watch_drop(w->id);			/* #983: the slot's */
-    printf("cap: cap_port=0x%x has no senders — its slot and its task's "
-           "port are given back (#743)\n", (unsigned)port);
+    /* #990: a slot given back is not said, one each time a per-task port is
+     * held by nobody, as when its task ends: 118 lines in each boot of entry
+     * 14 @char that #1048's probes kept.  cap_slots() counts the slots. */
 }
 
 /*
@@ -1996,16 +1997,11 @@ cap_derive_task(mach_port_t            server,
 
     kr = cap_task_port_make(task_port, g_request_local_port, derived,
                             derived_len, &new_port);
-    if (kr == KERN_SUCCESS)
-        printf("cap: derived task — cap_port=0x%x from 0x%x, %u of %u "
-               "entries kept (#743)\n", (unsigned)new_port,
-               (unsigned)g_request_local_port,
-               (unsigned)(((const cap_manifest_header_t *)derived)
-                              ->required_count +
-                          ((const cap_manifest_header_t *)derived)
-                              ->delegatable_count),
-               (unsigned)(asked->required_count + asked->delegatable_count));
-    else if (kr == CAP_ERR_DERIVED_QUOTA || kr == CAP_ERR_LINEAGE_FULL)
+    /* #990: a derivation made is not said: exec_server's, one each program
+     * it starts with something to hand on, and cap_test's, 115 lines in each
+     * boot of entry 14 @char that #1048's probes kept.  Its refusals still
+     * are, below and above. */
+    if (kr == CAP_ERR_DERIVED_QUOTA || kr == CAP_ERR_LINEAGE_FULL)
         printf("cap: DENY derive_task on 0x%x — %u derived of a quota of %u, "
                "%u in its family of at most %u (#937)\n",
                (unsigned)g_request_local_port, cap_manifest_table_derived(),
