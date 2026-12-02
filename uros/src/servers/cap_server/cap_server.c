@@ -1196,9 +1196,10 @@ static void
 cap_expiry_sweep(void)
 {
     struct cap_entry *e;
-    uint64_t          now, next = 0, *gone = NULL, *more;
+    uint64_t          now, next = 0, *gone = NULL, *more, furthest = 0;
     size_t            ngone = 0, room = 0, i;
-    int               n;
+    int               n, swept_trees = 0;
+    unsigned int      swept = 0;
 
     if (!cap_now_ns(&now)) {
         printf("cap: the capability clock could not be read, so no deadline "
@@ -1216,11 +1217,11 @@ cap_expiry_sweep(void)
         if (!e->token.revoked && e->token.expires != 0) {
             /* A refusal by the kernel is said by cap_revoke_tree(). */
             (void)cap_revoke_tree(e, 0, &n);
-            printf("cap: cap %llu reached its deadline %llu ms ago and was "
-                   "revoked, %d cap(s) with its tree (#747)\n",
-                   (unsigned long long)e->token.cap_id,
-                   (unsigned long long)((now - e->token.expires) / 1000000ULL),
-                   n);
+            /* #990: counted, and said once for the sweep, below. */
+            swept++;
+            swept_trees += n;
+            if (now - e->token.expires > furthest)
+                furthest = now - e->token.expires;
             cap_revoke_tell(e, n, 0);
         }
         if (!e->token.revoked)
@@ -1238,6 +1239,17 @@ cap_expiry_sweep(void)
         if ((e = cap_table_find_by_id(gone[i])) != NULL)
             cap_forget_tree(e);
     free(gone);
+    /*
+     * #990: one line a sweep, where there was one a capability -- 1890 of the
+     * 12296 lines the kernel's log lost in #1048's probes.  How far past its
+     * deadline a capability was swept is what those lines were read for
+     * (#1031), and the line says the furthest.
+     */
+    if (swept > 0)
+        printf("cap: the deadlines' sweep revoked %u capability(ies), %d "
+               "cap(s) with their trees; the furthest past its deadline by "
+               "%llu ms (#747)\n", swept, swept_trees,
+               (unsigned long long)(furthest / 1000000ULL));
     cap_missed_say();				/* #990 */
     pthread_mutex_lock(&cap_expiry_lock);
     cap_expiry_due = next;
