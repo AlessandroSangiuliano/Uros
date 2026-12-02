@@ -753,7 +753,13 @@ ds_ext2_read(
 		*data_count_out = 0;
 		return KERN_SUCCESS;
 	}
-	if (offset + count > fsize)
+	/*
+	 * #714: the end at 64 bits.  offset + count in natural_t wrapped, so
+	 * offset 1 with a count of 0xFFFFFFFF came to 0 and passed this clamp,
+	 * and the read failed, KERN_FAILURE, where the file's bytes from offset
+	 * 1 were there to answer (mount_test [40]).
+	 */
+	if ((uint64_t)offset + count > fsize)
 		count = (natural_t)(fsize - offset);
 
 	kr = vm_allocate(mach_task_self(), &buf, (vm_size_t)count, TRUE);
