@@ -6,14 +6,15 @@ Run: --entry 14 600 -smp 4
 Expect: cap_test: \[59\] WRONG
 
 diff --git a/uros/src/servers/cap_server/cap_server.c b/uros/src/servers/cap_server/cap_server.c
+index a55007341..0f99ae2f3 100644
 --- a/uros/src/servers/cap_server/cap_server.c
 +++ b/uros/src/servers/cap_server/cap_server.c
-@@ -1737,7 +1737,7 @@
+@@ -1834,7 +1834,7 @@ cap_task_port_gone(mach_port_t port)
      if (MACH_PORT_VALID(task))
          (void)mach_port_deallocate(mach_task_self(), task);
      if (w != NULL)
 -        cap_watch_drop(w->id);			/* #983: the slot's */
 +        cap_watch_fire(w);
-     printf("cap: cap_port=0x%x has no senders — its slot and its task's "
-            "port are given back (#743)\n", (unsigned)port);
- }
+     /* #990: a slot given back is not said, one each time a per-task port is
+      * held by nobody, as when its task ends: 118 lines in each boot of entry
+      * 14 @char that #1048's probes kept.  cap_slots() counts the slots. */

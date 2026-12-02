@@ -7,10 +7,10 @@ Expect: cap_test: \[58\] WRONG
 Expect: cap_test: \[59\] WRONG
 
 diff --git a/uros/src/servers/cap_server/cap_server.c b/uros/src/servers/cap_server/cap_server.c
-index 6809e844..1e9eb74f 100644
+index a55007341..50bfaf634 100644
 --- a/uros/src/servers/cap_server/cap_server.c
 +++ b/uros/src/servers/cap_server/cap_server.c
-@@ -602,7 +602,7 @@ cap_acquire(mach_port_t             server,
+@@ -644,7 +644,7 @@ cap_acquire(mach_port_t             server,
       * never given again, and not by the port's name, which is.
       */
      e->slot   = cap_manifest_table_slot_id(g_request_local_port);
@@ -18,4 +18,4 @@ index 6809e844..1e9eb74f 100644
 +    e->lender = 0;
      e->owner  = cap_watch_hold(cap_watch_of_identity(g_request_sender));
  
-     printf("cap: acquired id=%llu rtype=%u rid=%llu ops=0x%llx\n",
+     /* #990: a capability issued is not said; a refusal above is. */
