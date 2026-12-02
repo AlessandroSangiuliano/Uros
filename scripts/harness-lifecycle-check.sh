@@ -78,6 +78,11 @@
 #              same failure without the loss names none; the two losses
 #              ablations/762-widen-klog-loss.patch makes on purpose, with its
 #              lines, and the run passes
+#   longline   run-x86_64.sh's verdict, by --judge, over a log of its own boot
+#              with a line put in longer than the 256 bytes within which a
+#              task's line reaches the wire whole (#802): a task's, and the
+#              run FAILED with the line named TOO LONG; the kernel's, and the
+#              run passes, printf() holding printf_lock for a whole call
 #
 # Each line ends PASS or WRONG; a check that could not be posed says NOT
 # ASKED.  The boots are entry 6's, which ends as soon as ring 3 has answered --
@@ -113,7 +118,7 @@ BUILD=${UROS_BUILD_DIR:-$REPO/uros/build-x86_64}
 LOCK=/tmp/uros-x86_64-run.lock
 ENTRY=6
 KVM=()
-ONLY=bystander,signals,lockover,refuse,tools,endstop,orphan,killed,unitstop,mtstop,abstop,jobstop,jobfail,jobnokvm,deafqemu,expectcut,klogloss
+ONLY=bystander,signals,lockover,refuse,tools,endstop,orphan,killed,unitstop,mtstop,abstop,jobstop,jobfail,jobnokvm,deafqemu,expectcut,klogloss,longline
 OUT=$HOME/uros-tests/lifecycle/$(date +%Y%m%d-%H%M%S)
 
 while [ $# -gt 0 ]; do
@@ -1225,6 +1230,57 @@ if wanted klogloss; then
 			say "klogloss widen" "the two losses 762-widen-klog-loss makes on purpose, with its lines: passed, exit 0" PASS
 		else
 			say "klogloss widen" "the two losses 762-widen-klog-loss makes on purpose, with its lines: exit $JRC, $(head_of klogloss-widen) ($OUT/klogloss-widen.judge)" WRONG
+		fi
+	fi
+fi
+
+# ── longline ───────────────────────────────────────────────────────────
+# #802: run-x86_64.sh's verdict over a log with a line longer than the 256
+# bytes within which a task's line reaches the wire whole: past them the line
+# leaves the console in two holds, and another writer can land between.  The
+# line is put into the log of one boot of entry 6, which must pass as it is --
+# up to three are made for one that does -- and the harness is asked of each
+# log by --judge:
+#   task    a task's line of more than 256 bytes in the middle: FAILED, exit
+#           1, the line named TOO LONG (#802) -- found by what it says, the
+#           rejoined log's numbers being the verdict's;
+#   kernel  a line of the kernel's own, as long: passed, exit 0, printf()
+#           holding printf_lock for a whole call (scripts/long-lines.awk).
+if wanted longline; then
+	tries=0 failed_why=""
+	while [ $tries -lt 3 ]; do
+		tries=$((tries + 1))
+		UROS_X86_64_LOG="$OUT/longline.log" "$REPO/scripts/run-x86_64.sh" "${KVM[@]}" \
+			--entry "$ENTRY" 120 > "$OUT/longline.out" 2>&1
+		rc=$?
+		[ $rc = 0 ] && grep -q '^  passed: reached the end, nothing unexplained' "$OUT/longline.out" && break
+		why=$(grep -m1 -A1 -e '^  FAILED' -e '^  NOT SEEN WHOLE' "$OUT/longline.out" | tr -s ' ' | tr '\n' ' ')
+		failed_why="$failed_why${failed_why:+; }boot $tries: exit $rc, ${why:-no verdict}"
+		cp "$OUT/longline.out" "$OUT/longline-$tries.out" 2>/dev/null
+		rc=1
+	done
+	if [ $rc != 0 ]; then
+		say longline "no boot of entry $ENTRY passed as it is in $tries ($failed_why), so nothing put into its log could be asked" "NOT ASKED"
+	else
+		mid=$(( $(wc -l < "$OUT/longline.log") / 2 ))
+		pad=$(printf '%0300d' 0 | tr 0 x)
+		task="cap_test: [99] a line put in by harness-lifecycle-check.sh, past the console's 256 bytes: $pad"
+		kern="UrMach x86-64: a line put in by harness-lifecycle-check.sh as the kernel's, past 256 bytes: $pad"
+		awk -v n="$mid" -v l="$task" 'NR == n { print l } { print }' "$OUT/longline.log" > "$OUT/longline-task.log"
+		awk -v n="$mid" -v l="$kern" 'NR == n { print l } { print }' "$OUT/longline.log" > "$OUT/longline-kernel.log"
+		"$REPO/scripts/run-x86_64.sh" --judge "$OUT/longline-task.log" > "$OUT/longline-task.judge" 2>&1
+		trc=$?
+		"$REPO/scripts/run-x86_64.sh" --judge "$OUT/longline-kernel.log" > "$OUT/longline-kernel.judge" 2>&1
+		krc=$?
+		if [ $trc = 1 ] && grep -qE '^    TOO LONG \(#802\): line [0-9]+: [0-9]+ bytes: cap_test: \[99\] a line put in by harness-lifecycle-check' "$OUT/longline-task.judge"; then
+			say "longline task" "a task's line of more than 256 bytes put in at line $mid: FAILED, exit 1, the line named TOO LONG" PASS
+		else
+			say "longline task" "a task's line of more than 256 bytes put in at line $mid: exit $trc, $(grep -m1 -E '^  (passed|NOT SEEN WHOLE|FAILED)' "$OUT/longline-task.judge" || echo 'no verdict'), not named TOO LONG ($OUT/longline-task.judge)" WRONG
+		fi
+		if [ $krc = 0 ] && grep -q '^  passed: reached the end, nothing unexplained' "$OUT/longline-kernel.judge"; then
+			say "longline kernel" "a line of the kernel's as long put in at line $mid: passed, exit 0" PASS
+		else
+			say "longline kernel" "a line of the kernel's as long put in at line $mid: exit $krc, $(grep -m1 -E '^  (passed|NOT SEEN WHOLE|FAILED)' "$OUT/longline-kernel.judge" || echo 'no verdict') ($OUT/longline-kernel.judge)" WRONG
 		fi
 	fi
 fi
