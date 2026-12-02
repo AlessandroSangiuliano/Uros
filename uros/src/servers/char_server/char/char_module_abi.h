@@ -126,6 +126,20 @@ typedef struct char_kbd_event_msg {
 } char_kbd_event_msg_t;
 
 /*
+ * The mouse's fan-out message, its id and its layout, for the keyboard's
+ * reason above: ps2_mouse.so (#215) sends it to every subscriber of
+ * mouse_subscribe.  Both were private to ps2_mouse.c, so a subscriber
+ * outside it had to declare them again; the first is input_test (#1057).
+ */
+#define CHAR_MOUSE_EVENT_MSGH_ID	4300
+
+typedef struct char_mouse_event_msg {
+	mach_msg_header_t	head;
+	NDR_record_t		ndr;
+	char_mouse_event_t	event;
+} char_mouse_event_msg_t;
+
+/*
  * msgh_id proc_server stamps on the one-way message it sends to a
  * controlling-tty port when the owning session leader exits (#365).  A
  * ctty outlives the shell in char_server's device table until it learns
@@ -199,6 +213,17 @@ extern int char_core_irq_again(uint32_t irq);
  * any module is loaded.
  */
 extern mach_port_t char_core_device_port(void);
+
+/*
+ * #1057: claim a legacy port range that another module may reach too, and
+ * give it back.  The first claim of a range asks the kernel, and *stood_back
+ * says whether the kernel's own reader of it let it go (#599); a claim of the
+ * same range again counts one more holder, and the kernel's claim ends with
+ * the last unclaim.  The 8042's two modules share 0x60 and 0x64 this way.
+ */
+extern kern_return_t char_core_io_claim(unsigned int port, unsigned int count,
+					int *stood_back);
+extern void char_core_io_unclaim(unsigned int port, unsigned int count);
 
 /*
  * A tty module tells core what the kernel answered when it claimed its

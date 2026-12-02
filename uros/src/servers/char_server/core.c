@@ -394,6 +394,74 @@ char_core_device_port(void)
 }
 
 /*
+ * #1057: a legacy port range that more than one module reaches -- the 8042's
+ * 0x60 and 0x64, which ps2.so and ps2_mouse.so both need -- claimed for this
+ * task once, and given back when the last of them lets it go.
+ *
+ * The kernel keeps a task's claim of a range as one entry: a second claim by
+ * the same task is answered as the first, and one unclaim ends it
+ * (device_master.c).  Two modules claiming the range each, the first to let
+ * it go would take it from the other; and ps2_mouse.so claimed nothing, and
+ * reached the ports only behind ps2.so's claim, as long as ps2.so was loaded
+ * and attached first.  A range is shared when it is asked for again exactly.
+ *
+ * Touched by the discovery loop alone, which attaches and detaches every
+ * module in turn (char_core_run_discovery()), so it takes no lock.
+ */
+#define	CHAR_IO_SHARED_MAX	4u
+
+static struct {
+	unsigned int	port, count, holders;
+} io_shared[CHAR_IO_SHARED_MAX];
+
+kern_return_t
+char_core_io_claim(unsigned int port, unsigned int count, int *stood_back)
+{
+	natural_t	released = 0, klog_from = 0;
+	unsigned int	i, free_slot = CHAR_IO_SHARED_MAX;
+	kern_return_t	kr;
+
+	*stood_back = 0;
+	for (i = 0; i < CHAR_IO_SHARED_MAX; i++) {
+		if (io_shared[i].holders == 0) {
+			if (free_slot == CHAR_IO_SHARED_MAX)
+				free_slot = i;
+			continue;
+		}
+		if (io_shared[i].port == port && io_shared[i].count == count) {
+			io_shared[i].holders++;
+			return KERN_SUCCESS;
+		}
+	}
+	if (free_slot == CHAR_IO_SHARED_MAX)
+		return KERN_RESOURCE_SHORTAGE;
+	kr = device_io_port_claim(irq_master_device, port, count, &released,
+				  &klog_from);
+	if (kr != KERN_SUCCESS)
+		return kr;
+	io_shared[free_slot].port = port;
+	io_shared[free_slot].count = count;
+	io_shared[free_slot].holders = 1;
+	*stood_back = released != 0;
+	return KERN_SUCCESS;
+}
+
+void
+char_core_io_unclaim(unsigned int port, unsigned int count)
+{
+	unsigned int	i;
+
+	for (i = 0; i < CHAR_IO_SHARED_MAX; i++) {
+		if (io_shared[i].holders == 0 || io_shared[i].port != port ||
+		    io_shared[i].count != count)
+			continue;
+		if (--io_shared[i].holders == 0)
+			(void)device_io_port_unclaim(irq_master_device, port);
+		return;
+	}
+}
+
+/*
  * #382: forward a console break (Ctrl+D spotted by uart.so / ps2.so) to
  * the kernel debugger.  The RPC blocks this dispatch thread for the whole
  * DDB session — intended: nothing char_server-side should move while the

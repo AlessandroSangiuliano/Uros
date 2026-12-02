@@ -36,6 +36,8 @@
 #include <char/char_module_abi.h>
 #include <char/char_types.h>
 
+#include "device_master.h"	/* device_io_port_read/write (#1057) */
+
 /* ============================================================
  * 8042 controller registers and commands (mirror ps2.c)
  * ============================================================ */
@@ -63,19 +65,51 @@
 #define MOUSE_IRQ		12u
 
 /* ============================================================
- * Inline port I/O.
+ * Reaching the controller (#1057).
+ *
+ * Through the kernel, as ps2.c does and uart.so has since #599: an
+ * `in' of the module's own is a general protection on x86-64, where
+ * ring 3 has no I/O privilege, and it ended char_server.  A refusal is
+ * said once, and read as ps2.c reads one: a status with nothing waiting,
+ * 0x00 -- 0xFF said a byte was waiting, and after ps2.so gave the ports
+ * back this handler made packets of 0xFF -- and data of 0xFF.
  * ============================================================ */
 
-static inline uint8_t inb(uint16_t port)
+static unsigned int	mouse_rpc_refusals;
+
+static void
+mouse_rpc_refused(const char *what, uint16_t port, kern_return_t kr)
 {
-	uint8_t v;
-	__asm__ __volatile__ ("inb %1, %0" : "=a"(v) : "Nd"(port));
-	return v;
+	if (mouse_rpc_refusals++ == 0)
+		printf("ps2_mouse: %s of 0x%x refused by the kernel (kr=%d) -- "
+		       "the 8042 reads as absent from here on (#1057)\n",
+		       what, (unsigned)port, (int)kr);
 }
 
-static inline void outb(uint16_t port, uint8_t v)
+static uint8_t
+mouse_in(uint16_t port)
 {
-	__asm__ __volatile__ ("outb %0, %1" : : "a"(v), "Nd"(port));
+	natural_t	v = 0xFFu;
+	kern_return_t	kr;
+
+	kr = device_io_port_read(char_core_device_port(), (natural_t)port,
+				 1, &v);
+	if (kr != KERN_SUCCESS) {
+		mouse_rpc_refused("read", port, kr);
+		return port == PS2_STATUS ? 0x00u : 0xFFu;
+	}
+	return (uint8_t)v;
+}
+
+static void
+mouse_out(uint16_t port, uint8_t v)
+{
+	kern_return_t	kr;
+
+	kr = device_io_port_write(char_core_device_port(), (natural_t)port,
+				  1, (natural_t)v);
+	if (kr != KERN_SUCCESS)
+		mouse_rpc_refused("write", port, kr);
 }
 
 /* ============================================================
@@ -87,7 +121,7 @@ wait_input_empty(void)
 {
 	unsigned int spins;
 	for (spins = 0; spins < 100000u; spins++)
-		if ((inb(PS2_STATUS) & PS2_STAT_IBF) == 0)
+		if ((mouse_in(PS2_STATUS) & PS2_STAT_IBF) == 0)
 			return 0;
 	return -1;
 }
@@ -97,7 +131,7 @@ wait_output_full(void)
 {
 	unsigned int spins;
 	for (spins = 0; spins < 100000u; spins++)
-		if (inb(PS2_STATUS) & PS2_STAT_OBF)
+		if (mouse_in(PS2_STATUS) & PS2_STAT_OBF)
 			return 0;
 	return -1;
 }
@@ -107,7 +141,7 @@ ctrl_send_cmd(uint8_t cmd)
 {
 	if (wait_input_empty() < 0)
 		return -1;
-	outb(PS2_CMD, cmd);
+	mouse_out(PS2_CMD, cmd);
 	return 0;
 }
 
@@ -116,7 +150,7 @@ ctrl_send_data(uint8_t data)
 {
 	if (wait_input_empty() < 0)
 		return -1;
-	outb(PS2_DATA, data);
+	mouse_out(PS2_DATA, data);
 	return 0;
 }
 
@@ -131,7 +165,7 @@ mouse_write_byte(uint8_t b)
 		return -1;
 	if (wait_output_full() < 0)
 		return -1;
-	resp = inb(PS2_DATA);
+	resp = mouse_in(PS2_DATA);
 	return (resp == MOUSE_ACK) ? 0 : -1;
 }
 
@@ -167,21 +201,15 @@ static struct ps2_mouse_priv ps2_mouse_singleton;
  *
  * msgh_id 4300 sits outside the existing ranges (gpu 4000,
  * char_server RPCs 4100, ps2 keyboard 4200, IRQ notifications
- * >= 3000) so subscribers can route by id alone.
+ * >= 3000) so subscribers can route by id alone.  The id and the
+ * layout are char_module_abi.h's, where a subscriber reads them
+ * (#1057).
  * ============================================================ */
-
-#define CHAR_MOUSE_EVENT_MSGH_ID	4300
-
-typedef struct {
-	mach_msg_header_t	head;
-	NDR_record_t		ndr;
-	char_mouse_event_t	event;
-} ps2_mouse_event_msg_t;
 
 static void
 ps2_mouse_fanout(struct ps2_mouse_priv *p, const char_mouse_event_t *ev)
 {
-	ps2_mouse_event_msg_t msg;
+	char_mouse_event_msg_t msg;
 	unsigned int i;
 	mach_msg_return_t mr;
 
@@ -284,7 +312,7 @@ ps2_mouse_irq_handler(void *arg)
 	unsigned int budget;
 
 	for (budget = 0; budget < 32u; budget++) {
-		uint8_t status = inb(PS2_STATUS);
+		uint8_t status = mouse_in(PS2_STATUS);
 		uint8_t b;
 
 		if ((status & PS2_STAT_OBF) == 0)
@@ -292,7 +320,7 @@ ps2_mouse_irq_handler(void *arg)
 		if ((status & PS2_STAT_AUX) == 0)
 			break;	/* leave KBD byte for ps2.so */
 
-		b = inb(PS2_DATA);
+		b = mouse_in(PS2_DATA);
 #ifdef PS2_MOUSE_DEBUG_TRACE
 		printf("ps2_mouse: rx 0x%02x\n", (unsigned)b);
 #endif
@@ -342,14 +370,65 @@ mouse_try_intellimouse_knock(void)
 		return -1;
 	if (wait_output_full() < 0)
 		return -1;
-	id = inb(PS2_DATA);
+	id = mouse_in(PS2_DATA);
 	return (id == 0x03 || id == 0x04) ? 1 : 0;
 }
+
+/*
+ * #1057: the 8042's two ports, claimed by this module as well, through the
+ * core, which shares them with ps2.so.  Without a claim of its own the mouse
+ * reached them only behind ps2.so's, while ps2.so was loaded and attached
+ * first; and the kernel answers a task's second claim of a range as its
+ * first, so the first module to let it go would have taken it from the
+ * other.
+ */
+static kern_return_t
+mouse_claim(void)
+{
+	int stood_back;
+	kern_return_t kr;
+
+	kr = char_core_io_claim(PS2_DATA, 1u, &stood_back);
+	if (kr != KERN_SUCCESS)
+		return kr;
+	kr = char_core_io_claim(PS2_STATUS, 1u, &stood_back);
+	if (kr != KERN_SUCCESS)
+		char_core_io_unclaim(PS2_DATA, 1u);
+	return kr;
+}
+
+static void
+mouse_unclaim(void)
+{
+	char_core_io_unclaim(PS2_STATUS, 1u);
+	char_core_io_unclaim(PS2_DATA, 1u);
+}
+
+static int mouse_attach_steps(struct ps2_mouse_priv *p);
 
 static int
 ps2_mouse_attach(void *priv)
 {
 	struct ps2_mouse_priv *p = priv;
+	kern_return_t kr;
+
+	kr = mouse_claim();
+	if (kr != KERN_SUCCESS) {
+		printf("ps2_mouse: the 8042 (0x%x, 0x%x) refused (kr=%d); not "
+		       "attaching (#1057)\n", PS2_DATA, PS2_STATUS, (int)kr);
+		return -1;
+	}
+	/* core.c calls no detach for an attach that failed. */
+	if (mouse_attach_steps(p) < 0) {
+		mouse_unclaim();
+		return -1;
+	}
+	return 0;
+}
+
+static int
+mouse_attach_steps(struct ps2_mouse_priv *p)
+{
 	uint8_t cfg;
 	int wheel;
 
@@ -365,7 +444,7 @@ ps2_mouse_attach(void *priv)
 		printf("ps2_mouse: read cfg failed\n");
 		return -1;
 	}
-	cfg = inb(PS2_DATA);
+	cfg = mouse_in(PS2_DATA);
 	cfg |=  0x02;	/* enable IRQ 12 */
 	cfg &= ~0x20;	/* clear aux clock disable */
 	if (ctrl_send_cmd(PS2_CMD_WRITE_CFG) < 0 ||
@@ -417,6 +496,13 @@ ps2_mouse_detach(void *priv)
 	struct ps2_mouse_priv *p = priv;
 	unsigned int i;
 
+	/*
+	 * #1057: the claim is given back only by an instance that attached.
+	 * core.c also calls this for one that was probed and never attached,
+	 * which holds none, and giving one back there would end ps2.so's.
+	 */
+	if (p->attached)
+		mouse_unclaim();
 	(void)char_core_irq_unregister(MOUSE_IRQ);
 
 	for (i = 0; i < p->n_subscribers; i++) {
