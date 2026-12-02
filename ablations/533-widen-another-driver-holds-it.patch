@@ -1,0 +1,89 @@
+Kind: widen
+Issue: #533
+Holds open: the moment between a report of 0:0.0 the HAL refuses and the reporter's reads of it -- right after the refusal the HAL records the device as another driver's, by a port of its own, as dma_reclaim_test's holder takes the device <device/test_bdf.h> reserves in between one boot in many at four processors, and gives it back once it has said whose the device is, or after a third read of its state.  On a good tree the block server's refusal arm says the collision and judges nothing
+Run: --entry 14 600 -smp 4
+Premise: hal: \[widen\] 0:0\.0 recorded as another driver's right after a report of it was refused
+
+diff --git a/uros/src/servers/hal_server/hal_mig.c b/uros/src/servers/hal_server/hal_mig.c
+index ae48c48cd..a3a309fec 100644
+--- a/uros/src/servers/hal_server/hal_mig.c
++++ b/uros/src/servers/hal_server/hal_mig.c
+@@ -187,6 +187,50 @@ hal_rescan(mach_port_t hal_port)
+ 	return KERN_SUCCESS;
+ }
+ 
++/*
++ * The widen (#533): another driver takes 0:0.0 between a report of it this
++ * HAL refuses and the reporter's reads, as dma_reclaim_test's holder does one
++ * boot in many.  Recorded as held by a port of this HAL's own, and given back
++ * once the HAL has said whose the device is, or after a third read of its
++ * state, so that dma_reclaim_test still finds it free when its turn comes.
++ */
++static mach_port_t	widen_533_other = MACH_PORT_NULL;
++static int		widen_533_reads;
++
++static void
++widen_533_take(void)
++{
++	mach_port_t other;
++
++	if (widen_533_other != MACH_PORT_NULL
++	    || mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE,
++				  &other) != KERN_SUCCESS)
++		return;
++
++	widen_533_other = other;
++	widen_533_reads = 0;
++	(void) hal_registry_set_driver_state(0, 0, 0, HAL_DEV_BOUND, other);
++	printf("hal: [widen] 0:0.0 recorded as another driver's right after "
++	       "a report of it was refused (#533)\n");
++}
++
++static void
++widen_533_give_back(void)
++{
++	if (widen_533_other == MACH_PORT_NULL)
++		return;
++
++	/* Only its own record: a real holder's report may have replaced it. */
++	if (hal_registry_held_by(0, 0, 0, widen_533_other) == 1)
++		(void) hal_registry_set_driver_state(0, 0, 0,
++						     HAL_DEV_UNCLAIMED,
++						     MACH_PORT_NULL);
++	(void) mach_port_mod_refs(mach_task_self(), widen_533_other,
++				  MACH_PORT_RIGHT_RECEIVE, -1);
++	widen_533_other = MACH_PORT_NULL;
++	printf("hal: [widen] 0:0.0 given back by the other driver (#533)\n");
++}
++
+ /*
+  * ── A driver says what happened, and the HAL checks it (#513) ────────
+  *
+@@ -278,6 +322,8 @@ hal_report_probe(mach_port_t hal_port,
+ 			printf("hal: %u:%u.%u reported BOUND and the kernel "
+ 			       "does not have it claimed BY THAT DRIVER — not "
+ 			       "recorded\n", bus, slot, func);
++			if (bus == 0 && slot == 0 && func == 0)
++				widen_533_take();
+ 			return KERN_FAILURE;
+ 		}
+ 	}
+@@ -321,6 +367,9 @@ hal_get_device_state(mach_port_t hal_port,
+ 		return KERN_INVALID_ARGUMENT;
+ 
+ 	*state = (unsigned int)s;
++	if (bus == 0 && slot == 0 && func == 0
++	    && widen_533_other != MACH_PORT_NULL && ++widen_533_reads == 3)
++		widen_533_give_back();
+ 	return KERN_SUCCESS;
+ }
+ 
+@@ -347,6 +396,8 @@ hal_is_device_held_by(mach_port_t hal_port,
+ 		return KERN_INVALID_ARGUMENT;
+ 
+ 	*held = (unsigned int)h;
++	if (bus == 0 && slot == 0 && func == 0)
++		widen_533_give_back();
+ 	if (MACH_PORT_VALID(driver_port))
+ 		(void)mach_port_deallocate(mach_task_self(), driver_port);
+ 	return KERN_SUCCESS;
