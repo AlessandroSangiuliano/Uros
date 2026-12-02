@@ -414,7 +414,9 @@ cap_deadline(unsigned int lifetime_ms, uint64_t ceiling, uint64_t *out)
  * So nothing that can wait is left between this and the reply, and a lifetime
  * counts from when its asker is handed the capability.  Should the clock not
  * answer now, the first deadline stands: read a moment before, it is earlier,
- * never later.
+ * never later.  #990: that line is no longer written, and the deadline is
+ * still written last, so whatever comes to stand before it again costs no
+ * lifetime.
  */
 static void
 cap_deadline_at_reply(struct uros_cap *t, unsigned int lifetime_ms,
@@ -645,10 +647,7 @@ cap_acquire(mach_port_t             server,
     e->lender = cap_watch_hold_slot(g_request_local_port);	/* #983 */
     e->owner  = cap_watch_hold(cap_watch_of_identity(g_request_sender));
 
-    printf("cap: acquired id=%llu rtype=%u rid=%llu ops=0x%llx\n",
-           (unsigned long long)t->cap_id, resource_type,
-           (unsigned long long)resource_id,
-           (unsigned long long)ops);
+    /* #990: a capability issued is not said; a refusal above is. */
     cap_deadline_at_reply(t, lifetime_ms, 0);	/* #1031 */
     cap_table_insert(e);
     cap_expiry_note(t->expires);		/* #747 */
@@ -726,12 +725,7 @@ cap_derive_to(cap_token_t            parent_buf,
     e->owner  = cap_watch_hold(watch != NULL ? watch
                                              : cap_watch_of_identity(owner));
 
-    printf("cap: derived id=%llu from parent=%llu ops=0x%llx depth=%u "
-           "for 0x%llx\n",
-           (unsigned long long)t->cap_id,
-           (unsigned long long)parent.cap_id,
-           (unsigned long long)reduced_ops,
-           t->depth, (unsigned long long)owner);
+    /* #990: nor a derivation; a refusal above is. */
     cap_deadline_at_reply(t, lifetime_ms, parent.expires);	/* #1031 */
     cap_table_insert(e);
     cap_expiry_note(t->expires);		/* #747 */
@@ -1288,8 +1282,8 @@ cap_revoke(mach_port_t server, uint64_t cap_id)
     int revoked;
     kern_return_t refused = cap_revoke_tree(root, 0, &revoked);
 
-    printf("cap: revoked %d cap(s) in cascade rooted at %llu\n",
-           revoked, (unsigned long long)cap_id);
+    /* #990: a revocation by its holder is not said; the kernel's refusal of
+     * one is, by cap_revoke_tree(), and so is a refusal above. */
     cap_revoke_tell(root, revoked, 0);
     cap_missed_say();				/* #990 */
     cap_forget_tree(root);		/* #974 */
