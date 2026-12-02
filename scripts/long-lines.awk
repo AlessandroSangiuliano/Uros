@@ -18,7 +18,10 @@
 #
 # Named, and expected past the bound:
 #   - lines the kernel prints.  kern/printf.c holds printf_lock for a whole
-#     call, whatever its length, so no other writer lands inside one; the
+#     call, whatever its length (printf_writer_take() to printf_writer_give()),
+#     so another processor's writer does not land inside one; an interrupt on
+#     the holder's own processor that prints takes the path without the lock
+#     and can, at any length, which no bound on a line keeps out (#599).  The
 #     prefixes are those of the kernel's own lines, each in
 #     mach_kernel/x86_64/ (boot/boot_c.c, syscall/syscall.c, ddb/cons_cost.c,
 #     cpu/quiet_census.c, time/hpet_event.c, pmap/collect_bench.c,
