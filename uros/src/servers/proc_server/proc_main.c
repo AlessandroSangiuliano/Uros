@@ -613,8 +613,14 @@ proc_S_register(
          * stuck at RUNNING. */
     }
 
-    printf("proc: registered pid=%u ppid=%u task=0x%x cmd=\"%s\"\n",
-           pid, parent_pid, (unsigned)task_port, e->cmdline);
+    /*
+     * #1058: a registration is not said.  A line for each was 292 of the
+     * some 5500 lines of the kernel's log in a boot of entry 14, and that
+     * log's ring overran (#1048).  Who is registered is asked of
+     * proc_list() or /proc/N/stat; a failure, as the dead-name request's
+     * above, is still said.  The line also read e->cmdline with pid_lock
+     * dropped.
+     */
 
     *new_pid = pid;
     *result  = PROC_OK;
@@ -700,8 +706,10 @@ proc_S_exec_handoff(
     if (old_port != MACH_PORT_NULL && old_port != new_task)
         (void)mach_port_deallocate(mach_task_self(), old_port);
 
-    printf("proc: exec_handoff pid=%u -> task=0x%x cmd=\"%s\"\n",
-           old_pid, (unsigned)new_task, e->cmdline);
+    /*
+     * #1058: nor a hand-off.  proc_list() says the pid's new cmdline; the
+     * line read it here with pid_lock dropped.
+     */
 
     *result = PROC_OK;
     return KERN_SUCCESS;
@@ -2469,8 +2477,9 @@ do_mach_notify_dead_name(mach_port_t notify, mach_port_t name)
             e->ctty_port  = MACH_PORT_NULL;
             e->fg_pgrp_id = 0;
         }
-        printf("proc: pid=%u zombied (task=0x%x)\n",
-               pid, (unsigned)name);
+        /* #1058: nor an end, which was said here with pid_lock held, every
+         * request for the table waiting on the console.  proc_list() and
+         * /proc/N/stat say a zombie, and waitpid() its code. */
         /* SIGCHLD wiring (v0.2.0 / #238): if the parent has a signal
          * port registered, snapshot it under the lock — the COPY_SEND
          * happens later, after we drop the lock. */
