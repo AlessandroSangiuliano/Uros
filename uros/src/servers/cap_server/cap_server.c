@@ -204,6 +204,18 @@ cap_demux(mach_msg_header_t *in, mach_msg_header_t *out)
 static mach_port_t revoke_subscribers[CAP_MAX_REVOKE_SUBSCRIBERS];
 static int         n_revoke_subscribers = 0;
 
+/*
+ * #990: the notices each subscriber has missed, its queue full, since its
+ * queue last took one, and the first of them, index for index with
+ * revoke_subscribers[].  The first miss of such an episode is said at once,
+ * and how many it came to when the subscriber takes a notice again or is
+ * dropped (cap_missed_say_at()).  A line for each missed notice was the
+ * largest share of what overran the kernel's log under char_server: 3204 of
+ * the 12296 lines it lost in #1048's probes.
+ */
+static natural_t   revoke_missed[CAP_MAX_REVOKE_SUBSCRIBERS];
+static uint64_t    revoke_missed_first[CAP_MAX_REVOKE_SUBSCRIBERS];
+
 /* #983: revocations told to no subscriber, their owner dead
  * (cap_revoke_tell()). */
 static natural_t   cap_untold;
@@ -217,12 +229,30 @@ revoke_subscribers_contains(mach_port_t p)
     return 0;
 }
 
+/* #990: the end of subscriber i's episode of misses, if it had one: how
+ * many, and from which on. */
+static void
+cap_missed_say_at(int i)
+{
+    if (revoke_missed[i] == 0)
+        return;
+    printf("cap: subscriber 0x%x missed %u notice(s) from cap %llu on, its "
+           "queue full (#744)\n", (unsigned)revoke_subscribers[i],
+           (unsigned)revoke_missed[i],
+           (unsigned long long)revoke_missed_first[i]);
+    revoke_missed[i] = 0;
+}
+
 static void
 revoke_subscribers_remove_at(int i)
 {
+    cap_missed_say_at(i);			/* #990: before it goes */
     (void)mach_port_deallocate(mach_task_self(), revoke_subscribers[i]);
     revoke_subscribers[i] = revoke_subscribers[--n_revoke_subscribers];
+    revoke_missed[i] = revoke_missed[n_revoke_subscribers];
+    revoke_missed_first[i] = revoke_missed_first[n_revoke_subscribers];
     revoke_subscribers[n_revoke_subscribers] = MACH_PORT_NULL;
+    revoke_missed[n_revoke_subscribers] = 0;
 }
 
 /*
@@ -240,11 +270,23 @@ fanout_revoke_notify(uint64_t cap_id)
          * else -- it stays subscribed, and it sees the revocation anyway,
          * from the kernel's epoch, at the next use of what was revoked.  The
          * send does not wait (cap_revoke.defs), so this server never does.
+         * #990: the first miss of an episode said at once, the rest counted,
+         * and their count said when the subscriber takes a notice again,
+         * below.  Said at the end of each revocation instead, the misses of
+         * revocations asked for one at a time, as cap_test [56] asks for its
+         * 64, were a line a request: 165 to 194 in a boot of entry 14 @char
+         * under TCG at one processor on OMEGA, where by episode they were
+         * 10 to 18.
          */
         if (kr == MACH_SEND_TIMED_OUT) {
-            printf("cap: subscriber 0x%x missed the notice of %llu: its "
-                   "queue is full (#744)\n",
-                   (unsigned)revoke_subscribers[i], (unsigned long long)cap_id);
+            if (revoke_missed[i]++ == 0) {
+                revoke_missed_first[i] = cap_id;
+                printf("cap: subscriber 0x%x missed the notice of %llu: its "
+                       "queue is full, and what it misses until it takes "
+                       "one again is counted (#744)\n",
+                       (unsigned)revoke_subscribers[i],
+                       (unsigned long long)cap_id);
+            }
             i++;
             continue;
         }
@@ -254,6 +296,7 @@ fanout_revoke_notify(uint64_t cap_id)
             revoke_subscribers_remove_at(i);
             continue;
         }
+        cap_missed_say_at(i);
         i++;
     }
 }
@@ -375,7 +418,9 @@ cap_deadline(unsigned int lifetime_ms, uint64_t ceiling, uint64_t *out)
  * So nothing that can wait is left between this and the reply, and a lifetime
  * counts from when its asker is handed the capability.  Should the clock not
  * answer now, the first deadline stands: read a moment before, it is earlier,
- * never later.
+ * never later.  #990: that line is no longer written, and the deadline is
+ * still written last, so whatever comes to stand before it again costs no
+ * lifetime.
  */
 static void
 cap_deadline_at_reply(struct uros_cap *t, unsigned int lifetime_ms,
@@ -606,10 +651,7 @@ cap_acquire(mach_port_t             server,
     e->lender = cap_watch_hold_slot(g_request_local_port);	/* #983 */
     e->owner  = cap_watch_hold(cap_watch_of_identity(g_request_sender));
 
-    printf("cap: acquired id=%llu rtype=%u rid=%llu ops=0x%llx\n",
-           (unsigned long long)t->cap_id, resource_type,
-           (unsigned long long)resource_id,
-           (unsigned long long)ops);
+    /* #990: a capability issued is not said; a refusal above is. */
     cap_deadline_at_reply(t, lifetime_ms, 0);	/* #1031 */
     cap_table_insert(e);
     cap_expiry_note(t->expires);		/* #747 */
@@ -687,12 +729,7 @@ cap_derive_to(cap_token_t            parent_buf,
     e->owner  = cap_watch_hold(watch != NULL ? watch
                                              : cap_watch_of_identity(owner));
 
-    printf("cap: derived id=%llu from parent=%llu ops=0x%llx depth=%u "
-           "for 0x%llx\n",
-           (unsigned long long)t->cap_id,
-           (unsigned long long)parent.cap_id,
-           (unsigned long long)reduced_ops,
-           t->depth, (unsigned long long)owner);
+    /* #990: nor a derivation; a refusal above is. */
     cap_deadline_at_reply(t, lifetime_ms, parent.expires);	/* #1031 */
     cap_table_insert(e);
     cap_expiry_note(t->expires);		/* #747 */
@@ -1157,9 +1194,10 @@ static void
 cap_expiry_sweep(void)
 {
     struct cap_entry *e;
-    uint64_t          now, next = 0, *gone = NULL, *more;
+    uint64_t          now, next = 0, *gone = NULL, *more, furthest = 0;
     size_t            ngone = 0, room = 0, i;
-    int               n;
+    int               n, swept_trees = 0;
+    unsigned int      swept = 0;
 
     if (!cap_now_ns(&now)) {
         printf("cap: the capability clock could not be read, so no deadline "
@@ -1177,11 +1215,11 @@ cap_expiry_sweep(void)
         if (!e->token.revoked && e->token.expires != 0) {
             /* A refusal by the kernel is said by cap_revoke_tree(). */
             (void)cap_revoke_tree(e, 0, &n);
-            printf("cap: cap %llu reached its deadline %llu ms ago and was "
-                   "revoked, %d cap(s) with its tree (#747)\n",
-                   (unsigned long long)e->token.cap_id,
-                   (unsigned long long)((now - e->token.expires) / 1000000ULL),
-                   n);
+            /* #990: counted, and said once for the sweep, below. */
+            swept++;
+            swept_trees += n;
+            if (now - e->token.expires > furthest)
+                furthest = now - e->token.expires;
             cap_revoke_tell(e, n, 0);
         }
         if (!e->token.revoked)
@@ -1199,6 +1237,17 @@ cap_expiry_sweep(void)
         if ((e = cap_table_find_by_id(gone[i])) != NULL)
             cap_forget_tree(e);
     free(gone);
+    /*
+     * #990: one line a sweep, where there was one a capability -- 1890 of the
+     * 12296 lines the kernel's log lost in #1048's probes.  How far past its
+     * deadline a capability was swept is what those lines were read for
+     * (#1031), and the line says the furthest.
+     */
+    if (swept > 0)
+        printf("cap: the deadlines' sweep revoked %u capability(ies), %d "
+               "cap(s) with their trees; the furthest past its deadline by "
+               "%llu ms (#747)\n", swept, swept_trees,
+               (unsigned long long)(furthest / 1000000ULL));
     pthread_mutex_lock(&cap_expiry_lock);
     cap_expiry_due = next;
     pthread_mutex_unlock(&cap_expiry_lock);
@@ -1236,8 +1285,8 @@ cap_revoke(mach_port_t server, uint64_t cap_id)
     int revoked;
     kern_return_t refused = cap_revoke_tree(root, 0, &revoked);
 
-    printf("cap: revoked %d cap(s) in cascade rooted at %llu\n",
-           revoked, (unsigned long long)cap_id);
+    /* #990: a revocation by its holder is not said; the kernel's refusal of
+     * one is, by cap_revoke_tree(), and so is a refusal above. */
     cap_revoke_tell(root, revoked, 0);
     cap_forget_tree(root);		/* #974 */
     return refused;
@@ -1787,8 +1836,9 @@ cap_task_port_gone(mach_port_t port)
         (void)mach_port_deallocate(mach_task_self(), task);
     if (w != NULL)
         cap_watch_drop(w->id);			/* #983: the slot's */
-    printf("cap: cap_port=0x%x has no senders — its slot and its task's "
-           "port are given back (#743)\n", (unsigned)port);
+    /* #990: a slot given back is not said, one each time a per-task port is
+     * held by nobody, as when its task ends: 118 lines in each boot of entry
+     * 14 @char that #1048's probes kept.  cap_slots() counts the slots. */
 }
 
 /*
@@ -1948,16 +1998,11 @@ cap_derive_task(mach_port_t            server,
 
     kr = cap_task_port_make(task_port, g_request_local_port, derived,
                             derived_len, &new_port);
-    if (kr == KERN_SUCCESS)
-        printf("cap: derived task — cap_port=0x%x from 0x%x, %u of %u "
-               "entries kept (#743)\n", (unsigned)new_port,
-               (unsigned)g_request_local_port,
-               (unsigned)(((const cap_manifest_header_t *)derived)
-                              ->required_count +
-                          ((const cap_manifest_header_t *)derived)
-                              ->delegatable_count),
-               (unsigned)(asked->required_count + asked->delegatable_count));
-    else if (kr == CAP_ERR_DERIVED_QUOTA || kr == CAP_ERR_LINEAGE_FULL)
+    /* #990: a derivation made is not said: exec_server's, one each program
+     * it starts with something to hand on, and cap_test's, 115 lines in each
+     * boot of entry 14 @char that #1048's probes kept.  Its refusals still
+     * are, below and above. */
+    if (kr == CAP_ERR_DERIVED_QUOTA || kr == CAP_ERR_LINEAGE_FULL)
         printf("cap: DENY derive_task on 0x%x — %u derived of a quota of %u, "
                "%u in its family of at most %u (#937)\n",
                (unsigned)g_request_local_port, cap_manifest_table_derived(),

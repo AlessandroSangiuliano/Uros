@@ -809,11 +809,13 @@ kern_return_t
 cap_revoke_notify(mach_port_t notify_port, uint64_t cap_id)
 {
 	(void)notify_port;
-	int n = blk_handles_revoke_by_cap_id(cap_id);
-	if (n == 0)
-		printf("blk: cap_revoke_notify cap=%llu — no live handle and "
-		       "no buffer capability of that id\n",
-		       (unsigned long long)cap_id);
+	/*
+	 * #990: a notice of an id this server holds nothing of is not said.
+	 * cap_server tells every subscriber of every revocation, and a line
+	 * for each was 1171 of the 12296 lines the kernel's log lost in
+	 * #1048's probes.
+	 */
+	(void)blk_handles_revoke_by_cap_id(cap_id);
 	return KERN_SUCCESS;
 }
 

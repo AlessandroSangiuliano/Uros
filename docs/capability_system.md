@@ -612,8 +612,10 @@ keeps a handle opened on a token — the block server does — reads
 `urmach_cap_epoch()` on each use and asks the token again whenever the epoch
 has moved, so a revocation reaches the handle whether or not a notice does.
 cap_server sends `cap_revoke_notify` without blocking (`MACH_SEND_TIMEOUT` 0)
-and says when one was not delivered: a subscriber that does not read cannot
-hold the revocation up, and a notice is an early word, not the guard.
+and counts the notices not delivered: a subscriber's first miss is said at
+once, and how many it missed when its queue takes a notice again (#990, §6.7).
+A subscriber that does not read cannot hold the revocation up, and a notice is
+an early word, not the guard.
 
 ### 6.4 Delegating
 
@@ -679,6 +681,10 @@ long (`irq_claim_test [21]`). Without the waiter a
 lifetime is refused, since nothing would take back what the capability
 bought.
 
+A sweep says one line: how many capabilities it revoked, with their trees, and
+how far past its deadline the one furthest past it was (#990). It said one line for
+each capability, and a sweep of `cap_test [55]`'s 313 was hundreds of lines.
+
 ### 6.6 A capability ends with its lender (#983)
 
 A capability asked for with no lifetime by a task that then died was never
@@ -736,10 +742,11 @@ dead-name notification ──▶ cap_server's death port
   the task any task port names, reduced ports included. A port's watch knows
   no death, and tells of all it revokes. `cap_census` counts the revocations
   told to no subscriber.
-- ⚠️ **A notice is a console line when it misses**, and a full subscriber's
+- ⚠️ **A notice was a console line when it missed**, and a full subscriber's
   queue makes most of a burst miss: under char_server, at one processor and
   TCG, a burst of them overran the kernel's log ring (#762), and the lines other
-  tasks were waiting on went with it.
+  tasks were waiting on went with it. The misses are counted now, and said
+  once a full queue is met and once it takes a notice again (#990, §6.7).
 
 ⚠️ What it does not do. A capability asked for on the well-known port -- a tag,
 on i386 alone since #511 -- has no slot to watch and stays. The kernel kept,
@@ -754,6 +761,38 @@ it names its slot by a number now (§6.3, #1008).
 their ports and lent to them; one that gives its port up and lives; a loan
 through a port destroyed while its task lives; and watches that go while their
 tasks live, once nothing holds them.
+
+### 6.7 What is said on the console (#990)
+
+cap_server says what it refuses and what fails: every `DENY`, a revocation the
+kernel refused, a subscriber dropped, a watch it could not make. Of what it
+does as asked it says only:
+
+- one line for each deadlines' sweep that revoked anything (§6.5);
+- two lines for each time a subscriber's queue was full: one at the first
+  notice it missed, and one when it takes a notice again or is dropped, with
+  how many it missed meanwhile (§6.3). Said at the end of each revocation
+  instead, the misses of revocations asked for one at a time were a line a
+  request;
+- a watched task's death, with the slots and capabilities it took (§6.6), and
+  the start-up's lines.
+
+A capability issued or derived, a revocation by its holder, a slot given back
+when its port has no senders, and a per-task port derived for a program are
+not said. The block server, char_server and gpu_server say nothing of a
+notice for an id they hold nothing of. What the table holds is asked of
+`cap_census` (entries, ids issued, watches, revocations told to nobody) and
+`cap_slots` (slots in use, derived, the quota).
+
+🔴 **Why.** These lines were the most of what the kernel's log carried. In the
+boots of entry 14 @char under TCG at one processor where #1048's probes kept
+every byte the kernel was handed to print, they were 77% of the 12296 lines
+lost when the log's 128 KiB ring overran: the missed notices alone 3204, the
+capabilities issued 2340, the deadlines 1890 and the block server's notices
+1171. The tests' own closing lines went with them, and the harness waited for
+those or called the boot WRONG (#1018). And the receive loop that printed them
+is the one that answers every request, so whatever the console cost held every
+asker behind it.
 
 ---
 

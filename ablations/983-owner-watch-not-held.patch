@@ -7,19 +7,19 @@ Expect: cap_test: \[58\] WRONG
 Expect: cap_test: \[60\] WRONG
 
 diff --git a/uros/src/servers/cap_server/cap_server.c b/uros/src/servers/cap_server/cap_server.c
-index 6809e844..36567def 100644
+index a55007341..e3e941e41 100644
 --- a/uros/src/servers/cap_server/cap_server.c
 +++ b/uros/src/servers/cap_server/cap_server.c
-@@ -603,7 +603,7 @@ cap_acquire(mach_port_t             server,
+@@ -645,7 +645,7 @@ cap_acquire(mach_port_t             server,
       */
      e->slot   = cap_manifest_table_slot_id(g_request_local_port);
      e->lender = cap_watch_hold_slot(g_request_local_port);	/* #983 */
 -    e->owner  = cap_watch_hold(cap_watch_of_identity(g_request_sender));
 +    e->owner  = 0;
  
-     printf("cap: acquired id=%llu rtype=%u rid=%llu ops=0x%llx\n",
-            (unsigned long long)t->cap_id, resource_type,
-@@ -683,8 +683,7 @@ cap_derive_to(cap_token_t            parent_buf,
+     /* #990: a capability issued is not said; a refusal above is. */
+     cap_deadline_at_reply(t, lifetime_ms, 0);	/* #1031 */
+@@ -722,8 +722,7 @@ cap_derive_to(cap_token_t            parent_buf,
  
      e->slot   = cap_manifest_table_slot_id(g_request_local_port); /* #599, #1008 */
      e->lender = cap_watch_hold_slot(g_request_local_port);	/* #983 */
@@ -27,5 +27,5 @@ index 6809e844..36567def 100644
 -                                             : cap_watch_of_identity(owner));
 +    e->owner  = 0;
  
-     printf("cap: derived id=%llu from parent=%llu ops=0x%llx depth=%u "
-            "for 0x%llx\n",
+     /* #990: nor a derivation; a refusal above is. */
+     cap_deadline_at_reply(t, lifetime_ms, parent.expires);	/* #1031 */

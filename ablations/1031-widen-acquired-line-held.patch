@@ -1,21 +1,22 @@
 Kind: widen
 Issue: #1031
-Holds open: cap_server's receive loop, after the "cap: acquired" line of each of cap_test [64]'s eight capabilities, 400 ms by a timed wait -- a console line that waits, as one held the loop 189 ms on GitHub's runners and another past a capability's 1000 ms.  On a good tree the deadline is written after it, just before the reply, and [64] reads the whole lifetime left
+Holds open: cap_server's receive loop, 400 ms by a timed wait, for each of cap_test [64]'s eight capabilities, where its "cap: acquired" line was until #990 -- a wait before the reply, as a console line held the loop 189 ms on GitHub's runners and another past a capability's 1000 ms.  On a good tree the deadline is written after it, just before the reply, and [64] reads the whole lifetime left
 Run: --entry 14 300
-Premise: cap: \[widen\] id=[0-9]+: the acquired line holds the loop 400 ms
+Premise: cap: \[widen\] id=[0-9]+: held 400 ms before its deadline is written
 
 diff --git a/uros/src/servers/cap_server/cap_server.c b/uros/src/servers/cap_server/cap_server.c
-index a01776d5..e70433d5 100644
+index a55007341..dea7fd5c8 100644
 --- a/uros/src/servers/cap_server/cap_server.c
 +++ b/uros/src/servers/cap_server/cap_server.c
-@@ -608,6 +608,12 @@ cap_acquire(mach_port_t             server,
-            (unsigned long long)t->cap_id, resource_type,
-            (unsigned long long)resource_id,
-            (unsigned long long)ops);
-+    /* The widen (#1031): cap_test [64]'s lines hold the loop 400 ms. */
+@@ -648,6 +648,13 @@ cap_acquire(mach_port_t             server,
+     e->owner  = cap_watch_hold(cap_watch_of_identity(g_request_sender));
+ 
+     /* #990: a capability issued is not said; a refusal above is. */
++    /* The widen (#1031): cap_test [64]'s capabilities held 400 ms here,
++     * where the "cap: acquired" line was until #990. */
 +    if (resource_id == 0x1031ULL) {
-+        printf("cap: [widen] id=%llu: the acquired line holds the loop "
-+               "400 ms (#1031)\n", (unsigned long long)t->cap_id);
++        printf("cap: [widen] id=%llu: held 400 ms before its deadline is "
++               "written (#1031)\n", (unsigned long long)t->cap_id);
 +        (void)thread_switch(MACH_PORT_NULL, SWITCH_OPTION_WAIT, 400);
 +    }
      cap_deadline_at_reply(t, lifetime_ms, 0);	/* #1031 */
