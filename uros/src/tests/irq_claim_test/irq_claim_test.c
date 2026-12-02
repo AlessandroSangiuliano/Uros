@@ -1362,26 +1362,30 @@ arm_ten_a_deadline_takes_back_what_the_claim_made(void)
 				       &cfg);
 	(void) mach_port_deallocate(mach_task_self(), clk);
 
+	/* #802: two lines each way, neither past the console's 256 bytes. */
 	if (now != 0 && !after && k_cfg == KERN_NO_ACCESS) {
 		printf("irq_claim_test: [21] a claim made with a capability "
 		       "asked for with %u ms had the card's first page, mapped "
 		       "at 0x%llx and found there, taken from this task's map "
-		       "within %llu ms of the deadline, and its configuration "
-		       "space refused with KERN_NO_ACCESS, with nothing revoked "
-		       "by this task: the deadline ended the claim (#747)\n",
+		       "within %llu ms of the deadline\n",
 		       IQ_DEADLINE_MS, (unsigned long long)uva,
 		       (unsigned long long)((gone - tok.expires) / 1000000ULL));
+		printf("irq_claim_test: [21] and its configuration space refused "
+		       "with KERN_NO_ACCESS, with nothing revoked by this task: "
+		       "the deadline ended the claim (#747)\n");
 		return 1;
 	}
 	printf("irq_claim_test: [21] WRONG — a claim made with a capability "
 	       "asked for with %u ms: %s, the card's first page %s at 0x%llx "
-	       "%u ms past the deadline, and its configuration space answered "
-	       "%d, where the page must be gone and the space refused with "
-	       "KERN_NO_ACCESS(%d) (#747)\n", IQ_DEADLINE_MS,
+	       "%u ms past the deadline\n", IQ_DEADLINE_MS,
 	       now == 0 ? "the clock could not be read while waiting"
 	       : "the clock read past the deadline",
 	       after ? "still mapped" : "gone", (unsigned long long)uva,
-	       IQ_WAIT_MS, (int)k_cfg, (int)KERN_NO_ACCESS);
+	       IQ_WAIT_MS);
+	printf("irq_claim_test: [21] WRONG — and its configuration space "
+	       "answered %d, where the page must be gone and the space refused "
+	       "with KERN_NO_ACCESS(%d) (#747)\n",
+	       (int)k_cfg, (int)KERN_NO_ACCESS);
 	if (after)
 		(void) device_mmio_unmap(master_device, uva, (vm_size_t)IQ_PAGE,
 					 mach_task_self());
