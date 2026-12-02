@@ -1,0 +1,22 @@
+Kind: ablation
+Issue: #533
+Over: 533-widen-another-driver-holds-it.patch
+Takes out: hal_registry_held_by()'s comparison of the port (7ca28c1d) -- a device any driver holds is said to be held by whoever asks, and over the widen, another driver's record read after the refusal, the block server's refusal arm must say the HAL recorded the device as its own
+Run: --entry 14 600 -smp 4
+Expect: blk: WRONG — the HAL refused this server's claim on 0:0\.0 \(kr=5\) and recorded the device as this server's
+
+diff --git a/uros/src/servers/hal_server/hal_registry.c b/uros/src/servers/hal_server/hal_registry.c
+index 0d2c3b9a3..2ba9c10e7 100644
+--- a/uros/src/servers/hal_server/hal_registry.c
++++ b/uros/src/servers/hal_server/hal_registry.c
+@@ -224,8 +224,8 @@ hal_registry_held_by(unsigned int bus, unsigned int slot, unsigned int func,
+ 		return -1;
+ 
+ 	/* The port is kept only for a device that is HELD (above). */
+-	return registry[i].state == HAL_DEV_BOUND &&
+-	       MACH_PORT_VALID(driver_port) && registry[i].port == driver_port;
++	(void)driver_port;
++	return registry[i].state == HAL_DEV_BOUND;
+ }
+ 
+ int
