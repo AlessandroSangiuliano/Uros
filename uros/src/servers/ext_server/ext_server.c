@@ -706,11 +706,12 @@ ds_ext2_stat(
 {
 	struct mount_context *mnt = mnt_from_payload(fs_port_arg);
 	int idx = (int)fid - 1;
-	fs_private_t priv = of_op_begin(mnt, idx);
+	fs_private_t priv;
 
+	/* #714: the mount before its slot -- of_op_begin() locks the mount. */
 	if (mnt == NULL)
 		return KERN_INVALID_ARGUMENT;
-
+	priv = of_op_begin(mnt, idx);
 	if (priv == (fs_private_t)0)
 		return KERN_INVALID_ARGUMENT;
 
@@ -1264,12 +1265,13 @@ kern_return_t
 vfs_truncate(mach_port_t fs_port, vfs_u64_t handle, vfs_u64_t length)
 {
 	struct mount_context *mnt = mnt_from_payload(fs_port);
-	fs_private_t priv = vfs_op_begin(mnt, handle);
+	fs_private_t priv;
 	int rc;
 
+	/* #714: the mount before its slot -- vfs_op_begin() locks the mount. */
 	if (mnt == NULL)
 		return KERN_INVALID_ARGUMENT;
-
+	priv = vfs_op_begin(mnt, handle);
 	if (!priv)
 		return KERN_INVALID_ARGUMENT;
 	if (length > 0xFFFFFFFFu) {
@@ -1312,11 +1314,12 @@ kern_return_t
 vfs_fstat(mach_port_t fs_port, vfs_u64_t handle, vfs_stat_t *st)
 {
 	struct mount_context *mnt = mnt_from_payload(fs_port);
-	fs_private_t priv = vfs_op_begin(mnt, handle);
+	fs_private_t priv;
 
+	/* #714: the mount before its slot -- vfs_op_begin() locks the mount. */
 	if (mnt == NULL)
 		return KERN_INVALID_ARGUMENT;
-
+	priv = vfs_op_begin(mnt, handle);
 	if (!priv)
 		return KERN_INVALID_ARGUMENT;
 	vfs_fill_stat(priv, st);
