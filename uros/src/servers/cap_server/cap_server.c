@@ -205,11 +205,13 @@ static mach_port_t revoke_subscribers[CAP_MAX_REVOKE_SUBSCRIBERS];
 static int         n_revoke_subscribers = 0;
 
 /*
- * #990: the notices each subscriber has missed, its queue full, since they
- * were last said (cap_missed_say()), and the first of them, index for index
- * with revoke_subscribers[].  A line for each missed notice was the largest
- * share of what overran the kernel's log under char_server: 3204 of the 12296
- * lines it lost in #1048's probes.
+ * #990: the notices each subscriber has missed, its queue full, since its
+ * queue last took one, and the first of them, index for index with
+ * revoke_subscribers[].  The first miss of such an episode is said at once,
+ * and how many it came to when the subscriber takes a notice again or is
+ * dropped (cap_missed_say_at()).  A line for each missed notice was the
+ * largest share of what overran the kernel's log under char_server: 3204 of
+ * the 12296 lines it lost in #1048's probes.
  */
 static natural_t   revoke_missed[CAP_MAX_REVOKE_SUBSCRIBERS];
 static uint64_t    revoke_missed_first[CAP_MAX_REVOKE_SUBSCRIBERS];
@@ -227,29 +229,18 @@ revoke_subscribers_contains(mach_port_t p)
     return 0;
 }
 
-/* #990: what subscriber `i' has missed since it was last said, if anything. */
+/* #990: the end of subscriber i's episode of misses, if it had one: how
+ * many, and from which on. */
 static void
 cap_missed_say_at(int i)
 {
     if (revoke_missed[i] == 0)
         return;
-    printf("cap: subscriber 0x%x missed %u notice(s), the first of cap %llu: "
-           "its queue was full (#744)\n", (unsigned)revoke_subscribers[i],
+    printf("cap: subscriber 0x%x missed %u notice(s) from cap %llu on, its "
+           "queue full (#744)\n", (unsigned)revoke_subscribers[i],
            (unsigned)revoke_missed[i],
            (unsigned long long)revoke_missed_first[i]);
     revoke_missed[i] = 0;
-}
-
-/*
- * #990: what every subscriber has missed, said once a revocation's notices
- * have all been sent -- at the end of cap_revoke(), of the deadlines' sweep
- * and of a watch's firing -- and not once a notice.
- */
-static void
-cap_missed_say(void)
-{
-    for (int i = 0; i < n_revoke_subscribers; i++)
-        cap_missed_say_at(i);
 }
 
 static void
@@ -279,11 +270,23 @@ fanout_revoke_notify(uint64_t cap_id)
          * else -- it stays subscribed, and it sees the revocation anyway,
          * from the kernel's epoch, at the next use of what was revoked.  The
          * send does not wait (cap_revoke.defs), so this server never does.
-         * #990: counted, and said with the revocation's other misses.
+         * #990: the first miss of an episode said at once, the rest counted,
+         * and their count said when the subscriber takes a notice again,
+         * below.  Said at the end of each revocation instead, the misses of
+         * revocations asked for one at a time, as cap_test [56] asks for its
+         * 64, were a line a request: 165 to 194 in a boot of entry 14 @char
+         * under TCG at one processor on OMEGA, where by episode they were
+         * 10 to 18.
          */
         if (kr == MACH_SEND_TIMED_OUT) {
-            if (revoke_missed[i]++ == 0)
+            if (revoke_missed[i]++ == 0) {
                 revoke_missed_first[i] = cap_id;
+                printf("cap: subscriber 0x%x missed the notice of %llu: its "
+                       "queue is full, and what it misses until it takes "
+                       "one again is counted (#744)\n",
+                       (unsigned)revoke_subscribers[i],
+                       (unsigned long long)cap_id);
+            }
             i++;
             continue;
         }
@@ -293,6 +296,7 @@ fanout_revoke_notify(uint64_t cap_id)
             revoke_subscribers_remove_at(i);
             continue;
         }
+        cap_missed_say_at(i);
         i++;
     }
 }
@@ -1244,7 +1248,6 @@ cap_expiry_sweep(void)
                "cap(s) with their trees; the furthest past its deadline by "
                "%llu ms (#747)\n", swept, swept_trees,
                (unsigned long long)(furthest / 1000000ULL));
-    cap_missed_say();				/* #990 */
     pthread_mutex_lock(&cap_expiry_lock);
     cap_expiry_due = next;
     pthread_mutex_unlock(&cap_expiry_lock);
@@ -1285,7 +1288,6 @@ cap_revoke(mach_port_t server, uint64_t cap_id)
     /* #990: a revocation by its holder is not said; the kernel's refusal of
      * one is, by cap_revoke_tree(), and so is a refusal above. */
     cap_revoke_tell(root, revoked, 0);
-    cap_missed_say();				/* #990 */
     cap_forget_tree(root);		/* #974 */
     return refused;
 }
@@ -1645,7 +1647,6 @@ cap_watch_fire(struct cap_watch *w)
         if ((e = cap_table_find_by_id(gone[i])) != NULL)
             cap_forget_tree(e);
     free(gone);
-    cap_missed_say();				/* #990 */
     printf("cap: %s 0x%llx, watched on port 0x%x, %s: %u slot(s) given "
            "back, %d capability(ies) revoked with their trees and forgotten "
            "(#983)\n", w->exact ? "task" : "the port lent to task",
