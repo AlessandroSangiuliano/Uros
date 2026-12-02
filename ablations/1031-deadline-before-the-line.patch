@@ -1,24 +1,24 @@
 Kind: ablation
 Issue: #1031
 Over: 1031-widen-acquired-line-held.patch
-Takes out: cap_acquire's deadline written after its console line (5eb15b2f) -- it is written before the line again, as it was, so over the widen the 400 ms the line holds the loop come off each of cap_test [64]'s lifetimes, and [64] reads about 600 ms left of 1000
+Takes out: cap_acquire's deadline written last, just before the reply (5eb15b2f) -- it is written before the widen's wait, as it was written before the console line until then, so over the widen the 400 ms come off each of cap_test [64]'s lifetimes, and [64] reads about 600 ms left of 1000
 Run: --entry 14 300
 Expect: cap_test: \[64\] WRONG
 
 diff --git a/uros/src/servers/cap_server/cap_server.c b/uros/src/servers/cap_server/cap_server.c
-index d64db7d2..446e9a12 100644
+index dea7fd5c8..7501afb29 100644
 --- a/uros/src/servers/cap_server/cap_server.c
 +++ b/uros/src/servers/cap_server/cap_server.c
-@@ -604,6 +604,7 @@ cap_acquire(mach_port_t             server,
+@@ -646,6 +646,7 @@ cap_acquire(mach_port_t             server,
      e->slot   = cap_manifest_table_slot_id(g_request_local_port);
      e->lender = cap_watch_hold_slot(g_request_local_port);	/* #983 */
      e->owner  = cap_watch_hold(cap_watch_of_identity(g_request_sender));
 +    cap_deadline_at_reply(t, lifetime_ms, 0);	/* #1031 */
  
-     printf("cap: acquired id=%llu rtype=%u rid=%llu ops=0x%llx\n",
-            (unsigned long long)t->cap_id, resource_type,
-@@ -615,7 +616,6 @@ cap_acquire(mach_port_t             server,
-                "400 ms (#1031)\n", (unsigned long long)t->cap_id);
+     /* #990: a capability issued is not said; a refusal above is. */
+     /* The widen (#1031): cap_test [64]'s capabilities held 400 ms here,
+@@ -655,7 +656,6 @@ cap_acquire(mach_port_t             server,
+                "written (#1031)\n", (unsigned long long)t->cap_id);
          (void)thread_switch(MACH_PORT_NULL, SWITCH_OPTION_WAIT, 400);
      }
 -    cap_deadline_at_reply(t, lifetime_ms, 0);	/* #1031 */
