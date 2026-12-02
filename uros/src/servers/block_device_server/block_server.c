@@ -337,8 +337,8 @@ report_and_read_back(unsigned int bus, unsigned int slot, unsigned int func,
 static void
 claim_this_server_does_not_have(void)
 {
-	kern_return_t	kr;
-	unsigned int	state = (unsigned int)-1;
+	kern_return_t	kr, hkr;
+	unsigned int	state = (unsigned int)-1, mine = 0;
 
 	/*
 	 * ⚠️ THE PREMISE FIRST (#533).  This arm is about a claim on a device
@@ -377,16 +377,60 @@ claim_this_server_does_not_have(void)
 				 &state) != KERN_SUCCESS)
 		state = (unsigned int)-1;
 
-	if (kr != KERN_SUCCESS && state == HAL_DEV_UNCLAIMED)
+	/*
+	 * 🔴 JUDGED BY THE HAL'S ANSWER AND BY WHOSE THE DEVICE IS AFTERWARDS,
+	 * NOT BY ITS STATE ALONE (#533, reopened 17/10).  The premise above is
+	 * read before the report and the state here after it, and a test that
+	 * takes the device <device/test_bdf.h> reserves can take it in between:
+	 * a refusal followed by its claim printed "WRONG — the HAL accepted a
+	 * claim ... (kr=5), and it now reads 1", a refusal called WRONG and
+	 * called an acceptance.  The HAL says whether it recorded the device as
+	 * held by this server's driver port (hal_is_device_held_by()), the record
+	 * an accepted report writes; the state alone cannot say whose it is, nor
+	 * can the kernel's claims, the HAL releasing its record only when the
+	 * holder's death reaches it.  So: an acceptance, or the device recorded
+	 * as this server's, is WRONG; a refusal that left the device unclaimed
+	 * passes; a refusal followed by another driver's claim is the collision,
+	 * said and not judged.
+	 */
+	hkr = hal_is_device_held_by(hal_service_port, UROS_TEST_CLAIM_BUS,
+				    UROS_TEST_CLAIM_SLOT, UROS_TEST_CLAIM_FUNC,
+				    hal_driver_port, &mine);
+	if (kr == KERN_SUCCESS)
+		printf("blk: WRONG — the HAL accepted a claim on %u:%u.%u that "
+		       "this server does not hold, and it now reads %u\n",
+		       UROS_TEST_CLAIM_BUS, UROS_TEST_CLAIM_SLOT,
+		       UROS_TEST_CLAIM_FUNC, state);
+	else if (hkr != KERN_SUCCESS)
+		printf("blk: the HAL refused this server's claim on %u:%u.%u "
+		       "(kr=%d), and could not say whose the device is (kr=%d), "
+		       "so the refusal is not judged this boot\n",
+		       UROS_TEST_CLAIM_BUS, UROS_TEST_CLAIM_SLOT,
+		       UROS_TEST_CLAIM_FUNC, (int)kr, (int)hkr);
+	else if (mine)
+		printf("blk: WRONG — the HAL refused this server's claim on "
+		       "%u:%u.%u (kr=%d) and recorded the device as this "
+		       "server's all the same: it reads %u\n",
+		       UROS_TEST_CLAIM_BUS, UROS_TEST_CLAIM_SLOT,
+		       UROS_TEST_CLAIM_FUNC, (int)kr, state);
+	else if (state == HAL_DEV_UNCLAIMED)
 		printf("blk: the HAL refused this server's claim on %u:%u.%u "
 		       "(kr=%d) and left it %u — it checks the kernel and does "
 		       "not take a driver's word\n",
 		       UROS_TEST_CLAIM_BUS, UROS_TEST_CLAIM_SLOT,
 		       UROS_TEST_CLAIM_FUNC, (int)kr, state);
+	else if (state == (unsigned int)-1)
+		printf("blk: the HAL refused this server's claim on %u:%u.%u "
+		       "(kr=%d), and the device's state could not be read "
+		       "afterwards, so the refusal is not judged this boot\n",
+		       UROS_TEST_CLAIM_BUS, UROS_TEST_CLAIM_SLOT,
+		       UROS_TEST_CLAIM_FUNC, (int)kr);
 	else
-		printf("blk: WRONG — the HAL accepted a claim on %u:%u.%u that "
-		       "this server does not hold (kr=%d), and it now reads "
-		       "%u\n",
+		printf("blk: the HAL refused this server's claim on %u:%u.%u "
+		       "(kr=%d), and another driver took the device meanwhile, "
+		       "as <device/test_bdf.h> lets a test do: it reads %u, not "
+		       "as this server's, and the collision is not judged "
+		       "(#533)\n",
 		       UROS_TEST_CLAIM_BUS, UROS_TEST_CLAIM_SLOT,
 		       UROS_TEST_CLAIM_FUNC, (int)kr, state);
 }
