@@ -164,6 +164,8 @@ add_subdirectory(tests/chora_drives_test)
 # uart.so's interrupt handler against a model of the 16550 (#1034): not a pure
 # function, so uart.c is compiled against stand-ins for the calls it makes.
 add_subdirectory(tests/uart_irq_model)
+# ps2_mouse.so against a model of the 8042, on the build machine (#1042).
+add_subdirectory(tests/ps2_mouse_model)
 
 if(OSFMK_BUILD_TOOLS AND UROS_USERLAND_ARCH_OK)
   add_subdirectory(lib)

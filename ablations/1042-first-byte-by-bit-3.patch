@@ -1,0 +1,21 @@
+Kind: ablation
+Issue: #1042
+Takes out: the overflow bits from the first byte's test -- bit 3 alone, and qemu's mouse_move 4 8 has it in its dy byte, 0xF8, which then starts a packet packet after packet
+Script: scripts/ps2-mouse-model.sh
+Expect: ps2_mouse_model: \[2\] \(4, 8\), byte [0-3] of a packet lost, no pause: .*-- WRONG
+Accel: tcg
+Note: a host test: nothing is booted, the build answers the same every time, so one run of each arm is the question, and the accelerator does not enter
+
+diff --git a/uros/src/servers/char_server/modules/ps2_mouse.c b/uros/src/servers/char_server/modules/ps2_mouse.c
+index b7d46c72..777dd3ab 100644
+--- a/uros/src/servers/char_server/modules/ps2_mouse.c
++++ b/uros/src/servers/char_server/modules/ps2_mouse.c
+@@ -72,7 +72,7 @@
+  * its dy byte, 0xF8, has bit 3 set too.  FreeBSD's sys/sys/mouse.h has
+  * the same pair, MOUSE_PS2_SYNCMASK and MOUSE_PS2_SYNC.
+  */
+-#define PS2_SYNC_MASK		0xC8
++#define PS2_SYNC_MASK		0x08
+ #define PS2_SYNC		0x08
+ 
+ /*

@@ -1,0 +1,61 @@
+Kind: ablation
+Issue: #1042
+Takes out: mouse_port_off() -- an attach that fails after ENABLE_AUX, and a detach, leave port 2 and IRQ 12 on again
+Script: scripts/ps2-mouse-model.sh
+Expect: ps2_mouse_model: \[4\] a mouse that answers nothing: .*port 2 ON
+Accel: tcg
+Note: a host test: nothing is booted, the build answers the same every time, so one run of each arm is the question, and the accelerator does not enter
+
+diff --git a/uros/src/servers/char_server/modules/ps2_mouse.c b/uros/src/servers/char_server/modules/ps2_mouse.c
+index 84c4a71b..754e57ac 100644
+--- a/uros/src/servers/char_server/modules/ps2_mouse.c
++++ b/uros/src/servers/char_server/modules/ps2_mouse.c
+@@ -465,28 +465,6 @@ mouse_unclaim(void)
+ 	char_core_io_unclaim(PS2_DATA, 1u);
+ }
+ 
+-/*
+- * #1042: port 2 off again, and IRQ 12 with it -- for an attach that fails
+- * after mouse_attach_steps() has turned them on, and for a detach.  ps2.so
+- * leaves the mouse's bytes in the controller's one output buffer for this
+- * module to read; a port left on with nobody reading it would hold the
+- * keyboard's bytes behind its own.  Done while the ports are still claimed.
+- */
+-static void
+-mouse_port_off(void)
+-{
+-	uint8_t cfg;
+-
+-	(void)ctrl_send_cmd(PS2_CMD_DISABLE_AUX);
+-	if (ctrl_send_cmd(PS2_CMD_READ_CFG) < 0 || wait_output_full() < 0)
+-		return;
+-	cfg = mouse_in(PS2_DATA);
+-	cfg &= ~0x02;	/* IRQ 12 off */
+-	cfg |=  0x20;	/* port 2's clock off */
+-	if (ctrl_send_cmd(PS2_CMD_WRITE_CFG) == 0)
+-		(void)ctrl_send_data(cfg);
+-}
+-
+ static int mouse_attach_steps(struct ps2_mouse_priv *p);
+ 
+ static int
+@@ -503,7 +481,6 @@ ps2_mouse_attach(void *priv)
+ 	}
+ 	/* core.c calls no detach for an attach that failed. */
+ 	if (mouse_attach_steps(p) < 0) {
+-		mouse_port_off();
+ 		mouse_unclaim();
+ 		return -1;
+ 	}
+@@ -585,10 +562,8 @@ ps2_mouse_detach(void *priv)
+ 	 * core.c also calls this for one that was probed and never attached,
+ 	 * which holds none, and giving one back there would end ps2.so's.
+ 	 */
+-	if (p->attached) {
+-		mouse_port_off();	/* #1042 */
++	if (p->attached)
+ 		mouse_unclaim();
+-	}
+ 	(void)char_core_irq_unregister(MOUSE_IRQ);
+ 
+ 	for (i = 0; i < p->n_subscribers; i++) {

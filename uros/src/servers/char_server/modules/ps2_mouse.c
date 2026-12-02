@@ -32,6 +32,7 @@
 #include <string.h>
 #include <stdint.h>
 #include <stddef.h>
+#include <sys/timers.h>	/* #1042: getclock(), a partial packet's age */
 
 #include <char/char_module_abi.h>
 #include <char/char_types.h>
@@ -53,6 +54,7 @@
 #define PS2_CMD_READ_CFG	0x20
 #define PS2_CMD_WRITE_CFG	0x60
 #define PS2_CMD_ENABLE_AUX	0xA8
+#define PS2_CMD_DISABLE_AUX	0xA7	/* #1042: port 2 off again */
 #define PS2_CMD_WRITE_AUX	0xD4	/* next data byte → port 2 (mouse) */
 
 /* Mouse-side commands (sent via WRITE_AUX prefix). */
@@ -63,6 +65,26 @@
 #define MOUSE_ACK		0xFA
 
 #define MOUSE_IRQ		12u
+
+/*
+ * #1042: a packet's first byte -- bit 3 set, both overflow bits clear.
+ * Bit 3 alone is not enough: qemu's `mouse_move 4 8' is 28 04 F8 00, and
+ * its dy byte, 0xF8, has bit 3 set too.  FreeBSD's sys/sys/mouse.h has
+ * the same pair, MOUSE_PS2_SYNCMASK and MOUSE_PS2_SYNC.
+ */
+#define PS2_SYNC_MASK		0xC8
+#define PS2_SYNC		0x08
+
+/*
+ * #1042: how long the rest of a packet may be waited for.  Linux's psmouse
+ * waits HZ/2 before "throwing N bytes away", from an interrupt handler.
+ * Here the handler is a message on char_server's one dispatch thread,
+ * behind every other device's: under TCG on 01/12 the read of the bytes
+ * after a packet's first took 0 ms in the median and 6 at most, in 300,
+ * and one fourth byte came more than 500 ms after the other three and was
+ * thrown away with them.  A mouse at rest for 2 s still ends a misread.
+ */
+#define PS2_STALE_MS		2000u
 
 /* ============================================================
  * Reaching the controller (#1057).
@@ -190,6 +212,10 @@ struct ps2_mouse_priv {
 	unsigned int	packet_size;	/* 3 or 4 */
 	uint8_t		buf[4];
 	unsigned int	buf_n;		/* bytes accumulated in `buf` */
+	unsigned int	resyncs;	/* #1042: bytes dropped to realign */
+	unsigned int	stale;		/* #1042: partial packets dropped */
+	uint32_t	last_ms;	/* #1042: when the last byte was read */
+	int		last_clocked;	/* #1042: and whether the clock said */
 	mach_port_t	subscribers[MOUSE_MAX_SUBSCRIBERS];
 	unsigned int	n_subscribers;
 };
@@ -239,18 +265,21 @@ ps2_mouse_fanout(struct ps2_mouse_priv *p, const char_mouse_event_t *ev)
  * Packet decoding.
  *
  * Byte 0:  Y_OVF | X_OVF | Y_SIGN | X_SIGN | 1 | MIDDLE | RIGHT | LEFT
- * Byte 1:  X delta (signed via byte 0 X_SIGN bit)
- * Byte 2:  Y delta (signed via byte 0 Y_SIGN bit)
+ * Byte 1:  X delta, its low 8 bits; the 9th, the sign, is byte 0's X_SIGN
+ * Byte 2:  Y delta, its low 8 bits; the 9th, the sign, is byte 0's Y_SIGN
  * Byte 3:  Z delta (IntelliMouse only — 8-bit signed wheel)
  * ============================================================ */
 
+/*
+ * #1042: a motion of 9 bits, -256 to 255.  It was read as the low byte's
+ * int8_t, the sign in byte 0 ignored as "redundant": +200 is 0xC8 with the
+ * sign clear, and read -56.  qemu clamps to +-127 (ps2_mouse_send_packet()),
+ * so only a fast hand on hardware ever showed it.
+ */
 static int32_t
-sign_extend(uint8_t v, int sign_bit)
+motion(uint8_t low, int negative)
 {
-	int32_t s = (int32_t)(int8_t)v;
-	(void)sign_bit;	/* byte 0 sign bits are redundant with the high
-			 * bit of byte 1/2 once interpreted as int8_t */
-	return s;
+	return (int32_t)low - (negative ? 256 : 0);
 }
 
 static void
@@ -259,17 +288,11 @@ ps2_mouse_handle_packet(struct ps2_mouse_priv *p)
 	char_mouse_event_t ev;
 	uint8_t b0 = p->buf[0];
 
-	/* Drop synthesised "sanity" packets where the always-1 bit
-	 * isn't set — likely a stream resync misalignment.  Subsequent
-	 * bytes will probably realign as the controller catches up. */
-	if ((b0 & 0x08) == 0) {
-		p->buf_n = 0;
-		return;
-	}
-
+	/* #1042: b0 can start a packet, or the handler would not have
+	 * collected the bytes behind it. */
 	memset(&ev, 0, sizeof(ev));
-	ev.dx = sign_extend(p->buf[1], b0 & 0x10);
-	ev.dy = sign_extend(p->buf[2], b0 & 0x20);
+	ev.dx = motion(p->buf[1], b0 & 0x10);
+	ev.dy = motion(p->buf[2], b0 & 0x20);
 	/* PS/2 reports +Y = up; flip to match screen convention. */
 	ev.dy = -ev.dy;
 
@@ -295,6 +318,23 @@ ps2_mouse_handle_packet(struct ps2_mouse_priv *p)
 	ps2_mouse_fanout(p, &ev);
 }
 
+/*
+ * #1042: milliseconds by the clock, kept in 32 bits that wrap, which a
+ * difference of two of them survives; -1 when the clock is refused.  A long
+ * of seconds times 1000 would overflow on i386 once the clock counts past
+ * 24 days.
+ */
+static int
+mouse_ms(uint32_t *ms)
+{
+	struct timespec t;
+
+	if (getclock(TIMEOFDAY, &t) != 0)
+		return -1;
+	*ms = (uint32_t)t.tv_sec * 1000u + (uint32_t)(t.tv_nsec / 1000000);
+	return 0;
+}
+
 /* ============================================================
  * IRQ handler — drains AUX bytes from the 8042 OBF queue.
  *
@@ -314,6 +354,8 @@ ps2_mouse_irq_handler(void *arg)
 	for (budget = 0; budget < 32u; budget++) {
 		uint8_t status = mouse_in(PS2_STATUS);
 		uint8_t b;
+		uint32_t now = 0;
+		int clocked;
 
 		if ((status & PS2_STAT_OBF) == 0)
 			break;
@@ -325,6 +367,50 @@ ps2_mouse_irq_handler(void *arg)
 		printf("ps2_mouse: rx 0x%02x\n", (unsigned)b);
 #endif
 
+		/*
+		 * #1042: a packet left partial for PS2_STALE_MS is dropped,
+		 * as Linux's psmouse drops one.  The bytes of a packet come
+		 * together, and a reader that lost one and took a later
+		 * packet's for the rest leaves a packet partial at the
+		 * mouse's next pause, so the first byte after the pause
+		 * starts a packet again.  The first byte's test below cannot
+		 * do it alone: a dy of +8 is 0x08, which passes it.
+		 *
+		 * And only when the byte that comes after the wait can start
+		 * a packet itself.  A byte that cannot was only slow, and
+		 * completes the packet waiting for it: under TCG on 01/12 a
+		 * fourth byte, a wheel of 0x00, came 2 s after the other
+		 * three, char_server's handlers held up, and the three were
+		 * thrown away and then the fourth.  A slow byte that could
+		 * start a packet -- a dy of +8 again -- still costs one.
+		 */
+		clocked = mouse_ms(&now) == 0;
+		if (p->buf_n > 0 && clocked && p->last_clocked &&
+		    (uint32_t)(now - p->last_ms) > PS2_STALE_MS &&
+		    (b & PS2_SYNC_MASK) == PS2_SYNC) {
+			if (p->stale++ == 0)
+				printf("ps2_mouse: a packet's first %u bytes "
+				       "waited past %u ms for the rest; dropped "
+				       "(#1042)\n", p->buf_n, PS2_STALE_MS);
+			p->buf_n = 0;
+		}
+		p->last_ms = now;
+		p->last_clocked = clocked;
+
+		/*
+		 * #1042: a packet starts on a byte that can be its first.
+		 * Any other byte where a packet should start belongs to a
+		 * packet whose start was lost, and is dropped alone, so the
+		 * next first byte starts the next packet; dropping the four
+		 * bytes collected kept every later packet a byte late.
+		 */
+		if (p->buf_n == 0 && (b & PS2_SYNC_MASK) != PS2_SYNC) {
+			if (p->resyncs++ == 0)
+				printf("ps2_mouse: 0x%02x cannot start a packet; "
+				       "dropped, and the bytes after it until "
+				       "one can (#1042)\n", (unsigned)b);
+			continue;
+		}
 		if (p->buf_n < p->packet_size)
 			p->buf[p->buf_n++] = b;
 
@@ -404,6 +490,28 @@ mouse_unclaim(void)
 	char_core_io_unclaim(PS2_DATA, 1u);
 }
 
+/*
+ * #1042: port 2 off again, and IRQ 12 with it -- for an attach that fails
+ * after mouse_attach_steps() has turned them on, and for a detach.  ps2.so
+ * leaves the mouse's bytes in the controller's one output buffer for this
+ * module to read; a port left on with nobody reading it would hold the
+ * keyboard's bytes behind its own.  Done while the ports are still claimed.
+ */
+static void
+mouse_port_off(void)
+{
+	uint8_t cfg;
+
+	(void)ctrl_send_cmd(PS2_CMD_DISABLE_AUX);
+	if (ctrl_send_cmd(PS2_CMD_READ_CFG) < 0 || wait_output_full() < 0)
+		return;
+	cfg = mouse_in(PS2_DATA);
+	cfg &= ~0x02;	/* IRQ 12 off */
+	cfg |=  0x20;	/* port 2's clock off */
+	if (ctrl_send_cmd(PS2_CMD_WRITE_CFG) == 0)
+		(void)ctrl_send_data(cfg);
+}
+
 static int mouse_attach_steps(struct ps2_mouse_priv *p);
 
 static int
@@ -420,6 +528,7 @@ ps2_mouse_attach(void *priv)
 	}
 	/* core.c calls no detach for an attach that failed. */
 	if (mouse_attach_steps(p) < 0) {
+		mouse_port_off();
 		mouse_unclaim();
 		return -1;
 	}
@@ -501,8 +610,10 @@ ps2_mouse_detach(void *priv)
 	 * core.c also calls this for one that was probed and never attached,
 	 * which holds none, and giving one back there would end ps2.so's.
 	 */
-	if (p->attached)
+	if (p->attached) {
+		mouse_port_off();	/* #1042 */
 		mouse_unclaim();
+	}
 	(void)char_core_irq_unregister(MOUSE_IRQ);
 
 	for (i = 0; i < p->n_subscribers; i++) {

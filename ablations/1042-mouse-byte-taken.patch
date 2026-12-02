@@ -1,0 +1,21 @@
+Kind: ablation
+Issue: #1042
+Takes out: ps2.so leaving the mouse's byte in the 8042's buffer -- it reads it and throws it away again, as before #1042, and a key that comes while a packet is being read takes the rest of the packet with it
+Script: scripts/ps2-input-x86_64.py
+Expect: ps2-input-x86_64: WRONG -- [0-9]+ of its [0-9]+ events not a whole number of moves
+Note: read first under KVM on pavillion, 50 rounds of a move and a key: 15 events moving (528, 2896), none of them a whole number of moves, a wheel of -84, the 50 keys as sent; ps2_mouse.so's realignment bounds the harm of a loss now and then, not of one at every key.  The arms' build must have UROS_BUNDLE_PS2: UROS_ABLATE_REF_BUILD=<tree>/uros/build-x86_64-ps2.
+
+diff --git a/uros/src/servers/char_server/modules/ps2.c b/uros/src/servers/char_server/modules/ps2.c
+index 555ed48c..d68e8ce9 100644
+--- a/uros/src/servers/char_server/modules/ps2.c
++++ b/uros/src/servers/char_server/modules/ps2.c
+@@ -439,7 +439,8 @@ ps2_irq_handler(void *arg)
+ 			 * controller loads what is behind the byte once it is
+ 			 * read.
+ 			 */
+-			break;
++			(void)ps2_in(PS2_DATA);
++			continue;
+ 		}
+ 		{
+ 			uint8_t sc = ps2_in(PS2_DATA);

@@ -428,11 +428,18 @@ ps2_irq_handler(void *arg)
 		if ((status & PS2_STAT_OBF) == 0)
 			break;
 		if (status & PS2_STAT_AUX) {
-			/* Mouse byte — port 2 not ours.  Drain so the
-			 * controller releases its OBF; future
-			 * ps2_mouse.so will subscribe properly. */
-			(void)ps2_in(PS2_DATA);
-			continue;
+			/*
+			 * #1042: the mouse's byte, left for ps2_mouse.so, as
+			 * ps2_mouse.so leaves a keyboard byte for this handler.
+			 * The 8042 has one output buffer for its two ports, and
+			 * a mouse byte read here was gone from its packet: the
+			 * mouse's packets were read a byte short ever after.
+			 * IRQ 12 came with the byte, and its handler runs on
+			 * this same dispatch thread once this one returns; the
+			 * controller loads what is behind the byte once it is
+			 * read.
+			 */
+			break;
 		}
 		{
 			uint8_t sc = ps2_in(PS2_DATA);
