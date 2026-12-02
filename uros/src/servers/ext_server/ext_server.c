@@ -1204,9 +1204,24 @@ vfs_open(
 	return KERN_SUCCESS;
 }
 
+/*
+ * A handle at its full width (#714).  The ds_ext2_*() routines take a
+ * natural_t fid, and cutting a vfs_u64_t to one made 0x1_0000_0002 fid 2:
+ * a read, a write or a close of a fid the caller never named.  The routines
+ * that pin ask the same in vfs_op_begin(), and FLIPC's path in its own
+ * (#715).
+ */
+static int
+vfs_handle_ok(vfs_u64_t handle)
+{
+	return handle != 0 && handle <= MAX_OPEN_FILES;
+}
+
 kern_return_t
 vfs_close(mach_port_t fs_port, vfs_u64_t handle)
 {
+	if (!vfs_handle_ok(handle))
+		return KERN_INVALID_ARGUMENT;
 	return ds_ext2_close(fs_port, (natural_t)handle);
 }
 
@@ -1235,7 +1250,7 @@ vfs_read(
 	/* Existing ds_ext2_read takes natural_t offset (32-bit).  Until
 	 * the backend grows 64-bit offsets, refuse calls past 4 GiB and
 	 * truncate large reads to 32-bit count. */
-	if (!fs_offset_ok(offset))
+	if (!vfs_handle_ok(handle) || !fs_offset_ok(offset))
 		return KERN_INVALID_ARGUMENT;
 	return ds_ext2_read(fs_port, (natural_t)handle,
 			    (natural_t)offset, (natural_t)count,
@@ -1253,8 +1268,17 @@ vfs_write(
 {
 	kern_return_t kr;
 
-	if (!fs_offset_ok(offset))
+	/*
+	 * A refusal frees the data, as ds_ext2_write's own do: an honest
+	 * client's stub sends it with `deallocate' clear, so the request's
+	 * destruction leaves it to this routine (#732 is the rule for both).
+	 */
+	if (!vfs_handle_ok(handle) || !fs_offset_ok(offset)) {
+		(void)vm_deallocate(mach_task_self(), (vm_offset_t)data,
+				    (vm_size_t)data_count);
+		*written_out = 0;
 		return KERN_INVALID_ARGUMENT;
+	}
 	kr = ds_ext2_write(fs_port, (natural_t)handle,
 			   (natural_t)offset, data, data_count);
 	*written_out = (kr == KERN_SUCCESS) ? data_count : 0;
