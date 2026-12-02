@@ -73,9 +73,13 @@ cap_revoke_notify(mach_port_t notify_port, uint64_t cap_id)
 	 * become real (post-0.2) the row carries those resources too
 	 * and they get released here. */
 	freed = gpu_core_handle_revoke(cap_id);
-	printf("gpu_server: cap_revoke_notify cap=%llu (%u handle%s "
-	       "released)\n",
-	       (unsigned long long)cap_id, freed, freed == 1 ? "" : "s");
+	/* #990: said only when it released something.  cap_server tells
+	 * every subscriber of every revocation, and a line for each id this
+	 * server holds nothing of is a line for nothing. */
+	if (freed > 0)
+		printf("gpu_server: cap_revoke_notify cap=%llu (%u handle%s "
+		       "released)\n",
+		       (unsigned long long)cap_id, freed, freed == 1 ? "" : "s");
 	return KERN_SUCCESS;
 }
 

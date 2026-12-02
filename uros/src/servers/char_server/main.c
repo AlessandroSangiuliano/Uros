@@ -54,16 +54,19 @@ static mach_port_t char_cap_revoke_port;
  * #205 holds no per-client state to release: kbd subscriptions
  * accumulate inside ps2.so (which only learns about revoke via the
  * notify port going dead, handled by no-senders notif in #206).
- * This logger is the placeholder until the equivalent of #202 lands
- * for char_server.
+ * Until the equivalent of #202 lands for char_server there is nothing
+ * to do with a notice.
+ *
+ * #990: and nothing to say.  It said a line for each, and cap_server
+ * tells every subscriber of every revocation: 246 of the 12296 lines
+ * the kernel's log lost in #1048's probes were these.
  * ============================================================ */
 
 kern_return_t
 cap_revoke_notify(mach_port_t notify_port, uint64_t cap_id)
 {
 	(void)notify_port;
-	printf("char_server: cap_revoke_notify cap=%llu (no live state to "
-	       "release in #205)\n", (unsigned long long)cap_id);
+	(void)cap_id;
 	return KERN_SUCCESS;
 }
 
