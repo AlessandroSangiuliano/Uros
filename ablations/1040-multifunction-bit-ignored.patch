@@ -1,0 +1,24 @@
+Kind: ablation
+Issue: #1040
+Takes out: the multi-function bit read off function 0: pci_scan_scan() never goes on to a slot's functions 1 to 7, and the HAL loses every function past 0 -- on qemu's i440FX the IDE controller and the power management function at 00:01, 8086:7010 and 8086:7113.  Nothing the boot prints can say so; the harness, holding the HAL's lists to the functions qemu's own monitor named, must fail the boot naming the two
+Script: scripts/run-x86_64.sh
+Script: --entry
+Script: 14
+Script: 1200
+Script: -smp
+Script: 4
+Expect: It did not list 2 function\(s\) qemu has: 00:01\.1 8086:7010, 00:01\.3 8086:7113\.
+
+diff --git a/uros/src/servers/hal_server/pci_scan/pci_scan.c b/uros/src/servers/hal_server/pci_scan/pci_scan.c
+index 9d696a428..59e0eebf2 100644
+--- a/uros/src/servers/hal_server/pci_scan/pci_scan.c
++++ b/uros/src/servers/hal_server/pci_scan/pci_scan.c
+@@ -580,7 +580,7 @@ pci_scan_scan(struct hal_device_info *out, unsigned int max)
+ 					return -1;
+ 				if (r == 0)
+ 					continue;
+-				if (func == 0 && (header_type & PCI_HEADER_MULTIFUNC))
++				if (0 && func == 0 && (header_type & PCI_HEADER_MULTIFUNC))	/* 1040-multifunction-bit-ignored */
+ 					nfunc = 8;
+ 
+ 				count++;

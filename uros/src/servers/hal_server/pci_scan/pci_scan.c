@@ -23,9 +23,10 @@
 /*
  * pci_scan.c — PCI discovery module for the HAL server.
  *
- * Brute-force enumeration of bus 0..255, slot 0..31, func 0..7 via
- * device_pci_config_read.  Each valid device is written into the
- * caller-supplied array as a fully populated hal_device_info record
+ * Enumeration of bus 0..255 and slot 0..31 via device_pci_config_read, a
+ * slot's functions 1..7 read only when function 0 is present and says the
+ * device has more than one (pci_scan_scan()).  Each valid device is written
+ * into the caller-supplied array as a fully populated hal_device_info record
  * (BARs and IRQ line included).
  *
  * The scan is pure discovery — it reads configuration space and writes
@@ -65,12 +66,13 @@ pci_scan_init(mach_port_t master_device)
 
 /*
  * Read one PCI device's configuration into `dev` (vendor, class, BARs,
- * IRQ).  Returns 1 if a device is present, 0 if the slot is empty,
- * and -1 on a kernel RPC error.
+ * IRQ), and its Header Type byte into `header_type`, which pci_scan_scan()
+ * reads the multi-function bit off.  Returns 1 if a device is present, 0 if
+ * the slot is empty, and -1 on a kernel RPC error.
  */
 static int
 read_pci_device(unsigned int bus, unsigned int slot, unsigned int func,
-		struct hal_device_info *dev)
+		struct hal_device_info *dev, unsigned int *header_type)
 {
 	unsigned int vendor_device, class_rev, irq_reg, bar, hdr;
 	uint32_t raw_bars[PCI_NUM_BAR_SLOTS];
@@ -123,6 +125,7 @@ read_pci_device(unsigned int bus, unsigned int slot, unsigned int func,
 				    PCI_HDR_DWORD, &hdr);
 	if (kr != KERN_SUCCESS)
 		return -1;
+	*header_type = PCI_HEADER_TYPE_OF(hdr);
 
 	switch (PCI_HEADER_TYPE_OF(hdr) & PCI_HEADER_TYPE_MASK) {
 	case PCI_HEADER_TYPE_NORMAL:
@@ -545,20 +548,40 @@ pci_scan_scan(struct hal_device_info *out, unsigned int max)
 		return -1;
 	}
 
+	/*
+	 * #1040: a slot's functions past 0 are read only when function 0 says
+	 * the device has them.  PCI Local Bus Specification, Rev. 3.0
+	 * (3 February 2004), 3.2.2.3.4: a multi-function device must always
+	 * implement function 0, and "If a single function device is detected
+	 * (i.e., bit 7 in the Header Type register of function 0 is 0), no
+	 * more functions for that Device Number will be checked"; and a
+	 * single-function device "may optionally respond to all function
+	 * numbers as the same function", so reading all eight could list one
+	 * device eight times.  A function 0 whose Vendor ID reads all ones is
+	 * no device (6.2.1), and its slot is empty.  Reading all eight in every
+	 * slot of every bus was 65536 configuration reads a scan, each an RPC
+	 * to the kernel and, under KVM, two exits to the emulator: 0.25 to 4 s
+	 * a rescan, the HAL answering nothing else meanwhile.
+	 */
 	for (bus = 0; bus < 256; bus++) {
 		for (slot = 0; slot < 32; slot++) {
-			for (func = 0; func < 8; func++) {
+			unsigned int nfunc = 1;
+
+			for (func = 0; func < nfunc; func++) {
+				unsigned int header_type = 0;
 				int r;
 
 				if (count >= max)
 					return (int)count;
 
 				r = read_pci_device(bus, slot, func,
-						    &out[count]);
+						    &out[count], &header_type);
 				if (r < 0)
 					return -1;
 				if (r == 0)
 					continue;
+				if (func == 0 && (header_type & PCI_HEADER_MULTIFUNC))
+					nfunc = 8;
 
 				count++;
 			}

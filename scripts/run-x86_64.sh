@@ -568,6 +568,26 @@ case $DISKS_RC in
 	exit 1 ;;
 esac
 
+# 🔴 AND THE HAL MUST HAVE LISTED EVERY PCI FUNCTION ON THE BOARD (#1040).
+#
+# pci_scan reads a slot's functions past 0 only when function 0 says the
+# device has them; a scan that misread that bit would lose them, and nothing
+# the boot prints could say so.  qemu's own monitor said what the board has,
+# in the run's conditions; pci-listed.sh holds the HAL's lists to it, and its
+# exit status is read as disks-attached.sh's is.
+PCI_RC=0
+PCI=$("$REPO/scripts/pci-listed.sh" "$LOG" 2>&1) || PCI_RC=$?
+case $PCI_RC in
+0)	[ -z "$PCI" ] || printf '%s\n' "$PCI" ;;
+1)	printf '%s\n' "$PCI"
+	echo "  log: ${RAWLOG:-$LOG}"
+	exit 1 ;;
+*)	echo "  FAILED: the HAL's PCI functions could not be held to the board (pci-listed.sh, exit $PCI_RC):"
+	printf '%s\n' "$PCI" | sed 's/^/    /'
+	echo "  log: ${RAWLOG:-$LOG}"
+	exit 1 ;;
+esac
+
 # 🔴 A PROGRAM BOOTSTRAP COULD NOT LOAD (#778).  It says so in one line and
 # waits at its prompt for another name (#541), and none of that program's
 # pairs ever opens, so nothing else here asks after it.  With stage 2's pair --
@@ -1667,6 +1687,11 @@ qemu_end() {	# PID: this script's qemu, sent TERM, waited for, killed if it stay
 	wait "$1" 2>/dev/null || true
 }
 give_back() {
+	# #1040: the monitor's socket and the file its answer came back through,
+	# named by this script's PID, so no other run's.  Unlinked while qemu
+	# may still hold the socket open, which takes nothing from it.
+	[ -z "${QMP_SOCK:-}" ] || rm -f "$QMP_SOCK" "$LOG.qemu-pci"
+
 	# Before the line that sets QPID, the qemu just started is $!, the only
 	# job this script has put in the background by then: the wait's own
 	# (waited(), #801) all come after it.  Asked all the same whether
@@ -1920,10 +1945,55 @@ QERR="$LOG.qemu-stderr"
 # #290: the host's clock as the boot begins, the images made; ext2-times-check.py
 # sets what the boot wrote in a superblock against it.
 QEMU_STARTED_EPOCH=$(date +%s)
+# #1040: the board's PCI functions, asked of qemu's own monitor once it listens
+# and written into the run's conditions, "BB:DD.F VVVV:DDDD" each, bus, device
+# and function in decimal as `info pci' says them: scripts/pci-listed.sh holds
+# the HAL's lists to them, the requirement the board's, as #591's is.  The
+# socket is in /tmp, a socket's path having 108 bytes, and goes with the run
+# (give_back).
+QMP_SOCK=/tmp/uros-x86_64-$$.qmp
+rm -f "$QMP_SOCK"
+qemu_pci_functions() {
+	_qp_i=0
+	while [ ! -S "$QMP_SOCK" ] && [ "$_qp_i" -lt 100 ]; do
+		sleep 0.1
+		_qp_i=$((_qp_i + 1))
+	done
+	if [ ! -S "$QMP_SOCK" ]; then
+		echo "not asked: qemu's monitor socket was not there 10 s after qemu started"
+		return
+	fi
+	if ! _qp_out=$(python3 -I "$REPO/scripts/qmp-hmp.py" "$QMP_SOCK" 'info pci' 2>&1); then
+		echo "not asked: qmp-hmp.py said $(printf '%s\n' "$_qp_out" | tail -1)"
+		return
+	fi
+	_qp_list=$(printf '%s\n' "$_qp_out" | awk '
+		/^ *Bus +[0-9]+, device +[0-9]+, function +[0-9]+:/ {
+			gsub(/[,:]/, ""); b = $2; d = $4; f = $6; want = 1; next
+		}
+		want && match($0, /PCI device [0-9a-f]+:[0-9a-f]+/) {
+			printf "%02d:%02d.%d %s\n", b, d, f, substr($0, RSTART + 11, RLENGTH - 11)
+			want = 0
+		}')
+	if [ -z "$_qp_list" ]; then
+		echo "not asked: qemu's \`info pci' named no function"
+		return
+	fi
+	echo "$(printf '%s\n' "$_qp_list" | wc -l) functions, from qemu's monitor (#1040): $(printf '%s\n' "$_qp_list" | paste -sd, - | sed 's/,/, /g')"
+}
 # shellcheck disable=SC2086
 qemu-system-x86_64 $CPU_ARGS $MEM_ARGS $DISK_ARGS $IOMMU_ARGS $HPET_ARGS $EDU_ARGS $TESTDEV_ARGS $KVM_ARGS $SOCKET1_ARGS "$@" \
+	-qmp "unix:$QMP_SOCK,server=on,wait=off" \
 	-nographic -serial mon:stdio -no-reboot > "$LOG" 2> "$QERR" &
 QPID=$!
+# Asked as a job and waited for, its line read back through a file, as the
+# wait below asks its commands: a signal that came while bash waited for a
+# $(...) would be dropped (#801).
+QEMU_PCI=""
+qemu_pci_functions > "$LOG.qemu-pci" &
+wait $!
+read -r QEMU_PCI < "$LOG.qemu-pci" || true
+rm -f "$LOG.qemu-pci"
 
 # Watch the log, not the clock.
 #
@@ -2350,6 +2420,7 @@ UROS_COND=$(uros_conditions_block "x86-64" "$ACCEL" \
 	"cpu:          ${CPU_ARGS:-from the command line}${SOCKET1_ARGS:+, and $SOCKET1_ARGS (#663)}" \
 	"memory:       ${MEM_ARGS:-from the command line}" \
 	"disks:        $DISKS_ON_BOARD" \
+	"pci:          ${QEMU_PCI:-not asked: qemu was never started}" \
 	"entry:        ${UROS_X86_64_BOOT_ENTRY:-from grub.cfg default}" \
 	"budget:       ${SECS}s" \
 	"command:      $0 $ORIG_ARGS" \
