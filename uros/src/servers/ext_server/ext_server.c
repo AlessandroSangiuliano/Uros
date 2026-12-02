@@ -1712,19 +1712,40 @@ vfs_mmap(mach_port_t fs_port, vfs_u64_t handle,
  * Multi-subsystem MIG demux: native ext2fs_server (2920) + vfs (3000)
  * ================================================================ */
 
+/*
+ * 🔴 A REQUEST IS A MOUNT'S, OR IT IS NO REQUEST (#714).
+ *
+ * A VFS or ext2 request names its mount by the port it is sent to: a mount's
+ * port carries a protected payload, its slot, which the kernel delivers in
+ * msgh_local_port with MACH_MSGH_BITS_PROTECTED_PAYLOAD set.  A file's pager
+ * listens in the same port set with no payload, and any task that has mapped
+ * a file holds a send right to it.  This used to try the VFS routines first on
+ * every message, by its id alone: a stat sent to a pager arrived with the
+ * pager's NAME where the slot goes, mnt_from_payload() said NULL, and three
+ * handlers locked the mount through it before they asked -- ext_server died,
+ * and every mount it served with it.
+ *
+ * So the VFS and ext2 routines see a message only when it carries the bit AND
+ * a payload that names a mount, and the pager sees every other: what is not a
+ * memory_object_* message is refused there, MIG_BAD_ID.  The payload is asked
+ * as well as the bit because a sender can set the bit itself (#1063); a
+ * forged one on a pager's port still carries the port's name, which names no
+ * mount.  And a mount's port is no pager's: what came on it with a
+ * memory_object_* id is refused as well.
+ */
 static boolean_t
 ext_server_demux(mach_msg_header_t *in, mach_msg_header_t *out)
 {
-	if (vfs_server(in, out))
-		return TRUE;
-	if (ext2fs_server_server(in, out))
-		return TRUE;
-	/* #276: dispatch memory_object_* messages to libfspager so
-	 * file-backed mmap traffic (data_request, terminate, etc.)
-	 * gets handled alongside the regular fs RPCs in the same loop. */
-	if (fs_pager_demux(in, out))
-		return TRUE;
-	return FALSE;
+	if ((in->msgh_bits & MACH_MSGH_BITS_PROTECTED_PAYLOAD) != 0 &&
+	    mnt_from_payload(in->msgh_local_port) != NULL) {
+		if (vfs_server(in, out))
+			return TRUE;
+		return ext2fs_server_server(in, out);
+	}
+	/* #276: memory_object_* messages go to libfspager, so file-backed
+	 * mmap traffic (data_request, terminate, ...) is served in the same
+	 * loop as the mounts' requests. */
+	return fs_pager_demux(in, out);
 }
 
 /* ================================================================
