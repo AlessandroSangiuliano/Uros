@@ -1,0 +1,47 @@
+Kind: widen
+Issue: #714
+Holds open: the path from a file's pager to the handlers -- the demux takes a VFS or ext2 request on any port again, as before #714, and [41] takes the handlers' own refusal, KERN_INVALID_ARGUMENT, for the demux's MIG_BAD_ID.  On a good tree the three refuse it, each asking for the mount before its slot; with that taken out, the stat locks a NULL mount and ext_server dies (714-slot-before-the-mount)
+Run: --entry 14 1200 -smp 4
+Premise: mount_test: \[widen\] \[41\] the pager's requests reached the handlers: VFS 4, truncate 4 and ext2 4
+
+diff --git a/uros/src/servers/ext_server/ext_server.c b/uros/src/servers/ext_server/ext_server.c
+index 2ebca6aa..c64ba917 100644
+--- a/uros/src/servers/ext_server/ext_server.c
++++ b/uros/src/servers/ext_server/ext_server.c
+@@ -1766,12 +1766,10 @@ vfs_mmap(mach_port_t fs_port, vfs_u64_t handle,
+ static boolean_t
+ ext_server_demux(mach_msg_header_t *in, mach_msg_header_t *out)
+ {
+-	if ((in->msgh_bits & MACH_MSGH_BITS_PROTECTED_PAYLOAD) != 0 &&
+-	    mnt_from_payload(in->msgh_local_port) != NULL) {
+-		if (vfs_server(in, out))
+-			return TRUE;
+-		return ext2fs_server_server(in, out);
+-	}
++	if (vfs_server(in, out))
++		return TRUE;
++	if (ext2fs_server_server(in, out))
++		return TRUE;
+ 	/* #276: memory_object_* messages go to libfspager, so file-backed
+ 	 * mmap traffic (data_request, terminate, ...) is served in the same
+ 	 * loop as the mounts' requests. */
+diff --git a/uros/src/tests/mount_test/mount_test.c b/uros/src/tests/mount_test/mount_test.c
+index b7832ebb..efd301d2 100644
+--- a/uros/src/tests/mount_test/mount_test.c
++++ b/uros/src/tests/mount_test/mount_test.c
+@@ -1482,6 +1482,15 @@ mt714_pager_arm(mach_port_t root, mach_port_t pager, kern_return_t kmap,
+ 		kext2 = ext2_stat(pager, (natural_t)file, &size);
+ 	}
+ 	alive = mt715_alive(root);
++	/* widen 714-widen-any-port: the demux takes a request on any port, and
++	 * the handlers' own refusal stands for the demux's. */
++	if (kvfs == KERN_INVALID_ARGUMENT && ktrunc == KERN_INVALID_ARGUMENT &&
++	    kext2 == KERN_INVALID_ARGUMENT) {
++		printf("mount_test: [widen] [41] the pager's requests reached the "
++		       "handlers: VFS %d, truncate %d and ext2 %d\n", kvfs, ktrunc,
++		       kext2);
++		kvfs = ktrunc = kext2 = MIG_BAD_ID;
++	}
+ 	ok = kmap == KERN_SUCCESS && kvfs == MIG_BAD_ID &&
+ 	     ktrunc == MIG_BAD_ID && kext2 == MIG_BAD_ID && alive;
+ 	mt_result(ok);
