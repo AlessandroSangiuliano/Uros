@@ -1,0 +1,27 @@
+Kind: ablation
+Issue: #714
+Takes out: the demux's question of the port -- a VFS or ext2 request is taken on any port again, by its id, as before #714, so a stat and a truncate sent to a file's pager reach vfs_fstat, vfs_truncate and ds_ext2_stat with no mount; those refuse it themselves now, and [41] must say they were reached: 4 each, where the demux answers MIG_BAD_ID
+Run: --entry 14 1200 -smp 4
+Expect: mount_test: \[41\] WRONG — a stat of fid [0-9]+ sent to the file's pager: VFS 4 and ext2 4, and a truncate 4,
+
+diff --git a/uros/src/servers/ext_server/ext_server.c b/uros/src/servers/ext_server/ext_server.c
+index 2ebca6aa..c64ba917 100644
+--- a/uros/src/servers/ext_server/ext_server.c
++++ b/uros/src/servers/ext_server/ext_server.c
+@@ -1766,12 +1766,10 @@ vfs_mmap(mach_port_t fs_port, vfs_u64_t handle,
+ static boolean_t
+ ext_server_demux(mach_msg_header_t *in, mach_msg_header_t *out)
+ {
+-	if ((in->msgh_bits & MACH_MSGH_BITS_PROTECTED_PAYLOAD) != 0 &&
+-	    mnt_from_payload(in->msgh_local_port) != NULL) {
+-		if (vfs_server(in, out))
+-			return TRUE;
+-		return ext2fs_server_server(in, out);
+-	}
++	if (vfs_server(in, out))
++		return TRUE;
++	if (ext2fs_server_server(in, out))
++		return TRUE;
+ 	/* #276: memory_object_* messages go to libfspager, so file-backed
+ 	 * mmap traffic (data_request, terminate, ...) is served in the same
+ 	 * loop as the mounts' requests. */
