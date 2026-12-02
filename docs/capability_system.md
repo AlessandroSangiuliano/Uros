@@ -612,10 +612,10 @@ keeps a handle opened on a token — the block server does — reads
 `urmach_cap_epoch()` on each use and asks the token again whenever the epoch
 has moved, so a revocation reaches the handle whether or not a notice does.
 cap_server sends `cap_revoke_notify` without blocking (`MACH_SEND_TIMEOUT` 0)
-and counts the notices not delivered, saying each subscriber's count in one
-line once a revocation's notices have all gone (#990, §6.7): a subscriber that
-does not read cannot hold the revocation up, and a notice is an early word,
-not the guard.
+and counts the notices not delivered: a subscriber's first miss is said at
+once, and how many it missed when its queue takes a notice again (#990, §6.7).
+A subscriber that does not read cannot hold the revocation up, and a notice is
+an early word, not the guard.
 
 ### 6.4 Delegating
 
@@ -745,8 +745,8 @@ dead-name notification ──▶ cap_server's death port
 - ⚠️ **A notice was a console line when it missed**, and a full subscriber's
   queue makes most of a burst miss: under char_server, at one processor and
   TCG, a burst of them overran the kernel's log ring (#762), and the lines other
-  tasks were waiting on went with it. The misses are counted now, and said once
-  for each revocation (#990, §6.7).
+  tasks were waiting on went with it. The misses are counted now, and said
+  once a full queue is met and once it takes a notice again (#990, §6.7).
 
 ⚠️ What it does not do. A capability asked for on the well-known port -- a tag,
 on i386 alone since #511 -- has no slot to watch and stays. The kernel kept,
@@ -769,9 +769,11 @@ kernel refused, a subscriber dropped, a watch it could not make. Of what it
 does as asked it says only:
 
 - one line for each deadlines' sweep that revoked anything (§6.5);
-- one line for each subscriber that missed notices of a revocation, with how
-  many it missed and the first, once that revocation's notices have all gone:
-  after a `cap_revoke`, a sweep, or a watch's firing (§6.3);
+- two lines for each time a subscriber's queue was full: one at the first
+  notice it missed, and one when it takes a notice again or is dropped, with
+  how many it missed meanwhile (§6.3). Said at the end of each revocation
+  instead, the misses of revocations asked for one at a time were a line a
+  request;
 - a watched task's death, with the slots and capabilities it took (§6.6), and
   the start-up's lines.
 
