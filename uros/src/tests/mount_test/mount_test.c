@@ -1461,36 +1461,42 @@ mt_flipc_bounds_arms(mach_port_t root, int have_root)
 
 /*
  * [41] A stat of `file' sent to the file's pager instead of its mount, in the
- * VFS protocol and in ext_server's own: no routine of that port's.
+ * VFS protocol and in ext_server's own, and a truncate to the size the file
+ * has, which would change nothing wherever it landed: no routine of that
+ * port's.  The VFS stat and the truncate reach the two VFS handlers that
+ * pinned the slot before they asked for the mount, the ext2 stat the third.
  */
 static void
 mt714_pager_arm(mach_port_t root, mach_port_t pager, kern_return_t kmap,
-		vfs_u64_t file)
+		vfs_u64_t file, uint64_t file_size)
 {
 	vfs_stat_t	st;
 	natural_t	size = 0;
 	kern_return_t	kvfs = KERN_FAILURE, kext2 = KERN_FAILURE;
+	kern_return_t	ktrunc = KERN_FAILURE;
 	int		ok, alive;
 
 	if (kmap == KERN_SUCCESS && MACH_PORT_VALID(pager)) {
 		kvfs = fs_fstat(pager, file, &st);
+		ktrunc = fs_truncate(pager, file, file_size);
 		kext2 = ext2_stat(pager, (natural_t)file, &size);
 	}
 	alive = mt715_alive(root);
 	ok = kmap == KERN_SUCCESS && kvfs == MIG_BAD_ID &&
-	     kext2 == MIG_BAD_ID && alive;
+	     ktrunc == MIG_BAD_ID && kext2 == MIG_BAD_ID && alive;
 	mt_result(ok);
 	if (ok)
-		printf("mount_test: [41] a stat of fid %llu sent to the file's "
-		       "pager, in the VFS protocol and in ext_server's own, was "
-		       "no routine of that port's, MIG_BAD_ID both, and "
-		       "ext_server answers after them (#714)\n",
+		printf("mount_test: [41] a stat and a truncate of fid %llu sent "
+		       "to the file's pager, and a stat in ext_server's own "
+		       "protocol, were no routine of that port's, MIG_BAD_ID "
+		       "each, and ext_server answers after them (#714)\n",
 		       (unsigned long long)file);
 	else
 		printf("mount_test: [41] WRONG — a stat of fid %llu sent to the "
-		       "file's pager: VFS %d and ext2 %d, where each must be "
-		       "MIG_BAD_ID (%d); the map %d; ext_server %s (#714)\n",
-		       (unsigned long long)file, kvfs, kext2, MIG_BAD_ID, kmap,
+		       "file's pager: VFS %d and ext2 %d, and a truncate %d, "
+		       "where each must be MIG_BAD_ID (%d); the map %d; "
+		       "ext_server %s (#714)\n", (unsigned long long)file, kvfs,
+		       kext2, ktrunc, MIG_BAD_ID, kmap,
 		       alive ? "answers" : "does not answer");
 }
 
@@ -1620,7 +1626,7 @@ mt_client_input_arms(mach_port_t root, int have_root)
 		 * from a map of it.
 		 */
 		kmap = fs_mmap(root, file, MT714_PROT, 0, &pager);
-		mt714_pager_arm(root, pager, kmap, file);
+		mt714_pager_arm(root, pager, kmap, file, size);
 	}
 	if (MACH_PORT_VALID(pager))
 		(void)mach_port_deallocate(mach_task_self(), pager);
