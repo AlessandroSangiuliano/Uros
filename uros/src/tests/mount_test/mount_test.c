@@ -99,6 +99,21 @@
  * [38] a read and a write at offset 2^44, past the 4 GiB the backend takes,
  * which both paths must refuse.  Each asks after that ext_server still
  * answers.
+ *
+ * ── What ext_server's Mach path takes from a client (#714) ──
+ *
+ * A VFS request names its mount by the port it is sent to, whose protected
+ * payload is the mount's slot, and a file's pager listens in the same port
+ * set.  [39] is [37] on the Mach path: a read, a write and a close naming this
+ * task's fid with bit 32 set must each be no handle -- the write on a
+ * directory, so that the directory's own refusal tells a handle that reached
+ * it -- and the fid itself reads after them.  [40] a read at offset 1 of
+ * 0xFFFFFFFF bytes, whose end is past 32 bits, must answer the file's bytes
+ * from offset 1, as many as a read of exactly those.  [41] a stat sent to a
+ * file's pager instead of its mount, in the VFS protocol and in ext_server's
+ * own, must be no routine of that port's, MIG_BAD_ID, and ext_server must
+ * answer after them.  [41] is last: where a request is taken on any port, it
+ * is the one that kills ext_server.
  */
 
 #include <mach.h>
@@ -127,10 +142,11 @@
 #include "flipc2_endpoint.h"		/* flipc2_endpoint_connect_rpc(): [28] */
 #include "exec.h"			/* exec_load(): [32] */
 #include "exec_types.h"			/* EXEC_OK, EXEC_ERR_NOT_FOUND: [32] */
+#include "ext2fs_server.h"		/* ext2_stat(): [41] */
 #include "mount_test.h"
 
 #define	MT_PREFIX	"/mount_test"
-#define	MT_ARMS		38
+#define	MT_ARMS		41
 #define	MT_WAIT_STEPS	1200		/* x 100 ms: "/" has 120 s to appear */
 
 /* #574: what `mount_test die' checks in and dies with, and the word it waits
@@ -1435,6 +1451,190 @@ mt_flipc_bounds_arms(mach_port_t root, int have_root)
 					 MACH_PORT_RIGHT_RECEIVE, -1);
 }
 
+/*
+ * [39] to [41] (#714): what ext_server's Mach path takes from a client, asked
+ * of "/".  See the top of this file.
+ */
+#define	MT714_PAST(h)	((1ULL << 32) + (h))	/* bit 32 over a handle */
+#define	MT714_ALL	0xFFFFFFFFu		/* a count ending past 2^32 */
+#define	MT714_PROT	1u			/* fs_mmap's: hints, vfs_mmap */
+
+/*
+ * [41] A stat of `file' sent to the file's pager instead of its mount, in the
+ * VFS protocol and in ext_server's own: no routine of that port's.
+ */
+static void
+mt714_pager_arm(mach_port_t root, mach_port_t pager, kern_return_t kmap,
+		vfs_u64_t file)
+{
+	vfs_stat_t	st;
+	natural_t	size = 0;
+	kern_return_t	kvfs = KERN_FAILURE, kext2 = KERN_FAILURE;
+	int		ok, alive;
+
+	if (kmap == KERN_SUCCESS && MACH_PORT_VALID(pager)) {
+		kvfs = fs_fstat(pager, file, &st);
+		kext2 = ext2_stat(pager, (natural_t)file, &size);
+	}
+	alive = mt715_alive(root);
+	ok = kmap == KERN_SUCCESS && kvfs == MIG_BAD_ID &&
+	     kext2 == MIG_BAD_ID && alive;
+	mt_result(ok);
+	if (ok)
+		printf("mount_test: [41] a stat of fid %llu sent to the file's "
+		       "pager, in the VFS protocol and in ext_server's own, was "
+		       "no routine of that port's, MIG_BAD_ID both, and "
+		       "ext_server answers after them (#714)\n",
+		       (unsigned long long)file);
+	else
+		printf("mount_test: [41] WRONG — a stat of fid %llu sent to the "
+		       "file's pager: VFS %d and ext2 %d, where each must be "
+		       "MIG_BAD_ID (%d); the map %d; ext_server %s (#714)\n",
+		       (unsigned long long)file, kvfs, kext2, MIG_BAD_ID, kmap,
+		       alive ? "answers" : "does not answer");
+}
+
+static void
+mt_client_input_arms(mach_port_t root, int have_root)
+{
+	mach_port_t		token = MACH_PORT_NULL, pager = MACH_PORT_NULL;
+	vfs_u64_t		dir = 0, file = 0, own = 0;
+	vfs_u32_t		type = 0, wrote = 0;
+	vfs_stat_t		st;
+	kern_return_t		kr = KERN_FAILURE, kd = KERN_FAILURE;
+	kern_return_t		kf = KERN_FAILURE, ko = KERN_FAILURE;
+	kern_return_t		ks = KERN_FAILURE, kmap = KERN_FAILURE;
+	kern_return_t		kread, kwrite, kclose, kself, kall, kpart;
+	pointer_t		data = 0, part = 0;
+	mach_msg_type_number_t	n = 0, alln = 0, partn = 0;
+	uint64_t		size = 0;
+	char			byte = 'x';
+	int			ok, same, i;
+
+	if (!have_root) {
+		for (i = 39; i <= 41; i++) {
+			printf("mount_test: [%d] WRONG — not asked: no \"/\"\n", i);
+			mt_result(0);
+		}
+		return;
+	}
+	kr = mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE,
+				&token);
+	if (kr == KERN_SUCCESS) {
+		kd = fs_open(root, token, MT715_DIR, VFS_O_RDONLY, 0, &dir,
+			     &type);
+		kf = fs_open(root, token, MT715_FILE, VFS_O_RDONLY, 0, &file,
+			     &type);
+		ko = fs_open(root, token, MT715_FILE, VFS_O_RDONLY, 0, &own,
+			     &type);
+	}
+	if (kf == KERN_SUCCESS)
+		ks = fs_fstat(root, file, &st);
+	if (ks == KERN_SUCCESS)
+		size = st.st_size;
+	if (kd != KERN_SUCCESS || kf != KERN_SUCCESS || ko != KERN_SUCCESS ||
+	    size <= 64) {
+		for (i = 39; i <= 41; i++) {
+			printf("mount_test: [%d] WRONG — not asked: the opens of "
+			       MT715_DIR " %d and of " MT715_FILE " %d and %d, "
+			       "its stat %d, %llu bytes\n", i, kd, kf, ko, ks,
+			       (unsigned long long)size);
+			mt_result(0);
+		}
+	} else {
+		/*
+		 * [39] A handle at its full width on the Mach path, as [37]
+		 * asks it of FLIPC.  `own' is a fid of this arm's alone: a
+		 * close that reached it closes no fid the next arms read.
+		 */
+		kread = fs_read(root, MT714_PAST(own), 0, 64, &data, &n);
+		if (kread == KERN_SUCCESS)
+			(void)vm_deallocate(mach_task_self(), data, n);
+		kwrite = fs_write(root, MT714_PAST(dir), 0, (pointer_t)&byte, 1,
+				  &wrote);
+		kclose = fs_close(root, MT714_PAST(own));
+		n = 0;
+		kself = fs_read(root, own, 0, 64, &data, &n);
+		if (kself == KERN_SUCCESS)
+			(void)vm_deallocate(mach_task_self(), data, n);
+		ok = kread == KERN_INVALID_ARGUMENT &&
+		     kwrite == KERN_INVALID_ARGUMENT &&
+		     kclose == KERN_INVALID_ARGUMENT && kself == KERN_SUCCESS &&
+		     n == 64 && mt715_alive(root);
+		mt_result(ok);
+		if (ok)
+			printf("mount_test: [39] a read, a write and a close naming "
+			       "handle 0x%llx, fid %llu with bit 32 set, were each "
+			       "refused KERN_INVALID_ARGUMENT on the Mach path, and "
+			       "fid %llu read 64 bytes after them (#714)\n",
+			       (unsigned long long)MT714_PAST(own),
+			       (unsigned long long)own, (unsigned long long)own);
+		else
+			printf("mount_test: [39] WRONG — a read, a write and a "
+			       "close naming fid %llu with bit 32 set: %d, %d and "
+			       "%d, where each must be KERN_INVALID_ARGUMENT (%d); "
+			       "fid %llu itself after them: %d, %u bytes; "
+			       "ext_server %s (#714)\n", (unsigned long long)own,
+			       kread, kwrite, kclose, KERN_INVALID_ARGUMENT,
+			       (unsigned long long)own, kself, (unsigned)n,
+			       mt715_alive(root) ? "answers" : "does not answer");
+
+		/*
+		 * [40] A read whose end is past 2^32: offset 1, 0xFFFFFFFF
+		 * bytes.  It must answer the file's bytes from offset 1, as
+		 * many as a read of exactly those, and the same.
+		 */
+		kall = fs_read(root, file, 1, MT714_ALL, &data, &alln);
+		kpart = fs_read(root, file, 1, (vfs_u32_t)(size - 1), &part,
+				&partn);
+		same = kall == KERN_SUCCESS && kpart == KERN_SUCCESS &&
+		       alln == size - 1 && partn == size - 1 &&
+		       memcmp((void *)data, (void *)part, partn) == 0;
+		if (kall == KERN_SUCCESS)
+			(void)vm_deallocate(mach_task_self(), data, alln);
+		if (kpart == KERN_SUCCESS)
+			(void)vm_deallocate(mach_task_self(), part, partn);
+		ok = same && mt715_alive(root);
+		mt_result(ok);
+		if (ok)
+			printf("mount_test: [40] a read at offset 1 of 0x%x bytes "
+			       "of a file of %llu answered its %llu bytes from 1, "
+			       "the ones a read of exactly those answers (#714)\n",
+			       MT714_ALL, (unsigned long long)size,
+			       (unsigned long long)(size - 1));
+		else
+			printf("mount_test: [40] WRONG — a read at offset 1 of 0x%x "
+			       "bytes of a file of %llu: %d, %u bytes, where it must "
+			       "be the %llu from 1 that a read of exactly those "
+			       "answers (%d, %u bytes)%s; ext_server %s (#714)\n",
+			       MT714_ALL, (unsigned long long)size, kall,
+			       (unsigned)alln, (unsigned long long)(size - 1),
+			       kpart, (unsigned)partn,
+			       kall == KERN_SUCCESS && alln == size - 1 ?
+			       ", and other bytes" : "",
+			       mt715_alive(root) ? "answers" : "does not answer");
+
+		/*
+		 * [41] Last: where a request is taken on any port, this is
+		 * the one that kills ext_server.  The pager is the file's,
+		 * from a map of it.
+		 */
+		kmap = fs_mmap(root, file, MT714_PROT, 0, &pager);
+		mt714_pager_arm(root, pager, kmap, file);
+	}
+	if (MACH_PORT_VALID(pager))
+		(void)mach_port_deallocate(mach_task_self(), pager);
+	if (kd == KERN_SUCCESS)
+		(void)fs_close(root, dir);
+	if (kf == KERN_SUCCESS)
+		(void)fs_close(root, file);
+	if (ko == KERN_SUCCESS)
+		(void)fs_close(root, own);
+	if (MACH_PORT_VALID(token))
+		(void)mach_port_mod_refs(mach_task_self(), token,
+					 MACH_PORT_RIGHT_RECEIVE, -1);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -2121,6 +2321,7 @@ main(int argc, char **argv)
 	mt_notify_arm(mine, sig, tok_blob, (mach_msg_type_number_t)sizeof tok,
 		      have_tok, root, have_root);		/* [33], #964 */
 	mt_flipc_bounds_arms(root, have_root);		/* [34] to [38], #715 */
+	mt_client_input_arms(root, have_root);		/* [39] to [41], #714 */
 
 	if (have_root)
 		(void)mach_port_deallocate(mach_task_self(), root);
