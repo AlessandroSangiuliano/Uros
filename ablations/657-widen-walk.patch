@@ -5,11 +5,11 @@ Run: --entry 35 600 -smp 4
 Premise: none -- its hold is on the path every time the test drives it, and nothing a boot does can skip it: the test's own lines, which the harness asks for, say the path was driven
 
 diff --git a/uros/src/mach_kernel/x86_64/cpu/census_test.c b/uros/src/mach_kernel/x86_64/cpu/census_test.c
-index c3b7b9d2..08223f06 100644
+index 63cb609ea..613d9aa92 100644
 --- a/uros/src/mach_kernel/x86_64/cpu/census_test.c
 +++ b/uros/src/mach_kernel/x86_64/cpu/census_test.c
-@@ -33,6 +33,8 @@
- #define	CENSUS_TEST_VICTIMS	24
+@@ -44,6 +44,8 @@
+ #define	CENSUS_TEST_SLEEPERS	4	/* on census_test_mutex (#1066) */
  #define	CENSUS_TEST_WAIT_S	10
  
 +extern boolean_t	zfree_clear;	/* kern/zalloc.c, MACH_ASSERT */
@@ -17,7 +17,7 @@ index c3b7b9d2..08223f06 100644
  static int		census_test_event;	/* the victims sleep on it */
  static volatile uint32_t census_test_waiting;	/* victims asleep, or about to be */
  static volatile uint32_t census_test_ending;	/* victims woken and ending */
-@@ -95,11 +97,19 @@ census_test(void)
+@@ -161,12 +163,20 @@ census_test(void)
  		return;
  	}
  
@@ -29,19 +29,20 @@ index c3b7b9d2..08223f06 100644
 +	zfree_clear = TRUE;
 +
  	printf("census_test: starting: %u threads asleep, woken now while "
- 	       "processor %d walks the census (#657)\n", CENSUS_TEST_VICTIMS,
- 	       me);
+ 	       "processor %d walks the census, and %u asleep on a mutex it "
+ 	       "holds (#657, #1066)\n", CENSUS_TEST_VICTIMS, me,
+ 	       CENSUS_TEST_SLEEPERS);
  	thread_wakeup((event_t) &census_test_event);
- 	n = quiet_census_walk(&had, &unreadable);
+ 	n = quiet_census_walk(&had, &unreadable, &census_test_mutex, &watched);
 +	zfree_clear = FALSE;	/* ablations/657-widen-walk.patch: the walk only */
  	ended = census_test_ending;
- 	thread_bind(current_thread(), PROCESSOR_NULL);
+ 	census_test_release();
  
 diff --git a/uros/src/mach_kernel/x86_64/cpu/quiet_census.c b/uros/src/mach_kernel/x86_64/cpu/quiet_census.c
-index 3d48a0a2..b2cff163 100644
+index 1debdc5d7..69fe2e4da 100644
 --- a/uros/src/mach_kernel/x86_64/cpu/quiet_census.c
 +++ b/uros/src/mach_kernel/x86_64/cpu/quiet_census.c
-@@ -263,6 +263,8 @@ census_state(int state)
+@@ -268,6 +268,8 @@ census_state(int state)
   */
  static unsigned int	census_unreadable;	/* pointers skipped, since boot */
  
@@ -50,9 +51,9 @@ index 3d48a0a2..b2cff163 100644
  static boolean_t
  census_readable(const void *p, size_t len)
  {
-@@ -370,6 +372,13 @@ census_threads(void)
- 		int		walk = 0;
+@@ -412,6 +414,13 @@ census_threads(void)
  		thread_act_t	ta;
+ 		event_t		ev;
  
 +		/*
 +		 * ablations/657-widen-walk.patch: each thread held between
