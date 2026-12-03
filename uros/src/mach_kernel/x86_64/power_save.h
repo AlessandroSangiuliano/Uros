@@ -98,6 +98,9 @@ struct machine_idle_counts {
 
 #define	MACHINE_IDLE_WAKE_COUNTS	1
 void		machine_idle_wake_counts(struct machine_idle_counts *c);
+/* One processor's share: its wakeups as the waker, and its own waits. */
+void		machine_idle_wake_counts_cpu(int cpu,
+					     struct machine_idle_counts *c);
 
 #endif	/* __ASSEMBLER__ */
 

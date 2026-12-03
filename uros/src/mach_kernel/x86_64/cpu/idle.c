@@ -679,16 +679,38 @@ machine_idle_state(int cpu)
 void
 machine_idle_wake_counts(struct machine_idle_counts *c)
 {
-	int	cpu;
+	struct machine_idle_counts	one;
+	int				cpu;
 
 	*c = (struct machine_idle_counts){ 0 };
 	for (cpu = 0; cpu < NCPUS; cpu++) {
-		c->knocks += idle_wakes[cpu].knocks;
-		c->polling += idle_wakes[cpu].polling;
-		c->mwait += idle_wakes[cpu].mwait;
-		c->running += idle_wakes[cpu].running;
-		c->own += idle_wakes[cpu].own;
-		c->halts += idle_state[cpu].naps;
-		c->mwaits += idle_state[cpu].mwaits;
+		machine_idle_wake_counts_cpu(cpu, &one);
+		c->knocks += one.knocks;
+		c->polling += one.polling;
+		c->mwait += one.mwait;
+		c->running += one.running;
+		c->own += one.own;
+		c->halts += one.halts;
+		c->mwaits += one.mwaits;
 	}
+}
+
+/*
+ * #738: one processor's share -- what its wakeups found, as the waker, and its
+ * own waits -- for a test that wakes from one processor and has to know what
+ * that wake found, whatever the others are doing meanwhile.
+ */
+void
+machine_idle_wake_counts_cpu(int cpu, struct machine_idle_counts *c)
+{
+	*c = (struct machine_idle_counts){ 0 };
+	if (cpu < 0 || cpu >= NCPUS)
+		return;
+	c->knocks = idle_wakes[cpu].knocks;
+	c->polling = idle_wakes[cpu].polling;
+	c->mwait = idle_wakes[cpu].mwait;
+	c->running = idle_wakes[cpu].running;
+	c->own = idle_wakes[cpu].own;
+	c->halts = idle_state[cpu].naps;
+	c->mwaits = idle_state[cpu].mwaits;
 }
