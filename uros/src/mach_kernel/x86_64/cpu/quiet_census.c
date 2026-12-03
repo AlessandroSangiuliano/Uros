@@ -54,6 +54,7 @@
 #include <cpu/quiet_census.h>
 #include <cpu/percpu.h>	/* #599: returns to ring 3, all processors */
 #include <ddb/cons_cost.h>	/* #567: the console's counts, with each report */
+#include <power_save.h>		/* #738: machine_idle_wake_counts() */
 
 /*
  * How long "quiet" is.
@@ -839,6 +840,32 @@ quiet_frame_returns_so_far(int periodic)
 	       " -- SYSRET taken");
 }
 
+/*
+ * #738: what the wakeups of idle processors found since boot -- a halted
+ * processor, knocked with an IPI; one still polling, which the store alone
+ * woke; or the waker's own -- and how many times the processors halted
+ * (x86_64/cpu/idle.c).  ipc_bench says the same through
+ * host_info(HOST_IDLE_WAKE_INFO), but of its own run, in a bundle of its own:
+ * the full bundle's run ends at cow_test's verdict, and an ipc_bench appended
+ * after it is cut off where it stands (servers/bootstrap/CMakeLists.txt,
+ * UROS_BUNDLE_IPC_BENCH).  So these reports are what counts a whole suite's
+ * wakes, up to the last of them.  With each report as the machine goes idle,
+ * for the reason quiet_stacks_so_far() gives.
+ */
+static void
+quiet_idle_wakes_so_far(int periodic)
+{
+	uint64_t	knocks, awake, own, naps;
+
+	machine_idle_wake_counts(&knocks, &awake, &own, &naps);
+	printf_log_only_if(periodic,
+	       "quiet_census: idle wakes so far: %llu by an IPI to a halted "
+	       "processor, %llu found it polling, %llu the waker's own; %llu "
+	       "halt(s) (#738)\n",
+	       (unsigned long long) knocks, (unsigned long long) awake,
+	       (unsigned long long) own, (unsigned long long) naps);
+}
+
 static void
 quiet_handoff_so_far(int periodic)
 {
@@ -965,6 +992,7 @@ quiet_census_pass(int mycpu)
 		quiet_fpu_areas_so_far(1);
 		quiet_frame_returns_so_far(1);
 		quiet_handoff_so_far(1);
+		quiet_idle_wakes_so_far(1);
 	}
 
 	if (quiet_passes < QUIET_PASSES)
