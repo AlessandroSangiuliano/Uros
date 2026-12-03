@@ -1,0 +1,26 @@
+Kind: ablation
+Issue: #895
+Takes out: ps2.so letting the port go when its subscription ends -- kbd_unsubscribe says it did and keeps sending to it, so the keys sent after the revocation reach input_test though the core ended the subscription
+Script: scripts/ps2-input-x86_64.py
+Script: --revoke
+Script: kbd
+Script: --rounds
+Script: 5
+Expect: ps2-input-x86_64: WRONG -- after the keyboard's revocation [0-9]+ key events came, where none may
+Note: the arms' build must have UROS_BUNDLE_PS2: UROS_ABLATE_REF_BUILD=<tree>/uros/build-x86_64-ps2.
+
+diff --git a/uros/src/servers/char_server/modules/ps2.c b/uros/src/servers/char_server/modules/ps2.c
+index 1c44f7d3..01524fd8 100644
+--- a/uros/src/servers/char_server/modules/ps2.c
++++ b/uros/src/servers/char_server/modules/ps2.c
+@@ -716,9 +716,7 @@ ps2_kbd_unsubscribe(void *priv, mach_port_t notify_port)
+ 
+ 	for (i = 0; i < p->n_subscribers; i++) {
+ 		if (p->subscribers[i] == notify_port) {
+-			(void)mach_port_deallocate(mach_task_self(), notify_port);
+-			p->subscribers[i] = MACH_PORT_NULL;
+-			return 0;
++			return 0;	/* the port kept, the subscription said ended */
+ 		}
+ 	}
+ 	return -1;

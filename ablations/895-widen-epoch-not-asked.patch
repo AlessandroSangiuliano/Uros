@@ -1,0 +1,25 @@
+Kind: widen
+Issue: #895
+Holds open: a subscription the epoch does not end -- char_server asks no epoch before a message, so what ends it is cap_server's notice, its tokens asked at once.  On a good tree the notice does, and says so
+Premise: char_server: \[widen\] the kernel's epoch is not asked before a message
+Premise: char_server: the keyboard subscription of port 0x[0-9a-f]+ to device [0-9]+ ended on cap_server's notice
+Note: the arms' build must have UROS_BUNDLE_PS2: UROS_ABLATE_REF_BUILD=<tree>/uros/build-x86_64-ps2.
+
+diff --git a/uros/src/servers/char_server/core.c b/uros/src/servers/char_server/core.c
+index 6cc7ceca..962cb0bb 100644
+--- a/uros/src/servers/char_server/core.c
++++ b/uros/src/servers/char_server/core.c
+@@ -379,6 +379,13 @@ char_core_subs_check(void)
+ 	uint32_t now;
+ 	unsigned int i;
+ 
++	static int said;
++
++	/* widen 895-widen-epoch-not-asked: the notice alone ends them */
++	if (n_subs != 0 && !said++)
++		printf("char_server: [widen] the kernel's epoch is not "
++		       "asked before a message (#895)\n");
++	return;
+ 	if (n_subs == 0)
+ 		return;
+ 	if (subs_timed < SUBS_TIMED)

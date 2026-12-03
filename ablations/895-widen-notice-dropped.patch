@@ -1,0 +1,27 @@
+Kind: widen
+Issue: #895
+Holds open: a revocation whose notice never came -- char_server acts on no cap_revoke_notify, as when cap_server's notice is missed (#744), so what ends the subscription is the epoch asked before each message.  On a good tree it does, and says so
+Premise: char_server: \[widen\] cap_server's notice of a revocation not acted on
+Premise: char_server: the keyboard subscription of port 0x[0-9a-f]+ to device [0-9]+ ended at a message, the epoch moved
+Note: the arms' build must have UROS_BUNDLE_PS2: UROS_ABLATE_REF_BUILD=<tree>/uros/build-x86_64-ps2.
+
+diff --git a/uros/src/servers/char_server/main.c b/uros/src/servers/char_server/main.c
+index 3d5655e9..43b1e8e2 100644
+--- a/uros/src/servers/char_server/main.c
++++ b/uros/src/servers/char_server/main.c
+@@ -64,8 +64,14 @@ static mach_port_t char_cap_revoke_port;
+ kern_return_t
+ cap_revoke_notify(mach_port_t notify_port, uint64_t cap_id)
+ {
++	static int said;
++
++	/* widen 895-widen-notice-dropped: the notice as if it never came */
+ 	(void)notify_port;
+-	char_core_subs_notice(cap_id);
++	(void)cap_id;
++	if (!said++)
++		printf("char_server: [widen] cap_server's notice of a "
++		       "revocation not acted on (#895)\n");
+ 	return KERN_SUCCESS;
+ }
+ 

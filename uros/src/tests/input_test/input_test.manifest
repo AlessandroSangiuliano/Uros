@@ -3,12 +3,13 @@
 #
 # char_server checks a capability on every subscription: kbd_subscribe asks
 # CHAR_CAP_KBD_READ (1<<0) of a keyboard, mouse_subscribe CHAR_CAP_MOUSE_READ
-# (1<<4) of a mouse, both under RESOURCE_SERIAL (7).  `any' for char_test's
-# reason: the ids are given in the order the modules attach, and the test asks
-# char_server which device is which.
+# (1<<4) of a mouse, and tty_subscribe CHAR_CAP_TTY_RW (1<<1) of a tty (#895),
+# all under RESOURCE_SERIAL (7).  `any' for char_test's reason: the ids are
+# given in the order the modules attach, and the test asks char_server which
+# device is which.
 
 name input_test
 
-required 7 any 0x11
+required 7 any 0x13
 
 # No `delegatable' lines: this task hands nothing on.

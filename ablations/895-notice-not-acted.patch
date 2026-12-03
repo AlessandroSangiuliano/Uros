@@ -1,0 +1,25 @@
+Kind: ablation
+Issue: #895
+Over: 895-widen-epoch-not-asked.patch
+Takes out: cap_server's notice acted on -- with the epoch not asked as well, nothing ends a subscription whose capability was revoked, and the keys sent after it reach input_test
+Script: scripts/ps2-input-x86_64.py
+Script: --revoke
+Script: kbd
+Script: --rounds
+Script: 5
+Expect: ps2-input-x86_64: WRONG -- after the keyboard's revocation [0-9]+ key events came, where none may
+Note: the arms' build must have UROS_BUNDLE_PS2: UROS_ABLATE_REF_BUILD=<tree>/uros/build-x86_64-ps2.
+
+diff --git a/uros/src/servers/char_server/main.c b/uros/src/servers/char_server/main.c
+index 3d5655e9..79c952b8 100644
+--- a/uros/src/servers/char_server/main.c
++++ b/uros/src/servers/char_server/main.c
+@@ -65,7 +65,7 @@ kern_return_t
+ cap_revoke_notify(mach_port_t notify_port, uint64_t cap_id)
+ {
+ 	(void)notify_port;
+-	char_core_subs_notice(cap_id);
++	(void)cap_id;
+ 	return KERN_SUCCESS;
+ }
+ 

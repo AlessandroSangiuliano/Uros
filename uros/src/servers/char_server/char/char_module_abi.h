@@ -27,7 +27,7 @@
 #include <mach/message.h>
 #include <char/char_types.h>
 
-#define CHAR_MODULE_ABI_VERSION		4u	/* tty_write says what it took (#1032) */
+#define CHAR_MODULE_ABI_VERSION		5u	/* a subscription can end (#895) */
 
 /* ============================================================
  * Forward decls — module instance state is opaque to char_server
@@ -95,6 +95,16 @@ typedef struct char_module_ops {
 	 * derive press/release edges — the hardware reports state on
 	 * every packet, not events. */
 	int		(*mouse_subscribe)(void *priv, mach_port_t notify_port);
+
+	/* Unsubscribe (#895), one for each subscribe above: the module lets
+	 * go of its right to `notify_port' and sends it nothing more.  0 when
+	 * it held the port, -1 when it did not -- it may have let a dead one
+	 * go itself.  char_server's core calls these when the capability a
+	 * subscription was granted on no longer verifies, and only from the
+	 * dispatch thread, which is the one that sends. */
+	int		(*kbd_unsubscribe)(void *priv, mach_port_t notify_port);
+	int		(*tty_unsubscribe)(void *priv, mach_port_t notify_port);
+	int		(*mouse_unsubscribe)(void *priv, mach_port_t notify_port);
 } char_module_ops_t;
 
 /* msgh_id used for the data-available wake-up sent by a TTY module

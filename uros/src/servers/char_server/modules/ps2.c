@@ -678,13 +678,50 @@ static int
 ps2_kbd_subscribe(void *priv, mach_port_t notify_port)
 {
 	struct ps2_priv *p = priv;
+	unsigned int i, slot = PS2_MAX_SUBSCRIBERS;
 
-	if (p->n_subscribers >= PS2_MAX_SUBSCRIBERS)
-		return -1;
-	p->subscribers[p->n_subscribers++] = notify_port;
+	/*
+	 * #895: as uart.so's and console.so's since #583 -- a freed slot is
+	 * taken again, and a port already subscribed is not added twice.  An
+	 * ended subscription frees its slot, and appending alone would run
+	 * out of them.
+	 */
+	for (i = 0; i < p->n_subscribers; i++) {
+		if (p->subscribers[i] == notify_port) {
+			/* the same port again: the right it brought is one too many */
+			(void)mach_port_deallocate(mach_task_self(), notify_port);
+			return 0;
+		}
+		if (p->subscribers[i] == MACH_PORT_NULL &&
+		    slot == PS2_MAX_SUBSCRIBERS)
+			slot = i;
+	}
+	if (slot == PS2_MAX_SUBSCRIBERS) {
+		if (p->n_subscribers >= PS2_MAX_SUBSCRIBERS)
+			return -1;
+		slot = p->n_subscribers++;
+	}
+	p->subscribers[slot] = notify_port;
 	printf("ps2: subscriber added (port=0x%x, total=%u)\n",
 	       (unsigned)notify_port, p->n_subscribers);
 	return 0;
+}
+
+/* #895: char_server's core ends a subscription whose capability is gone. */
+static int
+ps2_kbd_unsubscribe(void *priv, mach_port_t notify_port)
+{
+	struct ps2_priv *p = priv;
+	unsigned int i;
+
+	for (i = 0; i < p->n_subscribers; i++) {
+		if (p->subscribers[i] == notify_port) {
+			(void)mach_port_deallocate(mach_task_self(), notify_port);
+			p->subscribers[i] = MACH_PORT_NULL;
+			return 0;
+		}
+	}
+	return -1;
 }
 
 const char_module_ops_t ps2_module_ops = {
@@ -701,4 +738,7 @@ const char_module_ops_t ps2_module_ops = {
 	.tty_set_attr   = NULL,
 	.tty_subscribe  = NULL,
 	.mouse_subscribe = NULL,
+	.kbd_unsubscribe = ps2_kbd_unsubscribe,
+	.tty_unsubscribe = NULL,
+	.mouse_unsubscribe = NULL,
 };
