@@ -3481,12 +3481,14 @@ arm_fifty_four_create_on_a_dying_task(void)
 		}
 	}
 
+	/* #802: two lines, neither past the console's 256 bytes. */
 	printf("act_test: [54] %d tasks terminated while a thread made and "
 	       "unmade threads in each (%u made, %u met the task gone after "
-	       "the thread was attached) and another read its thread times "
-	       "(%u read), every other child's name destroyed right after, "
-	       "and the kernel came through (#935, #940)\n",
-	       ARM54_ROUNDS, arm54_made, arm54_late, arm54_asked);
+	       "the thread was attached)\n",
+	       ARM54_ROUNDS, arm54_made, arm54_late);
+	printf("act_test: [54] and another read its thread times (%u read), "
+	       "every other child's name destroyed right after, and the "
+	       "kernel came through (#935, #940)\n", arm54_asked);
 	return 1;
 }
 
@@ -4591,13 +4593,15 @@ arm_fifty_eight_task_name(void)
 	if (!ok)
 		return 0;
 	(void) arm58_get(me, got);
+	/* #802: three lines, none near the console's 256 bytes. */
 	printf("act_test: [58] this task was named \"%s\" and read back so, a "
 	       "child made after it was born with no name and took \"%s\" "
-	       "through its port; 32 characters, a tab and DEL were refused "
-	       "and 40 refused by the stub, each leaving the name as it was; "
-	       "31 characters and a name without its terminator were taken "
-	       "whole, and an empty name took it away (\"%s\" now) (#963)\n",
-	       ARM58_NAME, ARM58_CHILD, got);
+	       "through its port\n", ARM58_NAME, ARM58_CHILD);
+	printf("act_test: [58] and 32 characters, a tab and DEL were refused "
+	       "and 40 refused by the stub, each leaving the name as it was\n");
+	printf("act_test: [58] and 31 characters and a name without its "
+	       "terminator were taken whole, and an empty name took it away "
+	       "(\"%s\" now) (#963)\n", got);
 	return 1;
 }
 
@@ -4887,16 +4891,18 @@ arm_twenty_three_float_state_is_what_the_thread_finds(void)
 	    kr_go != KERN_SUCCESS || !arm23_looked ||
 	    arm23_xmm0[0] != ARM23_XMM0_LO || arm23_xmm0[1] != ARM23_XMM0_HI ||
 	    arm23_mxcsr != ARM23_MXCSR) {
+		/* #802: two lines, neither past the console's 256 bytes. */
 		printf("act_test: [23] a new thread's state: x87 control 0x%x, "
 		       "tag byte 0x%x, MXCSR 0x%x; an MXCSR with 0x%x set, "
 		       "outside the mask 0x%x, answered 0x%x and left the state "
-		       "%s; XMM0 0x%016llx%016llx and MXCSR 0x%x written answered "
-		       "0x%x, 0x%x, 0x%x, and the thread %s XMM0 "
-		       "0x%016llx%016llx and MXCSR 0x%x — WRONG, written is "
-		       "refused or found (#786)\n",
+		       "%s\n",
 		       *(uint16_t *) (first.fx_image + 0), first.fx_image[4],
 		       *(uint32_t *) (first.fx_image + 24), bit, mask, kr_bad,
-		       unchanged ? "as it was" : "CHANGED",
+		       unchanged ? "as it was" : "CHANGED");
+		printf("act_test: [23] XMM0 0x%016llx%016llx and MXCSR 0x%x "
+		       "written answered 0x%x, 0x%x, 0x%x, and the thread %s "
+		       "XMM0 0x%016llx%016llx and MXCSR 0x%x — WRONG, written "
+		       "is refused or found (#786)\n",
 		       (unsigned long long) ARM23_XMM0_HI,
 		       (unsigned long long) ARM23_XMM0_LO, ARM23_MXCSR,
 		       kr_good, kr_regs, kr_go,
@@ -4905,13 +4911,15 @@ arm_twenty_three_float_state_is_what_the_thread_finds(void)
 		       (unsigned long long) arm23_xmm0[0], arm23_mxcsr);
 		return 0;
 	}
+	/* #802: two lines, neither past the console's 256 bytes. */
 	printf("act_test: [23] a new thread's state read back as the initial "
 	       "one, x87 control 0x%x, tag byte 0x%x, MXCSR 0x%x; an MXCSR "
 	       "with 0x%x set, outside the mask 0x%x, refused with 0x%x and "
-	       "nothing changed; XMM0 0x%016llx%016llx and MXCSR 0x%x written, "
-	       "and the thread found both (#786)\n",
+	       "nothing changed\n",
 	       *(uint16_t *) (first.fx_image + 0), first.fx_image[4],
-	       *(uint32_t *) (first.fx_image + 24), bit, mask, kr_bad,
+	       *(uint32_t *) (first.fx_image + 24), bit, mask, kr_bad);
+	printf("act_test: [23] XMM0 0x%016llx%016llx and MXCSR 0x%x written, "
+	       "and the thread found both (#786)\n",
 	       (unsigned long long) arm23_xmm0[1],
 	       (unsigned long long) arm23_xmm0[0], arm23_mxcsr);
 	return 1;
@@ -5297,24 +5305,28 @@ arm_twenty_two_processor_ports_are_privileged(void)
 		    n == 0 || kr_info != KERN_SUCCESS || answered != n ||
 		    ints != answered * PROCESSOR_CPU_LOAD_INFO_COUNT ||
 		    in_default != n || kr_exit != KERN_NOT_SUPPORTED) {
+			/* #802: two lines, neither past 256 bytes. */
 			printf("act_test: [22] host_processors answered the name "
 			       "port 0x%x and the privileged one 0x%x, %u "
 			       "processors; host_processor_info 0x%x, %u "
-			       "processors in %u ints; %u in the default set; "
+			       "processors in %u ints\n",
+			       kr_name, kr_priv, (unsigned) n, kr_info,
+			       (unsigned) answered, (unsigned) ints);
+			printf("act_test: [22] %u in the default set; "
 			       "processor_exit 0x%x — WRONG, a processor's port "
 			       "is the privileged host port's to give (#786)\n",
-			       kr_name, kr_priv, (unsigned) n, kr_info,
-			       (unsigned) answered, (unsigned) ints, in_default,
-			       kr_exit);
+			       in_default, kr_exit);
 			passed = 0;
 		} else {
+			/* #802: two lines, neither past 256 bytes. */
 			printf("act_test: [22] host_processors refused the name "
 			       "port with 0x%x and gave the privileged one %u "
-			       "processors, every one in the default set; "
-			       "host_processor_info answered the name port %u "
-			       "processors in %u ints; processor_exit of the last "
-			       "one refused with 0x%x, and the machine runs on "
-			       "(#786)\n", kr_name, (unsigned) n,
+			       "processors, every one in the default set\n",
+			       kr_name, (unsigned) n);
+			printf("act_test: [22] host_processor_info answered the "
+			       "name port %u processors in %u ints; processor_exit "
+			       "of the last one refused with 0x%x, and the machine "
+			       "runs on (#786)\n",
 			       (unsigned) answered, (unsigned) ints, kr_exit);
 			passed = 1;
 		}

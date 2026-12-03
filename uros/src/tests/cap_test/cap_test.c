@@ -1194,24 +1194,28 @@ a_lifetime_is_kept(void)
       && ckr == KERN_SUCCESS && child.expires == t.expires
       && trap1 == CAP_ERR_EXPIRED && rpc1 == CAP_ERR_EXPIRED
       && ctrap1 == CAP_ERR_EXPIRED && crpc1 == CAP_ERR_EXPIRED;
+    /* #802: two lines each way, neither past the console's 256 bytes. */
     if (ok) {
         printf("cap_test: [50] a capability asked for with %u ms verified at "
                "once, its deadline written %llu ms after the request, and once "
-               "past it was refused as expired by the trap and by cap_server; "
-               "a child asking for %u ms was given its parent's deadline and "
-               "refused with it (#747)\n", CT50_MS,
-               (unsigned long long)((t.expires - before) / 1000000ULL),
+               "past it was refused as expired by the trap and by cap_server\n",
+               CT50_MS,
+               (unsigned long long)((t.expires - before) / 1000000ULL));
+        printf("cap_test: [50] and a child asking for %u ms was given its "
+               "parent's deadline and refused with it (#747)\n",
                100 * CT50_MS);
         return 1;
     }
     printf("cap_test: [50] WRONG — a capability asked for with %u ms: at "
            "once the trap %d and cap_server %d, its deadline %lld ms after "
-           "the request, and past it %d and %d; a child asking for %u ms (%d) "
-           "with its deadline %lld ms after its parent's, and past it %d and "
-           "%d, where every one past must be CAP_ERR_EXPIRED(%d) (#747)\n",
+           "the request, and past it %d and %d\n",
            CT50_MS, (int)trap0, (int)rpc0,
            (long long)((int64_t)(t.expires - before) / 1000000LL),
-           (int)trap1, (int)rpc1, 100 * CT50_MS, (int)ckr,
+           (int)trap1, (int)rpc1);
+    printf("cap_test: [50] WRONG — and a child asking for %u ms (%d) with "
+           "its deadline %lld ms after its parent's, and past it %d and %d, "
+           "where every one past must be CAP_ERR_EXPIRED(%d) (#747)\n",
+           100 * CT50_MS, (int)ckr,
            (long long)((int64_t)(child.expires - t.expires) / 1000000LL),
            (int)ctrap1, (int)crpc1, (int)CAP_ERR_EXPIRED);
     return 0;
@@ -1472,28 +1476,33 @@ a_capability_is_derived_to_a_named_task(void)
         okr == KERN_SUCCESS && ntrap == CAP_ERR_NOT_OWNER &&
         nrpc == CAP_ERR_NOT_OWNER && lkr == CAP_ERR_OP_NOT_ALLOWED &&
         rkr == KERN_SUCCESS && vkr == CAP_ERR_REVOKED) {
+        /* #802: three lines, none past the console's 256 bytes. */
         printf("cap_test: [53] a child derived for a task named by its port "
-               "names it, 0x%llx, carries READ alone and is refused WRITE, "
-               "verifies as presented by it and is refused with "
-               "CAP_ERR_NOT_OWNER as presented by this task, by the trap and "
-               "by cap_server, and was refused as revoked with its parent; "
-               "this task's own task port, which the "
+               "names it, 0x%llx, carries READ alone and is refused WRITE\n",
+               (unsigned long long)id_other);
+        printf("cap_test: [53] and it verifies as presented by it and is "
+               "refused with CAP_ERR_NOT_OWNER as presented by this task, by "
+               "the trap and by cap_server, and was refused as revoked with "
+               "its parent\n");
+        printf("cap_test: [53] and this task's own task port, which the "
                "kernel receives on, was refused with CAP_ERR_NO_DELEGATE "
-               "(#747)\n", (unsigned long long)id_other);
+               "(#747)\n");
         return 1;
     }
+    /* #802: three lines, none past the console's 256 bytes. */
     printf("cap_test: [53] WRONG — the parent %d; the child derived for task "
            "0x%llx (%d) names 0x%llx with operations 0x%llx and WRITE "
-           "answered %d; presented by "
-           "its owner %d, by this task %d to the trap and %d to cap_server "
-           "(CAP_ERR_NOT_OWNER is %d); after its parent's revocation (%d) "
-           "answered %d; derived for this task's own task port, %d, where it "
-           "must be CAP_ERR_NO_DELEGATE(%d) (#747)\n",
+           "answered %d\n",
            (int)kr, (unsigned long long)id_other, (int)dkr,
            (unsigned long long)child.owner,
-           (unsigned long long)child.allowed_ops, (int)lkr, (int)okr,
-           (int)ntrap,
-           (int)nrpc, (int)CAP_ERR_NOT_OWNER, (int)rkr, (int)vkr,
+           (unsigned long long)child.allowed_ops, (int)lkr);
+    printf("cap_test: [53] WRONG — presented by its owner %d, by this task %d "
+           "to the trap and %d to cap_server (CAP_ERR_NOT_OWNER is %d); after "
+           "its parent's revocation (%d) answered %d\n",
+           (int)okr, (int)ntrap, (int)nrpc, (int)CAP_ERR_NOT_OWNER, (int)rkr,
+           (int)vkr);
+    printf("cap_test: [53] WRONG — derived for this task's own task port, %d, "
+           "where it must be CAP_ERR_NO_DELEGATE(%d) (#747)\n",
            (int)kkr, (int)CAP_ERR_NO_DELEGATE);
     return 0;
 }
@@ -6566,11 +6575,13 @@ the_pci_config_ports_are_the_kernels(mach_port_t device_port)
     if (bad != 0)
         return 0;
 
+    /* #802: two lines, neither past the console's 256 bytes. */
     printf("cap_test: [18] claims of 0xcf8..0xcff, 0xcfc alone, "
            "0xcf4..0xcf8, the CMOS, both 8259s and the ELCR, the 8237s and "
-           "their page registers, and reads of 0xcf8, 0xcfc, 0x61, 0x71, "
-           "0x21, 0x8, 0xd0, 0x81 and 0x10cfc, refused — the claim and read "
-           "RPCs keep the ports the kernel keeps (#508, #597, #599, #620)\n");
+           "their page registers refused\n");
+    printf("cap_test: [18] and reads of 0xcf8, 0xcfc, 0x61, 0x71, 0x21, 0x8, "
+           "0xd0, 0x81 and 0x10cfc refused — the claim and read RPCs keep "
+           "the ports the kernel keeps (#508, #597, #599, #620)\n");
     return 1;
 }
 

@@ -310,6 +310,13 @@ DEATHS=$(grep -a 'exception_no_server: terminating task' "$LOG" |
 # named as one -- the wire had two writers inside a line, whatever passed.
 GARBLED=$(awk -f "$REPO/scripts/garbled-lines.awk" "$LOG" | sed 's/^/GARBLED (#578): line /')
 [ -n "$GARBLED" ] && BAD=$(printf '%s\n%s' "$BAD" "$GARBLED" | sed '/^$/d')
+# #802: and so is a line longer than the 256 bytes a task's line reaches the
+# wire whole within.  Past them it leaves in two holds of the console, and
+# another writer can land between them: a test that printed past the bound
+# passed until the boot in which one did.  scripts/long-lines.awk names the
+# lines expected past it, and why; any other is said by its number and length.
+TOOLONG=$(LC_ALL=C awk -f "$REPO/scripts/long-lines.awk" "$LOG" | sed 's/^/TOO LONG (#802): line /')
+[ -n "$TOOLONG" ] && BAD=$(printf '%s\n%s' "$BAD" "$TOOLONG" | sed '/^$/d')
 # #757: a dump of the IPC profile whose lines another dump's broke into is a
 # failure too -- a reader going by order gives one dump's phases to the other's
 # header, and nothing else in the log says so.  Asked of the rejoined log, as

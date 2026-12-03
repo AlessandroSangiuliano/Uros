@@ -94,6 +94,25 @@ verdict(int arm, int ok, const char *fmt, ...)
 	printf("fork_cap_test: [%d] %s%s\n", arm, ok ? "" : "WRONG -- ", text);
 }
 
+/*
+ * #802: the rest of an arm's verdict, a line of its own saying the verdict
+ * again: past 256 bytes a line leaves the console in two holds, and another
+ * writer can land between them -- [4]'s 328 bytes took char_server's
+ * announcement of the klog forwarder.  It counts nothing: verdict() has.
+ */
+static void
+verdict_more(int arm, int ok, const char *fmt, ...)
+{
+	char	text[400];
+	va_list	ap;
+
+	va_start(ap, fmt);
+	vsnprintf(text, sizeof text, fmt, ap);
+	va_end(ap);
+
+	printf("fork_cap_test: [%d] %s%s\n", arm, ok ? "" : "WRONG -- ", text);
+}
+
 static void
 not_asked(int arm, const char *why)
 {
@@ -218,10 +237,11 @@ child(void)
 			wrong++;
 		verdict(4, ok, "the parent asked for disk0a READ (%d) and opened "
 			"it with that capability (%d); this child, opening it with "
-			"the same bytes, was answered %d by the block server, "
-			"where it must be refused with KERN_NO_ACCESS(%d): the "
-			"capability is its parent's (#747)", (int)fct_disk_kr,
-			(int)fct_open_kr, (int)okr, (int)KERN_NO_ACCESS);
+			"the same bytes, was answered %d by the block server",
+			(int)fct_disk_kr, (int)fct_open_kr, (int)okr);
+		verdict_more(4, ok, "and it must be refused with "
+			"KERN_NO_ACCESS(%d): the capability is its parent's (#747)",
+			(int)KERN_NO_ACCESS);
 
 		memset(&kid, 0, sizeof(kid));
 		dkr = cap_derive(&fct_disk, CAP_OP_BLK_READ, 0, &kid);
