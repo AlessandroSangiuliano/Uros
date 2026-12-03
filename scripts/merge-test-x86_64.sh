@@ -191,6 +191,11 @@ LOST=0 UNSEEN=0 LOST_WHERE=""
 #             reached the thread it named, and that thread ran elsewhere when
 #             a thread above it took its waker's processor; NOT ASKED on one
 #             processor (#777, #954)
+#   idlewake  -s: idle_wake_test's [wait] PASS, no [window] WRONG, and the
+#             harness's verdict -- a thread bound to another processor, woken
+#             while that processor waited, ran before its next tick: in HLT
+#             under KVM without cpu-pm=on and under TCG, in MWAIT where CPUID
+#             offers one; NOT ASKED on one processor (#738)
 #   chora     the harness's verdict, of entry 68, where bootstrap reads
 #             chora.conf: bootstrap's line that -f chose it, the first chora's
 #             three lines -- the claim, its registers mapped, an interrupt
@@ -315,6 +320,8 @@ ENTRIES="
 65 harness - 1
 67 wakee
 67 wakee - 1
+72 idlewake
+72 idlewake - 1
 68 chora --testdev_--iommu_intel_--edu
 68 chora --testdev_--iommu_intel_--edu 1
 70 chora --testdev_--edu_--iommu_intel
@@ -922,6 +929,24 @@ judge() {	# entry verdict log-of-the-harness full-log accelerator -smp
 		"")	NOTE="no wakee_test verdict"; false ;;
 		*)	alone_ok "$n" "$h" "$f" 'wakee_test: NOT ASKED — 1 processor(s)' ||
 			{ out=${out#*wakee_test: }; NOTE="wakee_test said ${out%% —*}"; false; } ;;
+		esac ;;
+	# #738: -s, a waiting processor woken.  Its [wait] PASS is asked for; its
+	# [window] half says NOT ASKED in every kernel without the widen's call
+	# site, which holds the processor between its last read and its wait,
+	# and may say anything but WRONG.  On one processor the test says NOT
+	# ASKED and asks nothing.  The note is the verdict's word, not its line.
+	idlewake) out=$(grep -a 'idle_wake_test: \(\[wait\] \)\?\(PASS\|WRONG\|NOT ASKED\)' "$f" | head -n 1)
+		win=$(grep -a 'idle_wake_test: \[window\] WRONG' "$f" | head -n 1)
+		case $out in
+		*"idle_wake_test: [wait] PASS"*)
+			if [ -n "$win" ]; then
+				NOTE="idle_wake_test said [window] WRONG"; false
+			else
+				harness_ended "$h"
+			fi ;;
+		"")	NOTE="no idle_wake_test verdict"; false ;;
+		*)	alone_ok "$n" "$h" "$f" 'idle_wake_test: NOT ASKED — 1 processor(s)' ||
+			{ out=${out#*idle_wake_test: }; NOTE="idle_wake_test said ${out%% —*}"; false; } ;;
 		esac ;;
 	# #963: chora on the network card, from chora.conf.  The harness passes a
 	# boot whose chora_test answered with nothing unexplained, and the lines
