@@ -419,17 +419,20 @@ host_info(
 		{
 #ifdef	MACHINE_IDLE_WAKE_COUNTS
 		  register host_idle_wake_info_t	wake_info;
-		  uint64_t	knocks, awake, own, naps;
+		  struct machine_idle_counts	c;
 
 		if (*count < HOST_IDLE_WAKE_INFO_COUNT)
 			return(KERN_FAILURE);
 
-		machine_idle_wake_counts(&knocks, &awake, &own, &naps);
+		machine_idle_wake_counts(&c);
 		wake_info = (host_idle_wake_info_t) info;
-		wake_info->knocks = (unsigned int) knocks;
-		wake_info->awake  = (unsigned int) awake;
-		wake_info->own    = (unsigned int) own;
-		wake_info->naps   = (unsigned int) naps;
+		wake_info->knocks  = (unsigned int) c.knocks;
+		wake_info->polling = (unsigned int) c.polling;
+		wake_info->mwait   = (unsigned int) c.mwait;
+		wake_info->running = (unsigned int) c.running;
+		wake_info->own     = (unsigned int) c.own;
+		wake_info->halts   = (unsigned int) c.halts;
+		wake_info->mwaits  = (unsigned int) c.mwaits;
 		*count = HOST_IDLE_WAKE_INFO_COUNT;
 		return(KERN_SUCCESS);
 #else	/* MACHINE_IDLE_WAKE_COUNTS */

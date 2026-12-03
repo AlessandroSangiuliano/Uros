@@ -308,18 +308,22 @@ print_handoff_stats(const char *label, int ok,
 /* ===================================================================
  * What waking idle processors cost during a measurement (#738)
  *
- * A thread handed to an idle processor that has halted costs an IPI; one
- * handed to an idle processor still polling costs none, and neither does one
- * handed to the waker's own.  #738 asks how many of each a row makes before
- * it changes how an idle processor waits, so a row says it, read from the
- * kernel before and after the timed loop as the hand-off's counts are.
+ * A thread handed to an idle processor halted in HLT costs an IPI; one handed
+ * to an idle processor still polling, or waiting in MWAIT, costs a store to a
+ * word it watches; one handed to an idle processor not yet waiting, or to the
+ * waker's own, costs nothing.  A row says how many of each it made, read from
+ * the kernel before and after the timed loop as the hand-off's counts are,
+ * and how many times the processors waited, in HLT and in MWAIT.
  * =================================================================== */
 
 typedef struct {
     unsigned int knocks;
-    unsigned int awake;
+    unsigned int polling;
+    unsigned int mwait;
+    unsigned int running;
     unsigned int own;
-    unsigned int naps;
+    unsigned int halts;
+    unsigned int mwaits;
 } idle_snap_t;
 
 static int
@@ -332,32 +336,41 @@ idle_snap(idle_snap_t *s)
 		  (host_info_t)&info, &count) != KERN_SUCCESS ||
 	count < HOST_IDLE_WAKE_INFO_COUNT)
 	return 0;
-    s->knocks = info.knocks;
-    s->awake  = info.awake;
-    s->own    = info.own;
-    s->naps   = info.naps;
+    s->knocks  = info.knocks;
+    s->polling = info.polling;
+    s->mwait   = info.mwait;
+    s->running = info.running;
+    s->own     = info.own;
+    s->halts   = info.halts;
+    s->mwaits  = info.mwaits;
     return 1;
 }
 
 /*
  * Nothing when the kernel does not count them: the run's first lines say so,
- * once, and a row without the line is a row of such a kernel.
+ * once, and a row without the line is a row of such a kernel.  Short words, so
+ * that the line stays well under the console's 256 bytes with eight counts of
+ * seven digits each (#802).
  */
 static void
 print_idle_stats(const char *label, int ok,
 		 const idle_snap_t *before, const idle_snap_t *after)
 {
-    unsigned int knocks, awake, own;
+    unsigned int knocks, polling, mwait, running, own;
 
     if (!ok)
 	return;
-    knocks = after->knocks - before->knocks;
-    awake  = after->awake - before->awake;
-    own    = after->own - before->own;
-    printf("  [idle] %-30s %u wake(s) of an idle processor: %u by an IPI "
-	   "to a halted one, %u found it polling, %u its waker's own; "
-	   "%u halt(s)\n", label, knocks + awake + own, knocks, awake, own,
-	   after->naps - before->naps);
+    knocks  = after->knocks - before->knocks;
+    polling = after->polling - before->polling;
+    mwait   = after->mwait - before->mwait;
+    running = after->running - before->running;
+    own     = after->own - before->own;
+    printf("  [idle] %-30s %u wake(s) of an idle cpu: %u IPI to a halted "
+	   "one, %u found polling, %u in MWAIT, %u not yet waiting, %u own; "
+	   "%u HLT, %u MWAIT\n", label,
+	   knocks + polling + mwait + running + own, knocks, polling, mwait,
+	   running, own, after->halts - before->halts,
+	   after->mwaits - before->mwaits);
 }
 
 /* ===================================================================
@@ -4218,10 +4231,12 @@ main(int argc, char **argv)
     /* #738: the wakeups of idle processors so far, and over the run below. */
     run_idle_ok = idle_snap(&run_idle_before);
     if (run_idle_ok)
-	printf("    idle wakes since boot: %u by an IPI to a halted processor, "
-	       "%u found it polling, %u the waker's own; %u halt(s)\n",
-	       run_idle_before.knocks, run_idle_before.awake,
-	       run_idle_before.own, run_idle_before.naps);
+	printf("    idle wakes since boot: %u IPI to a halted cpu, %u found "
+	       "polling, %u in MWAIT, %u not yet waiting, %u own; %u HLT, %u "
+	       "MWAIT\n", run_idle_before.knocks, run_idle_before.polling,
+	       run_idle_before.mwait, run_idle_before.running,
+	       run_idle_before.own, run_idle_before.halts,
+	       run_idle_before.mwaits);
     else
 	printf("    idle wakes: not counted by this kernel (host_info refused "
 	       "HOST_IDLE_WAKE_INFO)\n");

@@ -422,23 +422,24 @@ machine_idle_wake(int cpu)
 
 /*
  * #738: the machine's wakeups of idle processors so far, by what each found,
- * and its halts -- for host_info(HOST_IDLE_WAKE_INFO), which a benchmark reads
- * before and after what it measures.  Each count has one writer; the sum is a
- * snapshot, and exact once the processors it counts are quiet.  A wake that
- * found its target polling or not yet waiting sent nothing, and is `awake'.
+ * and its waits -- for host_info(HOST_IDLE_WAKE_INFO), which a benchmark reads
+ * before and after what it measures, and for the census.  Each count has one
+ * writer; the sum is a snapshot, and exact once the processors it counts are
+ * quiet.
  */
 void
-machine_idle_wake_counts(uint64_t *knocks, uint64_t *awake, uint64_t *own,
-			 uint64_t *naps)
+machine_idle_wake_counts(struct machine_idle_counts *c)
 {
 	int	cpu;
 
-	*knocks = *awake = *own = *naps = 0;
+	*c = (struct machine_idle_counts){ 0 };
 	for (cpu = 0; cpu < NCPUS; cpu++) {
-		*knocks += idle_wakes[cpu].knocks;
-		*awake += idle_wakes[cpu].polling + idle_wakes[cpu].mwait +
-			  idle_wakes[cpu].running;
-		*own += idle_wakes[cpu].own;
-		*naps += idle_state[cpu].naps;
+		c->knocks += idle_wakes[cpu].knocks;
+		c->polling += idle_wakes[cpu].polling;
+		c->mwait += idle_wakes[cpu].mwait;
+		c->running += idle_wakes[cpu].running;
+		c->own += idle_wakes[cpu].own;
+		c->halts += idle_state[cpu].naps;
+		c->mwaits += idle_state[cpu].mwaits;
 	}
 }

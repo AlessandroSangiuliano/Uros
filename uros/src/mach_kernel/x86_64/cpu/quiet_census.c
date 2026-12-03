@@ -841,29 +841,36 @@ quiet_frame_returns_so_far(int periodic)
 }
 
 /*
- * #738: what the wakeups of idle processors found since boot -- a halted
- * processor, knocked with an IPI; one still polling, which the store alone
- * woke; or the waker's own -- and how many times the processors halted
- * (x86_64/cpu/idle.c).  ipc_bench says the same through
+ * #738: what the wakeups of idle processors found since boot, by what the
+ * waker's exchange read in the target's word -- halted, and knocked with an
+ * IPI; polling or in MWAIT, and woken by the store alone; not yet waiting; or
+ * the waker's own -- and how many times the processors waited, in HLT and in
+ * MWAIT (x86_64/cpu/idle.c).  ipc_bench says the same through
  * host_info(HOST_IDLE_WAKE_INFO), but of its own run, in a bundle of its own:
  * the full bundle's run ends at cow_test's verdict, and an ipc_bench appended
  * after it is cut off where it stands (servers/bootstrap/CMakeLists.txt,
  * UROS_BUNDLE_IPC_BENCH).  So these reports are what counts a whole suite's
  * wakes, up to the last of them.  With each report as the machine goes idle,
- * for the reason quiet_stacks_so_far() gives.
+ * for the reason quiet_stacks_so_far() gives.  Two lines, so that neither
+ * comes near the console's 256 bytes (#802).
  */
 static void
 quiet_idle_wakes_so_far(int periodic)
 {
-	uint64_t	knocks, awake, own, naps;
+	struct machine_idle_counts	c;
 
-	machine_idle_wake_counts(&knocks, &awake, &own, &naps);
+	machine_idle_wake_counts(&c);
 	printf_log_only_if(periodic,
 	       "quiet_census: idle wakes so far: %llu by an IPI to a halted "
-	       "processor, %llu found it polling, %llu the waker's own; %llu "
-	       "halt(s) (#738)\n",
-	       (unsigned long long) knocks, (unsigned long long) awake,
-	       (unsigned long long) own, (unsigned long long) naps);
+	       "processor, %llu found it polling, %llu found it in MWAIT, %llu "
+	       "found it not yet waiting, %llu the waker's own (#738)\n",
+	       (unsigned long long) c.knocks, (unsigned long long) c.polling,
+	       (unsigned long long) c.mwait, (unsigned long long) c.running,
+	       (unsigned long long) c.own);
+	printf_log_only_if(periodic,
+	       "quiet_census: idle waits so far: %llu in HLT, %llu in MWAIT "
+	       "(#738)\n",
+	       (unsigned long long) c.halts, (unsigned long long) c.mwaits);
 }
 
 static void

@@ -64,20 +64,29 @@ void		machine_idle_exit(int mycpu);
 void		machine_idle_wake(int cpu);
 
 /*
- * How many times the processors have halted, and what their wakeups of idle
- * processors found: a halted one, knocked with an IPI; one still polling; or
- * the waker's own (#738).  Summed over the processors, for
- * host_info(HOST_IDLE_WAKE_INFO).
+ * What the processors' wakeups of idle processors found, by what the waker's
+ * exchange read in the target's word, and how many times they waited (#738).
+ * Summed over the processors, for host_info(HOST_IDLE_WAKE_INFO) and the
+ * census.
  *
  * Counted because the failure this mechanism can have is silent by nature: a
- * processor that halts and is never woken looks exactly like a processor with
- * nothing to do.  Naps that never grow mean the halt is not being reached;
- * naps far larger than the machine's knocks mean processors are waking for
- * something else, which is a cost nobody asked for.
+ * processor that waits and is never woken looks exactly like a processor with
+ * nothing to do.  Waits that never grow mean the wait is not being reached;
+ * waits far beyond the wakes mean processors are waking for something else,
+ * which is a cost nobody asked for.
  */
+struct machine_idle_counts {
+	uint64_t	knocks;		/* HALTED: woken by an IPI */
+	uint64_t	polling;	/* POLLING: the exchange alone */
+	uint64_t	mwait;		/* MWAIT: the exchange's store */
+	uint64_t	running;	/* RUNNING: not waiting yet, nothing sent */
+	uint64_t	own;		/* the waker's own processor */
+	uint64_t	halts;		/* waits in HLT */
+	uint64_t	mwaits;		/* waits in MWAIT */
+};
+
 #define	MACHINE_IDLE_WAKE_COUNTS	1
-void		machine_idle_wake_counts(uint64_t *knocks, uint64_t *awake,
-					 uint64_t *own, uint64_t *naps);
+void		machine_idle_wake_counts(struct machine_idle_counts *c);
 
 #endif	/* __ASSEMBLER__ */
 
