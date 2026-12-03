@@ -306,6 +306,61 @@ print_handoff_stats(const char *label, int ok,
 }
 
 /* ===================================================================
+ * What waking idle processors cost during a measurement (#738)
+ *
+ * A thread handed to an idle processor that has halted costs an IPI; one
+ * handed to an idle processor still polling costs none, and neither does one
+ * handed to the waker's own.  #738 asks how many of each a row makes before
+ * it changes how an idle processor waits, so a row says it, read from the
+ * kernel before and after the timed loop as the hand-off's counts are.
+ * =================================================================== */
+
+typedef struct {
+    unsigned int knocks;
+    unsigned int awake;
+    unsigned int own;
+    unsigned int naps;
+} idle_snap_t;
+
+static int
+idle_snap(idle_snap_t *s)
+{
+    host_idle_wake_info_data_t	info;
+    mach_msg_type_number_t	count = HOST_IDLE_WAKE_INFO_COUNT;
+
+    if (host_info(host_port, HOST_IDLE_WAKE_INFO,
+		  (host_info_t)&info, &count) != KERN_SUCCESS ||
+	count < HOST_IDLE_WAKE_INFO_COUNT)
+	return 0;
+    s->knocks = info.knocks;
+    s->awake  = info.awake;
+    s->own    = info.own;
+    s->naps   = info.naps;
+    return 1;
+}
+
+/*
+ * Nothing when the kernel does not count them: the run's first lines say so,
+ * once, and a row without the line is a row of such a kernel.
+ */
+static void
+print_idle_stats(const char *label, int ok,
+		 const idle_snap_t *before, const idle_snap_t *after)
+{
+    unsigned int knocks, awake, own;
+
+    if (!ok)
+	return;
+    knocks = after->knocks - before->knocks;
+    awake  = after->awake - before->awake;
+    own    = after->own - before->own;
+    printf("  [idle] %-30s %u wake(s) of an idle processor: %u by an IPI "
+	   "to a halted one, %u found it polling, %u its waker's own; "
+	   "%u halt(s)\n", label, knocks + awake + own, knocks, awake, own,
+	   after->naps - before->naps);
+}
+
+/* ===================================================================
  * Timing helpers
  * =================================================================== */
 
@@ -522,6 +577,8 @@ bench_intra_rpc(const char *label, int send_size, int iters)
     cache_snap_t	cs_before = { 0 }, cs_after = { 0 };
     int			cs_ok;
     handoff_snap_t	ho_before = { 0 }, ho_after = { 0 };
+    idle_snap_t	id_before = { 0 }, id_after = { 0 };
+    int			id_ok = 0;
     int			ho_ok;
     mach_port_t		echo_port, reply_port;
     kern_return_t	kr;
@@ -563,6 +620,7 @@ bench_intra_rpc(const char *label, int send_size, int iters)
 
     /* Timed run */
     ho_ok = handoff_snap(&ho_before);
+    id_ok = idle_snap(&id_before);
     cs_ok = cache_snap(&cs_before);
     get_time(&t0);
     for (i = 0; i < iters; i++) {
@@ -582,6 +640,7 @@ bench_intra_rpc(const char *label, int send_size, int iters)
     get_time(&t1);
     cs_ok &= cache_snap(&cs_after);
     ho_ok &= handoff_snap(&ho_after);
+    id_ok &= idle_snap(&id_after);
 
     print_result(label, elapsed_ns(&t0, &t1), iters);
     /*
@@ -594,6 +653,7 @@ bench_intra_rpc(const char *label, int send_size, int iters)
     if (cs_ok)
 	print_cache_stats(label, &cs_before, &cs_after);
     print_handoff_stats(label, ho_ok, &ho_before, &ho_after);
+    print_idle_stats(label, id_ok, &id_before, &id_after);
 
     /* Cleanup: destroy ports (kills echo thread's receive) */
     mach_port_destroy(mach_task_self(), echo_port);
@@ -667,6 +727,8 @@ bench_combined_rpc(const char *label, int send_size, int iters)
     int			i;
     bench_recv_buf_t	buf;	/* one buffer: send from it, receive into it */
     handoff_snap_t	ho_before = { 0 }, ho_after = { 0 };
+    idle_snap_t	id_before = { 0 }, id_after = { 0 };
+    int			id_ok = 0;
     int			ho_ok;
 
     kr = mach_port_allocate(mach_task_self(),
@@ -693,6 +755,8 @@ bench_combined_rpc(const char *label, int send_size, int iters)
     }
 
     ho_ok = handoff_snap(&ho_before);
+
+    id_ok = idle_snap(&id_before);
     get_time(&t0);
     for (i = 0; i < iters; i++) {
 	buf.head.msgh_bits =
@@ -707,9 +771,11 @@ bench_combined_rpc(const char *label, int send_size, int iters)
     }
     get_time(&t1);
     ho_ok &= handoff_snap(&ho_after);
+    id_ok &= idle_snap(&id_after);
 
     print_result(label, elapsed_ns(&t0, &t1), iters);
     print_handoff_stats(label, ho_ok, &ho_before, &ho_after);
+    print_idle_stats(label, id_ok, &id_before, &id_after);
 
     mach_port_destroy(mach_task_self(), echo_port);
     mach_port_destroy(mach_task_self(), reply_port);
@@ -905,6 +971,8 @@ bench_inter_rpc(const char *label, int send_size, int iters)
     cache_snap_t		cs_before = { 0 }, cs_after = { 0 };
     int			cs_ok;
     handoff_snap_t		ho_before = { 0 }, ho_after = { 0 };
+    idle_snap_t		id_before = { 0 }, id_after = { 0 };
+    int			id_ok = 0;
     int			ho_ok;
     echo_child_t		child;
     tvalspec_t			t0, t1;
@@ -942,6 +1010,7 @@ bench_inter_rpc(const char *label, int send_size, int iters)
      * Step 8: Timed run.
      */
     ho_ok = handoff_snap(&ho_before);
+    id_ok = idle_snap(&id_before);
     cs_ok = cache_snap(&cs_before);
     get_time(&t0);
     for (i = 0; i < iters; i++) {
@@ -960,6 +1029,7 @@ bench_inter_rpc(const char *label, int send_size, int iters)
     get_time(&t1);
     cs_ok &= cache_snap(&cs_after);
     ho_ok &= handoff_snap(&ho_after);
+    id_ok &= idle_snap(&id_after);
 
     print_result(label, elapsed_ns(&t0, &t1), iters);
     /*
@@ -972,6 +1042,7 @@ bench_inter_rpc(const char *label, int send_size, int iters)
     if (cs_ok)
 	print_cache_stats(label, &cs_before, &cs_after);
     print_handoff_stats(label, ho_ok, &ho_before, &ho_after);
+    print_idle_stats(label, id_ok, &id_before, &id_after);
 
     /*
      * Step 9: Cleanup — destroy the child task.
@@ -3156,6 +3227,8 @@ bench_concurrent_intertask(int n, int iters_per_thread)
 {
     icc_worker_t	w[MAX_CC_THREADS];
     handoff_snap_t	ho_before = { 0 }, ho_after = { 0 };
+    idle_snap_t	id_before = { 0 }, id_after = { 0 };
+    int			id_ok = 0;
     int			ho_ok, i, started;
     tvalspec_t		t0, t1;
     unsigned long long	total_ns;
@@ -3190,12 +3263,15 @@ bench_concurrent_intertask(int n, int iters_per_thread)
 	(void) syscall_thread_switch(MACH_PORT_NULL, SWITCH_OPTION_NONE, 0);
 
     ho_ok = handoff_snap(&ho_before);
+
+    id_ok = idle_snap(&id_before);
     get_time(&t0);
     g_cc_go = 1;
     for (i = 0; i < n; i++)
 	pthread_join(w[i].th, NULL);
     get_time(&t1);
     ho_ok &= handoff_snap(&ho_after);
+    id_ok &= idle_snap(&id_after);
 
     total_ns  = elapsed_ns(&t0, &t1);
     total_rpc = (long)n * iters_per_thread;
@@ -3204,6 +3280,7 @@ bench_concurrent_intertask(int n, int iters_per_thread)
 	   total_ns / (total_rpc ? total_rpc : 1));
     bench_report_failed(label);
     print_handoff_stats(label, ho_ok, &ho_before, &ho_after);
+    print_idle_stats(label, id_ok, &id_before, &id_after);
 
     for (i = 0; i < n; i++)
 	echo_child_stop(&w[i].child);
@@ -3347,6 +3424,8 @@ bench_concurrent_combined(int n, int intertask, int iters_per_thread)
 {
     ccomb_worker_t	w[MAX_CC_THREADS];
     handoff_snap_t	ho_before = { 0 }, ho_after = { 0 };
+    idle_snap_t	id_before = { 0 }, id_after = { 0 };
+    int			id_ok = 0;
     int			ho_ok, i, started;
     tvalspec_t		t0, t1;
     unsigned long long	total_ns;
@@ -3381,12 +3460,15 @@ bench_concurrent_combined(int n, int intertask, int iters_per_thread)
 	(void) syscall_thread_switch(MACH_PORT_NULL, SWITCH_OPTION_NONE, 0);
 
     ho_ok = handoff_snap(&ho_before);
+
+    id_ok = idle_snap(&id_before);
     get_time(&t0);
     g_cc_go = 1;
     for (i = 0; i < n; i++)
 	pthread_join(w[i].th, NULL);
     get_time(&t1);
     ho_ok &= handoff_snap(&ho_after);
+    id_ok &= idle_snap(&id_after);
 
     total_ns  = elapsed_ns(&t0, &t1);
     total_rpc = (long)n * iters_per_thread;
@@ -3395,6 +3477,7 @@ bench_concurrent_combined(int n, int intertask, int iters_per_thread)
 	   total_ns / (total_rpc ? total_rpc : 1));
     bench_report_failed(label);
     print_handoff_stats(label, ho_ok, &ho_before, &ho_after);
+    print_idle_stats(label, id_ok, &id_before, &id_after);
 
     for (i = 0; i < n; i++)
 	ccomb_pair_stop(&w[i], intertask);
@@ -3679,6 +3762,8 @@ bench_producer(void)
     echo_child_t	c;
     struct { prod_answer_t a; char trailer[64]; }	ans;
     handoff_snap_t	ho_before = { 0 }, ho_after = { 0 };
+    idle_snap_t	id_before = { 0 }, id_after = { 0 };
+    int			id_ok = 0;
     int			ho_ok = 0, i, round;
     unsigned long long	t, t0 = 0;
     pthread_t		watch;
@@ -3698,6 +3783,7 @@ bench_producer(void)
 	    g_nstall = 0;
 	    pthread_create(&watch, NULL, stall_watch_func, NULL);
 	    ho_ok = handoff_snap(&ho_before);
+	    id_ok = idle_snap(&id_before);
 	    t0 = bench_tsc();
 	}
 	for (i = 0; i < msgs; i++) {
@@ -3708,6 +3794,7 @@ bench_producer(void)
 	}
 	if (round == 1) {
 	    ho_ok &= handoff_snap(&ho_after);
+	    id_ok &= idle_snap(&id_after);
 	    g_stall_stop = 1;
 	    pthread_join(watch, NULL);
 	}
@@ -3724,6 +3811,7 @@ bench_producer(void)
     print_long_list("stall", label, "gap(s) of 100 us or more on a thread "
 		    "spinning beside it", g_nstall, g_stall_at, g_stall_us, t0);
     print_handoff_stats(label, ho_ok, &ho_before, &ho_after);
+    print_idle_stats(label, id_ok, &id_before, &id_after);
     echo_child_stop(&c);
 }
 
@@ -3807,6 +3895,8 @@ bench_server_queue(int k)
     echo_child_t	s;
     srvq_client_t	c[MAX_CC_THREADS];
     handoff_snap_t	ho_before = { 0 }, ho_after = { 0 };
+    idle_snap_t	id_before = { 0 }, id_after = { 0 };
+    int			id_ok = 0;
     wait_hist_t		all;
     tvalspec_t		t0, t1;
     unsigned long long	total_ns;
@@ -3836,12 +3926,15 @@ bench_server_queue(int k)
 	(void) syscall_thread_switch(MACH_PORT_NULL, SWITCH_OPTION_NONE, 0);
 
     ho_ok = handoff_snap(&ho_before);
+
+    id_ok = idle_snap(&id_before);
     get_time(&t0);
     g_srvq_go = 1;
     for (i = 0; i < k; i++)
 	pthread_join(c[i].th, NULL);
     get_time(&t1);
     ho_ok &= handoff_snap(&ho_after);
+    id_ok &= idle_snap(&id_after);
 
     memset(&all, 0, sizeof all);
     for (i = 0; i < k; i++)
@@ -3853,6 +3946,7 @@ bench_server_queue(int k)
     bench_report_failed(label);
     wait_hist_print(label, &all);
     print_handoff_stats(label, ho_ok, &ho_before, &ho_after);
+    print_idle_stats(label, id_ok, &id_before, &id_after);
 
     for (i = 0; i < k; i++)
 	mach_port_destroy(mach_task_self(), c[i].reply);
@@ -4083,6 +4177,8 @@ main(int argc, char **argv)
 {
     kern_return_t	kr;
     unsigned int	suites;
+    idle_snap_t		run_idle_before = { 0 }, run_idle_after = { 0 };
+    int			run_idle_ok;
 
     /*
      * Step 1: Get privileged ports.
@@ -4118,6 +4214,17 @@ main(int argc, char **argv)
     printf("\n");
     printf("=== OSFMK IPC Performance Benchmark ===\n");
     printf("    %d iterations per test, %d warmup\n", BENCH_ITERS, WARMUP_ITERS);
+
+    /* #738: the wakeups of idle processors so far, and over the run below. */
+    run_idle_ok = idle_snap(&run_idle_before);
+    if (run_idle_ok)
+	printf("    idle wakes since boot: %u by an IPI to a halted processor, "
+	       "%u found it polling, %u the waker's own; %u halt(s)\n",
+	       run_idle_before.knocks, run_idle_before.awake,
+	       run_idle_before.own, run_idle_before.naps);
+    else
+	printf("    idle wakes: not counted by this kernel (host_info refused "
+	       "HOST_IDLE_WAKE_INFO)\n");
 
     {
 	host_ipc_cache_info_data_t	cinfo;
@@ -4598,6 +4705,10 @@ main(int argc, char **argv)
 	extern void bench_proc_smoke(void);
 	bench_proc_smoke();
     }
+
+    /* #738: and what the whole run did. */
+    if (run_idle_ok && idle_snap(&run_idle_after))
+	print_idle_stats("whole run", 1, &run_idle_before, &run_idle_after);
 
     printf("=== Benchmark complete ===\n");
 
