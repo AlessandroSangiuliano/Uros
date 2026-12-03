@@ -67,7 +67,7 @@ COUNTED = re.compile(
 WRONG = re.compile(r"input_test: WRONG[^\n]*")
 # #895: the revocation, and what came after it.
 REVOKED = re.compile(
-    r"input_test: revoked the (keyboard|mouse)'s capability \(kr=(-?\d+)\); "
+    r"input_test: revoked the (keyboard|mouse|tty)'s capability \(kr=(-?\d+)\); "
     r"(\d+) events that came before it drained \(#895\)")
 AFTER = re.compile(
     r"input_test: after the (keyboard|mouse|tty)'s revocation, a pressed "
