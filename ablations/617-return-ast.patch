@@ -4,6 +4,8 @@ Over: 617-widen-window.patch
 Takes out: the interrupts thread_return_ast() turns off around its last look -- a thread preempted between reading its processor's number and that processor's AST word reads another's, and goes to ring 3 with its AST pending
 Run: --entry 14 1200 -smp 4
 Expect: left with an AST pending -- WRONG
+Note: since #1069 the loop asks ast_on() of the processor it read, on every turn, and ast_on() asserts that processor is still this one (kern/ast.h): with the interrupts taken out, a thread that moves between the read and the call stops there first, in a development kernel, before thread_return_ast_report() can say the return -- once in four boots of the union 11aff349 on OMEGA, under KVM, the other three saying the line above -- so the assertion is the same defect caught, and an Expect of its own
+Expect: Assertion failed: file "src/mach_kernel/x86_64/trap/trap.c", line [0-9]+: cpu == cpu_number\(\)
 
 diff --git a/uros/src/mach_kernel/x86_64/trap/trap.c b/uros/src/mach_kernel/x86_64/trap/trap.c
 index 52880435a..78a71ef5a 100644
