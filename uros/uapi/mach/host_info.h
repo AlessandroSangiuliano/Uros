@@ -143,6 +143,7 @@ typedef	integer_t	host_flavor_t;
 #define HOST_PAGING_INFO	6	/* VM/paging info */
 #define HOST_IPC_CACHE_INFO	7	/* kmsg pool cache statistics */
 #define HOST_RPC_HANDOFF_INFO	8	/* hand-offs on block, by task (#446) */
+#define HOST_IDLE_WAKE_INFO	9	/* wakeups of idle processors (#738) */
 
 struct host_basic_info {
 	integer_t	max_cpus;	/* max number of cpus possible */
@@ -312,5 +313,25 @@ typedef struct host_rpc_handoff_info	*host_rpc_handoff_info_t;
 #define HOST_RPC_HANDOFF_INFO_COUNT \
 		(sizeof(host_rpc_handoff_info_data_t)/sizeof(integer_t))
 #define HOST_RPC_HANDOFF_INFO_COUNT_446	4	/* the fields before #777 */
+
+/*
+ * #738: the wakeups of idle processors since boot, by what each found, and the
+ * halts.  A thread handed to an idle processor that had halted costs an IPI;
+ * one handed to an idle processor still polling, or to the waker's own, costs
+ * none.  The boot's counts, read before and after what is measured and
+ * subtracted, as #446's.  A kernel that does not count them refuses the
+ * flavor (KERN_INVALID_ARGUMENT).
+ */
+struct host_idle_wake_info {
+	unsigned int	knocks;		/* to a halted processor: an IPI */
+	unsigned int	awake;		/* to one still polling: no IPI */
+	unsigned int	own;		/* to the waker's own processor */
+	unsigned int	naps;		/* times a processor halted */
+};
+
+typedef struct host_idle_wake_info	host_idle_wake_info_data_t;
+typedef struct host_idle_wake_info	*host_idle_wake_info_t;
+#define HOST_IDLE_WAKE_INFO_COUNT \
+		(sizeof(host_idle_wake_info_data_t)/sizeof(integer_t))
 
 #endif	/* _MACH_HOST_INFO_H_ */
