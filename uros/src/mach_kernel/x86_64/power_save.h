@@ -64,6 +64,17 @@ void		machine_idle_exit(int mycpu);
 void		machine_idle_wake(int cpu);
 
 /*
+ * What a processor's idle word says (#738): running or not yet waiting,
+ * polling before the wait, waiting in MWAIT, or halted.  A snapshot, for a test
+ * that has to wake a processor while it waits; the scheduler never asks.
+ */
+#define	MACHINE_IDLE_RUNNING	0u
+#define	MACHINE_IDLE_POLLING	1u
+#define	MACHINE_IDLE_MWAIT	2u
+#define	MACHINE_IDLE_HALTED	3u
+uint32_t	machine_idle_state(int cpu);
+
+/*
  * What the processors' wakeups of idle processors found, by what the waker's
  * exchange read in the target's word, and how many times they waited (#738).
  * Summed over the processors, for host_info(HOST_IDLE_WAKE_INFO) and the

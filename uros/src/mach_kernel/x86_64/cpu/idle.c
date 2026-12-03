@@ -95,13 +95,14 @@
 #define IDLE_HLT_GRACE		64
 
 /*
- * The word's values (#738), as the comment at the top describes them.  RUNNING
- * is zero, so a processor that has never been idle reads as running.
+ * The word's values (#738), as the comment at the top describes them and
+ * <power_save.h> declares them for machine_idle_state()'s readers.  RUNNING is
+ * zero, so a processor that has never been idle reads as running.
  */
-#define IDLE_RUNNING		0u
-#define IDLE_POLLING		1u
-#define IDLE_MWAIT		2u
-#define IDLE_HALTED		3u
+#define IDLE_RUNNING		MACHINE_IDLE_RUNNING
+#define IDLE_POLLING		MACHINE_IDLE_POLLING
+#define IDLE_MWAIT		MACHINE_IDLE_MWAIT
+#define IDLE_HALTED		MACHINE_IDLE_HALTED
 
 /*
  * 🔴 THE WORD IS ALONE ON THE LARGEST MONITOR LINE (#738).
@@ -657,6 +658,15 @@ machine_idle_wake(int cpu)
 	 * idle processor has its idle thread to look at (#748).
 	 */
 	ipi_ast_check((uint32_t) cpu);
+}
+
+/* #738: the word as it is now, for a test (see <power_save.h>). */
+uint32_t
+machine_idle_state(int cpu)
+{
+	if (cpu < 0 || cpu >= NCPUS)
+		return IDLE_RUNNING;
+	return idle_word[cpu].state;
 }
 
 /*
