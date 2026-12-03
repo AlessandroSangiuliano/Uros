@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #1066
+Over: 1066-widen-wait-event-rewritten.patch
+Takes out: the one load of the wait event in the census's mutex block -- the block asks census_readable() about the event it loaded and follows another load of it, as quiet_census.c:473 did at 543f7684, so that a sleeper woken between the two is followed to a mutex at WAKING_EVENT - 1
+Run: --entry 35 600 -smp 4
+Expect: <quiet_census_walk\+0x
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/quiet_census.c b/uros/src/mach_kernel/x86_64/cpu/quiet_census.c
+index ffdf123d7..e08ddec23 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/quiet_census.c
++++ b/uros/src/mach_kernel/x86_64/cpu/quiet_census.c
+@@ -541,7 +541,7 @@ census_threads(void)
+ 			    census_streq(nm, "_mutex_lock") &&
+ 			    census_readable((void *) MUTEX_OF_EVENT(ev),
+ 					    sizeof (mutex_t))) {
+-				mutex_t	   *mx = MUTEX_OF_EVENT(ev);
++				mutex_t	   *mx = MUTEX_OF_EVENT(widen_1066_wait_event(th));
+ 				vm_offset_t holder = mx->own_thr;
+ 				uint64_t    poff = 0;
+ 				const char *pn;
