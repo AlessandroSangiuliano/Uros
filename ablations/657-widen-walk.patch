@@ -5,10 +5,10 @@ Run: --entry 35 600 -smp 4
 Premise: none -- its hold is on the path every time the test drives it, and nothing a boot does can skip it: the test's own lines, which the harness asks for, say the path was driven
 
 diff --git a/uros/src/mach_kernel/x86_64/cpu/census_test.c b/uros/src/mach_kernel/x86_64/cpu/census_test.c
-index 63cb609ea..613d9aa92 100644
+index d41289c1a..6f253564c 100644
 --- a/uros/src/mach_kernel/x86_64/cpu/census_test.c
 +++ b/uros/src/mach_kernel/x86_64/cpu/census_test.c
-@@ -44,6 +44,8 @@
+@@ -46,6 +46,8 @@
  #define	CENSUS_TEST_SLEEPERS	4	/* on census_test_mutex (#1066) */
  #define	CENSUS_TEST_WAIT_S	10
  
@@ -17,7 +17,7 @@ index 63cb609ea..613d9aa92 100644
  static int		census_test_event;	/* the victims sleep on it */
  static volatile uint32_t census_test_waiting;	/* victims asleep, or about to be */
  static volatile uint32_t census_test_ending;	/* victims woken and ending */
-@@ -161,12 +163,20 @@ census_test(void)
+@@ -164,6 +166,13 @@ census_test(void)
  		return;
  	}
  
@@ -28,11 +28,12 @@ index 63cb609ea..613d9aa92 100644
 +	 */
 +	zfree_clear = TRUE;
 +
- 	printf("census_test: starting: %u threads asleep, woken now while "
- 	       "processor %d walks the census, and %u asleep on a mutex it "
- 	       "holds (#657, #1066)\n", CENSUS_TEST_VICTIMS, me,
- 	       CENSUS_TEST_SLEEPERS);
- 	thread_wakeup((event_t) &census_test_event);
+ 	if (ending)
+ 		printf("census_test: starting: %u threads asleep, woken now while "
+ 		       "processor %d walks the census, and %u asleep on a mutex "
+@@ -176,6 +185,7 @@ census_test(void)
+ 	if (ending)
+ 		thread_wakeup((event_t) &census_test_event);
  	n = quiet_census_walk(&had, &unreadable, &census_test_mutex, &watched);
 +	zfree_clear = FALSE;	/* ablations/657-widen-walk.patch: the walk only */
  	ended = census_test_ending;
