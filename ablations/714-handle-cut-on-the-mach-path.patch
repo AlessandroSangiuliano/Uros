@@ -1,0 +1,19 @@
+Kind: ablation
+Issue: #714
+Takes out: the check of a handle at its full width on the Mach path -- vfs_close, vfs_read and vfs_write cut it to the natural_t fid again, so 0x1_0000_0003 is fid 3; mount_test [39] must say a read, a write and a close of it reached the fid
+Run: --entry 14 1200 -smp 4
+Expect: mount_test: \[39\] WRONG — a read, a write and a close naming fid [0-9]+ with bit 32 set: 0, 65540 and 0,
+
+diff --git a/uros/src/servers/ext_server/ext_server.c b/uros/src/servers/ext_server/ext_server.c
+index 2ebca6aa..6e65b18c 100644
+--- a/uros/src/servers/ext_server/ext_server.c
++++ b/uros/src/servers/ext_server/ext_server.c
+@@ -1220,7 +1220,7 @@ vfs_open(
+ static int
+ vfs_handle_ok(vfs_u64_t handle)
+ {
+-	return handle != 0 && handle <= MAX_OPEN_FILES;
++	return handle != 0;
+ }
+ 
+ kern_return_t

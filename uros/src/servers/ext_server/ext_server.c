@@ -706,11 +706,12 @@ ds_ext2_stat(
 {
 	struct mount_context *mnt = mnt_from_payload(fs_port_arg);
 	int idx = (int)fid - 1;
-	fs_private_t priv = of_op_begin(mnt, idx);
+	fs_private_t priv;
 
+	/* #714: the mount before its slot -- of_op_begin() locks the mount. */
 	if (mnt == NULL)
 		return KERN_INVALID_ARGUMENT;
-
+	priv = of_op_begin(mnt, idx);
 	if (priv == (fs_private_t)0)
 		return KERN_INVALID_ARGUMENT;
 
@@ -752,7 +753,13 @@ ds_ext2_read(
 		*data_count_out = 0;
 		return KERN_SUCCESS;
 	}
-	if (offset + count > fsize)
+	/*
+	 * #714: the end at 64 bits.  offset + count in natural_t wrapped, so
+	 * offset 1 with a count of 0xFFFFFFFF came to 0 and passed this clamp,
+	 * and the read failed, KERN_FAILURE, where the file's bytes from offset
+	 * 1 were there to answer (mount_test [40]).
+	 */
+	if ((uint64_t)offset + count > fsize)
 		count = (natural_t)(fsize - offset);
 
 	kr = vm_allocate(mach_task_self(), &buf, (vm_size_t)count, TRUE);
@@ -1203,9 +1210,24 @@ vfs_open(
 	return KERN_SUCCESS;
 }
 
+/*
+ * A handle at its full width (#714).  The ds_ext2_*() routines take a
+ * natural_t fid, and cutting a vfs_u64_t to one made 0x1_0000_0002 fid 2:
+ * a read, a write or a close of a fid the caller never named.  The routines
+ * that pin ask the same in vfs_op_begin(), and FLIPC's path in its own
+ * (#715).
+ */
+static int
+vfs_handle_ok(vfs_u64_t handle)
+{
+	return handle != 0 && handle <= MAX_OPEN_FILES;
+}
+
 kern_return_t
 vfs_close(mach_port_t fs_port, vfs_u64_t handle)
 {
+	if (!vfs_handle_ok(handle))
+		return KERN_INVALID_ARGUMENT;
 	return ds_ext2_close(fs_port, (natural_t)handle);
 }
 
@@ -1234,7 +1256,7 @@ vfs_read(
 	/* Existing ds_ext2_read takes natural_t offset (32-bit).  Until
 	 * the backend grows 64-bit offsets, refuse calls past 4 GiB and
 	 * truncate large reads to 32-bit count. */
-	if (!fs_offset_ok(offset))
+	if (!vfs_handle_ok(handle) || !fs_offset_ok(offset))
 		return KERN_INVALID_ARGUMENT;
 	return ds_ext2_read(fs_port, (natural_t)handle,
 			    (natural_t)offset, (natural_t)count,
@@ -1252,8 +1274,17 @@ vfs_write(
 {
 	kern_return_t kr;
 
-	if (!fs_offset_ok(offset))
+	/*
+	 * A refusal frees the data, as ds_ext2_write's own do: an honest
+	 * client's stub sends it with `deallocate' clear, so the request's
+	 * destruction leaves it to this routine (#732 is the rule for both).
+	 */
+	if (!vfs_handle_ok(handle) || !fs_offset_ok(offset)) {
+		(void)vm_deallocate(mach_task_self(), (vm_offset_t)data,
+				    (vm_size_t)data_count);
+		*written_out = 0;
 		return KERN_INVALID_ARGUMENT;
+	}
 	kr = ds_ext2_write(fs_port, (natural_t)handle,
 			   (natural_t)offset, data, data_count);
 	*written_out = (kr == KERN_SUCCESS) ? data_count : 0;
@@ -1264,12 +1295,13 @@ kern_return_t
 vfs_truncate(mach_port_t fs_port, vfs_u64_t handle, vfs_u64_t length)
 {
 	struct mount_context *mnt = mnt_from_payload(fs_port);
-	fs_private_t priv = vfs_op_begin(mnt, handle);
+	fs_private_t priv;
 	int rc;
 
+	/* #714: the mount before its slot -- vfs_op_begin() locks the mount. */
 	if (mnt == NULL)
 		return KERN_INVALID_ARGUMENT;
-
+	priv = vfs_op_begin(mnt, handle);
 	if (!priv)
 		return KERN_INVALID_ARGUMENT;
 	if (length > 0xFFFFFFFFu) {
@@ -1312,11 +1344,12 @@ kern_return_t
 vfs_fstat(mach_port_t fs_port, vfs_u64_t handle, vfs_stat_t *st)
 {
 	struct mount_context *mnt = mnt_from_payload(fs_port);
-	fs_private_t priv = vfs_op_begin(mnt, handle);
+	fs_private_t priv;
 
+	/* #714: the mount before its slot -- vfs_op_begin() locks the mount. */
 	if (mnt == NULL)
 		return KERN_INVALID_ARGUMENT;
-
+	priv = vfs_op_begin(mnt, handle);
 	if (!priv)
 		return KERN_INVALID_ARGUMENT;
 	vfs_fill_stat(priv, st);
@@ -1709,19 +1742,40 @@ vfs_mmap(mach_port_t fs_port, vfs_u64_t handle,
  * Multi-subsystem MIG demux: native ext2fs_server (2920) + vfs (3000)
  * ================================================================ */
 
+/*
+ * 🔴 A REQUEST IS A MOUNT'S, OR IT IS NO REQUEST (#714).
+ *
+ * A VFS or ext2 request names its mount by the port it is sent to: a mount's
+ * port carries a protected payload, its slot, which the kernel delivers in
+ * msgh_local_port with MACH_MSGH_BITS_PROTECTED_PAYLOAD set.  A file's pager
+ * listens in the same port set with no payload, and any task that has mapped
+ * a file holds a send right to it.  This used to try the VFS routines first on
+ * every message, by its id alone: a stat sent to a pager arrived with the
+ * pager's NAME where the slot goes, mnt_from_payload() said NULL, and three
+ * handlers locked the mount through it before they asked -- ext_server died,
+ * and every mount it served with it.
+ *
+ * So the VFS and ext2 routines see a message only when it carries the bit AND
+ * a payload that names a mount, and the pager sees every other: what is not a
+ * memory_object_* message is refused there, MIG_BAD_ID.  The payload is asked
+ * as well as the bit because a sender can set the bit itself (#1063); a
+ * forged one on a pager's port still carries the port's name, which names no
+ * mount.  And a mount's port is no pager's: what came on it with a
+ * memory_object_* id is refused as well.
+ */
 static boolean_t
 ext_server_demux(mach_msg_header_t *in, mach_msg_header_t *out)
 {
-	if (vfs_server(in, out))
-		return TRUE;
-	if (ext2fs_server_server(in, out))
-		return TRUE;
-	/* #276: dispatch memory_object_* messages to libfspager so
-	 * file-backed mmap traffic (data_request, terminate, etc.)
-	 * gets handled alongside the regular fs RPCs in the same loop. */
-	if (fs_pager_demux(in, out))
-		return TRUE;
-	return FALSE;
+	if ((in->msgh_bits & MACH_MSGH_BITS_PROTECTED_PAYLOAD) != 0 &&
+	    mnt_from_payload(in->msgh_local_port) != NULL) {
+		if (vfs_server(in, out))
+			return TRUE;
+		return ext2fs_server_server(in, out);
+	}
+	/* #276: memory_object_* messages go to libfspager, so file-backed
+	 * mmap traffic (data_request, terminate, ...) is served in the same
+	 * loop as the mounts' requests. */
+	return fs_pager_demux(in, out);
 }
 
 /* ================================================================

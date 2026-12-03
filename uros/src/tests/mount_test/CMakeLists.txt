@@ -86,8 +86,15 @@ set(MT_EXEC_GENERATED)
 add_mig_userland_client(${CMAKE_SOURCE_DIR}/src/servers/exec_server/exec.defs
                         ${_MT_OUT} MT_EXEC)
 
+# #714 [41]: the client of ext_server's own protocol, to send its stat where a
+# file's pager listens, as the VFS one is sent there.
+set(MT_EXT2_GENERATED)
+add_mig_userland_client(${CMAKE_SOURCE_DIR}/src/servers/ext_server/ext2fs_server.defs
+                        ${_MT_OUT} MT_EXT2)
+
 add_executable(mount_test_bin mount_test.c mount_liar.c mount_notify.c
-               ${VFS_SERVER_C} ${NOTIFY_SERVER_C} ${MT_EXEC_GENERATED})
+               ${VFS_SERVER_C} ${NOTIFY_SERVER_C} ${MT_EXEC_GENERATED}
+               ${MT_EXT2_GENERATED})
 
 set_source_files_properties(${VFS_SERVER_C} PROPERTIES
   COMPILE_OPTIONS "-include;${CMAKE_CURRENT_SOURCE_DIR}/liar_names.h")
@@ -112,8 +119,9 @@ target_include_directories(mount_test_bin PRIVATE
   ${CMAKE_SOURCE_DIR}/src/lib/libvfs
   ${CMAKE_BINARY_DIR}/src/lib/libvfs             # vfs.h: fs_open() by hand, #911
   ${CMAKE_BINARY_DIR}/src/lib/libflipc2          # flipc2_endpoint.h, #911
-  ${_MT_OUT}                                     # exec.h, #964
+  ${_MT_OUT}                                     # exec.h, #964; ext2fs_server.h, #714
   ${CMAKE_SOURCE_DIR}/src/servers/exec_server    # exec_types.h, #964
+  ${CMAKE_SOURCE_DIR}/src/servers/ext_server     # ext2fs_types.h, #714
 )
 
 # libvfs exports the rest of its include directories, which are this

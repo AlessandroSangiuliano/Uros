@@ -1,0 +1,19 @@
+Kind: ablation
+Issue: #714
+Takes out: a read's end compared at 64 bits in ds_ext2_read -- offset + count wraps in natural_t again, so a read at offset 1 of 0xFFFFFFFF bytes passes the clamp and fails; mount_test [40] must say so
+Run: --entry 14 1200 -smp 4
+Expect: mount_test: \[40\] WRONG — a read at offset 1 of 0xffffffff bytes of a file of [0-9]+: 5, 0 bytes,
+
+diff --git a/uros/src/servers/ext_server/ext_server.c b/uros/src/servers/ext_server/ext_server.c
+index 2ebca6aa..d2fac6c9 100644
+--- a/uros/src/servers/ext_server/ext_server.c
++++ b/uros/src/servers/ext_server/ext_server.c
+@@ -759,7 +759,7 @@ ds_ext2_read(
+ 	 * and the read failed, KERN_FAILURE, where the file's bytes from offset
+ 	 * 1 were there to answer (mount_test [40]).
+ 	 */
+-	if ((uint64_t)offset + count > fsize)
++	if (offset + count > fsize)
+ 		count = (natural_t)(fsize - offset);
+ 
+ 	kr = vm_allocate(mach_task_self(), &buf, (vm_size_t)count, TRUE);

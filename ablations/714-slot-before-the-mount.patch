@@ -1,0 +1,54 @@
+Kind: ablation
+Issue: #714
+Over: 714-widen-any-port.patch
+Takes out: the mount asked before its slot in ds_ext2_stat, vfs_truncate and vfs_fstat -- they pin it first again, so over the widen, which lets a request from a file's pager reach them, the stat locks a NULL mount and ext_server dies, as it did at f7065f76
+Run: --entry 14 1200 -smp 4
+Expect: mount_test: \[41\] WRONG — .* ext_server does not answer
+
+diff --git a/uros/src/servers/ext_server/ext_server.c b/uros/src/servers/ext_server/ext_server.c
+index 2ebca6aa..df1acdc0 100644
+--- a/uros/src/servers/ext_server/ext_server.c
++++ b/uros/src/servers/ext_server/ext_server.c
+@@ -706,12 +706,10 @@ ds_ext2_stat(
+ {
+ 	struct mount_context *mnt = mnt_from_payload(fs_port_arg);
+ 	int idx = (int)fid - 1;
+-	fs_private_t priv;
++	fs_private_t priv = of_op_begin(mnt, idx);
+ 
+-	/* #714: the mount before its slot -- of_op_begin() locks the mount. */
+ 	if (mnt == NULL)
+ 		return KERN_INVALID_ARGUMENT;
+-	priv = of_op_begin(mnt, idx);
+ 	if (priv == (fs_private_t)0)
+ 		return KERN_INVALID_ARGUMENT;
+ 
+@@ -1295,13 +1293,11 @@ kern_return_t
+ vfs_truncate(mach_port_t fs_port, vfs_u64_t handle, vfs_u64_t length)
+ {
+ 	struct mount_context *mnt = mnt_from_payload(fs_port);
+-	fs_private_t priv;
++	fs_private_t priv = vfs_op_begin(mnt, handle);
+ 	int rc;
+ 
+-	/* #714: the mount before its slot -- vfs_op_begin() locks the mount. */
+ 	if (mnt == NULL)
+ 		return KERN_INVALID_ARGUMENT;
+-	priv = vfs_op_begin(mnt, handle);
+ 	if (!priv)
+ 		return KERN_INVALID_ARGUMENT;
+ 	if (length > 0xFFFFFFFFu) {
+@@ -1344,12 +1340,10 @@ kern_return_t
+ vfs_fstat(mach_port_t fs_port, vfs_u64_t handle, vfs_stat_t *st)
+ {
+ 	struct mount_context *mnt = mnt_from_payload(fs_port);
+-	fs_private_t priv;
++	fs_private_t priv = vfs_op_begin(mnt, handle);
+ 
+-	/* #714: the mount before its slot -- vfs_op_begin() locks the mount. */
+ 	if (mnt == NULL)
+ 		return KERN_INVALID_ARGUMENT;
+-	priv = vfs_op_begin(mnt, handle);
+ 	if (!priv)
+ 		return KERN_INVALID_ARGUMENT;
+ 	vfs_fill_stat(priv, st);
