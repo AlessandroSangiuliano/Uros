@@ -31,6 +31,19 @@
  * with a timeout of 0, and an event that finds this port's queue full is
  * gone; the queue is raised to MACH_PORT_QLIMIT_MAX for that reason, and
  * the script paces what it sends.
+ *
+ * ── A subscription outlives no revocation (#895) ──
+ *
+ * The key `r' revokes the keyboard's capability, and `m' the mouse's: the
+ * capability each subscription was granted on, which cap_server revokes at
+ * its owner's asking.  Neither key is counted.  The other plane stays
+ * subscribed, and is what says this program was listening: everything sent
+ * to it after the revocation must come, and nothing sent to the revoked one.
+ * What char_server had sent before the revocation took effect is drained
+ * once the revocation has answered and DRAIN_WAIT_MS have passed, and counted
+ * with what came before it.  After a revocation the silence that ends the
+ * count is QUIET_REVOKED_MS, longer than the script's second round takes, so
+ * a keyboard that can send no Esc does not end it early.
  */
 
 #include <mach.h>
@@ -57,6 +70,12 @@ extern mach_port_t	name_server_port;
 /* Scancode set 1, as ps2.so hands it on: without the release bit. */
 #define	SC_ESC		0x01u
 #define	SC_A		0x1Eu
+#define	SC_R		0x13u		/* revokes the keyboard's capability */
+#define	SC_M		0x32u		/* revokes the mouse's capability */
+
+/* #895: after a revocation, the wait before the drain and the silence. */
+#define	DRAIN_WAIT_MS	200u
+#define	QUIET_REVOKED_MS 10000u
 
 /*
  * How long a silence ends the count: before the first event, and after one
@@ -219,6 +238,87 @@ whole_moves(const char_mouse_event_t *ev, int mx, int my)
 	return ev->dy == k * my && ev->wheel == 0 && ev->buttons == 0;
 }
 
+/* What an event arrives in, of either plane. */
+union event_msg {
+	mach_msg_header_t	head;
+	char_kbd_event_msg_t	k;
+	char_mouse_event_msg_t	m;
+	char			room[512];
+};
+
+#define	EV_COUNTED	0
+#define	EV_ESC		1		/* Esc pressed: the count ends */
+#define	EV_REVOKE_KBD	2		/* `r' pressed (#895) */
+#define	EV_REVOKE_MOUSE	3		/* `m' pressed (#895) */
+
+/* One message into `c', or what it asks for; `r' and `m' are counted nowhere. */
+static int
+count_event(const union event_msg *msg, struct counts *c, int mx, int my)
+{
+	if (msg->head.msgh_id == CHAR_KBD_EVENT_MSGH_ID) {
+		const char_kbd_event_t *ev = &msg->k.event;
+
+		if (ev->scancode == SC_R || ev->scancode == SC_M) {
+			if (!ev->pressed)
+				return EV_COUNTED;
+			return ev->scancode == SC_R ? EV_REVOKE_KBD
+						    : EV_REVOKE_MOUSE;
+		}
+		if (ev->scancode == SC_ESC && ev->pressed)
+			return EV_ESC;
+		if (ev->scancode == SC_A && ev->pressed)
+			c->a_pressed++;
+		else if (ev->scancode == SC_A)
+			c->a_released++;
+		else
+			c->other_keys++;
+	} else if (msg->head.msgh_id == CHAR_MOUSE_EVENT_MSGH_ID) {
+		const char_mouse_event_t *ev = &msg->m.event;
+
+		c->mouse_events++;
+		c->dx += ev->dx;
+		c->dy += ev->dy;
+		c->wheel += ev->wheel;
+		c->buttons |= ev->buttons;
+		if (!whole_moves(ev, mx, my) && c->off_line++ < OFF_SAID)
+			printf("input_test: mouse event %u moved (%d, %d), "
+			       "wheel %d, buttons 0x%x -- not a whole number "
+			       "of moves of (%d, %d)\n", c->mouse_events,
+			       (int)ev->dx, (int)ev->dy, (int)ev->wheel,
+			       (unsigned)ev->buttons, mx, my);
+	} else {
+		c->other_msgs++;
+	}
+	return EV_COUNTED;
+}
+
+/*
+ * #895: revoke the capability `tok' was granted, give char_server
+ * DRAIN_WAIT_MS to finish what it had begun sending, and count into `c' what
+ * is in the queue then: sent before the revocation reached char_server.
+ */
+static void
+revoke_plane(const char *what, const struct uros_cap *tok, mach_port_t port,
+	     struct counts *c, int mx, int my)
+{
+	union event_msg	msg;
+	kern_return_t	kr;
+	unsigned int	drained = 0;
+
+	kr = cap_revoke(tok->cap_id);
+	thread_switch(MACH_PORT_NULL, SWITCH_OPTION_WAIT, DRAIN_WAIT_MS);
+	while (mach_msg(&msg.head, MACH_RCV_MSG | MACH_RCV_TIMEOUT, 0,
+			sizeof(msg), port, 0, MACH_PORT_NULL) ==
+	       MACH_MSG_SUCCESS) {
+		(void)count_event(&msg, c, mx, my);
+		drained++;
+	}
+	/* ⚠️ The script reads this line before its second round. */
+	printf("input_test: revoked the %s's capability (kr=%d); %u events "
+	       "that came before it drained (#895)\n", what, (int)kr,
+	       drained);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -226,15 +326,11 @@ main(int argc, char **argv)
 	struct uros_cap		ktok, mtok;
 	chr_u32_t		kbd = 0, mouse = 0;
 	kern_return_t		kr;
-	struct counts		c;
+	struct counts		c, after, *now = &c;
+	const char		*revoked = NULL;
 	int			mx, my, found, ended = 0;
-	unsigned int		events = 0;
-	union {
-		mach_msg_header_t	head;
-		char_kbd_event_msg_t	k;
-		char_mouse_event_msg_t	m;
-		char			room[512];
-	} msg;
+	unsigned int		events = 0, quiet;
+	union event_msg		msg;
 
 	printf("input_test: started (#1057)\n");
 	mx = number(argc > 2 ? argv[1] : NULL, 4);
@@ -313,19 +409,21 @@ main(int argc, char **argv)
 		       (unsigned)mouse, mx, my);
 
 	memset(&c, 0, sizeof(c));
+	memset(&after, 0, sizeof(after));
 	while (!ended) {
 		mach_msg_return_t	mr;
 
+		quiet = revoked ? QUIET_REVOKED_MS
+				: events ? QUIET_AFTER_MS : QUIET_MS;
 		mr = mach_msg(&msg.head, MACH_RCV_MSG | MACH_RCV_TIMEOUT, 0,
-			      sizeof(msg), port,
-			      events ? QUIET_AFTER_MS : QUIET_MS, MACH_PORT_NULL);
+			      sizeof(msg), port, quiet, MACH_PORT_NULL);
 		if (mr == MACH_RCV_TIMED_OUT) {
 			if (events)
 				printf("input_test: the input went quiet for "
-				       "%u s\n", QUIET_AFTER_MS / 1000u);
+				       "%u s\n", quiet / 1000u);
 			else
 				printf("input_test: nothing came for %u s\n",
-				       QUIET_MS / 1000u);
+				       quiet / 1000u);
 			break;
 		}
 		events++;
@@ -334,34 +432,27 @@ main(int argc, char **argv)
 			       (unsigned)mr);
 			break;
 		}
-		if (msg.head.msgh_id == CHAR_KBD_EVENT_MSGH_ID) {
-			const char_kbd_event_t *ev = &msg.k.event;
-
-			if (ev->scancode == SC_ESC && ev->pressed)
-				ended = 1;
-			else if (ev->scancode == SC_A && ev->pressed)
-				c.a_pressed++;
-			else if (ev->scancode == SC_A)
-				c.a_released++;
-			else
-				c.other_keys++;
-		} else if (msg.head.msgh_id == CHAR_MOUSE_EVENT_MSGH_ID) {
-			const char_mouse_event_t *ev = &msg.m.event;
-
-			c.mouse_events++;
-			c.dx += ev->dx;
-			c.dy += ev->dy;
-			c.wheel += ev->wheel;
-			c.buttons |= ev->buttons;
-			if (!whole_moves(ev, mx, my) && c.off_line++ < OFF_SAID)
-				printf("input_test: mouse event %u moved (%d, "
-				       "%d), wheel %d, buttons 0x%x -- not a "
-				       "whole number of moves of (%d, %d)\n",
-				       c.mouse_events, (int)ev->dx,
-				       (int)ev->dy, (int)ev->wheel,
-				       (unsigned)ev->buttons, mx, my);
-		} else {
-			c.other_msgs++;
+		switch (count_event(&msg, now, mx, my)) {
+		case EV_ESC:
+			ended = 1;
+			break;
+		case EV_REVOKE_KBD:
+			if (revoked == NULL && (found & 1)) {
+				revoke_plane("keyboard", &ktok, port, now, mx,
+					     my);
+				revoked = "keyboard";
+				now = &after;
+			}
+			break;
+		case EV_REVOKE_MOUSE:
+			if (revoked == NULL && (found & 2)) {
+				revoke_plane("mouse", &mtok, port, now, mx, my);
+				revoked = "mouse";
+				now = &after;
+			}
+			break;
+		default:
+			break;
 		}
 	}
 
@@ -373,5 +464,13 @@ main(int argc, char **argv)
 	       c.a_pressed, c.a_released, c.other_keys, c.mouse_events, c.dx,
 	       c.dy, c.wheel, c.buttons, c.off_line, c.other_msgs,
 	       ended ? "" : "; no Esc came");
+	/* #895: what came after the revocation, on both planes. */
+	if (revoked != NULL)
+		printf("input_test: after the %s's revocation, a pressed %u "
+		       "and released %u, %u other key events; the mouse %u "
+		       "events moving (%d, %d), %u of them not a whole number "
+		       "of moves (#895)\n", revoked, after.a_pressed,
+		       after.a_released, after.other_keys, after.mouse_events,
+		       after.dx, after.dy, after.off_line);
 	return 0;
 }

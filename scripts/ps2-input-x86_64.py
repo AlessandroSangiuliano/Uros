@@ -25,6 +25,13 @@ then ends on five seconds of quiet.  On every WRONG the modules' own lines
 that say why -- a refusal, an attach that failed, a widen's line -- follow,
 for an Expect to read.
 
+--revoke kbd|mouse (#895): after the rounds, `r' or `m' has input_test
+revoke the keyboard's or the mouse's capability, the one its subscription
+was granted on, and the rounds are sent again.  Nothing of the revoked plane
+may come after the revocation, and everything of the other, which is still
+subscribed and says input_test was listening.  No Esc: input_test ends on
+its silence.
+
 It drives qemu itself, for scripts/ush-x86_64.py's reason, and takes the same
 lock.
 
@@ -57,6 +64,18 @@ COUNTED = re.compile(
     r"(-?\d+), buttons 0x([0-9a-f]+), (\d+) of them not a whole number of "
     r"moves; (\d+) other messages(; no Esc came)? \(#1057\)")
 WRONG = re.compile(r"input_test: WRONG[^\n]*")
+# #895: the revocation, and what came after it.
+REVOKED = re.compile(
+    r"input_test: revoked the (keyboard|mouse)'s capability \(kr=(-?\d+)\); "
+    r"(\d+) events that came before it drained \(#895\)")
+AFTER = re.compile(
+    r"input_test: after the (keyboard|mouse)'s revocation, a pressed (\d+) "
+    r"and released (\d+), (\d+) other key events; the mouse (\d+) events "
+    r"moving \((-?\d+), (-?\d+)\), (\d+) of them not a whole number of moves "
+    r"\(#895\)")
+# How long input_test listens after a revocation (QUIET_REVOKED_MS), less a
+# margin: a second round that takes longer could end after it stopped.
+LISTENS = 8.0
 # #1057: char_server ended -- before it, at the first `in' of a module of its
 # own -- and input_test never had anything to subscribe to.
 DIED = re.compile(r"bootstrap: '[^']*char_server' task terminated")
@@ -120,6 +139,9 @@ def main():
                     help="every key first, every move after them")
     ap.add_argument("--pace", type=float, default=0.1,
                     help="seconds between rounds (default 0.1)")
+    ap.add_argument("--revoke", choices=("kbd", "mouse"),
+                    help="revoke that plane's capability after the rounds, "
+                         "then send them again (#895)")
     ap.add_argument("--budget", type=float, default=300.0,
                     help="seconds to wait for input_test to subscribe")
     ap.add_argument("--wait", type=float, default=60.0,
@@ -136,6 +158,10 @@ def main():
         return 2
     if a.rounds < 1:
         print("ps2-input-x86_64: --rounds is at least 1", file=sys.stderr)
+        return 2
+    if a.revoke and a.apart:
+        print("ps2-input-x86_64: --revoke sends each round together",
+              file=sys.stderr)
         return 2
 
     run_lock.stop_like_ctrl_c()
@@ -274,17 +300,59 @@ def session(a, build):
                 if kbd:
                     mon.say("sendkey a 20")
                 time.sleep(a.pace)
-        # Room for the last round's release before Esc ends the count.
-        time.sleep(max(a.pace, 0.2))
-        if kbd:
-            mon.say("sendkey esc 20")
-        sent = [f"{a.rounds} moves of ({mx}, {my})" if mouse else None,
-                f"{a.rounds} keys `a'" if kbd else None]
-        print(f"ps2-input-x86_64: sent "
-              f"{' and '.join(x for x in sent if x)}, "
-              f"{'apart' if a.apart else 'together each round'}, in "
-              f"{time.time() - t0:.1f}s, "
-              f"{'then Esc' if kbd else 'then nothing, for input_test to end on the quiet'}")
+        plane = {"kbd": "keyboard", "mouse": "mouse"}.get(a.revoke)
+        if plane:
+            # #895: one plane revoked, the other still subscribed -- the one
+            # that says input_test was listening.
+            if not (kbd and mouse):
+                print("ps2-input-x86_64: --revoke asks a keyboard and a "
+                      "mouse, one revoked and one still subscribed",
+                      file=sys.stderr)
+                return 2
+            # The first round's last events reach input_test before the key.
+            time.sleep(1.0)
+            mon.say("sendkey r 20" if a.revoke == "kbd" else "sendkey m 20")
+            r = wait_for(REVOKED, 30)
+            if r is None:
+                print(f"ps2-input-x86_64: WRONG -- input_test never said it "
+                      f"had revoked the {plane}'s capability (#895)")
+                return modules_said(1)
+            if r.re is not REVOKED:
+                print(f"ps2-input-x86_64: WRONG -- {r.group(0)} (#895)")
+                return modules_said(1)
+            print(f"ps2-input-x86_64: | {r.group(0)}")
+            if int(r.group(2)) != 0:
+                print(f"ps2-input-x86_64: WRONG -- the {plane}'s capability "
+                      f"was not revoked: kr={r.group(2)} (#895)")
+                return modules_said(1)
+            t1 = time.time()
+            for _ in range(a.rounds):
+                mon.say(f"mouse_move {mx} {my}")
+                mon.say("sendkey a 20")
+                time.sleep(a.pace)
+            took = time.time() - t1
+            if took >= LISTENS:
+                print(f"ps2-input-x86_64: the second round took {took:.1f}s, "
+                      f"and input_test listens {LISTENS:.0f}s after the "
+                      f"revocation: what it did not see says nothing",
+                      file=sys.stderr)
+                return 2
+            print(f"ps2-input-x86_64: sent {a.rounds} moves of ({mx}, {my}) "
+                  f"and {a.rounds} keys `a', together each round, before the "
+                  f"{plane}'s revocation and again after it, in {took:.1f}s; "
+                  f"then nothing, for input_test to end on its silence")
+        else:
+            # Room for the last round's release before Esc ends the count.
+            time.sleep(max(a.pace, 0.2))
+            if kbd:
+                mon.say("sendkey esc 20")
+            sent = [f"{a.rounds} moves of ({mx}, {my})" if mouse else None,
+                    f"{a.rounds} keys `a'" if kbd else None]
+            print(f"ps2-input-x86_64: sent "
+                  f"{' and '.join(x for x in sent if x)}, "
+                  f"{'apart' if a.apart else 'together each round'}, in "
+                  f"{time.time() - t0:.1f}s, "
+                  f"{'then Esc' if kbd else 'then nothing, for input_test to end on the quiet'}")
 
         c = wait_for(COUNTED, a.wait)
         if c is None:
@@ -321,7 +389,7 @@ def session(a, build):
                          f"none sent")
         if msgs:
             wrong.append(f"{msgs} messages that were neither")
-        if kbd and c.group(11):
+        if kbd and c.group(11) and not plane:
             wrong.append("the Esc sent never came")
         if wrong:
             for w in wrong:
@@ -331,6 +399,51 @@ def session(a, build):
                 f"{moves} moves" if mouse else "no move, there being no mouse"]
         print(f"ps2-input-x86_64: {said[0]} and {said[1]}: what was sent "
               f"arrived as sent, the mouse's in {events} events (#1057)")
+        if not plane:
+            return 0
+
+        # #895: after the revocation.
+        f = wait_for(AFTER, 10)
+        if f is None or f.re is not AFTER:
+            print(f"ps2-input-x86_64: WRONG -- input_test never said what "
+                  f"came after the {plane}'s revocation (#895)")
+            return modules_said(1)
+        print(f"ps2-input-x86_64: | {f.group(0)}")
+        p2, r2, o2 = (int(f.group(i)) for i in (2, 3, 4))
+        e2, dx2, dy2, off2 = (int(f.group(i)) for i in (5, 6, 7, 8))
+        after = []
+        if plane == "keyboard":
+            if p2 + r2 + o2:
+                after.append(f"after the keyboard's revocation {p2 + r2 + o2} "
+                             f"key events came, where none may")
+            if (dx2, dy2) != (a.rounds * mx, a.rounds * my) or off2:
+                after.append(f"after the keyboard's revocation the mouse, "
+                             f"still subscribed, moved ({dx2}, {dy2}) in {e2} "
+                             f"events, {off2} of them not whole moves, of "
+                             f"({a.rounds * mx}, {a.rounds * my}) sent")
+        else:
+            if e2:
+                after.append(f"after the mouse's revocation {e2} mouse events "
+                             f"came, moving ({dx2}, {dy2}), where none may")
+            if p2 != a.rounds or r2 != a.rounds or o2:
+                after.append(f"after the mouse's revocation the keyboard, "
+                             f"still subscribed, gave the key a pressed {p2} "
+                             f"and released {r2} times, {o2} other key "
+                             f"events, of {a.rounds} keys sent")
+        if after:
+            for w in after:
+                print(f"ps2-input-x86_64: WRONG -- {w} (#895)")
+            return modules_said(1)
+        if plane == "keyboard":
+            print(f"ps2-input-x86_64: after the keyboard's revocation no key "
+                  f"came of the {a.rounds} sent, and the mouse, still "
+                  f"subscribed, moved ({dx2}, {dy2}) as sent: the "
+                  f"subscription ended with its capability (#895)")
+        else:
+            print(f"ps2-input-x86_64: after the mouse's revocation no move "
+                  f"came of the {a.rounds} sent, and the keyboard, still "
+                  f"subscribed, gave the {a.rounds} keys as sent: the "
+                  f"subscription ended with its capability (#895)")
         return 0
     finally:
         print(f"ps2-input-x86_64: log: {log}")
