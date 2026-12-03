@@ -21,7 +21,9 @@
  * nightly of 03/12 -- the wait event read once to be checked and again to be
  * followed -- was found by a boot that was not looking for it.  The walk says
  * how many sleepers it followed into this mutex and found held by this
- * thread, and every one of them must be.
+ * thread, and every one of them must be.  That question needs no second
+ * processor and is asked on one as well, each question with its own verdict;
+ * the victims' needs another processor to end them, and is not asked there.
  */
 
 #include <stdint.h>
@@ -101,7 +103,7 @@ census_test(void)
 {
 	uint64_t	hz = tsc_hz(), t0;
 	thread_t	sleeper[CENSUS_TEST_SLEEPERS];
-	int		i, me, ncpu = 0, n, had, wrong = 0;
+	int		i, me, ncpu = 0, n, had, ending;
 	unsigned int	ended, unreadable, watched;
 
 	for (i = 0; i < NCPUS; i++) {
@@ -111,12 +113,13 @@ census_test(void)
 			continue;
 		ncpu++;
 	}
-	if (ncpu < 2) {
-		printf("census_test: NOT ASKED — %d processor: no other "
-		       "processor ends a thread while this one walks (#657)\n",
-		       ncpu);
-		return;
-	}
+	/*
+	 * Threads end under the walk only where another processor runs them
+	 * (#657); the sleepers on the mutex need none, and one processor is a
+	 * machine of the first class, so their question is asked on it too
+	 * (#1066): mutex_pause() blocks, and they run and fall asleep then.
+	 */
+	ending = ncpu >= 2;
 
 	me = thread_bind_here();
 	mutex_init(&census_test_mutex, ETAP_NO_TRACE);
@@ -131,7 +134,7 @@ census_test(void)
 			return;
 		}
 	}
-	for (i = 0; i < CENSUS_TEST_VICTIMS; i++) {
+	for (i = 0; ending && i < CENSUS_TEST_VICTIMS; i++) {
 		if (kernel_thread(kernel_task, census_test_victim,
 				  (char *) 0) == THREAD_NULL) {
 			printf("census_test: NOT ASKED — victim %d of %u could "
@@ -155,17 +158,23 @@ census_test(void)
 		}
 		mutex_pause();
 	}
-	if (i < CENSUS_TEST_VICTIMS) {
+	if (ending && i < CENSUS_TEST_VICTIMS) {
 		thread_wakeup((event_t) &census_test_event);
 		census_test_release();
 		return;
 	}
 
-	printf("census_test: starting: %u threads asleep, woken now while "
-	       "processor %d walks the census, and %u asleep on a mutex it "
-	       "holds (#657, #1066)\n", CENSUS_TEST_VICTIMS, me,
-	       CENSUS_TEST_SLEEPERS);
-	thread_wakeup((event_t) &census_test_event);
+	if (ending)
+		printf("census_test: starting: %u threads asleep, woken now while "
+		       "processor %d walks the census, and %u asleep on a mutex "
+		       "it holds (#657, #1066)\n", CENSUS_TEST_VICTIMS, me,
+		       CENSUS_TEST_SLEEPERS);
+	else
+		printf("census_test: starting: processor %d, the only one, walks "
+		       "the census with %u threads asleep on a mutex it holds "
+		       "(#1066)\n", me, CENSUS_TEST_SLEEPERS);
+	if (ending)
+		thread_wakeup((event_t) &census_test_event);
 	n = quiet_census_walk(&had, &unreadable, &census_test_mutex, &watched);
 	ended = census_test_ending;
 	census_test_release();
@@ -175,16 +184,25 @@ census_test(void)
 	 * number when nothing leaves the list during the walk -- which the lock
 	 * is for.  Without it, the threads that ended were taken off the list
 	 * ahead of the walk and it listed fewer; a walk standing on one as it
-	 * was freed would follow a pointer out of freed memory instead.
+	 * was freed would follow a pointer out of freed memory instead.  With
+	 * one processor nothing ends under the walk and the question is not
+	 * posed, though a walk that lost a thread there is wrong all the same.
 	 */
-	if (n != had) {
+	if (n != had)
 		printf("census_test: WRONG — the census listed %d of the %d "
 		       "threads the processor set had when it began, while %u "
 		       "of the %u woken threads ran on to their end: threads "
 		       "were taken off the list under the walk (#657)\n", n,
-		       had, ended, CENSUS_TEST_VICTIMS);
-		wrong = 1;
-	}
+		       had, ended, ending ? CENSUS_TEST_VICTIMS : 0);
+	else if (!ending)
+		printf("census_test: NOT ASKED — %d processor: no other "
+		       "processor ends a thread while this one walks (#657)\n",
+		       ncpu);
+	else
+		printf("census_test: PASS — listed all %d threads the set had "
+		       "when the walk began, %u of the %u woken ones having "
+		       "ended under it, %u pointers skipped (#657)\n", n, ended,
+		       CENSUS_TEST_VICTIMS, unreadable);
 	/*
 	 * 🔑 And every sleeper followed into the mutex and found it held by
 	 * this thread: a sleeper the census did not follow is one whose wait
@@ -192,19 +210,14 @@ census_test(void)
 	 * mutex block for at all, and either is a census that cannot name the
 	 * holder of a lock a wedge piles up behind (#476, #1066).
 	 */
-	if (watched != CENSUS_TEST_SLEEPERS) {
+	if (watched != CENSUS_TEST_SLEEPERS)
 		printf("census_test: WRONG — the census followed %u of the %u "
 		       "threads asleep on a mutex this thread held through the "
 		       "walk into that mutex, held by this thread (#1066)\n",
 		       watched, CENSUS_TEST_SLEEPERS);
-		wrong = 1;
-	}
-	if (!wrong)
-		printf("census_test: PASS — listed all %d threads the set had "
-		       "when the walk began, %u of the %u woken ones having "
-		       "ended under it, %u pointers skipped (#657); followed %u "
-		       "of the %u sleepers on this thread's mutex into it, held "
-		       "by this thread (#1066)\n", n, ended,
-		       CENSUS_TEST_VICTIMS, unreadable, watched,
-		       CENSUS_TEST_SLEEPERS);
+	else
+		printf("census_test: PASS — followed %u of the %u sleepers on "
+		       "this thread's mutex into it, held by this thread, "
+		       "%u pointers skipped (#1066)\n", watched,
+		       CENSUS_TEST_SLEEPERS, unreadable);
 }
