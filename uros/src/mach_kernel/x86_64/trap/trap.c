@@ -1433,11 +1433,35 @@ thread_return_ast_report(void)
 void
 thread_return_ast(void)
 {
-	int	cpu;
+	int		cpu;
+	thread_act_t	act;
 
 	for (;;) {
 		interrupts_disable();
 		cpu = cpu_number();
+		/*
+		 * 🔴 THE ACTIVATION'S OWN WORK AT EVERY TURN, NOT ONLY AT A
+		 * SWITCH-IN (#1069).
+		 *
+		 * A thread's stop is written into its activation, and this
+		 * processor's word gets it when something copies it across: a
+		 * switch-in (ast_context()), act_set_apc() on its own processor,
+		 * ast_check() on an AST interrupt, and trap_take_ast() on a trap's
+		 * way back (#603).  A thread preempted at a tick blocks inside
+		 * ast_taken() and resumes here, in this loop, whose test read only
+		 * the processor's word: a copy its switch-in did not make was a
+		 * stop never taken.  act_test [8] once counted a spinner turning
+		 * for a tick inside thread_suspend() with no line of #617's.  So
+		 * the loop reads the activation's work itself, every turn,
+		 * whichever way the thread came back, as FreeBSD's doreti reads
+		 * td_ast and Linux reads the thread's flags (#1070).
+		 * AST_PER_THREAD only: AST_APC is cleared from the activation as
+		 * it is taken (act_execute_returnhandlers()) and nothing sets
+		 * AST_HALT or AST_TERMINATE there, so the copy cannot keep the
+		 * loop turning; AST_SWAPOUT is left as it was.
+		 */
+		if ((act = current_act()) != THR_ACT_NULL)
+			ast_on(cpu, act->ast & AST_PER_THREAD);
 		if ((need_ast[cpu] & AST_ALL) == 0)
 			break;
 		interrupts_enable();
