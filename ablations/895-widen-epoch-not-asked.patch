@@ -1,11 +1,6 @@
 Kind: widen
 Issue: #895
 Holds open: a subscription the epoch does not end -- char_server asks no epoch before a message, so what ends it is cap_server's notice, its tokens asked at once.  On a good tree the notice does, and says so
-Script: scripts/ps2-input-x86_64.py
-Script: --revoke
-Script: kbd
-Script: --rounds
-Script: 5
 Premise: char_server: \[widen\] the kernel's epoch is not asked before a message
 Premise: char_server: the keyboard subscription of port 0x[0-9a-f]+ to device [0-9]+ ended on cap_server's notice
 Note: the arms' build must have UROS_BUNDLE_PS2: UROS_ABLATE_REF_BUILD=<tree>/uros/build-x86_64-ps2.

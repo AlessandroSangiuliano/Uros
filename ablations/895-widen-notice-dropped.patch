@@ -1,11 +1,6 @@
 Kind: widen
 Issue: #895
 Holds open: a revocation whose notice never came -- char_server acts on no cap_revoke_notify, as when cap_server's notice is missed (#744), so what ends the subscription is the epoch asked before each message.  On a good tree it does, and says so
-Script: scripts/ps2-input-x86_64.py
-Script: --revoke
-Script: kbd
-Script: --rounds
-Script: 5
 Premise: char_server: \[widen\] cap_server's notice of a revocation not acted on
 Premise: char_server: the keyboard subscription of port 0x[0-9a-f]+ to device [0-9]+ ended at a message, the epoch moved
 Note: the arms' build must have UROS_BUNDLE_PS2: UROS_ABLATE_REF_BUILD=<tree>/uros/build-x86_64-ps2.
