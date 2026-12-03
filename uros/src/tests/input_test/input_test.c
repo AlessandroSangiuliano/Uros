@@ -34,11 +34,13 @@
  *
  * ── A subscription outlives no revocation (#895) ──
  *
- * The key `r' revokes the keyboard's capability, and `m' the mouse's: the
+ * The key `r' revokes the keyboard's capability, `m' the mouse's and `t' the
+ * tty's -- uart.so's, whose wake-ups a byte on the serial line brings: the
  * capability each subscription was granted on, which cap_server revokes at
- * its owner's asking.  Neither key is counted.  The other plane stays
- * subscribed, and is what says this program was listening: everything sent
- * to it after the revocation must come, and nothing sent to the revoked one.
+ * its owner's asking.  None of the three keys is counted.  The other planes
+ * stay subscribed, and are what says this program was listening: everything
+ * sent to them after the revocation must come, and nothing sent to the
+ * revoked one.
  * What char_server had sent before the revocation took effect is drained
  * once the revocation has answered and DRAIN_WAIT_MS have passed, and counted
  * with what came before it.  After a revocation the silence that ends the
@@ -72,6 +74,7 @@ extern mach_port_t	name_server_port;
 #define	SC_A		0x1Eu
 #define	SC_R		0x13u		/* revokes the keyboard's capability */
 #define	SC_M		0x32u		/* revokes the mouse's capability */
+#define	SC_T		0x14u		/* revokes the tty's capability */
 
 /* #895: after a revocation, the wait before the drain and the silence. */
 #define	DRAIN_WAIT_MS	200u
@@ -127,9 +130,13 @@ wait_for_service(const char *name)
 	return MACH_PORT_NULL;
 }
 
-/* The ids of the first keyboard and the first mouse char_server attached. */
+/*
+ * The ids of the first keyboard and the first mouse char_server attached, and
+ * of uart.so's tty (#895): 1, 2 and 4 in what it answers.
+ */
 static int
-find_devices(mach_port_t char_port, chr_u32_t *kbd, chr_u32_t *mouse)
+find_devices(mach_port_t char_port, chr_u32_t *kbd, chr_u32_t *mouse,
+	     chr_u32_t *tty)
 {
 	struct char_device_info	*list;
 	vm_offset_t		devices = 0;
@@ -154,6 +161,11 @@ find_devices(mach_port_t char_port, chr_u32_t *kbd, chr_u32_t *mouse)
 		if (!(found & 2) && list[i].class == CHAR_CLASS_MOUSE) {
 			*mouse = (chr_u32_t)list[i].id;
 			found |= 2;
+		}
+		if (!(found & 4) && list[i].class == CHAR_CLASS_TTY &&
+		    strcmp(list[i].module_name, "uart") == 0) {
+			*tty = (chr_u32_t)list[i].id;
+			found |= 4;
 		}
 	}
 	(void)vm_deallocate(mach_task_self(), devices,
@@ -221,6 +233,7 @@ struct counts {
 	unsigned int	mouse_events, off_line, other_msgs;
 	int		dx, dy, wheel;
 	unsigned int	buttons;
+	unsigned int	tty_wakeups;	/* #895 */
 };
 
 /*
@@ -250,19 +263,22 @@ union event_msg {
 #define	EV_ESC		1		/* Esc pressed: the count ends */
 #define	EV_REVOKE_KBD	2		/* `r' pressed (#895) */
 #define	EV_REVOKE_MOUSE	3		/* `m' pressed (#895) */
+#define	EV_REVOKE_TTY	4		/* `t' pressed (#895) */
 
-/* One message into `c', or what it asks for; `r' and `m' are counted nowhere. */
+/* One message into `c', or what it asks for; `r', `m', `t' counted nowhere. */
 static int
 count_event(const union event_msg *msg, struct counts *c, int mx, int my)
 {
 	if (msg->head.msgh_id == CHAR_KBD_EVENT_MSGH_ID) {
 		const char_kbd_event_t *ev = &msg->k.event;
 
-		if (ev->scancode == SC_R || ev->scancode == SC_M) {
+		if (ev->scancode == SC_R || ev->scancode == SC_M ||
+		    ev->scancode == SC_T) {
 			if (!ev->pressed)
 				return EV_COUNTED;
 			return ev->scancode == SC_R ? EV_REVOKE_KBD
-						    : EV_REVOKE_MOUSE;
+			     : ev->scancode == SC_M ? EV_REVOKE_MOUSE
+						    : EV_REVOKE_TTY;
 		}
 		if (ev->scancode == SC_ESC && ev->pressed)
 			return EV_ESC;
@@ -286,6 +302,8 @@ count_event(const union event_msg *msg, struct counts *c, int mx, int my)
 			       "of moves of (%d, %d)\n", c->mouse_events,
 			       (int)ev->dx, (int)ev->dy, (int)ev->wheel,
 			       (unsigned)ev->buttons, mx, my);
+	} else if (msg->head.msgh_id == CHAR_TTY_NOTIFY_ID) {
+		c->tty_wakeups++;
 	} else {
 		c->other_msgs++;
 	}
@@ -323,8 +341,8 @@ int
 main(int argc, char **argv)
 {
 	mach_port_t		char_port, port;
-	struct uros_cap		ktok, mtok;
-	chr_u32_t		kbd = 0, mouse = 0;
+	struct uros_cap		ktok, mtok, ttok;
+	chr_u32_t		kbd = 0, mouse = 0, tty = 0;
 	kern_return_t		kr;
 	struct counts		c, after, *now = &c;
 	const char		*revoked = NULL;
@@ -351,14 +369,14 @@ main(int argc, char **argv)
 		printf("input_test: WRONG -- cap_server never appeared\n");
 		return 1;
 	}
-	found = find_devices(char_port, &kbd, &mouse);
+	found = find_devices(char_port, &kbd, &mouse, &tty);
 	if (found < 0) {
 		printf("input_test: WRONG -- char_server gave no list of its "
 		       "devices\n");
 		return 1;
 	}
 	/* What is there is asked; what is not is said so on the next line. */
-	if (found == 0) {
+	if ((found & 3) == 0) {
 		printf("input_test: WRONG -- char_server attached no keyboard "
 		       "and no mouse\n");
 		return 1;
@@ -366,7 +384,9 @@ main(int argc, char **argv)
 	if (((found & 1) &&
 	     capability(kbd, CHAR_CAP_KBD_READ, "KBD_READ", &ktok) < 0) ||
 	    ((found & 2) &&
-	     capability(mouse, CHAR_CAP_MOUSE_READ, "MOUSE_READ", &mtok) < 0))
+	     capability(mouse, CHAR_CAP_MOUSE_READ, "MOUSE_READ", &mtok) < 0) ||
+	    ((found & 4) &&
+	     capability(tty, CHAR_CAP_TTY_RW, "TTY_RW", &ttok) < 0))
 		return 1;
 	port = event_port();
 	if (port == MACH_PORT_NULL)
@@ -391,15 +411,24 @@ main(int argc, char **argv)
 		       "(kr=%d)\n", (unsigned)mouse, (int)kr);
 		return 1;
 	}
+	if (found & 4)
+		kr = char_tty_subscribe(char_port, (const char *)&ttok,
+					(mach_msg_type_number_t)sizeof(ttok),
+					tty, port);
+	if (kr != KERN_SUCCESS) {
+		printf("input_test: WRONG -- tty_subscribe(dev=%u) refused "
+		       "(kr=%d)\n", (unsigned)tty, (int)kr);
+		return 1;
+	}
 	/* The modules hold their own copies now. */
 	(void)mach_port_deallocate(mach_task_self(), port);
 
 	/* ⚠️ The script reads the devices and the move from this line. */
-	if (found == 3)
+	if ((found & 3) == 3)
 		printf("input_test: subscribed to the keyboard (device %u) and "
 		       "the mouse (device %u); one move is (%d, %d) (#1057)\n",
 		       (unsigned)kbd, (unsigned)mouse, mx, my);
-	else if (found == 1)
+	else if ((found & 3) == 1)
 		printf("input_test: subscribed to the keyboard (device %u) and "
 		       "the mouse (none); one move is (%d, %d) (#1057)\n",
 		       (unsigned)kbd, mx, my);
@@ -407,6 +436,10 @@ main(int argc, char **argv)
 		printf("input_test: subscribed to the keyboard (none) and the "
 		       "mouse (device %u); one move is (%d, %d) (#1057)\n",
 		       (unsigned)mouse, mx, my);
+	/* ⚠️ The script reads this line for --revoke tty (#895). */
+	if (found & 4)
+		printf("input_test: subscribed to the tty of uart.so (device %u) "
+		       "as well (#895)\n", (unsigned)tty);
 
 	memset(&c, 0, sizeof(c));
 	memset(&after, 0, sizeof(after));
@@ -451,6 +484,13 @@ main(int argc, char **argv)
 				now = &after;
 			}
 			break;
+		case EV_REVOKE_TTY:
+			if (revoked == NULL && (found & 4)) {
+				revoke_plane("tty", &ttok, port, now, mx, my);
+				revoked = "tty";
+				now = &after;
+			}
+			break;
 		default:
 			break;
 		}
@@ -464,13 +504,15 @@ main(int argc, char **argv)
 	       c.a_pressed, c.a_released, c.other_keys, c.mouse_events, c.dx,
 	       c.dy, c.wheel, c.buttons, c.off_line, c.other_msgs,
 	       ended ? "" : "; no Esc came");
-	/* #895: what came after the revocation, on both planes. */
+	/* #895: what came after the revocation, on every plane. */
 	if (revoked != NULL)
 		printf("input_test: after the %s's revocation, a pressed %u "
 		       "and released %u, %u other key events; the mouse %u "
 		       "events moving (%d, %d), %u of them not a whole number "
-		       "of moves (#895)\n", revoked, after.a_pressed,
-		       after.a_released, after.other_keys, after.mouse_events,
-		       after.dx, after.dy, after.off_line);
+		       "of moves; the tty woke it %u times before and %u after "
+		       "(#895)\n", revoked, after.a_pressed, after.a_released,
+		       after.other_keys, after.mouse_events, after.dx,
+		       after.dy, after.off_line, c.tty_wakeups,
+		       after.tty_wakeups);
 	return 0;
 }

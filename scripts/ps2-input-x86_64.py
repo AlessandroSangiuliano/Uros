@@ -25,12 +25,13 @@ then ends on five seconds of quiet.  On every WRONG the modules' own lines
 that say why -- a refusal, an attach that failed, a widen's line -- follow,
 for an Expect to read.
 
---revoke kbd|mouse (#895): after the rounds, `r' or `m' has input_test
-revoke the keyboard's or the mouse's capability, the one its subscription
-was granted on, and the rounds are sent again.  Nothing of the revoked plane
-may come after the revocation, and everything of the other, which is still
-subscribed and says input_test was listening.  No Esc: input_test ends on
-its silence.
+--revoke kbd|mouse|tty (#895): after the rounds, `r', `m' or `t' has
+input_test revoke the keyboard's, the mouse's or uart.so's tty's capability,
+the one its subscription was granted on, and the rounds are sent again --
+with --revoke tty each round puts a byte on the serial line as well, which
+wakes the tty's subscribers.  Nothing of the revoked plane may come after
+the revocation, and everything of the others, which are still subscribed
+and say input_test was listening.  No Esc: input_test ends on its silence.
 
 It drives qemu itself, for scripts/ush-x86_64.py's reason, and takes the same
 lock.
@@ -69,10 +70,12 @@ REVOKED = re.compile(
     r"input_test: revoked the (keyboard|mouse)'s capability \(kr=(-?\d+)\); "
     r"(\d+) events that came before it drained \(#895\)")
 AFTER = re.compile(
-    r"input_test: after the (keyboard|mouse)'s revocation, a pressed (\d+) "
-    r"and released (\d+), (\d+) other key events; the mouse (\d+) events "
-    r"moving \((-?\d+), (-?\d+)\), (\d+) of them not a whole number of moves "
-    r"\(#895\)")
+    r"input_test: after the (keyboard|mouse|tty)'s revocation, a pressed "
+    r"(\d+) and released (\d+), (\d+) other key events; the mouse (\d+) "
+    r"events moving \((-?\d+), (-?\d+)\), (\d+) of them not a whole number of "
+    r"moves; the tty woke it (\d+) times before and (\d+) after \(#895\)")
+TTY = re.compile(r"input_test: subscribed to the tty of uart\.so \(device "
+                 r"(\d+)\) as well \(#895\)")
 # How long input_test listens after a revocation (QUIET_REVOKED_MS), less a
 # margin: a second round that takes longer could end after it stopped.
 LISTENS = 8.0
@@ -139,9 +142,10 @@ def main():
                     help="every key first, every move after them")
     ap.add_argument("--pace", type=float, default=0.1,
                     help="seconds between rounds (default 0.1)")
-    ap.add_argument("--revoke", choices=("kbd", "mouse"),
+    ap.add_argument("--revoke", choices=("kbd", "mouse", "tty"),
                     help="revoke that plane's capability after the rounds, "
-                         "then send them again (#895)")
+                         "then send them again (#895); tty is uart.so's, "
+                         "woken by a byte on the serial line each round")
     ap.add_argument("--budget", type=float, default=300.0,
                     help="seconds to wait for input_test to subscribe")
     ap.add_argument("--wait", type=float, default=60.0,
@@ -299,19 +303,27 @@ def session(a, build):
                     mon.say(f"mouse_move {mx} {my}")
                 if kbd:
                     mon.say("sendkey a 20")
+                if a.revoke == "tty":
+                    os.write(fd_in, b"u")       # wakes the tty's subscribers
                 time.sleep(a.pace)
-        plane = {"kbd": "keyboard", "mouse": "mouse"}.get(a.revoke)
+        plane = {"kbd": "keyboard", "mouse": "mouse",
+                 "tty": "tty"}.get(a.revoke)
         if plane:
-            # #895: one plane revoked, the other still subscribed -- the one
-            # that says input_test was listening.
+            # #895: one plane revoked, the others still subscribed -- the
+            # ones that say input_test was listening.
             if not (kbd and mouse):
                 print("ps2-input-x86_64: --revoke asks a keyboard and a "
-                      "mouse, one revoked and one still subscribed",
+                      "mouse, one revoked or both still subscribed",
                       file=sys.stderr)
+                return 2
+            if a.revoke == "tty" and not TTY.search(pump()):
+                print("ps2-input-x86_64: --revoke tty asks uart.so's tty, "
+                      "and input_test subscribed to none", file=sys.stderr)
                 return 2
             # The first round's last events reach input_test before the key.
             time.sleep(1.0)
-            mon.say("sendkey r 20" if a.revoke == "kbd" else "sendkey m 20")
+            mon.say({"kbd": "sendkey r 20", "mouse": "sendkey m 20",
+                     "tty": "sendkey t 20"}[a.revoke])
             r = wait_for(REVOKED, 30)
             if r is None:
                 print(f"ps2-input-x86_64: WRONG -- input_test never said it "
@@ -329,6 +341,8 @@ def session(a, build):
             for _ in range(a.rounds):
                 mon.say(f"mouse_move {mx} {my}")
                 mon.say("sendkey a 20")
+                if a.revoke == "tty":
+                    os.write(fd_in, b"u")
                 time.sleep(a.pace)
             took = time.time() - t1
             if took >= LISTENS:
@@ -411,8 +425,28 @@ def session(a, build):
         print(f"ps2-input-x86_64: | {f.group(0)}")
         p2, r2, o2 = (int(f.group(i)) for i in (2, 3, 4))
         e2, dx2, dy2, off2 = (int(f.group(i)) for i in (5, 6, 7, 8))
+        tty1, tty2 = int(f.group(9)), int(f.group(10))
         after = []
-        if plane == "keyboard":
+        if plane == "tty":
+            if tty1 == 0:
+                print("ps2-input-x86_64: the serial line's bytes woke "
+                      "input_test 0 times before the tty's revocation: its "
+                      "silence after it would say nothing", file=sys.stderr)
+                return 2
+            if tty2:
+                after.append(f"after the tty's revocation it woke input_test "
+                             f"{tty2} times, where it may not")
+            if p2 != a.rounds or r2 != a.rounds or o2:
+                after.append(f"after the tty's revocation the keyboard, still "
+                             f"subscribed, gave the key a pressed {p2} and "
+                             f"released {r2} times, {o2} other key events, of "
+                             f"{a.rounds} keys sent")
+            if (dx2, dy2) != (a.rounds * mx, a.rounds * my) or off2:
+                after.append(f"after the tty's revocation the mouse, still "
+                             f"subscribed, moved ({dx2}, {dy2}) in {e2} "
+                             f"events, {off2} of them not whole moves, of "
+                             f"({a.rounds * mx}, {a.rounds * my}) sent")
+        elif plane == "keyboard":
             if p2 + r2 + o2:
                 after.append(f"after the keyboard's revocation {p2 + r2 + o2} "
                              f"key events came, where none may")
@@ -434,7 +468,13 @@ def session(a, build):
             for w in after:
                 print(f"ps2-input-x86_64: WRONG -- {w} (#895)")
             return modules_said(1)
-        if plane == "keyboard":
+        if plane == "tty":
+            print(f"ps2-input-x86_64: after the tty's revocation the serial "
+                  f"line's {a.rounds} bytes woke input_test no more -- "
+                  f"{tty1} times before it -- and the keyboard and the mouse, "
+                  f"still subscribed, gave all that was sent: the "
+                  f"subscription ended with its capability (#895)")
+        elif plane == "keyboard":
             print(f"ps2-input-x86_64: after the keyboard's revocation no key "
                   f"came of the {a.rounds} sent, and the mouse, still "
                   f"subscribed, moved ({dx2}, {dy2}) as sent: the "
