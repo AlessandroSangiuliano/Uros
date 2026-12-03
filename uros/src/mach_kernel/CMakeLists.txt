@@ -236,7 +236,6 @@ if(UROS_TARGET_ARCH STREQUAL "x86_64")
     ${CMAKE_CURRENT_SOURCE_DIR}/x86_64/cpu/console_marks_test.c
     ${CMAKE_CURRENT_SOURCE_DIR}/x86_64/cpu/clear_wait_test.c
     ${CMAKE_CURRENT_SOURCE_DIR}/x86_64/cpu/wakee_test.c
-    ${CMAKE_CURRENT_SOURCE_DIR}/x86_64/cpu/census_test.c
     ${CMAKE_CURRENT_SOURCE_DIR}/x86_64/thread/context.S
     ${CMAKE_CURRENT_SOURCE_DIR}/x86_64/thread/context.c
     ${CMAKE_CURRENT_SOURCE_DIR}/x86_64/thread/fpu.c
@@ -798,6 +797,14 @@ if(UROS_TARGET_ARCH STREQUAL "x86_64")
   list(FILTER X86_64_MIG_C EXCLUDE REGEX "device_pager_server\\.c$")
   list(FILTER X86_64_MIG_C EXCLUDE REGEX "/device_server\\.c$")
   list(FILTER X86_64_MIG_C EXCLUDE REGEX "device_reply_user\\.c$")
+  # #1067: census_test is a development kernel's, as the servers' self-tests
+  # are a development build's (#1000, #1005): a release kernel has no -c, and
+  # nothing of the test.  UROS_DEVELOPMENT, kernel-config.cmake's, says the
+  # same to startup.c, which calls it.
+  if(NOT UROS_KERNEL_FLAVOR STREQUAL "release")
+    target_sources(mach_kernel PRIVATE
+      ${CMAKE_CURRENT_SOURCE_DIR}/x86_64/cpu/census_test.c)
+  endif()
   target_sources(mach_kernel PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/x86_64/thread/machine.c
     ${CMAKE_CURRENT_SOURCE_DIR}/x86_64/sync/mutex.c
