@@ -1,0 +1,26 @@
+Kind: ablation
+Issue: #895
+Takes out: ps2_mouse.so letting the port go when its subscription ends -- mouse_unsubscribe says it did and keeps sending to it, so the moves sent after the revocation reach input_test though the core ended the subscription
+Script: scripts/ps2-input-x86_64.py
+Script: --revoke
+Script: mouse
+Script: --rounds
+Script: 5
+Expect: ps2-input-x86_64: WRONG -- after the mouse's revocation [0-9]+ mouse events came
+Note: the arms' build must have UROS_BUNDLE_PS2: UROS_ABLATE_REF_BUILD=<tree>/uros/build-x86_64-ps2.
+
+diff --git a/uros/src/servers/char_server/modules/ps2_mouse.c b/uros/src/servers/char_server/modules/ps2_mouse.c
+index 3493322b..624fe78b 100644
+--- a/uros/src/servers/char_server/modules/ps2_mouse.c
++++ b/uros/src/servers/char_server/modules/ps2_mouse.c
+@@ -662,9 +662,7 @@ ps2_mouse_unsubscribe(void *priv, mach_port_t notify_port)
+ 
+ 	for (i = 0; i < p->n_subscribers; i++) {
+ 		if (p->subscribers[i] == notify_port) {
+-			(void)mach_port_deallocate(mach_task_self(), notify_port);
+-			p->subscribers[i] = MACH_PORT_NULL;
+-			return 0;
++			return 0;	/* the port kept, the subscription said ended */
+ 		}
+ 	}
+ 	return -1;
