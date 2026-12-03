@@ -13,28 +13,46 @@
  *
  * ── THE ONE THING THAT CAN GO WRONG ──────────────────────────────────
  *
- * A halted processor wakes for an interrupt and for nothing else, so the
- * scheduler has to knock when it gives one work.  Between the knock and the
- * halt there is a window: the idle loop finds nothing to run, the dispatcher
- * publishes a thread and knocks, the interrupt is taken and returns, and only
- * then does the processor halt -- against a doorbell that has already rung.
- * It sleeps until something else happens to it, which on an otherwise idle
- * machine may be never.
+ * A waiting processor wakes for what its wait listens to and for nothing
+ * else, so the scheduler has to wake it when it gives it work.  Between the
+ * wake and the wait there is a window: the idle loop finds nothing to run, the
+ * dispatcher publishes a thread and wakes it, and only then does the processor
+ * wait -- for a wake that has already come and gone.  It sleeps until
+ * something else happens to it: its next tick, on an otherwise idle machine.
  *
- * Two halves close it, and they are the two halves of a Dekker pair:
+ * ── THE WORD (#738) ─────────────────────────────────────────────────
  *
- *   this side	 raises `halted', fences, and only then re-reads the places
- *		 work can appear.  The re-read is the point: if the dispatcher
- *		 published before the fence, this sees it and does not halt.
+ * Each processor has one word, alone on its monitor line, that it writes as
+ * it goes to wait and that a waker exchanges as it gives it work:
  *
- *   that side	 publishes the work, fences, and only then reads `halted'.  If
- *		 it publishes after this side's re-read, then this side has
- *		 already raised the flag, so the knock is sent.
+ *   RUNNING	not waiting: running a thread, or in its idle loop before the
+ *		first fruitless pass.  The waker sends nothing: the loop reads
+ *		next_thread before it waits.
+ *   POLLING	in the passes before the wait, which read next_thread on every
+ *		pass.  The exchange is the whole wake.
+ *   MWAIT	waiting in MWAIT, with this word's line armed by MONITOR.  The
+ *		exchange is a store to that line, and the store ends the wait.
+ *   HALTED	waiting in HLT, or about to, with interrupts off.  No store ends
+ *		that: the waker sends the AST vector, an IPI.
  *
- * The fence is a real one.  x86 keeps stores in order and loads in order, and
- * it does NOT keep a store ahead of a later load -- which is exactly the
- * ordering both halves depend on, and the only case on this architecture
- * where a barrier instruction is actually required rather than decorative.
+ * Two halves close the window, and they are the two halves of a Dekker pair:
+ *
+ *   this side	 writes MWAIT or HALTED into its word with a locked exchange,
+ *		 and only then reads again the places work can appear, and the
+ *		 word.  The read is the point: if the dispatcher published before
+ *		 the exchange, this sees it and does not wait.
+ *
+ *   that side	 publishes the work, and only then exchanges the word for
+ *		 RUNNING.  If it publishes after this side's read, this side's
+ *		 state is already in the word, and the exchange finds it: a store
+ *		 into a monitored line, or HALTED and the IPI.
+ *
+ * Each side's exchange is its fence.  x86 keeps stores in order and loads in
+ * order, and it does NOT keep a store ahead of a later load -- exactly the
+ * ordering both halves depend on.  A locked instruction is ordered with every
+ * load and store around it (SDM 325462-093US, Vol. 3A 11.2.2), so the exchange
+ * that writes the word is the barrier as well: a fence beside it would be
+ * decoration.
  *
  * And the halt itself is `sti; hlt' as one step, because x86 does not
  * recognise an interrupt between those two instructions.  Enabling and then
@@ -56,7 +74,7 @@
 #include <time/clock_event.h>	/* #461: say what the ticks recorded */
 #include <cpu/smp.h>			/* real_ncpus */
 #include <power_save.h>
-#include <sync/barrier.h>
+#include <sync/atomic.h>		/* #738: the word's exchange */
 #include <cpu/percpu.h>		/* #526: raised_by, raised_on */
 #include <cpu/spl.h>			/* #526: splget */
 #include <ddb/ksym.h>			/* #526: the raise, by name */
@@ -76,27 +94,64 @@
 #define IDLE_HLT_GRACE		64
 
 /*
- * Cache-line apart, and per processor by index rather than through %gs.
+ * The word's values (#738), as the comment at the top describes them.  RUNNING
+ * is zero, so a processor that has never been idle reads as running.
+ */
+#define IDLE_RUNNING		0u
+#define IDLE_POLLING		1u
+#define IDLE_MWAIT		2u
+#define IDLE_HALTED		3u
+
+/*
+ * 🔴 THE WORD IS ALONE ON THE LARGEST MONITOR LINE (#738).
  *
- * The per-CPU block would be the natural home for everything else here, and is
- * the wrong home for this: `halted' is read by OTHER processors, which reach a
- * block only through their own segment base.  State that crosses processors
- * lives where every processor can address it.
+ * MONITOR arms a line, not a word, and the SDM asks for the word to fit the
+ * smallest monitor line and to be padded to the largest, CPUID.05H:EAX and
+ * EBX, or wakes are missed or false (325462-093US, Vol. 3A 11.10.5): another
+ * field on the line would end the wait every time it was written.  Those are
+ * a processor's to say, and this array is laid out before any processor is
+ * asked, so the padding is a bound the processor is held to: one whose
+ * largest line is longer waits in HLT and says why (idle_choose()).
  *
- * Padded because the dispatcher writes one line while the halting processor
- * writes another, and two of them in one line would trade a wake-up for an
- * invalidation on every pass.
+ * And per processor by index rather than through %gs: the word is written by
+ * OTHER processors, which reach a per-CPU block only through their own
+ * segment base.  State that crosses processors lives where every processor
+ * can address it.
+ */
+#define IDLE_WORD_LINE		128
+
+struct idle_word {
+	volatile uint32_t	state;
+	uint8_t			pad[IDLE_WORD_LINE - sizeof(uint32_t)];
+} __attribute__((aligned(IDLE_WORD_LINE)));
+
+_Static_assert(sizeof(struct idle_word) == IDLE_WORD_LINE,
+	       "struct idle_word is one monitor line");
+
+static struct idle_word idle_word[NCPUS];
+
+/* How a processor waits, chosen on its first wait (idle_choose()). */
+#define IDLE_KIND_UNCHOSEN	0u
+#define IDLE_KIND_HLT		1u
+#define IDLE_KIND_MWAIT		2u
+#define IDLE_KIND_MWAIT_FLUSH	3u	/* MWAIT, a CLFLUSH before MONITOR */
+
+/*
+ * What only the waiting processor writes: its passes, its waits, and #526's
+ * report.  A line apart from its word, which wakers write, so that counting a
+ * pass writes nothing to a line another processor reads or that MONITOR arms.
  */
 struct idle_state {
-	volatile uint32_t	halted;
 	uint32_t		dry;
+	uint32_t		kind;		/* #738: IDLE_KIND_* */
 	uint64_t		naps;		/* times this one halted */
+	uint64_t		mwaits;		/* #738: times it waited in MWAIT */
 	uint32_t		said_level;	/* #526: said once */
 	uint32_t		found_level;	/* #526: the first level found */
 	uint64_t		found_by;	/* ... the raise that left it */
 	void			*found_on;	/* ... and on which thread */
 	uint32_t		levels_found;	/* #526: how many times */
-	uint8_t			pad[64 - 44];
+	uint8_t			pad[64 - 52];
 } __attribute__((aligned(64)));
 
 _Static_assert(sizeof(struct idle_state) == 64,
@@ -105,17 +160,17 @@ _Static_assert(sizeof(struct idle_state) == 64,
 static struct idle_state idle_state[NCPUS];
 
 /*
- * What a processor's wakeups of idle processors found (#738): an IPI because
- * the target was halted, none because it was still polling, none because it
- * was the waker's own.  Written only by the waker, on a line of its own, so
- * that counting writes nothing to the line of the target's `halted', which
- * every waker of that target reads.
+ * What a processor's wakeups of idle processors found (#738), by what the
+ * exchange read in the target's word.  Written only by the waker, on a line
+ * of its own, so that counting writes nothing to the target's word.
  */
 struct idle_wakes {
-	uint64_t	knocks;		/* an IPI: the target was halted */
-	uint64_t	awake;		/* none: the target was still polling */
+	uint64_t	knocks;		/* HALTED: an IPI */
+	uint64_t	polling;	/* POLLING: the exchange alone */
+	uint64_t	mwait;		/* MWAIT: the exchange's store */
+	uint64_t	running;	/* RUNNING: nothing, not waiting yet */
 	uint64_t	own;		/* none: the target was this processor */
-	uint8_t		pad[64 - 24];
+	uint8_t		pad[64 - 40];
 } __attribute__((aligned(64)));
 
 _Static_assert(sizeof(struct idle_wakes) == 64,
@@ -184,6 +239,41 @@ idle_say_level(int mycpu, struct idle_state *st)
 		       st->found_on);
 }
 
+/*
+ * Every place work can appear, read again once the word says the wait (#738).
+ * Not just next_thread: a thread may have been queued on this processor's own
+ * run queue or on the set's without anyone going through the dispatch to an
+ * idle processor at all, and an AST may be pending against this processor for
+ * something that is not scheduling.  And the word itself: a waker that came
+ * after this processor's exchange has written RUNNING there.
+ */
+static inline int
+idle_nothing_to_do(int mycpu, processor_t me, uint32_t waiting)
+{
+	return idle_word[mycpu].state == waiting &&
+	       me->next_thread == THREAD_NULL &&
+	       me->runq.count == 0 &&
+	       me->processor_set->runq.count == 0 &&
+	       (need_ast[mycpu] & ~AST_SCHEDULING) == 0;
+}
+
+/*
+ * The wait in HLT, entered and left with interrupts off and returning with
+ * them on.  HALTED goes into the word first, by the exchange that is this
+ * side's fence; a waker that reads it after sends the IPI, which stays pending
+ * until `sti; hlt' and then ends the halt.
+ */
+static void
+idle_wait_hlt(int mycpu, struct idle_state *st, processor_t me)
+{
+	(void) atomic_swap32(&idle_word[mycpu].state, IDLE_HALTED);
+	if (idle_nothing_to_do(mycpu, me, IDLE_HALTED)) {
+		st->naps++;
+		__asm__ __volatile__("sti; hlt" : : : "memory");
+	} else
+		interrupts_enable();
+}
+
 void
 machine_idle(int mycpu)
 {
@@ -235,38 +325,29 @@ machine_idle(int mycpu)
 	if (machine_info.avail_cpus < real_ncpus)
 		return;
 
-	if (++st->dry < IDLE_HLT_GRACE)
+	/*
+	 * #738: polling, which the word says so that a waker knows the
+	 * exchange is the whole wake.  A plain store, and only when it changes:
+	 * a waker that read RUNNING instead would have sent nothing as well,
+	 * and the loop reads next_thread before it waits whatever the word said.
+	 */
+	if (++st->dry < IDLE_HLT_GRACE) {
+		if (idle_word[mycpu].state != IDLE_POLLING)
+			idle_word[mycpu].state = IDLE_POLLING;
 		return;
+	}
 
 	me = current_processor();
 
 	/*
-	 * From here to the halt, closed.  Anything that arrives is held
-	 * pending and ends the halt itself rather than being consumed before
-	 * it.
+	 * From here to the wait, closed.  Anything that arrives is held pending
+	 * and ends the wait itself rather than being consumed before it.
 	 */
 	interrupts_disable();
+	idle_wait_hlt(mycpu, st, me);
 
-	st->halted = 1;
-	smp_mb();
-
-	/*
-	 * Every place work can appear, re-read after the flag is up.  Not just
-	 * next_thread: a thread may have been queued on this processor's own
-	 * run queue or on the set's without anyone going through the
-	 * dispatch-to-an-idle-processor path at all, and an AST may be pending
-	 * against this processor for something that is not scheduling.
-	 */
-	if (me->next_thread == THREAD_NULL &&
-	    me->runq.count == 0 &&
-	    me->processor_set->runq.count == 0 &&
-	    (need_ast[mycpu] & ~AST_SCHEDULING) == 0) {
-		st->naps++;
-		__asm__ __volatile__("sti; hlt" : : : "memory");
-	} else
-		interrupts_enable();
-
-	st->halted = 0;
+	/* Back to the loop, which reads next_thread on every pass. */
+	idle_word[mycpu].state = IDLE_POLLING;
 }
 
 void
@@ -276,7 +357,7 @@ machine_idle_exit(int mycpu)
 		return;
 
 	idle_state[mycpu].dry = 0;
-	idle_state[mycpu].halted = 0;
+	idle_word[mycpu].state = IDLE_RUNNING;		/* #738 */
 
 	/*
 	 * #599: the quiet census no longer counts this as work -- it asks
@@ -290,38 +371,48 @@ machine_idle_wake(int cpu)
 	if (cpu < 0 || cpu >= NCPUS)
 		return;
 
+	struct idle_wakes	*wk;
+
 	/*
-	 * Not the processor this runs on (#787).  Its `halted' is set only
-	 * from machine_idle()'s check with interrupts off to the end of its
-	 * `sti; hlt', so if it is set here, this is an interrupt that ended
-	 * the halt, and machine_idle() returns after it to an idle loop that
+	 * Not the processor this runs on (#787).  Its word says a wait only
+	 * from machine_idle()'s exchange, with interrupts off, to the end of
+	 * the wait, so if it says one here, this is an interrupt that ended
+	 * the wait, and machine_idle() returns after it to an idle loop that
 	 * reads next_thread.  The knock was an IPI to itself, on every wakeup
 	 * from idle at one processor.
 	 */
+	wk = &idle_wakes[cpu_number()];
 	if (cpu == cpu_number()) {
-		idle_wakes[cpu].own++;			/* #738 */
+		wk->own++;				/* #738 */
 		return;
 	}
 
 	/*
-	 * The other half of the pair.  The caller has already published the
-	 * thread and the DISPATCHING state; this fence is what puts those
-	 * stores ahead of the load below, and without it a processor that
-	 * raised `halted' after this read would sleep on work already given to
-	 * it.
+	 * The other half of the pair (#738).  The caller has already published
+	 * the thread and the DISPATCHING state, and the exchange is a locked
+	 * instruction, which keeps those stores ahead of its read of the word:
+	 * a processor whose wait went into the word after this read would
+	 * otherwise sleep on work already given to it.  And it reads and
+	 * writes in one step, so that what it found is what it answers.
 	 */
-	smp_mb();
-
-	if (idle_state[cpu].halted == 0) {
-		idle_wakes[cpu_number()].awake++;	/* #738: still polling */
+	switch (atomic_swap32(&idle_word[cpu].state, IDLE_RUNNING)) {
+	case IDLE_POLLING:
+		wk->polling++;		/* the loop reads next_thread next */
+		return;
+	case IDLE_MWAIT:
+		wk->mwait++;		/* the store ended the wait */
+		return;
+	case IDLE_HALTED:
+		wk->knocks++;
+		break;
+	default:
+		wk->running++;		/* it reads next_thread before it waits */
 		return;
 	}
 
-	idle_wakes[cpu_number()].knocks++;
-
 	/*
-	 * The AST vector.  The whole requirement is the interrupt: the
-	 * processor has to wake up and re-read a word in memory, and taking an
+	 * HALTED: the AST vector.  The whole requirement is the interrupt: the
+	 * processor has to wake up and read memory again, and taking an
 	 * interrupt and returning from it is how it gets back to the top of its
 	 * idle loop to do so.  Its handler runs ast_check() (#603), which on an
 	 * idle processor has its idle thread to look at (#748).
@@ -333,7 +424,8 @@ machine_idle_wake(int cpu)
  * #738: the machine's wakeups of idle processors so far, by what each found,
  * and its halts -- for host_info(HOST_IDLE_WAKE_INFO), which a benchmark reads
  * before and after what it measures.  Each count has one writer; the sum is a
- * snapshot, and exact once the processors it counts are quiet.
+ * snapshot, and exact once the processors it counts are quiet.  A wake that
+ * found its target polling or not yet waiting sent nothing, and is `awake'.
  */
 void
 machine_idle_wake_counts(uint64_t *knocks, uint64_t *awake, uint64_t *own,
@@ -344,7 +436,8 @@ machine_idle_wake_counts(uint64_t *knocks, uint64_t *awake, uint64_t *own,
 	*knocks = *awake = *own = *naps = 0;
 	for (cpu = 0; cpu < NCPUS; cpu++) {
 		*knocks += idle_wakes[cpu].knocks;
-		*awake += idle_wakes[cpu].awake;
+		*awake += idle_wakes[cpu].polling + idle_wakes[cpu].mwait +
+			  idle_wakes[cpu].running;
 		*own += idle_wakes[cpu].own;
 		*naps += idle_state[cpu].naps;
 	}
