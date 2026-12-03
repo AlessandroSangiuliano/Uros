@@ -365,6 +365,17 @@ census_stack(thread_t th)
 }
 
 /*
+ * A mutex a caller of quiet_census_walk() holds, and how many sleepers on it
+ * the walk followed into it and found it held by that caller (#1066).  -c
+ * keeps sleepers on one so that the mutex block below is taken on every such
+ * boot and seen to name the holder, where otherwise a boot's census followed
+ * a mutex only when a wedge left a sleeper on one.  Written and read under the
+ * processor set's lock, by the walk's caller and the walk.
+ */
+static const mutex_t	*census_watch;
+static unsigned int	 census_watched;
+
+/*
  * The census's walk: every thread of the processor set, a line each, then who
  * is on each processor.  Answers how many threads it listed.
  *
@@ -531,6 +542,9 @@ census_threads(void)
 				 * apart.
 				 */
 				census_add(" locked=%d]", (int) mx->locked);
+				if (mx == census_watch &&
+				    holder == (vm_offset_t) current_thread())
+					census_watched++;
 				walk = 1;
 			}
 
@@ -671,10 +685,12 @@ census_threads(void)
  * listed; *had is how many the processor set had when the walk began, and
  * *unreadable how many pointers out of them it skipped.  Under the lock the
  * first two are the same number: no thread joins or leaves the list while it
- * is held.
+ * is held.  *watched is how many sleepers on `watch', a mutex the caller
+ * holds, the walk followed into it and found held by the caller (#1066).
  */
 int
-quiet_census_walk(int *had, unsigned int *unreadable)
+quiet_census_walk(int *had, unsigned int *unreadable, const mutex_t *watch,
+		  unsigned int *watched)
 {
 	unsigned int	before;
 	int		n;
@@ -682,7 +698,11 @@ quiet_census_walk(int *had, unsigned int *unreadable)
 	pset_lock(&default_pset);
 	*had = default_pset.thread_count;
 	before = census_unreadable;
+	census_watch = watch;
+	census_watched = 0;
 	n = census_threads();
+	*watched = census_watched;
+	census_watch = 0;
 	*unreadable = census_unreadable - before;
 	pset_unlock(&default_pset);
 	return n;
