@@ -49,12 +49,18 @@
 #include <cpu/regs.h>			/* cpu_pause */
 #include <power_save.h>			/* machine_idle_state, the counts */
 #include <time/clock_event.h>		/* clock_event_ticks */
-#include <time/tsc.h>			/* rdtsc, tsc_hz */
 
 #define	IW_ROUNDS	20	/* rounds of each half */
 #define	IW_TRIES	4	/* tries for each round counted */
 #define	IW_WAIT		200	/* ticks: two seconds at 100 Hz */
-#define	IW_HOLD_MS	20	/* the longest the probe holds P */
+/*
+ * The longest the probe holds P: a count of pauses, CPU_SPIN_BUDGET's own unit
+ * -- about 26 ms where it lasts 6.6 s (victus under KVM) -- and not a time,
+ * because tsc_hz() stays zero where the TSC is not invariant, as under KVM
+ * with cpu-pm=on, where a hold timed by it held nothing.  It only matters if
+ * the test never lets P go.
+ */
+#define	IW_HOLD_SPINS	(CPU_SPIN_BUDGET / 256)
 
 static processor_t		iw_p;
 static int			iw_cpu = -1;
@@ -71,23 +77,17 @@ static volatile uint64_t	iw_x_asts;	/* P's ASTs, when X ran */
 static volatile int		iw_armed_cpu = -1;
 static volatile int		iw_in_window;
 static volatile int		iw_release;
-static volatile int		iw_probe_fired;	/* a call site is there */
 
 void
 idle_wake_window_probe(int cpu)
 {
-	uint64_t	t0, hold;
+	uint64_t	n;
 
 	if (cpu != iw_armed_cpu)
 		return;
 	iw_armed_cpu = -1;
-	iw_probe_fired = 1;
-	hold = tsc_hz() / 1000 * IW_HOLD_MS;
-	if (hold == 0)
-		return;			/* no rate to hold it by: said */
 	iw_in_window = 1;
-	t0 = rdtsc();
-	while (!iw_release && rdtsc() - t0 < hold)
+	for (n = 0; !iw_release && n < IW_HOLD_SPINS; n++)
 		cpu_pause();
 	iw_in_window = 0;
 }
@@ -126,6 +126,25 @@ iw_wait_flag(volatile int *v)
 		if (timeout_ticks - t0 >= IW_WAIT)
 			return FALSE;
 		mutex_pause();
+	}
+	return TRUE;
+}
+
+/*
+ * P held in the window, watched in a spin: P waits there with interrupts off,
+ * and a look once a tick left its tick pending through every hold, taken before
+ * X could run -- under KVM, 20 rounds of 20 met the tick with the IPI taken.
+ * The flag is on a line of its own, not the one P's MONITOR arms.
+ */
+static boolean_t
+iw_spin_flag(volatile int *v)
+{
+	natural_t	t0 = timeout_ticks;
+
+	while (*v == 0) {
+		if (timeout_ticks - t0 >= IW_WAIT)
+			return FALSE;
+		cpu_pause();
 	}
 	return TRUE;
 }
@@ -198,7 +217,7 @@ iw_round(int window, struct iw_tally *t, const char **stopped)
 		iw_release = 0;
 		iw_in_window = 0;
 		iw_armed_cpu = iw_cpu;
-		if (!iw_wait_flag(&iw_in_window)) {
+		if (!iw_spin_flag(&iw_in_window)) {
 			iw_armed_cpu = -1;
 			t->unheld++;
 			return 0;
@@ -261,10 +280,6 @@ iw_say(const char *half, const struct iw_tally *t, const char *stopped,
 		printf("idle_wake_test: [%s] WRONG — %s within %u ticks, after "
 		       "%u of %u rounds (#738)\n", half, stopped, IW_WAIT, asked,
 		       IW_ROUNDS);
-	else if (asked == 0 && t->unheld != 0 && iw_probe_fired)
-		printf("idle_wake_test: [%s] NOT ASKED — the probe ran on "
-		       "processor %d but could not hold it: the TSC's rate is "
-		       "not known (#738)\n", half, iw_cpu);
 	else if (asked == 0 && t->unheld != 0)
 		printf("idle_wake_test: [%s] NOT ASKED — the probe never held "
 		       "processor %d: no call site in this kernel (the widen "
