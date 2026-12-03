@@ -1,0 +1,24 @@
+Kind: ablation
+Issue: #895
+Over: 895-widen-notice-dropped.patch
+Takes out: the kernel's epoch asked before each message -- with the notice not acted on as well, nothing ends a subscription whose capability was revoked, and the keys sent after it reach input_test
+Script: scripts/ps2-input-x86_64.py
+Script: --revoke
+Script: kbd
+Script: --rounds
+Script: 5
+Expect: ps2-input-x86_64: WRONG -- after the keyboard's revocation [0-9]+ key events came, where none may
+Note: the arms' build must have UROS_BUNDLE_PS2: UROS_ABLATE_REF_BUILD=<tree>/uros/build-x86_64-ps2.
+
+diff --git a/uros/src/servers/char_server/core.c b/uros/src/servers/char_server/core.c
+index 6cc7ceca..322cef69 100644
+--- a/uros/src/servers/char_server/core.c
++++ b/uros/src/servers/char_server/core.c
+@@ -379,6 +379,7 @@ char_core_subs_check(void)
+ 	uint32_t now;
+ 	unsigned int i;
+ 
++	return;
+ 	if (n_subs == 0)
+ 		return;
+ 	if (subs_timed < SUBS_TIMED)
