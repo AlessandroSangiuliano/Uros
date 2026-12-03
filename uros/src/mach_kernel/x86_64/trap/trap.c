@@ -36,6 +36,8 @@
 #include <pmap/layout.h>
 #include <pmap/pmap.h>
 #include <sync/atomic.h>	/* #461: one backtrace at a time */
+#include <mach/machine.h>	/* #1069: machine_info.avail_cpus */
+#include <uros_development.h>	/* #1069: the stop's check is a development kernel's */
 #include <trap/extable.h>
 #include <trap/trap.h>
 #include <time/tsc.h>		/* #617: the widened window's clock */
@@ -1400,11 +1402,44 @@ static void			*return_ast_thread;
 static uint32_t			return_ast_bits;
 static int			return_ast_read_on, return_ast_left_on;
 
+#if	UROS_DEVELOPMENT
+/*
+ * 🔴 AND NO ACTIVATION ASKED TO STOP GOES BACK TO RING 3 (#1069).
+ *
+ * #617's count looks at the processor's word, and a stop lives first in the
+ * activation: thread_suspend() puts AST_APC there (install_special_handler()),
+ * and need_ast[] gets it only when something copies it across.  A copy that
+ * never came leaves need_ast[] clear, the loop below has nothing to take and
+ * #617 nothing to count -- and a thread whose suspend_count says stop goes
+ * back to ring 3 and runs.  act_test [8] counted a spinner turning for a tick
+ * inside thread_suspend() once in about 85,000 boots at one processor, and
+ * #617's line was not in that boot's log.  At one processor nothing can raise
+ * the count under this check, interrupts being off; at more, another
+ * processor's thread_suspend() can, with its interrupt still to come, and the
+ * count is said apart.  A development kernel's, the guard of the class; a
+ * release kernel has none (#1067).
+ */
+static volatile uint32_t	return_stop_left;
+static volatile uint32_t	return_stop_said;
+static void			*return_stop_thread;
+static int			 return_stop_count, return_stop_on;
+#endif	/* UROS_DEVELOPMENT */
+
 static void
 return_ast_check(int read_on)
 {
-	int	now = cpu_number();
-	ast_t	left = need_ast[now] & AST_ALL;
+	int		now = cpu_number();
+	ast_t		left = need_ast[now] & AST_ALL;
+#if	UROS_DEVELOPMENT
+	thread_act_t	act = current_act();
+
+	if (act != THR_ACT_NULL && act->suspend_count > 0 &&
+	    atomic_add32(&return_stop_left, 1) == 0) {
+		return_stop_thread = (void *) current_thread();
+		return_stop_count = act->suspend_count;
+		return_stop_on = now;
+	}
+#endif	/* UROS_DEVELOPMENT */
 
 	if (left == AST_NONE)
 		return;
@@ -1419,6 +1454,25 @@ return_ast_check(int read_on)
 void
 thread_return_ast_report(void)
 {
+#if	UROS_DEVELOPMENT
+	if (return_stop_left != 0 && !return_stop_said) {
+		return_stop_said = 1;
+		if (machine_info.avail_cpus <= 1)
+			printf("trap: %u return(s) to ring 3 of an activation "
+			       "asked to stop -- WRONG; the first, thread %p, "
+			       "suspend_count %d, processor %d (#1069)\n",
+			       (unsigned) return_stop_left, return_stop_thread,
+			       return_stop_count, return_stop_on);
+		else
+			printf("trap: %u return(s) to ring 3 of an activation "
+			       "asked to stop, at %d processors, not judged: "
+			       "another's stop can land under the check; the "
+			       "first, thread %p, suspend_count %d, processor %d "
+			       "(#1069)\n", (unsigned) return_stop_left,
+			       machine_info.avail_cpus, return_stop_thread,
+			       return_stop_count, return_stop_on);
+	}
+#endif	/* UROS_DEVELOPMENT */
 	if (return_ast_left == 0 || return_ast_said)
 		return;
 	return_ast_said = 1;
