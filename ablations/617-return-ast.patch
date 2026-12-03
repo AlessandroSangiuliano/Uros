@@ -6,15 +6,18 @@ Run: --entry 14 1200 -smp 4
 Expect: left with an AST pending -- WRONG
 
 diff --git a/uros/src/mach_kernel/x86_64/trap/trap.c b/uros/src/mach_kernel/x86_64/trap/trap.c
-index 4eb8dba5..8e6cfa85 100644
+index 52880435a..78a71ef5a 100644
 --- a/uros/src/mach_kernel/x86_64/trap/trap.c
 +++ b/uros/src/mach_kernel/x86_64/trap/trap.c
-@@ -1368,12 +1368,10 @@ thread_return_ast(void)
- 	int	cpu;
+@@ -1525,7 +1525,6 @@ thread_return_ast(void)
+ 	thread_act_t	act;
  
  	for (;;) {
 -		interrupts_disable();
  		cpu = cpu_number();
+ 		/*
+ 		 * 🔴 THE ACTIVATION'S OWN WORK AT EVERY TURN, NOT ONLY AT A
+@@ -1553,7 +1552,6 @@ thread_return_ast(void)
  		return_ast_widen();
  		if ((need_ast[cpu] & AST_ALL) == 0)
  			break;
