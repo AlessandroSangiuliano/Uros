@@ -1,0 +1,28 @@
+Kind: ablation
+Issue: #1069
+Over: 1069-widen-switch-in-drops-the-stop.patch
+Takes out: the return loop's read of the activation's own work -- it reads only the processor's word again, so a stop the switch-in did not copy is never taken there, and the thread goes back to ring 3 with its suspend_count raised
+Run: --entry 14 1200 -smp 1
+Expect: trap: [0-9]+ return\(s\) to ring 3 of an activation asked to stop -- WRONG
+
+diff --git a/uros/src/mach_kernel/x86_64/trap/trap.c b/uros/src/mach_kernel/x86_64/trap/trap.c
+index 58ffa9b52..9b88222e7 100644
+--- a/uros/src/mach_kernel/x86_64/trap/trap.c
++++ b/uros/src/mach_kernel/x86_64/trap/trap.c
+@@ -1488,7 +1488,6 @@ void
+ thread_return_ast(void)
+ {
+ 	int		cpu;
+-	thread_act_t	act;
+ 
+ 	for (;;) {
+ 		interrupts_disable();
+@@ -1514,8 +1513,6 @@ thread_return_ast(void)
+ 		 * AST_HALT or AST_TERMINATE there, so the copy cannot keep the
+ 		 * loop turning; AST_SWAPOUT is left as it was.
+ 		 */
+-		if ((act = current_act()) != THR_ACT_NULL)
+-			ast_on(cpu, act->ast & AST_PER_THREAD);
+ 		if ((need_ast[cpu] & AST_ALL) == 0)
+ 			break;
+ 		interrupts_enable();
