@@ -1,0 +1,22 @@
+Kind: ablation
+Issue: #1067
+Takes out: the release kernel's question of census=1 -- the census runs on every idle pass of a release kernel again, asked or not, as it did before #1067
+Script: scripts/census-release-check.sh
+Premise: census-release: 71: census=1: [0-9]+ periodic report
+Note: the reference build must be a release one, UROS_ABLATE_REF_BUILD at a build with UROS_KERNEL_FLAVOR=release: a development build takes the census in every boot, and the check says NOT ASKED of it, which the Premise does not take
+Expect: census-release: 14: .* -- WRONG
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/quiet_census.c b/uros/src/mach_kernel/x86_64/cpu/quiet_census.c
+index 04909bf3c..f9b809e4a 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/quiet_census.c
++++ b/uros/src/mach_kernel/x86_64/cpu/quiet_census.c
+@@ -908,8 +908,7 @@ quiet_census_pass(int mycpu)
+ 	if (mycpu != QUIET_CPU)
+ 		return;
+ #if	!UROS_DEVELOPMENT
+-	if (!census_release_asked())
+-		return;
++	(void) census_release_asked();
+ #endif
+ 	if (quiet_said)
+ 		return;
