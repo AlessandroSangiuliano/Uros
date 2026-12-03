@@ -1227,6 +1227,23 @@ uart_tty_subscribe(void *priv, mach_port_t notify_port)
 	return 0;
 }
 
+/* #895: char_server's core ends a subscription whose capability is gone. */
+static int
+uart_tty_unsubscribe(void *priv, mach_port_t notify_port)
+{
+	struct uart_priv *p = priv;
+	unsigned int i;
+
+	for (i = 0; i < p->n_subscribers; i++) {
+		if (p->subscribers[i] == notify_port) {
+			(void)mach_port_deallocate(mach_task_self(), notify_port);
+			p->subscribers[i] = MACH_PORT_NULL;
+			return 0;
+		}
+	}
+	return -1;
+}
+
 /* ============================================================
  * Module ops
  * ============================================================ */
@@ -1245,4 +1262,7 @@ const char_module_ops_t uart_module_ops = {
 	.tty_set_attr   = uart_tty_set_attr,
 	.tty_subscribe  = uart_tty_subscribe,
 	.mouse_subscribe = NULL,
+	.kbd_unsubscribe = NULL,
+	.tty_unsubscribe = uart_tty_unsubscribe,
+	.mouse_unsubscribe = NULL,
 };
