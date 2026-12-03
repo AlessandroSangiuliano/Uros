@@ -57,7 +57,7 @@ void		machine_idle(int mycpu);
 void		machine_idle_exit(int mycpu);
 
 /*
- * Knock, because the target may be halted.  Called by thread_setrun() at
+ * Wake the target, which may be waiting.  Called by thread_setrun() at
  * splsched, immediately after publishing next_thread and the DISPATCHING
  * state -- the ordering matters and is explained in x86_64/cpu/idle.c.
  */

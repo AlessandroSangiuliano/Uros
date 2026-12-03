@@ -80,6 +80,7 @@
 #include <ddb/ksym.h>			/* #526: the raise, by name */
 #include <kern/misc_protos.h>		/* printf */
 #include <trap/trap.h>			/* #617: thread_return_ast_report */
+#include <boot/bootarg.h>		/* #738: idle_hlt= */
 
 /*
  * How many fruitless passes of the idle loop before halting.
@@ -274,6 +275,237 @@ idle_wait_hlt(int mycpu, struct idle_state *st, processor_t me)
 		interrupts_enable();
 }
 
+/*
+ * MONITOR and MWAIT (SDM 325462-093US, Vol. 2B).  MONITOR arms the line that
+ * holds RAX's address, with no extensions or hints in ECX and EDX.  MWAIT's
+ * EAX is the state, 0 being C1 and its first sub-state; ECX bit 0 makes an
+ * interrupt end the wait even while interrupts are masked, which is how the
+ * wait below takes its interrupt after it and not inside it.
+ */
+#define IDLE_MWAIT_C1		0x00u
+#define IDLE_MWAIT_BREAK_IF	0x01u
+
+static inline void
+idle_monitor(const volatile void *addr)
+{
+	__asm__ __volatile__("monitor" : : "a"(addr), "c"(0), "d"(0) : "memory");
+}
+
+static inline void
+idle_mwait(uint32_t hint, uint32_t ext)
+{
+	__asm__ __volatile__("mwait" : : "a"(hint), "c"(ext) : "memory");
+}
+
+static inline void
+idle_clflush(const volatile void *addr)
+{
+	__asm__ __volatile__("clflush (%0)" : : "r"(addr) : "memory");
+}
+
+/*
+ * 🔑 The wait in MWAIT (#738), entered with interrupts off and returning with
+ * them on, in this order:
+ *
+ *   1. MWAIT goes into the word, by the exchange that is this side's fence.
+ *   2. MONITOR arms the word's line -- after a CLFLUSH on the three processors
+ *      that need one (idle_choose()).
+ *   3. The word and every place work can appear are read again.  🔴 This read
+ *      is the one that cannot move: a waker's store between 1 and 2 armed
+ *      nothing, so only a read after MONITOR sees it.  A store after 2 is a
+ *      write to the armed line, and MWAIT does not wait at all.
+ *   4. MWAIT C1, with ECX bit 0: the store ends it, and so does any interrupt,
+ *      held pending because interrupts are off.
+ *   5. `sti', which takes that interrupt -- after the wait, so that the wait
+ *      does not rest on the one instruction `sti' shadows (#865).
+ *
+ * A return that nothing explains is allowed (Vol. 2B, MWAIT): the idle loop
+ * reads its work again either way.
+ */
+static void
+idle_wait_mwait(int mycpu, struct idle_state *st, processor_t me)
+{
+	volatile uint32_t	*w = &idle_word[mycpu].state;
+
+	(void) atomic_swap32(w, IDLE_MWAIT);
+	if (st->kind == IDLE_KIND_MWAIT_FLUSH)
+		idle_clflush(w);
+	idle_monitor(w);
+	if (idle_nothing_to_do(mycpu, me, IDLE_MWAIT)) {
+		st->mwaits++;
+		idle_mwait(IDLE_MWAIT_C1, IDLE_MWAIT_BREAK_IF);
+	}
+	interrupts_enable();
+}
+
+/*
+ * 🔴 WHERE CPUID'S MWAIT IS NOT ONE (#738).
+ *
+ * A processor waits in MWAIT only where every one of these holds, and in HLT
+ * otherwise, saying which one did not -- once for each reason, by the first
+ * processor that finds it:
+ *
+ *   - idle_hlt=1 is not on the command line: the A/B's arm that asks for HLT.
+ *   - CPUID.01H:ECX[3] offers MONITOR and MWAIT.  KVM offers them to a guest
+ *     only when qemu runs it with `-overcommit cpu-pm=on', and runs both
+ *     instructions as a NOP otherwise (arch/x86/kvm/cpuid.c, x86.c).
+ *   - Not QEMU's TCG, which offers both, and with them leaf 5's ECX[0] and
+ *     ECX[1] (target/i386/cpu.c), while its MONITOR arms nothing and its MWAIT
+ *     is a PAUSE with more than one processor and a HLT with one -- and any
+ *     ECX but 0 is #GP (target/i386/tcg/system/misc_helper.c, QEMU 11.1.3).
+ *     Its hypervisor leaf says "TCGTCGTCGTCG".
+ *   - Leaf 5 exists, its ECX offers the extensions and an interrupt as a break
+ *     event (bits 0 and 1), and its EDX at least one C1 sub-state: the wait
+ *     takes its interrupt after it, which only ECX[0] = 1 allows, and an
+ *     extension the processor does not offer is #GP(0).
+ *   - The word fits the smallest monitor line and the padding covers the
+ *     largest, CPUID.05H:EAX and EBX (Vol. 3A 11.10.5).
+ *   - Not a processor on which a store may not end the wait: Goldmont and
+ *     Lunar Lake M, where Linux sets X86_BUG_MONITOR and keeps the IPI
+ *     (arch/x86/kernel/cpu/intel.c).  Dunnington, Nehalem-EX and Westmere-EX
+ *     wait in MWAIT after a CLFLUSH of the line, as Linux's
+ *     X86_BUG_CLFLUSH_MONITOR does.
+ *   - Not an AMD K8 or family 10h processor, whose local APIC timer can stop
+ *     in C1E (erratum 400, X86_BUG_AMD_E400 in arch/x86/kernel/cpu/amd.c):
+ *     the tick of an idle processor would stop with it.
+ */
+enum {
+	IDLE_WHY_MWAIT,
+	IDLE_WHY_MWAIT_FLUSH,
+	IDLE_WHY_ASKED,
+	IDLE_WHY_NO_MONITOR,
+	IDLE_WHY_TCG,
+	IDLE_WHY_NO_LEAF5,
+	IDLE_WHY_NO_BREAK,
+	IDLE_WHY_NO_C1,
+	IDLE_WHY_LINE,
+	IDLE_WHY_ERRATUM,
+	IDLE_WHY_AMD_C1E
+};
+
+static volatile uint64_t	idle_said_why;	/* a bit for each reason said */
+
+/* QEMU's TCG, by its hypervisor leaf. */
+static int
+idle_under_tcg(void)
+{
+	static const char	tcg[12] = "TCGTCGTCGTCG";
+	uint32_t		a, r[3];
+	int			i;
+
+	if (!cpu_under_hypervisor())
+		return 0;
+	cpuid(0x40000000, &a, &r[0], &r[1], &r[2]);
+	for (i = 0; i < 12; i++)
+		if ((char)(r[i / 4] >> (8 * (i % 4))) != tcg[i])
+			return 0;
+	return 1;
+}
+
+static uint32_t
+idle_choose(int mycpu)
+{
+	uint32_t	a, b, c, d, top, ecx5 = 0, edx5 = 0;
+	uint32_t	small = 0, large = 0, why, kind;
+	unsigned	family, model;
+	uint64_t	v;
+
+	cpuid(0, &top, &b, &c, &d);
+	cpuid(1, &a, &b, &c, &d);
+	cpu_family_model(&family, &model);
+	if (top >= 5) {
+		cpuid(5, &a, &b, &ecx5, &edx5);
+		small = a & 0xffff;
+		large = b & 0xffff;
+	}
+
+	if (boot_value("idle_hlt", &v) == 1 && v != 0)
+		why = IDLE_WHY_ASKED;
+	else if ((c & (1u << 3)) == 0)
+		why = IDLE_WHY_NO_MONITOR;
+	else if (idle_under_tcg())
+		why = IDLE_WHY_TCG;
+	else if (top < 5)
+		why = IDLE_WHY_NO_LEAF5;
+	else if ((ecx5 & 0x3) != 0x3)
+		why = IDLE_WHY_NO_BREAK;
+	else if (((edx5 >> 4) & 0xf) == 0)
+		why = IDLE_WHY_NO_C1;
+	else if (small < sizeof(uint32_t) || large > IDLE_WORD_LINE)
+		why = IDLE_WHY_LINE;
+	else if (cpu_is_intel() && family == 6 &&
+		 (model == 0x5c || model == 0xbd))
+		why = IDLE_WHY_ERRATUM;
+	else if (cpu_is_amd() && (family == 0xf || family == 0x10))
+		why = IDLE_WHY_AMD_C1E;
+	else if (cpu_is_intel() && family == 6 &&
+		 (model == 0x1d || model == 0x2e || model == 0x2f))
+		why = IDLE_WHY_MWAIT_FLUSH;
+	else
+		why = IDLE_WHY_MWAIT;
+
+	kind = why == IDLE_WHY_MWAIT ? IDLE_KIND_MWAIT :
+	       why == IDLE_WHY_MWAIT_FLUSH ? IDLE_KIND_MWAIT_FLUSH :
+	       IDLE_KIND_HLT;
+	if (atomic_test_and_set_bit(&idle_said_why, why))
+		return kind;
+
+	switch (why) {
+	case IDLE_WHY_MWAIT:
+	case IDLE_WHY_MWAIT_FLUSH:
+		printf("idle: processor %d waits in MWAIT C1, woken by a store "
+		       "to its word: monitor lines of %u to %u bytes, CPUID.05H:"
+		       "ECX %#x, EDX %#x%s (#738)\n", mycpu, small, large, ecx5,
+		       edx5, why == IDLE_WHY_MWAIT_FLUSH ?
+		       ", with a CLFLUSH before MONITOR" : "");
+		break;
+	case IDLE_WHY_ASKED:
+		printf("idle: processor %d waits in HLT: idle_hlt=1 on the "
+		       "command line (#738)\n", mycpu);
+		break;
+	case IDLE_WHY_NO_MONITOR:
+		printf("idle: processor %d waits in HLT: CPUID.01H:ECX[3] "
+		       "offers no MONITOR and MWAIT%s (#738)\n", mycpu,
+		       cpu_under_hypervisor() ? ", as KVM's guests have them "
+		       "only with qemu's -overcommit cpu-pm=on" : "");
+		break;
+	case IDLE_WHY_TCG:
+		printf("idle: processor %d waits in HLT: QEMU's TCG offers "
+		       "MONITOR and MWAIT, but its MONITOR arms nothing and its "
+		       "MWAIT does not wait (#738)\n", mycpu);
+		break;
+	case IDLE_WHY_NO_LEAF5:
+		printf("idle: processor %d waits in HLT: MONITOR offered, but "
+		       "no CPUID leaf 5 (highest %#x) (#738)\n", mycpu, top);
+		break;
+	case IDLE_WHY_NO_BREAK:
+		printf("idle: processor %d waits in HLT: CPUID.05H:ECX %#x "
+		       "offers no interrupt as a break event, which the wait "
+		       "needs to take its interrupt after it (#738)\n", mycpu,
+		       ecx5);
+		break;
+	case IDLE_WHY_NO_C1:
+		printf("idle: processor %d waits in HLT: CPUID.05H:EDX %#x "
+		       "has no C1 sub-state for MWAIT (#738)\n", mycpu, edx5);
+		break;
+	case IDLE_WHY_LINE:
+		printf("idle: processor %d waits in HLT: its monitor lines are "
+		       "%u to %u bytes, and the word is padded to %u (#738)\n",
+		       mycpu, small, large, IDLE_WORD_LINE);
+		break;
+	case IDLE_WHY_ERRATUM:
+		printf("idle: processor %d waits in HLT: family 6 model %#x, "
+		       "where a store may not end MWAIT (#738)\n", mycpu, model);
+		break;
+	case IDLE_WHY_AMD_C1E:
+		printf("idle: processor %d waits in HLT: AMD family %#x, whose "
+		       "local APIC timer can stop in C1E (erratum 400) (#738)\n",
+		       mycpu, family);
+		break;
+	}
+	return kind;
+}
+
 void
 machine_idle(int mycpu)
 {
@@ -339,12 +571,19 @@ machine_idle(int mycpu)
 
 	me = current_processor();
 
+	/* #738: how this processor waits, asked of it on its first wait. */
+	if (st->kind == IDLE_KIND_UNCHOSEN)
+		st->kind = idle_choose(mycpu);
+
 	/*
 	 * From here to the wait, closed.  Anything that arrives is held pending
 	 * and ends the wait itself rather than being consumed before it.
 	 */
 	interrupts_disable();
-	idle_wait_hlt(mycpu, st, me);
+	if (st->kind == IDLE_KIND_HLT)
+		idle_wait_hlt(mycpu, st, me);
+	else
+		idle_wait_mwait(mycpu, st, me);
 
 	/* Back to the loop, which reads next_thread on every pass. */
 	idle_word[mycpu].state = IDLE_POLLING;
@@ -368,10 +607,10 @@ machine_idle_exit(int mycpu)
 void
 machine_idle_wake(int cpu)
 {
+	struct idle_wakes	*wk;
+
 	if (cpu < 0 || cpu >= NCPUS)
 		return;
-
-	struct idle_wakes	*wk;
 
 	/*
 	 * Not the processor this runs on (#787).  Its word says a wait only
