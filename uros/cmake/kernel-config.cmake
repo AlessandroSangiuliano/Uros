@@ -111,6 +111,20 @@ else()
     message(STATUS "#485 MACH_ASSERT: OFF — assert() compiles to nothing")
 endif()
 
+# ── The flavour itself, for the kernel's code (#1067) ───────────────────────
+#
+# What belongs to a development kernel and not to a release one whatever its
+# assertions: the quiet census on every idle pass, which a release kernel takes
+# only when census=1 asks for it, and census_test.  MACH_ASSERT follows the
+# flavour by default and can be set apart from it -- optimisation, assertions
+# and flavour are separate axes (#485) -- and UROS_DEVELOPMENT is the flavour,
+# with no switch of its own.
+if(UROS_KERNEL_FLAVOR STREQUAL "release")
+    set(UROS_DEVELOPMENT_VALUE 0)
+else()
+    set(UROS_DEVELOPMENT_VALUE 1)
+endif()
+
 # name              macro                 value
 set(UROS_KERNEL_CONFIG
     advisory_pageout       ADVISORY_PAGEOUT 1
@@ -154,6 +168,7 @@ set(UROS_KERNEL_CONFIG
     test_device            NTEST_DEVICE 1
     thread_swapper         THREAD_SWAPPER 1
     time_stamp             TIME_STAMP 0
+    uros_development       UROS_DEVELOPMENT ${UROS_DEVELOPMENT_VALUE}
     vm_cpm                 VM_CPM 0
     xpr_debug              XPR_DEBUG 0
     zone_debug             ZONE_DEBUG 0
