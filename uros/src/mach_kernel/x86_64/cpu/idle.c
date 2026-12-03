@@ -91,16 +91,37 @@ struct idle_state {
 	volatile uint32_t	halted;
 	uint32_t		dry;
 	uint64_t		naps;		/* times this one halted */
-	uint64_t		knocks;		/* doorbells this one sent */
 	uint32_t		said_level;	/* #526: said once */
 	uint32_t		found_level;	/* #526: the first level found */
 	uint64_t		found_by;	/* ... the raise that left it */
 	void			*found_on;	/* ... and on which thread */
 	uint32_t		levels_found;	/* #526: how many times */
-	uint8_t			pad[64 - 52];
+	uint8_t			pad[64 - 44];
 } __attribute__((aligned(64)));
 
+_Static_assert(sizeof(struct idle_state) == 64,
+	       "struct idle_state is one cache line");
+
 static struct idle_state idle_state[NCPUS];
+
+/*
+ * What a processor's wakeups of idle processors found (#738): an IPI because
+ * the target was halted, none because it was still polling, none because it
+ * was the waker's own.  Written only by the waker, on a line of its own, so
+ * that counting writes nothing to the line of the target's `halted', which
+ * every waker of that target reads.
+ */
+struct idle_wakes {
+	uint64_t	knocks;		/* an IPI: the target was halted */
+	uint64_t	awake;		/* none: the target was still polling */
+	uint64_t	own;		/* none: the target was this processor */
+	uint8_t		pad[64 - 24];
+} __attribute__((aligned(64)));
+
+_Static_assert(sizeof(struct idle_wakes) == 64,
+	       "struct idle_wakes is one cache line");
+
+static struct idle_wakes idle_wakes[NCPUS];
 
 /*
  * 🔴 An idle processor whose level was above zero (#526).
@@ -277,8 +298,10 @@ machine_idle_wake(int cpu)
 	 * reads next_thread.  The knock was an IPI to itself, on every wakeup
 	 * from idle at one processor.
 	 */
-	if (cpu == cpu_number())
+	if (cpu == cpu_number()) {
+		idle_wakes[cpu].own++;			/* #738 */
 		return;
+	}
 
 	/*
 	 * The other half of the pair.  The caller has already published the
@@ -289,10 +312,12 @@ machine_idle_wake(int cpu)
 	 */
 	smp_mb();
 
-	if (idle_state[cpu].halted == 0)
+	if (idle_state[cpu].halted == 0) {
+		idle_wakes[cpu_number()].awake++;	/* #738: still polling */
 		return;
+	}
 
-	idle_state[cpu_number()].knocks++;
+	idle_wakes[cpu_number()].knocks++;
 
 	/*
 	 * The AST vector.  The whole requirement is the interrupt: the
@@ -304,20 +329,23 @@ machine_idle_wake(int cpu)
 	ipi_ast_check((uint32_t) cpu);
 }
 
-uint64_t
-machine_idle_naps(int cpu)
+/*
+ * #738: the machine's wakeups of idle processors so far, by what each found,
+ * and its halts -- for host_info(HOST_IDLE_WAKE_INFO), which a benchmark reads
+ * before and after what it measures.  Each count has one writer; the sum is a
+ * snapshot, and exact once the processors it counts are quiet.
+ */
+void
+machine_idle_wake_counts(uint64_t *knocks, uint64_t *awake, uint64_t *own,
+			 uint64_t *naps)
 {
-	if (cpu < 0 || cpu >= NCPUS)
-		return 0;
+	int	cpu;
 
-	return idle_state[cpu].naps;
-}
-
-uint64_t
-machine_idle_knocks(int cpu)
-{
-	if (cpu < 0 || cpu >= NCPUS)
-		return 0;
-
-	return idle_state[cpu].knocks;
+	*knocks = *awake = *own = *naps = 0;
+	for (cpu = 0; cpu < NCPUS; cpu++) {
+		*knocks += idle_wakes[cpu].knocks;
+		*awake += idle_wakes[cpu].awake;
+		*own += idle_wakes[cpu].own;
+		*naps += idle_state[cpu].naps;
+	}
 }

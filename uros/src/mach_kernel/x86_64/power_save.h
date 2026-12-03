@@ -64,7 +64,10 @@ void		machine_idle_exit(int mycpu);
 void		machine_idle_wake(int cpu);
 
 /*
- * How many times a processor has halted, and how many doorbells it has sent.
+ * How many times the processors have halted, and what their wakeups of idle
+ * processors found: a halted one, knocked with an IPI; one still polling; or
+ * the waker's own (#738).  Summed over the processors, for
+ * host_info(HOST_IDLE_WAKE_INFO).
  *
  * Counted because the failure this mechanism can have is silent by nature: a
  * processor that halts and is never woken looks exactly like a processor with
@@ -72,8 +75,9 @@ void		machine_idle_wake(int cpu);
  * naps far larger than the machine's knocks mean processors are waking for
  * something else, which is a cost nobody asked for.
  */
-uint64_t	machine_idle_naps(int cpu);
-uint64_t	machine_idle_knocks(int cpu);
+#define	MACHINE_IDLE_WAKE_COUNTS	1
+void		machine_idle_wake_counts(uint64_t *knocks, uint64_t *awake,
+					 uint64_t *own, uint64_t *naps);
 
 #endif	/* __ASSEMBLER__ */
 
