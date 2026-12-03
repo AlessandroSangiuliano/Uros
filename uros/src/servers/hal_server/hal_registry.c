@@ -215,6 +215,20 @@ hal_registry_driver_state(unsigned int bus, unsigned int slot,
 }
 
 int
+hal_registry_held_by(unsigned int bus, unsigned int slot, unsigned int func,
+		     mach_port_t driver_port)
+{
+	int i = find_index(bus, slot, func);
+
+	if (i < 0)
+		return -1;
+
+	/* The port is kept only for a device that is HELD (above). */
+	return registry[i].state == HAL_DEV_BOUND &&
+	       MACH_PORT_VALID(driver_port) && registry[i].port == driver_port;
+}
+
+int
 hal_registry_is_bound(unsigned int bus, unsigned int slot, unsigned int func)
 {
 	int i = find_index(bus, slot, func);
