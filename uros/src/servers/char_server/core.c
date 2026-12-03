@@ -181,8 +181,8 @@ char_core_run_discovery(const char_module_ops_t * const *modules,
  * ============================================================ */
 
 int
-char_core_cap_check(const char *token, unsigned int token_count,
-		    uint64_t op, uint64_t resource_id)
+char_core_cap_check_at(const char *token, unsigned int token_count,
+		       uint64_t op, uint64_t resource_id, uint32_t *epoch)
 {
 	struct uros_cap cap;
 	kern_return_t kr;
@@ -191,6 +191,13 @@ char_core_cap_check(const char *token, unsigned int token_count,
 		return -1;
 
 	memcpy(&cap, token, sizeof(cap));
+	/*
+	 * #895: the epoch BEFORE the check, as block_device_server reads it
+	 * for a handle (#744): a revocation between the two leaves it behind
+	 * the kernel's, and the next delivery asks again.
+	 */
+	if (epoch != NULL)
+		*epoch = (uint32_t)urmach_cap_epoch();
 	kr = urmach_cap_verify(&cap, char_request_sender,	/* #747 */
 			       RESOURCE_SERIAL, (uint32_t)op,
 			       resource_id);	/* #599: typed */
@@ -202,6 +209,210 @@ char_core_cap_check(const char *token, unsigned int token_count,
 		return -1;
 	}
 	return 0;
+}
+
+int
+char_core_cap_check(const char *token, unsigned int token_count,
+		    uint64_t op, uint64_t resource_id)
+{
+	return char_core_cap_check_at(token, token_count, op, resource_id,
+				      NULL);
+}
+
+/* ============================================================
+ * 🔴 A SUBSCRIPTION ENDS WITH ITS CAPABILITY (#895).
+ *
+ * kbd_subscribe, tty_subscribe and mouse_subscribe checked the caller's
+ * token once, at the call, and handed the module the port, which it kept:
+ * a task whose capability was revoked went on receiving every key, every
+ * move or every wake-up of the device for as long as its port lived.  The
+ * notice that was to end it did nothing, and a notice is not a thing to rely
+ * on anyway (#744): cap_server sends it without waiting, and it can be
+ * missed.  The kernel knows: every revocation moves its epoch.
+ *
+ * So each subscription is recorded here with the token it was granted on,
+ * who presented it (#747), what it was checked for and the epoch read before
+ * that check, and before char_server handles any message -- every one of its
+ * sends to a subscriber is made while handling one, on the dispatch thread,
+ * which is the only thread that touches this table -- the epoch is asked
+ * again.  When it moved, each token is asked again, and one that no longer
+ * verifies has its subscription ended: the module drops the port, unless
+ * another live subscription of the same port to the same plane holds it,
+ * and the core lets go of its own right.  cap_server's notice is the fast
+ * path to the same end, and does not decide it: it has the tokens asked.
+ *
+ * tty_subscribe_member (#583) carries no token and is not recorded: a
+ * member of the tty's session is what it was granted on.
+ * ============================================================ */
+
+#define CHAR_MAX_SUBS	32u
+#define SUBS_TIMED	64u	/* the epoch's cost, said over this many */
+
+struct char_sub {
+	int		in_use;
+	int		own_ref;	/* the core holds a send right of its own */
+	uint32_t	plane;		/* CHAR_SUB_KBD, _TTY or _MOUSE */
+	char_dev_id_t	dev_id;
+	mach_port_t	port;		/* the subscriber's port */
+	struct uros_cap	cap;		/* the token it was granted on */
+	uint64_t	presenter;	/* who presented it (#747) */
+	uint64_t	op;		/* what it was checked for */
+	uint32_t	epoch;		/* urmach_cap_epoch() before that check */
+};
+
+static struct char_sub	subs[CHAR_MAX_SUBS];
+static unsigned int	n_subs;
+static uint32_t		subs_epoch;	/* every one verified at this epoch */
+static int		subs_epoch_valid;
+static uint64_t		subs_cycles;	/* the epoch trap's, summed */
+static unsigned int	subs_timed;
+
+static const char *
+sub_plane_name(uint32_t plane)
+{
+	return plane == CHAR_SUB_KBD ? "keyboard"
+	     : plane == CHAR_SUB_TTY ? "tty" : "mouse";
+}
+
+static uint64_t
+sub_tsc(void)
+{
+	uint32_t lo, hi;
+
+	/* EDX:EAX, both, on either target (block_device.c's #537 lesson). */
+	__asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi));
+	return ((uint64_t)hi << 32) | lo;
+}
+
+int
+char_core_sub_slot(void)
+{
+	unsigned int i;
+
+	for (i = 0; i < CHAR_MAX_SUBS; i++)
+		if (!subs[i].in_use)
+			return (int)i;
+	return -1;
+}
+
+void
+char_core_sub_record(int slot, uint32_t plane, char_dev_id_t dev_id,
+		     mach_port_t port, const char *token, uint64_t op,
+		     uint32_t epoch)
+{
+	struct char_sub *s = &subs[slot];
+
+	memset(s, 0, sizeof(*s));
+	s->in_use = 1;
+	s->plane = plane;
+	s->dev_id = dev_id;
+	s->port = port;
+	memcpy(&s->cap, token, sizeof(s->cap));
+	s->presenter = char_request_sender;
+	s->op = op;
+	s->epoch = epoch;
+	/*
+	 * A right of the core's own keeps the name from being given to
+	 * another port while the record holds it, whatever the module does
+	 * with its right: a module lets a dead subscriber's go by itself.
+	 */
+	s->own_ref = mach_port_mod_refs(mach_task_self(), port,
+					MACH_PORT_RIGHT_SEND, 1) == KERN_SUCCESS;
+	n_subs++;
+	subs_epoch_valid = 0;
+}
+
+/* End subscription `s', whose token answered `why' when asked `how'. */
+static void
+sub_end(struct char_sub *s, kern_return_t why, const char *how)
+{
+	struct char_device_entry *dev = char_core_dev_lookup(s->dev_id);
+	int (*drop)(void *, mach_port_t) = NULL;
+	unsigned int i;
+	int shared = 0, dropped = -1;
+
+	for (i = 0; i < CHAR_MAX_SUBS; i++)
+		if (&subs[i] != s && subs[i].in_use &&
+		    subs[i].dev_id == s->dev_id &&
+		    subs[i].plane == s->plane && subs[i].port == s->port)
+			shared = 1;
+	if (!shared && dev != NULL && dev->module != NULL) {
+		drop = s->plane == CHAR_SUB_KBD ? dev->module->kbd_unsubscribe
+		     : s->plane == CHAR_SUB_TTY ? dev->module->tty_unsubscribe
+		     : dev->module->mouse_unsubscribe;
+		if (drop != NULL)
+			dropped = drop(dev->priv, s->port);
+	}
+	printf("char_server: the %s subscription of port 0x%x to device %u "
+	       "ended %s, its capability %s (kr=%d)%s (#895)\n",
+	       sub_plane_name(s->plane), (unsigned)s->port,
+	       (unsigned)s->dev_id, how,
+	       why == CAP_ERR_EXPIRED ? "past its deadline" : "revoked",
+	       (int)why,
+	       shared ? "; another subscription keeps the port"
+	       : drop == NULL ? " -- WRONG: the module cannot drop it"
+	       : dropped != 0 ? "; the module had let the port go" : "");
+	if (s->own_ref)
+		(void)mach_port_deallocate(mach_task_self(), s->port);
+	memset(s, 0, sizeof(*s));
+	n_subs--;
+}
+
+/* Ask subscription `s''s token again; end it when it no longer verifies. */
+static void
+sub_ask(struct char_sub *s, uint32_t now, const char *how)
+{
+	kern_return_t kr;
+
+	kr = urmach_cap_verify(&s->cap, s->presenter, RESOURCE_SERIAL,
+			       (uint32_t)s->op, (uint64_t)s->dev_id);
+	if (kr != KERN_SUCCESS)
+		sub_end(s, kr, how);
+	else
+		s->epoch = now;
+}
+
+void
+char_core_subs_check(void)
+{
+	uint64_t t0 = 0;
+	uint32_t now;
+	unsigned int i;
+
+	if (n_subs == 0)
+		return;
+	if (subs_timed < SUBS_TIMED)
+		t0 = sub_tsc();
+	now = (uint32_t)urmach_cap_epoch();
+	if (subs_timed < SUBS_TIMED) {
+		subs_cycles += sub_tsc() - t0;
+		if (++subs_timed == SUBS_TIMED)
+			printf("char_server: with subscriptions to keep, each "
+			       "message asks the kernel's capability epoch "
+			       "first: %llu cycles on average over the first "
+			       "%u (#895)\n",
+			       (unsigned long long)(subs_cycles / SUBS_TIMED),
+			       SUBS_TIMED);
+	}
+	if (subs_epoch_valid && now == subs_epoch)
+		return;
+	for (i = 0; i < CHAR_MAX_SUBS; i++)
+		if (subs[i].in_use && subs[i].epoch != now)
+			sub_ask(&subs[i], now, "at a message, the epoch moved");
+	subs_epoch = now;
+	subs_epoch_valid = 1;
+}
+
+void
+char_core_subs_notice(uint64_t cap_id)
+{
+	uint32_t now = (uint32_t)urmach_cap_epoch();
+	unsigned int i;
+
+	/* Asked, not believed: the tokens say whether they still verify. */
+	for (i = 0; i < CHAR_MAX_SUBS; i++)
+		if (subs[i].in_use && subs[i].cap.cap_id == cap_id)
+			sub_ask(&subs[i], now, "on cap_server's notice");
 }
 
 /* ============================================================

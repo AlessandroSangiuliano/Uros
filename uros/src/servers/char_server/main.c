@@ -51,22 +51,21 @@ static mach_port_t char_cap_revoke_port;
 /* ============================================================
  * cap_revoke_notify handler.
  *
- * #205 holds no per-client state to release: kbd subscriptions
- * accumulate inside ps2.so (which only learns about revoke via the
- * notify port going dead, handled by no-senders notif in #206).
- * Until the equivalent of #202 lands for char_server there is nothing
- * to do with a notice.
+ * #895: the fast path to what char_core_subs_check() finds at the next
+ * message anyway -- the subscriptions granted on the capability named have
+ * their tokens asked again, and end if they no longer verify.  Asked, not
+ * believed, and not relied on: the notice can be missed (#744).
  *
- * #990: and nothing to say.  It said a line for each, and cap_server
- * tells every subscriber of every revocation: 246 of the 12296 lines
- * the kernel's log lost in #1048's probes were these.
+ * #990: and nothing said for a notice itself.  It said a line for each, and
+ * cap_server tells every subscriber of every revocation: 246 of the 12296
+ * lines the kernel's log lost in #1048's probes were these.
  * ============================================================ */
 
 kern_return_t
 cap_revoke_notify(mach_port_t notify_port, uint64_t cap_id)
 {
 	(void)notify_port;
-	(void)cap_id;
+	char_core_subs_notice(cap_id);
 	return KERN_SUCCESS;
 }
 
@@ -81,6 +80,9 @@ char_demux(mach_msg_header_t *in, mach_msg_header_t *out)
 {
 	/* #747: who sent it, for a token it may carry. */
 	char_request_sender = urmach_msg_sender(in);
+
+	/* #895: before anything is sent to a subscriber, while handling this. */
+	char_core_subs_check();
 
 	/* IRQ notifications first: they outnumber everything else once a
 	 * keyboard / UART module is active, and they have a recognisable

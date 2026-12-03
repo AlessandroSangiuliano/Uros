@@ -109,6 +109,8 @@ char_kbd_subscribe(mach_port_t char_port,
 		   uint32_t dev_id, mach_port_t notify_port)
 {
 	struct char_device_entry *dev;
+	uint32_t epoch;
+	int slot;
 
 	(void)char_port;
 
@@ -117,14 +119,21 @@ char_kbd_subscribe(mach_port_t char_port,
 		return KERN_INVALID_ARGUMENT;
 	if (dev->info.class != CHAR_CLASS_KEYBOARD)
 		return KERN_INVALID_ARGUMENT;
-	if (char_core_cap_check(cap, cap_count, CHAR_CAP_KBD_READ,
-				(uint64_t)dev_id) != 0)
+	if (char_core_cap_check_at(cap, cap_count, CHAR_CAP_KBD_READ,
+				   (uint64_t)dev_id, &epoch) != 0)
 		return KERN_PROTECTION_FAILURE;
 
 	if (dev->module->kbd_subscribe == NULL)
 		return KERN_FAILURE;
-	return (dev->module->kbd_subscribe(dev->priv, notify_port) == 0)
-		? KERN_SUCCESS : KERN_FAILURE;
+	/* #895: recorded with what it was granted on, or not made at all. */
+	slot = char_core_sub_slot();
+	if (slot < 0)
+		return KERN_RESOURCE_SHORTAGE;
+	if (dev->module->kbd_subscribe(dev->priv, notify_port) != 0)
+		return KERN_FAILURE;
+	char_core_sub_record(slot, CHAR_SUB_KBD, (char_dev_id_t)dev_id,
+			     notify_port, cap, CHAR_CAP_KBD_READ, epoch);
+	return KERN_SUCCESS;
 }
 
 /* ============================================================
@@ -449,6 +458,8 @@ char_tty_subscribe(mach_port_t char_port,
 		   uint32_t dev_id, mach_port_t notify_port)
 {
 	struct char_device_entry *dev;
+	uint32_t epoch;
+	int slot;
 
 	(void)char_port;
 
@@ -457,20 +468,28 @@ char_tty_subscribe(mach_port_t char_port,
 		return KERN_INVALID_ARGUMENT;
 	if (dev->info.class != CHAR_CLASS_TTY)
 		return KERN_INVALID_ARGUMENT;
-	if (char_core_cap_check(cap, cap_count, CHAR_CAP_TTY_RW,
-				(uint64_t)dev_id) != 0)
+	if (char_core_cap_check_at(cap, cap_count, CHAR_CAP_TTY_RW,
+				   (uint64_t)dev_id, &epoch) != 0)
 		return KERN_PROTECTION_FAILURE;
 
 	if (dev->module->tty_subscribe == NULL)
 		return KERN_FAILURE;
-	return (dev->module->tty_subscribe(dev->priv, notify_port) == 0)
-		? KERN_SUCCESS : KERN_FAILURE;
+	/* #895: recorded with what it was granted on, or not made at all. */
+	slot = char_core_sub_slot();
+	if (slot < 0)
+		return KERN_RESOURCE_SHORTAGE;
+	if (dev->module->tty_subscribe(dev->priv, notify_port) != 0)
+		return KERN_FAILURE;
+	char_core_sub_record(slot, CHAR_SUB_TTY, (char_dev_id_t)dev_id,
+			     notify_port, cap, CHAR_CAP_TTY_RW, epoch);
+	return KERN_SUCCESS;
 }
 
 /*
  * tty_subscribe_member — see char_server.defs (#583).  The same gate as
  * tty_read's bypass and nothing wider: a member of the tty's session.
  * On refusal mach_msg_server destroys the send right the request carried.
+ * #895: no token, so nothing to ask again and nothing recorded.
  */
 kern_return_t
 char_tty_subscribe_member(mach_port_t char_port, uint32_t dev_id,
@@ -576,6 +595,8 @@ char_mouse_subscribe(mach_port_t char_port,
 		     uint32_t dev_id, mach_port_t notify_port)
 {
 	struct char_device_entry *dev;
+	uint32_t epoch;
+	int slot;
 
 	(void)char_port;
 
@@ -584,12 +605,19 @@ char_mouse_subscribe(mach_port_t char_port,
 		return KERN_INVALID_ARGUMENT;
 	if (dev->info.class != CHAR_CLASS_MOUSE)
 		return KERN_INVALID_ARGUMENT;
-	if (char_core_cap_check(cap, cap_count, CHAR_CAP_MOUSE_READ,
-				(uint64_t)dev_id) != 0)
+	if (char_core_cap_check_at(cap, cap_count, CHAR_CAP_MOUSE_READ,
+				   (uint64_t)dev_id, &epoch) != 0)
 		return KERN_PROTECTION_FAILURE;
 
 	if (dev->module->mouse_subscribe == NULL)
 		return KERN_FAILURE;
-	return (dev->module->mouse_subscribe(dev->priv, notify_port) == 0)
-		? KERN_SUCCESS : KERN_FAILURE;
+	/* #895: recorded with what it was granted on, or not made at all. */
+	slot = char_core_sub_slot();
+	if (slot < 0)
+		return KERN_RESOURCE_SHORTAGE;
+	if (dev->module->mouse_subscribe(dev->priv, notify_port) != 0)
+		return KERN_FAILURE;
+	char_core_sub_record(slot, CHAR_SUB_MOUSE, (char_dev_id_t)dev_id,
+			     notify_port, cap, CHAR_CAP_MOUSE_READ, epoch);
+	return KERN_SUCCESS;
 }

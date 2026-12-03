@@ -90,6 +90,28 @@ extern uint64_t char_request_sender;
 
 int char_core_cap_check(const char *token, unsigned int token_count,
 			uint64_t op, uint64_t resource_id);
+/* The same, with the kernel's capability epoch read before the check (#895). */
+int char_core_cap_check_at(const char *token, unsigned int token_count,
+			   uint64_t op, uint64_t resource_id, uint32_t *epoch);
+
+/*
+ * Subscriptions and what they were granted on (#895).  A subscribe handler
+ * asks char_core_sub_slot() before the module subscribes, and on the module's
+ * success records there the token, the op it was checked for and the epoch
+ * read before that check; char_core_subs_check(), before every message,
+ * ends one whose token no longer verifies; char_core_subs_notice() does so at
+ * once for the capability cap_server says it revoked.
+ */
+#define CHAR_SUB_KBD	0u
+#define CHAR_SUB_TTY	1u
+#define CHAR_SUB_MOUSE	2u
+
+int  char_core_sub_slot(void);
+void char_core_sub_record(int slot, uint32_t plane, char_dev_id_t dev_id,
+			  mach_port_t port, const char *token, uint64_t op,
+			  uint32_t epoch);
+void char_core_subs_check(void);
+void char_core_subs_notice(uint64_t cap_id);
 
 /*
  * IRQ wiring for back-end modules.  Implemented in core.c, exposed
