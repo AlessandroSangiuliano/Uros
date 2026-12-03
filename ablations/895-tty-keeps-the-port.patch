@@ -1,0 +1,26 @@
+Kind: ablation
+Issue: #895
+Takes out: uart.so letting the port go when its subscription ends -- tty_unsubscribe says it did and keeps waking it, so the serial line's bytes after the revocation wake input_test though the core ended the subscription
+Script: scripts/ps2-input-x86_64.py
+Script: --revoke
+Script: tty
+Script: --rounds
+Script: 5
+Expect: ps2-input-x86_64: WRONG -- after the tty's revocation it woke input_test [0-9]+ times, where it may not
+Note: the arms' build must have UROS_BUNDLE_PS2: UROS_ABLATE_REF_BUILD=<tree>/uros/build-x86_64-ps2.
+
+diff --git a/uros/src/servers/char_server/modules/uart.c b/uros/src/servers/char_server/modules/uart.c
+index bcf44f39..1a4b0505 100644
+--- a/uros/src/servers/char_server/modules/uart.c
++++ b/uros/src/servers/char_server/modules/uart.c
+@@ -1236,9 +1236,7 @@ uart_tty_unsubscribe(void *priv, mach_port_t notify_port)
+ 
+ 	for (i = 0; i < p->n_subscribers; i++) {
+ 		if (p->subscribers[i] == notify_port) {
+-			(void)mach_port_deallocate(mach_task_self(), notify_port);
+-			p->subscribers[i] = MACH_PORT_NULL;
+-			return 0;
++			return 0;	/* the port kept, the subscription said ended */
+ 		}
+ 	}
+ 	return -1;
