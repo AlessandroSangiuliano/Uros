@@ -12,11 +12,22 @@
  *
  * Processor P, not the master, has one thread bound to it, X, which waits on
  * an event; with nothing else to run, P goes through its passes and waits.
- * This thread, on the master, wakes X, and X notes P's tick count when it
- * runs: unchanged since the wake, the wake reached P; moved, P slept until its
- * tick.  What the wake found in P's word is read off the master's share of the
- * counts, so each round is one of MWAIT or HLT, and a round in which P was not
- * waiting after all is not counted.
+ * This thread, on the master, wakes X and watches, in a spin, for X to run:
+ * how long that took, on this processor's TSC, and whether P's tick count
+ * moved meanwhile, which X notes when it runs.  What the wake found in P's word
+ * is read off the master's share of the counts, so each round is one of MWAIT
+ * or HLT, and a round in which P was not waiting after all is not counted.
+ *
+ * A lost wake ends at whatever ends the wait next.  In HLT that is P's tick:
+ * under KVM the halt is the host's, which runs P again only for an interrupt
+ * of P's own.  In MWAIT it is P's tick on the metal, but under KVM with
+ * cpu-pm=on the guest's MWAIT runs on the processor itself and ends at every
+ * exit to the host -- a millisecond apart where the host's tick is 1000 Hz, as
+ * on victus, ten times sooner than P's tick, so that ablating the read after
+ * MONITOR left every round "before its next tick".  So a round in MWAIT is
+ * lost when X ran more than a hundredth of a tick after the wake (100 us at
+ * 100 Hz, where a wake that worked takes a few), and one in HLT when X met
+ * P's tick.
  *
  * Two halves, each asked in its own rounds:
  *
@@ -32,8 +43,8 @@
  * As in bound_ipi_test, a host that runs P late can make X meet a tick
  * though the wake came: with HLT, P's count of ASTs taken says whether the IPI
  * arrived, and a round where X met the tick with it is the host's.  A round
- * where X met the tick with no AST taken (HLT), or met it at all (MWAIT), is a
- * lost wake; half the rounds or more lost is WRONG.
+ * where X met the tick with no AST taken (HLT), or ran late at all (MWAIT), is
+ * a lost wake; half the rounds or more lost is WRONG.
  */
 
 #include <kern/lock.h>			/* mutex_pause */
@@ -49,8 +60,11 @@
 #include <cpu/regs.h>			/* cpu_pause */
 #include <power_save.h>			/* machine_idle_state, the counts */
 #include <time/clock_event.h>		/* clock_event_ticks */
+#include <time/tsc.h>			/* rdtsc */
 
 #define	IW_ROUNDS	20	/* rounds of each half */
+#define	IW_LATE		100	/* MWAIT: late past a hundredth of a tick */
+#define	IW_SPIN_TICKS	50	/* how long the master spins for X */
 #define	IW_TRIES	4	/* tries for each round counted */
 #define	IW_WAIT		200	/* ticks: two seconds at 100 Hz */
 /*
@@ -72,6 +86,7 @@ static volatile int		iw_stop;
 static volatile int		iw_gone;
 static volatile unsigned long	iw_x_tick;	/* P's ticks, when X ran */
 static volatile uint64_t	iw_x_asts;	/* P's ASTs, when X ran */
+static uint64_t			iw_tick_tsc;	/* the master's TSC a tick */
 
 /* The probe: armed for one processor, once. */
 static volatile int		iw_armed_cpu = -1;
@@ -187,14 +202,25 @@ iw_p_waits(void)
 }
 
 struct iw_tally {
-	unsigned	mwait_fast;	/* MWAIT, X before P's tick */
-	unsigned	mwait_lost;	/* MWAIT, X after P's tick */
+	unsigned	mwait_fast;	/* MWAIT, X in time */
+	unsigned	mwait_lost;	/* MWAIT, X late or after P's tick */
 	unsigned	hlt_fast;	/* HLT, X before P's tick */
 	unsigned	hlt_late;	/* HLT, after the tick, the AST taken */
 	unsigned	hlt_lost;	/* HLT, after the tick, no AST taken */
 	unsigned	unwaiting;	/* P was not waiting, or not held */
 	unsigned	unheld;		/* [window]: the probe never fired */
+	uint64_t	mwait_max;	/* the longest wake in MWAIT, TSC */
+	uint64_t	hlt_max;	/* the longest wake in HLT, TSC */
 };
+
+/* TSC ticks of this processor, in microseconds. */
+static unsigned long
+iw_us(uint64_t tsc)
+{
+	if (iw_tick_tsc == 0)
+		return 0;
+	return (unsigned long)(tsc * (1000000 / hz) / iw_tick_tsc);
+}
 
 /*
  * One round: 1 counted, 0 not counted, -1 stopped (with why).  In [window], P
@@ -206,8 +232,8 @@ iw_round(int window, struct iw_tally *t, const char **stopped)
 {
 	struct machine_idle_counts	b, a;
 	unsigned long			c0;
-	uint64_t			a0, replays;
-	int				held = 1, met;
+	uint64_t			a0, replays, t0, lat;
+	int				held = 1, met, late;
 
 	if (!iw_x_blocked()) {
 		*stopped = "X did not block";
@@ -231,30 +257,39 @@ iw_round(int window, struct iw_tally *t, const char **stopped)
 	ipi_ast_counts(iw_cpu, &a0, &replays);
 	machine_idle_wake_counts_cpu(master_cpu, &b);
 	c0 = clock_event_ticks(iw_cpu);
+	t0 = rdtsc();
 	thread_wakeup((event_t) &iw_event);
 	if (window) {
 		held = iw_in_window;	/* still held, so the wake went inside */
 		iw_release = 1;
 	}
 	machine_idle_wake_counts_cpu(master_cpu, &a);
-	if (!iw_wait_flag(&iw_ran)) {
+	while (!iw_ran && rdtsc() - t0 < IW_SPIN_TICKS * iw_tick_tsc)
+		cpu_pause();
+	lat = rdtsc() - t0;
+	if (!iw_ran && !iw_wait_flag(&iw_ran)) {
 		*stopped = "X, woken, did not run";
 		return -1;
 	}
 
 	met = iw_x_tick != c0;
+	late = lat > iw_tick_tsc / IW_LATE;
 	if (!held) {
 		t->unwaiting++;
 		return 0;
 	}
 	if (a.mwait - b.mwait == 1 && a.knocks == b.knocks) {
-		if (met)
+		if (met || late)
 			t->mwait_lost++;
 		else
 			t->mwait_fast++;
+		if (lat > t->mwait_max)
+			t->mwait_max = lat;
 		return 1;
 	}
 	if (a.knocks - b.knocks == 1 && a.mwait == b.mwait) {
+		if (lat > t->hlt_max)
+			t->hlt_max = lat;
 		if (!met)
 			t->hlt_fast++;
 		else if (iw_x_asts != a0)
@@ -290,22 +325,46 @@ iw_say(const char *half, const struct iw_tally *t, const char *stopped,
 		       "waiting when the wake came in any of %u tries (#738)\n",
 		       half, iw_cpu, tries);
 	else if (lost * 2 >= asked)
-		printf("idle_wake_test: [%s] WRONG — processor %d slept until "
-		       "its tick in %u of %u rounds: %u of %u in MWAIT, %u of %u "
-		       "in HLT with no IPI taken (#738)\n", half, iw_cpu, lost,
-		       asked, t->mwait_lost, mw, t->hlt_lost, hl);
+		printf("idle_wake_test: [%s] WRONG — processor %d slept on a wake "
+		       "in %u of %u rounds: %u of %u in MWAIT, late past %lu us, "
+		       "%u of %u in HLT until its tick with no IPI taken (#738)\n",
+		       half, iw_cpu, lost, asked, t->mwait_lost, mw,
+		       iw_us(iw_tick_tsc / IW_LATE), t->hlt_lost, hl);
 	else if ((lost + t->hlt_late) * 2 >= asked)
 		printf("idle_wake_test: [%s] NOT ASKED — processor %d met its "
 		       "tick in %u of %u rounds, %u of them with the IPI taken "
 		       "late: this host runs it late (#738)\n", half, iw_cpu,
 		       lost + t->hlt_late, asked, t->hlt_late);
 	else
-		printf("idle_wake_test: [%s] PASS — processor %d was woken "
-		       "before its next tick in %u of %u rounds, %u in MWAIT and "
-		       "%u in HLT; %u met a tick with the IPI late, %u with no "
-		       "wake; %u tries not counted (#738)\n", half, iw_cpu,
+		printf("idle_wake_test: [%s] PASS — processor %d was woken in "
+		       "time in %u of %u rounds, %u in MWAIT and %u in HLT; %u met "
+		       "a tick with the IPI late, %u slept on the wake; %u tries "
+		       "not counted (#738)\n", half, iw_cpu,
 		       t->mwait_fast + t->hlt_fast, asked, mw, hl, t->hlt_late,
 		       lost, t->unwaiting + t->unheld);
+	if (stopped == NULL && asked != 0)
+		printf("idle_wake_test: [%s] the longest wake: %lu us in MWAIT, "
+		       "%lu us in HLT, on the waker's TSC (#738)\n", half,
+		       iw_us(t->mwait_max), iw_us(t->hlt_max));
+}
+
+/*
+ * The master's TSC over ten of its ticks: the unit the latency is judged in,
+ * since tsc_hz() stays zero where the TSC is not invariant.
+ */
+static uint64_t
+iw_measure_tick(void)
+{
+	natural_t	t0 = timeout_ticks;
+	uint64_t	a;
+
+	while (timeout_ticks == t0)
+		cpu_pause();
+	a = rdtsc();
+	t0 = timeout_ticks;
+	while (timeout_ticks - t0 < 10)
+		cpu_pause();
+	return (rdtsc() - a) / 10;
 }
 
 static void
@@ -367,10 +426,12 @@ idle_wake_test(void)
 		return;
 	}
 
+	iw_tick_tsc = iw_measure_tick();
 	printf("idle_wake_test: starting: X, bound to processor %d, woken from "
 	       "processor %d, %u rounds while it waits and %u held between its "
-	       "last read and its wait (#738)\n", iw_cpu, master_cpu, IW_ROUNDS,
-	       IW_ROUNDS);
+	       "last read and its wait; a tick is %llu TSC here (#738)\n",
+	       iw_cpu, master_cpu, IW_ROUNDS, IW_ROUNDS,
+	       (unsigned long long) iw_tick_tsc);
 
 	iw_half(0);
 	iw_half(1);
