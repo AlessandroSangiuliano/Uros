@@ -181,18 +181,31 @@ iw_x_blocked(void)
 /*
  * P's word says it waits.  Read once a tick, not in a spin: a processor that
  * reads the line P's MONITOR armed, again and again, can end P's MWAIT with no
- * store to it -- the SDM allows a wait to end for nothing -- and under KVM
- * with cpu-pm=on a spin here left 27 of 47 tries with P polling when the wake
- * came, where reading once a tick leaves 6 of 26.
+ * store to it -- the SDM allows a wait to end for nothing, and victus's AMD
+ * ends it on a read -- and under KVM with cpu-pm=on a spin here left 27 of 47
+ * tries with P polling when the wake came, where reading once a tick leaves 6
+ * of 26.
+ *
+ * 🔴 And not right after this processor's tick: under TCG the processors'
+ * ticks come together, so P was taking its own then, and its word said polling
+ * in every one of 200 looks -- WRONG, "P never waited".  So after each tick
+ * this processor waits on its own TSC, reading nothing of P's, a part of a
+ * tick that changes from look to look, from a tenth to nine tenths.
  */
 static boolean_t
 iw_p_waits(void)
 {
 	natural_t	t0 = timeout_ticks;
+	uint64_t	d, w;
 	uint32_t	s;
+	unsigned	n;
 
-	for (;;) {
+	for (n = 0; ; n++) {
 		mutex_pause();
+		d = iw_tick_tsc * (10 + (n * 37) % 80) / 100;
+		w = rdtsc();
+		while (rdtsc() - w < d)
+			cpu_pause();
 		s = machine_idle_state(iw_cpu);
 		if (s == MACHINE_IDLE_MWAIT || s == MACHINE_IDLE_HALTED)
 			return TRUE;
