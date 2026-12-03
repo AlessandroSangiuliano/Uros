@@ -1311,7 +1311,20 @@ ipc_kmsg_copyin_header(
 	 * it arrived with and the kernel keeps its pointers next to it.
 	 */
 	mach_msg_header_t *msg = &kmsg->ikm_header;
-	mach_msg_bits_t mbits = msg->msgh_bits &~ MACH_MSGH_BITS_CIRCULAR;
+	/*
+	 * 🔴 THE PAYLOAD'S BIT IS THE KERNEL'S (#1063).
+	 *
+	 * MACH_MSGH_BITS_PROTECTED_PAYLOAD tells a receiver that msgh_local_port
+	 * holds the port's payload and not its name, and only copyout knows
+	 * which.  Every other bit a sender sets travels on to the receiver --
+	 * the slow receive keeps MACH_MSGH_BITS_OTHER() -- so a task that set
+	 * this one had it delivered to a port with no payload, beside the
+	 * port's name: notify_forge_test [5] read bits 0x11100 and local
+	 * 0x3005.  It is dropped here with MACH_MSGH_BITS_CIRCULAR, the other
+	 * bit that is the kernel's to set.
+	 */
+	mach_msg_bits_t mbits = msg->msgh_bits &
+		~(MACH_MSGH_BITS_CIRCULAR | MACH_MSGH_BITS_PROTECTED_PAYLOAD);
 	mach_port_t dest_name = msg->msgh_remote_port;
 	mach_port_t reply_name = msg->msgh_local_port;
 	kern_return_t kr;

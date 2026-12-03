@@ -46,6 +46,11 @@
  * [4] asks the other half: a client of the endpoint that really goes is still
  * reported dead, from the kernel's own notification.
  *
+ * [5] asks the same of a bit only the kernel may set in a header it delivers:
+ * MACH_MSGH_BITS_PROTECTED_PAYLOAD, which says the local port field holds the
+ * port's payload.  A task that set it itself had it handed on to a port with
+ * no payload, beside the port's name (#1063).
+ *
  * Every line ends in "-- WRONG" when the arm fails; the last line counts the
  * arms that passed.
  */
@@ -71,7 +76,7 @@
 #include "pipe_types.h"
 #include "pipe_user.h"
 
-#define ARMS		4
+#define ARMS		5
 #define FORGE_WAIT_MS	20000		/* a slice of the wait for the first answer */
 #define FORGE_STUCK_MS	120000		/* no answer to either in this: stuck (#1039) */
 #define EVENT_WAIT_MS	2000		/* for the endpoint's pump to say a thing */
@@ -516,6 +521,106 @@ arm_endpoint(void)
 	(void)flipc2_endpoint_destroy(ep);
 }
 
+/* ------------------------------------------------------------------ */
+/*  [5] the protected payload's bit (#1063)                            */
+/* ------------------------------------------------------------------ */
+
+/* MIG stub, from mach_port.defs, as ext_server declares it. */
+extern kern_return_t mach_port_set_protected_payload(
+	mach_port_t task, mach_port_t name, unsigned payload);
+
+#define PP_ID		1063		/* the arm's own message id */
+#define PP_PAYLOAD	0x1063u		/* the paid port's payload */
+
+struct pp_in {
+	mach_msg_header_t	h;
+	mach_msg_format_0_trailer_t trailer;
+	char			spare[64];	/* room for any trailer */
+};
+
+/*
+ * One message to `port', `extra' beside the port types in its bits, received
+ * back with nobody waiting for it, so that its header is copied out on the
+ * slow path: the fast one builds the bits afresh.  Returns the first code that
+ * is not MACH_MSG_SUCCESS, or that.
+ */
+static mach_msg_return_t
+pp_round(mach_port_t port, mach_msg_bits_t extra, struct pp_in *got)
+{
+	mach_msg_header_t	h;
+	mach_msg_return_t	mr;
+
+	memset(&h, 0, sizeof h);
+	h.msgh_bits = MACH_MSGH_BITS(MACH_MSG_TYPE_MAKE_SEND, 0) | extra;
+	h.msgh_size = sizeof h;
+	h.msgh_remote_port = port;
+	h.msgh_local_port = MACH_PORT_NULL;
+	h.msgh_id = PP_ID;
+	mr = mach_msg(&h, MACH_SEND_MSG | MACH_SEND_TIMEOUT, sizeof h, 0,
+		      MACH_PORT_NULL, 1000, MACH_PORT_NULL);
+	if (mr != MACH_MSG_SUCCESS)
+		return mr;
+	memset(got, 0, sizeof *got);
+	return mach_msg(&got->h, MACH_RCV_MSG | MACH_RCV_TIMEOUT, 0,
+			sizeof *got, port, 1000, MACH_PORT_NULL);
+}
+
+/*
+ * MACH_MSGH_BITS_PROTECTED_PAYLOAD says that the receiver's local port field
+ * holds the port's payload, not its name, and only the kernel knows which.
+ * A message this task sends with the bit to a port with no payload must
+ * arrive without it, the port's name in the field; one sent without it to a
+ * port with a payload must arrive with it and the payload.
+ */
+static void
+arm_payload_bit(void)
+{
+	mach_port_t		plain = MACH_PORT_NULL, paid = MACH_PORT_NULL;
+	struct pp_in		a, b;
+	mach_msg_return_t	ma = KERN_FAILURE, mb = KERN_FAILURE;
+	kern_return_t		kr;
+
+	memset(&a, 0, sizeof a);
+	memset(&b, 0, sizeof b);
+	kr = mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE,
+				&plain);
+	if (kr == KERN_SUCCESS)
+		kr = mach_port_allocate(mach_task_self(),
+					MACH_PORT_RIGHT_RECEIVE, &paid);
+	if (kr == KERN_SUCCESS)
+		kr = mach_port_set_protected_payload(mach_task_self(), paid,
+						     PP_PAYLOAD);
+	if (kr != KERN_SUCCESS)
+		verdict("notify_forge_test: [5] no ports to ask: %d -- WRONG\n",
+			kr);
+	else {
+		ma = pp_round(plain, MACH_MSGH_BITS_PROTECTED_PAYLOAD, &a);
+		mb = pp_round(paid, 0, &b);
+		if (ma == MACH_MSG_SUCCESS && mb == MACH_MSG_SUCCESS &&
+		    (a.h.msgh_bits & MACH_MSGH_BITS_PROTECTED_PAYLOAD) == 0 &&
+		    a.h.msgh_local_port == plain &&
+		    (b.h.msgh_bits & MACH_MSGH_BITS_PROTECTED_PAYLOAD) != 0 &&
+		    b.h.msgh_local_port == (mach_port_t)PP_PAYLOAD) {
+			passed++;
+			verdict("notify_forge_test: [5] the payload's bit a task "
+				"sent to a port with no payload arrived cleared, "
+				"beside the port's name; the kernel set it with "
+				"payload 0x%x (#1063)\n", PP_PAYLOAD);
+		} else
+			verdict("notify_forge_test: [5] the payload's bit sent to "
+				"a port with no payload: %d, bits 0x%x, local 0x%x; "
+				"a paid port: %d, bits 0x%x, local 0x%x (#1063) -- "
+				"WRONG\n", ma, a.h.msgh_bits, a.h.msgh_local_port,
+				mb, b.h.msgh_bits, b.h.msgh_local_port);
+	}
+	if (MACH_PORT_VALID(plain))
+		(void)mach_port_mod_refs(mach_task_self(), plain,
+					 MACH_PORT_RIGHT_RECEIVE, -1);
+	if (MACH_PORT_VALID(paid))
+		(void)mach_port_mod_refs(mach_task_self(), paid,
+					 MACH_PORT_RIGHT_RECEIVE, -1);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -526,6 +631,7 @@ main(int argc, char **argv)
 	arm_hal();
 	arm_pipe();
 	arm_endpoint();
+	arm_payload_bit();
 	verdict("notify_forge_test: %d of %d arms passed\n", passed, ARMS);
 	return 0;
 }
