@@ -222,15 +222,27 @@ static void ipi_wait_for_acks(uint64_t who, unsigned targets)
 	      (unsigned long long) atomic_load64(&call_acks));
 }
 
+/*
+ * #738: how many times each processor took the call's interrupt -- not how
+ * many calls it answered, which its idle loop does too (ipi_calls_served()) --
+ * so that a test can tell a call its interrupt brought from one the idle loop
+ * took.  Written only by its processor, as the AST vector's are (#748).
+ */
+static uint64_t call_entries[SMP_MAX_CPUS];
+
 static void ipi_call_handler(struct trap_frame *frame)
 {
+	unsigned me = (unsigned) cpu_number();
+
 	(void)frame;
+	if (me < SMP_MAX_CPUS)
+		call_entries[me]++;
 
 	/*
 	 * The call, if this processor has not taken it yet: an interrupt that
 	 * comes after the idle loop answered its call answers nothing (#738).
 	 */
-	(void) call_take((unsigned) cpu_number());
+	(void) call_take(me);
 
 	/*
 	 * Last, deliberately.  The controller holds this vector's priority
@@ -256,6 +268,11 @@ void ipi_init(void)
 uint64_t ipi_calls_served(unsigned cpu)
 {
 	return answer_count_of(&served, cpu);
+}
+
+uint64_t ipi_call_interrupts(unsigned cpu)
+{
+	return cpu < SMP_MAX_CPUS ? atomic_load64(&call_entries[cpu]) : 0;
 }
 
 void ipi_call_answer_here(void)

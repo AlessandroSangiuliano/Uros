@@ -163,4 +163,10 @@ void ipi_halt_others(void);
  */
 uint64_t ipi_calls_served(unsigned cpu);
 
+/*
+ * #738: how many times processor `cpu' took the call's interrupt.  Fewer than
+ * the calls it served when its idle loop took some, woken by a store.
+ */
+uint64_t ipi_call_interrupts(unsigned cpu);
+
 #endif	/* _X86_64_CPU_IPI_H_ */
