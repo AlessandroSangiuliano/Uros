@@ -5,15 +5,19 @@ Run: --entry 0 300 -smp 4
 Expect: percpu: cpu_number\(\) read where the thread can still move to another processor -- WRONG, at thread_return_ast\+0x
 
 diff --git a/uros/src/mach_kernel/x86_64/trap/trap.c b/uros/src/mach_kernel/x86_64/trap/trap.c
-index 877ab303..8391ce76 100644
+index 58ffa9b52..31dc649b0 100644
 --- a/uros/src/mach_kernel/x86_64/trap/trap.c
 +++ b/uros/src/mach_kernel/x86_64/trap/trap.c
-@@ -1339,11 +1339,9 @@ thread_return_ast(void)
- 	int	cpu;
+@@ -1491,7 +1491,6 @@ thread_return_ast(void)
+ 	thread_act_t	act;
  
  	for (;;) {
 -		interrupts_disable();
  		cpu = cpu_number();
+ 		/*
+ 		 * 🔴 THE ACTIVATION'S OWN WORK AT EVERY TURN, NOT ONLY AT A
+@@ -1518,7 +1517,6 @@ thread_return_ast(void)
+ 			ast_on(cpu, act->ast & AST_PER_THREAD);
  		if ((need_ast[cpu] & AST_ALL) == 0)
  			break;
 -		interrupts_enable();

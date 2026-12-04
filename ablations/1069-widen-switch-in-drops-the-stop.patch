@@ -1,0 +1,19 @@
+Kind: widen
+Issue: #1069
+Holds open: the switch-in that does not copy a stop -- ast_context() leaves AST_APC out of what it copies from the activation into the processor's word, as a dispatch that forgot the copy would; a thread preempted at a tick resumes inside ast_taken(), in the return loop, with the stop only in its activation.  On the fixed tree the loop reads the activation's work itself, act_test [8] stops its spinner at its first return, and #1069's count says nothing
+Run: --entry 14 1200 -smp 1
+Premise: act_test: \[8\] a spinner asked to stop while it was off its processor never turned again
+
+diff --git a/uros/src/mach_kernel/kern/ast.h b/uros/src/mach_kernel/kern/ast.h
+index bc061e68e..2720a5796 100644
+--- a/uros/src/mach_kernel/kern/ast.h
++++ b/uros/src/mach_kernel/kern/ast.h
+@@ -223,7 +223,7 @@ MACRO_END
+ MACRO_BEGIN								\
+ 	assert(mycpu == cpu_number());					\
+ 	if ((need_ast[mycpu] =						\
+-	     (need_ast[mycpu] &~ AST_PER_THREAD) | (act)->ast)		\
++	     (need_ast[mycpu] &~ AST_PER_THREAD) | ((act)->ast & ~AST_APC))	\
+ 					!= AST_NONE)			\
+ 		{ aston(mycpu);	}					\
+ 	else								\
