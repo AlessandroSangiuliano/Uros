@@ -5009,8 +5009,10 @@ b2_close(mach_port_t handle)
  * after it: the forgery is handled first, on the same port.  Then the handle's
  * one send right is copied into a task made for the purpose, this task's is
  * given back, and that task is ended without a close.  The count of handles
- * on the partition (DEV_GET_HOLDERS) must come back within two seconds to what
- * it was before the open, and the block server's log says "released".
+ * on the partition (DEV_GET_HOLDERS) must come back to what it was before the
+ * open within a patience of two hundred waits of 10 ms (ct_window_spent,
+ * #1009: the line says how long they took), and the block server's log says
+ * "released".
  */
 static int
 a_handle_is_released_when_its_last_holder_dies(mach_port_t tport,
