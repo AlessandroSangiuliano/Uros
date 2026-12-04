@@ -456,8 +456,9 @@ idle_wait_mwait(int mycpu, struct idle_state *st, processor_t me)
  * 🔴 WHERE CPUID'S MWAIT IS NOT ONE (#738).
  *
  * A processor waits in MWAIT only where every one of these holds, and in HLT
- * otherwise, saying which one did not -- once for each reason, by the first
- * processor that finds it:
+ * otherwise, saying which one did not -- once for each reason and each kind of
+ * processor (idle_core_kind()), by the first processor of that kind that finds
+ * it:
  *
  *   - idle_hlt=1 is not on the command line: the A/B's arm that asks for HLT.
  *   - CPUID.01H:ECX[3] offers MONITOR and MWAIT.  KVM offers them to a guest
@@ -497,7 +498,49 @@ enum {
 	IDLE_WHY_AMD_C1E
 };
 
-static volatile uint64_t	idle_said_why;	/* a bit for each reason said */
+/*
+ * The kind of processor this one is, so that the choice is said for each kind:
+ * on a hybrid part -- CPUID.07H:EDX[15] -- CPUID.1AH:EAX[31:24] names a
+ * performance core (40H) or an efficient one (20H), whose leaf 5 and model
+ * need not be the other's (SDM 325462-093US, Vol. 2A, CPUID).  OMEGA's
+ * i9-13900K is one.  Elsewhere every processor is of one kind.
+ */
+enum {
+	IDLE_CORE_ONE,
+	IDLE_CORE_E,
+	IDLE_CORE_P,
+	IDLE_CORE_OTHER,
+	IDLE_CORE_KINDS
+};
+
+static const char *const	idle_core_name[IDLE_CORE_KINDS] = {
+	"", " (an efficient core)", " (a performance core)",
+	" (a hybrid part's core of another kind)"
+};
+
+static unsigned
+idle_core_kind(uint32_t top)
+{
+	uint32_t	a, b, c, d;
+
+	if (top < 0x1a || !cpu_is_intel())
+		return IDLE_CORE_ONE;
+	cpuid(7, &a, &b, &c, &d);
+	if ((d & (1u << 15)) == 0)
+		return IDLE_CORE_ONE;
+	cpuid(0x1a, &a, &b, &c, &d);
+	switch (a >> 24) {
+	case 0x20:
+		return IDLE_CORE_E;
+	case 0x40:
+		return IDLE_CORE_P;
+	default:
+		return IDLE_CORE_OTHER;
+	}
+}
+
+/* A bit for each reason said for each kind: why * IDLE_CORE_KINDS + kind. */
+static volatile uint64_t	idle_said_why;
 
 /* QEMU's TCG, by its hypervisor leaf. */
 static int
@@ -521,7 +564,8 @@ idle_choose(int mycpu)
 {
 	uint32_t	a, b, c, d, top, ecx5 = 0, edx5 = 0;
 	uint32_t	small = 0, large = 0, why, kind;
-	unsigned	family, model;
+	unsigned	family, model, core;
+	const char	*cn;
 	uint64_t	v;
 
 	cpuid(0, &top, &b, &c, &d);
@@ -561,60 +605,62 @@ idle_choose(int mycpu)
 	kind = why == IDLE_WHY_MWAIT ? IDLE_KIND_MWAIT :
 	       why == IDLE_WHY_MWAIT_FLUSH ? IDLE_KIND_MWAIT_FLUSH :
 	       IDLE_KIND_HLT;
-	if (atomic_test_and_set_bit(&idle_said_why, why))
+	core = idle_core_kind(top);
+	cn = idle_core_name[core];
+	if (atomic_test_and_set_bit(&idle_said_why, why * IDLE_CORE_KINDS + core))
 		return kind;
 
 	switch (why) {
 	case IDLE_WHY_MWAIT:
 	case IDLE_WHY_MWAIT_FLUSH:
-		printf("idle: processor %d waits in MWAIT C1, woken by a store "
+		printf("idle: processor %d%s waits in MWAIT C1, woken by a store "
 		       "to its word: monitor lines of %u to %u bytes, CPUID.05H:"
-		       "ECX %#x, EDX %#x%s (#738)\n", mycpu, small, large, ecx5,
+		       "ECX %#x, EDX %#x%s (#738)\n", mycpu, cn, small, large, ecx5,
 		       edx5, why == IDLE_WHY_MWAIT_FLUSH ?
 		       ", with a CLFLUSH before MONITOR" : "");
 		break;
 	case IDLE_WHY_ASKED:
-		printf("idle: processor %d waits in HLT: idle_hlt=1 on the "
-		       "command line (#738)\n", mycpu);
+		printf("idle: processor %d%s waits in HLT: idle_hlt=1 on the "
+		       "command line (#738)\n", mycpu, cn);
 		break;
 	case IDLE_WHY_NO_MONITOR:
-		printf("idle: processor %d waits in HLT: CPUID.01H:ECX[3] "
-		       "offers no MONITOR and MWAIT%s (#738)\n", mycpu,
+		printf("idle: processor %d%s waits in HLT: CPUID.01H:ECX[3] "
+		       "offers no MONITOR and MWAIT%s (#738)\n", mycpu, cn,
 		       cpu_under_hypervisor() ? ", as KVM's guests have them "
 		       "only with qemu's -overcommit cpu-pm=on" : "");
 		break;
 	case IDLE_WHY_TCG:
-		printf("idle: processor %d waits in HLT: QEMU's TCG offers "
+		printf("idle: processor %d%s waits in HLT: QEMU's TCG offers "
 		       "MONITOR and MWAIT, but its MONITOR arms nothing and its "
-		       "MWAIT does not wait (#738)\n", mycpu);
+		       "MWAIT does not wait (#738)\n", mycpu, cn);
 		break;
 	case IDLE_WHY_NO_LEAF5:
-		printf("idle: processor %d waits in HLT: MONITOR offered, but "
-		       "no CPUID leaf 5 (highest %#x) (#738)\n", mycpu, top);
+		printf("idle: processor %d%s waits in HLT: MONITOR offered, but "
+		       "no CPUID leaf 5 (highest %#x) (#738)\n", mycpu, cn, top);
 		break;
 	case IDLE_WHY_NO_BREAK:
-		printf("idle: processor %d waits in HLT: CPUID.05H:ECX %#x "
+		printf("idle: processor %d%s waits in HLT: CPUID.05H:ECX %#x "
 		       "offers no interrupt as a break event, which the wait "
-		       "needs to take its interrupt after it (#738)\n", mycpu,
+		       "needs to take its interrupt after it (#738)\n", mycpu, cn,
 		       ecx5);
 		break;
 	case IDLE_WHY_NO_C1:
-		printf("idle: processor %d waits in HLT: CPUID.05H:EDX %#x "
-		       "has no C1 sub-state for MWAIT (#738)\n", mycpu, edx5);
+		printf("idle: processor %d%s waits in HLT: CPUID.05H:EDX %#x "
+		       "has no C1 sub-state for MWAIT (#738)\n", mycpu, cn, edx5);
 		break;
 	case IDLE_WHY_LINE:
-		printf("idle: processor %d waits in HLT: its monitor lines are "
+		printf("idle: processor %d%s waits in HLT: its monitor lines are "
 		       "%u to %u bytes, and the word is padded to %u (#738)\n",
-		       mycpu, small, large, IDLE_WORD_LINE);
+		       mycpu, cn, small, large, IDLE_WORD_LINE);
 		break;
 	case IDLE_WHY_ERRATUM:
-		printf("idle: processor %d waits in HLT: family 6 model %#x, "
-		       "where a store may not end MWAIT (#738)\n", mycpu, model);
+		printf("idle: processor %d%s waits in HLT: family 6 model %#x, "
+		       "where a store may not end MWAIT (#738)\n", mycpu, cn, model);
 		break;
 	case IDLE_WHY_AMD_C1E:
-		printf("idle: processor %d waits in HLT: AMD family %#x, whose "
+		printf("idle: processor %d%s waits in HLT: AMD family %#x, whose "
 		       "local APIC timer can stop in C1E (erratum 400) (#738)\n",
-		       mycpu, family);
+		       mycpu, cn, family);
 		break;
 	}
 	return kind;
