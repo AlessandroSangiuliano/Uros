@@ -83,6 +83,12 @@
 #              task's line reaches the wire whole (#802): a task's, and the
 #              run FAILED with the line named TOO LONG; the kernel's, and the
 #              run passes, printf() holding printf_lock for a whole call
+#   bundleend  a kernel self-test's summary ends only a boot whose last thing
+#              it is (#1065): a stand-in in front of the real qemu on PATH
+#              prints state_test's summary of a failure, then the bundle's
+#              lines seconds later; run as entry 14, which loads bootstrap,
+#              the run goes on to cow_test's line, and as entry 6, which
+#              carries no bundle, it ends at the summary
 #
 # Each line ends PASS or WRONG; a check that could not be posed says NOT
 # ASKED.  The boots are entry 6's, which ends as soon as ring 3 has answered --
@@ -118,7 +124,7 @@ BUILD=${UROS_BUILD_DIR:-$REPO/uros/build-x86_64}
 LOCK=/tmp/uros-x86_64-run.lock
 ENTRY=6
 KVM=()
-ONLY=bystander,signals,lockover,refuse,tools,endstop,orphan,killed,unitstop,mtstop,abstop,jobstop,jobfail,jobnokvm,deafqemu,expectcut,klogloss,longline
+ONLY=bystander,signals,lockover,refuse,tools,endstop,orphan,killed,unitstop,mtstop,abstop,jobstop,jobfail,jobnokvm,deafqemu,expectcut,klogloss,longline,bundleend
 OUT=$HOME/uros-tests/lifecycle/$(date +%Y%m%d-%H%M%S)
 
 while [ $# -gt 0 ]; do
@@ -1281,6 +1287,72 @@ if wanted longline; then
 			say "longline kernel" "a line of the kernel's as long put in at line $mid: passed, exit 0" PASS
 		else
 			say "longline kernel" "a line of the kernel's as long put in at line $mid: exit $krc, $(grep -m1 -E '^  (passed|NOT SEEN WHOLE|FAILED)' "$OUT/longline-kernel.judge" || echo 'no verdict') ($OUT/longline-kernel.judge)" WRONG
+		fi
+	fi
+fi
+
+# ── bundleend ──────────────────────────────────────────────────────────
+# #1065: a kernel self-test's summary ends only a boot whose last thing it is.
+# In the sweeps of 22/11, 29/11 and 02/12 the ablated boots of
+# 786-xstate-bv-unmarked, entry 14, ended five seconds in: state_test said
+# `1 of 54 checks failed' before any test of the bundle had started, DONE_RE
+# took the line, and all_reported, with nothing started, had nothing to wait
+# for.  A stand-in in front of the real qemu on PATH prints what such a boot
+# printed -- the summary first, then, BUNDLEEND_S seconds later, a test of the
+# bundle started and ended and cow_test's summary -- and stays, as qemu does.
+#   14  entry 14 loads bootstrap: the run goes on to cow_test's line, and ends
+#       there, well before its budget;
+#   6   entry 6 carries no bundle, and state_test's summary is its end: the
+#       run ends there, before the bundle's lines.
+# ⚠️ 25 s, and not fewer: run-x86_64.sh waits up to 10 s for qemu's monitor
+# socket before it watches the log (#1040), and a stand-in makes none.  With
+# the bundle's lines printed at 10 s the first look at the log found them
+# already there beside the summary, and a run that takes the summary for the
+# end read the bundle's end with it: the case could not tell the two apart.
+BUNDLEEND_S=25
+if wanted bundleend; then
+	BE=$OUT/bundleend-bin
+	mkdir -p "$BE"
+	cat > "$BE/qemu-system-x86_64" <<BEEOF
+#!/bin/bash
+# A guest whose kernel self-test fails before its bundle starts (#1065).
+echo "state_test: WRONG — the floating-point image did not survive the round trip through the dispatch (#408)"
+echo "state_test: 1 of 54 checks failed"
+sleep $BUNDLEEND_S
+echo "netname_test: started"
+echo "netname_test: 4 of 4 arms passed"
+echo "cow_test: started"
+echo "cow_test: 3 of 3 arms passed"
+while :; do sleep 1 & wait \$!; done
+BEEOF
+	chmod +x "$BE/qemu-system-x86_64"
+	KEPT_PATH=$PATH
+	PATH=$BE:$PATH
+	for e in 14 6; do
+		t0=$(date +%s)
+		UROS_X86_64_LOG="$OUT/bundleend-$e.log" "$REPO/scripts/run-x86_64.sh" "${KVM[@]}" \
+			--entry "$e" 120 > "$OUT/bundleend-$e.out" 2>&1
+		eval "be_secs_$e=\$(( \$(date +%s) - t0 ))"
+	done
+	PATH=$KEPT_PATH
+	sum=$(grep -ac '^state_test: 1 of 54 checks failed' "$OUT/bundleend-14.log" 2>/dev/null)
+	end14=$(grep -ac '^cow_test: 3 of 3 arms passed' "$OUT/bundleend-14.log" 2>/dev/null)
+	end6=$(grep -ac '^cow_test: 3 of 3 arms passed' "$OUT/bundleend-6.log" 2>/dev/null)
+	sum6=$(grep -ac '^state_test: 1 of 54 checks failed' "$OUT/bundleend-6.log" 2>/dev/null)
+	if [ "${sum:-0}" = 0 ] || [ "${sum6:-0}" = 0 ]; then
+		say bundleend "the stand-in's summary is not in the logs of the runs ($OUT/bundleend-14.log, $OUT/bundleend-6.log): nothing was asked of them" "NOT ASKED"
+	else
+		if [ "${end14:-0}" = 1 ] && [ "$be_secs_14" -lt 90 ]; then
+			say "bundleend 14" "a kernel self-test's summary first, the bundle's lines $BUNDLEEND_S s later: the run went on to cow_test's line and ended there, after $be_secs_14 s" PASS
+		elif [ "${end14:-0}" = 1 ]; then
+			say "bundleend 14" "the run read cow_test's line and ended only after $be_secs_14 s, at a budget, not at the bundle's end ($OUT/bundleend-14.out)" WRONG
+		else
+			say "bundleend 14" "a kernel self-test's summary first: the run ended after $be_secs_14 s, before the bundle's lines, $BUNDLEEND_S s after it ($OUT/bundleend-14.log)" WRONG
+		fi
+		if [ "${end6:-0}" = 0 ]; then
+			say "bundleend 6" "entry 6 carries no bundle: the run ended at the self-test's summary, after $be_secs_6 s" PASS
+		else
+			say "bundleend 6" "entry 6 carries no bundle, and the run went on past the self-test's summary: $be_secs_6 s, cow_test's line ${end6:-0} time(s) in its log ($OUT/bundleend-6.log)" WRONG
 		fi
 	fi
 fi
