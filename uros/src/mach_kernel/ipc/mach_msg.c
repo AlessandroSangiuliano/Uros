@@ -2781,6 +2781,7 @@ urmach_msg_overwrite_trap_call(
 
 		    case MACH_MSGH_BITS(MACH_MSG_TYPE_PORT_SEND_ONCE, 0): {
 			register mach_port_t dest_name;
+			natural_t fast_pp;		/* #1089 */
 
 			/* receiving a reply message */
 
@@ -2790,6 +2791,19 @@ urmach_msg_overwrite_trap_call(
 				HOT(c_mmot_g_slow_copyout3++);
 				goto slow_copyout;
 			}
+
+			/*
+			 * #1089: the payload, read while the port is locked and
+			 * active, as the request's case above reads it and as
+			 * ipc_kmsg_copyout_header() does.  A kernel notification is
+			 * a send-once message with no reply port, so it comes this
+			 * way to a server waiting in its reply-and-receive trap; it
+			 * went out with the port's name, where the slow path gave
+			 * the payload and mach_port_set_protected_payload promises
+			 * it on every message -- and block_device_server expected
+			 * the name (#713), libflipc2 the payload.
+			 */
+			fast_pp = dest_port->ip_protected_payload;
 
 			/* optimized ipc_object_copyout_dest */
 
@@ -2810,7 +2824,11 @@ urmach_msg_overwrite_trap_call(
 			hdr->msgh_bits = MACH_MSGH_BITS(0,
 					       MACH_MSG_TYPE_PORT_SEND_ONCE);
 			hdr->msgh_remote_port = MACH_PORT_NULL;
-			hdr->msgh_local_port = dest_name;
+			if (fast_pp != 0) {
+				hdr->msgh_bits |= MACH_MSGH_BITS_PROTECTED_PAYLOAD;
+				hdr->msgh_local_port = (mach_port_t) fast_pp;
+			} else
+				hdr->msgh_local_port = dest_name;
 			HOT(c_mmot_hot_ok2++);
 			goto fast_put;
 		    }
@@ -2818,6 +2836,7 @@ urmach_msg_overwrite_trap_call(
 		    case MACH_MSGH_BITS_COMPLEX|
 			 MACH_MSGH_BITS(MACH_MSG_TYPE_PORT_SEND_ONCE, 0): {
 			register mach_port_t dest_name;
+			natural_t fast_pp;		/* #1089 */
 
 			/* receiving a complex reply message */
 
@@ -2827,6 +2846,9 @@ urmach_msg_overwrite_trap_call(
 				HOT(c_mmot_g_slow_copyout1++);
 				goto slow_copyout;
 			}
+
+			/* #1089: the payload, as in the simple reply's case. */
+			fast_pp = dest_port->ip_protected_payload;
 
 			/* optimized ipc_object_copyout_dest */
 
@@ -2848,7 +2870,11 @@ urmach_msg_overwrite_trap_call(
 				MACH_MSGH_BITS_COMPLEX |
 				MACH_MSGH_BITS(0, MACH_MSG_TYPE_PORT_SEND_ONCE);
 			hdr->msgh_remote_port = MACH_PORT_NULL;
-			hdr->msgh_local_port = dest_name;
+			if (fast_pp != 0) {
+				hdr->msgh_bits |= MACH_MSGH_BITS_PROTECTED_PAYLOAD;
+				hdr->msgh_local_port = (mach_port_t) fast_pp;
+			} else
+				hdr->msgh_local_port = dest_name;
 
 			mr = ipc_kmsg_copyout_body(kmsg, space,
 						   current_map(), 

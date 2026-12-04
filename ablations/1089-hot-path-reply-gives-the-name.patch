@@ -1,0 +1,19 @@
+Kind: ablation
+Issue: #1089
+Takes out: the payload in the hot path's simple send-once case -- fast_copyout writes the port's name again, and bits without MACH_MSGH_BITS_PROTECTED_PAYLOAD, for a reply and for every kernel notification that a thread waiting in its reply-and-receive trap takes; notify_forge_test [6] must say the reply and the no-senders notification came with the name
+Run: --entry 14 1200 -smp 4
+Expect: notify_forge_test: \[6\] payload 0x1089, waiting in the reply-and-receive trap: a reply came with bits 0x1200, local 0x[0-9a-f]+; a complex reply with 0x80011200, 0x1089; a no-senders notification with 0x1200, 0x[0-9a-f]+ \(#1089\) -- WRONG
+
+diff --git a/uros/src/mach_kernel/ipc/mach_msg.c b/uros/src/mach_kernel/ipc/mach_msg.c
+index c81fffe6..3c525054 100644
+--- a/uros/src/mach_kernel/ipc/mach_msg.c
++++ b/uros/src/mach_kernel/ipc/mach_msg.c
+@@ -2803,7 +2803,7 @@ urmach_msg_overwrite_trap_call(
+ 			 * it on every message -- and block_device_server expected
+ 			 * the name (#713), libflipc2 the payload.
+ 			 */
+-			fast_pp = dest_port->ip_protected_payload;
++			fast_pp = 0;
+ 
+ 			/* optimized ipc_object_copyout_dest */
+ 

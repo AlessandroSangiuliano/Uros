@@ -51,6 +51,13 @@
  * port's payload.  A task that set it itself had it handed on to a port with
  * no payload, beside the port's name (#1063).
  *
+ * [6] asks that the kernel sets it where it must: on a send-once message -- a
+ * reply, a reply with a port in it, a no-senders notification -- to a port
+ * with a payload, received both by a thread waiting in its reply-and-receive
+ * trap and by a plain receive.  The first is copied out by the hot path, whose
+ * two send-once cases, the simple and the complex, gave the port's name and
+ * no bit (#1089).
+ *
  * Every line ends in "-- WRONG" when the arm fails; the last line counts the
  * arms that passed.
  */
@@ -76,7 +83,7 @@
 #include "pipe_types.h"
 #include "pipe_user.h"
 
-#define ARMS		5
+#define ARMS		6
 #define FORGE_WAIT_MS	20000		/* a slice of the wait for the first answer */
 #define FORGE_STUCK_MS	120000		/* no answer to either in this: stuck (#1039) */
 #define EVENT_WAIT_MS	2000		/* for the endpoint's pump to say a thing */
@@ -621,6 +628,240 @@ arm_payload_bit(void)
 					 MACH_PORT_RIGHT_RECEIVE, -1);
 }
 
+/* ------------------------------------------------------------------ */
+/*  [6] the payload on a send-once delivery (#1089)                    */
+/* ------------------------------------------------------------------ */
+
+#define PP6_PAYLOAD	0x1089u		/* the waiting port's payload */
+#define PP6_REPLY	10891		/* the server answers */
+#define PP6_NOTIFY	10892		/* it drops the port's send right, then answers */
+#define PP6_STOP	10893		/* it ends */
+#define PP6_COMPLEX	10894		/* it answers with a port in the reply */
+
+/* A complex reply: one send right, to the server's own port. */
+struct pp6_complex {
+	mach_msg_header_t		h;
+	mach_msg_body_t			body;
+	mach_msg_port_descriptor_t	port;
+};
+
+static mach_port_t	pp6_srv, pp6_paid;
+static volatile int	pp6_waiting;	/* the server is about to wait */
+
+/*
+ * The other end, a thread of this task: it takes a request on pp6_srv and
+ * answers it through the send-once right the request carried.  For
+ * PP6_NOTIFY it first drops this task's send right to pp6_paid, the last one,
+ * so that the kernel sends the no-senders notification asked for on it.
+ */
+static void *
+pp6_server(void *arg)
+{
+	struct pp_in		in;
+	struct pp6_complex	r;
+
+	(void)arg;
+	for (;;) {
+		memset(&in, 0, sizeof in);
+		pp6_waiting = 1;
+		if (mach_msg(&in.h, MACH_RCV_MSG | MACH_RCV_TIMEOUT, 0, sizeof in,
+			     pp6_srv, 30000, MACH_PORT_NULL) != MACH_MSG_SUCCESS)
+			return NULL;
+		pp6_waiting = 0;
+		if (in.h.msgh_id == PP6_STOP)
+			return NULL;
+		if (in.h.msgh_id == PP6_NOTIFY)
+			(void)mach_port_mod_refs(mach_task_self(), pp6_paid,
+						 MACH_PORT_RIGHT_SEND, -1);
+		memset(&r, 0, sizeof r);
+		r.h.msgh_bits = MACH_MSGH_BITS(MACH_MSG_TYPE_MOVE_SEND_ONCE, 0);
+		r.h.msgh_size = sizeof r.h;
+		r.h.msgh_remote_port = in.h.msgh_remote_port;
+		r.h.msgh_id = in.h.msgh_id + 100;
+		if (in.h.msgh_id == PP6_COMPLEX) {
+			r.h.msgh_bits |= MACH_MSGH_BITS_COMPLEX;
+			r.h.msgh_size = sizeof r;
+			r.body.msgh_descriptor_count = 1;
+			r.port.name = pp6_srv;
+			r.port.disposition = MACH_MSG_TYPE_MAKE_SEND;
+			r.port.type = MACH_MSG_PORT_DESCRIPTOR;
+		}
+		(void)mach_msg(&r.h, MACH_SEND_MSG | MACH_SEND_TIMEOUT,
+			       r.h.msgh_size, 0, MACH_PORT_NULL, 1000,
+			       MACH_PORT_NULL);
+	}
+}
+
+/*
+ * `id' sent to the server, and pp6_paid received in the same trap, with no
+ * timeout: a timeout takes a trap off the hot path (mach_msg.c:1431), and
+ * this one must stay on it, so that what comes is copied out by
+ * fast_copyout.  The server is waiting first, or the hand-off is not made.
+ */
+static mach_msg_return_t
+pp6_ask_waiting(mach_msg_id_t id, struct pp_in *got)
+{
+	int	i;
+
+	for (i = 0; i < 100 && !pp6_waiting; i++)
+		(void)thread_switch(MACH_PORT_NULL, SWITCH_OPTION_WAIT, 10);
+	(void)thread_switch(MACH_PORT_NULL, SWITCH_OPTION_WAIT, 100);
+	memset(got, 0, sizeof *got);
+	got->h.msgh_bits = MACH_MSGH_BITS(MACH_MSG_TYPE_COPY_SEND,
+					  MACH_MSG_TYPE_MAKE_SEND_ONCE);
+	got->h.msgh_size = sizeof got->h;
+	got->h.msgh_remote_port = pp6_srv;
+	got->h.msgh_local_port = pp6_paid;
+	got->h.msgh_id = id;
+	return mach_msg(&got->h, MACH_SEND_MSG | MACH_RCV_MSG, sizeof got->h,
+			sizeof *got, pp6_paid, MACH_MSG_TIMEOUT_NONE,
+			MACH_PORT_NULL);
+}
+
+/* What waits on pp6_paid, by a plain receive: the slow path's copyout. */
+static mach_msg_return_t
+pp6_take(struct pp_in *got)
+{
+	memset(got, 0, sizeof *got);
+	return mach_msg(&got->h, MACH_RCV_MSG | MACH_RCV_TIMEOUT, 0, sizeof *got,
+			pp6_paid, 2000, MACH_PORT_NULL);
+}
+
+/* A send right to pp6_paid, and a no-senders notification asked for on it. */
+static kern_return_t
+pp6_arm_no_senders(void)
+{
+	mach_port_t	prev = MACH_PORT_NULL;
+	kern_return_t	kr;
+
+	kr = mach_port_insert_right(mach_task_self(), pp6_paid, pp6_paid,
+				    MACH_MSG_TYPE_MAKE_SEND);
+	if (kr == KERN_SUCCESS)
+		kr = mach_port_request_notification(mach_task_self(), pp6_paid,
+						    MACH_NOTIFY_NO_SENDERS, 1,
+						    pp6_paid,
+						    MACH_MSG_TYPE_MAKE_SEND_ONCE,
+						    &prev);
+	if (kr == KERN_SUCCESS && MACH_PORT_VALID(prev))
+		(void)mach_port_deallocate(mach_task_self(), prev);
+	return kr;
+}
+
+static int
+pp6_paid_says(const struct pp_in *m, mach_msg_return_t mr, mach_msg_id_t id)
+{
+	return mr == MACH_MSG_SUCCESS && m->h.msgh_id == id &&
+	       (m->h.msgh_bits & MACH_MSGH_BITS_PROTECTED_PAYLOAD) != 0 &&
+	       m->h.msgh_local_port == (mach_port_t)PP6_PAYLOAD;
+}
+
+/*
+ * A send-once message -- a reply, a reply with a port in it, a kernel
+ * notification -- to a port with a payload must arrive with the payload and
+ * its bit, as every message to such a port: received by a thread waiting in
+ * its reply-and-receive trap, which fast_copyout copies out, and by a plain
+ * receive, which the slow path does.  fast_copyout's two send-once cases, the
+ * simple one and the complex one, gave the port's name (#1089).
+ */
+static void
+arm_payload_send_once(void)
+{
+	pthread_t		t;
+	struct pp_in		hr, hc, hn, sr, sn;
+	mach_msg_header_t	stop;
+	mach_msg_return_t	m1 = KERN_FAILURE, m2 = KERN_FAILURE;
+	mach_msg_return_t	m3 = KERN_FAILURE, m4 = KERN_FAILURE;
+	mach_msg_return_t	m5 = KERN_FAILURE;
+	mach_port_t		given;
+	kern_return_t		kr;
+	int			ok;
+
+	memset(&hc, 0, sizeof hc);
+	memset(&hr, 0, sizeof hr);
+	memset(&hn, 0, sizeof hn);
+	memset(&sr, 0, sizeof sr);
+	memset(&sn, 0, sizeof sn);
+	pp6_srv = pp6_paid = MACH_PORT_NULL;
+	kr = mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE,
+				&pp6_srv);
+	if (kr == KERN_SUCCESS)
+		kr = mach_port_insert_right(mach_task_self(), pp6_srv, pp6_srv,
+					    MACH_MSG_TYPE_MAKE_SEND);
+	if (kr == KERN_SUCCESS)
+		kr = mach_port_allocate(mach_task_self(),
+					MACH_PORT_RIGHT_RECEIVE, &pp6_paid);
+	if (kr == KERN_SUCCESS)
+		kr = mach_port_set_protected_payload(mach_task_self(), pp6_paid,
+						     PP6_PAYLOAD);
+	if (kr != KERN_SUCCESS || pthread_create(&t, NULL, pp6_server, NULL)) {
+		verdict("notify_forge_test: [6] no ports or no server thread to "
+			"ask with: %d (#1089) -- WRONG\n", kr);
+	} else {
+		/* A reply, the receiver waiting. */
+		m1 = pp6_ask_waiting(PP6_REPLY, &hr);
+
+		/* A complex one, the hot path's other send-once case. */
+		m5 = pp6_ask_waiting(PP6_COMPLEX, &hc);
+		given = ((struct pp6_complex *)&hc)->port.name;
+		if (m5 == MACH_MSG_SUCCESS && MACH_PORT_VALID(given))
+			(void)mach_port_deallocate(mach_task_self(), given);
+
+		/* A notification, the receiver waiting; its reply, taken. */
+		if (pp6_arm_no_senders() == KERN_SUCCESS) {
+			m2 = pp6_ask_waiting(PP6_NOTIFY, &hn);
+			m3 = pp6_take(&sr);
+		}
+
+		/* A notification sent with nobody waiting, taken. */
+		if (pp6_arm_no_senders() == KERN_SUCCESS &&
+		    mach_port_mod_refs(mach_task_self(), pp6_paid,
+				       MACH_PORT_RIGHT_SEND, -1) == KERN_SUCCESS)
+			m4 = pp6_take(&sn);
+
+		memset(&stop, 0, sizeof stop);
+		stop.msgh_bits = MACH_MSGH_BITS(MACH_MSG_TYPE_COPY_SEND, 0);
+		stop.msgh_size = sizeof stop;
+		stop.msgh_remote_port = pp6_srv;
+		stop.msgh_id = PP6_STOP;
+		(void)mach_msg(&stop, MACH_SEND_MSG | MACH_SEND_TIMEOUT, sizeof stop,
+			       0, MACH_PORT_NULL, 1000, MACH_PORT_NULL);
+		(void)pthread_join(t, NULL);
+
+		ok = pp6_paid_says(&hr, m1, PP6_REPLY + 100) &&
+		     pp6_paid_says(&hc, m5, PP6_COMPLEX + 100) &&
+		     (hc.h.msgh_bits & MACH_MSGH_BITS_COMPLEX) != 0 &&
+		     pp6_paid_says(&hn, m2, MACH_NOTIFY_NO_SENDERS) &&
+		     pp6_paid_says(&sr, m3, PP6_NOTIFY + 100) &&
+		     pp6_paid_says(&sn, m4, MACH_NOTIFY_NO_SENDERS);
+		if (ok)
+			passed++;
+		verdict("notify_forge_test: [6] payload 0x%x, waiting in the "
+			"reply-and-receive trap: a reply came with bits 0x%x, local "
+			"0x%x; a complex reply with 0x%x, 0x%x; a no-senders "
+			"notification with 0x%x, 0x%x (#1089)%s\n", PP6_PAYLOAD,
+			hr.h.msgh_bits, hr.h.msgh_local_port, hc.h.msgh_bits,
+			hc.h.msgh_local_port, hn.h.msgh_bits, hn.h.msgh_local_port,
+			ok ? "" : " -- WRONG");
+		verdict("notify_forge_test: [6] by a plain receive: a reply with "
+			"0x%x, 0x%x; a no-senders notification with 0x%x, 0x%x "
+			"(#1089)%s\n", sr.h.msgh_bits, sr.h.msgh_local_port,
+			sn.h.msgh_bits, sn.h.msgh_local_port,
+			ok ? "" : " -- WRONG");
+		if (!ok)
+			verdict("notify_forge_test: [6] the receives answered %d, "
+				"%d, %d, %d, %d (#1089) -- WRONG\n", m1, m5, m2, m3,
+				m4);
+	}
+	if (MACH_PORT_VALID(pp6_srv))
+		(void)mach_port_mod_refs(mach_task_self(), pp6_srv,
+					 MACH_PORT_RIGHT_RECEIVE, -1);
+	if (MACH_PORT_VALID(pp6_srv))
+		(void)mach_port_deallocate(mach_task_self(), pp6_srv);
+	if (MACH_PORT_VALID(pp6_paid))
+		(void)mach_port_mod_refs(mach_task_self(), pp6_paid,
+					 MACH_PORT_RIGHT_RECEIVE, -1);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -632,6 +873,7 @@ main(int argc, char **argv)
 	arm_pipe();
 	arm_endpoint();
 	arm_payload_bit();
+	arm_payload_send_once();
 	verdict("notify_forge_test: %d of %d arms passed\n", passed, ARMS);
 	return 0;
 }
