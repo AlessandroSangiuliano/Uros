@@ -31,6 +31,7 @@
 
 #include <mach.h>
 #include <mach/mach_port.h>
+#include <mach/notify.h>		/* #713: urmach_notification_from_kernel */
 #include <mach/cap_types.h>
 #include <mach/urmach_identity.h>	/* #747: who sent a request */
 #include <libcap.h>			/* #747: cap_self */
@@ -58,11 +59,13 @@ static void blk_xlate_take(struct blk_handle *h, const struct uros_cap *t,
 			   struct blk_xlate *x);
 
 /*
- * Linked list of every live blk_handle, used by the no-senders
- * notification path to find the handle by Mach port name (the kernel
- * does NOT substitute the protected payload on notification messages,
- * so msgh_local_port is the receive-port name, not the payload).
- * Single-threaded BDS — no locking yet.
+ * Linked list of every live blk_handle: DEV_GET_HOLDERS counts it, a
+ * revocation walks it, and a handle leaves it when it ends.  A message finds
+ * its handle by the protected payload instead (blk_object_for): the kernel
+ * hands every message to a handle's port over with the payload in
+ * msgh_local_port and MACH_MSGH_BITS_PROTECTED_PAYLOAD in its bits, the
+ * no-senders notification blk_handle_no_senders() takes included (#713,
+ * #1089).  Single-threaded BDS — no locking yet.
  */
 static struct blk_handle *blk_handles_head = NULL;
 
@@ -528,11 +531,13 @@ ds_device_open_cap(mach_port_t master, mach_port_t reply,
 	/*
 	 * No-senders notification: when the client drops the last copy
 	 * of the send right MIG is about to mint for the reply, the
-	 * kernel posts a notification message to this same port; the
-	 * blk_demux dispatcher sees it (msgh_id == MACH_NOTIFY_NO_SENDERS)
-	 * and tears down the handle.  sync=1 delays arming until that
-	 * first send right is created (the one MIG returns to the
-	 * client), so we don't fire on our own intermediate state.
+	 * kernel posts a notification message to this same port, with the
+	 * handle's payload like every message to it; blk_handle_no_senders()
+	 * takes it by its id, its send-once right and the payload's bit, and
+	 * tears down the handle the payload names (#713).  sync=1 delays
+	 * arming until that first send right is created (the one MIG
+	 * returns to the client), so we don't fire on our own intermediate
+	 * state.
 	 */
 	mach_port_t prev_notify = MACH_PORT_NULL;
 	kern_return_t nkr = mach_port_request_notification(mach_task_self(),
@@ -565,28 +570,38 @@ ds_device_open_cap(mach_port_t master, mach_port_t reply,
  * the struct blk_handle and destroys the receive right; the next
  * device_open_cap from the same or any other task allocates a fresh
  * one.
+ *
+ * #713: the notification is told by three things.
+ *   - Its id.
+ *   - Its coming from the kernel (urmach_notification_from_kernel, #981): the
+ *     kernel sends it through the send-once right the open asked for, and a
+ *     holder of the handle that sends a message with this id through its
+ *     send right is refused by MIG further down blk_demux.
+ *   - The payload's bit: the kernel hands it over as every message to the
+ *     handle's port, with the payload in msgh_local_port.
+ * The handle is the object the payload names.  The bits used to be compared
+ * exactly and the handle looked for by port name, the form the hot receive
+ * path alone gave a notification until #1089; one the slow path delivered
+ * fell through every demux, and the handle a dead client held stayed.
  * ================================================================ */
 
 boolean_t
 blk_handle_no_senders(mach_msg_header_t *in, mach_msg_header_t *out)
 {
-	if ((in->msgh_bits != MACH_MSGH_BITS(0, MACH_MSG_TYPE_PORT_SEND_ONCE))
-	    || (in->msgh_id != MACH_NOTIFY_NO_SENDERS))
+	uint32_t *magicp;
+
+	if (in->msgh_id != MACH_NOTIFY_NO_SENDERS ||
+	    !urmach_notification_from_kernel(in) ||
+	    (in->msgh_bits & MACH_MSGH_BITS_PROTECTED_PAYLOAD) == 0)
 		return FALSE;
 
-	mach_port_t name = in->msgh_local_port;
-	struct blk_handle *h;
-
-	for (h = blk_handles_head; h != NULL; h = h->next)
-		if (h->recv_port == name)
-			break;
-
-	if (h != NULL)
-		blk_handle_destroy(h, "released");
-	else {
-		printf("blk: no-senders for unknown port 0x%x — ignored\n",
-		       (unsigned)name);
-	}
+	magicp = blk_object_for((natural_t)in->msgh_local_port);
+	if (magicp != NULL && *magicp == BLK_MAGIC_HANDLE)
+		blk_handle_destroy((struct blk_handle *)magicp, "released");
+	else
+		printf("blk: a no-senders notification for payload 0x%x, which "
+		       "names no handle — ignored (#713)\n",
+		       (unsigned)in->msgh_local_port);
 
 	out->msgh_remote_port = MACH_PORT_NULL;
 	return TRUE;
