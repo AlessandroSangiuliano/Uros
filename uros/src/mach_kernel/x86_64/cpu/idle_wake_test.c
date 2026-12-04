@@ -84,6 +84,16 @@
 
 #define	IW_ROUNDS	20	/* rounds of each half */
 #define	IW_LATE		100	/* MWAIT: late past a hundredth of a tick */
+/*
+ * The cross-calls' late, where the defect each half is there for shows: a
+ * call left for X to finish waits one or two of P's ticks, so [call busy] is
+ * late past half a tick, and a call the idle loop never takes is never
+ * answered at all, so [call poll] is late past a tenth.  Under TCG, on omen,
+ * a call that worked took up to 102 us running and 184 us polling, past the
+ * hundredth that judges MWAIT.
+ */
+#define	IW_LATE_POLL	10
+#define	IW_LATE_BUSY	2
 #define	IW_SPIN_TICKS	50	/* how long the master spins for X */
 #define	IW_TRIES	4	/* tries for each round counted */
 #define	IW_WAIT		200	/* ticks: two seconds at 100 Hz */
@@ -532,6 +542,14 @@ struct iw_ctally {
 	uint64_t	max;
 };
 
+/* The divisor of a tick past which a call of this half is late. */
+static unsigned
+iw_call_late(int kind)
+{
+	return kind == IW_CALL_POLL ? IW_LATE_POLL :
+	       kind == IW_CALL_BUSY ? IW_LATE_BUSY : IW_LATE;
+}
+
 /*
  * One cross-call round: 1 counted, 0 not counted, -1 stopped (with why).
  * The call's latency is the sender's, on this processor's TSC: the call
@@ -564,8 +582,7 @@ iw_call_round(int kind, struct iw_ctally *t, const char **stopped)
 		iw_spinning = 0;
 		iw_ran = 0;
 		thread_wakeup((event_t) &iw_event);
-		if (kind == IW_CALL_BUSY ? !iw_spin_flag(&iw_spinning) :
-		    !iw_wait_flag(&iw_ran)) {
+		if (!iw_spin_flag(kind == IW_CALL_BUSY ? &iw_spinning : &iw_ran)) {
 			iw_x_spin = 0;
 			*stopped = "X, woken, did not run";
 			return -1;
@@ -587,7 +604,7 @@ iw_call_round(int kind, struct iw_ctally *t, const char **stopped)
 	iw_retire_armed = 0;
 	irq = ipi_call_interrupts(iw_cpu) != e0;
 	met = iw_rec.tick != c0;
-	late = lat > iw_tick_tsc / IW_LATE;
+	late = lat > iw_tick_tsc / iw_call_late(kind);
 
 	if (kind == IW_CALL_BUSY) {
 		if (!iw_wait_flag(&iw_ran)) {
@@ -670,7 +687,7 @@ iw_call_say(int kind, const struct iw_ctally *t, const char *stopped,
 		printf("idle_wake_test: [%s] WRONG — processor %d, %s, answered "
 		       "later than %lu us in %u of %u rounds, the longest %lu us "
 		       "(#738)\n", half[kind], iw_cpu, kind == IW_CALL_POLL ?
-		       "polling" : "running X", iw_us(iw_tick_tsc / IW_LATE),
+		       "polling" : "running X", iw_us(iw_tick_tsc / iw_call_late(kind)),
 		       lost, asked, iw_us(t->max));
 	else if (kind == IW_CALL_WAIT && (lost + t->hlt_late) * 2 >= asked)
 		printf("idle_wake_test: [call] NOT ASKED — processor %d met its "
