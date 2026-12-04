@@ -1,0 +1,18 @@
+Kind: ablation
+Issue: #713
+Takes out: the notification asked to come from the kernel -- blk_handle_no_senders() takes a message a holder of the handle sends through its send right with a no-senders notification's id, and the kernel gives it the payload's bit as it gives every message to the handle's port; cap_test [65] must say the forgery ended the handle
+Run: --entry 14 1200 -smp 4
+Expect: cap_test: \[65\] WRONG .* a message sent to a handle with a no-senders notification's id \(0x0\): the handle answered -?[0-9]+ after it, [0-9]+ open where [0-9]+ were \(#713\)
+
+diff --git a/uros/src/servers/block_device_server/block_device.c b/uros/src/servers/block_device_server/block_device.c
+index cae84593..fb44fb20 100644
+--- a/uros/src/servers/block_device_server/block_device.c
++++ b/uros/src/servers/block_device_server/block_device.c
+@@ -591,7 +591,6 @@ blk_handle_no_senders(mach_msg_header_t *in, mach_msg_header_t *out)
+ 	uint32_t *magicp;
+ 
+ 	if (in->msgh_id != MACH_NOTIFY_NO_SENDERS ||
+-	    !urmach_notification_from_kernel(in) ||
+ 	    (in->msgh_bits & MACH_MSGH_BITS_PROTECTED_PAYLOAD) == 0)
+ 		return FALSE;
+ 
