@@ -4992,6 +4992,126 @@ b2_close(mach_port_t handle)
     (void)mach_port_deallocate(mach_task_self(), handle);
 }
 
+/*
+ * Test [65]: a handle whose last holder dies is given back (#713).
+ *
+ * A client that dies holding a handle gives it back through the no-senders
+ * notification the block server asks for at the open.  The kernel hands that
+ * notification over as it hands over every message to a port with a protected
+ * payload: the payload in its local port, MACH_MSGH_BITS_PROTECTED_PAYLOAD in
+ * its bits.  The server compared the bits exactly and looked the handle up by
+ * port name, so it never recognised one, and every handle a dead client held
+ * stayed until the server ended -- 512 of them, and every open was refused.
+ *
+ * On a partition nobody else holds (scratch_target), this task opens a handle.
+ * It first sends the handle a message with a no-senders notification's id
+ * through its send right, as any holder could, and the handle must answer
+ * after it: the forgery is handled first, on the same port.  Then the handle's
+ * one send right is copied into a task made for the purpose, this task's is
+ * given back, and that task is ended without a close.  The count of handles
+ * on the partition (DEV_GET_HOLDERS) must come back within two seconds to what
+ * it was before the open, and the block server's log says "released".
+ */
+static int
+a_handle_is_released_when_its_last_holder_dies(mach_port_t tport,
+                                                const char *tname)
+{
+    mach_no_senders_notification_t fake;
+    int                    sz[DEV_GET_SIZE_COUNT];
+    mach_msg_type_number_t cnt = DEV_GET_SIZE_COUNT;
+    mach_port_t            h = MACH_PORT_NULL, task = MACH_PORT_NULL;
+    unsigned               before = 0, held = 0, forged = 0, after = 0, w = 0;
+    mach_msg_return_t      mr;
+    kern_return_t          skr = KERN_FAILURE, tkr, ikr = KERN_FAILURE;
+    struct ct_window       win;
+    long                   waited = 0;
+    int                    ok_forged, ok_dead;
+
+    if (ct_holders(tport, &before, &w))
+        h = b2_open(tport, tname);
+    if (h == MACH_PORT_NULL || !ct_holders(tport, &held, &w) ||
+        held != before + 1) {
+        printf("cap_test: [65] WRONG — %s: a handle and the count of its "
+               "holders to begin with: %u open, %u with the handle (#713)\n",
+               tname, before, held);
+        b2_close(h);
+        return 0;
+    }
+
+    /* The forgery, and a question behind it on the same port. */
+    memset(&fake, 0, sizeof(fake));
+    fake.not_header.msgh_bits = MACH_MSGH_BITS(MACH_MSG_TYPE_COPY_SEND, 0);
+    fake.not_header.msgh_size = (mach_msg_size_t)(sizeof(fake) -
+                                                  sizeof(fake.trailer));
+    fake.not_header.msgh_remote_port = h;
+    fake.not_header.msgh_local_port = MACH_PORT_NULL;
+    fake.not_header.msgh_id = MACH_NOTIFY_NO_SENDERS;
+    fake.NDR = NDR_record;
+    fake.not_count = 1;
+    mr = mach_msg(&fake.not_header, MACH_SEND_MSG | MACH_SEND_TIMEOUT,
+                  fake.not_header.msgh_size, 0, MACH_PORT_NULL, 1000,
+                  MACH_PORT_NULL);
+    if (mr == MACH_MSG_SUCCESS)
+        skr = device_get_status(h, DEV_GET_SIZE, (dev_status_t)sz, &cnt);
+    if (!ct_holders(tport, &forged, &w))
+        forged = 0;
+    ok_forged = mr == MACH_MSG_SUCCESS && skr == KERN_SUCCESS &&
+                forged == held;
+    if (ok_forged)
+        printf("cap_test: [65] %s: a message sent to a handle with a "
+               "no-senders notification's id ended nothing: the handle "
+               "answered after it, %u open (#713)\n", tname, forged);
+    else
+        printf("cap_test: [65] WRONG — %s: a message sent to a handle with "
+               "a no-senders notification's id (0x%x): the handle answered "
+               "%d after it, %u open where %u were (#713)\n", tname,
+               (unsigned)mr, (int)skr, forged, held);
+    if (skr != KERN_SUCCESS) {
+        /* The handle is gone: nothing is left to give to a task. */
+        (void)mach_port_deallocate(mach_task_self(), h);
+        return 0;
+    }
+
+    /* Its one send right in a task made for it, ended without a close. */
+    tkr = task_create(mach_task_self(), NULL, 0, FALSE, &task);
+    if (tkr == KERN_SUCCESS)
+        ikr = mach_port_insert_right(task, h, h, MACH_MSG_TYPE_COPY_SEND);
+    if (ikr != KERN_SUCCESS) {
+        printf("cap_test: [65] WRONG — %s: no task to hold the handle: "
+               "task_create %d, mach_port_insert_right %d (#713)\n", tname,
+               (int)tkr, (int)ikr);
+        if (MACH_PORT_VALID(task)) {
+            (void)task_terminate(task);
+            (void)mach_port_deallocate(mach_task_self(), task);
+        }
+        b2_close(h);
+        return 0;
+    }
+    (void)mach_port_deallocate(mach_task_self(), h);	/* the task's is the last */
+    (void)task_terminate(task);
+    (void)mach_port_deallocate(mach_task_self(), task);
+
+    ct_window_start(&win, 10);
+    for (;;) {
+        waited = ct_window_ms(&win);
+        if (!ct_holders(tport, &after, &w))
+            after = held;
+        if (after <= before || ct_window_spent(&win, 2000))	/* #1009 */
+            break;
+        ct_window_wait(&win);
+    }
+    ok_dead = after <= before;
+    if (ok_dead)
+        printf("cap_test: [65] %s: a handle's last send right in a task ended "
+               "without a close: %u open before, %u with it, %u after %ld ms "
+               "-- given back (#713)\n", tname, before, held, after, waited);
+    else
+        printf("cap_test: [65] WRONG — %s: a handle's last send right in a "
+               "task ended without a close: %u open before, %u with it, still "
+               "%u after %ld ms (#713)\n", tname, before, held, after, waited);
+    return ok_forged && ok_dead;
+}
+
 struct b2_page {
     vm_address_t kva, uva, pa;
     uint64_t     region;
@@ -8423,6 +8543,7 @@ main(int argc, char **argv)
      * here is absent, not late -- and a short budget is enough to say so.
      */
     int b2_done = 0;		/* #599: the handle arms run once */
+    int released_asked = 0;	/* #713: [65] runs once */
     for (unsigned i = 0;
          i < sizeof(candidates) / sizeof(candidates[0]); i++) {
         mach_port_t p = MACH_PORT_NULL;
@@ -8471,6 +8592,13 @@ main(int argc, char **argv)
                 !a_handle_stays_inside_its_partition(device_port, tport,
                                                      tname))
                 pass = 0;		/* #711 */
+            /* #713: once, where the count of holders is this task's alone. */
+            if (tport != MACH_PORT_NULL && !released_asked) {
+                released_asked = 1;
+                if (!a_handle_is_released_when_its_last_holder_dies(tport,
+                                                                    tname))
+                    pass = 0;
+            }
             if (tport != MACH_PORT_NULL && tport != p)
                 (void)mach_port_deallocate(mach_task_self(), tport);
         }
@@ -8500,6 +8628,9 @@ main(int argc, char **argv)
         }
         (void)mach_port_deallocate(mach_task_self(), p);
     }
+    if (!released_asked)
+        printf("cap_test: [65] NOT ASKED — no partition nobody else holds, "
+               "where the count of a handle's holders is this task's (#713)\n");
 
     /* #743: last, because exec_server starts well after this task. */
     if (!an_execd_program_gets_what_its_caller_may_hand_on())
