@@ -1,0 +1,23 @@
+Kind: ablation
+Issue: #713
+Takes out: the handle found by its payload -- blk_handle_no_senders() takes the notification and looks the handle up by port name again, in the field where the kernel puts the payload, and finds none; cap_test [65] must say a handle whose last holder died was still open, and the block server that the payload named no handle
+Run: --entry 14 1200 -smp 4
+Expect: cap_test: \[65\] WRONG .* a handle's last send right in a task ended without a close: [0-9]+ open before, [0-9]+ with it, still [0-9]+ after [0-9]+ ms \(#713\)
+Expect: blk: a no-senders notification for payload 0x[0-9a-f]+, which names no handle
+
+diff --git a/uros/src/servers/block_device_server/block_device.c b/uros/src/servers/block_device_server/block_device.c
+index cae84593..66cef13d 100644
+--- a/uros/src/servers/block_device_server/block_device.c
++++ b/uros/src/servers/block_device_server/block_device.c
+@@ -595,7 +595,10 @@ blk_handle_no_senders(mach_msg_header_t *in, mach_msg_header_t *out)
+ 	    (in->msgh_bits & MACH_MSGH_BITS_PROTECTED_PAYLOAD) == 0)
+ 		return FALSE;
+ 
+-	magicp = blk_object_for((natural_t)in->msgh_local_port);
++	magicp = NULL;
++	for (struct blk_handle *h = blk_handles_head; h != NULL; h = h->next)
++		if (h->recv_port == in->msgh_local_port)
++			magicp = (uint32_t *)h;
+ 	if (magicp != NULL && *magicp == BLK_MAGIC_HANDLE)
+ 		blk_handle_destroy((struct blk_handle *)magicp, "released");
+ 	else
