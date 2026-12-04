@@ -29,7 +29,7 @@
  * 100 Hz, where a wake that worked takes a few), and one in HLT when X met
  * P's tick.
  *
- * Two halves, each asked in its own rounds:
+ * Five halves, each asked in its own rounds:
  *
  *   [wait]	P is woken while its word says it waits.
  *   [window]	P is woken while it is held between its last read of the word
@@ -39,6 +39,26 @@
  *		idle_wake_window_probe() holds P there until the wake has gone;
  *		its call site is the widen's, so without the widen the probe
  *		never fires and this half says NOT ASKED.
+ *   [call]	a cross-call to P while its word says it waits: the store in
+ *		MWAIT, which ends the wait, and the call's interrupt in HLT.
+ *		Lost and judged as a wake is, with P's tick read by the call
+ *		itself and P's call interrupts (ipi_call_interrupts()) in place
+ *		of its ASTs.
+ *   [call poll] a cross-call to P while it polls, just after X blocked
+ *		there: the store, which the poll sees, and the call taken as P
+ *		leaves the poll.  Later than a hundredth of a tick is lost; a
+ *		try in which the poll was over before the call is not counted.
+ *   [call busy] a cross-call to P while X spins there with interrupts on:
+ *		the call's interrupt, since no store reaches a running thread.
+ *		X stops once the call has run or after two of P's ticks, so a
+ *		call left for X to finish shows as late.
+ *
+ * And in every call round the call must run on P once.  Twice is an answer
+ * counted twice, which lets a shootdown's sender go on before another target
+ * has emptied its TLB (x86_64/cpu/ipi.c, call_gen): one such round is WRONG.
+ * idle_wake_retire_probe() holds each [call busy] call open until P is back
+ * in its wait, the window a second run would come in; its call site is the
+ * widen's (ablations/738-widen-retire-late.patch).
  *
  * As in bound_ipi_test, a host that runs P late can make X meet a tick
  * though the wake came: with HLT, P's count of ASTs taken says whether the IPI
@@ -93,6 +113,73 @@ static volatile int		iw_armed_cpu = -1;
 static volatile int		iw_in_window;
 static volatile int		iw_release;
 
+/* The cross-call rounds. */
+struct iw_call_rec {
+	volatile unsigned	runs;		/* times the call ran on P */
+	volatile unsigned long	tick;		/* P's ticks when it last ran */
+};
+
+/*
+ * Static, not on the sender's stack: a call run once too often, the defect a
+ * round looks for, writes here after the sender has moved on.
+ */
+static struct iw_call_rec		iw_rec;
+static struct iw_call_rec * volatile	iw_busy_rec;	/* X spins for it */
+static volatile int		iw_x_spin;	/* X spins once woken */
+static volatile int		iw_spinning;	/* X is spinning */
+static volatile int		iw_retire_armed;
+static volatile unsigned	iw_retire_held;	/* calls the probe held */
+
+void
+idle_wake_retire_probe(uint64_t mask)
+{
+	uint64_t	n;
+	uint32_t	s;
+
+	if (!iw_retire_armed || iw_cpu < 0 || mask != (1ULL << iw_cpu) ||
+	    cpu_number() != master_cpu)
+		return;
+	iw_retire_armed = 0;
+	for (n = 0; n < IW_HOLD_SPINS; n++) {
+		s = machine_idle_state(iw_cpu);
+		if (s == MACHINE_IDLE_MWAIT || s == MACHINE_IDLE_HALTED)
+			break;
+		cpu_pause();
+	}
+	iw_retire_held++;
+}
+
+static void
+iw_call_fn(void *arg)
+{
+	struct iw_call_rec	*r = arg;
+
+	r->tick = clock_event_ticks(iw_cpu);
+	r->runs++;
+}
+
+/*
+ * [call busy]: X spins on P with interrupts on until the master's call has
+ * run there or P's tick has come twice.
+ */
+static void
+iw_x_spin_for_call(void)
+{
+	unsigned long		c0 = clock_event_ticks(iw_cpu);
+	struct iw_call_rec	*r;
+
+	iw_spinning = 1;
+	for (;;) {
+		r = iw_busy_rec;
+		if (r != NULL && r->runs != 0)
+			break;
+		if (clock_event_ticks(iw_cpu) - c0 >= 2)
+			break;
+		cpu_pause();
+	}
+	iw_spinning = 0;
+}
+
 void
 idle_wake_window_probe(int cpu)
 {
@@ -126,6 +213,8 @@ iw_x_main(void)
 		iw_x_tick = clock_event_ticks(iw_cpu);
 		ipi_ast_counts(iw_cpu, &asts, &replays);
 		iw_x_asts = asts;
+		if (iw_x_spin)
+			iw_x_spin_for_call();
 		iw_ran = 1;
 	}
 	iw_gone = 1;
@@ -401,6 +490,229 @@ iw_half(int window)
 	iw_say(window ? "window" : "wait", &t, stopped, tries);
 }
 
+/*
+ * P's word says POLLING: read in a spin, since the poll lasts some
+ * microseconds after X blocked -- and no longer once the poll is over, the
+ * line MONITOR then arms being one a spin can end P's MWAIT on.
+ */
+static boolean_t
+iw_p_polls(void)
+{
+	natural_t	t0 = timeout_ticks;
+	uint32_t	s;
+
+	for (;;) {
+		s = machine_idle_state(iw_cpu);
+		if (s == MACHINE_IDLE_POLLING)
+			return TRUE;
+		if (s == MACHINE_IDLE_MWAIT || s == MACHINE_IDLE_HALTED)
+			return FALSE;			/* the poll is over */
+		if (timeout_ticks - t0 >= 2)
+			return FALSE;
+		cpu_pause();
+	}
+}
+
+#define	IW_CALL_WAIT	0	/* [call]: P waits */
+#define	IW_CALL_POLL	1	/* [call poll]: P polls */
+#define	IW_CALL_BUSY	2	/* [call busy]: X spins on P */
+
+struct iw_ctally {
+	unsigned	mwait_fast;	/* [call] MWAIT, in time */
+	unsigned	mwait_lost;	/* [call] MWAIT, late or after P's tick */
+	unsigned	hlt_fast;	/* [call] HLT, before P's tick */
+	unsigned	hlt_late;	/* [call] HLT, after it, the interrupt taken */
+	unsigned	hlt_lost;	/* [call] HLT, after it, no interrupt */
+	unsigned	fast;		/* [call poll], [call busy]: in time */
+	unsigned	lost;		/* [call poll], [call busy]: late */
+	unsigned	twice;		/* rounds whose call ran more than once */
+	unsigned	uncounted;	/* P not as the half asks when called */
+	uint64_t	mwait_max;	/* the longest calls, TSC */
+	uint64_t	hlt_max;
+	uint64_t	max;
+};
+
+/*
+ * One cross-call round: 1 counted, 0 not counted, -1 stopped (with why).
+ * The call's latency is the sender's, on this processor's TSC: the call
+ * returns once P has answered.
+ */
+static int
+iw_call_round(int kind, struct iw_ctally *t, const char **stopped)
+{
+	struct machine_idle_counts	b, a;
+	unsigned long			c0;
+	uint64_t			e0, t0, lat;
+	int				met, late, irq;
+
+	if (!iw_x_blocked()) {
+		*stopped = "X did not block";
+		return -1;
+	}
+	iw_rec.runs = 0;
+	iw_rec.tick = 0;
+	if (kind == IW_CALL_WAIT) {
+		if (!iw_p_waits()) {
+			*stopped = "P never waited";
+			return -1;
+		}
+	} else {
+		/* X runs on P: for [call poll] it blocks again at once, and
+		 * P polls; for [call busy] it spins until the call has run. */
+		iw_busy_rec = kind == IW_CALL_BUSY ? &iw_rec : NULL;
+		iw_x_spin = kind == IW_CALL_BUSY;
+		iw_spinning = 0;
+		iw_ran = 0;
+		thread_wakeup((event_t) &iw_event);
+		if (kind == IW_CALL_BUSY ? !iw_spin_flag(&iw_spinning) :
+		    !iw_wait_flag(&iw_ran)) {
+			iw_x_spin = 0;
+			*stopped = "X, woken, did not run";
+			return -1;
+		}
+		if (kind == IW_CALL_POLL && !iw_p_polls()) {
+			t->uncounted++;
+			return 0;
+		}
+		iw_retire_armed = kind == IW_CALL_BUSY;
+	}
+
+	machine_idle_wake_counts_cpu(master_cpu, &b);
+	e0 = ipi_call_interrupts(iw_cpu);
+	c0 = clock_event_ticks(iw_cpu);
+	t0 = rdtsc();
+	ipi_call_mask(1ULL << iw_cpu, iw_call_fn, &iw_rec);
+	lat = rdtsc() - t0;
+	machine_idle_wake_counts_cpu(master_cpu, &a);
+	iw_retire_armed = 0;
+	irq = ipi_call_interrupts(iw_cpu) != e0;
+	met = iw_rec.tick != c0;
+	late = lat > iw_tick_tsc / IW_LATE;
+
+	if (kind == IW_CALL_BUSY) {
+		if (!iw_wait_flag(&iw_ran)) {
+			*stopped = "X did not stop spinning";
+			return -1;
+		}
+		iw_x_spin = 0;
+		iw_busy_rec = NULL;
+	}
+	if (iw_rec.runs > 1)
+		t->twice++;
+
+	if (kind == IW_CALL_WAIT && a.call_mwait - b.call_mwait == 1) {
+		if (met || late)
+			t->mwait_lost++;
+		else
+			t->mwait_fast++;
+		if (lat > t->mwait_max)
+			t->mwait_max = lat;
+		return 1;
+	}
+	if (kind == IW_CALL_WAIT && a.call_halted - b.call_halted == 1) {
+		if (!met)
+			t->hlt_fast++;
+		else if (irq)
+			t->hlt_late++;
+		else
+			t->hlt_lost++;
+		if (lat > t->hlt_max)
+			t->hlt_max = lat;
+		return 1;
+	}
+	if ((kind == IW_CALL_POLL && a.call_polling - b.call_polling == 1) ||
+	    (kind == IW_CALL_BUSY && a.call_running - b.call_running == 1)) {
+		if (late)
+			t->lost++;
+		else
+			t->fast++;
+		if (lat > t->max)
+			t->max = lat;
+		return 1;
+	}
+	t->uncounted++;		/* P was not as the half asks when called */
+	return 0;
+}
+
+static void
+iw_call_say(int kind, const struct iw_ctally *t, const char *stopped,
+	    unsigned tries)
+{
+	static const char *const	half[] =
+	    { "call", "call poll", "call busy" };
+	unsigned	mw = t->mwait_fast + t->mwait_lost;
+	unsigned	hl = t->hlt_fast + t->hlt_late + t->hlt_lost;
+	unsigned	asked = kind == IW_CALL_WAIT ? mw + hl :
+				t->fast + t->lost;
+	unsigned	lost = kind == IW_CALL_WAIT ?
+			       t->mwait_lost + t->hlt_lost : t->lost;
+
+	if (stopped != NULL)
+		printf("idle_wake_test: [%s] WRONG — %s within %u ticks, after "
+		       "%u of %u rounds (#738)\n", half[kind], stopped, IW_WAIT,
+		       asked, IW_ROUNDS);
+	else if (t->twice != 0)
+		printf("idle_wake_test: [%s] WRONG — the call ran more than once "
+		       "on processor %d in %u of %u rounds: an answer counted "
+		       "twice (#738)\n", half[kind], iw_cpu, t->twice, asked);
+	else if (asked == 0)
+		printf("idle_wake_test: [%s] NOT ASKED — processor %d was not "
+		       "%s when the call came in any of %u tries (#738)\n",
+		       half[kind], iw_cpu, kind == IW_CALL_WAIT ? "waiting" :
+		       kind == IW_CALL_POLL ? "polling" : "running X", tries);
+	else if (lost * 2 >= asked && kind == IW_CALL_WAIT)
+		printf("idle_wake_test: [call] WRONG — processor %d slept on a "
+		       "call in %u of %u rounds: %u of %u in MWAIT, late past %lu "
+		       "us, %u of %u in HLT until its tick with no interrupt taken "
+		       "(#738)\n", iw_cpu, lost, asked, t->mwait_lost, mw,
+		       iw_us(iw_tick_tsc / IW_LATE), t->hlt_lost, hl);
+	else if (lost * 2 >= asked)
+		printf("idle_wake_test: [%s] WRONG — processor %d, %s, answered "
+		       "later than %lu us in %u of %u rounds, the longest %lu us "
+		       "(#738)\n", half[kind], iw_cpu, kind == IW_CALL_POLL ?
+		       "polling" : "running X", iw_us(iw_tick_tsc / IW_LATE),
+		       lost, asked, iw_us(t->max));
+	else if (kind == IW_CALL_WAIT && (lost + t->hlt_late) * 2 >= asked)
+		printf("idle_wake_test: [call] NOT ASKED — processor %d met its "
+		       "tick in %u of %u rounds, %u of them with the interrupt "
+		       "taken late: this host runs it late (#738)\n", iw_cpu,
+		       lost + t->hlt_late, asked, t->hlt_late);
+	else if (kind == IW_CALL_WAIT)
+		printf("idle_wake_test: [call] PASS — processor %d answered in "
+		       "time in %u of %u rounds, %u by the store in MWAIT and %u "
+		       "by the interrupt in HLT, the longest %lu and %lu us; %u "
+		       "tries not counted (#738)\n", iw_cpu,
+		       t->mwait_fast + t->hlt_fast, asked, mw, hl,
+		       iw_us(t->mwait_max), iw_us(t->hlt_max), t->uncounted);
+	else
+		printf("idle_wake_test: [%s] PASS — processor %d, %s, answered %s "
+		       "in time in %u of %u rounds, the longest %lu us; %u tries "
+		       "not counted, %u held open (#738)\n", half[kind], iw_cpu,
+		       kind == IW_CALL_POLL ? "polling" : "running X",
+		       kind == IW_CALL_POLL ? "by the store" : "by the interrupt",
+		       t->fast, asked, iw_us(t->max), t->uncounted,
+		       iw_retire_held);
+}
+
+static void
+iw_call_half(int kind)
+{
+	struct iw_ctally	t = { 0 };
+	const char		*stopped = NULL;
+	unsigned		tries, counted = 0;
+	int			r;
+
+	for (tries = 0; tries < IW_ROUNDS * IW_TRIES && counted < IW_ROUNDS;
+	     tries++) {
+		r = iw_call_round(kind, &t, &stopped);
+		if (r < 0)
+			break;
+		counted += (unsigned) r;
+		mutex_pause();		/* a different phase of P's tick */
+	}
+	iw_call_say(kind, &t, stopped, tries);
+}
+
 void
 idle_wake_test(void)
 {
@@ -441,13 +753,16 @@ idle_wake_test(void)
 
 	iw_tick_tsc = iw_measure_tick();
 	printf("idle_wake_test: starting: X, bound to processor %d, woken from "
-	       "processor %d, %u rounds while it waits and %u held between its "
-	       "last read and its wait; a tick is %llu TSC here (#738)\n",
-	       iw_cpu, master_cpu, IW_ROUNDS, IW_ROUNDS,
+	       "processor %d, and calls to it; %u rounds of [wait], [window], "
+	       "[call], [call poll] and [call busy]; a tick is %llu TSC here "
+	       "(#738)\n", iw_cpu, master_cpu, IW_ROUNDS,
 	       (unsigned long long) iw_tick_tsc);
 
 	iw_half(0);
 	iw_half(1);
+	iw_call_half(IW_CALL_WAIT);
+	iw_call_half(IW_CALL_POLL);
+	iw_call_half(IW_CALL_BUSY);
 
 	iw_stop = 1;
 	thread_wakeup((event_t) &iw_event);
