@@ -3663,14 +3663,56 @@ typedef struct {
     unsigned int	pad;
 } prod_msg_t;
 
+/*
+ * 🔑 THE WAIT IN NANOSECONDS, NOT IN BUCKETS (#738).  The histogram's buckets
+ * are ten times apart, and its first, under 10 us, holds a consumer woken by an
+ * IPI out of HLT and one woken by a store out of MWAIT alike -- the difference
+ * #738's A/B has to read.  So the consumer also keeps every wait of the round,
+ * in TSC ticks, and answers the least, the median, the 90th and the 99th
+ * percentile and the most, in nanoseconds: the nearest rank, the least wait
+ * with at least that share of the round at or under it.  It sorts them itself
+ * at the round's end, by insertion, since there are PROD_MSGS of them and the
+ * child may call nothing; and the most is the histogram's max, in other units,
+ * which a reader can hold the two lines to.
+ */
+#define	PROD_RANKS	5	/* least, median, p90, p99, most */
+
+static const unsigned int	prod_rank_per_mille[PROD_RANKS] = { 0, 500, 900, 990, 1000 };
+static unsigned long long	prod_wait_tsc[PROD_MSGS];	/* the consumer's, in its copy */
+
 typedef struct {
     mach_msg_header_t	head;
     wait_hist_t		hist;
     unsigned int	nlong;	/* waits of PROD_LONG_US or more, all of them */
-    unsigned int	pad;
+    unsigned int	nwait;	/* #738: waits kept, at most PROD_MSGS */
     unsigned long long	long_at[PROD_LONG_MAX];	/* the send's TSC */
     unsigned long long	long_us[PROD_LONG_MAX];
+    unsigned long long	wait_ns[PROD_RANKS];	/* #738: by prod_rank_per_mille */
 } prod_answer_t;
+
+/* #738: the round's waits sorted, and their ranks into the answer. */
+static void
+prod_wait_ranks(prod_answer_t *o)
+{
+    unsigned int	i, j, k, n = o->nwait;
+    unsigned long long	v;
+
+    for (i = 1; i < n; i++) {
+	v = prod_wait_tsc[i];
+	for (j = i; j > 0 && prod_wait_tsc[j - 1] > v; j--)
+	    prod_wait_tsc[j] = prod_wait_tsc[j - 1];
+	prod_wait_tsc[j] = v;
+    }
+    for (i = 0; i < PROD_RANKS; i++) {
+	if (n == 0 || g_tsc_per_us == 0) {
+	    o->wait_ns[i] = 0;
+	    continue;
+	}
+	k = prod_rank_per_mille[i] == 0 ? 0
+	    : (prod_rank_per_mille[i] * n + 999) / 1000 - 1;
+	o->wait_ns[i] = prod_wait_tsc[k] * 1000 / g_tsc_per_us;
+    }
+}
 
 static void __attribute__((noreturn, used))
 child_prod_entry(void)
@@ -3686,6 +3728,8 @@ child_prod_entry(void)
 	now = bench_tsc();
 	if (!in.m.done) {
 	    wait_hist_add(&out.hist, in.m.stamp, now);
+	    if (out.nwait < PROD_MSGS)
+		prod_wait_tsc[out.nwait++] = now > in.m.stamp ? now - in.m.stamp : 0;
 	    us = (now > in.m.stamp && g_tsc_per_us != 0)
 		? (now - in.m.stamp) / g_tsc_per_us : 0;
 	    if (us >= PROD_LONG_US) {
@@ -3697,6 +3741,7 @@ child_prod_entry(void)
 	    }
 	    continue;
 	}
+	prod_wait_ranks(&out);
 	out.head.msgh_bits	  = MACH_MSGH_BITS(MACH_MSG_TYPE_COPY_SEND, 0);
 	out.head.msgh_size	  = sizeof(out);
 	out.head.msgh_remote_port = CHILD_SEND_NAME;
@@ -3819,6 +3864,9 @@ bench_producer(void)
     printf("  %s   %d messages to a consumer in a task of its own\n",
 	   label, PROD_MSGS);
     wait_hist_print(label, &ans.a.hist);
+    printf("  [wait-ns] %-28s %u: least %llu, median %llu, p90 %llu, p99 %llu, "
+	   "most %llu\n", label, ans.a.nwait, ans.a.wait_ns[0], ans.a.wait_ns[1],
+	   ans.a.wait_ns[2], ans.a.wait_ns[3], ans.a.wait_ns[4]);
     print_long_list("long", label, "wait(s) of 1 ms or more", ans.a.nlong,
 		    ans.a.long_at, ans.a.long_us, t0);
     print_long_list("stall", label, "gap(s) of 100 us or more on a thread "
