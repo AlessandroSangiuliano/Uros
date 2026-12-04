@@ -319,9 +319,11 @@ typedef struct host_rpc_handoff_info	*host_rpc_handoff_info_t;
  * waits.  A thread handed to an idle processor halted in HLT costs an IPI; one
  * handed to an idle processor still polling, or waiting in MWAIT, costs a
  * store to a word it watches; one handed to an idle processor not yet waiting,
- * or to the waker's own, costs nothing.  The boot's counts, read before and
- * after what is measured and subtracted, as #446's.  A kernel that does not
- * count them refuses the flavor (KERN_INVALID_ARGUMENT).
+ * or to the waker's own, costs nothing.  And the cross-calls the same way: one
+ * to a processor polling or in MWAIT is the store, one to a processor halted
+ * or running a thread is the call's interrupt.  The boot's counts, read before
+ * and after what is measured and subtracted, as #446's.  A kernel that does
+ * not count them refuses the flavor (KERN_INVALID_ARGUMENT).
  */
 struct host_idle_wake_info {
 	unsigned int	knocks;		/* to a halted processor: an IPI */
@@ -331,6 +333,10 @@ struct host_idle_wake_info {
 	unsigned int	own;		/* to the waker's own processor */
 	unsigned int	halts;		/* times a processor waited in HLT */
 	unsigned int	mwaits;		/* times a processor waited in MWAIT */
+	unsigned int	call_polling;	/* a cross-call to one polling: the store */
+	unsigned int	call_mwait;	/* ... to one in MWAIT: the store */
+	unsigned int	call_halted;	/* ... to one halted: its interrupt */
+	unsigned int	call_running;	/* ... to one running: its interrupt */
 };
 
 typedef struct host_idle_wake_info	host_idle_wake_info_data_t;

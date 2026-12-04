@@ -433,6 +433,10 @@ host_info(
 		wake_info->own     = (unsigned int) c.own;
 		wake_info->halts   = (unsigned int) c.halts;
 		wake_info->mwaits  = (unsigned int) c.mwaits;
+		wake_info->call_polling = (unsigned int) c.call_polling;
+		wake_info->call_mwait   = (unsigned int) c.call_mwait;
+		wake_info->call_halted  = (unsigned int) c.call_halted;
+		wake_info->call_running = (unsigned int) c.call_running;
 		*count = HOST_IDLE_WAKE_INFO_COUNT;
 		return(KERN_SUCCESS);
 #else	/* MACHINE_IDLE_WAKE_COUNTS */

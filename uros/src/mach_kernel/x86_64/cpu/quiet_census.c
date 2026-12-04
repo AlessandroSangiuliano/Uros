@@ -852,8 +852,10 @@ quiet_frame_returns_so_far(int periodic)
  * after it is cut off where it stands (servers/bootstrap/CMakeLists.txt,
  * UROS_BUNDLE_IPC_BENCH).  So these reports are what counts a whole suite's
  * wakes, up to the last of them.  With each report as the machine goes idle,
- * for the reason quiet_stacks_so_far() gives.  Two lines, so that neither
- * comes near the console's 256 bytes (#802).
+ * for the reason quiet_stacks_so_far() gives.  And the cross-calls, by what
+ * each found in its target's word: polling or in MWAIT, and sent as the store
+ * alone, or halted or running, and sent as an interrupt.  Three lines, so that
+ * none comes near the console's 256 bytes (#802).
  */
 static void
 quiet_idle_wakes_so_far(int periodic)
@@ -872,6 +874,14 @@ quiet_idle_wakes_so_far(int periodic)
 	       "quiet_census: idle waits so far: %llu in HLT, %llu in MWAIT "
 	       "(#738)\n",
 	       (unsigned long long) c.halts, (unsigned long long) c.mwaits);
+	printf_log_only_if(periodic,
+	       "quiet_census: cross-calls so far: %llu by a store to a polling "
+	       "processor, %llu to one in MWAIT, %llu by an interrupt to a halted "
+	       "one, %llu to one running (#738)\n",
+	       (unsigned long long) c.call_polling,
+	       (unsigned long long) c.call_mwait,
+	       (unsigned long long) c.call_halted,
+	       (unsigned long long) c.call_running);
 }
 
 static void
