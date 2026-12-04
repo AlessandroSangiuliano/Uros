@@ -309,11 +309,13 @@ print_handoff_stats(const char *label, int ok,
  * What waking idle processors cost during a measurement (#738)
  *
  * A thread handed to an idle processor halted in HLT costs an IPI; one handed
- * to an idle processor still polling, or waiting in MWAIT, costs a store to a
- * word it watches; one handed to an idle processor not yet waiting, or to the
- * waker's own, costs nothing.  A row says how many of each it made, read from
- * the kernel before and after the timed loop as the hand-off's counts are,
- * and how many times the processors waited, in HLT and in MWAIT.
+ * to an idle processor waiting in MWAIT costs a store to a word it watches;
+ * one handed to an idle processor still polling, or not yet waiting, costs a
+ * read of that word, the poll or the loop before it finding the thread by
+ * itself; one handed to the waker's own costs nothing.  A row says how many of
+ * each it made, read from the kernel before and after the timed loop as the
+ * hand-off's counts are, and how many times the processors waited, in HLT and
+ * in MWAIT.
  * =================================================================== */
 
 typedef struct {
