@@ -108,8 +108,14 @@
  * IDLE_POLL_CLOCK_EVERY PAUSEs; where it has no rate -- tsc_hz() is zero once
  * the watchdog has withdrawn it -- the poll counts IDLE_POLL_SPINS PAUSEs,
  * eight microseconds at omen's 40 ns.
+ *
+ * idle_poll=N on the command line makes it N nanoseconds, for the A/B: 0
+ * waits at once, the arm with MWAIT and no poll, and a value past a tick at
+ * 100 Hz, which would make the poll a busy loop, is cut to one.  Where the TSC
+ * has no rate the PAUSEs scale with it.
  */
 #define IDLE_POLL_NS		8000
+#define IDLE_POLL_NS_MAX	10000000ull
 #define IDLE_POLL_CLOCK_EVERY	64
 #define IDLE_POLL_SPINS		200
 #define IDLE_POLL_SPENT		0xffffffffu	/* this stint's poll is over */
@@ -335,6 +341,44 @@ idle_leave(int mycpu)
 }
 
 /*
+ * The poll's length in nanoseconds (#738): idle_poll='s number, IDLE_POLL_NS
+ * where the command line has none, read once and said once, by the first
+ * processor that runs out of work -- the A/B reads its arm off the boot, as
+ * every boot's conditions are read off it (#564).
+ */
+static volatile uint64_t	idle_poll_ns = ~0ull;	/* not read yet */
+
+static uint64_t
+idle_poll_length(int mycpu)
+{
+	uint64_t	v = idle_poll_ns;
+	int		r, cut = 0;
+
+	if (v != ~0ull)
+		return v;
+	r = boot_value("idle_poll", &v);
+	if (r != 1)
+		v = IDLE_POLL_NS;
+	else if (v > IDLE_POLL_NS_MAX) {
+		v = IDLE_POLL_NS_MAX;
+		cut = 1;
+	}
+	if (atomic_cmpxchg64(&idle_poll_ns, ~0ull, v) != ~0ull)
+		return idle_poll_ns;		/* another processor was first */
+	if (v == 0)
+		printf("idle: processor %d waits without polling, as idle_poll=0 "
+		       "asks (#738)\n", mycpu);
+	else
+		printf("idle: processor %d polls %llu ns before it waits%s "
+		       "(#738)\n", mycpu, (unsigned long long) v,
+		       cut ? ": idle_poll= asked for more than a tick" :
+		       r == 1 ? ", as idle_poll= asks" :
+		       r < 0 ? ": idle_poll= is not a number of nanoseconds" :
+		       ", which idle_poll= can change");
+	return v;
+}
+
+/*
  * 🔑 THE POLL (#738).  POLLING into the word by a plain store -- a waker that
  * reads it sends nothing, and one that read RUNNING just before it sent
  * nothing either, the poll reading next_thread -- then idle_poll_nothing()'s
@@ -347,13 +391,14 @@ idle_leave(int mycpu)
 static void
 idle_poll(int mycpu, struct idle_state *st, processor_t me)
 {
-	uint64_t	hz = tsc_hz(), limit = 0;
+	uint64_t	hz = tsc_hz(), ns = idle_poll_length(mycpu), limit = 0;
+	uint64_t	spins = IDLE_POLL_SPINS * ns / IDLE_POLL_NS;
 	uint32_t	n = st->polled;
 
 	if (n == 0)
 		st->poll_t0 = rdtsc();
 	if (hz != 0)
-		limit = hz / (1000000000ull / IDLE_POLL_NS);
+		limit = hz * ns / 1000000000ull;
 
 	idle_word[mycpu].state = IDLE_POLLING;
 	st->shown = IDLE_POLLING;
@@ -366,7 +411,7 @@ idle_poll(int mycpu, struct idle_state *st, processor_t me)
 		n++;
 		if (hz != 0 ? n % IDLE_POLL_CLOCK_EVERY == 0 &&
 			      rdtsc() - st->poll_t0 >= limit
-			    : n >= IDLE_POLL_SPINS) {
+			    : n >= spins) {
 			st->polled = IDLE_POLL_SPENT;	/* time: the wait next */
 			break;
 		}
@@ -723,10 +768,16 @@ machine_idle(int mycpu)
 
 	me = current_processor();
 
-	/* #738: the poll, until the stint's time is up, and then the wait. */
+	/*
+	 * #738: the poll, until the stint's time is up, and then the wait --
+	 * at once where idle_poll=0 asks for no poll.
+	 */
 	if (st->polled != IDLE_POLL_SPENT) {
-		idle_poll(mycpu, st, me);
-		return;
+		if (idle_poll_length(mycpu) != 0) {
+			idle_poll(mycpu, st, me);
+			return;
+		}
+		st->polled = IDLE_POLL_SPENT;
 	}
 
 	/* #738: how this processor waits, asked of it on its first wait. */
