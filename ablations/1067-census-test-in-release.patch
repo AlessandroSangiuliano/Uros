@@ -1,0 +1,40 @@
+Kind: ablation
+Issue: #1067
+Takes out: census_test's place in the development kernel alone -- compiled into a release kernel too, and run there on -c, as before #1067
+Script: scripts/census-release-check.sh
+Premise: census-release: 71: census=1: [0-9]+ periodic report
+Note: the reference build must be a release one, UROS_ABLATE_REF_BUILD at a build with UROS_KERNEL_FLAVOR=release: a development build runs census_test on -c, and the check says NOT ASKED of it, which the Premise does not take
+Expect: census-release: 35: .* -- WRONG
+
+diff --git a/uros/src/mach_kernel/CMakeLists.txt b/uros/src/mach_kernel/CMakeLists.txt
+index 4b10d7f65..949c034d5 100644
+--- a/uros/src/mach_kernel/CMakeLists.txt
++++ b/uros/src/mach_kernel/CMakeLists.txt
+@@ -801,10 +801,8 @@ if(UROS_TARGET_ARCH STREQUAL "x86_64")
+   # are a development build's (#1000, #1005): a release kernel has no -c, and
+   # nothing of the test.  UROS_DEVELOPMENT, kernel-config.cmake's, says the
+   # same to startup.c, which calls it.
+-  if(NOT UROS_KERNEL_FLAVOR STREQUAL "release")
+-    target_sources(mach_kernel PRIVATE
+-      ${CMAKE_CURRENT_SOURCE_DIR}/x86_64/cpu/census_test.c)
+-  endif()
++  target_sources(mach_kernel PRIVATE
++    ${CMAKE_CURRENT_SOURCE_DIR}/x86_64/cpu/census_test.c)
+   target_sources(mach_kernel PRIVATE
+     ${CMAKE_CURRENT_SOURCE_DIR}/x86_64/thread/machine.c
+     ${CMAKE_CURRENT_SOURCE_DIR}/x86_64/sync/mutex.c
+diff --git a/uros/src/mach_kernel/x86_64/cpu/startup.c b/uros/src/mach_kernel/x86_64/cpu/startup.c
+index 4e8db6e63..738955cfb 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/startup.c
++++ b/uros/src/mach_kernel/x86_64/cpu/startup.c
+@@ -854,10 +854,8 @@ machine_processors_ready(void)
+ 		 * run where the scheduler puts them; returns, so the boot goes
+ 		 * on.
+ 		 */
+-#if	UROS_DEVELOPMENT
+ 		if (boot_flag('c'))
+ 			census_test();
+-#endif	/* UROS_DEVELOPMENT: a release kernel has no census_test (#1067) */
+ 
+ 		/*
+ 		 * -j: a fault from ring 0 on a task's present page that SMAP

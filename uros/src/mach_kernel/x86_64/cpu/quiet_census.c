@@ -49,6 +49,7 @@
 #include <sync/mutex.h>		/* #753: MUTEX_OF_EVENT() */
 #include <sync/atomic.h>	/* #1066: atomic_load64(), one load */
 #include <boot/bootarg.h>	/* #373: -b */
+#include <uros_development.h>	/* #1067: census=1 in a release kernel */
 #include <cpu/reset.h>		/* #595: reset_census_over() */
 #include <cpu/quiet_census.h>
 #include <cpu/percpu.h>	/* #599: returns to ring 3, all processors */
@@ -873,11 +874,43 @@ quiet_handoff_so_far(int periodic)
 	       undone[URMACH_HANDOFF_UNDO_TICK]);
 }
 
+/*
+ * 🔴 A RELEASE KERNEL TAKES NO CENSUS UNLESS census=1 ASKS FOR IT (#1067).
+ *
+ * In a development kernel the census is what explains a boot that stops when
+ * nobody expected it to (#476, #558), and the harness reads its periodic
+ * lines (#749, #771, #446): it must not wait to be asked.  In a release kernel
+ * nothing reads it, and what it costs is real: it can take a boot still at
+ * work for a stopped one (#805), its lines carry heap pointers, stack symbols
+ * and other tasks' user rip into a log any task can read (#863), and it once
+ * faulted (#1066).  So there it runs only when the command line says
+ * census=1, for debugging on the metal, knowing what it then writes.  Asked
+ * of the command line once and kept: this is every idle pass of the boot
+ * processor, and only the boot processor's idle thread asks.
+ */
+#if	!UROS_DEVELOPMENT
+static int	census_asked = -1;	/* -1: the command line not asked yet */
+
+static int
+census_release_asked(void)
+{
+	uint64_t	v;
+
+	if (census_asked < 0)
+		census_asked = boot_value("census", &v) == 1 && v != 0;
+	return census_asked;
+}
+#endif	/* !UROS_DEVELOPMENT */
+
 void
 quiet_census_pass(int mycpu)
 {
 	if (mycpu != QUIET_CPU)
 		return;
+#if	!UROS_DEVELOPMENT
+	if (!census_release_asked())
+		return;
+#endif
 	if (quiet_said)
 		return;
 

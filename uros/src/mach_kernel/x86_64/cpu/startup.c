@@ -55,6 +55,7 @@
 #include <time/bound_ipi_test.h>	/* #787: -h */
 #include <time/depress_ref_test.h>	/* #787: -y */
 #include <cpu/census_test.h>	/* #657: -c */
+#include <uros_development.h>	/* #1067: -c is a development kernel's */
 #include <cpu/clock_pins_test.h>	/* #600: the clock's pins are not a line's */
 #include <trap/refused_fault_test.h>	/* #750: -j */
 #include <sync/mutex_uaf_test.h>	/* #753: -u */
@@ -853,8 +854,10 @@ machine_processors_ready(void)
 		 * run where the scheduler puts them; returns, so the boot goes
 		 * on.
 		 */
+#if	UROS_DEVELOPMENT
 		if (boot_flag('c'))
 			census_test();
+#endif	/* UROS_DEVELOPMENT: a release kernel has no census_test (#1067) */
 
 		/*
 		 * -j: a fault from ring 0 on a task's present page that SMAP
