@@ -3813,6 +3813,30 @@ prod_send(echo_child_t *c, unsigned int done)
 	     MACH_MSG_TIMEOUT_NONE, MACH_PORT_NULL);
 }
 
+/*
+ * 🔑 THREE PROCESSORS OR NOTHING (#738).  The consumer must find a processor
+ * with nothing to do, to be woken on.  The producer works on one, and the
+ * thread watching for the machine's gaps spins on another, so below three the
+ * consumer waits on a busy processor for a tick, every time: its waits are the
+ * quantum's, neither an idle processor's wake nor the hand-off's queue (#777),
+ * and they read like a result -- under KVM at -smp 2 a median of 8 ms, 390 of
+ * the 500 waits past a millisecond, and not one wake of an idle processor
+ * counted.  So below three, or where the host does not say how many it has,
+ * prod says why and measures nothing.  Answers the processors available, or
+ * -1.
+ */
+static int
+prod_processors(void)
+{
+    host_basic_info_data_t	info;
+    mach_msg_type_number_t	count = HOST_BASIC_INFO_COUNT;
+
+    if (host_info(host_port, HOST_BASIC_INFO, (host_info_t)&info,
+		  &count) != KERN_SUCCESS || count < HOST_BASIC_INFO_COUNT)
+	return -1;
+    return info.avail_cpus;
+}
+
 static void
 bench_producer(void)
 {
@@ -3822,10 +3846,25 @@ bench_producer(void)
     handoff_snap_t	ho_before = { 0 }, ho_after = { 0 };
     idle_snap_t	id_before = { 0 }, id_after = { 0 };
     int			id_ok = 0;
-    int			ho_ok = 0, i, round;
+    int			ho_ok = 0, i, round, ncpu;
     unsigned long long	t, t0 = 0;
     pthread_t		watch;
 
+    /* One printf for the line: another writer's line between two would cut it (#757). */
+    ncpu = prod_processors();
+    if (ncpu < 0) {
+	printf("  %s   NOT ASKED -- host_info(HOST_BASIC_INFO) did not say how "
+	       "many processors there are, and the consumer needs a third with "
+	       "nothing to do, to be woken on\n", label);
+	return;
+    }
+    if (ncpu < 3) {
+	printf("  %s   NOT ASKED -- %d processor(s): the producer works on one "
+	       "and the thread watching for the machine's gaps spins on another, "
+	       "and the consumer needs a third with nothing to do, to be woken "
+	       "on\n", label, ncpu);
+	return;
+    }
     if (tsc_calibrate(label) != 0)
 	return;
     if (child_start(label, &c, child_prod_entry) != 0)
