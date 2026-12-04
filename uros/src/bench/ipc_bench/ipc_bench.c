@@ -39,6 +39,7 @@
 
 #include <mach.h>
 #include <mach/mach_host.h>
+#include <mach/processor_info.h>	/* #738: [cpus], the busy ticks */
 #include <mach/bootstrap.h>
 #include <mach/mach_port.h>
 #include <mach/mach_traps.h>
@@ -371,6 +372,80 @@ print_idle_stats(const char *label, int ok,
 	   knocks + polling + mwait + running + own, knocks, polling, mwait,
 	   running, own, after->halts - before->halts,
 	   after->mwaits - before->mwaits);
+}
+
+/* ===================================================================
+ * Where a run's threads ran (#738)
+ *
+ * A run with several clients is a draw of where its threads land, and on a
+ * machine with two kinds of core, or with pairs of hyperthreads, the draw is
+ * part of the number.  Each processor's busy ticks -- user, nice and system,
+ * from host_processor_info(PROCESSOR_CPU_LOAD_INFO) -- are read before and
+ * after the run, and the row names the processors that took any, with how
+ * many: a sample at the clock's rate, so a run of 20 ms gives a processor
+ * busy throughout two ticks or so.  Only processors with a tick are named,
+ * so that the line stays under the console's 256 bytes (#802).
+ * =================================================================== */
+
+#define	CPU_BUSY_MAX	64
+
+typedef struct {
+    natural_t	n;
+    natural_t	busy[CPU_BUSY_MAX];
+} cpu_busy_snap_t;
+
+static int
+cpu_busy_snap(cpu_busy_snap_t *s)
+{
+    integer_t			buf[PROCESSOR_INFO_ARRAY_MAX];
+    mach_msg_type_number_t	count = PROCESSOR_INFO_ARRAY_MAX;
+    natural_t			cpus = 0, c;
+    kern_return_t		kr;
+
+    kr = host_processor_info(host_port, PROCESSOR_CPU_LOAD_INFO, &cpus, buf,
+			     &count);
+    if (kr != KERN_SUCCESS || cpus == 0 ||
+	count != cpus * PROCESSOR_CPU_LOAD_INFO_COUNT)
+	return 0;
+    if (cpus > CPU_BUSY_MAX)
+	cpus = CPU_BUSY_MAX;
+    s->n = cpus;
+    for (c = 0; c < cpus; c++) {
+	const integer_t	*t = &buf[c * PROCESSOR_CPU_LOAD_INFO_COUNT];
+
+	s->busy[c] = (natural_t) t[CPU_STATE_USER] +
+		     (natural_t) t[CPU_STATE_NICE] +
+		     (natural_t) t[CPU_STATE_SYSTEM];
+    }
+    return 1;
+}
+
+static void
+print_cpu_busy(const char *label, int ok,
+	       const cpu_busy_snap_t *before, const cpu_busy_snap_t *after)
+{
+    char	list[180];
+    int		len = 0, c, named = 0;
+
+    if (!ok) {
+	printf("  [cpus] %-30s not read\n", label);
+	return;
+    }
+    list[0] = '\0';
+    for (c = 0; c < (int) after->n; c++) {
+	natural_t	d = after->busy[c] - before->busy[c];
+
+	if (d == 0)
+	    continue;
+	if (len > (int) sizeof(list) - 12) {
+	    len += snprintf(list + len, sizeof(list) - len, " ...");
+	    break;
+	}
+	len += snprintf(list + len, sizeof(list) - len, " %d:%u", c, d);
+	named++;
+    }
+    printf("  [cpus] %-30s busy ticks by processor:%s\n", label,
+	   named ? list : " none");
 }
 
 /* ===================================================================
@@ -3438,7 +3513,8 @@ bench_concurrent_combined(int n, int intertask, int iters_per_thread)
     ccomb_worker_t	w[MAX_CC_THREADS];
     handoff_snap_t	ho_before = { 0 }, ho_after = { 0 };
     idle_snap_t	id_before = { 0 }, id_after = { 0 };
-    int			id_ok = 0;
+    cpu_busy_snap_t	cpu_before = { 0 }, cpu_after = { 0 };
+    int			id_ok = 0, cpu_ok = 0;
     int			ho_ok, i, started;
     tvalspec_t		t0, t1;
     unsigned long long	total_ns;
@@ -3475,11 +3551,13 @@ bench_concurrent_combined(int n, int intertask, int iters_per_thread)
     ho_ok = handoff_snap(&ho_before);
 
     id_ok = idle_snap(&id_before);
+    cpu_ok = cpu_busy_snap(&cpu_before);
     get_time(&t0);
     g_cc_go = 1;
     for (i = 0; i < n; i++)
 	pthread_join(w[i].th, NULL);
     get_time(&t1);
+    cpu_ok &= cpu_busy_snap(&cpu_after);
     ho_ok &= handoff_snap(&ho_after);
     id_ok &= idle_snap(&id_after);
 
@@ -3491,6 +3569,7 @@ bench_concurrent_combined(int n, int intertask, int iters_per_thread)
     bench_report_failed(label);
     print_handoff_stats(label, ho_ok, &ho_before, &ho_after);
     print_idle_stats(label, id_ok, &id_before, &id_after);
+    print_cpu_busy(label, cpu_ok, &cpu_before, &cpu_after);
 
     for (i = 0; i < n; i++)
 	ccomb_pair_stop(&w[i], intertask);
