@@ -25,11 +25,14 @@
  * Each processor has one word, alone on its monitor line, that it writes as
  * it goes to wait and that a waker exchanges as it gives it work:
  *
- *   RUNNING	not waiting: running a thread, or in its idle loop before the
- *		first fruitless pass.  The waker sends nothing: the loop reads
- *		next_thread before it waits.
- *   POLLING	in the passes before the wait, which read next_thread on every
- *		pass.  The exchange is the whole wake.
+ *   RUNNING	not polling and not waiting: running a thread, or in its idle
+ *		loop outside the poll and the wait -- the reports, the
+ *		scheduler's loop, whatever takes its time there.  The waker
+ *		sends nothing: the loop reads next_thread before it polls or
+ *		waits.
+ *   POLLING	in the poll before the wait, which reads the word, next_thread,
+ *		the run queues and the ASTs between PAUSEs, and nothing else.
+ *		The exchange is the whole wake.
  *   MWAIT	waiting in MWAIT, with this word's line armed by MONITOR.  The
  *		exchange is a store to that line, and the store ends the wait.
  *   HALTED	waiting in HLT, or about to, with interrupts off.  No store ends
@@ -81,18 +84,43 @@
 #include <kern/misc_protos.h>		/* printf */
 #include <trap/trap.h>			/* #617: thread_return_ast_report */
 #include <boot/bootarg.h>		/* #738: idle_hlt= */
+#include <time/tsc.h>			/* #738: the poll's length */
 
 /*
- * How many fruitless passes of the idle loop before halting.
+ * How long a processor that has run out of work polls before it waits (#738).
  *
- * Not zero, because entering and leaving a halt is not free and a processor
- * that is about to be given work would pay it for nothing.  Not large, because
- * every pass is a processor kept awake for a thread that is not coming.  The
- * number is a spin length, not a duration: what it buys is the case where work
- * arrives within a few microseconds of the last thread blocking, which is the
- * common shape in a microkernel where a server replies almost immediately.
+ * Not zero, because entering and leaving a wait is not free and a processor
+ * that is about to be given work would pay it for nothing.  Not long, because
+ * the poll is a processor kept awake for a thread that is not coming.  What it
+ * buys is the case where work arrives within a few microseconds of the last
+ * thread blocking, which is the common shape in a microkernel where a server
+ * replies almost immediately.
+ *
+ * As long as the passes it replaces, until the A/B chooses (the issue's last
+ * box): before it, a processor made 64 fruitless passes of the scheduler's
+ * idle loop, and on omen at -smp 2 an application processor's 62 middle ones
+ * took a median of 19864 TSC ticks under KVM and 23117 with cpu-pm=on -- 7 and
+ * 8 us at its 2.81 GHz -- and 243566 under TCG; the boot processor's, which
+ * counted the census on each pass, about 60000.  In time, because a PAUSE is
+ * not one: the same machine took 50 TSC ticks a PAUSE under KVM and 113 with
+ * cpu-pm=on, and Intel's optimization manual gives a PAUSE about ten cycles
+ * before Skylake and as many as 140 from it.  The TSC is read once in
+ * IDLE_POLL_CLOCK_EVERY PAUSEs; where it has no rate -- tsc_hz() is zero once
+ * the watchdog has withdrawn it -- the poll counts IDLE_POLL_SPINS PAUSEs,
+ * eight microseconds at omen's 40 ns.
  */
-#define IDLE_HLT_GRACE		64
+#define IDLE_POLL_NS		8000
+#define IDLE_POLL_CLOCK_EVERY	64
+#define IDLE_POLL_SPINS		200
+#define IDLE_POLL_SPENT		0xffffffffu	/* this stint's poll is over */
+
+/*
+ * #319: the processor set's run queue is one line that every processor's
+ * enqueue writes, and idle processors reading it on every spin would take it
+ * from the writers on every write -- so the poll reads it once in this many
+ * PAUSEs, about as often as the scheduler's loop did once in 64 passes.
+ */
+#define IDLE_POLL_SET_EVERY	256
 
 /*
  * The word's values (#738), as the comment at the top describes them and
@@ -144,7 +172,7 @@ static struct idle_word idle_word[NCPUS];
  * pass writes nothing to a line another processor reads or that MONITOR arms.
  */
 struct idle_state {
-	uint32_t		dry;
+	uint32_t		polled;		/* #738: PAUSEs, or IDLE_POLL_SPENT */
 	uint32_t		kind;		/* #738: IDLE_KIND_* */
 	uint64_t		naps;		/* times this one halted */
 	uint64_t		mwaits;		/* #738: times it waited in MWAIT */
@@ -153,7 +181,8 @@ struct idle_state {
 	uint64_t		found_by;	/* ... the raise that left it */
 	void			*found_on;	/* ... and on which thread */
 	uint32_t		levels_found;	/* #526: how many times */
-	uint8_t			pad[64 - 52];
+	uint32_t		pad;
+	uint64_t		poll_t0;	/* #738: the stint's poll began */
 } __attribute__((aligned(64)));
 
 _Static_assert(sizeof(struct idle_state) == 64,
@@ -257,6 +286,78 @@ idle_nothing_to_do(int mycpu, processor_t me, uint32_t waiting)
 	       me->runq.count == 0 &&
 	       me->processor_set->runq.count == 0 &&
 	       (need_ast[mycpu] & ~AST_SCHEDULING) == 0;
+}
+
+/*
+ * #738: what the poll reads between PAUSEs -- the word, which a waker's
+ * exchange changes, and what the scheduler's loop read on every pass: the
+ * dispatch slot, this processor's run queue and its ASTs, and the set's run
+ * queue once in IDLE_POLL_SET_EVERY PAUSEs (#319).  Any of them ends the poll,
+ * and the scheduler's loop, back from machine_idle(), finds what it was.
+ */
+static inline int
+idle_poll_nothing(int mycpu, processor_t me, uint32_t n)
+{
+	return idle_word[mycpu].state == IDLE_POLLING &&
+	       me->next_thread == THREAD_NULL &&
+	       me->runq.count == 0 &&
+	       (need_ast[mycpu] & ~AST_SCHEDULING) == 0 &&
+	       (n % IDLE_POLL_SET_EVERY != 0 ||
+		me->processor_set->runq.count == 0);
+}
+
+/*
+ * 🔑 OUT OF THE POLL AND OUT OF THE WAIT (#738): RUNNING back into the word, by
+ * the exchange that is this side's fence.  So the word says POLLING or MWAIT
+ * only while the processor reads it -- in the poll's loop, or with its line
+ * armed for MWAIT -- and RUNNING everywhere else: at the reports, in the
+ * scheduler's loop, in whatever a later change puts there, all of which can
+ * take as long as they take without a waker counting on a read that is not
+ * happening.
+ */
+static void
+idle_leave(int mycpu)
+{
+	(void) atomic_swap32(&idle_word[mycpu].state, IDLE_RUNNING);
+}
+
+/*
+ * 🔑 THE POLL (#738).  POLLING into the word by a plain store -- a waker that
+ * reads it sends nothing, and one that read RUNNING just before it sent
+ * nothing either, the poll reading next_thread -- then idle_poll_nothing()'s
+ * reads, a PAUSE between each, until one finds work or the stint's time is up,
+ * and out by idle_leave().  The time is the stint's, from its first PAUSE: a
+ * poll that the scheduler's loop breaks off, for an AST, goes on where it
+ * stopped, and each call counts at least one PAUSE, so that the stint ends
+ * whatever keeps breaking it off.
+ */
+static void
+idle_poll(int mycpu, struct idle_state *st, processor_t me)
+{
+	uint64_t	hz = tsc_hz(), limit = 0;
+	uint32_t	n = st->polled;
+
+	if (n == 0)
+		st->poll_t0 = rdtsc();
+	if (hz != 0)
+		limit = hz / (1000000000ull / IDLE_POLL_NS);
+
+	idle_word[mycpu].state = IDLE_POLLING;
+	for (;;) {
+		if (!idle_poll_nothing(mycpu, me, n)) {
+			st->polled = n + 1;		/* work: the stint goes on */
+			break;
+		}
+		cpu_pause();
+		n++;
+		if (hz != 0 ? n % IDLE_POLL_CLOCK_EVERY == 0 &&
+			      rdtsc() - st->poll_t0 >= limit
+			    : n >= IDLE_POLL_SPINS) {
+			st->polled = IDLE_POLL_SPENT;	/* time: the wait next */
+			break;
+		}
+	}
+	idle_leave(mycpu);
 }
 
 /*
@@ -558,19 +659,13 @@ machine_idle(int mycpu)
 	if (machine_info.avail_cpus < real_ncpus)
 		return;
 
-	/*
-	 * #738: polling, which the word says so that a waker knows the
-	 * exchange is the whole wake.  A plain store, and only when it changes:
-	 * a waker that read RUNNING instead would have sent nothing as well,
-	 * and the loop reads next_thread before it waits whatever the word said.
-	 */
-	if (++st->dry < IDLE_HLT_GRACE) {
-		if (idle_word[mycpu].state != IDLE_POLLING)
-			idle_word[mycpu].state = IDLE_POLLING;
+	me = current_processor();
+
+	/* #738: the poll, until the stint's time is up, and then the wait. */
+	if (st->polled != IDLE_POLL_SPENT) {
+		idle_poll(mycpu, st, me);
 		return;
 	}
-
-	me = current_processor();
 
 	/* #738: how this processor waits, asked of it on its first wait. */
 	if (st->kind == IDLE_KIND_UNCHOSEN)
@@ -586,8 +681,8 @@ machine_idle(int mycpu)
 	else
 		idle_wait_mwait(mycpu, st, me);
 
-	/* Back to the loop, which reads next_thread on every pass. */
-	idle_word[mycpu].state = IDLE_POLLING;
+	/* Back to the loop, which reads next_thread before it waits again. */
+	idle_leave(mycpu);
 }
 
 void
@@ -596,8 +691,11 @@ machine_idle_exit(int mycpu)
 	if (mycpu < 0 || mycpu >= NCPUS)
 		return;
 
-	idle_state[mycpu].dry = 0;
-	idle_word[mycpu].state = IDLE_RUNNING;		/* #738 */
+	/*
+	 * #738: the next stint polls again.  The word says RUNNING already:
+	 * machine_idle() leaves the poll and the wait by putting it back.
+	 */
+	idle_state[mycpu].polled = 0;
 
 	/*
 	 * #599: the quiet census no longer counts this as work -- it asks

@@ -144,8 +144,9 @@ static unsigned int	quiet_lock_busy;	/* #657: passes put off */
  * far below the threshold -- char_server's klog forwarder, which polls every
  * 10 ms once uart.so holds COM1 on x86-64, is one (found in review): after
  * each of its returns the count starts again and climbs only through the
- * idle loop's spin before it halts (IDLE_HLT_GRACE, 64 passes), so the peak
- * the census reports under it is about that.  The census
+ * idle loop's passes before the next one -- one for the poll before the wait
+ * and one for each wait (x86_64/cpu/idle.c, #738; 64 when the poll was the
+ * passes themselves) -- so the peak the census reports under it is a few.  The census
  * names a machine on which ring 3 has gone quiet everywhere, which is the
  * shape of 599-caccia2-2; a stop of some tasks while others poll needs a
  * different instrument -- a wait that outlives a bound -- and is not this.  A first version
