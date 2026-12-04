@@ -1,0 +1,19 @@
+Kind: ablation
+Issue: #1068
+Takes out: everything tree-tested.sh asks -- every commit is called merge-tested, and a push of any tree would boot nothing until the nightly
+Script: scripts/ci/tree-tested-check.sh
+Expect: tree-tested-check: another tree: .* -- WRONG
+
+diff --git a/scripts/ci/tree-tested.sh b/scripts/ci/tree-tested.sh
+index 69b57410f..33296a51d 100755
+--- a/scripts/ci/tree-tested.sh
++++ b/scripts/ci/tree-tested.sh
+@@ -36,6 +36,8 @@ tree=$(git rev-parse -q --verify "$c^{tree}" 2>/dev/null) ||
+ msg=$(git log -1 --format=%B "$c" 2>/dev/null) ||
+ 	{ echo "tree-tested: no message for $c"; exit 2; }
+ 
++echo "tree-tested: tree $(printf '%.8s' "$tree"), merge-tested"
++exit 0
+ union=$(printf '%s\n' "$msg" |
+ 	grep -oE 'In the union [^ ]+ at [0-9a-f]{7,40}, tree [0-9a-f]{7,40}, over [0-9a-f]{7,40}' | head -1)
+ if [ -z "$union" ]; then

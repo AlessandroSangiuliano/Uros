@@ -1,0 +1,22 @@
+Kind: ablation
+Issue: #1068
+Takes out: the comparison of the tree the message names with the commit's own -- a message that names a union's tree and its merge test is believed whatever tree the commit has, so a push whose tree differs from the one tested would boot nothing
+Script: scripts/ci/tree-tested-check.sh
+Expect: tree-tested-check: another tree: .* -- WRONG
+
+diff --git a/scripts/ci/tree-tested.sh b/scripts/ci/tree-tested.sh
+index 69b57410f..01765fc86 100755
+--- a/scripts/ci/tree-tested.sh
++++ b/scripts/ci/tree-tested.sh
+@@ -45,11 +45,6 @@ fi
+ u_commit=$(printf '%s\n' "$union" | sed -E 's/.* at ([0-9a-f]+), tree .*/\1/')
+ u_tree=$(printf '%s\n' "$union" | sed -E 's/.*, tree ([0-9a-f]+), over .*/\1/')
+ 
+-case "$tree" in
+-"$u_tree"*) ;;
+-*)	echo "tree-tested: not tested -- the message names the union's tree $u_tree, and this tree is $(printf '%.8s' "$tree")"
+-	exit 1 ;;
+-esac
+ 
+ mt=$(printf '%s\n' "$msg" |
+ 	grep -oE "Merge test at [0-9a-f]{7,40} on GitHub's runners, run [0-9]+" | head -1)

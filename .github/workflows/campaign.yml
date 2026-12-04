@@ -125,6 +125,7 @@ jobs:
       minutes: ${{ steps.plan.outputs.minutes }}
       job_minutes: ${{ steps.plan.outputs.job_minutes }}
       kind: ${{ steps.plan.outputs.kind }}
+      skip: ${{ steps.plan.outputs.skip }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -234,6 +235,22 @@ jobs:
             fi
             scripts/ci/job.sh --dry-run --no-install --rounds "$rounds" ${ENTRIES:+--entries "$ENTRIES"} ${SMP:+--smp "$SMP"}
           fi
+          # #1068: a push whose tree its union's merge test has booted boots
+          # nothing.  The merges are made so that the epic's tree is the
+          # union's, and the last merge's message names that tree and the
+          # merge test's run (union-report.py, #1056), so the campaign would
+          # boot the same tree again -- on 03/12 holding six runners for four
+          # hours while the next union's merge test waited for two.  The
+          # nightly boots the epic every night all the same (#961).  Only a
+          # push is asked: a run started by hand, or the nightly, boots what
+          # it was asked to.
+          skip=false
+          if [ "$EVENT" = push ]; then
+            if tested=$(scripts/ci/tree-tested.sh HEAD); then
+              skip=true
+            fi
+            echo "$tested" >> "$GITHUB_STEP_SUMMARY"
+          fi
           {
             echo "sha=$(git rev-parse HEAD)"
             echo "matrix=[$(seq -s, 1 "$jobs")]"
@@ -248,11 +265,18 @@ jobs:
             echo "minutes=$minutes"
             echo "job_minutes=$((minutes + 15))"
             echo "kind=$kind"
+            echo "skip=$skip"
           } >> "$GITHUB_OUTPUT"
           echo "the run is a $kind run, at $(git rev-parse --short=8 HEAD)" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$skip" = true ]; then
+            echo "::notice::no boot: $tested (#1068)"
+            echo "no boot: the tree is the one its union's merge test booted (#1068)" >> "$GITHUB_STEP_SUMMARY"
+          fi
 
   boot:
     needs: plan
+    # #1068: nothing to boot when the plan found the tree merge-tested.
+    if: needs.plan.outputs.skip != 'true'
     runs-on: ubuntu-latest
     # Under the six hours GitHub gives a job, with room left after the boots'
     # step for the summary and the upload: the plan's minutes and fifteen.
