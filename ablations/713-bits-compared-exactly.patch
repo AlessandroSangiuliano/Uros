@@ -1,0 +1,19 @@
+Kind: ablation
+Issue: #713
+Takes out: the notification told by the payload's bit -- blk_handle_no_senders() compares the bits exactly with MACH_MSGH_BITS(0, MACH_MSG_TYPE_PORT_SEND_ONCE) again, and the kernel hands every notification to a handle's port over with the payload's bit (#1089), so it takes none; cap_test [65] must say a handle whose last holder died was still open
+Run: --entry 14 1200 -smp 4
+Expect: cap_test: \[65\] WRONG .* a handle's last send right in a task ended without a close: [0-9]+ open before, [0-9]+ with it, still [0-9]+ after [0-9]+ ms \(#713\)
+
+diff --git a/uros/src/servers/block_device_server/block_device.c b/uros/src/servers/block_device_server/block_device.c
+index cae84593..b7dec5d8 100644
+--- a/uros/src/servers/block_device_server/block_device.c
++++ b/uros/src/servers/block_device_server/block_device.c
+@@ -592,7 +592,7 @@ blk_handle_no_senders(mach_msg_header_t *in, mach_msg_header_t *out)
+ 
+ 	if (in->msgh_id != MACH_NOTIFY_NO_SENDERS ||
+ 	    !urmach_notification_from_kernel(in) ||
+-	    (in->msgh_bits & MACH_MSGH_BITS_PROTECTED_PAYLOAD) == 0)
++	    in->msgh_bits != MACH_MSGH_BITS(0, MACH_MSG_TYPE_PORT_SEND_ONCE))
+ 		return FALSE;
+ 
+ 	magicp = blk_object_for((natural_t)in->msgh_local_port);
