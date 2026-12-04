@@ -7,15 +7,15 @@ Note: caught on Intel hosts, and not on victus's AMD Ryzen 5 5600H, where the wa
 Expect: idle_wake_test: \[wait\] WRONG
 
 diff --git a/uros/src/mach_kernel/x86_64/cpu/idle.c b/uros/src/mach_kernel/x86_64/cpu/idle.c
-index 00ad7eb1d..2cd06bd17 100644
+index d1fe27de0..52a8113d0 100644
 --- a/uros/src/mach_kernel/x86_64/cpu/idle.c
 +++ b/uros/src/mach_kernel/x86_64/cpu/idle.c
-@@ -862,8 +862,6 @@ machine_idle_wake(int cpu)
+@@ -635,7 +635,7 @@ machine_idle_wake(int cpu)
+ 	 * otherwise sleep on work already given to it.  And it reads and
+ 	 * writes in one step, so that what it found is what it answers.
  	 */
- 	smp_mb();
- 	found = idle_word[cpu].state;
--	if (found == IDLE_MWAIT || found == IDLE_HALTED)
--		found = atomic_swap32(&idle_word[cpu].state, IDLE_RUNNING);
- 	switch (found) {
+-	switch (atomic_swap32(&idle_word[cpu].state, IDLE_RUNNING)) {
++	switch (idle_word[cpu].state) {
  	case IDLE_POLLING:
  		wk->polling++;		/* the loop reads next_thread next */
+ 		return;
