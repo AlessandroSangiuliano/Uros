@@ -31,7 +31,7 @@
  *
  * Five halves, each asked in its own rounds:
  *
- *   [wait]	P is woken while its word says it waits.
+ *   [wait]	P is woken while it says it waits.
  *   [window]	P is woken while it is held between its last read of the word
  *		and the wait itself: a store there has to end the wait that
  *		follows, MONITOR having armed the line before the read, and an
@@ -39,7 +39,7 @@
  *		idle_wake_window_probe() holds P there until the wake has gone;
  *		its call site is the widen's, so without the widen the probe
  *		never fires and this half says NOT ASKED.
- *   [call]	a cross-call to P while its word says it waits: the store in
+ *   [call]	a cross-call to P while it says it waits: the store in
  *		MWAIT, which ends the wait, and the call's interrupt in HLT.
  *		Lost and judged as a wake is, with P's tick read by the call
  *		itself and P's call interrupts (ipi_call_interrupts()) in place
@@ -278,12 +278,12 @@ iw_x_blocked(void)
 }
 
 /*
- * P's word says it waits.  Read once a tick, not in a spin: a processor that
- * reads the line P's MONITOR armed, again and again, can end P's MWAIT with no
- * store to it -- the SDM allows a wait to end for nothing, and victus's AMD
- * ends it on a read -- and under KVM with cpu-pm=on a spin here left 27 of 47
- * tries with P polling when the wake came, where reading once a tick leaves 6
- * of 26.
+ * P says it waits, on its own line (machine_idle_state()), which nothing arms.
+ * Not the word: a read of the line P's MONITOR armed can end P's MWAIT with no
+ * store to it -- the SDM allows a wait to end for nothing, and AMD ends it on a
+ * read.  Read here once a tick, the word found P awake when the wake came in 78
+ * of 80 tries on pavillion's Zen 2 metal, and under KVM with cpu-pm=on on
+ * victus a spin on it left 27 of 47 with P polling.
  *
  * 🔴 And not right after this processor's tick: under TCG the processors'
  * ticks come together, so P was taking its own then, and its word said polling
@@ -501,9 +501,9 @@ iw_half(int window)
 }
 
 /*
- * P's word says POLLING: read in a spin, since the poll lasts some
- * microseconds after X blocked -- and no longer once the poll is over, the
- * line MONITOR then arms being one a spin can end P's MWAIT on.
+ * P says POLLING: read in a spin, since the poll lasts some microseconds
+ * after X blocked, on P's own line, which a spin does not disturb; once P
+ * says it waits, the poll is over and the try is not counted.
  */
 static boolean_t
 iw_p_polls(void)
