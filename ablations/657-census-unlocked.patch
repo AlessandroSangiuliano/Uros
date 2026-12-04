@@ -8,23 +8,26 @@ Expect: <quiet_census_walk\+0x
 Expect: census_test: WRONG
 
 diff --git a/uros/src/mach_kernel/x86_64/cpu/quiet_census.c b/uros/src/mach_kernel/x86_64/cpu/quiet_census.c
-index d8cb4c62..ce865dea 100644
+index 69fe2e4da..6f8a00b23 100644
 --- a/uros/src/mach_kernel/x86_64/cpu/quiet_census.c
 +++ b/uros/src/mach_kernel/x86_64/cpu/quiet_census.c
-@@ -648,12 +648,10 @@ quiet_census_walk(int *had, unsigned int *unreadable)
+@@ -704,7 +704,6 @@ quiet_census_walk(int *had, unsigned int *unreadable, const mutex_t *watch,
  	unsigned int	before;
  	int		n;
  
 -	pset_lock(&default_pset);
  	*had = default_pset.thread_count;
  	before = census_unreadable;
- 	n = census_threads();
+ 	census_watch = watch;
+@@ -713,7 +712,6 @@ quiet_census_walk(int *had, unsigned int *unreadable, const mutex_t *watch,
+ 	*watched = census_watched;
+ 	census_watch = 0;
  	*unreadable = census_unreadable - before;
 -	pset_unlock(&default_pset);
  	return n;
  }
  
-@@ -899,10 +897,6 @@ quiet_census_pass(int mycpu)
+@@ -959,10 +957,6 @@ quiet_census_pass(int mycpu)
  	 * it is tried, and a busy lock puts the census off to the next idle
  	 * pass, counted and said in the census's first line.
  	 */
@@ -35,7 +38,7 @@ index d8cb4c62..ce865dea 100644
  	quiet_said = 1;
  
  	/*
-@@ -937,7 +931,6 @@ quiet_census_pass(int mycpu)
+@@ -997,7 +991,6 @@ quiet_census_pass(int mycpu)
  	quiet_handoff_so_far(0);
  
  	(void) census_threads();

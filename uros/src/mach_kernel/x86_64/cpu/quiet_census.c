@@ -47,6 +47,7 @@
 #include <thread/context.h>
 #include <sync/mutex_trace.h>
 #include <sync/mutex.h>		/* #753: MUTEX_OF_EVENT() */
+#include <sync/atomic.h>	/* #1066: atomic_load64(), one load */
 #include <boot/bootarg.h>	/* #373: -b */
 #include <cpu/reset.h>		/* #595: reset_census_over() */
 #include <cpu/quiet_census.h>
@@ -280,22 +281,46 @@ census_readable(const void *p, size_t len)
 	return FALSE;
 }
 
+/*
+ * 🔴 AND THE POINTER IT ASKED ABOUT IS THE ONE IT FOLLOWS (#1066).
+ *
+ * The lock keeps the threads on the list; it does not stop them.  They run on
+ * the other processors, are woken and wake others while the census reads
+ * them, so a field read once to be asked about and read again to be followed
+ * can be two values.  The mutex block below asked census_readable() about
+ * MUTEX_OF_EVENT(th->wait_event) and then read th->wait_event again: a wakeup
+ * on another processor in between had written WAKING_EVENT, ~0, and the census
+ * read a mutex at ~0 - 1 and faulted, processor 0 halted (run 46988552595,
+ * entry 49 under TCG at four processors, the boot still at work).
+ *
+ * So a pointer the census follows out of a thread, an activation, a page or
+ * an object is loaded once, into a local, and that local is both asked about
+ * and followed.  The load goes through atomic_load64(): a plain load is one
+ * read to the processor, and the volatile is what keeps the compiler from
+ * reading the field again where the source reads the local.
+ */
+_Static_assert(sizeof (void *) == sizeof (uint64_t),
+	       "CENSUS_LOAD() loads a pointer as one 64-bit word");
+#define	CENSUS_LOAD(field)						\
+	((__typeof__(field)) (uintptr_t)				\
+	 atomic_load64((const volatile uint64_t *) &(field)))
+
 static void
 census_stack(thread_t th)
 {
 	pmap_t		 kernel = pmap_kernel();
-	uint64_t	 low = (uint64_t) th->kernel_stack;
+	uint64_t	 low = (uint64_t) CENSUS_LOAD(th->kernel_stack);
 	uint64_t	 high = low + KERNEL_STACK_SIZE;
+	thread_act_t	 ta = CENSUS_LOAD(th->top_act);
 	uint64_t	 sp, rbp;
 	const uint64_t	*saved;
 	unsigned	 depth;
 
 	if ((th->state & TH_RUN) != 0 || th->continuation != 0 ||
-	    th->top_act == THR_ACT_NULL || low == 0 ||
-	    !census_readable(th->top_act, sizeof *th->top_act))
+	    ta == THR_ACT_NULL || low == 0 || !census_readable(ta, sizeof *ta))
 		return;
 
-	sp = th->top_act->mact.xxx_pcb.ctx.rsp;
+	sp = ta->mact.xxx_pcb.ctx.rsp;
 	if (sp < low || sp + (CTX_RETURN + 1) * 8 > high ||
 	    pmap_extract(kernel, sp) == 0 ||
 	    pmap_extract(kernel, sp + CTX_RETURN * 8) == 0) {
@@ -340,6 +365,17 @@ census_stack(thread_t th)
 }
 
 /*
+ * A mutex a caller of quiet_census_walk() holds, and how many sleepers on it
+ * the walk followed into it and found it held by that caller (#1066).  -c
+ * keeps sleepers on one so that the mutex block below is taken on every such
+ * boot and seen to name the holder, where otherwise a boot's census followed
+ * a mutex only when a wedge left a sleeper on one.  Written and read under the
+ * processor set's lock, by the walk's caller and the walk.
+ */
+static const mutex_t	*census_watch;
+static unsigned int	 census_watched;
+
+/*
  * The census's walk: every thread of the processor set, a line each, then who
  * is on each processor.  Answers how many threads it listed.
  *
@@ -374,6 +410,7 @@ census_threads(void)
 	queue_iterate(&default_pset.threads, th, thread_t, pset_threads) {
 		int		walk = 0;
 		thread_act_t	ta;
+		event_t		ev;
 
 		census_add("quiet_census:   th=%p state=%#x", th, th->state);
 		census_state(th->state);
@@ -383,15 +420,28 @@ census_threads(void)
 		 * WHOM, which is the question when the count and the effect
 		 * disagree.
 		 */
-		ta = th->top_act;
+		ta = CENSUS_LOAD(th->top_act);
 		if (ta != THR_ACT_NULL && !census_readable(ta, sizeof *ta)) {
 			census_add(" top_act=%p not readable", (void *) ta);
 			ta = THR_ACT_NULL;
 		}
-		if (ta != THR_ACT_NULL && ta->mact.pcb != PCB_NULL &&
-		    census_readable(ta->mact.pcb, sizeof *ta->mact.pcb))
-			census_add(" fpu=%d", ta->mact.pcb->ctx.fpu_switch);
-		census_add(" wait_event=%p", (void *) th->wait_event);
+		if (ta != THR_ACT_NULL) {
+			pcb_t	pcb = CENSUS_LOAD(ta->mact.pcb);
+
+			if (pcb != PCB_NULL && census_readable(pcb, sizeof *pcb))
+				census_add(" fpu=%d", pcb->ctx.fpu_switch);
+		}
+		/*
+		 * The wait event once, for this line and both blocks below that
+		 * follow it (#1066).  WAKING_EVENT is a thread that
+		 * thread_wakeup_prim() has taken off its wait queue and not yet
+		 * woken: it names no object, and is said and not followed.
+		 */
+		ev = CENSUS_LOAD(th->wait_event);
+		if (ev == WAKING_EVENT)
+			census_add(" wait_event=WAKING_EVENT, being woken");
+		else
+			census_add(" wait_event=%p", (void *) ev);
 
 		/*
 		 * 🔑 A RUNNABLE THREAD ON AN IDLE MACHINE IS TWO DEFECTS, AND
@@ -424,15 +474,16 @@ census_threads(void)
 		 * be done against the exact image, which #558 spent an hour
 		 * discovering is not always still around.
 		 */
-		if (th->wait_from != 0) {
+		void *from = CENSUS_LOAD(th->wait_from);
+
+		if (from != 0) {
 			uint64_t    off = 0;
-			const char *nm = ksym_lookup_call(
-					    (uint64_t) th->wait_from, &off);
+			const char *nm = ksym_lookup_call((uint64_t) from, &off);
 
 			if (nm != 0)
 				census_add(" from=%s+0x%lx", nm, (unsigned long) off);
 			else
-				census_add(" from=%p", th->wait_from);
+				census_add(" from=%p", from);
 
 			/*
 			 * 🔑 And when the sleeper is in vm_fault_page the event
@@ -466,15 +517,16 @@ census_threads(void)
 			if (th->futex_uaddr != 0)
 				census_add(" futex=%p", (void *) th->futex_uaddr);
 
-			if (nm != 0 && th->wait_event != 0 &&
+			if (nm != 0 && ev != NO_EVENT && ev != WAKING_EVENT &&
 			    census_streq(nm, "_mutex_lock") &&
-			    census_readable((void *) MUTEX_OF_EVENT(th->wait_event),
+			    census_readable((void *) MUTEX_OF_EVENT(ev),
 					    sizeof (mutex_t))) {
-				mutex_t	   *mx = MUTEX_OF_EVENT(th->wait_event);
+				mutex_t	   *mx = MUTEX_OF_EVENT(ev);
+				vm_offset_t holder = mx->own_thr;
 				uint64_t    poff = 0;
 				const char *pn;
 
-				census_add(" [mutex held-by=%p", (void *) mx->own_thr);
+				census_add(" [mutex held-by=%p", (void *) holder);
 				pn = ksym_lookup_call((uint64_t) mx->own_pc, &poff);
 				if (pn != 0)
 					census_add(" taken-at=%s+0x%lx", pn,
@@ -490,14 +542,17 @@ census_threads(void)
 				 * apart.
 				 */
 				census_add(" locked=%d]", (int) mx->locked);
+				if (mx == census_watch &&
+				    holder == (vm_offset_t) current_thread())
+					census_watched++;
 				walk = 1;
 			}
 
-			if (nm != 0 && th->wait_event != 0 &&
+			if (nm != 0 && ev != NO_EVENT && ev != WAKING_EVENT &&
 			    census_streq(nm, "vm_fault_page") &&
-			    census_readable((void *) th->wait_event,
-					    sizeof (struct vm_page))) {
-				vm_page_t m = (vm_page_t) th->wait_event;
+			    census_readable((void *) ev, sizeof (struct vm_page))) {
+				vm_page_t   m = (vm_page_t) ev;
+				vm_object_t obj = CENSUS_LOAD(m->object);
 
 #if	MACH_ASSERT
 				/*
@@ -513,7 +568,7 @@ census_threads(void)
 				census_add(" [page busy=%d wanted=%d wire=%d"
 				       " obj=%p off=0x%lx]",
 				       (int) m->busy, (int) m->wanted,
-				       (int) m->wire_count, m->object,
+				       (int) m->wire_count, obj,
 				       (unsigned long) m->offset);
 				/*
 				 * The lock of the page's own object, read from
@@ -522,12 +577,11 @@ census_threads(void)
 				 * this thread's name on it is the contradiction
 				 * the stack below has to explain.
 				 */
-				if (m->object != VM_OBJECT_NULL &&
-				    census_readable(m->object,
-						    sizeof *m->object))
+				if (obj != VM_OBJECT_NULL &&
+				    census_readable(obj, sizeof *obj))
 					census_add(" [obj-lock locked=%d owner=%p]",
-					       (int) m->object->Lock.locked,
-					       (void *) m->object->Lock.own_thr);
+					       (int) obj->Lock.locked,
+					       (void *) obj->Lock.own_thr);
 				walk = 1;
 			}
 		}
@@ -546,13 +600,12 @@ census_threads(void)
 		 * outside, against the program's binary.
 		 */
 		if (ta != THR_ACT_NULL) {
-			census_add(" task=%p susp=%d", ta->task,
-				   ta->suspend_count);
-			if (ta->mact.xxx_pcb.user != 0 &&
-			    census_readable(ta->mact.xxx_pcb.user,
-					    sizeof *ta->mact.xxx_pcb.user))
-				census_add(" user-rip=%p",
-				       (void *) ta->mact.xxx_pcb.user->rip);
+			task_t		   tk = CENSUS_LOAD(ta->task);
+			struct trap_frame *user = CENSUS_LOAD(ta->mact.xxx_pcb.user);
+
+			census_add(" task=%p susp=%d", tk, ta->suspend_count);
+			if (user != 0 && census_readable(user, sizeof *user))
+				census_add(" user-rip=%p", (void *) user->rip);
 			/*
 			 * 🔑 A HALTED THREAD STILL ON THIS LIST IS ONE NOBODY
 			 * FREED, AND WHO HOLDS IT IS IN ITS COUNTS (#660).
@@ -569,13 +622,13 @@ census_threads(void)
 				census_add(" thr_ref=%ld act_ref=%d act_active=%d",
 					   th->ref_count, ta->ref_count,
 					   ta->active);
-				if (ta->task != TASK_NULL &&
-				    census_readable(ta->task, sizeof *ta->task))
+				if (tk != TASK_NULL &&
+				    census_readable(tk, sizeof *tk))
 					census_add(" [task active=%d ref=%d"
 						   " acts=%d]",
-						   (int) ta->task->active,
-						   ta->task->ref_count,
-						   ta->task->thr_act_count);
+						   (int) tk->active,
+						   tk->ref_count,
+						   tk->thr_act_count);
 			}
 		}
 		if (th->name[0] != '\0')
@@ -612,7 +665,7 @@ census_threads(void)
 			if (!machine_slot[i].is_cpu || !machine_slot[i].running)
 				continue;
 
-			act = cpu_data[i].active_thread;
+			act = CENSUS_LOAD(cpu_data[i].active_thread);
 			census_add("quiet_census: cpu %d active=%p", i, act);
 			if (act != THREAD_NULL &&
 			    census_readable(act, sizeof *act)) {
@@ -632,10 +685,12 @@ census_threads(void)
  * listed; *had is how many the processor set had when the walk began, and
  * *unreadable how many pointers out of them it skipped.  Under the lock the
  * first two are the same number: no thread joins or leaves the list while it
- * is held.
+ * is held.  *watched is how many sleepers on `watch', a mutex the caller
+ * holds, the walk followed into it and found held by the caller (#1066).
  */
 int
-quiet_census_walk(int *had, unsigned int *unreadable)
+quiet_census_walk(int *had, unsigned int *unreadable, const mutex_t *watch,
+		  unsigned int *watched)
 {
 	unsigned int	before;
 	int		n;
@@ -643,7 +698,11 @@ quiet_census_walk(int *had, unsigned int *unreadable)
 	pset_lock(&default_pset);
 	*had = default_pset.thread_count;
 	before = census_unreadable;
+	census_watch = watch;
+	census_watched = 0;
 	n = census_threads();
+	*watched = census_watched;
+	census_watch = 0;
 	*unreadable = census_unreadable - before;
 	pset_unlock(&default_pset);
 	return n;

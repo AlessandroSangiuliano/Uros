@@ -9,6 +9,8 @@
 #ifndef _KERN_QUIET_CENSUS_H_
 #define _KERN_QUIET_CENSUS_H_
 
+#include <kern/lock.h>		/* mutex_t, for quiet_census_walk() (#1066) */
+
 /*
  * One pass of an idle processor.  Only the boot processor counts; the work
  * that starts the count again is looked for by it, in its own pass, on every
@@ -21,7 +23,12 @@
  * always looks like.
  */
 extern void	quiet_census_pass(int mycpu);
-/* The census's walk, under the processor set's lock, for a caller that may sleep (#657: -c). */
-extern int	quiet_census_walk(int *had, unsigned int *unreadable);
+/*
+ * The census's walk, under the processor set's lock, for a caller that may
+ * sleep (#657: -c).  *watched: the sleepers on `watch', a mutex the caller
+ * holds, that the walk followed into it and found held by the caller (#1066).
+ */
+extern int	quiet_census_walk(int *had, unsigned int *unreadable,
+				  const mutex_t *watch, unsigned int *watched);
 
 #endif	/* _KERN_QUIET_CENSUS_H_ */

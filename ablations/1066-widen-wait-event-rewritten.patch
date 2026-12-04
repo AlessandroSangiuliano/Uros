@@ -1,0 +1,58 @@
+Kind: widen
+Issue: #1066
+Holds open: the moment between the census's check of a thread's wait event and its use -- in census_test's walk, the one with a mutex watched, a load of a thread's wait event after its first answers WAKING_EVENT, which a wakeup on another processor between the two leaves (thread_wakeup_prim(), kern/sched_prim.c), the first answering the event the thread sleeps on; on the fixed tree the census loads it once, follows census_test's four sleepers into the mutex the walker holds and says it held by the walker, and census_test says PASS
+Run: --entry 35 600 -smp 4
+Premise: quiet_census: \[widen\] in census_test's walk a second load of a thread's wait event answers WAKING_EVENT \(#1066\)
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/quiet_census.c b/uros/src/mach_kernel/x86_64/cpu/quiet_census.c
+index 1debdc5d7..ffdf123d7 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/quiet_census.c
++++ b/uros/src/mach_kernel/x86_64/cpu/quiet_census.c
+@@ -375,6 +375,26 @@ census_stack(thread_t th)
+ static const mutex_t	*census_watch;
+ static unsigned int	 census_watched;
+ 
++/*
++ * ablations/1066-widen-wait-event-rewritten.patch: in a walk with a mutex
++ * watched, census_test's, a load of a thread's wait event after its first
++ * answers WAKING_EVENT, which a wakeup on another processor between the two
++ * leaves (kern/sched_prim.c).  The census that loads it once never asks twice.
++ */
++static thread_t	widen_1066_th;
++
++static event_t
++widen_1066_wait_event(thread_t th)
++{
++	event_t	ev = CENSUS_LOAD(th->wait_event);
++
++	if (census_watch == 0 || th != widen_1066_th) {
++		widen_1066_th = th;
++		return ev;
++	}
++	return WAKING_EVENT;
++}
++
+ /*
+  * The census's walk: every thread of the processor set, a line each, then who
+  * is on each processor.  Answers how many threads it listed.
+@@ -437,7 +457,7 @@ census_threads(void)
+ 		 * thread_wakeup_prim() has taken off its wait queue and not yet
+ 		 * woken: it names no object, and is said and not followed.
+ 		 */
+-		ev = CENSUS_LOAD(th->wait_event);
++		ev = widen_1066_wait_event(th);	/* ablations/1066-widen-wait-event-rewritten.patch */
+ 		if (ev == WAKING_EVENT)
+ 			census_add(" wait_event=WAKING_EVENT, being woken");
+ 		else
+@@ -700,6 +720,11 @@ quiet_census_walk(int *had, unsigned int *unreadable, const mutex_t *watch,
+ 	before = census_unreadable;
+ 	census_watch = watch;
+ 	census_watched = 0;
++	widen_1066_th = THREAD_NULL;
++	if (watch != 0)
++		printf("quiet_census: [widen] in census_test's walk a second "
++		       "load of a thread's wait event answers WAKING_EVENT "
++		       "(#1066)\n");
+ 	n = census_threads();
+ 	*watched = census_watched;
+ 	census_watch = 0;
