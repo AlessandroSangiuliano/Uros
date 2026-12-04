@@ -45,6 +45,93 @@ static volatile uint64_t call_acks;
 static struct answer_count served;
 
 /*
+ * 🔑 EACH CALL HAS A NUMBER, AND A PROCESSOR TAKES A NUMBER ONCE (#738).
+ *
+ * A call names its targets, call_mask, and gets a number, call_gen, written
+ * after everything else the call asks and so seen only with it.  A processor
+ * takes the call when the mask names it and the number is not the last one it
+ * took, notes the number as it takes it, and answers nothing otherwise.  So a
+ * call counts one answer from each of its targets, which is what its sender
+ * waits for: a shootdown whose sender counted two answers from one processor
+ * would go on while another target still held the translation.  And two ways
+ * can lead to one call: its interrupt, and the idle loop of a processor whose
+ * word said it was polling or in MWAIT, which is woken by a store and takes
+ * the call itself (x86_64/cpu/idle.c) -- with an interrupt still to come from
+ * a sender that found the word saying otherwise a moment before.
+ *
+ * Taken with interrupts off, in the handler and in the idle loop alike, so
+ * that the two never interleave on one processor.  And the mask is emptied
+ * once every target has answered, before the lock is given back: whatever
+ * comes to the call after that finds nothing to take, rather than a function
+ * whose argument lives on a stack its sender has since left.
+ *
+ * A line for each processor's note, since every target of a broadcast writes
+ * its own at the same moment.
+ */
+static volatile uint64_t call_gen;
+static volatile uint64_t call_mask;
+
+struct call_taken {
+	volatile uint64_t	gen;
+	uint8_t			pad[64 - sizeof(uint64_t)];
+} __attribute__((aligned(64)));
+
+_Static_assert(sizeof(struct call_taken) == 64,
+	       "struct call_taken is one cache line");
+
+static struct call_taken taken[SMP_MAX_CPUS];
+
+/*
+ * Take the call if it names this processor and this processor has not taken
+ * it: run it, count the answer, and say 1; otherwise 0.  Interrupts off.
+ */
+static int call_take(unsigned me)
+{
+	uint64_t	g = atomic_load64(&call_gen);
+	void		(*fn)(void *);
+	void		*arg;
+
+	if (me >= SMP_MAX_CPUS || taken[me].gen == g ||
+	    ((call_mask >> me) & 1) == 0)
+		return 0;
+	taken[me].gen = g;
+	fn = call_fn;
+	arg = call_arg;
+
+	/*
+	 * The read of the request happens before the work, and the count of
+	 * the answer after it — the compiler is the only thing that could
+	 * reorder either.  The processor will not: this side does a load
+	 * (the request) followed by a store (the acknowledgement), and a
+	 * store is never moved ahead of a load on this architecture.
+	 */
+	barrier();
+
+	if (fn != 0)
+		fn(arg);
+
+	answer_count_mark(&served);
+
+	barrier();
+	atomic_inc64(&call_acks);
+	return 1;
+}
+
+/*
+ * Publish a call to `mask': what it asks first, its number last (#738).  Under
+ * call_lock, so the number read here is the last one written.
+ */
+static void call_publish(uint64_t mask, void (*fn)(void *), void *arg)
+{
+	call_fn = fn;
+	call_arg = arg;
+	call_mask = mask;
+	atomic_store64(&call_acks, 0);
+	smp_wmb();
+	atomic_store64(&call_gen, call_gen + 1);
+}
+
+/*
  * 🔴 WHO DID NOT ANSWER (#605).
  *
  * The line above promised it, and the panic that fires when an answer never
@@ -136,27 +223,13 @@ static void ipi_wait_for_acks(uint64_t who, unsigned targets)
 
 static void ipi_call_handler(struct trap_frame *frame)
 {
-	void (*fn)(void *) = call_fn;
-	void *arg = call_arg;
-
 	(void)frame;
 
 	/*
-	 * The read of the request happens before the work, and the count of
-	 * the answer after it — the compiler is the only thing that could
-	 * reorder either.  The processor will not: this side does a load
-	 * (the request) followed by a store (the acknowledgement), and a
-	 * store is never moved ahead of a load on this architecture.
+	 * The call, if this processor has not taken it yet: an interrupt that
+	 * comes after the idle loop answered its call answers nothing (#738).
 	 */
-	barrier();
-
-	if (fn != 0)
-		fn(arg);
-
-	answer_count_mark(&served);
-
-	barrier();
-	atomic_inc64(&call_acks);
+	(void) call_take((unsigned) cpu_number());
 
 	/*
 	 * Last, deliberately.  The controller holds this vector's priority
@@ -187,8 +260,9 @@ uint64_t ipi_calls_served(unsigned cpu)
 void ipi_call_others(void (*fn)(void *), void *arg)
 {
 	unsigned targets = smp_online_count() - 1;
+	unsigned counted = 0;
 	uint32_t me;
-	uint64_t who;
+	uint64_t who, m;
 
 	if (targets == 0)
 		return;
@@ -216,11 +290,19 @@ void ipi_call_others(void (*fn)(void *), void *arg)
 	 */
 	me = cpu_number();
 	who = smp_answering_set() & ~(1ULL << me);
+	for (m = who; m != 0; m &= m - 1)
+		counted++;			/* no popcount: no libgcc (#415) */
 
 	call_photograph(who);
-	call_fn = fn;
-	call_arg = arg;
-	atomic_store64(&call_acks, 0);
+
+	/*
+	 * #738: the call names the processors counted, where the answering set
+	 * and the count agree -- after the boot, always.  Before
+	 * smp_start_others() the set lacks the boot processor, which the count
+	 * has and the shorthand reaches; there the call names every processor
+	 * but this one, as the shorthand does.
+	 */
+	call_publish(counted == targets ? who : ~(1ULL << me), fn, arg);
 
 	/*
 	 * The request is in place before the message that points at it.  In
@@ -239,6 +321,7 @@ void ipi_call_others(void (*fn)(void *), void *arg)
 	lapic_broadcast_ipi(IPI_VECTOR_CALL);
 
 	ipi_wait_for_acks(who, targets);
+	call_mask = 0;			/* #738: answered; see call_gen */
 
 	hw_lock_unlock(&call_lock);
 }
@@ -262,9 +345,7 @@ static void ipi_call_targets(uint64_t mask, void (*fn)(void *), void *arg)
 	hw_lock_lock(&call_lock);
 
 	call_photograph(mask);
-	call_fn = fn;
-	call_arg = arg;
-	atomic_store64(&call_acks, 0);
+	call_publish(mask, fn, arg);
 
 	smp_wmb();
 
@@ -293,6 +374,7 @@ static void ipi_call_targets(uint64_t mask, void (*fn)(void *), void *arg)
 		}
 
 	ipi_wait_for_acks(mask, targets);
+	call_mask = 0;			/* #738: answered; see call_gen */
 
 	hw_lock_unlock(&call_lock);
 }
