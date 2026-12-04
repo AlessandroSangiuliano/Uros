@@ -363,6 +363,7 @@ static void framebuffer_selftest(uint32_t info)
 	if (!fb.present) {
 		kputs("UrMach x86-64: NO usable framebuffer from the loader");
 		if (fb.fb_type == MB2_FB_TYPE_EGA_TEXT)
+			/* not judged here (#839) */
 			kputs(" — it offered EGA TEXT, which is character"
 			      " cells and not pixels");
 		kputs(" — this boot's only output is COM1 (#568)\r\n");
@@ -392,6 +393,7 @@ static void framebuffer_selftest(uint32_t info)
 	 * is the one nobody here can see fire.
 	 */
 	if (fb.pitch != (uint64_t)fb.width * (fb.bpp / 8))
+		/* not judged here (#839) */
 		kputs(", PADDED — the scanline is longer than the picture");
 	else
 		kputs(", not padded");
@@ -420,6 +422,7 @@ static void direct_map_selftest(uint32_t info)
 	kputdec(direct_map_page_size / (1024 * 1024));
 	kputs(" MiB pages, ");
 	kputs(direct_map_covered >= top ? "reaches all ram\r\n"
+					/* not judged here (#839) */
 					: "CLAMPED below top of ram\r\n");
 
 	through_direct = *(const volatile uint32_t *)(uintptr_t)phys_to_direct(pa);
@@ -5250,6 +5253,7 @@ static void tsc_selftest(void)
 		kputdec(tsc_window_ppm(i));
 	}
 	kputs(" ppm), ");
+	/* not judged here (#839) */
 	kputs(tsc_is_invariant() ? "invariant" : "NOT invariant (#318)");
 	/*
 	 * No WRONG here even when this ruler found no median: the others vote
@@ -5580,6 +5584,7 @@ static void rulers_kept_one(unsigned int base, unsigned int count,
 		kputhex64(base + count - 1);
 	}
 	kputs(" ");
+	/* not judged here (#839) */
 	kputs(owner ? owner : "NOT KEPT");
 }
 
@@ -6997,6 +7002,7 @@ static void iommu_selftest(void)
 	}
 
 	if (iommu_vendor() == IOMMU_NONE) {
+		/* not judged here (#839) */
 		kputs("UrMach x86-64: no dma remapping hardware — a userspace"
 		      " driver here can reach ALL of physical memory (#432)\r\n");
 		return;
@@ -7009,6 +7015,7 @@ static void iommu_selftest(void)
 	 * been nothing to choose.
 	 */
 	if (iommu_both_tables())
+		/* not judged here (#839) */
 		kputs("UrMach x86-64: BOTH VENDORS' TABLES ARE PRESENT — this"
 		      " machine describes itself twice, and only one was"
 		      " read\r\n");
@@ -7125,6 +7132,7 @@ static void iommu_selftest(void)
 		 * not be rendered as the second.
 		 */
 		if (u->page_levels == 0) {
+			/* not judged here (#839) */
 			kputs("UrMach x86-64:     ITS FEATURE REGISTER USES AN"
 			      " ENCODING THIS KERNEL DOES NOT KNOW\r\n");
 			kputs("UrMach x86-64:     caps ");
@@ -7168,10 +7176,12 @@ static void iommu_selftest(void)
 			kputs(iommu_amd_devtab_snooped(i)
 			      ? ", page walks snooped (sd clear), the device"
 				" table too, as its ivhd recommends"
+			      /* not judged here (#839) */
 			      : ", page walks snooped (sd clear), the device"
 				" table NOT, as its ivhd recommends");
 		else
 			kputs(u->coherent_walk ? ", coherent walks"
+					       /* not judged here (#839) */
 					       : ", NON-coherent walks");
 
 		/*
@@ -7188,6 +7198,7 @@ static void iommu_selftest(void)
 			kputs(u->interrupt.x2apic ? "32-bit" : "8-bit");
 			kputs(" apic ids");
 			if (!u->interrupt.can_forget)
+				/* not judged here (#839) */
 				kputs(" BUT CANNOT BE MADE TO FORGET AN ENTRY");
 			if (u->interrupt.x2apic_required)
 				kputs(", in x2apic mode only");
@@ -7346,11 +7357,13 @@ static void iommu_selftest(void)
 		 * hardware finding where there is only an unfinished reader.
 		 */
 		if (widths_read < answered)
+			/* not judged here (#839) */
 			kputs(" — UNKNOWN, engine widths not decoded on this"
 			      " vendor\r\n");
 		else
 			kputs(iommu_address_bits_ok(iommu_platform_address_bits())
 			      ? "\r\n"
+			      /* not judged here (#839) */
 			      : " — NO, AN ENGINE IS NARROWER THAN THE"
 				" MACHINE\r\n");
 	}
@@ -7383,6 +7396,7 @@ static void iommu_selftest(void)
 				if (iommu_unit_for(0, 0, (uint8_t)d,
 						   (uint8_t)f) < 0) {
 					if (uncovered == 0)
+						/* not judged here (#839) */
 						kputs("UrMach x86-64:   NO"
 						      " ENGINE COVERS:");
 					uncovered++;
@@ -7692,6 +7706,7 @@ static void iommu_selftest(void)
 			      : "NO — see the conditions in"
 				" iommu_can_isolate()\r\n");
 		} else if (ok) {
+			/* not judged here (#839) */
 			kputs("UrMach x86-64:   translation left OFF (pass"
 			      " -I to enable it) — nothing programmed\r\n");
 		}
@@ -7830,6 +7845,7 @@ static void iommu_selftest(void)
 	kputs("UrMach x86-64:   this machine could enforce driver isolation");
 	kputs(answered == units && units > 0 && iommu_walk_exact()
 	      ? " — #432 stages 2 and 3 have hardware to use\r\n"
+	      /* not judged here (#839) */
 	      : " ONLY IN PART — see the lines above\r\n");
 }
 
@@ -8246,6 +8262,7 @@ static void msix_table_selftest(void)
 		kputdec((unsigned)(msi_hits - before));
 		kputs(" times");
 		kputs(msi_hits - before >= 1 && msi_slot_seen == (int)slot
+		      /* not judged here (#839) */
 		      ? " — a DEVICE wrote the address the kernel put in its"
 			" table, and it arrived as an interrupt\r\n"
 		      : " — WRONG, the table is programmed and the device does"
@@ -9322,9 +9339,11 @@ static void intr_nest_selftest(void)
 	kputs(off_in_a ? "off" : "ON");
 	kputs(", inside the inner ");
 	kputs(off_in_b ? "off" : "ON");
+	/* not judged here (#839) */
 	kputs(", after releasing the OUTER first ");
 	kputs(off_after_outer ? "still off" : "ON");
 	kputs(", after the inner ");
+	/* not judged here (#839) */
 	kputs(on_after_inner ? "on" : "OFF");
 	kputs(", and one entered with them off left them ");
 	kputs(off_when_entered_off ? "off" : "ON");
@@ -10199,6 +10218,7 @@ static void gdt_layout_selftest(void)
 	kputdec(DESC_DPL(udata));
 	kputs(") and user code (dpl ");
 	kputdec(DESC_DPL(ucode));
+	/* not judged here (#839) */
 	kputs(ucode_ok ? ", 64-bit)" : ", NOT 64-bit)");
 	kputs(kdata_ok && udata_ok && ucode_ok
 	      ? " — the table suits the arithmetic\r\n"
