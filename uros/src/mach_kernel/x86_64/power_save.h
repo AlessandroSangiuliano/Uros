@@ -72,9 +72,12 @@ void		machine_idle_wake(int cpu);
 int		machine_idle_call_wake(int cpu);
 
 /*
- * What a processor's idle word says (#738): running, or idle outside the poll
- * and the wait; polling before the wait; waiting in MWAIT; or halted.  A snapshot, for a test
- * that has to wake a processor while it waits; the scheduler never asks.
+ * What a processor says it is doing (#738): running, or idle outside the poll
+ * and the wait; polling before the wait; waiting in MWAIT; or halted.  The
+ * idle word's values, said on the processor's own line and not read from the
+ * word, whose line MONITOR arms: on AMD a read of it can end the wait.  A
+ * snapshot, for a test that has to wake a processor while it waits; the
+ * scheduler never asks.
  */
 #define	MACHINE_IDLE_RUNNING	0u
 #define	MACHINE_IDLE_POLLING	1u

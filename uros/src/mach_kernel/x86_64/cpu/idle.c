@@ -181,7 +181,7 @@ struct idle_state {
 	uint64_t		found_by;	/* ... the raise that left it */
 	void			*found_on;	/* ... and on which thread */
 	uint32_t		levels_found;	/* #526: how many times */
-	uint32_t		pad;
+	volatile uint32_t	shown;		/* #738: machine_idle_state()'s */
 	uint64_t		poll_t0;	/* #738: the stint's poll began */
 } __attribute__((aligned(64)));
 
@@ -330,6 +330,7 @@ static void
 idle_leave(int mycpu)
 {
 	(void) atomic_swap32(&idle_word[mycpu].state, IDLE_RUNNING);
+	idle_state[mycpu].shown = IDLE_RUNNING;
 	ipi_call_answer_here();
 }
 
@@ -355,6 +356,7 @@ idle_poll(int mycpu, struct idle_state *st, processor_t me)
 		limit = hz / (1000000000ull / IDLE_POLL_NS);
 
 	idle_word[mycpu].state = IDLE_POLLING;
+	st->shown = IDLE_POLLING;
 	for (;;) {
 		if (!idle_poll_nothing(mycpu, me, n)) {
 			st->polled = n + 1;		/* work: the stint goes on */
@@ -384,6 +386,7 @@ idle_wait_hlt(int mycpu, struct idle_state *st, processor_t me)
 	(void) atomic_swap32(&idle_word[mycpu].state, IDLE_HALTED);
 	if (idle_nothing_to_do(mycpu, me, IDLE_HALTED)) {
 		st->naps++;
+		st->shown = IDLE_HALTED;
 		__asm__ __volatile__("sti; hlt" : : : "memory");
 	} else
 		interrupts_enable();
@@ -447,6 +450,7 @@ idle_wait_mwait(int mycpu, struct idle_state *st, processor_t me)
 	idle_monitor(w);
 	if (idle_nothing_to_do(mycpu, me, IDLE_MWAIT)) {
 		st->mwaits++;
+		st->shown = IDLE_MWAIT;
 		idle_mwait(IDLE_MWAIT_C1, IDLE_MWAIT_BREAK_IF);
 	}
 	interrupts_enable();
@@ -865,13 +869,21 @@ machine_idle_call_wake(int cpu)
 	}
 }
 
-/* #738: the word as it is now, for a test (see <power_save.h>). */
+/*
+ * #738: what a processor says it is doing, for a test (see <power_save.h>):
+ * POLLING from the poll's first read, MWAIT or HALTED from the last read before
+ * the wait, RUNNING from idle_leave() on.  Read from the processor's own line,
+ * which only it writes and nothing arms -- not from the word: on AMD a read of
+ * the line MONITOR armed can end the wait, and on pavillion's Zen 2 the test
+ * that read the word to see whether the processor waited found it awake in 79
+ * of 80 tries.
+ */
 uint32_t
 machine_idle_state(int cpu)
 {
 	if (cpu < 0 || cpu >= NCPUS)
 		return IDLE_RUNNING;
-	return idle_word[cpu].state;
+	return idle_state[cpu].shown;
 }
 
 /*
