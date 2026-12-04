@@ -5,13 +5,13 @@ Run: --entry 72 600 -smp 2
 Expect: ipi: [0-9]+ of [0-9]+ processors never answered a cross-call
 
 diff --git a/uros/src/mach_kernel/x86_64/cpu/idle.c b/uros/src/mach_kernel/x86_64/cpu/idle.c
-index 578dca8ad..0aabf56a5 100644
+index b8e27b4a4..8296c2f0e 100644
 --- a/uros/src/mach_kernel/x86_64/cpu/idle.c
 +++ b/uros/src/mach_kernel/x86_64/cpu/idle.c
-@@ -330,7 +330,6 @@ static void
- idle_leave(int mycpu)
+@@ -331,7 +331,6 @@ idle_leave(int mycpu)
  {
  	(void) atomic_swap32(&idle_word[mycpu].state, IDLE_RUNNING);
+ 	idle_state[mycpu].shown = IDLE_RUNNING;
 -	ipi_call_answer_here();
  }
  

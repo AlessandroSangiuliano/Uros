@@ -8,10 +8,10 @@ Note: MWAIT under KVM only with qemu's -overcommit cpu-pm=on, as idle_choose() s
 Expect: idle_wake_test: \[window\] WRONG
 
 diff --git a/uros/src/mach_kernel/x86_64/cpu/idle.c b/uros/src/mach_kernel/x86_64/cpu/idle.c
-index b57df1be7..a38475285 100644
+index 1c987c390..1f82b54f3 100644
 --- a/uros/src/mach_kernel/x86_64/cpu/idle.c
 +++ b/uros/src/mach_kernel/x86_64/cpu/idle.c
-@@ -331,11 +331,11 @@ idle_wait_mwait(int mycpu, struct idle_state *st, processor_t me)
+@@ -447,11 +447,11 @@ idle_wait_mwait(int mycpu, struct idle_state *st, processor_t me)
  	volatile uint32_t	*w = &idle_word[mycpu].state;
  
  	(void) atomic_swap32(w, IDLE_MWAIT);
@@ -24,5 +24,5 @@ index b57df1be7..a38475285 100644
 +			idle_clflush(w);
 +		idle_monitor(w);
  		st->mwaits++;
+ 		st->shown = IDLE_MWAIT;
  		idle_mwait(IDLE_MWAIT_C1, IDLE_MWAIT_BREAK_IF);
- 	}
