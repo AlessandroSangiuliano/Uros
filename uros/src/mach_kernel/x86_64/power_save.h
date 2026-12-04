@@ -86,9 +86,9 @@ int		machine_idle_call_wake(int cpu);
 uint32_t	machine_idle_state(int cpu);
 
 /*
- * What the processors' wakeups of idle processors found, by what the waker's
- * exchange read in the target's word, what their cross-calls found the same
- * way, and how many times they waited (#738).  Summed over the processors, for
+ * What the processors' wakeups of idle processors found, by what the waker
+ * read in the target's word, what their cross-calls found the same way, and
+ * how many times they waited (#738).  Summed over the processors, for
  * host_info(HOST_IDLE_WAKE_INFO) and the census.
  *
  * Counted because the failure this mechanism can have is silent by nature: a
@@ -99,7 +99,7 @@ uint32_t	machine_idle_state(int cpu);
  */
 struct machine_idle_counts {
 	uint64_t	knocks;		/* HALTED: woken by an IPI */
-	uint64_t	polling;	/* POLLING: the exchange alone */
+	uint64_t	polling;	/* POLLING: nothing, the poll reads */
 	uint64_t	mwait;		/* MWAIT: the exchange's store */
 	uint64_t	running;	/* RUNNING: not waiting yet, nothing sent */
 	uint64_t	own;		/* the waker's own processor */

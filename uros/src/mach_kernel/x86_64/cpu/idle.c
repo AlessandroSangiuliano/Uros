@@ -23,7 +23,8 @@
  * ── THE WORD (#738) ─────────────────────────────────────────────────
  *
  * Each processor has one word, alone on its monitor line, that it writes as
- * it goes to wait and that a waker exchanges as it gives it work:
+ * it goes to wait and that a waker reads as it gives it work, and exchanges
+ * when it says a wait:
  *
  *   RUNNING	not polling and not waiting: running a thread, or in its idle
  *		loop outside the poll and the wait -- the reports, the
@@ -32,7 +33,9 @@
  *		waits.
  *   POLLING	in the poll before the wait, which reads the word, next_thread,
  *		the run queues and the ASTs between PAUSEs, and nothing else.
- *		The exchange is the whole wake.
+ *		A thread's waker writes nothing, the poll finding next_thread;
+ *		a cross-call's sender exchanges the word, and that is the whole
+ *		wake.
  *   MWAIT	waiting in MWAIT, with this word's line armed by MONITOR.  The
  *		exchange is a store to that line, and the store ends the wait.
  *   HALTED	waiting in HLT, or about to, with interrupts off.  No store ends
@@ -45,17 +48,19 @@
  *		 word.  The read is the point: if the dispatcher published before
  *		 the exchange, this sees it and does not wait.
  *
- *   that side	 publishes the work, and only then exchanges the word for
- *		 RUNNING.  If it publishes after this side's read, this side's
- *		 state is already in the word, and the exchange finds it: a store
- *		 into a monitored line, or HALTED and the IPI.
+ *   that side	 publishes the work, and only then reads the word, exchanging
+ *		 it for RUNNING if it says a wait.  If it publishes after this
+ *		 side's read, this side's state is already in the word, and the
+ *		 read finds it: a store into a monitored line, or HALTED and the
+ *		 IPI.
  *
- * Each side's exchange is its fence.  x86 keeps stores in order and loads in
- * order, and it does NOT keep a store ahead of a later load -- exactly the
- * ordering both halves depend on.  A locked instruction is ordered with every
- * load and store around it (SDM 325462-093US, Vol. 3A 11.2.2), so the exchange
- * that writes the word is the barrier as well: a fence beside it would be
- * decoration.
+ * Each side needs a fence between its store and its read.  x86 keeps stores
+ * in order and loads in order, and it does NOT keep a store ahead of a later
+ * load -- exactly the ordering both halves depend on.  A locked instruction is
+ * ordered with every load and store around it (SDM 325462-093US, Vol. 3A
+ * 11.2.2), so on this side the exchange that writes the word is the barrier as
+ * well, and a fence beside it would be decoration.  The waker of a thread reads
+ * the word before any exchange, so it fences first: see machine_idle_wake().
  *
  * And the halt itself is `sti; hlt' as one step, because x86 does not
  * recognise an interrupt between those two instructions.  Enabling and then
@@ -198,13 +203,13 @@ static struct idle_state idle_state[NCPUS];
 
 /*
  * What a processor's wakeups of idle processors found (#738), by what the
- * exchange read in the target's word, and what its cross-calls found there.
+ * waker read in the target's word, and what its cross-calls found there.
  * Written only by the waker, on lines of its own, so that counting writes
  * nothing to the target's word.
  */
 struct idle_wakes {
 	uint64_t	knocks;		/* HALTED: an IPI */
-	uint64_t	polling;	/* POLLING: the exchange alone */
+	uint64_t	polling;	/* POLLING: nothing, the poll reads */
 	uint64_t	mwait;		/* MWAIT: the exchange's store */
 	uint64_t	running;	/* RUNNING: nothing, not waiting yet */
 	uint64_t	own;		/* none: the target was this processor */
@@ -820,6 +825,7 @@ void
 machine_idle_wake(int cpu)
 {
 	struct idle_wakes	*wk;
+	uint32_t		found;
 
 	if (cpu < 0 || cpu >= NCPUS)
 		return;
@@ -840,13 +846,25 @@ machine_idle_wake(int cpu)
 
 	/*
 	 * The other half of the pair (#738).  The caller has already published
-	 * the thread and the DISPATCHING state, and the exchange is a locked
-	 * instruction, which keeps those stores ahead of its read of the word:
-	 * a processor whose wait went into the word after this read would
-	 * otherwise sleep on work already given to it.  And it reads and
-	 * writes in one step, so that what it found is what it answers.
+	 * the thread and the DISPATCHING state, and the fence keeps those
+	 * stores ahead of the read of the word: a processor whose wait went
+	 * into the word after this read would otherwise sleep on work already
+	 * given to it.
+	 *
+	 * POLLING and RUNNING are read and left as they are.  The poll reads
+	 * next_thread between its PAUSEs, and a processor outside the poll and
+	 * the wait reads it before it polls or waits, so neither needs the
+	 * word written -- and an exchange on a polling processor's word is a
+	 * locked write to the line it is reading, which the waker waits to own
+	 * and the poller then misses.  A wait needs the word changed: MWAIT's
+	 * wake is the store, and the exchange reads and writes in one step, so
+	 * that one waker alone finds HALTED and knocks.
 	 */
-	switch (atomic_swap32(&idle_word[cpu].state, IDLE_RUNNING)) {
+	smp_mb();
+	found = idle_word[cpu].state;
+	if (found == IDLE_MWAIT || found == IDLE_HALTED)
+		found = atomic_swap32(&idle_word[cpu].state, IDLE_RUNNING);
+	switch (found) {
 	case IDLE_POLLING:
 		wk->polling++;		/* the loop reads next_thread next */
 		return;

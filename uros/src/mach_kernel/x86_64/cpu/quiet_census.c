@@ -842,11 +842,11 @@ quiet_frame_returns_so_far(int periodic)
 }
 
 /*
- * #738: what the wakeups of idle processors found since boot, by what the
- * waker's exchange read in the target's word -- halted, and knocked with an
- * IPI; polling or in MWAIT, and woken by the store alone; not yet waiting; or
- * the waker's own -- and how many times the processors waited, in HLT and in
- * MWAIT (x86_64/cpu/idle.c).  ipc_bench says the same through
+ * #738: what the wakeups of idle processors found since boot, by what the waker
+ * read in the target's word -- halted, and knocked with an IPI; in MWAIT, and
+ * woken by the store alone; polling, and left to find next_thread; not yet
+ * waiting; or the waker's own -- and how many times the processors waited, in
+ * HLT and in MWAIT (x86_64/cpu/idle.c).  ipc_bench says the same through
  * host_info(HOST_IDLE_WAKE_INFO), but of its own run, in a bundle of its own:
  * the full bundle's run ends at cow_test's verdict, and an ipc_bench appended
  * after it is cut off where it stands (servers/bootstrap/CMakeLists.txt,

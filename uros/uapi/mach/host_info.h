@@ -317,19 +317,21 @@ typedef struct host_rpc_handoff_info	*host_rpc_handoff_info_t;
 /*
  * #738: the wakeups of idle processors since boot, by what each found, and the
  * waits.  A thread handed to an idle processor halted in HLT costs an IPI; one
- * handed to an idle processor still polling, or waiting in MWAIT, costs a
- * store to a word it watches; one handed to an idle processor not yet waiting,
- * or to the waker's own, costs nothing.  And the cross-calls the same way: one
- * to a processor polling or in MWAIT is the store, one to a processor halted
- * or running a thread is the call's interrupt.  The boot's counts, read before
- * and after what is measured and subtracted, as #446's.  A kernel that does
- * not count them refuses the flavor (KERN_INVALID_ARGUMENT).
+ * handed to an idle processor waiting in MWAIT costs a store to a word it
+ * watches; one handed to an idle processor still polling, or not yet waiting,
+ * costs a read of that word, the poll or the loop before it finding the thread
+ * by itself; one handed to the waker's own processor costs nothing.  And the
+ * cross-calls, which a poll finds only through the word: one to a processor
+ * polling or in MWAIT is the store, one to a processor halted or running a
+ * thread is the call's interrupt.  The boot's counts, read before and after
+ * what is measured and subtracted, as #446's.  A kernel that does not count
+ * them refuses the flavor (KERN_INVALID_ARGUMENT).
  */
 struct host_idle_wake_info {
 	unsigned int	knocks;		/* to a halted processor: an IPI */
-	unsigned int	polling;	/* to one polling: the store */
+	unsigned int	polling;	/* to one polling: a read */
 	unsigned int	mwait;		/* to one in MWAIT: the store */
-	unsigned int	running;	/* to one not waiting yet: nothing */
+	unsigned int	running;	/* to one not waiting yet: a read */
 	unsigned int	own;		/* to the waker's own processor */
 	unsigned int	halts;		/* times a processor waited in HLT */
 	unsigned int	mwaits;		/* times a processor waited in MWAIT */
