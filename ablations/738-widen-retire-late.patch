@@ -1,0 +1,26 @@
+Kind: widen
+Issue: #738
+Holds open: a cross-call once every target has answered, before its sender empties the call's mask -- the test's [call busy] call to the processor it armed the probe for is held, call_lock taken, until that processor is back in its wait or a count of pauses is up, so that the processor's idle loop, which takes calls as it leaves the poll, reaches the call while it still names it; every other call goes straight on
+Run: --entry 72 600 -smp 2
+Premise: idle_wake_test: \[call busy\] PASS .*, [1-9][0-9]* held open
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/ipi.c b/uros/src/mach_kernel/x86_64/cpu/ipi.c
+index 5827d56fa..439244f11 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/ipi.c
++++ b/uros/src/mach_kernel/x86_64/cpu/ipi.c
+@@ -22,6 +22,7 @@
+ #include <sync/lock.h>
+ #include <time/tsc.h>		/* #638: the widened windows' clock */
+ #include <power_save.h>		/* #738: machine_idle_call_wake */
++#include <cpu/idle_wake_test.h>	/* 738-widen-retire-late */
+ #include <trap/trap.h>
+ 
+ 
+@@ -438,6 +439,7 @@ static void ipi_call_targets(uint64_t mask, void (*fn)(void *), void *arg)
+ 		}
+ 
+ 	ipi_wait_for_acks(mask, targets);
++	idle_wake_retire_probe(mask);	/* 738-widen-retire-late */
+ 	call_mask = 0;			/* #738: answered; see call_gen */
+ 
+ 	hw_lock_unlock(&call_lock);

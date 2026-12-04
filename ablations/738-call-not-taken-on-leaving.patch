@@ -1,0 +1,18 @@
+Kind: ablation
+Issue: #738
+Takes out: the call a store brought -- idle_leave() puts RUNNING back into the word and takes no call, so a call whose sender found the word saying POLLING or MWAIT, and sent no interrupt, is never answered, and its sender, waiting with interrupts masked, panics at the end of its budget naming the processor
+Run: --entry 72 600 -smp 2
+Expect: ipi: [0-9]+ of [0-9]+ processors never answered a cross-call
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/idle.c b/uros/src/mach_kernel/x86_64/cpu/idle.c
+index 578dca8ad..0aabf56a5 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/idle.c
++++ b/uros/src/mach_kernel/x86_64/cpu/idle.c
+@@ -330,7 +330,6 @@ static void
+ idle_leave(int mycpu)
+ {
+ 	(void) atomic_swap32(&idle_word[mycpu].state, IDLE_RUNNING);
+-	ipi_call_answer_here();
+ }
+ 
+ /*
