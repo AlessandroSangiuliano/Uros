@@ -314,11 +314,18 @@ idle_poll_nothing(int mycpu, processor_t me, uint32_t n)
  * scheduler's loop, in whatever a later change puts there, all of which can
  * take as long as they take without a waker counting on a read that is not
  * happening.
+ *
+ * Then the cross-call a store brought, if one did: a sender that found the
+ * word saying POLLING or MWAIT sent no interrupt, and it published the call
+ * before its exchange, which came before this one -- the other half of the
+ * pair (x86_64/cpu/ipi.c, call_gen).  A call whose sender comes after this
+ * exchange finds RUNNING and sends its interrupt.
  */
 static void
 idle_leave(int mycpu)
 {
 	(void) atomic_swap32(&idle_word[mycpu].state, IDLE_RUNNING);
+	ipi_call_answer_here();
 }
 
 /*

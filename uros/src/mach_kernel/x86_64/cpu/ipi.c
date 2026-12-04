@@ -257,6 +257,16 @@ uint64_t ipi_calls_served(unsigned cpu)
 	return answer_count_of(&served, cpu);
 }
 
+void ipi_call_answer_here(void)
+{
+	int was = interrupts_enabled();
+
+	interrupts_disable();
+	(void) call_take((unsigned) cpu_number());
+	if (was)
+		interrupts_enable();
+}
+
 void ipi_call_others(void (*fn)(void *), void *arg)
 {
 	unsigned targets = smp_online_count() - 1;
