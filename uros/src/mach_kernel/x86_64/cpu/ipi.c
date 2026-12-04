@@ -21,6 +21,7 @@
 #include <sync/barrier.h>
 #include <sync/lock.h>
 #include <time/tsc.h>		/* #638: the widened windows' clock */
+#include <power_save.h>		/* #738: machine_idle_call_wake */
 #include <trap/trap.h>
 
 
@@ -267,6 +268,33 @@ void ipi_call_answer_here(void)
 		interrupts_enable();
 }
 
+/*
+ * #738: a broadcast by its targets' words.  A processor polling or in MWAIT is
+ * woken by the store and takes the call itself (machine_idle_call_wake()); the
+ * rest get the call's interrupt -- by the shorthand when that is every one of
+ * them, one message where a loop sends one per processor, and by name
+ * otherwise.  The shorthand reaches whoever else is out there too, and they
+ * take nothing: the call names `who'.
+ */
+static void call_send_others(uint64_t who)
+{
+	uint64_t	knock = 0, m;
+
+	for (m = who; m != 0; m &= m - 1) {
+		unsigned id = (unsigned) __builtin_ctzll(m);
+
+		if (!machine_idle_call_wake((int) id))
+			knock |= 1ULL << id;
+	}
+	if (knock == who) {
+		lapic_broadcast_ipi(IPI_VECTOR_CALL);
+		return;
+	}
+	for (m = knock; m != 0; m &= m - 1)	/* by number; the id (#663) */
+		lapic_send_ipi(cpu_to_apic((unsigned) __builtin_ctzll(m)),
+			       IPI_VECTOR_CALL);
+}
+
 void ipi_call_others(void (*fn)(void *), void *arg)
 {
 	unsigned targets = smp_online_count() - 1;
@@ -328,7 +356,10 @@ void ipi_call_others(void (*fn)(void *), void *arg)
 	 */
 	smp_wmb();
 
-	lapic_broadcast_ipi(IPI_VECTOR_CALL);
+	if (counted == targets)
+		call_send_others(who);
+	else
+		lapic_broadcast_ipi(IPI_VECTOR_CALL);
 
 	ipi_wait_for_acks(who, targets);
 	call_mask = 0;			/* #738: answered; see call_gen */
@@ -378,9 +409,15 @@ static void ipi_call_targets(uint64_t mask, void (*fn)(void *), void *arg)
 	targets = 0;
 	for (id = 0; id < 64; id++)
 		if (mask & (1ULL << id)) {
+			targets++;
+			/*
+			 * #738: one polling or in MWAIT is woken by the store
+			 * and takes the call itself.
+			 */
+			if (machine_idle_call_wake((int) id))
+				continue;
 			/* The mask is by number, the hardware by id (#663). */
 			lapic_send_ipi(cpu_to_apic(id), IPI_VECTOR_CALL);
-			targets++;
 		}
 
 	ipi_wait_for_acks(mask, targets);

@@ -192,8 +192,9 @@ static struct idle_state idle_state[NCPUS];
 
 /*
  * What a processor's wakeups of idle processors found (#738), by what the
- * exchange read in the target's word.  Written only by the waker, on a line
- * of its own, so that counting writes nothing to the target's word.
+ * exchange read in the target's word, and what its cross-calls found there.
+ * Written only by the waker, on lines of its own, so that counting writes
+ * nothing to the target's word.
  */
 struct idle_wakes {
 	uint64_t	knocks;		/* HALTED: an IPI */
@@ -201,11 +202,15 @@ struct idle_wakes {
 	uint64_t	mwait;		/* MWAIT: the exchange's store */
 	uint64_t	running;	/* RUNNING: nothing, not waiting yet */
 	uint64_t	own;		/* none: the target was this processor */
-	uint8_t		pad[64 - 40];
+	uint64_t	call_polling;	/* a cross-call, POLLING: the store */
+	uint64_t	call_mwait;	/* ... MWAIT: the store */
+	uint64_t	call_halted;	/* ... HALTED: its interrupt */
+	uint64_t	call_running;	/* ... RUNNING: its interrupt */
+	uint8_t		pad[128 - 72];
 } __attribute__((aligned(64)));
 
-_Static_assert(sizeof(struct idle_wakes) == 64,
-	       "struct idle_wakes is one cache line");
+_Static_assert(sizeof(struct idle_wakes) == 128,
+	       "struct idle_wakes is two cache lines");
 
 static struct idle_wakes idle_wakes[NCPUS];
 
@@ -765,6 +770,55 @@ machine_idle_wake(int cpu)
 	ipi_ast_check((uint32_t) cpu);
 }
 
+/*
+ * 🔑 A CROSS-CALL'S WAKE (#738), by the same word: 1 when the store was the
+ * whole wake, 0 when the sender must send the call's interrupt.  The sender
+ * has published the call, and the exchange, a locked instruction, keeps that
+ * ahead of its read of the word -- the other half of the pair idle_leave()
+ * makes:
+ *
+ *   POLLING	the poll reads the word, finds RUNNING, and idle_leave() takes
+ *		the call.
+ *   MWAIT	the store into the armed line ends the wait, and idle_leave()
+ *		takes the call.
+ *   HALTED	no store ends HLT: the call's interrupt, which its handler
+ *		answers.
+ *   RUNNING	running a thread, or idle outside the poll and the wait: the
+ *		interrupt, which reaches it wherever it is.
+ *
+ * A word that says RUNNING is read and not exchanged, as Linux reads a
+ * target's flags before it tries to set them: a call to a processor running a
+ * thread then costs its sender a shared read of the line, not the line taken
+ * from its owner.  The other three are exchanged, and what the exchange read
+ * is the answer.  Counted in the sender's share, by what it found.
+ */
+int
+machine_idle_call_wake(int cpu)
+{
+	struct idle_wakes	*wk = &idle_wakes[cpu_number()];
+
+	if (cpu < 0 || cpu >= NCPUS)
+		return 0;
+	if (idle_word[cpu].state == IDLE_RUNNING) {
+		wk->call_running++;
+		return 0;
+	}
+	switch (atomic_swap32(&idle_word[cpu].state, IDLE_RUNNING)) {
+	case IDLE_POLLING:
+		wk->call_polling++;
+		return 1;
+	case IDLE_MWAIT:
+		wk->call_mwait++;
+		return 1;
+	case IDLE_HALTED:
+		wk->call_halted++;
+		return 0;
+	default:
+		wk->call_running++;
+		return 0;
+	}
+}
+
 /* #738: the word as it is now, for a test (see <power_save.h>). */
 uint32_t
 machine_idle_state(int cpu)
@@ -797,6 +851,10 @@ machine_idle_wake_counts(struct machine_idle_counts *c)
 		c->own += one.own;
 		c->halts += one.halts;
 		c->mwaits += one.mwaits;
+		c->call_polling += one.call_polling;
+		c->call_mwait += one.call_mwait;
+		c->call_halted += one.call_halted;
+		c->call_running += one.call_running;
 	}
 }
 
@@ -818,4 +876,8 @@ machine_idle_wake_counts_cpu(int cpu, struct machine_idle_counts *c)
 	c->own = idle_wakes[cpu].own;
 	c->halts = idle_state[cpu].naps;
 	c->mwaits = idle_state[cpu].mwaits;
+	c->call_polling = idle_wakes[cpu].call_polling;
+	c->call_mwait = idle_wakes[cpu].call_mwait;
+	c->call_halted = idle_wakes[cpu].call_halted;
+	c->call_running = idle_wakes[cpu].call_running;
 }
