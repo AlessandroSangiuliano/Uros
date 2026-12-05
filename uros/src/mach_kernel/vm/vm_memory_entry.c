@@ -45,6 +45,7 @@
 #include <mach/notify.h>
 #include <mach/vm_param.h>
 #include <mach/mach_host_server.h>	/* urmach_make_memory_entry() */
+#include <kern/host.h>			/* HOST_NULL (#970) */
 #include <kern/ipc_kobject.h>
 #include <kern/misc_protos.h>
 #include <kern/zalloc.h>
@@ -346,4 +347,37 @@ vm_memory_entry_notify(
 	vm_object_deallocate(me->object);
 	zfree(vm_memory_entry_zone, (vm_offset_t) me);
 	return TRUE;
+}
+
+/*
+ *	Routine:	urmach_memory_entry_size [kernel call]
+ *	Purpose:
+ *		#970: the size of the range `port' names when it is a memory
+ *		entry, and KERN_INVALID_ARGUMENT when it is anything else -- for
+ *		a server lent a port, which vm_map() would take for a pager's if
+ *		it were no entry, and wait on for ever.  The entry is read
+ *		without a lock, as everything in it is fixed once made; the
+ *		port's kind under the port's.  The right the request carried is
+ *		released on success, and destroyed with the request otherwise.
+ */
+kern_return_t
+urmach_memory_entry_size(
+	host_t		host,
+	ipc_port_t	port,
+	vm_size_t	*sizep)
+{
+	vm_memory_entry_t	me = VM_MEMORY_ENTRY_NULL;
+
+	*sizep = 0;
+	if (host == HOST_NULL || !IP_VALID(port))
+		return KERN_INVALID_ARGUMENT;
+	ip_lock(port);
+	if (ip_active(port) && ip_kotype(port) == IKOT_MEMORY_ENTRY)
+		me = (vm_memory_entry_t) port->ip_kobject;
+	ip_unlock(port);
+	if (me == VM_MEMORY_ENTRY_NULL)
+		return KERN_INVALID_ARGUMENT;
+	*sizep = me->size;
+	ipc_port_release_send(port);
+	return KERN_SUCCESS;
 }

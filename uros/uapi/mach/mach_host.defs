@@ -904,3 +904,17 @@ routine urmach_task_identity(
 		host		: host_t;
 		port		: mach_port_t;
 	out	identity	: urmach_identity_t);
+
+/*
+ *	The size of the range a memory entry names (#911), or
+ *	KERN_INVALID_ARGUMENT for a port that is no memory entry (#970).  Asked
+ *	of the host, the port an argument, so that a server lent a port asks
+ *	what it is without sending it anything: vm_map() takes any other port
+ *	for a pager's, sends it memory_object_init() and waits, uninterruptibly,
+ *	for the answer -- which a port the server itself receives on, or one a
+ *	client keeps, never gives.  Appended: MIG numbers routines by position.
+ */
+routine urmach_memory_entry_size(
+		host		: host_t;
+		port		: mach_port_t;
+	out	size		: vm_size_t);
