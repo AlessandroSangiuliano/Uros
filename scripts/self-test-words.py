@@ -21,11 +21,12 @@
 #   the statement's end -- the next ';', '{' or '}'.
 #
 # A name is a register, a field, a feature, an instruction, a table, an
-# acronym or a verdict (PASS): the list below, and any word with a digit, an
-# underscore or a dot in it (CR3, LAM_SUP, EFER.LMA).  The mark is for a
-# string that describes the machine -- a property the kernel handles, not a
-# check of its own -- and for a fragment of a line whose verdict, WRONG when
-# any part of the line failed, comes in a later string of the same line.
+# acronym, an errno value or a verdict (PASS): the lists below, any word with a
+# digit, an underscore or a dot in it (CR3, LAM_SUP, EFER.LMA), and a signal
+# (SIGCHLD).  The mark is for a string that describes the machine -- a
+# property the kernel handles, not a check of its own -- and for a fragment of
+# a line whose verdict, WRONG when any part of the line failed, comes in a
+# later string of the same line.
 #
 # A new self-test that says a failure in capitals of its own fails this check,
 # with the line; so does a name this list does not know yet, which goes in the
@@ -61,6 +62,20 @@ SYSENTER SYSEXIT SYSRET TCG TIMESHARE TLB TMR TPR TSC TSD TSS UART UEFI UINTR
 UMIP URMACH USB VGA VIRTIO VME VMX VMXE XAPIC XSAVE XSAVES XSDT
 """.split())
 
+# The user-space tests' names: errno values, wait() flags, the servers and the
+# pieces of ELF, POSIX and the processor their lines name.  A signal is named
+# by its form (SIGCHLD, SIGWINCH), not listed.
+NAMES |= set("""
+E2BIG EACCES EAGAIN EBADF EBUSY ECANCELED ECHILD ECONNREFUSED EDEADLK EDOM
+EEXIST EFAULT EFBIG EINTR EINVAL EIO EISDIR ELOOP EMFILE EMLINK ENAMETOOLONG
+ENFILE ENODEV ENOENT ENOEXEC ENOMEM ENOSPC ENOSYS ENOTDIR ENOTEMPTY ENOTSUP
+ENOTTY ENXIO EOPNOTSUPP EOVERFLOW EPERM EPIPE ERANGE EROFS ESPIPE ESRCH
+ETIMEDOUT EWOULDBLOCK EXDEV WCONTINUED WNOHANG WNOWAIT WUNTRACED
+AUXV BDS CMOS CPL DEL ELCR FLIPC GOT HAL KAT NDR NUL NULL PIE PLT POSIX RELA
+RELATIVE SHA SIMD VZEROALL XINUSE XMM ASCII LBA ERRORCHECK RECURSIVE WIRED
+WRITE WAIT WAITV TIMEOFDAY THRI TEST TESTS
+""".split())
+SIGNAL = re.compile(r"^SIG[A-Z]{2,}$")
 
 MARK = "not judged here (#839)"
 WORD = re.compile(r"\b[A-Z][A-Za-z0-9_.']*[A-Z0-9_.]\b")
@@ -141,7 +156,8 @@ def breaks(text):
     bad = ["?!"] if "?!" in text else []
     for w in WORD.findall(text):
         core = w.rstrip(".'")
-        if CAPS.match(core) and len(core) >= 3 and core.replace("'", "") not in NAMES:
+        bare = core.replace("'", "")
+        if CAPS.match(core) and len(core) >= 3 and bare not in NAMES and not SIGNAL.match(bare):
             bad.append(core)
     return bad or None
 
