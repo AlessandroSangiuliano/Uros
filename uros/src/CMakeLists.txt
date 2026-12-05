@@ -612,6 +612,12 @@ if(OSFMK_BUILD_KERNEL AND NOT UROS_USERLAND_ARCH_OK)
   add_subdirectory(tests/bootfb_test)
 endif()
 
+# The session bootfb serves on its chora's control port for the control plane
+# above it, asked as gpu_server asks it (#970).
+if(OSFMK_BUILD_KERNEL AND NOT UROS_USERLAND_ARCH_OK)
+  add_subdirectory(tests/display_test)
+endif()
+
 # The driver's port: what it takes and what it refuses, asked by a task that
 # holds the master port and no device (#964).
 if(OSFMK_BUILD_KERNEL AND NOT UROS_USERLAND_ARCH_OK)
