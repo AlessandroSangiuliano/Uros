@@ -99,7 +99,7 @@ main(void)
 		};
 
 		n = pci_bars_decode(slots, 6, r, 8);
-		arm("[1] 64-bit pair is ONE region", n == 1,
+		arm("[1] 64-bit pair is one region", n == 1,
 		    "the two halves were read as two independent BARs");
 		if (n >= 1)
 			arm_u64("[1] 64-bit base", r[0].base,
