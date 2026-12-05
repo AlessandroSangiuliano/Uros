@@ -1,0 +1,23 @@
+Kind: ablation
+Issue: #970
+Takes out: bootfb's drawing of its line -- it clears the screen, says the line on the wire and draws an empty one, so the screen read back is blank
+Screen: --entry=73
+Screen: --wait-for=bootfb_test: 1 of 1 arms passed
+Screen: --expect=bootfb@00:02.0: the firmware's framebuffer, 1280x800x32, drawn by this task (#970)
+Screen: --budget=300
+Expect: fbcons-readback: THE SCREEN IS BLANK
+Premise: bootfb@[0-9a-f:.]+: the firmware's framebuffer, [0-9]+x[0-9]+x32, drawn by this task
+
+diff --git a/uros/src/servers/chora/bootfb/bootfb.c b/uros/src/servers/chora/bootfb/bootfb.c
+index 995e7fc95..b2a28bb26 100644
+--- a/uros/src/servers/chora/bootfb/bootfb.c
++++ b/uros/src/servers/chora/bootfb/bootfb.c
+@@ -155,7 +155,7 @@ bootfb_attach(struct driver *d)
+ 		       "%ux%ux%u, drawn by this task (#970)", geo.width,
+ 		       geo.height, geo.bpp);
+ 	(void)snprintf(line, sizeof(line), "%s: %s", d->name, text);
+-	draw_text(0, 0, line);
++	draw_text(0, 0, "");
+ 	driver_log(d, "%s", text);
+ 
+ 	driver_log(d, "%ux%ux%u, pitch %u, region %u at offset 0x%lx: the "
