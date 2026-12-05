@@ -2,7 +2,7 @@ Kind: ablation
 Issue: #970
 Takes out: bootfb's drawing of its line -- it clears the screen, says the line on the wire and draws an empty one, so the first row of the screen read back is blank -- display_test's line, below it, is the session's (#970)
 Screen: --entry=73
-Screen: --wait-for=display_test: 9 of 9 arms passed
+Screen: --wait-for=display_test: 10 of 10 arms passed
 Screen: --expect=bootfb@00:02.0: the firmware's framebuffer, 1280x800x32, drawn by this task (#970)
 Screen: --budget=300
 Expect: fbcons-readback: 1 of 1 expected texts are NOT ON THE SCREEN:

@@ -29,7 +29,11 @@
  *       by this task and not by the kernel, leaves the session as it was: a
  *       present after it is answered (#981);
  *   [9] the session's send right given back, a new bind is answered within a
- *       second: the module ended the session when its last send right went.
+ *       second: the module ended the session when its last send right went;
+ *  [10] on the new session, a port of this task's that is no memory entry,
+ *       lent as the buffer, is refused, KERN_INVALID_ARGUMENT, and a present
+ *       after it is answered: vm_map() would have taken the port for a
+ *       pager's and waited on it for ever, the control thread with it.
  *
  * Between [7] and [8], a measure and no arm: what a present costs, the call
  * against the copy, on 64 of a 1x1 rectangle, of one row of characters and of
@@ -65,7 +69,7 @@
 #define WAIT_MS		10000
 #define STEP_MS		100
 #define REBIND_MS	1000
-#define ARMS		9
+#define ARMS		10
 #define FONT_W		8
 #define FONT_H		16
 #define LINE_MAX	160
@@ -396,8 +400,34 @@ main(int argc, char **argv)
 	}
 	arm(kr == KERN_SUCCESS, "[9] the session's send right given back, a "
 	    "new bind answered 0x%x after %u ms", kr, waited);
-	if (kr == KERN_SUCCESS)
+
+	/*
+	 * [10] #970.  ⚠️ Not the name of 5 in the line that passes: the harness
+	 * takes its FAIL for a failure.
+	 */
+	if (kr == KERN_SUCCESS) {
+		mach_port_t	bogus = MACH_PORT_NULL;
+		kern_return_t	k1;
+
+		k1 = mach_port_allocate(mach_task_self(),
+					MACH_PORT_RIGHT_RECEIVE, &bogus);
+		if (k1 == KERN_SUCCESS)
+			k1 = mach_port_insert_right(mach_task_self(), bogus,
+						    bogus, MACH_MSG_TYPE_MAKE_SEND);
+		if (k1 == KERN_SUCCESS)
+			k1 = display_attach_buffer(session, bogus, size);
+		kr2 = display_present(session, 0, FONT_H, 1, 1);
+		arm(k1 == KERN_INVALID_ARGUMENT && kr2 == KERN_FAILURE, "[10] a "
+		    "port of this task's, no memory entry, lent as the buffer: "
+		    "0x%x, where KERN_INVALID_ARGUMENT was asked; a present after "
+		    "it answered 0x%x, where 0x%x, no buffer yet, was asked", k1,
+		    kr2, KERN_FAILURE);
+		if (MACH_PORT_VALID(bogus))
+			(void)mach_port_mod_refs(mach_task_self(), bogus,
+						 MACH_PORT_RIGHT_RECEIVE, -1);
 		(void)mach_port_deallocate(mach_task_self(), session);
+	} else
+		arm(0, "[10] no session to lend on, [9] having bound none");
 
 	printf("display_test: %u of %d arms passed\n", passed, ARMS);
 	return 0;
