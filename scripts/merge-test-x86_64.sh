@@ -131,6 +131,10 @@ LOST=0 UNSEEN=0 LOST_WHERE=""
 #             console's two lines, the framebuffer handed to the task and
 #             taken back -- what "harness" would pass a boot whose fb_test
 #             said NOT ASKED, since no WRONG says so (#499)
+#   bootfb    the harness's verdict, of entry 73's bootfb.conf: bootfb_test's
+#             one arm passed, the console handing the framebuffer to a task,
+#             and bootfb's own line that the screen is its -- what "harness"
+#             would pass a bootfb that stayed without drawing (#970)
 #   char      the harness's verdict, of the char build: COM1 handed over to
 #             char_server, its klog forwarder started, and char_test's count of
 #             arms -- what "harness" would pass a build without char_server
@@ -328,6 +332,7 @@ ENTRIES="
 67 wakee - 1
 72 idlewake
 72 idlewake - 1
+73 bootfb
 68 chora --testdev_--iommu_intel_--edu
 68 chora --testdev_--iommu_intel_--edu 1
 70 chora --testdev_--edu_--iommu_intel
@@ -720,6 +725,16 @@ judge() {	# entry verdict log-of-the-harness full-log accelerator -smp
 	# count and the console's two lines are asked for: a fb_test that said
 	# NOT ASKED -- no display device, or a gpu pool that took it -- passes
 	# "harness" and tests nothing.
+	# #970: entry 73, bootfb.conf, on which the HAL starts bootfb on the
+	# display device.  bootfb_test passes once bootfb's chora checked in,
+	# which a bootfb that found nothing to draw on does too, so the
+	# console's handing the framebuffer over and bootfb's own line are
+	# asked for as well.
+	bootfb) harness_ended "$h" &&
+		grep -aq 'bootfb_test: 1 of 1 arms passed' "$f" &&
+		grep -aq 'console: the framebuffer is handed to task' "$f" &&
+		grep -aqE "bootfb@[0-9a-f]{2}:[0-9a-f]{2}\\.[0-7]: [0-9]+x[0-9]+x32, pitch [0-9]+, region [0-9]+ at offset 0x[0-9a-f]+: the screen is this task's" "$f" &&
+		NOTE='bootfb_test: 1 of 1 arms passed' ;;
 	fb) harness_ended "$h" &&
 		grep -aq 'fb_test: 6 of 6 arms passed' "$f" &&
 		grep -aq 'console: the framebuffer is handed to task' "$f" &&
