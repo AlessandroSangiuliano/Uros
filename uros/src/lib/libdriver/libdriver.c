@@ -28,6 +28,7 @@
 #include <mach/mach_interface.h>	/* urmach_task_set_name() */
 #include <mach/message.h>
 #include <mach/mach_traps.h>		/* urmach_cap_verify() (#970) */
+#include <mach/mach_host.h>		/* urmach_memory_entry_size() (#970) */
 #include <mach/thread_switch.h>
 #include <mach_init.h>			/* name_server_port */
 #include <servers/netname.h>
@@ -583,14 +584,29 @@ driver_client_port_end(struct driver *d, mach_port_t port)
 			   (unsigned)port, kr);
 }
 
+/*
+ * ⚠️ ASKED WHAT IT IS BEFORE IT IS MAPPED (#970).  vm_map() takes a port that
+ * is no memory entry for a pager's: it sends it memory_object_init() and waits
+ * for the answer, uninterruptibly -- and a client that lends chora's own
+ * control port, or a port it keeps and never answers on, would have the
+ * control thread wait for ever.  The host says, without anything being sent
+ * to the port, whether it is an entry and how much it names, which is checked
+ * against what is mapped rather than what the client said.
+ */
 kern_return_t
 driver_map_lent(struct driver *d, mach_port_t entry, vm_size_t size,
 		const volatile void **va)
 {
 	vm_address_t	addr = 0;
+	vm_size_t	names = 0;
 	kern_return_t	kr;
 
-	(void)d;
+	kr = urmach_memory_entry_size(mach_host_self(), entry, &names);
+	if (kr != KERN_SUCCESS || names < size) {
+		driver_log(d, "refused what a client lent: %s", kr != KERN_SUCCESS
+			   ? "no memory entry" : "an entry shorter than asked");
+		return KERN_INVALID_ARGUMENT;
+	}
 	kr = vm_map(mach_task_self(), &addr, size, 0, TRUE, entry, 0, FALSE,
 		    VM_PROT_READ, VM_PROT_READ, VM_INHERIT_NONE);
 	if (kr == KERN_SUCCESS)

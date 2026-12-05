@@ -235,8 +235,10 @@ void		driver_client_port_end(struct driver *d, mach_port_t port);
 
 /*
  * Map, read-only and anywhere in this task, the first `size' bytes of memory a
- * client lent through a memory entry (#911).  The caller keeps the entry's
- * right, and deallocates it when done with it.
+ * client lent through a memory entry (#911).  KERN_INVALID_ARGUMENT for a port
+ * that is no memory entry, or one that names fewer bytes: the host is asked,
+ * and nothing is sent to the port.  The caller keeps the entry's right, and
+ * deallocates it when done with it.
  */
 kern_return_t	driver_map_lent(struct driver *d, mach_port_t entry,
 				vm_size_t size, const volatile void **va);
