@@ -60,6 +60,13 @@ const struct mb2_tag *mb2_find_tag(uint32_t info_pa, uint32_t type)
  * the thing the caller of this is built to draw into; saying `present' for it
  * would hand a glyph blitter a buffer that is not pixels.
  */
+/*
+ * The colour layout starts where struct mb2_tag_framebuffer ends, so the struct
+ * has to be the 32 bytes Multiboot2's header gives the common part (#499).
+ */
+_Static_assert(sizeof(struct mb2_tag_framebuffer) == 32,
+	       "the colour layout of a framebuffer tag starts at byte 32");
+
 boolean_t mb2_framebuffer(uint32_t info_pa, struct mb2_framebuffer *out)
 {
 	const struct mb2_tag_framebuffer *fb;
@@ -71,6 +78,9 @@ boolean_t mb2_framebuffer(uint32_t info_pa, struct mb2_framebuffer *out)
 	out->bpp = 0;
 	out->fb_type = 0;
 	out->present = 0;
+	out->red_pos = out->red_size = 0;
+	out->green_pos = out->green_size = 0;
+	out->blue_pos = out->blue_size = 0;
 
 	fb = (const struct mb2_tag_framebuffer *)
 		mb2_find_tag(info_pa, MB2_TAG_FRAMEBUFFER);
@@ -94,6 +104,25 @@ boolean_t mb2_framebuffer(uint32_t info_pa, struct mb2_framebuffer *out)
 	    fb->width == 0 || fb->height == 0 ||
 	    fb->pitch == 0 || fb->bpp == 0)
 		return FALSE;
+
+	/*
+	 * The colour layout, where the tag is long enough to carry it.  A tag
+	 * that stops at `reserved' leaves it zero, which is "not said" and
+	 * not a layout: the size is the loader's to give, and reading past it
+	 * would take the next tag's bytes for colours (#499).
+	 */
+	if (fb->size >= sizeof(*fb) + sizeof(struct mb2_fb_rgb)) {
+		const struct mb2_fb_rgb *rgb =
+			(const struct mb2_fb_rgb *)((const uint8_t *)fb +
+						    sizeof(*fb));
+
+		out->red_pos = rgb->red_pos;
+		out->red_size = rgb->red_size;
+		out->green_pos = rgb->green_pos;
+		out->green_size = rgb->green_size;
+		out->blue_pos = rgb->blue_pos;
+		out->blue_size = rgb->blue_size;
+	}
 
 	out->present = 1;
 	return TRUE;
