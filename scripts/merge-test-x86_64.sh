@@ -254,7 +254,7 @@ ENTRIES="
 9 harness
 13 stop13
 14 fb
-14 harness - 1
+14 fb - 1
 14 harness --socket1-cpu 1,sockets=2,cores=64,maxcpus=128
 14 char @char
 14 ush @ush
