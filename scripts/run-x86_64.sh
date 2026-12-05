@@ -762,6 +762,9 @@ must_report 'hello_exec: hello from exec_server' 'hello_exec: AUXV AT_PAGESZ (ta
 must_report 'bootfb_test: started' 'bootfb_test: [0-9]* of [0-9]* arms passed' \
 	'It asks the HAL which driver it started for the display device, every tenth of a second for ten seconds, and waits for nothing else but the HAL'"'"'s name, so silence is a stop inside the HAL or its answers (#970).  Without a display device it says NOT ASKED and counts 0 of 0.'
 
+must_report 'display_test: started' 'display_test: [0-9]* of [0-9]* arms passed' \
+	'It waits ten seconds at most for bootfb'"'"'s control port, then asks it eight times, each a reply or a refusal at once, and waits once more, a second at most, for the session'"'"'s end, so silence is a stop inside bootfb'"'"'s chora, the kernel or cap_server (#970).  It is the last line of bootfb.conf and its count ends the run.  Without a display device it says NOT ASKED and counts 0 of 0.'
+
 must_report 'chora_test: started' 'chora_test: [0-9]* of [0-9]* arms passed' \
 	'It starts chora on the network card twice and waits for each, every wait bounded at 30 s, so silence is a stop inside exec_load(), inside the HAL or inside the kernel it asks about the claim (#963).  It is the last line of chora.conf and its count ends the run.'
 
@@ -1540,7 +1543,7 @@ done
 # as one that answers it, so each arm that can decline names `NOT ASKED' beside
 # its own PASS — and NOT as a bare alternative, which would let the FIRST test
 # to decline, hundreds of lines early, be read as the end of the boot.
-DONE_RE='boot_probe: the 64-bit boot image is running|No bootstrap code loaded with the kernel|no handler|cow_test: [0-9]+ of [0-9]+ arms passed|chora_test: [0-9]+ of [0-9]+ arms passed|bootfb_test: [0-9]+ of [0-9]+ arms passed|=== Benchmark complete ===|Assertion failed|panic\(cpu'
+DONE_RE='boot_probe: the 64-bit boot image is running|No bootstrap code loaded with the kernel|no handler|cow_test: [0-9]+ of [0-9]+ arms passed|chora_test: [0-9]+ of [0-9]+ arms passed|display_test: [0-9]+ of [0-9]+ arms passed|=== Benchmark complete ===|Assertion failed|panic\(cpu'
 
 # 🔴 A KERNEL SELF-TEST'S SUMMARY ENDS ONLY A BOOT WHOSE LAST THING IT IS
 # (#1065).
@@ -2225,6 +2228,7 @@ expected_reports() {
 		'xfile_write: started'  'xfile_write: \([0-9]* of [0-9]* arms passed\|NOT ASKED\)' \
 		'chora_test: started'   'chora_test: [0-9]* of [0-9]* arms passed' \
 		'bootfb_test: started'  'bootfb_test: [0-9]* of [0-9]* arms passed' \
+		'display_test: started' 'display_test: [0-9]* of [0-9]* arms passed' \
 		'modload_test: started' 'modload_test: [0-9]* of [0-9]* arms passed' \
 		'@[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]\.[0-7]: claimed ' '@[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]\.[0-7]: \(.* drives the device\|.* did not take the device\|modules/.* did not load\)' \
 		'edu_probe@[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]\.[0-7]: claimed ' 'edu_probe@[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]\.[0-7]: \(edu_probe drives the device\|.* did not take the device\|modules/.* did not load\)' \

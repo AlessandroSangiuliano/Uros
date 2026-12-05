@@ -15,9 +15,9 @@
  *
  * What bootfb did with the screen is said by bootfb and by the kernel -- its
  * line, and the console's saying that it handed the framebuffer over -- and the
- * merge test reads them beside this one (verdict bootfb).  The last of bootfb.conf,
- * so that its last line ends the run.  NOT ASKED, and 0 of 0, without a display
- * device.
+ * merge test reads them beside this one (verdict bootfb).  Before display_test in
+ * bootfb.conf, which binds the session bootfb serves and whose count ends the
+ * run.  NOT ASKED, and 0 of 0, without a display device.
  */
 
 #include <mach.h>

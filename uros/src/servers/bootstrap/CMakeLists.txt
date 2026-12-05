@@ -766,6 +766,9 @@ if(NOT UROS_TARGET_ARCH STREQUAL "i386")
   # #499: fb_test may claim one function, the display device, and map it.
   set(_FB_TEST_CMF
     "${CMAKE_BINARY_DIR}/export/${EXPORT_PLATFORM}/${UROS_TARGET_ARCH}/user/manifests/fb_test.cmf")
+  # #970: display_test may present on a device's display, through its module.
+  set(_DISPLAY_TEST_CMF
+    "${CMAKE_BINARY_DIR}/export/${EXPORT_PLATFORM}/${UROS_TARGET_ARCH}/user/manifests/display_test.cmf")
   # #963: chora_test's own list, which the GRUB entry that gives bootstrap
   # `-f chora.conf' reads.  Every other bundle entry reads bootstrap.conf,
   # where irq_claim_test owns the network card.  This one runs what a chora
@@ -783,14 +786,15 @@ if(NOT UROS_TARGET_ARCH STREQUAL "i386")
        CONTENT "name_server name_server\ncap_server cap_server\nexec_server exec_server\n-D hal_server hal_server --leave 0x03\n-D block_device_server block_device_server\n-D ext_server ext_server\n-w modload_test modload_test\n-H -D chora_test chora_test\n")
   # #970: bootfb's own list, which the GRUB entry that gives bootstrap
   # `-f bootfb.conf' reads: what a chora needs -- cap_server for its port,
-  # exec_server to load it and the HAL to start one on each device -- and
-  # bootfb_test last, so that its last line ends the run.  bootfb is in the
+  # exec_server to load it and the HAL to start one on each device -- then
+  # bootfb_test, and display_test last, which binds bootfb's session as
+  # gpu_server does, so that its last line ends the run.  bootfb is in the
   # bundle's gpu pool, so every other list of this bundle has the HAL leave the
   # display class (--leave 0x03): bootfb takes the display here only, and
   # fb_test keeps it in the default boot.
   set(_BOOTFB_CONF ${CMAKE_CURRENT_BINARY_DIR}/bootfb.conf)
   file(GENERATE OUTPUT ${_BOOTFB_CONF}
-       CONTENT "name_server name_server\ncap_server cap_server\nexec_server exec_server\n-D hal_server hal_server\nbootfb_test bootfb_test\n")
+       CONTENT "name_server name_server\ncap_server cap_server\nexec_server exec_server\n-D hal_server hal_server\nbootfb_test bootfb_test\ndisplay_test display_test\n")
   set(_CHORA_TEST_CMF
     "${CMAKE_BINARY_DIR}/export/${EXPORT_PLATFORM}/${UROS_TARGET_ARCH}/user/manifests/chora_test.cmf")
   add_custom_command(
@@ -811,6 +815,7 @@ if(NOT UROS_TARGET_ARCH STREQUAL "i386")
             chora_test.cmf:${_CHORA_TEST_CMF}
             pci_function_test.cmf:${_PCIFN_CMF}
             fb_test.cmf:${_FB_TEST_CMF}
+            display_test.cmf:${_DISPLAY_TEST_CMF}
             name_server:${_SBIN}/name_server
             netname_test:${_SBIN}/netname_test
             boot_ports_test:${_SBIN}/boot_ports_test
@@ -927,6 +932,8 @@ if(NOT UROS_TARGET_ARCH STREQUAL "i386")
             # bootfb.conf's test, which reads the HAL's answer for it.
             modules/gpu/bootfb.so:${_MOD}/gpu/bootfb.so
             bootfb_test:${_SBIN}/bootfb_test
+            # and the session it serves, asked as gpu_server asks it.
+            display_test:${_SBIN}/display_test
             ${_CHAR_FILES}
             ${_MUSL_FILES}
             ${_IPC_BENCH_FILE}
@@ -937,7 +944,7 @@ if(NOT UROS_TARGET_ARCH STREQUAL "i386")
     # line the source file plainly contained.
     DEPENDS mkbundle ${_CAPTEST_CMF} ${_DMARECLAIM_CMF} ${_BDS_CMF}
             ${_BOOTSTRAP_CMF} ${_HAL_CMF} ${_IRQ_CMF} ${_EXT_CMF}
-            ${_MOUNT_TEST_CMF} ${_PROC_CMF} ${_PCIFN_CMF} ${_FB_TEST_CMF}
+            ${_MOUNT_TEST_CMF} ${_PROC_CMF} ${_PCIFN_CMF} ${_FB_TEST_CMF} ${_DISPLAY_TEST_CMF}
             name_server_bin netname_test_bin boot_ports_test_bin irq_claim_test_bin
             dma_reclaim_test_server cap_server_bin pthread_test_server
             cap_test_server dl_test_bin fault_test_bin fperr_test_bin act_test_bin cow_test_bin hal_server hal_pci_scan_module
@@ -967,7 +974,7 @@ if(NOT UROS_TARGET_ARCH STREQUAL "i386")
             edu_probe_module crash_probe_module edu_next_module
             host_bridge_one_too_long_module host_bridge_wrong_ops_module
             edu_again_module crash_update_module
-            ${_BOOTFB_CONF} bootfb_module bootfb_test_bin
+            ${_BOOTFB_CONF} bootfb_module bootfb_test_bin display_test_bin
     COMMENT "Bundle: bootstrap.conf + 15 tasks + hal_server + block_device_server + ext_server"
     VERBATIM)
 
