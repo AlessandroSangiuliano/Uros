@@ -606,6 +606,12 @@ if(OSFMK_BUILD_KERNEL AND NOT UROS_USERLAND_ARCH_OK)
   add_subdirectory(tests/fb_test)
 endif()
 
+# The HAL giving the display device to bootfb, chora's module for the framebuffer
+# the loader lit, and bootfb keeping it (#970).
+if(OSFMK_BUILD_KERNEL AND NOT UROS_USERLAND_ARCH_OK)
+  add_subdirectory(tests/bootfb_test)
+endif()
+
 # The driver's port: what it takes and what it refuses, asked by a task that
 # holds the master port and no device (#964).
 if(OSFMK_BUILD_KERNEL AND NOT UROS_USERLAND_ARCH_OK)
