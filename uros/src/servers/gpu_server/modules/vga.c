@@ -406,7 +406,10 @@ static int
 vga_attach(void *priv)
 {
 	struct vga_priv *p = (struct vga_priv *)priv;
-	natural_t uva = 0;
+	/* vm_address_t, the type device_mmio_map() writes: a natural_t here
+	 * took the address's low half on x86-64, and the kernel's write of
+	 * the whole of it went past the variable (#499). */
+	vm_address_t uva = 0;
 	kern_return_t kr;
 
 	/*
@@ -462,8 +465,8 @@ vga_attach(void *priv)
 	p->active = 0;
 	vga_blit(p, 0);		/* paint the (blank) system console to VRAM */
 
-	printf("vga: text mode %ux%u mapped at uva=0x%08x (%u surfaces)\n",
-	       VGA_COLS, VGA_ROWS, (unsigned int)uva, VGA_NSURFACES);
+	printf("vga: text mode %ux%u mapped at uva=0x%lx (%u surfaces)\n",
+	       VGA_COLS, VGA_ROWS, (unsigned long)uva, VGA_NSURFACES);
 	return 0;
 }
 
