@@ -607,7 +607,9 @@ if(NOT UROS_TARGET_ARCH STREQUAL "i386")
   # and gpu_test, in a list of their own, gpu.conf, which GRUB entry 74 reads:
   # what a chora needs, the HAL leaving no class, so that it starts bootfb on
   # the display, then gpu_server, and gpu_test last, so that its last line
-  # ends the run.  Only in the build with gpu_server, so that the default
+  # ends the run; gpu_test with -H, the master host port, for its [4] to
+  # kill the display's driver as an administrator would.  Only in the build
+  # with gpu_server, so that the default
   # bundle is the one it was; entry 74 booted without it is a bootstrap that
   # says it cannot find its configuration.
   if(OSFMK_BUILD_GPU_SERVER)
@@ -615,7 +617,7 @@ if(NOT UROS_TARGET_ARCH STREQUAL "i386")
       "${CMAKE_BINARY_DIR}/export/${EXPORT_PLATFORM}/${UROS_TARGET_ARCH}/user/manifests/gpu_server.cmf")
     set(_GPU_CONF ${CMAKE_CURRENT_BINARY_DIR}/gpu.conf)
     file(GENERATE OUTPUT ${_GPU_CONF}
-         CONTENT "name_server name_server\ncap_server cap_server\nexec_server exec_server\n-D hal_server hal_server\n-D gpu_server gpu_server\ngpu_test gpu_test\n")
+         CONTENT "name_server name_server\ncap_server cap_server\nexec_server exec_server\n-D hal_server hal_server\n-D gpu_server gpu_server\n-H gpu_test gpu_test\n")
     set(_GPU_FILES "gpu.conf:${_GPU_CONF}"
                    "gpu_server:${_SBIN}/gpu_server"
                    "gpu_server.cmf:${_GPU_SERVER_CMF}"

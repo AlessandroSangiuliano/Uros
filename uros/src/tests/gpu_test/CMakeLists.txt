@@ -24,8 +24,12 @@ set(UROS_MIG_USERLAND_INCLUDES
 set(_GT_OUT ${CMAKE_CURRENT_BINARY_DIR}/mig)
 set(GT_GPU_GENERATED)
 add_mig_userland_client(${_GS}/gpu_server.defs ${_GT_OUT} GT_GPU)
+# [4]: the display's driver, its state and how often the HAL started it.
+set(GT_HAL_GENERATED)
+add_mig_userland_client(${CMAKE_SOURCE_DIR}/src/servers/hal_server/hal.defs
+                        ${_GT_OUT} GT_HAL)
 
-add_executable(gpu_test_bin gpu_test.c ${GT_GPU_GENERATED})
+add_executable(gpu_test_bin gpu_test.c ${GT_GPU_GENERATED} ${GT_HAL_GENERATED})
 
 target_compile_options(gpu_test_bin PRIVATE
   ${UROS_ARCH_FLAGS} -std=gnu11 -fno-builtin
@@ -39,6 +43,8 @@ target_compile_definitions(gpu_test_bin PRIVATE MACH_IPC_COMPAT=0)
 target_include_directories(gpu_test_bin PRIVATE
   ${_GT_OUT}
   ${CMAKE_CURRENT_SOURCE_DIR}
+  ${CMAKE_SOURCE_DIR}/src/servers/hal_server
+  ${CMAKE_SOURCE_DIR}/src/lib/libpci
   ${_GS}
   ${CMAKE_SOURCE_DIR}/src/lib/libgpu_console
   ${CMAKE_BINARY_DIR}/generated                  # cap_server.h, libcap's
