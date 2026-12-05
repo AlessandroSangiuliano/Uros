@@ -16,7 +16,9 @@
 #
 #   a string with "?!", or with a word in capitals that is not a name, says
 #   WRONG, FAIL or NOT ASKED, or carries the mark  not judged here (#839)  in
-#   a comment on one of its lines or on the line before it.
+#   a comment on one of its lines, or before it in its statement: a mark on a
+#   line of its own, or inside a statement, covers every string after it to
+#   the statement's end -- the next ';', '{' or '}'.
 #
 # A name is a register, a field, a feature, an instruction, a table, an
 # acronym or a verdict (PASS): the list below, and any word with a digit, an
@@ -59,34 +61,48 @@ SYSENTER SYSEXIT SYSRET TCG TIMESHARE TLB TMR TPR TSC TSD TSS UART UEFI UINTR
 UMIP URMACH USB VGA VIRTIO VME VMX VMXE XAPIC XSAVE XSAVES XSDT
 """.split())
 
+
 MARK = "not judged here (#839)"
 WORD = re.compile(r"\b[A-Z][A-Za-z0-9_.']*[A-Z0-9_.]\b")
 CAPS = re.compile(r"^[A-Z][A-Z']+$")
 
 
 def strings(src):
-    """Yield (first line, last line, text) for each string the compiler sees."""
+    """Yield (first line, last line, text, marked) for each string the compiler
+    sees.  `marked' says a mark came before it in its statement: a mark on a
+    line of its own, or inside a statement, covers every string from where it
+    stands to the statement's end -- a ';', '{' or '}' -- so that one mark
+    covers a chain of fragments.  A mark after a statement's end, on that end's
+    line, covers no statement after it, only the strings of its line, which
+    check() looks for."""
     i, n, line = 0, len(src), 1
-    cur = None			# [first line, last line, text]
+    cur = None			# [first line, last line, text, marked]
+    marked = False
+    begun = False		# code since the last ';', '{' or '}'
     while i < n:
         c = src[i]
         if c == "\n":
             line += 1
             i += 1
-        elif src.startswith("/*", i):
-            j = src.find("*/", i + 2)
-            j = n if j < 0 else j + 2
+        elif src.startswith("/*", i) or src.startswith("//", i):
+            if src[i + 1] == "*":
+                j = src.find("*/", i + 2)
+                j = n if j < 0 else j + 2
+            else:
+                j = src.find("\n", i)
+                j = n if j < 0 else j
+            if MARK in src[i:j] and (begun or not src[src.rfind("\n", 0, i) + 1:i].strip()):
+                marked = True
             line += src.count("\n", i, j)
             i = j
-        elif src.startswith("//", i):
-            j = src.find("\n", i)
-            i = n if j < 0 else j
         elif c == "'":
+            begun = True
             j = i + 1
             while j < n and src[j] != "'":
                 j += 2 if src[j] == "\\" else 1
             i = j + 1
         elif c == '"':
+            begun = True
             j, text = i + 1, []
             while j < n and src[j] != '"':
                 if src[j] == "\\":
@@ -98,8 +114,9 @@ def strings(src):
             if cur is not None:
                 cur[1] = line
                 cur[2] += "".join(text)
+                cur[3] = cur[3] or marked
             else:
-                cur = [line, line, "".join(text)]
+                cur = [line, line, "".join(text), marked]
             i = j + 1
         elif c in " \t\r":
             i += 1
@@ -107,6 +124,11 @@ def strings(src):
             if cur is not None:
                 yield tuple(cur)
                 cur = None
+            if c in ";{}":
+                marked = False
+                begun = False
+            else:
+                begun = True
             i += 1
     if cur is not None:
         yield tuple(cur)
@@ -132,12 +154,11 @@ def check(path):
         return None
     lines = src.split("\n")
     found = []
-    for first, last, text in strings(src):
+    for first, last, text, marked in strings(src):
         bad = breaks(text)
-        if bad is None:
+        if bad is None or marked:
             continue
-        span = lines[max(first - 2, 0):last]
-        if any(MARK in s for s in span):
+        if any(MARK in s for s in lines[first - 1:last]):
             continue
         found.append("%s:%d: %s -- %s" % (os.path.relpath(path, ROOT), first, " ".join(sorted(set(bad))),
                                           text.replace("\\r\\n", "")[:120]))
