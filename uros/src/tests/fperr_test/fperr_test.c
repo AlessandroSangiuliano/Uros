@@ -83,7 +83,7 @@ extern void		fperr_cpuid_hv(unsigned int *out3);
  * emulator, and a test that called that a kernel defect on every default run
  * would be teaching its reader to ignore it.
  *
- * ⚠️ Reported as SKIPPED and never as PASS, and guarded twice: the unit must
+ * ⚠️ Reported as NOT ASKED and never as PASS, and guarded twice: the unit must
  * have FLAGGED the error (ZE set, ZM clear), which is everything up to the
  * processor's own decision having worked.  If the flag is not there, the
  * unmasking or the division is at fault and the arm stays a failure.
@@ -202,7 +202,7 @@ catch_exception_raise_state_identity(mach_port_t exception_port,
  */
 #define ARM_FAILED	0
 #define ARM_PASSED	1
-#define ARM_SKIPPED	2
+#define ARM_NOT_ASKED	2
 
 static const char *
 arm_name(void)
@@ -318,7 +318,7 @@ run_the_arm(void)
 		       arm_name(), RECEIVE_MS,
 		       (mr == MACH_RCV_TIMED_OUT)
 		       ? "the receive timed out" : "the receive failed",
-		       excused ? "SKIPPED, see below" : "WRONG");
+		       excused ? "NOT ASKED, see below" : "WRONG");
 
 		if (!victim_returned) {
 			printf("fperr_test: [%s] and the dividing thread has "
@@ -334,6 +334,7 @@ run_the_arm(void)
 			printf("fperr_test: [%s] the dividing thread carried "
 			       "on, and the x87 status word it left is 0x%04x "
 			       "— %s\n", arm_name(), victim_status,
+			       /* not judged here (#839) */
 			       (victim_status & 0x04)
 			       ? "ZE IS SET: the unit flagged the error and "
 				 "nothing reported it, which is CR0.NE clear"
@@ -343,6 +344,7 @@ run_the_arm(void)
 			printf("fperr_test: [%s] the dividing thread carried "
 			       "on, and the MXCSR it left is 0x%04x — %s\n",
 			       arm_name(), victim_status,
+			       /* not judged here (#839) */
 			       (victim_status & 0x200)
 			       ? "ZM is STILL SET: the unmasking did not "
 				 "survive to the division"
@@ -356,10 +358,10 @@ run_the_arm(void)
 		if (excused) {
 			printf("fperr_test: [%s] and CPUID 0x40000000 says "
 			       "TCG, which does not raise #XF for an unmasked "
-			       "SIMD exception — SKIPPED, not passed: run it "
+			       "SIMD exception — NOT ASKED, not passed: run it "
 			       "under -enable-kvm to ask the question\n",
 			       arm_name());
-			return ARM_SKIPPED;
+			return ARM_NOT_ASKED;
 		}
 		return ARM_FAILED;
 	}
@@ -436,6 +438,6 @@ main(int argc, char **argv)
 
 	printf("fperr_test: %s arm %s\n", arm_name(),
 	       (ok == ARM_PASSED) ? "PASS"
-	       : (ok == ARM_SKIPPED) ? "SKIPPED" : "FAIL");
+	       : (ok == ARM_NOT_ASKED) ? "NOT ASKED" : "FAIL");
 	return (ok == ARM_FAILED) ? 1 : 0;
 }

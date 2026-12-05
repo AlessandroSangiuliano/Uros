@@ -160,7 +160,7 @@ esac
 # two different faults: deleting them would make the tool blind to exactly the
 # shape of divergence #515 found.
 findings() {
-	grep -aE 'PASS|FAIL|WRONG|SKIPPED|panic|Assertion failed' "$1" 2>/dev/null \
+	grep -aE 'PASS|FAIL|WRONG|SKIPPED|NOT ASKED|panic|Assertion failed' "$1" 2>/dev/null \
 	| sed -e 's/0x[0-9a-fA-F][0-9a-fA-F]*/0xX/g' \
 	      -e 's/[0-9][0-9]*\( *\)\(us\/op\|ns\/op\|cycles\|ms\|us\)/N\1\2/g' \
 	      -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' \

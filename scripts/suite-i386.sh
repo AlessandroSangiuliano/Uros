@@ -153,8 +153,8 @@ PAIRS=(
 	'name_server: making the four notifications it does not ask for'	'name_server: the self-test.s control:'
 	'=== kernel242_test ('		'=== kernel242_test: [0-9]* PASS, [0-9]* FAIL ==='
 	'=== sig_test ('			'=== sig_test: [0-9]* PASS, [0-9]* FAIL ==='
-	'fperr_test: x87 arm starting'	'fperr_test: x87 arm \(PASS\|SKIPPED\|FAIL\)'
-	'fperr_test: SIMD arm starting'	'fperr_test: SIMD arm \(PASS\|SKIPPED\|FAIL\)'
+	'fperr_test: x87 arm starting'	'fperr_test: x87 arm \(PASS\|NOT ASKED\|FAIL\)'
+	'fperr_test: SIMD arm starting'	'fperr_test: SIMD arm \(PASS\|NOT ASKED\|FAIL\)'
 	'irq_claim_test: '		'irq_claim_test: [0-9]* of 6 line arms passed'
 	'(hello_server): exec tests: started'	'(hello_server): exec tests: \([0-9]* of [0-9]* arms passed\|NOT ASKED\)'
 	# #763: 300 characters through mach_print, printed cut at 255 with a
