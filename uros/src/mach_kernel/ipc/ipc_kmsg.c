@@ -1204,7 +1204,7 @@ reply_refusal_say(
 	printf("ipc:   the space used was %p and the sending task's own is %p "
 	       "-- %s (#602, #646)\n", (void *) space,
 	       (void *) current_task()->itk_space,
-	       space == current_task()->itk_space ? "the same" : "DIFFERENT");
+	       space == current_task()->itk_space ? "the same" : "DIFFERENT -- WRONG");
 
 #if	defined(__x86_64__)
 	/*
