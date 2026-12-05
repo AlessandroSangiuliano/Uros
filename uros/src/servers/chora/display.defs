@@ -1,0 +1,69 @@
+/*
+ * Copyright (c) 2026 Alessandro Sangiuliano (Slex) <alex22_7@hotmail.com>
+ * SPDX-License-Identifier: MIT
+ */
+
+/*
+ * display.defs -- what a display module of chora serves its client, on its
+ * chora's control port (#970, decided 05/12/2026).
+ *
+ * The client, gpu_server, opens a session with display_bind(): it shows a
+ * RESOURCE_FRAMEBUFFER capability for the device, with CAP_OP_FB_PRESENT,
+ * issued to it, and gets back a port that only it holds and the display's
+ * geometry.  On that port it lends a buffer -- memory it shares through a
+ * memory entry (#911), laid out as the geometry says -- and asks for
+ * rectangles of it to be presented: copied onto the device.  The module maps
+ * nothing of the client's but that buffer, and the client nothing of the
+ * device's.
+ *
+ * One session at a time.  It ends when the last send right to its port goes,
+ * the client's death included, and the next display_bind() is answered then.
+ *
+ * Routines are appended at the end: MIG numbers them by position.
+ */
+
+subsystem display 9700;
+
+#include <mach/std_types.defs>
+#include <mach/mach_types.defs>
+
+userprefix	display_;
+serverprefix	display_S_;
+
+import "display_types.h";
+
+type display_cap_t = struct[15] of unsigned64;		/* struct uros_cap */
+type display_geometry_t = struct[7] of unsigned32;
+
+/*
+ * A session, on the module's control port, MODULE@BB:DD.F: KERN_NO_ACCESS for
+ * a capability that is not the sender's for this device, KERN_RESOURCE_SHORTAGE
+ * while another session holds the display.
+ */
+routine bind(
+		control		: mach_port_t;
+		cap		: display_cap_t;
+	out	session		: mach_port_make_send_t;
+	out	geometry	: display_geometry_t);
+
+/*
+ * The buffer, a memory entry of at least the geometry's buffer_size bytes,
+ * which the module maps read-only; it replaces the one lent before.
+ */
+routine attach_buffer(
+		session		: mach_port_t;
+		buffer		: mach_port_move_send_t;
+		size		: vm_size_t);
+
+/*
+ * The rectangle of the buffer at (x, y), width by height pixels, copied onto
+ * the display at the same place, before the reply: the client may draw over
+ * it again once it has the answer.  KERN_INVALID_ARGUMENT for one that does
+ * not lie on the display, KERN_FAILURE before a buffer is lent.
+ */
+routine present(
+		session		: mach_port_t;
+		x		: unsigned;
+		y		: unsigned;
+		width		: unsigned;
+		height		: unsigned);

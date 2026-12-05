@@ -181,6 +181,15 @@ typedef enum {
 #define CAP_OP_DRIVER_UPDATE     0x0000000000000004ULL  /* replace its module */
 
 /*
+ * RESOURCE_FRAMEBUFFER (#970): the display of a device, the resource its bdf
+ * (bus << 8 | slot << 3 | func), and what may be asked of the module of chora
+ * that drives it (display.defs).  The module verifies it, issued to the task
+ * that shows it (#747); a manifest names it with any id, since the device is
+ * found at run time.
+ */
+#define CAP_OP_FB_PRESENT        0x0000000000000001ULL  /* a session: lend, present */
+
+/*
  * RESOURCE_MOUNT_POINT (#716).  The resource is a path PREFIX in the name
  * server's mount registry, and its id is cap_name_hash() of the prefix
  * exactly as it is checked in -- "/", "/mnt/disk2", "/proc".  The name server
