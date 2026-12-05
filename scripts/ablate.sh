@@ -11,7 +11,9 @@
 # A patch with Screen: lines is booted by fbcons-readback.py instead, and what
 # that script read off the screen is read the same way (#670).  One with
 # Script: lines is run by the script they name, from the arm's tree and with
-# its build, and what that script printed is read the same way (#618).
+# its build, and what that script printed is read the same way (#618).  One
+# with Option: lines has every arm built with those CMake options as well
+# (#970).
 #
 # A patch that must go over another says so with `Over: NAME.patch' in its
 # header, and is applied over it whether or not it was given: the bases come
@@ -353,6 +355,13 @@ mapfile -t SCRIPT < <(for p in "${EXPANDED[@]}"; do header "$p" Script; done)
 [ ${#SCREEN[@]} -gt 0 ] && [ ${#SCRIPT[@]} -gt 0 ] &&
 	die 2 "the patches have both Screen: and Script: lines: an arm is run one way"
 
+# #970: build options of the patches' own.  Option: lines, one CMake -D each,
+# which every arm's build takes after the main build's configuration: for a
+# test that only a build with something more boots -- entry 74 needs
+# gpu_server, which the main build leaves off.  Both arms take them, so the
+# one difference between the two is still the patch.
+mapfile -t OPTION < <(for p in "${EXPANDED[@]}"; do header "$p" Option; done)
+
 if [ ${#RUN[@]} -eq 0 ] && [ ${#SCREEN[@]} -eq 0 ] && [ ${#SCRIPT[@]} -eq 0 ]; then
 	run=$(for p in "${PATCHES[@]}" "${EXPANDED[@]}"; do header "$p" Run; done | head -n 1)
 	[ -n "$run" ] || die 2 "no Run: line in the patches, and no RUN-ARGS after --"
@@ -540,8 +549,8 @@ configure() {
 		v=${rest#*=}
 		opts+=("-D$n:$t=$v")
 	done < <(grep -E '^(OSFMK|UROS)_[A-Z0-9_]*:(BOOL|STRING|UNINITIALIZED)=' "$cache" | grep -v '_LAST:')
-	echo "configuring with ${#opts[@]} options of $REF"
-	waited cmake -S "$wt/uros" -B "$wt/uros/build-x86_64" -G "$gen" -DCMAKE_BUILD_TYPE="$bt" "${opts[@]}"
+	echo "configuring with ${#opts[@]} options of $REF, and ${#OPTION[@]} of the patches': ${OPTION[*]}"
+	waited cmake -S "$wt/uros" -B "$wt/uros/build-x86_64" -G "$gen" -DCMAKE_BUILD_TYPE="$bt" "${opts[@]}" "${OPTION[@]}"
 }
 
 # One worktree per arm: the ablated one takes every patch, the fixed one only

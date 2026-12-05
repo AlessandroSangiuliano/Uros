@@ -49,6 +49,13 @@ Script: signals
 Expect: lifecycle: signal [A-Z]+: .*STILL RUNNING
 ```
 
+- `Option:` lines are CMake options, one `-D` each, that every arm's build takes after the main build's configuration: for a test that only a build with something more boots. Both arms take them, so the patch is still the one difference between the two. This is how gpu_server's tests are caught, on entry 74, which only a build with gpu_server has (#970):
+
+```
+Option: -DOSFMK_BUILD_GPU_SERVER=ON
+Run: --entry 74 300 -smp 4
+```
+
 ## Running one
 
 ```
