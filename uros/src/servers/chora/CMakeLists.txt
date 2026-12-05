@@ -208,6 +208,32 @@ set_target_properties(edu_probe_module PROPERTIES
   LINK_FLAGS "-shared ${UROS_ARCH_FLAGS_STR} -nostdlib -Wl,--build-id=none -Wl,--unresolved-symbols=ignore-all -Wl,--hash-style=sysv"
   LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/export/${EXPORT_PLATFORM}/${UROS_TARGET_ARCH}/user/modules/misc")
 
+# ===========================================================================
+# bootfb: a module of the class `gpu', for the framebuffer the loader lit (#970)
+# ===========================================================================
+#
+# It declares every display controller and draws on whichever holds the
+# framebuffer the kernel publishes (#499).  Built here; which bundle carries it
+# is servers/bootstrap's to say.
+add_library(bootfb_module SHARED bootfb/bootfb.c)
+
+add_dependencies(bootfb_module mig_mach_public_headers)
+
+target_compile_options(bootfb_module PRIVATE
+  -std=gnu11 ${UROS_ARCH_FLAGS} -fno-builtin -fPIC -fno-stack-protector
+  -include stdint.h)
+
+target_compile_definitions(bootfb_module PRIVATE MACH_IPC_COMPAT=0)
+
+target_include_directories(bootfb_module PRIVATE ${CHORA_INCLUDE_DIRS})
+
+set_target_properties(bootfb_module PROPERTIES
+  OUTPUT_NAME "bootfb"
+  PREFIX ""
+  SUFFIX ".so"
+  LINK_FLAGS "-shared ${UROS_ARCH_FLAGS_STR} -nostdlib -Wl,--build-id=none -Wl,--unresolved-symbols=ignore-all -Wl,--hash-style=sysv"
+  LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/export/${EXPORT_PLATFORM}/${UROS_TARGET_ARCH}/user/modules/gpu")
+
 # #964: edu_probe again, named edu_next: the module chora_test hands the HAL to
 # update edu's driver with.  It goes to user/updates, which make-disk-x86_64.sh
 # writes to the disk's /mach_servers/updates and which is no pool: in the
