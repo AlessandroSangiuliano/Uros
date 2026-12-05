@@ -672,8 +672,10 @@ run_the_arms(void)
 	module_where("net", "chora_probe.so", &in_bundle, &on_disk);
 	verdict(7, !in_bundle && on_disk && card_ok, "the card's module, "
 		"net/chora_probe.so, %s the bundle and %s the disk, and the "
-		"card's driver is \"%s\"", in_bundle ? "IS in" : "is not in",
-		on_disk ? "on" : "NOT on", card_driver);
+		"card's driver is \"%s\"",
+		/* not judged here (#839) */
+		in_bundle ? "IS in" : "is not in", on_disk ? "on" : "NOT on",
+		card_driver);
 
 	/* [5], [6], and [8] */
 	edu_looked = 1;
@@ -697,8 +699,10 @@ run_the_arms(void)
 	module_where("misc", "edu_probe.so", &in_bundle, &on_disk);
 	verdict(8, in_bundle && !on_disk && strcmp(name, want) == 0, "edu's "
 		"module, misc/edu_probe.so, %s the bundle and %s the disk, and "
-		"edu's driver is \"%s\"", in_bundle ? "is in" : "is NOT in",
-		on_disk ? "IS on" : "not on", name);
+		"edu's driver is \"%s\"",
+		/* not judged here (#839) */
+		in_bundle ? "is in" : "is NOT in", on_disk ? "IS on" : "not on",
+		name);
 }
 
 /*
@@ -1128,6 +1132,7 @@ the_refusal_arm(void)
 		"%d, HAL's own %d; driver %d then %d, %d then %d start(s), asked "
 		"%d %d, %s", k_sata, k_none, k_stop, k_start, k_update, k_nostop,
 		k_nostart, k_noupdate, k_foreign, state0, state1, starts0,
+		/* not judged here (#839) */
 		starts1, k_before, k_after, same ? "same port" : "port CHANGED");
 	if (MACH_PORT_VALID(before))
 		(void)mach_port_deallocate(mach_task_self(), before);
@@ -1200,6 +1205,7 @@ the_card_arms(void)
 		k_gone != KERN_SUCCESS, "the card's driver stopped through the "
 		"HAL: state %d, 3 s on %d (stopped is %d), %d start(s) then %d, "
 		"the card %s, its port %s", state0, state1, HAL_DRIVER_STOPPED,
+		/* not judged here (#839) */
 		starts0, starts1, freed ? "free" : "CLAIMED",
 		k_gone == KERN_SUCCESS ? "STILL THERE" : "gone");
 	if (state1 != HAL_DRIVER_STOPPED) {
@@ -1229,6 +1235,7 @@ the_card_arms(void)
 		"HAL (%d): state %d, %d start(s) of %d, %s, the card %s; a second "
 		"start %d (%d is refused): state %d, %d start(s)", kr, state2,
 		starts2, starts1, answered ? "a new port answered" : why,
+		/* not judged here (#839) */
 		held ? "claimed" : "NOT CLAIMED", k_again, KERN_FAILURE, state3,
 		starts3);
 	(void)mach_port_deallocate(mach_task_self(), hal);
@@ -1430,9 +1437,10 @@ the_edu_arms(void)
 		state3 == HAL_DRIVER_RUNNING && starts3 == starts7 + 1 &&
 		strcmp(driver, new) == 0 && held, "edu's driver updated through "
 		"the HAL to edu_next (%d): %s, 3 s on state %d, %d start(s) of "
-		"%d, the HAL names \"%s\", edu %s", k_good, answered ?
-		"it answers" : "NO ANSWER", state3, starts3, starts7, driver,
-		held ? "claimed" : "NOT CLAIMED");
+		"%d, the HAL names \"%s\", edu %s", k_good,
+		/* not judged here (#839) */
+		answered ? "it answers" : "NO ANSWER", state3, starts3,
+		starts7, driver, held ? "claimed" : "NOT CLAIMED");
 	if (!answered) {
 		not_asked(16, "[15] did not leave edu_next driving edu, which "
 			  "[16]'s update must replace");
@@ -1473,6 +1481,7 @@ the_edu_arms(void)
 		"%d), given edu_again from the disk (%d): 1 s on state %d "
 		"(stopped is %d), %d start(s) then %d, edu %s; started (%d): "
 		"state %d, %d start(s), %s", state4, k_upd, state5,
+		/* not judged here (#839) */
 		HAL_DRIVER_STOPPED, starts4, starts5, freed ? "free" : "CLAIMED",
 		k_start, state6, starts6, back ? "edu_again answers" : why);
 	(void)mach_port_deallocate(mach_task_self(), hal);
