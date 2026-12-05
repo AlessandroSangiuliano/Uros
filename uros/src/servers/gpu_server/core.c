@@ -217,8 +217,6 @@ gpu_core_run_discovery(const gpu_module_ops_t * const *modules,
 		dev->info.id          = dev->id;
 		dev->info.pci_bdf     = 0;
 		dev->info.vendor_device = 0;
-		dev->info.n_displays  = (ops->display_count != NULL)
-					? ops->display_count(priv) : 0;
 		strncpy(dev->info.module_name, ops->name,
 			GPU_DEV_NAME_LEN - 1);
 		dev->info.module_name[GPU_DEV_NAME_LEN - 1] = '\0';
@@ -229,6 +227,13 @@ gpu_core_run_discovery(const gpu_module_ops_t * const *modules,
 			dev->in_use = 0;
 			continue;
 		}
+		/*
+		 * #970: counted once attached.  Asked before, the display
+		 * module answered 0, its session not yet open; vga's count
+		 * is fixed, which hid the order.
+		 */
+		dev->info.n_displays  = (ops->display_count != NULL)
+					? ops->display_count(priv) : 0;
 
 		n_devices++;
 		printf("gpu_server: device %u attached "
