@@ -31,7 +31,7 @@
 #include <stddef.h>
 #include <gpu/gpu_types.h>
 
-#define GPU_MODULE_ABI_VERSION		4u	/* +text_scroll scrollback (#364) */
+#define GPU_MODULE_ABI_VERSION	5u	/* +refresh (#970); 4: +text_scroll (#364) */
 
 /* ============================================================
  * Forward-declared opaque types.
@@ -120,6 +120,13 @@ typedef struct gpu_module_ops {
 	 * output snaps the view back to the bottom.  NULL ⇒ no scrollback
 	 * (ABI 4, #364). */
 	int		(*text_scroll)(void *priv, int delta);
+	/*
+	 * #970: the display's driver died, and the HAL starts it again: make
+	 * the display the module's again and draw it whole.  Called from the
+	 * text_render worker when gpu_server is told the driver's port died;
+	 * NULL for a module that drives its display itself.
+	 */
+	int		(*refresh)(void *priv);
 } gpu_module_ops_t;
 
 /* ============================================================

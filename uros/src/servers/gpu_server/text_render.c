@@ -75,6 +75,7 @@ static int		q_initialised;
  */
 static int		q_pending_active = -1;	/* -1: no switch asked */
 static int		q_pending_scroll;	/* rows, summed */
+static int		q_pending_refresh;	/* #970: a driver died */
 
 /*
  * #970: the worker drawing what it took, and the word that it has nothing
@@ -99,15 +100,17 @@ text_render_worker(void *arg)
 
 	for (;;) {
 		struct text_chunk local;
-		int active, scroll, text = 0;
+		int active, scroll, refresh, text = 0;
 
 		pthread_mutex_lock(&q_mutex);
 		while (q_head == q_tail && q_pending_active < 0 &&
-		       q_pending_scroll == 0)
+		       q_pending_scroll == 0 && !q_pending_refresh)
 			pthread_cond_wait(&q_not_empty, &q_mutex);
 
+		refresh = q_pending_refresh;
 		active = q_pending_active;
 		scroll = q_pending_scroll;
+		q_pending_refresh = 0;
 		q_pending_active = -1;
 		q_pending_scroll = 0;
 		if (q_head != q_tail) {
@@ -125,8 +128,11 @@ text_render_worker(void *arg)
 		 * and 150 ns/byte on real hardware.  Holding the queue
 		 * mutex across those would needlessly serialise
 		 * enqueue with VRAM I/O.  #499: the switch and the scroll
-		 * first, on this thread.
+		 * first, on this thread -- and before them, #970, a display
+		 * whose driver died made the module's again.
 		 */
+		if (refresh)
+			gpu_core_text_refresh();
 		if (active >= 0)
 			(void)gpu_core_text_set_active((uint32_t)active);
 		if (scroll != 0)
@@ -138,7 +144,7 @@ text_render_worker(void *arg)
 		pthread_mutex_lock(&q_mutex);
 		q_drawing = 0;
 		if (q_head == q_tail && q_pending_active < 0 &&
-		    q_pending_scroll == 0)
+		    q_pending_scroll == 0 && !q_pending_refresh)
 			pthread_cond_broadcast(&q_idle);
 		pthread_mutex_unlock(&q_mutex);
 	}
@@ -332,7 +338,21 @@ gpu_text_render_sync(void)
 		return;
 	pthread_mutex_lock(&q_mutex);
 	while (q_head != q_tail || q_pending_active >= 0 ||
-	       q_pending_scroll != 0 || q_drawing)
+	       q_pending_scroll != 0 || q_pending_refresh || q_drawing)
 		pthread_cond_wait(&q_idle, &q_mutex);
+	pthread_mutex_unlock(&q_mutex);
+}
+
+/* #970: a display whose driver died, for the worker to make its module's again. */
+void
+gpu_text_render_refresh(void)
+{
+	if (!q_initialised) {
+		gpu_core_text_refresh();
+		return;
+	}
+	pthread_mutex_lock(&q_mutex);
+	q_pending_refresh = 1;
+	pthread_cond_signal(&q_not_empty);
 	pthread_mutex_unlock(&q_mutex);
 }

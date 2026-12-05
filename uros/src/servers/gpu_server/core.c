@@ -492,3 +492,22 @@ gpu_core_text_scroll(int delta)
 	}
 	return -1;
 }
+
+/*
+ * #970: every attached module that keeps its display through a driver, asked
+ * to make it its own again -- the worker's, after a driver's port died.
+ */
+void
+gpu_core_text_refresh(void)
+{
+	unsigned int i;
+
+	for (i = 1; i < GPU_MAX_DEVICES; i++) {
+		struct gpu_device_entry *dev = gpu_core_dev_lookup(i);
+
+		if (dev == NULL || dev->module == NULL ||
+		    dev->module->refresh == NULL)
+			continue;
+		(void)dev->module->refresh(dev->priv);
+	}
+}

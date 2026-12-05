@@ -46,6 +46,7 @@ mach_port_t	gpu_security_port;
 mach_port_t	gpu_root_ledger_wired;
 mach_port_t	gpu_root_ledger_paged;
 mach_port_t	gpu_service_port;
+mach_port_t	gpu_notify_port;	/* #970: drivers' deaths, said by the kernel */
 static mach_port_t gpu_port_set;
 static mach_port_t gpu_cap_revoke_port;
 #if !defined(__x86_64__)
@@ -101,6 +102,30 @@ gpu_demux(mach_msg_header_t *in, mach_msg_header_t *out)
 	/* #747: who sent it, for a token it may carry. */
 	gpu_request_sender = urmach_msg_sender(in);
 
+	/*
+	 * #970: a display driver's port died -- a module asked the kernel for
+	 * the dead-name notification on gpu_notify_port -- and the worker is to
+	 * make the display the module's again.  Only the kernel's (#981); the
+	 * notification's own reference to the dead name is given back here, the
+	 * module's when it lets the session go.
+	 */
+	if (in->msgh_id == MACH_NOTIFY_DEAD_NAME &&
+	    MACH_PORT_VALID(gpu_notify_port) &&
+	    in->msgh_local_port == gpu_notify_port) {
+		if (urmach_notification_from_kernel(in)) {
+			const mach_dead_name_notification_t *n =
+				(const mach_dead_name_notification_t *)in;
+
+			(void)mach_port_deallocate(mach_task_self(),
+						   n->not_port);
+			gpu_text_render_refresh();
+		}
+		((mig_reply_error_t *)out)->RetCode = MIG_NO_REPLY;
+		((mig_reply_error_t *)out)->Head.msgh_size =
+			sizeof(mig_reply_error_t);
+		return TRUE;
+	}
+
 	if (gpu_server_server(in, out))
 		return TRUE;
 
@@ -135,6 +160,22 @@ publish_service_port(void)
 	}
 	(void)mach_port_move_member(mach_task_self(),
 				    gpu_service_port, gpu_port_set);
+
+	/*
+	 * #970: where the kernel says a display driver's port died, for a
+	 * module that asks it to (modules/display.c).  In the set, and in no
+	 * name server: only the kernel's send-once rights reach it.
+	 */
+	kr = mach_port_allocate(mach_task_self(),
+				MACH_PORT_RIGHT_RECEIVE, &gpu_notify_port);
+	if (kr == KERN_SUCCESS)
+		kr = mach_port_move_member(mach_task_self(),
+					   gpu_notify_port, gpu_port_set);
+	if (kr != KERN_SUCCESS) {
+		printf("gpu_server: no port for drivers' deaths (kr=%d): a "
+		       "driver started again is not drawn on again\n", kr);
+		gpu_notify_port = MACH_PORT_NULL;
+	}
 
 	kr = mach_port_insert_right(mach_task_self(),
 		gpu_service_port, gpu_service_port,

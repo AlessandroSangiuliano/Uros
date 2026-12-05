@@ -181,6 +181,16 @@ void gpu_text_render_scroll(int delta);
 void gpu_text_render_sync(void);
 
 /*
+ * #970: a module's display to make its own again (gpu_module_ops_t's
+ * refresh), for the worker to do; and the core's half, which the worker calls.
+ * gpu_notify_port is in the port set the dispatch thread serves: a module asks
+ * for its driver's dead-name notification there, and gpu_demux takes it.
+ */
+void gpu_text_render_refresh(void);
+void gpu_core_text_refresh(void);
+extern mach_port_t gpu_notify_port;
+
+/*
  * Enqueue a chunk of text into the render queue.  Drops silently if
  * the queue is full (best-effort log semantics, design §11.3 rule
  * 2): producers like simpleroutine MIG handlers must not block on
