@@ -603,6 +603,29 @@ if(NOT UROS_TARGET_ARCH STREQUAL "i386")
     set(_CHAR_DEP   "")
   endif()
 
+  # #970: gpu_server on x86-64, the control plane above the display's module,
+  # and gpu_test, in a list of their own, gpu.conf, which GRUB entry 74 reads:
+  # what a chora needs, the HAL leaving no class, so that it starts bootfb on
+  # the display, then gpu_server, and gpu_test last, so that its last line
+  # ends the run.  Only in the build with gpu_server, so that the default
+  # bundle is the one it was; entry 74 booted without it is a bootstrap that
+  # says it cannot find its configuration.
+  if(OSFMK_BUILD_GPU_SERVER)
+    set(_GPU_SERVER_CMF
+      "${CMAKE_BINARY_DIR}/export/${EXPORT_PLATFORM}/${UROS_TARGET_ARCH}/user/manifests/gpu_server.cmf")
+    set(_GPU_CONF ${CMAKE_CURRENT_BINARY_DIR}/gpu.conf)
+    file(GENERATE OUTPUT ${_GPU_CONF}
+         CONTENT "name_server name_server\ncap_server cap_server\nexec_server exec_server\n-D hal_server hal_server\n-D gpu_server gpu_server\ngpu_test gpu_test\n")
+    set(_GPU_FILES "gpu.conf:${_GPU_CONF}"
+                   "gpu_server:${_SBIN}/gpu_server"
+                   "gpu_server.cmf:${_GPU_SERVER_CMF}"
+                   "gpu_test:${_SBIN}/gpu_test")
+    set(_GPU_DEP   ${_GPU_CONF} gpu_server gpu_test_bin ${_GPU_SERVER_CMF})
+  else()
+    set(_GPU_FILES "")
+    set(_GPU_DEP   "")
+  endif()
+
   if(UROS_BUNDLE_BENCH_ONLY)
     # 🔴 THE SUITES ARE NAMED, AND `scale' IS OUT FOR A MEASURED REASON.
     #
@@ -934,6 +957,7 @@ if(NOT UROS_TARGET_ARCH STREQUAL "i386")
             bootfb_test:${_SBIN}/bootfb_test
             # and the session it serves, asked as gpu_server asks it.
             display_test:${_SBIN}/display_test
+            ${_GPU_FILES}
             ${_CHAR_FILES}
             ${_MUSL_FILES}
             ${_IPC_BENCH_FILE}
@@ -975,6 +999,7 @@ if(NOT UROS_TARGET_ARCH STREQUAL "i386")
             host_bridge_one_too_long_module host_bridge_wrong_ops_module
             edu_again_module crash_update_module
             ${_BOOTFB_CONF} bootfb_module bootfb_test_bin display_test_bin
+            ${_GPU_DEP}
     COMMENT "Bundle: bootstrap.conf + 15 tasks + hal_server + block_device_server + ext_server"
     VERBATIM)
 
