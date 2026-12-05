@@ -3,10 +3,12 @@ Issue: #970
 Takes out: the display module's surface switch -- text_set_active answers and the screen stays on the log's surface, so VT 1's line is never on it
 Option: -DOSFMK_BUILD_GPU_SERVER=ON
 Screen: --entry=74
-Screen: --wait-for=gpu_test: 5 of 5 arms passed
+Screen: --wait-for=bootstrap: '/dev/boot_device/mach_servers/gpu_test' task terminated
+Screen: --settle=0.5
 Screen: --expect=gpu_test: this line is on VT 1, which the screen shows (#970)
-Screen: --absent=gpu_test: this line is on the log's surface, which the screen does not show once VT 1 is on it (#970)
+Screen: --absent=bootstrap: '/dev/boot_device/mach_servers/gpu_test' task terminated
 Screen: --budget=300
+Note: the screen is read once bootstrap says gpu_test has ended, and that line is the one the log's surface shows and VT 1 never does: bootstrap's printf reaches the log's surface at once, mirrored there, and again by the kernel's log.  The line gpu_test writes on the log's surface before the switch was the one until gpu_test [4] restarted bootfb, whose lines and the HAL's pushed it off a screen of 50 rows in every ablated boot: caught 0 of 4 in the giro of the union prova-unione-204 on omen, the screen showing the log's surface each time.  --settle=0.5 leaves at most one block of quiet_census's lines after it, where 1.5 left two; and the line does not name gpu_test's count of arms, which every new arm changed
 Premise: gpu_test: this line is on VT 1, which the screen shows
 Expect: fbcons-readback: 1 of 1 texts the kernel printed for its log only are ON THE SCREEN:
 
