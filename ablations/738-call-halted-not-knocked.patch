@@ -1,0 +1,19 @@
+Kind: ablation
+Issue: #738
+Takes out: the call's interrupt to a halted processor -- machine_idle_call_wake() answers that the store was the whole wake when the word said HALTED, and no store ends HLT: the processor sleeps on the call until its tick, and takes it then as it leaves the wait
+Run: --entry 72 600 -smp 2
+Expect: idle_wake_test: \[call\] WRONG
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/idle.c b/uros/src/mach_kernel/x86_64/cpu/idle.c
+index 578dca8ad..c9849c7c0 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/idle.c
++++ b/uros/src/mach_kernel/x86_64/cpu/idle.c
+@@ -812,7 +812,7 @@ machine_idle_call_wake(int cpu)
+ 		return 1;
+ 	case IDLE_HALTED:
+ 		wk->call_halted++;
+-		return 0;
++		return 1;
+ 	default:
+ 		wk->call_running++;
+ 		return 0;

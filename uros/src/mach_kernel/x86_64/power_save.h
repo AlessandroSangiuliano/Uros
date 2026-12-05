@@ -57,23 +57,65 @@ void		machine_idle(int mycpu);
 void		machine_idle_exit(int mycpu);
 
 /*
- * Knock, because the target may be halted.  Called by thread_setrun() at
+ * Wake the target, which may be waiting.  Called by thread_setrun() at
  * splsched, immediately after publishing next_thread and the DISPATCHING
  * state -- the ordering matters and is explained in x86_64/cpu/idle.c.
  */
 void		machine_idle_wake(int cpu);
 
 /*
- * How many times a processor has halted, and how many doorbells it has sent.
+ * #738: a cross-call's wake of processor `cpu', by its word.  1 when the store
+ * was the whole wake -- the word said POLLING or MWAIT, and the idle loop takes
+ * the call as it leaves the poll or the wait -- and 0 when the sender must send
+ * the call's interrupt.  For x86_64/cpu/ipi.c, once it has published the call.
+ */
+int		machine_idle_call_wake(int cpu);
+
+/*
+ * What a processor says it is doing (#738): running, or idle outside the poll
+ * and the wait; polling before the wait; waiting in MWAIT; or halted.  The
+ * idle word's values, said on the processor's own line and not read from the
+ * word, whose line MONITOR arms: on AMD a read of it can end the wait.  A
+ * snapshot, for a test that has to wake a processor while it waits; the
+ * scheduler never asks.
+ */
+#define	MACHINE_IDLE_RUNNING	0u
+#define	MACHINE_IDLE_POLLING	1u
+#define	MACHINE_IDLE_MWAIT	2u
+#define	MACHINE_IDLE_HALTED	3u
+uint32_t	machine_idle_state(int cpu);
+
+/*
+ * What the processors' wakeups of idle processors found, by what the waker's
+ * exchange read in the target's word, what their cross-calls found the same
+ * way, and how many times they waited (#738).  Summed over the processors, for
+ * host_info(HOST_IDLE_WAKE_INFO) and the census.
  *
  * Counted because the failure this mechanism can have is silent by nature: a
- * processor that halts and is never woken looks exactly like a processor with
- * nothing to do.  Naps that never grow mean the halt is not being reached;
- * naps far larger than the machine's knocks mean processors are waking for
- * something else, which is a cost nobody asked for.
+ * processor that waits and is never woken looks exactly like a processor with
+ * nothing to do.  Waits that never grow mean the wait is not being reached;
+ * waits far beyond the wakes mean processors are waking for something else,
+ * which is a cost nobody asked for.
  */
-uint64_t	machine_idle_naps(int cpu);
-uint64_t	machine_idle_knocks(int cpu);
+struct machine_idle_counts {
+	uint64_t	knocks;		/* HALTED: woken by an IPI */
+	uint64_t	polling;	/* POLLING: the exchange alone */
+	uint64_t	mwait;		/* MWAIT: the exchange's store */
+	uint64_t	running;	/* RUNNING: not waiting yet, nothing sent */
+	uint64_t	own;		/* the waker's own processor */
+	uint64_t	halts;		/* waits in HLT */
+	uint64_t	mwaits;		/* waits in MWAIT */
+	uint64_t	call_polling;	/* cross-calls, POLLING: the store */
+	uint64_t	call_mwait;	/* ... MWAIT: the store */
+	uint64_t	call_halted;	/* ... HALTED: the call's interrupt */
+	uint64_t	call_running;	/* ... RUNNING: the call's interrupt */
+};
+
+#define	MACHINE_IDLE_WAKE_COUNTS	1
+void		machine_idle_wake_counts(struct machine_idle_counts *c);
+/* One processor's share: its wakeups as the waker, and its own waits. */
+void		machine_idle_wake_counts_cpu(int cpu,
+					     struct machine_idle_counts *c);
 
 #endif	/* __ASSEMBLER__ */
 

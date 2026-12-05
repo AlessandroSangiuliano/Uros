@@ -1,0 +1,19 @@
+Kind: ablation
+Issue: #738
+Takes out: the IPI to a halted processor -- the waker finds HALTED in the word, counts the knock and sends nothing, so the processor sleeps until its tick: on victus under KVM 20 rounds of 20, the longest wake 10545 us
+Run: --entry 72 600 -smp 2
+Expect: idle_wake_test: \[wait\] WRONG
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/idle.c b/uros/src/mach_kernel/x86_64/cpu/idle.c
+index d1fe27de0..5ca2fcd9a 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/idle.c
++++ b/uros/src/mach_kernel/x86_64/cpu/idle.c
+@@ -644,7 +644,7 @@ machine_idle_wake(int cpu)
+ 		return;
+ 	case IDLE_HALTED:
+ 		wk->knocks++;
+-		break;
++		return;
+ 	default:
+ 		wk->running++;		/* it reads next_thread before it waits */
+ 		return;

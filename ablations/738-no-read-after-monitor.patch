@@ -1,0 +1,28 @@
+Kind: ablation
+Issue: #738
+Over: 738-widen-window-before-the-wait.patch
+Takes out: the read after MONITOR -- the word and the work are read before MONITOR arms the word's line, so a waker's store between that read and MONITOR armed nothing and the MWAIT after it waits on: the wait the widen holds in the window takes the test's store there, and its MWAIT ends only at whatever ends it next
+Accel: kvm
+Run: --entry 72 600 -smp 2 -overcommit cpu-pm=on
+Note: MWAIT under KVM only with qemu's -overcommit cpu-pm=on, as idle_choose() says.  There the guest's MWAIT ends at every exit to the host, a millisecond apart at a 1000 Hz host, before P's tick, so the lost wake is read in the latency: on victus 20 rounds of 20 late, the longest 1014 us, where the fixed tree's took 2 to 4 us
+Expect: idle_wake_test: \[window\] WRONG
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/idle.c b/uros/src/mach_kernel/x86_64/cpu/idle.c
+index 1c987c390..1f82b54f3 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/idle.c
++++ b/uros/src/mach_kernel/x86_64/cpu/idle.c
+@@ -447,11 +447,11 @@ idle_wait_mwait(int mycpu, struct idle_state *st, processor_t me)
+ 	volatile uint32_t	*w = &idle_word[mycpu].state;
+ 
+ 	(void) atomic_swap32(w, IDLE_MWAIT);
+-	if (st->kind == IDLE_KIND_MWAIT_FLUSH)
+-		idle_clflush(w);
+-	idle_monitor(w);
+ 	if (idle_nothing_to_do(mycpu, me, IDLE_MWAIT)) {
+ 		idle_wake_window_probe(mycpu);	/* 738-widen-window-before-the-wait */
++		if (st->kind == IDLE_KIND_MWAIT_FLUSH)
++			idle_clflush(w);
++		idle_monitor(w);
+ 		st->mwaits++;
+ 		st->shown = IDLE_MWAIT;
+ 		idle_mwait(IDLE_MWAIT_C1, IDLE_MWAIT_BREAK_IF);

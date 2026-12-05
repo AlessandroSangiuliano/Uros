@@ -236,6 +236,7 @@ if(UROS_TARGET_ARCH STREQUAL "x86_64")
     ${CMAKE_CURRENT_SOURCE_DIR}/x86_64/cpu/console_marks_test.c
     ${CMAKE_CURRENT_SOURCE_DIR}/x86_64/cpu/clear_wait_test.c
     ${CMAKE_CURRENT_SOURCE_DIR}/x86_64/cpu/wakee_test.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/x86_64/cpu/idle_wake_test.c
     ${CMAKE_CURRENT_SOURCE_DIR}/x86_64/thread/context.S
     ${CMAKE_CURRENT_SOURCE_DIR}/x86_64/thread/context.c
     ${CMAKE_CURRENT_SOURCE_DIR}/x86_64/thread/fpu.c

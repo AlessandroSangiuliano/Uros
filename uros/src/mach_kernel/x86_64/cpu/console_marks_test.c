@@ -48,8 +48,26 @@
 #define	CONSOLE_MARKS_WAIT_S	5	/* for the other thread's line */
 #define	CONSOLE_MARKS_TEXT	96	/* more than the longest text, 59 */
 #define	CONSOLE_MARKS_MARKED	160	/* a text and its mark */
-#define	CONSOLE_MARKS_RING	4096	/* how much of the ring is read back */
-#define	CONSOLE_MARKS_SHOWN	240	/* how much of it a WRONG quotes */
+/*
+ * 🔴 How much of the ring is read back, from the first round's beginning: what
+ * everybody else printed meanwhile is in it too.  It was 4096 bytes, and the
+ * census prints its reports from processor 0's idle loop, which is idle while
+ * this thread waits for the other one's line: under KVM with cpu-pm=on, where
+ * a guest's wait returns at every exit to the host and the idle passes the
+ * reports count come fast, three reports landed inside the rounds -- with
+ * #738's two lines each -- and round 2's end, in the log, lay past the 4096
+ * bytes, "no end": 4 boots of 4 on omen, where the base under #738 said PASS
+ * in 2 of 2.  The klog keeps 128 KB (KLOG_BUF_SIZE); 32 KB holds the census's
+ * longest reports many times, and more written than that is NOT ASKED, not
+ * WRONG.
+ */
+#define	CONSOLE_MARKS_RING	32768
+/*
+ * How much of it a WRONG quotes: the line stays under the console's 256 bytes
+ * (#802) with the longest of the three things it can miss.  At 240 the WRONG
+ * was 348 bytes, and the harness failed it a second time, TOO LONG.
+ */
+#define	CONSOLE_MARKS_SHOWN	120
 
 static volatile int	console_marks_round;	/* 1 or 2 */
 static volatile int	console_marks_written;	/* the other line is out */
@@ -190,6 +208,19 @@ console_marks_test(void)
 		       "one begun by consolewrite() were each cut by another "
 		       "thread's, and each went on behind its mark -- PASS "
 		       "(#757)\n", name);
+		return;
+	}
+
+	/*
+	 * #738: an absence is an answer only where the line could have been
+	 * read.  A read that filled the window stopped short of what was there
+	 * -- round 2 had ended before it -- and what is missing may lie past
+	 * it.  Not the log's cursor now: others may have printed after the read.
+	 */
+	if (n >= CONSOLE_MARKS_RING - 1) {
+		printf("console_marks: NOT ASKED -- round %d's %s may lie past "
+		       "the %u bytes read back, which the rounds filled (#757, "
+		       "#738)\n", bad, missing, (unsigned) n);
 		return;
 	}
 

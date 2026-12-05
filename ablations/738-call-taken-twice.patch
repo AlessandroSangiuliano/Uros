@@ -1,0 +1,21 @@
+Kind: ablation
+Issue: #738
+Over: 738-widen-retire-late.patch
+Takes out: the number a processor notes as it takes a call -- call_take() runs the call whenever the mask names its processor, so the call its interrupt answered runs again when its idle loop leaves the poll while the call is open, and one processor's two answers are counted for one call: a shootdown's sender would go on while another target still held the translation
+Run: --entry 72 600 -smp 2
+Expect: idle_wake_test: \[call busy\] WRONG .* the call ran more than once
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/ipi.c b/uros/src/mach_kernel/x86_64/cpu/ipi.c
+index 439244f11..e0ff799e1 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/ipi.c
++++ b/uros/src/mach_kernel/x86_64/cpu/ipi.c
+@@ -93,8 +93,7 @@ static int call_take(unsigned me)
+ 	void		(*fn)(void *);
+ 	void		*arg;
+ 
+-	if (me >= SMP_MAX_CPUS || taken[me].gen == g ||
+-	    ((call_mask >> me) & 1) == 0)
++	if (me >= SMP_MAX_CPUS || ((call_mask >> me) & 1) == 0)
+ 		return 0;
+ 	taken[me].gen = g;
+ 	fn = call_fn;

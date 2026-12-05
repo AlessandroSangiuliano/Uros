@@ -1,0 +1,21 @@
+Kind: ablation
+Issue: #738
+Takes out: the exchange's store -- the waker reads the target's word and writes nothing, so a target in MWAIT, whose wait only a write to its line has to end, waits on; a halted one still gets the IPI the read finds
+Accel: kvm
+Run: --entry 72 600 -smp 2 -overcommit cpu-pm=on
+Note: caught on Intel hosts, and not on victus's AMD Ryzen 5 5600H, where the waker's read of the line ended the MWAIT by itself -- every wake in 3 us or less, 20 rounds of 20 -- as the master's reads did when idle_wake_test spun on the word: a property of that processor's monitor, which a write is the only thing this code may count on.  Run it on omen or OMEGA
+Expect: idle_wake_test: \[wait\] WRONG
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/idle.c b/uros/src/mach_kernel/x86_64/cpu/idle.c
+index d1fe27de0..52a8113d0 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/idle.c
++++ b/uros/src/mach_kernel/x86_64/cpu/idle.c
+@@ -635,7 +635,7 @@ machine_idle_wake(int cpu)
+ 	 * otherwise sleep on work already given to it.  And it reads and
+ 	 * writes in one step, so that what it found is what it answers.
+ 	 */
+-	switch (atomic_swap32(&idle_word[cpu].state, IDLE_RUNNING)) {
++	switch (idle_word[cpu].state) {
+ 	case IDLE_POLLING:
+ 		wk->polling++;		/* the loop reads next_thread next */
+ 		return;

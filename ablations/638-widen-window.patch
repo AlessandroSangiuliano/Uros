@@ -4,11 +4,11 @@ Holds open: a shootdown's window between deciding which processor it is on and a
 Run: --entry 31 1200 -smp 4
 
 diff --git a/uros/src/mach_kernel/x86_64/cpu/ipi.c b/uros/src/mach_kernel/x86_64/cpu/ipi.c
-index 06500d3b..ad7cd115 100644
+index 5827d56fa..525bbc069 100644
 --- a/uros/src/mach_kernel/x86_64/cpu/ipi.c
 +++ b/uros/src/mach_kernel/x86_64/cpu/ipi.c
-@@ -184,6 +184,22 @@ uint64_t ipi_calls_served(unsigned cpu)
- 	return answer_count_of(&served, cpu);
+@@ -285,6 +285,22 @@ void ipi_call_answer_here(void)
+ 		interrupts_enable();
  }
  
 +volatile int shootdown_widen_armed;
@@ -27,10 +27,10 @@ index 06500d3b..ad7cd115 100644
 +		cpu_pause();
 +}
 +
- void ipi_call_others(void (*fn)(void *), void *arg)
- {
- 	unsigned targets = smp_online_count() - 1;
-@@ -313,6 +329,7 @@ void ipi_call_mask(uint64_t mask, void (*fn)(void *), void *arg)
+ /*
+  * #738: a broadcast by its targets' words.  A processor polling or in MWAIT is
+  * woken by the store and takes the call itself (machine_idle_call_wake()); the
+@@ -462,6 +478,7 @@ void ipi_call_mask(uint64_t mask, void (*fn)(void *), void *arg)
  	 * lock to send nothing.  ablations/638-strike-unpinned.patch strikes
  	 * the bit with preemption on again.
  	 */
@@ -39,10 +39,10 @@ index 06500d3b..ad7cd115 100644
  	mask &= ~(1ULL << cpu_number());
  	ipi_call_targets(mask, fn, arg);
 diff --git a/uros/src/mach_kernel/x86_64/cpu/ipi.h b/uros/src/mach_kernel/x86_64/cpu/ipi.h
-index 24407126..72af1675 100644
+index d1eeaeb88..5c972ecb5 100644
 --- a/uros/src/mach_kernel/x86_64/cpu/ipi.h
 +++ b/uros/src/mach_kernel/x86_64/cpu/ipi.h
-@@ -114,6 +114,28 @@ void ipi_call_others(void (*fn)(void *), void *arg);
+@@ -124,6 +124,28 @@ void ipi_call_others(void (*fn)(void *), void *arg);
   */
  void ipi_call_mask(uint64_t mask, void (*fn)(void *), void *arg);
  
@@ -69,10 +69,10 @@ index 24407126..72af1675 100644
 +void			shootdown_widen(void);
 +
  /*
-  * Ask one processor to look at its asynchronous work.  Returns at once --
-  * there is nothing to wait for, and waiting would be the caller blocking on
+  * #738: take the cross-call a store brought, if one did.  For the idle loop
+  * (x86_64/cpu/idle.c), as its processor's word goes back to RUNNING: a sender
 diff --git a/uros/src/mach_kernel/x86_64/pmap/shootdown_test.c b/uros/src/mach_kernel/x86_64/pmap/shootdown_test.c
-index 8aa648ab..7d3b06d3 100644
+index 8aa648ab4..7d3b06d34 100644
 --- a/uros/src/mach_kernel/x86_64/pmap/shootdown_test.c
 +++ b/uros/src/mach_kernel/x86_64/pmap/shootdown_test.c
 @@ -402,7 +402,7 @@ shoot_pages_fini(uint32_t n)
@@ -85,10 +85,10 @@ index 8aa648ab..7d3b06d3 100644
  
  static void
 diff --git a/uros/src/mach_kernel/x86_64/pmap/tlb.c b/uros/src/mach_kernel/x86_64/pmap/tlb.c
-index 5f80a681..0e7ed7bd 100644
+index ac497e582..d6fb805e5 100644
 --- a/uros/src/mach_kernel/x86_64/pmap/tlb.c
 +++ b/uros/src/mach_kernel/x86_64/pmap/tlb.c
-@@ -228,6 +228,7 @@ uint64_t tlb_flushes_served(unsigned cpu)
+@@ -270,6 +270,7 @@ uint64_t tlb_flushes_served(unsigned cpu)
  static void tlb_flush_here_and_there(struct tlb_request *r, int broadcast,
  				     uint64_t using)
  {
