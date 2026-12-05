@@ -82,6 +82,29 @@ static unsigned		 fb_step;	/* rows the screen jumps by */
 static int		 fb_ready;
 
 /*
+ * #499: the framebuffer while a task maps it.
+ *
+ *   fb_held     a task maps the framebuffer: set by fbcons_hand_over(),
+ *               cleared by fbcons_take_back(), both from device_master.c
+ *               through the machine layer;
+ *   fb_given    the kernel does not draw: fb_held, except on the way down,
+ *               which takes the screen back so that a panic can be read on a
+ *               machine whose only output is the screen (05/12), and given
+ *               again when DDB lets the machine go on;
+ *   fb_drawing  draws in flight, so that fbcons_hand_over() returns only once
+ *               none that began before the flag is still writing.
+ *
+ * 🔑 THE GRID GOES ON AND THE SCREEN DOES NOT.  draw_cell() still writes into
+ * fb_cell[] what would be on screen, so the screen that comes back is today's
+ * and not the one the handover froze.  fbcons_take_back() repaints all of it:
+ * the task drew over every cell, so the scroll's comparison against the grid
+ * no longer says what is in the framebuffer.
+ */
+static volatile uint32_t fb_held;
+static volatile uint32_t fb_given;
+static volatile uint32_t fb_drawing;
+
+/*
  * What is ON SCREEN right now, one byte a cell.
  *
  * Not "what has been printed": the difference is what makes the scroll cheap
@@ -209,7 +232,8 @@ uint32_t fbcons_not_utf8(void)
  *
  * ⚠️ Colours are white on black, so the channel order -- RGB against BGR --
  * does not matter: both are the same under any permutation.  That is why this
- * never reads the tag's colour information.
+ * does not use the colour layout the boot reads from the tag for gpu_server
+ * (#499).
  */
 static void render_glyph(uint8_t c, unsigned col, unsigned row)
 {
@@ -249,15 +273,29 @@ static void render_glyph(uint8_t c, unsigned col, unsigned row)
 	}
 }
 
-/* Draw it and record that it is what is on screen. */
+/*
+ * Record that it is what is on screen, and draw it -- unless a task maps the
+ * framebuffer, when only the record is kept (#499).
+ */
 static void draw_cell(uint8_t c, unsigned col, unsigned row)
 {
-	uint64_t t0 = rdtsc_ordered();
+	uint64_t t0;
 
-	render_glyph(c, col, row);
 	fb_cell[row * FB_MAX_COLS + col] = c;
-	fb_cycles += rdtsc_ordered() - t0;
-	fb_glyphs++;
+
+	/*
+	 * #499: counted in before the flag is read, by a locked instruction,
+	 * so a handover that raised the flag and then found no draw in flight
+	 * cannot be followed by this glyph.
+	 */
+	(void) atomic_add32(&fb_drawing, 1);
+	if (!fb_given) {
+		t0 = rdtsc_ordered();
+		render_glyph(c, col, row);
+		fb_cycles += rdtsc_ordered() - t0;
+		fb_glyphs++;
+	}
+	(void) atomic_add32(&fb_drawing, (uint32_t)-1);
 }
 
 /*
@@ -299,6 +337,67 @@ void fbcons_flush(void)
 {
 	if (fb_ready)
 		__asm__ volatile("sfence" : : : "memory");
+}
+
+/* Every cell, as the grid has it (#499). */
+static void fbcons_repaint(void)
+{
+	unsigned r, c;
+
+	for (r = 0; r < fb_rows; r++)
+		for (c = 0; c < fb_cols; c++)
+			render_glyph(fb_cell[r * FB_MAX_COLS + c], c, r);
+	fbcons_flush();
+}
+
+/* Raise the flag, and wait out the draws that began before it (#499). */
+static void fbcons_stop_drawing(void)
+{
+	fb_given = 1;
+	__asm__ volatile("mfence" : : : "memory");
+	while (fb_drawing != 0)
+		__asm__ volatile("pause" : : : "memory");
+	fbcons_flush();
+}
+
+void fbcons_hand_over(void)
+{
+	if (!fb_ready || fb_held)
+		return;
+	fb_held = 1;
+	fbcons_stop_drawing();
+}
+
+void fbcons_take_back(void)
+{
+	if (!fb_held)
+		return;
+	fb_held = 0;
+	fb_given = 0;
+	fbcons_repaint();
+}
+
+/*
+ * #499: the way down takes the screen back from the task that maps it, as it
+ * takes COM1 back from its driver (cons_async_set()), and for the same reason:
+ * a panic nobody can read is the one failure the console exists to prevent.
+ * It runs before the other processors are stopped, so the task may draw for a
+ * moment more over what is repainted -- a panic possibly garbled beats a panic
+ * lost, the trade COM1 makes too.  fb_held stays: DDB may let the machine go
+ * on, and then fbcons_ddb_left() gives the screen back.
+ */
+void fbcons_way_down(void)
+{
+	if (!fb_ready || !fb_given)
+		return;
+	fb_given = 0;
+	fbcons_repaint();
+}
+
+void fbcons_ddb_left(void)
+{
+	if (fb_held && !fb_given)
+		fbcons_stop_drawing();
 }
 
 static void fbcons_newline(void)

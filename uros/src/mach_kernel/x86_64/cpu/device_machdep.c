@@ -210,6 +210,19 @@ device_md_framebuffer(struct device_md_framebuffer *fb)
 	return 1;
 }
 
+/* #499: the framebuffer console steps back, and comes back (cons.c). */
+void
+device_md_framebuffer_handed(unsigned long task)
+{
+	cons_fb_release(task);
+}
+
+void
+device_md_framebuffer_returned(unsigned long task)
+{
+	cons_fb_reclaim(task);
+}
+
 int
 device_md_io_claimed(unsigned int base, unsigned int count,
 		     unsigned int *klog_from)

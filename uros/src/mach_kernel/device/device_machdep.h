@@ -166,6 +166,16 @@ struct device_md_framebuffer {
 extern int		device_md_framebuffer(struct device_md_framebuffer *fb);
 
 /*
+ * #499: the first mapping of the published framebuffer was made in `task', and
+ * the last one is gone.  The machine's own user of the screen steps back and
+ * comes back: on x86-64 the framebuffer console, which says so first.  The task
+ * is passed for the log line only.  Called by device_master.c with no lock held,
+ * after the mapping is recorded and after the record is gone.
+ */
+extern void		device_md_framebuffer_handed(unsigned long task);
+extern void		device_md_framebuffer_returned(unsigned long task);
+
+/*
  * #599: set the divisor of the 16550 at `base' under the lock the kernel's
  * own writes to that chip take, and read it back.  Answers 1 when done, 0
  * when this machine knows no such chip there.  The caller has checked the

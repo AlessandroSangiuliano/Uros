@@ -965,6 +965,9 @@ routine device_driver_port(
  * whether it is inside one of `bdf''s regions, which region and at what offset,
  * and its geometry and colour layout (<device/framebuffer.h>).  The caller maps
  * that region with device_region_map(); nothing here is a physical address.
+ * When it does, the kernel's own console stops drawing on the framebuffer, and
+ * takes it back, repainted, when the last mapping of it goes -- or, for a panic
+ * or the debugger, at once.
  *
  * KERN_SUCCESS with flags 0 where the kernel publishes none: a machine without a
  * framebuffer, a loader that gave text mode, or a target that does not publish

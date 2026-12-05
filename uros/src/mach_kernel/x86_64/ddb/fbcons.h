@@ -71,6 +71,19 @@ int fbcons_loader_framebuffer(struct mb2_framebuffer *out);
 void fbcons_init(void);
 
 /*
+ * #499: a task maps the framebuffer, and the kernel stops drawing on it:
+ * fbcons_hand_over() returns once no glyph that began before it is still being
+ * written.  The cell grid goes on, and fbcons_take_back() -- the last mapping
+ * gone -- repaints the screen from it.  fbcons_way_down() takes the screen
+ * back for a panic or the debugger, and fbcons_ddb_left() gives it again when
+ * the debugger lets the machine go on.  cons.c says each change on the console.
+ */
+void fbcons_hand_over(void);
+void fbcons_take_back(void);
+void fbcons_way_down(void);
+void fbcons_ddb_left(void);
+
+/*
  * One byte, of a character or of its UTF-8 sequence (#661), so every writer
  * may call it unconditionally.  Drawn once
  * fbcons_init() has succeeded; before that, kept for fbcons_init() to draw

@@ -337,6 +337,22 @@ device_md_framebuffer(struct device_md_framebuffer *fb)
 	return 0;
 }
 
+/*
+ * #499: never called here -- device_md_framebuffer() answers 0, so no mapping
+ * covers a published framebuffer.
+ */
+void
+device_md_framebuffer_handed(unsigned long task)
+{
+	(void)task;
+}
+
+void
+device_md_framebuffer_returned(unsigned long task)
+{
+	(void)task;
+}
+
 int
 device_md_io_claimed(unsigned int base, unsigned int count,
 		     unsigned int *klog_from)

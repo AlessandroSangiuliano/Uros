@@ -981,6 +981,40 @@ void cons_flush(void)
 }
 
 /*
+ * The framebuffer, handed to the task that maps it and taken back when the
+ * last mapping goes (#499).  See cons.h.
+ *
+ * 🔑 ANNOUNCED WHILE THE KERNEL STILL DRAWS.  The line is the last the screen
+ * gets from the kernel, and it says why: so it is said and flushed -- the drain
+ * draws it -- before fbcons_hand_over() raises the flag, as COM1's handover
+ * says itself on the wire before it goes quiet.
+ */
+void cons_fb_release(unsigned long task)
+{
+	if (!fbcons_present())
+		return;
+	simple_lock(&printf_lock);
+	cons_printf("UrMach x86-64: console: the framebuffer is handed to task "
+		    "0x%lx; this kernel draws on it no longer, and its output "
+		    "goes on to COM1 and klog (#499)\n", task);
+	simple_unlock(&printf_lock);
+	cons_flush();
+	fbcons_hand_over();
+}
+
+void cons_fb_reclaim(unsigned long task)
+{
+	if (!fbcons_present())
+		return;
+	fbcons_take_back();
+	simple_lock(&printf_lock);
+	cons_printf("UrMach x86-64: console: the framebuffer is this kernel's "
+		    "again, task 0x%lx having let it go (#499)\n", task);
+	simple_unlock(&printf_lock);
+	cons_flush();
+}
+
+/*
  * Hand COM1 over, and take it back (#497).  See cons.h for why.
  */
 unsigned int cons_port_release(void)
@@ -1146,6 +1180,7 @@ void cons_ddb_session(int entering)
 			cons_port_taken_back = 0;
 			cons_port_given_away = 1;
 		}
+		fbcons_ddb_left();	/* #499: and the screen, to its task */
 	}
 }
 
@@ -1260,6 +1295,12 @@ void cons_async_set(int on)
 		 * port was somebody else's still leave on the wire.
 		 */
 		cons_port_take_back();
+		/*
+		 * #499: and the screen, from the task that maps the
+		 * framebuffer, before the drain for the same reason: what was
+		 * queued while it was the task's is drawn now.
+		 */
+		fbcons_way_down();
 
 		cons_async_on = 0;
 		while (cons_drain_run(1, CONS_DRAIN_DOWN) != 0)
