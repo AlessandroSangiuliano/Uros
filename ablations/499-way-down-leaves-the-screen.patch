@@ -1,0 +1,26 @@
+Kind: ablation
+Issue: #499
+Takes out: the way down's taking the screen back -- a panic while a task maps the framebuffer is said on the wire and kept in the console's grid, and never drawn: the screen keeps what the task drew
+Screen: --entry=75
+Screen: --wait-for=the debugger is present but was not asked for
+Screen: --expect=the debugger is present but was not asked for
+Screen: --budget=300
+Expect: fbcons-readback: 1 of 1 expected texts are NOT ON THE SCREEN:
+Premise: panic\(cpu [0-9]+\): Debugger\("Debugger"\): the debugger is present but was not asked for
+
+diff --git a/uros/src/mach_kernel/x86_64/ddb/fbcons.c b/uros/src/mach_kernel/x86_64/ddb/fbcons.c
+index dbc19c778..ad0be2974 100644
+--- a/uros/src/mach_kernel/x86_64/ddb/fbcons.c
++++ b/uros/src/mach_kernel/x86_64/ddb/fbcons.c
+@@ -388,10 +388,7 @@ void fbcons_take_back(void)
+  */
+ void fbcons_way_down(void)
+ {
+-	if (!fb_ready || !fb_given)
+-		return;
+-	fb_given = 0;
+-	fbcons_repaint();
++	return;		/* 499-way-down-leaves-the-screen */
+ }
+ 
+ void fbcons_ddb_left(void)
