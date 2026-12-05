@@ -529,7 +529,7 @@ static void bench_collect_quiet(void)
 	       free_before, free_after, (int) free_after - (int) free_before,
 	       free_after > free_before
 	       ? "the pageout daemon gets something for asking"
-	       : "NOTHING WAS RECLAIMED (#455)");
+	       : "NOTHING WAS RECLAIMED -- WRONG (#455)");
 
 	pmap_table_frame_free(pa);
 	pmap_destroy(p);
@@ -954,7 +954,7 @@ static void bench_remove_race(void)
 	       ? "A MAPPING THAT WAS THERE WAS NOT REMOVED -- WRONG"
 	       : race_first == 0 || race_second == 0
 	       ? "one remover each time, but one side always won: "
-		 "IT NEVER RACED, this tests nothing"
+		 "IT NEVER RACED, this tests nothing -- NOT ASKED"
 	       : "one remover each time, and either side could win");
 
 	pmap_destroy(race_pmap);
@@ -1359,7 +1359,7 @@ pmap_collect_bench(void)
 		       bench_taken > 0
 		       ? "the race happened"
 		       : want > 1
-		       ? "IT NEVER RACED: what follows tests nothing"
+		       ? "IT NEVER RACED: what follows tests nothing -- NOT ASKED"
 		       : "one processor, so there was no overlap to have -- "
 			 "what follows is the uniprocessor's own answer");
 
@@ -1422,7 +1422,7 @@ pmap_collect_bench(void)
 	       pmap_table_frames_live == expect
 	       ? "one witness leaf each plus the shared PD and PDPT, "
 		 "nothing lost"
-	       : "TABLES LOST TO A RACE -- the pmap needs a lock (#455)");
+	       : "TABLES LOST TO A RACE -- WRONG, the pmap needs a lock (#455)");
 
 	/*
 	 * And then destroy the space, which is the question a lock does not
@@ -1437,7 +1437,7 @@ pmap_collect_bench(void)
 	       pmap_table_frames_live, bench_frames_at_start,
 	       pmap_table_frames_live == bench_frames_at_start
 	       ? "every table came back"
-	       : "the lost ones are UNREACHABLE: a walk cannot find them");
+	       : "the lost ones are UNREACHABLE: a walk cannot find them -- WRONG");
 
 	bench_remove_race();
 	bench_lost_race_flushes();
