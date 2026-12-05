@@ -6,7 +6,7 @@ Screen: --wait-for=the debugger is present but was not asked for
 Screen: --expect=the debugger is present but was not asked for
 Screen: --budget=300
 Expect: fbcons-readback: 1 of 1 expected texts are NOT ON THE SCREEN:
-Premise: panic\(cpu [0-9]+\): Debugger\("Debugger"\): the debugger is present but was not asked for
+Premise: the debugger is present but was not asked for
 
 diff --git a/uros/src/mach_kernel/x86_64/ddb/fbcons.c b/uros/src/mach_kernel/x86_64/ddb/fbcons.c
 index 80064fb6d..8f9fec4d1 100644
