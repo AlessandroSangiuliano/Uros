@@ -222,7 +222,7 @@ main(int argc, char **argv)
 		 * one line after arm [1] reported WRONG about the same address.
 		 * A comparison is only a check when one side is known good.
 		 */
-		printf("dl_test: [2] ops table: SKIPPED — arm [1] did not "
+		printf("dl_test: [2] ops table: NOT ASKED — arm [1] did not "
 		       "validate the pointer this one compares against\n");
 	} else {
 		arm("[2] ops table",
@@ -247,7 +247,7 @@ main(int argc, char **argv)
 	 * that reads the half that cannot fail is not a check.
 	 */
 	if (failed > 0 || ops == NULL) {
-		printf("dl_test: [3] and [4] SKIPPED — an arm above already "
+		printf("dl_test: [3] and [4] NOT ASKED — an arm above already "
 		       "says the pointers are wrong, and calling through one "
 		       "of those ends the task instead of the test\n");
 	} else {
