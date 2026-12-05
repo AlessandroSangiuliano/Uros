@@ -1,0 +1,26 @@
+Kind: ablation
+Issue: #970
+Takes out: the display module's present -- it draws its console in the buffer it lent and never asks the driver to copy any of it, so the screen keeps bootfb's own line
+Option: -DOSFMK_BUILD_GPU_SERVER=ON
+Screen: --entry=74
+Screen: --wait-for=gpu_test: 3 of 3 arms passed
+Screen: --expect=gpu_test: this line is on VT 1, which the screen shows (#970)
+Screen: --budget=300
+Expect: fbcons-readback: 1 of 1 expected texts are NOT ON THE SCREEN:
+Premise: gpu_test: this line is on VT 1, which the screen shows
+
+diff --git a/uros/src/servers/gpu_server/modules/display.c b/uros/src/servers/gpu_server/modules/display.c
+index a1970e3ae..1316884a8 100644
+--- a/uros/src/servers/gpu_server/modules/display.c
++++ b/uros/src/servers/gpu_server/modules/display.c
+@@ -155,9 +155,7 @@ flush(struct display_priv *p)
+ 
+ 	if (p->dirty_lo < p->dirty_hi && !p->lost) {
+ 		render(p, p->dirty_lo, p->dirty_hi);
+-		kr = display_present(p->session, 0, p->dirty_lo * FONT_H,
+-				     p->g.width,
+-				     (p->dirty_hi - p->dirty_lo) * FONT_H);
++		kr = KERN_SUCCESS;	/* 970-console-never-presented */
+ 		if (kr != KERN_SUCCESS) {
+ 			printf("gpu_server: display: %s did not present rows "
+ 			       "%u-%u: 0x%x -- the screen stays as it was "

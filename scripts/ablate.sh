@@ -207,7 +207,7 @@ with_bases() {
 	# of four boots, each stopped by a signature on such a line.  What nothing
 	# would read is refused, not dropped.
 	stray=$(sed -n -E -e '/^diff --git /q' -e '/^$/d' \
-		-e '/^(Kind|Issue|Takes out|Holds open|Over|Run|Expect|Premise|Measure|Accel|Script|Screen|Note|Machine):/d' \
+		-e '/^(Kind|Issue|Takes out|Holds open|Over|Run|Expect|Premise|Measure|Accel|Script|Screen|Option|Note|Machine):/d' \
 		-e p "$p" | head -n 1)
 	[ -z "$stray" ] ||
 		die 2 "$(basename "$p") has a header line with no key, which nothing reads: '$stray' -- one Expect: per line"
