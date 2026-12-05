@@ -1,0 +1,29 @@
+Kind: ablation
+Issue: #499
+Takes out: device_framebuffer()'s claim check -- it answers for a device the caller has not claimed, published, as for its own
+Run: --entry 14 600 -smp 4
+Expect: fb_test: \[3\] asked about [0-9a-f:.]+, a device this task has not claimed, it answered 0x0 -- WRONG
+Premise: fb_test: \[1\] the display device at [0-9a-f:.]+ is this task's
+
+diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
+index 99dbd920a..a515679d7 100644
+--- a/uros/src/mach_kernel/device/device_master.c
++++ b/uros/src/mach_kernel/device/device_master.c
+@@ -5826,7 +5826,7 @@ ds_master_device_framebuffer(
+ 	for (i = 0; i < n; i++)
+ 		if (device_claim[i].bdf == bdf)
+ 			break;
+-	if (i == n || device_claim[i].task != me) {
++	if (0) {
+ 		urmach_rcu_read_unlock();
+ 		printf("device_framebuffer: %u:%u.%u is not this task's\n",
+ 		       (unsigned)(bdf >> 8), (unsigned)((bdf >> 3) & 0x1F),
+@@ -5852,7 +5852,7 @@ ds_master_device_framebuffer(
+ 	out->blue_size  = md.blue_size;
+ 
+ 	fb_end = md.addr + (uint64_t)md.pitch * md.height;
+-	for (r = 0; r < device_claim[i].nregions; r++) {
++	for (r = 0; i < n && r < device_claim[i].nregions; r++) {
+ 		uint64_t base = device_claim[i].region[r].base;
+ 		uint64_t size = device_claim[i].region[r].size;
+ 

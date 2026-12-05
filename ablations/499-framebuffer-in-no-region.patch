@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #499
+Takes out: device_framebuffer()'s search of the claimed device's regions -- the framebuffer is answered published and in none of them, with no region or offset to map
+Run: --entry 14 600 -smp 4
+Expect: fb_test: \[2\] that is no screen this display device holds -- WRONG
+Premise: fb_test: \[1\] the display device at [0-9a-f:.]+ is this task's
+
+diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
+index 99dbd920a..f9ec60471 100644
+--- a/uros/src/mach_kernel/device/device_master.c
++++ b/uros/src/mach_kernel/device/device_master.c
+@@ -5852,7 +5852,7 @@ ds_master_device_framebuffer(
+ 	out->blue_size  = md.blue_size;
+ 
+ 	fb_end = md.addr + (uint64_t)md.pitch * md.height;
+-	for (r = 0; r < device_claim[i].nregions; r++) {
++	for (r = 0; r < 0; r++) {
+ 		uint64_t base = device_claim[i].region[r].base;
+ 		uint64_t size = device_claim[i].region[r].size;
+ 
