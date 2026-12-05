@@ -406,6 +406,7 @@ case_lost_byte(int dx, int dy, int hole, int pause)
 		said(ok_after, "[1] (%d, %d), byte %d of a packet lost, then a "
 		     "pause: %u events, %u as sent, %u otherwise, and the six "
 		     "after the pause %s", dx, dy, hole, ev_n, good, bad,
+		     /* not judged here (#839) */
 		     ok_after ? "as sent" : "NOT as sent");
 	} else {
 		/* At most one otherwise, every one after it as sent, and

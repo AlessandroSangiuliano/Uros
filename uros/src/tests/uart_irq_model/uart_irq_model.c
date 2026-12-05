@@ -485,6 +485,7 @@ say_wrong(const char *what, int hold, unsigned long first, unsigned long gap,
 	       "sent, %u left in the ring; INTR %s, IIR names %s, after %lu "
 	       "calls -- %s\n", what, hold ? "held" : "free", first, gap,
 	       o->rx_read, bytes_in, o->rx_in_chip, o->sent, OUT_BYTES,
+	       /* not judged here (#839) */
 	       o->ring_left, o->intr ? "HIGH" : "low",
 	       o->iir == M_IIR_RDI ? "a byte in"
 	       : o->iir == M_IIR_THRI ? "THRI" : "nothing", o->calls,
