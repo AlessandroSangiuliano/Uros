@@ -765,6 +765,9 @@ must_report 'bootfb_test: started' 'bootfb_test: [0-9]* of [0-9]* arms passed' \
 must_report 'display_test: started' 'display_test: [0-9]* of [0-9]* arms passed' \
 	'It waits ten seconds at most for bootfb'"'"'s control port, then asks it eight times, each a reply or a refusal at once, and waits once more, a second at most, for the session'"'"'s end, so silence is a stop inside bootfb'"'"'s chora, the kernel or cap_server (#970).  It is the last line of bootfb.conf and its count ends the run.  Without a display device it says NOT ASKED and counts 0 of 0.'
 
+must_report 'fbpanic: started' 'fbpanic: .* holds the screen; asking the kernel for its debugger\|fbpanic: NOT ASKED\|fbpanic: .*-- WRONG' \
+	'It waits ten seconds at most for bootfb'"'"'s control port, then asks the kernel for its debugger, which panics, so silence is a stop inside bootfb'"'"'s chora or the HAL before it (#499).  Its panic ends the run of fbpanic.conf.'
+
 must_report 'gpu_test: started' 'gpu_test: [0-9]* of [0-9]* arms passed' \
 	'It waits ten seconds at most for gpu_server to check "gpu" in, then asks it twice and writes, and its one wait after that is text_sync, which gpu_server answers once all of it is drawn, so silence is a stop inside gpu_server, its session on the display'"'"'s driver or the driver itself (#970).  It is the last line of gpu.conf and its count ends the run.'
 

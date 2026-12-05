@@ -138,6 +138,12 @@ LOST=0 UNSEEN=0 LOST_WHERE=""
 #             and bootfb's own line that the screen is its -- what "harness"
 #             would pass a bootfb that stayed without drawing -- and
 #             display_test's nine, the session bootfb serves (#970)
+#   fbpanic   entry 75's fbpanic.conf: the console handing the framebuffer to
+#             bootfb, then fbpanic's asking for the debugger and the panic it
+#             gets, in that order -- the panic that the way down draws on a
+#             screen it takes back from bootfb, which the 499-way-down-*
+#             ablation reads off the screen (#499).  Not the harness's verdict,
+#             which a panic makes WRONG
 #   gpu       the harness's verdict, of entry 74's gpu.conf in the gpu build:
 #             gpu_server's session on the display's driver and gpu_test's
 #             three arms -- what "harness" would pass a gpu_server that bound
@@ -341,6 +347,7 @@ ENTRIES="
 72 idlewake - 1
 73 bootfb
 74 gpu @gpu
+75 fbpanic
 68 chora --testdev_--iommu_intel_--edu
 68 chora --testdev_--iommu_intel_--edu 1
 70 chora --testdev_--edu_--iommu_intel
@@ -744,6 +751,13 @@ judge() {	# entry verdict log-of-the-harness full-log accelerator -smp
 		grep -aq 'console: the framebuffer is handed to task' "$f" &&
 		grep -aqE "bootfb@[0-9a-f]{2}:[0-9a-f]{2}\\.[0-7]: [0-9]+x[0-9]+x32, pitch [0-9]+, region [0-9]+ at offset 0x[0-9a-f]+: the screen is this task's" "$f" &&
 		NOTE='bootfb_test: 1 of 1 arms passed; display_test: 9 of 9 arms passed' ;;
+	# #499: a panic while bootfb holds the screen -- after the console
+	# handed it over, which the line numbers say.
+	fbpanic) ho=$(grep -an 'console: the framebuffer is handed to task' "$f" | head -n 1 | cut -d: -f1)
+		pa=$(grep -anE 'panic\(cpu [0-9]+\): Debugger\("Debugger"\): the debugger is present but was not asked for' "$f" | head -n 1 | cut -d: -f1)
+		[ -n "$ho" ] && [ -n "$pa" ] && [ "$ho" -lt "$pa" ] &&
+		grep -aqE 'fbpanic: bootfb@[0-9a-f]{2}:[0-9a-f]{2}\.[0-7] holds the screen; asking the kernel for its debugger' "$f" &&
+		NOTE='the panic came while bootfb held the screen' ;;
 	# #970: the gpu build's entry 74 -- gpu_server's session on the
 	# display's driver, which drawing its console takes, and gpu_test.
 	gpu) harness_ended "$h" &&

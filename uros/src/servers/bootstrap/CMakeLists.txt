@@ -816,6 +816,14 @@ if(NOT UROS_TARGET_ARCH STREQUAL "i386")
   # display class (--leave 0x03): bootfb takes the display here only, and
   # fb_test keeps it in the default boot.
   set(_BOOTFB_CONF ${CMAKE_CURRENT_BINARY_DIR}/bootfb.conf)
+  # #499: fbpanic's own list, which GRUB entry 75 reads: bootfb takes the
+  # display as in bootfb.conf, and fbpanic, with the master host port (-H),
+  # asks the kernel for its debugger once bootfb holds the screen -- not
+  # armed, so the kernel panics, and the way down takes the screen back to
+  # draw the panic on.  The panic ends the run.
+  set(_FBPANIC_CONF ${CMAKE_CURRENT_BINARY_DIR}/fbpanic.conf)
+  file(GENERATE OUTPUT ${_FBPANIC_CONF}
+       CONTENT "name_server name_server\ncap_server cap_server\nexec_server exec_server\n-D hal_server hal_server\n-H fbpanic fbpanic\n")
   file(GENERATE OUTPUT ${_BOOTFB_CONF}
        CONTENT "name_server name_server\ncap_server cap_server\nexec_server exec_server\n-D hal_server hal_server\nbootfb_test bootfb_test\ndisplay_test display_test\n")
   set(_CHORA_TEST_CMF
@@ -826,6 +834,7 @@ if(NOT UROS_TARGET_ARCH STREQUAL "i386")
             bootstrap.conf:${_CONF}
             chora.conf:${_CHORA_CONF}
             bootfb.conf:${_BOOTFB_CONF}
+            fbpanic.conf:${_FBPANIC_CONF}
             cap_test.cmf:${_CAPTEST_CMF}
             dma_reclaim_test.cmf:${_DMARECLAIM_CMF}
             block_device_server.cmf:${_BDS_CMF}
@@ -957,6 +966,8 @@ if(NOT UROS_TARGET_ARCH STREQUAL "i386")
             bootfb_test:${_SBIN}/bootfb_test
             # and the session it serves, asked as gpu_server asks it.
             display_test:${_SBIN}/display_test
+            # #499: and a panic while it holds the screen.
+            fbpanic:${_SBIN}/fbpanic
             ${_GPU_FILES}
             ${_CHAR_FILES}
             ${_MUSL_FILES}
@@ -999,6 +1010,7 @@ if(NOT UROS_TARGET_ARCH STREQUAL "i386")
             host_bridge_one_too_long_module host_bridge_wrong_ops_module
             edu_again_module crash_update_module
             ${_BOOTFB_CONF} bootfb_module bootfb_test_bin display_test_bin
+            ${_FBPANIC_CONF} fbpanic_bin
             ${_GPU_DEP}
     COMMENT "Bundle: bootstrap.conf + 15 tasks + hal_server + block_device_server + ext_server"
     VERBATIM)
