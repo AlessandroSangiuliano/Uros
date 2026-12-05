@@ -149,7 +149,7 @@ claim(unsigned int irq, mach_port_t *port_out, kern_return_t *kr_out)
 	kr = mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE,
 				&port);
 	if (kr != KERN_SUCCESS) {
-		printf("irq_claim_test: cannot allocate a port: 0x%x\n", kr);
+		printf("irq_claim_test: WRONG — cannot allocate a port: 0x%x\n", kr);
 		return -1;
 	}
 
@@ -458,7 +458,7 @@ own_the_network_card(natural_t *bdf_out)
 			 CAP_OP_PCI_DMA_MAP | CAP_OP_PCI_MMIO_MAP
 			 | CAP_OP_PCI_IRQ, 0, &tok);
 	if (kr != KERN_SUCCESS) {
-		printf("irq_claim_test: cap_server would not issue a "
+		printf("irq_claim_test: WRONG — cap_server would not issue a "
 		       "capability for class 0x%06x (kr=%d)\n",
 		       class_rev >> 8, (int)kr);
 		return 0;
@@ -466,7 +466,7 @@ own_the_network_card(natural_t *bdf_out)
 
 	kr = device_claim(master_device, bdf, (char *)&tok, sizeof(tok));
 	if (kr != KERN_SUCCESS) {
-		printf("irq_claim_test: the kernel refused the claim on "
+		printf("irq_claim_test: WRONG — the kernel refused the claim on "
 		       "%u:%u.%u (kr=%d)\n", (unsigned)(bdf >> 8),
 		       (unsigned)((bdf >> 3) & 0x1F), (unsigned)(bdf & 0x7),
 		       (int)kr);
@@ -509,11 +509,11 @@ arm_five_an_interrupt_with_no_wire(void)
 		nic_bdf = bdf;
 		nic_owned = 1;
 	} else {
-		printf("irq_claim_test: [7] DID NOT RUN — no device of class "
+		printf("irq_claim_test: [7] NOT ASKED — no device of class "
 		       "0x%06x this task may own, so a message-signalled "
 		       "interrupt cannot be asked for without writing to "
 		       "somebody else's hardware\n", IQ_NET_CLASS);
-		printf("irq_claim_test: [8] DID NOT RUN — nothing was taken, "
+		printf("irq_claim_test: [8] NOT ASKED — nothing was taken, "
 		       "so there is nothing to give back\n");
 		return 2;
 	}
@@ -532,7 +532,7 @@ arm_five_an_interrupt_with_no_wire(void)
 		       "is what a board with no MSI-X table should say\n",
 		       (unsigned)(bdf >> 8), (unsigned)((bdf >> 3) & 0x1F),
 		       (unsigned)(bdf & 0x7), (int)kr);
-		printf("irq_claim_test: [8] DID NOT RUN — nothing was taken, "
+		printf("irq_claim_test: [8] NOT ASKED — nothing was taken, "
 		       "so there is nothing to give back\n");
 		release(port);
 		return 2;
@@ -547,7 +547,7 @@ arm_five_an_interrupt_with_no_wire(void)
 	       (unsigned)(bdf >> 8), (unsigned)((bdf >> 3) & 0x1F),
 	       (unsigned)(bdf & 0x7), slot,
 	       slot >= 16
-	       ? "a slot the KERNEL chose, above the sixteen a driver can name"
+	       ? "a slot the kernel chose, above the sixteen a driver can name"
 	       : "WRONG, that is a line number and a line was not asked for");
 
 	printf("irq_claim_test: [8] giving it back answered %s — %s\n",
@@ -578,9 +578,9 @@ arm_six_a_mapping_ends_with_its_region(void)
 	int		ok = 0;
 
 	if (nic_region.size == 0) {
-		printf("irq_claim_test: [9] DID NOT RUN — no owned card with a "
+		printf("irq_claim_test: [9] NOT ASKED — no owned card with a "
 		       "memory region to map\n");
-		printf("irq_claim_test: [10] DID NOT RUN — so nothing to run "
+		printf("irq_claim_test: [10] NOT ASKED — so nothing to run "
 		       "past\n");
 		return 0;
 	}
@@ -677,9 +677,9 @@ arm_seven_the_card_rings(void)
 	int			ok = 0;
 
 	if (!nic_owned || nic_region.size == 0) {
-		printf("irq_claim_test: [11] DID NOT RUN — no owned card with "
+		printf("irq_claim_test: [11] NOT ASKED — no owned card with "
 		       "registers to ring\n");
-		printf("irq_claim_test: [12] DID NOT RUN — so nothing rang\n");
+		printf("irq_claim_test: [12] NOT ASKED — so nothing rang\n");
 		return 2;
 	}
 
@@ -688,7 +688,7 @@ arm_seven_the_card_rings(void)
 	if (kr != KERN_SUCCESS) {
 		printf("irq_claim_test: [11] WRONG — the owned card's registers "
 		       "would not map (kr=%d)\n", (int)kr);
-		printf("irq_claim_test: [12] DID NOT RUN — nothing to ring\n");
+		printf("irq_claim_test: [12] NOT ASKED — nothing to ring\n");
 		return 0;
 	}
 	regs = (volatile uint32_t *)uva;
@@ -1130,7 +1130,7 @@ arm_nine_a_revocation_takes_back_what_the_claim_made(void)
 		       "capability answered %d, the card's configuration space "
 		       "then %d, and a new claim %d (#745)\n", (int)k_rev,
 		       (int)k_cfg, (int)k_claim);
-		printf("irq_claim_test: [19] DID NOT RUN — nor [20]: no claim "
+		printf("irq_claim_test: [19] NOT ASKED — nor [20]: no claim "
 		       "made afresh to revoke\n");
 		return ok;
 	}
