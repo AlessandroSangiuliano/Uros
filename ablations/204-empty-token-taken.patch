@@ -1,0 +1,46 @@
+Kind: ablation
+Issue: #204
+Takes out: the refusal of a call with no token -- gpu_core_cap_check() passes an empty one, as before #204, so any task that can look up "gpu" writes any surface, switches and scrolls the screen, opens a device and reads the stats
+Option: -DOSFMK_BUILD_GPU_SERVER=ON
+Run: --entry 74 300 -smp 4
+Expect: gpu_test: \[5\] text_sync with no token: 0x0, where the refusal 0x2 was asked -- WRONG
+Premise: gpu_test: \[4\] bootfb@[0-9a-f:.]+ killed, started again by the HAL
+
+diff --git a/uros/src/servers/gpu_server/core.c b/uros/src/servers/gpu_server/core.c
+index 36e2434f9..c8eb5d222 100644
+--- a/uros/src/servers/gpu_server/core.c
++++ b/uros/src/servers/gpu_server/core.c
+@@ -251,11 +251,13 @@ gpu_core_run_discovery(const gpu_module_ops_t * const *modules,
+  * blob the client passes over MIG is a wire-format `struct uros_cap`;
+  * we memcpy into a stack copy and hand it to the kernel trap.
+  *
+- * Token-less callers (size 0) are accepted only for the special case
+- * of the bootstrap log_forwarder before its cap is issued — that
+- * path lands in gpu_text_render_enqueue with token_count==0 and is
+- * silently allowed.  Every cap-bearing RPC enforces a non-zero
+- * token of exactly sizeof(struct uros_cap).
++ * #204: a call with no token is refused, as one with a token of any size
++ * but sizeof(struct uros_cap) is.  An empty one passed, for every routine:
++ * the comment here said it was for the bootstrap log_forwarder before its
++ * cap was issued, and since #198 libgpu_console asks for one before it
++ * writes anything, so the only callers it let in were ones with no
++ * capability at all -- any task that could look up "gpu" wrote any surface,
++ * switched and scrolled the screen, opened a device and read the stats.
+  * ================================================================ */
+ 
+ #include <mach/mach_traps.h>	/* the traps, declared once (#426) */
+@@ -267,12 +269,8 @@ gpu_core_cap_check(const char *token, unsigned int token_count,
+ 	struct uros_cap cap;
+ 	kern_return_t kr;
+ 
+-	if (token == NULL || token_count == 0) {
+-		/* Pre-#198 bootstrap log path: no cap yet.  See
+-		 * gpu_text_render_enqueue for the only caller that
+-		 * relies on this. */
+-		return 0;
+-	}
++	if (token == NULL || token_count == 0)
++		return 0;		/* 204-empty-token-taken */
+ 	if (token_count != sizeof(struct uros_cap))
+ 		return -1;
+ 
