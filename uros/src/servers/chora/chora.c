@@ -135,7 +135,7 @@ control_port(void)
 
 /*
  * #970: the ports the control thread serves -- the control port, and those a
- * module adds for its clients (driver_serve_port()) -- as one port set, or the
+ * module adds for its clients (driver_client_port()) -- as one port set, or the
  * control port alone, said, when no set can be made: then a module's own
  * ports are refused, and its interface still answers on the control port.
  */

@@ -544,28 +544,43 @@ driver_dma_verdict(const struct driver_dma_faults *before,
  * #970: the module's own clients -- see libdriver.h.
  */
 kern_return_t
-driver_serve_port(struct driver *d, mach_port_t port)
+driver_client_port(struct driver *d, mach_port_t *port)
 {
-	if (!MACH_PORT_VALID(d->serve_set))
-		return KERN_FAILURE;
-	return mach_port_move_member(mach_task_self(), port, d->serve_set);
-}
-
-kern_return_t
-driver_watch_senders(struct driver *d, mach_port_t port)
-{
-	mach_port_t	prev = MACH_PORT_NULL;
+	mach_port_t	p = MACH_PORT_NULL, prev = MACH_PORT_NULL;
 	kern_return_t	kr;
 
-	(void)d;
-	/* sync 1: not before a send right has been made, then at the last */
-	kr = mach_port_request_notification(mach_task_self(), port,
-					    MACH_NOTIFY_NO_SENDERS, 1, port,
+	if (!MACH_PORT_VALID(d->serve_set))
+		return KERN_FAILURE;
+	kr = mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE, &p);
+	if (kr != KERN_SUCCESS)
+		return kr;
+	/* sync 1: not before the first send right is made, then at the last */
+	kr = mach_port_request_notification(mach_task_self(), p,
+					    MACH_NOTIFY_NO_SENDERS, 1, p,
 					    MACH_MSG_TYPE_MAKE_SEND_ONCE,
 					    &prev);
 	if (kr == KERN_SUCCESS && MACH_PORT_VALID(prev))
 		(void)mach_port_deallocate(mach_task_self(), prev);
-	return kr;
+	if (kr == KERN_SUCCESS)
+		kr = mach_port_move_member(mach_task_self(), p, d->serve_set);
+	if (kr != KERN_SUCCESS) {
+		driver_client_port_end(d, p);
+		return kr;
+	}
+	*port = p;
+	return KERN_SUCCESS;
+}
+
+void
+driver_client_port_end(struct driver *d, mach_port_t port)
+{
+	kern_return_t	kr;
+
+	kr = mach_port_mod_refs(mach_task_self(), port,
+				MACH_PORT_RIGHT_RECEIVE, -1);
+	if (kr != KERN_SUCCESS)
+		driver_log(d, "a client's port 0x%x outlives its end: 0x%x",
+			   (unsigned)port, kr);
 }
 
 kern_return_t

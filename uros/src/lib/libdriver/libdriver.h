@@ -216,24 +216,22 @@ enum driver_dma_verdict	driver_dma_verdict(
  * (chora_module.h).  Every request comes with its sender's identity in its
  * trailer, which urmach_msg_sender() reads (<mach/urmach_identity.h>).  These
  * are what a module needs to give a client something of its own: a port served
- * beside the control port, word when the client lets it go, the memory the
+ * beside the control port that says when the client lets it go, the memory the
  * client lends, and a check of the capability it shows.
  */
 
 /*
- * Serve `port', a receive right of the module's, on the control thread: its
- * requests reach serve() as the control port's do.  The right stays the
- * module's, and destroying it takes it out.  KERN_FAILURE before chora
- * serves anything.
+ * A port for a client: a receive right of the module's, served on the control
+ * thread beside the control port, so that its requests reach serve(); and word
+ * when the last send right to it goes -- the client's death included -- as a
+ * MACH_NOTIFY_NO_SENDERS on the port itself, which reaches serve() as well.
+ * The module gives the client its send right, in a reply (make-send).
+ * KERN_FAILURE before chora serves anything.
  */
-kern_return_t	driver_serve_port(struct driver *d, mach_port_t port);
+kern_return_t	driver_client_port(struct driver *d, mach_port_t *port);
 
-/*
- * Be told, on `port' itself, when the last send right to it goes: a
- * MACH_NOTIFY_NO_SENDERS message that reaches serve(), where notify_server()
- * takes it.  Asked before the first send right is made, it cannot fire early.
- */
-kern_return_t	driver_watch_senders(struct driver *d, mach_port_t port);
+/* The end of one: the receive right destroyed, and out of the set with it. */
+void		driver_client_port_end(struct driver *d, mach_port_t port);
 
 /*
  * Map, read-only and anywhere in this task, the first `size' bytes of memory a
