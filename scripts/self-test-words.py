@@ -63,9 +63,11 @@ UMIP URMACH USB VGA VIRTIO VME VMX VMXE XAPIC XSAVE XSAVES XSDT
 """.split())
 
 # The user-space tests' names: errno values, wait() flags, the servers and the
-# pieces of ELF, POSIX and the processor their lines name, and the words of
-# "ALL TESTS PASSED", the verdict run-x86_64.sh and the i386 suite wait for.
-# A signal is named by its form (SIGCHLD, SIGWINCH), not listed.
+# pieces of ELF, POSIX and the processor their lines name, proc_server's PERM,
+# a thread's state as the kernel reports it (WAITING), the signature CPUID
+# gives under TCG, and the words of "ALL TESTS PASSED", the verdict
+# run-x86_64.sh and the i386 suite wait for.  A signal is named by its form
+# (SIGCHLD, SIGWINCH), not listed.
 NAMES |= set("""
 E2BIG EACCES EAGAIN EBADF EBUSY ECANCELED ECHILD ECONNREFUSED EDEADLK EDOM
 EEXIST EFAULT EFBIG EINTR EINVAL EIO EISDIR ELOOP EMFILE EMLINK ENAMETOOLONG
@@ -74,7 +76,7 @@ ENOTTY ENXIO EOPNOTSUPP EOVERFLOW EPERM EPIPE ERANGE EROFS ESPIPE ESRCH
 ETIMEDOUT EWOULDBLOCK EXDEV WCONTINUED WNOHANG WNOWAIT WUNTRACED
 AUXV BDS CMOS CPL DEL ELCR FLIPC GOT HAL KAT NDR NUL NULL PIE PLT POSIX RELA
 RELATIVE SHA SIMD VZEROALL XINUSE XMM ASCII LBA ERRORCHECK RECURSIVE WIRED
-WRITE WAIT WAITV TIMEOFDAY THRI TEST TESTS ALL
+WRITE WAIT WAITV TIMEOFDAY THRI TEST TESTS ALL PERM WAITING TCGTCGTCGTCG
 """.split())
 SIGNAL = re.compile(r"^SIG[A-Z]{2,}$")
 
