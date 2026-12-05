@@ -1,0 +1,21 @@
+Kind: ablation
+Issue: #970
+Takes out: the session's end at the kernel's no-senders notification -- the client gone, its session holds the display, and every later bind is refused
+Run: --entry 73 300 -smp 4
+Expect: display_test: \[9\] the session's send right given back, a new bind answered .* -- WRONG
+Premise: display_test: \[8\] a message with the no-senders id sent to the session by this task
+
+diff --git a/uros/src/servers/chora/bootfb/bootfb.c b/uros/src/servers/chora/bootfb/bootfb.c
+index ada645a5a..c9629db15 100644
+--- a/uros/src/servers/chora/bootfb/bootfb.c
++++ b/uros/src/servers/chora/bootfb/bootfb.c
+@@ -318,8 +318,7 @@ bootfb_serve(mach_msg_header_t *in, mach_msg_header_t *out)
+ {
+ 	if (in->msgh_id == MACH_NOTIFY_NO_SENDERS &&
+ 	    urmach_notification_from_kernel(in)) {
+-		if (MACH_PORT_VALID(session) && in->msgh_local_port == session)
+-			end_session("its last send right went");
++		(void)end_session;	/* 970-session-outlives-its-client */
+ 		((mig_reply_error_t *)out)->RetCode = MIG_NO_REPLY;
+ 		((mig_reply_error_t *)out)->Head.msgh_size =
+ 			sizeof(mig_reply_error_t);

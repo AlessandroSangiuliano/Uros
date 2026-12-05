@@ -1,0 +1,22 @@
+Kind: ablation
+Issue: #970
+Takes out: display_S_present()'s check that the rectangle lies on the display -- one past the right edge is copied, its last pixel onto the first of the next row, and one past the last row beyond the framebuffer
+Run: --entry 73 300 -smp 4
+Expect: display_test: \[7\] the buffer lent and the screen presented below its first row: .* -- WRONG
+Premise: display_test: \[6\] a buffer lent as [0-9]+ bytes
+
+diff --git a/uros/src/servers/chora/bootfb/bootfb.c b/uros/src/servers/chora/bootfb/bootfb.c
+index ada645a5a..08c0f46c8 100644
+--- a/uros/src/servers/chora/bootfb/bootfb.c
++++ b/uros/src/servers/chora/bootfb/bootfb.c
+@@ -292,9 +292,7 @@ display_S_present(mach_port_t port, unsigned x, unsigned y, unsigned width,
+ 		return KERN_NO_ACCESS;
+ 	if (lent == NULL)
+ 		return KERN_FAILURE;
+-	if (width == 0 || height == 0 || x >= display.width ||
+-	    y >= display.height || width > display.width - x ||
+-	    height > display.height - y)
++	if (width == 0 || height == 0)	/* 970-present-unclipped */
+ 		return KERN_INVALID_ARGUMENT;
+ 	for (row = y; row < y + height; row++) {
+ 		const volatile uint32_t *src = (const volatile uint32_t *)

@@ -1,0 +1,26 @@
+Kind: ablation
+Issue: #970
+Takes out: display_S_present()'s copy -- it answers success and copies nothing, so the screen keeps bootfb's own line and never shows the one the client drew
+Screen: --entry=73
+Screen: --wait-for=display_test: 9 of 9 arms passed
+Screen: --expect=display_test: drawn through bootfb@00:02.0's session on its 1280x800x32 display (#970)
+Screen: --budget=300
+Expect: fbcons-readback: 1 of 1 expected texts are NOT ON THE SCREEN:
+Premise: display_test: drawn through bootfb@[0-9a-f:.]+'s session on its [0-9]+x[0-9]+x32 display
+
+diff --git a/uros/src/servers/chora/bootfb/bootfb.c b/uros/src/servers/chora/bootfb/bootfb.c
+index ada645a5a..a0dc1fc37 100644
+--- a/uros/src/servers/chora/bootfb/bootfb.c
++++ b/uros/src/servers/chora/bootfb/bootfb.c
+@@ -301,8 +301,9 @@ display_S_present(mach_port_t port, unsigned x, unsigned y, unsigned width,
+ 		    (lent + (uint64_t)row * display.stride) + x;
+ 		volatile uint32_t *dst = row_at(row) + x;
+ 
+-		for (col = 0; col < width; col++)
+-			dst[col] = src[col];
++		(void)src;	/* 970-present-copies-nothing */
++		(void)dst;
++		(void)col;
+ 	}
+ 	return KERN_SUCCESS;
+ }
