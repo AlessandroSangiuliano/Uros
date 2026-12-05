@@ -131,6 +131,25 @@ gpu_text_scroll(mach_port_t gpu_port,
 	return KERN_SUCCESS;
 }
 
+/*
+ * #970: text_sync, answered once the worker has drawn what came before.  The
+ * dispatch thread waits here, and the worker never waits for it, so the wait
+ * ends: a request from the same sender sent earlier was taken before this one.
+ */
+kern_return_t
+gpu_text_sync(mach_port_t gpu_port,
+	      char *cap, mach_msg_type_number_t cap_count)
+{
+	(void)gpu_port;
+
+	if (gpu_core_cap_check(cap, cap_count,
+			       GPU_CAP_DISPLAY_SCANOUT, 0) != 0)
+		return KERN_PROTECTION_FAILURE;
+
+	gpu_text_render_sync();
+	return KERN_SUCCESS;
+}
+
 /* ============================================================
  * Device queries
  * ============================================================ */
