@@ -112,7 +112,7 @@ gpu_text_set_active(mach_port_t gpu_port,
 			       GPU_CAP_DISPLAY_SCANOUT, 0) != 0)
 		return KERN_PROTECTION_FAILURE;
 
-	(void)gpu_core_text_set_active(surface);
+	gpu_text_render_set_active(surface);	/* #499: the worker makes it */
 	return KERN_SUCCESS;
 }
 
@@ -127,7 +127,7 @@ gpu_text_scroll(mach_port_t gpu_port,
 			       GPU_CAP_DISPLAY_SCANOUT, 0) != 0)
 		return KERN_PROTECTION_FAILURE;
 
-	(void)gpu_core_text_scroll(delta);
+	gpu_text_render_scroll(delta);		/* #499: the worker makes it */
 	return KERN_SUCCESS;
 }
 
