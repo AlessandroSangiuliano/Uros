@@ -134,7 +134,8 @@ LOST=0 UNSEEN=0 LOST_WHERE=""
 #   bootfb    the harness's verdict, of entry 73's bootfb.conf: bootfb_test's
 #             one arm passed, the console handing the framebuffer to a task,
 #             and bootfb's own line that the screen is its -- what "harness"
-#             would pass a bootfb that stayed without drawing (#970)
+#             would pass a bootfb that stayed without drawing -- and
+#             display_test's nine, the session bootfb serves (#970)
 #   char      the harness's verdict, of the char build: COM1 handed over to
 #             char_server, its klog forwarder started, and char_test's count of
 #             arms -- what "harness" would pass a build without char_server
@@ -732,9 +733,10 @@ judge() {	# entry verdict log-of-the-harness full-log accelerator -smp
 	# asked for as well.
 	bootfb) harness_ended "$h" &&
 		grep -aq 'bootfb_test: 1 of 1 arms passed' "$f" &&
+		grep -aq 'display_test: 9 of 9 arms passed' "$f" &&
 		grep -aq 'console: the framebuffer is handed to task' "$f" &&
 		grep -aqE "bootfb@[0-9a-f]{2}:[0-9a-f]{2}\\.[0-7]: [0-9]+x[0-9]+x32, pitch [0-9]+, region [0-9]+ at offset 0x[0-9a-f]+: the screen is this task's" "$f" &&
-		NOTE='bootfb_test: 1 of 1 arms passed' ;;
+		NOTE='bootfb_test: 1 of 1 arms passed; display_test: 9 of 9 arms passed' ;;
 	fb) harness_ended "$h" &&
 		grep -aq 'fb_test: 6 of 6 arms passed' "$f" &&
 		grep -aq 'console: the framebuffer is handed to task' "$f" &&
