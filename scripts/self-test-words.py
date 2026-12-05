@@ -29,29 +29,34 @@
 # with the line; so does a name this list does not know yet, which goes in the
 # list.
 #
-# Usage: self-test-words.py [FILE...]   (default: the kernel's self-tests)
+# Usage: self-test-words.py [FILE...]   (default: the kernel's self-tests,
+#        x86_64/boot/boot_c.c and every *_test.c and *_bench.c of the kernel)
 # Exit:  0 when every string keeps the rule, 1 with each that does not, 2 when
 #        a file cannot be read.
 
+import glob
 import os
 import re
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-DEFAULT = ["uros/src/mach_kernel/x86_64/boot/boot_c.c"]
+# The kernel's self-tests: the boot's own, and every test and bench beside it.
+DEFAULT = ["uros/src/mach_kernel/x86_64/boot/boot_c.c",
+           "uros/src/mach_kernel/**/*_test.c",
+           "uros/src/mach_kernel/**/*_bench.c"]
 
 NAMES = set("""
-ACPI AHCI AMD APIC ATA AVX BAR BIOS BSP CET CGA CPU CPUID CSTAR DMA DMAR DSDT
-ECAM EFER EGA EIME EIP ELF EOI ESP ESR FADT FMASK FPU FRED FSB FSGSBASE FXSAVE
-GDT GIB GRUB GSI HLT HPET ICR IDT INTEL INVLPG INVPCID IOAPIC IOMMU IOVA IPC
-IRETQ IRET IRQ IRR ISA ISR IST IVRS KIB KVM LAPIC LASS LDR LDT LMA LME LPC
-LSTAR LVT MACH MADT MCE MCFG MIB MIG MMIO MSI MSIX MSR MTRR MXCSR NMI NONE
-NVME NXE OSF OSFXSR OSXMMEXCPT OSXSAVE PAE PASS PASSED PAT PCE PCI PCID PCIDE
-PCIE PDE PDPT PGE PIC PIT PKE PKS PML PPR PSE PTE PVI QEMU RAM READ RDTSC
-RDTSCP RFLAGS RIP ROM RPC RSDP RSDT RSP RTC RWX SATA SCE SDM SMAP SMBIOS SMEP
-SMI SMM SMP SMXE SSDT SSE STAR SVM SVR SWAPGS SYSCALL SYSENTER SYSEXIT SYSRET
-TCG TLB TMR TPR TSC TSD TSS UART UEFI UINTR UMIP URMACH USB VGA VIRTIO VME VMX
-VMXE XAPIC XSAVE XSAVES XSDT
+ACPI AHCI AMD APIC AST ATA AVX BAR BIOS BSP CET CGA CPU CPUID CSTAR DMA DMAR
+DSDT ECAM EFER EGA EIME EIP ELF EOI ESP ESR FADT FIFO FMASK FPU FRED FSB
+FSGSBASE FXSAVE GDT GIB GRUB GSI HITM HLT HPET ICR IDT INTEL INVLPG INVPCID
+IOAPIC IOMMU IOVA IPC IRET IRETQ IRQ IRR ISA ISR IST IVRS KIB KVM LAPIC LASS
+LDR LDT LLC LMA LME LPC LSTAR LVT MACH MADT MCE MCFG MIB MIG MMIO MSI MSIX MSR
+MTRR MXCSR NMI NONE NVME NXE OSF OSFXSR OSXMMEXCPT OSXSAVE PAE PASS PASSED PAT
+PCE PCI PCID PCIDE PCIE PDE PDPT PGE PIC PIT PKE PKS PML PPR PSE PTE PVI QEMU
+RAM RDTSC RDTSCP READ RFLAGS RIP ROM RPC RSDP RSDT RSP RTC RWX SATA SCE SDM
+SMAP SMBIOS SMEP SMI SMM SMP SMXE SPLHI SSDT SSE STAR SVM SVR SWAPGS SYSCALL
+SYSENTER SYSEXIT SYSRET TCG TIMESHARE TLB TMR TPR TSC TSD TSS UART UEFI UINTR
+UMIP URMACH USB VGA VIRTIO VME VMX VMXE XAPIC XSAVE XSAVES XSDT
 """.split())
 
 MARK = "not judged here (#839)"
@@ -140,7 +145,8 @@ def check(path):
 
 
 def main(argv):
-    files = argv[1:] or [os.path.join(ROOT, f) for f in DEFAULT]
+    files = argv[1:] or sorted(set(p for f in DEFAULT
+                                   for p in glob.glob(os.path.join(ROOT, f), recursive=True)))
     found, unread = [], 0
     for f in files:
         r = check(f)
