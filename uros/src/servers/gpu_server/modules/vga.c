@@ -479,8 +479,10 @@ vga_detach(void *priv)
 	 * task exit so the address space tears down anyway, but a future
 	 * hot-unplug path can call this safely without leaking VA. */
 	if (p->fb != NULL) {
+		/* vm_address_t, as the routine takes it: a natural_t cut the
+		 * address to 32 bits on x86-64, as attach's did (#499). */
 		(void)device_mmio_unmap(gpu_device_port,
-					(natural_t)(uintptr_t)p->fb,
+					(vm_address_t)(uintptr_t)p->fb,
 					VGA_TEXT_SIZE,
 					mach_task_self());
 		p->fb = NULL;
