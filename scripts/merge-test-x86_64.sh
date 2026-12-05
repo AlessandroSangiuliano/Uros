@@ -127,6 +127,10 @@ LOST=0 UNSEEN=0 LOST_WHERE=""
 #             or NOT SEEN WHOLE where the kernel's log lost bytes on the way to
 #             the wire, which every judge that asks for the first takes too,
 #             said in the note and counted apart (#1018)
+#   fb        the harness's verdict, and fb_test's six arms passed with the
+#             console's two lines, the framebuffer handed to the task and
+#             taken back -- what "harness" would pass a boot whose fb_test
+#             said NOT ASKED, since no WRONG says so (#499)
 #   char      the harness's verdict, of the char build: COM1 handed over to
 #             char_server, its klog forwarder started, and char_test's count of
 #             arms -- what "harness" would pass a build without char_server
@@ -232,7 +236,7 @@ ENTRIES="
 8 harness
 9 harness
 13 stop13
-14 harness
+14 fb
 14 harness - 1
 14 harness --socket1-cpu 1,sockets=2,cores=64,maxcpus=128
 14 char @char
@@ -711,6 +715,16 @@ judge() {	# entry verdict log-of-the-harness full-log accelerator -smp
 	NOTE=""
 	case $v in
 	harness) harness_ended "$h" ;;
+	# #499: the default bundle's fb_test, which maps the framebuffer the
+	# kernel publishes and reads the console step back and come back.  Its
+	# count and the console's two lines are asked for: a fb_test that said
+	# NOT ASKED -- no display device, or a gpu pool that took it -- passes
+	# "harness" and tests nothing.
+	fb) harness_ended "$h" &&
+		grep -aq 'fb_test: 6 of 6 arms passed' "$f" &&
+		grep -aq 'console: the framebuffer is handed to task' "$f" &&
+		grep -aq "console: the framebuffer is this kernel's again" "$f" &&
+		NOTE='fb_test: 6 of 6 arms passed' ;;
 	# #765: the char build -- char_server in the bundle.  Its three lines are
 	# asked for because nothing else does: a bundle without char_server
 	# passes "harness", and run-x86_64.sh's pair for char_test opens only on
