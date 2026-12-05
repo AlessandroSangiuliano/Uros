@@ -481,7 +481,7 @@ test_default_pager_objects(void)
      * which is the case here (no urMach security separation yet). */
     kr = host_default_memory_manager(hp, &dpager, 0);
     if (kr != KERN_SUCCESS || dpager == MACH_PORT_NULL) {
-        printf("  note: host_default_memory_manager kr=%d — SKIP\n", kr);
+        printf("  note: host_default_memory_manager kr=%d — NOT ASKED\n", kr);
         PASS();      /* boot not ready or no priv, not a regression */
         return;
     }
