@@ -20,9 +20,11 @@
  *   [6] a buffer lent with less than the geometry asks is refused,
  *       KERN_INVALID_ARGUMENT;
  *   [7] the buffer lent, the screen drawn in it -- black, and one line in the
- *       console's font -- and presented whole; a rectangle off the display is
- *       refused, KERN_INVALID_ARGUMENT.  The line is said on the wire as well,
- *       so that scripts/fbcons-readback.py finds what is on the screen;
+ *       console's font on the second row of characters -- and presented but
+ *       for the first row, which keeps bootfb's own line; a rectangle off the
+ *       display is refused, KERN_INVALID_ARGUMENT.  The line is said on the
+ *       wire as well, so that scripts/fbcons-readback.py finds both lines on
+ *       the screen, each where it should be;
  *   [8] a message with the no-senders notification's id, sent to the session
  *       by this task and not by the kernel, leaves the session as it was: a
  *       present after it is answered (#981);
@@ -122,9 +124,10 @@ channel(unsigned int v8, unsigned int pos, unsigned int size)
 	return v << pos;
 }
 
-/* One line at character cell (0, 0) of the buffer, in white on black. */
+/* One line at character row `row' of the buffer, in white on black. */
 static void
-draw_line(uint8_t *buf, const struct display_geometry *g, const char *s)
+draw_line(uint8_t *buf, const struct display_geometry *g, unsigned int row,
+	  const char *s)
 {
 	uint32_t	fg = channel(255, g->red_pos, g->red_size) |
 			     channel(255, g->green_pos, g->green_size) |
@@ -136,11 +139,12 @@ draw_line(uint8_t *buf, const struct display_geometry *g, const char *s)
 	for (col = 0; s[col] != '\0'; col++) {
 		const unsigned char *glyph = fbcons_font8x16[(unsigned char)s[col]];
 
-		if ((col + 1) * FONT_W > g->width || FONT_H > g->height)
+		if ((col + 1) * FONT_W > g->width ||
+		    (row + 1) * FONT_H > g->height)
 			return;
 		for (gy = 0; gy < FONT_H; gy++) {
-			uint32_t *p = (uint32_t *)(buf + (uint64_t)gy * g->stride) +
-				      col * FONT_W;
+			uint32_t *p = (uint32_t *)(buf + (uint64_t)(row * FONT_H +
+				      gy) * g->stride) + col * FONT_W;
 
 			for (gx = 0; gx < FONT_W; gx++)
 				p[gx] = (glyph[gy] & (0x80u >> gx)) ? fg : 0;
@@ -296,18 +300,19 @@ main(int argc, char **argv)
 		       "session on its %ux%ux%u display (#970)", want,
 		       g.width, g.height, g.bpp);
 	memset((void *)buf, 0, size);
-	draw_line((uint8_t *)buf, &g, line);
+	draw_line((uint8_t *)buf, &g, 1, line);
 	kr = make_entry(buf, size, &entry);
 	if (kr == KERN_SUCCESS)
 		kr = display_attach_buffer(session, entry, size);
 	if (kr == KERN_SUCCESS)
-		kr = display_present(session, 0, 0, g.width, g.height);
+		kr = display_present(session, 0, FONT_H, g.width,
+				     g.height - FONT_H);
 	kr2 = display_present(session, g.width - 1, 0, 2, 1);
 	printf("%s\n", line);
 	arm(kr == KERN_SUCCESS && kr2 == KERN_INVALID_ARGUMENT, "[7] the buffer "
-	    "lent and the whole screen presented: 0x%x; a rectangle one pixel "
-	    "past the right edge: 0x%x, where KERN_INVALID_ARGUMENT was asked",
-	    kr, kr2);
+	    "lent and the screen presented below its first row: 0x%x; a "
+	    "rectangle one pixel past the right edge: 0x%x, where "
+	    "KERN_INVALID_ARGUMENT was asked", kr, kr2);
 
 	/* [8] */
 	{
@@ -325,7 +330,7 @@ main(int argc, char **argv)
 		kr2 = mach_msg(&forged.not_header, MACH_SEND_MSG,
 			       forged.not_header.msgh_size, 0, MACH_PORT_NULL,
 			       MACH_MSG_TIMEOUT_NONE, MACH_PORT_NULL);
-		kr = display_present(session, 0, 0, g.width, FONT_H);
+		kr = display_present(session, 0, FONT_H, g.width, FONT_H);
 		arm(kr2 == MACH_MSG_SUCCESS && kr == KERN_SUCCESS, "[8] a message "
 		    "with the no-senders id sent to the session by this task: "
 		    "0x%x; a present after it: 0x%x, the session still there",
