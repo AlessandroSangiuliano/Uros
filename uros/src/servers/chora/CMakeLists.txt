@@ -215,7 +215,15 @@ set_target_properties(edu_probe_module PROPERTIES
 # It declares every display controller and draws on whichever holds the
 # framebuffer the kernel publishes (#499).  Built here; which bundle carries it
 # is servers/bootstrap's to say.
-add_library(bootfb_module SHARED bootfb/bootfb.c)
+#
+# It serves display.defs on its chora's control port (#970): the server half is
+# generated here, and the module links nothing, as every module does.
+set(_BOOTFB_OUT ${CMAKE_CURRENT_BINARY_DIR}/bootfb_mig)
+set(BOOTFB_MIG_GENERATED)
+add_mig_userland_server(${CMAKE_CURRENT_SOURCE_DIR}/display.defs ${_BOOTFB_OUT}
+                        BOOTFB_MIG)
+
+add_library(bootfb_module SHARED bootfb/bootfb.c ${BOOTFB_MIG_GENERATED})
 
 add_dependencies(bootfb_module mig_mach_public_headers)
 
@@ -225,7 +233,7 @@ target_compile_options(bootfb_module PRIVATE
 
 target_compile_definitions(bootfb_module PRIVATE MACH_IPC_COMPAT=0)
 
-target_include_directories(bootfb_module PRIVATE ${CHORA_INCLUDE_DIRS})
+target_include_directories(bootfb_module PRIVATE ${CHORA_INCLUDE_DIRS} ${_BOOTFB_OUT})
 
 set_target_properties(bootfb_module PROPERTIES
   OUTPUT_NAME "bootfb"

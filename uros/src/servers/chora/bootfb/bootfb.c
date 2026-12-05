@@ -10,11 +10,18 @@
  *
  * It sets no mode and knows no card.  It asks the kernel for the framebuffer of
  * the device chora claimed, maps the region it is in -- which is what makes the
- * kernel's console step back from it -- and draws: for now a cleared screen and
- * one line, the one it says on the wire, in the console's own font and colours,
- * so that what reads the console's screen (scripts/fbcons-readback.py) reads
- * this too.  gpu_server is
- * to reach it over ports, as the control plane above it (#970).
+ * kernel's console step back from it -- and draws a cleared screen and one
+ * line, the one it says on the wire, in the console's own font and colours, so
+ * that what reads the console's screen (scripts/fbcons-readback.py) reads this
+ * too.
+ *
+ * Then it serves display.defs on its chora's control port, for gpu_server, the
+ * control plane above it (#970, decided 05/12/2026): one session at a time,
+ * bound with a RESOURCE_FRAMEBUFFER capability for this device, on a port only
+ * the client holds; the client lends a buffer of the framebuffer's size and
+ * layout, through a memory entry, and each rectangle it presents is copied from
+ * it onto the framebuffer before the answer.  The session ends when the
+ * client's last send right goes, and the screen keeps what was presented last.
  *
  * A display device that holds no framebuffer of the firmware's -- the second
  * GPU of a hybrid laptop -- or a kernel that publishes none is said, and the
@@ -25,8 +32,12 @@
 
 #include "libdriver.h"
 #include "chora_module.h"
+#include "display_types.h"		/* display.defs's types (#970) */
+#include "display_server.h"		/* display.defs's server half */
 
 #include <device/fbcons_font.h>		/* the console's 8x16 font (#568) */
+#include <mach/notify.h>		/* the no-senders notification, #981 */
+#include <mach/urmach_identity.h>	/* urmach_msg_sender() (#747) */
 #include <stdio.h>			/* snprintf */
 #include <string.h>
 
@@ -40,6 +51,13 @@ CHORA_DRIVES(CHORA_DRIVES_PCI_CLASS(0x030000, 0xff0000));
 static volatile uint8_t		*fb;		/* the framebuffer's first byte */
 static struct device_framebuffer geo;
 static uint32_t			 fg, bg;
+
+/* #970: the session gpu_server draws through (display.defs). */
+static struct driver		*dev;		/* the device, for the routines */
+static struct display_geometry	 display;	/* what display_bind() answers */
+static mach_port_t		 session;	/* MACH_PORT_NULL: none */
+static const volatile uint8_t	*lent;		/* the client's buffer, mapped */
+static uint64_t			 sender;	/* who sent the request served */
 
 /* An eight-bit intensity, in a channel of the pixel's own layout. */
 static uint32_t
@@ -99,6 +117,7 @@ bootfb_attach(struct driver *d)
 	kern_return_t	 kr;
 	char		 line[BOOTFB_LINE_MAX], text[BOOTFB_LINE_MAX];
 
+	dev = d;
 	memset(&geo, 0, sizeof(geo));
 	kr = driver_framebuffer(d, &geo);
 	if (kr != KERN_SUCCESS) {
@@ -162,10 +181,157 @@ bootfb_attach(struct driver *d)
 		   "screen is this task's, and its first line says so",
 		   geo.width, geo.height, geo.bpp, geo.pitch, geo.region,
 		   (unsigned long)geo.offset);
+
+	/* #970: what a session draws in, rows of 32-bit pixels, packed. */
+	display.width = geo.width;
+	display.height = geo.height;
+	display.bpp = geo.bpp;
+	display.stride = geo.width * 4;
+	display.buffer_size = display.stride * geo.height;
+	display.red_pos = geo.red_pos;
+	display.red_size = geo.red_size;
+	display.green_pos = geo.green_pos;
+	display.green_size = geo.green_size;
+	display.blue_pos = geo.blue_pos;
+	display.blue_size = geo.blue_size;
 	return 0;
 }
 
+/*
+ * #970: display.defs.
+ */
+
+/* The session over: the buffer unmapped, the port gone, said why. */
+static void
+end_session(const char *why)
+{
+	if (lent != NULL) {
+		driver_unmap_lent(dev, lent, display.buffer_size);
+		lent = NULL;
+	}
+	driver_client_port_end(dev, session);
+	session = MACH_PORT_NULL;
+	driver_log(dev, "the session is over: %s (#970)", why);
+}
+
+kern_return_t
+display_S_bind(mach_port_t control, display_cap_t cap, mach_port_t *port,
+	       display_geometry_t *geometry)
+{
+	kern_return_t	kr;
+
+	(void)control;
+	if (fb == NULL) {
+		driver_log(dev, "no session for task 0x%llx: this device holds no "
+			   "framebuffer bootfb draws on", (unsigned long long)sender);
+		return KERN_FAILURE;
+	}
+	kr = driver_client_holds(dev, &cap, sender, RESOURCE_FRAMEBUFFER,
+				 CAP_OP_FB_PRESENT);
+	if (kr != KERN_SUCCESS) {
+		driver_log(dev, "no session for task 0x%llx: what it showed is no "
+			   "capability of its own to present on this display "
+			   "(0x%x)", (unsigned long long)sender, kr);
+		return KERN_NO_ACCESS;
+	}
+	if (MACH_PORT_VALID(session)) {
+		driver_log(dev, "no session for task 0x%llx: another holds the "
+			   "display", (unsigned long long)sender);
+		return KERN_RESOURCE_SHORTAGE;
+	}
+	kr = driver_client_port(dev, &session);
+	if (kr != KERN_SUCCESS) {
+		session = MACH_PORT_NULL;
+		driver_log(dev, "no session for task 0x%llx: no port for it "
+			   "(0x%x)", (unsigned long long)sender, kr);
+		return kr;
+	}
+	*port = session;
+	*geometry = display;
+	driver_log(dev, "a session for task 0x%llx: %ux%ux%u, a buffer of %u "
+		   "bytes in rows of %u (#970)", (unsigned long long)sender,
+		   display.width, display.height, display.bpp,
+		   display.buffer_size, display.stride);
+	return KERN_SUCCESS;
+}
+
+/*
+ * ⚠️ A refusal leaves the entry's right to mach_msg_server(), which destroys
+ * a request whose answer is an error; the right is this routine's to give back
+ * only once it has taken it.
+ */
+kern_return_t
+display_S_attach_buffer(mach_port_t port, mach_port_t buffer, vm_size_t size)
+{
+	const volatile void	*va = NULL;
+	kern_return_t		 kr;
+
+	if (!MACH_PORT_VALID(session) || port != session)
+		return KERN_NO_ACCESS;
+	if (size < display.buffer_size)
+		return KERN_INVALID_ARGUMENT;
+	kr = driver_map_lent(dev, buffer, display.buffer_size, &va);
+	if (kr != KERN_SUCCESS) {
+		driver_log(dev, "the buffer lent was not mapped: 0x%x", kr);
+		return kr;
+	}
+	(void)mach_port_deallocate(mach_task_self(), buffer);
+	if (lent != NULL)
+		driver_unmap_lent(dev, lent, display.buffer_size);
+	lent = (const volatile uint8_t *)va;
+	return KERN_SUCCESS;
+}
+
+kern_return_t
+display_S_present(mach_port_t port, unsigned x, unsigned y, unsigned width,
+		  unsigned height)
+{
+	unsigned int	row, col;
+
+	if (!MACH_PORT_VALID(session) || port != session)
+		return KERN_NO_ACCESS;
+	if (lent == NULL)
+		return KERN_FAILURE;
+	if (width == 0 || height == 0 || x >= display.width ||
+	    y >= display.height || width > display.width - x ||
+	    height > display.height - y)
+		return KERN_INVALID_ARGUMENT;
+	for (row = y; row < y + height; row++) {
+		const volatile uint32_t *src = (const volatile uint32_t *)
+		    (lent + (uint64_t)row * display.stride) + x;
+		volatile uint32_t *dst = row_at(row) + x;
+
+		for (col = 0; col < width; col++)
+			dst[col] = src[col];
+	}
+	return KERN_SUCCESS;
+}
+
+/*
+ * The requests chora's own routines did not take: the session's end, when the
+ * kernel says its last send right went (#981: only the kernel's, which comes
+ * through the send-once right asked for it), and display.defs, with its
+ * sender's identity for display_S_bind() to check the capability against.
+ */
+static boolean_t
+bootfb_serve(mach_msg_header_t *in, mach_msg_header_t *out)
+{
+	if (in->msgh_id == MACH_NOTIFY_NO_SENDERS &&
+	    urmach_notification_from_kernel(in)) {
+		if (MACH_PORT_VALID(session) && in->msgh_local_port == session)
+			end_session("its last send right went");
+		((mig_reply_error_t *)out)->RetCode = MIG_NO_REPLY;
+		((mig_reply_error_t *)out)->Head.msgh_size =
+			sizeof(mig_reply_error_t);
+		return TRUE;
+	}
+	sender = urmach_msg_sender(in);
+	return display_server(in, out);
+}
+
 const struct chora_module_ops bootfb_chora_ops = {
-	.name	= "bootfb",
-	.attach	= bootfb_attach,
+	.name		= "bootfb",
+	.attach		= bootfb_attach,
+	.serve		= bootfb_serve,
+	.serve_max	= display_S_display_subsystem_MAX_MESSAGE,
 };
