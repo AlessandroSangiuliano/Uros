@@ -5,9 +5,10 @@ Option: -DOSFMK_BUILD_GPU_SERVER=ON
 Screen: --entry=74
 Screen: --wait-for=gpu_test: 3 of 3 arms passed
 Screen: --expect=gpu_test: this line is on VT 1, which the screen shows (#970)
+Screen: --absent=gpu_test: this line is on the log's surface, which the screen does not show once VT 1 is on it (#970)
 Screen: --budget=300
-Expect: fbcons-readback: 1 of 1 expected texts are NOT ON THE SCREEN:
 Premise: gpu_test: this line is on VT 1, which the screen shows
+Expect: fbcons-readback: 1 of 1 expected texts are NOT ON THE SCREEN:
 
 diff --git a/uros/src/servers/gpu_server/modules/display.c b/uros/src/servers/gpu_server/modules/display.c
 index a1970e3ae..1316884a8 100644
