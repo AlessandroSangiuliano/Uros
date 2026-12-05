@@ -1,0 +1,21 @@
+Kind: ablation
+Issue: #970
+Takes out: driver_map_lent()'s question to the host -- a port that is no memory entry, lent as the buffer, goes to vm_map(), which takes it for a pager's and waits for ever on bootfb's control thread: display_test's [10] never comes back, and the run stops gaining lines
+Run: --entry 73 300 -smp 4
+Expect: still waiting for: display_test: 
+Premise: display_test: \[9\] the session's send right given back
+
+diff --git a/uros/src/lib/libdriver/libdriver.c b/uros/src/lib/libdriver/libdriver.c
+index 0f4428d34..f6567da22 100644
+--- a/uros/src/lib/libdriver/libdriver.c
++++ b/uros/src/lib/libdriver/libdriver.c
+@@ -601,7 +601,8 @@ driver_map_lent(struct driver *d, mach_port_t entry, vm_size_t size,
+ 	vm_size_t	names = 0;
+ 	kern_return_t	kr;
+ 
+-	kr = urmach_memory_entry_size(mach_host_self(), entry, &names);
++	kr = KERN_SUCCESS;	/* 970-lent-port-unchecked */
++	names = size;
+ 	if (kr != KERN_SUCCESS || names < size) {
+ 		driver_log(d, "refused what a client lent: %s", kr != KERN_SUCCESS
+ 			   ? "no memory entry" : "an entry shorter than asked");

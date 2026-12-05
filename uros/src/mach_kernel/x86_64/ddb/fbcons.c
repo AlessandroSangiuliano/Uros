@@ -394,10 +394,23 @@ void fbcons_way_down(void)
 	fbcons_repaint();
 }
 
+/*
+ * ⚠️ AND NO WAIT FOR THE DRAWS IN FLIGHT (#970).  DDB gives the console back
+ * before it lets the other processors go (ddb_enter: cons_ddb_session(0), then
+ * ddb_release_others()), and one its NMI parked inside draw_cell(), between
+ * the two counts, keeps fb_drawing above zero until it runs again -- as does
+ * this processor, when the breakpoint DDB stopped at was inside draw_cell():
+ * fbcons_stop_drawing()'s wait would never end, and the machine would hang
+ * leaving the debugger.  The flag goes up and nothing waits: a glyph a parked
+ * processor had begun may land on the task's screen when it runs on, the
+ * trade the way down makes for a panic.
+ */
 void fbcons_ddb_left(void)
 {
-	if (fb_held && !fb_given)
-		fbcons_stop_drawing();
+	if (fb_held && !fb_given) {
+		fb_given = 1;
+		__asm__ volatile("mfence" : : : "memory");
+	}
 }
 
 static void fbcons_newline(void)

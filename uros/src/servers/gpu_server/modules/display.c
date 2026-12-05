@@ -385,6 +385,36 @@ lend(struct display_priv *p, mach_port_t *entry)
 }
 
 /*
+ * #970: an attach that failed after its bind lets the session go, so that the
+ * driver's display is free again: a session gpu_server kept and never used
+ * would have the driver refuse every later bind for as long as gpu_server
+ * lives.  ⚠️ Not the entry's right after a send that failed: whether the send
+ * left it here is not said, and a name the dispatch thread may have been given
+ * since is not this module's to deallocate.
+ */
+static int
+attach_failed(struct display_priv *p)
+{
+	if (MACH_PORT_VALID(p->session))
+		(void)mach_port_deallocate(mach_task_self(), p->session);
+	p->session = MACH_PORT_NULL;
+	return -1;
+}
+
+/*
+ * #970: a geometry gpu_server can draw in: 32-bit pixels, room for a cell,
+ * rows of the width at least, and a buffer that holds them all -- the driver's
+ * word, which sizes the buffer and every row render() writes.
+ */
+static int
+geometry_drawable(const struct display_geometry *g)
+{
+	return g->bpp == 32 && g->width >= FONT_W && g->height >= FONT_H &&
+	       g->width <= 0x40000000u / 4 && g->stride >= g->width * 4 &&
+	       (uint64_t)g->stride * g->height <= g->buffer_size;
+}
+
+/*
  * A session on the display's driver: its control port, a capability for the
  * device, the bind, the buffer lent, and the kernel's word when the driver's
  * port dies (#970).  The buffer is made the first time and lent as it is after;
@@ -424,19 +454,23 @@ open_session(struct display_priv *p)
 		(void)thread_switch(MACH_PORT_NULL, SWITCH_OPTION_WAIT,
 				    DRIVER_STEP_MS);
 	}
-	if (kr != KERN_SUCCESS || g.bpp != 32 || g.width < FONT_W ||
-	    g.height < FONT_H) {
-		printf("gpu_server: display: no session on %s: 0x%x, %ux%ux%u "
-		       "(#970)\n", p->driver[0] ? p->driver : "its driver", kr,
-		       g.width, g.height, g.bpp);
+	if (kr != KERN_SUCCESS) {
+		printf("gpu_server: display: no session on %s: 0x%x (#970)\n",
+		       p->driver[0] ? p->driver : "its driver", kr);
 		return -1;
+	}
+	if (!geometry_drawable(&g)) {
+		printf("gpu_server: display: no session on %s: %ux%ux%u, rows "
+		       "of %u, a buffer of %u (#970)\n", p->driver, g.width,
+		       g.height, g.bpp, g.stride, g.buffer_size);
+		return attach_failed(p);
 	}
 	if (p->shadow != NULL && memcmp(&g, &p->g, sizeof(g)) != 0) {
 		printf("gpu_server: display: %s answers %ux%ux%u, and the "
 		       "screen was %ux%ux%u: not drawn on (#970)\n", p->driver,
 		       g.width, g.height, g.bpp, p->g.width, p->g.height,
 		       p->g.bpp);
-		return -1;
+		return attach_failed(p);
 	}
 	p->g = g;
 
@@ -447,7 +481,7 @@ open_session(struct display_priv *p)
 		if (kr != KERN_SUCCESS) {
 			printf("gpu_server: display: no buffer to lend: 0x%x\n",
 			       kr);
-			return -1;
+			return attach_failed(p);
 		}
 		p->shadow = (uint8_t *)a;
 	}
@@ -457,7 +491,7 @@ open_session(struct display_priv *p)
 	if (kr != KERN_SUCCESS) {
 		printf("gpu_server: display: no buffer lent to %s: 0x%x\n",
 		       p->driver, kr);
-		return -1;
+		return attach_failed(p);
 	}
 
 	/* #970: word when the driver dies, so that a new one is drawn on. */
@@ -499,7 +533,7 @@ display_attach(void *priv)
 		if (kr != KERN_SUCCESS) {
 			printf("gpu_server: display: no room for surface %u's "
 			       "cells: 0x%x\n", i, kr);
-			return -1;
+			return attach_failed(p);
 		}
 		p->surf[i].cells = (unsigned char *)a;
 		p->surf[i].hist = (unsigned char *)a +
