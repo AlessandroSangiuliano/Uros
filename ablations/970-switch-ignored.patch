@@ -3,7 +3,7 @@ Issue: #970
 Takes out: the display module's surface switch -- text_set_active answers and the screen stays on the log's surface, so VT 1's line is never on it
 Option: -DOSFMK_BUILD_GPU_SERVER=ON
 Screen: --entry=74
-Screen: --wait-for=gpu_test: 4 of 4 arms passed
+Screen: --wait-for=gpu_test: 5 of 5 arms passed
 Screen: --expect=gpu_test: this line is on VT 1, which the screen shows (#970)
 Screen: --absent=gpu_test: this line is on the log's surface, which the screen does not show once VT 1 is on it (#970)
 Screen: --budget=300
