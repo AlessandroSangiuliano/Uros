@@ -93,6 +93,21 @@ static void	cons_wire_byte(char c);
 static int	cons_port_given_away;
 
 /*
+ * #499: the hand-overs said so far -- COM1's to its driver (#497), the
+ * framebuffer's to the task that maps it -- for the line each of them says,
+ * which names where this kernel's output goes after it.  Set under printf_lock
+ * with that line, which comes before the hand-over itself, so a line said after
+ * the other's never names the output that one gave away; cleared when the
+ * output comes back.  The way down takes both back and says neither, and
+ * leaves these alone.
+ */
+static int	cons_port_said_given;
+static int	cons_fb_said_given;
+
+/* #499: whether a UART answers at COM1, as the boot asked: 1, 0, or -1 unasked. */
+static int	cons_uart_answered = -1;
+
+/*
  * #599: LCR as the console had it when it let the port go, bit 7 clear; put
  * back when the port comes back, so the console never writes THR into a
  * divisor latch the driver -- or a sequence stopped half-way -- left open.
@@ -988,15 +1003,33 @@ void cons_flush(void)
  * gets from the kernel, and it says why: so it is said and flushed -- the drain
  * draws it -- before fbcons_hand_over() raises the flag, as COM1's handover
  * says itself on the wire before it goes quiet.
+ *
+ * ⚠️ AND WHERE TO READ THE KERNEL FROM THEN ON, AS IT IS.  COM1 only while its
+ * hand-over has not been said and a UART answers there: the first version named
+ * COM1 always, and omen, which has none -- nor have pavillion and OMEGA (#670)
+ * -- said it on the screen it was giving away.  In the char build fb_test lets
+ * the screen go before char_server takes COM1, so the lists as they are never
+ * show the other ends; a VT server holding both (#501) will.
  */
 void cons_fb_release(unsigned long task)
 {
+	const char *goes;
+
 	if (!fbcons_present())
 		return;
 	simple_lock(&printf_lock);
+	cons_fb_said_given = 1;
+	if (cons_port_said_given)
+		goes = "klog alone, COM1 being its driver's";
+	else if (cons_uart_answered == 0)
+		goes = "klog alone, no UART answering at COM1";
+	else if (cons_uart_answered < 0)
+		goes = "klog, and to COM1 if a UART answers there";
+	else
+		goes = "COM1 and klog";
 	cons_printf("UrMach x86-64: console: the framebuffer is handed to task "
 		    "0x%lx; this kernel draws on it no longer, and its output "
-		    "goes on to COM1 and klog (#499)\n", task);
+		    "goes on to %s (#499)\n", task, goes);
 	simple_unlock(&printf_lock);
 	cons_flush();
 	fbcons_hand_over();
@@ -1008,6 +1041,7 @@ void cons_fb_reclaim(unsigned long task)
 		return;
 	fbcons_take_back();
 	simple_lock(&printf_lock);
+	cons_fb_said_given = 0;
 	cons_printf("UrMach x86-64: console: the framebuffer is this kernel's "
 		    "again, task 0x%lx having let it go (#499)\n", task);
 	simple_unlock(&printf_lock);
@@ -1047,10 +1081,19 @@ unsigned int cons_port_release(void)
 	 * the window the lock holds is not the whole ring, as the note under it
 	 * asks.
 	 */
+	/*
+	 * #499: the screen only while fbcons draws on it and no task has been
+	 * handed it -- the line named the framebuffer in every boot, with -f or
+	 * without it, and whoever held it.
+	 */
 	simple_lock(&printf_lock);
+	cons_port_said_given = 1;
 	cons_printf("UrMach x86-64: console: COM1 handed over to its driver; "
-		    "this kernel's output goes to klog and the framebuffer "
-		    "from here (#497)\n");
+		    "this kernel's output goes to %s from here (#497)\n",
+		    !fbcons_present() ? "klog alone" :
+		    cons_fb_said_given ? "klog alone, the framebuffer being "
+					 "a task's" :
+		    "klog and the framebuffer");
 	simple_unlock(&printf_lock);
 
 	cons_flush();
@@ -1143,6 +1186,7 @@ void cons_port_reclaim(void)
 		outb(COM1 + UART_LCR, cons_port_lcr);
 	cons_port_given_away = 0;
 	cons_port_taken_back = 0;
+	cons_port_said_given = 0;	/* #499: for the framebuffer's line */
 	hw_lock_unlock(&cons_tx_lock);
 }
 
@@ -1515,7 +1559,8 @@ int cons_getc(void)
  *
  * ⚠️ At boot, before the port can be handed over (#497): the scratch register
  * is outside the window a driver claims (device_md_io_window()), and nothing
- * else here ever writes it, so this takes no lock.
+ * else here ever writes it, so this takes no lock.  The answer is kept for the
+ * framebuffer's hand-over line (#499).
  */
 int cons_uart_present(uint8_t *wrote, uint8_t *read)
 {
@@ -1529,9 +1574,11 @@ int cons_uart_present(uint8_t *wrote, uint8_t *read)
 		if (got != patterns[i]) {
 			*wrote = patterns[i];
 			*read = got;
+			cons_uart_answered = 0;
 			return 0;
 		}
 	}
+	cons_uart_answered = 1;
 	return 1;
 }
 

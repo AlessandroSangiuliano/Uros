@@ -14,13 +14,13 @@ Note: the boots are under KVM, asked of the merge test with -a kvm, as 765's are
 Premise: none -- the pause is fixed, but another processor's line must land in it, and the fixed tree, which holds the lock across it, keeps every such line out: no line of a fixed boot can show the window met
 
 diff --git a/uros/src/mach_kernel/x86_64/ddb/cons.c b/uros/src/mach_kernel/x86_64/ddb/cons.c
-index c75f335a..5085d24b 100644
+index faebbe213..421957a08 100644
 --- a/uros/src/mach_kernel/x86_64/ddb/cons.c
 +++ b/uros/src/mach_kernel/x86_64/ddb/cons.c
-@@ -985,7 +985,14 @@ unsigned int cons_port_release(void)
- 	 * asks.
+@@ -1087,7 +1087,14 @@ unsigned int cons_port_release(void)
  	 */
  	simple_lock(&printf_lock);
+ 	cons_port_said_given = 1;
 -	cons_printf("UrMach x86-64: console: COM1 handed over to its driver; "
 +	cons_printf("UrMach x86-64: console: COM1 handed over to its ");
 +	{	/* 775-widen: the line is open for a long moment, mid-phrase */
@@ -30,6 +30,6 @@ index c75f335a..5085d24b 100644
 +			cpu_pause();
 +	}
 +	cons_printf("driver; "
- 		    "this kernel's output goes to klog and the framebuffer "
- 		    "from here (#497)\n");
- 	simple_unlock(&printf_lock);
+ 		    "this kernel's output goes to %s from here (#497)\n",
+ 		    !fbcons_present() ? "klog alone" :
+ 		    cons_fb_said_given ? "klog alone, the framebuffer being "
