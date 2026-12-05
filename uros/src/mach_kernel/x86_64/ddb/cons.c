@@ -1007,8 +1007,9 @@ void cons_flush(void)
  * ⚠️ AND WHERE TO READ THE KERNEL FROM THEN ON, AS IT IS.  COM1 only while its
  * hand-over has not been said and a UART answers there: the first version named
  * COM1 always, and omen, which has none -- nor have pavillion and OMEGA (#670)
- * -- said it on the screen it was giving away, as did every boot of the char
- * build, whose driver holds the port by then.
+ * -- said it on the screen it was giving away.  In the char build fb_test lets
+ * the screen go before char_server takes COM1, so the lists as they are never
+ * show the other ends; a VT server holding both (#501) will.
  */
 void cons_fb_release(unsigned long task)
 {
