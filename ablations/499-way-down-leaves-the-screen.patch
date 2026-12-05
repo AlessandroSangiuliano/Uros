@@ -9,7 +9,7 @@ Expect: fbcons-readback: 1 of 1 expected texts are NOT ON THE SCREEN:
 Premise: panic\(cpu [0-9]+\): Debugger\("Debugger"\): the debugger is present but was not asked for
 
 diff --git a/uros/src/mach_kernel/x86_64/ddb/fbcons.c b/uros/src/mach_kernel/x86_64/ddb/fbcons.c
-index dbc19c778..ad0be2974 100644
+index 80064fb6d..8f9fec4d1 100644
 --- a/uros/src/mach_kernel/x86_64/ddb/fbcons.c
 +++ b/uros/src/mach_kernel/x86_64/ddb/fbcons.c
 @@ -388,10 +388,7 @@ void fbcons_take_back(void)
@@ -23,4 +23,4 @@ index dbc19c778..ad0be2974 100644
 +	return;		/* 499-way-down-leaves-the-screen */
  }
  
- void fbcons_ddb_left(void)
+ /*
