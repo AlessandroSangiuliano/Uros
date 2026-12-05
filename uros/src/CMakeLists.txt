@@ -642,6 +642,14 @@ if(OSFMK_BUILD_KERNEL AND NOT UROS_USERLAND_ARCH_OK AND OSFMK_BUILD_CHAR_SERVER)
   add_subdirectory(tests/input_test)
 endif()
 
+# gpu_server on x86-64 (#499).  Its client crossed long before it: libgpu_console
+# is above the gate, and char_server links it.  The server links libmodload,
+# libdl, libpthreads, libmach, libnetname and libcap, every one of them above
+# the gate too, so only this file held it back.
+if(OSFMK_BUILD_KERNEL AND NOT UROS_USERLAND_ARCH_OK AND OSFMK_BUILD_GPU_SERVER)
+  add_subdirectory(servers/gpu_server)
+endif()
+
 # proc_server and the program that exercises it (#496).  The server links
 # libmach and libpthreads, with no C library under it, and it stands ahead of
 # the musl programs below because every one of those registers with it.
