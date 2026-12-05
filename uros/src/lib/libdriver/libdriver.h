@@ -68,6 +68,9 @@ struct driver {
 	int		irq_message;		/* 1: a message; 0: the INTx line */
 	void	      (*irq_handler)(struct driver *, void *);
 	void	       *irq_arg;
+
+	/* #970: the ports chora's control thread serves; NULL until it does */
+	mach_port_t	serve_set;
 };
 
 /*
@@ -204,5 +207,52 @@ enum driver_dma_verdict {
 enum driver_dma_verdict	driver_dma_verdict(
 				const struct driver_dma_faults *before,
 				const struct driver_dma_faults *after);
+
+/*
+ * #970: the module's own clients.
+ *
+ * chora serves its control port, MODULE@BB:DD.F, on its first thread: its own
+ * routines (chora.defs) first, then the module's, through the module's serve()
+ * (chora_module.h).  Every request comes with its sender's identity in its
+ * trailer, which urmach_msg_sender() reads (<mach/urmach_identity.h>).  These
+ * are what a module needs to give a client something of its own: a port served
+ * beside the control port, word when the client lets it go, the memory the
+ * client lends, and a check of the capability it shows.
+ */
+
+/*
+ * Serve `port', a receive right of the module's, on the control thread: its
+ * requests reach serve() as the control port's do.  The right stays the
+ * module's, and destroying it takes it out.  KERN_FAILURE before chora
+ * serves anything.
+ */
+kern_return_t	driver_serve_port(struct driver *d, mach_port_t port);
+
+/*
+ * Be told, on `port' itself, when the last send right to it goes: a
+ * MACH_NOTIFY_NO_SENDERS message that reaches serve(), where notify_server()
+ * takes it.  Asked before the first send right is made, it cannot fire early.
+ */
+kern_return_t	driver_watch_senders(struct driver *d, mach_port_t port);
+
+/*
+ * Map, read-only and anywhere in this task, the first `size' bytes of memory a
+ * client lent through a memory entry (#911).  The caller keeps the entry's
+ * right, and deallocates it when done with it.
+ */
+kern_return_t	driver_map_lent(struct driver *d, mach_port_t entry,
+				vm_size_t size, const volatile void **va);
+void		driver_unmap_lent(struct driver *d, const volatile void *va,
+				  vm_size_t size);
+
+/*
+ * Whether `sender', a request's sender as urmach_msg_sender() reads it, holds
+ * `cap' for `op' on this device: a capability of `type' whose resource is the
+ * device's bdf, issued to that task (#747).  KERN_SUCCESS or the refusal.
+ */
+kern_return_t	driver_client_holds(const struct driver *d,
+				    const struct uros_cap *cap,
+				    uint64_t sender, uint32_t type,
+				    uint64_t op);
 
 #endif /* _LIBDRIVER_H_ */
