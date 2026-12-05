@@ -11,6 +11,12 @@
 # of those lines in x86_64/boot/boot_c.c could stand in the log of a boot the
 # harness called PASSED.  They say WRONG now, and this keeps it so.
 #
+# The user-space tests had words of their own too: for a question the machine
+# could not pose, DID NOT RUN, NOT APPLICABLE, SKIPPED and NOT DECIDED, which
+# run-x86_64.sh did not count as it counts NOT ASKED (#563); and for a failure,
+# capitals beside the verdict -- 109 strings in uros/src/tests at ad4202b3.
+# They say NOT ASKED or WRONG now, and their files are checked as well.
+#
 # The rule, for every string in the files it is given, read as the compiler
 # reads it -- adjacent literals, across lines, are one string:
 #
@@ -32,8 +38,9 @@
 # with the line; so does a name this list does not know yet, which goes in the
 # list.
 #
-# Usage: self-test-words.py [FILE...]   (default: the kernel's self-tests,
-#        x86_64/boot/boot_c.c and every *_test.c and *_bench.c of the kernel)
+# Usage: self-test-words.py [FILE...]   (default: the self-tests,
+#        x86_64/boot/boot_c.c, every *_test.c and *_bench.c of the kernel,
+#        and every C file of uros/src/tests)
 # Exit:  0 when every string keeps the rule, 1 with each that does not, 2 when
 #        a file cannot be read.
 
@@ -43,10 +50,12 @@ import re
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-# The kernel's self-tests: the boot's own, and every test and bench beside it.
+# The kernel's self-tests: the boot's own, and every test and bench beside it;
+# and the user-space tests, every file of them.
 DEFAULT = ["uros/src/mach_kernel/x86_64/boot/boot_c.c",
            "uros/src/mach_kernel/**/*_test.c",
-           "uros/src/mach_kernel/**/*_bench.c"]
+           "uros/src/mach_kernel/**/*_bench.c",
+           "uros/src/tests/**/*.c"]
 
 NAMES = set("""
 ACPI AHCI AMD APIC AST ATA AVX BAR BIOS BSP CET CGA CPU CPUID CSTAR DMA DMAR
