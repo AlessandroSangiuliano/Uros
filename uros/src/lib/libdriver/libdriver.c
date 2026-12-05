@@ -27,6 +27,7 @@
 #include <device/device.h>		/* device_open(), the check (#964) */
 #include <mach/mach_interface.h>	/* urmach_task_set_name() */
 #include <mach/message.h>
+#include <mach/mach_traps.h>		/* urmach_cap_verify() (#970) */
 #include <mach/thread_switch.h>
 #include <mach_init.h>			/* name_server_port */
 #include <servers/netname.h>
@@ -537,4 +538,66 @@ driver_dma_verdict(const struct driver_dma_faults *before,
 	if (after->lost != before->lost)
 		return DRIVER_DMA_UNKNOWN;
 	return DRIVER_DMA_NOT_REFUSED;
+}
+
+/*
+ * #970: the module's own clients -- see libdriver.h.
+ */
+kern_return_t
+driver_serve_port(struct driver *d, mach_port_t port)
+{
+	if (!MACH_PORT_VALID(d->serve_set))
+		return KERN_FAILURE;
+	return mach_port_move_member(mach_task_self(), port, d->serve_set);
+}
+
+kern_return_t
+driver_watch_senders(struct driver *d, mach_port_t port)
+{
+	mach_port_t	prev = MACH_PORT_NULL;
+	kern_return_t	kr;
+
+	(void)d;
+	/* sync 1: not before a send right has been made, then at the last */
+	kr = mach_port_request_notification(mach_task_self(), port,
+					    MACH_NOTIFY_NO_SENDERS, 1, port,
+					    MACH_MSG_TYPE_MAKE_SEND_ONCE,
+					    &prev);
+	if (kr == KERN_SUCCESS && MACH_PORT_VALID(prev))
+		(void)mach_port_deallocate(mach_task_self(), prev);
+	return kr;
+}
+
+kern_return_t
+driver_map_lent(struct driver *d, mach_port_t entry, vm_size_t size,
+		const volatile void **va)
+{
+	vm_address_t	addr = 0;
+	kern_return_t	kr;
+
+	(void)d;
+	kr = vm_map(mach_task_self(), &addr, size, 0, TRUE, entry, 0, FALSE,
+		    VM_PROT_READ, VM_PROT_READ, VM_INHERIT_NONE);
+	if (kr == KERN_SUCCESS)
+		*va = (const volatile void *)addr;
+	return kr;
+}
+
+void
+driver_unmap_lent(struct driver *d, const volatile void *va, vm_size_t size)
+{
+	kern_return_t	kr;
+
+	kr = vm_deallocate(mach_task_self(), (vm_address_t)(uintptr_t)va,
+			   size);
+	if (kr != KERN_SUCCESS)
+		driver_log(d, "the memory a client lent stays mapped: 0x%x", kr);
+}
+
+kern_return_t
+driver_client_holds(const struct driver *d, const struct uros_cap *cap,
+		    uint64_t sender, uint32_t type, uint64_t op)
+{
+	return urmach_cap_verify(cap, sender, type, (uint32_t)op,
+				 (uint64_t)d->bdf);
 }
