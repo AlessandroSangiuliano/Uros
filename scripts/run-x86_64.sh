@@ -1444,6 +1444,26 @@ while :; do
 	esac
 done
 
+# 🔴 AN ENTRY GRUB.CFG HAS, OR NO RUN (#1098).
+#
+# make-disk-x86_64.sh writes the entry into entry.cfg as GRUB's default, and
+# GRUB, given a default that names no entry, boots the first -- entry 0, the
+# kernel and boot_probe alone, which passes.  `--entry 73' in a tree whose
+# grub.cfg ended at 72 came out "passed: reached the end, nothing
+# unexplained", a run of an entry that was never booted.  Asked before
+# anything is built, from the grub.cfg of this tree, which is the one the disk
+# is given; a refusal, 2, as a command line this script cannot use is.
+GRUB_ENTRIES=$(grep -c '^menuentry' "$REPO/uros/src/mach_kernel/x86_64/boot/grub.cfg")
+case "${UROS_X86_64_BOOT_ENTRY:-0}" in
+''|*[!0-9]*)
+	echo "run-x86_64: entry '${UROS_X86_64_BOOT_ENTRY}' is not a number: refused (#1098)" >&2
+	exit 2 ;;
+esac
+if [ "${UROS_X86_64_BOOT_ENTRY:-0}" -ge "$GRUB_ENTRIES" ]; then
+	echo "run-x86_64: entry ${UROS_X86_64_BOOT_ENTRY} is not in this tree's grub.cfg, which has $GRUB_ENTRIES entries, 0 to $((GRUB_ENTRIES - 1)): refused, since GRUB would boot entry 0 in its place (#1098)" >&2
+	exit 2
+fi
+
 # ── The seconds are a BACKSTOP, not the instrument (#408) ──────────────────
 #
 # This used to be `timeout $SECS qemu ...', so how long the caller guessed

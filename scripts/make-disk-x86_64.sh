@@ -254,6 +254,20 @@ truncate -s $(( PART_SECTS * SECT )) "$PART_IMG"
 mke2fs -t ext2 -q -F -b 4096 -I 256 -r 1 -L "$PART_LABEL" -O filetype \
 	"$PART_IMG"
 
+# #1098: a default this grub.cfg has.  GRUB boots the first entry for one that
+# names none, and the disk would boot another entry than the one asked for --
+# entry 0, which passes.  run-x86_64.sh refuses before building; this is the
+# place the number becomes GRUB's, and it refuses too.
+GRUB_ENTRIES=$(grep -c '^menuentry' "$GRUB_CFG")
+case "$BOOT_ENTRY" in
+''|*[!0-9]*)
+	echo "make-disk-x86_64: entry '$BOOT_ENTRY' is not a number: no disk written (#1098)" >&2
+	exit 2 ;;
+esac
+if [ "$BOOT_ENTRY" -ge "$GRUB_ENTRIES" ]; then
+	echo "make-disk-x86_64: entry $BOOT_ENTRY is not in $GRUB_CFG, which has $GRUB_ENTRIES entries, 0 to $((GRUB_ENTRIES - 1)): no disk written (#1098)" >&2
+	exit 2
+fi
 echo "set default=$BOOT_ENTRY" > "$WORK/entry.cfg"
 
 {
