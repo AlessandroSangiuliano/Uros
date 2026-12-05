@@ -2,7 +2,7 @@ Kind: ablation
 Issue: #904
 Takes out: the dup2() of a pipe's write end onto the stdout of the command before it -- the writer of "/musl_test pipe-out | /musl_test pipe-count" writes its 200 lines on the terminal, and the reader, whose pipe nobody writes, reads none of them to end of file
 Script: scripts/ush-x86_64.py
-Expect: ush-x86_64: \| musl_test \(pipe-count\): 0 bytes of 7400
+Expect: ush-x86_64: \| musl_test \(pipe-count\): WRONG -- 0 bytes of 7400
 
 diff --git a/uros/src/cmds/ush/ush.c b/uros/src/cmds/ush/ush.c
 index 7f64e84c..80536aaa 100644
