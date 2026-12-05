@@ -48,6 +48,13 @@
 void fbcons_remember(const struct mb2_framebuffer *fb);
 
 /*
+ * What the loader said, for device_framebuffer() (#499): a copy of the record
+ * fbcons_remember() kept, and whether it is a framebuffer at all -- direct RGB,
+ * with pixels in it (mb2_framebuffer()'s `present').
+ */
+int fbcons_loader_framebuffer(struct mb2_framebuffer *out);
+
+/*
  * Map the framebuffer and clear the screen.  A no-op when the loader gave us
  * none, or gave us one this cannot draw into -- and it says which, once,
  * because a boot that drew nothing because there was nothing to draw on and a

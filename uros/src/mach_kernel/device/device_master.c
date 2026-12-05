@@ -5724,3 +5724,88 @@ ds_master_device_driver_port(
 	*driver_port = ipc_port_make_send(driver_device_port);
 	return KERN_SUCCESS;
 }
+
+/*
+ * device_framebuffer — the framebuffer the loader lit, inside a device the
+ * caller has claimed (#499).
+ *
+ * 🔑 THE ANSWER IS A REGION AND AN OFFSET, NOT AN ADDRESS.  The framebuffer
+ * the loader lit lies in a region of the display device, on QEMU's VGA as on
+ * a GPU's aperture, and the kernel measured that device's regions when the
+ * caller claimed it.  So the caller is told which region holds it and where
+ * in it, maps the region with device_region_map(), and draws at the offset:
+ * the same authority as any other region of its device, and no argument here
+ * that could name somebody else's memory.
+ *
+ * ⚠️ WHOLLY INSIDE, OR NOT IN THIS DEVICE.  A framebuffer that ran past the
+ * end of the region it starts in would be drawn partly into memory the
+ * mapping does not cover, so the scanlines it has must fit, pitch times
+ * height, before the region is named.  One that starts in no region of the
+ * device is answered published but not in it, and the caller knows to look
+ * at another display device.
+ */
+kern_return_t
+ds_master_device_framebuffer(
+	ipc_port_t		master_port,
+	natural_t		bdf,
+	device_framebuffer_t	*out)
+{
+	struct device_md_framebuffer	md;
+	task_t				me = current_task();
+	kern_return_t			kr;
+	unsigned			i, n, r;
+	uint64_t			fb_end;
+
+	kr = check_driver_port(master_port);
+	if (kr != KERN_SUCCESS)
+		return kr;
+
+	bzero((char *)out, sizeof(*out));
+
+	urmach_rcu_read_lock();
+	n = device_nclaims;
+	for (i = 0; i < n; i++)
+		if (device_claim[i].bdf == bdf)
+			break;
+	if (i == n || device_claim[i].task != me) {
+		urmach_rcu_read_unlock();
+		printf("device_framebuffer: %u:%u.%u is not this task's\n",
+		       (unsigned)(bdf >> 8), (unsigned)((bdf >> 3) & 0x1F),
+		       (unsigned)(bdf & 0x7));
+		return KERN_NO_ACCESS;
+	}
+
+	if (!device_md_framebuffer(&md)) {
+		urmach_rcu_read_unlock();
+		return KERN_SUCCESS;		/* flags 0: none published */
+	}
+
+	out->flags      = DEVICE_FB_PUBLISHED;
+	out->width      = md.width;
+	out->height     = md.height;
+	out->pitch      = md.pitch;
+	out->bpp        = md.bpp;
+	out->red_pos    = md.red_pos;
+	out->red_size   = md.red_size;
+	out->green_pos  = md.green_pos;
+	out->green_size = md.green_size;
+	out->blue_pos   = md.blue_pos;
+	out->blue_size  = md.blue_size;
+
+	fb_end = md.addr + (uint64_t)md.pitch * md.height;
+	for (r = 0; r < device_claim[i].nregions; r++) {
+		uint64_t base = device_claim[i].region[r].base;
+		uint64_t size = device_claim[i].region[r].size;
+
+		if (device_claim[i].region[r].is_io)
+			continue;
+		if (md.addr >= base && fb_end <= base + size) {
+			out->flags  |= DEVICE_FB_IN_DEVICE;
+			out->region  = r;
+			out->offset  = md.addr - base;
+			break;
+		}
+	}
+	urmach_rcu_read_unlock();
+	return KERN_SUCCESS;
+}

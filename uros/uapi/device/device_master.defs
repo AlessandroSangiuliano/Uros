@@ -63,6 +63,15 @@ type dma_region_id_t = unsigned64 ctype: cap_u64_t;
 
 import <mach/cap_types.h>;
 
+/*
+ * #499: the framebuffer the loader lit, as device_framebuffer() answers it:
+ * forty bytes of fixed-width fields, <device/framebuffer.h>.  Five unsigned64
+ * words and not ten unsigned32 ones, because the C struct holds a uint64_t and
+ * is 8-aligned, and the element type carries the alignment (#553).
+ */
+type device_framebuffer_t = struct[5] of unsigned64;
+import <device/framebuffer.h>;
+
 serverprefix	ds_master_;
 
 /*
@@ -948,4 +957,24 @@ routine device_dma_reach(
 routine device_driver_port(
 		master_port	: mach_port_t;
 	out	driver_port	: mach_port_t
+	);
+
+/*
+ * #499: the framebuffer the loader lit, if it lies in a device the caller has
+ * claimed.  The answer says whether the kernel has one to publish at all,
+ * whether it is inside one of `bdf''s regions, which region and at what offset,
+ * and its geometry and colour layout (<device/framebuffer.h>).  The caller maps
+ * that region with device_region_map(); nothing here is a physical address.
+ *
+ * KERN_SUCCESS with flags 0 where the kernel publishes none: a machine without a
+ * framebuffer, a loader that gave text mode, or a target that does not publish
+ * one.  KERN_NO_ACCESS for a device that is not the caller's.  On the driver's
+ * port, bound to the caller's claim like device_region_map().
+ *
+ * ⚠️ IN THE TAIL OF THIS FILE: MIG numbers a subsystem's routines by position.
+ */
+routine device_framebuffer(
+		master_port	: mach_port_t;
+	in	bdf		: natural_t;
+	out	fb		: device_framebuffer_t
 	);

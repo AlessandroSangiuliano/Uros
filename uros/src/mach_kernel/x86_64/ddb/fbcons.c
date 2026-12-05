@@ -148,6 +148,12 @@ void fbcons_remember(const struct mb2_framebuffer *fb)
 	fbcons_fb = *fb;
 }
 
+int fbcons_loader_framebuffer(struct mb2_framebuffer *out)
+{
+	*out = fbcons_fb;
+	return fbcons_fb.present;
+}
+
 int fbcons_present(void)
 {
 	return fb_ready;

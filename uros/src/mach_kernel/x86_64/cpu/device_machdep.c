@@ -35,6 +35,7 @@
 #include <cpu/smp.h>		/* #659: the boot processor's apic id */
 #include <cpu/regs.h>	/* inb/outl and the other widths */
 #include <ddb/ddb.h>	/* whether a debugger was asked for */
+#include <ddb/fbcons.h>	/* #499: the framebuffer the loader lit */
 #include <ddb/cons.h>	/* #497: who owns COM1 */
 #include <time/pmtimer.h>	/* #508: a ruler is not lent */
 #include <sync/atomic.h>	/* #538: atomic_add32 / atomic_swap32 */
@@ -181,6 +182,31 @@ device_md_io_set_divisor(unsigned int base, unsigned int divisor,
 	*readback = cons_set_divisor(divisor);
 	printf("cons: COM1 divisor 0x%04x written, 0x%04x read back (#599)\n",
 	       divisor, *readback);
+	return 1;
+}
+
+/*
+ * #499: the framebuffer the loader lit, which fbcons has kept since the boot
+ * read it (fbcons_remember(), #568) -- whether or not fbcons could draw on it.
+ */
+int
+device_md_framebuffer(struct device_md_framebuffer *fb)
+{
+	struct mb2_framebuffer lf;
+
+	if (!fbcons_loader_framebuffer(&lf))
+		return 0;
+	fb->addr       = lf.addr;
+	fb->pitch      = lf.pitch;
+	fb->width      = lf.width;
+	fb->height     = lf.height;
+	fb->bpp        = lf.bpp;
+	fb->red_pos    = lf.red_pos;
+	fb->red_size   = lf.red_size;
+	fb->green_pos  = lf.green_pos;
+	fb->green_size = lf.green_size;
+	fb->blue_pos   = lf.blue_pos;
+	fb->blue_size  = lf.blue_size;
 	return 1;
 }
 
