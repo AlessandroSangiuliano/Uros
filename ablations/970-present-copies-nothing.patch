@@ -2,7 +2,7 @@ Kind: ablation
 Issue: #970
 Takes out: display_S_present()'s copy -- it answers success and copies nothing, so the screen keeps bootfb's own line and never shows the one the client drew
 Screen: --entry=73
-Screen: --wait-for=display_test: 9 of 9 arms passed
+Screen: --wait-for=display_test: 10 of 10 arms passed
 Screen: --expect=display_test: drawn through bootfb@00:02.0's session on its 1280x800x32 display (#970)
 Screen: --budget=300
 Expect: fbcons-readback: 1 of 1 expected texts are NOT ON THE SCREEN:
