@@ -212,7 +212,7 @@ measure_page_copy(void)
 	kr = vm_allocate(mach_task_self(), &scratch, 2 * vm_page_size, TRUE);
 	if (kr != KERN_SUCCESS) {
 		printf("cow_test: [4] no scratch for the copy baseline (%d)"
-		       " — the cost is not reported\n", kr);
+		       " — WRONG, the cost is not reported\n", kr);
 		return 0;
 	}
 
@@ -830,6 +830,7 @@ entry_shares(void)
 		printf("cow_test: [9] an entry mapped again read %d of 3 pages "
 		       "the first mapping wrote, the two %s each other's writes, "
 		       "and the pages %s the first mapping — WRONG\n", read,
+		       /* not judged here (#839) */
 		       both ? "saw" : "did NOT see",
 		       kept ? "outlived" : "did NOT outlive");
 		return 0;
@@ -1279,6 +1280,7 @@ entry_in_another_task(void)
 		       "%s the maker's writes, the maker %s one written into it, "
 		       "a write into its read-only segment was answered %d, and "
 		       "that segment is mapped at most %d — WRONG\n",
+		       /* not judged here (#839) */
 		       seen ? "held" : "did NOT hold",
 		       back ? "saw" : "did NOT see", refused, max);
 		return 0;
@@ -1355,6 +1357,7 @@ entry_survives_fork(void)
 		printf("cow_test: [14] after a fork this task's two mappings of "
 		       "the entry %s each other's writes and the child's copy %s "
 		       "what was there before — WRONG\n",
+		       /* not judged here (#839) */
 		       shared ? "saw" : "did NOT see",
 		       copied ? "held" : "did NOT hold");
 		return 0;
@@ -1556,7 +1559,7 @@ run_the_arms(void)
 	}
 
 	if (!control)
-		printf("cow_test: [2] NOT READABLE — the control failed, so "
+		printf("cow_test: [2] NOT ASKED — the control failed, so "
 		       "\"the child did not change\" is not evidence of a "
 		       "copy\n");
 	else if (copied) {
@@ -1669,7 +1672,7 @@ main(int argc, char **argv)
 	 */
 	if (vm_page_size > MIRROR_PAGE_MAX) {
 		printf("cow_test: vm_page_size is %lu and this test's mirror "
-		       "holds %d — not run\n",
+		       "holds %d — NOT ASKED\n",
 		       (unsigned long) vm_page_size, MIRROR_PAGE_MAX);
 		passed = 0;
 	} else
