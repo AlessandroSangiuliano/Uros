@@ -600,6 +600,12 @@ if(OSFMK_BUILD_KERNEL AND NOT UROS_USERLAND_ARCH_OK)
   add_subdirectory(tests/pci_function_test)
 endif()
 
+# The framebuffer the loader lit, as the kernel publishes it, and the console
+# stepping back while a task maps it (#499).
+if(OSFMK_BUILD_KERNEL AND NOT UROS_USERLAND_ARCH_OK)
+  add_subdirectory(tests/fb_test)
+endif()
+
 # The driver's port: what it takes and what it refuses, asked by a task that
 # holds the master port and no device (#964).
 if(OSFMK_BUILD_KERNEL AND NOT UROS_USERLAND_ARCH_OK)
