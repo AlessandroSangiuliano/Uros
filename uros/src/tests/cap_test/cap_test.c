@@ -4725,13 +4725,23 @@ a_disk_reads_into_a_foreign_page(mach_port_t device_port, mach_port_t handle,
                              mach_task_self(), &kva, &uva, &pa_list, &pa_cnt,
                              &region_id);
     if (kr != KERN_SUCCESS || pa_cnt != 1) {
-        printf("cap_test: [12] WRONG — no scatter-gather page (kr=%d), so "
-               "the arm did not run: a disk reads into a foreign page\n",
-               (int)kr);
+        /*
+         * #839: a table full while dma_reclaim_test's holder holds it is a
+         * normal answer (KERN_NO_SPACE, device_master.c), and the question
+         * was not asked; any other refusal is the path failing (#591).
+         */
+        if (kr == KERN_NO_SPACE)
+            printf("cap_test: [12] NOT ASKED — the region table was full "
+                   "(kr=%d), so a disk reads into a foreign page did not "
+                   "run\n", (int)kr);
+        else
+            printf("cap_test: [12] WRONG — no scatter-gather page (kr=%d), "
+                   "so the arm did not run: a disk reads into a foreign "
+                   "page\n", (int)kr);
         if (pa_list != NULL)
             (void)vm_deallocate(mach_task_self(), (vm_address_t)pa_list,
                                 pa_cnt * sizeof(vm_address_t));
-        return 0;
+        return kr == KERN_NO_SPACE;
     }
 
     /*
@@ -6822,6 +6832,13 @@ a_buffer_is_freed_whole_and_once(mach_port_t device_port)
         (void)vm_deallocate(mach_task_self(), (vm_address_t)pa_list,
                             pa_cnt * sizeof(vm_address_t));
     if (kr != KERN_SUCCESS) {
+        /* #839: a full table is a normal answer, as for [12]. */
+        if (kr == KERN_NO_SPACE) {
+            printf("cap_test: [22] NOT ASKED — the region table was full "
+                   "(kr=%d), so a buffer is freed whole and once did not "
+                   "run\n", (int)kr);
+            return 1;
+        }
         printf("cap_test: [22] WRONG — no two-page buffer (kr=%d), so the "
                "arm did not run: a buffer is freed whole and once\n",
                (int)kr);
