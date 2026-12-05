@@ -307,6 +307,13 @@ driver_map_region(const struct driver *d, unsigned int index,
 	return KERN_SUCCESS;
 }
 
+/* The kernel's answer for this device, as it gives it (#499). */
+kern_return_t
+driver_framebuffer(const struct driver *d, struct device_framebuffer *fb)
+{
+	return device_framebuffer(d->master_device, d->bdf, fb);
+}
+
 /*
  * The kernel answered the region's first byte and its exact size; what it
  * mapped is the whole pages around them, and that is what goes back.

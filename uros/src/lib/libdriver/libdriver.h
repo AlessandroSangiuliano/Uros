@@ -37,6 +37,7 @@
 #include <stdint.h>
 #include <mach/task_name.h>	/* URMACH_TASK_NAME_MAX */
 #include <mach/cap_types.h>	/* struct uros_cap */
+#include <device/framebuffer.h>	/* struct device_framebuffer (#499) */
 
 /*
  * The name a driver's task is given, MODULE@BB:DD.F (#963, #964), and the
@@ -97,6 +98,17 @@ kern_return_t	driver_map_region(const struct driver *d, unsigned int index,
 				  volatile void **va, vm_size_t *size);
 kern_return_t	driver_unmap_region(const struct driver *d, volatile void *va,
 				    vm_size_t size);
+
+/*
+ * The framebuffer the loader lit, if it lies in this device (#499, #970):
+ * device_framebuffer() for the device chora claimed.  fb->flags says whether the
+ * kernel publishes one and whether it is in this device; when it is,
+ * driver_map_region(d, fb->region, ...) maps the region and the framebuffer
+ * starts fb->offset bytes in.  Mapping it is what makes the kernel's console
+ * step back from it, and the last mapping gone gives the screen back.
+ */
+kern_return_t	driver_framebuffer(const struct driver *d,
+				   struct device_framebuffer *fb);
 
 /*
  * Deliver the device's interrupt to `handler', on a thread of its own: a
