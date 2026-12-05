@@ -618,6 +618,12 @@ if(OSFMK_BUILD_KERNEL AND NOT UROS_USERLAND_ARCH_OK)
   add_subdirectory(tests/display_test)
 endif()
 
+# gpu_server on x86-64 as a client of libgpu_console sees it, where gpu_server
+# is built (#499, #970).
+if(OSFMK_BUILD_KERNEL AND NOT UROS_USERLAND_ARCH_OK AND OSFMK_BUILD_GPU_SERVER)
+  add_subdirectory(tests/gpu_test)
+endif()
+
 # The driver's port: what it takes and what it refuses, asked by a task that
 # holds the master port and no device (#964).
 if(OSFMK_BUILD_KERNEL AND NOT UROS_USERLAND_ARCH_OK)
