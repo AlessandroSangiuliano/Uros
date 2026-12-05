@@ -31,6 +31,10 @@
  *   [9] the session's send right given back, a new bind is answered within a
  *       second: the module ended the session when its last send right went.
  *
+ * Between [7] and [8], a measure and no arm: what a present costs, the call
+ * against the copy, on 64 of a 1x1 rectangle, of one row of characters and of
+ * the screen below its first row (#970: whether a present wants FLIPC).
+ *
  * The last of bootfb.conf, after bootfb_test, so that its last line ends the
  * run.  NOT ASKED, and 0 of 0, without a display device.
  */
@@ -41,6 +45,8 @@
 #include <mach/mach_host.h>		/* urmach_make_memory_entry() */
 #include <mach/memory_entry.h>		/* its segments (#911) */
 #include <mach/notify.h>			/* mach_no_senders_notification_t */
+#include <mach/mach_host.h>		/* host_get_clock_service() */
+#include <mach/clock.h>			/* clock_get_time() */
 #include <mach/cap_types.h>
 #include <mach_init.h>			/* name_server_port */
 #include <servers/netname.h>
@@ -150,6 +156,28 @@ draw_line(uint8_t *buf, const struct display_geometry *g, unsigned int row,
 				p[gx] = (glyph[gy] & (0x80u >> gx)) ? fg : 0;
 		}
 	}
+}
+
+#define MEASURE_N	64
+
+/* Nanoseconds a present of the rectangle takes, the mean of MEASURE_N. */
+static unsigned long long
+present_ns(mach_port_t clock, mach_port_t session, unsigned int x,
+	   unsigned int y, unsigned int w, unsigned int h)
+{
+	tvalspec_t	a, b;
+	unsigned int	i;
+
+	if (clock_get_time(clock, &a) != KERN_SUCCESS)
+		return 0;
+	for (i = 0; i < MEASURE_N; i++)
+		if (display_present(session, x, y, w, h) != KERN_SUCCESS)
+			return 0;
+	if (clock_get_time(clock, &b) != KERN_SUCCESS)
+		return 0;
+	return ((unsigned long long)((long long)b.tv_sec - (long long)a.tv_sec) *
+		1000000000ULL + (unsigned long long)(long long)(b.tv_nsec -
+		a.tv_nsec)) / MEASURE_N;
 }
 
 /* A memory entry over [addr, addr + size), one segment the module can only read. */
@@ -313,6 +341,25 @@ main(int argc, char **argv)
 	    "lent and the screen presented below its first row: 0x%x; a "
 	    "rectangle one pixel past the right edge: 0x%x, where "
 	    "KERN_INVALID_ARGUMENT was asked", kr, kr2);
+
+	/* The measure: what the call costs against what the copy does. */
+	{
+		mach_port_t clock = MACH_PORT_NULL;
+
+		if (host_get_clock_service(mach_host_self(), REALTIME_CLOCK,
+					   &clock) == KERN_SUCCESS)
+			printf("display_test: measured, the mean of %d presents: a "
+			       "1x1 rectangle %llu ns, a row of characters, %ux%u, "
+			       "%llu ns, the screen below its first row, %ux%u, "
+			       "%llu ns (#970)\n", MEASURE_N,
+			       present_ns(clock, session, 0, FONT_H, 1, 1),
+			       g.width, FONT_H,
+			       present_ns(clock, session, 0, FONT_H, g.width,
+					  FONT_H),
+			       g.width, g.height - FONT_H,
+			       present_ns(clock, session, 0, FONT_H, g.width,
+					  g.height - FONT_H));
+	}
 
 	/* [8] */
 	{
