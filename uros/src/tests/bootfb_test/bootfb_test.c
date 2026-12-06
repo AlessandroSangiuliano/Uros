@@ -130,6 +130,7 @@ main(int argc, char **argv)
 		       "in%s, and the display device at %02x:%02x.%x is driven by "
 		       "'%s', in state %d, started %d time(s), where %s running "
 		       "and started once was asked -- WRONG\n", waited, want,
+		       /* not judged here (#839) */
 		       checked_in ? "" : " NOT", bdf >> 8, (bdf >> 3) & 0x1f,
 		       bdf & 7, name, state, starts, want);
 		printf("bootfb_test: 0 of 1 arms passed\n");
