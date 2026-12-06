@@ -87,10 +87,11 @@
 # Exit status: 0 every boot as it should be -- with --ablate, every ablated boot
 # caught and every fixed boot passed; with --sweep, every patch caught · 1 at
 # least one boot WRONG, not caught or failed · 2 the command line is wrong, or a
-# patch does not apply -- with the merge test, any patch of ablations/ -- or, in
-# the merge test's first job, a kernel with the profile on did not build without
-# a warning · 3 the job
-# could not boot, or could not read its boots: the packages, the configure or
+# patch does not apply -- with the merge test, any patch of ablations/ -- a
+# self-test's string says a failure in words of its own (#839), or, in the
+# merge test's first job, a kernel with the profile on did not build without a
+# warning · 3 the job could not boot, or could not read its boots, or
+# scripts/self-test-words.py could not answer: the packages, the configure or
 # the build failed, the build had a warning, a round or the A/B did not report
 # every boot it was meant to, the job was stopped, at --stop-at's time or by a
 # SIGTERM, a boot's log was not where the merge test puts it, or a boot's row
@@ -561,6 +562,7 @@ else
 	done <<< "$PLAN"
 	echo "job: rows: $CSV; logs of WRONG boots: $OUT/failed/"
 	echo "job: and every patch of ablations/ asked whether it still applies to the tree (scripts/ablate.sh --check)"
+	echo "job: and every self-test's string asked whether it says a failure in the words run-x86_64.sh reads (scripts/self-test-words.py)"
 fi
 [ -z "$STOP_AT" ] ||
 	echo "job: it stops at $(when "$STOP_AT") (--stop-at $STOP_AT), or when it is sent SIGTERM: the merge test or ablate.sh is sent SIGTERM, and the boot it is running is said to be stopped"
@@ -1071,6 +1073,32 @@ else
 	echo "patches:  all $NPATCHES of ablations/ still apply" >> "$OUT/job.txt"
 fi
 
+# #839: every self-test's string asked whether it says a failure in the words
+# run-x86_64.sh reads, of scripts/self-test-words.py, which the merge test asks
+# as well.  A failure said in capitals of its own -- "NOT refused?!" -- stands
+# in the log of a boot the merge test calls as it should be: 53 lines of
+# x86_64/boot/boot_c.c could.  A string that breaks the rule is named, and
+# fails the job once its boots are done, as a rotted patch does.
+words=$(mktemp) || die 3 "cannot create a scratch file"
+step python3 "$REPO/scripts/self-test-words.py" > "$words" 2>&1
+WORDS_RC=$?
+WORDS_OUT=$(cat "$words")
+rm -f "$words"
+stopped_before "asking whether every self-test's string keeps its words"
+WORDS_BAD=$(grep -v '^self-test-words: ' <<< "$WORDS_OUT" | grep -c . || true)
+case $WORDS_RC in
+0)	echo "job: self-tests: every string keeps the words run-x86_64.sh reads (scripts/self-test-words.py)"
+	echo "words:    every self-test's string keeps the rule" >> "$OUT/job.txt" ;;
+1)	if [ "$WORDS_BAD" -eq 0 ]; then
+		printf '%s\n' "$WORDS_OUT" | tail -n 20 >&2
+		die 3 "scripts/self-test-words.py failed (status 1) without naming a string"
+	fi
+	grep -v '^self-test-words: ' <<< "$WORDS_OUT" | sed 's/^/job: self-tests: /'
+	echo "words:    $WORDS_BAD self-test string(s) say a failure in words of their own (#839)" >> "$OUT/job.txt" ;;
+*)	printf '%s\n' "$WORDS_OUT" | tail -n 20 >&2
+	die 3 "scripts/self-test-words.py could not answer (status $WORDS_RC)" ;;
+esac
+
 echo "$HEADER" > "$CSV"
 BOOTS=0
 WRONG=0
@@ -1173,7 +1201,8 @@ done
 [ ${#MALFORMED[@]} = 0 ] || echo "job: ${#MALFORMED[@]} row(s) with a comma inside a field were not written: see job.txt" >&2
 [ -z "$ROTTED" ] || echo "job: ablations: no longer apply: $ROTTED" >&2
 [ $PROFILE_BAD = 0 ] || echo "job: a kernel with UROS_SYSCALL_PROFILE on did not build without a warning: $OUT/profile-builds/" >&2
+[ $WORDS_RC = 0 ] || echo "job: self-tests: $WORDS_BAD string(s) say a failure in words of their own, named above (#839)" >&2
 [ $WRONG = 0 ] || exit 1
 [ $SHORT = 0 ] && [ -z "$STOPPED" ] && [ $UNFOUND = 0 ] && [ ${#MALFORMED[@]} = 0 ] || exit 3
-[ -z "$ROTTED" ] && [ $PROFILE_BAD = 0 ] || exit 2
+[ -z "$ROTTED" ] && [ $PROFILE_BAD = 0 ] && [ $WORDS_RC = 0 ] || exit 2
 exit 0
