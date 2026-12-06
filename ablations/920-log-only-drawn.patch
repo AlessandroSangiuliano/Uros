@@ -1,6 +1,7 @@
 Kind: ablation
 Issue: #920
 Takes out: the console's question -- printf_log_only_here() answers no for every byte, so the ring never marks one and the screen draws every line printf_log_only() printed; the quiet census's first report, stopped on the moment the wire has it, is then on the screen
+Option: -DOSFMK_BUILD_GPU_SERVER=OFF
 Screen: --entry=14
 Screen: --smp=4
 Screen: --wait-for=quiet_census: passes=
@@ -8,7 +9,7 @@ Screen: --freeze
 Screen: --absent=quiet_census: passes=
 Screen: --budget=300
 Expect: texts the kernel printed for its log only are ON THE SCREEN
-Note: 4 of 4 caught and 4 of 4 passed at aa6dc6a1 on victus, TCG and KVM, two boots each: the ablated readback found "quiet_census: passes=" on the panel, the fixed one on the wire and not on the panel.  Measured at c460dc21, full boots of entry 14 under KVM -smp 4, the trees alternated: the census's own count said 286681 and 271146 glyphs drawn, against 321393 and 321208 with this patch, for serial logs of 187644 and 185440 bytes against 188804 and 187706 -- the wire the same, the screen 11 to 16 per cent lighter on a boot this short, where the reports come at the doublings and the windows few
+Note: 4 of 4 caught and 4 of 4 passed at aa6dc6a1 on victus, TCG and KVM, two boots each: the ablated readback found "quiet_census: passes=" on the panel, the fixed one on the wire and not on the panel.  Measured at c460dc21, full boots of entry 14 under KVM -smp 4, the trees alternated: the census's own count said 286681 and 271146 glyphs drawn, against 321393 and 321208 with this patch, for serial logs of 187644 and 185440 bytes against 188804 and 187706 -- the wire the same, the screen 11 to 16 per cent lighter on a boot this short, where the reports come at the doublings and the windows few Built without gpu_server (#1108): with it in the default bundle, bootfb takes the screen from the console about when the census first reports, and the readback met gpu_server's surface or a screen just opened; without it, and with fb_test in fb.conf alone, the console keeps the screen the whole boot, which is what a test of the console's question needs.
 
 diff --git a/uros/src/mach_kernel/kern/printf.c b/uros/src/mach_kernel/kern/printf.c
 index cfe7f86b..0cf2212f 100644
