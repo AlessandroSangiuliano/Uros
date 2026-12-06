@@ -13,3 +13,7 @@ set(UROS_BUILD_MUSL ON CACHE BOOL "")
 # Release turns the kernel symbol table off by default; every build the harness
 # has judged had it on.
 set(OSFMK_GEN_KSYMS ON CACHE BOOL "")
+
+# #1108: gpu_server in the build and in the default bundle -- it runs on x86-64
+# since #499, and the merge test built it on the side for entry 74 alone.
+set(OSFMK_BUILD_GPU_SERVER ON CACHE BOOL "")
