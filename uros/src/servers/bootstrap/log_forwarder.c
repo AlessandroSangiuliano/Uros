@@ -59,15 +59,30 @@ klog_drain_thread(void *arg)
 	(void)arg;
 
 	for (;;) {
-		mach_msg_type_number_t cnt = sizeof(buf);
+		mach_msg_type_number_t cnt;
 		natural_t next;
 		kern_return_t kr;
 
-		kr = host_get_log(host, cursor, buf, &cnt, &next);
-		if (kr == KERN_SUCCESS && cnt > 0) {
+		/*
+		 * #1103: on x86-64 this is the one road a line takes to the
+		 * log's surface -- every task's line is in the ring there, and
+		 * libgpu_console mirrors nothing (gpu_console_init()); on i386
+		 * the ring holds the kernel's lines and the mirror the tasks'.
+		 *
+		 * And all the ring has, before the wait: one read a turn, 4096
+		 * bytes, starting at the ring's beginning, left the surface
+		 * seconds behind the boot -- on entry 74 it reached the lines
+		 * gpu_test printed only after gpu_test had ended, and a line a
+		 * mirror drew at once had scrolled off the screen above them.
+		 */
+		do {
+			cnt = sizeof(buf);
+			kr = host_get_log(host, cursor, buf, &cnt, &next);
+			if (kr != KERN_SUCCESS || cnt == 0)
+				break;
 			gpu_console_puts(buf, (size_t)cnt);
 			cursor = next;
-		}
+		} while (cnt == sizeof(buf));
 		thread_switch(MACH_PORT_NULL, SWITCH_OPTION_WAIT,
 			      KLOG_DRAIN_INTERVAL_MS);
 	}
