@@ -1,9 +1,10 @@
 Kind: ablation
 Issue: #787
-Takes out: the _locked variant in processor_set_policy_disable() alone -- it walks the set's threads holding thread_lock_act(thread) and calls thread_policy(), which takes act_lock_thread() again, the mutex already held; processor_set_limit() keeps its fix and comes back. pset_test's driver then does not come back from processor_set_policy_disable(), its second call, and the watcher names it. 787-pset-relock takes out both halves and is caught at the first.
+Takes out: the _locked variant in processor_set_policy_disable() alone -- it walks the set's threads holding thread_lock_act(thread) and calls thread_policy(), which takes act_lock_thread() again, the mutex already held; processor_set_limit() keeps its fix and comes back. Since d73bfb33 (#414) the second take panics -- "mutex_lock: thread ... asks for mutex ..., which it took at ... and holds" -- with the backtrace going through thread_policy() under processor_set_policy_disable(), the second call. Before, pset_test's driver did not come back from it and the watcher named it: that Expect stays beside the backtrace's (#985). 787-pset-relock takes out both halves and is caught at the first.
 Accel: tcg,kvm
 Run: --entry 60 300 -smp 4
 Expect: pset_test: WRONG .*processor_set_policy_disable did not come back
+Expect: <processor_set_policy_disable\+0x[0-9a-f]+>
 
 diff --git a/uros/src/mach_kernel/kern/processor.c b/uros/src/mach_kernel/kern/processor.c
 index 95e3824a..dc725e05 100644
