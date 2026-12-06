@@ -384,6 +384,9 @@ arm_four_what_is_refused(void)
 static struct pci_bar_region	nic_region;
 static natural_t		nic_bdf;	/* the owned card, for [11] (#598) */
 static int			nic_owned;
+/* #698: why no card is this task's, for [7]'s line; only "none of the
+ * class" is a board that cannot pose the question (#590). */
+static const char		*nic_unowned = "no card was asked for";
 static unsigned int		nic_class;	/* its class, for [13]'s tokens */
 static uint64_t			nic_cap_id;	/* the claim's token, for [18] (#745) */
 
@@ -408,13 +411,15 @@ own_the_network_card(natural_t *bdf_out)
 	 */
 	kr = netname_wait(name_server_port, "hal", &hal_port);
 	if (kr != KERN_SUCCESS) {
-		printf("irq_claim_test: the HAL's name could not be waited for "
-		       "(kr=%d)\n", (int)kr);
+		printf("irq_claim_test: WRONG — the HAL's name could not be waited "
+		       "for (kr=%d)\n", (int)kr);
+		nic_unowned = "the HAL's name could not be waited for";
 		return 0;
 	}
 
 	if (hal_list_devices(hal_port, &buf, &bytes, &n) != KERN_SUCCESS) {
-		printf("irq_claim_test: hal_list_devices refused\n");
+		printf("irq_claim_test: WRONG — hal_list_devices refused\n");
+		nic_unowned = "the HAL refused its list of devices";
 		return 0;
 	}
 
@@ -441,6 +446,7 @@ own_the_network_card(natural_t *bdf_out)
 	if (!found) {
 		printf("irq_claim_test: the HAL listed %u device(s) and none "
 		       "of class 0x%06x\n", n, IQ_NET_CLASS);
+		nic_unowned = "the HAL lists no device of the network class";
 		return 0;
 	}
 
@@ -461,6 +467,7 @@ own_the_network_card(natural_t *bdf_out)
 		printf("irq_claim_test: WRONG — cap_server would not issue a "
 		       "capability for class 0x%06x (kr=%d)\n",
 		       class_rev >> 8, (int)kr);
+		nic_unowned = "cap_server would not issue the class's capability";
 		return 0;
 	}
 
@@ -470,6 +477,7 @@ own_the_network_card(natural_t *bdf_out)
 		       "%u:%u.%u (kr=%d)\n", (unsigned)(bdf >> 8),
 		       (unsigned)((bdf >> 3) & 0x1F), (unsigned)(bdf & 0x7),
 		       (int)kr);
+		nic_unowned = "the kernel refused the claim";
 		return 0;
 	}
 
@@ -509,10 +517,11 @@ arm_five_an_interrupt_with_no_wire(void)
 		nic_bdf = bdf;
 		nic_owned = 1;
 	} else {
-		printf("irq_claim_test: [7] NOT ASKED — no device of class "
-		       "0x%06x this task may own, so a message-signalled "
-		       "interrupt cannot be asked for without writing to "
-		       "somebody else's hardware\n", IQ_NET_CLASS);
+		printf("irq_claim_test: [7] NOT ASKED — this task owns no "
+		       "device of class 0x%06x, because %s, so a "
+		       "message-signalled interrupt cannot be asked for "
+		       "without writing to somebody else's hardware\n",
+		       IQ_NET_CLASS, nic_unowned);
 		printf("irq_claim_test: [8] NOT ASKED — nothing was taken, "
 		       "so there is nothing to give back\n");
 		return 2;
