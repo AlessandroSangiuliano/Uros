@@ -754,7 +754,7 @@ test_device_read(void)
      * token; a zero token is what an unprivileged caller has. */
     kr = device_open(g_device_master, MACH_PORT_NULL, D_READ, sec, name, &dev);
     if (kr != D_SUCCESS) {
-        printf("  device_open(\"time\") kr=%d -- cannot reach ds_read_done "
+        printf("  FAIL: device_open(\"time\") kr=%d -- cannot reach ds_read_done "
                "from here, path left unexercised\n", (int)kr);
         g_fail++;
         return;
