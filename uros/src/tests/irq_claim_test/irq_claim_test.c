@@ -387,6 +387,10 @@ static int			nic_owned;
 /* #698: why no card is this task's, for [7]'s line; only "none of the
  * class" is a board that cannot pose the question (#590). */
 static const char		*nic_unowned = "no card was asked for";
+/* #1106: the arms set aside -- no card, no MSI-X table, no region, a machine
+ * too slow for [21]'s deadline -- counted as neither passed nor failed, so
+ * that the count says WRONG only of an arm that was asked. */
+static unsigned int		iq_set_aside;
 static unsigned int		nic_class;	/* its class, for [13]'s tokens */
 static uint64_t			nic_cap_id;	/* the claim's token, for [18] (#745) */
 
@@ -524,13 +528,17 @@ arm_five_an_interrupt_with_no_wire(void)
 		       IQ_NET_CLASS, nic_unowned);
 		printf("irq_claim_test: [8] NOT ASKED — nothing was taken, "
 		       "so there is nothing to give back\n");
-		return 2;
+		iq_set_aside += 2;
+		return 0;
 	}
 
 	kr = mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE,
 				&port);
-	if (kr != KERN_SUCCESS)
+	if (kr != KERN_SUCCESS) {
+		printf("irq_claim_test: [7] WRONG — no receive right to take "
+		       "the interrupt on (kr=%d)\n", (int)kr);
 		return 0;
+	}
 
 	kr = device_msi_register(master_device, (bdf >> 8), (bdf >> 3) & 0x1F,
 				 bdf & 0x7, 0, port,
@@ -544,7 +552,8 @@ arm_five_an_interrupt_with_no_wire(void)
 		printf("irq_claim_test: [8] NOT ASKED — nothing was taken, "
 		       "so there is nothing to give back\n");
 		release(port);
-		return 2;
+		iq_set_aside += 1;	/* [8]: nothing was taken */
+		return 1;
 	}
 
 	if (device_intr_unregister(master_device, slot) != KERN_SUCCESS)
@@ -565,7 +574,7 @@ arm_five_an_interrupt_with_no_wire(void)
 	       ? "the same unregister works for both kinds of slot"
 	       : "WRONG, a message-signalled slot cannot be released");
 
-	return (released_ok && slot >= 16) ? 2 : 0;
+	return (slot >= 16) + released_ok;	/* #1106: each arm its own */
 }
 
 /*
@@ -591,6 +600,7 @@ arm_six_a_mapping_ends_with_its_region(void)
 		       "memory region to map\n");
 		printf("irq_claim_test: [10] NOT ASKED — so nothing to run "
 		       "past\n");
+		iq_set_aside += 2;
 		return 0;
 	}
 
@@ -689,7 +699,8 @@ arm_seven_the_card_rings(void)
 		printf("irq_claim_test: [11] NOT ASKED — no owned card with "
 		       "registers to ring\n");
 		printf("irq_claim_test: [12] NOT ASKED — so nothing rang\n");
-		return 2;
+		iq_set_aside += 2;
+		return 0;
 	}
 
 	kr = device_mmio_map(master_device, (vm_address_t)nic_region.base,
@@ -721,7 +732,8 @@ arm_seven_the_card_rings(void)
 		(void) device_mmio_unmap(master_device, uva,
 					 (vm_size_t)IQ_PAGE, mach_task_self());
 		release(port);
-		return 2;
+		iq_set_aside += 2;
+		return 0;
 	}
 
 	nic_write(regs, E1000_IVAR, E1000_IVAR_OTHER_ENTRY0);
@@ -888,12 +900,16 @@ arm_eight_each_operation_its_own(void)
 		       "memory region, so no claim to narrow (#621)\n");
 		printf("irq_claim_test: [14] NOT ASKED — nor [15], [16] and "
 		       "[17]\n");
-		return 5;
+		iq_set_aside += 5;
+		return 0;
 	}
 
 	if (mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE,
-			       &port) != KERN_SUCCESS)
+			       &port) != KERN_SUCCESS) {
+		printf("irq_claim_test: [13] WRONG — no receive right for the "
+		       "card's line\n");
 		return 0;
+	}
 
 	/*
 	 * [13] The controls, with all three in the claim.  The card's line is
@@ -1120,7 +1136,8 @@ arm_nine_a_revocation_takes_back_what_the_claim_made(void)
 		printf("irq_claim_test: [18] NOT ASKED — no owned card, so no "
 		       "claim to revoke (#745)\n");
 		printf("irq_claim_test: [19] NOT ASKED — nor [20]\n");
-		return 3;
+		iq_set_aside += 3;
+		return 0;
 	}
 
 	/* [18] The claim's own capability revoked: the claim ends. */
@@ -1191,7 +1208,7 @@ arm_nine_a_revocation_takes_back_what_the_claim_made(void)
 		printf("irq_claim_test: [19] NOT ASKED — the card took neither a "
 		       "message-signalled interrupt nor its line (kr=%d), so "
 		       "there was none to take back (#745)\n", (int)k_irq);
-		ok++;
+		iq_set_aside++;
 	} else if (k_rev != KERN_SUCCESS)
 		printf("irq_claim_test: [19] WRONG — revoking the new claim's "
 		       "capability answered %d, so nothing was taken back "
@@ -1215,7 +1232,7 @@ arm_nine_a_revocation_takes_back_what_the_claim_made(void)
 	if (nic_region.size == 0) {
 		printf("irq_claim_test: [20] NOT ASKED — the card has no memory "
 		       "region to map (#745)\n");
-		ok++;
+		iq_set_aside++;
 	} else if (k_map != KERN_SUCCESS || !before)
 		printf("irq_claim_test: [20] WRONG — the card's first page, "
 		       "the control, %s (kr=%d) (#745)\n", k_map == KERN_SUCCESS
@@ -1301,7 +1318,8 @@ arm_ten_a_deadline_takes_back_what_the_claim_made(void)
 		       !nic_owned ? "no owned card, so no claim to end"
 		       : "the card has no memory region to map");
 		(void) mach_port_deallocate(mach_task_self(), host);
-		return 1;
+		iq_set_aside++;
+		return 0;
 	}
 	if (host_get_clock_service(host, URMACH_CAP_CLOCK, &clk)
 	    != KERN_SUCCESS)
@@ -1350,8 +1368,10 @@ arm_ten_a_deadline_takes_back_what_the_claim_made(void)
 			(void) cap_revoke(tok.cap_id);
 		if (clk != MACH_PORT_NULL)
 			(void) mach_port_deallocate(mach_task_self(), clk);
-		return mapped != 0 && k_tok == KERN_SUCCESS && tok.expires != 0
-		       && mapped >= tok.expires;
+		if (mapped != 0 && k_tok == KERN_SUCCESS && tok.expires != 0
+		    && mapped >= tok.expires)
+			iq_set_aside++;	/* [21] NOT ASKED, said above */
+		return 0;
 	}
 
 	/* Past the deadline, the page looked at: nothing printed meanwhile. */
@@ -1446,7 +1466,8 @@ main(int argc, char **argv)
 		passed += arm_three_nothing_was_delivered();
 		passed += arm_four_what_is_refused();
 
-		printf("irq_claim_test: %d of 6 line arms passed\n", passed);
+		printf("irq_claim_test: %d of 6 line arms passed%s\n", passed,
+		       passed == 6 ? "" : " -- WRONG");
 		return passed == 6 ? 0 : 1;
 	}
 
@@ -1458,7 +1479,9 @@ main(int argc, char **argv)
 	passed += arm_nine_a_revocation_takes_back_what_the_claim_made();
 	/* Last: it claims the card again, until a deadline (#747). */
 	passed += arm_ten_a_deadline_takes_back_what_the_claim_made();
-	printf("irq_claim_test: %d of 15 message-signalled, mapping, operation, "
-	       "revocation and deadline arms passed\n", passed);
-	return passed == 15 ? 0 : 1;
+	printf("irq_claim_test: %d of %d message-signalled, mapping, operation, "
+	       "revocation and deadline arms passed%s\n", passed,
+	       15 - (int)iq_set_aside,
+	       passed == 15 - (int)iq_set_aside ? "" : " -- WRONG");
+	return passed == 15 - (int)iq_set_aside ? 0 : 1;
 }
