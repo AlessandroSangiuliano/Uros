@@ -19,7 +19,9 @@
  *       a second line on VT 1, and text_sync() answered: gpu_server opened a
  *       session on the new driver and drew VT 1 whole, so that the readback
  *       finds both of VT 1's lines on the screen, and not the line the new
- *       driver drew before gpu_server came back (#970).
+ *       driver drew before gpu_server came back (#970);
+ *   [5] a call with no token is refused: text_sync with an empty one, which
+ *       every routine's check passed before #204.
  *
  * The last of gpu.conf, so that its last line ends the run.
  */
@@ -43,7 +45,7 @@
 #include "hal_server.h"			/* struct hal_device_info, HAL_DRIVER_* */
 #include <gpu/gpu_types.h>		/* struct gpu_device_info, the cap's */
 
-#define ARMS		4
+#define ARMS		5
 #define WAIT_MS		10000
 #define STEP_MS		100
 
@@ -265,6 +267,24 @@ main(int argc, char **argv)
 			       name[0] ? name : "the display's driver",
 			       why != NULL ? why : "killed and started again",
 			       kr);
+	}
+
+	/*
+	 * [5] #204.  ⚠️ Not the name of the refusal in the line that passes:
+	 * the harness takes its FAIL for a failure.
+	 */
+	{
+		char none = 0;
+
+		kr = gpu_text_sync(gpu, &none, 0);
+		if (kr == KERN_PROTECTION_FAILURE) {
+			printf("gpu_test: [5] text_sync with no token: refused, "
+			       "0x%x, as asked (#204)\n", kr);
+			passed++;
+		} else
+			printf("gpu_test: [5] text_sync with no token: 0x%x, where "
+			       "the refusal 0x%x was asked -- WRONG\n", kr,
+			       KERN_PROTECTION_FAILURE);
 	}
 
 	printf("gpu_test: %u of %d arms passed\n", passed, ARMS);

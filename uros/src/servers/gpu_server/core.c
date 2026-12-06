@@ -251,11 +251,13 @@ gpu_core_run_discovery(const gpu_module_ops_t * const *modules,
  * blob the client passes over MIG is a wire-format `struct uros_cap`;
  * we memcpy into a stack copy and hand it to the kernel trap.
  *
- * Token-less callers (size 0) are accepted only for the special case
- * of the bootstrap log_forwarder before its cap is issued — that
- * path lands in gpu_text_render_enqueue with token_count==0 and is
- * silently allowed.  Every cap-bearing RPC enforces a non-zero
- * token of exactly sizeof(struct uros_cap).
+ * #204: a call with no token is refused, as one with a token of any size
+ * but sizeof(struct uros_cap) is.  An empty one passed, for every routine:
+ * the comment here said it was for the bootstrap log_forwarder before its
+ * cap was issued, and since #198 libgpu_console asks for one before it
+ * writes anything, so the only callers it let in were ones with no
+ * capability at all -- any task that could look up "gpu" wrote any surface,
+ * switched and scrolled the screen, opened a device and read the stats.
  * ================================================================ */
 
 #include <mach/mach_traps.h>	/* the traps, declared once (#426) */
@@ -267,12 +269,8 @@ gpu_core_cap_check(const char *token, unsigned int token_count,
 	struct uros_cap cap;
 	kern_return_t kr;
 
-	if (token == NULL || token_count == 0) {
-		/* Pre-#198 bootstrap log path: no cap yet.  See
-		 * gpu_text_render_enqueue for the only caller that
-		 * relies on this. */
-		return 0;
-	}
+	if (token == NULL || token_count == 0)
+		return -1;		/* #204: no token, no call */
 	if (token_count != sizeof(struct uros_cap))
 		return -1;
 

@@ -206,8 +206,8 @@ gpu_device_open(mach_port_t gpu_port,
 
 	/* #202: register the (cap_id, dev_id) pair so cap_revoke_notify
 	 * can tear it down when cap_server revokes the issuing cap.  A
-	 * full table is the only failure mode (caps without an cap_id —
-	 * token-less open — collapse onto cap_id=0 and share one row). */
+	 * full table is the only failure mode; a token-less open, which
+	 * shared row 0, is refused since #204. */
 	if (gpu_core_handle_open(cap_id_from_token(cap, cap_count),
 				 (gpu_dev_id_t)dev_id) < 0)
 		return KERN_RESOURCE_SHORTAGE;
