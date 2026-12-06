@@ -1,9 +1,10 @@
 Kind: ablation
 Issue: #787
-Takes out: the _locked variants in processor_set_policy_disable() and processor_set_limit() -- each walks the set's threads holding thread_lock_act(thread) and calls thread_policy() and thread_max_priority(), which take act_lock_thread() again, the mutex already held. The x86-64 mutex has no owner check, so the driver sleeps for good holding the worker's activation lock and the set's lock. pset_test's driver does not come back from the first call, and the watcher says so.
+Takes out: the _locked variants in processor_set_policy_disable() and processor_set_limit() -- each walks the set's threads holding thread_lock_act(thread) and calls thread_policy() and thread_max_priority(), which take act_lock_thread() again, the mutex already held. Since d73bfb33 (#414) a mutex knows the thread that holds it, in every kernel, and the second take panics -- "mutex_lock: thread ... asks for mutex ..., which it took at ... and holds" -- with the backtrace going through thread_max_priority() under processor_set_limit(), the first call. Before, the driver slept for good holding the worker's activation lock and the set's lock, and pset_test's watcher said the first call did not come back: that Expect stays beside the backtrace's (#985).
 Accel: tcg,kvm
 Run: --entry 60 300 -smp 4
 Expect: pset_test: WRONG .* did not come back
+Expect: <processor_set_(limit|policy_disable)\+0x[0-9a-f]+>
 
 diff --git a/uros/src/mach_kernel/kern/processor.c b/uros/src/mach_kernel/kern/processor.c
 index 95e3824a..dc725e05 100644
