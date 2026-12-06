@@ -1,7 +1,7 @@
 Kind: ablation
 Issue: #499
 Takes out: the repaint when the screen comes back -- fbcons_take_back() lowers the flag and leaves the framebuffer as the task left it, so what fb_test filled it with is still there when it maps it again
-Run: --entry 14 600 -smp 4
+Run: --entry 76 600 -smp 4
 Expect: fb_test: \[6\] unmapped and mapped again, [0-9]+ pixel\(s\) of the first [0-9]+x[0-9]+ are still this task's colour: the kernel did not repaint its screen -- WRONG
 Premise: fb_test: \[4\] region [0-9]+ is mapped
 

@@ -1,7 +1,7 @@
 Kind: ablation
 Issue: #499
 Takes out: device_framebuffer()'s search of the claimed device's regions -- the framebuffer is answered published and in none of them, with no region or offset to map
-Run: --entry 14 600 -smp 4
+Run: --entry 76 600 -smp 4
 Expect: fb_test: \[2\] that is no screen this display device holds -- WRONG
 Premise: fb_test: \[1\] the display device at [0-9a-f:.]+ is this task's
 
