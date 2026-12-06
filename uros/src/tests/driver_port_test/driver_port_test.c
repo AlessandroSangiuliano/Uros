@@ -216,7 +216,8 @@ main(int argc, char **argv)
 	    !MACH_PORT_VALID(master)) {
 		printf("driver_port_test: no master device port from bootstrap "
 		       "-- WRONG, its line in bootstrap.conf is -D\n");
-		printf("driver_port_test: 0 of %d arms passed\n", ARMS);
+		printf("driver_port_test: 0 of %d arms passed -- WRONG\n",
+		       ARMS);
 		return 1;
 	}
 

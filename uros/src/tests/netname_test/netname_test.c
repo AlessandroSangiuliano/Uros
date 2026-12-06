@@ -136,7 +136,7 @@ main(int argc, char **argv)
 		printf("netname_test: WRONG — no name server port in this "
 		       "task's registered ports, so it cannot be contacted "
 		       "from here at all\n");
-		printf("netname_test: 0 of 10 arms passed\n");
+		printf("netname_test: 0 of 10 arms passed -- WRONG\n");
 		return 1;
 	}
 
@@ -147,7 +147,7 @@ main(int argc, char **argv)
 	if (kr != KERN_SUCCESS) {
 		printf("netname_test: WRONG — no port or no signature: %d\n",
 		       kr);
-		printf("netname_test: 0 of 10 arms passed\n");
+		printf("netname_test: 0 of 10 arms passed -- WRONG\n");
 		return 1;
 	}
 

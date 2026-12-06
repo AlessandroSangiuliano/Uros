@@ -654,7 +654,7 @@ main(int argc, char **argv)
 		if (judge) {
 			printf("io_claim_race: WRONG — no name server port, "
 			       "so the two halves cannot find each other\n");
-			printf("io_claim_race: 0 of 5 arms passed\n");
+			printf("io_claim_race: 0 of 5 arms passed -- WRONG\n");
 		}
 		return 1;
 	}
@@ -670,7 +670,7 @@ main(int argc, char **argv)
 		if (judge) {
 			printf("io_claim_race: WRONG — could not register "
 			       "\"%s\"\n", judge ? NAME_A : NAME_B);
-			printf("io_claim_race: 0 of 5 arms passed\n");
+			printf("io_claim_race: 0 of 5 arms passed -- WRONG\n");
 		}
 		return 1;
 	}

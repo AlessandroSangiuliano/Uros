@@ -221,7 +221,7 @@ main(int argc, char **argv)
 
 	if (netname_wait(name_server_port, "hal", &hal) != KERN_SUCCESS) {
 		printf("display_test: the HAL never registered -- WRONG\n");
-		printf("display_test: 0 of %d arms passed\n", ARMS);
+		printf("display_test: 0 of %d arms passed -- WRONG\n", ARMS);
 		return 0;
 	}
 	n = find_display(hal, &bdf);
@@ -244,7 +244,7 @@ main(int argc, char **argv)
 	if (!MACH_PORT_VALID(control)) {
 		printf("display_test: %s never checked its control port in -- "
 		       "WRONG\n", want);
-		printf("display_test: 0 of %d arms passed\n", ARMS);
+		printf("display_test: 0 of %d arms passed -- WRONG\n", ARMS);
 		return 0;
 	}
 	memset(&zero, 0, sizeof(zero));
@@ -256,7 +256,7 @@ main(int argc, char **argv)
 	if (kr != KERN_SUCCESS || kr2 != KERN_SUCCESS) {
 		printf("display_test: cap_server issued no capability to present "
 		       "(0x%x, 0x%x) -- WRONG\n", kr, kr2);
-		printf("display_test: 0 of %d arms passed\n", ARMS);
+		printf("display_test: 0 of %d arms passed -- WRONG\n", ARMS);
 		return 0;
 	}
 

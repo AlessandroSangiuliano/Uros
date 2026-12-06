@@ -1669,14 +1669,14 @@ main(int argc, char **argv)
 	    urmach_netname_signature(&sig) != KERN_SUCCESS ||
 	    (other = another_port()) == MACH_PORT_NULL) {
 		printf("mount_test: WRONG — no port or no signature\n");
-		printf("mount_test: 0 of %d arms passed\n", MT_ARMS);
+		printf("mount_test: 0 of %d arms passed -- WRONG\n", MT_ARMS);
 		return 1;
 	}
 	why = liar_start(mine);
 	if (why != NULL) {
 		printf("mount_test: WRONG — the mount's server did not start: "
 		       "%s\n", why);
-		printf("mount_test: 0 of %d arms passed\n", MT_ARMS);
+		printf("mount_test: 0 of %d arms passed -- WRONG\n", MT_ARMS);
 		return 1;
 	}
 

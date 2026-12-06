@@ -227,13 +227,15 @@ main(int argc, char **argv)
 		printf("boot_ports_test: WRONG — the argument \"%s\" is none of "
 		       "none, device and both: bootstrap.conf and this test "
 		       "disagree about the line\n", line);
-		printf("boot_ports_test: 0 of 1 arms passed (%s)\n", line);
+		printf("boot_ports_test: 0 of 1 arms passed (%s) -- WRONG\n",
+		       line);
 		return 1;
 	}
 	if (kr != KERN_SUCCESS) {
 		printf("boot_ports_test: WRONG — bootstrap_ports() answered "
 		       "kr=%d, not a set of ports (%s)\n", (int)kr, line);
-		printf("boot_ports_test: 0 of 1 arms passed (%s)\n", line);
+		printf("boot_ports_test: 0 of 1 arms passed (%s) -- WRONG\n",
+		       line);
 		return 1;
 	}
 

@@ -112,7 +112,7 @@ main(void)
 	if (pid < 0) {
 		printf("fork_tty_test: [1] WRONG -- fork failed, errno %d (#948)\n",
 		       errno);
-		printf("fork_tty_test: 0 of 1 arms passed\n");
+		printf("fork_tty_test: 0 of 1 arms passed -- WRONG\n");
 		return 0;
 	}
 	if (pid == 0)

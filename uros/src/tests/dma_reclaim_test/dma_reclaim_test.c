@@ -986,7 +986,7 @@ main(int argc, char **argv)
 	if (!wait_for_the_holder_to_go(&from_holder)) {
 		printf("dma_reclaim: WRONG — nothing measured: the holder could "
 		       "not be waited for (#1110)\n");
-		printf("dma_reclaim: 0 of 5 arms passed\n");
+		printf("dma_reclaim: 0 of 5 arms passed -- WRONG\n");
 		die();
 	}
 	/*
