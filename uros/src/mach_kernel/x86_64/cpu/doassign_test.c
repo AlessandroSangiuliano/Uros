@@ -154,39 +154,37 @@ doassign_test(void)
 	driver = kernel_thread(kernel_task, doassign_driver_fn, (char *) 0);
 	if (driver == THREAD_NULL) {
 		printf("doassign_test: NOT ASKED — no driver (#787)\n");
-		goto cleanup;
-	}
-
-	if (!doassign_wait(&doassign_at_window)) {
+	} else if (!doassign_wait(&doassign_at_window)) {
 		/* The probe never fired: a build without the widen. */
 		printf("doassign_test: NOT ASKED — thread_doassign()'s window "
 		       "was never reached: a build without the widen that adds "
 		       "the probe (#787)\n");
 		(void) doassign_wait(&doassign_driver_done);
 		(void) processor_set_destroy(doassign_set);	/* V moved in */
-		goto cleanup;
+	} else {
+		/*
+		 * In the window now, no set locked: destroy the set so the
+		 * lock loop finds it inactive and retries with the default
+		 * set -- the set the victim is already in.  The test's
+		 * reference keeps the set's memory alive, inactive, for
+		 * thread_doassign() to lock and reject.
+		 */
+		(void) processor_set_destroy(doassign_set);
+		doassign_release = 1;
+
+		if (!doassign_wait(&doassign_driver_done))
+			printf("doassign_test: WRONG — thread_doassign() did "
+			       "not come back in %u ticks: the retry locked the "
+			       "default set's mutex a second time and slept "
+			       "holding it (#787)\n", DOASSIGN_WAIT);
+		else
+			printf("doassign_test: PASS — the assignment came back "
+			       "(0x%x), the retry found the thread already in "
+			       "the default set and moved it no further "
+			       "(#787)\n", doassign_assign_kr);
 	}
 
-	/*
-	 * In the window now, no set locked: destroy the set so the lock loop
-	 * finds it inactive and retries with the default set -- the set the
-	 * victim is already in.  The test's reference keeps the set's memory
-	 * alive, inactive, for thread_doassign() to lock and reject.
-	 */
-	(void) processor_set_destroy(doassign_set);
-	doassign_release = 1;
-
-	if (!doassign_wait(&doassign_driver_done))
-		printf("doassign_test: WRONG — thread_doassign() did not come "
-		       "back in %u ticks: the retry locked the default set's "
-		       "mutex a second time and slept holding it (#787)\n",
-		       DOASSIGN_WAIT);
-	else
-		printf("doassign_test: PASS — the assignment came back (0x%x), "
-		       "the retry found the thread already in the default set "
-		       "and moved it no further (#787)\n", doassign_assign_kr);
-
-cleanup:
+	/* The victim let go, and the set with the test's last reference. */
 	doassign_stop = 1;
 	thread_wakeup((event_t) &doassign_event);
 	(void) doassign_wait(&doassign_gone);

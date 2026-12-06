@@ -149,6 +149,7 @@ pset_test(void)
 	policy_fifo_limit_data_t	fifo_limit;
 	kern_return_t			kr;
 	int				worker_policy = -1;
+	int				asked = 0;	/* the driver ran */
 	const char			*stuck = NULL;
 	natural_t			t0;
 
@@ -203,50 +204,57 @@ pset_test(void)
 	if (kr != KERN_SUCCESS) {
 		printf("pset_test: NOT ASKED — thread_assign to the set "
 		       "returned 0x%x (#787)\n", kr);
-		goto stop_worker;
-	}
-	fifo_base.base_priority = BASEPRI_USER;
-	fifo_limit.max_priority = BASEPRI_USER;
-	kr = thread_set_policy(worker_act, pset_test_set, POLICY_FIFO,
-			       (policy_base_t) &fifo_base, POLICY_FIFO_BASE_COUNT,
-			       (policy_limit_t) &fifo_limit,
-			       POLICY_FIFO_LIMIT_COUNT);
-	if (kr != KERN_SUCCESS) {
-		printf("pset_test: NOT ASKED — the worker could not be made "
-		       "FIFO: 0x%x (#787)\n", kr);
-		goto stop_worker;
-	}
-
-	printf("pset_test: starting: processor_set_limit(), "
-	       "processor_set_policy_disable() and processor_set_destroy() on a "
-	       "set with a FIFO worker, each must come back (#787)\n");
-
-	driver = kernel_thread(kernel_task, pset_test_driver_fn, (char *) 0);
-	if (driver == THREAD_NULL) {
-		printf("pset_test: NOT ASKED — no driver thread (#787)\n");
-		goto stop_worker;
+	} else {
+		fifo_base.base_priority = BASEPRI_USER;
+		fifo_limit.max_priority = BASEPRI_USER;
+		kr = thread_set_policy(worker_act, pset_test_set, POLICY_FIFO,
+				       (policy_base_t) &fifo_base,
+				       POLICY_FIFO_BASE_COUNT,
+				       (policy_limit_t) &fifo_limit,
+				       POLICY_FIFO_LIMIT_COUNT);
+		if (kr != KERN_SUCCESS)
+			printf("pset_test: NOT ASKED — the worker could not be "
+			       "made FIFO: 0x%x (#787)\n", kr);
 	}
 
-	if (!pset_test_reach(2))
-		stuck = "processor_set_limit";
-	else if (!pset_test_reach(3))
-		stuck = "processor_set_policy_disable";
-	else if (!pset_test_reach(4))
-		stuck = "processor_set_destroy";
-	else
-		worker_policy = pset_test_worker_policy;
+	if (kr == KERN_SUCCESS) {
+		printf("pset_test: starting: processor_set_limit(), "
+		       "processor_set_policy_disable() and "
+		       "processor_set_destroy() on a set with a FIFO worker, "
+		       "each must come back (#787)\n");
+		driver = kernel_thread(kernel_task, pset_test_driver_fn,
+				       (char *) 0);
+		if (driver == THREAD_NULL)
+			printf("pset_test: NOT ASKED — no driver thread "
+			       "(#787)\n");
+		else
+			asked = 1;
+	}
 
-stop_worker:
+	if (asked) {
+		if (!pset_test_reach(2))
+			stuck = "processor_set_limit";
+		else if (!pset_test_reach(3))
+			stuck = "processor_set_policy_disable";
+		else if (!pset_test_reach(4))
+			stuck = "processor_set_destroy";
+		else
+			worker_policy = pset_test_worker_policy;
+	}
+
 	/*
 	 * The verdict first, then the cleanup -- the verdict does not depend
-	 * on it, and a cleanup that hangs must not swallow the verdict.
+	 * on it, and a cleanup that hangs must not swallow the verdict.  No
+	 * verdict where the driver never ran: its NOT ASKED was printed above
+	 * (when that path jumped here, the line after "no driver thread" was a
+	 * verdict on calls never made).
 	 */
 	if (stuck != NULL)
 		printf("pset_test: WRONG — %s did not come back in %u ticks: "
 		       "it is asleep on a lock it already holds (the "
 		       "activation's, or the set's for destroy) (#787)\n", stuck,
 		       PSET_TEST_WAIT);
-	else if (kr != KERN_SUCCESS)
+	else if (!asked)
 		; /* a NOT ASKED was already printed above */
 	else if (pset_test_limit_kr != KERN_SUCCESS ||
 		 pset_test_disable_kr != KERN_SUCCESS ||
