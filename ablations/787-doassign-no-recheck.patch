@@ -1,10 +1,11 @@
 Kind: ablation
 Issue: #787
 Over: 787-widen-doassign-window.patch
-Takes out: thread_doassign()'s check, after the retry, that the thread is not already in the set it is being moved to (#787 section 4) -- the retry substitutes the default set for the one destroyed, and for a default-set thread that makes the two the same, so the lock loop locks the default set's mutex a second time and sleeps holding it. doassign_test's assignment does not come back.
+Takes out: thread_doassign()'s check, after the retry, that the thread is not already in the set it is being moved to (#787 section 4) -- the retry substitutes the default set for the one destroyed, and for a default-set thread that makes the two the same, so the lock loop locks the default set's mutex a second time. Since d73bfb33 (#414) that panics -- "mutex_lock: thread ... asks for mutex ..., which it took at ... and holds" -- with the backtrace going through thread_doassign() under thread_assign(). Before, it slept holding the mutex and doassign_test said its assignment did not come back: that Expect stays beside the backtrace's (#985).
 Accel: tcg,kvm
 Run: --entry 66 300 -smp 4
 Expect: doassign_test: WRONG .* did not come back
+Expect: <thread_doassign\+0x[0-9a-f]+>
 
 diff --git a/uros/src/mach_kernel/kern/thread.c b/uros/src/mach_kernel/kern/thread.c
 index d3bfe176..ef707bac 100644
