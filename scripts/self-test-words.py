@@ -17,6 +17,13 @@
 # capitals beside the verdict -- 109 strings in uros/src/tests at ad4202b3.
 # They say NOT ASKED or WRONG now, and their files are checked as well.
 #
+# So are the servers' (#1107), whose self-tests -- hello_server's smokes,
+# the AHCI driver's IOMMU probes, pci_scan's check that a BAR took its
+# address back, the block server's check that a revocation reached the
+# kernel -- said SKIP, MISMATCH, STILL, SUCCEEDED and DID NOT TAKE among 97
+# strings in capitals the rule had never read; most of the others were
+# names, which the list now knows.
+#
 # The rule, for every string in the files it is given, read as the compiler
 # reads it -- adjacent literals, across lines, are one string:
 #
@@ -51,7 +58,7 @@
 #
 # Usage: self-test-words.py [FILE...]   (default: the self-tests,
 #        x86_64/boot/boot_c.c, every *_test.c and *_bench.c of the kernel,
-#        and every C file of uros/src/tests)
+#        every C file of uros/src/tests and of uros/src/servers)
 # Exit:  0 when every string keeps both rules, 1 with each that does not, 2
 #        when a file cannot be read.
 
@@ -66,7 +73,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DEFAULT = ["uros/src/mach_kernel/x86_64/boot/boot_c.c",
            "uros/src/mach_kernel/**/*_test.c",
            "uros/src/mach_kernel/**/*_bench.c",
-           "uros/src/tests/**/*.c"]
+           "uros/src/tests/**/*.c",
+           "uros/src/servers/**/*.c"]
 
 NAMES = set("""
 ACPI AHCI AMD APIC AST ATA AVX BAR BIOS BSP CET CGA CPU CPUID CSTAR DMA DMAR
@@ -98,6 +106,16 @@ ETIMEDOUT EWOULDBLOCK EXDEV WCONTINUED WNOHANG WNOWAIT WUNTRACED
 AUXV BDS CMOS CPL DEL ELCR FLIPC GOT HAL KAT NDR NUL NULL PIE PLT POSIX RELA
 RELATIVE SHA SIMD VZEROALL XINUSE XMM ASCII LBA ERRORCHECK RECURSIVE WIRED
 WRITE WAIT WAITV TIMEOFDAY THRI TEST TESTS ALL PERM WAITING TCGTCGTCGTCG
+""".split())
+# The servers' names (#1107): AHCI's registers and fields and ATA's commands,
+# the partition schemes, the ELF relocation kind, a module's ABI, a terminal,
+# the UART's registers, the instructions that seed cap_server's key and the MAC
+# it signs with, a NORMA kernel, the HAL's BOUND -- a device's state -- and
+# DENY, the word cap_server logs a refusal with: the test that asked for what
+# was refused is the one that judges it.
+NAMES |= set("""
+ABAR ATAPI CLB CMD FIS FRE HBA IDENTIFY NCQ SACT SERR SSTS TFD GPT IDE MBR REL
+ABI TTY IER LCR MCR THRE MAC RDRAND RDSEED NORMA BOUND DENY
 """.split())
 SIGNAL = re.compile(r"^SIG[A-Z]{2,}$")
 
@@ -178,8 +196,10 @@ def strings(src):
 
 
 def breaks(text):
-    """The words of `text' that break the rule, or None when it keeps it."""
-    if "WRONG" in text or "FAIL" in text or "NOT ASKED" in text:
+    """The words of `text' that break the rule, or None when it keeps it.
+    UNKNOWN is the fourth word -- asked, and the machine could not answer
+    (#599) -- which run-x86_64.sh counts and lists in this shape alone."""
+    if "WRONG" in text or "FAIL" in text or "NOT ASKED" in text or "] UNKNOWN —" in text:
         return None
     bad = ["?!"] if "?!" in text else []
     for w in WORD.findall(text):
