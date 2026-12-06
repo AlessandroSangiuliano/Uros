@@ -79,6 +79,23 @@ static const char again_line[] =
 static const char once_line[] =
 	"gpu_test: this line is printed once, and is on the log's surface "
 	"once (#1103)";
+/*
+ * [7]: VT 3's fortieth row, long enough for fbcons-readback.py to look for
+ * in the serial log, where it is said as well -- on the screen whether VT 3
+ * is live or scrolled back, so that the readback has a row to compare.
+ */
+static const char vt3_row40[] =
+	"gpu_test: [7] VT 3's fortieth row, said on the wire as well (#1099)";
+
+/* [7]: VT 3's other rows, short, which the readback does not compare. */
+static const char *
+vt3_row(unsigned int row)
+{
+	static char	b[16];
+
+	(void)snprintf(b, sizeof(b), "vt3 row %02u", row);
+	return b;
+}
 
 /*
  * [4]: the task named `name' among those the master host port lists --
@@ -341,7 +358,7 @@ main(int argc, char **argv)
 	 * this arm says only that text_sync answered.
 	 */
 	{
-		char		big[(VT3_LINES / VT3_CHUNKS + 1) * 16];
+		char		big[1024];
 		unsigned int	row = 0, c, k, per;
 		size_t		used;
 
@@ -349,6 +366,7 @@ main(int argc, char **argv)
 		       "\"vt3 row %02u\", then a scroll back of %u rows and a "
 		       "switch to VT 2 (#1099)\n", VT3_LINES, VT3_LINES,
 		       SCROLL_ROWS);
+		printf("%s\n", vt3_row40);
 		gpu_console_set_active_surface(3);
 		kr = gpu_text_sync(gpu, (char *)&tok, sizeof(tok));
 		for (c = 0; c < VT3_CHUNKS; c++) {
@@ -357,8 +375,9 @@ main(int argc, char **argv)
 			for (used = 0, k = 0; k < per; k++)
 				used += (size_t)snprintf(big + used,
 							 sizeof(big) - used,
-							 "vt3 row %02u\n",
-							 ++row);
+							 "%s\n", ++row == 40 ?
+							 vt3_row40 :
+							 vt3_row(row));
 			gpu_console_puts_surface(3, big, used);
 		}
 		gpu_console_scroll(SCROLL_ROWS);
