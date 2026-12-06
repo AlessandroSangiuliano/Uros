@@ -8,7 +8,7 @@ Script: 14
 Script: 300
 Script: -smp
 Script: 1
-Note: run-x86_64.sh is run as a Script so that Expect is read in what the harness printed: "still waiting for:" is its line for a boot that stopped gaining lines, and it is not in the console log, where a Run: boot's Expect is read -- the first version of this patch had Run: and could never have been caught; ablate.sh puts --kvm in front under KVM
+Note: run-x86_64.sh is run as a Script, made so before #1102, when a Run: boot's Expect was read in the console log alone and "still waiting for:", the harness's line for a boot that stopped gaining lines, is only in what it printed: the first version of this patch had Run: and could never have been caught. Since #1102 a Run: boot's Expect is read there as well. ablate.sh puts --kvm in front under KVM
 Expect: still waiting for: act_test: \[0-9\]\* of \[0-9\]\* arms passed
 
 diff --git a/uros/src/mach_kernel/kern/syscall_subr.c b/uros/src/mach_kernel/kern/syscall_subr.c

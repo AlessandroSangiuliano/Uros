@@ -70,6 +70,11 @@
 #              Expect lying across a line another writer cut in two, as the
 #              harness's verdict reads it, and not one on no line (#943);
 #              nothing is booted
+#   runexpect  ablate.sh reads a Run: ablation's Expect in what run-x86_64.sh
+#              printed as well as in the serial log: a probe whose Expect is
+#              the harness's first line, on no line of the log, is CAUGHT --
+#              the harness's verdict, "still waiting for:" and "NOTHING
+#              ARRIVED for", is only in what it printed (#1102)
 #   klogloss   run-x86_64.sh's verdict, by --judge, over a log of its own boot
 #              with lines put in, as if the kernel's log had lost bytes on the
 #              way to the wire (#1018): one loss, and the run is NOT SEEN
@@ -130,7 +135,7 @@ BUILD=${UROS_BUILD_DIR:-$REPO/uros/build-x86_64}
 LOCK=/tmp/uros-x86_64-run.lock
 ENTRY=6
 KVM=()
-ONLY=bystander,signals,lockover,refuse,tools,endstop,orphan,killed,unitstop,mtstop,abstop,jobstop,jobfail,jobnokvm,deafqemu,expectcut,klogloss,longline,bundleend,noentry
+ONLY=bystander,signals,lockover,refuse,tools,endstop,orphan,killed,unitstop,mtstop,abstop,jobstop,jobfail,jobnokvm,deafqemu,expectcut,runexpect,klogloss,longline,bundleend,noentry
 OUT=$HOME/uros-tests/lifecycle/$(date +%Y%m%d-%H%M%S)
 
 while [ $# -gt 0 ]; do
@@ -1153,6 +1158,59 @@ if wanted expectcut; then
 	else
 		say expectcut "an Expect lying across a line another writer cut in two matched, the line rejoined, and one on no line did not" PASS
 	fi
+fi
+
+# ── runexpect ─────────────────────────────────────────────────────────
+# #1102: ablate.sh read a Run: boot's Expect in the serial log alone, and the
+# harness's verdict -- "still waiting for:", "NOTHING ARRIVED for" -- is only
+# in what run-x86_64.sh printed: an Expect naming it read NOT CAUGHT whatever
+# the tree did, and 526-idle-restores could never be caught.  The probe, as
+# abstop's, changes a line of ablations/README.md and so nothing built; its
+# Run: line boots entry 6 once, one arm, and its Expect is the line the
+# harness prints first on every boot, which is on no line of the log.  The
+# boot is CAUGHT, and the line is absent from that boot's log, or the check
+# asks nothing: a line in both would be caught by a reading of the log alone.
+if wanted runexpect; then
+	acc=tcg
+	[ ${#KVM[@]} = 0 ] || acc=kvm
+	rm -rf "$OUT/runexpect-dir"
+	mkdir -p "$OUT/runexpect-dir"
+	cp "$REPO/ablations/README.md" "$OUT/runexpect-readme.new"
+	echo "runexpect probe of $(date '+%F %T')" >> "$OUT/runexpect-readme.new"
+	{
+		printf '%s\n' 'Kind: ablation' 'Issue: #1102' \
+			"Takes out: nothing -- harness-lifecycle-check.sh's probe for runexpect, whose Expect is a line only run-x86_64.sh prints" \
+			"Run: --entry $ENTRY 120" \
+			'Expect: ^=== booting disk-x86_64\.img \(watchdog' ''
+		diff -u --label a/ablations/README.md --label b/ablations/README.md \
+			"$REPO/ablations/README.md" "$OUT/runexpect-readme.new" |
+			sed '1i diff --git a/ablations/README.md b/ablations/README.md'
+	} > "$OUT/runexpect.patch"
+	rm -f "$OUT/runexpect-readme.new"
+	UROS_ABLATE_DIR="$OUT/runexpect-dir" UROS_ABLATE_REF_BUILD="$BUILD" \
+		"$REPO/scripts/ablate.sh" --boots 1 --accel "$acc" "$OUT/runexpect.patch" \
+		> "$OUT/runexpect.out" 2>&1
+	rc=$?
+	run=$(ls -d "$OUT/runexpect-dir/runs/"*/ 2>/dev/null | tail -n 1)
+	log="${run}ablated-$acc-1.log"
+	said=$(sed -n "s/^ablate: ablated, $acc, boot 1: \([A-Z][A-Z ]*\) (.*/\1/p" "$OUT/runexpect.out" | head -n 1)
+	if [ -z "$said" ]; then
+		say runexpect "ablate.sh judged no boot (status $rc, $OUT/runexpect.out)" "NOT ASKED"
+	elif [ ! -s "$log" ]; then
+		say runexpect "the boot left no log to be read ($log)" "NOT ASKED"
+	elif grep -aqE '^=== booting disk-x86_64\.img \(watchdog' "$log"; then
+		say runexpect "the harness's first line is in the boot's log as well ($log): a reading of the log alone would catch it, and this asks nothing" "NOT ASKED"
+	elif [ "$said" = CAUGHT ]; then
+		say runexpect "a Run: ablation whose Expect is a line only run-x86_64.sh prints was CAUGHT, the line on no line of the boot's log" PASS
+	else
+		say runexpect "a Run: ablation whose Expect is a line only run-x86_64.sh prints read $said: its Expect was read in the log alone ($OUT/runexpect.out)" WRONG
+	fi
+	# An ablate.sh that stopped short leaves its worktree, which the check
+	# removes once the verdict is said.
+	for w in "$OUT"/runexpect-dir/runs/*/ablated; do
+		[ -d "$w" ] && git -C "$REPO" worktree remove --force "$w" 2>/dev/null
+	done
+	git -C "$REPO" worktree prune 2>/dev/null
 fi
 
 # ── klogloss ───────────────────────────────────────────────────────────

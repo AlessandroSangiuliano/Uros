@@ -7,13 +7,14 @@
 # The ablations live in ablations/ as patches, not in the kernel; the format is
 # in ablations/README.md.  This applies them to a worktree of the tree asked
 # about, builds it with the main build's configuration, boots it with
-# run-x86_64.sh, and reads each log for what the ablation says must be there.
+# run-x86_64.sh, and reads each boot's log, and what run-x86_64.sh printed, for
+# what the ablation says must be there (#1102).
 # A patch with Screen: lines is booted by fbcons-readback.py instead, and what
 # that script read off the screen is read the same way (#670).  One with
 # Script: lines is run by the script they name, from the arm's tree and with
-# its build, and what that script printed is read the same way (#618).  One
-# with Option: lines has every arm built with those CMake options as well
-# (#970).
+# its build, and what that script printed is read the same way, with the log of
+# a boot it made through run-x86_64.sh (#618).  One with Option: lines has
+# every arm built with those CMake options as well (#970).
 #
 # A patch that must go over another says so with `Over: NAME.patch' in its
 # header, and is applied over it whether or not it was given: the bases come
@@ -115,7 +116,7 @@ Kind: ablation
 Issue: #
 Takes out: what $(git -C "$REPO" rev-parse --short "$commit") did, in one line
 Run: --entry N SECONDS -smp 4
-Expect: an extended regular expression a line of the log must match
+Expect: an extended regular expression a line of the log, or of what the run printed, must match
 
 EOF
 	git -C "$REPO" diff "$commit" "$commit^" -- "$@"
@@ -349,7 +350,8 @@ mapfile -t SCREEN < <(for p in "${EXPANDED[@]}"; do header "$p" Screen; done)
 # #618: a test that is a script of its own.  Script: lines, the first the
 # script's path in the tree and each one after it one argument, run every arm
 # with that script of the arm's own tree, its build in UROS_BUILD_DIR and
-# --kvm under KVM, and Expect: is matched against what it printed.  For what
+# --kvm under KVM, and Expect: is matched against what it printed, and the log
+# of a boot it made through run-x86_64.sh beside it (#1102).  For what
 # no single run's log can show: a run interrupted, and what it left behind.
 mapfile -t SCRIPT < <(for p in "${EXPANDED[@]}"; do header "$p" Script; done)
 [ ${#SCREEN[@]} -gt 0 ] && [ ${#SCRIPT[@]} -gt 0 ] &&
@@ -406,10 +408,10 @@ if [ $PLAN = 1 ]; then
 		read_from="what fbcons-readback.py printed"
 	elif [ ${#SCRIPT[@]} -gt 0 ]; then
 		echo "ablate: plan: ${SCRIPT[0]} is run, given: ${SCRIPT[*]:1}"
-		read_from="what ${SCRIPT[0]} printed"
+		read_from="what ${SCRIPT[0]} printed, or of the log of a boot it made,"
 	else
 		echo "ablate: plan: run-x86_64.sh is given: ${RUN[*]}"
-		read_from="the log"
+		read_from="the log, or of what run-x86_64.sh printed,"
 	fi
 	while IFS= read -r e; do
 		echo "ablate: plan: caught if a line of $read_from matches: $e"
@@ -695,7 +697,17 @@ for i in $(seq 1 "$BOOTS"); do
 				# writes for an em dash is one byte of three.  And with the
 				# log's cut lines rejoined, as the harness reads it: a WRONG
 				# line another writer cut at byte 256 read NOT CAUGHT (#943).
-				"$REPO/scripts/ablate-match.sh" "$log" "$RUNDIR/expect" && hit=1
+				# #1102: in the serial log and in what the run printed,
+				# as a premise is read.  A Run: boot's verdict -- "still
+				# waiting for:", "NOTHING ARRIVED for" -- is only in what
+				# run-x86_64.sh printed, and read in the log alone an
+				# Expect naming it was NOT CAUGHT whatever the tree did:
+				# 526-idle-restores could never be caught, and
+				# 970-lent-port-unchecked read 0 of 4.
+				for f in "$RUNDIR/$arm-$acc-$i.log" "$RUNDIR/$arm-$acc-$i.out"; do
+					[ -f "$f" ] || continue
+					"$REPO/scripts/ablate-match.sh" "$f" "$RUNDIR/expect" && { hit=1; break; }
+				done
 				lacks=""
 				# #1018: whether the boot was seen whole.  run-x86_64.sh
 				# says NOT SEEN WHOLE of a boot that would have passed and
