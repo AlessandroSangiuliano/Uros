@@ -27,7 +27,15 @@
  *       on the screen and the line that says so, a moment after which
  *       scripts/fbcons-readback.py counts the rows once_line is on -- one, not
  *       two, and not none.  VT 1 is put back ONCE_SHOW_MS later, so that the
- *       screen ends as [3] and [4] left it.
+ *       screen ends as [3] and [4] left it;
+ *   [7] a scroll and a switch made in the order asked (#1099): VT 3 on the
+ *       screen and VT3_LINES lines sent to it in VT3_CHUNKS chunks, then at
+ *       once a scroll back of SCROLL_ROWS and a switch to VT 2, asked while
+ *       the worker draws the chunks; text_sync, VT 3 shown again and the line
+ *       that says so, at which fbcons-readback.py --freeze finds VT 3
+ *       scrolled back -- "vt3 row 25" on the screen, "vt3 row 80" off it.  A
+ *       worker that made the switch first scrolled VT 2 and left VT 3 live.
+ *       VT 1 put back after, as [6] does.
  *
  * The last of gpu.conf, so that its last line ends the run.
  */
@@ -51,9 +59,12 @@
 #include "hal_server.h"			/* struct hal_device_info, HAL_DRIVER_* */
 #include <gpu/gpu_types.h>		/* struct gpu_device_info, the cap's */
 
-#define ARMS		6
+#define ARMS		7
 #define ONCE_MS		1000	/* [6]: the drain's time to draw once_line */
 #define ONCE_SHOW_MS	1000	/* [6]: the log's surface on the screen */
+#define VT3_LINES	80	/* [7]: more than a screen, so that VT 3 has rows to go back to */
+#define VT3_CHUNKS	3	/* [7]: with the scroll and the switch, a port queue's 5 */
+#define SCROLL_ROWS	12	/* [7]: as Shift+PgUp scrolls, CONSOLE_SCROLL_STEP */
 #define WAIT_MS		10000
 #define STEP_MS		100
 
@@ -322,6 +333,55 @@ main(int argc, char **argv)
 	(void)thread_switch(MACH_PORT_NULL, SWITCH_OPTION_WAIT, ONCE_SHOW_MS);
 	gpu_console_set_active_surface(1);
 	(void)gpu_text_sync(gpu, (char *)&tok, sizeof(tok));
+
+	/*
+	 * [7] #1099.  The chunks, the scroll and the switch go out at once, as
+	 * many messages as gpu_server's port holds, so that the two are asked
+	 * while the worker still has chunks to draw.  The judge is the screen;
+	 * this arm says only that text_sync answered.
+	 */
+	{
+		char		big[(VT3_LINES / VT3_CHUNKS + 1) * 16];
+		unsigned int	row = 0, c, k, per;
+		size_t		used;
+
+		printf("gpu_test: [7] VT 3 gets %u lines, \"vt3 row 01\" to "
+		       "\"vt3 row %02u\", then a scroll back of %u rows and a "
+		       "switch to VT 2 (#1099)\n", VT3_LINES, VT3_LINES,
+		       SCROLL_ROWS);
+		gpu_console_set_active_surface(3);
+		kr = gpu_text_sync(gpu, (char *)&tok, sizeof(tok));
+		for (c = 0; c < VT3_CHUNKS; c++) {
+			per = VT3_LINES / VT3_CHUNKS +
+			      (c < VT3_LINES % VT3_CHUNKS ? 1 : 0);
+			for (used = 0, k = 0; k < per; k++)
+				used += (size_t)snprintf(big + used,
+							 sizeof(big) - used,
+							 "vt3 row %02u\n",
+							 ++row);
+			gpu_console_puts_surface(3, big, used);
+		}
+		gpu_console_scroll(SCROLL_ROWS);
+		gpu_console_set_active_surface(2);
+		if (kr == KERN_SUCCESS)
+			kr = gpu_text_sync(gpu, (char *)&tok, sizeof(tok));
+		gpu_console_set_active_surface(3);
+		if (kr == KERN_SUCCESS)
+			kr = gpu_text_sync(gpu, (char *)&tok, sizeof(tok));
+		if (kr == KERN_SUCCESS) {
+			printf("gpu_test: [7] VT 3's lines, a scroll back and a "
+			       "switch to VT 2 asked while they were drawn, and "
+			       "VT 3 on the screen again: text_sync answered "
+			       "(#1099)\n");
+			passed++;
+		} else
+			printf("gpu_test: [7] text_sync after VT 3's lines, the "
+			       "scroll and the switches: 0x%x -- WRONG\n", kr);
+		(void)thread_switch(MACH_PORT_NULL, SWITCH_OPTION_WAIT,
+				    ONCE_SHOW_MS);
+		gpu_console_set_active_surface(1);
+		(void)gpu_text_sync(gpu, (char *)&tok, sizeof(tok));
+	}
 
 	printf("gpu_test: %u of %d arms passed\n", passed, ARMS);
 	return 0;
