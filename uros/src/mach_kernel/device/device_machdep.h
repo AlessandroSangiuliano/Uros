@@ -44,6 +44,7 @@
 #ifndef	_DEVICE_DEVICE_MACHDEP_H_
 #define	_DEVICE_DEVICE_MACHDEP_H_
 
+#include <stdint.h>
 #include <mach/machine/vm_types.h>
 
 /*
@@ -145,6 +146,34 @@ extern int		device_md_io_claimed(unsigned int base,
 					     unsigned int *klog_from);	/* 1: the kernel's own user of the range stepped back -- the console for COM1 (*klog_from = where its log continues), the break-key reader for the 8042 (#599) */
 extern void		device_md_io_unclaimed(unsigned int base,
 					       unsigned int count);
+
+/*
+ * #499: the framebuffer the loader lit, as the machine has it, for
+ * device_framebuffer().  Answers 1 and fills `fb' when this target publishes
+ * one; 0 where it does not -- no framebuffer, a text mode, or a target that
+ * publishes none.
+ */
+struct device_md_framebuffer {
+	uint64_t	addr;		/* physical */
+	uint32_t	pitch;		/* bytes per scanline */
+	uint32_t	width;		/* pixels */
+	uint32_t	height;		/* pixels */
+	uint32_t	bpp;		/* bits per pixel */
+	uint8_t		red_pos, red_size;
+	uint8_t		green_pos, green_size;
+	uint8_t		blue_pos, blue_size;
+};
+extern int		device_md_framebuffer(struct device_md_framebuffer *fb);
+
+/*
+ * #499: the first mapping of the published framebuffer was made in `task', and
+ * the last one is gone.  The machine's own user of the screen steps back and
+ * comes back: on x86-64 the framebuffer console, which says so first.  The task
+ * is passed for the log line only.  Called by device_master.c with no lock held,
+ * after the mapping is recorded and after the record is gone.
+ */
+extern void		device_md_framebuffer_handed(unsigned long task);
+extern void		device_md_framebuffer_returned(unsigned long task);
 
 /*
  * #599: set the divisor of the 16550 at `base' under the lock the kernel's

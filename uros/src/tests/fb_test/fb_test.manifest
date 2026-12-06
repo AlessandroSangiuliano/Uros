@@ -1,0 +1,8 @@
+# Copyright (c) 2026 Alessandro Sangiuliano (Slex) <alex22_7@hotmail.com>
+# SPDX-License-Identifier: MIT
+#
+# fb_test (#499): a capability for one PCI function, the display device the HAL
+# names, whose address the test learns at run time -- hence `any'.  It maps the
+# device's regions and nothing else: RESOURCE_PCI_FUNCTION is 12, MMIO is 0x2.
+name fb_test
+required 12 any 0x2

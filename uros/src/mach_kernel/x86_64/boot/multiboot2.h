@@ -98,10 +98,10 @@ struct mb2_tag {
  *
  * Present only because boot.S asks for it, and only when the loader could
  * satisfy the request -- the header tag is optional on purpose, so this tag's
- * absence is an ordinary answer and not a failure.  The colour information
- * that follows `reserved' in the tag is not read: the emergency console draws
- * white on black, and white and black are the same under any permutation of
- * the channels.
+ * absence is an ordinary answer and not a failure.  The emergency console
+ * draws white on black, the same under any permutation of the channels, so it
+ * never needed the colour layout that follows; gpu_server draws in colour, and
+ * reads it (struct mb2_fb_rgb below, #499).
  */
 struct mb2_tag_framebuffer {
 	uint32_t type;
@@ -119,6 +119,26 @@ struct mb2_tag_framebuffer {
 #define MB2_FB_TYPE_EGA_TEXT	2
 
 /*
+ * The colour layout that follows the tag above when fb_type is direct RGB: where
+ * each channel's bits start in a pixel, and how many there are (#499).
+ *
+ * 🔑 AT BYTE 32, AND THE SPECIFICATION SAYS TWO THINGS.  The table of
+ * Multiboot2 2.0's §3.6.12 gives `reserved' one byte, which would put this at
+ * 31; the example header of its §4.4.1 gives it two, as struct
+ * mb2_tag_framebuffer does, and the header is the one GRUB builds the tag from.
+ * The boot prints the values, and that is the check: a layout read one byte off
+ * would not be three channels of eight bits at 16, 8 and 0 in QEMU's 32-bit mode.
+ */
+struct mb2_fb_rgb {
+	uint8_t red_pos;
+	uint8_t red_size;
+	uint8_t green_pos;
+	uint8_t green_size;
+	uint8_t blue_pos;
+	uint8_t blue_size;
+};
+
+/*
  * What the loader said, copied out of the tag.
  *
  * ⚠️ Copied and not pointed at: the tag list lives wherever GRUB put it, and
@@ -134,6 +154,10 @@ struct mb2_framebuffer {
 	uint8_t  bpp;
 	uint8_t  fb_type;
 	uint8_t  present;
+	/* The colour layout, zero where the tag is too short to carry it. */
+	uint8_t  red_pos, red_size;
+	uint8_t  green_pos, green_size;
+	uint8_t  blue_pos, blue_size;
 };
 
 /*

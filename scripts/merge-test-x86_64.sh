@@ -56,7 +56,8 @@
 #       its own, at which lines can be one boot (#1030)
 # UROS_BUILD_DIR is passed through to run-x86_64.sh, so a build other than the
 # default is tested the same way; its char build, which the entries marked @char
-# boot, is that build's path with -char after it (#765).  A run that refuses to
+# boot, is that build's path with -char after it (#765), and its gpu build, the
+# entries marked @gpu's, with -gpu (#970).  A run that refuses to
 # start -- a bad option, the stub's port taken, the lists and grub.cfg not
 # agreeing, the patches not asked, two lines that are not one boot with one
 # name -- exits 2; otherwise it exits 1 if an entry was judged wrong or a patch
@@ -121,12 +122,32 @@ LOST=0 UNSEEN=0 LOST_WHERE=""
 # The entries, one per line: number, verdict, extra run-x86_64.sh options, and
 # the processor count when it is not the run's.  @char among the options boots
 # the char build instead of the build the run was given (#765; side_build
-# below), and @ush the ush build, typed at by scripts/ush-x86_64.py instead of
-# booted by run-x86_64.sh (#952).
+# below), @ush the ush build, typed at by scripts/ush-x86_64.py instead of
+# booted by run-x86_64.sh (#952), and @gpu the gpu build, gpu_server in its
+# bundle (#970).
 #   harness   the harness's own verdict: "passed: reached the end, nothing unexplained",
 #             or NOT SEEN WHOLE where the kernel's log lost bytes on the way to
 #             the wire, which every judge that asks for the first takes too,
 #             said in the note and counted apart (#1018)
+#   fb        the harness's verdict, and fb_test's six arms passed with the
+#             console's two lines, the framebuffer handed to the task and
+#             taken back -- what "harness" would pass a boot whose fb_test
+#             said NOT ASKED, since no WRONG says so (#499)
+#   bootfb    the harness's verdict, of entry 73's bootfb.conf: bootfb_test's
+#             one arm passed, the console handing the framebuffer to a task,
+#             and bootfb's own line that the screen is its -- what "harness"
+#             would pass a bootfb that stayed without drawing -- and
+#             display_test's ten, the session bootfb serves (#970)
+#   fbpanic   entry 75's fbpanic.conf: the console handing the framebuffer to
+#             bootfb, then fbpanic's asking for the debugger and the panic it
+#             gets, in that order -- the panic that the way down draws on a
+#             screen it takes back from bootfb, which the 499-way-down-*
+#             ablation reads off the screen (#499).  Not the harness's verdict,
+#             which a panic makes WRONG
+#   gpu       the harness's verdict, of entry 74's gpu.conf in the gpu build:
+#             gpu_server's session on the display's driver and gpu_test's
+#             three arms -- what "harness" would pass a gpu_server that bound
+#             nothing and a gpu_test that never ran (#970, #499)
 #   char      the harness's verdict, of the char build: COM1 handed over to
 #             char_server, its klog forwarder started, and char_test's count of
 #             arms -- what "harness" would pass a build without char_server
@@ -232,8 +253,8 @@ ENTRIES="
 8 harness
 9 harness
 13 stop13
-14 harness
-14 harness - 1
+14 fb
+14 fb - 1
 14 harness --socket1-cpu 1,sockets=2,cores=64,maxcpus=128
 14 char @char
 14 ush @ush
@@ -324,6 +345,9 @@ ENTRIES="
 67 wakee - 1
 72 idlewake
 72 idlewake - 1
+73 bootfb
+74 gpu @gpu
+75 fbpanic
 68 chora --testdev_--iommu_intel_--edu
 68 chora --testdev_--iommu_intel_--edu 1
 70 chora --testdev_--edu_--iommu_intel
@@ -711,6 +735,40 @@ judge() {	# entry verdict log-of-the-harness full-log accelerator -smp
 	NOTE=""
 	case $v in
 	harness) harness_ended "$h" ;;
+	# #499: the default bundle's fb_test, which maps the framebuffer the
+	# kernel publishes and reads the console step back and come back.  Its
+	# count and the console's two lines are asked for: a fb_test that said
+	# NOT ASKED -- no display device, or a gpu pool that took it -- passes
+	# "harness" and tests nothing.
+	# #970: entry 73, bootfb.conf, on which the HAL starts bootfb on the
+	# display device.  bootfb_test passes once bootfb's chora checked in,
+	# which a bootfb that found nothing to draw on does too, so the
+	# console's handing the framebuffer over and bootfb's own line are
+	# asked for as well.
+	bootfb) harness_ended "$h" &&
+		grep -aq 'bootfb_test: 1 of 1 arms passed' "$f" &&
+		grep -aq 'display_test: 10 of 10 arms passed' "$f" &&
+		grep -aq 'console: the framebuffer is handed to task' "$f" &&
+		grep -aqE "bootfb@[0-9a-f]{2}:[0-9a-f]{2}\\.[0-7]: [0-9]+x[0-9]+x32, pitch [0-9]+, region [0-9]+ at offset 0x[0-9a-f]+: the screen is this task's" "$f" &&
+		NOTE='bootfb_test: 1 of 1 arms passed; display_test: 10 of 10 arms passed' ;;
+	# #499: a panic while bootfb holds the screen -- after the console
+	# handed it over, which the line numbers say.
+	fbpanic) ho=$(grep -an 'console: the framebuffer is handed to task' "$f" | head -n 1 | cut -d: -f1)
+		pa=$(grep -anE 'panic\(cpu [0-9]+\): Debugger\("Debugger"\): the debugger is present but was not asked for' "$f" | head -n 1 | cut -d: -f1)
+		[ -n "$ho" ] && [ -n "$pa" ] && [ "$ho" -lt "$pa" ] &&
+		grep -aqE 'fbpanic: bootfb@[0-9a-f]{2}:[0-9a-f]{2}\.[0-7] holds the screen; asking the kernel for its debugger' "$f" &&
+		NOTE='the panic came while bootfb held the screen' ;;
+	# #970: the gpu build's entry 74 -- gpu_server's session on the
+	# display's driver, which drawing its console takes, and gpu_test.
+	gpu) harness_ended "$h" &&
+		grep -aq 'gpu_test: 3 of 3 arms passed' "$f" &&
+		grep -aqE "gpu_server: display: [a-z0-9_]+@[0-9a-f]{2}:[0-9a-f]{2}\\.[0-7]'s session, [0-9]+x[0-9]+x32" "$f" &&
+		NOTE='gpu_test: 3 of 3 arms passed' ;;
+	fb) harness_ended "$h" &&
+		grep -aq 'fb_test: 6 of 6 arms passed' "$f" &&
+		grep -aq 'console: the framebuffer is handed to task' "$f" &&
+		grep -aq "console: the framebuffer is this kernel's again" "$f" &&
+		NOTE='fb_test: 6 of 6 arms passed' ;;
 	# #765: the char build -- char_server in the bundle.  Its three lines are
 	# asked for because nothing else does: a bundle without char_server
 	# passes "harness", and run-x86_64.sh's pair for char_test opens only on
@@ -1042,6 +1100,10 @@ CHAR_BUILD=$MAIN_BUILD-char
 CHAR_REFUSED=""
 USH_BUILD=$MAIN_BUILD-ush
 USH_REFUSED=""
+# #970: the gpu build -- gpu_server in the bundle, with gpu.conf, which only
+# it has: off in the default bundle for char_server's reason above.
+GPU_BUILD=$MAIN_BUILD-gpu
+GPU_REFUSED=""
 SIDE_REFUSED=""
 side_build() {	# directory word what-it-turns-on -Doption...
 	local dir=$1 word=$2 what=$3 cache=$MAIN_BUILD/CMakeCache.txt
@@ -1109,6 +1171,11 @@ if [ -z "$STOP" ] && marked ush; then
 	USH_REFUSED=$SIDE_REFUSED
 	[ -z "$USH_REFUSED" ] || echo "merge-test: $USH_REFUSED -- the entries marked @ush are WRONG, not run" >&2
 fi
+if [ -z "$STOP" ] && marked gpu; then
+	side_build "$GPU_BUILD" gpu gpu_server -DOSFMK_BUILD_GPU_SERVER=ON
+	GPU_REFUSED=$SIDE_REFUSED
+	[ -z "$GPU_REFUSED" ] || echo "merge-test: $GPU_REFUSED -- the entries marked @gpu are WRONG, not run" >&2
+fi
 echo "merge-test: tree $(git -C "$HERE" describe --always --dirty), build ${UROS_BUILD_DIR:-default}, accelerators: $ACCS, -smp $SMP${ONLY:+, only entries$ONLY}${STUB:+, gdb stub on every run}"
 echo "$SKIPPED" | sed '/^$/d; s/^/merge-test: not run -- /'
 [ ${#SAME[@]} -eq 0 ] || printf 'merge-test: booted once -- %s (#776)\n' "${SAME[@]}"
@@ -1136,6 +1203,11 @@ for boot in "${PLAN[@]}"; do
 		side=ush
 		refused=$USH_REFUSED
 		opt=$(echo " $opt " | sed 's/ @ush / /; s/^ *//; s/ *$//')
+	elif [[ " $opt " == *" @gpu "* ]]; then
+		build=$GPU_BUILD
+		side=gpu
+		refused=$GPU_REFUSED
+		opt=$(echo " $opt " | sed 's/ @gpu / /; s/^ *//; s/ *$//')
 	fi
 	for a in $ACCS; do
 		# #951: asked to stop between two boots, it starts no other.

@@ -1,0 +1,21 @@
+Kind: ablation
+Issue: #970
+Takes out: display_S_present()'s check that the request came on the session's port -- one sent to the control port, which any task can look up, is served as the session's
+Run: --entry 73 300 -smp 4
+Expect: display_test: \[5\] a present before a buffer is lent: .* -- WRONG
+Premise: display_test: \[4\] a second bind while the session holds the display
+
+diff --git a/uros/src/servers/chora/bootfb/bootfb.c b/uros/src/servers/chora/bootfb/bootfb.c
+index ada645a5a..1bda3dd7a 100644
+--- a/uros/src/servers/chora/bootfb/bootfb.c
++++ b/uros/src/servers/chora/bootfb/bootfb.c
+@@ -288,8 +288,7 @@ display_S_present(mach_port_t port, unsigned x, unsigned y, unsigned width,
+ {
+ 	unsigned int	row, col;
+ 
+-	if (!MACH_PORT_VALID(session) || port != session)
+-		return KERN_NO_ACCESS;
++	(void)port;	/* 970-present-on-any-port */
+ 	if (lent == NULL)
+ 		return KERN_FAILURE;
+ 	if (width == 0 || height == 0 || x >= display.width ||

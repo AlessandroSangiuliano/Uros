@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #499
+Takes out: the console's stepping back -- draw_cell() draws whether or not a task maps the framebuffer, so the lines said while fb_test holds it are drawn over the screen it filled
+Run: --entry 14 600 -smp 4
+Expect: fb_test: \[5\] the screen filled and [0-9]+ lines printed, [0-9]+ pixel\(s\) changed: the kernel drew on a framebuffer this task maps -- WRONG
+Premise: fb_test: \[4\] region [0-9]+ is mapped
+
+diff --git a/uros/src/mach_kernel/x86_64/ddb/fbcons.c b/uros/src/mach_kernel/x86_64/ddb/fbcons.c
+index dbc19c778..3cd0b4214 100644
+--- a/uros/src/mach_kernel/x86_64/ddb/fbcons.c
++++ b/uros/src/mach_kernel/x86_64/ddb/fbcons.c
+@@ -289,7 +289,7 @@ static void draw_cell(uint8_t c, unsigned col, unsigned row)
+ 	 * cannot be followed by this glyph.
+ 	 */
+ 	(void) atomic_add32(&fb_drawing, 1);
+-	if (!fb_given) {
++	{
+ 		t0 = rdtsc_ordered();
+ 		render_glyph(c, col, row);
+ 		fb_cycles += rdtsc_ordered() - t0;

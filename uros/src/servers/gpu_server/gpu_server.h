@@ -141,7 +141,9 @@ void gpu_core_text_puts(uint32_t surface, const char *buf, size_t len);
  * Virtual text surfaces (#204/#364).  gpu_core_text_set_active makes
  * `surface` the one scanned out to the physical display (the VT
  * switch); gpu_core_text_surface_count reports how many the active
- * module keeps (1 for a single-surface module).
+ * module keeps (1 for a single-surface module).  #499: called from the
+ * text_render worker only, as gpu_core_text_scroll is -- the MIG handlers
+ * hand both to it (gpu_text_render_set_active, gpu_text_render_scroll).
  */
 int      gpu_core_text_set_active(uint32_t surface);
 uint32_t gpu_core_text_surface_count(void);
@@ -163,7 +165,20 @@ int      gpu_core_text_scroll(int delta);
  * never joins it (the only termination path is task exit).
  * ============================================================ */
 
+/* #970: the back-end on x86-64, built in (modules/display.c). */
+#if defined(__x86_64__)
+#include <gpu/gpu_module_abi.h>
+extern const gpu_module_ops_t display_module_ops;
+#endif
+
 int  gpu_text_render_init(void);
+
+/* #499: a surface switch, and a scroll, for the worker to make. */
+void gpu_text_render_set_active(uint32_t surface);
+void gpu_text_render_scroll(int delta);
+
+/* #970: back once everything taken before is drawn (text_sync). */
+void gpu_text_render_sync(void);
 
 /*
  * Enqueue a chunk of text into the render queue.  Drops silently if

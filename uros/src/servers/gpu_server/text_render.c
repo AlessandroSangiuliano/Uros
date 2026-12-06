@@ -64,6 +64,26 @@ static pthread_mutex_t	q_mutex;
 static pthread_cond_t	q_not_empty;
 static int		q_initialised;
 
+/*
+ * #499: the surface switch and the scroll, waiting for the worker.  They ran
+ * on the MIG dispatch thread and called the module there, with no lock, while
+ * the worker drew on the same state -- the active surface, the scrollback's
+ * offset, the screen itself.  Now the worker alone touches the module: these
+ * are its work too, kept apart from the chunks so that a full queue, which
+ * evicts the oldest chunk, never loses one.  A switch replaces one not yet
+ * made; scrolls add up.  Under q_mutex.
+ */
+static int		q_pending_active = -1;	/* -1: no switch asked */
+static int		q_pending_scroll;	/* rows, summed */
+
+/*
+ * #970: the worker drawing what it took, and the word that it has nothing
+ * left -- for gpu_text_render_sync(), which answers text_sync().  Under
+ * q_mutex.
+ */
+static int		q_drawing;
+static pthread_cond_t	q_idle;
+
 /* ============================================================
  * Worker thread
  *
@@ -79,22 +99,48 @@ text_render_worker(void *arg)
 
 	for (;;) {
 		struct text_chunk local;
+		int active, scroll, text = 0;
 
 		pthread_mutex_lock(&q_mutex);
-		while (q_head == q_tail)
+		while (q_head == q_tail && q_pending_active < 0 &&
+		       q_pending_scroll == 0)
 			pthread_cond_wait(&q_not_empty, &q_mutex);
 
-		local = text_queue[q_tail % TEXT_QUEUE_DEPTH];
-		q_tail++;
-		q_processed++;
+		active = q_pending_active;
+		scroll = q_pending_scroll;
+		q_pending_active = -1;
+		q_pending_scroll = 0;
+		if (q_head != q_tail) {
+			local = text_queue[q_tail % TEXT_QUEUE_DEPTH];
+			q_tail++;
+			q_processed++;
+			text = 1;
+		}
+		q_drawing = 1;
 		pthread_mutex_unlock(&q_mutex);
 
-		/* Off the lock for the actual paint — VGA writes are
+		/*
+		 * Off the lock for the actual paint — VGA writes are
 		 * 80 ns/byte on KVM (~325 µs for a full 80×25 redraw)
 		 * and 150 ns/byte on real hardware.  Holding the queue
 		 * mutex across those would needlessly serialise
-		 * enqueue with VRAM I/O. */
-		gpu_core_text_puts(local.surface, local.data, local.len);
+		 * enqueue with VRAM I/O.  #499: the switch and the scroll
+		 * first, on this thread.
+		 */
+		if (active >= 0)
+			(void)gpu_core_text_set_active((uint32_t)active);
+		if (scroll != 0)
+			(void)gpu_core_text_scroll(scroll);
+		if (text)
+			gpu_core_text_puts(local.surface, local.data, local.len);
+
+		/* #970: drawn; and nothing left, said to whoever waits */
+		pthread_mutex_lock(&q_mutex);
+		q_drawing = 0;
+		if (q_head == q_tail && q_pending_active < 0 &&
+		    q_pending_scroll == 0)
+			pthread_cond_broadcast(&q_idle);
+		pthread_mutex_unlock(&q_mutex);
 	}
 
 	/* unreachable */
@@ -121,6 +167,11 @@ gpu_text_render_init(void)
 		return -1;
 	}
 	rc = pthread_cond_init(&q_not_empty, NULL);
+	if (rc != 0) {
+		printf("text_render: cond_init failed (rc=%d)\n", rc);
+		return -1;
+	}
+	rc = pthread_cond_init(&q_idle, NULL);
 	if (rc != 0) {
 		printf("text_render: cond_init failed (rc=%d)\n", rc);
 		return -1;
@@ -237,4 +288,51 @@ gpu_text_render_chunks_processed(void)
 	v = q_processed;
 	pthread_mutex_unlock(&q_mutex);
 	return v;
+}
+
+/*
+ * #499: the surface switch and the scroll, for the worker to make -- see
+ * q_pending_active.  Before the worker exists, made here, as text is.
+ */
+void
+gpu_text_render_set_active(uint32_t surface)
+{
+	if (!q_initialised) {
+		(void)gpu_core_text_set_active(surface);
+		return;
+	}
+	pthread_mutex_lock(&q_mutex);
+	q_pending_active = (int)surface;
+	pthread_cond_signal(&q_not_empty);
+	pthread_mutex_unlock(&q_mutex);
+}
+
+void
+gpu_text_render_scroll(int delta)
+{
+	if (!q_initialised) {
+		(void)gpu_core_text_scroll(delta);
+		return;
+	}
+	pthread_mutex_lock(&q_mutex);
+	q_pending_scroll += delta;
+	pthread_cond_signal(&q_not_empty);
+	pthread_mutex_unlock(&q_mutex);
+}
+
+/*
+ * #970: back once the worker has drawn everything taken before this call and
+ * has nothing pending.  Before the worker exists, text is drawn as it comes,
+ * so there is nothing to wait for.
+ */
+void
+gpu_text_render_sync(void)
+{
+	if (!q_initialised)
+		return;
+	pthread_mutex_lock(&q_mutex);
+	while (q_head != q_tail || q_pending_active >= 0 ||
+	       q_pending_scroll != 0 || q_drawing)
+		pthread_cond_wait(&q_idle, &q_mutex);
+	pthread_mutex_unlock(&q_mutex);
 }

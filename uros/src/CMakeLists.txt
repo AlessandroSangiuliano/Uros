@@ -600,6 +600,35 @@ if(OSFMK_BUILD_KERNEL AND NOT UROS_USERLAND_ARCH_OK)
   add_subdirectory(tests/pci_function_test)
 endif()
 
+# The framebuffer the loader lit, as the kernel publishes it, and the console
+# stepping back while a task maps it (#499).
+if(OSFMK_BUILD_KERNEL AND NOT UROS_USERLAND_ARCH_OK)
+  add_subdirectory(tests/fb_test)
+endif()
+
+# The HAL giving the display device to bootfb, chora's module for the framebuffer
+# the loader lit, and bootfb keeping it (#970).
+if(OSFMK_BUILD_KERNEL AND NOT UROS_USERLAND_ARCH_OK)
+  add_subdirectory(tests/bootfb_test)
+endif()
+
+# The session bootfb serves on its chora's control port for the control plane
+# above it, asked as gpu_server asks it (#970).
+if(OSFMK_BUILD_KERNEL AND NOT UROS_USERLAND_ARCH_OK)
+  add_subdirectory(tests/display_test)
+endif()
+
+# A panic while bootfb holds the framebuffer, read off the screen (#499).
+if(OSFMK_BUILD_KERNEL AND NOT UROS_USERLAND_ARCH_OK)
+  add_subdirectory(tests/fbpanic)
+endif()
+
+# gpu_server on x86-64 as a client of libgpu_console sees it, where gpu_server
+# is built (#499, #970).
+if(OSFMK_BUILD_KERNEL AND NOT UROS_USERLAND_ARCH_OK AND OSFMK_BUILD_GPU_SERVER)
+  add_subdirectory(tests/gpu_test)
+endif()
+
 # The driver's port: what it takes and what it refuses, asked by a task that
 # holds the master port and no device (#964).
 if(OSFMK_BUILD_KERNEL AND NOT UROS_USERLAND_ARCH_OK)
@@ -640,6 +669,14 @@ if(OSFMK_BUILD_KERNEL AND NOT UROS_USERLAND_ARCH_OK AND OSFMK_BUILD_CHAR_SERVER)
   # And the one that subscribes to the 8042's keyboard and mouse (#1057),
   # bundled only with UROS_BUNDLE_PS2.
   add_subdirectory(tests/input_test)
+endif()
+
+# gpu_server on x86-64 (#499).  Its client crossed long before it: libgpu_console
+# is above the gate, and char_server links it.  The server links libmodload,
+# libdl, libpthreads, libmach, libnetname and libcap, every one of them above
+# the gate too, so only this file held it back.
+if(OSFMK_BUILD_KERNEL AND NOT UROS_USERLAND_ARCH_OK AND OSFMK_BUILD_GPU_SERVER)
+  add_subdirectory(servers/gpu_server)
 endif()
 
 # proc_server and the program that exercises it (#496).  The server links

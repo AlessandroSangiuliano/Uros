@@ -48,7 +48,9 @@ mach_port_t	gpu_root_ledger_paged;
 mach_port_t	gpu_service_port;
 static mach_port_t gpu_port_set;
 static mach_port_t gpu_cap_revoke_port;
+#if !defined(__x86_64__)
 static mach_port_t gpu_iopl_port;	/* #201: port-I/O privilege for VGA CRTC */
+#endif
 
 /* ================================================================
  * cap_revoke_notify — server-side handler invoked when cap_server
@@ -290,6 +292,24 @@ main(int argc, char **argv)
 		return 1;
 	}
 
+#if defined(__x86_64__)
+	/*
+	 * #970: on x86-64 the display is reached through the module of chora
+	 * that drives it (modules/display.c, display.defs), and nothing of the
+	 * GPU's is mapped here: no port I/O, and nothing loaded from the gpu
+	 * pool, which is chora's -- bootfb.so exports chora's table, not this
+	 * one.
+	 */
+	{
+		const gpu_module_ops_t *modules[2] = { &display_module_ops, NULL };
+
+		hal_port = lookup_hal_optional();
+		if (hal_port == MACH_PORT_NULL)
+			printf("gpu_server: HAL not available, so no display "
+			       "device can be named\n");
+		gpu_core_run_discovery(modules, 1, hal_port);
+	}
+#else
 	/* #201: grant port-I/O privilege so the VGA module can program the
 	 * CRTC cursor location registers (0x3D4/0x3D5) via outb.  Same
 	 * pattern as char_server: holding the send right returned by
@@ -335,6 +355,8 @@ main(int argc, char **argv)
 		gpu_core_run_discovery(modules, (unsigned int)n_modules,
 				       hal_port);
 	}
+
+#endif
 
 	/* Start the text rendering worker.  Must come AFTER discovery
 	 * so the worker sees an attached module on its first dequeue;

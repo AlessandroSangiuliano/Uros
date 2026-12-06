@@ -1,0 +1,21 @@
+Kind: ablation
+Issue: #970
+Takes out: bootfb_serve()'s question whether a no-senders notification came from the kernel (#981) -- a message with its id that the client sends to the session ends it, as only the kernel's should
+Run: --entry 73 300 -smp 4
+Expect: display_test: \[8\] a message with the no-senders id sent to the session by this task: .* -- WRONG
+Premise: display_test: \[7\] the buffer lent and the screen presented below its first row
+
+diff --git a/uros/src/servers/chora/bootfb/bootfb.c b/uros/src/servers/chora/bootfb/bootfb.c
+index ada645a5a..b8f231991 100644
+--- a/uros/src/servers/chora/bootfb/bootfb.c
++++ b/uros/src/servers/chora/bootfb/bootfb.c
+@@ -316,8 +316,7 @@ display_S_present(mach_port_t port, unsigned x, unsigned y, unsigned width,
+ static boolean_t
+ bootfb_serve(mach_msg_header_t *in, mach_msg_header_t *out)
+ {
+-	if (in->msgh_id == MACH_NOTIFY_NO_SENDERS &&
+-	    urmach_notification_from_kernel(in)) {
++	if (in->msgh_id == MACH_NOTIFY_NO_SENDERS) {	/* 970-forged-no-senders-ends-the-session */
+ 		if (MACH_PORT_VALID(session) && in->msgh_local_port == session)
+ 			end_session("its last send right went");
+ 		((mig_reply_error_t *)out)->RetCode = MIG_NO_REPLY;

@@ -215,3 +215,13 @@ simpleroutine text_scroll(
 		gpu_port	: mach_port_t;
 	in	cap		: gpu_token_t;
 	in	delta		: int);
+
+/*
+ * text_sync -- answered once everything sent before it is drawn: every chunk
+ * of text, switch and scroll the text_render worker had to make (#970).  For
+ * a client that needs to know the screen shows what it sent, as a test that
+ * reads the screen back does.  id 4015.
+ */
+routine text_sync(
+		gpu_port	: mach_port_t;
+	in	cap		: gpu_token_t);

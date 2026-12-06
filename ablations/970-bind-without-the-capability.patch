@@ -1,0 +1,22 @@
+Kind: ablation
+Issue: #970
+Takes out: display_S_bind()'s check of the capability -- any task that sends to bootfb's control port gets the display, a zeroed token as well as one for another device
+Run: --entry 73 300 -smp 4
+Expect: display_test: \[1\] a bind showing a zeroed token: .* -- WRONG
+Premise: display_test: \[1\] a bind showing a zeroed token
+
+diff --git a/uros/src/servers/chora/bootfb/bootfb.c b/uros/src/servers/chora/bootfb/bootfb.c
+index ada645a5a..e06bf1aef 100644
+--- a/uros/src/servers/chora/bootfb/bootfb.c
++++ b/uros/src/servers/chora/bootfb/bootfb.c
+@@ -226,8 +226,8 @@ display_S_bind(mach_port_t control, display_cap_t cap, mach_port_t *port,
+ 			   "framebuffer bootfb draws on", (unsigned long long)sender);
+ 		return KERN_FAILURE;
+ 	}
+-	kr = driver_client_holds(dev, &cap, sender, RESOURCE_FRAMEBUFFER,
+-				 CAP_OP_FB_PRESENT);
++	kr = KERN_SUCCESS;	/* 970-bind-without-the-capability */
++	(void)cap;
+ 	if (kr != KERN_SUCCESS) {
+ 		driver_log(dev, "no session for task 0x%llx: what it showed is no "
+ 			   "capability of its own to present on this display "

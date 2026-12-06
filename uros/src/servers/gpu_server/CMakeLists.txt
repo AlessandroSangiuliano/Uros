@@ -152,6 +152,10 @@ add_custom_command(
 # ===========================================================================
 
 # --- VGA module ---
+# #970: vga.so is i386's.  On x86-64 every boot is a linear framebuffer
+# (boot.S asks GRUB for one, #568), whose text window at 0xB8000 shows
+# nothing, and the gpu pool is chora's, where bootfb.so is.
+if(NOT UROS_TARGET_ARCH STREQUAL "x86_64")
 add_library(gpu_vga_module SHARED
   modules/vga.c
   modules/ssp_module_stub.c
@@ -168,6 +172,7 @@ set_target_properties(gpu_vga_module PROPERTIES
   LINK_FLAGS "-shared ${UROS_ARCH_FLAGS_STR} -nostdlib -Wl,--build-id=none -Wl,--unresolved-symbols=ignore-all -Wl,--hash-style=sysv"
   LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/export/${EXPORT_PLATFORM}/${UROS_TARGET_ARCH}/user/modules/gpu"
 )
+endif()
 
 # ===========================================================================
 # gpu_server executable
@@ -183,6 +188,23 @@ set(GPU_SOURCES
   ${CMAKE_BINARY_DIR}/generated/cap_revoke_server.c
 )
 
+# #970: on x86-64 the back-end is built in, modules/display.c, and reaches the
+# display through the module of chora that drives it: display.defs's client
+# half, and display_types.h from chora's directory.
+if(UROS_TARGET_ARCH STREQUAL "x86_64")
+  set(UROS_MIG_USERLAND_INCLUDES
+      -I${UROS_ARCH_INCLUDE}
+      -I${CMAKE_SOURCE_DIR}/src/mach_kernel
+      -I${CMAKE_SOURCE_DIR}/src/mach_services/include/servers)
+  set(_GDISP_OUT ${CMAKE_CURRENT_BINARY_DIR}/display_mig)
+  set(GDISP_GENERATED)
+  add_mig_userland_client(${CMAKE_SOURCE_DIR}/src/servers/chora/display.defs
+                          ${_GDISP_OUT} GDISP)
+  list(APPEND GPU_SOURCES modules/display.c ${GDISP_GENERATED})
+  list(APPEND GPU_INCLUDE_DIRS ${_GDISP_OUT}
+       ${CMAKE_SOURCE_DIR}/src/servers/chora)
+endif()
+
 set_source_files_properties(
   ${CMAKE_BINARY_DIR}/generated/cap_revoke_server.c
   ${CMAKE_BINARY_DIR}/generated/cap_revoke_server.h
@@ -197,8 +219,10 @@ add_executable(gpu_server
   ${GHAL_USER_H}
 )
 
-add_dependencies(gpu_server mig_mach_public_headers gpu_vga_module
-		 libcap mig_cap_revoke)
+add_dependencies(gpu_server mig_mach_public_headers libcap mig_cap_revoke)
+if(TARGET gpu_vga_module)
+  add_dependencies(gpu_server gpu_vga_module)
+endif()
 
 target_compile_options(gpu_server PRIVATE ${GPU_COMPILE_OPTIONS} -fPIC)
 
@@ -245,6 +269,13 @@ set_target_properties(gpu_server PROPERTIES
 #
 # The policy that lets this server claim a display device, which is what the
 # kernel now requires before it will map the legacy VGA window for it.
+# #970: x86-64's gpu_server maps no device; it presents on the display
+# through its driver, with a RESOURCE_FRAMEBUFFER capability.
+if(UROS_TARGET_ARCH STREQUAL "x86_64")
+  set(GPU_MANIFEST gpu_server_x86_64.manifest)
+else()
+  set(GPU_MANIFEST gpu_server.manifest)
+endif()
 set(GPU_MANIFEST_OUT
   "${CMAKE_BINARY_DIR}/export/${EXPORT_PLATFORM}/${UROS_TARGET_ARCH}/user/manifests/gpu_server.cmf")
 
@@ -253,9 +284,9 @@ add_custom_command(
   COMMAND ${CMAKE_COMMAND} -E make_directory
           "${CMAKE_BINARY_DIR}/export/${EXPORT_PLATFORM}/${UROS_TARGET_ARCH}/user/manifests"
   COMMAND $<TARGET_FILE:mkmanifest> -o ${GPU_MANIFEST_OUT}
-          ${CMAKE_CURRENT_SOURCE_DIR}/gpu_server.manifest
-  DEPENDS mkmanifest ${CMAKE_CURRENT_SOURCE_DIR}/gpu_server.manifest
-  COMMENT "mkmanifest: gpu_server.manifest -> gpu_server.cmf"
+          ${CMAKE_CURRENT_SOURCE_DIR}/${GPU_MANIFEST}
+  DEPENDS mkmanifest ${CMAKE_CURRENT_SOURCE_DIR}/${GPU_MANIFEST}
+  COMMENT "mkmanifest: ${GPU_MANIFEST} -> gpu_server.cmf"
   VERBATIM
 )
 
