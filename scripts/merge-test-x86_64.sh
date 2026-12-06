@@ -539,21 +539,25 @@ sweep_plans() {
 # run-x86_64.sh reads, asked of scripts/self-test-words.py, which ci/job.sh
 # asks too.  A failure said in capitals of its own -- "NOT refused?!" -- stands
 # in the log of a boot this script calls as it should be: 53 lines of
-# x86_64/boot/boot_c.c could, and 109 strings of uros/src/tests.  Returns 0 if
-# every string keeps the rule, 1 if one does not, 2 if the question could not
-# be asked; the verdict, one line, in WORDS_SAID, and the strings on stderr.
+# x86_64/boot/boot_c.c could, and 109 strings of uros/src/tests.  And whether
+# every test's "N of M arms passed" says WRONG when an arm it asked did not
+# pass (#1106): the harness waits for that line and does not compare N with M.
+# Returns 0 if every string keeps both rules, 1 if one does not, 2 if the
+# question could not be asked; the verdict, one line, in WORDS_SAID, and the
+# strings on stderr.
 WORDS_SAID=""
 words_kept() {
-	local out rc n
+	local out rc n s
 	out=$(python3 "$HERE/scripts/self-test-words.py" 2>&1)
 	rc=$?
 	case $rc in
 	0)	WORDS_SAID=$(sed -n 's/^self-test-words: \(every string .*\)$/merge-test: self-tests: \1/p' <<< "$out")
 		[ -n "$WORDS_SAID" ] && return 0 ;;
 	1)	n=$(sed -n 's/^self-test-words: \([0-9]*\) string(s) say .*$/\1/p' <<< "$out")
-		if [ -n "$n" ]; then
+		s=$(sed -n 's/^self-test-words: \([0-9]*\) summary line(s) .*$/\1/p' <<< "$out")
+		if [ -n "$n$s" ]; then
 			grep -v '^self-test-words: ' <<< "$out" >&2
-			WORDS_SAID="merge-test: self-tests: $n string(s) say a failure in words of their own -- WRONG (#839)"
+			WORDS_SAID="merge-test: self-tests: ${n:-0} string(s) say a failure in words of their own, ${s:-0} summary line(s) say no WRONG when fewer arms passed than were asked -- WRONG (#839, #1106)"
 			return 1
 		fi ;;
 	esac
