@@ -7,14 +7,12 @@
  * log_forwarder.h — bootstrap → gpu_server text path (#198).
  *
  * After every `bootstrap.conf` server has come up, bootstrap calls
- * log_forwarder_init() to acquire a GPU_CAP_DISPLAY_SCANOUT cap from
- * cap_server, look up the "gpu" service port via netname, and start
- * the (currently parked) drain thread that will pull from the kernel
- * log ring once it exists.
- *
- * Until that ring lands, log_forwarder_puts() is the active path: a
- * MIG simpleroutine to gpu_text_puts that fires-and-forgets so the
- * caller never blocks on VGA paint.  Per design doc §11.3 rule 2.
+ * log_forwarder_init(), which brings libgpu_console up and starts the
+ * drain thread: it pulls the kernel's log ring (kern/klog.c) through
+ * host_get_log and hands it to gpu_server's log surface, fire-and-forget,
+ * so that nothing waits on the paint (design doc §11.3 rule 2).  On
+ * x86-64 the ring has every task's line as well, and the drain is the one
+ * road to that surface (#1103).
  */
 
 #ifndef _BOOTSTRAP_LOG_FORWARDER_H_
@@ -28,17 +26,5 @@
  * still working and bootstrap can finish without on-screen logs).
  */
 int  log_forwarder_init(void);
-
-/*
- * Push a chunk of text to gpu_server.  No-op if init failed.  Drops
- * silently on send error.  Up to 4096 bytes per call (chunks are
- * truncated, not split).
- */
-void log_forwarder_puts(const char *buf, size_t len);
-
-/*
- * Convenience: log_forwarder_puts(s, strlen(s)).
- */
-void log_forwarder_str(const char *s);
 
 #endif /* _BOOTSTRAP_LOG_FORWARDER_H_ */

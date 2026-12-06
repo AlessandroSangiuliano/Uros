@@ -6,20 +6,14 @@
 /*
  * bootstrap/log_forwarder.c — kernel printf → gpu_server bridge.
  *
- * Two paths:
- *
- *   1. log_forwarder_puts(buf, len) / log_forwarder_str(s) —
- *      synchronous mirror of bootstrap's own printf (libsa_mach hook
- *      installed by gpu_console_init).  This is what was here before
- *      #200; nothing changed.
- *
- *   2. drain pthread (#200) — once gpu_console is up, spawn a
- *      worker that pulls bytes out of the kernel ring buffer (see
- *      kern/klog.c) via host_get_log and feeds them to gpu_console.
- *      Without this, the only kernel printf that ever reached the
- *      VGA console after #199 was anything bootstrap re-printed
- *      itself; panic backtraces and pre-userspace boot output went
- *      to serial only.
+ * The drain pthread (#200): once gpu_console is up, a worker pulls bytes
+ * out of the kernel ring buffer (kern/klog.c) via host_get_log and feeds
+ * them to gpu_console.  Without it, the only kernel printf that ever
+ * reached the VGA console after #199 was anything bootstrap re-printed
+ * itself; panic backtraces and pre-userspace boot output went to serial
+ * only.  On x86-64 the ring has every task's line as well, bootstrap's
+ * own included, and the drain is the one road to the log's surface; on
+ * i386 a task's line takes libgpu_console's printf mirror (#1103).
  *
  * Cadence: 50 ms poll (design doc §11.3 rule 3 — bounded latency
  * from kernel printf to on-screen pixel without burning CPU on an
@@ -98,13 +92,14 @@ log_forwarder_init(void)
 		       "on-screen logging disabled (serial still works)\n");
 		return rc;
 	}
-	/* Sanity-check banner: the next libsa_mach printf is mirrored
-	 * to gpu_server, so this line should land on the VGA console
-	 * via vga.so → 0xB8000. */
+	/* Sanity-check banner: it reaches the log's surface by the
+	 * drain started below -- on i386 by the printf mirror as well,
+	 * which is the road of bootstrap's own lines there (#1103). */
 	printf("Uros 0.2.1 — userspace text path online.\n");
 
-	/* #200: spawn the kernel ring drain.  Failure is non-fatal —
-	 * bootstrap's own printf still mirrors via libsa_mach. */
+	/* #200: spawn the kernel ring drain.  Failure is non-fatal: the
+	 * serial console keeps every line, and on i386 bootstrap's own
+	 * printf still takes the mirror (#1103). */
 	if (!klog_drain_started) {
 		int err = pthread_create(&klog_drain_tid, NULL,
 					 klog_drain_thread, NULL);
@@ -117,18 +112,4 @@ log_forwarder_init(void)
 		}
 	}
 	return 0;
-}
-
-void
-log_forwarder_puts(const char *buf, size_t len)
-{
-	gpu_console_puts(buf, len);
-}
-
-void
-log_forwarder_str(const char *s)
-{
-	if (s == NULL)
-		return;
-	gpu_console_puts(s, strlen(s));
 }
