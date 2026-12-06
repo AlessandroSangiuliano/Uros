@@ -2620,8 +2620,8 @@ blk_readback_one(struct blk_partition *part)
 			wrong++;
 		}
 	} else {
-		printf("  [4] %s is not ext2 (0x%x at +%u, not 0x%x) — the "
-		       "filesystem half of this test DID NOT RUN\n",
+		printf("  [4] NOT ASKED — %s is not ext2 (0x%x at +%u, not "
+		       "0x%x), so the filesystem half of this test did not run\n",
 		       part->name,
 		       (unsigned)rd16(f, sb + EXT2_SB_OFF_MAGIC),
 		       sb + EXT2_SB_OFF_MAGIC, (unsigned)EXT2_SB_MAGIC);
