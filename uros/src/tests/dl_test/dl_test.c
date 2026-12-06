@@ -275,6 +275,7 @@ main(int argc, char **argv)
 
 	dlclose(h);
 
-	printf("dl_test: %d of %d arms passed\n", passed, passed + failed);
+	printf("dl_test: %d of %d arms passed%s\n", passed, passed + failed,
+	       failed == 0 ? "" : " -- WRONG");
 	return failed == 0 ? 0 : 1;
 }

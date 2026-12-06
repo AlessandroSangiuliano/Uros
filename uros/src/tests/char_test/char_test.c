@@ -549,6 +549,7 @@ main(int argc, char **argv)
 		}
 	}
 
-	printf("char_test: %d of %d arms passed\n", passed, arms);
+	printf("char_test: %d of %d arms passed%s\n", passed, arms,
+	       passed == arms ? "" : " -- WRONG");
 	return (passed == arms) ? 0 : 1;
 }

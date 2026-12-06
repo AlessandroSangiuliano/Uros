@@ -415,6 +415,7 @@ main(int argc, char **argv)
 						sig);
 	}
 
-	printf("netname_test: %d of %d arms passed\n", passed, arms);
+	printf("netname_test: %d of %d arms passed%s\n", passed, arms,
+	       passed == arms ? "" : " -- WRONG");
 	return (passed == arms) ? 0 : 1;
 }

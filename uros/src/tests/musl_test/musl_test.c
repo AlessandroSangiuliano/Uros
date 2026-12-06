@@ -4169,6 +4169,7 @@ main(int argc, char **argv)
 	arm_raise_handler();
 	arm_raise_stop();
 
-	printf("musl_test: %d of %d arms passed\n", arms_passed, arms_run);
+	printf("musl_test: %d of %d arms passed%s\n", arms_passed, arms_run,
+	       arms_passed == arms_run ? "" : " -- WRONG");
 	return 0;
 }

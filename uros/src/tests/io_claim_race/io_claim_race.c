@@ -685,8 +685,8 @@ main(int argc, char **argv)
 			 * still asked. */
 			ask_bar_overlap(device, &passed, &arms);
 			ask_kernel_rulers(device, &passed, &arms);
-			printf("io_claim_race: %d of %d arms passed\n",
-			       passed, arms);
+			printf("io_claim_race: %d of %d arms passed%s\n",
+			       passed, arms, passed == arms ? "" : " -- WRONG");
 			return (passed == arms) ? 0 : 1;
 		}
 		return 0;
@@ -938,6 +938,7 @@ main(int argc, char **argv)
 	ask_bar_overlap(device, &passed, &arms);
 	ask_kernel_rulers(device, &passed, &arms);
 
-	printf("io_claim_race: %d of %d arms passed\n", passed, arms);
+	printf("io_claim_race: %d of %d arms passed%s\n", passed, arms,
+	       passed == arms ? "" : " -- WRONG");
 	return (passed == arms) ? 0 : 1;
 }

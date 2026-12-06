@@ -1535,7 +1535,7 @@ main(int argc, char **argv)
 	}
 
 	if (passed + failed != 0)
-		printf("%s: %d of %d arms passed\n", tag, passed,
-		       passed + failed);
+		printf("%s: %d of %d arms passed%s\n", tag, passed,
+		       passed + failed, failed == 0 ? "" : " -- WRONG");
 	return failed == 0 ? 0 : 1;
 }

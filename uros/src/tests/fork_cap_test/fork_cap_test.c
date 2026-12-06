@@ -364,6 +364,7 @@ main(void)
 
 	the_child_holds_no_per_task_port();
 
-	printf("fork_cap_test: %d of %d arms passed\n", arms_passed, arms_run);
+	printf("fork_cap_test: %d of %d arms passed%s\n", arms_passed, arms_run,
+	       arms_passed == arms_run ? "" : " -- WRONG");
 	return 0;
 }

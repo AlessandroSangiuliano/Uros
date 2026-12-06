@@ -966,7 +966,8 @@ main(int argc, char **argv)
 	passed += arm_five_single_step();
 	passed += arm_six_kernel_half();
 
-	printf("fault_test: %d of %d arms passed\n", passed, FT_ARMS);
+	printf("fault_test: %d of %d arms passed%s\n", passed, FT_ARMS,
+	       passed == FT_ARMS ? "" : " -- WRONG");
 
 	/*
 	 * 🔴 IT ENDS, and the note that used to be here said it must not.

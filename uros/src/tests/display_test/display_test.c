@@ -289,7 +289,8 @@ main(int argc, char **argv)
 		arm(0, "[3] a bind showing this task's capability for the "
 		    "display: 0x%x, %ux%ux%u, rows of %u, a buffer of %u",
 		    kr, g.width, g.height, g.bpp, g.stride, g.buffer_size);
-		printf("display_test: %u of %d arms passed\n", passed, ARMS);
+		printf("display_test: %u of %d arms passed%s\n", passed, ARMS,
+		       passed == ARMS ? "" : " -- WRONG");
 		return 0;
 	}
 
@@ -318,7 +319,8 @@ main(int argc, char **argv)
 	if (kr != KERN_SUCCESS) {
 		arm(0, "[6] no buffer of %lu bytes to lend: 0x%x",
 		    (unsigned long)size, kr);
-		printf("display_test: %u of %d arms passed\n", passed, ARMS);
+		printf("display_test: %u of %d arms passed%s\n", passed, ARMS,
+		       passed == ARMS ? "" : " -- WRONG");
 		return 0;
 	}
 	kr = display_attach_buffer(session, entry, g.buffer_size - 1);
@@ -429,6 +431,7 @@ main(int argc, char **argv)
 	} else
 		arm(0, "[10] no session to lend on, [9] having bound none");
 
-	printf("display_test: %u of %d arms passed\n", passed, ARMS);
+	printf("display_test: %u of %d arms passed%s\n", passed, ARMS,
+	       passed == ARMS ? "" : " -- WRONG");
 	return 0;
 }

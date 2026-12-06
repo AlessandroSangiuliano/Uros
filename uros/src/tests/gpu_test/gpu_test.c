@@ -166,7 +166,8 @@ main(int argc, char **argv)
 	} else {
 		printf("gpu_test: [1] libgpu_console found no \"gpu\" to write "
 		       "to within %u ms -- WRONG\n", WAIT_MS);
-		printf("gpu_test: %u of %d arms passed\n", passed, ARMS);
+		printf("gpu_test: %u of %d arms passed%s\n", passed, ARMS,
+		       passed == ARMS ? "" : " -- WRONG");
 		return 0;
 	}
 
@@ -287,6 +288,7 @@ main(int argc, char **argv)
 			       KERN_PROTECTION_FAILURE);
 	}
 
-	printf("gpu_test: %u of %d arms passed\n", passed, ARMS);
+	printf("gpu_test: %u of %d arms passed%s\n", passed, ARMS,
+	       passed == ARMS ? "" : " -- WRONG");
 	return 0;
 }

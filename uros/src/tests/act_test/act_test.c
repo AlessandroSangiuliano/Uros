@@ -11250,7 +11250,8 @@ main(int argc, char **argv)
 	}
 
 	say_arm_times();
-	printf("act_test: %d of %d arms passed\n", passed, arms);
+	printf("act_test: %d of %d arms passed%s\n", passed, arms,
+	       passed == arms ? "" : " -- WRONG");
 
 	/*
 	 * 🔴 IT ENDS -- see the note at the end of fault_test's main for why

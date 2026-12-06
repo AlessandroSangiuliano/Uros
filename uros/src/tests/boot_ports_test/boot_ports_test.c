@@ -484,7 +484,7 @@ main(int argc, char **argv)
 	if (security != MACH_PORT_NULL)
 		(void) mach_port_deallocate(mach_task_self(), security);
 
-	printf("boot_ports_test: %d of %d arms passed (%s)\n", passed, arms,
-	       line);
+	printf("boot_ports_test: %d of %d arms passed (%s)%s\n", passed, arms,
+	       line, passed == arms ? "" : " -- WRONG");
 	return (passed == arms) ? 0 : 1;
 }

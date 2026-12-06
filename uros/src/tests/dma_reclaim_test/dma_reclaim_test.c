@@ -1028,8 +1028,8 @@ main(int argc, char **argv)
 		       "the dead task's\n", waited);
 		printf("dma_reclaim: [2] and [3] cannot run — WRONG\n");
 		n_fail += 2;
-		printf("dma_reclaim: %d of %d arms passed\n",
-		       n_pass, n_pass + n_fail);
+		printf("dma_reclaim: %d of %d arms passed%s\n",
+		       n_pass, n_pass + n_fail, n_fail == 0 ? "" : " -- WRONG");
 		die();
 	}
 
@@ -1332,7 +1332,8 @@ main(int argc, char **argv)
 		n_fail++;
 	}
 
-	printf("dma_reclaim: %d of %d arms passed\n", n_pass, n_pass + n_fail);
+	printf("dma_reclaim: %d of %d arms passed%s\n", n_pass, n_pass + n_fail,
+	       n_fail == 0 ? "" : " -- WRONG");
 	die();
 	return 0;			/* not reached */
 }
