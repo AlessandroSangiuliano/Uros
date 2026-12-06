@@ -3,7 +3,7 @@ Issue: #970
 Takes out: the dead-name notification the display module asks for its session -- the driver dies and gpu_server is never told, so nothing opens a session on the driver the HAL started again
 Option: -DOSFMK_BUILD_GPU_SERVER=ON
 Screen: --entry=74
-Screen: --wait-for=gpu_test: 7 of 7 arms passed
+Screen: --wait-for=gpu_test: 8 of 8 arms passed
 Screen: --expect=gpu_test: and this one too, written after the display's driver was killed and started again (#970)
 Screen: --absent=bootfb@00:02.0: the firmware's framebuffer, 1280x800x32, drawn by this task (#970)
 Screen: --budget=300
