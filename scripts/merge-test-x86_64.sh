@@ -147,7 +147,7 @@ LOST=0 UNSEEN=0 LOST_WHERE=""
 #   gpu       the harness's verdict, of entry 74's gpu.conf in the gpu build:
 #             gpu_server's session on the display's driver, its session again
 #             on the driver the HAL started again after gpu_test killed it, and
-#             gpu_test's seven arms -- what "harness" would pass a gpu_server
+#             gpu_test's eight arms -- what "harness" would pass a gpu_server
 #             that bound nothing and a gpu_test that never ran (#970, #499)
 #   char      the harness's verdict, of the char build: COM1 handed over to
 #             char_server, its klog forwarder started, and char_test's count of
@@ -762,10 +762,10 @@ judge() {	# entry verdict log-of-the-harness full-log accelerator -smp
 	# #970: the gpu build's entry 74 -- gpu_server's session on the
 	# display's driver, which drawing its console takes, and gpu_test.
 	gpu) harness_ended "$h" &&
-		grep -aq 'gpu_test: 7 of 7 arms passed' "$f" &&
+		grep -aq 'gpu_test: 8 of 8 arms passed' "$f" &&
 		grep -aqE "gpu_server: display: [a-z0-9_]+@[0-9a-f]{2}:[0-9a-f]{2}\\.[0-7]'s session, [0-9]+x[0-9]+x32" "$f" &&
 		grep -aqE "gpu_server: display: [a-z0-9_]+@[0-9a-f]{2}:[0-9a-f]{2}\\.[0-7]'s session again, the driver started again" "$f" &&
-		NOTE='gpu_test: 7 of 7 arms passed' ;;
+		NOTE='gpu_test: 8 of 8 arms passed' ;;
 	fb) harness_ended "$h" &&
 		grep -aq 'fb_test: 6 of 6 arms passed' "$f" &&
 		grep -aq 'console: the framebuffer is handed to task' "$f" &&
