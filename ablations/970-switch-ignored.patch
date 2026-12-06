@@ -1,7 +1,6 @@
 Kind: ablation
 Issue: #970
 Takes out: the display module's surface switch -- text_set_active answers and the screen stays on the log's surface, so VT 1's line is never on it
-Option: -DOSFMK_BUILD_GPU_SERVER=ON
 Screen: --entry=74
 Screen: --wait-for=bootstrap: '/dev/boot_device/mach_servers/gpu_test' task terminated
 Screen: --settle=0.5
