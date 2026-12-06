@@ -3,7 +3,7 @@ Issue: #970
 Takes out: the display module's present -- it draws its console in the buffer it lent and never asks the driver to copy any of it, so the screen keeps bootfb's own line
 Option: -DOSFMK_BUILD_GPU_SERVER=ON
 Screen: --entry=74
-Screen: --wait-for=gpu_test: 5 of 5 arms passed
+Screen: --wait-for=gpu_test: 6 of 6 arms passed
 Screen: --expect=gpu_test: this line is on VT 1, which the screen shows (#970)
 Screen: --absent=gpu_test: this line is on the log's surface, which the screen does not show once VT 1 is on it (#970)
 Screen: --budget=300
