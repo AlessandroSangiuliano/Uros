@@ -144,7 +144,7 @@ main(int argc, char **argv)
 	kern_return_t	kr;
 	unsigned int	d, s, k;
 	int		found = 0, as_label = 0, read_ok = 0, took = 0;
-	int		took_labelled = 0;
+	int		took_labelled = 0, passed;
 	char		lname[sizeof("label:") + LABEL_MAX];
 
 	kr = bootstrap_ports(bootstrap_port, &host_port, &device_port,
@@ -234,8 +234,9 @@ main(int argc, char **argv)
 	       "the one \"%s\" names — %s (#915)\n", took,
 	       took_labelled ? "among them" : "and not", lname,
 	       took == 1 && took_labelled ? "PASS" : "WRONG");
-	printf("blk_write_label_test: %d of 3 arms passed\n",
-	       (as_label == found) + (read_ok == found)
-	       + (took == 1 && took_labelled));
+	passed = (as_label == found) + (read_ok == found)
+	    + (took == 1 && took_labelled);
+	printf("blk_write_label_test: %d of 3 arms passed%s\n", passed,
+	       passed == 3 ? "" : " -- WRONG");
 	return 0;
 }
