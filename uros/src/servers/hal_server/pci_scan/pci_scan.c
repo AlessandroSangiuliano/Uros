@@ -365,7 +365,8 @@ measure_region(const struct hal_device_info *dev,
 		moved = 1;
 	if (!moved && (check_lo != lo || check_hi != hi)) {
 		printf("pci_scan: %02u:%02u.%u bar%u DID NOT TAKE ITS "
-		       "ADDRESS BACK: wrote 0x%08x%08x, reads 0x%08x%08x\n",
+		       "ADDRESS BACK: wrote 0x%08x%08x, reads 0x%08x%08x "
+		       "-- WRONG\n",
 		       dev->bus, dev->slot, dev->func, reg->slot,
 		       hi, lo, check_hi, check_lo);
 		moved = 1;
@@ -453,7 +454,8 @@ pci_scan_measure(struct hal_device_info *dev)
 		printf("pci_scan: %02u:%02u.%u is LEFT WITH ITS DECODING OFF: "
 		       "bar%u is not shown to be back where it was, and "
 		       "switched on it could answer for an address that is "
-		       "not its own (#577)\n", dev->bus, dev->slot, dev->func,
+		       "not its own (#577) -- WRONG\n", dev->bus, dev->slot,
+		       dev->func,
 		       dev->bars[r - 1].slot);
 		return -1;
 	}
@@ -470,7 +472,8 @@ pci_scan_measure(struct hal_device_info *dev)
 			  "the write that puts the command register back") != 0)
 		printf("pci_scan: %02u:%02u.%u is LEFT WITH ITS DECODING OFF: "
 		       "the command register could not be put back to 0x%04x, "
-		       "and stays off unless a driver switches it on (#577)\n",
+		       "and stays off unless a driver switches it on (#577) "
+		       "-- WRONG\n",
 		       dev->bus, dev->slot, dev->func, cmd);
 
 	if (outcome == REGION_REFUSED) {
