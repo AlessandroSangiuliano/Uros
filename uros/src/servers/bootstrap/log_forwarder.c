@@ -7,7 +7,8 @@
  * bootstrap/log_forwarder.c — kernel printf → gpu_server bridge.
  *
  * The drain pthread (#200): once gpu_console is up, a worker pulls bytes
- * out of the kernel ring buffer (kern/klog.c) via host_get_log and feeds
+ * out of the kernel ring buffer (kern/klog.c) via host_get_log_shown, which
+ * leaves out what was printed for the log only (#920, #1108), and feeds
  * them to gpu_console.  Without it, the only kernel printf that ever
  * reached the VGA console after #199 was anything bootstrap re-printed
  * itself; panic backtraces and pre-userspace boot output went to serial
@@ -71,7 +72,9 @@ klog_drain_thread(void *arg)
 		 */
 		do {
 			cnt = sizeof(buf);
-			kr = host_get_log(host, cursor, buf, &cnt, &next);
+			/* #1108: and without what was printed for the log only,
+			 * which the console leaves off the screen too (#920) */
+			kr = host_get_log_shown(host, cursor, buf, &cnt, &next);
 			if (kr != KERN_SUCCESS || cnt == 0)
 				break;
 			gpu_console_puts(buf, (size_t)cnt);
