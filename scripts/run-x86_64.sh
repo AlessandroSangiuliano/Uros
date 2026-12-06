@@ -734,6 +734,14 @@ must_report 'swap_disable: \[3\] starting' 'swap_disable: \[3\] \(PASS\|WRONG\|N
 # only whether the program reached its own last sentence (#407).
 # ⚠️ The arm COUNT is not in these patterns, deliberately.
 #
+# 🔑 "Already caught as a WRONG line" was true only of an arm that printed one:
+# an arm that failed without a line showed as a smaller N, and nothing read N
+# (#1106).  Each test's count is of the arms it asked now, and its summary says
+# " -- WRONG" itself when fewer passed -- "2 of 3 arms passed -- WRONG" -- which
+# the unexplained scan reads like any other; scripts/self-test-words.py names a
+# summary that cannot say it.  The terminator still matches the summary's
+# start, so a failing run ends the wait as a passing one does.
+#
 # 🔥 It was: `act_test: [0-9] of 4 arms passed'.  Adding a fifth arm to
 # act_test (#474) left the test passing and this harness unable to see that it
 # had finished, so a green run reported "180s elapsed and the kernel never
@@ -743,8 +751,9 @@ must_report 'swap_disable: \[3\] starting' 'swap_disable: \[3\] \(PASS\|WRONG\|N
 #
 # The count was never being CHECKED by these patterns; it was only part of the
 # shape they matched.  Whether the arms passed is decided by the unexplained
-# scan below, which reads WRONG lines.  So dropping it costs nothing and makes
-# the coupling impossible rather than merely documented.
+# scan below, which reads WRONG lines -- the summary's own among them (#1106).
+# So dropping it costs nothing and makes the coupling impossible rather than
+# merely documented.
 must_report 'cow_test: started' 'cow_test: [0-9]* of [0-9]* arms passed' \
 	'It forks a task with inherit_memory, which is the first thing on this target ever to call vm_map_fork; a kernel that cannot do it dies inside task_create and prints nothing further (#407).'
 
