@@ -53,6 +53,7 @@
 #define CHECK_H		400
 
 static int		passed;
+static int		set_aside;	/* #1106: NOT ASKED from [2] or [4] on */
 static mach_port_t	fb_master;
 
 static unsigned int
@@ -145,10 +146,12 @@ fill(volatile uint8_t *fb, const struct device_framebuffer *g, uint32_t colour)
 	}
 }
 
+/* #1106: of the arms asked, and WRONG when one of them did not pass. */
 static int
 done(void)
 {
-	printf("fb_test: %d of %d arms passed\n", passed, ARMS);
+	printf("fb_test: %d of %d arms passed%s\n", passed, ARMS - set_aside,
+	       passed == ARMS - set_aside ? "" : " -- WRONG");
 	return 0;
 }
 
@@ -222,6 +225,7 @@ main(int argc, char **argv)
 	if ((fb.flags & DEVICE_FB_PUBLISHED) == 0) {
 		printf("fb_test: NOT ASKED from [2] on -- the kernel publishes "
 		       "no framebuffer\n");
+		set_aside = ARMS - 1;
 		return done();
 	}
 	printf("fb_test: [2] %ux%ux%u, pitch %u, in region %u at offset 0x%lx, "
@@ -264,6 +268,7 @@ main(int argc, char **argv)
 	if (fb.bpp != 32) {
 		printf("fb_test: NOT ASKED from [4] on -- a depth of %u bits, and "
 		       "this test draws in 32\n", fb.bpp);
+		set_aside = ARMS - 3;
 		return done();
 	}
 
