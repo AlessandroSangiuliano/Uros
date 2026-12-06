@@ -173,6 +173,15 @@ void cons_flush(void);
 /* Returns the klog cursor taken at the instant the port changed hands: the
  * forwarder's starting point (#497).  Idempotent; a second call returns the
  * same cursor. */
+/*
+ * #499: the framebuffer, handed to the task that maps it -- announced on the
+ * screen first, then fbcons stops drawing -- and taken back, repainted, when the
+ * last mapping of it goes.  The way down takes the screen back for a panic or
+ * the debugger (cons_async_set()), and leaving the debugger gives it again.
+ * Called by device_master.c through the machine layer, with no lock held.
+ */
+void cons_fb_release(unsigned long task);
+void cons_fb_reclaim(unsigned long task);
 unsigned int cons_port_release(void);
 void cons_port_reclaim(void);
 int cons_port_is_ours(void);

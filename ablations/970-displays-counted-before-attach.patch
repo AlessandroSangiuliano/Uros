@@ -1,0 +1,36 @@
+Kind: ablation
+Issue: #970
+Takes out: the count of a device's displays after its module is attached -- counted before, the display module answers 0, its session not yet open, and gpu_query_devices says gpu_server's device has no display
+Option: -DOSFMK_BUILD_GPU_SERVER=ON
+Run: --entry 74 300 -smp 4
+Expect: gpu_test: \[2\] gpu_server names [0-9]+ device\(s\) .* -- WRONG
+Premise: gpu_test: \[1\] libgpu_console found "gpu"
+
+diff --git a/uros/src/servers/gpu_server/core.c b/uros/src/servers/gpu_server/core.c
+index c9e3e9496..90409dcdc 100644
+--- a/uros/src/servers/gpu_server/core.c
++++ b/uros/src/servers/gpu_server/core.c
+@@ -217,6 +217,8 @@ gpu_core_run_discovery(const gpu_module_ops_t * const *modules,
+ 		dev->info.id          = dev->id;
+ 		dev->info.pci_bdf     = 0;
+ 		dev->info.vendor_device = 0;
++		dev->info.n_displays  = (ops->display_count != NULL)	/* 970-displays-counted-before-attach */
++					? ops->display_count(priv) : 0;
+ 		strncpy(dev->info.module_name, ops->name,
+ 			GPU_DEV_NAME_LEN - 1);
+ 		dev->info.module_name[GPU_DEV_NAME_LEN - 1] = '\0';
+@@ -227,14 +229,6 @@ gpu_core_run_discovery(const gpu_module_ops_t * const *modules,
+ 			dev->in_use = 0;
+ 			continue;
+ 		}
+-		/*
+-		 * #970: counted once attached.  Asked before, the display
+-		 * module answered 0, its session not yet open; vga's count
+-		 * is fixed, which hid the order.
+-		 */
+-		dev->info.n_displays  = (ops->display_count != NULL)
+-					? ops->display_count(priv) : 0;
+-
+ 		n_devices++;
+ 		printf("gpu_server: device %u attached "
+ 		       "(module=\"%s\", n_displays=%u)\n",

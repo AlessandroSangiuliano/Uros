@@ -217,8 +217,6 @@ gpu_core_run_discovery(const gpu_module_ops_t * const *modules,
 		dev->info.id          = dev->id;
 		dev->info.pci_bdf     = 0;
 		dev->info.vendor_device = 0;
-		dev->info.n_displays  = (ops->display_count != NULL)
-					? ops->display_count(priv) : 0;
 		strncpy(dev->info.module_name, ops->name,
 			GPU_DEV_NAME_LEN - 1);
 		dev->info.module_name[GPU_DEV_NAME_LEN - 1] = '\0';
@@ -229,6 +227,13 @@ gpu_core_run_discovery(const gpu_module_ops_t * const *modules,
 			dev->in_use = 0;
 			continue;
 		}
+		/*
+		 * #970: counted once attached.  Asked before, the display
+		 * module answered 0, its session not yet open; vga's count
+		 * is fixed, which hid the order.
+		 */
+		dev->info.n_displays  = (ops->display_count != NULL)
+					? ops->display_count(priv) : 0;
 
 		n_devices++;
 		printf("gpu_server: device %u attached "
@@ -246,11 +251,13 @@ gpu_core_run_discovery(const gpu_module_ops_t * const *modules,
  * blob the client passes over MIG is a wire-format `struct uros_cap`;
  * we memcpy into a stack copy and hand it to the kernel trap.
  *
- * Token-less callers (size 0) are accepted only for the special case
- * of the bootstrap log_forwarder before its cap is issued — that
- * path lands in gpu_text_render_enqueue with token_count==0 and is
- * silently allowed.  Every cap-bearing RPC enforces a non-zero
- * token of exactly sizeof(struct uros_cap).
+ * #204: a call with no token is refused, as one with a token of any size
+ * but sizeof(struct uros_cap) is.  An empty one passed, for every routine:
+ * the comment here said it was for the bootstrap log_forwarder before its
+ * cap was issued, and since #198 libgpu_console asks for one before it
+ * writes anything, so the only callers it let in were ones with no
+ * capability at all -- any task that could look up "gpu" wrote any surface,
+ * switched and scrolled the screen, opened a device and read the stats.
  * ================================================================ */
 
 #include <mach/mach_traps.h>	/* the traps, declared once (#426) */
@@ -262,12 +269,8 @@ gpu_core_cap_check(const char *token, unsigned int token_count,
 	struct uros_cap cap;
 	kern_return_t kr;
 
-	if (token == NULL || token_count == 0) {
-		/* Pre-#198 bootstrap log path: no cap yet.  See
-		 * gpu_text_render_enqueue for the only caller that
-		 * relies on this. */
-		return 0;
-	}
+	if (token == NULL || token_count == 0)
+		return -1;		/* #204: no token, no call */
 	if (token_count != sizeof(struct uros_cap))
 		return -1;
 
@@ -486,4 +489,23 @@ gpu_core_text_scroll(int delta)
 		return dev->module->text_scroll(dev->priv, delta);
 	}
 	return -1;
+}
+
+/*
+ * #970: every attached module that keeps its display through a driver, asked
+ * to make it its own again -- the worker's, after a driver's port died.
+ */
+void
+gpu_core_text_refresh(void)
+{
+	unsigned int i;
+
+	for (i = 1; i < GPU_MAX_DEVICES; i++) {
+		struct gpu_device_entry *dev = gpu_core_dev_lookup(i);
+
+		if (dev == NULL || dev->module == NULL ||
+		    dev->module->refresh == NULL)
+			continue;
+		(void)dev->module->refresh(dev->priv);
+	}
 }

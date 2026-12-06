@@ -759,6 +759,18 @@ must_report 'hello_exec: hello from exec_server' 'hello_exec: AUXV AT_PAGESZ (ta
 	'exec_server started it and the initial stack did not say what a page is, in words of this target: a layout of the wrong width reads the tag from one place and the value from another (#421).' \
 	hello_exec
 
+must_report 'bootfb_test: started' 'bootfb_test: [0-9]* of [0-9]* arms passed' \
+	'It asks the HAL which driver it started for the display device, every tenth of a second for ten seconds, and waits for nothing else but the HAL'"'"'s name, so silence is a stop inside the HAL or its answers (#970).  Without a display device it says NOT ASKED and counts 0 of 0.'
+
+must_report 'display_test: started' 'display_test: [0-9]* of [0-9]* arms passed' \
+	'It waits ten seconds at most for bootfb'"'"'s control port, then asks it eight times, each a reply or a refusal at once, and waits once more, a second at most, for the session'"'"'s end, so silence is a stop inside bootfb'"'"'s chora, the kernel or cap_server (#970).  It is the last line of bootfb.conf and its count ends the run.  Without a display device it says NOT ASKED and counts 0 of 0.'
+
+must_report 'fbpanic: started' 'fbpanic: .* holds the screen; asking the kernel for its debugger\|fbpanic: NOT ASKED\|fbpanic: .*-- WRONG' \
+	'It waits ten seconds at most for bootfb'"'"'s control port, then asks the kernel for its debugger, which panics, so silence is a stop inside bootfb'"'"'s chora or the HAL before it (#499).  Its panic ends the run of fbpanic.conf.'
+
+must_report 'gpu_test: started' 'gpu_test: [0-9]* of [0-9]* arms passed' \
+	'It waits ten seconds at most for gpu_server to check "gpu" in, then asks it twice and writes, and waits on text_sync, which gpu_server answers once all of it is drawn; then it kills the display'"'"'s driver and waits ten seconds at most for the HAL to start it again before its last text_sync, so silence is a stop inside gpu_server, its session on the display'"'"'s driver, the driver itself or the HAL (#970).  It is the last line of gpu.conf and its count ends the run.'
+
 must_report 'chora_test: started' 'chora_test: [0-9]* of [0-9]* arms passed' \
 	'It starts chora on the network card twice and waits for each, every wait bounded at 30 s, so silence is a stop inside exec_load(), inside the HAL or inside the kernel it asks about the claim (#963).  It is the last line of chora.conf and its count ends the run.'
 
@@ -845,6 +857,9 @@ must_report 'notify_forge_test: started' 'notify_forge_test: [0-9]* of [0-9]* ar
 
 must_report 'pci_function_test: started' 'pci_function_test: [0-9]* of [0-9]* arms passed' \
 	'It asks the HAL for two edu devices, claims one, derives a child it never starts and asks its port, and nothing in it waits but for the HAL'"'"'s name, so silence is a stop inside the HAL, cap_server or the kernel'"'"'s claim (#982).  Without two edu devices it says NOT ASKED and counts 0 of 0.'
+
+must_report 'fb_test: started' 'fb_test: [0-9]* of [0-9]* arms passed' \
+	'It asks the HAL for the display device, claims it, asks the kernel for the framebuffer and maps it, fills the screen, prints eight lines, waits 300 ms and reads every pixel back, unmaps it and maps it again; it waits for nothing but the HAL'"'"'s name, so silence is a stop inside the HAL, cap_server or the kernel'"'"'s device master and console (#499).  Without a display device, or with gpu_server registered, it says NOT ASKED and counts 0 of 0.'
 
 must_report 'driver_port_test: started' 'driver_port_test: [0-9]* of [0-9]* arms passed' \
 	'It asks the kernel for the driver'"'"'s port and asks seven routines on it, each answered at once, then has bootstrap load it into a task of its own, and waits for nothing but the HAL'"'"'s name, for its device list, so silence is a stop inside the kernel'"'"'s device master, the HAL or bootstrap (#964).'
@@ -1444,6 +1459,26 @@ while :; do
 	esac
 done
 
+# 🔴 AN ENTRY GRUB.CFG HAS, OR NO RUN (#1098).
+#
+# make-disk-x86_64.sh writes the entry into entry.cfg as GRUB's default, and
+# GRUB, given a default that names no entry, boots the first -- entry 0, the
+# kernel and boot_probe alone, which passes.  `--entry 73' in a tree whose
+# grub.cfg ended at 72 came out "passed: reached the end, nothing
+# unexplained", a run of an entry that was never booted.  Asked before
+# anything is built, from the grub.cfg of this tree, which is the one the disk
+# is given; a refusal, 2, as a command line this script cannot use is.
+GRUB_ENTRIES=$(grep -c '^menuentry' "$REPO/uros/src/mach_kernel/x86_64/boot/grub.cfg")
+case "${UROS_X86_64_BOOT_ENTRY:-0}" in
+''|*[!0-9]*)
+	echo "run-x86_64: entry '${UROS_X86_64_BOOT_ENTRY}' is not a number: refused (#1098)" >&2
+	exit 2 ;;
+esac
+if [ "${UROS_X86_64_BOOT_ENTRY:-0}" -ge "$GRUB_ENTRIES" ]; then
+	echo "run-x86_64: entry ${UROS_X86_64_BOOT_ENTRY} is not in this tree's grub.cfg, which has $GRUB_ENTRIES entries, 0 to $((GRUB_ENTRIES - 1)): refused, since GRUB would boot entry 0 in its place (#1098)" >&2
+	exit 2
+fi
+
 # ── The seconds are a BACKSTOP, not the instrument (#408) ──────────────────
 #
 # This used to be `timeout $SECS qemu ...', so how long the caller guessed
@@ -1534,7 +1569,7 @@ done
 # as one that answers it, so each arm that can decline names `NOT ASKED' beside
 # its own PASS — and NOT as a bare alternative, which would let the FIRST test
 # to decline, hundreds of lines early, be read as the end of the boot.
-DONE_RE='boot_probe: the 64-bit boot image is running|No bootstrap code loaded with the kernel|no handler|cow_test: [0-9]+ of [0-9]+ arms passed|chora_test: [0-9]+ of [0-9]+ arms passed|=== Benchmark complete ===|Assertion failed|panic\(cpu'
+DONE_RE='boot_probe: the 64-bit boot image is running|No bootstrap code loaded with the kernel|no handler|cow_test: [0-9]+ of [0-9]+ arms passed|chora_test: [0-9]+ of [0-9]+ arms passed|display_test: [0-9]+ of [0-9]+ arms passed|gpu_test: [0-9]+ of [0-9]+ arms passed|=== Benchmark complete ===|Assertion failed|panic\(cpu'
 
 # 🔴 A KERNEL SELF-TEST'S SUMMARY ENDS ONLY A BOOT WHOSE LAST THING IT IS
 # (#1065).
@@ -2206,6 +2241,7 @@ expected_reports() {
 		'dma_reclaim: started'  'dma_reclaim: [0-9]* of [0-9]* arms passed' \
 		'hal_bar: started'      'hal_bar: [0-9]* of [0-9]* arms passed' \
 		'pci_function_test: started' 'pci_function_test: [0-9]* of [0-9]* arms passed' \
+		'fb_test: started' 'fb_test: [0-9]* of [0-9]* arms passed' \
 		'driver_port_test: started' 'driver_port_test: [0-9]* of [0-9]* arms passed' \
 		'driver_port_test: child: started' 'driver_port_test: child: [0-9]* of [0-9]* arms passed' \
 		'io_claim_race: started' 'io_claim_race: [0-9]* of [0-9]* arms passed' \
@@ -2217,6 +2253,9 @@ expected_reports() {
 		'xfile_read: started'   'xfile_read: \([0-9]* of [0-9]* arms passed\|NOT ASKED\)' \
 		'xfile_write: started'  'xfile_write: \([0-9]* of [0-9]* arms passed\|NOT ASKED\)' \
 		'chora_test: started'   'chora_test: [0-9]* of [0-9]* arms passed' \
+		'bootfb_test: started'  'bootfb_test: [0-9]* of [0-9]* arms passed' \
+		'display_test: started' 'display_test: [0-9]* of [0-9]* arms passed' \
+		'gpu_test: started'     'gpu_test: [0-9]* of [0-9]* arms passed' \
 		'modload_test: started' 'modload_test: [0-9]* of [0-9]* arms passed' \
 		'@[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]\.[0-7]: claimed ' '@[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]\.[0-7]: \(.* drives the device\|.* did not take the device\|modules/.* did not load\)' \
 		'edu_probe@[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]\.[0-7]: claimed ' 'edu_probe@[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]\.[0-7]: \(edu_probe drives the device\|.* did not take the device\|modules/.* did not load\)' \

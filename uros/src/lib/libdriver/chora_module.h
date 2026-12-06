@@ -46,6 +46,17 @@ struct chora_module_ops {
 	 * drives it; it says what it did through driver_log().
 	 */
 	int		(*attach)(struct driver *d);
+	/*
+	 * #970: an interface of the module's own, served on chora's control
+	 * port after chora.defs's routines; NULL for a module that has none.
+	 * A MIG demux -- the module's <subsystem>_server, or a function that
+	 * calls it -- handed each request chora's own routines did not take,
+	 * with its sender's identity in the trailer (urmach_msg_sender()),
+	 * one at a time, on the control thread.  serve_max is the largest
+	 * request or reply it handles, so that the buffer holds it.
+	 */
+	boolean_t	(*serve)(mach_msg_header_t *in, mach_msg_header_t *out);
+	mach_msg_size_t	serve_max;
 };
 
 #endif /* _CHORA_MODULE_H_ */

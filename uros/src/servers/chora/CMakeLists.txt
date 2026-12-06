@@ -208,6 +208,40 @@ set_target_properties(edu_probe_module PROPERTIES
   LINK_FLAGS "-shared ${UROS_ARCH_FLAGS_STR} -nostdlib -Wl,--build-id=none -Wl,--unresolved-symbols=ignore-all -Wl,--hash-style=sysv"
   LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/export/${EXPORT_PLATFORM}/${UROS_TARGET_ARCH}/user/modules/misc")
 
+# ===========================================================================
+# bootfb: a module of the class `gpu', for the framebuffer the loader lit (#970)
+# ===========================================================================
+#
+# It declares every display controller and draws on whichever holds the
+# framebuffer the kernel publishes (#499).  Built here; which bundle carries it
+# is servers/bootstrap's to say.
+#
+# It serves display.defs on its chora's control port (#970): the server half is
+# generated here, and the module links nothing, as every module does.
+set(_BOOTFB_OUT ${CMAKE_CURRENT_BINARY_DIR}/bootfb_mig)
+set(BOOTFB_MIG_GENERATED)
+add_mig_userland_server(${CMAKE_CURRENT_SOURCE_DIR}/display.defs ${_BOOTFB_OUT}
+                        BOOTFB_MIG)
+
+add_library(bootfb_module SHARED bootfb/bootfb.c ${BOOTFB_MIG_GENERATED})
+
+add_dependencies(bootfb_module mig_mach_public_headers)
+
+target_compile_options(bootfb_module PRIVATE
+  -std=gnu11 ${UROS_ARCH_FLAGS} -fno-builtin -fPIC -fno-stack-protector
+  -include stdint.h)
+
+target_compile_definitions(bootfb_module PRIVATE MACH_IPC_COMPAT=0)
+
+target_include_directories(bootfb_module PRIVATE ${CHORA_INCLUDE_DIRS} ${_BOOTFB_OUT})
+
+set_target_properties(bootfb_module PROPERTIES
+  OUTPUT_NAME "bootfb"
+  PREFIX ""
+  SUFFIX ".so"
+  LINK_FLAGS "-shared ${UROS_ARCH_FLAGS_STR} -nostdlib -Wl,--build-id=none -Wl,--unresolved-symbols=ignore-all -Wl,--hash-style=sysv"
+  LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/export/${EXPORT_PLATFORM}/${UROS_TARGET_ARCH}/user/modules/gpu")
+
 # #964: edu_probe again, named edu_next: the module chora_test hands the HAL to
 # update edu's driver with.  It goes to user/updates, which make-disk-x86_64.sh
 # writes to the disk's /mach_servers/updates and which is no pool: in the

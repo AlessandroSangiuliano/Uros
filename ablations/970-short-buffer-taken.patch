@@ -1,0 +1,21 @@
+Kind: ablation
+Issue: #970
+Takes out: display_S_attach_buffer()'s check of the size the client says it lends -- a buffer said to be shorter than the geometry asks is mapped as though it were long enough
+Run: --entry 73 300 -smp 4
+Expect: display_test: \[6\] a buffer lent as [0-9]+ bytes, one less than the geometry asks: .* -- WRONG
+Premise: display_test: \[5\] a present before a buffer is lent
+
+diff --git a/uros/src/servers/chora/bootfb/bootfb.c b/uros/src/servers/chora/bootfb/bootfb.c
+index ada645a5a..0b6c93d5d 100644
+--- a/uros/src/servers/chora/bootfb/bootfb.c
++++ b/uros/src/servers/chora/bootfb/bootfb.c
+@@ -268,8 +268,7 @@ display_S_attach_buffer(mach_port_t port, mach_port_t buffer, vm_size_t size)
+ 
+ 	if (!MACH_PORT_VALID(session) || port != session)
+ 		return KERN_NO_ACCESS;
+-	if (size < display.buffer_size)
+-		return KERN_INVALID_ARGUMENT;
++	(void)size;	/* 970-short-buffer-taken */
+ 	kr = driver_map_lent(dev, buffer, display.buffer_size, &va);
+ 	if (kr != KERN_SUCCESS) {
+ 		driver_log(dev, "the buffer lent was not mapped: 0x%x", kr);

@@ -46,6 +46,7 @@
 #include <cpu/console_marks_test.h>	/* #757: the marks, on the console */
 #include <cpu/clear_wait_test.h>	/* #599: -V */
 #include <cpu/wakee_test.h>	/* #777: -w */
+#include <cpu/idle_wake_test.h>	/* #738: -s */
 #include <time/timer_ref_test.h>	/* #787: -o */
 #include <cpu/pset_test.h>	/* #787: -q */
 #include <cpu/doassign_test.h>	/* #787: -z */
@@ -951,6 +952,16 @@ machine_processors_ready(void)
 		 */
 		if (boot_flag('w'))
 			wakee_test();
+
+		/*
+		 * -s: a wake of a waiting processor reaches it before its next
+		 * tick, in MWAIT or in HLT, and in the window between its last
+		 * read and its wait when the widen holds it there (#738).  It
+		 * binds a thread to another processor; returns, so the boot goes
+		 * on.
+		 */
+		if (boot_flag('s'))
+			idle_wake_test();
 
 #if	PROBE_606_PAGEOUT
 		(void) kernel_thread(kernel_task, pageout_probe, (char *) 0);

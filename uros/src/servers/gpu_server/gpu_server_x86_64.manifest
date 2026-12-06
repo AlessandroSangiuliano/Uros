@@ -1,0 +1,11 @@
+# Copyright (c) 2026 Alessandro Sangiuliano (Slex) <alex22_7@hotmail.com>
+# SPDX-License-Identifier: MIT
+#
+# gpu_server on x86-64 (#970): it maps nothing of the GPU's.  It presents on
+# the display through the module of chora that drives it (display.defs), with
+# a capability for the device's display -- RESOURCE_FRAMEBUFFER is 8,
+# CAP_OP_FB_PRESENT is 0x1 -- the device found at run time, hence `any'; and,
+# as on i386, revocation notices (11) for the capabilities it checks.
+name gpu_server
+required 8 any 0x1
+required 11 any 0x1

@@ -397,6 +397,26 @@ static void framebuffer_selftest(uint32_t info)
 		kputs(", PADDED — the scanline is longer than the picture");
 	else
 		kputs(", not padded");
+	/*
+	 * And the colour layout gpu_server draws by (#499), which is also the
+	 * check that it was read from the right byte: see struct mb2_fb_rgb.
+	 */
+	if (fb.red_size == 0 && fb.green_size == 0 && fb.blue_size == 0) {
+		kputs(", colour layout not given");
+	} else {
+		kputs(", red ");
+		kputdec(fb.red_pos);
+		kputs("/");
+		kputdec(fb.red_size);
+		kputs(" green ");
+		kputdec(fb.green_pos);
+		kputs("/");
+		kputdec(fb.green_size);
+		kputs(" blue ");
+		kputdec(fb.blue_pos);
+		kputs("/");
+		kputdec(fb.blue_size);
+	}
 	kputs(" (#568)\r\n");
 }
 

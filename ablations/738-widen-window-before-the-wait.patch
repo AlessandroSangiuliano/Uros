@@ -1,0 +1,34 @@
+Kind: widen
+Issue: #738
+Holds open: the window between a waiting processor's last read of its word and its wait -- in both waits, MWAIT's and HLT's, the processor idle_wake_test has armed the probe for is held there, interrupts off, until the test has woken it or a count of pauses is up; every other processor, and every wait the test has not armed, goes straight through
+Run: --entry 72 600 -smp 2
+Premise: idle_wake_test: \[window\] (PASS|WRONG)
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/idle.c b/uros/src/mach_kernel/x86_64/cpu/idle.c
+index b8e27b4a4..1c987c390 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/idle.c
++++ b/uros/src/mach_kernel/x86_64/cpu/idle.c
+@@ -85,6 +85,7 @@
+ #include <trap/trap.h>			/* #617: thread_return_ast_report */
+ #include <boot/bootarg.h>		/* #738: idle_hlt= */
+ #include <time/tsc.h>			/* #738: the poll's length */
++#include <cpu/idle_wake_test.h>		/* 738-widen-window-before-the-wait */
+ 
+ /*
+  * How long a processor that has run out of work polls before it waits (#738).
+@@ -385,6 +386,7 @@ idle_wait_hlt(int mycpu, struct idle_state *st, processor_t me)
+ {
+ 	(void) atomic_swap32(&idle_word[mycpu].state, IDLE_HALTED);
+ 	if (idle_nothing_to_do(mycpu, me, IDLE_HALTED)) {
++		idle_wake_window_probe(mycpu);	/* 738-widen-window-before-the-wait */
+ 		st->naps++;
+ 		st->shown = IDLE_HALTED;
+ 		__asm__ __volatile__("sti; hlt" : : : "memory");
+@@ -449,6 +451,7 @@ idle_wait_mwait(int mycpu, struct idle_state *st, processor_t me)
+ 		idle_clflush(w);
+ 	idle_monitor(w);
+ 	if (idle_nothing_to_do(mycpu, me, IDLE_MWAIT)) {
++		idle_wake_window_probe(mycpu);	/* 738-widen-window-before-the-wait */
+ 		st->mwaits++;
+ 		st->shown = IDLE_MWAIT;
+ 		idle_mwait(IDLE_MWAIT_C1, IDLE_MWAIT_BREAK_IF);

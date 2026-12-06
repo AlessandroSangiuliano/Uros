@@ -603,6 +603,31 @@ if(NOT UROS_TARGET_ARCH STREQUAL "i386")
     set(_CHAR_DEP   "")
   endif()
 
+  # #970: gpu_server on x86-64, the control plane above the display's module,
+  # and gpu_test, in a list of their own, gpu.conf, which GRUB entry 74 reads:
+  # what a chora needs, the HAL leaving no class, so that it starts bootfb on
+  # the display, then gpu_server, and gpu_test last, so that its last line
+  # ends the run; gpu_test with -H, the master host port, for its [4] to
+  # kill the display's driver as an administrator would.  Only in the build
+  # with gpu_server, so that the default
+  # bundle is the one it was; entry 74 booted without it is a bootstrap that
+  # says it cannot find its configuration.
+  if(OSFMK_BUILD_GPU_SERVER)
+    set(_GPU_SERVER_CMF
+      "${CMAKE_BINARY_DIR}/export/${EXPORT_PLATFORM}/${UROS_TARGET_ARCH}/user/manifests/gpu_server.cmf")
+    set(_GPU_CONF ${CMAKE_CURRENT_BINARY_DIR}/gpu.conf)
+    file(GENERATE OUTPUT ${_GPU_CONF}
+         CONTENT "name_server name_server\ncap_server cap_server\nexec_server exec_server\n-D hal_server hal_server\n-D gpu_server gpu_server\n-H gpu_test gpu_test\n")
+    set(_GPU_FILES "gpu.conf:${_GPU_CONF}"
+                   "gpu_server:${_SBIN}/gpu_server"
+                   "gpu_server.cmf:${_GPU_SERVER_CMF}"
+                   "gpu_test:${_SBIN}/gpu_test")
+    set(_GPU_DEP   ${_GPU_CONF} gpu_server gpu_test_bin ${_GPU_SERVER_CMF})
+  else()
+    set(_GPU_FILES "")
+    set(_GPU_DEP   "")
+  endif()
+
   if(UROS_BUNDLE_BENCH_ONLY)
     # 🔴 THE SUITES ARE NAMED, AND `scale' IS OUT FOR A MEASURED REASON.
     #
@@ -693,7 +718,7 @@ if(NOT UROS_TARGET_ARCH STREQUAL "i386")
   option(UROS_BUNDLE_USH "The x86-64 bundle boots to ush on the serial line" OFF)
   if(UROS_BUNDLE_USH)
     file(GENERATE OUTPUT ${_CONF}
-         CONTENT "name_server name_server\ncap_server cap_server\nexec_server exec_server\n-D hal_server hal_server --leave 0x020000 --leave 0x01 --leave 0x00ff\n-D block_device_server block_device_server\n-D ext_server ext_server\n-H proc_server proc_server\npipe_server pipe_server\n-D char_server char_server\nush ush\n")
+         CONTENT "name_server name_server\ncap_server cap_server\nexec_server exec_server\n-D hal_server hal_server --leave 0x020000 --leave 0x01 --leave 0x00ff --leave 0x03\n-D block_device_server block_device_server\n-D ext_server ext_server\n-H proc_server proc_server\npipe_server pipe_server\n-D char_server char_server\nush ush\n")
   elseif(UROS_BUNDLE_PS2 AND OSFMK_BUILD_CHAR_SERVER)
     # #1057: char_server with the 8042's modules, and nothing that talks over
     # the line or takes the processors, for ush's reason above.  input_test
@@ -703,7 +728,7 @@ if(NOT UROS_TARGET_ARCH STREQUAL "i386")
          CONTENT "name_server name_server\ncap_server cap_server\n-D char_server char_server\ninput_test input_test 4 8\n")
   else()
   file(GENERATE OUTPUT ${_CONF}
-       CONTENT "name_server name_server\n-w netname_test netname_test\nboot_ports_test boot_ports_test none\n-D boot_ports_test boot_ports_test device\n-H -D boot_ports_test boot_ports_test both\n-D irq_claim_test irq_claim_test\ncap_server cap_server\npthread_test pthread_test\nmsg_server_test msg_server_test\n-H -D cap_test cap_test\ndl_test dl_test\nfault_test fault_test\nfperr_test fperr_test x87\nfperr_test fperr_test sse\n-H act_test act_test\n-H cow_test cow_test\nexec_server exec_server\n-D hal_server hal_server --leave 0x020000 --leave 0x01 --leave 0x00ff\n-D pci_function_test pci_function_test\n-D driver_port_test driver_port_test\n-D irq_claim_test irq_claim_test msi\n-D dma_reclaim_test dma_reclaim_test holder\n-D dma_reclaim_test dma_reclaim_test check\n-D block_device_server block_device_server\n-D hal_bar_test hal_bar_test\n-D io_claim_race io_claim_race a\n-D io_claim_race io_claim_race b\n-D ext_server ext_server\nxfile_test xfile_test read /mnt/disk2/from_i386.dat\n-H xfile_test xfile_test write /mnt/disk2/from_x86_64.dat\nmount_test mount_test\nmount_test mount_test die\n-H proc_server proc_server\npipe_server pipe_server\nsig_test sig_test\nnotify_forge_test notify_forge_test\n${_MUSL_LINE}-H taskpanic_load taskpanic_load\n${_CHAR_LINE}${_IPC_BENCH_LINE}")
+       CONTENT "name_server name_server\n-w netname_test netname_test\nboot_ports_test boot_ports_test none\n-D boot_ports_test boot_ports_test device\n-H -D boot_ports_test boot_ports_test both\n-D irq_claim_test irq_claim_test\ncap_server cap_server\npthread_test pthread_test\nmsg_server_test msg_server_test\n-H -D cap_test cap_test\ndl_test dl_test\nfault_test fault_test\nfperr_test fperr_test x87\nfperr_test fperr_test sse\n-H act_test act_test\n-H cow_test cow_test\nexec_server exec_server\n-D hal_server hal_server --leave 0x020000 --leave 0x01 --leave 0x00ff --leave 0x03\n-D pci_function_test pci_function_test\n-D fb_test fb_test\n-D driver_port_test driver_port_test\n-D irq_claim_test irq_claim_test msi\n-D dma_reclaim_test dma_reclaim_test holder\n-D dma_reclaim_test dma_reclaim_test check\n-D block_device_server block_device_server\n-D hal_bar_test hal_bar_test\n-D io_claim_race io_claim_race a\n-D io_claim_race io_claim_race b\n-D ext_server ext_server\nxfile_test xfile_test read /mnt/disk2/from_i386.dat\n-H xfile_test xfile_test write /mnt/disk2/from_x86_64.dat\nmount_test mount_test\nmount_test mount_test die\n-H proc_server proc_server\npipe_server pipe_server\nsig_test sig_test\nnotify_forge_test notify_forge_test\n${_MUSL_LINE}-H taskpanic_load taskpanic_load\n${_CHAR_LINE}${_IPC_BENCH_LINE}")
   endif()
   endif()
 
@@ -763,6 +788,12 @@ if(NOT UROS_TARGET_ARCH STREQUAL "i386")
   # #982: pci_function_test may ask for any one function, and hand one on.
   set(_PCIFN_CMF
     "${CMAKE_BINARY_DIR}/export/${EXPORT_PLATFORM}/${UROS_TARGET_ARCH}/user/manifests/pci_function_test.cmf")
+  # #499: fb_test may claim one function, the display device, and map it.
+  set(_FB_TEST_CMF
+    "${CMAKE_BINARY_DIR}/export/${EXPORT_PLATFORM}/${UROS_TARGET_ARCH}/user/manifests/fb_test.cmf")
+  # #970: display_test may present on a device's display, through its module.
+  set(_DISPLAY_TEST_CMF
+    "${CMAKE_BINARY_DIR}/export/${EXPORT_PLATFORM}/${UROS_TARGET_ARCH}/user/manifests/display_test.cmf")
   # #963: chora_test's own list, which the GRUB entry that gives bootstrap
   # `-f chora.conf' reads.  Every other bundle entry reads bootstrap.conf,
   # where irq_claim_test owns the network card.  This one runs what a chora
@@ -777,7 +808,26 @@ if(NOT UROS_TARGET_ARCH STREQUAL "i386")
   # fetches its module, and the test's two pools are in the bundle.
   set(_CHORA_CONF ${CMAKE_CURRENT_BINARY_DIR}/chora.conf)
   file(GENERATE OUTPUT ${_CHORA_CONF}
-       CONTENT "name_server name_server\ncap_server cap_server\nexec_server exec_server\n-D hal_server hal_server\n-D block_device_server block_device_server\n-D ext_server ext_server\n-w modload_test modload_test\n-H -D chora_test chora_test\n")
+       CONTENT "name_server name_server\ncap_server cap_server\nexec_server exec_server\n-D hal_server hal_server --leave 0x03\n-D block_device_server block_device_server\n-D ext_server ext_server\n-w modload_test modload_test\n-H -D chora_test chora_test\n")
+  # #970: bootfb's own list, which the GRUB entry that gives bootstrap
+  # `-f bootfb.conf' reads: what a chora needs -- cap_server for its port,
+  # exec_server to load it and the HAL to start one on each device -- then
+  # bootfb_test, and display_test last, which binds bootfb's session as
+  # gpu_server does, so that its last line ends the run.  bootfb is in the
+  # bundle's gpu pool, so every other list of this bundle has the HAL leave the
+  # display class (--leave 0x03): bootfb takes the display here only, and
+  # fb_test keeps it in the default boot.
+  set(_BOOTFB_CONF ${CMAKE_CURRENT_BINARY_DIR}/bootfb.conf)
+  # #499: fbpanic's own list, which GRUB entry 75 reads: bootfb takes the
+  # display as in bootfb.conf, and fbpanic, with the master host port (-H),
+  # asks the kernel for its debugger once bootfb holds the screen -- not
+  # armed, so the kernel panics, and the way down takes the screen back to
+  # draw the panic on.  The panic ends the run.
+  set(_FBPANIC_CONF ${CMAKE_CURRENT_BINARY_DIR}/fbpanic.conf)
+  file(GENERATE OUTPUT ${_FBPANIC_CONF}
+       CONTENT "name_server name_server\ncap_server cap_server\nexec_server exec_server\n-D hal_server hal_server\n-H fbpanic fbpanic\n")
+  file(GENERATE OUTPUT ${_BOOTFB_CONF}
+       CONTENT "name_server name_server\ncap_server cap_server\nexec_server exec_server\n-D hal_server hal_server\nbootfb_test bootfb_test\ndisplay_test display_test\n")
   set(_CHORA_TEST_CMF
     "${CMAKE_BINARY_DIR}/export/${EXPORT_PLATFORM}/${UROS_TARGET_ARCH}/user/manifests/chora_test.cmf")
   add_custom_command(
@@ -785,6 +835,8 @@ if(NOT UROS_TARGET_ARCH STREQUAL "i386")
     COMMAND $<TARGET_FILE:mkbundle> -o ${_BUNDLE}
             bootstrap.conf:${_CONF}
             chora.conf:${_CHORA_CONF}
+            bootfb.conf:${_BOOTFB_CONF}
+            fbpanic.conf:${_FBPANIC_CONF}
             cap_test.cmf:${_CAPTEST_CMF}
             dma_reclaim_test.cmf:${_DMARECLAIM_CMF}
             block_device_server.cmf:${_BDS_CMF}
@@ -796,6 +848,8 @@ if(NOT UROS_TARGET_ARCH STREQUAL "i386")
             proc_server.cmf:${_PROC_CMF}
             chora_test.cmf:${_CHORA_TEST_CMF}
             pci_function_test.cmf:${_PCIFN_CMF}
+            fb_test.cmf:${_FB_TEST_CMF}
+            display_test.cmf:${_DISPLAY_TEST_CMF}
             name_server:${_SBIN}/name_server
             netname_test:${_SBIN}/netname_test
             boot_ports_test:${_SBIN}/boot_ports_test
@@ -823,6 +877,8 @@ if(NOT UROS_TARGET_ARCH STREQUAL "i386")
             hal_server:${_SBIN}/hal_server
             # #982: after the HAL, whose device list it reads.
             pci_function_test:${_SBIN}/pci_function_test
+            # #499: after the HAL too, whose device list names the display.
+            fb_test:${_SBIN}/fb_test
             # #964: the driver's port, asked with the master port; after
             # the HAL, whose device list gives it a line no device raises.
             driver_port_test:${_SBIN}/driver_port_test
@@ -906,6 +962,15 @@ if(NOT UROS_TARGET_ARCH STREQUAL "i386")
             # #964: a module that dies at its start every time, on QEMU's
             # pci-testdev, which the HAL starts again up to its limit.
             modules/misc/crash_probe.so:${_MOD}/misc/crash_probe.so
+            # #970: chora's module for the framebuffer the loader lit, and
+            # bootfb.conf's test, which reads the HAL's answer for it.
+            modules/gpu/bootfb.so:${_MOD}/gpu/bootfb.so
+            bootfb_test:${_SBIN}/bootfb_test
+            # and the session it serves, asked as gpu_server asks it.
+            display_test:${_SBIN}/display_test
+            # #499: and a panic while it holds the screen.
+            fbpanic:${_SBIN}/fbpanic
+            ${_GPU_FILES}
             ${_CHAR_FILES}
             ${_MUSL_FILES}
             ${_IPC_BENCH_FILE}
@@ -916,7 +981,7 @@ if(NOT UROS_TARGET_ARCH STREQUAL "i386")
     # line the source file plainly contained.
     DEPENDS mkbundle ${_CAPTEST_CMF} ${_DMARECLAIM_CMF} ${_BDS_CMF}
             ${_BOOTSTRAP_CMF} ${_HAL_CMF} ${_IRQ_CMF} ${_EXT_CMF}
-            ${_MOUNT_TEST_CMF} ${_PROC_CMF} ${_PCIFN_CMF}
+            ${_MOUNT_TEST_CMF} ${_PROC_CMF} ${_PCIFN_CMF} ${_FB_TEST_CMF} ${_DISPLAY_TEST_CMF}
             name_server_bin netname_test_bin boot_ports_test_bin irq_claim_test_bin
             dma_reclaim_test_server cap_server_bin pthread_test_server
             cap_test_server dl_test_bin fault_test_bin fperr_test_bin act_test_bin cow_test_bin hal_server hal_pci_scan_module
@@ -929,6 +994,7 @@ if(NOT UROS_TARGET_ARCH STREQUAL "i386")
             exec_server_bin proc_server_bin pipe_server_bin sig_test_bin
             notify_forge_test_bin
             pci_function_test_bin
+            fb_test_bin
             driver_port_test_bin
             ${_IPC_BENCH_DEP}
             ${_CONF}
@@ -945,6 +1011,9 @@ if(NOT UROS_TARGET_ARCH STREQUAL "i386")
             edu_probe_module crash_probe_module edu_next_module
             host_bridge_one_too_long_module host_bridge_wrong_ops_module
             edu_again_module crash_update_module
+            ${_BOOTFB_CONF} bootfb_module bootfb_test_bin display_test_bin
+            ${_FBPANIC_CONF} fbpanic_bin
+            ${_GPU_DEP}
     COMMENT "Bundle: bootstrap.conf + 15 tasks + hal_server + block_device_server + ext_server"
     VERBATIM)
 

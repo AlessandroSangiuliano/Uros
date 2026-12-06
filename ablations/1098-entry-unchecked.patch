@@ -1,0 +1,66 @@
+Kind: ablation
+Issue: #1098
+Takes out: the refusal of an entry grub.cfg does not have, in run-x86_64.sh and in make-disk-x86_64.sh -- the entry one past the last is written as GRUB's default, GRUB boots entry 0 in its place, and the run passes
+Script: scripts/harness-lifecycle-check.sh
+Script: --only
+Script: noentry
+Expect: lifecycle: noentry run: --entry [0-9]+, one past grub.cfg's last: the run came back 0 and refused nothing .* -- WRONG
+Premise: lifecycle: noentry run: --entry [0-9]+, one past grub.cfg's last
+
+diff --git a/scripts/make-disk-x86_64.sh b/scripts/make-disk-x86_64.sh
+index 022ab71dd..92e8dc2c0 100755
+--- a/scripts/make-disk-x86_64.sh
++++ b/scripts/make-disk-x86_64.sh
+@@ -254,20 +254,7 @@ truncate -s $(( PART_SECTS * SECT )) "$PART_IMG"
+ mke2fs -t ext2 -q -F -b 4096 -I 256 -r 1 -L "$PART_LABEL" -O filetype \
+ 	"$PART_IMG"
+ 
+-# #1098: a default this grub.cfg has.  GRUB boots the first entry for one that
+-# names none, and the disk would boot another entry than the one asked for --
+-# entry 0, which passes.  run-x86_64.sh refuses before building; this is the
+-# place the number becomes GRUB's, and it refuses too.
+-GRUB_ENTRIES=$(grep -c '^menuentry' "$GRUB_CFG")
+-case "$BOOT_ENTRY" in
+-''|*[!0-9]*)
+-	echo "make-disk-x86_64: entry '$BOOT_ENTRY' is not a number: no disk written (#1098)" >&2
+-	exit 2 ;;
+-esac
+-if [ "$BOOT_ENTRY" -ge "$GRUB_ENTRIES" ]; then
+-	echo "make-disk-x86_64: entry $BOOT_ENTRY is not in $GRUB_CFG, which has $GRUB_ENTRIES entries, 0 to $((GRUB_ENTRIES - 1)): no disk written (#1098)" >&2
+-	exit 2
+-fi
++# 1098-entry-unchecked
+ echo "set default=$BOOT_ENTRY" > "$WORK/entry.cfg"
+ 
+ {
+diff --git a/scripts/run-x86_64.sh b/scripts/run-x86_64.sh
+index 0237ce574..a234c3c63 100755
+--- a/scripts/run-x86_64.sh
++++ b/scripts/run-x86_64.sh
+@@ -1444,25 +1444,7 @@ while :; do
+ 	esac
+ done
+ 
+-# 🔴 AN ENTRY GRUB.CFG HAS, OR NO RUN (#1098).
+-#
+-# make-disk-x86_64.sh writes the entry into entry.cfg as GRUB's default, and
+-# GRUB, given a default that names no entry, boots the first -- entry 0, the
+-# kernel and boot_probe alone, which passes.  `--entry 73' in a tree whose
+-# grub.cfg ended at 72 came out "passed: reached the end, nothing
+-# unexplained", a run of an entry that was never booted.  Asked before
+-# anything is built, from the grub.cfg of this tree, which is the one the disk
+-# is given; a refusal, 2, as a command line this script cannot use is.
+-GRUB_ENTRIES=$(grep -c '^menuentry' "$REPO/uros/src/mach_kernel/x86_64/boot/grub.cfg")
+-case "${UROS_X86_64_BOOT_ENTRY:-0}" in
+-''|*[!0-9]*)
+-	echo "run-x86_64: entry '${UROS_X86_64_BOOT_ENTRY}' is not a number: refused (#1098)" >&2
+-	exit 2 ;;
+-esac
+-if [ "${UROS_X86_64_BOOT_ENTRY:-0}" -ge "$GRUB_ENTRIES" ]; then
+-	echo "run-x86_64: entry ${UROS_X86_64_BOOT_ENTRY} is not in this tree's grub.cfg, which has $GRUB_ENTRIES entries, 0 to $((GRUB_ENTRIES - 1)): refused, since GRUB would boot entry 0 in its place (#1098)" >&2
+-	exit 2
+-fi
++# 1098-entry-unchecked
+ 
+ # ── The seconds are a BACKSTOP, not the instrument (#408) ──────────────────
+ #

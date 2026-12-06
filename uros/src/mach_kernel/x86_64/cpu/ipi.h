@@ -125,6 +125,16 @@ void ipi_call_others(void (*fn)(void *), void *arg);
 void ipi_call_mask(uint64_t mask, void (*fn)(void *), void *arg);
 
 /*
+ * #738: take the cross-call a store brought, if one did.  For the idle loop
+ * (x86_64/cpu/idle.c), as its processor's word goes back to RUNNING: a sender
+ * that found the word saying POLLING or MWAIT sent no interrupt, so the call
+ * is the idle loop's to take.  Interrupts off while it is taken, and on again
+ * after if they were; a call already taken, by its interrupt or before, is not
+ * run again.
+ */
+void ipi_call_answer_here(void);
+
+/*
  * Ask one processor to look at its asynchronous work.  Returns at once --
  * there is nothing to wait for, and waiting would be the caller blocking on
  * a processor it has just asked to go and do something.
@@ -152,5 +162,11 @@ void ipi_halt_others(void);
  * whether a processor has stopped listening.
  */
 uint64_t ipi_calls_served(unsigned cpu);
+
+/*
+ * #738: how many times processor `cpu' took the call's interrupt.  Fewer than
+ * the calls it served when its idle loop took some, woken by a store.
+ */
+uint64_t ipi_call_interrupts(unsigned cpu);
 
 #endif	/* _X86_64_CPU_IPI_H_ */

@@ -324,6 +324,35 @@ range_touches(unsigned int base, unsigned int count, unsigned int port)
 	return base <= port && port < base + count;
 }
 
+/*
+ * #499: this target publishes no framebuffer.  Its gpu_server drives VGA text
+ * mode (modules/vga.c) and its fbcons is the -f opt-in it has always been, so
+ * device_framebuffer() answers flags 0 here -- what a machine without a
+ * framebuffer answers too, and said as such in device_master.defs.
+ */
+int
+device_md_framebuffer(struct device_md_framebuffer *fb)
+{
+	(void)fb;
+	return 0;
+}
+
+/*
+ * #499: never called here -- device_md_framebuffer() answers 0, so no mapping
+ * covers a published framebuffer.
+ */
+void
+device_md_framebuffer_handed(unsigned long task)
+{
+	(void)task;
+}
+
+void
+device_md_framebuffer_returned(unsigned long task)
+{
+	(void)task;
+}
+
 int
 device_md_io_claimed(unsigned int base, unsigned int count,
 		     unsigned int *klog_from)

@@ -142,6 +142,7 @@
 #include <kern/processor.h>
 #include <kern/sched_prim.h>		/* #446: sched_rpc_handoff_counts */
 #include <ipc/ipc_mqueue.h>		/* ipc_dts_smp */
+#include <power_save.h>			/* #738: machine_idle_wake_counts */
 #include <mach/processor_info.h>
 #include <mach/vm_param.h>
 
@@ -407,6 +408,40 @@ host_info(
 #endif	/* NCPUS > 1 */
 		*count = HOST_RPC_HANDOFF_INFO_COUNT;
 		return(KERN_SUCCESS);
+		}
+
+		/*
+		 * #738: the wakeups of idle processors, by what each found, for a
+		 * benchmark to read around what it measures (x86_64/cpu/idle.c).
+		 * A machine layer that does not count them refuses the flavor.
+		 */
+	case HOST_IDLE_WAKE_INFO:
+		{
+#ifdef	MACHINE_IDLE_WAKE_COUNTS
+		  register host_idle_wake_info_t	wake_info;
+		  struct machine_idle_counts	c;
+
+		if (*count < HOST_IDLE_WAKE_INFO_COUNT)
+			return(KERN_FAILURE);
+
+		machine_idle_wake_counts(&c);
+		wake_info = (host_idle_wake_info_t) info;
+		wake_info->knocks  = (unsigned int) c.knocks;
+		wake_info->polling = (unsigned int) c.polling;
+		wake_info->mwait   = (unsigned int) c.mwait;
+		wake_info->running = (unsigned int) c.running;
+		wake_info->own     = (unsigned int) c.own;
+		wake_info->halts   = (unsigned int) c.halts;
+		wake_info->mwaits  = (unsigned int) c.mwaits;
+		wake_info->call_polling = (unsigned int) c.call_polling;
+		wake_info->call_mwait   = (unsigned int) c.call_mwait;
+		wake_info->call_halted  = (unsigned int) c.call_halted;
+		wake_info->call_running = (unsigned int) c.call_running;
+		*count = HOST_IDLE_WAKE_INFO_COUNT;
+		return(KERN_SUCCESS);
+#else	/* MACHINE_IDLE_WAKE_COUNTS */
+		return(KERN_INVALID_ARGUMENT);
+#endif	/* MACHINE_IDLE_WAKE_COUNTS */
 		}
 
 	default:

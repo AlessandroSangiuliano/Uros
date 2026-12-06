@@ -1,0 +1,8 @@
+# Copyright (c) 2026 Alessandro Sangiuliano (Slex) <alex22_7@hotmail.com>
+# SPDX-License-Identifier: MIT
+#
+# display_test (#970): a capability to present on a device's display, the
+# resource the device's bdf, which the test learns at run time -- hence `any'.
+# RESOURCE_FRAMEBUFFER is 8, CAP_OP_FB_PRESENT is 0x1.
+name display_test
+required 8 any 0x1

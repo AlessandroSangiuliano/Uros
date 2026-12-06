@@ -37,6 +37,7 @@
 #include <stdint.h>
 #include <mach/task_name.h>	/* URMACH_TASK_NAME_MAX */
 #include <mach/cap_types.h>	/* struct uros_cap */
+#include <device/framebuffer.h>	/* struct device_framebuffer (#499) */
 
 /*
  * The name a driver's task is given, MODULE@BB:DD.F (#963, #964), and the
@@ -67,6 +68,9 @@ struct driver {
 	int		irq_message;		/* 1: a message; 0: the INTx line */
 	void	      (*irq_handler)(struct driver *, void *);
 	void	       *irq_arg;
+
+	/* #970: the ports chora's control thread serves; NULL until it does */
+	mach_port_t	serve_set;
 };
 
 /*
@@ -97,6 +101,17 @@ kern_return_t	driver_map_region(const struct driver *d, unsigned int index,
 				  volatile void **va, vm_size_t *size);
 kern_return_t	driver_unmap_region(const struct driver *d, volatile void *va,
 				    vm_size_t size);
+
+/*
+ * The framebuffer the loader lit, if it lies in this device (#499, #970):
+ * device_framebuffer() for the device chora claimed.  fb->flags says whether the
+ * kernel publishes one and whether it is in this device; when it is,
+ * driver_map_region(d, fb->region, ...) maps the region and the framebuffer
+ * starts fb->offset bytes in.  Mapping it is what makes the kernel's console
+ * step back from it, and the last mapping gone gives the screen back.
+ */
+kern_return_t	driver_framebuffer(const struct driver *d,
+				   struct device_framebuffer *fb);
 
 /*
  * Deliver the device's interrupt to `handler', on a thread of its own: a
@@ -192,5 +207,52 @@ enum driver_dma_verdict {
 enum driver_dma_verdict	driver_dma_verdict(
 				const struct driver_dma_faults *before,
 				const struct driver_dma_faults *after);
+
+/*
+ * #970: the module's own clients.
+ *
+ * chora serves its control port, MODULE@BB:DD.F, on its first thread: its own
+ * routines (chora.defs) first, then the module's, through the module's serve()
+ * (chora_module.h).  Every request comes with its sender's identity in its
+ * trailer, which urmach_msg_sender() reads (<mach/urmach_identity.h>).  These
+ * are what a module needs to give a client something of its own: a port served
+ * beside the control port that says when the client lets it go, the memory the
+ * client lends, and a check of the capability it shows.
+ */
+
+/*
+ * A port for a client: a receive right of the module's, served on the control
+ * thread beside the control port, so that its requests reach serve(); and word
+ * when the last send right to it goes -- the client's death included -- as a
+ * MACH_NOTIFY_NO_SENDERS on the port itself, which reaches serve() as well.
+ * The module gives the client its send right, in a reply (make-send).
+ * KERN_FAILURE before chora serves anything.
+ */
+kern_return_t	driver_client_port(struct driver *d, mach_port_t *port);
+
+/* The end of one: the receive right destroyed, and out of the set with it. */
+void		driver_client_port_end(struct driver *d, mach_port_t port);
+
+/*
+ * Map, read-only and anywhere in this task, the first `size' bytes of memory a
+ * client lent through a memory entry (#911).  KERN_INVALID_ARGUMENT for a port
+ * that is no memory entry, or one that names fewer bytes: the host is asked,
+ * and nothing is sent to the port.  The caller keeps the entry's right, and
+ * deallocates it when done with it.
+ */
+kern_return_t	driver_map_lent(struct driver *d, mach_port_t entry,
+				vm_size_t size, const volatile void **va);
+void		driver_unmap_lent(struct driver *d, const volatile void *va,
+				  vm_size_t size);
+
+/*
+ * Whether `sender', a request's sender as urmach_msg_sender() reads it, holds
+ * `cap' for `op' on this device: a capability of `type' whose resource is the
+ * device's bdf, issued to that task (#747).  KERN_SUCCESS or the refusal.
+ */
+kern_return_t	driver_client_holds(const struct driver *d,
+				    const struct uros_cap *cap,
+				    uint64_t sender, uint32_t type,
+				    uint64_t op);
 
 #endif /* _LIBDRIVER_H_ */

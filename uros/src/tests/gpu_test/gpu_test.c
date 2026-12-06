@@ -1,0 +1,292 @@
+/*
+ * Copyright (c) 2026 Alessandro Sangiuliano (Slex) <alex22_7@hotmail.com>
+ * SPDX-License-Identifier: MIT
+ */
+
+/*
+ * gpu_test -- gpu_server on x86-64, the control plane above the display's
+ * module, as a client of libgpu_console sees it (#499, #970).
+ *
+ *   [1] gpu_console_init() finds "gpu" and a capability to write text;
+ *   [2] gpu_server names a device whose back-end is its display module,
+ *       attached, with one display: the session on the display's driver;
+ *   [3] a line on the log's surface, 0, one on VT 1's, the switch to VT 1,
+ *       and text_sync() answered once all of it is drawn.  The two lines are
+ *       said on the wire as well: scripts/fbcons-readback.py reads VT 1's
+ *       line on the screen and must not read the log's;
+ *   [4] the display's driver killed -- its task, found by its name with the
+ *       master host port this line's -H gives -- the HAL starting it again,
+ *       a second line on VT 1, and text_sync() answered: gpu_server opened a
+ *       session on the new driver and drew VT 1 whole, so that the readback
+ *       finds both of VT 1's lines on the screen, and not the line the new
+ *       driver drew before gpu_server came back (#970);
+ *   [5] a call with no token is refused: text_sync with an empty one, which
+ *       every routine's check passed before #204.
+ *
+ * The last of gpu.conf, so that its last line ends the run.
+ */
+
+#include <mach.h>
+#include <mach/mach_traps.h>
+#include <mach/bootstrap.h>		/* bootstrap_ports(): [4] */
+#include <mach/mach_interface.h>	/* urmach_task_get_name(): [4] */
+#include <mach/mach_host.h>		/* processor_set_*(): [4] */
+#include <mach/task_name.h>		/* URMACH_TASK_NAME_MAX */
+#include <mach/thread_switch.h>		/* SWITCH_OPTION_WAIT */
+#include <mach_init.h>			/* name_server_port */
+#include <servers/netname.h>
+#include <stdio.h>
+#include <string.h>
+
+#include <libcap.h>			/* cap_request() */
+#include <gpu_console.h>		/* libgpu_console */
+#include "gpu_server.h"			/* MIG: gpu_server.defs's client half */
+#include "hal.h"			/* MIG: the HAL's, for [4] */
+#include "hal_server.h"			/* struct hal_device_info, HAL_DRIVER_* */
+#include <gpu/gpu_types.h>		/* struct gpu_device_info, the cap's */
+
+#define ARMS		5
+#define WAIT_MS		10000
+#define STEP_MS		100
+
+static const char log_line[] =
+	"gpu_test: this line is on the log's surface, which the screen does "
+	"not show once VT 1 is on it (#970)";
+static const char vt_line[] =
+	"gpu_test: this line is on VT 1, which the screen shows (#970)";
+static const char again_line[] =
+	"gpu_test: and this one too, written after the display's driver was "
+	"killed and started again (#970)";
+
+/*
+ * [4]: the task named `name' among those the master host port lists --
+ * this line's -H gives it -- terminated.  NULL, or why not; as chora_test's
+ * [10] kills a chora.
+ */
+static const char *
+kill_by_name(const char *name)
+{
+	mach_port_t		host = MACH_PORT_NULL, dev = MACH_PORT_NULL;
+	mach_port_t		wired = MACH_PORT_NULL, paged = MACH_PORT_NULL;
+	mach_port_t		sec = MACH_PORT_NULL, pset_name = MACH_PORT_NULL;
+	mach_port_t		pset = MACH_PORT_NULL, me = mach_task_self();
+	task_port_array_t	tasks = 0;
+	mach_msg_type_number_t	ntasks = 0, i;
+	const char		*why = "no task of that name";
+	kern_return_t		kr;
+
+	kr = bootstrap_ports(bootstrap_port, &host, &dev, &wired, &paged, &sec);
+	if (kr == KERN_SUCCESS)
+		kr = processor_set_default(host, &pset_name);
+	if (kr == KERN_SUCCESS &&
+	    host_processor_set_priv(host, pset_name, &pset) != KERN_SUCCESS)
+		return "the host port this line has is not the master host "
+		       "port (no -H)";
+	if (kr == KERN_SUCCESS)
+		kr = processor_set_tasks(pset, &tasks, &ntasks);
+	if (kr != KERN_SUCCESS)
+		return "the tasks could not be listed";
+	for (i = 0; i < ntasks; i++) {
+		char			got[URMACH_TASK_NAME_MAX];
+		mach_msg_type_number_t	cnt = sizeof got;
+
+		memset(got, 0, sizeof got);
+		if (why != NULL && tasks[i] != me &&
+		    urmach_task_get_name(tasks[i], got, &cnt) == KERN_SUCCESS &&
+		    strcmp(got, name) == 0)
+			why = task_terminate(tasks[i]) == KERN_SUCCESS ? NULL
+			      : "task_terminate() refused";
+		(void)mach_port_deallocate(me, tasks[i]);
+	}
+	if (tasks != 0)
+		(void)vm_deallocate(me, (vm_address_t)tasks,
+				    ntasks * sizeof(*tasks));
+	if (MACH_PORT_VALID(pset))
+		(void)mach_port_deallocate(me, pset);
+	if (MACH_PORT_VALID(pset_name))
+		(void)mach_port_deallocate(me, pset_name);
+	return why;
+}
+
+/* [4]: the display device the HAL lists first, by its address; 0 for none. */
+static int
+display_of(mach_port_t hal, struct hal_device_info *out)
+{
+	vm_offset_t		data = 0;
+	mach_msg_type_number_t	cnt = 0;
+	const struct hal_device_info *d;
+	unsigned int		i, n = 0;
+	int			found = 0;
+
+	if (hal_list_devices(hal, &data, &cnt, &n) != KERN_SUCCESS)
+		return 0;
+	d = (const struct hal_device_info *)data;
+	if (n > cnt / sizeof(*d))
+		n = cnt / sizeof(*d);
+	for (i = 0; i < n && !found; i++)
+		if ((d[i].class_rev >> 24) == PCI_CLASS_DISPLAY) {
+			*out = d[i];
+			found = 1;
+		}
+	if (cnt != 0)
+		(void)vm_deallocate(mach_task_self(), data, cnt);
+	return found;
+}
+
+int
+main(int argc, char **argv)
+{
+	mach_port_t			gpu = MACH_PORT_NULL;
+	vm_offset_t			data = 0;
+	mach_msg_type_number_t		cnt = 0;
+	const struct gpu_device_info	*d;
+	unsigned int			n = 0, i, passed = 0, waited;
+	int				found = 0, rc;
+	struct uros_cap			tok;
+	kern_return_t			kr;
+	char				buf[200];
+
+	(void)argc;
+	(void)argv;
+	printf("gpu_test: started\n");
+
+	/* [1] gpu_server checks "gpu" in only after its discovery. */
+	rc = -1;
+	for (waited = 0; waited <= WAIT_MS && rc != 0; waited += STEP_MS) {
+		rc = gpu_console_init("gpu_test");
+		if (rc != 0)
+			(void)thread_switch(MACH_PORT_NULL, SWITCH_OPTION_WAIT,
+					    STEP_MS);
+	}
+	if (rc == 0 && netname_look_up(name_server_port, "", "gpu", &gpu) ==
+	    KERN_SUCCESS) {
+		printf("gpu_test: [1] libgpu_console found \"gpu\" and a "
+		       "capability to write text, after %u ms\n", waited);
+		passed++;
+	} else {
+		printf("gpu_test: [1] libgpu_console found no \"gpu\" to write "
+		       "to within %u ms -- WRONG\n", WAIT_MS);
+		printf("gpu_test: %u of %d arms passed\n", passed, ARMS);
+		return 0;
+	}
+
+	/* [2] */
+	kr = gpu_query_devices(gpu, &data, &cnt, &n);
+	d = (const struct gpu_device_info *)data;
+	if (kr == KERN_SUCCESS && n > cnt / sizeof(*d))
+		n = cnt / sizeof(*d);
+	for (i = 0; kr == KERN_SUCCESS && i < n && !found; i++)
+		found = strncmp(d[i].module_name, "display",
+				sizeof(d[i].module_name)) == 0 &&
+			d[i].n_displays == 1;
+	if (found) {
+		printf("gpu_test: [2] gpu_server's device %u is its display "
+		       "module's, with one display\n", d[i - 1].id);
+		passed++;
+	} else
+		printf("gpu_test: [2] gpu_server names %u device(s) (0x%x), and "
+		       "none is the display module's with a display -- WRONG\n",
+		       n, kr);
+	if (kr == KERN_SUCCESS && cnt != 0)
+		(void)vm_deallocate(mach_task_self(), data, cnt);
+
+	/* [3] */
+	memset(&tok, 0, sizeof(tok));
+	kr = cap_request(GPU_CAP_RESOURCE_TYPE, 0, GPU_CAP_DISPLAY_SCANOUT, 0,
+			 &tok);
+	(void)snprintf(buf, sizeof(buf), "%s\n", log_line);
+	gpu_console_puts_surface(0, buf, strlen(buf));
+	(void)snprintf(buf, sizeof(buf), "%s\n", vt_line);
+	gpu_console_puts_surface(1, buf, strlen(buf));
+	gpu_console_set_active_surface(1);
+	if (kr == KERN_SUCCESS)
+		kr = gpu_text_sync(gpu, (char *)&tok, sizeof(tok));
+	printf("%s\n", log_line);
+	printf("%s\n", vt_line);
+	if (kr == KERN_SUCCESS) {
+		printf("gpu_test: [3] a line on the log's surface and one on VT "
+		       "1's, the switch to VT 1, and text_sync answered: all of "
+		       "it drawn\n");
+		passed++;
+	} else
+		printf("gpu_test: [3] text_sync after the lines and the switch: "
+		       "0x%x -- WRONG\n", kr);
+
+	/* [4] */
+	{
+		mach_port_t		hal = MACH_PORT_NULL, ctl = MACH_PORT_NULL;
+		struct hal_device_info	dev;
+		char			name[URMACH_TASK_NAME_MAX];
+		mach_msg_type_number_t	len = sizeof(name);
+		const char		*why = NULL;
+		int			state = 0, starts = 0, before = 0;
+
+		memset(name, 0, sizeof(name));
+		memset(&dev, 0, sizeof(dev));
+		if (netname_look_up(name_server_port, "", "hal", &hal) !=
+		    KERN_SUCCESS || !display_of(hal, &dev))
+			why = "the HAL named no display device";
+		else if (hal_get_device_driver(hal, dev.bus, dev.slot, dev.func,
+					       name, &len) != KERN_SUCCESS ||
+			 hal_get_driver_state(hal, dev.bus, dev.slot, dev.func,
+					      &state, &before) != KERN_SUCCESS)
+			why = "the HAL did not say the display's driver";
+		else
+			why = kill_by_name(name);
+		/* the HAL's second start, and the new driver's port */
+		for (waited = 0; why == NULL && waited <= WAIT_MS;
+		     waited += STEP_MS) {
+			(void)thread_switch(MACH_PORT_NULL, SWITCH_OPTION_WAIT,
+					    STEP_MS);
+			if (hal_get_driver_state(hal, dev.bus, dev.slot,
+						 dev.func, &state, &starts) ==
+			    KERN_SUCCESS && state == HAL_DRIVER_RUNNING &&
+			    starts == before + 1 &&
+			    netname_look_up(name_server_port, "", name, &ctl) ==
+			    KERN_SUCCESS) {
+				(void)mach_port_deallocate(mach_task_self(),
+							   ctl);
+				break;
+			}
+		}
+		if (why == NULL && waited > WAIT_MS)
+			why = "the HAL did not start the driver again";
+		if (why == NULL) {
+			(void)snprintf(buf, sizeof(buf), "%s\n", again_line);
+			gpu_console_puts_surface(1, buf, strlen(buf));
+			kr = gpu_text_sync(gpu, (char *)&tok, sizeof(tok));
+			printf("%s\n", again_line);
+		}
+		if (why == NULL && kr == KERN_SUCCESS) {
+			printf("gpu_test: [4] %s killed, started again by the HAL "
+			       "(start %d) within %u ms, a second line on VT 1, "
+			       "and text_sync answered\n", name, starts, waited);
+			passed++;
+		} else
+			printf("gpu_test: [4] %s: %s, text_sync 0x%x -- WRONG\n",
+			       name[0] ? name : "the display's driver",
+			       why != NULL ? why : "killed and started again",
+			       kr);
+	}
+
+	/*
+	 * [5] #204.  ⚠️ Not the name of the refusal in the line that passes:
+	 * the harness takes its FAIL for a failure.
+	 */
+	{
+		char none = 0;
+
+		kr = gpu_text_sync(gpu, &none, 0);
+		if (kr == KERN_PROTECTION_FAILURE) {
+			printf("gpu_test: [5] text_sync with no token: refused, "
+			       "0x%x, as asked (#204)\n", kr);
+			passed++;
+		} else
+			printf("gpu_test: [5] text_sync with no token: 0x%x, where "
+			       "the refusal 0x%x was asked -- WRONG\n", kr,
+			       KERN_PROTECTION_FAILURE);
+	}
+
+	printf("gpu_test: %u of %d arms passed\n", passed, ARMS);
+	return 0;
+}

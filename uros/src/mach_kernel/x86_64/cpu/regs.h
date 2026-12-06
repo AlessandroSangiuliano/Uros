@@ -795,6 +795,15 @@ static inline int cpu_is_intel(void)
 	return b == 0x756e6547 && d == 0x49656e69 && c == 0x6c65746e;
 }
 
+/* Whether the vendor is AuthenticAMD: leaf 0's EBX, EDX and ECX, in that order. */
+static inline int cpu_is_amd(void)
+{
+	uint32_t a, b, c, d;
+
+	cpuid(0, &a, &b, &c, &d);
+	return b == 0x68747541 && d == 0x69746e65 && c == 0x444d4163;
+}
+
 /*
  * The family and model as the SDM displays them (Vol. 1 253665-093US,
  * CPUID.01H:EAX): the extended family added only when the family is 0FH, the

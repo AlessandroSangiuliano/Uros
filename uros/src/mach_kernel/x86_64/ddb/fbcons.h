@@ -48,6 +48,13 @@
 void fbcons_remember(const struct mb2_framebuffer *fb);
 
 /*
+ * What the loader said, for device_framebuffer() (#499): a copy of the record
+ * fbcons_remember() kept, and whether it is a framebuffer at all -- direct RGB,
+ * with pixels in it (mb2_framebuffer()'s `present').
+ */
+int fbcons_loader_framebuffer(struct mb2_framebuffer *out);
+
+/*
  * Map the framebuffer and clear the screen.  A no-op when the loader gave us
  * none, or gave us one this cannot draw into -- and it says which, once,
  * because a boot that drew nothing because there was nothing to draw on and a
@@ -62,6 +69,19 @@ void fbcons_remember(const struct mb2_framebuffer *fb);
  * went to COM1 alone (#666).
  */
 void fbcons_init(void);
+
+/*
+ * #499: a task maps the framebuffer, and the kernel stops drawing on it:
+ * fbcons_hand_over() returns once no glyph that began before it is still being
+ * written.  The cell grid goes on, and fbcons_take_back() -- the last mapping
+ * gone -- repaints the screen from it.  fbcons_way_down() takes the screen
+ * back for a panic or the debugger, and fbcons_ddb_left() gives it again when
+ * the debugger lets the machine go on.  cons.c says each change on the console.
+ */
+void fbcons_hand_over(void);
+void fbcons_take_back(void);
+void fbcons_way_down(void);
+void fbcons_ddb_left(void);
 
 /*
  * One byte, of a character or of its UTF-8 sequence (#661), so every writer

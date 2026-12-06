@@ -1,0 +1,23 @@
+Kind: ablation
+Issue: #970
+Takes out: the refusal of a bind while a session holds the display -- the second gets a port of its own, and the first, still held, answers nothing
+Run: --entry 73 300 -smp 4
+Expect: display_test: \[4\] a second bind while the session holds the display: .* -- WRONG
+Premise: display_test: \[3\] a session on
+
+diff --git a/uros/src/servers/chora/bootfb/bootfb.c b/uros/src/servers/chora/bootfb/bootfb.c
+index ada645a5a..600c447a5 100644
+--- a/uros/src/servers/chora/bootfb/bootfb.c
++++ b/uros/src/servers/chora/bootfb/bootfb.c
+@@ -234,11 +234,6 @@ display_S_bind(mach_port_t control, display_cap_t cap, mach_port_t *port,
+ 			   "(0x%x)", (unsigned long long)sender, kr);
+ 		return KERN_NO_ACCESS;
+ 	}
+-	if (MACH_PORT_VALID(session)) {
+-		driver_log(dev, "no session for task 0x%llx: another holds the "
+-			   "display", (unsigned long long)sender);
+-		return KERN_RESOURCE_SHORTAGE;
+-	}
+ 	kr = driver_client_port(dev, &session);
+ 	if (kr != KERN_SUCCESS) {
+ 		session = MACH_PORT_NULL;

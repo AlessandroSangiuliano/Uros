@@ -39,6 +39,7 @@
 
 #include <mach.h>
 #include <mach/thread_switch.h>
+#include <mach/urmach_identity.h>	/* URMACH_RCV_SENDER (#970) */
 #include <mach/module_pool.h>		/* MODULE_NAME_MAX */
 #include <mach_init.h>			/* name_server_port, the signature */
 #include <servers/netname.h>
@@ -59,6 +60,20 @@ static struct driver	the_device;
 static const struct chora_module_ops	*the_module;
 
 #define CHORA_NAME_TRIES	50	/* of 100 ms: the name a dead one left */
+#define CHORA_MSG_MAX		512	/* chora.defs's own, with room */
+
+/*
+ * #970: chora.defs's routines, then the module's own, if it serves any
+ * (chora_module.h).  Each request comes with its sender's identity in its
+ * trailer, for the module to read.
+ */
+static boolean_t
+chora_demux(mach_msg_header_t *in, mach_msg_header_t *out)
+{
+	if (chora_server(in, out))
+		return TRUE;
+	return the_module->serve != NULL && the_module->serve(in, out);
+}
 
 
 /* #964: chora_status(), what this chora drives (chora.defs). */
@@ -116,6 +131,32 @@ control_port(void)
 	driver_log(&the_device, "its control port is checked in as \"%s\" "
 		   "(#964)", the_device.name);
 	return port;
+}
+
+/*
+ * #970: the ports the control thread serves -- the control port, and those a
+ * module adds for its clients (driver_client_port()) -- as one port set, or the
+ * control port alone, said, when no set can be made: then a module's own
+ * ports are refused, and its interface still answers on the control port.
+ */
+static mach_port_t
+serve_set(mach_port_t port)
+{
+	mach_port_t	set = MACH_PORT_NULL;
+	kern_return_t	kr;
+
+	kr = mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_PORT_SET,
+				&set);
+	if (kr == KERN_SUCCESS)
+		kr = mach_port_move_member(mach_task_self(), port, set);
+	if (kr != KERN_SUCCESS) {
+		driver_log(&the_device, "no port set for the control port "
+			   "(0x%x): the module's own ports cannot be served",
+			   kr);
+		return port;
+	}
+	the_device.serve_set = set;
+	return set;
 }
 
 /* Two hex digits, a colon, two, a dot, one: "00:03.0". */
@@ -274,15 +315,21 @@ main(int argc, char **argv)
 	/*
 	 * The device is driven on the module's threads; this one serves the
 	 * control port, for as long as the task lives -- or, without one,
-	 * only stays.
+	 * only stays.  #970: with the module's own ports beside it, and the
+	 * sender's identity on every request.
 	 */
 	{
 		mach_port_t	port = control_port();
+		mach_msg_size_t	max = CHORA_MSG_MAX;
 
+		if (MACH_PORT_VALID(port))
+			port = serve_set(port);
+		if (ops->serve != NULL && ops->serve_max > max)
+			max = ops->serve_max;
 		for (;;) {
 			if (MACH_PORT_VALID(port))
-				(void)mach_msg_server(chora_server, 512, port,
-						      MACH_MSG_OPTION_NONE);
+				(void)mach_msg_server(chora_demux, max, port,
+						      URMACH_RCV_SENDER);
 			else
 				(void)thread_switch(MACH_PORT_NULL,
 						    SWITCH_OPTION_WAIT, 60000);

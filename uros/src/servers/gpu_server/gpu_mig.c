@@ -112,7 +112,7 @@ gpu_text_set_active(mach_port_t gpu_port,
 			       GPU_CAP_DISPLAY_SCANOUT, 0) != 0)
 		return KERN_PROTECTION_FAILURE;
 
-	(void)gpu_core_text_set_active(surface);
+	gpu_text_render_set_active(surface);	/* #499: the worker makes it */
 	return KERN_SUCCESS;
 }
 
@@ -127,7 +127,26 @@ gpu_text_scroll(mach_port_t gpu_port,
 			       GPU_CAP_DISPLAY_SCANOUT, 0) != 0)
 		return KERN_PROTECTION_FAILURE;
 
-	(void)gpu_core_text_scroll(delta);
+	gpu_text_render_scroll(delta);		/* #499: the worker makes it */
+	return KERN_SUCCESS;
+}
+
+/*
+ * #970: text_sync, answered once the worker has drawn what came before.  The
+ * dispatch thread waits here, and the worker never waits for it, so the wait
+ * ends: a request from the same sender sent earlier was taken before this one.
+ */
+kern_return_t
+gpu_text_sync(mach_port_t gpu_port,
+	      char *cap, mach_msg_type_number_t cap_count)
+{
+	(void)gpu_port;
+
+	if (gpu_core_cap_check(cap, cap_count,
+			       GPU_CAP_DISPLAY_SCANOUT, 0) != 0)
+		return KERN_PROTECTION_FAILURE;
+
+	gpu_text_render_sync();
 	return KERN_SUCCESS;
 }
 
@@ -187,8 +206,8 @@ gpu_device_open(mach_port_t gpu_port,
 
 	/* #202: register the (cap_id, dev_id) pair so cap_revoke_notify
 	 * can tear it down when cap_server revokes the issuing cap.  A
-	 * full table is the only failure mode (caps without an cap_id —
-	 * token-less open — collapse onto cap_id=0 and share one row). */
+	 * full table is the only failure mode; a token-less open, which
+	 * shared row 0, is refused since #204. */
 	if (gpu_core_handle_open(cap_id_from_token(cap, cap_count),
 				 (gpu_dev_id_t)dev_id) < 0)
 		return KERN_RESOURCE_SHORTAGE;

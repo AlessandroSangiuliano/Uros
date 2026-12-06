@@ -89,6 +89,12 @@
 #              lines seconds later; run as entry 14, which loads bootstrap,
 #              the run goes on to cow_test's line, and as entry 6, which
 #              carries no bundle, it ends at the summary
+#   noentry    an entry grub.cfg does not have, one past its last, is refused,
+#              2, by run-x86_64.sh before anything is built and by
+#              make-disk-x86_64.sh before a disk is written, each naming how
+#              many entries grub.cfg has: GRUB boots the first entry for a
+#              default that names none, which passed for the entry asked
+#              (#1098).  Nothing boots unless a refusal is missing
 #
 # Each line ends PASS or WRONG; a check that could not be posed says NOT
 # ASKED.  The boots are entry 6's, which ends as soon as ring 3 has answered --
@@ -124,7 +130,7 @@ BUILD=${UROS_BUILD_DIR:-$REPO/uros/build-x86_64}
 LOCK=/tmp/uros-x86_64-run.lock
 ENTRY=6
 KVM=()
-ONLY=bystander,signals,lockover,refuse,tools,endstop,orphan,killed,unitstop,mtstop,abstop,jobstop,jobfail,jobnokvm,deafqemu,expectcut,klogloss,longline,bundleend
+ONLY=bystander,signals,lockover,refuse,tools,endstop,orphan,killed,unitstop,mtstop,abstop,jobstop,jobfail,jobnokvm,deafqemu,expectcut,klogloss,longline,bundleend,noentry
 OUT=$HOME/uros-tests/lifecycle/$(date +%Y%m%d-%H%M%S)
 
 while [ $# -gt 0 ]; do
@@ -1354,6 +1360,31 @@ BEEOF
 		else
 			say "bundleend 6" "entry 6 carries no bundle, and the run went on past the self-test's summary: $be_secs_6 s, cow_test's line ${end6:-0} time(s) in its log ($OUT/bundleend-6.log)" WRONG
 		fi
+	fi
+fi
+
+# ── noentry ───────────────────────────────────────────────────────────
+# #1098: `--entry 73' in a tree whose grub.cfg ended at 72 booted entry 0 and
+# passed.  One past the last entry, to each of the two that take the number:
+# run-x86_64.sh, which refuses before it builds, and make-disk-x86_64.sh,
+# where the number becomes GRUB's default.
+if wanted noentry; then
+	NE=$(grep -c '^menuentry' "$REPO/uros/src/mach_kernel/x86_64/boot/grub.cfg")
+	UROS_X86_64_LOG="$OUT/noentry-run.log" "$REPO/scripts/run-x86_64.sh" "${KVM[@]}" \
+		--entry "$NE" 120 > "$OUT/noentry-run.out" 2>&1
+	ner=$?
+	UROS_X86_64_BOOT_ENTRY=$NE UROS_BUILD_DIR=$BUILD sh "$REPO/scripts/make-disk-x86_64.sh" \
+		> "$OUT/noentry-disk.out" 2>&1
+	ned=$?
+	if [ $ner = 2 ] && grep -q "entry $NE is not in this tree's grub.cfg, which has $NE entries" "$OUT/noentry-run.out"; then
+		say "noentry run" "--entry $NE, one past grub.cfg's last: refused before anything was built, 2, naming its $NE entries" PASS
+	else
+		say "noentry run" "--entry $NE, one past grub.cfg's last: the run came back $ner and refused nothing ($OUT/noentry-run.out)" WRONG
+	fi
+	if [ $ned = 2 ] && grep -q "entry $NE is not in .*, which has $NE entries" "$OUT/noentry-disk.out"; then
+		say "noentry disk" "entry $NE to make-disk-x86_64.sh: no disk written, 2, naming the $NE entries" PASS
+	else
+		say "noentry disk" "entry $NE to make-disk-x86_64.sh: it came back $ned and refused nothing ($OUT/noentry-disk.out)" WRONG
 	fi
 fi
 
