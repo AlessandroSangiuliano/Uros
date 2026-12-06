@@ -38,11 +38,22 @@
 # with the line; so does a name this list does not know yet, which goes in the
 # list.
 #
+# And a test's summary, "N of M arms passed", says WRONG when N is not M
+# (#1106).  run-x86_64.sh waits for that line as the program's end and does not
+# compare N with M, so an arm that failed without a line of its own passed the
+# boot.  Each test's count is of the arms it asked -- one set aside is counted
+# as neither passed nor failed -- and the rule, for every statement with such a
+# string:
+#
+#   N and M written in the string, and not the same: the string says WRONG;
+#   N or M a conversion: a "%s" after "arms passed" and, in the same
+#   statement, a string that says WRONG -- `passed == arms ? "" : " -- WRONG"'.
+#
 # Usage: self-test-words.py [FILE...]   (default: the self-tests,
 #        x86_64/boot/boot_c.c, every *_test.c and *_bench.c of the kernel,
 #        and every C file of uros/src/tests)
-# Exit:  0 when every string keeps the rule, 1 with each that does not, 2 when
-#        a file cannot be read.
+# Exit:  0 when every string keeps both rules, 1 with each that does not, 2
+#        when a file cannot be read.
 
 import glob
 import os
@@ -93,20 +104,23 @@ SIGNAL = re.compile(r"^SIG[A-Z]{2,}$")
 MARK = "not judged here (#839)"
 WORD = re.compile(r"\b[A-Z][A-Za-z0-9_.']*[A-Z0-9_.]\b")
 CAPS = re.compile(r"^[A-Z][A-Z']+$")
+SUMMARY = re.compile(r"(%[du]|\d+) of (%[du]|\d+) [^\"]*?arms passed")
 
 
 def strings(src):
-    """Yield (first line, last line, text, marked) for each string the compiler
-    sees.  `marked' says a mark came before it in its statement: a mark on a
-    line of its own, or inside a statement, covers every string from where it
-    stands to the statement's end -- a ';', '{' or '}' -- so that one mark
-    covers a chain of fragments.  A mark after a statement's end, on that end's
-    line, covers no statement after it, only the strings of its line, which
-    check() looks for."""
+    """Yield (first line, last line, text, marked, statement) for each string
+    the compiler sees.  `marked' says a mark came before it in its statement:
+    a mark on a line of its own, or inside a statement, covers every string
+    from where it stands to the statement's end -- a ';', '{' or '}' -- so
+    that one mark covers a chain of fragments.  A mark after a statement's
+    end, on that end's line, covers no statement after it, only the strings of
+    its line, which check() looks for.  `statement' numbers the statements, so
+    that the strings of one can be read together."""
     i, n, line = 0, len(src), 1
-    cur = None			# [first line, last line, text, marked]
+    cur = None			# [first line, last line, text, marked, statement]
     marked = False
     begun = False		# code since the last ';', '{' or '}'
+    stmt = 0
     while i < n:
         c = src[i]
         if c == "\n":
@@ -144,7 +158,7 @@ def strings(src):
                 cur[2] += "".join(text)
                 cur[3] = cur[3] or marked
             else:
-                cur = [line, line, "".join(text), marked]
+                cur = [line, line, "".join(text), marked, stmt]
             i = j + 1
         elif c in " \t\r":
             i += 1
@@ -155,6 +169,7 @@ def strings(src):
             if c in ";{}":
                 marked = False
                 begun = False
+                stmt += 1
             else:
                 begun = True
             i += 1
@@ -175,15 +190,36 @@ def breaks(text):
     return bad or None
 
 
+def summary_breaks(texts):
+    """#1106: of the strings of one statement, the summary that can say fewer
+    arms passed than were asked without saying WRONG, or None."""
+    for text in texts:
+        m = SUMMARY.search(text)
+        if m is None:
+            continue
+        n, of = m.group(1), m.group(2)
+        if n.isdigit() and of.isdigit() and int(n) == int(of):
+            continue
+        if n.isdigit():
+            if "WRONG" not in text:
+                return text
+        elif "%s" not in text[m.end():] or not any("WRONG" in t for t in texts):
+            return text
+    return None
+
+
 def check(path):
+    """The strings of `path' that break the words rule, and the summaries that
+    break #1106's; None when it cannot be read."""
     try:
         src = open(path, encoding="utf-8", errors="replace").read()
     except OSError as e:
         print("self-test-words: cannot read %s: %s" % (path, e))
         return None
     lines = src.split("\n")
-    found = []
-    for first, last, text, marked in strings(src):
+    found, statements = [], {}
+    for first, last, text, marked, stmt in strings(src):
+        statements.setdefault(stmt, []).append((first, text))
         bad = breaks(text)
         if bad is None or marked:
             continue
@@ -191,20 +227,28 @@ def check(path):
             continue
         found.append("%s:%d: %s -- %s" % (os.path.relpath(path, ROOT), first, " ".join(sorted(set(bad))),
                                           text.replace("\\r\\n", "")[:120]))
-    return found
+    summaries = []
+    for ss in statements.values():
+        text = summary_breaks([t for _, t in ss])
+        if text is not None:
+            first = [f for f, t in ss if t == text][0]
+            summaries.append("%s:%d: says no WRONG when fewer arms passed than were asked -- %s"
+                             % (os.path.relpath(path, ROOT), first, text[:120]))
+    return found, summaries
 
 
 def main(argv):
     files = argv[1:] or sorted(set(p for f in DEFAULT
                                    for p in glob.glob(os.path.join(ROOT, f), recursive=True)))
-    found, unread = [], 0
+    found, summaries, unread = [], [], 0
     for f in files:
         r = check(f)
         if r is None:
             unread += 1
         else:
-            found += r
-    for f in found:
+            found += r[0]
+            summaries += r[1]
+    for f in found + summaries:
         print(f)
     if unread:
         return 2
@@ -212,8 +256,14 @@ def main(argv):
         print("self-test-words: %d string(s) say a failure in words of their own, not WRONG (#839): say WRONG, "
               "or mark the line \"/* %s */\" if it is not a verdict, or add a name to the list"
               % (len(found), MARK))
+    if summaries:
+        print("self-test-words: %d summary line(s) can say fewer arms passed than were asked and no WRONG "
+              "(#1106): count only the arms asked, and add  passed == arms ? \"\" : \" -- WRONG\"  to the "
+              "line" % len(summaries))
+    if found or summaries:
         return 1
-    print("self-test-words: every string in %d file(s) keeps the rule (#839)" % len(files))
+    print("self-test-words: every string in %d file(s) keeps the rule (#839) and every summary says WRONG "
+          "when an arm asked did not pass (#1106)" % len(files))
     return 0
 
 
