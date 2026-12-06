@@ -98,6 +98,7 @@
 #define	publish_barrier()	__asm__ __volatile__("" ::: "memory")
 
 decl_mutex_data(static, device_table_lock)
+decl_mutex_data(static, fb_hand_lock)	/* #1101: see fb_mappings */
 
 /*
  * #599: irq_forward_table's check-then-act sections -- register, the
@@ -350,6 +351,7 @@ device_master_init(void)
 	ipc_kobject_set(driver_device_port, 1, IKOT_DRIVER_DEVICE);
 
 	mutex_init(&device_table_lock, ETAP_NO_TRACE);
+	mutex_init(&fb_hand_lock, ETAP_NO_TRACE);		/* #1101 */
 	simple_lock_init(&irq_forward_lock, ETAP_NO_TRACE);
 	dma_ix_selftest();			/* #537 */
 
@@ -3023,6 +3025,8 @@ struct mmio_mapping {
 	vm_size_t	size;		/* a whole number of pages */
 	vm_offset_t	phys;		/* page-aligned, contiguous */
 	uint8_t		fb;		/* #499: covers the published framebuffer */
+	vm_map_t	map;		/* #1101: the map it is in, whose
+					   mmio_records counts it */
 };
 
 static struct mmio_mapping mmio_mapping[MMIO_MAPPINGS_MAX] = {
@@ -3039,13 +3043,29 @@ static struct mmio_mapping mmio_mapping[MMIO_MAPPINGS_MAX] = {
  * may map the region twice, and the screen is the kernel's again only when no
  * mapping of it is left.
  *
- * 🔑 THE RECORDS, BECAUSE THEY ALREADY END EVERY WAY A MAPPING ENDS: the task
- * unmaps it (mmio_mapping_forget), its claim ends (mmio_mappings_withdraw), or
- * it dies (mmio_mappings_task_died).  Counting anywhere else would have to find
- * those three again, and a way it missed would leave the console silent for
- * the rest of the boot.
+ * 🔑 THE RECORDS, BECAUSE THEY ALREADY END EVERY WAY A MAPPING ENDS: the map
+ * loses the range -- vm_deallocate(), device_mmio_unmap(), a piece of either,
+ * an out-of-line send that deallocates -- and the VM says so
+ * (device_mmio_range_removed, #1101), its claim ends (mmio_mappings_withdraw),
+ * or it dies (mmio_mappings_task_died).  Counting anywhere else would have to
+ * find those again, and a way it missed would leave the console silent for
+ * the rest of the boot: before #1101 only device_mmio_unmap() of a whole
+ * record was told, and a mapping deallocated, or unmapped in two pieces, kept
+ * the console quiet until its task died.
  */
 static unsigned int fb_mappings;
+
+/*
+ * fb_hand_lock, #1101: a change of fb_mappings and its application -- the console stepping
+ * back, or coming back -- in one order.  Held from the change through the
+ * call, so that a 1->0 and a 0->1 on two processors cannot reach the console
+ * reversed: fbcons_hand_over() returns at once on a screen it still holds, and
+ * the console went on drawing over the new owner's.  Taken before
+ * device_table_lock, never with a map locked: what this file asks of the VM
+ * while holding it, vm_map_remove_frames(), does not come back through the
+ * notification vm_map_remove() sends.  Declared at the top, with
+ * device_table_lock.
+ */
 
 /*
  * Does [phys, phys + size) cover any of the published framebuffer?  Any of it
@@ -3102,6 +3122,7 @@ mmio_mapping_keep(natural_t bdf, task_t task, vm_offset_t uva, vm_size_t size,
 	int		fb = mmio_covers_framebuffer(phys, size);	/* #499 */
 	int		handed = 0;
 
+	mutex_lock(&fb_hand_lock);			/* #1101 */
 	mutex_lock(&device_table_lock);
 	n = device_nclaims;
 	for (i = 0; i < n; i++)
@@ -3121,6 +3142,8 @@ mmio_mapping_keep(natural_t bdf, task_t task, vm_offset_t uva, vm_size_t size,
 			mmio_mapping[i].phys = phys;
 			mmio_mapping[i].bdf  = bdf;
 			mmio_mapping[i].fb   = (uint8_t)fb;
+			mmio_mapping[i].map  = task->map;	/* #1101 */
+			task->map->mmio_records++;
 			if (fb && fb_mappings++ == 0)
 				handed = 1;
 			kr = KERN_SUCCESS;
@@ -3128,9 +3151,11 @@ mmio_mapping_keep(natural_t bdf, task_t task, vm_offset_t uva, vm_size_t size,
 	}
 	mutex_unlock(&device_table_lock);
 
-	/* #499: after the record, and with no lock held (see fb_mappings). */
+	/* #499: after the record, device_table_lock let go -- and #1101, under
+	 * fb_hand_lock, so that it reaches the console in the count's order. */
 	if (handed)
 		device_md_framebuffer_handed((unsigned long)task);
+	mutex_unlock(&fb_hand_lock);
 
 	if (kr != KERN_SUCCESS) {
 		printf("device: a mapping of %02x:%02x.%u is not given: %s "
@@ -3145,35 +3170,121 @@ mmio_mapping_keep(natural_t bdf, task_t task, vm_offset_t uva, vm_size_t size,
 }
 
 /*
- * Forget the records of `task' that lie wholly in [start, end): the task
- * unmapped them.  A record it unmapped part of stays, for what is left.
+ * #1101: a record's slot given up, under device_table_lock -- what it held for
+ * the framebuffer's count and for its map's mmio_records given back.  1 if it
+ * was the last of the framebuffer's.  The task's reference is the caller's to
+ * drop, with the lock let go.
+ */
+static int
+mmio_slot_free(unsigned int i)
+{
+	int last = mmio_mapping[i].fb && --fb_mappings == 0;
+
+	mmio_mapping[i].map->mmio_records--;
+	mmio_mapping[i].bdf = DEVICE_DMA_NO_BDF;
+	mmio_mapping[i].task = TASK_NULL;
+	mmio_mapping[i].map = VM_MAP_NULL;
+	return last;
+}
+
+/*
+ * #1101: what [start, end) took from the records made in `map'.  A record
+ * wholly inside goes; one the range cuts keeps what is left of it -- its head,
+ * its tail, or both as two records -- so that a mapping unmapped in pieces
+ * gives its record up with its last piece.  Each piece covers the framebuffer
+ * or not by its own frames, and the count follows; at zero the screen goes
+ * back to the console, with fb_hand_lock held from the change.  A record cut
+ * in two with no slot for its second piece is kept whole, and says so: the
+ * screen then stays the task's until it dies, the way every partial unmap
+ * left it before #1101.
  */
 static void
-mmio_mapping_forget(task_t task, vm_offset_t start, vm_offset_t end)
+mmio_records_cut(vm_map_t map, vm_offset_t start, vm_offset_t end)
 {
-	unsigned int i;
+	unsigned int i, j;
 
+	mutex_lock(&fb_hand_lock);
 	for (i = 0; i < MMIO_MAPPINGS_MAX; i++) {
-		task_t gone = TASK_NULL;
-		int returned = 0;
+		struct mmio_mapping	*m = &mmio_mapping[i];
+		task_t			gone = TASK_NULL, task = TASK_NULL;
+		vm_offset_t		rs, re, cs, ce;
+		int			last = 0, before, after, whole = 0;
 
 		mutex_lock(&device_table_lock);
-		if (mmio_mapping[i].bdf != DEVICE_DMA_NO_BDF &&
-		    mmio_mapping[i].task == task &&
-		    mmio_mapping[i].uva >= start &&
-		    mmio_mapping[i].uva + mmio_mapping[i].size <= end) {
-			gone = mmio_mapping[i].task;
-			if (mmio_mapping[i].fb && --fb_mappings == 0)
-				returned = 1;		/* #499 */
-			mmio_mapping[i].bdf = DEVICE_DMA_NO_BDF;
-			mmio_mapping[i].task = TASK_NULL;
+		if (m->bdf == DEVICE_DMA_NO_BDF || m->map != map ||
+		    m->uva >= end || m->uva + m->size <= start) {
+			mutex_unlock(&device_table_lock);
+			continue;
 		}
+		task = m->task;
+		rs = m->uva;
+		re = m->uva + m->size;
+		cs = start > rs ? start : rs;
+		ce = end < re ? end : re;
+		before = fb_mappings;
+		if (cs == rs && ce == re) {
+			gone = task;
+			last = mmio_slot_free(i);
+		} else if (cs > rs && ce < re) {
+			for (j = 0; j < MMIO_MAPPINGS_MAX; j++)
+				if (mmio_mapping[j].bdf == DEVICE_DMA_NO_BDF)
+					break;
+			if (j == MMIO_MAPPINGS_MAX) {
+				whole = 1;
+			} else {
+				task_reference(task);	/* the second record's */
+				mmio_mapping[j] = *m;
+				mmio_mapping[j].uva = ce;
+				mmio_mapping[j].size = re - ce;
+				mmio_mapping[j].phys = m->phys + (ce - rs);
+				mmio_mapping[j].fb = (uint8_t)mmio_covers_framebuffer(
+					mmio_mapping[j].phys, mmio_mapping[j].size);
+				map->mmio_records++;
+				fb_mappings += mmio_mapping[j].fb;
+				fb_mappings -= m->fb;
+				m->size = cs - rs;
+				m->fb = (uint8_t)mmio_covers_framebuffer(m->phys,
+									 m->size);
+				fb_mappings += m->fb;
+			}
+		} else {
+			fb_mappings -= m->fb;
+			if (cs > rs) {			/* the head is left */
+				m->size = cs - rs;
+			} else {			/* the tail is left */
+				m->phys += ce - rs;
+				m->uva = ce;
+				m->size = re - ce;
+			}
+			m->fb = (uint8_t)mmio_covers_framebuffer(m->phys, m->size);
+			fb_mappings += m->fb;
+		}
+		after = fb_mappings;
+		if (gone == TASK_NULL && before != 0 && after == 0)
+			last = 1;
 		mutex_unlock(&device_table_lock);
-		if (returned)
-			device_md_framebuffer_returned((unsigned long)gone);
+
+		if (whole)
+			printf("device: a mapping in task 0x%lx at 0x%lx cut in "
+			       "two, and no slot for its second piece: kept "
+			       "whole (#1101)\n", (unsigned long)task,
+			       (unsigned long)rs);
+		if (last)
+			device_md_framebuffer_returned((unsigned long)task);
 		if (gone != TASK_NULL)
 			task_deallocate(gone);
 	}
+	mutex_unlock(&fb_hand_lock);
+}
+
+/*
+ * #1101: from the VM, of a range a map with records lost -- see vm_map.h.  No
+ * lock held, the map unlocked.
+ */
+void
+device_mmio_range_removed(vm_map_t map, vm_offset_t start, vm_offset_t end)
+{
+	mmio_records_cut(map, start, end);
 }
 
 /*
@@ -3186,8 +3297,10 @@ mmio_mappings_withdraw(natural_t bdf, task_t dying)
 {
 	unsigned int i, taken = 0;
 
+	mutex_lock(&fb_hand_lock);			/* #1101 */
 	for (i = 0; i < MMIO_MAPPINGS_MAX; i++) {
 		struct mmio_mapping m;
+		int last;
 
 		mutex_lock(&device_table_lock);
 		if (mmio_mapping[i].bdf != bdf) {
@@ -3195,14 +3308,9 @@ mmio_mappings_withdraw(natural_t bdf, task_t dying)
 			continue;
 		}
 		m = mmio_mapping[i];
-		mmio_mapping[i].bdf = DEVICE_DMA_NO_BDF;
-		mmio_mapping[i].task = TASK_NULL;
-		if (m.fb && --fb_mappings == 0)		/* #499 */
-			m.fb = 2;	/* the last one: say so below */
+		last = mmio_slot_free(i);		/* #499, #1101 */
 		mutex_unlock(&device_table_lock);
 
-		if (m.fb == 2)
-			device_md_framebuffer_returned((unsigned long)m.task);
 		if (m.task != dying) {
 			mmio_mapping_take_back(m.task, m.uva, m.size, m.phys);
 			printf("device: the mapping of %02x:%02x.%u at 0x%lx (%lu "
@@ -3213,8 +3321,17 @@ mmio_mappings_withdraw(natural_t bdf, task_t dying)
 			       (unsigned long)m.task);
 			taken++;
 		}
+		/*
+		 * #1101: the screen to the console once the mapping is gone,
+		 * and not before: repainted first, the task could draw over the
+		 * repaint until the take-back, and fbcons_scroll() trusts
+		 * fb_cell[], so those cells were never drawn again.
+		 */
+		if (last)
+			device_md_framebuffer_returned((unsigned long)m.task);
 		task_deallocate(m.task);
 	}
+	mutex_unlock(&fb_hand_lock);
 	return taken;
 }
 
@@ -3227,25 +3344,24 @@ mmio_mappings_task_died(task_t task)
 {
 	unsigned int i;
 
+	mutex_lock(&fb_hand_lock);			/* #1101 */
 	for (i = 0; i < MMIO_MAPPINGS_MAX; i++) {
 		task_t gone = TASK_NULL;
-		int returned = 0;
+		int last = 0;
 
 		mutex_lock(&device_table_lock);
 		if (mmio_mapping[i].bdf != DEVICE_DMA_NO_BDF &&
 		    mmio_mapping[i].task == task) {
 			gone = mmio_mapping[i].task;
-			if (mmio_mapping[i].fb && --fb_mappings == 0)
-				returned = 1;		/* #499 */
-			mmio_mapping[i].bdf = DEVICE_DMA_NO_BDF;
-			mmio_mapping[i].task = TASK_NULL;
+			last = mmio_slot_free(i);	/* #499, #1101 */
 		}
 		mutex_unlock(&device_table_lock);
-		if (returned)
+		if (last)
 			device_md_framebuffer_returned((unsigned long)gone);
 		if (gone != TASK_NULL)
 			task_deallocate(gone);
 	}
+	mutex_unlock(&fb_hand_lock);
 }
 
 /*
@@ -3421,14 +3537,18 @@ ds_master_device_mmio_unmap(
 	if (task == TASK_NULL)
 		return KERN_INVALID_ARGUMENT;
 
+	/*
+	 * #745: and its record, which a revocation would otherwise take back
+	 * -- given up by vm_map_remove()'s notice of the range, as for any
+	 * other way the map loses it, a piece included (#1101).
+	 */
 	kr = vm_map_remove(task->map,
 			   trunc_page((vm_offset_t)uva),
 			   round_page((vm_offset_t)uva + size),
 			   FALSE);
-	/* #745: and its record, which a revocation would otherwise take back */
 	if (kr == KERN_SUCCESS)
-		mmio_mapping_forget(task, trunc_page((vm_offset_t)uva),
-				    round_page((vm_offset_t)uva + size));
+		mmio_records_cut(task->map, trunc_page((vm_offset_t)uva),
+				 round_page((vm_offset_t)uva + size));
 	task_deallocate(task);
 	return kr;
 }

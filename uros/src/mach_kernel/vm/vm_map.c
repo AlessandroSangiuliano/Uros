@@ -861,6 +861,7 @@ vm_map_create(
 	result->wiring_required = FALSE;
 	result->no_zero_fill = FALSE;
 	result->wait_for_space = FALSE;
+	result->mmio_records = 0;			/* #1101 */
 	result->first_free = vm_map_to_entry(result);
 	result->hint = vm_map_to_entry(result);
 	vm_map_lock_init(result);
