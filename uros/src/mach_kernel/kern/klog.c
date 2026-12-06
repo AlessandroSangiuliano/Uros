@@ -36,8 +36,38 @@
 #include <kern/host.h>
 #include <string.h>
 #include <mach/mach_klog_server.h>	/* #448: interface against implementation */
+#include <kern/misc_protos.h>		/* #1108: printf_log_only_here() */
 
 static char		klog_buf[KLOG_BUF_SIZE];
+
+/*
+ * #1108: a bit a byte of klog_buf, set where the byte was printed for the log
+ * only (printf_log_only(), #920).  The console's ring leaves such a line off
+ * the screen; a reader that draws a screen asks this ring to leave it out as
+ * well, klog_read_shown(), and bootstrap's drain onto gpu_server's log surface
+ * is one -- without it, the census's periodic reports #920 took off the screen
+ * were drawn there.  The bytes stay, for the wire's readers and klog_read().
+ * The early buffer keeps no bits: a line for the log only is the census's,
+ * long after klog_init().
+ */
+static unsigned char	klog_log_only[KLOG_BUF_SIZE / 8];
+
+static void
+klog_mark(natural_t at, int log_only)
+{
+	unsigned char bit = (unsigned char)(1u << (at & 7));
+
+	if (log_only)
+		klog_log_only[at >> 3] |= bit;
+	else
+		klog_log_only[at >> 3] &= (unsigned char)~bit;
+}
+
+static int
+klog_marked(natural_t at)
+{
+	return (klog_log_only[at >> 3] >> (at & 7)) & 1;
+}
 static natural_t		klog_head;
 static natural_t		klog_tail;
 static int		klog_ready;
@@ -138,6 +168,7 @@ klog_putc(char c)
 		return;		/* nested inside the holder: see above */
 	klog_lock_take();
 	klog_buf[klog_head % KLOG_BUF_SIZE] = c;
+	klog_mark(klog_head % KLOG_BUF_SIZE, printf_log_only_here()); /* #1108 */
 	klog_head++;
 	if ((natural_t)(klog_head - klog_tail) > KLOG_BUF_SIZE)
 		klog_tail = klog_head - KLOG_BUF_SIZE;
@@ -186,6 +217,38 @@ klog_read(natural_t start,
 	return KERN_SUCCESS;
 }
 
+kern_return_t
+klog_read_shown(natural_t start,
+		char *buf,
+		mach_msg_type_number_t *count,
+		natural_t *next)
+{
+	natural_t avail, i, at;
+	natural_t cap = *count, n = 0;
+
+	if (!klog_ready) {
+		*count = 0;
+		*next = 0;
+		return KERN_SUCCESS;
+	}
+
+	klog_lock_take();
+	avail = klog_head - start;		/* snapped as klog_read() does */
+	if (avail > KLOG_BUF_SIZE) {
+		start = klog_tail;
+		avail = klog_head - start;
+	}
+	for (i = 0; i < avail && n < cap; i++) {
+		at = (start + i) % KLOG_BUF_SIZE;
+		if (!klog_marked(at))
+			buf[n++] = klog_buf[at];
+	}
+	*count = n;
+	*next = start + i;
+	klog_lock_drop();
+	return KERN_SUCCESS;
+}
+
 natural_t
 klog_cursor(void)
 {
@@ -227,6 +290,29 @@ host_get_log(host_t host,
 	 * it, and the bytes between are the reply's, from kalloc().
 	 */
 	if (kr == KERN_SUCCESS)
+		for (n = *count; n & 3; n++)
+			buf[n] = '\0';
+	return kr;
+}
+
+/*
+ * #1108: host_get_log() without what was printed for the log only -- see
+ * klog_read_shown().
+ */
+kern_return_t
+host_get_log_shown(host_t host,
+		   natural_t start,
+		   klog_data_t buf,
+		   mach_msg_type_number_t *count,
+		   natural_t *next)
+{
+	kern_return_t	kr;
+	unsigned int	n;
+
+	if (host == HOST_NULL)
+		return KERN_INVALID_HOST;
+	kr = klog_read_shown(start, buf, count, next);
+	if (kr == KERN_SUCCESS)		/* #851, as host_get_log() */
 		for (n = *count; n & 3; n++)
 			buf[n] = '\0';
 	return kr;

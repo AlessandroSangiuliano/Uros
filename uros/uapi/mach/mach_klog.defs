@@ -45,3 +45,15 @@ routine host_get_log(
 		start		: natural_t;
 	out	buf		: klog_data_t, CountInOut;
 	out	next		: natural_t);
+
+/*
+ * #1108: host_get_log() without the bytes printed for the log only
+ * (printf_log_only(), #920), which the console leaves off the screen -- for a
+ * reader that draws one.  `next' counts every byte read, the left-out ones
+ * too.  Appended: MIG numbers a routine by its place.
+ */
+routine host_get_log_shown(
+		host		: host_t;
+		start		: natural_t;
+	out	buf		: klog_data_t, CountInOut;
+	out	next		: natural_t);

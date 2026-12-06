@@ -63,6 +63,17 @@ extern kern_return_t klog_read(natural_t start,
 			       natural_t *next);
 
 /*
+ * #1108: klog_read() without the bytes printed for the log only
+ * (printf_log_only(), #920), which the console leaves off the screen -- for a
+ * reader that draws one, bootstrap's drain onto gpu_server's log surface.
+ * `*next' counts every byte read, the left-out ones too.
+ */
+extern kern_return_t klog_read_shown(natural_t start,
+				     char *buf,
+				     mach_msg_type_number_t *count,
+				     natural_t *next);
+
+/*
  * The write cursor right now: the `start' a reader passes to klog_read() to
  * receive everything appended from this instant on and nothing before it
  * (#497).  The console takes it when it hands its port to a driver, so the
