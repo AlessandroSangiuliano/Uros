@@ -21,7 +21,13 @@
  *       finds both of VT 1's lines on the screen, and not the line the new
  *       driver drew before gpu_server came back (#970);
  *   [5] a call with no token is refused: text_sync with an empty one, which
- *       every routine's check passed before #204.
+ *       every routine's check passed before #204;
+ *   [6] a line printed once is on the log's surface once (#1103): printed,
+ *       given ONCE_MS to be drawn, text_sync answered, then the log's surface
+ *       on the screen and the line that says so, a moment after which
+ *       scripts/fbcons-readback.py counts the rows once_line is on -- one, not
+ *       two, and not none.  VT 1 is put back ONCE_SHOW_MS later, so that the
+ *       screen ends as [3] and [4] left it.
  *
  * The last of gpu.conf, so that its last line ends the run.
  */
@@ -45,7 +51,9 @@
 #include "hal_server.h"			/* struct hal_device_info, HAL_DRIVER_* */
 #include <gpu/gpu_types.h>		/* struct gpu_device_info, the cap's */
 
-#define ARMS		5
+#define ARMS		6
+#define ONCE_MS		1000	/* [6]: the drain's time to draw once_line */
+#define ONCE_SHOW_MS	1000	/* [6]: the log's surface on the screen */
 #define WAIT_MS		10000
 #define STEP_MS		100
 
@@ -57,6 +65,9 @@ static const char vt_line[] =
 static const char again_line[] =
 	"gpu_test: and this one too, written after the display's driver was "
 	"killed and started again (#970)";
+static const char once_line[] =
+	"gpu_test: this line is printed once, and is on the log's surface "
+	"once (#1103)";
 
 /*
  * [4]: the task named `name' among those the master host port lists --
@@ -286,6 +297,31 @@ main(int argc, char **argv)
 			       "the refusal 0x%x was asked -- WRONG\n", kr,
 			       KERN_PROTECTION_FAILURE);
 	}
+
+	/*
+	 * [6] #1103.  Its printf goes to the console, and on x86-64 every line
+	 * of the console is in the kernel's log ring, which bootstrap drains
+	 * onto the log's surface: one road.  The judge is the screen, read by
+	 * fbcons-readback.py --once at the line that says the log's surface is
+	 * on it; this arm says only that the calls were answered.
+	 */
+	printf("%s\n", once_line);
+	(void)thread_switch(MACH_PORT_NULL, SWITCH_OPTION_WAIT, ONCE_MS);
+	kr = gpu_text_sync(gpu, (char *)&tok, sizeof(tok));
+	gpu_console_set_active_surface(0);
+	if (kr == KERN_SUCCESS)
+		kr = gpu_text_sync(gpu, (char *)&tok, sizeof(tok));
+	if (kr == KERN_SUCCESS) {
+		printf("gpu_test: [6] a line printed once, given %u ms to be "
+		       "drawn, and the log's surface on the screen: text_sync "
+		       "answered (#1103)\n", ONCE_MS);
+		passed++;
+	} else
+		printf("gpu_test: [6] text_sync after the line printed once and "
+		       "the switch to the log's surface: 0x%x -- WRONG\n", kr);
+	(void)thread_switch(MACH_PORT_NULL, SWITCH_OPTION_WAIT, ONCE_SHOW_MS);
+	gpu_console_set_active_surface(1);
+	(void)gpu_text_sync(gpu, (char *)&tok, sizeof(tok));
 
 	printf("gpu_test: %u of %d arms passed\n", passed, ARMS);
 	return 0;
