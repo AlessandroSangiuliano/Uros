@@ -21,7 +21,11 @@
  *       and after them every pixel is still that colour;
  *   [6] unmapped, the screen is the kernel's again and repainted from its cell
  *       grid: mapped a second time, none of that colour is left in the part of
- *       the screen any console's grid covers, its first 640 by 400 pixels.
+ *       the screen any console's grid covers, its first 640 by 400 pixels;
+ *   [7] the same, the mapping ended by vm_deallocate() and not by
+ *       device_mmio_unmap(): the VM tells the kernel's records (#1101);
+ *   [8] the same, the mapping unmapped in two pieces, the first half and then
+ *       the rest: the record goes with its last piece (#1101).
  *
  * NOT ASKED, and 0 of 0, without a display device or with gpu_server
  * registered, whose the framebuffer then is; from [2] on where the kernel
@@ -46,7 +50,7 @@
 #include "hal.h"			/* MIG: hal_list_devices */
 #include "hal_server.h"			/* struct hal_device_info */
 
-#define ARMS		6
+#define ARMS		8
 #define FILL		0x00a53cc3u	/* neither of the console's two */
 #define LINES		8		/* printed while the screen is handed */
 #define CHECK_W		640		/* [6]: the part any console grid covers */
@@ -155,6 +159,56 @@ done(void)
 	return 0;
 }
 
+/*
+ * [7], [8]: the region mapped again once the arm ended its mapping some other
+ * way than [6]; 0, and a WRONG said, if it was not.
+ */
+static int
+again(unsigned int display, vm_address_t *uva, vm_size_t *size,
+      volatile uint8_t **pix, const struct device_framebuffer *fb, int arm)
+{
+	kern_return_t kr;
+
+	nap_ms(100);
+	*uva = 0;
+	kr = device_region_map(fb_master, display, fb->region, mach_task_self(),
+			       uva, size);
+	if (kr != KERN_SUCCESS) {
+		printf("fb_test: [%d] the region was not mapped again: 0x%x -- "
+		       "WRONG\n", arm, kr);
+		return 0;
+	}
+	*pix = (volatile uint8_t *)(uintptr_t)(*uva + fb->offset);
+	return 1;
+}
+
+/*
+ * [6]'s question, for [7] and [8]: mapped again, none of this task's colour is
+ * left where any console's grid draws -- the kernel took its screen back when
+ * the mapping ended, and repainted it.
+ */
+static int
+repainted(volatile uint8_t *pix, const struct device_framebuffer *fb, int arm,
+	  const char *how)
+{
+	unsigned int	w = fb->width < CHECK_W ? fb->width : CHECK_W;
+	unsigned int	h = fb->height < CHECK_H ? fb->height : CHECK_H;
+	unsigned long	changed = count_not(pix, fb, FILL, w, h);
+
+	if (changed == (unsigned long)w * h) {
+		printf("fb_test: [%d] %s and mapped again, none of this task's "
+		       "colour is left in the first %ux%u pixels: the kernel "
+		       "took its screen back and repainted it (#1101)\n", arm,
+		       how, w, h);
+		return 1;
+	}
+	printf("fb_test: [%d] %s and mapped again, %lu pixel(s) of the first "
+	       "%ux%u are still this task's colour: the kernel kept the "
+	       "mapping's record, and its console quiet -- WRONG\n", arm, how,
+	       (unsigned long)w * h - changed, w, h);
+	return 0;
+}
+
 int
 main(int argc, char **argv)
 {
@@ -165,7 +219,7 @@ main(int argc, char **argv)
 	struct device_framebuffer fb, other_fb;
 	unsigned int		display = 0, other = 0;
 	vm_address_t		uva = 0;
-	vm_size_t		size = 0;
+	vm_size_t		size = 0, half;
 	volatile uint8_t	*pix;
 	unsigned long		changed;
 	kern_return_t		kr;
@@ -345,5 +399,35 @@ main(int argc, char **argv)
 		       (fb.height < CHECK_H ? fb.height : CHECK_H) - changed,
 		       fb.width < CHECK_W ? fb.width : CHECK_W,
 		       fb.height < CHECK_H ? fb.height : CHECK_H);
+
+	/* [7] #1101: ended by vm_deallocate() */
+	fill(pix, &fb, FILL);
+	kr = vm_deallocate(mach_task_self(), uva, size);
+	if (kr != KERN_SUCCESS) {
+		printf("fb_test: [7] vm_deallocate() of the mapping: 0x%x -- "
+		       "WRONG\n", kr);
+		return done();
+	}
+	if (!again(display, &uva, &size, &pix, &fb, 7))
+		return done();
+	if (repainted(pix, &fb, 7, "deallocated with vm_deallocate()"))
+		passed++;
+
+	/* [8] #1101: unmapped in two pieces */
+	fill(pix, &fb, FILL);
+	half = (size / 2) & ~((vm_size_t)vm_page_size - 1);
+	kr = device_mmio_unmap(fb_master, uva, half, mach_task_self());
+	if (kr == KERN_SUCCESS)
+		kr = device_mmio_unmap(fb_master, uva + half, size - half,
+				       mach_task_self());
+	if (kr != KERN_SUCCESS) {
+		printf("fb_test: [8] the mapping unmapped in two pieces: 0x%x "
+		       "-- WRONG\n", kr);
+		return done();
+	}
+	if (!again(display, &uva, &size, &pix, &fb, 8))
+		return done();
+	if (repainted(pix, &fb, 8, "unmapped in two pieces"))
+		passed++;
 	return done();
 }

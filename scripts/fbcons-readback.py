@@ -498,6 +498,12 @@ def main():
                          "kernel prints for its log only (#920): on the "
                          "wire first, or its absence from the screen would "
                          "prove nothing")
+    ap.add_argument("--once", action="append", default=[],
+                    help="text that must be ON THE WIRE and on exactly ONE "
+                         "row of the screen; may be given more than once.  "
+                         "A line one writer printed, drawn by two roads, is "
+                         "on two rows, and one road losing it leaves none "
+                         "(#1103)")
     ap.add_argument("--no-uart", action="store_true",
                     help="boot with no UART at COM1 (-serial none), as on a "
                          "machine without a serial port: --wait-for is looked "
@@ -524,6 +530,10 @@ def main():
         ap.error("--send types at the serial line, and --no-uart has none")
     if a.absent and (a.no_uart or a.all_lines):
         ap.error("--absent asks the wire for a line before the screen, and "
+                 "is not given with --no-uart, which has no wire, or with "
+                 "--all-lines, which compares every line")
+    if a.once and (a.no_uart or a.all_lines):
+        ap.error("--once asks the wire for a line before the screen, and "
                  "is not given with --no-uart, which has no wire, or with "
                  "--all-lines, which compares every line")
     if a.all_lines and (a.no_uart or a.send is not None or a.freeze):
@@ -1097,6 +1107,30 @@ def main():
         for t in a.absent:
             print(f"fbcons-readback: on the wire and not on the screen, as "
                   f"asked | {t}")
+
+        # #1103: and what one writer printed once must be on one row -- two
+        # rows are two roads drawing it, none is a road that lost it.  Asked
+        # of the wire first, as --absent is: a text the wire does not have
+        # is a run that judged nothing.
+        unsaid = [t for t in a.once if fold(t) not in wire]
+        if unsaid:
+            print(f"fbcons-readback: {len(unsaid)} of {len(a.once)} texts "
+                  f"to be on one row are not on the wire either -- nothing "
+                  f"was judged:", file=sys.stderr)
+            for t in unsaid:
+                print(f"  not on the wire | {t}", file=sys.stderr)
+            return 2
+        counts = [(t, sum(1 for l in lines if fold(t) in l)) for t in a.once]
+        wrong = [(t, n) for t, n in counts if n != 1]
+        if wrong:
+            print(f"fbcons-readback: {len(wrong)} of {len(a.once)} texts "
+                  f"printed once are NOT ON ONE ROW of the screen:")
+            for t, n in wrong:
+                print(f"  on {n} rows | {t}")
+            return 1
+        for t in a.once:
+            print(f"fbcons-readback: on the wire and on one row of the "
+                  f"screen, as asked | {t}")
 
         if a.no_uart:
             print("fbcons-readback: PASS — read off the screen of a machine "

@@ -1617,7 +1617,7 @@ main(int argc, char **argv)
 	 * Issue #198: with every bootstrap.conf server now up, hand off
 	 * on-screen logging to gpu_server.  No-op (and harmless) when
 	 * gpu_server isn't in the bundle — log_forwarder_init() returns
-	 * < 0 and subsequent log_forwarder_puts() calls become no-ops.
+	 * < 0 and no drain is started.
 	 */
 	(void)log_forwarder_init();
 

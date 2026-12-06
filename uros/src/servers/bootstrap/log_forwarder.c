@@ -6,20 +6,14 @@
 /*
  * bootstrap/log_forwarder.c — kernel printf → gpu_server bridge.
  *
- * Two paths:
- *
- *   1. log_forwarder_puts(buf, len) / log_forwarder_str(s) —
- *      synchronous mirror of bootstrap's own printf (libsa_mach hook
- *      installed by gpu_console_init).  This is what was here before
- *      #200; nothing changed.
- *
- *   2. drain pthread (#200) — once gpu_console is up, spawn a
- *      worker that pulls bytes out of the kernel ring buffer (see
- *      kern/klog.c) via host_get_log and feeds them to gpu_console.
- *      Without this, the only kernel printf that ever reached the
- *      VGA console after #199 was anything bootstrap re-printed
- *      itself; panic backtraces and pre-userspace boot output went
- *      to serial only.
+ * The drain pthread (#200): once gpu_console is up, a worker pulls bytes
+ * out of the kernel ring buffer (kern/klog.c) via host_get_log and feeds
+ * them to gpu_console.  Without it, the only kernel printf that ever
+ * reached the VGA console after #199 was anything bootstrap re-printed
+ * itself; panic backtraces and pre-userspace boot output went to serial
+ * only.  On x86-64 the ring has every task's line as well, bootstrap's
+ * own included, and the drain is the one road to the log's surface; on
+ * i386 a task's line takes libgpu_console's printf mirror (#1103).
  *
  * Cadence: 50 ms poll (design doc §11.3 rule 3 — bounded latency
  * from kernel printf to on-screen pixel without burning CPU on an
@@ -59,15 +53,30 @@ klog_drain_thread(void *arg)
 	(void)arg;
 
 	for (;;) {
-		mach_msg_type_number_t cnt = sizeof(buf);
+		mach_msg_type_number_t cnt;
 		natural_t next;
 		kern_return_t kr;
 
-		kr = host_get_log(host, cursor, buf, &cnt, &next);
-		if (kr == KERN_SUCCESS && cnt > 0) {
+		/*
+		 * #1103: on x86-64 this is the one road a line takes to the
+		 * log's surface -- every task's line is in the ring there, and
+		 * libgpu_console mirrors nothing (gpu_console_init()); on i386
+		 * the ring holds the kernel's lines and the mirror the tasks'.
+		 *
+		 * And all the ring has, before the wait: one read a turn, 4096
+		 * bytes, starting at the ring's beginning, left the surface
+		 * seconds behind the boot -- on entry 74 it reached the lines
+		 * gpu_test printed only after gpu_test had ended, and a line a
+		 * mirror drew at once had scrolled off the screen above them.
+		 */
+		do {
+			cnt = sizeof(buf);
+			kr = host_get_log(host, cursor, buf, &cnt, &next);
+			if (kr != KERN_SUCCESS || cnt == 0)
+				break;
 			gpu_console_puts(buf, (size_t)cnt);
 			cursor = next;
-		}
+		} while (cnt == sizeof(buf));
 		thread_switch(MACH_PORT_NULL, SWITCH_OPTION_WAIT,
 			      KLOG_DRAIN_INTERVAL_MS);
 	}
@@ -83,13 +92,14 @@ log_forwarder_init(void)
 		       "on-screen logging disabled (serial still works)\n");
 		return rc;
 	}
-	/* Sanity-check banner: the next libsa_mach printf is mirrored
-	 * to gpu_server, so this line should land on the VGA console
-	 * via vga.so → 0xB8000. */
+	/* Sanity-check banner: it reaches the log's surface by the
+	 * drain started below -- on i386 by the printf mirror as well,
+	 * which is the road of bootstrap's own lines there (#1103). */
 	printf("Uros 0.2.1 — userspace text path online.\n");
 
-	/* #200: spawn the kernel ring drain.  Failure is non-fatal —
-	 * bootstrap's own printf still mirrors via libsa_mach. */
+	/* #200: spawn the kernel ring drain.  Failure is non-fatal: the
+	 * serial console keeps every line, and on i386 bootstrap's own
+	 * printf still takes the mirror (#1103). */
 	if (!klog_drain_started) {
 		int err = pthread_create(&klog_drain_tid, NULL,
 					 klog_drain_thread, NULL);
@@ -102,18 +112,4 @@ log_forwarder_init(void)
 		}
 	}
 	return 0;
-}
-
-void
-log_forwarder_puts(const char *buf, size_t len)
-{
-	gpu_console_puts(buf, len);
-}
-
-void
-log_forwarder_str(const char *s)
-{
-	if (s == NULL)
-		return;
-	gpu_console_puts(s, strlen(s));
 }

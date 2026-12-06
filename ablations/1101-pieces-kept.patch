@@ -1,0 +1,21 @@
+Kind: ablation
+Issue: #1101
+Takes out: the cutting of a record -- one an unmap cuts stays whole, as before #1101, and a framebuffer mapping unmapped in two pieces keeps its record, and the console quiet, after its last piece
+Run: --entry 14 600 -smp 4
+Note: fb_test [8] unmaps the mapping as its first half and then the rest, with device_mmio_unmap(), maps it again, and asks for none of its colour where a console grid draws
+Premise: fb_test: \[8\] unmapped in two pieces and mapped again, none of
+Expect: fb_test: \[8\] unmapped in two pieces and mapped again, [0-9]+ pixel\(s\) .* -- WRONG
+
+diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
+index 7852d1f9f..ddc621896 100644
+--- a/uros/src/mach_kernel/device/device_master.c
++++ b/uros/src/mach_kernel/device/device_master.c
+@@ -3225,6 +3225,8 @@ mmio_records_cut(vm_map_t map, vm_offset_t start, vm_offset_t end)
+ 		if (cs == rs && ce == re) {
+ 			gone = task;
+ 			last = mmio_slot_free(i);
++		} else if (1) {
++			/* 1101-pieces-kept: a record the range cuts stays whole */
+ 		} else if (cs > rs && ce < re) {
+ 			for (j = 0; j < MMIO_MAPPINGS_MAX; j++)
+ 				if (mmio_mapping[j].bdf == DEVICE_DMA_NO_BDF)

@@ -1118,14 +1118,16 @@ either way. That is why the padding is written as a subtraction rather than
 as `sizeof(void *)`: the day a name widens, `mach/message.h` is already
 right, and the test that measures the type byte already covers it.
 
-**Not decided here, and for a reason that is not timidity.** The generation
-does not live only in the name: it is packed into `ie_bits` in
-`ipc/ipc_entry.h` (eight bits at `0xff000000`), and `ipc_entry.c` orders its
-tree assuming the generation is in the low bits of the name. That is 138 uses
-across ten machine-independent files, none of which compiles for x86-64 yet —
-so changing it today means untested surgery whose only running configuration
-is the one it would break. It belongs with #416/#415, when the tree builds
-and the change can be run.
+**Not decided here.** The generation does not live only in the name: it is
+packed into `ie_bits` in `ipc/ipc_entry.h` (eight bits at `0xff000000`), and
+`ipc_entry.c` orders its tree assuming the generation is in the low bits of
+the name. When this was written that was 138 uses across ten
+machine-independent files, none of which compiled for x86-64 — changing it
+then meant untested surgery whose only running configuration was the one it
+would break — and it was left for #416 and #415, for the tree to build and
+the change to be run. Both are done and the tree runs on x86-64: what the
+question waits for now is what the paragraph above names, something to
+measure it with (#431).
 
 **A cheaper option deserves weighing at the same time:** rebalancing the
 split — 20 bits of index and 12 of generation, or 16 and 16 — costs *zero*
@@ -1172,12 +1174,14 @@ the `.defs` decides how wide `migcom` thinks it is when it computes offsets
 and message sizes, and disagreement between them is not a build failure but a
 server reading a field from the wrong place.
 
-**⚠️ What `migcom` still owes (#416): alignment, not width.** It adds field
-widths; C adds widths *and* padding. Widening `vm_address_t` moves
-`vm_allocate`'s reply from 40 bytes to 44 in the generator's arithmetic, and
-the compiler makes it 48 — the 64-bit field after `kern_return_t` is aligned
-to eight and the generator does not know it. Measured on this tree, not
-predicted.
+**What `migcom` owed (#416): alignment, not width.** It added field widths;
+C adds widths *and* padding. Widening `vm_address_t` moved `vm_allocate`'s
+reply from 40 bytes to 44 in the generator's arithmetic, and the compiler made
+it 48 — the 64-bit field after `kern_return_t` is aligned to eight and the
+generator did not know it. Measured on this tree, not predicted. Since
+11d035a73 migcom lays fields out for the target it generates for, aligned as
+a compiler aligns them, and i386 comes out of it unchanged; it writes what it
+believes where a compiler checks it, in `_Static_assert`s (db4a96c34).
 
 **No 32-bit userland on a 64-bit kernel.** A compatibility layer is a project
 of its own — a second marshalling path in the kernel, a second descriptor

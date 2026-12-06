@@ -1,0 +1,35 @@
+Kind: ablation
+Issue: #1099
+Takes out: the order of the switches and the scrolls -- a switch waiting behind a scroll is made before it, as the worker made the pending switch first, and the scroll lands on the surface switched to: VT 3's scroll back made on VT 2, and VT 3 left live
+Option: -DOSFMK_BUILD_GPU_SERVER=ON
+Screen: --entry=74
+Screen: --wait-for=gpu_test: [7] VT 3's lines, a scroll back
+Screen: --freeze
+Screen: --expect=vt3 row 25
+Screen: --absent=vt3 row 80
+Screen: --budget=300
+Note: the machine is stopped at gpu_test [7]'s line, printed once VT 3 is on the screen again after the scroll and the switch to VT 2: scrolled back, VT 3 shows its rows 20 to 69, and live 32 to 80.  Before #1099 the worker took the pending switch and scroll together and made the switch first, which this patch does over the queue that replaced them
+Premise: on screen as expected \| vt3 row 25
+Expect: not on screen \| vt3 row 25
+
+diff --git a/uros/src/servers/gpu_server/text_render.c b/uros/src/servers/gpu_server/text_render.c
+index a96ad645a..ffa39e51f 100644
+--- a/uros/src/servers/gpu_server/text_render.c
++++ b/uros/src/servers/gpu_server/text_render.c
+@@ -139,6 +139,16 @@ text_render_worker(void *arg)
+ 		 */
+ 		if (q_ops_head != q_ops_tail &&
+ 		    (int)(q_tail - q_ops[q_ops_tail % OPS_DEPTH].after) >= 0) {
++			/* 1099-switch-made-first: a switch waiting behind a
++			 * scroll is made before it */
++			if (q_ops_head - q_ops_tail >= 2 &&
++			    q_ops[q_ops_tail % OPS_DEPTH].kind == OP_SCROLL &&
++			    q_ops[(q_ops_tail + 1) % OPS_DEPTH].kind == OP_SWITCH) {
++				op = q_ops[q_ops_tail % OPS_DEPTH];
++				q_ops[q_ops_tail % OPS_DEPTH] =
++					q_ops[(q_ops_tail + 1) % OPS_DEPTH];
++				q_ops[(q_ops_tail + 1) % OPS_DEPTH] = op;
++			}
+ 			op = q_ops[q_ops_tail % OPS_DEPTH];
+ 			q_ops_tail++;
+ 			pthread_cond_signal(&q_ops_room);

@@ -1,0 +1,22 @@
+Kind: ablation
+Issue: #1101
+Takes out: vm_map_remove()'s notice to device_master -- a framebuffer mapping ended by vm_deallocate() keeps its record, and the console stays quiet until the task dies; device_mmio_unmap(), which gives its record up by the same notice since #1101, keeps it too
+Run: --entry 14 600 -smp 4
+Note: fb_test [6] to [8] each fill the screen, end the mapping and map it again, and ask for none of their colour where a console grid draws; without the notice none of the three is given back, [7] the one this patch is about
+Premise: fb_test: \[7\] deallocated with vm_deallocate\(\) and mapped again, none of
+Expect: fb_test: \[7\] deallocated with vm_deallocate\(\) and mapped again, [0-9]+ pixel\(s\) .* -- WRONG
+
+diff --git a/uros/src/mach_kernel/vm/vm_map.c b/uros/src/mach_kernel/vm/vm_map.c
+index 31e1053a7..03304f97c 100644
+--- a/uros/src/mach_kernel/vm/vm_map.c
++++ b/uros/src/mach_kernel/vm/vm_map.c
+@@ -3293,8 +3293,7 @@ vm_map_remove(
+ 	 * map is unlocked, so that a mapping that ended so gives its record up
+ 	 * and the screen goes back to the console with the last one.
+ 	 */
+-	if (map->mmio_records != 0)
+-		device_mmio_range_removed(map, start, end);
++	/* 1101-deallocate-not-told: device_master is not told */
+ 
+ 	return(result);
+ }

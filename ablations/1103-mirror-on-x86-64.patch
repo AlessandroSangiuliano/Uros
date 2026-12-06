@@ -1,0 +1,44 @@
+Kind: ablation
+Issue: #1103
+Takes out: the one road on x86-64 -- libgpu_console mirrors every task's printf onto the log's surface again, behind its tag, beside bootstrap's drain of the kernel's log ring, which has the same line: a line printed once is drawn on two rows
+Option: -DOSFMK_BUILD_GPU_SERVER=ON
+Screen: --entry=74
+Screen: --wait-for=gpu_test: [6] a line printed once
+Screen: --settle=0.3
+Screen: --once=gpu_test: this line is printed once, and is on the log's surface once (#1103)
+Screen: --budget=300
+Note: the screen is read 0.3 s after gpu_test [6]'s line, which gpu_test prints once the log's surface is on the screen and keeps it there ONCE_SHOW_MS, a second, and the rows the line printed once is on are counted: two in an ablated boot, the mirror's behind its tag and the drain's.  Not stopped on the line: a machine stopped as the line reached the wire was stopped while the line was being drawn, the mirror drawing it at once, and one ablated boot of four under TCG on omen read 54 cells that were no glyph, NOT CAUGHT (06/12, the giro of prova-unione-1099).  Before #1103's drain read all the ring had each turn, the drain's backlog scrolled the mirror's copy off the screen before its own came, and the two never met on it: today's tree read one row under TCG
+Premise: on the wire and on one row of the screen, as asked \| gpu_test: this line is printed once
+Expect: on 2 rows \| gpu_test: this line is printed once
+
+diff --git a/uros/src/lib/libgpu_console/gpu_console.c b/uros/src/lib/libgpu_console/gpu_console.c
+index f8b841543..ee0f3b14a 100644
+--- a/uros/src/lib/libgpu_console/gpu_console.c
++++ b/uros/src/lib/libgpu_console/gpu_console.c
+@@ -59,7 +59,7 @@ static mach_port_t	gc_gpu_port = MACH_PORT_NULL;
+ static struct uros_cap	gc_cap;
+ 
+ #define GC_TAG_MAX	16
+-#if !defined(__x86_64__)		/* the mirror's: #1103, at gpu_console_init() */
++#if 1 /* 1103-mirror-on-x86-64 */	/* the mirror's: #1103, at gpu_console_init() */
+ static char		gc_tag[GC_TAG_MAX + 2];	/* "[tag] " + NUL */
+ static size_t		gc_tag_len;
+ #endif
+@@ -312,7 +312,7 @@ gpu_console_scroll(int delta)
+  * the way a serial console looks anyway.
+  * ============================================================ */
+ 
+-#if !defined(__x86_64__)
++#if 1 /* 1103-mirror-on-x86-64 */
+ static void
+ mirror_hook(const char *buf, size_t len)
+ {
+@@ -361,7 +361,7 @@ gpu_console_init(const char *tag)
+ 	 * the ring holds the kernel's lines alone, and the mirror is the road a
+ 	 * task's line takes to that surface.
+ 	 */
+-#if defined(__x86_64__)
++#if 0 /* 1103-mirror-on-x86-64 */
+ 	(void)tag;
+ #else
+ 	if (tag != NULL && tag[0] != '\0') {

@@ -21,7 +21,25 @@
  *       finds both of VT 1's lines on the screen, and not the line the new
  *       driver drew before gpu_server came back (#970);
  *   [5] a call with no token is refused: text_sync with an empty one, which
- *       every routine's check passed before #204.
+ *       every routine's check passed before #204;
+ *   [6] a line printed once is on the log's surface once (#1103): printed,
+ *       given ONCE_MS to be drawn, text_sync answered, then the log's surface
+ *       on the screen and the line that says so, a moment after which
+ *       scripts/fbcons-readback.py counts the rows once_line is on -- one, not
+ *       two, and not none.  VT 1 is put back ONCE_SHOW_MS later, so that the
+ *       screen ends as [3] and [4] left it;
+ *   [7] a scroll and a switch made in the order asked (#1099): VT 3 on the
+ *       screen and VT3_LINES lines sent to it in VT3_CHUNKS chunks, then at
+ *       once a scroll back of SCROLL_ROWS and a switch to VT 2, asked while
+ *       the worker draws the chunks; text_sync, VT 3 shown again and the line
+ *       that says so, at which fbcons-readback.py --freeze finds VT 3
+ *       scrolled back -- "vt3 row 25" on the screen, "vt3 row 80" off it.  A
+ *       worker that made the switch first scrolled VT 2 and left VT 3 live.
+ *       VT 1 put back after, as [6] does;
+ *   [8] text_sync answers once what was sent before it is drawn (#1100):
+ *       gpu_server's count of the chunks its worker took, asked before and
+ *       after SYNC_CHUNKS chunks on VT 3, on the screen, and a text_sync --
+ *       the count moved by SYNC_CHUNKS at least, or the answer came first.
  *
  * The last of gpu.conf, so that its last line ends the run.
  */
@@ -33,6 +51,7 @@
 #include <mach/mach_host.h>		/* processor_set_*(): [4] */
 #include <mach/task_name.h>		/* URMACH_TASK_NAME_MAX */
 #include <mach/thread_switch.h>		/* SWITCH_OPTION_WAIT */
+#include <mach/gpu_stats.h>		/* [8]: struct gpu_stats */
 #include <mach_init.h>			/* name_server_port */
 #include <servers/netname.h>
 #include <stdio.h>
@@ -45,7 +64,13 @@
 #include "hal_server.h"			/* struct hal_device_info, HAL_DRIVER_* */
 #include <gpu/gpu_types.h>		/* struct gpu_device_info, the cap's */
 
-#define ARMS		5
+#define ARMS		8
+#define ONCE_MS		1000	/* [6]: the drain's time to draw once_line */
+#define ONCE_SHOW_MS	1000	/* [6]: the log's surface on the screen */
+#define VT3_LINES	80	/* [7]: more than a screen, so that VT 3 has rows to go back to */
+#define VT3_CHUNKS	3	/* [7]: with the scroll and the switch, a port queue's 5 */
+#define SCROLL_ROWS	12	/* [7]: as Shift+PgUp scrolls, CONSOLE_SCROLL_STEP */
+#define SYNC_CHUNKS	3	/* [8]: with text_sync, a port queue's 4 of 5 */
 #define WAIT_MS		10000
 #define STEP_MS		100
 
@@ -57,6 +82,26 @@ static const char vt_line[] =
 static const char again_line[] =
 	"gpu_test: and this one too, written after the display's driver was "
 	"killed and started again (#970)";
+static const char once_line[] =
+	"gpu_test: this line is printed once, and is on the log's surface "
+	"once (#1103)";
+/*
+ * [7]: VT 3's fortieth row, long enough for fbcons-readback.py to look for
+ * in the serial log, where it is said as well -- on the screen whether VT 3
+ * is live or scrolled back, so that the readback has a row to compare.
+ */
+static const char vt3_row40[] =
+	"gpu_test: [7] VT 3's fortieth row, said on the wire as well (#1099)";
+
+/* [7]: VT 3's other rows, short, which the readback does not compare. */
+static const char *
+vt3_row(unsigned int row)
+{
+	static char	b[16];
+
+	(void)snprintf(b, sizeof(b), "vt3 row %02u", row);
+	return b;
+}
 
 /*
  * [4]: the task named `name' among those the master host port lists --
@@ -286,6 +331,146 @@ main(int argc, char **argv)
 			printf("gpu_test: [5] text_sync with no token: 0x%x, where "
 			       "the refusal 0x%x was asked -- WRONG\n", kr,
 			       KERN_PROTECTION_FAILURE);
+	}
+
+	/*
+	 * [6] #1103.  Its printf goes to the console, and on x86-64 every line
+	 * of the console is in the kernel's log ring, which bootstrap drains
+	 * onto the log's surface: one road.  The judge is the screen, read by
+	 * fbcons-readback.py --once at the line that says the log's surface is
+	 * on it; this arm says only that the calls were answered.
+	 */
+	printf("%s\n", once_line);
+	(void)thread_switch(MACH_PORT_NULL, SWITCH_OPTION_WAIT, ONCE_MS);
+	kr = gpu_text_sync(gpu, (char *)&tok, sizeof(tok));
+	gpu_console_set_active_surface(0);
+	if (kr == KERN_SUCCESS)
+		kr = gpu_text_sync(gpu, (char *)&tok, sizeof(tok));
+	if (kr == KERN_SUCCESS) {
+		printf("gpu_test: [6] a line printed once, given %u ms to be "
+		       "drawn, and the log's surface on the screen: text_sync "
+		       "answered (#1103)\n", ONCE_MS);
+		passed++;
+	} else
+		printf("gpu_test: [6] text_sync after the line printed once and "
+		       "the switch to the log's surface: 0x%x -- WRONG\n", kr);
+	(void)thread_switch(MACH_PORT_NULL, SWITCH_OPTION_WAIT, ONCE_SHOW_MS);
+	gpu_console_set_active_surface(1);
+	(void)gpu_text_sync(gpu, (char *)&tok, sizeof(tok));
+
+	/*
+	 * [7] #1099.  The chunks, the scroll and the switch go out at once, as
+	 * many messages as gpu_server's port holds, so that the two are asked
+	 * while the worker still has chunks to draw.  The judge is the screen;
+	 * this arm says only that text_sync answered.
+	 */
+	{
+		char		big[1024];
+		unsigned int	row = 0, c, k, per;
+		size_t		used;
+
+		printf("gpu_test: [7] VT 3 gets %u lines, \"vt3 row 01\" to "
+		       "\"vt3 row %02u\", then a scroll back of %u rows and a "
+		       "switch to VT 2 (#1099)\n", VT3_LINES, VT3_LINES,
+		       SCROLL_ROWS);
+		printf("%s\n", vt3_row40);
+		gpu_console_set_active_surface(3);
+		kr = gpu_text_sync(gpu, (char *)&tok, sizeof(tok));
+		for (c = 0; c < VT3_CHUNKS; c++) {
+			per = VT3_LINES / VT3_CHUNKS +
+			      (c < VT3_LINES % VT3_CHUNKS ? 1 : 0);
+			for (used = 0, k = 0; k < per; k++)
+				used += (size_t)snprintf(big + used,
+							 sizeof(big) - used,
+							 "%s\n", ++row == 40 ?
+							 vt3_row40 :
+							 vt3_row(row));
+			gpu_console_puts_surface(3, big, used);
+		}
+		gpu_console_scroll(SCROLL_ROWS);
+		gpu_console_set_active_surface(2);
+		if (kr == KERN_SUCCESS)
+			kr = gpu_text_sync(gpu, (char *)&tok, sizeof(tok));
+		gpu_console_set_active_surface(3);
+		if (kr == KERN_SUCCESS)
+			kr = gpu_text_sync(gpu, (char *)&tok, sizeof(tok));
+		if (kr == KERN_SUCCESS) {
+			printf("gpu_test: [7] VT 3's lines, a scroll back and a "
+			       "switch to VT 2 asked while they were drawn, and "
+			       "VT 3 on the screen again: text_sync answered "
+			       "(#1099)\n");
+			passed++;
+		} else
+			printf("gpu_test: [7] text_sync after VT 3's lines, the "
+			       "scroll and the switches: 0x%x -- WRONG\n", kr);
+		(void)thread_switch(MACH_PORT_NULL, SWITCH_OPTION_WAIT,
+				    ONCE_SHOW_MS);
+		gpu_console_set_active_surface(1);
+		(void)gpu_text_sync(gpu, (char *)&tok, sizeof(tok));
+	}
+
+	/*
+	 * [8] #1100.  Each chunk scrolls the surface on the screen, so that the
+	 * worker draws every row for each: a few milliseconds of its time,
+	 * where the chunks, text_sync and query_stats are a few microseconds of
+	 * the dispatch thread's.  A text_sync answered at once is back with the
+	 * worker on its first chunk, and the count short.  query_stats wants a
+	 * DEV_ADMIN token.
+	 */
+	{
+		struct uros_cap		adm;
+		struct gpu_stats	st;
+		char			blob[GPU_STATS_BLOB_MAX];
+		mach_msg_type_number_t	bl;
+		unsigned long long	before = 0, after = 0;
+		char			big[1024];
+		size_t			used;
+		unsigned int		c, k;
+
+		memset(&adm, 0, sizeof(adm));
+		kr = cap_request(GPU_CAP_RESOURCE_TYPE, 0, GPU_CAP_DEV_ADMIN, 0,
+				 &adm);
+		gpu_console_set_active_surface(3);
+		if (kr == KERN_SUCCESS)
+			kr = gpu_text_sync(gpu, (char *)&tok, sizeof(tok));
+		bl = sizeof(blob);
+		if (kr == KERN_SUCCESS)
+			kr = gpu_query_stats(gpu, (char *)&adm, sizeof(adm),
+					     blob, &bl);
+		if (kr == KERN_SUCCESS && bl >= sizeof(st)) {
+			memcpy(&st, blob, sizeof(st));
+			before = st.text_render_chunks_processed;
+		}
+		for (c = 0; kr == KERN_SUCCESS && c < SYNC_CHUNKS; c++) {
+			for (used = 0, k = 0; k < 30; k++)
+				used += (size_t)snprintf(big + used,
+							 sizeof(big) - used,
+							 "vt3 sync %u.%02u\n",
+							 c, k);
+			gpu_console_puts_surface(3, big, used);
+		}
+		if (kr == KERN_SUCCESS)
+			kr = gpu_text_sync(gpu, (char *)&tok, sizeof(tok));
+		bl = sizeof(blob);
+		if (kr == KERN_SUCCESS)
+			kr = gpu_query_stats(gpu, (char *)&adm, sizeof(adm),
+					     blob, &bl);
+		if (kr == KERN_SUCCESS && bl >= sizeof(st)) {
+			memcpy(&st, blob, sizeof(st));
+			after = st.text_render_chunks_processed;
+		}
+		if (kr == KERN_SUCCESS && after - before >= SYNC_CHUNKS) {
+			printf("gpu_test: [8] %u chunks on VT 3, on the screen, "
+			       "and text_sync answered once gpu_server's worker "
+			       "had taken them: its count moved by %llu "
+			       "(#1100)\n", SYNC_CHUNKS, after - before);
+			passed++;
+		} else
+			printf("gpu_test: [8] %u chunks on VT 3 and text_sync: "
+			       "gpu_server's count of chunks taken moved by %llu, "
+			       "0x%x -- WRONG\n", SYNC_CHUNKS, after - before, kr);
+		gpu_console_set_active_surface(1);
+		(void)gpu_text_sync(gpu, (char *)&tok, sizeof(tok));
 	}
 
 	printf("gpu_test: %u of %d arms passed%s\n", passed, ARMS,

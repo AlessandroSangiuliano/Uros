@@ -8,9 +8,10 @@
  *
  * Lifecycle:
  *   1. gpu_console_init(tag) resolves "gpu" via netname, cap_request's
- *      a long-lived GPU_CAP_DISPLAY_SCANOUT token, stashes both, and
- *      installs a printf mirror hook in libsa_mach.
- *   2. Every libsa_mach printf flush runs through `mirror_hook`,
+ *      a long-lived GPU_CAP_DISPLAY_SCANOUT token, stashes both, and on
+ *      i386 installs a printf mirror hook in libsa_mach -- on x86-64 it
+ *      installs none (#1103, at gpu_console_init()).
+ *   2. On i386 every libsa_mach printf flush runs through `mirror_hook`,
  *      which calls gpu_text_puts as a MIG simpleroutine — fire-and-
  *      forget, never blocks the printf flush path.
  *   3. Failures (gpu_server not registered, cap_request denied, send
@@ -58,8 +59,10 @@ static mach_port_t	gc_gpu_port = MACH_PORT_NULL;
 static struct uros_cap	gc_cap;
 
 #define GC_TAG_MAX	16
+#if !defined(__x86_64__)		/* the mirror's: #1103, at gpu_console_init() */
 static char		gc_tag[GC_TAG_MAX + 2];	/* "[tag] " + NUL */
 static size_t		gc_tag_len;
+#endif
 
 /* ============================================================
  * Internal: send a chunk to gpu_server.
@@ -309,6 +312,7 @@ gpu_console_scroll(int delta)
  * the way a serial console looks anyway.
  * ============================================================ */
 
+#if !defined(__x86_64__)
 static void
 mirror_hook(const char *buf, size_t len)
 {
@@ -317,6 +321,7 @@ mirror_hook(const char *buf, size_t len)
 	}
 	gc_send(buf, len);
 }
+#endif
 
 /* ============================================================
  * Init
@@ -345,6 +350,20 @@ gpu_console_init(const char *tag)
 		return -1;
 	}
 
+	gc_ready = 1;
+
+	/*
+	 * #1103: the log's surface gets a line by ONE road.  On x86-64 every
+	 * line a task prints reaches the kernel's log ring through the console
+	 * (x86_64/cpu/console_cdev.c, #497), and bootstrap's drain draws the
+	 * ring on the log's surface (servers/bootstrap/log_forwarder.c): a
+	 * mirror here drew each line a second time, behind its tag.  On i386
+	 * the ring holds the kernel's lines alone, and the mirror is the road a
+	 * task's line takes to that surface.
+	 */
+#if defined(__x86_64__)
+	(void)tag;
+#else
 	if (tag != NULL && tag[0] != '\0') {
 		size_t n = strlen(tag);
 		if (n > GC_TAG_MAX) n = GC_TAG_MAX;
@@ -356,9 +375,8 @@ gpu_console_init(const char *tag)
 	} else {
 		gc_tag_len = 0;
 	}
-
-	gc_ready = 1;
 	printf_set_mirror(mirror_hook);
+#endif
 	return 0;
 }
 
