@@ -23,6 +23,10 @@
  * surface is drawn.  Every call comes from text_render's worker, one at a
  * time (#499), so nothing here takes a lock.
  *
+ * When the driver dies the kernel says so on gpu_notify_port, and the HAL
+ * starts it again: refresh() opens a session on the new one and draws the
+ * active surface whole, so that the clients' screen comes back (#970).
+ *
  * Built into gpu_server, not loaded from the gpu pool: that pool is chora's
  * (bootfb.so), and its modules export chora's table, not this one.
  */
@@ -32,6 +36,7 @@
 #include <mach/mach_host.h>		/* urmach_make_memory_entry() (#911) */
 #include <mach/memory_entry.h>
 #include <mach/thread_switch.h>		/* SWITCH_OPTION_WAIT */
+#include <mach/notify.h>		/* MACH_NOTIFY_DEAD_NAME (#970) */
 #include <mach/cap_types.h>		/* RESOURCE_FRAMEBUFFER (#970) */
 #include <mach/task_name.h>		/* URMACH_TASK_NAME_MAX */
 #include <mach_init.h>			/* name_server_port */
@@ -409,44 +414,78 @@ geometry_drawable(const struct display_geometry *g)
 	       (uint64_t)g->stride * g->height <= g->buffer_size;
 }
 
+/*
+ * A session on the display's driver: its control port, a capability for the
+ * device, the bind, the buffer lent, and the kernel's word when the driver's
+ * port dies (#970).  The buffer is made the first time and lent as it is after;
+ * a driver started again answers the geometry it answered before, and one that
+ * does not is refused, since the cells are the old screen's size.  A bind on
+ * the name the dead driver left, before the name server has taken it out, finds
+ * a dead port: the name is asked again, for the time the HAL has to start one.
+ */
 static int
-display_attach(void *priv)
+open_session(struct display_priv *p)
 {
-	struct display_priv	*p = priv;
+	struct display_geometry	 g;
 	mach_port_t		 control, entry = MACH_PORT_NULL;
+	mach_port_t		 prev = MACH_PORT_NULL;
 	struct uros_cap		 cap;
 	vm_address_t		 a = 0;
-	vm_size_t		 grid;
-	kern_return_t		 kr;
-	unsigned int		 i;
+	unsigned int		 waited;
+	kern_return_t		 kr = KERN_FAILURE;
 
-	control = driver_port(p);
-	if (!MACH_PORT_VALID(control)) {
-		printf("gpu_server: display: no driver of %02x:%02x.%x checked "
-		       "its control port in within %u ms (#970)\n", p->dev.bus,
-		       p->dev.slot, p->dev.func, DRIVER_WAIT_MS);
+	memset(&cap, 0, sizeof(cap));
+	if (cap_request(RESOURCE_FRAMEBUFFER, p->bdf, CAP_OP_FB_PRESENT, 0,
+			&cap) != KERN_SUCCESS) {
+		printf("gpu_server: display: cap_server issued no capability to "
+		       "present on %02x:%02x.%x (#970)\n", p->dev.bus,
+		       p->dev.slot, p->dev.func);
 		return -1;
 	}
-	memset(&cap, 0, sizeof(cap));
-	kr = cap_request(RESOURCE_FRAMEBUFFER, p->bdf, CAP_OP_FB_PRESENT, 0,
-			 &cap);
-	if (kr == KERN_SUCCESS)
-		kr = display_bind(control, cap, &p->session, &p->g);
-	(void)mach_port_deallocate(mach_task_self(), control);
-	if (kr != KERN_SUCCESS || !geometry_drawable(&p->g)) {
-		printf("gpu_server: display: no session on %s: 0x%x, %ux%ux%u, "
-		       "rows of %u, a buffer of %u (#970)\n", p->driver, kr,
-		       p->g.width, p->g.height, p->g.bpp, p->g.stride,
-		       p->g.buffer_size);
+	for (waited = 0; waited <= DRIVER_WAIT_MS; waited += DRIVER_STEP_MS) {
+		control = driver_port(p);
+		if (!MACH_PORT_VALID(control))
+			break;
+		memset(&g, 0, sizeof(g));
+		kr = display_bind(control, cap, &p->session, &g);
+		(void)mach_port_deallocate(mach_task_self(), control);
+		if (kr != MACH_SEND_INVALID_DEST && kr != MIG_SERVER_DIED)
+			break;
+		(void)thread_switch(MACH_PORT_NULL, SWITCH_OPTION_WAIT,
+				    DRIVER_STEP_MS);
+	}
+	if (kr != KERN_SUCCESS) {
+		printf("gpu_server: display: no session on %s: 0x%x (#970)\n",
+		       p->driver[0] ? p->driver : "its driver", kr);
+		return -1;
+	}
+	if (!geometry_drawable(&g)) {
+		printf("gpu_server: display: no session on %s: %ux%ux%u, rows "
+		       "of %u, a buffer of %u (#970)\n", p->driver, g.width,
+		       g.height, g.bpp, g.stride, g.buffer_size);
 		return attach_failed(p);
 	}
+	if (p->shadow != NULL && memcmp(&g, &p->g, sizeof(g)) != 0) {
+		printf("gpu_server: display: %s answers %ux%ux%u, and the "
+		       "screen was %ux%ux%u: not drawn on (#970)\n", p->driver,
+		       g.width, g.height, g.bpp, p->g.width, p->g.height,
+		       p->g.bpp);
+		return attach_failed(p);
+	}
+	p->g = g;
 
-	p->shadow_size = (p->g.buffer_size + vm_page_size - 1) &
-			 ~(vm_size_t)(vm_page_size - 1);
-	kr = vm_allocate(mach_task_self(), &a, p->shadow_size, TRUE);
-	p->shadow = (uint8_t *)a;
-	if (kr == KERN_SUCCESS)
-		kr = lend(p, &entry);
+	if (p->shadow == NULL) {
+		p->shadow_size = (p->g.buffer_size + vm_page_size - 1) &
+				 ~(vm_size_t)(vm_page_size - 1);
+		kr = vm_allocate(mach_task_self(), &a, p->shadow_size, TRUE);
+		if (kr != KERN_SUCCESS) {
+			printf("gpu_server: display: no buffer to lend: 0x%x\n",
+			       kr);
+			return attach_failed(p);
+		}
+		p->shadow = (uint8_t *)a;
+	}
+	kr = lend(p, &entry);
 	if (kr == KERN_SUCCESS)
 		kr = display_attach_buffer(p->session, entry, p->shadow_size);
 	if (kr != KERN_SUCCESS) {
@@ -454,6 +493,36 @@ display_attach(void *priv)
 		       p->driver, kr);
 		return attach_failed(p);
 	}
+
+	/* #970: word when the driver dies, so that a new one is drawn on. */
+	if (MACH_PORT_VALID(gpu_notify_port)) {
+		kr = mach_port_request_notification(mach_task_self(),
+						    p->session,
+						    MACH_NOTIFY_DEAD_NAME, 0,
+						    gpu_notify_port,
+						    MACH_MSG_TYPE_MAKE_SEND_ONCE,
+						    &prev);
+		if (kr == KERN_SUCCESS && MACH_PORT_VALID(prev))
+			(void)mach_port_deallocate(mach_task_self(), prev);
+		if (kr != KERN_SUCCESS)
+			printf("gpu_server: display: no word asked of %s's "
+			       "death: 0x%x -- a driver started again is not "
+			       "drawn on again\n", p->driver, kr);
+	}
+	return 0;
+}
+
+static int
+display_attach(void *priv)
+{
+	struct display_priv	*p = priv;
+	vm_address_t		 a = 0;
+	vm_size_t		 grid;
+	kern_return_t		 kr;
+	unsigned int		 i;
+
+	if (open_session(p) != 0)
+		return -1;
 
 	p->cols = p->g.width / FONT_W;
 	p->rows = p->g.height / FONT_H;
@@ -488,6 +557,35 @@ display_attach(void *priv)
 	return 0;
 }
 
+/*
+ * #970: the driver's port died -- the kernel said so on gpu_notify_port -- and
+ * the HAL starts the driver again: the old session let go, a new one opened on
+ * the new driver, and the active surface drawn whole, which is the screen the
+ * clients had.  Until then the cells go on taking text and nothing is
+ * presented.
+ */
+static int
+display_refresh(void *priv)
+{
+	struct display_priv *p = priv;
+
+	if (MACH_PORT_VALID(p->session))
+		(void)mach_port_deallocate(mach_task_self(), p->session);
+	p->session = MACH_PORT_NULL;
+	p->lost = 1;
+	printf("gpu_server: display: %s's session died with it; waiting for "
+	       "the HAL to start it again (#970)\n", p->driver);
+	if (open_session(p) != 0)
+		return -1;
+	p->lost = 0;
+	mark(p, 0, p->rows);
+	flush(p);
+	printf("gpu_server: display: %s's session again, the driver started "
+	       "again and surface %u drawn whole (#970)\n", p->driver,
+	       p->active);
+	return 0;
+}
+
 static void
 display_detach(void *priv)
 {
@@ -511,4 +609,5 @@ const gpu_module_ops_t display_module_ops = {
 	.text_surface_count	= display_text_surface_count,
 	.text_set_active	= display_text_set_active,
 	.text_scroll		= display_text_scroll,
+	.refresh		= display_refresh,
 };

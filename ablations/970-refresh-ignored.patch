@@ -1,0 +1,24 @@
+Kind: ablation
+Issue: #970
+Takes out: the display module's refresh -- told its driver died, it lets the dead session go and opens none on the driver the HAL started again, so the screen keeps the new driver's own line and the clients' never comes back
+Option: -DOSFMK_BUILD_GPU_SERVER=ON
+Screen: --entry=74
+Screen: --wait-for=gpu_test: 4 of 4 arms passed
+Screen: --expect=gpu_test: and this one too, written after the display's driver was killed and started again (#970)
+Screen: --absent=bootfb@00:02.0: the firmware's framebuffer, 1280x800x32, drawn by this task (#970)
+Screen: --budget=300
+Expect: fbcons-readback: 1 of 1 expected texts are NOT ON THE SCREEN:
+Premise: gpu_test: and this one too, written after the display's driver was killed and started again
+
+diff --git a/uros/src/servers/gpu_server/modules/display.c b/uros/src/servers/gpu_server/modules/display.c
+index 1a2efd6c1..a1031531d 100644
+--- a/uros/src/servers/gpu_server/modules/display.c
++++ b/uros/src/servers/gpu_server/modules/display.c
+@@ -541,6 +541,7 @@ display_refresh(void *priv)
+ 	p->lost = 1;
+ 	printf("gpu_server: display: %s's session died with it; waiting for "
+ 	       "the HAL to start it again (#970)\n", p->driver);
++	return -1;	/* 970-refresh-ignored */
+ 	if (open_session(p) != 0)
+ 		return -1;
+ 	p->lost = 0;

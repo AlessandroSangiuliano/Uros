@@ -1,0 +1,25 @@
+Kind: ablation
+Issue: #970
+Takes out: the dead-name notification the display module asks for its session -- the driver dies and gpu_server is never told, so nothing opens a session on the driver the HAL started again
+Option: -DOSFMK_BUILD_GPU_SERVER=ON
+Screen: --entry=74
+Screen: --wait-for=gpu_test: 4 of 4 arms passed
+Screen: --expect=gpu_test: and this one too, written after the display's driver was killed and started again (#970)
+Screen: --absent=bootfb@00:02.0: the firmware's framebuffer, 1280x800x32, drawn by this task (#970)
+Screen: --budget=300
+Expect: fbcons-readback: 1 of 1 expected texts are NOT ON THE SCREEN:
+Premise: gpu_test: and this one too, written after the display's driver was killed and started again
+
+diff --git a/uros/src/servers/gpu_server/modules/display.c b/uros/src/servers/gpu_server/modules/display.c
+index 1a2efd6c1..c74e10521 100644
+--- a/uros/src/servers/gpu_server/modules/display.c
++++ b/uros/src/servers/gpu_server/modules/display.c
+@@ -461,7 +461,7 @@ open_session(struct display_priv *p)
+ 	}
+ 
+ 	/* #970: word when the driver dies, so that a new one is drawn on. */
+-	if (MACH_PORT_VALID(gpu_notify_port)) {
++	if (MACH_PORT_VALID(gpu_notify_port) && 0) {	/* 970-death-not-asked */
+ 		kr = mach_port_request_notification(mach_task_self(),
+ 						    p->session,
+ 						    MACH_NOTIFY_DEAD_NAME, 0,

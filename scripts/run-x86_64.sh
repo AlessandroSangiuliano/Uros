@@ -769,7 +769,7 @@ must_report 'fbpanic: started' 'fbpanic: .* holds the screen; asking the kernel 
 	'It waits ten seconds at most for bootfb'"'"'s control port, then asks the kernel for its debugger, which panics, so silence is a stop inside bootfb'"'"'s chora or the HAL before it (#499).  Its panic ends the run of fbpanic.conf.'
 
 must_report 'gpu_test: started' 'gpu_test: [0-9]* of [0-9]* arms passed' \
-	'It waits ten seconds at most for gpu_server to check "gpu" in, then asks it twice and writes, and its one wait after that is text_sync, which gpu_server answers once all of it is drawn, so silence is a stop inside gpu_server, its session on the display'"'"'s driver or the driver itself (#970).  It is the last line of gpu.conf and its count ends the run.'
+	'It waits ten seconds at most for gpu_server to check "gpu" in, then asks it twice and writes, and waits on text_sync, which gpu_server answers once all of it is drawn; then it kills the display'"'"'s driver and waits ten seconds at most for the HAL to start it again before its last text_sync, so silence is a stop inside gpu_server, its session on the display'"'"'s driver, the driver itself or the HAL (#970).  It is the last line of gpu.conf and its count ends the run.'
 
 must_report 'chora_test: started' 'chora_test: [0-9]* of [0-9]* arms passed' \
 	'It starts chora on the network card twice and waits for each, every wait bounded at 30 s, so silence is a stop inside exec_load(), inside the HAL or inside the kernel it asks about the claim (#963).  It is the last line of chora.conf and its count ends the run.'
