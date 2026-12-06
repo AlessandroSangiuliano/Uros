@@ -1562,6 +1562,9 @@ fi
 # ⚠️ What this does NOT fix: UROS_BUNDLE_IPC_BENCH, the full bundle plus the
 # benchmark, still ends on cow_test -- which fires first and kills ipc_bench
 # where it stands.  That option's own comment names the work; this is not it.
+# #1108: fb_test's count ends entry 76's run, fb.conf's last line -- and no
+# other list of the bundle has fb_test, so it can end no run early: it left the
+# default list when gpu_server came in, whether gpu_server is built or not.
 # ⚠️ THE THIRD WORD BELONGS HERE TOO, AND PER TEST (#563).
 #
 # These are the lines that mean "the run has produced its last output, stop
@@ -1569,7 +1572,7 @@ fi
 # as one that answers it, so each arm that can decline names `NOT ASKED' beside
 # its own PASS — and NOT as a bare alternative, which would let the FIRST test
 # to decline, hundreds of lines early, be read as the end of the boot.
-DONE_RE='boot_probe: the 64-bit boot image is running|No bootstrap code loaded with the kernel|no handler|cow_test: [0-9]+ of [0-9]+ arms passed|chora_test: [0-9]+ of [0-9]+ arms passed|display_test: [0-9]+ of [0-9]+ arms passed|gpu_test: [0-9]+ of [0-9]+ arms passed|=== Benchmark complete ===|Assertion failed|panic\(cpu'
+DONE_RE='boot_probe: the 64-bit boot image is running|No bootstrap code loaded with the kernel|no handler|cow_test: [0-9]+ of [0-9]+ arms passed|chora_test: [0-9]+ of [0-9]+ arms passed|fb_test: [0-9]+ of [0-9]+ arms passed|display_test: [0-9]+ of [0-9]+ arms passed|gpu_test: [0-9]+ of [0-9]+ arms passed|=== Benchmark complete ===|Assertion failed|panic\(cpu'
 
 # 🔴 A KERNEL SELF-TEST'S SUMMARY ENDS ONLY A BOOT WHOSE LAST THING IT IS
 # (#1065).
