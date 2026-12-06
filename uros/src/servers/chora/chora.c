@@ -284,6 +284,7 @@ main(int argc, char **argv)
 
 	if (argc != 5 || parse_bdf(argv[3], &bdf) != 0 ||
 	    parse_port(argv[4], &box) != 0) {
+		/* not judged here (#839): a usage line */
 		printf("chora: usage: chora CLASS MODULE BB:DD.F MODULE-PORT\n");
 		return 1;
 	}

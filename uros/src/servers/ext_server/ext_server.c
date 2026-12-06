@@ -2895,6 +2895,7 @@ main(int argc, char **argv)
 	}
 
 	if (p_bad != NULL)
+		/* not judged here (#839): -p's form */
 		printf("ext2: -p \"%s\" is not DEVICE:/PATH, or one too many: "
 		       "not mounted (#915)\n", p_bad);
 
