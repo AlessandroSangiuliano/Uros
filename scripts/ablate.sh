@@ -359,8 +359,9 @@ mapfile -t SCRIPT < <(for p in "${EXPANDED[@]}"; do header "$p" Script; done)
 
 # #970: build options of the patches' own.  Option: lines, one CMake -D each,
 # which every arm's build takes after the main build's configuration: for a
-# test that only a build with something more boots -- entry 74 needs
-# gpu_server, which the main build leaves off.  Both arms take them, so the
+# test that only a build with something more or less boots -- the #920
+# readbacks build without gpu_server, which the main build has had since
+# #1108, so that the console keeps the screen.  Both arms take them, so the
 # one difference between the two is still the patch.
 mapfile -t OPTION < <(for p in "${EXPANDED[@]}"; do header "$p" Option; done)
 
