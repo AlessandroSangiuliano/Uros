@@ -111,6 +111,8 @@
 #include "device_master.h"		/* the user half of device_master.defs */
 #include "hal.h"			/* the user half of hal.defs */
 #include <servers/netname.h>
+#include <servers/netname_wait.h>	/* #1110: netname_wait() */
+#include <mach/notify.h>		/* #1110: the dead-name notification */
 
 /*
  * ⚠️ A CEILING AND NOT THE KERNEL'S NUMBER.  DEVICE_MAX_DMA_REGIONS is private
@@ -692,8 +694,17 @@ a_claim_takes_its_grants(void)
  * this returns, the regions and the claim are already back, with no handshake
  * between the two programs at all.
  *
- * ⚠️ Bounded at both edges: a holder that never registers, or never dies,
- * makes this report a failure rather than hang the run.
+ * 🔴 ON FACTS, NOT ON COUNTS (#1110).  Both edges were 500 waits of 10 ms,
+ * and under KVM at one processor the holder, still claiming the bridge
+ * through the HAL and cap_server, outlasted the second in 25 of 165 boots:
+ * this said "no holder ever came and went" of a holder that died a little
+ * later, and the boot passed.  The name is waited for on its check-in
+ * (netname_wait(), #696), and the death on the kernel's dead-name
+ * notification, which comes at once for a port already dead (sync, as
+ * cap_server's watches ask it, #983).  A holder that never comes, or never
+ * dies, leaves this waiting, and run-x86_64.sh, which pairs this program's
+ * start with its count, says it never answered; a wait that cannot be made
+ * says WRONG here.
  */
 static int
 wait_for_the_holder_to_go(mach_port_t *keep)
@@ -701,7 +712,12 @@ wait_for_the_holder_to_go(mach_port_t *keep)
 	mach_port_t	p = MACH_PORT_NULL;
 	mach_port_t	mine = MACH_PORT_NULL;
 	mach_port_t	sig = MACH_PORT_NULL;
-	struct reclaim_wait w;
+	mach_port_t	death = MACH_PORT_NULL, previous = MACH_PORT_NULL;
+	kern_return_t	kr;
+	struct {
+		mach_dead_name_notification_t	n;
+		char					space[64];	/* a trailer */
+	} dn;
 
 	/*
 	 * ⚠️ The receive right is handed back rather than dropped here (#530).
@@ -715,15 +731,12 @@ wait_for_the_holder_to_go(mach_port_t *keep)
 	 * Find the holder while it is still alive -- it is waiting for us and
 	 * will not begin until it sees our own name below.
 	 */
-	for (reclaim_wait_start(&w); !reclaim_wait_over(&w);
-	     reclaim_wait_pause(&w)) {
-		if (netname_look_up(name_server_port, "", HOLDER_NAME, &p)
-		    == NETNAME_SUCCESS && p != MACH_PORT_NULL)
-			break;
-	}
-
-	if (p == MACH_PORT_NULL)
+	kr = netname_wait(name_server_port, HOLDER_NAME, &p);
+	if (kr != KERN_SUCCESS || p == MACH_PORT_NULL) {
+		printf("dma_reclaim: WRONG — the holder's name could not be "
+		       "waited for (kr=%d) (#1110)\n", (int)kr);
 		return 0;
+	}
 
 	/*
 	 * 🔑 AND NOW TELL IT TO GO.  The right on `p' is already in this task's
@@ -732,14 +745,20 @@ wait_for_the_holder_to_go(mach_port_t *keep)
 	 * as soon as the port dies -- cannot take the observation away.
 	 */
 	if (mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE,
-			       &mine) != KERN_SUCCESS)
+			       &mine) != KERN_SUCCESS) {
+		printf("dma_reclaim: WRONG — no port to check in with "
+		       "(#1110)\n");
 		return 0;
+	}
 
 	/* #744: the name server refuses a null signature. */
 	if (urmach_netname_signature(&sig) != KERN_SUCCESS
 	    || netname_check_in(name_server_port, CHECKER_NAME, sig,
-				mine) != NETNAME_SUCCESS)
+				mine) != NETNAME_SUCCESS) {
+		printf("dma_reclaim: WRONG — \"%s\" could not be checked "
+		       "in (#1110)\n", CHECKER_NAME);
 		return 0;
+	}
 
 	*keep = mine;
 
@@ -767,20 +786,41 @@ wait_for_the_holder_to_go(mach_port_t *keep)
 		}
 	}
 
-	for (reclaim_wait_start(&w); !reclaim_wait_over(&w);
-	     reclaim_wait_pause(&w)) {
-		mach_port_type_t type = 0;
-
-		if (mach_port_type(mach_task_self(), p, &type) != KERN_SUCCESS)
-			break;
-		if (type & MACH_PORT_TYPE_DEAD_NAME) {
-			(void) mach_port_deallocate(mach_task_self(), p);
-			return 1;
-		}
+	/*
+	 * #1110: the holder's death, on the kernel's word.  The request asks
+	 * for the notification at once if the port is dead already, and the
+	 * notification adds a reference to the dead name, which
+	 * mach_port_destroy() takes back with the look-up's.
+	 */
+	kr = mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE,
+				&death);
+	if (kr == KERN_SUCCESS)
+		kr = mach_port_request_notification(mach_task_self(), p,
+							    MACH_NOTIFY_DEAD_NAME, TRUE,
+							    death,
+							    MACH_MSG_TYPE_MAKE_SEND_ONCE,
+							    &previous);
+	if (kr == KERN_SUCCESS) {
+		if (MACH_PORT_VALID(previous))
+			(void) mach_port_deallocate(mach_task_self(), previous);
+		memset(&dn, 0, sizeof(dn));
+		kr = mach_msg(&dn.n.not_header, MACH_RCV_MSG, 0, sizeof(dn),
+			      death, MACH_MSG_TIMEOUT_NONE, MACH_PORT_NULL);
 	}
-
-	(void) mach_port_deallocate(mach_task_self(), p);
-	return 0;
+	if (death != MACH_PORT_NULL)
+		(void) mach_port_mod_refs(mach_task_self(), death,
+						 MACH_PORT_RIGHT_RECEIVE, -1);
+	if (kr != KERN_SUCCESS
+	    || dn.n.not_header.msgh_id != MACH_NOTIFY_DEAD_NAME
+	    || !urmach_notification_from_kernel(&dn.n.not_header)) {
+		printf("dma_reclaim: WRONG — the holder's death could not be "
+		       "waited for (kr=%d, id %d) (#1110)\n", (int)kr,
+		       (int)dn.n.not_header.msgh_id);
+		(void) mach_port_deallocate(mach_task_self(), p);
+		return 0;
+	}
+	(void) mach_port_destroy(mach_task_self(), p);
+	return 1;
 }
 
 /* Strictly increasing, and therefore also all distinct. */
@@ -820,7 +860,6 @@ main(int argc, char **argv)
 	role = (argc > 1 && argv[1] != 0) ? argv[1] : "holder";
 
 	if (strcmp(role, "check") != 0) {
-		struct reclaim_wait w;
 		mach_port_t	peer = MACH_PORT_NULL;
 
 		/*
@@ -839,22 +878,17 @@ main(int argc, char **argv)
 		    || netname_check_in(name_server_port, HOLDER_NAME,
 					sig, holder_port)
 		    != NETNAME_SUCCESS) {
-			printf("dma_reclaim: could not register \"%s\"\n",
+			printf("dma_reclaim: WRONG — could not register \"%s\"\n",
 			       HOLDER_NAME);
 			die();
 		}
 
-		for (reclaim_wait_start(&w); !reclaim_wait_over(&w);
-		     reclaim_wait_pause(&w)) {
-			if (netname_look_up(name_server_port, "", CHECKER_NAME,
-					    &peer) == NETNAME_SUCCESS
-			    && peer != MACH_PORT_NULL)
-				break;
-		}
-
-		if (peer == MACH_PORT_NULL) {
-			printf("dma_reclaim: the checker never appeared — "
-			       "taking nothing\n");
+		/* #1110: on the checker's check-in, not on a count. */
+		kr = netname_wait(name_server_port, CHECKER_NAME, &peer);
+		if (kr != KERN_SUCCESS || peer == MACH_PORT_NULL) {
+			printf("dma_reclaim: WRONG — the checker's name could not "
+			       "be waited for (kr=%d), taking nothing (#1110)\n",
+			       (int)kr);
 			die();
 		}
 
@@ -950,8 +984,8 @@ main(int argc, char **argv)
 	printf("\n=== DMA reclaim (#513): the task that comes after ===\n");
 
 	if (!wait_for_the_holder_to_go(&from_holder)) {
-		printf("dma_reclaim: no holder ever came and went — nothing "
-		       "measured\n");
+		printf("dma_reclaim: WRONG — nothing measured: the holder could "
+		       "not be waited for (#1110)\n");
 		printf("dma_reclaim: 0 of 5 arms passed\n");
 		die();
 	}
