@@ -1,0 +1,20 @@
+Kind: widen
+Issue: #1110
+Holds open: the holder's death, 30 s after it took the table -- past the 500 waits of 10 ms the checker counted before #1110, so that a checker that counts gives up every time and one that waits on the kernel's dead-name notification waits it out
+Run: --entry 14 600 -smp 1
+Premise: #1110 widen: the holder waits [0-9]+ ms before dying
+
+diff --git a/uros/src/tests/dma_reclaim_test/dma_reclaim_test.c b/uros/src/tests/dma_reclaim_test/dma_reclaim_test.c
+index d87ae22d..bb4aca22 100644
+--- a/uros/src/tests/dma_reclaim_test/dma_reclaim_test.c
++++ b/uros/src/tests/dma_reclaim_test/dma_reclaim_test.c
+@@ -977,6 +977,9 @@ main(int argc, char **argv)
+ 		 * holder was supposed to be holding, and measure the two tasks
+ 		 * racing instead of the kernel reclaiming.
+ 		 */
++		/* #1110 widen: the holder dies late, past any count of waits. */
++		printf("#1110 widen: the holder waits 30000 ms before dying\n");
++		(void) thread_switch(MACH_PORT_NULL, SWITCH_OPTION_WAIT, 30000);
+ 		printf("dma_reclaim: dying now\n");
+ 		die();
+ 	}
