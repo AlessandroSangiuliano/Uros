@@ -70,11 +70,33 @@ static int		q_initialised;
  * the worker drew on the same state -- the active surface, the scrollback's
  * offset, the screen itself.  Now the worker alone touches the module: these
  * are its work too, kept apart from the chunks so that a full queue, which
- * evicts the oldest chunk, never loses one.  A switch replaces one not yet
- * made; scrolls add up.  Under q_mutex.
+ * evicts the oldest chunk, never loses one.
+ *
+ * #1099: and made in the order they were asked, among themselves and with
+ * the text.  Each waits in q_ops with the count of chunks queued before it,
+ * `after', and the worker makes it once those are drawn, so that a scroll
+ * lands on the surface the switches asked before it made active.  A switch
+ * left pending used to be made before a scroll asked earlier, and scrolls
+ * added up across surfaces: Shift+PgUp on VT 1 and then Ctrl+Alt+F3, both
+ * landing while the worker drew a chunk, scrolled VT 2 and left VT 1 live.
+ * Two of a kind in a row, with no chunk between them, are one: a switch
+ * replaces the switch before it, scrolls add up.  A full q_ops makes the
+ * asker wait for room, so that none is lost.  Under q_mutex.
  */
-static int		q_pending_active = -1;	/* -1: no switch asked */
-static int		q_pending_scroll;	/* rows, summed */
+#define OPS_DEPTH		32u
+
+enum text_op_kind { OP_SWITCH, OP_SCROLL };
+
+struct text_op {
+	enum text_op_kind	kind;
+	int			value;	/* the surface, or the rows */
+	unsigned int		after;	/* q_head when it was asked */
+};
+
+static struct text_op	q_ops[OPS_DEPTH];
+static unsigned int	q_ops_head;	/* asked */
+static unsigned int	q_ops_tail;	/* made */
+static pthread_cond_t	q_ops_room;
 static int		q_pending_refresh;	/* #970: a driver died */
 
 /*
@@ -100,20 +122,28 @@ text_render_worker(void *arg)
 
 	for (;;) {
 		struct text_chunk local;
-		int active, scroll, refresh, text = 0;
+		struct text_op op;
+		int refresh, text = 0, made = 0;
 
 		pthread_mutex_lock(&q_mutex);
-		while (q_head == q_tail && q_pending_active < 0 &&
-		       q_pending_scroll == 0 && !q_pending_refresh)
+		while (q_head == q_tail && q_ops_head == q_ops_tail &&
+		       !q_pending_refresh)
 			pthread_cond_wait(&q_not_empty, &q_mutex);
 
 		refresh = q_pending_refresh;
-		active = q_pending_active;
-		scroll = q_pending_scroll;
 		q_pending_refresh = 0;
-		q_pending_active = -1;
-		q_pending_scroll = 0;
-		if (q_head != q_tail) {
+		/*
+		 * #1099: the oldest switch or scroll once the chunks asked
+		 * before it are drawn; else the next chunk.  A chunk evicted
+		 * from a full queue counts as drawn.
+		 */
+		if (q_ops_head != q_ops_tail &&
+		    (int)(q_tail - q_ops[q_ops_tail % OPS_DEPTH].after) >= 0) {
+			op = q_ops[q_ops_tail % OPS_DEPTH];
+			q_ops_tail++;
+			pthread_cond_signal(&q_ops_room);
+			made = 1;
+		} else if (q_head != q_tail) {
 			local = text_queue[q_tail % TEXT_QUEUE_DEPTH];
 			q_tail++;
 			q_processed++;
@@ -127,24 +157,25 @@ text_render_worker(void *arg)
 		 * 80 ns/byte on KVM (~325 µs for a full 80×25 redraw)
 		 * and 150 ns/byte on real hardware.  Holding the queue
 		 * mutex across those would needlessly serialise
-		 * enqueue with VRAM I/O.  #499: the switch and the scroll
-		 * first, on this thread -- and before them, #970, a display
-		 * whose driver died made the module's again.
+		 * enqueue with VRAM I/O.  #499: the switches and the scrolls
+		 * on this thread, one a turn in the order asked (#1099) --
+		 * and before them, #970, a display whose driver died made the
+		 * module's again.
 		 */
 		if (refresh)
 			gpu_core_text_refresh();
-		if (active >= 0)
-			(void)gpu_core_text_set_active((uint32_t)active);
-		if (scroll != 0)
-			(void)gpu_core_text_scroll(scroll);
+		if (made && op.kind == OP_SWITCH)
+			(void)gpu_core_text_set_active((uint32_t)op.value);
+		if (made && op.kind == OP_SCROLL)
+			(void)gpu_core_text_scroll(op.value);
 		if (text)
 			gpu_core_text_puts(local.surface, local.data, local.len);
 
 		/* #970: drawn; and nothing left, said to whoever waits */
 		pthread_mutex_lock(&q_mutex);
 		q_drawing = 0;
-		if (q_head == q_tail && q_pending_active < 0 &&
-		    q_pending_scroll == 0 && !q_pending_refresh)
+		if (q_head == q_tail && q_ops_head == q_ops_tail &&
+		    !q_pending_refresh)
 			pthread_cond_broadcast(&q_idle);
 		pthread_mutex_unlock(&q_mutex);
 	}
@@ -178,6 +209,11 @@ gpu_text_render_init(void)
 		return -1;
 	}
 	rc = pthread_cond_init(&q_idle, NULL);
+	if (rc != 0) {
+		printf("text_render: cond_init failed (rc=%d)\n", rc);
+		return -1;
+	}
+	rc = pthread_cond_init(&q_ops_room, NULL);
 	if (rc != 0) {
 		printf("text_render: cond_init failed (rc=%d)\n", rc);
 		return -1;
@@ -297,8 +333,36 @@ gpu_text_render_chunks_processed(void)
 }
 
 /*
+ * #1099: a switch or a scroll into q_ops, behind the chunks already queued --
+ * one with the one before it when that is of its kind and no chunk came
+ * between them, else at the end, waiting for room.  Under q_mutex.
+ */
+static void
+ops_ask(enum text_op_kind kind, int value)
+{
+	struct text_op *last;
+
+	if (q_ops_head != q_ops_tail) {
+		last = &q_ops[(q_ops_head - 1) % OPS_DEPTH];
+		if (last->kind == kind && last->after == q_head) {
+			if (kind == OP_SWITCH)
+				last->value = value;
+			else
+				last->value += value;
+			return;
+		}
+	}
+	while (q_ops_head - q_ops_tail >= OPS_DEPTH)
+		pthread_cond_wait(&q_ops_room, &q_mutex);
+	q_ops[q_ops_head % OPS_DEPTH].kind = kind;
+	q_ops[q_ops_head % OPS_DEPTH].value = value;
+	q_ops[q_ops_head % OPS_DEPTH].after = q_head;
+	q_ops_head++;
+}
+
+/*
  * #499: the surface switch and the scroll, for the worker to make -- see
- * q_pending_active.  Before the worker exists, made here, as text is.
+ * q_ops.  Before the worker exists, made here, as text is.
  */
 void
 gpu_text_render_set_active(uint32_t surface)
@@ -308,7 +372,7 @@ gpu_text_render_set_active(uint32_t surface)
 		return;
 	}
 	pthread_mutex_lock(&q_mutex);
-	q_pending_active = (int)surface;
+	ops_ask(OP_SWITCH, (int)surface);
 	pthread_cond_signal(&q_not_empty);
 	pthread_mutex_unlock(&q_mutex);
 }
@@ -321,7 +385,7 @@ gpu_text_render_scroll(int delta)
 		return;
 	}
 	pthread_mutex_lock(&q_mutex);
-	q_pending_scroll += delta;
+	ops_ask(OP_SCROLL, delta);
 	pthread_cond_signal(&q_not_empty);
 	pthread_mutex_unlock(&q_mutex);
 }
@@ -337,8 +401,8 @@ gpu_text_render_sync(void)
 	if (!q_initialised)
 		return;
 	pthread_mutex_lock(&q_mutex);
-	while (q_head != q_tail || q_pending_active >= 0 ||
-	       q_pending_scroll != 0 || q_pending_refresh || q_drawing)
+	while (q_head != q_tail || q_ops_head != q_ops_tail ||
+	       q_pending_refresh || q_drawing)
 		pthread_cond_wait(&q_idle, &q_mutex);
 	pthread_mutex_unlock(&q_mutex);
 }
