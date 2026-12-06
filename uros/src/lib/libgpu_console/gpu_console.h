@@ -38,17 +38,20 @@ extern "C" {
  * (caller treats failure as non-fatal — kernel serial console keeps
  * working).  Idempotent: subsequent calls are no-ops.
  *
- * The optional `tag` is a short label (≤ 16 chars) prepended to every
- * mirrored line so the screen makes it clear which task is printing.
- * Pass NULL to disable.
+ * On i386 it mirrors the task's printf onto the log's surface, and the
+ * optional `tag` is a short label (≤ 16 chars) prepended to every
+ * mirrored line so the screen makes it clear which task is printing;
+ * NULL disables it.  On x86-64 there is no mirror and `tag` is not used:
+ * the kernel's log ring has every task's line there, and bootstrap draws
+ * it on the log's surface (#1103).
  */
 int  gpu_console_init(const char *tag);
 
 /*
  * Async / retrying init (#209).  Spawns a short-lived detached
  * pthread that retries gpu_console_init() every retry_ms, up to
- * max_tries.  On success the printf hook is installed and the
- * thread exits.  Returns 0 if the worker started, < 0 only on
+ * max_tries.  On success the printf hook is installed (on i386, see
+ * gpu_console_init) and the thread exits.  Returns 0 if the worker started, < 0 only on
  * pthread_create failure.
  *
  * Use this from servers that boot before gpu_server (today
