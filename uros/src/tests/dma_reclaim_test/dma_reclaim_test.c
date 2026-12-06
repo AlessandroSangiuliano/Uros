@@ -581,8 +581,8 @@ claim_the_bridge(void)
 			 CAP_OP_PCI_DMA_MAP | CAP_OP_PCI_MMIO_MAP
 			 | CAP_OP_PCI_IRQ, 0, &tok);
 	if (kr != KERN_SUCCESS) {
-		printf("dma_reclaim: cap_server would not issue a capability "
-		       "for class 0x%06lx (kr=%d)\n",
+		printf("dma_reclaim: WRONG — cap_server would not issue a "
+		       "capability for class 0x%06lx (kr=%d)\n",
 		       (unsigned long)BRIDGE_CLASS, (int)kr);
 		return 0;
 	}
@@ -591,8 +591,8 @@ claim_the_bridge(void)
 
 	kr = device_claim(device_port, BRIDGE_BDF, (char *)&tok, sizeof(tok));
 	if (kr != KERN_SUCCESS) {
-		printf("dma_reclaim: the kernel refused the claim on 0:0.0 "
-		       "(kr=%d)\n", (int)kr);
+		printf("dma_reclaim: WRONG — the kernel refused the claim on "
+		       "0:0.0 (kr=%d)\n", (int)kr);
 		return 0;
 	}
 
@@ -625,8 +625,22 @@ a_claim_takes_its_grants(void)
 				 mach_task_self(), &kva, &uva, &pa_list,
 				 &pa_cnt, &rid);
 	if (kr != KERN_SUCCESS || pa_cnt != 1) {
-		printf("dma_reclaim: [7] a claim takes its grants — DID NOT "
-		       "RUN, no buffer (kr=%d)\n", (int)kr);
+		/*
+		 * #839: a table full while this program's holder holds it is a
+		 * normal answer (KERN_NO_SPACE, device_master.c), and the
+		 * question was not asked; any other refusal is the path failing
+		 * (#591).
+		 */
+		if (kr == KERN_NO_SPACE)
+			printf("dma_reclaim: [7] a claim takes its "
+			       "grants — NOT ASKED, the region table was "
+			       "full (kr=%d)\n", (int)kr);
+		else {
+			printf("dma_reclaim: [7] a claim takes its "
+			       "grants — WRONG, it did not run: no buffer "
+			       "(kr=%d)\n", (int)kr);
+			n_fail++;
+		}
 		if (pa_list != NULL)
 			(void) vm_deallocate(mach_task_self(),
 					     (vm_address_t)pa_list,
@@ -655,7 +669,7 @@ a_claim_takes_its_grants(void)
 	       (unsigned)u0, (int)kr_rev, (unsigned)u1);
 	if (kr_map == KERN_SUCCESS && kr_rev == KERN_SUCCESS && u0 == 0)
 		printf("dma_reclaim: [7] a claim takes its grants — NOT "
-		       "APPLICABLE, no device mapping exists here\n");
+		       "ASKED, no device mapping exists here\n");
 	else
 		arm(7, "a claim that ends takes its device's grants",
 		    kr_map == KERN_SUCCESS && kr_rev == KERN_SUCCESS &&
@@ -915,6 +929,7 @@ main(int argc, char **argv)
 			       "holding it\n", (int)rkr);
 		}
 
+		/* not judged here (#839) */
 		printf("dma_reclaim: the holder took %u region%s (ids %llu..%llu) "
 		       "and is dying WITHOUT freeing them\n",
 		       n, n == 1 ? "" : "s",
@@ -977,7 +992,7 @@ main(int argc, char **argv)
 		 */
 		printf("dma_reclaim:     waited %u ms and the table is still "
 		       "the dead task's\n", waited);
-		printf("dma_reclaim: [2] and [3] cannot run\n");
+		printf("dma_reclaim: [2] and [3] cannot run — WRONG\n");
 		n_fail += 2;
 		printf("dma_reclaim: %d of %d arms passed\n",
 		       n_pass, n_pass + n_fail);
@@ -1240,7 +1255,7 @@ main(int argc, char **argv)
 		    || (kr_after != KERN_SUCCESS
 			&& kr_after != KERN_NO_ACCESS))
 			printf("dma_reclaim: [5] the kernel let go — NOT "
-			       "DECIDED: a buffer was refused for something "
+			       "ASKED: a buffer was refused for something "
 			       "other than the claim, and this arm is about "
 			       "the claim\n");
 		else
@@ -1254,9 +1269,10 @@ main(int argc, char **argv)
 			a_claim_takes_its_grants();
 		else
 			printf("dma_reclaim: [7] a claim takes its grants — "
-			       "DID NOT RUN, the bridge was not claimed\n");
+			       "NOT ASKED, the bridge was not claimed\n");
 	} else {
-		printf("dma_reclaim: [4] and [5] cannot run: no HAL\n");
+		printf("dma_reclaim: [4] and [5] cannot run: no HAL — "
+		       "WRONG\n");
 		n_fail += 2;
 	}
 
@@ -1265,18 +1281,22 @@ main(int argc, char **argv)
 		       "answered %d\n", (int)victim_kr);
 		arm(6, "another task's buffer is not this task's to free",
 		    victim_kr == KERN_NO_ACCESS);
-	} else
-		printf("dma_reclaim: [6] another task's buffer — DID NOT RUN, "
-		       "the holder offered none\n");
+	} else {
+		printf("dma_reclaim: [6] another task's buffer — WRONG, it "
+		       "did not run: the holder offered none\n");
+		n_fail++;
+	}
 
 	if (revoke_ran) {
 		printf("dma_reclaim: [8] revoking the holder's capability from "
 		       "here answered %d\n", (int)revoke_kr);
 		arm(8, "another task's capability is not this task's to revoke",
 		    revoke_kr == CAP_ERR_UNAUTHORIZED);
-	} else
-		printf("dma_reclaim: [8] another task's capability — DID NOT "
-		       "RUN, the holder offered none\n");
+	} else {
+		printf("dma_reclaim: [8] another task's capability — WRONG, "
+		       "it did not run: the holder offered none\n");
+		n_fail++;
+	}
 
 	printf("dma_reclaim: %d of %d arms passed\n", n_pass, n_pass + n_fail);
 	die();

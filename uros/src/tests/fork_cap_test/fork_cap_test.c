@@ -145,6 +145,7 @@ answer_is(kern_return_t kr)
 	if (kr == CAP_ERR_NOT_IN_MANIFEST)
 		return "refused by cap_server with CAP_ERR_NOT_IN_MANIFEST";
 	if (kr == KERN_SUCCESS)
+		/* not judged here (#839) */
 		return "GRANTED, as its parent is: the child asked as its parent";
 	return "not CAP_ERR_NOT_IN_MANIFEST(2413): the port it asked is not "
 	       "cap_server's, or names nothing";

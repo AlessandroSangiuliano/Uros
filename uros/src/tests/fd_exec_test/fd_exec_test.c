@@ -52,6 +52,7 @@ main(int argc, char **argv)
     int match = ((size_t)n == sizeof(expect) - 1)
                 && memcmp(buf, expect, n) == 0;
     printf("(fd_exec_test): read %d bytes from inherited fd=%d: \"%s\" -> %s\n",
+           /* not judged here (#839) */
            (int)n, INHERITED_FD, buf, match ? "MATCH" : "MISMATCH");
     _exit(match ? 0 : 1);
 }

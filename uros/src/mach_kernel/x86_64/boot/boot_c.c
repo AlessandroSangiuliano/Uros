@@ -181,7 +181,7 @@ static void pte_selftest(void)
 	kputdec(l1);
 	kputs(l4 == 511 && l3 == 510 && l2 == 0 && l1 == 0
 	      ? "] agrees with the live boot tables\r\n"
-	      : "] MISMATCH against the live boot tables\r\n");
+	      : "] MISMATCH against the live boot tables — WRONG\r\n");
 }
 
 /*
@@ -228,7 +228,7 @@ static void layout_selftest(void)
 	kputhex64(here);
 	kputs(va_in_kernel_image(here) && va_is_canonical(here)
 	      ? ", inside the image region and canonical\r\n"
-	      : ", OUTSIDE the image region\r\n");
+	      : ", OUTSIDE the image region — WRONG\r\n");
 }
 
 /*
@@ -262,7 +262,7 @@ static void phys_selftest(void)
 	kputhex64(through_identity);
 	kputs(through_image == through_identity && through_image == 0x5ec0ffee
 	      ? " via identity, agree\r\n"
-	      : " via identity, DISAGREE\r\n");
+	      : " via identity, DISAGREE — WRONG\r\n");
 }
 
 /*
@@ -281,7 +281,7 @@ static void cpu_selftest(void)
 	kputs(cpu_has_1gb_pages() ? ", 1 GiB pages available"
 				  : ", no 1 GiB pages (2 MiB fallback)");
 	kputs(efer & EFER_LMA ? ", long mode active\r\n"
-			      : ", EFER.LMA CLEAR?!\r\n");
+			      : ", EFER.LMA CLEAR — WRONG\r\n");
 }
 
 /*
@@ -329,7 +329,7 @@ static void memmap_selftest(uint32_t info)
 	kputdec(usable / (1024 * 1024));
 	kputs(" MiB total, top of ram ");
 	kputhex64(top);
-	kputs(top != 0 && usable != 0 ? "\r\n" : " NOTHING?!\r\n");
+	kputs(top != 0 && usable != 0 ? "\r\n" : " NOTHING — WRONG\r\n");
 }
 
 /*
@@ -363,6 +363,7 @@ static void framebuffer_selftest(uint32_t info)
 	if (!fb.present) {
 		kputs("UrMach x86-64: NO usable framebuffer from the loader");
 		if (fb.fb_type == MB2_FB_TYPE_EGA_TEXT)
+			/* not judged here (#839) */
 			kputs(" — it offered EGA TEXT, which is character"
 			      " cells and not pixels");
 		kputs(" — this boot's only output is COM1 (#568)\r\n");
@@ -392,6 +393,7 @@ static void framebuffer_selftest(uint32_t info)
 	 * is the one nobody here can see fire.
 	 */
 	if (fb.pitch != (uint64_t)fb.width * (fb.bpp / 8))
+		/* not judged here (#839) */
 		kputs(", PADDED — the scanline is longer than the picture");
 	else
 		kputs(", not padded");
@@ -440,6 +442,7 @@ static void direct_map_selftest(uint32_t info)
 	kputdec(direct_map_page_size / (1024 * 1024));
 	kputs(" MiB pages, ");
 	kputs(direct_map_covered >= top ? "reaches all ram\r\n"
+					/* not judged here (#839) */
 					: "CLAMPED below top of ram\r\n");
 
 	through_direct = *(const volatile uint32_t *)(uintptr_t)phys_to_direct(pa);
@@ -448,7 +451,7 @@ static void direct_map_selftest(uint32_t info)
 	kputhex64(through_direct);
 	kputs(through_direct == 0x5ec0ffee
 	      ? ", agrees\r\n"
-	      : ", DISAGREES\r\n");
+	      : ", DISAGREES — WRONG\r\n");
 }
 
 /*
@@ -478,7 +481,7 @@ static void walk_selftest(void)
 	kputdec(size / 1024);
 	kputs(" KiB page, ");
 	kputs(ok && pa == expect ? "matches the subtraction\r\n"
-				 : "DISAGREES with the subtraction\r\n");
+				 : "DISAGREES with the subtraction — WRONG\r\n");
 
 	ok = pmap_resolve(root, phys_to_direct(expect), &pa, &size);
 	kputs("UrMach x86-64: walk direct ");
@@ -494,7 +497,7 @@ static void walk_selftest(void)
 	ok = pmap_resolve(root, KERNEL_HEAP_BASE, &pa, &size);
 	kputs("UrMach x86-64: walk unmapped ");
 	kputhex64(KERNEL_HEAP_BASE);
-	kputs(ok ? " -> claims a mapping?!\r\n"
+	kputs(ok ? " -> claims a mapping — WRONG\r\n"
 		 : " -> correctly reports no mapping\r\n");
 }
 
@@ -551,7 +554,7 @@ static void bootmem_selftest(uint32_t info)
 	      && a >= mark && b >= mark && c >= mark
 	      && clean
 	      ? "aligned, distinct, clear of the image, and zeroed\r\n"
-	      : "BAD frames\r\n");
+	      : "BAD frames — WRONG\r\n");
 }
 
 /*
@@ -594,7 +597,7 @@ static void map_selftest(void)
 
 	kputs("UrMach x86-64: wrote through the new page, frame reads ");
 	kputhex64(via_direct);
-	kputs(via_direct == 0x0dd1e5 ? ", agrees\r\n" : ", DISAGREES\r\n");
+	kputs(via_direct == 0x0dd1e5 ? ", agrees\r\n" : ", DISAGREES — WRONG\r\n");
 
 	kputs("UrMach x86-64: walk now resolves it to ");
 	kputhex64(got);
@@ -607,7 +610,7 @@ static void map_selftest(void)
 	rc = pmap_map_page(PMAP_NULL, DIRECT_MAP_BASE, frame, INTEL_PTE_WRITE, 0);
 	kputs("UrMach x86-64: map over a large page ");
 	kputs(rc == PMAP_MAP_BLOCKED ? "correctly refused\r\n"
-				     : "NOT refused?!\r\n");
+				     : "NOT refused — WRONG\r\n");
 
 	/*
 	 * 🔴 And gone again, frame and all (#612).  KERNEL_HEAP_BASE is the
@@ -620,7 +623,7 @@ static void map_selftest(void)
 	kputs("UrMach x86-64: unmapped again, ");
 	kputs(pmap_walk(root, va, 0) == PT_ENTRY_NULL
 	      ? "the walk finds nothing -- the frame goes back\r\n"
-	      : "STILL MAPPED -- the VM will find it\r\n");
+	      : "STILL MAPPED, WRONG -- the VM will find it\r\n");
 	boot_frame_free(frame);
 }
 
@@ -653,14 +656,14 @@ static void protect_unmap_selftest(void)
 	      ? "\r\nUrMach x86-64: write bit cleared, frame kept, reads "
 	      : "\r\nUrMach x86-64: WRONG, reads ");
 	kputhex64(*page);
-	kputs(*page == 0xcafe ? " still\r\n" : " CORRUPT\r\n");
+	kputs(*page == 0xcafe ? " still\r\n" : " CORRUPT — WRONG\r\n");
 
 	size = pmap_unmap_page(PMAP_NULL, va, 0);
 	e = pmap_walk(root, va, 0);
 	kputs("UrMach x86-64: unmap -> ");
 	kputs(size == PAGE_SIZE_4K && e == PT_ENTRY_NULL
 	      ? "cleared, walk finds nothing\r\n"
-	      : "STILL MAPPED?!\r\n");
+	      : "STILL MAPPED — WRONG\r\n");
 	boot_frame_free(frame);		/* #612: nothing left, frame included */
 }
 
@@ -705,13 +708,13 @@ static void split_selftest(void)
 	kputdec(s1 / 1024);
 	kputs(" KiB, pa ");
 	kputhex64(after);
-	kputs(before == after ? " kept" : " CHANGED");
+	kputs(before == after ? " kept" : " CHANGED — WRONG");
 	kputs(", reads ");
 	kputhex64(read_after);
 	kputs(newsz == s1 && s1 < s0 && before == after
 	      && read_after == read_before && read_after == 0x5ec0ffee
 	      ? ", mapping intact\r\n"
-	      : ", SPLIT BROKE THE MAP\r\n");
+	      : ", SPLIT BROKE THE MAP — WRONG\r\n");
 
 	/*
 	 * And what the two words say (#604).  The one above is interior: valid,
@@ -730,7 +733,7 @@ static void split_selftest(void)
 
 	kputs("UrMach x86-64: split: the entry above reads ");
 	kputhex64(above != PT_ENTRY_NULL ? *above & ~INTEL_PTE_PFN : 0);
-	kputs(interior_ok ? " (interior)" : " (NOT an interior entry)");
+	kputs(interior_ok ? " (interior)" : " (NOT an interior entry — WRONG)");
 	kputs(", the new leaf ");
 	kputhex64(leaf != PT_ENTRY_NULL ? *leaf & ~INTEL_PTE_PFN : 0);
 	kputs(interior_ok && kept_ok
@@ -787,7 +790,7 @@ static void pmap_selftest(void)
 
 	kputs("UrMach x86-64: kernel pmap root ");
 	kputhex64(k->root_pa);
-	kputs(k->root_pa == cr3root ? " == CR3\r\n" : " != CR3?!\r\n");
+	kputs(k->root_pa == cr3root ? " == CR3\r\n" : " != CR3 — WRONG\r\n");
 
 	prot_ok =
 	    pmap_flags_for_prot(VM_PROT_READ) == INTEL_PTE_NX &&
@@ -837,7 +840,7 @@ static void pmap_verbs_selftest(void)
 	got = pmap_extract(k, va);
 	kputs("UrMach x86-64: pmap_remove -> extract ");
 	kputhex64(got);
-	kputs(got == 0 ? ", gone\r\n" : ", STILL MAPPED?!\r\n");
+	kputs(got == 0 ? ", gone\r\n" : ", STILL MAPPED — WRONG\r\n");
 
 	/*
 	 * 🔴 And never over a large page (#807).  DIRECT_MAP_BASE is mapped by a
@@ -903,9 +906,9 @@ static void pv_selftest(uint32_t info)
 	frame = boot_frame_alloc();
 	kputs("UrMach x86-64: pv index covers ");
 	kputhex64(frame);
-	kputs(pv_managed(frame) ? ", page is managed" : ", NOT MANAGED");
+	kputs(pv_managed(frame) ? ", page is managed" : ", NOT MANAGED — WRONG");
 	kputs(pv_count(frame) == 0 ? ", no mappings yet\r\n"
-				   : ", ALREADY MAPPED?!\r\n");
+				   : ", ALREADY MAPPED — WRONG\r\n");
 
 	u = pmap_create(0);
 	pmap_enter(k, va1, frame, VM_PROT_READ | VM_PROT_WRITE, 0);
@@ -930,7 +933,7 @@ static void pv_selftest(uint32_t info)
 	kputs("UrMach x86-64: removed the rest -> pv_count ");
 	kputdec(pv_count(frame));
 	kputs(pv_count(frame) == 0 ? ", page is free of mappings\r\n"
-				   : ", STILL LISTED\r\n");
+				   : ", STILL LISTED — WRONG\r\n");
 
 	pmap_destroy(u);
 	boot_frame_free(frame);		/* #612: nothing left, frame included */
@@ -1090,7 +1093,7 @@ static void phys_ops_selftest(void)
 	kputdec(ref);
 	kputs(" modified=");
 	kputdec(mod);
-	kputs(ref == 0 && mod == 0 ? ", both clear\r\n" : ", NOT CLEAR\r\n");
+	kputs(ref == 0 && mod == 0 ? ", both clear\r\n" : ", NOT CLEAR — WRONG\r\n");
 
 	(void)*p;				/* a read sets accessed */
 	pte_bits_settle();
@@ -1144,7 +1147,7 @@ static void phys_ops_selftest(void)
 	kputs(pv_count(frame) == 0
 	      && pmap_extract(k, kva1) == 0 && pmap_extract(k, kva2) == 0
 	      && pmap_extract(u, uva) == 0
-	      ? ", every mapping gone\r\n" : ", STILL MAPPED\r\n");
+	      ? ", every mapping gone\r\n" : ", STILL MAPPED — WRONG\r\n");
 
 	/*
 	 * 🔴 AND THE PAGE STILL KNOWS IT WAS WRITTEN (#606).  This is the
@@ -1200,7 +1203,7 @@ static void phys_copy_selftest(void)
 			ok = 0;
 
 	kputs("UrMach x86-64: copy_page whole page ");
-	kputs(ok ? "matches byte for byte\r\n" : "DIFFERS\r\n");
+	kputs(ok ? "matches byte for byte\r\n" : "DIFFERS — WRONG\r\n");
 
 	/* Zero [0x100, 0x180) and require the bytes either side to survive. */
 	pmap_zero_part_page(b, 0x100, 0x80);
@@ -1213,7 +1216,7 @@ static void phys_copy_selftest(void)
 
 	kputs("UrMach x86-64: zero_part_page ");
 	kputs(ok ? "cleared its range and nothing either side\r\n"
-		 : "SPILLED\r\n");
+		 : "SPILLED — WRONG\r\n");
 
 	/* Copy 16 bytes from one offset to a different one. */
 	pmap_zero_page(b);
@@ -1278,11 +1281,11 @@ static void wx_selftest(void)
 
 		kputs("UrMach x86-64: SMEP ");
 		kputs(!cpu_has_smep() ? "not offered by this cpu"
-		      : (cr4 & CR4_SMEP) ? "on" : "OFFERED BUT OFF");
+		      : (cr4 & CR4_SMEP) ? "on" : "OFFERED BUT OFF — WRONG");
 		kputs(", SMAP ");
 		kputs(!cpu_has_smap() ? "not offered by this cpu"
-		      : (cr4 & CR4_SMAP) ? "on" : "OFFERED BUT OFF");
-		kputs((on & cr4) == on ? "\r\n" : " MISMATCH\r\n");
+		      : (cr4 & CR4_SMAP) ? "on" : "OFFERED BUT OFF — WRONG");
+		kputs((on & cr4) == on ? "\r\n" : " MISMATCH — WRONG\r\n");
 	}
 
 	/*
@@ -1297,7 +1300,7 @@ static void wx_selftest(void)
 		kputs("UrMach x86-64: global pages ");
 		kputs(!cpu_has_pge() ? "not offered by this cpu\r\n"
 		      : (read_cr4() & CR4_PGE) && on ? "on\r\n"
-		      : "OFFERED BUT OFF\r\n");
+		      : "OFFERED BUT OFF — WRONG\r\n");
 	}
 
 	/*
@@ -1519,9 +1522,9 @@ static void user_pmap_selftest(void)
 
 	kputs("UrMach x86-64: pmap_create root ");
 	kputhex64(u->root_pa);
-	kputs(shared ? ", kernel half shared" : ", KERNEL HALF DIFFERS");
+	kputs(shared ? ", kernel half shared" : ", KERNEL HALF DIFFERS — WRONG");
 	kputs(uroot[0] == 0 ? ", lower half empty\r\n"
-			    : ", LOWER HALF NOT EMPTY\r\n");
+			    : ", LOWER HALF NOT EMPTY — WRONG\r\n");
 
 	pmap_enter(u, USER_TEST_VA, frame, VM_PROT_READ | VM_PROT_WRITE, 0);
 
@@ -1532,7 +1535,7 @@ static void user_pmap_selftest(void)
 	kputs(pmap_extract(u, USER_TEST_VA) == frame
 	      && pmap_extract(k, USER_TEST_VA) == 0
 	      ? ", unmapped in the kernel's, isolated\r\n"
-	      : ", NOT ISOLATED\r\n");
+	      : ", NOT ISOLATED — WRONG\r\n");
 
 	/* The switch.  Everything below runs in the new address space. */
 	pmap_activate_boot(u);
@@ -1769,7 +1772,7 @@ static void user_pmap_selftest(void)
 	pmap_destroy(u);
 	kputs("UrMach x86-64: pmap_destroy -> ");
 	kputs(u->ref_count == 0 && u->root_pa == 0 ? "space released\r\n"
-						   : "STILL HELD?!\r\n");
+						   : "STILL HELD — WRONG\r\n");
 	boot_frame_free(frame);		/* #612: nothing left, frame included */
 
 	/*
@@ -1821,7 +1824,7 @@ static void user_pmap_selftest(void)
 			kputdec(after - before);
 			kputs(built > before && after == built
 			      ? " -- pmap_collect gives back none of them (#455)\r\n"
-			      : " -- UNEXPECTED\r\n");
+			      : " -- UNEXPECTED, WRONG\r\n");
 
 			/*
 			 * #612: the space goes and its leaves with it; the
@@ -1860,7 +1863,7 @@ static void wx_enforcement_selftest(void)
 	kputs("UrMach x86-64: W^X ");
 	kputs(refused && phys_witness == 0x5ec0ffee
 	      ? "holds — the store was refused, .rodata unchanged\r\n"
-	      : "BROKEN — the store to .rodata got through\r\n");
+	      : "BROKEN, WRONG — the store to .rodata got through\r\n");
 
 	/*
 	 * The same probe against a writable page.  Two things need saying
@@ -1877,7 +1880,7 @@ static void wx_enforcement_selftest(void)
 	kputs("UrMach x86-64: the same probe on .bss ");
 	kputs(!refused && wx_data_probe == TRAP_PROBE_PATTERN
 	      ? "went through and left its pattern, so the refusal was real\r\n"
-	      : "MISBEHAVED — the control says nothing\r\n");
+	      : "MISBEHAVED, WRONG — the control says nothing\r\n");
 }
 
 /*
@@ -3267,9 +3270,9 @@ static void acpi_selftest(uint32_t info)
 		      ? "UrMach x86-64: local apic in x2APIC mode, left on by the firmware (#659), this cpu is id "
 		      : "UrMach x86-64: local apic mapped, this cpu is id ");
 		kputdec(id);
-		kputs(lapic_is_bsp() ? " (the boot processor)" : " (NOT the bsp?!)");
+		kputs(lapic_is_bsp() ? " (the boot processor)" : " (NOT the bsp — WRONG)");
 		kputs(listed ? ", and acpi lists it\r\n"
-			     : ", WHICH ACPI NEVER MENTIONED\r\n");
+			     : ", WHICH ACPI NEVER MENTIONED — WRONG\r\n");
 
 		/*
 		 * Check the mapping is uncached, by the bits rather than by
@@ -3432,10 +3435,10 @@ static void reclaim_selftest(void)
 	kputs("UrMach x86-64: a space cost ");
 	kputdec(after >= before ? after - before : before - after);
 	kputs(after == before ? " frames after being destroyed, all returned"
-			      : " frames it never gave back, LEAKED");
+			      : " frames it never gave back, LEAKED — WRONG");
 	kputs(pv_count(frame) == 0
 	      ? ", and left no entry in the index\r\n"
-	      : ", AND LEFT A STALE INDEX ENTRY\r\n");
+	      : ", AND LEFT A STALE INDEX ENTRY — WRONG\r\n");
 	boot_frame_free(frame);		/* #612: nothing left, frame included */
 }
 
@@ -5270,6 +5273,7 @@ static void tsc_selftest(void)
 		kputdec(tsc_window_ppm(i));
 	}
 	kputs(" ppm), ");
+	/* not judged here (#839) */
 	kputs(tsc_is_invariant() ? "invariant" : "NOT invariant (#318)");
 	/*
 	 * No WRONG here even when this ruler found no median: the others vote
@@ -5600,6 +5604,7 @@ static void rulers_kept_one(unsigned int base, unsigned int count,
 		kputhex64(base + count - 1);
 	}
 	kputs(" ");
+	/* not judged here (#839) */
 	kputs(owner ? owner : "NOT KEPT");
 }
 
@@ -7017,6 +7022,7 @@ static void iommu_selftest(void)
 	}
 
 	if (iommu_vendor() == IOMMU_NONE) {
+		/* not judged here (#839) */
 		kputs("UrMach x86-64: no dma remapping hardware — a userspace"
 		      " driver here can reach ALL of physical memory (#432)\r\n");
 		return;
@@ -7029,6 +7035,7 @@ static void iommu_selftest(void)
 	 * been nothing to choose.
 	 */
 	if (iommu_both_tables())
+		/* not judged here (#839) */
 		kputs("UrMach x86-64: BOTH VENDORS' TABLES ARE PRESENT — this"
 		      " machine describes itself twice, and only one was"
 		      " read\r\n");
@@ -7127,7 +7134,7 @@ static void iommu_selftest(void)
 			 * count — a wrong base address and a missing engine
 			 * look identical from the table's side.
 			 */
-			kputs("UrMach x86-64:     ITS REGISTERS DID NOT ANSWER"
+			kputs("UrMach x86-64:     ITS REGISTERS DID NOT ANSWER, WRONG"
 			      " — the table's address names nothing\r\n");
 			continue;
 		}
@@ -7145,6 +7152,7 @@ static void iommu_selftest(void)
 		 * not be rendered as the second.
 		 */
 		if (u->page_levels == 0) {
+			/* not judged here (#839) */
 			kputs("UrMach x86-64:     ITS FEATURE REGISTER USES AN"
 			      " ENCODING THIS KERNEL DOES NOT KNOW\r\n");
 			kputs("UrMach x86-64:     caps ");
@@ -7188,10 +7196,12 @@ static void iommu_selftest(void)
 			kputs(iommu_amd_devtab_snooped(i)
 			      ? ", page walks snooped (sd clear), the device"
 				" table too, as its ivhd recommends"
+			      /* not judged here (#839) */
 			      : ", page walks snooped (sd clear), the device"
 				" table NOT, as its ivhd recommends");
 		else
 			kputs(u->coherent_walk ? ", coherent walks"
+					       /* not judged here (#839) */
 					       : ", NON-coherent walks");
 
 		/*
@@ -7208,6 +7218,7 @@ static void iommu_selftest(void)
 			kputs(u->interrupt.x2apic ? "32-bit" : "8-bit");
 			kputs(" apic ids");
 			if (!u->interrupt.can_forget)
+				/* not judged here (#839) */
 				kputs(" BUT CANNOT BE MADE TO FORGET AN ENTRY");
 			if (u->interrupt.x2apic_required)
 				kputs(", in x2apic mode only");
@@ -7251,7 +7262,7 @@ static void iommu_selftest(void)
 	kputs("UrMach x86-64:   the walk ");
 	kputs(iommu_walk_exact()
 	      ? "consumed the table exactly"
-	      : "DID NOT ADD UP — structures were misread");
+	      : "DID NOT ADD UP, WRONG — structures were misread");
 	kputs(iommu_truncated() ? ", and there was more than fits\r\n"
 				: "\r\n");
 
@@ -7293,7 +7304,7 @@ static void iommu_selftest(void)
 		else
 			kputs((claim ? (answered > 0 && remapping == answered)
 				     : (remapping == 0))
-			      ? "\r\n" : " — THEY DISAGREE\r\n");
+			      ? "\r\n" : " — THEY DISAGREE, WRONG\r\n");
 
 		/*
 		 * ── AND THE DECISION #432 ASKED FOR, TAKEN ───────────────
@@ -7366,11 +7377,13 @@ static void iommu_selftest(void)
 		 * hardware finding where there is only an unfinished reader.
 		 */
 		if (widths_read < answered)
+			/* not judged here (#839) */
 			kputs(" — UNKNOWN, engine widths not decoded on this"
 			      " vendor\r\n");
 		else
 			kputs(iommu_address_bits_ok(iommu_platform_address_bits())
 			      ? "\r\n"
+			      /* not judged here (#839) */
 			      : " — NO, AN ENGINE IS NARROWER THAN THE"
 				" MACHINE\r\n");
 	}
@@ -7403,6 +7416,7 @@ static void iommu_selftest(void)
 				if (iommu_unit_for(0, 0, (uint8_t)d,
 						   (uint8_t)f) < 0) {
 					if (uncovered == 0)
+						/* not judged here (#839) */
 						kputs("UrMach x86-64:   NO"
 						      " ENGINE COVERS:");
 					uncovered++;
@@ -7456,7 +7470,7 @@ static void iommu_selftest(void)
 
 		kputs("UrMach x86-64:   passthrough tables ");
 		if (!ok) {
-			kputs("COULD NOT BE BUILT — no frames, or an engine"
+			kputs("COULD NOT BE BUILT, WRONG — no frames, or an engine"
 			      " that cannot pass through\r\n");
 		} else {
 			kputs("at ");
@@ -7539,7 +7553,7 @@ static void iommu_selftest(void)
 					      " apic — its pins could not be remapped"
 					      " here\r\n");
 			} else if (it->tables == 0) {
-				kputs("table COULD NOT BE BUILT — no frame\r\n");
+				kputs("table COULD NOT BE BUILT, WRONG — no frame\r\n");
 			} else {
 				kputs("table at ");
 				kputhex64(it->intel_table);
@@ -7618,7 +7632,7 @@ static void iommu_selftest(void)
 			kputs("UrMach x86-64:   -I given: translation ");
 			kputs(on ? "IS ON, every device passing through —"
 				   " and the hardware says so\r\n"
-				 : "COULD NOT BE ENABLED — the engine did not"
+				 : "COULD NOT BE ENABLED, WRONG — the engine did not"
 				   " confirm it\r\n");
 
 			/*
@@ -7689,7 +7703,7 @@ static void iommu_selftest(void)
 				kputs(faults == 0
 				      ? " — which under pass-through is the"
 					" only right answer\r\n"
-				      : " — UNDER PASS-THROUGH, so an engine is"
+				      : " — WRONG, UNDER PASS-THROUGH, so an engine is"
 					" using a description this kernel did"
 					" not write\r\n");
 			}
@@ -7712,6 +7726,7 @@ static void iommu_selftest(void)
 			      : "NO — see the conditions in"
 				" iommu_can_isolate()\r\n");
 		} else if (ok) {
+			/* not judged here (#839) */
 			kputs("UrMach x86-64:   translation left OFF (pass"
 			      " -I to enable it) — nothing programmed\r\n");
 		}
@@ -7850,6 +7865,7 @@ static void iommu_selftest(void)
 	kputs("UrMach x86-64:   this machine could enforce driver isolation");
 	kputs(answered == units && units > 0 && iommu_walk_exact()
 	      ? " — #432 stages 2 and 3 have hardware to use\r\n"
+	      /* not judged here (#839) */
 	      : " ONLY IN PART — see the lines above\r\n");
 }
 
@@ -8266,6 +8282,7 @@ static void msix_table_selftest(void)
 		kputdec((unsigned)(msi_hits - before));
 		kputs(" times");
 		kputs(msi_hits - before >= 1 && msi_slot_seen == (int)slot
+		      /* not judged here (#839) */
 		      ? " — a DEVICE wrote the address the kernel put in its"
 			" table, and it arrived as an interrupt\r\n"
 		      : " — WRONG, the table is programmed and the device does"
@@ -9342,9 +9359,11 @@ static void intr_nest_selftest(void)
 	kputs(off_in_a ? "off" : "ON");
 	kputs(", inside the inner ");
 	kputs(off_in_b ? "off" : "ON");
+	/* not judged here (#839) */
 	kputs(", after releasing the OUTER first ");
 	kputs(off_after_outer ? "still off" : "ON");
 	kputs(", after the inner ");
+	/* not judged here (#839) */
 	kputs(on_after_inner ? "on" : "OFF");
 	kputs(", and one entered with them off left them ");
 	kputs(off_when_entered_off ? "off" : "ON");
@@ -9962,7 +9981,7 @@ static void msg_abi_selftest(void)
 	kputs(sizeof(mach_msg_header_t) == 24 && sizeof(mach_msg_body_t) == 8
 	      && n == 16
 	      ? " — the 64-bit layout\r\n"
-	      : " — NOT the 64-bit layout\r\n");
+	      : " — NOT the 64-bit layout, WRONG\r\n");
 
 	msg_bytes_set(u.b, n, 0);
 	u.d.port.type = MSG_ABI_MARKER;
@@ -9991,7 +10010,7 @@ static void msg_abi_selftest(void)
 	kputs(at_port == n - 1 && at_ool == n - 1 && at_ool_ports == n - 1
 	      && at_generic == n - 1
 	      ? " — all four in the last byte\r\n"
-	      : " — the four descriptors DISAGREE\r\n");
+	      : " — the four descriptors DISAGREE, WRONG\r\n");
 
 	/* Zeros, then a non-zero kind: the walk must see the kind. */
 	msg_bytes_set(u.b, n, 0);
@@ -10029,7 +10048,7 @@ static void msg_abi_selftest(void)
 	kputs(walked == &msg.dsc[0]
 	      && ((uintptr_t)walked % sizeof(void *)) == 0
 	      ? " — same place, and aligned like the address it starts with\r\n"
-	      : " — the walk and the layout DISAGREE\r\n");
+	      : " — the walk and the layout DISAGREE, WRONG\r\n");
 }
 
 /*
@@ -10112,7 +10131,7 @@ static void port_name_selftest(void)
 	kputs(MACH_PORT_MAKE(0, 0) == MACH_PORT_NULL
 	      && MACH_PORT_INDEX(MACH_PORT_DEAD) == index_max
 	      ? "; null and dead are outside what a table can reach\r\n"
-	      : "; NULL OR DEAD IS REACHABLE from a valid index\r\n");
+	      : "; NULL OR DEAD IS REACHABLE from a valid index — WRONG\r\n");
 }
 
 static void swapgs_window_selftest(void)
@@ -10219,6 +10238,7 @@ static void gdt_layout_selftest(void)
 	kputdec(DESC_DPL(udata));
 	kputs(") and user code (dpl ");
 	kputdec(DESC_DPL(ucode));
+	/* not judged here (#839) */
 	kputs(ucode_ok ? ", 64-bit)" : ", NOT 64-bit)");
 	kputs(kdata_ok && udata_ok && ucode_ok
 	      ? " — the table suits the arithmetic\r\n"
@@ -10878,7 +10898,7 @@ static void double_fault_selftest(void)
 			 "pushq $0"
 			 : : "r"(KERNEL_HEAP_BASE + 0x100000ULL) : "memory");
 
-	kputs("UrMach x86-64: THE PUSH SUCCEEDED — the stack was not broken\r\n");
+	kputs("UrMach x86-64: THE PUSH SUCCEEDED, WRONG — the stack was not broken\r\n");
 }
 
 /*

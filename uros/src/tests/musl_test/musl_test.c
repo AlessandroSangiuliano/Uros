@@ -1957,6 +1957,7 @@ arm_pipe(void)
 		"10 bytes read as %zd and %zd, writev's 5 as %zd, a dup's byte "
 		"as %zd, %s; %s, lseek errno %d, read on the write end %zd "
 		"errno %d, write on the read end %zd errno %d", r1, r2, rv, rd,
+		/* not judged here (#839) */
 		bytes_ok ? "in order" : "NOT in order",
 		fifo ? "a FIFO" : "NOT a FIFO", e_seek, r_wrong, e_rwrong,
 		w_wrong, e_wwrong);
@@ -2128,6 +2129,7 @@ arm_pipe_writers(void)
 		"there after 60 s, %d other children collected", PW_RECORDS,
 		PIPE_BUF, w1, w2,
 		2 * PW_RECORDS, rstat,
+		/* not judged here (#839) */
 		rstat < 0 ? "no answer" : (rstat & PW_TORN) ? "a record TORN"
 		: "every record whole",
 		rstat < 0 ? "no answer" : (rstat & PW_ORDER)
@@ -2302,6 +2304,7 @@ arm_pipe_epipe(void)
 		"with no reader left, the child that ignores SIGPIPE got %s, "
 		"and the other ended %s; %d of 2 still there after 30 s, %d "
 		"other children collected",
+		/* not judged here (#839) */
 		quiet == 0 ? "-1 with EPIPE" : quiet == 1 ? "its byte WRITTEN"
 		: quiet == 2 ? "another errno" : "no answer",
 		loud == SIGPIPE ? "by SIGPIPE"
@@ -2450,6 +2453,7 @@ arm_pipe_holder_killed(void)
 	verdict_more(44, ok,
 		"and the reader of the full ring and those 10 ended %d (%s); %d "
 		"still there after their time, %d other children collected",
+		/* not judged here (#839) */
 		dstat, dstat == 0 ? "the lock was freed"
 		: dstat == 3 ? "WRONG bytes" : "the lock was NOT freed",
 		killed, others);
@@ -2524,14 +2528,15 @@ as_pipe_counter(void)
 		have += got;
 	}
 	if (got < 0)
-		printf("musl_test (pipe-count): read answered errno %d after %ld "
-		       "bytes\n", errno, have);
+		printf("musl_test (pipe-count): WRONG -- read answered errno "
+		       "%d after %ld bytes\n", errno, have);
 	else if (have == want && wrong == 0)
 		printf("musl_test (pipe-count): %ld bytes, %d lines as written, "
 		       "then end of file\n", have, PX_COUNT);
 	else
-		printf("musl_test (pipe-count): %ld bytes of %ld, %ld of them NOT "
-		       "as written, then end of file\n", have, want, wrong);
+		printf("musl_test (pipe-count): WRONG -- %ld bytes of %ld, %ld "
+		       "of them NOT as written, then end of file\n", have, want,
+		       wrong);
 	return 0;
 }
 
@@ -2548,8 +2553,9 @@ as_pipe_yes(void)
 		fprintf(stderr, "musl_test (pipe-yes): write answered EPIPE once "
 			"the reader had gone\n");
 	else
-		fprintf(stderr, "musl_test (pipe-yes): write answered errno %d, "
-			"NOT EPIPE, after %ld lines\n", errno, lines);
+		fprintf(stderr, "musl_test (pipe-yes): WRONG -- write answered "
+			"errno %d, NOT EPIPE, after %ld lines\n", errno,
+			lines);
 	return errno == EPIPE ? 0 : 1;
 }
 
@@ -2567,7 +2573,7 @@ as_pipe_head(void)
 	line[n] = '\0';
 	printf("musl_test (pipe-head): %s, and gone\n",
 	       strcmp(line, PX_LINE) == 0 ? "one line read"
-	       : "NOT the line written read");
+	       : "WRONG -- NOT the line written read");
 	return 0;
 }
 
@@ -2894,6 +2900,7 @@ arm_wait_groups(void)
 		return;
 	verdict(36, r == 0, "waits for another group, for this group and for "
 		"any child answered %d: %s, %s, %s", r,
+		/* not judged here (#839) */
 		r < 0 ? "they did not end in 30 s" : (r & WG_GROUP)
 		? "the other group's wait gave another child"
 		: "the other group's child came first",
@@ -2983,6 +2990,7 @@ arm_wait_stops(void)
 		return;
 	verdict(37, r == 0, "a child stopped by SIGTSTP, by SIGSTOP and by "
 		"killpg(), each continued, then killed, answered %d%s%s%s%s%s%s",
+		/* not judged here (#839) */
 		r, r < 0 ? ": the waits did not end in 60 s" : "",
 		r > 0 && (r & WS_TSTP) ? "; SIGTSTP's stop NOT reported as one"
 		: "", r > 0 && (r & WS_ONCE) ? "; a stop reported TWICE" : "",
@@ -3044,7 +3052,9 @@ arm_wait_rusage(void)
 	if (bounded_fork_refused(38, r))
 		return;
 	verdict(38, r == 0, "wait4() of a child that spun for 500 ms answered "
-		"%d: %s", r, r < 0 ? "it did not end in 30 s" : r == 0
+		"%d: %s", r,
+		/* not judged here (#839) */
+		r < 0 ? "it did not end in 30 s" : r == 0
 		? "its time was there" : "its time was NOT there");
 }
 
@@ -3224,9 +3234,11 @@ as_waitgone_child(const char *arg, const char *wfd)
 	(void)close(w);
 	got = waitpid(pid, &st, 0);
 	printf("musl_test (waiter gone): after the exec the child was %s, and "
-	       "waitpid(%d) gave %d status %#x\n", told ? "told to end" :
-	       "NOT told, the write on its pipe refused", (int)pid, (int)got,
-	       (unsigned)st);
+	       "waitpid(%d) gave %d status %#x\n",
+	       /* not judged here (#839) */
+	       told ? "told to end"
+	       : "NOT told, the write on its pipe refused",
+	       (int)pid, (int)got, (unsigned)st);
 	if (got == pid && WIFEXITED(st) && WEXITSTATUS(st) == WGONE_TOLD)
 		return 0;
 	if (got == pid && WIFEXITED(st) && WEXITSTATUS(st) == WGONE_UNTOLD)
@@ -3252,6 +3264,7 @@ arm_wait_gone(void)
 	}
 	verdict(40, r == 0, "a waiting thread gone with an exec, and the new "
 		"image's wait answered %d: %s", r,
+		/* not judged here (#839) */
 		r == 0 ? "it found the child's exit"
 		: r == 1 ? "it did NOT find the child's exit"
 		: r == 65 ? "no thread could be made"
@@ -3298,6 +3311,7 @@ arm_wait_codes(void)
 		return;
 	verdict(41, r == 0, "an exit with 130 and a death by SIGINT answered "
 		"%d: %s, %s", r,
+		/* not judged here (#839) */
 		r < 0 ? "they did not end in 30 s" : (r & 1)
 		? "the exit NOT read as an exit with 130"
 		: "the exit read as an exit with 130",
@@ -3384,6 +3398,7 @@ arm_wait_tty_stops(void)
 		return;
 	verdict(46, r == 0, "a child stopped by SIGTTIN and by SIGTTOU, each "
 		"continued, then killed, answered %d%s%s%s%s%s", r,
+		/* not judged here (#839) */
 		r < 0 ? ": the waits did not end in 60 s" : "",
 		r > 0 && (r & WT_TTIN) ? "; SIGTTIN's stop NOT reported as one" : "",
 		r > 0 && (r & WT_TTOU) ? "; SIGTTOU's stop NOT reported as one" : "",
@@ -3519,6 +3534,7 @@ arm_kill_groups(void)
 		return;
 	verdict(47, r == 0, "kill(-group, SIGTERM) of a group of three and "
 		"kill(0, SIGTERM) from inside a group answered %d: %s, %s, %s", r,
+		/* not judged here (#839) */
 		r < 0 ? "they did not end in 60 s" : (r & WK_GROUP)
 		? "the three NOT all ended by SIGTERM"
 		: "the three ended by SIGTERM",
@@ -3637,6 +3653,7 @@ arm_wait_group_nohang(void)
 		return;
 	verdict(48, r == 0, "WNOHANG for a group and for this group, asked while "
 		"their children ended, answered %d: %s, %s, %s, %s", r,
+		/* not judged here (#839) */
 		r < 0 ? "they did not end in 30 s" : (r & WN_RUNNING)
 		? "a WNOHANG with children running did NOT answer 0"
 		: "0 while they ran",
@@ -3696,6 +3713,7 @@ arm_wait_killed_rusage(void)
 		return;
 	verdict(49, r == 0, "wait4() of a child killed by SIGKILL after 600 ms "
 		"of spinning answered %d: %s, %s", r,
+		/* not judged here (#839) */
 		r < 0 ? "it did not end in 30 s" : (r & 1)
 		? "its death NOT read as SIGKILL's" : "its death read as SIGKILL's",
 		r < 0 ? "-" : (r & 2) ? "its time NOT there" : "its time there");
@@ -3789,6 +3807,7 @@ arm_default_actions(void)
 	verdict(50, r == 0, "eight signals whose default ends a process, and "
 		"SIGURG and SIGWINCH, each raised at SIG_DFL in a child of its own, "
 		"answered %d: %s, %s", r,
+		/* not judged here (#839) */
 		r < 0 ? "they did not end in 30 s" : (r & 15)
 		? "of the eight, one or more did NOT end its child by that signal"
 		: "each of the eight ended its child by that signal",
@@ -4037,6 +4056,7 @@ arm_raise_stop(void)
 		return;
 	verdict(54, r == 0, "a child that raised SIGTSTP and then wrote a byte "
 		"answered %d%s%s%s%s%s", r,
+		/* not judged here (#839) */
 		r < 0 ? ": it did not end in 30 s" : "",
 		r > 0 && (r & RS_TSTP) ? "; its stop NOT reported as SIGTSTP's"
 		: "",

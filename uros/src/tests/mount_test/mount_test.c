@@ -1166,6 +1166,7 @@ mt_notify_arm(mach_port_t mine, mach_port_t sig, char *tok_blob,
 		       "netname_wait_mount(\"/\"): %s\n", root_kr,
 		       root_told ? "its port" : "not told its port", early,
 		       early_told ? ", its port" : "", MACH_RCV_TIMED_OUT,
+		       /* not judged here (#839) */
 		       mounted ? "mounted" : "NOT mounted again", late,
 		       told ? "its port" : "not told its port",
 		       !root_told ? "not asked" : waited ? "its port"

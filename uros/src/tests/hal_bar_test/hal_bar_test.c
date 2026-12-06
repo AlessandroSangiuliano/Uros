@@ -30,9 +30,10 @@
  * that merely waited to be unlucky would pass with the defect intact -- which
  * is the shape the whole issue is written around.
  *
- * ⚠️ When that device is absent this program says so, by name, and reports the
- * arms it did run.  It does not report "skipped": a check that can quietly
- * decline to check is how a red line stops being read.
+ * ⚠️ When that device is absent this program says so, by name, in the word
+ * run-x86_64.sh counts, NOT ASKED (#563), and reports the arms it did run.  It
+ * does not report "skipped": a check that can quietly decline to check is how
+ * a red line stops being read.
  *
  * ── What the arms are written to catch ────────────────────────────────
  *
@@ -108,7 +109,7 @@ fetch_registry(struct hal_device_info *out, unsigned int max)
 
 	kr = hal_list_devices(hal_port, &buf, &bytes, &n);
 	if (kr != KERN_SUCCESS) {
-		printf("hal_bar: hal_list_devices failed (kr=%d)\n", kr);
+		printf("hal_bar: WRONG — hal_list_devices failed (kr=%d)\n", kr);
 		return -1;
 	}
 
@@ -595,8 +596,8 @@ main(void)
 
 	kr = netname_look_up(name_server_port, "", "hal", &hal_port);
 	if (kr != KERN_SUCCESS) {
-		printf("hal_bar: no \"hal\" in the name server (kr=%d) — "
-		       "0 of 0 arms passed\n", kr);
+		printf("hal_bar: WRONG — no \"hal\" in the name server (kr=%d) "
+		       "— 0 of 0 arms passed\n", kr);
 		return 1;
 	}
 
@@ -610,9 +611,10 @@ main(void)
 	check_rescan(n);
 
 	if (check_high_device(n) == 0)
-		printf("hal_bar: no region above four gigabytes on this "
-		       "machine — the high arms did not run; see the header of "
-		       "this file for the invocation that provides one\n");
+		printf("hal_bar: NOT ASKED — no region above four gigabytes "
+		       "on this machine, so the high arms did not run; see the "
+		       "header of this file for the invocation that provides "
+		       "one\n");
 
 	printf("hal_bar: %d of %d arms passed\n", passed, passed + failed);
 

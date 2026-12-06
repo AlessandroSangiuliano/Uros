@@ -850,7 +850,7 @@ main(int argc, char **argv)
     printf("\n=== sig_test (proc_server v0.2.0/v0.3.0/v0.4.0 / #238 + #239 + #240) ===\n");
     wait_for_proc_server();
     if (proc_port == MACH_PORT_NULL) {
-        printf("  sig_test: proc_server never appeared -- SKIP\n");
+        printf("  sig_test: proc_server never appeared -- WRONG\n");
         return 0;
     }
 

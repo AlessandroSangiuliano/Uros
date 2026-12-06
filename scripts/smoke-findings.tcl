@@ -152,12 +152,13 @@ proc uros_visible {s} {
 #
 # 🔴 THE NUMBERS ARE NOT ON THE OUTCOME LINE, and that is deliberate.
 # scripts/both-accelerators.sh (#516) compares the lines that assert an outcome
-# -- it greps PASS|FAIL|WRONG|SKIPPED|panic -- and it normalises away hex and
-# times carrying a unit, but a bare `17s' is neither.  Two accelerators that
-# both went quiet, one after 15s and one after 17s, would then be reported as
-# DISAGREEING about something they agree on.  So the outcome line carries the
-# name of the finding and nothing that varies; the seconds go on a `detail:'
-# line underneath, where they are read by a person and not by a comparator.
+# -- it greps PASS|FAIL|WRONG|SKIPPED|NOT ASKED|panic -- and it normalises
+# away hex and times carrying a unit, but a bare `17s' is neither.  Two
+# accelerators that both went quiet, one after 15s and one after 17s, would
+# then be reported as DISAGREEING about something they agree on.  So the
+# outcome line carries the name of the finding and nothing that varies; the
+# seconds go on a `detail:' line underneath, where they are read by a person
+# and not by a comparator.
 #
 # $silent_for : seconds since the last byte arrived
 # $elapsed    : seconds since this wait started

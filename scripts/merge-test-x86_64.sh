@@ -48,8 +48,10 @@
 #       for, and say so: 0 if so, 1 if not.  ci/job.sh asks it before it
 #       builds (#755, #776)
 #   -P  only ask whether every patch of ablations/ still applies to this tree,
-#       and whether the sweep of every patch plans (#975), and say so: 0 if
-#       both, 1 if not (#769).  A whole run asks them too
+#       whether the sweep of every patch plans (#975), and whether every
+#       self-test's string says a failure in the words run-x86_64.sh reads
+#       (#839), and say so: 0 if all three, 1 if not (#769).  A whole run asks
+#       them too
 #   -C  only say how many boots a run makes at -s, an accelerator, of the
 #       entries -e names or of all, and boot none: 2 if two lines would write
 #       one name.  ci/job.sh counts a round from it when it asks a count of
@@ -60,13 +62,15 @@
 # entries marked @gpu's, with -gpu (#970).  A run that refuses to
 # start -- a bad option, the stub's port taken, the lists and grub.cfg not
 # agreeing, the patches not asked, two lines that are not one boot with one
-# name -- exits 2; otherwise it exits 1 if an entry was judged wrong or a patch
-# of ablations/ no longer applies, and 0 if every judged entry is as it should
-# be and every patch applies.  How many were wrong is the last line's, "N
-# wrong": a count as the status said 2 and 3 as well, which ablate.sh reads as
-# a run that did not start (#782).  Sent SIGTERM, a run stops the boot it is
-# running, says so of it in a verdict line whose result is "stopped", starts
-# no other, prints its totals and dies of the signal (#951).
+# name -- exits 2; otherwise it exits 1 if an entry was judged wrong, a patch
+# of ablations/ no longer applies or a self-test's string says a failure in
+# words of its own, and 0 if every judged entry is as it should be, every patch
+# applies and every string keeps the words.  How many were wrong is the last
+# line's, "N wrong": a count as the status said 2 and 3 as well, which
+# ablate.sh reads as a run that did not start (#782).  Sent SIGTERM, a run
+# stops the boot it is running, says so of it in a verdict line whose result
+# is "stopped", starts no other, prints its totals and dies of the signal
+# (#951).
 
 set -u
 ACC=both
@@ -531,6 +535,32 @@ sweep_plans() {
 	SWEEP_SAID="merge-test: ablations: ci/job.sh --dry-run --sweep all did not answer (status $rc)"
 	return 2
 }
+# #839: whether every self-test's string says a failure in the words
+# run-x86_64.sh reads, asked of scripts/self-test-words.py, which ci/job.sh
+# asks too.  A failure said in capitals of its own -- "NOT refused?!" -- stands
+# in the log of a boot this script calls as it should be: 53 lines of
+# x86_64/boot/boot_c.c could, and 109 strings of uros/src/tests.  Returns 0 if
+# every string keeps the rule, 1 if one does not, 2 if the question could not
+# be asked; the verdict, one line, in WORDS_SAID, and the strings on stderr.
+WORDS_SAID=""
+words_kept() {
+	local out rc n
+	out=$(python3 "$HERE/scripts/self-test-words.py" 2>&1)
+	rc=$?
+	case $rc in
+	0)	WORDS_SAID=$(sed -n 's/^self-test-words: \(every string .*\)$/merge-test: self-tests: \1/p' <<< "$out")
+		[ -n "$WORDS_SAID" ] && return 0 ;;
+	1)	n=$(sed -n 's/^self-test-words: \([0-9]*\) string(s) say .*$/\1/p' <<< "$out")
+		if [ -n "$n" ]; then
+			grep -v '^self-test-words: ' <<< "$out" >&2
+			WORDS_SAID="merge-test: self-tests: $n string(s) say a failure in words of their own -- WRONG (#839)"
+			return 1
+		fi ;;
+	esac
+	printf '%s\n' "$out" | tail -n 10 >&2
+	WORDS_SAID="merge-test: self-tests: scripts/self-test-words.py did not answer (status $rc)"
+	return 2
+}
 if [ $LISTS_ONLY = 1 ]; then
 	lists_cover
 	exit
@@ -542,6 +572,10 @@ if [ $PATCHES_ONLY = 1 ]; then
 	sweep_plans
 	src=$?
 	echo "$SWEEP_SAID"
+	[ $src -le $rc ] || rc=$src
+	words_kept
+	src=$?
+	echo "$WORDS_SAID"
 	[ $src -le $rc ] || rc=$src
 	exit $rc
 fi
@@ -588,6 +622,10 @@ sweep_plans
 UNSWEPT=$?
 echo "$SWEEP_SAID"
 [ $UNSWEPT -le 1 ] || exit 2
+words_kept
+UNWORDED=$?
+echo "$WORDS_SAID"
+[ $UNWORDED -le 1 ] || exit 2
 mkdir -p "$OUT"
 
 # #412: the PCID entries' half of judge().  "Not offered" is taken at the
@@ -1397,5 +1435,5 @@ if [ -n "$STOP" ]; then
 	kill -TERM $$
 fi
 # #782: whether, not how many -- see the header.
-[ $((WRONG + ROTTEN + UNSWEPT)) -eq 0 ] || exit 1
+[ $((WRONG + ROTTEN + UNSWEPT + UNWORDED)) -eq 0 ] || exit 1
 exit 0

@@ -4275,8 +4275,8 @@ bad_descriptor_unwind(void)
     kr = mach_msg(&back.head, MACH_SEND_MSG, sizeof(back.head), 0,
                   MACH_PORT_NULL, MACH_MSG_TIMEOUT_NONE, MACH_PORT_NULL);
     if (kr != MACH_MSG_SUCCESS) {
-        printf("cap_test: [6] port did not survive the unwind kr=0x%x\n",
-               (unsigned)kr);
+        printf("cap_test: [6] WRONG — the port did not survive the unwind "
+               "kr=0x%x\n", (unsigned)kr);
         ok = 0;
     } else {
         kr = mach_msg(&back.head, MACH_RCV_MSG, 0, sizeof(back),
@@ -4584,7 +4584,7 @@ the_master_port_bypasses_the_manifest(mach_port_t device_port)
                                                      PCI_CFG_VENDOR, &data);
 
         if (probe == KERN_NO_ACCESS) {
-            printf("cap_test: [15] #511 CLOSED (configuration space) — this "
+            printf("cap_test: [15] #511 closed (configuration space) — this "
                    "task holds no device and no bus, and reading 0:0.0 was "
                    "refused: a device is addressed by a right and not by "
                    "three integers\n");
@@ -4649,13 +4649,14 @@ the_master_port_bypasses_the_manifest(mach_port_t device_port)
 
     if (version == 0x00010000u || version == 0x00010100u
         || version == 0x00010200u || version == 0x00010300u) {
-        printf("cap_test: [15] #511 OPEN — this task declares no PCI device "
-               "and read version 0x%08X out of %u:%u.%u BAR5 (0x%08X), which "
-               "another server holds: the master port is a way around the "
-               "manifest\n",
+        printf("cap_test: [15] WRONG — #511 OPEN: this task declares no PCI "
+               "device and read version 0x%08X out of %u:%u.%u BAR5 "
+               "(0x%08X), which another server holds: the master port is a "
+               "way around the manifest\n",
                version, (unsigned)found_bus, (unsigned)found_slot,
                (unsigned)found_func, (unsigned)bar5);
     } else {
+        /* not judged here (#839) */
         printf("cap_test: [15] #511 — the mapping succeeded but 0x%08X is no "
                "AHCI version, so it is NOT evidence about where it landed\n",
                version);
@@ -4701,7 +4702,7 @@ the_manifest_refuses_what_it_does_not_declare(void)
         return 0;
     }
 
-    printf("cap_test: [13] block devices ALLOWED and PCI devices REFUSED "
+    printf("cap_test: [13] block devices allowed and PCI devices refused "
            "(kr=%d) by the same cap_server in the same breath — the manifest "
            "is a policy and not a description\n", (int)kr_pci);
     return 1;
@@ -4724,12 +4725,23 @@ a_disk_reads_into_a_foreign_page(mach_port_t device_port, mach_port_t handle,
                              mach_task_self(), &kva, &uva, &pa_list, &pa_cnt,
                              &region_id);
     if (kr != KERN_SUCCESS || pa_cnt != 1) {
-        printf("cap_test: [12] a disk reads into a foreign page — DID NOT "
-               "RUN, no scatter-gather page (kr=%d)\n", (int)kr);
+        /*
+         * #839: a table full while dma_reclaim_test's holder holds it is a
+         * normal answer (KERN_NO_SPACE, device_master.c), and the question
+         * was not asked; any other refusal is the path failing (#591).
+         */
+        if (kr == KERN_NO_SPACE)
+            printf("cap_test: [12] NOT ASKED — the region table was full "
+                   "(kr=%d), so a disk reads into a foreign page did not "
+                   "run\n", (int)kr);
+        else
+            printf("cap_test: [12] WRONG — no scatter-gather page (kr=%d), "
+                   "so the arm did not run: a disk reads into a foreign "
+                   "page\n", (int)kr);
         if (pa_list != NULL)
             (void)vm_deallocate(mach_task_self(), (vm_address_t)pa_list,
                                 pa_cnt * sizeof(vm_address_t));
-        return 1;
+        return kr == KERN_NO_SPACE;
     }
 
     /*
@@ -5213,6 +5225,7 @@ a_page_nobody_granted_is_refused(mach_port_t device_port, mach_port_t part_port,
     else
         printf("cap_test: [12b] WRONG — a read into a page nobody granted "
                "answered kr=%d, page %s, +1080 0x%x\n", (int)kr,
+               /* not judged here (#839) */
                intact ? "untouched" : "WRITTEN", magic);
     b2_free(device_port, &r);
     b2_close(h);
@@ -5266,6 +5279,7 @@ a_capability_is_its_handles(mach_port_t device_port, mach_port_t part_port,
     if (!ok) {
         printf("cap_test: [19] WRONG — %s: 2nd into 1st's page kr=%d (%s), "
                "1st kr=%d 0x%x, 2nd again kr=%d (%s), 2nd own kr=%d 0x%x\n",
+               /* not judged here (#839) */
                name, (int)k1, i1 ? "untouched" : "WRITTEN", (int)k2, m2,
                (int)k3, i3 ? "untouched" : "WRITTEN", (int)k4, m4);
         return 0;
@@ -5328,11 +5342,12 @@ revoking_a_capability_takes_the_mapping_down(mach_port_t device_port,
         printf("cap_test: [20] WRONG — %s: read %d 0x%x, users %d/%u, revoke "
                "%d, users %d/%u, read after %d (page %s)\n", name, (int)k1,
                m1, (int)ku0, (unsigned)users0, (int)kr_rev, (int)ku1,
+               /* not judged here (#839) */
                (unsigned)users1, (int)k2, i2 ? "untouched" : "WRITTEN");
         return 0;
     }
     if (users0 == 0)
-        printf("cap_test: [20] %s: the mapping half NOT APPLICABLE — no "
+        printf("cap_test: [20] %s: the mapping half NOT ASKED — no "
                "device mapping exists here (users 0); a read after the "
                "revocation refused (kr=%d), page untouched\n", name,
                (int)k2);
@@ -5504,13 +5519,14 @@ a_revoked_translation_is_refused(mach_port_t device_port, mach_port_t part_port,
         printf("cap_test: [26] WRONG — %s: read %d 0x%x, users %d/%u, revoke "
                "%d, users %d/%u, read after %d (page %s)%s\n", name, (int)k1,
                m1, (int)ku0, (unsigned)users0, (int)kr_rev, (int)ku1,
+               /* not judged here (#839) */
                (unsigned)users1, (int)k2, i2 ? "untouched" : "WRITTEN",
                k2 == KERN_SUCCESS && i2
                ? " — success reported for a transfer that wrote nothing" : "");
         return 0;
     }
     if (users0 == 0)
-        printf("cap_test: [26] %s: NOT APPLICABLE — the device is not "
+        printf("cap_test: [26] %s: NOT ASKED — the device is not "
                "confined here, so nothing is kept; a read after the "
                "revocation refused (kr=%d), page untouched (#537)\n", name,
                (int)k2);
@@ -6816,9 +6832,17 @@ a_buffer_is_freed_whole_and_once(mach_port_t device_port)
         (void)vm_deallocate(mach_task_self(), (vm_address_t)pa_list,
                             pa_cnt * sizeof(vm_address_t));
     if (kr != KERN_SUCCESS) {
-        printf("cap_test: [22] a buffer is freed whole and once — DID NOT "
-               "RUN, no two-page buffer (kr=%d)\n", (int)kr);
-        return 1;
+        /* #839: a full table is a normal answer, as for [12]. */
+        if (kr == KERN_NO_SPACE) {
+            printf("cap_test: [22] NOT ASKED — the region table was full "
+                   "(kr=%d), so a buffer is freed whole and once did not "
+                   "run\n", (int)kr);
+            return 1;
+        }
+        printf("cap_test: [22] WRONG — no two-page buffer (kr=%d), so the "
+               "arm did not run: a buffer is freed whole and once\n",
+               (int)kr);
+        return 0;
     }
 
     kr_half = device_dma_free(device_port, DEVICE_DMA_NO_BDF, kva, 4096);
@@ -6985,8 +7009,8 @@ subsystem_survives_a_failed_allocation(void)
     kr = mach_subsystem_create(mach_task_self(), (user_subsystem_t) &desc,
                                (mach_msg_type_number_t) sizeof desc, &subsys);
     if (kr != KERN_SUCCESS) {
-        printf("cap_test: [10] mach_subsystem_create failed kr=%d — the test "
-               "could not run, which is not a pass\n", (int) kr);
+        printf("cap_test: [10] WRONG — mach_subsystem_create failed kr=%d: "
+               "the test could not run, which is not a pass\n", (int) kr);
         return 0;
     }
 
@@ -6994,9 +7018,9 @@ subsystem_survives_a_failed_allocation(void)
     kr = syscall_mach_port_allocate_subsystem(mach_task_self(), subsys,
                                               &probe);
     if (kr != KERN_SUCCESS) {
-        printf("cap_test: [10] trap 100 refused a subsystem that was just "
-               "created: kr=%d — the observation cannot see a live one, so "
-               "it cannot report a dead one\n", (int) kr);
+        printf("cap_test: [10] WRONG — trap 100 refused a subsystem that was "
+               "just created: kr=%d — the observation cannot see a live one, "
+               "so it cannot report a dead one\n", (int) kr);
         (void) mach_port_deallocate(mach_task_self(), subsys);
         return 0;
     }
@@ -7007,8 +7031,8 @@ subsystem_survives_a_failed_allocation(void)
     /* A name that already denotes a right, so the allocation must fail. */
     kr = mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE, &taken);
     if (kr != KERN_SUCCESS) {
-        printf("cap_test: [10] could not allocate a name to collide with: "
-               "kr=%d\n", (int) kr);
+        printf("cap_test: [10] WRONG — could not allocate a name to collide "
+               "with: kr=%d\n", (int) kr);
         (void) mach_port_deallocate(mach_task_self(), subsys);
         return 0;
     }
@@ -7021,8 +7045,8 @@ subsystem_survives_a_failed_allocation(void)
                                          MACH_PORT_RIGHT_RECEIVE,
                                          subsys, &qos, &name);
     if (kr == KERN_SUCCESS) {
-        printf("cap_test: [10] trap 103 allocated a name already in use — "
-               "the failure path this tests was never taken\n");
+        printf("cap_test: [10] WRONG — trap 103 allocated a name already in "
+               "use: the failure path this tests was never taken\n");
         ok = 0;
     } else {
         printf("cap_test: [10] trap 103 refused a name already in use: "
@@ -7036,9 +7060,9 @@ subsystem_survives_a_failed_allocation(void)
         printf("cap_test: [10] the subsystem survived a failed allocation\n");
         (void) mach_port_destroy(mach_task_self(), name);
     } else {
-        printf("cap_test: [10] the subsystem is GONE after one failed "
-               "allocation: kr=%d — its count was decremented without ever "
-               "having been incremented\n", (int) kr);
+        printf("cap_test: [10] WRONG — the subsystem is GONE after one "
+               "failed allocation: kr=%d — its count was decremented without "
+               "ever having been incremented\n", (int) kr);
         ok = 0;
     }
 
@@ -7086,8 +7110,8 @@ mig_check_fires(const char *label, mach_port_t dest,
                   sizeof(msg), reply, 5000, MACH_PORT_NULL);
 
     if (kr != MACH_MSG_SUCCESS) {
-        printf("cap_test: %s no reply kr=0x%x — check did not answer\n",
-               label, (unsigned)kr);
+        printf("cap_test: %s WRONG — no reply kr=0x%x, the check did not "
+               "answer\n", label, (unsigned)kr);
         (void)mach_port_destroy(mach_task_self(), reply);
         return 0;
     }
@@ -7095,7 +7119,7 @@ mig_check_fires(const char *label, mach_port_t dest,
     (void)mach_port_destroy(mach_task_self(), reply);
 
     if (msg.err.RetCode != MIG_BAD_ARGUMENTS) {
-        printf("cap_test: %s expected MIG_BAD_ARGUMENTS (%d), got %d "
+        printf("cap_test: %s WRONG — expected MIG_BAD_ARGUMENTS (%d), got %d "
                "(reply id=%d size=%d bits=0x%x)\n",
                label, MIG_BAD_ARGUMENTS, (int)msg.err.RetCode,
                (int)msg.err.Head.msgh_id, (int)msg.err.Head.msgh_size,
@@ -7206,16 +7230,18 @@ a_wired_page_can_be_given_back(mach_port_t host_priv)
                       mach_task_self(), a, FALSE,
                       &cur, &max, VM_INHERIT_NONE);
         if (kr != KERN_SUCCESS) {
-            printf("cap_test: [16] probe %d: vm_remap kr=%d — no second "
-                   "mapping, probe skipped\n", 2 + first_b, (int)kr);
+            printf("cap_test: [16] WRONG — probe %d: vm_remap kr=%d, no "
+                   "second mapping, so the probe did not run\n", 2 + first_b,
+                   (int)kr);
             (void)vm_deallocate(mach_task_self(), a, size);
+            ok = 0;
             continue;
         }
 
         kr = vm_wire(host_priv, mach_task_self(), a, size,
                      VM_PROT_READ | VM_PROT_WRITE);
         if (kr != KERN_SUCCESS) {
-            printf("cap_test: [16] probe %d: vm_wire refused kr=%d\n",
+            printf("cap_test: [16] WRONG — probe %d: vm_wire refused kr=%d\n",
                    2 + first_b, (int)kr);
             (void)vm_deallocate(mach_task_self(), b, size);
             (void)vm_deallocate(mach_task_self(), a, size);
@@ -7271,7 +7297,8 @@ a_wired_page_can_be_given_back(mach_port_t host_priv)
         kr = vm_wire(host_priv, mach_task_self(), a4, size,
                      VM_PROT_READ | VM_PROT_WRITE);
         if (kr != KERN_SUCCESS) {
-            printf("cap_test: [16] probe 4: vm_wire refused kr=%d\n", (int)kr);
+            printf("cap_test: [16] WRONG — probe 4: vm_wire refused kr=%d\n",
+                   (int)kr);
             (void)vm_deallocate(mach_task_self(), a4, size);
             return 0;
         }
@@ -7280,10 +7307,10 @@ a_wired_page_can_be_given_back(mach_port_t host_priv)
                       mach_task_self(), a4, TRUE,	/* copy = TRUE */
                       &cur, &max, VM_INHERIT_NONE);
         if (kr != KERN_SUCCESS) {
-            printf("cap_test: [16] probe 4: vm_remap(copy) kr=%d — probe "
-                   "skipped\n", (int)kr);
+            printf("cap_test: [16] WRONG — probe 4: vm_remap(copy) kr=%d, so "
+                   "the probe did not run\n", (int)kr);
             (void)vm_deallocate(mach_task_self(), a4, size);
-            return ok;
+            return 0;
         }
 
         p = (volatile char *)b4;
@@ -7339,17 +7366,18 @@ a_wired_page_can_be_given_back(mach_port_t host_priv)
         kr = vm_wire(host_priv, mach_task_self(), a5, size,
                      VM_PROT_READ | VM_PROT_WRITE);
         if (kr != KERN_SUCCESS) {
-            printf("cap_test: [16] probe 5: vm_wire refused kr=%d\n", (int)kr);
+            printf("cap_test: [16] WRONG — probe 5: vm_wire refused kr=%d\n",
+                   (int)kr);
             (void)vm_deallocate(mach_task_self(), a5, size);
             return 0;
         }
 
         kr = vm_read(mach_task_self(), a5, size, &copy, &got);
         if (kr != KERN_SUCCESS) {
-            printf("cap_test: [16] probe 5: vm_read kr=%d — no lazy copy, "
-                   "probe skipped\n", (int)kr);
+            printf("cap_test: [16] WRONG — probe 5: vm_read kr=%d, no lazy "
+                   "copy, so the probe did not run\n", (int)kr);
             (void)vm_deallocate(mach_task_self(), a5, size);
-            return ok;
+            return 0;
         }
         printf("cap_test: [16] probe 5: lazy copy armed (%u bytes)\n",
                (unsigned)got);
@@ -8167,9 +8195,9 @@ main(int argc, char **argv)
         }
 
         if (ctl_bad != 0) {
-            printf("cap_test: [#395] probe INVALID — control trap clobbered "
-                   "xmm %d/50 (trap round-trip does not preserve FPU)\n",
-                   ctl_bad);
+            printf("cap_test: [#395] WRONG — probe INVALID: control trap "
+                   "clobbered xmm %d/50 (trap round-trip does not preserve "
+                   "FPU)\n", ctl_bad);
             pass = 0;
         } else if (!hmac_ran) {
             printf("cap_test: [#395] probe NOT ASKED — cap key not set, "
@@ -8178,8 +8206,8 @@ main(int argc, char **argv)
             printf("cap_test: [#395] xmm preserved across cap_verify "
                    "(50/50): OK\n");
         } else {
-            printf("cap_test: [#395] CONFIRMED — cap_verify clobbered xmm "
-                   "%d/50, regs 0x%02x, stable %d/%d\n",
+            printf("cap_test: [#395] WRONG — CONFIRMED: cap_verify clobbered "
+                   "xmm %d/50, regs 0x%02x, stable %d/%d\n",
                    hmac_bad, reg_mask, stable, hmac_bad > 1 ? hmac_bad - 1 : 0);
             printf("cap_test: [#395]   xmm0 after: %02x%02x%02x%02x...\n",
                    snap[0], snap[1], snap[2], snap[3]);
@@ -8343,6 +8371,7 @@ main(int argc, char **argv)
                  * see is BDS logging a second "handle ... closed".
                  */
                 kern_return_t ckr3 = device_close(handle);
+                /* not judged here (#839) */
                 printf("cap_test: [4] second device_close kr=%d (expected "
                        "send-error or 0; must NOT trigger a second "
                        "server-side release)\n", (int)ckr3);

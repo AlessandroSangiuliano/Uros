@@ -481,7 +481,7 @@ test_default_pager_objects(void)
      * which is the case here (no urMach security separation yet). */
     kr = host_default_memory_manager(hp, &dpager, 0);
     if (kr != KERN_SUCCESS || dpager == MACH_PORT_NULL) {
-        printf("  note: host_default_memory_manager kr=%d — SKIP\n", kr);
+        printf("  note: host_default_memory_manager kr=%d — NOT ASKED\n", kr);
         PASS();      /* boot not ready or no priv, not a regression */
         return;
     }
@@ -754,7 +754,7 @@ test_device_read(void)
      * token; a zero token is what an unprivileged caller has. */
     kr = device_open(g_device_master, MACH_PORT_NULL, D_READ, sec, name, &dev);
     if (kr != D_SUCCESS) {
-        printf("  device_open(\"time\") kr=%d -- cannot reach ds_read_done "
+        printf("  FAIL: device_open(\"time\") kr=%d -- cannot reach ds_read_done "
                "from here, path left unexercised\n", (int)kr);
         g_fail++;
         return;

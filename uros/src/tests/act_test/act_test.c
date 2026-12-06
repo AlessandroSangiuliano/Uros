@@ -876,6 +876,7 @@ arm_three_suspend_in_mach_msg(void)
 		printf("act_test: [3] no port after %d naps: the thread %s, "
 		       "and the last nap answered 0x%x (0x%x is a nap that "
 		       "worked) — WRONG\n", i,
+		       /* not judged here (#839) */
 		       arm_three_ran ? "RAN" : "never ran",
 		       (int) slept, MACH_RCV_TIMED_OUT);
 		return 0;
@@ -4895,9 +4896,10 @@ arm_twenty_three_float_state_is_what_the_thread_finds(void)
 		printf("act_test: [23] a new thread's state: x87 control 0x%x, "
 		       "tag byte 0x%x, MXCSR 0x%x; an MXCSR with 0x%x set, "
 		       "outside the mask 0x%x, answered 0x%x and left the state "
-		       "%s\n",
+		       "%s — WRONG\n",
 		       *(uint16_t *) (first.fx_image + 0), first.fx_image[4],
 		       *(uint32_t *) (first.fx_image + 24), bit, mask, kr_bad,
+		       /* not judged here (#839) */
 		       unchanged ? "as it was" : "CHANGED");
 		printf("act_test: [23] XMM0 0x%016llx%016llx and MXCSR 0x%x "
 		       "written answered 0x%x, 0x%x, 0x%x, and the thread %s "
@@ -4906,6 +4908,7 @@ arm_twenty_three_float_state_is_what_the_thread_finds(void)
 		       (unsigned long long) ARM23_XMM0_HI,
 		       (unsigned long long) ARM23_XMM0_LO, ARM23_MXCSR,
 		       kr_good, kr_regs, kr_go,
+		       /* not judged here (#839) */
 		       arm23_looked ? "found" : "NEVER LOOKED, so not",
 		       (unsigned long long) arm23_xmm0[1],
 		       (unsigned long long) arm23_xmm0[0], arm23_mxcsr);

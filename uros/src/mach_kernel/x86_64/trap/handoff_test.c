@@ -681,6 +681,7 @@ swapper_storm(void)
 			       "by the IPC direct switch, %u by the futex hand-off "
 			       "(#607)\n", scans, out, in, dts, handoff);
 		} else if (out == 0 && scans % 30 == 0) {
+			/* not judged here (#839) */
 			printf("swapper storm: %u scans and NOTHING SWAPPED, so "
 			       "nothing was tested yet (#607)\n", scans);
 		}
