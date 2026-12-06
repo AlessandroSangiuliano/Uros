@@ -452,7 +452,7 @@ ahci_port_scan(struct ahci_state *st)
 			 */
 			printf("ahci: PI reports more ports than the %u this "
 			       "driver holds — port %d and any after it are "
-			       "NOT being used\n",
+			       "not being used\n",
 			       (unsigned)MAX_AHCI_PORTS, port);
 			break;
 		}
@@ -1291,8 +1291,8 @@ ahci_iommu_selftest(struct ahci_state *st)
 	 * that could not ask the kernel would go looking for a corrupt disk.
 	 */
 	if (kr == KERN_SUCCESS && v == AHCI_REFUSED && refused != 0)
-		printf("ahci: [iommu] REFUSED at 0x%08lX — and the command "
-		       "returned %d, so the DEVICE never noticed: the domain "
+		printf("ahci: [iommu] refused at 0x%08lX — and the command "
+		       "returned %d, so the device never noticed: the domain "
 		       "is enforced, and only the kernel can say so\n",
 		       (unsigned long)refused, rc);
 	/*
@@ -1302,7 +1302,7 @@ ahci_iommu_selftest(struct ahci_state *st)
 	 * the refusal is real and the address quadword of its event is zero.
 	 */
 	else if (kr == KERN_SUCCESS && v == AHCI_REFUSED)
-		printf("ahci: [iommu] REFUSED %u time(s), and the command "
+		printf("ahci: [iommu] refused %u time(s), and the command "
 		       "returned %d — but the engine recorded no address, so "
 		       "the refusal is known and the page is not\n",
 		       (unsigned)(after - before), rc);
@@ -1316,13 +1316,13 @@ ahci_iommu_selftest(struct ahci_state *st)
 		       "the command returned %d\n", (unsigned)lost0,
 		       (unsigned)lost1, rc);
 	else if (rc < 0)
-		printf("ahci: [iommu] the transfer failed (%d) and no refusal "
-		       "was recorded — blocked, but not by anything that "
+		printf("ahci: [iommu] WRONG — the transfer failed (%d) and no "
+		       "refusal was recorded: blocked, but not by anything that "
 		       "said so\n", rc);
 	else
-		printf("ahci: [iommu] the transfer SUCCEEDED into a page this "
-		       "device was never granted, though the kernel says it "
-		       "is confined — THE DOMAIN IS BUILT AND NOT ENFORCED\n");
+		printf("ahci: [iommu] WRONG — the transfer succeeded into a page "
+		       "this device was never granted, though the kernel says "
+		       "it is confined: the domain is built and not enforced\n");
 
 	ahci_iommu_spin(st, pa);
 	ahci_iommu_burst(st, pa, kr == KERN_SUCCESS && v == AHCI_REFUSED);
@@ -1590,7 +1590,7 @@ ahci_probe(unsigned int bus, unsigned int slot, unsigned int func,
 		return ahci_probe_fail(st);
 	}
 
-	printf("ahci: DMA: ct at 0x%08lX, data at 0x%08lX — the addresses\n\t       the CONTROLLER is programmed with, not where the memory is\n",
+	printf("ahci: DMA: ct at 0x%08lX, data at 0x%08lX — the addresses\n\t       the controller is programmed with, not where the memory is\n",
 	       (unsigned long) st->ct_dma,
 	       (unsigned long) st->data_dma);
 
@@ -1633,6 +1633,7 @@ ahci_probe(unsigned int bus, unsigned int slot, unsigned int func,
 	 */
 	for (i = 0; i < st->n_ports; ) {
 		if (ahci_identify(st, i) < 0) {
+			/* not judged here (#839): IDENTIFY DEVICE is ATA's command */
 			printf("ahci: port %d: no answer to IDENTIFY DEVICE -- "
 			       "not a disk, not used (#921)\n",
 			       st->ports[i].hba_port);

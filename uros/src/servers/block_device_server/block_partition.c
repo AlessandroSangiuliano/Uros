@@ -230,7 +230,7 @@ blk_read_mbr(struct blk_controller *ctrl, int disk_idx,
 		       prefix, disk_idx, mbr->signature);
 		if (n_partitions >= MAX_PARTITIONS) {
 			printf("blk: the partition table is full at %d — %s "
-			       "disk %d is NOT being published\n",
+			       "disk %d is not being published\n",
 			       MAX_PARTITIONS, prefix, disk_idx);
 			vm_deallocate(mach_task_self(), buf, buf_size);
 			return 0;
@@ -288,7 +288,7 @@ blk_read_mbr(struct blk_controller *ctrl, int disk_idx,
 
 			if (why != NULL) {
 				printf("blk: %s disk %d partition %d (start %u, "
-				       "size %u) is NOT being published: %s "
+				       "size %u) is not being published: %s "
 				       "(#711)\n", prefix, disk_idx, i + 1,
 				       p->relsect, p->numsect, why);
 				continue;
@@ -303,7 +303,7 @@ blk_read_mbr(struct blk_controller *ctrl, int disk_idx,
 			 */
 			printf("blk: the partition table is full at %d — "
 			       "%s disk %d partition %d and any after it are "
-			       "NOT being published\n",
+			       "not being published\n",
 			       MAX_PARTITIONS, prefix, disk_idx, i + 1);
 			break;
 		}

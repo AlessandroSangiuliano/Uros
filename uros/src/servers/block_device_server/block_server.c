@@ -159,7 +159,7 @@ hal_device_added(mach_port_t driver_port,
 		 */
 		if (!claim_device_for_driver(bus, slot, func, class_rev,
 					     &claimed_cap_id)) {
-			printf("blk: %u:%u.%u NOT claimed — %s will not probe "
+			printf("blk: %u:%u.%u not claimed — %s will not probe "
 			       "it\n", bus, slot, func, ops->name);
 			break;
 		}
@@ -606,9 +606,10 @@ pci_probe_module(const struct block_driver_ops *ops,
 					       &kva, &dma, &probe_region);
 			if (akr == KERN_SUCCESS) {
 				printf("blk: gave %u:%u.%u back (cap_revoke "
-				       "kr=%d) and STILL got a DMA buffer for "
-				       "it — the revocation did not reach the "
-				       "kernel\n", bus, slot, func, (int)rkr);
+				       "kr=%d) and still got a DMA buffer for "
+				       "it — WRONG, the revocation did not "
+				       "reach the kernel\n", bus, slot, func,
+				       (int)rkr);
 				(void) device_dma_free(master_device, bdf,
 						       kva, 4096);
 			} else {
