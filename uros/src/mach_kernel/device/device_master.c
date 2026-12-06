@@ -3546,9 +3546,6 @@ ds_master_device_mmio_unmap(
 			   trunc_page((vm_offset_t)uva),
 			   round_page((vm_offset_t)uva + size),
 			   FALSE);
-	if (kr == KERN_SUCCESS)
-		mmio_records_cut(task->map, trunc_page((vm_offset_t)uva),
-				 round_page((vm_offset_t)uva + size));
 	task_deallocate(task);
 	return kr;
 }

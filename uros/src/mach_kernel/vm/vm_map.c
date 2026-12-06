@@ -3285,6 +3285,17 @@ vm_map_remove(
 	result = vm_map_delete(map, start, end, flags);
 	vm_map_unlock(map);
 
+	/*
+	 * #1101: a range a task mapped of a claimed device's memory is a
+	 * record of device_master.c's as well, and the framebuffer console's
+	 * hand-over counts those records: told here of every range removed --
+	 * vm_deallocate(), device_mmio_unmap(), a piece of either -- once the
+	 * map is unlocked, so that a mapping that ended so gives its record up
+	 * and the screen goes back to the console with the last one.
+	 */
+	if (map->mmio_records != 0)
+		device_mmio_range_removed(map, start, end);
+
 	return(result);
 }
 
@@ -5615,6 +5626,11 @@ RestartCopy:
 
 	vm_map_unlock(src_map);
 
+	/* #1101: an out-of-line send that deallocates, as vm_map_remove() */
+	if (src_destroy && src_map->mmio_records != 0)
+		device_mmio_range_removed(src_map, trunc_page(src_addr),
+					  src_end);
+
 	*copy_result = copy;
 	return(KERN_SUCCESS);
 
@@ -5755,6 +5771,7 @@ vm_map_copyin_page_list(
     vm_prot_t			prot;
     boolean_t			wired;
     boolean_t			no_zero_fill;
+    boolean_t			destroyed = FALSE;	/* #1101 */
 
     prot = (options & VM_MAP_COPYIN_OPT_VM_PROT);
     no_zero_fill = (options & VM_MAP_COPYIN_OPT_NO_ZERO_FILL);
@@ -6296,6 +6313,7 @@ retry:
 	if (options & VM_MAP_COPYIN_OPT_SRC_DESTROY) {
 	    (void) vm_map_delete(src_map, src_start,
 				 src_end, VM_MAP_NO_FLAGS);
+	    destroyed = TRUE;		/* #1101: said once unlocked */
 	}
     } else {
         /*
@@ -6321,6 +6339,11 @@ retry:
     }
 
     vm_map_unlock(src_map);
+
+    /* #1101: the source destroyed here, as vm_map_remove() -- one left to
+     * the continuation goes through vm_map_remove() itself */
+    if (destroyed && src_map->mmio_records != 0)
+	device_mmio_range_removed(src_map, src_start, src_end);
 
     *copy_result = copy;
     return(result);
