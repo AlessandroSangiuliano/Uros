@@ -35,7 +35,11 @@
  *       that says so, at which fbcons-readback.py --freeze finds VT 3
  *       scrolled back -- "vt3 row 25" on the screen, "vt3 row 80" off it.  A
  *       worker that made the switch first scrolled VT 2 and left VT 3 live.
- *       VT 1 put back after, as [6] does.
+ *       VT 1 put back after, as [6] does;
+ *   [8] text_sync answers once what was sent before it is drawn (#1100):
+ *       gpu_server's count of the chunks its worker took, asked before and
+ *       after SYNC_CHUNKS chunks on VT 3, on the screen, and a text_sync --
+ *       the count moved by SYNC_CHUNKS at least, or the answer came first.
  *
  * The last of gpu.conf, so that its last line ends the run.
  */
@@ -47,6 +51,7 @@
 #include <mach/mach_host.h>		/* processor_set_*(): [4] */
 #include <mach/task_name.h>		/* URMACH_TASK_NAME_MAX */
 #include <mach/thread_switch.h>		/* SWITCH_OPTION_WAIT */
+#include <mach/gpu_stats.h>		/* [8]: struct gpu_stats */
 #include <mach_init.h>			/* name_server_port */
 #include <servers/netname.h>
 #include <stdio.h>
@@ -59,12 +64,13 @@
 #include "hal_server.h"			/* struct hal_device_info, HAL_DRIVER_* */
 #include <gpu/gpu_types.h>		/* struct gpu_device_info, the cap's */
 
-#define ARMS		7
+#define ARMS		8
 #define ONCE_MS		1000	/* [6]: the drain's time to draw once_line */
 #define ONCE_SHOW_MS	1000	/* [6]: the log's surface on the screen */
 #define VT3_LINES	80	/* [7]: more than a screen, so that VT 3 has rows to go back to */
 #define VT3_CHUNKS	3	/* [7]: with the scroll and the switch, a port queue's 5 */
 #define SCROLL_ROWS	12	/* [7]: as Shift+PgUp scrolls, CONSOLE_SCROLL_STEP */
+#define SYNC_CHUNKS	3	/* [8]: with text_sync, a port queue's 4 of 5 */
 #define WAIT_MS		10000
 #define STEP_MS		100
 
@@ -398,6 +404,70 @@ main(int argc, char **argv)
 			       "scroll and the switches: 0x%x -- WRONG\n", kr);
 		(void)thread_switch(MACH_PORT_NULL, SWITCH_OPTION_WAIT,
 				    ONCE_SHOW_MS);
+		gpu_console_set_active_surface(1);
+		(void)gpu_text_sync(gpu, (char *)&tok, sizeof(tok));
+	}
+
+	/*
+	 * [8] #1100.  Each chunk scrolls the surface on the screen, so that the
+	 * worker draws every row for each: a few milliseconds of its time,
+	 * where the chunks, text_sync and query_stats are a few microseconds of
+	 * the dispatch thread's.  A text_sync answered at once is back with the
+	 * worker on its first chunk, and the count short.  query_stats wants a
+	 * DEV_ADMIN token.
+	 */
+	{
+		struct uros_cap		adm;
+		struct gpu_stats	st;
+		char			blob[GPU_STATS_BLOB_MAX];
+		mach_msg_type_number_t	bl;
+		unsigned long long	before = 0, after = 0;
+		char			big[1024];
+		size_t			used;
+		unsigned int		c, k;
+
+		memset(&adm, 0, sizeof(adm));
+		kr = cap_request(GPU_CAP_RESOURCE_TYPE, 0, GPU_CAP_DEV_ADMIN, 0,
+				 &adm);
+		gpu_console_set_active_surface(3);
+		if (kr == KERN_SUCCESS)
+			kr = gpu_text_sync(gpu, (char *)&tok, sizeof(tok));
+		bl = sizeof(blob);
+		if (kr == KERN_SUCCESS)
+			kr = gpu_query_stats(gpu, (char *)&adm, sizeof(adm),
+					     blob, &bl);
+		if (kr == KERN_SUCCESS && bl >= sizeof(st)) {
+			memcpy(&st, blob, sizeof(st));
+			before = st.text_render_chunks_processed;
+		}
+		for (c = 0; kr == KERN_SUCCESS && c < SYNC_CHUNKS; c++) {
+			for (used = 0, k = 0; k < 30; k++)
+				used += (size_t)snprintf(big + used,
+							 sizeof(big) - used,
+							 "vt3 sync %u.%02u\n",
+							 c, k);
+			gpu_console_puts_surface(3, big, used);
+		}
+		if (kr == KERN_SUCCESS)
+			kr = gpu_text_sync(gpu, (char *)&tok, sizeof(tok));
+		bl = sizeof(blob);
+		if (kr == KERN_SUCCESS)
+			kr = gpu_query_stats(gpu, (char *)&adm, sizeof(adm),
+					     blob, &bl);
+		if (kr == KERN_SUCCESS && bl >= sizeof(st)) {
+			memcpy(&st, blob, sizeof(st));
+			after = st.text_render_chunks_processed;
+		}
+		if (kr == KERN_SUCCESS && after - before >= SYNC_CHUNKS) {
+			printf("gpu_test: [8] %u chunks on VT 3, on the screen, "
+			       "and text_sync answered once gpu_server's worker "
+			       "had taken them: its count moved by %llu "
+			       "(#1100)\n", SYNC_CHUNKS, after - before);
+			passed++;
+		} else
+			printf("gpu_test: [8] %u chunks on VT 3 and text_sync: "
+			       "gpu_server's count of chunks taken moved by %llu, "
+			       "0x%x -- WRONG\n", SYNC_CHUNKS, after - before, kr);
 		gpu_console_set_active_surface(1);
 		(void)gpu_text_sync(gpu, (char *)&tok, sizeof(tok));
 	}
