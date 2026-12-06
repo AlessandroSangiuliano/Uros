@@ -24,10 +24,10 @@
  *       every routine's check passed before #204;
  *   [6] a line printed once is on the log's surface once (#1103): printed,
  *       given ONCE_MS to be drawn, text_sync answered, then the log's surface
- *       on the screen and the line that says so, at which
- *       scripts/fbcons-readback.py --freeze stops the machine to count the
- *       rows once_line is on -- one, not two, and not none.  VT 1 is put back
- *       ONCE_SHOW_MS later, so that the screen ends as [3] and [4] left it.
+ *       on the screen and the line that says so, a moment after which
+ *       scripts/fbcons-readback.py counts the rows once_line is on -- one, not
+ *       two, and not none.  VT 1 is put back ONCE_SHOW_MS later, so that the
+ *       screen ends as [3] and [4] left it.
  *
  * The last of gpu.conf, so that its last line ends the run.
  */
