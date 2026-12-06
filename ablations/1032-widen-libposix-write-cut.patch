@@ -18,7 +18,7 @@ index ca7d76bf..e5fbce9a 100755
      # reader's own count, of the writer's 200 lines, and end of file once the
      # writer and the shell have both let the write end go.
 diff --git a/uros/src/servers/char_server/modules/uart.c b/uros/src/servers/char_server/modules/uart.c
-index 388eeed2..d347ea94 100644
+index bcf44f39..ce713726 100644
 --- a/uros/src/servers/char_server/modules/uart.c
 +++ b/uros/src/servers/char_server/modules/uart.c
 @@ -1117,17 +1117,45 @@ uart_tx_unlock(struct uart_priv *p)
@@ -68,7 +68,7 @@ index 388eeed2..d347ea94 100644
  		    && !uart_tx_wait_ring(p)) {
  			/*
 diff --git a/uros/src/tests/fork_tty_test/fork_tty_test.c b/uros/src/tests/fork_tty_test/fork_tty_test.c
-index e1fe5371..8277cce8 100644
+index 55a46cfe..6828328c 100644
 --- a/uros/src/tests/fork_tty_test/fork_tty_test.c
 +++ b/uros/src/tests/fork_tty_test/fork_tty_test.c
 @@ -30,6 +30,7 @@
@@ -79,11 +79,12 @@ index e1fe5371..8277cce8 100644
  #include <sys/wait.h>
  #include <time.h>
  #include <unistd.h>
-@@ -143,7 +144,41 @@ main(void)
+@@ -143,8 +144,42 @@ main(void)
  		       "terminal fd %d it inherited was answered errno %d, where "
  		       "it must take the whole line (#948)\n", fd, s);
  	}
--	printf("fork_tty_test: %d of 1 arms passed\n", passed);
+-	printf("fork_tty_test: %d of 1 arms passed%s\n", passed,
+-	       passed == 1 ? "" : " -- WRONG");
 +	/*
 +	 * [w] WRITE CUT SHORT (#1032), and only under the widen that adds it:
 +	 * uart.so takes the first write up to the end of its first line and none
@@ -118,7 +119,8 @@ index e1fe5371..8277cce8 100644
 +			       (unsigned)(sizeof w1 - 1), (unsigned)k, (int)r2, e2);
 +		}
 +	}
-+	printf("fork_tty_test: %d of 2 arms passed\n", passed);
++	printf("fork_tty_test: %d of 2 arms passed%s\n", passed,
++	       passed == 2 ? "" : " -- WRONG");
  	(void)close(fd);
  	return 0;
  }
