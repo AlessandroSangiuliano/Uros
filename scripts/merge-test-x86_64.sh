@@ -129,7 +129,7 @@ LOST=0 UNSEEN=0 LOST_WHERE=""
 #             or NOT SEEN WHOLE where the kernel's log lost bytes on the way to
 #             the wire, which every judge that asks for the first takes too,
 #             said in the note and counted apart (#1018)
-#   fb        the harness's verdict, and fb_test's six arms passed with the
+#   fb        the harness's verdict, and fb_test's eight arms passed with the
 #             console's two lines, the framebuffer handed to the task and
 #             taken back -- what "harness" would pass a boot whose fb_test
 #             said NOT ASKED, since no WRONG says so (#499)
@@ -767,10 +767,10 @@ judge() {	# entry verdict log-of-the-harness full-log accelerator -smp
 		grep -aqE "gpu_server: display: [a-z0-9_]+@[0-9a-f]{2}:[0-9a-f]{2}\\.[0-7]'s session again, the driver started again" "$f" &&
 		NOTE='gpu_test: 5 of 5 arms passed' ;;
 	fb) harness_ended "$h" &&
-		grep -aq 'fb_test: 6 of 6 arms passed' "$f" &&
+		grep -aq 'fb_test: 8 of 8 arms passed' "$f" &&
 		grep -aq 'console: the framebuffer is handed to task' "$f" &&
 		grep -aq "console: the framebuffer is this kernel's again" "$f" &&
-		NOTE='fb_test: 6 of 6 arms passed' ;;
+		NOTE='fb_test: 8 of 8 arms passed' ;;
 	# #765: the char build -- char_server in the bundle.  Its three lines are
 	# asked for because nothing else does: a bundle without char_server
 	# passes "harness", and run-x86_64.sh's pair for char_test opens only on
