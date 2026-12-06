@@ -344,9 +344,24 @@ typedef struct vm_map {
 	boolean_t		wiring_required;/* All memory wired? */
 	boolean_t		no_zero_fill;	/* No zero fill absent pages */
 	unsigned int		timestamp;	/* Version number */
+	unsigned int		mmio_records;	/* #1101: device_master.c's
+						   records of claimed device
+						   memory mapped here, written
+						   under its device_table_lock */
 } *vm_map_t;
 
 #define		VM_MAP_NULL	((vm_map_t) 0)
+
+/*
+ * #1101: told of a range the VM removed from a map that holds records of
+ * claimed device memory, with no lock held -- device/device_master.c, which
+ * keeps those records and the framebuffer console's hand-over with them.  A
+ * map whose mmio_records is zero, the kernel's among them, is not told.
+ */
+extern void	device_mmio_range_removed(
+			vm_map_t	map,
+			vm_offset_t	start,
+			vm_offset_t	end);
 
 #define vm_map_to_entry(map)	((struct vm_map_entry *) &(map)->hdr.links)
 #define vm_map_first_entry(map)	((map)->hdr.links.next)
