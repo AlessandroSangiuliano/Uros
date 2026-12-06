@@ -408,10 +408,10 @@ if [ $PLAN = 1 ]; then
 		read_from="what fbcons-readback.py printed"
 	elif [ ${#SCRIPT[@]} -gt 0 ]; then
 		echo "ablate: plan: ${SCRIPT[0]} is run, given: ${SCRIPT[*]:1}"
-		read_from="what ${SCRIPT[0]} printed, or of the log of a boot it made"
+		read_from="what ${SCRIPT[0]} printed, or of the log of a boot it made,"
 	else
 		echo "ablate: plan: run-x86_64.sh is given: ${RUN[*]}"
-		read_from="the log, or of what run-x86_64.sh printed"
+		read_from="the log, or of what run-x86_64.sh printed,"
 	fi
 	while IFS= read -r e; do
 		echo "ablate: plan: caught if a line of $read_from matches: $e"
