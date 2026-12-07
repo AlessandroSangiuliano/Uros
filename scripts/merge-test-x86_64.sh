@@ -50,7 +50,8 @@
 #   -P  only ask whether every patch of ablations/ still applies to this tree,
 #       whether the sweep of every patch plans (#975), and whether every
 #       self-test's string says a failure in the words run-x86_64.sh reads
-#       (#839), and say so: 0 if all three, 1 if not (#769).  A whole run asks
+#       (#839) and every summary says WRONG when an arm asked did not pass
+#       (#1106), and say so: 0 if all three, 1 if not (#769).  A whole run asks
 #       them too
 #   -C  only say how many boots a run makes at -s, an accelerator, of the
 #       entries -e names or of all, and boot none: 2 if two lines would write
@@ -551,7 +552,11 @@ words_kept() {
 	out=$(python3 "$HERE/scripts/self-test-words.py" 2>&1)
 	rc=$?
 	case $rc in
-	0)	WORDS_SAID=$(sed -n 's/^self-test-words: \(every string .*\)$/merge-test: self-tests: \1/p' <<< "$out")
+	0)	# #1106's review: the line of success names both rules and how many
+		# summaries it read.  A script that lost #1106's rule, or found no
+		# summary to read, answered nothing a merge can stand on, and is
+		# said not to have answered.
+		WORDS_SAID=$(sed -n 's/^self-test-words: \(every string .* (#839), and the [1-9][0-9]* summary line(s) of [1-9][0-9]* file(s) say WRONG .* (#1106)\)$/merge-test: self-tests: \1/p' <<< "$out")
 		[ -n "$WORDS_SAID" ] && return 0 ;;
 	1)	n=$(sed -n 's/^self-test-words: \([0-9]*\) string(s) say .*$/\1/p' <<< "$out")
 		s=$(sed -n 's/^self-test-words: \([0-9]*\) summary line(s) .*$/\1/p' <<< "$out")

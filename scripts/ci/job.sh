@@ -1091,8 +1091,15 @@ rm -f "$words"
 stopped_before "asking whether every self-test's string keeps its words"
 WORDS_BAD=$(grep -v '^self-test-words: ' <<< "$WORDS_OUT" | grep -c . || true)
 case $WORDS_RC in
-0)	echo "job: self-tests: every string keeps the words run-x86_64.sh reads (scripts/self-test-words.py)"
-	echo "words:    every self-test's string keeps the rule" >> "$OUT/job.txt" ;;
+0)	# #1106's review: both rules and the summaries read, or no answer -- a
+	# script that lost #1106's rule, or read no summary, says the same 0.
+	WORDS_LINE=$(sed -n 's/^self-test-words: \(every string .* (#839), and the [1-9][0-9]* summary line(s) of [1-9][0-9]* file(s) say WRONG .* (#1106)\)$/\1/p' <<< "$WORDS_OUT")
+	if [ -z "$WORDS_LINE" ]; then
+		printf '%s\n' "$WORDS_OUT" | tail -n 20 >&2
+		die 3 "scripts/self-test-words.py answered 0 without both rules and the summaries it read (#839, #1106)"
+	fi
+	echo "job: self-tests: $WORDS_LINE (scripts/self-test-words.py)"
+	echo "words:    $WORDS_LINE" >> "$OUT/job.txt" ;;
 1)	if [ "$WORDS_BAD" -eq 0 ]; then
 		printf '%s\n' "$WORDS_OUT" | tail -n 20 >&2
 		die 3 "scripts/self-test-words.py failed (status 1) without naming a string"
