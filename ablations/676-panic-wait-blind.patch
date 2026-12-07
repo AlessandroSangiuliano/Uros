@@ -6,10 +6,10 @@ Run: --entry 44 300 -smp 4
 Expect: qemu-system-x86_64: terminating on signal 15
 
 diff --git a/scripts/run-x86_64.sh b/scripts/run-x86_64.sh
-index 6be96f43..3b5384a5 100755
+index c4ccdb31b..09df86255 100755
 --- a/scripts/run-x86_64.sh
 +++ b/scripts/run-x86_64.sh
-@@ -1665,7 +1665,6 @@ while kill -0 "$QPID" 2>/dev/null; do
+@@ -2401,7 +2401,6 @@ while kill -0 "$QPID" 2>/dev/null; do
  			_PANIC_WAITED=0
  			while [ "$_PANIC_STILL" -lt 3 ] && [ "$_PANIC_WAITED" -lt 60 ] &&
  			      kill -0 "$QPID" 2>/dev/null; do
@@ -17,11 +17,11 @@ index 6be96f43..3b5384a5 100755
  				waited_line _PANIC_NOW stat -c %s "$LOG"
  				if [ "$_PANIC_NOW" = "$_PANIC_SIZE" ]; then
  					_PANIC_STILL=$((_PANIC_STILL + 1))
-@@ -1676,7 +1675,6 @@ while kill -0 "$QPID" 2>/dev/null; do
+@@ -2412,7 +2411,6 @@ while kill -0 "$QPID" 2>/dev/null; do
  				waited sleep 1
  				_PANIC_WAITED=$((_PANIC_WAITED + 1))
  			done
 -			waited grep -aqE "$RESTART_RE" "$LOG" && continue
+ 			RUN_END="its death (PANIC_RE)"
  		else
  			waited sleep 1
- 		fi
