@@ -4,7 +4,8 @@ Takes out: the two stores that keep rcx and r11 -- SYSCALL's copies of rip and r
 Accel: tcg,kvm
 Run: --entry 14 1200 -smp 1
 Expect: quiet_census: returns to ring 3 through a thread's frame: 0 by SYSRET, [0-9]+ by iretq; [1-9][0-9]* were system calls that slept -- WRONG, none of them left by SYSRET \(#771\)
-Note: the census prints as the machine goes idle, so the line comes once the bundle has run; a report before any call has slept says "none yet", which is neither caught nor passed.
+Expect: quiet_census: returns to ring 3 through a thread's frame: [0-9] by SYSRET, [0-9]+ by iretq; [0-9]{3,} were system calls that slept
+Note: the census prints as the machine goes idle, so the line comes once the bundle has run; a report before any call has slept says "none yet", which is neither caught nor passed.  The census's verdict says WRONG only with no SYSRET at all, and since #738 its first report comes thousands of system calls in (#1115): one stray SYSRET before it, and the verdict read "SYSRET taken" under TCG on 06/12.  The second Expect reads the counts: a handful of returns by SYSRET against hundreds of slept calls, which a tree without this patch never shows (it reads about as many returns by SYSRET as slept calls).
 
 diff --git a/uros/src/mach_kernel/x86_64/syscall/entry.S b/uros/src/mach_kernel/x86_64/syscall/entry.S
 --- a/uros/src/mach_kernel/x86_64/syscall/entry.S
