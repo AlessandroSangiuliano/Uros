@@ -4,6 +4,8 @@ Takes out: the sections of an ELF64 image, so that exec_server finds no capabili
 Accel: tcg,kvm
 Run: --entry 14 300 -smp 4
 Expect: exec: /hello_exec -> TASK_CAP_PORT=0x[0-9a-f]+ \(manifest 60 bytes, default\)
+Expect: FAILED: 'hal: "/" is served: the disk.s pools are read' appeared and 'hal: misc/host_bridge_one_too_long
+Note: Since #743 musl_test's exec of /hello_exec gets no TASK_CAP_PORT before any manifest is read, its caller having none to derive one from, so the first Expect is no longer printed.  The HAL reads the modules on the disk by their sections as well: with none, it never says that misc/host_bridge_one_too_long declares nothing, and the harness's pair for that line fails -- the second Expect (the sweep of 06/12; #985).
 
 diff --git a/uros/src/lib/libelf/libelf.c b/uros/src/lib/libelf/libelf.c
 --- a/uros/src/lib/libelf/libelf.c

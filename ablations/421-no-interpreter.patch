@@ -3,7 +3,8 @@ Issue: #414
 Takes out: PT_INTERP on an ELF64 image, so that a dynamic program starts at its own entry with nothing relocated
 Accel: tcg,kvm
 Run: --entry 14 300 -smp 4
-Expect: musl_test: \[16\] WRONG -- /hello_dyn_world ended with status 0x9
+Expect: musl_test: \[16\] WRONG -- /hello_dyn_world ended with status 0x(9|7f00)
+Note: With no interpreter loaded the dynamic program now ends with status 0x7f00, 127, where it was killed, 0x9: the Expect takes both (the sweep of 06/12; #985).
 
 diff --git a/uros/src/lib/libelf/libelf.c b/uros/src/lib/libelf/libelf.c
 --- a/uros/src/lib/libelf/libelf.c
