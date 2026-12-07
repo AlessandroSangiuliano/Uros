@@ -3,7 +3,9 @@ Issue: #1108
 Over: 1108-widen-gpu-server-before-the-hal.patch
 Takes out: the wait on the HAL's check-in -- gpu_server looks for the HAL's name two hundred times, a depressed yield between, as it did before #1108's fix, and gives up: it names no display, bootfb takes the screen from the console, and nothing draws on it again
 Run: --entry 14 600 -smp 4
+Accel: kvm
 Expect: FAILED: bootfb drove the display and gpu_server, in the bundle, had
+Note: under KVM only.  Under TCG a depressed yield gives the processor to the boot's other threads for long enough that two hundred of them outlast the HAL's start even when gpu_server starts first: in the giro of prova-unione-1108c (07/12, omen) the ablated arm found the HAL in both TCG boots and was caught in both KVM boots, where the yields cost nothing, as in the 8 boots of the merge test that found the defect, all under KVM.
 
 diff --git a/uros/src/servers/gpu_server/main.c b/uros/src/servers/gpu_server/main.c
 index 0f82952da..8581ed722 100644
