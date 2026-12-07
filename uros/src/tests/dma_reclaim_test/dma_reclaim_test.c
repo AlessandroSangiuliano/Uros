@@ -703,8 +703,8 @@ a_claim_takes_its_grants(void)
  * notification, which comes at once for a port already dead (sync, as
  * cap_server's watches ask it, #983).  A holder that never comes, or never
  * dies, leaves this waiting, and run-x86_64.sh, which pairs this program's
- * start with its count, says it never answered; a wait that cannot be made
- * says WRONG here.
+ * start -- said before this is called -- with its count, says it never
+ * answered; a wait that cannot be made says WRONG here.
  */
 static int
 wait_for_the_holder_to_go(mach_port_t *keep)
@@ -983,19 +983,29 @@ main(int argc, char **argv)
 
 	printf("\n=== DMA reclaim (#513): the task that comes after ===\n");
 
-	if (!wait_for_the_holder_to_go(&from_holder)) {
-		printf("dma_reclaim: WRONG — nothing measured: the holder could "
-		       "not be waited for (#1110)\n");
-		printf("dma_reclaim: 0 of 5 arms passed -- WRONG\n");
-		die();
-	}
 	/*
 	 * ⚠️ `started' and `N of M arms passed' are what run-x86_64.sh pairs to
 	 * decide this program answered at all.  🔑 Only the CHECKER says them:
 	 * the holder has no arms, and a `started' with nothing to finish it would
 	 * make every boot look like a run that ended early.
+	 *
+	 * 🔴 SAID BEFORE THE WAITS, NOT AFTER THEM.  The holder's name and its
+	 * death are facts, waited for until they come, with no bound of their own
+	 * (#1110); this pair is their bound.  A checker still waiting when the run
+	 * ends started and never answered, and run-x86_64.sh fails the boot for
+	 * it.  Said after the waits, as it was, a holder that never died -- the
+	 * class this program exists for -- left no line at all, and the boot
+	 * passed (#1106's review).
 	 */
 	printf("dma_reclaim: started\n");
+
+	if (!wait_for_the_holder_to_go(&from_holder)) {
+		printf("dma_reclaim: WRONG — nothing measured: the holder could "
+		       "not be waited for (#1110)\n");
+		/* All eight arms, none of them asked: each a failure. */
+		printf("dma_reclaim: 0 of 8 arms passed -- WRONG\n");
+		die();
+	}
 
 	/*
 	 * 🔴 THE ARM, AND IT USED TO BE THE WRONG HALF OF IT (#530).
