@@ -1233,6 +1233,30 @@ if grep -aq "$MI_ENTRY" "$LOG" && ! grep -aq 'state_test:' "$LOG"; then
 	exit 1
 fi
 
+# #1108: where gpu_server ran and bootfb drove the display, gpu_server's session
+# on it.  bootfb takes the screen from the console when it starts, and after
+# that only gpu_server draws on it: a gpu_server that named no display leaves
+# bootfb's first line on the screen for the rest of the boot.  In the merge
+# test of #1108's union (06/12, run 47682576913), gpu_server stopped asking for
+# the HAL before it had checked in, in 8 boots under KVM at four and six
+# processors (#696).  Only entry 14's judge asked for the session, and the
+# harness saw those boots only because gpu_server's text came back through the
+# log with an exception's line in it.  Asked of those 8 logs, this check
+# fails all of them; the 18 others of the run that were kept have the session,
+# 17 of them stopped by the job's time limit, the first 7 s into its boot.
+if grep -aq '=== gpu_server (skeleton' "$LOG" &&
+   grep -aq 'bootfb@[0-9a-f:.]*: bootfb drives the device' "$LOG" &&
+   ! grep -aq "gpu_server: display: [a-z0-9_]*@[0-9a-f:.]*'s session, [0-9]*x[0-9]*x32" "$LOG"; then
+	echo "  FAILED: bootfb drove the display and gpu_server, in the bundle, had"
+	echo "          no session on it, so nothing drew on the screen after bootfb"
+	echo "          took it from the console (#1108).  What gpu_server said:"
+	grep -a '^gpu_server: \(HAL\|the HAL\|display: \|device [0-9]* attached\|module \)' "$LOG" |
+		head -n 3 | cut -c1-200 | sed 's/^/            /'
+	missing_line_context
+	echo "  log: ${RAWLOG:-$LOG}"
+	exit 1
+fi
+
 if [ "$NBAD" -gt 0 ]; then
 	echo "  FAILED: $NBAD unexplained:"
 	printf '%s\n' "$BAD" | sed 's/^/    /'
