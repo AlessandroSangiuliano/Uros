@@ -11,10 +11,10 @@ Script: 1
 Expect: FAILED: 'klog flood: done' appeared and
 
 diff --git a/uros/src/servers/char_server/klog_forward.c b/uros/src/servers/char_server/klog_forward.c
-index a7783f76..5d44c6fd 100644
+index e9306a865..630143130 100644
 --- a/uros/src/servers/char_server/klog_forward.c
 +++ b/uros/src/servers/char_server/klog_forward.c
-@@ -242,7 +242,6 @@ klog_forward_thread(void *arg)
+@@ -260,7 +260,6 @@ klog_forward_thread(void *arg)
  			 * two is gone, and is counted (#762).
  			 */
  			if (from != cursor) {

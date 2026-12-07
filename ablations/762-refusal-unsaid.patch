@@ -11,10 +11,10 @@ Script: 1
 Expect: FAILED: 'klog: the first write after the flood is refused on purpose' appeared and
 
 diff --git a/uros/src/servers/char_server/klog_forward.c b/uros/src/servers/char_server/klog_forward.c
-index a7783f76..7b0a938f 100644
+index e9306a865..754fb62a6 100644
 --- a/uros/src/servers/char_server/klog_forward.c
 +++ b/uros/src/servers/char_server/klog_forward.c
-@@ -296,8 +296,7 @@ klog_forward_thread(void *arg)
+@@ -314,8 +314,7 @@ klog_forward_thread(void *arg)
  					rc = -1;
  				} else
  					rc = char_core_tty_write_raw(buf, (size_t)whole);
