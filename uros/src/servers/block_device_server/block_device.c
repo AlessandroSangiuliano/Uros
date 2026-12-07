@@ -2457,7 +2457,7 @@ blk_readback_selftest(void)
 	int	i;
 
 	if (n_partitions <= 0) {
-		printf("blk: read-back self-test did not run — no partition "
+		printf("blk: read-back self-test NOT ASKED — no partition "
 		       "was published, so there is nothing to read\n");
 		return;
 	}
@@ -2482,7 +2482,7 @@ blk_readback_one(struct blk_partition *part)
 
 	if (ctrl == NULL || ctrl->ops == NULL
 	    || ctrl->ops->read_sectors == NULL) {
-		printf("blk: read-back self-test did not run — %s's driver "
+		printf("blk: read-back self-test NOT ASKED — %s's driver "
 		       "offers no read_sectors\n", part->name);
 		return;
 	}
