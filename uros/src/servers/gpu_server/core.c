@@ -394,12 +394,25 @@ gpu_core_init(void)
 }
 
 /* ================================================================
- * Text plane (skeleton sink)
+ * Text plane
  *
- * Until #196 ships text_render.c, this just forwards to printf so
- * we can verify clients are landing on us.  Truncated to one line
- * per call to keep the kernel console legible.
+ * What a surface is given -- each chunk text_render.c's worker takes,
+ * or the text itself before the worker is up -- goes to the first
+ * attached device whose module draws text (#196).
  * ================================================================ */
+
+/*
+ * #1108: when no module draws text.  What reaches surface 0 is the kernel's
+ * log, by bootstrap's drain, and on i386 a task's line, by libgpu_console's
+ * mirror: the console has each of them already.  Printed here, as it was, it
+ * went into the log the drain reads and came back, to be printed again behind
+ * one more "text_puts(N): ", for as long as the boot lasted -- some 500 lines
+ * a boot in the 8 boots of #1108's union's merge test where gpu_server had
+ * named no display.  So surface 0's text is dropped, and that is said once.
+ * A VT's text is printed still, a line a call: the line reaches surface 0 by
+ * the drain, and ends there.
+ */
+static int gpu_core_log_drop_said;
 
 void
 gpu_core_text_puts(uint32_t surface, const char *buf, size_t len)
@@ -410,11 +423,11 @@ gpu_core_text_puts(uint32_t surface, const char *buf, size_t len)
 		return;
 
 	/* Route to the first attached device whose module supports
-	 * text_puts.  In 0.1.0 that's the vga module on dev_id 1; in
-	 * 0.2+ a module may decline (text_puts == NULL) in which case
-	 * core falls back to the kernel console so we never lose
-	 * panic / log output.  `surface` selects the virtual text surface
-	 * (#204/#364): 0 = system console, others = on-screen VTs. */
+	 * text_puts: the vga module on i386, the display module on x86-64
+	 * (#970).  A module may decline (text_puts == NULL), and with none
+	 * left the text goes where the comment above the function says.
+	 * `surface` selects the virtual text surface (#204/#364): 0 = system
+	 * console, others = on-screen VTs. */
 	for (i = 1; i < GPU_MAX_DEVICES; i++) {
 		struct gpu_device_entry *dev = gpu_core_dev_lookup(i);
 		if (dev == NULL)
@@ -425,9 +438,17 @@ gpu_core_text_puts(uint32_t surface, const char *buf, size_t len)
 		return;
 	}
 
-	/* No back-end claimed text_puts — write through the bootstrap
-	 * console so log output still reaches the user.  This keeps the
-	 * skeleton observable when the build runs without modules. */
+	if (surface == 0) {
+		if (__atomic_exchange_n(&gpu_core_log_drop_said, 1,
+					__ATOMIC_RELAXED) == 0)
+			printf("gpu_server: no module draws text, so the log's "
+			       "surface is not drawn -- the console has the log "
+			       "(#1108)\n");
+		return;
+	}
+
+	/* A VT's text, with no module to draw it: through the console, so
+	 * that it still reaches the user. */
 	{
 		char line[128];
 		size_t n = (len < sizeof(line) - 1) ? len : sizeof(line) - 1;
