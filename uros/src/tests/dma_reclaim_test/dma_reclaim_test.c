@@ -726,6 +726,8 @@ wait_for_the_holder_to_go(mach_port_t *keep)
 	 * carried it.
 	 */
 	*keep = MACH_PORT_NULL;
+	/* The death's WRONG line reads it whichever step failed first. */
+	memset(&dn, 0, sizeof(dn));
 
 	/*
 	 * Find the holder while it is still alive -- it is waiting for us and
@@ -803,7 +805,6 @@ wait_for_the_holder_to_go(mach_port_t *keep)
 	if (kr == KERN_SUCCESS) {
 		if (MACH_PORT_VALID(previous))
 			(void) mach_port_deallocate(mach_task_self(), previous);
-		memset(&dn, 0, sizeof(dn));
 		kr = mach_msg(&dn.n.not_header, MACH_RCV_MSG, 0, sizeof(dn),
 			      death, MACH_MSG_TIMEOUT_NONE, MACH_PORT_NULL);
 	}
@@ -871,8 +872,11 @@ main(int argc, char **argv)
 		 */
 		if (mach_port_allocate(mach_task_self(),
 				       MACH_PORT_RIGHT_RECEIVE, &holder_port)
-		    != KERN_SUCCESS)
+		    != KERN_SUCCESS) {
+			printf("dma_reclaim: WRONG — no port to register \"%s\" "
+			       "with (#1110)\n", HOLDER_NAME);
 			die();
+		}
 
 		if (urmach_netname_signature(&sig) != KERN_SUCCESS
 		    || netname_check_in(name_server_port, HOLDER_NAME,
