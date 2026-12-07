@@ -1,0 +1,69 @@
+Kind: ablation
+Issue: #1116
+Takes out: ablate.sh's question whether the reference build's cache agrees with the values the preset of the tree tested sets, as before #1116 -- both arms are configured with whatever the cache was given, and a build configured before a change of the preset builds them without it.
+Script: scripts/harness-lifecycle-check.sh
+Script: --only
+Script: refstale
+Expect: lifecycle: refstale stale: .* -- WRONG
+Note: refstale builds nothing and boots nothing: it configures two references from the arm's own preset and asks the arm's own ablate.sh --plan over them, so either accelerator reads the same.  The run of the fixed arm says "lifecycle: 3 PASS, 0 WRONG, 0 NOT ASKED"; in the ablated arm entry 74's 204-empty-token-taken is planned over a reference configured with gpu_server off, and "refstale stale" says WRONG.
+
+diff --git a/scripts/ablate.sh b/scripts/ablate.sh
+index 64e8a008f..44fc1472f 100755
+--- a/scripts/ablate.sh
++++ b/scripts/ablate.sh
+@@ -75,9 +75,8 @@
+ #
+ # Exit status: 0 every ablated boot was caught and every fixed boot passed ·
+ # 1 at least one was not · 2 a patch does not apply, or the command line is
+-# wrong · 3 a tree did not build, the reference build's cache disagrees with
+-# the preset (#1116), or the harness could not run a boot -- which says
+-# nothing about the test · 4 no boot was uncaught or failed, and a fixed
++# wrong · 3 a tree did not build, or the harness could not run a boot -- which
++# says nothing about the test · 4 no boot was uncaught or failed, and a fixed
+ # boot was without its premise, or a boot was not seen whole, the kernel's log
+ # having lost bytes on the way to the wire (#1018): the ablation could not be
+ # asked there.  What
+@@ -397,43 +396,6 @@ else
+ 	ARMS=(ablated)
+ fi
+ 
+-# 🔴 #1116: THE REFERENCE BUILD'S CACHE AGAINST THE PRESET OF THE TREE TESTED.
+-#
+-# Each arm is configured with the options of the reference build's cache
+-# (configure(), below), and a cache keeps what it was given when it was made:
+-# a preset changed since does not reach it.  Once #1108 put gpu_server in the
+-# preset, a build configured before it built both arms without gpu_server,
+-# and entry 74's patches read NOT CAUGHT, the tree never having been asked.
+-# The reference build is there for builds the preset does not make -- ush's
+-# and char's, configured from the preset with options of their own -- so its
+-# options are kept, and what is refused is a cache that disagrees with a value
+-# the preset of $REV sets.  An Option: line of the patches names the value it
+-# wants, and is taken over both.  A boolean is compared as CMake reads one.
+-cmake_bool() {	# VALUE: ON or OFF as CMake reads it, the value itself if not a boolean
+-	case $(printf '%s' "$1" | tr '[:lower:]' '[:upper:]') in
+-	ON|YES|TRUE|Y|1)	echo ON ;;
+-	OFF|NO|FALSE|N|0|'')	echo OFF ;;
+-	*)			printf '%s\n' "$1" ;;
+-	esac
+-}
+-ref_disagrees() {	# the preset's values the reference cache disagrees with, one a line
+-	local cache="$REF/CMakeCache.txt" n v c
+-	[ -r "$cache" ] || return 0	# configure() says so, with its own words
+-	while read -r n v; do
+-		printf '%s\n' "${OPTION[@]}" | grep -q -e "^-D$n=" -e "^-D$n:" && continue
+-		c=$(sed -n "s/^$n:[A-Z]*=//p" "$cache" | head -n 1)
+-		[ "$(cmake_bool "$c")" = "$(cmake_bool "$v")" ] ||
+-			echo "$n is ${c:-unset} in the cache, where the preset says $v"
+-	done < <(git -C "$REPO" show "$REV:uros/cmake/presets/x86_64.cmake" 2>/dev/null |
+-		sed -n 's/^set(\([A-Za-z0-9_]*\) \([^ )]*\) CACHE .*/\1 \2/p')
+-}
+-STALE=$(ref_disagrees)
+-if [ -n "$STALE" ]; then
+-	echo "ablate: the reference build, $REF, was configured otherwise than the preset of $SHORT says (#1116):"
+-	printf '%s\n' "$STALE" | sed 's/^/ablate:   /'
+-	die 3 "configure it again from the preset (cmake -C uros/cmake/presets/x86_64.cmake), or name the value on an Option: line of the patch"
+-fi
+-
+ # Everything a run refuses has been refused by now, before anything is built:
+ # a plan is the run up to here, and what it would do after (#656).
+ if [ $PLAN = 1 ]; then
