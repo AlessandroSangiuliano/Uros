@@ -842,6 +842,20 @@ __assert_wait(
 		      "rest of the chain",
 		      event, __builtin_return_address(0));
 	}
+	/*
+	 * #1114: an idle thread never waits.  It has no thread to give its
+	 * processor to: thread_block() comes back to it with the wait still
+	 * declared, and the next assert_wait() finds that wait.  That was how
+	 * the boot of 938-dma-owner-wants-the-task-port ended in the sweep of
+	 * 06/12, "already asserted event": an RCU callback the idle loop ran,
+	 * dma_slot_retired(), had asked for a mutex another processor held.
+	 * Said here, at the first wait, where the backtrace still shows what
+	 * asked for it.
+	 */
+	if (thread->state & TH_IDLE)
+		panic("assert_wait: processor %d's idle thread declares a wait on "
+		      "%p, and an idle thread must never wait (#1114)",
+		      cpu_number(), event);
 	if (thread->wait_event != NO_EVENT) {
 		panic("assert_wait: already asserted event %p\n",
 			thread->wait_event);
