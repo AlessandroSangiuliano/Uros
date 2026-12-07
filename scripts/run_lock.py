@@ -172,3 +172,26 @@ def dies_with_us():
         if os.getppid() != parent:
             os._exit(1)
     return preexec
+
+
+def make_disk(repo, env, who):
+    """#1120: scripts/make-disk-x86_64.sh run with env, and whether it made
+    the disk; if not, said on stderr as WHO's own step failing.
+
+    The tools that boot a disk of their own ran it with check=True and no
+    handler, so a disk not made ended them in a traceback and Python's exit 1
+    -- which their contracts give to a machine that answered wrongly, and
+    which ablate.sh read as a fixed arm FAILED and an ablated one NOT CAUGHT.
+    The caller returns 2 on False, as ramoops-readback.py has done."""
+    made = subprocess.run([os.path.join(repo, "scripts/make-disk-x86_64.sh")],
+                          env=env, stdout=subprocess.DEVNULL,
+                          stderr=subprocess.PIPE, text=True)
+    if made.returncode == 0:
+        return True
+    # Its own last line says why -- a build without the harness's targets, a
+    # GRUB not where UROS_GRUB_I386_PC says -- and nothing here guesses.
+    last = made.stderr.strip().splitlines()[-1] if made.stderr.strip() else ""
+    print(f"{who}: make-disk-x86_64.sh could not make the disk, exit "
+          f"{made.returncode}" + (f": {last}" if last else ", saying nothing"),
+          file=sys.stderr)
+    return False
