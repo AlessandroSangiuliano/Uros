@@ -56,6 +56,11 @@
 #       entries -e names or of all, and boot none: 2 if two lines would write
 #       one name.  ci/job.sh counts a round from it when it asks a count of
 #       its own, at which lines can be one boot (#1030)
+#   -J KIND HARNESS-OUT LOG [ENTRY [ACCELERATOR [SMP]]]
+#       only judge: KIND's judge over what run-x86_64.sh printed and the boot's
+#       log, as a run judges them after a boot, and boot none; say its result
+#       and note, and exit 0 for "as it should be", 1 for WRONG.
+#       harness-lifecycle-check.sh asks it of logs it makes (#1118)
 # UROS_BUILD_DIR is passed through to run-x86_64.sh, so a build other than the
 # default is tested the same way; its char build, which the entries marked @char
 # boot, is that build's path with -char after it (#765); gpu_server is in the
@@ -87,8 +92,10 @@ STUB="-s"	# every run with the gdb stub: a run cut short is walked before it is 
 LISTS_ONLY=0
 PATCHES_ONLY=0
 COUNT_ONLY=0
-while getopts "a:s:o:e:GLPC" o; do
+JUDGE_KIND=""
+while getopts "a:s:o:e:GLPCJ:" o; do
 	case $o in
+	J) JUDGE_KIND=$OPTARG ;;
 	a) ACC=$OPTARG ;;
 	s) SMP=$OPTARG ;;
 	o) OUT=$OPTARG ;;
@@ -614,25 +621,29 @@ fi
 STOP=""
 BOOT=""
 trap 'STOP=TERM; [ -z "$BOOT" ] || kill -TERM "$BOOT" 2>/dev/null' TERM
-lists_cover || exit 2
-plan_boots "$SMP" "$ONLY"
-if [ ${#CLASH[@]} -gt 0 ]; then
-	printf 'merge-test: %s -- run them at another -s, or give one a last option of its own (#776)\n' "${CLASH[@]}" >&2
-	exit 2
+# #1118: -J boots nothing, and none of a run's checks are its own: it goes on
+# to the judges' functions, below which it judges and exits.
+if [ -z "$JUDGE_KIND" ]; then
+	lists_cover || exit 2
+	plan_boots "$SMP" "$ONLY"
+	if [ ${#CLASH[@]} -gt 0 ]; then
+		printf 'merge-test: %s -- run them at another -s, or give one a last option of its own (#776)\n' "${CLASH[@]}" >&2
+		exit 2
+	fi
+	patches_apply
+	ROTTEN=$?
+	echo "$PATCHES_SAID"
+	[ $ROTTEN -le 1 ] || exit 2
+	sweep_plans
+	UNSWEPT=$?
+	echo "$SWEEP_SAID"
+	[ $UNSWEPT -le 1 ] || exit 2
+	words_kept
+	UNWORDED=$?
+	echo "$WORDS_SAID"
+	[ $UNWORDED -le 1 ] || exit 2
+	mkdir -p "$OUT"
 fi
-patches_apply
-ROTTEN=$?
-echo "$PATCHES_SAID"
-[ $ROTTEN -le 1 ] || exit 2
-sweep_plans
-UNSWEPT=$?
-echo "$SWEEP_SAID"
-[ $UNSWEPT -le 1 ] || exit 2
-words_kept
-UNWORDED=$?
-echo "$WORDS_SAID"
-[ $UNWORDED -le 1 ] || exit 2
-mkdir -p "$OUT"
 
 # #412: the PCID entries' half of judge().  "Not offered" is taken at the
 # kernel's word only where it can be true: under KVM on a host whose own
@@ -1118,6 +1129,24 @@ zone_kept() {
 		grep -aqE '^reset: (writing 0x[0-9a-f]+ to the FADT.s reset register|port 0xcf9, )' "$1" &&
 		! grep -aq 'does NOT read back as ramoops would read it' "$1"
 }
+
+# #1118: -J, one judge over a harness's output and a log, and nothing booted --
+# so that a judge's answer to a boot the harness FAILED can be asked of a log
+# made for it, as harness-lifecycle-check.sh asks run-x86_64.sh's verdict by
+# its --judge.  Here, below every function judge() calls.
+if [ -n "$JUDGE_KIND" ]; then
+	shift $((OPTIND - 1))
+	if [ $# -lt 2 ] || [ ! -r "$1" ] || [ ! -r "$2" ]; then
+		echo "merge-test: -J $JUDGE_KIND asks for the harness's output and the boot's log, both readable" >&2
+		exit 2
+	fi
+	if judge "${3:-0}" "$JUDGE_KIND" "$1" "$2" "${4:-kvm}" "${5:-$SMP}"; then
+		echo "merge-test: -J $JUDGE_KIND -- as it should be${NOTE:+ ($NOTE)}"
+		exit 0
+	fi
+	echo "merge-test: -J $JUDGE_KIND -- WRONG${NOTE:+ ($NOTE)}"
+	exit 1
+fi
 
 # The stub listens on one port, and a qemu already on it would make every run here refuse to start.
 if [ -n "$STUB" ] && ss -ltn 2>/dev/null | grep -q ':1234 '; then
