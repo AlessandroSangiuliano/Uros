@@ -4,10 +4,10 @@ Holds open: the window between a detach's question "was that the function's last
 Premise: msi_race: PASS .* the other side was mid-round for [1-9][0-9]* of them
 
 diff --git a/uros/src/mach_kernel/x86_64/cpu/device_machdep.c b/uros/src/mach_kernel/x86_64/cpu/device_machdep.c
-index 746ddcb2..369988d8 100644
+index 0c6c86ff5..f0188a2bd 100644
 --- a/uros/src/mach_kernel/x86_64/cpu/device_machdep.c
 +++ b/uros/src/mach_kernel/x86_64/cpu/device_machdep.c
-@@ -832,6 +832,8 @@ msi_detach(unsigned int slot, struct pci_msix *gone)
+@@ -980,6 +980,8 @@ msi_detach(unsigned int slot, struct pci_msix *gone)
  				break;
  			}
  
