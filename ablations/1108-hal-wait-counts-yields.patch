@@ -1,0 +1,25 @@
+Kind: ablation
+Issue: #1108
+Over: 1108-widen-gpu-server-before-the-hal.patch
+Takes out: the wait on the HAL's check-in -- gpu_server looks for the HAL's name two hundred times, a depressed yield between, as it did before #1108's fix, and gives up: it names no display, bootfb takes the screen from the console, and nothing draws on it again
+Run: --entry 14 600 -smp 4
+Expect: FAILED: bootfb drove the display and gpu_server, in the bundle, had
+
+diff --git a/uros/src/servers/gpu_server/main.c b/uros/src/servers/gpu_server/main.c
+index 0f82952da..8581ed722 100644
+--- a/uros/src/servers/gpu_server/main.c
++++ b/uros/src/servers/gpu_server/main.c
+@@ -301,7 +301,12 @@ wait_for_hal(void)
+ 		return hal_port;
+ 	printf("gpu_server: the HAL has not checked in yet, so its check-in "
+ 	       "is waited for (#1108)\n");
+-	kr = netname_wait(name_server_port, "hal", &hal_port);
++	for (kr = 0; kr < 200; kr++) {	/* 1108-hal-wait-counts-yields */
++		if (netname_look_up(name_server_port, "", "hal", &hal_port) ==
++		    KERN_SUCCESS)
++			return hal_port;
++		(void)thread_switch(MACH_PORT_NULL, SWITCH_OPTION_DEPRESS, 1);
++	}
+ 	if (kr != KERN_SUCCESS) {
+ 		printf("gpu_server: the HAL's check-in could not be waited for "
+ 		       "(0x%x), so no display device can be named\n", kr);
