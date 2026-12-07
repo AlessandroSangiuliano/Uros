@@ -1,0 +1,21 @@
+Kind: ablation
+Issue: #1106
+Takes out: the WRONG of dl_test's first early way out -- "0 of 4 arms passed" with N and M written in the string and not the same, the branch of scripts/self-test-words.py that reads written counts, which names 23 of the epic's 62 summaries and no other ablation makes it name; the check must name the line
+Script: scripts/self-test-words.py
+Expect: ^uros/src/tests/dl_test/dl_test\.c:[0-9]+: says no WRONG when fewer arms passed than were asked -- dl_test: 0 of 4 arms passed\\n$
+Accel: tcg
+Note: a check of the sources: nothing is booted and no build is read, so one run of each arm is the question, and the accelerator does not enter
+
+diff --git a/uros/src/tests/dl_test/dl_test.c b/uros/src/tests/dl_test/dl_test.c
+index 197e3e98..8ec48fe4 100644
+--- a/uros/src/tests/dl_test/dl_test.c
++++ b/uros/src/tests/dl_test/dl_test.c
+@@ -150,7 +150,7 @@ main(int argc, char **argv)
+ 	if (h == NULL) {
+ 		printf("dl_test: WRONG — dlopen(%s) failed: %s\n",
+ 		       MODULE_PATH, dlerror());
+-		printf("dl_test: 0 of 4 arms passed -- WRONG\n");
++		printf("dl_test: 0 of 4 arms passed\n");
+ 		return 1;
+ 	}
+ 	printf("dl_test: [0] the module mapped and relocated\n");
