@@ -308,6 +308,16 @@ DONE_RE='boot_probe: the 64-bit boot image is running|No bootstrap code loaded w
 # its bundle's end, at a panic or at its budgets, whatever a kernel test
 # printed before; any other takes these as its end as well.
 KERNEL_TEST_DONE_RE='preempt_test: (PASS|WRONG|NOT ASKED)|fpu_stress: halting the machine|fpu_stress: ([0-9]+ of|NOT ASKED)|state_test: ([0-9]+ of|NOT ASKED)|ast_test: (PASS|WRONG|NOT ASKED)'
+# Whether grub.cfg's entry $1 loads /boot/bootstrap -- the copy in this tree,
+# which make-disk-x86_64.sh writes into the image, entries appended only.
+# The live run asks it of the entry it boots, and the verdict of the entry a
+# judged log's conditions name (#1117).
+entry_has_bundle() {
+	[ "$(awk -v want="$1" '
+		/^menuentry/ { n++ }
+		n - 1 == want && $1 == "module2" && $2 == "/boot/bootstrap" { found = 1 }
+		END { print found ? 1 : 0 }' "$REPO/uros/src/mach_kernel/x86_64/boot/grub.cfg")" = 1 ]
+}
 
 # 🔑 A BOOT THAT RESTARTS ITSELF ENDS AT THE RESTART (#373).  With -b the
 # kernel resets the machine after the quiet census, on reset_after='s deadline
@@ -1639,11 +1649,11 @@ fi
 # The terminators -- DONE_RE, KERNEL_TEST_DONE_RE and RESTART_RE -- are
 # defined above verdict(), with what each one is and why: the verdict asks a
 # log it judges for them too (#1117).
-ENTRY_BUNDLE=$(awk -v want="${UROS_X86_64_BOOT_ENTRY:-0}" '
-	/^menuentry/ { n++ }
-	n - 1 == want && $1 == "module2" && $2 == "/boot/bootstrap" { found = 1 }
-	END { print found ? 1 : 0 }' "$REPO/uros/src/mach_kernel/x86_64/boot/grub.cfg")
-[ "$ENTRY_BUNDLE" = 1 ] || DONE_RE="$DONE_RE|$KERNEL_TEST_DONE_RE"
+# The live run's own copy: DONE_RE stays as it is, for the verdict to build
+# a judged log's ends from (#1117).
+RUN_DONE_RE=$DONE_RE
+entry_has_bundle "${UROS_X86_64_BOOT_ENTRY:-0}" ||
+	RUN_DONE_RE="$RUN_DONE_RE|$KERNEL_TEST_DONE_RE"
 
 SECS_IN=${1:-90}
 [ $# -gt 0 ] && shift
@@ -2330,7 +2340,7 @@ while kill -0 "$QPID" 2>/dev/null; do
 	# stopped.  The wait below still lets the backtraces finish.
 	if ! waited grep -aqE "$RESTART_RE" "$LOG" &&
 	   { waited grep -aqE "$PANIC_RE" "$LOG" \
-	     || { waited grep -aqE "$DONE_RE" "$LOG" &&
+	     || { waited grep -aqE "$RUN_DONE_RE" "$LOG" &&
 		  waited expected_reports all_reported; }; }; then
 		# #599: a panic is not over at its first line.  The console's
 		# final copy and every processor's backtrace come after it, at
