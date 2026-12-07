@@ -117,6 +117,12 @@
 #   toolsdisk  the six tools that make a disk of their own exit 2, saying it,
 #              when make-disk-x86_64.sh cannot (#1120): each run with
 #              UROS_GRUB_I386_PC naming no GRUB, and nothing booted
+#   refstale   ablate.sh refuses a reference build whose cache disagrees with
+#              the preset (#1116): two references configured from this tree's
+#              preset, one with gpu_server off, nothing built; entry 74's
+#              204-empty-token-taken planned over the first and refused, 3,
+#              over the other, and 920-log-only-drawn, whose Option: line
+#              turns gpu_server off, planned over it
 #
 # Each line ends PASS or WRONG; a check that could not be posed says NOT
 # ASKED.  The boots are entry 6's, which ends as soon as ring 3 has answered --
@@ -152,7 +158,7 @@ BUILD=${UROS_BUILD_DIR:-$REPO/uros/build-x86_64}
 LOCK=/tmp/uros-x86_64-run.lock
 ENTRY=6
 KVM=()
-ONLY=bystander,signals,lockover,refuse,tools,endstop,orphan,killed,unitstop,mtstop,abstop,jobstop,jobfail,jobnokvm,deafqemu,expectcut,runexpect,klogloss,longline,bundleend,noentry,runend,judgeharness,toolsdisk
+ONLY=bystander,signals,lockover,refuse,tools,endstop,orphan,killed,unitstop,mtstop,abstop,jobstop,jobfail,jobnokvm,deafqemu,expectcut,runexpect,klogloss,longline,bundleend,noentry,runend,judgeharness,toolsdisk,refstale
 OUT=$HOME/uros-tests/lifecycle/$(date +%Y%m%d-%H%M%S)
 
 while [ $# -gt 0 ]; do
@@ -1607,6 +1613,56 @@ if wanted toolsdisk; then
 			say "toolsdisk $t" "a disk make-disk-x86_64.sh could not make: exit $trc, $(grep -m1 -E 'could not|Error|Traceback' "$TD/$t.out" || echo 'nothing said') ($TD/$t.out)" WRONG
 		fi
 	done
+fi
+
+# ── refstale ──────────────────────────────────────────────────────────
+# #1116: ablate.sh configures both arms with the reference build's cached
+# options, and a cache keeps what it was given: once #1108 put gpu_server in
+# the preset, a build configured before it built the arms without gpu_server,
+# and entry 74's patches read NOT CAUGHT, unasked.  Two references are
+# configured here from this tree's preset, nothing built -- one as it is, one
+# with gpu_server off -- and ablate.sh --plan is asked of them:
+#   preset  204-empty-token-taken, entry 74's, over the preset's: planned, 0;
+#   stale   the same over the other: refused before anything is built, 3,
+#           naming OSFMK_BUILD_GPU_SERVER;
+#   option  920-log-only-drawn, whose Option: line turns gpu_server off, over
+#           the other: planned, 0 -- the value it names is taken.
+if wanted refstale; then
+	RS=$OUT/refstale
+	mkdir -p "$RS"
+	(LC_ALL=C cmake -G Ninja -C "$REPO/uros/cmake/presets/x86_64.cmake" \
+		-S "$REPO/uros" -B "$RS/preset-build") > "$RS/preset-cmake.log" 2>&1
+	c1=$?
+	(LC_ALL=C cmake -G Ninja -C "$REPO/uros/cmake/presets/x86_64.cmake" -DOSFMK_BUILD_GPU_SERVER=OFF \
+		-S "$REPO/uros" -B "$RS/stale-build") > "$RS/stale-cmake.log" 2>&1
+	c2=$?
+	if [ $c1 != 0 ] || [ $c2 != 0 ]; then
+		say refstale "the two references could not be configured: cmake $c1 and $c2 ($RS)" "NOT ASKED"
+	else
+		plan() {	# NAME REFERENCE PATCH: ablate.sh --plan, into RS/NAME.out; its status in PRC
+			(cd "$REPO" && UROS_ABLATE_REF_BUILD="$2" scripts/ablate.sh --plan --ab "ablations/$3.patch") \
+				> "$RS/$1.out" 2>&1
+			PRC=$?
+		}
+		plan preset "$RS/preset-build" 204-empty-token-taken
+		if [ $PRC != 0 ]; then
+			say refstale "entry 74's 204-empty-token-taken over the preset's reference was not planned: exit $PRC ($RS/preset.out), so the other could not be asked" "NOT ASKED"
+		else
+			say "refstale preset" "204-empty-token-taken over a reference configured from the preset: planned, 0" PASS
+			plan stale "$RS/stale-build" 204-empty-token-taken
+			if [ $PRC = 3 ] && grep -q 'OSFMK_BUILD_GPU_SERVER is OFF in the cache, where the preset says ON' "$RS/stale.out"; then
+				say "refstale stale" "204-empty-token-taken over a reference configured with gpu_server off: refused, 3, naming OSFMK_BUILD_GPU_SERVER" PASS
+			else
+				say "refstale stale" "204-empty-token-taken over a reference configured with gpu_server off: exit $PRC, $(grep -m1 -E '^ablate: (plan|the reference)' "$RS/stale.out" || echo 'nothing said') ($RS/stale.out)" WRONG
+			fi
+			plan option "$RS/stale-build" 920-log-only-drawn
+			if [ $PRC = 0 ]; then
+				say "refstale option" "920-log-only-drawn, whose Option: line turns gpu_server off, over that reference: planned, 0" PASS
+			else
+				say "refstale option" "920-log-only-drawn, whose Option: line turns gpu_server off, over that reference: exit $PRC ($RS/option.out)" WRONG
+			fi
+		fi
+	fi
 fi
 
 echo "lifecycle: $pass PASS, $wrong WRONG, $unasked NOT ASKED -- $OUT"
