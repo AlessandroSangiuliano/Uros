@@ -3,6 +3,7 @@ Issue: #1110
 Holds open: the holder's death, 30 s after it took the table -- past the 500 waits of 10 ms the checker counted before #1110, so that a checker that counts gives up every time and one that waits on the kernel's dead-name notification waits it out
 Run: --entry 14 600 -smp 1
 Premise: #1110 widen: the holder waits [0-9]+ ms before dying
+Premise: dma_reclaim: [0-9]+ of [0-9]+ arms passed
 
 diff --git a/uros/src/tests/dma_reclaim_test/dma_reclaim_test.c b/uros/src/tests/dma_reclaim_test/dma_reclaim_test.c
 index d87ae22d..bb4aca22 100644
