@@ -1,0 +1,32 @@
+Kind: widen
+Issue: #1114
+Holds open: a callback that waits -- dma_slot_retired() waits a tick for every region it retires, as it waits when the lock kmem_free() asks for is held by another processor, so whichever thread runs the callback waits in it
+Premise: dma_slot_retired: \[widen\] each retired region waits a tick
+Note: at four processors a callback runs after its grace period, in the drain thread, and before #1114 in the idle loop too, whichever drained first; at one processor urmach_call_rcu() runs it at once, in the thread that retired the region, ds_master_device_dma_free()'s caller, with no lock held.
+
+diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
+index 7852d1f9f..2ecf44c3d 100644
+--- a/uros/src/mach_kernel/device/device_master.c
++++ b/uros/src/mach_kernel/device/device_master.c
+@@ -3657,6 +3657,21 @@ dma_slot_retired(struct urmach_rcu_head *h)
+ 	struct dma_region *r = (struct dma_region *)
+ 		((char *)h - __builtin_offsetof(struct dma_region, rcu));
+ 
++	{	/* 1114-widen-retired-region-waits */
++		static int	widen_said;
++
++		if (!widen_said) {
++			widen_said = 1;
++			printf("dma_slot_retired: [widen] each retired region "
++			       "waits a tick before its arrays go back, as a "
++			       "callback whose lock another processor holds "
++			       "waits (#1114)\n");
++		}
++		assert_wait((event_t) &widen_said, FALSE);
++		thread_set_timeout(1);
++		thread_block((void (*)(void)) 0);
++	}
++
+ 	if (r->pa != 0)
+ 		kfree((vm_offset_t)r->pa, r->npages * sizeof(vm_offset_t));
+ 	if (r->ix != 0)
