@@ -87,7 +87,8 @@ static int			 rcu_active;
  *
  * A callback can only become ready when rcu_gp advances, so there is nothing
  * to do until it does.  One unlocked read of a counter answers that, and the
- * idle loop pays a load instead of a lock.
+ * idle loop paid a load instead of a lock.  Since #1114 the idle loop does
+ * not drain at all, and the drain thread asks the same question.
  */
 static unsigned int		 rcu_drained_gp;
 
@@ -398,11 +399,10 @@ rcu_drain_due(void)
 }
 
 /*
- * Who handed callbacks back: the idle loop or the drain thread (#608).  Kept
- * apart because the question #608 asks is whether a machine that never idles
- * still retires its queue, and a total cannot say who retired it.
+ * How many callbacks the drain thread handed back (#608).  It was kept apart
+ * from the idle loop's count; since #1114 the drain thread is the only one
+ * that runs callbacks, and the idle loop's count is gone with its drain.
  */
-unsigned int	urmach_rcu_retired_idle;
 unsigned int	urmach_rcu_retired_thread;
 
 static void
@@ -448,12 +448,6 @@ rcu_drain_into(unsigned int *by)
 	}
 }
 
-void
-urmach_rcu_drain(void)
-{
-	rcu_drain_into(&urmach_rcu_retired_idle);
-}
-
 /*
  * 🔴 THE DRAIN'S OWN THREAD (#608).  urmach_rcu_drain() had one caller, the
  * idle loop, while rcu.h said a writer about to block in a grace period
@@ -469,8 +463,15 @@ urmach_rcu_drain(void)
  * completes one with callbacks queued, and the thread runs what is ready:
  * thread context, which a callback needs, on a busy machine too, within a
  * tick or so of the grace period.  It runs at the timeout thread's priority,
- * above every user thread.  The idle loop still drains as well -- it is
- * free there, and sooner.
+ * above every user thread.
+ *
+ * 🔴 AND IT IS THE ONLY ONE (#1114).  The idle loop drained as well, being
+ * free and sooner, and an idle thread cannot wait: a callback that frees
+ * memory can, for a lock.  dma_slot_retired()'s kfree() went to kmem_free()
+ * and a mutex another processor held, and processor 3's idle thread
+ * panicked, "already asserted event", in the sweep of 06/12.  A retired
+ * claim slot now comes back within a tick of its grace period, and
+ * io_claim_race's wait for one is two seconds (#602).
  *
  * ⚠️ The wait is asserted BEFORE the last look.  A wakeup that arrives
  * after assert_wait() makes thread_block() return; one that arrived before

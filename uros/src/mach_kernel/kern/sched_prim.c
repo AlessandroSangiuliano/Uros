@@ -3772,12 +3772,15 @@ idle_thread_continue(void)
 		urmach_rcu_quiescent_state();
 
 		/*
-		 * And hand back whatever a grace period has released (#566).
-		 * Here because this is thread context on every processor and
-		 * because an idle processor is exactly when there is time:
-		 * a callback frees memory and must not run from the tick.
+		 * 🔴 NOT THE CALLBACKS (#1114).  This loop handed back what a
+		 * grace period had released (#566), as thread context on every
+		 * processor.  But a callback that frees memory can wait for a
+		 * lock, and an idle thread cannot wait: dma_slot_retired()'s
+		 * kfree() went to kmem_free() and a mutex another processor held,
+		 * and the idle thread panicked.  The drain thread runs every
+		 * callback (#608), within a tick of its grace period, and it
+		 * can wait.
 		 */
-		urmach_rcu_drain();
 
 		/*
 		 * And whatever the console has queued and nobody has handed to

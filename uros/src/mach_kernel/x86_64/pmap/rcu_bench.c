@@ -154,7 +154,7 @@ rcu_busy_bench(void)
 {
 	uint64_t	hz = tsc_hz(), t0, ms;
 	uint32_t	want = 0, made = 0, most = 0, waiting = 0, tick, k;
-	unsigned	q0, ri0, rt0, q1, r1, ri1, rt1, after;
+	unsigned	q0, rt0, q1, r1, rt1, after;
 	boolean_t	limit_hit = FALSE, create_failed = FALSE;
 	int		i;
 
@@ -198,7 +198,6 @@ rcu_busy_bench(void)
 	}
 
 	q0 = urmach_rcu_queued;
-	ri0 = urmach_rcu_retired_idle;
 	rt0 = urmach_rcu_retired_thread;
 
 	t0 = rdtsc();
@@ -228,7 +227,6 @@ rcu_busy_bench(void)
 
 	q1 = urmach_rcu_queued;
 	r1 = urmach_rcu_retired;
-	ri1 = urmach_rcu_retired_idle;
 	rt1 = urmach_rcu_retired_thread;
 	waiting = q1 - r1;
 
@@ -240,18 +238,14 @@ rcu_busy_bench(void)
 	printf("rcu_bench: %u spaces created and destroyed in %u ms with "
 	       "every one of %u processors busy\n", (unsigned) made,
 	       (unsigned) ms, (unsigned) want);
-	printf("rcu_bench:   queued %u, handed back %u by the drain thread "
-	       "and %u by the idle loop; at most %u waiting at once, %u at "
-	       "the end\n", q1 - q0, rt1 - rt0, ri1 - ri0,
+	printf("rcu_bench:   queued %u, handed back %u by the drain thread, "
+	       "the only one that runs callbacks (#1114); at most %u waiting "
+	       "at once, %u at the end\n", q1 - q0, rt1 - rt0,
 	       (unsigned) most, (unsigned) waiting);
 
 	if (create_failed)
 		printf("rcu_bench: WRONG — pmap_create() failed after %u "
 		       "spaces (#608)\n", (unsigned) made);
-	else if (ri1 != ri0)
-		printf("rcu_bench: NOT ASKED — the idle loop handed back %u "
-		       "during the run, so a processor idled and the drain "
-		       "thread was not the only way out (#563)\n", ri1 - ri0);
 	else if (limit_hit || 2 * waiting > q1 - q0)
 		printf("rcu_bench: WRONG — with every processor busy the queue "
 		       "did not drain: %u of %u still waiting%s (#608)\n",
