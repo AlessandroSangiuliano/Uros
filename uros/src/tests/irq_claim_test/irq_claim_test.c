@@ -1173,8 +1173,12 @@ arm_nine_a_revocation_takes_back_what_the_claim_made(void)
 	 * gives one kind or the other.
 	 */
 	if (mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE,
-			       &port) != KERN_SUCCESS)
+			       &port) != KERN_SUCCESS) {
+		printf("irq_claim_test: [19] WRONG — no receive right for the "
+		       "controls' interrupt, so neither [19] nor [20] could be "
+		       "asked\n");
 		return ok;
+	}
 	k_irq = device_msi_register(master_device, bus, dev, fn, 0, port,
 				    MACH_MSG_TYPE_MAKE_SEND, &slot);
 	if (k_irq != KERN_SUCCESS
