@@ -6,10 +6,10 @@ Run: --iommu intel --entry 36 600 -smp 4
 Expect: ahci: \[iommu-burst\] WRONG
 
 diff --git a/uros/src/servers/block_device_server/ahci/ahci_module.c b/uros/src/servers/block_device_server/ahci/ahci_module.c
-index 0f00085a..6d2a9318 100644
+index 77b8ea98..e5a21571 100644
 --- a/uros/src/servers/block_device_server/ahci/ahci_module.c
 +++ b/uros/src/servers/block_device_server/ahci/ahci_module.c
-@@ -710,67 +710,74 @@ ahci_iommu_spin(struct ahci_state *st, vm_address_t pa)
+@@ -1148,67 +1148,74 @@ ahci_iommu_spin(struct ahci_state *st, vm_address_t pa)
  }
  
  /*
@@ -128,8 +128,8 @@ index 0f00085a..6d2a9318 100644
  }
  
  static void
-@@ -887,7 +894,8 @@ ahci_iommu_selftest(struct ahci_state *st)
- 		       "is confined — THE DOMAIN IS BUILT AND NOT ENFORCED\n");
+@@ -1346,7 +1353,8 @@ ahci_iommu_selftest(struct ahci_state *st)
+ 		       "it is confined: the domain is built and not enforced\n");
  
  	ahci_iommu_spin(st, pa);
 -	ahci_iommu_burst(st, pa, kr == KERN_SUCCESS && v == AHCI_REFUSED);
