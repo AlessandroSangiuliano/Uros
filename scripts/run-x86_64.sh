@@ -1398,6 +1398,40 @@ if [ "$NBAD" -gt 0 ]; then
 	exit 1
 fi
 
+# 🔴 #1117: AND THE RUN REACHED ITS END.
+#
+# Everything above asks what the log holds, and nothing asked whether it held
+# the whole run.  A log that stopped where no pair was open passed: entry 73
+# cut off before its test had started read "passed: reached the end, nothing
+# unexplained", and so did a qemu that left on its own.  The live run says how
+# it ended in its conditions, "run end:", below its loop.  A log from before
+# that is asked for one of the ends the live run waits for: those of the entry
+# its conditions name, the kernel tests' summaries only for an entry without a
+# bundle (#1065), a restart, or a death, which the checks above judge.
+_run_end=$(sed -n 's/^  run end:      //p' "$LOG" | tail -n 1)
+case $_run_end in
+'its end line'|'its restart'|'its death (PANIC_RE)')
+	;;
+'')
+	_entry=$(sed -n 's/^  entry:        \([0-9][0-9]*\)$/\1/p' "$LOG" | tail -n 1)
+	_end_re="$DONE_RE|$RESTART_RE|$PANIC_RE"
+	entry_has_bundle "${_entry:-0}" || _end_re="$_end_re|$KERNEL_TEST_DONE_RE"
+	if ! grep -aqE "$_end_re" "$LOG"; then
+		echo "  FAILED: the run never reached its end: no line of the log is one"
+		echo "          that entry ${_entry:-0} ends at, in this tree's grub.cfg, and the"
+		echo "          log is from before its conditions said how it ended (#1117)."
+		missing_line_context
+		echo "  log: ${RAWLOG:-$LOG}"
+		exit 1
+	fi
+	;;
+*)
+	echo "  FAILED: the run never reached its end -- $_run_end (#1117)."
+	missing_line_context
+	echo "  log: ${RAWLOG:-$LOG}"
+	exit 1 ;;
+esac
+
 # 🔴 #1018: A BOOT THAT LOST BYTES OF THE KERNEL'S LOG WAS NOT SEEN WHOLE.
 #
 # The scan for unexplained lines reads the log, and a WRONG in the bytes the
