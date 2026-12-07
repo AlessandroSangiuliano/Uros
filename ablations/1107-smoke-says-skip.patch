@@ -1,0 +1,22 @@
+Kind: ablation
+Issue: #1107
+Takes out: the NOT ASKED of hello_server's fs smoke -- a fixture that never appeared is said "SKIP" again, a word run-x86_64.sh does not count, in a server's file scripts/self-test-words.py did not read before #1107; the check must name the line
+Script: scripts/self-test-words.py
+Expect: ^uros/src/servers/hello_server/hello_server\.c:[0-9]+: SKIP -- \(hello_server\): POSIX fs smoke SKIP — %s not mountable\\n$
+Accel: tcg
+Note: a check of the sources: nothing is booted and no build is read, so one run of each arm is the question, and the accelerator does not enter
+
+diff --git a/uros/src/servers/hello_server/hello_server.c b/uros/src/servers/hello_server/hello_server.c
+index b9794e28..4fc3111e 100644
+--- a/uros/src/servers/hello_server/hello_server.c
++++ b/uros/src/servers/hello_server/hello_server.c
+@@ -100,8 +100,7 @@ hello_posix_fs_smoke(void)
+                                         SWITCH_OPTION_WAIT, 25);
+     }
+     if (fd < 0) {
+-        printf("(hello_server): POSIX fs smoke NOT ASKED — %s not "
+-               "mountable\n",
++        printf("(hello_server): POSIX fs smoke SKIP — %s not mountable\n",
+                path);
+         return;
+     }
