@@ -2212,6 +2212,7 @@ progress_count() {
 }
 LAST_PROGRESS=$(progress_count)
 CUT_SHORT=0
+RUN_END=""	# #1117: how the run ended, which its conditions block says
 # 🔴 WHICH of the two budgets ran out, kept rather than thrown away (#544).
 #
 # The watchdog above already answers two different questions -- "has it gone
@@ -2378,8 +2379,10 @@ while kill -0 "$QPID" 2>/dev/null; do
 				_PANIC_WAITED=$((_PANIC_WAITED + 1))
 			done
 			waited grep -aqE "$RESTART_RE" "$LOG" && continue
+			RUN_END="its death (PANIC_RE)"
 		else
 			waited sleep 1
+			RUN_END="its end line"
 		fi
 		break
 	fi
@@ -2404,6 +2407,41 @@ while kill -0 "$QPID" 2>/dev/null; do
 	waited sleep 0.2
 done
 rm -f "$WAITED_LINE"
+
+# 🔴 HOW THE RUN ENDED, SAID IN ITS CONDITIONS (#1117).
+#
+# The loop above ends four ways: at the run's end line or a panic, at one of
+# its two budgets, and when qemu leaves.  Only the budgets left a mark,
+# CUT_SHORT, and only in this shell: the verdict, which reads the log and
+# nothing else, never asked whether the run had reached its end.  A qemu that
+# leaves on its own -- killed for memory, aborting, a triple fault under
+# -no-reboot -- ended the loop with CUT_SHORT at 0, and with no pair open at
+# that moment the log passed; and --judge of a log cut short passed whenever
+# no pair was open where it stopped: a boot of entry 73 cut off before its
+# test had started read "passed: reached the end, nothing unexplained".  So
+# the way it ended goes into the conditions block, which the verdict reads.
+# qemu leaving is the end of a boot that restarts itself (RESTART_RE), and of
+# a death or an end line it left right after; any other is a run that never
+# reached its end.  ⚠️ No word of the field may be one a reader of the log
+# greps for: both-accelerators.sh lines up every line that says panic, so a
+# death is named by its pattern (run-conditions.sh says why).
+if [ -z "$RUN_END" ]; then
+	if [ "$CUT_SHORT" = 1 ]; then
+		if [ "$CUT_REASON" = livelock ]; then
+			RUN_END="cut short: still producing output at the hard cap"
+		else
+			RUN_END="cut short: nothing arrived for ${SECS}s"
+		fi
+	elif grep -aqE "$RESTART_RE" "$LOG"; then
+		RUN_END="its restart"
+	elif grep -aqE "$PANIC_RE" "$LOG"; then
+		RUN_END="its death (PANIC_RE)"
+	elif grep -aqE "$RUN_DONE_RE" "$LOG" && expected_reports all_reported; then
+		RUN_END="its end line"
+	else
+		RUN_END="qemu left on its own, before its end line"
+	fi
+fi
 
 # 🔴 A run cut short with the gdb stub on is walked before it is killed (#526).
 #
@@ -2541,6 +2579,7 @@ UROS_COND=$(uros_conditions_block "x86-64" "$ACCEL" \
 	"pci:          ${QEMU_PCI:-not asked: qemu was never started}" \
 	"entry:        ${UROS_X86_64_BOOT_ENTRY:-from grub.cfg default}" \
 	"budget:       ${SECS}s" \
+	"run end:      $RUN_END" \
 	"command:      $0 $ORIG_ARGS" \
 	"$OTHER_QEMU")
 printf '%s\n' "$UROS_COND" | tee -a "$LOG"
