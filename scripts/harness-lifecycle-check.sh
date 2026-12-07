@@ -114,6 +114,9 @@
 #              -J over a log with the lines it asks for, as it should be
 #              beside a harness that passed the boot and WRONG beside one that
 #              FAILED it.  Nothing is booted
+#   toolsdisk  the six tools that make a disk of their own exit 2, saying it,
+#              when make-disk-x86_64.sh cannot (#1120): each run with
+#              UROS_GRUB_I386_PC naming no GRUB, and nothing booted
 #
 # Each line ends PASS or WRONG; a check that could not be posed says NOT
 # ASKED.  The boots are entry 6's, which ends as soon as ring 3 has answered --
@@ -149,7 +152,7 @@ BUILD=${UROS_BUILD_DIR:-$REPO/uros/build-x86_64}
 LOCK=/tmp/uros-x86_64-run.lock
 ENTRY=6
 KVM=()
-ONLY=bystander,signals,lockover,refuse,tools,endstop,orphan,killed,unitstop,mtstop,abstop,jobstop,jobfail,jobnokvm,deafqemu,expectcut,runexpect,klogloss,longline,bundleend,noentry,runend,judgeharness
+ONLY=bystander,signals,lockover,refuse,tools,endstop,orphan,killed,unitstop,mtstop,abstop,jobstop,jobfail,jobnokvm,deafqemu,expectcut,runexpect,klogloss,longline,bundleend,noentry,runend,judgeharness,toolsdisk
 OUT=$HOME/uros-tests/lifecycle/$(date +%Y%m%d-%H%M%S)
 
 while [ $# -gt 0 ]; do
@@ -1580,6 +1583,28 @@ if wanted judgeharness; then
 			say "judgeharness $k" "its lines beside a harness that FAILED the boot: WRONG, and as it should be beside one that passed it" PASS
 		else
 			say "judgeharness $k" "its lines beside a harness that FAILED the boot: exit $frc, $(head -n 1 "$JH/$k-failed.judge")" WRONG
+		fi
+	done
+fi
+
+# ── toolsdisk ─────────────────────────────────────────────────────────
+# #1120: six tools make a disk of their own, and ran make-disk-x86_64.sh with
+# check=True and no handler: a disk not made ended them in a traceback and
+# Python's exit 1, which their contracts give to a machine that answered
+# wrongly, and which ablate.sh read as a fixed arm FAILED and an ablated one
+# NOT CAUGHT.  Each is run here with UROS_GRUB_I386_PC naming no GRUB, which
+# make-disk-x86_64.sh refuses and nothing before it reads: exit 2, and the
+# tool saying that the disk was not made.  Nothing is booted.
+if wanted toolsdisk; then
+	TD=$OUT/toolsdisk
+	mkdir -p "$TD"
+	for t in ush-x86_64.py ps2-input-x86_64.py char-roundtrip.py ddb-chora.py rip-sample.py uart-stall.py; do
+		UROS_GRUB_I386_PC="$TD/no-grub" python3 "$REPO/scripts/$t" --build "$BUILD" > "$TD/$t.out" 2>&1
+		trc=$?
+		if [ $trc = 2 ] && grep -q 'make-disk-x86_64.sh could not make the disk' "$TD/$t.out"; then
+			say "toolsdisk $t" "a disk make-disk-x86_64.sh could not make: exit 2, the tool saying so" PASS
+		else
+			say "toolsdisk $t" "a disk make-disk-x86_64.sh could not make: exit $trc, $(grep -m1 -E 'could not|Error|Traceback' "$TD/$t.out" || echo 'nothing said') ($TD/$t.out)" WRONG
 		fi
 	done
 fi
