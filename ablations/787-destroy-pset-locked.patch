@@ -1,9 +1,10 @@
 Kind: ablation
 Issue: #787
-Takes out: the pset_unlock() processor_set_destroy() does before thread_doassign() (#787 section 12) -- it holds the set's lock across thread_doassign(), which locks the thread's own set, the one being destroyed, a second time. pset_test's driver does not come back from processor_set_destroy(), asleep on the set's mutex it already holds, after the limit and the disable have come back.
+Takes out: the pset_unlock() processor_set_destroy() does before thread_doassign() (#787 section 12) -- it holds the set's lock across thread_doassign(), which locks the thread's own set, the one being destroyed, a second time. Since d73bfb33 (#414) that second lock panics -- "mutex_lock: thread ... asks for mutex ..., which it took at ... and holds" -- with the backtrace going through thread_doassign() under processor_set_destroy(), after the limit and the disable have come back. Before, pset_test's driver slept on the set's mutex it already held and the watcher said processor_set_destroy() did not come back: that Expect stays beside the backtrace's (#985).
 Accel: tcg,kvm
 Run: --entry 60 300 -smp 4
 Expect: pset_test: WRONG .*processor_set_destroy did not come back
+Expect: <processor_set_destroy\+0x[0-9a-f]+>
 
 diff --git a/uros/src/mach_kernel/kern/processor.c b/uros/src/mach_kernel/kern/processor.c
 index 8db213a0..3e682f5e 100644
