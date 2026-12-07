@@ -204,6 +204,123 @@ PANIC_RE='panic\(cpu|cpu [0-9]+ backtrace \(addr2line'
 # Defined here, above verdict() and the --judge path that calls it before the
 # rest of this file has run.
 
+# ── The run's ends (#408) ───────────────────────────────────────────────────
+#
+# Defined here, above verdict() as PANIC_RE is, for #1117: the verdict asks
+# a log it judges whether the run reached one of them, and --judge calls it
+# before the rest of this file has run.  The run's own loop waits for them.
+#
+# ⚠️ The terminators are exhaustive on purpose, and each one is a real end:
+# the ordinary boot stops at bootstrap_create (#422), the double-fault boot
+# halts, and each test boot prints its own verdict.  A run whose end is not on
+# this list falls through to the deadline and is reported as CUT SHORT rather
+# than judged -- silence about a run nobody watched to the end is the failure
+# this whole file exists to stop.
+# ⚠️ A BUNDLE BOOT ENDS HERE TOO, AND FOR A WHILE IT DID NOT (#489).
+#
+# `No bootstrap code loaded with the kernel' below is the end of a boot that
+# found no userland to run, and the comment on EXPECTED_END says what happens
+# the day one appears: this list "starts asking for the next thing".  #422
+# brought that day, the line stopped being printed, and the next thing was not
+# added -- so every bundle boot did all of its work, went idle, and was killed
+# by the watchdog and reported as a failure.  A verdict that says no to a run
+# that did everything asked of it teaches its reader to stop reading it.
+#
+# cow_test ends the run, because it is the LAST ENTRY IN THE BUNDLE.
+#
+# ❌ This was `fault_test' for a day, and getting it wrong is the useful part.
+# The choice was made by reading one boot's log, where `fault_test: 3 of 3'
+# happened to appear three lines after `cow_test: 3 of 3' -- and that is the
+# order two concurrent tasks FINISHED in on that particular run, not the order
+# the bundle starts them.  Adding pthread_test in front changed the timing,
+# fault_test finished first, DONE_RE fired, and act_test and cow_test were cut
+# off mid-run -- reported as `passed', which is precisely the failure this file
+# exists to prevent (#425).
+#
+# 🔑 The marker must be the last thing the bundle STARTS, which is a property
+# of bootstrap.conf and does not move with timing.  An interleaving is not an
+# order.
+#
+# 🔑 And the rule about the two lists: EVERY test in must_report, which fails a
+# run for staying silent, and only the last-started one here, which ends it.
+# act_test was in neither until #425 -- it could stop dead and be passed by
+# omission -- which is what a list nobody re-reads does.
+#
+# ⚠️⚠️ AND THE BENCH-ONLY BUNDLE ENDS HERE TOO, WHICH IS #489 COMING BACK.
+#
+# UROS_BUNDLE_BENCH_ONLY builds a bundle of name_server + ipc_bench, so
+# cow_test never runs; with no line of its own below, nothing matched such a
+# boot and every one was reported "FAILED: never reached an end this script
+# recognises", INCLUDING the ones that did all of their work.  ipc_bench closes
+# by design with bootstrap_completed() and `for(;;) thread_switch(DEPRESS)' --
+# it does not exit -- so the watchdog ended those runs, always: the whole
+# budget of seconds on every boot of every campaign, and an hour of #558's hunt
+# spent reading that verdict as a wedge.
+#
+# ❌ This comment said the marker COULD NOT BE ADDED, because in the full
+# bundle ipc_bench might finish before cow_test and cut the run short.  That is
+# wrong, and the rule six paragraphs up is what makes it wrong: the marker must
+# be the last thing the bundle STARTS, and ipc_bench always is.
+# servers/bootstrap/CMakeLists.txt appends ${_IPC_BENCH_LINE} at the END of the
+# full bundle's conf, and the bench-only conf is `name_server' then
+# `ipc_bench'.  There is no bundle in which this line is printed by an entry
+# that is not the last one -- and in a bundle without the benchmark it is never
+# printed at all.
+#
+# 🔑 Nor can it hide a crash, and that was checked rather than argued: in all
+# three of the #531 panic logs to hand, `panic(cpu' is present and this line is
+# absent.  A boot that panics dies INSIDE the benchmark and ends on the
+# terminator it already had.  What the marker does cut is the quiet_census
+# output of the idle loop, which is what such a boot prints after its work --
+# the same output that made the idle loop look like a wedge.
+#
+# ⚠️ What this does NOT fix: UROS_BUNDLE_IPC_BENCH, the full bundle plus the
+# benchmark, still ends on cow_test -- which fires first and kills ipc_bench
+# where it stands.  That option's own comment names the work; this is not it.
+# #1108: fb_test's count ends entry 76's run, fb.conf's last line -- and no
+# other list of the bundle has fb_test, so it can end no run early: it left the
+# default list when gpu_server came in, whether gpu_server is built or not.
+# ⚠️ THE THIRD WORD BELONGS HERE TOO, AND PER TEST (#563).
+#
+# These are the lines that mean "the run has produced its last output, stop
+# waiting".  A test that declines the question ends the run exactly as surely
+# as one that answers it, so each arm that can decline names `NOT ASKED' beside
+# its own PASS — and NOT as a bare alternative, which would let the FIRST test
+# to decline, hundreds of lines early, be read as the end of the boot.
+DONE_RE='boot_probe: the 64-bit boot image is running|No bootstrap code loaded with the kernel|no handler|cow_test: [0-9]+ of [0-9]+ arms passed|chora_test: [0-9]+ of [0-9]+ arms passed|fb_test: [0-9]+ of [0-9]+ arms passed|display_test: [0-9]+ of [0-9]+ arms passed|gpu_test: [0-9]+ of [0-9]+ arms passed|=== Benchmark complete ===|Assertion failed|panic\(cpu'
+
+# 🔴 A KERNEL SELF-TEST'S SUMMARY ENDS ONLY A BOOT WHOSE LAST THING IT IS
+# (#1065).
+#
+# These are the ends of entries 5 to 8, which carry no bundle: their test is
+# the last thing they do.  state_test runs in every boot, though, and in a boot
+# with a bundle its summary of a failure, `state_test: 1 of 54 checks failed',
+# came before any test of the bundle had started.  all_reported, with no test
+# started, had nothing to wait for, and the run ended five seconds in: every
+# test of the bundle unsaid, and the verdict adding failures the cut itself
+# made, a disk controller never attached (786-xstate-bv-unmarked, in the sweeps
+# of 22/11, 29/11 and 02/12).  A failing preempt_test, fpu_stress or ast_test
+# in such a boot would end it the same way.
+#
+# Which boots carry a bundle is grub.cfg's to say: the copy
+# make-disk-x86_64.sh writes into the image, read for the entry it writes into
+# entry.cfg, with the same default.  An entry that loads /boot/bootstrap ends at
+# its bundle's end, at a panic or at its budgets, whatever a kernel test
+# printed before; any other takes these as its end as well.
+KERNEL_TEST_DONE_RE='preempt_test: (PASS|WRONG|NOT ASKED)|fpu_stress: halting the machine|fpu_stress: ([0-9]+ of|NOT ASKED)|state_test: ([0-9]+ of|NOT ASKED)|ast_test: (PASS|WRONG|NOT ASKED)'
+
+# 🔑 A BOOT THAT RESTARTS ITSELF ENDS AT THE RESTART (#373).  With -b the
+# kernel resets the machine after the quiet census, on reset_after='s deadline
+# or five seconds after a panic, and says so first: `reset: -b: the machine
+# restarts ...' while it starts, `panic: -b: restarting the machine ...' on the
+# way down.  From that line on, neither a done line nor a panic is the end --
+# the restart is, which with -no-reboot is qemu leaving by itself, the zone's
+# check of what Linux will read among its last lines.  Ended at the done line,
+# as every other boot is, entry 42 was cut off fifteen seconds before its
+# deadline, and entry 44 inside the five seconds after its panic, where the log
+# had stopped growing.  The quiet budget and the wall cap still bound it.
+RESTART_RE='reset: -b: the machine restarts|panic: -b: restarting the machine'
+
 # #1018: where the kernel's log lost bytes on the way to the wire.  char_server's
 # klog forwarder says so where each gap is (#762), and scripts/klog-losses.awk
 # lists those lines, numbered as in the log the verdict names -- RAWLOG inside
@@ -1519,121 +1636,14 @@ fi
 # take longer and changes nothing else -- which is the property the number
 # never had.
 #
-# ⚠️ The terminators are exhaustive on purpose, and each one is a real end:
-# the ordinary boot stops at bootstrap_create (#422), the double-fault boot
-# halts, and each test boot prints its own verdict.  A run whose end is not on
-# this list falls through to the deadline and is reported as CUT SHORT rather
-# than judged -- silence about a run nobody watched to the end is the failure
-# this whole file exists to stop.
-# ⚠️ A BUNDLE BOOT ENDS HERE TOO, AND FOR A WHILE IT DID NOT (#489).
-#
-# `No bootstrap code loaded with the kernel' below is the end of a boot that
-# found no userland to run, and the comment on EXPECTED_END says what happens
-# the day one appears: this list "starts asking for the next thing".  #422
-# brought that day, the line stopped being printed, and the next thing was not
-# added -- so every bundle boot did all of its work, went idle, and was killed
-# by the watchdog and reported as a failure.  A verdict that says no to a run
-# that did everything asked of it teaches its reader to stop reading it.
-#
-# cow_test ends the run, because it is the LAST ENTRY IN THE BUNDLE.
-#
-# ❌ This was `fault_test' for a day, and getting it wrong is the useful part.
-# The choice was made by reading one boot's log, where `fault_test: 3 of 3'
-# happened to appear three lines after `cow_test: 3 of 3' -- and that is the
-# order two concurrent tasks FINISHED in on that particular run, not the order
-# the bundle starts them.  Adding pthread_test in front changed the timing,
-# fault_test finished first, DONE_RE fired, and act_test and cow_test were cut
-# off mid-run -- reported as `passed', which is precisely the failure this file
-# exists to prevent (#425).
-#
-# 🔑 The marker must be the last thing the bundle STARTS, which is a property
-# of bootstrap.conf and does not move with timing.  An interleaving is not an
-# order.
-#
-# 🔑 And the rule about the two lists: EVERY test in must_report, which fails a
-# run for staying silent, and only the last-started one here, which ends it.
-# act_test was in neither until #425 -- it could stop dead and be passed by
-# omission -- which is what a list nobody re-reads does.
-#
-# ⚠️⚠️ AND THE BENCH-ONLY BUNDLE ENDS HERE TOO, WHICH IS #489 COMING BACK.
-#
-# UROS_BUNDLE_BENCH_ONLY builds a bundle of name_server + ipc_bench, so
-# cow_test never runs; with no line of its own below, nothing matched such a
-# boot and every one was reported "FAILED: never reached an end this script
-# recognises", INCLUDING the ones that did all of their work.  ipc_bench closes
-# by design with bootstrap_completed() and `for(;;) thread_switch(DEPRESS)' --
-# it does not exit -- so the watchdog ended those runs, always: the whole
-# budget of seconds on every boot of every campaign, and an hour of #558's hunt
-# spent reading that verdict as a wedge.
-#
-# ❌ This comment said the marker COULD NOT BE ADDED, because in the full
-# bundle ipc_bench might finish before cow_test and cut the run short.  That is
-# wrong, and the rule six paragraphs up is what makes it wrong: the marker must
-# be the last thing the bundle STARTS, and ipc_bench always is.
-# servers/bootstrap/CMakeLists.txt appends ${_IPC_BENCH_LINE} at the END of the
-# full bundle's conf, and the bench-only conf is `name_server' then
-# `ipc_bench'.  There is no bundle in which this line is printed by an entry
-# that is not the last one -- and in a bundle without the benchmark it is never
-# printed at all.
-#
-# 🔑 Nor can it hide a crash, and that was checked rather than argued: in all
-# three of the #531 panic logs to hand, `panic(cpu' is present and this line is
-# absent.  A boot that panics dies INSIDE the benchmark and ends on the
-# terminator it already had.  What the marker does cut is the quiet_census
-# output of the idle loop, which is what such a boot prints after its work --
-# the same output that made the idle loop look like a wedge.
-#
-# ⚠️ What this does NOT fix: UROS_BUNDLE_IPC_BENCH, the full bundle plus the
-# benchmark, still ends on cow_test -- which fires first and kills ipc_bench
-# where it stands.  That option's own comment names the work; this is not it.
-# #1108: fb_test's count ends entry 76's run, fb.conf's last line -- and no
-# other list of the bundle has fb_test, so it can end no run early: it left the
-# default list when gpu_server came in, whether gpu_server is built or not.
-# ⚠️ THE THIRD WORD BELONGS HERE TOO, AND PER TEST (#563).
-#
-# These are the lines that mean "the run has produced its last output, stop
-# waiting".  A test that declines the question ends the run exactly as surely
-# as one that answers it, so each arm that can decline names `NOT ASKED' beside
-# its own PASS — and NOT as a bare alternative, which would let the FIRST test
-# to decline, hundreds of lines early, be read as the end of the boot.
-DONE_RE='boot_probe: the 64-bit boot image is running|No bootstrap code loaded with the kernel|no handler|cow_test: [0-9]+ of [0-9]+ arms passed|chora_test: [0-9]+ of [0-9]+ arms passed|fb_test: [0-9]+ of [0-9]+ arms passed|display_test: [0-9]+ of [0-9]+ arms passed|gpu_test: [0-9]+ of [0-9]+ arms passed|=== Benchmark complete ===|Assertion failed|panic\(cpu'
-
-# 🔴 A KERNEL SELF-TEST'S SUMMARY ENDS ONLY A BOOT WHOSE LAST THING IT IS
-# (#1065).
-#
-# These are the ends of entries 5 to 8, which carry no bundle: their test is
-# the last thing they do.  state_test runs in every boot, though, and in a boot
-# with a bundle its summary of a failure, `state_test: 1 of 54 checks failed',
-# came before any test of the bundle had started.  all_reported, with no test
-# started, had nothing to wait for, and the run ended five seconds in: every
-# test of the bundle unsaid, and the verdict adding failures the cut itself
-# made, a disk controller never attached (786-xstate-bv-unmarked, in the sweeps
-# of 22/11, 29/11 and 02/12).  A failing preempt_test, fpu_stress or ast_test
-# in such a boot would end it the same way.
-#
-# Which boots carry a bundle is grub.cfg's to say: the copy
-# make-disk-x86_64.sh writes into the image, read for the entry it writes into
-# entry.cfg, with the same default.  An entry that loads /boot/bootstrap ends at
-# its bundle's end, at a panic or at its budgets, whatever a kernel test
-# printed before; any other takes these as its end as well.
-KERNEL_TEST_DONE_RE='preempt_test: (PASS|WRONG|NOT ASKED)|fpu_stress: halting the machine|fpu_stress: ([0-9]+ of|NOT ASKED)|state_test: ([0-9]+ of|NOT ASKED)|ast_test: (PASS|WRONG|NOT ASKED)'
+# The terminators -- DONE_RE, KERNEL_TEST_DONE_RE and RESTART_RE -- are
+# defined above verdict(), with what each one is and why: the verdict asks a
+# log it judges for them too (#1117).
 ENTRY_BUNDLE=$(awk -v want="${UROS_X86_64_BOOT_ENTRY:-0}" '
 	/^menuentry/ { n++ }
 	n - 1 == want && $1 == "module2" && $2 == "/boot/bootstrap" { found = 1 }
 	END { print found ? 1 : 0 }' "$REPO/uros/src/mach_kernel/x86_64/boot/grub.cfg")
 [ "$ENTRY_BUNDLE" = 1 ] || DONE_RE="$DONE_RE|$KERNEL_TEST_DONE_RE"
-
-# 🔑 A BOOT THAT RESTARTS ITSELF ENDS AT THE RESTART (#373).  With -b the
-# kernel resets the machine after the quiet census, on reset_after='s deadline
-# or five seconds after a panic, and says so first: `reset: -b: the machine
-# restarts ...' while it starts, `panic: -b: restarting the machine ...' on the
-# way down.  From that line on, neither a done line nor a panic is the end --
-# the restart is, which with -no-reboot is qemu leaving by itself, the zone's
-# check of what Linux will read among its last lines.  Ended at the done line,
-# as every other boot is, entry 42 was cut off fifteen seconds before its
-# deadline, and entry 44 inside the five seconds after its panic, where the log
-# had stopped growing.  The quiet budget and the wall cap still bound it.
-RESTART_RE='reset: -b: the machine restarts|panic: -b: restarting the machine'
 
 SECS_IN=${1:-90}
 [ $# -gt 0 ] && shift
