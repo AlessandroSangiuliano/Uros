@@ -42,12 +42,17 @@
 # (#1106).  run-x86_64.sh waits for that line as the program's end and does not
 # compare N with M, so an arm that failed without a line of its own passed the
 # boot.  Each test's count is of the arms it asked -- one set aside is counted
-# as neither passed nor failed -- and the rule, for every statement with such a
-# string:
+# as neither passed nor failed -- and the rule, for every summary of every
+# statement, N and M each a number or any of printf's integer conversions
+# (%d, %u, %ld, %zu ... and <inttypes.h>'s PRI macros, which are strings):
 #
-#   N and M written in the string, and not the same: the string says WRONG;
-#   N or M a conversion: a "%s" after "arms passed" and, in the same
-#   statement, a string that says WRONG -- `passed == arms ? "" : " -- WRONG"'.
+#   N and M written in the string: the same, or the string says WRONG;
+#   N or M a conversion: the string says WRONG, or a "%s" after "arms passed"
+#   and, in the same statement, a string that says WRONG --
+#   `passed == arms ? "" : " -- WRONG"'.
+#
+# Its last line says how many summaries it read, so that whoever reads it can
+# tell a rule kept from a rule with nothing left to read (#1106's review).
 #
 # Usage: self-test-words.py [FILE...]   (default: the self-tests,
 #        x86_64/boot/boot_c.c, every *_test.c and *_bench.c of the kernel,
@@ -104,7 +109,13 @@ SIGNAL = re.compile(r"^SIG[A-Z]{2,}$")
 MARK = "not judged here (#839)"
 WORD = re.compile(r"\b[A-Z][A-Za-z0-9_.']*[A-Z0-9_.]\b")
 CAPS = re.compile(r"^[A-Z][A-Z']+$")
-SUMMARY = re.compile(r"(%[du]|\d+) of (%[du]|\d+) [^\"]*?arms passed")
+# printf's integer conversions, all of them: a count kept in a size_t is
+# printed with %zu, and -Werror with printf's format attribute sees to it.
+CONV = r"%[-#0 +']*(?:\*|\d+)?(?:\.(?:\*|\d+))?(?:hh|h|ll|l|z|j|t|L|q)?[diouxX]"
+SUMMARY = re.compile(r"(" + CONV + r"|\d+) of (" + CONV + r"|\d+) [^\"]*?arms passed")
+# <inttypes.h>'s conversions are macros that are strings: "%" PRIu32 " of " is
+# one string to the compiler, so the macro is read as a conversion's letter.
+PRI_MACRO = re.compile(r"PRI[A-Za-z0-9_]+")
 
 
 def strings(src):
@@ -162,6 +173,9 @@ def strings(src):
             i = j + 1
         elif c in " \t\r":
             i += 1
+        elif cur is not None and PRI_MACRO.match(src, i) and not (src[i - 1].isalnum() or src[i - 1] == "_"):
+            cur[2] += "d"
+            i = PRI_MACRO.match(src, i).end()
         else:
             if cur is not None:
                 yield tuple(cur)
@@ -192,19 +206,18 @@ def breaks(text):
 
 def summary_breaks(texts):
     """#1106: of the strings of one statement, the summary that can say fewer
-    arms passed than were asked without saying WRONG, or None."""
+    arms passed than were asked without saying WRONG, or None.  Every summary
+    of a string is read, not only its first."""
     for text in texts:
-        m = SUMMARY.search(text)
-        if m is None:
-            continue
-        n, of = m.group(1), m.group(2)
-        if n.isdigit() and of.isdigit() and int(n) == int(of):
-            continue
-        if n.isdigit():
-            if "WRONG" not in text:
+        for m in SUMMARY.finditer(text):
+            n, of = m.group(1), m.group(2)
+            if n.isdigit() and of.isdigit():
+                if int(n) != int(of) and "WRONG" not in text:
+                    return text
+            elif "WRONG" in text:
+                continue
+            elif "%s" not in text[m.end():] or not any("WRONG" in t for t in texts):
                 return text
-        elif "%s" not in text[m.end():] or not any("WRONG" in t for t in texts):
-            return text
     return None
 
 
@@ -227,20 +240,21 @@ def check(path):
             continue
         found.append("%s:%d: %s -- %s" % (os.path.relpath(path, ROOT), first, " ".join(sorted(set(bad))),
                                           text.replace("\\r\\n", "")[:120]))
-    summaries = []
+    summaries, seen = [], 0
     for ss in statements.values():
+        seen += sum(len(SUMMARY.findall(t)) for _, t in ss)
         text = summary_breaks([t for _, t in ss])
         if text is not None:
             first = [f for f, t in ss if t == text][0]
             summaries.append("%s:%d: says no WRONG when fewer arms passed than were asked -- %s"
                              % (os.path.relpath(path, ROOT), first, text[:120]))
-    return found, summaries
+    return found, summaries, seen
 
 
 def main(argv):
     files = argv[1:] or sorted(set(p for f in DEFAULT
                                    for p in glob.glob(os.path.join(ROOT, f), recursive=True)))
-    found, summaries, unread = [], [], 0
+    found, summaries, unread, seen, seen_files = [], [], 0, 0, 0
     for f in files:
         r = check(f)
         if r is None:
@@ -248,6 +262,8 @@ def main(argv):
         else:
             found += r[0]
             summaries += r[1]
+            seen += r[2]
+            seen_files += 1 if r[2] else 0
     for f in found + summaries:
         print(f)
     if unread:
@@ -262,8 +278,8 @@ def main(argv):
               "line" % len(summaries))
     if found or summaries:
         return 1
-    print("self-test-words: every string in %d file(s) keeps the rule (#839) and every summary says WRONG "
-          "when an arm asked did not pass (#1106)" % len(files))
+    print("self-test-words: every string in %d file(s) keeps the rule (#839), and the %d summary line(s) of "
+          "%d file(s) say WRONG when an arm asked did not pass (#1106)" % (len(files), seen, seen_files))
     return 0
 
 
