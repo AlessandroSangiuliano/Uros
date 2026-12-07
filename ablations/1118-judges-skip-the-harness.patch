@@ -1,0 +1,83 @@
+Kind: ablation
+Issue: #1118
+Takes out: the harness's end beside the test's own line in six of the merge test's judges, ioapic, msirace, restart, restartcensus, restarthold and refusedfault, as before #1118 -- each passes a boot the harness FAILED on one line of its test's.
+Script: scripts/harness-lifecycle-check.sh
+Script: --only
+Script: judgeharness
+Expect: lifecycle: judgeharness [a-z]+: .* -- WRONG
+Note: judgeharness boots nothing: each judge is asked by merge-test-x86_64.sh -J over a log made for it, so either accelerator reads the same.  The run of the fixed arm says "lifecycle: 6 PASS, 0 WRONG, 0 NOT ASKED"; in the ablated arm each of the six is as it should be beside a FAILED harness, and says WRONG.
+
+diff --git a/scripts/merge-test-x86_64.sh b/scripts/merge-test-x86_64.sh
+index 6abae6c0d..7f40c35ec 100755
+--- a/scripts/merge-test-x86_64.sh
++++ b/scripts/merge-test-x86_64.sh
+@@ -860,17 +860,14 @@ judge() {	# entry verdict log-of-the-harness full-log accelerator -smp
+ 			false
+ 		fi ;;
+ 	stop13) grep -aq 'name_server: service_checkin: (ipc/mig) bad request message ID' "$f" ;;
+-	# #1118: the test's PASS and the harness's end, as alone_ok asks for its
+-	# NOT ASKED -- a boot the harness FAILED, for a WRONG of another program
+-	# or a pair never closed, was passed on one line of the test's.
+-	ioapic) { harness_ended "$h" && grep -aq 'ioapic_race: PASS' "$f"; } ||
++	ioapic) grep -aq 'ioapic_race: PASS' "$f" ||
+ 		alone_ok "$n" "$h" "$f" 'ioapic_race: NOT ASKED — alone' ;;
+ 	# #663: numbered with gaps -- APIC ids 0-2 and 4-6, as pavillion's are
+ 	# 0-5 and 8-13 -- every processor takes the HPET's tick in window 0.
+ 	hpetgaps) harness_ended "$h" &&
+ 		grep -aqE 'cpu 5 took [0-9]+ ticks in window 0' "$f" &&
+ 		! grep -aqE 'took [0-9] ticks in window 0,' "$f" ;;
+-	msirace) { harness_ended "$h" && grep -aq 'msi_race: PASS' "$f"; } ||
++	msirace) grep -aq 'msi_race: PASS' "$f" ||
+ 		alone_ok "$n" "$h" "$f" 'msi_race: NOT ASKED — alone' ;;
+ 	# #977: the boot's plain-MSI test of QEMU's edu device (--edu), on the
+ 	# default board and on entry 37, whose -i remaps interrupts where the
+@@ -955,14 +952,9 @@ judge() {	# entry verdict log-of-the-harness full-log accelerator -smp
+ 	# #373: -b restarted the machine for the reason the entry gives it --
+ 	# its deadline, the quiet census, a panic -- and the zone Linux reads
+ 	# back after the restart read back first as ramoops would read it.
+-	# #1118: and the harness passed the boot, but for restartpanic, whose
+-	# panic is asked for: a machine that hung after its reset line, cut
+-	# short by the harness, was passed on that line.
+-	restart) harness_ended "$h" &&
+-		grep -aq 'reset: -b: 20 seconds since the scheduler started' "$f" &&
++	restart) grep -aq 'reset: -b: 20 seconds since the scheduler started' "$f" &&
+ 		zone_kept "$f" ;;
+-	restartcensus) harness_ended "$h" &&
+-		grep -aq 'quiet_census: -b: the boot is over; restarting the machine' "$f" &&
++	restartcensus) grep -aq 'quiet_census: -b: the boot is over; restarting the machine' "$f" &&
+ 		zone_kept "$f" ;;
+ 	restartpanic) grep -aq 'panic(cpu 0): early_panic: asked for with -p' "$f" &&
+ 		grep -aq 'panic: -b: restarting the machine in 5 seconds' "$f" &&
+@@ -971,7 +963,7 @@ judge() {	# entry verdict log-of-the-harness full-log accelerator -smp
+ 	# machine restarts seventy seconds later, a summary of the TSC watchdog
+ 	# came while it was held, and the hold ended as asked by the TSC -- a
+ 	# hold that ended early or late says WRONG instead.
+-	restarthold) harness_ended "$h" && LC_ALL=C awk '
++	restarthold) LC_ALL=C awk '
+ 		/quiet_census: -b: the boot is over; the machine restarts in 70 seconds, as reset_hold= asks/ { c = 1 }
+ 		c && /UrMach x86-64: the TSC watchdog, [0-9]+ windows: / { w = 1 }
+ 		w && /reset: -b: [0-9]+\.[0-9]+ seconds since the quiet census by the TSC, as reset_hold= asks; restarting the machine/ { r = 1 }
+@@ -1035,18 +1027,13 @@ judge() {	# entry verdict log-of-the-harness full-log accelerator -smp
+ 		else
+ 			NOTE="NOT ASKED: the boot ended before -t asked, so the debugger never opened"
+ 		fi ;;
+-	# #750: -j, a refused fault on a task's present page.  Its own verdict:
+-	# the probe prints PASS, WRONG or NOT ASKED, and a boot stopped after its
+-	# start line is one probe looping on the fault, which the harness's
+-	# must_report pair already fails.  #1118: and the harness's end beside
+-	# the PASS -- entry 56 is bootstrap as init with the whole default
+-	# bundle, and gpu_server's loop of 06/12, which failed entries 22, 46
+-	# and 49, would have been passed here on the probe's one line.
++	# #750: -j, a refused fault on a task's present page.  Its own verdict,
++	# not the harness's end: the probe prints PASS, WRONG or NOT ASKED, and
++	# a boot stopped after its start line is one probe looping on the fault,
++	# which the harness's must_report pair already fails.
+ 	refusedfault) out=$(grep -a 'refused_fault_test: \(PASS\|WRONG\|NOT ASKED\)' "$f" | head -n 1)
+ 		case $out in
+-		*"refused_fault_test: PASS"*)
+-			harness_ended "$h" ||
+-				{ NOTE="refused_fault_test passed, and the harness did not pass the boot"; false; } ;;
++		*"refused_fault_test: PASS"*) ;;
+ 		"")	NOTE="no refused_fault_test verdict"; false ;;
+ 		*)	NOTE="${out#*refused_fault_test: }"; false ;;
+ 		esac ;;
