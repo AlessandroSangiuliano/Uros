@@ -1,0 +1,19 @@
+Kind: widen
+Issue: #1108
+Holds open: a gpu_server with no module to draw text -- with gpu_server in the bundle the HAL leaves the display class to others, as it does without it (--leave 0x03), so no driver is started for the display, gpu_server's display module attaches to nothing, and what bootstrap's drain sends to surface 0 finds no module: the state of the 8 boots of the union's merge test (06/12, run 47682576913) where gpu_server had named no display, and of a machine with no display
+Premise: gpu_server: no module draws text, so the log's surface is not drawn
+Note: bootfb is not started, so the console keeps the screen and the harness does not ask for gpu_server's session; gpu_server's display module waits ten seconds for a driver that never comes (DRIVER_WAIT_MS) before its attach fails.
+
+diff --git a/uros/src/servers/bootstrap/CMakeLists.txt b/uros/src/servers/bootstrap/CMakeLists.txt
+index 570b679e5..010520683 100644
+--- a/uros/src/servers/bootstrap/CMakeLists.txt
++++ b/uros/src/servers/bootstrap/CMakeLists.txt
+@@ -723,7 +723,7 @@ if(NOT UROS_TARGET_ARCH STREQUAL "i386")
+   # either way: its count ends that run (run-x86_64.sh's DONE_RE), and in the
+   # middle of this list it would end this one early.
+   if(OSFMK_BUILD_GPU_SERVER)
+-    set(_HAL_DISPLAY_LEAVE "")
++    set(_HAL_DISPLAY_LEAVE " --leave 0x03")	# 1108-widen-display-left-by-the-hal
+     set(_GPU_SERVER_LINE "-D gpu_server gpu_server\n")
+   else()
+     set(_HAL_DISPLAY_LEAVE " --leave 0x03")

@@ -1,7 +1,6 @@
 Kind: ablation
 Issue: #1103
 Takes out: the one road on x86-64 -- libgpu_console mirrors every task's printf onto the log's surface again, behind its tag, beside bootstrap's drain of the kernel's log ring, which has the same line: a line printed once is drawn on two rows
-Option: -DOSFMK_BUILD_GPU_SERVER=ON
 Screen: --entry=74
 Screen: --wait-for=gpu_test: [6] a line printed once
 Screen: --settle=0.3

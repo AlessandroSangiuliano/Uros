@@ -1,7 +1,6 @@
 Kind: ablation
 Issue: #204
 Takes out: the refusal of a call with no token -- gpu_core_cap_check() passes an empty one, as before #204, so any task that can look up "gpu" writes any surface, switches and scrolls the screen, opens a device and reads the stats
-Option: -DOSFMK_BUILD_GPU_SERVER=ON
 Run: --entry 74 300 -smp 4
 Expect: gpu_test: \[5\] text_sync with no token: 0x0, where the refusal 0x2 was asked -- WRONG
 Premise: gpu_test: \[4\] bootfb@[0-9a-f:.]+ killed, started again by the HAL

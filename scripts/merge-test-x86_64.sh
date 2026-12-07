@@ -58,8 +58,8 @@
 #       its own, at which lines can be one boot (#1030)
 # UROS_BUILD_DIR is passed through to run-x86_64.sh, so a build other than the
 # default is tested the same way; its char build, which the entries marked @char
-# boot, is that build's path with -char after it (#765), and its gpu build, the
-# entries marked @gpu's, with -gpu (#970).  A run that refuses to
+# boot, is that build's path with -char after it (#765); gpu_server is in the
+# default build since #1108, so there is no gpu build beside it.  A run that refuses to
 # start -- a bad option, the stub's port taken, the lists and grub.cfg not
 # agreeing, the patches not asked, two lines that are not one boot with one
 # name -- exits 2; otherwise it exits 1 if an entry was judged wrong, a patch
@@ -127,13 +127,17 @@ LOST=0 UNSEEN=0 LOST_WHERE=""
 # the processor count when it is not the run's.  @char among the options boots
 # the char build instead of the build the run was given (#765; side_build
 # below), @ush the ush build, typed at by scripts/ush-x86_64.py instead of
-# booted by run-x86_64.sh (#952), and @gpu the gpu build, gpu_server in its
-# bundle (#970).
+# booted by run-x86_64.sh (#952).  gpu_server is in the default build and
+# bundle since #1108: entry 74's gpu.conf boots from it, and the @gpu mark and
+# its side build have gone (#970).
 #   harness   the harness's own verdict: "passed: reached the end, nothing unexplained",
 #             or NOT SEEN WHOLE where the kernel's log lost bytes on the way to
 #             the wire, which every judge that asks for the first takes too,
 #             said in the note and counted apart (#1018)
-#   fb        the harness's verdict, and fb_test's eight arms passed with the
+#   fleet     the harness's verdict, of the default bundle, and gpu_server's
+#             session on the display's driver, which a default boot without
+#             gpu_server, or with one that bound nothing, does not say (#1108)
+#   fb        the harness's verdict, of entry 76's fb.conf, and fb_test's eight arms passed with the
 #             console's two lines, the framebuffer handed to the task and
 #             taken back -- what "harness" would pass a boot whose fb_test
 #             said NOT ASKED, since no WRONG says so (#499)
@@ -258,8 +262,8 @@ ENTRIES="
 8 harness
 9 harness
 13 stop13
-14 fb
-14 fb - 1
+14 fleet
+14 fleet - 1
 14 harness --socket1-cpu 1,sockets=2,cores=64,maxcpus=128
 14 char @char
 14 ush @ush
@@ -351,8 +355,10 @@ ENTRIES="
 72 idlewake
 72 idlewake - 1
 73 bootfb
-74 gpu @gpu
+74 gpu
 75 fbpanic
+76 fb
+76 fb - 1
 68 chora --testdev_--iommu_intel_--edu
 68 chora --testdev_--iommu_intel_--edu 1
 70 chora --testdev_--edu_--iommu_intel
@@ -804,6 +810,12 @@ judge() {	# entry verdict log-of-the-harness full-log accelerator -smp
 		grep -aqE "gpu_server: display: [a-z0-9_]+@[0-9a-f]{2}:[0-9a-f]{2}\\.[0-7]'s session, [0-9]+x[0-9]+x32" "$f" &&
 		grep -aqE "gpu_server: display: [a-z0-9_]+@[0-9a-f]{2}:[0-9a-f]{2}\\.[0-7]'s session again, the driver started again" "$f" &&
 		NOTE='gpu_test: 8 of 8 arms passed' ;;
+	# #1108: the default bundle, gpu_server in it since #1108 -- its session on
+	# the display's driver is what says it bound bootfb, which the HAL starts
+	# on the display device now that the default list leaves it the class.
+	fleet) harness_ended "$h" &&
+		grep -aqE "gpu_server: display: [a-z0-9_]+@[0-9a-f]{2}:[0-9a-f]{2}\\.[0-7]'s session, [0-9]+x[0-9]+x32" "$f" &&
+		NOTE='gpu_server: its session on the display' ;;
 	fb) harness_ended "$h" &&
 		grep -aq 'fb_test: 8 of 8 arms passed' "$f" &&
 		grep -aq 'console: the framebuffer is handed to task' "$f" &&
@@ -1140,10 +1152,6 @@ CHAR_BUILD=$MAIN_BUILD-char
 CHAR_REFUSED=""
 USH_BUILD=$MAIN_BUILD-ush
 USH_REFUSED=""
-# #970: the gpu build -- gpu_server in the bundle, with gpu.conf, which only
-# it has: off in the default bundle for char_server's reason above.
-GPU_BUILD=$MAIN_BUILD-gpu
-GPU_REFUSED=""
 SIDE_REFUSED=""
 side_build() {	# directory word what-it-turns-on -Doption...
 	local dir=$1 word=$2 what=$3 cache=$MAIN_BUILD/CMakeCache.txt
@@ -1211,11 +1219,6 @@ if [ -z "$STOP" ] && marked ush; then
 	USH_REFUSED=$SIDE_REFUSED
 	[ -z "$USH_REFUSED" ] || echo "merge-test: $USH_REFUSED -- the entries marked @ush are WRONG, not run" >&2
 fi
-if [ -z "$STOP" ] && marked gpu; then
-	side_build "$GPU_BUILD" gpu gpu_server -DOSFMK_BUILD_GPU_SERVER=ON
-	GPU_REFUSED=$SIDE_REFUSED
-	[ -z "$GPU_REFUSED" ] || echo "merge-test: $GPU_REFUSED -- the entries marked @gpu are WRONG, not run" >&2
-fi
 echo "merge-test: tree $(git -C "$HERE" describe --always --dirty), build ${UROS_BUILD_DIR:-default}, accelerators: $ACCS, -smp $SMP${ONLY:+, only entries$ONLY}${STUB:+, gdb stub on every run}"
 echo "$SKIPPED" | sed '/^$/d; s/^/merge-test: not run -- /'
 [ ${#SAME[@]} -eq 0 ] || printf 'merge-test: booted once -- %s (#776)\n' "${SAME[@]}"
@@ -1243,11 +1246,6 @@ for boot in "${PLAN[@]}"; do
 		side=ush
 		refused=$USH_REFUSED
 		opt=$(echo " $opt " | sed 's/ @ush / /; s/^ *//; s/ *$//')
-	elif [[ " $opt " == *" @gpu "* ]]; then
-		build=$GPU_BUILD
-		side=gpu
-		refused=$GPU_REFUSED
-		opt=$(echo " $opt " | sed 's/ @gpu / /; s/^ *//; s/ *$//')
 	fi
 	for a in $ACCS; do
 		# #951: asked to stop between two boots, it starts no other.

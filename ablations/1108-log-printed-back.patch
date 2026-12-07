@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #1108
+Over: 1108-widen-display-left-by-the-hal.patch
+Takes out: surface 0's drop -- with no module to draw text, gpu_server prints what surface 0 is given through the console again, a line a call; the line goes into the log bootstrap's drain reads, comes back to surface 0 and is printed again, behind one more "text_puts(N): ", for as long as the boot lasts
+Run: --entry 14 600 -smp 4
+Expect: gpu_server: text_puts\([0-9]+\): gpu_server: text_puts\(
+
+diff --git a/uros/src/servers/gpu_server/core.c b/uros/src/servers/gpu_server/core.c
+index afd49a859..4db248a91 100644
+--- a/uros/src/servers/gpu_server/core.c
++++ b/uros/src/servers/gpu_server/core.c
+@@ -438,7 +438,7 @@ gpu_core_text_puts(uint32_t surface, const char *buf, size_t len)
+ 		return;
+ 	}
+ 
+-	if (surface == 0) {
++	if (surface == 0 && 0) {	/* 1108-log-printed-back */
+ 		if (__atomic_exchange_n(&gpu_core_log_drop_said, 1,
+ 					__ATOMIC_RELAXED) == 0)
+ 			printf("gpu_server: no module draws text, so the log's "

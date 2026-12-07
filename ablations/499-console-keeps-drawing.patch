@@ -1,7 +1,7 @@
 Kind: ablation
 Issue: #499
 Takes out: the console's stepping back -- draw_cell() draws whether or not a task maps the framebuffer, so the lines said while fb_test holds it are drawn over the screen it filled
-Run: --entry 14 600 -smp 4
+Run: --entry 76 600 -smp 4
 Expect: fb_test: \[5\] the screen filled and [0-9]+ lines printed, [0-9]+ pixel\(s\) changed: the kernel drew on a framebuffer this task maps -- WRONG
 Premise: fb_test: \[4\] region [0-9]+ is mapped
 

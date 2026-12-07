@@ -1,0 +1,19 @@
+Kind: widen
+Issue: #1108
+Holds open: gpu_server's first look for the HAL before the HAL has checked its name in -- gpu_server is started before the HAL in the default list, so it looks for the name before the HAL is even started, as it did under KVM at four and six processors in 8 boots of the union's merge test (06/12, run 47682576913).  A wait that counts its tries runs out there; a wait on the check-in finds the HAL (#696)
+Premise: gpu_server: the HAL has not checked in yet, so its check-in is waited for
+Note: the HAL is started right after gpu_server with its flags as they are, so it starts bootfb on the display as in the default list; gpu_server's request for the display is answered once the HAL's discovery is over, the HAL entering its message loop only then.
+
+diff --git a/uros/src/servers/bootstrap/CMakeLists.txt b/uros/src/servers/bootstrap/CMakeLists.txt
+index 570b679e5..5408a6da4 100644
+--- a/uros/src/servers/bootstrap/CMakeLists.txt
++++ b/uros/src/servers/bootstrap/CMakeLists.txt
+@@ -742,7 +742,7 @@ if(NOT UROS_TARGET_ARCH STREQUAL "i386")
+          CONTENT "name_server name_server\ncap_server cap_server\n-D char_server char_server\ninput_test input_test 4 8\n")
+   else()
+   file(GENERATE OUTPUT ${_CONF}
+-       CONTENT "name_server name_server\n-w netname_test netname_test\nboot_ports_test boot_ports_test none\n-D boot_ports_test boot_ports_test device\n-H -D boot_ports_test boot_ports_test both\n-D irq_claim_test irq_claim_test\ncap_server cap_server\npthread_test pthread_test\nmsg_server_test msg_server_test\n-H -D cap_test cap_test\ndl_test dl_test\nfault_test fault_test\nfperr_test fperr_test x87\nfperr_test fperr_test sse\n-H act_test act_test\n-H cow_test cow_test\nexec_server exec_server\n-D hal_server hal_server --leave 0x020000 --leave 0x01 --leave 0x00ff${_HAL_DISPLAY_LEAVE}\n${_GPU_SERVER_LINE}-D pci_function_test pci_function_test\n-D driver_port_test driver_port_test\n-D irq_claim_test irq_claim_test msi\n-D dma_reclaim_test dma_reclaim_test holder\n-D dma_reclaim_test dma_reclaim_test check\n-D block_device_server block_device_server\n-D hal_bar_test hal_bar_test\n-D io_claim_race io_claim_race a\n-D io_claim_race io_claim_race b\n-D ext_server ext_server\nxfile_test xfile_test read /mnt/disk2/from_i386.dat\n-H xfile_test xfile_test write /mnt/disk2/from_x86_64.dat\nmount_test mount_test\nmount_test mount_test die\n-H proc_server proc_server\npipe_server pipe_server\nsig_test sig_test\nnotify_forge_test notify_forge_test\n${_MUSL_LINE}-H taskpanic_load taskpanic_load\n${_CHAR_LINE}${_IPC_BENCH_LINE}")
++       CONTENT "name_server name_server\n-w netname_test netname_test\nboot_ports_test boot_ports_test none\n-D boot_ports_test boot_ports_test device\n-H -D boot_ports_test boot_ports_test both\n-D irq_claim_test irq_claim_test\ncap_server cap_server\npthread_test pthread_test\nmsg_server_test msg_server_test\n-H -D cap_test cap_test\ndl_test dl_test\nfault_test fault_test\nfperr_test fperr_test x87\nfperr_test fperr_test sse\n-H act_test act_test\n-H cow_test cow_test\nexec_server exec_server\n${_GPU_SERVER_LINE}-D hal_server hal_server --leave 0x020000 --leave 0x01 --leave 0x00ff${_HAL_DISPLAY_LEAVE}\n-D pci_function_test pci_function_test\n-D driver_port_test driver_port_test\n-D irq_claim_test irq_claim_test msi\n-D dma_reclaim_test dma_reclaim_test holder\n-D dma_reclaim_test dma_reclaim_test check\n-D block_device_server block_device_server\n-D hal_bar_test hal_bar_test\n-D io_claim_race io_claim_race a\n-D io_claim_race io_claim_race b\n-D ext_server ext_server\nxfile_test xfile_test read /mnt/disk2/from_i386.dat\n-H xfile_test xfile_test write /mnt/disk2/from_x86_64.dat\nmount_test mount_test\nmount_test mount_test die\n-H proc_server proc_server\npipe_server pipe_server\nsig_test sig_test\nnotify_forge_test notify_forge_test\n${_MUSL_LINE}-H taskpanic_load taskpanic_load\n${_CHAR_LINE}${_IPC_BENCH_LINE}")
+   endif()
+   endif()
+ 

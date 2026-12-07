@@ -1,0 +1,25 @@
+Kind: ablation
+Issue: #1108
+Takes out: the drain's leaving out what was printed for the log only -- bootstrap reads the kernel's log with host_get_log() again, every byte, and gpu_server draws the census's periodic reports on the log's surface, which the console leaves off the screen (#920)
+Screen: --entry=74
+Screen: --wait-for=gpu_test: [6] a line printed once
+Screen: --settle=0.3
+Screen: --absent=quiet_census: passes=
+Screen: --budget=300
+Note: the screen is read 0.3 s after gpu_test [6]'s line, with the log's surface on it, as 1103-mirror-on-x86-64 reads it; quiet_census reports, printed for the log only, come on the wire before it -- passes=2 some ten lines above [6]'s on 06/12 -- and must not be on that surface
+Premise: on the wire and not on the screen, as asked \| quiet_census: passes=
+Expect: texts the kernel printed for its log only are ON THE SCREEN
+
+diff --git a/uros/src/servers/bootstrap/log_forwarder.c b/uros/src/servers/bootstrap/log_forwarder.c
+index fa444a611..fd6332650 100644
+--- a/uros/src/servers/bootstrap/log_forwarder.c
++++ b/uros/src/servers/bootstrap/log_forwarder.c
+@@ -74,7 +74,7 @@ klog_drain_thread(void *arg)
+ 			cnt = sizeof(buf);
+ 			/* #1108: and without what was printed for the log only,
+ 			 * which the console leaves off the screen too (#920) */
+-			kr = host_get_log_shown(host, cursor, buf, &cnt, &next);
++			kr = host_get_log(host, cursor, buf, &cnt, &next); /* 1108-drain-shows-log-only */
+ 			if (kr != KERN_SUCCESS || cnt == 0)
+ 				break;
+ 			gpu_console_puts(buf, (size_t)cnt);

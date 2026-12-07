@@ -1,7 +1,6 @@
 Kind: ablation
 Issue: #970
 Takes out: the count of a device's displays after its module is attached -- counted before, the display module answers 0, its session not yet open, and gpu_query_devices says gpu_server's device has no display
-Option: -DOSFMK_BUILD_GPU_SERVER=ON
 Run: --entry 74 300 -smp 4
 Expect: gpu_test: \[2\] gpu_server names [0-9]+ device\(s\) .* -- WRONG
 Premise: gpu_test: \[1\] libgpu_console found "gpu"

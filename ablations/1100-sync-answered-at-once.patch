@@ -1,7 +1,6 @@
 Kind: ablation
 Issue: #1100
 Takes out: text_sync's wait -- gpu_text_render_sync() answers at once, before the worker has drawn what was sent before it, and a caller that reads the screen after it reads it half drawn
-Option: -DOSFMK_BUILD_GPU_SERVER=ON
 Run: --entry 74 300 -smp 4
 Note: gpu_test [8] asks gpu_server's count of the chunks its worker took before and after three chunks on the surface on the screen and a text_sync: it moves by three with the wait and by one at most without it, the dispatch thread answering in microseconds what the worker draws in milliseconds.  Its line is the console's, and in the log
 Premise: gpu_test: \[8\] 3 chunks on VT 3, on the screen, and text_sync answered once

@@ -7,14 +7,14 @@ Script: bundleend
 Expect: lifecycle: bundleend 14: .* -- WRONG
 
 diff --git a/scripts/run-x86_64.sh b/scripts/run-x86_64.sh
-index b2781799a..717e4429b 100755
+index c0ac90837..837bb16e5 100755
 --- a/scripts/run-x86_64.sh
 +++ b/scripts/run-x86_64.sh
-@@ -1546,32 +1546,7 @@ done
+@@ -1572,32 +1572,7 @@ fi
  # as one that answers it, so each arm that can decline names `NOT ASKED' beside
  # its own PASS — and NOT as a bare alternative, which would let the FIRST test
  # to decline, hundreds of lines early, be read as the end of the boot.
--DONE_RE='boot_probe: the 64-bit boot image is running|No bootstrap code loaded with the kernel|no handler|cow_test: [0-9]+ of [0-9]+ arms passed|chora_test: [0-9]+ of [0-9]+ arms passed|display_test: [0-9]+ of [0-9]+ arms passed|gpu_test: [0-9]+ of [0-9]+ arms passed|=== Benchmark complete ===|Assertion failed|panic\(cpu'
+-DONE_RE='boot_probe: the 64-bit boot image is running|No bootstrap code loaded with the kernel|no handler|cow_test: [0-9]+ of [0-9]+ arms passed|chora_test: [0-9]+ of [0-9]+ arms passed|fb_test: [0-9]+ of [0-9]+ arms passed|display_test: [0-9]+ of [0-9]+ arms passed|gpu_test: [0-9]+ of [0-9]+ arms passed|=== Benchmark complete ===|Assertion failed|panic\(cpu'
 -
 -# 🔴 A KERNEL SELF-TEST'S SUMMARY ENDS ONLY A BOOT WHOSE LAST THING IT IS
 -# (#1065).
@@ -40,7 +40,7 @@ index b2781799a..717e4429b 100755
 -	n - 1 == want && $1 == "module2" && $2 == "/boot/bootstrap" { found = 1 }
 -	END { print found ? 1 : 0 }' "$REPO/uros/src/mach_kernel/x86_64/boot/grub.cfg")
 -[ "$ENTRY_BUNDLE" = 1 ] || DONE_RE="$DONE_RE|$KERNEL_TEST_DONE_RE"
-+DONE_RE='boot_probe: the 64-bit boot image is running|No bootstrap code loaded with the kernel|no handler|preempt_test: (PASS|WRONG|NOT ASKED)|fpu_stress: halting the machine|fpu_stress: ([0-9]+ of|NOT ASKED)|state_test: ([0-9]+ of|NOT ASKED)|ast_test: (PASS|WRONG|NOT ASKED)|cow_test: [0-9]+ of [0-9]+ arms passed|chora_test: [0-9]+ of [0-9]+ arms passed|display_test: [0-9]+ of [0-9]+ arms passed|gpu_test: [0-9]+ of [0-9]+ arms passed|=== Benchmark complete ===|Assertion failed|panic\(cpu'
++DONE_RE='boot_probe: the 64-bit boot image is running|No bootstrap code loaded with the kernel|no handler|preempt_test: (PASS|WRONG|NOT ASKED)|fpu_stress: halting the machine|fpu_stress: ([0-9]+ of|NOT ASKED)|state_test: ([0-9]+ of|NOT ASKED)|ast_test: (PASS|WRONG|NOT ASKED)|cow_test: [0-9]+ of [0-9]+ arms passed|chora_test: [0-9]+ of [0-9]+ arms passed|fb_test: [0-9]+ of [0-9]+ arms passed|display_test: [0-9]+ of [0-9]+ arms passed|gpu_test: [0-9]+ of [0-9]+ arms passed|=== Benchmark complete ===|Assertion failed|panic\(cpu'
  
  # 🔑 A BOOT THAT RESTARTS ITSELF ENDS AT THE RESTART (#373).  With -b the
  # kernel resets the machine after the quiet census, on reset_after='s deadline

@@ -27,6 +27,7 @@
 #include <mach/thread_switch.h>	/* the bounded HAL wait (#511) */
 #include <sa_mach.h>
 #include <servers/netname.h>
+#include <servers/netname_wait.h>	/* the HAL's check-in, on x86-64 (#1108) */
 #include <device/device.h>
 #include <stdio.h>
 #include <string.h>
@@ -263,6 +264,52 @@ subscribe_to_cap_revoke(void)
 	       (unsigned)gpu_cap_revoke_port);
 }
 
+#if defined(__x86_64__)
+/* ================================================================
+ * The HAL handle for discovery, on x86-64 (#1108)
+ *
+ * 🔴 ON THE HAL'S CHECK-IN, NOT ON A COUNT (#696).  i386's bounded wait
+ * below was this one too: two hundred depressed yields, which last as
+ * long as a yield costs -- and under KVM at four and six processors, with
+ * the HAL starting on another one, a yield costs nothing.  In the merge
+ * test of #1108's union (06/12, run 47682576913) they ran out before the
+ * HAL checked in, in 8 boots: gpu_server named no display, bootfb took
+ * the screen from the console, and nothing drew on it again.
+ * netname_wait() ends on the check-in and on nothing else.
+ *
+ * 🔑 THE NAME IS COMING.  netname_wait() waits as long as its caller
+ * lives, and the bound's reason -- a boot without the HAL must not hang
+ * here -- holds of no x86-64 bundle: each list that holds gpu_server
+ * starts the HAL before it (servers/bootstrap/CMakeLists.txt).  And the
+ * HAL checks its name in before it discovers anything: what it is asked
+ * before its discovery is over is answered after, the HAL entering its
+ * message loop only then.
+ *
+ * Said when the HAL was not there yet, as block_device_server says its
+ * own wait (#460): a boot shows whether the wait was asked
+ * (1108-widen-gpu-server-before-the-hal makes sure it is).
+ * ================================================================ */
+
+static mach_port_t
+wait_for_hal(void)
+{
+	mach_port_t	hal_port = MACH_PORT_NULL;
+	kern_return_t	kr;
+
+	if (netname_look_up(name_server_port, "", "hal", &hal_port) ==
+	    KERN_SUCCESS)
+		return hal_port;
+	printf("gpu_server: the HAL has not checked in yet, so its check-in "
+	       "is waited for (#1108)\n");
+	kr = netname_wait(name_server_port, "hal", &hal_port);
+	if (kr != KERN_SUCCESS) {
+		printf("gpu_server: the HAL's check-in could not be waited for "
+		       "(0x%x), so no display device can be named\n", kr);
+		return MACH_PORT_NULL;
+	}
+	return hal_port;
+}
+#else
 /* ================================================================
  * The HAL handle for discovery
  *
@@ -299,6 +346,7 @@ lookup_hal_optional(void)
 	}
 	return MACH_PORT_NULL;
 }
+#endif
 
 /* ================================================================
  * Main entry point
@@ -344,10 +392,7 @@ main(int argc, char **argv)
 	{
 		const gpu_module_ops_t *modules[2] = { &display_module_ops, NULL };
 
-		hal_port = lookup_hal_optional();
-		if (hal_port == MACH_PORT_NULL)
-			printf("gpu_server: HAL not available, so no display "
-			       "device can be named\n");
+		hal_port = wait_for_hal();
 		gpu_core_run_discovery(modules, 1, hal_port);
 	}
 #else

@@ -1,7 +1,6 @@
 Kind: ablation
 Issue: #1099
 Takes out: the order of the switches and the scrolls -- a switch waiting behind a scroll is made before it, as the worker made the pending switch first, and the scroll lands on the surface switched to: VT 3's scroll back made on VT 2, and VT 3 left live
-Option: -DOSFMK_BUILD_GPU_SERVER=ON
 Screen: --entry=74
 Screen: --wait-for=gpu_test: [7] VT 3's lines, a scroll back
 Screen: --freeze

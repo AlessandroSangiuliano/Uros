@@ -1,7 +1,7 @@
 Kind: ablation
 Issue: #499
 Takes out: device_framebuffer()'s claim check -- it answers for a device the caller has not claimed, published, as for its own
-Run: --entry 14 600 -smp 4
+Run: --entry 76 600 -smp 4
 Expect: fb_test: \[3\] asked about [0-9a-f:.]+, a device this task has not claimed, it answered 0x0 -- WRONG
 Premise: fb_test: \[1\] the display device at [0-9a-f:.]+ is this task's
 
