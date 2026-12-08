@@ -2,7 +2,9 @@ Kind: ablation
 Issue: #422
 Takes out: the writes of bootstrap's relocation pass -- the table is walked and checked and nothing is written, so every static PIE in the bundle (cap_server first, cow_test the image #422 made one) runs with link-time pointers and dies at the first it follows
 Run: --entry 14 600 -smp 4
-Expect: exception_no_server: terminating task
+Expect: bootstrap: '/dev/boot_device/mach_servers/cap_server' task terminated
+Expect: exception_no_server: terminating task 0x[0-9a-f]+ . exception 1, code\[0\]=0x1 code\[1\]=0x[0-9a-f]{1,6}([^0-9a-f]|$)
+Note: the Expects are what only the defect prints.  Since f10911015 (#414) act_test [53] faults 32 tasks with no exception port on purpose, and the kernel says "exception_no_server: terminating task" for each, at code[1]=0x5300000, 127 to 129 times in every fixed boot of entry 14: the giro of the union of #738 on 05/12 read the fixed tree FAILED 4 of 4 on that line (#1094).  In its four ablated logs cap_server, the first static PIE to follow a link-time pointer, was terminated, and 5 faults were at link-time addresses (0x15940, 0xa040, 0x73a0, 0x28c20, 0x1a8c0); in its four fixed logs neither
 
 diff --git a/uros/src/servers/bootstrap/load.c b/uros/src/servers/bootstrap/load.c
 index e3004a69..70e06c73 100644
