@@ -108,6 +108,12 @@
 #              having reached its end; and the first run's log without its
 #              "run end:", as a log from before #1117, by --judge: passed as
 #              it is, FAILED without cow_test's lines
+#   judgeharness  six of merge-test-x86_64.sh's judges ask for the harness's
+#              end beside their test's line (#1118): ioapic, msirace,
+#              restart, restartcensus, restarthold and refusedfault, each by
+#              -J over a log with the lines it asks for, as it should be
+#              beside a harness that passed the boot and WRONG beside one that
+#              FAILED it.  Nothing is booted
 #
 # Each line ends PASS or WRONG; a check that could not be posed says NOT
 # ASKED.  The boots are entry 6's, which ends as soon as ring 3 has answered --
@@ -143,7 +149,7 @@ BUILD=${UROS_BUILD_DIR:-$REPO/uros/build-x86_64}
 LOCK=/tmp/uros-x86_64-run.lock
 ENTRY=6
 KVM=()
-ONLY=bystander,signals,lockover,refuse,tools,endstop,orphan,killed,unitstop,mtstop,abstop,jobstop,jobfail,jobnokvm,deafqemu,expectcut,runexpect,klogloss,longline,bundleend,noentry,runend
+ONLY=bystander,signals,lockover,refuse,tools,endstop,orphan,killed,unitstop,mtstop,abstop,jobstop,jobfail,jobnokvm,deafqemu,expectcut,runexpect,klogloss,longline,bundleend,noentry,runend,judgeharness
 OUT=$HOME/uros-tests/lifecycle/$(date +%Y%m%d-%H%M%S)
 
 while [ $# -gt 0 ]; do
@@ -1535,6 +1541,47 @@ if wanted runend; then
 			say "runend oldcut" "end's log without its \"run end:\" and cow_test's lines: exit $crc, $(runend_head "$OUT/runend-oldcut.judge") ($OUT/runend-oldcut.judge)" WRONG
 		fi
 	fi
+fi
+
+# ── judgeharness ──────────────────────────────────────────────────────
+# #1118: six of the merge test's judges took one line of their test's for the
+# boot, and never read the harness's verdict: a machine that hung after its
+# reset line, cut short by the harness, passed entries 42, 43 and 52, and
+# gpu_server's loop of 06/12 would have passed entry 56, bootstrap as init
+# with the default bundle.  Each judge is asked by -J over a log holding the
+# lines it asks for, beside what the harness prints when it passed a boot and
+# when it FAILED one: as it should be, then WRONG.
+if wanted judgeharness; then
+	JH=$OUT/judgeharness
+	mkdir -p "$JH"
+	printf '%s\n' "  passed: reached the end, nothing unexplained" > "$JH/passed.out"
+	printf '%s\n' "  FAILED: 1 unexplained:" "    gpu_server: WRONG -- a line of another program's" > "$JH/failed.out"
+	zone="reset: the zone at 0x1000 reads back as ramoops would read it: signature, start 0 and size 4096 as written, the 512 bytes hashing as written and beginning with the 64 kept before it existed, 0 dropped"
+	fadt="reset: writing 0x0f to the FADT's reset register"
+	printf '%s\n' "ioapic_race: PASS" > "$JH/ioapic.log"
+	printf '%s\n' "msi_race: PASS" > "$JH/msirace.log"
+	printf '%s\n' "reset: -b: 20 seconds since the scheduler started" "$fadt" "$zone" > "$JH/restart.log"
+	printf '%s\n' "quiet_census: -b: the boot is over; restarting the machine" "$fadt" "$zone" > "$JH/restartcensus.log"
+	printf '%s\n' "quiet_census: -b: the boot is over; the machine restarts in 70 seconds, as reset_hold= asks" \
+		"UrMach x86-64: the TSC watchdog, 60 windows: from the HPET" \
+		"reset: -b: 70.004 seconds since the quiet census by the TSC, as reset_hold= asks; restarting the machine" \
+		"$fadt" "$zone" > "$JH/restarthold.log"
+	printf '%s\n' "refused_fault_test: PASS" > "$JH/refusedfault.log"
+	for k in ioapic msirace restart restartcensus restarthold refusedfault; do
+		"$REPO/scripts/merge-test-x86_64.sh" -J "$k" "$JH/passed.out" "$JH/$k.log" 0 kvm 4 \
+			> "$JH/$k-passed.judge" 2>&1
+		prc=$?
+		"$REPO/scripts/merge-test-x86_64.sh" -J "$k" "$JH/failed.out" "$JH/$k.log" 0 kvm 4 \
+			> "$JH/$k-failed.judge" 2>&1
+		frc=$?
+		if [ $prc != 0 ]; then
+			say "judgeharness $k" "its lines beside a harness that passed the boot were not as they should be: exit $prc, $(head -n 1 "$JH/$k-passed.judge") -- so a FAILED harness could not be asked" "NOT ASKED"
+		elif [ $frc = 1 ] && grep -q -- "-- WRONG" "$JH/$k-failed.judge"; then
+			say "judgeharness $k" "its lines beside a harness that FAILED the boot: WRONG, and as it should be beside one that passed it" PASS
+		else
+			say "judgeharness $k" "its lines beside a harness that FAILED the boot: exit $frc, $(head -n 1 "$JH/$k-failed.judge")" WRONG
+		fi
+	done
 fi
 
 echo "lifecycle: $pass PASS, $wrong WRONG, $unasked NOT ASKED -- $OUT"
