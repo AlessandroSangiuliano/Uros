@@ -2,8 +2,10 @@ Kind: ablation
 Issue: #603
 Over: 603-widen-no-ast-interrupt.patch
 Takes out: the look at the running activation's ASTs on the way back to ring 3, so a stop asked from another processor waits for that processor's AST interrupt or its tick again
+Accel: kvm
 Run: --entry 14 600 -smp 4
 Expect: thread_suspend: activation .* resolved [0-9]+ page faults from ring 3 between the stop being asked and the stop -- WRONG \(#603\)
+Note: under KVM only.  Under TCG act_test [7]'s thread resolves its faults too slowly for a stop to come late: in the giro of prova-unione-986a on OMEGA (08/12) one of the two ablated TCG boots touched at most one page a round and the kernel measured no late stop, the other and both KVM boots were caught.  Chosen with the user on 08/12, as for 762's and 1108-hal-wait-counts-yields.
 
 diff --git a/uros/src/mach_kernel/x86_64/trap/trap.c b/uros/src/mach_kernel/x86_64/trap/trap.c
 index d6692b67..0f5be77f 100644
