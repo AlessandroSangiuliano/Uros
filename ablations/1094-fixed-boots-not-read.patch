@@ -8,12 +8,12 @@ Expect: lifecycle: fixedexpect: .* -- WRONG
 Note: nothing is booted: fixedexpect writes a boot's logs and two patches and asks the merge test's -E of them, so either accelerator reads the same; on victus the fixed tree said PASS and the ablated one WRONG, exit 0 and "0 matched"
 
 diff --git a/scripts/merge-test-x86_64.sh b/scripts/merge-test-x86_64.sh
-index 11ae35d51..69ef2aabd 100755
+index 966b8af27..d8203e79e 100755
 --- a/scripts/merge-test-x86_64.sh
 +++ b/scripts/merge-test-x86_64.sh
-@@ -635,8 +635,7 @@ fixed_expects() {	# log-directory [ablations-directory]
- 			f="$dir/$tag-full.log" h="$dir/$tag.log"
+@@ -639,8 +639,7 @@ fixed_expects() {	# log-directory [ablations-directory]
  			[ -f "$f" ] || continue
+ 			seen=1
  			booted[$tag]=1
 -			if "$HERE/scripts/ablate-match.sh" "$f" "$exp" ||
 -			   { [ -f "$h" ] && "$HERE/scripts/ablate-match.sh" "$h" "$exp"; }; then
