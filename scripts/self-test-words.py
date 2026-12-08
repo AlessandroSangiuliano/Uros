@@ -129,11 +129,13 @@ SUMMARY = re.compile(r"(" + CONV + r"|\d+) of (" + CONV + r"|\d+) (?:(?! of )[^\
 # one string to the compiler, so the macro is read as a conversion's letter.
 PRI_MACRO = re.compile(r"PRI[A-Za-z0-9_]+")
 
-# The summaries' rule, every reading of it, as statements of C with the answer
-# each must give: True, named; False, left.  A reading lost is a form answered
-# wrongly (#1106's review: the four mutants it made of this file -- the old
-# %d/%u conversions, the first summary of a string alone, no PRI macros, no
-# "%s" clause -- each kept every ablation and the line of success).
+# The summaries' rule as statements of C, with the answer each must give:
+# True, named; False, left.  Each reading of the rule that a mutant of this
+# file has been seen to lose is held by a form, and a reading lost is a form
+# answered wrongly (#1106's review: the four mutants of its first targeted
+# round -- the old %d/%u conversions, the first summary of a string alone, no
+# PRI macros, no "%s" clause -- and the twelve of its second each kept every
+# ablation and the line of success).
 FORMS = [
     (r'printf("a: %d of %d arms passed\n", p, n);', True),
     (r'printf("a: %d of %d arms passed%s\n", p, n, p == n ? "" : " -- WRONG");', False),
@@ -159,6 +161,31 @@ FORMS = [
     (r'printf("a: %ld of %ld rounds; a: 2 of 2 arms passed\n", r, t);', False),
     (r'printf("a: 4 of 4 lines written, %d of %d arms passed\n", p, n);', True),
     (r'printf("a: %d of %d round trips came back\n", p, n);', False),
+    # #1106's second targeted review: twelve more mutants kept the forms above
+    # -- every flag, width, precision, length and letter of a conversion, the
+    # end of a statement at ';' and at '{', a summary that is not the first
+    # string of its statement, a "%s" before "arms passed", N above M.
+    (r'printf("a: %llu of %llu arms passed\n", p, n);', True),
+    (r'printf("a: %hu of %hu arms passed\n", p, n);', True),
+    (r'printf("a: %jd of %jd arms passed\n", p, n);', True),
+    (r'printf("a: %2d of %2d arms passed\n", p, n);', True),
+    (r'printf("a: %-3d of %-3d arms passed\n", p, n);', True),
+    (r'printf("a: %.1d of %.1d arms passed\n", p, n);', True),
+    (r'printf("a: %x of %x arms passed\n", p, n);', True),
+    (r'if (bad) printf("a: [3] -- WRONG\n"); printf("a: %d of %d arms passed%s\n", p, n, p == n ? "" : "");', True),
+    (r'if (strcmp(s, "a: [2] -- WRONG") == 0) { printf("a: %d of %d arms passed%s\n", p, n, p == n ? "" : ""); }', True),
+    (r'say("a", "%d of %d arms passed\n", p, n);', True),
+    (r'say("%s: %d of %d arms passed\n", " -- WRONG", s, p, n);', True),
+    (r'printf("a: 5 of 4 arms passed\n");', True),
+    # And through check_source(), as the files are read: a summary written
+    # across two lines, two in one statement the first of which says WRONG, a
+    # span as short as it can be, "of" inside a word of it, and a summary
+    # under the words rule's mark, which #1106's rule does not take.
+    (r'printf("a: %d of %d "' '\n' r'       "arms passed\n", p, n);', True),
+    (r'say("a: 0 of %d arms passed -- WRONG\n", "b: %d of %d arms passed\n", n, p, n);', True),
+    (r'printf("a: %d of %d arms passed%s, arms passed\n", p, n, p == n ? "" : " -- WRONG");', False),
+    (r'printf("a: %d of %d offline arms passed\n", p, n);', True),
+    ('/* ' + MARK + ' */\n' r'printf("a: %d of %d arms passed\n", p, n);', True),
 ]
 
 
@@ -166,10 +193,8 @@ def forms_answered_wrongly():
     """Of FORMS, those this check answers otherwise than it must."""
     wrong = []
     for text, named in FORMS:
-        statements = {}
-        for _, _, t, _, stmt in strings("void f(void) {\n" + text + "\n}\n"):
-            statements.setdefault(stmt, []).append(t)
-        if any(summary_breaks(ts) is not None for ts in statements.values()) != named:
+        summaries = check_source("void f(void) {\n" + text + "\n}\n", "form")[1]
+        if bool(summaries) != named:
             wrong.append((named, text))
     return wrong
 
@@ -286,6 +311,12 @@ def check(path):
     except OSError as e:
         print("self-test-words: cannot read %s: %s" % (path, e))
         return None
+    return check_source(src, os.path.relpath(path, ROOT))
+
+
+def check_source(src, name):
+    """check() of a source given as text, `name' saying where it comes from:
+    a file's, or one of FORMS, which are asked the way the files are."""
     lines = src.split("\n")
     found, statements = [], {}
     for first, last, text, marked, stmt in strings(src):
@@ -295,7 +326,7 @@ def check(path):
             continue
         if any(MARK in s for s in lines[first - 1:last]):
             continue
-        found.append("%s:%d: %s -- %s" % (os.path.relpath(path, ROOT), first, " ".join(sorted(set(bad))),
+        found.append("%s:%d: %s -- %s" % (name, first, " ".join(sorted(set(bad))),
                                           text.replace("\\r\\n", "")[:120]))
     summaries, seen = [], 0
     for ss in statements.values():
@@ -304,7 +335,7 @@ def check(path):
         if text is not None:
             first = [f for f, t in ss if t == text][0]
             summaries.append("%s:%d: says no WRONG when fewer arms passed than were asked -- %s"
-                             % (os.path.relpath(path, ROOT), first, text[:120]))
+                             % (name, first, text[:120]))
     return found, summaries, seen
 
 
