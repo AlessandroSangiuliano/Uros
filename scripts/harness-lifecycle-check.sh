@@ -123,6 +123,10 @@
 #              204-empty-token-taken planned over the first and refused, 3,
 #              over the other, and 920-log-only-drawn, whose Option: line
 #              turns gpu_server off, planned over it
+#   fixedexpect the merge test's -E reads a patch's Expect against the fixed
+#              tree's boot of the patch's own entry: an Expect a boot of entry
+#              14 matches with act_test [53]'s line is said WRONG, one only its
+#              defect prints is not (#1094); nothing is booted
 #
 # Each line ends PASS or WRONG; a check that could not be posed says NOT
 # ASKED.  The boots are entry 6's, which ends as soon as ring 3 has answered --
@@ -158,7 +162,7 @@ BUILD=${UROS_BUILD_DIR:-$REPO/uros/build-x86_64}
 LOCK=/tmp/uros-x86_64-run.lock
 ENTRY=6
 KVM=()
-ONLY=bystander,signals,lockover,refuse,tools,endstop,orphan,killed,unitstop,mtstop,abstop,jobstop,jobfail,jobnokvm,deafqemu,expectcut,runexpect,klogloss,longline,bundleend,noentry,runend,judgeharness,toolsdisk,refstale
+ONLY=bystander,signals,lockover,refuse,tools,endstop,orphan,killed,unitstop,mtstop,abstop,jobstop,jobfail,jobnokvm,deafqemu,expectcut,runexpect,klogloss,longline,bundleend,noentry,runend,judgeharness,toolsdisk,refstale,fixedexpect
 OUT=$HOME/uros-tests/lifecycle/$(date +%Y%m%d-%H%M%S)
 
 while [ $# -gt 0 ]; do
@@ -1662,6 +1666,47 @@ if wanted refstale; then
 				say "refstale option" "920-log-only-drawn, whose Option: line turns gpu_server off, over that reference: exit $PRC ($RS/option.out)" WRONG
 			fi
 		fi
+	fi
+fi
+
+# ── fixedexpect ───────────────────────────────────────────────────────
+# #1094: an ablation's Expect that a boot of the fixed tree matches calls the
+# ablated arm caught whatever the patch takes out.  422-reloc's, any
+# "exception_no_server: terminating task", matched every boot of entry 14 once
+# act_test [53] faulted its tasks on purpose (06/11), and only a giro's fixed
+# arm said so, a month later.  The merge test reads every patch's Expect
+# against its fixed boots now; this asks its -E of logs written here -- a boot
+# of entry 14 under TCG at four processors with [53]'s line -- and of two
+# patches of that entry: one expecting any such line, which must be said
+# WRONG, and one expecting what only its defect prints, which must not.
+# Nothing is booted.
+if wanted fixedexpect; then
+	FE=$OUT/fixedexpect
+	mkdir -p "$FE/logs" "$FE/stale" "$FE/own"
+	{
+		echo 'start bootstrap'
+		echo 'exception_no_server: terminating task 0xffffc000015107c8 — exception 1, code[0]=0x1 code[1]=0x5300000'
+		echo 'act_test: [53] 32 tasks of 4 threads faulted with no exception port, each terminated -- ok'
+	} > "$FE/logs/e14-tcg4-full.log"
+	printf '%s\n' "  passed: reached the end, nothing unexplained" > "$FE/logs/e14-tcg4.log"
+	printf '%s\n' "Kind: ablation" "Issue: #1094" "Takes out: nothing" "Run: --entry 14 600 -smp 4" \
+		"Expect: exception_no_server: terminating task" "" "diff --git a/x b/x" \
+		> "$FE/stale/9999-any-termination.patch"
+	printf '%s\n' "Kind: ablation" "Issue: #1094" "Takes out: nothing" "Run: --entry 14 600 -smp 4" \
+		"Expect: bootstrap: '/dev/boot_device/mach_servers/cap_server' task terminated" "" "diff --git a/x b/x" \
+		> "$FE/own/9999-its-own-line.patch"
+	"$REPO/scripts/merge-test-x86_64.sh" -E "$FE/logs" "$FE/stale" > "$FE/stale.out" 2>&1
+	src=$?
+	"$REPO/scripts/merge-test-x86_64.sh" -E "$FE/logs" "$FE/own" > "$FE/own.out" 2>&1
+	orc=$?
+	if [ $src = 2 ] || [ $orc = 2 ]; then
+		say fixedexpect "merge-test -E could not read the logs or the patches written here ($src, $orc)" "NOT ASKED"
+	elif [ $src != 1 ] || ! grep -q "9999-any-termination's Expect matched the fixed tree's boot of entry 14 tcg -smp 4.* -- WRONG" "$FE/stale.out"; then
+		say fixedexpect "an Expect the fixed boot of its entry matches was not said WRONG: exit $src, $(tail -n 1 "$FE/stale.out")" WRONG
+	elif [ $orc != 0 ] || grep -q -- "-- WRONG" "$FE/own.out"; then
+		say fixedexpect "an Expect only its defect prints was said WRONG of a fixed boot: exit $orc, $(head -n 1 "$FE/own.out")" WRONG
+	else
+		say fixedexpect "an Expect the fixed boot of its entry matches was said WRONG, and one only its defect prints was not" PASS
 	fi
 fi
 
