@@ -3722,6 +3722,21 @@ arm_fifty_five_created_while_suspended(void)
  * at one processor on the aging rule (victus and OMEGA, 12/11).
  * 925-apc-no-interrupt was caught 4 of 4, the fixed tree passing 4 of 4 (entry
  * 14 on OMEGA, KVM and TCG, the trees alternated, 12/11).
+ *
+ * 🔴 NO SYSTEM CALL FROM THE VICTIM'S SPIN TO THE END OF ITS SECOND WAIT, NOT
+ * EVEN THE CLOCK'S (#986).
+ *
+ * Since #1069 the way back to ring 3 reads the activation's own work at every
+ * turn, so any system call the victim makes between its spin and its first
+ * wait takes the abort on its return, interrupt or no interrupt.  It read the
+ * clock there, to time its waits -- getclock() is clock_get_time(), a message
+ * to the kernel -- and 925-apc-no-interrupt, caught in 47 to 50 rounds of 50
+ * at every merge of the epic up to 722da1b6, was caught in none from #1069's
+ * merge on, f357d547: the sweep of 06/12 read it NOT CAUGHT, and a bisection
+ * of the 44 merges since 29/11 named it (OMEGA, TCG at four processors,
+ * 08/12).  So the victim counts its waits by the TSC, read in user mode, and
+ * this thread turns the counts into milliseconds by the rate it reads off the
+ * gap, which it times by both clocks.
  */
 #define	A56_ROUNDS	50
 #define	A56_WAIT_MS	20
@@ -3742,7 +3757,8 @@ static volatile int		a56_go;
 static volatile mach_port_t	a56_self;
 static volatile unsigned int	a56_word;	/* nobody wakes it */
 static volatile kern_return_t	a56_kr[2];
-static volatile long		a56_ms[2];
+static volatile unsigned long long a56_tsc[2];	/* each wait, by the TSC */
+static long			a56_ms[2];	/* the same, by the gap's rate */
 static int			a56_alone;	/* one processor */
 static volatile kern_return_t	a56_depressed;
 static volatile long		a56_switch_ms;	/* that call's, -1 unread */
@@ -3827,33 +3843,58 @@ a56_depression_ran_out(void)
 	       a56_switch_ms >= A56_DEPRESS_MS;
 }
 
+/* The TSC, read in user mode: no system call (#986). */
+static unsigned long long
+a56_rdtsc(void)
+{
+	return __builtin_ia32_rdtsc();
+}
+
 /*
  * Wait at least `us' microseconds by the clock -- a count of turns is no time
  * under TCG -- and answer how many it read, or -1 if it could not read it.
+ * *tsc is how far the TSC went in the meantime, the rate the victim's counts
+ * are turned into time by (#986).
  */
 static long
-a56_gap(long us)
+a56_gap(long us, unsigned long long *tsc)
 {
-	struct timespec	t0, t;
-	long		d;
+	struct timespec		t0, t;
+	unsigned long long	c0;
+	long			d;
 
 	if (getclock(TIMEOFDAY, &t0) != 0)
 		return -1;
+	c0 = a56_rdtsc();
 	do {
 		if (getclock(TIMEOFDAY, &t) != 0)
 			return -1;
 		d = (long) (t.tv_sec - t0.tv_sec) * 1000000 +
 		    (long) (t.tv_nsec - t0.tv_nsec) / 1000;
 	} while (d < us);
+	*tsc = a56_rdtsc() - c0;
 	return d;
+}
+
+/*
+ * The victim's count of a wait in milliseconds, at the rate of the gap: `gap'
+ * microseconds by the clock in `tsc' turns of the TSC.  -1 when there is no
+ * rate.
+ */
+static long
+a56_tsc_ms(unsigned long long count, long gap, unsigned long long tsc)
+{
+	if (gap <= 0 || tsc == 0)
+		return -1;
+	return (long) (count * (unsigned long long) gap / tsc / 1000);
 }
 
 /* Spin in user mode until told, then wait twice on a word nobody wakes. */
 static void *
 a56_victim(void *arg)
 {
-	struct timespec	t[3];
-	int		i;
+	unsigned long long	c[3];
+	int			i;
 
 	(void) arg;
 	a56_self = mach_thread_self();
@@ -3949,14 +3990,18 @@ a56_victim(void *arg)
 	a56_spinning = 1;
 	while (!a56_go)
 		__asm__ __volatile__("pause");
-	(void) getclock(TIMEOFDAY, &t[0]);
+	/*
+	 * The first system call after the spin is the first wait, and none
+	 * comes between the two: the clock is the TSC's (#986, see the arm).
+	 */
+	c[0] = a56_rdtsc();
 	for (i = 0; i < 2; i++) {
 		a56_kr[i] = urmach_futex((unsigned int *) &a56_word,
 					 URMACH_FUTEX_WAIT |
 					 URMACH_FUTEX_PRIVATE, 0, A56_WAIT_MS,
 					 0);
-		(void) getclock(TIMEOFDAY, &t[i + 1]);
-		a56_ms[i] = a56_ms_between(&t[i], &t[i + 1]);
+		c[i + 1] = a56_rdtsc();
+		a56_tsc[i] = c[i + 1] - c[i];
 	}
 	/*
 	 * Not back to the pool depressed: thread_abort() does not end a
@@ -3977,6 +4022,7 @@ arm_fifty_six_abort_reaches_user_mode(void)
 	int		round, i, early[2] = { 0, 0 }, depressed = 0, ran_out = 0;
 	int		held = 0;
 	long		gap, shortest_gap = 0, worst[2] = { 0, 0 }, took;
+	unsigned long long gap_tsc = 0;	/* the TSC over the gap (#986) */
 	kern_return_t	kr, worst_kr[2] = { KERN_OPERATION_TIMED_OUT,
 					    KERN_OPERATION_TIMED_OUT };
 	struct timespec	start, end;
@@ -4007,6 +4053,7 @@ arm_fifty_six_abort_reaches_user_mode(void)
 		a56_spinning = a56_go = 0;
 		a56_self = MACH_PORT_NULL;
 		a56_kr[0] = a56_kr[1] = KERN_FAILURE;
+		a56_tsc[0] = a56_tsc[1] = 0;
 		a56_depressed = KERN_SUCCESS;
 		a56_switch_ms = -1;
 		a56_ran_out = 0;
@@ -4033,7 +4080,7 @@ arm_fifty_six_abort_reaches_user_mode(void)
 		}
 		/* It is in its loop, in user mode, making no system call. */
 		kr = thread_abort(a56_self);
-		gap = a56_gap(A56_GAP_US);
+		gap = a56_gap(A56_GAP_US, &gap_tsc);
 		a56_go = 1;
 		(void) pthread_join(victim, NULL);
 		(void) mach_port_deallocate(me, a56_self);
@@ -4115,6 +4162,7 @@ arm_fifty_six_abort_reaches_user_mode(void)
 		if (round == 0 || gap < shortest_gap)
 			shortest_gap = gap;
 		for (i = 0; i < 2; i++) {
+			a56_ms[i] = a56_tsc_ms(a56_tsc[i], gap, gap_tsc);
 			if (a56_kr[i] == KERN_OPERATION_TIMED_OUT)
 				continue;
 			if (++early[i] == 1 || a56_ms[i] < worst[i]) {
