@@ -2,6 +2,7 @@ Kind: ablation
 Issue: #762
 Over: 762-widen-klog-loss.patch
 Takes out: the count of what the ring overran -- the forwarder still moves its cursor where the kernel put it, and says nothing of the bytes in between, as before #762. The widen's flood overruns the ring before the first read, and run-x86_64.sh's pair opened by the flood's last line is never closed.
+Accel: kvm
 Script: scripts/run-x86_64.sh
 Script: --entry
 Script: 14
@@ -9,12 +10,13 @@ Script: 1200
 Script: -smp
 Script: 1
 Expect: FAILED: 'klog flood: done' appeared and
+Note: under KVM only.  Under TCG at one processor the forwarder cannot keep up with the boot once the widen's flood has left the 128 KiB ring full: in the giro of prova-unione-985e (07/12, omen) three of the four fixed TCG boots of this and its sibling over the widen lost 255, 271 and 7289 bytes more, in a second overrun the forwarder said, and klog-losses.awk, which takes the widen's first overrun and first refusal and no other, read them NOT SEEN WHOLE (#1018); every KVM boot passed, and the ablated arm was caught in all eight boots under both.  Chosen with the user on 08/12, as for 1108-hal-wait-counts-yields.
 
 diff --git a/uros/src/servers/char_server/klog_forward.c b/uros/src/servers/char_server/klog_forward.c
-index a7783f76..5d44c6fd 100644
+index e9306a865..630143130 100644
 --- a/uros/src/servers/char_server/klog_forward.c
 +++ b/uros/src/servers/char_server/klog_forward.c
-@@ -242,7 +242,6 @@ klog_forward_thread(void *arg)
+@@ -260,7 +260,6 @@ klog_forward_thread(void *arg)
  			 * two is gone, and is counted (#762).
  			 */
  			if (from != cursor) {

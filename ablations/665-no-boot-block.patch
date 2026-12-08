@@ -3,6 +3,8 @@ Issue: #665
 Takes out: the boot block's activation after the GDT load: %gs stays based at zero until percpu_selftest(), as before, and the self-test must say so
 Run: --entry 14 600 -smp 4
 Expect: gs base was 0x0+ after the GDT load.*WRONG
+Expect: halted before entering the machine-independent kernel
+Note: The first printf after the GDT load now reads %gs, so with its base at zero the boot traps with no handler there (reset_init -> printf in the backtrace) before percpu_selftest can say WRONG: the second Expect is the harness's line for that halt, which no fixed boot of the sweep of 06/12 printed (#985).
 
 diff --git a/uros/src/mach_kernel/x86_64/boot/boot_c.c b/uros/src/mach_kernel/x86_64/boot/boot_c.c
 index 7d3ecadb..ad184779 100644

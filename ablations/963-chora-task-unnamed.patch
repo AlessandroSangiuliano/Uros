@@ -3,6 +3,8 @@ Issue: #963
 Takes out: the task's name: libdriver keeps MODULE@BB:DD.F for chora's lines and does not give it to the task.  chora_test reads the first chora's name back empty, and the kernel's refusal of the second names neither task.
 Run: --iommu intel --entry 68 600 -smp 4
 Expect: chora_test: \[3\] WRONG -- that task's name reads "" \(kr 0x0\)
+Expect: chora_test: \[3\] WRONG -- the HAL says the card's driver is "", and the card's name is "chora_probe@
+Note: chora_test [3] reads the driver's name from the HAL now, not the task's name with its kr: the second Expect is its line (the sweep of 06/12; #985).
 
 diff --git a/uros/src/lib/libdriver/libdriver.c b/uros/src/lib/libdriver/libdriver.c
 index e447c42b..7cdc07ce 100644

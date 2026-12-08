@@ -4,6 +4,8 @@ Takes out: the FS base in a new pthread's state, so that the thread starts with 
 Accel: tcg,kvm
 Run: --entry 14 300 -smp 4
 Expect: musl_test: \[4\] WRONG -- a new thread never got as far as its own word
+Expect: exception_no_server: terminating task 0x[0-9a-f]+ . exception 1, code\[0\]=0x2 code\[1\]=0x0[^0-9a-f]*$
+Note: Under TCG libposix-uros's signal thread reads address 0 before the task's exception ports are set (signals.c starts the thread first), and the kernel ends hello_world, musl_test and fork_cap_test before main: the second Expect, 414-no-auxv's, is that line (the sweep of 06/12; #985).
 
 diff --git a/uros/src/lib/libposix-uros/posix_clone.c b/uros/src/lib/libposix-uros/posix_clone.c
 index ab999238..159df986 100644

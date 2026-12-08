@@ -4,20 +4,13 @@ Over: 598-msi-detach-widen.patch
 Takes out: the machine layer's lock around a slot's attach and detach -- a detach's "was that the last?" can be answered before the other's record and clear the enable after its arm
 Run: --iommu intel --entry 39 600 -smp 2
 Expect: msi_race: WRONG — in [0-9]+ of [0-9]+ rounds the function's MSI-X enable was found clear
+Note: made again on 07/12 with the lock's declaration left in: since #977 msi_plain_held(), msi_attach_plain() and msi_detach_plain() take it as well, and the first version, which took the declaration out with the four calls, no longer compiled (the sweep of 06/12 left it at status 3).  The two plain-MSI paths keep their lock: what is taken out is the MSI-X attach and detach this ablation was written for.
 
 diff --git a/uros/src/mach_kernel/x86_64/cpu/device_machdep.c b/uros/src/mach_kernel/x86_64/cpu/device_machdep.c
-index 746ddcb2..c8300476 100644
+index f0188a2bd..3319a083d 100644
 --- a/uros/src/mach_kernel/x86_64/cpu/device_machdep.c
 +++ b/uros/src/mach_kernel/x86_64/cpu/device_machdep.c
-@@ -761,7 +761,6 @@ msi_unremap_vector(unsigned int slot, unsigned int bus, unsigned int dev,
-  * A leaf, taken by callers at splhigh() with irq_forward_lock held, and by
-  * the boot's tests: nothing below it takes this lock again.
-  */
--static hw_lock_data_t	msi_function_lock;
- 
- void
- msi_attach(unsigned int slot, const struct pci_msix *m, unsigned int entry,
-@@ -769,7 +768,6 @@ msi_attach(unsigned int slot, const struct pci_msix *m, unsigned int entry,
+@@ -917,7 +917,6 @@ msi_attach(unsigned int slot, const struct pci_msix *m, unsigned int entry,
  {
  	unsigned int i = slot - DEVICE_MD_MSI_BASE;
  
@@ -25,7 +18,7 @@ index 746ddcb2..c8300476 100644
  	msi_device[i] = *m;
  	msi_entry_of[i] = entry;
  
-@@ -781,7 +779,6 @@ msi_attach(unsigned int slot, const struct pci_msix *m, unsigned int entry,
+@@ -929,7 +928,6 @@ msi_attach(unsigned int slot, const struct pci_msix *m, unsigned int entry,
  	 */
  	pci_msix_arm(m, entry, addr, data);
  	pci_msix_enable(m);
@@ -33,7 +26,7 @@ index 746ddcb2..c8300476 100644
  }
  
  int
-@@ -790,7 +787,6 @@ msi_detach(unsigned int slot, struct pci_msix *gone)
+@@ -938,7 +936,6 @@ msi_detach(unsigned int slot, struct pci_msix *gone)
  	unsigned int	i = slot - DEVICE_MD_MSI_BASE, j;
  	int		last = 1, had;
  
@@ -41,7 +34,7 @@ index 746ddcb2..c8300476 100644
  	had = msi_device[i].table != 0;
  	if (had) {
  		*gone = msi_device[i];
-@@ -835,7 +831,6 @@ msi_detach(unsigned int slot, struct pci_msix *gone)
+@@ -985,7 +982,6 @@ msi_detach(unsigned int slot, struct pci_msix *gone)
  		if (last)
  			pci_msix_disable(gone);
  	}

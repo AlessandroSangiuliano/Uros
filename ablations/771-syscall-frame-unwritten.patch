@@ -4,6 +4,8 @@ Takes out: the six stores that put rbx, rbp and r12-r15 into the thread's frame 
 Accel: tcg,kvm
 Run: --entry 14 1200 -smp 1
 Expect: act_test: \[26\] (rbp|r14|r15) came back from a receive that slept holding
+Expect: panic: [^ ]*name_server: mach_msg_server: \(ipc/rcv\)
+Note: The name server is the first to come back from a receive that slept with the frame's rbx, rbp and r12-r15 unwritten: its mach_msg_server loop reads a wrong port and the task panics, "mach_msg_server: (ipc/rcv) port in set", long before act_test [26] runs, and the boot stops there -- the second Expect, under TCG and KVM in the sweep of 06/12 and in none of its fixed boots (#985).
 
 diff --git a/uros/src/mach_kernel/x86_64/syscall/entry.S b/uros/src/mach_kernel/x86_64/syscall/entry.S
 index c8dca653..7555bad6 100644

@@ -11,7 +11,8 @@ Script: 600
 Script: -smp
 Script: 4
 Expect: FAILED: 'edu_probe@.*: claimed ' appeared and 'edu_probe@.*' never did
-Note: the allocation edu_probe makes after the refusal takes the queue lock again and waits for ever, so the chora on edu never says whether its module took the device.  Without that allocation the boot passed with the lock kept, since nothing after the refusal asked for it.  Script: lines and not Run:, because what shows it is the harness's FAILED line, in its output: with a Run: line ablate.sh reads the boot's log, where the ablated arm has no line of its own, only a silence after the refusal, and on 22/11 it read 0 of 4 on omen with that FAILED line in each arm's output.
+Expect: <cpm_allocate_below(\.part\.[0-9]+)?\+0x[0-9a-f]+>
+Note: the allocation edu_probe makes after the refusal takes the queue lock again and waits for ever, so the chora on edu never says whether its module took the device.  Without that allocation the boot passed with the lock kept, since nothing after the refusal asked for it.  Script: lines and not Run:, because what shows it is the harness's FAILED line, in its output: with a Run: line ablate.sh reads the boot's log, where the ablated arm has no line of its own, only a silence after the refusal, and on 22/11 it read 0 of 4 on omen with that FAILED line in each arm's output.  Since d73bfb33 (#414) the guard panics on the defect itself, in the frame that took the lock: "mutex_lock: thread ... asks for mutex ..., which it took at ... and holds", cpm_allocate_below in the backtrace -- the second Expect.  The harness's pattern for a driver's start names any driver by its address now (#963), so the first no longer matches; what this patch says above of "no line of its own" is out of date (the sweep of 06/12; #985).
 
 diff --git a/uros/src/mach_kernel/vm/vm_resident.c b/uros/src/mach_kernel/vm/vm_resident.c
 index faed9004..88d15c21 100644

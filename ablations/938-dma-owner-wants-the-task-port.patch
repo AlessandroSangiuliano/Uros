@@ -3,6 +3,8 @@ Issue: #938
 Takes out: urmach_dma_region_owner taking a task's identity port (6afd75a4) -- it answers for the full task port alone, and cap_server, which keeps only identity ports, can no longer show a region its owner's
 Run: --entry 14 600 -smp 4
 Expect: cap_test: \[47\] WRONG — this task's own DMA region was not its own by its identity port
+Expect: cap: DENY \(not the owner\) port=0x[0-9a-f]+ region=[0-9]+ kr=4
+Note: cap_test [47] can be cut off by a panic before it prints (#1114 in the sweep of 06/12); the defect shows earlier, cap_server refused as the regions' owner with KERN_INVALID_ARGUMENT -- the second Expect, in none of the fixed boots read on 07/12 (#985).
 
 diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
 index 5bd25505..e2c755f9 100644

@@ -1,9 +1,10 @@
 Kind: ablation
 Issue: #414
 Takes out: the load of a thread's FS base when it comes onto a processor -- the base stays in the pcb, and a thread reads through whatever was last there
-Accel: tcg,kvm
+Accel: tcg
 Run: --entry 14 300 -smp 4
 Expect: act_test: \[52\] a thread read 0x[0-9a-f]+ through %fs where its own word is
+Note: Under TCG only.  Under KVM a thread reading through a stale FS base faults first: act_test dies after [51], twice "exception 1, code[0]=0x1" at an address of its own, before [52] can say what it read, and the boot stops (the sweep of 06/12).  That death is in the shape of act_test [53]'s deliberate faults, which every fixed boot prints, so no Expect can take it without taking those (#1094); [52] is asked under TCG (#985).
 
 diff --git a/uros/src/mach_kernel/x86_64/thread/machine.c b/uros/src/mach_kernel/x86_64/thread/machine.c
 --- a/uros/src/mach_kernel/x86_64/thread/machine.c
