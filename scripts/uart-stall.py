@@ -143,8 +143,8 @@ def main():
 def stall(a, build, kernel):
     # the disk, with the entry written into it, exactly as the harness does
     env = dict(os.environ, UROS_BUILD_DIR=build, UROS_X86_64_BOOT_ENTRY=str(a.entry))
-    subprocess.run([os.path.join(REPO, "scripts/make-disk-x86_64.sh")], env=env,
-                   check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if not run_lock.make_disk(REPO, env, "uart-stall"):	# #1120: 2, not a traceback
+        return 2
 
     mon = run_lock.remove_at_end(f"/tmp/uros-uart-stall-{os.getpid()}.mon")  # #1016
     fifo = f"/tmp/uros-uart-stall-{os.getpid()}.fifo"

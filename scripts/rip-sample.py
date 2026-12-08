@@ -111,8 +111,8 @@ def main():
 
 def sample(a, build, kernel):
     env = dict(os.environ, UROS_BUILD_DIR=build, UROS_X86_64_BOOT_ENTRY=str(a.entry))
-    subprocess.run([os.path.join(REPO, "scripts/make-disk-x86_64.sh")], env=env,
-                   check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if not run_lock.make_disk(REPO, env, "rip-sample"):	# #1120: 2, not a traceback
+        return 2
 
     mon = run_lock.remove_at_end("/tmp/uros-rip-%d.mon" % os.getpid())  # #1016
     argv = ["qemu-system-x86_64", "-cpu", "max", "-m", "512M", "-smp", str(a.smp),
