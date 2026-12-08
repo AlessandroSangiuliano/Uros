@@ -2,8 +2,8 @@ Kind: ablation
 Issue: #603
 Takes out: the look at the running activation's ASTs on the way back to ring 3, so a stop asked from another processor waits for that processor's AST interrupt or its tick again
 Run: --entry 14 600 -smp 4
-Expect: thread_suspend: activation .* resolved [0-9]+ page faults from ring 3 between the stop being asked and the stop -- WRONG \(#603\)
 
+Note: the base 603-ipi-empty and 603-suspend-no-wait go over, and no question of its own: since #925 (82b59ae6) the AST interrupt act_set_apc() sends copies the stop whatever the return to ring 3 does, so alone it read NOT CAUGHT with the boot passing in the sweeps of 22/11 and 06/12 (#986).  Its question is 603-act-ast-over-late-interrupt's, over 603-ast-interrupt-late; with no Expect, ablate.sh refuses it alone and the sweep leaves it out.
 diff --git a/uros/src/mach_kernel/x86_64/trap/trap.c b/uros/src/mach_kernel/x86_64/trap/trap.c
 index d6692b67..0f5be77f 100644
 --- a/uros/src/mach_kernel/x86_64/trap/trap.c

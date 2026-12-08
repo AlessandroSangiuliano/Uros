@@ -1,0 +1,31 @@
+Kind: ablation
+Issue: #603
+Over: 603-ast-interrupt-late.patch
+Takes out: the look at the running activation's ASTs on the way back to ring 3, as 603-act-ast does, over the widen that leaves the AST interrupt's handler doing nothing -- so a stop asked of act_test's arm seven thread from another processor waits for that processor's tick, and the kernel says how many faults came between the asking and the stop
+Accel: kvm
+Run: --entry 14 600 -smp 4
+Expect: thread_suspend: activation .* resolved [0-9]+ page faults from ring 3 between the stop being asked and the stop -- WRONG \(#603\)
+Note: 603-act-ast's question, asked where it can be: since #925 (82b59ae6) act_set_apc() sends the AST interrupt to the processor a running thread is on, its handler copies the stop, and 603-act-ast alone read NOT CAUGHT with the boot passing in the sweeps of 22/11 and 06/12 (#986).  Under KVM only, chosen with the user on 08/12: under TCG arm seven's thread resolves its faults too slowly for a stop to come late, one of two TCG boots of the giro of prova-unione-986a reading NOT CAUGHT with the widen of #925's interrupt taken out instead.
+
+diff --git a/uros/src/mach_kernel/x86_64/trap/trap.c b/uros/src/mach_kernel/x86_64/trap/trap.c
+index d6692b67..0f5be77f 100644
+--- a/uros/src/mach_kernel/x86_64/trap/trap.c
++++ b/uros/src/mach_kernel/x86_64/trap/trap.c
+@@ -1083,7 +1083,6 @@ trap_take_ast(struct trap_frame *frame)
+ {
+ 	unsigned	 cpu = cpu_number();
+ 	ast_t		 take;
+-	thread_act_t	 act;
+ 
+ 	/*
+ 	 * 🔴 AND THE ACTIVATION'S OWN, ON THE WAY BACK TO RING 3 (#603).
+@@ -1100,9 +1099,6 @@ trap_take_ast(struct trap_frame *frame)
+ 	 * one, whatever the interrupt does.  Ring 3 only: ring 0 runs no
+ 	 * return handlers.
+ 	 */
+-	if ((frame->cs & 3) == USER_RPL && (act = current_act()) != THR_ACT_NULL)
+-		ast_propagate(act, cpu);
+-
+ 	if (need_ast[cpu] == AST_NONE) {
+ 		/*
+ 		 * #622: back to ring 3 all the same, so the profile hears it, as
