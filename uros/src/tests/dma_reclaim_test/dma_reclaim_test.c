@@ -413,7 +413,7 @@ judge_six_and_eight(void)
 		    victim_kr == KERN_NO_ACCESS);
 	} else {
 		printf("dma_reclaim: [6] another task's buffer — WRONG, it "
-		       "did not run: the holder offered none\n");
+		       "did not run: no offer reached this task\n");
 		n_fail++;
 	}
 
@@ -424,7 +424,7 @@ judge_six_and_eight(void)
 		    revoke_kr == CAP_ERR_UNAUTHORIZED);
 	} else {
 		printf("dma_reclaim: [8] another task's capability — WRONG, "
-		       "it did not run: the holder offered none\n");
+		       "it did not run: no offer reached this task\n");
 		n_fail++;
 	}
 }
@@ -1035,8 +1035,8 @@ main(int argc, char **argv)
 	printf("dma_reclaim: started\n");
 
 	if (!wait_for_the_holder_to_go(&from_holder)) {
-		printf("dma_reclaim: WRONG — nothing measured: the holder could "
-		       "not be waited for (#1110)\n");
+		printf("dma_reclaim: WRONG — the reclaim was not measured: the "
+		       "holder could not be waited for (#1110)\n");
 		/*
 		 * The reclaim's arms, [1] to [5] and [7], cannot be asked: each
 		 * a failure.  [6] and [8] may have been asked on the way, and

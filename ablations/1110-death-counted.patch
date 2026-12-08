@@ -3,7 +3,7 @@ Issue: #1110
 Over: 1110-widen-holder-dies-late.patch
 Takes out: the dead-name notification the checker waits on -- the holder's death is looked for 500 times, 10 ms apart, as before #1110, and with the holder held 30 s by the widen the checker gives up and measures nothing
 Run: --entry 14 600 -smp 1
-Expect: dma_reclaim: WRONG — nothing measured: the holder could not be waited for
+Expect: dma_reclaim: WRONG — the reclaim was not measured: the holder could not be waited for
 
 diff --git a/uros/src/tests/dma_reclaim_test/dma_reclaim_test.c b/uros/src/tests/dma_reclaim_test/dma_reclaim_test.c
 index d87ae22d..3ed10ece 100644
