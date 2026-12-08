@@ -1149,7 +1149,7 @@ must_report 'dl_test: starting' 'dl_test: [0-9]* of [0-9]* arms passed' \
 # the DMA region table so the second can find it given back (#513).  A hog that
 # reported arms would be reporting on a fixture.
 must_report 'dma_reclaim: started' 'dma_reclaim: [0-9]* of [0-9]* arms passed' \
-	'It waits for the slots a dead task was holding, so on a kernel that does not release them it does not print a WRONG line -- it waits out its bound and then says so.  Silence instead means it never got that far.'
+	'It says it started before it waits for the holder to check in and to die, facts waited for with no bound of their own (#1110): silence after that line is a holder that never came or never died, or a death the kernel never told it of.  The slots of a dead task kept by the kernel it says WRONG of, after a bounded wait for room.'
 
 # 🔑 Its arm COUNT is not fixed, and that is deliberate (#427).  The sizes are
 # checked on any board; the arms about a device above four gigabytes run only
