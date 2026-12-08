@@ -54,11 +54,21 @@
 # Its last line says how many summaries it read, so that whoever reads it can
 # tell a rule kept from a rule with nothing left to read (#1106's review).
 #
+# And the rule's readings are its own to keep: run with no file named, as the
+# merge test and ci/job.sh run it, it first asks itself FORMS below, each with
+# the answer it must give.  A check that has lost a reading -- in a conflict
+# resolved the wrong way, say -- answers one of them wrongly, and says it
+# could not answer, status 2, instead of a 0 that its readers would take.
+# No ablation can hold them all: a C file whose summary keeps the condition
+# and loses its "%s" does not compile.
+#
 # Usage: self-test-words.py [FILE...]   (default: the self-tests,
 #        x86_64/boot/boot_c.c, every *_test.c and *_bench.c of the kernel,
 #        and every C file of uros/src/tests)
+#        self-test-words.py --forms   (only its own forms)
 # Exit:  0 when every string keeps both rules, 1 with each that does not, 2
-#        when a file cannot be read.
+#        when a file cannot be read or one of its own forms is answered
+#        wrongly.
 
 import glob
 import os
@@ -112,10 +122,56 @@ CAPS = re.compile(r"^[A-Z][A-Z']+$")
 # printf's integer conversions, all of them: a count kept in a size_t is
 # printed with %zu, and -Werror with printf's format attribute sees to it.
 CONV = r"%[-#0 +']*(?:\*|\d+)?(?:\.(?:\*|\d+))?(?:hh|h|ll|l|z|j|t|L|q)?[diouxX]"
-SUMMARY = re.compile(r"(" + CONV + r"|\d+) of (" + CONV + r"|\d+) [^\"]*?arms passed")
+# Between M and "arms passed", no other " of ": a "%zu of %zu rounds; 0 of 4
+# arms passed" holds two counts, and only the second is the summary.
+SUMMARY = re.compile(r"(" + CONV + r"|\d+) of (" + CONV + r"|\d+) (?:(?! of )[^\"])*?arms passed")
 # <inttypes.h>'s conversions are macros that are strings: "%" PRIu32 " of " is
 # one string to the compiler, so the macro is read as a conversion's letter.
 PRI_MACRO = re.compile(r"PRI[A-Za-z0-9_]+")
+
+# The summaries' rule, every reading of it, as statements of C with the answer
+# each must give: True, named; False, left.  A reading lost is a form answered
+# wrongly (#1106's review: the four mutants it made of this file -- the old
+# %d/%u conversions, the first summary of a string alone, no PRI macros, no
+# "%s" clause -- each kept every ablation and the line of success).
+FORMS = [
+    (r'printf("a: %d of %d arms passed\n", p, n);', True),
+    (r'printf("a: %d of %d arms passed%s\n", p, n, p == n ? "" : " -- WRONG");', False),
+    (r'fprintf(stderr, "a: %d of %d arms passed\n", p, n);', True),
+    (r'printf("a: %ld of %ld arms passed\n", p, n);', True),
+    (r'printf("a: %ld of %zu arms passed\n", p, z);', True),
+    (r'printf("a: %i of %i arms passed\n", p, n);', True),
+    (r'printf("a: %lu of %lu arms passed%s\n", p, z, p == z ? "" : " -- WRONG");', False),
+    (r'printf("a: %" PRIu32 " of %" PRIu32 " arms passed\n", p, n);', True),
+    (r'printf("a: %" PRIu32 " of %" PRIu32 " arms passed%s\n", p, n, p == n ? "" : " -- WRONG");', False),
+    (r'printf("a: 3 of 4 arms passed\n");', True),
+    (r'printf("a: 0 of 4 arms passed -- WRONG\n");', False),
+    (r'printf("a: 4 of 4 arms passed\n");', False),
+    (r'printf("a: 0 of 3 arms passed%s\n", p == n ? "" : " -- WRONG");', True),
+    (r'printf("a: 0 of %d arms passed%s\n", n, n == 0 ? "" : " -- WRONG");', False),
+    (r'printf("a: 0 of %d arms passed -- WRONG\n", n);', False),
+    (r'printf("a: 0 of %d arms passed\n", n);', True),
+    (r'printf("a: %d of %d arms passed%s\n", p, n, p == n ? "" : "");', True),
+    (r'say("a: %d of %d arms passed\n", " -- WRONG", p, n);', True),
+    (r'printf("a: 3 of 3 setup arms passed, %d of %d arms passed\n", p, n);', True),
+    (r'printf("a: 3 of 3 setup arms passed, %d of %d arms passed%s\n", p, n, p == n ? "" : " -- WRONG");', False),
+    (r'printf("a: %zu of %zu rounds; a: 0 of 4 arms passed%s\n", r, t, ok ? "" : " -- WRONG");', True),
+    (r'printf("a: %ld of %ld rounds; a: 2 of 2 arms passed\n", r, t);', False),
+    (r'printf("a: 4 of 4 lines written, %d of %d arms passed\n", p, n);', True),
+    (r'printf("a: %d of %d round trips came back\n", p, n);', False),
+]
+
+
+def forms_answered_wrongly():
+    """Of FORMS, those this check answers otherwise than it must."""
+    wrong = []
+    for text, named in FORMS:
+        statements = {}
+        for _, _, t, _, stmt in strings("void f(void) {\n" + text + "\n}\n"):
+            statements.setdefault(stmt, []).append(t)
+        if any(summary_breaks(ts) is not None for ts in statements.values()) != named:
+            wrong.append((named, text))
+    return wrong
 
 
 def strings(src):
@@ -222,8 +278,9 @@ def summary_breaks(texts):
 
 
 def check(path):
-    """The strings of `path' that break the words rule, and the summaries that
-    break #1106's; None when it cannot be read."""
+    """The strings of `path' that break the words rule, the summaries that
+    break #1106's, and how many summaries it read -- a string with two counts
+    two; None when it cannot be read."""
     try:
         src = open(path, encoding="utf-8", errors="replace").read()
     except OSError as e:
@@ -252,6 +309,19 @@ def check(path):
 
 
 def main(argv):
+    forms = ""
+    if argv[1:] in ([], ["--forms"]):
+        wrong = forms_answered_wrongly()
+        for named, text in wrong:
+            print("self-test-words: its own form must be %s and is not: %s" % ("named" if named else "left", text))
+        if wrong:
+            print("self-test-words: %d of its %d own forms answered wrongly (#1106): it cannot answer"
+                  % (len(wrong), len(FORMS)))
+            return 2
+        forms = ", and its %d own forms answered as they should" % len(FORMS)
+        if argv[1:]:
+            print("self-test-words: its %d own forms answered as they should (#1106)" % len(FORMS))
+            return 0
     files = argv[1:] or sorted(set(p for f in DEFAULT
                                    for p in glob.glob(os.path.join(ROOT, f), recursive=True)))
     found, summaries, unread, seen, seen_files = [], [], 0, 0, 0
@@ -279,7 +349,7 @@ def main(argv):
     if found or summaries:
         return 1
     print("self-test-words: every string in %d file(s) keeps the rule (#839), and the %d summary line(s) of "
-          "%d file(s) say WRONG when an arm asked did not pass (#1106)" % (len(files), seen, seen_files))
+          "%d file(s) say WRONG when an arm asked did not pass%s (#1106)" % (len(files), seen, seen_files, forms))
     return 0
 
 
