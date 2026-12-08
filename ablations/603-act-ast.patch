@@ -1,5 +1,6 @@
 Kind: ablation
 Issue: #603
+Over: 603-widen-no-ast-interrupt.patch
 Takes out: the look at the running activation's ASTs on the way back to ring 3, so a stop asked from another processor waits for that processor's AST interrupt or its tick again
 Run: --entry 14 600 -smp 4
 Expect: thread_suspend: activation .* resolved [0-9]+ page faults from ring 3 between the stop being asked and the stop -- WRONG \(#603\)
