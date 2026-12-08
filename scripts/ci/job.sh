@@ -88,7 +88,8 @@
 # caught and every fixed boot passed; with --sweep, every patch caught · 1 at
 # least one boot WRONG, not caught or failed · 2 the command line is wrong, or a
 # patch does not apply -- with the merge test, any patch of ablations/ -- a
-# self-test's string says a failure in words of its own (#839), or, in the
+# boot of the fixed tree matched a patch's Expect (#1094), a self-test's
+# string says a failure in words of its own (#839), or, in the
 # merge test's first job, a kernel with the profile on did not build without a
 # warning · 3 the job could not boot, or could not read its boots, or
 # scripts/self-test-words.py could not answer: the packages, the configure or
@@ -1033,6 +1034,11 @@ row() {	# round entry accel smp opt result kind path-a-WRONG-line-names
 VERDICT_RE='^merge-test: entry ([0-9]+) (tcg|kvm) -smp ([0-9][^ ]*) (\(([^)]*)\) )?-- (as it should be|WRONG|stopped) \(([^)]*)\)(: (.*))?$'
 END_RE='^merge-test: ([0-9]+) wrong$'
 STOP_RE='^merge-test: stopped by SIG[A-Z]+ (.*)$'
+# #1094: a patch whose Expect a boot of the fixed tree matched, which the merge
+# test reads at the end of each run: its ablated arm is caught whatever it
+# takes out.  Named once however many rounds say it, and it fails the job
+# once its boots are done, as a rotted patch does.
+FIXED_RE="^merge-test: ablations: ([A-Za-z0-9._-]+)'s Expect matched the fixed tree's boot of "
 
 # Both kernels with the trap phase profile on, the kernel and nothing else,
 # in the first job only (#622).  UROS_SYSCALL_PROFILE is off in the preset, and
@@ -1117,6 +1123,8 @@ SHORT=0
 DONE_ROUNDS=0
 # #951: where the rounds stopped, at the time or at a SIGTERM, for job.txt.
 STOPPED=""
+# #1094: the patches whose Expect a boot of the fixed tree matched.
+declare -A MATCHED=()
 # A line of the merge test's: a verdict is a row, written as it arrives, so
 # that a stopped job keeps every boot it finished.
 round_line() {	# the line
@@ -1131,6 +1139,8 @@ round_line() {	# the line
 		said=${BASH_REMATCH[1]}
 	elif [[ $1 =~ $STOP_RE ]]; then
 		where=${BASH_REMATCH[1]}
+	elif [[ $1 =~ $FIXED_RE ]]; then
+		MATCHED[${BASH_REMATCH[1]}]=1
 	fi
 	return 0
 }
@@ -1202,6 +1212,7 @@ done
 	for m in "${MALFORMED[@]}"; do
 		echo "malformed: $m"
 	done
+	[ ${#MATCHED[@]} = 0 ] || echo "expects:  ${#MATCHED[@]} patch(es) whose Expect a boot of the fixed tree matched: ${!MATCHED[*]} (#1094)"
 } >> "$OUT/job.txt"
 echo "job: $BOOTS boots in $DONE_ROUNDS of $ROUNDS round(s), $WRONG WRONG -- tree $TREE, $CPU, $ACCS"
 for w in "${WRONGS[@]}"; do
@@ -1211,9 +1222,10 @@ done
 [ $UNFOUND = 0 ] || echo "job: $UNFOUND boot(s) left no log under the name merge-test gives it: see the rows' log column" >&2
 [ ${#MALFORMED[@]} = 0 ] || echo "job: ${#MALFORMED[@]} row(s) with a comma inside a field were not written: see job.txt" >&2
 [ -z "$ROTTED" ] || echo "job: ablations: no longer apply: $ROTTED" >&2
+[ ${#MATCHED[@]} = 0 ] || echo "job: ablations: an Expect a boot of the fixed tree matched, so the ablated arm is caught whatever it takes out: ${!MATCHED[*]} (#1094)" >&2
 [ $PROFILE_BAD = 0 ] || echo "job: a kernel with UROS_SYSCALL_PROFILE on did not build without a warning: $OUT/profile-builds/" >&2
 [ $WORDS_RC = 0 ] || echo "job: self-tests: $WORDS_BAD string(s) say a failure in words of their own, named above (#839)" >&2
 [ $WRONG = 0 ] || exit 1
 [ $SHORT = 0 ] && [ -z "$STOPPED" ] && [ $UNFOUND = 0 ] && [ ${#MALFORMED[@]} = 0 ] || exit 3
-[ -z "$ROTTED" ] && [ $PROFILE_BAD = 0 ] && [ $WORDS_RC = 0 ] || exit 2
+[ -z "$ROTTED" ] && [ ${#MATCHED[@]} = 0 ] && [ $PROFILE_BAD = 0 ] && [ $WORDS_RC = 0 ] || exit 2
 exit 0
