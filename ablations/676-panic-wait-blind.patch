@@ -1,9 +1,14 @@
 Kind: ablation
 Issue: #676
 Over: 676-widen-restart-line-late.patch
-Takes out: the panic wait looking for the restart line -- a -b boot whose panic the harness saw first is ended at three still seconds again, inside the kernel's five before its reset; the fixed arm of an A/B is FAILED whatever happens, the harness exiting 1 for a panic that was asked for: its log is read for the zone's check and the reset, which the ablated one never reaches
-Run: --entry 44 300 -smp 4
-Expect: qemu-system-x86_64: terminating on signal 15
+Takes out: the panic wait looking for the restart line -- a -b boot whose panic the harness saw first is ended at three still seconds again, inside the kernel's five before its reset, and the zone's check and the reset, which the merge test's judge of entry 44 reads, never come
+Accel: tcg
+Script: scripts/merge-test-x86_64.sh
+Script: -e
+Script: 44
+Script: -G
+Expect: merge-test: entry 44 (tcg|kvm) -smp 4 -- WRONG \(restartpanic
+Note: asked of the merge test's own judge of entry 44, restartpanic, which reads the early panic, the restart line and the zone read back before the reset.  The harness's verdict is FAILED for every boot of entry 44, whose panic comes before setup_main on purpose -- "the run reached neither setup_main nor an end it announces" -- and as a Run: this ablation's fixed arm read FAILED in all four boots of the giro of prova-unione-strumenti on 08/12, as it does under the epic's own harness, ablate.sh asking a fixed boot to pass.  Accel: tcg is only the accelerator ablate.sh writes on the arm's rows: each run of the merge test boots entry 44 under TCG and KVM, as for 952-ush-entry-sees-948 (#985).
 
 diff --git a/scripts/run-x86_64.sh b/scripts/run-x86_64.sh
 index 6be96f43..3b5384a5 100755
