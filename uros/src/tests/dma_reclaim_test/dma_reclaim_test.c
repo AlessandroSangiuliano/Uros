@@ -398,6 +398,37 @@ static int		victim_ran;
 static kern_return_t	revoke_kr = KERN_SUCCESS;	/* [8] */
 static int		revoke_ran;
 
+/*
+ * #599 [6] and [8] are asked on the way through the rendezvous and judged
+ * here: at the end, and on either early way out, which counted them failed
+ * without saying how they had answered (#1106's review).
+ */
+static void
+judge_six_and_eight(void)
+{
+	if (victim_ran) {
+		printf("dma_reclaim: [6] freeing the holder's region from here "
+		       "answered %d\n", (int)victim_kr);
+		arm(6, "another task's buffer is not this task's to free",
+		    victim_kr == KERN_NO_ACCESS);
+	} else {
+		printf("dma_reclaim: [6] another task's buffer — WRONG, it "
+		       "did not run: the holder offered none\n");
+		n_fail++;
+	}
+
+	if (revoke_ran) {
+		printf("dma_reclaim: [8] revoking the holder's capability from "
+		       "here answered %d\n", (int)revoke_kr);
+		arm(8, "another task's capability is not this task's to revoke",
+		    revoke_kr == CAP_ERR_UNAUTHORIZED);
+	} else {
+		printf("dma_reclaim: [8] another task's capability — WRONG, "
+		       "it did not run: the holder offered none\n");
+		n_fail++;
+	}
+}
+
 static void
 victim_send(mach_port_t to, mach_msg_id_t id, vm_address_t kva,
 	    kern_return_t kr, uint64_t cap_id)
@@ -1006,8 +1037,15 @@ main(int argc, char **argv)
 	if (!wait_for_the_holder_to_go(&from_holder)) {
 		printf("dma_reclaim: WRONG — nothing measured: the holder could "
 		       "not be waited for (#1110)\n");
-		/* All eight arms, none of them asked: each a failure. */
-		printf("dma_reclaim: 0 of 8 arms passed -- WRONG\n");
+		/*
+		 * The reclaim's arms, [1] to [5] and [7], cannot be asked: each
+		 * a failure.  [6] and [8] may have been asked on the way, and
+		 * say how they answered.
+		 */
+		n_fail += 6;
+		judge_six_and_eight();
+		printf("dma_reclaim: %d of %d arms passed%s\n", n_pass,
+		       n_pass + n_fail, n_fail == 0 ? "" : " -- WRONG");
 		die();
 	}
 
@@ -1042,6 +1080,8 @@ main(int argc, char **argv)
 		       "the dead task's\n", waited);
 		printf("dma_reclaim: [2] and [3] cannot run — WRONG\n");
 		n_fail += 2;
+		/* [6] and [8] were asked on the way: said, not dropped. */
+		judge_six_and_eight();
 		printf("dma_reclaim: %d of %d arms passed%s\n",
 		       n_pass, n_pass + n_fail, n_fail == 0 ? "" : " -- WRONG");
 		die();
@@ -1324,27 +1364,7 @@ main(int argc, char **argv)
 		n_fail += 2;
 	}
 
-	if (victim_ran) {
-		printf("dma_reclaim: [6] freeing the holder's region from here "
-		       "answered %d\n", (int)victim_kr);
-		arm(6, "another task's buffer is not this task's to free",
-		    victim_kr == KERN_NO_ACCESS);
-	} else {
-		printf("dma_reclaim: [6] another task's buffer — WRONG, it "
-		       "did not run: the holder offered none\n");
-		n_fail++;
-	}
-
-	if (revoke_ran) {
-		printf("dma_reclaim: [8] revoking the holder's capability from "
-		       "here answered %d\n", (int)revoke_kr);
-		arm(8, "another task's capability is not this task's to revoke",
-		    revoke_kr == CAP_ERR_UNAUTHORIZED);
-	} else {
-		printf("dma_reclaim: [8] another task's capability — WRONG, "
-		       "it did not run: the holder offered none\n");
-		n_fail++;
-	}
+	judge_six_and_eight();
 
 	printf("dma_reclaim: %d of %d arms passed%s\n", n_pass, n_pass + n_fail,
 	       n_fail == 0 ? "" : " -- WRONG");
