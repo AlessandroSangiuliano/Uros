@@ -7,6 +7,7 @@ Run: --entry 9 1200 -smp 4
 Expect: pmap_bench:.*WRONG
 Expect: on a run queue not their processor's
 Note: asked on a host held low (Host: slow, every core's ceiling at 1.6 GHz or under): the Takes out's count, 14 of 29 boots at 1.4 GHz and none at the host's own clock or under KVM, is the race's, which GitHub's runners never slow for -- the sweeps of 22/11 and 06/12 read it NOT CAUGHT with the boot passing (#986).  ablate.sh refuses it on another host, and the sweep leaves it out.
+Note: rarer since October, and still there: on omen held at 1.4 GHz, caught 2 of 30 at the union over the epic at 5dbaa13d, the fixed tree passing 30 of 30; 1 of 6 at #787's merge, 22d31b3d, and 0 of 6 just before it, ccac34fd (08/12) -- an A/B wants thirty boots an arm (#986)
 
 diff --git a/uros/src/mach_kernel/kern/sched_prim.c b/uros/src/mach_kernel/kern/sched_prim.c
 index 2355afe2..b174e8f3 100644
