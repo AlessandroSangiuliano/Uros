@@ -4,8 +4,9 @@ Takes out: vm_fault() for a ring-3 page fault -- the task halts on its first pag
 Run: --entry 14 600 -smp 4
 Expect: fault_test: \[1\] .*WRONG
 Expect: panic\(cpu
-Expect: exception_no_server: terminating task .* exception 1,
+Expect: exception_no_server: terminating task 0x[0-9a-f]+ . exception 1, code\[0\]=0x0 code\[1\]=
 Note: Judged again under QEMU (TCG and KVM) on victus 02/11/2026 at 209bd79f, regenerated over #807's change to the page-fault path: the ablated tree caught 4 of 4 and the fixed tree passed 4 of 4.  Judged again on the union of the critical fixes, 72778d46, on victus 02/11/2026: caught 4 of 4, and the fixed tree passed 4 of 4.
+Note: the third Expect is an EXC_BAD_ACCESS whose code is KERN_SUCCESS, which only a fault never asked of vm_fault() raises: fault_kr starts at KERN_SUCCESS and only fault_in() changes it.  Written as any "exception 1," it matched every fixed boot of entry 14 since act_test [53] faults 32 tasks on purpose (f10911015, #414), with code[0]=0x1 and code[1]=0x5300000: the giro of prova-unione-986i on omen on 08/12 read the fixed tree FAILED 4 of 4 on it, and the ablated tree caught 4 of 4 by bootstrap's own fault, the run ending there, code[0]=0x0 code[1]=0x42db00 (#1094)
 
 diff --git a/uros/src/mach_kernel/x86_64/trap/trap.c b/uros/src/mach_kernel/x86_64/trap/trap.c
 --- a/uros/src/mach_kernel/x86_64/trap/trap.c
