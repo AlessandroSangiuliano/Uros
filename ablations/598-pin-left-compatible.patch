@@ -1,9 +1,11 @@
 Kind: ablation
 Issue: #598
 Takes out: a pin's redirection entry in the remappable format while interrupts are remapped -- the pin stays in the old format, which an engine with CFI clear refuses with fault reason 25h.  QEMU's intel-iommu copies such a message through (hw/i386/intel_iommu.c 4377-4380, 11.1.1), so ablate.sh says NOT CAUGHT there and only bare metal shows it: on omen, 10/10/2026, booted with -f -i, the pin delivered 0 once routed and the engine logged "f0:1f.0 was REFUSED an interrupt before any entry was read (reason 0x25)", box 6's Intel half
+Machine: omen
 Run: --iommu intel --entry 37 120 -smp 1
 Expect: irq 0 on pin [0-9]+ delivered [0-9]+ while masked and 0 once routed
 Expect: was REFUSED an interrupt before any entry was read \(reason 0x25\)
+Note: judged on omen's metal, where it was caught on 10/10, booted with -f -i: QEMU's intel-iommu copies a message in the old format through, as the Takes out says, and the sweep of 22/11 and of 06/12 read it NOT CAUGHT with the boot passing (#986).  Machine: makes ablate.sh refuse it under QEMU, and the sweep leave it out.
 
 diff --git a/uros/src/mach_kernel/x86_64/cpu/ioapic.c b/uros/src/mach_kernel/x86_64/cpu/ioapic.c
 --- a/uros/src/mach_kernel/x86_64/cpu/ioapic.c

@@ -1,10 +1,12 @@
 Kind: ablation
 Issue: #598
 Takes out: the HPET's own remapping entry, written when its FSB message goes through remapping -- the message still names intel's entry 240 + n, or on AMD the entry its vector indexes in the HPET's table, and nothing is there: the engine refuses every tick, the burn-in counts none, and before its panic it says what the engine recorded (22h on intel, an IO_PAGE_FAULT with I set on AMD).  QEMU cannot catch it, and Run: is QEMU's, where it is NOT CAUGHT: its DMAR and IVRS name no HPET, so a -H -i boot takes the I/O APIC pin and never reaches the entry.  It is caught on the bare metal of #595 whose table names the HPET, booted with -H -i -C, and with -b and ramoops= so that the panic restarts the machine and Linux reads the log back
+Machine: omen or OMEGA
 Run: --iommu intel --entry 38 900 -smp 1 -global hpet.msi=on
 Expect: was REFUSED an interrupt.*reason 0x22
 Expect: was REFUSED an interrupt written to
 Expect: clock_event: the timer armed and never fired
+Note: judged on the metal of #595 whose DMAR names the HPET, omen's or OMEGA's, as the Takes out says: QEMU's tables name no HPET, so a boot of the Run: takes the I/O APIC pin and never reaches the entry, and the sweep of 22/11 and of 06/12 read it NOT CAUGHT with the boot passing (#986).  Machine: makes ablate.sh refuse it under QEMU, and the sweep leave it out, as for the 804 patches.
 
 diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu.c b/uros/src/mach_kernel/x86_64/cpu/iommu.c
 --- a/uros/src/mach_kernel/x86_64/cpu/iommu.c
