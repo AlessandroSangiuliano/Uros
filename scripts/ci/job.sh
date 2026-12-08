@@ -1091,12 +1091,13 @@ rm -f "$words"
 stopped_before "asking whether every self-test's string keeps its words"
 WORDS_BAD=$(grep -v '^self-test-words: ' <<< "$WORDS_OUT" | grep -c . || true)
 case $WORDS_RC in
-0)	# #1106's review: both rules and the summaries read, or no answer -- a
-	# script that lost #1106's rule, or read no summary, says the same 0.
-	WORDS_LINE=$(sed -n 's/^self-test-words: \(every string .* (#839), and the [1-9][0-9]* summary line(s) of [1-9][0-9]* file(s) say WRONG .* (#1106)\)$/\1/p' <<< "$WORDS_OUT")
+0)	# #1106's review: both rules, the summaries read and its own forms, or no
+	# answer -- a script that lost #1106's rule or a reading of it, or read
+	# no summary, says the same 0.
+	WORDS_LINE=$(sed -n 's/^self-test-words: \(every string .* (#839), and the [1-9][0-9]* summary line(s) of [1-9][0-9]* file(s) say WRONG .*, and its [1-9][0-9]* own forms answered as they should (#1106)\)$/\1/p' <<< "$WORDS_OUT")
 	if [ -z "$WORDS_LINE" ]; then
 		printf '%s\n' "$WORDS_OUT" | tail -n 20 >&2
-		die 3 "scripts/self-test-words.py answered 0 without both rules and the summaries it read (#839, #1106)"
+		die 3 "scripts/self-test-words.py answered 0 without both rules, the summaries it read and its own forms (#839, #1106)"
 	fi
 	echo "job: self-tests: $WORDS_LINE (scripts/self-test-words.py)"
 	echo "words:    $WORDS_LINE" >> "$OUT/job.txt" ;;
