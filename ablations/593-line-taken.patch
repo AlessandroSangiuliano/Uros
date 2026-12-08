@@ -1,8 +1,9 @@
 Kind: ablation
 Issue: #593
 Takes out: nothing -- a probe: ISA 8's input unmasked before the HPET chooses its route, as a driver's claim would leave it, so the HPET's probe must refuse LegacyReplacement and say why; with ablations/594-tsc-skews.patch and 593-no-countdown.patch as well, on the latter's run, the watchdog must leave the tick on the named TSC and say "the tick STAYS on it"
-Run: --entry 0 600 -smp 4
+Run: --entry 22 1200 -smp 4
 Expect: LegacyReplacement would take the 8254's or the RTC's input from the driver that routed it
+Note: entry 22 forces the HPET (-H), so that its backend chooses a route and meets the line the probe unmasks.  On entry 0 the tick goes to the local APIC's timer, the HPET's probe never runs, and the sweeps of 22/11 and 06/12 read it NOT CAUGHT with the boot passing, "clock_event: window 0 on lapic-oneshot" (#986).  Its second use, with 594-tsc-skews and 593-no-countdown on the latter's run, is a check of its own: 594's watchdog says WRONG on purpose.
 
 diff --git a/uros/src/mach_kernel/x86_64/time/hpet_event.c b/uros/src/mach_kernel/x86_64/time/hpet_event.c
 index 5940e2a8..25c85116 100644
