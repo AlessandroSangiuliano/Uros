@@ -1,6 +1,7 @@
 Kind: ablation
 Issue: #508
 Takes out: nothing -- a probe: no exact source is seen, so the measured path runs on a machine that has one; KVM only, where KVM's clock is a source -- under TCG there is none, and the tree without the patch prints the same line
+Accel: kvm
 Run: --entry 14 600 -smp 4
 Expect: none states a rate, so the rulers' [0-9]+ kHz stands
 
