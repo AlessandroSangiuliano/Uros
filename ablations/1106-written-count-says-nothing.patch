@@ -1,6 +1,6 @@
 Kind: ablation
 Issue: #1106
-Takes out: the WRONG of dl_test's first early way out -- "0 of 4 arms passed" with N and M written in the string and not the same, the branch of scripts/self-test-words.py that reads written counts, which names 23 of the epic's 62 summaries and no other ablation makes it name; the check must name the line
+Takes out: the WRONG of dl_test's first early way out -- "0 of 4 arms passed" with N and M written in the string and not the same, the branch of scripts/self-test-words.py that reads written counts, which names 17 of the epic's 62 summaries and no other ablation makes it name; the check must name the line
 Script: scripts/self-test-words.py
 Expect: ^uros/src/tests/dl_test/dl_test\.c:[0-9]+: says no WRONG when fewer arms passed than were asked -- dl_test: 0 of 4 arms passed\\n$
 Accel: tcg
