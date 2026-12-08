@@ -1678,8 +1678,10 @@ fi
 # against its fixed boots now; this asks its -E of logs written here -- a boot
 # of entry 14 under TCG at four processors with [53]'s line -- and of two
 # patches of that entry: one expecting any such line, which must be said
-# WRONG, and one expecting what only its defect prints, which must not.
-# Nothing is booted.
+# WRONG, and one expecting what only its defect prints, which must be read
+# against that boot, the count says so, and not be said WRONG -- a patch the
+# merge test did not read would pass the second question unasked.  Nothing is
+# booted.
 if wanted fixedexpect; then
 	FE=$OUT/fixedexpect
 	mkdir -p "$FE/logs" "$FE/stale" "$FE/own"
@@ -1705,8 +1707,10 @@ if wanted fixedexpect; then
 		say fixedexpect "an Expect the fixed boot of its entry matches was not said WRONG: exit $src, $(tail -n 1 "$FE/stale.out")" WRONG
 	elif [ $orc != 0 ] || grep -q -- "-- WRONG" "$FE/own.out"; then
 		say fixedexpect "an Expect only its defect prints was said WRONG of a fixed boot: exit $orc, $(head -n 1 "$FE/own.out")" WRONG
+	elif ! grep -q "ablations: 1 patches' Expects read against the fixed tree's 1 boots of their own entries, 0 matched" "$FE/own.out"; then
+		say fixedexpect "the patch expecting only its defect's line was not read against the boot written here: $(tail -n 1 "$FE/own.out")" WRONG
 	else
-		say fixedexpect "an Expect the fixed boot of its entry matches was said WRONG, and one only its defect prints was not" PASS
+		say fixedexpect "an Expect the fixed boot of its entry matches was said WRONG, and one only its defect prints was read against it and not" PASS
 	fi
 fi
 
