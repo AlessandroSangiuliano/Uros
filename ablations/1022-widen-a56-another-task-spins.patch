@@ -5,11 +5,11 @@ Run: --entry 14 300 -smp 1
 Premise: act_test: \[56\] at one processor others held it [0-9]{4,} ms
 
 diff --git a/uros/src/tests/act_test/act_test.c b/uros/src/tests/act_test/act_test.c
-index 2449a162..7d69f1ed 100644
+index 529c26c48..9288ff59c 100644
 --- a/uros/src/tests/act_test/act_test.c
 +++ b/uros/src/tests/act_test/act_test.c
-@@ -3845,6 +3845,74 @@ a56_gap(long us)
- 	return d;
+@@ -3889,6 +3889,74 @@ a56_tsc_ms(unsigned long long count, long gap, unsigned long long tsc)
+ 	return (long) (count * (unsigned long long) gap / tsc / 1000);
  }
  
 +/*
@@ -83,7 +83,7 @@ index 2449a162..7d69f1ed 100644
  /* Spin in user mode until told, then wait twice on a word nobody wakes. */
  static void *
  a56_victim(void *arg)
-@@ -3980,6 +4048,8 @@ arm_fifty_six_abort_reaches_user_mode(void)
+@@ -4029,6 +4097,8 @@ arm_fifty_six_abort_reaches_user_mode(void)
  	struct a56_load	before, after;
  	int		loaded;
  	long		others = 0;	/* ms others held the processor */
@@ -92,7 +92,7 @@ index 2449a162..7d69f1ed 100644
  
  	/*
  	 * How long the rounds take, read by the clock and said on the line:
-@@ -3997,6 +4067,13 @@ arm_fifty_six_abort_reaches_user_mode(void)
+@@ -4046,6 +4116,13 @@ arm_fifty_six_abort_reaches_user_mode(void)
  	 * victim does not is judged on this reading as much (#1022).
  	 */
  	loaded = cpus <= 1 && a56_load_read(&before) == 0;
@@ -106,7 +106,7 @@ index 2449a162..7d69f1ed 100644
  	for (round = 0; round < A56_ROUNDS; round++) {
  		pthread_t	victim;
  		kern_return_t	napped = MACH_RCV_TIMED_OUT;
-@@ -4209,6 +4286,10 @@ arm_fifty_six_abort_reaches_user_mode(void)
+@@ -4260,6 +4337,10 @@ arm_fifty_six_abort_reaches_user_mode(void)
  		       "processor held (#925)\n",
  		       depressed, A56_ROUNDS, ran_out, held);
  	}
