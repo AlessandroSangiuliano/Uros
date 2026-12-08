@@ -340,11 +340,13 @@ done
 
 # #986: a patch asked under QEMU whose catch needs a kind of host, Host: --
 # "amd", where only AMD's KVM refuses what the ablated tree does
-# (477-sysret-base: Intel's lets SYSRET's old SS through), or "slow", where a
-# race shows only in a guest slowed by a host held low (615-displaced-to-set,
-# 526-idle-restores, run at 1.4 GHz).  Elsewhere both arms boot alike and the
-# ablated one reads NOT CAUGHT whatever the tree: the sweeps of 22/11 and
-# 06/12 read all three so.  Refused, as Machine: is, on a host that is not one.
+# (477-sysret-base: Intel's lets SYSRET's old SS through), "intel", where AMD's
+# monitor ends a wait the ablated tree no longer ends (738-wake-without-the-
+# store), or "slow", where a race shows only in a guest slowed by a host held
+# low (615-displaced-to-set, run at 1.4 GHz).  Elsewhere both arms boot alike
+# and the ablated one reads NOT CAUGHT whatever the tree: the sweeps of 22/11
+# and 06/12 read 477 and 615 so.  Refused, as Machine: is, on a host that is
+# not one.
 # "slow" is every core's cpufreq ceiling at 1.6 GHz or under; a host with no
 # cpufreq to ask is not one.
 host_is() {	# amd | intel | slow
