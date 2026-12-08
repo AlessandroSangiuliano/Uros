@@ -7,40 +7,16 @@ Script: bundleend
 Expect: lifecycle: bundleend 14: .* -- WRONG
 
 diff --git a/scripts/run-x86_64.sh b/scripts/run-x86_64.sh
-index c0ac90837..837bb16e5 100755
+index c4ccdb31b..2dd4d3f2f 100755
 --- a/scripts/run-x86_64.sh
 +++ b/scripts/run-x86_64.sh
-@@ -1572,32 +1572,7 @@ fi
- # as one that answers it, so each arm that can decline names `NOT ASKED' beside
- # its own PASS — and NOT as a bare alternative, which would let the FIRST test
- # to decline, hundreds of lines early, be read as the end of the boot.
--DONE_RE='boot_probe: the 64-bit boot image is running|No bootstrap code loaded with the kernel|no handler|cow_test: [0-9]+ of [0-9]+ arms passed|chora_test: [0-9]+ of [0-9]+ arms passed|fb_test: [0-9]+ of [0-9]+ arms passed|display_test: [0-9]+ of [0-9]+ arms passed|gpu_test: [0-9]+ of [0-9]+ arms passed|=== Benchmark complete ===|Assertion failed|panic\(cpu'
--
--# 🔴 A KERNEL SELF-TEST'S SUMMARY ENDS ONLY A BOOT WHOSE LAST THING IT IS
--# (#1065).
--#
--# These are the ends of entries 5 to 8, which carry no bundle: their test is
--# the last thing they do.  state_test runs in every boot, though, and in a boot
--# with a bundle its summary of a failure, `state_test: 1 of 54 checks failed',
--# came before any test of the bundle had started.  all_reported, with no test
--# started, had nothing to wait for, and the run ended five seconds in: every
--# test of the bundle unsaid, and the verdict adding failures the cut itself
--# made, a disk controller never attached (786-xstate-bv-unmarked, in the sweeps
--# of 22/11, 29/11 and 02/12).  A failing preempt_test, fpu_stress or ast_test
--# in such a boot would end it the same way.
--#
--# Which boots carry a bundle is grub.cfg's to say: the copy
--# make-disk-x86_64.sh writes into the image, read for the entry it writes into
--# entry.cfg, with the same default.  An entry that loads /boot/bootstrap ends at
--# its bundle's end, at a panic or at its budgets, whatever a kernel test
--# printed before; any other takes these as its end as well.
--KERNEL_TEST_DONE_RE='preempt_test: (PASS|WRONG|NOT ASKED)|fpu_stress: halting the machine|fpu_stress: ([0-9]+ of|NOT ASKED)|state_test: ([0-9]+ of|NOT ASKED)|ast_test: (PASS|WRONG|NOT ASKED)'
--ENTRY_BUNDLE=$(awk -v want="${UROS_X86_64_BOOT_ENTRY:-0}" '
--	/^menuentry/ { n++ }
--	n - 1 == want && $1 == "module2" && $2 == "/boot/bootstrap" { found = 1 }
--	END { print found ? 1 : 0 }' "$REPO/uros/src/mach_kernel/x86_64/boot/grub.cfg")
--[ "$ENTRY_BUNDLE" = 1 ] || DONE_RE="$DONE_RE|$KERNEL_TEST_DONE_RE"
-+DONE_RE='boot_probe: the 64-bit boot image is running|No bootstrap code loaded with the kernel|no handler|preempt_test: (PASS|WRONG|NOT ASKED)|fpu_stress: halting the machine|fpu_stress: ([0-9]+ of|NOT ASKED)|state_test: ([0-9]+ of|NOT ASKED)|ast_test: (PASS|WRONG|NOT ASKED)|cow_test: [0-9]+ of [0-9]+ arms passed|chora_test: [0-9]+ of [0-9]+ arms passed|fb_test: [0-9]+ of [0-9]+ arms passed|display_test: [0-9]+ of [0-9]+ arms passed|gpu_test: [0-9]+ of [0-9]+ arms passed|=== Benchmark complete ===|Assertion failed|panic\(cpu'
+@@ -1686,8 +1686,7 @@ fi
+ # The live run's own copy: DONE_RE stays as it is, for the verdict to build
+ # a judged log's ends from (#1117).
+ RUN_DONE_RE=$DONE_RE
+-entry_has_bundle "${UROS_X86_64_BOOT_ENTRY:-0}" ||
+-	RUN_DONE_RE="$RUN_DONE_RE|$KERNEL_TEST_DONE_RE"
++RUN_DONE_RE="$RUN_DONE_RE|$KERNEL_TEST_DONE_RE"	# 1065-kernel-summary-ends-a-bundle-boot: every boot, a bundle or not
  
- # 🔑 A BOOT THAT RESTARTS ITSELF ENDS AT THE RESTART (#373).  With -b the
- # kernel resets the machine after the quiet census, on reset_after='s deadline
+ SECS_IN=${1:-90}
+ [ $# -gt 0 ] && shift

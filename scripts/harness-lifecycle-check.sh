@@ -100,6 +100,14 @@
 #              many entries grub.cfg has: GRUB boots the first entry for a
 #              default that names none, which passed for the entry asked
 #              (#1098).  Nothing boots unless a refusal is missing
+#   runend     the verdict asks whether the run reached its end (#1117): a
+#              stand-in in front of the real qemu on PATH prints the kernel's
+#              lines of a boot of entry 14 and cow_test's, its end, and the
+#              run passes saying so in its conditions; the same without
+#              cow_test's lines, leaving on its own, and the run FAILED, never
+#              having reached its end; and the first run's log without its
+#              "run end:", as a log from before #1117, by --judge: passed as
+#              it is, FAILED without cow_test's lines
 #
 # Each line ends PASS or WRONG; a check that could not be posed says NOT
 # ASKED.  The boots are entry 6's, which ends as soon as ring 3 has answered --
@@ -135,7 +143,7 @@ BUILD=${UROS_BUILD_DIR:-$REPO/uros/build-x86_64}
 LOCK=/tmp/uros-x86_64-run.lock
 ENTRY=6
 KVM=()
-ONLY=bystander,signals,lockover,refuse,tools,endstop,orphan,killed,unitstop,mtstop,abstop,jobstop,jobfail,jobnokvm,deafqemu,expectcut,runexpect,klogloss,longline,bundleend,noentry
+ONLY=bystander,signals,lockover,refuse,tools,endstop,orphan,killed,unitstop,mtstop,abstop,jobstop,jobfail,jobnokvm,deafqemu,expectcut,runexpect,klogloss,longline,bundleend,noentry,runend
 OUT=$HOME/uros-tests/lifecycle/$(date +%Y%m%d-%H%M%S)
 
 while [ $# -gt 0 ]; do
@@ -1443,6 +1451,89 @@ if wanted noentry; then
 		say "noentry disk" "entry $NE to make-disk-x86_64.sh: no disk written, 2, naming the $NE entries" PASS
 	else
 		say "noentry disk" "entry $NE to make-disk-x86_64.sh: it came back $ned and refused nothing ($OUT/noentry-disk.out)" WRONG
+	fi
+fi
+
+# ── runend ────────────────────────────────────────────────────────────
+# #1117: the verdict asks whether the run reached its end.  It asked what the
+# log held and never that: a log that stopped where no pair was open passed --
+# a boot of entry 73 cut off before its test had started read "passed: reached
+# the end, nothing unexplained" -- and so did a run whose qemu left on its own.
+# A stand-in in front of the real qemu on PATH prints the kernel's lines of a
+# boot of entry 14 -- the multiboot entry, setup_main, the first thread,
+# state_test's summary -- and then:
+#   end    cow_test's lines, entry 14's end, and stays, as qemu does: the run
+#          ends there and passes, its conditions saying "run end: its end
+#          line".  The others are made from it, so it must pass as it is;
+#   left   nothing more, and leaves RUNEND_S seconds later: FAILED, the run
+#          never reached its end, its qemu having left on its own;
+# and end's log without its "run end:", as a log from before #1117 is, by
+# --judge:
+#   old    as it is: passed, by its end line;
+#   oldcut without cow_test's lines: FAILED, no line of it being one entry 14
+#          ends at -- state_test's summary ends only an entry without a bundle.
+# ⚠️ 12 s, past the 10 s run-x86_64.sh waits for qemu's monitor socket (#1040),
+# which a stand-in makes none of: left's qemu is gone while the run watches.
+RUNEND_S=12
+if wanted runend; then
+	RB=$OUT/runend-bin
+	for c in end left; do
+		mkdir -p "$RB/$c"
+		{
+			echo '#!/bin/bash'
+			echo "# A guest of entry 14 whose run is the runend check's $c (#1117)."
+			echo 'echo "UrMach x86-64: reached 32-bit multiboot entry"'
+			echo 'echo "UrMach x86-64: entering setup_main"'
+			echo 'echo "startup: first thread"'
+			echo 'echo "state_test: 54 of 54 checks passed"'
+			if [ $c = end ]; then
+				echo 'echo "cow_test: started"'
+				echo 'echo "cow_test: 3 of 3 arms passed"'
+				echo 'while :; do sleep 1 & wait $!; done'
+			else
+				echo "sleep $RUNEND_S"
+			fi
+		} > "$RB/$c/qemu-system-x86_64"
+		chmod +x "$RB/$c/qemu-system-x86_64"
+		KEPT_PATH=$PATH
+		PATH=$RB/$c:$PATH
+		UROS_X86_64_LOG="$OUT/runend-$c.log" "$REPO/scripts/run-x86_64.sh" "${KVM[@]}" \
+			--entry 14 120 > "$OUT/runend-$c.out" 2>&1
+		eval "runend_rc_$c=\$?"
+		PATH=$KEPT_PATH
+	done
+	runend_head() {	# FILE: the verdict's first line
+		grep -m1 -E '^  (passed|FAILED|NOT SEEN WHOLE)' "$1" || echo "no verdict"
+	}
+	if [ "$runend_rc_end" != 0 ] ||
+	   ! grep -q '^  passed: reached the end, nothing unexplained' "$OUT/runend-end.out" ||
+	   ! grep -q '^  run end:      its end line$' "$OUT/runend-end.log"; then
+		say runend "the stand-in's run to entry 14's end did not pass as it is, saying so in its conditions: exit $runend_rc_end, $(runend_head "$OUT/runend-end.out") ($OUT/runend-end.out), so nothing made from it could be asked" "NOT ASKED"
+	else
+		say "runend end" "the stand-in's run to cow_test's line: passed, its conditions saying it ended at its end line" PASS
+		if [ "$runend_rc_left" = 1 ] &&
+		   grep -q '^  FAILED: the run never reached its end -- qemu left on its own, before its end line' "$OUT/runend-left.out"; then
+			say "runend left" "a qemu that left on its own before entry 14's end: FAILED, the run never reached its end" PASS
+		else
+			say "runend left" "a qemu that left on its own before entry 14's end: exit $runend_rc_left, $(runend_head "$OUT/runend-left.out") ($OUT/runend-left.out)" WRONG
+		fi
+		grep -v '^  run end:      ' "$OUT/runend-end.log" > "$OUT/runend-old.log"
+		grep -v -e '^  run end:      ' -e '^cow_test: ' "$OUT/runend-end.log" > "$OUT/runend-oldcut.log"
+		"$REPO/scripts/run-x86_64.sh" --judge "$OUT/runend-old.log" > "$OUT/runend-old.judge" 2>&1
+		orc=$?
+		"$REPO/scripts/run-x86_64.sh" --judge "$OUT/runend-oldcut.log" > "$OUT/runend-oldcut.judge" 2>&1
+		crc=$?
+		if [ $orc = 0 ] && grep -q '^  passed: reached the end, nothing unexplained' "$OUT/runend-old.judge"; then
+			say "runend old" "end's log without its \"run end:\", as a log from before #1117: passed, by its end line" PASS
+		else
+			say "runend old" "end's log without its \"run end:\": exit $orc, $(runend_head "$OUT/runend-old.judge") ($OUT/runend-old.judge)" WRONG
+		fi
+		if [ $crc = 1 ] &&
+		   grep -q '^  FAILED: the run never reached its end: no line of the log is one' "$OUT/runend-oldcut.judge"; then
+			say "runend oldcut" "end's log without its \"run end:\" and cow_test's lines: FAILED, no line of it one that entry 14 ends at" PASS
+		else
+			say "runend oldcut" "end's log without its \"run end:\" and cow_test's lines: exit $crc, $(runend_head "$OUT/runend-oldcut.judge") ($OUT/runend-oldcut.judge)" WRONG
+		fi
 	fi
 fi
 
