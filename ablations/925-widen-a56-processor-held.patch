@@ -5,11 +5,11 @@ Run: --entry 14 300 -smp 1
 Premise: act_test: \[56\] at one processor .*; [1-9][0-9]* depressions ran out and were asked again, and [1-9][0-9]* rounds ran undepressed, the processor held
 
 diff --git a/uros/src/tests/act_test/act_test.c b/uros/src/tests/act_test/act_test.c
-index 029310a3..eae85a01 100644
+index 529c26c48..1c2e2dc65 100644
 --- a/uros/src/tests/act_test/act_test.c
 +++ b/uros/src/tests/act_test/act_test.c
-@@ -3413,12 +3413,29 @@ a56_gap(long us)
- 	return d;
+@@ -3889,12 +3889,31 @@ a56_tsc_ms(unsigned long long count, long gap, unsigned long long tsc)
+ 	return (long) (count * (unsigned long long) gap / tsc / 1000);
  }
  
 +/*
@@ -22,8 +22,10 @@ index 029310a3..eae85a01 100644
 +static void *
 +a56_hog(void *arg)
 +{
++	unsigned long long	tsc;
++
 +	(void) arg;
-+	(void) a56_gap(a56_hogs++ == 0 ? 3000000 : 300000);
++	(void) a56_gap(a56_hogs++ == 0 ? 3000000 : 300000, &tsc);
 +	return NULL;
 +}
 +
@@ -31,14 +33,14 @@ index 029310a3..eae85a01 100644
  static void *
  a56_victim(void *arg)
  {
- 	struct timespec	t[3];
- 	int		i;
-+	pthread_t	hog;
-+	int		hogging = 0;
+ 	unsigned long long	c[3];
+ 	int			i;
++	pthread_t		hog;
++	int			hogging = 0;
  
  	(void) arg;
  	a56_self = mach_thread_self();
-@@ -3448,6 +3465,8 @@ a56_victim(void *arg)
+@@ -3924,6 +3943,8 @@ a56_victim(void *arg)
  		mach_msg_type_number_t		n = POLICY_TIMESHARE_INFO_COUNT;
  		struct timespec			s[2];
  
@@ -47,9 +49,9 @@ index 029310a3..eae85a01 100644
  		/*
  		 * 🔴 A DEPRESSION THAT RAN OUT WHILE THIS THREAD WAITED TO RUN
  		 * IS ASKED AGAIN; ONE THAT ENDED BEFORE ITS TIME IS WRONG (#925).
-@@ -3512,6 +3531,8 @@ a56_victim(void *arg)
- 		(void) getclock(TIMEOFDAY, &t[i + 1]);
- 		a56_ms[i] = a56_ms_between(&t[i], &t[i + 1]);
+@@ -4003,6 +4024,8 @@ a56_victim(void *arg)
+ 		c[i + 1] = a56_rdtsc();
+ 		a56_tsc[i] = c[i + 1] - c[i];
  	}
 +	if (hogging)
 +		(void) pthread_join(hog, NULL);
