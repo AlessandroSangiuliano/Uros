@@ -181,9 +181,8 @@ def main():
 def session(a, build):
     env = dict(os.environ, UROS_BUILD_DIR=build,
                UROS_X86_64_BOOT_ENTRY=str(a.entry))
-    subprocess.run([os.path.join(REPO, "scripts/make-disk-x86_64.sh")],
-                   env=env, check=True,
-                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if not run_lock.make_disk(REPO, env, "ps2-input-x86_64"):	# #1120: 2, not a traceback
+        return 2
 
     fifo = os.path.join(build, f"ps2-serial-{os.getpid()}.fifo")
     for end in (".in", ".out"):

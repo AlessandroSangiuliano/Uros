@@ -8,19 +8,19 @@ Expect: lifecycle: mtstop: .* -- WRONG
 Note: run under each accelerator ablate.sh is given, which passes --kvm to harness-lifecycle-check.sh under KVM
 
 diff --git a/scripts/merge-test-x86_64.sh b/scripts/merge-test-x86_64.sh
-index 5c58ad13..93ff51e4 100755
+index 6abae6c0d..a2a252140 100755
 --- a/scripts/merge-test-x86_64.sh
 +++ b/scripts/merge-test-x86_64.sh
-@@ -444,7 +444,7 @@ fi
+@@ -620,7 +620,7 @@ fi
  # process of the terminal's group anyway.
  STOP=""
  BOOT=""
 -trap 'STOP=TERM; [ -z "$BOOT" ] || kill -TERM "$BOOT" 2>/dev/null' TERM
 +trap 'STOP=TERM' TERM	# 951-term-not-passed-on: the stop noted, and not passed on to the boot
- lists_cover || exit 2
- plan_boots "$SMP" "$ONLY"
- if [ ${#CLASH[@]} -gt 0 ]; then
-@@ -930,7 +930,6 @@ for boot in "${PLAN[@]}"; do
+ # #1118: -J boots nothing, and none of a run's checks are its own: it goes on
+ # to the judges' functions, below which it judges and exits.
+ if [ -z "$JUDGE_KIND" ]; then
+@@ -1340,7 +1340,6 @@ for boot in "${PLAN[@]}"; do
  		  fi
  		  UROS_X86_64_LOG="$f" exec env --default-signal=INT,QUIT ./scripts/run-x86_64.sh $k $opt --entry "$e" $budget -smp "$n" $STUB ) > "$h" 2>&1 <&0 &
  		BOOT=$!

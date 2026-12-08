@@ -100,6 +100,29 @@
 #              many entries grub.cfg has: GRUB boots the first entry for a
 #              default that names none, which passed for the entry asked
 #              (#1098).  Nothing boots unless a refusal is missing
+#   runend     the verdict asks whether the run reached its end (#1117): a
+#              stand-in in front of the real qemu on PATH prints the kernel's
+#              lines of a boot of entry 14 and cow_test's, its end, and the
+#              run passes saying so in its conditions; the same without
+#              cow_test's lines, leaving on its own, and the run FAILED, never
+#              having reached its end; and the first run's log without its
+#              "run end:", as a log from before #1117, by --judge: passed as
+#              it is, FAILED without cow_test's lines
+#   judgeharness  six of merge-test-x86_64.sh's judges ask for the harness's
+#              end beside their test's line (#1118): ioapic, msirace,
+#              restart, restartcensus, restarthold and refusedfault, each by
+#              -J over a log with the lines it asks for, as it should be
+#              beside a harness that passed the boot and WRONG beside one that
+#              FAILED it.  Nothing is booted
+#   toolsdisk  the six tools that make a disk of their own exit 2, saying it,
+#              when make-disk-x86_64.sh cannot (#1120): each run with
+#              UROS_GRUB_I386_PC naming no GRUB, and nothing booted
+#   refstale   ablate.sh refuses a reference build whose cache disagrees with
+#              the preset (#1116): two references configured from this tree's
+#              preset, one with gpu_server off, nothing built; entry 74's
+#              204-empty-token-taken planned over the first and refused, 3,
+#              over the other, and 920-log-only-drawn, whose Option: line
+#              turns gpu_server off, planned over it
 #
 # Each line ends PASS or WRONG; a check that could not be posed says NOT
 # ASKED.  The boots are entry 6's, which ends as soon as ring 3 has answered --
@@ -135,7 +158,7 @@ BUILD=${UROS_BUILD_DIR:-$REPO/uros/build-x86_64}
 LOCK=/tmp/uros-x86_64-run.lock
 ENTRY=6
 KVM=()
-ONLY=bystander,signals,lockover,refuse,tools,endstop,orphan,killed,unitstop,mtstop,abstop,jobstop,jobfail,jobnokvm,deafqemu,expectcut,runexpect,klogloss,longline,bundleend,noentry
+ONLY=bystander,signals,lockover,refuse,tools,endstop,orphan,killed,unitstop,mtstop,abstop,jobstop,jobfail,jobnokvm,deafqemu,expectcut,runexpect,klogloss,longline,bundleend,noentry,runend,judgeharness,toolsdisk,refstale
 OUT=$HOME/uros-tests/lifecycle/$(date +%Y%m%d-%H%M%S)
 
 while [ $# -gt 0 ]; do
@@ -1443,6 +1466,202 @@ if wanted noentry; then
 		say "noentry disk" "entry $NE to make-disk-x86_64.sh: no disk written, 2, naming the $NE entries" PASS
 	else
 		say "noentry disk" "entry $NE to make-disk-x86_64.sh: it came back $ned and refused nothing ($OUT/noentry-disk.out)" WRONG
+	fi
+fi
+
+# ── runend ────────────────────────────────────────────────────────────
+# #1117: the verdict asks whether the run reached its end.  It asked what the
+# log held and never that: a log that stopped where no pair was open passed --
+# a boot of entry 73 cut off before its test had started read "passed: reached
+# the end, nothing unexplained" -- and so did a run whose qemu left on its own.
+# A stand-in in front of the real qemu on PATH prints the kernel's lines of a
+# boot of entry 14 -- the multiboot entry, setup_main, the first thread,
+# state_test's summary -- and then:
+#   end    cow_test's lines, entry 14's end, and stays, as qemu does: the run
+#          ends there and passes, its conditions saying "run end: its end
+#          line".  The others are made from it, so it must pass as it is;
+#   left   nothing more, and leaves RUNEND_S seconds later: FAILED, the run
+#          never reached its end, its qemu having left on its own;
+# and end's log without its "run end:", as a log from before #1117 is, by
+# --judge:
+#   old    as it is: passed, by its end line;
+#   oldcut without cow_test's lines: FAILED, no line of it being one entry 14
+#          ends at -- state_test's summary ends only an entry without a bundle.
+# ⚠️ 12 s, past the 10 s run-x86_64.sh waits for qemu's monitor socket (#1040),
+# which a stand-in makes none of: left's qemu is gone while the run watches.
+RUNEND_S=12
+if wanted runend; then
+	RB=$OUT/runend-bin
+	for c in end left; do
+		mkdir -p "$RB/$c"
+		{
+			echo '#!/bin/bash'
+			echo "# A guest of entry 14 whose run is the runend check's $c (#1117)."
+			echo 'echo "UrMach x86-64: reached 32-bit multiboot entry"'
+			echo 'echo "UrMach x86-64: entering setup_main"'
+			echo 'echo "startup: first thread"'
+			echo 'echo "state_test: 54 of 54 checks passed"'
+			if [ $c = end ]; then
+				echo 'echo "cow_test: started"'
+				echo 'echo "cow_test: 3 of 3 arms passed"'
+				echo 'while :; do sleep 1 & wait $!; done'
+			else
+				echo "sleep $RUNEND_S"
+			fi
+		} > "$RB/$c/qemu-system-x86_64"
+		chmod +x "$RB/$c/qemu-system-x86_64"
+		KEPT_PATH=$PATH
+		PATH=$RB/$c:$PATH
+		UROS_X86_64_LOG="$OUT/runend-$c.log" "$REPO/scripts/run-x86_64.sh" "${KVM[@]}" \
+			--entry 14 120 > "$OUT/runend-$c.out" 2>&1
+		eval "runend_rc_$c=\$?"
+		PATH=$KEPT_PATH
+	done
+	runend_head() {	# FILE: the verdict's first line
+		grep -m1 -E '^  (passed|FAILED|NOT SEEN WHOLE)' "$1" || echo "no verdict"
+	}
+	if [ "$runend_rc_end" != 0 ] ||
+	   ! grep -q '^  passed: reached the end, nothing unexplained' "$OUT/runend-end.out" ||
+	   ! grep -q '^  run end:      its end line$' "$OUT/runend-end.log"; then
+		say runend "the stand-in's run to entry 14's end did not pass as it is, saying so in its conditions: exit $runend_rc_end, $(runend_head "$OUT/runend-end.out") ($OUT/runend-end.out), so nothing made from it could be asked" "NOT ASKED"
+	else
+		say "runend end" "the stand-in's run to cow_test's line: passed, its conditions saying it ended at its end line" PASS
+		if [ "$runend_rc_left" = 1 ] &&
+		   grep -q '^  FAILED: the run never reached its end -- qemu left on its own, before its end line' "$OUT/runend-left.out"; then
+			say "runend left" "a qemu that left on its own before entry 14's end: FAILED, the run never reached its end" PASS
+		else
+			say "runend left" "a qemu that left on its own before entry 14's end: exit $runend_rc_left, $(runend_head "$OUT/runend-left.out") ($OUT/runend-left.out)" WRONG
+		fi
+		grep -v '^  run end:      ' "$OUT/runend-end.log" > "$OUT/runend-old.log"
+		grep -v -e '^  run end:      ' -e '^cow_test: ' "$OUT/runend-end.log" > "$OUT/runend-oldcut.log"
+		"$REPO/scripts/run-x86_64.sh" --judge "$OUT/runend-old.log" > "$OUT/runend-old.judge" 2>&1
+		orc=$?
+		"$REPO/scripts/run-x86_64.sh" --judge "$OUT/runend-oldcut.log" > "$OUT/runend-oldcut.judge" 2>&1
+		crc=$?
+		if [ $orc = 0 ] && grep -q '^  passed: reached the end, nothing unexplained' "$OUT/runend-old.judge"; then
+			say "runend old" "end's log without its \"run end:\", as a log from before #1117: passed, by its end line" PASS
+		else
+			say "runend old" "end's log without its \"run end:\": exit $orc, $(runend_head "$OUT/runend-old.judge") ($OUT/runend-old.judge)" WRONG
+		fi
+		if [ $crc = 1 ] &&
+		   grep -q '^  FAILED: the run never reached its end: no line of the log is one' "$OUT/runend-oldcut.judge"; then
+			say "runend oldcut" "end's log without its \"run end:\" and cow_test's lines: FAILED, no line of it one that entry 14 ends at" PASS
+		else
+			say "runend oldcut" "end's log without its \"run end:\" and cow_test's lines: exit $crc, $(runend_head "$OUT/runend-oldcut.judge") ($OUT/runend-oldcut.judge)" WRONG
+		fi
+	fi
+fi
+
+# ── judgeharness ──────────────────────────────────────────────────────
+# #1118: six of the merge test's judges took one line of their test's for the
+# boot, and never read the harness's verdict: a machine that hung after its
+# reset line, cut short by the harness, passed entries 42, 43 and 52, and
+# gpu_server's loop of 06/12 would have passed entry 56, bootstrap as init
+# with the default bundle.  Each judge is asked by -J over a log holding the
+# lines it asks for, beside what the harness prints when it passed a boot and
+# when it FAILED one: as it should be, then WRONG.
+if wanted judgeharness; then
+	JH=$OUT/judgeharness
+	mkdir -p "$JH"
+	printf '%s\n' "  passed: reached the end, nothing unexplained" > "$JH/passed.out"
+	printf '%s\n' "  FAILED: 1 unexplained:" "    gpu_server: WRONG -- a line of another program's" > "$JH/failed.out"
+	zone="reset: the zone at 0x1000 reads back as ramoops would read it: signature, start 0 and size 4096 as written, the 512 bytes hashing as written and beginning with the 64 kept before it existed, 0 dropped"
+	fadt="reset: writing 0x0f to the FADT's reset register"
+	printf '%s\n' "ioapic_race: PASS" > "$JH/ioapic.log"
+	printf '%s\n' "msi_race: PASS" > "$JH/msirace.log"
+	printf '%s\n' "reset: -b: 20 seconds since the scheduler started" "$fadt" "$zone" > "$JH/restart.log"
+	printf '%s\n' "quiet_census: -b: the boot is over; restarting the machine" "$fadt" "$zone" > "$JH/restartcensus.log"
+	printf '%s\n' "quiet_census: -b: the boot is over; the machine restarts in 70 seconds, as reset_hold= asks" \
+		"UrMach x86-64: the TSC watchdog, 60 windows: from the HPET" \
+		"reset: -b: 70.004 seconds since the quiet census by the TSC, as reset_hold= asks; restarting the machine" \
+		"$fadt" "$zone" > "$JH/restarthold.log"
+	printf '%s\n' "refused_fault_test: PASS" > "$JH/refusedfault.log"
+	for k in ioapic msirace restart restartcensus restarthold refusedfault; do
+		"$REPO/scripts/merge-test-x86_64.sh" -J "$k" "$JH/passed.out" "$JH/$k.log" 0 kvm 4 \
+			> "$JH/$k-passed.judge" 2>&1
+		prc=$?
+		"$REPO/scripts/merge-test-x86_64.sh" -J "$k" "$JH/failed.out" "$JH/$k.log" 0 kvm 4 \
+			> "$JH/$k-failed.judge" 2>&1
+		frc=$?
+		if [ $prc != 0 ]; then
+			say "judgeharness $k" "its lines beside a harness that passed the boot were not as they should be: exit $prc, $(head -n 1 "$JH/$k-passed.judge") -- so a FAILED harness could not be asked" "NOT ASKED"
+		elif [ $frc = 1 ] && grep -q -- "-- WRONG" "$JH/$k-failed.judge"; then
+			say "judgeharness $k" "its lines beside a harness that FAILED the boot: WRONG, and as it should be beside one that passed it" PASS
+		else
+			say "judgeharness $k" "its lines beside a harness that FAILED the boot: exit $frc, $(head -n 1 "$JH/$k-failed.judge")" WRONG
+		fi
+	done
+fi
+
+# ── toolsdisk ─────────────────────────────────────────────────────────
+# #1120: six tools make a disk of their own, and ran make-disk-x86_64.sh with
+# check=True and no handler: a disk not made ended them in a traceback and
+# Python's exit 1, which their contracts give to a machine that answered
+# wrongly, and which ablate.sh read as a fixed arm FAILED and an ablated one
+# NOT CAUGHT.  Each is run here with UROS_GRUB_I386_PC naming no GRUB, which
+# make-disk-x86_64.sh refuses and nothing before it reads: exit 2, and the
+# tool saying that the disk was not made.  Nothing is booted.
+if wanted toolsdisk; then
+	TD=$OUT/toolsdisk
+	mkdir -p "$TD"
+	for t in ush-x86_64.py ps2-input-x86_64.py char-roundtrip.py ddb-chora.py rip-sample.py uart-stall.py; do
+		UROS_GRUB_I386_PC="$TD/no-grub" python3 "$REPO/scripts/$t" --build "$BUILD" > "$TD/$t.out" 2>&1
+		trc=$?
+		if [ $trc = 2 ] && grep -q 'make-disk-x86_64.sh could not make the disk' "$TD/$t.out"; then
+			say "toolsdisk $t" "a disk make-disk-x86_64.sh could not make: exit 2, the tool saying so" PASS
+		else
+			say "toolsdisk $t" "a disk make-disk-x86_64.sh could not make: exit $trc, $(grep -m1 -E 'could not|Error|Traceback' "$TD/$t.out" || echo 'nothing said') ($TD/$t.out)" WRONG
+		fi
+	done
+fi
+
+# ── refstale ──────────────────────────────────────────────────────────
+# #1116: ablate.sh configures both arms with the reference build's cached
+# options, and a cache keeps what it was given: once #1108 put gpu_server in
+# the preset, a build configured before it built the arms without gpu_server,
+# and entry 74's patches read NOT CAUGHT, unasked.  Two references are
+# configured here from this tree's preset, nothing built -- one as it is, one
+# with gpu_server off -- and ablate.sh --plan is asked of them:
+#   preset  204-empty-token-taken, entry 74's, over the preset's: planned, 0;
+#   stale   the same over the other: refused before anything is built, 3,
+#           naming OSFMK_BUILD_GPU_SERVER;
+#   option  920-log-only-drawn, whose Option: line turns gpu_server off, over
+#           the other: planned, 0 -- the value it names is taken.
+if wanted refstale; then
+	RS=$OUT/refstale
+	mkdir -p "$RS"
+	(LC_ALL=C cmake -G Ninja -C "$REPO/uros/cmake/presets/x86_64.cmake" \
+		-S "$REPO/uros" -B "$RS/preset-build") > "$RS/preset-cmake.log" 2>&1
+	c1=$?
+	(LC_ALL=C cmake -G Ninja -C "$REPO/uros/cmake/presets/x86_64.cmake" -DOSFMK_BUILD_GPU_SERVER=OFF \
+		-S "$REPO/uros" -B "$RS/stale-build") > "$RS/stale-cmake.log" 2>&1
+	c2=$?
+	if [ $c1 != 0 ] || [ $c2 != 0 ]; then
+		say refstale "the two references could not be configured: cmake $c1 and $c2 ($RS)" "NOT ASKED"
+	else
+		plan() {	# NAME REFERENCE PATCH: ablate.sh --plan, into RS/NAME.out; its status in PRC
+			(cd "$REPO" && UROS_ABLATE_REF_BUILD="$2" scripts/ablate.sh --plan --ab "ablations/$3.patch") \
+				> "$RS/$1.out" 2>&1
+			PRC=$?
+		}
+		plan preset "$RS/preset-build" 204-empty-token-taken
+		if [ $PRC != 0 ]; then
+			say refstale "entry 74's 204-empty-token-taken over the preset's reference was not planned: exit $PRC ($RS/preset.out), so the other could not be asked" "NOT ASKED"
+		else
+			say "refstale preset" "204-empty-token-taken over a reference configured from the preset: planned, 0" PASS
+			plan stale "$RS/stale-build" 204-empty-token-taken
+			if [ $PRC = 3 ] && grep -q 'OSFMK_BUILD_GPU_SERVER is OFF in the cache, where the preset says ON' "$RS/stale.out"; then
+				say "refstale stale" "204-empty-token-taken over a reference configured with gpu_server off: refused, 3, naming OSFMK_BUILD_GPU_SERVER" PASS
+			else
+				say "refstale stale" "204-empty-token-taken over a reference configured with gpu_server off: exit $PRC, $(grep -m1 -E '^ablate: (plan|the reference)' "$RS/stale.out" || echo 'nothing said') ($RS/stale.out)" WRONG
+			fi
+			plan option "$RS/stale-build" 920-log-only-drawn
+			if [ $PRC = 0 ]; then
+				say "refstale option" "920-log-only-drawn, whose Option: line turns gpu_server off, over that reference: planned, 0" PASS
+			else
+				say "refstale option" "920-log-only-drawn, whose Option: line turns gpu_server off, over that reference: exit $PRC ($RS/option.out)" WRONG
+			fi
+		fi
 	fi
 fi
 

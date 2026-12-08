@@ -1,0 +1,103 @@
+Kind: ablation
+Issue: #1120
+Takes out: run_lock.make_disk() from the six tools that make a disk of their own, ush-x86_64.py, ps2-input-x86_64.py, char-roundtrip.py, ddb-chora.py, rip-sample.py and uart-stall.py, which run make-disk-x86_64.sh with check=True again, as before #1120 -- a disk not made ends each in a traceback and Python's exit 1, the exit their contracts give to a machine that answered wrongly.
+Script: scripts/harness-lifecycle-check.sh
+Script: --only
+Script: toolsdisk
+Expect: lifecycle: toolsdisk [a-z0-9_.-]+: .* -- WRONG
+Note: toolsdisk boots nothing: each tool is refused its disk by make-disk-x86_64.sh, UROS_GRUB_I386_PC naming no GRUB, so either accelerator reads the same.  The run of the fixed arm says "lifecycle: 6 PASS, 0 WRONG, 0 NOT ASKED"; in the ablated arm each tool ends in a traceback, exit 1, and says WRONG.
+
+diff --git a/scripts/char-roundtrip.py b/scripts/char-roundtrip.py
+index 9f9e2d2e1..bec4a3a71 100755
+--- a/scripts/char-roundtrip.py
++++ b/scripts/char-roundtrip.py
+@@ -90,8 +90,9 @@ def main():
+ def roundtrip(a, build):
+     env = dict(os.environ, UROS_BUILD_DIR=build,
+                UROS_X86_64_BOOT_ENTRY=str(a.entry))
+-    if not run_lock.make_disk(REPO, env, "char-roundtrip"):	# #1120: 2, not a traceback
+-        return 2
++    subprocess.run([os.path.join(REPO, "scripts/make-disk-x86_64.sh")],
++                   env=env, check=True,
++                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+ 
+     fifo = f"/tmp/uros-charrt-{os.getpid()}.fifo"
+     for end in (".in", ".out"):
+diff --git a/scripts/ddb-chora.py b/scripts/ddb-chora.py
+index 5de0304f4..b3919d1b9 100755
+--- a/scripts/ddb-chora.py
++++ b/scripts/ddb-chora.py
+@@ -108,8 +108,9 @@ def session(a, build, entry):
+         return 2
+     env = dict(os.environ, UROS_BUILD_DIR=build,
+                UROS_X86_64_BOOT_ENTRY=str(entry))
+-    if not run_lock.make_disk(REPO, env, "ddb-chora"):	# #1120: 2, not a traceback
+-        return 2
++    subprocess.run([os.path.join(REPO, "scripts/make-disk-x86_64.sh")],
++                   env=env, check=True,
++                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+ 
+     fifo = os.path.join(build, f"ddb-chora-serial-{os.getpid()}.fifo")
+     for end in (".in", ".out"):
+diff --git a/scripts/ps2-input-x86_64.py b/scripts/ps2-input-x86_64.py
+index 814a9f335..32252e649 100755
+--- a/scripts/ps2-input-x86_64.py
++++ b/scripts/ps2-input-x86_64.py
+@@ -181,8 +181,9 @@ def main():
+ def session(a, build):
+     env = dict(os.environ, UROS_BUILD_DIR=build,
+                UROS_X86_64_BOOT_ENTRY=str(a.entry))
+-    if not run_lock.make_disk(REPO, env, "ps2-input-x86_64"):	# #1120: 2, not a traceback
+-        return 2
++    subprocess.run([os.path.join(REPO, "scripts/make-disk-x86_64.sh")],
++                   env=env, check=True,
++                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+ 
+     fifo = os.path.join(build, f"ps2-serial-{os.getpid()}.fifo")
+     for end in (".in", ".out"):
+diff --git a/scripts/rip-sample.py b/scripts/rip-sample.py
+index 2d25ddd16..d3b4f54e3 100755
+--- a/scripts/rip-sample.py
++++ b/scripts/rip-sample.py
+@@ -111,8 +111,8 @@ def main():
+ 
+ def sample(a, build, kernel):
+     env = dict(os.environ, UROS_BUILD_DIR=build, UROS_X86_64_BOOT_ENTRY=str(a.entry))
+-    if not run_lock.make_disk(REPO, env, "rip-sample"):	# #1120: 2, not a traceback
+-        return 2
++    subprocess.run([os.path.join(REPO, "scripts/make-disk-x86_64.sh")], env=env,
++                   check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+ 
+     mon = run_lock.remove_at_end("/tmp/uros-rip-%d.mon" % os.getpid())  # #1016
+     argv = ["qemu-system-x86_64", "-cpu", "max", "-m", "512M", "-smp", str(a.smp),
+diff --git a/scripts/uart-stall.py b/scripts/uart-stall.py
+index 2553aaac3..9e336ac00 100755
+--- a/scripts/uart-stall.py
++++ b/scripts/uart-stall.py
+@@ -143,8 +143,8 @@ def main():
+ def stall(a, build, kernel):
+     # the disk, with the entry written into it, exactly as the harness does
+     env = dict(os.environ, UROS_BUILD_DIR=build, UROS_X86_64_BOOT_ENTRY=str(a.entry))
+-    if not run_lock.make_disk(REPO, env, "uart-stall"):	# #1120: 2, not a traceback
+-        return 2
++    subprocess.run([os.path.join(REPO, "scripts/make-disk-x86_64.sh")], env=env,
++                   check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+ 
+     mon = run_lock.remove_at_end(f"/tmp/uros-uart-stall-{os.getpid()}.mon")  # #1016
+     fifo = f"/tmp/uros-uart-stall-{os.getpid()}.fifo"
+diff --git a/scripts/ush-x86_64.py b/scripts/ush-x86_64.py
+index 10a7a1a9d..ca7d76bf7 100755
+--- a/scripts/ush-x86_64.py
++++ b/scripts/ush-x86_64.py
+@@ -205,8 +205,9 @@ def main():
+ def session(a, build):
+     env = dict(os.environ, UROS_BUILD_DIR=build,
+                UROS_X86_64_BOOT_ENTRY=str(a.entry))
+-    if not run_lock.make_disk(REPO, env, "ush-x86_64"):	# #1120: 2, not a traceback
+-        return 2
++    subprocess.run([os.path.join(REPO, "scripts/make-disk-x86_64.sh")],
++                   env=env, check=True,
++                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+ 
+     fifo = os.path.join(build, f"ush-serial-{os.getpid()}.fifo")
+     for end in (".in", ".out"):

@@ -56,6 +56,11 @@
 #       entries -e names or of all, and boot none: 2 if two lines would write
 #       one name.  ci/job.sh counts a round from it when it asks a count of
 #       its own, at which lines can be one boot (#1030)
+#   -J KIND HARNESS-OUT LOG [ENTRY [ACCELERATOR [SMP]]]
+#       only judge: KIND's judge over what run-x86_64.sh printed and the boot's
+#       log, as a run judges them after a boot, and boot none; say its result
+#       and note, and exit 0 for "as it should be", 1 for WRONG.
+#       harness-lifecycle-check.sh asks it of logs it makes (#1118)
 # UROS_BUILD_DIR is passed through to run-x86_64.sh, so a build other than the
 # default is tested the same way; its char build, which the entries marked @char
 # boot, is that build's path with -char after it (#765); gpu_server is in the
@@ -87,8 +92,10 @@ STUB="-s"	# every run with the gdb stub: a run cut short is walked before it is 
 LISTS_ONLY=0
 PATCHES_ONLY=0
 COUNT_ONLY=0
-while getopts "a:s:o:e:GLPC" o; do
+JUDGE_KIND=""
+while getopts "a:s:o:e:GLPCJ:" o; do
 	case $o in
+	J) JUDGE_KIND=$OPTARG ;;
 	a) ACC=$OPTARG ;;
 	s) SMP=$OPTARG ;;
 	o) OUT=$OPTARG ;;
@@ -616,25 +623,29 @@ fi
 STOP=""
 BOOT=""
 trap 'STOP=TERM; [ -z "$BOOT" ] || kill -TERM "$BOOT" 2>/dev/null' TERM
-lists_cover || exit 2
-plan_boots "$SMP" "$ONLY"
-if [ ${#CLASH[@]} -gt 0 ]; then
-	printf 'merge-test: %s -- run them at another -s, or give one a last option of its own (#776)\n' "${CLASH[@]}" >&2
-	exit 2
+# #1118: -J boots nothing, and none of a run's checks are its own: it goes on
+# to the judges' functions, below which it judges and exits.
+if [ -z "$JUDGE_KIND" ]; then
+	lists_cover || exit 2
+	plan_boots "$SMP" "$ONLY"
+	if [ ${#CLASH[@]} -gt 0 ]; then
+		printf 'merge-test: %s -- run them at another -s, or give one a last option of its own (#776)\n' "${CLASH[@]}" >&2
+		exit 2
+	fi
+	patches_apply
+	ROTTEN=$?
+	echo "$PATCHES_SAID"
+	[ $ROTTEN -le 1 ] || exit 2
+	sweep_plans
+	UNSWEPT=$?
+	echo "$SWEEP_SAID"
+	[ $UNSWEPT -le 1 ] || exit 2
+	words_kept
+	UNWORDED=$?
+	echo "$WORDS_SAID"
+	[ $UNWORDED -le 1 ] || exit 2
+	mkdir -p "$OUT"
 fi
-patches_apply
-ROTTEN=$?
-echo "$PATCHES_SAID"
-[ $ROTTEN -le 1 ] || exit 2
-sweep_plans
-UNSWEPT=$?
-echo "$SWEEP_SAID"
-[ $UNSWEPT -le 1 ] || exit 2
-words_kept
-UNWORDED=$?
-echo "$WORDS_SAID"
-[ $UNWORDED -le 1 ] || exit 2
-mkdir -p "$OUT"
 
 # #412: the PCID entries' half of judge().  "Not offered" is taken at the
 # kernel's word only where it can be true: under KVM on a host whose own
@@ -851,14 +862,17 @@ judge() {	# entry verdict log-of-the-harness full-log accelerator -smp
 			false
 		fi ;;
 	stop13) grep -aq 'name_server: service_checkin: (ipc/mig) bad request message ID' "$f" ;;
-	ioapic) grep -aq 'ioapic_race: PASS' "$f" ||
+	# #1118: the test's PASS and the harness's end, as alone_ok asks for its
+	# NOT ASKED -- a boot the harness FAILED, for a WRONG of another program
+	# or a pair never closed, was passed on one line of the test's.
+	ioapic) { harness_ended "$h" && grep -aq 'ioapic_race: PASS' "$f"; } ||
 		alone_ok "$n" "$h" "$f" 'ioapic_race: NOT ASKED — alone' ;;
 	# #663: numbered with gaps -- APIC ids 0-2 and 4-6, as pavillion's are
 	# 0-5 and 8-13 -- every processor takes the HPET's tick in window 0.
 	hpetgaps) harness_ended "$h" &&
 		grep -aqE 'cpu 5 took [0-9]+ ticks in window 0' "$f" &&
 		! grep -aqE 'took [0-9] ticks in window 0,' "$f" ;;
-	msirace) grep -aq 'msi_race: PASS' "$f" ||
+	msirace) { harness_ended "$h" && grep -aq 'msi_race: PASS' "$f"; } ||
 		alone_ok "$n" "$h" "$f" 'msi_race: NOT ASKED — alone' ;;
 	# #977: the boot's plain-MSI test of QEMU's edu device (--edu), on the
 	# default board and on entry 37, whose -i remaps interrupts where the
@@ -943,9 +957,14 @@ judge() {	# entry verdict log-of-the-harness full-log accelerator -smp
 	# #373: -b restarted the machine for the reason the entry gives it --
 	# its deadline, the quiet census, a panic -- and the zone Linux reads
 	# back after the restart read back first as ramoops would read it.
-	restart) grep -aq 'reset: -b: 20 seconds since the scheduler started' "$f" &&
+	# #1118: and the harness passed the boot, but for restartpanic, whose
+	# panic is asked for: a machine that hung after its reset line, cut
+	# short by the harness, was passed on that line.
+	restart) harness_ended "$h" &&
+		grep -aq 'reset: -b: 20 seconds since the scheduler started' "$f" &&
 		zone_kept "$f" ;;
-	restartcensus) grep -aq 'quiet_census: -b: the boot is over; restarting the machine' "$f" &&
+	restartcensus) harness_ended "$h" &&
+		grep -aq 'quiet_census: -b: the boot is over; restarting the machine' "$f" &&
 		zone_kept "$f" ;;
 	restartpanic) grep -aq 'panic(cpu 0): early_panic: asked for with -p' "$f" &&
 		grep -aq 'panic: -b: restarting the machine in 5 seconds' "$f" &&
@@ -954,7 +973,7 @@ judge() {	# entry verdict log-of-the-harness full-log accelerator -smp
 	# machine restarts seventy seconds later, a summary of the TSC watchdog
 	# came while it was held, and the hold ended as asked by the TSC -- a
 	# hold that ended early or late says WRONG instead.
-	restarthold) LC_ALL=C awk '
+	restarthold) harness_ended "$h" && LC_ALL=C awk '
 		/quiet_census: -b: the boot is over; the machine restarts in 70 seconds, as reset_hold= asks/ { c = 1 }
 		c && /UrMach x86-64: the TSC watchdog, [0-9]+ windows: / { w = 1 }
 		w && /reset: -b: [0-9]+\.[0-9]+ seconds since the quiet census by the TSC, as reset_hold= asks; restarting the machine/ { r = 1 }
@@ -1018,13 +1037,18 @@ judge() {	# entry verdict log-of-the-harness full-log accelerator -smp
 		else
 			NOTE="NOT ASKED: the boot ended before -t asked, so the debugger never opened"
 		fi ;;
-	# #750: -j, a refused fault on a task's present page.  Its own verdict,
-	# not the harness's end: the probe prints PASS, WRONG or NOT ASKED, and
-	# a boot stopped after its start line is one probe looping on the fault,
-	# which the harness's must_report pair already fails.
+	# #750: -j, a refused fault on a task's present page.  Its own verdict:
+	# the probe prints PASS, WRONG or NOT ASKED, and a boot stopped after its
+	# start line is one probe looping on the fault, which the harness's
+	# must_report pair already fails.  #1118: and the harness's end beside
+	# the PASS -- entry 56 is bootstrap as init with the whole default
+	# bundle, and gpu_server's loop of 06/12, which failed entries 22, 46
+	# and 49, would have been passed here on the probe's one line.
 	refusedfault) out=$(grep -a 'refused_fault_test: \(PASS\|WRONG\|NOT ASKED\)' "$f" | head -n 1)
 		case $out in
-		*"refused_fault_test: PASS"*) ;;
+		*"refused_fault_test: PASS"*)
+			harness_ended "$h" ||
+				{ NOTE="refused_fault_test passed, and the harness did not pass the boot"; false; } ;;
 		"")	NOTE="no refused_fault_test verdict"; false ;;
 		*)	NOTE="${out#*refused_fault_test: }"; false ;;
 		esac ;;
@@ -1120,6 +1144,24 @@ zone_kept() {
 		grep -aqE '^reset: (writing 0x[0-9a-f]+ to the FADT.s reset register|port 0xcf9, )' "$1" &&
 		! grep -aq 'does NOT read back as ramoops would read it' "$1"
 }
+
+# #1118: -J, one judge over a harness's output and a log, and nothing booted --
+# so that a judge's answer to a boot the harness FAILED can be asked of a log
+# made for it, as harness-lifecycle-check.sh asks run-x86_64.sh's verdict by
+# its --judge.  Here, below every function judge() calls.
+if [ -n "$JUDGE_KIND" ]; then
+	shift $((OPTIND - 1))
+	if [ $# -lt 2 ] || [ ! -r "$1" ] || [ ! -r "$2" ]; then
+		echo "merge-test: -J $JUDGE_KIND asks for the harness's output and the boot's log, both readable" >&2
+		exit 2
+	fi
+	if judge "${3:-0}" "$JUDGE_KIND" "$1" "$2" "${4:-kvm}" "${5:-$SMP}"; then
+		echo "merge-test: -J $JUDGE_KIND -- as it should be${NOTE:+ ($NOTE)}"
+		exit 0
+	fi
+	echo "merge-test: -J $JUDGE_KIND -- WRONG${NOTE:+ ($NOTE)}"
+	exit 1
+fi
 
 # The stub listens on one port, and a qemu already on it would make every run here refuse to start.
 if [ -n "$STUB" ] && ss -ltn 2>/dev/null | grep -q ':1234 '; then
