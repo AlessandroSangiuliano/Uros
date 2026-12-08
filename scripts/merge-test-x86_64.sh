@@ -601,14 +601,17 @@ words_kept() {
 # the boot's serial log and in what run-x86_64.sh printed (#943, #1102).  Not
 # read, and counted: a widen's (its Expect is its test's line of success, on
 # purpose), and a patch with Script:, Screen:, Option: or Machine: lines, or
-# a Run: with options of its own, whose arms are not this run's boots.  Each
+# a Run: with options of its own, whose arms are not this run's boots; and a
+# patch this run has no boot for -- of its entry, at its count, under an
+# accelerator it allows -- which is not read either, and is counted apart, so
+# that a directory of a few boots is not said to have read every patch.  Each
 # match is a line of its own, WRONG; the counts, one line, in FIXED_SAID.
 # Returns 0 if no boot matched, 1 if one did, 2 if the question could not be
 # asked.
 FIXED_SAID=""
 fixed_expects() {	# log-directory [ablations-directory]
-	local dir=$1 abl=${2:-$HERE/ablations} p name hdr run e n accs a tag f h exp
-	local nread=0 left=0 hit=0
+	local dir=$1 abl=${2:-$HERE/ablations} p name hdr run e n accs a tag f h exp seen
+	local nread=0 unbooted=0 left=0 hit=0
 	local -a tok
 	local -A booted=()
 	exp=$(mktemp) || { FIXED_SAID="merge-test: ablations: no scratch file to read the Expects in"; return 2; }
@@ -629,11 +632,12 @@ fixed_expects() {	# log-directory [ablations-directory]
 		[ -n "$accs" ] || accs="tcg kvm"
 		sed -n 's/^Expect: //p' <<< "$hdr" > "$exp"
 		[ -s "$exp" ] || continue
-		nread=$((nread + 1))
+		seen=0
 		for a in $accs; do
 			tag=$(boot_name "$e" "$a" "$n" "")
 			f="$dir/$tag-full.log" h="$dir/$tag.log"
 			[ -f "$f" ] || continue
+			seen=1
 			booted[$tag]=1
 			if "$HERE/scripts/ablate-match.sh" "$f" "$exp" ||
 			   { [ -f "$h" ] && "$HERE/scripts/ablate-match.sh" "$h" "$exp"; }; then
@@ -642,9 +646,14 @@ fixed_expects() {	# log-directory [ablations-directory]
 				break
 			fi
 		done
+		if [ $seen = 1 ]; then
+			nread=$((nread + 1))
+		else
+			unbooted=$((unbooted + 1))
+		fi
 	done
 	rm -f "$exp"
-	FIXED_SAID="merge-test: ablations: $nread patches' Expects read against the fixed tree's ${#booted[@]} boots of their own entries, $hit matched; $left not read, their arms not this run's boots (#1094)"
+	FIXED_SAID="merge-test: ablations: $nread patches' Expects read against the fixed tree's ${#booted[@]} boots of their own entries, $hit matched; $unbooted not read, this run having no boot of their entry at their count under an accelerator they allow; $left not read, their arms not this run's boots (#1094)"
 	[ $hit -eq 0 ]
 }
 # #1094: -E, only that question, over a directory of a run's logs -- its own
