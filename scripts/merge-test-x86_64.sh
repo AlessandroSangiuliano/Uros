@@ -611,7 +611,10 @@ words_kept() {
 # the boot's serial log and in what run-x86_64.sh printed (#943, #1102).  Not
 # read, and counted: a widen's (its Expect is its test's line of success, on
 # purpose), and a patch with Script:, Screen:, Option: or Machine: lines, or
-# a Run: with options of its own, whose arms are not this run's boots; and a
+# a Run: with options of its own, or a base through its Over: lines, or theirs,
+# that is a widen -- ablate.sh's fixed arm takes the widens of the patch's bases
+# (659-optout-ignored's has 659-dmar-opts-out, without which -2 turns x2APIC
+# on and says the line it expects) -- whose arms are not this run's boots; and a
 # patch this run has no boot for -- of its entry, at its count, under an
 # accelerator it allows -- which is not read either, and is counted apart, so
 # that a directory of a few boots is not said to have read every patch.  Each
@@ -619,6 +622,26 @@ words_kept() {
 # Returns 0 if no boot matched, 1 if one did, 2 if the question could not be
 # asked.
 FIXED_SAID=""
+# Whether PATCH has a widen among its bases, through its Over: lines and
+# theirs, each once; a base that is not in DIRECTORY counts as one, since what
+# it would put in the fixed arm cannot be said.
+over_widen() {	# patch directory
+	local b k
+	local -A seen=()
+	local -a todo=()
+	mapfile -t todo < <(sed -n '/^diff --git /q; s/^Over: *//p' "$1")
+	while [ ${#todo[@]} -gt 0 ]; do
+		b=${todo[0]}
+		todo=("${todo[@]:1}")
+		[ -n "${seen[$b]:-}" ] && continue
+		seen[$b]=1
+		[ -f "$2/$b" ] || return 0
+		k=$(sed -n '/^diff --git /q; s/^Kind: //p' "$2/$b" | head -n 1)
+		[ "$k" = widen ] && return 0
+		mapfile -t -O ${#todo[@]} todo < <(sed -n '/^diff --git /q; s/^Over: *//p' "$2/$b")
+	done
+	return 1
+}
 fixed_expects() {	# log-directory [ablations-directory]
 	local dir=$1 abl=${2:-$HERE/ablations} p name hdr run e n accs a tag f h exp seen
 	local nread=0 unbooted=0 left=0 hit=0
@@ -633,7 +656,8 @@ fixed_expects() {	# log-directory [ablations-directory]
 		run=$(sed -n 's/^Run: //p' <<< "$hdr")
 		read -r -a tok <<< "$run"
 		if grep -qE '^(Script|Screen|Option|Machine):' <<< "$hdr" ||
-		   [ ${#tok[@]} -ne 5 ] || [ "${tok[0]}" != --entry ] || [ "${tok[3]}" != -smp ]; then
+		   [ ${#tok[@]} -ne 5 ] || [ "${tok[0]}" != --entry ] || [ "${tok[3]}" != -smp ] ||
+		   over_widen "$p" "$abl"; then
 			left=$((left + 1))
 			continue
 		fi
