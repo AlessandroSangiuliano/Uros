@@ -1,9 +1,12 @@
 Kind: ablation
 Issue: #777
-Takes out: the client's room for the reply in the intra rows -- 24 bytes for a reply of 24 and a trailer of 8, so every receive ends in MACH_RCV_TOO_LARGE, and the row must say so; the rows are in the bench-only bundle, so UROS_ABLATE_REF_BUILD names a build configured with -DUROS_BUNDLE_BENCH_ONLY=ON and -DUROS_BENCH_SUITES=intra
+Takes out: the client's room for the reply in the intra rows -- 24 bytes for a reply of 24 and a trailer of 8, so every receive ends in MACH_RCV_TOO_LARGE, and the row must say so; the rows are in the bench-only bundle, which the Option: lines build
 Accel: kvm
+Option: -DUROS_BUNDLE_BENCH_ONLY=ON
+Option: -DUROS_BENCH_SUITES=intra
 Run: --entry 14 900 -smp 4
 Expect: WRONG: [0-9]+ mach_msg\(\) call\(s\) failed
+Note: the bundle's options were asked of a reference build, UROS_ABLATE_REF_BUILD, which the sweep does not make: its boots ran the default bundle, no intra row, and the sweeps of 22/11 and 06/12 read it NOT CAUGHT with the boot passing (#986).  As Option: lines, ablate.sh configures both arms with them whatever the reference build.
 
 diff --git a/uros/src/bench/ipc_bench/ipc_bench.c b/uros/src/bench/ipc_bench/ipc_bench.c
 index c85acf4d..4a46928d 100644

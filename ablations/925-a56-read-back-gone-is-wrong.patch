@@ -5,10 +5,10 @@ Takes out: 9f51d85a -- a depression found gone when read back counts as run out 
 Run: --entry 14 300 -smp 1
 Expect: act_test: \[56\] round [0-9]+: at one processor the victim read itself not depressed in its loop [0-9]+ ms after it asked
 diff --git a/uros/src/tests/act_test/act_test.c b/uros/src/tests/act_test/act_test.c
-index 3f09bfad..c9611488 100644
+index 586733d5d..447e70396 100644
 --- a/uros/src/tests/act_test/act_test.c
 +++ b/uros/src/tests/act_test/act_test.c
-@@ -3401,9 +3401,7 @@ a56_ms_between(const struct timespec *a, const struct timespec *b)
+@@ -3838,9 +3838,7 @@ a56_load_read(struct a56_load *l)
  static int
  a56_depression_ran_out(void)
  {
@@ -18,4 +18,4 @@ index 3f09bfad..c9611488 100644
 +	return a56_depressed == KERN_ABORTED && a56_switch_ms >= A56_DEPRESS_MS;
  }
  
- /*
+ /* The TSC, read in user mode: no system call (#986). */

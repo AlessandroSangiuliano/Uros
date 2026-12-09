@@ -290,8 +290,13 @@ fi
 # which ablate.sh refuses under QEMU: taken, it stopped every sweep at its
 # plan.  The plan says how many it left out, and which.  Named by hand, such a
 # patch is still asked of ablate.sh, and refused with its line.
+# #986: and one asked only on a host of its own (Host: amd, Host: slow), which
+# ablate.sh refuses elsewhere: the plan is made on the machine that dispatches
+# the campaign, not on the runner the job lands on, and a runner held at 1.6
+# GHz is none of GitHub's.  Its A/B is ours, on a host that is one.
 SWEPT=()
 METAL=()
+HOSTED=()
 if [ -n "$SWEEP" ]; then
 	[ -z "$ABLATE" ] || die 2 "--ablate is one A/B and --sweep every patch once: give one or the other"
 	[ $ROUNDS_SET = 0 ] && [ -z "$ENTRIES" ] ||
@@ -319,6 +324,10 @@ if [ -n "$SWEEP" ]; then
 			grep -q '^Expect:' <<< "$hdr" || continue
 			if grep -q '^Machine:' <<< "$hdr"; then
 				METAL+=("$(basename "$p" .patch)")
+				continue
+			fi
+			if grep -q '^Host:' <<< "$hdr"; then
+				HOSTED+=("$(basename "$p" .patch)")
 				continue
 			fi
 			NAMES+=("$(basename "$p" .patch)")
@@ -544,6 +553,8 @@ elif [ -n "$SWEEP" ]; then
 	printf 'job:   %s\n' "${SW_PLAN[@]}"
 	[ ${#METAL[@]} = 0 ] ||
 		echo "job: ${#METAL[@]} patch(es) left out of all, as judged on a machine's metal (their Machine:), which ablate.sh refuses under QEMU: ${METAL[*]}"
+	[ ${#HOSTED[@]} = 0 ] ||
+		echo "job: ${#HOSTED[@]} patch(es) left out of all, as asked only on a host of their own (their Host:), which ablate.sh refuses on any other: ${HOSTED[*]}"
 	echo "job: rows: $CSV; every boot's log: $OUT/ablate/runs/; what ablate.sh said of each patch: $OUT/sweep/"
 else
 	if [ ${#SMP_LIST[@]} = 0 ]; then

@@ -209,7 +209,7 @@ with_bases() {
 	# of four boots, each stopped by a signature on such a line.  What nothing
 	# would read is refused, not dropped.
 	stray=$(sed -n -E -e '/^diff --git /q' -e '/^$/d' \
-		-e '/^(Kind|Issue|Takes out|Holds open|Over|Run|Expect|Premise|Measure|Accel|Script|Screen|Option|Note|Machine):/d' \
+		-e '/^(Kind|Issue|Takes out|Holds open|Over|Run|Expect|Premise|Measure|Accel|Script|Screen|Option|Note|Machine|Host):/d' \
 		-e p "$p" | head -n 1)
 	[ -z "$stray" ] ||
 		die 2 "$(basename "$p") has a header line with no key, which nothing reads: '$stray' -- one Expect: per line"
@@ -337,6 +337,38 @@ for p in "${EXPANDED[@]}"; do
 	machine=$(header "$p" Machine | head -n 1)
 	[ -z "$machine" ] ||
 		die 2 "$(basename "$p") is judged on $machine's metal (its Machine:), not under QEMU: its Note says how it was run"
+done
+
+# #986: a patch asked under QEMU whose catch needs a kind of host, Host: --
+# "amd", where only AMD's KVM refuses what the ablated tree does
+# (477-sysret-base: Intel's lets SYSRET's old SS through), "intel", where AMD's
+# monitor ends a wait the ablated tree no longer ends (738-wake-without-the-
+# store), or "slow", where a race shows only in a guest slowed by a host held
+# low (615-displaced-to-set, run at 1.4 GHz).  Elsewhere both arms boot alike
+# and the ablated one reads NOT CAUGHT whatever the tree: the sweeps of 22/11
+# and 06/12 read 477 and 615 so.  Refused, as Machine: is, on a host that is
+# not one.
+# "slow" is every core's cpufreq ceiling at 1.6 GHz or under; a host with no
+# cpufreq to ask is not one.
+host_is() {	# amd | intel | slow
+	local f top=0
+	case $1 in
+	amd)	grep -q '^vendor_id[[:space:]]*: AuthenticAMD' /proc/cpuinfo ;;
+	intel)	grep -q '^vendor_id[[:space:]]*: GenuineIntel' /proc/cpuinfo ;;
+	slow)	for f in /sys/devices/system/cpu/cpu[0-9]*/cpufreq/scaling_max_freq; do
+			[ -r "$f" ] || return 1
+			[ "$(cat "$f")" -le "$top" ] || top=$(cat "$f")
+		done
+		[ "$top" -gt 0 ] && [ "$top" -le 1600000 ] ;;
+	*)	return 1 ;;
+	esac
+}
+for p in "${EXPANDED[@]}"; do
+	while IFS= read -r h; do
+		[ -n "$h" ] || continue
+		host_is "$h" ||
+			die 2 "$(basename "$p") is asked on a host that is $h (its Host:), and this one is not: its Note says why"
+	done < <(header "$p" Host)
 done
 
 check_applies "${EXPANDED[@]}" || exit 2

@@ -1,28 +1,30 @@
 Kind: ablation
 Issue: #593
-Takes out: nothing -- a probe: ISA 8's input unmasked before the HPET chooses its route, as a driver's claim would leave it, so the HPET's probe must refuse LegacyReplacement and say why; with ablations/594-tsc-skews.patch and 593-no-countdown.patch as well, on the latter's run, the watchdog must leave the tick on the named TSC and say "the tick STAYS on it"
-Run: --entry 0 600 -smp 4
+Takes out: nothing -- a probe: ISA 8's pin held by its line before the HPET chooses its route, as a driver's claim leaves it -- the owner legacy_route() asks since #600, not the mask the first version unmasked, so the HPET's probe must refuse LegacyReplacement and say why; with ablations/594-tsc-skews.patch and 593-no-countdown.patch as well, on the latter's run, the watchdog must leave the tick on the named TSC and say "the tick STAYS on it"
+Run: --entry 22 1200 -smp 4
 Expect: LegacyReplacement would take the 8254's or the RTC's input from the driver that routed it
+Note: entry 22 forces the HPET (-H), so that its backend chooses a route and meets the line the probe unmasks.  On entry 0 the tick goes to the local APIC's timer, the HPET's probe never runs, and the sweeps of 22/11 and 06/12 read it NOT CAUGHT with the boot passing, "clock_event: window 0 on lapic-oneshot" (#986).  Its second use, with 594-tsc-skews and 593-no-countdown on the latter's run, is a check of its own: 594's watchdog says WRONG on purpose.
 
 diff --git a/uros/src/mach_kernel/x86_64/time/hpet_event.c b/uros/src/mach_kernel/x86_64/time/hpet_event.c
-index 5940e2a8..25c85116 100644
+index 2aa14bbf5..9f3db4e6c 100644
 --- a/uros/src/mach_kernel/x86_64/time/hpet_event.c
 +++ b/uros/src/mach_kernel/x86_64/time/hpet_event.c
-@@ -172,6 +172,18 @@ static int choose_route(unsigned *which, uint32_t *cap0)
+@@ -172,6 +172,19 @@ static int choose_route(unsigned *which, uint32_t *cap0)
  	uint16_t source;
  	unsigned n;
  
 +	/*
-+	 * #593: ISA 8's input unmasked before the backend chooses its route,
-+	 * as a driver that had claimed the RTC's line would leave it -- so
-+	 * that LegacyReplacement must be refused, and a tick #594 moves off a
-+	 * named TSC must stay where it is and say so.  The entry keeps
-+	 * whatever vector ioapic_init() left, and nothing asserts the line:
-+	 * the RTC's interrupts are off.
++	 * #593: ISA 8's pin held by its line before the backend chooses its
++	 * route, as a driver's claim of the RTC's line leaves it -- so that
++	 * LegacyReplacement must be refused, and a tick #594 moves off a named
++	 * TSC must stay where it is and say so.  The pin's owner, which
++	 * legacy_route() asks since #600, and not its mask, which the first
++	 * version of this probe unmasked: nothing is routed, and nothing
++	 * asserts the line, the RTC's interrupts being off.
 +	 */
 +	if (!started && ioapic_present()
 +	    && acpi_irq_to_gsi(8) < ioapic_pin_count())
-+		ioapic_unmask(acpi_irq_to_gsi(8));
++		(void) ioapic_take(acpi_irq_to_gsi(8), IOAPIC_OWNER_LINE(8));
 +
  	*cap0 = 0;
  	fsb_passed_over = 0;

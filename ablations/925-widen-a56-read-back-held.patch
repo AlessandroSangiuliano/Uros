@@ -5,20 +5,21 @@ Run: --entry 14 300 -smp 1
 Premise: act_test: \[56\] at one processor .*; [1-9][0-9]* depressions ran out and were asked again
 
 diff --git a/uros/src/tests/act_test/act_test.c b/uros/src/tests/act_test/act_test.c
-index 4b04322f..3f09bfad 100644
+index 529c26c48..19803f1cb 100644
 --- a/uros/src/tests/act_test/act_test.c
 +++ b/uros/src/tests/act_test/act_test.c
-@@ -3503,6 +3503,14 @@ a56_victim(void *arg)
+@@ -3965,6 +3965,15 @@ a56_victim(void *arg)
  			a56_depressed = thread_switch(MACH_PORT_NULL,
  						      SWITCH_OPTION_IDLE,
  						      A56_DEPRESS_MS);
 +			{	/* 925-widen-a56-read-back-held */
-+				static int	held_once;
++				static int		held_once;
++				unsigned long long	tsc;
 +
 +				/* past the depression's time before the reading,
 +				 * as -t held it, in the first round */
 +				if (held_once++ == 0)
-+					(void) a56_gap(300000);
++					(void) a56_gap(300000, &tsc);
 +			}
  			/*
  			 * And read back: that is how the depression that was

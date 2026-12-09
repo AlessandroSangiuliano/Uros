@@ -1,8 +1,10 @@
 Kind: ablation
 Issue: #598
-Takes out: the claim's range check -- the pin count again, which says nothing about a GSI below the controller's first pin, so ISA 4 is routed into redir_reg()'s panic
+Takes out: the claim's range check -- the pin count again, which says nothing about a GSI below the controller's first pin, so ISA 4 is let through to the pin.  Since #600 (fa0a1549) the pin's owner asks the range as well, ioapic_claim_route() refusing a GSI outside it before it indexes pin_owner[], so the boot's self-test still reads the claim refused; what shows the range check gone is that refusal said by the owner's layer, whose holder is no line, IOAPIC_OWNER_NONE printed as ISA line 4294967294.  Before #600 the claim reached redir_reg()'s panic, the first Expect
 Run: --entry 0 600 -smp 1
 Expect: ioapic: asked about a pin this controller does not own
+Expect: device_md_irq_register: REFUSED -- ISA line 4 arrives on GSI 4, which ISA line 4294967294 holds
+Note: the second Expect is in the ablated boots of the sweeps of 22/11, 29/11 and 06/12, which read NOT CAUGHT on the first with the boot passing, and in no other log kept in ~/uros-tests (#986).
 
 diff --git a/uros/src/mach_kernel/x86_64/cpu/device_machdep.c b/uros/src/mach_kernel/x86_64/cpu/device_machdep.c
 --- a/uros/src/mach_kernel/x86_64/cpu/device_machdep.c
