@@ -188,7 +188,8 @@ child(void)
 		 kr);
 	said(4, kr == KERN_NO_ACCESS, line);
 
-	printf("%s: %d of %d arms passed\n", who, passed, asked);
+	printf("%s: %d of %d arms passed%s\n", who, passed, asked,
+	       passed == asked ? "" : " -- WRONG");
 	return 0;
 }
 
@@ -216,7 +217,8 @@ main(int argc, char **argv)
 	    !MACH_PORT_VALID(master)) {
 		printf("driver_port_test: no master device port from bootstrap "
 		       "-- WRONG, its line in bootstrap.conf is -D\n");
-		printf("driver_port_test: 0 of %d arms passed\n", ARMS);
+		printf("driver_port_test: 0 of %d arms passed -- WRONG\n",
+		       ARMS);
 		return 1;
 	}
 
@@ -228,8 +230,8 @@ main(int argc, char **argv)
 	said(1, kr == KERN_SUCCESS && MACH_PORT_VALID(drv) && drv != master,
 	     line);
 	if (kr != KERN_SUCCESS || !MACH_PORT_VALID(drv) || drv == master) {
-		printf("driver_port_test: %d of %d arms passed\n", passed,
-		       ARMS);
+		printf("driver_port_test: %d of %d arms passed%s\n", passed,
+		       ARMS, passed == ARMS ? "" : " -- WRONG");
 		return 1;
 	}
 
@@ -269,8 +271,8 @@ main(int argc, char **argv)
 	    mach_port_insert_right(mach_task_self(), self, self,
 				   MACH_MSG_TYPE_MAKE_SEND) != KERN_SUCCESS) {
 		printf("driver_port_test: no port of its own -- WRONG\n");
-		printf("driver_port_test: %d of %d arms passed\n", passed,
-		       ARMS);
+		printf("driver_port_test: %d of %d arms passed%s\n", passed,
+		       ARMS, passed == ARMS ? "" : " -- WRONG");
 		return 1;
 	}
 	kr = device_claim_holder(drv, 0, self, &held);
@@ -428,6 +430,7 @@ main(int argc, char **argv)
 			(void)mach_port_deallocate(mach_task_self(), file_port);
 	}
 
-	printf("driver_port_test: %d of %d arms passed\n", passed, asked);
+	printf("driver_port_test: %d of %d arms passed%s\n", passed, asked,
+	       passed == asked ? "" : " -- WRONG");
 	return 0;
 }

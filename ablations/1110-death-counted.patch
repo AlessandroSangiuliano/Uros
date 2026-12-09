@@ -1,0 +1,36 @@
+Kind: ablation
+Issue: #1110
+Over: 1110-widen-holder-dies-late.patch
+Takes out: the dead-name notification the checker waits on -- the holder's death is looked for 500 times, 10 ms apart, as before #1110, and with the holder held 30 s by the widen the checker gives up and measures nothing
+Run: --entry 14 600 -smp 1
+Expect: dma_reclaim: WRONG — the reclaim was not measured: the holder could not be waited for
+
+diff --git a/uros/src/tests/dma_reclaim_test/dma_reclaim_test.c b/uros/src/tests/dma_reclaim_test/dma_reclaim_test.c
+index d87ae22d..3ed10ece 100644
+--- a/uros/src/tests/dma_reclaim_test/dma_reclaim_test.c
++++ b/uros/src/tests/dma_reclaim_test/dma_reclaim_test.c
+@@ -786,6 +786,24 @@ wait_for_the_holder_to_go(mach_port_t *keep)
+ 		}
+ 	}
+ 
++	/* The death counted: 500 waits of 10 ms, as before #1110. */
++	{
++		struct reclaim_wait w;
++
++		for (reclaim_wait_start(&w); !reclaim_wait_over(&w);
++		     reclaim_wait_pause(&w)) {
++			mach_port_type_t type = 0;
++
++			if (mach_port_type(mach_task_self(), p, &type) != KERN_SUCCESS)
++				break;
++			if (type & MACH_PORT_TYPE_DEAD_NAME) {
++				(void) mach_port_deallocate(mach_task_self(), p);
++				return 1;
++			}
++		}
++		(void) mach_port_deallocate(mach_task_self(), p);
++		return 0;
++	}
+ 	/*
+ 	 * #1110: the holder's death, on the kernel's word.  The request asks
+ 	 * for the notification at once if the port is dead already, and the

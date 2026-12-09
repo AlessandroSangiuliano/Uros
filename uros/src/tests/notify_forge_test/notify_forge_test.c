@@ -874,6 +874,7 @@ main(int argc, char **argv)
 	arm_endpoint();
 	arm_payload_bit();
 	arm_payload_send_once();
-	verdict("notify_forge_test: %d of %d arms passed\n", passed, ARMS);
+	verdict("notify_forge_test: %d of %d arms passed%s\n", passed, ARMS,
+	        passed == ARMS ? "" : " -- WRONG");
 	return 0;
 }

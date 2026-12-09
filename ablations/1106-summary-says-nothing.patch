@@ -1,0 +1,23 @@
+Kind: ablation
+Issue: #1106
+Takes out: the verdict of irq_claim_test's message-signalled summary -- "N of M ... arms passed" says no WRONG when fewer passed than were asked, as before #1106, and scripts/self-test-words.py must name the line
+Script: scripts/self-test-words.py
+Expect: ^uros/src/tests/irq_claim_test/irq_claim_test\.c:[0-9]+: says no WRONG when fewer arms passed than were asked -- irq_claim_test: %d of %d message-signalled, mapping, operation, revocation and deadline arms passed\\n$
+Accel: tcg
+Note: a check of the sources: nothing is booted and no build is read, so one run of each arm is the question, and the accelerator does not enter
+
+diff --git a/uros/src/tests/irq_claim_test/irq_claim_test.c b/uros/src/tests/irq_claim_test/irq_claim_test.c
+index df4d5a9d..b1eb0f30 100644
+--- a/uros/src/tests/irq_claim_test/irq_claim_test.c
++++ b/uros/src/tests/irq_claim_test/irq_claim_test.c
+@@ -1480,8 +1480,7 @@ main(int argc, char **argv)
+ 	/* Last: it claims the card again, until a deadline (#747). */
+ 	passed += arm_ten_a_deadline_takes_back_what_the_claim_made();
+ 	printf("irq_claim_test: %d of %d message-signalled, mapping, operation, "
+-	       "revocation and deadline arms passed%s\n", passed,
+-	       15 - (int)iq_set_aside,
+-	       passed == 15 - (int)iq_set_aside ? "" : " -- WRONG");
++	       "revocation and deadline arms passed\n", passed,
++	       15 - (int)iq_set_aside);
+ 	return passed == 15 - (int)iq_set_aside ? 0 : 1;
+ }

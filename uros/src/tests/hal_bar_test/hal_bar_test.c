@@ -616,7 +616,8 @@ main(void)
 		       "header of this file for the invocation that provides "
 		       "one\n");
 
-	printf("hal_bar: %d of %d arms passed\n", passed, passed + failed);
+	printf("hal_bar: %d of %d arms passed%s\n", passed, passed + failed,
+	       failed == 0 ? "" : " -- WRONG");
 
 	/*
 	 * 🔴 END THE TASK.  A return from main() reaches exit() now (#513), and

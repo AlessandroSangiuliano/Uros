@@ -903,8 +903,8 @@ main(int argc, char **argv)
                 printf("(hello_server): WRONG — waitpid(/hello_exec pid=%u) "
                        "-> %d\n", child_pid, wr);
         }
-        printf("(hello_server): exec tests: %u of 4 arms passed\n",
-               exec_passed);
+        printf("(hello_server): exec tests: %u of 4 arms passed%s\n",
+               exec_passed, exec_passed == 4 ? "" : " -- WRONG");
     }
 
     /*

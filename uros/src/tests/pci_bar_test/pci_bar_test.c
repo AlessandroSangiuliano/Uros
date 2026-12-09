@@ -359,7 +359,8 @@ main(void)
 			0ull, "an unimplemented BAR was sized at 4 GiB");
 	}
 
-	printf("pci_bar_test: %d of %d arms passed\n", passed, passed + failed);
+	printf("pci_bar_test: %d of %d arms passed%s\n", passed,
+	       passed + failed, failed == 0 ? "" : " -- WRONG");
 
 	/*
 	 * ⚠️ Zero is success.  Written the other way round first, which ctest

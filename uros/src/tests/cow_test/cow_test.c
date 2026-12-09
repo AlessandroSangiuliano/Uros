@@ -1657,7 +1657,7 @@ run_the_arms(void)
 int
 main(int argc, char **argv)
 {
-	int		passed;
+	int		passed, arms;
 
 	(void) argc;
 	(void) argv;
@@ -1675,13 +1675,17 @@ main(int argc, char **argv)
 		       "holds %d — NOT ASKED\n",
 		       (unsigned long) vm_page_size, MIRROR_PAGE_MAX);
 		passed = 0;
-	} else
+		arms = 0;		/* #1106: and 0 of 0, not of 11 */
+	} else {
 		passed = run_the_arms();
+		arms = 11;
+	}
 
 	if (child != MACH_PORT_NULL)
 		(void) task_terminate(child);
 
-	printf("cow_test: %d of 11 arms passed\n", passed);
+	printf("cow_test: %d of %d arms passed%s\n", passed, arms,
+	       passed == arms ? "" : " -- WRONG");
 
 	/*
 	 * 🔴 IT ENDS -- see the note at the end of fault_test's main for why
@@ -1700,5 +1704,5 @@ main(int argc, char **argv)
 	 * This program is single-threaded, so it is the last thread and the
 	 * task goes with it.
 	 */
-	return passed == 11 ? 0 : 1;
+	return passed == arms ? 0 : 1;
 }

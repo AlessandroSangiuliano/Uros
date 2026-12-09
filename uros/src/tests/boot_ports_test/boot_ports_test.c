@@ -227,13 +227,15 @@ main(int argc, char **argv)
 		printf("boot_ports_test: WRONG — the argument \"%s\" is none of "
 		       "none, device and both: bootstrap.conf and this test "
 		       "disagree about the line\n", line);
-		printf("boot_ports_test: 0 of 1 arms passed (%s)\n", line);
+		printf("boot_ports_test: 0 of 1 arms passed (%s) -- WRONG\n",
+		       line);
 		return 1;
 	}
 	if (kr != KERN_SUCCESS) {
 		printf("boot_ports_test: WRONG — bootstrap_ports() answered "
 		       "kr=%d, not a set of ports (%s)\n", (int)kr, line);
-		printf("boot_ports_test: 0 of 1 arms passed (%s)\n", line);
+		printf("boot_ports_test: 0 of 1 arms passed (%s) -- WRONG\n",
+		       line);
 		return 1;
 	}
 
@@ -482,7 +484,7 @@ main(int argc, char **argv)
 	if (security != MACH_PORT_NULL)
 		(void) mach_port_deallocate(mach_task_self(), security);
 
-	printf("boot_ports_test: %d of %d arms passed (%s)\n", passed, arms,
-	       line);
+	printf("boot_ports_test: %d of %d arms passed (%s)%s\n", passed, arms,
+	       line, passed == arms ? "" : " -- WRONG");
 	return (passed == arms) ? 0 : 1;
 }

@@ -261,8 +261,8 @@ main(void)
 		    "three");
 	}
 
-	printf("chora_drives_test: %d of %d arms passed\n", passed,
-	       passed + failed);
+	printf("chora_drives_test: %d of %d arms passed%s\n", passed,
+	       passed + failed, failed == 0 ? "" : " -- WRONG");
 	/* Zero is success: ctest reads the exit code. */
 	return failed == 0 ? 0 : 1;
 }

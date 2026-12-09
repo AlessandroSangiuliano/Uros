@@ -252,6 +252,7 @@ main(void)
 	arm_given(5);
 	arm_given_cached(6);
 
-	printf("modload_test: %d of %d arms passed\n", arms_passed, arms_run);
+	printf("modload_test: %d of %d arms passed%s\n", arms_passed, arms_run,
+	       arms_passed == arms_run ? "" : " -- WRONG");
 	return arms_passed == arms_run ? 0 : 1;
 }

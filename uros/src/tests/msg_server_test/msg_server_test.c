@@ -353,7 +353,8 @@ main(int argc, char **argv)
 		(void)vm_deallocate(mach_task_self(), to, vm_page_size);
 	}
 
-	printf("msg_server_test: %d of %d arms passed\n", passed,
-	       2 * MST_RIGHTS + 3);
+	printf("msg_server_test: %d of %d arms passed%s\n", passed,
+	       2 * MST_RIGHTS + 3,
+	       passed == 2 * MST_RIGHTS + 3 ? "" : " -- WRONG");
 	return passed == 2 * MST_RIGHTS + 3 ? 0 : 1;
 }

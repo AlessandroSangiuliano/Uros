@@ -112,7 +112,7 @@ main(void)
 	if (pid < 0) {
 		printf("fork_tty_test: [1] WRONG -- fork failed, errno %d (#948)\n",
 		       errno);
-		printf("fork_tty_test: 0 of 1 arms passed\n");
+		printf("fork_tty_test: 0 of 1 arms passed -- WRONG\n");
 		return 0;
 	}
 	if (pid == 0)
@@ -143,7 +143,8 @@ main(void)
 		       "terminal fd %d it inherited was answered errno %d, where "
 		       "it must take the whole line (#948)\n", fd, s);
 	}
-	printf("fork_tty_test: %d of 1 arms passed\n", passed);
+	printf("fork_tty_test: %d of 1 arms passed%s\n", passed,
+	       passed == 1 ? "" : " -- WRONG");
 	(void)close(fd);
 	return 0;
 }

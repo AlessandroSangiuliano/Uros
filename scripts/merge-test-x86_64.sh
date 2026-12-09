@@ -50,7 +50,8 @@
 #   -P  only ask whether every patch of ablations/ still applies to this tree,
 #       whether the sweep of every patch plans (#975), and whether every
 #       self-test's string says a failure in the words run-x86_64.sh reads
-#       (#839), and say so: 0 if all three, 1 if not (#769).  A whole run asks
+#       (#839) and every summary says WRONG when an arm asked did not pass
+#       (#1106), and say so: 0 if all three, 1 if not (#769).  A whole run asks
 #       them too
 #   -C  only say how many boots a run makes at -s, an accelerator, of the
 #       entries -e names or of all, and boot none: 2 if two lines would write
@@ -552,21 +553,30 @@ sweep_plans() {
 # run-x86_64.sh reads, asked of scripts/self-test-words.py, which ci/job.sh
 # asks too.  A failure said in capitals of its own -- "NOT refused?!" -- stands
 # in the log of a boot this script calls as it should be: 53 lines of
-# x86_64/boot/boot_c.c could, and 109 strings of uros/src/tests.  Returns 0 if
-# every string keeps the rule, 1 if one does not, 2 if the question could not
-# be asked; the verdict, one line, in WORDS_SAID, and the strings on stderr.
+# x86_64/boot/boot_c.c could, and 109 strings of uros/src/tests.  And whether
+# every test's "N of M arms passed" says WRONG when an arm it asked did not
+# pass (#1106): the harness waits for that line and does not compare N with M.
+# Returns 0 if every string keeps both rules, 1 if one does not, 2 if the
+# question could not be asked; the verdict, one line, in WORDS_SAID, and the
+# strings on stderr.
 WORDS_SAID=""
 words_kept() {
-	local out rc n
+	local out rc n s
 	out=$(python3 "$HERE/scripts/self-test-words.py" 2>&1)
 	rc=$?
 	case $rc in
-	0)	WORDS_SAID=$(sed -n 's/^self-test-words: \(every string .*\)$/merge-test: self-tests: \1/p' <<< "$out")
+	0)	# #1106's review: the line of success names both rules, how many
+		# summaries it read, and its own forms answered as they should.  A
+		# script that lost #1106's rule or a reading of it, or found no
+		# summary to read, answered nothing a merge can stand on, and is
+		# said not to have answered.
+		WORDS_SAID=$(sed -n 's/^self-test-words: \(every string .* (#839), and the [1-9][0-9]* summary line(s) of [1-9][0-9]* file(s) say WRONG .*, and its [1-9][0-9]* own forms answered as they should (#1106)\)$/merge-test: self-tests: \1/p' <<< "$out")
 		[ -n "$WORDS_SAID" ] && return 0 ;;
 	1)	n=$(sed -n 's/^self-test-words: \([0-9]*\) string(s) say .*$/\1/p' <<< "$out")
-		if [ -n "$n" ]; then
+		s=$(sed -n 's/^self-test-words: \([0-9]*\) summary line(s) .*$/\1/p' <<< "$out")
+		if [ -n "$n$s" ]; then
 			grep -v '^self-test-words: ' <<< "$out" >&2
-			WORDS_SAID="merge-test: self-tests: $n string(s) say a failure in words of their own -- WRONG (#839)"
+			WORDS_SAID="merge-test: self-tests: ${n:-0} string(s) say a failure in words of their own, ${s:-0} summary line(s) say no WRONG when fewer arms passed than were asked -- WRONG (#839, #1106)"
 			return 1
 		fi ;;
 	esac

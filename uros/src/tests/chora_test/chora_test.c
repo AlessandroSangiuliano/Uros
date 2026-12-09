@@ -1623,6 +1623,7 @@ main(void)
 	the_edu_arms();
 	the_crash_restart_arm();
 	the_arms_not_reached();
-	printf("chora_test: %d of %d arms passed\n", arms_passed, arms_run);
+	printf("chora_test: %d of %d arms passed%s\n", arms_passed, arms_run,
+	       arms_passed == arms_run ? "" : " -- WRONG");
 	return 0;
 }

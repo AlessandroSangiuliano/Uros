@@ -1669,14 +1669,14 @@ main(int argc, char **argv)
 	    urmach_netname_signature(&sig) != KERN_SUCCESS ||
 	    (other = another_port()) == MACH_PORT_NULL) {
 		printf("mount_test: WRONG — no port or no signature\n");
-		printf("mount_test: 0 of %d arms passed\n", MT_ARMS);
+		printf("mount_test: 0 of %d arms passed -- WRONG\n", MT_ARMS);
 		return 1;
 	}
 	why = liar_start(mine);
 	if (why != NULL) {
 		printf("mount_test: WRONG — the mount's server did not start: "
 		       "%s\n", why);
-		printf("mount_test: 0 of %d arms passed\n", MT_ARMS);
+		printf("mount_test: 0 of %d arms passed -- WRONG\n", MT_ARMS);
 		return 1;
 	}
 
@@ -2332,6 +2332,9 @@ main(int argc, char **argv)
 
 	if (have_root)
 		(void)mach_port_deallocate(mach_task_self(), root);
-	printf("mount_test: %d of %d arms passed\n", passed, arms);
+	/* #1106: of MT_ARMS, as the exit status asks -- an arm that never came
+	 * to mt_result() is one the count must not leave out. */
+	printf("mount_test: %d of %d arms passed%s\n", passed, MT_ARMS,
+	       passed == arms && arms == MT_ARMS ? "" : " -- WRONG");
 	return (passed == arms && arms == MT_ARMS) ? 0 : 1;
 }

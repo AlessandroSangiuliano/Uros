@@ -83,7 +83,7 @@ main(int argc, char **argv)
 
 	if (netname_wait(name_server_port, "hal", &hal) != KERN_SUCCESS) {
 		printf("bootfb_test: [1] the HAL never registered -- WRONG\n");
-		printf("bootfb_test: 0 of 1 arms passed\n");
+		printf("bootfb_test: 0 of 1 arms passed -- WRONG\n");
 		return 0;
 	}
 	n = find_display(hal, &bdf);
@@ -133,7 +133,7 @@ main(int argc, char **argv)
 		       /* not judged here (#839) */
 		       checked_in ? "" : " NOT", bdf >> 8, (bdf >> 3) & 0x1f,
 		       bdf & 7, name, state, starts, want);
-		printf("bootfb_test: 0 of 1 arms passed\n");
+		printf("bootfb_test: 0 of 1 arms passed -- WRONG\n");
 	}
 	return 0;
 }
