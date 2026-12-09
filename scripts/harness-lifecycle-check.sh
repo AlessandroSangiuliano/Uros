@@ -1680,11 +1680,15 @@ fi
 # patches of that entry: one expecting any such line, which must be said
 # WRONG, and one expecting what only its defect prints, which must be read
 # against that boot, the count says so, and not be said WRONG -- a patch the
-# merge test did not read would pass the second question unasked.  Nothing is
-# booted.
+# merge test did not read would pass the second question unasked.  And a third:
+# a patch expecting the same line as the first, but over a widen, Over: --
+# ablate.sh's fixed arm takes the widens of a patch's bases, so its fixed boots
+# are not the merge test's, and it must be left unread and counted so: the
+# merge test of the union of #1094 at d25c1b3f said WRONG of 659-optout-ignored,
+# whose fixed arm has 659-dmar-opts-out in it, on every job.  Nothing is booted.
 if wanted fixedexpect; then
 	FE=$OUT/fixedexpect
-	mkdir -p "$FE/logs" "$FE/stale" "$FE/own"
+	mkdir -p "$FE/logs" "$FE/stale" "$FE/own" "$FE/overwiden"
 	{
 		echo 'start bootstrap'
 		echo 'exception_no_server: terminating task 0xffffc000015107c8 — exception 1, code[0]=0x1 code[1]=0x5300000'
@@ -1697,20 +1701,30 @@ if wanted fixedexpect; then
 	printf '%s\n' "Kind: ablation" "Issue: #1094" "Takes out: nothing" "Run: --entry 14 600 -smp 4" \
 		"Expect: bootstrap: '/dev/boot_device/mach_servers/cap_server' task terminated" "" "diff --git a/x b/x" \
 		> "$FE/own/9999-its-own-line.patch"
+	printf '%s\n' "Kind: widen" "Issue: #1094" "Holds open: nothing" "Premise: none -- a patch of the lifecycle check" \
+		"" "diff --git a/x b/x" > "$FE/overwiden/9999-its-widen.patch"
+	printf '%s\n' "Kind: ablation" "Issue: #1094" "Takes out: nothing" "Run: --entry 14 600 -smp 4" \
+		"Over: 9999-its-widen.patch" "Expect: exception_no_server: terminating task" "" "diff --git a/x b/x" \
+		> "$FE/overwiden/9999-over-its-widen.patch"
 	"$REPO/scripts/merge-test-x86_64.sh" -E "$FE/logs" "$FE/stale" > "$FE/stale.out" 2>&1
 	src=$?
 	"$REPO/scripts/merge-test-x86_64.sh" -E "$FE/logs" "$FE/own" > "$FE/own.out" 2>&1
 	orc=$?
-	if [ $src = 2 ] || [ $orc = 2 ]; then
-		say fixedexpect "merge-test -E could not read the logs or the patches written here ($src, $orc)" "NOT ASKED"
+	"$REPO/scripts/merge-test-x86_64.sh" -E "$FE/logs" "$FE/overwiden" > "$FE/overwiden.out" 2>&1
+	wrc=$?
+	if [ $src = 2 ] || [ $orc = 2 ] || [ $wrc = 2 ]; then
+		say fixedexpect "merge-test -E could not read the logs or the patches written here ($src, $orc, $wrc)" "NOT ASKED"
 	elif [ $src != 1 ] || ! grep -q "9999-any-termination's Expect matched the fixed tree's boot of entry 14 tcg -smp 4.* -- WRONG" "$FE/stale.out"; then
 		say fixedexpect "an Expect the fixed boot of its entry matches was not said WRONG: exit $src, $(tail -n 1 "$FE/stale.out")" WRONG
 	elif [ $orc != 0 ] || grep -q -- "-- WRONG" "$FE/own.out"; then
 		say fixedexpect "an Expect only its defect prints was said WRONG of a fixed boot: exit $orc, $(head -n 1 "$FE/own.out")" WRONG
 	elif ! grep -q "ablations: 1 patches' Expects read against the fixed tree's 1 boots of their own entries, 0 matched" "$FE/own.out"; then
 		say fixedexpect "the patch expecting only its defect's line was not read against the boot written here: $(tail -n 1 "$FE/own.out")" WRONG
+	elif [ $wrc != 0 ] || grep -q -- "-- WRONG" "$FE/overwiden.out" ||
+	     ! grep -q "ablations: 0 patches' Expects read .*; 1 not read, their arms not this run's boots" "$FE/overwiden.out"; then
+		say fixedexpect "a patch over a widen, whose fixed arm has the widen in it, was read against a boot of the tree without it: exit $wrc, $(head -n 1 "$FE/overwiden.out")" WRONG
 	else
-		say fixedexpect "an Expect the fixed boot of its entry matches was said WRONG, and one only its defect prints was read against it and not" PASS
+		say fixedexpect "an Expect the fixed boot of its entry matches was said WRONG, one only its defect prints was read against it and not, and one over a widen was left unread" PASS
 	fi
 fi
 
