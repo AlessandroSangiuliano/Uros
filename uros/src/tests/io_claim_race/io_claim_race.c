@@ -654,7 +654,7 @@ main(int argc, char **argv)
 		if (judge) {
 			printf("io_claim_race: WRONG — no name server port, "
 			       "so the two halves cannot find each other\n");
-			printf("io_claim_race: 0 of 5 arms passed\n");
+			printf("io_claim_race: 0 of 5 arms passed -- WRONG\n");
 		}
 		return 1;
 	}
@@ -670,7 +670,7 @@ main(int argc, char **argv)
 		if (judge) {
 			printf("io_claim_race: WRONG — could not register "
 			       "\"%s\"\n", judge ? NAME_A : NAME_B);
-			printf("io_claim_race: 0 of 5 arms passed\n");
+			printf("io_claim_race: 0 of 5 arms passed -- WRONG\n");
 		}
 		return 1;
 	}
@@ -685,8 +685,8 @@ main(int argc, char **argv)
 			 * still asked. */
 			ask_bar_overlap(device, &passed, &arms);
 			ask_kernel_rulers(device, &passed, &arms);
-			printf("io_claim_race: %d of %d arms passed\n",
-			       passed, arms);
+			printf("io_claim_race: %d of %d arms passed%s\n",
+			       passed, arms, passed == arms ? "" : " -- WRONG");
 			return (passed == arms) ? 0 : 1;
 		}
 		return 0;
@@ -938,6 +938,7 @@ main(int argc, char **argv)
 	ask_bar_overlap(device, &passed, &arms);
 	ask_kernel_rulers(device, &passed, &arms);
 
-	printf("io_claim_race: %d of %d arms passed\n", passed, arms);
+	printf("io_claim_race: %d of %d arms passed%s\n", passed, arms,
+	       passed == arms ? "" : " -- WRONG");
 	return (passed == arms) ? 0 : 1;
 }

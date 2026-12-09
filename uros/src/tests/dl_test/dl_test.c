@@ -150,7 +150,7 @@ main(int argc, char **argv)
 	if (h == NULL) {
 		printf("dl_test: WRONG — dlopen(%s) failed: %s\n",
 		       MODULE_PATH, dlerror());
-		printf("dl_test: 0 of 4 arms passed\n");
+		printf("dl_test: 0 of 4 arms passed -- WRONG\n");
 		return 1;
 	}
 	printf("dl_test: [0] the module mapped and relocated\n");
@@ -275,6 +275,7 @@ main(int argc, char **argv)
 
 	dlclose(h);
 
-	printf("dl_test: %d of %d arms passed\n", passed, passed + failed);
+	printf("dl_test: %d of %d arms passed%s\n", passed, passed + failed,
+	       failed == 0 ? "" : " -- WRONG");
 	return failed == 0 ? 0 : 1;
 }

@@ -1,0 +1,28 @@
+Kind: ablation
+Issue: #1110
+Takes out: the request for the holder's dead-name notification -- the checker waits on a port nothing is ever sent to, as a notification the kernel never sent would leave it; `started' is said before that wait now, so run-x86_64.sh must call it a program that started and never answered, where the checker said nothing at all and the boot passed before #1106's review moved it
+Run: --entry 14 600 -smp 1
+Premise: dma_reclaim: [0-9]+ of [0-9]+ arms passed
+Expect: still waiting for: dma_reclaim:
+
+diff --git a/uros/src/tests/dma_reclaim_test/dma_reclaim_test.c b/uros/src/tests/dma_reclaim_test/dma_reclaim_test.c
+index 1c353129..2d5d7e5c 100644
+--- a/uros/src/tests/dma_reclaim_test/dma_reclaim_test.c
++++ b/uros/src/tests/dma_reclaim_test/dma_reclaim_test.c
+@@ -796,12 +796,10 @@ wait_for_the_holder_to_go(mach_port_t *keep)
+ 	 */
+ 	kr = mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE,
+ 				&death);
+-	if (kr == KERN_SUCCESS)
+-		kr = mach_port_request_notification(mach_task_self(), p,
+-							    MACH_NOTIFY_DEAD_NAME, TRUE,
+-							    death,
+-							    MACH_MSG_TYPE_MAKE_SEND_ONCE,
+-							    &previous);
++	/*
++	 * #1110 ablation: the death is never asked for, so nothing ever comes to
++	 * `death' -- as nothing would if the kernel never sent the notification.
++	 */
+ 	if (kr == KERN_SUCCESS) {
+ 		if (MACH_PORT_VALID(previous))
+ 			(void) mach_port_deallocate(mach_task_self(), previous);

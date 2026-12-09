@@ -231,7 +231,7 @@ main(int argc, char **argv)
 		printf("char_test: WRONG — no name server port in this task's "
 		       "registered ports, so char_server cannot be reached "
 		       "from here at all\n");
-		printf("char_test: 0 of 3 arms passed\n");
+		printf("char_test: 0 of 4 arms passed -- WRONG\n");
 		return 1;
 	}
 
@@ -239,14 +239,14 @@ main(int argc, char **argv)
 	if (char_port == MACH_PORT_NULL) {
 		printf("char_test: WRONG — \"char\" never appeared in the "
 		       "name server; char_server did not publish itself\n");
-		printf("char_test: 0 of 3 arms passed\n");
+		printf("char_test: 0 of 4 arms passed -- WRONG\n");
 		return 1;
 	}
 
 	if (wait_for_service("cap_server") == MACH_PORT_NULL) {
 		printf("char_test: WRONG — cap_server never appeared, so no "
 		       "capability can be issued for the tty\n");
-		printf("char_test: 0 of 3 arms passed\n");
+		printf("char_test: 0 of 4 arms passed -- WRONG\n");
 		return 1;
 	}
 
@@ -254,7 +254,7 @@ main(int argc, char **argv)
 		printf("char_test: WRONG — char_server attached no device of "
 		       "class TTY, so there is nothing to move a byte "
 		       "through\n");
-		printf("char_test: 0 of 3 arms passed\n");
+		printf("char_test: 0 of 4 arms passed -- WRONG\n");
 		return 1;
 	}
 	printf("char_test: the tty is device %u\n", (unsigned)dev_id);
@@ -275,7 +275,7 @@ main(int argc, char **argv)
 		printf("char_test: WRONG — cap_request(RESOURCE_SERIAL, "
 		       "dev=%u, TTY_RW) refused (kr=%d)\n",
 		       (unsigned)dev_id, (int)kr);
-		printf("char_test: 0 of 3 arms passed\n");
+		printf("char_test: 0 of 4 arms passed -- WRONG\n");
 		return 1;
 	}
 
@@ -284,7 +284,7 @@ main(int argc, char **argv)
 	if (kr != KERN_SUCCESS) {
 		printf("char_test: WRONG — device_open(dev=%u) refused "
 		       "(kr=%d)\n", (unsigned)dev_id, (int)kr);
-		printf("char_test: 0 of 3 arms passed\n");
+		printf("char_test: 0 of 4 arms passed -- WRONG\n");
 		return 1;
 	}
 
@@ -549,6 +549,7 @@ main(int argc, char **argv)
 		}
 	}
 
-	printf("char_test: %d of %d arms passed\n", passed, arms);
+	printf("char_test: %d of %d arms passed%s\n", passed, arms,
+	       passed == arms ? "" : " -- WRONG");
 	return (passed == arms) ? 0 : 1;
 }

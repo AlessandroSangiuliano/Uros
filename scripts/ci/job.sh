@@ -89,7 +89,8 @@
 # least one boot WRONG, not caught or failed · 2 the command line is wrong, or a
 # patch does not apply -- with the merge test, any patch of ablations/ -- a
 # boot of the fixed tree matched a patch's Expect (#1094), a self-test's
-# string says a failure in words of its own (#839), or, in the
+# string says a failure in words of its own (#839) or a summary says no WRONG
+# when fewer arms passed than were asked (#1106), or, in the
 # merge test's first job, a kernel with the profile on did not build without a
 # warning · 3 the job could not boot, or could not read its boots, or
 # scripts/self-test-words.py could not answer: the packages, the configure or
@@ -574,7 +575,7 @@ else
 	done <<< "$PLAN"
 	echo "job: rows: $CSV; logs of WRONG boots: $OUT/failed/"
 	echo "job: and every patch of ablations/ asked whether it still applies to the tree (scripts/ablate.sh --check)"
-	echo "job: and every self-test's string asked whether it says a failure in the words run-x86_64.sh reads (scripts/self-test-words.py)"
+	echo "job: and every self-test's string asked whether it says a failure in the words run-x86_64.sh reads, and every summary whether it says WRONG when an arm asked did not pass (scripts/self-test-words.py)"
 fi
 [ -z "$STOP_AT" ] ||
 	echo "job: it stops at $(when "$STOP_AT") (--stop-at $STOP_AT), or when it is sent SIGTERM: the merge test or ablate.sh is sent SIGTERM, and the boot it is running is said to be stopped"
@@ -1094,8 +1095,11 @@ fi
 # run-x86_64.sh reads, of scripts/self-test-words.py, which the merge test asks
 # as well.  A failure said in capitals of its own -- "NOT refused?!" -- stands
 # in the log of a boot the merge test calls as it should be: 53 lines of
-# x86_64/boot/boot_c.c could.  A string that breaks the rule is named, and
-# fails the job once its boots are done, as a rotted patch does.
+# x86_64/boot/boot_c.c could.  And every summary, "N of M arms passed",
+# asked whether it says WRONG when an arm asked did not pass (#1106): the
+# harness waits for that line and does not compare N with M.  A string that
+# breaks either rule is named, and fails the job once its boots are done, as a
+# rotted patch does.
 words=$(mktemp) || die 3 "cannot create a scratch file"
 step python3 "$REPO/scripts/self-test-words.py" > "$words" 2>&1
 WORDS_RC=$?
@@ -1104,14 +1108,22 @@ rm -f "$words"
 stopped_before "asking whether every self-test's string keeps its words"
 WORDS_BAD=$(grep -v '^self-test-words: ' <<< "$WORDS_OUT" | grep -c . || true)
 case $WORDS_RC in
-0)	echo "job: self-tests: every string keeps the words run-x86_64.sh reads (scripts/self-test-words.py)"
-	echo "words:    every self-test's string keeps the rule" >> "$OUT/job.txt" ;;
+0)	# #1106's review: both rules, the summaries read and its own forms, or no
+	# answer -- a script that lost #1106's rule or a reading of it, or read
+	# no summary, says the same 0.
+	WORDS_LINE=$(sed -n 's/^self-test-words: \(every string .* (#839), and the [1-9][0-9]* summary line(s) of [1-9][0-9]* file(s) say WRONG .*, and its [1-9][0-9]* own forms answered as they should (#1106)\)$/\1/p' <<< "$WORDS_OUT")
+	if [ -z "$WORDS_LINE" ]; then
+		printf '%s\n' "$WORDS_OUT" | tail -n 20 >&2
+		die 3 "scripts/self-test-words.py answered 0 without both rules, the summaries it read and its own forms (#839, #1106)"
+	fi
+	echo "job: self-tests: $WORDS_LINE (scripts/self-test-words.py)"
+	echo "words:    $WORDS_LINE" >> "$OUT/job.txt" ;;
 1)	if [ "$WORDS_BAD" -eq 0 ]; then
 		printf '%s\n' "$WORDS_OUT" | tail -n 20 >&2
 		die 3 "scripts/self-test-words.py failed (status 1) without naming a string"
 	fi
 	grep -v '^self-test-words: ' <<< "$WORDS_OUT" | sed 's/^/job: self-tests: /'
-	echo "words:    $WORDS_BAD self-test string(s) say a failure in words of their own (#839)" >> "$OUT/job.txt" ;;
+	echo "words:    $WORDS_BAD self-test string(s) say a failure in words of their own or a summary says no WRONG when fewer arms passed than were asked (#839, #1106)" >> "$OUT/job.txt" ;;
 *)	printf '%s\n' "$WORDS_OUT" | tail -n 20 >&2
 	die 3 "scripts/self-test-words.py could not answer (status $WORDS_RC)" ;;
 esac
@@ -1224,7 +1236,7 @@ done
 [ -z "$ROTTED" ] || echo "job: ablations: no longer apply: $ROTTED" >&2
 [ ${#MATCHED[@]} = 0 ] || echo "job: ablations: an Expect a boot of the fixed tree matched, so the ablated arm is caught whatever it takes out: ${!MATCHED[*]} (#1094)" >&2
 [ $PROFILE_BAD = 0 ] || echo "job: a kernel with UROS_SYSCALL_PROFILE on did not build without a warning: $OUT/profile-builds/" >&2
-[ $WORDS_RC = 0 ] || echo "job: self-tests: $WORDS_BAD string(s) say a failure in words of their own, named above (#839)" >&2
+[ $WORDS_RC = 0 ] || echo "job: self-tests: $WORDS_BAD string(s) say a failure in words of their own or say no WRONG of fewer arms passed than asked, named above (#839, #1106)" >&2
 [ $WRONG = 0 ] || exit 1
 [ $SHORT = 0 ] && [ -z "$STOPPED" ] && [ $UNFOUND = 0 ] && [ ${#MALFORMED[@]} = 0 ] || exit 3
 [ -z "$ROTTED" ] && [ ${#MATCHED[@]} = 0 ] && [ $PROFILE_BAD = 0 ] && [ $WORDS_RC = 0 ] || exit 2

@@ -1,0 +1,31 @@
+Kind: ablation
+Issue: #1106
+Takes out: irq_claim_test [7]'s line for a receive right it could not allocate, and makes the refusal happen -- [7] and [8] are given up with no line of their own, the path #1106 was opened on, and only the summary's WRONG is left to say so
+Run: --entry 14 600 -smp 4
+Premise: irq_claim_test: \[7\] [0-9]+:[0-9]+\.[0-7], which this task owns
+Expect: irq_claim_test: [0-9]+ of [0-9]+ message-signalled, mapping, operation, revocation and deadline arms passed -- WRONG
+
+diff --git a/uros/src/tests/irq_claim_test/irq_claim_test.c b/uros/src/tests/irq_claim_test/irq_claim_test.c
+index df4d5a9d..7addc41e 100644
+--- a/uros/src/tests/irq_claim_test/irq_claim_test.c
++++ b/uros/src/tests/irq_claim_test/irq_claim_test.c
+@@ -534,11 +534,15 @@ arm_five_an_interrupt_with_no_wire(void)
+ 
+ 	kr = mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE,
+ 				&port);
+-	if (kr != KERN_SUCCESS) {
+-		printf("irq_claim_test: [7] WRONG — no receive right to take "
+-		       "the interrupt on (kr=%d)\n", (int)kr);
+-		return 0;
++	/* #1106 ablation: the receive right refused, and [7] and [8] given up
++	 * without a line, as before #1106. */
++	if (kr == KERN_SUCCESS) {
++		(void)mach_port_mod_refs(mach_task_self(), port,
++					 MACH_PORT_RIGHT_RECEIVE, -1);
++		kr = KERN_RESOURCE_SHORTAGE;
+ 	}
++	if (kr != KERN_SUCCESS)
++		return 0;
+ 
+ 	kr = device_msi_register(master_device, (bdf >> 8), (bdf >> 3) & 0x1F,
+ 				 bdf & 0x7, 0, port,

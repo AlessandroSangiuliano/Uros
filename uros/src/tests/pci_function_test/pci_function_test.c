@@ -189,7 +189,8 @@ main(int argc, char **argv)
 	if (bootstrap_ports(bootstrap_port, &hostp, &devp, &wired, &paged,
 			    &security) != KERN_SUCCESS || devp == MACH_PORT_NULL) {
 		printf("pci_function_test: [1] no master device port -- WRONG\n");
-		printf("pci_function_test: %d of %d arms passed\n", passed, ARMS);
+		printf("pci_function_test: %d of %d arms passed%s\n", passed,
+		       ARMS, passed == ARMS ? "" : " -- WRONG");
 		return 0;
 	}
 	pf_master = devp;
@@ -198,7 +199,8 @@ main(int argc, char **argv)
 	    mach_port_insert_right(mach_task_self(), pf_self, pf_self,
 				   MACH_MSG_TYPE_MAKE_SEND) != KERN_SUCCESS) {
 		printf("pci_function_test: [1] no port of its own -- WRONG\n");
-		printf("pci_function_test: %d of %d arms passed\n", passed, ARMS);
+		printf("pci_function_test: %d of %d arms passed%s\n", passed,
+		       ARMS, passed == ARMS ? "" : " -- WRONG");
 		return 0;
 	}
 
@@ -325,6 +327,7 @@ main(int argc, char **argv)
 		(void)task_terminate(grandchild);
 	if (child != MACH_PORT_NULL)
 		(void)task_terminate(child);
-	printf("pci_function_test: %d of %d arms passed\n", passed, ARMS);
+	printf("pci_function_test: %d of %d arms passed%s\n", passed, ARMS,
+	       passed == ARMS ? "" : " -- WRONG");
 	return 0;
 }

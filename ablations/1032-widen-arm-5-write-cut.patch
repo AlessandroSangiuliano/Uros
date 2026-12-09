@@ -5,7 +5,7 @@ Premise: uart: \[widen\] char_test \[5\]'s write is cut after its first line
 Note: the arm lives in this patch alone: without the widen nothing cuts a write, and an arm that waited for a chip to stop would say NOT ASKED in every boot.  The arms' build must have char_server: UROS_ABLATE_REF_BUILD names one configured with OSFMK_BUILD_CHAR_SERVER, as the merge test's char build is.
 
 diff --git a/uros/src/servers/char_server/modules/uart.c b/uros/src/servers/char_server/modules/uart.c
-index 388eeed2..d24dc6d1 100644
+index bcf44f39..ed9c79fa 100644
 --- a/uros/src/servers/char_server/modules/uart.c
 +++ b/uros/src/servers/char_server/modules/uart.c
 @@ -1117,17 +1117,42 @@ uart_tx_unlock(struct uart_priv *p)
@@ -52,7 +52,7 @@ index 388eeed2..d24dc6d1 100644
  		    && !uart_tx_wait_ring(p)) {
  			/*
 diff --git a/uros/src/tests/char_test/char_test.c b/uros/src/tests/char_test/char_test.c
-index 738cdcfb..539bff67 100644
+index 4318f1e6..e6c198f7 100644
 --- a/uros/src/tests/char_test/char_test.c
 +++ b/uros/src/tests/char_test/char_test.c
 @@ -549,6 +549,47 @@ main(int argc, char **argv)
@@ -100,6 +100,6 @@ index 738cdcfb..539bff67 100644
 +		}
 +	}
 +
- 	printf("char_test: %d of %d arms passed\n", passed, arms);
+ 	printf("char_test: %d of %d arms passed%s\n", passed, arms,
+ 	       passed == arms ? "" : " -- WRONG");
  	return (passed == arms) ? 0 : 1;
- }
