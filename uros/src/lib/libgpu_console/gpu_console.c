@@ -7,14 +7,19 @@
  * libgpu_console — implementation.  See gpu_console.h.
  *
  * Lifecycle:
- *   1. gpu_console_init(tag) resolves "gpu" via netname, cap_request's
- *      a long-lived GPU_CAP_DISPLAY_SCANOUT token, stashes both, and on
- *      i386 installs a printf mirror hook in libsa_mach -- on x86-64 it
- *      installs none (#1103, at gpu_console_init()).
- *   2. On i386 every libsa_mach printf flush runs through `mirror_hook`,
- *      which calls gpu_text_puts as a MIG simpleroutine — fire-and-
+ *   1. gpu_console_init(tag) resolves "gpu" via netname, and on i386
+ *      opens a handle on the log's surface and installs a printf mirror
+ *      hook in libsa_mach -- on x86-64 it installs none (#1103, at
+ *      gpu_console_init()).
+ *   2. #204: a surface the task writes, or the display it switches and
+ *      scrolls, gets a handle the first time: a capability for that
+ *      resource, which the task's manifest grants or not, shown to
+ *      gpu_server once (gpu_server.defs, handle_open).  The text, the
+ *      switch and the scroll go to the handle, with no token.
+ *   3. On i386 every libsa_mach printf flush runs through `mirror_hook`,
+ *      which sends handle_puts as a MIG simpleroutine — fire-and-
  *      forget, never blocks the printf flush path.
- *   3. Failures (gpu_server not registered, cap_request denied, send
+ *   4. Failures (gpu_server not registered, a capability refused, send
  *      error) are silent: printf still reaches the kernel console
  *      (serial after #199) so log output is never lost.
  *
@@ -26,6 +31,8 @@
 #include <mach.h>
 #include <mach/mach_traps.h>
 #include <mach/mach_port.h>
+#include <mach/thread_switch.h>	/* gc_handle()'s wait */
+#include <mach/gpu_server_types.h>	/* GPU_BUF_MAX */
 #include <pthread.h>
 #include <sa_mach.h>
 #include <stdio.h>
@@ -50,13 +57,22 @@
 extern void printf_set_mirror(void (*hook)(const char *buf, size_t len));
 
 /* ============================================================
- * State.  Written once from gpu_console_init(); the mirror hook
- * reads but never writes after that, so no locking is needed.
+ * State.
+ *
+ * #204: a handle for each surface this task writes and one for the
+ * display, if it shows or scrolls -- each opened the first time it is
+ * wanted, with a capability for that resource and nothing more, and kept
+ * for the task's life.  A task that never writes asks for nothing: on
+ * x86-64 most servers call gpu_console_init() for i386's mirror alone.
  * ============================================================ */
 
-static int		gc_ready;
+static int		gc_ready;		/* "gpu" found */
 static mach_port_t	gc_gpu_port = MACH_PORT_NULL;
-static struct uros_cap	gc_cap;
+static mach_port_t	gc_surface[GPU_TEXT_SURFACES];
+static int		gc_surface_refused[GPU_TEXT_SURFACES];
+static mach_port_t	gc_display = MACH_PORT_NULL;
+static int		gc_display_refused;
+static int		gc_opening;		/* one open at a time */
 
 #define GC_TAG_MAX	16
 #if !defined(__x86_64__)		/* the mirror's: #1103, at gpu_console_init() */
@@ -64,240 +80,143 @@ static char		gc_tag[GC_TAG_MAX + 2];	/* "[tag] " + NUL */
 static size_t		gc_tag_len;
 #endif
 
-/* ============================================================
- * Internal: send a chunk to gpu_server.
- *
- * We hand-roll the MIG marshalling for gpu_text_puts (msgh_id=4000,
- * simpleroutine, two inline arrays: cap[sizeof(uros_cap)] +
- * buf[len]) so we can pass MACH_SEND_TIMEOUT with a 0 timeout.  The
- * generated stub uses MACH_MSG_TIMEOUT_NONE which blocks the caller
- * forever when gpu_server's port queue is full (default 5 slots, max
- * 16) — that turns printf into a stall under bursty bench output.
- * Drop-on-full is the right semantic for a log mirror: the real log
- * still reaches the kernel console via the COM1 path.
- * ============================================================ */
-
-#define GC_MSGH_ID	4000	/* matches gpu_server.defs text_puts */
-
-struct gc_msg {
-	mach_msg_header_t	Head;
-	NDR_record_t		NDR;
-	mach_msg_type_number_t	capCnt;
-	char			cap[sizeof(struct uros_cap)];
-	mach_msg_type_number_t	bufCnt;
-	char			buf[GPU_BUF_MAX];
-};
-
-static void
-gc_send(const char *buf, size_t len)
+/*
+ * A handle on `resource' for `ops': a capability from cap_server, which the
+ * task's manifest grants or not, shown to gpu_server once.  MACH_PORT_NULL
+ * when either says no.
+ */
+static mach_port_t
+gc_open(uint64_t resource, uint64_t ops)
 {
-	struct gc_msg msg;
-	mach_msg_size_t capCnt, bufCnt, capPad, bufPad, msgh_size;
-	char *p;
+	struct uros_cap	cap;
+	mach_port_t	h = MACH_PORT_NULL;
 
-	if (!gc_ready || buf == NULL || len == 0)
-		return;
-	if (len > GPU_BUF_MAX)
-		len = GPU_BUF_MAX;
-
-	capCnt = (mach_msg_size_t)sizeof(gc_cap);
-	bufCnt = (mach_msg_size_t)len;
-	capPad = (capCnt + 3u) & ~3u;
-	bufPad = (bufCnt + 3u) & ~3u;
-
-	/*
-	 * Layout (variable-size inline arrays packed back-to-back):
-	 *   [Head][NDR][capCnt][cap…padded][bufCnt][buf…padded]
-	 * Use a byte pointer to avoid relying on the struct's fixed
-	 * cap[] / buf[] offsets when the actual cap is shorter than the
-	 * struct slot.
-	 */
-	msg.Head.msgh_bits = MACH_MSGH_BITS(MACH_MSG_TYPE_COPY_SEND, 0);
-	msg.Head.msgh_remote_port = gc_gpu_port;
-	msg.Head.msgh_local_port  = MACH_PORT_NULL;
-	msg.Head.msgh_id          = GC_MSGH_ID;
-	msg.NDR = NDR_record;
-
-	p = (char *)&msg + sizeof(mach_msg_header_t) + sizeof(NDR_record_t);
-	*(mach_msg_type_number_t *)p = capCnt;
-	p += sizeof(mach_msg_type_number_t);
-	memcpy(p, &gc_cap, capCnt);
-	p += capPad;
-	*(mach_msg_type_number_t *)p = bufCnt;
-	p += sizeof(mach_msg_type_number_t);
-	memcpy(p, buf, bufCnt);
-	p += bufPad;
-
-	msgh_size = (mach_msg_size_t)(p - (char *)&msg);
-	msg.Head.msgh_size = msgh_size;
-
-	(void)mach_msg(&msg.Head,
-		       MACH_SEND_MSG | MACH_SEND_TIMEOUT,
-		       msgh_size,
-		       0,			/* receive size */
-		       MACH_PORT_NULL,		/* receive name */
-		       0,			/* timeout: drop on full */
-		       MACH_PORT_NULL);
+	memset(&cap, 0, sizeof(cap));
+	if (cap_request(RESOURCE_GPU, resource, ops, 0, &cap) != KERN_SUCCESS)
+		return MACH_PORT_NULL;
+	if (gpu_handle_open(gc_gpu_port, (char *)&cap, sizeof(cap), resource,
+			    ops, &h) != KERN_SUCCESS)
+		h = MACH_PORT_NULL;
+	return h;
 }
 
-/* ============================================================
- * Surface-addressed variants (#204/#364).  Same hand-rolled,
- * drop-on-full marshalling as gc_send, for the two routines appended
- * to gpu_server.defs:
+/*
+ * The handle in *slot, opened the first time, or MACH_PORT_NULL if it was
+ * refused -- asked once: a manifest does not change while the task lives.
  *
- *   text_puts_on   (id 4012): [Head][NDR][capCnt][cap…][surface][bufCnt][buf…]
- *   text_set_active(id 4013): [Head][NDR][capCnt][cap…][surface]
- *
- * The scalar `surface` sits between the cap array and the buf array, in
- * MIG declaration order.
- * ============================================================ */
-
-#define GC_MSGH_ID_ON		4012	/* gpu_server.defs text_puts_on */
-#define GC_MSGH_ID_SETACTIVE	4013	/* gpu_server.defs text_set_active */
-
-struct gc_msg_on {
-	mach_msg_header_t	Head;
-	NDR_record_t		NDR;
-	mach_msg_type_number_t	capCnt;
-	char			cap[sizeof(struct uros_cap)];
-	uint32_t		surface;
-	mach_msg_type_number_t	bufCnt;
-	char			buf[GPU_BUF_MAX];
-};
-
-static void
-gc_send_on(uint32_t surface, const char *buf, size_t len)
+ * ⚠️ A lock of its own and not a pthread mutex: bootstrap links this library
+ * and its drain is no pthread.  An open happens once a resource, so the
+ * waiting is rare.  Nothing here prints: on i386 a line printed goes through
+ * the mirror below, which writes surface 0.
+ */
+static mach_port_t
+gc_handle(mach_port_t *slot, int *refused, uint64_t resource, uint64_t ops)
 {
-	struct gc_msg_on msg;
-	mach_msg_size_t capCnt, bufCnt, capPad, bufPad, msgh_size;
-	char *p;
-
-	if (!gc_ready || buf == NULL || len == 0)
-		return;
-	if (len > GPU_BUF_MAX)
-		len = GPU_BUF_MAX;
-
-	capCnt = (mach_msg_size_t)sizeof(gc_cap);
-	bufCnt = (mach_msg_size_t)len;
-	capPad = (capCnt + 3u) & ~3u;
-	bufPad = (bufCnt + 3u) & ~3u;
-
-	msg.Head.msgh_bits = MACH_MSGH_BITS(MACH_MSG_TYPE_COPY_SEND, 0);
-	msg.Head.msgh_remote_port = gc_gpu_port;
-	msg.Head.msgh_local_port  = MACH_PORT_NULL;
-	msg.Head.msgh_id          = GC_MSGH_ID_ON;
-	msg.NDR = NDR_record;
-
-	p = (char *)&msg + sizeof(mach_msg_header_t) + sizeof(NDR_record_t);
-	*(mach_msg_type_number_t *)p = capCnt;
-	p += sizeof(mach_msg_type_number_t);
-	memcpy(p, &gc_cap, capCnt);
-	p += capPad;
-	*(uint32_t *)p = surface;
-	p += sizeof(uint32_t);
-	*(mach_msg_type_number_t *)p = bufCnt;
-	p += sizeof(mach_msg_type_number_t);
-	memcpy(p, buf, bufCnt);
-	p += bufPad;
-
-	msgh_size = (mach_msg_size_t)(p - (char *)&msg);
-	msg.Head.msgh_size = msgh_size;
-
-	(void)mach_msg(&msg.Head,
-		       MACH_SEND_MSG | MACH_SEND_TIMEOUT,
-		       msgh_size, 0, MACH_PORT_NULL, 0, MACH_PORT_NULL);
-}
-
-static void
-gc_set_active(uint32_t surface)
-{
-	struct gc_msg_on msg;		/* reuse the layout; buf unused */
-	mach_msg_size_t capCnt, capPad, msgh_size;
-	char *p;
+	mach_port_t h;
 
 	if (!gc_ready)
+		return MACH_PORT_NULL;
+	h = __atomic_load_n(slot, __ATOMIC_ACQUIRE);
+	if (h != MACH_PORT_NULL || __atomic_load_n(refused, __ATOMIC_ACQUIRE))
+		return h;
+	while (__atomic_exchange_n(&gc_opening, 1, __ATOMIC_ACQUIRE))
+		(void)thread_switch(MACH_PORT_NULL, SWITCH_OPTION_DEPRESS, 1);
+	if (*slot == MACH_PORT_NULL && !*refused) {
+		h = gc_open(resource, ops);
+		if (h == MACH_PORT_NULL)
+			__atomic_store_n(refused, 1, __ATOMIC_RELEASE);
+		else
+			__atomic_store_n(slot, h, __ATOMIC_RELEASE);
+	}
+	h = *slot;
+	__atomic_store_n(&gc_opening, 0, __ATOMIC_RELEASE);
+	return h;
+}
+
+static mach_port_t
+gc_surface_handle(uint32_t surface)
+{
+	if (surface >= GPU_TEXT_SURFACES)
+		return MACH_PORT_NULL;
+	return gc_handle(&gc_surface[surface], &gc_surface_refused[surface],
+			 GPU_RES_SURFACE(GPU_TEXT_DEV, GPU_TEXT_DISP, surface),
+			 GPU_CAP_SURFACE_WRITE);
+}
+
+static mach_port_t
+gc_display_handle(void)
+{
+	return gc_handle(&gc_display, &gc_display_refused,
+			 GPU_RES_DISPLAY(GPU_TEXT_DEV, GPU_TEXT_DISP),
+			 GPU_CAP_DISPLAY_SCANOUT);
+}
+
+/* ============================================================
+ * Sending.
+ *
+ * gpu_server.defs sends handle_puts, handle_set_active and handle_scroll
+ * with MACH_SEND_TIMEOUT and a timeout of zero: a handle whose queue is
+ * full drops the chunk rather than block the caller -- the semantic a log
+ * mirror wants, the real log reaching the kernel console by the COM1 path.
+ * It was done here by hand, a message built for text_puts with the token
+ * in it, for the generated stub waited forever.
+ * ============================================================ */
+
+static void
+gc_send(uint32_t surface, const char *buf, size_t len)
+{
+	mach_port_t h;
+
+	if (buf == NULL || len == 0)
 		return;
-
-	capCnt = (mach_msg_size_t)sizeof(gc_cap);
-	capPad = (capCnt + 3u) & ~3u;
-
-	msg.Head.msgh_bits = MACH_MSGH_BITS(MACH_MSG_TYPE_COPY_SEND, 0);
-	msg.Head.msgh_remote_port = gc_gpu_port;
-	msg.Head.msgh_local_port  = MACH_PORT_NULL;
-	msg.Head.msgh_id          = GC_MSGH_ID_SETACTIVE;
-	msg.NDR = NDR_record;
-
-	p = (char *)&msg + sizeof(mach_msg_header_t) + sizeof(NDR_record_t);
-	*(mach_msg_type_number_t *)p = capCnt;
-	p += sizeof(mach_msg_type_number_t);
-	memcpy(p, &gc_cap, capCnt);
-	p += capPad;
-	*(uint32_t *)p = surface;
-	p += sizeof(uint32_t);
-
-	msgh_size = (mach_msg_size_t)(p - (char *)&msg);
-	msg.Head.msgh_size = msgh_size;
-
-	(void)mach_msg(&msg.Head,
-		       MACH_SEND_MSG | MACH_SEND_TIMEOUT,
-		       msgh_size, 0, MACH_PORT_NULL, 0, MACH_PORT_NULL);
+	h = gc_surface_handle(surface);
+	if (h == MACH_PORT_NULL)
+		return;
+	if (len > GPU_BUF_MAX)
+		len = GPU_BUF_MAX;
+	(void)gpu_handle_puts(h, (char *)buf, (mach_msg_type_number_t)len);
 }
 
 void
 gpu_console_puts_surface(uint32_t surface, const char *buf, size_t len)
 {
-	if (surface == 0)
-		gc_send(buf, len);	/* surface 0 == the plain text_puts path */
-	else
-		gc_send_on(surface, buf, len);
+	gc_send(surface, buf, len);
 }
 
 void
 gpu_console_set_active_surface(uint32_t surface)
 {
-	gc_set_active(surface);
-}
+	mach_port_t h = gc_display_handle();
 
-#define GC_MSGH_ID_SCROLL	4014	/* gpu_server.defs text_scroll */
-
-static void
-gc_scroll(int32_t delta)
-{
-	struct gc_msg_on msg;		/* reuse layout: cap + one 4-byte scalar */
-	mach_msg_size_t capCnt, capPad, msgh_size;
-	char *p;
-
-	if (!gc_ready)
-		return;
-
-	capCnt = (mach_msg_size_t)sizeof(gc_cap);
-	capPad = (capCnt + 3u) & ~3u;
-
-	msg.Head.msgh_bits = MACH_MSGH_BITS(MACH_MSG_TYPE_COPY_SEND, 0);
-	msg.Head.msgh_remote_port = gc_gpu_port;
-	msg.Head.msgh_local_port  = MACH_PORT_NULL;
-	msg.Head.msgh_id          = GC_MSGH_ID_SCROLL;
-	msg.NDR = NDR_record;
-
-	p = (char *)&msg + sizeof(mach_msg_header_t) + sizeof(NDR_record_t);
-	*(mach_msg_type_number_t *)p = capCnt;
-	p += sizeof(mach_msg_type_number_t);
-	memcpy(p, &gc_cap, capCnt);
-	p += capPad;
-	*(int32_t *)p = delta;
-	p += sizeof(int32_t);
-
-	msgh_size = (mach_msg_size_t)(p - (char *)&msg);
-	msg.Head.msgh_size = msgh_size;
-
-	(void)mach_msg(&msg.Head, MACH_SEND_MSG | MACH_SEND_TIMEOUT,
-		       msgh_size, 0, MACH_PORT_NULL, 0, MACH_PORT_NULL);
+	if (h != MACH_PORT_NULL)
+		(void)gpu_handle_set_active(h, surface);
 }
 
 void
 gpu_console_scroll(int delta)
 {
-	gc_scroll((int32_t)delta);
+	mach_port_t h = gc_display_handle();
+
+	if (h != MACH_PORT_NULL)
+		(void)gpu_handle_scroll(h, delta);
+}
+
+/*
+ * #204: answered once everything this task sent is drawn -- text_sync's
+ * question, asked on a handle the task holds: the display's, or a
+ * surface's.  KERN_FAILURE when it holds none.
+ */
+kern_return_t
+gpu_console_sync(void)
+{
+	mach_port_t	h = __atomic_load_n(&gc_display, __ATOMIC_ACQUIRE);
+	unsigned int	i;
+
+	for (i = 0; h == MACH_PORT_NULL && i < GPU_TEXT_SURFACES; i++)
+		h = __atomic_load_n(&gc_surface[i], __ATOMIC_ACQUIRE);
+	if (h == MACH_PORT_NULL)
+		return KERN_FAILURE;
+	return gpu_handle_sync(h);
 }
 
 /* ============================================================
@@ -317,9 +236,9 @@ static void
 mirror_hook(const char *buf, size_t len)
 {
 	if (gc_tag_len > 0) {
-		gc_send(gc_tag, gc_tag_len);
+		gc_send(0, gc_tag, gc_tag_len);
 	}
-	gc_send(buf, len);
+	gc_send(0, buf, len);
 }
 #endif
 
@@ -339,17 +258,6 @@ gpu_console_init(const char *tag)
 	if (kr != KERN_SUCCESS)
 		return -1;
 
-	kr = cap_request(GPU_CAP_RESOURCE_TYPE,
-			 /*resource_id*/ 0,
-			 GPU_CAP_DISPLAY_SCANOUT,
-			 /*lifetime_ms*/ 0,
-			 &gc_cap);
-	if (kr != KERN_SUCCESS) {
-		(void)mach_port_deallocate(mach_task_self(), gc_gpu_port);
-		gc_gpu_port = MACH_PORT_NULL;
-		return -1;
-	}
-
 	gc_ready = 1;
 
 	/*
@@ -360,22 +268,29 @@ gpu_console_init(const char *tag)
 	 * mirror here drew each line a second time, behind its tag.  On i386
 	 * the ring holds the kernel's lines alone, and the mirror is the road a
 	 * task's line takes to that surface.
+	 *
+	 * #204: and on i386 only a task its manifest lets write the log's
+	 * surface has the mirror.  Its handle is opened here and not at the
+	 * first line: the mirror runs inside printf, and cap_server's own
+	 * printf would ask cap_server -- its one thread, printing.
 	 */
 #if defined(__x86_64__)
 	(void)tag;
 #else
-	if (tag != NULL && tag[0] != '\0') {
-		size_t n = strlen(tag);
-		if (n > GC_TAG_MAX) n = GC_TAG_MAX;
-		gc_tag[0] = '[';
-		memcpy(&gc_tag[1], tag, n);
-		gc_tag[n + 1] = ']';
-		gc_tag[n + 2] = ' ';
-		gc_tag_len = n + 3;
-	} else {
-		gc_tag_len = 0;
+	if (gc_surface_handle(0) != MACH_PORT_NULL) {
+		if (tag != NULL && tag[0] != '\0') {
+			size_t n = strlen(tag);
+			if (n > GC_TAG_MAX) n = GC_TAG_MAX;
+			gc_tag[0] = '[';
+			memcpy(&gc_tag[1], tag, n);
+			gc_tag[n + 1] = ']';
+			gc_tag[n + 2] = ' ';
+			gc_tag_len = n + 3;
+		} else {
+			gc_tag_len = 0;
+		}
+		printf_set_mirror(mirror_hook);
 	}
-	printf_set_mirror(mirror_hook);
 #endif
 	return 0;
 }
@@ -383,7 +298,7 @@ gpu_console_init(const char *tag)
 void
 gpu_console_puts(const char *buf, size_t len)
 {
-	gc_send(buf, len);
+	gc_send(0, buf, len);
 }
 
 /* ============================================================
