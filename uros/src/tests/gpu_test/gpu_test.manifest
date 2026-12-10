@@ -1,0 +1,18 @@
+# Copyright (c) 2026 Alessandro Sangiuliano (Slex) <alex22_7@hotmail.com>
+# SPDX-License-Identifier: MIT
+#
+# gpu_test (#204): what its arms touch of gpu_server's, RESOURCE_GPU (14), by
+# the ids of <gpu/gpu_types.h>, and nothing else -- [9] asks for VT 2's
+# surface, which this file does not grant, and must be refused.
+name gpu_test
+# The log's surface, 0, and VTs 1 and 3, GPU_RES_SURFACE(1, 0, n), written by
+# [3], [4] and [6] to [8]: GPU_CAP_SURFACE_WRITE (0x400).
+required 14 0x0301000000000000 0x400
+required 14 0x0301000000000001 0x400
+required 14 0x0301000000000003 0x400
+# Their display, GPU_RES_DISPLAY(1, 0), shown and scrolled: VT 2 is only ever
+# shown.  GPU_CAP_DISPLAY_SCANOUT (0x4).
+required 14 0x0201000000000000 0x4
+# Device 1, GPU_RES_DEVICE(1), whose counters [8] and [10] read:
+# GPU_CAP_DEV_ADMIN (0x2).
+required 14 0x0101000000000000 0x2

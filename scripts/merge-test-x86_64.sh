@@ -946,10 +946,10 @@ judge() {	# entry verdict log-of-the-harness full-log accelerator -smp
 	# #970: the gpu build's entry 74 -- gpu_server's session on the
 	# display's driver, which drawing its console takes, and gpu_test.
 	gpu) harness_ended "$h" &&
-		grep -aq 'gpu_test: 8 of 8 arms passed' "$f" &&
+		grep -aq 'gpu_test: 12 of 12 arms passed' "$f" &&
 		grep -aqE "gpu_server: display: [a-z0-9_]+@[0-9a-f]{2}:[0-9a-f]{2}\\.[0-7]'s session, [0-9]+x[0-9]+x32" "$f" &&
 		grep -aqE "gpu_server: display: [a-z0-9_]+@[0-9a-f]{2}:[0-9a-f]{2}\\.[0-7]'s session again, the driver started again" "$f" &&
-		NOTE='gpu_test: 8 of 8 arms passed' ;;
+		NOTE='gpu_test: 12 of 12 arms passed' ;;
 	# #1108: the default bundle, gpu_server in it since #1108 -- its session on
 	# the display's driver is what says it bound bootfb, which the HAL starts
 	# on the display device now that the default list leaves it the class.

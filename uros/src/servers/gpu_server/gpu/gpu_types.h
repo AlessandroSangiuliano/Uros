@@ -100,9 +100,6 @@ typedef struct gpu_mode {
  */
 #define GPU_CAP_SURFACE_WRITE		(1ull << 10)
 
-/* The tag, until its last users move to RESOURCE_GPU (#204). */
-#define GPU_CAP_RESOURCE_TYPE		0x47505500u	/* 'GPU\0' */
-
 /* ============================================================
  * Resource ids (#204) — see §3.
  *

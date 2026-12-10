@@ -618,11 +618,17 @@ if(NOT UROS_TARGET_ARCH STREQUAL "i386")
     set(_GPU_CONF ${CMAKE_CURRENT_BINARY_DIR}/gpu.conf)
     file(GENERATE OUTPUT ${_GPU_CONF}
          CONTENT "name_server name_server\ncap_server cap_server\nexec_server exec_server\n-D hal_server hal_server\n-D gpu_server gpu_server\n-H gpu_test gpu_test\n")
+    # #204: and gpu_test's manifest, the capabilities on gpu_server's
+    # resources its arms use, which nothing grants a task without one.
+    set(_GPU_TEST_CMF
+      "${CMAKE_BINARY_DIR}/export/${EXPORT_PLATFORM}/${UROS_TARGET_ARCH}/user/manifests/gpu_test.cmf")
     set(_GPU_FILES "gpu.conf:${_GPU_CONF}"
                    "gpu_server:${_SBIN}/gpu_server"
                    "gpu_server.cmf:${_GPU_SERVER_CMF}"
-                   "gpu_test:${_SBIN}/gpu_test")
-    set(_GPU_DEP   ${_GPU_CONF} gpu_server gpu_test_bin ${_GPU_SERVER_CMF})
+                   "gpu_test:${_SBIN}/gpu_test"
+                   "gpu_test.cmf:${_GPU_TEST_CMF}")
+    set(_GPU_DEP   ${_GPU_CONF} gpu_server gpu_test_bin ${_GPU_SERVER_CMF}
+                   ${_GPU_TEST_CMF})
   else()
     set(_GPU_FILES "")
     set(_GPU_DEP   "")
