@@ -129,7 +129,8 @@ job_end() {	# artifact-dir job description
 	elif [ ! -f "$d/job.txt" ]; then
 		return 0
 	fi
-	plan=$(sed -n 's/^plan: *\([0-9][0-9]*\) boots.*/\1/p' "$d/job.txt" 2>/dev/null)
+	# #986: "A to B boots" where a patch's asks boot until one is caught.
+	plan=$(sed -n 's/^plan: *\([0-9][0-9]*\( to [0-9][0-9]*\)\{0,1\}\) boots.*/\1/p' "$d/job.txt" 2>/dev/null)
 	plan=${plan:+ of the $plan planned}
 	stop=$(sed -n 's/^stopped: *//p' "$d/job.txt" 2>/dev/null)
 	short=$(sed -n 's/^short: *//p' "$d/job.txt" 2>/dev/null)

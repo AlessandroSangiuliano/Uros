@@ -471,6 +471,20 @@ NPROC=$(nproc)
 BUILD=${UROS_BUILD_DIR:-$REPO/uros/build-x86_64}
 export UROS_BUILD_DIR=$BUILD
 
+# #986: the boots a plan of ablate.sh counts, as "LEAST MOST": "N in all", or
+# "N to M in all" for a patch with Tries:, whose asks boot until one is caught,
+# so that a run of it reports any number of boots between the two.
+plan_boots() {	# PLAN
+	sed -n -e 's/^ablate: plan: .*, \([0-9][0-9]*\) in all$/\1 \1/p' \
+		-e 's/^ablate: plan: .*, \([0-9][0-9]*\) to \([0-9][0-9]*\) in all$/\1 \2/p' <<< "$1" | head -n 1
+}
+boots_said() {	# LEAST MOST
+	if [ "$1" = "$2" ]; then echo "$1"; else echo "$1 to $2"; fi
+}
+in_plan() {	# N LEAST MOST
+	[ "$1" -ge "$2" ] && [ "$1" -le "$3" ]
+}
+
 # What an A/B will build and boot, said by ablate.sh itself and refused here if
 # it would refuse it, before anything is built: on twenty runners, a patch that
 # no longer applies is twenty builds for nothing.  Its scratch index goes.
@@ -487,14 +501,15 @@ if [ -n "$ABLATE" ]; then
 	fi
 	# What ablate.sh plans, which a patch's Accel: line can narrow to one
 	# accelerator (#659); the arithmetic only where the plan does not say.
-	AB_WANT=$(sed -n 's/^ablate: plan: .*, \([0-9][0-9]*\) in all$/\1/p' <<< "$AB_PLAN")
-	[ -n "$AB_WANT" ] || AB_WANT=$((BOOTS * (HAS_TCG + HAS_KVM) * 2))
+	AB_WANT=$(plan_boots "$AB_PLAN")
+	[ -n "$AB_WANT" ] || AB_WANT="$((BOOTS * (HAS_TCG + HAS_KVM) * 2)) $((BOOTS * (HAS_TCG + HAS_KVM) * 2))"
 fi
 # Each patch of a sweep planned by ablate.sh in the same way, every refusal said
 # before anything is built, and the boots each plan counts kept: they are what
 # that patch's rows must come to.
 declare -A SW_BOOTS
 SW_WANT=0
+SW_LEAST=0
 SW_PLAN=()
 # The accelerators a patch of the sweep boots under: its own Accel: line where
 # it has one, since a patch that shows something only under KVM would
@@ -521,14 +536,16 @@ if [ -n "$SWEEP" ]; then
 			refused=$((refused + 1))
 			continue
 		fi
-		k=$(sed -n 's/^ablate: plan: .*, \([0-9][0-9]*\) in all$/\1/p' <<< "$pl")
+		k=$(plan_boots "$pl")
 		if [ -z "$k" ]; then
 			rm -rf "$scratch"
 			die 3 "ablate.sh's plan of ${p##*/} does not say how many boots it makes"
 		fi
 		SW_BOOTS[$p]=$k
-		SW_WANT=$((SW_WANT + k))
-		SW_PLAN+=("${p##*/}: $(sed -n 's/^ablate: plan: \(.*\) is given: /\1 /p' <<< "$pl"), $k boot(s) under $(sweep_accel "$p")")
+		read -r kleast kmost <<< "$k"
+		SW_LEAST=$((SW_LEAST + kleast))
+		SW_WANT=$((SW_WANT + kmost))
+		SW_PLAN+=("${p##*/}: $(sed -n 's/^ablate: plan: \(.*\) is given: /\1 /p' <<< "$pl"), $(boots_said $k) boot(s) under $(sweep_accel "$p")")
 	done
 	rm -rf "$scratch"
 	[ $refused = 0 ] || die 2 "ablate.sh refuses $refused of the ${#SWEPT[@]} patches of this sweep"
@@ -550,7 +567,7 @@ if [ -n "$ABLATE" ]; then
 	sed 's/^/job:   /' <<< "$AB_PLAN"
 	echo "job: rows: $CSV; every boot's log: $OUT/ablate/runs/"
 elif [ -n "$SWEEP" ]; then
-	echo "job: a sweep instead of the merge test: ${#SWEPT[@]} of the ${#NAMES[@]} patches (share $SHARE), each once in an ablate.sh run of its own, the ablated arm alone, $SW_WANT boots under $ACCS but where a patch's Accel: line says otherwise:"
+	echo "job: a sweep instead of the merge test: ${#SWEPT[@]} of the ${#NAMES[@]} patches (share $SHARE), each once in an ablate.sh run of its own, the ablated arm alone, $(boots_said $SW_LEAST $SW_WANT) boots under $ACCS but where a patch's Accel: line says otherwise:"
 	printf 'job:   %s\n' "${SW_PLAN[@]}"
 	[ ${#METAL[@]} = 0 ] ||
 		echo "job: ${#METAL[@]} patch(es) left out of all, as judged on a machine's metal (their Machine:), which ablate.sh refuses under QEMU: ${METAL[*]}"
@@ -726,9 +743,9 @@ stoppable() {	# out print|quiet hook|"" command...
 	# a cancel, or cut off by GitHub -- leaves the number beside the rows it
 	# wrote.
 	if [ -n "$ABLATE" ]; then
-		echo "plan:     $AB_WANT boots, an A/B of ${PATCHES[*]##*/}"
+		echo "plan:     $(boots_said $AB_WANT) boots, an A/B of ${PATCHES[*]##*/}"
 	elif [ -n "$SWEEP" ]; then
-		echo "plan:     $SW_WANT boots, a sweep of ${#SWEPT[@]} patches"
+		echo "plan:     $(boots_said $SW_LEAST $SW_WANT) boots, a sweep of ${#SWEPT[@]} patches"
 	else
 		echo "plan:     $((PER_ROUND * ROUNDS)) boots, $ROUNDS round(s) of $PER_ROUND"
 	fi
@@ -845,26 +862,26 @@ if [ -n "$ABLATE" ]; then
 	[ -z "$SENT" ] ||
 		stop="$WHY, ${AB_WHERE:-where ablate.sh did not say}${KILLED:+; ablate.sh $KILLED}"
 	{
-		echo "ablate:   ${PATCHES[*]##*/}, $BOOTS boot(s) per arm and accelerator, $n of $want boots reported, ablate.sh status $rc"
+		echo "ablate:   ${PATCHES[*]##*/}, $BOOTS boot(s) per arm and accelerator, $n of $(boots_said $want) boots reported, ablate.sh status $rc"
 		grep '^ablate: \(ablated tree caught\|fixed tree passed\)' "$OUT/ablate.out" | sed 's/^ablate: /result:   /'
 		# #1010, #1018: and why an A/B could not be asked whole.
 		grep '^ablate: .*\(not seen whole\|premise was missing\|not askable\)' "$OUT/ablate.out" | sed 's/^ablate: /result:   /'
 		[ -z "$stop" ] || echo "stopped:  $stop"
 	} >> "$OUT/job.txt"
-	echo "job: the A/B reported $n of $want boots, ablate.sh status $rc -- tree $TREE, $CPU, $ACCS"
+	echo "job: the A/B reported $n of $(boots_said $want) boots, ablate.sh status $rc -- tree $TREE, $CPU, $ACCS"
 	# A stopped A/B reported the boots it made, the last one stopped or none.
 	if [ -n "$stop" ]; then
 		echo "job: stopped $stop"
 		exit 3
 	fi
 	case $rc in
-	0|1)	[ $n = $want ] || die 3 "the A/B reported $n of the $want boots it was meant to: $OUT/ablate.out"
+	0|1)	in_plan $n $want || die 3 "the A/B reported $n of the $(boots_said $want) boots it was meant to: $OUT/ablate.out"
 		exit $rc ;;
 	# #1010, #1018: a fixed boot without its premise, or a boot not seen
 	# whole, the kernel's log having lost bytes: an A/B that could not be
 	# asked whole, no pass, as 1 is, and no fault of the runner's, which 3
 	# is.  The sweep reads its 4 so as well.
-	4)	[ $n = $want ] || die 3 "the A/B reported $n of the $want boots it was meant to: $OUT/ablate.out"
+	4)	in_plan $n $want || die 3 "the A/B reported $n of the $(boots_said $want) boots it was meant to: $OUT/ablate.out"
 		exit 1 ;;
 	2)	exit 2 ;;
 	*)	exit 3 ;;
@@ -938,8 +955,8 @@ if [ -n "$SWEEP" ]; then
 		esac
 		# A patch that ran to its end reported every boot its plan counted.
 		case $rc in
-		0|1)	[ $added = "${SW_BOOTS[$p]}" ] ||
-				short+=("$name, $added of ${SW_BOOTS[$p]}") ;;
+		0|1)	in_plan "$added" ${SW_BOOTS[$p]} ||
+				short+=("$name, $added of $(boots_said ${SW_BOOTS[$p]})") ;;
 		esac
 		got=$(sed -n 's/^ablate: ablated tree caught //p' "$OUT/sweep/$name.out")
 		echo "job: $name: $say${got:+, caught $got}"
@@ -955,7 +972,7 @@ if [ -n "$SWEEP" ]; then
 		exit 3
 	fi
 	[ ${#short[@]} = 0 ] ||
-		die 3 "the sweep has patches that reported fewer boots than their plans: ${short[*]}: $OUT/sweep/"
+		die 3 "the sweep has patches that reported other than the boots their plans counted: ${short[*]}: $OUT/sweep/"
 	exit $worst
 fi
 
