@@ -1,0 +1,18 @@
+Kind: ablation
+Issue: #204
+Takes out: bootstrap's provisioning of itself before its drain -- in a list without block_device_server, which reaches no stage 2, the drain asks for the log's surface on the well-known port, which issues nothing of a type cap_server models, and the log is drawn by nobody
+Run: --entry 74 300 -smp 4
+Expect: cap: DENY \(well-known port issues no capabilities\) rtype=14 id=0x301000000000000 ops=0x400
+
+diff --git a/uros/src/servers/bootstrap/bootstrap.c b/uros/src/servers/bootstrap/bootstrap.c
+index 48bc1bc8b..765ebc057 100644
+--- a/uros/src/servers/bootstrap/bootstrap.c
++++ b/uros/src/servers/bootstrap/bootstrap.c
+@@ -1644,7 +1644,6 @@ main(int argc, char **argv)
+ 	 * < 0 and no drain is started.  #204: provisioned first, as the
+ 	 * drain's capability for the log's surface is the manifest's to give.
+ 	 */
+-	bootstrap_provision_self();
+ 	(void)log_forwarder_init();
+ 
+ 	/*

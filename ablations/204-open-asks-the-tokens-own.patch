@@ -1,0 +1,19 @@
+Kind: ablation
+Issue: #204
+Takes out: handle_open's question about the resource it is asked to open -- the token is verified against the resource the token itself names, so gpu_test [10]'s token for VT 1 opens a handle on the log's surface, and writes it
+Run: --entry 74 300 -smp 4
+Expect: gpu_test: \[10\] VT 1's token: asked; refusals counted: 1 of the 2 opens \(the log's surface 0x0, the display 0x2\)
+
+diff --git a/uros/src/servers/gpu_server/handle.c b/uros/src/servers/gpu_server/handle.c
+index 6d2ff6b58..78d6cefb4 100644
+--- a/uros/src/servers/gpu_server/handle.c
++++ b/uros/src/servers/gpu_server/handle.c
+@@ -145,7 +145,7 @@ gpu_port_handle_open(const char *token, unsigned int token_count,
+ 
+ 	/* Before the check: a revocation after it moves the epoch past this. */
+ 	epoch = (uint32_t)urmach_cap_epoch();
+-	if (gpu_core_cap_check(token, token_count, ops, resource) != 0)
++	if (gpu_core_cap_check(token, token_count, ops, cap.resource_id) != 0)
+ 		return KERN_PROTECTION_FAILURE;	/* counted there */
+ 
+ 	for (i = 0; i < GPU_MAX_PORT_HANDLES && h == NULL; i++)

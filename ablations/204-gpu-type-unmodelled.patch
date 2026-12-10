@@ -1,0 +1,23 @@
+Kind: ablation
+Issue: #204
+Takes out: RESOURCE_GPU's place below RESOURCE_TYPE_MAX -- the type becomes 15, past it, where cap_server asks no manifest and issues a token to anyone, as it issued the tag 'GPU\0': gpu_test [9] is given a capability to write VT 2, which its manifest does not grant
+Run: --entry 74 300 -smp 4
+Expect: gpu_test: \[9\] a capability to write VT 2, which its manifest does not grant: 0, where cap_server's refusal 2413 was asked -- WRONG
+Note: the manifests name type 14, which is RESOURCE_TYPE_MAX here and no type anything asks for.
+
+diff --git a/uros/uapi/mach/cap_types.h b/uros/uapi/mach/cap_types.h
+index dac62ad71..664380224 100644
+--- a/uros/uapi/mach/cap_types.h
++++ b/uros/uapi/mach/cap_types.h
+@@ -127,9 +127,9 @@ typedef enum {
+      * switched and scrolled the screen and read gpu_server's counters.
+      * Below RESOURCE_TYPE_MAX a manifest decides, as for every type here.
+      */
+-    RESOURCE_GPU           = 14,
++    RESOURCE_TYPE_MAX,
+ 
+-    RESOURCE_TYPE_MAX
++    RESOURCE_GPU           = 15
+ } cap_resource_type_t;
+ 
+ /*

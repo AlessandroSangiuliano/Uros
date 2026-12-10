@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #204
+Over: 204-widen-notice-unheard.patch
+Takes out: the epoch a handle reads at each call -- its token is never asked again after the open, so with cap_server's notice unheard a handle whose token was revoked goes on writing: gpu_test [11]'s line and sync after the revocation are taken
+Run: --entry 74 300 -smp 4
+Expect: gpu_test: \[11\] a handle on VT 3: asked; sync before the revocation 0x0, the revocation 0x0, sync after 0x0 where 0x2 was asked; 0 refusals counted
+
+diff --git a/uros/src/servers/gpu_server/handle.c b/uros/src/servers/gpu_server/handle.c
+index 6d2ff6b58..d54dd91a9 100644
+--- a/uros/src/servers/gpu_server/handle.c
++++ b/uros/src/servers/gpu_server/handle.c
+@@ -225,7 +225,7 @@ gpu_port_handle_for(mach_port_t port, uint64_t op)
+ 	 * leaves the epoch kept behind the kernel's, and the next call asks.
+ 	 */
+ 	now = (uint32_t)urmach_cap_epoch();
+-	if (now != h->epoch &&
++	if (0 && now != h->epoch &&
+ 	    ask_again(h, now, "at a call, the epoch having moved") != 0) {
+ 		gpu_core_refusal();
+ 		return NULL;

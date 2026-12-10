@@ -1,0 +1,23 @@
+Kind: widen
+Issue: #204
+Holds open: a revocation cap_server's notice does not bring -- gpu_server leaves its handles alone on the notice, as when the notice is lost to a subscriber's full queue or a cap_server stopped, so that a handle whose token was revoked is refused by the epoch it reads at each call and by nothing else.  gpu_test [11] revokes the token of a handle and writes through it; on a good tree the handle reads the epoch moved, asks the token again, and is refused
+Run: --entry 74 300 -smp 4
+Premise: gpu_server: \[widen\] cap_server's notice of a revocation, not heard
+
+diff --git a/uros/src/servers/gpu_server/main.c b/uros/src/servers/gpu_server/main.c
+index 673dabff1..ca044da0d 100644
+--- a/uros/src/servers/gpu_server/main.c
++++ b/uros/src/servers/gpu_server/main.c
+@@ -77,8 +77,10 @@ cap_revoke_notify(mach_port_t notify_port, uint64_t cap_id)
+ 	 * become real (post-0.2) the row carries those resources too
+ 	 * and they get released here. */
+ 	freed = gpu_core_handle_revoke(cap_id);
+-	/* #204: and the handles opened with it, their tokens asked again. */
+-	gpu_port_handle_notice(cap_id);
++	printf("gpu_server: [widen] cap_server's notice of a revocation, not "
++	       "heard: cap %llu's handles keep their tokens until a call reads "
++	       "the epoch (204-widen-notice-unheard)\n",
++	       (unsigned long long)cap_id);
+ 	/* #990: said only when it released something.  cap_server tells
+ 	 * every subscriber of every revocation, and a line for each id this
+ 	 * server holds nothing of is a line for nothing. */
