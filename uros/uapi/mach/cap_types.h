@@ -115,6 +115,20 @@ typedef enum {
      */
     RESOURCE_DRIVER_ADMIN  = 13,
 
+    /*
+     * gpu_server's resources (#204): a device, a display, a text surface, a
+     * buffer object, a context.  The id says which, in fields -- the kind,
+     * the device, the display and an index -- and the operations are the
+     * GPU_CAP_* bits; both are written in <gpu/gpu_types.h>.  gpu_server
+     * checks each call against the resource it touches.
+     *
+     * 🔴 IT WAS A TAG, 'GPU\0', above RESOURCE_TYPE_MAX, and cap_server issued
+     * every type up there to anyone who asked: any task wrote any VT,
+     * switched and scrolled the screen and read gpu_server's counters.
+     * Below RESOURCE_TYPE_MAX a manifest decides, as for every type here.
+     */
+    RESOURCE_GPU           = 14,
+
     RESOURCE_TYPE_MAX
 } cap_resource_type_t;
 
@@ -188,6 +202,12 @@ typedef enum {
  * found at run time.
  */
 #define CAP_OP_FB_PRESENT        0x0000000000000001ULL  /* a session: lend, present */
+
+/*
+ * RESOURCE_GPU (#204): its operations are the GPU_CAP_* bits and its ids the
+ * GPU_RES_* encoding, both in <gpu/gpu_types.h>, next to the rest of what
+ * gpu_server's clients share with it.
+ */
 
 /*
  * RESOURCE_MOUNT_POINT (#716).  The resource is a path PREFIX in the name
