@@ -127,6 +127,11 @@
 #              tree's boot of the patch's own entry: an Expect a boot of entry
 #              14 matches with act_test [53]'s line is said WRONG, one only its
 #              defect prints is not (#1094); nothing is booted
+#   tries      ablate.sh asks a patch with Tries: up to that many boots an ask,
+#              until one is caught (#986): a probe caught on its second run
+#              only, two asks of up to three tries -- the first caught at its
+#              second try with no third, the second missed in three, the one
+#              miss; nothing is booted
 #
 # Each line ends PASS or WRONG; a check that could not be posed says NOT
 # ASKED.  The boots are entry 6's, which ends as soon as ring 3 has answered --
@@ -162,7 +167,7 @@ BUILD=${UROS_BUILD_DIR:-$REPO/uros/build-x86_64}
 LOCK=/tmp/uros-x86_64-run.lock
 ENTRY=6
 KVM=()
-ONLY=bystander,signals,lockover,refuse,tools,endstop,orphan,killed,unitstop,mtstop,abstop,jobstop,jobfail,jobnokvm,deafqemu,expectcut,runexpect,klogloss,longline,bundleend,noentry,runend,judgeharness,toolsdisk,refstale,fixedexpect
+ONLY=bystander,signals,lockover,refuse,tools,endstop,orphan,killed,unitstop,mtstop,abstop,jobstop,jobfail,jobnokvm,deafqemu,expectcut,runexpect,klogloss,longline,bundleend,noentry,runend,judgeharness,toolsdisk,refstale,fixedexpect,tries
 OUT=$HOME/uros-tests/lifecycle/$(date +%Y%m%d-%H%M%S)
 
 while [ $# -gt 0 ]; do
@@ -1726,6 +1731,58 @@ if wanted fixedexpect; then
 	else
 		say fixedexpect "an Expect the fixed boot of its entry matches was said WRONG, one only its defect prints was read against it and not, and one over a widen was left unread" PASS
 	fi
+fi
+
+# ── tries ──────────────────────────────────────────────────────────────
+# #986: a patch with Tries: N is asked up to N boots an ask, until one is
+# caught -- a race one boot does not always reach, 924-wake-after-the-lock
+# caught in 4 of 6 boots on OMEGA.  The probe is a Script: patch whose script,
+# new in the ablated tree, counts its runs beside the log it is given and says
+# the line its Expect reads on its second run only; nothing is booted.  Two
+# asks of up to three tries: the first is caught at its second try and makes
+# no third, the second misses all three and is the run's one miss.  The rows
+# must be MISSED TRY, CAUGHT, MISSED TRY, MISSED TRY and NOT CAUGHT, ablate.sh
+# must exit 1 and say it caught 1 of 2, and its plan must say 2 to 6 boots.
+if wanted tries; then
+	rm -rf "$OUT/tries-dir"
+	mkdir -p "$OUT/tries-dir"
+	{
+		printf '%s\n' 'Kind: ablation' 'Issue: #986' \
+			"Takes out: nothing -- harness-lifecycle-check.sh's probe for tries, which says its Expect on its second run only" \
+			'Tries: 3' 'Script: scripts/tries-probe.sh' 'Expect: ^tries probe: caught' '' \
+			'diff --git a/scripts/tries-probe.sh b/scripts/tries-probe.sh' 'new file mode 100755' \
+			'--- /dev/null' '+++ b/scripts/tries-probe.sh' '@@ -0,0 +1,6 @@' \
+			'+#!/bin/bash' \
+			"+# harness-lifecycle-check.sh's probe for tries (#986): its runs, counted beside the log." \
+			'+d=$(dirname "${UROS_X86_64_LOG:?}")' \
+			'+n=$(( $(cat "$d/tries-probe.count" 2>/dev/null || echo 0) + 1 ))' \
+			'+echo "$n" > "$d/tries-probe.count"' \
+			'+if [ "$n" = 2 ]; then echo "tries probe: caught, run $n"; else echo "tries probe: run $n, nothing"; fi'
+	} > "$OUT/tries.patch"
+	plan=$(cd "$REPO" && UROS_ABLATE_DIR="$OUT/tries-dir" UROS_ABLATE_REF_BUILD="$BUILD" \
+		scripts/ablate.sh --plan --boots 2 --accel tcg "$OUT/tries.patch" 2>&1)
+	UROS_ABLATE_DIR="$OUT/tries-dir" UROS_ABLATE_REF_BUILD="$BUILD" \
+		"$REPO/scripts/ablate.sh" --boots 2 --accel tcg "$OUT/tries.patch" > "$OUT/tries.out" 2>&1
+	rc=$?
+	rows=$(tail -n +2 "$OUT/tries-dir/ablate.csv" 2>/dev/null | awk -F, '{print $7 "=" $13}' | paste -sd' ' -)
+	want='1-t1=MISSED TRY 1-t2=CAUGHT 2-t1=MISSED TRY 2-t2=MISSED TRY 2-t3=NOT CAUGHT'
+	if [ ! -s "$OUT/tries-dir/ablate.csv" ]; then
+		say tries "ablate.sh wrote no row (status $rc, $OUT/tries.out)" "NOT ASKED"
+	elif [ "$rows" != "$want" ]; then
+		say tries "two asks of up to three tries, of a probe caught on its second run only, made the boots $rows, where $want were wanted (status $rc, $OUT/tries.out)" WRONG
+	elif [ $rc != 1 ] || ! grep -q '^ablate: ablated tree caught 1 of 2$' "$OUT/tries.out"; then
+		say tries "the boots were right, and ablate.sh said \"$(grep '^ablate: ablated tree caught' "$OUT/tries.out")\" and exit $rc, where one ask caught and one missed is caught 1 of 2 and exit 1" WRONG
+	elif ! grep -q '^ablate: plan: .*, 2 to 6 in all$' <<< "$plan"; then
+		say tries "the run was right, and its plan did not say 2 to 6 boots: $(tail -n 1 <<< "$plan")" WRONG
+	else
+		say tries "two asks of up to three tries: the first caught at its second try, with no third, the second missed in three and the one miss -- exit 1, caught 1 of 2, planned as 2 to 6 boots" PASS
+	fi
+	# An ablate.sh that stopped short leaves its worktree, which the check
+	# removes once the verdict is said.
+	for w in "$OUT"/tries-dir/runs/*/ablated; do
+		[ -d "$w" ] && git -C "$REPO" worktree remove --force "$w" 2>/dev/null
+	done
+	git -C "$REPO" worktree prune 2>/dev/null
 fi
 
 echo "lifecycle: $pass PASS, $wrong WRONG, $unasked NOT ASKED -- $OUT"
