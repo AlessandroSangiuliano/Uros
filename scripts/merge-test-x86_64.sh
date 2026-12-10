@@ -62,6 +62,12 @@
 #       log, as a run judges them after a boot, and boot none; say its result
 #       and note, and exit 0 for "as it should be", 1 for WRONG.
 #       harness-lifecycle-check.sh asks it of logs it makes (#1118)
+#   -E LOGS [PATCHES]
+#       only read every ablation's Expect against the fixed tree's boots in the
+#       directory LOGS, a run's -o, that the patch's own Run: names -- the
+#       patches of ablations/, or of PATCHES -- and boot none; say each match,
+#       and exit 0 if none, 1 if one.  A whole run asks it of its own boots
+#       (#1094)
 # UROS_BUILD_DIR is passed through to run-x86_64.sh, so a build other than the
 # default is tested the same way; its char build, which the entries marked @char
 # boot, is that build's path with -char after it (#765); gpu_server is in the
@@ -69,8 +75,9 @@
 # start -- a bad option, the stub's port taken, the lists and grub.cfg not
 # agreeing, the patches not asked, two lines that are not one boot with one
 # name -- exits 2; otherwise it exits 1 if an entry was judged wrong, a patch
-# of ablations/ no longer applies or a self-test's string says a failure in
-# words of its own, and 0 if every judged entry is as it should be, every patch
+# of ablations/ no longer applies, a boot of the fixed tree matched a patch's
+# Expect (#1094) or a self-test's string says a failure in words of its own,
+# and 0 if every judged entry is as it should be, every patch
 # applies and every string keeps the words.  How many were wrong is the last
 # line's, "N wrong": a count as the status said 2 and 3 as well, which
 # ablate.sh reads as a run that did not start (#782).  Sent SIGTERM, a run
@@ -94,9 +101,11 @@ LISTS_ONLY=0
 PATCHES_ONLY=0
 COUNT_ONLY=0
 JUDGE_KIND=""
-while getopts "a:s:o:e:GLPCJ:" o; do
+FIXED_DIR=""
+while getopts "a:s:o:e:GLPCJ:E:" o; do
 	case $o in
 	J) JUDGE_KIND=$OPTARG ;;
+	E) FIXED_DIR=$OPTARG ;;
 	a) ACC=$OPTARG ;;
 	s) SMP=$OPTARG ;;
 	o) OUT=$OPTARG ;;
@@ -586,6 +595,114 @@ words_kept() {
 	WORDS_SAID="merge-test: self-tests: scripts/self-test-words.py did not answer (status $rc)"
 	return 2
 }
+# #1094: every ablation's Expect read against the fixed tree's boots that the
+# patch's own Run: names, here.  ablate.sh calls an ablated boot CAUGHT when a
+# line of it matches the Expect, so a fixed boot of the same entry that matches
+# it says the ablated arm is caught whatever the patch takes out.  Since act_test
+# [53] (06/11, #414) every boot of entry 14 printed 422-reloc's line, and only a
+# giro's fixed arm said so, a month later: the sweep, which boots the ablated arm
+# alone, read 422-reloc CAUGHT on 22/11 and on 29/11.  Read here, a test that
+# prints an older patch's Expect shows up in the union that adds it.
+#
+# A patch is read where its Run: is the entry and the processor count and
+# nothing else, against this run's boot of that entry at that count with no
+# options of its own, under each accelerator its Accel: allows -- both where it
+# has none, as a giro asks.  Read as ablate.sh reads, with ablate-match.sh, in
+# the boot's serial log and in what run-x86_64.sh printed (#943, #1102).  Not
+# read, and counted: a widen's (its Expect is its test's line of success, on
+# purpose), and a patch with Script:, Screen:, Option: or Machine: lines, or
+# a Run: with options of its own, or a base through its Over: lines, or theirs,
+# that is a widen -- ablate.sh's fixed arm takes the widens of the patch's bases
+# (659-optout-ignored's has 659-dmar-opts-out, without which -2 turns x2APIC
+# on and says the line it expects) -- whose arms are not this run's boots; and a
+# patch this run has no boot for -- of its entry, at its count, under an
+# accelerator it allows -- which is not read either, and is counted apart, so
+# that a directory of a few boots is not said to have read every patch.  Each
+# match is a line of its own, WRONG; the counts, one line, in FIXED_SAID.
+# Returns 0 if no boot matched, 1 if one did, 2 if the question could not be
+# asked.
+FIXED_SAID=""
+# Whether PATCH has a widen among its bases, through its Over: lines and
+# theirs, each once; a base that is not in DIRECTORY counts as one, since what
+# it would put in the fixed arm cannot be said.
+over_widen() {	# patch directory
+	local b k
+	local -A seen=()
+	local -a todo=()
+	mapfile -t todo < <(sed -n '/^diff --git /q; s/^Over: *//p' "$1")
+	while [ ${#todo[@]} -gt 0 ]; do
+		b=${todo[0]}
+		todo=("${todo[@]:1}")
+		[ -n "${seen[$b]:-}" ] && continue
+		seen[$b]=1
+		[ -f "$2/$b" ] || return 0
+		k=$(sed -n '/^diff --git /q; s/^Kind: //p' "$2/$b" | head -n 1)
+		[ "$k" = widen ] && return 0
+		mapfile -t -O ${#todo[@]} todo < <(sed -n '/^diff --git /q; s/^Over: *//p' "$2/$b")
+	done
+	return 1
+}
+fixed_expects() {	# log-directory [ablations-directory]
+	local dir=$1 abl=${2:-$HERE/ablations} p name hdr run e n accs a tag f h exp seen
+	local nread=0 unbooted=0 left=0 hit=0
+	local -a tok
+	local -A booted=()
+	exp=$(mktemp) || { FIXED_SAID="merge-test: ablations: no scratch file to read the Expects in"; return 2; }
+	for p in "$abl"/*.patch; do
+		[ -f "$p" ] || continue
+		name=$(basename "$p" .patch)
+		hdr=$(sed -n '/^diff --git /q; p' "$p")
+		[ "$(sed -n 's/^Kind: //p' <<< "$hdr" | head -n 1)" = ablation ] || continue
+		run=$(sed -n 's/^Run: //p' <<< "$hdr")
+		read -r -a tok <<< "$run"
+		if grep -qE '^(Script|Screen|Option|Machine):' <<< "$hdr" ||
+		   [ ${#tok[@]} -ne 5 ] || [ "${tok[0]}" != --entry ] || [ "${tok[3]}" != -smp ] ||
+		   over_widen "$p" "$abl"; then
+			left=$((left + 1))
+			continue
+		fi
+		e=${tok[1]} n=${tok[4]}
+		accs=$(sed -n 's/^Accel: //p' <<< "$hdr" | head -n 1 | tr ',' ' ')
+		[ -n "$accs" ] || accs="tcg kvm"
+		sed -n 's/^Expect: //p' <<< "$hdr" > "$exp"
+		[ -s "$exp" ] || continue
+		seen=0
+		for a in $accs; do
+			tag=$(boot_name "$e" "$a" "$n" "")
+			f="$dir/$tag-full.log" h="$dir/$tag.log"
+			[ -f "$f" ] || continue
+			seen=1
+			booted[$tag]=1
+			if "$HERE/scripts/ablate-match.sh" "$f" "$exp" ||
+			   { [ -f "$h" ] && "$HERE/scripts/ablate-match.sh" "$h" "$exp"; }; then
+				echo "merge-test: ablations: $name's Expect matched the fixed tree's boot of entry $e $a -smp $n, so its ablated arm is caught whatever it takes out -- WRONG (#1094)"
+				hit=$((hit + 1))
+				break
+			fi
+		done
+		if [ $seen = 1 ]; then
+			nread=$((nread + 1))
+		else
+			unbooted=$((unbooted + 1))
+		fi
+	done
+	rm -f "$exp"
+	FIXED_SAID="merge-test: ablations: $nread patches' Expects read against the fixed tree's ${#booted[@]} boots of their own entries, $hit matched; $unbooted not read, this run having no boot of their entry at their count under an accelerator they allow; $left not read, their arms not this run's boots (#1094)"
+	[ $hit -eq 0 ]
+}
+# #1094: -E, only that question, over a directory of a run's logs -- its own
+# patches, or those of the directory given after it -- and boot none.
+if [ -n "$FIXED_DIR" ]; then
+	shift $((OPTIND - 1))
+	if [ ! -d "$FIXED_DIR" ] || { [ $# -gt 0 ] && [ ! -d "$1" ]; }; then
+		echo "merge-test: -E asks for a directory of a run's logs, and of patches after it if any" >&2
+		exit 2
+	fi
+	fixed_expects "$FIXED_DIR" "${1:-}"
+	rc=$?
+	echo "$FIXED_SAID"
+	exit $rc
+fi
 if [ $LISTS_ONLY = 1 ]; then
 	lists_cover
 	exit
@@ -1464,6 +1581,10 @@ for boot in "${PLAN[@]}"; do
 		fi
 	done
 done
+# #1094: the fixed boots this run made, a stopped run's too, read against every
+# patch's Expect; its lines said as they come, its counts beside the totals.
+fixed_expects "$OUT"
+FIXED=$?
 # #951: a stopped run says where it stopped, and prints the totals of the boots
 # it made as a whole run does.
 if [ -n "$STOP" ]; then
@@ -1479,6 +1600,7 @@ echo "merge-test: $LOST whose kernel log lost bytes on the way to the wire, $UNS
 # patches itself.  #975: the sweep's plan, the same way.
 echo "$PATCHES_SAID"
 echo "$SWEEP_SAID"
+echo "$FIXED_SAID"
 echo "merge-test: $WRONG wrong"
 # #951: and a stopped run dies of the signal, as run-x86_64.sh does, so that
 # whoever sent it sees it obeyed.
@@ -1487,5 +1609,5 @@ if [ -n "$STOP" ]; then
 	kill -TERM $$
 fi
 # #782: whether, not how many -- see the header.
-[ $((WRONG + ROTTEN + UNSWEPT + UNWORDED)) -eq 0 ] || exit 1
+[ $((WRONG + ROTTEN + UNSWEPT + UNWORDED + FIXED)) -eq 0 ] || exit 1
 exit 0

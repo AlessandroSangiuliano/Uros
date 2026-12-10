@@ -1,0 +1,23 @@
+Kind: ablation
+Issue: #1094
+Takes out: the read -- fixed_expects() reads none of a run's fixed boots against the patches' Expects, so a patch whose Expect every fixed boot of its entry matches is not said, and its ablated arm goes on being caught whatever it takes out: harness-lifecycle-check.sh's fixedexpect must say WRONG of 422-reloc's Expect as it was over a boot of entry 14 with act_test [53]'s fault
+Script: scripts/harness-lifecycle-check.sh
+Script: --only
+Script: fixedexpect
+Expect: lifecycle: fixedexpect: .* -- WRONG
+Note: nothing is booted: fixedexpect writes a boot's logs and two patches and asks the merge test's -E of them, so either accelerator reads the same; on victus the fixed tree said PASS and the ablated one WRONG, exit 0 and "0 matched"
+
+diff --git a/scripts/merge-test-x86_64.sh b/scripts/merge-test-x86_64.sh
+index 966b8af27..d8203e79e 100755
+--- a/scripts/merge-test-x86_64.sh
++++ b/scripts/merge-test-x86_64.sh
+@@ -639,8 +639,7 @@ fixed_expects() {	# log-directory [ablations-directory]
+ 			[ -f "$f" ] || continue
+ 			seen=1
+ 			booted[$tag]=1
+-			if "$HERE/scripts/ablate-match.sh" "$f" "$exp" ||
+-			   { [ -f "$h" ] && "$HERE/scripts/ablate-match.sh" "$h" "$exp"; }; then
++			if false; then
+ 				echo "merge-test: ablations: $name's Expect matched the fixed tree's boot of entry $e $a -smp $n, so its ablated arm is caught whatever it takes out -- WRONG (#1094)"
+ 				hit=$((hit + 1))
+ 				break

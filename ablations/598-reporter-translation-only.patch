@@ -1,8 +1,10 @@
 Kind: ablation
 Issue: #598
 Takes out: the fault reporter asking whether an engine remaps -- it asks only whether one translates, and with -i alone it says NOT ASKED while the engine refuses interrupts
+Accel: tcg
 Run: --iommu intel --entry 37 900 -smp 1
 Expect: the fault reporter: NOT ASKED
+Note: under TCG only.  Under KVM the plain intel-iommu keeps the host's full irqchip and remaps nothing (run-x86_64.sh, #659), so with -i alone no engine translates or remaps, and the fixed tree says the same line: "iommu: the fault reporter: NOT ASKED — no engine translates or remaps, so nothing can be refused".  In the giro of prova-unione-1094a on omen, 08/12/2026, both fixed KVM boots said it and both fixed TCG boots did not, where the engine remaps interrupts; the ablated tree said it in all four (#1094).  intel-eim's engine remaps under KVM too, through the split irqchip
 
 diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu_fault.c b/uros/src/mach_kernel/x86_64/cpu/iommu_fault.c
 index 1dfdd958..9f0900d2 100644

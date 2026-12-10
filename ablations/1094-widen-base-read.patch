@@ -1,0 +1,23 @@
+Kind: ablation
+Issue: #1094
+Takes out: the question of a patch's bases -- fixed_expects() reads a patch over a widen against the fixed tree's boots, which do not have its widen, so an Expect the widen's absence rightly prints is said WRONG: 659-optout-ignored's, "local apic in x2APIC mode, turned on by -2", on every job of the merge test of d25c1b3f
+Script: scripts/harness-lifecycle-check.sh
+Script: --only
+Script: fixedexpect
+Expect: lifecycle: fixedexpect: a patch over a widen, whose fixed arm has the widen in it, was read .* -- WRONG
+Note: nothing is booted: fixedexpect writes a boot's logs and three patches and asks the merge test's -E of them, so either accelerator reads the same; on victus the fixed tree said PASS and the ablated one WRONG, naming 9999-over-its-widen
+
+diff --git a/scripts/merge-test-x86_64.sh b/scripts/merge-test-x86_64.sh
+index f7760d22a..55f944165 100755
+--- a/scripts/merge-test-x86_64.sh
++++ b/scripts/merge-test-x86_64.sh
+@@ -656,8 +656,7 @@ fixed_expects() {	# log-directory [ablations-directory]
+ 		run=$(sed -n 's/^Run: //p' <<< "$hdr")
+ 		read -r -a tok <<< "$run"
+ 		if grep -qE '^(Script|Screen|Option|Machine):' <<< "$hdr" ||
+-		   [ ${#tok[@]} -ne 5 ] || [ "${tok[0]}" != --entry ] || [ "${tok[3]}" != -smp ] ||
+-		   over_widen "$p" "$abl"; then
++		   [ ${#tok[@]} -ne 5 ] || [ "${tok[0]}" != --entry ] || [ "${tok[3]}" != -smp ]; then
+ 			left=$((left + 1))
+ 			continue
+ 		fi
