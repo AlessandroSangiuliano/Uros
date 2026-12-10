@@ -47,9 +47,9 @@
  *  [10] a token for VT 1 writes VT 1 and nothing else (#204): with it a handle
  *       on the log's surface and one on the display are refused, VT 1's handle
  *       is refused the switch and the scroll, and the routines that carry the
- *       token refuse it the log's surface and the switch -- six refusals in
- *       gpu_server's count, a simpleroutine having no reply to say one in --
- *       while it still writes VT 1 and text_sync takes it;
+ *       token refuse it the log's surface and the switch -- two refusals of
+ *       each in gpu_server's count, a simpleroutine having no reply to say one
+ *       in -- while it still writes VT 1 and text_sync takes it;
  *  [11] a handle whose token is revoked writes no more (#204): a line through
  *       a handle on VT 3, the token revoked, and the next line and a sync
  *       refused -- the handle asks the token again on cap_server's notice, or
@@ -555,28 +555,32 @@ main(int argc, char **argv)
 		       "%d was asked -- WRONG\n", kr, CAP_ERR_NOT_IN_MANIFEST);
 
 	/*
-	 * [10] #204.  A token for VT 1 alone.  Refused: a handle on the log's
-	 * surface and one on the display opened with it, the switch and the
-	 * scroll asked on VT 1's handle, and text_puts_on to the log's surface
-	 * and text_set_active carrying it -- six, the four simpleroutines'
-	 * counted by gpu_server, as they have no reply.  Taken: a line on VT 1
-	 * through its handle, and text_sync carrying the token.  Each check
-	 * asked resource 0 before, so that a token for any surface did all of
-	 * it.  The switch and the scroll ask for VT 1 and nothing, so that the
-	 * screen stays as [8] left it if one were made.
+	 * [10] #204.  A token for VT 1 alone.  Refused, and counted apart: a
+	 * handle on the log's surface and one on the display opened with it;
+	 * the switch and the scroll asked on VT 1's handle; text_puts_on to the
+	 * log's surface and text_set_active carrying it -- two of each, in
+	 * gpu_server's count of refusals, as a simpleroutine has no reply to
+	 * say one in.  Taken: a line on VT 1 through its handle, and text_sync
+	 * carrying the token.  Each check asked resource 0 before, so that a
+	 * token for any surface did all of it.  The switch and the scroll ask
+	 * for VT 1 and nothing, so that the screen stays as [8] left it if one
+	 * were made.
 	 */
 	{
 		struct uros_cap		t1;
-		struct gpu_stats	a, b;
+		struct gpu_stats	a, b, c, d;
 		mach_port_t		h1 = MACH_PORT_NULL, h0 = MACH_PORT_NULL;
 		mach_port_t		hd = MACH_PORT_NULL;
 		kern_return_t		open0 = KERN_SUCCESS, opend = KERN_SUCCESS;
 		kern_return_t		sync1 = KERN_FAILURE;
-		unsigned long long	refused = 0, chunks = 0;
+		unsigned long long	opens = 0, on_handle = 0, with_token = 0;
+		unsigned long long	chunks = 0;
 		const char		*why = NULL;
 
 		memset(&a, 0, sizeof(a));
 		memset(&b, 0, sizeof(b));
+		memset(&c, 0, sizeof(c));
+		memset(&d, 0, sizeof(d));
 		kr = token_for(VT(1), GPU_CAP_SURFACE_WRITE, &t1);
 		if (kr == KERN_SUCCESS)
 			kr = handle_with(gpu, &t1, VT(1), GPU_CAP_SURFACE_WRITE,
@@ -590,8 +594,18 @@ main(int argc, char **argv)
 					    GPU_CAP_SURFACE_WRITE, &h0);
 			opend = handle_with(gpu, &t1, DISPLAY,
 					    GPU_CAP_DISPLAY_SCANOUT, &hd);
+			if (stats_now(&b) != 0)
+				why = "gpu_server's counters could not be read";
+		}
+		if (why == NULL) {
 			(void)gpu_handle_set_active(h1, 1);
 			(void)gpu_handle_scroll(h1, 0);
+			if (gpu_handle_sync(h1) != KERN_SUCCESS ||
+			    stats_now(&c) != 0)
+				why = "VT 1's handle did not sync, or the counters "
+				      "could not be read";
+		}
+		if (why == NULL) {
 			(void)snprintf(buf, sizeof(buf), "gpu_test: [10] not on "
 				       "the log's surface: VT 1's token\n");
 			(void)gpu_text_puts_on(gpu, (char *)&t1, sizeof(t1), 0,
@@ -602,28 +616,31 @@ main(int argc, char **argv)
 				       "through its handle (#204)\n");
 			(void)gpu_handle_puts(h1, buf, strlen(buf));
 			sync1 = gpu_text_sync(gpu, (char *)&t1, sizeof(t1));
-			if (stats_now(&b) != 0)
-				why = "gpu_server's counters could not be read "
-				      "after";
+			if (stats_now(&d) != 0)
+				why = "gpu_server's counters could not be read";
 		}
-		refused = b.calls_refused - a.calls_refused;
-		chunks = b.text_render_chunks_processed -
-			 a.text_render_chunks_processed;
+		opens = b.calls_refused - a.calls_refused;
+		on_handle = c.calls_refused - b.calls_refused;
+		with_token = d.calls_refused - c.calls_refused;
+		chunks = d.text_render_chunks_processed -
+			 c.text_render_chunks_processed;
 		if (why == NULL && open0 == KERN_PROTECTION_FAILURE &&
-		    opend == KERN_PROTECTION_FAILURE && sync1 == KERN_SUCCESS &&
-		    refused == 6 && chunks >= 1) {
-			printf("gpu_test: [10] VT 1's token: the log's surface and "
-			       "the display refused to it, by a handle and by the "
-			       "routines that carry it, %llu refusals counted; VT 1 "
-			       "written and text_sync taken (#204)\n", refused);
+		    opend == KERN_PROTECTION_FAILURE && opens == 2 &&
+		    on_handle == 2 && with_token == 2 && sync1 == KERN_SUCCESS &&
+		    chunks >= 1) {
+			printf("gpu_test: [10] VT 1's token: refused the log's "
+			       "surface and the display -- 2 opens, 2 calls on VT "
+			       "1's handle, 2 calls carrying it -- and VT 1 written "
+			       "and text_sync taken (#204)\n");
 			passed++;
 		} else
-			printf("gpu_test: [10] VT 1's token: %s; opening the log's "
-			       "surface 0x%x, the display 0x%x, where 0x%x was asked "
-			       "of both; %llu refusals counted, where 6 were; "
+			printf("gpu_test: [10] VT 1's token: %s; refusals counted: "
+			       "%llu of the 2 opens (the log's surface 0x%x, the "
+			       "display 0x%x), %llu of the 2 calls on VT 1's "
+			       "handle, %llu of the 2 calls carrying the token; "
 			       "text_sync 0x%x, chunks drawn %llu -- WRONG\n",
-			       why != NULL ? why : "asked", open0, opend,
-			       KERN_PROTECTION_FAILURE, refused, sync1, chunks);
+			       why != NULL ? why : "asked", opens, open0, opend,
+			       on_handle, with_token, sync1, chunks);
 		let_go(&h0);
 		let_go(&hd);
 		let_go(&h1);
