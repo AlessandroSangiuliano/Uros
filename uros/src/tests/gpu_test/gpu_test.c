@@ -21,8 +21,8 @@
  *       session on the new driver and drew VT 1 whole, so that the readback
  *       finds both of VT 1's lines on the screen, and not the line the new
  *       driver drew before gpu_server came back (#970);
- *   [5] a call with no token is refused: text_sync with an empty one, which
- *       every routine's check passed before #204;
+ *   [5] a call with no token is refused: text_sync and device_open with an
+ *       empty one, which every routine's check passed before #204;
  *   [6] a line printed once is on the log's surface once (#1103): printed,
  *       given ONCE_MS to be drawn, text_sync answered, then the log's surface
  *       on the screen and the line that says so, a moment after which
@@ -389,19 +389,26 @@ main(int argc, char **argv)
 
 	/*
 	 * [5] #204.  ⚠️ Not the name of the refusal in the line that passes:
-	 * the harness takes its FAIL for a failure.
+	 * the harness takes its FAIL for a failure.  Two routines, as the
+	 * refusal is in two checks: text_sync's, which reads the resource from
+	 * the token, and device_open's, which names its device.
 	 */
 	{
-		char none = 0;
+		char		none = 0;
+		kern_return_t	ko;
 
 		kr = gpu_text_sync(gpu, &none, 0);
-		if (kr == KERN_PROTECTION_FAILURE) {
-			printf("gpu_test: [5] text_sync with no token: refused, "
-			       "0x%x, as asked (#204)\n", kr);
+		ko = gpu_device_open(gpu, &none, 0, GPU_TEXT_DEV);
+		if (kr == KERN_PROTECTION_FAILURE &&
+		    ko == KERN_PROTECTION_FAILURE) {
+			printf("gpu_test: [5] text_sync and device_open with no "
+			       "token: refused, 0x%x and 0x%x, as asked (#204)\n",
+			       kr, ko);
 			passed++;
 		} else
-			printf("gpu_test: [5] text_sync with no token: 0x%x, where "
-			       "the refusal 0x%x was asked -- WRONG\n", kr,
+			printf("gpu_test: [5] with no token, text_sync 0x%x and "
+			       "device_open 0x%x, where the refusal 0x%x was asked "
+			       "of both -- WRONG\n", kr, ko,
 			       KERN_PROTECTION_FAILURE);
 	}
 
