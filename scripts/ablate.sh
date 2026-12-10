@@ -36,6 +36,15 @@
 # A patch that needs none says why, `Premise: none -- WHY', and nothing is
 # read off a boot for it.
 #
+# A patch whose catch is a race one boot does not always reach says how many
+# boots the catch may take, with `Tries: N': each ask boots the ablated arm
+# until a boot is caught, N at most, and is caught if one was (#986).  A boot
+# that missed with tries still to come is a MISSED TRY, not a miss; an ask
+# none of whose tries was caught is NOT CAUGHT, or not askable when a try
+# could not be asked.  With the fixed arm every try is a pair, its fixed boot
+# judged as any.  The run takes the largest Tries: of its ablations, and
+# --boots counts asks.
+#
 # With --before REV, an ablated arm read NOT CAUGHT raises the question a
 # union's giro asks first: did the tree under test lose the catch, or was it
 # so before?  The run boots the ablated arm again over REV, the tree the one
@@ -55,7 +64,8 @@
 #   --before REV boot an ablated arm read NOT CAUGHT again over REV, and say
 #                whether the tree under test lost the catch or REV did not
 #                have it either
-#   --boots N    boots per accelerator and arm (default 1)
+#   --boots N    asks per accelerator and arm (default 1): a boot each, or up
+#                to a patch's Tries: (#986)
 #   --accel L    accelerators, comma-separated, of tcg and kvm (default tcg)
 #   --ab         alternate every ablated boot with a boot of the fixed tree:
 #                the widen patches, without the ablations
@@ -73,10 +83,11 @@
 #   RUN-ARGS     what run-x86_64.sh is given after the accelerator; the
 #                default is the patches' Run: line
 #
-# Exit status: 0 every ablated boot was caught and every fixed boot passed ·
-# 1 at least one was not · 2 a patch does not apply, or the command line is
-# wrong · 3 a tree did not build, the reference build's cache disagrees with
-# the preset (#1116), or the harness could not run a boot -- which says
+# Exit status: 0 every ablated ask was caught -- its boot, or one of its
+# tries -- and every fixed boot passed · 1 at least one was not · 2 a patch
+# does not apply, or the command line is wrong · 3 a tree did not build, the
+# reference build's cache disagrees with the preset (#1116), or the harness
+# could not run a boot -- which says
 # nothing about the test · 4 no boot was uncaught or failed, and a fixed
 # boot was without its premise, or a boot was not seen whole, the kernel's log
 # having lost bytes on the way to the wire (#1018): the ablation could not be
@@ -411,6 +422,23 @@ EXPECT=$(for p in "${PATCHES[@]}"; do
 done)
 [ -n "$EXPECT" ] || die 2 "no Expect: line in the ablation patches: nothing would say the test caught it"
 
+# #986: a race one boot does not always reach.  Tries: N on an ablation says
+# its catch is asked up to N times: each ask boots the ablated arm until a boot
+# is caught, N at most, and is caught if one was.  924-wake-after-the-lock was
+# caught in 4 of 6 boots on OMEGA, and a sweep, which boots each patch once,
+# could not ask it.  The most any ablation of the run asks for; 1 without the
+# line, an ask being one boot.
+TRIES=1
+for p in "${PATCHES[@]}"; do
+	[ "$(header "$p" Kind | head -n 1)" = ablation ] || continue
+	t=$(header "$p" Tries | head -n 1)
+	[ -n "$t" ] || continue
+	case "$t" in
+	*[!0-9]*|0)	die 2 "$(basename "$p")'s Tries: takes a number of boots, not '$t'" ;;
+	esac
+	[ "$t" -le "$TRIES" ] || TRIES=$t
+done
+
 # #1010: what each fixed boot must show for the ablated arm to be asked, from
 # every patch of the run, the bases too, each once.  A premise is read off a
 # fixed boot, so it brings the fixed arm in when --ab was not given.  A patch
@@ -498,7 +526,12 @@ if [ $PLAN = 1 ]; then
 	else
 		echo "ablate: plan: one arm, $SHORT with all ${#EXPANDED[@]} patch(es)"
 	fi
-	echo "ablate: plan: $BOOTS boot(s) per arm under each of ${ACCELS[*]}, $((BOOTS * ${#ACCELS[@]} * ${#ARMS[@]})) in all"
+	least=$((BOOTS * ${#ACCELS[@]} * ${#ARMS[@]}))
+	if [ "$TRIES" = 1 ]; then
+		echo "ablate: plan: $BOOTS boot(s) per arm under each of ${ACCELS[*]}, $least in all"
+	else
+		echo "ablate: plan: $BOOTS ask(s) per arm under each of ${ACCELS[*]}, each up to $TRIES tries until one is caught (Tries:), $least to $((least * TRIES)) in all"
+	fi
 	[ -z "$BEFORE" ] ||
 		echo "ablate: plan: an ablated boot read NOT CAUGHT is booted again over $BSHORT, under its accelerator, to say whether $SHORT lost the catch (--before)"
 	exit 0
@@ -671,6 +704,10 @@ names=$(for p in "${EXPANDED[@]}"; do basename "$p" .patch; done | paste -sd+)
 host=$(uname -n)
 
 caught=0 missed=0 passed=0 failed=0
+# #986: tries missed before a catch or an ask's end, and the try each caught
+# ask was caught at.
+missed_tries=0
+caught_at=()
 # #1010: fixed boots without their premise, and the ablated boots beside them
 # that were not caught: not asked, rather than uncaught.
 unpremised=0 unaskable=0
@@ -684,193 +721,227 @@ MISSED_ACCS=""
 # #951: the boots made so far, of all the run plans, for the line a stopped run
 # ends with.
 MADE=0
-TOTAL=$(( BOOTS * ${#ACCELS[@]} * ${#ARMS[@]} ))
+TOTAL=$(( BOOTS * ${#ACCELS[@]} * ${#ARMS[@]} * TRIES ))
+# #986: with tries, the most the run can make.
+TOTAL_SAID=$TOTAL
+[ "$TRIES" = 1 ] || TOTAL_SAID="at most $TOTAL"
 STOPPED_AT=""
 for i in $(seq 1 "$BOOTS"); do
 	for acc in "${ACCELS[@]}"; do
-		# #1010: what the fixed boot of this pair said of the premise.
-		pair_premise=""
-		for arm in "${ARMS[@]}"; do
-			# #951: asked to stop between two boots, it starts no other.
-			if [ -n "$STOP" ]; then
-				STOPPED_AT="before boot $((MADE + 1)) of $TOTAL"
-				break 3
-			fi
-			MADE=$((MADE + 1))
-			log="$RUNDIR/$arm-$acc-$i.log"
-			kvm=()
-			[ "$acc" = kvm ] && kvm=(--kvm)
-			# 🔴 EACH ARM BOOTS ITS OWN BUILD (#656).  run-x86_64.sh takes
-			# UROS_BUILD_DIR from the environment when it finds one there, and
-			# the caller's environment reaches both arms.  scripts/ci/job.sh
-			# exports it, so both arms would boot the one build it names: an
-			# A/B of a tree against itself, which no log would show, because a
-			# log does not say which tree it booted (#587).  So every boot is
-			# handed its arm's build here.
-			# #951: and each is a job waited for, so that a SIGTERM's
-			# trap runs during it and passes the signal on; its
-			# standard input named, which an asynchronous command
-			# would otherwise have from /dev/null.
-			set +e
-			started=$SECONDS
-			if [ ${#SCREEN[@]} -gt 0 ]; then
-				# #670: its own build again, read off its screen; the
-				# script's exit 2 is a run it could not make, as the
-				# harness's is.
-				log="$RUNDIR/$arm-$acc-$i.out"
-				mkdir -p "$RUNDIR/$arm-$acc-$i"
-				env --default-signal=INT,QUIT python3 "$RUNDIR/$arm/scripts/fbcons-readback.py" "${kvm[@]}" \
-					--build "$RUNDIR/$arm/uros/build-x86_64" \
-					--out "$RUNDIR/$arm-$acc-$i" "${SCREEN[@]}" \
-					> "$log" 2>&1 <&0 &
-			elif [ ${#SCRIPT[@]} -gt 0 ]; then
-				# #618: its own tree's script, with its own build;
-				# its exit 2 is a run it could not make.  A boot it
-				# makes through run-x86_64.sh with no log of its own
-				# writes the log beside this output, not over the
-				# default one, which every arm would share (#591).
-				log="$RUNDIR/$arm-$acc-$i.out"
-				UROS_BUILD_DIR="$RUNDIR/$arm/uros/build-x86_64" \
-				UROS_X86_64_LOG="$RUNDIR/$arm-$acc-$i.log" \
-					env --default-signal=INT,QUIT "$RUNDIR/$arm/${SCRIPT[0]}" "${kvm[@]}" "${SCRIPT[@]:1}" \
-					> "$log" 2>&1 <&0 &
+		# #986: an ask's tries -- one, for a patch without Tries: -- each a pair
+		# where the fixed arm is booted, until one is caught.
+		ask_caught=0 ask_unseen=0 ask_unaskable=0
+		for t in $(seq 1 "$TRIES"); do
+			# The boot's name in its files, its row and its lines: the ask,
+			# and the try where there are tries.
+			if [ "$TRIES" = 1 ]; then
+				b=$i bsaid="boot $i"
 			else
-				UROS_BUILD_DIR="$RUNDIR/$arm/uros/build-x86_64" UROS_X86_64_LOG=$log \
-					env --default-signal=INT,QUIT "$RUNDIR/$arm/scripts/run-x86_64.sh" "${kvm[@]}" "${RUN[@]}" \
-					> "$RUNDIR/$arm-$acc-$i.out" 2>&1 <&0 &
+				b="$i-t$t" bsaid="boot $i, try $t of $TRIES"
 			fi
-			CHILD=$!
-			[ -z "$STOP" ] || kill -TERM "$CHILD" 2>/dev/null
-			wait "$CHILD"
-			rc=$?
-			if [ -n "$STOP" ] && [ $rc -gt 128 ]; then
+			# #1010: what the fixed boot of this pair said of the premise.
+			pair_premise=""
+			for arm in "${ARMS[@]}"; do
+				# #951: asked to stop between two boots, it starts no other.
+				if [ -n "$STOP" ]; then
+					STOPPED_AT="before boot $((MADE + 1)) of $TOTAL_SAID"
+					break 4
+				fi
+				MADE=$((MADE + 1))
+				log="$RUNDIR/$arm-$acc-$b.log"
+				kvm=()
+				[ "$acc" = kvm ] && kvm=(--kvm)
+				# 🔴 EACH ARM BOOTS ITS OWN BUILD (#656).  run-x86_64.sh takes
+				# UROS_BUILD_DIR from the environment when it finds one there, and
+				# the caller's environment reaches both arms.  scripts/ci/job.sh
+				# exports it, so both arms would boot the one build it names: an
+				# A/B of a tree against itself, which no log would show, because a
+				# log does not say which tree it booted (#587).  So every boot is
+				# handed its arm's build here.
+				# #951: and each is a job waited for, so that a SIGTERM's
+				# trap runs during it and passes the signal on; its
+				# standard input named, which an asynchronous command
+				# would otherwise have from /dev/null.
+				set +e
+				started=$SECONDS
+				if [ ${#SCREEN[@]} -gt 0 ]; then
+					# #670: its own build again, read off its screen; the
+					# script's exit 2 is a run it could not make, as the
+					# harness's is.
+					log="$RUNDIR/$arm-$acc-$b.out"
+					mkdir -p "$RUNDIR/$arm-$acc-$b"
+					env --default-signal=INT,QUIT python3 "$RUNDIR/$arm/scripts/fbcons-readback.py" "${kvm[@]}" \
+						--build "$RUNDIR/$arm/uros/build-x86_64" \
+						--out "$RUNDIR/$arm-$acc-$b" "${SCREEN[@]}" \
+						> "$log" 2>&1 <&0 &
+				elif [ ${#SCRIPT[@]} -gt 0 ]; then
+					# #618: its own tree's script, with its own build;
+					# its exit 2 is a run it could not make.  A boot it
+					# makes through run-x86_64.sh with no log of its own
+					# writes the log beside this output, not over the
+					# default one, which every arm would share (#591).
+					log="$RUNDIR/$arm-$acc-$b.out"
+					UROS_BUILD_DIR="$RUNDIR/$arm/uros/build-x86_64" \
+					UROS_X86_64_LOG="$RUNDIR/$arm-$acc-$b.log" \
+						env --default-signal=INT,QUIT "$RUNDIR/$arm/${SCRIPT[0]}" "${kvm[@]}" "${SCRIPT[@]:1}" \
+						> "$log" 2>&1 <&0 &
+				else
+					UROS_BUILD_DIR="$RUNDIR/$arm/uros/build-x86_64" UROS_X86_64_LOG=$log \
+						env --default-signal=INT,QUIT "$RUNDIR/$arm/scripts/run-x86_64.sh" "${kvm[@]}" "${RUN[@]}" \
+						> "$RUNDIR/$arm-$acc-$b.out" 2>&1 <&0 &
+				fi
+				CHILD=$!
+				[ -z "$STOP" ] || kill -TERM "$CHILD" 2>/dev/null
 				wait "$CHILD"
 				rc=$?
-			fi
-			CHILD=""
-			set -e
-			# Stopped by the signal, the boot is said to be, and judged no
-			# further; one that ended by itself first is judged as any
-			# other, and the run stops before the next.
-			if [ -n "$STOP" ] && [ $rc -gt 128 ]; then
-				verdict=stopped
-			else
-				# Above 128 the boot's runner was killed by a signal: a
-				# run not made, like 2 and 3, and not a verdict on the
-				# tree (#661's review, seven rounds).
-				case $rc in
-				2|3|129|1[3-9][0-9]|2[0-5][0-9])
-					die 3 "$arm, $acc, boot $i: the harness could not run it (status $rc), see $RUNDIR/$arm-$acc-$i.out" ;;
-				esac
-				hit=0
-				# In UTF-8 wherever this runs: over ssh a machine can have
-				# no LANG at all, and in the C locale the . that a patch
-				# writes for an em dash is one byte of three.  And with the
-				# log's cut lines rejoined, as the harness reads it: a WRONG
-				# line another writer cut at byte 256 read NOT CAUGHT (#943).
-				# #1102: in the serial log and in what the run printed,
-				# as a premise is read.  A Run: boot's verdict -- "still
-				# waiting for:", "NOTHING ARRIVED for" -- is only in what
-				# run-x86_64.sh printed, and read in the log alone an
-				# Expect naming it was NOT CAUGHT whatever the tree did:
-				# 526-idle-restores could never be caught, and
-				# 970-lent-port-unchecked read 0 of 4.
-				for f in "$RUNDIR/$arm-$acc-$i.log" "$RUNDIR/$arm-$acc-$i.out"; do
-					[ -f "$f" ] || continue
-					"$REPO/scripts/ablate-match.sh" "$f" "$RUNDIR/expect" && { hit=1; break; }
-				done
-				lacks=""
-				# #1018: whether the boot was seen whole.  run-x86_64.sh
-				# says NOT SEEN WHOLE of a boot that would have passed and
-				# lost bytes of the kernel's log, and exits 4; beside a
-				# failure it names the losses; the merge test puts them in
-				# its verdict line's note.  An Expect absent from such a
-				# boot may have been among the bytes lost.  Read at the
-				# start of their lines, in the shape each writes them: a
-				# script's own output may quote the words, as
-				# harness-lifecycle-check.sh's klogloss does of its --judge,
-				# and a fixed boot of 1018-loss-not-named read NOT SEEN
-				# WHOLE for that.
-				seen=whole
-				grep -aqE -e '^  NOT SEEN WHOLE: reached the end' \
-					-e "^          the kernel.s log lost bytes on the way to the wire" \
-					-e "^merge-test: entry .*the kernel.s log lost [0-9]+ bytes" \
-					"$RUNDIR/$arm-$acc-$i.out" && seen=part
-				if [ "$arm" = ablated ]; then
-					if [ $hit = 1 ]; then
-						verdict=CAUGHT
-						caught=$((caught + 1))
-					elif [ $seen = part ]; then
-						verdict="NOT SEEN WHOLE"
-						unseen_ablated=$((unseen_ablated + 1))
-					elif [ "$pair_premise" = missing ]; then
-						verdict="NOT ASKABLE"
-						unaskable=$((unaskable + 1))
-					else
-						verdict="NOT CAUGHT"
-						missed=$((missed + 1))
-						case ",$MISSED_ACCS," in
-						*",$acc,"*) ;;
-						*) MISSED_ACCS=${MISSED_ACCS:+$MISSED_ACCS,}$acc ;;
-						esac
-					fi
+				if [ -n "$STOP" ] && [ $rc -gt 128 ]; then
+					wait "$CHILD"
+					rc=$?
+				fi
+				CHILD=""
+				set -e
+				# Stopped by the signal, the boot is said to be, and judged no
+				# further; one that ended by itself first is judged as any
+				# other, and the run stops before the next.
+				if [ -n "$STOP" ] && [ $rc -gt 128 ]; then
+					verdict=stopped
 				else
-					# #1010: the premise before the harness's
-					# status.  A harness that asks for what a widen
-					# holds open fails the boot where the widen did
-					# not open it: in the rotation's first batch a
-					# fixed boot of 762-refusal-unsaid read FAILED,
-					# its flood having never overrun the ring.  A
-					# fixed boot whose Expect matched says the test
-					# took the fixed tree for the defect, and fails
-					# whatever its premise.
-					[ $hit = 1 ] ||
-						lacks=$(premise_missing "$RUNDIR/$arm-$acc-$i.log" "$RUNDIR/$arm-$acc-$i.out")
-					if [ -n "$lacks" ]; then
-						verdict="NO PREMISE"
-						unpremised=$((unpremised + 1))
-						pair_premise=missing
-					# #1018: a boot that would have passed, its kernel
-					# log not seen whole -- the harness's 4, or the merge
-					# test's 0 with the words in its note.  A failure
-					# beside a loss stays a failure, as the harness says.
-					elif [ $hit = 0 ] && { [ $rc = 0 ] || [ $rc = 4 ]; } &&
-					     grep -aqE -e '^  NOT SEEN WHOLE: reached the end' \
-						-e '^merge-test: entry .* -- as it should be .*NOT SEEN WHOLE: ' \
-						"$RUNDIR/$arm-$acc-$i.out"; then
-						verdict="NOT SEEN WHOLE"
-						unseen_fixed=$((unseen_fixed + 1))
-						pair_premise=shown
-					elif [ $rc = 0 ] && [ $hit = 0 ]; then
-						verdict=PASSED
-						passed=$((passed + 1))
-						pair_premise=shown
+					# Above 128 the boot's runner was killed by a signal: a
+					# run not made, like 2 and 3, and not a verdict on the
+					# tree (#661's review, seven rounds).
+					case $rc in
+					2|3|129|1[3-9][0-9]|2[0-5][0-9])
+						die 3 "$arm, $acc, $bsaid: the harness could not run it (status $rc), see $RUNDIR/$arm-$acc-$b.out" ;;
+					esac
+					hit=0
+					# In UTF-8 wherever this runs: over ssh a machine can have
+					# no LANG at all, and in the C locale the . that a patch
+					# writes for an em dash is one byte of three.  And with the
+					# log's cut lines rejoined, as the harness reads it: a WRONG
+					# line another writer cut at byte 256 read NOT CAUGHT (#943).
+					# #1102: in the serial log and in what the run printed,
+					# as a premise is read.  A Run: boot's verdict -- "still
+					# waiting for:", "NOTHING ARRIVED for" -- is only in what
+					# run-x86_64.sh printed, and read in the log alone an
+					# Expect naming it was NOT CAUGHT whatever the tree did:
+					# 526-idle-restores could never be caught, and
+					# 970-lent-port-unchecked read 0 of 4.
+					for f in "$RUNDIR/$arm-$acc-$b.log" "$RUNDIR/$arm-$acc-$b.out"; do
+						[ -f "$f" ] || continue
+						"$REPO/scripts/ablate-match.sh" "$f" "$RUNDIR/expect" && { hit=1; break; }
+					done
+					lacks=""
+					# #1018: whether the boot was seen whole.  run-x86_64.sh
+					# says NOT SEEN WHOLE of a boot that would have passed and
+					# lost bytes of the kernel's log, and exits 4; beside a
+					# failure it names the losses; the merge test puts them in
+					# its verdict line's note.  An Expect absent from such a
+					# boot may have been among the bytes lost.  Read at the
+					# start of their lines, in the shape each writes them: a
+					# script's own output may quote the words, as
+					# harness-lifecycle-check.sh's klogloss does of its --judge,
+					# and a fixed boot of 1018-loss-not-named read NOT SEEN
+					# WHOLE for that.
+					seen=whole
+					grep -aqE -e '^  NOT SEEN WHOLE: reached the end' \
+						-e "^          the kernel.s log lost bytes on the way to the wire" \
+						-e "^merge-test: entry .*the kernel.s log lost [0-9]+ bytes" \
+						"$RUNDIR/$arm-$acc-$b.out" && seen=part
+					if [ "$arm" = ablated ]; then
+						if [ $hit = 1 ]; then
+							verdict=CAUGHT
+							ask_caught=1
+						elif [ $seen = part ]; then
+							verdict="NOT SEEN WHOLE"
+							ask_unseen=$((ask_unseen + 1))
+						elif [ "$pair_premise" = missing ]; then
+							verdict="NOT ASKABLE"
+							ask_unaskable=$((ask_unaskable + 1))
+						# #986: a miss with tries still to come, or after a
+						# try that could not be asked, is a try missed; the
+						# ask's own miss is its last try's, every try asked.
+						elif [ "$t" -lt "$TRIES" ] || [ $((ask_unseen + ask_unaskable)) -gt 0 ]; then
+							verdict="MISSED TRY"
+							missed_tries=$((missed_tries + 1))
+						else
+							verdict="NOT CAUGHT"
+						fi
 					else
-						verdict=FAILED
-						failed=$((failed + 1))
+						# #1010: the premise before the harness's
+						# status.  A harness that asks for what a widen
+						# holds open fails the boot where the widen did
+						# not open it: in the rotation's first batch a
+						# fixed boot of 762-refusal-unsaid read FAILED,
+						# its flood having never overrun the ring.  A
+						# fixed boot whose Expect matched says the test
+						# took the fixed tree for the defect, and fails
+						# whatever its premise.
+						[ $hit = 1 ] ||
+							lacks=$(premise_missing "$RUNDIR/$arm-$acc-$b.log" "$RUNDIR/$arm-$acc-$b.out")
+						if [ -n "$lacks" ]; then
+							verdict="NO PREMISE"
+							unpremised=$((unpremised + 1))
+							pair_premise=missing
+						# #1018: a boot that would have passed, its kernel
+						# log not seen whole -- the harness's 4, or the merge
+						# test's 0 with the words in its note.  A failure
+						# beside a loss stays a failure, as the harness says.
+						elif [ $hit = 0 ] && { [ $rc = 0 ] || [ $rc = 4 ]; } &&
+						     grep -aqE -e '^  NOT SEEN WHOLE: reached the end' \
+							-e '^merge-test: entry .* -- as it should be .*NOT SEEN WHOLE: ' \
+							"$RUNDIR/$arm-$acc-$b.out"; then
+							verdict="NOT SEEN WHOLE"
+							unseen_fixed=$((unseen_fixed + 1))
+							pair_premise=shown
+						elif [ $rc = 0 ] && [ $hit = 0 ]; then
+							verdict=PASSED
+							passed=$((passed + 1))
+							pair_premise=shown
+						else
+							verdict=FAILED
+							failed=$((failed + 1))
+						fi
 					fi
 				fi
-			fi
-			clock=$(sed -n 's/.*clock in run: median \([0-9]*\)MHz.*/\1/p' "$log" | head -n 1)
-			power=$(sed -n 's/.*host start:.* power=\([^ ]*\).*/\1/p' "$log" | head -n 1)
-			runcol="${RUN[*]}"
-			[ ${#SCREEN[@]} -gt 0 ] && runcol="fbcons-readback.py ${SCREEN[*]}"
-			[ ${#SCRIPT[@]} -gt 0 ] && runcol="${SCRIPT[*]}"
-			# No comma inside a field: scripts/ci/job.sh and
-			# pull-results.sh split a row on every comma, quotes or
-			# not, and "-smp 1,sockets=2,..." or "-cpu max,hypervisor=off"
-			# made a row of more columns, refused (#659).  The merge
-			# test writes its topology the same way, with ';'.
-			runcol=${runcol//,/;}
-			echo "$(date +%F,%T),$host,$SHORT,$names,$arm,$i,$acc,\"$runcol\",$clock,$power,$rc,$verdict,$log" >> "$CSV"
-			if [ "$verdict" = stopped ]; then
-				echo "ablate: $arm, $acc, boot $i: stopped (SIG$STOP $((SECONDS - started)) s into the boot, harness status $rc)"
-				STOPPED_AT="at boot $MADE of $TOTAL, $arm, $acc, boot $i"
-				break 3
-			fi
-			echo "ablate: $arm, $acc, boot $i: $verdict (harness status $rc, ${clock:-?} MHz, power ${power:-?})"
-			[ -z "$lacks" ] || echo "ablate:   no line of it matches the premise: $lacks"
+				clock=$(sed -n 's/.*clock in run: median \([0-9]*\)MHz.*/\1/p' "$log" | head -n 1)
+				power=$(sed -n 's/.*host start:.* power=\([^ ]*\).*/\1/p' "$log" | head -n 1)
+				runcol="${RUN[*]}"
+				[ ${#SCREEN[@]} -gt 0 ] && runcol="fbcons-readback.py ${SCREEN[*]}"
+				[ ${#SCRIPT[@]} -gt 0 ] && runcol="${SCRIPT[*]}"
+				# No comma inside a field: scripts/ci/job.sh and
+				# pull-results.sh split a row on every comma, quotes or
+				# not, and "-smp 1,sockets=2,..." or "-cpu max,hypervisor=off"
+				# made a row of more columns, refused (#659).  The merge
+				# test writes its topology the same way, with ';'.
+				runcol=${runcol//,/;}
+				echo "$(date +%F,%T),$host,$SHORT,$names,$arm,$b,$acc,\"$runcol\",$clock,$power,$rc,$verdict,$log" >> "$CSV"
+				if [ "$verdict" = stopped ]; then
+					echo "ablate: $arm, $acc, $bsaid: stopped (SIG$STOP $((SECONDS - started)) s into the boot, harness status $rc)"
+					STOPPED_AT="at boot $MADE of $TOTAL_SAID, $arm, $acc, $bsaid"
+					break 4
+				fi
+				echo "ablate: $arm, $acc, $bsaid: $verdict (harness status $rc, ${clock:-?} MHz, power ${power:-?})"
+				[ -z "$lacks" ] || echo "ablate:   no line of it matches the premise: $lacks"
+			done
+			[ $ask_caught = 0 ] || break
 		done
+		# #986: the ask, from its tries: caught if one was; not askable, or
+		# not seen whole, if none was and a try could not be asked; missed
+		# only if every try was asked and missed.
+		if [ $ask_caught = 1 ]; then
+			caught=$((caught + 1))
+			caught_at+=("$t")
+		elif [ $ask_unaskable -gt 0 ]; then
+			unaskable=$((unaskable + 1))
+		elif [ $ask_unseen -gt 0 ]; then
+			unseen_ablated=$((unseen_ablated + 1))
+		else
+			missed=$((missed + 1))
+			case ",$MISSED_ACCS," in
+			*",$acc,"*) ;;
+			*) MISSED_ACCS=${MISSED_ACCS:+$MISSED_ACCS,}$acc ;;
+			esac
+		fi
 	done
 done
 
@@ -878,8 +949,17 @@ done
 # said, as a whole run does.
 [ -z "$STOP" ] || echo "ablate: stopped by SIG$STOP ${STOPPED_AT:-after its last boot, $MADE of $TOTAL}"
 echo "ablate: ablated tree caught $caught of $((caught + missed))"
-[ $unaskable = 0 ] || echo "ablate: $unaskable ablated boot(s) not askable, not caught beside a fixed boot without its premise (#1010)"
-[ $unseen_ablated = 0 ] || echo "ablate: $unseen_ablated ablated boot(s) not seen whole, neither caught nor missed: the kernel's log lost bytes on the way to the wire, and the Expect may have been among them (#1018)"
+# #986: where there are tries, the counts are of asks, and the try each caught
+# ask was caught at is said, with the tries missed on the way.
+asks="boot(s)"
+if [ "$TRIES" != 1 ]; then
+	asks="ask(s)"
+	at=""
+	[ ${#caught_at[@]} = 0 ] || at="caught at try $(printf '%s\n' "${caught_at[@]}" | paste -sd, - | sed 's/,/, /g'); "
+	echo "ablate: each ask up to $TRIES tries until one is caught (Tries:): $at$missed_tries missed tr$([ "$missed_tries" = 1 ] && echo y || echo ies)"
+fi
+[ $unaskable = 0 ] || echo "ablate: $unaskable ablated $asks not askable, not caught beside a fixed boot without its premise (#1010)"
+[ $unseen_ablated = 0 ] || echo "ablate: $unseen_ablated ablated $asks not seen whole, neither caught nor missed: the kernel's log lost bytes on the way to the wire, and the Expect may have been among them (#1018)"
 [ $AB = 1 ] && echo "ablate: fixed tree passed $passed of $((passed + failed + unpremised))"
 [ $unseen_fixed = 0 ] || echo "ablate: $unseen_fixed fixed boot(s) not seen whole, neither passed nor failed: the kernel's log lost bytes on the way to the wire (#1018)"
 [ $unpremised = 0 ] || echo "ablate: the premise was missing in $unpremised of $((passed + failed + unpremised)) fixed boot(s): the ablation could not be asked there (#1010)"
