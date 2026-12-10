@@ -77,7 +77,7 @@ wait_for(const char *name)
  * #204: `handle' MACH_PORT_NULL times query_stats with the token, any other
  * times handle_query_stats on that handle.
  */
-static void
+static int
 bench_query_stats(mach_port_t gpu_port, struct uros_cap *cap,
 		  mach_port_t handle, int iters)
 {
@@ -97,7 +97,7 @@ bench_query_stats(mach_port_t gpu_port, struct uros_cap *cap,
 	if (host_get_clock_service(mach_host_self(), REALTIME_CLOCK, &clk)
 	    != KERN_SUCCESS) {
 		printf("gpustat: bench NOT ASKED -- no clock to time it with\n");
-		return;
+		return 0;
 	}
 	for (i = 0; i < 100 + iters; i++) {
 		if (i == 100)
@@ -112,7 +112,7 @@ bench_query_stats(mach_port_t gpu_port, struct uros_cap *cap,
 		if (kr != KERN_SUCCESS) {
 			printf("gpustat: bench WRONG -- call %d of %d failed "
 			       "(kr=%d)\n", i, 100 + iters, (int)kr);
-			return;
+			return 1;
 		}
 	}
 	clock_get_time(clk, &t1);
@@ -124,43 +124,23 @@ bench_query_stats(mach_port_t gpu_port, struct uros_cap *cap,
 	       handle == MACH_PORT_NULL ? "gpu_query_stats round trip (#744)"
 					: "on a handle, the same (#204)",
 	       per / 1000, (per % 1000) / 10, iters, ns / 1000);
+	return 0;
 }
 
-int
-main(int argc, char **argv)
+/*
+ * The read, and with `bench_iters' the bench: 0 when it said what it was
+ * asked, 1 when a call failed (#204: said WRONG at the end in bench mode).
+ */
+static int
+stat_and_bench(int bench_iters)
 {
-	mach_port_t host_port, device_port, security_port;
-	mach_port_t root_ledger_wired, root_ledger_paged;
 	mach_port_t gpu_port;
 	struct uros_cap cap;
 	char blob[GPU_STATS_BLOB_MAX];
 	mach_msg_type_number_t blob_len = (mach_msg_type_number_t)sizeof(blob);
 	struct gpu_stats stats;
 	kern_return_t kr;
-
-	int bench_iters = 0;
-
-	/* `gpustat bench N' (#744); anything else is the one-shot read. */
-	if (argc >= 3 && argv != 0 && strcmp(argv[1], "bench") == 0) {
-		const char *p;
-
-		for (p = argv[2]; *p >= '0' && *p <= '9'; p++)
-			bench_iters = bench_iters * 10 + (*p - '0');
-	}
-
-	kr = bootstrap_ports(bootstrap_port,
-			     &host_port, &device_port,
-			     &root_ledger_wired, &root_ledger_paged,
-			     &security_port);
-	if (kr != KERN_SUCCESS)
-		return 1;
-
-	printf_init(device_port);
-	/*
-	 * 🔴 AND GIVEN BACK (#511).  Bus authority, wanted to open a console.
-	 * See the note above printf_init() in libmach/printf.c.
-	 */
-	(void) mach_port_deallocate(mach_task_self(), device_port);
+	int rc = 0;
 
 	/* Wait until both cap_server and gpu_server are registered.
 	 * bootstrap.conf launch ordering doesn't guarantee we run last,
@@ -205,17 +185,67 @@ main(int argc, char **argv)
 	if (bench_iters > 0) {
 		mach_port_t handle = MACH_PORT_NULL;
 
-		bench_query_stats(gpu_port, &cap, MACH_PORT_NULL, bench_iters);
+		rc |= bench_query_stats(gpu_port, &cap, MACH_PORT_NULL,
+					bench_iters);
 		kr = gpu_handle_open(gpu_port, (char *)&cap,
 				     (mach_msg_type_number_t)sizeof(cap),
 				     GPU_RES_DEVICE(GPU_TEXT_DEV),
 				     GPU_CAP_DEV_ADMIN, &handle);
 		if (kr == KERN_SUCCESS)
-			bench_query_stats(gpu_port, &cap, handle, bench_iters);
-		else
-			printf("gpustat: bench on a handle NOT ASKED -- "
-			       "handle_open refused it (kr=%d)\n", (int)kr);
+			rc |= bench_query_stats(gpu_port, &cap, handle,
+						bench_iters);
+		else {
+			printf("gpustat: bench on a handle WRONG -- handle_open "
+			       "refused the token query_stats took (kr=%d)\n",
+			       (int)kr);
+			rc = 1;
+		}
 	}
 
-	return 0;
+	return rc;
+}
+
+int
+main(int argc, char **argv)
+{
+	mach_port_t host_port, device_port, security_port;
+	mach_port_t root_ledger_wired, root_ledger_paged;
+	kern_return_t kr;
+	int rc;
+
+	int bench_iters = 0;
+
+	/* `gpustat bench N' (#744); anything else is the one-shot read. */
+	if (argc >= 3 && argv != 0 && strcmp(argv[1], "bench") == 0) {
+		const char *p;
+
+		for (p = argv[2]; *p >= '0' && *p <= '9'; p++)
+			bench_iters = bench_iters * 10 + (*p - '0');
+	}
+
+	kr = bootstrap_ports(bootstrap_port,
+			     &host_port, &device_port,
+			     &root_ledger_wired, &root_ledger_paged,
+			     &security_port);
+	if (kr != KERN_SUCCESS)
+		return 1;
+
+	printf_init(device_port);
+	/*
+	 * 🔴 AND GIVEN BACK (#511).  Bus authority, wanted to open a console.
+	 * See the note above printf_init() in libmach/printf.c.
+	 */
+	(void) mach_port_deallocate(mach_task_self(), device_port);
+
+	if (bench_iters > 0)
+		printf("gpustat: started, a bench of %d round trips\n",
+		       bench_iters);
+	rc = stat_and_bench(bench_iters);
+	/*
+	 * #204: in bench mode the line that ends a boot that runs it last --
+	 * entry 77's gpubench.conf -- which run-x86_64.sh waits for.
+	 */
+	if (bench_iters > 0)
+		printf("gpustat: ended%s\n", rc != 0 ? " -- WRONG" : "");
+	return rc;
 }
