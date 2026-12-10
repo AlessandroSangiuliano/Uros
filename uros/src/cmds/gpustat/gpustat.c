@@ -23,6 +23,9 @@
  * (gpu_core_cap_check), so this is what one gpu RPC costs with that check in
  * it -- measured against a gpu_server that checks nothing, and one that reads
  * the revocation epoch instead, it says what share of an RPC the check is.
+ * #204: and then N round trips of handle_query_stats, on a handle opened once
+ * with the same token: the epoch read at each, and the token asked again only
+ * when it moved -- the two lines of one boot, one binary.
  */
 
 #include <stdio.h>
@@ -37,7 +40,7 @@
 #include <mach/clock.h>			/* #744: bench mode's timer */
 #include <mach/clock_types.h>
 
-#include <gpu/gpu_types.h>		/* GPU_CAP_RESOURCE_TYPE / GPU_CAP_DEV_ADMIN */
+#include <gpu/gpu_types.h>		/* GPU_RES_DEVICE / GPU_CAP_DEV_ADMIN */
 #include <servers/netname.h>
 #include <libcap.h>
 
@@ -70,8 +73,13 @@ wait_for(const char *name)
  * ipc_bench times its suites.  A call that fails ends it with WRONG and no
  * number: a timing of refusals would be a timing of something else.
  */
+/*
+ * #204: `handle' MACH_PORT_NULL times query_stats with the token, any other
+ * times handle_query_stats on that handle.
+ */
 static void
-bench_query_stats(mach_port_t gpu_port, struct uros_cap *cap, int iters)
+bench_query_stats(mach_port_t gpu_port, struct uros_cap *cap,
+		  mach_port_t handle, int iters)
 {
 	char			blob[GPU_STATS_BLOB_MAX];
 	mach_msg_type_number_t	blob_len;
@@ -95,9 +103,12 @@ bench_query_stats(mach_port_t gpu_port, struct uros_cap *cap, int iters)
 		if (i == 100)
 			clock_get_time(clk, &t0);
 		blob_len = (mach_msg_type_number_t)sizeof(blob);
-		kr = gpu_query_stats(gpu_port,
-				     (char *)cap, (mach_msg_type_number_t)sizeof(*cap),
-				     blob, &blob_len);
+		if (handle == MACH_PORT_NULL)
+			kr = gpu_query_stats(gpu_port, (char *)cap,
+					     (mach_msg_type_number_t)sizeof(*cap),
+					     blob, &blob_len);
+		else
+			kr = gpu_handle_query_stats(handle, blob, &blob_len);
 		if (kr != KERN_SUCCESS) {
 			printf("gpustat: bench WRONG -- call %d of %d failed "
 			       "(kr=%d)\n", i, 100 + iters, (int)kr);
@@ -110,8 +121,9 @@ bench_query_stats(mach_port_t gpu_port, struct uros_cap *cap, int iters)
 	     + (unsigned long long)(long long)(t1.tv_nsec - t0.tv_nsec);
 	per = ns / (unsigned long long)iters;
 	printf("  %-34s %5llu.%02llu us/op  (%d iters, %llu us total)\n",
-	       "gpu_query_stats round trip (#744)", per / 1000,
-	       (per % 1000) / 10, iters, ns / 1000);
+	       handle == MACH_PORT_NULL ? "gpu_query_stats round trip (#744)"
+					: "on a handle, the same (#204)",
+	       per / 1000, (per % 1000) / 10, iters, ns / 1000);
 }
 
 int
@@ -156,8 +168,9 @@ main(int argc, char **argv)
 	(void)wait_for("cap_server");
 	gpu_port = wait_for("gpu");
 
-	kr = cap_request(GPU_CAP_RESOURCE_TYPE,
-			 /*resource_id*/ 0,
+	/* #204: administering device 1, which its manifest grants. */
+	kr = cap_request(RESOURCE_GPU,
+			 GPU_RES_DEVICE(GPU_TEXT_DEV),
 			 GPU_CAP_DEV_ADMIN,
 			 /*lifetime_ms*/ 0,
 			 &cap);
@@ -189,8 +202,20 @@ main(int argc, char **argv)
 	       (unsigned long long)stats.text_render_drops,
 	       (unsigned long long)stats.scroll_count);
 
-	if (bench_iters > 0)
-		bench_query_stats(gpu_port, &cap, bench_iters);
+	if (bench_iters > 0) {
+		mach_port_t handle = MACH_PORT_NULL;
+
+		bench_query_stats(gpu_port, &cap, MACH_PORT_NULL, bench_iters);
+		kr = gpu_handle_open(gpu_port, (char *)&cap,
+				     (mach_msg_type_number_t)sizeof(cap),
+				     GPU_RES_DEVICE(GPU_TEXT_DEV),
+				     GPU_CAP_DEV_ADMIN, &handle);
+		if (kr == KERN_SUCCESS)
+			bench_query_stats(gpu_port, &cap, handle, bench_iters);
+		else
+			printf("gpustat: bench on a handle NOT ASKED -- "
+			       "handle_open refused it (kr=%d)\n", (int)kr);
+	}
 
 	return 0;
 }

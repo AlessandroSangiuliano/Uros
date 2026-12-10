@@ -1,0 +1,9 @@
+# Copyright (c) 2026 Alessandro Sangiuliano (Slex) <alex22_7@hotmail.com>
+# SPDX-License-Identifier: MIT
+#
+# gpustat (#204): gpu_server's counters, which an administrator of its device
+# reads -- RESOURCE_GPU (14), device 1, GPU_RES_DEVICE(1) in
+# <gpu/gpu_types.h>, GPU_CAP_DEV_ADMIN (0x2).  It was issued a capability for
+# them with no manifest, as anyone was.
+name gpustat
+required 14 0x0101000000000000 0x2

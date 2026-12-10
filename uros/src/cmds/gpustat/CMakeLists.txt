@@ -78,3 +78,22 @@ set_target_properties(gpustat_bin PROPERTIES
   OUTPUT_NAME "gpustat"
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/export/${EXPORT_PLATFORM}/${UROS_TARGET_ARCH}/user/sbin"
 )
+
+# #204: the manifest, gpustat.cmf: gpu_server's counters are an
+# administrator's, and a capability for them is one a manifest grants.
+set(GPUSTAT_MANIFEST_OUT
+  "${CMAKE_BINARY_DIR}/export/${EXPORT_PLATFORM}/${UROS_TARGET_ARCH}/user/manifests/gpustat.cmf")
+
+add_custom_command(
+  OUTPUT ${GPUSTAT_MANIFEST_OUT}
+  COMMAND ${CMAKE_COMMAND} -E make_directory
+          "${CMAKE_BINARY_DIR}/export/${EXPORT_PLATFORM}/${UROS_TARGET_ARCH}/user/manifests"
+  COMMAND $<TARGET_FILE:mkmanifest> -o ${GPUSTAT_MANIFEST_OUT}
+          ${CMAKE_CURRENT_SOURCE_DIR}/gpustat.manifest
+  DEPENDS mkmanifest ${CMAKE_CURRENT_SOURCE_DIR}/gpustat.manifest
+  COMMENT "mkmanifest: gpustat.manifest -> gpustat.cmf"
+  VERBATIM
+)
+
+add_custom_target(gpustat_manifest ALL DEPENDS ${GPUSTAT_MANIFEST_OUT})
+add_dependencies(gpustat_bin gpustat_manifest)
