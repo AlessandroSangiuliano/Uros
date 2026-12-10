@@ -34,3 +34,11 @@ name bootstrap
 # run-qemu.sh --virtio-first (#592).  A manifest that named one of them would
 # be a policy about which disk the machine happened to boot from.
 required 4 any 0x3
+# RESOURCE_GPU (14), the log's surface -- surface 0 of the text plane,
+# GPU_RES_SURFACE(1, 0, 0) in <gpu/gpu_types.h> -- GPU_CAP_SURFACE_WRITE
+# (0x400), #204.
+#
+# bootstrap's drain draws the kernel's log ring there (log_forwarder.c), and
+# on i386 its own lines go there by the mirror.  The VTs and the display are
+# not its to touch: it writes no shell's terminal and switches no screen.
+required 14 0x0301000000000000 0x400

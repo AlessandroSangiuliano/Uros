@@ -16,3 +16,14 @@ name char_server
 
 # RESOURCE_REVOKE_NOTICES (11), any, CAP_OP_REVOKE_SUBSCRIBE (0x1).
 required 11 any 0x1
+#
+# RESOURCE_GPU (14), #204: the VTs its console draws the shells on --
+# surfaces 1 to 3 of the text plane, GPU_RES_SURFACE(1, 0, n) in
+# <gpu/gpu_types.h> -- with GPU_CAP_SURFACE_WRITE (0x400), and their display,
+# GPU_RES_DISPLAY(1, 0), with GPU_CAP_DISPLAY_SCANOUT (0x4): Ctrl+Alt+Fn shows
+# a VT and Shift+PgUp scrolls it (modules/console.c).  Not the log's surface,
+# 0: the kernel's log is bootstrap's to draw.
+required 14 0x0301000000000001 0x400
+required 14 0x0301000000000002 0x400
+required 14 0x0301000000000003 0x400
+required 14 0x0201000000000000 0x4
