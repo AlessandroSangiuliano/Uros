@@ -808,12 +808,12 @@ provision_cap_port_for_child(task_port_t child_task,
 		else if (cap_server_sp->flags & SERVER_DIED_F)
 			printf("%s: %s: cap_server exited before it checked in "
 			       "its name — this task ships a manifest and will "
-			       "run WITHOUT one, so every capability it asks "
+			       "run without one, so every capability it asks "
 			       "for is refused\n",
 			       program_name, symtab_name);
 		else
 			printf("%s: %s: cap_provision_task failed (%d) — it "
-			       "ships a manifest and will run WITHOUT one, so "
+			       "ships a manifest and will run without one, so "
 			       "every capability it asks for is refused\n",
 			       program_name, symtab_name, kr);
 		BOOTSTRAP_IO_UNLOCK();

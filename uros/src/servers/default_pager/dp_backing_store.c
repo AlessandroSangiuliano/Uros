@@ -153,8 +153,8 @@ bs_no_paging_space(
 	static char	here[] = "bs_no_paging_space";
 
 	if (out_of_memory)
-		dprintf(("*** OUT OF MEMORY ***\n"));
-	Panic("*** NOT ENOUGH PAGING SPACE ***");
+		dprintf(("*** out of memory ***\n"));
+	Panic("*** not enough paging space ***");
 }
 
 void bs_more_space(int);	/* forward */
@@ -188,7 +188,7 @@ bs_more_space(
 		if (verbose && user_warned) {
 			printf("%s%s - still short of %d clusters.\n",
 			       my_name,
-			       "WARNING: paging space over-committed",
+			       "warning: paging space over-committed",
 			       clusters_committed - clusters_available);
 			clusters_committed_peak -= nclusters;
 		}
@@ -209,7 +209,7 @@ bs_commit(
 			user_warned = TRUE;
 			printf("%s%s - short of %d clusters.\n",
 			       my_name,
-			       "WARNING: paging space over-committed",
+			       "warning: paging space over-committed",
 			       clusters_committed - clusters_available);
 		}
 		if (clusters_committed > clusters_committed_peak) {

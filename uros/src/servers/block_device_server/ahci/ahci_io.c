@@ -458,7 +458,7 @@ ahci_submit_phys(struct ahci_state *st, int port_idx,
 			printf("ahci: phys command failed  IS=0x%08X%s  "
 			       "TFD=0x%08X SERR=0x%08X  prdtl=%u prdbc=%u "
 			       "wanted=%u\n",
-			       is, (is & PORT_IS_OFS) ? " (OVERFLOW)" : "",
+			       is, (is & PORT_IS_OFS) ? " (overflow)" : "",
 			       port_read(st, port, PORT_TFD),
 			       port_read(st, port, PORT_SERR),
 			       (unsigned)hdr[0].prdtl,

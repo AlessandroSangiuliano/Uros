@@ -1895,11 +1895,11 @@ proc_S_shutdown(
     switch (mode) {
     case PROC_SHUTDOWN_HALT:
         options = HOST_REBOOT_HALT;
-        printf("proc: shutdown — HALT (draining first)\n");
+        printf("proc: shutdown — halt (draining first)\n");
         break;
     case PROC_SHUTDOWN_REBOOT:
         options = 0;
-        printf("proc: shutdown — REBOOT (draining first)\n");
+        printf("proc: shutdown — reboot (draining first)\n");
         break;
     default:
         *result = PROC_ERR_INVAL;

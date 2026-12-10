@@ -253,7 +253,7 @@ hal_report_probe(mach_port_t hal_port,
 	 */
 
 	if (!hal_driver_reg_known(driver_port)) {
-		printf("hal: probe report for %u:%u.%u REFUSED — port 0x%x is "
+		printf("hal: probe report for %u:%u.%u refused — port 0x%x is "
 		       "not a registered driver\n", bus, slot, func,
 		       (unsigned int)driver_port);
 		return KERN_NO_ACCESS;
@@ -261,7 +261,7 @@ hal_report_probe(mach_port_t hal_port,
 
 	d = hal_registry_get(bus, slot, func);
 	if (d == NULL) {
-		printf("hal: probe report for %u:%u.%u REFUSED — no such "
+		printf("hal: probe report for %u:%u.%u refused — no such "
 		       "device in the registry\n", bus, slot, func);
 		return KERN_INVALID_ARGUMENT;
 	}
@@ -276,7 +276,7 @@ hal_report_probe(mach_port_t hal_port,
 					&by_other) != KERN_SUCCESS
 		    || by_other == 0) {
 			printf("hal: %u:%u.%u reported BOUND and the kernel "
-			       "does not have it claimed BY THAT DRIVER — not "
+			       "does not have it claimed by that driver — not "
 			       "recorded\n", bus, slot, func);
 			return KERN_FAILURE;
 		}

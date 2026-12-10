@@ -473,7 +473,7 @@ notify_selftest_said(mach_port_t notify, int kind, const char *step,
 	selftest_owe(notify, kind, 0);
     BOOTSTRAP_IO_LOCK();
     printf("%s: the %s notification could not be made on %s: %s (0x%x) "
-	   "(#995)\n", program_name, step, notify_port_said(notify),
+	   "-- WRONG (#995)\n", program_name, step, notify_port_said(notify),
 	   mach_error_string(kr), kr);
     BOOTSTRAP_IO_UNLOCK();
 }

@@ -81,6 +81,11 @@ hello_sigusr1(int s)
  * make-disk-image.sh — kept separate from /hello.txt (which disk_bench
  * uses as a write scratch file) so the check passes on a non-fresh disk.
  */
+/* #1107: whether the fs smoke found its fixture -- the fork-fd and exec-fd
+ * smokes open the same file without waiting, and a failed open is a
+ * question set aside only when the fs smoke found none either. */
+static int posix_fixture_seen;
+
 static void
 hello_posix_fs_smoke(void)
 {
@@ -95,16 +100,18 @@ hello_posix_fs_smoke(void)
                                         SWITCH_OPTION_WAIT, 25);
     }
     if (fd < 0) {
-        printf("(hello_server): POSIX fs smoke SKIP — %s not mountable\n",
+        printf("(hello_server): POSIX fs smoke NOT ASKED — %s not "
+               "mountable\n",
                path);
         return;
     }
+    posix_fixture_seen = 1;
     printf("(hello_server): POSIX open(%s) -> fd=%d\n", path, fd);
 
     char buf[64];
     ssize_t n = read(fd, buf, sizeof buf - 1);
     if (n < 0) {
-        printf("(hello_server): POSIX read failed\n");
+        printf("(hello_server): POSIX fs smoke FAIL — read() failed\n");
         close(fd);
         return;
     }
@@ -112,10 +119,11 @@ hello_posix_fs_smoke(void)
     int match = ((size_t)n == sizeof(expect) - 1)
                 && memcmp(buf, expect, n) == 0;
     printf("(hello_server): POSIX read %d bytes: \"%s\" -> %s\n",
-           (int)n, buf, match ? "MATCH" : "MISMATCH");
+           (int)n, buf, match ? "the fixture's line" : "not the fixture's line");
 
     struct stat st;
-    if (fstat(fd, &st) == 0)
+    int stat_ok = fstat(fd, &st) == 0;
+    if (stat_ok)
         printf("(hello_server): POSIX fstat size=%u mode=0%o\n",
                (unsigned)st.st_size, (unsigned)st.st_mode);
     else
@@ -129,7 +137,7 @@ hello_posix_fs_smoke(void)
 
     close(fd);
     printf("(hello_server): POSIX fs smoke %s\n",
-           match ? "PASS" : "FAIL");
+           match && stat_ok ? "PASS" : "FAIL");
 }
 
 /*
@@ -145,8 +153,9 @@ hello_posix_fork_fd_smoke(void)
     const char *path = "/posix_smoke.txt";
     int fd = open(path, O_RDONLY);
     if (fd < 0) {
-        printf("(hello_server): fork-fd smoke SKIP — open(%s) failed\n",
-               path);
+        printf("(hello_server): fork-fd smoke %s — open(%s) failed%s\n",
+               posix_fixture_seen ? "FAIL" : "NOT ASKED", path,
+               posix_fixture_seen ? ", where the fs smoke opened it" : "");
         return;
     }
     /* Parent advances to offset 4 so the child's independent (CoW'd)
@@ -156,7 +165,7 @@ hello_posix_fork_fd_smoke(void)
 
     int pid = fork();
     if (pid < 0) {
-        printf("(hello_server): fork-fd smoke fork() failed\n");
+        printf("(hello_server): fork-fd smoke FAIL — fork() failed\n");
         close(fd);
         return;
     }
@@ -205,8 +214,9 @@ hello_posix_exec_fd_smoke(void)
     const char *path = "/posix_smoke.txt";
     int fd = open(path, O_RDONLY);
     if (fd < 0) {
-        printf("(hello_server): exec-fd smoke SKIP — open(%s) failed\n",
-               path);
+        printf("(hello_server): exec-fd smoke %s — open(%s) failed%s\n",
+               posix_fixture_seen ? "FAIL" : "NOT ASKED", path,
+               posix_fixture_seen ? ", where the fs smoke opened it" : "");
         return;
     }
     /* fd is 3 (lowest free); fd_exec_test reads fd 3 explicitly. */
@@ -216,7 +226,7 @@ hello_posix_exec_fd_smoke(void)
     int sr = __uros_spawn("/fd_exec_test", av, ev, NULL, NULL, &child_pid,
                           0 /* spawn a child, keep our own pid */);
     if (sr != 0) {
-        printf("(hello_server): exec-fd smoke spawn failed: %d\n", sr);
+        printf("(hello_server): exec-fd smoke FAIL — spawn failed: %d\n", sr);
         close(fd);
         return;
     }
@@ -408,6 +418,7 @@ check_port_status(mach_port_t port)
     if (kr != KERN_SUCCESS) {
 	printf("(hello_server): port 0x%x not valid: %d\n", port, kr);
     } else {
+	/* not judged here (#839): the rights the name carries */
 	printf("(hello_server): port 0x%x type=0x%x%s%s%s\n",
 	       port, ptype,
 	       (ptype & MACH_PORT_TYPE_RECEIVE) ? " RECV" : "",
@@ -448,10 +459,12 @@ message_loop(void)
 
 	switch (msg.head.msgh_id) {
 	case HELLO_MSG_PING:
+	    /* not judged here (#839): the message's name */
 	    printf("(hello_server): PING received\n");
 	    break;
 
 	case HELLO_MSG_SHUTDOWN:
+	    /* not judged here (#839): the message's name */
 	    printf("(hello_server): SHUTDOWN received, exiting\n");
 	    running = 0;
 	    break;
@@ -958,12 +971,14 @@ main(int argc, char **argv)
 			 CAP_OP_BLK_READ, 0, &probe);
 	if (pk == CAP_ERR_NOT_IN_MANIFEST) {
 	    printf("(hello_server): probe -> CAP_ERR_NOT_IN_MANIFEST "
-		   "— enforcement WORKS\n");
+		   "— enforcement works\n");
 	} else if (pk == KERN_SUCCESS) {
 	    printf("(hello_server): probe -> KERN_SUCCESS "
-		   "(legacy permissive path)\n");
+		   "— WRONG, a capability outside the manifest was issued "
+		   "(#1107)\n");
 	} else {
-	    printf("(hello_server): probe -> kr=%d (unexpected)\n", pk);
+	    printf("(hello_server): probe -> kr=%d — WRONG, neither the "
+		   "manifest's refusal nor a capability (#1107)\n", pk);
 	}
     }
 
