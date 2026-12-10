@@ -225,3 +225,75 @@ simpleroutine text_scroll(
 routine text_sync(
 		gpu_port	: mach_port_t;
 	in	cap		: gpu_token_t);
+
+/* =================================================================
+ * Handles (#204) -- appended, so that text_puts=4000 .. text_sync=4015
+ * keep their ids: handle_open=4016, handle_puts=4017,
+ * handle_set_active=4018, handle_scroll=4019, handle_sync=4020,
+ * handle_query_stats=4021.
+ *
+ * A client opens a handle on one resource -- a text surface, a display, a
+ * device, by its id in gpu/gpu_types.h -- with a token for it, verified
+ * once, and is given a port that stands for that resource.  Its calls then
+ * go to that port and carry no token: gpu_server reads the kernel's
+ * revocation epoch at each, and asks the token again only when the epoch
+ * has moved, as the block server does for its handles since #744.  The
+ * handle ends with the port's last send right.
+ *
+ * The routines above, each with its token, still answer: the token is asked
+ * at every call, for the resource the call touches.
+ * ================================================================= */
+
+/*
+ * handle_open -- `cap' verified for `ops' on `resource', once.  The handle
+ * may then do what those ops allow on that resource and nothing else.
+ */
+routine handle_open(
+		gpu_port	: mach_port_t;
+	in	cap		: gpu_token_t;
+	in	resource	: gpu_u64_t;
+	in	ops		: gpu_u64_t;
+	out	handle		: mach_port_make_send_t);
+
+/*
+ * Fire-and-forget, as the text plane above is, and sent without waiting:
+ * migcom gives a simpleroutine no wait time, so MACH_SEND_TIMEOUT is a
+ * timeout of zero, and a handle whose queue is full drops the text rather
+ * than stall its sender -- what libgpu_console did by hand for text_puts.
+ */
+MsgOption MACH_SEND_TIMEOUT;
+
+/* handle_puts -- text on the handle's surface: GPU_CAP_SURFACE_WRITE. */
+simpleroutine handle_puts(
+		handle		: mach_port_t;
+	in	buf		: gpu_buf_t);
+
+/*
+ * handle_set_active -- surface `surface' of the handle's display on the
+ * screen, the VT switch: GPU_CAP_DISPLAY_SCANOUT.
+ */
+simpleroutine handle_set_active(
+		handle		: mach_port_t;
+	in	surface		: gpu_u32_t);
+
+/*
+ * handle_scroll -- the surface on the handle's display scrolled by `delta'
+ * rows, as text_scroll: GPU_CAP_DISPLAY_SCANOUT.
+ */
+simpleroutine handle_scroll(
+		handle		: mach_port_t;
+	in	delta		: int);
+
+MsgOption MACH_MSG_OPTION_NONE;
+
+/*
+ * handle_sync -- answered once everything sent before it is drawn, as
+ * text_sync: any handle on the text plane, a surface's or the display's.
+ */
+routine handle_sync(
+		handle		: mach_port_t);
+
+/* handle_query_stats -- as query_stats, on a device: GPU_CAP_DEV_ADMIN. */
+routine handle_query_stats(
+		handle		: mach_port_t;
+	out	stats		: gpu_stats_blob_t);

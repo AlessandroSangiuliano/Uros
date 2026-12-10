@@ -435,6 +435,7 @@ stats_fill(char *stats, mach_msg_type_number_t *stats_count)
 	s.text_render_chunks_processed = gpu_text_render_chunks_processed();
 	s.scroll_count			   = gpu_core_sum_scrolls();
 	s.calls_refused			   = gpu_core_refusals();	/* #204 */
+	s.handles_open			   = gpu_port_handles_open();
 
 	memcpy(stats, &s, sizeof(s));
 	*stats_count = (mach_msg_type_number_t)sizeof(s);
@@ -473,6 +474,85 @@ gpu_query_stats(mach_port_t gpu_port,
 			       tok.resource_id) != 0)
 		return KERN_PROTECTION_FAILURE;
 
+	stats_fill(stats, stats_count);
+	return KERN_SUCCESS;
+}
+
+/* ============================================================
+ * Handles (#204) -- see handle.c.  The routines above ask a token at
+ * every call; these ask the handle the request came on, whose token was
+ * verified when it was opened and is asked again only when the kernel's
+ * revocation epoch has moved.  Each refusal is counted (gpu_stats), as a
+ * simpleroutine has no reply to carry it.
+ * ============================================================ */
+
+kern_return_t
+gpu_handle_open(mach_port_t gpu_port,
+		char *cap, mach_msg_type_number_t cap_count,
+		uint64_t resource, uint64_t ops, mach_port_t *handle)
+{
+	(void)gpu_port;
+	return gpu_port_handle_open(cap, cap_count, resource, ops, handle);
+}
+
+kern_return_t
+gpu_handle_puts(mach_port_t handle,
+		char *buf, mach_msg_type_number_t buf_count)
+{
+	struct gpu_port_handle *h =
+		gpu_port_handle_for(handle, GPU_CAP_SURFACE_WRITE);
+
+	if (h == NULL)
+		return KERN_PROTECTION_FAILURE;
+	gpu_text_render_enqueue_surface((uint32_t)GPU_RES_INDEX_OF(h->resource),
+					buf, (size_t)buf_count);
+	return KERN_SUCCESS;
+}
+
+kern_return_t
+gpu_handle_set_active(mach_port_t handle, uint32_t surface)
+{
+	if (gpu_port_handle_for(handle, GPU_CAP_DISPLAY_SCANOUT) == NULL)
+		return KERN_PROTECTION_FAILURE;
+	if (surface >= GPU_TEXT_SURFACES) {
+		gpu_core_refusal();
+		return KERN_INVALID_ARGUMENT;
+	}
+	gpu_text_render_set_active(surface);	/* #499: the worker makes it */
+	return KERN_SUCCESS;
+}
+
+kern_return_t
+gpu_handle_scroll(mach_port_t handle, int delta)
+{
+	if (gpu_port_handle_for(handle, GPU_CAP_DISPLAY_SCANOUT) == NULL)
+		return KERN_PROTECTION_FAILURE;
+	gpu_text_render_scroll(delta);		/* #499: the worker makes it */
+	return KERN_SUCCESS;
+}
+
+kern_return_t
+gpu_handle_sync(mach_port_t handle)
+{
+	struct gpu_port_handle *h = gpu_port_handle_for(handle, 0);
+
+	/* Any handle on the text plane: one of its surfaces, or its display. */
+	if (h == NULL)
+		return KERN_PROTECTION_FAILURE;
+	if (gpu_core_text_plane_op(h->resource) == 0) {
+		gpu_core_refusal();
+		return KERN_PROTECTION_FAILURE;
+	}
+	gpu_text_render_sync();
+	return KERN_SUCCESS;
+}
+
+kern_return_t
+gpu_handle_query_stats(mach_port_t handle,
+		       char *stats, mach_msg_type_number_t *stats_count)
+{
+	if (gpu_port_handle_for(handle, GPU_CAP_DEV_ADMIN) == NULL)
+		return KERN_PROTECTION_FAILURE;
 	stats_fill(stats, stats_count);
 	return KERN_SUCCESS;
 }

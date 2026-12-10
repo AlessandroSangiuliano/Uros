@@ -77,6 +77,8 @@ cap_revoke_notify(mach_port_t notify_port, uint64_t cap_id)
 	 * become real (post-0.2) the row carries those resources too
 	 * and they get released here. */
 	freed = gpu_core_handle_revoke(cap_id);
+	/* #204: and the handles opened with it, their tokens asked again. */
+	gpu_port_handle_notice(cap_id);
 	/* #990: said only when it released something.  cap_server tells
 	 * every subscriber of every revocation, and a line for each id this
 	 * server holds nothing of is a line for nothing. */
@@ -127,6 +129,10 @@ gpu_demux(mach_msg_header_t *in, mach_msg_header_t *out)
 		return TRUE;
 	}
 
+	/* #204: a handle's last send right gone, the handle with it. */
+	if (gpu_port_handle_no_senders(in, out))
+		return TRUE;
+
 	if (gpu_server_server(in, out))
 		return TRUE;
 
@@ -134,6 +140,13 @@ gpu_demux(mach_msg_header_t *in, mach_msg_header_t *out)
 		return TRUE;
 
 	return FALSE;
+}
+
+/* #204: a handle's port, served with the rest (handle.c). */
+kern_return_t
+gpu_port_set_add(mach_port_t port)
+{
+	return mach_port_move_member(mach_task_self(), port, gpu_port_set);
 }
 
 /* ================================================================

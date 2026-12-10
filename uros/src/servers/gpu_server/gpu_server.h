@@ -21,6 +21,7 @@
 #include <stddef.h>
 #include <gpu/gpu_types.h>
 #include <gpu/gpu_module_abi.h>
+#include <mach/cap_types.h>	/* struct uros_cap: handles (#204) */
 
 /* ============================================================
  * Limits
@@ -121,6 +122,41 @@ uint64_t gpu_core_text_plane_op(uint64_t resource_id);
 void     gpu_core_refusal(void);
 uint64_t gpu_core_refusals(void);
 
+/*
+ * Handles (#204, handle.c): a port that stands for one resource, opened with
+ * a token for it, verified once.  gpu_port_handle_open() makes one for
+ * `resource' and `ops', its receive right in the dispatch thread's port set;
+ * gpu_port_handle_for() answers the handle a request came on, if it may do
+ * `op' -- the epoch read at each call, the token asked again when it has
+ * moved -- or NULL, counted as a refusal; gpu_port_handle_notice() asks again
+ * the tokens of a capability cap_server says it revoked;
+ * gpu_port_handle_no_senders() ends the handle whose last send right went;
+ * gpu_port_handles_open() counts them.
+ */
+#define GPU_MAX_PORT_HANDLES	64
+
+struct gpu_port_handle {
+	int		in_use;
+	mach_port_t	port;		/* its receive right */
+	uint64_t	resource;	/* GPU_RES_* id */
+	uint64_t	ops;		/* what its token was verified for */
+	struct uros_cap	cap;		/* that token, asked again when the epoch moves */
+	uint64_t	presenter;	/* who opened it (#747) */
+	uint32_t	epoch;		/* urmach_cap_epoch() before the last check */
+	int		revoked;
+};
+
+kern_return_t gpu_port_handle_open(const char *token, unsigned int token_count,
+				   uint64_t resource, uint64_t ops,
+				   mach_port_t *port);
+struct gpu_port_handle *gpu_port_handle_for(mach_port_t port, uint64_t op);
+void         gpu_port_handle_notice(uint64_t cap_id);
+boolean_t    gpu_port_handle_no_senders(mach_msg_header_t *in,
+					mach_msg_header_t *out);
+unsigned int gpu_port_handles_open(void);
+
+/* main.c: the dispatch thread's port set, where a handle's port goes. */
+kern_return_t gpu_port_set_add(mach_port_t port);
 
 /* ============================================================
  * Per-cap handle table (#202)
