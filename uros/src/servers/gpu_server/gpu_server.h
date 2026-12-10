@@ -109,6 +109,19 @@ extern uint64_t gpu_request_sender;
 int gpu_core_cap_check(const char *token, unsigned int token_count,
 		       uint64_t op, uint64_t resource_id);
 
+/*
+ * #204: a token for the text plane as a whole -- one of its surfaces, for
+ * writing, or its display, for showing and scrolling -- checked by its own
+ * id; what such an id is checked for (0: not the text plane's); and the
+ * calls refused, by a token or a handle, which gpu_stats counts.
+ */
+int      gpu_core_cap_check_text_plane(const char *token,
+				       unsigned int token_count);
+uint64_t gpu_core_text_plane_op(uint64_t resource_id);
+void     gpu_core_refusal(void);
+uint64_t gpu_core_refusals(void);
+
+
 /* ============================================================
  * Per-cap handle table (#202)
  *

@@ -262,6 +262,30 @@ gpu_core_run_discovery(const gpu_module_ops_t * const *modules,
 
 #include <mach/mach_traps.h>	/* the traps, declared once (#426) */
 
+/*
+ * #204: the calls refused, by this check or by a handle's (handle.c).  A
+ * simpleroutine has no reply to say it in, so gpu_stats counts them.
+ */
+static uint64_t gpu_core_refused;
+
+void
+gpu_core_refusal(void)
+{
+	__atomic_add_fetch(&gpu_core_refused, 1, __ATOMIC_RELAXED);
+}
+
+uint64_t
+gpu_core_refusals(void)
+{
+	return __atomic_load_n(&gpu_core_refused, __ATOMIC_RELAXED);
+}
+
+/*
+ * #204: checked for RESOURCE_GPU, a type cap_server models, and for the
+ * resource the call touches, by its id in fields (gpu/gpu_types.h).  The
+ * type was the tag 'GPU\0', which cap_server issued to anyone, and the id
+ * 0 at every text-plane call: any holder wrote any VT.
+ */
 int
 gpu_core_cap_check(const char *token, unsigned int token_count,
 		   uint64_t op, uint64_t resource_id)
@@ -269,22 +293,76 @@ gpu_core_cap_check(const char *token, unsigned int token_count,
 	struct uros_cap cap;
 	kern_return_t kr;
 
-	if (token == NULL || token_count == 0)
-		return -1;		/* #204: no token, no call */
-	if (token_count != sizeof(struct uros_cap))
+	if (token == NULL || token_count == 0 ||	/* #204: no token, no call */
+	    token_count != sizeof(struct uros_cap)) {
+		gpu_core_refusal();
 		return -1;
+	}
 
 	memcpy(&cap, token, sizeof(cap));
 	kr = urmach_cap_verify(&cap, gpu_request_sender,	/* #747 */
-			       GPU_CAP_RESOURCE_TYPE, (uint32_t)op,
+			       RESOURCE_GPU, (uint32_t)op,
 			       resource_id);	/* #599: typed */
+	/*
+	 * ⚠️ "refused", not "FAIL", as the block server says it (#744): turning
+	 * a token away is this check working -- gpu_test provokes it on purpose
+	 * -- and the harness reads a FAIL in a boot's log as the boot failing.
+	 */
 	if (kr != KERN_SUCCESS) {
-		printf("gpu_server: cap_verify FAIL "
-		       "(op=0x%llx res=0x%llx kr=%d)\n",
+		printf("gpu_server: refused a call: its token does not grant "
+		       "op=0x%llx on 0x%llx (kr=%d, #204)\n",
 		       (unsigned long long)op,
 		       (unsigned long long)resource_id, (int)kr);
+		gpu_core_refusal();
 		return -1;
 	}
+	return 0;
+}
+
+/*
+ * #204: the text plane's resource a token names, by the token's own id: a
+ * surface of the text plane, with GPU_CAP_SURFACE_WRITE, or its display,
+ * with GPU_CAP_DISPLAY_SCANOUT -- for a call that touches the text plane as
+ * a whole, as text_sync does.  -1 for any other token, counted.
+ */
+int
+gpu_core_cap_check_text_plane(const char *token, unsigned int token_count)
+{
+	struct uros_cap cap;
+	uint64_t op;
+
+	if (token == NULL || token_count != sizeof(struct uros_cap)) {
+		gpu_core_refusal();
+		return -1;
+	}
+	memcpy(&cap, token, sizeof(cap));
+	op = gpu_core_text_plane_op(cap.resource_id);
+	if (op == 0) {
+		gpu_core_refusal();
+		return -1;
+	}
+	return gpu_core_cap_check(token, token_count, op, cap.resource_id);
+}
+
+/*
+ * #204: what a resource of the text plane is checked for -- writing, for one
+ * of its surfaces; showing and scrolling, for its display -- or 0 when the id
+ * names no resource of it.  The text plane is named on GPU_TEXT_DEV's display
+ * GPU_TEXT_DISP whether or not a module draws it: with none, a VT's text
+ * still reaches the console (gpu_core_text_puts()).
+ */
+uint64_t
+gpu_core_text_plane_op(uint64_t resource_id)
+{
+	if (GPU_RES_DEV_OF(resource_id) != GPU_TEXT_DEV ||
+	    GPU_RES_DISP_OF(resource_id) != GPU_TEXT_DISP)
+		return 0;
+	if (GPU_RES_KIND_OF(resource_id) == GPU_RES_KIND_SURFACE &&
+	    GPU_RES_INDEX_OF(resource_id) < GPU_TEXT_SURFACES)
+		return GPU_CAP_SURFACE_WRITE;
+	if (GPU_RES_KIND_OF(resource_id) == GPU_RES_KIND_DISPLAY &&
+	    GPU_RES_INDEX_OF(resource_id) == 0)
+		return GPU_CAP_DISPLAY_SCANOUT;
 	return 0;
 }
 

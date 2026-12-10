@@ -22,7 +22,7 @@
 
 #include <stdint.h>
 
-#define GPU_STATS_VERSION	1u
+#define GPU_STATS_VERSION	2u	/* #204: calls_refused, handles_open */
 #define GPU_STATS_SIZE		64u
 
 struct gpu_stats {
@@ -31,7 +31,14 @@ struct gpu_stats {
 	uint64_t	text_render_drops;
 	uint64_t	text_render_chunks_processed;
 	uint64_t	scroll_count;
-	uint64_t	reserved[4];
+	/*
+	 * #204: the calls refused for want of a capability, token or handle --
+	 * a simpleroutine has no reply to say so in, and a test counts them
+	 * here -- and the handles open now.
+	 */
+	uint64_t	calls_refused;
+	uint64_t	handles_open;
+	uint64_t	reserved[2];
 };
 
 #endif /* _MACH_GPU_STATS_H_ */
