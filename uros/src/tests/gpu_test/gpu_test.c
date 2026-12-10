@@ -616,6 +616,12 @@ main(int argc, char **argv)
 				       "through its handle (#204)\n");
 			(void)gpu_handle_puts(h1, buf, strlen(buf));
 			sync1 = gpu_text_sync(gpu, (char *)&t1, sizeof(t1));
+			/*
+			 * On the wire as well, as [3]'s and [4]'s lines on VT 1 are:
+			 * the screen ends on VT 1, and scripts/fbcons-readback.py
+			 * asks every row it reads there of the serial log.
+			 */
+			printf("%s", buf);
 			if (stats_now(&d) != 0)
 				why = "gpu_server's counters could not be read";
 		}
@@ -675,6 +681,7 @@ main(int argc, char **argv)
 				       "before its token is revoked\n");
 			(void)gpu_handle_puts(h3, buf, strlen(buf));
 			before = gpu_handle_sync(h3);
+			printf("%s", buf);	/* on the wire as well, as [10]'s */
 			if (stats_now(&a) != 0)
 				why = "gpu_server's counters could not be read";
 		}
