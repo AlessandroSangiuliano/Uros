@@ -92,7 +92,9 @@ already true for production runs. The VGA in-kernel code is deleted.
 
 ## 3. Resource model
 
-Four kinds of resources, all referred to by capability handles.
+Five kinds of resources, all referred to by capability handles: the
+four below, and the text surfaces of §3.5.  Each has an id in fields,
+§3.6, which a capability names.
 
 ### 3.1 `gpu_device`
 
@@ -145,6 +147,43 @@ A GPU command queue + state. Owns:
 Capability `GPU_CTX_SUBMIT`. Tied to a single `gpu_device`. Multiple
 contexts per client allowed (game + compositor would each have their
 own).
+
+### 3.5 Text surfaces
+
+The text plane of a display: what the console draws, one surface on the
+screen at a time.  Surface 0 is the log, which bootstrap's drain draws
+from the kernel's log ring; surfaces 1 to 3 are the VTs char_server's
+console draws the shells on (`modules/console.c`).  Each module keeps
+four (`modules/vga.c` on i386, `modules/display.c` on x86-64).
+
+Writing a surface is `GPU_CAP_SURFACE_WRITE` on that surface.  Which
+surface the screen shows, and scrolling it through its history, are the
+display's: `GPU_CAP_DISPLAY_SCANOUT` on the display, so a task that writes
+its VT does not decide what the screen shows (#204).
+
+The text plane is named on device 1, display 0 (`GPU_TEXT_DEV`,
+`GPU_TEXT_DISP`), the one device either target has, whether or not a
+module draws it: with none, a VT's text still reaches the console.
+
+### 3.6 Resource ids (#204)
+
+A capability's `resource_id` names one resource, in fields
+(`gpu/gpu_types.h`):
+
+| Bits  | Field   | Value |
+|-------|---------|-------|
+| 63-56 | kind    | 1 device, 2 display, 3 text surface, 4 buffer object, 5 context |
+| 55-48 | device  | `gpu_dev_id_t`, as `query_devices` names it |
+| 47-40 | display | `gpu_disp_id_t`, of that device |
+| 39-0  | index   | the surface, buffer object or context; 0 otherwise |
+
+VT 1 on display 0 of device 1 is `GPU_RES_SURFACE(1, 0, 1)` =
+`0x0301000000000001`; the display itself `GPU_RES_DISPLAY(1, 0)` =
+`0x0201000000000000`; the device `GPU_RES_DEVICE(1)` =
+`0x0101000000000000`.  A manifest names them by these numbers.  Every
+check in `gpu_mig.c` asks for the id of the resource its call touches; a
+device or display number wider than its field is refused, not truncated
+into another's.
 
 ---
 
@@ -224,6 +263,22 @@ Every operation that touches a GPU resource is gated by a capability
 issued by `cap_server`. Tokens are HMAC-signed (see `cap_server`
 design); revocation is push-based (`#183` cap_revoke_notify).
 
+The resource type is `RESOURCE_GPU` (14, `<mach/cap_types.h>`), a type
+`cap_server` models: it issues a capability for one to a task whose
+manifest grants that resource and those operations, on the task's own
+cap port, and on the well-known port to nobody.  Until #204 the type was
+the tag `'GPU\0'`, above `RESOURCE_TYPE_MAX`, where `cap_server` asks no
+manifest -- any task was given any GPU capability, and wrote any VT.
+
+What the manifests grant today:
+
+| Task        | Resource | Operations |
+|-------------|----------|------------|
+| bootstrap   | the log's surface, `GPU_RES_SURFACE(1, 0, 0)` | `GPU_CAP_SURFACE_WRITE` |
+| char_server | VTs 1 to 3, `GPU_RES_SURFACE(1, 0, n)`; the display, `GPU_RES_DISPLAY(1, 0)` | write; `GPU_CAP_DISPLAY_SCANOUT` |
+| gpu_test    | the log's surface, VTs 1 and 3, the display, device 1 | what its arms use |
+| gpustat     | device 1, `GPU_RES_DEVICE(1)` | `GPU_CAP_DEV_ADMIN` |
+
 | Capability       | Granted to             | Authorizes |
 |------------------|------------------------|------------|
 | `GPU_DEV_OPEN`     | session manager           | open device handle, query, alloc child resources |
@@ -236,14 +291,36 @@ design); revocation is push-based (`#183` cap_revoke_notify).
 | `GPU_CTX_SUBMIT`   | any cap'd client          | push command buffers to a context's submit ring |
 | `GPU_CTX_DEBUG`    | gpu_server, debugger only | inspect ring head/tail, dump GPU state, set breakpoints |
 | `GPU_VBLANK_SUB`   | any client                | subscribe to vblank events on a display |
+| `GPU_SURFACE_WRITE` | the surface's writer: bootstrap the log, char_server the VTs | write text on a surface (#204) |
 
 **Why scanout is privileged**: a hostile compositor-impersonator could
 place a fake login prompt as the active scanout. Real compositors get
 this cap from session manager; everyone else gets `GPU_BO_RW` only and
 must compose into a buffer the real compositor reads.
 
-`gpu_server` calls `cap_verify` on every Mach control RPC. FLIPC v2
-data path: cap is verified once at *channel binding* (when a
+**Verifying once: handles (#204).**  A routine that carries its token
+has it verified at every call, by `urmach_cap_verify()`: a copy of the
+token into the kernel and its HMAC, 1.97 µs of a 4.77 µs round trip on
+i386 under KVM (#204's comments).  A client that calls often opens a
+handle instead (`handle_open`, §6.1): its token is verified once for one
+resource and the operations it asks, and it is given a send right to a
+port of `gpu_server`'s that stands for that resource.  Its calls go to
+that port and carry no token; `gpu_server` reads the kernel's revocation
+epoch at each, `urmach_cap_epoch()`, and asks the token again only when
+the epoch has moved -- every revocation moves it, so a revoked token's
+handle is refused at its next call whether `cap_server`'s notice came or
+not, and the notice asks the handles opened with that capability again
+as well.  The handle ends with its port's last send right.  It is the
+block server's scheme since #744; libgpu_console opens a handle for each
+surface a task writes and one for the display, the first time.
+
+A client's handles are several ports, and the order of its calls holds:
+the kernel queues a message for a port in a set on the set's queue
+(`ipc_mqueue_deliver()`), so text sent on a VT's handle and then a scroll
+on the display's are served in that order, as #1099's ordered switches
+and scrolls need.
+
+FLIPC v2 data path: cap is verified once at *channel binding* (when a
 `gpu_context` is opened), then every message on that channel is
 implicitly authorized — same trust model as BDS (`#188`). On revoke,
 `cap_server` pushes `cap_revoke_notify` and `gpu_server` tears down
@@ -268,6 +345,18 @@ gpu_context:   create (returns FLIPC channel pair),
 These are RPCs — synchronous, capability-checked, low frequency.
 Performance budget: same as Mach IPC baseline (~1.5 µs round-trip
 per the #55 benchmarks).
+
+The text plane's routines, and the handles (#204), appended to
+`gpu_server.defs` so that every id before them stays:
+
+```
+token at every call:  text_puts, text_puts_on, text_set_active,
+                      text_scroll, text_sync, query_stats
+handles:              handle_open (token once -> a port for one resource),
+                      handle_puts, handle_set_active, handle_scroll
+                      (simpleroutines, sent without waiting),
+                      handle_sync, handle_query_stats
+```
 
 ### 6.2 Data plane — FLIPC v2
 
