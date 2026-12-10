@@ -154,6 +154,8 @@ LOST=0 UNSEEN=0 LOST_WHERE=""
 #   fleet     the harness's verdict, of the default bundle, and gpu_server's
 #             session on the display's driver, which a default boot without
 #             gpu_server, or with one that bound nothing, does not say (#1108)
+#   gpubench  the harness's verdict, of entry 77's gpubench.conf, and gpustat's two
+#             timings, query_stats with its token and on a handle (#204)
 #   fb        the harness's verdict, of entry 76's fb.conf, and fb_test's eight arms passed with the
 #             console's two lines, the framebuffer handed to the task and
 #             taken back -- what "harness" would pass a boot whose fb_test
@@ -376,6 +378,7 @@ ENTRIES="
 75 fbpanic
 76 fb
 76 fb - 1
+77 gpubench
 68 chora --testdev_--iommu_intel_--edu
 68 chora --testdev_--iommu_intel_--edu 1
 70 chora --testdev_--edu_--iommu_intel
@@ -950,6 +953,13 @@ judge() {	# entry verdict log-of-the-harness full-log accelerator -smp
 		grep -aqE "gpu_server: display: [a-z0-9_]+@[0-9a-f]{2}:[0-9a-f]{2}\\.[0-7]'s session, [0-9]+x[0-9]+x32" "$f" &&
 		grep -aqE "gpu_server: display: [a-z0-9_]+@[0-9a-f]{2}:[0-9a-f]{2}\\.[0-7]'s session again, the driver started again" "$f" &&
 		NOTE='gpu_test: 12 of 12 arms passed' ;;
+	# #204: entry 77's gpubench.conf -- gpustat's bench, query_stats's round
+	# trip timed with its token and on a handle opened once with it.
+	gpubench) harness_ended "$h" &&
+		grep -aq 'gpu_query_stats round trip (#744)' "$f" &&
+		grep -aq 'on a handle, the same (#204)' "$f" &&
+		grep -aq 'gpustat: ended' "$f" &&
+		NOTE='gpustat: a round trip with its token and one on a handle, timed' ;;
 	# #1108: the default bundle, gpu_server in it since #1108 -- its session on
 	# the display's driver is what says it bound bootfb, which the HAL starts
 	# on the display device now that the default list leaves it the class.
