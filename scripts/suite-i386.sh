@@ -171,6 +171,14 @@ PAIRS=(
 	'fperr_test: SIMD arm starting'	'fperr_test: SIMD arm \(PASS\|NOT ASKED\|FAIL\)'
 	'irq_claim_test: '		'irq_claim_test: [0-9]* of 6 line arms passed'
 	'(hello_server): exec tests: started'	'(hello_server): exec tests: \([0-9]* of [0-9]* arms passed\|NOT ASKED\)'
+	# #704: what the two programs hello_server spawns among its exec tests
+	# say once they run.  Its count asks only that the spawn and the wait
+	# answered; hello_dyn says it reached main through ld-musl only when it
+	# did, and dlopen_test says PASS or FAIL, and nothing asked for either
+	# line: a run in which neither got that far passed.  A FAIL closes the
+	# pair and is an unexplained line besides.
+	'(hello_server): spawned /hello_dyn pid='	'hello_dyn: reached main via ld-musl'
+	'(hello_server): spawned /dlopen_test pid='	'dlopen_test: \(PASS\|FAIL\)'
 	# #763: 300 characters through mach_print, printed cut at 255 with a
 	# mark -- i386's copyinstr used to cut them silently.
 	'pthread_test: starting'	'\[mach_print: cut at 255 bytes\]'
