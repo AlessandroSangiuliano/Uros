@@ -14,7 +14,7 @@ index 45321c5c2..287103d42 100644
  	if (!pci_msix_probe(0, (uint8_t)bus, (uint8_t)dev, (uint8_t)func, &m))
 -		return msi_register_plain(bus, dev, func, entry, handler,
 -					  slot_out);
-+		return 0;	/* 977-chora-edu-no-message: no table, no message */
++		return KERN_NOT_SUPPORTED;	/* 977-chora-edu-no-message: no table, no message, as before #977 */
  
  	if (entry >= m.vectors)
  		return KERN_INVALID_ARGUMENT;
