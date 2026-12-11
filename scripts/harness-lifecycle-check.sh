@@ -132,6 +132,9 @@
 #              only, two asks of up to three tries -- the first caught at its
 #              second try with no third, the second missed in three, the one
 #              miss; nothing is booted
+#   suiteruns  suite-i386.sh asks every -r's runs (#1046): its --plan, which
+#              boots nothing, given one -r per name, plans the two runs one
+#              -r with both names plans, in the same order
 #
 # Each line ends PASS or WRONG; a check that could not be posed says NOT
 # ASKED.  The boots are entry 6's, which ends as soon as ring 3 has answered --
@@ -167,7 +170,7 @@ BUILD=${UROS_BUILD_DIR:-$REPO/uros/build-x86_64}
 LOCK=/tmp/uros-x86_64-run.lock
 ENTRY=6
 KVM=()
-ONLY=bystander,signals,lockover,refuse,tools,endstop,orphan,killed,unitstop,mtstop,abstop,jobstop,jobfail,jobnokvm,deafqemu,expectcut,runexpect,klogloss,longline,bundleend,noentry,runend,judgeharness,toolsdisk,refstale,fixedexpect,tries
+ONLY=bystander,signals,lockover,refuse,tools,endstop,orphan,killed,unitstop,mtstop,abstop,jobstop,jobfail,jobnokvm,deafqemu,expectcut,runexpect,klogloss,longline,bundleend,noentry,runend,judgeharness,toolsdisk,refstale,fixedexpect,tries,suiteruns
 OUT=$HOME/uros-tests/lifecycle/$(date +%Y%m%d-%H%M%S)
 
 while [ $# -gt 0 ]; do
@@ -1783,6 +1786,27 @@ if wanted tries; then
 		[ -d "$w" ] && git -C "$REPO" worktree remove --force "$w" 2>/dev/null
 	done
 	git -C "$REPO" worktree prune 2>/dev/null
+fi
+
+# ── suiteruns ──────────────────────────────────────────────────────────
+# #1046: suite-i386.sh took each -r for the whole list, so a second one
+# replaced the first, and a run asked for smoke-kvm-1 and smoke-tcg-1 booted
+# smoke-tcg-1 alone and said "1 of 1 runs passed".  Its --plan says the runs
+# a command line asks for and boots nothing: one -r with both names is the
+# reference, and one -r per name must plan the same two in the same order.
+if wanted suiteruns; then
+	SR=$OUT/suiteruns
+	mkdir -p "$SR"
+	want='suite-i386: plan: 2 run(s), in order: smoke-kvm-1 smoke-tcg-1'
+	one=$("$REPO/scripts/suite-i386.sh" --plan -r "smoke-kvm-1 smoke-tcg-1" 2> "$SR/one.err"); r1=$?
+	two=$("$REPO/scripts/suite-i386.sh" --plan -r smoke-kvm-1 -r smoke-tcg-1 2> "$SR/two.err"); r2=$?
+	if [ $r1 != 0 ] || [ "$one" != "$want" ]; then
+		say suiteruns "one -r with both names planned \"$one\", exit $r1 ($SR/one.err), so the reference one -r per name is set against is missing" "NOT ASKED"
+	elif [ $r2 = 0 ] && [ "$two" = "$want" ]; then
+		say suiteruns "one -r per name planned the two runs one -r with both planned, in the same order: smoke-kvm-1 smoke-tcg-1" PASS
+	else
+		say suiteruns "-r smoke-kvm-1 -r smoke-tcg-1 planned \"$two\", exit $r2, where one -r with both names planned smoke-kvm-1 smoke-tcg-1 ($SR/two.err)" WRONG
+	fi
 fi
 
 echo "lifecycle: $pass PASS, $wrong WRONG, $unasked NOT ASKED -- $OUT"
