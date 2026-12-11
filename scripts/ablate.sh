@@ -457,6 +457,33 @@ else
 	ARMS=(ablated)
 fi
 
+# #1130: UROS_ABLATE_SLOTS="NAME:PROCESSORS ..." -- the arms of each pair boot
+# side by side, each in a slot of run-x86_64.sh's (UROS_X86_64_SLOT and
+# UROS_X86_64_CORES), the first arm in the first slot and so on, and a pair
+# takes the time of one boot.  A boot here is read for a line, never for a
+# time, and the slots keep the qemus off each other's processors.  For a Run:
+# patch's boots alone, which run-x86_64.sh makes: a Screen: or Script: patch's
+# boot is another tool's, and takes the machine whole; and one arm has no pair.
+SLOTS=()
+read -r -a SLOTS <<< "${UROS_ABLATE_SLOTS:-}"
+for s in "${SLOTS[@]}"; do
+	[[ $s =~ ^[a-z0-9-]+:[0-9][0-9,-]*$ ]] ||
+		die 2 "UROS_ABLATE_SLOTS: '$s' is not NAME:PROCESSORS, a slot's name and the processors taskset pins it to"
+done
+PARALLEL=""
+SLOTS_UNUSED=""
+if [ ${#SLOTS[@]} -gt 0 ]; then
+	if [ ${#ARMS[@]} -lt 2 ]; then
+		SLOTS_UNUSED="one arm, no pair to boot side by side"
+	elif [ ${#SCREEN[@]} -gt 0 ] || [ ${#SCRIPT[@]} -gt 0 ]; then
+		SLOTS_UNUSED="a Screen: or Script: patch's boot is another tool's, which takes the machine whole"
+	elif [ ${#SLOTS[@]} -lt ${#ARMS[@]} ]; then
+		SLOTS_UNUSED="${#SLOTS[@]} slot(s) for ${#ARMS[@]} arms"
+	else
+		PARALLEL=1
+	fi
+fi
+
 # 🔴 #1116: THE REFERENCE BUILD'S CACHE AGAINST THE PRESET OF THE TREE TESTED.
 #
 # Each arm is configured with the options of the reference build's cache
@@ -534,6 +561,15 @@ if [ $PLAN = 1 ]; then
 	fi
 	[ -z "$BEFORE" ] ||
 		echo "ablate: plan: an ablated boot read NOT CAUGHT is booted again over $BSHORT, under its accelerator, to say whether $SHORT lost the catch (--before)"
+	if [ -n "$PARALLEL" ]; then
+		said=""
+		for i in "${!ARMS[@]}"; do
+			said="${said:+$said, }the ${ARMS[i]} arm in slot ${SLOTS[i]%%:*} (processors ${SLOTS[i]#*:})"
+		done
+		echo "ablate: plan: the arms of each pair boot side by side: $said (#1130)"
+	elif [ -n "$SLOTS_UNUSED" ]; then
+		echo "ablate: plan: the slots given are not used: $SLOTS_UNUSED (#1130)"
+	fi
 	exit 0
 fi
 
@@ -567,6 +603,15 @@ premise_missing() {	# FILE...
 cleanup() {
 	local arm
 
+	# #1130: a boot of the other arm left in flight, by an exit between the
+	# two judgements, is stopped before its worktree goes.
+	if [ -n "${CHILD:-}" ]; then
+		# shellcheck disable=SC2086
+		kill -TERM $CHILD 2>/dev/null
+		# shellcheck disable=SC2086
+		wait $CHILD 2>/dev/null
+		CHILD=""
+	fi
 	[ $KEEP = 1 ] && return
 	for arm in "${ARMS[@]}"; do
 		[ -d "$RUNDIR/$arm" ] || continue
@@ -586,8 +631,10 @@ stopped_by() {
 	trap - EXIT
 	trap '' INT TERM HUP
 	if [ -n "$CHILD" ]; then
-		kill -TERM "$CHILD" 2>/dev/null
-		wait "$CHILD" 2>/dev/null
+		# shellcheck disable=SC2086 -- #1130: every boot in flight
+		kill -TERM $CHILD 2>/dev/null
+		# shellcheck disable=SC2086
+		wait $CHILD 2>/dev/null
 	fi
 	cleanup
 	echo "ablate: stopped by SIG$1" >&2
@@ -605,7 +652,7 @@ CHILD=""
 STOP=""
 trap cleanup EXIT
 trap 'stopped_by INT' INT
-trap 'STOP=TERM; [ -z "$CHILD" ] || kill -TERM "$CHILD" 2>/dev/null' TERM
+trap 'STOP=TERM; [ -z "$CHILD" ] || kill -TERM $CHILD 2>/dev/null' TERM
 trap 'stopped_by HUP' HUP
 # A long step, run as a job waited for: its status, or that of its stop.  A
 # SIGTERM during the wait ends it at once, with 143 whatever the job did, and
@@ -720,6 +767,62 @@ unseen_ablated=0 unseen_fixed=0
 MISSED_ACCS=""
 # #951: the boots made so far, of all the run plans, for the line a stopped run
 # ends with.
+# #1130: one arm's boot of the pair started, a job waited for as the boots
+# always were: its PID in ARM_CHILD and among the boots in flight in CHILD,
+# which a stop signals, its log in ARM_LOG, its start in ARM_START.
+declare -A ARM_CHILD=() ARM_LOG=() ARM_START=()
+launch_arm() {	# ARM INDEX
+	local arm=$1 i=$2 log kvm=() slot=()
+	MADE=$((MADE + 1))
+	log="$RUNDIR/$arm-$acc-$b.log"
+	[ "$acc" = kvm ] && kvm=(--kvm)
+	[ -z "$PARALLEL" ] || slot=(UROS_X86_64_SLOT="${SLOTS[i]%%:*}" UROS_X86_64_CORES="${SLOTS[i]#*:}")
+	# 🔴 EACH ARM BOOTS ITS OWN BUILD (#656).  run-x86_64.sh takes
+	# UROS_BUILD_DIR from the environment when it finds one there, and
+	# the caller's environment reaches both arms.  scripts/ci/job.sh
+	# exports it, so both arms would boot the one build it names: an
+	# A/B of a tree against itself, which no log would show, because a
+	# log does not say which tree it booted (#587).  So every boot is
+	# handed its arm's build here.
+	# #951: and each is a job waited for, so that a SIGTERM's
+	# trap runs during it and passes the signal on; its
+	# standard input named, which an asynchronous command
+	# would otherwise have from /dev/null.
+	ARM_START[$arm]=$SECONDS
+	if [ ${#SCREEN[@]} -gt 0 ]; then
+		# #670: its own build again, read off its screen; the
+		# script's exit 2 is a run it could not make, as the
+		# harness's is.
+		log="$RUNDIR/$arm-$acc-$b.out"
+		mkdir -p "$RUNDIR/$arm-$acc-$b"
+		env --default-signal=INT,QUIT python3 "$RUNDIR/$arm/scripts/fbcons-readback.py" "${kvm[@]}" \
+			--build "$RUNDIR/$arm/uros/build-x86_64" \
+			--out "$RUNDIR/$arm-$acc-$b" "${SCREEN[@]}" \
+			> "$log" 2>&1 <&0 &
+	elif [ ${#SCRIPT[@]} -gt 0 ]; then
+		# #618: its own tree's script, with its own build;
+		# its exit 2 is a run it could not make.  A boot it
+		# makes through run-x86_64.sh with no log of its own
+		# writes the log beside this output, not over the
+		# default one, which every arm would share (#591).
+		log="$RUNDIR/$arm-$acc-$b.out"
+		UROS_BUILD_DIR="$RUNDIR/$arm/uros/build-x86_64" \
+		UROS_X86_64_LOG="$RUNDIR/$arm-$acc-$b.log" \
+			env --default-signal=INT,QUIT "$RUNDIR/$arm/${SCRIPT[0]}" "${kvm[@]}" "${SCRIPT[@]:1}" \
+			> "$log" 2>&1 <&0 &
+	else
+		# #1130: in its slot when the arms boot side by side.
+		env --default-signal=INT,QUIT "${slot[@]}" \
+			UROS_BUILD_DIR="$RUNDIR/$arm/uros/build-x86_64" UROS_X86_64_LOG="$log" \
+			"$RUNDIR/$arm/scripts/run-x86_64.sh" "${kvm[@]}" "${RUN[@]}" \
+			> "$RUNDIR/$arm-$acc-$b.out" 2>&1 <&0 &
+	fi
+	ARM_CHILD[$arm]=$!
+	ARM_LOG[$arm]=$log
+	CHILD="${CHILD:+$CHILD }$!"
+	[ -z "$STOP" ] || kill -TERM "$!" 2>/dev/null
+	return 0
+}
 MADE=0
 TOTAL=$(( BOOTS * ${#ACCELS[@]} * ${#ARMS[@]} * TRIES ))
 # #986: with tries, the most the run can make.
@@ -741,64 +844,41 @@ for i in $(seq 1 "$BOOTS"); do
 			fi
 			# #1010: what the fixed boot of this pair said of the premise.
 			pair_premise=""
-			for arm in "${ARMS[@]}"; do
-				# #951: asked to stop between two boots, it starts no other.
-				if [ -n "$STOP" ]; then
-					STOPPED_AT="before boot $((MADE + 1)) of $TOTAL_SAID"
-					break 4
+			for ai in "${!ARMS[@]}"; do
+				arm=${ARMS[ai]}
+				# #1130: side by side, both boots of the pair start at its
+				# first arm; one at a time, each arm's at its turn.  Each is
+				# then waited for and judged in turn, the fixed one first, as
+				# the ablated one's premise is the fixed one's.
+				if [ -z "$PARALLEL" ] || [ "$ai" = 0 ]; then
+					# #951: asked to stop between two boots, it starts no other.
+					if [ -n "$STOP" ]; then
+						STOPPED_AT="before boot $((MADE + 1)) of $TOTAL_SAID"
+						break 4
+					fi
+					set +e
+					if [ -n "$PARALLEL" ]; then
+						for aj in "${!ARMS[@]}"; do
+							launch_arm "${ARMS[aj]}" "$aj"
+						done
+					else
+						launch_arm "$arm" "$ai"
+					fi
 				fi
-				MADE=$((MADE + 1))
-				log="$RUNDIR/$arm-$acc-$b.log"
-				kvm=()
-				[ "$acc" = kvm ] && kvm=(--kvm)
-				# 🔴 EACH ARM BOOTS ITS OWN BUILD (#656).  run-x86_64.sh takes
-				# UROS_BUILD_DIR from the environment when it finds one there, and
-				# the caller's environment reaches both arms.  scripts/ci/job.sh
-				# exports it, so both arms would boot the one build it names: an
-				# A/B of a tree against itself, which no log would show, because a
-				# log does not say which tree it booted (#587).  So every boot is
-				# handed its arm's build here.
-				# #951: and each is a job waited for, so that a SIGTERM's
-				# trap runs during it and passes the signal on; its
-				# standard input named, which an asynchronous command
-				# would otherwise have from /dev/null.
 				set +e
-				started=$SECONDS
-				if [ ${#SCREEN[@]} -gt 0 ]; then
-					# #670: its own build again, read off its screen; the
-					# script's exit 2 is a run it could not make, as the
-					# harness's is.
-					log="$RUNDIR/$arm-$acc-$b.out"
-					mkdir -p "$RUNDIR/$arm-$acc-$b"
-					env --default-signal=INT,QUIT python3 "$RUNDIR/$arm/scripts/fbcons-readback.py" "${kvm[@]}" \
-						--build "$RUNDIR/$arm/uros/build-x86_64" \
-						--out "$RUNDIR/$arm-$acc-$b" "${SCREEN[@]}" \
-						> "$log" 2>&1 <&0 &
-				elif [ ${#SCRIPT[@]} -gt 0 ]; then
-					# #618: its own tree's script, with its own build;
-					# its exit 2 is a run it could not make.  A boot it
-					# makes through run-x86_64.sh with no log of its own
-					# writes the log beside this output, not over the
-					# default one, which every arm would share (#591).
-					log="$RUNDIR/$arm-$acc-$b.out"
-					UROS_BUILD_DIR="$RUNDIR/$arm/uros/build-x86_64" \
-					UROS_X86_64_LOG="$RUNDIR/$arm-$acc-$b.log" \
-						env --default-signal=INT,QUIT "$RUNDIR/$arm/${SCRIPT[0]}" "${kvm[@]}" "${SCRIPT[@]:1}" \
-						> "$log" 2>&1 <&0 &
-				else
-					UROS_BUILD_DIR="$RUNDIR/$arm/uros/build-x86_64" UROS_X86_64_LOG=$log \
-						env --default-signal=INT,QUIT "$RUNDIR/$arm/scripts/run-x86_64.sh" "${kvm[@]}" "${RUN[@]}" \
-						> "$RUNDIR/$arm-$acc-$b.out" 2>&1 <&0 &
-				fi
-				CHILD=$!
-				[ -z "$STOP" ] || kill -TERM "$CHILD" 2>/dev/null
-				wait "$CHILD"
+				log=${ARM_LOG[$arm]}
+				started=${ARM_START[$arm]}
+				wait "${ARM_CHILD[$arm]}"
 				rc=$?
 				if [ -n "$STOP" ] && [ $rc -gt 128 ]; then
-					wait "$CHILD"
+					wait "${ARM_CHILD[$arm]}"
 					rc=$?
 				fi
-				CHILD=""
+				left=""
+				for pid in $CHILD; do
+					[ "$pid" = "${ARM_CHILD[$arm]}" ] || left="${left:+$left }$pid"
+				done
+				CHILD=$left
 				set -e
 				# Stopped by the signal, the boot is said to be, and judged no
 				# further; one that ended by itself first is judged as any
@@ -945,6 +1025,15 @@ for i in $(seq 1 "$BOOTS"); do
 	done
 done
 
+# #1130: a stop or a break between the two judgements of a pair leaves the
+# other arm's boot in flight: stopped and waited for before anything is said.
+if [ -n "$CHILD" ]; then
+	# shellcheck disable=SC2086
+	kill -TERM $CHILD 2>/dev/null
+	# shellcheck disable=SC2086
+	wait $CHILD 2>/dev/null
+	CHILD=""
+fi
 # #951: a stopped run says where it stopped, and then what the boots it made
 # said, as a whole run does.
 [ -z "$STOP" ] || echo "ablate: stopped by SIG$STOP ${STOPPED_AT:-after its last boot, $MADE of $TOTAL}"
