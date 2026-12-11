@@ -1,0 +1,22 @@
+Kind: ablation
+Issue: #704
+Takes out: any FAIL failing a bundle boot -- the pattern names SOME TESTS FAILED, "N FAIL ===" and " arm FAIL" alone again, so ipc_bench's "stress: 3 PASS, 2 FAIL", its smokes' "-- FAIL", dlopen_test's "FAIL dlopen(...) returned NULL" and hello_server's "POSIX fs smoke FAIL" pass the i386 net
+Script: scripts/harness-lifecycle-check.sh
+Script: --only
+Script: i386judge
+Expect: lifecycle: i386judge with 1: "  stress: 3 PASS, 2 FAIL" appended to a passing log: exit 0, .* -- WRONG
+Note: nothing is booted: i386judge asks suite-i386.sh --judge of logs it writes, so either accelerator reads the same; on victus the four lines each passed, WRONG
+
+diff --git a/scripts/suite-i386.sh b/scripts/suite-i386.sh
+index b10d48ce9..7b13981d6 100755
+--- a/scripts/suite-i386.sh
++++ b/scripts/suite-i386.sh
+@@ -232,7 +232,7 @@ MUST+=(
+ # passed the i386 net.  Judged again on 11/12, omen's 124 logs of i386 boots
+ # passed since 01/10 hold 1766 lines with FAIL in them, every one a count of
+ # none.
+-FAIL_RE='WRONG|FAIL|panic\(cpu|<panic\+0x|Assertion failed|double fault|exception_no_server: terminating task|clock: processor 0.s tick has not run'
++FAIL_RE='WRONG|SOME TESTS FAILED|[1-9][0-9]* FAIL ===| arm FAIL$|panic\(cpu|<panic\+0x|Assertion failed|double fault|exception_no_server: terminating task|clock: processor 0.s tick has not run'
+ NONE_RE='[0-9]+ PASS, 0 FAIL'
+ 
+ clean() {
