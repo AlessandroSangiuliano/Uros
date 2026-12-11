@@ -22,12 +22,19 @@
 # Other runs are asked for by name with -r, in order, a name as many times as
 # wanted: bundle-tcg-1; and smoke-kvm-1 and smoke-tcg-1, the ush smoke, which
 # boots the minimal bundle, where no self-test runs, and asks only that the
-# shell comes up, runs a program in the background and powers off.
+# shell comes up, runs a program in the background and powers off.  Each -r
+# adds its runs to those of the -r before it, so -r "smoke-kvm-1 smoke-tcg-1"
+# and -r smoke-kvm-1 -r smoke-tcg-1 ask the same two, and the runs asked take
+# the place of the eight.  A second -r used to replace the first in silence:
+# the summary of a run of smoke-kvm-1 and smoke-tcg-1 said "1 of 1 runs passed"
+# of smoke-tcg-1 alone (#1046).  --plan says the runs a command line asks for,
+# in the order they would boot, and boots nothing.
 #
-# Usage: suite-i386.sh [--battery] [-o DIR] [-r "RUN..."]
+# Usage: suite-i386.sh [--battery] [-o DIR] [-r "RUN..."]... [--plan]
 #        suite-i386.sh --judge LOG     judge a bundle boot's log already written
 #   -o DIR      where the logs go (default ~/uros-tests/suite-i386/<time>-<tree>)
-#   -r RUNS     these runs instead of the eight
+#   -r RUNS     these runs instead of the eight; again for more
+#   --plan      say the runs, and boot nothing
 #   --battery   start on battery.  Without it a laptop off its charger refuses:
 #               the supply moves the clock, and with it which races open, so
 #               boots on battery are not comparable with boots on mains.  A
@@ -43,9 +50,9 @@
 # (#587).  It used to be this checkout's commit, taken once, whatever tree
 # UROS_BUILD_DIR's build compiled and however the tree moved between boots.
 #
-# Exit status: 0 every run passed · 1 at least one did not · 2 refused to start
-# (another qemu is running, on battery, or no such run) · 3 a run could not be
-# started at all.
+# Exit status: 0 every run passed, or with --plan every run asked exists · 1 at
+# least one did not pass · 2 refused to start (another qemu is running, on
+# battery, or no such run) · 3 a run could not be started at all.
 #
 # ── How a bundle run is judged ─────────────────────────────────────────
 #
@@ -84,26 +91,32 @@ TREE=$(git -C "$TREE_DIR" rev-parse --short=8 HEAD 2>/dev/null) || TREE=unknown
 OUT=$HOME/uros-tests/suite-i386/$(date +%Y%m%d-%H%M%S)-$TREE
 RUNS=(bundle-kvm-4 bundle-kvm-4 bundle-kvm-4 bundle-kvm-4 bundle-kvm-4 bundle-kvm-4
 	bundle-kvm-1 bundle-tcg-4)
-JUDGE="" BATTERY=0
+JUDGE="" BATTERY=0 PLAN=0 ASKED=()
 usage() {
-	echo "usage: $0 [--battery] [-o DIR] [-r \"RUN...\"]   or   $0 --judge LOG" >&2
+	echo "usage: $0 [--battery] [-o DIR] [-r \"RUN...\"]... [--plan]   or   $0 --judge LOG" >&2
 	exit 2
 }
 while [ $# -gt 0 ]; do
 	case $1 in
 	--judge)	[ -r "${2:-}" ] || usage; JUDGE=$2; shift 2 ;;
 	--battery)	BATTERY=1; shift ;;
+	--plan)		PLAN=1; shift ;;
 	-o)		[ -n "${2:-}" ] || usage; OUT=$2; shift 2 ;;
-	-r)		[ -n "${2:-}" ] || usage; RUNS=($2); shift 2 ;;
+	-r)		[ -n "${2:-}" ] || usage; ASKED+=($2); shift 2 ;;
 	*)		usage ;;
 	esac
 done
+[ ${#ASKED[@]} = 0 ] || RUNS=("${ASKED[@]}")
 for run in "${RUNS[@]}"; do
 	if ! [[ $run =~ ^(smoke|bundle)-(kvm|tcg)-[0-9]+$ ]]; then
 		echo "suite-i386: no run called $run" >&2
 		exit 2
 	fi
 done
+if [ $PLAN = 1 ]; then
+	echo "suite-i386: plan: ${#RUNS[@]} run(s), in order: ${RUNS[*]}"
+	exit 0
+fi
 CSV=$HOME/uros-tests/suite-i386.csv
 
 
