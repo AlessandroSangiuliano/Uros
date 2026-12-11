@@ -2079,6 +2079,8 @@ void trap_dispatch(struct trap_frame *frame)
 			 * the deferral would become a silence.
 			 */
 			if (spl_defer(frame->vector)) {
+				/* #857: the lines' machine layer, told first */
+				urmach_device_md_irq_deferred(frame->vector);
 				lapic_eoi();
 				return;
 			}

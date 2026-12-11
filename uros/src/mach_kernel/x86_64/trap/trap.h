@@ -415,6 +415,21 @@ void trap_replay_vector(unsigned vector);
 int trap_in_replay(void);
 
 /*
+ * A vector trap_dispatch() has just deferred, told to the machine layer of the
+ * lines before the acknowledgement (#857).
+ *
+ * 🔑 trap.c knows vectors and levels; what a line is -- its pin, whether it is
+ * level-triggered, who holds it -- is device_machdep.c's, which is why this is
+ * a call with the vector and nothing else.  A vector outside the legacy block
+ * is not a line, and the call returns at once.
+ *
+ * urmach_device_md_irq_deferrals() answers how many times a line has been
+ * deferred since the boot, for the census.
+ */
+void		urmach_device_md_irq_deferred(unsigned int vector);
+uint32_t	urmach_device_md_irq_deferrals(unsigned int irq);
+
+/*
  * Arrange for one expected fault to be survived rather than reported and
  * halted on: if the next trap is `vector`, the handler rewrites the return
  * address to `resume_rip` and returns, so execution continues there instead

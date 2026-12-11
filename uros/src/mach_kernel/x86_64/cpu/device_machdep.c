@@ -405,6 +405,41 @@ device_md_irq_unmask(unsigned int irq)
 }
 
 /*
+ * ── A line held back by a raised level (#857) ────────────────────────
+ *
+ * trap_dispatch() defers an interrupt whose class is at or below the
+ * processor's level, and acknowledges it at the local APIC so that the class
+ * is not held busy for the length of the deferral (<cpu/spl.h>).  It tells
+ * this file first, with the vector: what a line is belongs here, not there.
+ *
+ * Counted per line, for the census.  An edge line, or a device quiet by the
+ * replay, is deferred once.  A level line that goes on asserting is
+ * acknowledged with its pin open, the broadcast EOI clears its Remote IRR,
+ * and the I/O APIC delivers it again before the processor has run another
+ * instruction -- thousands of deferrals for one occurrence.
+ */
+static volatile uint32_t	irq_deferrals[DEVICE_MD_IRQ_MAX];
+
+void
+urmach_device_md_irq_deferred(unsigned int vector)
+{
+	unsigned int	irq;
+
+	if (vector < IOAPIC_ISA_VECTOR_BASE)
+		return;
+	irq = vector - IOAPIC_ISA_VECTOR_BASE;
+	if (irq >= DEVICE_MD_IRQ_MAX)
+		return;		/* a message-signalled slot: no pin */
+	(void)atomic_add32(&irq_deferrals[irq], 1u);
+}
+
+uint32_t
+urmach_device_md_irq_deferrals(unsigned int irq)
+{
+	return irq < DEVICE_MD_IRQ_MAX ? irq_deferrals[irq] : 0;
+}
+
+/*
  * ── And sixteen more that are not lines ──────────────────────────────
  *
  * Message-signalled interrupts continue the numbering rather than starting a
