@@ -543,17 +543,38 @@ arm_five_an_interrupt_with_no_wire(void)
 	kr = device_msi_register(master_device, (bdf >> 8), (bdf >> 3) & 0x1F,
 				 bdf & 0x7, 0, port,
 				 MACH_MSG_TYPE_MAKE_SEND, &slot);
+	/*
+	 * #590: the kernel answers KERN_NOT_SUPPORTED for a function with
+	 * neither an MSI-X table nor MSI's capability, and for nothing else --
+	 * a board that cannot pose the question, as qemu's default 82540EM.
+	 * Any other refusal is the kernel's, and fails: this arm passed every
+	 * refusal as "what a board with no MSI-X table should say", and a
+	 * kernel that had spent its slots, or could not remap, passed the same.
+	 */
+	if (kr == KERN_NOT_SUPPORTED) {
+		printf("irq_claim_test: [7] NOT ASKED — %u:%u.%u, which this task "
+		       "owns, has no message-signalled interrupt to give, "
+		       "neither an MSI-X table nor MSI's capability: the kernel "
+		       "answered KERN_NOT_SUPPORTED (#590)\n",
+		       (unsigned)(bdf >> 8), (unsigned)((bdf >> 3) & 0x1F),
+		       (unsigned)(bdf & 0x7));
+		printf("irq_claim_test: [8] NOT ASKED — nothing was taken, "
+		       "so there is nothing to give back\n");
+		release(port);
+		iq_set_aside += 2;
+		return 0;
+	}
 	if (kr != KERN_SUCCESS) {
-		printf("irq_claim_test: [7] %u:%u.%u, which this task owns, "
-		       "refused a message-signalled interrupt (kr=%d) — which "
-		       "is what a board with no MSI-X table should say\n",
+		printf("irq_claim_test: [7] WRONG — %u:%u.%u, which this task "
+		       "owns, was refused a message-signalled interrupt (kr=%d), "
+		       "and not as a card with none (#590)\n",
 		       (unsigned)(bdf >> 8), (unsigned)((bdf >> 3) & 0x1F),
 		       (unsigned)(bdf & 0x7), (int)kr);
 		printf("irq_claim_test: [8] NOT ASKED — nothing was taken, "
 		       "so there is nothing to give back\n");
 		release(port);
 		iq_set_aside += 1;	/* [8]: nothing was taken */
-		return 1;
+		return 0;
 	}
 
 	if (device_intr_unregister(master_device, slot) != KERN_SUCCESS)
@@ -717,22 +738,34 @@ arm_seven_the_card_rings(void)
 
 	kr = mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE,
 				&port);
-	if (kr == KERN_SUCCESS)
-		kr = device_msi_register(master_device, (nic_bdf >> 8),
-					 (nic_bdf >> 3) & 0x1F, nic_bdf & 0x7,
-					 0, port, MACH_MSG_TYPE_MAKE_SEND,
-					 &slot);
 	if (kr != KERN_SUCCESS) {
-		printf("irq_claim_test: [11] NOT ASKED — the owned card gave no "
-		       "message-signalled interrupt (kr=%d), which a card with no "
-		       "MSI-X table answers, and so do other refusals (#590)\n",
-		       (int)kr);
+		printf("irq_claim_test: [11] WRONG — no receive right to take "
+		       "the card's ring on (kr=%d)\n", (int)kr);
+		printf("irq_claim_test: [12] NOT ASKED — so nothing rang\n");
+		(void) device_mmio_unmap(master_device, uva,
+					 (vm_size_t)IQ_PAGE, mach_task_self());
+		iq_set_aside += 1;
+		return 0;
+	}
+	kr = device_msi_register(master_device, (nic_bdf >> 8),
+				 (nic_bdf >> 3) & 0x1F, nic_bdf & 0x7,
+				 0, port, MACH_MSG_TYPE_MAKE_SEND, &slot);
+	/* #590: KERN_NOT_SUPPORTED alone is a card with none, as in [7]. */
+	if (kr != KERN_SUCCESS) {
+		if (kr == KERN_NOT_SUPPORTED)
+			printf("irq_claim_test: [11] NOT ASKED — the owned card "
+			       "has no message-signalled interrupt to ring "
+			       "(KERN_NOT_SUPPORTED) (#590)\n");
+		else
+			printf("irq_claim_test: [11] WRONG — the owned card was "
+			       "refused a message-signalled interrupt (kr=%d), "
+			       "and not as a card with none (#590)\n", (int)kr);
 		printf("irq_claim_test: [12] NOT ASKED — so it cannot ring "
 		       "one\n");
 		(void) device_mmio_unmap(master_device, uva,
 					 (vm_size_t)IQ_PAGE, mach_task_self());
 		release(port);
-		iq_set_aside += 2;
+		iq_set_aside += kr == KERN_NOT_SUPPORTED ? 2 : 1;
 		return 0;
 	}
 
@@ -1464,7 +1497,13 @@ main(int argc, char **argv)
 	 * keep the position their failure mode needs; the MSI arms move to
 	 * where the servers they depend on are running.
 	 */
+	/*
+	 * #590: each half says it started, and the harness waits for its count
+	 * after it: a half that stopped dead used to pass, since nothing waited
+	 * for either.
+	 */
 	if (!msi_half) {
+		printf("irq_claim_test: line arms: started\n");
 		passed += arm_one_claim_and_release();
 		passed += arm_two_round_trips();
 		passed += arm_three_nothing_was_delivered();
@@ -1475,6 +1514,7 @@ main(int argc, char **argv)
 		return passed == 6 ? 0 : 1;
 	}
 
+	printf("irq_claim_test: message-signalled arms: started\n");
 	passed += arm_five_an_interrupt_with_no_wire();
 	passed += arm_six_a_mapping_ends_with_its_region();
 	passed += arm_seven_the_card_rings();
