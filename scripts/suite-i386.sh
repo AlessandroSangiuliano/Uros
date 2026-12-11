@@ -22,12 +22,19 @@
 # Other runs are asked for by name with -r, in order, a name as many times as
 # wanted: bundle-tcg-1; and smoke-kvm-1 and smoke-tcg-1, the ush smoke, which
 # boots the minimal bundle, where no self-test runs, and asks only that the
-# shell comes up, runs a program in the background and powers off.
+# shell comes up, runs a program in the background and powers off.  Each -r
+# adds its runs to those of the -r before it, so -r "smoke-kvm-1 smoke-tcg-1"
+# and -r smoke-kvm-1 -r smoke-tcg-1 ask the same two, and the runs asked take
+# the place of the eight.  A second -r used to replace the first in silence:
+# the summary of a run of smoke-kvm-1 and smoke-tcg-1 said "1 of 1 runs passed"
+# of smoke-tcg-1 alone (#1046).  --plan says the runs a command line asks for,
+# in the order they would boot, and boots nothing.
 #
-# Usage: suite-i386.sh [--battery] [-o DIR] [-r "RUN..."]
+# Usage: suite-i386.sh [--battery] [-o DIR] [-r "RUN..."]... [--plan]
 #        suite-i386.sh --judge LOG     judge a bundle boot's log already written
 #   -o DIR      where the logs go (default ~/uros-tests/suite-i386/<time>-<tree>)
-#   -r RUNS     these runs instead of the eight
+#   -r RUNS     these runs instead of the eight; again for more
+#   --plan      say the runs, and boot nothing
 #   --battery   start on battery.  Without it a laptop off its charger refuses:
 #               the supply moves the clock, and with it which races open, so
 #               boots on battery are not comparable with boots on mains.  A
@@ -43,9 +50,9 @@
 # (#587).  It used to be this checkout's commit, taken once, whatever tree
 # UROS_BUILD_DIR's build compiled and however the tree moved between boots.
 #
-# Exit status: 0 every run passed · 1 at least one did not · 2 refused to start
-# (another qemu is running, on battery, or no such run) · 3 a run could not be
-# started at all.
+# Exit status: 0 every run passed, or with --plan every run asked exists · 1 at
+# least one did not pass · 2 refused to start (another qemu is running, on
+# battery, or no such run) · 3 a run could not be started at all.
 #
 # ── How a bundle run is judged ─────────────────────────────────────────
 #
@@ -54,7 +61,8 @@
 # test that announced itself must also have concluded; pthread_test, cap_test,
 # hello_server's exec tests and ipc_bench must have spoken, so that a boot
 # that stopped before the tests is not passed for having started none; and no
-# line may say WRONG, FAIL or panic.  A run that stops printing for QUIET
+# line may say WRONG, FAIL or panic -- any FAIL but a count of none, the rule
+# run-x86_64.sh's verdict reads (#704).  A run that stops printing for QUIET
 # seconds, or goes on past CAP, is stopped and said to be so.
 #
 # hello_server's exec tests are among them because for weeks every one of
@@ -84,26 +92,32 @@ TREE=$(git -C "$TREE_DIR" rev-parse --short=8 HEAD 2>/dev/null) || TREE=unknown
 OUT=$HOME/uros-tests/suite-i386/$(date +%Y%m%d-%H%M%S)-$TREE
 RUNS=(bundle-kvm-4 bundle-kvm-4 bundle-kvm-4 bundle-kvm-4 bundle-kvm-4 bundle-kvm-4
 	bundle-kvm-1 bundle-tcg-4)
-JUDGE="" BATTERY=0
+JUDGE="" BATTERY=0 PLAN=0 ASKED=()
 usage() {
-	echo "usage: $0 [--battery] [-o DIR] [-r \"RUN...\"]   or   $0 --judge LOG" >&2
+	echo "usage: $0 [--battery] [-o DIR] [-r \"RUN...\"]... [--plan]   or   $0 --judge LOG" >&2
 	exit 2
 }
 while [ $# -gt 0 ]; do
 	case $1 in
 	--judge)	[ -r "${2:-}" ] || usage; JUDGE=$2; shift 2 ;;
 	--battery)	BATTERY=1; shift ;;
+	--plan)		PLAN=1; shift ;;
 	-o)		[ -n "${2:-}" ] || usage; OUT=$2; shift 2 ;;
-	-r)		[ -n "${2:-}" ] || usage; RUNS=($2); shift 2 ;;
+	-r)		[ -n "${2:-}" ] || usage; ASKED+=($2); shift 2 ;;
 	*)		usage ;;
 	esac
 done
+[ ${#ASKED[@]} = 0 ] || RUNS=("${ASKED[@]}")
 for run in "${RUNS[@]}"; do
 	if ! [[ $run =~ ^(smoke|bundle)-(kvm|tcg)-[0-9]+$ ]]; then
 		echo "suite-i386: no run called $run" >&2
 		exit 2
 	fi
 done
+if [ $PLAN = 1 ]; then
+	echo "suite-i386: plan: ${#RUNS[@]} run(s), in order: ${RUNS[*]}"
+	exit 0
+fi
 CSV=$HOME/uros-tests/suite-i386.csv
 
 
@@ -157,6 +171,14 @@ PAIRS=(
 	'fperr_test: SIMD arm starting'	'fperr_test: SIMD arm \(PASS\|NOT ASKED\|FAIL\)'
 	'irq_claim_test: '		'irq_claim_test: [0-9]* of 6 line arms passed'
 	'(hello_server): exec tests: started'	'(hello_server): exec tests: \([0-9]* of [0-9]* arms passed\|NOT ASKED\)'
+	# #704: what the two programs hello_server spawns among its exec tests
+	# say once they run.  Its count asks only that the spawn and the wait
+	# answered; hello_dyn says it reached main through ld-musl only when it
+	# did, and dlopen_test says PASS or FAIL, and nothing asked for either
+	# line: a run in which neither got that far passed.  A FAIL closes the
+	# pair and is an unexplained line besides.
+	'(hello_server): spawned /hello_dyn pid='	'hello_dyn: reached main via ld-musl'
+	'(hello_server): spawned /dlopen_test pid='	'dlopen_test: \(PASS\|FAIL\)'
 	# #763: 300 characters through mach_print, printed cut at 255 with a
 	# mark -- i386's copyinstr used to cut them silently.
 	'pthread_test: starting'	'\[mach_print: cut at 255 bytes\]'
@@ -199,7 +221,19 @@ MUST+=(
 # output, as run-x86_64.sh's verdict has left it out since #618: its tree
 # fields name the files that differ from the commit (#587), and a file name is
 # anyone's choice, WRONG and panic(cpu among what it may hold.
-FAIL_RE='WRONG|SOME TESTS FAILED|[1-9][0-9]* FAIL ===| arm FAIL$|panic\(cpu|<panic\+0x|Assertion failed|double fault|exception_no_server: terminating task|clock: processor 0.s tick has not run'
+#
+# #704: any FAIL, as run-x86_64.sh's verdict reads it, except a count of none
+# -- "protected payload: 3 PASS, 0 FAIL" says nothing failed, and NONE_RE
+# takes it out by its zero, so "3 PASS, 2 FAIL" still fails.  This pattern
+# named a few forms of FAIL alone -- SOME TESTS FAILED, "N FAIL ===", " arm
+# FAIL" -- and every other was a line like any other: ipc_bench's disk suites'
+# "stress: 3 PASS, 2 FAIL", its smokes' "-- FAIL", dlopen_test's "FAIL
+# dlopen(...) returned NULL" and hello_server's "POSIX fs smoke FAIL" all
+# passed the i386 net.  Judged again on 11/12, omen's 124 logs of i386 boots
+# passed since 01/10 hold 1766 lines with FAIL in them, every one a count of
+# none.
+FAIL_RE='WRONG|FAIL|panic\(cpu|<panic\+0x|Assertion failed|double fault|exception_no_server: terminating task|clock: processor 0.s tick has not run'
+NONE_RE='[0-9]+ PASS, 0 FAIL'
 
 clean() {
 	sed '/^=== run conditions (#516) ===$/,/^=== end run conditions ===$/d' "$1" |
@@ -278,7 +312,7 @@ judge_bundle() {	# judge_bundle LOG CUT -> prints the reasons; status 0 = passed
 	disks=$("$REPO/scripts/disks-attached.sh" "$log" 2>&1) || bad=1
 	[ -z "$disks" ] || printf '%s\n' "$disks" | sed 's/^/  /'
 	if [ -n "$cut" ]; then echo "    $cut"; bad=1; fi
-	clean "$log" | grep -aE "$FAIL_RE" | head -8 | sed 's/^/    unexplained: /' | grep . && bad=1
+	clean "$log" | grep -aE "$FAIL_RE" | grep -avE "$NONE_RE" | head -8 | sed 's/^/    unexplained: /' | grep . && bad=1
 	# #995: a notification bootstrap or the name server did not make, said
 	# unmarked, is unexplained, but each self-test's control, said unmarked
 	# once under the name and on the port it announces, as run-x86_64.sh asks;

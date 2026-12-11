@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #1104
+Takes out: the end of a closed handle -- the block server's close says "closed" and leaves the handle and its port alive, so a second device_close on the same name reaches it and releases the handle again
+Run: --entry 14 900 -smp 4
+Expect: cap_test: \[4\] WRONG — a second device_close on the closed handle answered 0 \(0x0\), not MACH_SEND_INVALID_DEST
+Note: on victus under KVM at four processors the block server said "closed" twice for [3]'s handle, the second close answered 0, and [4] said WRONG
+
+diff --git a/uros/src/servers/block_device_server/block_device.c b/uros/src/servers/block_device_server/block_device.c
+index 8471229ef..7980d57c3 100644
+--- a/uros/src/servers/block_device_server/block_device.c
++++ b/uros/src/servers/block_device_server/block_device.c
+@@ -339,6 +339,8 @@ blk_handle_destroy(struct blk_handle *h, const char *how)
+ 
+ 	if (h->phys_req != 0)
+ 		blk_phys_said(h, "in all,");
++	if (how[0] == 'c')
++		return;		/* a close leaves the handle and its port alive */
+ 	for (unsigned int i = 0; i < h->n_dma_caps; i++)
+ 		blk_xlate_free(&h->dma_xlate[i]);	/* #537 */
+ 	memset(h->dma_cap, 0, sizeof(h->dma_cap));	/* #599 */

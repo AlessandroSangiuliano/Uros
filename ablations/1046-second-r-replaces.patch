@@ -1,0 +1,22 @@
+Kind: ablation
+Issue: #1046
+Takes out: the second -r's runs added to the first's -- each -r takes the whole list again, so a run asked for smoke-kvm-1 and smoke-tcg-1 boots smoke-tcg-1 alone and its summary says "1 of 1 runs passed"
+Script: scripts/harness-lifecycle-check.sh
+Script: --only
+Script: suiteruns
+Expect: lifecycle: suiteruns: -r smoke-kvm-1 -r smoke-tcg-1 planned "suite-i386: plan: 1 run.s., in order: smoke-tcg-1", exit 0, .* -- WRONG
+Note: nothing is booted: suiteruns asks suite-i386.sh --plan, so either accelerator reads the same
+
+diff --git a/scripts/suite-i386.sh b/scripts/suite-i386.sh
+index 289516fad..f67f4c725 100755
+--- a/scripts/suite-i386.sh
++++ b/scripts/suite-i386.sh
+@@ -102,7 +102,7 @@ while [ $# -gt 0 ]; do
+ 	--battery)	BATTERY=1; shift ;;
+ 	--plan)		PLAN=1; shift ;;
+ 	-o)		[ -n "${2:-}" ] || usage; OUT=$2; shift 2 ;;
+-	-r)		[ -n "${2:-}" ] || usage; ASKED+=($2); shift 2 ;;
++	-r)		[ -n "${2:-}" ] || usage; ASKED=($2); shift 2 ;;
+ 	*)		usage ;;
+ 	esac
+ done

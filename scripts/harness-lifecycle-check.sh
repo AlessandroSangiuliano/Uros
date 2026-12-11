@@ -132,6 +132,16 @@
 #              only, two asks of up to three tries -- the first caught at its
 #              second try with no third, the second missed in three, the one
 #              miss; nothing is booted
+#   suiteruns  suite-i386.sh asks every -r's runs (#1046): its --plan, which
+#              boots nothing, given one -r per name, plans the two runs one
+#              -r with both names plans, in the same order
+#   i386judge  suite-i386.sh --judge fails a bundle boot on any FAIL but a
+#              count of none, and asks hello_dyn and dlopen_test, once
+#              hello_server spawned them, for the lines that say they ran
+#              (#704): a log of a few lines it passes, then each of four
+#              lines the i386 userland prints when something failed appended
+#              to it, and the log without hello_dyn's line or dlopen_test's
+#              PASS, each FAILED; nothing is booted
 #   slots      runs in slots boot side by side, and keep a run with the
 #              machine to itself out, and are kept out by one (#1130): two
 #              runs in slots a and b at once, both passed, each saying its slot
@@ -173,7 +183,7 @@ BUILD=${UROS_BUILD_DIR:-$REPO/uros/build-x86_64}
 LOCK=/tmp/uros-x86_64-run.lock
 ENTRY=6
 KVM=()
-ONLY=bystander,signals,lockover,refuse,tools,endstop,orphan,killed,unitstop,mtstop,abstop,jobstop,jobfail,jobnokvm,deafqemu,expectcut,runexpect,klogloss,longline,bundleend,noentry,runend,judgeharness,toolsdisk,refstale,fixedexpect,tries,slots
+ONLY=bystander,signals,lockover,refuse,tools,endstop,orphan,killed,unitstop,mtstop,abstop,jobstop,jobfail,jobnokvm,deafqemu,expectcut,runexpect,klogloss,longline,bundleend,noentry,runend,judgeharness,toolsdisk,refstale,fixedexpect,tries,suiteruns,i386judge,slots
 OUT=$HOME/uros-tests/lifecycle/$(date +%Y%m%d-%H%M%S)
 
 while [ $# -gt 0 ]; do
@@ -1794,6 +1804,92 @@ if wanted tries; then
 		[ -d "$w" ] && git -C "$REPO" worktree remove --force "$w" 2>/dev/null
 	done
 	git -C "$REPO" worktree prune 2>/dev/null
+fi
+
+# ── suiteruns ──────────────────────────────────────────────────────────
+# #1046: suite-i386.sh took each -r for the whole list, so a second one
+# replaced the first, and a run asked for smoke-kvm-1 and smoke-tcg-1 booted
+# smoke-tcg-1 alone and said "1 of 1 runs passed".  Its --plan says the runs
+# a command line asks for and boots nothing: one -r with both names is the
+# reference, and one -r per name must plan the same two in the same order.
+if wanted suiteruns; then
+	SR=$OUT/suiteruns
+	mkdir -p "$SR"
+	want='suite-i386: plan: 2 run(s), in order: smoke-kvm-1 smoke-tcg-1'
+	one=$("$REPO/scripts/suite-i386.sh" --plan -r "smoke-kvm-1 smoke-tcg-1" 2> "$SR/one.err"); r1=$?
+	two=$("$REPO/scripts/suite-i386.sh" --plan -r smoke-kvm-1 -r smoke-tcg-1 2> "$SR/two.err"); r2=$?
+	if [ $r1 != 0 ] || [ "$one" != "$want" ]; then
+		say suiteruns "one -r with both names planned \"$one\", exit $r1 ($SR/one.err), so the reference one -r per name is set against is missing" "NOT ASKED"
+	elif [ $r2 = 0 ] && [ "$two" = "$want" ]; then
+		say suiteruns "one -r per name planned the two runs one -r with both planned, in the same order: smoke-kvm-1 smoke-tcg-1" PASS
+	else
+		say suiteruns "-r smoke-kvm-1 -r smoke-tcg-1 planned \"$two\", exit $r2, where one -r with both names planned smoke-kvm-1 smoke-tcg-1 ($SR/two.err)" WRONG
+	fi
+fi
+
+# ── i386judge ──────────────────────────────────────────────────────────
+# #704: suite-i386.sh failed a bundle boot on a few forms of FAIL alone, and
+# four lines the i386 userland prints when something failed passed its net;
+# nor did anything ask hello_dyn and dlopen_test, which hello_server spawns,
+# for the lines that say they ran.  A log of a few lines that --judge passes
+# is written here -- a release build's, which an empty cache saying so stands
+# for, so that the self-tests' lines need not be written out, and with no
+# block server, so that no disk is asked.  Each of the four lines appended to
+# it must make --judge say FAILED and say the line unexplained; so must the
+# log without hello_dyn's line that it reached main, and without dlopen_test's
+# PASS, saying the spawn never reported.  A count of none, "3 PASS, 0 FAIL",
+# is in the passing log.  Nothing is booted.
+if wanted i386judge; then
+	IJ=$OUT/i386judge
+	mkdir -p "$IJ/release-build"
+	echo 'UROS_KERNEL_FLAVOR:STRING=release' > "$IJ/release-build/CMakeCache.txt"
+	printf '%s\n' \
+		'pthread_test: ALL 23 TESTS PASSED' \
+		'cap_test: ALL TESTS PASSED' \
+		'(hello_server): exec tests: started' \
+		'(hello_server): spawned /hello_dyn pid=7 task=0x1b03' \
+		'hello_dyn: reached main via ld-musl' \
+		'(hello_server): spawned /dlopen_test pid=8 task=0x1c03' \
+		'dlopen_test: PASS — dlopen end-to-end works' \
+		'(hello_server): exec tests: 4 of 4 arms passed' \
+		'(hello_server): console: a NUL in the middle of this line went out' \
+		'(hello_server): console: a line of 155 characters, more than the 80 bytes musl formats at a time unbuffered, with a conversion after them: this one (#764)' \
+		'  protected payload: 3 PASS, 0 FAIL' \
+		'=== Benchmark complete ===' > "$IJ/passing.log"
+	judge() {	# LOG: suite-i386.sh --judge's output in JOUT, its status in JRC
+		JOUT=$(UROS_BUILD_DIR="$IJ/release-build" "$REPO/scripts/suite-i386.sh" --judge "$1" 2>&1)
+		JRC=$?
+	}
+	judge "$IJ/passing.log"
+	if [ $JRC != 0 ]; then
+		say i386judge "the log written to pass did not, exit $JRC: $(tail -n 1 <<< "$JOUT") ($IJ/passing.log)" "NOT ASKED"
+	else
+		n=0
+		for line in '  stress: 3 PASS, 2 FAIL' 'dlopen_test: FAIL dlopen(/lib/libfoo.so) returned NULL' \
+			'(hello_server): POSIX fs smoke FAIL' '  proc: list MISSED pid=7 — FAIL'; do
+			n=$((n + 1))
+			{ cat "$IJ/passing.log"; printf '%s\n' "$line"; } > "$IJ/with-$n.log"
+			judge "$IJ/with-$n.log"
+			if [ $JRC = 1 ] && grep -qF "unexplained: $line" <<< "$JOUT"; then
+				say "i386judge with $n" "\"$line\" appended to a passing log: FAILED, the line said unexplained" PASS
+			else
+				say "i386judge with $n" "\"$line\" appended to a passing log: exit $JRC, $(tail -n 1 <<< "$JOUT"), the line not said unexplained ($IJ/with-$n.log)" WRONG
+			fi
+		done
+		for gone in hello_dyn dlopen_test; do
+			case $gone in
+			hello_dyn)	cut='hello_dyn: reached main via ld-musl' ;;
+			*)		cut='dlopen_test: PASS' ;;
+			esac
+			grep -avF "$cut" "$IJ/passing.log" > "$IJ/without-$gone.log"
+			judge "$IJ/without-$gone.log"
+			if [ $JRC = 1 ] && grep -qF "started and never reported: (hello_server): spawned /$gone pid=" <<< "$JOUT"; then
+				say "i386judge without $gone" "a passing log without \"$cut\": FAILED, $gone spawned and never reported" PASS
+			else
+				say "i386judge without $gone" "a passing log without \"$cut\": exit $JRC, $(tail -n 1 <<< "$JOUT"), not said spawned and never reported ($IJ/without-$gone.log)" WRONG
+			fi
+		done
+	fi
 fi
 
 # ── slots ──────────────────────────────────────────────────────────────
