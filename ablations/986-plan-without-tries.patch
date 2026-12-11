@@ -1,0 +1,22 @@
+Kind: ablation
+Issue: #986
+Takes out: the plan's range -- a patch with Tries: is planned as one boot an ask, so a sweep waits for fewer boots than a missed ask makes, and says it reported other than its plan counted
+Script: scripts/harness-lifecycle-check.sh
+Script: --only
+Script: tries
+Expect: lifecycle: tries: the run was right, and its plan did not say 2 to 6 boots: .* -- WRONG
+Note: nothing is booted: tries runs ablate.sh on a Script: probe new in its ablated tree, which says its Expect on its second run only, so either accelerator reads the same
+
+diff --git a/scripts/ablate.sh b/scripts/ablate.sh
+index 19de678b1..45e1aceb9 100755
+--- a/scripts/ablate.sh
++++ b/scripts/ablate.sh
+@@ -527,7 +527,7 @@ if [ $PLAN = 1 ]; then
+ 		echo "ablate: plan: one arm, $SHORT with all ${#EXPANDED[@]} patch(es)"
+ 	fi
+ 	least=$((BOOTS * ${#ACCELS[@]} * ${#ARMS[@]}))
+-	if [ "$TRIES" = 1 ]; then
++	if :; then
+ 		echo "ablate: plan: $BOOTS boot(s) per arm under each of ${ACCELS[*]}, $least in all"
+ 	else
+ 		echo "ablate: plan: $BOOTS ask(s) per arm under each of ${ACCELS[*]}, each up to $TRIES tries until one is caught (Tries:), $least to $((least * TRIES)) in all"

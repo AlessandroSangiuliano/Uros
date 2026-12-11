@@ -1,0 +1,21 @@
+Kind: ablation
+Issue: #986
+Takes out: the reading of Tries: -- every ask is one boot whatever the patch says, so a race's catch is asked once, and a sweep reads it NOT CAUGHT on each boot it misses, 924-wake-after-the-lock one time in three
+Script: scripts/harness-lifecycle-check.sh
+Script: --only
+Script: tries
+Expect: lifecycle: tries: two asks of up to three tries, of a probe caught on its second run only, made the boots .* -- WRONG
+Note: nothing is booted: tries runs ablate.sh on a Script: probe new in its ablated tree, which says its Expect on its second run only, so either accelerator reads the same
+
+diff --git a/scripts/ablate.sh b/scripts/ablate.sh
+index 19de678b1..78308422d 100755
+--- a/scripts/ablate.sh
++++ b/scripts/ablate.sh
+@@ -436,7 +436,6 @@ for p in "${PATCHES[@]}"; do
+ 	case "$t" in
+ 	*[!0-9]*|0)	die 2 "$(basename "$p")'s Tries: takes a number of boots, not '$t'" ;;
+ 	esac
+-	[ "$t" -le "$TRIES" ] || TRIES=$t
+ done
+ 
+ # #1010: what each fixed boot must show for the ablated arm to be asked, from

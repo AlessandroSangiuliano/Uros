@@ -1,0 +1,21 @@
+Kind: ablation
+Issue: #986
+Takes out: the stop at the first catch -- an ask makes all its tries whatever they say, every catch of a race costing as many boots as a miss
+Script: scripts/harness-lifecycle-check.sh
+Script: --only
+Script: tries
+Expect: lifecycle: tries: two asks of up to three tries, of a probe caught on its second run only, made the boots .* -- WRONG
+Note: nothing is booted: tries runs ablate.sh on a Script: probe new in its ablated tree, which says its Expect on its second run only, so either accelerator reads the same
+
+diff --git a/scripts/ablate.sh b/scripts/ablate.sh
+index 19de678b1..a9c5ccfa5 100755
+--- a/scripts/ablate.sh
++++ b/scripts/ablate.sh
+@@ -923,7 +923,6 @@ for i in $(seq 1 "$BOOTS"); do
+ 				echo "ablate: $arm, $acc, $bsaid: $verdict (harness status $rc, ${clock:-?} MHz, power ${power:-?})"
+ 				[ -z "$lacks" ] || echo "ablate:   no line of it matches the premise: $lacks"
+ 			done
+-			[ $ask_caught = 0 ] || break
+ 		done
+ 		# #986: the ask, from its tries: caught if one was; not askable, or
+ 		# not seen whole, if none was and a try could not be asked; missed

@@ -302,15 +302,21 @@ def main(argv):
 
     groups = {}
     for patches, b in sorted(booted.items(), key=lambda kv: (kv[1]["first"], kv[0])):
-        caught, at = b["ablated"].get("CAUGHT", 0), sum(b["ablated"].values())
+        caught = b["ablated"].get("CAUGHT", 0)
+        # #986: a MISSED TRY is a boot of an ask of a patch with Tries:,
+        # which went on to another try: not an ask of its own.
+        tried = b["ablated"].get("MISSED TRY", 0)
+        at = sum(b["ablated"].values()) - tried
         passed, ft = b["fixed"].get("PASSED", 0), sum(b["fixed"].values())
-        key = (caught, at, passed, ft, how(b), machines(b["hosts"]))
+        key = (caught, at, tried, passed, ft, how(b), machines(b["hosts"]))
         groups.setdefault(key, []).append(said(patches))
     parts = []
-    for (caught, at, passed, ft, acc, where), names in groups.items():
+    for (caught, at, tried, passed, ft, acc, where), names in groups.items():
         each = " were each" if len(names) > 1 else " was"
         if at:
             s = "%s%s caught %d of %d %s on %s" % (and_list(names), each, caught, at, acc, where)
+            if tried:
+                s += ", %d tr%s missed on the way" % (tried, "y" if tried == 1 else "ies")
             s += ", the fixed tree passing %d of %d" % (passed, ft) if ft else ", the fixed tree not booted"
         else:
             s = "%s, the fixed tree alone booted, passing %d of %d %s on %s" % (

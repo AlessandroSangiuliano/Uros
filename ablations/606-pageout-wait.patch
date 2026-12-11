@@ -1,8 +1,9 @@
 Kind: ablation
 Issue: #606
 Takes out: the pageout daemon's bounded sleep -- it asserts nobody is waiting after a scan, and sleeps with no end; a development kernel short of memory stops on the assertion
-Run: --entry 14 1200 -smp 4 -m 96M
+Run: --entry 14 1200 -smp 4 -m 112M
 Expect: <vm_pageout\+0x
+Note: -m 112M, measured on 10/12/2026 on OMEGA at the epic's tree 5a094900, two boots an arm under TCG and KVM: at 96M the fixed tree passed 0 of 4 -- musl_test, xfile and mount_test never finished -- with the ablated caught 4 of 4; at 112M passed 4 of 4 and caught 4 of 4; at 128M, 160M and 192M passed 4 of 4 and caught 0 of 4, no thread waiting for a free page when a scan ends.  The window is narrow, above 96M and under 128M, and it moves with what entry 14's tests ask of memory: on 26/11 the fixed tree passed 1 of 4 at 96M (#986)
 
 diff --git a/uros/src/mach_kernel/vm/vm_pageout.c b/uros/src/mach_kernel/vm/vm_pageout.c
 index 3dc72753..d8f8a3e3 100644

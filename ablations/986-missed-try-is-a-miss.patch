@@ -1,0 +1,21 @@
+Kind: ablation
+Issue: #986
+Takes out: the ask as what is caught or missed -- a try missed before a catch is counted a miss, so a race caught at its second try reads as a catch missed and ablate.sh exits 1
+Script: scripts/harness-lifecycle-check.sh
+Script: --only
+Script: tries
+Expect: lifecycle: tries: the boots were right, and ablate.sh said .* -- WRONG
+Note: nothing is booted: tries runs ablate.sh on a Script: probe new in its ablated tree, which says its Expect on its second run only, so either accelerator reads the same
+
+diff --git a/scripts/ablate.sh b/scripts/ablate.sh
+index 19de678b1..150e4fc59 100755
+--- a/scripts/ablate.sh
++++ b/scripts/ablate.sh
+@@ -863,6 +863,7 @@ for i in $(seq 1 "$BOOTS"); do
+ 						elif [ "$t" -lt "$TRIES" ] || [ $((ask_unseen + ask_unaskable)) -gt 0 ]; then
+ 							verdict="MISSED TRY"
+ 							missed_tries=$((missed_tries + 1))
++							missed=$((missed + 1))
+ 						else
+ 							verdict="NOT CAUGHT"
+ 						fi
