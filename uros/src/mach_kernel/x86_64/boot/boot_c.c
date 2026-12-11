@@ -8398,7 +8398,8 @@ static void msi_plain_selftest(void)
 		return;
 	}
 
-	if (!device_md_msi_register(0, edu, 0, 0, msi_handler, &slot)) {
+	if (device_md_msi_register(0, edu, 0, 0, msi_handler, &slot) !=
+	    KERN_SUCCESS) {
 		kputs(" was given no slot by device_md_msi_register() — WRONG,"
 		      " a function with MSI and no table got no message\r\n");
 		return;
@@ -8456,7 +8457,7 @@ static void msi_plain_selftest(void)
 		unsigned int second = 0;
 
 		if (device_md_msi_register(0, edu, 0, 0, msi_handler,
-					   &second)) {
+					   &second) == KERN_SUCCESS) {
 			kputs("UrMach x86-64: plain MSI: asked again, the same"
 			      " function was given a second slot, ");
 			kputdec(second);
