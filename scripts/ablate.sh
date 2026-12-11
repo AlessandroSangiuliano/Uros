@@ -575,8 +575,19 @@ if [ $PLAN = 1 ]; then
 	exit 0
 fi
 
+# #1130: the repository's lock for adding and removing worktrees, which runs
+# side by side would otherwise race to name in .git/worktrees.
+WT_LOCK="$(git -C "$REPO" rev-parse --path-format=absolute --git-common-dir)/ablate-worktree.lock"
+# #1130: a directory of its own, taken by mkdir, which only one of two runs
+# started in the same second over the same tree wins; the other takes the
+# next name.  scripts/ablations-in-slots.sh starts several at once.
+mkdir -p "$DIR/runs"
 RUNDIR="$DIR/runs/$(date +%Y%m%d-%H%M%S)-$SHORT"
-mkdir -p "$RUNDIR"
+n=1
+until mkdir "$RUNDIR" 2>/dev/null; do
+	n=$((n + 1))
+	RUNDIR="$DIR/runs/$(date +%Y%m%d-%H%M%S)-$SHORT-$n"
+done
 printf '%s\n' "$EXPECT" > "$RUNDIR/expect"
 if [ -n "$PREMISE" ]; then
 	printf '%s\n' "$PREMISE" > "$RUNDIR/premise"
@@ -617,7 +628,7 @@ cleanup() {
 	[ $KEEP = 1 ] && return
 	for arm in "${ARMS[@]}"; do
 		[ -d "$RUNDIR/$arm" ] || continue
-		git -C "$REPO" worktree remove --force "$RUNDIR/$arm" ||
+		( flock 9; git -C "$REPO" worktree remove --force "$RUNDIR/$arm" ) 9> "${WT_LOCK:-/dev/null}" ||
 			echo "ablate: the $arm arm's worktree was not removed: git worktree remove --force $RUNDIR/$arm" >&2
 	done
 	return 0
@@ -712,7 +723,9 @@ configure() {
 # the widen patches.
 for arm in "${ARMS[@]}"; do
 	wt="$RUNDIR/$arm"
-	git -C "$REPO" worktree add -q --detach "$wt" "$REV"
+	# #1130: one worktree add at a time in the repository, which runs side by
+	# side would otherwise race to name in .git/worktrees.
+	( flock 9; git -C "$REPO" worktree add -q --detach "$wt" "$REV" ) 9> "$WT_LOCK"
 	if [ "$arm" = ablated ]; then
 		apply=("${EXPANDED[@]}")
 	else
