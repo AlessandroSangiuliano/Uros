@@ -1,0 +1,19 @@
+Kind: ablation
+Issue: #204
+Takes out: a handle's end with its last send right -- gpu_port_handle_no_senders() takes no notification, and a handle a client let go of stays, its slot taken, for gpu_server's life: gpu_test [12] counts as many handles after its handle's send right went as before
+Run: --entry 74 300 -smp 4
+Expect: gpu_test: \[12\] a handle on VT 3 let go: asked; gpu_server's handles [0-9]+, then [0-9]+, where one fewer was asked -- WRONG
+
+diff --git a/uros/src/servers/gpu_server/handle.c b/uros/src/servers/gpu_server/handle.c
+index 6d2ff6b58..5c3e608dd 100644
+--- a/uros/src/servers/gpu_server/handle.c
++++ b/uros/src/servers/gpu_server/handle.c
+@@ -257,7 +257,7 @@ gpu_port_handle_no_senders(mach_msg_header_t *in, mach_msg_header_t *out)
+ {
+ 	struct gpu_port_handle *h;
+ 
+-	if (in->msgh_id != MACH_NOTIFY_NO_SENDERS ||
++	if (1 || in->msgh_id != MACH_NOTIFY_NO_SENDERS ||
+ 	    !urmach_notification_from_kernel(in))
+ 		return FALSE;
+ 	h = handle_of(in->msgh_local_port);

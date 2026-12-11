@@ -81,3 +81,23 @@ set_target_properties(gpu_test_bin PROPERTIES
   OUTPUT_NAME "gpu_test"
   RUNTIME_OUTPUT_DIRECTORY
     "${CMAKE_BINARY_DIR}/export/${EXPORT_PLATFORM}/${UROS_TARGET_ARCH}/user/sbin")
+
+# #204: the manifest goes into the bundle as gpu_test.cmf -- bootstrap
+# provisions a task from "<name>.cmf" by the name in its configuration line --
+# with the capabilities on gpu_server's resources its arms use.
+set(GT_MANIFEST_OUT
+  "${CMAKE_BINARY_DIR}/export/${EXPORT_PLATFORM}/${UROS_TARGET_ARCH}/user/manifests/gpu_test.cmf")
+
+add_custom_command(
+  OUTPUT ${GT_MANIFEST_OUT}
+  COMMAND ${CMAKE_COMMAND} -E make_directory
+          "${CMAKE_BINARY_DIR}/export/${EXPORT_PLATFORM}/${UROS_TARGET_ARCH}/user/manifests"
+  COMMAND $<TARGET_FILE:mkmanifest> -o ${GT_MANIFEST_OUT}
+          ${CMAKE_CURRENT_SOURCE_DIR}/gpu_test.manifest
+  DEPENDS mkmanifest ${CMAKE_CURRENT_SOURCE_DIR}/gpu_test.manifest
+  COMMENT "mkmanifest: gpu_test.manifest -> gpu_test.cmf"
+  VERBATIM
+)
+
+add_custom_target(gpu_test_manifest ALL DEPENDS ${GT_MANIFEST_OUT})
+add_dependencies(gpu_test_bin gpu_test_manifest)

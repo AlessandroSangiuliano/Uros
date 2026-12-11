@@ -63,11 +63,12 @@ gpu_text_puts(mach_port_t gpu_port,
 	(void)gpu_port;
 
 	/* Cap check up front so a forged token is rejected before we
-	 * touch the queue.  resource_id == 0 = "the system text
-	 * surface" (single VGA in 0.1.0); GPU_CAP_DISPLAY_SCANOUT is
-	 * the §5 op that authorises writes to a display. */
-	if (gpu_core_cap_check(cap, cap_count,
-			       GPU_CAP_DISPLAY_SCANOUT, 0) != 0)
+	 * touch the queue.  #204: writing the log's surface, 0, of the text
+	 * plane -- it was GPU_CAP_DISPLAY_SCANOUT on resource 0, which every
+	 * text-plane call asked, so a token for any of them did all of them. */
+	if (gpu_core_cap_check(cap, cap_count, GPU_CAP_SURFACE_WRITE,
+			       GPU_RES_SURFACE(GPU_TEXT_DEV, GPU_TEXT_DISP,
+					       0)) != 0)
 		return KERN_PROTECTION_FAILURE;
 
 	/* Hand off to the text_render worker.  This is a MIG
@@ -80,10 +81,9 @@ gpu_text_puts(mach_port_t gpu_port,
 
 /*
  * text_puts_on / text_set_active (#204/#364) — surface-addressed text
- * plane.  The cap gates text output in general (checked against
- * resource_id 0, like text_puts); the per-surface resource_id encoding
- * is #204's deferred work, so any holder of the text-write cap may
- * address any VT surface for now.
+ * plane.  #204: each asks for the resource it touches -- writing that
+ * surface, or showing and scrolling the display -- where all of them asked
+ * resource 0, so that any holder of the text-write cap addressed any VT.
  */
 kern_return_t
 gpu_text_puts_on(mach_port_t gpu_port,
@@ -93,8 +93,13 @@ gpu_text_puts_on(mach_port_t gpu_port,
 {
 	(void)gpu_port;
 
-	if (gpu_core_cap_check(cap, cap_count,
-			       GPU_CAP_DISPLAY_SCANOUT, 0) != 0)
+	if (surface >= GPU_TEXT_SURFACES) {
+		gpu_core_refusal();
+		return KERN_INVALID_ARGUMENT;
+	}
+	if (gpu_core_cap_check(cap, cap_count, GPU_CAP_SURFACE_WRITE,
+			       GPU_RES_SURFACE(GPU_TEXT_DEV, GPU_TEXT_DISP,
+					       surface)) != 0)
 		return KERN_PROTECTION_FAILURE;
 
 	gpu_text_render_enqueue_surface(surface, buf, (size_t)buf_count);
@@ -108,8 +113,9 @@ gpu_text_set_active(mach_port_t gpu_port,
 {
 	(void)gpu_port;
 
-	if (gpu_core_cap_check(cap, cap_count,
-			       GPU_CAP_DISPLAY_SCANOUT, 0) != 0)
+	if (gpu_core_cap_check(cap, cap_count, GPU_CAP_DISPLAY_SCANOUT,
+			       GPU_RES_DISPLAY(GPU_TEXT_DEV,
+					       GPU_TEXT_DISP)) != 0)
 		return KERN_PROTECTION_FAILURE;
 
 	gpu_text_render_set_active(surface);	/* #499: the worker makes it */
@@ -123,8 +129,9 @@ gpu_text_scroll(mach_port_t gpu_port,
 {
 	(void)gpu_port;
 
-	if (gpu_core_cap_check(cap, cap_count,
-			       GPU_CAP_DISPLAY_SCANOUT, 0) != 0)
+	if (gpu_core_cap_check(cap, cap_count, GPU_CAP_DISPLAY_SCANOUT,
+			       GPU_RES_DISPLAY(GPU_TEXT_DEV,
+					       GPU_TEXT_DISP)) != 0)
 		return KERN_PROTECTION_FAILURE;
 
 	gpu_text_render_scroll(delta);		/* #499: the worker makes it */
@@ -135,6 +142,8 @@ gpu_text_scroll(mach_port_t gpu_port,
  * #970: text_sync, answered once the worker has drawn what came before.  The
  * dispatch thread waits here, and the worker never waits for it, so the wait
  * ends: a request from the same sender sent earlier was taken before this one.
+ * #204: a token for the text plane -- one of its surfaces or its display --
+ * checked for the resource it names.
  */
 kern_return_t
 gpu_text_sync(mach_port_t gpu_port,
@@ -142,8 +151,7 @@ gpu_text_sync(mach_port_t gpu_port,
 {
 	(void)gpu_port;
 
-	if (gpu_core_cap_check(cap, cap_count,
-			       GPU_CAP_DISPLAY_SCANOUT, 0) != 0)
+	if (gpu_core_cap_check_text_plane(cap, cap_count) != 0)
 		return KERN_PROTECTION_FAILURE;
 
 	gpu_text_render_sync();
@@ -196,8 +204,12 @@ gpu_device_open(mach_port_t gpu_port,
 
 	(void)gpu_port;
 
+	if (dev_id > GPU_RES_DEV_MAX) {		/* #204: the id's field */
+		gpu_core_refusal();
+		return KERN_INVALID_ARGUMENT;
+	}
 	if (gpu_core_cap_check(cap, cap_count, GPU_CAP_DEV_OPEN,
-			       (uint64_t)dev_id) != 0)
+			       GPU_RES_DEVICE(dev_id)) != 0)
 		return KERN_PROTECTION_FAILURE;
 
 	dev = gpu_core_dev_lookup((gpu_dev_id_t)dev_id);
@@ -221,8 +233,12 @@ gpu_device_close(mach_port_t gpu_port,
 {
 	(void)gpu_port;
 
+	if (dev_id > GPU_RES_DEV_MAX) {		/* #204: the id's field */
+		gpu_core_refusal();
+		return KERN_INVALID_ARGUMENT;
+	}
 	if (gpu_core_cap_check(cap, cap_count, GPU_CAP_DEV_OPEN,
-			       (uint64_t)dev_id) != 0)
+			       GPU_RES_DEVICE(dev_id)) != 0)
 		return KERN_PROTECTION_FAILURE;
 
 	if (gpu_core_handle_close(cap_id_from_token(cap, cap_count),
@@ -295,8 +311,12 @@ gpu_display_set_mode(mach_port_t gpu_port,
 	(void)gpu_port; (void)dev_id; (void)disp_id;
 	(void)width; (void)height; (void)bpp;
 
+	if (dev_id > GPU_RES_DEV_MAX || disp_id > GPU_RES_DISP_MAX) {
+		gpu_core_refusal();
+		return KERN_INVALID_ARGUMENT;
+	}
 	if (gpu_core_cap_check(cap, cap_count, GPU_CAP_DISPLAY_MODESET,
-			       (uint64_t)dev_id) != 0)
+			       GPU_RES_DISPLAY(dev_id, disp_id)) != 0)
 		return KERN_PROTECTION_FAILURE;
 	return KERN_FAILURE;
 }
@@ -308,8 +328,12 @@ gpu_display_scanout(mach_port_t gpu_port,
 {
 	(void)gpu_port; (void)dev_id; (void)disp_id; (void)bo_id;
 
+	if (dev_id > GPU_RES_DEV_MAX || disp_id > GPU_RES_DISP_MAX) {
+		gpu_core_refusal();
+		return KERN_INVALID_ARGUMENT;
+	}
 	if (gpu_core_cap_check(cap, cap_count, GPU_CAP_DISPLAY_SCANOUT,
-			       (uint64_t)dev_id) != 0)
+			       GPU_RES_DISPLAY(dev_id, disp_id)) != 0)
 		return KERN_PROTECTION_FAILURE;
 	return KERN_FAILURE;
 }
@@ -326,10 +350,15 @@ gpu_bo_alloc(mach_port_t gpu_port,
 {
 	(void)gpu_port; (void)dev_id; (void)size; (void)flags;
 
-	if (gpu_core_cap_check(cap, cap_count, GPU_CAP_BO_RW,
-			       (uint64_t)dev_id) != 0)
-		return KERN_PROTECTION_FAILURE;
 	*bo_id = 0;
+	if (dev_id > GPU_RES_DEV_MAX) {
+		gpu_core_refusal();
+		return KERN_INVALID_ARGUMENT;
+	}
+	/* #204: a buffer object is made on its device */
+	if (gpu_core_cap_check(cap, cap_count, GPU_CAP_BO_RW,
+			       GPU_RES_DEVICE(dev_id)) != 0)
+		return KERN_PROTECTION_FAILURE;
 	return KERN_FAILURE;
 }
 
@@ -340,8 +369,12 @@ gpu_bo_free(mach_port_t gpu_port,
 {
 	(void)gpu_port; (void)dev_id; (void)bo_id;
 
+	if (dev_id > GPU_RES_DEV_MAX) {
+		gpu_core_refusal();
+		return KERN_INVALID_ARGUMENT;
+	}
 	if (gpu_core_cap_check(cap, cap_count, GPU_CAP_BO_RW,
-			       (uint64_t)dev_id) != 0)
+			       GPU_RES_BO(dev_id, bo_id)) != 0)
 		return KERN_PROTECTION_FAILURE;
 	return KERN_FAILURE;
 }
@@ -357,10 +390,15 @@ gpu_context_create(mach_port_t gpu_port,
 {
 	(void)gpu_port; (void)dev_id;
 
-	if (gpu_core_cap_check(cap, cap_count, GPU_CAP_CTX_SUBMIT,
-			       (uint64_t)dev_id) != 0)
-		return KERN_PROTECTION_FAILURE;
 	*ctx_id = 0;
+	if (dev_id > GPU_RES_DEV_MAX) {
+		gpu_core_refusal();
+		return KERN_INVALID_ARGUMENT;
+	}
+	/* #204: a context is made on its device */
+	if (gpu_core_cap_check(cap, cap_count, GPU_CAP_CTX_SUBMIT,
+			       GPU_RES_DEVICE(dev_id)) != 0)
+		return KERN_PROTECTION_FAILURE;
 	return KERN_FAILURE;
 }
 
@@ -371,8 +409,12 @@ gpu_context_destroy(mach_port_t gpu_port,
 {
 	(void)gpu_port; (void)dev_id; (void)ctx_id;
 
+	if (dev_id > GPU_RES_DEV_MAX) {
+		gpu_core_refusal();
+		return KERN_INVALID_ARGUMENT;
+	}
 	if (gpu_core_cap_check(cap, cap_count, GPU_CAP_CTX_SUBMIT,
-			       (uint64_t)dev_id) != 0)
+			       GPU_RES_CONTEXT(dev_id, ctx_id)) != 0)
 		return KERN_PROTECTION_FAILURE;
 	return KERN_FAILURE;
 }
@@ -381,20 +423,10 @@ gpu_context_destroy(mach_port_t gpu_port,
  * Diagnostics (#203)
  * ============================================================ */
 
-kern_return_t
-gpu_query_stats(mach_port_t gpu_port,
-		char *cap, mach_msg_type_number_t cap_count,
-		char *stats, mach_msg_type_number_t *stats_count)
+static void
+stats_fill(char *stats, mach_msg_type_number_t *stats_count)
 {
 	struct gpu_stats s;
-
-	(void)gpu_port;
-
-	/* Cap-gated: this surface exposes internal counters, so we
-	 * restrict it to admin holders.  dev_id is irrelevant (the
-	 * stats are server-wide); use 0 for the policy match. */
-	if (gpu_core_cap_check(cap, cap_count, GPU_CAP_DEV_ADMIN, 0) != 0)
-		return KERN_PROTECTION_FAILURE;
 
 	memset(&s, 0, sizeof(s));
 	s.version			   = GPU_STATS_VERSION;
@@ -402,8 +434,125 @@ gpu_query_stats(mach_port_t gpu_port,
 	s.text_render_drops		   = gpu_text_render_drops();
 	s.text_render_chunks_processed = gpu_text_render_chunks_processed();
 	s.scroll_count			   = gpu_core_sum_scrolls();
+	s.calls_refused			   = gpu_core_refusals();	/* #204 */
+	s.handles_open			   = gpu_port_handles_open();
 
 	memcpy(stats, &s, sizeof(s));
 	*stats_count = (mach_msg_type_number_t)sizeof(s);
+}
+
+kern_return_t
+gpu_query_stats(mach_port_t gpu_port,
+		char *cap, mach_msg_type_number_t cap_count,
+		char *stats, mach_msg_type_number_t *stats_count)
+{
+	struct uros_cap tok;
+
+	(void)gpu_port;
+
+	/*
+	 * Cap-gated: this surface exposes internal counters, so we restrict it
+	 * to admin holders.  The stats are server-wide: #204, a token for
+	 * administering one of the devices gpu_server attached, by the id the
+	 * token names -- it asked resource 0 of the 'GPU\0' tag, which anyone
+	 * was issued.
+	 */
+	if (cap == NULL || cap_count != sizeof(tok)) {
+		gpu_core_refusal();
+		return KERN_PROTECTION_FAILURE;
+	}
+	memcpy(&tok, cap, sizeof(tok));
+	if (GPU_RES_KIND_OF(tok.resource_id) != GPU_RES_KIND_DEVICE ||
+	    GPU_RES_DISP_OF(tok.resource_id) != 0 ||
+	    GPU_RES_INDEX_OF(tok.resource_id) != 0 ||
+	    gpu_core_dev_lookup((gpu_dev_id_t)
+				GPU_RES_DEV_OF(tok.resource_id)) == NULL) {
+		gpu_core_refusal();
+		return KERN_PROTECTION_FAILURE;
+	}
+	if (gpu_core_cap_check(cap, cap_count, GPU_CAP_DEV_ADMIN,
+			       tok.resource_id) != 0)
+		return KERN_PROTECTION_FAILURE;
+
+	stats_fill(stats, stats_count);
+	return KERN_SUCCESS;
+}
+
+/* ============================================================
+ * Handles (#204) -- see handle.c.  The routines above ask a token at
+ * every call; these ask the handle the request came on, whose token was
+ * verified when it was opened and is asked again only when the kernel's
+ * revocation epoch has moved.  Each refusal is counted (gpu_stats), as a
+ * simpleroutine has no reply to carry it.
+ * ============================================================ */
+
+kern_return_t
+gpu_handle_open(mach_port_t gpu_port,
+		char *cap, mach_msg_type_number_t cap_count,
+		uint64_t resource, uint64_t ops, mach_port_t *handle)
+{
+	(void)gpu_port;
+	return gpu_port_handle_open(cap, cap_count, resource, ops, handle);
+}
+
+kern_return_t
+gpu_handle_puts(mach_port_t handle,
+		char *buf, mach_msg_type_number_t buf_count)
+{
+	struct gpu_port_handle *h =
+		gpu_port_handle_for(handle, GPU_CAP_SURFACE_WRITE);
+
+	if (h == NULL)
+		return KERN_PROTECTION_FAILURE;
+	gpu_text_render_enqueue_surface((uint32_t)GPU_RES_INDEX_OF(h->resource),
+					buf, (size_t)buf_count);
+	return KERN_SUCCESS;
+}
+
+kern_return_t
+gpu_handle_set_active(mach_port_t handle, uint32_t surface)
+{
+	if (gpu_port_handle_for(handle, GPU_CAP_DISPLAY_SCANOUT) == NULL)
+		return KERN_PROTECTION_FAILURE;
+	if (surface >= GPU_TEXT_SURFACES) {
+		gpu_core_refusal();
+		return KERN_INVALID_ARGUMENT;
+	}
+	gpu_text_render_set_active(surface);	/* #499: the worker makes it */
+	return KERN_SUCCESS;
+}
+
+kern_return_t
+gpu_handle_scroll(mach_port_t handle, int delta)
+{
+	if (gpu_port_handle_for(handle, GPU_CAP_DISPLAY_SCANOUT) == NULL)
+		return KERN_PROTECTION_FAILURE;
+	gpu_text_render_scroll(delta);		/* #499: the worker makes it */
+	return KERN_SUCCESS;
+}
+
+kern_return_t
+gpu_handle_sync(mach_port_t handle)
+{
+	struct gpu_port_handle *h = gpu_port_handle_for(handle, 0);
+
+	/* Any handle on the text plane: one of its surfaces, or its display. */
+	if (h == NULL)
+		return KERN_PROTECTION_FAILURE;
+	if (gpu_core_text_plane_op(h->resource) == 0) {
+		gpu_core_refusal();
+		return KERN_PROTECTION_FAILURE;
+	}
+	gpu_text_render_sync();
+	return KERN_SUCCESS;
+}
+
+kern_return_t
+gpu_handle_query_stats(mach_port_t handle,
+		       char *stats, mach_msg_type_number_t *stats_count)
+{
+	if (gpu_port_handle_for(handle, GPU_CAP_DEV_ADMIN) == NULL)
+		return KERN_PROTECTION_FAILURE;
+	stats_fill(stats, stats_count);
 	return KERN_SUCCESS;
 }

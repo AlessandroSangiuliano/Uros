@@ -627,6 +627,10 @@ endif()
 # is built (#499, #970).
 if(OSFMK_BUILD_KERNEL AND NOT UROS_USERLAND_ARCH_OK AND OSFMK_BUILD_GPU_SERVER)
   add_subdirectory(tests/gpu_test)
+  # And gpustat, for its bench on entry 77: a gpu RPC with its token and on a
+  # handle, in one boot (#204).  Built in the i386 half below as well, by
+  # OSFMK_BUILD_GPUSTAT there.
+  add_subdirectory(cmds/gpustat)
 endif()
 
 # The driver's port: what it takes and what it refuses, asked by a task that

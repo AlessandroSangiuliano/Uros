@@ -108,6 +108,9 @@ PROC_SERVER_CMF="$MANIFESTS/proc_server.cmf"
 # #511: and the scanner, which holds the BUS rather than a device -- the only
 # task in the tree that reads configuration space it has not claimed.
 HAL_SERVER_CMF="$MANIFESTS/hal_server.cmf"
+# #204: and gpustat, whose capability for gpu_server's counters a manifest
+# grants now -- RESOURCE_GPU is a type cap_server models.
+GPUSTAT_CMF="$MANIFESTS/gpustat.cmf"
 IRQ_CLAIM_CMF="$MANIFESTS/irq_claim_test.cmf"
 
 NAME_SERVER="$SBIN/name_server"
@@ -353,6 +356,7 @@ ARGS+=("pthread_test:$PTHREAD_TEST")
 [ -f "$KERNEL242_TEST" ] && ARGS+=("kernel242_test:$KERNEL242_TEST")
 [ -f "$SIG_TEST" ] && ARGS+=("sig_test:$SIG_TEST")
 [ -f "$GPUSTAT" ] && ARGS+=("gpustat:$GPUSTAT")
+[ -f "$GPUSTAT_CMF" ] && ARGS+=("gpustat.cmf:$GPUSTAT_CMF")
 ARGS+=("modules/hal/pci_scan.so:$HAL_PCI_SCAN_MODULE")
 ARGS+=("modules/block/ahci.so:$AHCI_MODULE")
 ARGS+=("modules/block/virtio_blk.so:$VIRTIO_BLK_MODULE")

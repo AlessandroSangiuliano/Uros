@@ -22,7 +22,7 @@
  * Versioning
  * ============================================================ */
 
-#define GPU_TYPES_VERSION	1u
+#define GPU_TYPES_VERSION	2u	/* #204: RESOURCE_GPU, ids in fields */
 
 /* ============================================================
  * Opaque handles passed across the Mach control plane.
@@ -77,6 +77,10 @@ typedef struct gpu_mode {
  * checked by gpu_server on every Mach RPC that targets a resource.
  * Layout pinned now so the cap_server policy table can reference these
  * constants directly.
+ *
+ * #204: the resource type is RESOURCE_GPU (<mach/cap_types.h>), a type
+ * cap_server models, so that a manifest says who holds what.  It was the
+ * tag 'GPU\0', above the types cap_server models, and issued to anyone.
  * ============================================================ */
 
 #define GPU_CAP_DEV_OPEN		(1ull << 0)
@@ -89,8 +93,70 @@ typedef struct gpu_mode {
 #define GPU_CAP_CTX_SUBMIT		(1ull << 7)
 #define GPU_CAP_CTX_DEBUG		(1ull << 8)
 #define GPU_CAP_VBLANK_SUB		(1ull << 9)
+/*
+ * #204: write a text surface -- on a GPU_RES_SURFACE id.  Showing a surface
+ * and scrolling are GPU_CAP_DISPLAY_SCANOUT on the display's id: a task that
+ * writes its VT does not decide what the screen shows.
+ */
+#define GPU_CAP_SURFACE_WRITE		(1ull << 10)
 
-#define GPU_CAP_RESOURCE_TYPE		0x47505500u	/* 'GPU\0' */
+/* ============================================================
+ * Resource ids (#204) — see §3.
+ *
+ * The resource_id of a RESOURCE_GPU capability, in fields:
+ *
+ *	63-56	kind	GPU_RES_KIND_*
+ *	55-48	device	gpu_dev_id_t, as query_devices names it
+ *	47-40	display	gpu_disp_id_t, of that device
+ *	39-0	index	the surface, buffer object or context; 0 otherwise
+ *
+ * VT 1 on display 0 of device 1 is GPU_RES_SURFACE(1, 0, 1) =
+ * 0x0301000000000001, and that display GPU_RES_DISPLAY(1, 0) =
+ * 0x0201000000000000.  A manifest names them by these numbers.
+ * ============================================================ */
+
+#define GPU_RES_KIND_DEVICE		1u
+#define GPU_RES_KIND_DISPLAY		2u
+#define GPU_RES_KIND_SURFACE		3u	/* a text surface: a VT */
+#define GPU_RES_KIND_BO			4u
+#define GPU_RES_KIND_CONTEXT		5u
+
+#define GPU_RES_INDEX_MASK		0xffffffffffull	/* bits 39-0 */
+#define GPU_RES_DEV_MAX			0xffu		/* bits 55-48 */
+#define GPU_RES_DISP_MAX		0xffu		/* bits 47-40 */
+
+#define GPU_RES_ID(kind, dev, disp, index)				\
+	(((uint64_t)((kind) & 0xffu) << 56) |				\
+	 ((uint64_t)((dev) & 0xffu) << 48) |				\
+	 ((uint64_t)((disp) & 0xffu) << 40) |				\
+	 ((uint64_t)(index) & GPU_RES_INDEX_MASK))
+
+#define GPU_RES_DEVICE(dev)		GPU_RES_ID(GPU_RES_KIND_DEVICE, dev, 0, 0)
+#define GPU_RES_DISPLAY(dev, disp)	GPU_RES_ID(GPU_RES_KIND_DISPLAY, dev, disp, 0)
+#define GPU_RES_SURFACE(dev, disp, n)	GPU_RES_ID(GPU_RES_KIND_SURFACE, dev, disp, n)
+#define GPU_RES_BO(dev, n)		GPU_RES_ID(GPU_RES_KIND_BO, dev, 0, n)
+#define GPU_RES_CONTEXT(dev, n)		GPU_RES_ID(GPU_RES_KIND_CONTEXT, dev, 0, n)
+
+#define GPU_RES_KIND_OF(id)		((uint32_t)((uint64_t)(id) >> 56))
+#define GPU_RES_DEV_OF(id)		((uint32_t)(((uint64_t)(id) >> 48) & 0xffu))
+#define GPU_RES_DISP_OF(id)		((uint32_t)(((uint64_t)(id) >> 40) & 0xffu))
+#define GPU_RES_INDEX_OF(id)		((uint64_t)(id) & GPU_RES_INDEX_MASK)
+
+/*
+ * The device the text plane is drawn on: the first gpu_server attaches, the
+ * vga module's on i386 and the display module's on x86-64, each of which is
+ * the one device there -- and display 0 of it.  The manifests name its
+ * surfaces and its display by it, and libgpu_console asks for them by it.
+ */
+#define GPU_TEXT_DEV			1u
+#define GPU_TEXT_DISP			0u
+
+/*
+ * Its surfaces: 0, the log, and the VTs 1 to 3 -- as many as each module
+ * keeps (modules/vga.c, modules/display.c) and char_server's console drives
+ * (CONSOLE_VT_MAX).
+ */
+#define GPU_TEXT_SURFACES		4u
 
 /* ============================================================
  * Device info (returned by gpu_query_displays / gpu_query_devices)

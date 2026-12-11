@@ -432,6 +432,33 @@ bootstrap_exception_thread(void *arg)
  * The notify port stays OUTSIDE bootstrap_set so the service thread
  * doesn't race us for the netname notification message.
  */
+
+/*
+ * The root provisions itself, once, before the first capability it asks for
+ * -- see the comment in bootstrap_enter_stage2(), where it was done and only
+ * done.
+ *
+ * 🔴 #204: A LIST WITHOUT block_device_server REACHES NO STAGE 2, and the
+ * other capability bootstrap asks for, the log's surface its drain draws on
+ * (log_forwarder.c), went to the well-known port, which issues nothing of a
+ * type cap_server models.  The tag 'GPU\0' it asked for before was issued
+ * there to anyone, and hid it; the first boot of entry 74 with RESOURCE_GPU
+ * drew no line of the log.  So it is asked before the drain too, and done
+ * by whichever comes first.  Both run on the main thread.
+ */
+static void
+bootstrap_provision_self(void)
+{
+	static int	done;
+
+	if (done)
+		return;
+	done = 1;
+	if (provision_cap_port_for_child(mach_task_self(), "bootstrap"))
+		(void)task_get_special_port(mach_task_self(), TASK_CAP_PORT,
+					    &mach_cap_port);
+}
+
 static void
 bootstrap_enter_stage2(struct server *bds)
 {
@@ -554,10 +581,7 @@ bootstrap_enter_stage2(struct server *bds)
 	 * came up must still be able to say so through the existing failure
 	 * message below rather than stopping here.
 	 */
-	if (provision_cap_port_for_child(mach_task_self(), "bootstrap")) {
-		(void)task_get_special_port(mach_task_self(), TASK_CAP_PORT,
-					    &mach_cap_port);
-	}
+	bootstrap_provision_self();
 
 	kr = cap_request(RESOURCE_BLK_DEVICE,
 			 cap_name_hash(BOOT_DEV_NAME),
@@ -1617,8 +1641,10 @@ main(int argc, char **argv)
 	 * Issue #198: with every bootstrap.conf server now up, hand off
 	 * on-screen logging to gpu_server.  No-op (and harmless) when
 	 * gpu_server isn't in the bundle — log_forwarder_init() returns
-	 * < 0 and no drain is started.
+	 * < 0 and no drain is started.  #204: provisioned first, as the
+	 * drain's capability for the log's surface is the manifest's to give.
 	 */
+	bootstrap_provision_self();
 	(void)log_forwarder_init();
 
 	/*

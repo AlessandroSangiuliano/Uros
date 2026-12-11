@@ -1,0 +1,19 @@
+Kind: ablation
+Issue: #204
+Takes out: the operations a handle was opened for, asked at each call -- gpu_port_handle_for() takes any handle for any call, so gpu_test [10]'s handle on VT 1 switches and scrolls the screen
+Run: --entry 74 300 -smp 4
+Expect: gpu_test: \[10\] VT 1's token: asked; refusals counted: 2 of the 2 opens \(the log's surface 0x2, the display 0x2\), 0 of the 2 calls on VT 1's handle
+
+diff --git a/uros/src/servers/gpu_server/handle.c b/uros/src/servers/gpu_server/handle.c
+index 6d2ff6b58..776b629ad 100644
+--- a/uros/src/servers/gpu_server/handle.c
++++ b/uros/src/servers/gpu_server/handle.c
+@@ -216,7 +216,7 @@ gpu_port_handle_for(mach_port_t port, uint64_t op)
+ 	struct gpu_port_handle	*h = handle_of(port);
+ 	uint32_t		now;
+ 
+-	if (h == NULL || h->revoked || (h->ops & op) != op) {
++	if (h == NULL || h->revoked) {
+ 		gpu_core_refusal();
+ 		return NULL;
+ 	}

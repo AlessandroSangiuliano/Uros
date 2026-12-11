@@ -618,11 +618,32 @@ if(NOT UROS_TARGET_ARCH STREQUAL "i386")
     set(_GPU_CONF ${CMAKE_CURRENT_BINARY_DIR}/gpu.conf)
     file(GENERATE OUTPUT ${_GPU_CONF}
          CONTENT "name_server name_server\ncap_server cap_server\nexec_server exec_server\n-D hal_server hal_server\n-D gpu_server gpu_server\n-H gpu_test gpu_test\n")
+    # #204: and gpu_test's manifest, the capabilities on gpu_server's
+    # resources its arms use, which nothing grants a task without one.
+    set(_GPU_TEST_CMF
+      "${CMAKE_BINARY_DIR}/export/${EXPORT_PLATFORM}/${UROS_TARGET_ARCH}/user/manifests/gpu_test.cmf")
+    # #204: and gpubench.conf, which GRUB entry 77 reads: gpu_server as in
+    # gpu.conf, and gpustat last, timing 20 000 query_stats round trips with
+    # their token and as many on a handle opened once with it -- a list of its
+    # own, so that the bench does not run beside gpu_test's arms, which read
+    # the screen at moments they choose.  gpustat.cmf grants it the device's
+    # counters.
+    set(_GPUBENCH_CONF ${CMAKE_CURRENT_BINARY_DIR}/gpubench.conf)
+    file(GENERATE OUTPUT ${_GPUBENCH_CONF}
+         CONTENT "name_server name_server\ncap_server cap_server\nexec_server exec_server\n-D hal_server hal_server\n-D gpu_server gpu_server\ngpustat gpustat bench 20000\n")
+    set(_GPUSTAT_CMF
+      "${CMAKE_BINARY_DIR}/export/${EXPORT_PLATFORM}/${UROS_TARGET_ARCH}/user/manifests/gpustat.cmf")
     set(_GPU_FILES "gpu.conf:${_GPU_CONF}"
                    "gpu_server:${_SBIN}/gpu_server"
                    "gpu_server.cmf:${_GPU_SERVER_CMF}"
-                   "gpu_test:${_SBIN}/gpu_test")
-    set(_GPU_DEP   ${_GPU_CONF} gpu_server gpu_test_bin ${_GPU_SERVER_CMF})
+                   "gpu_test:${_SBIN}/gpu_test"
+                   "gpu_test.cmf:${_GPU_TEST_CMF}"
+                   "gpubench.conf:${_GPUBENCH_CONF}"
+                   "gpustat:${_SBIN}/gpustat"
+                   "gpustat.cmf:${_GPUSTAT_CMF}")
+    set(_GPU_DEP   ${_GPU_CONF} gpu_server gpu_test_bin ${_GPU_SERVER_CMF}
+                   ${_GPU_TEST_CMF} ${_GPUBENCH_CONF} gpustat_bin
+                   ${_GPUSTAT_CMF})
   else()
     set(_GPU_FILES "")
     set(_GPU_DEP   "")

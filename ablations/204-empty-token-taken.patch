@@ -1,20 +1,34 @@
 Kind: ablation
 Issue: #204
-Takes out: the refusal of a call with no token -- gpu_core_cap_check() passes an empty one, as before #204, so any task that can look up "gpu" writes any surface, switches and scrolls the screen, opens a device and reads the stats
+Takes out: the refusal of a call with no token -- gpu_core_cap_check() and gpu_core_cap_check_text_plane() pass an empty one, as every check did before #204, so any task that can look up "gpu" writes any surface, switches and scrolls the screen, syncs and opens a device
 Run: --entry 74 300 -smp 4
-Expect: gpu_test: \[5\] text_sync with no token: 0x0, where the refusal 0x2 was asked -- WRONG
+Expect: gpu_test: \[5\] with no token, text_sync 0x0 and device_open 0x0, where the refusal 0x2 was asked of both -- WRONG
 Premise: gpu_test: \[4\] bootfb@[0-9a-f:.]+ killed, started again by the HAL
 
 diff --git a/uros/src/servers/gpu_server/core.c b/uros/src/servers/gpu_server/core.c
-index c97f9958e..c8eb5d222 100644
+index 7cba97b69..df4167fe5 100644
 --- a/uros/src/servers/gpu_server/core.c
 +++ b/uros/src/servers/gpu_server/core.c
-@@ -270,7 +270,7 @@ gpu_core_cap_check(const char *token, unsigned int token_count,
+@@ -293,8 +293,9 @@ gpu_core_cap_check(const char *token, unsigned int token_count,
+ 	struct uros_cap cap;
  	kern_return_t kr;
  
- 	if (token == NULL || token_count == 0)
--		return -1;		/* #204: no token, no call */
+-	if (token == NULL || token_count == 0 ||	/* #204: no token, no call */
+-	    token_count != sizeof(struct uros_cap)) {
++	if (token == NULL || token_count == 0)
 +		return 0;		/* 204-empty-token-taken */
- 	if (token_count != sizeof(struct uros_cap))
++	if (token_count != sizeof(struct uros_cap)) {
+ 		gpu_core_refusal();
  		return -1;
+ 	}
+@@ -331,7 +332,9 @@ gpu_core_cap_check_text_plane(const char *token, unsigned int token_count)
+ 	struct uros_cap cap;
+ 	uint64_t op;
  
+-	if (token == NULL || token_count != sizeof(struct uros_cap)) {
++	if (token == NULL || token_count == 0)
++		return 0;		/* 204-empty-token-taken */
++	if (token_count != sizeof(struct uros_cap)) {
+ 		gpu_core_refusal();
+ 		return -1;
+ 	}

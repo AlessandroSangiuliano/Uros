@@ -1,0 +1,32 @@
+Kind: ablation
+Issue: #204
+Takes out: the resource text_puts_on and text_set_active ask for -- each takes any token of the text plane, a surface's or the display's, as every text-plane routine took any token before #204, so gpu_test [10]'s token for VT 1 writes the log's surface and switches the screen
+Run: --entry 74 300 -smp 4
+Expect: gpu_test: \[10\] VT 1's token: asked; refusals counted: 2 of the 2 opens .*, 2 of the 2 calls on VT 1's handle, 0 of the 2 calls carrying the token
+
+diff --git a/uros/src/servers/gpu_server/gpu_mig.c b/uros/src/servers/gpu_server/gpu_mig.c
+index 41e1b4dcd..37e5c9a07 100644
+--- a/uros/src/servers/gpu_server/gpu_mig.c
++++ b/uros/src/servers/gpu_server/gpu_mig.c
+@@ -97,9 +97,7 @@ gpu_text_puts_on(mach_port_t gpu_port,
+ 		gpu_core_refusal();
+ 		return KERN_INVALID_ARGUMENT;
+ 	}
+-	if (gpu_core_cap_check(cap, cap_count, GPU_CAP_SURFACE_WRITE,
+-			       GPU_RES_SURFACE(GPU_TEXT_DEV, GPU_TEXT_DISP,
+-					       surface)) != 0)
++	if (gpu_core_cap_check_text_plane(cap, cap_count) != 0)
+ 		return KERN_PROTECTION_FAILURE;
+ 
+ 	gpu_text_render_enqueue_surface(surface, buf, (size_t)buf_count);
+@@ -113,9 +111,7 @@ gpu_text_set_active(mach_port_t gpu_port,
+ {
+ 	(void)gpu_port;
+ 
+-	if (gpu_core_cap_check(cap, cap_count, GPU_CAP_DISPLAY_SCANOUT,
+-			       GPU_RES_DISPLAY(GPU_TEXT_DEV,
+-					       GPU_TEXT_DISP)) != 0)
++	if (gpu_core_cap_check_text_plane(cap, cap_count) != 0)
+ 		return KERN_PROTECTION_FAILURE;
+ 
+ 	gpu_text_render_set_active(surface);	/* #499: the worker makes it */

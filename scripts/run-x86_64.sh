@@ -287,7 +287,7 @@ PANIC_RE='panic\(cpu|cpu [0-9]+ backtrace \(addr2line'
 # as one that answers it, so each arm that can decline names `NOT ASKED' beside
 # its own PASS — and NOT as a bare alternative, which would let the FIRST test
 # to decline, hundreds of lines early, be read as the end of the boot.
-DONE_RE='boot_probe: the 64-bit boot image is running|No bootstrap code loaded with the kernel|no handler|cow_test: [0-9]+ of [0-9]+ arms passed|chora_test: [0-9]+ of [0-9]+ arms passed|fb_test: [0-9]+ of [0-9]+ arms passed|display_test: [0-9]+ of [0-9]+ arms passed|gpu_test: [0-9]+ of [0-9]+ arms passed|=== Benchmark complete ===|Assertion failed|panic\(cpu'
+DONE_RE='boot_probe: the 64-bit boot image is running|No bootstrap code loaded with the kernel|no handler|cow_test: [0-9]+ of [0-9]+ arms passed|chora_test: [0-9]+ of [0-9]+ arms passed|fb_test: [0-9]+ of [0-9]+ arms passed|display_test: [0-9]+ of [0-9]+ arms passed|gpu_test: [0-9]+ of [0-9]+ arms passed|gpustat: ended|=== Benchmark complete ===|Assertion failed|panic\(cpu'
 
 # 🔴 A KERNEL SELF-TEST'S SUMMARY ENDS ONLY A BOOT WHOSE LAST THING IT IS
 # (#1065).
@@ -906,6 +906,9 @@ must_report 'fbpanic: started' 'fbpanic: .* holds the screen; asking the kernel 
 
 must_report 'gpu_test: started' 'gpu_test: [0-9]* of [0-9]* arms passed' \
 	'It waits ten seconds at most for gpu_server to check "gpu" in, then asks it twice and writes, and waits on text_sync, which gpu_server answers once all of it is drawn; then it kills the display'"'"'s driver and waits ten seconds at most for the HAL to start it again before its last text_sync, so silence is a stop inside gpu_server, its session on the display'"'"'s driver, the driver itself or the HAL (#970).  It is the last line of gpu.conf and its count ends the run.'
+
+must_report 'gpustat: started, a bench' 'gpustat: ended' \
+	'Entry 77 (#204): it waits for cap_server and gpu_server to check in, reads the counters once, then times 20 000 query_stats round trips carrying their token and as many on a handle opened with it, and says it ended -- WRONG when a call failed -- so silence is a stop inside gpu_server or a wait for a server that never came.'
 
 must_report 'chora_test: started' 'chora_test: [0-9]* of [0-9]* arms passed' \
 	'It starts chora on the network card twice and waits for each, every wait bounded at 30 s, so silence is a stop inside exec_load(), inside the HAL or inside the kernel it asks about the claim (#963).  It is the last line of chora.conf and its count ends the run.'

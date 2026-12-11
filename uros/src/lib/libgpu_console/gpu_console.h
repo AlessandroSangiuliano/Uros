@@ -13,11 +13,13 @@
  * gpu_console_init() once after they have a bootstrap_port and the
  * name_server is reachable.
  *
- * After init, every libsa_mach printf is mirrored to gpu_text_puts
- * via the printf hook installed in libsa_mach (see
- * `printf_set_mirror`).  Failures are silent: gpu_server unreachable,
- * cap_request denied, send error — all degrade to "serial only", the
- * caller's printf path keeps working.
+ * After init, on i386, every libsa_mach printf is mirrored to the log's
+ * surface via the printf hook installed in libsa_mach (see
+ * `printf_set_mirror`).  #204: each surface a task writes, and the display
+ * it switches and scrolls, is a handle opened the first time, with a
+ * capability for that resource the task's manifest must grant.  Failures
+ * are silent: gpu_server unreachable, a capability refused, send error —
+ * all degrade to "serial only", the caller's printf path keeps working.
  *
  * This is a generalisation of the bootstrap-private log_forwarder
  * landed in #198: same idea, but reusable from every userspace task.
@@ -28,17 +30,20 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <mach/kern_return.h>	/* gpu_console_sync() */
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
 /*
- * Bring up the gpu mirror.  Returns 0 on success, < 0 on failure
+ * Find gpu_server.  Returns 0 once "gpu" is found, < 0 if it is not
  * (caller treats failure as non-fatal — kernel serial console keeps
- * working).  Idempotent: subsequent calls are no-ops.
+ * working).  Idempotent: subsequent calls are no-ops.  #204: it asks for
+ * no capability on x86-64; a handle is opened when the task first writes.
  *
- * On i386 it mirrors the task's printf onto the log's surface, and the
+ * On i386 it mirrors the task's printf onto the log's surface, if the
+ * task's manifest lets it write there (#204), and the
  * optional `tag` is a short label (≤ 16 chars) prepended to every
  * mirrored line so the screen makes it clear which task is printing;
  * NULL disables it.  On x86-64 there is no mirror and `tag` is not used:
@@ -92,6 +97,14 @@ void gpu_console_set_active_surface(uint32_t surface);
  * snaps the view back to the bottom.  No-op if the mirror is down.
  */
 void gpu_console_scroll(int delta);
+
+/*
+ * #204: answered once everything this task sent gpu_server is drawn, as
+ * text_sync -- asked on a handle the task holds, the display's or a
+ * surface's.  KERN_FAILURE when it holds none.  For a task that must know
+ * the screen shows what it sent, as a test that reads the screen back does.
+ */
+kern_return_t gpu_console_sync(void);
 
 #ifdef __cplusplus
 }
