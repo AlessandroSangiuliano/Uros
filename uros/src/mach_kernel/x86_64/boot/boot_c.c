@@ -8707,15 +8707,113 @@ static void ioapic_selftest(void)
 
 static volatile uint32_t	*level_nic;
 static volatile uint64_t	level_hits;
+static volatile int		level_keeps_masked;	/* #857 */
 
-/* A driver's handler: the card told it was heard, by reading ICR. */
+/*
+ * A driver's handler: the card told it was heard, by reading ICR -- and, when
+ * level_keeps_masked says so, the line masked as well, as device_master.c's
+ * forwarder masks a level line until its driver says it is done (#857).
+ */
 static void level_irq(int irq)
 {
-	(void)irq;
-
 	level_hits++;
 	if (level_nic != 0)
 		(void) level_nic[NIC_ICR / 4];
+	if (level_keeps_masked)
+		device_md_irq_mask((unsigned int)irq);
+}
+
+/*
+ * #857: the card rung once at SPLHI, with interrupts on, and its level left up
+ * for LEVEL_HOLD_US by the TSC.  The deferral must happen once, twice if a
+ * delivery was already on its way, and not once per instruction; the handler
+ * must not run inside the hold, and must run once at the replay, where it
+ * reads ICR and the level drops.  Then the card is rung at level zero, where
+ * the line arrives if the replay gave the pin back -- or must not arrive,
+ * when the handler kept the line masked, until device_md_irq_unmask().
+ * Answers 1 if every count was what it must be.
+ */
+#define	LEVEL_HOLD_US		2000u
+#define	LEVEL_WAIT_SPINS	2000000u
+
+static int level_ring_and_wait(volatile uint32_t *regs)
+{
+	uint64_t	before = level_hits;
+
+	regs[NIC_ICS / 4] = NIC_ICR_LSC;
+	for (unsigned spin = 0; spin < LEVEL_WAIT_SPINS && level_hits == before;
+	     spin++)
+		cpu_pause();
+	return level_hits != before;
+}
+
+static int level_held_back(volatile uint32_t *regs, uint8_t line, int keeps)
+{
+	uint64_t	hits0, held, in_hold, at_replay, t0, span;
+	uint32_t	def0;
+	spl_t		old;
+	int		after, unmasked = -1, ok;
+
+	level_keeps_masked = keeps;
+	hits0 = level_hits;
+	def0 = urmach_device_md_irq_deferrals(line);
+	span = tsc_hz() / (1000000u / LEVEL_HOLD_US);
+
+	old = splhigh();
+	regs[NIC_ICS / 4] = NIC_ICR_LSC;
+	t0 = rdtsc();
+	while (rdtsc() - t0 < span)
+		cpu_pause();
+	held = urmach_device_md_irq_deferrals(line) - def0;
+	in_hold = level_hits - hits0;
+	splx(old);
+	at_replay = level_hits - hits0 - in_hold;
+
+	after = level_ring_and_wait(regs);
+	if (keeps) {
+		/* silent while the handler's mask holds, then let through */
+		uint64_t before = level_hits;
+
+		level_keeps_masked = 0;
+		device_md_irq_unmask(line);
+		for (unsigned spin = 0; spin < LEVEL_WAIT_SPINS
+		     && level_hits == before; spin++)
+			cpu_pause();
+		unmasked = level_hits != before;
+	}
+	level_keeps_masked = 0;
+
+	ok = (held == 1 || held == 2) && in_hold == 0 && at_replay == 1
+	     && (keeps ? (!after && unmasked == 1) : after);
+
+	kputs(keeps ? "UrMach x86-64: a level-triggered line held back at SPLHI,"
+		      " its handler keeping it masked as the forwarder does, for "
+		    : "UrMach x86-64: a level-triggered line held back at SPLHI"
+		      " for ");
+	kputdec(LEVEL_HOLD_US);
+	kputs(" us: deferred ");
+	kputdec(held);
+	kputs(" time(s), the handler ran ");
+	kputdec(in_hold);
+	kputs(" time(s) in the hold and ");
+	kputdec(at_replay);
+	kputs(" at the replay, and rung again it ");
+	kputs(after ? "arrived" : "did not arrive");
+	if (keeps)
+		kputs(unmasked == 1 ? ", then arrived once unmasked"
+				    : ", nor once unmasked");
+	if (ok)
+		kputs(keeps ? " -- the replay left the handler's mask alone"
+			      " (#857)\r\n"
+			    : " -- masked until the replay, and given back"
+			      " (#857)\r\n");
+	else if (held > 2)
+		kputs(" -- WRONG: acknowledged with its pin open, it came back"
+		      " at once (#857)\r\n");
+	else
+		kputs(" -- WRONG: the replay did not leave the pin as the"
+		      " handler did (#857)\r\n");
+	return ok;
 }
 
 static void ioapic_level_selftest(void)
@@ -8816,6 +8914,20 @@ static void ioapic_level_selftest(void)
 		if (level_hits != before)
 			rang++;
 	}
+
+	/* #857: and held back by a raised level, both ways a handler leaves it */
+	if (rang != LEVEL_RINGS)
+		kputs("UrMach x86-64: a level-triggered line held back at SPLHI:"
+		      " NOT ASKED -- the line did not arrive at level zero"
+		      " (#857)\r\n");
+	else if (tsc_hz() == 0)
+		kputs("UrMach x86-64: a level-triggered line held back at SPLHI:"
+		      " NOT ASKED -- no TSC rate to hold the level by (#857)\r\n");
+	else {
+		(void) level_held_back(regs, line, 0);
+		(void) level_held_back(regs, line, 1);
+	}
+
 	regs[NIC_IMC / 4] = 0xFFFFFFFFu;
 	(void) regs[NIC_ICR / 4];
 	if (!had_interrupts)
