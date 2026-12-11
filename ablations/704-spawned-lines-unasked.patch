@@ -1,0 +1,22 @@
+Kind: ablation
+Issue: #704
+Takes out: the lines hello_dyn and dlopen_test must say once hello_server spawned them -- nothing asks hello_dyn whether it reached main, nor dlopen_test for its PASS or FAIL, so a run in which neither got that far passes
+Script: scripts/harness-lifecycle-check.sh
+Script: --only
+Script: i386judge
+Expect: lifecycle: i386judge without hello_dyn: a passing log without "hello_dyn: reached main via ld-musl": exit 0, .* -- WRONG
+Note: nothing is booted: i386judge asks suite-i386.sh --judge of logs it writes, so either accelerator reads the same; on victus both logs passed, WRONG
+
+diff --git a/scripts/suite-i386.sh b/scripts/suite-i386.sh
+index b10d48ce9..fe234123c 100755
+--- a/scripts/suite-i386.sh
++++ b/scripts/suite-i386.sh
+@@ -177,8 +177,6 @@ PAIRS=(
+ 	# did, and dlopen_test says PASS or FAIL, and nothing asked for either
+ 	# line: a run in which neither got that far passed.  A FAIL closes the
+ 	# pair and is an unexplained line besides.
+-	'(hello_server): spawned /hello_dyn pid='	'hello_dyn: reached main via ld-musl'
+-	'(hello_server): spawned /dlopen_test pid='	'dlopen_test: \(PASS\|FAIL\)'
+ 	# #763: 300 characters through mach_print, printed cut at 255 with a
+ 	# mark -- i386's copyinstr used to cut them silently.
+ 	'pthread_test: starting'	'\[mach_print: cut at 255 bytes\]'
