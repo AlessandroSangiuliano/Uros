@@ -2019,7 +2019,9 @@ STANDIN
 	chmod +x "$SS/scripts/ablate.sh"
 	printf 'Kind: ablation\n' > "$SS/first.patch"
 	printf 'Kind: ablation\n' > "$SS/second.patch"
-	setsid "$SS/scripts/ablations-in-slots.sh" --cores 0 --out "$SS/out" \
+	# A job of this script's, its PID the script's own: setsid would fork
+	# here, and the PID be that of a parent already gone.
+	"$SS/scripts/ablations-in-slots.sh" --cores 0 --out "$SS/out" \
 		"$SS/first.patch" "$SS/second.patch" > "$SS/run.out" 2>&1 < /dev/null &
 	ss=$!
 	STARTED+=("$ss")
@@ -2044,7 +2046,12 @@ STANDIN
 		else
 			say slotsstop "sent SIGTERM while its first ablation ran, still running 15 s later, the second $([ -e "$SS/began-second" ] && echo begun || echo 'not begun yet') ($SS/run.out)" WRONG
 		fi
-		kill -KILL -- -"$ss" 2>/dev/null
+		# what a script that did not stop leaves: it, and the stand-in it waits on
+		for c in $(ps -o pid= --ppid "$ss" 2>/dev/null); do
+			kill -KILL "$c" 2>/dev/null
+		done
+		kill -KILL "$ss" 2>/dev/null
+		wait "$ss" 2>/dev/null
 	fi
 fi
 
