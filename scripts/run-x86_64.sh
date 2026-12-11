@@ -1568,6 +1568,7 @@ KVM_ARGS=""
 HPET_ARGS=""
 EDU_ARGS=""
 TESTDEV_ARGS=""
+NIC_ARGS=""
 SOCKET1_CPU=0
 
 # Kept before the loop below eats them, so the conditions block can say how the
@@ -1631,6 +1632,17 @@ while :; do
 		# crash_probe declares: a module that dies at its start every
 		# time, for the HAL to start again up to its limit and give up.
 		TESTDEV_ARGS="-device pci-testdev"
+		shift ;;
+	--e1000e)
+		# #590: the 82574L in place of the default card, an 82540EM
+		# with no message-signalled interrupt to give: on the i440FX
+		# board the one card with an MSI-X table, which irq_claim_test
+		# owns, so that its message-signalled arms run there and not
+		# only on q35.  -nic none takes the default card away, and the
+		# 82574L lands after the disks, where the AHCI controller
+		# shares line 11 with virtio-blk (#1132).  An option, as --edu
+		# is, so that the merge test can ask.
+		NIC_ARGS="-nic none -device e1000e"
 		shift ;;
 	--edu2)
 		# #982: two of them, the same class twice, for
@@ -2154,7 +2166,7 @@ qemu_pci_functions() {
 	echo "$(printf '%s\n' "$_qp_list" | wc -l) functions, from qemu's monitor (#1040): $(printf '%s\n' "$_qp_list" | paste -sd, - | sed 's/,/, /g')"
 }
 # shellcheck disable=SC2086
-qemu-system-x86_64 $CPU_ARGS $MEM_ARGS $DISK_ARGS $IOMMU_ARGS $HPET_ARGS $EDU_ARGS $TESTDEV_ARGS $KVM_ARGS $SOCKET1_ARGS "$@" \
+qemu-system-x86_64 $CPU_ARGS $MEM_ARGS $DISK_ARGS $IOMMU_ARGS $HPET_ARGS $EDU_ARGS $TESTDEV_ARGS $NIC_ARGS $KVM_ARGS $SOCKET1_ARGS "$@" \
 	-qmp "unix:$QMP_SOCK,server=on,wait=off" \
 	-nographic -serial mon:stdio -no-reboot > "$LOG" 2> "$QERR" &
 QPID=$!
