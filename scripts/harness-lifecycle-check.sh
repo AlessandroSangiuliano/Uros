@@ -182,6 +182,11 @@ done
 [ -x "$BUILD/export/uros/boot/mach_kernel" ] || [ -f "$BUILD/export/uros/boot/mach_kernel" ] ||
 	{ echo "lifecycle: no kernel in $BUILD" >&2; exit 2; }
 [ -d "$LOCK" ] && { echo "lifecycle: $LOCK is held: another run is in flight, refusing" >&2; exit 2; }
+# #1130: and the slots' locks, beside it: its checks boot runs that have the
+# machine to themselves, and each would be refused.
+for _sl in "$LOCK".slot-*; do
+	[ -d "$_sl" ] && { echo "lifecycle: $_sl is held: a run in a slot is in flight, refusing" >&2; exit 2; }
+done
 mkdir -p "$OUT"
 export UROS_BUILD_DIR=$BUILD
 

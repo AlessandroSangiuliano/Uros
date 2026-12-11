@@ -324,7 +324,8 @@ if [ "$JUDGE" ]; then
 	echo "suite-i386: $JUDGE: FAILED"; exit 1
 fi
 
-if pidof qemu-system-i386 qemu-system-x86_64 > /dev/null || [ -d /tmp/uros-x86_64-run.lock ]; then
+if pidof qemu-system-i386 qemu-system-x86_64 > /dev/null || [ -d /tmp/uros-x86_64-run.lock ] ||
+   compgen -G '/tmp/uros-x86_64-run.lock.slot-*' > /dev/null; then	# #1130: a run in a slot too
 	echo "suite-i386: another qemu, or an x86-64 run, is in flight -- not starting" >&2
 	exit 2
 fi
