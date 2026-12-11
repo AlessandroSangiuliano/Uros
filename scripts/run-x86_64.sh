@@ -1042,6 +1042,18 @@ must_report 'msg_server_test: started' 'msg_server_test: [0-9]* of [0-9]* arms p
 must_report 'io_claim_race: started' 'io_claim_race: [0-9]* of [0-9]* arms passed' \
 	'Two tasks claim one I/O range at the same instant for 400 rounds; a torn table is a kernel that answered two winners, and a test that stops dead mid-round is a wedge nobody would otherwise count (#538).'
 
+# #590: irq_claim_test's two halves, two entries of the bundle -- the line arms
+# early, where a halt giving a line back is unmistakable, and the
+# message-signalled arms beside the servers they need.  Neither printed a line
+# a pair could open on, nothing waited for either, and a half that stopped
+# dead passed.  Each says it started now, and its count must follow.
+must_report 'irq_claim_test: line arms: started' 'irq_claim_test: [0-9]* of [0-9]* line arms passed' \
+	'irq_claim_test claims, rings and gives back an interrupt line six ways; a half that stops dead -- a line that cannot be given back hangs it -- would otherwise pass by omission (#590).' \
+	'irq_claim_test (line arms)'
+must_report 'irq_claim_test: message-signalled arms: started' 'irq_claim_test: [0-9]* of [0-9]* message-signalled, mapping, operation, revocation and deadline arms passed' \
+	'irq_claim_test asks the card it owns for a message-signalled interrupt, maps it, narrows, revokes and lets its claim lapse; a half that stops dead would otherwise pass by omission (#590).' \
+	'irq_claim_test (message-signalled arms)'
+
 # #744: ipc_bench, when a bundle carries it (UROS_BUNDLE_IPC_BENCH).  It is the
 # last entry, and cow_test's verdict, which comes first, ended the run and
 # killed it mid-suite (servers/bootstrap/CMakeLists.txt says so beside the
@@ -2339,6 +2351,8 @@ expected_reports() {
 		'driver_port_test: started' 'driver_port_test: [0-9]* of [0-9]* arms passed' \
 		'driver_port_test: child: started' 'driver_port_test: child: [0-9]* of [0-9]* arms passed' \
 		'io_claim_race: started' 'io_claim_race: [0-9]* of [0-9]* arms passed' \
+		'irq_claim_test: line arms: started' 'irq_claim_test: [0-9]* of [0-9]* line arms passed' \
+		'irq_claim_test: message-signalled arms: started' 'irq_claim_test: [0-9]* of [0-9]* message-signalled, mapping, operation, revocation and deadline arms passed' \
 		'cow_test: started'     'cow_test: [0-9]* of [0-9]* arms passed' \
 		'musl_test: started'    'musl_test: [0-9]* of [0-9]* arms passed' \
 		'fork_cap_test: started' 'fork_cap_test: [0-9]* of [0-9]* arms passed' \
