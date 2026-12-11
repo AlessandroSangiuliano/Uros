@@ -8363,18 +8363,36 @@ main(int argc, char **argv)
                 }
 
                 /*
-                 * Test [4]: a second close on the same name is harmless.
-                 * The receive right is gone server-side, so the MIG send
-                 * is expected to fail (dead name / invalid dest) rather
-                 * than re-enter ds_device_close.  Either KERN_SUCCESS or
-                 * a send-side error counts as pass — what we must NOT
-                 * see is BDS logging a second "handle ... closed".
+                 * Test [4]: a second close on the same name cannot release
+                 * the handle again (#1104).  The block server's release,
+                 * blk_handle_destroy(), destroys the handle's port before
+                 * the first close is answered, so this one finds a dead
+                 * name: MACH_SEND_INVALID_DEST, and ds_device_close() is
+                 * never entered.  That answer is the release seen from
+                 * here -- the port went with the first close, once -- and
+                 * any other, KERN_SUCCESS above all, is a port that
+                 * outlived it, through which the server can release the
+                 * handle a second time.  The line used to print the
+                 * answer and judge nothing, "must NOT trigger a second
+                 * server-side release" in its own words; in 10026 lines of
+                 * victus's logs it was MACH_SEND_INVALID_DEST every time.
                  */
                 kern_return_t ckr3 = device_close(handle);
-                /* not judged here (#839) */
-                printf("cap_test: [4] second device_close kr=%d (expected "
-                       "send-error or 0; must NOT trigger a second "
-                       "server-side release)\n", (int)ckr3);
+                if (ckr3 == MACH_SEND_INVALID_DEST) {
+                    printf("cap_test: [4] a second device_close on the "
+                           "closed handle: MACH_SEND_INVALID_DEST -- its port "
+                           "went with the first close, which released it "
+                           "once, and nothing is left to release again "
+                           "(#1104)\n");
+                } else {
+                    printf("cap_test: [4] WRONG — a second device_close on "
+                           "the closed handle answered %d (0x%x), not "
+                           "MACH_SEND_INVALID_DEST: its port outlived the "
+                           "first close, so the block server can release "
+                           "the handle again (#1104)\n",
+                           (int)ckr3, (unsigned)ckr3);
+                    pass = 0;
+                }
 
                 (void)mach_port_deallocate(mach_task_self(), handle);
             } else {
