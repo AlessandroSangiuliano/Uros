@@ -1207,7 +1207,21 @@ arm_nine_a_revocation_takes_back_what_the_claim_made(void)
 	if (k_map == KERN_SUCCESS)
 		after = page_mapped(uva);
 
-	/* [19] The interrupt: given back by the revocation, so not here. */
+	/*
+	 * [19] The interrupt: given back by the revocation, so not this task's.
+	 * device_intr_unregister() answers each of the three cases apart: a slot
+	 * nobody holds, KERN_INVALID_ARGUMENT; a slot another task holds,
+	 * KERN_NO_ACCESS, the only answer it gives that code, with its line
+	 * "registered by another task"; and one still this task's, KERN_SUCCESS
+	 * -- the revocation that did not give it back, which
+	 * 745-irq-kept-on-revoke is.  The second is a slot given back and taken
+	 * again: on qemu's i440FX the card shares line 11 with the virtio-blk
+	 * disk, whose driver registers it as soon as it is free, and between the
+	 * revocation and this question it sometimes did -- "virtio: IRQ 11
+	 * registered" -- in 18 boots of 13 merge tests and campaigns from 30/11
+	 * to 11/12, each answered 8 and said WRONG here as a slot not given back
+	 * (#1049).
+	 */
 	if (k_irq != KERN_SUCCESS) {
 		printf("irq_claim_test: [19] NOT ASKED — the card took neither a "
 		       "message-signalled interrupt nor its line (kr=%d), so "
@@ -1223,13 +1237,22 @@ arm_nine_a_revocation_takes_back_what_the_claim_made(void)
 		       "capability was revoked: the revocation gave it back "
 		       "(#745)\n", kind, slot);
 		ok++;
+	} else if (k_unreg == KERN_NO_ACCESS) {
+		printf("irq_claim_test: [19] the card's %s %u, registered with "
+		       "the claim, was refused as another task's once its "
+		       "capability was revoked: the revocation gave it back, and "
+		       "another task took it before this asked -- the kernel's "
+		       "\"registered by another task\" above (#745, #1049)\n",
+		       kind, slot);
+		ok++;
 	} else
 		printf("irq_claim_test: [19] WRONG — the card's %s %u, given "
 		       "back after its claim's capability was revoked, answered "
 		       "%d: %s (#745)\n", kind, slot, (int)k_unreg,
 		       k_unreg == KERN_SUCCESS
 		       ? "it was still this task's, and so were its "
-		       "notifications" : "not as a slot nobody holds");
+		       "notifications"
+		       : "neither as a slot nobody holds nor as another task's");
 	release(port);
 
 	/* [20] The page: taken out of this task's map by the revocation. */
