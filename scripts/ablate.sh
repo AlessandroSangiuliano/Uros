@@ -477,6 +477,8 @@ if [ ${#SLOTS[@]} -gt 0 ]; then
 		SLOTS_UNUSED="one arm, no pair to boot side by side"
 	elif [ ${#SCREEN[@]} -gt 0 ] || [ ${#SCRIPT[@]} -gt 0 ]; then
 		SLOTS_UNUSED="a Screen: or Script: patch's boot is another tool's, which takes the machine whole"
+	elif for p in "${EXPANDED[@]}"; do header "$p" Measure; done | grep -q .; then
+		SLOTS_UNUSED="a Measure: patch's boots are timed, and a timing has the machine to itself"
 	elif [ ${#SLOTS[@]} -lt ${#ARMS[@]} ]; then
 		SLOTS_UNUSED="${#SLOTS[@]} slot(s) for ${#ARMS[@]} arms"
 	else
