@@ -148,6 +148,12 @@
 #              and on images of its own; a run alone beside a run in a slot
 #              held at -S, refused; a run in a slot beside a run alone held
 #              at -S, refused
+#   slotsstop  ablations-in-slots.sh stopped by SIGTERM passes it on to the
+#              ablate.sh in flight and begins no other (#1130): two ablations
+#              that boot alone, stood in for by an ablate.sh that waits and
+#              builds and boots nothing, the first sent the stop while it
+#              runs -- exit 130 within 15 s, the first stopped, the second
+#              never begun
 #
 # Each line ends PASS or WRONG; a check that could not be posed says NOT
 # ASKED.  The boots are entry 6's, which ends as soon as ring 3 has answered --
@@ -183,7 +189,7 @@ BUILD=${UROS_BUILD_DIR:-$REPO/uros/build-x86_64}
 LOCK=/tmp/uros-x86_64-run.lock
 ENTRY=6
 KVM=()
-ONLY=bystander,signals,lockover,refuse,tools,endstop,orphan,killed,unitstop,mtstop,abstop,jobstop,jobfail,jobnokvm,deafqemu,expectcut,runexpect,klogloss,longline,bundleend,noentry,runend,judgeharness,toolsdisk,refstale,fixedexpect,tries,suiteruns,i386judge,slots
+ONLY=bystander,signals,lockover,refuse,tools,endstop,orphan,killed,unitstop,mtstop,abstop,jobstop,jobfail,jobnokvm,deafqemu,expectcut,runexpect,klogloss,longline,bundleend,noentry,runend,judgeharness,toolsdisk,refstale,fixedexpect,tries,suiteruns,i386judge,slots,slotsstop
 OUT=$HOME/uros-tests/lifecycle/$(date +%Y%m%d-%H%M%S)
 
 while [ $# -gt 0 ]; do
@@ -1976,6 +1982,69 @@ if wanted slots; then
 		kill -TERM "$pe" 2>/dev/null
 		ended_within "$pe" 30 || kill -KILL "$pe" 2>/dev/null
 		wait "$pe" 2>/dev/null
+	fi
+fi
+
+# ── slotsstop ──────────────────────────────────────────────────────────
+# #1130: ablations-in-slots.sh stopped by a signal passes it on to every
+# ablate.sh in flight and begins no other.  Its trap killed the jobs and went
+# on, and the ablations that boot alone ran in the foreground, so a stop was
+# taken only once that ablate.sh had ended, and the next began: a giro stopped
+# on OMEGA on 11/12 went on to two more.  The tree's script is copied beside a
+# stand-in ablate.sh, which it takes for its tree's: a plan that sends each
+# patch alone, and a run that says it began, waits 30 s, and says it was
+# stopped when sent SIGTERM.  Nothing is built or booted.  The script is sent
+# SIGTERM, it alone, while the first runs: it must exit 130 within 15 s, the
+# first having said it was stopped and the second never begun.
+if wanted slotsstop; then
+	SS=$OUT/slotsstop
+	rm -rf "$SS"
+	mkdir -p "$SS/scripts" "$SS/out"
+	cp "$REPO/scripts/ablations-in-slots.sh" "$SS/scripts/"
+	cat > "$SS/scripts/ablate.sh" <<'STANDIN'
+#!/bin/bash
+# harness-lifecycle-check.sh's stand-in for ablate.sh (slotsstop, #1130).
+patch=${*: -1}
+name=$(basename "$patch" .patch)
+case " $* " in
+*" --plan "*)
+	echo "ablate: plan: the slots given are not used: a Screen: or Script: patch's boot is another tool's, which takes the machine whole (#1130)"
+	exit 0 ;;
+esac
+trap 'echo "ablate: stopped by SIGTERM"; exit 143' TERM
+: > "$(dirname "$0")/../began-$name"
+for i in $(seq 30); do sleep 1; done
+echo "ablate: ablated tree caught 1 of 1"
+STANDIN
+	chmod +x "$SS/scripts/ablate.sh"
+	printf 'Kind: ablation\n' > "$SS/first.patch"
+	printf 'Kind: ablation\n' > "$SS/second.patch"
+	setsid "$SS/scripts/ablations-in-slots.sh" --cores 0 --out "$SS/out" \
+		"$SS/first.patch" "$SS/second.patch" > "$SS/run.out" 2>&1 < /dev/null &
+	ss=$!
+	STARTED+=("$ss")
+	for i in $(seq 1 100); do
+		[ -e "$SS/began-first" ] && break
+		sleep 0.1
+	done
+	if [ ! -e "$SS/began-first" ]; then
+		say slotsstop "the first stand-in never began ($SS/run.out)" "NOT ASKED"
+	else
+		kill -TERM "$ss" 2>/dev/null
+		if ended_within "$ss" 15; then
+			wait "$ss"
+			src=$?
+			first=$(grep -q 'stopped by SIGTERM' "$SS/out/first.out" 2>/dev/null && echo stopped || echo 'not stopped')
+			second=$([ -e "$SS/began-second" ] && echo begun || echo 'never begun')
+			if [ $src = 130 ] && [ "$first" = stopped ] && [ "$second" = 'never begun' ]; then
+				say slotsstop "sent SIGTERM while its first ablation ran: exit 130, the first stopped, the second never begun" PASS
+			else
+				say slotsstop "sent SIGTERM while its first ablation ran: exit $src, the first $first, the second $second ($SS/run.out)" WRONG
+			fi
+		else
+			say slotsstop "sent SIGTERM while its first ablation ran, still running 15 s later, the second $([ -e "$SS/began-second" ] && echo begun || echo 'not begun yet') ($SS/run.out)" WRONG
+		fi
+		kill -KILL -- -"$ss" 2>/dev/null
 	fi
 fi
 

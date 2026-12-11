@@ -30,7 +30,9 @@
 #                              [--boots N] [--accel LIST] --out DIR SPEC...
 #   SPEC        NAME[@REFERENCE][%BOOTS]: ablations/NAME.patch, over the
 #               reference build REFERENCE (default UROS_ABLATE_REF_BUILD),
-#               with BOOTS boots per accelerator and arm (default --boots)
+#               with BOOTS boots per accelerator and arm (default --boots);
+#               NAME may be a patch's path, ending in .patch, and its output is
+#               then named after the file
 #   --cores     the processors it may use, as taskset reads a list (default
 #               every processor online)
 #   --per-arm   physical cores per arm (default auto: the run's -smp, or 1)
@@ -40,7 +42,8 @@
 #   --out DIR   NAME.out for each ablation; one line each on standard output
 #
 # Exit status: 0 every ablation's ablate.sh exited 0 · 1 one did not · 2 the
-# command line, or no processor to give.
+# command line, or no processor to give · 130 stopped by a signal, the ablate.sh
+# in flight stopped and the others not begun.
 set -u
 
 REPO=$(cd "$(dirname "$0")/.." && pwd)
@@ -111,17 +114,23 @@ for k in p e c; do
 done
 
 # ── The ablations: which boot in slots, and how many cores an arm wants ──
-NAMES=() REFS=() NBS=() NEEDS=() SLOTTED=() ALONE=()
+NAMES=() PATCHES=() REFS=() NBS=() NEEDS=() SLOTTED=() ALONE=()
 for spec in "$@"; do
 	name=${spec%%[@%]*}
+	case $name in
+	*.patch)	patch=$name
+			case $patch in /*) ;; *) patch=$PWD/$patch ;; esac
+			name=$(basename "$patch" .patch) ;;
+	*)		patch=ablations/$name.patch ;;
+	esac
 	ref=${UROS_ABLATE_REF_BUILD:-}
 	case $spec in *@*) ref=${spec#*@}; ref=${ref%%%*} ;; esac
 	nb=$BOOTS
 	case $spec in *%*) nb=${spec##*%} ;; esac
 	i=${#NAMES[@]}
-	NAMES+=("$name") REFS+=("$ref") NBS+=("$nb")
+	NAMES+=("$name") PATCHES+=("$patch") REFS+=("$ref") NBS+=("$nb")
 	plan=$(cd "$REPO" && UROS_ABLATE_REF_BUILD="$ref" UROS_ABLATE_SLOTS="probe-a:0 probe-b:0" \
-		scripts/ablate.sh --plan --ab --boots "$nb" --accel "$ACCEL" "ablations/$name.patch" 2>&1)
+		scripts/ablate.sh --plan --ab --boots "$nb" --accel "$ACCEL" "$patch" 2>&1)
 	smp=$(sed -n 's/^ablate: plan: run-x86_64.sh is given: .*-smp \([0-9][0-9]*\).*/\1/p' <<< "$plan" | head -n 1)
 	need=$PERARM
 	[ "$need" != auto ] || need=${smp:-1}
@@ -158,10 +167,19 @@ report() {	# IDX RC SECONDS WHERE
 	RESULTS+=("${NAMES[i]}: rc=$rc $(grep -a -E 'caught [0-9]+ of|passed [0-9]+ of|NO LONGER|does not|refus|stopped by' "$out" | tr '\n' ' ')($where, ${secs} s)")
 	say "${RESULTS[${#RESULTS[@]}-1]}"
 }
-trap 'kill -TERM $(jobs -p) 2>/dev/null' TERM INT HUP
+# A stop -- SIGTERM, SIGINT or SIGHUP -- is passed on to every ablate.sh in
+# flight, each of which stops where it is (#951), and no other is begun: the
+# loop below waits for those in flight, the ones alone are not started, and
+# the run exits 130 once it has said so.  The trap killed the jobs and went
+# on, and the loop of the ones alone, each in the foreground, ran its trap
+# only once that ablate.sh had ended by itself, and began the next (11/12, a
+# giro stopped on OMEGA went on to two more ablations).
+STOP=""
+trap 'STOP=1; kill -TERM $(jobs -p) 2>/dev/null' TERM INT HUP
 pending=("${SLOTTED[@]}")
 running=0
 while [ ${#pending[@]} -gt 0 ] || [ $running -gt 0 ]; do
+	[ -z "$STOP" ] || pending=()
 	left=()
 	for i in "${pending[@]}"; do
 		if [ "$JOBS" != 0 ] && [ $running -ge "$JOBS" ]; then
@@ -180,7 +198,7 @@ while [ ${#pending[@]} -gt 0 ] || [ $running -gt 0 ]; do
 			ca=${a// /,} cb=${b// /,}
 			(cd "$REPO" && exec taskset -c "$ca,$cb" env UROS_ABLATE_SLOTS="s${i}a:$ca s${i}b:$cb" \
 				UROS_ABLATE_REF_BUILD="${REFS[i]}" scripts/ablate.sh --ab --boots "${NBS[i]}" --accel "$ACCEL" \
-				"ablations/${NAMES[i]}.patch") > "$OUT/${NAMES[i]}.out" 2>&1 < /dev/null &
+				"${PATCHES[i]}") > "$OUT/${NAMES[i]}.out" 2>&1 < /dev/null &
 			JOB_IDX[$!]=$i JOB_KIND[$!]=$k JOB_CORES[$!]="$a $b" JOB_START[$!]=$SECONDS
 			running=$((running + 1))
 			say "${NAMES[i]}: started on $k cores, arms on $ca and $cb"
@@ -204,11 +222,25 @@ while [ ${#pending[@]} -gt 0 ] || [ $running -gt 0 ]; do
 done
 
 # ── Alone ────────────────────────────────────────────────────────────────
+# Each a job waited for, so that a stop's trap runs during it; its status is
+# then the next wait's.
 for i in "${ALONE[@]}"; do
+	[ -z "$STOP" ] || break
 	start=$SECONDS
-	(cd "$REPO" && UROS_ABLATE_REF_BUILD="${REFS[i]}" scripts/ablate.sh --ab --boots "${NBS[i]}" --accel "$ACCEL" \
-		"ablations/${NAMES[i]}.patch") > "$OUT/${NAMES[i]}.out" 2>&1 < /dev/null
-	report "$i" $? $((SECONDS - start)) "alone"
+	(cd "$REPO" && exec env UROS_ABLATE_REF_BUILD="${REFS[i]}" scripts/ablate.sh --ab --boots "${NBS[i]}" \
+		--accel "$ACCEL" "${PATCHES[i]}") > "$OUT/${NAMES[i]}.out" 2>&1 < /dev/null &
+	job=$!
+	wait "$job"
+	rc=$?
+	if [ -n "$STOP" ] && [ $rc -gt 128 ]; then
+		wait "$job"
+		rc=$?
+	fi
+	report "$i" "$rc" $((SECONDS - start)) "alone"
 done
+if [ -n "$STOP" ]; then
+	say "stopped by a signal: ${#RESULTS[@]} of ${#NAMES[@]} ablation(s) said, the others not begun, in ${SECONDS} s"
+	exit 130
+fi
 say "${#RESULTS[@]} ablation(s), $(( ${#SLOTTED[@]} )) side by side and ${#ALONE[@]} alone, in ${SECONDS} s"
 exit $worst
