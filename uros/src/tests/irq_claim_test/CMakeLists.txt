@@ -111,8 +111,11 @@ set_target_properties(irq_claim_test_bin PROPERTIES
 # The manifest (#511)
 # ===========================================================================
 #
-# Without it arm [7] does not fail, it DEGRADES: every device refuses, the
-# count reaches zero, and zero has a passing verdict of its own.
+# Without it cap_server refuses the card's capability, and the test says
+# WRONG: its arms need the card, and a refusal is not a board without one.
+# Arm [7] used to DEGRADE instead -- every device refused, the count reached
+# zero, and zero had a passing verdict of its own -- and until #590 owning
+# nothing still passed.
 set(IQ_MANIFEST_OUT
   "${CMAKE_BINARY_DIR}/export/${EXPORT_PLATFORM}/${UROS_TARGET_ARCH}/user/manifests/irq_claim_test.cmf")
 
