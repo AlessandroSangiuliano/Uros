@@ -821,11 +821,26 @@ virtio_probe(unsigned int bus, unsigned int slot, unsigned int func,
 	 * in the probe needs the interrupt (a request polls the used ring), so
 	 * the line can wait for the controller to exist.
 	 */
+	/*
+	 * #1132: a refusal is said, as ahci says its own.  A legacy virtio
+	 * device has no interrupt enable to clear, and the ISR read after each
+	 * request's end lowers its INTx, so a line not held costs its holder
+	 * one notification per request at most.
+	 */
 	if (st->irq > 0 && st->irq < 16) {
 		kr = device_intr_register(master_dev, st->irq, irq,
 					  MACH_MSG_TYPE_MAKE_SEND);
 		if (kr == KERN_SUCCESS)
 			printf("virtio: IRQ %u registered\n", st->irq);
+		else
+			printf("virtio: IRQ %u not registered: 0x%x, %s -- its "
+			       "requests polled (#1132)\n", st->irq,
+			       (unsigned)kr,
+			       kr == KERN_RESOURCE_SHORTAGE
+			       ? "the line is registered already"
+			       : kr == KERN_NO_ACCESS
+			       ? "the line is another task's"
+			       : "refused");
 	}
 
 	virtio_n_states++;		/* committed: this controller came up */
