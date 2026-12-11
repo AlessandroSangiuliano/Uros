@@ -5,10 +5,10 @@ Run: --iommu intel --edu --entry 68 600 -smp 4
 Expect: edu_probe@[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]: WRONG -- (no interrupt to take|given INTx line [0-9]+, where its MSI was a message to take)
 
 diff --git a/uros/src/mach_kernel/x86_64/cpu/device_machdep.c b/uros/src/mach_kernel/x86_64/cpu/device_machdep.c
-index c420b74e..7f5e68a5 100644
+index 45321c5c2..287103d42 100644
 --- a/uros/src/mach_kernel/x86_64/cpu/device_machdep.c
 +++ b/uros/src/mach_kernel/x86_64/cpu/device_machdep.c
-@@ -1078,8 +1078,7 @@ device_md_msi_register(unsigned int bus, unsigned int dev, unsigned int func,
+@@ -1119,8 +1119,7 @@ device_md_msi_register(unsigned int bus, unsigned int dev, unsigned int func,
  
  	/* #977: MSI-X first, and plain MSI where there is no table. */
  	if (!pci_msix_probe(0, (uint8_t)bus, (uint8_t)dev, (uint8_t)func, &m))
@@ -17,4 +17,4 @@ index c420b74e..7f5e68a5 100644
 +		return 0;	/* 977-chora-edu-no-message: no table, no message */
  
  	if (entry >= m.vectors)
- 		return 0;
+ 		return KERN_INVALID_ARGUMENT;
