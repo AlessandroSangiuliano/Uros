@@ -1241,8 +1241,7 @@ arm_nine_a_revocation_takes_back_what_the_claim_made(void)
 		printf("irq_claim_test: [19] the card's %s %u, registered with "
 		       "the claim, was refused as another task's once its "
 		       "capability was revoked: the revocation gave it back, and "
-		       "another task took it before this asked -- the kernel's "
-		       "\"registered by another task\" above (#745, #1049)\n",
+		       "another task took it before this asked (#745, #1049)\n",
 		       kind, slot);
 		ok++;
 	} else
