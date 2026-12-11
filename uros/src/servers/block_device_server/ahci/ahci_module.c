@@ -1723,21 +1723,27 @@ ahci_probe(unsigned int bus, unsigned int slot, unsigned int func,
 	 * clearing PORT_IS — no level-triggered storm.
 	 *
 	 * 🔴 On a line this task holds, and on no other (#1132): see the
-	 * registration above.  Without it the register is read back and said,
-	 * since the HBA reset left IE clear and nothing here may set it.
+	 * registration above.  The register is read back and said either way:
+	 * IE set on the line held, and clear without one, since the HBA reset
+	 * left it clear and nothing else here may set it.
 	 */
 	if (line_held)
 		ahci_write(st, AHCI_GHC, ahci_read(st, AHCI_GHC) | GHC_IE);
-	if (!line_held) {
-		uint32_t ghc = ahci_read(st, AHCI_GHC);
+	{
+		uint32_t	ghc = ahci_read(st, AHCI_GHC);
+		int		ie = (ghc & GHC_IE) != 0;
 
-		if (ghc & GHC_IE)
-			printf("ahci: GHC read back 0x%08X, IE set -- WRONG: the "
-			       "controller interrupts on a line it does not "
-			       "hold (#1132)\n", ghc);
+		if (ie != line_held)
+			printf("ahci: GHC read back 0x%08X, IE %s -- WRONG: the "
+			       "controller %s (#1132)\n", ghc,
+			       ie ? "set" : "clear",
+			       ie ? "interrupts on a line it does not hold"
+				  : "does not interrupt on the line it holds");
 		else
-			printf("ahci: GHC read back 0x%08X, IE clear: the "
-			       "controller does not interrupt (#1132)\n", ghc);
+			printf("ahci: GHC read back 0x%08X, IE %s: the controller "
+			       "%s (#1132)\n", ghc, ie ? "set" : "clear",
+			       ie ? "interrupts on its line"
+				  : "does not interrupt");
 	}
 
 	ahci_iommu_selftest(st);
