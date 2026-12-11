@@ -412,11 +412,26 @@ device_md_irq_unmask(unsigned int irq)
  * is not held busy for the length of the deferral (<cpu/spl.h>).  It tells
  * this file first, with the vector: what a line is belongs here, not there.
  *
- * Counted per line, for the census.  An edge line, or a device quiet by the
- * replay, is deferred once.  A level line that goes on asserting is
- * acknowledged with its pin open, the broadcast EOI clears its Remote IRR,
- * and the I/O APIC delivers it again before the processor has run another
- * instruction -- thousands of deferrals for one occurrence.
+ * Counted per line, for the census: once per occurrence is what a deferral
+ * should cost.
+ *
+ * 🔴 A LEVEL LINE'S PIN IS MASKED BEFORE THE ACKNOWLEDGEMENT (#857).  It was
+ * acknowledged with its pin open: the broadcast EOI cleared its Remote IRR,
+ * and a device still asserting the line had it delivered again before the
+ * processor ran another instruction -- deferred again, acknowledged again, and
+ * the code that would lower the level never ran.  On the e1000e board, with
+ * the AHCI controller holding line 11 up (#1132), the interrupt came in at the
+ * sti inside device_intr_enable's unlock, before its splx(), and processor 1
+ * lost more than half of clock_event's window 1 -- QEMU's I/O APIC lets a
+ * guest through such a storm only by holding the pin for 10 ms after ten
+ * thousand deliveries.
+ * The mask that keeps a level line quiet was #222's, in the forwarder's top
+ * half, which runs only at the replay.  So the pin is masked here, with the
+ * owner's own mask kept apart from this one (ioapic.c's pin_held), and
+ * device_md_irq_trampoline() gives it back once the replay has run the
+ * handler -- unless the handler kept it masked, as the forwarder does until
+ * device_intr_enable.  An edge line is acknowledged as it was: nothing comes
+ * back for it until its next front.
  */
 static volatile uint32_t	irq_deferrals[DEVICE_MD_IRQ_MAX];
 
@@ -431,6 +446,10 @@ urmach_device_md_irq_deferred(unsigned int vector)
 	if (irq >= DEVICE_MD_IRQ_MAX)
 		return;		/* a message-signalled slot: no pin */
 	(void)atomic_add32(&irq_deferrals[irq], 1u);
+
+	if (device_md_irq_is_level(irq))
+		(void)ioapic_defer_mask_owned(acpi_irq_to_gsi((uint8_t)irq),
+					      IOAPIC_OWNER_LINE(irq));
 }
 
 uint32_t
@@ -507,8 +526,20 @@ device_md_irq_trampoline(struct trap_frame *frame)
 	 * after its first interrupt.  The handler ran first, so the device has
 	 * been told; a level line the forwarder masked stays masked.
 	 */
-	if (irq < DEVICE_MD_IRQ_MAX && device_md_irq_is_level(irq))
+	if (irq < DEVICE_MD_IRQ_MAX && device_md_irq_is_level(irq)) {
 		ioapic_eoi((uint8_t)frame->vector);
+
+		/*
+		 * #857: the pin the deferral masked, given back now that the
+		 * handler has run -- the only place both roads in meet.  Left
+		 * masked if the handler masked it for its own flow control,
+		 * which ioapic.c knows apart from the deferral's mask.
+		 */
+		if (trap_in_replay())
+			(void)ioapic_replay_unmask_owned(
+			    acpi_irq_to_gsi((uint8_t)irq),
+			    IOAPIC_OWNER_LINE(irq));
+	}
 }
 
 /*

@@ -37,11 +37,14 @@
  * vectors to devices is the assignment of priorities. There is no second
  * table to keep in step.
  *
- * ⚠️ Deferring an edge-triggered interrupt acknowledges it to the interrupt
- * controller without servicing the device. The device goes on asserting, so
- * nothing is lost — but a device that needs its condition cleared before it
- * will interrupt again is a device that must not be deferred, and the day
- * one exists this needs to know about it.
+ * ⚠️ Deferring an interrupt acknowledges it to the interrupt controller
+ * without servicing the device. An edge-triggered one sends nothing more
+ * until its next front, and the replay runs its handler, so nothing is lost.
+ * A level-triggered one goes on asserting, and acknowledged with its pin open
+ * it is delivered again at once, before the code that would lower the level
+ * has run an instruction -- which is why the deferral masks a level line's
+ * pin before the acknowledgement and the replay gives it back
+ * (urmach_device_md_irq_deferred(), #857).
  *
  * ⚠️ And a replayed handler is handed a frame with only its vector valid,
  * because the registers of the moment it should have run in are gone. That

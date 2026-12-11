@@ -205,4 +205,16 @@ void ioapic_mask_owned(uint32_t gsi, unsigned owner);
 void ioapic_unmask_owned(uint32_t gsi, unsigned owner);
 void ioapic_release(uint32_t gsi, unsigned owner);
 
+/*
+ * #857: a level line held back by a raised level.  The deferral masks its pin
+ * before the acknowledgement, so that the broadcast EOI does not deliver it
+ * again at once, and the replay gives the pin back after the handler -- unless
+ * the owner masked it meanwhile, for its own flow control, in which case it
+ * stays masked until the owner's unmask.  An owner's unmask while a deferral
+ * holds the pin leaves it masked for the replay to open.  Each answers whether
+ * it acted: masked, and opened.
+ */
+int ioapic_defer_mask_owned(uint32_t gsi, unsigned owner);
+int ioapic_replay_unmask_owned(uint32_t gsi, unsigned owner);
+
 #endif	/* _X86_64_CPU_IOAPIC_H_ */
