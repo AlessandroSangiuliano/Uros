@@ -132,6 +132,12 @@
 #              only, two asks of up to three tries -- the first caught at its
 #              second try with no third, the second missed in three, the one
 #              miss; nothing is booted
+#   slots      runs in slots boot side by side, and keep a run with the
+#              machine to itself out, and are kept out by one (#1130): two
+#              runs in slots a and b at once, both passed, each saying its slot
+#              and on images of its own; a run alone beside a run in a slot
+#              held at -S, refused; a run in a slot beside a run alone held
+#              at -S, refused
 #
 # Each line ends PASS or WRONG; a check that could not be posed says NOT
 # ASKED.  The boots are entry 6's, which ends as soon as ring 3 has answered --
@@ -167,7 +173,7 @@ BUILD=${UROS_BUILD_DIR:-$REPO/uros/build-x86_64}
 LOCK=/tmp/uros-x86_64-run.lock
 ENTRY=6
 KVM=()
-ONLY=bystander,signals,lockover,refuse,tools,endstop,orphan,killed,unitstop,mtstop,abstop,jobstop,jobfail,jobnokvm,deafqemu,expectcut,runexpect,klogloss,longline,bundleend,noentry,runend,judgeharness,toolsdisk,refstale,fixedexpect,tries
+ONLY=bystander,signals,lockover,refuse,tools,endstop,orphan,killed,unitstop,mtstop,abstop,jobstop,jobfail,jobnokvm,deafqemu,expectcut,runexpect,klogloss,longline,bundleend,noentry,runend,judgeharness,toolsdisk,refstale,fixedexpect,tries,slots
 OUT=$HOME/uros-tests/lifecycle/$(date +%Y%m%d-%H%M%S)
 
 while [ $# -gt 0 ]; do
@@ -1788,6 +1794,93 @@ if wanted tries; then
 		[ -d "$w" ] && git -C "$REPO" worktree remove --force "$w" 2>/dev/null
 	done
 	git -C "$REPO" worktree prune 2>/dev/null
+fi
+
+# ── slots ──────────────────────────────────────────────────────────────
+# #1130: runs in slots boot side by side, each qemu on processors of its own,
+# and a run in a slot and a run with the machine to itself keep each other out.
+#   pair   two runs in slots a and b at once: both must pass, each saying its
+#          slot in its conditions, each on images in the build's slot
+#          directory -- one on the build's own images, the other's qemu would
+#          refuse to open them;
+#   apart  a run with the machine to itself, beside a run in slot a held at
+#          -S: refused, 2, a slot being in flight;
+#   alone  a run in slot c, beside a run with the machine to itself held at
+#          -S: refused, 2.
+# Slot a takes the machine's first two processors and b the next two, or one
+# each on a machine of two or three.
+if wanted slots; then
+	SL=$OUT/slots
+	mkdir -p "$SL"
+	np=$(nproc)
+	ca="" cb=""
+	if [ "$np" -ge 4 ]; then ca=0-1 cb=2-3; elif [ "$np" -ge 2 ]; then ca=0 cb=1; fi
+	slot_run() {	# NAME SLOT CORES [QEMU-ARGS...]: run-x86_64.sh in a slot, in the background, its pid in SRUN
+		local name=$1 slot=$2 cores=$3
+		shift 3
+		UROS_X86_64_SLOT=$slot UROS_X86_64_CORES=$cores UROS_X86_64_LOG="$SL/$name.log" \
+			"$REPO/scripts/run-x86_64.sh" "${KVM[@]}" --entry "$ENTRY" 120 "$@" > "$SL/$name.out" 2>&1 &
+		SRUN=$!
+		STARTED+=("$SRUN")
+	}
+	if [ -z "$ca" ]; then
+		say slots "one processor: no two slots to give" "NOT ASKED"
+	else
+		# The slots' images, left by an earlier run, would answer for these.
+		rm -rf "$BUILD/slot-a" "$BUILD/slot-b"
+		slot_run a a "$ca"
+		pa=$SRUN
+		slot_run b b "$cb"
+		pb=$SRUN
+		wait "$pa"
+		ra=$?
+		wait "$pb"
+		rb=$?
+		if [ $ra = 0 ] && [ $rb = 0 ] && grep -aq '^  slot:         a, ' "$SL/a.log.joined" &&
+		   grep -aq '^  slot:         b, ' "$SL/b.log.joined" &&
+		   [ -f "$BUILD/slot-a/disk-x86_64.img" ] && [ -f "$BUILD/slot-b/disk-x86_64.img" ]; then
+			say "slots pair" "two runs of entry $ENTRY in slots a ($ca) and b ($cb) at once: both passed, each saying its slot, each on images of its own" PASS
+		else
+			why=$(grep -ah 'FAILED\|refusing\|Failed to get' "$SL/a.out" "$SL/b.out" "$SL/a.log.joined" "$SL/b.log.joined" 2>/dev/null | head -n 1)
+			say "slots pair" "two runs of entry $ENTRY in slots a and b at once: exit $ra and $rb${why:+, $why} ($SL)" WRONG
+		fi
+		slot_run held a "$ca" "${PAUSED[@]}"
+		ph=$SRUN
+		if ! first_qemu_of "$ph" > /dev/null; then
+			say "slots apart" "the run in slot a held at -S never started its qemu" "NOT ASKED"
+		else
+			UROS_X86_64_LOG="$SL/alone-refused.log" "$REPO/scripts/run-x86_64.sh" "${KVM[@]}" --entry "$ENTRY" 120 \
+				> "$SL/alone-refused.out" 2>&1
+			rx=$?
+			if [ $rx = 2 ] && grep -aq 'a run in a slot is in flight' "$SL/alone-refused.out"; then
+				say "slots apart" "a run with the machine to itself, beside a run in slot a held at -S: refused, 2, a slot being in flight" PASS
+			else
+				say "slots apart" "a run with the machine to itself, beside a run in slot a held at -S: exit $rx, $(tail -n 1 "$SL/alone-refused.out") ($SL)" WRONG
+			fi
+		fi
+		kill -TERM "$ph" 2>/dev/null
+		ended_within "$ph" 30 || kill -KILL "$ph" 2>/dev/null
+		wait "$ph" 2>/dev/null
+		UROS_X86_64_LOG="$SL/alone.log" "$REPO/scripts/run-x86_64.sh" "${KVM[@]}" --entry "$ENTRY" 120 "${PAUSED[@]}" \
+			> "$SL/alone.out" 2>&1 &
+		pe=$!
+		STARTED+=("$pe")
+		if ! first_qemu_of "$pe" > /dev/null; then
+			say "slots alone" "the run with the machine to itself held at -S never started its qemu" "NOT ASKED"
+		else
+			slot_run slot-refused c "$cb"
+			wait "$SRUN"
+			ry=$?
+			if [ $ry = 2 ] && grep -aq 'a run with the machine to itself is in flight' "$SL/slot-refused.out"; then
+				say "slots alone" "a run in slot c, beside a run with the machine to itself held at -S: refused, 2" PASS
+			else
+				say "slots alone" "a run in slot c, beside a run with the machine to itself held at -S: exit $ry, $(tail -n 1 "$SL/slot-refused.out") ($SL)" WRONG
+			fi
+		fi
+		kill -TERM "$pe" 2>/dev/null
+		ended_within "$pe" 30 || kill -KILL "$pe" 2>/dev/null
+		wait "$pe" 2>/dev/null
+	fi
 fi
 
 echo "lifecycle: $pass PASS, $wrong WRONG, $unasked NOT ASKED -- $OUT"
