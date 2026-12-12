@@ -24,7 +24,10 @@
  * either nothing counts its deliveries, or its tick stopped -- the tick that
  * #1023 takes away from an idle processor, which this line will then have to
  * say in other words.  The window's own end is the master's tick, one of its
- * deliveries, and costs nothing more.
+ * deliveries, and costs nothing more.  It holds the quiet census
+ * (quiet_census_hold()): a machine idle on purpose for ten seconds, before
+ * any ring 3, is not one that stopped, and under -b the census restarted
+ * omen's metal in the middle of the window.
  *
  * The arm: clock_event_arm_cost(), TB_ARMS times on this processor with
  * interrupts off -- the backend's own arm, as the end of every tick calls it
@@ -51,6 +54,7 @@
 #include <time/clock_event.h>
 #include <time/line.h>			/* one printf per line (#593) */
 #include <time/tsc.h>
+#include <cpu/quiet_census.h>		/* the window holds the census */
 #include <time/time_baseline.h>
 
 #define	TB_VECTORS	(IDT_VECTORS - T_EXTERNAL_FIRST)
@@ -131,12 +135,14 @@ tb_idle_window(uint64_t rate)
 			for (vec = 0; vec < TB_VECTORS; vec++)
 				tb_before[cpu][vec] = trap_vector_deliveries(cpu,
 				    vec + T_EXTERNAL_FIRST);
+	quiet_census_hold();		/* a wait on purpose, not a stop */
 	t0 = rdtsc_ordered();
 	assert_wait((event_t) &tb_event, FALSE);
 	thread_set_timeout((int) secs * hz);
 	thread_block((void (*)(void)) 0);
 	reset_timeout_check(&current_thread()->timer);
 	t1 = rdtsc_ordered();
+	quiet_census_release();
 	cycles = t1 - t0;
 
 	for (cpu = 0; cpu < NCPUS; cpu++) {
