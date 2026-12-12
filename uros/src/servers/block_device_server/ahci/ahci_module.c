@@ -1356,6 +1356,7 @@ ahci_probe(unsigned int bus, unsigned int slot, unsigned int func,
 	uint64_t abar_phys;
 	unsigned int cmd_reg, irq_reg;
 	int i;
+	int line_held = 0;	/* #1132: the interrupt line registered */
 
 	st->pci_bus  = bus;
 	st->pci_slot = slot;
@@ -1648,13 +1649,41 @@ ahci_probe(unsigned int bus, unsigned int slot, unsigned int func,
 		return ahci_probe_fail(st);
 	}
 
-	/* Register IRQ */
+	/*
+	 * Register IRQ.
+	 *
+	 * 🔴 A LINE NOT HELD LEAVES THE CONTROLLER QUIET (#1132).  The answer
+	 * was read only to print a success, and GHC.IE was set below whatever
+	 * it was.  On the e1000e board this controller and the virtio-blk disk
+	 * both raise line 11, the kernel takes one registration per line
+	 * whoever asks, and virtio's came first.  The controller then
+	 * interrupted on a line whose notifications went to virtio's handler,
+	 * and nothing cleared its PxIS, which a command's end sets and only
+	 * the next submission clears: the line was up whenever the controller
+	 * was idle, rang again at each unmask, and processor 1, taking it at
+	 * SPLHI inside device_intr_enable (#857), lost more than half its
+	 * ticks.  The commands are polled (#914), so a controller without its
+	 * line loses nothing by keeping GHC.IE clear.
+	 */
 	if (st->ahci_irq > 0 && st->ahci_irq < 16) {
 		kr = device_intr_register(master_dev, st->ahci_irq, irq,
 					  MACH_MSG_TYPE_MAKE_SEND);
-		if (kr == KERN_SUCCESS)
+		if (kr == KERN_SUCCESS) {
 			printf("ahci: IRQ %u registered\n", st->ahci_irq);
-	}
+			line_held = 1;
+		} else
+			printf("ahci: IRQ %u not registered: 0x%x, %s -- the "
+			       "controller's interrupt stays off, its commands "
+			       "polled (#1132)\n", st->ahci_irq, (unsigned)kr,
+			       kr == KERN_RESOURCE_SHORTAGE
+			       ? "the line is registered already"
+			       : kr == KERN_NO_ACCESS
+			       ? "the line is another task's"
+			       : "refused");
+	} else
+		printf("ahci: IRQ %u is not a line this driver can register "
+		       "-- the controller's interrupt stays off, its commands "
+		       "polled (#1132)\n", st->ahci_irq);
 
 	st->batch_data_size = st->batch_slots * SLOT_DATA_SIZE;
 	st->ra_sectors = st->batch_slots * SECTORS_PER_SLOT;
@@ -1692,8 +1721,30 @@ ahci_probe(unsigned int bus, unsigned int slot, unsigned int func,
 	 * kernel masks the line at the PIC on each forwarded notification
 	 * and the userspace handler re-unmasks via device_intr_enable after
 	 * clearing PORT_IS — no level-triggered storm.
+	 *
+	 * 🔴 On a line this task holds, and on no other (#1132): see the
+	 * registration above.  The register is read back and said either way:
+	 * IE set on the line held, and clear without one, since the HBA reset
+	 * left it clear and nothing else here may set it.
 	 */
-	ahci_write(st, AHCI_GHC, ahci_read(st, AHCI_GHC) | GHC_IE);
+	if (line_held)
+		ahci_write(st, AHCI_GHC, ahci_read(st, AHCI_GHC) | GHC_IE);
+	{
+		uint32_t	ghc = ahci_read(st, AHCI_GHC);
+		int		ie = (ghc & GHC_IE) != 0;
+
+		if (ie != line_held)
+			printf("ahci: GHC read back 0x%08X, IE %s -- WRONG: the "
+			       "controller %s (#1132)\n", ghc,
+			       ie ? "set" : "clear",
+			       ie ? "interrupts on a line it does not hold"
+				  : "does not interrupt on the line it holds");
+		else
+			printf("ahci: GHC read back 0x%08X, IE %s: the controller "
+			       "%s (#1132)\n", ghc, ie ? "set" : "clear",
+			       ie ? "interrupts on its line"
+				  : "does not interrupt");
+	}
 
 	ahci_iommu_selftest(st);
 

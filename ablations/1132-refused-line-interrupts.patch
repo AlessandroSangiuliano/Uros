@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #1132
+Takes out: the gate on GHC.IE -- the controller's interrupt is turned on whether its line was registered or not, as it was before #1132.  On the e1000e board virtio-blk registers line 11 first and ahci's registration is refused (KERN_RESOURCE_SHORTAGE), so the controller interrupts on a line whose notifications go to virtio's handler; the read-back of GHC finds IE set
+Run: --entry 14 900 -smp 4 -nic none -device e1000e
+Expect: ahci: GHC read back 0x[0-9A-F]+, IE set -- WRONG
+
+diff --git a/uros/src/servers/block_device_server/ahci/ahci_module.c b/uros/src/servers/block_device_server/ahci/ahci_module.c
+index b87d01dc6..9b058b0eb 100644
+--- a/uros/src/servers/block_device_server/ahci/ahci_module.c
++++ b/uros/src/servers/block_device_server/ahci/ahci_module.c
+@@ -1727,8 +1727,7 @@ ahci_probe(unsigned int bus, unsigned int slot, unsigned int func,
+ 	 * IE set on the line held, and clear without one, since the HBA reset
+ 	 * left it clear and nothing else here may set it.
+ 	 */
+-	if (line_held)
+-		ahci_write(st, AHCI_GHC, ahci_read(st, AHCI_GHC) | GHC_IE);
++	ahci_write(st, AHCI_GHC, ahci_read(st, AHCI_GHC) | GHC_IE);
+ 	{
+ 		uint32_t	ghc = ahci_read(st, AHCI_GHC);
+ 		int		ie = (ghc & GHC_IE) != 0;
