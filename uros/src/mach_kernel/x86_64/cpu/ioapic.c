@@ -363,6 +363,23 @@ uint32_t ioapic_set_first_gsi(uint32_t gsi)
 static uint8_t		pin_owner[256];
 static volatile uint8_t	claim_lock;
 
+/*
+ * #857: why an owned pin is masked -- by its owner, or by a deferral -- under
+ * claim_lock with the pin, so that neither road opens it under the other.
+ *
+ * The owner's is device_master.c's flow control: the top half masks a level
+ * line before its notification goes out, and device_intr_enable gives it back
+ * once the driver has quieted the device (#222).  The deferral's is
+ * device_machdep.c's: a raised level held the line back, and its pin stays
+ * masked from before the acknowledgement until the replay has run the handler.
+ * The pin is open when neither holds it -- an owner's unmask during a deferral
+ * waits for the replay, and a replay whose handler kept the line masked
+ * leaves it masked.  Cleared when the pin is claimed, taken or released.
+ */
+#define	PIN_HELD_OWNER		0x01u
+#define	PIN_HELD_DEFERRAL	0x02u
+static uint8_t		pin_held[256];
+
 static uint64_t claim_enter(void)
 {
 	uint64_t flags = read_rflags();
@@ -404,6 +421,7 @@ int ioapic_claim_route(uint32_t gsi, unsigned owner, uint8_t vector,
 		return 0;
 	}
 	pin_owner[gsi - base_gsi] = (uint8_t)owner;
+	pin_held[gsi - base_gsi] = 0;		/* #857 */
 	ioapic_route(gsi, vector, apic_id, flags);
 	claim_leave(f);
 	return 1;
@@ -420,6 +438,7 @@ unsigned ioapic_take(uint32_t gsi, unsigned owner)
 	f = claim_enter();
 	had = pin_owner[gsi - base_gsi];
 	pin_owner[gsi - base_gsi] = (uint8_t)owner;
+	pin_held[gsi - base_gsi] = 0;		/* #857: the new owner's */
 	claim_leave(f);
 	return had;
 }
@@ -431,8 +450,10 @@ void ioapic_mask_owned(uint32_t gsi, unsigned owner)
 	if (!ioapic_owns(gsi))
 		return;
 	f = claim_enter();
-	if (pin_owner[gsi - base_gsi] == owner)
+	if (pin_owner[gsi - base_gsi] == owner) {
+		pin_held[gsi - base_gsi] |= PIN_HELD_OWNER;	/* #857 */
 		ioapic_mask(gsi);
+	}
 	claim_leave(f);
 }
 
@@ -443,9 +464,50 @@ void ioapic_unmask_owned(uint32_t gsi, unsigned owner)
 	if (!ioapic_owns(gsi))
 		return;
 	f = claim_enter();
-	if (pin_owner[gsi - base_gsi] == owner)
-		ioapic_unmask(gsi);
+	if (pin_owner[gsi - base_gsi] == owner) {
+		pin_held[gsi - base_gsi] &= (uint8_t)~PIN_HELD_OWNER;
+		/* #857: a deferral still holds it -- the replay opens it */
+		if (!(pin_held[gsi - base_gsi] & PIN_HELD_DEFERRAL))
+			ioapic_unmask(gsi);
+	}
 	claim_leave(f);
+}
+
+int ioapic_defer_mask_owned(uint32_t gsi, unsigned owner)
+{
+	uint64_t f;
+	int masked = 0;
+
+	if (!ioapic_owns(gsi))
+		return 0;
+	f = claim_enter();
+	if (pin_owner[gsi - base_gsi] == owner) {
+		pin_held[gsi - base_gsi] |= PIN_HELD_DEFERRAL;
+		ioapic_mask(gsi);
+		masked = 1;
+	}
+	claim_leave(f);
+	return masked;
+}
+
+int ioapic_replay_unmask_owned(uint32_t gsi, unsigned owner)
+{
+	uint64_t f;
+	int opened = 0;
+
+	if (!ioapic_owns(gsi))
+		return 0;
+	f = claim_enter();
+	if (pin_owner[gsi - base_gsi] == owner
+	    && (pin_held[gsi - base_gsi] & PIN_HELD_DEFERRAL)) {
+		pin_held[gsi - base_gsi] &= (uint8_t)~PIN_HELD_DEFERRAL;
+		if (!(pin_held[gsi - base_gsi] & PIN_HELD_OWNER)) {
+			ioapic_unmask(gsi);
+			opened = 1;
+		}
+	}
+	claim_leave(f);
+	return opened;
 }
 
 /*
@@ -463,6 +525,7 @@ void ioapic_release(uint32_t gsi, unsigned owner)
 	if (pin_owner[gsi - base_gsi] == owner) {
 		ioapic_mask(gsi);
 		pin_owner[gsi - base_gsi] = IOAPIC_OWNER_NONE;
+		pin_held[gsi - base_gsi] = 0;	/* #857 */
 	}
 	claim_leave(f);
 }

@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #857
+Takes out: the mask on a deferred level line's pin -- urmach_device_md_irq_deferred() counts the deferral and masks nothing, so the line is acknowledged with its pin open as before #857: the broadcast EOI clears Remote IRR and the card, its level still up, is delivered again at once.  ioapic_level_selftest's arms hold the level at SPLHI for 2 ms and count thousands of deferrals where they must count one
+Run: --entry 0 600 -smp 1
+Expect: held back at SPLHI.* -- WRONG: acknowledged with its pin open
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/device_machdep.c b/uros/src/mach_kernel/x86_64/cpu/device_machdep.c
+index 8ba92dfdf..7ea58e56f 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/device_machdep.c
++++ b/uros/src/mach_kernel/x86_64/cpu/device_machdep.c
+@@ -447,9 +447,6 @@ urmach_device_md_irq_deferred(unsigned int vector)
+ 		return;		/* a message-signalled slot: no pin */
+ 	(void)atomic_add32(&irq_deferrals[irq], 1u);
+ 
+-	if (device_md_irq_is_level(irq))
+-		(void)ioapic_defer_mask_owned(acpi_irq_to_gsi((uint8_t)irq),
+-					      IOAPIC_OWNER_LINE(irq));
+ }
+ 
+ uint32_t

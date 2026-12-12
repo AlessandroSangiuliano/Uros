@@ -1,0 +1,21 @@
+Kind: ablation
+Issue: #857
+Takes out: the replay's giving back of the pin -- device_md_irq_trampoline() leaves a deferred level line's pin masked after the handler, so the line is silent from its first deferral until something else opens it, and an owner's unmask, which leaves a pin a deferral holds to the replay, never does.  ioapic_level_selftest's first held-back arm rings the card again at level zero, and nothing arrives
+Run: --entry 0 600 -smp 1
+Expect: held back at SPLHI for [0-9]+ us: .*rung again it did not arrive -- WRONG
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/device_machdep.c b/uros/src/mach_kernel/x86_64/cpu/device_machdep.c
+index 8ba92dfdf..d8d296ee9 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/device_machdep.c
++++ b/uros/src/mach_kernel/x86_64/cpu/device_machdep.c
+@@ -535,10 +535,6 @@ device_md_irq_trampoline(struct trap_frame *frame)
+ 		 * masked if the handler masked it for its own flow control,
+ 		 * which ioapic.c knows apart from the deferral's mask.
+ 		 */
+-		if (trap_in_replay())
+-			(void)ioapic_replay_unmask_owned(
+-			    acpi_irq_to_gsi((uint8_t)irq),
+-			    IOAPIC_OWNER_LINE(irq));
+ 	}
+ }
+ 
