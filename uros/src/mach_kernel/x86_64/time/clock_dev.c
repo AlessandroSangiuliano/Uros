@@ -215,17 +215,19 @@ wall_getattr(
 		 * magnitude to every caller that asks before deciding whether
 		 * this clock can measure what it wants.
 		 *
-		 * #318: a nanosecond, now that the clock is the timebase's line
-		 * through the TSC: its counts are turned into nanoseconds by a
-		 * 32.32 fraction, and two readings a nanosecond apart differ.
+		 * #318: one count of the timebase's source, in nanoseconds
+		 * rounded up, now that the clock is the timebase's line through
+		 * it: a nanosecond on a TSC of a gigahertz and more, whose counts
+		 * a 32.32 fraction turns into nanoseconds; 10 ns on qemu's
+		 * 100 MHz HPET and 70 on a 14.318 MHz one; the tick on the tick.
 		 * (The interpolation before it divided by counts per microsecond,
 		 * and said a microsecond.)
 		 *
-		 * ⚠️ The tick where the timebase is not on the TSC -- before it
-		 * starts, with no rate, or after the watchdog took the TSC away --
-		 * because then the tick really is the resolution.
+		 * ⚠️ The tick before the timebase starts, because then the clock
+		 * is `time' and the tick really is the resolution.
 		 */
-		*attr = timebase_on_tsc() ? 1 : (int) (tick * NSEC_PER_USEC);
+		*attr = timebase_ready() ? (int) timebase_resolution_ns()
+					 : (int) (tick * NSEC_PER_USEC);
 		break;
 
 	default:

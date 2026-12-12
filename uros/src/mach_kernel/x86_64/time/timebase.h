@@ -18,9 +18,18 @@ uint64_t	timebase_real_ns(void);		/* the time of day; 0 before */
 void		timebase_both_ns(uint64_t *mono, uint64_t *real);
 void		timebase_start(uint64_t rate);	/* the boot's calibration */
 void		timebase_rate(uint64_t rate);	/* the refinement */
-void		timebase_withdraw_tsc(void);	/* the watchdog's verdict */
+void		timebase_withdraw_tsc(void);	/* tsc_agree's or the watchdog's */
+void		timebase_withdraw_hpet(void);	/* the watchdog named the HPET */
 void		timebase_set_real(uint64_t real_ns);
 void		timebase_slew(int64_t delta_ns);
 const char	*timebase_source_name(void);
+uint64_t	timebase_hz(void);		/* the source's counts a second */
+unsigned	timebase_width(void);		/* its count's bits, 64 or 32 */
+uint64_t	timebase_resolution_ns(void);	/* one count, rounded up */
+const char	*timebase_why(void);		/* why the source is that one */
+const char	*timebase_asked(void);		/* timebase= not done, or "" */
+const char	*timebase_wrong(void);		/* null, or the rule's source */
+int		timebase_wrap_in(uint64_t ns);	/* clock_walk: a 32-bit wrap */
+uint64_t	timebase_count(void);		/* clock_walk: the count now */
 
 #endif	/* _X86_64_TIME_TIMEBASE_H_ */
