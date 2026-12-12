@@ -1,0 +1,26 @@
+Kind: ablation
+Issue: #318
+Over: 318-widen-pair-retaken-each-tick.patch
+Takes out: the refusal of a count behind the base -- it is taken unsigned, as the interpolation before the timebase took it, and a processor's count a little behind the base wraps into a reading centuries ahead, where the floor then holds every reading after it
+Run: --entry 0 300 -smp 4
+Expect: clock_walk: [A-Z_]+ read [0-9]+ times .* WRONG -- [0-9]+ step\(s\) back, the largest [0-9]+ ns; [1-9][0-9]* leap\(s\) past a second
+
+diff --git a/uros/src/mach_kernel/x86_64/time/timebase.c b/uros/src/mach_kernel/x86_64/time/timebase.c
+index 13bd5b4d5..93a7f7e01 100644
+--- a/uros/src/mach_kernel/x86_64/time/timebase.c
++++ b/uros/src/mach_kernel/x86_64/time/timebase.c
+@@ -90,12 +90,10 @@ tb_count(unsigned source)
+ static uint64_t
+ tb_at(const struct tb_pair *p, uint64_t count)
+ {
+-	int64_t	d = (int64_t) (count - p->base_count);
++	uint64_t	d = count - p->base_count;
+ 
+-	if (d <= 0)
+-		return p->base_ns;
+ 	return p->base_ns +
+-	    (uint64_t) (((unsigned __int128) (uint64_t) d * p->mult) >> 32);
++	    (uint64_t) (((unsigned __int128) d * p->mult) >> 32);
+ }
+ 
+ static void
