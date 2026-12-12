@@ -2,22 +2,25 @@
  * Copyright (c) 2026 Alessandro Sangiuliano (Slex) <alex22_7@hotmail.com>
  * SPDX-License-Identifier: MIT
  *
- * -y: the priority-depression timer holds a reference on its thread (#787,
- * section 11).
+ * -y: the priority-depression timer and the thread it ends (#787 section 11,
+ * #1025).
  *
- * set_timeout() took a reference on the thread only for the wait timer, so
- * thread_depress_timeout() could run against a thread a termination had freed
- * as its depression ran out.  The fix makes the depression timer take one too,
- * released on a cancel and when it fires.
+ * #787 made the depression timer hold a reference on its thread, so that
+ * thread_depress_timeout() could not run against a thread a termination had
+ * freed as its depression ran out.  #1025 made both of a thread's timers
+ * callouts that hold none: thread_deallocate() drains them before the thread
+ * is freed, which keeps the same promise.
  *
  * A worker parks on an event of the test's.  This thread, from outside, arms
- * the worker's depression with a long timeout and reads its reference count:
- * one more than before arming.  It aborts the depression: back to what it was.
- * Then it arms a short depression and lets it fire: back again, once
- * thread_depress_timeout() has run.  A count that does not rise on arming is
- * the defect -- the timer held no reference, and the thread was the
- * termination's to free.  One processor is enough: the worker is parked and
- * only this thread touches it.
+ * its depression with a long timeout: the callout is pending, and the
+ * worker's reference count is as it was.  An abort: not pending, the count
+ * the same.  A short depression, let fire: it ends, the worker's priority
+ * given back, the count the same.  Then a long one again, and the worker ends
+ * with it pending: once only the test's reference is left, the test gives it
+ * back and the thread is freed here, and threads_freed_with_a_callout must not
+ * have moved -- the drain stopped the callout before the free.  A count that
+ * moved is a thread freed with its timer still on a queue, which would run
+ * against freed memory or chain another thread's into the queue.
  */
 
 #include <kern/ipc_sched.h>		/* thread_go */
@@ -101,6 +104,8 @@ depress_ref_test(void)
 {
 	thread_t	w;
 	long		c0, c1, c2, c3;
+	int		p1, p2, p4, ended;
+	unsigned long	f0, f1;
 	natural_t	t0;
 	const char	*wrong = NULL;
 
@@ -129,50 +134,81 @@ depress_ref_test(void)
 	thread_reference(w);		/* the test's own, dropped at the end */
 
 	printf("depress_ref_test: starting: a parked worker's depression is "
-	       "armed, aborted, and armed again to fire, and its reference "
-	       "count is read at each step (#787)\n");
+	       "armed, aborted, armed to fire, and armed to be pending as the "
+	       "worker ends and is freed (#787, #1025)\n");
 
 	c0 = depress_ref_count(w);
 
-	/* Arm: a reference is taken while the timer is set. */
+	/* Arm: pending, and no reference taken (#1025). */
 	thread_depress_priority(w, DEPRESS_REF_LONG);
+	p1 = callout_pending(&w->depress_timer) != 0;
 	c1 = depress_ref_count(w);
 
-	/* Abort: the reference is given back. */
+	/* Abort: no longer pending. */
 	(void) thread_depress_abort(w->top_act);
+	p2 = callout_pending(&w->depress_timer) != 0;
 	c2 = depress_ref_count(w);
 
-	/* Arm short and let it fire: thread_depress_timeout() releases it. */
+	/* Arm short and let it fire: the priority comes back. */
 	(void) depress_ref_blocked(w);
 	thread_depress_priority(w, DEPRESS_REF_SHORT);
 	t0 = timeout_ticks;
-	while (depress_ref_count(w) != c0 &&
+	while ((callout_pending(&w->depress_timer) ||
+		callout_running(&w->depress_timer) ||
+		w->depress_priority != -1) &&
 	       timeout_ticks - t0 < DEPRESS_REF_WAIT)
 		mutex_pause();
+	ended = !callout_pending(&w->depress_timer) &&
+		w->depress_priority == -1;
 	c3 = depress_ref_count(w);
 
-	if (c1 != c0 + 1)
-		wrong = "arming the depression took no reference";
-	else if (c2 != c0)
-		wrong = "aborting the depression did not give the reference back";
-	else if (c3 != c0)
-		wrong = "the depression's firing did not give the reference back";
-
-	/* Let the worker terminate, then drop the test's reference. */
+	/* Arm long a last time, and let the worker end with it pending. */
+	(void) depress_ref_blocked(w);
+	thread_depress_priority(w, DEPRESS_REF_LONG);
+	p4 = callout_pending(&w->depress_timer) != 0;
 	depress_ref_stop = 1;
 	thread_wakeup((event_t) &depress_ref_event);
 	t0 = timeout_ticks;
-	while (!depress_ref_gone && timeout_ticks - t0 < DEPRESS_REF_WAIT)
+	while ((!depress_ref_gone || depress_ref_count(w) != 1) &&
+	       timeout_ticks - t0 < DEPRESS_REF_WAIT)
 		mutex_pause();
-	thread_deallocate(w);
+	if (depress_ref_count(w) != 1) {
+		thread_deallocate(w);
+		printf("depress_ref_test: NOT ASKED — the ended worker held "
+		       "more than the test's reference after two seconds, so "
+		       "its free was not this thread's to watch (#1025)\n");
+		return;
+	}
+	f0 = threads_freed_with_a_callout;
+	thread_deallocate(w);		/* the last: freed here */
+	f1 = threads_freed_with_a_callout;
+
+	if (!p1)
+		wrong = "the armed depression was not on a callout queue";
+	else if (c1 != c0)
+		wrong = "arming the depression changed the reference count";
+	else if (p2 || c2 != c0)
+		wrong = "the aborted depression was left pending, or the count "
+			"changed";
+	else if (!ended)
+		wrong = "a 20 ms depression did not end in two seconds";
+	else if (c3 != c0)
+		wrong = "the depression's end changed the reference count";
+	else if (!p4)
+		wrong = "the last depression was not pending as the worker ended";
+	else if (f1 != f0)
+		wrong = "the worker was freed with its depression's callout "
+			"still pending or running";
 
 	if (wrong != NULL)
 		printf("depress_ref_test: WRONG — %s: the count was %ld before, "
-		       "%ld armed, %ld aborted, %ld after firing, where the "
-		       "test holds one (#787)\n", wrong, c0, c1, c2, c3);
+		       "%ld armed, %ld aborted, %ld after the end, freed with "
+		       "a callout %lu time(s) (#1025)\n",
+		       wrong, c0, c1, c2, c3, f1 - f0);
 	else
-		printf("depress_ref_test: PASS — the depression timer took a "
-		       "reference on arming (%ld to %ld) and gave it back on "
-		       "abort and on firing (back to %ld), the test's one "
-		       "reference throughout (#787)\n", c0, c1, c0);
+		printf("depress_ref_test: PASS — the depression was pending "
+		       "armed and not aborted, ended in time, the count %ld "
+		       "throughout, and the worker ended with one pending was "
+		       "freed with none: the drain stopped it first (#1025)\n",
+		       c0);
 }

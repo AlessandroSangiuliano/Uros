@@ -129,6 +129,12 @@ int	_callout_stop_safe(struct callout *c, int flags);
 #define	callout_stop(c)		_callout_stop_safe((c), 0)
 #define	callout_drain(c)	_callout_stop_safe((c), CS_DRAIN)
 
+/*
+ * Whether its function is running now, in a clock's interrupt or a softclock
+ * thread.  Not FreeBSD's: for a check that what a drain promised holds.
+ */
+int	callout_running(struct callout *c);
+
 /* The deadline and the precision callout_reset_on() would take. */
 void	callout_when(uint64_t when, uint64_t precision, int flags,
 		     uint64_t *when_res, uint64_t *prec_res);

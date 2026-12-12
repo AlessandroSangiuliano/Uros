@@ -775,6 +775,9 @@ extern thread_t		kernel_thread(
 /* Reaps threads waiting to be destroyed */
 extern void		reaper_thread(void);
 
+/* #1025: threads freed with a timer of theirs pending or running, 0 */
+extern unsigned long	threads_freed_with_a_callout;
+
 #if	MACH_HOST
 /* Preclude thread processor set assignement */
 extern void		thread_freeze(

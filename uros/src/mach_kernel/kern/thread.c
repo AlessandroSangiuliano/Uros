@@ -551,6 +551,9 @@ thread_act_t	active_kloaded[NCPUS];	/*  + act if kernel loaded	*/
 struct zone *thread_shuttle_zone;
 
 queue_head_t		reaper_queue;
+
+/* #1025: threads freed with a timer of theirs still pending or running. */
+unsigned long		threads_freed_with_a_callout;
 decl_simple_lock_data(,reaper_lock)
 
 extern int		tick;
@@ -1769,6 +1772,15 @@ thread_deallocate(
 	 */
 	(void) callout_drain(&thread->timer);
 	(void) callout_drain(&thread->depress_timer);
+
+	/*
+	 * And nothing of either is left, which is what the drains promise:
+	 * counted where it is broken, for depress_ref_test (#1025).
+	 */
+	if (callout_pending(&thread->timer) || callout_running(&thread->timer) ||
+	    callout_pending(&thread->depress_timer) ||
+	    callout_running(&thread->depress_timer))
+		threads_freed_with_a_callout++;
 
 #if	MACH_HOST
 	thread_freeze(thread);

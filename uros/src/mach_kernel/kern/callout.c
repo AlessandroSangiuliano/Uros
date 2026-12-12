@@ -908,6 +908,21 @@ _callout_stop_safe(struct callout *c, int flags)
 	return (cancelled);
 }
 
+int
+callout_running(struct callout *c)
+{
+	struct callout_cpu *cc;
+	int running;
+	spl_t s;
+
+	s = splsched();
+	cc = callout_lock(c);
+	running = cc_exec_curr(cc, 0) == c || cc_exec_curr(cc, 1) == c;
+	CC_UNLOCK(cc);
+	splx(s);
+	return (running);
+}
+
 void
 callout_init(struct callout *c)
 {
