@@ -3,13 +3,14 @@ Issue: #318
 Over: 318-widen-pair-retaken-each-tick.patch
 Takes out: the sequence the pair is read under -- a reader takes base_ns and base_count as they are, and one that meets the writer between the two pairs a new base with the old count, and runs a tick ahead of its own counter
 Run: --entry 0 300 -smp 4
-Expect: clock_walk: [A-Z_]+ read [0-9]+ times .* WRONG -- .*[1-9][0-9]* run\(s\) past the counter
+Expect: clock_walk: [A-Z_]+ against each reader.s own counter: WRONG -- [1-9][0-9]* run\(s\) past the counter
+Note: 12/12, the Expect follows clock_walk's line for the readers' counters, which is a line of its own since the walk also counts falls behind the counter
 
 diff --git a/uros/src/mach_kernel/x86_64/time/timebase.c b/uros/src/mach_kernel/x86_64/time/timebase.c
-index 13bd5b4d5..525da30ce 100644
+index f4db78e30..814808ad1 100644
 --- a/uros/src/mach_kernel/x86_64/time/timebase.c
 +++ b/uros/src/mach_kernel/x86_64/time/timebase.c
-@@ -101,15 +101,7 @@ tb_at(const struct tb_pair *p, uint64_t count)
+@@ -198,15 +198,7 @@ tb_at(const struct tb_pair *p, uint64_t count)
  static void
  tb_read(struct tb_pair *p)
  {

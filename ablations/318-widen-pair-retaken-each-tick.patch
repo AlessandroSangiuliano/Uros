@@ -1,15 +1,16 @@
 Kind: widen
 Issue: #318
-Holds open: the three windows the timebase closes -- the pair taken again at every tick, its writer held 30 us between base_ns and base_count, and every processor but the master reading its counter 100 us behind -- so that a reader on another processor meets a base newer than its own count after every tick, can meet the pair half written, and reads below what the master has given
+Holds open: the three windows the timebase closes -- the pair taken again at every tick, its writer held 30 us between base_ns and base_count, and every processor but the master reading its count 100 us behind -- so that a reader on another processor meets a base newer than its own count after every tick, can meet the pair half written, and reads below what the master has given
 Run: --entry 0 300 -smp 4
 Premise: timebase: \[widen\] the pair taken again at every tick, held 30 us between its halves
+Note: made again on 12/12 for the timebase that chooses its source: the count held behind is whichever the timebase reads, the TSC under KVM where KVM declares it stable and the HPET's counter under TCG, so that the ablations over it are asked under both accelerators; the first version held the TSC alone
 
 diff --git a/uros/src/mach_kernel/x86_64/time/timebase.c b/uros/src/mach_kernel/x86_64/time/timebase.c
-index 13bd5b4d5..43b53e35d 100644
+index f4db78e30..23ede3c6f 100644
 --- a/uros/src/mach_kernel/x86_64/time/timebase.c
 +++ b/uros/src/mach_kernel/x86_64/time/timebase.c
-@@ -45,6 +45,8 @@
- #include <time/clock_event.h>		/* clock_event_ticks */
+@@ -73,6 +73,8 @@
+ #include <time/rulers.h>		/* whether the rulers trust the HPET */
  #include <time/tsc.h>
  #include <time/timebase.h>
 +#include <kern/cpu_data.h>		/* 318-widen: disable_preemption */
@@ -17,66 +18,79 @@ index 13bd5b4d5..43b53e35d 100644
  #include <machine_timebase.h>		/* the hooks kern/posixtime.c calls */
  
  #define	NS_PER_SEC	1000000000ULL
-@@ -64,6 +66,7 @@ static volatile uint32_t tb_seq;	/* odd while a writer writes */
- static hw_lock_data_t	tb_wlock;	/* one writer at a time */
- static int		tb_wlock_ready;
- static int64_t		tb_wall_early;	/* a time of day set before the start */
-+static uint64_t		tb_widen_skew;	/* 318-widen: 100 us of counts */
- static int		tb_wall_early_set;
- 
+@@ -136,17 +138,33 @@ tb_source_hz(unsigned source)
  static uint64_t
-@@ -75,8 +78,19 @@ tb_mult(uint64_t rate)
- static uint64_t
- tb_count(unsigned source)
+ tb_count(const struct tb_pair *p)
  {
--	if (source == TB_TSC)
--		return rdtsc_ordered();
-+	if (source == TB_TSC) {
-+		uint64_t	c = rdtsc_ordered();
++	uint64_t	c;
 +
-+		/*
-+		 * 318-widen: every processor but the master reads its counter
-+		 * 100 us behind, as one a little behind the others would.
-+		 */
-+		disable_preemption();
-+		if (cpu_number() != master_cpu)
-+			c -= tb_widen_skew;
-+		enable_preemption();
-+		return c;
-+	}
- 	if (source == TB_TICK)
+ 	switch (p->source) {
+ 	case TB_TSC:
+-		return rdtsc_ordered();
++		c = rdtsc_ordered();
++		break;
+ 	case TB_HPET:
+ 		if (p->width == 32)
+ 			return (uint32_t) (hpet_read32() + p->count_off);
+-		return hpet_read();
++		c = hpet_read();
++		break;
+ 	case TB_TICK:
  		return (uint64_t) clock_event_ticks((unsigned) master_cpu);
- 	return 0;
-@@ -196,6 +210,10 @@ timebase_start(uint64_t rate)
- 	tb.wall_off = tb_wall_early_set ? tb_wall_early : 0;
- 	tb.source = TB_TSC;
- 	tb_write_end();
-+	tb_widen_skew = rate / 10000;		/* 318-widen */
-+	printf("timebase: [widen] the pair taken again at every tick, held 30 us "
-+	       "between its halves, and every processor but the master reading "
-+	       "its counter 100 us behind (#318)\n");
++	default:
++		return 0;
+ 	}
+-	return 0;
++	/*
++	 * 318-widen: every processor but the master reads its count 100 us
++	 * behind, as one a little behind the others would -- the TSC's or the
++	 * HPET's, whichever the timebase reads; with preemption off, so that
++	 * the number is that of the processor whose count is read.
++	 */
++	disable_preemption();
++	if (cpu_number() != master_cpu)
++		c -= tb_source_hz(p->source) / 10000;
++	enable_preemption();
++	return c;
  }
  
- /* A new rate for the TSC: the line goes on from where the old one is now. */
-@@ -209,6 +227,13 @@ timebase_rate(uint64_t rate)
- 	tb_write_begin();
- 	now = rdtsc_ordered();
- 	tb.base_ns = tb_at(&tb, now);
-+	{
-+		/* 318-widen: 30 us between the pair's two halves */
-+		uint64_t t0 = rdtsc_ordered();
+ /*
+@@ -512,6 +530,30 @@ timebase_start(uint64_t rate)
+ 	tb_tsc_rate = rate;
+ 	tb_choose(&source, &width);
+ 	tb_switch(source, width);
++	printf("timebase: [widen] the pair taken again at every tick, held 30 us "
++	       "between its halves, and every processor but the master reading "
++	       "its count 100 us behind (#318)\n");
++}
 +
-+		while (rdtsc_ordered() - t0 < rate / 33333)
-+			__asm__ __volatile__("pause");
-+	}
- 	tb.base_count = now;
- 	tb.mult = tb_mult(rate);
- 	tb_write_end();
-@@ -277,6 +302,7 @@ machine_timebase_tick(volatile time_value_t *t, integer_t *timedelta,
++/*
++ * 318-widen: the pair taken again, with 30 us between its two halves -- the
++ * time on the line, and then the count it is at.
++ */
++static void
++tb_widen_retake(void)
++{
++	uint64_t	count, ns, frac, t0, hold = tsc_hz() / 33333;
++
++	tb_write_begin();
++	count = tb_count(&tb);
++	tb_at_fp(&tb, count, &ns, &frac);
++	tb.base_ns = ns;
++	tb.base_frac = frac;
++	t0 = rdtsc_ordered();
++	while (rdtsc_ordered() - t0 < hold)
++		__asm__ __volatile__("pause");
++	tb.base_count = count;
++	tb_write_end();
+ }
  
+ /* A new rate for the TSC: its line goes on from where it is now. */
+@@ -654,6 +696,7 @@ machine_timebase_tick(volatile time_value_t *t, integer_t *timedelta,
  	if (!timebase_ready())
  		return 0;
-+	timebase_rate(tsc_hz());	/* 318-widen: the pair again, every tick */
+ 	tb_keep();
++	tb_widen_retake();	/* 318-widen: the pair again, every tick */
  	/* adjtime()'s slew, a tickdelta a tick, as utime_tick() made it */
  	if (*timedelta < 0) {
  		timebase_slew(-(int64_t) tickdelta * 1000);

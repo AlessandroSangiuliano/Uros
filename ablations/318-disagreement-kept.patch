@@ -3,17 +3,19 @@ Issue: #318
 Over: 318-widen-counter-behind.patch
 Takes out: the timebase leaving the TSC where a processor's counter does not agree with the master's -- the disagreement is found and said, and the time goes on being read from a counter behind on some processor
 Run: --entry 0 300 -smp 4
+Accel: kvm
+Note: under KVM alone, on a host whose KVM declares the TSC stable: there the timebase is on the TSC, and keeping it is the defect.  Under TCG the timebase reads the HPET's counter, since nothing declares the TSC, and a TSC kept where it is not read changes nothing a boot can see; nor under KVM on pavillion, whose KVM declares nothing (12/12)
 Expect: tsc_agree: [0-9]+ of [0-9]+ processor\(s\) read a counter behind the master's.* -- WRONG, the timebase is still on the TSC
 
 diff --git a/uros/src/mach_kernel/x86_64/time/tsc_agree.c b/uros/src/mach_kernel/x86_64/time/tsc_agree.c
-index 23479bbfc..7340acd5a 100644
+index ad7617c43..1a07812fb 100644
 --- a/uros/src/mach_kernel/x86_64/time/tsc_agree.c
 +++ b/uros/src/mach_kernel/x86_64/time/tsc_agree.c
-@@ -165,7 +165,6 @@ tsc_agree_check(void)
- 		       asked + 1);
- 		return;
- 	}
+@@ -179,7 +179,6 @@ tsc_agree_check(void)
+ 	 * the rule's, which timebase_wrong() states apart from the code that
+ 	 * chooses.
+ 	 */
 -	timebase_withdraw_tsc();
+ 	wrong = timebase_on_tsc() ? (const char *) 0 : timebase_wrong();
  	printf("tsc_agree: %d of %d processor(s) read a counter behind the "
- 	       "master's, the most cpu %d by %llu counts: the timebase leaves "
- 	       "the TSC for %s%s (#318)\n", behind, asked, worst_cpu,
+ 	       "master's, the most cpu %d by %llu counts: %s%s%s%s (#318)\n",

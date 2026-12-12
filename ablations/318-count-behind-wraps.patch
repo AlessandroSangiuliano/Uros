@@ -6,21 +6,24 @@ Run: --entry 0 300 -smp 4
 Expect: clock_walk: [A-Z_]+ read [0-9]+ times .* WRONG -- [0-9]+ step\(s\) back, the largest [0-9]+ ns; [1-9][0-9]* leap\(s\) past a second
 
 diff --git a/uros/src/mach_kernel/x86_64/time/timebase.c b/uros/src/mach_kernel/x86_64/time/timebase.c
-index 13bd5b4d5..93a7f7e01 100644
+index f4db78e30..de538198f 100644
 --- a/uros/src/mach_kernel/x86_64/time/timebase.c
 +++ b/uros/src/mach_kernel/x86_64/time/timebase.c
-@@ -90,12 +90,10 @@ tb_count(unsigned source)
- static uint64_t
- tb_at(const struct tb_pair *p, uint64_t count)
- {
--	int64_t	d = (int64_t) (count - p->base_count);
-+	uint64_t	d = count - p->base_count;
- 
--	if (d <= 0)
--		return p->base_ns;
- 	return p->base_ns +
--	    (uint64_t) (((unsigned __int128) (uint64_t) d * p->mult) >> 32);
-+	    (uint64_t) (((unsigned __int128) d * p->mult) >> 32);
- }
- 
+@@ -173,15 +173,10 @@ tb_delta(const struct tb_pair *p, uint64_t count)
  static void
+ tb_at_fp(const struct tb_pair *p, uint64_t count, uint64_t *ns, uint64_t *frac)
+ {
+-	int64_t			d = tb_delta(p, count);
++	uint64_t		d = count - p->base_count;
+ 	unsigned __int128	f;
+ 
+-	if (d <= 0) {
+-		*ns = p->base_ns;
+-		*frac = p->base_frac;
+-		return;
+-	}
+-	f = (unsigned __int128) (uint64_t) d * p->mult + p->base_frac;
++	f = (unsigned __int128) d * p->mult + p->base_frac;
+ 	*ns = p->base_ns + (uint64_t) (f >> 32);
+ 	*frac = (uint64_t) (uint32_t) f;
+ }
