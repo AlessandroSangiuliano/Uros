@@ -386,6 +386,8 @@ ENTRIES="
 76 fb
 76 fb - 1
 77 gpubench
+78 time
+78 time - 1
 68 chora --testdev_--iommu_intel_--edu
 68 chora --testdev_--iommu_intel_--edu 1
 70 chora --testdev_--edu_--iommu_intel
@@ -973,6 +975,14 @@ judge() {	# entry verdict log-of-the-harness full-log accelerator -smp
 	fleet) harness_ended "$h" &&
 		grep -aqE "gpu_server: display: [a-z0-9_]+@[0-9a-f]{2}:[0-9a-f]{2}\\.[0-7]'s session, [0-9]+x[0-9]+x32" "$f" &&
 		NOTE='gpu_server: its session on the display' ;;
+	# #1024: entry 78's time.conf -- time_test's waits, nanosleep() and
+	# mach_msg()'s receive timeout, timed at the kernel's TSC rate, alone in
+	# their boot.  The kernel's lines of the same time, its idle window and
+	# one arm of its timer, are run-x86_64.sh's to ask of a development
+	# kernel, in this boot as in every other.
+	time) harness_ended "$h" &&
+		grep -aq 'time_test: 6 of 6 arms passed' "$f" &&
+		NOTE='time_test: 6 of 6 arms passed' ;;
 	fb) harness_ended "$h" &&
 		grep -aq 'fb_test: 8 of 8 arms passed' "$f" &&
 		grep -aq 'console: the framebuffer is handed to task' "$f" &&
