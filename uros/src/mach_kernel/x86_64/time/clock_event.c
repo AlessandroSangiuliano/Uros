@@ -78,10 +78,12 @@ extern void			urmach_monotonic_tick(void);
  * Why not slower.  10 ms is already a coarse quantum; below that the tick
  * stops being able to express the scheduler's own accounting.
  *
- * ⚠️ And the number matters less than it looks, because the tick is a
- * FALLBACK here, not the heartbeat: an idle processor arms for the next real
- * deadline instead of for the next tick.  The rate is what a busy processor
- * gets, not what an idle one costs.
+ * ⚠️ And today the rate is what an idle processor costs as well: every arm is
+ * one tick, busy or idle.  #1024 measured it on omen's and OMEGA's metal: a
+ * processor with nothing to run for ten seconds was woken a hundred times a
+ * second, every time by its own tick.  An idle processor that arms for its
+ * next deadline instead, which would make the tick a fallback and not the
+ * heartbeat, is #1026's (#318 found this comment saying it already did).
  */
 #define	CLOCK_EVENT_HZ		100u
 #define	NS_PER_SEC		1000000000ULL

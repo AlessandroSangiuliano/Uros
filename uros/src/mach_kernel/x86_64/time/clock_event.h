@@ -56,9 +56,12 @@
  * whole handler including the APIC EOI costs 15022 -- so an MMIO to the APIC
  * dominates everything else under KVM.  One-shot pays one more of those per
  * event than periodic does.  It is still right, because the win is not cycles
- * per tick: it is the ticks that never happen.  An idle processor under
+ * per tick: it is the ticks that will not happen.  An idle processor under
  * periodic wakes a hundred times a second to learn there is nothing to do,
  * which is exactly what the #357 idle HLT went to the trouble of avoiding.
+ * ⚠️ Not yet: every arm is still one tick, and #1024 measured an idle
+ * processor woken a hundred times a second by it on omen's and OMEGA's
+ * metal.  Arming an idle processor for its next deadline is #1026's.
  */
 
 #ifndef	_X86_64_TIME_CLOCK_EVENT_H_
