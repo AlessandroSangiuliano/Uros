@@ -16,7 +16,11 @@
 #define HV_LEAF_TIMING		0x40000010U
 #define KVM_LEAF_FEATURES	0x40000001U
 #define KVM_FEATURE_CLOCKSOURCE2	(1U << 3)
+#define KVM_FEATURE_CLOCKSOURCE_STABLE_BIT	(1U << 24)
 #define MSR_KVM_SYSTEM_TIME_NEW	0x4b564d01U
+#define PVCLOCK_TSC_STABLE_BIT	(1U << 0)	/* in the page's flags */
+
+static int	hv_tsc_stable;	/* #318: as freq_hypervisor_read() last found it */
 
 void freq_cpuid_read(struct freq_cpuid *out)
 {
@@ -152,6 +156,7 @@ void freq_hypervisor_read(struct freq_hypervisor *out)
 	unsigned i;
 
 	*out = (struct freq_hypervisor){ 0 };
+	hv_tsc_stable = 0;
 
 	if (!cpu_under_hypervisor())
 		return;
@@ -183,6 +188,20 @@ void freq_hypervisor_read(struct freq_hypervisor *out)
 	out->kvm_features = a;
 	if (out->kvm_features & KVM_FEATURE_CLOCKSOURCE2)
 		kvmclock_read(out);
+
+	/*
+	 * #318: the flag is read only where the feature says it is meant
+	 * (Documentation/virt/kvm/x86/cpuid.rst), and only from a page the
+	 * host wrote.
+	 */
+	hv_tsc_stable = (out->kvm_features & KVM_FEATURE_CLOCKSOURCE_STABLE_BIT)
+			!= 0 && out->kvmclock_version != 0
+			&& (out->kvmclock_flags & PVCLOCK_TSC_STABLE_BIT) != 0;
+}
+
+int freq_hypervisor_tsc_stable(void)
+{
+	return hv_tsc_stable;
 }
 
 void freq_exact_read(struct freq_exact *out)

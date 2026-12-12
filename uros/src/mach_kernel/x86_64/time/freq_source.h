@@ -86,6 +86,17 @@ struct freq_hypervisor {
 void freq_hypervisor_read(struct freq_hypervisor *out);
 
 /*
+ * #318: whether a hypervisor declares the TSC stable -- KVM's
+ * CLOCKSOURCE_STABLE_BIT among its features, and PVCLOCK_TSC_STABLE_BIT in the
+ * flags of its clock's page.  KVM sets the flag only while the host keeps one
+ * master clock read from a TSC it trusts: on a host whose own kernel marked
+ * its TSC unstable it is clear (pavillion, whose Linux reads the HPET: flags 0
+ * in every KVM boot there, 1 on victus).  As freq_hypervisor_read() last found
+ * it, which the calibration asks; 0 where no hypervisor says so.
+ */
+int freq_hypervisor_tsc_stable(void);
+
+/*
  * CPUID.1:ECX[31] alone (#594): whether the rulers are hardware, or copies of
  * a host's clock that the host's NTP steers.  time/exact.c and the watchdog
  * judge the two cases differently.
