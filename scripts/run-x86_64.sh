@@ -787,6 +787,16 @@ must_report 'UrMach x86-64: PCID ' 'pcid_test: ' \
 must_report 'UrMach x86-64: global pages ' 'UrMach x86-64: \(a page narrowed after a split\|global pages are off, so a split\|no frame for the global split probe\|the probe.s frame has no entry\|no processor online besides the one that\|the direct map is already 4 KiB\|the probe.s page did not split\)' \
 	'The global split probe ends in its summary line or in one of the lines that say why it could not ask (#437).' \
 	'global split probe'
+# #318: the timebase's source is said as soon as the TSC is measured, in every
+# boot and by release kernels too, since it is what the time is read from; and
+# tsc_agree, once the processors are in the scheduler, says whether their
+# counters agree with the master's, or why it could not ask.
+must_report 'UrMach x86-64: timestamp counter measured' 'UrMach x86-64: timebase: on ' \
+	'The kernel measured its TSC and never said what its timebase reads the time from: it stopped between the two, or the line was lost (#318).' \
+	'the timebase'"'"'s source'
+must_report 'startup: [0-9]* processors in the scheduler' 'tsc_agree: \(the counters of [0-9]* processor\|[0-9]* of [0-9]* processor(s) read a counter behind\|NOT ASKED\)' \
+	'The kernel put its processors in the scheduler and never said whether their counters agree with the master'"'"'s: tsc_agree did not run, or did not end (#318).' \
+	tsc_agree
 # #977: the boot's plain-MSI test, on a board with QEMU's edu device (--edu).
 # Its one wait, for the device's message, is bounded and said either way; a
 # stop after its first line is a stop inside device_md_msi_register() or in
@@ -1115,6 +1125,11 @@ must_report 'startup: [0-9]* processors in the scheduler' 'time: one arm of the 
 must_report 'startup: [0-9]* processors in the scheduler' 'time: \(cpu 0, [0-9.]* s with nothing to run\|the idle window: NOT ASKED\)' \
 	'The kernel put its processors in the scheduler and never said what woke its first processor over a second with nothing to run: the window did not run, or did not end (#1024).' \
 	'the kernel'"'"'s idle window'
+# #318: and clock_walk, the clocks read from every processor one reading at a
+# time, says its last line for the monotonic clock, or why it could not ask.
+must_report 'startup: [0-9]* processors in the scheduler' 'clock_walk: \(URMACH_MONOTONIC_CLOCK against each reader.s own counter\|NOT ASKED\)' \
+	'The kernel put its processors in the scheduler and never said whether its clocks, read from every processor, held: clock_walk did not run, or did not end (#318).' \
+	clock_walk
 fi
 if [ "$FLAVOR" != release ]; then
 must_report 'bootstrap: loading [^0-9]' 'bootstrap: [0-9]* bootstrap_environment requests to itself' \
