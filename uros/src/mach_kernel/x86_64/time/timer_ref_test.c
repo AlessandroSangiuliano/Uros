@@ -26,6 +26,16 @@
  * timer's, never released, and the thread would never have been destroyed.
  * The rounds whose timer had fired and been handled before this thread had
  * the lock are the control: no window there, in either kernel.
+ *
+ * #1025: the wait timer is a callout now, run in the clock's interrupt of the
+ * processor whose queue holds it, and it holds no reference: thread_timeout()
+ * gives none back, and thread_deallocate() drains the timer before the thread
+ * is freed.  The window is the same one in its new shape -- the callout taken
+ * off its queue, no longer pending, and its thread_timeout() held on the
+ * sleeper's lock -- and the wakeup under the lock must leave it nothing to do:
+ * it finds the callout stopped, not active, and does not end the wait.  The
+ * one reference left at the end is now what says that the drain let the
+ * thread go, and that nothing of the timer's kept one.
  */
 
 #include <kern/cpu_number.h>
@@ -70,7 +80,7 @@ timer_ref_test_sleeper(void)
 	timer_ref_test_armed = 1;
 	thread_block((void (*)(void)) 0);
 
-	reset_timeout_check(&self->timer);	/* as a receiver does, back */
+	thread_timer_cancel(self);	/* as a receiver does, back */
 	timer_ref_test_results[i] = self->wait_result;
 	timer_ref_test_woke = 1;
 	thread_terminate_self();
@@ -118,7 +128,7 @@ timer_ref_test_wake(thread_t sleeper, const char **stopped)
 {
 	natural_t	t0;
 	boolean_t	met = FALSE;
-	int		set;
+	int		pending;
 	spl_t		s;
 
 	/* Blocked: waiting, and off its processor. */
@@ -131,14 +141,15 @@ timer_ref_test_wake(thread_t sleeper, const char **stopped)
 	s = splsched();
 	thread_lock(sleeper);
 	t0 = timeout_ticks;
-	while ((set = sleeper->timer.set) == TELT_SET &&
+	while ((pending = callout_pending(&sleeper->timer)) != 0 &&
 	       timeout_ticks - t0 < TIMER_REF_TEST_WAIT)
 		cpu_pause();
-	if (set == TELT_PENDING) {
-		reset_timeout_check(&sleeper->timer);
+	if (!pending && callout_active(&sleeper->timer)) {
+		/* Fired, and its thread_timeout() held on this lock (#1025). */
+		thread_timer_cancel(sleeper);
 		clear_wait_locked(sleeper, THREAD_AWAKENED, FALSE);
 		met = TRUE;
-	} else if (set == TELT_SET)
+	} else if (pending)
 		*stopped = "a two-tick timer did not fire";
 	thread_unlock(sleeper);
 	splx(s);

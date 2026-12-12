@@ -513,17 +513,23 @@ wait_queue_init(void)
 }
 
 /*
- *	Thread timeout routine, called when timer expires.
+ *	Thread timeout routine, called when its wait's deadline comes (#1025).
  *
- *	softclock() calls it once for each firing of the thread's timer, and
- *	the timer that fired holds the reference set_timeout() took: it is
- *	released here whatever the timer's state (#787).  A wakeup after
- *	softclock() took the timer off the queue, and before this call, finds
- *	it TELT_PENDING, and reset_timeout() makes it TELT_UNSET with nothing
- *	to give back -- the reference is still this call's -- so a release on
- *	PENDING alone lost it, and the thread was never freed.  The wait is
- *	ended on PENDING only: on UNSET a wakeup ended it, and on SET the
- *	thread has set its timer again since, for a later wait.
+ *	In the clock's interrupt, on the processor whose callout queue holds the
+ *	timer: it only makes the thread runnable, so it runs there and not in a
+ *	thread, as FreeBSD's C_DIRECT_EXEC callouts and Linux's hrtimers do.
+ *	FreeBSD's idiom for a callout without a lock of its own, under the
+ *	thread's: set again since it fired (pending) is a later wait's timer,
+ *	and stopped (not active) is a wait a wakeup ended -- only with neither
+ *	is the wait ended here.  Every set is made under the thread's lock, so
+ *	one made meanwhile shows; a cancel comes from a waker holding the lock,
+ *	or from the thread itself once woken, before any later wait of its own.
+ *
+ *	No reference is given back: the timer holds none.  #787 gave it one,
+ *	carried by a fired timer to softclock; in an interrupt the last one
+ *	could not be given back, thread_deallocate() taking the processor set's
+ *	lock, which blocks.  thread_deallocate() drains the timer instead, so a
+ *	run of this in progress ends before the thread is freed.
  */
 void
 thread_timeout(
@@ -533,13 +539,37 @@ thread_timeout(
 
 	s = splsched();
 	thread_lock(thread);
-	if (thread->timer.set == TELT_PENDING) {
-		thread->timer.set = TELT_UNSET;
+	if (!callout_pending(&thread->timer) &&
+	    callout_active(&thread->timer)) {
+		callout_deactivate(&thread->timer);
 		clear_wait_locked(thread, THREAD_TIMED_OUT, FALSE);
 	}
 	thread_unlock(thread);
-	thread_deallocate(thread);	/* the fired timer's reference */
 	splx(s);
+}
+
+/*
+ * #1025: the wait timer on this processor's callout queue, run in its clock's
+ * interrupt.  Set again before it ran, it is moved; the callout's own answer
+ * is not needed, since the timer holds no reference.
+ */
+void
+thread_timer_set(
+	thread_t	thread,
+	uint64_t	when,
+	uint64_t	precision,
+	int		flags)
+{
+	(void) callout_reset_on(&thread->timer, when, precision,
+				(callout_func_t *) thread_timeout, thread,
+				cpu_number(), flags | C_DIRECT_EXEC);
+}
+
+void
+thread_timer_cancel(
+	thread_t	thread)
+{
+	(void) callout_stop(&thread->timer);
 }
 
 /*
@@ -554,14 +584,24 @@ void
 thread_set_timeout(
 	int	t)	/* timeout interval in ticks */
 {
+	thread_set_timeout_ns((uint64_t) t * (uint64_t) (1000000000 / hz));
+}
+
+/*
+ * #1025: the same in nanoseconds, a wait that says no precision: a sixteenth
+ * of it, callout_when()'s, and one count of the clock's source more.
+ */
+void
+thread_set_timeout_ns(
+	uint64_t	ns)
+{
 	register thread_t	thread = current_thread();
 	spl_t	s;
 
 	s = splsched();
 	thread_lock(thread);
-	if ((thread->state & TH_WAIT) != 0) {
-		set_timeout(&thread->timer, t);
-	}
+	if ((thread->state & TH_WAIT) != 0)
+		thread_timer_set(thread, ns, 0, 0);
 	thread_unlock(thread);
 	splx(s);
 }
@@ -573,12 +613,10 @@ void
 thread_timeout_setup(
 	register thread_t	thread)
 {
-	thread->timer.fcn = (timeout_fcn_t)thread_timeout;
-	thread->timer.param = (void *)thread;
+	callout_init(&thread->timer);		/* #1025 */
 	thread->depress_timer.fcn = (timeout_fcn_t)thread_depress_timeout;
 	thread->depress_timer.param = (void *)thread;
 #if	NCPUS > 1
-	thread->timer.bound_processor = PROCESSOR_NULL;
 	thread->depress_timer.bound_processor = PROCESSOR_NULL;
 #endif	/* NCPUS > 1 */
 }
@@ -608,7 +646,7 @@ thread_go(thread_t thread)
 	s = splsched();
 	thread_lock(thread);
 
-	reset_timeout_check(&thread->timer);
+	thread_timer_cancel(thread);	/* #1025 */
 
 	/*
 	 * #299 (SMP): thread_go() wakes a thread parked via thread_will_wait()
@@ -771,7 +809,6 @@ thread_will_wait(thread_t thread)
 void
 thread_will_wait_with_timeout(thread_t thread, mach_msg_timeout_t msecs)
 {
-	unsigned int ticks = convert_ipc_timeout_to_ticks(msecs);
 	int s;
 
 #if	MACHINE_PREEMPTION_LEVEL
@@ -783,7 +820,12 @@ thread_will_wait_with_timeout(thread_t thread, mach_msg_timeout_t msecs)
 	thread->wait_result = -1;	/* none yet: a waker writes it (#787) */
 	thread->state |= TH_WAIT;
 
-	set_timeout(&thread->timer, ticks);
+	/*
+	 * #1025: the milliseconds asked, from now, and a sixteenth of them
+	 * past: no tick added, where convert_ipc_timeout_to_ticks() added one
+	 * so that a wait counted in ticks would never end early (#923).
+	 */
+	thread_timer_set(thread, (uint64_t) msecs * 1000000, 0, 0);
 
 	thread_unlock(thread);
 	splx(s);
@@ -1317,7 +1359,7 @@ clear_wait_locked(
 			clear_wait_relock_waits++;
 	}
 	if (event == NO_EVENT) {
-		reset_timeout_check(&thread->timer);
+		thread_timer_cancel(thread);	/* #1025 */
 #if	WAKER_TRACK
 		if (wake_dequeued(thread, result))
 			WAKER_NOTE(thread, result, ended,
@@ -1415,7 +1457,7 @@ thread_wakeup_prim(
 		}
 #endif
 
-		reset_timeout_check(&thread->timer);
+		thread_timer_cancel(thread);	/* #1025 */
 		if (!wake_dequeued(thread, result))
 			panic("thread_wakeup");
 		WAKER_NOTE(thread, result, event, __builtin_return_address(0));
@@ -1509,7 +1551,7 @@ thread_handoff_to_parked_waiter(
 	thread_unlock(self);
 
 	thread_lock(victim);
-	reset_timeout_check(&victim->timer);
+	thread_timer_cancel(victim);	/* #1025 */
 	victim->wait_event = NO_EVENT;
 
 	/*

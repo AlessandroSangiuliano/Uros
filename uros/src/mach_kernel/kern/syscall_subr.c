@@ -468,7 +468,7 @@ syscall_thread_switch(
 
     }
     if (option == SWITCH_OPTION_WAIT)
-	reset_timeout_check(&cur_thread->timer);
+	thread_timer_cancel(cur_thread);
 
     /*
      *  Restore depressed priority unless we just did a SWITCH_OPTION_IDLE.

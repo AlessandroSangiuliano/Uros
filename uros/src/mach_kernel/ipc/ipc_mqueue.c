@@ -437,7 +437,7 @@ ipc_mqueue_send(
                 /* Save proper wait_result in case we block */
                 save_wait_result = self->wait_result;
 		if (option & MACH_SEND_TIMEOUT)
-			reset_timeout_check(&current_thread()->timer);
+			thread_timer_cancel(current_thread());
 		ip_lock(port);
 
 		/* why did we wake up? */
@@ -682,7 +682,7 @@ ipc_mqueue_deliver(
 
 		s = splsched();
 		thread_lock(receiver);
-		reset_timeout_check(&receiver->timer);
+		thread_timer_cancel(receiver);
 #if	NCPUS > 1
 		/*
 		 * #329: Direct Thread Switch at SMP.
@@ -979,7 +979,7 @@ ipc_mqueue_receive(
 		}
 		thread_block(continuation);
 		if (option & MACH_RCV_TIMEOUT)
-			reset_timeout_check(&self->timer);
+			thread_timer_cancel(self);
 
                 /* Save proper wait_result in case we block */
 		save_wait_result = self->wait_result;

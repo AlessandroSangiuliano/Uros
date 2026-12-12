@@ -142,7 +142,7 @@ static void watch_sleep(void)
 	assert_wait((event_t) &watch_wakeup, FALSE);
 	thread_set_timeout(hz);
 	thread_block((void (*)(void)) 0);
-	reset_timeout_check(&current_thread()->timer);
+	thread_timer_cancel(current_thread());
 }
 
 /*

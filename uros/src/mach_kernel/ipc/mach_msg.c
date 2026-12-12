@@ -755,7 +755,7 @@ mach_msg_receive_continue(void)
 	/* === Post-block from ipc_mqueue_receive === */
 
 	if (option & MACH_RCV_TIMEOUT)
-		reset_timeout_check(&self->timer);
+		thread_timer_cancel(self);
 
 	save_wait_result = self->wait_result;
 	imq_lock(mqueue);

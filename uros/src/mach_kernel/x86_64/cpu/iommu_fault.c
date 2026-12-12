@@ -763,7 +763,7 @@ static void iommu_fault_reporter(void)
 		assert_wait((event_t)&iommu_fault_wakeup, FALSE);
 		thread_set_timeout(period);
 		thread_block((void (*)(void)) 0);
-		reset_timeout_check(&current_thread()->timer);
+		thread_timer_cancel(current_thread());
 	}
 }
 

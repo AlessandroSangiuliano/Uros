@@ -1759,6 +1759,15 @@ thread_deallocate(
 	thread_unlock(thread);
 	splx(s);
 
+	/*
+	 * #1025: the wait timer holds no reference, so it is stopped here, and
+	 * a run of thread_timeout() in progress in another processor's clock
+	 * interrupt waited for: past this, nothing of the timer's touches the
+	 * thread.  Here and not under the lock below, which that run takes, and
+	 * where a wait may block, as pset_lock() just after does.
+	 */
+	(void) callout_drain(&thread->timer);
+
 #if	MACH_HOST
 	thread_freeze(thread);
 #endif	/* MACH_HOST */
@@ -1771,29 +1780,25 @@ thread_deallocate(
 
 	{
 		/*
-		 * The references a set timer holds on the thread (#787): the
-		 * wait timer and the depression timer each take one in
-		 * set_timeout().  When the only references left are ours and
-		 * those timers', cancel them -- reset_timeout_check() gives
-		 * each one back -- so the drop below reaches zero and the
-		 * thread is freed.  A timer that has fired is TELT_PENDING,
-		 * not TELT_SET: its reference is in flight to its timeout
-		 * function, which will deallocate the thread, so it is not
-		 * counted here and the drop then leaves the thread for it.
+		 * The reference a set depression timer holds on the thread
+		 * (#787), taken in set_timeout().  When the only references
+		 * left are ours and that timer's, cancel it --
+		 * reset_timeout_check() gives it back -- so the drop below
+		 * reaches zero and the thread is freed.  A timer that has
+		 * fired is TELT_PENDING, not TELT_SET: its reference is in
+		 * flight to its timeout function, which will deallocate the
+		 * thread, so it is not counted here and the drop then leaves
+		 * the thread for it.  The wait timer holds none (#1025): it is
+		 * drained below, once the count is zero.
 		 */
 		int	timer_refs = 0;
 
-		if (thread->timer.set == TELT_SET &&
-		    thread->timer.fcn == (timeout_fcn_t) thread_timeout)
-			timer_refs++;
 		if (thread->depress_timer.set == TELT_SET &&
 		    thread->depress_timer.fcn ==
 			(timeout_fcn_t) thread_depress_timeout)
 			timer_refs++;
-		if (thread->ref_count == 1 + timer_refs) {
-			reset_timeout_check(&thread->timer);
+		if (thread->ref_count == 1 + timer_refs)
 			reset_timeout_check(&thread->depress_timer);
-		}
 	}
 
 	if (thread_ref_drop(thread) > 0) {
@@ -1834,10 +1839,8 @@ thread_deallocate(
 	    panic("thread deallocating itself");
 
 	/*
-	 *	Remove pending timeouts.
+	 *	Remove pending timeouts.  The wait timer was drained above.
 	 */
-	reset_timeout_check(&thread->timer);
-
 	reset_timeout_check(&thread->depress_timer);
 	thread->depress_priority = -1;
 

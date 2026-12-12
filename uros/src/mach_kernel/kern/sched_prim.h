@@ -117,6 +117,7 @@
 #ifndef	_KERN_SCHED_PRIM_H_
 #define _KERN_SCHED_PRIM_H_
 
+#include <stdint.h>			/* #1025: uint64_t */
 #include <mach_ldebug.h>
 #include <mach/boolean.h>
 #include <mach/machine/vm_types.h>
@@ -151,7 +152,30 @@ extern void		sched_init(void);
 extern void		thread_set_timeout(
 				int	t);	/* timeout interval in ticks */
 
-/* Called when timeout expires at splsoftclock */
+/*
+ * #1025: the current thread's wait ends `ns' from now at the latest, within
+ * the precision a wait that says none gets (<kern/callout.h>).  Between
+ * assert_wait() and thread_block(), as thread_set_timeout().
+ */
+extern void		thread_set_timeout_ns(
+				uint64_t	ns);
+
+/*
+ * #1025: a thread's wait timer, its deadline `when' from now (or at `when'
+ * with C_ABSOLUTE) within `precision' -- under the thread's lock, at
+ * splsched() -- and its cancel, which needs neither.  The timer holds no
+ * reference on the thread: thread_deallocate() drains it before the thread
+ * is freed, so a run of thread_timeout() in progress ends first.
+ */
+extern void		thread_timer_set(
+				thread_t	thread,
+				uint64_t	when,
+				uint64_t	precision,
+				int		flags);
+extern void		thread_timer_cancel(
+				thread_t	thread);
+
+/* The wait timer's function, in the clock's interrupt (#1025) */
 extern void		thread_timeout(
 				thread_t thread);
 

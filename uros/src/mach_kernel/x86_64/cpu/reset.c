@@ -255,7 +255,7 @@ static void reset_deadline_thread(void)
 	if (!reset_census_seen) {
 		thread_set_timeout((int)(reset_after * hz));
 		thread_block((void (*)(void)) 0);
-		reset_timeout_check(&current_thread()->timer);
+		thread_timer_cancel(current_thread());
 	} else
 		clear_wait(current_thread(), THREAD_AWAKENED, FALSE);
 
@@ -263,7 +263,7 @@ static void reset_deadline_thread(void)
 		assert_wait((event_t) &reset_hold_event, FALSE);
 		thread_set_timeout((int)(reset_hold * hz));
 		thread_block((void (*)(void)) 0);
-		reset_timeout_check(&current_thread()->timer);
+		thread_timer_cancel(current_thread());
 		reset_hold_over();
 		halt_all_cpus(TRUE);
 	}

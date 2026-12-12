@@ -268,6 +268,7 @@
 #include <kern/task.h>
 #include <kern/cpu_data.h>
 #include <kern/time_out.h>
+#include <kern/callout.h>		/* #1025: the wait's timer */
 #include <kern/timer.h>
 #include <kern/lock.h>
 #include <kern/sched.h>
@@ -506,7 +507,7 @@ typedef struct thread_shuttle {
 	unsigned int	sched_delta;	/* weighted cpu usage since update */
 
 	/* Time-outs */
-	timer_elt_data_t timer;		/* timer for thread */
+	struct callout	timer;		/* its wait's deadline (#1025) */
 	timer_elt_data_t depress_timer;	/* timer for priority depression */
 
 	/* Ast/Halt data structures */

@@ -383,7 +383,7 @@ static void pageout_probe(void)
 		assert_wait((event_t) &pageout_probe_event, FALSE);
 		thread_set_timeout(hz);
 		thread_block((void (*)(void)) 0);
-		reset_timeout_check(&current_thread()->timer);
+		thread_timer_cancel(current_thread());
 	}
 }
 #endif	/* PROBE_606_PAGEOUT */

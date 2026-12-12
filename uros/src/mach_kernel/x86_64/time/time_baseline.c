@@ -142,7 +142,7 @@ tb_idle_window(uint64_t rate)
 	assert_wait((event_t) &tb_event, FALSE);
 	thread_set_timeout((int) secs * hz);
 	thread_block((void (*)(void)) 0);
-	reset_timeout_check(&current_thread()->timer);
+	thread_timer_cancel(current_thread());
 	t1 = rdtsc_ordered();
 	quiet_census_release();
 	cycles = t1 - t0;
