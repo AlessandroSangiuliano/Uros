@@ -56,6 +56,7 @@
 #define	TIMER_REF_TEST_ROUNDS	200
 #define	TIMER_REF_TEST_MS	20	/* two ticks: the lock is had before the first */
 #define	TIMER_REF_TEST_WAIT	200	/* ticks: two seconds at 100 Hz */
+#define	TIMER_REF_TEST_EARLY	4	/* rounds freed as soon as the reaper is done */
 
 extern struct zone	*thread_shuttle_zone;
 
@@ -66,6 +67,8 @@ static volatile int	timer_ref_test_cpu;	/* where this thread waits */
 static volatile int	timer_ref_test_bound;	/* it is there */
 static thread_t		timer_ref_test_threads[TIMER_REF_TEST_ROUNDS];
 static int		timer_ref_test_results[TIMER_REF_TEST_ROUNDS];
+static long		timer_ref_test_left[TIMER_REF_TEST_ROUNDS];	/* 0: none made */
+static unsigned long	timer_ref_test_freed_with;	/* #1025 */
 
 static void
 timer_ref_test_sleeper(void)
@@ -156,6 +159,29 @@ timer_ref_test_wake(thread_t sleeper, const char **stopped)
 	return met;
 }
 
+/*
+ * One sleeper given back: once the reaper is done with it, which leaves the
+ * test's reference, the count read and the test's reference dropped -- the
+ * last, so the thread is freed here.  #1025: and whether it was freed with its
+ * wait timer's callout still pending or running, which thread_deallocate()'s
+ * drain must not let happen.
+ */
+static void
+timer_ref_test_free(int i)
+{
+	thread_t	th = timer_ref_test_threads[i];
+	natural_t	t0 = timeout_ticks;
+	unsigned long	f0;
+
+	while (th->ref_count > 1 && timeout_ticks - t0 < TIMER_REF_TEST_WAIT)
+		mutex_pause();
+	timer_ref_test_left[i] = th->ref_count;
+	f0 = threads_freed_with_a_callout;
+	thread_deallocate(th);
+	timer_ref_test_freed_with += threads_freed_with_a_callout - f0;
+	timer_ref_test_threads[i] = THREAD_NULL;
+}
+
 void
 timer_ref_test(void)
 {
@@ -207,6 +233,7 @@ timer_ref_test(void)
 		timer_ref_test_woke = 0;
 		timer_ref_test_threads[n] = THREAD_NULL;
 		timer_ref_test_results[n] = -1;	/* THREAD_AWAKENED is 0 */
+		timer_ref_test_left[n] = 0;
 		if (kernel_thread(kernel_task, timer_ref_test_sleeper,
 				  (char *) 0) == THREAD_NULL) {
 			stopped = "a sleeper could not be made";
@@ -227,29 +254,30 @@ timer_ref_test(void)
 			n++;		/* counted below, with the rest */
 			break;
 		}
+		/*
+		 * #1025: the first few freed as soon as the reaper is done with
+		 * them, while a run of thread_timeout() for this round could
+		 * still be going on the sleeper's processor -- what a widen
+		 * holds open -- and thread_deallocate() must drain it first.
+		 */
+		if (n < TIMER_REF_TEST_EARLY &&
+		    timer_ref_test_threads[n] != THREAD_NULL)
+			timer_ref_test_free(n);
 	}
 
 	/*
 	 * The reaper's work: each sleeper's count comes down to the test's
-	 * one reference, or stops one above it.
+	 * one reference, or stops one above it.  The rest given back as the
+	 * first few were.
 	 */
-	t0 = timeout_ticks;
+	for (i = 0; i < n; i++)
+		if (timer_ref_test_threads[i] != THREAD_NULL)
+			timer_ref_test_free(i);
 	for (i = 0; i < n; i++) {
-		thread_t th = timer_ref_test_threads[i];
+		long		left = timer_ref_test_left[i];
 
-		if (th == THREAD_NULL)
+		if (left == 0)
 			continue;
-		while (th->ref_count > 1 &&
-		       timeout_ticks - t0 < TIMER_REF_TEST_WAIT)
-			mutex_pause();
-	}
-	for (i = 0; i < n; i++) {
-		thread_t	th = timer_ref_test_threads[i];
-		long		left;
-
-		if (th == THREAD_NULL)
-			continue;
-		left = th->ref_count;
 		if (timer_ref_test_results[i] == THREAD_AWAKENED) {
 			if (left != 1) {
 				kept++;
@@ -263,16 +291,26 @@ timer_ref_test(void)
 		} else
 			other++;
 		if (left == 1)
-			destroyed++;	/* the deallocation below is its last */
-		thread_deallocate(th);
+			destroyed++;	/* the deallocation was its last */
 	}
 	zone_after = thread_shuttle_zone->count;
 	thread_bind(self, PROCESSOR_NULL);
 
+	/* #1025: what the drain was asked, on a line of its own (#802). */
+	printf("timer_ref_test: %lu of %u sleepers freed with their wait "
+	       "timer's callout pending or running, the first %u as soon as "
+	       "the reaper was done with them (#1025)\n",
+	       timer_ref_test_freed_with, n, TIMER_REF_TEST_EARLY);
 	if (stopped != NULL)
 		printf("timer_ref_test: WRONG — %s within %u ticks, at round "
 		       "%d of %u (#787)\n", stopped, TIMER_REF_TEST_WAIT, n,
 		       TIMER_REF_TEST_ROUNDS);
+	else if (timer_ref_test_freed_with != 0)
+		printf("timer_ref_test: WRONG — %lu of %u sleepers were freed "
+		       "with their wait timer's callout still pending or "
+		       "running: thread_deallocate() did not drain it, and "
+		       "the run went on against a freed thread (#1025)\n",
+		       timer_ref_test_freed_with, n);
 	else if (kept != 0)
 		printf("timer_ref_test: WRONG — %u of the %u sleepers woken "
 		       "while their fired timer was pending kept a reference "
