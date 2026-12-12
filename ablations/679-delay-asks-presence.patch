@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #679
+Over: 679-widen-hpet-silent.patch
+Takes out: delay_counter_usable()'s question of the calibration and the vote (a276eaf1) -- delay() waits on the HPET because the tables describe one, as it did, and the wait on a counter that never moved runs out its budget instead of being refused
+Run: --entry 14 300 -smp 1
+Expect: delay: \[2\] the HPET's wait ran out its budget: the counter stopped on the way
+
+diff --git a/uros/src/mach_kernel/x86_64/time/delay.c b/uros/src/mach_kernel/x86_64/time/delay.c
+index ed8d4b29..a06d59d4 100644
+--- a/uros/src/mach_kernel/x86_64/time/delay.c
++++ b/uros/src/mach_kernel/x86_64/time/delay.c
+@@ -150,7 +150,7 @@ delay_counter_usable(unsigned ruler)
+ {
+ 	const struct kernel_ruler *k = rulers_get(ruler);
+ 
+-	if (k == 0 || !k->present || k->tsc.hz == 0 || k->dissents)
++	if (k == 0 || !k->present)
+ 		return 0;
+ 	if (ruler == RULER_HPET)
+ 		return !hpet_ran_out;
