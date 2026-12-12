@@ -90,6 +90,7 @@
 #include <kern/host_statistics.h>	/* vm_stat[] (#648) */
 #include <mach/host_info.h>		/* HOST_VM_INFO (#648) */
 #include <mach/mach_host_server.h>	/* host_statistics(), as host.c sees it */
+#include <time/timebase.h>	/* #318: timebase_start */
 
 #define COM1 0x3F8
 
@@ -5259,6 +5260,7 @@ static void tsc_selftest(void)
 	int				first = 1;
 
 	(void) tsc_calibrate();
+	timebase_start(tsc_hz());	/* #318: the clocks' line starts here */
 	v = rulers_verdict();
 	k = rulers_get(RULER_8254);
 
