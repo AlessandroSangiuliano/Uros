@@ -144,6 +144,7 @@ typedef	integer_t	host_flavor_t;
 #define HOST_IPC_CACHE_INFO	7	/* kmsg pool cache statistics */
 #define HOST_RPC_HANDOFF_INFO	8	/* hand-offs on block, by task (#446) */
 #define HOST_IDLE_WAKE_INFO	9	/* wakeups of idle processors (#738) */
+#define HOST_TIME_INFO		10	/* what the kernel times by (#1024) */
 
 struct host_basic_info {
 	integer_t	max_cpus;	/* max number of cpus possible */
@@ -343,5 +344,31 @@ typedef struct host_idle_wake_info	host_idle_wake_info_data_t;
 typedef struct host_idle_wake_info	*host_idle_wake_info_t;
 #define HOST_IDLE_WAKE_INFO_COUNT \
 		(sizeof(host_idle_wake_info_data_t)/sizeof(integer_t))
+
+/*
+ * #1024: what the kernel keeps time by, for a program that times itself on
+ * the TSC and wants the kernel's rate rather than one of its own guessing.
+ * The TSC's rate in Hz, in two halves, is the one the kernel arms its timer
+ * by: zero where it has none, or where the watchdog took the TSC away, and a
+ * reading by it is then NOT ASKED.  The tick's rate, and the clock event's
+ * backend.  A kernel that does not say refuses the flavor
+ * (KERN_INVALID_ARGUMENT).
+ */
+struct host_time_info {
+	unsigned int	tsc_hz_low;	/* the TSC's rate in Hz, low 32 bits */
+	unsigned int	tsc_hz_high;	/* ... and high 32 bits */
+	unsigned int	hz;		/* ticks per second */
+	unsigned int	backend;	/* HOST_TIME_BACKEND_* */
+};
+
+#define HOST_TIME_BACKEND_NONE		0	/* no timer armed yet */
+#define HOST_TIME_BACKEND_TSC_DEADLINE	1	/* IA32_TSC_DEADLINE */
+#define HOST_TIME_BACKEND_LAPIC		2	/* the local APIC's one-shot */
+#define HOST_TIME_BACKEND_HPET		3	/* the HPET's comparators */
+
+typedef struct host_time_info	host_time_info_data_t;
+typedef struct host_time_info	*host_time_info_t;
+#define HOST_TIME_INFO_COUNT \
+		(sizeof(host_time_info_data_t)/sizeof(integer_t))
 
 #endif	/* _MACH_HOST_INFO_H_ */

@@ -39,6 +39,8 @@
 #include <x86_64/cpu/ipi.h>		/* #594: every processor leaves the TSC */
 #include <x86_64/cpu/percpu.h>		/* #594: percpu_intr_disable */
 #include <x86_64/time/hpet_event.h>	/* #593: the third backend */
+#include <machine_time.h>		/* #1024: machine_time_info */
+#include <mach/host_info.h>		/* #1024: HOST_TIME_BACKEND_* */
 #include <x86_64/time/pmtimer.h>	/* #593: the ticks against a ruler */
 #include <x86_64/time/line.h>		/* #593: one printf per line */
 #include <x86_64/time/window.h>		/* #593: what both windows share */
@@ -482,6 +484,76 @@ clock_event_stop(void)
 {
 	if (ops)
 		ops->stop();
+}
+
+/* #1024: the vector every processor's tick arrives on. */
+unsigned
+clock_event_vector(void)
+{
+	return event_vector;
+}
+
+/*
+ * #1024: what the machine keeps time by, for host_info(HOST_TIME_INFO) --
+ * the TSC's rate the backends arm by, the tick's rate and the backend.
+ */
+void
+machine_time_info(struct machine_time_info *t)
+{
+	t->tsc_hz = tsc_hz();
+	t->hz = event_hz;
+	t->backend = ops == &tscdl_ops ? HOST_TIME_BACKEND_TSC_DEADLINE
+		   : ops == &lapic_ops ? HOST_TIME_BACKEND_LAPIC
+		   : ops == &hpet_event_ops ? HOST_TIME_BACKEND_HPET
+		   : HOST_TIME_BACKEND_NONE;
+}
+
+/*
+ * #1024: what one arm of this processor's timer costs, in its TSC's counts:
+ * the backend's own arm, which the end of every tick calls, timed `n' times
+ * into `cycles' with interrupts off.  Each is a second out, so none fires,
+ * and the deadline that was armed before them is armed again after, with
+ * due_tsc[] as it was, so that the tick neither moves nor counts from the
+ * measurement: a deadline that went by meanwhile fires at once, late and not
+ * lost.  Answers how many it timed, and the processor in *on_cpu: 0 on the
+ * HPET's broadcast, whose deadline is not this processor's own, or with no
+ * TSC rate to arm by.  The processor is read with interrupts off, where the
+ * thread can no longer move.
+ */
+unsigned
+clock_event_arm_cost(uint64_t *cycles, unsigned n, unsigned *on_cpu)
+{
+	unsigned	cpu, i;
+	uint64_t	rate = tsc_hz(), saved, now, t0, left;
+
+	if ((ops != &tscdl_ops && ops != &lapic_ops) || rate == 0)
+		return 0;
+
+	percpu_intr_disable();
+	cpu = cpu_number();
+	if (cpu >= NCPUS) {
+		percpu_intr_enable();
+		return 0;
+	}
+	*on_cpu = cpu;
+	saved = due_tsc[cpu];
+	for (i = 0; i < n; i++) {
+		t0 = rdtsc_ordered();
+		(void) ops->arm(NS_PER_SEC);
+		cycles[i] = rdtsc_ordered() - t0;
+	}
+	now = rdtsc();
+	left = saved > now ? saved - now : 0;
+	due_tsc[cpu] = 0;
+	if (saved == 0)
+		(void) ops->arm(tick_ns);
+	else
+		(void) ops->arm(left == 0 ? 1
+			: (left / rate) * NS_PER_SEC
+			  + ((left % rate) * NS_PER_SEC) / rate);
+	due_tsc[cpu] = saved;
+	percpu_intr_enable();
+	return n;
 }
 
 /*
