@@ -1,0 +1,41 @@
+Kind: widen
+Issue: #679
+Holds open: an 8254 whose firmware gates it, as Skylake's and Apollo Lake's may (Linux c8c4076723da): channel 2 reads back one count for ever, so the TSC's calibration gets no rate from it, and its output stays low, so a wait on it would never end -- the fixed tree refuses it on the calibration's verdict and waits on nothing, and every self-test that timed a window by it says NOT ASKED in those words
+Run: --entry 14 300 -smp 1
+Premise: NOT ASKED, the 8254 gave the TSC's calibration no rate, read back from its channel 2 -- the tick's count over 200 ms
+
+diff --git a/uros/src/mach_kernel/x86_64/time/pit.c b/uros/src/mach_kernel/x86_64/time/pit.c
+index e4c028af..aab26051 100644
+--- a/uros/src/mach_kernel/x86_64/time/pit.c
++++ b/uros/src/mach_kernel/x86_64/time/pit.c
+@@ -66,6 +66,8 @@
+  */
+ static const char *pit_ran_out;
+ 
++static volatile int pit_679_gated = 1;		/* 679-widen-gated */
++
+ const char *pit_refusal(void)
+ {
+ 	const struct kernel_ruler *k = rulers_get(RULER_8254);
+@@ -145,7 +147,11 @@ int pit_delay_us(unsigned us)
+ 	 * chipsets").  So the TSC bounds this wait as it bounds the rulers,
+ 	 * and a wait that runs out says why, once, for every caller after it.
+ 	 */
+-	while ((inb(PIT_GATE_PORT) & PIT_OUTPUT) == 0) {
++	/*
++	 * ablations/679-widen-gated.patch: an 8254 whose firmware gates it --
++	 * its output low for ever, and channel 2 reading back one count.
++	 */
++	while (pit_679_gated || (inb(PIT_GATE_PORT) & PIT_OUTPUT) == 0) {
+ 		if (rdtsc_ordered() - start > PIT_BUDGET) {
+ 			outb(PIT_GATE_PORT, gate);
+ 			pit_ran_out = "the 8254's output never rose, 2^34 TSC"
+@@ -228,6 +234,8 @@ uint16_t pit_ruler_read(void)
+ {
+ 	uint8_t lo, hi;
+ 
++	if (pit_679_gated)		/* 679-widen-gated: one count for ever */
++		return 0x5a5a;
+ 	outb(PIT_COMMAND, PIT_LATCH_CH2);
+ 	lo = inb(PIT_CHANNEL2);
+ 	hi = inb(PIT_CHANNEL2);
