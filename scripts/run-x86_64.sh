@@ -1130,6 +1130,11 @@ must_report 'startup: [0-9]* processors in the scheduler' 'time: \(cpu 0, [0-9.]
 must_report 'startup: [0-9]* processors in the scheduler' 'clock_walk: \(URMACH_MONOTONIC_CLOCK against each reader.s own counter\|NOT ASKED\)' \
 	'The kernel put its processors in the scheduler and never said whether its clocks, read from every processor, held: clock_walk did not run, or did not end (#318).' \
 	clock_walk
+# #318, #717: and tick_hold, the master held at SPLHI and with interrupts off,
+# says its second hold, or why it could not ask.
+must_report 'startup: [0-9]* processors in the scheduler' 'tick_hold: \(the master held with interrupts off\|NOT ASKED\)' \
+	'The kernel put its processors in the scheduler and never said whether its kept time held through a tick held back: tick_hold did not run, or a hold did not end (#318, #717).' \
+	tick_hold
 fi
 if [ "$FLAVOR" != release ]; then
 must_report 'bootstrap: loading [^0-9]' 'bootstrap: [0-9]* bootstrap_environment requests to itself' \
