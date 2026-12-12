@@ -110,6 +110,36 @@ serialise_blob(char *const *vec, char *buf, size_t buf_size)
     return (long)total;
 }
 
+/*
+ * #1051: an execve ends every thread of the old image but the caller's.
+ * Here they end with the old task, after its pid has gone to the new
+ * image, and until then one of them could still ask proc_server things in
+ * the pid's name: a wait asked again after the hand-off let its waits go,
+ * whose report would go with the old task and take a child's exit from the
+ * new image.  So they stop before the hand-off.  thread_suspend() answers
+ * once the thread no longer runs, so a request one of them had sent is in
+ * proc_server's queue ahead of the hand-off, and its wait is let go with
+ * the others.  Nothing in this image runs them again: the task ends.
+ */
+static void
+stop_other_threads(void)
+{
+    thread_act_array_t      list = NULL;
+    mach_msg_type_number_t  n = 0, i;
+    mach_port_t             self = mach_thread_self();
+
+    if (task_threads(mach_task_self(), &list, &n) == KERN_SUCCESS) {
+        for (i = 0; i < n; i++) {
+            if (list[i] != self)
+                (void)thread_suspend(list[i]);
+            (void)mach_port_deallocate(mach_task_self(), list[i]);
+        }
+        (void)vm_deallocate(mach_task_self(), (vm_address_t)list,
+                            n * sizeof(*list));
+    }
+    (void)mach_port_deallocate(mach_task_self(), self);
+}
+
 /* ------------------------------------------------------------------ */
 /* Public: spawn (used by execve below + by Phase 5 smoke directly)    */
 /* ------------------------------------------------------------------ */
@@ -268,6 +298,11 @@ __uros_spawn(const char *path,
             }
         }
     }
+
+    /* #1051: the old image's other threads stop before its pid is handed
+     * off, as an execve ends them. */
+    if (replace_self)
+        stop_other_threads();
 
     /* Register the new task with proc_server BEFORE resuming it (#287).
      * The fresh image's libposix init self-registers with its own task
