@@ -94,14 +94,16 @@ boot_number(const char *p, uint64_t *out)
  * not `ramoops', and only the first such word is read.  A value that does not
  * parse, or does not fit in 64 bits, is -1 and not 0: it is a different answer
  * from no value at all, and the caller has to be able to say which it got.
+ *
+ * boot_find() is where the first such word's value starts, or null.
  */
-int
-boot_value(const char *name, uint64_t *out)
+static const char *
+boot_find(const char *name)
 {
 	const char	*p = mb2_cmdline();
 
 	if (p == (const char *) 0)
-		return 0;
+		return (const char *) 0;
 
 	while (*p != '\0') {
 		const char	*n = name;
@@ -116,10 +118,39 @@ boot_value(const char *name, uint64_t *out)
 			n++;
 		}
 		if (*n == '\0' && *p == '=')
-			return boot_number(p + 1, out);
+			return p + 1;
 		while (*p != '\0' && *p != ' ' && *p != '\t')
 			p++;
 	}
 
-	return 0;
+	return (const char *) 0;
+}
+
+int
+boot_value(const char *name, uint64_t *out)
+{
+	const char	*v = boot_find(name);
+
+	return v == (const char *) 0 ? 0 : boot_number(v, out);
+}
+
+/*
+ * The value is the rest of the word, and it must be `word' to its end:
+ * `timebase=hpet32' is not `timebase=hpet'.  Another value is -1, for the
+ * same reason as boot_value()'s: given and not understood is not the same
+ * answer as not given (#318).
+ */
+int
+boot_word(const char *name, const char *word)
+{
+	const char	*v = boot_find(name);
+
+	if (v == (const char *) 0)
+		return 0;
+	while (*word != '\0' && *v == *word) {
+		v++;
+		word++;
+	}
+	return *word == '\0' && (*v == '\0' || *v == ' ' || *v == '\t')
+	       ? 1 : -1;
 }
