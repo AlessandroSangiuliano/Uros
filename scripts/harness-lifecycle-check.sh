@@ -142,6 +142,18 @@
 #              lines the i386 userland prints when something failed appended
 #              to it, and the log without hello_dyn's line or dlopen_test's
 #              PASS, each FAILED; nothing is booted
+#   slots      runs in slots boot side by side, and keep a run with the
+#              machine to itself out, and are kept out by one (#1130): two
+#              runs in slots a and b at once, both passed, each saying its slot
+#              and on images of its own; a run alone beside a run in a slot
+#              held at -S, refused; a run in a slot beside a run alone held
+#              at -S, refused
+#   slotsstop  ablations-in-slots.sh stopped by SIGTERM passes it on to the
+#              ablate.sh in flight and begins no other (#1130): two ablations
+#              that boot alone, stood in for by an ablate.sh that waits and
+#              builds and boots nothing, the first sent the stop while it
+#              runs -- exit 130 within 15 s, the first stopped, the second
+#              never begun
 #
 # Each line ends PASS or WRONG; a check that could not be posed says NOT
 # ASKED.  The boots are entry 6's, which ends as soon as ring 3 has answered --
@@ -177,7 +189,7 @@ BUILD=${UROS_BUILD_DIR:-$REPO/uros/build-x86_64}
 LOCK=/tmp/uros-x86_64-run.lock
 ENTRY=6
 KVM=()
-ONLY=bystander,signals,lockover,refuse,tools,endstop,orphan,killed,unitstop,mtstop,abstop,jobstop,jobfail,jobnokvm,deafqemu,expectcut,runexpect,klogloss,longline,bundleend,noentry,runend,judgeharness,toolsdisk,refstale,fixedexpect,tries,suiteruns,i386judge
+ONLY=bystander,signals,lockover,refuse,tools,endstop,orphan,killed,unitstop,mtstop,abstop,jobstop,jobfail,jobnokvm,deafqemu,expectcut,runexpect,klogloss,longline,bundleend,noentry,runend,judgeharness,toolsdisk,refstale,fixedexpect,tries,suiteruns,i386judge,slots,slotsstop
 OUT=$HOME/uros-tests/lifecycle/$(date +%Y%m%d-%H%M%S)
 
 while [ $# -gt 0 ]; do
@@ -192,6 +204,11 @@ done
 [ -x "$BUILD/export/uros/boot/mach_kernel" ] || [ -f "$BUILD/export/uros/boot/mach_kernel" ] ||
 	{ echo "lifecycle: no kernel in $BUILD" >&2; exit 2; }
 [ -d "$LOCK" ] && { echo "lifecycle: $LOCK is held: another run is in flight, refusing" >&2; exit 2; }
+# #1130: and the slots' locks, beside it: its checks boot runs that have the
+# machine to themselves, and each would be refused.
+for _sl in "$LOCK".slot-*; do
+	[ -d "$_sl" ] && { echo "lifecycle: $_sl is held: a run in a slot is in flight, refusing" >&2; exit 2; }
+done
 mkdir -p "$OUT"
 export UROS_BUILD_DIR=$BUILD
 
@@ -1878,6 +1895,163 @@ if wanted i386judge; then
 				say "i386judge without $gone" "a passing log without \"$cut\": exit $JRC, $(tail -n 1 <<< "$JOUT"), not said spawned and never reported ($IJ/without-$gone.log)" WRONG
 			fi
 		done
+	fi
+fi
+
+# ── slots ──────────────────────────────────────────────────────────────
+# #1130: runs in slots boot side by side, each qemu on processors of its own,
+# and a run in a slot and a run with the machine to itself keep each other out.
+#   pair   two runs in slots a and b at once: both must pass, each saying its
+#          slot in its conditions, each on images in the build's slot
+#          directory -- one on the build's own images, the other's qemu would
+#          refuse to open them;
+#   apart  a run with the machine to itself, beside a run in slot a held at
+#          -S: refused, 2, a slot being in flight;
+#   alone  a run in slot c, beside a run with the machine to itself held at
+#          -S: refused, 2.
+# Slot a takes the machine's first two processors and b the next two, or one
+# each on a machine of two or three.
+if wanted slots; then
+	SL=$OUT/slots
+	mkdir -p "$SL"
+	np=$(nproc)
+	ca="" cb=""
+	if [ "$np" -ge 4 ]; then ca=0-1 cb=2-3; elif [ "$np" -ge 2 ]; then ca=0 cb=1; fi
+	slot_run() {	# NAME SLOT CORES [QEMU-ARGS...]: run-x86_64.sh in a slot, in the background, its pid in SRUN
+		local name=$1 slot=$2 cores=$3
+		shift 3
+		UROS_X86_64_SLOT=$slot UROS_X86_64_CORES=$cores UROS_X86_64_LOG="$SL/$name.log" \
+			"$REPO/scripts/run-x86_64.sh" "${KVM[@]}" --entry "$ENTRY" 120 "$@" > "$SL/$name.out" 2>&1 &
+		SRUN=$!
+		STARTED+=("$SRUN")
+	}
+	if [ -z "$ca" ]; then
+		say slots "one processor: no two slots to give" "NOT ASKED"
+	else
+		# The slots' images, left by an earlier run, would answer for these.
+		rm -rf "$BUILD/slot-a" "$BUILD/slot-b"
+		slot_run a a "$ca"
+		pa=$SRUN
+		slot_run b b "$cb"
+		pb=$SRUN
+		wait "$pa"
+		ra=$?
+		wait "$pb"
+		rb=$?
+		if [ $ra = 0 ] && [ $rb = 0 ] && grep -aq '^  slot:         a, ' "$SL/a.log.joined" &&
+		   grep -aq '^  slot:         b, ' "$SL/b.log.joined" &&
+		   [ -f "$BUILD/slot-a/disk-x86_64.img" ] && [ -f "$BUILD/slot-b/disk-x86_64.img" ]; then
+			say "slots pair" "two runs of entry $ENTRY in slots a ($ca) and b ($cb) at once: both passed, each saying its slot, each on images of its own" PASS
+		else
+			why=$(grep -ah 'FAILED\|refusing\|Failed to get' "$SL/a.out" "$SL/b.out" "$SL/a.log.joined" "$SL/b.log.joined" 2>/dev/null | head -n 1)
+			say "slots pair" "two runs of entry $ENTRY in slots a and b at once: exit $ra and $rb${why:+, $why} ($SL)" WRONG
+		fi
+		slot_run held a "$ca" "${PAUSED[@]}"
+		ph=$SRUN
+		if ! first_qemu_of "$ph" > /dev/null; then
+			say "slots apart" "the run in slot a held at -S never started its qemu" "NOT ASKED"
+		else
+			UROS_X86_64_LOG="$SL/alone-refused.log" "$REPO/scripts/run-x86_64.sh" "${KVM[@]}" --entry "$ENTRY" 120 \
+				> "$SL/alone-refused.out" 2>&1
+			rx=$?
+			if [ $rx = 2 ] && grep -aq 'a run in a slot is in flight' "$SL/alone-refused.out"; then
+				say "slots apart" "a run with the machine to itself, beside a run in slot a held at -S: refused, 2, a slot being in flight" PASS
+			else
+				say "slots apart" "a run with the machine to itself, beside a run in slot a held at -S: exit $rx, $(tail -n 1 "$SL/alone-refused.out") ($SL)" WRONG
+			fi
+		fi
+		kill -TERM "$ph" 2>/dev/null
+		ended_within "$ph" 30 || kill -KILL "$ph" 2>/dev/null
+		wait "$ph" 2>/dev/null
+		UROS_X86_64_LOG="$SL/alone.log" "$REPO/scripts/run-x86_64.sh" "${KVM[@]}" --entry "$ENTRY" 120 "${PAUSED[@]}" \
+			> "$SL/alone.out" 2>&1 &
+		pe=$!
+		STARTED+=("$pe")
+		if ! first_qemu_of "$pe" > /dev/null; then
+			say "slots alone" "the run with the machine to itself held at -S never started its qemu" "NOT ASKED"
+		else
+			slot_run slot-refused c "$cb"
+			wait "$SRUN"
+			ry=$?
+			if [ $ry = 2 ] && grep -aq 'a run with the machine to itself is in flight' "$SL/slot-refused.out"; then
+				say "slots alone" "a run in slot c, beside a run with the machine to itself held at -S: refused, 2" PASS
+			else
+				say "slots alone" "a run in slot c, beside a run with the machine to itself held at -S: exit $ry, $(tail -n 1 "$SL/slot-refused.out") ($SL)" WRONG
+			fi
+		fi
+		kill -TERM "$pe" 2>/dev/null
+		ended_within "$pe" 30 || kill -KILL "$pe" 2>/dev/null
+		wait "$pe" 2>/dev/null
+	fi
+fi
+
+# ── slotsstop ──────────────────────────────────────────────────────────
+# #1130: ablations-in-slots.sh stopped by a signal passes it on to every
+# ablate.sh in flight and begins no other.  Its trap killed the jobs and went
+# on, and the ablations that boot alone ran in the foreground, so a stop was
+# taken only once that ablate.sh had ended, and the next began: a giro stopped
+# on OMEGA on 11/12 went on to two more.  The tree's script is copied beside a
+# stand-in ablate.sh, which it takes for its tree's: a plan that sends each
+# patch alone, and a run that says it began, waits 30 s, and says it was
+# stopped when sent SIGTERM.  Nothing is built or booted.  The script is sent
+# SIGTERM, it alone, while the first runs: it must exit 130 within 15 s, the
+# first having said it was stopped and the second never begun.
+if wanted slotsstop; then
+	SS=$OUT/slotsstop
+	rm -rf "$SS"
+	mkdir -p "$SS/scripts" "$SS/out"
+	cp "$REPO/scripts/ablations-in-slots.sh" "$SS/scripts/"
+	cat > "$SS/scripts/ablate.sh" <<'STANDIN'
+#!/bin/bash
+# harness-lifecycle-check.sh's stand-in for ablate.sh (slotsstop, #1130).
+patch=${*: -1}
+name=$(basename "$patch" .patch)
+case " $* " in
+*" --plan "*)
+	echo "ablate: plan: the slots given are not used: a Screen: or Script: patch's boot is another tool's, which takes the machine whole (#1130)"
+	exit 0 ;;
+esac
+trap 'echo "ablate: stopped by SIGTERM"; exit 143' TERM
+: > "$(dirname "$0")/../began-$name"
+for i in $(seq 30); do sleep 1; done
+echo "ablate: ablated tree caught 1 of 1"
+STANDIN
+	chmod +x "$SS/scripts/ablate.sh"
+	printf 'Kind: ablation\n' > "$SS/first.patch"
+	printf 'Kind: ablation\n' > "$SS/second.patch"
+	# A job of this script's, its PID the script's own: setsid would fork
+	# here, and the PID be that of a parent already gone.
+	"$SS/scripts/ablations-in-slots.sh" --cores 0 --out "$SS/out" \
+		"$SS/first.patch" "$SS/second.patch" > "$SS/run.out" 2>&1 < /dev/null &
+	ss=$!
+	STARTED+=("$ss")
+	for i in $(seq 1 100); do
+		[ -e "$SS/began-first" ] && break
+		sleep 0.1
+	done
+	if [ ! -e "$SS/began-first" ]; then
+		say slotsstop "the first stand-in never began ($SS/run.out)" "NOT ASKED"
+	else
+		kill -TERM "$ss" 2>/dev/null
+		if ended_within "$ss" 15; then
+			wait "$ss"
+			src=$?
+			first=$(grep -q 'stopped by SIGTERM' "$SS/out/first.out" 2>/dev/null && echo stopped || echo 'not stopped')
+			second=$([ -e "$SS/began-second" ] && echo begun || echo 'never begun')
+			if [ $src = 130 ] && [ "$first" = stopped ] && [ "$second" = 'never begun' ]; then
+				say slotsstop "sent SIGTERM while its first ablation ran: exit 130, the first stopped, the second never begun" PASS
+			else
+				say slotsstop "sent SIGTERM while its first ablation ran: exit $src, the first $first, the second $second ($SS/run.out)" WRONG
+			fi
+		else
+			say slotsstop "sent SIGTERM while its first ablation ran, still running 15 s later, the second $([ -e "$SS/began-second" ] && echo begun || echo 'not begun yet') ($SS/run.out)" WRONG
+		fi
+		# what a script that did not stop leaves: it, and the stand-in it waits on
+		for c in $(ps -o pid= --ppid "$ss" 2>/dev/null); do
+			kill -KILL "$c" 2>/dev/null
+		done
+		kill -KILL "$ss" 2>/dev/null
+		wait "$ss" 2>/dev/null
 	fi
 fi
 

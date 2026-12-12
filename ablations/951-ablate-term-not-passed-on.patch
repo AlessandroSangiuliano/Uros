@@ -8,19 +8,19 @@ Expect: lifecycle: abstop: .* -- WRONG
 Note: run under each accelerator ablate.sh is given, which passes --kvm to harness-lifecycle-check.sh under KVM; abstop runs ablate.sh -- this arm's -- on a probe patch of its own
 
 diff --git a/scripts/ablate.sh b/scripts/ablate.sh
-index 19de678b1..af351af15 100755
+index 8116e8fed..c830b13d6 100755
 --- a/scripts/ablate.sh
 +++ b/scripts/ablate.sh
-@@ -605,7 +605,7 @@ CHILD=""
+@@ -665,7 +665,7 @@ CHILD=""
  STOP=""
  trap cleanup EXIT
  trap 'stopped_by INT' INT
--trap 'STOP=TERM; [ -z "$CHILD" ] || kill -TERM "$CHILD" 2>/dev/null' TERM
+-trap 'STOP=TERM; [ -z "$CHILD" ] || kill -TERM $CHILD 2>/dev/null' TERM
 +trap 'STOP=TERM' TERM	# 951-ablate-term-not-passed-on: the stop noted, and not passed on
  trap 'stopped_by HUP' HUP
  # A long step, run as a job waited for: its status, or that of its stop.  A
  # SIGTERM during the wait ends it at once, with 143 whatever the job did, and
-@@ -618,7 +618,6 @@ waited() {
+@@ -678,7 +678,6 @@ waited() {
  	local rc=0
  	env --default-signal=INT,QUIT "$@" <&0 &
  	CHILD=$!
@@ -28,11 +28,11 @@ index 19de678b1..af351af15 100755
  	wait "$CHILD" || rc=$?
  	if [ -n "$STOP" ] && [ $rc -gt 128 ]; then
  		rc=0
-@@ -791,7 +790,6 @@ for i in $(seq 1 "$BOOTS"); do
- 						> "$RUNDIR/$arm-$acc-$b.out" 2>&1 <&0 &
- 				fi
- 				CHILD=$!
--				[ -z "$STOP" ] || kill -TERM "$CHILD" 2>/dev/null
- 				wait "$CHILD"
- 				rc=$?
- 				if [ -n "$STOP" ] && [ $rc -gt 128 ]; then
+@@ -835,7 +834,6 @@ launch_arm() {	# ARM INDEX
+ 	ARM_CHILD[$arm]=$!
+ 	ARM_LOG[$arm]=$log
+ 	CHILD="${CHILD:+$CHILD }$!"
+-	[ -z "$STOP" ] || kill -TERM "$!" 2>/dev/null
+ 	return 0
+ }
+ MADE=0

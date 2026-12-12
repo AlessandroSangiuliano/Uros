@@ -113,7 +113,7 @@
 # ⚠️ One run at a time, with the harness's own lock: two qemus on one machine
 # manufacture each other's failures (run-x86_64.sh says why).
 
-import argparse, ctypes, fcntl, os, re, signal, socket, subprocess, sys, time
+import argparse, ctypes, fcntl, glob, os, re, signal, socket, subprocess, sys, time
 
 REPO = os.path.realpath(os.path.join(os.path.dirname(__file__), ".."))
 LOCK = "/tmp/uros-x86_64-run.lock"
@@ -566,6 +566,14 @@ def main():
               f"to interleave", file=sys.stderr)
         return 2
     mine = lock_owner()
+    # #1130: and no run in a slot beside it -- asked once the lock is held, as
+    # run-x86_64.sh asks, so that the two kinds of run never both go.
+    slots = sorted(glob.glob(LOCK + ".slot-*"))
+    if slots:
+        os.rmdir(LOCK)
+        print(f"fbcons-readback: a run in a slot is in flight ({slots[0]}) — "
+              f"refusing to take the machine", file=sys.stderr)
+        return 2
 
     # Nothing below has looked at a screen yet, so whatever breaks here is a
     # run that could not be made, 2 -- a parser's refusal, a grub.cfg that
