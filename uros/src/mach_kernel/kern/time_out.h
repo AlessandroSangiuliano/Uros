@@ -96,35 +96,8 @@ extern int	tick;		/* number of usec per tick */
 
 typedef void (*timeout_fcn_t)(void *);
 
-/*
- *	Time-out element.
- */
-struct timer_elt {
-	queue_chain_t	chain;		/* chain in order of expiration */
-	timeout_fcn_t	fcn;		/* function to call */
-	void 		*param;		/* with this parameter */
-	natural_t	ticks;		/* expiration time, in ticks */
-	int		set;		/* unset | set | allocated */
-#if	NCPUS > 1
-	processor_t	bound_processor; /* Must be executed on this proc. */
-#endif	/* NCPUS > 1 */
-};
-#define	TELT_UNSET	0		/* timer not set */
-#define	TELT_SET	1		/* timer set */
-#define	TELT_ALLOC	2		/* timer allocated from pool */
-#define TELT_PENDING	3		/* timer fired, but fcn not done yet */
-
-typedef	struct timer_elt	timer_elt_data_t;
-typedef	struct timer_elt	*timer_elt_t;
-
-#define	TIMER_ELT_NULL	(timer_elt_t)0
-
-
 /* Initialize timeout module */
 extern void	timeout_init(void);
-
-/* Softclock timer thread */
-extern void	timeout_thread(void);
 
 /*
  * ⚠️ vm_offset_t, not natural_t.
@@ -139,22 +112,10 @@ extern void	hertz_tick(
 			boolean_t	usermode, /* executing user code */
 			vm_offset_t	pc);
 
-extern	void	softclock(void);
-
-/* Clock ticks since boot, counted by timeout_tick() under timer_lock; a
-   plain read is a snapshot (#787: the timer test bounds its waits on it). */
+/* Clock ticks since boot, counted by the master's hertz_tick(); a plain
+   read is a snapshot (#787: tests bound their waits on it).  No timer
+   counts by it since #1025: the callout queues run by the time in ns. */
 extern	natural_t	timeout_ticks;
-
-/* for 'private' timer elements */
-
-/* Set timer going */
-extern void		set_timeout(
-				timer_elt_t	telt,	/* already loaded */
-				natural_t 	interval);
-
-/* Reset timer */
-extern boolean_t	reset_timeout(
-				timer_elt_t	telt);
 
 /* for public timer elements */
 
@@ -168,30 +129,5 @@ extern void		timeout(
 extern boolean_t	untimeout(
 				timeout_fcn_t	fcn,
 				void		*param);
-
-#if	NCPUS > 1
-#define	set_timeout_setup(telt, func, arg, interval, processor)	\
-MACRO_BEGIN 							\
-	(telt)->fcn = (func);					\
-	(telt)->param = (char *)(arg);				\
-	(telt)->set = TELT_UNSET;				\
-	(telt)->bound_processor = processor;			\
-	set_timeout((telt), (interval));			\
-MACRO_END
-#else	/* NCPUS > 1 */
-#define	set_timeout_setup(telt, func, arg, interval, processor)	\
-MACRO_BEGIN 							\
-	(telt)->fcn = (func);					\
-	(telt)->param = (char *)(arg);				\
-	(telt)->set = TELT_UNSET;				\
-	set_timeout((telt), (interval));			\
-MACRO_END
-#endif	/* NCPUS > 1 */
-
-#define	reset_timeout_check(t) 			\
-MACRO_BEGIN					\
-	if ((t)->set) 				\
-	    reset_timeout((t)); 		\
-MACRO_END
 
 #endif	/* _KERN_TIME_OUT_H_ */

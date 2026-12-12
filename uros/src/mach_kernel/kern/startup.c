@@ -450,7 +450,6 @@ start_kernel_threads(void)
 	}
 #endif	/* TASK_SWAPPER */
 	(void) kernel_thread(kernel_task, sched_thread, (char *) 0);
-	(void) kernel_thread(kernel_task, timeout_thread, (char *) 0);
 	callout_start_softclocks();	/* #1025: one a processor, bound */
 
 	/*

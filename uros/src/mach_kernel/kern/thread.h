@@ -708,10 +708,10 @@ extern void		thread_init(void);
 /*
  * The two ways a thread's reference count changes (#787): an atomic
  * increment, and an atomic decrement that answers with the count it leaves.
- * reset_timeout() and untimeout() drop a timer's reference for callers that
- * hold the thread's lock and for callers that do not, so the lock could not
- * make the count whole: their decrement, beside an increment under the lock,
- * lost one of the two.  The lock still orders what the count is read with,
+ * reset_timeout() and untimeout() dropped a timer's reference for callers
+ * that held the thread's lock and for callers that did not, so the lock could
+ * not make the count whole: their decrement, beside an increment under the
+ * lock, lost one of the two.  No timer holds one since #1025.  The lock still orders what the count is read with,
  * thread_deallocate()'s last reference and the processor set's.  The field
  * is a long because that is what atomic_incl() works on, as for ipc_space
  * (#453); on x86-64 it fills the hole before kernel_stack, and on i386 a
