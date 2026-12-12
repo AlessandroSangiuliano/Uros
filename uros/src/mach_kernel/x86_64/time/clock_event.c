@@ -57,6 +57,8 @@ extern void			urmach_monotonic_tick(void);
 #include <kern/thread.h>		/* #688: current_act(), for -t */
 #include <kern/task.h>			/* #688: kernel_task, for -t */
 #include <kern/ast.h>			/* #459 TEMP */
+#include <kern/callout.h>		/* #1025: each processor's queue */
+#include <x86_64/time/timebase.h>	/* #1025: the queues' clock */
 
 /* ------------------------------------------------------------------ rate */
 
@@ -1360,6 +1362,14 @@ clock_event_tick(struct trap_frame *frame)
 	urmach_rcu_quiescent_state();
 
 	/*
+	 * #1025: this processor's callouts due by now -- the ones that only make
+	 * a thread runnable run here, the others go to its softclock thread.
+	 * ⚠️ Only at the tick, for now: arming each processor for its queue's
+	 * next event is the commit after this one.
+	 */
+	callout_process(timebase_mono_ns());
+
+	/*
 	 * And one step of the grace-period machine, so that deferred
 	 * reclamation makes progress without anybody blocking in a grace
 	 * period (#566).  It returns at once when nothing is queued.
@@ -1423,4 +1433,34 @@ clock_event_tick(struct trap_frame *frame)
 	 * hardware has been put back.
 	 */
 	enable_preemption_no_check();
+}
+
+/*
+ * #1025: the callout queues' clock (<kern/callout.h>) -- the timebase's time
+ * since its start and one count of its source (#318).
+ */
+uint64_t
+machine_callout_now(void)
+{
+	return timebase_mono_ns();
+}
+
+uint64_t
+machine_callout_resolution(void)
+{
+	return timebase_resolution_ns();
+}
+
+/*
+ * ⚠️ Nothing is armed for a callout's own deadline yet: every processor's tick
+ * runs its queue (clock_event_tick()), so a callout runs at its processor's
+ * first tick past its deadline, as on a machine with no timebase.  Arming
+ * each processor for its queue's next event is the commit after this one.
+ */
+void
+machine_callout_new(int cpu, uint64_t latest, uint64_t earliest)
+{
+	(void) cpu;
+	(void) latest;
+	(void) earliest;
 }

@@ -183,6 +183,8 @@
 #include <kern/thread.h>
 #include <kern/thread_swap.h>
 #include <kern/time_out.h>
+#include <kern/callout.h>
+#include <machine_timebase.h>		/* MACHINE_TIMEBASE (#1025) */
 #include <vm/vm_kern.h>
 #include <sys/time.h>
 #include <machine/mach_param.h>	/* HZ */
@@ -215,6 +217,54 @@ extern unsigned int kern_test_intr_enable;
 extern void kernel_test_intr(void);
 
 #endif	/* KERNEL_TEST */
+
+
+#ifndef	MACHINE_TIMEBASE
+/*
+ * The callout queues' clock where the machine keeps no timebase (#1025,
+ * decided 12/12): the master processor's ticks, in nanoseconds.
+ *
+ * Sixty-four bits, so that it does not wrap, where timeout_ticks wraps after
+ * 497 days at 100 Hz and a timeout across the wrap fires early (#722).  And
+ * read whole: on i386 a 64-bit load is two loads, and one between the master's
+ * two stores could read a count a turn of the low half away -- so read and
+ * advanced with cmpxchg8b (__sync_*), which -march=i686 has.
+ */
+static volatile uint64_t	callout_tick_count;
+
+static void
+callout_tick_advance(void)
+{
+	(void) __sync_add_and_fetch(&callout_tick_count, 1);
+}
+
+uint64_t
+machine_callout_now(void)
+{
+	return __sync_val_compare_and_swap(&callout_tick_count, 0, 0) *
+	       (uint64_t) (1000000000 / hz);
+}
+
+uint64_t
+machine_callout_resolution(void)
+{
+	return (uint64_t) (1000000000 / hz);
+}
+
+/*
+ * Nothing to arm: every processor's tick runs its queue from hertz_tick(), so
+ * a callout runs at its processor's first tick at or past its deadline --
+ * within a tick past it whatever its precision, the clock's resolution, which
+ * callout_when() adds to a wait asked from now so that none ends early.
+ */
+void
+machine_callout_new(int cpu, uint64_t latest, uint64_t earliest)
+{
+	(void) cpu;
+	(void) latest;
+	(void) earliest;
+}
+#endif	/* MACHINE_TIMEBASE */
 
 
 /*
@@ -372,6 +422,17 @@ hertz_tick(
 		timeout_tick();		/* update kernel timeout list   */
 		utime_tick();		/* update Unix (universal) time */
 	}
+
+#ifndef	MACHINE_TIMEBASE
+	/*
+	 * #1025: where the machine keeps no timebase, every processor's tick
+	 * runs its own callout queue, at the time the master's ticks count.
+	 * A machine that keeps one runs its queues from its own clock.
+	 */
+	if (my_cpu == master_cpu)
+		callout_tick_advance();
+	callout_process(machine_callout_now());
+#endif	/* MACHINE_TIMEBASE */
 
 #if	MACH_PROF
 #if     DCI

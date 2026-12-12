@@ -862,6 +862,7 @@ if(UROS_TARGET_ARCH STREQUAL "x86_64")
     ${CMAKE_CURRENT_SOURCE_DIR}/kern/ast.c
     ${CMAKE_CURRENT_SOURCE_DIR}/kern/boot_script.c
     ${CMAKE_CURRENT_SOURCE_DIR}/kern/bootstrap.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/kern/callout.c
     ${CMAKE_CURRENT_SOURCE_DIR}/kern/cap.c
     ${CMAKE_CURRENT_SOURCE_DIR}/kern/clock.c
     ${CMAKE_CURRENT_SOURCE_DIR}/kern/counters.c
@@ -1391,6 +1392,7 @@ set(KERN_SOURCES
     kern/ast.c
     kern/bootstrap.c
     kern/boot_script.c
+    kern/callout.c
     kern/lock_smoke.c
     kern/clock.c
     kern/counters.c
