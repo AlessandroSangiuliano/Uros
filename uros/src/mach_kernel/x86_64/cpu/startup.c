@@ -55,6 +55,7 @@
 #include <time/passover_test.h>	/* #787: -g */
 #include <time/bound_ipi_test.h>	/* #787: -h */
 #include <time/depress_ref_test.h>	/* #787: -y */
+#include <time/clock_walk_test.h>	/* #318: the clocks from every processor */
 #include <cpu/census_test.h>	/* #657: -c */
 #include <uros_development.h>	/* #1067: -c is a development kernel's */
 #include <cpu/clock_pins_test.h>	/* #600: the clock's pins are not a line's */
@@ -633,6 +634,16 @@ machine_processors_ready(void)
 		 * and the other processors are idle.
 		 */
 		console_marks_test();
+
+#if	UROS_DEVELOPMENT
+		/*
+		 * #318: the clocks, read from every processor one reading at a
+		 * time, never step back.  Here for cons_cost_report()'s reason:
+		 * the other processors are in the scheduler and idle, so the
+		 * readers bound to them run at once.
+		 */
+		clock_walk_test();
+#endif	/* UROS_DEVELOPMENT */
 
 		/*
 		 * -P on a machine with more than one processor: prove that an

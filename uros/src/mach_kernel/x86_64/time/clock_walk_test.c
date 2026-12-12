@@ -1,0 +1,220 @@
+/*
+ * Copyright (c) 2026 Alessandro Sangiuliano (Slex) <alex22_7@hotmail.com>
+ * SPDX-License-Identifier: MIT
+ *
+ * clock_walk: the clocks, read from every processor, never step back (#318).
+ *
+ * A reader on each processor reads REALTIME_CLOCK and URMACH_MONOTONIC_CLOCK
+ * in turn for CW_MS, each reading taken under one lock, so that the readings
+ * of every processor are in one order -- the order the lock gave them -- and
+ * one below the reading before it is a step back of the clock, not of the
+ * test.  Each clock's steps back are counted, with the largest.
+ *
+ * What it is there to catch, of the clocks before #318's timebase:
+ *   - the anchor stamped before the time moves: the master's tick stamps the
+ *     TSC it interpolates from, then runs hertz_tick(), whose utime_tick()
+ *     advances the kept time after timeout_tick(); a reading in between pairs
+ *     the new anchor with the old time, and is up to a tick below the one
+ *     before it;
+ *   - a delta that wraps: rdtsc() - anchor taken unsigned, so that a counter a
+ *     little behind the anchor -- another processor's, or a read taken before
+ *     the anchor's load -- comes out as a whole tick, and the next reading is
+ *     a tick below it.
+ * The monotonic clock has the anchor and its time as one pair under a
+ * sequence, and gives nothing below what it has given: it may pause, and must
+ * not step back.
+ *
+ * Every boot of a development kernel with more than one processor, from
+ * machine_processors_ready(); on one, NOT ASKED -- the tick runs whole on the
+ * processor that reads, and no reading can land inside another's.
+ */
+
+#include <stdint.h>
+
+#include <cpus.h>
+#include <kern/clock.h>			/* struct clock_ops */
+#include <kern/cpu_number.h>		/* master_cpu */
+#include <kern/lock.h>			/* hw_lock */
+#include <kern/misc_protos.h>		/* printf */
+#include <kern/processor.h>
+#include <kern/sched_prim.h>
+#include <kern/task.h>
+#include <kern/thread.h>
+#include <kern/time_out.h>		/* hz */
+#include <mach/machine.h>		/* machine_slot[] */
+#include <cpu/regs.h>			/* cpu_pause */
+#include <time/tsc.h>
+#include <time/clock_walk_test.h>
+
+extern struct clock_ops	rtc_ops;		/* REALTIME_CLOCK */
+extern struct clock_ops	urmach_mono_ops;	/* URMACH_MONOTONIC_CLOCK */
+
+#define	CW_MS		300	/* how long the readers read */
+#define	CW_CLOCKS	2
+
+static hw_lock_data_t	cw_lock;
+static uint64_t		cw_last[CW_CLOCKS];	/* under cw_lock */
+static uint64_t		cw_back_max[CW_CLOCKS];
+static uint32_t		cw_backs[CW_CLOCKS];
+static uint64_t		cw_reads[CW_CLOCKS];
+static volatile int	cw_go, cw_stop;
+static volatile uint32_t cw_started, cw_ended;
+static volatile int	cw_cpu_next;
+
+static uint64_t
+cw_read(int clock)
+{
+	tvalspec_t	t;
+	struct clock_ops *ops = clock == 0 ? &rtc_ops : &urmach_mono_ops;
+
+	if (ops->c_gettime(&t) != KERN_SUCCESS)
+		return 0;
+	return (uint64_t) t.tv_sec * 1000000000ULL + (uint64_t) t.tv_nsec;
+}
+
+/* One reading of `clock', in the order cw_lock gives. */
+static void
+cw_step(int clock)
+{
+	uint64_t	now;
+
+	hw_lock_lock(&cw_lock);
+	now = cw_read(clock);
+	if (now < cw_last[clock]) {
+		cw_backs[clock]++;
+		if (cw_last[clock] - now > cw_back_max[clock])
+			cw_back_max[clock] = cw_last[clock] - now;
+	} else {
+		cw_last[clock] = now;
+	}
+	cw_reads[clock]++;
+	hw_lock_unlock(&cw_lock);
+}
+
+static void
+cw_loop(void)
+{
+	(void) __atomic_add_fetch(&cw_started, 1, __ATOMIC_SEQ_CST);
+	while (!cw_go)
+		cpu_pause();
+	while (!cw_stop) {
+		cw_step(0);
+		cw_step(1);
+	}
+	(void) __atomic_add_fetch(&cw_ended, 1, __ATOMIC_SEQ_CST);
+}
+
+/* A reader bound to the processor the starter hands it. */
+static void
+cw_reader(void)
+{
+	int	cpu = cw_cpu_next;
+
+	cw_cpu_next = -1;
+	thread_bind(current_thread(), cpu_to_processor(cpu));
+	thread_block((void (*)(void)) 0);	/* runs next where it is bound */
+	cw_loop();
+	thread_bind(current_thread(), PROCESSOR_NULL);
+	thread_terminate_self();
+}
+
+static int
+cw_wait(volatile uint32_t *n, uint32_t want)
+{
+	uint64_t	spins;
+
+	for (spins = 0; spins < 2000000000ULL; spins++) {
+		if (*n >= want)
+			return 1;
+		cpu_pause();
+	}
+	return 0;
+}
+
+void
+clock_walk_test(void)
+{
+	static const char *const names[CW_CLOCKS] = {
+		"REALTIME_CLOCK", "URMACH_MONOTONIC_CLOCK"
+	};
+	uint64_t	rate = tsc_hz(), t0;
+	int		cpu, c;
+	uint32_t	readers = 0;
+
+	for (cpu = 0; cpu < NCPUS; cpu++)
+		if (machine_slot[cpu].is_cpu && machine_slot[cpu].running)
+			readers++;
+	if (readers < 2) {
+		printf("clock_walk: NOT ASKED -- %u processor(s): the tick runs "
+		       "whole on the processor that reads, so no reading lands "
+		       "inside another's (#318)\n", readers);
+		return;
+	}
+	if (rate == 0) {
+		printf("clock_walk: NOT ASKED -- the TSC has no rate to time "
+		       "the readers by (#318)\n");
+		return;
+	}
+
+	hw_lock_init(&cw_lock);
+	for (c = 0; c < CW_CLOCKS; c++) {
+		cw_last[c] = 0;
+		cw_back_max[c] = 0;
+		cw_backs[c] = 0;
+		cw_reads[c] = 0;
+	}
+	cw_go = 0;
+	cw_stop = 0;
+	cw_started = 0;
+	cw_ended = 0;
+
+	/*
+	 * This thread on the master, bound there so that which processor it is
+	 * on is known without reading cpu_number() where it could move, and one
+	 * reader on every other processor.
+	 */
+	thread_bind(current_thread(), master_processor);
+	thread_block((void (*)(void)) 0);
+	readers = 0;
+	for (cpu = 0; cpu < NCPUS; cpu++) {
+		if (!machine_slot[cpu].is_cpu || !machine_slot[cpu].running ||
+		    cpu == master_cpu)
+			continue;
+		cw_cpu_next = cpu;
+		if (kernel_thread(kernel_task, cw_reader, (char *) 0)
+		    == THREAD_NULL) {
+			cw_cpu_next = -1;
+			continue;
+		}
+		while (cw_cpu_next != -1)
+			cpu_pause();
+		readers++;
+	}
+	if (!cw_wait(&cw_started, readers)) {
+		cw_stop = 1;
+		cw_go = 1;
+		thread_bind(current_thread(), PROCESSOR_NULL);
+		printf("clock_walk: NOT ASKED -- %u of %u readers reached their "
+		       "processors (#318)\n", cw_started, readers);
+		return;
+	}
+
+	cw_go = 1;
+	t0 = rdtsc();
+	while ((rdtsc() - t0) / (rate / 1000) < CW_MS) {
+		cw_step(0);
+		cw_step(1);
+	}
+	cw_stop = 1;
+	(void) cw_wait(&cw_ended, readers);
+	thread_bind(current_thread(), PROCESSOR_NULL);
+
+	for (c = 0; c < CW_CLOCKS; c++)
+		printf("clock_walk: %s read %llu times from %u processors "
+		       "over %u ms, one reading at a time: %s%u step(s) back, "
+		       "the largest %llu ns (#318)\n",
+		       names[c], (unsigned long long) cw_reads[c],
+		       readers + 1, CW_MS,
+		       cw_backs[c] == 0 ? "" : "WRONG -- ",
+		       cw_backs[c], (unsigned long long) cw_back_max[c]);
+}
