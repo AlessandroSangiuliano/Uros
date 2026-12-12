@@ -1,35 +1,56 @@
 Kind: widen
 Issue: #923
-Holds open: unsynchronised TSCs -- the monotonic clock's reading takes the TSC 5 ms further on per processor number, so two processors' readings of one moment differ by up to a tick: the clock must still never go back
+Holds open: unsynchronised counters -- the timebase's count, the TSC's or the HPET's, is read 200 us further on per processor number, so two processors' readings of one moment differ by up to 600 us at four processors: the clock must still never go back
 Run: --entry 14 600 -smp 4
 Note: preemption is off around the reading, so that the number is that of the processor whose TSC is read; the first version read cpu_number() with it on, and the #626 check said WRONG in every boot of the A/B, the fixed tree's included.  Over it the fixed tree passed 4 of 4 at 961a96ce on omen, TCG and KVM, with no #626 report
+Note: made again on 12/12 for #318's timebase, which both clocks read: the skew is on its count, whichever source it reads, and 200 us a processor number where it was 5 ms -- clock_walk holds every reader's clock to its own counter within a millisecond, and a skew of 15 ms carried by the floor onto processor 0 is a clock running ahead of that processor's counter, which the fixed tree would be WRONG for; tsc_agree reads the TSC itself and does not see it
 Premise: none -- a condition it puts in place on every boot it runs in, not a window that a boot may or may not meet
 
-diff --git a/uros/src/mach_kernel/x86_64/time/clock_dev.c b/uros/src/mach_kernel/x86_64/time/clock_dev.c
-index 31854f3b..f29206c5 100644
---- a/uros/src/mach_kernel/x86_64/time/clock_dev.c
-+++ b/uros/src/mach_kernel/x86_64/time/clock_dev.c
-@@ -56,6 +56,8 @@
- #include <kern/time_out.h>		/* tick -- microseconds per tick */
- #include <x86_64/time/tsc.h>		/* rdtsc, tsc_hz -- the sub-tick ruler */
- #include <x86_64/sync/atomic.h>		/* atomic_cmpxchg64 -- the monotonic clock's floor */
-+#include <x86_64/cpu_number.h>		/* 923-widen-tsc-skew */
+diff --git a/uros/src/mach_kernel/x86_64/time/timebase.c b/uros/src/mach_kernel/x86_64/time/timebase.c
+index f4db78e30..bcb46e424 100644
+--- a/uros/src/mach_kernel/x86_64/time/timebase.c
++++ b/uros/src/mach_kernel/x86_64/time/timebase.c
+@@ -73,6 +73,7 @@
+ #include <time/rulers.h>		/* whether the rulers trust the HPET */
+ #include <time/tsc.h>
+ #include <time/timebase.h>
 +#include <kern/cpu_data.h>		/* 923-widen-tsc-skew: disable_preemption */
+ #include <machine_timebase.h>		/* the hooks kern/posixtime.c calls */
+ 
+ #define	NS_PER_SEC	1000000000ULL
+@@ -136,17 +137,32 @@ tb_source_hz(unsigned source)
+ static uint64_t
+ tb_count(const struct tb_pair *p)
+ {
++	uint64_t	c;
++
+ 	switch (p->source) {
+ 	case TB_TSC:
+-		return rdtsc_ordered();
++		c = rdtsc_ordered();
++		break;
+ 	case TB_HPET:
+ 		if (p->width == 32)
+ 			return (uint32_t) (hpet_read32() + p->count_off);
+-		return hpet_read();
++		c = hpet_read();
++		break;
+ 	case TB_TICK:
+ 		return (uint64_t) clock_event_ticks((unsigned) master_cpu);
++	default:
++		return 0;
+ 	}
+-	return 0;
++	/*
++	 * 923-widen-tsc-skew: each processor reads the count 200 us further on
++	 * per processor number, as unsynchronised counters would -- with
++	 * preemption off, so that the number is that of the processor whose
++	 * count is read
++	 */
++	disable_preemption();
++	c += (uint64_t) cpu_number() * (tb_source_hz(p->source) / 5000);
++	enable_preemption();
++	return c;
+ }
  
  /*
-  * ⚠️ <sys/time.h> is deliberately not included, although it is where the rest
-@@ -453,7 +455,13 @@ mono_gettime(tvalspec_t *cur_time)
- 		anchor = mono_tsc;
- 		__asm__ __volatile__("" ::: "memory");
- 	} while (mono_seq != seq);
--	ns = base + wall_subtick_nsec(anchor);
-+	/* 923-widen-tsc-skew: each processor reads the TSC 5 ms further on per
-+	 * processor number, as unsynchronised TSCs would -- with preemption off,
-+	 * so that the number is that of the processor whose TSC is read */
-+	disable_preemption();
-+	ns = base + wall_subtick_nsec(anchor - (uint64_t) cpu_number() *
-+				       (tsc_hz() / 200));
-+	enable_preemption();
- 
- 	/* Never below what any processor has been given. */
- 	given = mono_given;
