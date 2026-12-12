@@ -13,14 +13,20 @@
  * the one before can take -- a count that wrapped, where a floor turned its
  * step back into a leap and a pause.
  *
- * And each reader holds each clock to its own counter: between two of its
- * readings the clock may not have gone further than the TSC did, nor less
- * than the TSC did -- a reading that pairs one base with another's count runs
- * ahead, and a clock that has stopped, a count refused where it should have
- * been taken, falls behind.  The TSC is read on both sides of each reading,
- * so that what the counter did between two readings is bounded from both
- * sides, whatever held the reader in between; the slack is CW_SLACK_NS, and
- * one count of the timebase's source more, a tick where it is the tick.
+ * And each reader holds each clock to its own counter: from its first reading
+ * to each later one, the clock may not have gone further than the TSC did,
+ * nor less than the TSC did -- a reading that pairs one base with another's
+ * count runs ahead, and a clock that has stopped, a count refused where it
+ * should have been taken, falls behind.  From the first reading and not from
+ * the one before: a clock stopped for a hundred milliseconds falls behind by
+ * a microsecond between two readings a microsecond apart, which no slack can
+ * tell from a rounding, and by the whole hundred milliseconds from the first
+ * (12/12: 318-count32-taken-in-64-bits stopped the clocks half way through
+ * the walk, and two consecutive readings told it once, where a reader under
+ * TCG waited 3 ms between two).  The TSC is read on both sides of each
+ * reading, so that what the counter did between two readings is bounded from
+ * both sides, whatever held the reader in between; the slack is CW_SLACK_NS,
+ * and one count of the timebase's source more, a tick where it is the tick.
  *
  * What it is there to catch, of the clocks before #318's timebase:
  *   - the anchor stamped before the time moves: the master's tick stamps the
@@ -96,9 +102,9 @@ static uint64_t		cw_jump_max[CW_CLOCKS];
 static uint32_t		cw_aheads[CW_CLOCKS];
 static uint32_t		cw_behinds[CW_CLOCKS];
 static uint64_t		cw_apart_max[CW_CLOCKS];	/* ahead or behind */
-static uint64_t		cw_prev_clock[NCPUS][CW_CLOCKS];	/* each reader's own */
-static uint64_t		cw_prev_before[NCPUS][CW_CLOCKS];	/* its TSC around it */
-static uint64_t		cw_prev_after[NCPUS][CW_CLOCKS];
+static uint64_t		cw_first_clock[NCPUS][CW_CLOCKS];	/* each reader's first */
+static uint64_t		cw_first_before[NCPUS][CW_CLOCKS];	/* its TSC around it */
+static uint64_t		cw_first_after[NCPUS][CW_CLOCKS];
 static uint64_t		cw_rate;
 static volatile int	cw_go, cw_stop;
 static volatile uint32_t cw_started, cw_ended;
@@ -137,22 +143,26 @@ cw_apart(int clock, uint64_t by)
 static void
 cw_step(int clock, int slot)
 {
-	uint64_t	now, before, after, prev, ran, most, least;
+	uint64_t	now, before, after, first, ran, most, least;
 
 	hw_lock_lock(&cw_lock);
 	before = rdtsc_ordered();
 	now = cw_read(clock);
 	after = rdtsc_ordered();
-	prev = cw_prev_clock[slot][clock];
-	if (prev != 0 && now >= prev) {
+	first = cw_first_clock[slot][clock];
+	if (first == 0) {
+		cw_first_clock[slot][clock] = now;
+		cw_first_before[slot][clock] = before;
+		cw_first_after[slot][clock] = after;
+	} else if (now >= first) {
 		/*
-		 * Between the two readings the counter went at most from
-		 * before the last to after this, and at least from after the
-		 * last to before this.
+		 * Since the reader's first reading the counter went at most
+		 * from before that one to after this, and at least from after
+		 * that one to before this.
 		 */
-		ran = now - prev;
-		most = cw_ns(after - cw_prev_before[slot][clock]);
-		least = cw_ns(before - cw_prev_after[slot][clock]);
+		ran = now - first;
+		most = cw_ns(after - cw_first_before[slot][clock]);
+		least = cw_ns(before - cw_first_after[slot][clock]);
 		if (ran > most + cw_slack) {
 			cw_aheads[clock]++;
 			cw_apart(clock, ran - most);
@@ -161,9 +171,6 @@ cw_step(int clock, int slot)
 			cw_apart(clock, least - ran);
 		}
 	}
-	cw_prev_clock[slot][clock] = now;
-	cw_prev_before[slot][clock] = before;
-	cw_prev_after[slot][clock] = after;
 	if (now < cw_last[clock]) {
 		cw_backs[clock]++;
 		if (cw_last[clock] - now > cw_back_max[clock])
@@ -257,9 +264,9 @@ clock_walk_test(void)
 		cw_behinds[c] = 0;
 		cw_apart_max[c] = 0;
 		for (cpu = 0; cpu < NCPUS; cpu++) {
-			cw_prev_clock[cpu][c] = 0;
-			cw_prev_before[cpu][c] = 0;
-			cw_prev_after[cpu][c] = 0;
+			cw_first_clock[cpu][c] = 0;
+			cw_first_before[cpu][c] = 0;
+			cw_first_after[cpu][c] = 0;
 		}
 	}
 	cw_rate = rate;
