@@ -38,7 +38,7 @@
 # Imported, with sys.dont_write_bytecode set first: nothing is to be left in
 # scripts/.
 
-import ctypes, os, signal, subprocess, sys
+import ctypes, glob, os, signal, subprocess, sys
 
 LOCK = "/tmp/uros-x86_64-run.lock"
 PR_SET_PDEATHSIG = 1		# prctl(2): a signal for when the parent dies
@@ -64,6 +64,14 @@ def take(who):
     except FileExistsError:
         print(f"{who}: another x86-64 run is in flight ({LOCK}) — refusing "
               f"to interleave", file=sys.stderr)
+        return None
+    # #1130: and no run in a slot beside it -- asked once the lock is held, as
+    # run-x86_64.sh asks, so that the two kinds of run never both go.
+    slots = sorted(glob.glob(LOCK + ".slot-*"))
+    if slots:
+        os.rmdir(LOCK)
+        print(f"{who}: a run in a slot is in flight ({slots[0]}) — refusing "
+              f"to take the machine", file=sys.stderr)
         return None
     return _owner()
 

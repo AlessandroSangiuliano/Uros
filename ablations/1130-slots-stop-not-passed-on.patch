@@ -1,0 +1,44 @@
+Kind: ablation
+Issue: #1130
+Takes out: the stop's handling in ablations-in-slots.sh -- its trap kills the jobs in flight and goes on, and the ablations that boot alone run in the foreground, as on 11/12: a SIGTERM is taken only once the ablate.sh in the foreground has ended by itself, and the next is begun.  harness-lifecycle-check.sh's slotsstop sends the script SIGTERM while the first of two stand-ins runs
+Script: scripts/harness-lifecycle-check.sh
+Script: --only
+Script: slotsstop
+Expect: lifecycle: slotsstop: .* -- WRONG
+
+diff --git a/scripts/ablations-in-slots.sh b/scripts/ablations-in-slots.sh
+index bb2b5868e..936a8599c 100755
+--- a/scripts/ablations-in-slots.sh
++++ b/scripts/ablations-in-slots.sh
+@@ -175,11 +175,10 @@ report() {	# IDX RC SECONDS WHERE
+ # only once that ablate.sh had ended by itself, and began the next (11/12, a
+ # giro stopped on OMEGA went on to two more ablations).
+ STOP=""
+-trap 'STOP=1; kill -TERM $(jobs -p) 2>/dev/null' TERM INT HUP
++trap 'kill -TERM $(jobs -p) 2>/dev/null' TERM INT HUP	# 1130-slots-stop-not-passed-on: the jobs killed, and on
+ pending=("${SLOTTED[@]}")
+ running=0
+ while [ ${#pending[@]} -gt 0 ] || [ $running -gt 0 ]; do
+-	[ -z "$STOP" ] || pending=()
+ 	left=()
+ 	for i in "${pending[@]}"; do
+ 		if [ "$JOBS" != 0 ] && [ $running -ge "$JOBS" ]; then
+@@ -225,17 +224,10 @@ done
+ # Each a job waited for, so that a stop's trap runs during it; its status is
+ # then the next wait's.
+ for i in "${ALONE[@]}"; do
+-	[ -z "$STOP" ] || break
+ 	start=$SECONDS
+ 	(cd "$REPO" && exec env UROS_ABLATE_REF_BUILD="${REFS[i]}" scripts/ablate.sh --ab --boots "${NBS[i]}" \
+-		--accel "$ACCEL" "${PATCHES[i]}") > "$OUT/${NAMES[i]}.out" 2>&1 < /dev/null &
+-	job=$!
+-	wait "$job"
++		--accel "$ACCEL" "${PATCHES[i]}") > "$OUT/${NAMES[i]}.out" 2>&1 < /dev/null	# 1130-slots-stop-not-passed-on: in the foreground
+ 	rc=$?
+-	if [ -n "$STOP" ] && [ $rc -gt 128 ]; then
+-		wait "$job"
+-		rc=$?
+-	fi
+ 	report "$i" "$rc" $((SECONDS - start)) "alone"
+ done
+ if [ -n "$STOP" ]; then
