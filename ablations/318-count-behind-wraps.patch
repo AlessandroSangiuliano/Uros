@@ -3,6 +3,8 @@ Issue: #318
 Over: 318-widen-pair-retaken-each-tick.patch
 Takes out: the refusal of a count behind the base -- it is taken unsigned, as the interpolation before the timebase took it, and a processor's count a little behind the base wraps into a reading centuries ahead, where the floor then holds every reading after it
 Run: --entry 0 300 -smp 4
+Accel: kvm
+Note: under KVM alone (12/12).  Under TCG the timebase reads qemu's HPET, whose period is 10 ns to the femtosecond, so that a count's nanoseconds are a multiplication by exactly 10 * 2^32: a delta of -6733 counts taken unsigned, 2^64 - 6733, times that, wraps in 64 bits back to -67330 ns -- a step back of 67 us, which the floor turns into a pause, and no leap.  With the widen over it, a boot of the fixed tree under TCG on victus refused 390 counts behind the base in the walk, the furthest 6733 counts, and the ablated tree was caught 0 of 2 under TCG on OMEGA and 0 of 1 on victus, and 2 of 2 under KVM on OMEGA.  A TSC's rate, or a real HPET's 14.318 MHz, makes a multiplier that does not wrap back, and the wrapped count leaps centuries ahead
 Expect: clock_walk: [A-Z_]+ read [0-9]+ times .* WRONG -- [0-9]+ step\(s\) back, the largest [0-9]+ ns; [1-9][0-9]* leap\(s\) past a second
 
 diff --git a/uros/src/mach_kernel/x86_64/time/timebase.c b/uros/src/mach_kernel/x86_64/time/timebase.c
