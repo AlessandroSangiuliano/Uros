@@ -1,8 +1,8 @@
 Kind: widen
 Issue: #679
-Holds open: an 8254 whose firmware gates it, as Skylake's and Apollo Lake's may (Linux c8c4076723da): channel 2 reads back one count for ever, so the TSC's calibration gets no rate from it, and its output stays low, so a wait on it would never end -- the fixed tree refuses it on the calibration's verdict and waits on nothing, and every self-test that timed a window by it says NOT ASKED in those words
+Holds open: an 8254 whose firmware gates it, as Skylake's and Apollo Lake's may (Linux c8c4076723da): channel 2 reads back one count for ever, so the TSC's calibration finds it not counting, and its output stays low, so a wait on it would never end -- the fixed tree refuses it on the calibration's verdict and waits on nothing, and every self-test that timed a window by it says NOT ASKED in those words
 Run: --entry 14 300 -smp 1
-Premise: NOT ASKED, the 8254 gave the TSC's calibration no rate, read back from its channel 2 -- the tick's count over 200 ms
+Premise: NOT ASKED, the 8254's channel 2 did not count when the TSC's calibration read it back -- the tick's count over 200 ms
 
 diff --git a/uros/src/mach_kernel/x86_64/time/pit.c b/uros/src/mach_kernel/x86_64/time/pit.c
 index e4c028af..aab26051 100644

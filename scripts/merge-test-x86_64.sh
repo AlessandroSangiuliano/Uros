@@ -1060,8 +1060,8 @@ judge() {	# entry verdict log-of-the-harness full-log accelerator -smp
 	# own and asks the 8254's refusal itself.
 	nopit)	harness_ended "$h" &&
 		grep -aq 'the TSC against each ruler: 8254 no median' "$f" &&
-		grep -aq "NOT ASKED, the 8254 gave the TSC's calibration no rate, read back from its channel 2 -- the tick's count over 200 ms" "$f" &&
-		grep -aq "NOT ASKED, the 8254 gave the TSC's calibration no rate, read back from its channel 2 -- a device interrupt through the probe" "$f" &&
+		grep -aq "NOT ASKED, the 8254's channel 2 did not count when the TSC's calibration read it back -- the tick's count over 200 ms" "$f" &&
+		grep -aq "NOT ASKED, the 8254's channel 2 did not count when the TSC's calibration read it back -- a device interrupt through the probe" "$f" &&
 		NOTE='the 8254 found missing, its windows not asked' ;;
 	# #598: an HPET that can send an FSB message (--hpet fsb) sends it, and
 	# while interrupts are remapped takes its pin instead, for the reason

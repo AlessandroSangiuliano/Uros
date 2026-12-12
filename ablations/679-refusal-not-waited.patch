@@ -1,7 +1,7 @@
 Kind: ablation
 Issue: #679
 Over: 679-widen-gated.patch
-Takes out: pit_delay_us()'s refusal of an 8254 the calibration got no rate from (8e80501b) -- the first window waits on the gated output after all, runs out its budget, and the self-tests say NOT ASKED in the words of a wait that ran out, where the 8254 was known not to count before any of them waited
+Takes out: pit_delay_us()'s refusal of an 8254 the calibration found not counting (8e80501b) -- the first window waits on the gated output after all, runs out its budget, and the self-tests say NOT ASKED in the words of a wait that ran out, where the 8254 was known not to count before any of them waited
 Run: --entry 14 300 -smp 1
 Expect: NOT ASKED, the 8254's output never rose, 2\^34 TSC counts after its count began -- the tick's count over 200 ms
 

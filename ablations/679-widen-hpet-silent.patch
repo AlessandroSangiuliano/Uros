@@ -1,6 +1,6 @@
 Kind: widen
 Issue: #679
-Holds open: an HPET the tables describe and that counts for no one -- the TSC's calibration reads it never moving and gets no rate, and delay() reads it stopped -- so delay() must not wait on it, and delay's self-test says it is there and not to be waited on
+Holds open: an HPET the tables describe and that counts for no one -- the TSC's calibration reads it never moving, and delay() reads it stopped -- so delay() must not wait on it, and delay's self-test says it is there and not to be waited on
 Run: --entry 14 300 -smp 1
 Premise: delay: \[2\] the HPET is there and not to be waited on
 
