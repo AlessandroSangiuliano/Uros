@@ -614,11 +614,7 @@ thread_timeout_setup(
 	register thread_t	thread)
 {
 	callout_init(&thread->timer);		/* #1025 */
-	thread->depress_timer.fcn = (timeout_fcn_t)thread_depress_timeout;
-	thread->depress_timer.param = (void *)thread;
-#if	NCPUS > 1
-	thread->depress_timer.bound_processor = PROCESSOR_NULL;
-#endif	/* NCPUS > 1 */
+	callout_init(&thread->depress_timer);
 }
 
 static __inline__ boolean_t	wake_dequeued(

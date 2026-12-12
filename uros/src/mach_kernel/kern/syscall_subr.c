@@ -498,11 +498,11 @@ thread_depress_priority(
 	register thread_t	thread,
 	mach_msg_timeout_t	depress_time)
 {
-    natural_t ticks;
+    uint64_t	ns;
     spl_t	s;
 
-    /* convert from milliseconds to ticks */
-    ticks = convert_ipc_timeout_to_ticks(depress_time);
+    /* #1025: the milliseconds as nanoseconds, no longer ticks and one more */
+    ns = (uint64_t) depress_time * 1000000;
 
     s = splsched();
     thread_lock(thread);
@@ -510,7 +510,7 @@ thread_depress_priority(
     /*
      *	If thread is already depressed, override previous depression.
      */
-    reset_timeout_check(&thread->depress_timer);
+    (void) callout_stop(&thread->depress_timer);
 
     /*
      * If we haven't already saved the priority to be restored
@@ -524,8 +524,15 @@ thread_depress_priority(
     thread->priority = DEPRESSPRI;
     assert(thread->runq == RUN_QUEUE_NULL);
     thread->sched_pri = DEPRESSPRI;
-    if (ticks != 0)
-	set_timeout(&thread->depress_timer, ticks);
+    /*
+     * #1025: on this processor's callout queue, its end run by the
+     * processor's softclock thread: it gives a priority back and makes no
+     * thread runnable, so it is not one for the clock's interrupt.
+     */
+    if (ns != 0)
+	(void) callout_reset_on(&thread->depress_timer, ns, 0,
+				(callout_func_t *) thread_depress_timeout,
+				thread, cpu_number(), 0);
 
     thread_unlock(thread);
 
@@ -558,6 +565,19 @@ thread_depress_timeout(
     thread_lock(thread);
 
     /*
+     * #1025: FreeBSD's idiom for a callout without a lock of its own, as
+     * thread_timeout() has it: set again since it fired (pending) is a later
+     * depression's, and stopped (not active) is one an abort ended.
+     */
+    if (callout_pending(&thread->depress_timer) ||
+	!callout_active(&thread->depress_timer)) {
+	thread_unlock(thread);
+	splx(s);
+	return;
+    }
+    callout_deactivate(&thread->depress_timer);
+
+    /*
      *	If we lose a race with thread_depress_abort,
      *	then depress_priority might be -1.
      */
@@ -582,14 +602,11 @@ thread_depress_timeout(
 
     thread_unlock(thread);
     /*
-     * Release the reference set_timeout() took for this timer (#787
-     * section 11): the depression timer holds one on its thread while it
-     * is set, so a thread terminated as its depression runs out is not
-     * freed before this runs.  Released whatever the depression's state,
-     * as thread_timeout() releases its own; softclock() cleared the timer
-     * before calling, so no reset_timeout() releases it in our stead.
+     * #1025: no reference to give back.  #787 section 11 had this timer hold
+     * one, so that a thread terminated as its depression ran out was not
+     * freed before this ran; thread_deallocate() now drains the timer before
+     * the thread is freed, which keeps the same promise without one.
      */
-    thread_deallocate(thread);
     splx(s);
 }
 
@@ -653,12 +670,12 @@ thread_depress_abort_fast(
     s = splsched();
     thread_lock(thread);
     if (thread->depress_priority >= 0) {
-	reset_timeout_check(&thread->depress_timer);
+	(void) callout_stop(&thread->depress_timer);
 	thread->priority = thread->depress_priority;
 	thread->depress_priority = -1;
 	compute_priority(thread, TRUE);
     } else if (thread->depress_priority == -2) {
-	reset_timeout_check(&thread->depress_timer);
+	(void) callout_stop(&thread->depress_timer);
 	thread->depress_priority = -1;
 	compute_priority(thread, TRUE);
     } else

@@ -1760,13 +1760,15 @@ thread_deallocate(
 	splx(s);
 
 	/*
-	 * #1025: the wait timer holds no reference, so it is stopped here, and
-	 * a run of thread_timeout() in progress in another processor's clock
-	 * interrupt waited for: past this, nothing of the timer's touches the
+	 * #1025: the wait timer and the depression timer hold no reference,
+	 * so they are stopped here, and a run in progress waited for --
+	 * thread_timeout() in a clock's interrupt, thread_depress_timeout() in a
+	 * softclock thread: past this, nothing of the timers' touches the
 	 * thread.  Here and not under the lock below, which that run takes, and
 	 * where a wait may block, as pset_lock() just after does.
 	 */
 	(void) callout_drain(&thread->timer);
+	(void) callout_drain(&thread->depress_timer);
 
 #if	MACH_HOST
 	thread_freeze(thread);
@@ -1778,28 +1780,12 @@ thread_deallocate(
 	s = splsched();
 	thread_lock(thread);
 
-	{
-		/*
-		 * The reference a set depression timer holds on the thread
-		 * (#787), taken in set_timeout().  When the only references
-		 * left are ours and that timer's, cancel it --
-		 * reset_timeout_check() gives it back -- so the drop below
-		 * reaches zero and the thread is freed.  A timer that has
-		 * fired is TELT_PENDING, not TELT_SET: its reference is in
-		 * flight to its timeout function, which will deallocate the
-		 * thread, so it is not counted here and the drop then leaves
-		 * the thread for it.  The wait timer holds none (#1025): it is
-		 * drained below, once the count is zero.
-		 */
-		int	timer_refs = 0;
-
-		if (thread->depress_timer.set == TELT_SET &&
-		    thread->depress_timer.fcn ==
-			(timeout_fcn_t) thread_depress_timeout)
-			timer_refs++;
-		if (thread->ref_count == 1 + timer_refs)
-			reset_timeout_check(&thread->depress_timer);
-	}
+	/*
+	 * #1025: no timer holds a reference on the thread any more -- #787 had
+	 * the wait timer and the depression timer each take one, and cancelled
+	 * them here when they were all that was left.  Both are callouts now,
+	 * drained below once the count is zero.
+	 */
 
 	if (thread_ref_drop(thread) > 0) {
 #if	MACH_HOST
@@ -1839,9 +1825,8 @@ thread_deallocate(
 	    panic("thread deallocating itself");
 
 	/*
-	 *	Remove pending timeouts.  The wait timer was drained above.
+	 *	The timers were drained above (#1025).
 	 */
-	reset_timeout_check(&thread->depress_timer);
 	thread->depress_priority = -1;
 
 	pset_remove_thread(pset, thread);

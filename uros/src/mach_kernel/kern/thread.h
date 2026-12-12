@@ -508,7 +508,7 @@ typedef struct thread_shuttle {
 
 	/* Time-outs */
 	struct callout	timer;		/* its wait's deadline (#1025) */
-	timer_elt_data_t depress_timer;	/* timer for priority depression */
+	struct callout	depress_timer;	/* its depression's end (#1025) */
 
 	/* Ast/Halt data structures */
 	boolean_t	active;		/* how alive is the thread */
