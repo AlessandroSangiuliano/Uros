@@ -13,6 +13,15 @@
  * the one before can take -- a count that wrapped, where a floor turned its
  * step back into a leap and a pause.
  *
+ * And each reader holds each clock to its own counter: between two of its
+ * readings the clock may not have gone further than the TSC did, nor less
+ * than the TSC did -- a reading that pairs one base with another's count runs
+ * ahead, and a clock that has stopped, a count refused where it should have
+ * been taken, falls behind.  The TSC is read on both sides of each reading,
+ * so that what the counter did between two readings is bounded from both
+ * sides, whatever held the reader in between; the slack is CW_SLACK_NS, and
+ * one count of the timebase's source more, a tick where it is the tick.
+ *
  * What it is there to catch, of the clocks before #318's timebase:
  *   - the anchor stamped before the time moves: the master's tick stamps the
  *     TSC it interpolates from, then runs hertz_tick(), whose utime_tick()
@@ -26,6 +35,11 @@
  * The monotonic clock has the anchor and its time as one pair under a
  * sequence, and gives nothing below what it has given: it may pause, and must
  * not step back.
+ *
+ * Where the timebase reads a 32-bit count (timebase=hpet32), its wrap is put
+ * in the middle of the walk (timebase_wrap_in()), and the line says the count
+ * was seen to wrap: a 32-bit counter wraps every few minutes, and every
+ * processor reads across it here.
  *
  * Every boot of a development kernel with more than one processor, from
  * machine_processors_ready(); on one, NOT ASKED -- the tick runs whole on the
@@ -43,11 +57,10 @@
 #include <kern/sched_prim.h>
 #include <kern/task.h>
 #include <kern/thread.h>
-#include <kern/time_out.h>		/* hz */
 #include <mach/machine.h>		/* machine_slot[] */
 #include <cpu/regs.h>			/* cpu_pause */
 #include <time/tsc.h>
-#include <time/timebase.h>		/* timebase_on_tsc */
+#include <time/timebase.h>
 #include <time/clock_walk_test.h>
 
 extern struct clock_ops	rtc_ops;		/* REALTIME_CLOCK */
@@ -63,14 +76,15 @@ extern struct clock_ops	urmach_mono_ops;	/* URMACH_MONOTONIC_CLOCK */
  */
 #define	CW_JUMP_NS	1000000000ULL
 /*
- * And between two readings of one reader, the clock may not have gone further
- * than its counter: a reading that pairs one base with another's count runs
- * ahead by up to the interval between the two bases, a tick when the pair is
- * taken again at every tick, where the floor only turns the step back after it
- * into a pause.  Less is a pause, and allowed.
+ * How far a clock may be from its reader's counter between two of the
+ * reader's readings, either way.  A reading that pairs one base with another's
+ * count runs ahead by up to the interval between the two bases, a tick when
+ * the pair is taken again at every tick, where the floor only turns the step
+ * back after it into a pause; a clock that stops falls behind by as long as it
+ * stays stopped.  Less is a pause the floor made, or a rounding, and allowed.
  */
-#define	CW_AHEAD_NS	1000000ULL
-static uint64_t		cw_ahead_limit;	/* CW_AHEAD_NS, and a tick off the TSC */
+#define	CW_SLACK_NS	1000000ULL
+static uint64_t		cw_slack;	/* CW_SLACK_NS and a count of the source */
 
 static hw_lock_data_t	cw_lock;
 static uint64_t		cw_last[CW_CLOCKS];	/* under cw_lock */
@@ -80,9 +94,11 @@ static uint64_t		cw_reads[CW_CLOCKS];
 static uint32_t		cw_jumps[CW_CLOCKS];
 static uint64_t		cw_jump_max[CW_CLOCKS];
 static uint32_t		cw_aheads[CW_CLOCKS];
-static uint64_t		cw_ahead_max[CW_CLOCKS];
+static uint32_t		cw_behinds[CW_CLOCKS];
+static uint64_t		cw_apart_max[CW_CLOCKS];	/* ahead or behind */
 static uint64_t		cw_prev_clock[NCPUS][CW_CLOCKS];	/* each reader's own */
-static uint64_t		cw_prev_tsc[NCPUS][CW_CLOCKS];
+static uint64_t		cw_prev_before[NCPUS][CW_CLOCKS];	/* its TSC around it */
+static uint64_t		cw_prev_after[NCPUS][CW_CLOCKS];
 static uint64_t		cw_rate;
 static volatile int	cw_go, cw_stop;
 static volatile uint32_t cw_started, cw_ended;
@@ -99,27 +115,55 @@ cw_read(int clock)
 	return (uint64_t) t.tv_sec * 1000000000ULL + (uint64_t) t.tv_nsec;
 }
 
+/*
+ * Counts to nanoseconds in two parts, the whole seconds and the rest, so that
+ * 64 bits hold every product: the kernel has no 128-bit division.
+ */
+static uint64_t
+cw_ns(uint64_t counts)
+{
+	return counts / cw_rate * 1000000000ULL
+	       + counts % cw_rate * 1000000000ULL / cw_rate;
+}
+
+static void
+cw_apart(int clock, uint64_t by)
+{
+	if (by > cw_apart_max[clock])
+		cw_apart_max[clock] = by;
+}
+
 /* One reading of `clock' by the reader in `slot', in the order cw_lock gives. */
 static void
 cw_step(int clock, int slot)
 {
-	uint64_t	now, tsc, prev, ran, went;
+	uint64_t	now, before, after, prev, ran, most, least;
 
 	hw_lock_lock(&cw_lock);
+	before = rdtsc_ordered();
 	now = cw_read(clock);
-	tsc = rdtsc_ordered();
+	after = rdtsc_ordered();
 	prev = cw_prev_clock[slot][clock];
-	if (prev != 0 && now > prev) {
+	if (prev != 0 && now >= prev) {
+		/*
+		 * Between the two readings the counter went at most from
+		 * before the last to after this, and at least from after the
+		 * last to before this.
+		 */
 		ran = now - prev;
-		went = (tsc - cw_prev_tsc[slot][clock]) * 1000000000ULL / cw_rate;
-		if (ran > went + cw_ahead_limit) {
+		most = cw_ns(after - cw_prev_before[slot][clock]);
+		least = cw_ns(before - cw_prev_after[slot][clock]);
+		if (ran > most + cw_slack) {
 			cw_aheads[clock]++;
-			if (ran - went > cw_ahead_max[clock])
-				cw_ahead_max[clock] = ran - went;
+			cw_apart(clock, ran - most);
+		} else if (ran + cw_slack < least) {
+			cw_behinds[clock]++;
+			cw_apart(clock, least - ran);
 		}
 	}
 	cw_prev_clock[slot][clock] = now;
-	cw_prev_tsc[slot][clock] = tsc;
+	cw_prev_before[slot][clock] = before;
+	cw_prev_after[slot][clock] = after;
 	if (now < cw_last[clock]) {
 		cw_backs[clock]++;
 		if (cw_last[clock] - now > cw_back_max[clock])
@@ -182,8 +226,8 @@ clock_walk_test(void)
 	static const char *const names[CW_CLOCKS] = {
 		"REALTIME_CLOCK", "URMACH_MONOTONIC_CLOCK"
 	};
-	uint64_t	rate = tsc_hz(), t0;
-	int		cpu, c;
+	uint64_t	rate = tsc_hz(), t0, count0 = 0, count1 = 0;
+	int		cpu, c, wrap;
 	uint32_t	readers = 0;
 
 	for (cpu = 0; cpu < NCPUS; cpu++)
@@ -210,20 +254,22 @@ clock_walk_test(void)
 		cw_jumps[c] = 0;
 		cw_jump_max[c] = 0;
 		cw_aheads[c] = 0;
-		cw_ahead_max[c] = 0;
+		cw_behinds[c] = 0;
+		cw_apart_max[c] = 0;
 		for (cpu = 0; cpu < NCPUS; cpu++) {
 			cw_prev_clock[cpu][c] = 0;
-			cw_prev_tsc[cpu][c] = 0;
+			cw_prev_before[cpu][c] = 0;
+			cw_prev_after[cpu][c] = 0;
 		}
 	}
 	cw_rate = rate;
 	/*
-	 * Off the TSC the clocks move a tick at a time, and a reading just
-	 * after one is a tick past the reading just before it, however little
-	 * the counter went: the limit is a tick more there.
+	 * The clocks move a count of the timebase's source at a time, and a
+	 * reading just after one is a count past the reading just before it,
+	 * however little the counter went: a nanosecond on the TSC, ten on
+	 * qemu's HPET, a tick on the tick.
 	 */
-	cw_ahead_limit = CW_AHEAD_NS +
-	    (timebase_on_tsc() ? 0 : (uint64_t) tick * 1000ULL);
+	cw_slack = CW_SLACK_NS + timebase_resolution_ns();
 	cw_go = 0;
 	cw_stop = 0;
 	cw_started = 0;
@@ -260,6 +306,10 @@ clock_walk_test(void)
 		return;
 	}
 
+	/* A 32-bit count's wrap, half way through the walk. */
+	wrap = timebase_wrap_in((uint64_t) CW_MS * 1000000ULL / 2);
+	if (wrap)
+		count0 = timebase_count();
 	cw_go = 1;
 	t0 = rdtsc();
 	while ((rdtsc() - t0) / (rate / 1000) < CW_MS) {
@@ -268,19 +318,45 @@ clock_walk_test(void)
 	}
 	cw_stop = 1;
 	(void) cw_wait(&cw_ended, readers);
+	if (wrap)
+		count1 = timebase_count();
 	thread_bind(current_thread(), PROCESSOR_NULL);
 
-	for (c = 0; c < CW_CLOCKS; c++)
+	/*
+	 * Two lines a clock, the order and the counter: one would pass the 256
+	 * bytes the console holds a line to (#802) with the counts a failure
+	 * prints.
+	 */
+	for (c = 0; c < CW_CLOCKS; c++) {
 		printf("clock_walk: %s read %llu times from %u processors "
 		       "over %u ms, one reading at a time: %s%u step(s) back, "
-		       "the largest %llu ns; %u leap(s) past a second, %u run(s) "
-		       "past the counter, the largest %llu ns (#318)\n",
+		       "the largest %llu ns; %u leap(s) past a second, the "
+		       "largest %llu ns (#318)\n",
 		       names[c], (unsigned long long) cw_reads[c],
 		       readers + 1, CW_MS,
-		       cw_backs[c] == 0 && cw_jumps[c] == 0 && cw_aheads[c] == 0
-		       ? "" : "WRONG -- ",
+		       cw_backs[c] == 0 && cw_jumps[c] == 0 ? "" : "WRONG -- ",
 		       cw_backs[c], (unsigned long long) cw_back_max[c],
-		       cw_jumps[c], cw_aheads[c],
-		       (unsigned long long) (cw_jump_max[c] > cw_ahead_max[c]
-		       ? cw_jump_max[c] : cw_ahead_max[c]));
+		       cw_jumps[c], (unsigned long long) cw_jump_max[c]);
+		printf("clock_walk: %s against each reader's own counter: "
+		       "%s%u run(s) past the counter and %u fall(s) behind it, "
+		       "the furthest %llu ns, %llu ns allowed (#318)\n",
+		       names[c],
+		       cw_aheads[c] == 0 && cw_behinds[c] == 0 ? ""
+		       : "WRONG -- ",
+		       cw_aheads[c], cw_behinds[c],
+		       (unsigned long long) cw_apart_max[c],
+		       (unsigned long long) cw_slack);
+	}
+	/*
+	 * The count was put a wrap away from its end, and must be seen to
+	 * have crossed it: a walk that never read across a wrap said nothing
+	 * about one.
+	 */
+	if (wrap)
+		printf("clock_walk: the timebase's 32-bit count, put %u ms "
+		       "from its wrap, read %llu before the walk and %llu after "
+		       "it: %s (#318)\n", CW_MS / 2,
+		       (unsigned long long) count0, (unsigned long long) count1,
+		       count1 < count0 ? "it wrapped inside the walk"
+		       : "WRONG -- it did not wrap inside the walk");
 }
