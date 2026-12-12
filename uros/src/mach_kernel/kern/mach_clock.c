@@ -203,6 +203,7 @@
 /* Forwards */
 void	softclock(void);
 void	timeout_tick(void);
+static void	timeout_callouts_init(void);	/* #1025 */
 
 boolean_t profile_kernel_services = TRUE;	/* Indicates wether or not we
 						 * account kernel services 
@@ -755,6 +756,7 @@ timeout_init(void)
 	queue_init(&timer_head.chain);
 	timer_head.ticks = ~0;	/* MAXUINT - sentinel */
 	timeout_ticks = 0;
+	timeout_callouts_init();		/* #1025 */
 }
 
 void
@@ -778,14 +780,66 @@ timeout_tick(void)
 }
 
 /*
- *	Compatibility for device drivers.
- *	New code should use set_timeout/reset_timeout and private timers.
- *	These code can't use a zone to allocate timers, because
- *	it can be called from interrupt handlers.
+ *	Compatibility for device drivers: timeout() and untimeout() (#1025).
+ *
+ *	A pool of callouts on the master processor's queue, run by its softclock
+ *	thread, where the old list ran every one of these bound to the master
+ *	("mandatory for drivers on platforms with asymmetric i/o").  The
+ *	interval in ticks, a tick's nanoseconds each, and the precision a wait
+ *	that says none gets.  Not allocated from a zone, because these can be
+ *	called from interrupt handlers, as the old pool was not.
+ *
+ *	`set' is the pool's, under its lock: armed and not yet run nor taken
+ *	back.  The function checks it there before it calls, so an untimeout()
+ *	that comes first wins and one that comes after answers FALSE, as the old
+ *	one did for an element already off the list.
  */
 
 #define NTIMERS		20
-timer_elt_data_t timeout_timers[NTIMERS];
+
+static struct timeout_callout {
+	struct callout	co;
+	timeout_fcn_t	fcn;
+	void		*param;
+	boolean_t	set;
+} timeout_callouts[NTIMERS];
+decl_simple_lock_data(static, timeout_callouts_lock)
+
+static void
+timeout_callouts_init(void)
+{
+	int	i;
+
+	simple_lock_init(&timeout_callouts_lock, ETAP_MISC_TIMER);
+	for (i = 0; i < NTIMERS; i++) {
+		callout_init(&timeout_callouts[i].co);
+		timeout_callouts[i].set = FALSE;
+	}
+}
+
+static void
+timeout_callout_run(void *arg)
+{
+	struct timeout_callout	*t = (struct timeout_callout *) arg;
+	timeout_fcn_t		fcn;
+	void			*param;
+	spl_t			s;
+
+	s = splsched();
+	simple_lock(&timeout_callouts_lock);
+	if (!t->set || callout_pending(&t->co)) {
+		/* taken back, or set again for later */
+		simple_unlock(&timeout_callouts_lock);
+		splx(s);
+		return;
+	}
+	fcn = t->fcn;
+	param = t->param;
+	t->set = FALSE;
+	simple_unlock(&timeout_callouts_lock);
+	splx(s);
+	(*fcn)(param);
+}
 
 /*
  *	Set timeout.
@@ -800,43 +854,24 @@ timeout(
 	void		*param,
 	int		interval)
 {
-	spl_t	s;
-	register timer_elt_t elt;
+	struct timeout_callout	*t;
+	spl_t			s;
 
 	s = splsched();
-	simple_lock(&timer_lock);
-	for (elt = &timeout_timers[0]; elt < &timeout_timers[NTIMERS]; elt++)
-	    if (elt->set == TELT_UNSET)
-		break;
-	if (elt == &timeout_timers[NTIMERS])
-	    panic("timeout");
-	elt->fcn = fcn;
-	elt->param = param;
-	elt->set = TELT_ALLOC;
-
-	/*	
-	 * When invoking timeout() ask the softclock thread to bind itself on
-	 * the master processor. This is mandatory for drivers on platforms 
-	 * with assymetric i/o.
-	 *
-	 * We could fix all existing drivers and add thread_bind
-	 * calls corresponding functions. This is a lot of work and
-	 * would not solve the problem for contributed drivers.
-	 *
-	 * Instead of systematically binding to the master processor we
-	 * could check if the calling thread is itself wired on a processor.
-	 * Unfortunately, timeout can also be called interrupt time. It would
-	 * be nice to have a generic call (with a machine dependant implementation)
-	 * telling whether or not we are in interrupt mode or not.
-	 */
-
-#if	NCPUS > 1
-	elt->bound_processor = master_processor;
-#endif	/* NCPUS > 1 */
-	simple_unlock(&timer_lock);
+	simple_lock(&timeout_callouts_lock);
+	for (t = &timeout_callouts[0]; t < &timeout_callouts[NTIMERS]; t++)
+		if (!t->set)
+			break;
+	if (t == &timeout_callouts[NTIMERS])
+		panic("timeout");
+	t->fcn = fcn;
+	t->param = param;
+	t->set = TRUE;
+	(void) callout_reset_on(&t->co,
+				(uint64_t) interval * (uint64_t) (1000000000 / hz),
+				0, timeout_callout_run, t, master_cpu, 0);
+	simple_unlock(&timeout_callouts_lock);
 	splx(s);
-
-	set_timeout(elt, (unsigned int)interval);
 }
 
 /*
@@ -848,42 +883,23 @@ untimeout(
 	register timeout_fcn_t	fcn,
 	register void		*param)
 {
-	spl_t	s;
-	register timer_elt_t elt;
+	struct timeout_callout	*t;
+	boolean_t		found = FALSE;
+	spl_t			s;
 
 	s = splsched();
-	simple_lock(&timer_lock);
-	queue_iterate(&timer_head.chain, elt, timer_elt_t, chain) {
-
-	    if ((fcn == elt->fcn) && (param == elt->param)) {
-		/*
-		 *	Found it.
-		 */
-		remqueue(&timer_head.chain, (queue_entry_t)elt);
-		elt->set = TELT_UNSET;
-
-		simple_unlock(&timer_lock);
-
-		if (timer_holds_thread_ref(fcn)) {
-			thread_t	thread;
-
-			/*
-			 * Release the extra reference on the thread, taken
-			 * in set_timeout() -- atomically, as reset_timeout()
-			 * does and for its reason (#787).
-			 */
-			thread = (thread_t) (elt->param);
-			assert(thread->ref_count > 1);
-			(void) thread_ref_drop(thread);
+	simple_lock(&timeout_callouts_lock);
+	for (t = &timeout_callouts[0]; t < &timeout_callouts[NTIMERS]; t++) {
+		if (t->set && t->fcn == fcn && t->param == param) {
+			t->set = FALSE;
+			(void) callout_stop(&t->co);
+			found = TRUE;
+			break;
 		}
-
-		splx(s);
-		return (TRUE);
-	    }
 	}
-	simple_unlock(&timer_lock);
+	simple_unlock(&timeout_callouts_lock);
 	splx(s);
-	return (FALSE);
+	return (found);
 }
 
 /*

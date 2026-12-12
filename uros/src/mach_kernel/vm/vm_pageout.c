@@ -2144,8 +2144,8 @@ vm_pageout(void)
 		 */
 		assert_wait((event_t) &vm_page_free_wanted, FALSE);
 		if (vm_page_free_wanted != 0)
-			thread_set_timeout(convert_ipc_timeout_to_ticks(
-						vm_pageout_empty_wait));
+			thread_set_timeout_ns((uint64_t)
+					      vm_pageout_empty_wait * 1000000);
 		mutex_unlock(&vm_page_queue_free_lock);
 		counter(c_vm_pageout_block++);
 		thread_block((void (*)(void)) 0);

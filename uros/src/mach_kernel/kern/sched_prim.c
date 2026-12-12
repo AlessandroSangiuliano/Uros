@@ -402,7 +402,8 @@ void		thread_check(
 
 #endif	/*DEBUG*/
 
-timer_elt_data_t recompute_priorities_timer;
+/* #1025: once a second, on the master's queue, by its softclock thread. */
+static struct callout	recompute_priorities_callout;
 
 /*
  *	State machine
@@ -486,8 +487,7 @@ decl_simple_lock_data(,wait_lock[NUMQUEUES])
 void
 sched_init(void)
 {
-	recompute_priorities_timer.fcn = (timeout_fcn_t)recompute_priorities;
-	recompute_priorities_timer.param = (void *)0;
+	callout_init(&recompute_priorities_callout);	/* #1025 */
 
 	min_quantum = hz / 10;		/* context switch 10 times/second */
 	wait_queue_init();
@@ -2689,7 +2689,9 @@ recompute_priorities(void)
 #endif	/* SIMPLE_CLOCK */
 
 	sched_tick++;		/* age usage one more time */
-	set_timeout(&recompute_priorities_timer, hz);
+	(void) callout_reset_on(&recompute_priorities_callout, 1000000000ULL,
+				0, (callout_func_t *) recompute_priorities,
+				(void *) 0, master_cpu, 0);	/* #1025 */
 #if	SIMPLE_CLOCK
 	/*
 	 *	Compensate for clock drift.  sched_usec is an
