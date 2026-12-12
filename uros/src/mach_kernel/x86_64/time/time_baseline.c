@@ -84,11 +84,11 @@ tb_put_vector(struct line *l, unsigned v, unsigned tick)
 	if (v == tick)
 		put_s(l, " (its tick)");
 	else if (v == IPI_VECTOR_CALL)
-		put_s(l, " (a cross-call)");
+		put_s(l, " (call)");
 	else if (v == IPI_VECTOR_AST)
-		put_s(l, " (an AST)");
+		put_s(l, " (AST)");
 	else if (v == IPI_VECTOR_HALT)
-		put_s(l, " (a halt)");
+		put_s(l, " (halt)");
 }
 
 /* `x' in hundredths, as "I.FF". */
@@ -193,7 +193,7 @@ tb_idle_window(uint64_t rate)
 			put_s(&l, " by others");
 		}
 		if (at_tick == 0)
-			put_s(&l, " -- WRONG, its own tick was not delivered once");
+			put_s(&l, " -- WRONG, its own tick never came");
 		put_s(&l, " (#1024)");
 		printf("%s\n", l.b);
 	}
