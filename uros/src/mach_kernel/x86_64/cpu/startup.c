@@ -55,6 +55,7 @@
 #include <time/passover_test.h>	/* #787: -g */
 #include <time/bound_ipi_test.h>	/* #787: -h */
 #include <time/depress_ref_test.h>	/* #787: -y */
+#include <time/time_baseline.h>	/* #1024: the time before the change */
 #include <cpu/census_test.h>	/* #657: -c */
 #include <uros_development.h>	/* #1067: -c is a development kernel's */
 #include <cpu/clock_pins_test.h>	/* #600: the clock's pins are not a line's */
@@ -633,6 +634,18 @@ machine_processors_ready(void)
 		 * and the other processors are idle.
 		 */
 		console_marks_test();
+
+#if	UROS_DEVELOPMENT
+		/*
+		 * #1024: the time before #1023 changes it -- what woke each
+		 * processor while none had anything to run, over a second
+		 * (time_idle=N for N), and what one arm of this processor's
+		 * timer costs.  Every boot of a development kernel, here for
+		 * cons_cost_report()'s reason: the scheduler is up, the TSC
+		 * calibrated and every other processor idle.
+		 */
+		time_baseline_report();
+#endif	/* UROS_DEVELOPMENT: a release kernel measures nothing */
 
 		/*
 		 * -P on a machine with more than one processor: prove that an
