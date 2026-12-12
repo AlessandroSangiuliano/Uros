@@ -91,6 +91,8 @@ tb_put_vector(struct line *l, unsigned v, unsigned tick)
 		put_s(l, " (call)");
 	else if (v == IPI_VECTOR_AST)
 		put_s(l, " (AST)");
+	else if (v == IPI_VECTOR_CALLOUT)
+		put_s(l, " (callout)");	/* #1025 */
 	else if (v == IPI_VECTOR_HALT)
 		put_s(l, " (halt)");
 }

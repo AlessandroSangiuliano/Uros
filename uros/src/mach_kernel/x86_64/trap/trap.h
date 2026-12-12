@@ -59,8 +59,10 @@
  *   0x50..0x5F  message-signalled interrupts, which have no pin (#457)
  *   0xE0        one vector kept for exercising this path by hand
  *   0xE1        the local APIC timer (#522)
- *   0xE2        the AST message, the one processor-to-processor message
+ *   0xE2        the AST message, a processor-to-processor message
  *               nobody waits on (#748)
+ *   0xE3        the callout message: a queue wants its processor's timer
+ *               sooner, and nobody waits on it either (#1025)
  *   0xF0        the HPET comparator that broadcasts the tick when the local
  *               APIC timer cannot be used (#593) -- class fifteen, because
  *               one processor's spl level must not stop every clock

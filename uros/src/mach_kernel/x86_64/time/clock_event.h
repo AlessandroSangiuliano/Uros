@@ -101,6 +101,12 @@ struct clock_event_ops {
 	 * install (#593).  Null for a backend that is all per-processor
 	 * state.  Must be idempotent: a -C boot chooses the clock twice. */
 	void		(*start)(uint8_t vector);
+	/* #1025: fire at the TSC's `tsc', now if it has gone by, and leave
+	 * the tick's own schedule (due_tsc[], #593) as it is: for a callout
+	 * due before the next tick, and for the tick again after it.  Null
+	 * for a backend whose deadline is not this processor's own, the
+	 * HPET's broadcast: there a callout runs at the tick. */
+	int		(*arm_until)(uint64_t tsc);
 };
 
 /*
