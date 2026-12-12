@@ -799,8 +799,8 @@ if(NOT UROS_TARGET_ARCH STREQUAL "i386")
   # therefore never reached the manifest check at all.
   set(_BDS_CMF
     "${CMAKE_BINARY_DIR}/export/${EXPORT_PLATFORM}/${UROS_TARGET_ARCH}/user/manifests/block_device_server.cmf")
-  # #511: the test that owns the network card, so its MSI arm fails instead of
-  # degrading when it owns nothing.
+  # #511: the test that owns the network card.  Without its manifest cap_server
+  # refuses the card's capability and the test says WRONG (#590).
   set(_IRQ_CMF
     "${CMAKE_BINARY_DIR}/export/${EXPORT_PLATFORM}/${UROS_TARGET_ARCH}/user/manifests/irq_claim_test.cmf")
   # #511: the scanner, which holds the BUS rather than any one device.

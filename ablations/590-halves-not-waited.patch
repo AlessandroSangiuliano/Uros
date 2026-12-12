@@ -1,0 +1,40 @@
+Kind: ablation
+Issue: #590
+Over: 590-widen-msi-half-late.patch
+Takes out: irq_claim_test's two pairs, from must_report and from expected_reports(), the list the loop waits on before it ends a run -- the state before #590, when neither half printed a line a pair could open on.  With the widen the message-signalled half starts its arms a minute late, the run ends before they run, and the merge test's msix check, on the 82574L, finds none of the three lines it asks
+Accel: tcg
+Script: scripts/merge-test-x86_64.sh
+Script: -a
+Script: kvm
+Script: -e
+Script: 14
+Script: -G
+Expect: merge-test: entry 14 kvm -smp 4 \(--e1000e\) -- WRONG \(msix
+Note: the boots are under KVM, asked of the merge test with -a kvm; Accel: tcg is only what ablate.sh writes on the rows.
+
+diff --git a/scripts/run-x86_64.sh b/scripts/run-x86_64.sh
+index ff58c0214..d48533ce6 100755
+--- a/scripts/run-x86_64.sh
++++ b/scripts/run-x86_64.sh
+@@ -1047,12 +1047,6 @@ must_report 'io_claim_race: started' 'io_claim_race: [0-9]* of [0-9]* arms passe
+ # message-signalled arms beside the servers they need.  Neither printed a line
+ # a pair could open on, nothing waited for either, and a half that stopped
+ # dead passed.  Each says it started now, and its count must follow.
+-must_report 'irq_claim_test: line arms: started' 'irq_claim_test: [0-9]* of [0-9]* line arms passed' \
+-	'irq_claim_test claims, rings and gives back an interrupt line six ways; a half that stops dead -- a line that cannot be given back hangs it -- would otherwise pass by omission (#590).' \
+-	'irq_claim_test (line arms)'
+-must_report 'irq_claim_test: message-signalled arms: started' 'irq_claim_test: [0-9]* of [0-9]* message-signalled, mapping, operation, revocation and deadline arms passed' \
+-	'irq_claim_test asks the card it owns for a message-signalled interrupt, maps it, narrows, revokes and lets its claim lapse; a half that stops dead would otherwise pass by omission (#590).' \
+-	'irq_claim_test (message-signalled arms)'
+ 
+ # #744: ipc_bench, when a bundle carries it (UROS_BUNDLE_IPC_BENCH).  It is the
+ # last entry, and cow_test's verdict, which comes first, ended the run and
+@@ -2363,8 +2357,6 @@ expected_reports() {
+ 		'driver_port_test: started' 'driver_port_test: [0-9]* of [0-9]* arms passed' \
+ 		'driver_port_test: child: started' 'driver_port_test: child: [0-9]* of [0-9]* arms passed' \
+ 		'io_claim_race: started' 'io_claim_race: [0-9]* of [0-9]* arms passed' \
+-		'irq_claim_test: line arms: started' 'irq_claim_test: [0-9]* of [0-9]* line arms passed' \
+-		'irq_claim_test: message-signalled arms: started' 'irq_claim_test: [0-9]* of [0-9]* message-signalled, mapping, operation, revocation and deadline arms passed' \
+ 		'cow_test: started'     'cow_test: [0-9]* of [0-9]* arms passed' \
+ 		'musl_test: started'    'musl_test: [0-9]* of [0-9]* arms passed' \
+ 		'fork_cap_test: started' 'fork_cap_test: [0-9]* of [0-9]* arms passed' \
