@@ -56,6 +56,7 @@
 #include <time/bound_ipi_test.h>	/* #787: -h */
 #include <time/depress_ref_test.h>	/* #787: -y */
 #include <time/clock_walk_test.h>	/* #318: the clocks from every processor */
+#include <time/tick_hold_test.h>	/* #318, #717: the kept time through a hold */
 #include <time/tsc_agree.h>	/* #318: the counters against the master's */
 #include <time/time_baseline.h>	/* #1024: the time before the change */
 #include <cpu/census_test.h>	/* #657: -c */
@@ -668,6 +669,14 @@ machine_processors_ready(void)
 		 * readers bound to them run at once.
 		 */
 		clock_walk_test();
+
+		/*
+		 * #318, #717: the kept time holds through a tick held back on
+		 * the master, at SPLHI and with interrupts off -- at one
+		 * processor as at more, since it is the master's tick that
+		 * keeps the time.
+		 */
+		tick_hold_test();
 #endif	/* UROS_DEVELOPMENT */
 
 		/*
