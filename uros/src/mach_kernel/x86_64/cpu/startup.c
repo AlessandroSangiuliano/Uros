@@ -56,6 +56,7 @@
 #include <time/bound_ipi_test.h>	/* #787: -h */
 #include <time/depress_ref_test.h>	/* #787: -y */
 #include <time/clock_walk_test.h>	/* #318: the clocks from every processor */
+#include <time/tsc_agree.h>	/* #318: the counters against the master's */
 #include <cpu/census_test.h>	/* #657: -c */
 #include <uros_development.h>	/* #1067: -c is a development kernel's */
 #include <cpu/clock_pins_test.h>	/* #600: the clock's pins are not a line's */
@@ -634,6 +635,17 @@ machine_processors_ready(void)
 		 * and the other processors are idle.
 		 */
 		console_marks_test();
+
+		/*
+		 * #318: whether every processor's counter agrees with the
+		 * master's, which the timebase reads the time from: where one
+		 * does not, it leaves the TSC.  Every boot, release kernels too,
+		 * since it decides what the time is read from; here for the
+		 * reason of the line above, every other processor idle in the
+		 * scheduler, and before clock_walk, which then asks the clocks
+		 * of the source it decided.
+		 */
+		tsc_agree_check();
 
 #if	UROS_DEVELOPMENT
 		/*

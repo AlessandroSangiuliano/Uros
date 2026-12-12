@@ -47,6 +47,7 @@
 #include <mach/machine.h>		/* machine_slot[] */
 #include <cpu/regs.h>			/* cpu_pause */
 #include <time/tsc.h>
+#include <time/timebase.h>		/* timebase_on_tsc */
 #include <time/clock_walk_test.h>
 
 extern struct clock_ops	rtc_ops;		/* REALTIME_CLOCK */
@@ -69,6 +70,7 @@ extern struct clock_ops	urmach_mono_ops;	/* URMACH_MONOTONIC_CLOCK */
  * into a pause.  Less is a pause, and allowed.
  */
 #define	CW_AHEAD_NS	1000000ULL
+static uint64_t		cw_ahead_limit;	/* CW_AHEAD_NS, and a tick off the TSC */
 
 static hw_lock_data_t	cw_lock;
 static uint64_t		cw_last[CW_CLOCKS];	/* under cw_lock */
@@ -110,7 +112,7 @@ cw_step(int clock, int slot)
 	if (prev != 0 && now > prev) {
 		ran = now - prev;
 		went = (tsc - cw_prev_tsc[slot][clock]) * 1000000000ULL / cw_rate;
-		if (ran > went + CW_AHEAD_NS) {
+		if (ran > went + cw_ahead_limit) {
 			cw_aheads[clock]++;
 			if (ran - went > cw_ahead_max[clock])
 				cw_ahead_max[clock] = ran - went;
@@ -215,6 +217,13 @@ clock_walk_test(void)
 		}
 	}
 	cw_rate = rate;
+	/*
+	 * Off the TSC the clocks move a tick at a time, and a reading just
+	 * after one is a tick past the reading just before it, however little
+	 * the counter went: the limit is a tick more there.
+	 */
+	cw_ahead_limit = CW_AHEAD_NS +
+	    (timebase_on_tsc() ? 0 : (uint64_t) tick * 1000ULL);
 	cw_go = 0;
 	cw_stop = 0;
 	cw_started = 0;
