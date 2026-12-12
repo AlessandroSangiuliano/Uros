@@ -5,7 +5,7 @@ Run: --entry 14 600 -smp 4
 Premise: #700 widen: .* [0-9]+ us, thread 0x[0-9a-f]+ being terminated
 
 diff --git a/uros/src/mach_kernel/ipc/ipc_mqueue.c b/uros/src/mach_kernel/ipc/ipc_mqueue.c
-index 37620827..90e9b68e 100644
+index 97a094539..8aecc572b 100644
 --- a/uros/src/mach_kernel/ipc/ipc_mqueue.c
 +++ b/uros/src/mach_kernel/ipc/ipc_mqueue.c
 @@ -191,6 +191,7 @@
@@ -16,7 +16,7 @@ index 37620827..90e9b68e 100644
  #include <ipc/ipc_mqueue.h>
  #include <ipc/ipc_thread.h>
  #include <ipc/ipc_kmsg.h>
-@@ -557,6 +558,32 @@ int	ipc_dts_smp __attribute__((section(".data"))) = 0;
+@@ -566,6 +567,32 @@ int	ipc_dts_smp __attribute__((section(".data"))) = 0;
   */
  unsigned int	ipc_dts_declined_swapped;
  
@@ -49,7 +49,7 @@ index 37620827..90e9b68e 100644
  mach_msg_return_t
  ipc_mqueue_deliver(
  	register ipc_port_t	port,
-@@ -716,6 +743,8 @@ ipc_mqueue_deliver(
+@@ -725,6 +752,8 @@ ipc_mqueue_deliver(
  		if (!direct)
  			splx(s);
  	}
@@ -58,20 +58,20 @@ index 37620827..90e9b68e 100644
  	if (!direct) {
  #if	NCPUS > 1
  		/*
-@@ -971,6 +1000,8 @@ ipc_mqueue_receive(
+@@ -980,6 +1009,8 @@ ipc_mqueue_receive(
  		thread_block(continuation);
  		if (option & MACH_RCV_TIMEOUT)
- 			reset_timeout_check(&self->timer);
+ 			thread_timer_cancel(self);
 +		widen_700(self, WIDEN_700_RECEIVER_US,
 +		    "a receiver comes back for its message late by");
  
                  /* Save proper wait_result in case we block */
  		save_wait_result = self->wait_result;
 diff --git a/uros/src/mach_kernel/kern/sched_prim.c b/uros/src/mach_kernel/kern/sched_prim.c
-index cac857e7..63250a85 100644
+index c3d2bd53d..18211dbed 100644
 --- a/uros/src/mach_kernel/kern/sched_prim.c
 +++ b/uros/src/mach_kernel/kern/sched_prim.c
-@@ -626,6 +626,11 @@ thread_go(thread_t thread)
+@@ -660,6 +660,11 @@ thread_go(thread_t thread)
  	 * under thread_lock too, so the check is race-free.
  	 */
  	if ((thread->state & TH_WAIT) && thread->wait_event == NO_EVENT) {

@@ -6,11 +6,11 @@ Run: --entry 14 600 -smp 4
 Expect: cap_test: \[32\] .* -- WRONG \(#707\)
 
 diff --git a/uros/src/mach_kernel/kern/sync_sema.c b/uros/src/mach_kernel/kern/sync_sema.c
-index c84bc8ed..7eee6ce3 100644
+index 8ff4b2b59..b3bf27cdf 100644
 --- a/uros/src/mach_kernel/kern/sync_sema.c
 +++ b/uros/src/mach_kernel/kern/sync_sema.c
-@@ -430,48 +430,32 @@ semaphore_wait_common (semaphore_t semaphore, tvalspec_t *wait_time)
- 			thread_set_timeout(ticks_to_wait);
+@@ -417,48 +417,32 @@ semaphore_wait_common (semaphore_t semaphore, tvalspec_t *wait_time)
+ 			thread_set_timeout_ns(ns_to_wait);
  		thread_block((void (*)(void)) SAFE_MISCELLANEOUS);
  
 -		/*

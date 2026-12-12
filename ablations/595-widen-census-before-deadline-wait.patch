@@ -18,7 +18,7 @@ index fd5b28b7..43694ab9 100644
 +		assert_wait((event_t) &widen_595_event, FALSE);
 +		thread_set_timeout(30 * hz);
 +		thread_block((void (*)(void)) 0);
-+		reset_timeout_check(&current_thread()->timer);
++		thread_timer_cancel(current_thread());
 +		printf("#595 widen: -b's deadline thread declares its wait thirty "
 +		       "seconds late, and the census %s\n", reset_census_seen
 +		       ? "came before it" : "has not come yet");

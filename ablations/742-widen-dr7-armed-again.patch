@@ -5,10 +5,10 @@ Run: --entry 14 1200 -smp 1
 Premise: 742-widen: dr7 armed again on the boot processor, at each of its ticks
 
 diff --git a/uros/src/mach_kernel/x86_64/time/clock_event.c b/uros/src/mach_kernel/x86_64/time/clock_event.c
-index 26c1b3a7..98be4dda 100644
+index 55e63dbd4..fc06027cf 100644
 --- a/uros/src/mach_kernel/x86_64/time/clock_event.c
 +++ b/uros/src/mach_kernel/x86_64/time/clock_event.c
-@@ -125,6 +125,7 @@ static int		task_panic_armed;
+@@ -133,6 +133,7 @@ static int		task_panic_armed;
  static volatile int	task_panic_state = TASK_PANIC_NOBODY;
  static uint64_t		task_panic_first;	/* the first hold's TSC */
  static volatile uint64_t task_panic_rest;	/* no hold before this TSC */
@@ -16,7 +16,7 @@ index 26c1b3a7..98be4dda 100644
  static uint8_t		event_vector;
  
  /* ------------------------------------------------------ tsc-deadline ---- */
-@@ -1052,6 +1053,13 @@ clock_event_drain_reports(void)
+@@ -1201,6 +1202,13 @@ clock_event_drain_reports(void)
  {
  	unsigned	cpu;
  
@@ -30,7 +30,7 @@ index 26c1b3a7..98be4dda 100644
  	/*
  	 * ⚠️ Thread context only.  This prints, and printing is exactly what the
  	 * handler may not do -- calling this from an interrupt would put the
-@@ -1156,6 +1164,15 @@ clock_event_tick(struct trap_frame *frame)
+@@ -1305,6 +1313,15 @@ clock_event_tick(struct trap_frame *frame)
  	boolean_t	usermode;
  	vm_offset_t	pc;
  
@@ -44,5 +44,5 @@ index 26c1b3a7..98be4dda 100644
 +	}
 +
  	/*
- 	 * A real frame always has a code segment with the selector's index
- 	 * set; a stub frame is all zeros.  Distinguishing them on cs is exact
+ 	 * #1025: armed for this processor's callout queue, before its tick --
+ 	 * the callouts due, and the timer armed for whichever comes first,
