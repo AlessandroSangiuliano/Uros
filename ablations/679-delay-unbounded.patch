@@ -6,10 +6,10 @@ Run: --entry 14 300 -smp 1
 Expect: NOTHING ARRIVED for [0-9]+s
 
 diff --git a/uros/src/mach_kernel/x86_64/time/delay.c b/uros/src/mach_kernel/x86_64/time/delay.c
-index ed8d4b29..b5293a3f 100644
+index da736fd7..79f777e1 100644
 --- a/uros/src/mach_kernel/x86_64/time/delay.c
 +++ b/uros/src/mach_kernel/x86_64/time/delay.c
-@@ -127,8 +127,6 @@ delay_on(uint64_t ticks, unsigned us, uint32_t (*read)(void),
+@@ -128,8 +128,6 @@ delay_on(uint64_t ticks, unsigned us, uint32_t (*read)(void),
  
  	ticks++;
  	while (elapsed < ticks) {

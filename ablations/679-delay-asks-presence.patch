@@ -6,14 +6,14 @@ Run: --entry 14 300 -smp 1
 Expect: delay: \[2\] the HPET's wait ran out its budget: the counter stopped on the way
 
 diff --git a/uros/src/mach_kernel/x86_64/time/delay.c b/uros/src/mach_kernel/x86_64/time/delay.c
-index ed8d4b29..a06d59d4 100644
+index da736fd7..facb0a6e 100644
 --- a/uros/src/mach_kernel/x86_64/time/delay.c
 +++ b/uros/src/mach_kernel/x86_64/time/delay.c
-@@ -150,7 +150,7 @@ delay_counter_usable(unsigned ruler)
+@@ -151,7 +151,7 @@ delay_counter_usable(unsigned ruler)
  {
  	const struct kernel_ruler *k = rulers_get(ruler);
  
--	if (k == 0 || !k->present || k->tsc.hz == 0 || k->dissents)
+-	if (k == 0 || !k->present || !k->tsc.counted || k->dissents)
 +	if (k == 0 || !k->present)
  		return 0;
  	if (ruler == RULER_HPET)

@@ -5,10 +5,10 @@ Run: --entry 14 300 -smp 1
 Premise: delay: \[2\] the HPET is there and not to be waited on
 
 diff --git a/uros/src/mach_kernel/x86_64/time/delay.c b/uros/src/mach_kernel/x86_64/time/delay.c
-index 6d268c0f..ed8d4b29 100644
+index a0df7f02..da736fd7 100644
 --- a/uros/src/mach_kernel/x86_64/time/delay.c
 +++ b/uros/src/mach_kernel/x86_64/time/delay.c
-@@ -165,12 +165,22 @@ hpet_delta32(uint32_t from, uint32_t to)
+@@ -166,12 +166,22 @@ hpet_delta32(uint32_t from, uint32_t to)
  	return to - from;
  }
  
