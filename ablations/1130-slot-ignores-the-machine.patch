@@ -1,0 +1,25 @@
+Kind: ablation
+Issue: #1130
+Takes out: a slot's question of the machine -- a run in a slot does not ask whether a run with the machine to itself is in flight, and boots beside one, which then measures beside a guest it does not know of
+Script: scripts/harness-lifecycle-check.sh
+Script: --only
+Script: slots
+Expect: lifecycle: slots alone: a run in slot c, beside a run with the machine to itself held at -S: exit 0, .* -- WRONG
+Note: on victus the run in slot c booted and passed, exit 0, beside the run held at -S, and alone said WRONG; the check boots entry 6, so either accelerator reads the same
+
+diff --git a/scripts/run-x86_64.sh b/scripts/run-x86_64.sh
+index b7d9c33d5..2c804442c 100755
+--- a/scripts/run-x86_64.sh
++++ b/scripts/run-x86_64.sh
+@@ -1940,10 +1940,7 @@ LOCK_ID=$(lock_id)
+ # and the slots share the machine with each other only.  The exit gives the
+ # lock just taken back.
+ if [ -n "$SLOT" ]; then
+-	if [ -d "$LOCK_MAIN" ]; then
+-		echo "a run with the machine to itself is in flight ($LOCK_MAIN) — refusing slot $SLOT" >&2
+-		exit 2
+-	fi
++	:
+ else
+ 	for _sl in "$LOCK_MAIN".slot-*; do
+ 		[ -d "$_sl" ] || continue

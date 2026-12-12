@@ -3171,6 +3171,15 @@ arm_waitid(void)
  * whose pipe closed with no byte on it ends with WGONE_UNTOLD, before the
  * new image ran, and the arm is NOT ASKED: the order it asks about did not
  * happen.  run_bounded()'s 30 s bound the whole.
+ *
+ * #1051: the old image's wait stood after the hand-off, until its task
+ * died, and a report sent to it in that time went with the task, the child
+ * reaped: the new image's wait waited the 30 s out.  proc_server lets the
+ * old image's waits go at the hand-off, and the exec stops the old image's
+ * other threads before it.  The waiting thread asks again when its wait is
+ * let go, as a program that retries on EINTR does, so that a thread still
+ * running after the hand-off would wait again with the old image's port,
+ * and the arm asks the stop as well.
  */
 #define WGONE_TOLD	9	/* the new image's byte came: the child ends */
 #define WGONE_UNTOLD	10	/* its pipe closed with no byte on it */
@@ -3183,7 +3192,8 @@ wgone_waiter(void *arg)
 	int	st;
 
 	(void)arg;
-	(void)waitpid(wgone_child, &st, 0);	/* gone with the exec */
+	while (waitpid(wgone_child, &st, 0) < 0 && errno == EINTR)
+		;				/* gone with the exec */
 	return NULL;
 }
 
