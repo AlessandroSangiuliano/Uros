@@ -45,6 +45,7 @@
 #define	_DEVICE_DEVICE_MACHDEP_H_
 
 #include <stdint.h>
+#include <mach/kern_return.h>
 #include <mach/machine/vm_types.h>
 
 /*
@@ -344,12 +345,20 @@ extern int		device_md_debugger_break(void);
  * its configuration space, and the machine writes it there as it writes a
  * table's entry.
  *
- * Answers zero if the machine has no message-signalled interrupts, if that
- * device has none, or if there is no slot left.  ⚠️ i386 answers zero always
- * and means it: this tree's i386 has no MSI at all, and a machine that cannot
- * must say so rather than accept a request it will not honour.
+ * Answers KERN_SUCCESS with the slot; KERN_NOT_SUPPORTED when the device has
+ * neither a table nor MSI's capability, or the machine has no
+ * message-signalled interrupts at all, and for nothing else;
+ * KERN_INVALID_ARGUMENT for an entry the device has not, or no handler or
+ * slot to answer in; and KERN_FAILURE for every other refusal -- a plain
+ * MSI a slot already holds, no vector left or none a device could be told,
+ * no remapping entry.  The one answer meant "no" for all of them, and the
+ * one user-space caller read every refusal as a board with no table: a
+ * kernel that had spent its slots, or could not remap, passed the same
+ * (#590).  ⚠️ i386 answers KERN_NOT_SUPPORTED always and means it: this
+ * tree's i386 has no MSI at all, and a machine that cannot must say so
+ * rather than accept a request it will not honour.
  */
-extern int		device_md_msi_register(unsigned int bus,
+extern kern_return_t	device_md_msi_register(unsigned int bus,
 					       unsigned int dev,
 					       unsigned int func,
 					       unsigned int entry,

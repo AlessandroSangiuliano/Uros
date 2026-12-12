@@ -1,0 +1,28 @@
+Kind: widen
+Issue: #590
+Holds open: the race the run's end has with irq_claim_test's message-signalled half. The half waits a minute after its start line before its first arm, so every other test the run waits for has reported by then, and the run ends once the last of them has unless the loop waits for this half too
+Accel: tcg
+Script: scripts/merge-test-x86_64.sh
+Script: -a
+Script: kvm
+Script: -e
+Script: 14
+Script: -G
+Note: the boots are under KVM, asked of the merge test with -a kvm, as 765-widen-char-test-late is; Accel: tcg is only what ablate.sh writes on the rows.
+Premise: none -- its hold is on the path every time the half runs, and the half's own lines, which the merge test's msix check asks for, say it ran
+
+diff --git a/uros/src/tests/irq_claim_test/irq_claim_test.c b/uros/src/tests/irq_claim_test/irq_claim_test.c
+index 9c253d4e8..52c625565 100644
+--- a/uros/src/tests/irq_claim_test/irq_claim_test.c
++++ b/uros/src/tests/irq_claim_test/irq_claim_test.c
+@@ -1515,6 +1515,10 @@ main(int argc, char **argv)
+ 	}
+ 
+ 	printf("irq_claim_test: message-signalled arms: started\n");
++
++	/* 590-widen: the message-signalled arms start a minute late, after
++	 * every other test the run waits for has reported. */
++	thread_switch(MACH_PORT_NULL, SWITCH_OPTION_WAIT, 60000);
+ 	passed += arm_five_an_interrupt_with_no_wire();
+ 	passed += arm_six_a_mapping_ends_with_its_region();
+ 	passed += arm_seven_the_card_rings();

@@ -484,14 +484,14 @@ device_md_io_reserved(unsigned int base, unsigned int count)
  * is asked here.  What is missing is not code but a decision nobody has had to
  * make, because every device this target drives is on a wire.
  *
- * ⚠️ Answering zero rather than handing back an address.  An address is a
+ * ⚠️ Answering KERN_NOT_SUPPORTED rather than handing back an address.  An address is a
  * thing a caller programs a DEVICE with, and a plausible-looking one would be
  * written to by real hardware -- which is a store into whatever happens to be
  * at that physical address on a machine that never agreed to receive it.  The
  * one honest answer a machine without the mechanism can give is that it does
  * not have it.
  */
-int
+kern_return_t
 device_md_msi_register(unsigned int bus, unsigned int dev, unsigned int func,
 		       unsigned int entry, device_md_intr_t handler,
 		       unsigned int *slot_out)
@@ -502,7 +502,7 @@ device_md_msi_register(unsigned int bus, unsigned int dev, unsigned int func,
 	(void)entry;
 	(void)handler;
 	(void)slot_out;
-	return 0;
+	return KERN_NOT_SUPPORTED;	/* #590: the machine has none */
 }
 
 void

@@ -1,0 +1,19 @@
+Kind: ablation
+Issue: #590
+Takes out: the kernel's one answer for a function with no message-signalled interrupt -- msi_register_plain() answers KERN_FAILURE for a function with neither an MSI-X table nor MSI's capability, as every refusal was answered before #590.  On the default board irq_claim_test owns the 82540EM, which has neither, and [7] must say WRONG of the refusal, as it does of any but KERN_NOT_SUPPORTED, where a test that took every refusal for a card with none passed
+Run: --entry 14 600 -smp 4
+Expect: irq_claim_test: \[7\] WRONG — [0-9]+:[0-9]+\.[0-7], which this task owns, was refused a message-signalled interrupt \(kr=5\), and not as a card with none
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/device_machdep.c b/uros/src/mach_kernel/x86_64/cpu/device_machdep.c
+index 45321c5c2..cbe731ccc 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/device_machdep.c
++++ b/uros/src/mach_kernel/x86_64/cpu/device_machdep.c
+@@ -1085,7 +1085,7 @@ msi_register_plain(unsigned int bus, unsigned int dev, unsigned int func,
+ 	unsigned long long	addr = 0;
+ 
+ 	if (!pci_msi_probe(0, (uint8_t)bus, (uint8_t)dev, (uint8_t)func, &p))
+-		return KERN_NOT_SUPPORTED;
++		return KERN_FAILURE;
+ 	if (entry != 0)
+ 		return KERN_INVALID_ARGUMENT;
+ 	if (msi_plain_held(&p))

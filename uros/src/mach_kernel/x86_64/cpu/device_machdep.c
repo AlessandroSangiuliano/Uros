@@ -405,6 +405,60 @@ device_md_irq_unmask(unsigned int irq)
 }
 
 /*
+ * ── A line held back by a raised level (#857) ────────────────────────
+ *
+ * trap_dispatch() defers an interrupt whose class is at or below the
+ * processor's level, and acknowledges it at the local APIC so that the class
+ * is not held busy for the length of the deferral (<cpu/spl.h>).  It tells
+ * this file first, with the vector: what a line is belongs here, not there.
+ *
+ * Counted per line, for the census: once per occurrence is what a deferral
+ * should cost.
+ *
+ * 🔴 A LEVEL LINE'S PIN IS MASKED BEFORE THE ACKNOWLEDGEMENT (#857).  It was
+ * acknowledged with its pin open: the broadcast EOI cleared its Remote IRR,
+ * and a device still asserting the line had it delivered again before the
+ * processor ran another instruction -- deferred again, acknowledged again, and
+ * the code that would lower the level never ran.  On the e1000e board, with
+ * the AHCI controller holding line 11 up (#1132), the interrupt came in at the
+ * sti inside device_intr_enable's unlock, before its splx(), and processor 1
+ * lost more than half of clock_event's window 1 -- QEMU's I/O APIC lets a
+ * guest through such a storm only by holding the pin for 10 ms after ten
+ * thousand deliveries.
+ * The mask that keeps a level line quiet was #222's, in the forwarder's top
+ * half, which runs only at the replay.  So the pin is masked here, with the
+ * owner's own mask kept apart from this one (ioapic.c's pin_held), and
+ * device_md_irq_trampoline() gives it back once the replay has run the
+ * handler -- unless the handler kept it masked, as the forwarder does until
+ * device_intr_enable.  An edge line is acknowledged as it was: nothing comes
+ * back for it until its next front.
+ */
+static volatile uint32_t	irq_deferrals[DEVICE_MD_IRQ_MAX];
+
+void
+urmach_device_md_irq_deferred(unsigned int vector)
+{
+	unsigned int	irq;
+
+	if (vector < IOAPIC_ISA_VECTOR_BASE)
+		return;
+	irq = vector - IOAPIC_ISA_VECTOR_BASE;
+	if (irq >= DEVICE_MD_IRQ_MAX)
+		return;		/* a message-signalled slot: no pin */
+	(void)atomic_add32(&irq_deferrals[irq], 1u);
+
+	if (device_md_irq_is_level(irq))
+		(void)ioapic_defer_mask_owned(acpi_irq_to_gsi((uint8_t)irq),
+					      IOAPIC_OWNER_LINE(irq));
+}
+
+uint32_t
+urmach_device_md_irq_deferrals(unsigned int irq)
+{
+	return irq < DEVICE_MD_IRQ_MAX ? irq_deferrals[irq] : 0;
+}
+
+/*
  * ── And sixteen more that are not lines ──────────────────────────────
  *
  * Message-signalled interrupts continue the numbering rather than starting a
@@ -472,8 +526,20 @@ device_md_irq_trampoline(struct trap_frame *frame)
 	 * after its first interrupt.  The handler ran first, so the device has
 	 * been told; a level line the forwarder masked stays masked.
 	 */
-	if (irq < DEVICE_MD_IRQ_MAX && device_md_irq_is_level(irq))
+	if (irq < DEVICE_MD_IRQ_MAX && device_md_irq_is_level(irq)) {
 		ioapic_eoi((uint8_t)frame->vector);
+
+		/*
+		 * #857: the pin the deferral masked, given back now that the
+		 * handler has run -- the only place both roads in meet.  Left
+		 * masked if the handler masked it for its own flow control,
+		 * which ioapic.c knows apart from the deferral's mask.
+		 */
+		if (trap_in_replay())
+			(void)ioapic_replay_unmask_owned(
+			    acpi_irq_to_gsi((uint8_t)irq),
+			    IOAPIC_OWNER_LINE(irq));
+	}
 }
 
 /*
@@ -1072,8 +1138,10 @@ msi_detach_plain(unsigned int slot, struct pci_msi *gone)
  * entry 0.  It got no message at all, and its driver took its INTx line --
  * which is refused when another task's device raises the same line (#972).
  * The vector and its remapping entry are claimed as for a table's entry.
+ * #590: a function with neither, the one answer that means it, is
+ * KERN_NOT_SUPPORTED; an entry other than 0 is one it has not.
  */
-static int
+static kern_return_t
 msi_register_plain(unsigned int bus, unsigned int dev, unsigned int func,
 		   unsigned int entry, device_md_intr_t handler,
 		   unsigned int *slot_out)
@@ -1082,28 +1150,28 @@ msi_register_plain(unsigned int bus, unsigned int dev, unsigned int func,
 	unsigned int		slot = 0, data = 0;
 	unsigned long long	addr = 0;
 
-	if (entry != 0)
-		return 0;
 	if (!pci_msi_probe(0, (uint8_t)bus, (uint8_t)dev, (uint8_t)func, &p))
-		return 0;
+		return KERN_NOT_SUPPORTED;
+	if (entry != 0)
+		return KERN_INVALID_ARGUMENT;
 	if (msi_plain_held(&p))
-		return 0;
+		return KERN_FAILURE;
 	if (!msi_claim_vector(handler, &slot, &addr, &data))
-		return 0;
+		return KERN_FAILURE;
 	if (!msi_remap_vector(slot, bus, dev, func, &addr, &data)) {
 		msi_release_vector(slot);
-		return 0;
+		return KERN_FAILURE;
 	}
 	if (!msi_attach_plain(slot, &p, addr, data)) {
 		msi_unremap_vector(slot, bus, dev, func);
 		msi_release_vector(slot);
-		return 0;
+		return KERN_FAILURE;
 	}
 	*slot_out = slot;
-	return 1;
+	return KERN_SUCCESS;
 }
 
-int
+kern_return_t
 device_md_msi_register(unsigned int bus, unsigned int dev, unsigned int func,
 		       unsigned int entry, device_md_intr_t handler,
 		       unsigned int *slot_out)
@@ -1113,7 +1181,7 @@ device_md_msi_register(unsigned int bus, unsigned int dev, unsigned int func,
 	unsigned long long	addr = 0;
 
 	if (slot_out == 0 || handler == 0)
-		return 0;
+		return KERN_INVALID_ARGUMENT;
 
 	/* #977: MSI-X first, and plain MSI where there is no table. */
 	if (!pci_msix_probe(0, (uint8_t)bus, (uint8_t)dev, (uint8_t)func, &m))
@@ -1121,10 +1189,10 @@ device_md_msi_register(unsigned int bus, unsigned int dev, unsigned int func,
 					  slot_out);
 
 	if (entry >= m.vectors)
-		return 0;
+		return KERN_INVALID_ARGUMENT;
 
 	if (!msi_claim_vector(handler, &slot, &addr, &data))
-		return 0;
+		return KERN_FAILURE;
 
 	/*
 	 * #598: and as the device must be given it.  A slot that cannot have a
@@ -1133,13 +1201,13 @@ device_md_msi_register(unsigned int bus, unsigned int dev, unsigned int func,
 	 */
 	if (!msi_remap_vector(slot, bus, dev, func, &addr, &data)) {
 		msi_release_vector(slot);
-		return 0;
+		return KERN_FAILURE;
 	}
 
 	msi_attach(slot, &m, entry, addr, data);
 
 	*slot_out = slot;
-	return 1;
+	return KERN_SUCCESS;
 }
 
 void

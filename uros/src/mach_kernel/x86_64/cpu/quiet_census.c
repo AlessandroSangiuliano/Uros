@@ -55,6 +55,7 @@
 #include <cpu/percpu.h>	/* #599: returns to ring 3, all processors */
 #include <ddb/cons_cost.h>	/* #567: the console's counts, with each report */
 #include <power_save.h>		/* #738: machine_idle_wake_counts() */
+#include <trap/trap.h>		/* #857: a line's deferrals */
 
 /*
  * How long "quiet" is.
@@ -884,6 +885,36 @@ quiet_idle_wakes_so_far(int periodic)
 	       (unsigned long long) c.call_running);
 }
 
+/*
+ * #857: how many times each line of the I/O APIC was held back by a raised
+ * level, so far -- the lines deferred at least once, and "none" when no line
+ * was.  Once per occurrence is what a deferral should cost; a level line
+ * acknowledged with its pin open comes back at once, and costs thousands.
+ * Built into one line and printed with one call, as census_said() does.
+ */
+static void
+quiet_deferrals_so_far(int periodic)
+{
+	unsigned int	irq, lines = 0;
+
+	census_len = 0;
+	census_cut = 0;
+	census_add("quiet_census: deferrals so far of the I/O APIC's lines:");
+	for (irq = 0; irq < 16; irq++) {
+		uint32_t	n = urmach_device_md_irq_deferrals(irq);
+
+		if (n == 0)
+			continue;
+		census_add("%s irq %u: %u", lines++ != 0 ? "," : "", irq, n);
+	}
+	census_add("%s (#857)", lines == 0 ? " none" : "");
+	census_line[census_len] = '\0';
+	printf_log_only_if(periodic, "%s%s\n", census_line,
+			   census_cut ? " [cut]" : "");
+	census_len = 0;
+	census_cut = 0;
+}
+
 static void
 quiet_handoff_so_far(int periodic)
 {
@@ -1011,6 +1042,7 @@ quiet_census_pass(int mycpu)
 		quiet_frame_returns_so_far(1);
 		quiet_handoff_so_far(1);
 		quiet_idle_wakes_so_far(1);
+		quiet_deferrals_so_far(1);
 	}
 
 	if (quiet_passes < QUIET_PASSES)
@@ -1065,6 +1097,7 @@ quiet_census_pass(int mycpu)
 		       sched_bound_displaced, sched_bound_displaced_slot);
 
 	quiet_handoff_so_far(0);
+	quiet_deferrals_so_far(0);
 
 	(void) census_threads();
 	pset_unlock(&default_pset);

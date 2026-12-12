@@ -1049,6 +1049,18 @@ must_report 'msg_server_test: started' 'msg_server_test: [0-9]* of [0-9]* arms p
 must_report 'io_claim_race: started' 'io_claim_race: [0-9]* of [0-9]* arms passed' \
 	'Two tasks claim one I/O range at the same instant for 400 rounds; a torn table is a kernel that answered two winners, and a test that stops dead mid-round is a wedge nobody would otherwise count (#538).'
 
+# #590: irq_claim_test's two halves, two entries of the bundle -- the line arms
+# early, where a halt giving a line back is unmistakable, and the
+# message-signalled arms beside the servers they need.  Neither printed a line
+# a pair could open on, nothing waited for either, and a half that stopped
+# dead passed.  Each says it started now, and its count must follow.
+must_report 'irq_claim_test: line arms: started' 'irq_claim_test: [0-9]* of [0-9]* line arms passed' \
+	'irq_claim_test claims, rings and gives back an interrupt line six ways; a half that stops dead -- a line that cannot be given back hangs it -- would otherwise pass by omission (#590).' \
+	'irq_claim_test (line arms)'
+must_report 'irq_claim_test: message-signalled arms: started' 'irq_claim_test: [0-9]* of [0-9]* message-signalled, mapping, operation, revocation and deadline arms passed' \
+	'irq_claim_test asks the card it owns for a message-signalled interrupt, maps it, narrows, revokes and lets its claim lapse; a half that stops dead would otherwise pass by omission (#590).' \
+	'irq_claim_test (message-signalled arms)'
+
 # #744: ipc_bench, when a bundle carries it (UROS_BUNDLE_IPC_BENCH).  It is the
 # last entry, and cow_test's verdict, which comes first, ended the run and
 # killed it mid-suite (servers/bootstrap/CMakeLists.txt says so beside the
@@ -1563,6 +1575,7 @@ KVM_ARGS=""
 HPET_ARGS=""
 EDU_ARGS=""
 TESTDEV_ARGS=""
+NIC_ARGS=""
 SOCKET1_CPU=0
 
 # Kept before the loop below eats them, so the conditions block can say how the
@@ -1626,6 +1639,17 @@ while :; do
 		# crash_probe declares: a module that dies at its start every
 		# time, for the HAL to start again up to its limit and give up.
 		TESTDEV_ARGS="-device pci-testdev"
+		shift ;;
+	--e1000e)
+		# #590: the 82574L in place of the default card, an 82540EM
+		# with no message-signalled interrupt to give: on the i440FX
+		# board the one card with an MSI-X table, which irq_claim_test
+		# owns, so that its message-signalled arms run there and not
+		# only on q35.  -nic none takes the default card away, and the
+		# 82574L lands after the disks, where the AHCI controller
+		# shares line 11 with virtio-blk (#1132).  An option, as --edu
+		# is, so that the merge test can ask.
+		NIC_ARGS="-nic none -device e1000e"
 		shift ;;
 	--edu2)
 		# #982: two of them, the same class twice, for
@@ -2218,7 +2242,7 @@ qemu_pci_functions() {
 PIN=""
 [ -z "$SLOT" ] || PIN="taskset -c $SLOT_CORES"
 # shellcheck disable=SC2086
-$PIN qemu-system-x86_64 $CPU_ARGS $MEM_ARGS $DISK_ARGS $IOMMU_ARGS $HPET_ARGS $EDU_ARGS $TESTDEV_ARGS $KVM_ARGS $SOCKET1_ARGS "$@" \
+$PIN qemu-system-x86_64 $CPU_ARGS $MEM_ARGS $DISK_ARGS $IOMMU_ARGS $HPET_ARGS $EDU_ARGS $TESTDEV_ARGS $NIC_ARGS $KVM_ARGS $SOCKET1_ARGS "$@" \
 	-qmp "unix:$QMP_SOCK,server=on,wait=off" \
 	-nographic -serial mon:stdio -no-reboot > "$LOG" 2> "$QERR" &
 QPID=$!
@@ -2415,6 +2439,8 @@ expected_reports() {
 		'driver_port_test: started' 'driver_port_test: [0-9]* of [0-9]* arms passed' \
 		'driver_port_test: child: started' 'driver_port_test: child: [0-9]* of [0-9]* arms passed' \
 		'io_claim_race: started' 'io_claim_race: [0-9]* of [0-9]* arms passed' \
+		'irq_claim_test: line arms: started' 'irq_claim_test: [0-9]* of [0-9]* line arms passed' \
+		'irq_claim_test: message-signalled arms: started' 'irq_claim_test: [0-9]* of [0-9]* message-signalled, mapping, operation, revocation and deadline arms passed' \
 		'cow_test: started'     'cow_test: [0-9]* of [0-9]* arms passed' \
 		'musl_test: started'    'musl_test: [0-9]* of [0-9]* arms passed' \
 		'fork_cap_test: started' 'fork_cap_test: [0-9]* of [0-9]* arms passed' \

@@ -1489,11 +1489,19 @@ ds_master_device_msi_register(
 	s = splhigh();
 	simple_lock(&irq_forward_lock);
 
-	if (!device_md_msi_register(bus, dev, func, entry,
-				    irq_forward_handler, &slot)) {
+	/*
+	 * #590: the machine's answer, as it gives it.  KERN_NOT_SUPPORTED is a
+	 * device with no message-signalled interrupt and nothing else, the one
+	 * refusal a caller may take for a board that cannot pose the question;
+	 * this used to turn every refusal into KERN_FAILURE, and irq_claim_test
+	 * read each as a card with no table.
+	 */
+	kr = device_md_msi_register(bus, dev, func, entry, irq_forward_handler,
+				    &slot);
+	if (kr != KERN_SUCCESS) {
 		simple_unlock(&irq_forward_lock);
 		splx(s);
-		return KERN_FAILURE;
+		return kr;
 	}
 
 	/*

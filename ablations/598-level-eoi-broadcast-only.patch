@@ -2,18 +2,20 @@ Kind: ablation
 Issue: #598
 Takes out: a level line's I/O APIC told the EOI directly -- only the processor's broadcast remains, which a remapped message QEMU's amd-iommu marks edge never sends, so the line is silent after its first interrupt
 Run: --iommu amd --entry 36 600 -smp 1
+Accel: tcg
+Note: under TCG alone.  Under KVM nothing is remapped on q35 -- the boot says no "interrupt remapping IS ON" there, and its level line says "(no EOI register: the broadcast alone)" -- so the broadcast keeps the line alive and the EOI this takes out is never written: on omen, 11/12, at 85e0c653, the two TCG boots were caught, "rung 4 times: 1 arrived", and the two KVM boots counted 4 of 4 in both arms; #1133 would have KVM remap as well
 Expect: a level-triggered line, irq [0-9]+ on pin [0-9]+, rung [0-9]+ times: [0-3] arrived
 
 diff --git a/uros/src/mach_kernel/x86_64/cpu/device_machdep.c b/uros/src/mach_kernel/x86_64/cpu/device_machdep.c
-index 6b4e5337..44a9ffe1 100644
+index 8ba92dfdf..53c427400 100644
 --- a/uros/src/mach_kernel/x86_64/cpu/device_machdep.c
 +++ b/uros/src/mach_kernel/x86_64/cpu/device_machdep.c
-@@ -415,8 +415,6 @@ device_md_irq_trampoline(struct trap_frame *frame)
- 	 * after its first interrupt.  The handler ran first, so the device has
+@@ -527,8 +527,6 @@ device_md_irq_trampoline(struct trap_frame *frame)
  	 * been told; a level line the forwarder masked stays masked.
  	 */
--	if (irq < DEVICE_MD_IRQ_MAX && device_md_irq_is_level(irq))
+ 	if (irq < DEVICE_MD_IRQ_MAX && device_md_irq_is_level(irq)) {
 -		ioapic_eoi((uint8_t)frame->vector);
- }
- 
- /*
+-
+ 		/*
+ 		 * #857: the pin the deferral masked, given back now that the
+ 		 * handler has run -- the only place both roads in meet.  Left
