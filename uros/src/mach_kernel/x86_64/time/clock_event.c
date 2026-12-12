@@ -45,9 +45,8 @@
 #include <x86_64/cpu/iommu.h>		/* #598: the refusals, before the panic */
 
 /* Stamped here, read by x86_64/time/clock_dev.c's wall_gettime (#318). */
-extern volatile uint64_t	wall_tsc_at_tick;
 /* And the monotonic clock advanced with the same stamp (#923). */
-extern void			urmach_monotonic_tick(uint64_t tsc);
+extern void			urmach_monotonic_tick(void);
 #include <cpus.h>			/* NCPUS */
 #include <trap/trap.h>			/* struct trap_frame */
 #include <mach/machine/vm_types.h>	/* vm_offset_t */
@@ -1240,20 +1239,14 @@ clock_event_tick(struct trap_frame *frame)
 	disable_preemption();
 
 	/*
-	 * The anchor the wall clock interpolates from (#318, the mechanism
-	 * #344 built for i386).
-	 *
-	 * ⚠️ HERE and not beside ddb_poll_console above: that call touches the
-	 * UART and can take milliseconds, and an anchor stamped before it would
-	 * be that far behind the moment the kept time actually moves.  The
-	 * advance happens inside hertz_tick() -- utime_tick(), master processor
-	 * only -- so the stamp belongs immediately before it, and on the same
-	 * processor for the same reason.
+	 * #318: the anchor the wall clock interpolated from, stamped here before
+	 * hertz_tick() advanced the kept time, is gone with the interpolation:
+	 * both clocks read the timebase (x86_64/time/timebase.c), and utime_tick()
+	 * sets `time' from it.  What is left is the monotonic clock's count for a
+	 * machine with no timebase, a tick at a time, on the master processor.
 	 */
-	if (cpu == (unsigned) master_cpu) {
-		wall_tsc_at_tick = rdtsc();
-		urmach_monotonic_tick(wall_tsc_at_tick);	/* #923 */
-	}
+	if (cpu == (unsigned) master_cpu)
+		urmach_monotonic_tick();
 
 	/*
 	 * ⚠️ The full rip, not its low half.  #453 widened this argument to

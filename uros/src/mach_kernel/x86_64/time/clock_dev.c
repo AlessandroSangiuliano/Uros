@@ -54,8 +54,9 @@
 #include <kern/clock.h>
 #include <kern/posixtime.h>		/* bbc_gettime, utime_get, utime_set */
 #include <kern/time_out.h>		/* tick -- microseconds per tick */
-#include <x86_64/time/tsc.h>		/* rdtsc, tsc_hz -- the sub-tick ruler */
+#include <x86_64/time/tsc.h>
 #include <x86_64/sync/atomic.h>		/* atomic_cmpxchg64 -- the monotonic clock's floor */
+#include <x86_64/time/timebase.h>	/* #318: both clocks read from it */
 
 /*
  * ⚠️ <sys/time.h> is deliberately not included, although it is where the rest
@@ -71,21 +72,18 @@
 /*
  * ── REALTIME_CLOCK ────────────────────────────────────────────────────────
  *
- * Backed by `time', the wall clock kern/posixtime.c already maintains: seeded
- * once from the battery-backed clock by utime_init() and advanced every tick
- * by utime_tick(), which hertz_tick() calls on the master processor.  Both
- * halves were already running here before this file existed; nothing about
- * the timebase changes.
+ * The time of day, read from the timebase (#318, x86_64/time/timebase.c):
+ * the monotonic time plus an offset, from one pair, seeded from the
+ * battery-backed clock by utime_init() and moved by utime_set() and adjtime()
+ * through kern/posixtime.c's hooks (<machine_timebase.h>).  `time', the kept
+ * time, is set from the same timebase at every tick, so the two agree.
  *
  * ⚠️ This differs from i386 on purpose.  There, REALTIME_CLOCK is time since
  * boot with a sub-tick interpolation read from the 8254 or the TSC; the zero
  * is the moment the machine started and getclock()'s own comment settles for
  * guaranteeing only that differences are elapsed time.  Here it is time of
  * day, which is what a caller asking for TIMEOFDAY means, and it satisfies the
- * difference guarantee as well.  The finer resolution is not free on this
- * machine -- the TSC is not invariant under emulation and #318 is where the
- * timebase itself is settled -- so the resolution reported below is the tick,
- * honestly, rather than a number the hardware cannot stand behind.
+ * difference guarantee as well.
  */
 
 /*
@@ -117,110 +115,60 @@ wall_init(void)
 }
 
 /*
- * 🔥 THE TICK IS NOT THE RESOLUTION -- SUB-TICK INTERPOLATION FROM THE TSC.
- *
- * utime_get() returns a variable the tick advances, so without this the finest
- * distinguishable reading is one tick: ten milliseconds.  Every elapsed time a
- * program computes from this clock then comes out a whole multiple of 10000
- * microseconds, and a benchmark reports figures like "11.00 us/op" whose two
- * decimals are arithmetic on a single tick.  Anything cheaper than a tick
- * measures as ZERO -- ipc_bench timed 16384 trap calls at 0 us.
- *
- * 🔑 THIS EXACT SYMPTOM WAS DIAGNOSED AND FIXED ONCE ALREADY, on i386, in #344:
- * "coarse numbers (3.00/2.00/2.00/2.00 us rounded = fallback mtime)".
- * The fix there is rtc_subtick_nsec() in i386/rtclock.c, and this is the same
- * mechanism written for this machine: the tick handler stamps the TSC when it
- * advances the kept time, and a reader converts the distance since that stamp.
- *
- * ⚠️ Clamped to one tick, and that clamp is not defensive tidiness.  A stale
- * anchor -- a tick that was late, or a processor whose TSC is not phase-locked
- * to the stamping one (#318) -- would otherwise add an arbitrary amount to a
- * wall clock, and a clock that jumps forward breaks every deadline computed
- * across the jump in the direction that does not time out.
- *
- * ⚠️ i386 carries the same property and so does this: the interpolation can
- * overshoot the next tick by whatever a late tick costs, so the clock is not
- * strictly monotonic across a tick boundary.  Bounded by one tick, which is
- * why the bound exists; a clock that cannot go backwards at all is a different
- * design and not what #344 built.
+ * #318: what no clock may give out -- a reading below one already given, on
+ * any processor.  Both clocks are read from the timebase, whose pair is one
+ * value under its sequence; a processor whose counter is a little behind the
+ * one that gave the last reading would still read a little less, and this is
+ * the floor that keeps it from showing: every reading of the monotonic time is
+ * compared with the largest given so far, and a smaller one is answered with
+ * that.  The time of day moves with it by the same amount, from the same pair,
+ * so that it never steps back either but where it is set.
  */
-volatile uint64_t	wall_tsc_at_tick;	/* stamped by the tick (master cpu) */
+static volatile uint64_t	mono_given;	/* the largest reading given out */
 
-static uint32_t
-wall_subtick_nsec(uint64_t anchor)
+static void
+clocks_read(uint64_t *mono, uint64_t *real)
 {
-	uint64_t	hz = tsc_hz();
-	uint64_t	per_us, delta, maxd, ns, cap;
+	uint64_t	m, r, given, seen;
 
-	/*
-	 * Zero when the calibration did not run or found no agreeing median.  Then
-	 * the tick is all there is, and saying so by returning nothing beats
-	 * interpolating with a rate nobody measured.
-	 */
-	if (hz == 0)
-		return (0);
-
-	per_us = hz / 1000000ULL;		/* TSC counts per microsecond */
-	if (per_us == 0)
-		return (0);
-
-	delta = rdtsc() - anchor;
-	maxd  = per_us * (uint64_t) tick;	/* one tick's worth of counts */
-	if (delta > maxd)
-		delta = maxd;
-
-	ns  = (delta * 1000ULL) / per_us;
-	cap = (uint64_t) tick * NSEC_PER_USEC;
-	if (ns > cap)
-		ns = cap;
-
-	return ((uint32_t) ns);
+	timebase_both_ns(&m, &r);
+	given = mono_given;
+	while (m > given) {
+		seen = atomic_cmpxchg64(&mono_given, given, m);
+		if (seen == given)
+			break;
+		given = seen;
+	}
+	if (m < given) {
+		r += given - m;
+		m = given;
+	}
+	*mono = m;
+	*real = r;
 }
 
 static kern_return_t
 wall_gettime(tvalspec_t *cur_time)
 {
 	time_value_t	now;
-	uint64_t	a0, a1, ns;
-	unsigned int	sec;
-	uint32_t	sub;
-	int		tries = 0;
+	uint64_t	mono, real;
 
 	/*
-	 * utime_get() carries the seqlock the mapped copy was built for, so
-	 * the reading is never one caught between the microseconds wrapping
-	 * and the seconds being carried.  That matters more than resolution:
-	 * a clock that goes a second backwards makes every deadline computed
-	 * across the jump wrong in the direction that does not time out.
-	 *
-	 * 🔴 The anchor needs its own agreement with that reading, and the
-	 * seqlock does not cover it.  A tick landing between the two would pair
-	 * the OLD kept time with the NEW anchor, and the sum would go backwards
-	 * by almost a whole tick -- which is precisely the failure the seqlock
-	 * exists to prevent, reintroduced one variable along.  So the anchor is
-	 * read on both sides and the pair is retaken if it moved.
+	 * #318: the time of day from the timebase, the monotonic time plus the
+	 * offset of the same pair -- no anchor stamped by the tick, so no
+	 * reading pairs a new anchor with the old time, and no delta that
+	 * wraps.  Before the timebase starts, or on a machine whose calibration
+	 * found no rate, `time' at the tick's resolution.
 	 */
-	do {
-		a0 = wall_tsc_at_tick;
-		utime_get(&now);
-		sub = wall_subtick_nsec(a0);
-		a1 = wall_tsc_at_tick;
-	} while (a0 != a1 && ++tries < 4);
-
-	ns  = (uint64_t) now.microseconds * NSEC_PER_USEC + sub;
-	sec = (unsigned int) now.seconds;
-
-	/*
-	 * The carry is not theoretical: microseconds runs to 999999, which is
-	 * 999999000 nanoseconds, and one tick more than that is past a second.
-	 */
-	if (ns >= (uint64_t) NSEC_PER_SEC) {
-		sec += (unsigned int) (ns / NSEC_PER_SEC);
-		ns  %= NSEC_PER_SEC;
+	if (timebase_ready()) {
+		clocks_read(&mono, &real);
+		cur_time->tv_sec  = (unsigned int) (real / NSEC_PER_SEC);
+		cur_time->tv_nsec = (clock_res_t) (real % NSEC_PER_SEC);
+		return (KERN_SUCCESS);
 	}
-
-	cur_time->tv_sec  = sec;
-	cur_time->tv_nsec = (clock_res_t) ns;
+	utime_get(&now);
+	cur_time->tv_sec  = (unsigned int) now.seconds;
+	cur_time->tv_nsec = (clock_res_t) now.microseconds * NSEC_PER_USEC;
 	return (KERN_SUCCESS);
 }
 
@@ -267,19 +215,17 @@ wall_getattr(
 		 * magnitude to every caller that asks before deciding whether
 		 * this clock can measure what it wants.
 		 *
-		 * One microsecond rather than a nanosecond: the conversion
-		 * divides by TSC-counts-per-MICROsecond, an integer, so the
-		 * quotient is nanoseconds computed from a microsecond ruler.
-		 * Claiming nanosecond resolution would be claiming the field
-		 * width, which is exactly what the old comment here warned
-		 * against.
+		 * #318: a nanosecond, now that the clock is the timebase's line
+		 * through the TSC: its counts are turned into nanoseconds by a
+		 * 32.32 fraction, and two readings a nanosecond apart differ.
+		 * (The interpolation before it divided by counts per microsecond,
+		 * and said a microsecond.)
 		 *
-		 * ⚠️ Falls back to the tick when the calibration did not run:
-		 * then the interpolation returns nothing and the tick really is
-		 * the resolution.
+		 * ⚠️ The tick where the timebase is not on the TSC -- before it
+		 * starts, with no rate, or after the watchdog took the TSC away --
+		 * because then the tick really is the resolution.
 		 */
-		*attr = tsc_hz() ? (int) NSEC_PER_USEC
-				 : (int) (tick * NSEC_PER_USEC);
+		*attr = timebase_on_tsc() ? 1 : (int) (tick * NSEC_PER_USEC);
 		break;
 
 	default:
@@ -392,39 +338,27 @@ struct clock_ops bbc_ops = {
  * can be set, and its interpolation can come out below an earlier reading by
  * up to a tick; BATTERY_CLOCK counts whole seconds and is slow to read.
  *
- * The master processor's tick advances it by one tick and stamps the TSC with
- * it, both under a sequence lock, so that no reading pairs one tick's count
- * with another tick's stamp.  A reading adds the wall clock's sub-tick
- * interpolation, clamped to a tick.  Two processors' TSCs need not agree
- * (#318), so a reading on one can come out below one already given on
- * another: every reading is compared with the largest given so far, and a
- * smaller one is answered with that.  The clock pauses then, and never goes
- * back.
+ * #318: read from the timebase (x86_64/time/timebase.c): time since its start,
+ * a line through the TSC whose pair changes only with the rate or the source,
+ * and the floor above, so that no processor is given a reading below one
+ * already given on another.  The clock pauses then, and never goes back.
+ * Before the timebase starts, or on a machine whose calibration found no rate,
+ * the master's tick counts it, a tick at a time, as it did.
  *
- * ⚠️ It counts ticks, so a tick lost is time lost (#717), as for the wall
- * clock.  And it has no c_settime: a monotonic clock that could be set would
- * be REALTIME_CLOCK again.
+ * It has no c_settime: a monotonic clock that could be set would be
+ * REALTIME_CLOCK again.
  */
-static volatile uint64_t	mono_ns;	/* since boot, at the last tick */
-static volatile uint64_t	mono_tsc;	/* the TSC stamped with it */
-static volatile uint32_t	mono_seq;	/* odd while the tick writes */
-static volatile uint64_t	mono_given;	/* the largest reading given out */
+static volatile uint64_t	mono_ticked;	/* the tick's count, as a fallback */
 
 /*
- * The tick's half, on the master processor with interrupts off, beside the
- * wall clock's anchor (x86_64/time/clock_event.c).  One writer, so the
- * sequence needs no lock of its own, and this machine keeps stores in order,
- * so compiler barriers are the whole of the fencing.
+ * The tick's half, on the master processor: the count a machine without a
+ * timebase reads.  One writer, and a reader of a 64-bit aligned word sees it
+ * whole.
  */
 void
-urmach_monotonic_tick(uint64_t tsc)
+urmach_monotonic_tick(void)
 {
-	mono_seq++;
-	__asm__ __volatile__("" ::: "memory");
-	mono_ns += (uint64_t) tick * NSEC_PER_USEC;
-	mono_tsc = tsc;
-	__asm__ __volatile__("" ::: "memory");
-	mono_seq++;
+	mono_ticked += (uint64_t) tick * NSEC_PER_USEC;
 }
 
 static int
@@ -442,29 +376,12 @@ mono_init(void)
 static kern_return_t
 mono_gettime(tvalspec_t *cur_time)
 {
-	uint64_t	base, anchor, ns, given, seen;
-	uint32_t	seq;
+	uint64_t	ns, real;
 
-	do {
-		while ((seq = mono_seq) & 1)
-			;		/* the tick is writing: a few stores */
-		__asm__ __volatile__("" ::: "memory");
-		base = mono_ns;
-		anchor = mono_tsc;
-		__asm__ __volatile__("" ::: "memory");
-	} while (mono_seq != seq);
-	ns = base + wall_subtick_nsec(anchor);
-
-	/* Never below what any processor has been given. */
-	given = mono_given;
-	while (ns > given) {
-		seen = atomic_cmpxchg64(&mono_given, given, ns);
-		if (seen == given)
-			break;
-		given = seen;
-	}
-	if (ns < given)
-		ns = given;
+	if (timebase_ready())
+		clocks_read(&ns, &real);
+	else
+		ns = mono_ticked;
 
 	cur_time->tv_sec  = (unsigned int) (ns / NSEC_PER_SEC);
 	cur_time->tv_nsec = (clock_res_t) (ns % NSEC_PER_SEC);
@@ -484,8 +401,7 @@ mono_getattr(
 
 	case CLOCK_GET_TIME_RES:
 		/* The wall clock's ruler, for the same reason (wall_getattr). */
-		*attr = tsc_hz() ? (int) NSEC_PER_USEC
-				 : (int) (tick * NSEC_PER_USEC);
+		*attr = timebase_on_tsc() ? 1 : (int) (tick * NSEC_PER_USEC);
 		break;
 
 	default:
