@@ -8,16 +8,16 @@ Expect: lifecycle: abstop: .* -- WRONG
 Note: run under each accelerator ablate.sh is given, which passes --kvm to harness-lifecycle-check.sh under KVM; abstop's probe is booted by run-x86_64.sh, the third of the three ways a boot is made, and only that way is taken back to the foreground, its status handed to the wait by a job already over
 
 diff --git a/scripts/ablate.sh b/scripts/ablate.sh
-index 19de678b1..33fdf6798 100755
+index 8116e8fed..f5ab0a2a5 100755
 --- a/scripts/ablate.sh
 +++ b/scripts/ablate.sh
-@@ -788,7 +788,8 @@ for i in $(seq 1 "$BOOTS"); do
- 				else
- 					UROS_BUILD_DIR="$RUNDIR/$arm/uros/build-x86_64" UROS_X86_64_LOG=$log \
- 						env --default-signal=INT,QUIT "$RUNDIR/$arm/scripts/run-x86_64.sh" "${kvm[@]}" "${RUN[@]}" \
--						> "$RUNDIR/$arm-$acc-$b.out" 2>&1 <&0 &
-+						> "$RUNDIR/$arm-$acc-$b.out" 2>&1	# 951-ablate-boot-in-foreground: in the foreground, as before
-+					brc=$?; ( exit $brc ) &	# and a job already over, with its status, for the wait below
- 				fi
- 				CHILD=$!
- 				[ -z "$STOP" ] || kill -TERM "$CHILD" 2>/dev/null
+@@ -830,7 +830,8 @@ launch_arm() {	# ARM INDEX
+ 		env --default-signal=INT,QUIT "${slot[@]}" \
+ 			UROS_BUILD_DIR="$RUNDIR/$arm/uros/build-x86_64" UROS_X86_64_LOG="$log" \
+ 			"$RUNDIR/$arm/scripts/run-x86_64.sh" "${kvm[@]}" "${RUN[@]}" \
+-			> "$RUNDIR/$arm-$acc-$b.out" 2>&1 <&0 &
++			> "$RUNDIR/$arm-$acc-$b.out" 2>&1	# 951-ablate-boot-in-foreground: in the foreground, as before
++		brc=$?; ( exit $brc ) &	# and a job already over, with its status, for the wait below
+ 	fi
+ 	ARM_CHILD[$arm]=$!
+ 	ARM_LOG[$arm]=$log

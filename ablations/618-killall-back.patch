@@ -7,12 +7,12 @@ Script: bystander
 Expect: lifecycle: bystander: .* is gone after a run
 
 diff --git a/scripts/run-x86_64.sh b/scripts/run-x86_64.sh
-index 892ee446..20bf676a 100755
+index b7d9c33d5..c144894e0 100755
 --- a/scripts/run-x86_64.sh
 +++ b/scripts/run-x86_64.sh
-@@ -1042,6 +1042,11 @@ if ! mkdir "$LOCK" 2>/dev/null; then
+@@ -1952,6 +1952,11 @@ else
+ 	done
  fi
- LOCK_ID=$(lock_id)
  OTHER_QEMU_AT_START=$(uros_other_qemus)
 +for _d in /proc/[0-9]*; do
 +	case $(cat "$_d/comm" 2>/dev/null) in

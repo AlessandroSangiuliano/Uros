@@ -4,18 +4,19 @@ Holds open: the time between a tool's first stop signal and its run's end, insid
 Premise: none -- its hold is on the path of every stop the check makes, and nothing a boot does can skip it: the line each tool on run_lock.py must say once, written just before the hold, says the path was driven
 
 diff --git a/scripts/run_lock.py b/scripts/run_lock.py
+index 3ee8a6bfd..9510708c0 100644
 --- a/scripts/run_lock.py
 +++ b/scripts/run_lock.py
 @@ -38,7 +38,7 @@
  # Imported, with sys.dont_write_bytecode set first: nothing is to be left in
  # scripts/.
  
--import ctypes, os, signal, subprocess, sys
-+import ctypes, os, signal, subprocess, sys, time
+-import ctypes, glob, os, signal, subprocess, sys
++import ctypes, glob, os, signal, subprocess, sys, time
  
  LOCK = "/tmp/uros-x86_64-run.lock"
  PR_SET_PDEATHSIG = 1		# prctl(2): a signal for when the parent dies
-@@ -131,6 +131,7 @@ def _stop(signum, _frame):
+@@ -139,6 +139,7 @@ def _stop(signum, _frame):
          os.write(2, f"{_who}: stopped by {signal.Signals(signum).name}\n".encode())
      except OSError:
          pass

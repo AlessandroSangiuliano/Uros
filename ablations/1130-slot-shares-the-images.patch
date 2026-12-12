@@ -1,0 +1,22 @@
+Kind: ablation
+Issue: #1130
+Takes out: a slot's own images -- a run in a slot makes and boots the build's, and of two runs in slots at once one qemu refuses to start on images the other holds
+Script: scripts/harness-lifecycle-check.sh
+Script: --only
+Script: slots
+Expect: lifecycle: slots pair: two runs of entry [0-9]+ in slots a and b at once: exit .* -- WRONG
+Note: on victus slot a's qemu refused to start, exit 3, and the pair said WRONG; the check boots entry 6, so either accelerator reads the same
+
+diff --git a/scripts/run-x86_64.sh b/scripts/run-x86_64.sh
+index b7d9c33d5..422bff65e 100755
+--- a/scripts/run-x86_64.sh
++++ b/scripts/run-x86_64.sh
+@@ -2102,7 +2102,7 @@ uros_conditions_open
+ # second qemu on them refuses to start ("Failed to get write lock").
+ DISKDIR=$BUILD
+ if [ -n "$SLOT" ]; then
+-	DISKDIR=$BUILD/slot-$SLOT
++	DISKDIR=$BUILD
+ 	mkdir -p "$DISKDIR"
+ 	UROS_X86_64_DISK=$DISKDIR/disk-x86_64.img
+ 	export UROS_X86_64_DISK
