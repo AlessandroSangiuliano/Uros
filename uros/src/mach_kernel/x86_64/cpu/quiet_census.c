@@ -168,6 +168,28 @@ quiet_work(void)
 }
 
 /*
+ * #1024: a wait the kernel makes on purpose, with every processor idle and no
+ * ring 3 yet -- the time baseline's idle window, ten seconds on the metal --
+ * is not a machine that has stopped.  Under -b the census that fired in it
+ * restarted omen before bootstrap had run.  So such a wait holds the census:
+ * while held it counts no pass, and once released it counts from zero, as
+ * after work.  A count, for waits that might nest; cpu 0 reads it in its pass.
+ */
+static volatile int	quiet_held;
+
+void
+quiet_census_hold(void)
+{
+	__atomic_add_fetch(&quiet_held, 1, __ATOMIC_SEQ_CST);
+}
+
+void
+quiet_census_release(void)
+{
+	__atomic_sub_fetch(&quiet_held, 1, __ATOMIC_SEQ_CST);
+}
+
+/*
  * #615: a census line built here and printed with ONE printf(), which
  * printf_lock delivers whole.  The thread lines, the stack lines and the
  * per-processor lines were each a dozen printf() calls, and another
@@ -989,6 +1011,10 @@ quiet_census_pass(int mycpu)
 #endif
 	if (quiet_said)
 		return;
+	if (__atomic_load_n(&quiet_held, __ATOMIC_SEQ_CST) != 0) {
+		quiet_passes = 0;	/* #1024: a wait on purpose */
+		return;
+	}
 
 	{
 		uint64_t	r = percpu_user_returns();

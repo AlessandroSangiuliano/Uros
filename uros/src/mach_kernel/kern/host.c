@@ -143,6 +143,7 @@
 #include <kern/sched_prim.h>		/* #446: sched_rpc_handoff_counts */
 #include <ipc/ipc_mqueue.h>		/* ipc_dts_smp */
 #include <power_save.h>			/* #738: machine_idle_wake_counts */
+#include <machine_time.h>		/* #1024: machine_time_info */
 #include <mach/processor_info.h>
 #include <mach/vm_param.h>
 
@@ -442,6 +443,33 @@ host_info(
 #else	/* MACHINE_IDLE_WAKE_COUNTS */
 		return(KERN_INVALID_ARGUMENT);
 #endif	/* MACHINE_IDLE_WAKE_COUNTS */
+		}
+
+		/*
+		 * #1024: what the machine keeps time by, for a program that
+		 * times itself on the TSC at the kernel's rate.  A machine
+		 * layer that does not say refuses the flavor.
+		 */
+	case HOST_TIME_INFO:
+		{
+#ifdef	MACHINE_TIME_INFO
+		  register host_time_info_t	time_info;
+		  struct machine_time_info	t;
+
+		if (*count < HOST_TIME_INFO_COUNT)
+			return(KERN_FAILURE);
+
+		machine_time_info(&t);
+		time_info = (host_time_info_t) info;
+		time_info->tsc_hz_low  = (unsigned int) t.tsc_hz;
+		time_info->tsc_hz_high = (unsigned int) (t.tsc_hz >> 32);
+		time_info->hz          = t.hz;
+		time_info->backend     = t.backend;
+		*count = HOST_TIME_INFO_COUNT;
+		return(KERN_SUCCESS);
+#else	/* MACHINE_TIME_INFO */
+		return(KERN_INVALID_ARGUMENT);
+#endif	/* MACHINE_TIME_INFO */
 		}
 
 	default:

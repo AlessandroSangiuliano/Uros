@@ -287,7 +287,7 @@ PANIC_RE='panic\(cpu|cpu [0-9]+ backtrace \(addr2line'
 # as one that answers it, so each arm that can decline names `NOT ASKED' beside
 # its own PASS — and NOT as a bare alternative, which would let the FIRST test
 # to decline, hundreds of lines early, be read as the end of the boot.
-DONE_RE='boot_probe: the 64-bit boot image is running|No bootstrap code loaded with the kernel|no handler|cow_test: [0-9]+ of [0-9]+ arms passed|chora_test: [0-9]+ of [0-9]+ arms passed|fb_test: [0-9]+ of [0-9]+ arms passed|display_test: [0-9]+ of [0-9]+ arms passed|gpu_test: [0-9]+ of [0-9]+ arms passed|gpustat: ended|=== Benchmark complete ===|Assertion failed|panic\(cpu'
+DONE_RE='boot_probe: the 64-bit boot image is running|No bootstrap code loaded with the kernel|no handler|cow_test: [0-9]+ of [0-9]+ arms passed|chora_test: [0-9]+ of [0-9]+ arms passed|fb_test: [0-9]+ of [0-9]+ arms passed|time_test: [0-9]+ of [0-9]+ arms passed|display_test: [0-9]+ of [0-9]+ arms passed|gpu_test: [0-9]+ of [0-9]+ arms passed|gpustat: ended|=== Benchmark complete ===|Assertion failed|panic\(cpu'
 
 # 🔴 A KERNEL SELF-TEST'S SUMMARY ENDS ONLY A BOOT WHOSE LAST THING IT IS
 # (#1065).
@@ -1000,6 +1000,12 @@ must_report 'pci_function_test: started' 'pci_function_test: [0-9]* of [0-9]* ar
 must_report 'fb_test: started' 'fb_test: [0-9]* of [0-9]* arms passed' \
 	'It asks the HAL for the display device, claims it, asks the kernel for the framebuffer and maps it, fills the screen, prints eight lines, waits 300 ms and reads every pixel back, unmaps it and maps it again; it waits for nothing but the HAL'"'"'s name, so silence is a stop inside the HAL, cap_server or the kernel'"'"'s device master and console (#499).  Without a display device, or with gpu_server registered, it says NOT ASKED and counts 0 of 0.'
 
+# #1024: time_test's count ends entry 78's run, time.conf's last line, and no
+# other list has it.
+must_report 'time_test: started' 'time_test: [0-9]* of [0-9]* arms passed' \
+	'It asks the kernel for its TSC rate, then waits a hundred times on each of nanosleep() and mach_msg()'"'"'s receive timeout, of 1, 10 and 15 ms, back to back: some fourteen seconds at a hundred ticks a second, and every wait is bounded by its timeout, so silence is a wait that never ended (#1024).' \
+	time_test
+
 must_report 'driver_port_test: started' 'driver_port_test: [0-9]* of [0-9]* arms passed' \
 	'It asks the kernel for the driver'"'"'s port and asks seven routines on it, each answered at once, then has bootstrap load it into a task of its own, and waits for nothing but the HAL'"'"'s name, for its device list, so silence is a stop inside the kernel'"'"'s device master, the HAL or bootstrap (#964).'
 must_report 'driver_port_test: child: started' 'driver_port_test: child: [0-9]* of [0-9]* arms passed' \
@@ -1098,6 +1104,18 @@ must_report "bootstrap: stage-2: waiting for 'disk0a'" "bootstrap: stage-2: 'dis
 # nothing costs it, by its size as the kernel says it: the line comes before
 # any server is loaded, and its verdict is the line's end.  A release build has
 # no such self-test.
+# #1024: a development kernel says, once its processors are in the scheduler,
+# what one arm of its timer costs and what woke each processor over a second
+# with nothing to run -- the time before #1023 changes it.  A release kernel
+# measures nothing, and is asked nothing.
+if [ "$FLAVOR" != release ]; then
+must_report 'startup: [0-9]* processors in the scheduler' 'time: one arm of the [a-z-]* timer' \
+	'The kernel put its processors in the scheduler and never said what one arm of its timer costs: its measurement did not run (#1024).' \
+	'the kernel'"'"'s arm of the timer'
+must_report 'startup: [0-9]* processors in the scheduler' 'time: \(cpu 0, [0-9.]* s with nothing to run\|the idle window: NOT ASKED\)' \
+	'The kernel put its processors in the scheduler and never said what woke its first processor over a second with nothing to run: the window did not run, or did not end (#1024).' \
+	'the kernel'"'"'s idle window'
+fi
 if [ "$FLAVOR" != release ]; then
 must_report 'bootstrap: loading [^0-9]' 'bootstrap: [0-9]* bootstrap_environment requests to itself' \
 	'Bootstrap loaded a server and never said what its replies of nothing cost it: its self-test did not run (#1000).' \
@@ -2367,6 +2385,7 @@ expected_reports() {
 		'irq_claim_test: message-signalled arms: started' 'irq_claim_test: [0-9]* of [0-9]* message-signalled, mapping, operation, revocation and deadline arms passed' \
 		'cow_test: started'     'cow_test: [0-9]* of [0-9]* arms passed' \
 		'musl_test: started'    'musl_test: [0-9]* of [0-9]* arms passed' \
+		'time_test: started'    'time_test: [0-9]* of [0-9]* arms passed' \
 		'fork_cap_test: started' 'fork_cap_test: [0-9]* of [0-9]* arms passed' \
 		'=== sig_test ('        '=== sig_test: [0-9]* PASS, [0-9]* FAIL ===' \
 		'=== ext2 filesystem server' "ext2: ready, entering message loop\\|ext_server' task terminated" \

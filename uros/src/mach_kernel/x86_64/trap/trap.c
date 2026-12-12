@@ -41,6 +41,7 @@
 #include <trap/extable.h>
 #include <trap/trap.h>
 #include <time/tsc.h>		/* #617: the widened window's clock */
+#include <cpus.h>		/* #1024: NCPUS, the deliveries' rows */
 
 /*
  * A 64-bit gate: sixteen bytes, against the eight an i386 gate takes, with
@@ -136,6 +137,23 @@ trap_handler_t trap_get_handler(unsigned vector)
 		panic("trap: only the vectors above the exceptions are claimed");
 
 	return ext_handler[vector - T_EXTERNAL_FIRST];
+}
+
+/*
+ * #1024: the interrupts each processor was delivered, by vector, since the
+ * boot.  Counted as trap_dispatch() takes one, before the priority level can
+ * defer it, so that a delivery held back counts as the wakeup it was, and an
+ * unclaimed one counts too; a replay is no delivery and does not count.  One
+ * writer per row, the processor itself, so a plain increment; a reader on
+ * another processor sees a count a delivery or two old at most.
+ */
+static volatile uint32_t vector_deliveries[NCPUS][IDT_VECTORS - T_EXTERNAL_FIRST];
+
+uint32_t trap_vector_deliveries(unsigned cpu, unsigned vector)
+{
+	if (cpu >= NCPUS || vector < T_EXTERNAL_FIRST || vector >= IDT_VECTORS)
+		return 0;
+	return vector_deliveries[cpu][vector - T_EXTERNAL_FIRST];
 }
 
 static void idt_set(unsigned vector, uint64_t handler, unsigned ist)
@@ -2069,6 +2087,11 @@ void trap_dispatch(struct trap_frame *frame)
 	 */
 	if (frame->vector >= T_EXTERNAL_FIRST) {
 		trap_handler_t h = ext_handler[frame->vector - T_EXTERNAL_FIRST];
+		unsigned cpu = cpu_number();
+
+		/* #1024: the delivery, before anything can hold it back */
+		if (cpu < NCPUS && frame->vector < IDT_VECTORS)
+			vector_deliveries[cpu][frame->vector - T_EXTERNAL_FIRST]++;
 
 		if (h != 0) {
 			/*

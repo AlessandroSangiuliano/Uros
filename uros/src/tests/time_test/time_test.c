@@ -1,0 +1,198 @@
+/*
+ * Copyright (c) 2026 Alessandro Sangiuliano (Slex) <alex22_7@hotmail.com>
+ * SPDX-License-Identifier: MIT
+ *
+ * time_test (#1024): the waits a program asks for, timed -- the user half of
+ * the time before #1023 changes it.  The kernel's half, an idle processor's
+ * wakeups and one arm of the timer, is in its boot lines
+ * (x86_64/time/time_baseline.c).
+ *
+ * nanosleep() and mach_msg()'s receive timeout, each of 1, 10 and 15 ms,
+ * TT_WAITS times back to back, as a program that sleeps in a loop asks them,
+ * timed by the TSC in user mode and turned into time at the rate the kernel
+ * arms its timer by, which host_info(HOST_TIME_INFO) gives.  Of each arm: how
+ * long its waits lasted, and how late each ended -- from the moment it asked
+ * for to this thread running again, through the master's tick, softclock and
+ * the switch -- the median, the minimum and the maximum.
+ *
+ * A wait that ended before the time it asked for is WRONG: POSIX lets a sleep
+ * last longer and never shorter, and 963ca2cc added a tick to every timeout so
+ * that none does; a wait that answered anything but its timeout is WRONG as
+ * well.  Every arm is NOT ASKED where the kernel gives no TSC rate: the
+ * watchdog took the TSC away, or the kernel does not say.
+ *
+ * Alone in a boot of its own, GRUB entry 78's time.conf, so that nothing else
+ * runs while it waits and the numbers are the waits' own.
+ */
+
+#include <errno.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include <time.h>
+
+#include <mach.h>
+#include <mach_init.h>
+#include <mach/mach_host.h>
+#include <mach/host_info.h>
+#include <mach/mach_port.h>
+#include <mach/mach_traps.h>	/* mach_host_self */
+#include <mach/message.h>
+
+#define	TT_WAITS	100	/* waits of each arm, as #1024 asks */
+
+static const unsigned	tt_ms[3] = { 1, 10, 15 };
+
+static uint64_t		tt_hz;		/* the kernel's TSC rate, 0: none */
+static uint64_t		tt_c[TT_WAITS];	/* each wait, in TSC counts */
+static mach_port_t	tt_port;	/* a port nobody sends to */
+static unsigned		tt_asked, tt_passed;
+
+static inline uint64_t
+tt_tsc(void)
+{
+	uint32_t	lo, hi;
+
+	__asm__ __volatile__("lfence; rdtsc; lfence"
+			     : "=a" (lo), "=d" (hi) :: "memory");
+	return ((uint64_t) hi << 32) | lo;
+}
+
+/* TSC counts as nanoseconds, split so that neither part overflows. */
+static int64_t
+tt_ns(uint64_t c)
+{
+	return (int64_t) (c / tt_hz * 1000000000ULL
+			  + c % tt_hz * 1000000000ULL / tt_hz);
+}
+
+/* Nanoseconds as milliseconds to the microsecond, "-1.234" for a negative. */
+static const char *
+tt_ms3(char *b, size_t n, int64_t ns)
+{
+	uint64_t	u = ns < 0 ? (uint64_t) -ns : (uint64_t) ns;
+
+	u /= 1000;			/* microseconds */
+	snprintf(b, n, "%s%llu.%03llu", ns < 0 ? "-" : "",
+		 (unsigned long long) (u / 1000),
+		 (unsigned long long) (u % 1000));
+	return b;
+}
+
+static int
+tt_nanosleep(unsigned ms)
+{
+	struct timespec	ts = { (time_t) (ms / 1000),
+			       (long) (ms % 1000) * 1000000L };
+
+	return nanosleep(&ts, NULL) == 0 ? 0 : -1;
+}
+
+/* A receive on a port nobody sends to: its timeout is the only way out. */
+static int
+tt_receive(unsigned ms)
+{
+	struct {
+		mach_msg_header_t	h;
+		char			body[256];
+	}		m;
+	kern_return_t	kr;
+
+	kr = mach_msg(&m.h, MACH_RCV_MSG | MACH_RCV_TIMEOUT, 0, sizeof m,
+		      tt_port, ms, MACH_PORT_NULL);
+	return kr == MACH_RCV_TIMED_OUT ? 0 : -1;
+}
+
+static void
+tt_arm(unsigned arm, const char *what, unsigned ms, int (*wait)(unsigned))
+{
+	char		a[24], b[24], c[24], d[24], e[24], f[24];
+	unsigned	i, j, early = 0, failed = 0;
+	int64_t		asked = (int64_t) ms * 1000000;
+	uint64_t	x;
+
+	if (tt_hz == 0) {
+		printf("time_test: [%u] %s(%u ms): NOT ASKED -- the kernel "
+		       "gives no TSC rate to time it by\n", arm, what, ms);
+		return;
+	}
+	tt_asked++;
+	for (i = 0; i < TT_WAITS; i++) {
+		uint64_t	t0 = tt_tsc();
+
+		if (wait(ms) != 0)
+			failed++;
+		tt_c[i] = tt_tsc() - t0;
+	}
+	for (i = 1; i < TT_WAITS; i++) {
+		x = tt_c[i];
+		for (j = i; j > 0 && tt_c[j - 1] > x; j--)
+			tt_c[j] = tt_c[j - 1];
+		tt_c[j] = x;
+	}
+	for (i = 0; i < TT_WAITS; i++)
+		if (tt_ns(tt_c[i]) < asked)
+			early++;
+
+	printf("time_test: [%u] %s(%u ms) x%u: lasted median %s ms, minimum "
+	       "%s, maximum %s; late by median %s, minimum %s, maximum %s%s\n",
+	       arm, what, ms, TT_WAITS,
+	       tt_ms3(a, sizeof a, tt_ns(tt_c[TT_WAITS / 2])),
+	       tt_ms3(b, sizeof b, tt_ns(tt_c[0])),
+	       tt_ms3(c, sizeof c, tt_ns(tt_c[TT_WAITS - 1])),
+	       tt_ms3(d, sizeof d, tt_ns(tt_c[TT_WAITS / 2]) - asked),
+	       tt_ms3(e, sizeof e, tt_ns(tt_c[0]) - asked),
+	       tt_ms3(f, sizeof f, tt_ns(tt_c[TT_WAITS - 1]) - asked),
+	       early != 0 ? " -- WRONG, a wait ended before the time it asked"
+	       : failed != 0 ? " -- WRONG, a wait answered other than its "
+			       "timeout"
+	       : " -- none shorter than asked");
+	if (early != 0 || failed != 0)
+		printf("time_test: [%u] WRONG -- %u of %u ended early, %u of %u "
+		       "answered other than their timeout\n",
+		       arm, early, TT_WAITS, failed, TT_WAITS);
+	else
+		tt_passed++;
+}
+
+int
+main(void)
+{
+	host_time_info_data_t	t;
+	mach_msg_type_number_t	n = HOST_TIME_INFO_COUNT;
+	mach_port_t		host = mach_host_self();
+	kern_return_t		kr;
+	unsigned		i, arm = 0;
+
+	printf("time_test: started (#1024)\n");
+	kr = host_info(host, HOST_TIME_INFO, (host_info_t) &t, &n);
+	(void) mach_port_deallocate(mach_task_self(), host);
+	if (kr == KERN_SUCCESS && n >= HOST_TIME_INFO_COUNT)
+		tt_hz = (uint64_t) t.tsc_hz_high << 32 | t.tsc_hz_low;
+	printf("time_test: host_info(HOST_TIME_INFO) answered kr=%d: the TSC at "
+	       "%llu Hz, %u ticks a second, backend %u (#1024)\n", (int) kr,
+	       (unsigned long long) tt_hz, kr == KERN_SUCCESS ? t.hz : 0,
+	       kr == KERN_SUCCESS ? t.backend : 0);
+
+	if (mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE,
+			       &tt_port) != KERN_SUCCESS) {
+		printf("time_test: WRONG -- no port to receive on\n");
+		tt_port = MACH_PORT_NULL;
+	}
+
+	for (i = 0; i < 3; i++)
+		tt_arm(++arm, "nanosleep", tt_ms[i], tt_nanosleep);
+	for (i = 0; i < 3; i++) {
+		if (tt_port == MACH_PORT_NULL) {
+			tt_asked++;
+			printf("time_test: [%u] WRONG -- mach_msg(%u ms) has no "
+			       "port to receive on\n", ++arm, tt_ms[i]);
+			continue;
+		}
+		tt_arm(++arm, "mach_msg receive", tt_ms[i], tt_receive);
+	}
+
+	printf("time_test: %u of %u arms passed%s\n", tt_passed, tt_asked,
+	       tt_passed == tt_asked ? "" : " -- WRONG");
+	return tt_passed == tt_asked ? 0 : 1;
+}
