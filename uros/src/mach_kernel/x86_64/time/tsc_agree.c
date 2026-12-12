@@ -18,11 +18,15 @@
  * below the one before it, taken on the other processor, is that processor's
  * counter behind.  The largest such step back, in counts and in nanoseconds,
  * is said for each processor.  A step back is the machine's, not the
- * kernel's: the timebase leaves the TSC for the tick (timebase_withdraw_tsc())
- * and says so, and the boot goes on.
+ * kernel's: the TSC is left, for the source the rule names without it -- the
+ * HPET's counter, or the tick (timebase_withdraw_tsc()) -- the line says so,
+ * and the boot goes on.
  *
  * Every boot, release kernels too, because it decides what the time is read
- * from.  On one processor there is nothing to agree with.
+ * from.  Asked wherever the TSC has a rate, the timebase on it or not: a
+ * counter that does not agree is one the timebase must not take later, and
+ * what the counters do is worth a line on every machine, under TCG as well.
+ * On one processor there is nothing to agree with.
  */
 
 #include <stdint.h>
@@ -103,10 +107,12 @@ tsc_agree_check(void)
 {
 	uint64_t	rate = tsc_hz(), t0, worst = 0;
 	int		cpu, asked = 0, behind = 0, worst_cpu = -1;
+	int		was_tsc = timebase_on_tsc();
+	const char	*wrong;
 
-	if (rate == 0 || !timebase_on_tsc()) {
-		printf("tsc_agree: NOT ASKED -- the timebase is not on the TSC "
-		       "(%s) (#318)\n", timebase_source_name());
+	if (rate == 0) {
+		printf("tsc_agree: NOT ASKED -- the TSC has no rate to time "
+		       "the turns by (#318)\n");
 		return;
 	}
 	hw_lock_init(&ta_lock);
@@ -161,15 +167,27 @@ tsc_agree_check(void)
 	}
 	if (behind == 0) {
 		printf("tsc_agree: the counters of %d processor(s) agree with the "
-		       "master's: the timebase stays on the TSC (#318)\n",
-		       asked + 1);
+		       "master's: %s%s (#318)\n", asked + 1,
+		       was_tsc ? "the timebase stays on the TSC"
+		       : "the timebase reads ",
+		       was_tsc ? "" : timebase_source_name());
 		return;
 	}
+	/*
+	 * Left even where the timebase was not on it: a counter that does not
+	 * agree is not one to be chosen later.  And the source it goes to is
+	 * the rule's, which timebase_wrong() states apart from the code that
+	 * chooses.
+	 */
 	timebase_withdraw_tsc();
+	wrong = timebase_on_tsc() ? (const char *) 0 : timebase_wrong();
 	printf("tsc_agree: %d of %d processor(s) read a counter behind the "
-	       "master's, the most cpu %d by %llu counts: the timebase leaves "
-	       "the TSC for %s%s (#318)\n", behind, asked, worst_cpu,
-	       (unsigned long long) worst, timebase_source_name(),
+	       "master's, the most cpu %d by %llu counts: %s%s%s%s (#318)\n",
+	       behind, asked, worst_cpu, (unsigned long long) worst,
+	       was_tsc ? "the timebase leaves the TSC for "
+	       : "the timebase was not on it, and reads ",
+	       timebase_source_name(),
 	       timebase_on_tsc() ? " -- WRONG, the timebase is still on the TSC"
-	       : "");
+	       : wrong != (const char *) 0 ? " -- WRONG, the rule names " : "",
+	       wrong != (const char *) 0 ? wrong : "");
 }
