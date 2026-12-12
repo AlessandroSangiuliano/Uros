@@ -430,6 +430,13 @@ void		urmach_device_md_irq_deferred(unsigned int vector);
 uint32_t	urmach_device_md_irq_deferrals(unsigned int irq);
 
 /*
+ * #1024: how many interrupts processor `cpu' has been delivered on `vector'
+ * since the boot -- every delivery trap_dispatch() took, held back or not,
+ * and no replay.  0 for an exception's vector or a processor out of range.
+ */
+uint32_t	trap_vector_deliveries(unsigned cpu, unsigned vector);
+
+/*
  * Arrange for one expected fault to be survived rather than reported and
  * halted on: if the next trap is `vector`, the handler rewrites the return
  * address to `resume_rip` and returns, so execution continues there instead
