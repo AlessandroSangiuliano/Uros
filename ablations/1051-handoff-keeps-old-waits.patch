@@ -1,0 +1,30 @@
+Kind: ablation
+Issue: #1051
+Over: 1051-widen-old-image-outlives-handoff.patch
+Takes out: proc_server's letting the old image's waits go at the exec hand-off -- [40]'s waiting thread is stopped, but its wait stands with a live right until the old task ends, the child's report is queued to it and the child reaped, and the new image's wait waits the 30 s out
+Run: --entry 14 900 -smp 4
+Expect: musl_test: \[40\] WRONG -- a waiting thread gone with an exec, and the new image's wait answered
+
+diff --git a/uros/src/servers/proc_server/proc_main.c b/uros/src/servers/proc_server/proc_main.c
+index b04618680..e12d24fc1 100644
+--- a/uros/src/servers/proc_server/proc_main.c
++++ b/uros/src/servers/proc_server/proc_main.c
+@@ -689,18 +689,6 @@ proc_S_exec_handoff(
+     if (old_sigport != MACH_PORT_NULL)
+         (void)mach_port_deallocate(mach_task_self(), old_sigport);
+ 
+-    /*
+-     * #1051: the waits standing for this pid are the old image's, for the
+-     * new one has not run yet -- posix_exec.c resumes it once this answers,
+-     * and has stopped the old image's other threads before asking.  Their
+-     * rights are alive until the old task dies: a child's report sent to
+-     * one of them was queued, the child reaped, and the report went with
+-     * the old task, so the new image's wait never found the child --
+-     * musl_test's [40], about once in a merge test.  They go now, as a
+-     * process's waits go when it ends.
+-     */
+-    wait_drop_parent(old_pid);
+-
+     /* Watch the new task for death so waitpid still reaps old_pid. */
+     kr = mach_port_request_notification(mach_task_self(), new_task,
+                                         MACH_NOTIFY_DEAD_NAME, 0,
