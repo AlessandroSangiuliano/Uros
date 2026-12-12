@@ -8,7 +8,10 @@
  * in turn for CW_MS, each reading taken under one lock, so that the readings
  * of every processor are in one order -- the order the lock gave them -- and
  * one below the reading before it is a step back of the clock, not of the
- * test.  Each clock's steps back are counted, with the largest.
+ * test.  Each clock's steps back are counted, with the largest; and its steps
+ * forward of more than a second, which no reading taken microseconds after
+ * the one before can take -- a count that wrapped, where a floor turned its
+ * step back into a leap and a pause.
  *
  * What it is there to catch, of the clocks before #318's timebase:
  *   - the anchor stamped before the time moves: the master's tick stamps the
@@ -51,12 +54,34 @@ extern struct clock_ops	urmach_mono_ops;	/* URMACH_MONOTONIC_CLOCK */
 
 #define	CW_MS		300	/* how long the readers read */
 #define	CW_CLOCKS	2
+/*
+ * A step forward no reading can take: consecutive readings, one at a time
+ * under the lock, are microseconds apart, and the whole walk lasts CW_MS.  A
+ * count that wraps, where a floor keeps it from showing as a step back, shows
+ * here: a reading years ahead, and every reading after it held there.
+ */
+#define	CW_JUMP_NS	1000000000ULL
+/*
+ * And between two readings of one reader, the clock may not have gone further
+ * than its counter: a reading that pairs one base with another's count runs
+ * ahead by up to the interval between the two bases, a tick when the pair is
+ * taken again at every tick, where the floor only turns the step back after it
+ * into a pause.  Less is a pause, and allowed.
+ */
+#define	CW_AHEAD_NS	1000000ULL
 
 static hw_lock_data_t	cw_lock;
 static uint64_t		cw_last[CW_CLOCKS];	/* under cw_lock */
 static uint64_t		cw_back_max[CW_CLOCKS];
 static uint32_t		cw_backs[CW_CLOCKS];
 static uint64_t		cw_reads[CW_CLOCKS];
+static uint32_t		cw_jumps[CW_CLOCKS];
+static uint64_t		cw_jump_max[CW_CLOCKS];
+static uint32_t		cw_aheads[CW_CLOCKS];
+static uint64_t		cw_ahead_max[CW_CLOCKS];
+static uint64_t		cw_prev_clock[NCPUS][CW_CLOCKS];	/* each reader's own */
+static uint64_t		cw_prev_tsc[NCPUS][CW_CLOCKS];
+static uint64_t		cw_rate;
 static volatile int	cw_go, cw_stop;
 static volatile uint32_t cw_started, cw_ended;
 static volatile int	cw_cpu_next;
@@ -72,19 +97,37 @@ cw_read(int clock)
 	return (uint64_t) t.tv_sec * 1000000000ULL + (uint64_t) t.tv_nsec;
 }
 
-/* One reading of `clock', in the order cw_lock gives. */
+/* One reading of `clock' by the reader in `slot', in the order cw_lock gives. */
 static void
-cw_step(int clock)
+cw_step(int clock, int slot)
 {
-	uint64_t	now;
+	uint64_t	now, tsc, prev, ran, went;
 
 	hw_lock_lock(&cw_lock);
 	now = cw_read(clock);
+	tsc = rdtsc_ordered();
+	prev = cw_prev_clock[slot][clock];
+	if (prev != 0 && now > prev) {
+		ran = now - prev;
+		went = (tsc - cw_prev_tsc[slot][clock]) * 1000000000ULL / cw_rate;
+		if (ran > went + CW_AHEAD_NS) {
+			cw_aheads[clock]++;
+			if (ran - went > cw_ahead_max[clock])
+				cw_ahead_max[clock] = ran - went;
+		}
+	}
+	cw_prev_clock[slot][clock] = now;
+	cw_prev_tsc[slot][clock] = tsc;
 	if (now < cw_last[clock]) {
 		cw_backs[clock]++;
 		if (cw_last[clock] - now > cw_back_max[clock])
 			cw_back_max[clock] = cw_last[clock] - now;
 	} else {
+		if (cw_last[clock] != 0 && now - cw_last[clock] > CW_JUMP_NS) {
+			cw_jumps[clock]++;
+			if (now - cw_last[clock] > cw_jump_max[clock])
+				cw_jump_max[clock] = now - cw_last[clock];
+		}
 		cw_last[clock] = now;
 	}
 	cw_reads[clock]++;
@@ -92,14 +135,14 @@ cw_step(int clock)
 }
 
 static void
-cw_loop(void)
+cw_loop(int slot)
 {
 	(void) __atomic_add_fetch(&cw_started, 1, __ATOMIC_SEQ_CST);
 	while (!cw_go)
 		cpu_pause();
 	while (!cw_stop) {
-		cw_step(0);
-		cw_step(1);
+		cw_step(0, slot);
+		cw_step(1, slot);
 	}
 	(void) __atomic_add_fetch(&cw_ended, 1, __ATOMIC_SEQ_CST);
 }
@@ -113,7 +156,7 @@ cw_reader(void)
 	cw_cpu_next = -1;
 	thread_bind(current_thread(), cpu_to_processor(cpu));
 	thread_block((void (*)(void)) 0);	/* runs next where it is bound */
-	cw_loop();
+	cw_loop(cpu);
 	thread_bind(current_thread(), PROCESSOR_NULL);
 	thread_terminate_self();
 }
@@ -162,7 +205,16 @@ clock_walk_test(void)
 		cw_back_max[c] = 0;
 		cw_backs[c] = 0;
 		cw_reads[c] = 0;
+		cw_jumps[c] = 0;
+		cw_jump_max[c] = 0;
+		cw_aheads[c] = 0;
+		cw_ahead_max[c] = 0;
+		for (cpu = 0; cpu < NCPUS; cpu++) {
+			cw_prev_clock[cpu][c] = 0;
+			cw_prev_tsc[cpu][c] = 0;
+		}
 	}
+	cw_rate = rate;
 	cw_go = 0;
 	cw_stop = 0;
 	cw_started = 0;
@@ -202,8 +254,8 @@ clock_walk_test(void)
 	cw_go = 1;
 	t0 = rdtsc();
 	while ((rdtsc() - t0) / (rate / 1000) < CW_MS) {
-		cw_step(0);
-		cw_step(1);
+		cw_step(0, master_cpu);
+		cw_step(1, master_cpu);
 	}
 	cw_stop = 1;
 	(void) cw_wait(&cw_ended, readers);
@@ -212,9 +264,14 @@ clock_walk_test(void)
 	for (c = 0; c < CW_CLOCKS; c++)
 		printf("clock_walk: %s read %llu times from %u processors "
 		       "over %u ms, one reading at a time: %s%u step(s) back, "
-		       "the largest %llu ns (#318)\n",
+		       "the largest %llu ns; %u leap(s) past a second, %u run(s) "
+		       "past the counter, the largest %llu ns (#318)\n",
 		       names[c], (unsigned long long) cw_reads[c],
 		       readers + 1, CW_MS,
-		       cw_backs[c] == 0 ? "" : "WRONG -- ",
-		       cw_backs[c], (unsigned long long) cw_back_max[c]);
+		       cw_backs[c] == 0 && cw_jumps[c] == 0 && cw_aheads[c] == 0
+		       ? "" : "WRONG -- ",
+		       cw_backs[c], (unsigned long long) cw_back_max[c],
+		       cw_jumps[c], cw_aheads[c],
+		       (unsigned long long) (cw_jump_max[c] > cw_ahead_max[c]
+		       ? cw_jump_max[c] : cw_ahead_max[c]));
 }
