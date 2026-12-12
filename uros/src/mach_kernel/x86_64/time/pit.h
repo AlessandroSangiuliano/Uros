@@ -73,8 +73,8 @@ int pit_delay_us(unsigned us);
 /*
  * #679: zero while the 8254 may be waited on; otherwise why not, as words
  * that read after "NOT ASKED, ".  Known before any self-test waits: the TSC's
- * calibration read channel 2 back, and a channel that never counted gave it no
- * rate, one counting at another rate was named by the vote.  And set for good
+ * calibration read channel 2 back: a channel that never counted through a span
+ * is said so (time/ruler.h), one counting at another rate was named by the vote.  And set for good
  * by the first wait whose output never rose.  A self-test that timed a window
  * by the 8254 asks this before it judges what the window held: a window that
  * was never waited holds nothing, and nothing is not a wrong answer.

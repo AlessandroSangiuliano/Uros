@@ -8,7 +8,7 @@
  * boot, whose length moves with the clock the core runs at.  x86-64 had none.
  * Here the time is read from a counter, never inferred from a count of
  * instructions.  The TSC, calibrated (time/tsc.c), is waited on up to a
- * deadline.  When tsc_hz() is zero -- the calibration found no rate, or the
+ * deadline.  When tsc_hz() is zero -- the calibration agreed on no rate, or the
  * watchdog has withdrawn the TSC -- the wait is on the HPET's main counter,
  * and failing that on the ACPI PM timer.  Both can only be read, by any
  * processor at once.  The 8254's channel 2 is not among them:
@@ -18,9 +18,10 @@
  * and the PM timer were waited on wherever the ACPI tables described one
  * with a period in range, and for as long as it took: one that did not move
  * held delay() for ever.  Now each is waited on only if the TSC's
- * calibration heard it count -- its ruler gave a rate -- and no vote or
- * watchdog has named it since; and every wait is bounded, so a counter that
- * stops on the way is given up, for good, and the next one asked.
+ * calibration heard it count -- a run of its ruler reached its span, a median
+ * agreed or not -- and no vote or watchdog has named it since; and every wait
+ * is bounded, so a counter that stops on the way is given up, for good, and
+ * the next one asked.
  *
  * ⚠️ INVARIANT OR NOT.  This said the TSC it waits on is invariant, and
  * nothing asks: tsc_is_invariant() is only said on the boot line, and under
@@ -150,7 +151,7 @@ delay_counter_usable(unsigned ruler)
 {
 	const struct kernel_ruler *k = rulers_get(ruler);
 
-	if (k == 0 || !k->present || k->tsc.hz == 0 || k->dissents)
+	if (k == 0 || !k->present || !k->tsc.counted || k->dissents)
 		return 0;
 	if (ruler == RULER_HPET)
 		return !hpet_ran_out;

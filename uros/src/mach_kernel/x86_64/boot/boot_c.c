@@ -5886,8 +5886,8 @@ static void tick_window(void)
 
 /*
  * #679: asked of a window the 8254 timed, before what it held is judged.  A
- * window pit_delay_us() never waited -- an 8254 that gave the calibration no
- * rate, or whose output never rose -- held nothing, and an empty count from it
+ * window pit_delay_us() never waited -- an 8254 whose channel 2 did not count
+ * for the calibration, or whose output never rose -- held nothing, and an empty count from it
  * is not a wrong answer: the test says it did not ask, and why, by the
  * 8254's own words (time/pit.h).  Under QEMU's pit=off ten self-tests said
  * WRONG of such windows, every one of them a count of zero.  Returns 1 when

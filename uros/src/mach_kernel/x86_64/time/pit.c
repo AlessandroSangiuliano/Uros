@@ -76,14 +76,16 @@ const char *pit_refusal(void)
 	 * The calibration read channel 2 back against the TSC before any of
 	 * the self-tests that wait on it (time/tsc.c), so whether it counts,
 	 * and at the rate the other rulers count, is already known: a channel
-	 * that never moved gave no rate, and one the vote named disagreed.
-	 * Under QEMU's pit=off the ports read all ones -- a counter that never
-	 * moves, and an output already high, so every wait would return at
-	 * once and every window be empty.
+	 * that never moved through a span counted nothing (time/ruler.h), and
+	 * one the vote named disagreed.  One whose runs only failed to agree
+	 * on a median still counts, and its windows are windows.  Under QEMU's
+	 * pit=off the ports read all ones -- a counter that never moves, and
+	 * an output already high, so every wait would return at once and
+	 * every window be empty.
 	 */
-	if (k->tsc.hz == 0)
-		return "the 8254 gave the TSC's calibration no rate, read back"
-		       " from its channel 2";
+	if (!k->tsc.counted)
+		return "the 8254's channel 2 did not count when the TSC's"
+		       " calibration read it back";
 	if (k->dissents)
 		return "the 8254 disagreed with the other rulers at the TSC's"
 		       " calibration";
