@@ -703,12 +703,13 @@ if(NOT UROS_TARGET_ARCH STREQUAL "i386")
       "${CMAKE_BINARY_DIR}/export/${EXPORT_PLATFORM}/${UROS_TARGET_ARCH}/user/manifests/fork_cap_test.cmf")
     set(_MUSL_LINE  "hello_world hello_world\nmusl_test musl_test\nfork_cap_test fork_cap_test\n")
     # #1024: time_test's own list, which GRUB entry 78 reads -- what a program
-    # of musl finds before it in the default list, the disk's servers and
-    # proc_server, and time_test alone after them, so that nothing else runs
-    # while it waits and its numbers are the waits' own.
+    # of musl needs before it, as the bundle without a disk has it (cap_server,
+    # exec_server and proc_server), and time_test alone after them: nothing
+    # else runs while it waits, so its numbers are the waits' own, and no
+    # driver takes a device, so that the same list boots a machine's metal.
     set(_TIME_CONF ${CMAKE_CURRENT_BINARY_DIR}/time.conf)
     file(GENERATE OUTPUT ${_TIME_CONF}
-         CONTENT "name_server name_server\ncap_server cap_server\nexec_server exec_server\n-D hal_server hal_server --leave 0x020000 --leave 0x01 --leave 0x00ff --leave 0x03\n-D block_device_server block_device_server\n-D ext_server ext_server\n-H proc_server proc_server\ntime_test time_test\n")
+         CONTENT "name_server name_server\ncap_server cap_server\nexec_server exec_server\n-H proc_server proc_server\ntime_test time_test\n")
     set(_MUSL_FILES "hello_world:${_SBIN}/hello_world"
                     "musl_test:${_SBIN}/musl_test"
                     "time_test:${_SBIN}/time_test"
