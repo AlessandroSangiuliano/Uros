@@ -1,14 +1,15 @@
 Kind: widen
 Issue: #925
-Holds open: the time between thread_switch()'s answer and act_test [56]'s victim reading its depression back, 300 ms by the clock in the first round, past the depression's 100 ms -- what entry 55's -t did at one processor in the merge test of a869dac2 (OMEGA, 13/11), the processor held after a KERN_SUCCESS that left the victim depressed.  The fixed tree finds the depression gone after its whole time and asks it again
+Holds open: the time between thread_switch()'s answer and act_test [56]'s victim reading its depression back, 300 ms by the clock after the first call that answered KERN_SUCCESS, past the depression's 100 ms -- what entry 55's -t did at one processor in the merge test of a869dac2 (OMEGA, 13/11), the processor held after a KERN_SUCCESS that left the victim depressed.  The fixed tree finds the depression gone after its whole time and asks it again
 Run: --entry 14 300 -smp 1
 Premise: act_test: \[56\] at one processor .*; [1-9][0-9]* depressions ran out and were asked again
+Note: 13/12, the union of #1025 at 2fcfa315 on OMEGA: held after the first call whatever it answered, the hold read NOT CAUGHT in both boots of 925-a56-read-back-gone-is-wrong under TCG, caught in both under KVM -- at one processor under TCG the depressions, which end at their deadline since #1025, ran out while the victim waited 2 and 18 times in the 50 rounds, and a first call that answered KERN_ABORTED spent the hold on a depression already ended and asked again.  Held after the first KERN_SUCCESS, the hold meets a depression still in force
 
 diff --git a/uros/src/tests/act_test/act_test.c b/uros/src/tests/act_test/act_test.c
-index 529c26c48..19803f1cb 100644
+index 100c5f94d..d64978e1d 100644
 --- a/uros/src/tests/act_test/act_test.c
 +++ b/uros/src/tests/act_test/act_test.c
-@@ -3965,6 +3965,15 @@ a56_victim(void *arg)
+@@ -3976,6 +3976,17 @@ a56_victim(void *arg)
  			a56_depressed = thread_switch(MACH_PORT_NULL,
  						      SWITCH_OPTION_IDLE,
  						      A56_DEPRESS_MS);
@@ -17,8 +18,10 @@ index 529c26c48..19803f1cb 100644
 +				unsigned long long	tsc;
 +
 +				/* past the depression's time before the reading,
-+				 * as -t held it, in the first round */
-+				if (held_once++ == 0)
++				 * as -t held it, after the first call that left
++				 * this thread depressed: one its timer ended while
++				 * it waited answers KERN_ABORTED, and is asked again */
++				if (a56_depressed == KERN_SUCCESS && held_once++ == 0)
 +					(void) a56_gap(300000, &tsc);
 +			}
  			/*
