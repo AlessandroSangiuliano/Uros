@@ -1,20 +1,33 @@
 Kind: ablation
 Issue: #923
-Takes out: the extra tick -- convert_ipc_timeout_to_ticks() counts a timeout from the next interrupt again, so a 10 ms sleep at 100 Hz ends at the next tick, often well before 10 ms: musl_test's [25] must count short sleeps among its 50
-Run: --entry 14 600 -smp 4
-Expect: musl_test: \[25\] WRONG -- .* [1-9][0-9]* of 50 10 ms sleeps short
-Note: 4 of 4 caught and 4 of 4 passed at 961a96ce on omen, TCG and KVM: 27, 29, 27 and 27 of the 50 sleeps short by both clocks, the shortest 9.16 ms; in the fixed tree's first boot of each the shortest took 19.6 ms under TCG and 19.9 ms under KVM
+Takes out: the count of the clock's source a wait from now adds to what it asks -- callout_when() and urmach_wait_until() take a wait's deadline from the timebase's reading as it is, which on a timebase that counts ticks is up to a tick behind the time, so the wait ends up to a tick early; callout_test [4], sixteen sleeps of 10 ms on the master begun at spread phases of its tick at entry 79 (timebase=tick), must say some ended more than half a tick early.  Rewritten for #1025, which took the ticks out of the timeouts and with them the tick convert_ipc_timeout_to_ticks() added, the one this took out; on the TSC and the HPET the count is 1 to 70 ns and no test sees it
+Accel: tcg,kvm
+Run: --entry 79 300 -smp 4
+Expect: callout_test: \[4\] .* -- WRONG \(#1025\)
 
-diff --git a/uros/src/mach_kernel/kern/ipc_sched.h b/uros/src/mach_kernel/kern/ipc_sched.h
-index f8b45b5d..30167550 100644
---- a/uros/src/mach_kernel/kern/ipc_sched.h
-+++ b/uros/src/mach_kernel/kern/ipc_sched.h
-@@ -125,7 +125,7 @@ convert_ipc_timeout_to_ticks(mach_msg_timeout_t millis)
- {
- 	if (millis == 0)
- 		return 0;
--	return millis / 1000 * hz + (millis % 1000 * hz + 999) / 1000 + 1;
-+	return millis / 1000 * hz + (millis % 1000 * hz + 999) / 1000;	/* 923-no-extra-tick */
- }
- 
- 
+diff --git a/uros/src/mach_kernel/kern/callout.c b/uros/src/mach_kernel/kern/callout.c
+index fbc76658b..50822b6db 100644
+--- a/uros/src/mach_kernel/kern/callout.c
++++ b/uros/src/mach_kernel/kern/callout.c
+@@ -635,7 +635,7 @@ callout_when(uint64_t when, uint64_t precision, int flags,
+ 		*prec_res = precision;
+ 		return;
+ 	}
+-	to = machine_callout_now() + machine_callout_resolution();
++	to = machine_callout_now();	/* 923-no-extra-tick */
+ 	if (UINT64_MAX - to < when)
+ 		to = UINT64_MAX;
+ 	else
+diff --git a/uros/src/mach_kernel/kern/sched_prim.c b/uros/src/mach_kernel/kern/sched_prim.c
+index 1c1270b22..ededaf607 100644
+--- a/uros/src/mach_kernel/kern/sched_prim.c
++++ b/uros/src/mach_kernel/kern/sched_prim.c
+@@ -656,7 +656,7 @@ urmach_wait_until(
+ 	if (flags == TIME_RELATIVE) {
+ 		if (when == 0)
+ 			return (KERN_SUCCESS);
+-		deadline = now + machine_callout_resolution();
++		deadline = now;	/* 923-no-extra-tick */
+ 		deadline = UINT64_MAX - deadline < when ? UINT64_MAX
+ 							: deadline + when;
+ 	} else {
