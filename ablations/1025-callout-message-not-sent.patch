@@ -1,6 +1,6 @@
 Kind: ablation
 Issue: #1025
-Takes out: the message machine_callout_new() sends a processor whose queue another one put a callout on, sooner than its timer is armed for -- FreeBSD's IPI_HARDCLOCK -- so that the callout waits for that processor's own tick, up to a tick late; callout_test [1], a callout put 2 ms ahead on another processor's queue sixteen times, must say its median is past 2 ms.
+Takes out: the message machine_callout_new() sends a processor whose queue another one put a callout on, sooner than its timer is armed for -- FreeBSD's IPI_HARDCLOCK -- so that the callout waits for that processor's own tick, up to a tick late; callout_test [1], a callout put 2 ms ahead on another processor's queue sixteen times, each once that processor's timer is armed 6 ms ahead or more, must say its median is past 2 ms.
 Accel: tcg,kvm
 Run: --entry 0 300 -smp 4
 Expect: callout_test: \[1\] .* -- WRONG \(#1025\)
