@@ -36,6 +36,15 @@
  * it finds the callout stopped, not active, and does not end the wait.  The
  * one reference left at the end is now what says that the drain let the
  * thread go, and that nothing of the timer's kept one.
+ *
+ * And the first TIMER_REF_TEST_EARLY sleepers, freed as soon as the reaper is
+ * done with them, park on a third processor X, kept busy by a thread at the
+ * lowest priority that gives way to any other: their timers are X's, and a
+ * run of thread_timeout() goes on in X's clock interrupt.  Woken, each goes
+ * on where this thread is, and the reaper, finding X busy, is not sent there
+ * either -- so that the free does not wait for the run, which a widen holds,
+ * and thread_deallocate()'s drain is what waits for it.  Where it is idle, X
+ * took the woken sleeper or the reaper back, and the free came after the run.
  */
 
 #include <kern/cpu_number.h>
@@ -43,6 +52,7 @@
 #include <kern/lock.h>
 #include <kern/misc_protos.h>
 #include <kern/processor.h>
+#include <kern/sched.h>		/* LPRI */
 #include <kern/sched_prim.h>
 #include <kern/spl.h>
 #include <kern/task.h>
@@ -69,6 +79,27 @@ static thread_t		timer_ref_test_threads[TIMER_REF_TEST_ROUNDS];
 static int		timer_ref_test_results[TIMER_REF_TEST_ROUNDS];
 static long		timer_ref_test_left[TIMER_REF_TEST_ROUNDS];	/* 0: none made */
 static unsigned long	timer_ref_test_freed_with;	/* #1025 */
+static volatile int	timer_ref_test_x = -1;	/* where the first ones park */
+static volatile int	timer_ref_test_busy;	/* X's spinner is there */
+static volatile int	timer_ref_test_busy_stop;
+
+/*
+ * X kept busy while the first sleepers park there, so that the scheduler
+ * never takes it for idle.  Giving way at every turn: with MACH_RT 0 a thread
+ * in the kernel is not preempted, and a sleeper bound to X has to run there.
+ */
+static void
+timer_ref_test_spinner(void)
+{
+	thread_bind(current_thread(), cpu_to_processor(timer_ref_test_x));
+	thread_block((void (*)(void)) 0);	/* runs next where it is bound */
+	thread_set_own_priority(LPRI);
+	timer_ref_test_busy = 1;
+	while (!timer_ref_test_busy_stop)
+		thread_block((void (*)(void)) 0);	/* gives way, stays runnable */
+	timer_ref_test_busy = 0;
+	thread_terminate_self();
+}
 
 static void
 timer_ref_test_sleeper(void)
@@ -76,6 +107,10 @@ timer_ref_test_sleeper(void)
 	thread_t	self = current_thread();
 	int		i = timer_ref_test_round;
 
+	if (i < TIMER_REF_TEST_EARLY && timer_ref_test_x >= 0) {
+		thread_bind(self, cpu_to_processor(timer_ref_test_x));
+		thread_block((void (*)(void)) 0);	/* parks on X */
+	}
 	thread_reference(self);			/* the test's */
 	timer_ref_test_threads[i] = self;
 
@@ -150,6 +185,8 @@ timer_ref_test_wake(thread_t sleeper, const char **stopped)
 	if (!pending && callout_active(&sleeper->timer)) {
 		/* Fired, and its thread_timeout() held on this lock (#1025). */
 		thread_timer_cancel(sleeper);
+		if (sleeper->bound_processor != PROCESSOR_NULL)	/* off X */
+			thread_bind_locked(sleeper, current_processor());
 		clear_wait_locked(sleeper, THREAD_AWAKENED, FALSE);
 		met = TRUE;
 	} else if (pending)
@@ -186,7 +223,7 @@ void
 timer_ref_test(void)
 {
 	thread_t	self = current_thread();
-	int		i, n, r = -1, ncpu = 0;
+	int		i, n, r = -1, x = -1, ncpu = 0;
 	unsigned int	met = 0, before = 0, other = 0;
 	unsigned int	kept = 0, control_off = 0, destroyed = 0;
 	long		kept_count = 0, control_count = 0;
@@ -200,8 +237,10 @@ timer_ref_test(void)
 		if (p == PROCESSOR_NULL || p->state == PROCESSOR_OFF_LINE)
 			continue;
 		ncpu++;
-		if (i != master_cpu)
+		if (i != master_cpu) {
+			x = r;	/* the one before r, if any: X */
 			r = i;
+		}
 	}
 	if (ncpu < 2 || r < 0) {
 		printf("timer_ref_test: NOT ASKED — %d processor: the wakeup "
@@ -218,6 +257,18 @@ timer_ref_test(void)
 		       "runs on %d (#787)\n", r, cpu_number());
 		thread_bind(self, PROCESSOR_NULL);
 		return;
+	}
+
+	/* #1025: X, a third processor, kept busy for the first sleepers. */
+	timer_ref_test_x = -1;
+	timer_ref_test_busy = 0;
+	timer_ref_test_busy_stop = 0;
+	if (x >= 0) {
+		timer_ref_test_x = x;
+		if (kernel_thread(kernel_task, timer_ref_test_spinner,
+				  (char *) 0) == THREAD_NULL ||
+		    !timer_ref_test_wait(&timer_ref_test_busy))
+			timer_ref_test_x = -1;
 	}
 
 	zone_before = thread_shuttle_zone->count;
@@ -263,7 +314,10 @@ timer_ref_test(void)
 		if (n < TIMER_REF_TEST_EARLY &&
 		    timer_ref_test_threads[n] != THREAD_NULL)
 			timer_ref_test_free(n);
+		if (n == TIMER_REF_TEST_EARLY - 1)
+			timer_ref_test_busy_stop = 1;	/* X's spinner ends */
 	}
+	timer_ref_test_busy_stop = 1;
 
 	/*
 	 * The reaper's work: each sleeper's count comes down to the test's
