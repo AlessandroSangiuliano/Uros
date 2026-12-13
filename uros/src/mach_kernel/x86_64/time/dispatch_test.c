@@ -13,7 +13,7 @@
  * two sleepers, the better first, inverted them every time.
  *
  * H, then L below it, both bound to the master, wait on one event.  The
- * master's tick wakes it, after timeout_tick(), through
+ * master's tick wakes it, after it counts timeout_ticks, through
  * dispatch_test_tick_probe(), whose call site a widen adds; a build without
  * the widen never calls it, and the test says NOT ASKED.  The probe also
  * notes whether the master was idle when it ran: only then does the first
@@ -46,8 +46,8 @@ static volatile int	dispatch_test_ran[2];	/* their place in the order */
 #define	DISPATCH_L	1
 
 /*
- * Called from the master's tick, after timeout_tick(), by the widen's call
- * site; never otherwise.  Interrupt context: wake the event once.
+ * Called from the master's tick, after it counts timeout_ticks, by the
+ * widen's call site; never otherwise.  Interrupt context: wake the event once.
  */
 void
 dispatch_test_tick_probe(void)

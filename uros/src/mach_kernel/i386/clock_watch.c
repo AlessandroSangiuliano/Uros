@@ -20,11 +20,11 @@
  * clock_watch.c — a line when processor 0's tick stops (#599).
  *
  * On i386 only processor 0 takes the 8254, and its tick is what advances the
- * clock (rtclock_intr), counts the timeout ticks (timeout_tick) and advances
- * RCU.  When it stops, every timed wait in the system stops returning while
- * everything else keeps running.  Nothing said so: the only signs were a
- * benchmark printing "0 ns" and a boot that never finished, killed at the
- * harness's cap with nobody looking.
+ * clock (rtclock_intr), counts the ticks the callout queues' time is kept by
+ * (callout_tick_advance(), #1025) and advances RCU.  When it stops, every timed
+ * wait in the system stops returning while everything else keeps running.
+ * Nothing said so: the only signs were a benchmark printing "0 ns" and a boot
+ * that never finished, killed at the harness's cap with nobody looking.
  *
  * The other processors tick from their own local APIC timer, so each of them
  * can watch processor 0's tick count, nmi_cpu_tick[0], which hardclock bumps

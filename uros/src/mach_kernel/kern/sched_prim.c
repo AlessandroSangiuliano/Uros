@@ -3984,8 +3984,8 @@ idle_thread_continue(void)
 				 * ever -- each pass sampled it again and restored
 				 * it again.  At SPLHI that defers the processor's
 				 * own tick; on the master, timeout_tick() then
-				 * never runs and every timed wait in the machine
-				 * sleeps.  Seen as `s' = 14 in this frame on a
+				 * never ran and every timed wait in the machine
+				 * slept.  Seen as `s' = 14 in this frame on a
 				 * wedged kernel, and 0 on the other processors.
 				 * The level found is said by
 				 * machine_idle_found_level(), not mended in

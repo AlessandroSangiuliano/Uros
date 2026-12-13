@@ -383,8 +383,9 @@ urmach_rcu_advance(void)
 
 	/*
 	 * #608: a grace period ended with callbacks waiting, so wake the thread
-	 * that runs them -- after the lock, never under it, as timeout_tick()
-	 * wakes the timeout thread from this same tick.
+	 * that runs them -- after the lock, never under it, as callout_process()
+	 * wakes the processor's softclock thread from this same tick, after its
+	 * queue's lock (#1025).
 	 */
 	if (done && rcu_cb_list != 0)
 		thread_wakeup((event_t) &rcu_drain_event);

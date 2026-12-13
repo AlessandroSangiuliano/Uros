@@ -226,8 +226,8 @@ static struct idle_wakes idle_wakes[NCPUS];
  * The idle loop used to restore the level it found -- `s = splsched(); ...
  * splx(s)' -- and a raised one was held for ever: each pass sampled it again
  * and restored it again.  At SPLHI that defers the processor's own tick, and
- * when that processor is the master, timeout_tick() never runs again and every
- * timed wait in the machine sleeps for good.  That is how #526's boots stopped,
+ * when that processor was the master, timeout_tick() never ran again and every
+ * timed wait in the machine slept for good.  That is how #526's boots stopped,
  * read on a live kernel: processor 0 idle at 14, `s' = 14 in the idle loop's
  * frame, the tick pending, timeout_ticks frozen.
  *
