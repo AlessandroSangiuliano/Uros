@@ -1444,18 +1444,6 @@ clock_event_tick(struct trap_frame *frame)
 	urmach_rcu_quiescent_state();
 
 	/*
-	 * #1025: this processor's callouts due by now -- the ones that only make
-	 * a thread runnable run here, the others go to its softclock thread --
-	 * and the queue's next event, which the timer is armed for below if it
-	 * comes before the next tick.
-	 */
-	if (cpu < NCPUS)
-		in_clock_handler[cpu] = 1;
-	callout_process(timebase_mono_ns());
-	if (cpu < NCPUS)
-		in_clock_handler[cpu] = 0;
-
-	/*
 	 * And one step of the grace-period machine, so that deferred
 	 * reclamation makes progress without anybody blocking in a grace
 	 * period (#566).  It returns at once when nothing is queued.
@@ -1476,6 +1464,22 @@ clock_event_tick(struct trap_frame *frame)
 	clock_selftest(cpu);
 	if (cpu == (unsigned) master_cpu)
 		tick_window_account();
+
+	/*
+	 * #1025: this processor's callouts due by now -- the ones that only make
+	 * a thread runnable run here, the others go to its softclock thread --
+	 * and the queue's next event, which the timer is armed for below if it
+	 * comes before the next tick.  After the tick is counted: a timebase
+	 * kept at the tick (timebase=tick) counts the master's, and a queue run
+	 * before the count read the tick before -- on the master every wait
+	 * lasted a tick more, callout_test [5].  i386's hertz_tick() counts and
+	 * then runs its queue, as here.
+	 */
+	if (cpu < NCPUS)
+		in_clock_handler[cpu] = 1;
+	callout_process(timebase_mono_ns());
+	if (cpu < NCPUS)
+		in_clock_handler[cpu] = 0;
 
 	/*
 	 * Acknowledge, then re-arm.
