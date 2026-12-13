@@ -923,6 +923,12 @@ callout_running(struct callout *c)
 	return (running);
 }
 
+int
+callout_running_direct(struct callout *c)
+{
+	return (cc_exec_curr(CC_SELF(), 1) == c);
+}
+
 void
 callout_init(struct callout *c)
 {

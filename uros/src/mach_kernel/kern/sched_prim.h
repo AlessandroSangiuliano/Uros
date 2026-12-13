@@ -181,6 +181,10 @@ extern kern_return_t	urmach_wait_until(
 				unsigned long long	precision,
 				int			flags);
 
+/* #1025: its runs in the clock's interrupt and in a thread */
+extern unsigned long	thread_timeouts_direct;
+extern unsigned long	thread_timeouts_threaded;
+
 /* The wait timer's function, in the clock's interrupt (#1025) */
 extern void		thread_timeout(
 				thread_t thread);

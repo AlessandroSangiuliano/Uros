@@ -57,6 +57,7 @@
 #include <time/depress_ref_test.h>	/* #787: -y */
 #include <time/clock_walk_test.h>	/* #318: the clocks from every processor */
 #include <time/tick_hold_test.h>	/* #318, #717: the kept time through a hold */
+#include <time/callout_test.h>		/* #1025: two of the callout queue's promises */
 #include <time/tsc_agree.h>	/* #318: the counters against the master's */
 #include <time/time_baseline.h>	/* #1024: the time before the change */
 #include <cpu/census_test.h>	/* #657: -c */
@@ -677,6 +678,13 @@ machine_processors_ready(void)
 		 * keeps the time.
 		 */
 		tick_hold_test();
+
+		/*
+		 * #1025: a callout put on another processor's queue runs there
+		 * at its deadline, and a wait timer's wakeup runs in the clock's
+		 * interrupt.
+		 */
+		callout_test();
 #endif	/* UROS_DEVELOPMENT */
 
 		/*

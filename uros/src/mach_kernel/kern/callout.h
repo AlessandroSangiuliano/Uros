@@ -135,6 +135,13 @@ int	_callout_stop_safe(struct callout *c, int flags);
  */
 int	callout_running(struct callout *c);
 
+/*
+ * Whether `c' is the callout this processor's clock interrupt is running now,
+ * as one that may run there (C_DIRECT_EXEC): what a callout's function asks to
+ * know it was not handed to a softclock thread (#1025).  Not FreeBSD's.
+ */
+int	callout_running_direct(struct callout *c);
+
 /* The deadline and the precision callout_reset_on() would take. */
 void	callout_when(uint64_t when, uint64_t precision, int flags,
 		     uint64_t *when_res, uint64_t *prec_res);

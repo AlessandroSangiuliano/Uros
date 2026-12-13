@@ -532,11 +532,23 @@ wait_queue_init(void)
  *	lock, which blocks.  thread_deallocate() drains the timer instead, so a
  *	run of this in progress ends before the thread is freed.
  */
+/*
+ * #1025: thread_timeout()'s runs, in the clock's interrupt and in a thread:
+ * a wakeup should never be handed to a softclock thread (callout_test).
+ */
+unsigned long	thread_timeouts_direct;
+unsigned long	thread_timeouts_threaded;
+
 void
 thread_timeout(
 	thread_t thread)
 {
 	spl_t		s;
+
+	if (callout_running_direct(&thread->timer))
+		thread_timeouts_direct++;
+	else
+		thread_timeouts_threaded++;
 
 	s = splsched();
 	thread_lock(thread);
