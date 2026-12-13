@@ -6,17 +6,20 @@
  *
  * [1] A callout put on another processor's queue runs there at its deadline.
  *     This thread, bound to one processor, puts a callout 2 ms ahead on the
- *     queue of another, CT_ROUNDS times, each processor in turn.  The other
- *     processor's timer is armed for its next tick, and it learns of the
- *     callout from the message machine_callout_new() sends it
- *     (IPI_VECTOR_CALLOUT); without the message the callout waits for that
- *     tick, which comes up to a tick after the callout was put there: the
- *     callout runs as late as a tick less the 2 ms it was put ahead, 6 to 8 ms
- *     at the median under QEMU at four processors.  So the median lateness
- *     must stay under CT_LATE_NS, each callout must run on the processor
- *     asked, and none may run before its deadline.  NOT ASKED with one
- *     processor, and where the queues run at the tick (ct_at_the_tick()):
- *     there a callout waits for its processor's tick, message or none.
+ *     queue of another, CT_ROUNDS times, each processor in turn -- each time
+ *     once that processor's timer is armed CT_LEAD_NS ahead or more, for its
+ *     tick or its queue's next event, so that only the message
+ *     machine_callout_new() sends it (IPI_VECTOR_CALLOUT) can bring the
+ *     callout in on time: without the message the callout waits for that
+ *     interrupt, 4 ms late or more.  Put at any moment, it came in on time
+ *     without the message wherever the other's timer happened to fire inside
+ *     its 2 ms.  So the median lateness must stay under CT_LATE_NS, each
+ *     callout must run on the processor asked, and none may run before its
+ *     deadline.  A round whose processor's timer is not armed that far ahead
+ *     within CT_WAIT_TICKS is not put, and with fewer than half of them put
+ *     the arm is NOT ASKED.  NOT ASKED with one processor, and where the
+ *     queues run at the tick (ct_at_the_tick()): there a callout waits for its
+ *     processor's tick, message or none.
  *
  * [2] A thread's wait timer makes the thread runnable in the clock's
  *     interrupt.  This thread waits CT_SLEEPS times with a 1 ms timeout, and
@@ -81,6 +84,7 @@
 #define	CT_ROUNDS	16
 #define	CT_AHEAD_NS	2000000ULL	/* the callout's deadline, from now */
 #define	CT_LATE_NS	2000000ULL	/* the median's bound: a fifth of a tick */
+#define	CT_LEAD_NS	6000000ULL	/* [1]: the other's timer armed this far */
 #define	CT_WAIT_TICKS	50		/* a round's wait, half a second */
 #define	CT_SLEEPS	8
 #define	CT_PHASED	16		/* [4], [5]: sleeps begun at spread phases */
@@ -163,12 +167,27 @@ ct_other(int from, int self)
 	return (-1);
 }
 
+/*
+ * [1]: whether `cpu''s timer is armed `lead' TSC counts past now or more.  Its
+ * count and this processor's are taken as one TSC, as the timebase takes them
+ * where it is on the TSC (#318): nanoseconds apart, against milliseconds.
+ */
+static int
+ct_led(int cpu, uint64_t lead)
+{
+	uint64_t	armed = clock_event_armed_tsc((unsigned) cpu);
+	uint64_t	now = rdtsc();
+
+	return (armed > now && armed - now >= lead);
+}
+
 /* [1]: true when it was asked; *ok whether it passed. */
 static int
 ct_remote(int *ok)
 {
-	uint64_t	late[CT_ROUNDS], x, deadline;
+	uint64_t	late[CT_ROUNDS], x, deadline, lead;
 	unsigned	r, i, j, done = 0, early = 0, elsewhere = 0, missing = 0;
+	unsigned	unput = 0;
 	int		self, b;
 	natural_t	t0;
 	const char	*why = ct_at_the_tick();
@@ -190,8 +209,17 @@ ct_remote(int *ok)
 		return (0);
 	}
 
+	/* CT_LEAD_NS in the TSC's counts: ct_at_the_tick() found it a rate. */
+	lead = (CT_LEAD_NS * tsc_hz()) / CT_NS_PER_SEC;
 	callout_init(&ct_co);
 	for (r = 0; r < CT_ROUNDS; r++, b = ct_other(b, self)) {
+		t0 = timeout_ticks;
+		while (!ct_led(b, lead) && timeout_ticks - t0 < CT_WAIT_TICKS)
+			cpu_pause();
+		if (!ct_led(b, lead)) {
+			unput++;
+			continue;
+		}
 		ct_fired = 0;
 		deadline = machine_callout_now() + CT_AHEAD_NS;
 		(void) callout_reset_on(&ct_co, deadline, 0, ct_fire,
@@ -215,6 +243,13 @@ ct_remote(int *ok)
 	}
 	thread_bind(current_thread(), PROCESSOR_NULL);
 
+	if (2 * unput > CT_ROUNDS) {
+		printf("callout_test: [1] a callout on another processor's "
+		       "queue: NOT ASKED -- in %u of %u rounds its timer was not "
+		       "armed 6 ms ahead within %u ticks (#1025)\n", unput,
+		       CT_ROUNDS, CT_WAIT_TICKS);
+		return (0);
+	}
 	for (i = 1; i < done; i++) {
 		x = late[i];
 		for (j = i; j > 0 && late[j - 1] > x; j--)
@@ -223,12 +258,13 @@ ct_remote(int *ok)
 	}
 	*ok = missing == 0 && early == 0 && elsewhere == 0 &&
 	      late[done / 2] < CT_LATE_NS;
-	printf("callout_test: [1] a callout put 2 ms ahead on another "
-	       "processor's queue, %u times: median %llu ns past its deadline, "
-	       "the most %llu; %u early, %u elsewhere, %u never ran%s (#1025)\n",
-	       CT_ROUNDS, done ? (unsigned long long) late[done / 2] : 0ULL,
+	printf("callout_test: [1] %u callouts put 2 ms ahead on another "
+	       "processor's queue, its timer armed 6 ms ahead or more: median "
+	       "%llu ns late, the most %llu; %u early, %u elsewhere, %u never "
+	       "ran, %u not put%s (#1025)\n", CT_ROUNDS - unput,
+	       done ? (unsigned long long) late[done / 2] : 0ULL,
 	       done ? (unsigned long long) late[done - 1] : 0ULL, early,
-	       elsewhere, missing, *ok ? "" : " -- WRONG");
+	       elsewhere, missing, unput, *ok ? "" : " -- WRONG");
 	return (1);
 }
 
