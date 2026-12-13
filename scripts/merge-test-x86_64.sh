@@ -208,7 +208,7 @@ LOST=0 UNSEEN=0 LOST_WHERE=""
 #             the 8254's words -- where ten self-tests said WRONG of empty
 #             windows, and what "harness" would pass if the lines were gone
 #             (#679)
-#   stop13   the name server stops at service_checkin, which grub.cfg says is
+#   stop13    the name server stops at service_checkin, which grub.cfg says is
 #             the designed end: a boot task that IS the name server has nothing
 #             above it to answer the check-in.  Since #744 it checks in on its
 #             own bootstrap port, which for a boot task is the kernel's master
