@@ -10,10 +10,12 @@
  *     processor's timer is armed for its next tick, and it learns of the
  *     callout from the message machine_callout_new() sends it
  *     (IPI_VECTOR_CALLOUT); without the message the callout waits for that
- *     tick, as late as a tick, half of one at the median.  So the median
- *     lateness must stay under CT_LATE_NS, each callout must run on the
- *     processor asked, and none may run before its deadline.  NOT ASKED with
- *     one processor.
+ *     tick, which comes up to a tick after the callout was put there: the
+ *     callout runs as late as a tick less the 2 ms it was put ahead, 6 to 8 ms
+ *     at the median under QEMU at four processors.  So the median lateness
+ *     must stay under CT_LATE_NS, each callout must run on the processor
+ *     asked, and none may run before its deadline.  NOT ASKED with one
+ *     processor.
  *
  * [2] A thread's wait timer makes the thread runnable in the clock's
  *     interrupt.  This thread waits CT_SLEEPS times with a 1 ms timeout, and
