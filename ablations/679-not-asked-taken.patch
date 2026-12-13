@@ -1,0 +1,29 @@
+Kind: ablation
+Issue: #679
+Takes out: pit_not_asked() (196b0baf) -- the self-tests that time a window by the 8254 judge what the windows held whatever the 8254 is, and on a board without one they say WRONG of empty counts again, as ten of them did at one processor under QEMU's pit=off on 12/12
+Run: --no-pit --entry 14 300 -smp 1
+Expect: asked for 100 ticks in 200 ms and took 0 — WRONG
+
+diff --git a/uros/src/mach_kernel/x86_64/boot/boot_c.c b/uros/src/mach_kernel/x86_64/boot/boot_c.c
+index 1e8f32de..442c5629 100644
+--- a/uros/src/mach_kernel/x86_64/boot/boot_c.c
++++ b/uros/src/mach_kernel/x86_64/boot/boot_c.c
+@@ -5825,16 +5825,8 @@ static void tick_window(void)
+  */
+ static int pit_not_asked(const char *question)
+ {
+-	const char *why = pit_refusal();
+-
+-	if (why == 0)
+-		return 0;
+-	kputs("UrMach x86-64: NOT ASKED, ");
+-	kputs(why);
+-	kputs(" -- ");
+-	kputs(question);
+-	kputs(" (#679)\r\n");
+-	return 1;
++	(void) question;
++	return 0;
+ }
+ 
+ /* How many ticks the window should hold, and how far out is still the rate. */

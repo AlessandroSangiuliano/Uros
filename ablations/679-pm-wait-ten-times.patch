@@ -1,0 +1,19 @@
+Kind: ablation
+Issue: #679
+Takes out: the PM timer's wait as long as asked -- it counts ten times the ticks, a wait on the wrong scale, which the floor cannot see and only the ceiling (1316c5e5) says, twice running
+Run: --entry 14 300 -smp 1
+Expect: delay: WRONG -- [0-9]+ of [0-9]+ waits lasted more than four times what they were asked, twice running
+
+diff --git a/uros/src/mach_kernel/x86_64/time/delay.c b/uros/src/mach_kernel/x86_64/time/delay.c
+index a0df7f02..53bdf12c 100644
+--- a/uros/src/mach_kernel/x86_64/time/delay.c
++++ b/uros/src/mach_kernel/x86_64/time/delay.c
+@@ -184,7 +184,7 @@ delay_pmtimer_us(unsigned us)
+ {
+ 	if (!delay_counter_usable(RULER_PM))
+ 		return 0;
+-	if (!delay_on(ticks_in(us, PMTIMER_HZ), us, pmtimer_read,
++	if (!delay_on(ticks_in(us * 10, PMTIMER_HZ), us, pmtimer_read,
+ 		      pmtimer_delta)) {
+ 		pmtimer_ran_out = 1;
+ 		return 0;

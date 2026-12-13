@@ -1,0 +1,34 @@
+Kind: widen
+Issue: #679
+Holds open: the HPET stopped as delay() reads it, after the TSC's calibration heard it count -- delay's self-test asks the HPET's wait, which runs out its budget and is given up, and says NOT ASKED of it; the fixed tree's line says the budget held
+Run: --entry 14 300 -smp 1
+Premise: delay: \[2\] the HPET's wait ran out its budget: the counter stopped on the way
+
+diff --git a/uros/src/mach_kernel/x86_64/time/delay.c b/uros/src/mach_kernel/x86_64/time/delay.c
+index a0df7f02..da736fd7 100644
+--- a/uros/src/mach_kernel/x86_64/time/delay.c
++++ b/uros/src/mach_kernel/x86_64/time/delay.c
+@@ -166,12 +166,22 @@ hpet_delta32(uint32_t from, uint32_t to)
+ 	return to - from;
+ }
+ 
++/*
++ * ablations/679-widen-hpet-stops-in-delay.patch: the HPET as delay() reads
++ * it stopped -- the calibration heard it count, and it counts no more.
++ */
++static uint32_t
++hpet_read32_stopped(void)
++{
++	return 0x5a5a5a5a;
++}
++
+ int
+ delay_hpet_us(unsigned us)
+ {
+ 	if (!delay_counter_usable(RULER_HPET))
+ 		return 0;
+-	if (!delay_on(ticks_in(us, hpet_hz()), us, hpet_read32,
++	if (!delay_on(ticks_in(us, hpet_hz()), us, hpet_read32_stopped,
+ 		      hpet_delta32)) {
+ 		hpet_ran_out = 1;
+ 		return 0;

@@ -1,0 +1,33 @@
+Kind: widen
+Issue: #679
+Holds open: the 8254's output, read by pit_delay_us() as low for ever, as an 8254 whose firmware gates it may leave it, while channel 2 still reads back counting and the TSC's calibration finds nothing wrong -- so the first wait, timer_selftest's, runs out its budget of 2^34 TSC counts, and every self-test that timed a window by the 8254 says NOT ASKED in the words of a wait that ran out; the fixed tree's line says the budget held
+Run: --entry 14 300 -smp 1
+Premise: NOT ASKED, the 8254's output never rose, 2\^34 TSC counts after its count began -- the tick's count over 200 ms
+
+diff --git a/uros/src/mach_kernel/x86_64/time/pit.c b/uros/src/mach_kernel/x86_64/time/pit.c
+index e4c028af..b599abd2 100644
+--- a/uros/src/mach_kernel/x86_64/time/pit.c
++++ b/uros/src/mach_kernel/x86_64/time/pit.c
+@@ -66,6 +66,8 @@
+  */
+ static const char *pit_ran_out;
+ 
++static volatile int pit_679_held_low = 1;	/* 679-widen-output-held-low */
++
+ const char *pit_refusal(void)
+ {
+ 	const struct kernel_ruler *k = rulers_get(RULER_8254);
+@@ -145,7 +147,12 @@ int pit_delay_us(unsigned us)
+ 	 * chipsets").  So the TSC bounds this wait as it bounds the rulers,
+ 	 * and a wait that runs out says why, once, for every caller after it.
+ 	 */
+-	while ((inb(PIT_GATE_PORT) & PIT_OUTPUT) == 0) {
++	/*
++	 * ablations/679-widen-output-held-low.patch: the output read as an 8254
++	 * whose firmware gates it may leave it, low for ever, while channel 2
++	 * still reads back counting and the calibration finds nothing wrong.
++	 */
++	while (pit_679_held_low || (inb(PIT_GATE_PORT) & PIT_OUTPUT) == 0) {
+ 		if (rdtsc_ordered() - start > PIT_BUDGET) {
+ 			outb(PIT_GATE_PORT, gate);
+ 			pit_ran_out = "the 8254's output never rose, 2^34 TSC"

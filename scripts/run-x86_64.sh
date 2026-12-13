@@ -7,7 +7,7 @@
 # ISO on -cdrom, with a separate data disk beside it; it is now the disk
 # itself, which is the whole of what QEMU is handed (#520).
 #
-# Usage: run-x86_64.sh [--iommu intel|amd|intel-eim|amd-xt] [--hpet fsb] [--entry N] [--kvm] [--socket1-cpu] [seconds] [qemu args...]
+# Usage: run-x86_64.sh [--iommu intel|amd|intel-eim|amd-xt] [--hpet fsb] [--entry N] [--kvm] [--socket1-cpu] [--no-pit] [seconds] [qemu args...]
 #   run-x86_64.sh
 #   run-x86_64.sh 30 -smp 4
 #   run-x86_64.sh 20 -cpu max -m 2G
@@ -1614,6 +1614,8 @@ HPET_ARGS=""
 EDU_ARGS=""
 TESTDEV_ARGS=""
 NIC_ARGS=""
+PIT_ARGS=""
+NO_PIT=0
 SOCKET1_CPU=0
 
 # Kept before the loop below eats them, so the conditions block can say how the
@@ -1688,6 +1690,16 @@ while :; do
 		# shares line 11 with virtio-blk (#1132).  An option, as --edu
 		# is, so that the merge test can ask.
 		NIC_ARGS="-nic none -device e1000e"
+		shift ;;
+	--no-pit)
+		# #679: a board without the 8254, as a chipset whose firmware
+		# gates it leaves one -- QEMU's pit=off, on pc and q35 alike.
+		# Its ports then read all ones: the TSC's calibration finds
+		# channel 2 never moving, and the self-tests that time a
+		# window by it must say NOT ASKED of the windows they could
+		# not wait, where ten of them said WRONG of empty counts.  An
+		# option, as --e1000e is, so that the merge test can ask.
+		NO_PIT=1
 		shift ;;
 	--edu2)
 		# #982: two of them, the same class twice, for
@@ -2104,15 +2116,27 @@ echo "=== accelerator: $ACCEL ==="
 # amdvi_sysbus_realize()).  Decided by $ACCEL above, which reads -enable-kvm
 # and -accel wherever they came from (#567).  The plain engines keep the full
 # irqchip, and remap nothing under KVM, as before.
+if [ "$NO_PIT" = 1 ]; then
+	case " $* " in
+	*" -machine "*|*" -M "*)
+		echo "run-x86_64: --no-pit and a -machine of the caller's: put pit=off in that -machine -- refused (#679)" >&2
+		exit 2 ;;
+	esac
+fi
 if [ -n "$IOMMU_ARGS" ]; then
 	BOARD="q35"
 	case "$IOMMU_NAME:$ACCEL" in
 	intel-eim:KVM*|amd-xt:KVM*)	BOARD="q35,kernel-irqchip=split" ;;
 	esac
+	[ "$NO_PIT" = 1 ] && BOARD="$BOARD,pit=off"
 	case " $* " in
 	*" -machine "*|*" -M "*)	: ;;
 	*)				IOMMU_ARGS="-machine $BOARD $IOMMU_ARGS" ;;
 	esac
+elif [ "$NO_PIT" = 1 ]; then
+	# #679: the default board, which no -machine names otherwise.
+	BOARD="pc,pit=off"
+	PIT_ARGS="-machine $BOARD"
 fi
 
 # Which board, said apart from the engine on it (#591).  The run's conditions
@@ -2280,7 +2304,7 @@ qemu_pci_functions() {
 PIN=""
 [ -z "$SLOT" ] || PIN="taskset -c $SLOT_CORES"
 # shellcheck disable=SC2086
-$PIN qemu-system-x86_64 $CPU_ARGS $MEM_ARGS $DISK_ARGS $IOMMU_ARGS $HPET_ARGS $EDU_ARGS $TESTDEV_ARGS $NIC_ARGS $KVM_ARGS $SOCKET1_ARGS "$@" \
+$PIN qemu-system-x86_64 $CPU_ARGS $MEM_ARGS $DISK_ARGS $IOMMU_ARGS $PIT_ARGS $HPET_ARGS $EDU_ARGS $TESTDEV_ARGS $NIC_ARGS $KVM_ARGS $SOCKET1_ARGS "$@" \
 	-qmp "unix:$QMP_SOCK,server=on,wait=off" \
 	-nographic -serial mon:stdio -no-reboot > "$LOG" 2> "$QERR" &
 QPID=$!

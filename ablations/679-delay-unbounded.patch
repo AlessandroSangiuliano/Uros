@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #679
+Over: 679-widen-hpet-stops-in-delay.patch
+Takes out: delay_on()'s budget (a276eaf1) -- a wait on the HPET or the PM timer unbounded again; with the widen the HPET as delay() reads it never moves, and the boot stops in delay's self-test, before the screen exists
+Run: --entry 14 300 -smp 1
+Expect: NOTHING ARRIVED for [0-9]+s
+
+diff --git a/uros/src/mach_kernel/x86_64/time/delay.c b/uros/src/mach_kernel/x86_64/time/delay.c
+index da736fd7..79f777e1 100644
+--- a/uros/src/mach_kernel/x86_64/time/delay.c
++++ b/uros/src/mach_kernel/x86_64/time/delay.c
+@@ -128,8 +128,6 @@ delay_on(uint64_t ticks, unsigned us, uint32_t (*read)(void),
+ 
+ 	ticks++;
+ 	while (elapsed < ticks) {
+-		if (rdtsc_ordered() - start > DELAY_BUDGET(us))
+-			return 0;
+ 		cpu_pause();
+ 		now = read();
+ 		elapsed += delta(last, now);

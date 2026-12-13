@@ -428,6 +428,21 @@ __attribute__((noinline)) static void device_entry_test(void)
 	if (!had_interrupts)
 		interrupts_disable();
 
+	/*
+	 * #679: the 8254 is the device here, and one that does not count raised
+	 * nothing -- a probe nothing reached says nothing of the entry path.
+	 * It waits on no window of its own, so it asks pit_refusal() itself:
+	 * what the calibration found of channel 2, or a wait of an earlier
+	 * self-test that ran out.
+	 */
+	if (pit_refusal() != 0) {
+		cons_puts("UrMach x86-64: NOT ASKED, ");
+		cons_puts(pit_refusal());
+		cons_puts(" -- a device interrupt through the probe, and the"
+			  " backtrace from it (#679)\r\n");
+		return;
+	}
+
 	report(&device_seen, IOAPIC_ISA_VECTOR_BASE, 0, 0);
 	report_backtrace("a device interrupt", device_seen.bt_depth,
 			 device_seen.bt_first, device_seen.bt_reached_boot);

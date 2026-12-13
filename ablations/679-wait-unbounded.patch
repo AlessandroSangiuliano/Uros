@@ -1,0 +1,28 @@
+Kind: ablation
+Issue: #679
+Over: 679-widen-output-held-low.patch
+Takes out: pit_delay_us()'s budget (8e80501b) -- the wait on the 8254's output unbounded again, as it was by design; with the widen the output never rises, and the boot stops at the first window, timer_selftest's, after its line on the local APIC timer and before the screen exists: on 12/12 under KVM the run's watchdog found nothing arrived for 180 s
+Run: --entry 14 300 -smp 1
+Expect: NOTHING ARRIVED for [0-9]+s
+
+diff --git a/uros/src/mach_kernel/x86_64/time/pit.c b/uros/src/mach_kernel/x86_64/time/pit.c
+index b599abd2..b50852f1 100644
+--- a/uros/src/mach_kernel/x86_64/time/pit.c
++++ b/uros/src/mach_kernel/x86_64/time/pit.c
+@@ -152,14 +152,8 @@ int pit_delay_us(unsigned us)
+ 	 * whose firmware gates it may leave it, low for ever, while channel 2
+ 	 * still reads back counting and the calibration finds nothing wrong.
+ 	 */
+-	while (pit_679_held_low || (inb(PIT_GATE_PORT) & PIT_OUTPUT) == 0) {
+-		if (rdtsc_ordered() - start > PIT_BUDGET) {
+-			outb(PIT_GATE_PORT, gate);
+-			pit_ran_out = "the 8254's output never rose, 2^34 TSC"
+-				      " counts after its count began";
+-			return 0;
+-		}
+-	}
++	while (pit_679_held_low || (inb(PIT_GATE_PORT) & PIT_OUTPUT) == 0)
++		;
+ 
+ 	outb(PIT_GATE_PORT, gate);
+ 	return 1;

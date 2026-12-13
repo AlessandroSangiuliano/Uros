@@ -90,6 +90,9 @@ struct ruler_calibration {
 						   last one tried */
 	int		set_aside;		/* the run the median disagreed
 						   with, or -1 */
+	int		counted;		/* a run reached its span: the
+						   ruler counts, whether or not
+						   a median was agreed (#679) */
 };
 
 /*

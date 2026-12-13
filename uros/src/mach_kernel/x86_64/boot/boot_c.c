@@ -5494,6 +5494,17 @@ static void rulers_selftest(void)
  */
 #define DELAY_TEST_US	2000
 
+/*
+ * #679: and a ceiling, where there was only the floor and a wait a thousand
+ * times too long passed.  Four times what was asked: over the 884 boots of
+ * GitHub's runners since 15/11, under TCG and KVM, the longest of 2652 waits
+ * of 2000 us took 2967 by another counter, and the 99th in a hundred under
+ * 2100.  A wait over it is asked once more before it is called long -- a host
+ * that took the processor away for a while does not do it twice in a row
+ * often, and a wait counted on the wrong scale is long every time.
+ */
+#define DELAY_TEST_CEILING	(4 * DELAY_TEST_US)
+
 static const char *const delay_counter[] = {
 	"the TSC", "the HPET", "the PM timer"
 };
@@ -5504,6 +5515,21 @@ static int delay_counter_present(int c)
 	case 0:		return tsc_hz() != 0;
 	case 1:		return hpet_present();
 	default:	return pmtimer_present();
+	}
+}
+
+/*
+ * #679: whether a counter that is there may be waited on, and time a wait --
+ * the TSC with a rate, the HPET and the PM timer as delay() itself decides:
+ * heard counting by the TSC's calibration, named by nothing since, and no
+ * wait on it run out (time/delay.h).
+ */
+static int delay_counter_waitable(int c)
+{
+	switch (c) {
+	case 0:		return tsc_hz() != 0;
+	case 1:		return delay_counter_usable(RULER_HPET);
+	default:	return delay_counter_usable(RULER_PM);
 	}
 }
 
@@ -5536,8 +5562,10 @@ static void delay_selftest(void)
 	};
 	const struct exact_choice *src = tsc_source();
 	uint64_t	apart = 0;
-	unsigned	floor, asked = 0, short_waits = 0;
-	uint64_t	t0, t1, us, least = ~0ULL;
+	unsigned	floor, asked = 0, short_waits = 0, long_waits = 0, tries;
+	uint64_t	first = 0, most = 0;
+	int		waited = 0;
+	uint64_t	t0, t1, us = 0, least = ~0ULL;
 	int		w, by;
 
 	if (freq_under_hypervisor() && src->adopted >= 0)
@@ -5562,20 +5590,40 @@ static void delay_selftest(void)
 			kputs(" is not there -- not asked\r\n");
 			continue;
 		}
+		if (!delay_counter_waitable(w)) {
+			kputs(" is there and not to be waited on: the TSC's"
+			      " calibration did not hear it count, a vote or the"
+			      " watchdog named it, or a wait on it ran out (#679)"
+			      " -- not asked\r\n");
+			continue;
+		}
 		for (by = 0; by < 3; by++)
-			if (by != w && delay_counter_present(by))
+			if (by != w && delay_counter_waitable(by))
 				break;
 		if (by == 3) {
 			kputs(": nothing else to time its wait by -- not asked\r\n");
 			continue;
 		}
-		t0 = delay_counter_read(by);
-		(void) wait[w](DELAY_TEST_US);
-		t1 = delay_counter_read(by);
-		us = delay_counter_us(by, t0, t1);
+		for (tries = 0; tries < 2; tries++) {
+			t0 = delay_counter_read(by);
+			waited = wait[w](DELAY_TEST_US);
+			t1 = delay_counter_read(by);
+			us = delay_counter_us(by, t0, t1);
+			if (tries == 0)
+				first = us;
+			if (!waited || us <= DELAY_TEST_CEILING)
+				break;
+		}
+		if (!waited) {
+			kputs("'s wait ran out its budget: the counter stopped on"
+			      " the way (#679) -- not asked\r\n");
+			continue;
+		}
 		asked++;
 		if (us < least)
 			least = us;
+		if (us > most)
+			most = us;
 		kputs("'s ");
 		kputdec(DELAY_TEST_US);
 		kputs(" us took ");
@@ -5585,8 +5633,25 @@ static void delay_selftest(void)
 		if (us < floor) {
 			short_waits++;
 			kputs(" -- short");
+		} else if (us > DELAY_TEST_CEILING) {
+			long_waits++;
+			kputs(" -- long, and ");
+			kputdec(first);
+			kputs(" us the time before (#679)");
+		} else if (tries > 0) {
+			kputs(", asked once more after a first wait of ");
+			kputdec(first);
+			kputs(" us (#679)");
 		}
 		kputs("\r\n");
+	}
+	if (long_waits != 0) {
+		kputs("delay: WRONG -- ");
+		kputdec(long_waits);
+		kputs(" of ");
+		kputdec(asked);
+		kputs(" waits lasted more than four times what they were asked,"
+		      " twice running (#679)\r\n");
 	}
 	if (short_waits != 0) {
 		kputs("delay: WRONG -- ");
@@ -5594,7 +5659,7 @@ static void delay_selftest(void)
 		kputs(" of ");
 		kputdec(asked);
 		kputs(" waits lasted less than they were asked\r\n");
-	} else if (asked != 0) {
+	} else if (asked != 0 && long_waits == 0) {
 		/* the value read, not the one asked: with the allowance they differ (#658) */
 		kputs("delay: PASS -- ");
 		kputdec(asked);
@@ -5602,15 +5667,20 @@ static void delay_selftest(void)
 		kputdec(DELAY_TEST_US);
 		kputs(" us lasted at least ");
 		kputdec(least);
-		kputs(" us by another counter");
+		kputs(" and at most ");
+		kputdec(most);
+		kputs(" us by another counter, the ceiling ");
+		kputdec(DELAY_TEST_CEILING);
+		kputs(" us (#679)");
 		if (apart != 0) {
 			kputs(", the floor ");
 			kputdec(floor);
 			kputs(" us with the rulers' distance allowed (#658)");
 		}
 		kputs("\r\n");
-	} else {
-		kputs("delay: NOT ASKED -- no wait had a second counter to be timed by\r\n");
+	} else if (asked == 0) {
+		kputs("delay: NOT ASKED -- no counter's wait was made and timed"
+		      " by another (#679)\r\n");
 	}
 }
 
@@ -5844,6 +5914,29 @@ static void tick_window(void)
 		pit_delay_us(TICK_TEST_US);
 }
 
+/*
+ * #679: asked of a window the 8254 timed, before what it held is judged.  A
+ * window pit_delay_us() never waited -- an 8254 whose channel 2 did not count
+ * for the calibration, or whose output never rose -- held nothing, and an empty count from it
+ * is not a wrong answer: the test says it did not ask, and why, by the
+ * 8254's own words (time/pit.h).  Under QEMU's pit=off ten self-tests said
+ * WRONG of such windows, every one of them a count of zero.  Returns 1 when
+ * it said so.
+ */
+static int pit_not_asked(const char *question)
+{
+	const char *why = pit_refusal();
+
+	if (why == 0)
+		return 0;
+	kputs("UrMach x86-64: NOT ASKED, ");
+	kputs(why);
+	kputs(" -- ");
+	kputs(question);
+	kputs(" (#679)\r\n");
+	return 1;
+}
+
 /* How many ticks the window should hold, and how far out is still the rate. */
 #define TICK_WANT	((uint64_t)TICK_TEST_HZ * TICK_TEST_US		\
 			 * TICK_TEST_WINDOWS / 1000000u)
@@ -5931,6 +6024,10 @@ static void timer_selftest(void)
 	lapic_timer_stop();
 	if (!had_interrupts)
 		interrupts_disable();
+
+	if (pit_not_asked("the tick's count over 200 ms, and the median gap"
+			  " between its ticks"))
+		return;
 
 	got = ticks[me];
 	off = got > want ? got - want : want - got;
@@ -8687,6 +8784,10 @@ static void ioapic_selftest(void)
 	 */
 	trap_set_handler(IOAPIC_ISA_VECTOR_BASE, 0);
 
+	if (pit_not_asked("irq 0 delivered only through its pin, the 8254"
+			  " its source"))
+		return;
+
 	kputs("UrMach x86-64: irq 0 on pin ");
 	kputdec((unsigned)gsi);
 	kputs(" delivered ");
@@ -9120,6 +9221,10 @@ static void device_master_irq_selftest(void)
 	acks = lapic_ack_count() - acks;
 	deferrals = spl_deferred_count() - deferrals;
 
+	if (pit_not_asked("irq 0 claimed as a driver claims it, held,"
+			  " replayed and released, the 8254 its source"))
+		return;
+
 	kputs("UrMach x86-64: irq 0 claimed as a driver claims it, ran ");
 	kputdec((unsigned)at_spl0);
 	kputs(" times, then 0 while held and ");
@@ -9291,6 +9396,10 @@ static void spl_selftest(void)
 	splx(old);
 	handled_after = ticks[me] - handled_before - handled_while;
 	ran_at_spl0 = handled_before;
+
+	if (pit_not_asked("the timer held at spl 15 and replayed, its windows"
+			  " the 8254's"))
+		return;
 
 	kputs("UrMach x86-64: at spl 15 the timer arrived ");
 	kputdec((unsigned)(deferred_after - deferred_before));
@@ -9624,7 +9733,9 @@ static void reach_pin_selftest(uint32_t target)
 
 		/* One period more, for a message already on its way. */
 		pit_delay_us(1000);
-		reach_said("irq 0", target);
+		if (!pit_not_asked("irq 0 at the processor it was routed to,"
+				   " the 8254 its source"))
+			reach_said("irq 0", target);
 	}
 
 	if (!had_interrupts)
@@ -9691,7 +9802,8 @@ static void reach_msix_selftest(uint32_t target)
 	     && reach_there + reach_elsewhere == 0; spin++)
 		cpu_pause();
 	regs[NIC_IMC / 4] = 0xFFFFFFFFu;	/* and be quiet again      */
-	pit_delay_us(1000);
+	delay(1000);	/* #679: a millisecond for a message on its way, and
+			   no 8254 in the question */
 
 	pci_msix_disarm(&m, 0);
 	if (!(control & PCI_MSIX_CTL_ENABLE))
@@ -9813,6 +9925,9 @@ static void smp_timer_selftest(void)
 
 	lapic_timer_stop();
 	ipi_call_others(ap_timer_stop, 0);
+
+	if (pit_not_asked("each processor's ticks over 200 ms"))
+		return;
 
 	kputs("UrMach x86-64: ticks per processor:");
 	for (unsigned id = 0; id < smp_cpu_count(); id++) {
