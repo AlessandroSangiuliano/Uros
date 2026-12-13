@@ -1,0 +1,19 @@
+Kind: ablation
+Issue: #318
+Takes out: the width of a 32-bit count -- its difference from the base is taken in 64 bits, so that past the count's wrap it is negative by some four thousand million and refused: the clocks stop where the count wrapped; at entry 80 the wrap is put half way through clock_walk, whose readers must fall behind their own counters
+Run: --entry 80 300 -smp 4
+Expect: clock_walk: [A-Z_]+ against each reader.s own counter: WRONG -- [0-9]+ run\(s\) past the counter and [1-9][0-9]* fall\(s\) behind it
+
+diff --git a/uros/src/mach_kernel/x86_64/time/timebase.c b/uros/src/mach_kernel/x86_64/time/timebase.c
+index f4db78e30..92e621a80 100644
+--- a/uros/src/mach_kernel/x86_64/time/timebase.c
++++ b/uros/src/mach_kernel/x86_64/time/timebase.c
+@@ -159,8 +159,6 @@ tb_delta(const struct tb_pair *p, uint64_t count)
+ {
+ 	uint64_t	d = count - p->base_count;
+ 
+-	if (p->width == 32)
+-		return (int64_t) (int32_t) (uint32_t) d;
+ 	return (int64_t) d;
+ }
+ 

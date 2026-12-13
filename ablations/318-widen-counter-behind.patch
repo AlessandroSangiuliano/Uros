@@ -1,0 +1,28 @@
+Kind: widen
+Issue: #318
+Holds open: a processor whose counter does not agree with the master's -- in tsc_agree's turns the other processor's readings are taken 100 us behind, as a counter that far behind would read, so that the check finds every processor behind and the timebase has to leave the TSC
+Run: --entry 0 300 -smp 4
+Premise: tsc_agree: \[widen\] the other processor's counter read 100 us behind
+
+diff --git a/uros/src/mach_kernel/x86_64/time/tsc_agree.c b/uros/src/mach_kernel/x86_64/time/tsc_agree.c
+index ad7617c43..fbdd83b54 100644
+--- a/uros/src/mach_kernel/x86_64/time/tsc_agree.c
++++ b/uros/src/mach_kernel/x86_64/time/tsc_agree.c
+@@ -62,6 +62,8 @@ ta_read(int side)
+ 
+ 	hw_lock_lock(&ta_lock);
+ 	t = rdtsc_ordered();
++	if (side == 1)
++		t -= tsc_hz() / 10000;	/* 318-widen: the other one 100 us behind */
+ 	if (t < ta_last) {
+ 		ta_backs++;
+ 		if (ta_last - t > ta_back)
+@@ -115,6 +117,8 @@ tsc_agree_check(void)
+ 		       "the turns by (#318)\n");
+ 		return;
+ 	}
++	printf("tsc_agree: [widen] the other processor's counter read 100 us "
++	       "behind (#318)\n");
+ 	hw_lock_init(&ta_lock);
+ 	thread_bind(current_thread(), master_processor);
+ 	thread_block((void (*)(void)) 0);

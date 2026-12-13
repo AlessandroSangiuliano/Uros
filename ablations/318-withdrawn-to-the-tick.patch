@@ -1,0 +1,29 @@
+Kind: ablation
+Issue: #318
+Over: 318-widen-counter-behind.patch
+Takes out: the source the TSC is left for -- where a processor's counter does not agree with the master's, the timebase goes to the tick, as it did before it could read the HPET, though the rulers trust an HPET; tsc_agree's line must say the source is not the rule's
+Run: --entry 0 300 -smp 4
+Accel: kvm
+Note: under KVM alone, where the timebase is on the TSC to be left; under TCG it reads the HPET's counter from the start and nothing is left
+Expect: tsc_agree: [0-9]+ of [0-9]+ processor\(s\) read a counter behind the master.s.*: the timebase leaves the TSC for the tick -- WRONG, the rule names the HPET.s counter
+
+diff --git a/uros/src/mach_kernel/x86_64/time/timebase.c b/uros/src/mach_kernel/x86_64/time/timebase.c
+index f4db78e30..86a6b10c9 100644
+--- a/uros/src/mach_kernel/x86_64/time/timebase.c
++++ b/uros/src/mach_kernel/x86_64/time/timebase.c
+@@ -537,13 +537,11 @@ timebase_rate(uint64_t rate)
+ void
+ timebase_withdraw_tsc(void)
+ {
+-	unsigned	source, width;
+-
+ 	tb_tsc_left = 1;
+ 	if (tb.source != TB_TSC)
+ 		return;
+-	tb_choose(&source, &width);
+-	tb_switch(source, width);
++	tb_why = "the TSC has been left";
++	tb_switch(TB_TICK, 64);
+ }
+ 
+ /*

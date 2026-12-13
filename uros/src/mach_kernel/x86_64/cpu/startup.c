@@ -55,6 +55,9 @@
 #include <time/passover_test.h>	/* #787: -g */
 #include <time/bound_ipi_test.h>	/* #787: -h */
 #include <time/depress_ref_test.h>	/* #787: -y */
+#include <time/clock_walk_test.h>	/* #318: the clocks from every processor */
+#include <time/tick_hold_test.h>	/* #318, #717: the kept time through a hold */
+#include <time/tsc_agree.h>	/* #318: the counters against the master's */
 #include <time/time_baseline.h>	/* #1024: the time before the change */
 #include <cpu/census_test.h>	/* #657: -c */
 #include <uros_development.h>	/* #1067: -c is a development kernel's */
@@ -646,6 +649,35 @@ machine_processors_ready(void)
 		 */
 		time_baseline_report();
 #endif	/* UROS_DEVELOPMENT: a release kernel measures nothing */
+
+		/*
+		 * #318: whether every processor's counter agrees with the
+		 * master's, which the timebase reads the time from: where one
+		 * does not, it leaves the TSC.  Every boot, release kernels too,
+		 * since it decides what the time is read from; here for the
+		 * reason of the line above, every other processor idle in the
+		 * scheduler, and before clock_walk, which then asks the clocks
+		 * of the source it decided.
+		 */
+		tsc_agree_check();
+
+#if	UROS_DEVELOPMENT
+		/*
+		 * #318: the clocks, read from every processor one reading at a
+		 * time, never step back.  Here for cons_cost_report()'s reason:
+		 * the other processors are in the scheduler and idle, so the
+		 * readers bound to them run at once.
+		 */
+		clock_walk_test();
+
+		/*
+		 * #318, #717: the kept time holds through a tick held back on
+		 * the master, at SPLHI and with interrupts off -- at one
+		 * processor as at more, since it is the master's tick that
+		 * keeps the time.
+		 */
+		tick_hold_test();
+#endif	/* UROS_DEVELOPMENT */
 
 		/*
 		 * -P on a machine with more than one processor: prove that an

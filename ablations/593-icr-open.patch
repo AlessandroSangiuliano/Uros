@@ -5,7 +5,7 @@ Run: --entry 22 1200 -smp 4
 Expect: the ICR stress: [0-9]+ AST IPIs .* and [1-9][0-9]* sends by an interrupt began between the wait and the second write
 
 diff --git a/uros/src/mach_kernel/x86_64/cpu/lapic.c b/uros/src/mach_kernel/x86_64/cpu/lapic.c
-index e87282c8..97032985 100644
+index e87282c87..97032985a 100644
 --- a/uros/src/mach_kernel/x86_64/cpu/lapic.c
 +++ b/uros/src/mach_kernel/x86_64/cpu/lapic.c
 @@ -424,6 +424,41 @@ static void icr_wait_idle(void)
@@ -100,7 +100,7 @@ index e87282c8..97032985 100644
  
  void lapic_send_init(uint32_t apic_id)
 diff --git a/uros/src/mach_kernel/x86_64/cpu/lapic.h b/uros/src/mach_kernel/x86_64/cpu/lapic.h
-index 9f46828b..05da3905 100644
+index 9f46828b7..05da3905b 100644
 --- a/uros/src/mach_kernel/x86_64/cpu/lapic.h
 +++ b/uros/src/mach_kernel/x86_64/cpu/lapic.h
 @@ -216,6 +216,15 @@ void lapic_send_self(uint8_t vector);
@@ -120,10 +120,10 @@ index 9f46828b..05da3905 100644
   * A non-maskable interrupt to one processor, which is how the kernel gets to
   * choose when one arrives instead of waiting for the hardware to send one.
 diff --git a/uros/src/mach_kernel/x86_64/time/hpet_event.c b/uros/src/mach_kernel/x86_64/time/hpet_event.c
-index 5940e2a8..5ad9999e 100644
+index 2aa14bbf5..ddae6e7c6 100644
 --- a/uros/src/mach_kernel/x86_64/time/hpet_event.c
 +++ b/uros/src/mach_kernel/x86_64/time/hpet_event.c
-@@ -959,6 +959,10 @@ void hpet_event_drain_report(void)
+@@ -981,6 +981,10 @@ void hpet_event_drain_report(void)
  		put_s(&l, " windows since boot closed while one waited to be "
  			  "printed");
  	}
@@ -135,12 +135,12 @@ index 5940e2a8..5ad9999e 100644
  	printf("%s\n", l.b);
  
 diff --git a/uros/src/mach_kernel/x86_64/time/tsc_watch.c b/uros/src/mach_kernel/x86_64/time/tsc_watch.c
-index cad0bb09..2d27d540 100644
+index 6da323942..725335e35 100644
 --- a/uros/src/mach_kernel/x86_64/time/tsc_watch.c
 +++ b/uros/src/mach_kernel/x86_64/time/tsc_watch.c
-@@ -91,6 +91,53 @@
- #include <time/rulers.h>
+@@ -92,6 +92,53 @@
  #include <time/tsc.h>
+ #include <time/timebase.h>	/* #318: what the time is read from */
  
 +/*
 + * #593: this ablation's load.  It leaves an IPI send open to an interrupt
@@ -192,7 +192,7 @@ index cad0bb09..2d27d540 100644
  #define WATCH_CONFIRM		3	/* windows in a row before naming */
  #define WATCH_SUMMARY		60	/* windows between summary lines */
  #define WATCH_RULERS_PPM	1000	/* between two rulers: 500 each */
-@@ -423,6 +470,9 @@ void tsc_watch(void)
+@@ -426,6 +473,9 @@ void tsc_watch(void)
  		 */
  		clock_event_drain_reports();
  

@@ -1,0 +1,30 @@
+Kind: ablation
+Issue: #318
+Takes out: the declaration the TSC is chosen on -- the timebase takes the TSC wherever it has a rate, as the clock before it did, whether or not the processor declares it invariant or the hypervisor stable; under TCG, which declares nothing, the boot then reads the time from a TSC the rule leaves for the HPET's counter, and the line that says the source must say WRONG
+Run: --entry 0 300 -smp 1
+Accel: tcg
+Note: under TCG alone: under KVM on victus, OMEGA and omen, KVM declares the TSC stable and the rule takes it too, so nothing differs
+Expect: UrMach x86-64: timebase: on the TSC at [0-9]+ Hz -- .* -- WRONG, the rule names the HPET.s counter
+
+diff --git a/uros/src/mach_kernel/x86_64/time/timebase.c b/uros/src/mach_kernel/x86_64/time/timebase.c
+index f4db78e30..2a5fc9634 100644
+--- a/uros/src/mach_kernel/x86_64/time/timebase.c
++++ b/uros/src/mach_kernel/x86_64/time/timebase.c
+@@ -298,14 +298,10 @@ tb_choose(unsigned *source, unsigned *width)
+ 		tb_asked = "timebase=tsc asks for the TSC, which has no rate "
+ 			   "or has been left; ";
+ 	}
+-	if (rated && tsc_is_invariant()) {
++	if (rated) {
+ 		*source = TB_TSC;
+-		tb_why = "the processor declares it invariant";
+-		return;
+-	}
+-	if (rated && freq_hypervisor_tsc_stable()) {
+-		*source = TB_TSC;
+-		tb_why = "KVM declares it stable";
++		tb_why = tsc_is_invariant() ? "the processor declares it invariant"
++		       : "KVM declares it stable";
+ 		return;
+ 	}
+ 	if (tb_hpet_usable()) {

@@ -388,6 +388,10 @@ ENTRIES="
 77 gpubench
 78 time
 78 time - 1
+79 tbtick
+79 tbtick - 1
+80 tbhpet32
+80 tbhpet32 - 1
 68 chora --testdev_--iommu_intel_--edu
 68 chora --testdev_--iommu_intel_--edu 1
 70 chora --testdev_--edu_--iommu_intel
@@ -983,6 +987,19 @@ judge() {	# entry verdict log-of-the-harness full-log accelerator -smp
 	time) harness_ended "$h" &&
 		grep -aq 'time_test: 6 of 6 arms passed' "$f" &&
 		NOTE='time_test: 6 of 6 arms passed' ;;
+	# #318: entries 79 and 80, the timebase forced onto the tick and onto
+	# the HPET's counter read as a 32-bit count.  The source said is the
+	# one forced; at more than one processor clock_walk read the clocks on
+	# it from every processor -- at 80 across the count's wrap, which its
+	# line must say was crossed.  clock_walk's and tsc_agree's own lines
+	# are run-x86_64.sh's to ask, in this boot as in every other.
+	tbtick) harness_ended "$h" &&
+		grep -aq 'timebase: on the tick at [0-9]* Hz -- timebase=tick asks for it' "$f" &&
+		NOTE='timebase: on the tick, as timebase=tick asks' ;;
+	tbhpet32) harness_ended "$h" &&
+		grep -aq "timebase: on the HPET's counter at [0-9]* Hz, read as a 32-bit count -- timebase=hpet32 asks for it" "$f" &&
+		{ [ "$n" = 1 ] || grep -aq 'clock_walk: the timebase.s 32-bit count, .*: it wrapped inside the walk' "$f"; } &&
+		NOTE='timebase: on the HPET as a 32-bit count, as timebase=hpet32 asks' ;;
 	fb) harness_ended "$h" &&
 		grep -aq 'fb_test: 8 of 8 arms passed' "$f" &&
 		grep -aq 'console: the framebuffer is handed to task' "$f" &&

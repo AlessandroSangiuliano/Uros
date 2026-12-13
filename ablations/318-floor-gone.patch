@@ -1,0 +1,22 @@
+Kind: ablation
+Issue: #318
+Over: 318-widen-pair-retaken-each-tick.patch
+Takes out: the floor the two clocks are read under -- a reading on a processor whose counter is behind the master's comes out below one already given there, and is given out
+Run: --entry 0 300 -smp 4
+Expect: clock_walk: [A-Z_]+ read [0-9]+ times .* WRONG -- [1-9][0-9]* step\(s\) back
+
+diff --git a/uros/src/mach_kernel/x86_64/time/clock_dev.c b/uros/src/mach_kernel/x86_64/time/clock_dev.c
+index 0d7de3dae..099d4baf5 100644
+--- a/uros/src/mach_kernel/x86_64/time/clock_dev.c
++++ b/uros/src/mach_kernel/x86_64/time/clock_dev.c
+@@ -139,10 +139,6 @@ clocks_read(uint64_t *mono, uint64_t *real)
+ 			break;
+ 		given = seen;
+ 	}
+-	if (m < given) {
+-		r += given - m;
+-		m = given;
+-	}
+ 	*mono = m;
+ 	*real = r;
+ }
