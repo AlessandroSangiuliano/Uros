@@ -208,8 +208,10 @@ act_window_over(struct act_window *w, unsigned ms)
 
 /*
  * #1009: a patience, which a window is not: a wait for another thread to do
- * something is a number of chances given it, not a time -- a nap ends at a
- * tick, and the napper looks again only when the processor comes back to it.
+ * something is a number of chances given it, not a time -- a nap gives the
+ * processor away for its time (a tick or more until #1025 counted timeouts in
+ * nanoseconds), and the napper looks again only when the processor comes back
+ * to it.
  * So a patience gives up after its waits, ms / step of them, as the arm
  * counted them before; the clock only says, in the line, how long they took.
  * Bounded by a second of the clock, rpc_pair_start()'s thread had not run at
@@ -2504,16 +2506,18 @@ rpc_pair_start(struct rpc_pair *p, pthread_t *server, pthread_t *asker)
 	}
 	/*
 	 * #1009: PATIENCE naps, counted and not timed, as arms two to eighteen
-	 * wait for their threads.  A wait for another thread to run is a
-	 * number of chances given it, not a time: a nap ends at a tick, and
-	 * the napper looks again only when the processor comes back to it.
-	 * A second of the clock was too little: at one processor under TCG
-	 * the thread had not run in it in one boot of the merge test on omen,
-	 * 27/11, where the counted naps had not missed in the merge tests of
-	 * the twenty days before.
+	 * wait for their threads, and of a tenth of a second as theirs are:
+	 * PATIENCE tenths.  A wait for another thread to run is a number of
+	 * chances given it, not a time, and the napper looks again only when
+	 * the processor comes back to it.  A second of the clock was too
+	 * little: at one processor under TCG the thread had not run in it in
+	 * one boot of the merge test on omen, 27/11, where PATIENCE naps of
+	 * 10 ms, which lasted 20 from 963ca2cc on, had not missed in the merge
+	 * tests of the twenty days before.  Since #1025 a nap of 10 ms lasts
+	 * 10, and the hundred of them were the second again.
 	 */
 	for (i = 0; i < PATIENCE && p->thread == MACH_PORT_NULL; i++)
-		nap(10);
+		nap(100);
 	if (p->thread == MACH_PORT_NULL) {
 		printf("act_test: %s the thread never published its port "
 		       "— WRONG\n", p->arm);
@@ -2829,9 +2833,9 @@ arm13_sender(void *arg)
 		       d < PATIENCE * 100)
 			(void) thread_switch(MACH_PORT_NULL,
 					     SWITCH_OPTION_DEPRESS, 1);
-	else
-		for (i = 0; i < PATIENCE * 10 && !arm13_calling; i++)
-			nap(1);
+	else	/* PATIENCE tenths, counted: the clock refused */
+		for (i = 0; i < PATIENCE && !arm13_calling; i++)
+			nap(100);
 	clocked = clocked && getclock(TIMEOFDAY, &t0) == 0;
 	arm13_until(&t0, clocked, ARM13_SEND_MS, ARM13_SEND_MS);
 	msg.msgh_bits = MACH_MSGH_BITS(MACH_MSG_TYPE_COPY_SEND, 0);
@@ -3516,8 +3520,15 @@ arm_fifty_four_create_on_a_dying_task(void)
 #define	ARM55_ROUNDS	20
 #define	ARM55_STACK	(4 * 4096)
 #define	ARM55_SETTLE_MS	20
-#define	ARM55_SAMPLES	10	/* a nap of 5 ms apart: 20 since 963ca2cc */
-#define	ARM55_BOUND_MS	2000
+#define	ARM55_SAMPLES	10	/* a nap of 5 ms apart */
+/*
+ * The program's patience for a thread to run, PATIENCE tenths of a second in
+ * naps of 5 ms.  It was 2000 ms, 400 naps of 5 ms, which lasted 20 each from
+ * 963ca2cc until #1025: 8 s in every merge test it passed.  Since #1025 they
+ * would last 2 s, and a second was too little once for a thread at one
+ * processor under TCG to run (rpc_pair_start(), 27/11).
+ */
+#define	ARM55_BOUND_MS	(PATIENCE * 100)
 
 static mach_port_t		arm55_child;
 static volatile int		arm55_go;
@@ -3630,7 +3641,7 @@ arm55_round(mach_port_t me, int round)
 		else {
 			/* The task resumed, it must run. */
 			(void) task_resume(arm55_child);
-			/* #1009: a patience, 400 naps; the line the clock's */
+			/* #1009: a patience, counted; the line the clock's */
 			act_window_start(&w, 5);
 			for (;;) {
 				if ((rs = arm55_run_state(t))
@@ -3715,9 +3726,9 @@ arm_fifty_five_created_while_suspended(void)
  * its loop, and at one processor the victim depresses its priority first (see
  * a56_victim()).  The nap's end preempts the victim there, in user mode; the
  * abort finds it preempted, and the question at one processor is whether the
- * switch back delivers it before the first wait.  The rounds take 4.0 s at one
- * processor and at four, where they had taken 3.0: the nap costs two ticks a
- * round.  As merged in 86d46d6a the depression was SWITCH_OPTION_DEPRESS's,
+ * switch back delivers it before the first wait.  The rounds took 4.0 s at one
+ * processor and at four, where they had taken 3.0: the nap cost two ticks a
+ * round, until #1025 made it the millisecond it asks.  As merged in 86d46d6a the depression was SWITCH_OPTION_DEPRESS's,
  * given back before thread_switch() returned, and the rounds took 4.2 to 4.4 s
  * at one processor on the aging rule (victus and OMEGA, 12/11).
  * 925-apc-no-interrupt was caught 4 of 4, the fixed tree passing 4 of 4 (entry
@@ -3741,7 +3752,7 @@ arm_fifty_five_created_while_suspended(void)
 #define	A56_ROUNDS	50
 #define	A56_WAIT_MS	20
 #define	A56_GAP_US	1000
-#define	A56_NAP_MS	1	/* two ticks: convert_ipc_timeout_to_ticks() */
+#define	A56_NAP_MS	1	/* two ticks until #1025, a millisecond since */
 #define	A56_DEPRESS_MS	100	/* longer than any nap: see a56_victim() */
 #define	A56_DEPRESS_TRIES 10	/* depressions run out in a row: a56_victim() */
 #define	A56_ALONE_MAX_MS 30000	/* the rounds at one processor: see the end */
@@ -9438,9 +9449,9 @@ a45_round(int with_rpc)
 				(thread_info_t) &info, &n) == KERN_SUCCESS &&
 		    info.run_state == TH_STATE_WAITING)
 			parked = 1;
-		else
+		else	/* a tick: 4000 of them, 40 s (#1025) */
 			(void) thread_switch(MACH_PORT_NULL,
-					     SWITCH_OPTION_WAIT, 1);
+					     SWITCH_OPTION_WAIT, 10);
 	}
 	if (with_rpc && parked && !a45_done) {
 		/* A reply to this port, with the sender parked on it. */
@@ -10747,8 +10758,8 @@ arm_fifty_two_fs_base_goes_with_the_thread(void)
 		printf("act_test: [52] pthread_create failed — WRONG\n");
 		return 0;
 	}
-	for (i = 0; i < 4000 && a52_stopped == MACH_PORT_NULL; i++)
-		(void) thread_switch(MACH_PORT_NULL, SWITCH_OPTION_WAIT, 1);
+	for (i = 0; i < 4000 && a52_stopped == MACH_PORT_NULL; i++)	/* 40 s */
+		(void) thread_switch(MACH_PORT_NULL, SWITCH_OPTION_WAIT, 10);
 	t = a52_stopped;
 	if (t == MACH_PORT_NULL || thread_suspend(t) != KERN_SUCCESS ||
 	    thread_get_state(t, x86_64_THREAD_STATE, (thread_state_t) &state,
