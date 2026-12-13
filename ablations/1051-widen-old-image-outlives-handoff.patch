@@ -1,0 +1,69 @@
+Kind: widen
+Issue: #1051
+Holds open: the old image after its exec hand-off -- musl_test's [40] execs itself with "waitgone", and that exec waits 2 s before the old task ends, as a slow teardown would keep it, so that a wait of the old image standing after the hand-off takes the child's report while the new image tells the child to end; the old image's waiting thread says what its wait answered, which a thread stopped before the hand-off never says
+Run: --entry 14 900 -smp 4
+Premise: exec: \[widen\] /musl_test waitgone: the old image holds on 2 s past its hand-off
+
+diff --git a/uros/src/lib/libposix-uros/posix_exec.c b/uros/src/lib/libposix-uros/posix_exec.c
+index a325bd21a..cd4df6552 100644
+--- a/uros/src/lib/libposix-uros/posix_exec.c
++++ b/uros/src/lib/libposix-uros/posix_exec.c
+@@ -43,6 +43,9 @@
+ #include "proc_types.h"
+ #include "uros_fd_handoff.h"
+ #include "internal.h"       /* #927: __uros_process_port */
++#include <stdio.h>			/* 1051-widen */
++#include <mach/thread_switch.h>	/* 1051-widen */
++#include <mach/mach_syscalls.h>	/* 1051-widen */
+ 
+ /* posix_exec_fds.c: serialise the surviving fd set into 'blob'. */
+ extern int __uros_serialize_fds(struct uros_fd_handoff *blob);
+@@ -371,10 +374,23 @@ __uros_spawn(const char *path,
+ int
+ __uros_execve(const char *path, char *const argv[], char *const envp[])
+ {
++    /*
++     * 1051-widen: musl_test's [40] (argv[1] "waitgone") -- the old image
++     * outlives the hand-off by 2 s, as a slow teardown would keep it, so
++     * that a wait of its threads standing after the hand-off would take
++     * the child's report while the new image tells the child to end.
++     */
++    int hold = argv != NULL && argv[0] != NULL && argv[1] != NULL &&
++               strcmp(argv[1], "waitgone") == 0;
++    if (hold)
++        printf("exec: [widen] %s waitgone: the old image holds on 2 s past "
++               "its hand-off (#1051)\n", path);
+     int r = __uros_spawn(path, argv, envp, NULL, NULL, NULL,
+                          1 /* replace_self: hand our pid to the new task */);
+     if (r != 0)
+         return r;
++    if (hold)
++        (void)syscall_thread_switch(MACH_PORT_NULL, SWITCH_OPTION_WAIT, 2000);
+     /* New task is alive — politely vanish.  task_terminate doesn't
+      * return; the for(;;) is just to satisfy non-void return type. */
+     (void)task_terminate(mach_task_self());
+diff --git a/uros/src/tests/musl_test/musl_test.c b/uros/src/tests/musl_test/musl_test.c
+index 3b8b9965f..31c93886d 100644
+--- a/uros/src/tests/musl_test/musl_test.c
++++ b/uros/src/tests/musl_test/musl_test.c
+@@ -3189,11 +3189,18 @@ static pid_t	wgone_child;
+ static void *
+ wgone_waiter(void *arg)
+ {
+-	int	st;
++	int	st = 0;
++	pid_t	got;
+ 
+ 	(void)arg;
+-	while (waitpid(wgone_child, &st, 0) < 0 && errno == EINTR)
++	while ((got = waitpid(wgone_child, &st, 0)) < 0 && errno == EINTR)
+ 		;				/* gone with the exec */
++	/* 1051-widen: where the child's exit went */
++	printf("musl_test (waiter gone): the old image's waiting thread got "
++	       "%d status %#x\n",
++	       /* not judged here (#839) */
++	       (int)got, (unsigned)st);
++	fflush(stdout);
+ 	return NULL;
+ }
+ 

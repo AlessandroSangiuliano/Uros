@@ -90,6 +90,7 @@
 #include <time/ruler.h>
 #include <time/rulers.h>
 #include <time/tsc.h>
+#include <time/timebase.h>	/* #318: what the time is read from */
 
 #define WATCH_CONFIRM		3	/* windows in a row before naming */
 #define WATCH_SUMMARY		60	/* windows between summary lines */
@@ -493,27 +494,29 @@ void tsc_watch(void)
 		if (suspect != SUSPECT_NONE && streak == WATCH_CONFIRM) {
 			if (suspect == SUSPECT_TSC) {
 				int tick = clock_event_leave_tsc();
-				const char *what;
+				const char *what, *then;
 
 				/*
 				 * The rate is withdrawn only when the tick no
 				 * longer needs it.  Left on the TSC, the tick
 				 * re-arms from tsc_hz(), and zero there is a
-				 * processor that never ticks again.
+				 * processor that never ticks again.  The
+				 * timebase leaves it there too, for the source
+				 * the rule names without it (#318).
 				 */
 				if (tick != CLOCK_EVENT_NOWHERE_TO_GO)
 					tsc_distrust();
 				what = tick == CLOCK_EVENT_LEFT
 				       ? "it is no longer trusted: the tick moved "
-					 "off it, and the clock no longer "
-					 "interpolates with it"
+					 "off it, and the timebase reads "
 				       : tick == CLOCK_EVENT_NOT_ON
 				       ? "it is no longer trusted: the tick was "
-					 "not on it, and the clock no longer "
-					 "interpolates with it"
+					 "not on it, and the timebase reads "
 				       : "and the tick STAYS on it: neither the "
 					 "local APIC timer nor the HPET can take "
 					 "it (#593)";
+				then = tick != CLOCK_EVENT_NOWHERE_TO_GO
+				       ? timebase_source_name() : "";
 				if (vm)
 					printf("UrMach x86-64: the TSC watchdog — "
 					       "WRONG: over the last %lu s the TSC "
@@ -521,7 +524,7 @@ void tsc_watch(void)
 					       "%lld ms from the %s, which agree "
 					       "with each other -- more than the "
 					       "%lu ms a host's NTP can account "
-					       "for -- for %u windows in a row; %s "
+					       "for -- for %u windows in a row; %s%s "
 					       "(#594)\n",
 					       w[0].len_sum / WATCH_NS_PER_S,
 					       (long long) (w[0].lag_sum / 1000000),
@@ -529,25 +532,41 @@ void tsc_watch(void)
 					       (long long) (w[1].lag_sum / 1000000),
 					       w[1].name,
 					       allowance_ns(&w[0], bound) / 1000000,
-					       WATCH_CONFIRM, what);
+					       WATCH_CONFIRM, what, then);
 				else
 					printf("UrMach x86-64: the TSC watchdog — "
 					       "WRONG: the TSC ran %ld ppm from "
 					       "its rate by the %s and %ld by the "
 					       "%s, which agree with each other, "
-					       "for %u windows in a row; %s "
+					       "for %u windows in a row; %s%s "
 					       "(#594)\n", (long) w[0].dev_ppm,
 					       w[0].name, (long) w[1].dev_ppm,
-					       w[1].name, WATCH_CONFIRM, what);
+					       w[1].name, WATCH_CONFIRM, what, then);
 				tick_after_move("TSC");
 				return;
 			}
 			if (suspect == SUSPECT_RULER) {
 				struct watched *x = &w[who];
 				int hpet_tick = CLOCK_EVENT_NOT_ON;
+				const char *tb_was = timebase_source_name();
 
 				x->live = 0;
 				rulers_distrust(x->id);
+				/*
+				 * #318: and the timebase leaves the HPET's
+				 * counter, if it read the time from it, for the
+				 * source the rule names without it -- said on
+				 * its own line, below.  timebase_source_name()
+				 * answers one string per source, so a change of
+				 * source is a change of the pointer.
+				 */
+				if (x->id == RULER_HPET)
+					timebase_withdraw_hpet();
+				if (timebase_source_name() != tb_was)
+					printf("UrMach x86-64: the timebase left "
+					       "%s for %s, which the rule names "
+					       "without it (#318)\n", tb_was,
+					       timebase_source_name());
 				/*
 				 * #593: the HPET's counter is also the tick's
 				 * clock when the tick runs on its comparator,

@@ -689,6 +689,18 @@ proc_S_exec_handoff(
     if (old_sigport != MACH_PORT_NULL)
         (void)mach_port_deallocate(mach_task_self(), old_sigport);
 
+    /*
+     * #1051: the waits standing for this pid are the old image's, for the
+     * new one has not run yet -- posix_exec.c resumes it once this answers,
+     * and has stopped the old image's other threads before asking.  Their
+     * rights are alive until the old task dies: a child's report sent to
+     * one of them was queued, the child reaped, and the report went with
+     * the old task, so the new image's wait never found the child --
+     * musl_test's [40], about once in a merge test.  They go now, as a
+     * process's waits go when it ends.
+     */
+    wait_drop_parent(old_pid);
+
     /* Watch the new task for death so waitpid still reaps old_pid. */
     kr = mach_port_request_notification(mach_task_self(), new_task,
                                         MACH_NOTIFY_DEAD_NAME, 0,

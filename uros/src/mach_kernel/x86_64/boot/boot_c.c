@@ -90,6 +90,7 @@
 #include <kern/host_statistics.h>	/* vm_stat[] (#648) */
 #include <mach/host_info.h>		/* HOST_VM_INFO (#648) */
 #include <mach/mach_host_server.h>	/* host_statistics(), as host.c sees it */
+#include <time/timebase.h>	/* #318: timebase_start */
 
 #define COM1 0x3F8
 
@@ -5344,6 +5345,35 @@ static void tsc_selftest(void)
 	kputdec(v->hz / 1000);
 	kputs(" kHz\r\n");
 	tsc_source_selftest();
+}
+
+/*
+ * #318: the timebase's source, chosen from what the machine declares once the
+ * TSC is calibrated, and why -- every boot, release kernels too, since it is
+ * what the time is read from.  timebase_wrong() states the rule apart from
+ * the code that applies it, and a source that is not the rule's is WRONG.
+ */
+static void timebase_begin(void)
+{
+	const char	*wrong;
+
+	timebase_start(tsc_hz());
+	kputs("UrMach x86-64: timebase: on ");
+	kputs(timebase_source_name());
+	kputs(" at ");
+	kputdec(timebase_hz());
+	kputs(" Hz");
+	if (timebase_width() == 32)
+		kputs(", read as a 32-bit count");
+	kputs(" -- ");
+	kputs(timebase_asked());
+	kputs(timebase_why());
+	wrong = timebase_wrong();
+	if (wrong != (const char *) 0) {
+		kputs(" -- WRONG, the rule names ");
+		kputs(wrong);
+	}
+	kputs(" (#318)\r\n");
 }
 
 /*
@@ -11320,6 +11350,7 @@ void x86_64_boot(uint32_t magic, uint32_t info)
 	freq_census();
 	rulers_selftest();
 	tsc_selftest();
+	timebase_begin();		/* #318 */
 	delay_selftest();
 	spin_budget_selftest();
 	rulers_kept_selftest();

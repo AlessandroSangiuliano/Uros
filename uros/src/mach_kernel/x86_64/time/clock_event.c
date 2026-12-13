@@ -39,15 +39,16 @@
 #include <x86_64/cpu/ipi.h>		/* #594: every processor leaves the TSC */
 #include <x86_64/cpu/percpu.h>		/* #594: percpu_intr_disable */
 #include <x86_64/time/hpet_event.h>	/* #593: the third backend */
+#include <machine_time.h>		/* #1024: machine_time_info */
+#include <mach/host_info.h>		/* #1024: HOST_TIME_BACKEND_* */
 #include <x86_64/time/pmtimer.h>	/* #593: the ticks against a ruler */
 #include <x86_64/time/line.h>		/* #593: one printf per line */
 #include <x86_64/time/window.h>		/* #593: what both windows share */
 #include <x86_64/cpu/iommu.h>		/* #598: the refusals, before the panic */
 
 /* Stamped here, read by x86_64/time/clock_dev.c's wall_gettime (#318). */
-extern volatile uint64_t	wall_tsc_at_tick;
 /* And the monotonic clock advanced with the same stamp (#923). */
-extern void			urmach_monotonic_tick(uint64_t tsc);
+extern void			urmach_monotonic_tick(void);
 #include <cpus.h>			/* NCPUS */
 #include <trap/trap.h>			/* struct trap_frame */
 #include <mach/machine/vm_types.h>	/* vm_offset_t */
@@ -77,10 +78,12 @@ extern void			urmach_monotonic_tick(uint64_t tsc);
  * Why not slower.  10 ms is already a coarse quantum; below that the tick
  * stops being able to express the scheduler's own accounting.
  *
- * ⚠️ And the number matters less than it looks, because the tick is a
- * FALLBACK here, not the heartbeat: an idle processor arms for the next real
- * deadline instead of for the next tick.  The rate is what a busy processor
- * gets, not what an idle one costs.
+ * ⚠️ And today the rate is what an idle processor costs as well: every arm is
+ * one tick, busy or idle.  #1024 measured it on omen's and OMEGA's metal: a
+ * processor with nothing to run for ten seconds was woken a hundred times a
+ * second, every time by its own tick.  An idle processor that arms for its
+ * next deadline instead, which would make the tick a fallback and not the
+ * heartbeat, is #1026's (#318 found this comment saying it already did).
  */
 #define	CLOCK_EVENT_HZ		100u
 #define	NS_PER_SEC		1000000000ULL
@@ -482,6 +485,76 @@ clock_event_stop(void)
 {
 	if (ops)
 		ops->stop();
+}
+
+/* #1024: the vector every processor's tick arrives on. */
+unsigned
+clock_event_vector(void)
+{
+	return event_vector;
+}
+
+/*
+ * #1024: what the machine keeps time by, for host_info(HOST_TIME_INFO) --
+ * the TSC's rate the backends arm by, the tick's rate and the backend.
+ */
+void
+machine_time_info(struct machine_time_info *t)
+{
+	t->tsc_hz = tsc_hz();
+	t->hz = event_hz;
+	t->backend = ops == &tscdl_ops ? HOST_TIME_BACKEND_TSC_DEADLINE
+		   : ops == &lapic_ops ? HOST_TIME_BACKEND_LAPIC
+		   : ops == &hpet_event_ops ? HOST_TIME_BACKEND_HPET
+		   : HOST_TIME_BACKEND_NONE;
+}
+
+/*
+ * #1024: what one arm of this processor's timer costs, in its TSC's counts:
+ * the backend's own arm, which the end of every tick calls, timed `n' times
+ * into `cycles' with interrupts off.  Each is a second out, so none fires,
+ * and the deadline that was armed before them is armed again after, with
+ * due_tsc[] as it was, so that the tick neither moves nor counts from the
+ * measurement: a deadline that went by meanwhile fires at once, late and not
+ * lost.  Answers how many it timed, and the processor in *on_cpu: 0 on the
+ * HPET's broadcast, whose deadline is not this processor's own, or with no
+ * TSC rate to arm by.  The processor is read with interrupts off, where the
+ * thread can no longer move.
+ */
+unsigned
+clock_event_arm_cost(uint64_t *cycles, unsigned n, unsigned *on_cpu)
+{
+	unsigned	cpu, i;
+	uint64_t	rate = tsc_hz(), saved, now, t0, left;
+
+	if ((ops != &tscdl_ops && ops != &lapic_ops) || rate == 0)
+		return 0;
+
+	percpu_intr_disable();
+	cpu = cpu_number();
+	if (cpu >= NCPUS) {
+		percpu_intr_enable();
+		return 0;
+	}
+	*on_cpu = cpu;
+	saved = due_tsc[cpu];
+	for (i = 0; i < n; i++) {
+		t0 = rdtsc_ordered();
+		(void) ops->arm(NS_PER_SEC);
+		cycles[i] = rdtsc_ordered() - t0;
+	}
+	now = rdtsc();
+	left = saved > now ? saved - now : 0;
+	due_tsc[cpu] = 0;
+	if (saved == 0)
+		(void) ops->arm(tick_ns);
+	else
+		(void) ops->arm(left == 0 ? 1
+			: (left / rate) * NS_PER_SEC
+			  + ((left % rate) * NS_PER_SEC) / rate);
+	due_tsc[cpu] = saved;
+	percpu_intr_enable();
+	return n;
 }
 
 /*
@@ -1240,20 +1313,14 @@ clock_event_tick(struct trap_frame *frame)
 	disable_preemption();
 
 	/*
-	 * The anchor the wall clock interpolates from (#318, the mechanism
-	 * #344 built for i386).
-	 *
-	 * ⚠️ HERE and not beside ddb_poll_console above: that call touches the
-	 * UART and can take milliseconds, and an anchor stamped before it would
-	 * be that far behind the moment the kept time actually moves.  The
-	 * advance happens inside hertz_tick() -- utime_tick(), master processor
-	 * only -- so the stamp belongs immediately before it, and on the same
-	 * processor for the same reason.
+	 * #318: the anchor the wall clock interpolated from, stamped here before
+	 * hertz_tick() advanced the kept time, is gone with the interpolation:
+	 * both clocks read the timebase (x86_64/time/timebase.c), and utime_tick()
+	 * sets `time' from it.  What is left is the monotonic clock's count for a
+	 * machine with no timebase, a tick at a time, on the master processor.
 	 */
-	if (cpu == (unsigned) master_cpu) {
-		wall_tsc_at_tick = rdtsc();
-		urmach_monotonic_tick(wall_tsc_at_tick);	/* #923 */
-	}
+	if (cpu == (unsigned) master_cpu)
+		urmach_monotonic_tick();
 
 	/*
 	 * ⚠️ The full rip, not its low half.  #453 widened this argument to

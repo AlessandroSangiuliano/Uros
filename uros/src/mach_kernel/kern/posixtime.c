@@ -117,6 +117,7 @@
 #endif	/* PTIME_MACH_RT */
 
 #include <mach/mach_host_server.h>
+#include <machine_timebase.h>	/* #318: `time' from the machine's timebase */
  
 /* bbc_gettime / bbc_settime are declared in <kern/posixtime.h> (#453). */
 
@@ -191,6 +192,9 @@ utime_init(void)
 			time.microseconds = (integer_t)
 					    (bbc.tv_nsec / NSEC_PER_USEC);
 		}
+#ifdef	MACHINE_TIMEBASE
+		machine_timebase_set(time);	/* #318: the time of day it starts from */
+#endif
 	}
 }
 
@@ -203,6 +207,17 @@ utime_tick(void)
 {
 	register int	delta;
 
+#ifdef	MACHINE_TIMEBASE
+	/*
+	 * #318: where the machine keeps a timebase, `time' is read from it
+	 * rather than advanced by a tick, so that a tick held back or lost
+	 * costs it no time (#717); adjtime()'s slew goes to the timebase.
+	 */
+	if (machine_timebase_tick(&time, &timedelta, tickdelta)) {
+		update_mapped_time(&time);
+		return;
+	}
+#endif	/* MACHINE_TIMEBASE */
 	delta = tick;
 	if (timedelta < 0) {
 		delta -= tickdelta;
@@ -310,6 +325,9 @@ utime_set(time_value_t new_time)
 
 	s = splhigh();
 	time = new_time;
+#ifdef	MACHINE_TIMEBASE
+	machine_timebase_set(new_time);	/* #318: and the timebase's time of day */
+#endif
 	update_mapped_time(&time);
 #if	PTIME_MACH_RT
 	rtc_gettime_interrupts_disabled((tvalspec_t *)&last_utime_tick);

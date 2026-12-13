@@ -35,4 +35,11 @@ int	boot_flag(char c);
  */
 int	boot_value(const char *name, uint64_t *out);
 
+/*
+ * Was `name=<word>' given, with exactly that word?  1 when it was, 0 when no
+ * word has that name, -1 when one does and its value is another (#318).
+ * Read the same way as boot_value(), its first `name=' word only.
+ */
+int	boot_word(const char *name, const char *word);
+
 #endif	/* _X86_64_BOOT_BOOTARG_H_ */

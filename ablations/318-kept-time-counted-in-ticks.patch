@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #318
+Takes out: the kept time read from the timebase -- utime_tick() advances `time' by a tick a tick, as before #318, and a tick held back costs it the hold's other ticks for good (#717): after each of tick_hold's holds the kept time must be found more than a tick behind the TSC
+Run: --entry 0 300 -smp 1
+Expect: tick_hold: the master held at SPLHI for [0-9]+ ms: .* -- WRONG, more than a tick apart
+
+diff --git a/uros/src/mach_kernel/x86_64/time/timebase.c b/uros/src/mach_kernel/x86_64/time/timebase.c
+index f4db78e30..2a82a229b 100644
+--- a/uros/src/mach_kernel/x86_64/time/timebase.c
++++ b/uros/src/mach_kernel/x86_64/time/timebase.c
+@@ -651,7 +651,8 @@ machine_timebase_tick(volatile time_value_t *t, integer_t *timedelta,
+ {
+ 	uint64_t	real;
+ 
+-	if (!timebase_ready())
++	/* 318-kept-time-counted-in-ticks: `time' advanced a tick a tick */
++	if (timebase_ready() || !timebase_ready())
+ 		return 0;
+ 	tb_keep();
+ 	/* adjtime()'s slew, a tickdelta a tick, as utime_tick() made it */

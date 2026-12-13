@@ -74,6 +74,13 @@ BUILD=${UROS_BUILD_DIR:-$REPO/uros/build-x86_64}
 # nothing said: --judge of a log on a machine with no build there did, on 30/11.
 FLAVOR=$(sed -n 's/^UROS_KERNEL_FLAVOR:[A-Z]*=//p' "$BUILD/CMakeCache.txt" 2>/dev/null || true)
 LOG=${UROS_X86_64_LOG:-$HOME/uros-tests/run-x86_64.log}
+# #1130: a slot -- this run beside others, its qemu on cores of its own.
+# UROS_X86_64_SLOT names the slot and UROS_X86_64_CORES gives its processors,
+# as taskset reads a list.  For a run whose verdict is a line and not a time:
+# an ablation's boot.  Without them the run has the machine to itself, as
+# every run had before.
+SLOT=${UROS_X86_64_SLOT:-}
+SLOT_CORES=${UROS_X86_64_CORES:-}
 # The line that separates the guest's output from qemu's own messages, which
 # are kept apart while the guest runs and appended after it (#613).
 QEMU_STDERR_HEADER="=== qemu's own messages (its stderr, kept apart while the guest ran, #613) ==="
@@ -287,7 +294,7 @@ PANIC_RE='panic\(cpu|cpu [0-9]+ backtrace \(addr2line'
 # as one that answers it, so each arm that can decline names `NOT ASKED' beside
 # its own PASS — and NOT as a bare alternative, which would let the FIRST test
 # to decline, hundreds of lines early, be read as the end of the boot.
-DONE_RE='boot_probe: the 64-bit boot image is running|No bootstrap code loaded with the kernel|no handler|cow_test: [0-9]+ of [0-9]+ arms passed|chora_test: [0-9]+ of [0-9]+ arms passed|fb_test: [0-9]+ of [0-9]+ arms passed|display_test: [0-9]+ of [0-9]+ arms passed|gpu_test: [0-9]+ of [0-9]+ arms passed|gpustat: ended|=== Benchmark complete ===|Assertion failed|panic\(cpu'
+DONE_RE='boot_probe: the 64-bit boot image is running|No bootstrap code loaded with the kernel|no handler|cow_test: [0-9]+ of [0-9]+ arms passed|chora_test: [0-9]+ of [0-9]+ arms passed|fb_test: [0-9]+ of [0-9]+ arms passed|time_test: [0-9]+ of [0-9]+ arms passed|display_test: [0-9]+ of [0-9]+ arms passed|gpu_test: [0-9]+ of [0-9]+ arms passed|gpustat: ended|=== Benchmark complete ===|Assertion failed|panic\(cpu'
 
 # 🔴 A KERNEL SELF-TEST'S SUMMARY ENDS ONLY A BOOT WHOSE LAST THING IT IS
 # (#1065).
@@ -787,6 +794,16 @@ must_report 'UrMach x86-64: PCID ' 'pcid_test: ' \
 must_report 'UrMach x86-64: global pages ' 'UrMach x86-64: \(a page narrowed after a split\|global pages are off, so a split\|no frame for the global split probe\|the probe.s frame has no entry\|no processor online besides the one that\|the direct map is already 4 KiB\|the probe.s page did not split\)' \
 	'The global split probe ends in its summary line or in one of the lines that say why it could not ask (#437).' \
 	'global split probe'
+# #318: the timebase's source is said as soon as the TSC is measured, in every
+# boot and by release kernels too, since it is what the time is read from; and
+# tsc_agree, once the processors are in the scheduler, says whether their
+# counters agree with the master's, or why it could not ask.
+must_report 'UrMach x86-64: timestamp counter measured' 'UrMach x86-64: timebase: on ' \
+	'The kernel measured its TSC and never said what its timebase reads the time from: it stopped between the two, or the line was lost (#318).' \
+	'the timebase'"'"'s source'
+must_report 'startup: [0-9]* processors in the scheduler' 'tsc_agree: \(the counters of [0-9]* processor\|[0-9]* of [0-9]* processor(s) read a counter behind\|NOT ASKED\)' \
+	'The kernel put its processors in the scheduler and never said whether their counters agree with the master'"'"'s: tsc_agree did not run, or did not end (#318).' \
+	tsc_agree
 # #977: the boot's plain-MSI test, on a board with QEMU's edu device (--edu).
 # Its one wait, for the device's message, is bounded and said either way; a
 # stop after its first line is a stop inside device_md_msi_register() or in
@@ -1000,6 +1017,12 @@ must_report 'pci_function_test: started' 'pci_function_test: [0-9]* of [0-9]* ar
 must_report 'fb_test: started' 'fb_test: [0-9]* of [0-9]* arms passed' \
 	'It asks the HAL for the display device, claims it, asks the kernel for the framebuffer and maps it, fills the screen, prints eight lines, waits 300 ms and reads every pixel back, unmaps it and maps it again; it waits for nothing but the HAL'"'"'s name, so silence is a stop inside the HAL, cap_server or the kernel'"'"'s device master and console (#499).  Without a display device, or with gpu_server registered, it says NOT ASKED and counts 0 of 0.'
 
+# #1024: time_test's count ends entry 78's run, time.conf's last line, and no
+# other list has it.
+must_report 'time_test: started' 'time_test: [0-9]* of [0-9]* arms passed' \
+	'It asks the kernel for its TSC rate, then waits a hundred times on each of nanosleep() and mach_msg()'"'"'s receive timeout, of 1, 10 and 15 ms, back to back: some fourteen seconds at a hundred ticks a second, and every wait is bounded by its timeout, so silence is a wait that never ended (#1024).' \
+	time_test
+
 must_report 'driver_port_test: started' 'driver_port_test: [0-9]* of [0-9]* arms passed' \
 	'It asks the kernel for the driver'"'"'s port and asks seven routines on it, each answered at once, then has bootstrap load it into a task of its own, and waits for nothing but the HAL'"'"'s name, for its device list, so silence is a stop inside the kernel'"'"'s device master, the HAL or bootstrap (#964).'
 must_report 'driver_port_test: child: started' 'driver_port_test: child: [0-9]* of [0-9]* arms passed' \
@@ -1098,6 +1121,28 @@ must_report "bootstrap: stage-2: waiting for 'disk0a'" "bootstrap: stage-2: 'dis
 # nothing costs it, by its size as the kernel says it: the line comes before
 # any server is loaded, and its verdict is the line's end.  A release build has
 # no such self-test.
+# #1024: a development kernel says, once its processors are in the scheduler,
+# what one arm of its timer costs and what woke each processor over a second
+# with nothing to run -- the time before #1023 changes it.  A release kernel
+# measures nothing, and is asked nothing.
+if [ "$FLAVOR" != release ]; then
+must_report 'startup: [0-9]* processors in the scheduler' 'time: one arm of the [a-z-]* timer' \
+	'The kernel put its processors in the scheduler and never said what one arm of its timer costs: its measurement did not run (#1024).' \
+	'the kernel'"'"'s arm of the timer'
+must_report 'startup: [0-9]* processors in the scheduler' 'time: \(cpu 0, [0-9.]* s with nothing to run\|the idle window: NOT ASKED\)' \
+	'The kernel put its processors in the scheduler and never said what woke its first processor over a second with nothing to run: the window did not run, or did not end (#1024).' \
+	'the kernel'"'"'s idle window'
+# #318: and clock_walk, the clocks read from every processor one reading at a
+# time, says its last line for the monotonic clock, or why it could not ask.
+must_report 'startup: [0-9]* processors in the scheduler' 'clock_walk: \(URMACH_MONOTONIC_CLOCK against each reader.s own counter\|NOT ASKED\)' \
+	'The kernel put its processors in the scheduler and never said whether its clocks, read from every processor, held: clock_walk did not run, or did not end (#318).' \
+	clock_walk
+# #318, #717: and tick_hold, the master held at SPLHI and with interrupts off,
+# says its second hold, or why it could not ask.
+must_report 'startup: [0-9]* processors in the scheduler' 'tick_hold: \(the master held with interrupts off\|NOT ASKED\)' \
+	'The kernel put its processors in the scheduler and never said whether its kept time held through a tick held back: tick_hold did not run, or a hold did not end (#318, #717).' \
+	tick_hold
+fi
 if [ "$FLAVOR" != release ]; then
 must_report 'bootstrap: loading [^0-9]' 'bootstrap: [0-9]* bootstrap_environment requests to itself' \
 	'Bootstrap loaded a server and never said what its replies of nothing cost it: its self-test did not run (#1000).' \
@@ -1797,12 +1842,21 @@ uros_tree_open "$BUILD" "$REPO"
 # says the kernel failed, and with nothing on the screen: ninja writes the
 # failed command and the compiler's errors to its standard output, which went
 # to /dev/null.  Their end is printed now.
+#
+# #1130: one ninja at a time in a build.  Two runs in slots may boot the same
+# build, and two ninjas in one build directory write the same files; the
+# second waits on the first, and finds nothing left to do.
+if command -v flock >/dev/null 2>&1; then
+	exec 8>"$BUILD/.run-x86_64-build.lock"
+	flock 8
+fi
 if ! NINJA_OUT=$(ninja -C "$BUILD" mach_kernel boot_probe name_server_bin \
 	bootstrap_server bootstrap_bundle); then
 	printf '%s\n' "$NINJA_OUT" | tail -n 20 >&2
 	echo "run-x86_64.sh: the build in $BUILD failed -- nothing was booted" >&2
 	exit 2
 fi
+exec 8>&-
 
 # One run at a time, enforced rather than remembered.
 #
@@ -1850,7 +1904,28 @@ fi
 # run's; removing it let a third one in.  A signal in the instant between the
 # mkdir and the note leaves the lock where it is: a refusal later, not a run
 # let in.
-LOCK=/tmp/uros-x86_64-run.lock
+#
+# #1130: a run in a slot takes that slot's lock, a directory beside this one,
+# and refuses a slot name, cores taskset will not take, or the default log,
+# which every run would write; see the exclusion after the mkdir.
+LOCK_MAIN=/tmp/uros-x86_64-run.lock
+LOCK=$LOCK_MAIN
+if [ -n "$SLOT" ]; then
+	case $SLOT in
+	*[!a-z0-9-]*)
+		echo "run-x86_64.sh: UROS_X86_64_SLOT=$SLOT -- a slot is named with a-z, 0-9 and - alone" >&2
+		exit 2 ;;
+	esac
+	if [ -z "$SLOT_CORES" ] || ! taskset -c "$SLOT_CORES" true 2>/dev/null; then
+		echo "run-x86_64.sh: slot $SLOT needs UROS_X86_64_CORES, processors of this machine taskset can pin a qemu to (it is '$SLOT_CORES')" >&2
+		exit 2
+	fi
+	if [ -z "${UROS_X86_64_LOG:-}" ]; then
+		echo "run-x86_64.sh: a run in slot $SLOT writes a log of its own, UROS_X86_64_LOG -- the default one is every run's" >&2
+		exit 2
+	fi
+	LOCK=$LOCK_MAIN.slot-$SLOT
+fi
 LOCK_ID=""
 QPID=""
 QEMU_REAPED=""
@@ -1925,10 +2000,31 @@ trap 'stopped_by INT' INT
 trap 'stopped_by TERM' TERM
 trap 'stopped_by HUP' HUP
 if ! mkdir "$LOCK" 2>/dev/null; then
-	echo "another run-x86_64.sh is in flight ($LOCK) — refusing to interleave" >&2
+	if [ -n "$SLOT" ]; then
+		echo "another run is in slot $SLOT ($LOCK) — refusing to interleave" >&2
+	else
+		echo "another run-x86_64.sh is in flight ($LOCK) — refusing to interleave" >&2
+	fi
 	exit 2
 fi
 LOCK_ID=$(lock_id)
+# #1130: a run in a slot and a run with the machine to itself exclude each
+# other.  Each asks after it holds its own lock, so two taking theirs at the
+# same moment both refuse at worst, and never both go: a run alone is alone,
+# and the slots share the machine with each other only.  The exit gives the
+# lock just taken back.
+if [ -n "$SLOT" ]; then
+	if [ -d "$LOCK_MAIN" ]; then
+		echo "a run with the machine to itself is in flight ($LOCK_MAIN) — refusing slot $SLOT" >&2
+		exit 2
+	fi
+else
+	for _sl in "$LOCK_MAIN".slot-*; do
+		[ -d "$_sl" ] || continue
+		echo "a run in a slot is in flight ($_sl) — refusing to take the machine" >&2
+		exit 2
+	done
+fi
 OTHER_QEMU_AT_START=$(uros_other_qemus)
 
 mkdir -p "$(dirname "$LOG")"
@@ -2086,13 +2182,27 @@ uros_conditions_open
 # this target's file and writing its own -- and it is attached as it is: the
 # bytes on it are the evidence, so it is never the build's to recreate.  The
 # disk builder is told to make the first AHCI disk only.
+#
+# #1130: a run in a slot makes its images in a directory of its slot's, inside
+# the build: the build's own are a run's that has the machine to itself, and a
+# second qemu on them refuses to start ("Failed to get write lock").
+DISKDIR=$BUILD
+if [ -n "$SLOT" ]; then
+	DISKDIR=$BUILD/slot-$SLOT
+	mkdir -p "$DISKDIR"
+	UROS_X86_64_DISK=$DISKDIR/disk-x86_64.img
+	export UROS_X86_64_DISK
+fi
 if [ -n "${UROS_X86_64_AHCI2_IMAGE:-}" ]; then
 	if [ ! -f "$UROS_X86_64_AHCI2_IMAGE" ]; then
 		echo "run-x86_64.sh: UROS_X86_64_AHCI2_IMAGE=$UROS_X86_64_AHCI2_IMAGE" \
 		     "does not exist" >&2
 		exit 2
 	fi
-	UROS_X86_64_AHCI_DISKS="$BUILD/disk-x86_64-ahci.img" \
+	UROS_X86_64_AHCI_DISKS="$DISKDIR/disk-x86_64-ahci.img" \
+		"$REPO/scripts/make-disk-x86_64.sh" >&2
+elif [ -n "$SLOT" ]; then
+	UROS_X86_64_AHCI_DISKS="$DISKDIR/disk-x86_64-ahci.img $DISKDIR/disk-x86_64-ahci2.img" \
 		"$REPO/scripts/make-disk-x86_64.sh" >&2
 else
 	"$REPO/scripts/make-disk-x86_64.sh" >&2
@@ -2118,11 +2228,11 @@ fi
 # two checks say so: the board check below counts ide-hd only, so it requires
 # exactly two disks of this controller, and a must_report pair requires the
 # module's own line about port 2.
-AHCI_DISK2=${UROS_X86_64_AHCI2_IMAGE:-$BUILD/disk-x86_64-ahci2.img}
-DISK_ARGS="-drive file=$BUILD/disk-x86_64.img,if=none,id=urosdisk,format=raw
+AHCI_DISK2=${UROS_X86_64_AHCI2_IMAGE:-$DISKDIR/disk-x86_64-ahci2.img}
+DISK_ARGS="-drive file=$DISKDIR/disk-x86_64.img,if=none,id=urosdisk,format=raw
 	-device virtio-blk-pci,drive=urosdisk,bootindex=0
 	-device ich9-ahci,id=ahci0
-	-drive file=$BUILD/disk-x86_64-ahci.img,if=none,id=ahcidisk0,format=raw
+	-drive file=$DISKDIR/disk-x86_64-ahci.img,if=none,id=ahcidisk0,format=raw
 	-device ide-hd,drive=ahcidisk0,bus=ahci0.0,bootindex=1
 	-drive file=$AHCI_DISK2,if=none,id=ahcidisk1,format=raw
 	-device ide-hd,drive=ahcidisk1,bus=ahci0.1,bootindex=2
@@ -2189,8 +2299,12 @@ qemu_pci_functions() {
 	fi
 	echo "$(printf '%s\n' "$_qp_list" | wc -l) functions, from qemu's monitor (#1040): $(printf '%s\n' "$_qp_list" | paste -sd, - | sed 's/,/, /g')"
 }
+# #1130: a run in a slot pins its qemu, every thread of it, to the slot's
+# processors; taskset execs qemu, so the PID is qemu's as before.
+PIN=""
+[ -z "$SLOT" ] || PIN="taskset -c $SLOT_CORES"
 # shellcheck disable=SC2086
-qemu-system-x86_64 $CPU_ARGS $MEM_ARGS $DISK_ARGS $IOMMU_ARGS $PIT_ARGS $HPET_ARGS $EDU_ARGS $TESTDEV_ARGS $NIC_ARGS $KVM_ARGS $SOCKET1_ARGS "$@" \
+$PIN qemu-system-x86_64 $CPU_ARGS $MEM_ARGS $DISK_ARGS $IOMMU_ARGS $PIT_ARGS $HPET_ARGS $EDU_ARGS $TESTDEV_ARGS $NIC_ARGS $KVM_ARGS $SOCKET1_ARGS "$@" \
 	-qmp "unix:$QMP_SOCK,server=on,wait=off" \
 	-nographic -serial mon:stdio -no-reboot > "$LOG" 2> "$QERR" &
 QPID=$!
@@ -2391,6 +2505,7 @@ expected_reports() {
 		'irq_claim_test: message-signalled arms: started' 'irq_claim_test: [0-9]* of [0-9]* message-signalled, mapping, operation, revocation and deadline arms passed' \
 		'cow_test: started'     'cow_test: [0-9]* of [0-9]* arms passed' \
 		'musl_test: started'    'musl_test: [0-9]* of [0-9]* arms passed' \
+		'time_test: started'    'time_test: [0-9]* of [0-9]* arms passed' \
 		'fork_cap_test: started' 'fork_cap_test: [0-9]* of [0-9]* arms passed' \
 		'=== sig_test ('        '=== sig_test: [0-9]* PASS, [0-9]* FAIL ===' \
 		'=== ext2 filesystem server' "ext2: ready, entering message loop\\|ext_server' task terminated" \
@@ -2665,6 +2780,7 @@ UROS_COND=$(uros_conditions_block "x86-64" "$ACCEL" \
 	"tree since:   $(uros_tree_since "$TREE_AT_IMAGE" "$TREE_AT_END")" \
 	"build:        $BUILD" \
 	"${UROS_HARNESS_LINE:+harness:      $UROS_HARNESS_LINE -- the scripts that ran this, from another tree than its image}" \
+	"${SLOT:+slot:         $SLOT, its qemu pinned to processors $SLOT_CORES, beside the runs of the other slots -- not a timing (#1130)}" \
 	"clock in run: $CLOCK_LINE (cores running qemu's threads)" \
 	"clock by sec:${CLOCK_SECONDS:- none} (MHz each second; - = no reading)" \
 	"machine:      $MACHINE_SAID" \
