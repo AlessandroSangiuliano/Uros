@@ -49,6 +49,8 @@
 /* Stamped here, read by x86_64/time/clock_dev.c's wall_gettime (#318). */
 /* And the monotonic clock advanced with the same stamp (#923). */
 extern void			urmach_monotonic_tick(void);
+/* The monotonic time through clock_dev.c's floor: the queues' clock (#1025). */
+extern uint64_t			urmach_monotonic_ns(void);
 #include <cpus.h>			/* NCPUS */
 #include <trap/trap.h>			/* struct trap_frame */
 #include <mach/machine/vm_types.h>	/* vm_offset_t */
@@ -1630,15 +1632,18 @@ clock_event_callout_message(struct trap_frame *frame)
 
 /*
  * #1025: the callout queues' clock (<kern/callout.h>) -- the timebase's time
- * since its start and one count of its source (#318).  Read here and only
- * here: callout_when() and urmach_wait_until() take a wait's deadline from
- * it, the clock's interrupts run the queue by it, and callout_ns_to_tsc()
- * arms a deadline from it.
+ * since its start and one count of its source (#318), through the floor that
+ * URMACH_MONOTONIC_CLOCK and REALTIME_CLOCK are read through (clock_dev.c's
+ * urmach_monotonic_ns()): the clock a program reads, so that no wait ends
+ * before its time by that clock where the processors' counters differ a
+ * little.  Read here and only here: callout_when() and urmach_wait_until()
+ * take a wait's deadline from it, the clock's interrupts run the queue by it,
+ * and callout_ns_to_tsc() arms a deadline from it.
  */
 uint64_t
 machine_callout_now(void)
 {
-	return timebase_mono_ns();
+	return urmach_monotonic_ns();
 }
 
 uint64_t

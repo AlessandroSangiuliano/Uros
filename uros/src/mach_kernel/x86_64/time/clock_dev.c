@@ -128,25 +128,51 @@ wall_init(void)
  */
 static volatile uint64_t	mono_given;	/* the largest reading given out */
 
-static void
-clocks_read(uint64_t *mono, uint64_t *real)
+/* A reading of the monotonic time, through the floor: `m' or the largest. */
+static uint64_t
+mono_floor(uint64_t m)
 {
-	uint64_t	m, r, given, seen;
+	uint64_t	given, seen;
 
-	timebase_both_ns(&m, &r);
 	given = mono_given;
 	while (m > given) {
 		seen = atomic_cmpxchg64(&mono_given, given, m);
 		if (seen == given)
-			break;
+			return m;
 		given = seen;
 	}
-	if (m < given) {
-		r += given - m;
-		m = given;
-	}
-	*mono = m;
-	*real = r;
+	return given;
+}
+
+static void
+clocks_read(uint64_t *mono, uint64_t *real)
+{
+	uint64_t	m, r, f;
+
+	timebase_both_ns(&m, &r);
+	f = mono_floor(m);
+	*mono = f;
+	*real = r + (f - m);
+}
+
+/*
+ * #1025: the monotonic time through the floor, for the callout queues'
+ * clock (clock_event.c's machine_callout_now()).  A deadline is a time on
+ * the clock a program reads, so the queues read that clock.  On the timebase
+ * alone, a processor whose counter is a little behind the one that gave the
+ * last reading takes a deadline from now a little early, and one a little
+ * ahead runs a callout while the clocks still read before its deadline: the
+ * wait it ends is short by the skew, as musl_test [25]'s sleeps of 10 ms were
+ * over 923-widen-tsc-skew (9.52 ms under TCG and 9.61 under KVM on OMEGA,
+ * 13/12).  Read through the floor, a deadline from now is past every reading
+ * given out, and a callout runs only once the floor itself has reached its
+ * deadline, so every reading after its wakeup is at or past it.  0 before the
+ * timebase starts, as timebase_mono_ns() answers.
+ */
+uint64_t
+urmach_monotonic_ns(void)
+{
+	return mono_floor(timebase_mono_ns());
 }
 
 static kern_return_t

@@ -105,7 +105,7 @@ static void
 ct_fire(void *arg)
 {
 	(void) arg;
-	ct_at = timebase_mono_ns();
+	ct_at = machine_callout_now();
 	ct_ran_on = cpu_number();
 	ct_fired = 1;
 }
@@ -193,7 +193,7 @@ ct_remote(int *ok)
 	callout_init(&ct_co);
 	for (r = 0; r < CT_ROUNDS; r++, b = ct_other(b, self)) {
 		ct_fired = 0;
-		deadline = timebase_mono_ns() + CT_AHEAD_NS;
+		deadline = machine_callout_now() + CT_AHEAD_NS;
 		(void) callout_reset_on(&ct_co, deadline, 0, ct_fire,
 					(void *) 0, b,
 					C_ABSOLUTE | C_DIRECT_EXEC);
@@ -341,7 +341,7 @@ ct_x_fire(void *arg)
 {
 	int	i = (int) (uintptr_t) arg;
 
-	ct_x_at[i] = timebase_mono_ns();
+	ct_x_at[i] = machine_callout_now();
 	ct_x_ran[i] = 1;
 }
 
@@ -378,7 +378,7 @@ ct_extremes(int *ok)
 		*ok = 0;
 		return;
 	}
-	put = timebase_mono_ns();
+	put = machine_callout_now();
 	(void) callout_reset_on(&ct_x[0], UINT64_MAX, 0, ct_x_fire,
 				(void *) 0, -1, C_ABSOLUTE | C_DIRECT_EXEC);
 	(void) callout_reset_on(&ct_x[1], 1, 0, ct_x_fire, (void *) 1, -1,
