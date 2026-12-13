@@ -578,10 +578,22 @@ thread_timer_set(
 				cpu_number(), flags | C_DIRECT_EXEC);
 }
 
+/*
+ * Nothing to stop unless a timer was set since the last stop or run:
+ * CALLOUT_ACTIVE, the caller's state, which thread_timer_set() sets and a
+ * stop or thread_timeout() clears, each under the thread's lock -- the look at
+ * the timer's `set' that reset_timeout_check() made before #1025.  Without
+ * it every wakeup, clear_wait() and thread_wakeup() and the receive's own,
+ * took the lock of the queue the timer was last on, and an RPC between two
+ * threads or two tasks cost 3.4 to 4.9% more on omen's metal, in every round
+ * of an alternated A/B against the epic (#1025).
+ */
 void
 thread_timer_cancel(
 	thread_t	thread)
 {
+	if (!callout_active(&thread->timer))
+		return;
 	(void) callout_stop(&thread->timer);
 }
 
