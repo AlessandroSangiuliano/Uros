@@ -210,8 +210,11 @@ static void tscdl_setup(uint8_t vector)
  * From the last deadline when this processor is re-arming after it: the
  * deadline has passed, by less than the interval.  From now otherwise -- the
  * first arm, one after the backend changed, or a tick held back so long that
- * the next deadline has gone as well; the ticks lost there are the spl
- * replay's business (#522), and a deadline is never armed in the past.
+ * the next deadline has gone as well; the ticks lost there are lost, the spl
+ * replay giving back the one interrupt the timer made while held (#522,
+ * #717) -- to what counts ticks, and not to the kept time, read from the
+ * timebase (#318), nor to the timeouts, deadlines on it (#1025) -- and a
+ * deadline is never armed in the past.
  *
  * In TSC counts, for both of the APIC timer's modes: the deadline mode
  * writes TSC values anyway, and the countdown says nothing about when it
@@ -926,14 +929,14 @@ clock_event_ticks(unsigned cpu)
  * deadlocked the machine.
  *
  * printf() takes printf_lock.  A thread holding it can be interrupted -- the
- * timer is class 15 on this machine, deliberately unmaskable, so it arrives
- * wherever the processor happens to be -- and the handler then reaches for the
- * same lock, on the same processor, with IF already cleared by the gate.  It
- * waits for a lock that only it could release.  The other processors pile onto
- * the same lock the next time any of them prints, and the machine stops: four
- * processors, one instruction, interrupts off.  Measured at three boots in six
- * of the #461 test; the mid-message truncation in the log was the holder being
- * caught in the act.
+ * timer is class 14, which arrives wherever the processor's level is below
+ * SPLHI, as a thread's is while it holds printf_lock (#522, #717) -- and the
+ * handler then reaches for the same lock, on the same processor, with IF
+ * already cleared by the gate.  It waits for a lock that only it could release.
+ * The other processors pile onto the same lock the next time any of them
+ * prints, and the machine stops: four processors, one instruction, interrupts
+ * off.  Measured at three boots in six of the #461 test; the mid-message
+ * truncation in the log was the holder being caught in the act.
  *
  * A lock shared between thread context and interrupt context has to be taken
  * with interrupts off on BOTH sides, and printf_lock is not -- so the rule

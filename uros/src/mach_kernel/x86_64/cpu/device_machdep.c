@@ -490,10 +490,12 @@ static device_md_intr_t	irq_handler[DEVICE_MD_SLOTS];
  * second one here would dismiss whatever interrupt the processor is actually
  * in, early and silently.
  *
- * This is the first handler in the tree that can genuinely be deferred: the
- * timer and the cross-processor messages live at class fifteen, which SPLHI
- * is deliberately below.  <cpu/spl.h> said a handler could not be made
- * deferrable without being read; this is what reading one found.
+ * This was the first handler in the tree that could genuinely be deferred:
+ * the cross-processor messages live at class fifteen, which SPLHI is
+ * deliberately below, and so did the timer until #522 moved it to class
+ * fourteen, where SPLHI defers it too (#717).  <cpu/spl.h> said a handler
+ * could not be made deferrable without being read; this is what reading one
+ * found.
  */
 static void
 device_md_irq_trampoline(struct trap_frame *frame)

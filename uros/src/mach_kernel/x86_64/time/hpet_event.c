@@ -808,8 +808,10 @@ static int hpet_ev_arm(uint64_t ns)
 	 * microseconds after the last.  It is also a tick that does not drift
 	 * by its own delivery time.  Unless the handler ran so late that the
 	 * next deadline has gone as well -- a tick held back by spl -- in which
-	 * case it is counted from now, and the ticks owed are the spl replay's
-	 * business (#522).
+	 * case it is counted from now, and the ticks the hold spanned are lost:
+	 * the replay gives back the one tick the comparator made while held
+	 * (#522, #717), to what counts ticks, and the kept time and the timeouts
+	 * read the timebase (#318, #1025).
 	 */
 	if (woken & BIT(self)) {
 		uint32_t late = now - woken_for[self];
