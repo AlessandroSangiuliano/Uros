@@ -324,6 +324,7 @@
 #include <kern/queue.h>
 #include <kern/rcu.h>
 #include <kern/sched.h>
+#include <mach/clock_types.h>		/* TIME_ABSOLUTE, TIME_RELATIVE (#1025) */
 #include <kern/sched_prim.h>
 #include <kern/syscall_profile.h>	/* #411 */
 #include <kern/ipc_sched.h>
@@ -604,6 +605,64 @@ thread_set_timeout_ns(
 		thread_timer_set(thread, ns, 0, 0);
 	thread_unlock(thread);
 	splx(s);
+}
+
+/*
+ *	Routine:	urmach_wait_until	(trap, #1025)
+ *	Purpose:
+ *		Block the calling thread until `when' on URMACH_MONOTONIC_CLOCK
+ *		(TIME_ABSOLUTE), or `when' nanoseconds from now (TIME_RELATIVE),
+ *		and at most `precision' past it -- on the thread's own timer, a
+ *		callout run in the clock's interrupt, with no alarm list and no
+ *		lock shared with other sleepers, which clock_sleep() goes
+ *		through.  A wait from now gets the count of the clock's source
+ *		that callout_when() adds, and is made a deadline here so that
+ *		its precision is the one asked: callout_when() would give a wait
+ *		from now a sixteenth of it.
+ *
+ *		The event is the thread's own, which nothing wakes: the timer or
+ *		an abort ends the wait, and sleepers do not crowd one bucket of
+ *		the wait hash.
+ *	Returns:
+ *		KERN_SUCCESS		the time came, or had come
+ *		KERN_ABORTED		the wait was aborted before it came
+ *		KERN_INVALID_VALUE	flags neither of the two
+ */
+kern_return_t
+urmach_wait_until(
+	unsigned long long	when,
+	unsigned long long	precision,
+	int			flags)
+{
+	thread_t	self = current_thread();
+	uint64_t	deadline, now;
+	spl_t		s;
+
+	if (flags != TIME_ABSOLUTE && flags != TIME_RELATIVE)
+		return (KERN_INVALID_VALUE);
+	now = machine_callout_now();
+	if (flags == TIME_RELATIVE) {
+		if (when == 0)
+			return (KERN_SUCCESS);
+		deadline = now + machine_callout_resolution();
+		deadline = UINT64_MAX - deadline < when ? UINT64_MAX
+							: deadline + when;
+	} else {
+		if (when <= now)
+			return (KERN_SUCCESS);
+		deadline = when;
+	}
+
+	assert_wait((event_t) &self->timer, TRUE);
+	s = splsched();
+	thread_lock(self);
+	thread_timer_set(self, deadline, precision, C_ABSOLUTE);
+	thread_unlock(self);
+	splx(s);
+	thread_block((void (*)(void)) 0);
+	thread_timer_cancel(self);
+	return (self->wait_result == THREAD_TIMED_OUT ? KERN_SUCCESS
+						     : KERN_ABORTED);
 }
 
 /*

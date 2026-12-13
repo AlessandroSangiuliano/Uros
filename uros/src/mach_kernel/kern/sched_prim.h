@@ -175,6 +175,12 @@ extern void		thread_timer_set(
 extern void		thread_timer_cancel(
 				thread_t	thread);
 
+/* #1025: the trap -- wait until `when', or `when' from now, within `precision' */
+extern kern_return_t	urmach_wait_until(
+				unsigned long long	when,
+				unsigned long long	precision,
+				int			flags);
+
 /* The wait timer's function, in the clock's interrupt (#1025) */
 extern void		thread_timeout(
 				thread_t thread);
