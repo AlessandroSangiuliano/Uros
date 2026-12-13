@@ -2,7 +2,7 @@
  * Copyright (c) 2026 Alessandro Sangiuliano (Slex) <alex22_7@hotmail.com>
  * SPDX-License-Identifier: MIT
  *
- * callout_test: three of the callout queue's promises (#1025).
+ * callout_test: five of the callout queues' promises (#1025).
  *
  * [1] A callout put on another processor's queue runs there at its deadline.
  *     This thread, bound to one processor, puts a callout 2 ms ahead on the
@@ -30,6 +30,23 @@
  *     and is armed again as far past that, until the next tick.  NOT ASKED
  *     where each processor arms its timer for its queue.
  *
+ * [4] A wait from now on a timebase that counts ticks never ends a tick
+ *     early.  The timebase reads up to a tick behind the time, and a wait
+ *     adds one count of its source to what it asks (callout_when()).  This
+ *     thread, bound to the master, sleeps CT_PHASED times for 10 ms, the
+ *     i-th begun i/CT_PHASED of a tick after the master counted one, timed
+ *     by the TSC: none may end more than half a tick before its time.
+ *     Without the count the i-th ends i/CT_PHASED of a tick early, half of
+ *     them by more than half a tick; with it, only as early as a tick is
+ *     counted late, which TCG on a loaded host made up to 1.5 ms (88d0e738).
+ *
+ * [5] And the master's queue runs after its tick is counted: [4]'s sleeps
+ *     end at the tick that counts past their deadline, and their median
+ *     must stay within the time asked and a count of the source.  A queue
+ *     run before the count reads the tick before, and every sleep lasts a
+ *     tick more.  [4] and [5] NOT ASKED where the timebase counts finer
+ *     than the tick, or with no TSC rate to time the sleeps by.
+ *
  * Every development boot, after tick_hold, from machine_processors_ready().
  */
 #include <stdint.h>
@@ -46,6 +63,7 @@
 #include <cpu/regs.h>			/* cpu_pause */
 #include <time/clock_event.h>		/* the tick's period, the queues' interrupts */
 #include <time/timebase.h>
+#include <time/tsc.h>			/* tsc_hz, rdtsc: [4]'s ruler */
 #include <time/callout_test.h>
 
 #define	CT_ROUNDS	16
@@ -53,6 +71,9 @@
 #define	CT_LATE_NS	2000000ULL	/* the median's bound: a fifth of a tick */
 #define	CT_WAIT_TICKS	50		/* a round's wait, half a second */
 #define	CT_SLEEPS	8
+#define	CT_PHASED	16		/* [4], [5]: sleeps begun at spread phases */
+#define	CT_PHASED_NS	10000000ULL	/* each one's 10 ms */
+#define	CT_NS_PER_SEC	1000000000ULL
 
 static struct callout		ct_co;
 static volatile int		ct_fired;
@@ -232,10 +253,73 @@ ct_direct(int *ok2, int *ok3)
 	return (1);
 }
 
+/*
+ * [4] and [5], asked where the timebase counts ticks: *ok4 and *ok5 whether
+ * they passed; true when they were asked.
+ */
+static int
+ct_phased(int *ok4, int *ok5)
+{
+	uint64_t	rate = tsc_hz(), tick = clock_event_tick_ns();
+	uint64_t	count = timebase_resolution_ns();
+	uint64_t	d[CT_PHASED], t0, tb, x, spin;
+	unsigned	i, j, early = 0;
+
+	if (rate == 0 || count < tick) {
+		printf("callout_test: [4] [5] a wait from now on a timebase that "
+		       "counts ticks: NOT ASKED -- %s (#1025)\n",
+		       rate == 0 ? "no TSC rate to time it by"
+				 : "the timebase counts finer than the tick");
+		return (0);
+	}
+	thread_bind(current_thread(), cpu_to_processor(master_cpu));
+	thread_block((void (*)(void)) 0);	/* runs next where it is bound */
+	for (i = 0; i < CT_PHASED; i++) {
+		/* The moment the master counts a tick, */
+		tb = timebase_mono_ns();
+		while (timebase_mono_ns() == tb)
+			cpu_pause();
+		/* and i/CT_PHASED of a tick after it, by the TSC. */
+		spin = tick * i / CT_PHASED * rate / CT_NS_PER_SEC;
+		t0 = rdtsc();
+		while (rdtsc() - t0 < spin)
+			cpu_pause();
+		t0 = rdtsc();
+		assert_wait((event_t) &ct_sleep_event, FALSE);
+		thread_set_timeout_ns(CT_PHASED_NS);
+		thread_block((void (*)(void)) 0);
+		d[i] = (rdtsc() - t0) * CT_NS_PER_SEC / rate;
+	}
+	thread_bind(current_thread(), PROCESSOR_NULL);
+
+	for (i = 1; i < CT_PHASED; i++) {
+		x = d[i];
+		for (j = i; j > 0 && d[j - 1] > x; j--)
+			d[j] = d[j - 1];
+		d[j] = x;
+	}
+	for (i = 0; i < CT_PHASED; i++)
+		if (d[i] + tick / 2 < CT_PHASED_NS)
+			early++;
+	*ok4 = early == 0;
+	*ok5 = d[CT_PHASED / 2] <= CT_PHASED_NS + count;
+	printf("callout_test: [4] %u sleeps of 10 ms on the master, begun at "
+	       "spread phases of its tick on a timebase that counts ticks: the "
+	       "shortest %llu us, %u ended more than half a tick early%s "
+	       "(#1025)\n", CT_PHASED, (unsigned long long) (d[0] / 1000),
+	       early, *ok4 ? "" : " -- WRONG");
+	printf("callout_test: [5] their median %llu us, %s the 10 ms asked and "
+	       "a count of the source, %llu us%s (#1025)\n",
+	       (unsigned long long) (d[CT_PHASED / 2] / 1000),
+	       *ok5 ? "within" : "past", (unsigned long long) (count / 1000),
+	       *ok5 ? "" : " -- WRONG");
+	return (1);
+}
+
 void
 callout_test(void)
 {
-	int	asked = 0, passed = 0, ok, ok3;
+	int	asked = 0, passed = 0, ok, ok3, ok4, ok5;
 
 	printf("callout_test: starting: a callout on another processor's "
 	       "queue, a wait timer's wakeup in the clock's interrupt, and the "
@@ -253,6 +337,12 @@ callout_test(void)
 	}
 	asked++;
 	passed += ok;
+	ok4 = 0;
+	ok5 = 0;
+	if (ct_phased(&ok4, &ok5)) {
+		asked += 2;
+		passed += ok4 + ok5;
+	}
 	printf("callout_test: %d of %d arms passed%s\n", passed, asked,
 	       passed == asked ? "" : " -- WRONG");
 }
