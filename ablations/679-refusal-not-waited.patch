@@ -1,0 +1,22 @@
+Kind: ablation
+Issue: #679
+Over: 679-widen-gated.patch
+Takes out: pit_delay_us()'s refusal of an 8254 the calibration found not counting (8e80501b) -- the first window waits on the gated output after all, runs out its budget, and the self-tests say NOT ASKED in the words of a wait that ran out, where the 8254 was known not to count before any of them waited
+Run: --entry 14 300 -smp 1
+Expect: NOT ASKED, the 8254's output never rose, 2\^34 TSC counts after its count began -- the tick's count over 200 ms
+
+diff --git a/uros/src/mach_kernel/x86_64/time/pit.c b/uros/src/mach_kernel/x86_64/time/pit.c
+index aab26051..06ca235c 100644
+--- a/uros/src/mach_kernel/x86_64/time/pit.c
++++ b/uros/src/mach_kernel/x86_64/time/pit.c
+@@ -105,10 +105,6 @@ int pit_delay_us(unsigned us)
+ 	if (us == 0 || us > PIT_MAX_US || count == 0 || count > 0xFFFF)
+ 		return 0;
+ 
+-	/* #679: an 8254 that does not count is not waited on (pit.h). */
+-	if (pit_refusal() != 0)
+-		return 0;
+-
+ 	/*
+ 	 * Gate off first, so the counter is not running while it is being
+ 	 * loaded, and the speaker off with it: a calibration has no business

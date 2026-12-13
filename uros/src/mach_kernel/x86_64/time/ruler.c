@@ -252,6 +252,14 @@ int ruler_calibrate(const struct ruler *r,
 				out->hz = 0;
 				return 0;
 			}
+			/*
+			 * #679: and that it moved is kept apart from what it
+			 * measured.  A ruler whose runs agreed on no median
+			 * still counts -- noise in the windows, not a counter
+			 * that stands still -- and what waits on a ruler asks
+			 * this, where hz would refuse one that only disagreed.
+			 */
+			out->counted = 1;
 			out->run_ppm[i] = ruler_window_ppm(&run);
 			if (run.window * RULER_TOLERANCE > run.subject)
 				continue;	/* cannot be judged */

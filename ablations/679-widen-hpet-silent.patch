@@ -1,0 +1,47 @@
+Kind: widen
+Issue: #679
+Holds open: an HPET the tables describe and that counts for no one -- the TSC's calibration reads it never moving, and delay() reads it stopped -- so delay() must not wait on it, and delay's self-test says it is there and not to be waited on
+Run: --entry 14 300 -smp 1
+Premise: delay: \[2\] the HPET is there and not to be waited on
+
+diff --git a/uros/src/mach_kernel/x86_64/time/delay.c b/uros/src/mach_kernel/x86_64/time/delay.c
+index a0df7f02..da736fd7 100644
+--- a/uros/src/mach_kernel/x86_64/time/delay.c
++++ b/uros/src/mach_kernel/x86_64/time/delay.c
+@@ -166,12 +166,22 @@ hpet_delta32(uint32_t from, uint32_t to)
+ 	return to - from;
+ }
+ 
++/*
++ * ablations/679-widen-hpet-stops-in-delay.patch: the HPET as delay() reads
++ * it stopped -- the calibration heard it count, and it counts no more.
++ */
++static uint32_t
++hpet_read32_stopped(void)
++{
++	return 0x5a5a5a5a;
++}
++
+ int
+ delay_hpet_us(unsigned us)
+ {
+ 	if (!delay_counter_usable(RULER_HPET))
+ 		return 0;
+-	if (!delay_on(ticks_in(us, hpet_hz()), us, hpet_read32,
++	if (!delay_on(ticks_in(us, hpet_hz()), us, hpet_read32_stopped,
+ 		      hpet_delta32)) {
+ 		hpet_ran_out = 1;
+ 		return 0;
+diff --git a/uros/src/mach_kernel/x86_64/time/rulers.c b/uros/src/mach_kernel/x86_64/time/rulers.c
+index 48a63a8b..2f52d13e 100644
+--- a/uros/src/mach_kernel/x86_64/time/rulers.c
++++ b/uros/src/mach_kernel/x86_64/time/rulers.c
+@@ -22,7 +22,7 @@ static uint64_t read_pm(void)
+ 
+ static uint64_t read_hpet(void)
+ {
+-	return hpet_read32();
++	return 0x5a5a5a5a;	/* 679-widen-hpet-silent: it counts for no one */
+ }
+ 
+ static struct kernel_ruler rulers[RULERS];

@@ -202,6 +202,12 @@ LOST=0 UNSEEN=0 LOST_WHERE=""
 #             back, and heard the card ring a slot -- what "harness" would
 #             pass when the arms say NOT ASKED, as they do on the 82540EM,
 #             which has no message to give (#590)
+#   nopit     the harness's verdict on a board without the 8254 (--no-pit):
+#             the TSC's calibration found channel 2 never moving, and the
+#             tick's count and the probe's device interrupt said NOT ASKED in
+#             the 8254's words -- where ten self-tests said WRONG of empty
+#             windows, and what "harness" would pass if the lines were gone
+#             (#679)
 #   stop13    the name server stops at service_checkin, which grub.cfg says is
 #             the designed end: a boot task that IS the name server has nothing
 #             above it to answer the check-in.  Since #744 it checks in on its
@@ -295,6 +301,7 @@ ENTRIES="
 14 msiplain --edu
 14 pcifn --edu2
 14 msix --e1000e
+14 nopit --no-pit
 15 harness
 16 harness --iommu_amd
 16 harness --iommu_intel
@@ -1070,6 +1077,19 @@ judge() {	# entry verdict log-of-the-harness full-log accelerator -smp
 		grep -aqE 'irq_claim_test: \[7\] [0-9]+:[0-9]+\.[0-7], which this task owns, accepted a message-signalled interrupt at slot (1[6-9]|2[0-9]|3[01]) ' "$f" &&
 		grep -aq 'irq_claim_test: \[8\] giving it back answered success' "$f" &&
 		grep -aqE "irq_claim_test: \[12\] told to ring its other causes on entry 0, [0-9]+:[0-9]+\.[0-7]'s MSI-X arrived as slot [0-9]+'s notification" "$f" ;;
+	# #679: a board without the 8254 (--no-pit).  The TSC's calibration
+	# finds channel 2 never moving and votes without it, and the
+	# self-tests that time a window by it say NOT ASKED in its words,
+	# where ten of them said WRONG of empty counts.  A NOT ASKED passes
+	# the harness and asks nothing, so the calibration's line is asked
+	# for, and two of the NOT ASKED: the tick's count, the first to wait,
+	# and the probe's device interrupt, which waits on no window of its
+	# own and asks the 8254's refusal itself.
+	nopit)	harness_ended "$h" &&
+		grep -aq 'the TSC against each ruler: 8254 no median' "$f" &&
+		grep -aq "NOT ASKED, the 8254's channel 2 did not count when the TSC's calibration read it back -- the tick's count over 200 ms" "$f" &&
+		grep -aq "NOT ASKED, the 8254's channel 2 did not count when the TSC's calibration read it back -- a device interrupt through the probe" "$f" &&
+		NOTE='the 8254 found missing, its windows not asked' ;;
 	# #598: an HPET that can send an FSB message (--hpet fsb) sends it, and
 	# while interrupts are remapped takes its pin instead, for the reason
 	# it gives: QEMU's tables name no HPET, and its message could not go

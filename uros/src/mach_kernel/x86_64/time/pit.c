@@ -9,6 +9,8 @@
 
 #include <cpu/regs.h>
 #include <time/pit.h>
+#include <time/rulers.h>
+#include <time/tsc.h>
 
 #define PIT_CHANNEL0	0x40
 #define PIT_CHANNEL2	0x42
@@ -47,9 +49,53 @@
  */
 #define PIT_MODE2_CH0	0x34
 
+/*
+ * #679: how long a wait on the 8254 may take before the 8254 is given up: the
+ * budget every calibration gives a ruler (time/tsc.c and cpu/lapic.c pass the
+ * same 2^34 to ruler_calibrate()), in TSC counts, which need no rate.  About
+ * six seconds at 3 GHz -- far past any count the channel can hold, 54.9 ms,
+ * and still an end.
+ */
+#define PIT_BUDGET	(1ULL << 34)
+
+/*
+ * #679: the reason a wait ran out, set by the first one that did and never
+ * cleared.  An 8254 whose output did not follow its count once is not waited
+ * on again, so a machine without one pays the budget once, not at every
+ * window of every self-test.
+ */
+static const char *pit_ran_out;
+
+const char *pit_refusal(void)
+{
+	const struct kernel_ruler *k = rulers_get(RULER_8254);
+
+	if (pit_ran_out)
+		return pit_ran_out;
+	/*
+	 * The calibration read channel 2 back against the TSC before any of
+	 * the self-tests that wait on it (time/tsc.c), so whether it counts,
+	 * and at the rate the other rulers count, is already known: a channel
+	 * that never moved through a span counted nothing (time/ruler.h), and
+	 * one the vote named disagreed.  One whose runs only failed to agree
+	 * on a median still counts, and its windows are windows.  Under QEMU's
+	 * pit=off the ports read all ones -- a counter that never moves, and
+	 * an output already high, so every wait would return at once and
+	 * every window be empty.
+	 */
+	if (!k->tsc.counted)
+		return "the 8254's channel 2 did not count when the TSC's"
+		       " calibration read it back";
+	if (k->dissents)
+		return "the 8254 disagreed with the other rulers at the TSC's"
+		       " calibration";
+	return 0;
+}
+
 int pit_delay_us(unsigned us)
 {
 	uint32_t count = ((uint64_t)PIT_HZ * us) / 1000000u;
+	uint64_t start;
 	uint8_t gate;
 
 	/*
@@ -57,6 +103,10 @@ int pit_delay_us(unsigned us)
 	 * both ends are refused rather than wrapped into a plausible answer.
 	 */
 	if (us == 0 || us > PIT_MAX_US || count == 0 || count > 0xFFFF)
+		return 0;
+
+	/* #679: an 8254 that does not count is not waited on (pit.h). */
+	if (pit_refusal() != 0)
 		return 0;
 
 	/*
@@ -78,21 +128,33 @@ int pit_delay_us(unsigned us)
 	 * store and not at some point during the setup.
 	 */
 	outb(PIT_GATE_PORT, gate | PIT_GATE_ENABLE);
+	start = rdtsc_ordered();
 
 	/*
 	 * Mode 0 holds the output low from the moment the count is loaded and
 	 * raises it at terminal count, so this waits for the rising edge.
 	 *
-	 * No bound on the loop, deliberately.  A bound would need a clock, and
-	 * a clock is what this exists to build; a bound in iterations would be
-	 * a number that means something different on every machine.  If the
-	 * 8254 does not count, the boot stops here with the last line on the
-	 * wire naming the calibration — which is a diagnosis, where a timeout
-	 * returning a wrong frequency would be a lie propagated into every
-	 * measurement afterwards.
+	 * 🔑 #679: BOUNDED, BECAUSE THE TWO REASONS FOR NO BOUND ARE GONE.  It
+	 * had none on purpose: a bound needs a clock, and this was what built
+	 * the clock -- and if the 8254 did not count, the boot stopped here
+	 * with the calibration's line last on the wire.  Since #508 neither
+	 * holds.  The calibrations read the 8254 back and bound every run by
+	 * the TSC (time/ruler.c), and what waits here now are self-tests, all
+	 * after the calibration and all before the screen exists: on a board
+	 * whose firmware gates the 8254, and with no serial port, that was a
+	 * black screen and no line.  Linux met it on Skylake and Apollo Lake,
+	 * c8c4076723da ("x86/timer: Skip PIT initialization on modern
+	 * chipsets").  So the TSC bounds this wait as it bounds the rulers,
+	 * and a wait that runs out says why, once, for every caller after it.
 	 */
-	while ((inb(PIT_GATE_PORT) & PIT_OUTPUT) == 0)
-		;
+	while ((inb(PIT_GATE_PORT) & PIT_OUTPUT) == 0) {
+		if (rdtsc_ordered() - start > PIT_BUDGET) {
+			outb(PIT_GATE_PORT, gate);
+			pit_ran_out = "the 8254's output never rose, 2^34 TSC"
+				      " counts after its count began";
+			return 0;
+		}
+	}
 
 	outb(PIT_GATE_PORT, gate);
 	return 1;
