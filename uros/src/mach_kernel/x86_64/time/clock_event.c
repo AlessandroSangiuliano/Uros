@@ -1653,14 +1653,36 @@ machine_callout_resolution(void)
  * ⚠️ On the HPET's broadcast, or with no TSC rate, nothing is armed: the
  * queue runs at its processor's tick, as on a machine with no timebase.
  */
+/*
+ * Whether the callout queues run at the tick, no processor arming its timer
+ * for its queue: a callout then runs at its processor's first tick at or past
+ * its deadline.  So with the HPET's broadcast, whose comparators no processor
+ * arms for itself; with no TSC rate to arm a deadline by; and on a timebase
+ * that counts ticks (timebase=tick), which reads a deadline between two ticks
+ * only at the second -- a timer armed between them came, found nothing due by
+ * the tick the timebase still read, and was armed again as far past it: 68
+ * interrupts for nothing in callout_test [2]'s eight sleeps of 1 ms at entry
+ * 79, each sleep ending at a tick all the same (#1025, decided 13/12).
+ */
+static int
+clock_event_queue_at_the_tick(void)
+{
+	return ops == 0 || ops->arm_until == 0 || tsc_hz() == 0 ||
+	       timebase_resolution_ns() >= tick_ns;
+}
+
 void
 machine_callout_new(int cpu, uint64_t latest, uint64_t earliest)
 {
 	uint64_t	t;
 
 	(void) earliest;
-	if (cpu < 0 || cpu >= NCPUS || ops == 0 || ops->arm_until == 0)
+	if (cpu < 0 || cpu >= NCPUS)
 		return;
+	if (clock_event_queue_at_the_tick()) {
+		callout_due_tsc[cpu] = 0;	/* nor a message to arm one */
+		return;
+	}
 	t = callout_ns_to_tsc(latest);
 	if (t == 0)
 		return;
