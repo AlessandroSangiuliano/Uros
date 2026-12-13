@@ -1142,8 +1142,9 @@ must_report 'startup: [0-9]* processors in the scheduler' 'clock_walk: \(URMACH_
 must_report 'startup: [0-9]* processors in the scheduler' 'tick_hold: \(the master held with interrupts off\|NOT ASKED\)' \
 	'The kernel put its processors in the scheduler and never said whether its kept time held through a tick held back: tick_hold did not run, or a hold did not end (#318, #717).' \
 	tick_hold
-# #1025: and callout_test, a callout on another processor's queue and a wait
-# timer's wakeup in the clock's interrupt, ends in its count of arms.
+# #1025: and callout_test, a callout on another processor's queue, a wait
+# timer's wakeup in the clock's interrupt and the queues at the tick, ends in
+# its count of arms.
 must_report 'callout_test: starting' 'callout_test: [0-9]* of [0-9]* arms passed' \
 	'callout_test started and never said its count of arms: the callout of a round did not run, or a sleep did not end (#1025).' \
 	callout_test

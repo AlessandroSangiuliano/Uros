@@ -681,8 +681,9 @@ machine_processors_ready(void)
 
 		/*
 		 * #1025: a callout put on another processor's queue runs there
-		 * at its deadline, and a wait timer's wakeup runs in the clock's
-		 * interrupt.
+		 * at its deadline, a wait timer's wakeup runs in the clock's
+		 * interrupt, and where the queues run at the tick no timer is
+		 * armed for them.
 		 */
 		callout_test();
 #endif	/* UROS_DEVELOPMENT */

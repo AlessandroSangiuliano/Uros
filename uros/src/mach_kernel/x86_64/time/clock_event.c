@@ -728,6 +728,12 @@ clock_event_tick_ns(void)
 	return tick_ns;
 }
 
+uint64_t
+clock_event_callout_interrupts(unsigned cpu)
+{
+	return cpu < NCPUS ? callout_interrupts[cpu] : 0;
+}
+
 /* ------------------------------------------------------- burn-in ------- */
 
 /*

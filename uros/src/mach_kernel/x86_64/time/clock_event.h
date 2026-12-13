@@ -176,6 +176,12 @@ void	clock_event_drain_reports(void);
 uint64_t	clock_event_tick_ns(void);
 
 /*
+ * #1025: the interrupts `cpu''s timer gave for its callout queue alone, armed
+ * for the queue's next event and not for the tick: what callout_test counts.
+ */
+uint64_t	clock_event_callout_interrupts(unsigned cpu);
+
+/*
  * The tick handler itself: hertz_tick(), the EOI, and the re-arm.
  *
  * ⚠️ Reads cs and rip from the frame, so it must NOT be reachable through an
