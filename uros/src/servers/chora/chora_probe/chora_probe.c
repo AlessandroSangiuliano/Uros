@@ -54,7 +54,7 @@
 #define E1000_ICR_OTHER		0x01000000u	/* 82574L: the "other" causes */
 #define E1000_IVAR_OTHER_ENTRY0	(0x8u << 16)	/* "other": entry 0, valid */
 
-#define PROBE_WAIT_MS		1000		/* a second, by the clock */
+#define PROBE_WAIT_MS		2000		/* two seconds, by the clock */
 
 /*
  * #1009: whether the wait has had its chances, ms / 10 waits of 10 ms and ms
@@ -62,8 +62,11 @@
  * waits for is the interrupt thread's to do, and a loaded processor stretches
  * the waits: the clock alone gives up on a thread that has not run, as
  * uart.so's transmit ring did (#1009, 28/11).  The waits were all of it, 100
- * of 10 ms, and since 963ca2cc each lasts 20: "in a second" was two.  A clock
- * refused counts the waits, as before.
+ * of 10 ms, and from 963ca2cc each lasted 20: "in a second" was two, and
+ * missed in no merge test; by the clock alone a second missed once in 16 boots
+ * of run 46161286541.  Since #1025 a wait of 10 ms lasts 10, so the two
+ * seconds are asked: 200 waits and 2 s of the clock.  A clock refused counts
+ * the waits, as before.
  */
 static int
 probe_over(const struct timespec *t0, int *clocked, int waits, int ms,
