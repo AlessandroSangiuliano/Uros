@@ -117,6 +117,17 @@ int		clock_event_arm_tick(void);
 
 void		clock_event_stop(void);
 
+/*
+ * #1024: `n' arms of this processor's timer timed into `cycles', in TSC
+ * counts, and the deadline armed before them armed again.  How many it timed,
+ * and on which processor in *on_cpu: 0 on the HPET's broadcast or with no TSC
+ * rate.
+ */
+unsigned	clock_event_arm_cost(uint64_t *cycles, unsigned n, unsigned *on_cpu);
+
+/* #1024: the vector every processor's tick arrives on. */
+unsigned	clock_event_vector(void);
+
 /* Which backend won, for the boot log and for DDB.  Never NULL. */
 const char	*clock_event_name(void);
 

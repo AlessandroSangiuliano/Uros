@@ -31,4 +31,12 @@ extern void	quiet_census_pass(int mycpu);
 extern int	quiet_census_walk(int *had, unsigned int *unreadable,
 				  const mutex_t *watch, unsigned int *watched);
 
+/*
+ * #1024: a wait the kernel makes on purpose, every processor idle, is not a
+ * stopped machine: between hold and release the census counts no pass, and
+ * after it counts from zero.
+ */
+extern void	quiet_census_hold(void);
+extern void	quiet_census_release(void);
+
 #endif	/* _KERN_QUIET_CENSUS_H_ */

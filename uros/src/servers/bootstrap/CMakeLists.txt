@@ -702,8 +702,18 @@ if(NOT UROS_TARGET_ARCH STREQUAL "i386")
     set(_FORKCAP_CMF
       "${CMAKE_BINARY_DIR}/export/${EXPORT_PLATFORM}/${UROS_TARGET_ARCH}/user/manifests/fork_cap_test.cmf")
     set(_MUSL_LINE  "hello_world hello_world\nmusl_test musl_test\nfork_cap_test fork_cap_test\n")
+    # #1024: time_test's own list, which GRUB entry 78 reads -- what a program
+    # of musl needs before it, as the bundle without a disk has it (cap_server,
+    # exec_server and proc_server), and time_test alone after them: nothing
+    # else runs while it waits, so its numbers are the waits' own, and no
+    # driver takes a device, so that the same list boots a machine's metal.
+    set(_TIME_CONF ${CMAKE_CURRENT_BINARY_DIR}/time.conf)
+    file(GENERATE OUTPUT ${_TIME_CONF}
+         CONTENT "name_server name_server\ncap_server cap_server\nexec_server exec_server\n-H proc_server proc_server\ntime_test time_test\n")
     set(_MUSL_FILES "hello_world:${_SBIN}/hello_world"
                     "musl_test:${_SBIN}/musl_test"
+                    "time_test:${_SBIN}/time_test"
+                    "time.conf:${_TIME_CONF}"
                     "fork_cap_test:${_SBIN}/fork_cap_test"
                     "fork_cap_test.cmf:${_FORKCAP_CMF}"
                     "ush:${_SBIN}/ush")
@@ -712,7 +722,7 @@ if(NOT UROS_TARGET_ARCH STREQUAL "i386")
     # elf32_probe and hello_pie (#963) and the umbrella go on the disk and not
     # in the bundle, and they are here because make-disk-x86_64.sh refuses a
     # disk without them and run-x86_64.sh builds the bundle, not ALL.
-    set(_MUSL_DEP   hello_world_bin musl_test_bin ush_bin
+    set(_MUSL_DEP   hello_world_bin musl_test_bin time_test_bin ${_TIME_CONF} ush_bin
                     fork_cap_test_bin ${_FORKCAP_CMF}
                     hello_exec_bin hello_dyn_world musl_umbrella
                     mach_error_test_bin mach_error_dyn
