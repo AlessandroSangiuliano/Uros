@@ -1145,7 +1145,7 @@ must_report 'startup: [0-9]* processors in the scheduler' 'tick_hold: \(the mast
 # #1025: and callout_test, a callout on another processor's queue and a wait
 # timer's wakeup in the clock's interrupt, ends in its count of arms.
 must_report 'callout_test: starting' 'callout_test: [0-9]* of [0-9]* arms passed' \
-	'callout_test started and never said its count of arms: a round's callout did not run, or a sleep did not end (#1025).' \
+	'callout_test started and never said its count of arms: the callout of a round did not run, or a sleep did not end (#1025).' \
 	callout_test
 fi
 if [ "$FLAVOR" != release ]; then
