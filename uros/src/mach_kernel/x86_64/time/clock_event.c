@@ -1477,7 +1477,7 @@ clock_event_tick(struct trap_frame *frame)
 	 */
 	if (cpu < NCPUS)
 		in_clock_handler[cpu] = 1;
-	callout_process(timebase_mono_ns());
+	callout_process(machine_callout_now());
 	if (cpu < NCPUS)
 		in_clock_handler[cpu] = 0;
 
@@ -1542,7 +1542,7 @@ callout_ns_to_tsc(uint64_t when)
 	if (rate == 0)
 		return 0;
 	now_tsc = rdtsc();
-	now_ns = timebase_mono_ns();
+	now_ns = machine_callout_now();
 	if (when <= now_ns)
 		return now_tsc;
 	d = when - now_ns;
@@ -1588,7 +1588,7 @@ clock_event_callout_interrupt(unsigned cpu)
 	callout_interrupts[cpu]++;
 	disable_preemption();
 	in_clock_handler[cpu] = 1;
-	callout_process(timebase_mono_ns());
+	callout_process(machine_callout_now());
 	in_clock_handler[cpu] = 0;
 	if (!trap_in_replay())
 		lapic_eoi();
@@ -1627,7 +1627,10 @@ clock_event_callout_message(struct trap_frame *frame)
 
 /*
  * #1025: the callout queues' clock (<kern/callout.h>) -- the timebase's time
- * since its start and one count of its source (#318).
+ * since its start and one count of its source (#318).  Read here and only
+ * here: callout_when() and urmach_wait_until() take a wait's deadline from
+ * it, the clock's interrupts run the queue by it, and callout_ns_to_tsc()
+ * arms a deadline from it.
  */
 uint64_t
 machine_callout_now(void)
