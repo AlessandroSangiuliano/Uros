@@ -5,11 +5,11 @@ Run: --entry 62 300 -smp 1
 Premise: none -- its hold is on the path every time the test drives it, and nothing a boot does can skip it: the test's own lines, which the harness asks for, say the path was driven
 
 diff --git a/uros/src/mach_kernel/x86_64/time/clock_event.c b/uros/src/mach_kernel/x86_64/time/clock_event.c
-index 4769eff01..52e289f70 100644
+index 1e460fedf..226e797d1 100644
 --- a/uros/src/mach_kernel/x86_64/time/clock_event.c
 +++ b/uros/src/mach_kernel/x86_64/time/clock_event.c
 @@ -1480,6 +1480,11 @@ clock_event_tick(struct trap_frame *frame)
- 	callout_process(timebase_mono_ns());
+ 	callout_process(machine_callout_now());
  	if (cpu < NCPUS)
  		in_clock_handler[cpu] = 0;
 +	if (cpu == (unsigned) master_cpu) {

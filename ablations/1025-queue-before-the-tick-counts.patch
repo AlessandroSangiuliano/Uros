@@ -6,7 +6,7 @@ Run: --entry 79 300 -smp 4
 Expect: callout_test: \[5\] .* -- WRONG \(#1025\)
 
 diff --git a/uros/src/mach_kernel/x86_64/time/clock_event.c b/uros/src/mach_kernel/x86_64/time/clock_event.c
-index 4769eff01..3fba58809 100644
+index 1e460fedf..93ee5ec7e 100644
 --- a/uros/src/mach_kernel/x86_64/time/clock_event.c
 +++ b/uros/src/mach_kernel/x86_64/time/clock_event.c
 @@ -1443,6 +1443,12 @@ clock_event_tick(struct trap_frame *frame)
@@ -15,7 +15,7 @@ index 4769eff01..3fba58809 100644
  
 +	if (cpu < NCPUS)
 +		in_clock_handler[cpu] = 1;
-+	callout_process(timebase_mono_ns());	/* 1025-queue-before-the-tick-counts */
++	callout_process(machine_callout_now());	/* 1025-queue-before-the-tick-counts */
 +	if (cpu < NCPUS)
 +		in_clock_handler[cpu] = 0;
 +
@@ -38,7 +38,7 @@ index 4769eff01..3fba58809 100644
 -	 */
 -	if (cpu < NCPUS)
 -		in_clock_handler[cpu] = 1;
--	callout_process(timebase_mono_ns());
+-	callout_process(machine_callout_now());
 -	if (cpu < NCPUS)
 -		in_clock_handler[cpu] = 0;
 -
