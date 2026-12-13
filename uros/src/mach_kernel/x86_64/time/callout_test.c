@@ -2,7 +2,7 @@
  * Copyright (c) 2026 Alessandro Sangiuliano (Slex) <alex22_7@hotmail.com>
  * SPDX-License-Identifier: MIT
  *
- * callout_test: five of the callout queues' promises (#1025).
+ * callout_test: six of the callout queues' promises (#1025, #722).
  *
  * [1] A callout put on another processor's queue runs there at its deadline.
  *     This thread, bound to one processor, puts a callout 2 ms ahead on the
@@ -47,6 +47,17 @@
  *     tick more.  [4] and [5] NOT ASKED where the timebase counts finer
  *     than the tick, or with no TSC rate to time the sleeps by.
  *
+ * [6] The deadline's extremes (#722).  timeout_ticks was 32 bits, wrapped
+ *     after 497 days at 100 Hz and fired a timeout across the wrap early; a
+ *     deadline is nanoseconds in 64 bits since #1025, and UINT64_MAX is
+ *     never.  A callout put at UINT64_MAX must stay on its queue; one put at
+ *     a deadline long past must run at once; and one asked for from now for
+ *     so long that now and it overflow 64 bits must be put at never by
+ *     callout_when()'s clamp, and stay -- without the clamp it wraps to a
+ *     deadline already past and runs at once.  So must a thread that asks
+ *     urmach_wait_until() for as long, through its own clamp: still waiting
+ *     after CT_X_MS, and KERN_ABORTED when woken.  Asked on every timebase.
+ *
  * Every development boot, after tick_hold, from machine_processors_ready().
  */
 #include <stdint.h>
@@ -55,6 +66,7 @@
 #include <kern/misc_protos.h>		/* printf */
 #include <kern/processor.h>
 #include <kern/sched_prim.h>
+#include <mach/clock_types.h>		/* TIME_RELATIVE: [6] */
 #include <kern/thread.h>
 #include <kern/time_out.h>		/* timeout_ticks */
 #include <mach/machine.h>		/* machine_slot[] */
@@ -73,6 +85,8 @@
 #define	CT_SLEEPS	8
 #define	CT_PHASED	16		/* [4], [5]: sleeps begun at spread phases */
 #define	CT_PHASED_NS	10000000ULL	/* each one's 10 ms */
+#define	CT_X_MS		50		/* [6]: how long never is looked at */
+#define	CT_X_FAR	(UINT64_MAX - 1000)	/* [6]: from now, past 64 bits */
 #define	CT_NS_PER_SEC	1000000000ULL
 
 static struct callout		ct_co;
@@ -80,6 +94,12 @@ static volatile int		ct_fired;
 static volatile int		ct_ran_on;
 static volatile uint64_t	ct_at;
 static int			ct_sleep_event;
+static struct callout		ct_x[3];	/* [6]: never, long past, far */
+static volatile int		ct_x_ran[3];
+static volatile uint64_t	ct_x_at[3];
+static thread_t volatile	ct_xw_self;	/* [6]: urmach_wait_until()'s */
+static volatile int		ct_xw_done;
+static volatile kern_return_t	ct_xw_kr;
 
 static void
 ct_fire(void *arg)
@@ -316,10 +336,109 @@ ct_phased(int *ok4, int *ok5)
 	return (1);
 }
 
+static void
+ct_x_fire(void *arg)
+{
+	int	i = (int) (uintptr_t) arg;
+
+	ct_x_at[i] = timebase_mono_ns();
+	ct_x_ran[i] = 1;
+}
+
+/* [6]'s thread: asks urmach_wait_until() for CT_X_FAR from now. */
+static void
+ct_x_waiter(void)
+{
+	ct_xw_self = current_thread();
+	ct_xw_kr = urmach_wait_until(CT_X_FAR, 0, TIME_RELATIVE);
+	ct_xw_done = 1;
+	thread_terminate_self();
+}
+
+/* [6], always asked: *ok whether it passed. */
+static void
+ct_extremes(int *ok)
+{
+	uint64_t	put, past_us = 0;
+	int		never_ran, far_ran, never_kept, far_kept, waited;
+	int		stop_never, stop_far, woke, ok_q, ok_w;
+	unsigned	i;
+	natural_t	t0;
+
+	for (i = 0; i < 3; i++) {
+		callout_init(&ct_x[i]);
+		ct_x_ran[i] = 0;
+	}
+	ct_xw_self = THREAD_NULL;
+	ct_xw_done = 0;
+	ct_xw_kr = KERN_FAILURE;
+	if (kernel_thread(kernel_task, ct_x_waiter, (char *) 0) == THREAD_NULL) {
+		printf("callout_test: [6] the deadline's extremes: a thread could "
+		       "not be made -- WRONG (#722)\n");
+		*ok = 0;
+		return;
+	}
+	put = timebase_mono_ns();
+	(void) callout_reset_on(&ct_x[0], UINT64_MAX, 0, ct_x_fire,
+				(void *) 0, -1, C_ABSOLUTE | C_DIRECT_EXEC);
+	(void) callout_reset_on(&ct_x[1], 1, 0, ct_x_fire, (void *) 1, -1,
+				C_ABSOLUTE | C_DIRECT_EXEC);
+	(void) callout_reset_on(&ct_x[2], CT_X_FAR, 0, ct_x_fire,
+				(void *) 2, -1, C_DIRECT_EXEC);
+
+	/* CT_X_MS asleep: long past is due at once, never and far not. */
+	assert_wait((event_t) &ct_sleep_event, FALSE);
+	thread_set_timeout_ns((uint64_t) CT_X_MS * 1000000);
+	thread_block((void (*)(void)) 0);
+
+	never_ran = ct_x_ran[0];
+	far_ran = ct_x_ran[2];
+	if (ct_x_ran[1] && ct_x_at[1] >= put)
+		past_us = (ct_x_at[1] - put) / 1000;
+	never_kept = callout_pending(&ct_x[0]) != 0;
+	far_kept = callout_pending(&ct_x[2]) != 0;
+	stop_never = callout_stop(&ct_x[0]);
+	stop_far = callout_stop(&ct_x[2]);
+	waited = !ct_xw_done && ct_xw_self != THREAD_NULL;
+
+	/* The thread woken as an abort would: KERN_ABORTED, not a timeout. */
+	woke = 0;
+	if (ct_xw_self != THREAD_NULL) {
+		t0 = timeout_ticks;
+		while (!ct_xw_done && timeout_ticks - t0 < CT_WAIT_TICKS) {
+			thread_wakeup((event_t) &ct_xw_self->timer);
+			assert_wait((event_t) &ct_sleep_event, FALSE);
+			thread_set_timeout_ns(1000000);
+			thread_block((void (*)(void)) 0);
+		}
+		woke = ct_xw_done && ct_xw_kr == KERN_ABORTED;
+	}
+
+	ok_q = !never_ran && never_kept && stop_never == 1 && ct_x_ran[1] &&
+	       !far_ran && far_kept && stop_far == 1;
+	ok_w = waited && woke;
+	*ok = ok_q && ok_w;
+	/* Two lines, each under a kernel line's 256 bytes (#802). */
+	printf("callout_test: [6] the deadline's extremes: a callout at "
+	       "UINT64_MAX %s, one at a deadline long past %s%llu us after it "
+	       "was put, one asked from now for UINT64_MAX - 1000 ns %s%s "
+	       "(#722)\n",
+	       never_ran ? "ran" : never_kept && stop_never == 1 ?
+	       "stayed on its queue" : "left its queue unrun",
+	       ct_x_ran[1] ? "ran " : "never ran, ", (unsigned long long) past_us,
+	       far_ran ? "ran" : far_kept && stop_far == 1 ?
+	       "stayed on its queue" : "left its queue unrun",
+	       ok_q ? "" : " -- WRONG");
+	printf("callout_test: [6] and a thread that asked urmach_wait_until() "
+	       "as long %s after %d ms, answering 0x%x when woken%s (#722)\n",
+	       waited ? "was waiting" : "had returned", CT_X_MS,
+	       (unsigned) ct_xw_kr, ok_w ? "" : " -- WRONG");
+}
+
 void
 callout_test(void)
 {
-	int	asked = 0, passed = 0, ok, ok3, ok4, ok5;
+	int	asked = 0, passed = 0, ok, ok3, ok4, ok5, ok6;
 
 	printf("callout_test: starting: a callout on another processor's "
 	       "queue, a wait timer's wakeup in the clock's interrupt, and the "
@@ -343,6 +462,10 @@ callout_test(void)
 		asked += 2;
 		passed += ok4 + ok5;
 	}
+	ok6 = 0;
+	ct_extremes(&ok6);
+	asked++;
+	passed += ok6;
 	printf("callout_test: %d of %d arms passed%s\n", passed, asked,
 	       passed == asked ? "" : " -- WRONG");
 }
