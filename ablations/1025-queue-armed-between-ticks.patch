@@ -1,0 +1,21 @@
+Kind: ablation
+Issue: #1025
+Takes out: the queues at the tick on a timebase that counts ticks -- clock_event_queue_at_the_tick() leaves that timebase out, so each processor arms its timer between two ticks for its queue's next event, which comes, finds nothing due by the tick the timebase still reads, and is armed again as far past it; callout_test [3] must count interrupts of a queue's own in [2]'s sleeps at entry 79 (timebase=tick)
+Accel: tcg,kvm
+Run: --entry 79 300 -smp 4
+Expect: callout_test: \[3\] .* -- WRONG \(#1025\)
+
+diff --git a/uros/src/mach_kernel/x86_64/time/clock_event.c b/uros/src/mach_kernel/x86_64/time/clock_event.c
+index 4769eff01..82f5adf95 100644
+--- a/uros/src/mach_kernel/x86_64/time/clock_event.c
++++ b/uros/src/mach_kernel/x86_64/time/clock_event.c
+@@ -1667,8 +1667,7 @@ machine_callout_resolution(void)
+ static int
+ clock_event_queue_at_the_tick(void)
+ {
+-	return ops == 0 || ops->arm_until == 0 || tsc_hz() == 0 ||
+-	       timebase_resolution_ns() >= tick_ns;
++	return ops == 0 || ops->arm_until == 0 || tsc_hz() == 0;	/* 1025-queue-armed-between-ticks */
+ }
+ 
+ void
