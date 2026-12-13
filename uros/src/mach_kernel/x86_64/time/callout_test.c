@@ -80,9 +80,8 @@ ct_remote(int *ok)
 	int		self, b;
 	natural_t	t0;
 
-	thread_bind(current_thread(), cpu_to_processor(cpu_number()));
-	thread_block((void (*)(void)) 0);
-	self = cpu_number();
+	/* Bound where it is, its number read once it cannot move (#646). */
+	self = thread_bind_here();
 	b = ct_other(self, self);
 	if (b < 0) {
 		thread_bind(current_thread(), PROCESSOR_NULL);
