@@ -6,13 +6,14 @@
  *
  * musl's nanosleep()/usleep() reach the kernel through SYS_nanosleep
  * (i386 __NR 162) — for CLOCK_REALTIME with no flags, clock_nanosleep()
- * funnels there with a 32-bit {tv_sec, tv_nsec} timespec.  Uros has no
- * Linux-style interval timer to service it, so we borrow Mach's timed
- * receive: a mach_msg on a freshly made, sender-less port with
- * MACH_RCV_TIMEOUT blocks for exactly the requested milliseconds and
- * comes back MACH_RCV_TIMED_OUT, because no message can ever arrive.
+ * funnels there with a 32-bit {tv_sec, tv_nsec} timespec.
  *
- * This is a real descheduling wait, unlike
+ * #1025: the kernel's urmach_wait_until(), from now, the nanoseconds asked
+ * and no precision.  It borrowed Mach's timed receive before -- a mach_msg on
+ * a freshly made, sender-less port with MACH_RCV_TIMEOUT, in milliseconds
+ * rounded up, and a port made and destroyed for every sleep.
+ *
+ * A real descheduling wait either way, unlike
  * thread_switch(SWITCH_OPTION_WAIT): that one only calls thread_block
  * when the run queue is non-empty, so a lone tool on an otherwise idle
  * SMP box (exactly cpustat's case) would get an immediate no-op instead
@@ -27,6 +28,7 @@
 
 #include <mach.h>
 #include <mach/mach_traps.h>
+#include <mach/mach_syscalls.h>		/* urmach_wait_until (#1025) */
 #include <mach/mach_port.h>
 #include <mach/message.h>
 #include <mach_init.h>
@@ -42,50 +44,32 @@
 struct uros_ktimespec { long tv_sec; long tv_nsec; };
 
 /*
- * SYS_nanosleep handler body.  Returns 0 having slept the whole
- * interval (Uros never interrupts the wait, so *rem is always zero),
+ * SYS_nanosleep handler body.  Returns 0 having slept the whole interval,
  * or a negative errno.
+ *
+ * #1025: no precision, as POSIX gives a program no way to declare one, and
+ * as FreeBSD's nanosleep() has asked for none since 626ea75ed2e9; the kernel
+ * adds the count of its clock's source, so the sleep never ends before the
+ * time asked.  A wait that is aborted comes back early, KERN_ABORTED, and is
+ * answered as the receive's interruption was, which nothing looked at: slept,
+ * *rem zero.  POSIX's answer to it is EINTR with the time left, for the day a
+ * signal is delivered into a thread asleep here.
  */
 long
 __uros_nanosleep(const void *req_p, void *rem_p)
 {
     const struct uros_ktimespec *req = req_p;
-    unsigned long long ms;
-    mach_port_t port = MACH_PORT_NULL;
-    mach_msg_header_t hdr;
-    kern_return_t kr;
+    unsigned long long ns;
 
     if (req == NULL)
         return -EFAULT;
     if (req->tv_sec < 0 || req->tv_nsec < 0 || req->tv_nsec >= 1000000000L)
         return -EINVAL;
 
-    /*
-     * Whole milliseconds (mach_msg_timeout_t granularity), rounding a
-     * sub-millisecond remainder up so a tiny request still yields the
-     * CPU rather than busy-returning.
-     */
-    ms = (unsigned long long)req->tv_sec * 1000ULL
-       + ((unsigned long long)req->tv_nsec + 999999ULL) / 1000000ULL;
-    if (ms == 0)
-        return 0;
-    if (ms > 0x7fffffffULL)
-        ms = 0x7fffffffULL;
-
-    kr = mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE, &port);
-    if (kr != KERN_SUCCESS)
-        return -EAGAIN;
-
-    /*
-     * No sender exists, so this can only return MACH_RCV_TIMED_OUT after
-     * `ms` milliseconds — the sleep.  A per-call port keeps the handler
-     * stateless and safe under concurrent sleepers.
-     */
-    (void)mach_msg(&hdr, MACH_RCV_MSG | MACH_RCV_TIMEOUT,
-                   0, sizeof(hdr), port,
-                   (mach_msg_timeout_t)ms, MACH_PORT_NULL);
-
-    (void)mach_port_destroy(mach_task_self(), port);
+    ns = (unsigned long long)req->tv_sec * 1000000000ULL
+       + (unsigned long long)req->tv_nsec;
+    if (ns != 0)
+        (void)urmach_wait_until(ns, 0, TIME_RELATIVE);
 
     if (rem_p != NULL) {
         struct uros_ktimespec *rem = rem_p;
