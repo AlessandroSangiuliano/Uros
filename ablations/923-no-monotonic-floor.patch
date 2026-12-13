@@ -6,36 +6,26 @@ Run: --entry 14 600 -smp 4
 Expect: musl_test: \[25\] WRONG -- .* [1-9][0-9]* of 100000 readings by [0-9]+ threads went back
 Note: 4 of 4 caught and 4 of 4 passed at 961a96ce on omen: 42688 and 21796 of the 100000 readings went back under TCG, 38729 and 64326 under KVM, by 9.97 ms at most.  The first [25] read with one thread, which a wake puts back on the processor it last ran on when that one is idle (HW_FOOTPRINT), and caught 0 of 4 at f2e0521f, 0 of 100000 back in each boot
 Note: made again on 12/12 for #318's timebase: the floor is clocks_read()'s now, which both clocks are read through, and it is taken out whole, the largest reading published and the clamp to it, as the first version took out mono_gettime()'s
+Note: made again on 13/12 for #1025: the floor is mono_floor()'s, which the callout queues' clock reads as well (urmach_monotonic_ns()); it is taken out of clocks_read() whole, the largest reading published and the clamp to it, and the queues keep theirs
 
 diff --git a/uros/src/mach_kernel/x86_64/time/clock_dev.c b/uros/src/mach_kernel/x86_64/time/clock_dev.c
-index 5392aaf2f..9eb651257 100644
+index 97699e707..db1f4a70e 100644
 --- a/uros/src/mach_kernel/x86_64/time/clock_dev.c
 +++ b/uros/src/mach_kernel/x86_64/time/clock_dev.c
-@@ -124,25 +124,13 @@ wall_init(void)
-  * that.  The time of day moves with it by the same amount, from the same pair,
-  * so that it never steps back either but where it is set.
-  */
--static volatile uint64_t	mono_given;	/* the largest reading given out */
--
+@@ -147,12 +147,12 @@ mono_floor(uint64_t m)
  static void
  clocks_read(uint64_t *mono, uint64_t *real)
  {
--	uint64_t	m, r, given, seen;
+-	uint64_t	m, r, f;
 +	uint64_t	m, r;
  
  	timebase_both_ns(&m, &r);
--	given = mono_given;
--	while (m > given) {
--		seen = atomic_cmpxchg64(&mono_given, given, m);
--		if (seen == given)
--			break;
--		given = seen;
--	}
--	if (m < given) {
--		r += given - m;
--		m = given;
--	}
+-	f = mono_floor(m);
+-	*mono = f;
+-	*real = r + (f - m);
 +	/* 923-no-monotonic-floor: each processor answers its own reading */
- 	*mono = m;
- 	*real = r;
++	*mono = m;
++	*real = r;
  }
+ 
+ /*
