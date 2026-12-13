@@ -182,6 +182,13 @@ uint64_t	clock_event_tick_ns(void);
 uint64_t	clock_event_callout_interrupts(unsigned cpu);
 
 /*
+ * #1025: the TSC count `cpu''s timer is armed for, its tick's deadline or its
+ * queue's next event, 0 where it is armed for neither: what callout_test [1]
+ * waits on before it puts a callout on that processor's queue.
+ */
+uint64_t	clock_event_armed_tsc(unsigned cpu);
+
+/*
  * The tick handler itself: hertz_tick(), the EOI, and the re-arm.
  *
  * ⚠️ Reads cs and rip from the frame, so it must NOT be reachable through an

@@ -739,6 +739,16 @@ clock_event_callout_interrupts(unsigned cpu)
 	return cpu < NCPUS ? callout_interrupts[cpu] : 0;
 }
 
+/*
+ * Read from another processor, as `cpu' last wrote it: a 64-bit load, which
+ * x86-64 does in one, and volatile, so that a caller's loop reads it again.
+ */
+uint64_t
+clock_event_armed_tsc(unsigned cpu)
+{
+	return cpu < NCPUS ? *(volatile uint64_t *) &armed_tsc[cpu] : 0;
+}
+
 /* ------------------------------------------------------- burn-in ------- */
 
 /*
