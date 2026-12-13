@@ -123,6 +123,7 @@
 #include <kern/thread.h>
 #include <kern/sched_prim.h>
 #include <kern/ipc_sched.h>
+#include <kern/time_out.h>		/* hz: tick_pause() */
 #include <kern/xpr.h>
 #include <kern/uslock_census.h>	/* #486: who holds a lock when the IPI lands */
 
@@ -1704,6 +1705,21 @@ mutex_pause(void)
 {
 	thread_will_wait_with_timeout (current_thread(), 1);
 	ETAP_SET_REASON(current_thread(), BLOCKED_ON_MUTEX_LOCK);
+	thread_block (0);
+}
+
+/*
+ * tick_pause: a pause of a tick (#1025).  mutex_pause()'s millisecond lasted a
+ * tick while the kernel counted its timeouts in ticks, and its self-tests that
+ * ask once a tick, for so many ticks -- "for up to ten seconds", 10 * hz of
+ * them -- counted on that.  Since #1025 a timeout is a time in nanoseconds,
+ * mutex_pause() sleeps the millisecond it says, and those loops ended ten
+ * times sooner than they say: they pause with this.
+ */
+void
+tick_pause(void)
+{
+	thread_will_wait_with_timeout (current_thread(), 1000 / hz);
 	thread_block (0);
 }
 

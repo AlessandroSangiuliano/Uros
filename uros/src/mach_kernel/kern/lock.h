@@ -717,6 +717,7 @@ extern boolean_t  _mutex_try		(mutex_t*);
 extern void	mutex_lock_wait		(mutex_t*);
 extern void	mutex_unlock_wakeup	(mutex_t*);
 extern void	mutex_pause		(void);
+extern void	tick_pause		(void);	/* #1025: a tick, as mutex_pause() was */
 extern void	interlock_unlock	(hw_lock_t);
 
 /*

@@ -37,7 +37,7 @@
 #include <device/console_cdev.h>
 #include <device/io_req.h>
 #include <kern/klog.h>
-#include <kern/lock.h>			/* mutex_pause() */
+#include <kern/lock.h>			/* tick_pause() */
 #include <kern/misc_protos.h>
 #include <kern/task.h>
 #include <kern/thread.h>
@@ -157,14 +157,15 @@ console_marks_test(void)
 		 * Asked, not waited for.  A wait declared here would be one
 		 * kernel_thread() takes a mutex inside, which this kernel
 		 * panics on (#624, #687) -- the first boot of this probe did.
-		 * mutex_pause() sleeps a tick, so on one processor the other
-		 * thread runs meanwhile.
+		 * tick_pause() sleeps a tick, so on one processor the other
+		 * thread runs meanwhile (#1025: mutex_pause() did, until its
+		 * millisecond became one).
 		 */
 		made = kernel_thread(kernel_task, console_marks_other,
 				     (char *) 0) != THREAD_NULL;
 		for (t = 0; made && !console_marks_written &&
 		     t < CONSOLE_MARKS_WAIT_S * hz; t++)
-			mutex_pause();
+			tick_pause();
 
 		console_marks_put(round == 1, end);
 		if (!console_marks_written) {

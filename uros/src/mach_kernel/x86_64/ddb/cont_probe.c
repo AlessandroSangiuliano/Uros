@@ -34,7 +34,7 @@
  * exercise the other path and prove the opposite of what it claims.
  */
 
-#include <kern/lock.h>		/* #771: mutex_pause() */
+#include <kern/lock.h>		/* #771, #1025: tick_pause() */
 #include <kern/misc_protos.h>
 #include <kern/processor.h>
 #include <kern/sched_prim.h>
@@ -237,7 +237,7 @@ cont_return_start(void)
 		thread_unlock(th);
 		splx(s);
 		if (!parked)
-			mutex_pause();
+			tick_pause();	/* asked once a tick (#1025) */
 	}
 	if (!parked) {
 		printf("cont_return: WRONG — the thread never parked in ten "

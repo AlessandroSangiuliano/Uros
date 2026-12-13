@@ -39,7 +39,7 @@
  * termination would only add to what a failure could mean.
  */
 
-#include <kern/lock.h>			/* mutex_pause() */
+#include <kern/lock.h>			/* mutex_pause(), tick_pause() (#1025) */
 #include <kern/misc_protos.h>
 #include <kern/sched.h>			/* sched_tick */
 #include <kern/sched_prim.h>
@@ -160,7 +160,7 @@ sd_start(task_t task, struct sd_waiter *w)
 		splx(s);
 		if (parked)
 			return 1;
-		mutex_pause();
+		tick_pause();
 	}
 	return 0;
 }
@@ -175,7 +175,7 @@ sd_scan(struct sd_waiter *w)
 	int	old;
 
 	for (int i = 0; sched_tick <= w->th->sleep_stamp && i < 5 * hz; i++)
-		mutex_pause();
+		tick_pause();
 	old = maxslp;
 	maxslp = 0;
 	swapout_scan();
@@ -209,7 +209,7 @@ sd_verdict(int arm, struct sd_waiter *w, const char *met, unsigned int ins,
 	unsigned int	swapins;
 
 	for (int i = 0; woken >= 0 && w->woken == woken && i < 10 * hz; i++)
-		mutex_pause();
+		tick_pause();
 
 	swap = sd_swap_state(w, &state);
 	swapins = thread_swapins - ins;
@@ -292,7 +292,7 @@ sd_going_out_asker(void)
 		}
 		if ((swap & TH_SW_STATE) == TH_SW_OUT)
 			break;
-		mutex_pause();
+		tick_pause();
 	}
 	sd_done = 1;
 	sd_park();
@@ -324,7 +324,7 @@ sd_going_out_arm(task_t task)
 	sd_go = 1;
 	sd_scan(w);
 	for (int i = 0; !sd_done && i < 10 * hz; i++)
-		mutex_pause();
+		tick_pause();
 	sd_window(THR_ACT_NULL);
 
 	if (!sd_done) {
@@ -355,7 +355,7 @@ sd_out_waker(void)
 
 	while (!sd_go)
 		mutex_pause();
-	mutex_pause();
+	tick_pause();		/* a tick later */
 	(void) sd_swap_state(w, &state);
 	sd_met = (state & TH_SWAPPED_OUT) != 0;
 	thread_wakeup((event_t) &w->word);
@@ -398,7 +398,7 @@ sd_out_woken_arm(task_t task)
 	sd_go = 1;
 	thread_swap_disable(w->act);
 	for (int i = 0; !sd_done && i < 10 * hz; i++)
-		mutex_pause();
+		tick_pause();
 	sd_window(THR_ACT_NULL);
 
 	if (!sd_done) {

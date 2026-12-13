@@ -40,7 +40,7 @@
 
 #include <kern/thread.h>
 #include <kern/sched_prim.h>
-#include <kern/lock.h>			/* mutex_pause (#455) */
+#include <kern/lock.h>			/* tick_pause (#455, #1025) */
 #include <kern/processor.h>
 #include <kern/task.h>
 #include <kern/thread_swap.h>		/* thread_swappable */
@@ -664,7 +664,7 @@ static uint64_t bench_arm_cost(int arm, int *want_out)
 		for (waits = 0; waits < 1500 && done < want; waits++) {
 			int k;
 
-			mutex_pause();
+			tick_pause();
 			done = 0;
 			for (k = 0; k < NCPUS; k++)
 				done += bench_done[k];
@@ -931,7 +931,7 @@ static void bench_remove_race(void)
 	}
 
 	for (waits = 0; waits < 20000 && !race_done; waits++)
-		mutex_pause();
+		tick_pause();
 
 	/*
 	 * ⚠️ Not finished is not destroyed: the two threads may still be inside
@@ -1150,7 +1150,7 @@ static void bench_lost_race_flushes(void)
 	}
 
 	for (waits = 0; waits < 20000 && !lost_done; waits++)
-		mutex_pause();
+		tick_pause();
 
 	/* As above: not finished is not destroyed. */
 	if (!lost_done) {
@@ -1256,7 +1256,8 @@ pmap_collect_bench(void)
 		 * every processor it holds is one a BOUND worker cannot run on
 		 * at all.  The instrument was eating the subject.
 		 *
-		 * mutex_pause() gives the processor up for a tick instead.  The
+		 * tick_pause() gives the processor up for a tick instead (#1025:
+		 * mutex_pause() did, until its millisecond became one).  The
 		 * collector then runs about once per tick for the whole run,
 		 * which is frequent enough to meet the workers and cheap enough
 		 * to leave them the machine.
@@ -1290,7 +1291,7 @@ pmap_collect_bench(void)
 						     - pmap_table_frames_live;
 			}
 
-			mutex_pause();
+			tick_pause();
 
 			done = 0;
 			for (k = 0; k < NCPUS; k++)
