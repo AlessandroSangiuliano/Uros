@@ -26,7 +26,8 @@
  * TCG waited 3 ms between two).  The TSC is read on both sides of each
  * reading, so that what the counter did between two readings is bounded from
  * both sides, whatever held the reader in between; the slack is CW_SLACK_NS,
- * and one count of the timebase's source more, a tick where it is the tick.
+ * and two counts of the timebase's source more, two ticks where it is the tick:
+ * one for the count a reading is behind, one for a count that comes late.
  *
  * What it is there to catch, of the clocks before #318's timebase:
  *   - the anchor stamped before the time moves: the master's tick stamps the
@@ -90,7 +91,7 @@ extern struct clock_ops	urmach_mono_ops;	/* URMACH_MONOTONIC_CLOCK */
  * stays stopped.  Less is a pause the floor made, or a rounding, and allowed.
  */
 #define	CW_SLACK_NS	1000000ULL
-static uint64_t		cw_slack;	/* CW_SLACK_NS and a count of the source */
+static uint64_t		cw_slack;	/* CW_SLACK_NS and two counts of the source */
 
 static hw_lock_data_t	cw_lock;
 static uint64_t		cw_last[CW_CLOCKS];	/* under cw_lock */
@@ -274,9 +275,15 @@ clock_walk_test(void)
 	 * The clocks move a count of the timebase's source at a time, and a
 	 * reading just after one is a count past the reading just before it,
 	 * however little the counter went: a nanosecond on the TSC, ten on
-	 * qemu's HPET, a tick on the tick.
+	 * qemu's HPET, a tick on the tick.  And a second count, for a count
+	 * that comes late: the tick's is an interrupt, which TCG on a loaded
+	 * host delivers late, and a reader on the tick then falls behind its
+	 * counter by the lateness on top of the tick -- 11.35 and 11.51 ms
+	 * where 11 were allowed, in two of the 64 boots of entry 79 under TCG
+	 * in run 48991202945.  On the TSC and the HPET the second count is a
+	 * nanosecond or ten more; a clock stopped for long is caught still.
 	 */
-	cw_slack = CW_SLACK_NS + timebase_resolution_ns();
+	cw_slack = CW_SLACK_NS + 2 * timebase_resolution_ns();
 	cw_go = 0;
 	cw_stop = 0;
 	cw_started = 0;
