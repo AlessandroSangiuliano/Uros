@@ -1,0 +1,68 @@
+Kind: widen
+Issue: #1025
+Holds open: the window between a run of thread_timeout() that has let its thread's lock go and the end of that run, as its callout queue sees it -- held 200 ms for each of timer_ref_test's first four sleepers, which park on a third processor kept busy and go on off it when woken, so that the test, freeing each as soon as the reaper is done with it, frees it while the run is still going in that processor's clock interrupt.  thread_deallocate() then drains the wait timer and waits the hold out; without the drain the thread is freed under the run.  No printf in the clock's interrupt: the test says how many runs were held.  A later sleeper, born where one of the four was freed, is not held.
+Run: --entry 59 600 -smp 4
+Premise: #1025 widen: thread_timeout\(\) held 200 ms past its unlock for [1-4] of the first 4 sleepers
+
+diff --git a/uros/src/mach_kernel/kern/sched_prim.c b/uros/src/mach_kernel/kern/sched_prim.c
+index 1c1270b22..399fcd24b 100644
+--- a/uros/src/mach_kernel/kern/sched_prim.c
++++ b/uros/src/mach_kernel/kern/sched_prim.c
+@@ -558,6 +558,23 @@ thread_timeout(
+ 		clear_wait_locked(thread, THREAD_TIMED_OUT, FALSE);
+ 	}
+ 	thread_unlock(thread);
++
++	/*
++	 * 1025-widen-timeout-held-after-its-run: a run for one of
++	 * timer_ref_test's first sleepers held 200 ms past its unlock, still
++	 * running as its callout queue sees it, so that the test frees the
++	 * sleeper while it runs.  No printf in the clock's interrupt: the test
++	 * says the count.
++	 */
++	{
++		extern thread_t volatile	widen_1025_thread;
++		extern unsigned int volatile	widen_1025_held;
++
++		if (thread == widen_1025_thread) {
++			widen_1025_held++;
++			delay(200000);
++		}
++	}
+ 	splx(s);
+ }
+ 
+diff --git a/uros/src/mach_kernel/x86_64/time/timer_ref_test.c b/uros/src/mach_kernel/x86_64/time/timer_ref_test.c
+index e0f601b49..f26f9bc3b 100644
+--- a/uros/src/mach_kernel/x86_64/time/timer_ref_test.c
++++ b/uros/src/mach_kernel/x86_64/time/timer_ref_test.c
+@@ -83,6 +83,10 @@ static volatile int	timer_ref_test_x = -1;	/* where the first ones park */
+ static volatile int	timer_ref_test_busy;	/* X's spinner is there */
+ static volatile int	timer_ref_test_busy_stop;
+ 
++/* 1025-widen-timeout-held-after-its-run: whose run is held, and how often. */
++thread_t volatile	widen_1025_thread;
++unsigned int volatile	widen_1025_held;
++
+ /*
+  * X kept busy while the first sleepers park there, so that the scheduler
+  * never takes it for idle.  Giving way at every turn: with MACH_RT 0 a thread
+@@ -113,6 +117,8 @@ timer_ref_test_sleeper(void)
+ 	}
+ 	thread_reference(self);			/* the test's */
+ 	timer_ref_test_threads[i] = self;
++	/* the widen's: the first ones only -- a later one is born where they were */
++	widen_1025_thread = i < TIMER_REF_TEST_EARLY ? self : THREAD_NULL;
+ 
+ 	thread_will_wait_with_timeout(self, TIMER_REF_TEST_MS);
+ 	timer_ref_test_armed = 1;
+@@ -350,6 +356,9 @@ timer_ref_test(void)
+ 	zone_after = thread_shuttle_zone->count;
+ 	thread_bind(self, PROCESSOR_NULL);
+ 
++	printf("#1025 widen: thread_timeout() held 200 ms past its unlock "
++	       "for %u of the first %u sleepers\n", widen_1025_held,
++	       TIMER_REF_TEST_EARLY);
+ 	/* #1025: what the drain was asked, on a line of its own (#802). */
+ 	printf("timer_ref_test: %lu of %u sleepers freed with their wait "
+ 	       "timer's callout pending or running, the first %u as soon as "
