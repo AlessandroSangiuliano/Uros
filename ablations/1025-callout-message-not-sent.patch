@@ -1,0 +1,21 @@
+Kind: ablation
+Issue: #1025
+Takes out: the message machine_callout_new() sends a processor whose queue another one put a callout on, sooner than its timer is armed for -- FreeBSD's IPI_HARDCLOCK -- so that the callout waits for that processor's own tick, up to a tick late; callout_test [1], a callout put 2 ms ahead on another processor's queue sixteen times, must say its median is past 2 ms.
+Accel: tcg,kvm
+Run: --entry 0 300 -smp 4
+Expect: callout_test: \[1\] .* -- WRONG \(#1025\)
+
+diff --git a/uros/src/mach_kernel/x86_64/time/clock_event.c b/uros/src/mach_kernel/x86_64/time/clock_event.c
+index 55e63dbd4..7e4b68040 100644
+--- a/uros/src/mach_kernel/x86_64/time/clock_event.c
++++ b/uros/src/mach_kernel/x86_64/time/clock_event.c
+@@ -1658,9 +1658,5 @@ machine_callout_new(int cpu, uint64_t latest, uint64_t earliest)
+ 	if ((unsigned) cpu == (unsigned) cpu_number()) {
+ 		if (!in_clock_handler[cpu])
+ 			clock_event_callout_arm((unsigned) cpu);
+-	} else if (machine_slot[cpu].running) {
+-		__sync_synchronize();	/* the deadline before the message */
+-		lapic_send_ipi(cpu_to_apic((unsigned) cpu),
+-			       IPI_VECTOR_CALLOUT);
+ 	}
+ }
