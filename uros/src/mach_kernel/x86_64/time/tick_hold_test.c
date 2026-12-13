@@ -18,6 +18,13 @@
  * by what the TSC did, within a tick and a millisecond.  Counted a tick a
  * tick, it moves by the one tick the hold gave back.
  *
+ * And a timeout due inside each hold, TH_DUE_MS in, must fire when the hold
+ * ends, within a tick and a millisecond of it (#717): the timeouts are
+ * deadlines on the timebase since #1025, and the interrupt the hold held back
+ * runs the master's callout queue at the time it is.  Counted in ticks, as
+ * they were, they lost the hold's ticks as the kept time did, and a timeout
+ * due inside the hold fired as many ticks after it.
+ *
  * Every development boot, from machine_processors_ready(), at one processor as
  * at more: it is the master's tick that keeps the time.  NOT ASKED where the
  * timebase reads the tick, which a hold stops as it stops the kept time -- the
@@ -27,6 +34,8 @@
 
 #include <stdint.h>
 
+#include <kern/callout.h>		/* #717: a timeout inside the hold */
+#include <kern/cpu_number.h>		/* master_cpu */
 #include <kern/misc_protos.h>		/* printf */
 #include <kern/posixtime.h>		/* utime_get */
 #include <kern/processor.h>
@@ -42,6 +51,19 @@
 
 #define	TH_MS		55		/* the hold: five ticks and a half */
 #define	TH_EDGE_MS	200		/* the longest wait for an edge */
+#define	TH_DUE_MS	40		/* #717: the timeout's deadline, inside it */
+
+static struct callout		th_co;
+static volatile int		th_fired;
+static volatile uint64_t	th_fired_tsc;
+
+static void
+th_fire(void *arg)
+{
+	(void) arg;
+	th_fired_tsc = rdtsc_ordered();
+	th_fired = 1;
+}
 
 static uint64_t
 th_usec(const time_value_t *t)
@@ -87,7 +109,7 @@ th_one(int intr_off, uint64_t rate)
 {
 	const char	*how = intr_off ? "with interrupts off" : "at SPLHI";
 	time_value_t	t0, t1;
-	uint64_t	c0, c1, kept, went, apart, allowed;
+	uint64_t	c0, c1, kept, went, apart, allowed, c_end, w, late;
 	spl_t		s = 0;
 
 	if (!th_edge(&t0, &c0, rate)) {
@@ -96,14 +118,48 @@ th_one(int intr_off, uint64_t rate)
 		       TH_EDGE_MS);
 		return;
 	}
+	/* #717: a timeout due TH_DUE_MS into the hold, on the master's queue. */
+	callout_init(&th_co);
+	th_fired = 0;
+	(void) callout_reset_on(&th_co, machine_callout_now() +
+				(uint64_t) TH_DUE_MS * 1000000ULL, 0, th_fire,
+				(void *) 0, master_cpu, C_ABSOLUTE | C_DIRECT_EXEC);
 	if (intr_off) {
 		percpu_intr_disable();
 		th_spin(rate, TH_MS);
+		c_end = rdtsc_ordered();
 		percpu_intr_enable();
 	} else {
 		s = splhigh();
 		th_spin(rate, TH_MS);
+		c_end = rdtsc_ordered();
 		splx(s);
+	}
+
+	/*
+	 * #717: the timeout first, on a line of its own (#802), and drained if it
+	 * did not fire, so that the next hold puts it on no queue it is still on.
+	 */
+	w = rdtsc_ordered();
+	while (!th_fired && (rdtsc_ordered() - w) / (rate / 1000) < TH_EDGE_MS)
+		cpu_pause();
+	allowed = (uint64_t) tick + 1000;
+	if (!th_fired) {
+		(void) callout_drain(&th_co);
+		printf("tick_hold: the master held %s: a timeout due %u ms into "
+		       "the hold had not fired %u ms after it -- WRONG (#717)\n",
+		       how, TH_DUE_MS, TH_EDGE_MS);
+	} else if (th_fired_tsc < c_end) {
+		printf("tick_hold: the master held %s: a timeout due %u ms into "
+		       "the hold fired before it ended, on a master held -- "
+		       "WRONG (#717)\n", how, TH_DUE_MS);
+	} else {
+		late = (th_fired_tsc - c_end) / (rate / 1000000);
+		printf("tick_hold: the master held %s: a timeout due %u ms into "
+		       "the hold fired %llu us after it ended%s (#717)\n", how,
+		       TH_DUE_MS, (unsigned long long) late, late <= allowed ?
+		       ", within a tick" : " -- WRONG, more than a tick: the "
+		       "hold's ticks were lost to the timeouts");
 	}
 	if (!th_edge(&t1, &c1, rate)) {
 		printf("tick_hold: the master held %s for %u ms: WRONG -- no "
