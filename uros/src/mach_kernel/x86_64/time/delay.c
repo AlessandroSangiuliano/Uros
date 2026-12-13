@@ -28,8 +28,8 @@
  * QEMU's default processor it says no of a host counter that is.  A counter
  * that is not invariant ticks with the core's clock, so a core running faster
  * than it did at the calibration ends the wait early -- AMD's K8 ran its TSC
- * so.  Whether the TSC may be anyone's timebase where it is not invariant is
- * #318's question, still open.
+ * so.  #318 settled the question for the timebase alone (tb_choose(), in
+ * time/timebase.c); delay() asks nothing of the kind yet: #1140.
  */
 
 #include <stdint.h>
