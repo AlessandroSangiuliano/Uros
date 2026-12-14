@@ -11017,6 +11017,179 @@ arm_fifty_three_threads_fault_together(void)
 }
 
 /*
+ * Arm fifty-nine (#1144): a task whose threads fault together at their own
+ * exception ports, terminated at its first exception.
+ *
+ * [53]'s children have no exception port, and their exceptions go to the
+ * task's.  Here each thread of the child has its own, received here, with
+ * EXCEPTION_DEFAULT, whose message carries the thread's port and the task's,
+ * and this arm terminates the child at the first message.  thread_terminate()
+ * takes a thread still on its way from its fault off the task's list where it
+ * waits and lets it go on, and it can arrive after ipc_task_terminate() has
+ * shut the task's IPC down: it took the task's port for its message from a
+ * field ipc_task_terminate() had released, which a development kernel
+ * asserted was not so.  It now raises nothing, and a message that names no
+ * task is one it raised all the same.  The window is narrow, and
+ * 1144-widen-held-past-the-teardown holds it open.
+ */
+#define	A59_TASKS	8
+#define	A59_THREADS	4
+#define	A59_FIRST_MS	5000	/* the first exception, at most */
+#define	A59_AFTER_MS	300	/* the port is read until it is this quiet */
+#define	A59_RAISE_ID	2401	/* exception_raise, exc.defs */
+
+struct a59_raise {
+	mach_msg_header_t		h;
+	mach_msg_body_t			b;
+	mach_msg_port_descriptor_t	thread, task;
+};
+
+/*
+ * One message from the port, its rights given back.  The reply's, whose end
+ * ends the raise that waits for it, goes to *reply where one is asked for, so
+ * that the child can be terminated first, as a debugger ends a task before it
+ * answers.  1, and *named set to whether it named a task; 0 for none within
+ * ms; -1 for one that was not exception_raise.
+ */
+static int
+a59_take(mach_port_t port, unsigned ms, int *named, mach_port_t *reply)
+{
+	union {
+		mach_msg_header_t	h;
+		struct a59_raise	r;
+		unsigned char		bytes[1024];
+	} m;
+	mach_port_t		me = mach_task_self();
+	mach_msg_return_t	mr;
+
+	mr = mach_msg(&m.h, MACH_RCV_MSG | MACH_RCV_TIMEOUT, 0, sizeof m, port,
+		      ms, MACH_PORT_NULL);
+	if (mr == MACH_RCV_TIMED_OUT)
+		return 0;
+	if (mr != MACH_MSG_SUCCESS)
+		return -1;
+	if (reply != NULL)
+		*reply = m.h.msgh_remote_port;
+	else if (MACH_PORT_VALID(m.h.msgh_remote_port))
+		(void) mach_port_deallocate(me, m.h.msgh_remote_port);
+	if (m.h.msgh_id != A59_RAISE_ID ||
+	    !(m.h.msgh_bits & MACH_MSGH_BITS_COMPLEX) ||
+	    m.r.b.msgh_descriptor_count < 2)
+		return -1;
+	if (MACH_PORT_VALID(m.r.thread.name))
+		(void) mach_port_deallocate(me, m.r.thread.name);
+	*named = m.r.task.name != MACH_PORT_NULL;
+	if (MACH_PORT_VALID(m.r.task.name))
+		(void) mach_port_deallocate(me, m.r.task.name);
+	return 1;
+}
+
+/* The child's names given back, and the child ended if it was not. */
+static void
+a59_drop(mach_port_t child, mach_port_t *th, unsigned made)
+{
+	mach_port_t	me = mach_task_self();
+	unsigned	i;
+
+	for (i = 0; i < made; i++)
+		(void) mach_port_deallocate(me, th[i]);
+	if (child != MACH_PORT_NULL) {
+		(void) task_terminate(child);
+		(void) mach_port_deallocate(me, child);
+	}
+}
+
+static int
+arm_fifty_nine_threads_fault_at_their_own_ports(void)
+{
+	mach_port_t			me = mach_task_self();
+	mach_port_t			port, child, reply, th[A59_THREADS];
+	struct x86_64_thread_state	state;
+	kern_return_t			kr;
+	unsigned			round, i, made;
+	unsigned			came = 0, nameless = 0;
+	int				first, r, named;
+
+	port = arm_own_port(59);
+	if (port == MACH_PORT_NULL)
+		return 0;
+	for (round = 0; round < A59_TASKS; round++) {
+		child = MACH_PORT_NULL;
+		made = 0;
+		kr = task_create(me, NULL, 0, FALSE, &child);
+		if (kr == KERN_SUCCESS)
+			kr = task_set_exception_ports(child, EXC_MASK_ALL,
+						      MACH_PORT_NULL,
+						      EXCEPTION_DEFAULT, 0);
+		for (i = 0; kr == KERN_SUCCESS && i < A59_THREADS; i++) {
+			kr = thread_create(child, &th[i]);
+			if (kr != KERN_SUCCESS)
+				break;
+			made++;
+			kr = thread_set_exception_ports(th[i],
+							EXC_MASK_BAD_ACCESS, port,
+							EXCEPTION_DEFAULT,
+							THREAD_STATE_NONE);
+			if (kr != KERN_SUCCESS)
+				break;
+			__builtin_memset(&state, 0, sizeof state);
+			state.rip = 0x5300000;	/* run-x86_64.sh knows this one */
+			state.rsp = 0x5300000;
+			kr = thread_set_state(th[i], x86_64_THREAD_STATE,
+					      (thread_state_t) &state,
+					      x86_64_THREAD_STATE_COUNT);
+		}
+		if (kr != KERN_SUCCESS) {
+			printf("act_test: [59] the child could not be built: "
+			       "0x%x — WRONG\n", (int) kr);
+			a59_drop(child, th, made);
+			(void) mach_port_destroy(me, port);
+			return 0;
+		}
+		for (i = 0; i < made; i++)
+			(void) thread_resume(th[i]);
+
+		reply = MACH_PORT_NULL;
+		first = a59_take(port, A59_FIRST_MS, &named, &reply);
+		r = first;
+		if (first == 1) {
+			came++;
+			nameless += !named;
+			(void) task_terminate(child);
+			while ((r = a59_take(port, A59_AFTER_MS, &named,
+					     NULL)) == 1) {
+				came++;
+				nameless += !named;
+			}
+		}
+		if (MACH_PORT_VALID(reply))
+			(void) mach_port_deallocate(me, reply);
+		a59_drop(child, th, made);
+		if (first != 1 || r < 0) {
+			printf("act_test: [59] round %u: %s — WRONG\n", round,
+			       first == 0 ? "no exception came in 5000 ms" :
+			       "the port got a message that was not "
+			       "exception_raise");
+			(void) mach_port_destroy(me, port);
+			return 0;
+		}
+	}
+	(void) mach_port_destroy(me, port);
+	if (nameless != 0) {
+		printf("act_test: [59] %u of %u exceptions from %u tasks of %u "
+		       "threads named no task: a thread raised one after its "
+		       "task's IPC was shut down — WRONG (#1144)\n", nameless,
+		       came, A59_TASKS, A59_THREADS);
+		return 0;
+	}
+	printf("act_test: [59] %u tasks of %u threads faulted together at their "
+	       "own exception ports, each terminated at its first exception: "
+	       "%u exceptions came, each naming its task (#1144)\n", A59_TASKS,
+	       A59_THREADS, came);
+	return 1;
+}
+
+/*
  * ── How long each arm took (#941) ──
  *
  * By the clock, around each arm, said at the end in lines of their own, each
@@ -11237,6 +11410,8 @@ main(int argc, char **argv)
 	passed += timed(52, arm_fifty_two_fs_base_goes_with_the_thread);
 	arms++;		/* arm fifty-three, #414 */
 	passed += timed(53, arm_fifty_three_threads_fault_together);
+	arms++;		/* arm fifty-nine, #1144 */
+	passed += timed(59, arm_fifty_nine_threads_fault_at_their_own_ports);
 	arms++;		/* arm fifty-seven, #940 */
 	passed += timed(57, arm_fifty_seven_dead_space);
 	arms++;		/* arm fifty-six, #925 */
