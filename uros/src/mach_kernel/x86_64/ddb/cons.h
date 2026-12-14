@@ -111,9 +111,9 @@ void cons_tx_spins_reset(void);
 void cons_async_set(int on);
 
 /*
- * Push what the port will take right now and return; never waits.  The clock
- * tick and the idle loop call this, which is what gets out the bytes left
- * behind by a writer that could not get the port.
+ * Push what the port will take right now and return; never waits.  The idle
+ * loop calls this, which is what gets out the bytes queued with no flush
+ * after them.  Not the clock tick, since #1147: see cons.c.
  */
 void cons_drain(void);
 
@@ -160,8 +160,8 @@ void cons_flush(void);
  * drain wait for it -- the way down's before the other processors are
  * stopped, so a holder is running and lets go (cons_async_set(0) comes first
  * in DDB's entry and in halt_cpu; a processor the halt reaches later finds
- * the ring empty and takes nothing).  The tick's and the idle loop's drain
- * only try it, and leave the byte queued when it is held.  cons_wire_byte
+ * the ring empty and takes nothing).  The idle loop's drain only tries it,
+ * and leaves the byte queued when it is held.  cons_wire_byte
  * (the ring off, the way down, the reporter), which must not wait for ever,
  * waits with a bound, and after a failed wait writes without it if the
  * divisor latch is closed: a holder that is parked or halted will never let
@@ -198,7 +198,7 @@ int cons_poll_getc(void);	/* #599: -1 unless the port is still ours */
  */
 enum {
 	CONS_DRAIN_WRITER = 0,	/* the thread that printed, after unlocking */
-	CONS_DRAIN_DEFERRED,	/* the clock tick, or an idle processor */
+	CONS_DRAIN_DEFERRED,	/* an idle processor (the tick, until #1147) */
 	CONS_DRAIN_DOWN,	/* panic, the debugger, halt_all_cpus */
 	CONS_DRAIN_SITES
 };

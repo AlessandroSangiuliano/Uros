@@ -1367,13 +1367,18 @@ clock_event_tick(struct trap_frame *frame)
 	urmach_rcu_advance();
 
 	/*
-	 * And whatever the console has queued (#567).  It never waits for the
-	 * transmitter, so this cannot lengthen a tick by a device: it writes
-	 * what the port will take now and leaves the rest.  It is what gets
-	 * out the bytes a writer had to leave behind because another
-	 * processor held the port.
+	 * 🔴 AND NOTHING FOR THE CONSOLE (#1147).  This called cndrain() here,
+	 * before the next tick is armed, since #567, on the word that it
+	 * never waits for the transmitter and so cannot lengthen a tick by a
+	 * device.  The device was the screen: each byte handed to the port was
+	 * drawn there, inside the port's hold, and on GitHub's Intel 6975P-C
+	 * runners under KVM a glyph sometimes cost 2.8 ms -- a drain of 186
+	 * bytes held this handler 0.52 s, one 13.6 s, with the next tick
+	 * unarmed, and every tick of it was lost to the clock.  Nor did it
+	 * get out what nobody else would: a writer waits for the port and
+	 * hands over the whole ring, and what is queued with no flush after it
+	 * goes with the next writer or an idle processor's drain.
 	 */
-	cndrain();
 
 	if (cpu < NCPUS)
 		tick_count[cpu]++;

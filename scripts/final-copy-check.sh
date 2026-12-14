@@ -43,7 +43,7 @@ BEGIN {
 	stop = "(halting|restarting) the machine|^panic\\(cpu [0-9]+\\)"
 	fb = "^UrMach x86-64: console: (the framebuffer drew [0-9]+ glyphs in [0-9]+ cycles( = [0-9]+ ns a glyph)? on a [0-9]+x[0-9]+ screen, [0-9]+ scrolls( — NOT ASKED for the time, no calibrated TSC)? \\(#568\\)|no framebuffer was drawn on this boot — COM1 was the only output there was \\(#568\\))$"
 	glyph = "^UrMach x86-64: console: the framebuffer drew (every character it was handed: 0 without a glyph|■ for [0-9]+ without a glyph \\(the first U\\+[0-9A-F]+\\)), [0-9]+ not UTF-8 \\(#661\\)$"
-	ring = "^UrMach x86-64: console: over this boot the ring was handed over [0-9]+ times by the thread that printed, [0-9]+ by a tick or an idle processor, [0-9]+ on the way down; [0-9]+ writers paid for room, [0-9]+ bytes are still queued \\(#567\\)$"
+	ring = "^UrMach x86-64: console: over this boot the ring was handed over [0-9]+ times by the thread that printed, [0-9]+ by an idle processor, [0-9]+ on the way down; [0-9]+ writers paid for room, [0-9]+ bytes are still queued \\(#567\\)$"
 	piece = "framebuffer drew|not UTF-8 \\(#661\\)|over this boot|the ring was handed|still queued|\\(#567\\)|\\(#568\\)"
 }
 /^qemu-system-x86_64:/ || /^=== run conditions/ || /^=== qemu.s own messages/ { done = 1 }

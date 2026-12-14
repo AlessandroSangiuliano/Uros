@@ -314,7 +314,7 @@ cons_ring_report(void)
 
 	report_printf("UrMach x86-64: console: over this boot the ring was "
 		      "handed over %u times by the thread that printed, %u by "
-		      "a tick or an idle processor, %u on the way down; %u "
+		      "an idle processor, %u on the way down; %u "
 		      "writers paid for room, %u bytes are still queued "
 		      "(#567)\n", cons_drains(CONS_DRAIN_WRITER),
 		      cons_drains(CONS_DRAIN_DEFERRED),
@@ -347,7 +347,7 @@ cons_ring_so_far(const char *lead, int log_only)
 	 * which nobody reads on a healthy boot; the census proper is drawn */
 	if (!fbcons_present())
 		printf_log_only_if(log_only, "%sconsole so far: ring handed over %u/%u/%u times "
-		       "(writer/tick or idle/way down), %u writers paid for "
+		       "(writer/idle/way down), %u writers paid for "
 		       "room, %u bytes queued; no framebuffer (#567)\n", lead,
 		       cons_drains(CONS_DRAIN_WRITER),
 		       cons_drains(CONS_DRAIN_DEFERRED),
@@ -361,7 +361,7 @@ cons_ring_so_far(const char *lead, int log_only)
 		if (n == 0)
 			printf_log_only_if(log_only,
 			       "%sconsole so far: ring handed over %u/%u/%u "
-			       "times (writer/tick or idle/way down), %u "
+			       "times (writer/idle/way down), %u "
 			       "writers paid for room, %u bytes queued; "
 			       "framebuffer %llu glyphs, %llu scrolls, 0 without "
 			       "a glyph, %u not UTF-8 (#567, #568, #661)\n",
@@ -375,7 +375,7 @@ cons_ring_so_far(const char *lead, int log_only)
 		else
 			printf_log_only_if(log_only,
 			       "%sconsole so far: ring handed over %u/%u/%u "
-			       "times (writer/tick or idle/way down), %u "
+			       "times (writer/idle/way down), %u "
 			       "writers paid for room, %u bytes queued; "
 			       "framebuffer %llu glyphs, %llu scrolls, %u "
 			       "without a glyph (the first U+%04X), %u not "

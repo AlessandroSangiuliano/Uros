@@ -222,8 +222,9 @@ static unsigned	cons_tx_spins_peak;	/* most polls one byte needed since reset */
  * 🔑 hw_lock and not simple_lock, for the reason #566 found: hw_lock_init()
  * writes a zero and BSS is already zero, so these need nothing to have
  * happened first.  And hw_lock masks interrupts for the hold, which is what
- * makes the rest of this sound: a clock tick cannot land on a processor
- * inside either section, so the tick's own drain can never meet itself.
+ * makes the rest of this sound: an interrupt cannot land on a processor
+ * inside either section, so a handler that prints can never meet the hold it
+ * interrupted.
  * #599: the debugger parks with an NMI, which the mask does not stop, so a
  * processor CAN be parked holding the port -- in cons_set_divisor with the
  * latch open, most dangerously.  Every writer that must not wait for ever
@@ -885,7 +886,7 @@ static int cons_tx_one(int may_wait)
 		 * machine and everything it prints from here on -- klog still
 		 * holds every byte of it, and cons_cost_report() says how many
 		 * were lost.  A caller that would not wait simply leaves them
-		 * for the next tick.
+		 * for the next writer, or an idle processor's drain.
 		 */
 		if (may_wait) {
 			/*
@@ -966,8 +967,19 @@ static unsigned cons_drain_run(int may_wait, unsigned site)
 
 /*
  * Push what the port will take right now and return.  Never waits -- neither
- * for the port's lock nor for the transmitter -- so it is safe from the clock
- * tick; what it cannot place stays in the ring for the next visit.
+ * for the port's lock nor for the transmitter -- so it is safe from the idle
+ * loop, which must be ready for a thread; what it cannot place stays in the
+ * ring for the next visit.
+ *
+ * 🔴 NOT FROM THE CLOCK TICK, which called this before it armed the next
+ * tick until #1147, with interrupts masked: a byte's glyph was drawn there,
+ * and on GitHub's Intel 6975P-C runners under KVM a drain of 186 bytes held
+ * the tick 0.52 s, and one 13.6 s -- the clock stopped for as long, and every
+ * tick of it lost.  It got out nothing a writer had not: a writer waits for
+ * the port's lock and hands over the whole ring, its own bytes and whatever
+ * was queued before them, so the only bytes left behind are those queued
+ * with no flush after them -- cons_printf() with the ring on -- which the
+ * next writer or an idle processor hands over.
  *
  * The unlocked look at the two indices inside cons_drain_run() is what keeps
  * this off the port entirely when there is nothing to send, and that is also
