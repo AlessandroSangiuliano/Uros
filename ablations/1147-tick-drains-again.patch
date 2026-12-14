@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #1147
+Over: 1147-widen-slow-glyph.patch
+Takes out: the tick's silence on the console -- clock_event_tick() calls cndrain() again before it arms the next tick, as it did from #567 on, and paints the panel's marked rows with interrupts masked, 3 ms a glyph under the widen, and the next tick unarmed
+Run: --entry 14 600 -smp 1
+Expect: the panel painted [0-9]+ times so far, [1-9][0-9]* of them with interrupts masked once a thread had run -- WRONG
+Expect: fewer than half the ticks the window holds, the clock stopped
+
+diff --git a/uros/src/mach_kernel/x86_64/time/clock_event.c b/uros/src/mach_kernel/x86_64/time/clock_event.c
+index 86989d8c4..5c95c08f7 100644
+--- a/uros/src/mach_kernel/x86_64/time/clock_event.c
++++ b/uros/src/mach_kernel/x86_64/time/clock_event.c
+@@ -1379,6 +1379,7 @@ clock_event_tick(struct trap_frame *frame)
+ 	 * hands over the whole ring, and what is queued with no flush after it
+ 	 * goes with the next writer or an idle processor's drain.
+ 	 */
++	cndrain();	/* 1147-tick-drains-again */
+ 
+ 	if (cpu < NCPUS)
+ 		tick_count[cpu]++;
