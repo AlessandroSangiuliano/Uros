@@ -183,6 +183,7 @@ static int		 fb_painter_gave_up;
  */
 static uint64_t		 fb_paints;
 static uint64_t		 fb_paints_masked;
+static uint64_t		 fb_paint_cycles;	/* in fbcons_paint_as(), waits included */
 
 /*
  * ⚠️ Advisory and unlocked, like the console's own counters and for the same
@@ -540,9 +541,11 @@ static void fbcons_paint_as(int how)
 {
 	uint32_t	me;
 	int		held;
+	uint64_t	t0;
 
 	if (!fbcons_marked())
 		return;
+	t0 = rdtsc_ordered();
 	disable_preemption();
 	me = (uint32_t) (lapic_present() ? lapic_id() : 0) + 1;
 	for (;;) {
@@ -562,6 +565,7 @@ static void fbcons_paint_as(int how)
 		how = FBCONS_PAINT_TRY;
 	}
 	enable_preemption_no_check();
+	fb_paint_cycles += rdtsc_ordered() - t0;
 }
 
 void fbcons_paint(int how)
@@ -574,6 +578,11 @@ void fbcons_paint_counts(uint64_t *paints, uint64_t *masked)
 {
 	*paints = fb_paints;
 	*masked = fb_paints_masked;
+}
+
+uint64_t fbcons_paint_cycles(void)
+{
+	return fb_paint_cycles;
 }
 
 /*

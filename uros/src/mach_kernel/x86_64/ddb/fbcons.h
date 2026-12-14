@@ -132,6 +132,9 @@ void fbcons_paint(int how);
  */
 void fbcons_paint_counts(uint64_t *paints, uint64_t *masked);
 
+/* #1147: the cycles spent asking to paint, a painter's wait included. */
+uint64_t fbcons_paint_cycles(void);
+
 /*
  * The bytes kept while there was no screen, so far (#666), for #373's zone to
  * start from: how many are kept, the bytes themselves in *bytes, and in

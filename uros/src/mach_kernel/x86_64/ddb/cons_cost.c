@@ -84,7 +84,8 @@ cons_cost_report(void)
 		"console: this line is timed, five times (#551)\n";
 	uint64_t	took[COST_LINES];
 	uint64_t	hold[COST_LINES];
-	uint64_t	t0, w0, hz, med, med_hold, us, ns_byte, ns_hold;
+	uint64_t	t0, w0, p0, painted, hz, med, med_hold, us, ns_byte,
+			ns_hold;
 	unsigned	i, len, peak, dropped;
 
 	len = sizeof line - 1;
@@ -92,6 +93,7 @@ cons_cost_report(void)
 	cons_tx_spins_reset();
 	for (i = 0; i < COST_LINES; i++) {
 		w0 = cons_wire_cycles();
+		p0 = fbcons_paint_cycles();
 		t0 = rdtsc_ordered();
 		printf("%s", line);
 		took[i] = rdtsc_ordered() - t0;
@@ -108,8 +110,18 @@ cons_cost_report(void)
 		 * with the ring not armed -- the #567 ablation, or i386 --
 		 * cons_wire_cycles() never moves and the window is the whole
 		 * line, which is exactly what it was.
+		 *
+		 * #1147: and what it spent painting the screen, which is
+		 * outside the window too: after the line is in the ring, with
+		 * interrupts as the writer had them.  The glyphs were drawn in
+		 * the wire's drain until then, and counted with the wire.  The
+		 * sum is every processor's, and an idle one may paint this
+		 * line while this one waits for it, both counted: so never
+		 * more than what is left of the line.
 		 */
 		hold[i] = took[i] - (cons_wire_cycles() - w0);
+		painted = fbcons_paint_cycles() - p0;
+		hold[i] -= painted < hold[i] ? painted : hold[i];
 	}
 
 	med = cost_median(took);
