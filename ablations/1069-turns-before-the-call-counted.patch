@@ -6,7 +6,7 @@ Run: --entry 14 1200 -smp 1
 Expect: act_test: \[8\] in [0-9]+ of [0-9]+ rounds a spinner asked to stop while it was off its processor spun on
 
 diff --git a/uros/src/tests/act_test/act_test.c b/uros/src/tests/act_test/act_test.c
-index c07449179..12d1d8828 100644
+index f58cfbe41..aa430ffbd 100644
 --- a/uros/src/tests/act_test/act_test.c
 +++ b/uros/src/tests/act_test/act_test.c
 @@ -1782,7 +1782,6 @@ arm_eight_suspend_a_spinner(void)
@@ -17,10 +17,10 @@ index c07449179..12d1d8828 100644
  	unsigned		ncpu = processors();
  	int			i, round, ran_on = 0, ran_after = 0, again = 0;
  	kern_return_t		kr;
-@@ -1813,10 +1812,8 @@ arm_eight_suspend_a_spinner(void)
- 		if (round == 0 && again == 0)	/* 1069-widen-suspender-off */
- 			(void) thread_switch(MACH_PORT_NULL,
- 					     SWITCH_OPTION_DEPRESS, 20);
+@@ -1817,10 +1816,8 @@ arm_eight_suspend_a_spinner(void)
+ 				(void) thread_switch(MACH_PORT_NULL,
+ 						     SWITCH_OPTION_DEPRESS, 1);
+ 		}
 -		called = __builtin_ia32_rdtsc();
  		kr = thread_suspend(arm_eight_thread);
  		answered = arm_eight_spins;
@@ -28,7 +28,7 @@ index c07449179..12d1d8828 100644
  		if (kr != KERN_SUCCESS) {
  			printf("act_test: [8] thread_suspend answered %d — "
  			       "WRONG\n", kr);
-@@ -1826,21 +1823,6 @@ arm_eight_suspend_a_spinner(void)
+@@ -1830,21 +1827,6 @@ arm_eight_suspend_a_spinner(void)
  		}
  		nap(30);
  		later = arm_eight_spins;
