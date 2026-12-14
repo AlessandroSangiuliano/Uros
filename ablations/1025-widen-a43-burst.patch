@@ -1,0 +1,70 @@
+Kind: widen
+Issue: #1025
+Holds open: another task's ports taken while act_test [43] reads the zone -- from its first round, a thread of act_test takes receive rights, 8 every 10 ms by the clock for 1.2 s, about 960, and gives them back at 2.2 s, as pthread_test's trap sweep took its 200 tasks' ports and they came back 1 to 3 s later.  On a good tree [43]'s second try comes 2.5 s after its first, past the burst, and reads the zone come back
+Run: --entry 14 600 -smp 4
+Premise: act_test: \[43\] widen: [0-9]+ ports taken over [0-9]+ ms from the first round
+
+diff --git a/uros/src/tests/act_test/act_test.c b/uros/src/tests/act_test/act_test.c
+index c0cb60c20..75b20a07a 100644
+--- a/uros/src/tests/act_test/act_test.c
++++ b/uros/src/tests/act_test/act_test.c
+@@ -9186,6 +9186,40 @@ a43_asked(mach_port_t host, const char *zone, int what, const char *how)
+ 	return 0;
+ }
+ 
++/*
++ * 1025-widen-a43-burst: another task's ports taken at a steady rate for 1.2 s
++ * from the first round and given back at 2.2 s, as pthread_test's trap sweep
++ * takes its tasks' ports and they come back later.
++ */
++#define	W43_PORTS	960
++#define	W43_STEP	8
++static mach_port_t	w43_ports[W43_PORTS];
++
++static void *
++w43_burst(void *arg)
++{
++	struct act_window	w;
++	unsigned		n = 0, i;
++
++	(void) arg;
++	act_window_start(&w, 10);
++	while (n + W43_STEP <= W43_PORTS && !act_window_over(&w, 1200)) {
++		for (i = 0; i < W43_STEP; i++)
++			if (mach_port_allocate(mach_task_self(),
++					       MACH_PORT_RIGHT_RECEIVE,
++					       &w43_ports[n]) == KERN_SUCCESS)
++				n++;
++		act_window_wait(&w);
++	}
++	printf("act_test: [43] widen: %u ports taken over %ld ms from the first "
++	       "round, given back at 2200 ms\n", n, act_window_ms(&w));
++	while (!act_window_over(&w, 2200))
++		act_window_wait(&w);
++	for (i = 0; i < n; i++)
++		(void) mach_port_destroy(mach_task_self(), w43_ports[i]);
++	return NULL;
++}
++
+ static int
+ arm_forty_three_receive_gives_back(void)
+ {
+@@ -9207,8 +9241,16 @@ arm_forty_three_receive_gives_back(void)
+ 		(void) mach_port_deallocate(mach_task_self(), host);
+ 		return 0;
+ 	}
+-	if (!a43_asked(host, "ipc ports", 0, "timed out"))
+-		ok = 0;
++	{
++		pthread_t	burst;
++
++		if (pthread_create(&burst, NULL, w43_burst, NULL) == 0) {
++			if (!a43_asked(host, "ipc ports", 0, "timed out"))
++				ok = 0;
++			(void) pthread_join(burst, NULL);
++		} else if (!a43_asked(host, "ipc ports", 0, "timed out"))
++			ok = 0;
++	}
+ 	if (!a43_asked(host, "kalloc.4096", 1, "timed out with a scatter list"))
+ 		ok = 0;
+ 	if (!a43_asked(host, "ipc ports", 2, "ended by their port's death"))
