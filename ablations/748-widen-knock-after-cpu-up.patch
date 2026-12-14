@@ -5,7 +5,7 @@ Run: --entry 0 600 -smp 4
 Premise: 748-widen: [1-9][0-9]* processors knocked between cpu_up\(\) and their first thread
 
 diff --git a/uros/src/mach_kernel/kern/startup.c b/uros/src/mach_kernel/kern/startup.c
-index 6a57c428..51b3b7c5 100644
+index e2a70ba4a..705a2de44 100644
 --- a/uros/src/mach_kernel/kern/startup.c
 +++ b/uros/src/mach_kernel/kern/startup.c
 @@ -189,6 +189,7 @@
@@ -16,7 +16,7 @@ index 6a57c428..51b3b7c5 100644
  #include <cpus.h>
  #include <mach_host.h>
  #include <kernel_test.h>
-@@ -650,6 +651,29 @@ cpu_launch_first_thread(
+@@ -652,6 +653,29 @@ cpu_launch_first_thread(
  
  	cpu_up(mycpu);
  
@@ -47,10 +47,10 @@ index 6a57c428..51b3b7c5 100644
  
  	/*
 diff --git a/uros/src/mach_kernel/x86_64/cpu/startup.c b/uros/src/mach_kernel/x86_64/cpu/startup.c
-index d785fc24..0c7b0581 100644
+index 8b69dd399..c28bb816b 100644
 --- a/uros/src/mach_kernel/x86_64/cpu/startup.c
 +++ b/uros/src/mach_kernel/x86_64/cpu/startup.c
-@@ -517,6 +517,8 @@ ast_vector_check(void)
+@@ -529,6 +529,8 @@ ast_vector_check(void)
   * lower it with interrupts off, so that the replay is all that runs, and
   * see that the replay added no acknowledgement.
   */
@@ -59,9 +59,9 @@ index d785fc24..0c7b0581 100644
  static void
  replay_ack_check(void)
  {
-@@ -606,6 +608,14 @@ machine_processors_ready(void)
- 		       " — WRONG, one that never goes idle is one the "
- 		       "scheduler will never dispatch to (#461)");
+@@ -659,6 +661,14 @@ machine_processors_ready(void)
+ 			}
+ 		}
  
 +		/* 748-widen: said here, in thread context. */
 +		{
