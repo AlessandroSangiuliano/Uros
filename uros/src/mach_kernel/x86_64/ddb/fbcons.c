@@ -540,12 +540,20 @@ static int fbcons_painter_take(uint32_t me, int how)
 static void fbcons_paint_as(int how)
 {
 	uint32_t	me;
-	int		held;
+	int		held, masked;
 	uint64_t	t0;
 
 	if (!fbcons_marked())
 		return;
 	t0 = rdtsc_ordered();
+	/*
+	 * Asked once, of the way this paint was asked for: the looks after
+	 * letting go are tries whoever asked, and the way down's are not
+	 * a writer's (found in review: a DDB session that went on would have
+	 * been counted, and the census said WRONG of it).
+	 */
+	masked = how != FBCONS_PAINT_NOW && !interrupts_enabled() &&
+		 percpu_active_thread() != 0;
 	disable_preemption();
 	me = (uint32_t) (lapic_present() ? lapic_id() : 0) + 1;
 	for (;;) {
@@ -553,8 +561,7 @@ static void fbcons_paint_as(int how)
 		if (held == 0)
 			break;
 		fb_paints++;
-		if (how != FBCONS_PAINT_NOW && !interrupts_enabled() &&
-		    percpu_active_thread() != 0)
+		if (masked)
 			fb_paints_masked++;
 		fbcons_paint_rows();
 		if (held < 0)
