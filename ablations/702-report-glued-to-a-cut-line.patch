@@ -6,10 +6,10 @@ Script: scripts/double-panic-boot.sh
 Expect: double-panic-check: WRONG
 
 diff --git a/uros/src/mach_kernel/x86_64/ddb/cons.c b/uros/src/mach_kernel/x86_64/ddb/cons.c
-index 2146755f..79839202 100644
+index 8077f1664..d7212a389 100644
 --- a/uros/src/mach_kernel/x86_64/ddb/cons.c
 +++ b/uros/src/mach_kernel/x86_64/ddb/cons.c
-@@ -573,23 +573,6 @@ void cons_report_begin(void)
+@@ -686,24 +686,6 @@ void cons_report_begin(void)
  	}
  	cons_report_depth = 0;
  	cons_report_epoch++;
@@ -29,6 +29,7 @@ index 2146755f..79839202 100644
 -			cons_wire_put('\n', locked);
 -		if (locked)
 -			hw_lock_unlock(&cons_tx_lock);
+-		cons_paint();	/* #1147: after the hold */
 -	}
  }
  
