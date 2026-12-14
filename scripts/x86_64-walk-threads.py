@@ -298,19 +298,22 @@ for i in range(int(nslots) if nslots is not None else 0):
               ev("cpu_data[%d].active_thread" % i),
               ev("processor_array[%d].runq.count" % i),
               ev("processor_array[%d].quantum" % i), ev("need_ast[%d]" % i)))
-off = ev("(long) &((struct processor *) 0)->processor_queue")
-base = ev("(long) &processor_array[0]")
-size = ev("(long) sizeof(processor_array[0])")
-hd = ev("(long) &default_pset.idle_queue")
-nx = ev("(long) default_pset.idle_queue.next")
+# Addresses as unsigned: a kernel address read as a signed long is negative,
+# and the head read so never equalled the links that lead back to it.
+M64 = (1 << 64) - 1
+off = ev("(unsigned long) &((struct processor *) 0)->processor_queue")
+base = ev("(unsigned long) &processor_array[0]")
+size = ev("(unsigned long) sizeof(processor_array[0])")
+hd = ev("(unsigned long) &default_pset.idle_queue")
+nx = ev("(unsigned long) default_pset.idle_queue.next")
 if None not in (off, base, size, hd, nx):
-    head, e, order = int(hd), int(nx), []
+    head, e, order = int(hd) & M64, int(nx) & M64, []
     while e != head and len(order) < 64:
-        order.append("cpu%d" % ((e - int(off) - int(base)) // int(size)))
-        n = ev("((queue_entry_t) %d)->next" % e)
+        order.append("cpu%d" % ((e - int(off) - (int(base) & M64)) // int(size)))
+        n = ev("(unsigned long) ((queue_entry_t) %#x)->next" % e)
         if n is None:
             break
-        e = int(n)
+        e = int(n) & M64
     print("=== idle queue, head first: %s" % (" ".join(order) or "empty"))
 # And every queue that holds a thread, head to tail: which thread a processor
 # takes next is the head of the best queue.  `links' is a thread's first field.
