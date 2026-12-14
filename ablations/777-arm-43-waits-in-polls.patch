@@ -7,10 +7,11 @@ Run: --entry 14 300 -smp 4
 Expect: act_test: \[43\] a receive whose port was destroyed under it had not ended after 2000 waits
 
 diff --git a/uros/src/tests/act_test/act_test.c b/uros/src/tests/act_test/act_test.c
+index 05a821292..57c7b49c0 100644
 --- a/uros/src/tests/act_test/act_test.c
 +++ b/uros/src/tests/act_test/act_test.c
-@@ -8633,7 +8633,7 @@ arm_forty_two_simple_message_scattered(void)
- #define	A43_TRIES	3
+@@ -8993,7 +8993,7 @@ arm_forty_two_simple_message_scattered(void)
+ #define	A43_SPACE_MS	2500	/* between two tries, by the clock (#1025) */
  #define	A43_LIST	3000	/* kalloc.4096 */
  #define	A43_POLLS	2000	/* depressed: a millisecond at most */
 -#define	A43_ASLEEP_MS	20000	/* and then asleep, by the clock (#1009) */
