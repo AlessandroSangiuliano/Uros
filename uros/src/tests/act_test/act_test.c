@@ -8990,6 +8990,7 @@ arm_forty_two_simple_message_scattered(void)
  */
 #define	A43_ROUNDS	128
 #define	A43_TRIES	3
+#define	A43_SPACE_MS	2500	/* between two tries, by the clock (#1025) */
 #define	A43_LIST	3000	/* kalloc.4096 */
 #define	A43_POLLS	2000	/* depressed: a millisecond at most */
 #define	A43_ASLEEP_MS	20000	/* and then asleep, by the clock (#1009) */
@@ -9136,6 +9137,29 @@ a43_round(mach_port_t host, const char *zone, int what, int *grew)
 	return 1;
 }
 
+/*
+ * #1025: the tries A43_SPACE_MS apart by the clock, as the rounds once spaced
+ * them.  A receive of "1 ms" lasted 10 to 20 while timeouts were counted in
+ * ticks, a round about 2.5 s, and three tries spanned about 7.5 s: another
+ * task's ports, taken and given back, came and went inside them.  The receives
+ * now last 1 ms and a round 140, and three tries fit inside one such burst --
+ * pthread_test's trap sweep makes and ends 200 tasks and 200 threads, and their
+ * ports, about 800, came back 1 to 3 s later on OMEGA.  On the union of #1025
+ * [43] said WRONG in 10 boots of its merge test and A/B, 0 on the epic; where a
+ * later round read the zone, it had fallen back, and a round on the epic that
+ * began inside such a burst read it fall by 840.  A port this test leaks stays
+ * gone however far apart the tries are.
+ */
+static void
+a43_space(void)
+{
+	struct act_window	w;
+
+	act_window_start(&w, 100);
+	while (!act_window_over(&w, A43_SPACE_MS))
+		act_window_wait(&w);
+}
+
 static int
 a43_asked(mach_port_t host, const char *zone, int what, const char *how)
 {
@@ -9143,6 +9167,8 @@ a43_asked(mach_port_t host, const char *zone, int what, const char *how)
 	unsigned	try;
 
 	for (try = 0; try < A43_TRIES; try++) {
+		if (try > 0)
+			a43_space();
 		if (!a43_round(host, zone, what, &grew)) {
 			printf("act_test: [43] %s could not be read — WRONG\n",
 			       zone);
@@ -9155,8 +9181,8 @@ a43_asked(mach_port_t host, const char *zone, int what, const char *how)
 		}
 	}
 	printf("act_test: [43] %d receive(s) %s grew %s by %d, %u time(s) out of "
-	       "%u — WRONG (#871)\n", A43_ROUNDS, how, zone, grew, A43_TRIES,
-	       A43_TRIES);
+	       "%u, %u ms apart — WRONG (#871)\n", A43_ROUNDS, how, zone, grew,
+	       A43_TRIES, A43_TRIES, A43_SPACE_MS);
 	return 0;
 }
 
