@@ -613,6 +613,17 @@ callout_start_softclocks(void)
 }
 
 /*
+ * #461: whether `cpu''s softclock thread has reached its loop -- the startup's
+ * census of idle processors names it beside a processor that never went idle,
+ * since each one runs its own before its first idle (#1025).
+ */
+struct thread_shuttle *
+callout_softclock_thread(int cpu)
+{
+	return cpu >= 0 && cpu < NCPUS ? CC_CPU(cpu)->cc_thread : THREAD_NULL;
+}
+
+/*
  * The deadline and the precision of a callout asked for `when' from now, or
  * at `when' with C_ABSOLUTE.
  *

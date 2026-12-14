@@ -46,6 +46,9 @@
 #include <cpu/console_marks_test.h>	/* #757: the marks, on the console */
 #include <cpu/clear_wait_test.h>	/* #599: -V */
 #include <cpu/wakee_test.h>	/* #777: -w */
+#include <kern/callout.h>	/* #461: each processor's softclock */
+#include <mach/machine.h>	/* #461: machine_slot[], who is up */
+#include <ddb/ksym.h>		/* #461: what a busy processor runs */
 #include <cpu/idle_wake_test.h>	/* #738: -s */
 #include <time/timer_ref_test.h>	/* #787: -o */
 #include <cpu/pset_test.h>	/* #787: -q */
@@ -614,6 +617,47 @@ machine_processors_ready(void)
 		       idle >= (int) (got - 1) ? "" :
 		       " — WRONG, one that never goes idle is one the "
 		       "scheduler will never dispatch to (#461)");
+
+		/*
+		 * And which one, running what (#1025).  Twice on #1025's union
+		 * under TCG at six processors, on GitHub's runners, one of them
+		 * stayed out of the idle loop for the whole bound, where on
+		 * OMEGA all five reach it in 5 ms; the line said only how many.
+		 * Since #1025 each processor runs its own softclock thread
+		 * before its first idle, so whether that one has reached its
+		 * loop is said beside what the processor runs.
+		 */
+		if (idle < (int) (got - 1)) {
+			unsigned	c;
+
+			for (c = 0; c < NCPUS; c++) {
+				processor_t	p = cpu_to_processor(c);
+				thread_t	t;
+				const char	*fn = 0;
+				uint64_t	off = 0;
+
+				if (!machine_slot[c].is_cpu ||
+				    !machine_slot[c].running ||
+				    c == (unsigned) cpu_number() ||
+				    p->state == PROCESSOR_IDLE)
+					continue;
+				t = cpu_data[c].active_thread;
+				if (t != THREAD_NULL && t->continuation != 0)
+					fn = ksym_lookup((uint64_t) (uintptr_t)
+							 t->continuation, &off);
+				printf("startup: processor %u not idle: state %d, "
+				       "next_thread %p, thread %p (idle thread %p, "
+				       "softclock %p), state 0x%x, priority %d, "
+				       "continuation %s+0x%llx (#461)\n", c,
+				       p->state, (void *) p->next_thread,
+				       (void *) t, (void *) p->idle_thread,
+				       (void *) callout_softclock_thread((int) c),
+				       t != THREAD_NULL ? (unsigned) t->state : 0,
+				       t != THREAD_NULL ? t->sched_pri : 0,
+				       fn != 0 ? fn : "none",
+				       (unsigned long long) off);
+			}
+		}
 
 		hwp_report();		/* #736: every processor is past it now */
 		pmc_report();		/* #804: and past pmc_init_cpu() */
