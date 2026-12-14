@@ -1,0 +1,37 @@
+Kind: ablation
+Issue: #1025
+Over: 1025-widen-38-child-stopped.patch
+Takes out: 7520e271 -- the child of musl_test [38] spins 500 ms of the wall again, the time it stood still counted as spun: stopped by the widen for 1 s from 10 ms in, it was on the processor about 10 ms, and [38] must say its time was not there
+Run: --entry 14 600 -smp 4
+Expect: musl_test: \[38\] WRONG -- .*its time was NOT there
+
+diff --git a/uros/src/tests/musl_test/musl_test.c b/uros/src/tests/musl_test/musl_test.c
+index 9db169c3a..50108c0d5 100644
+--- a/uros/src/tests/musl_test/musl_test.c
++++ b/uros/src/tests/musl_test/musl_test.c
+@@ -3046,22 +3046,17 @@ wait_rusage_run(void)
+ 	if (c < 0)
+ 		return fork_refused_status();
+ 	if (c == 0) {
+-		struct timespec		t0, pv, t;
++		struct timespec		t0, t;
+ 		volatile unsigned long	n = 0;
+-		long long		on = 0, gap;
++		long long		on = RU_RUN_US;
+ 		int			i;
+ 
+ 		(void)clock_gettime(CLOCK_MONOTONIC, &t0);
+-		pv = t0;
+ 		do {
+ 			for (i = 0; i < 100000; i++)
+ 				n++;
+ 			(void)clock_gettime(CLOCK_MONOTONIC, &t);
+-			gap = ru_us(&pv, &t);
+-			if (gap <= RU_GAP_US)
+-				on += gap;
+-			pv = t;
+-		} while (on < RU_RUN_US && ru_us(&t0, &t) < RU_WALL_US);
++		} while (ru_us(&t0, &t) < RU_RUN_US);
+ 		printf("musl_test (rusage): the child was on the processor %lld "
+ 		       "ms by its own clock, in %lld ms of the wall\n",
+ 		       on / 1000, ru_us(&t0, &t) / 1000);
