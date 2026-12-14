@@ -1,11 +1,11 @@
 Kind: widen
 Issue: #1025
-Holds open: the restart's window after the stop -- right after halt_all_cpus(TRUE) has stopped the others, a callout of the restarting processor's falls due at once, one not run in the interrupt, so that its interrupt wakes that processor's softclock, bound to it and above the restarting thread, and the restart waits 50 ms by the TSC before it goes on.  A good tree has interrupts off from before the stop: the callout's interrupt does not come, and the restart goes on on the processor it began on, as the widen's second line says
+Holds open: the restart's window after the stop -- right after halt_all_cpus(TRUE) has stopped the others, a callout of the restarting processor's falls due at once, one not run in the interrupt, so that its interrupt wakes that processor's softclock, bound to it and above the restarting thread, and the restart waits 50 ms by the TSC before it goes on.  The widen's first line is said once the others have stopped: printed while they gave the console's final copy, it came out in two pieces under TCG, and the premise read no line of it.  A good tree has interrupts off from before the stop: the callout's interrupt does not come, and the restart goes on on the processor it began on, as the widen's second line says
 Run: --entry 52 300 -smp 4
 Premise: #1025 widen: a callout of cpu [0-9]+ falls due after the stop, and the restart waits 50 ms
 
 diff --git a/uros/src/mach_kernel/x86_64/cpu/model.c b/uros/src/mach_kernel/x86_64/cpu/model.c
-index d62a513b3..3d947196c 100644
+index d62a513b3..1c3859e48 100644
 --- a/uros/src/mach_kernel/x86_64/cpu/model.c
 +++ b/uros/src/mach_kernel/x86_64/cpu/model.c
 @@ -29,6 +29,7 @@
@@ -32,7 +32,7 @@ index d62a513b3..3d947196c 100644
  /*
   * Stop the machine, or restart it.
   *
-@@ -329,6 +339,18 @@ halt_all_cpus(boolean_t reboot)
+@@ -329,6 +339,19 @@ halt_all_cpus(boolean_t reboot)
  	 * consumed by nobody.
  	 */
  	ipi_halt_others();
@@ -42,6 +42,7 @@ index d62a513b3..3d947196c 100644
 +		callout_init(&widen_1025_c);
 +		(void) callout_reset_on(&widen_1025_c, 0, 0, widen_1025_due,
 +					(void *) 0, cpu, 0);
++		halt_wait_others();	/* the line whole, after their last words */
 +		printf("#1025 widen: a callout of cpu %d falls due after the "
 +		       "stop, and the restart waits 50 ms\n", cpu);
 +		reset_wait_us(50000);
