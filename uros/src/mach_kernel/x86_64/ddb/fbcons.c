@@ -13,6 +13,7 @@
 #include <ddb/cons.h>
 #include <ddb/fbcons.h>
 #include <cpu/lapic.h>		/* #1147: who paints */
+#include <cpu/percpu.h>		/* #1147: whether a thread has run */
 #include <cpu/regs.h>
 #include <pmap/pmap.h>
 #include <time/tsc.h>
@@ -173,6 +174,15 @@ static volatile uint32_t fb_painter;
 #define FB_PAINTER_SPINS	1000000u
 
 static int		 fb_painter_gave_up;
+
+/*
+ * #1147: the looks that painted, and of them those made with interrupts
+ * masked once a thread had run -- which nothing but the way down may make,
+ * and which the quiet census says WRONG of (cons_ring_so_far()).  Advisory
+ * and unlocked, like the counts above.
+ */
+static uint64_t		 fb_paints;
+static uint64_t		 fb_paints_masked;
 
 /*
  * ⚠️ Advisory and unlocked, like the console's own counters and for the same
@@ -539,6 +549,10 @@ static void fbcons_paint_as(int how)
 		held = fbcons_painter_take(me, how);
 		if (held == 0)
 			break;
+		fb_paints++;
+		if (how != FBCONS_PAINT_NOW && !interrupts_enabled() &&
+		    percpu_active_thread() != 0)
+			fb_paints_masked++;
 		fbcons_paint_rows();
 		if (held < 0)
 			break;
@@ -554,6 +568,12 @@ void fbcons_paint(int how)
 {
 	if (fb_ready)
 		fbcons_paint_as(how);
+}
+
+void fbcons_paint_counts(uint64_t *paints, uint64_t *masked)
+{
+	*paints = fb_paints;
+	*masked = fb_paints_masked;
 }
 
 /*

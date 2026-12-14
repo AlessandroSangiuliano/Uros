@@ -387,5 +387,27 @@ cons_ring_so_far(const char *lead, int log_only)
 			       (unsigned long long) fbcons_glyphs(),
 			       (unsigned long long) fbcons_scrolls(),
 			       n, first, fbcons_not_utf8());
+
+		/*
+		 * #1147: and how the panel was painted.  Never with interrupts
+		 * masked once a thread has run, the way down's apart: the
+		 * screen's time is a device's, and paid there it is paid with
+		 * the processor's clock stopped -- the tick's drain paid it so,
+		 * and stopped the clock for up to 13.6 s.  Drawn when it is
+		 * WRONG, as every verdict is (#920).
+		 */
+		{
+			uint64_t paints, masked;
+
+			fbcons_paint_counts(&paints, &masked);
+			printf_log_only_if(log_only && masked == 0,
+			       "%sthe panel painted %llu times so far, %llu of "
+			       "them with interrupts masked once a thread had "
+			       "run%s (#1147)\n", lead,
+			       (unsigned long long) paints,
+			       (unsigned long long) masked,
+			       masked == 0 ? "" : " -- WRONG: the screen's time "
+			       "paid with the processor's clock stopped");
+		}
 	}
 }

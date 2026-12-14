@@ -126,6 +126,13 @@ void fbcons_putc(char c);
 void fbcons_paint(int how);
 
 /*
+ * #1147: how many looks painted the panel, and how many of them with
+ * interrupts masked once a thread had run, the way down's apart -- none, on a
+ * console whose screen's time is never paid with the clock stopped.
+ */
+void fbcons_paint_counts(uint64_t *paints, uint64_t *masked);
+
+/*
  * The bytes kept while there was no screen, so far (#666), for #373's zone to
  * start from: how many are kept, the bytes themselves in *bytes, and in
  * *offered how many were handed over in all -- more than kept once the 64 KiB
