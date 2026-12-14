@@ -1,0 +1,105 @@
+Kind: widen
+Issue: #1144
+Holds open: the moment between a thread's fault and its task's ports -- each thread but the first of a task to fault at 0x5300000 waits there, off its processor and not to be woken by an abort, until ipc_task_terminate() has shut the task's IPC down, 2 s at most: before itk_lock in exception_try_task(), where act_test [53]'s children read the task's exception ports, and before the task's port is taken for an exception's identity in exception(), where [59]'s children raise to their own ports.  The first goes on, and the task is terminated meanwhile: by that thread in [53], by the parent in [59].  thread_terminate() takes a waiting thread off the task's list where it waits, as it did the thread a merge test met once in 6688 boots
+Run: --entry 14 1200 -smp 4
+Premise: 1144-widen: a thread of task 0x[0-9a-f]+ held before itk_lock until the task's IPC was shut down
+Premise: 1144-widen: a thread of task 0x[0-9a-f]+ held before its task's port until the task's IPC was shut down
+
+diff --git a/uros/src/mach_kernel/kern/exception.c b/uros/src/mach_kernel/kern/exception.c
+index 1dbe7b5ad..e4bcb92c7 100644
+--- a/uros/src/mach_kernel/kern/exception.c
++++ b/uros/src/mach_kernel/kern/exception.c
+@@ -324,6 +324,40 @@ exception_task_identity(
+ 	return task_port;
+ }
+ 
++/*
++ * 1144-widen: each thread but the first of a task to fault at 0x5300000 waits
++ * here, off its processor and not to be woken by an abort, until
++ * ipc_task_terminate() has shut the task's IPC down, 2 s at most.
++ */
++static void
++w1144_hold(
++	task_t			task,
++	exception_data_t	code,
++	mach_msg_type_number_t	codeCnt,
++	const char		*where)
++{
++	if (codeCnt < 2 || code[1] != 0x5300000 ||
++	    __sync_fetch_and_add(&task->w1144_faults, 1) == 0)
++		return;
++	itk_lock(task);
++	if (task->itk_self == IP_NULL) {
++		itk_unlock(task);
++		printf("1144-widen: a thread of task %p found the task's IPC "
++		       "shut down %s, not held\n", (void *)task, where);
++		return;
++	}
++	assert_wait((event_t) &task->itk_self, FALSE);
++	itk_unlock(task);
++	thread_set_timeout(2 * hz);
++	thread_block((void (*)(void)) 0);
++	if (current_thread()->wait_result == THREAD_TIMED_OUT)
++		printf("1144-widen: a thread of task %p held %s for 2 s, the "
++		       "task's IPC still there\n", (void *)task, where);
++	else
++		printf("1144-widen: a thread of task %p held %s until the "
++		       "task's IPC was shut down\n", (void *)task, where);
++}
++
+ 
+ #ifdef MACHINE_FAST_EXCEPTION	/* from <machine/thread.h> if at all */
+ /*
+@@ -813,6 +847,8 @@ exception(
+ 
+ 	case EXCEPTION_DEFAULT:
+ 		c_thr_exc_raise++;
++		w1144_hold(a_self->task, code, codeCnt,
++			   "before its task's port");	/* 1144-widen */
+ 		task_port = exception_task_identity(a_self, exc_port, exception);
+ 		kr = exception_raise(exc_port,
+ 				retrieve_act_self_fast(a_self),
+@@ -916,6 +952,7 @@ exception_try_task(
+ 	 *	Optimized version of retrieve_task_exception.
+ 	 */
+ 
++	w1144_hold(task, code, codeCnt, "before itk_lock");	/* 1144-widen */
+ 	itk_lock(task);
+ 	if (task->itk_self == IP_NULL) {
+ 		/*
+diff --git a/uros/src/mach_kernel/kern/ipc_tt.c b/uros/src/mach_kernel/kern/ipc_tt.c
+index 10f81718a..92711e85e 100644
+--- a/uros/src/mach_kernel/kern/ipc_tt.c
++++ b/uros/src/mach_kernel/kern/ipc_tt.c
+@@ -320,6 +320,7 @@ ipc_task_terminate(
+ 		queue_enter(&gone, tr, struct task_rights *, tr_link);
+ 	}
+ 	itk_unlock(task);
++	thread_wakeup((event_t) &task->itk_self);	/* 1144-widen */
+ 
+ 	/* release the naked send rights */
+ 
+diff --git a/uros/src/mach_kernel/kern/task.c b/uros/src/mach_kernel/kern/task.c
+index 382b478ae..87582ae92 100644
+--- a/uros/src/mach_kernel/kern/task.c
++++ b/uros/src/mach_kernel/kern/task.c
+@@ -740,6 +740,7 @@ task_create_local(
+ 	new_task->user_data = 0;
+ 	/* #963: born with no name -- a fork's child does not take its parent's */
+ 	bzero(new_task->name, sizeof new_task->name);
++	new_task->w1144_faults = 0;	/* 1144-widen */
+ 
+ 	new_task->res_act_count = 0;	/* used unconditionally */
+ #if	TASK_SWAPPER
+diff --git a/uros/src/mach_kernel/kern/task.h b/uros/src/mach_kernel/kern/task.h
+index d7e5f5d7c..4c5134f8d 100644
+--- a/uros/src/mach_kernel/kern/task.h
++++ b/uros/src/mach_kernel/kern/task.h
+@@ -315,6 +315,7 @@ typedef struct task {
+ 	 * none: task_create_internal empties it, a fork's child included.
+ 	 */
+ 	char		name[URMACH_TASK_NAME_MAX];
++	int		w1144_faults;	/* 1144-widen: its faults at 0x5300000 */
+ 	MACHINE_TASK
+ } Task;
+ 

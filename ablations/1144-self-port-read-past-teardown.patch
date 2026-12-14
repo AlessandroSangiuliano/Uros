@@ -1,0 +1,25 @@
+Kind: ablation
+Issue: #1144
+Over: 1144-widen-held-past-the-teardown.patch
+Takes out: retrieve_task_self_live()'s question of itk_self under itk_lock -- it asserts it again, and without assertions reads itk_sself, released by then: [59]'s children, held by the widen before their task's port is taken for an exception's identity, stop the kernel on the assertion
+Accel: tcg,kvm
+Run: --entry 14 1200 -smp 4
+Expect: Assertion failed: file "src/mach_kernel/kern/ipc_tt\.c", line [0-9]+: task->itk_self != IP_NULL
+
+diff --git a/uros/src/mach_kernel/kern/ipc_tt.c b/uros/src/mach_kernel/kern/ipc_tt.c
+index 92711e85e..301cfc6da 100644
+--- a/uros/src/mach_kernel/kern/ipc_tt.c
++++ b/uros/src/mach_kernel/kern/ipc_tt.c
+@@ -527,11 +527,7 @@ retrieve_task_self_live(
+ 	assert(task == current_task());
+ 
+ 	itk_lock(task);
+-	if (task->itk_self == IP_NULL) {
+-		itk_unlock(task);
+-		*portp = IP_NULL;
+-		return FALSE;
+-	}
++	assert(task->itk_self != IP_NULL);
+ 
+ 	if ((port = task->itk_sself) == task->itk_self) {
+ 		/* no interposing */
