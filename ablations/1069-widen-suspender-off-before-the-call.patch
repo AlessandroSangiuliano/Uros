@@ -1,0 +1,20 @@
+Kind: widen
+Issue: #1069
+Holds open: the suspender off the processor between its read of the spinner's count and its call -- in act_test [8]'s first round it depresses itself for 20 ms there, and the spinner turns before anything asks it to stop, as when a thread woken at its own deadline preempts the suspender.  On a good tree that round is asked again and the arm passes, saying so
+Run: --entry 14 1200 -smp 1
+Premise: act_test: \[8\] .*and [1-9][0-9]* asked again
+
+diff --git a/uros/src/tests/act_test/act_test.c b/uros/src/tests/act_test/act_test.c
+index bd4240c09..c07449179 100644
+--- a/uros/src/tests/act_test/act_test.c
++++ b/uros/src/tests/act_test/act_test.c
+@@ -1810,6 +1810,9 @@ arm_eight_suspend_a_spinner(void)
+ 	for (round = 0; round < ARM8_ROUNDS; round++) {
+ 		nap(20);		/* it runs; this comes back */
+ 		asked = arm_eight_spins;
++		if (round == 0 && again == 0)	/* 1069-widen-suspender-off */
++			(void) thread_switch(MACH_PORT_NULL,
++					     SWITCH_OPTION_DEPRESS, 20);
+ 		called = __builtin_ia32_rdtsc();
+ 		kr = thread_suspend(arm_eight_thread);
+ 		answered = arm_eight_spins;
