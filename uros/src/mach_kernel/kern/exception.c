@@ -272,8 +272,8 @@ urmach_exception_get_state(
  *		The thread is no longer active, and act_abort() installed its
  *		special handler, which ends it on its way out, as
  *		exception_no_server() ends a thread that should halt.  It
- *		raises nothing: no task is left to say it came from, and a
- *		reply it waited for would have nobody left to abort the wait.
+ *		raises nothing: no task is left to say it came from, and the
+ *		abort still pending on it would end its wait for the reply.
  *	Conditions:
  *		Nothing locked and no resources held.
  *	Returns:

@@ -1,7 +1,7 @@
 Kind: ablation
 Issue: #1144
 Over: 1144-widen-held-past-the-teardown.patch
-Takes out: exception_task_identity()'s refusal -- a thread whose task's IPC has been shut down raises its exception all the same, with no task in it, and waits for a reply nobody is left to abort: [59]'s children, held by the widen until their task's teardown, send the parent exceptions that name no task
+Takes out: exception_task_identity()'s refusal -- a thread whose task's IPC has been shut down raises its exception all the same, with no task in it, its wait for the reply ended at once by the abort still pending on it: [59]'s children, held by the widen until their task's teardown, send the parent exceptions that name no task
 Accel: tcg,kvm
 Run: --entry 14 1200 -smp 4
 Expect: act_test: \[59\] [0-9]+ of [0-9]+ exceptions from [0-9]+ tasks of [0-9]+ threads named no task
