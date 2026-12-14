@@ -323,10 +323,20 @@ while q != head and nt < 64:
                 fr = kst - 176                       # before #770: atop the stack
             rip = int(ev("*(unsigned long *)%d" % (fr + 136)))
             rsp = int(ev("*(unsigned long *)%d" % (fr + 160)))
+            # #1025: the wait's timer is a callout, pending while on its
+            # queue (CALLOUT_PENDING, 0x0004 in kern/callout.h) and due at
+            # c_time on the queues' clock.  It was a timer_elt with a `set',
+            # and reading that left every activation unreadable.
+            tm = th["timer"]
+            try:
+                timer = "timer.pending=%d due=%u" % (
+                    (int(tm["c_iflags"]) & 0x0004) != 0, int(tm["c_time"]))
+            except gdb.error:
+                timer = "timer.set=%d" % int(tm["set"])  # before #1025
             print("  act %#x th %#x state=%#x[%s] wait_event=%s ith_state=%#x mq=%#x futex=%#x "
-                  "timer.set=%d utime=%u stime=%u cont=%s urip=%#x %s ursp=%#x" % (
+                  "%s utime=%u stime=%u cont=%s urip=%#x %s ursp=%#x" % (
                       a, int(th), st, flags, ksym(th["wait_event"]), int(th["ith_state"]) & 0xffffffff,
-                      int(th["saved"]["receive"]["mqueue"]), int(th["futex_uaddr"]), int(th["timer"]["set"]),
+                      int(th["saved"]["receive"]["mqueue"]), int(th["futex_uaddr"]), timer,
                       int(th["user_timer"]["low_bits"]), int(th["system_timer"]["low_bits"]),
                       ksym(th["continuation"]) if int(th["continuation"]) else "0", rip, symb(rip), rsp))
             # What the scheduler chose by (#889): a thread runnable for twenty
