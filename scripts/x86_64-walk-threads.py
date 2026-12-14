@@ -280,6 +280,38 @@ print("=== cpu0 next_thread=%s pset idle_count=%s; active: state=%s act.ast=%s "
           ev("cpu_data[0].active_thread->top_act->user_stop_count"),
           ev("cpu_data[0].active_thread->handoff_target"),
           ev("cpu_data[0].active_thread->handoff_wakee")))
+# #1025: every processor, and the idle queue in its order.  A processor the
+# stop took in halt_cpu() is still on the scheduler's books: one stopped in its
+# idle loop stays on the idle queue, and thread_setrun() hands a runnable
+# thread to the first processor there, as its next_thread.  The two walks of
+# entry 52 whose restart was lost read processor 0 alone, and could not say
+# where the restarting thread had gone.
+nslots = ev("sizeof(processor_array) / sizeof(processor_array[0])")
+for i in range(int(nslots) if nslots is not None else 0):
+    slot = ev("machine_slot[%d].is_cpu" % i)
+    if slot is None or not int(slot):
+        continue
+    print("=== cpu%d state=%s next_thread=%s active=%s runq count=%s quantum=%s "
+          "need_ast=%s" % (
+              i, ev("processor_array[%d].state" % i),
+              ev("processor_array[%d].next_thread" % i),
+              ev("cpu_data[%d].active_thread" % i),
+              ev("processor_array[%d].runq.count" % i),
+              ev("processor_array[%d].quantum" % i), ev("need_ast[%d]" % i)))
+off = ev("(long) &((struct processor *) 0)->processor_queue")
+base = ev("(long) &processor_array[0]")
+size = ev("(long) sizeof(processor_array[0])")
+hd = ev("(long) &default_pset.idle_queue")
+nx = ev("(long) default_pset.idle_queue.next")
+if None not in (off, base, size, hd, nx):
+    head, e, order = int(hd), int(nx), []
+    while e != head and len(order) < 64:
+        order.append("cpu%d" % ((e - int(off) - int(base)) // int(size)))
+        n = ev("((queue_entry_t) %d)->next" % e)
+        if n is None:
+            break
+        e = int(n)
+    print("=== idle queue, head first: %s" % (" ".join(order) or "empty"))
 # And every queue that holds a thread, head to tail: which thread a processor
 # takes next is the head of the best queue.  `links' is a thread's first field.
 for rq in ("default_pset.runq", "processor_array[0].runq"):
