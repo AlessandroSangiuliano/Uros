@@ -29,6 +29,11 @@
  * reads back from the framebuffer.  That is the whole of its dependency list,
  * and it is the property that makes it worth having: the moment output matters
  * most is the moment the rest of the machine is least trustworthy.
+ *
+ * ⚠️ One flag, since #1147: who paints the panel from the grid.  A painter
+ * holds preemption off; a writer that finds it held leaves its rows to it, or
+ * waits for it only where interrupts are on, and the way down waits a bounded
+ * time and then paints regardless.
  */
 
 #ifndef _X86_64_DDB_FBCONS_H_
@@ -85,12 +90,40 @@ void fbcons_ddb_left(void);
 
 /*
  * One byte, of a character or of its UTF-8 sequence (#661), so every writer
- * may call it unconditionally.  Drawn once
- * fbcons_init() has succeeded; before that, kept for fbcons_init() to draw
- * (the first 64 KiB, #666); after an fbcons_init() that found no screen, a
- * no-op.
+ * may call it unconditionally.  Into the cell grid once fbcons_init() has
+ * succeeded, and on the panel when fbcons_paint() next paints (#1147); before
+ * that, kept for fbcons_init() to draw (the first 64 KiB, #666); after an
+ * fbcons_init() that found no screen, a no-op.
+ *
+ * ⚠️ One writer at a time: the cursor, the decoder and the grid are the
+ * caller's to serialise, and cons.c does it under its ring's lock, in the
+ * order its ring has the bytes.  Memory only, so it is cheap enough for that
+ * lock: a scroll is a copy of the grid's rows, and nothing is drawn here.
  */
 void fbcons_putc(char c);
+
+/*
+ * Paint the panel from the grid (#1147): the cells the bytes changed since the
+ * last paint, and only those.
+ *
+ *   FBCONS_PAINT_TRY   a painter at work on another processor is left to it,
+ *                      and it paints what is marked before it stops
+ *   FBCONS_PAINT_WAIT  that painter is waited for -- a caller with interrupts
+ *                      on, which a long paint elsewhere only slows
+ *   FBCONS_PAINT_NOW   the way down's: that painter is waited for a bounded
+ *                      time, and then the panel is painted regardless, since
+ *                      one that never lets go is stopped -- a screen possibly
+ *                      garbled beats a screen that says nothing
+ *
+ * A painter that is this processor's own, interrupted, is never waited for.
+ * Whatever is painted is on the panel when this returns, past the
+ * write-combining buffers.
+ */
+#define FBCONS_PAINT_TRY	0
+#define FBCONS_PAINT_WAIT	1
+#define FBCONS_PAINT_NOW	2
+
+void fbcons_paint(int how);
 
 /*
  * The bytes kept while there was no screen, so far (#666), for #373's zone to
@@ -110,8 +143,8 @@ uint32_t fbcons_early(const char **bytes, uint32_t *offered);
  * sitting in a store buffer when the processor halts is the one line that
  * mattered, lost to the optimisation that made the rest cheap.
  *
- * Called on every newline, which costs a fence per LINE against a hundred
- * glyphs, and on the way down.
+ * Called by every paint, which costs a fence per paint against a line or
+ * more of glyphs, and on the way down.
  */
 void fbcons_flush(void);
 

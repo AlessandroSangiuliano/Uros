@@ -111,16 +111,19 @@ void cons_tx_spins_reset(void);
 void cons_async_set(int on);
 
 /*
- * Push what the port will take right now and return; never waits.  The idle
- * loop calls this, which is what gets out the bytes queued with no flush
- * after them.  Not the clock tick, since #1147: see cons.c.
+ * Paint the screen and push what the port will take right now, and return;
+ * never waits.  The idle loop calls this, which is what gets out the bytes
+ * queued with no flush after them, and paints the rows a writer with
+ * interrupts masked left.  Not the clock tick, since #1147: see cons.c.
  */
 void cons_drain(void);
 
 /*
- * Push everything that is queued, waiting for the transmitter within the
- * bound of #551.  printf() calls this once it has let its lock go, and a
- * self-test run calls it before the harness reads what it printed.
+ * Paint the screen, then push everything that is queued, waiting for the
+ * transmitter within the bound of #551.  printf() calls this once it has let
+ * its lock go, and a self-test run calls it before the harness reads what it
+ * printed.  The painting is the writer's, with interrupts as it has them, and
+ * none at all with them masked once a thread has run (#1147).
  */
 void cons_flush(void);
 
