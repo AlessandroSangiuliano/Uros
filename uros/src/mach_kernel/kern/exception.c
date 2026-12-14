@@ -250,6 +250,80 @@ urmach_exception_get_state(
 	return kr;
 }
 
+/*
+ *	Routine:	exception_past_teardown
+ *	Purpose:
+ *		The end of an exception taken by a thread of a task whose IPC
+ *		ipc_task_terminate() has shut down (#1144).
+ *
+ *		🔴 A THREAD CAN STILL BE ON ITS WAY THEN.  task_terminate()
+ *		shuts the task's IPC down once its loop has terminated every
+ *		activation, and thread_terminate() needs a thread only off its
+ *		processor: one waiting anywhere between its fault and the
+ *		task's ports -- on the activation's lock in exception(), on
+ *		itk_lock itself -- is taken off the task's list where it waits
+ *		and let go on, a mutex's wait not being one act_abort() ends.
+ *		By the time it reaches the task's ports they are released, and
+ *		their fields left as they were.  A merge test of #1025's union
+ *		met it once in 6688 boots, in act_test [53]'s children under
+ *		TCG at four processors: the assertion that the task's IPC was
+ *		there stopped the kernel.
+ *
+ *		The thread is no longer active, and act_abort() installed its
+ *		special handler, which ends it on its way out, as
+ *		exception_no_server() ends a thread that should halt.  It
+ *		raises nothing: no task is left to say it came from, and a
+ *		reply it waited for would have nobody left to abort the wait.
+ *	Conditions:
+ *		Nothing locked and no resources held.
+ *	Returns:
+ *		Doesn't return.
+ */
+static void
+exception_past_teardown(
+	task_t			task,
+	exception_type_t	exception)
+{
+	printf("exception: a thread of task %p took exception %d after the "
+	       "task's IPC was shut down; it raises nothing and ends on its "
+	       "way out (#1144)\n", (void *)task, (int)exception);
+	assert(thread_should_halt(current_thread()));
+	thread_exception_return();
+	/*NOTREACHED*/
+	panic("exception_past_teardown: returning!");
+}
+
+/*
+ *	Routine:	exception_task_identity
+ *	Purpose:
+ *		The task's port for an exception message's identity, taken
+ *		before the thread's, so that nothing else is held when there
+ *		is none: where the task's IPC has been shut down, the exception
+ *		port's right goes back and the thread ends, in
+ *		exception_past_teardown() (#1144).  retrieve_task_self_fast()'s
+ *		IP_NULL cannot say so, since a task can put a null port there.
+ *	Conditions:
+ *		Nothing locked; a send right and a reference held for
+ *		exc_port, which the message consumes.
+ *	Returns:
+ *		A send right (possibly null/dead) for the task's self port.
+ */
+static ipc_port_t
+exception_task_identity(
+	thread_act_t		a_self,
+	ipc_port_t		exc_port,
+	exception_type_t	exception)
+{
+	ipc_port_t		task_port;
+
+	if (!retrieve_task_self_live(a_self->task, &task_port)) {
+		ipc_port_release_send(exc_port);
+		exception_past_teardown(a_self->task, exception);
+		/*NOTREACHED*/
+	}
+	return task_port;
+}
+
 
 #ifdef MACHINE_FAST_EXCEPTION	/* from <machine/thread.h> if at all */
 /*
@@ -293,6 +367,7 @@ exception(
 	thread_act_t		a_self = self->top_act;
 	thread_act_t		cln_act;
 	ipc_port_t		exc_port;
+	ipc_port_t		task_port;
 	int			i;
 	struct exception_action *excp = &a_self->exc_actions[exception];
 	int			flavor;
@@ -541,9 +616,10 @@ exception(
 
 	case EXCEPTION_DEFAULT:
 		c_thr_exc_raise++;
+		task_port = exception_task_identity(a_self, exc_port, exception);
 		kr = exception_raise(exc_port,
 				retrieve_act_self_fast(a_self),
-				retrieve_task_self_fast(a_self->task),
+				task_port,
 				exception,
 				code, codeCnt);
 
@@ -564,9 +640,11 @@ exception(
 		kr = urmach_exception_get_state(a_self, exc_port, flavor, state,
 							&state_cnt);
 		if (kr == KERN_SUCCESS) {
+		    task_port = exception_task_identity(a_self, exc_port,
+							exception);
 		    kr = exception_raise_state_identity(exc_port,
 				retrieve_act_self_fast(a_self),
-				retrieve_task_self_fast(a_self->task),
+				task_port,
 				exception,
 				code, codeCnt,
 				&flavor,
@@ -637,6 +715,7 @@ exception(
 	ipc_thread_t		self = current_thread();
 	thread_act_t		a_self = self->top_act;
 	ipc_port_t		exc_port;
+	ipc_port_t		task_port;
 	int			i;
 	struct exception_action *excp = &a_self->exc_actions[exception];
 	int			flavor;
@@ -734,9 +813,10 @@ exception(
 
 	case EXCEPTION_DEFAULT:
 		c_thr_exc_raise++;
+		task_port = exception_task_identity(a_self, exc_port, exception);
 		kr = exception_raise(exc_port,
 				retrieve_act_self_fast(a_self),
-				retrieve_task_self_fast(a_self->task),
+				task_port,
 				exception,
 				code, codeCnt);
 
@@ -756,9 +836,11 @@ exception(
 		kr = urmach_exception_get_state(a_self, exc_port, flavor, state,
 							&state_cnt);
 		if (kr == KERN_SUCCESS) {
+		    task_port = exception_task_identity(a_self, exc_port,
+							exception);
 		    kr = exception_raise_state_identity(exc_port,
 				retrieve_act_self_fast(a_self),
-				retrieve_task_self_fast(a_self->task),
+				task_port,
 				exception,
 				code, codeCnt,
 				&flavor,
@@ -822,6 +904,7 @@ exception_try_task(
 	ipc_thread_t 	self = a_self->thread;
 	register task_t task = a_self->task;
 	register 	ipc_port_t exc_port;
+	ipc_port_t	task_port;
 	int 		flavor, i;
 	kern_return_t 	kr;
 
@@ -834,7 +917,20 @@ exception_try_task(
 	 */
 
 	itk_lock(task);
-	assert(task->itk_self != IP_NULL);
+	if (task->itk_self == IP_NULL) {
+		/*
+		 * 🔴 ipc_task_terminate() HAS RUN (#1144).  It empties
+		 * itk_self under this lock and then releases the exception
+		 * ports, leaving their fields as they were: what this would
+		 * read is no longer the task's.  It was asserted, and a thread
+		 * of a task being terminated came here after it, from its
+		 * fault: see exception_past_teardown().
+		 */
+		itk_unlock(task);
+		exception_past_teardown(task, exception);
+		/*NOTREACHED*/
+		return;
+	}
 	exc_port = task->exc_actions[exception].port;
 	if (exception == EXC_MACH_SYSCALL && exc_port == realhost.host_self) {
 		itk_unlock(task);
@@ -1098,9 +1194,10 @@ exception_try_task(
 
 	case EXCEPTION_DEFAULT:
 		c_tsk_exc_raise++;
+		task_port = exception_task_identity(a_self, exc_port, exception);
 		kr = exception_raise(exc_port,
 				retrieve_act_self_fast(a_self),
-				retrieve_task_self_fast(a_self->task),
+				task_port,
 				exception, code, codeCnt);
 
 		if (kr == KERN_SUCCESS ||
@@ -1119,9 +1216,11 @@ exception_try_task(
 		kr = urmach_exception_get_state(a_self, exc_port, flavor, state,
 							&state_cnt);
 		if (kr == KERN_SUCCESS) {
+		    task_port = exception_task_identity(a_self, exc_port,
+							exception);
 		    kr = exception_raise_state_identity(exc_port,
 				retrieve_act_self_fast(a_self),
-				retrieve_task_self_fast(a_self->task),
+				task_port,
 				exception,
 				code, codeCnt,
 				&flavor,
