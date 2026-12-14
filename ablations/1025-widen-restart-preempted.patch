@@ -1,0 +1,53 @@
+Kind: widen
+Issue: #1025
+Holds open: the restart's window after the stop -- right after halt_all_cpus(TRUE) has stopped the others, a callout of the restarting processor's falls due at once, one not run in the interrupt, so that its interrupt wakes that processor's softclock, bound to it and above the restarting thread, and the restart waits 50 ms by the TSC before it goes on.  A good tree has interrupts off from before the stop: the callout's interrupt does not come, and the restart goes on on the processor it began on, as the widen's second line says
+Run: --entry 52 300 -smp 4
+Premise: #1025 widen: a callout of cpu [0-9]+ falls due after the stop, and the restart waits 50 ms
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/model.c b/uros/src/mach_kernel/x86_64/cpu/model.c
+index d62a513b3..3d947196c 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/model.c
++++ b/uros/src/mach_kernel/x86_64/cpu/model.c
+@@ -29,6 +29,7 @@
+ #include <kern/boot_modules.h>
+ #include <cpu/reset.h>		/* #373: halt_all_cpus(TRUE) */
+ #include <boot/bootarg.h>	/* #373: -b */
++#include <kern/callout.h>	/* 1025-widen-restart-preempted */
+ 
+ /*
+  * How much physical memory this machine has, in bytes.
+@@ -264,6 +265,15 @@ halt_all_cpus_then_reset(void)
+ 	reset_machine();
+ }
+ 
++/* 1025-widen-restart-preempted: a callout that only has to come. */
++static struct callout	widen_1025_c;
++
++static void
++widen_1025_due(void *arg)
++{
++	(void) arg;
++}
++
+ /*
+  * Stop the machine, or restart it.
+  *
+@@ -329,6 +339,18 @@ halt_all_cpus(boolean_t reboot)
+ 	 * consumed by nobody.
+ 	 */
+ 	ipi_halt_others();
++	if (reboot) {
++		int	cpu = cpu_number();
++
++		callout_init(&widen_1025_c);
++		(void) callout_reset_on(&widen_1025_c, 0, 0, widen_1025_due,
++					(void *) 0, cpu, 0);
++		printf("#1025 widen: a callout of cpu %d falls due after the "
++		       "stop, and the restart waits 50 ms\n", cpu);
++		reset_wait_us(50000);
++		printf("#1025 widen: the restart goes on after 50 ms on cpu %d, "
++		       "where it began on cpu %d\n", cpu_number(), cpu);
++	}
+ 	if (reboot)
+ 		halt_all_cpus_then_reset();
+ 	cons_port_close_latch();	/* #599: under the port's lock */
