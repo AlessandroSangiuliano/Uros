@@ -490,27 +490,47 @@ ipc_thr_act_terminate(thread_act_t thr_act)
 }
 
 /*
- *	Routine:	retrieve_task_self_fast
+ *	Routine:	retrieve_task_self_live
  *	Purpose:
  *		Optimized version of retrieve_task_self,
  *		that only works for the current task.
  *
- *		Return a send right (possibly null/dead)
- *		for the task's user-visible self port.
+ *		A send right (possibly null/dead) for the task's
+ *		user-visible self port, in *portp.
+ *
+ *		🔴 THE TASK'S IPC CAN BE GONE BY THE TIME THIS IS ASKED (#1144).
+ *		thread_terminate() stops a thread of a task being terminated
+ *		wherever it waits, on a mutex too, takes it off the task's
+ *		list and lets it go on to die on its own (#688): a thread on
+ *		its way here can arrive after task_terminate() has run
+ *		ipc_task_terminate(), which empties itk_self under this lock
+ *		and then releases itk_sself without clearing the field.  This
+ *		asserted itk_self and read itk_sself, a right no longer the
+ *		task's.  itk_self, under the lock, is what a reader may look
+ *		at, as is_active is for a space (#688).
  *	Conditions:
  *		Nothing locked.
+ *	Returns:
+ *		TRUE		*portp is the right.
+ *		FALSE		The task's IPC has been shut down: *portp is
+ *				IP_NULL, and nothing of the task was read.
  */
 
-ipc_port_t
-retrieve_task_self_fast(
-	register task_t		task)
+boolean_t
+retrieve_task_self_live(
+	task_t		task,
+	ipc_port_t	*portp)
 {
 	register ipc_port_t port;
 
 	assert(task == current_task());
 
 	itk_lock(task);
-	assert(task->itk_self != IP_NULL);
+	if (task->itk_self == IP_NULL) {
+		itk_unlock(task);
+		*portp = IP_NULL;
+		return FALSE;
+	}
 
 	if ((port = task->itk_sself) == task->itk_self) {
 		/* no interposing */
@@ -524,6 +544,28 @@ retrieve_task_self_fast(
 		port = ipc_port_copy_send(port);
 	itk_unlock(task);
 
+	*portp = port;
+	return TRUE;
+}
+
+/*
+ *	Routine:	retrieve_task_self_fast
+ *	Purpose:
+ *		retrieve_task_self_live()'s right alone: IP_NULL for a task
+ *		whose IPC has been shut down, as for one that put none there.
+ *		A caller that must tell the two apart, as an exception's
+ *		identity must, asks retrieve_task_self_live() (#1144).
+ *	Conditions:
+ *		Nothing locked.
+ */
+
+ipc_port_t
+retrieve_task_self_fast(
+	task_t		task)
+{
+	ipc_port_t port;
+
+	(void) retrieve_task_self_live(task, &port);
 	return port;
 }
 

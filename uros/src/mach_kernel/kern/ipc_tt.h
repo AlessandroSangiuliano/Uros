@@ -130,6 +130,11 @@ extern void ipc_thread_terminate(
 extern ipc_port_t retrieve_task_self_fast(
 	task_t		task);
 
+/* The same, and FALSE where the task's IPC has been shut down (#1144) */
+extern boolean_t retrieve_task_self_live(
+	task_t		task,
+	ipc_port_t	*portp);
+
 /* Return a send right for the thread's user-visible self port */
 extern ipc_port_t retrieve_act_self_fast(
 	thread_act_t);
