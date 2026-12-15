@@ -2234,7 +2234,9 @@ dma_region_drop(vm_offset_t kva, task_t owner, vm_size_t size, natural_t bdf)
  * was, it just used to have only one possible value.
  *
  * ⚠️ A machine with no remapping hardware, or booted without -I, answers no to
- * device_md_dma_isolates() and nothing below happens.  That is i386 always,
+ * device_md_dma_isolates() and nothing below happens -- an AMD machine booted
+ * with -i alone too, whose engine -i turns on, which until #684 answered yes.
+ * That is i386 always,
  * and x86-64 by default: the isolation is opt-in until #432 closes, so a
  * kernel that cannot survive it can still be booted to find out why.
  *

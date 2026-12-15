@@ -7854,7 +7854,7 @@ static void iommu_selftest(void)
 		 * anyone can do.
 		 */
 		if (ok && boot_flag('I')) {
-			int on = iommu_enable_passthrough();
+			int on = iommu_enable_translation();	/* #684 */
 
 			kputs("UrMach x86-64:   -I given: translation ");
 			kputs(on ? "IS ON, every device passing through —"
@@ -8008,10 +8008,24 @@ static void iommu_selftest(void)
 			const struct acpi_ioapic *io = acpi_ioapic(0);
 			uint16_t sid;
 
-			if (n != 0 && !was_on && iommu_translating())
+			if (n != 0 && !was_on && iommu_translating()) {
 				kputs("UrMach x86-64:   -i turned the engine on,"
 				      " every device passing through — amd-vi"
 				      " remaps only with it on\r\n");
+				/*
+				 * #684: and that is not -I.  The engine being on
+				 * made iommu_can_isolate() say yes, and every
+				 * driver's first DMA allocation then confined its
+				 * device in a boot that asked only for remapping.
+				 */
+				kputs("UrMach x86-64:   a device could be confined"
+				      " to what it is granted: ");
+				kputs(iommu_can_isolate()
+				      ? "yes — WRONG, isolation is -I's and -I was"
+					" not given (#684)\r\n"
+				      : "no — isolation is -I's, and -I was not"
+					" given (#684)\r\n");
+			}
 
 			/* #659: only a firmware can leave one on; QEMU never does. */
 			if (iommu_remapping_found_on() != 0) {

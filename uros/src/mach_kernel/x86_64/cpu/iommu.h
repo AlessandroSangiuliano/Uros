@@ -685,8 +685,11 @@ unsigned iommu_engines_remapping(void);
  *
  * 🔴 THE FIRST THING IN #432 THAT CAN STOP A MACHINE, and therefore the first
  * that is asked for rather than assumed: it happens only when `-I' is on the
- * boot command line.  A default boot builds the tables and enables nothing, so
- * a machine that cannot survive this can still be booted to find out why.
+ * boot command line -- or on AMD when -i is, because that vendor remaps only
+ * with its engine on, every device passing through.  Isolation is -I's alone
+ * (#684): -I calls iommu_enable_translation(), and iommu_can_isolate() asks
+ * that it did.  A default boot builds the tables and enables nothing, so a
+ * machine that cannot survive this can still be booted to find out why.
  *
  * 🔑 And the flag is what makes the cost measurable at all.  #432 asks for the
  * performance cost to be measured rather than assumed, and measuring it means
@@ -698,6 +701,13 @@ unsigned iommu_engines_remapping(void);
  * on which it does NOT work says so loudly rather than subtly.
  */
 int iommu_enable_passthrough(void);
+
+/*
+ * #684: the same, asked for by -I: the one call after which a device may be
+ * confined.  enable_amd() turns the engine on with iommu_enable_passthrough()
+ * and asks for nothing.
+ */
+int iommu_enable_translation(void);
 
 /* Whether translation is on, and what the hardware says about it. */
 int iommu_translating(void);
@@ -1290,11 +1300,13 @@ int iommu_amd_devtab_uncached(void);
 /*
  * Whether a domain could be given to a device at all on this machine.
  *
- * ⚠️ Asked rather than assumed, because there are five separate ways for the
+ * ⚠️ Asked rather than assumed, because there are six separate ways for the
  * answer to be no and each of them is a real machine: no engine at all, an
  * engine that did not answer, a description that was truncated, translation
- * not turned on, and on Intel a processor without cmpxchg16b, which a present
- * context entry is changed with (#598's C20).  A grant that failed for one of
+ * not turned on, translation on but not asked for -- AMD's -i turns the engine
+ * on, and that confines nothing (#684) -- and on Intel a processor without
+ * cmpxchg16b, which a present context entry is changed with (#598's C20).  A
+ * grant that failed for one of
  * those is not a bug in the caller, and a caller that cannot tell them apart
  * will report it as one.
  */

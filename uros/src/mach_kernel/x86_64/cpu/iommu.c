@@ -348,6 +348,16 @@ void iommu_record_tables(uint64_t root, uint64_t root_bytes,
 
 static int translating;
 
+/*
+ * #684: whether -I asked for translation.  AMD remaps only with its engine on,
+ * so on that vendor -i turns the engine on too, every device passing through
+ * (enable_amd()), and translating is set -- and iommu_can_isolate(), which
+ * asked translating alone, then promised isolation in a boot that never asked
+ * for it: every driver's first DMA allocation confined its device.  Isolation
+ * is -I's, whatever -i had to turn on.
+ */
+static int translation_asked;
+
 void iommu_record_registers(unsigned index, uint64_t va)
 {
 	if (index < nunits)
@@ -378,6 +388,13 @@ int iommu_enable_passthrough(void)
 		translating = iommu_amd_enable();
 
 	return translating;
+}
+
+/* #684: what -I calls, and the one way isolation can be asked for. */
+int iommu_enable_translation(void)
+{
+	translation_asked = 1;
+	return iommu_enable_passthrough();
 }
 
 int iommu_build_passthrough(void)
@@ -2859,7 +2876,7 @@ static unsigned			ndevice_domains;
 int iommu_can_isolate(void)
 {
 	/*
-	 * ⚠️ Five separate noes, and the truncation one is the one that would
+	 * ⚠️ Six separate noes, and the truncation one is the one that would
 	 * be missed.  A description that did not fit is a set of engines
 	 * nobody programs, and iommu_truncated() says so -- promising
 	 * isolation on such a machine would be promising it for the devices
@@ -2870,7 +2887,12 @@ int iommu_can_isolate(void)
 		return 0;
 	if (truncated || !walk_exact)
 		return 0;
-	if (!translating)
+	/*
+	 * #684: and translation asked for, not merely on -- on AMD -i turns the
+	 * engine on with every device passing through, and that is not a
+	 * request to confine anything.
+	 */
+	if (!translating || !translation_asked)
 		return 0;
 
 	for (unsigned i = 0; i < nunits; i++)
