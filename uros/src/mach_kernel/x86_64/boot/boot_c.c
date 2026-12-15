@@ -8057,7 +8057,8 @@ static void iommu_selftest(void)
 						    "\r\n");
 				}
 			}
-		} else if (iommu_vendor() == IOMMU_INTEL) {
+		} else if (iommu_vendor() == IOMMU_INTEL
+			   || iommu_vendor() == IOMMU_AMD) {
 			/*
 			 * #659: without -i every pin and MSI-X slot below is
 			 * sent in the old format, and an engine left remapping
@@ -8066,6 +8067,11 @@ static void iommu_selftest(void)
 			 * over in x2APIC mode leaves, having turned remapping on
 			 * with EIME first (SDM 13.12.7).  Turned off, then read
 			 * from the engines' status, not from this kernel.
+			 *
+			 * #677: and an AMD engine a predecessor left on, which
+			 * would remap them through a device table nobody here
+			 * wrote.  This branch was Intel's alone, so the AMD
+			 * half of #677 was written and never reached.
 			 */
 			unsigned on;
 
