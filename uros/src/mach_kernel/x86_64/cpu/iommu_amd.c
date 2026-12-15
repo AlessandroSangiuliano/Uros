@@ -16,9 +16,12 @@
  *   - AMD names devices in RANGES.  A scope carries a last bus/device/function
  *     for this reason and Intel simply sets it equal to the first.
  *
- *   - A device entry's LENGTH is encoded in the top two bits of its type byte,
- *     so entries this reader does not understand are still stepped over
- *     exactly.  Intel puts the length in a field of its own.
+ *   - A device entry's LENGTH is encoded in the top two bits of its type byte
+ *     for the fixed lengths, four bytes and eight, so a fixed entry this
+ *     reader does not understand is still stepped over exactly.  Types 80h
+ *     and up are of variable length, and each says its own where its table
+ *     puts it: one this reader does not know stops the walk (#681).  Intel
+ *     puts every length in a field of its own.
  *
  *   - There is no version register at a known offset.  What there is instead
  *     is better, and is used below.
@@ -121,12 +124,46 @@ struct ivmd_header {
 _Static_assert(sizeof(struct ivmd_header) == 32, "an IVMD is thirty-two bytes");
 
 /*
- * Device entries.  The top two bits of the type byte give the length: 4, 8,
- * 16 or 32 bytes -- so an entry this reader has never heard of is still
- * stepped over by exactly the right amount, which is the property that lets
- * the cursor check mean anything.
+ * Device entries, Rev 3.11 §5.2.2.1, Table 103.  The top two bits of the type
+ * byte give the length of types 00h-7Fh: 00b four bytes, 01b eight.  Types
+ * 80h-FFh are "1xb, variable length", and the bits say nothing more of them --
+ * each defined one carries its own length where its table puts it.  The only
+ * one defined is F0h, a device named in ACPI by its HID (Table 110): twenty-two
+ * bytes, then a UID whose length is at offset 21, and "if the UID field is not
+ * present, the length of the ACPI HID device entry is 22 bytes".
+ *
+ * 🔴 THIS READ THE TOP BITS OF EVERY TYPE, and stepped a variable-length entry
+ * as 16 or 32 bytes (#681).  pavillion's IVRS ends its type-40h block with
+ * four F0h entries of 31 bytes, its UARTs, \_SB.FUR0 to FUR3: walked 32 bytes
+ * at a time, the second entry's DeviceID was read as a type, a UID's "B" as an
+ * alias select, and the ".F" after it as DeviceID 0x462E, which the boot
+ * listed as 70:5.6 among the devices its engine covers -- and the walk still
+ * came out at the block's end, 124 bytes either way, so "the walk consumed the
+ * table exactly" said so by coincidence.
+ *
+ * ⚠️ So a variable-length type the specification does not define is not
+ * stepped over at all: nothing in it says where it ends, and a guess would be
+ * the defect above again.  It stops the walk, and the walk is inexact.
  */
-#define	IVHD_ENTRY_LENGTH(t)	(4u << ((t) >> 6))
+#define	IVHD_ENTRY_FIXED_MAX	0x7F
+#define	IVHD_DEV_ACPI_HID	0xF0
+#define	IVHD_ACPI_HID_BASE	22	/* the entry without its UID      */
+#define	IVHD_ACPI_HID_UID_LEN	21	/* where the UID's length is      */
+
+/*
+ * The length of the entry at `p', or zero where it cannot be stepped: a
+ * variable-length type nobody defined, or an F0h whose fixed part runs past
+ * `end' -- its length is one of the bytes that would be read past it.  The
+ * caller has made sure of `p[0]'.
+ */
+static unsigned ivhd_entry_length(const uint8_t *p, const uint8_t *end)
+{
+	if (p[0] <= IVHD_ENTRY_FIXED_MAX)
+		return 4u << (p[0] >> 6);
+	if (p[0] != IVHD_DEV_ACPI_HID || p + IVHD_ACPI_HID_BASE > end)
+		return 0;
+	return IVHD_ACPI_HID_BASE + p[IVHD_ACPI_HID_UID_LEN];
+}
 
 #define	IVHD_DEV_PAD		0x00
 #define	IVHD_DEV_ALL		0x01
@@ -1596,7 +1633,7 @@ unsigned iommu_amd_evtlog_drain(const struct iommu_amd_evtlog *v,
 
 /* A scope whose range is a single device: AMD's ordinary case. */
 static void one_device(uint16_t segment, uint16_t bdf, uint8_t kind,
-		       uint8_t enumeration_id)
+		       uint8_t enumeration_id, iommu_amd_scope_fn emit, void *arg)
 {
 	struct iommu_scope s;
 
@@ -1611,10 +1648,11 @@ static void one_device(uint16_t segment, uint16_t bdf, uint8_t kind,
 	s.last_func = s.func;
 	s.depth = 1;
 
-	iommu_record_scope(&s);
+	emit(&s, arg);
 }
 
-static void device_range(uint16_t segment, uint16_t first, uint16_t last)
+static void device_range(uint16_t segment, uint16_t first, uint16_t last,
+			 iommu_amd_scope_fn emit, void *arg)
 {
 	struct iommu_scope s;
 
@@ -1629,7 +1667,14 @@ static void device_range(uint16_t segment, uint16_t first, uint16_t last)
 	s.last_func = (uint8_t)(last & 0x7);
 	s.depth = 1;
 
-	iommu_record_scope(&s);
+	emit(&s, arg);
+}
+
+/* Into the description: what the reading below hands its scopes to. */
+static void record_scope(const struct iommu_scope *s, void *arg)
+{
+	(void)arg;
+	iommu_record_scope(s);
 }
 
 /*
@@ -1644,9 +1689,9 @@ static void device_range(uint16_t segment, uint16_t first, uint16_t last)
 static int entries_say_all(const uint8_t *p, const uint8_t *end)
 {
 	while (p + 4 <= end) {
-		unsigned len = IVHD_ENTRY_LENGTH(p[0]);
+		unsigned len = ivhd_entry_length(p, end);
 
-		if (p + len > end)
+		if (len == 0 || p + len > end)
 			return 0;
 		if (p[0] == IVHD_DEV_ALL)
 			return 1;
@@ -1656,21 +1701,18 @@ static int entries_say_all(const uint8_t *p, const uint8_t *end)
 	return 0;
 }
 
-/*
- * Record what one block's device entries name.  Answers whether the entries
- * ended exactly on the block's end.
- */
-static int read_entries(const uint8_t *p, const uint8_t *end, uint16_t segment)
+int iommu_amd_walk_entries(const uint8_t *p, const uint8_t *end,
+			   uint16_t segment, iommu_amd_scope_fn emit, void *arg)
 {
 	uint16_t range_first = 0;
 	int in_range = 0;
 
 	while (p + 4 <= end) {
 		uint8_t type = p[0];
-		unsigned len = IVHD_ENTRY_LENGTH(type);
+		unsigned len = ivhd_entry_length(p, end);
 		uint16_t bdf;
 
-		if (p + len > end)
+		if (len == 0 || p + len > end)
 			return 0;
 
 		bdf = (uint16_t)(p[1] | ((uint16_t)p[2] << 8));
@@ -1678,7 +1720,8 @@ static int read_entries(const uint8_t *p, const uint8_t *end, uint16_t segment)
 		if (type == IVHD_DEV_SELECT
 		    || type == IVHD_DEV_ALIAS_SELECT
 		    || type == IVHD_DEV_EXT_SELECT) {
-			one_device(segment, bdf, IOMMU_SCOPE_ENDPOINT, 0);
+			one_device(segment, bdf, IOMMU_SCOPE_ENDPOINT, 0,
+				   emit, arg);
 		} else if (type == IVHD_DEV_RANGE_START
 			   || type == IVHD_DEV_ALIAS_RANGE
 			   || type == IVHD_DEV_EXT_RANGE) {
@@ -1692,7 +1735,8 @@ static int read_entries(const uint8_t *p, const uint8_t *end, uint16_t segment)
 			 * bridge that the table never made.
 			 */
 			if (in_range)
-				device_range(segment, range_first, bdf);
+				device_range(segment, range_first, bdf,
+					     emit, arg);
 			in_range = 0;
 		} else if (type == IVHD_DEV_SPECIAL) {
 			/*
@@ -1700,25 +1744,56 @@ static int read_entries(const uint8_t *p, const uint8_t *end, uint16_t segment)
 			 * entry's first field and is zero; the device it
 			 * SOURCES interrupts as is at offset 5, and that is
 			 * the one an engine has to know about.
+			 *
+			 * ⚠️ Table 109: variety 01h is an I/O APIC and 02h an
+			 * HPET, and 00h and 03h-FFh are reserved.  This filed
+			 * every variety but the HPET's as an I/O APIC (#681),
+			 * which would have handed the interrupt remapping a
+			 * source for an I/O APIC id no I/O APIC has.  A
+			 * reserved variety names a peripheral nobody can say
+			 * what it is, and is stepped over unrecorded.
 			 */
 			uint16_t source = (uint16_t)(p[5] | ((uint16_t)p[6] << 8));
 
-			one_device(segment, source,
-				   p[7] == IVHD_SPECIAL_HPET
-				   ? IOMMU_SCOPE_HPET : IOMMU_SCOPE_IOAPIC,
-				   p[4]);
+			if (p[7] == IVHD_SPECIAL_IOAPIC)
+				one_device(segment, source, IOMMU_SCOPE_IOAPIC,
+					   p[4], emit, arg);
+			else if (p[7] == IVHD_SPECIAL_HPET)
+				one_device(segment, source, IOMMU_SCOPE_HPET,
+					   p[4], emit, arg);
+		} else if (type == IVHD_DEV_ACPI_HID) {
+			/*
+			 * A device named in ACPI by its HID and UID, which
+			 * sends with the DeviceID at offset 1 (Table 110):
+			 * pavillion's four UARTs send as 00:14.0.  Recorded as
+			 * named in AML, as VT-d's namespace devices are, and by
+			 * that DeviceID -- the engine sees nothing else of it.
+			 * This never recorded it at all before #681.
+			 */
+			one_device(segment, bdf, IOMMU_SCOPE_NAMESPACE, 0,
+				   emit, arg);
 		}
 
 		/*
-		 * Everything else -- padding, "all devices", the ACPI-named
-		 * variants -- is stepped over by its declared length.  "All"
-		 * was settled by entries_say_all() before the unit existed.
+		 * Everything else -- padding, "all devices", the reserved
+		 * types of a fixed length -- is stepped over by its length.
+		 * "All" was settled by entries_say_all() before the unit
+		 * existed.
 		 */
 
 		p += len;
 	}
 
 	return p == end;
+}
+
+/*
+ * Record what one block's device entries name.  Answers whether the entries
+ * ended exactly on the block's end.
+ */
+static int read_entries(const uint8_t *p, const uint8_t *end, uint16_t segment)
+{
+	return iommu_amd_walk_entries(p, end, segment, record_scope, 0);
 }
 
 /*
@@ -1909,9 +1984,11 @@ int iommu_amd_read(void)
 			    && b->type != IVRS_IVMD_ALL) {
 				if (b->type == IVRS_IVMD_ONE)
 					one_device(0, m->device_id,
-						   IOMMU_SCOPE_ENDPOINT, 0);
+						   IOMMU_SCOPE_ENDPOINT, 0,
+						   record_scope, 0);
 				else
-					device_range(0, m->device_id, m->aux);
+					device_range(0, m->device_id, m->aux,
+						     record_scope, 0);
 			}
 		}
 

@@ -362,6 +362,15 @@ int iommu_truncated(void);
  * to disbelieve the ones after the first structure this reader did not
  * understand, which is a set nobody can name.  Treat it as fatal to the
  * description rather than to the machine.
+ *
+ * 🔴 AND A TRUE ONE IS EVIDENCE, NOT PROOF.  pavillion's IVRS ends a block
+ * with four entries of 31 bytes, which the AMD reader stepped 32, 16, 4 and 8
+ * at a time through the bytes of their UIDs -- and came out on the block's end
+ * all the same, 124 bytes either way, having named a device no table named
+ * (#681).  The two statements can agree by coincidence when the misread
+ * structures are the last ones, so how each one is stepped is checked on its
+ * own, by iommu_ivrs_check(), and a structure this reader cannot step stops the
+ * walk instead of being guessed past.
  */
 int iommu_walk_exact(void);
 
@@ -381,6 +390,13 @@ int iommu_walk_exact(void);
  * against a case no hardware we can run would ever have produced.
  */
 int iommu_decode_check(unsigned *ran, unsigned *wrong);
+
+/*
+ * The IVRS's device entries walked out of literal blocks, against the devices
+ * AMD IOMMU Rev 3.11 says they name (#681).  Runs on every board, like the
+ * decode check; `which', if not zero, names the first block walked wrong.
+ */
+int iommu_ivrs_check(unsigned *ran, unsigned *wrong, const char **which);
 
 /*
  * Which engine is responsible for one device, or -1 if none is.

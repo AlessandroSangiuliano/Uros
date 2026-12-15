@@ -6965,6 +6965,33 @@ static void iommu_selftest(void)
 	}
 
 	/*
+	 * #681: and the IVRS's device entries, walked out of literal blocks on
+	 * every board -- pavillion's four ACPI-named UARTs among them, which
+	 * this walk once stepped 32 bytes at a time into a device no table
+	 * named.  An AMD machine is not needed to read an AMD table wrong.
+	 */
+	{
+		unsigned ran = 0, wrong = 0;
+		const char *which = 0;
+		int ok = iommu_ivrs_check(&ran, &wrong, &which);
+
+		kputs("UrMach x86-64: ");
+		kputdec(ran);
+		kputs(" literal IVHD blocks walked, ");
+		kputdec(wrong);
+		kputs(" wrong");
+		if (ok) {
+			kputs(" — each entry stepped by its own length, an ACPI"
+			      "-named device by its UID, and no device named"
+			      " that the entries do not name (#681)\r\n");
+		} else {
+			kputs(" — WRONG, the walk misread ");
+			kputs(which ? which : "a block");
+			kputs(" (#681)\r\n");
+		}
+	}
+
+	/*
 	 * ⚠️ AND HERE TOO, ON EVERY BOARD.  A page table is arithmetic and
 	 * memory: both vendors' formats are built and walked back on every
 	 * machine, including the ones with no engine to read them.  Otherwise
@@ -7242,6 +7269,14 @@ static void iommu_selftest(void)
 				else if (sc->kind == IOMMU_SCOPE_BRIDGE)
 					kputs("(bridge)");
 				/*
+				 * Named in AML, by a HID or an ANDD, and
+				 * sending as this DeviceID (#681): said, so
+				 * that four UARTs sharing one id do not read
+				 * as one device listed four times.
+				 */
+				else if (sc->kind == IOMMU_SCOPE_NAMESPACE)
+					kputs("(acpi)");
+				/*
 				 * A path longer than one hop means the bus
 				 * above is where the ROUTE starts, not where
 				 * the device is.  Said here rather than
@@ -7382,9 +7417,11 @@ static void iommu_selftest(void)
 
 	/*
 	 * ⚠️ The two independent statements about where the structures end.
-	 * See iommu_walk_exact(): this is the only check here that a
-	 * misparsed table cannot pass by accident, because it compares this
-	 * reader's arithmetic against a number the firmware wrote.
+	 * See iommu_walk_exact(): it compares this reader's arithmetic against
+	 * a number the firmware wrote -- and a misparsed table CAN pass it by
+	 * accident.  pavillion's did, its last four entries misread into a
+	 * device and still ending on the block's end (#681).  How each entry
+	 * is stepped is checked by iommu_ivrs_check(), above, on every board.
 	 */
 	kputs("UrMach x86-64:   the walk ");
 	kputs(iommu_walk_exact()

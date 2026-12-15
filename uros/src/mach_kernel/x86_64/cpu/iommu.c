@@ -1040,6 +1040,230 @@ int iommu_decode_check(unsigned *ran, unsigned *wrong)
 }
 
 /*
+ * ── #681: IVHD device entries, walked out of literal blocks ───────────
+ *
+ * The reading of an IVRS's device entries, run over blocks written here, on
+ * every board, against the devices AMD IOMMU Rev 3.11 §5.2.2.1 says they name.
+ *
+ * 🔴 THE FIRST BLOCK IS THE TAIL OF pavillion's OWN TYPE-40h IVHD.  Its four
+ * F0h entries are as Linux reads them on that machine -- "ivrs, add
+ * hid:AMDI0020, uid:\_SB.FUR0, rdevid:0xa0" to FUR3 -- 31 bytes each (Table
+ * 110: 22, and a UID of nine).  The entries before them are of the kinds that
+ * machine's boot listed, with I/O APIC ids of our own.  Walked 32 bytes at a
+ * time, as it was until #681, the walk read the UID's "B" as an alias select
+ * and ".F" as DeviceID 0x462E, named none of the four UARTs, and still came
+ * out on the block's end -- which is what that machine's boot of 10/10/2026
+ * printed, listing the phantom as 70:5.6.
+ *
+ * ⚠️ The comparison is of every field of every scope and of the walk's answer,
+ * so a walk that names one device too many, one too few, or the right ones and
+ * calls itself inexact, is a wrong walk.
+ */
+struct ivrs_want {
+	uint8_t		kind;
+	uint16_t	first, last;		/* DeviceIDs, inclusive */
+	uint8_t		enumeration_id;
+};
+
+struct ivrs_case {
+	const char		*what;
+	const uint8_t		*entries;
+	unsigned		 length;
+	int			 exact;
+	const struct ivrs_want	*want;
+	unsigned		 nwant;
+};
+
+#define	IVRS_HID_UART	'A', 'M', 'D', 'I', '0', '0', '2', '0'
+#define	IVRS_HID_I2C	'A', 'M', 'D', 'I', '0', '0', '1', '0'
+#define	IVRS_NO_CID	0, 0, 0, 0, 0, 0, 0, 0
+
+/* One of pavillion's UARTs: F0h, as 00:14.0, its UID "\_SB.FURn". */
+#define	IVRS_FUR(n)	0xF0, 0xA0, 0x00, 0x00, IVRS_HID_UART, IVRS_NO_CID, \
+			2, 9, '\\', '_', 'S', 'B', '.', 'F', 'U', 'R', (n)
+
+static const uint8_t ivrs_pavillion[] = {
+	0x02, 0x08, 0x00, 0x00,				/* select 00:01.0   */
+	0x48, 0x00, 0x00, 0x00, 0x00, 0xA0, 0x00, 0x02,	/* HPET 0, 00:14.0  */
+	0x48, 0x00, 0x00, 0x00, 0x21, 0xA0, 0x00, 0x01,	/* I/O APIC 33      */
+	0x48, 0x00, 0x00, 0x00, 0x22, 0x01, 0x00, 0x01,	/* I/O APIC 34      */
+	IVRS_FUR('0'), IVRS_FUR('1'), IVRS_FUR('2'), IVRS_FUR('3'),
+};
+
+static const struct ivrs_want ivrs_pavillion_want[] = {
+	{ IOMMU_SCOPE_ENDPOINT,  0x0008, 0x0008, 0 },
+	{ IOMMU_SCOPE_HPET,      0x00A0, 0x00A0, 0 },
+	{ IOMMU_SCOPE_IOAPIC,    0x00A0, 0x00A0, 0x21 },
+	{ IOMMU_SCOPE_IOAPIC,    0x0001, 0x0001, 0x22 },
+	{ IOMMU_SCOPE_NAMESPACE, 0x00A0, 0x00A0, 0 },
+	{ IOMMU_SCOPE_NAMESPACE, 0x00A0, 0x00A0, 0 },
+	{ IOMMU_SCOPE_NAMESPACE, 0x00A0, 0x00A0, 0 },
+	{ IOMMU_SCOPE_NAMESPACE, 0x00A0, 0x00A0, 0 },
+};
+
+/*
+ * Three UIDs of three lengths: none (22 bytes, Table 110 note 4), an integer
+ * of eight bytes, and a string of fourteen.  🔑 The integer is 2, whose first
+ * byte is a select entry's type: stepped 32 bytes at a time from the entry
+ * before it, the walk lands on it and reads a select of 00:00.0.
+ */
+static const uint8_t ivrs_uid_lengths[] = {
+	0xF0, 0x10, 0x00, 0x00, IVRS_HID_I2C, IVRS_NO_CID, 0, 0,
+	0xF0, 0x11, 0x00, 0x00, IVRS_HID_I2C, IVRS_NO_CID, 1, 8,
+	2, 0, 0, 0, 0, 0, 0, 0,
+	0xF0, 0x12, 0x00, 0x00, IVRS_HID_UART, IVRS_NO_CID, 2, 14,
+	'\\', '_', 'S', 'B', '.', 'P', 'C', 'I', '0', '.', 'G', 'P', 'P', '0',
+};
+
+static const struct ivrs_want ivrs_uid_lengths_want[] = {
+	{ IOMMU_SCOPE_NAMESPACE, 0x0010, 0x0010, 0 },
+	{ IOMMU_SCOPE_NAMESPACE, 0x0011, 0x0011, 0 },
+	{ IOMMU_SCOPE_NAMESPACE, 0x0012, 0x0012, 0 },
+};
+
+/*
+ * A variable-length type nobody defined, between two selects.  Nothing in it
+ * says where it ends, so the walk stops there and is inexact -- and it is
+ * sixteen bytes long, so that a walk which guessed sixteen, the length the top
+ * bits of 80h used to give, would find the second select and come out exact.
+ */
+static const uint8_t ivrs_unknown_variable[] = {
+	0x02, 0x18, 0x00, 0x00,				/* select 00:03.0 */
+	0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+	0x02, 0x19, 0x00, 0x00,				/* select 00:03.1 */
+};
+
+static const struct ivrs_want ivrs_unknown_variable_want[] = {
+	{ IOMMU_SCOPE_ENDPOINT, 0x0018, 0x0018, 0 },
+};
+
+/*
+ * Special entries of five varieties (Table 109): 01h an I/O APIC, 02h an HPET,
+ * and 00h, 03h and FFh reserved, which name nothing this reader can file.
+ */
+static const uint8_t ivrs_special_varieties[] = {
+	0x48, 0x00, 0x00, 0x00, 0x05, 0xA0, 0x00, 0x01,
+	0x48, 0x00, 0x00, 0x00, 0x00, 0xA0, 0x00, 0x02,
+	0x48, 0x00, 0x00, 0x00, 0x07, 0xA3, 0x00, 0x00,
+	0x48, 0x00, 0x00, 0x00, 0x08, 0xA4, 0x00, 0x03,
+	0x48, 0x00, 0x00, 0x00, 0x09, 0xA5, 0x00, 0xFF,
+};
+
+static const struct ivrs_want ivrs_special_varieties_want[] = {
+	{ IOMMU_SCOPE_IOAPIC, 0x00A0, 0x00A0, 0x05 },
+	{ IOMMU_SCOPE_HPET,   0x00A0, 0x00A0, 0 },
+};
+
+/*
+ * An F0h entry whose UID runs four bytes past its block, and one whose fixed
+ * part does: neither is stepped past the end, neither is recorded, and the
+ * walk is inexact.  The select before each still names its device.
+ */
+static const uint8_t ivrs_uid_past_end[] = {
+	0x02, 0x20, 0x00, 0x00,				/* select 00:04.0 */
+	IVRS_FUR('9'),
+};
+
+static const uint8_t ivrs_fixed_part_past_end[] = {
+	0x02, 0x20, 0x00, 0x00,				/* select 00:04.0 */
+	0xF0, 0xA0, 0x00, 0x00, IVRS_HID_UART, 0, 0, 0, 0,
+};
+
+static const struct ivrs_want ivrs_past_end_want[] = {
+	{ IOMMU_SCOPE_ENDPOINT, 0x0020, 0x0020, 0 },
+};
+
+#define	IVRS_CASE(what, bytes, cut, exact, want)			\
+	{ what, bytes, sizeof(bytes) - (cut), exact, want,		\
+	  sizeof(want) / sizeof(want[0]) }
+
+static const struct ivrs_case ivrs_cases[] = {
+	IVRS_CASE("pavillion's four ACPI-named UARTs", ivrs_pavillion, 0, 1,
+		  ivrs_pavillion_want),
+	IVRS_CASE("three UIDs of three lengths", ivrs_uid_lengths, 0, 1,
+		  ivrs_uid_lengths_want),
+	IVRS_CASE("a variable-length type nobody defined",
+		  ivrs_unknown_variable, 0, 0, ivrs_unknown_variable_want),
+	IVRS_CASE("special entries of reserved varieties",
+		  ivrs_special_varieties, 0, 1, ivrs_special_varieties_want),
+	IVRS_CASE("a UID past its block's end", ivrs_uid_past_end, 4, 0,
+		  ivrs_past_end_want),
+	IVRS_CASE("an ACPI HID entry's fixed part past its block's end",
+		  ivrs_fixed_part_past_end, 0, 0, ivrs_past_end_want),
+};
+
+#define	IVRS_SEEN_MAX	16
+
+struct ivrs_seen {
+	struct iommu_scope	scope[IVRS_SEEN_MAX];
+	unsigned		n;
+	int			overflow;
+};
+
+static void ivrs_collect(const struct iommu_scope *s, void *arg)
+{
+	struct ivrs_seen *seen = arg;
+
+	if (seen->n < IVRS_SEEN_MAX)
+		seen->scope[seen->n++] = *s;
+	else
+		seen->overflow = 1;
+}
+
+static int ivrs_scope_is(const struct iommu_scope *s, const struct ivrs_want *w)
+{
+	return s->kind == w->kind && s->segment == 0 && s->depth == 1
+	    && s->enumeration_id == w->enumeration_id
+	    && s->bus == (uint8_t)(w->first >> 8)
+	    && s->dev == (uint8_t)((w->first >> 3) & 0x1F)
+	    && s->func == (uint8_t)(w->first & 0x7)
+	    && s->last_bus == (uint8_t)(w->last >> 8)
+	    && s->last_dev == (uint8_t)((w->last >> 3) & 0x1F)
+	    && s->last_func == (uint8_t)(w->last & 0x7);
+}
+
+int iommu_ivrs_check(unsigned *ran, unsigned *wrong, const char **which)
+{
+	unsigned n = 0, bad = 0;
+
+	if (which)
+		*which = 0;
+
+	for (unsigned i = 0; i < sizeof(ivrs_cases) / sizeof(ivrs_cases[0]);
+	     i++) {
+		const struct ivrs_case *c = &ivrs_cases[i];
+		struct ivrs_seen seen;
+		int exact, same;
+
+		seen.n = 0;
+		seen.overflow = 0;
+		exact = iommu_amd_walk_entries(c->entries,
+					       c->entries + c->length, 0,
+					       ivrs_collect, &seen);
+
+		same = !seen.overflow && seen.n == c->nwant
+		    && exact == c->exact;
+		for (unsigned k = 0; same && k < seen.n; k++)
+			same = ivrs_scope_is(&seen.scope[k], &c->want[k]);
+
+		n++;
+		if (!same) {
+			bad++;
+			if (which && *which == 0)
+				*which = c->what;
+		}
+	}
+
+	if (ran)
+		*ran = n;
+	if (wrong)
+		*wrong = bad;
+
+	return bad == 0;
+}
+
+/*
  * The entries stage 2 will write, against the bit patterns the specifications
  * define.  Same discipline as the decode check and for a sharper reason: an
  * entry is written once and read only by hardware, so a wrong bit does not
