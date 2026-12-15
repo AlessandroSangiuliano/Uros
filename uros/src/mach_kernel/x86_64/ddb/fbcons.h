@@ -96,8 +96,8 @@ void fbcons_ddb_left(void);
  * fbcons_init() that found no screen, a no-op.
  *
  * ⚠️ One writer at a time: the cursor, the decoder and the grid are the
- * caller's to serialise, and cons.c does it under its ring's lock, in the
- * order its ring has the bytes.  Memory only, so it is cheap enough for that
+ * caller's to serialise, and cons.c does it under the port's lock, in the
+ * order the wire has the bytes.  Memory only, so it is cheap enough for that
  * lock: a scroll is a copy of the grid's rows, and nothing is drawn here.
  */
 void fbcons_putc(char c);

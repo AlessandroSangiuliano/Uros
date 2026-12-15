@@ -111,19 +111,19 @@ void cons_tx_spins_reset(void);
 void cons_async_set(int on);
 
 /*
- * Paint the screen and push what the port will take right now, and return;
- * never waits.  The idle loop calls this, which is what gets out the bytes
- * queued with no flush after them, and paints the rows a writer with
- * interrupts masked left.  Not the clock tick, since #1147: see cons.c.
+ * Push what the port will take right now, painting the screen after each
+ * byte, and return; never waits.  The idle loop calls this, which is what gets
+ * out the bytes queued with no flush after them, and paints the rows a writer
+ * with interrupts masked left.  Not the clock tick, since #1147: see cons.c.
  */
 void cons_drain(void);
 
 /*
- * Paint the screen, then push everything that is queued, waiting for the
- * transmitter within the bound of #551.  printf() calls this once it has let
- * its lock go, and a self-test run calls it before the harness reads what it
- * printed.  The painting is the writer's, with interrupts as it has them, and
- * none at all with them masked once a thread has run (#1147).
+ * Push everything that is queued, waiting for the transmitter within the
+ * bound of #551, and paint the screen after each byte.  printf() calls this
+ * once it has let its lock go, and a self-test run calls it before the harness
+ * reads what it printed.  The painting is the writer's, with interrupts as it
+ * has them, and none at all with them masked once a thread has run (#1147).
  */
 void cons_flush(void);
 
@@ -210,6 +210,7 @@ unsigned cons_drains(unsigned site);
 unsigned cons_backpressure(void);	/* writers that had to pay for room */
 unsigned cons_queued(void);		/* bytes in the ring right now */
 uint64_t cons_wire_cycles(void);	/* cycles spent handing bytes over */
+unsigned cons_drains_in_interrupt(void);	/* #1147: deferred, in a handler */
 
 /*
  * Formatted output (#415), for panic() and anything else that has a value to

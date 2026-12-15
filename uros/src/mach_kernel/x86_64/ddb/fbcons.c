@@ -130,10 +130,10 @@ static uint8_t		 fb_cell[FB_MAX_ROWS * FB_MAX_COLS];
  *
  * So a byte now changes the GRID and nothing else.  fbcons_putc() decodes it,
  * moves the cursor, writes the cell, and at the bottom scrolls by copying the
- * grid's rows: memory, in the order cons.c hands it bytes, under cons.c's
+ * grid's rows: memory, in the order the wire has the bytes, under the port's
  * lock.  fbcons_paint() draws the panel from the grid, outside every hold, in
- * whoever asks: a writer after its line, with interrupts as it had them, an
- * idle processor, the way down.
+ * whoever asks: a drainer after each byte it handed over, with interrupts as
+ * it has them, an idle processor, the way down.
  *
  *   fb_shown    what the panel shows, cell for cell, as fb_cell[] is what it
  *               should show; written by the painter alone
@@ -151,10 +151,10 @@ static uint8_t		 fb_cell[FB_MAX_ROWS * FB_MAX_COLS];
  * is painted by it, or by whoever took the flag after it.
  *
  * ⚠️ WHAT THIS GIVES UP: a line that scrolls away before anybody paints is
- * never on the panel.  printf() paints after each line, so it takes a burst
- * of more than half a screen between two paints -- a printf block, a chunk
- * from consolewrite() -- and those lines were on the panel, before, only for
- * as long as the rest of the burst took to draw.
+ * never on the panel.  A drainer paints after each byte, so it takes one that
+ * paints nothing -- a writer with interrupts masked -- handing over more than
+ * half a screen, and those lines were on the panel, before, only for as long
+ * as the rest of the burst took to draw.
  */
 static uint8_t		 fb_shown[FB_MAX_ROWS * FB_MAX_COLS];
 

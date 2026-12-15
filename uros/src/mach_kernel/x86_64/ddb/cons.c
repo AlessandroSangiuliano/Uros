@@ -14,6 +14,7 @@
 #include <ddb/cons.h>
 #include <ddb/fbcons.h>
 #include <ddb/ramoops.h>	/* #373: the third keeper of what is said */
+#include <kern/cpu_data.h>	/* #1147: get_interrupt_level() */
 #include <kern/lock.h>
 #include <kern/klog.h>	/* #497: the cursor the forwarder starts from */
 #include <kern/misc_protos.h>	/* #920: printf_log_only_here() */
@@ -246,13 +247,15 @@ static unsigned	cons_tx_spins_peak;	/* most polls one byte needed since reset */
 #define CONS_RING_FULL_TRIES	4
 
 static char		cons_ring[CONS_RING_SIZE];
+/*
+ * #920: one bit a slot, set for a byte a printf_log_only() queued -- the
+ * wire and the zone are handed it, the screen is not.  Written and read under
+ * cons_ring_lock, with the byte it describes.
+ */
+static uint8_t		cons_ring_log_only[CONS_RING_SIZE / 8];
 static unsigned		cons_ring_head;		/* bytes queued,  modular */
 static unsigned		cons_ring_tail;		/* bytes emitted, modular */
-/*
- * The two indices -- and, since #1147, the screen's grid, which is handed
- * each byte as it is queued, in the ring's order (cons_queue()).
- */
-static hw_lock_data_t	cons_ring_lock;
+static hw_lock_data_t	cons_ring_lock;		/* the two indices */
 static hw_lock_data_t	cons_tx_lock;		/* the port, and the order on it */
 static int		cons_async_on;		/* armed: cons_putc queues */
 
@@ -264,6 +267,7 @@ static int		cons_async_on;		/* armed: cons_putc queues */
 static unsigned		cons_drain_counts[CONS_DRAIN_SITES];
 static unsigned		cons_backpressure_count;
 static uint64_t		cons_wire_cycles_count;
+static unsigned		cons_drains_in_interrupt_count;	/* #1147: none */
 
 unsigned cons_tx_dropped(void)
 {
@@ -288,6 +292,11 @@ unsigned cons_backpressure(void)
 uint64_t cons_wire_cycles(void)
 {
 	return cons_wire_cycles_count;
+}
+
+unsigned cons_drains_in_interrupt(void)
+{
+	return cons_drains_in_interrupt_count;
 }
 
 unsigned cons_queued(void)
@@ -422,7 +431,7 @@ static unsigned cons_tx_room(int may_wait)
  * has turned it off -- this is also cons_putc()'s path.
  */
 /*
- * ── Where the other outputs are handed a byte ─────────────────────────
+ * ── The other outputs are handed a byte where the port is (#568) ──────
  *
  * 🔑 NOT IN cnputc(), because cnputc() is not the bottom: the debugger prints
  * through cons_puts() and the trap reporter through cons_putc_wire(), neither
@@ -430,53 +439,74 @@ static unsigned cons_tx_room(int may_wait)
  * would have left a fault report and a debugger prompt invisible on a machine
  * whose only output is the screen -- the one machine this exists for.
  *
- * The zone Linux reads back after a reset (#373) and the last byte said, which
- * a report asks before its first line (#702), are handed a byte where the port
- * is: under the port's lock, in the order the wire has it -- the drain, the
- * stuck port's queue, cons_wire_put() -- through one name, cons_handed().
+ * 🔴 AND NOT IN cons_putc() EITHER, which is where it went first and where it
+ * cost the property #567 had just bought.  cons_putc() runs under printf_lock
+ * with preemption off and interrupts masked; a glyph is 559 ns; the per-boot
+ * line went straight from 287 ns of window a byte to 1026.  Handing the byte
+ * over where it reaches the PORT puts it in the same place the wire already
+ * is -- outside that lock when the ring is armed, and in the caller's thread
+ * when it is not, which is exactly the rule the wire follows.
+ *
+ * There are three places a byte is handed over -- cons_wire_put(), the drain,
+ * and the queue that a stuck port throws away -- and each hands it once, so no
+ * path hands twice and none hands nothing: to the screen's grid, to #373's
+ * zone, which Linux reads back after a reset, and to the last byte said, which
+ * a report asks before its first line (#702), through one name.
  * ramoops_putc() does nothing until the zone is started, and never waits long.
  *
- * 🔴 THE SCREEN WAS TOO, AND IT IS NOT ANY MORE (#1147).  A glyph drawn where
- * the byte reached the port (#568) was drawn inside the hold of the port's
- * lock, which masks interrupts: on GitHub's Intel 6975P-C runners under KVM a
- * glyph sometimes cost 2.8 ms and a line's end that scrolled up to 2.8 s, with
- * the processor's interrupts off for all of it, and the clock tick, which
- * drained this ring before it armed the next tick, stopped the clock for half
- * a second at a time, once for 13.6 s.  So the screen is two things now:
+ * 🔴 THE GRID, AND NOT THE PANEL (#1147).  The glyph was drawn here too, inside
+ * the hold of the port's lock, which masks interrupts: on GitHub's Intel
+ * 6975P-C runners under KVM a glyph sometimes cost 2.8 ms and a line's end
+ * that scrolled up to 2.8 s, the processor's interrupts off for all of it, and
+ * the clock tick, which drained this ring before it armed the next tick,
+ * stopped the clock for half a second at a time, once for 13.6 s.  So the hold
+ * hands fbcons a cell of its grid, which is memory -- a scroll a copy of rows
+ * -- and the drainer paints the panel from the grid once it has let the lock
+ * go, after every byte (cons_drain_run()), with interrupts as it has them: a
+ * slow screen slows the thread that printed, not its processor's clock.  One
+ * with interrupts masked paints nothing once a thread has run, and the next
+ * drainer with them on, or an idle processor, paints its rows (cons_paint()).
  *
- *   the grid    fbcons's cells, handed each byte as it is QUEUED, under the
- *               ring's lock and in the ring's order (cons_queue()) -- memory
- *               and nothing else, a scroll a copy of rows;
- *   the panel   painted from the grid by the writer once its line is in the
- *               ring and before the line goes to the wire (cons_flush()),
- *               outside every hold and with interrupts as the writer had them
- *               -- or not by a writer that has them masked, whose rows the
- *               next writer or an idle processor paints (cons_paint()).
+ * ⚠️ AFTER EVERY BYTE, AND NOT A LINE AHEAD OF THE WIRE.  #1147's first version
+ * handed the grid each byte as it was queued and painted a writer's whole
+ * chunk before the chunk went to the wire, and fbcons-readback.py --freeze,
+ * which stops the machine on a word it reads on the wire, found rows on the
+ * screen the wire did not have yet -- a consolewrite() chunk painted whole
+ * while its first bytes were still going out at 83 us a byte, in 2 of the 8
+ * fixed boots of #920's two screen ablations on OMEGA.  Painted after each
+ * byte, the panel is behind the wire by at most the glyph being painted, as it
+ * was at most one ahead when each was drawn in the hold.
  *
- * A byte that never enters the ring -- the ring off, the trap reporter --
- * reaches the grid where it reaches the port (cons_said()), and the panel
- * once the port's lock is let go.
- *
- * ⚠️ NOT A GLYPH UNDER printf_lock.  cons_putc() runs under it with preemption
- * off and interrupts masked, and the screen went there first and cost the
- * property #567 had just bought: a glyph is 559 ns, and the per-boot line went
- * straight from 287 ns of window a byte to 1026.  What cons_queue() hands the
- * grid there is a cell, without its glyph.
- *
- * ⚠️ Order on the screen is order on the wire for the bytes that pass the
- * ring, which both have in the ring's order.  A byte said straight to the port
- * is handed both under the port's lock, and the grid under the ring's too, so
- * with the ring off two processors still reach the two in one order; with the
- * ring on, the trap reporter's byte reaches the grid ahead of bytes already
- * queued, as it reaches the wire ahead of them.
+ * ⚠️ Order on the screen is order on the wire only where the port's lock
+ * serialises both: the drain and the stuck port's queue hand bytes over under
+ * it, in ring order.  cons_wire_byte() hands one over without it when its
+ * bounded wait fails -- a byte the port refuses is still a byte said -- so with
+ * the ring off, from the trap reporter and on the way down, two processors can
+ * reach the screen in one order and the wire in the other (#661).
  */
 /* The last byte said, for a report to know whether it starts a line (#702). */
 static volatile char	cons_last_said;
 
-static inline void cons_handed(char c)
+static inline void cons_said_but(char c, int log_only)
 {
 	cons_last_said = c;
+	if (!log_only)
+		fbcons_putc(c);		/* the grid, and nothing drawn (#1147) */
 	ramoops_putc(c);
+}
+
+static inline void cons_said(char c)
+{
+	cons_said_but(c, 0);
+}
+
+/*
+ * #920: the byte in the ring's slot i, and whether a printf_log_only()
+ * queued it.  Under cons_ring_lock.
+ */
+static inline int cons_ring_slot_log_only(unsigned i)
+{
+	return (cons_ring_log_only[i / 8] >> (i % 8)) & 1;
 }
 
 /*
@@ -488,8 +518,6 @@ static inline void cons_handed(char c)
  * #373's zone have it too, in its place.  On a machine with no serial port
  * that line went nowhere at all, and #666's replay never had it.
  */
-static void cons_said(char c);
-
 void cons_said_already(const char *s)
 {
 	for (; *s; s++)
@@ -539,51 +567,8 @@ static int cons_tx_lock_bounded(void)
 }
 
 /*
- * #1147: cons_ring_lock the same way, for the screen's grid on the same paths:
- * a writer holds it for a byte, and only one that is parked or halted holds it
- * longer.
- */
-static int	cons_ring_gave_up;
-
-static int cons_ring_lock_bounded(void)
-{
-	unsigned int i, n = cons_ring_gave_up ? 1 : CONS_TX_BOUNDED_SPINS;
-
-	for (i = 0; i < n; i++) {
-		if (hw_lock_try(&cons_ring_lock)) {
-			cons_ring_gave_up = 0;
-			return 1;
-		}
-		cpu_pause();
-	}
-	cons_ring_gave_up = 1;
-	return 0;
-}
-
-/*
- * A byte said straight to the port, handed to the other outputs (#661,
- * #1147): the zone and the report's memory where the port is, and the
- * screen's grid under the ring's lock, which keeps it in one order with the
- * bytes the ring hands the grid -- with a bound, because this is the path
- * that must not wait for ever.
- */
-static void cons_said(char c)
-{
-	int locked;
-
-	cons_handed(c);
-	locked = cons_locks_usable ? cons_ring_lock_bounded() : 0;
-	fbcons_putc(c);
-	if (locked)
-		hw_lock_unlock(&cons_ring_lock);
-}
-
-/*
- * The panel, painted from the grid by the writer that just handed it bytes
- * (#1147) -- before they go to the wire, so that what a writer said is on the
- * screen by the time the wire has it, as it was when each glyph was drawn
- * under the port's lock: fbcons-readback.py --freeze stops the machine on a
- * word it reads on the wire, and judges the screen as it is then.
+ * The panel, painted from the grid by whoever just handed bytes over, once
+ * the port's lock is let go (#1147).
  *
  *   the ring off      early boot before printf_init(), and the way down: now,
  *                     waiting a bounded time for a painter elsewhere --
@@ -593,13 +578,17 @@ static void cons_said(char c)
  *                     thread and nothing else;
  *   interrupts off    not at all, once a thread has run.  An interrupt
  *                     handler, or a writer inside a masked hold, leaves its
- *                     rows to the next writer with interrupts on or to an
+ *                     rows to the next drainer with interrupts on or to an
  *                     idle processor (cons_drain()): the screen's time is a
  *                     device's, and is not paid with the clock stopped.
  *                     Before any thread has run it paints if no painter is at
  *                     work: setup_main() runs masked with no tick yet to
  *                     stop, and on a machine whose only output is the screen
  *                     nothing else would paint a boot that stopped there.
+ *
+ * An idle processor (CONS_DRAIN_DEFERRED) only tries, as the rest of its drain
+ * does: it must be ready for a thread, and a painter at work elsewhere paints
+ * what is marked before it stops.
  */
 static void cons_paint(void)
 {
@@ -608,6 +597,14 @@ static void cons_paint(void)
 	else if (interrupts_enabled())
 		fbcons_paint(FBCONS_PAINT_WAIT);
 	else if (percpu_active_thread() == 0)
+		fbcons_paint(FBCONS_PAINT_TRY);
+}
+
+static void cons_paint_after(unsigned site)
+{
+	if (site != CONS_DRAIN_DEFERRED || !cons_async_on)
+		cons_paint();
+	else if (interrupts_enabled() || percpu_active_thread() == 0)
 		fbcons_paint(FBCONS_PAINT_TRY);
 }
 
@@ -930,6 +927,7 @@ static int cons_tx_one(int may_wait)
 {
 	char	c = 0;
 	int	went = 0;
+	int	log_only = 0;
 
 	/*
 	 * Not inside another processor's report (#659): a drain that may wait
@@ -966,16 +964,19 @@ static int cons_tx_one(int may_wait)
 		 */
 		if (may_wait) {
 			/*
-			 * ⚠️ Handed on the way out (#568, #373).  These bytes
+			 * ⚠️ Handed over on the way out (#568).  These bytes
 			 * are lost to the wire, which is what a stuck port
-			 * means; they are not lost to the zone, and the screen
-			 * had them when they were queued (#1147).
+			 * means; they are not lost to the screen, which is
+			 * working, nor to the zone.  Bounded by the ring, and
+			 * only the grid's cells here: the panel is painted
+			 * after the hold (#1147).
 			 */
 			hw_lock_lock(&cons_ring_lock);
 			while (cons_ring_head != cons_ring_tail) {
 				unsigned i = cons_ring_tail++ % CONS_RING_SIZE;
 
-				cons_handed(cons_ring[i]);
+				cons_said_but(cons_ring[i],
+					      cons_ring_slot_log_only(i));
 				cons_tx_dropped_count++;
 			}
 			hw_lock_unlock(&cons_ring_lock);
@@ -989,17 +990,17 @@ static int cons_tx_one(int may_wait)
 		unsigned i = cons_ring_tail++ % CONS_RING_SIZE;
 
 		c = cons_ring[i];
+		log_only = cons_ring_slot_log_only(i);
 		went = 1;
 	}
 	hw_lock_unlock(&cons_ring_lock);
 
 	if (went) {
 		/*
-		 * The zone and the report's memory (#373, #702), and not the
-		 * screen, whose grid had it when it was queued and whose panel
-		 * is painted outside this hold (#1147).
+		 * The screen's grid unless log-only (#920), the zone (#568,
+		 * #373); the panel is painted after this hold (#1147).
 		 */
-		cons_handed(c);
+		cons_said_but(c, log_only);
 		/* And not to the port, if it is no longer ours (#497). */
 		if (!cons_port_given_away) {
 			outb(COM1 + UART_DATA, (uint8_t)c);
@@ -1022,22 +1023,37 @@ static int cons_tx_one(int may_wait)
  * would stay here for as long as they cared to print -- the unbounded wait of
  * #551 rebuilt out of other people's lines.  The snapshot is taken unlocked,
  * which is right: it is a budget and not an invariant.
+ *
+ * #1147: and the panel after every byte, once the port's lock is let go, as
+ * cons_paint_after() says for the site -- so that the screen keeps step with
+ * the wire, at most a glyph behind it.  The wire's cycles are the bytes' holds
+ * alone, without the painting between them, which cons_cost_report() takes
+ * off a line's window apart.
+ *
+ * 🔴 AND A DEFERRED DRAIN IN AN INTERRUPT HANDLER IS COUNTED: the tick made one
+ * at every tick until #1147, and the quiet census says WRONG of any.
  */
 static unsigned cons_drain_run(int may_wait, unsigned site)
 {
 	unsigned	owed, sent;
 	uint64_t	t0;
+	int		went;
 
 	owed = cons_ring_head - cons_ring_tail;
 	if (owed == 0)
 		return 0;
 
 	cons_drain_counts[site]++;
-	t0 = rdtsc_ordered();
-	for (sent = 0; sent < owed; sent++)
-		if (!cons_tx_one(may_wait))
+	if (site == CONS_DRAIN_DEFERRED && get_interrupt_level() > 0)
+		cons_drains_in_interrupt_count++;
+	for (sent = 0; sent < owed; sent++) {
+		t0 = rdtsc_ordered();
+		went = cons_tx_one(may_wait);
+		cons_wire_cycles_count += rdtsc_ordered() - t0;
+		if (!went)
 			break;
-	cons_wire_cycles_count += rdtsc_ordered() - t0;
+		cons_paint_after(site);
+	}
 	return sent;
 }
 
@@ -1045,9 +1061,9 @@ static unsigned cons_drain_run(int may_wait, unsigned site)
  * Push what the port will take right now and return.  Never waits -- neither
  * for the port's lock nor for the transmitter, nor for a painter -- so it is
  * safe from the idle loop, which must be ready for a thread; what it cannot
- * place stays in the ring for the next visit.  And the panel first, from the
- * grid, which an idle processor paints for a writer that had interrupts
- * masked (cons_paint()), unless a painter is at work elsewhere (#1147).
+ * place stays in the ring for the next visit.  And the panel after it, the
+ * rows a writer with interrupts masked handed over and did not paint, unless
+ * a painter is at work elsewhere (cons_paint_after(), #1147).
  *
  * 🔴 NOT FROM THE CLOCK TICK, which called this before it armed the next
  * tick until #1147, with interrupts masked: a byte's glyph was drawn there,
@@ -1069,13 +1085,15 @@ static unsigned cons_drain_run(int may_wait, unsigned site)
  */
 void cons_drain(void)
 {
-	fbcons_paint(FBCONS_PAINT_TRY);
 	(void) cons_drain_run(0, CONS_DRAIN_DEFERRED);
+	cons_paint_after(CONS_DRAIN_DEFERRED);
 }
 
 /*
  * Get what is queued onto the wire, waiting for the transmitter within the
- * bound of #551 -- and onto the panel first (cons_paint(), #1147).
+ * bound of #551, and onto the panel a byte at a time (cons_drain_run()) --
+ * and then the rows a writer with interrupts masked left (cons_paint(),
+ * #1147), which find this writer here even when another drained its bytes.
  *
  * This is what printf() calls once it has let printf_lock go, so the device
  * time is paid by the thread that printed -- as it always was -- but outside
@@ -1083,8 +1101,8 @@ void cons_drain(void)
  */
 void cons_flush(void)
 {
-	cons_paint();
 	(void) cons_drain_run(1, CONS_DRAIN_WRITER);
+	cons_paint();
 }
 
 /*
@@ -1364,16 +1382,15 @@ static void cons_queue(char c, int log_only)
 		hw_lock_lock(&cons_ring_lock);
 		if (cons_ring_head - cons_ring_tail < CONS_RING_SIZE) {
 			unsigned i = cons_ring_head++ % CONS_RING_SIZE;
+			uint8_t bit = (uint8_t) (1u << (i % 8));
 
 			cons_ring[i] = c;
-			/*
-			 * #1147: the screen's grid, here and in the ring's
-			 * order -- a cell, and nothing drawn; a byte a
-			 * printf_log_only() said is the wire's and the zone's,
-			 * and not the screen's (#920).
-			 */
-			if (!log_only)
-				fbcons_putc(c);
+			/* #920: a slot is reused, so the bit is written
+			 * either way */
+			if (log_only)
+				cons_ring_log_only[i / 8] |= bit;
+			else
+				cons_ring_log_only[i / 8] &= (uint8_t) ~bit;
 			hw_lock_unlock(&cons_ring_lock);
 			return;
 		}
@@ -1384,8 +1401,7 @@ static void cons_queue(char c, int log_only)
 			return;
 		}
 		cons_backpressure_count++;
-		/* the wire's room, which the screen does not need (#1147) */
-		(void) cons_drain_run(1, CONS_DRAIN_WRITER);
+		cons_flush();
 	}
 }
 
@@ -1441,7 +1457,7 @@ void cons_async_set(int on)
 		fbcons_way_down();
 
 		cons_async_on = 0;
-		/* #1147: what the grid has, before the wire is given it */
+		/* #1147: rows a masked writer left, before the drain paints */
 		fbcons_paint(FBCONS_PAINT_NOW);
 		while (cons_drain_run(1, CONS_DRAIN_DOWN) != 0)
 			;
