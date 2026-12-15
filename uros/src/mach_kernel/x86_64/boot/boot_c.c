@@ -8093,15 +8093,36 @@ static void iommu_selftest(void)
 					" and a message with no entry refused"
 					"\r\n"
 				      : "IS ON — every pin and message-signalled"
-					" slot through an entry this kernel wrote, a"
-					" message in the old format refused"
+					" slot through an entry this kernel wrote"
 					"\r\n");
 				for (unsigned i = 0; i < iommu_unit_count(); i++) {
 					kputs("UrMach x86-64:   unit ");
 					kputdec(i);
-					kputs(iommu_unit_remaps(i)
-					      ? " remaps interrupts\r\n"
-					      : " does not remap — WRONG\r\n");
+					if (!iommu_unit_remaps(i)) {
+						kputs(" does not remap — WRONG\r\n");
+						continue;
+					}
+					kputs(" remaps interrupts");
+					/*
+					 * #684: and what its CFIS read once IRE
+					 * was set.  The line said "a message in
+					 * the old format refused" from a bit read
+					 * before IRE, and QEMU passes such a
+					 * message whatever the bit says
+					 * (vtd_interrupt_remap_msi()): what the
+					 * engine was told is said, not what it
+					 * does with it.
+					 */
+					if (iommu_unit_cfis(i) == 0)
+						kputs(", CFIS read clear with IRE"
+						      " set: a message in the old"
+						      " format is to be refused"
+						      " (#684)");
+					else if (iommu_unit_cfis(i) == 1)
+						kputs(", CFIS read SET with IRE set"
+						      " — WRONG, a message in the old"
+						      " format passes (#684)");
+					kputs("\r\n");
 				}
 				/*
 				 * #659: what the entries' destinations

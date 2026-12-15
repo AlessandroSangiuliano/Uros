@@ -669,6 +669,7 @@ int iommu_prepare_interrupt_remapping(void);
 
 /* Whether that engine remaps interrupts, as this kernel turned it on. */
 int iommu_unit_remaps(unsigned unit);
+int iommu_unit_cfis(unsigned unit);	/* #684: 1, 0, or -1 on AMD */
 
 /*
  * #659: how many engines were remapping already -- left on by whoever ran

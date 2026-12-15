@@ -2151,6 +2151,8 @@ unsigned iommu_queue_exercise(unsigned unit, unsigned n)
  * it may assume anything about.
  */
 static int	vtd_remapping[IOMMU_MAX_UNITS];
+/* #684: GSTS.CFIS as each engine read it once IRES was set. */
+static uint8_t	vtd_cfis[IOMMU_MAX_UNITS];
 static int	vtd_irt_uncached;	/* a remapping engine has ECAP.C clear */
 
 int iommu_vtd_remapping(void)
@@ -2398,7 +2400,18 @@ static int vtd_ir_on(unsigned unit, volatile uint8_t *regs,
 	}
 
 	*(volatile uint32_t *)(regs + VTD_GCMD) = keep | (uint32_t)VTD_GCMD_IRE;
-	return wait_bit(regs, VTD_GSTS, VTD_GSTS_IRES, 1, 0);
+	if (!wait_bit(regs, VTD_GSTS, VTD_GSTS_IRES, 1, 0))
+		return 0;
+
+	/*
+	 * #684: and CFIS as it reads with remapping on, which is what the boot
+	 * names.  It was read before IRE alone, so "a message in the old format
+	 * refused" was a sentence about the request, not the engine.
+	 */
+	if (unit < IOMMU_MAX_UNITS)
+		vtd_cfis[unit] = (*(volatile uint32_t *)(regs + VTD_GSTS)
+				  & VTD_GSTS_CFIS) != 0;
+	return 1;
 }
 
 unsigned iommu_vtd_ir_enable(void)
@@ -2431,6 +2444,12 @@ unsigned iommu_vtd_ir_enable(void)
 	}
 
 	return on;
+}
+
+/* #684: whether the engine's CFIS read set once its remapping was on. */
+int iommu_vtd_unit_cfis(unsigned unit)
+{
+	return unit < IOMMU_MAX_UNITS && vtd_cfis[unit];
 }
 
 int iommu_vtd_unit_remapping(unsigned unit)

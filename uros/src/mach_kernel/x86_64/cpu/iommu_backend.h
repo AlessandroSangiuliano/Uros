@@ -228,6 +228,7 @@ void iommu_vtd_forget_msi(unsigned slot);
  */
 unsigned iommu_vtd_ir_enable(void);
 int iommu_vtd_unit_remapping(unsigned unit);
+int iommu_vtd_unit_cfis(unsigned unit);	/* #684: CFIS read with IRE set */
 unsigned iommu_vtd_ir_found_on(void);
 
 /*

@@ -821,6 +821,18 @@ unsigned iommu_enable_interrupt_remapping(const char **why, int *asked)
 	return on;
 }
 
+/*
+ * #684: an Intel engine's CFIS as read once its remapping was on -- 1 set, a
+ * message in the old format passing; 0 clear -- and -1 where there is no such
+ * bit, AMD's.
+ */
+int iommu_unit_cfis(unsigned unit)
+{
+	if (found_vendor != IOMMU_INTEL)
+		return -1;
+	return iommu_vtd_unit_cfis(unit);
+}
+
 int iommu_unit_remaps(unsigned unit)
 {
 	if (found_vendor == IOMMU_AMD)
