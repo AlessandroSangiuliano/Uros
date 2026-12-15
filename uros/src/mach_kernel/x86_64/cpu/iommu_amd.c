@@ -2018,9 +2018,13 @@ unsigned iommu_amd_evtlog_drain(const struct iommu_amd_evtlog *v,
 	return found;
 }
 
-/* A scope whose range is a single device: AMD's ordinary case. */
+/*
+ * A scope whose range is a single device: AMD's ordinary case.  `setting' is
+ * the entry's DTE setting byte (#684), zero where the entry has none.
+ */
 static void one_device(uint16_t segment, uint16_t bdf, uint8_t kind,
-		       uint8_t enumeration_id, iommu_amd_scope_fn emit, void *arg)
+		       uint8_t enumeration_id, uint8_t setting,
+		       iommu_amd_scope_fn emit, void *arg)
 {
 	struct iommu_scope s;
 
@@ -2034,12 +2038,13 @@ static void one_device(uint16_t segment, uint16_t bdf, uint8_t kind,
 	s.last_dev = s.dev;
 	s.last_func = s.func;
 	s.depth = 1;
+	s.setting = setting;
 
 	emit(&s, arg);
 }
 
 static void device_range(uint16_t segment, uint16_t first, uint16_t last,
-			 iommu_amd_scope_fn emit, void *arg)
+			 uint8_t setting, iommu_amd_scope_fn emit, void *arg)
 {
 	struct iommu_scope s;
 
@@ -2053,6 +2058,7 @@ static void device_range(uint16_t segment, uint16_t first, uint16_t last,
 	s.last_dev = (uint8_t)((last >> 3) & 0x1F);
 	s.last_func = (uint8_t)(last & 0x7);
 	s.depth = 1;
+	s.setting = setting;
 
 	emit(&s, arg);
 }
@@ -2092,6 +2098,7 @@ int iommu_amd_walk_entries(const uint8_t *p, const uint8_t *end,
 			   uint16_t segment, iommu_amd_scope_fn emit, void *arg)
 {
 	uint16_t range_first = 0;
+	uint8_t range_setting = 0;	/* #684: the start's, Table 105 */
 	int in_range = 0;
 
 	while (p + 4 <= end) {
@@ -2107,12 +2114,13 @@ int iommu_amd_walk_entries(const uint8_t *p, const uint8_t *end,
 		if (type == IVHD_DEV_SELECT
 		    || type == IVHD_DEV_ALIAS_SELECT
 		    || type == IVHD_DEV_EXT_SELECT) {
-			one_device(segment, bdf, IOMMU_SCOPE_ENDPOINT, 0,
+			one_device(segment, bdf, IOMMU_SCOPE_ENDPOINT, 0, p[3],
 				   emit, arg);
 		} else if (type == IVHD_DEV_RANGE_START
 			   || type == IVHD_DEV_ALIAS_RANGE
 			   || type == IVHD_DEV_EXT_RANGE) {
 			range_first = bdf;
+			range_setting = p[3];
 			in_range = 1;
 		} else if (type == IVHD_DEV_RANGE_END) {
 			/*
@@ -2123,7 +2131,7 @@ int iommu_amd_walk_entries(const uint8_t *p, const uint8_t *end,
 			 */
 			if (in_range)
 				device_range(segment, range_first, bdf,
-					     emit, arg);
+					     range_setting, emit, arg);
 			in_range = 0;
 		} else if (type == IVHD_DEV_SPECIAL) {
 			/*
@@ -2144,10 +2152,10 @@ int iommu_amd_walk_entries(const uint8_t *p, const uint8_t *end,
 
 			if (p[7] == IVHD_SPECIAL_IOAPIC)
 				one_device(segment, source, IOMMU_SCOPE_IOAPIC,
-					   p[4], emit, arg);
+					   p[4], p[3], emit, arg);
 			else if (p[7] == IVHD_SPECIAL_HPET)
 				one_device(segment, source, IOMMU_SCOPE_HPET,
-					   p[4], emit, arg);
+					   p[4], p[3], emit, arg);
 		} else if (type == IVHD_DEV_ACPI_HID) {
 			/*
 			 * A device named in ACPI by its HID and UID, which
@@ -2157,15 +2165,24 @@ int iommu_amd_walk_entries(const uint8_t *p, const uint8_t *end,
 			 * that DeviceID -- the engine sees nothing else of it.
 			 * This never recorded it at all before #681.
 			 */
-			one_device(segment, bdf, IOMMU_SCOPE_NAMESPACE, 0,
+			one_device(segment, bdf, IOMMU_SCOPE_NAMESPACE, 0, p[3],
 				   emit, arg);
+		} else if (type == IVHD_DEV_ALL && p[3] != 0) {
+			/*
+			 * #684: "All. DTE setting applies to all DeviceIDs
+			 * controlled by the IOMMU" (Table 105).  That the unit
+			 * covers everything was settled by entries_say_all();
+			 * what is recorded here is the setting, as a range of
+			 * every DeviceID, and only where there is one to carry.
+			 */
+			device_range(segment, 0x0000, 0xFFFF, p[3], emit, arg);
 		}
 
 		/*
-		 * Everything else -- padding, "all devices", the reserved
-		 * types of a fixed length -- is stepped over by its length.
-		 * "All" was settled by entries_say_all() before the unit
-		 * existed.
+		 * Everything else -- padding, "all devices" of setting zero,
+		 * the reserved types of a fixed length -- is stepped over by
+		 * its length.  "All" was settled by entries_say_all() before
+		 * the unit existed.
 		 */
 
 		p += len;
@@ -2392,11 +2409,11 @@ int iommu_amd_read(void)
 			    && b->type != IVRS_IVMD_ALL) {
 				if (b->type == IVRS_IVMD_ONE)
 					one_device(0, m->device_id,
-						   IOMMU_SCOPE_ENDPOINT, 0,
+						   IOMMU_SCOPE_ENDPOINT, 0, 0,
 						   record_scope, 0);
 				else
 					device_range(0, m->device_id, m->aux,
-						     record_scope, 0);
+						     0, record_scope, 0);
 			}
 		}
 
@@ -2566,6 +2583,20 @@ int iommu_amd_irte_ga_decode(const uint64_t in[2], int x2apic,
 #define	AMD_DTE_INT_CTL_FORWARD	1ULL
 #define	AMD_DTE_INT_CTL_REMAP	2ULL
 
+/*
+ * #684: the pass bits of a device's interrupt word, from its DTE setting byte
+ * (Rev 3.11 Table 106, whose fields "are defined in Table 7"): INITPass,
+ * EIntPass and NMIPass, bits 0-2 of the byte, are bits 56-58 of the word, and
+ * Lint0Pass and Lint1Pass, bits 6 and 7, are 62 and 63.  SysMgt (5:4) belongs
+ * to the entry's translation half, and ATCPermit (3) is a word to software,
+ * no field of the entry.
+ */
+uint64_t iommu_amd_dte_pass(uint8_t setting)
+{
+	return ((uint64_t)(setting & 0x7u) << 56)
+	     | ((uint64_t)((setting >> 6) & 0x3u) << 62);
+}
+
 int iommu_amd_dte_interrupts(uint64_t table_pa, unsigned log2_entries,
 			     uint64_t dte[4])
 {
@@ -2601,7 +2632,12 @@ int iommu_amd_dte_interrupts_decode(const uint64_t dte[4], uint64_t *table_pa,
 	/* "IntCtl=11b is reported as an event when IV=1", and 11xxb too. */
 	if (ctl == 3 || len > 11)
 		return -1;
-	if (w & (AMD_DTE_INT_PASS_MASK | AMD_DTE_INT_IG))
+	/*
+	 * #684: the pass bits are the IVRS's, carried into each device's word
+	 * by the prepare, and say nothing of the table; IG this kernel never
+	 * sets.
+	 */
+	if (w & AMD_DTE_INT_IG)
 		return -1;
 
 	/* A root the field can hold and the table may not start at. */
@@ -2858,6 +2894,52 @@ static int amd_prepare_fail(const struct iommu_interrupt_tables *t)
 	return 0;
 }
 
+/*
+ * #684: the scopes whose DTE setting passes something, gathered once per
+ * prepare, and the pass bits they give a DeviceID, ORed: a DeviceID can be
+ * named twice -- pavillion's 00:14.0 by its HPET's entry, setting 0, and its
+ * I/O APIC's, D7h -- and an entry does not take away what another gives.
+ * Every bit was written clear before, the I/O APIC's NMI, INIT, ExtInt and
+ * LINT among them, so under -i an NMI from the FCH was target-aborted.
+ * Segment 0 alone: that is the one device table there is.
+ */
+uint64_t iommu_amd_pass_for(const struct iommu_scope *s, unsigned n,
+			    uint16_t id)
+{
+	uint64_t pass = 0;
+
+	for (unsigned i = 0; i < n; i++) {
+		uint16_t first = (uint16_t)((s[i].bus << 8) | (s[i].dev << 3)
+					    | s[i].func);
+		uint16_t last = (uint16_t)((s[i].last_bus << 8)
+					   | (s[i].last_dev << 3)
+					   | s[i].last_func);
+
+		if (s[i].segment == 0 && id >= first && id <= last)
+			pass |= iommu_amd_dte_pass(s[i].setting);
+	}
+	return pass;
+}
+
+static struct iommu_scope	amd_pass_scope[IOMMU_MAX_SCOPES];
+static unsigned			amd_pass_scopes;
+
+static void amd_pass_gather(void)
+{
+	const struct iommu_scope *s;
+
+	amd_pass_scopes = 0;
+	for (unsigned k = 0; (s = iommu_scope(k)) != 0
+			     && amd_pass_scopes < IOMMU_MAX_SCOPES; k++)
+		if (s->segment == 0 && iommu_amd_dte_pass(s->setting) != 0)
+			amd_pass_scope[amd_pass_scopes++] = *s;
+}
+
+static uint64_t amd_pass_of(uint16_t id)
+{
+	return iommu_amd_pass_for(amd_pass_scope, amd_pass_scopes, id);
+}
+
 int iommu_amd_ir_prepare(void)
 {
 	const struct iommu_tables *dtab = iommu_tables();
@@ -2885,15 +2967,17 @@ int iommu_amd_ir_prepare(void)
 		return amd_prepare_fail(&t);
 	closed = dte[2];
 
+	amd_pass_gather();		/* #684 */
 	dt = (volatile uint64_t *)(uintptr_t)phys_to_direct(dtab->root);
 	amd_prepare_wrote = 1;		/* #677: undone if anything refuses */
 	for (unsigned id = 0; id < AMD_DEVICE_IDS; id++)
-		dt[id * AMD_DTE_WORDS + 2] = closed;
+		dt[id * AMD_DTE_WORDS + 2] = closed | amd_pass_of((uint16_t)id);
 
 	for (unsigned k = 0; k < amd_irt_count; k++) {
 		if (!iommu_amd_dte_interrupts(amd_irt[k].table, 8, dte))
 			return amd_prepare_fail(&t);
-		dt[amd_irt[k].device * AMD_DTE_WORDS + 2] = dte[2];
+		dt[amd_irt[k].device * AMD_DTE_WORDS + 2] = dte[2]
+			| amd_pass_of(amd_irt[k].device);
 	}
 	amd_devtab_written(dt, 0, AMD_DEVICE_IDS);	/* C7 */
 
@@ -2904,6 +2988,7 @@ int iommu_amd_ir_prepare(void)
 		if (k >= 0 && iommu_amd_dte_interrupts(amd_irt[k].table, 8,
 							dte))
 			want = dte[2];
+		want |= amd_pass_of((uint16_t)id);	/* #684 */
 		if (dt[id * AMD_DTE_WORDS + 2] != want)
 			t.wrong++;
 	}

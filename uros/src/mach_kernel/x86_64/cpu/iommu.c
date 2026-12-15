@@ -39,7 +39,6 @@
  * iommu_truncated(), which is why that function exists and says so.
  */
 #define	IOMMU_MAX_RESERVED	16
-#define	IOMMU_MAX_SCOPES	64
 
 static enum iommu_vendor	found_vendor;
 static int			discovered;
@@ -1207,6 +1206,7 @@ struct ivrs_want {
 	uint8_t		kind;
 	uint16_t	first, last;		/* DeviceIDs, inclusive */
 	uint8_t		enumeration_id;
+	uint8_t		setting;		/* #684: Table 106 */
 };
 
 struct ivrs_case {
@@ -1246,12 +1246,12 @@ static const struct ivrs_want ivrs_pavillion_want[] = {
 	{ IOMMU_SCOPE_ENDPOINT,  0x0008, 0xFFFE, 0 },
 	{ IOMMU_SCOPE_ENDPOINT,  0xFF00, 0xFFFF, 0 },
 	{ IOMMU_SCOPE_HPET,      0x00A0, 0x00A0, 0 },
-	{ IOMMU_SCOPE_IOAPIC,    0x00A0, 0x00A0, 0x0D },
-	{ IOMMU_SCOPE_IOAPIC,    0x0001, 0x0001, 0x0E },
-	{ IOMMU_SCOPE_NAMESPACE, 0x00A5, 0x00A5, 0 },
-	{ IOMMU_SCOPE_NAMESPACE, 0x00A5, 0x00A5, 0 },
-	{ IOMMU_SCOPE_NAMESPACE, 0x00A5, 0x00A5, 0 },
-	{ IOMMU_SCOPE_NAMESPACE, 0x00A5, 0x00A5, 0 },
+	{ IOMMU_SCOPE_IOAPIC,    0x00A0, 0x00A0, 0x0D, 0xD7 },
+	{ IOMMU_SCOPE_IOAPIC,    0x0001, 0x0001, 0x0E, 0 },
+	{ IOMMU_SCOPE_NAMESPACE, 0x00A5, 0x00A5, 0, 0x40 },
+	{ IOMMU_SCOPE_NAMESPACE, 0x00A5, 0x00A5, 0, 0x40 },
+	{ IOMMU_SCOPE_NAMESPACE, 0x00A5, 0x00A5, 0, 0x40 },
+	{ IOMMU_SCOPE_NAMESPACE, 0x00A5, 0x00A5, 0, 0x40 },
 };
 
 /*
@@ -1368,6 +1368,7 @@ static int ivrs_scope_is(const struct iommu_scope *s, const struct ivrs_want *w)
 {
 	return s->kind == w->kind && s->segment == 0 && s->depth == 1
 	    && s->enumeration_id == w->enumeration_id
+	    && s->setting == w->setting
 	    && s->bus == (uint8_t)(w->first >> 8)
 	    && s->dev == (uint8_t)((w->first >> 3) & 0x1F)
 	    && s->func == (uint8_t)(w->first & 0x7)
@@ -1405,6 +1406,43 @@ int iommu_ivrs_check(unsigned *ran, unsigned *wrong, const char **which)
 			bad++;
 			if (which && *which == 0)
 				*which = c->what;
+		}
+	}
+
+	/*
+	 * #684: and the interrupt pass bits pavillion's entries give three of
+	 * its DeviceIDs, as words: 00:14.0 is named by its HPET's entry, setting
+	 * 0, and by its I/O APIC's, D7h -- INIT, ExtInt, NMI, LINT0 and LINT1,
+	 * bits 56-58, 62 and 63 -- and gets D7h's; 00:14.5, the four UARTs', 40h,
+	 * LINT0 alone; 00:01.0, in a range of setting 0, none.  And SysMgt and
+	 * ATCPermit, 38h, pass nothing.
+	 */
+	{
+		static const struct { uint16_t id; uint64_t pass; } want[] = {
+			{ 0x00A0, 0xC700000000000000ULL },
+			{ 0x00A5, 0x4000000000000000ULL },
+			{ 0x0008, 0 },
+		};
+		struct ivrs_seen seen;
+		int same;
+
+		seen.n = 0;
+		seen.overflow = 0;
+		(void) iommu_amd_walk_entries(ivrs_pavillion, ivrs_pavillion
+					      + sizeof(ivrs_pavillion), 0,
+					      ivrs_collect, &seen);
+		same = !seen.overflow && iommu_amd_dte_pass(0x38) == 0;
+		for (unsigned k = 0; same && k < sizeof(want) / sizeof(want[0]);
+		     k++)
+			same = iommu_amd_pass_for(seen.scope, seen.n,
+						  want[k].id) == want[k].pass;
+
+		n++;
+		if (!same) {
+			bad++;
+			if (which && *which == 0)
+				*which = "the pass bits pavillion's entries"
+					 " give its devices";
 		}
 	}
 
@@ -4120,8 +4158,13 @@ static const struct dte_case dte_cases[] = {
 	{ "amd dte, table length reserved (synthetic)", 0, 0,
 	  0x2000000012345699ULL, -1, 0 },
 	/* NMIPass: a device allowed to send NMIs (synthetic). */
-	{ "amd dte, nmi passed through (synthetic)", 0, 0,
-	  0x2400000012345691ULL, -1, 0 },
+	/*
+	 * NMIPass set, as an IVRS setting with bit 2 asks (#684): remapped
+	 * through its table all the same -- the pass bits say nothing of it.
+	 * This was -1, "not ours", while the prepare wrote every pass bit clear.
+	 */
+	{ "amd dte, nmi passed as an ivrs setting asks", 0x12345680ULL, 8,
+	  0x2400000012345691ULL, 1, 0 },
 	/*
 	 * Bit 6 of the root set: a word the field can hold, for a table
 	 * that would start on a 64-byte boundary (synthetic).  The encoder

@@ -117,6 +117,14 @@ struct iommu_scope {
 	 * description locates and one it merely describes the route to.
 	 */
 	uint8_t		depth;
+
+	/*
+	 * #684: AMD's DTE setting byte for it (Rev 3.11 Table 106), from the
+	 * entry that named it: which of INIT, ExtInt, NMI, LINT0 and LINT1 the
+	 * device may assert (bits 0, 1, 2, 6, 7), its SysMgt (5:4) and
+	 * ATCPermit (3).  Zero for VT-d's, whose table has no such byte.
+	 */
+	uint8_t		setting;
 };
 
 /*

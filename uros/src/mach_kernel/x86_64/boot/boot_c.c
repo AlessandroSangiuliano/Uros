@@ -6989,8 +6989,9 @@ static void iommu_selftest(void)
 		kputs(" wrong");
 		if (ok) {
 			kputs(" — each entry stepped by its own length, an ACPI"
-			      "-named device by its UID, and no device named"
-			      " that the entries do not name (#681)\r\n");
+			      "-named device by its UID, no device named"
+			      " that the entries do not name (#681), and each"
+			      " with the pass bits its entry gives (#684)\r\n");
 		} else {
 			kputs(" — WRONG, the walk misread ");
 			kputs(which ? which : "a block");
@@ -7338,6 +7339,27 @@ static void iommu_selftest(void)
 				 */
 				if (sc->depth > 1)
 					kputs("(behind bridges)");
+				/*
+				 * #684: what its IVRS entry says it may
+				 * assert -- Table 106's INITPass, EIntPass,
+				 * NMIPass, Lint0Pass and Lint1Pass, bits 0-2,
+				 * 6 and 7 -- which its interrupt word passes
+				 * under -i rather than target-aborting.
+				 */
+				if (sc->setting & 0xC7u) {
+					kputs("[passes");
+					if (sc->setting & 0x01u)
+						kputs(" init");
+					if (sc->setting & 0x02u)
+						kputs(" extint");
+					if (sc->setting & 0x04u)
+						kputs(" nmi");
+					if (sc->setting & 0x40u)
+						kputs(" lint0");
+					if (sc->setting & 0x80u)
+						kputs(" lint1");
+					kputs("]");
+				}
 			}
 			kputs("\r\n");
 		}

@@ -230,6 +230,7 @@ static int read_scopes(const uint8_t *from, const uint8_t *end,
 		out.segment = segment;
 		out.bus = s->start_bus;
 		out.depth = (uint8_t)hops;
+		out.setting = 0;	/* #684: AMD's alone */
 
 		/*
 		 * The first hop, which is the device on `start_bus'.  With one
