@@ -1,0 +1,19 @@
+Kind: ablation
+Issue: #677
+Takes out: a refused -i undoing the AMD prepare -- every entry's interrupt half stays pointing at tables with no entry in them, and every pin and slot routed in the old format is remapped into nothing: under QEMU even with the refused engine off
+Run: --iommu amd-xt --entry 48 900 -smp 4
+Over: 659-widen-gaen-ignored.patch
+Expect: delivered 0 while masked and 0 once routed to vector 0x40 — WRONG
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu_amd.c b/uros/src/mach_kernel/x86_64/cpu/iommu_amd.c
+index 7bd64e06d..5794cfcdb 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/iommu_amd.c
++++ b/uros/src/mach_kernel/x86_64/cpu/iommu_amd.c
+@@ -2900,6 +2900,7 @@ int iommu_amd_ir_unprepare(void)
+ 	volatile uint64_t *dt;
+ 	uint64_t pass[AMD_DTE_WORDS];
+ 
++	return 1;
+ 	if (!amd_prepared && !amd_prepare_wrote)
+ 		return 1;
+ 	if (dtab->root == 0)
