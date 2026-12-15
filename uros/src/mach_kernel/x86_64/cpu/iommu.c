@@ -606,6 +606,14 @@ static const char *x2apic_entries_missing(void)
 	return 0;
 }
 
+static const char *pins_not_ready(void);
+
+/*
+ * #677: every refusal enable_amd() can make before the engine is involved is
+ * asked here first, the pins among them, so that a refusal leaves no entry
+ * pointing at the tables; the ones that can only come after the prepare --
+ * the engine not turning on -- undo it, iommu_amd_ir_unprepare().
+ */
 int iommu_prepare_interrupt_remapping(void)
 {
 	const struct acpi_ioapic *a = acpi_ioapic(0);
@@ -615,7 +623,8 @@ int iommu_prepare_interrupt_remapping(void)
 		return 1;
 	if (!interrupt_tables_built
 	    || (a != 0 && !iommu_ioapic_source(a->id, &source))
-	    || x2apic_entries_missing() != 0)
+	    || x2apic_entries_missing() != 0
+	    || pins_not_ready() != 0)
 		return 0;
 
 	return iommu_amd_ir_prepare();
@@ -680,27 +689,40 @@ static unsigned enable_amd(const char **why, int *asked)
 		return 0;
 	}
 
+	/*
+	 * #677: from here every refusal undoes what the boot's prepare wrote
+	 * before -I: the entries' interrupt halves, which a refused -i left
+	 * pointing at tables with no entry in them, so that every pin and slot
+	 * then routed in the old format was refused under -I, and under QEMU
+	 * even with the engine off.
+	 */
 	*asked = 1;
 	if ((pins = pins_not_ready()) != 0) {
 		*why = pins;
+		(void) iommu_amd_ir_unprepare();
 		return 0;
 	}
 	if (!interrupt_tables_built) {
 		*why = "the interrupt tables were not built";
+		(void) iommu_amd_ir_unprepare();
 		return 0;
 	}
 	if (!iommu_amd_remapping() && !iommu_prepare_interrupt_remapping()) {
 		*why = "the device table entries could not be prepared";
+		(void) iommu_amd_ir_unprepare();
 		return 0;
 	}
 	if (!translating && !iommu_enable_passthrough()) {
 		*why = "the engine did not turn on";
+		(void) iommu_amd_ir_unprepare();
 		return 0;
 	}
 
 	on = iommu_amd_ir_enable();
-	if (on == 0)
+	if (on == 0) {
 		*why = "the engine is not on";
+		(void) iommu_amd_ir_unprepare();
+	}
 	return on;
 }
 
@@ -790,8 +812,11 @@ int iommu_unit_remaps(unsigned unit)
 	return found_vendor == IOMMU_INTEL && iommu_vtd_unit_remapping(unit);
 }
 
+/* #677: and AMD's, as #659 did Intel's. */
 unsigned iommu_remapping_found_on(void)
 {
+	if (found_vendor == IOMMU_AMD)
+		return iommu_amd_ir_found_on();
 	return found_vendor == IOMMU_INTEL ? iommu_vtd_ir_found_on() : 0;
 }
 
@@ -799,10 +824,14 @@ void iommu_turn_off_inherited_remapping(void)
 {
 	if (found_vendor == IOMMU_INTEL)
 		iommu_vtd_ir_off_inherited();
+	else if (found_vendor == IOMMU_AMD)
+		iommu_amd_ir_off_inherited();
 }
 
 unsigned iommu_engines_remapping(void)
 {
+	if (found_vendor == IOMMU_AMD)
+		return iommu_amd_ir_running();
 	return found_vendor == IOMMU_INTEL ? iommu_vtd_ir_running() : 0;
 }
 

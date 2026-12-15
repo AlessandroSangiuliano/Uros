@@ -252,6 +252,17 @@ int iommu_vtd_dmar_opts_out(uint8_t flags);
 int iommu_amd_ir_prepare(void);
 unsigned iommu_amd_ir_enable(void);
 int iommu_amd_remapping(void);
+
+/*
+ * #677: the prepare undone where -i was refused after it, every entry's
+ * interrupt half back to the passthrough's and an engine on told to forget;
+ * and, as #659's three above for Intel, an engine a predecessor left on in a
+ * boot without -i or -I: counted, turned off, and asked again.
+ */
+int iommu_amd_ir_unprepare(void);
+unsigned iommu_amd_ir_found_on(void);
+void iommu_amd_ir_off_inherited(void);
+unsigned iommu_amd_ir_running(void);
 int iommu_amd_remap_entry(uint16_t device, uint8_t vector, uint32_t apic_id);
 void iommu_amd_forget_entry(uint16_t device, uint8_t vector);
 

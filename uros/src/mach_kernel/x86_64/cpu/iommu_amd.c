@@ -2807,6 +2807,7 @@ int iommu_amd_irt_build(int x2apic)
  */
 static int	amd_prepared;
 static int	amd_remapping;
+static int	amd_prepare_wrote;	/* #677: entries written, maybe failed */
 
 /*
  * #659: whether the engine is to read the 128-bit entries with 32-bit ids:
@@ -2852,6 +2853,7 @@ int iommu_amd_ir_prepare(void)
 	closed = dte[2];
 
 	dt = (volatile uint64_t *)(uintptr_t)phys_to_direct(dtab->root);
+	amd_prepare_wrote = 1;		/* #677: undone if anything refuses */
 	for (unsigned id = 0; id < AMD_DEVICE_IDS; id++)
 		dt[id * AMD_DTE_WORDS + 2] = closed;
 
@@ -2879,6 +2881,110 @@ int iommu_amd_ir_prepare(void)
 
 	amd_prepared = 1;
 	return 1;
+}
+
+/*
+ * #677: the prepare undone, where -i was refused after it.  Every entry's
+ * interrupt half goes back to what the build wrote, the passthrough's, IV
+ * clear: an entry left saying "remap through this table", pointing at a table
+ * with no entry for anything, refuses every interrupt of its device once the
+ * engine is on -- and under QEMU at once, whose amdvi_int_remap_msi() asks the
+ * entry's IV and not IommuEn.  Rev 3.11 §2.2.2.2 asks for INVALIDATE_DEVTAB_
+ * ENTRY after such a change where IV was 1: an engine on is told to forget
+ * everything; one off reads nothing, and the next enable invalidates every
+ * cache (#611).  Answers whether the undoing held.
+ */
+int iommu_amd_ir_unprepare(void)
+{
+	const struct iommu_tables *dtab = iommu_tables();
+	volatile uint64_t *dt;
+	uint64_t pass[AMD_DTE_WORDS];
+
+	if (!amd_prepared && !amd_prepare_wrote)
+		return 1;
+	if (dtab->root == 0)
+		return 0;
+
+	dt = (volatile uint64_t *)(uintptr_t)phys_to_direct(dtab->root);
+	iommu_amd_dte_passthrough(IOMMU_DOMAIN_PASSTHROUGH, pass);
+	for (unsigned id = 0; id < AMD_DEVICE_IDS; id++)
+		dt[id * AMD_DTE_WORDS + 2] = pass[2];
+	amd_devtab_written(dt, 0, AMD_DEVICE_IDS);	/* C7 */
+	amd_prepared = 0;
+	amd_prepare_wrote = 0;
+	amd_remapping = 0;
+
+	if (!iommu_translating())
+		return 1;
+	for (unsigned i = 0; i < iommu_unit_count(); i++) {
+		const struct iommu_unit *u = iommu_unit(i);
+
+		if (!u->answered || u->register_va == 0
+		    || !amd_invalidate_all(i, (volatile uint8_t *)(uintptr_t)
+					   u->register_va, dtab))
+			return 0;
+	}
+	return 1;
+}
+
+/*
+ * #677: a boot without -i, and without -I, whose every pin and slot is sent in
+ * the old format: an engine a predecessor left on -- IommuEn set, its device
+ * table whatever that predecessor wrote -- would go on remapping them through
+ * tables nobody here knows, so it is turned off, IommuEn, CmdBufEn and
+ * EventLogEn together, and counted.  What #659 does for Intel.  Under -I the
+ * engine is this kernel's, its entries' interrupt halves passing through, and
+ * nothing is looked at.
+ */
+static unsigned	amd_ir_found_on;
+
+unsigned iommu_amd_ir_found_on(void)
+{
+	return amd_ir_found_on;
+}
+
+void iommu_amd_ir_off_inherited(void)
+{
+	if (iommu_translating())
+		return;
+
+	for (unsigned i = 0; i < iommu_unit_count(); i++) {
+		const struct iommu_unit *u = iommu_unit(i);
+		volatile uint8_t *regs =
+			(volatile uint8_t *)(uintptr_t)u->register_va;
+		uint64_t control;
+
+		if (!u->answered || regs == 0)
+			continue;
+		control = *(volatile uint64_t *)(regs + AMD_REG_CONTROL);
+		if (!(control & AMD_CTL_IOMMU_EN))
+			continue;
+		amd_ir_found_on++;
+		*(volatile uint64_t *)(regs + AMD_REG_CONTROL) = control
+			& ~(AMD_CTL_IOMMU_EN | AMD_CTL_CMDBUF_EN
+			    | AMD_CTL_EVENTLOG_EN);
+		(void) amd_engine_stopped(regs);
+	}
+}
+
+/* Engines on that this kernel did not turn on, by their own Control word. */
+unsigned iommu_amd_ir_running(void)
+{
+	unsigned on = 0;
+
+	if (iommu_translating())
+		return 0;
+	for (unsigned i = 0; i < iommu_unit_count(); i++) {
+		const struct iommu_unit *u = iommu_unit(i);
+		volatile uint8_t *regs =
+			(volatile uint8_t *)(uintptr_t)u->register_va;
+
+		if (u->answered && regs != 0
+		    && (*(volatile uint64_t *)(regs + AMD_REG_CONTROL)
+			& AMD_CTL_IOMMU_EN))
+			on++;
+	}
+	return on;
 }
 
 /*
