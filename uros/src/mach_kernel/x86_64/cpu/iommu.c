@@ -3483,15 +3483,20 @@ int iommu_revoke(uint16_t bdf, uint64_t pa, uint64_t size)
 	return ok;
 }
 
-int iommu_fault_decode_check(unsigned *ran, unsigned *wrong)
+int iommu_fault_decode_check(unsigned *ran, unsigned *wrong,
+			     const char **which)
 {
 	unsigned n = 0, bad = 0;
+
+	if (which)
+		*which = 0;
 
 	for (unsigned i = 0;
 	     i < sizeof(fault_cases) / sizeof(fault_cases[0]); i++) {
 		const struct fault_case *c = &fault_cases[i];
 		struct iommu_fault f;
 		int got;
+		unsigned before = bad;
 
 		/*
 		 * ⚠️ Filled with something that is not the answer first, so
@@ -3512,20 +3517,18 @@ int iommu_fault_decode_check(unsigned *ran, unsigned *wrong)
 
 		n++;
 
-		if (got != c->decodes) {
+		if (got != c->decodes)
 			bad++;
-			continue;
-		}
-
-		if (!got)
-			continue;
-
-		if (f.address != c->address || f.source != c->source
-		    || f.domain != c->domain || f.reason != c->reason
-		    || f.kind != c->kind || f.write != c->write
-		    || f.index != c->index
-		    || f.vendor != (c->amd ? IOMMU_AMD : IOMMU_INTEL))
+		else if (got
+			 && (f.address != c->address || f.source != c->source
+			     || f.domain != c->domain || f.reason != c->reason
+			     || f.kind != c->kind || f.write != c->write
+			     || f.index != c->index
+			     || f.vendor != (c->amd ? IOMMU_AMD : IOMMU_INTEL)))
 			bad++;
+
+		if (bad != before && which && *which == 0)
+			*which = c->what;
 	}
 
 	if (ran)

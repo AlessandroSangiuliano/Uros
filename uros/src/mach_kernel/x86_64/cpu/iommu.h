@@ -909,8 +909,12 @@ uint64_t iommu_fault_lost(void);
  * and a machine that never faults never exercises it at all.  The bit patterns
  * below are written from the figures, so the decode is tested on a machine
  * with no remapping hardware and on one that has never refused anything.
+ *
+ * `which', if not zero, names the first record decoded wrong (#681): a count
+ * says that the reader is wrong, and the name says about what.
  */
-int iommu_fault_decode_check(unsigned *ran, unsigned *wrong);
+int iommu_fault_decode_check(unsigned *ran, unsigned *wrong,
+			     const char **which);
 
 /*
  * #599: the per-device refusal count, asked about itself on a scratch table:

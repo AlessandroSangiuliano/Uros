@@ -7039,19 +7039,26 @@ static void iommu_selftest(void)
 	 */
 	{
 		unsigned ran = 0, wrong = 0;
-		int ok = iommu_fault_decode_check(&ran, &wrong);
+		const char *which = 0;
+		int ok = iommu_fault_decode_check(&ran, &wrong, &which);
 
 		kputs("UrMach x86-64: ");
 		kputdec(ran);
 		kputs(" iommu fault records decoded, ");
 		kputdec(wrong);
 		kputs(" wrong");
-		kputs(ok ? " — intel's two type bits told apart, amd's"
-			   " direction refused where the entry does not carry"
-			   " one, and a refused interrupt read as one, on amd"
-			   " only at an interrupt address\r\n"
-			 : " — WRONG, a refusal would be reported as something"
-			   " it is not\r\n");
+		if (ok) {
+			kputs(" — intel's two type bits told apart, amd's"
+			      " direction refused where the entry does not"
+			      " carry one, and a refused interrupt read as one,"
+			      " on amd only at an interrupt address\r\n");
+		} else {
+			/* #681: and which record, the first read wrong */
+			kputs(" — WRONG, a refusal would be reported as"
+			      " something it is not: ");
+			kputs(which ? which : "a record");
+			kputs("\r\n");
+		}
 	}
 
 	/*
