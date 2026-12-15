@@ -2391,15 +2391,53 @@ static const struct fault_case fault_cases[] = {
 	  1, 0x1000ULL, 0x0102, IOMMU_FAULT_NO_DOMAIN,
 	  0x2, IOMMU_FAULT_PAGE, 0, IOMMU_FAULT_NO_INDEX },
 
-	/* An unusable device table entry is not a page fault. */
+	/*
+	 * An unusable device table entry is not a page fault -- and its
+	 * record is not laid out as one (#681).  Figure 55 puts a PASID in
+	 * +04[15:0], here 7, which a decode reading IO_PAGE_FAULT's fields
+	 * would call domain 7; and its RW counts with TR and I clear and no
+	 * PR, which has no bit here, so a write it is.
+	 */
 	{ "amd, illegal dte", 1,
-	  (1ULL << 60) | 0x0102ULL, 0x4000ULL,
-	  1, 0x4000ULL, 0x0102, 0, 0x1, IOMMU_FAULT_ENTRY, 0, IOMMU_FAULT_NO_INDEX },
+	  (1ULL << 60) | (1ULL << 53) | (7ULL << 32) | 0x0102ULL, 0x4000ULL,
+	  1, 0x4000ULL, 0x0102, IOMMU_FAULT_NO_DOMAIN,
+	  0x1, IOMMU_FAULT_ENTRY, 1, IOMMU_FAULT_NO_INDEX },
 
-	/* Nor is the engine failing to read the table at all. */
+	/*
+	 * Nor is the engine failing to read the table at all.  Figure 57:
+	 * +04[18:0] reserved, bit 20 S, and RW counting with TR and I clear.
+	 * Here RW is set and S clear: a write, which a decode taking bit 20
+	 * for PR would call no direction -- and no domain at all.
+	 */
 	{ "amd, device table hardware error", 1,
-	  (3ULL << 60) | 0x0102ULL, 0x5000ULL,
-	  1, 0x5000ULL, 0x0102, 0, 0x3, IOMMU_FAULT_HARDWARE, 0, IOMMU_FAULT_NO_INDEX },
+	  (3ULL << 60) | (1ULL << 53) | 0x0102ULL, 0x5000ULL,
+	  1, 0x5000ULL, 0x0102, IOMMU_FAULT_NO_DOMAIN,
+	  0x3, IOMMU_FAULT_HARDWARE, 1, IOMMU_FAULT_NO_INDEX },
+
+	/*
+	 * A page table the engine could not read: Figure 58 has D/P, here
+	 * domain 9, and RW with TR and I clear and no PR (#681).
+	 */
+	{ "amd, page table hardware error", 1,
+	  (4ULL << 60) | (1ULL << 53) | (9ULL << 32) | 0x0102ULL, 0x9000ULL,
+	  1, 0x9000ULL, 0x0102, 9,
+	  0x4, IOMMU_FAULT_HARDWARE, 1, IOMMU_FAULT_NO_INDEX },
+
+	/*
+	 * 🔴 THE TWO COMMAND ERRORS NAME NO DEVICE (#681).  Figures 59 and
+	 * 60: +00 is reserved, and the address is the command's, or where the
+	 * engine was reading commands.  A decode that read them as page
+	 * faults charged 00:00.0 with a refused transfer at the address of a
+	 * command of this kernel's own.
+	 */
+	{ "amd, illegal command", 1,
+	  5ULL << 60, 0x7000ULL,
+	  1, 0x7000ULL, 0, IOMMU_FAULT_NO_DOMAIN,
+	  0x5, IOMMU_FAULT_COMMAND, 0, IOMMU_FAULT_NO_INDEX },
+	{ "amd, command hardware error", 1,
+	  (6ULL << 60) | (1ULL << 57), 0x8000ULL,
+	  1, 0x8000ULL, 0, IOMMU_FAULT_NO_DOMAIN,
+	  0x6, IOMMU_FAULT_COMMAND, 0, IOMMU_FAULT_NO_INDEX },
 
 	/*
 	 * 🔴 AN ALL-ZERO ENTRY IS NOT AN EVENT.  This is what an unwritten
@@ -2410,13 +2448,20 @@ static const struct fault_case fault_cases[] = {
 	{ "amd, empty ring slot", 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, IOMMU_FAULT_NO_INDEX },
 
 	/*
-	 * A code Table 42 reserves.  Reported with its raw number and no
+	 * A code no figure assigns.  Reported with its raw number and no
 	 * reading -- inventing a kind for an event this kernel does not
-	 * understand would be worse than saying so.
+	 * understand would be worse than saying so -- and with no domain, its
+	 * fields being nobody's to read.
+	 *
+	 * ⚠️ 1111b, and not the 1010b this case used (#681): Figure 66 gives
+	 * 1010b to EVENT_COUNTER_ZERO, Table 42's row listing it as 1001b
+	 * beside INVALID_PPR_REQUEST is the typo, and 1011b to 1110b are the
+	 * guest, vIOMMU and RMP events of Figures 67 to 70.
 	 */
 	{ "amd, reserved event code (synthetic)", 1,
-	  (0xAULL << 60) | 0x0102ULL, 0x6000ULL,
-	  1, 0x6000ULL, 0x0102, 0, 0xA, IOMMU_FAULT_UNKNOWN, 0, IOMMU_FAULT_NO_INDEX },
+	  (0xFULL << 60) | 0x0102ULL, 0x6000ULL,
+	  1, 0x6000ULL, 0x0102, IOMMU_FAULT_NO_DOMAIN,
+	  0xF, IOMMU_FAULT_UNKNOWN, 0, IOMMU_FAULT_NO_INDEX },
 
 	/*
 	 * ── Interrupts refused (#598), from Rev 5.20 Table 15 and §11.4.7.6,

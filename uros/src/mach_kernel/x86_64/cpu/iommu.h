@@ -808,7 +808,15 @@ enum iommu_fault_kind {
 	IOMMU_FAULT_PAGE,		/* no translation, or no permission  */
 	IOMMU_FAULT_ENTRY,		/* the device's own entry is unusable */
 	IOMMU_FAULT_HARDWARE,		/* the engine failed to read a table  */
-	IOMMU_FAULT_INTERRUPT		/* an interrupt message refused (#598) */
+	IOMMU_FAULT_INTERRUPT,		/* an interrupt message refused (#598) */
+
+	/*
+	 * The engine stopped at one of this kernel's own commands (#681): AMD's
+	 * ILLEGAL_COMMAND_ERROR and COMMAND_HARDWARE_ERROR, whose records name
+	 * no device -- `source' is zero and means nothing, and `address' is the
+	 * command's.  Such a record is charged to no device.
+	 */
+	IOMMU_FAULT_COMMAND
 };
 
 /*

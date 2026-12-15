@@ -7121,7 +7121,7 @@ static void iommu_selftest(void)
 		kputs(" wrong");
 		if (!ok) {
 			/* #599: bit n is the (n+1)th case; A6 has two */
-			kputs(" (bits: A1-A6, A6 again, A7, A8, V1-V3; failed mask ");
+			kputs(" (bits: A1-A6, A6 again, A7, A8, V1-V3, A9; failed mask ");
 			kputdec(failed);
 			kputs(")");
 		}

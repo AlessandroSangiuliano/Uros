@@ -158,7 +158,12 @@ void iommu_fault_sink_record(struct iommu_fault_sink *s,
 	assert(!s->live || hw_lock_held(&iommu_fault_lock));
 	l->ring[l->total % IOMMU_FAULT_LOG] = *f;
 	l->total++;
-	fault_table_note(&l->table, f->source, f->address);
+	/*
+	 * A stopped command names no device (#681): charged to none, where it
+	 * was charged to 00:00.0, which had done nothing.
+	 */
+	if (f->kind != IOMMU_FAULT_COMMAND)
+		fault_table_note(&l->table, f->source, f->address);
 	s->found++;
 }
 
@@ -269,6 +274,13 @@ static void fake_amd_event(unsigned off, uint16_t bdf, uint64_t address)
 {
 	fake_amd_log[off / 8] = (2ULL << 60) | bdf;	/* EventCode 0010b */
 	fake_amd_log[off / 8 + 1] = address;
+}
+
+/* Any event, as its two quadwords, in the slot at `off' (#681). */
+static void fake_amd_raw(unsigned off, uint64_t lo, uint64_t hi)
+{
+	fake_amd_log[off / 8] = lo;
+	fake_amd_log[off / 8 + 1] = hi;
 }
 
 /* Drain the fabricated AMD engine; how many found, and episodes added. */
@@ -465,6 +477,26 @@ int iommu_fault_drain_check(unsigned *ran, unsigned *wrong, unsigned *failed)
 	if (found != 0 || lost != 1 || w1c != FAKE_VTD_PFO)
 		fake_failed(ran, wrong, failed);
 
+	/*
+	 * A9 (#681): an ILLEGAL_COMMAND_ERROR beside an IO_PAGE_FAULT.  The
+	 * command's record names no device -- its +00 is reserved -- and its
+	 * address is the command's: both are found, the first as a stopped
+	 * command, and 00:00.0, which did nothing, is charged with neither.
+	 * No case before this one names 00:00.0.
+	 */
+	bzero((char *)fake_amd_log, sizeof(fake_amd_log));
+	bzero((char *)&r, sizeof(r));
+	fake_amd_raw(0, 5ULL << 60, 0x7000);		/* EventCode 0101b */
+	fake_amd_event(16, 0x20, 0xF000);
+	r.tail = 32;
+	found = fake_amd_drain(&r, &lost);
+	(*ran)++;
+	if (found != 2 || lost != 0 ||
+	    fault_table_find(&fake_ledger.table, 0x0000) != 0 ||
+	    fake_ledger.ring[(fake_ledger.total - 2) % IOMMU_FAULT_LOG].kind
+	    != IOMMU_FAULT_COMMAND)
+		fake_failed(ran, wrong, failed);
+
 	return *wrong == 0;
 }
 
@@ -551,6 +583,7 @@ static const char *fault_kind_name(uint8_t kind)
 	case IOMMU_FAULT_ENTRY:		return "the device's own entry";
 	case IOMMU_FAULT_HARDWARE:	return "the engine could not read a table";
 	case IOMMU_FAULT_INTERRUPT:	return "an interrupt its remapping refused";
+	case IOMMU_FAULT_COMMAND:	return "a command the engine stopped at";
 	default:			return "a reason this kernel does not read";
 	}
 }
@@ -618,7 +651,12 @@ static unsigned fault_report_print(void)
 		 * device wrote it.  One printf per shape, because a line
 		 * printed in pieces can be cut by another processor's (#578).
 		 */
-		if (f->kind != IOMMU_FAULT_INTERRUPT)
+		if (f->kind == IOMMU_FAULT_COMMAND)
+			printf("iommu: an engine stopped at this kernel's "
+			       "command at 0x%lx, naming no device (reason "
+			       "0x%02x)\n", (unsigned long)f->address,
+			       (unsigned)f->reason);
+		else if (f->kind != IOMMU_FAULT_INTERRUPT)
 			printf("iommu: %02x:%02x.%u was REFUSED a %s at "
 			       "0x%lx — %s (reason 0x%02x)\n",
 			       (unsigned)(f->source >> 8),

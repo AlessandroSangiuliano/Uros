@@ -1364,7 +1364,31 @@ int iommu_amd_flush(const struct iommu_domain *d)
 #define	AMD_EVT_IO_PAGE_FAULT		0x2
 #define	AMD_EVT_DEV_TAB_HW_ERROR	0x3
 #define	AMD_EVT_PAGE_TAB_HW_ERROR	0x4
+#define	AMD_EVT_ILLEGAL_COMMAND		0x5
+#define	AMD_EVT_COMMAND_HW_ERROR	0x6
 #define	AMD_EVT_INVALID_DEVICE_REQUEST	0x8
+
+/*
+ * 🔴 EACH CODE HAS ITS OWN FIGURE, and the fields above are IO_PAGE_FAULT's
+ * (Figure 56) -- which this read for every code (#681).  The others put
+ * other things in the same bits:
+ *
+ *	code			+04[15:0]	+04 bit 20	direction
+ *	0001b ILLEGAL_DTE	PASID		reserved	RW if TR=0, I=0
+ *	0010b IO_PAGE_FAULT	D/P		PR		RW if PR=1, TR=0, I=0
+ *	0011b DEV_TAB_HW	reserved	S		RW if TR=0, I=0
+ *	0100b PAGE_TAB_HW	D/P		reserved	RW if TR=0, I=0
+ *	0101b ILLEGAL_COMMAND	reserved	reserved	none
+ *	0110b COMMAND_HW	reserved	reserved	none
+ *
+ * (Figures 55 to 60, Tables 56 to 62.)  So a domain is read only where a D/P
+ * field is, and only with GN clear; and the two command errors name no device
+ * at all -- +00 is reserved in both, and their address is the command's, or
+ * the command buffer's -- which this charged to 00:00.0.
+ *
+ * ⚠️ EVENT_COUNTER_ZERO (1010b, Figure 66) names no device either, and is
+ * not read here: no code of this kernel arms a counter, so it cannot arrive.
+ */
 
 /*
  * Table 3: the HyperTransport window whose requests are "Interrupt/EOI",
@@ -1434,6 +1458,15 @@ int iommu_amd_fault_decode(uint64_t lo, uint64_t hi, struct iommu_fault *out)
 		break;
 
 	/*
+	 * The engine stopped at a command of ours (§2.5.6, §2.5.7: "the IOMMU
+	 * must stop fetching new commands"), and the record names no device.
+	 */
+	case AMD_EVT_ILLEGAL_COMMAND:
+	case AMD_EVT_COMMAND_HW_ERROR:
+		kind = IOMMU_FAULT_COMMAND;
+		break;
+
+	/*
 	 * 🔴 0000b is RESERVED, which is what an unwritten ring slot reads as.
 	 * The ring is memory this kernel allocated and never clears, so "the
 	 * engine has not written here yet" and "the engine wrote a zero event"
@@ -1451,14 +1484,38 @@ int iommu_amd_fault_decode(uint64_t lo, uint64_t hi, struct iommu_fault *out)
 	}
 
 	out->address = hi;
-	out->source = AMD_EVT_DEVICE(lo);
-	out->domain = (lo & AMD_EVT_GN) ? IOMMU_FAULT_NO_DOMAIN
-				        : AMD_EVT_DOMAIN(lo);
+	out->source = kind == IOMMU_FAULT_COMMAND ? 0 : AMD_EVT_DEVICE(lo);
+	out->domain = IOMMU_FAULT_NO_DOMAIN;
+	out->write = 0;
 	out->reason = (uint8_t)code;
 	out->kind = kind;
-	out->write = (lo & AMD_EVT_PR) && !(lo & AMD_EVT_TR)
-		     && !(lo & AMD_EVT_I) && (lo & AMD_EVT_RW);
 	out->vendor = IOMMU_AMD;
+
+	/* Each code's own fields, as the table above the defines says. */
+	switch (code) {
+	case AMD_EVT_IO_PAGE_FAULT:
+		if (!(lo & AMD_EVT_GN))
+			out->domain = AMD_EVT_DOMAIN(lo);
+		out->write = (lo & AMD_EVT_PR) && !(lo & AMD_EVT_TR)
+			     && !(lo & AMD_EVT_I) && (lo & AMD_EVT_RW);
+		break;
+
+	case AMD_EVT_PAGE_TAB_HW_ERROR:
+		if (!(lo & AMD_EVT_GN))
+			out->domain = AMD_EVT_DOMAIN(lo);
+		out->write = !(lo & AMD_EVT_TR) && !(lo & AMD_EVT_I)
+			     && (lo & AMD_EVT_RW);
+		break;
+
+	case AMD_EVT_ILLEGAL_DTE:
+	case AMD_EVT_DEV_TAB_HW_ERROR:
+		out->write = !(lo & AMD_EVT_TR) && !(lo & AMD_EVT_I)
+			     && (lo & AMD_EVT_RW);
+		break;
+
+	default:
+		break;
+	}
 
 	/*
 	 * Never an entry: the event names the device and the address it wrote,
