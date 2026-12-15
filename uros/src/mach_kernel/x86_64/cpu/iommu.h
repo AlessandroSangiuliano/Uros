@@ -399,6 +399,17 @@ int iommu_decode_check(unsigned *ran, unsigned *wrong, const char **which);
 int iommu_ivrs_check(unsigned *ran, unsigned *wrong, const char **which);
 
 /*
+ * #681: whether an AMD engine's registers answered -- not all ones, which is
+ * what space nobody decodes reads -- the test confirm_engine() makes before it
+ * records an engine; and whether its capability's Enable bit was set, which is
+ * said rather than asked, QEMU's engine leaving it clear.  Pure, the first,
+ * and checked by iommu_amd_answer_check() on every board.
+ */
+int iommu_amd_registers_answer(uint64_t control, uint64_t features);
+int iommu_amd_cap_enabled(unsigned unit);
+int iommu_amd_answer_check(unsigned *ran, unsigned *wrong);
+
+/*
  * An AMD command ring the engine stopped, restarted as Rev 3.11 §2.4 says, on
  * a fabricated engine -- QEMU's never stops (#611).  Runs on every board.
  */

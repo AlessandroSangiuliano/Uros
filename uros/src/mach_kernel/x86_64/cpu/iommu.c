@@ -1141,11 +1141,11 @@ int iommu_decode_check(unsigned *ran, unsigned *wrong, const char **which)
  * The reading of an IVRS's device entries, run over blocks written here, on
  * every board, against the devices AMD IOMMU Rev 3.11 §5.2.2.1 says they name.
  *
- * 🔴 THE FIRST BLOCK IS THE TAIL OF pavillion's OWN TYPE-40h IVHD.  Its four
- * F0h entries are as Linux reads them on that machine -- "ivrs, add
- * hid:AMDI0020, uid:\_SB.FUR0, rdevid:0xa0" to FUR3 -- 31 bytes each (Table
- * 110: 22, and a UID of nine).  The entries before them are of the kinds that
- * machine's boot listed, with I/O APIC ids of our own.  Walked 32 bytes at a
+ * 🔴 THE FIRST BLOCK IS pavillion's OWN TYPE-40h IVHD's DEVICE ENTRIES, all
+ * 172 bytes, as that machine's IVRS reads (copied 15/12/2026).  Its four F0h
+ * entries, \_SB.FUR0 to FUR3, are 31 bytes each (Table 110: 22, and a UID of
+ * nine) and send as 00:14.5, DeviceID 0x00A5 -- Linux prints them as
+ * "rdevid:0xa0", the id with its function bits cleared.  Walked 32 bytes at a
  * time, as it was until #681, the walk read the UID's "B" as an alias select
  * and ".F" as DeviceID 0x462E, named none of the four UARTs, and still came
  * out on the block's end -- which is what that machine's boot of 10/10/2026
@@ -1174,27 +1174,36 @@ struct ivrs_case {
 #define	IVRS_HID_I2C	'A', 'M', 'D', 'I', '0', '0', '1', '0'
 #define	IVRS_NO_CID	0, 0, 0, 0, 0, 0, 0, 0
 
-/* One of pavillion's UARTs: F0h, as 00:14.0, its UID "\_SB.FURn". */
-#define	IVRS_FUR(n)	0xF0, 0xA0, 0x00, 0x00, IVRS_HID_UART, IVRS_NO_CID, \
+/*
+ * One of pavillion's UARTs: F0h, as 00:14.5, Lint0Pass in its setting, its
+ * UID "\_SB.FURn".
+ */
+#define	IVRS_FUR(n)	0xF0, 0xA5, 0x00, 0x40, IVRS_HID_UART, IVRS_NO_CID, \
 			2, 9, '\\', '_', 'S', 'B', '.', 'F', 'U', 'R', (n)
 
 static const uint8_t ivrs_pavillion[] = {
-	0x02, 0x08, 0x00, 0x00,				/* select 00:01.0   */
+	0x03, 0x08, 0x00, 0x00,				/* from 00:01.0     */
+	0x04, 0xFE, 0xFF, 0x00,				/* to ff:1f.6       */
+	0x43, 0x00, 0xFF, 0x00, 0x00, 0xA5, 0x00, 0x00,	/* from ff:00.0,    */
+	0x04, 0xFF, 0xFF, 0x00,				/* to ff:1f.7, all  */
+							/* as 00:14.5       */
+	0x00, 0x00, 0x00, 0x00,				/* padding          */
 	0x48, 0x00, 0x00, 0x00, 0x00, 0xA0, 0x00, 0x02,	/* HPET 0, 00:14.0  */
-	0x48, 0x00, 0x00, 0x00, 0x21, 0xA0, 0x00, 0x01,	/* I/O APIC 33      */
-	0x48, 0x00, 0x00, 0x00, 0x22, 0x01, 0x00, 0x01,	/* I/O APIC 34      */
+	0x48, 0x00, 0x00, 0xD7, 0x0D, 0xA0, 0x00, 0x01,	/* I/O APIC 13      */
+	0x48, 0x00, 0x00, 0x00, 0x0E, 0x01, 0x00, 0x01,	/* I/O APIC 14      */
 	IVRS_FUR('0'), IVRS_FUR('1'), IVRS_FUR('2'), IVRS_FUR('3'),
 };
 
 static const struct ivrs_want ivrs_pavillion_want[] = {
-	{ IOMMU_SCOPE_ENDPOINT,  0x0008, 0x0008, 0 },
+	{ IOMMU_SCOPE_ENDPOINT,  0x0008, 0xFFFE, 0 },
+	{ IOMMU_SCOPE_ENDPOINT,  0xFF00, 0xFFFF, 0 },
 	{ IOMMU_SCOPE_HPET,      0x00A0, 0x00A0, 0 },
-	{ IOMMU_SCOPE_IOAPIC,    0x00A0, 0x00A0, 0x21 },
-	{ IOMMU_SCOPE_IOAPIC,    0x0001, 0x0001, 0x22 },
-	{ IOMMU_SCOPE_NAMESPACE, 0x00A0, 0x00A0, 0 },
-	{ IOMMU_SCOPE_NAMESPACE, 0x00A0, 0x00A0, 0 },
-	{ IOMMU_SCOPE_NAMESPACE, 0x00A0, 0x00A0, 0 },
-	{ IOMMU_SCOPE_NAMESPACE, 0x00A0, 0x00A0, 0 },
+	{ IOMMU_SCOPE_IOAPIC,    0x00A0, 0x00A0, 0x0D },
+	{ IOMMU_SCOPE_IOAPIC,    0x0001, 0x0001, 0x0E },
+	{ IOMMU_SCOPE_NAMESPACE, 0x00A5, 0x00A5, 0 },
+	{ IOMMU_SCOPE_NAMESPACE, 0x00A5, 0x00A5, 0 },
+	{ IOMMU_SCOPE_NAMESPACE, 0x00A5, 0x00A5, 0 },
+	{ IOMMU_SCOPE_NAMESPACE, 0x00A5, 0x00A5, 0 },
 };
 
 /*
@@ -1407,6 +1416,34 @@ int iommu_amd_command_check(unsigned *ran, unsigned *wrong)
 	    || control != on)
 		(*wrong)++;
 
+	return *wrong == 0;
+}
+
+/*
+ * #681: whether an AMD engine's registers answered, asked of words whose
+ * answers are known: QEMU's engine as this kernel reads it (Control at its
+ * reset, Coherent set; EFR 0x29d3) and pavillion's EFR, which answered; a
+ * Control or an EFR of all ones, which is what an engine reads like when its
+ * capability's Enable bit is clear and nothing decodes its registers.
+ */
+int iommu_amd_answer_check(unsigned *ran, unsigned *wrong)
+{
+	static const struct { uint64_t control, features; int answer; } c[] = {
+		{ 1ULL << 10, 0x29d3ULL, 1 },
+		{ 0x0000220000000400ULL, 0x206d73ef22254adeULL, 1 },
+		{ ~0ULL, 0x29d3ULL, 0 },
+		{ 1ULL << 10, ~0ULL, 0 },
+		{ ~0ULL, ~0ULL, 0 },
+	};
+
+	*ran = 0;
+	*wrong = 0;
+	for (unsigned i = 0; i < sizeof(c) / sizeof(c[0]); i++) {
+		(*ran)++;
+		if (iommu_amd_registers_answer(c[i].control, c[i].features)
+		    != c[i].answer)
+			(*wrong)++;
+	}
 	return *wrong == 0;
 }
 

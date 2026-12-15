@@ -202,6 +202,20 @@ static unsigned ivhd_entry_length(const uint8_t *p, const uint8_t *end)
 #define	PCI_CAP_ID_AMD_IOMMU	0x0F
 #define	AMD_CAP_BASE_LOW	0x04	/* bit 0 enables; base is bits 31:14 */
 #define	AMD_CAP_BASE_HIGH	0x08
+#define	AMD_CAP_ENABLE		0x1u	/* RW1S, reset 0b, Capability Offset 04h */
+
+/* #681: each engine's capability Enable bit, as found, for the boot to say. */
+static uint8_t	amd_cap_enabled[IOMMU_MAX_UNITS];
+
+int iommu_amd_cap_enabled(unsigned unit)
+{
+	return unit < IOMMU_MAX_UNITS && amd_cap_enabled[unit];
+}
+
+int iommu_amd_registers_answer(uint64_t control, uint64_t features)
+{
+	return control != ~0ULL && features != ~0ULL;
+}
 
 /*
  * ── The engine's own registers ────────────────────────────────────────
@@ -2138,7 +2152,7 @@ int iommu_amd_walk_entries(const uint8_t *p, const uint8_t *end,
 			/*
 			 * A device named in ACPI by its HID and UID, which
 			 * sends with the DeviceID at offset 1 (Table 110):
-			 * pavillion's four UARTs send as 00:14.0.  Recorded as
+			 * pavillion's four UARTs send as 00:14.5.  Recorded as
 			 * named in AML, as VT-d's namespace devices are, and by
 			 * that DeviceID -- the engine sees nothing else of it.
 			 * This never recorded it at all before #681.
@@ -2220,8 +2234,8 @@ static void confirm_engine(unsigned index, const struct ivhd_header *h)
 	 * ⚠️ So the architectural maximum is mapped rather than the conditional
 	 * size.  It costs 128 pages of kernel address space per engine and
 	 * removes a bootstrap problem entirely -- and reading device space the
-	 * engine does not decode returns all-ones, which is a wrong answer
-	 * only to a question nothing here asks.
+	 * engine does not decode returns all-ones, which is what is asked
+	 * below, of the two registers it reads first (#681).
 	 */
 	regs = (volatile uint8_t *)(uintptr_t)pmap_map_device(h->base, 0x80000);
 	if (regs == 0)
@@ -2229,6 +2243,25 @@ static void confirm_engine(unsigned index, const struct ivhd_header *h)
 
 	control = *(volatile uint64_t *)(regs + AMD_REG_CONTROL);
 	features = *(volatile uint64_t *)(regs + AMD_REG_EXT_FEATURE);
+
+	/*
+	 * #681: and only registers that answered.  The capability's Enable bit,
+	 * bit 0 of its base, says whether the engine decodes them at all ("1 =
+	 * IOMMU accepts memory accesses to the address specified in the Base
+	 * Address Register", Rev 3.11 Capability Offset 04h), and the
+	 * comparison above masked it off: an engine whose firmware left it
+	 * clear was recorded as answering, every read-back after enable seeing
+	 * its bits set in registers that read all ones.  What this asks is the
+	 * registers' own answer -- all ones is what space nobody decodes reads
+	 * -- and not the bit, because QEMU's engine leaves it clear and decodes
+	 * them anyway (its capability is "all r/o", hw/i386/amd_iommu.c): asked
+	 * of the bit, every QEMU boot would have no engine.  The bit is kept,
+	 * and the boot says it beside the engine.
+	 */
+	if (!iommu_amd_registers_answer(control, features))
+		return;
+	if (index < IOMMU_MAX_UNITS)
+		amd_cap_enabled[index] = (low & AMD_CAP_ENABLE) != 0;
 
 	iommu_amd_decode(features, control, &bits, &levels, &ir, &coherent);
 	iommu_amd_interrupt_decode(features, &interrupt);
