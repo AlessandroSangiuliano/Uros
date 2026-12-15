@@ -399,6 +399,17 @@ int iommu_decode_check(unsigned *ran, unsigned *wrong);
 int iommu_ivrs_check(unsigned *ran, unsigned *wrong, const char **which);
 
 /*
+ * #681: whether an AMD engine's registers answered -- not all ones, which is
+ * what space nobody decodes reads -- the test confirm_engine() makes before it
+ * records an engine; and whether its capability's Enable bit was set, which is
+ * said rather than asked, QEMU's engine leaving it clear.  Pure, the first,
+ * and checked by iommu_amd_answer_check() on every board.
+ */
+int iommu_amd_registers_answer(uint64_t control, uint64_t features);
+int iommu_amd_cap_enabled(unsigned unit);
+int iommu_amd_answer_check(unsigned *ran, unsigned *wrong);
+
+/*
  * Which engine is responsible for one device, or -1 if none is.
  *
  * 🔴 -1 IS THE ANSWER THAT MATTERS.  A device no engine covers is a device

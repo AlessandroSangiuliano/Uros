@@ -6992,6 +6992,26 @@ static void iommu_selftest(void)
 	}
 
 	/*
+	 * #681: and the test an AMD engine's registers pass before the engine
+	 * is recorded -- that they answered, which is what decides, the
+	 * capability's Enable bit being one QEMU's engine never sets.
+	 */
+	{
+		unsigned ran = 0, wrong = 0;
+		int ok = iommu_amd_answer_check(&ran, &wrong);
+
+		kputs("UrMach x86-64: ");
+		kputdec(ran);
+		kputs(" amd register answers judged, ");
+		kputdec(wrong);
+		kputs(" wrong");
+		kputs(ok ? " — an engine is believed when its registers answer,"
+			   " and not when they read all ones (#681)\r\n"
+			 : " — WRONG, an engine would be believed or doubted"
+			   " against what its registers say (#681)\r\n");
+	}
+
+	/*
 	 * ⚠️ AND HERE TOO, ON EVERY BOARD.  A page table is arithmetic and
 	 * memory: both vendors' formats are built and walked back on every
 	 * machine, including the ones with no engine to read them.  Otherwise
@@ -7346,6 +7366,15 @@ static void iommu_selftest(void)
 			kputs(",");
 		} else {
 			kputs("UrMach x86-64:     no version register,");
+			/*
+			 * #681: and on AMD whether the capability's Enable bit
+			 * was set -- said, not asked: QEMU's engine leaves it
+			 * clear and its registers answered all the same, and
+			 * one whose registers did not was not recorded.
+			 */
+			if (iommu_vendor() == IOMMU_AMD && !iommu_amd_cap_enabled(i))
+				kputs(" its capability's Enable bit clear and"
+				      " its registers answering all the same,");
 		}
 		kputs(" translates ");
 		kputdec(u->address_bits);
