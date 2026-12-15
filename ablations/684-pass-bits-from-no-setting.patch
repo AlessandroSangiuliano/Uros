@@ -1,0 +1,22 @@
+Kind: ablation
+Issue: #684
+Takes out: the pass bits of a DTE setting -- iommu_amd_dte_pass() answers zero for every setting, as every word was written before 7f7a08e8, so under -i a device the IVRS names as able to assert NMI, INIT, ExtInt or LINT has them target-aborted
+Run: --entry 0 300
+Expect: [0-9]+ literal IVHD blocks walked, [0-9]+ wrong — WRONG, the walk misread the pass bits pavillion's entries give its devices \(#681\)
+Note: QEMU's IVRS sets no setting, so no boot of it changes a word: what catches this is the pure case, which asks the bits pavillion's own entries give 00:14.0 and 00:14.5 as literal words
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu_amd.c b/uros/src/mach_kernel/x86_64/cpu/iommu_amd.c
+index 297d32a58..79bd1c416 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/iommu_amd.c
++++ b/uros/src/mach_kernel/x86_64/cpu/iommu_amd.c
+@@ -2593,8 +2593,8 @@ int iommu_amd_irte_ga_decode(const uint64_t in[2], int x2apic,
+  */
+ uint64_t iommu_amd_dte_pass(uint8_t setting)
+ {
+-	return ((uint64_t)(setting & 0x7u) << 56)
+-	     | ((uint64_t)((setting >> 6) & 0x3u) << 62);
++	(void)setting;
++	return 0;
+ }
+ 
+ int iommu_amd_dte_interrupts(uint64_t table_pa, unsigned log2_entries,
