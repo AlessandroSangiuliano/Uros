@@ -7,7 +7,7 @@ Expect: quiet_census: the panel painted [0-9]+ times so far, [0-9]+ with interru
 Expect: fewer than half the ticks the window holds, the clock stopped
 
 diff --git a/uros/src/mach_kernel/x86_64/ddb/cons.c b/uros/src/mach_kernel/x86_64/ddb/cons.c
-index c4e6fd107..d389a30d7 100644
+index 88607cf26..fbc16dc7b 100644
 --- a/uros/src/mach_kernel/x86_64/ddb/cons.c
 +++ b/uros/src/mach_kernel/x86_64/ddb/cons.c
 @@ -1001,6 +1001,7 @@ static int cons_tx_one(int may_wait)
@@ -18,11 +18,11 @@ index c4e6fd107..d389a30d7 100644
  		/* And not to the port, if it is no longer ours (#497). */
  		if (!cons_port_given_away) {
  			outb(COM1 + UART_DATA, (uint8_t)c);
-@@ -1052,7 +1053,6 @@ static unsigned cons_drain_run(int may_wait, unsigned site)
- 		cons_wire_cycles_count += rdtsc_ordered() - t0;
- 		if (!went)
+@@ -1051,7 +1052,6 @@ static unsigned cons_drain_run(int may_wait, unsigned site)
+ 	for (sent = 0; sent < owed; sent++) {
+ 		if (!cons_tx_one(may_wait))
  			break;
 -		cons_paint_after(site);
  	}
- 	return sent;
- }
+ 	t = rdtsc_ordered() - t0;
+ 	p = fbcons_paint_cycles() - p0;
