@@ -4137,10 +4137,20 @@ bench_server_queue(int k)
  * current CPU count (set at boot, -cN), run the concurrent same-space RPC
  * workload at increasing thread counts; for each, take the median over
  * SCALE_RUNS runs (a warmup run is discarded) to kill the single-run variance.
- * Report aggregate ns/RPC and speedup vs 1 thread.  This stresses the
- * scheduler/runq + IPC wakeup (the #319 target): perfect scaling keeps ns/RPC
- * flat (speedup = T); a global-runq bottleneck makes ns/RPC rise (speedup < T).
- * One boot = one clean curve for that CPU count; reboot with -cN for the rest.
+ * Report aggregate ns/RPC -- the run's wall time over all its T * SCALE_ITERS
+ * RPCs -- and the throughput against thr=1, which is base / nspr.  This
+ * stresses the scheduler/runq + IPC wakeup (the #319 target): perfect scaling
+ * makes the aggregate fall as 1/T up to the CPU count, the throughput rising to
+ * that count and no further; a bottleneck keeps the aggregate flat or makes it
+ * rise.  One boot = one clean curve for that CPU count; reboot with -cN for the
+ * rest.
+ *
+ * 🔴 #556: THIS PRINTED T * base / nspr UNDER "speedup vs 1".  A run that does
+ * not scale at all keeps the aggregate flat, and that printed T: 15.47x for
+ * thr=16 on ONE processor, a number no processor can do, under a heading that
+ * called it a result.  Perfect scaling on enough processors (nspr = base / T)
+ * would have printed T squared.  The ratio of throughputs is base / nspr: 1.00x
+ * on one processor whatever T.
  */
 static void
 bench_scale(void)
@@ -4151,7 +4161,7 @@ bench_scale(void)
     unsigned long long	base_nspr = 0;
     int			i, r, a, b;
 
-    printf("    thr   med ns/RPC(aggr)   speedup vs 1\n");
+    printf("    thr   med ns/RPC(aggr)   throughput vs 1\n");
     for (i = 0; i < ntc; i++) {
 	int			T = tc[i];
 	unsigned long long	s[SCALE_RUNS], med, nspr, sx100;
@@ -4175,7 +4185,7 @@ bench_scale(void)
 	    nspr = 1;
 	if (i == 0)
 	    base_nspr = nspr;
-	sx100 = (unsigned long)T * base_nspr * 100 / nspr;	/* speedup x100 */
+	sx100 = base_nspr * 100 / nspr;		/* throughput x100, against thr=1 */
 	printf("    %-4d  %-15llu   %llu.%02llux\n",
 	       T, nspr, sx100 / 100, sx100 % 100);
     }
@@ -4749,7 +4759,7 @@ main(int argc, char **argv)
 	printf("--- scaling sweep (#319: concurrent same-space RPC, "
 	       "median of %d) ---\n", SCALE_RUNS);
 	printf("    curve for the CURRENT cpu count (boot -cN); "
-	       "speedup<T => runq/scheduler contention\n");
+	       "throughput vs 1 can reach the cpu count, no more (#556)\n");
 	bench_scale();
 	printf("\n");
     }
