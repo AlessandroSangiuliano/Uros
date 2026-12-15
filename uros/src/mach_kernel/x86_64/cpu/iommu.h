@@ -389,7 +389,7 @@ int iommu_walk_exact(void);
  * Intel's SAGAW when only three of them exist, on the same day it was written,
  * against a case no hardware we can run would ever have produced.
  */
-int iommu_decode_check(unsigned *ran, unsigned *wrong);
+int iommu_decode_check(unsigned *ran, unsigned *wrong, const char **which);
 
 /*
  * The IVRS's device entries walked out of literal blocks, against the devices
@@ -397,6 +397,19 @@ int iommu_decode_check(unsigned *ran, unsigned *wrong);
  * decode check; `which', if not zero, names the first block walked wrong.
  */
 int iommu_ivrs_check(unsigned *ran, unsigned *wrong, const char **which);
+
+/*
+ * An AMD command ring the engine stopped, restarted as Rev 3.11 §2.4 says, on
+ * a fabricated engine -- QEMU's never stops (#611).  Runs on every board.
+ */
+int iommu_amd_command_check(unsigned *ran, unsigned *wrong);
+
+/*
+ * #611: a slot of an AMD unit's command ring, its first quadword -- the opcode
+ * in 63:60 -- or zero where there is no ring.  The boot reads slot 0 after
+ * -I, the command the enable sent.
+ */
+uint64_t iommu_amd_ring_slot(unsigned unit, unsigned slot);
 
 /*
  * Which engine is responsible for one device, or -1 if none is.

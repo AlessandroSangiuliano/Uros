@@ -90,6 +90,43 @@ int iommu_amd_walk_entries(const uint8_t *p, const uint8_t *end,
 uint64_t iommu_amd_command_ring(uint64_t base, unsigned unit);
 
 /*
+ * #611: the Control word an AMD engine is enabled with, every bit decided:
+ * from what the firmware left only the SMI filter's two, BlkStopMrkEn and
+ * SlfWBdis; from the IVHD's flags the four HyperTransport attributes and
+ * Coherent it recommends; the command ring and the event log; GAEn and XTEn
+ * for x2APIC entries; and nothing else -- IommuEn is the caller's.  Pure, for
+ * iommu_decode_check().
+ */
+uint64_t iommu_amd_control_word(uint64_t found, uint8_t ivhd_flags,
+				int x2apic);
+
+/*
+ * #611: a command ring's registers, as #599 made the event log's: live from an
+ * engine, or fabricated, when the CONTROL writes are kept in order in
+ * control_log (IOMMU_AMD_CONTROL_LOG deep; NULL live).
+ *
+ * iommu_amd_command_restart() restarts a ring the engine stopped fetching from
+ * -- CmdBufRun clear, which ILLEGAL_COMMAND_ERROR and COMMAND_HARDWARE_ERROR
+ * leave (Rev 3.11 §2.4) -- as §2.4 says: CmdBufEn cleared, the pointers set,
+ * CmdBufEn set, what was queued dropped.  It answers whether it restarted one,
+ * and touches nothing of a ring still running.
+ */
+struct iommu_amd_cmdring {
+	volatile uint64_t	*head, *tail, *status, *control;
+	uint64_t		*control_log;	/* fabricated only */
+	unsigned		*control_logged;
+};
+int iommu_amd_command_restart(const struct iommu_amd_cmdring *v);
+
+/*
+ * #611: the commands an AMD detach sends for `bdf' leaving domain `old': its
+ * device table entry, then the domain's pages (Rev 3.11 §2.4.2) -- the second
+ * is what this lacked.  Answers how many.  Pure, for iommu_decode_check().
+ */
+unsigned iommu_amd_detach_commands(uint16_t bdf, uint16_t old,
+				   uint64_t out[2][2]);
+
+/*
  * ── The entries stage 2 will write ───────────────────────────────────
  *
  * Pure encoders, for the same reason the decoders are pure: they can be
