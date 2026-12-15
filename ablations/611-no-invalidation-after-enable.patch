@@ -1,0 +1,21 @@
+Kind: ablation
+Issue: #611
+Takes out: every cache invalidated right after IommuEn -- the enable sends nothing again, and what a firmware's run cached survives into this kernel's tables
+Run: --iommu amd --entry 16 600 -smp 1
+Expect: unit [0-9]+ — WRONG, its ring's first command is no invalidation
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu_amd.c b/uros/src/mach_kernel/x86_64/cpu/iommu_amd.c
+index ed692b196..8789131cc 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/iommu_amd.c
++++ b/uros/src/mach_kernel/x86_64/cpu/iommu_amd.c
+@@ -894,10 +894,6 @@ int iommu_amd_enable(void)
+ 		 * MMIO Offset 0018h) -- and before anything is remapped or
+ 		 * translated through the tables.  This invalidated nothing.
+ 		 */
+-		if (!amd_invalidate_all(i, regs, t)) {
+-			amd_engines_off(i);
+-			return 0;
+-		}
+ 
+ 		enabled++;
+ 	}

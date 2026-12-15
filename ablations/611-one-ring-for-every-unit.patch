@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #611
+Takes out: each engine's command ring its own -- every unit is pointed at one ring again, the first frame, two heads and two tails reading it
+Run: --entry 0 300
+Expect: iommu words decoded and encoded, [0-9]+ wrong — WRONG, the kernel disagrees with the specifications: the command rings, one a unit \(#611\)
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu_amd.c b/uros/src/mach_kernel/x86_64/cpu/iommu_amd.c
+index ed692b196..215416533 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/iommu_amd.c
++++ b/uros/src/mach_kernel/x86_64/cpu/iommu_amd.c
+@@ -1127,7 +1127,8 @@ int iommu_amd_pt_skip(uint64_t next_table_pa, unsigned next_level,
+ 
+ uint64_t iommu_amd_command_ring(uint64_t base, unsigned unit)
+ {
+-	return base + (uint64_t)unit * AMD_COMMAND_BUFFER_BYTES;
++	(void)unit;
++	return base;
+ }
+ 
+ /*

@@ -1,0 +1,21 @@
+Kind: ablation
+Issue: #611
+Takes out: every Control bit decided -- the word starts again from what the firmware left, less the six bits the enable named, so its interrupt enables, logs and device table segmentation stay as found
+Run: --entry 0 300
+Expect: iommu words decoded and encoded, [0-9]+ wrong — WRONG, the kernel disagrees with the specifications: the AMD control word \(#611\)
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu_amd.c b/uros/src/mach_kernel/x86_64/cpu/iommu_amd.c
+index ed692b196..ca01dd59c 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/iommu_amd.c
++++ b/uros/src/mach_kernel/x86_64/cpu/iommu_amd.c
+@@ -695,8 +695,8 @@ uint64_t iommu_amd_control_word(uint64_t found, uint8_t ivhd_flags, int x2apic)
+ 	 * value found is the right one either way; and SlfWBdis, which Rev
+ 	 * 3.11 names and does not describe.
+ 	 */
+-	c = found & (AMD_CTL_SMIF_EN | AMD_CTL_SMIF_LOG_EN
+-		     | AMD_CTL_BLK_STOP_MRK_EN | AMD_CTL_SLF_WB_DIS);
++	c = found & ~(AMD_CTL_IOMMU_EN | AMD_CTL_CMDBUF_EN | AMD_CTL_EVENTLOG_EN
++		      | AMD_CTL_COHERENT | AMD_CTL_GA_EN | AMD_CTL_XT_EN);
+ 
+ 	/* As the engine's own IVHD recommends. */
+ 	if (ivhd_flags & IVHD_FLAG_HT_TUN_EN)
