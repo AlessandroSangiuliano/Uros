@@ -1068,13 +1068,15 @@ int iommu_decode_check(unsigned *ran, unsigned *wrong, const char **which)
 			  | (1ULL << 10) | (1ULL << 12) | (1ULL << 2)
 			  | (1ULL << 17) | (1ULL << 50) },
 			/*
-			 * pavillion's firmware hands over 0x0000220000000400:
-			 * BlkStopMrkEn kept, EPHEn (45) dropped, and Coherent
-			 * decided by the flags, here clear (synthetic: that
-			 * IVHD's flags were not read).
+			 * pavillion's firmware hands over 0x0000220000000400,
+			 * and its type-40h IVHD's flags are 0xB0 -- IotlbSup,
+			 * Coherent and PPRSup, read off its IVRS (copied
+			 * 15/12/2026): BlkStopMrkEn kept, EPHEn (45) dropped,
+			 * and Coherent set because the flags recommend it.
 			 */
-			{ 0x0000220000000400ULL, 0, 0,
-			  (1ULL << 41) | (1ULL << 12) | (1ULL << 2) },
+			{ 0x0000220000000400ULL, 0xB0, 0,
+			  (1ULL << 41) | (1ULL << 10) | (1ULL << 12)
+			  | (1ULL << 2) },
 			/*
 			 * QEMU's IVHD flags: HtTunEn, IotlbSup, PrefSup and
 			 * PPRSup -- bits 0, 4, 6, 7 -- and an engine at reset.
