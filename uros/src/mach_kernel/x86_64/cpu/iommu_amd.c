@@ -1231,7 +1231,8 @@ int iommu_amd_attach(uint16_t bdf, const struct iommu_domain *d)
 		 * asks for those when a device leaves a domain -- "When
 		 * removing a device from a domain, software must issue
 		 * INVALIDATE_IOMMU_PAGES for the associated DomainID" -- and
-		 * neither this nor the detach below sends them: #611.
+		 * the detach below sends them (#611); an attach is reached
+		 * here only for a device that has no domain of its own.
 		 */
 		const uint64_t cmds[2][2] = {
 			{ AMD_CMD_INVALIDATE_DEVTAB | bdf, 0 },
@@ -1254,6 +1255,7 @@ int iommu_amd_detach(uint16_t bdf)
 	volatile uint64_t *dt;
 	uint64_t want[AMD_DTE_WORDS];
 	unsigned detached = 0;
+	uint16_t old;
 
 	if (t == 0 || t->root == 0 || t->command == 0)
 		return 0;
@@ -1261,13 +1263,14 @@ int iommu_amd_detach(uint16_t bdf)
 	dt = (volatile uint64_t *)(uintptr_t)phys_to_direct(t->root);
 
 	/*
-	 * ⚠️ The domain id is the one this device WAS in, and it does not
-	 * matter what it is: a blocked entry translates nothing, so the field
-	 * names a domain nobody will ever walk.  Written from the existing
-	 * entry so the log of what happened stays readable.
+	 * ⚠️ The domain id is the one this device WAS in.  A blocked entry
+	 * translates nothing, so in the entry the field names a domain nobody
+	 * will walk, written from the existing one so the log of what happened
+	 * stays readable -- and it is the id whose pages are invalidated below
+	 * (#611).
 	 */
-	iommu_amd_dte_blocked((uint16_t)(dt[bdf * AMD_DTE_WORDS + 1] & 0xFFFF),
-			      want);
+	old = (uint16_t)(dt[bdf * AMD_DTE_WORDS + 1] & 0xFFFF);
+	iommu_amd_dte_blocked(old, want);
 	want[2] = dt[bdf * AMD_DTE_WORDS + 2];	/* #598: see attach */
 
 	/* Valid last on attach; valid FIRST to go here.  See the VT-d note. */
@@ -1286,11 +1289,24 @@ int iommu_amd_detach(uint16_t bdf)
 
 		regs = (volatile uint8_t *)(uintptr_t)u->register_va;
 
-		const uint64_t cmds[1][2] = {
-			{ AMD_CMD_INVALIDATE_DEVTAB | bdf, 0 }
+		/*
+		 * #611: the entry, then the pages of the domain the device
+		 * left, before the wait -- Rev 3.11 §2.4.2: "When removing a
+		 * device from a domain, software must issue
+		 * INVALIDATE_IOMMU_PAGES for the associated DomainID."  This
+		 * sent the first alone, so the domain's translations outlived
+		 * the detach; and QEMU's engine looks its IOTLB up by device
+		 * before it reads the device's entry (amdvi_do_translate(), in
+		 * 11.1), so there a translation the device made before stays
+		 * its to use until that domain's pages go.
+		 */
+		const uint64_t cmds[2][2] = {
+			{ AMD_CMD_INVALIDATE_DEVTAB | bdf, 0 },
+			{ AMD_CMD_INVALIDATE_PAGES | ((uint64_t)old << 32),
+			  AMD_CMD_PAGES_ALL | AMD_CMD_PAGES_S | AMD_CMD_PAGES_PDE }
 		};
 
-		if (!amd_send(i, regs, t, cmds, 1))
+		if (!amd_send(i, regs, t, cmds, 2))
 			return 0;
 
 		detached++;
