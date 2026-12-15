@@ -1026,9 +1026,10 @@ static int cons_tx_one(int may_wait)
  *
  * #1147: and the panel after every byte, once the port's lock is let go, as
  * cons_paint_after() says for the site -- so that the screen keeps step with
- * the wire, at most a glyph behind it.  The wire's cycles are the bytes' holds
- * alone, without the painting between them, which cons_cost_report() takes
- * off a line's window apart.
+ * the wire, at most a glyph behind it.  The wire's cycles are the drain's
+ * without the painting between its bytes, which cons_cost_report() takes off
+ * a line's window apart; fbcons's count is every processor's, and what another
+ * painted meanwhile is taken off here and added there alike.
  *
  * 🔴 AND A DEFERRED DRAIN IN AN INTERRUPT HANDLER IS COUNTED: the tick made one
  * at every tick until #1147, and the quiet census says WRONG of any.
@@ -1036,8 +1037,7 @@ static int cons_tx_one(int may_wait)
 static unsigned cons_drain_run(int may_wait, unsigned site)
 {
 	unsigned	owed, sent;
-	uint64_t	t0;
-	int		went;
+	uint64_t	t0, p0, t, p;
 
 	owed = cons_ring_head - cons_ring_tail;
 	if (owed == 0)
@@ -1046,14 +1046,16 @@ static unsigned cons_drain_run(int may_wait, unsigned site)
 	cons_drain_counts[site]++;
 	if (site == CONS_DRAIN_DEFERRED && get_interrupt_level() > 0)
 		cons_drains_in_interrupt_count++;
+	p0 = fbcons_paint_cycles();
+	t0 = rdtsc_ordered();
 	for (sent = 0; sent < owed; sent++) {
-		t0 = rdtsc_ordered();
-		went = cons_tx_one(may_wait);
-		cons_wire_cycles_count += rdtsc_ordered() - t0;
-		if (!went)
+		if (!cons_tx_one(may_wait))
 			break;
 		cons_paint_after(site);
 	}
+	t = rdtsc_ordered() - t0;
+	p = fbcons_paint_cycles() - p0;
+	cons_wire_cycles_count += t - (p < t ? p : t);
 	return sent;
 }
 

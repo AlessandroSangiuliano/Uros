@@ -12,7 +12,6 @@
 #include <device/fbcons_utf8.h>	/* #661 */
 #include <ddb/cons.h>
 #include <ddb/fbcons.h>
-#include <cpu/lapic.h>		/* #1147: who paints */
 #include <cpu/percpu.h>		/* #1147: whether a thread has run */
 #include <cpu/regs.h>
 #include <pmap/pmap.h>
@@ -20,6 +19,7 @@
 #include <sync/atomic.h>
 #include <boot/bootarg.h>	/* #666: boot_flag('f') */
 #include <kern/cpu_data.h>	/* #1147: a painter is not preempted */
+#include <kern/cpu_number.h>	/* #1147: and is this processor */
 #include <kern/misc_protos.h>	/* #666: delay() */
 
 #define FONT_W		8
@@ -141,7 +141,7 @@ static uint8_t		 fb_cell[FB_MAX_ROWS * FB_MAX_COLS];
  *   fb_stale    rows whose panel nobody knows -- nothing drawn on it yet, or
  *               a task drew over it (#499) -- painted every cell, whatever
  *               fb_shown[] says
- *   fb_painter  who paints: zero, or the painting processor's APIC id + 1
+ *   fb_painter  who paints: zero, or the painting processor's number + 1
  *
  * 🔑 ONE PAINTER AT A TIME, AND NO ROW LEFT MARKED WITH NOBODY TO PAINT IT.
  * Two painters on one cell could leave the panel showing the glyph fb_shown[]
@@ -555,7 +555,14 @@ static void fbcons_paint_as(int how)
 	masked = how != FBCONS_PAINT_NOW && !interrupts_enabled() &&
 		 percpu_active_thread() != 0;
 	disable_preemption();
-	me = (uint32_t) (lapic_present() ? lapic_id() : 0) + 1;
+	/*
+	 * The number through %gs, read pinned, and not the local APIC's id:
+	 * that is a register, and under KVM without a virtual APIC every read
+	 * of it is an exit to the host -- once a byte, it made a console byte
+	 * a quarter dearer under KVM on victus.  fbcons paints only once the
+	 * screen is open, by which time every processor has its block.
+	 */
+	me = (uint32_t) cpu_number() + 1;
 	for (;;) {
 		held = fbcons_painter_take(me, how);
 		if (held == 0)
