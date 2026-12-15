@@ -853,6 +853,13 @@ uint64_t iommu_amd_pde(uint64_t next_table_pa, unsigned next_level)
  * did not decrease would send the walk back into a table it had already read,
  * with different address bits, onto a real entry -- and the answer would be a
  * physical address, wrong, and indistinguishable from a right one.
+ *
+ * ⚠️ OF THAT SENTENCE, ONLY THE NEXT LEVEL HALF IS APPLIED (#681: this quoted
+ * the whole of it as though it were).  No reserved bit is asked about --
+ * 58:52 of a translation, 58:57 being reserved where the engine has no tiered
+ * memory migration, and 60:52 of a directory (Tables 17 and 18) -- so an entry
+ * with one set is read here as a mapping where the engine would fault.  The
+ * encoders above set none of them, which is what this decode is asked about.
  */
 int iommu_amd_pt_decode(uint64_t entry, unsigned level,
 			struct iommu_pt_step *step)
@@ -1202,11 +1209,15 @@ int iommu_amd_attach(uint16_t bdf, const struct iommu_domain *d)
 		regs = (volatile uint8_t *)(uintptr_t)u->register_va;
 
 		/*
-		 * The device table entry first, then the translations that
-		 * were produced through the old one -- and §2.4.2 says the
-		 * second is required and not optional: "When removing a device
-		 * from a domain, software must issue INVALIDATE_IOMMU_PAGES
-		 * for the associated DomainID."
+		 * The device table entry first, then the NEW domain's pages:
+		 * an id handed out before may still have translations cached
+		 * under it, and the device reads through that id from now on.
+		 *
+		 * ⚠️ Not the old domain's (#681: this said it was).  §2.4.2
+		 * asks for those when a device leaves a domain -- "When
+		 * removing a device from a domain, software must issue
+		 * INVALIDATE_IOMMU_PAGES for the associated DomainID" -- and
+		 * neither this nor the detach below sends them: #611.
 		 */
 		const uint64_t cmds[2][2] = {
 			{ AMD_CMD_INVALIDATE_DEVTAB | bdf, 0 },
