@@ -429,7 +429,8 @@ int iommu_unit_for(uint16_t segment, uint8_t bus, uint8_t dev, uint8_t func);
 struct iommu_tables {
 	uint64_t	root;		/* device table (AMD) or root table   */
 	uint64_t	root_bytes;
-	uint64_t	command;	/* AMD's command buffer, else zero    */
+	uint64_t	command;	/* AMD's command rings, a frame per
+					   unit (#611), else zero             */
 	uint64_t	event;		/* AMD's event log, else zero         */
 	unsigned	devices;	/* device entries actually written    */
 	unsigned	contexts;	/* Intel's per-bus tables, else zero  */

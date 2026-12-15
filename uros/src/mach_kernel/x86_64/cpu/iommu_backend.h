@@ -81,6 +81,15 @@ int iommu_amd_walk_entries(const uint8_t *p, const uint8_t *end,
 			   uint16_t segment, iommu_amd_scope_fn emit, void *arg);
 
 /*
+ * Where unit `unit''s command ring is, given the first of the frames the build
+ * allocated side by side (#611): a frame of its own, the unit-th, as #599 gave
+ * each unit its event log.  The enable writes it into the unit's base
+ * register and the commands go into it, so the two cannot disagree.  Pure,
+ * for iommu_decode_check().
+ */
+uint64_t iommu_amd_command_ring(uint64_t base, unsigned unit);
+
+/*
  * ── The entries stage 2 will write ───────────────────────────────────
  *
  * Pure encoders, for the same reason the decoders are pure: they can be

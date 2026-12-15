@@ -573,10 +573,16 @@ int iommu_amd_build(void)
 	 * pointed at the same frame, and two engines writing one ring each
 	 * overwrite the other's entries and move a head the other does not
 	 * own.  Units numbered 1 and above have never run: QEMU refuses a
-	 * second vIOMMU.  The command buffer is still shared -- a grant-path
-	 * question, not the fault log's.
+	 * second vIOMMU.
+	 *
+	 * #611: and one command ring per unit, for the same reason the other
+	 * way round: two engines reading one ring, each with its own head and
+	 * tail, execute each other's commands -- or skip them -- and the only
+	 * thing that kept it working was that every command completed before
+	 * another unit was touched, under one lock.  Unit i's ring is
+	 * iommu_amd_command_ring(command, i).
 	 */
-	command = boot_frame_alloc();
+	command = boot_frames_alloc(iommu_unit_count() ? iommu_unit_count() : 1);
 	event = boot_frames_alloc(iommu_unit_count() ? iommu_unit_count() : 1);
 	if (command == 0 || event == 0)
 		return 0;
@@ -609,8 +615,8 @@ int iommu_amd_build(void)
 
 	iommu_record_tables(table, (uint64_t)AMD_DEVICE_TABLE_FRAMES * 4096u,
 			    command, event, written, 0,
-			    AMD_DEVICE_TABLE_FRAMES + 1u +
-			    (iommu_unit_count() ? iommu_unit_count() : 1));
+			    AMD_DEVICE_TABLE_FRAMES +
+			    2u * (iommu_unit_count() ? iommu_unit_count() : 1));
 	return 1;
 }
 
@@ -707,7 +713,8 @@ int iommu_amd_enable(void)
 			| ((t->root_bytes / 4096u) - 1u);
 
 		*(volatile uint64_t *)(regs + AMD_REG_CMDBUF) =
-			(t->command & AMD_BASE_MASK) | AMD_BUFLEN_256;
+			(iommu_amd_command_ring(t->command, i) & AMD_BASE_MASK)
+			| AMD_BUFLEN_256;			/* #611 */
 		*(volatile uint64_t *)(regs + AMD_REG_EVTLOG) =
 			((t->event + (uint64_t)i * AMD_EVENT_LOG_BYTES)
 			 & AMD_BASE_MASK) | AMD_BUFLEN_256;	/* #599 */
@@ -996,6 +1003,11 @@ int iommu_amd_pt_skip(uint64_t next_table_pa, unsigned next_level,
 
 #define	AMD_COMMAND_BUFFER_BYTES	4096u
 
+uint64_t iommu_amd_command_ring(uint64_t base, unsigned unit)
+{
+	return base + (uint64_t)unit * AMD_COMMAND_BUFFER_BYTES;
+}
+
 /*
  * Both rings' head and tail live in bits 18:4 of their registers -- §3.3.6 for
  * the command buffer and §3.3.8 for the event log.  🔑 One definition, because
@@ -1042,11 +1054,11 @@ static volatile uint64_t *amd_wait_cell(void)
  * time into 256 slots -- and which is checked rather than assumed, because the
  * failure it prevents is overwriting a command the engine has not read.
  */
-static int amd_command(volatile uint8_t *regs, const struct iommu_tables *t,
-		       uint64_t lo, uint64_t hi)
+static int amd_command(unsigned unit, volatile uint8_t *regs,
+		       const struct iommu_tables *t, uint64_t lo, uint64_t hi)
 {
-	volatile uint64_t *ring =
-		(volatile uint64_t *)(uintptr_t)phys_to_direct(t->command);
+	volatile uint64_t *ring = (volatile uint64_t *)(uintptr_t)
+		phys_to_direct(iommu_amd_command_ring(t->command, unit));
 	uint64_t tail = *(volatile uint64_t *)(regs + AMD_REG_CMDBUF_TAIL)
 			& AMD_RING_PTR_MASK;
 	uint64_t head = *(volatile uint64_t *)(regs + AMD_REG_CMDBUF_HEAD)
@@ -1073,7 +1085,7 @@ static int amd_command(volatile uint8_t *regs, const struct iommu_tables *t,
  * completed -- and it would do so rarely, which is the frequency that gets a
  * bounded spin blamed for hardware being slow.
  */
-static int amd_completion_wait(volatile uint8_t *regs,
+static int amd_completion_wait(unsigned unit, volatile uint8_t *regs,
 			       const struct iommu_tables *t)
 {
 	volatile uint64_t *cell = amd_wait_cell();
@@ -1085,7 +1097,8 @@ static int amd_completion_wait(volatile uint8_t *regs,
 	token++;
 	*cell = 0;
 
-	if (!amd_command(regs,
+	if (!amd_command(unit,
+			 regs,
 			 t,
 			 AMD_CMD_COMPLETION_WAIT | AMD_CMD_WAIT_STORE
 			 | (amd_wait_pa & 0x00000000FFFFFFF8ULL)
@@ -1116,8 +1129,9 @@ static int amd_completion_wait(volatile uint8_t *regs,
  */
 static hw_lock_data_t	amd_cmd_lock;
 
-static int amd_send(volatile uint8_t *regs, const struct iommu_tables *t,
-		    const uint64_t (*cmds)[2], unsigned n)
+static int amd_send(unsigned unit, volatile uint8_t *regs,
+		    const struct iommu_tables *t, const uint64_t (*cmds)[2],
+		    unsigned n)
 {
 	int ok = 1;
 
@@ -1126,9 +1140,9 @@ static int amd_send(volatile uint8_t *regs, const struct iommu_tables *t,
 
 	hw_lock_lock(&amd_cmd_lock);
 	for (unsigned i = 0; i < n && ok; i++)
-		ok = amd_command(regs, t, cmds[i][0], cmds[i][1]);
+		ok = amd_command(unit, regs, t, cmds[i][0], cmds[i][1]);
 	if (ok)
-		ok = amd_completion_wait(regs, t);
+		ok = amd_completion_wait(unit, regs, t);
 	hw_lock_unlock(&amd_cmd_lock);
 
 	return ok;
@@ -1225,7 +1239,7 @@ int iommu_amd_attach(uint16_t bdf, const struct iommu_domain *d)
 			  AMD_CMD_PAGES_ALL | AMD_CMD_PAGES_S | AMD_CMD_PAGES_PDE }
 		};
 
-		if (!amd_send(regs, t, cmds, 2))
+		if (!amd_send(i, regs, t, cmds, 2))
 			return 0;
 
 		attached++;
@@ -1276,7 +1290,7 @@ int iommu_amd_detach(uint16_t bdf)
 			{ AMD_CMD_INVALIDATE_DEVTAB | bdf, 0 }
 		};
 
-		if (!amd_send(regs, t, cmds, 1))
+		if (!amd_send(i, regs, t, cmds, 1))
 			return 0;
 
 		detached++;
@@ -1317,7 +1331,7 @@ int iommu_amd_flush(const struct iommu_domain *d)
 			  AMD_CMD_PAGES_ALL | AMD_CMD_PAGES_S | AMD_CMD_PAGES_PDE }
 		};
 
-		if (!amd_send(regs, t, cmds, 1))
+		if (!amd_send(i, regs, t, cmds, 1))
 			return 0;
 
 		flushed++;
@@ -2622,7 +2636,7 @@ static int amd_irt_write(uint16_t device, uint8_t vector, const uint64_t e[2])
 		};
 
 		if (u->register_va == 0
-		    || !amd_send((volatile uint8_t *)(uintptr_t)u->register_va,
+		    || !amd_send(i, (volatile uint8_t *)(uintptr_t)u->register_va,
 				 t, cmds, 1))
 			return 0;
 	}

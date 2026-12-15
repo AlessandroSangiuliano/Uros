@@ -1014,6 +1014,21 @@ int iommu_decode_check(unsigned *ran, unsigned *wrong)
 		bad++;
 
 	/*
+	 * #611: each unit's command ring is a frame of its own, the unit-th
+	 * from the base, and no two units share one -- the ring every unit
+	 * was pointed at before is the answer this refuses.
+	 */
+	for (unsigned u = 0; u < IOMMU_MAX_UNITS; u++) {
+		uint64_t ring = iommu_amd_command_ring(0x200000ULL, u);
+
+		n++;
+		if (ring != 0x200000ULL + (uint64_t)u * 4096u
+		    || (u > 0 && ring == iommu_amd_command_ring(0x200000ULL,
+								 u - 1)))
+			bad++;
+	}
+
+	/*
 	 * #659: the DMAR's x2APIC opt-out, which counts only beside
 	 * INTR_REMAP (Rev 5.20 §8.1): bit 1 alone is a flag nobody may read,
 	 * and the bits above are other flags.
