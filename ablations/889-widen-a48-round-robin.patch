@@ -5,9 +5,10 @@ Run: --entry 14 300 -smp 1
 Premise: act_test: \[48\] 889-widen-a48-round-robin: the arm's threads at POLICY_RR, quantum 50 ms, priority [0-9]+ -- this thread's set taken
 
 diff --git a/uros/src/tests/act_test/act_test.c b/uros/src/tests/act_test/act_test.c
+index f2562fb6a..bbd476afe 100644
 --- a/uros/src/tests/act_test/act_test.c
 +++ b/uros/src/tests/act_test/act_test.c
-@@ -9585,6 +9585,44 @@ static volatile int		a48_go, a48_kill_go, a48_stop;
+@@ -9933,6 +9933,44 @@ static volatile int		a48_go, a48_kill_go, a48_stop;
  static volatile int		a48_self_done, a48_switch_done, a48_kill_done;
  static volatile unsigned	a48_selfs, a48_switches, a48_kills;
  
@@ -52,7 +53,7 @@ diff --git a/uros/src/tests/act_test/act_test.c b/uros/src/tests/act_test/act_te
  static void
  a48_wait_for(volatile int *flag)
  {
-@@ -9598,6 +9636,7 @@ a48_self_loop(void *arg)
+@@ -9946,6 +9984,7 @@ a48_self_loop(void *arg)
  	mach_port_t	t;
  
  	(void) arg;
@@ -60,7 +61,7 @@ diff --git a/uros/src/tests/act_test/act_test.c b/uros/src/tests/act_test/act_te
  	a48_hint = mach_thread_self();
  	a48_wait_for(&a48_go);
  	while (!a48_stop) {
-@@ -9614,6 +9653,7 @@ static void *
+@@ -9962,6 +10001,7 @@ static void *
  a48_switch_loop(void *arg)
  {
  	(void) arg;
@@ -68,7 +69,7 @@ diff --git a/uros/src/tests/act_test/act_test.c b/uros/src/tests/act_test/act_te
  	a48_wait_for(&a48_go);
  	while (!a48_stop) {
  		(void) thread_switch(a48_hint, SWITCH_OPTION_NONE, 0);
-@@ -9640,6 +9680,7 @@ a48_kill_loop(void *arg)
+@@ -9988,6 +10028,7 @@ a48_kill_loop(void *arg)
  	unsigned			i, round;
  
  	(void) arg;
@@ -76,7 +77,7 @@ diff --git a/uros/src/tests/act_test/act_test.c b/uros/src/tests/act_test/act_te
  	a48_wait_for(&a48_kill_go);
  	if (vm_allocate(mach_task_self(), &stack, vm_page_size, TRUE)
  	    != KERN_SUCCESS)
-@@ -9652,6 +9693,7 @@ a48_kill_loop(void *arg)
+@@ -10000,6 +10041,7 @@ a48_kill_loop(void *arg)
  	for (round = 0; round < A48_KILLS; round++) {
  		if (thread_create(mach_task_self(), &t) != KERN_SUCCESS)
  			break;
@@ -84,15 +85,15 @@ diff --git a/uros/src/tests/act_test/act_test.c b/uros/src/tests/act_test/act_te
  		if (thread_set_state(t, x86_64_THREAD_STATE,
  				     (thread_state_t) &state,
  				     x86_64_THREAD_STATE_COUNT) != KERN_SUCCESS ||
-@@ -9716,6 +9758,28 @@ arm_forty_eight_hint_and_lock_order(void)
- 
- 	/* #1009: the clock's service opened before anything races. */
- 	(void) getclock(TIMEOFDAY, &opened);
+@@ -10068,6 +10110,28 @@ arm_forty_eight_hint_and_lock_order(void)
+ 	    KERN_SUCCESS && n >= HOST_TIME_INFO_COUNT)
+ 		a48_tsc_hz = (uint64_t) ti.tsc_hz_high << 32 | ti.tsc_hz_low;
+ 	(void) mach_port_deallocate(mach_task_self(), host);
 +	/* 889-widen-a48-round-robin: the set's port and the arm's priority. */
 +	{
 +		mach_port_t			hp, dev, lw, lp, sec, name;
 +		struct policy_timeshare_info	ts;
-+		mach_msg_type_number_t		n = POLICY_TIMESHARE_INFO_COUNT;
++		mach_msg_type_number_t		tn = POLICY_TIMESHARE_INFO_COUNT;
 +
 +		if (bootstrap_ports(bootstrap_port, &hp, &dev, &lw, &lp, &sec)
 +		    == KERN_SUCCESS &&
@@ -101,7 +102,7 @@ diff --git a/uros/src/tests/act_test/act_test.c b/uros/src/tests/act_test/act_te
 +		    host_processor_set_priv(hp, name, &a48_pset)
 +		    == KERN_SUCCESS &&
 +		    thread_info(mach_thread_self(), THREAD_SCHED_TIMESHARE_INFO,
-+				(thread_info_t) &ts, &n) == KERN_SUCCESS)
++				(thread_info_t) &ts, &tn) == KERN_SUCCESS)
 +			a48_pri = ts.base_priority;
 +		a48_rr(mach_thread_self());
 +		printf("act_test: [48] 889-widen-a48-round-robin: the arm's "
@@ -113,12 +114,15 @@ diff --git a/uros/src/tests/act_test/act_test.c b/uros/src/tests/act_test/act_te
  	if (pthread_create(&self, NULL, a48_self_loop, NULL) != 0) {
  		printf("act_test: [48] pthread_create failed — WRONG\n");
  		return 0;
-@@ -9736,6 +9800,8 @@ arm_forty_eight_hint_and_lock_order(void)
+@@ -10088,6 +10152,11 @@ arm_forty_eight_hint_and_lock_order(void)
  	a48_stop = 1;
  	a48_wait(&a48_switch_done, A48_MS_LIMIT / 4);
  	a48_wait(&a48_self_done, A48_MS_LIMIT / 4);
-+	printf("act_test: [48] 889-widen-a48-round-robin: %u thread(s) set to "
-+	       "POLICY_RR, %u refused\n", a48_rr_set, a48_rr_refused);
- 	if (a48_clock_refused)
- 		printf("act_test: [48] the clock was refused: its waits were "
- 		       "counted, of 20 ms each since 963ca2cc (#1009)\n");
++	/* 889-widen-a48-round-robin, after the race: through no port (#1148). */
++	(void) snprintf(line, sizeof line, "act_test: [48] "
++			"889-widen-a48-round-robin: %u thread(s) set to "
++			"POLICY_RR, %u refused\n", a48_rr_set, a48_rr_refused);
++	mach_print(line);
+ 	if (a48_tsc_hz == 0)
+ 		mach_print("act_test: [48] the host gave no TSC rate: the waits "
+ 			   "were counted, each asked for 10 ms (#1148)\n");
