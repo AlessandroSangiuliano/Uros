@@ -1,0 +1,27 @@
+Kind: ablation
+Issue: #681
+Takes out: a special entry filed by its variety -- every variety but the HPET's is filed as an I/O APIC again, the reserved 00h and 03h-FFh of Table 109 among them
+Run: --entry 0 300
+Expect: [0-9]+ literal IVHD blocks walked, [0-9]+ wrong — WRONG, the walk misread special entries of reserved varieties \(#681\)
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu_amd.c b/uros/src/mach_kernel/x86_64/cpu/iommu_amd.c
+index 379b3a5d9..43d5b50b7 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/iommu_amd.c
++++ b/uros/src/mach_kernel/x86_64/cpu/iommu_amd.c
+@@ -1755,12 +1755,10 @@ int iommu_amd_walk_entries(const uint8_t *p, const uint8_t *end,
+ 			 */
+ 			uint16_t source = (uint16_t)(p[5] | ((uint16_t)p[6] << 8));
+ 
+-			if (p[7] == IVHD_SPECIAL_IOAPIC)
+-				one_device(segment, source, IOMMU_SCOPE_IOAPIC,
+-					   p[4], emit, arg);
+-			else if (p[7] == IVHD_SPECIAL_HPET)
+-				one_device(segment, source, IOMMU_SCOPE_HPET,
+-					   p[4], emit, arg);
++			one_device(segment, source,
++				   p[7] == IVHD_SPECIAL_HPET
++				   ? IOMMU_SCOPE_HPET : IOMMU_SCOPE_IOAPIC,
++				   p[4], emit, arg);
+ 		} else if (type == IVHD_DEV_ACPI_HID) {
+ 			/*
+ 			 * A device named in ACPI by its HID and UID, which

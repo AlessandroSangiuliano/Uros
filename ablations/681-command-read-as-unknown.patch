@@ -1,0 +1,26 @@
+Kind: ablation
+Issue: #681
+Takes out: the two command errors read as stopped commands -- ILLEGAL_COMMAND_ERROR and COMMAND_HARDWARE_ERROR fall to the codes this decode does not read again, and their records, which name no device, are charged to the device +00 would name, 00:00.0
+Run: --entry 0 300
+Expect: iommu fault records decoded, [0-9]+ wrong — WRONG, a refusal would be reported as something it is not: amd, illegal command
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu_amd.c b/uros/src/mach_kernel/x86_64/cpu/iommu_amd.c
+index d73dc5fe6..0f4b80fc0 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/iommu_amd.c
++++ b/uros/src/mach_kernel/x86_64/cpu/iommu_amd.c
+@@ -1457,15 +1457,6 @@ int iommu_amd_fault_decode(uint64_t lo, uint64_t hi, struct iommu_fault *out)
+ 		kind = IOMMU_FAULT_HARDWARE;
+ 		break;
+ 
+-	/*
+-	 * The engine stopped at a command of ours (§2.5.6, §2.5.7: "the IOMMU
+-	 * must stop fetching new commands"), and the record names no device.
+-	 */
+-	case AMD_EVT_ILLEGAL_COMMAND:
+-	case AMD_EVT_COMMAND_HW_ERROR:
+-		kind = IOMMU_FAULT_COMMAND;
+-		break;
+-
+ 	/*
+ 	 * 🔴 0000b is RESERVED, which is what an unwritten ring slot reads as.
+ 	 * The ring is memory this kernel allocated and never clears, so "the
