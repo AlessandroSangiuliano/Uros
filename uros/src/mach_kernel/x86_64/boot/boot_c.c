@@ -8181,7 +8181,22 @@ static void iommu_selftest(void)
 			 * wrote.  This branch was Intel's alone, so the AMD
 			 * half of #677 was written and never reached.
 			 */
-			unsigned on;
+			unsigned on, required = 0;
+
+			/*
+			 * #684: an Intel engine that reports IRREQ blocks every
+			 * interrupt request while its remapping is off (VT-d
+			 * 5.20 §5.1.4: "If Interrupt Remapping Required is
+			 * reported as Set (ECAP_REG.IRREQ=1), the interrupt
+			 * request is blocked"), and every pin and slot below
+			 * is routed in the old format: said, WRONG, before the
+			 * first pin is.  The listing above said the engine
+			 * "blocks every interrupt until it remaps", and then
+			 * nothing acted on it.
+			 */
+			for (unsigned i = 0; i < iommu_unit_count(); i++)
+				if (iommu_unit(i)->interrupt.required)
+					required++;
 
 			iommu_turn_off_inherited_remapping();
 			on = iommu_engines_remapping();
@@ -8191,6 +8206,13 @@ static void iommu_selftest(void)
 				kputdec(on);
 				kputs(" engine(s) — WRONG, a message in the old"
 				      " format may be refused (#659)\r\n");
+			} else if (required != 0) {
+				kputs("off, and REQUIRED by ");
+				kputdec(required);
+				kputs(" engine(s), which block every interrupt"
+				      " until it is on — WRONG, every pin and"
+				      " slot below is sent in the old format"
+				      " (#684)\r\n");
 			} else if (iommu_remapping_found_on() != 0) {
 				kputs("was on in ");
 				kputdec(iommu_remapping_found_on());
