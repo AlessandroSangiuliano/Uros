@@ -8024,10 +8024,32 @@ static void iommu_selftest(void)
 
 			kputs("UrMach x86-64:   -i given: interrupt remapping ");
 			if (n == 0) {
+				unsigned left;
+
 				kputs(asked ? "COULD NOT BE TURNED ON — WRONG, "
 					    : "NOT ASKED — ");
 				kputs(why);
 				kputs("\r\n");
+
+				/*
+				 * #677: and the engines as that left them, read
+				 * from their own registers.  One still on is one
+				 * the line above says is not: an AMD engine a
+				 * refusal left with IommuEn set -- what #659's
+				 * amd_engines_off() prevents -- goes on with the
+				 * entries it cached before the undoing, which
+				 * nothing invalidates while this kernel counts it
+				 * off.  QEMU reads each entry afresh, so there the
+				 * pins arrive all the same and only this says it.
+				 */
+				left = iommu_engines_remapping();
+				if (left != 0) {
+					kputs("UrMach x86-64:   and ON in ");
+					kputdec(left);
+					kputs(" engine(s) all the same — WRONG,"
+					      " remapping this kernel says is not on"
+					      " (#677)\r\n");
+				}
 			} else {
 				kputs(iommu_vendor() == IOMMU_AMD
 				      ? "IS ON — every pin and message-signalled"
