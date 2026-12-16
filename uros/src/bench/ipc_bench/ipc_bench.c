@@ -4563,15 +4563,6 @@ main(int argc, char **argv)
 	 */
 	printf("--- suites NOT run: %s\n",
 	       nn ? no : "(none, every suite was asked for)");
-
-	/*
-	 * ⚠️ `scale' gets a line of its own, because it is not merely one of
-	 * sixteen: on one processor it stops making progress at thr=24 (#556).
-	 * A reader who asks for it and gets a wedge should find the issue
-	 * number here rather than in a CMakeLists.
-	 */
-	if (suites & SUITE_SCALE)
-	    printf("--- note: scale wedges at thr=24 on a uniprocessor (#556)\n");
     }
 
     /* ---------------------------------------------------------

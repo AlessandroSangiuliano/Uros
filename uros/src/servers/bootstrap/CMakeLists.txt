@@ -650,20 +650,19 @@ if(NOT UROS_TARGET_ARCH STREQUAL "i386")
   endif()
 
   if(UROS_BUNDLE_BENCH_ONLY)
-    # 🔴 THE SUITES ARE NAMED, AND `scale' IS OUT FOR A MEASURED REASON.
+    # 🔴 THE SUITES ARE NAMED, AND `scale' IS IN AGAIN (#556).
     #
-    # On ONE CPU the scaling sweep passes thr=16 and hangs at thr=24: 24-32
-    # threads on one processor, which is the shape of #352 -- "at thr=12 the
-    # lost-wakeup fires, then the bench hangs, a worker stays on pthread_join
-    # for a reply that never came" -- fixed in June and reached much sooner
-    # where there is a single processor.  Reproduced twice, the signature of
-    # #534: quiet_census passes=100 with resets growing.
-    #
-    # ⚠️ Leaving it out is NOT hiding the defect: it is the subject of an issue
-    # of its own, and keeping it here would cost 700 seconds of waiting per boot
-    # on a measurement it does not concern.  `fault' and `disk' are out because
-    # they are slow and are not the subject; everything else of the 20/06 table
-    # is in.
+    # It was left out because on ONE CPU the scaling sweep stopped making
+    # progress, at thr=12 to thr=24.  Read then as #352's shape, it was #599's
+    # deadlock -- a receiver preempted inside thread_will_wait() holding its
+    # own queue's lock, and the sender that would wake it asleep on that lock --
+    # fixed by 8310bbc43 on 26/09/2026, after the tree it was seen on.  #556
+    # caught it live and verified it by taking the fix out; with the fix the
+    # sweep ran to its end in 22 boots of 22, at one processor and at four.
+    # The 700 seconds per boot it was said to cost were the watchdog's wait on
+    # the wedge: the sweep itself takes about two seconds under KVM.  `fault'
+    # and `disk' are out because they are slow and are not the subject;
+    # everything else of the 20/06 table is in.
     #
     # ⚠️ The suite goes in bootstrap.conf and NEVER in the kernel's -append: the
     # boot-arg parser reads every character as a flag, and the 'h' of bencH is
@@ -682,7 +681,7 @@ if(NOT UROS_TARGET_ARCH STREQUAL "i386")
     # quietly measured one suite would be the same defect as a benchmark that
     # runs a quarter of its suites and prints a table -- which is the reason
     # UROS_BUNDLE_IPC_BENCH is off by default a few lines above.
-    set(UROS_BENCH_SUITES "krpc syscall intra slow inter comb port pp ool flipc2 cc"
+    set(UROS_BENCH_SUITES "krpc syscall intra slow inter comb port pp ool flipc2 cc scale"
         CACHE STRING "Which ipc_bench suites the bench-only bundle runs")
     set(_BENCH_SUITES "${UROS_BENCH_SUITES}")
     file(GENERATE OUTPUT ${_CONF}
