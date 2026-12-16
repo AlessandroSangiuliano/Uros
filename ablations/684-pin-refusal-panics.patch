@@ -1,0 +1,22 @@
+Kind: ablation
+Issue: #684
+Over: 684-widen-pin-entry-refused.patch
+Takes out: refusing a pin whose remapping entry was not written -- ioapic_route() panics again, as before d9173142, at the first pin routed with interrupts remapped
+Run: --iommu amd-xt --entry 37 300
+Expect: ioapic: pin [0-9]+ has no remapping entry, and interrupts are remapped \(#598\)
+Note: the fixed arm fails as well, by construction -- its pins refused and said WRONG (#1139's shape) -- and goes on to the end of its boot
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/ioapic.c b/uros/src/mach_kernel/x86_64/cpu/ioapic.c
+index 5bb157c26..618a18535 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/ioapic.c
++++ b/uros/src/mach_kernel/x86_64/cpu/ioapic.c
+@@ -270,7 +270,8 @@ int ioapic_route(uint32_t gsi, uint8_t vector, uint32_t apic_id,
+ 	if (iommu_interrupts_remapped()
+ 	    && !iommu_remap_pin(gsi - base_gsi, vector, apic_id, level,
+ 				active_low, &low, &high))
+-		return 0;
++		panic("ioapic: pin %u has no remapping entry, and interrupts "
++		      "are remapped (#598)", gsi - base_gsi);
+ 
+ 	/*
+ 	 * Destination first, then the low half, and the order is the whole
