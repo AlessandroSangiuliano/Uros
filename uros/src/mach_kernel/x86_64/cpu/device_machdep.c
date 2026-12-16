@@ -632,7 +632,12 @@ device_md_irq_register(unsigned int irq, device_md_intr_t handler)
 				(uint8_t)DEVICE_MD_VECTOR(irq), target,
 				acpi_irq_flags((uint8_t)irq), &holder)) {
 		irq_handler[irq] = 0;
-		if (holder == IOAPIC_OWNER_CLOCK)
+		if (holder == IOAPIC_OWNER_UNROUTED)
+			printf("device_md_irq_register: REFUSED -- ISA line %u "
+			       "arrives on GSI %u, whose remapping entry could "
+			       "not be written, and interrupts are remapped: "
+			       "the pin stays masked (#684)\n", irq, gsi);
+		else if (holder == IOAPIC_OWNER_CLOCK)
 			printf("device_md_irq_register: REFUSED -- ISA line %u "
 			       "arrives on GSI %u, the HPET's: this kernel "
 			       "switched LegacyReplacement on for its clock, and "

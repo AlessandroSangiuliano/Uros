@@ -222,8 +222,8 @@ int ioapic_init(void)
 	return 1;
 }
 
-void ioapic_route(uint32_t gsi, uint8_t vector, uint32_t apic_id,
-		  uint16_t flags)
+int ioapic_route(uint32_t gsi, uint8_t vector, uint32_t apic_id,
+		 uint16_t flags)
 {
 	unsigned reg = redir_reg(gsi);
 	int active_low = (flags & ACPI_POLARITY_MASK) == ACPI_POLARITY_LOW;
@@ -259,12 +259,18 @@ void ioapic_route(uint32_t gsi, uint8_t vector, uint32_t apic_id,
 	 * format -- its entry written first, and the pair below only selecting
 	 * it.  A pin that cannot have an entry cannot be routed at all: every
 	 * message it sent in the old format would be refused.
+	 *
+	 * 🔴 #684: AND IT IS REFUSED, NOT PANICKED ON.  iommu_remap_pin() answers
+	 * 0 when the entry cannot be written -- an invalidation queue that
+	 * stopped, a command wait that never ended -- and this brought the
+	 * machine down, at a driver's device_md_irq_register as much as at boot.
+	 * The pin stays masked, nothing of it is written, and the caller refuses
+	 * what it was asked.
 	 */
 	if (iommu_interrupts_remapped()
 	    && !iommu_remap_pin(gsi - base_gsi, vector, apic_id, level,
 				active_low, &low, &high))
-		panic("ioapic: pin %u has no remapping entry, and interrupts "
-		      "are remapped (#598)", gsi - base_gsi);
+		return 0;
 
 	/*
 	 * Destination first, then the low half, and the order is the whole
@@ -278,6 +284,7 @@ void ioapic_route(uint32_t gsi, uint8_t vector, uint32_t apic_id,
 	window_write(reg + 1, high);
 	window_write(reg, low);
 	window_leave(f);
+	return 1;
 }
 
 void ioapic_mask(uint32_t gsi)
@@ -408,6 +415,7 @@ int ioapic_claim_route(uint32_t gsi, unsigned owner, uint8_t vector,
 {
 	uint64_t f;
 	unsigned had;
+	uint8_t held;
 
 	*holder = IOAPIC_OWNER_NONE;
 	if (!ioapic_owns(gsi))
@@ -420,9 +428,17 @@ int ioapic_claim_route(uint32_t gsi, unsigned owner, uint8_t vector,
 		*holder = had;
 		return 0;
 	}
+	held = pin_held[gsi - base_gsi];
 	pin_owner[gsi - base_gsi] = (uint8_t)owner;
 	pin_held[gsi - base_gsi] = 0;		/* #857 */
-	ioapic_route(gsi, vector, apic_id, flags);
+	if (!ioapic_route(gsi, vector, apic_id, flags)) {
+		/* #684: refused, and the claim undone with it. */
+		pin_owner[gsi - base_gsi] = (uint8_t)had;
+		pin_held[gsi - base_gsi] = held;
+		claim_leave(f);
+		*holder = IOAPIC_OWNER_UNROUTED;
+		return 0;
+	}
 	claim_leave(f);
 	return 1;
 }

@@ -8858,6 +8858,7 @@ static void ioapic_selftest(void)
 	uint32_t gsi = acpi_irq_to_gsi(0);
 	uint16_t flags = acpi_irq_flags(0);
 	uint64_t while_masked, after_routing;
+	int routed;			/* #684 */
 	int had_interrupts;
 
 	if (!ioapic_present()) {
@@ -9007,7 +9008,7 @@ static void ioapic_selftest(void)
 	while_masked = device_irqs;
 
 	/* And now the one pin, at this processor. */
-	ioapic_route(gsi, IOAPIC_ISA_VECTOR_BASE, lapic_id(), flags);
+	routed = ioapic_route(gsi, IOAPIC_ISA_VECTOR_BASE, lapic_id(), flags);
 
 	pit_delay_us(20000);
 	after_routing = device_irqs - while_masked;
@@ -9027,6 +9028,15 @@ static void ioapic_selftest(void)
 	if (pit_not_asked("irq 0 delivered only through its pin, the 8254"
 			  " its source"))
 		return;
+
+	/* #684: a pin whose remapping entry was refused is not routed. */
+	if (!routed) {
+		kputs("UrMach x86-64: irq 0 on pin ");
+		kputdec((unsigned)gsi);
+		kputs(" could not be routed, its remapping entry refused —"
+		      " WRONG, the pin left masked (#684)\r\n");
+		return;
+	}
 
 	kputs("UrMach x86-64: irq 0 on pin ");
 	kputdec((unsigned)gsi);
@@ -9966,15 +9976,21 @@ static void reach_pin_selftest(uint32_t target)
 		kputs("UrMach x86-64: the 8254 refused the requested rate"
 		      " — WRONG (#659)\r\n");
 	} else {
-		ioapic_route(gsi, IOAPIC_ISA_VECTOR_BASE, target, flags);
+		int routed = ioapic_route(gsi, IOAPIC_ISA_VECTOR_BASE, target,
+					  flags);
+
 		pit_delay_us(20000);
 		ioapic_mask(gsi);
 		pit_periodic_stop();
 
 		/* One period more, for a message already on its way. */
 		pit_delay_us(1000);
-		if (!pit_not_asked("irq 0 at the processor it was routed to,"
-				   " the 8254 its source"))
+		if (!routed)
+			kputs("UrMach x86-64: irq 0 at the processor it was"
+			      " routed to: its pin could not be routed, its"
+			      " remapping entry refused — WRONG (#684)\r\n");
+		else if (!pit_not_asked("irq 0 at the processor it was routed"
+					" to, the 8254 its source"))
 			reach_said("irq 0", target);
 	}
 
