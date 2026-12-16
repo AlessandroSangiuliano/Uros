@@ -8238,7 +8238,7 @@ static void iommu_selftest(void)
 				kputs(" engine(s) — WRONG, a message in the old"
 				      " format may be refused (#659)\r\n");
 			} else if (required != 0) {
-				kputs("off, and REQUIRED by ");
+				kputs("off, and required by ");
 				kputdec(required);
 				kputs(" engine(s), which block every interrupt"
 				      " until it is on — WRONG, every pin and"
