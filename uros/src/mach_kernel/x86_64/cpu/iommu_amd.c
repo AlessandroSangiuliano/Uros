@@ -207,6 +207,14 @@ static unsigned ivhd_entry_length(const uint8_t *p, const uint8_t *end)
 /* #681: each engine's capability Enable bit, as found, for the boot to say. */
 static uint8_t	amd_cap_enabled[IOMMU_MAX_UNITS];
 
+/* #684: each engine's HATDis, from its IVHD: it remaps and translates nothing. */
+static uint8_t	amd_hat_disabled[IOMMU_MAX_UNITS];
+
+int iommu_amd_hat_disabled(unsigned unit)
+{
+	return unit < IOMMU_MAX_UNITS && amd_hat_disabled[unit];
+}
+
 int iommu_amd_cap_enabled(unsigned unit)
 {
 	return unit < IOMMU_MAX_UNITS && amd_cap_enabled[unit];
@@ -370,12 +378,30 @@ static uint8_t highest_type_for(const uint8_t *from, const uint8_t *end,
  * Pure, and separate from the reading, so it can be checked without an AMD
  * machine -- see <cpu/iommu_backend.h>.
  */
-void iommu_amd_decode(uint64_t efr, uint64_t control,
+void iommu_amd_decode(uint64_t efr, uint64_t control, int hat_disabled,
 		      unsigned *address_bits, uint32_t *page_levels,
 		      int *interrupt_remapping, int *coherent)
 {
 	unsigned hats = AMD_EFR_HATS(efr);
 	unsigned deepest;
+
+	/*
+	 * #684: an engine whose IVHD says HATDis translates nothing -- "Host
+	 * Address Translation is not supported.  Value in MMIO Offset
+	 * 0030h[HATS] is not meaningful" (Rev 3.11 Table 98) -- and remaps
+	 * interrupts as any engine does.  QEMU's dma-translation=off makes
+	 * exactly that engine, HATS 11b and HATDis in its IVHD, and this read
+	 * HATS 11b alone as a refusal of everything, remapping included: -i
+	 * then refused the one thing the engine was built to do.  "For hardware
+	 * implementations of the IOMMU, this bit must be 0b."
+	 */
+	if (hat_disabled) {
+		*address_bits = 0;
+		*page_levels = 0;
+		*interrupt_remapping = 1;
+		*coherent = AMD_CONTROL_COHERENT(control);
+		return;
+	}
 
 	/*
 	 * 11b is reserved.  Refused, which the caller reads as "the register
@@ -2214,6 +2240,7 @@ static void confirm_engine(unsigned index, const struct ivhd_header *h)
 	uint8_t		cap_id;
 	volatile uint8_t *regs;
 	uint64_t	control, features;
+	int		hat_disabled;	/* #684 */
 	unsigned	bits = 0;
 	uint32_t	levels = 0;
 	int		ir = 0, coherent = 0;
@@ -2280,7 +2307,17 @@ static void confirm_engine(unsigned index, const struct ivhd_header *h)
 	if (index < IOMMU_MAX_UNITS)
 		amd_cap_enabled[index] = (low & AMD_CAP_ENABLE) != 0;
 
-	iommu_amd_decode(features, control, &bits, &levels, &ir, &coherent);
+	/*
+	 * #684: HATDis, bit 0 of the attributes of an IVHD of type 11h or 40h
+	 * (Rev 3.11 Table 98); a 10h's word at the same place is its feature
+	 * reporting, whose bit 0 is something else.
+	 */
+	hat_disabled = h->block.type != 0x10 && (h->attributes & 0x1u) != 0;
+	if (index < IOMMU_MAX_UNITS)
+		amd_hat_disabled[index] = (uint8_t)hat_disabled;
+
+	iommu_amd_decode(features, control, hat_disabled, &bits, &levels, &ir,
+			 &coherent);
 	iommu_amd_interrupt_decode(features, &interrupt);
 
 	/*

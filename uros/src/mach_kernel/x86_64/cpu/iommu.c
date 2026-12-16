@@ -941,6 +941,8 @@ struct decode_case {
 	 * the struct's order: can forget, x2apic, required, x2apic required.
 	 */
 	struct iommu_interrupt_caps interrupt;
+
+	int		 hat_disabled;	/* #684: AMD's IVHD said HATDis */
 };
 
 /* Levels 1..N, which is what AMD's HATS means: a ceiling, not a set. */
@@ -982,6 +984,13 @@ static const struct decode_case decode_cases[] = {
 	 */
 	{ "amd, hats reserved (synthetic)", 1, 3ULL << 10, 1ULL << 10,
 	  0, 0, 0, 0, { 1, 0, 0, 0 } },
+	/*
+	 * #684: and the same word with HATDis in the IVHD, which QEMU's
+	 * dma-translation=off makes (hw/i386/amd_iommu.c): HATS is not
+	 * meaningful, the engine translates nothing and remaps interrupts.
+	 */
+	{ "amd, hats 11b with hatdis, qemu's dma-translation=off", 1,
+	  3ULL << 10, 1ULL << 10, 0, 0, 1, 1, { 1, 0, 0, 0 }, 1 },
 
 	/*
 	 * QEMU's intel-iommu on q35, as our own boot reads it.  SAGAW 0x06 is
@@ -1069,8 +1078,8 @@ int iommu_decode_check(unsigned *ran, unsigned *wrong, const char **which)
 		in.required = in.x2apic_required = -1;
 
 		if (c->amd) {
-			iommu_amd_decode(c->a, c->b, &bits, &levels,
-					 &ir, &coherent);
+			iommu_amd_decode(c->a, c->b, c->hat_disabled, &bits,
+					 &levels, &ir, &coherent);
 			iommu_amd_interrupt_decode(c->a, &in);
 		} else {
 			iommu_vtd_decode(c->a, c->b, &bits, &levels,
@@ -1807,14 +1816,28 @@ int iommu_unit_for(uint16_t segment, uint8_t bus, uint8_t dev, uint8_t func)
 	return catch_all;
 }
 
+/*
+ * #684: an engine that answered and translates nothing -- AMD's HATDis, which
+ * passes every device through and walks no table.  It bounds no address and
+ * no depth, and is left out of the questions that only translation asks.
+ */
+static int unit_translates_nothing(unsigned i)
+{
+	return found_vendor == IOMMU_AMD && units[i].answered
+	    && iommu_amd_hat_disabled(i);
+}
+
 int iommu_address_bits_ok(unsigned bits)
 {
 	if (nunits == 0)
 		return 0;
 
-	for (unsigned i = 0; i < nunits; i++)
+	for (unsigned i = 0; i < nunits; i++) {
+		if (unit_translates_nothing(i))
+			continue;
 		if (!units[i].answered || units[i].address_bits < bits)
 			return 0;
+	}
 
 	return 1;
 }
@@ -2957,6 +2980,15 @@ int iommu_can_isolate(void)
 	if (!translating || !translation_asked)
 		return 0;
 
+	/*
+	 * #684: and every engine translates.  An AMD engine with HATDis
+	 * passes every device through and walks no table: a domain given to a
+	 * device behind it would confine nothing.
+	 */
+	for (unsigned i = 0; i < nunits; i++)
+		if (units[i].page_levels == 0)
+			return 0;
+
 	for (unsigned i = 0; i < nunits; i++)
 		if (!units[i].answered || units[i].register_va == 0)
 			return 0;
@@ -3010,7 +3042,8 @@ static unsigned domain_levels(void)
 	uint32_t common = 0xFFFFFFFFu;
 
 	for (unsigned i = 0; i < nunits; i++)
-		common &= units[i].page_levels;
+		if (!unit_translates_nothing(i))	/* #684 */
+			common &= units[i].page_levels;
 
 	/*
 	 * 🔴 FROM THREE AND NOT FROM TWO, because the depth has to reach the
@@ -3182,7 +3215,8 @@ static uint64_t domain_top(const struct device_domain *s, uint64_t limit)
 		top = depth_top(s->domain.levels);
 	if (!iommu_address_bits_ok(64))
 		for (unsigned i = 0; i < nunits; i++)
-			if (units[i].address_bits < 64
+			if (!unit_translates_nothing(i)		/* #684 */
+			    && units[i].address_bits < 64
 			    && top > (1ULL << units[i].address_bits) - 1)
 				top = (1ULL << units[i].address_bits) - 1;
 	return top;

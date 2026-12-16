@@ -415,6 +415,9 @@ int iommu_ivrs_check(unsigned *ran, unsigned *wrong, const char **which);
  */
 int iommu_amd_registers_answer(uint64_t control, uint64_t features);
 int iommu_amd_cap_enabled(unsigned unit);
+
+/* #684: whether an AMD engine's IVHD said HATDis: it remaps, translates nothing. */
+int iommu_amd_hat_disabled(unsigned unit);
 int iommu_amd_answer_check(unsigned *ran, unsigned *wrong);
 
 /*

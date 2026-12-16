@@ -7389,6 +7389,18 @@ static void iommu_selftest(void)
 		 * "nobody could read it" are three answers and the third must
 		 * not be rendered as the second.
 		 */
+		/*
+		 * #684: and zero levels from an engine whose IVHD says HATDis
+		 * is no refusal: it translates nothing, by its own description,
+		 * and remaps interrupts.  QEMU's dma-translation=off.
+		 */
+		if (u->page_levels == 0 && iommu_vendor() == IOMMU_AMD
+		    && iommu_amd_hat_disabled(i)) {
+			kputs("UrMach x86-64:     translates nothing — HATDis,"
+			      " its ivhd says host translation is not supported"
+			      " — and remaps interrupts (#684)\r\n");
+			continue;
+		}
 		if (u->page_levels == 0) {
 			/* not judged here (#839) */
 			kputs("UrMach x86-64:     ITS FEATURE REGISTER USES AN"
@@ -7607,34 +7619,53 @@ static void iommu_selftest(void)
 	 * that closes it.
 	 */
 	{
-		unsigned widths_read = 0;
-
-		for (unsigned i = 0; i < units; i++)
-			if (iommu_unit(i)->answered
-			    && iommu_unit(i)->address_bits)
-				widths_read++;
-
-		kputs("UrMach x86-64:   every engine reaches the platform's ");
-		kputdec(iommu_platform_address_bits());
-		kputs(" bits");
+		unsigned widths_read = 0, untranslating = 0;
 
 		/*
-		 * ⚠️ Three outcomes and not two.  An engine whose width was
-		 * never decoded makes iommu_address_bits_ok() answer no --
-		 * correctly, since it refuses to promise what nobody read --
-		 * and printing that as "an engine is narrower" would report a
-		 * hardware finding where there is only an unfinished reader.
+		 * #684: an engine with HATDis has no width to read -- it
+		 * translates nothing -- and is not asked.
 		 */
-		if (widths_read < answered)
-			/* not judged here (#839) */
-			kputs(" — UNKNOWN, engine widths not decoded on this"
-			      " vendor\r\n");
-		else
-			kputs(iommu_address_bits_ok(iommu_platform_address_bits())
-			      ? "\r\n"
-			      /* not judged here (#839) */
-			      : " — NO, AN ENGINE IS NARROWER THAN THE"
-				" MACHINE\r\n");
+		for (unsigned i = 0; i < units; i++) {
+			if (!iommu_unit(i)->answered)
+				continue;
+			if (iommu_vendor() == IOMMU_AMD
+			    && iommu_amd_hat_disabled(i))
+				untranslating++;
+			else if (iommu_unit(i)->address_bits)
+				widths_read++;
+		}
+
+		if (untranslating != 0 && untranslating == answered) {
+			kputs("UrMach x86-64:   no engine translates, every one"
+			      " with HATDis, so no address width is asked"
+			      " (#684)\r\n");
+		} else {
+			kputs("UrMach x86-64:   every engine reaches the"
+			      " platform's ");
+			kputdec(iommu_platform_address_bits());
+			kputs(" bits");
+
+			/*
+			 * ⚠️ Three outcomes and not two.  An engine whose
+			 * width was never decoded makes
+			 * iommu_address_bits_ok() answer no -- correctly,
+			 * since it refuses to promise what nobody read -- and
+			 * printing that as "an engine is narrower" would report
+			 * a hardware finding where there is only an unfinished
+			 * reader.
+			 */
+			if (widths_read < answered - untranslating)
+				/* not judged here (#839) */
+				kputs(" — UNKNOWN, engine widths not decoded on"
+				      " this vendor\r\n");
+			else
+				kputs(iommu_address_bits_ok(
+					      iommu_platform_address_bits())
+				      ? "\r\n"
+				      /* not judged here (#839) */
+				      : " — NO, AN ENGINE IS NARROWER THAN THE"
+					" MACHINE\r\n");
+		}
 	}
 
 	/*

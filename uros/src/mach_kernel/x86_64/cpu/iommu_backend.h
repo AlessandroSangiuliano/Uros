@@ -49,7 +49,7 @@ void iommu_vtd_decode(uint64_t cap, uint64_t ecap,
 		      unsigned *address_bits, uint32_t *page_levels,
 		      int *interrupt_remapping, int *coherent);
 
-void iommu_amd_decode(uint64_t efr, uint64_t control,
+void iommu_amd_decode(uint64_t efr, uint64_t control, int hat_disabled,
 		      unsigned *address_bits, uint32_t *page_levels,
 		      int *interrupt_remapping, int *coherent);
 
