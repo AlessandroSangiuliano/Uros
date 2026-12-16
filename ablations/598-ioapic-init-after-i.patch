@@ -5,10 +5,11 @@ Run: --iommu amd --entry 36 600 -smp 1
 Expect: interrupt remapping COULD NOT BE TURNED ON — WRONG, the i/o apic was never initialised
 
 diff --git a/uros/src/mach_kernel/x86_64/boot/boot_c.c b/uros/src/mach_kernel/x86_64/boot/boot_c.c
+index 809e31f23..e5ea8e8f3 100644
 --- a/uros/src/mach_kernel/x86_64/boot/boot_c.c
 +++ b/uros/src/mach_kernel/x86_64/boot/boot_c.c
-@@ -6562,7 +6562,7 @@
- 	uint64_t while_masked, after_routing;
+@@ -8861,7 +8861,7 @@ static void ioapic_selftest(void)
+ 	int routed;			/* #684 */
  	int had_interrupts;
  
 -	if (!ioapic_present()) {
@@ -16,7 +17,7 @@ diff --git a/uros/src/mach_kernel/x86_64/boot/boot_c.c b/uros/src/mach_kernel/x8
  		/*
  		 * 🔑 WHICH OF THE TWO SILENCES (#563).
  		 *
-@@ -8910,13 +8910,6 @@
+@@ -11613,13 +11613,6 @@ void x86_64_boot(uint32_t magic, uint32_t info)
  	timer_selftest();
  	pci_cfg_selftest();
  	pci_cap_selftest();
