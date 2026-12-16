@@ -6,19 +6,19 @@ Run: i386, UROS_NCPUS > 1, under TCG: under KVM a fast host's bundle ends before
 Expect: ms \(watched by processor [0-9]+, spinning in 
 
 diff --git a/uros/src/mach_kernel/i386/clock_watch.c b/uros/src/mach_kernel/i386/clock_watch.c
-index b70a4354e..d949c5b37 100644
+index 7b299ef21..efbc6d5dc 100644
 --- a/uros/src/mach_kernel/i386/clock_watch.c
 +++ b/uros/src/mach_kernel/i386/clock_watch.c
-@@ -173,6 +173,8 @@ clock_watch_init(void)
- 	       "so when it has not run for %u ms (#599)\n", CW_STOP_MS);
- 	printf("clock: #599 ablation -- at tick %u processor 0 takes its callout "
- 	       "queue's lock and spins with interrupts off\n", CW_ABLATE_AT);
+@@ -174,6 +174,8 @@ clock_watch_init(void)
+ 	printf("clock: #599 ablation -- at tick %u processor 0 takes every "
+ 	       "processor's callout queue lock and spins with interrupts off\n",
+ 	       CW_ABLATE_AT);
 +	printf("clock: #599 ablation -- the watch does not run from the tick, "
 +	       "only from inside spins\n");
  }
  
  /*
-@@ -284,7 +286,6 @@ cw_watch(int cpu, const char *where)
+@@ -289,7 +291,6 @@ cw_watch(int cpu, const char *where)
  void
  clock_watch_tick(int cpu)
  {
