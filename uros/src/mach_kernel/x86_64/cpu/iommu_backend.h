@@ -68,6 +68,19 @@ void iommu_amd_interrupt_decode(uint64_t efr,
 				struct iommu_interrupt_caps *out);
 
 /*
+ * One IVHD block's device entries, walked: `emit' is handed each device they
+ * name, and the answer is whether they ended exactly on `end' (#681).  The
+ * reading hands the scopes to the description; iommu_ivrs_check() walks
+ * literal blocks into a list of its own, without touching it.
+ *
+ * Pure in the same sense as the decode: the bytes are read and nothing else.
+ */
+typedef void (*iommu_amd_scope_fn)(const struct iommu_scope *s, void *arg);
+
+int iommu_amd_walk_entries(const uint8_t *p, const uint8_t *end,
+			   uint16_t segment, iommu_amd_scope_fn emit, void *arg);
+
+/*
  * ── The entries stage 2 will write ───────────────────────────────────
  *
  * Pure encoders, for the same reason the decoders are pure: they can be

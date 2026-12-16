@@ -1040,6 +1040,267 @@ int iommu_decode_check(unsigned *ran, unsigned *wrong)
 }
 
 /*
+ * ── #681: IVHD device entries, walked out of literal blocks ───────────
+ *
+ * The reading of an IVRS's device entries, run over blocks written here, on
+ * every board, against the devices AMD IOMMU Rev 3.11 §5.2.2.1 says they name.
+ *
+ * 🔴 THE FIRST BLOCK IS pavillion's OWN TYPE-40h IVHD's DEVICE ENTRIES, all
+ * 172 bytes, as that machine's IVRS reads (copied 15/12/2026).  Its four F0h
+ * entries, \_SB.FUR0 to FUR3, are 31 bytes each (Table 110: 22, and a UID of
+ * nine) and send as 00:14.5, DeviceID 0x00A5 -- Linux prints them as
+ * "rdevid:0xa0", the id with its function bits cleared.  Walked 32 bytes at a
+ * time, as it was until #681, the walk read the UID's "B" as an alias select
+ * and ".F" as DeviceID 0x462E, named none of the four UARTs, and still came
+ * out on the block's end -- which is what that machine's boot of 10/10/2026
+ * printed, listing the phantom as 70:5.6.
+ *
+ * ⚠️ The comparison is of every field of every scope and of the walk's answer,
+ * so a walk that names one device too many, one too few, or the right ones and
+ * calls itself inexact, is a wrong walk.
+ */
+struct ivrs_want {
+	uint8_t		kind;
+	uint16_t	first, last;		/* DeviceIDs, inclusive */
+	uint8_t		enumeration_id;
+};
+
+struct ivrs_case {
+	const char		*what;
+	const uint8_t		*entries;
+	unsigned		 length;
+	int			 exact;
+	const struct ivrs_want	*want;
+	unsigned		 nwant;
+};
+
+#define	IVRS_HID_UART	'A', 'M', 'D', 'I', '0', '0', '2', '0'
+#define	IVRS_HID_I2C	'A', 'M', 'D', 'I', '0', '0', '1', '0'
+#define	IVRS_NO_CID	0, 0, 0, 0, 0, 0, 0, 0
+
+/*
+ * One of pavillion's UARTs: F0h, as 00:14.5, Lint0Pass in its setting, its
+ * UID "\_SB.FURn".
+ */
+#define	IVRS_FUR(n)	0xF0, 0xA5, 0x00, 0x40, IVRS_HID_UART, IVRS_NO_CID, \
+			2, 9, '\\', '_', 'S', 'B', '.', 'F', 'U', 'R', (n)
+
+static const uint8_t ivrs_pavillion[] = {
+	0x03, 0x08, 0x00, 0x00,				/* from 00:01.0     */
+	0x04, 0xFE, 0xFF, 0x00,				/* to ff:1f.6       */
+	0x43, 0x00, 0xFF, 0x00, 0x00, 0xA5, 0x00, 0x00,	/* from ff:00.0,    */
+	0x04, 0xFF, 0xFF, 0x00,				/* to ff:1f.7, all  */
+							/* as 00:14.5       */
+	0x00, 0x00, 0x00, 0x00,				/* padding          */
+	0x48, 0x00, 0x00, 0x00, 0x00, 0xA0, 0x00, 0x02,	/* HPET 0, 00:14.0  */
+	0x48, 0x00, 0x00, 0xD7, 0x0D, 0xA0, 0x00, 0x01,	/* I/O APIC 13      */
+	0x48, 0x00, 0x00, 0x00, 0x0E, 0x01, 0x00, 0x01,	/* I/O APIC 14      */
+	IVRS_FUR('0'), IVRS_FUR('1'), IVRS_FUR('2'), IVRS_FUR('3'),
+};
+
+static const struct ivrs_want ivrs_pavillion_want[] = {
+	{ IOMMU_SCOPE_ENDPOINT,  0x0008, 0xFFFE, 0 },
+	{ IOMMU_SCOPE_ENDPOINT,  0xFF00, 0xFFFF, 0 },
+	{ IOMMU_SCOPE_HPET,      0x00A0, 0x00A0, 0 },
+	{ IOMMU_SCOPE_IOAPIC,    0x00A0, 0x00A0, 0x0D },
+	{ IOMMU_SCOPE_IOAPIC,    0x0001, 0x0001, 0x0E },
+	{ IOMMU_SCOPE_NAMESPACE, 0x00A5, 0x00A5, 0 },
+	{ IOMMU_SCOPE_NAMESPACE, 0x00A5, 0x00A5, 0 },
+	{ IOMMU_SCOPE_NAMESPACE, 0x00A5, 0x00A5, 0 },
+	{ IOMMU_SCOPE_NAMESPACE, 0x00A5, 0x00A5, 0 },
+};
+
+/*
+ * Three UIDs of three lengths: none (22 bytes, Table 110 note 4), an integer
+ * of eight bytes, and a string of fourteen.  🔑 The integer is 2, whose first
+ * byte is a select entry's type: stepped 32 bytes at a time from the entry
+ * before it, the walk lands on it and reads a select of 00:00.0.
+ */
+static const uint8_t ivrs_uid_lengths[] = {
+	0xF0, 0x10, 0x00, 0x00, IVRS_HID_I2C, IVRS_NO_CID, 0, 0,
+	0xF0, 0x11, 0x00, 0x00, IVRS_HID_I2C, IVRS_NO_CID, 1, 8,
+	2, 0, 0, 0, 0, 0, 0, 0,
+	0xF0, 0x12, 0x00, 0x00, IVRS_HID_UART, IVRS_NO_CID, 2, 14,
+	'\\', '_', 'S', 'B', '.', 'P', 'C', 'I', '0', '.', 'G', 'P', 'P', '0',
+};
+
+static const struct ivrs_want ivrs_uid_lengths_want[] = {
+	{ IOMMU_SCOPE_NAMESPACE, 0x0010, 0x0010, 0 },
+	{ IOMMU_SCOPE_NAMESPACE, 0x0011, 0x0011, 0 },
+	{ IOMMU_SCOPE_NAMESPACE, 0x0012, 0x0012, 0 },
+};
+
+/*
+ * A variable-length type nobody defined, between two selects.  Nothing in it
+ * says where it ends, so the walk stops there and is inexact -- and it is
+ * sixteen bytes long, so that a walk which guessed sixteen, the length the top
+ * bits of 80h used to give, would find the second select and come out exact.
+ */
+static const uint8_t ivrs_unknown_variable[] = {
+	0x02, 0x18, 0x00, 0x00,				/* select 00:03.0 */
+	0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+	0x02, 0x19, 0x00, 0x00,				/* select 00:03.1 */
+};
+
+static const struct ivrs_want ivrs_unknown_variable_want[] = {
+	{ IOMMU_SCOPE_ENDPOINT, 0x0018, 0x0018, 0 },
+};
+
+/*
+ * Special entries of five varieties (Table 109): 01h an I/O APIC, 02h an HPET,
+ * and 00h, 03h and FFh reserved, which name nothing this reader can file.
+ */
+static const uint8_t ivrs_special_varieties[] = {
+	0x48, 0x00, 0x00, 0x00, 0x05, 0xA0, 0x00, 0x01,
+	0x48, 0x00, 0x00, 0x00, 0x00, 0xA0, 0x00, 0x02,
+	0x48, 0x00, 0x00, 0x00, 0x07, 0xA3, 0x00, 0x00,
+	0x48, 0x00, 0x00, 0x00, 0x08, 0xA4, 0x00, 0x03,
+	0x48, 0x00, 0x00, 0x00, 0x09, 0xA5, 0x00, 0xFF,
+};
+
+static const struct ivrs_want ivrs_special_varieties_want[] = {
+	{ IOMMU_SCOPE_IOAPIC, 0x00A0, 0x00A0, 0x05 },
+	{ IOMMU_SCOPE_HPET,   0x00A0, 0x00A0, 0 },
+};
+
+/*
+ * An F0h entry whose UID runs four bytes past its block, and one whose fixed
+ * part does: neither is stepped past the end, neither is recorded, and the
+ * walk is inexact.  The select before each still names its device.
+ */
+static const uint8_t ivrs_uid_past_end[] = {
+	0x02, 0x20, 0x00, 0x00,				/* select 00:04.0 */
+	IVRS_FUR('9'),
+};
+
+static const uint8_t ivrs_fixed_part_past_end[] = {
+	0x02, 0x20, 0x00, 0x00,				/* select 00:04.0 */
+	0xF0, 0xA0, 0x00, 0x00, IVRS_HID_UART, 0, 0, 0, 0,
+};
+
+static const struct ivrs_want ivrs_past_end_want[] = {
+	{ IOMMU_SCOPE_ENDPOINT, 0x0020, 0x0020, 0 },
+};
+
+#define	IVRS_CASE(what, bytes, cut, exact, want)			\
+	{ what, bytes, sizeof(bytes) - (cut), exact, want,		\
+	  sizeof(want) / sizeof(want[0]) }
+
+static const struct ivrs_case ivrs_cases[] = {
+	IVRS_CASE("pavillion's four ACPI-named UARTs", ivrs_pavillion, 0, 1,
+		  ivrs_pavillion_want),
+	IVRS_CASE("three UIDs of three lengths", ivrs_uid_lengths, 0, 1,
+		  ivrs_uid_lengths_want),
+	IVRS_CASE("a variable-length type nobody defined",
+		  ivrs_unknown_variable, 0, 0, ivrs_unknown_variable_want),
+	IVRS_CASE("special entries of reserved varieties",
+		  ivrs_special_varieties, 0, 1, ivrs_special_varieties_want),
+	IVRS_CASE("a UID past its block's end", ivrs_uid_past_end, 4, 0,
+		  ivrs_past_end_want),
+	IVRS_CASE("an ACPI HID entry's fixed part past its block's end",
+		  ivrs_fixed_part_past_end, 0, 0, ivrs_past_end_want),
+};
+
+#define	IVRS_SEEN_MAX	16
+
+struct ivrs_seen {
+	struct iommu_scope	scope[IVRS_SEEN_MAX];
+	unsigned		n;
+	int			overflow;
+};
+
+static void ivrs_collect(const struct iommu_scope *s, void *arg)
+{
+	struct ivrs_seen *seen = arg;
+
+	if (seen->n < IVRS_SEEN_MAX)
+		seen->scope[seen->n++] = *s;
+	else
+		seen->overflow = 1;
+}
+
+static int ivrs_scope_is(const struct iommu_scope *s, const struct ivrs_want *w)
+{
+	return s->kind == w->kind && s->segment == 0 && s->depth == 1
+	    && s->enumeration_id == w->enumeration_id
+	    && s->bus == (uint8_t)(w->first >> 8)
+	    && s->dev == (uint8_t)((w->first >> 3) & 0x1F)
+	    && s->func == (uint8_t)(w->first & 0x7)
+	    && s->last_bus == (uint8_t)(w->last >> 8)
+	    && s->last_dev == (uint8_t)((w->last >> 3) & 0x1F)
+	    && s->last_func == (uint8_t)(w->last & 0x7);
+}
+
+int iommu_ivrs_check(unsigned *ran, unsigned *wrong, const char **which)
+{
+	unsigned n = 0, bad = 0;
+
+	if (which)
+		*which = 0;
+
+	for (unsigned i = 0; i < sizeof(ivrs_cases) / sizeof(ivrs_cases[0]);
+	     i++) {
+		const struct ivrs_case *c = &ivrs_cases[i];
+		struct ivrs_seen seen;
+		int exact, same;
+
+		seen.n = 0;
+		seen.overflow = 0;
+		exact = iommu_amd_walk_entries(c->entries,
+					       c->entries + c->length, 0,
+					       ivrs_collect, &seen);
+
+		same = !seen.overflow && seen.n == c->nwant
+		    && exact == c->exact;
+		for (unsigned k = 0; same && k < seen.n; k++)
+			same = ivrs_scope_is(&seen.scope[k], &c->want[k]);
+
+		n++;
+		if (!same) {
+			bad++;
+			if (which && *which == 0)
+				*which = c->what;
+		}
+	}
+
+	if (ran)
+		*ran = n;
+	if (wrong)
+		*wrong = bad;
+
+	return bad == 0;
+}
+
+/*
+ * #681: whether an AMD engine's registers answered, asked of words whose
+ * answers are known: QEMU's engine as this kernel reads it (Control at its
+ * reset, Coherent set; EFR 0x29d3) and pavillion's EFR, which answered; a
+ * Control or an EFR of all ones, which is what an engine reads like when its
+ * capability's Enable bit is clear and nothing decodes its registers.
+ */
+int iommu_amd_answer_check(unsigned *ran, unsigned *wrong)
+{
+	static const struct { uint64_t control, features; int answer; } c[] = {
+		{ 1ULL << 10, 0x29d3ULL, 1 },
+		{ 0x0000220000000400ULL, 0x206d73ef22254adeULL, 1 },
+		{ ~0ULL, 0x29d3ULL, 0 },
+		{ 1ULL << 10, ~0ULL, 0 },
+		{ ~0ULL, ~0ULL, 0 },
+	};
+
+	*ran = 0;
+	*wrong = 0;
+	for (unsigned i = 0; i < sizeof(c) / sizeof(c[0]); i++) {
+		(*ran)++;
+		if (iommu_amd_registers_answer(c[i].control, c[i].features)
+		    != c[i].answer)
+			(*wrong)++;
+	}
+	return *wrong == 0;
+}
+
+/*
  * The entries stage 2 will write, against the bit patterns the specifications
  * define.  Same discipline as the decode check and for a sharper reason: an
  * entry is written once and read only by hardware, so a wrong bit does not
@@ -2167,15 +2428,53 @@ static const struct fault_case fault_cases[] = {
 	  1, 0x1000ULL, 0x0102, IOMMU_FAULT_NO_DOMAIN,
 	  0x2, IOMMU_FAULT_PAGE, 0, IOMMU_FAULT_NO_INDEX },
 
-	/* An unusable device table entry is not a page fault. */
+	/*
+	 * An unusable device table entry is not a page fault -- and its
+	 * record is not laid out as one (#681).  Figure 55 puts a PASID in
+	 * +04[15:0], here 7, which a decode reading IO_PAGE_FAULT's fields
+	 * would call domain 7; and its RW counts with TR and I clear and no
+	 * PR, which has no bit here, so a write it is.
+	 */
 	{ "amd, illegal dte", 1,
-	  (1ULL << 60) | 0x0102ULL, 0x4000ULL,
-	  1, 0x4000ULL, 0x0102, 0, 0x1, IOMMU_FAULT_ENTRY, 0, IOMMU_FAULT_NO_INDEX },
+	  (1ULL << 60) | (1ULL << 53) | (7ULL << 32) | 0x0102ULL, 0x4000ULL,
+	  1, 0x4000ULL, 0x0102, IOMMU_FAULT_NO_DOMAIN,
+	  0x1, IOMMU_FAULT_ENTRY, 1, IOMMU_FAULT_NO_INDEX },
 
-	/* Nor is the engine failing to read the table at all. */
+	/*
+	 * Nor is the engine failing to read the table at all.  Figure 57:
+	 * +04[18:0] reserved, bit 20 S, and RW counting with TR and I clear.
+	 * Here RW is set and S clear: a write, which a decode taking bit 20
+	 * for PR would call no direction -- and no domain at all.
+	 */
 	{ "amd, device table hardware error", 1,
-	  (3ULL << 60) | 0x0102ULL, 0x5000ULL,
-	  1, 0x5000ULL, 0x0102, 0, 0x3, IOMMU_FAULT_HARDWARE, 0, IOMMU_FAULT_NO_INDEX },
+	  (3ULL << 60) | (1ULL << 53) | 0x0102ULL, 0x5000ULL,
+	  1, 0x5000ULL, 0x0102, IOMMU_FAULT_NO_DOMAIN,
+	  0x3, IOMMU_FAULT_HARDWARE, 1, IOMMU_FAULT_NO_INDEX },
+
+	/*
+	 * A page table the engine could not read: Figure 58 has D/P, here
+	 * domain 9, and RW with TR and I clear and no PR (#681).
+	 */
+	{ "amd, page table hardware error", 1,
+	  (4ULL << 60) | (1ULL << 53) | (9ULL << 32) | 0x0102ULL, 0x9000ULL,
+	  1, 0x9000ULL, 0x0102, 9,
+	  0x4, IOMMU_FAULT_HARDWARE, 1, IOMMU_FAULT_NO_INDEX },
+
+	/*
+	 * 🔴 THE TWO COMMAND ERRORS NAME NO DEVICE (#681).  Figures 59 and
+	 * 60: +00 is reserved, and the address is the command's, or where the
+	 * engine was reading commands.  A decode that read them as page
+	 * faults charged 00:00.0 with a refused transfer at the address of a
+	 * command of this kernel's own.
+	 */
+	{ "amd, illegal command", 1,
+	  5ULL << 60, 0x7000ULL,
+	  1, 0x7000ULL, 0, IOMMU_FAULT_NO_DOMAIN,
+	  0x5, IOMMU_FAULT_COMMAND, 0, IOMMU_FAULT_NO_INDEX },
+	{ "amd, command hardware error", 1,
+	  (6ULL << 60) | (1ULL << 57), 0x8000ULL,
+	  1, 0x8000ULL, 0, IOMMU_FAULT_NO_DOMAIN,
+	  0x6, IOMMU_FAULT_COMMAND, 0, IOMMU_FAULT_NO_INDEX },
 
 	/*
 	 * 🔴 AN ALL-ZERO ENTRY IS NOT AN EVENT.  This is what an unwritten
@@ -2186,13 +2485,20 @@ static const struct fault_case fault_cases[] = {
 	{ "amd, empty ring slot", 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, IOMMU_FAULT_NO_INDEX },
 
 	/*
-	 * A code Table 42 reserves.  Reported with its raw number and no
+	 * A code no figure assigns.  Reported with its raw number and no
 	 * reading -- inventing a kind for an event this kernel does not
-	 * understand would be worse than saying so.
+	 * understand would be worse than saying so -- and with no domain, its
+	 * fields being nobody's to read.
+	 *
+	 * ⚠️ 1111b, and not the 1010b this case used (#681): Figure 66 gives
+	 * 1010b to EVENT_COUNTER_ZERO, Table 42's row listing it as 1001b
+	 * beside INVALID_PPR_REQUEST is the typo, and 1011b to 1110b are the
+	 * guest, vIOMMU and RMP events of Figures 67 to 70.
 	 */
 	{ "amd, reserved event code (synthetic)", 1,
-	  (0xAULL << 60) | 0x0102ULL, 0x6000ULL,
-	  1, 0x6000ULL, 0x0102, 0, 0xA, IOMMU_FAULT_UNKNOWN, 0, IOMMU_FAULT_NO_INDEX },
+	  (0xFULL << 60) | 0x0102ULL, 0x6000ULL,
+	  1, 0x6000ULL, 0x0102, IOMMU_FAULT_NO_DOMAIN,
+	  0xF, IOMMU_FAULT_UNKNOWN, 0, IOMMU_FAULT_NO_INDEX },
 
 	/*
 	 * ── Interrupts refused (#598), from Rev 5.20 Table 15 and §11.4.7.6,
@@ -3214,15 +3520,20 @@ int iommu_revoke(uint16_t bdf, uint64_t pa, uint64_t size)
 	return ok;
 }
 
-int iommu_fault_decode_check(unsigned *ran, unsigned *wrong)
+int iommu_fault_decode_check(unsigned *ran, unsigned *wrong,
+			     const char **which)
 {
 	unsigned n = 0, bad = 0;
+
+	if (which)
+		*which = 0;
 
 	for (unsigned i = 0;
 	     i < sizeof(fault_cases) / sizeof(fault_cases[0]); i++) {
 		const struct fault_case *c = &fault_cases[i];
 		struct iommu_fault f;
 		int got;
+		unsigned before = bad;
 
 		/*
 		 * ⚠️ Filled with something that is not the answer first, so
@@ -3243,20 +3554,18 @@ int iommu_fault_decode_check(unsigned *ran, unsigned *wrong)
 
 		n++;
 
-		if (got != c->decodes) {
+		if (got != c->decodes)
 			bad++;
-			continue;
-		}
-
-		if (!got)
-			continue;
-
-		if (f.address != c->address || f.source != c->source
-		    || f.domain != c->domain || f.reason != c->reason
-		    || f.kind != c->kind || f.write != c->write
-		    || f.index != c->index
-		    || f.vendor != (c->amd ? IOMMU_AMD : IOMMU_INTEL))
+		else if (got
+			 && (f.address != c->address || f.source != c->source
+			     || f.domain != c->domain || f.reason != c->reason
+			     || f.kind != c->kind || f.write != c->write
+			     || f.index != c->index
+			     || f.vendor != (c->amd ? IOMMU_AMD : IOMMU_INTEL)))
 			bad++;
+
+		if (bad != before && which && *which == 0)
+			*which = c->what;
 	}
 
 	if (ran)

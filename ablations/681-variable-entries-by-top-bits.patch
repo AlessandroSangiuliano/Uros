@@ -1,0 +1,24 @@
+Kind: ablation
+Issue: #681
+Takes out: an IVHD entry stepped by its own length -- every type is stepped by the top two bits of its type byte again, so a variable-length entry of type F0h is stepped as 32 bytes and an undefined variable-length type as 16 or 32, where Table 103 says the bits give no length above 7Fh
+Run: --entry 0 300
+Expect: [0-9]+ literal IVHD blocks walked, [0-9]+ wrong — WRONG, the walk misread pavillion's four ACPI-named UARTs \(#681\)
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu_amd.c b/uros/src/mach_kernel/x86_64/cpu/iommu_amd.c
+index 379b3a5d9..5ac50a7e3 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/iommu_amd.c
++++ b/uros/src/mach_kernel/x86_64/cpu/iommu_amd.c
+@@ -158,11 +158,8 @@ _Static_assert(sizeof(struct ivmd_header) == 32, "an IVMD is thirty-two bytes");
+  */
+ static unsigned ivhd_entry_length(const uint8_t *p, const uint8_t *end)
+ {
+-	if (p[0] <= IVHD_ENTRY_FIXED_MAX)
+-		return 4u << (p[0] >> 6);
+-	if (p[0] != IVHD_DEV_ACPI_HID || p + IVHD_ACPI_HID_BASE > end)
+-		return 0;
+-	return IVHD_ACPI_HID_BASE + p[IVHD_ACPI_HID_UID_LEN];
++	(void)end;
++	return 4u << (p[0] >> 6);
+ }
+ 
+ #define	IVHD_DEV_PAD		0x00

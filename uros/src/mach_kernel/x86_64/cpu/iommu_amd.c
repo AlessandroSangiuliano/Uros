@@ -16,9 +16,12 @@
  *   - AMD names devices in RANGES.  A scope carries a last bus/device/function
  *     for this reason and Intel simply sets it equal to the first.
  *
- *   - A device entry's LENGTH is encoded in the top two bits of its type byte,
- *     so entries this reader does not understand are still stepped over
- *     exactly.  Intel puts the length in a field of its own.
+ *   - A device entry's LENGTH is encoded in the top two bits of its type byte
+ *     for the fixed lengths, four bytes and eight, so a fixed entry this
+ *     reader does not understand is still stepped over exactly.  Types 80h
+ *     and up are of variable length, and each says its own where its table
+ *     puts it: one this reader does not know stops the walk (#681).  Intel
+ *     puts every length in a field of its own.
  *
  *   - There is no version register at a known offset.  What there is instead
  *     is better, and is used below.
@@ -121,12 +124,46 @@ struct ivmd_header {
 _Static_assert(sizeof(struct ivmd_header) == 32, "an IVMD is thirty-two bytes");
 
 /*
- * Device entries.  The top two bits of the type byte give the length: 4, 8,
- * 16 or 32 bytes -- so an entry this reader has never heard of is still
- * stepped over by exactly the right amount, which is the property that lets
- * the cursor check mean anything.
+ * Device entries, Rev 3.11 §5.2.2.1, Table 103.  The top two bits of the type
+ * byte give the length of types 00h-7Fh: 00b four bytes, 01b eight.  Types
+ * 80h-FFh are "1xb, variable length", and the bits say nothing more of them --
+ * each defined one carries its own length where its table puts it.  The only
+ * one defined is F0h, a device named in ACPI by its HID (Table 110): twenty-two
+ * bytes, then a UID whose length is at offset 21, and "if the UID field is not
+ * present, the length of the ACPI HID device entry is 22 bytes".
+ *
+ * 🔴 THIS READ THE TOP BITS OF EVERY TYPE, and stepped a variable-length entry
+ * as 16 or 32 bytes (#681).  pavillion's IVRS ends its type-40h block with
+ * four F0h entries of 31 bytes, its UARTs, \_SB.FUR0 to FUR3: walked 32 bytes
+ * at a time, the second entry's DeviceID was read as a type, a UID's "B" as an
+ * alias select, and the ".F" after it as DeviceID 0x462E, which the boot
+ * listed as 70:5.6 among the devices its engine covers -- and the walk still
+ * came out at the block's end, 124 bytes either way, so "the walk consumed the
+ * table exactly" said so by coincidence.
+ *
+ * ⚠️ So a variable-length type the specification does not define is not
+ * stepped over at all: nothing in it says where it ends, and a guess would be
+ * the defect above again.  It stops the walk, and the walk is inexact.
  */
-#define	IVHD_ENTRY_LENGTH(t)	(4u << ((t) >> 6))
+#define	IVHD_ENTRY_FIXED_MAX	0x7F
+#define	IVHD_DEV_ACPI_HID	0xF0
+#define	IVHD_ACPI_HID_BASE	22	/* the entry without its UID      */
+#define	IVHD_ACPI_HID_UID_LEN	21	/* where the UID's length is      */
+
+/*
+ * The length of the entry at `p', or zero where it cannot be stepped: a
+ * variable-length type nobody defined, or an F0h whose fixed part runs past
+ * `end' -- its length is one of the bytes that would be read past it.  The
+ * caller has made sure of `p[0]'.
+ */
+static unsigned ivhd_entry_length(const uint8_t *p, const uint8_t *end)
+{
+	if (p[0] <= IVHD_ENTRY_FIXED_MAX)
+		return 4u << (p[0] >> 6);
+	if (p[0] != IVHD_DEV_ACPI_HID || p + IVHD_ACPI_HID_BASE > end)
+		return 0;
+	return IVHD_ACPI_HID_BASE + p[IVHD_ACPI_HID_UID_LEN];
+}
 
 #define	IVHD_DEV_PAD		0x00
 #define	IVHD_DEV_ALL		0x01
@@ -165,6 +202,20 @@ _Static_assert(sizeof(struct ivmd_header) == 32, "an IVMD is thirty-two bytes");
 #define	PCI_CAP_ID_AMD_IOMMU	0x0F
 #define	AMD_CAP_BASE_LOW	0x04	/* bit 0 enables; base is bits 31:14 */
 #define	AMD_CAP_BASE_HIGH	0x08
+#define	AMD_CAP_ENABLE		0x1u	/* RW1S, reset 0b, Capability Offset 04h */
+
+/* #681: each engine's capability Enable bit, as found, for the boot to say. */
+static uint8_t	amd_cap_enabled[IOMMU_MAX_UNITS];
+
+int iommu_amd_cap_enabled(unsigned unit)
+{
+	return unit < IOMMU_MAX_UNITS && amd_cap_enabled[unit];
+}
+
+int iommu_amd_registers_answer(uint64_t control, uint64_t features)
+{
+	return control != ~0ULL && features != ~0ULL;
+}
 
 /*
  * ── The engine's own registers ────────────────────────────────────────
@@ -816,6 +867,13 @@ uint64_t iommu_amd_pde(uint64_t next_table_pa, unsigned next_level)
  * did not decrease would send the walk back into a table it had already read,
  * with different address bits, onto a real entry -- and the answer would be a
  * physical address, wrong, and indistinguishable from a right one.
+ *
+ * ⚠️ OF THAT SENTENCE, ONLY THE NEXT LEVEL HALF IS APPLIED (#681: this quoted
+ * the whole of it as though it were).  No reserved bit is asked about --
+ * 58:52 of a translation, 58:57 being reserved where the engine has no tiered
+ * memory migration, and 60:52 of a directory (Tables 17 and 18) -- so an entry
+ * with one set is read here as a mapping where the engine would fault.  The
+ * encoders above set none of them, which is what this decode is asked about.
  */
 int iommu_amd_pt_decode(uint64_t entry, unsigned level,
 			struct iommu_pt_step *step)
@@ -1165,11 +1223,15 @@ int iommu_amd_attach(uint16_t bdf, const struct iommu_domain *d)
 		regs = (volatile uint8_t *)(uintptr_t)u->register_va;
 
 		/*
-		 * The device table entry first, then the translations that
-		 * were produced through the old one -- and §2.4.2 says the
-		 * second is required and not optional: "When removing a device
-		 * from a domain, software must issue INVALIDATE_IOMMU_PAGES
-		 * for the associated DomainID."
+		 * The device table entry first, then the NEW domain's pages:
+		 * an id handed out before may still have translations cached
+		 * under it, and the device reads through that id from now on.
+		 *
+		 * ⚠️ Not the old domain's (#681: this said it was).  §2.4.2
+		 * asks for those when a device leaves a domain -- "When
+		 * removing a device from a domain, software must issue
+		 * INVALIDATE_IOMMU_PAGES for the associated DomainID" -- and
+		 * neither this nor the detach below sends them: #611.
 		 */
 		const uint64_t cmds[2][2] = {
 			{ AMD_CMD_INVALIDATE_DEVTAB | bdf, 0 },
@@ -1327,7 +1389,31 @@ int iommu_amd_flush(const struct iommu_domain *d)
 #define	AMD_EVT_IO_PAGE_FAULT		0x2
 #define	AMD_EVT_DEV_TAB_HW_ERROR	0x3
 #define	AMD_EVT_PAGE_TAB_HW_ERROR	0x4
+#define	AMD_EVT_ILLEGAL_COMMAND		0x5
+#define	AMD_EVT_COMMAND_HW_ERROR	0x6
 #define	AMD_EVT_INVALID_DEVICE_REQUEST	0x8
+
+/*
+ * 🔴 EACH CODE HAS ITS OWN FIGURE, and the fields above are IO_PAGE_FAULT's
+ * (Figure 56) -- which this read for every code (#681).  The others put
+ * other things in the same bits:
+ *
+ *	code			+04[15:0]	+04 bit 20	direction
+ *	0001b ILLEGAL_DTE	PASID		reserved	RW if TR=0, I=0
+ *	0010b IO_PAGE_FAULT	D/P		PR		RW if PR=1, TR=0, I=0
+ *	0011b DEV_TAB_HW	reserved	S		RW if TR=0, I=0
+ *	0100b PAGE_TAB_HW	D/P		reserved	RW if TR=0, I=0
+ *	0101b ILLEGAL_COMMAND	reserved	reserved	none
+ *	0110b COMMAND_HW	reserved	reserved	none
+ *
+ * (Figures 55 to 60, Tables 56 to 62.)  So a domain is read only where a D/P
+ * field is, and only with GN clear; and the two command errors name no device
+ * at all -- +00 is reserved in both, and their address is the command's, or
+ * the command buffer's -- which this charged to 00:00.0.
+ *
+ * ⚠️ EVENT_COUNTER_ZERO (1010b, Figure 66) names no device either, and is
+ * not read here: no code of this kernel arms a counter, so it cannot arrive.
+ */
 
 /*
  * Table 3: the HyperTransport window whose requests are "Interrupt/EOI",
@@ -1397,6 +1483,15 @@ int iommu_amd_fault_decode(uint64_t lo, uint64_t hi, struct iommu_fault *out)
 		break;
 
 	/*
+	 * The engine stopped at a command of ours (§2.5.6, §2.5.7: "the IOMMU
+	 * must stop fetching new commands"), and the record names no device.
+	 */
+	case AMD_EVT_ILLEGAL_COMMAND:
+	case AMD_EVT_COMMAND_HW_ERROR:
+		kind = IOMMU_FAULT_COMMAND;
+		break;
+
+	/*
 	 * 🔴 0000b is RESERVED, which is what an unwritten ring slot reads as.
 	 * The ring is memory this kernel allocated and never clears, so "the
 	 * engine has not written here yet" and "the engine wrote a zero event"
@@ -1414,14 +1509,38 @@ int iommu_amd_fault_decode(uint64_t lo, uint64_t hi, struct iommu_fault *out)
 	}
 
 	out->address = hi;
-	out->source = AMD_EVT_DEVICE(lo);
-	out->domain = (lo & AMD_EVT_GN) ? IOMMU_FAULT_NO_DOMAIN
-				        : AMD_EVT_DOMAIN(lo);
+	out->source = kind == IOMMU_FAULT_COMMAND ? 0 : AMD_EVT_DEVICE(lo);
+	out->domain = IOMMU_FAULT_NO_DOMAIN;
+	out->write = 0;
 	out->reason = (uint8_t)code;
 	out->kind = kind;
-	out->write = (lo & AMD_EVT_PR) && !(lo & AMD_EVT_TR)
-		     && !(lo & AMD_EVT_I) && (lo & AMD_EVT_RW);
 	out->vendor = IOMMU_AMD;
+
+	/* Each code's own fields, as the table above the defines says. */
+	switch (code) {
+	case AMD_EVT_IO_PAGE_FAULT:
+		if (!(lo & AMD_EVT_GN))
+			out->domain = AMD_EVT_DOMAIN(lo);
+		out->write = (lo & AMD_EVT_PR) && !(lo & AMD_EVT_TR)
+			     && !(lo & AMD_EVT_I) && (lo & AMD_EVT_RW);
+		break;
+
+	case AMD_EVT_PAGE_TAB_HW_ERROR:
+		if (!(lo & AMD_EVT_GN))
+			out->domain = AMD_EVT_DOMAIN(lo);
+		out->write = !(lo & AMD_EVT_TR) && !(lo & AMD_EVT_I)
+			     && (lo & AMD_EVT_RW);
+		break;
+
+	case AMD_EVT_ILLEGAL_DTE:
+	case AMD_EVT_DEV_TAB_HW_ERROR:
+		out->write = !(lo & AMD_EVT_TR) && !(lo & AMD_EVT_I)
+			     && (lo & AMD_EVT_RW);
+		break;
+
+	default:
+		break;
+	}
 
 	/*
 	 * Never an entry: the event names the device and the address it wrote,
@@ -1596,7 +1715,7 @@ unsigned iommu_amd_evtlog_drain(const struct iommu_amd_evtlog *v,
 
 /* A scope whose range is a single device: AMD's ordinary case. */
 static void one_device(uint16_t segment, uint16_t bdf, uint8_t kind,
-		       uint8_t enumeration_id)
+		       uint8_t enumeration_id, iommu_amd_scope_fn emit, void *arg)
 {
 	struct iommu_scope s;
 
@@ -1611,10 +1730,11 @@ static void one_device(uint16_t segment, uint16_t bdf, uint8_t kind,
 	s.last_func = s.func;
 	s.depth = 1;
 
-	iommu_record_scope(&s);
+	emit(&s, arg);
 }
 
-static void device_range(uint16_t segment, uint16_t first, uint16_t last)
+static void device_range(uint16_t segment, uint16_t first, uint16_t last,
+			 iommu_amd_scope_fn emit, void *arg)
 {
 	struct iommu_scope s;
 
@@ -1629,7 +1749,14 @@ static void device_range(uint16_t segment, uint16_t first, uint16_t last)
 	s.last_func = (uint8_t)(last & 0x7);
 	s.depth = 1;
 
-	iommu_record_scope(&s);
+	emit(&s, arg);
+}
+
+/* Into the description: what the reading below hands its scopes to. */
+static void record_scope(const struct iommu_scope *s, void *arg)
+{
+	(void)arg;
+	iommu_record_scope(s);
 }
 
 /*
@@ -1644,9 +1771,9 @@ static void device_range(uint16_t segment, uint16_t first, uint16_t last)
 static int entries_say_all(const uint8_t *p, const uint8_t *end)
 {
 	while (p + 4 <= end) {
-		unsigned len = IVHD_ENTRY_LENGTH(p[0]);
+		unsigned len = ivhd_entry_length(p, end);
 
-		if (p + len > end)
+		if (len == 0 || p + len > end)
 			return 0;
 		if (p[0] == IVHD_DEV_ALL)
 			return 1;
@@ -1656,21 +1783,18 @@ static int entries_say_all(const uint8_t *p, const uint8_t *end)
 	return 0;
 }
 
-/*
- * Record what one block's device entries name.  Answers whether the entries
- * ended exactly on the block's end.
- */
-static int read_entries(const uint8_t *p, const uint8_t *end, uint16_t segment)
+int iommu_amd_walk_entries(const uint8_t *p, const uint8_t *end,
+			   uint16_t segment, iommu_amd_scope_fn emit, void *arg)
 {
 	uint16_t range_first = 0;
 	int in_range = 0;
 
 	while (p + 4 <= end) {
 		uint8_t type = p[0];
-		unsigned len = IVHD_ENTRY_LENGTH(type);
+		unsigned len = ivhd_entry_length(p, end);
 		uint16_t bdf;
 
-		if (p + len > end)
+		if (len == 0 || p + len > end)
 			return 0;
 
 		bdf = (uint16_t)(p[1] | ((uint16_t)p[2] << 8));
@@ -1678,7 +1802,8 @@ static int read_entries(const uint8_t *p, const uint8_t *end, uint16_t segment)
 		if (type == IVHD_DEV_SELECT
 		    || type == IVHD_DEV_ALIAS_SELECT
 		    || type == IVHD_DEV_EXT_SELECT) {
-			one_device(segment, bdf, IOMMU_SCOPE_ENDPOINT, 0);
+			one_device(segment, bdf, IOMMU_SCOPE_ENDPOINT, 0,
+				   emit, arg);
 		} else if (type == IVHD_DEV_RANGE_START
 			   || type == IVHD_DEV_ALIAS_RANGE
 			   || type == IVHD_DEV_EXT_RANGE) {
@@ -1692,7 +1817,8 @@ static int read_entries(const uint8_t *p, const uint8_t *end, uint16_t segment)
 			 * bridge that the table never made.
 			 */
 			if (in_range)
-				device_range(segment, range_first, bdf);
+				device_range(segment, range_first, bdf,
+					     emit, arg);
 			in_range = 0;
 		} else if (type == IVHD_DEV_SPECIAL) {
 			/*
@@ -1700,25 +1826,56 @@ static int read_entries(const uint8_t *p, const uint8_t *end, uint16_t segment)
 			 * entry's first field and is zero; the device it
 			 * SOURCES interrupts as is at offset 5, and that is
 			 * the one an engine has to know about.
+			 *
+			 * ⚠️ Table 109: variety 01h is an I/O APIC and 02h an
+			 * HPET, and 00h and 03h-FFh are reserved.  This filed
+			 * every variety but the HPET's as an I/O APIC (#681),
+			 * which would have handed the interrupt remapping a
+			 * source for an I/O APIC id no I/O APIC has.  A
+			 * reserved variety names a peripheral nobody can say
+			 * what it is, and is stepped over unrecorded.
 			 */
 			uint16_t source = (uint16_t)(p[5] | ((uint16_t)p[6] << 8));
 
-			one_device(segment, source,
-				   p[7] == IVHD_SPECIAL_HPET
-				   ? IOMMU_SCOPE_HPET : IOMMU_SCOPE_IOAPIC,
-				   p[4]);
+			if (p[7] == IVHD_SPECIAL_IOAPIC)
+				one_device(segment, source, IOMMU_SCOPE_IOAPIC,
+					   p[4], emit, arg);
+			else if (p[7] == IVHD_SPECIAL_HPET)
+				one_device(segment, source, IOMMU_SCOPE_HPET,
+					   p[4], emit, arg);
+		} else if (type == IVHD_DEV_ACPI_HID) {
+			/*
+			 * A device named in ACPI by its HID and UID, which
+			 * sends with the DeviceID at offset 1 (Table 110):
+			 * pavillion's four UARTs send as 00:14.5.  Recorded as
+			 * named in AML, as VT-d's namespace devices are, and by
+			 * that DeviceID -- the engine sees nothing else of it.
+			 * This never recorded it at all before #681.
+			 */
+			one_device(segment, bdf, IOMMU_SCOPE_NAMESPACE, 0,
+				   emit, arg);
 		}
 
 		/*
-		 * Everything else -- padding, "all devices", the ACPI-named
-		 * variants -- is stepped over by its declared length.  "All"
-		 * was settled by entries_say_all() before the unit existed.
+		 * Everything else -- padding, "all devices", the reserved
+		 * types of a fixed length -- is stepped over by its length.
+		 * "All" was settled by entries_say_all() before the unit
+		 * existed.
 		 */
 
 		p += len;
 	}
 
 	return p == end;
+}
+
+/*
+ * Record what one block's device entries name.  Answers whether the entries
+ * ended exactly on the block's end.
+ */
+static int read_entries(const uint8_t *p, const uint8_t *end, uint16_t segment)
+{
+	return iommu_amd_walk_entries(p, end, segment, record_scope, 0);
 }
 
 /*
@@ -1772,8 +1929,8 @@ static void confirm_engine(unsigned index, const struct ivhd_header *h)
 	 * ⚠️ So the architectural maximum is mapped rather than the conditional
 	 * size.  It costs 128 pages of kernel address space per engine and
 	 * removes a bootstrap problem entirely -- and reading device space the
-	 * engine does not decode returns all-ones, which is a wrong answer
-	 * only to a question nothing here asks.
+	 * engine does not decode returns all-ones, which is what is asked
+	 * below, of the two registers it reads first (#681).
 	 */
 	regs = (volatile uint8_t *)(uintptr_t)pmap_map_device(h->base, 0x80000);
 	if (regs == 0)
@@ -1781,6 +1938,25 @@ static void confirm_engine(unsigned index, const struct ivhd_header *h)
 
 	control = *(volatile uint64_t *)(regs + AMD_REG_CONTROL);
 	features = *(volatile uint64_t *)(regs + AMD_REG_EXT_FEATURE);
+
+	/*
+	 * #681: and only registers that answered.  The capability's Enable bit,
+	 * bit 0 of its base, says whether the engine decodes them at all ("1 =
+	 * IOMMU accepts memory accesses to the address specified in the Base
+	 * Address Register", Rev 3.11 Capability Offset 04h), and the
+	 * comparison above masked it off: an engine whose firmware left it
+	 * clear was recorded as answering, every read-back after enable seeing
+	 * its bits set in registers that read all ones.  What this asks is the
+	 * registers' own answer -- all ones is what space nobody decodes reads
+	 * -- and not the bit, because QEMU's engine leaves it clear and decodes
+	 * them anyway (its capability is "all r/o", hw/i386/amd_iommu.c): asked
+	 * of the bit, every QEMU boot would have no engine.  The bit is kept,
+	 * and the boot says it beside the engine.
+	 */
+	if (!iommu_amd_registers_answer(control, features))
+		return;
+	if (index < IOMMU_MAX_UNITS)
+		amd_cap_enabled[index] = (low & AMD_CAP_ENABLE) != 0;
 
 	iommu_amd_decode(features, control, &bits, &levels, &ir, &coherent);
 	iommu_amd_interrupt_decode(features, &interrupt);
@@ -1909,9 +2085,11 @@ int iommu_amd_read(void)
 			    && b->type != IVRS_IVMD_ALL) {
 				if (b->type == IVRS_IVMD_ONE)
 					one_device(0, m->device_id,
-						   IOMMU_SCOPE_ENDPOINT, 0);
+						   IOMMU_SCOPE_ENDPOINT, 0,
+						   record_scope, 0);
 				else
-					device_range(0, m->device_id, m->aux);
+					device_range(0, m->device_id, m->aux,
+						     record_scope, 0);
 			}
 		}
 

@@ -1,0 +1,22 @@
+Kind: ablation
+Issue: #681
+Takes out: asking an AMD engine's registers whether they answered -- an engine whose Control or EFR reads all ones, which is what space nobody decodes reads, is recorded again, as before 8bbefcca, and the answer check judges its three pairs of all ones as answering
+Run: --entry 0 300
+Expect: [0-9]+ amd register answers judged, [0-9]+ wrong — WRONG, an engine would be believed or doubted against what its registers say \(#681\)
+Note: no board this runs on has an engine whose registers read all ones -- QEMU's answer although its capability's Enable bit is clear -- so what catches this is the pure check, which judges the same function confirm_engine() asks
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu_amd.c b/uros/src/mach_kernel/x86_64/cpu/iommu_amd.c
+index e786af0a9..f1e035e56 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/iommu_amd.c
++++ b/uros/src/mach_kernel/x86_64/cpu/iommu_amd.c
+@@ -214,7 +214,9 @@ int iommu_amd_cap_enabled(unsigned unit)
+ 
+ int iommu_amd_registers_answer(uint64_t control, uint64_t features)
+ {
+-	return control != ~0ULL && features != ~0ULL;
++	(void)control;
++	(void)features;
++	return 1;
+ }
+ 
+ /*

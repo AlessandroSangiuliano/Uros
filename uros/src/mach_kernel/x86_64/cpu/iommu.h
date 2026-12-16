@@ -362,6 +362,15 @@ int iommu_truncated(void);
  * to disbelieve the ones after the first structure this reader did not
  * understand, which is a set nobody can name.  Treat it as fatal to the
  * description rather than to the machine.
+ *
+ * 🔴 AND A TRUE ONE IS EVIDENCE, NOT PROOF.  pavillion's IVRS ends a block
+ * with four entries of 31 bytes, which the AMD reader stepped 32, 16, 4 and 8
+ * at a time through the bytes of their UIDs -- and came out on the block's end
+ * all the same, 124 bytes either way, having named a device no table named
+ * (#681).  The two statements can agree by coincidence when the misread
+ * structures are the last ones, so how each one is stepped is checked on its
+ * own, by iommu_ivrs_check(), and a structure this reader cannot step stops the
+ * walk instead of being guessed past.
  */
 int iommu_walk_exact(void);
 
@@ -381,6 +390,24 @@ int iommu_walk_exact(void);
  * against a case no hardware we can run would ever have produced.
  */
 int iommu_decode_check(unsigned *ran, unsigned *wrong);
+
+/*
+ * The IVRS's device entries walked out of literal blocks, against the devices
+ * AMD IOMMU Rev 3.11 says they name (#681).  Runs on every board, like the
+ * decode check; `which', if not zero, names the first block walked wrong.
+ */
+int iommu_ivrs_check(unsigned *ran, unsigned *wrong, const char **which);
+
+/*
+ * #681: whether an AMD engine's registers answered -- not all ones, which is
+ * what space nobody decodes reads -- the test confirm_engine() makes before it
+ * records an engine; and whether its capability's Enable bit was set, which is
+ * said rather than asked, QEMU's engine leaving it clear.  Pure, the first,
+ * and checked by iommu_amd_answer_check() on every board.
+ */
+int iommu_amd_registers_answer(uint64_t control, uint64_t features);
+int iommu_amd_cap_enabled(unsigned unit);
+int iommu_amd_answer_check(unsigned *ran, unsigned *wrong);
 
 /*
  * Which engine is responsible for one device, or -1 if none is.
@@ -792,7 +819,15 @@ enum iommu_fault_kind {
 	IOMMU_FAULT_PAGE,		/* no translation, or no permission  */
 	IOMMU_FAULT_ENTRY,		/* the device's own entry is unusable */
 	IOMMU_FAULT_HARDWARE,		/* the engine failed to read a table  */
-	IOMMU_FAULT_INTERRUPT		/* an interrupt message refused (#598) */
+	IOMMU_FAULT_INTERRUPT,		/* an interrupt message refused (#598) */
+
+	/*
+	 * The engine stopped at one of this kernel's own commands (#681): AMD's
+	 * ILLEGAL_COMMAND_ERROR and COMMAND_HARDWARE_ERROR, whose records name
+	 * no device -- `source' is zero and means nothing, and `address' is the
+	 * command's.  Such a record is charged to no device.
+	 */
+	IOMMU_FAULT_COMMAND
 };
 
 /*
@@ -885,8 +920,12 @@ uint64_t iommu_fault_lost(void);
  * and a machine that never faults never exercises it at all.  The bit patterns
  * below are written from the figures, so the decode is tested on a machine
  * with no remapping hardware and on one that has never refused anything.
+ *
+ * `which', if not zero, names the first record decoded wrong (#681): a count
+ * says that the reader is wrong, and the name says about what.
  */
-int iommu_fault_decode_check(unsigned *ran, unsigned *wrong);
+int iommu_fault_decode_check(unsigned *ran, unsigned *wrong,
+			     const char **which);
 
 /*
  * #599: the per-device refusal count, asked about itself on a scratch table:

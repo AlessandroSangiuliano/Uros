@@ -1,0 +1,46 @@
+Kind: ablation
+Issue: #681
+Takes out: each event code read with its own figure's layout -- the domain is taken from +04[15:0] and the direction from PR, bit 20 of +04, for every code again, which is IO_PAGE_FAULT's layout: an ILLEGAL_DEV_TABLE_ENTRY's PASID becomes a domain, a DEV_TAB_HARDWARE_ERROR's S becomes PR, and the reserved bits of the others a domain 0
+Run: --entry 0 300
+Expect: iommu fault records decoded, [0-9]+ wrong — WRONG, a refusal would be reported as something it is not: amd, illegal dte
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu_amd.c b/uros/src/mach_kernel/x86_64/cpu/iommu_amd.c
+index d73dc5fe6..0f38195ac 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/iommu_amd.c
++++ b/uros/src/mach_kernel/x86_64/cpu/iommu_amd.c
+@@ -1491,31 +1491,10 @@ int iommu_amd_fault_decode(uint64_t lo, uint64_t hi, struct iommu_fault *out)
+ 	out->kind = kind;
+ 	out->vendor = IOMMU_AMD;
+ 
+-	/* Each code's own fields, as the table above the defines says. */
+-	switch (code) {
+-	case AMD_EVT_IO_PAGE_FAULT:
+-		if (!(lo & AMD_EVT_GN))
+-			out->domain = AMD_EVT_DOMAIN(lo);
+-		out->write = (lo & AMD_EVT_PR) && !(lo & AMD_EVT_TR)
+-			     && !(lo & AMD_EVT_I) && (lo & AMD_EVT_RW);
+-		break;
+-
+-	case AMD_EVT_PAGE_TAB_HW_ERROR:
+-		if (!(lo & AMD_EVT_GN))
+-			out->domain = AMD_EVT_DOMAIN(lo);
+-		out->write = !(lo & AMD_EVT_TR) && !(lo & AMD_EVT_I)
+-			     && (lo & AMD_EVT_RW);
+-		break;
+-
+-	case AMD_EVT_ILLEGAL_DTE:
+-	case AMD_EVT_DEV_TAB_HW_ERROR:
+-		out->write = !(lo & AMD_EVT_TR) && !(lo & AMD_EVT_I)
+-			     && (lo & AMD_EVT_RW);
+-		break;
+-
+-	default:
+-		break;
+-	}
++	out->domain = (lo & AMD_EVT_GN) ? IOMMU_FAULT_NO_DOMAIN
++				        : AMD_EVT_DOMAIN(lo);
++	out->write = (lo & AMD_EVT_PR) && !(lo & AMD_EVT_TR)
++		     && !(lo & AMD_EVT_I) && (lo & AMD_EVT_RW);
+ 
+ 	/*
+ 	 * Never an entry: the event names the device and the address it wrote,
