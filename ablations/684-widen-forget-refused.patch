@@ -1,0 +1,21 @@
+Kind: widen
+Issue: #684
+Holds open: an AMD entry that cannot be forgotten -- iommu_amd_forget_entry() answers 0 and writes nothing, as when the entry's write or its invalidation fails, so the entry stays live
+Run: --iommu amd-xt --entry 37 300
+Premise: device_md_msi_unregister: WRONG -- slot [0-9]+'s remapping entry could not be forgotten
+Note: the fixed tree fails under it, by construction: an entry that could not be forgotten is said, WRONG, which is what #684 makes the unregister do
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu_amd.c b/uros/src/mach_kernel/x86_64/cpu/iommu_amd.c
+index b3fb919c5..02fd0bd29 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/iommu_amd.c
++++ b/uros/src/mach_kernel/x86_64/cpu/iommu_amd.c
+@@ -3205,5 +3205,8 @@ int iommu_amd_forget_entry(uint16_t device, uint8_t vector)
+ {
+ 	const uint64_t none[2] = { 0, 0 };
+ 
+-	return amd_irt_write(device, vector, none);
++	(void)device;
++	(void)vector;
++	(void)none;
++	return 0;
+ }
