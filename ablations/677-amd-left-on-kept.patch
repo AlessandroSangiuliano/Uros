@@ -1,0 +1,22 @@
+Kind: ablation
+Issue: #677
+Takes out: the boot without -i turning off an AMD engine it finds on -- each one is counted and left on, its device table a predecessor's
+Run: --iommu amd --entry 0 300 -smp 1
+Over: 677-widen-amd-left-on.patch
+Expect: no -i: interrupt remapping still ON in [0-9]+ engine\(s\) — WRONG
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu_amd.c b/uros/src/mach_kernel/x86_64/cpu/iommu_amd.c
+index 7bd64e06d..1390ff78b 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/iommu_amd.c
++++ b/uros/src/mach_kernel/x86_64/cpu/iommu_amd.c
+@@ -2960,10 +2960,6 @@ void iommu_amd_ir_off_inherited(void)
+ 		if (!(control & AMD_CTL_IOMMU_EN))
+ 			continue;
+ 		amd_ir_found_on++;
+-		*(volatile uint64_t *)(regs + AMD_REG_CONTROL) = control
+-			& ~(AMD_CTL_IOMMU_EN | AMD_CTL_CMDBUF_EN
+-			    | AMD_CTL_EVENTLOG_EN);
+-		(void) amd_engine_stopped(regs);
+ 	}
+ }
+ 

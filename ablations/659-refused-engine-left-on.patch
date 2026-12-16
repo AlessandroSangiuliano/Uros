@@ -1,10 +1,10 @@
 Kind: ablation
 Issue: #659
-Takes out: turning a refused AMD engine off again -- the read-back's refusal returns with IommuEn set, as before 59fdbd48, the device table entries pointing at tables the boot then counts as not in use: every pin and slot it routes in the old format is target-aborted
+Takes out: turning a refused AMD engine off again -- the read-back's refusal returns with IommuEn set, as before 59fdbd48: the engine stays on with the entries it cached before #677's undoing, which nothing invalidates while the kernel counts it off
 Run: --iommu amd-xt --entry 48 900 -smp 4
 Over: 659-widen-gaen-ignored.patch
-Expect: delivered 0 while masked and 0 once routed to vector 0x40 — WRONG
-Note: QEMU cannot show this, and its Run is QEMU's: Rev 3.11 says IommuEn=0 means "no upstream transactions are translated or remapped", and QEMU 11.1.1's amdvi_int_remap_msi() remaps through the device table whatever IommuEn says -- it asks only that a table is set and the entry's IV -- so under QEMU the fixed tree, which turns the engine off, loses the pins and slots as the ablated one does, and both print the Expect (on GitHub, run 38205921729: 8 of 8 each). On bare metal with an AMD engine that ignores GAEn the fixed tree's interrupts arrive; with the widen alone the boot also says "interrupt remapping COULD NOT BE TURNED ON — WRONG", as it should
+Expect: and ON in [0-9]+ engine\(s\) all the same — WRONG, remapping this kernel says is not on \(#677\)
+Note: the fixed arm fails as well, by construction: the widen makes the engine ignore GAEn, so both arms say "interrupt remapping COULD NOT BE TURNED ON — WRONG", as they should (#1139's shape), and what tells them apart is this line, the engine's own Control word read after the refusal.  Until 3c608f7d the Expect was the pins' loss, "delivered 0 while masked and 0 once routed to vector 0x40 — WRONG"; #677's undoing puts every entry's interrupt half back to the passthrough's, and QEMU 11.1's amdvi_int_remap_msi() reads each entry afresh whatever IommuEn says, so the pins arrive in both arms and in the union's giro (3039cbf3, omen, 4 boots each) neither arm printed it
 
 diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu_amd.c b/uros/src/mach_kernel/x86_64/cpu/iommu_amd.c
 index ed692b196..cc339e548 100644

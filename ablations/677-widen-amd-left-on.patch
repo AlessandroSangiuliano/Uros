@@ -1,0 +1,36 @@
+Kind: widen
+Issue: #677
+Holds open: an AMD engine a predecessor left on -- each engine is pointed at this kernel's device table and turned on just before the boot without -i looks, as a firmware that ran one would leave it
+Run: --iommu amd --entry 0 300 -smp 1
+Premise: 677-widen: engine [0-9]+ turned on as a predecessor would leave it
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu_amd.c b/uros/src/mach_kernel/x86_64/cpu/iommu_amd.c
+index 7bd64e06d..7d77015be 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/iommu_amd.c
++++ b/uros/src/mach_kernel/x86_64/cpu/iommu_amd.c
+@@ -2948,6 +2948,25 @@ void iommu_amd_ir_off_inherited(void)
+ 	if (iommu_translating())
+ 		return;
+ 
++	/*
++	 * 677-widen-amd-left-on: an engine a predecessor left on, made here --
++	 * each one pointed at this kernel's device table and turned on, just
++	 * before the boot without -i looks, as a firmware would leave it.
++	 */
++	for (unsigned w = 0; w < iommu_unit_count(); w++) {
++		const struct iommu_tables *wt = iommu_tables();
++		const struct iommu_unit *wu = iommu_unit(w);
++		volatile uint8_t *wr =
++			(volatile uint8_t *)(uintptr_t)wu->register_va;
++
++		if (!wu->answered || wr == 0 || wt == 0 || wt->root == 0)
++			continue;
++		*(volatile uint64_t *)(wr + AMD_REG_DEVTAB) =
++			(wt->root & AMD_BASE_MASK) | ((wt->root_bytes / 4096u) - 1u);
++		*(volatile uint64_t *)(wr + AMD_REG_CONTROL) |= AMD_CTL_IOMMU_EN;
++		printf("677-widen: engine %u turned on as a predecessor would leave it\n", w);
++	}
++
+ 	for (unsigned i = 0; i < iommu_unit_count(); i++) {
+ 		const struct iommu_unit *u = iommu_unit(i);
+ 		volatile uint8_t *regs =
