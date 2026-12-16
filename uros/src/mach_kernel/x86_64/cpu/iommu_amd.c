@@ -296,6 +296,9 @@ int iommu_amd_registers_answer(uint64_t control, uint64_t features)
 
 static uint8_t	amd_devtab_snooped[IOMMU_MAX_UNITS];	/* as recommended */
 
+/* #611: and every flag of the IVHD, the Control word's recommendations. */
+static uint8_t	amd_ivhd_flags[IOMMU_MAX_UNITS];
+
 int iommu_amd_devtab_snooped(unsigned unit)
 {
 	return unit < IOMMU_MAX_UNITS && amd_devtab_snooped[unit];
@@ -587,10 +590,16 @@ int iommu_amd_build(void)
 	 * pointed at the same frame, and two engines writing one ring each
 	 * overwrite the other's entries and move a head the other does not
 	 * own.  Units numbered 1 and above have never run: QEMU refuses a
-	 * second vIOMMU.  The command buffer is still shared -- a grant-path
-	 * question, not the fault log's.
+	 * second vIOMMU.
+	 *
+	 * #611: and one command ring per unit, for the same reason the other
+	 * way round: two engines reading one ring, each with its own head and
+	 * tail, execute each other's commands -- or skip them -- and the only
+	 * thing that kept it working was that every command completed before
+	 * another unit was touched, under one lock.  Unit i's ring is
+	 * iommu_amd_command_ring(command, i).
 	 */
-	command = boot_frame_alloc();
+	command = boot_frames_alloc(iommu_unit_count() ? iommu_unit_count() : 1);
 	event = boot_frames_alloc(iommu_unit_count() ? iommu_unit_count() : 1);
 	if (command == 0 || event == 0)
 		return 0;
@@ -623,8 +632,8 @@ int iommu_amd_build(void)
 
 	iommu_record_tables(table, (uint64_t)AMD_DEVICE_TABLE_FRAMES * 4096u,
 			    command, event, written, 0,
-			    AMD_DEVICE_TABLE_FRAMES + 1u +
-			    (iommu_unit_count() ? iommu_unit_count() : 1));
+			    AMD_DEVICE_TABLE_FRAMES +
+			    2u * (iommu_unit_count() ? iommu_unit_count() : 1));
 	return 1;
 }
 
@@ -661,7 +670,105 @@ int iommu_amd_build(void)
 #define	AMD_CTL_GA_EN		(1ULL << 17)	/* #659: 128-bit entries */
 #define	AMD_CTL_XT_EN		(1ULL << 50)	/* #659: 32-bit ids in them */
 
+/*
+ * #611: the rest of MMIO Offset 0018h that enable decides by name, and the
+ * IVHD flags that recommend four of them (Tables 92, 98 and 101, the same bits
+ * in all three types: "Recommended setting for ... to system software").
+ */
+#define	AMD_CTL_HT_TUN_EN	(1ULL << 1)
+#define	AMD_CTL_PASS_PW		(1ULL << 8)
+#define	AMD_CTL_RES_PASS_PW	(1ULL << 9)
+#define	AMD_CTL_ISOC		(1ULL << 11)
+#define	AMD_CTL_SMIF_EN		(1ULL << 22)
+#define	AMD_CTL_SLF_WB_DIS	(1ULL << 23)
+#define	AMD_CTL_SMIF_LOG_EN	(1ULL << 24)
+#define	AMD_CTL_BLK_STOP_MRK_EN	(1ULL << 41)
+
+#define	IVHD_FLAG_HT_TUN_EN	(1u << 0)
+#define	IVHD_FLAG_PASS_PW	(1u << 1)
+#define	IVHD_FLAG_RES_PASS_PW	(1u << 2)
+#define	IVHD_FLAG_ISOC		(1u << 3)
+
+/*
+ * MMIO Offset 2020h.  Here rather than beside the event log's drain, because
+ * the enable now reads it first (#611).
+ */
+#define	AMD_REG_STATUS		0x2020
+#define	AMD_STATUS_EVT_RUN	(1ULL << 3)	/* RO: events are being logged */
+#define	AMD_STATUS_CMDBUF_RUN	(1ULL << 4)	/* RO: commands are fetched */
+
+uint64_t iommu_amd_control_word(uint64_t found, uint8_t ivhd_flags, int x2apic)
+{
+	uint64_t c;
+
+	/*
+	 * Kept as the firmware left them, and only these: the SMI filter's
+	 * two, its policy for the system management mode and not this
+	 * kernel's to undo (§2.1.5.1); BlkStopMrkEn, set at reset where the
+	 * engine has the feature and reserved where it has not -- so the
+	 * value found is the right one either way; and SlfWBdis, which Rev
+	 * 3.11 names and does not describe.
+	 */
+	c = found & (AMD_CTL_SMIF_EN | AMD_CTL_SMIF_LOG_EN
+		     | AMD_CTL_BLK_STOP_MRK_EN | AMD_CTL_SLF_WB_DIS);
+
+	/* As the engine's own IVHD recommends. */
+	if (ivhd_flags & IVHD_FLAG_HT_TUN_EN)
+		c |= AMD_CTL_HT_TUN_EN;
+	if (ivhd_flags & IVHD_FLAG_PASS_PW)
+		c |= AMD_CTL_PASS_PW;
+	if (ivhd_flags & IVHD_FLAG_RES_PASS_PW)
+		c |= AMD_CTL_RES_PASS_PW;
+	if (ivhd_flags & IVHD_FLAG_ISOC)
+		c |= AMD_CTL_ISOC;
+	if (ivhd_flags & IVHD_FLAG_COHERENT)		/* C7 */
+		c |= AMD_CTL_COHERENT;
+
+	/* What this kernel runs: the command ring and the event log. */
+	c |= AMD_CTL_CMDBUF_EN | AMD_CTL_EVENTLOG_EN;
+
+	/* #659: x2APIC ids in 128-bit entries -- GAEn and XTEn together. */
+	if (x2apic)
+		c |= AMD_CTL_GA_EN | AMD_CTL_XT_EN;
+
+	/*
+	 * Everything else is zero, decided and not inherited.  No interrupt
+	 * of the engine's own -- EventIntEn, ComWaitIntEn, PprIntEn, GAIntEn,
+	 * IntCapXTEn: this kernel polls.  No peripheral page requests, guest
+	 * translation, guest APIC log or mode, vIOMMU, hardware A/D updates,
+	 * MARC or tiered memory migration, none of which it handles.  One
+	 * event log and one device table: DualEventLogEn and DevTblSegEn
+	 * clear, since a segmented table would have its other segments read
+	 * through base registers nobody wrote.  NumIntRemapMode 00b, 512
+	 * interrupts a function, which the tables built here never exceed;
+	 * IRTCacheDis clear, the interrupt tables being invalidated as they
+	 * change; InvTimeOut 000b.  IommuEn is the caller's, and last.
+	 */
+	return c;
+}
+
+/*
+ * #611: wait for the engine to stop fetching commands and logging events, once
+ * CmdBufEn and EventLogEn are clear -- §2.4: "CmdBufRun must be 0b to modify
+ * the command buffer registers properly", and of the event log "If EventLen or
+ * EventBase is changed while EventLogRun = 1, the IOMMU behavior is
+ * undefined".  Bounded: an engine that does not stop is refused.
+ */
+static int amd_engine_stopped(volatile uint8_t *regs)
+{
+	for (unsigned spin = 0; spin < 10000000u; spin++) {
+		uint64_t status = *(volatile uint64_t *)(regs + AMD_REG_STATUS);
+
+		if (!(status & (AMD_STATUS_CMDBUF_RUN | AMD_STATUS_EVT_RUN)))
+			return 1;
+		cpu_pause();
+	}
+	return 0;
+}
+
 static int amd_ir_x2apic(void);
+static int amd_invalidate_all(unsigned unit, volatile uint8_t *regs,
+			      const struct iommu_tables *t);	/* #611 */
 
 /*
  * 🔴 OFF AGAIN, every engine up to `last', when one is refused (#659).  A
@@ -713,15 +820,30 @@ int iommu_amd_enable(void)
 		 * machine this was written on the firmware runs it.
 		 */
 		control = *(volatile uint64_t *)(regs + AMD_REG_CONTROL);
-		control &= ~AMD_CTL_IOMMU_EN;
-		*(volatile uint64_t *)(regs + AMD_REG_CONTROL) = control;
+
+		/*
+		 * #611: and the command ring and the event log off with it,
+		 * and stopped, before their registers are written.  This
+		 * cleared IommuEn alone and rewrote the bases under a
+		 * CmdBufEn and an EventLogEn a firmware may have left on --
+		 * "If EventLen or EventBase is changed while EventLogRun = 1,
+		 * the IOMMU behavior is undefined" (MMIO Offset 0010h).
+		 */
+		*(volatile uint64_t *)(regs + AMD_REG_CONTROL) = control
+			& ~(AMD_CTL_IOMMU_EN | AMD_CTL_CMDBUF_EN
+			    | AMD_CTL_EVENTLOG_EN);
+		if (!amd_engine_stopped(regs)) {
+			amd_engines_off(i);
+			return 0;
+		}
 
 		*(volatile uint64_t *)(regs + AMD_REG_DEVTAB) =
 			(t->root & AMD_BASE_MASK)
 			| ((t->root_bytes / 4096u) - 1u);
 
 		*(volatile uint64_t *)(regs + AMD_REG_CMDBUF) =
-			(t->command & AMD_BASE_MASK) | AMD_BUFLEN_256;
+			(iommu_amd_command_ring(t->command, i) & AMD_BASE_MASK)
+			| AMD_BUFLEN_256;			/* #611 */
 		*(volatile uint64_t *)(regs + AMD_REG_EVTLOG) =
 			((t->event + (uint64_t)i * AMD_EVENT_LOG_BYTES)
 			 & AMD_BASE_MASK) | AMD_BUFLEN_256;	/* #599 */
@@ -741,26 +863,19 @@ int iommu_amd_enable(void)
 		 * wrong, which is precisely the moment one wants it -- and
 		 * #432 asks for a blocked DMA to be diagnosable rather than
 		 * silent.
+		 *
+		 * #611: and the whole word decided, by iommu_amd_control_word():
+		 * this kept every bit a firmware had set but the six it named,
+		 * the engine's own interrupt enables, its logs and its device
+		 * table segmentation among them.  #659's two are in it: x2APIC
+		 * mode "must set MMIO 0x18[XTEn]=1 and MMIO 0x18[GAEn]=1"
+		 * (Rev 3.11 §2.2.5.3), GAEn for the 128-bit entry the tables
+		 * were built with, XTEn for its 32-bit destination, and
+		 * IntCapXTEn not, the engine's own interrupts being none this
+		 * kernel asks for.
 		 */
-		control |= AMD_CTL_CMDBUF_EN | AMD_CTL_EVENTLOG_EN;
-		control &= ~AMD_CTL_COHERENT;
-		if (iommu_amd_devtab_snooped(i))	/* C7, as the IVHD says */
-			control |= AMD_CTL_COHERENT;
-
-		/*
-		 * #659: the entries' format, before the engine reads one.
-		 * x2APIC mode "must set MMIO 0x18[XTEn]=1 and MMIO
-		 * 0x18[GAEn]=1" (Rev 3.11 §2.2.5.3): GAEn for the 128-bit
-		 * entry the tables were built with, XTEn for its 32-bit
-		 * destination.  IntCapXTEn is not set: it is for the engine's
-		 * own interrupts, which this kernel never asks for --
-		 * EventIntEn, which would send them, is not set here.  One a
-		 * firmware left set is kept, as is every bit of this word
-		 * enable does not name (#611).
-		 */
-		control &= ~(AMD_CTL_GA_EN | AMD_CTL_XT_EN);
-		if (amd_ir_x2apic())
-			control |= AMD_CTL_GA_EN | AMD_CTL_XT_EN;
+		control = iommu_amd_control_word(control, amd_ivhd_flags[i],
+						 amd_ir_x2apic());
 		*(volatile uint64_t *)(regs + AMD_REG_CONTROL) = control;
 
 		control |= AMD_CTL_IOMMU_EN;
@@ -782,6 +897,18 @@ int iommu_amd_enable(void)
 			   != (AMD_CTL_GA_EN | AMD_CTL_XT_EN))
 		    || (iommu_amd_devtab_snooped(i)
 			&& !(control & AMD_CTL_COHERENT))) {
+			amd_engines_off(i);
+			return 0;
+		}
+
+		/*
+		 * #611: and every cache the engine may hold from a firmware's
+		 * run, right after IommuEn -- before it, the engine reads no
+		 * commands ("When disabled, the IOMMU reads no commands",
+		 * MMIO Offset 0018h) -- and before anything is remapped or
+		 * translated through the tables.  This invalidated nothing.
+		 */
+		if (!amd_invalidate_all(i, regs, t)) {
 			amd_engines_off(i);
 			return 0;
 		}
@@ -1003,12 +1130,36 @@ int iommu_amd_pt_skip(uint64_t next_table_pa, unsigned next_level,
 #define	AMD_CMD_COMPLETION_WAIT		(1ULL << 60)
 #define	AMD_CMD_INVALIDATE_DEVTAB	(2ULL << 60)
 #define	AMD_CMD_INVALIDATE_PAGES	(3ULL << 60)
+#define	AMD_CMD_INVALIDATE_INTR		(5ULL << 60)	/* §2.4.5, Figure 48 */
+#define	AMD_CMD_INVALIDATE_ALL		(8ULL << 60)	/* Figure 51, IASup */
 
 #define	AMD_CMD_WAIT_STORE		(1ULL << 0)	/* s: write the data */
 #define	AMD_CMD_PAGES_S			(1ULL << 0)	/* size from address */
 #define	AMD_CMD_PAGES_PDE		(1ULL << 1)	/* directories too   */
 
 #define	AMD_COMMAND_BUFFER_BYTES	4096u
+
+uint64_t iommu_amd_command_ring(uint64_t base, unsigned unit)
+{
+	return base + (uint64_t)unit * AMD_COMMAND_BUFFER_BYTES;
+}
+
+/*
+ * #611: what slot `slot' of unit `unit''s ring holds, its first quadword --
+ * the opcode in 63:60 -- or zero with no ring.  The boot reads the first, the
+ * one the enable sent.
+ */
+uint64_t iommu_amd_ring_slot(unsigned unit, unsigned slot)
+{
+	const struct iommu_tables *t = iommu_tables();
+
+	if (t == 0 || t->command == 0 || unit >= iommu_unit_count()
+	    || slot >= AMD_COMMAND_BUFFER_BYTES / 16u)
+		return 0;
+	return ((volatile uint64_t *)(uintptr_t)
+		phys_to_direct(iommu_amd_command_ring(t->command, unit)))
+		[slot * 2u];
+}
 
 /*
  * Both rings' head and tail live in bits 18:4 of their registers -- §3.3.6 for
@@ -1056,11 +1207,11 @@ static volatile uint64_t *amd_wait_cell(void)
  * time into 256 slots -- and which is checked rather than assumed, because the
  * failure it prevents is overwriting a command the engine has not read.
  */
-static int amd_command(volatile uint8_t *regs, const struct iommu_tables *t,
-		       uint64_t lo, uint64_t hi)
+static int amd_command(unsigned unit, volatile uint8_t *regs,
+		       const struct iommu_tables *t, uint64_t lo, uint64_t hi)
 {
-	volatile uint64_t *ring =
-		(volatile uint64_t *)(uintptr_t)phys_to_direct(t->command);
+	volatile uint64_t *ring = (volatile uint64_t *)(uintptr_t)
+		phys_to_direct(iommu_amd_command_ring(t->command, unit));
 	uint64_t tail = *(volatile uint64_t *)(regs + AMD_REG_CMDBUF_TAIL)
 			& AMD_RING_PTR_MASK;
 	uint64_t head = *(volatile uint64_t *)(regs + AMD_REG_CMDBUF_HEAD)
@@ -1078,6 +1229,56 @@ static int amd_command(volatile uint8_t *regs, const struct iommu_tables *t,
 }
 
 /*
+ * ── #611: a ring the engine stopped fetching from ───────────────────
+ *
+ * ILLEGAL_COMMAND_ERROR and COMMAND_HARDWARE_ERROR "cause the IOMMU to halt
+ * command processing" (Rev 3.11 §2.4), and nothing here read CmdBufRun: after
+ * one, every later attach, flush, remapping and forget spun its whole wait
+ * with interrupts masked, and failed.  §2.4's restart: "Wait until
+ * CmdBufRun=0b ... Set CmdBufEn=0b ... change ... the Command Buffer Head
+ * Pointer Register ... and the Command Buffer Tail Pointer Register ... Write
+ * the IOMMU Control Register with CmdBufEn=1b".  What was queued is dropped:
+ * the sequence that met the error has failed and is its caller's to answer
+ * for, and the commands after it were never run.  QEMU's engine goes on after
+ * a command error, so only a fabricated engine and silicon can stop.
+ */
+static uint8_t	amd_ring_restarted[IOMMU_MAX_UNITS];	/* to say, unlocked */
+static uint8_t	amd_ring_said[IOMMU_MAX_UNITS];		/* said, once */
+
+static void amd_cmdring_control(const struct iommu_amd_cmdring *v, uint64_t x)
+{
+	*v->control = x;
+	if (v->control_log != 0 &&
+	    *v->control_logged < IOMMU_AMD_CONTROL_LOG)
+		v->control_log[(*v->control_logged)++] = x;
+}
+
+int iommu_amd_command_restart(const struct iommu_amd_cmdring *v)
+{
+	uint64_t control;
+
+	if (*v->status & AMD_STATUS_CMDBUF_RUN)
+		return 0;
+
+	control = *v->control;
+	amd_cmdring_control(v, control & ~AMD_CTL_CMDBUF_EN);
+	*v->head = 0;
+	*v->tail = 0;
+	amd_cmdring_control(v, control | AMD_CTL_CMDBUF_EN);
+	return 1;
+}
+
+static void amd_cmdring_live(volatile uint8_t *regs, struct iommu_amd_cmdring *v)
+{
+	v->head = (volatile uint64_t *)(regs + AMD_REG_CMDBUF_HEAD);
+	v->tail = (volatile uint64_t *)(regs + AMD_REG_CMDBUF_TAIL);
+	v->status = (volatile uint64_t *)(regs + AMD_REG_STATUS);
+	v->control = (volatile uint64_t *)(regs + AMD_REG_CONTROL);
+	v->control_log = 0;
+	v->control_logged = 0;
+}
+
+/*
  * Wait for everything queued so far to have finished, by asking the engine to
  * store a value we can watch.
  *
@@ -1087,7 +1288,7 @@ static int amd_command(volatile uint8_t *regs, const struct iommu_tables *t,
  * completed -- and it would do so rarely, which is the frequency that gets a
  * bounded spin blamed for hardware being slow.
  */
-static int amd_completion_wait(volatile uint8_t *regs,
+static int amd_completion_wait(unsigned unit, volatile uint8_t *regs,
 			       const struct iommu_tables *t)
 {
 	volatile uint64_t *cell = amd_wait_cell();
@@ -1099,7 +1300,8 @@ static int amd_completion_wait(volatile uint8_t *regs,
 	token++;
 	*cell = 0;
 
-	if (!amd_command(regs,
+	if (!amd_command(unit,
+			 regs,
 			 t,
 			 AMD_CMD_COMPLETION_WAIT | AMD_CMD_WAIT_STORE
 			 | (amd_wait_pa & 0x00000000FFFFFFF8ULL)
@@ -1111,6 +1313,18 @@ static int amd_completion_wait(volatile uint8_t *regs,
 		if (*cell == token)
 			return 1;
 
+	/*
+	 * #611: the wait ran out, and the engine is asked why.  A ring it
+	 * stopped fetching from is restarted, and amd_send() says so once
+	 * the lock is let go; one still running was only slow, and is left.
+	 */
+	{
+		struct iommu_amd_cmdring v;
+
+		amd_cmdring_live(regs, &v);
+		if (iommu_amd_command_restart(&v) && unit < IOMMU_MAX_UNITS)
+			amd_ring_restarted[unit] = 1;
+	}
 	return 0;
 }
 
@@ -1130,8 +1344,9 @@ static int amd_completion_wait(volatile uint8_t *regs,
  */
 static hw_lock_data_t	amd_cmd_lock;
 
-static int amd_send(volatile uint8_t *regs, const struct iommu_tables *t,
-		    const uint64_t (*cmds)[2], unsigned n)
+static int amd_send(unsigned unit, volatile uint8_t *regs,
+		    const struct iommu_tables *t, const uint64_t (*cmds)[2],
+		    unsigned n)
 {
 	int ok = 1;
 
@@ -1140,12 +1355,80 @@ static int amd_send(volatile uint8_t *regs, const struct iommu_tables *t,
 
 	hw_lock_lock(&amd_cmd_lock);
 	for (unsigned i = 0; i < n && ok; i++)
-		ok = amd_command(regs, t, cmds[i][0], cmds[i][1]);
+		ok = amd_command(unit, regs, t, cmds[i][0], cmds[i][1]);
 	if (ok)
-		ok = amd_completion_wait(regs, t);
+		ok = amd_completion_wait(unit, regs, t);
 	hw_lock_unlock(&amd_cmd_lock);
 
+	/* #611: a ring that had stopped, said once and not under the lock. */
+	if (unit < IOMMU_MAX_UNITS && amd_ring_restarted[unit]) {
+		amd_ring_restarted[unit] = 0;
+		if (!amd_ring_said[unit]) {
+			amd_ring_said[unit] = 1;
+			printf("iommu: engine %u had stopped fetching commands, "
+			       "which a command error does (Rev 3.11 section "
+			       "2.4), and was restarted, what it had queued "
+			       "dropped (#611)\n", unit);
+		}
+	}
+
 	return ok;
+}
+
+/*
+ * #611: every cache an engine may hold, invalidated and waited for.
+ *
+ * INVALIDATE_IOMMU_ALL where the engine has it, EFR IASup -- QEMU's engine and
+ * pavillion's both do.  Where it has not, each cache by every id it is tagged
+ * with: every device's entry and interrupt table, and every domain's pages,
+ * three times 65536 commands in batches the 256-slot ring takes with its wait.
+ * That is the price of an engine that offers no shorter way, paid once, at
+ * enable; no machine here pays it.
+ */
+#define	AMD_INVALIDATE_BATCH	64u
+
+static int amd_invalidate_all(unsigned unit, volatile uint8_t *regs,
+			      const struct iommu_tables *t)
+{
+	const struct iommu_unit *u = iommu_unit(unit);
+	uint64_t cmds[AMD_INVALIDATE_BATCH][2];
+
+	if (u == 0)
+		return 0;
+
+	if (AMD_EFR_IASUP(u->vendor_caps[0])) {
+		cmds[0][0] = AMD_CMD_INVALIDATE_ALL;
+		cmds[0][1] = 0;
+		return amd_send(unit, regs, t, (const uint64_t (*)[2])cmds, 1);
+	}
+
+	for (unsigned kind = 0; kind < 3; kind++)
+		for (uint32_t id = 0; id < 0x10000u;
+		     id += AMD_INVALIDATE_BATCH) {
+			for (unsigned k = 0; k < AMD_INVALIDATE_BATCH; k++) {
+				uint64_t x = (uint64_t)(id + k);
+
+				if (kind == 0) {
+					cmds[k][0] = AMD_CMD_INVALIDATE_DEVTAB | x;
+					cmds[k][1] = 0;
+				} else if (kind == 1) {
+					cmds[k][0] = AMD_CMD_INVALIDATE_INTR | x;
+					cmds[k][1] = 0;
+				} else {
+					cmds[k][0] = AMD_CMD_INVALIDATE_PAGES
+						   | (x << 32);
+					cmds[k][1] = AMD_CMD_PAGES_ALL
+						   | AMD_CMD_PAGES_S
+						   | AMD_CMD_PAGES_PDE;
+				}
+			}
+			if (!amd_send(unit, regs, t,
+				      (const uint64_t (*)[2])cmds,
+				      AMD_INVALIDATE_BATCH))
+				return 0;
+		}
+
+	return 1;
 }
 
 /*
@@ -1231,7 +1514,8 @@ int iommu_amd_attach(uint16_t bdf, const struct iommu_domain *d)
 		 * asks for those when a device leaves a domain -- "When
 		 * removing a device from a domain, software must issue
 		 * INVALIDATE_IOMMU_PAGES for the associated DomainID" -- and
-		 * neither this nor the detach below sends them: #611.
+		 * the detach below sends them (#611); an attach is reached
+		 * here only for a device that has no domain of its own.
 		 */
 		const uint64_t cmds[2][2] = {
 			{ AMD_CMD_INVALIDATE_DEVTAB | bdf, 0 },
@@ -1239,7 +1523,7 @@ int iommu_amd_attach(uint16_t bdf, const struct iommu_domain *d)
 			  AMD_CMD_PAGES_ALL | AMD_CMD_PAGES_S | AMD_CMD_PAGES_PDE }
 		};
 
-		if (!amd_send(regs, t, cmds, 2))
+		if (!amd_send(i, regs, t, cmds, 2))
 			return 0;
 
 		attached++;
@@ -1254,6 +1538,7 @@ int iommu_amd_detach(uint16_t bdf)
 	volatile uint64_t *dt;
 	uint64_t want[AMD_DTE_WORDS];
 	unsigned detached = 0;
+	uint16_t old;
 
 	if (t == 0 || t->root == 0 || t->command == 0)
 		return 0;
@@ -1261,13 +1546,14 @@ int iommu_amd_detach(uint16_t bdf)
 	dt = (volatile uint64_t *)(uintptr_t)phys_to_direct(t->root);
 
 	/*
-	 * ⚠️ The domain id is the one this device WAS in, and it does not
-	 * matter what it is: a blocked entry translates nothing, so the field
-	 * names a domain nobody will ever walk.  Written from the existing
-	 * entry so the log of what happened stays readable.
+	 * ⚠️ The domain id is the one this device WAS in.  A blocked entry
+	 * translates nothing, so in the entry the field names a domain nobody
+	 * will walk, written from the existing one so the log of what happened
+	 * stays readable -- and it is the id whose pages are invalidated below
+	 * (#611).
 	 */
-	iommu_amd_dte_blocked((uint16_t)(dt[bdf * AMD_DTE_WORDS + 1] & 0xFFFF),
-			      want);
+	old = (uint16_t)(dt[bdf * AMD_DTE_WORDS + 1] & 0xFFFF);
+	iommu_amd_dte_blocked(old, want);
 	want[2] = dt[bdf * AMD_DTE_WORDS + 2];	/* #598: see attach */
 
 	/* Valid last on attach; valid FIRST to go here.  See the VT-d note. */
@@ -1286,17 +1572,37 @@ int iommu_amd_detach(uint16_t bdf)
 
 		regs = (volatile uint8_t *)(uintptr_t)u->register_va;
 
-		const uint64_t cmds[1][2] = {
-			{ AMD_CMD_INVALIDATE_DEVTAB | bdf, 0 }
-		};
+		/*
+		 * #611: the entry, then the pages of the domain the device
+		 * left, before the wait -- Rev 3.11 §2.4.2: "When removing a
+		 * device from a domain, software must issue
+		 * INVALIDATE_IOMMU_PAGES for the associated DomainID."  This
+		 * sent the first alone, so the domain's translations outlived
+		 * the detach; and QEMU's engine looks its IOTLB up by device
+		 * before it reads the device's entry (amdvi_do_translate(), in
+		 * 11.1), so there a translation the device made before stays
+		 * its to use until that domain's pages go.
+		 */
+		uint64_t cmds[2][2];
+		unsigned n = iommu_amd_detach_commands(bdf, old, cmds);
 
-		if (!amd_send(regs, t, cmds, 1))
+		if (!amd_send(i, regs, t, (const uint64_t (*)[2])cmds, n))
 			return 0;
 
 		detached++;
 	}
 
 	return detached > 0;
+}
+
+unsigned iommu_amd_detach_commands(uint16_t bdf, uint16_t old,
+				   uint64_t out[2][2])
+{
+	out[0][0] = AMD_CMD_INVALIDATE_DEVTAB | bdf;
+	out[0][1] = 0;
+	out[1][0] = AMD_CMD_INVALIDATE_PAGES | ((uint64_t)old << 32);
+	out[1][1] = AMD_CMD_PAGES_ALL | AMD_CMD_PAGES_S | AMD_CMD_PAGES_PDE;
+	return 2;
 }
 
 /*
@@ -1331,7 +1637,7 @@ int iommu_amd_flush(const struct iommu_domain *d)
 			  AMD_CMD_PAGES_ALL | AMD_CMD_PAGES_S | AMD_CMD_PAGES_PDE }
 		};
 
-		if (!amd_send(regs, t, cmds, 1))
+		if (!amd_send(i, regs, t, cmds, 1))
 			return 0;
 
 		flushed++;
@@ -1558,11 +1864,10 @@ int iommu_amd_fault_decode(uint64_t lo, uint64_t hi, struct iommu_fault *out)
  */
 #define	AMD_REG_EVTLOG_HEAD	0x2010
 #define	AMD_REG_EVTLOG_TAIL	0x2018
-#define	AMD_REG_STATUS		0x2020
+/* AMD_REG_STATUS and its run bits are defined above the enable (#611). */
 
 #define	AMD_STATUS_EVT_OVERFLOW	(1ULL << 0)	/* RW1C */
 #define	AMD_STATUS_EVT_INT	(1ULL << 1)	/* RW1C */
-#define	AMD_STATUS_EVT_RUN	(1ULL << 3)	/* RO: events are being logged */
 
 /* #599: the live engine's view: its registers and its event log. */
 int iommu_amd_evtlog_of(unsigned unit, struct iommu_amd_evtlog *v)
@@ -1970,9 +2275,11 @@ static void confirm_engine(unsigned index, const struct ivhd_header *h)
 	 */
 	iommu_record_hardware(index, 0, bits, levels, ir, coherent,
 			      features, control);
-	if (index < IOMMU_MAX_UNITS)	/* C7 */
+	if (index < IOMMU_MAX_UNITS) {	/* C7 */
 		amd_devtab_snooped[index] =
 			(h->block.flags & IVHD_FLAG_COHERENT) != 0;
+		amd_ivhd_flags[index] = h->block.flags;		/* #611 */
+	}
 	iommu_record_interrupt(index, &interrupt);
 	iommu_record_registers(index, (uint64_t)(uintptr_t)regs);
 }
@@ -2339,7 +2646,7 @@ int iommu_amd_dte_interrupts_decode(const uint64_t dte[4], uint64_t *table_pa,
  */
 #define	AMD_IRT_ENTRIES		256u
 #define	AMD_IRT_TABLES		256u
-#define	AMD_CMD_INVALIDATE_INTR	(5ULL << 60)	/* Rev 3.11 §2.4.5, Figure 48 */
+/* AMD_CMD_INVALIDATE_INTR is with the other commands (#611). */
 
 static int	amd_x2apic;		/* #659: 128-bit entries, XTEn */
 
@@ -2655,7 +2962,7 @@ static int amd_irt_write(uint16_t device, uint8_t vector, const uint64_t e[2])
 		};
 
 		if (u->register_va == 0
-		    || !amd_send((volatile uint8_t *)(uintptr_t)u->register_va,
+		    || !amd_send(i, (volatile uint8_t *)(uintptr_t)u->register_va,
 				 t, cmds, 1))
 			return 0;
 	}

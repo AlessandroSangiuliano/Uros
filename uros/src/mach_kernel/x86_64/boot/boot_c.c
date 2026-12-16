@@ -6950,18 +6950,25 @@ static void iommu_selftest(void)
 	 */
 	{
 		unsigned ran = 0, wrong = 0;
-		int ok = iommu_decode_check(&ran, &wrong);
+		const char *which = 0;
+		int ok = iommu_decode_check(&ran, &wrong, &which);
 
 		kputs("UrMach x86-64: ");
 		kputdec(ran);
 		kputs(" iommu words decoded and encoded, ");
 		kputdec(wrong);
 		kputs(" wrong");
-		kputs(ok ? " — one read off real amd silicon, and the two"
-			   " vendors' empty entries still mean opposite"
-			   " things\r\n"
-			 : " — WRONG, the kernel disagrees with the"
-			   " specifications\r\n");
+		if (ok) {
+			kputs(" — one read off real amd silicon, and the two"
+			      " vendors' empty entries still mean opposite"
+			      " things\r\n");
+		} else {
+			/* #611: and which part, the first wrong */
+			kputs(" — WRONG, the kernel disagrees with the"
+			      " specifications: ");
+			kputs(which ? which : "a word");
+			kputs("\r\n");
+		}
 	}
 
 	/*
@@ -7156,6 +7163,26 @@ static void iommu_selftest(void)
 			   " written are each counted as a possible loss\r\n"
 			 : " — WRONG, refusals could go missing and nothing say"
 			   " so\r\n");
+	}
+
+	/*
+	 * #611: an AMD command ring its engine stopped, restarted -- asked of a
+	 * fabricated engine on every board, QEMU's never stopping.
+	 */
+	{
+		unsigned ran = 0, wrong = 0;
+		int ok = iommu_amd_command_check(&ran, &wrong);
+
+		kputs("UrMach x86-64: ");
+		kputdec(ran);
+		kputs(" command-ring cases on a fabricated engine, ");
+		kputdec(wrong);
+		kputs(" wrong");
+		kputs(ok ? " — a ring its engine stopped is restarted as Rev"
+			   " 3.11 section 2.4 says, CmdBufEn off and then on,"
+			   " and a running one left alone (#611)\r\n"
+			 : " — WRONG, a ring its engine stopped would stay"
+			   " stopped, or a running one be restarted (#611)\r\n");
 	}
 
 	/*
@@ -7834,6 +7861,39 @@ static void iommu_selftest(void)
 				   " and the hardware says so\r\n"
 				 : "COULD NOT BE ENABLED, WRONG — the engine did not"
 				   " confirm it\r\n");
+
+			/*
+			 * #611: and every AMD engine told to forget what a
+			 * firmware's run left in its caches, right after
+			 * IommuEn -- read off its ring, whose first command is
+			 * the one the enable sent: INVALIDATE_IOMMU_ALL (08h)
+			 * where the engine has IASup, else the long form, which
+			 * starts with INVALIDATE_DEVTAB_ENTRY (02h) for 00:00.0.
+			 */
+			if (on && iommu_vendor() == IOMMU_AMD)
+				for (unsigned i = 0; i < iommu_unit_count(); i++) {
+					uint64_t first = iommu_amd_ring_slot(i, 0);
+
+					kputs("UrMach x86-64:   unit ");
+					kputdec(i);
+					if (first >> 60 == 8)
+						kputs(" was told to forget every"
+						      " cache from before this"
+						      " kernel: INVALIDATE_IOMMU_ALL,"
+						      " its ring's first command"
+						      " (#611)\r\n");
+					else if (first == (2ULL << 60))
+						kputs(" was told to forget every"
+						      " cache from before this"
+						      " kernel, entry by entry and"
+						      " domain by domain: it has no"
+						      " INVALIDATE_IOMMU_ALL (#611)\r\n");
+					else
+						kputs(" — WRONG, its ring's first"
+						      " command is no invalidation:"
+						      " caches from before this"
+						      " kernel may live on (#611)\r\n");
+				}
 
 			/*
 			 * #598: and how each intel engine is told to forget —

@@ -1,0 +1,25 @@
+Kind: ablation
+Issue: #611
+Takes out: a stopped command ring restarted -- a ring whose engine stopped fetching is left stopped again, and every later command spins its whole wait and fails
+Run: --entry 0 300
+Expect: command-ring cases on a fabricated engine, [0-9]+ wrong — WRONG, a ring its engine stopped would stay stopped
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu_amd.c b/uros/src/mach_kernel/x86_64/cpu/iommu_amd.c
+index ed692b196..3124d689c 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/iommu_amd.c
++++ b/uros/src/mach_kernel/x86_64/cpu/iommu_amd.c
+@@ -1246,12 +1246,8 @@ int iommu_amd_command_restart(const struct iommu_amd_cmdring *v)
+ 	if (*v->status & AMD_STATUS_CMDBUF_RUN)
+ 		return 0;
+ 
+-	control = *v->control;
+-	amd_cmdring_control(v, control & ~AMD_CTL_CMDBUF_EN);
+-	*v->head = 0;
+-	*v->tail = 0;
+-	amd_cmdring_control(v, control | AMD_CTL_CMDBUF_EN);
+-	return 1;
++	(void)control;
++	return 0;
+ }
+ 
+ static void amd_cmdring_live(volatile uint8_t *regs, struct iommu_amd_cmdring *v)

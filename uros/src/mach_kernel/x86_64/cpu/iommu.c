@@ -965,9 +965,24 @@ static const struct decode_case decode_cases[] = {
 	  64, UPTO(6), 1, 0, { 1, 0, 0, 0 } },
 };
 
-int iommu_decode_check(unsigned *ran, unsigned *wrong)
+/*
+ * Count one more wrong, and name the first (#611): three ablations of #611
+ * fall on this check's line, and a count alone would tell them apart only
+ * until the next case is added.
+ */
+#define	DECODE_BAD(name)							\
+	do {								\
+		bad++;							\
+		if (which && *which == 0)				\
+			*which = (name);				\
+	} while (0)
+
+int iommu_decode_check(unsigned *ran, unsigned *wrong, const char **which)
 {
 	unsigned n = 0, bad = 0;
+
+	if (which)
+		*which = 0;
 
 	for (unsigned i = 0;
 	     i < sizeof(decode_cases) / sizeof(decode_cases[0]); i++) {
@@ -1001,7 +1016,7 @@ int iommu_decode_check(unsigned *ran, unsigned *wrong)
 		    || in.x2apic != c->interrupt.x2apic
 		    || in.required != c->interrupt.required
 		    || in.x2apic_required != c->interrupt.x2apic_required)
-			bad++;
+			DECODE_BAD(c->what);
 	}
 
 	/*
@@ -1011,7 +1026,88 @@ int iommu_decode_check(unsigned *ran, unsigned *wrong)
 	 */
 	n++;
 	if (!entries_agree())
-		bad++;
+		DECODE_BAD("the two vendors' empty entries");
+
+	/*
+	 * #611: each unit's command ring is a frame of its own, the unit-th
+	 * from the base, and no two units share one -- the ring every unit
+	 * was pointed at before is the answer this refuses.
+	 */
+	for (unsigned u = 0; u < IOMMU_MAX_UNITS; u++) {
+		uint64_t ring = iommu_amd_command_ring(0x200000ULL, u);
+
+		n++;
+		if (ring != 0x200000ULL + (uint64_t)u * 4096u
+		    || (u > 0 && ring == iommu_amd_command_ring(0x200000ULL,
+								 u - 1)))
+			DECODE_BAD("the command rings, one a unit (#611)");
+	}
+
+	/*
+	 * #611: the Control word an AMD engine is enabled with, every bit
+	 * decided.  Bits by Rev 3.11 MMIO Offset 0018h: HtTunEn 1, EventLogEn
+	 * 2, PassPW 8, ResPassPW 9, Coherent 10, Isoc 11, CmdBufEn 12, GAEn
+	 * 17, SmiFEn 22, SlfWBdis 23, SmiFLogEn 24, BlkStopMrkEn 41, XTEn 50;
+	 * the IVHD's flags 0-3 and 5 recommend HtTunEn, PassPW, ResPassPW,
+	 * Isoc and Coherent (Tables 92, 98, 101).
+	 */
+	{
+		static const struct {
+			uint64_t found;
+			uint8_t  flags;
+			int	 x2apic;
+			uint64_t want;
+		} w[] = {
+			/* Every bit left set: only the four kept remain. */
+			{ ~0ULL, 0, 0,
+			  (1ULL << 22) | (1ULL << 23) | (1ULL << 24)
+			  | (1ULL << 41) | (1ULL << 12) | (1ULL << 2) },
+			/* Nothing left, every recommendation, x2APIC. */
+			{ 0, 0x2F, 1,
+			  (1ULL << 1) | (1ULL << 8) | (1ULL << 9) | (1ULL << 11)
+			  | (1ULL << 10) | (1ULL << 12) | (1ULL << 2)
+			  | (1ULL << 17) | (1ULL << 50) },
+			/*
+			 * pavillion's firmware hands over 0x0000220000000400,
+			 * and its type-40h IVHD's flags are 0xB0 -- IotlbSup,
+			 * Coherent and PPRSup, read off its IVRS (copied
+			 * 15/12/2026): BlkStopMrkEn kept, EPHEn (45) dropped,
+			 * and Coherent set because the flags recommend it.
+			 */
+			{ 0x0000220000000400ULL, 0xB0, 0,
+			  (1ULL << 41) | (1ULL << 10) | (1ULL << 12)
+			  | (1ULL << 2) },
+			/*
+			 * QEMU's IVHD flags: HtTunEn, IotlbSup, PrefSup and
+			 * PPRSup -- bits 0, 4, 6, 7 -- and an engine at reset.
+			 */
+			{ 0, 0xD1, 0,
+			  (1ULL << 1) | (1ULL << 12) | (1ULL << 2) },
+		};
+
+		for (unsigned i = 0; i < sizeof(w) / sizeof(w[0]); i++) {
+			n++;
+			if (iommu_amd_control_word(w[i].found, w[i].flags,
+						   w[i].x2apic) != w[i].want)
+				DECODE_BAD("the AMD control word (#611)");
+		}
+	}
+
+	/*
+	 * #611: what a detach of 00:03.0 from domain 7 sends: its entry, then
+	 * the domain's pages, all of them (S, the address all ones, and the
+	 * directories with them) -- Rev 3.11 Figures 45 and 46, §2.4.2.
+	 */
+	{
+		uint64_t c[2][2];
+		unsigned k = iommu_amd_detach_commands(0x0018, 7, c);
+
+		n++;
+		if (k != 2 || c[0][0] != ((2ULL << 60) | 0x0018) || c[0][1] != 0
+		    || c[1][0] != ((3ULL << 60) | (7ULL << 32))
+		    || c[1][1] != (0x7FFFFFFFFFFFF000ULL | 3ULL))
+			DECODE_BAD("a detach's commands (#611)");
+	}
 
 	/*
 	 * #659: the DMAR's x2APIC opt-out, which counts only beside
@@ -1027,7 +1123,7 @@ int iommu_decode_check(unsigned *ran, unsigned *wrong)
 		for (unsigned i = 0; i < sizeof(f) / sizeof(f[0]); i++) {
 			n++;
 			if (iommu_vtd_dmar_opts_out(f[i].flags) != f[i].out)
-				bad++;
+				DECODE_BAD("the DMAR's x2APIC opt-out");
 		}
 	}
 
@@ -1038,6 +1134,8 @@ int iommu_decode_check(unsigned *ran, unsigned *wrong)
 
 	return bad == 0;
 }
+
+#undef	DECODE_BAD
 
 /*
  * ── #681: IVHD device entries, walked out of literal blocks ───────────
@@ -1270,6 +1368,57 @@ int iommu_ivrs_check(unsigned *ran, unsigned *wrong, const char **which)
 		*wrong = bad;
 
 	return bad == 0;
+}
+
+/*
+ * ── #611: a command ring restarted, on a fabricated engine ───────────
+ *
+ * QEMU's engine goes on after a command error, so the restart is asked of a
+ * fabricated one, as #599 asks the event log's: its registers are words of
+ * memory and its CONTROL writes are kept in order.
+ *
+ *	C1: stopped -- CmdBufRun clear -- with CmdBufEn set and two commands
+ *	    queued: restarted, CONTROL written twice, CmdBufEn off and THEN on
+ *	    and every other bit as it was, head and tail at zero.
+ *	C2: still running: nothing written, and no restart answered.
+ */
+int iommu_amd_command_check(unsigned *ran, unsigned *wrong)
+{
+	uint64_t head, tail, status, control;
+	uint64_t log[IOMMU_AMD_CONTROL_LOG];
+	unsigned logged;
+	struct iommu_amd_cmdring v = { &head, &tail, &status, &control,
+				       log, &logged };
+	const uint64_t on = (1ULL << 0) | (1ULL << 2) | (1ULL << 12);
+	const uint64_t cmdbuf_en = 1ULL << 12, cmdbuf_run = 1ULL << 4;
+	int r;
+
+	*ran = 0;
+	*wrong = 0;
+
+	head = 0x40;
+	tail = 0x60;
+	status = 0;
+	control = on;
+	logged = 0;
+	r = iommu_amd_command_restart(&v);
+	(*ran)++;
+	if (r != 1 || logged != 2 || log[0] != (on & ~cmdbuf_en)
+	    || log[1] != on || head != 0 || tail != 0 || control != on)
+		(*wrong)++;
+
+	head = 0x40;
+	tail = 0x60;
+	status = cmdbuf_run;
+	control = on;
+	logged = 0;
+	r = iommu_amd_command_restart(&v);
+	(*ran)++;
+	if (r != 0 || logged != 0 || head != 0x40 || tail != 0x60
+	    || control != on)
+		(*wrong)++;
+
+	return *wrong == 0;
 }
 
 /*

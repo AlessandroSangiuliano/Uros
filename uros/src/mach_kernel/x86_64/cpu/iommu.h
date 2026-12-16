@@ -389,7 +389,7 @@ int iommu_walk_exact(void);
  * Intel's SAGAW when only three of them exist, on the same day it was written,
  * against a case no hardware we can run would ever have produced.
  */
-int iommu_decode_check(unsigned *ran, unsigned *wrong);
+int iommu_decode_check(unsigned *ran, unsigned *wrong, const char **which);
 
 /*
  * The IVRS's device entries walked out of literal blocks, against the devices
@@ -408,6 +408,19 @@ int iommu_ivrs_check(unsigned *ran, unsigned *wrong, const char **which);
 int iommu_amd_registers_answer(uint64_t control, uint64_t features);
 int iommu_amd_cap_enabled(unsigned unit);
 int iommu_amd_answer_check(unsigned *ran, unsigned *wrong);
+
+/*
+ * An AMD command ring the engine stopped, restarted as Rev 3.11 §2.4 says, on
+ * a fabricated engine -- QEMU's never stops (#611).  Runs on every board.
+ */
+int iommu_amd_command_check(unsigned *ran, unsigned *wrong);
+
+/*
+ * #611: a slot of an AMD unit's command ring, its first quadword -- the opcode
+ * in 63:60 -- or zero where there is no ring.  The boot reads slot 0 after
+ * -I, the command the enable sent.
+ */
+uint64_t iommu_amd_ring_slot(unsigned unit, unsigned slot);
 
 /*
  * Which engine is responsible for one device, or -1 if none is.
@@ -440,7 +453,8 @@ int iommu_unit_for(uint16_t segment, uint8_t bus, uint8_t dev, uint8_t func);
 struct iommu_tables {
 	uint64_t	root;		/* device table (AMD) or root table   */
 	uint64_t	root_bytes;
-	uint64_t	command;	/* AMD's command buffer, else zero    */
+	uint64_t	command;	/* AMD's command rings, a frame per
+					   unit (#611), else zero             */
 	uint64_t	event;		/* AMD's event log, else zero         */
 	unsigned	devices;	/* device entries actually written    */
 	unsigned	contexts;	/* Intel's per-bus tables, else zero  */
