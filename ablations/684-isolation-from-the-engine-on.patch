@@ -5,10 +5,10 @@ Run: --iommu amd-xt --entry 37 300
 Expect: a device could be confined to what it is granted: yes — WRONG, isolation is -I's and -I was not given \(#684\)
 
 diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu.c b/uros/src/mach_kernel/x86_64/cpu/iommu.c
-index b61c092b8..24d8bf7c4 100644
+index 70ff67184..364d9c547 100644
 --- a/uros/src/mach_kernel/x86_64/cpu/iommu.c
 +++ b/uros/src/mach_kernel/x86_64/cpu/iommu.c
-@@ -2892,7 +2892,7 @@ int iommu_can_isolate(void)
+@@ -2977,7 +2977,7 @@ int iommu_can_isolate(void)
  	 * engine on with every device passing through, and that is not a
  	 * request to confine anything.
  	 */
@@ -16,4 +16,4 @@ index b61c092b8..24d8bf7c4 100644
 +	if (!translating)
  		return 0;
  
- 	for (unsigned i = 0; i < nunits; i++)
+ 	/*
