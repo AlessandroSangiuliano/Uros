@@ -1,0 +1,19 @@
+Kind: widen
+Issue: #684
+Holds open: an Intel engine that requires interrupt remapping -- the live engine's IRREQ is reported set, whatever its ECAP says; QEMU's engine reports it clear
+Run: --iommu intel-eim --entry 14 300
+Premise: and blocks every interrupt until it remaps
+Note: the fixed tree fails under it, by construction: a boot without -i on an engine that requires remapping is WRONG, which is what #684 makes the boot say
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c b/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c
+index 200adfe4b..39c2102d0 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c
++++ b/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c
+@@ -1311,6 +1311,7 @@ static void read_hardware(unsigned index, uint64_t base, uint64_t size)
+ 
+ 	iommu_vtd_decode(cap, ecap, &bits, &levels, &ir, &coherent);
+ 	iommu_vtd_interrupt_decode(ecap, &interrupt);
++	interrupt.required = 1;
+ 
+ 	iommu_record_hardware(index, version, bits, levels, ir, coherent,
+ 			      cap, ecap);
