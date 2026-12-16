@@ -1235,7 +1235,8 @@ device_md_msi_unregister(unsigned int slot)
 {
 	struct pci_msix	gone;
 	struct pci_msi	plain;
-	int		forgot = 1;	/* #684 */
+	unsigned int	bus = 0, dev = 0, func = 0;
+	int		detached = 0, forgot = 1, live = 0;	/* #684 */
 
 	if (slot < DEVICE_MD_MSI_BASE || slot >= DEVICE_MD_SLOTS)
 		return;
@@ -1246,11 +1247,31 @@ device_md_msi_unregister(unsigned int slot)
 	 * instead of reaching whoever holds the vector next.  #977: a table's
 	 * entry or a plain MSI, whichever the slot was given.
 	 */
-	if (msi_detach(slot, &gone))
-		forgot = msi_unremap_vector(slot, gone.bus, gone.dev, gone.func);
-	else if (msi_detach_plain(slot, &plain))
-		forgot = msi_unremap_vector(slot, plain.bus, plain.dev,
-					    plain.func);
+	if (msi_detach(slot, &gone)) {
+		bus = gone.bus;
+		dev = gone.dev;
+		func = gone.func;
+		detached = 1;
+	} else if (msi_detach_plain(slot, &plain)) {
+		bus = plain.bus;
+		dev = plain.dev;
+		func = plain.func;
+		detached = 1;
+	}
+
+	/*
+	 * #684: what the forget answered, and the entry read back from the
+	 * table: the two halves have to agree.  A forget whose failure was
+	 * dropped calls an entry gone that is still live.
+	 */
+	if (detached) {
+		forgot = msi_unremap_vector(slot, bus, dev, func);
+		live = msi_entry_live(slot, bus, dev, func);
+	}
+	if (forgot && live)
+		printf("device_md_msi_unregister: WRONG -- slot %u's remapping "
+		       "entry is still live, though its forget said it was "
+		       "gone (#684)\n", slot);
 
 	/*
 	 * #684: and said when its entry could not be forgotten -- its write or
