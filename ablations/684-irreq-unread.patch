@@ -7,10 +7,10 @@ Expect: no -i: interrupt remapping off in every engine, as found \(#659\)
 Note: the fixed arm fails as well, by construction -- it says "off, and REQUIRED by 1 engine(s) ... — WRONG", as it should (#1139's shape) -- and does not print this Expect, which every boot without -i and without IRREQ prints: only over the widen does it tell the arms apart
 
 diff --git a/uros/src/mach_kernel/x86_64/boot/boot_c.c b/uros/src/mach_kernel/x86_64/boot/boot_c.c
-index 155f3d87b..c76095b90 100644
+index 6222a794b..2fde94e3e 100644
 --- a/uros/src/mach_kernel/x86_64/boot/boot_c.c
 +++ b/uros/src/mach_kernel/x86_64/boot/boot_c.c
-@@ -8181,22 +8181,7 @@ static void iommu_selftest(void)
+@@ -8212,22 +8212,7 @@ static void iommu_selftest(void)
  			 * wrote.  This branch was Intel's alone, so the AMD
  			 * half of #677 was written and never reached.
  			 */
@@ -34,12 +34,12 @@ index 155f3d87b..c76095b90 100644
  
  			iommu_turn_off_inherited_remapping();
  			on = iommu_engines_remapping();
-@@ -8206,13 +8191,6 @@ static void iommu_selftest(void)
+@@ -8237,13 +8222,6 @@ static void iommu_selftest(void)
  				kputdec(on);
  				kputs(" engine(s) — WRONG, a message in the old"
  				      " format may be refused (#659)\r\n");
 -			} else if (required != 0) {
--				kputs("off, and REQUIRED by ");
+-				kputs("off, and required by ");
 -				kputdec(required);
 -				kputs(" engine(s), which block every interrupt"
 -				      " until it is on — WRONG, every pin and"
