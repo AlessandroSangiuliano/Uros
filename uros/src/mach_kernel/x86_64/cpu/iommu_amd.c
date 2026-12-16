@@ -3160,6 +3160,25 @@ static int amd_irt_write(uint16_t device, uint8_t vector, const uint64_t e[2])
 	return 1;
 }
 
+/*
+ * #684: whether the entry for `vector' in `device''s table is live, read from
+ * the table -- RemapEn, bit 0 in both formats (Rev 3.11 Tables 20, 22) -- and
+ * not from what a write answered.
+ */
+int iommu_amd_entry_live(uint16_t device, uint8_t vector)
+{
+	uint64_t base;
+	int k = amd_irt_find(device);
+
+	if (k < 0)
+		return 0;
+	base = phys_to_direct(amd_irt[k].table);
+	if (!amd_x2apic)
+		return (((volatile uint32_t *)(uintptr_t)base)[vector] & 1u) != 0;
+	return (((volatile uint64_t *)(uintptr_t)
+		 (base + (uint64_t)vector * 16u))[0] & 1u) != 0;
+}
+
 int iommu_amd_remap_entry(uint16_t device, uint8_t vector, uint32_t apic_id)
 {
 	struct iommu_irte e = { vector, apic_id, 0, 0 };
@@ -3177,9 +3196,14 @@ int iommu_amd_remap_entry(uint16_t device, uint8_t vector, uint32_t apic_id)
 	return amd_irt_write(device, vector, w);
 }
 
-void iommu_amd_forget_entry(uint16_t device, uint8_t vector)
+/*
+ * #684: answers whether the entry is gone -- written empty and out of the
+ * engine's cache.  It dropped its own failure, and a slot whose entry was
+ * still live went back to be handed out.
+ */
+int iommu_amd_forget_entry(uint16_t device, uint8_t vector)
 {
 	const uint64_t none[2] = { 0, 0 };
 
-	(void) amd_irt_write(device, vector, none);
+	return amd_irt_write(device, vector, none);
 }

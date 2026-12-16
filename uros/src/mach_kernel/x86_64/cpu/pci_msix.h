@@ -224,7 +224,10 @@ extern int msi_detach(unsigned int slot, struct pci_msix *gone);
 extern int msi_remap_vector(unsigned int slot, unsigned int bus,
 			    unsigned int dev, unsigned int func,
 			    unsigned long long *address, unsigned int *data);
-extern void msi_unremap_vector(unsigned int slot, unsigned int bus,
-			       unsigned int dev, unsigned int func);
+extern int msi_unremap_vector(unsigned int slot, unsigned int bus,
+			      unsigned int dev, unsigned int func);	/* #684 */
+/* #684: whether the slot's remapping entry is live, read from the table. */
+extern int msi_entry_live(unsigned int slot, unsigned int bus,
+			  unsigned int dev, unsigned int func);
 
 #endif	/* _X86_64_CPU_PCI_MSIX_H_ */

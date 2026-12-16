@@ -8677,7 +8677,27 @@ static void msix_table_selftest(void)
 	 * bit in the table the kernel owns, and it stops the write at source.
 	 */
 	pci_msix_disarm(&m, 0);
-	msi_unremap_vector(slot, 0, nic, 0);
+	{
+		/*
+		 * #684: what the forget answered against the entry read back
+		 * from the table -- they have to agree, and a forget whose
+		 * failure was dropped says gone of an entry still live.
+		 */
+		int forgot = msi_unremap_vector(slot, 0, nic, 0);
+		int live = msi_entry_live(slot, 0, nic, 0);
+
+		if (forgot && live)
+			kputs("UrMach x86-64: the 82574L's slot's remapping"
+			      " entry is still live, and its forget said it was"
+			      " gone — WRONG (#684)\r\n");
+		else if (!forgot)
+			kputs(live ? "UrMach x86-64: the 82574L's slot's"
+				     " remapping entry could not be forgotten,"
+				     " and it is still live — WRONG (#684)\r\n"
+				   : "UrMach x86-64: the 82574L's slot's"
+				     " remapping entry is gone, and its forget"
+				     " said it failed — WRONG (#684)\r\n");
+	}
 	device_md_msi_unregister(slot);
 }
 
@@ -10064,7 +10084,27 @@ static void reach_msix_selftest(uint32_t target)
 	pci_msix_disarm(&m, 0);
 	if (!(control & PCI_MSIX_CTL_ENABLE))
 		pci_msix_disable(&m);
-	msi_unremap_vector(slot, 0, nic, 0);
+	{
+		/*
+		 * #684: what the forget answered against the entry read back
+		 * from the table -- they have to agree, and a forget whose
+		 * failure was dropped says gone of an entry still live.
+		 */
+		int forgot = msi_unremap_vector(slot, 0, nic, 0);
+		int live = msi_entry_live(slot, 0, nic, 0);
+
+		if (forgot && live)
+			kputs("UrMach x86-64: the 82574L's slot's remapping"
+			      " entry is still live, and its forget said it was"
+			      " gone — WRONG (#684)\r\n");
+		else if (!forgot)
+			kputs(live ? "UrMach x86-64: the 82574L's slot's"
+				     " remapping entry could not be forgotten,"
+				     " and it is still live — WRONG (#684)\r\n"
+				   : "UrMach x86-64: the 82574L's slot's"
+				     " remapping entry is gone, and its forget"
+				     " said it failed — WRONG (#684)\r\n");
+	}
 	device_md_msi_unregister(slot);
 	if (!had_interrupts)
 		interrupts_disable();

@@ -593,15 +593,27 @@ int iommu_remap_hpet(uint8_t number, unsigned comparator, uint8_t vector,
 				    address, data);
 }
 
-void iommu_forget_msi(unsigned slot, uint16_t bdf, uint8_t vector)
+/*
+ * #684: whether a slot's entry is live, read from the table itself -- the other
+ * half of what iommu_forget_msi() answers, so that the two can be compared.
+ */
+int iommu_msi_entry_live(unsigned slot, uint16_t bdf, uint8_t vector)
 {
 	if (!iommu_interrupts_remapped())
-		return;
+		return 0;
+	if (found_vendor == IOMMU_AMD)
+		return iommu_amd_entry_live(bdf, vector);
+	return iommu_vtd_msi_live(slot);
+}
+
+int iommu_forget_msi(unsigned slot, uint16_t bdf, uint8_t vector)
+{
+	if (!iommu_interrupts_remapped())
+		return 1;
 
 	if (found_vendor == IOMMU_AMD)
-		iommu_amd_forget_entry(bdf, vector);
-	else
-		iommu_vtd_forget_msi(slot);
+		return iommu_amd_forget_entry(bdf, vector);
+	return iommu_vtd_forget_msi(slot);
 }
 
 /*

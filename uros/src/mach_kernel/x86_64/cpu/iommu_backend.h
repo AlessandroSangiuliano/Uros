@@ -218,7 +218,8 @@ int iommu_vtd_remap_hpet(unsigned comparator, uint16_t source, uint8_t vector,
 int iommu_vtd_hpet_words(unsigned comparator, uint16_t source, uint8_t vector,
 			 uint32_t apic_id, int x2apic, uint32_t *index,
 			 uint64_t irte[2], uint32_t *address, uint32_t *data);
-void iommu_vtd_forget_msi(unsigned slot);
+int iommu_vtd_forget_msi(unsigned slot);	/* #684: 0 if it stayed */
+int iommu_vtd_msi_live(unsigned slot);		/* #684: read from the table */
 
 /*
  * #598 phase 4: turn remapping on in every Intel engine, all or nothing, and
@@ -265,7 +266,8 @@ unsigned iommu_amd_ir_found_on(void);
 void iommu_amd_ir_off_inherited(void);
 unsigned iommu_amd_ir_running(void);
 int iommu_amd_remap_entry(uint16_t device, uint8_t vector, uint32_t apic_id);
-void iommu_amd_forget_entry(uint16_t device, uint8_t vector);
+int iommu_amd_entry_live(uint16_t device, uint8_t vector);	/* #684 */
+int iommu_amd_forget_entry(uint16_t device, uint8_t vector);
 
 /*
  * ── Stage 3: page-table entries ──────────────────────────────────────

@@ -619,7 +619,13 @@ int iommu_remap_hpet(uint8_t number, unsigned comparator, uint8_t vector,
  * function and the vector too, because on AMD the entry is the vector's in
  * that function's own table.
  */
-void iommu_forget_msi(unsigned slot, uint16_t bdf, uint8_t vector);
+/*
+ * #684: answers whether the slot's entry is gone -- 0 when its write or its
+ * invalidation failed, the entry possibly still live: that slot's vector is
+ * not to be handed out again.
+ */
+int iommu_forget_msi(unsigned slot, uint16_t bdf, uint8_t vector);
+int iommu_msi_entry_live(unsigned slot, uint16_t bdf, uint8_t vector);
 
 /*
  * The requester id an I/O APIC's messages carry, from the firmware's table:
