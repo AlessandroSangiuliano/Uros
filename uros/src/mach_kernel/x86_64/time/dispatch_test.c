@@ -91,6 +91,15 @@ static volatile int	dispatch_test_state_after_l;
 static volatile int	dispatch_test_ahead_pri;
 
 /*
+ * [4]: the master's ticks let go by because the master was not idle in its
+ * state as the probe began -- that tick's callouts had already woken a thread
+ * for it, which it was dispatching, and L would go to a run queue behind it.
+ * In 4 boots of 6 at two processors on omen, and 2 of 4 on victus, the master
+ * was so dispatching a thread at priority 1 at the one tick [4] then asked.
+ */
+static volatile int	dispatch_test_busy_ticks;
+
+/*
  * Called from the master's tick, after it has run its callout queue, by the
  * widen's call site; never otherwise.  Interrupt context: the wakeups, once.
  */
@@ -101,6 +110,11 @@ dispatch_test_tick_probe(void)
 
 	if (!dispatch_test_armed)
 		return;
+	if (dispatch_test_hold == 1 &&
+	    current_processor()->state != PROCESSOR_IDLE) {
+		dispatch_test_busy_ticks++;
+		return;
+	}
 	dispatch_test_armed = 0;
 	dispatch_test_was_idle =
 	    (current_thread() == current_processor()->idle_thread);
@@ -231,6 +245,7 @@ dispatch_test_arm(int order, int bind, int hold, int *queued, int *before)
 	dispatch_test_seq = 0;
 	dispatch_test_hold = 0;
 	dispatch_test_hold_late = 0;
+	dispatch_test_busy_ticks = 0;
 	dispatch_test_order = order;
 	dispatch_test_bind = bind;
 	for (i = 0; i < 2; i++) {
@@ -349,11 +364,17 @@ dispatch_test(void)
 		       "ASKED -- one processor, none to hold it from (#1158)\n");
 	else {
 		r = dispatch_test_arm(1, 1, 1, &queued, &before);
-		if (r < 0 || !dispatch_test_fired)
+		if (r < 0 || (!dispatch_test_fired &&
+			      dispatch_test_busy_ticks == 0))
 			printf("dispatch_test: [4] L's lock held while H is "
 			       "woken: %s -- WRONG (#1158)\n", r < 0 ?
 			       "H and L did not both park" :
 			       "the tick probe was not called");
+		else if (!dispatch_test_fired)
+			printf("dispatch_test: [4] L's lock held while H is "
+			       "woken: NOT ASKED -- at each of the master's %d "
+			       "ticks it was dispatching a thread the tick had "
+			       "woken (#1158)\n", dispatch_test_busy_ticks);
 		else if (!dispatch_test_was_idle || dispatch_test_hold_late ||
 			 dispatch_test_hold != 4 || before)
 			printf("dispatch_test: [4] L's lock held while H is "
@@ -375,9 +396,11 @@ dispatch_test(void)
 		else
 			printf("dispatch_test: [4] L's lock held on cpu %d from "
 			       "its wakeup to %d ms past H's: its runq null "
-			       "throughout, and %s ran first (#1158)%s\n", other,
+			       "throughout, and %s ran first; %d of the master's "
+			       "ticks let go by, busy (#1158)%s\n", other,
 			       DISPATCH_HOLD_MS, dispatch_test_ran[DISPATCH_H] <
 			       dispatch_test_ran[DISPATCH_L] ? "H" : "L",
+			       dispatch_test_busy_ticks,
 			       r ? "" : ", though they did not both run -- WRONG");
 	}
 
