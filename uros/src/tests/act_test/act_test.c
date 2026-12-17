@@ -1743,11 +1743,14 @@ arm_seven_suspend_in_page_faults(void)
  * it to stop.  On the epic at b146545f a round so said WRONG of 37700 turns
  * at one processor under TCG, the development kernel's count of returns to
  * ring 3 asked to stop at 0; a stamp of the call before the message, which
- * #1069's first round took for the moment of the stop, cannot be that.  The
- * count is the exact judge of a spinner that goes back to ring 3 asked to
- * stop, and at one processor says WRONG itself (trap.c, return_ast_check(),
+ * #1069's first round took for the moment of the stop, cannot be that -- arm
+ * seven met the same of its pages on 07/10, its 🔴 note above.  The count is
+ * the exact judge of a spinner that goes back to ring 3 asked to stop, and at
+ * one processor says WRONG itself (trap.c, return_ast_check(),
  * thread_return_ast_report()).  What this arm judges is a turn after
  * thread_suspend() answered, by when the spinner has stopped.
+ * ablations/1069-widen-suspender-asleep-in-the-call.patch holds the sleep
+ * open, and 1069-turns-in-the-call-judged over it judges those turns again.
  */
 #define	ARM8_ROUNDS	10
 #define	ARM8_NOT_ASKED	(-1)
