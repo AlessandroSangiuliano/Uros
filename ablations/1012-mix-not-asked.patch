@@ -1,0 +1,21 @@
+Kind: ablation
+Issue: #1012
+Takes out: the verdict's question of a report that never arrived whole -- suite-i386.sh --judge says it never reported and no more, so that a report spread among ush's banner by the two writers on COM1 reads as a test that never answered, as xfile_write's NOT ASKED did on 26/11
+Script: scripts/harness-lifecycle-check.sh
+Script: --only
+Script: i386judge
+Expect: lifecycle: i386judge mixed: a passing log with the exec tests' report spread among ush's banner: exit 1, .*, not said mixed .* -- WRONG
+Note: nothing is booted: i386judge asks suite-i386.sh --judge of logs it writes, so either accelerator reads the same
+
+diff --git a/scripts/suite-i386.sh b/scripts/suite-i386.sh
+index 8ad7aa9e8..7451e138f 100755
+--- a/scripts/suite-i386.sh
++++ b/scripts/suite-i386.sh
+@@ -377,7 +377,6 @@ judge_bundle() {	# judge_bundle LOG CUT -> prints the reasons; status 0 = passed
+ 		clean "$log" | grep -aq "$m" || { echo "    never said: $m"; bad=1; }
+ 	done
+ 	open_reports "$log" | sed 's/^/    started and never reported: /' | grep . && bad=1
+-	mixed_reports "$log" | sed 's/^/    a report mixed with another writer'\''s bytes: /' | grep . && bad=1
+ 	return $bad
+ }
+ 

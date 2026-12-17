@@ -281,6 +281,34 @@ open_reports() {
 	done
 }
 
+# #1012: and of those, each whose closing line is in the log all the same, its
+# letters in order among another writer's bytes.  On i386 the kernel's console
+# and char_server's uart.so write COM1 with no lock in common (#287, #544), and
+# ush's banner has come out between a report's letters: on 26/11 xfile_write's
+# NOT ASKED, spread over 170 bytes, was read as a test that never reported, and
+# a reader went after xfile_test.  scripts/mixed-report.py says where the
+# letters are and what else is in the stretch; every start line and the other
+# reports' closing lines are masked, which are no place for this one's letters
+# (the bound and its measure are in its header).  Said beside "never reported",
+# not in place of it: a verdict read through another writer's bytes is not a
+# verdict read, and the run still fails.
+mixed_reports() {
+	local log=$1 i k out
+	local -a masks
+	for ((i = 0; i < ${#PAIRS[@]}; i += 2)); do
+		clean "$log" | grep -aq "${PAIRS[i]}" || continue
+		! clean "$log" | grep -aq "${PAIRS[i+1]}" || continue
+		masks=()
+		for ((k = 0; k < ${#PAIRS[@]}; k += 2)); do
+			masks+=(--mask "${PAIRS[k]}")
+			[ $k = $i ] || masks+=(--mask "${PAIRS[k+1]}")
+		done
+		out=$(python3 -I "$REPO/scripts/mixed-report.py" "$log" "${PAIRS[i+1]}" "${masks[@]}") &&
+			echo "${PAIRS[i]%% (}, awaiting ${PAIRS[i+1]}: $out"
+	done
+	return 0
+}
+
 # Why a run that went quiet was cut, from what its log shows (#768).  The run
 # waits for every line it must say, so a boot that ran to the bundle's end
 # without one of them goes quiet and stays so: that is not a machine that
@@ -349,6 +377,7 @@ judge_bundle() {	# judge_bundle LOG CUT -> prints the reasons; status 0 = passed
 		clean "$log" | grep -aq "$m" || { echo "    never said: $m"; bad=1; }
 	done
 	open_reports "$log" | sed 's/^/    started and never reported: /' | grep . && bad=1
+	mixed_reports "$log" | sed 's/^/    a report mixed with another writer'\''s bytes: /' | grep . && bad=1
 	return $bad
 }
 
