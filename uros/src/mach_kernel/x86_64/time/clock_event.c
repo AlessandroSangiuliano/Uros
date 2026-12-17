@@ -1594,7 +1594,6 @@ clock_event_tick(struct trap_frame *frame)
 		lapic_eoi();
 	(void) clock_event_arm_tick();
 	clock_event_callout_arm(cpu);	/* #1025: the queue's, if sooner */
-	clock_event_lost_knock(cpu);	/* #1061: another's, if it lost one */
 	if (cpu == (unsigned) master_cpu)
 		backstop_tick();	/* #1061: is the backstop beating */
 
@@ -1825,14 +1824,16 @@ clock_event_backstop_check(void)
 }
 
 /*
- * #1061: from each processor's tick, a message for its queue to any other
- * processor up whose timer is armed for a deadline gone by a second and more,
- * one a second at most for each, whichever processor's tick sends it: its
- * handler asks clock_event_lost().  A processor that lost its interrupt has
- * nothing of its own that would find it: halted, it waits for an interrupt
- * that never comes, and running a thread that spins -- #1061's master ran one
- * on thread_switch() -- it may never enter the kernel again.  The boot
- * processor's is found by the backstop too, which sends these as well.
+ * #1061: from the backstop's interrupt on the boot processor, a message for
+ * its queue to every other processor up whose timer is armed for a deadline
+ * gone by a second and more, one a second at most for each: its handler asks
+ * clock_event_lost().  A processor that lost its interrupt has nothing of its
+ * own that would find it: halted, it waits for an interrupt that never comes,
+ * and running a thread that spins -- #1061's master ran one on
+ * thread_switch() -- it may never enter the kernel again.  Sent from the
+ * backstop alone, and not from every processor's tick as well: with a
+ * backstop the ticks' messages found nothing it would not, and no boot could
+ * fail without them.
  */
 static void
 clock_event_lost_knock(unsigned me)

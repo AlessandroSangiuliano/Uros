@@ -61,18 +61,19 @@
  *     urmach_wait_until() for as long, through its own clamp: still waiting
  *     after CT_X_MS, and KERN_ABORTED when woken.  Asked on every timebase.
  *
- * [7] A timer that lost its interrupt is found by another processor's tick,
- *     on a processor that never waits (#1061).  This thread, bound to a
+ * [7] A timer that lost its interrupt is found by the backstop's message, on
+ *     a processor that never waits (#1061).  This thread, bound to a
  *     processor not the master's, has its timer lose the interrupt it is
  *     armed for just after a tick (clock_event_lose()), and spins with
  *     interrupts on: never at its idle loop, as #1061's master spun on
- *     thread_switch(), and with no tick to preempt it.  Another processor's
- *     tick must find its deadline a second gone and send it a message, whose
- *     handler finds the loss and arms the timer again, within CT_LOST_SECS:
- *     found by nothing else, and not found, are WRONG.  The loss is the
- *     test's, not counted and not said WRONG by the kernel.  NOT ASKED with
- *     one processor, on the HPET's broadcast, with no TSC rate, and where an
- *     interrupt of the timer already waited at each of CT_LOST_TRIES ticks.
+ *     thread_switch(), and with no tick to preempt it.  The backstop's
+ *     interrupt, on the master, must find its deadline a second gone and send
+ *     it a message, whose handler finds the loss and arms the timer again,
+ *     within CT_LOST_SECS: found by nothing else, and not found, are WRONG.
+ *     The loss is the test's, not counted and not said WRONG by the kernel.
+ *     NOT ASKED with one processor, with no backstop, on the HPET's
+ *     broadcast, with no TSC rate, and where an interrupt of the timer
+ *     already waited at each of CT_LOST_TRIES ticks.
  *
  * [8] A timer that lost its interrupt on the boot processor, which waits, is
  *     found by the backstop (#1061), at one processor as at more.  This
@@ -81,11 +82,9 @@
  *     the processor halts before the deadline goes by, and no interrupt of its
  *     timer will end the halt.  The backstop's must (time/backstop.c), finding
  *     the loss a second on and arming the timer again, the sleep's callout
- *     long due and so run at once -- or, where there are more processors,
- *     another's tick by its message, whichever comes first; at one processor
- *     the backstop alone, within CT_LOST_SECS.  Not found, the sleep never
- *     ends, and neither does callout_test.  NOT ASKED as [7] is, but for one
- *     processor, and where there is no backstop, which its start said WRONG.
+ *     long due and so run at once, within CT_LOST_SECS.  Not found, the sleep
+ *     never ends, and neither does callout_test.  NOT ASKED as [7] is, but
+ *     for one processor; where there is no backstop, its start said WRONG.
  *
  * [9] The backstop, silent, is mended by the master's tick (#1061): the RTC's
  *     register C left unread once, as a lost edge leaves IRQ 8 high, or the
@@ -577,12 +576,14 @@ ct_lost(int *ok)
 	int		x = ct_other(master_cpu, master_cpu);
 
 	if (why == 0 && x < 0)
-		why = "one processor, no other's tick to find it";
+		why = "one processor, none to be sent a message";
+	if (why == 0 && backstop_source() == BACKSTOP_NONE)
+		why = "no backstop to send it, as its start said";
 	if (why == 0 && !ct_lose_on(x, rate))
 		why = CT_LOST_NOT_MADE;
 	if (why != 0) {
 		printf("callout_test: [7] a timer's lost interrupt, found by "
-		       "another processor's tick: NOT ASKED -- %s (#1061)\n", why);
+		       "the backstop's message: NOT ASKED -- %s (#1061)\n", why);
 		return (0);
 	}
 	t0 = rdtsc();
@@ -617,7 +618,6 @@ ct_lost_backstop(int *ok)
 	uint64_t	rate, t0, slept;
 	unsigned	found;
 	const char	*why = ct_lost_why(&rate);
-	int		alone = ct_other(master_cpu, master_cpu) < 0;
 
 	if (why == 0 && backstop_source() == BACKSTOP_NONE)
 		why = "no backstop, as its start said";
@@ -642,16 +642,15 @@ ct_lost_backstop(int *ok)
 	}
 	thread_bind(current_thread(), PROCESSOR_NULL);
 
-	*ok = found != 0 && slept < CT_LOST_SECS * rate &&
-	      (!alone || found == CLOCK_EVENT_LOST_BY_BACKSTOP + 1);
+	*ok = found == CLOCK_EVENT_LOST_BY_BACKSTOP + 1 &&
+	      slept < CT_LOST_SECS * rate;
 	printf("callout_test: [8] the boot processor's timer lost the interrupt "
 	       "it was armed for, its thread asleep for 10 ms: %s%s, the sleep "
 	       "%llu ms%s (#1061)\n",
 	       found == 0 ? "not found" :
 	       found == CLOCK_EVENT_LOST_BY_BACKSTOP + 1 ?
 	       "found by the backstop, " : "found at another processor's message",
-	       found == CLOCK_EVENT_LOST_BY_BACKSTOP + 1 ? backstop_name() :
-	       found != 0 && alone ? ", with no other processor to send it" : "",
+	       found == CLOCK_EVENT_LOST_BY_BACKSTOP + 1 ? backstop_name() : "",
 	       (unsigned long long) (slept * 1000 / rate),
 	       *ok ? "" : " -- WRONG");
 	return (1);
