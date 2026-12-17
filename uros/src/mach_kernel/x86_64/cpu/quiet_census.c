@@ -57,6 +57,7 @@
 #include <power_save.h>		/* #738: machine_idle_wake_counts() */
 #include <trap/trap.h>		/* #857: a line's deferrals */
 #include <time/clock_event.h>	/* #1061: the timer interrupts lost */
+#include <time/backstop.h>	/* #1061: and the backstop */
 
 /*
  * How long "quiet" is.
@@ -939,6 +940,26 @@ quiet_deferrals_so_far(int periodic)
 }
 
 /*
+ * #1061: the backstop -- which device, its interrupts so far and the silences
+ * the master's tick mended, the machine's and callout_test [9]'s -- or why
+ * there is none.
+ */
+static void
+quiet_backstop_so_far(int periodic)
+{
+	if (backstop_source() == BACKSTOP_NONE) {
+		printf_log_only_if(periodic, "quiet_census: no backstop: %s "
+				   "(#1061)\n", backstop_why_none());
+		return;
+	}
+	printf_log_only_if(periodic, "quiet_census: the backstop, %s: %llu "
+			   "interrupts, %u silences mended and %u asked by "
+			   "callout_test (#1061)\n", backstop_name(),
+			   (unsigned long long) backstop_interrupts(),
+			   backstop_mended(), backstop_mended_asked());
+}
+
+/*
  * #1061: the timer interrupts each processor up lost so far -- each said WRONG
  * as it was found, the first four of each processor -- and "none" when none
  * was; and how long after its deadline, at the latest, an interrupt of any
@@ -1113,6 +1134,7 @@ quiet_census_pass(int mycpu)
 		quiet_idle_wakes_so_far(1);
 		quiet_deferrals_so_far(1);
 		quiet_timer_losses_so_far(1);
+		quiet_backstop_so_far(1);
 	}
 
 	if (quiet_passes < QUIET_PASSES)
@@ -1169,6 +1191,7 @@ quiet_census_pass(int mycpu)
 	quiet_handoff_so_far(0);
 	quiet_deferrals_so_far(0);
 	quiet_timer_losses_so_far(0);
+	quiet_backstop_so_far(0);
 
 	(void) census_threads();
 	pset_unlock(&default_pset);

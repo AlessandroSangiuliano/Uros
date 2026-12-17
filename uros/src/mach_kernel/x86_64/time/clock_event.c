@@ -45,6 +45,7 @@
 #include <x86_64/time/line.h>		/* #593: one printf per line */
 #include <x86_64/time/window.h>		/* #593: what both windows share */
 #include <x86_64/cpu/iommu.h>		/* #598: the refusals, before the panic */
+#include <x86_64/time/backstop.h>	/* #1061: a second interrupt */
 
 /* Stamped here, read by x86_64/time/clock_dev.c's wall_gettime (#318). */
 /* And the monotonic clock advanced with the same stamp (#923). */
@@ -492,6 +493,7 @@ clock_event_init(uint8_t vector)
 
 	tick_ns = NS_PER_SEC / event_hz;
 	trap_set_handler(IPI_VECTOR_CALLOUT, clock_event_callout_message); /* #1025 */
+	backstop_init();						/* #1061 */
 	event_vector = vector;
 
 	/*
@@ -1322,6 +1324,9 @@ clock_event_drain_reports(void)
 				clock_event_lost_say(cpu, s);
 	}
 
+	/* #1061: and the backstop's silences mended. */
+	backstop_drain_report();
+
 	/* Every processor's ticks, whatever the backend (#593). */
 	tick_window_print();
 
@@ -1590,6 +1595,8 @@ clock_event_tick(struct trap_frame *frame)
 	(void) clock_event_arm_tick();
 	clock_event_callout_arm(cpu);	/* #1025: the queue's, if sooner */
 	clock_event_lost_knock(cpu);	/* #1061: another's, if it lost one */
+	if (cpu == (unsigned) master_cpu)
+		backstop_tick();	/* #1061: is the backstop beating */
 
 	/*
 	 * And the other half of the pair above (#461).
@@ -1800,42 +1807,32 @@ clock_event_lost(unsigned cpu, unsigned by)
 }
 
 /*
- * #1061: for the idle loop, with interrupts off, before it waits -- whether
- * this processor's timer went by its deadline with no interrupt taken for it,
- * so that the wait would have nothing to end it on a machine with nothing
- * else to wake it.  The loop goes round again instead, and an interrupt only
- * late comes meanwhile; one a second late is lost, noted and the timer armed
- * again here (clock_event_lost()), and then there is a deadline to wait for.
- * No register is read for the answer: an interrupt waiting in the APIC is
- * taken as soon as the loop has interrupts on again.
+ * #1061: the backstop's interrupt, on the boot processor (time/backstop.c):
+ * its own timer looked at, as a message's handler looks at its processor's,
+ * and every other processor whose timer went by a second ago sent its
+ * message -- so that a loss on every processor at once, no tick left to send
+ * one, is found too.  Its handler's context: interrupts off.
  */
-int
-clock_event_overdue(void)
+void
+clock_event_backstop_check(void)
 {
 	unsigned	cpu = cpu_number();
-	uint64_t	armed, now, rate = tsc_hz();
 
-	if (cpu >= NCPUS || rate == 0 || (ops != &tscdl_ops && ops != &lapic_ops))
-		return 0;
-	armed = armed_tsc[cpu];
-	if (armed == 0 || in_clock_handler[cpu])
-		return 0;
-	now = rdtsc();
-	if (now <= armed)
-		return 0;
-	if (now - armed < rate)
-		return 1;
-	(void) clock_event_lost(cpu, CLOCK_EVENT_LOST_BY_IDLE);
-	return 0;
+	if (cpu >= NCPUS)
+		return;
+	(void) clock_event_lost(cpu, CLOCK_EVENT_LOST_BY_BACKSTOP);
+	clock_event_lost_knock(cpu);
 }
 
 /*
  * #1061: from each processor's tick, a message for its queue to any other
  * processor up whose timer is armed for a deadline gone by a second and more,
  * one a second at most for each, whichever processor's tick sends it: its
- * handler asks clock_event_lost().  A processor that lost its interrupt and
- * never comes to its idle loop -- #1061's master ran a thread spinning on
- * thread_switch() -- has nothing of its own that would find it.
+ * handler asks clock_event_lost().  A processor that lost its interrupt has
+ * nothing of its own that would find it: halted, it waits for an interrupt
+ * that never comes, and running a thread that spins -- #1061's master ran one
+ * on thread_switch() -- it may never enter the kernel again.  The boot
+ * processor's is found by the backstop too, which sends these as well.
  */
 static void
 clock_event_lost_knock(unsigned me)
@@ -1883,7 +1880,8 @@ clock_event_lost_say(unsigned cpu, uint32_t i)
 	       "level %u; armed again, the %u%s time -- WRONG (#1061)\n", cpu,
 	       n->for_callout ? "callouts" : "tick",
 	       (unsigned long long) (khz != 0 ? n->late / khz : 0),
-	       n->by == CLOCK_EVENT_LOST_BY_IDLE ? "by its idle loop" : "at a message",
+	       n->by == CLOCK_EVENT_LOST_BY_MESSAGE ? "at a message" :
+	       backstop_source() == BACKSTOP_RTC ? "by the RTC" : "by the 8254",
 	       !n->deadline ? "countdown had" :
 	       n->reg == 0 ? "timer fired, IA32_TSC_DEADLINE" :
 	       "timer never fired, IA32_TSC_DEADLINE",

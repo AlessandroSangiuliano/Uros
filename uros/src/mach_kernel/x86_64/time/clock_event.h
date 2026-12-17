@@ -189,13 +189,14 @@ uint64_t	clock_event_callout_interrupts(unsigned cpu);
 uint64_t	clock_event_armed_tsc(unsigned cpu);
 
 /*
- * #1061: for the idle loop, interrupts off, before it waits: 1 where this
- * processor's timer went by its deadline with no interrupt taken for it --
- * the loop goes round again rather than wait on a timer that may never end
- * the wait.  A second after the deadline the interrupt is lost: it is noted,
- * to be said WRONG by clock_event_drain_reports(), and the timer armed again.
+ * #1061: the backstop's interrupt, on the boot processor (time/backstop.c):
+ * its own timer looked at for an interrupt it lost -- armed for a deadline a
+ * second gone, none held back, waiting or in service; noted, to be said WRONG
+ * by clock_event_drain_reports(), and the timer armed again -- and every other
+ * processor whose deadline went by a second ago sent a message for its queue,
+ * whose handler looks at its own.
  */
-int		clock_event_overdue(void);
+void		clock_event_backstop_check(void);
 
 /*
  * #1061: the timer interrupts `cpu' lost so far, and how long after its
@@ -205,8 +206,8 @@ uint32_t	clock_event_lost_so_far(unsigned cpu);
 uint64_t	clock_event_latest_us(unsigned cpu);
 
 /* #1061: what found a timer interrupt lost. */
-#define CLOCK_EVENT_LOST_BY_IDLE	0	/* its idle loop, about to wait */
-#define CLOCK_EVENT_LOST_BY_MESSAGE	1	/* a message for its queue, IPI 0xE3 */
+#define CLOCK_EVENT_LOST_BY_MESSAGE	0	/* a message for its queue, IPI 0xE3 */
+#define CLOCK_EVENT_LOST_BY_BACKSTOP	1	/* the backstop's interrupt */
 
 /*
  * #1061, callout_test [7]: this processor's timer loses the interrupt it is

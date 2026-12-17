@@ -32,6 +32,7 @@
 #include <pmap/pmap.h>
 #include <time/delay.h>
 #include <time/tsc.h>		/* the wait before the rulers; the hold */
+#include <time/backstop.h>	/* #1061: put back before the reset */
 
 static struct acpi_reset	rr;
 static int			rr_usable;
@@ -342,6 +343,12 @@ void reset_machine(void)
 	uint32_t	bytes, dropped;
 
 	interrupts_disable();
+
+	/*
+	 * #1061: the backstop stopped, and the RTC's registers put back as the
+	 * firmware left them: battery-backed, they outlive the reset.
+	 */
+	backstop_stop();
 
 	/*
 	 * What survives this, if anything (#373), checked the way Linux will
