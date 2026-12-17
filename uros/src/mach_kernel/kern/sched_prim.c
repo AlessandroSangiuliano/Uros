@@ -2904,6 +2904,15 @@ run_queue_enqueue(
 	checkrq((rq), "run_queue_enqueue: before adding thread");
 #endif	/* DEBUG */
 	assert(th->runq == RUN_QUEUE_NULL);
+	/*
+	 * #1158: and the thread's lock held, by whoever puts it here.  A null
+	 * runq is the thread lock's (kern/thread.h), so a thread put on a queue
+	 * without its lock lands under the feet of one that holds it and has
+	 * just read it on none: thread_depress_timeout()'s set_pri() did, and
+	 * asserted that it still was.  Read, not owned -- the word says only
+	 * that the lock is held, which is what the protocol asks.
+	 */
+	assert(hw_lock_held(&th->lock.interlock));
 	if ( tail ) {
 		enqueue_tail(&(rq)->runq[whichq], (queue_entry_t) (th));
 	} else {
@@ -3170,6 +3179,7 @@ thread_setrun(
 	register processor_t	processor;
 	register run_queue_t	rq;
 	thread_t		cur_th;
+	boolean_t		displaced = FALSE;	/* #1158: cur_th, locked, queued */
 #if	NCPUS > 1
 	register processor_set_t	pset;
 #endif	/* NCPUS > 1 */
@@ -3373,9 +3383,28 @@ thread_setrun(
 		     * below, which no build compiles, always compared.
 		     */
 		    cur_th = urmach_processor_dispatched_thread(processor);
+		    /*
+		     * #1158: and only with cur_th's lock, tried and not waited
+		     * for.  cur_th goes to a run queue below, and a null runq
+		     * is its lock's (kern/thread.h): one that holds it may have
+		     * just read it on none, as thread_depress_timeout()'s
+		     * set_pri() did -- a depressed thread is the first a better
+		     * one displaces -- and asserted that it still was.  Not
+		     * taken, no swap: th goes to the queue, and this processor
+		     * is told to look again once it runs cur_th.  Tried, as
+		     * priority.c's tick tries a thread's (#317), because a
+		     * thread lock waited for on top of th's could wait for one
+		     * that waits for th's.
+		     */
 		    if (cur_th->sched_pri > th->sched_pri) {
-			processor->next_thread = th;
-			th = cur_th;
+			if (simple_lock_try(&cur_th->lock)) {
+			    processor->next_thread = th;
+			    th = cur_th;
+			    displaced = TRUE;
+			} else {
+			    processor->first_quantum = FALSE;
+			    ast_on(cpu_number(), ast_flags);
+			}
 		    }
 		} else {
 		    processor->first_quantum = FALSE;
@@ -3399,6 +3428,8 @@ thread_setrun(
 		s319[cpu_number()].psetenq++;
 #endif
 	    (void)run_queue_enqueue(rq, th, tail);
+	    if (displaced)
+		thread_unlock(th);	/* #1158: cur_th's, taken to queue it */
 	}
 	else {
 	    /*
@@ -3448,9 +3479,16 @@ thread_setrun(
 		    if (processor->state == PROCESSOR_DISPATCHING) {
 			/* #787: as in the unbound branch, only if better */
 			cur_th = urmach_processor_dispatched_thread(processor);
+			/* #1158: and with cur_th's lock, as there */
 			if (cur_th->sched_pri > th->sched_pri) {
-			    processor->next_thread = th;
-			    th = cur_th;
+			    if (simple_lock_try(&cur_th->lock)) {
+				processor->next_thread = th;
+				th = cur_th;
+				displaced = TRUE;
+			    } else {
+				processor->first_quantum = FALSE;
+				ast_on(cpu_number(), ast_flags);
+			    }
 			}
 		    } else {
 			processor->first_quantum = FALSE;
@@ -3458,6 +3496,8 @@ thread_setrun(
 		    }
 		}
 		(void)run_queue_enqueue(rq, th, tail);
+		if (displaced)
+		    thread_unlock(th);	/* #1158: cur_th's, taken to queue it */
 
 	    } else {
 		boolean_t	was_empty = (run_queue_enqueue(rq, th, tail) == 0);
@@ -4160,7 +4200,10 @@ idle_thread_continue(void)
 			 */
 			if ((new_thread = (thread_t)*threadp)!= THREAD_NULL) {
 				*threadp = (volatile thread_t) THREAD_NULL;
+				/* #1158: queued under its own lock */
+				thread_lock(new_thread);
 				thread_setrun(new_thread, FALSE, TAIL_Q);
+				thread_unlock(new_thread);
 			}
 
 #if	FAST_IDLE
