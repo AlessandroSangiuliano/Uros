@@ -2321,6 +2321,16 @@ a_forgotten_child_leaves_the_list(void)
  * token is had, must leave the whole lifetime, within CT64_SLACK_MS: the reply
  * and one reading of the clock.  [50] cannot see it: the deadline it reads
  * falls between its two readings whatever held the reply.
+ *
+ * #1062: judged on the round that waited least, the most left.  The asker
+ * reads the clock when its thread next runs, and at one processor other tasks
+ * can run between the reply and that reading: under TCG, ext2 and mount_test
+ * did, and a round read 880 ms left, another 689 and, beside entry 55's -t
+ * holding the processor 0.2 s at a time, 703.  A wait for the processor costs
+ * some rounds; a deadline written before what held the reply costs every one
+ * -- 1031-deadline-before-the-line leaves about 600 ms in each.  So the most
+ * left must be the lifetime within the slack, no round more than the
+ * lifetime, and the least is said, not judged.
  */
 #define CT64_ID		0x1031ULL
 #define CT64_MS		1000u
@@ -2363,21 +2373,22 @@ a_lifetime_counts_from_the_reply(void)
         (void)cap_revoke(t.cap_id);
     }
     (void)mach_port_deallocate(mach_task_self(), clk);
-    if (least + (uint64_t)CT64_SLACK_MS * 1000000ULL <
+    if (most + (uint64_t)CT64_SLACK_MS * 1000000ULL <
         (uint64_t)CT64_MS * 1000000ULL ||
         most > (uint64_t)CT64_MS * 1000000ULL) {
         printf("cap_test: [64] WRONG — %d capabilities asked for with %u ms "
                "had %llu to %llu ms left when their asker had them, where "
-               "each must have its lifetime, within %u ms: the deadline was "
-               "written before what held the reply (#1031)\n", CT64_ROUNDS,
-               CT64_MS, (unsigned long long)(least / 1000000ULL),
+               "the round that waited least must have its lifetime, within "
+               "%u ms: the deadline was written before what held the reply "
+               "(#1031)\n", CT64_ROUNDS, CT64_MS,
+               (unsigned long long)(least / 1000000ULL),
                (unsigned long long)(most / 1000000ULL), CT64_SLACK_MS);
         return 0;
     }
     printf("cap_test: [64] %d capabilities asked for with %u ms had %llu to "
            "%llu ms left when their asker had them: a lifetime counts from "
-           "the reply (#1031)\n", CT64_ROUNDS, CT64_MS,
-           (unsigned long long)(least / 1000000ULL),
+           "the reply, the least left said and not judged (#1031, #1062)\n",
+           CT64_ROUNDS, CT64_MS, (unsigned long long)(least / 1000000ULL),
            (unsigned long long)(most / 1000000ULL));
     return 1;
 }
