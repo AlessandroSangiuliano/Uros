@@ -3,12 +3,11 @@ Issue: #742
 Holds open: what a runner's copy of the debug registers did at 99338ea9 -- DR0 on syscall_entry and DR7 armed again, the window test's values, after the test had cleared them and read them back clear; the boot processor writes both at each of its ticks once a thread runs, and clock_event_drain_reports() says so once, in thread context; the fixed tree then takes a debug exception at the first syscall after each tick, says it the first time and at the 2nd, 4th, 8th time, clears the registers and resumes, and must pass; at one processor, as both runner boots were; entry 14, whose bundle reaches the idle loop where the widen's line is said
 Run: --entry 14 1200 -smp 1
 Premise: 742-widen: dr0 on syscall_entry and dr7 armed again on the boot processor, at each of its ticks
-
 diff --git a/uros/src/mach_kernel/x86_64/time/clock_event.c b/uros/src/mach_kernel/x86_64/time/clock_event.c
-index 55e63dbd4..b1238ccd9 100644
+index ab1b4b44a..18556e7cf 100644
 --- a/uros/src/mach_kernel/x86_64/time/clock_event.c
 +++ b/uros/src/mach_kernel/x86_64/time/clock_event.c
-@@ -133,6 +133,8 @@ static int		task_panic_armed;
+@@ -135,6 +135,8 @@ static int		task_panic_armed;
  static volatile int	task_panic_state = TASK_PANIC_NOBODY;
  static uint64_t		task_panic_first;	/* the first hold's TSC */
  static volatile uint64_t task_panic_rest;	/* no hold before this TSC */
@@ -17,7 +16,7 @@ index 55e63dbd4..b1238ccd9 100644
  static uint8_t		event_vector;
  
  /* ------------------------------------------------------ tsc-deadline ---- */
-@@ -1201,6 +1203,13 @@ clock_event_drain_reports(void)
+@@ -1257,6 +1259,13 @@ clock_event_drain_reports(void)
  {
  	unsigned	cpu;
  
@@ -31,7 +30,7 @@ index 55e63dbd4..b1238ccd9 100644
  	/*
  	 * ⚠️ Thread context only.  This prints, and printing is exactly what the
  	 * handler may not do -- calling this from an interrupt would put the
-@@ -1305,6 +1314,17 @@ clock_event_tick(struct trap_frame *frame)
+@@ -1375,6 +1384,17 @@ clock_event_tick(struct trap_frame *frame)
  	boolean_t	usermode;
  	vm_offset_t	pc;
  
@@ -47,5 +46,5 @@ index 55e63dbd4..b1238ccd9 100644
 +	}
 +
  	/*
- 	 * #1025: armed for this processor's callout queue, before its tick --
- 	 * the callouts due, and the timer armed for whichever comes first,
+ 	 * #1061: how long after its deadline this interrupt came, the latest of
+ 	 * them kept -- what clock_event_lost()'s second is measured against.  Of
