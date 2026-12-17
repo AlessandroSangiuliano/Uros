@@ -1,0 +1,25 @@
+Kind: ablation
+Issue: #1069
+Over: 1069-widen-suspender-asleep-in-the-call.patch
+Takes out: #1069's second round -- act_test [8] judges the spinner's turns inside thread_suspend() again, as it did before #1069, so that turns made while the suspender was still on its way to the stop, which nothing has yet asked, are said WRONG
+Run: --entry 14 1200 -smp 1
+Expect: act_test: \[8\] in [0-9]+ of 10 rounds a spinner asked to stop while it was off its processor spun on: up to [0-9]+ turns inside thread_suspend — WRONG \(#603\)
+
+diff --git a/uros/src/tests/act_test/act_test.c b/uros/src/tests/act_test/act_test.c
+index 5b24eb9fc..8d9fe2744 100644
+--- a/uros/src/tests/act_test/act_test.c
++++ b/uros/src/tests/act_test/act_test.c
+@@ -1839,6 +1839,13 @@ arm_eight_suspend_a_spinner(void)
+ 		       ran_after, ARM8_ROUNDS);
+ 		return 0;
+ 	}
++	if (ran_on != 0) {
++		printf("act_test: [8] in %d of %d rounds a spinner asked to stop "
++		       "while it was off its processor spun on: up to %lu turns "
++		       "inside thread_suspend — WRONG (#603)\n",
++		       ran_on, ARM8_ROUNDS, most);
++		return 0;
++	}
+ 	printf("act_test: [8] a spinner asked to stop while it was off its "
+ 	       "processor never turned again once thread_suspend answered: %d "
+ 	       "rounds at one processor (#603); in the call, %d with at most "
