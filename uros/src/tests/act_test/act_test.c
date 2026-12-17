@@ -9974,8 +9974,25 @@ arm_fifty_holes_come_back_zero(void)
  * calls task_threads() every two seconds for a thread waiting to be joined, that
  * takes the task's lock and then each activation's, and it sleeps behind them
  * holding the first.  thread_create() then asks for that lock for ever, in
- * ref_task_port_locked().  What is left here, thread_switch() with no hint and
- * printf(), needs neither.
+ * ref_task_port_locked().
+ *
+ * 🔴 AND THE STOP REACHES THIS TASK'S IPC SPACE (#1148).  A task that reads
+ * this one's names takes the space's lock and then each port's.  cap_test's
+ * sweep of every task, the_task_receiving_on() (#926), does that from its arms
+ * [44], [45] and [47]: it sleeps on the hint's port, holding the space.  Every
+ * call of this thread's that names a port of its own then sleeps behind it.
+ * The clock is such a call, a trap that translates its port's name here, and
+ * so is printf(), a message to the console's port.  On #1025's union act_test
+ * came to this arm before cap_test was done with its sweeps, and the line
+ * that says the race stopped never came: 889-switch-hint-port-first was caught
+ * in 1 boot of 8.
+ *
+ * So from the start of the race to its verdict this thread names no port of
+ * its own:
+ * - its time is the TSC's, at the rate the host gave before the race;
+ * - its waits are thread_switch() with no hint;
+ * - the line that says the race stopped is mach_print()'s, a trap that names
+ *   no port.
  */
 #define	A48_MS_SELF	2000
 #define	A48_KILLS	32
@@ -10074,36 +10091,34 @@ a48_kill_loop(void *arg)
 }
 
 /*
- * #1009: by the clock, ms of it, or until done.  The waits were counted, ms /
- * 10 of them, and since 963ca2cc each lasts 20 ms: a stopped tree took 184 s to
- * say so where 92 had been written, past the 150 s of silence its harness
- * gives 889-switch-hint-port-first.  The clock is an RPC, as printf() is, and
- * needs no lock of the task's; the arm opens the clock's service before the
- * threads start, so that no later reading asks the host for it.  A clock
- * refused at the start counts the waits, as before; one refused on the way
- * ends the wait, and the line after it says so.
+ * By the TSC, ms of it, or until done (#1148).  It was by the clock (#1009),
+ * whose reading sleeps behind a stop that holds this task's space.  The rate is
+ * the host's (HOST_TIME_INFO, #1024), asked before the race.
+ *
+ * A host that gives none has the waits counted, ms / 10 of them, each asked
+ * for 10 ms, as before #1009.  A reading behind the one the wait began with, a
+ * processor whose counter is behind another's, counts as no time gone.
  */
-static int	a48_clock_refused;
+static uint64_t	a48_tsc_hz;
 
 static void
 a48_wait(volatile int *done, unsigned ms)
 {
-	struct timespec	t0;
+	uint64_t	t0, want;
+	int64_t		gone;
 	unsigned	i;
-	long		d;
 
-	if (getclock(TIMEOFDAY, &t0) != 0) {
-		a48_clock_refused = 1;
+	if (a48_tsc_hz == 0) {
 		for (i = 0; i < ms / 10 && (done == NULL || !*done); i++)
 			(void) thread_switch(MACH_PORT_NULL,
 					     SWITCH_OPTION_WAIT, 10);
 		return;
 	}
+	want = a48_tsc_hz / 1000 * ms;
+	t0 = __builtin_ia32_rdtsc();
 	while (done == NULL || !*done) {
-		d = act_ms_since(&t0);
-		if (d < 0)
-			a48_clock_refused = 1;
-		if (d < 0 || d >= (long) ms)
+		gone = (int64_t) (__builtin_ia32_rdtsc() - t0);
+		if (gone > 0 && (uint64_t) gone >= want)
 			return;
 		(void) thread_switch(MACH_PORT_NULL, SWITCH_OPTION_WAIT, 10);
 	}
@@ -10112,11 +10127,17 @@ a48_wait(volatile int *done, unsigned ms)
 static int
 arm_forty_eight_hint_and_lock_order(void)
 {
-	pthread_t	self, sw, kill;
-	struct timespec	opened;
+	pthread_t		self, sw, kill;
+	host_time_info_data_t	ti;
+	mach_msg_type_number_t	n = HOST_TIME_INFO_COUNT;
+	mach_port_t		host = mach_host_self();
+	static char		line[MACH_PRINT_MAX];
 
-	/* #1009: the clock's service opened before anything races. */
-	(void) getclock(TIMEOFDAY, &opened);
+	/* #1148: the TSC's rate, asked before anything races. */
+	if (host_info(host, HOST_TIME_INFO, (host_info_t) &ti, &n) ==
+	    KERN_SUCCESS && n >= HOST_TIME_INFO_COUNT)
+		a48_tsc_hz = (uint64_t) ti.tsc_hz_high << 32 | ti.tsc_hz_low;
+	(void) mach_port_deallocate(mach_task_self(), host);
 	if (pthread_create(&self, NULL, a48_self_loop, NULL) != 0) {
 		printf("act_test: [48] pthread_create failed — WRONG\n");
 		return 0;
@@ -10137,17 +10158,20 @@ arm_forty_eight_hint_and_lock_order(void)
 	a48_stop = 1;
 	a48_wait(&a48_switch_done, A48_MS_LIMIT / 4);
 	a48_wait(&a48_self_done, A48_MS_LIMIT / 4);
-	if (a48_clock_refused)
-		printf("act_test: [48] the clock was refused: its waits were "
-		       "counted, of 20 ms each since 963ca2cc (#1009)\n");
+	if (a48_tsc_hz == 0)
+		mach_print("act_test: [48] the host gave no TSC rate: the waits "
+			   "were counted, each asked for 10 ms (#1148)\n");
 
 	if (!a48_kill_done || !a48_switch_done || !a48_self_done) {
-		printf("act_test: [48] hint against the lock order stopped: "
-		       "after %u hints, %u mach_thread_self() and %u of %d "
-		       "thread_terminate(), ended: killer %d, hint %d, self %d "
-		       "— WRONG (#889)\n", a48_switches, a48_selfs, a48_kills,
-		       A48_KILLS, a48_kill_done, a48_switch_done,
-		       a48_self_done);
+		/* #1148: one line, whole, through no port of this task's. */
+		(void) snprintf(line, sizeof line, "act_test: [48] hint against "
+				"the lock order stopped: after %u hints, %u "
+				"mach_thread_self() and %u of %d "
+				"thread_terminate(), ended: killer %d, hint %d, "
+				"self %d — WRONG (#889)\n", a48_switches,
+				a48_selfs, a48_kills, A48_KILLS, a48_kill_done,
+				a48_switch_done, a48_self_done);
+		mach_print(line);
 		return 0;
 	}
 	if (a48_kills != A48_KILLS || a48_switches == 0 || a48_selfs == 0) {
