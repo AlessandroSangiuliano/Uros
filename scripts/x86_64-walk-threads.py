@@ -336,15 +336,18 @@ for i in range(int(nslots) if nslots is not None else 0):
     armed = num(cev("armed_tsc[%d]" % i))
     for_callout = num(cev("armed_for_callout[%d]" % i))
     clocks.append((i, ticks, armed))
+    # #1061: and the interrupts its timer lost, found and armed again, and how
+    # long after its deadline, at the latest, one has come, in TSC counts.
     print("=== cpu%d clock: ipl=%s pending=%s deferred=%s replayed=%s in_replay=%s "
           "pending_ticks=%s ticks=%s armed_tsc=%s%s due_tsc=%s callout_due_tsc=%s "
-          "in_handler=%s" % (
+          "in_handler=%s lost=%s latest_late=%s" % (
               i, ev("%s->ipl" % pc), ",".join("%#x" % v for v in vecs) or "none",
               ev("%s->deferred" % pc), ev("%s->replayed" % pc), ev("%s->in_replay" % pc),
               ev("%s->pending_ticks" % pc), ticks, armed,
               " (for its callouts)" if for_callout else "",
               num(cev("due_tsc[%d]" % i)), num(cev("callout_due_tsc[%d]" % i)),
-              num(cev("in_clock_handler[%d]" % i))))
+              num(cev("in_clock_handler[%d]" % i)), num(cev("lost_count[%d]" % i)),
+              num(cev("lost_latest[%d]" % i))))
 # The line the harness repeats: each processor's ticks, and how far its armed
 # deadline is behind the latest any processor armed -- a processor that keeps
 # ticking arms a tick ahead of now, so the latest is about now.

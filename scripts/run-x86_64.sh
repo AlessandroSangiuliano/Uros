@@ -440,6 +440,22 @@ fi
 DEATHS=$(grep -a 'exception_no_server: terminating task' "$LOG" |
 	 grep -av 'code\[1\]=0x5300000' || true)
 [ -n "$DEATHS" ] && BAD=$(printf '%s\n%s' "$BAD" "$DEATHS" | sed '/^$/d')
+# 🔴 #1061: a timer interrupt the kernel found lost is WRONG -- said as it was
+# found, its timer armed again -- except the one 1061-widen-master-tick-lost
+# drops on purpose: one line, of the processor the widen's own line names,
+# excused and counted with the other exceptions.  A second loss in that boot,
+# or one on another processor, stays WRONG.  No anchor at either end and no
+# parentheses in the pattern, which grep and awk read alike.
+LOST_EXCUSED=0
+WIDEN_LOST_CPU=$(sed -n "s/^clock_event: \[widen\] processor \([0-9][0-9]*\)'s timer interrupt at its tick .*/\1/p" "$LOG" | head -n 1)
+if [ -n "$WIDEN_LOST_CPU" ]; then
+	_lost_re="clock_event: cpu $WIDEN_LOST_CPU.s timer interrupt for its [a-z]* never came, .* -- WRONG .#1061."
+	if printf '%s\n' "$BAD" | grep -aq "$_lost_re"; then
+		BAD=$(printf '%s\n' "$BAD" |
+		      awk -v re="$_lost_re" '!done && $0 ~ re { done = 1; next } { print }')
+		LOST_EXCUSED=1
+	fi
+fi
 # #578: a line that carries two programs' output is a failure too, and it is
 # named as one -- the wire had two writers inside a line, whatever passed.
 GARBLED=$(awk -f "$REPO/scripts/garbled-lines.awk" "$LOG" | sed 's/^/GARBLED (#578): line /')
@@ -545,6 +561,7 @@ NBAD=$(test -n "$BAD" && printf '%s\n' "$BAD" | wc -l || echo 0)
 echo
 echo "=== verdict: $TESTS self-tests, under $VACCEL ==="
 [ "$EXCUSED" -gt 0 ] && echo "  $EXCUSED excused: the TSC could not be calibrated, and its consumers said NOT ASKED (#508, #586)"
+[ "$LOST_EXCUSED" -gt 0 ] && echo "  $LOST_EXCUSED excused: processor $WIDEN_LOST_CPU's timer interrupt, which 1061-widen-master-tick-lost dropped, found lost and its timer armed again (#1061)"
 if [ "$UNKNOWNS" -gt 0 ]; then
 	echo "  $UNKNOWNS UNKNOWN: asked, and the machine could not answer (#599)"
 	grep -a "$UNKNOWN_VERDICT" "$LOG" | sed 's/^/    /'
