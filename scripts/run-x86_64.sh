@@ -440,6 +440,22 @@ fi
 DEATHS=$(grep -a 'exception_no_server: terminating task' "$LOG" |
 	 grep -av 'code\[1\]=0x5300000' || true)
 [ -n "$DEATHS" ] && BAD=$(printf '%s\n%s' "$BAD" "$DEATHS" | sed '/^$/d')
+# 🔴 #1061: a timer interrupt the kernel found lost is WRONG -- said as it was
+# found, its timer armed again -- except the one 1061-widen-master-tick-lost
+# drops on purpose: one line, of the processor the widen's own line names,
+# excused and counted with the other exceptions.  A second loss in that boot,
+# or one on another processor, stays WRONG.  No anchor at either end and no
+# parentheses in the pattern, which grep and awk read alike.
+LOST_EXCUSED=0
+WIDEN_LOST_CPU=$(sed -n "s/^clock_event: \[widen\] processor \([0-9][0-9]*\)'s timer interrupt at its tick .*/\1/p" "$LOG" | head -n 1)
+if [ -n "$WIDEN_LOST_CPU" ]; then
+	_lost_re="clock_event: cpu $WIDEN_LOST_CPU.s timer interrupt for its [a-z]* never came, .* -- WRONG .#1061."
+	if printf '%s\n' "$BAD" | grep -aq "$_lost_re"; then
+		BAD=$(printf '%s\n' "$BAD" |
+		      awk -v re="$_lost_re" '!done && $0 ~ re { done = 1; next } { print }')
+		LOST_EXCUSED=1
+	fi
+fi
 # #578: a line that carries two programs' output is a failure too, and it is
 # named as one -- the wire had two writers inside a line, whatever passed.
 GARBLED=$(awk -f "$REPO/scripts/garbled-lines.awk" "$LOG" | sed 's/^/GARBLED (#578): line /')
@@ -545,6 +561,7 @@ NBAD=$(test -n "$BAD" && printf '%s\n' "$BAD" | wc -l || echo 0)
 echo
 echo "=== verdict: $TESTS self-tests, under $VACCEL ==="
 [ "$EXCUSED" -gt 0 ] && echo "  $EXCUSED excused: the TSC could not be calibrated, and its consumers said NOT ASKED (#508, #586)"
+[ "$LOST_EXCUSED" -gt 0 ] && echo "  $LOST_EXCUSED excused: processor $WIDEN_LOST_CPU's timer interrupt, which 1061-widen-master-tick-lost dropped, found lost and its timer armed again (#1061)"
 if [ "$UNKNOWNS" -gt 0 ]; then
 	echo "  $UNKNOWNS UNKNOWN: asked, and the machine could not answer (#599)"
 	grep -a "$UNKNOWN_VERDICT" "$LOG" | sed 's/^/    /'
@@ -2315,6 +2332,9 @@ qemu_pci_functions() {
 # processors; taskset execs qemu, so the PID is qemu's as before.
 PIN=""
 [ -z "$SLOT" ] || PIN="taskset -c $SLOT_CORES"
+# #1061: what a cut leaves beside the log is this run's: a walk or the local
+# APICs of an earlier run under the same name would be read as this one's.
+rm -f "$LOG.walk.txt" "$LOG.lapic.txt"
 # shellcheck disable=SC2086
 $PIN qemu-system-x86_64 $CPU_ARGS $MEM_ARGS $DISK_ARGS $IOMMU_ARGS $PIT_ARGS $HPET_ARGS $EDU_ARGS $TESTDEV_ARGS $NIC_ARGS $KVM_ARGS $SOCKET1_ARGS "$@" \
 	-qmp "unix:$QMP_SOCK,server=on,wait=off" \
@@ -2493,9 +2513,16 @@ missing_reports() {
 # above asks.  It was written inline in the loop's condition, and a second copy
 # for the verdict would have been two halves free to disagree -- the note in
 # the loop already records one such pair going out of step.
+#
+# #1061: and callout_test, the kernel's, whose [8] sleeps on the boot
+# processor's timer made to lose its interrupt: with nothing to find the loss
+# the sleep never ends, the log stops, and the watchdog's list named only the
+# user tests still going -- must_report, which names callout_test, is asked
+# after the run and never after the watchdog.
 expected_reports() {
 	"$@" \
 		"bootstrap: stage-2: waiting for 'disk0a'" "bootstrap: stage-2: 'disk0a' acquired" \
+		'callout_test: starting' 'callout_test: [0-9]* of [0-9]* arms passed' \
 		'netname_test: started' 'netname_test: [0-9]* of [0-9]* arms passed' \
 		'boot_ports_test: asking bootstrap (none)' 'boot_ports_test: [0-9]* of [0-9]* arms passed (none)' \
 		'boot_ports_test: asking bootstrap (device)' 'boot_ports_test: [0-9]* of [0-9]* arms passed (device)' \
@@ -2663,6 +2690,30 @@ if [ -z "$RUN_END" ]; then
 		RUN_END="its end line"
 	else
 		RUN_END="qemu left on its own, before its end line"
+	fi
+fi
+
+# #1061: and each processor's local APIC as qemu holds it, asked of qemu's
+# monitor before the walk attaches and stops the machine: the timer's LVT and
+# count, and the vectors in its IRR and ISR.  In #1061's boot the master's tick
+# stopped 14 s in, and nothing said whether its timer was armed, a vector was
+# held in service, or the interrupt was never delivered.  Every processor
+# `info cpus' names, by its index, whatever its APIC id.  And the run's seconds
+# at this moment, which the verdict sets beside the walk's sched_tick.
+CUT_SECONDS=""
+if [ "$CUT_SHORT" = 1 ]; then
+	CUT_SECONDS=$(( $(date +%s) - RUN_STARTED ))
+	_lapic_cpus=$(timeout 20 python3 -I "$REPO/scripts/qmp-hmp.py" "$QMP_SOCK" 'info cpus' 2>/dev/null |
+		sed -n 's/^[* ] *CPU #\([0-9][0-9]*\):.*/\1/p')
+	_lapic_asks=()
+	for _c in $_lapic_cpus; do
+		_lapic_asks+=("@$_c info lapic")
+	done
+	if [ ${#_lapic_asks[@]} -gt 0 ]; then
+		timeout 60 python3 -I "$REPO/scripts/qmp-hmp.py" "$QMP_SOCK" "${_lapic_asks[@]}" \
+			> "$LOG.lapic.txt" 2>&1 || true
+	else
+		echo "not asked: qemu's monitor named no processor" > "$LOG.lapic.txt"
 	fi
 fi
 
@@ -2866,6 +2917,30 @@ if [ "$CUT_SHORT" = 1 ]; then
 		echo "          is simply slow (check the governor: this one drops to"
 		echo "          1.4 GHz on battery) give it more seconds; if it is wedged,"
 		echo "          that is the bug."
+	fi
+	# 🔴 #1061: WHETHER THE TIMEOUTS HAD STOPPED, SAID AND NOT LEFT IN A FILE.
+	# sched_tick goes up once a second for as long as timeouts run, and in the
+	# 50 walks of silences before #1061 it was within 30 s of the run's
+	# length; in #1061's it was 14 after 620 s, the master's tick stopped,
+	# and nothing said so but a number in the walk beside the log.  The
+	# walk's clocks and qemu's local APICs are said here with it.  Without
+	# the stub there is no walk, and only the APICs are said.
+	if [ -s "$LOG.walk.txt" ]; then
+		_st=$(sed -n 's/^=== active=.* sched_tick=\([0-9][0-9]*\).*/\1/p' "$LOG.walk.txt" | head -n 1)
+		if [ -n "$_st" ] && [ -n "$CUT_SECONDS" ] && [ $((CUT_SECONDS - _st)) -gt 30 ]; then
+			echo "  then:   THE TIMEOUTS STOPPED (#1061): sched_tick read $_st when the"
+			echo "          run was cut, ${CUT_SECONDS}s in -- the timeouts stopped about ${_st}s"
+			echo "          in, $((CUT_SECONDS - _st))s before the cut."
+		elif [ -n "$_st" ] && [ -n "$CUT_SECONDS" ]; then
+			echo "          sched_tick read $_st when the run was cut, ${CUT_SECONDS}s in:"
+			echo "          the timeouts were running (#1061)."
+		fi
+		_clocks=$(sed -n 's/^=== clocks: //p' "$LOG.walk.txt" | head -n 1)
+		[ -z "$_clocks" ] || echo "          the clocks, from the walk: $_clocks"
+	fi
+	if [ -s "$LOG.lapic.txt" ]; then
+		echo "          the local APICs, from qemu's monitor (#1061), $LOG.lapic.txt:"
+		awk '/^== /{cpu=$2} /^LVTT/{t=$0} /^ISR/{i=$0} /^IRR/{r=$0; sub(/[ \t]+/," ",t); sub(/[ \t]+/," ",i); sub(/[ \t]+/," ",r); printf "            cpu %s: %s; %s; %s\n", substr(cpu,2), t, i, r}' "$LOG.lapic.txt"
 	fi
 	# #578: say what was being waited for, and whether the wire carries
 	# lines with two programs' output in them -- a boot whose expected line

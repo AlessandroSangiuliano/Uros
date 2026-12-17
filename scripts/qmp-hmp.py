@@ -7,6 +7,11 @@
 #
 #   scripts/qmp-hmp.py <socket> 'info pic' 'info lapic 0' ...
 #
+# A command written `@N command' is run as processor N's, by its index as
+# `info cpus' numbers it (QMP's cpu-index): `@2 info lapic' is the third
+# processor's local APIC, whatever its APIC id (#1061) -- with sockets the ids
+# are not the indices, six processors on two sockets being 0-2 and 4-6.
+#
 # qemu must have been started with `-qmp unix:<socket>,server=on,wait=off'
 # (run-qemu.sh passes trailing arguments to qemu).  Each command's output is
 # printed under a `== <command>' line.  The machine keeps running: this is
@@ -39,8 +44,12 @@ def main():
     f.flush()
     reply()
     for cmd in sys.argv[2:]:
+        args = {"command-line": cmd}
+        if cmd.startswith("@") and " " in cmd and cmd[1:cmd.index(" ")].isdigit():
+            args = {"command-line": cmd[cmd.index(" ") + 1:],
+                    "cpu-index": int(cmd[1:cmd.index(" ")])}
         f.write(json.dumps({"execute": "human-monitor-command",
-                            "arguments": {"command-line": cmd}}) + "\n")
+                            "arguments": args}) + "\n")
         f.flush()
         msg = reply()
         print("== " + cmd)

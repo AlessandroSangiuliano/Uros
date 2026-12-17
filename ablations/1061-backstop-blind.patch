@@ -1,0 +1,22 @@
+Kind: ablation
+Issue: #1061
+Takes out: the backstop's look at the boot processor's own timer -- the boot processor's timer, its interrupt lost, has nothing else to find it, halted or spinning, at one processor as at more: callout_test [8]'s sleep on it never ends, and the boot stops there, or ends only when something else happens to arm that timer, 68.7 s on once under TCG on OMEGA, and [8] says it not found
+Accel: tcg,kvm
+Run: --entry 14 300
+Expect: callout_test: \[8\] the boot processor's timer lost the interrupt it was armed for, its thread asleep for 10 ms: not found, the sleep [0-9]+ ms -- WRONG
+Expect: still waiting for: callout_test
+Note: without -s, for the slots' reason: a boot that stops inside callout_test [8] is named by the harness's list of what it was still waiting for, which has had callout_test in it since this patch's first giro on OMEGA, where 8 boots of 8 failed and none said so: the list named only the user tests, none of which had started
+
+diff --git a/uros/src/mach_kernel/x86_64/time/clock_event.c b/uros/src/mach_kernel/x86_64/time/clock_event.c
+index a8c1f35d8..127ea8f61 100644
+--- a/uros/src/mach_kernel/x86_64/time/clock_event.c
++++ b/uros/src/mach_kernel/x86_64/time/clock_event.c
+@@ -1819,7 +1819,7 @@ clock_event_backstop_check(void)
+ 
+ 	if (cpu >= NCPUS)
+ 		return;
+-	(void) clock_event_lost(cpu, CLOCK_EVENT_LOST_BY_BACKSTOP);
++	/* 1061-backstop-blind: its own processor's timer not looked at */
+ 	clock_event_lost_knock(cpu);
+ }
+ 
