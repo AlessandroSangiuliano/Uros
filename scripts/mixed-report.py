@@ -22,10 +22,13 @@
 # The bound.  A mix interleaves two lines a byte or a few at a time, so the
 # report's letters sit in a stretch not much longer than they are: in the four
 # reds of OMEGA's 794 runs where a report came mixed with ush's banner, 22
-# letters in 31, 40 and 42 bytes and 31 letters in 63.  The bound is two and a
-# half times the letters.  By chance: over the fifteen healthy logs of a
-# giro, each report the suite waits for taken out in turn, 585 questions, it
-# found nothing; at three times, with the start lines unmasked, it found 4.
+# letters in 31, 40 and 42 bytes and 31 letters in 63, 1.41 to 2.03 times
+# their count.  The bound is two and a half times the letters.  By chance: over
+# the fifteen healthy logs of the giro of c6f26d1d, each of the 41 reports
+# suite-i386.sh waits for taken out in turn and masked as its mixed_reports()
+# masks them, 615 questions, it found nothing; at three times, one --
+# hello_server's exec tests, 37 letters in 101 bytes, 2.73 times -- and at four
+# times, 18.
 #
 # A line that matches another report the run waits for is not a place for
 # this one's letters: given with --mask, such lines are blanked as clean()'s
@@ -33,6 +36,9 @@
 # the letters of one of bootstrap's long notification lines were found 50
 # times in 585, put together from its neighbours, which say nearly the same
 # words.
+#
+# suite-i386.sh asks it of each report that started and was not seen, in
+# mixed_reports(), and says its line beside "never reported".
 #
 # Usage:  mixed-report.py LOG PATTERN [--bound N] [--mask PATTERN]...
 # Exit:   0 found, its line printed · 1 not found · 2 a file it cannot read
