@@ -2309,6 +2309,9 @@ qemu_pci_functions() {
 # processors; taskset execs qemu, so the PID is qemu's as before.
 PIN=""
 [ -z "$SLOT" ] || PIN="taskset -c $SLOT_CORES"
+# #1061: what a cut leaves beside the log is this run's: a walk or the local
+# APICs of an earlier run under the same name would be read as this one's.
+rm -f "$LOG.walk.txt" "$LOG.lapic.txt"
 # shellcheck disable=SC2086
 $PIN qemu-system-x86_64 $CPU_ARGS $MEM_ARGS $DISK_ARGS $IOMMU_ARGS $PIT_ARGS $HPET_ARGS $EDU_ARGS $TESTDEV_ARGS $NIC_ARGS $KVM_ARGS $SOCKET1_ARGS "$@" \
 	-qmp "unix:$QMP_SOCK,server=on,wait=off" \
