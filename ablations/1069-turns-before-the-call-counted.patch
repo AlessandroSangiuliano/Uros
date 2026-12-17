@@ -1,0 +1,52 @@
+Kind: ablation
+Issue: #1069
+Over: 1069-widen-suspender-off-before-the-call.patch
+Takes out: fc050747 -- act_test [8] counts the spinner's turns before the call as turns inside thread_suspend again, and over the widen's 20 ms off the processor it must say WRONG of a stop that missed where none did
+Run: --entry 14 1200 -smp 1
+Expect: act_test: \[8\] in [0-9]+ of [0-9]+ rounds a spinner asked to stop while it was off its processor spun on
+
+diff --git a/uros/src/tests/act_test/act_test.c b/uros/src/tests/act_test/act_test.c
+index f58cfbe41..aa430ffbd 100644
+--- a/uros/src/tests/act_test/act_test.c
++++ b/uros/src/tests/act_test/act_test.c
+@@ -1782,7 +1782,6 @@ arm_eight_suspend_a_spinner(void)
+ {
+ 	pthread_t		spinner;
+ 	unsigned long		asked, answered, later, most = 0;
+-	unsigned long long	called, last;
+ 	unsigned		ncpu = processors();
+ 	int			i, round, ran_on = 0, ran_after = 0, again = 0;
+ 	kern_return_t		kr;
+@@ -1817,10 +1816,8 @@ arm_eight_suspend_a_spinner(void)
+ 				(void) thread_switch(MACH_PORT_NULL,
+ 						     SWITCH_OPTION_DEPRESS, 1);
+ 		}
+-		called = __builtin_ia32_rdtsc();
+ 		kr = thread_suspend(arm_eight_thread);
+ 		answered = arm_eight_spins;
+-		last = arm_eight_last;
+ 		if (kr != KERN_SUCCESS) {
+ 			printf("act_test: [8] thread_suspend answered %d — "
+ 			       "WRONG\n", kr);
+@@ -1830,21 +1827,6 @@ arm_eight_suspend_a_spinner(void)
+ 		}
+ 		nap(30);
+ 		later = arm_eight_spins;
+-		if (answered != asked && later == answered && last < called) {
+-			/* #1069: every turn came before the call */
+-			(void) thread_resume(arm_eight_thread);
+-			if (++again > ARM8_AGAIN) {
+-				printf("act_test: [8] NOT ASKED — in %d rounds this "
+-				       "thread lost the processor between its read "
+-				       "and its call, and the spinner turned before "
+-				       "anything asked it to stop (#1069)\n", again);
+-				arm_eight_stop = 1;
+-				(void) pthread_join(spinner, NULL);
+-				return ARM8_NOT_ASKED;
+-			}
+-			round--;
+-			continue;
+-		}
+ 		if (answered - asked > most)
+ 			most = answered - asked;
+ 		if (answered != asked)
