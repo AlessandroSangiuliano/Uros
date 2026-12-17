@@ -81,6 +81,16 @@ static volatile int	dispatch_test_hold;
 static volatile int	dispatch_test_hold_late;
 
 /*
+ * [2]-[4]: the master's state as the probe began and after L's wakeup, and the
+ * priority of the thread it was dispatching then if not L (-1 otherwise): a
+ * thread its callouts woke at that tick, sent to it as an idle processor,
+ * leaves it dispatching that one, and L, woken behind it, goes to a run queue.
+ */
+static volatile int	dispatch_test_state_at_probe;
+static volatile int	dispatch_test_state_after_l;
+static volatile int	dispatch_test_ahead_pri;
+
+/*
  * Called from the master's tick, after it has run its callout queue, by the
  * widen's call site; never otherwise.  Interrupt context: the wakeups, once.
  */
@@ -94,12 +104,22 @@ dispatch_test_tick_probe(void)
 	dispatch_test_armed = 0;
 	dispatch_test_was_idle =
 	    (current_thread() == current_processor()->idle_thread);
+	dispatch_test_state_at_probe = current_processor()->state;
 	dispatch_test_fired = 1;
 	if (dispatch_test_order == 0) {
 		thread_wakeup((event_t) &dispatch_test_event);
 		return;
 	}
 	thread_wakeup((event_t) &dispatch_test_own[DISPATCH_L]);
+	{
+		processor_t	m = current_processor();
+		thread_t	n = m->next_thread;
+
+		dispatch_test_state_after_l = m->state;
+		dispatch_test_ahead_pri = (m->state == PROCESSOR_DISPATCHING &&
+		    n != THREAD_NULL && n != dispatch_test_thread[DISPATCH_L]) ?
+		    n->sched_pri : -1;
+	}
 	if (dispatch_test_hold == 1) {
 		dispatch_test_hold = 2;
 		budget = tsc_hz() * DISPATCH_PROBE_MS / 1000;
@@ -337,11 +357,16 @@ dispatch_test(void)
 		else if (!dispatch_test_was_idle || dispatch_test_hold_late ||
 			 dispatch_test_hold != 4 || before)
 			printf("dispatch_test: [4] L's lock held while H is "
-			       "woken: NOT ASKED -- %s (#1158)\n",
+			       "woken: NOT ASKED -- %s; the master's state %d at "
+			       "the probe, %d after L's wakeup, dispatching a "
+			       "thread at %d (#1158)\n",
 			       !dispatch_test_was_idle ? "the master was not "
 			       "idle when its tick woke them" : before ? "L was "
 			       "on a run queue when its lock was taken" :
-			       "its lock was not taken in time");
+			       "its lock was not taken in time",
+			       dispatch_test_state_at_probe,
+			       dispatch_test_state_after_l,
+			       dispatch_test_ahead_pri);
 		else if (queued)
 			printf("dispatch_test: [4] L's lock held on cpu %d from "
 			       "its wakeup to %d ms past H's, null runq: L was "
