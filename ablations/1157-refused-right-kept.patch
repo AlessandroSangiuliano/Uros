@@ -1,0 +1,19 @@
+Kind: ablation
+Issue: #1157
+Takes out: notify_watcher_with()'s letting go of the right a refused send kept -- a watcher told after its port died is a dead name, which the send refuses without taking, and when the dead-name notice lets its own reference go the right's is left: ns_watcher_selftest()'s late watcher must say the name kept
+Run: --entry 14 600 -smp 4
+Expect: name_server: a watcher from its self-test told after it had stopped waiting: the notice's reference let go \(0x0\), the name kept, 1 reference\(s\) left
+
+diff --git a/uros/src/servers/name_server/nprocs.c b/uros/src/servers/name_server/nprocs.c
+index de81da491..789f2e650 100644
+--- a/uros/src/servers/name_server/nprocs.c
++++ b/uros/src/servers/name_server/nprocs.c
+@@ -378,7 +378,7 @@ notify_watcher_with(mach_port_t notify, mach_port_t service_port,
+      * dead-name notice its request brought lets its own reference go when
+      * watcher_port's handler takes it (watcher_gone()).
+      */
+-    if (kr == MACH_SEND_INVALID_DEST)
++    if (0 && kr == MACH_SEND_INVALID_DEST)	/* ABLATION (#1157) */
+ 	(void)mach_port_mod_refs(mach_task_self(), notify,
+ 				 MACH_PORT_RIGHT_DEAD_NAME, -1);
+ }
