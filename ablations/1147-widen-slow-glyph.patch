@@ -1,0 +1,66 @@
+Kind: widen
+Issue: #1147
+Holds open: the screen's slowness -- a glyph costs 3 ms while the tick's windows 0 and 1 are open, the first 11 s after the master's first tick, as a glyph sometimes cost 2.8 ms on GitHub's Intel 6975P-C runners under KVM; so that a glyph painted with interrupts masked, in the tick or under the port's hold, stops the processor's clock for long enough that window 1 says so
+Run: --entry 14 600 -smp 1
+Premise: clock_event: \[widen\] [1-9][0-9]* glyphs held 3 ms each in windows 0 and 1
+Note: the time is waited out by the TSC inside paint_cell(), where it is counted as the glyph's, and only once a window is open, so that fbcons_init()'s clear, before the first tick, is not held: 8000 glyphs at 3 ms would be 24 s of a boot with nothing to ask
+
+diff --git a/uros/src/mach_kernel/x86_64/ddb/fbcons.c b/uros/src/mach_kernel/x86_64/ddb/fbcons.c
+index 51a2cfe86..1a41587dd 100644
+--- a/uros/src/mach_kernel/x86_64/ddb/fbcons.c
++++ b/uros/src/mach_kernel/x86_64/ddb/fbcons.c
+@@ -363,6 +363,10 @@ static void grid_cell(uint8_t c, unsigned col, unsigned row)
+  * A cell of the panel -- unless a task maps the framebuffer, when the panel is
+  * the task's and nothing is drawn on it (#499).
+  */
++/* 1147-widen-slow-glyph: the glyphs held 3 ms, and when */
++uint64_t fb_widen_slowed;
++extern int tick_window_first_two(void);
++
+ static void paint_cell(uint8_t c, unsigned col, unsigned row)
+ {
+ 	uint64_t t0;
+@@ -375,6 +379,12 @@ static void paint_cell(uint8_t c, unsigned col, unsigned row)
+ 	(void) atomic_add32(&fb_drawing, 1);
+ 	if (!fb_given) {
+ 		t0 = rdtsc_ordered();
++		/* 1147-widen-slow-glyph: 3 ms a glyph in the tick's first two windows */
++		if (tsc_hz() != 0 && tick_window_first_two()) {
++			while (rdtsc_ordered() - t0 < tsc_hz() / 1000 * 3)
++				cpu_pause();
++			fb_widen_slowed++;
++		}
+ 		render_glyph(c, col, row);
+ 		fb_cycles += rdtsc_ordered() - t0;
+ 		fb_glyphs++;
+diff --git a/uros/src/mach_kernel/x86_64/time/clock_event.c b/uros/src/mach_kernel/x86_64/time/clock_event.c
+index 86989d8c4..7a2e529af 100644
+--- a/uros/src/mach_kernel/x86_64/time/clock_event.c
++++ b/uros/src/mach_kernel/x86_64/time/clock_event.c
+@@ -967,6 +967,13 @@ tick_window_open(uint64_t now)
+ 	tw.open = 1;
+ }
+ 
++/* 1147-widen-slow-glyph: whether the tick's window 0 or 1 is open */
++int tick_window_first_two(void);
++int tick_window_first_two(void)
++{
++	return tw.open && tw.index <= 1;
++}
++
+ static void
+ tick_window_account(void)
+ {
+@@ -1015,6 +1022,12 @@ tick_window_print(void)
+ 
+ 	if (!handoff_claim(&tw_pending))
+ 		return;
++	if (tw_report.index == 1) {
++		extern uint64_t fb_widen_slowed;
++
++		printf("clock_event: [widen] %llu glyphs held 3 ms each in windows 0 and 1 "
++		       "(1147-widen-slow-glyph)\n", (unsigned long long) fb_widen_slowed);
++	}
+ 
+ 	/*
+ 	 * Three states of the PM timer, and they are said apart: absent; a

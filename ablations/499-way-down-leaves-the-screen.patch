@@ -9,17 +9,17 @@ Expect: fbcons-readback: 1 of 1 expected texts are NOT ON THE SCREEN:
 Premise: the debugger is present but was not asked for
 
 diff --git a/uros/src/mach_kernel/x86_64/ddb/fbcons.c b/uros/src/mach_kernel/x86_64/ddb/fbcons.c
-index 80064fb6d..8f9fec4d1 100644
+index d3fdf2f44..4af8b3edc 100644
 --- a/uros/src/mach_kernel/x86_64/ddb/fbcons.c
 +++ b/uros/src/mach_kernel/x86_64/ddb/fbcons.c
-@@ -388,10 +388,7 @@ void fbcons_take_back(void)
+@@ -608,10 +608,7 @@ void fbcons_take_back(void)
   */
  void fbcons_way_down(void)
  {
 -	if (!fb_ready || !fb_given)
 -		return;
 -	fb_given = 0;
--	fbcons_repaint();
+-	fbcons_repaint(FBCONS_PAINT_NOW);
 +	return;		/* 499-way-down-leaves-the-screen */
  }
  

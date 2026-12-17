@@ -6,14 +6,14 @@ Expect: fb_test: \[6\] unmapped and mapped again, [0-9]+ pixel\(s\) of the first
 Premise: fb_test: \[4\] region [0-9]+ is mapped
 
 diff --git a/uros/src/mach_kernel/x86_64/ddb/fbcons.c b/uros/src/mach_kernel/x86_64/ddb/fbcons.c
-index dbc19c778..beb1c3f1a 100644
+index d3fdf2f44..600aa36e8 100644
 --- a/uros/src/mach_kernel/x86_64/ddb/fbcons.c
 +++ b/uros/src/mach_kernel/x86_64/ddb/fbcons.c
-@@ -374,7 +374,6 @@ void fbcons_take_back(void)
+@@ -594,7 +594,6 @@ void fbcons_take_back(void)
  		return;
  	fb_held = 0;
  	fb_given = 0;
--	fbcons_repaint();
+-	fbcons_repaint(FBCONS_PAINT_WAIT);
  }
  
  /*

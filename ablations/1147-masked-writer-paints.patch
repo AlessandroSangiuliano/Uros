@@ -1,0 +1,23 @@
+Kind: ablation
+Issue: #1147
+Over: 1147-widen-slow-glyph.patch
+Takes out: the masked writer's restraint -- cons_paint() paints for a writer with interrupts masked whenever no painter is at work, once a thread has run as before it, so an interrupt handler or a writer inside a masked hold pays the screen's time with its processor's clock stopped
+Run: --entry 14 600 -smp 1
+Expect: quiet_census: the panel painted [0-9]+ times so far, [0-9]+ with interrupts masked once a thread had run; the ring drained by [0-9]+ interrupt handlers -- WRONG
+Expect: fewer than half the ticks the window holds, the clock stopped
+
+diff --git a/uros/src/mach_kernel/x86_64/ddb/cons.c b/uros/src/mach_kernel/x86_64/ddb/cons.c
+index c4e6fd107..497112bb7 100644
+--- a/uros/src/mach_kernel/x86_64/ddb/cons.c
++++ b/uros/src/mach_kernel/x86_64/ddb/cons.c
+@@ -596,8 +596,8 @@ static void cons_paint(void)
+ 		fbcons_paint(FBCONS_PAINT_NOW);
+ 	else if (interrupts_enabled())
+ 		fbcons_paint(FBCONS_PAINT_WAIT);
+-	else if (percpu_active_thread() == 0)
+-		fbcons_paint(FBCONS_PAINT_TRY);
++	else
++		fbcons_paint(FBCONS_PAINT_TRY);	/* 1147-masked-writer-paints */
+ }
+ 
+ static void cons_paint_after(unsigned site)

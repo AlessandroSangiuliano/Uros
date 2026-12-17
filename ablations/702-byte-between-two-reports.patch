@@ -6,10 +6,10 @@ Script: scripts/double-panic-boot.sh
 Expect: double-panic-check: WRONG
 
 diff --git a/uros/src/mach_kernel/x86_64/ddb/cons.c b/uros/src/mach_kernel/x86_64/ddb/cons.c
-index 2146755f..c7cae676 100644
+index 8077f1664..70d119d62 100644
 --- a/uros/src/mach_kernel/x86_64/ddb/cons.c
 +++ b/uros/src/mach_kernel/x86_64/ddb/cons.c
-@@ -529,8 +529,6 @@ static uint32_t cons_report_me(void)
+@@ -642,8 +642,6 @@ static uint32_t cons_report_me(void)
  	return lapic_present() ? lapic_id() : 0;
  }
  
@@ -18,7 +18,7 @@ index 2146755f..c7cae676 100644
  void cons_report_begin(void)
  {
  	uint32_t me, seen, seen_epoch;
-@@ -579,17 +577,9 @@ void cons_report_begin(void)
+@@ -692,18 +690,9 @@ void cons_report_begin(void)
  	 * wait, in the middle of a line leaves the wire there, and the first
  	 * line of a report came out glued to it -- "#7   cpu 3 backtrace", a
  	 * whole line of neither.  The other line stays cut; this one does not.
@@ -32,13 +32,14 @@ index 2146755f..c7cae676 100644
 -			cons_wire_put('\n', locked);
 -		if (locked)
 -			hw_lock_unlock(&cons_tx_lock);
+-		cons_paint();	/* #1147: after the hold */
 -	}
 +	if (cons_last_said != 0 && cons_last_said != '\n')
 +		cons_putc_wire('\n');
  }
  
  void cons_report_end(void)
-@@ -633,18 +623,17 @@ static void cons_report_wait(void)
+@@ -747,19 +736,19 @@ static void cons_report_wait(void)
  	}
  }
  
@@ -65,9 +66,11 @@ index 2146755f..c7cae676 100644
 +	 * nobody is reading would not take it is the wrong way round.
 +	 */
  	cons_said(c);
++	cons_paint();	/* #1147: the panel, with no lock held */
  
  	/*
-@@ -657,57 +646,35 @@ static void cons_wire_put(char c, int locked)
+ 	 * Somebody else drives this chip now (#497).  fbcons above has the
+@@ -771,58 +760,35 @@ static void cons_wire_put(char c, int locked)
  		return;
  
  	/*
@@ -148,10 +151,11 @@ index 2146755f..c7cae676 100644
 -	cons_wire_put(c, locked);
 -	if (locked)
 -		hw_lock_unlock(&cons_tx_lock);
+-	cons_paint();	/* #1147: after the hold */
  }
  
  void cons_putc_wire(char c)
-@@ -820,24 +787,15 @@ static int cons_tx_one(int may_wait)
+@@ -935,24 +901,15 @@ static int cons_tx_one(int may_wait)
  	 * Not inside another processor's report (#659): a drain that may wait
  	 * waits for it, bounded; one that may not leaves the byte in the ring.
  	 */

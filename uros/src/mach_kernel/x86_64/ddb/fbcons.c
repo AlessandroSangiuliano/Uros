@@ -6,16 +6,20 @@
  */
 
 #include <stdint.h>
+#include <string.h>		/* #1147: the grid's scroll */
 
 #include <device/fbcons_font.h>
 #include <device/fbcons_utf8.h>	/* #661 */
 #include <ddb/cons.h>
 #include <ddb/fbcons.h>
+#include <cpu/percpu.h>		/* #1147: whether a thread has run */
 #include <cpu/regs.h>
 #include <pmap/pmap.h>
 #include <time/tsc.h>
 #include <sync/atomic.h>
 #include <boot/bootarg.h>	/* #666: boot_flag('f') */
+#include <kern/cpu_data.h>	/* #1147: a painter is not preempted */
+#include <kern/cpu_number.h>	/* #1147: and is this processor */
 #include <kern/misc_protos.h>	/* #666: delay() */
 
 #define FONT_W		8
@@ -94,10 +98,10 @@ static int		 fb_ready;
  *   fb_drawing  draws in flight, so that fbcons_hand_over() returns only once
  *               none that began before the flag is still writing.
  *
- * 🔑 THE GRID GOES ON AND THE SCREEN DOES NOT.  draw_cell() still writes into
+ * 🔑 THE GRID GOES ON AND THE SCREEN DOES NOT.  grid_cell() still writes into
  * fb_cell[] what would be on screen, so the screen that comes back is today's
  * and not the one the handover froze.  fbcons_take_back() repaints all of it:
- * the task drew over every cell, so the scroll's comparison against the grid
+ * the task drew over every cell, so the painter's comparison against fb_shown[]
  * no longer says what is in the framebuffer.
  */
 static volatile uint32_t fb_held;
@@ -113,6 +117,73 @@ static volatile uint32_t fb_drawing;
  * with spaces before anything is drawn, so the two agree from the first glyph.
  */
 static uint8_t		 fb_cell[FB_MAX_ROWS * FB_MAX_COLS];
+
+/*
+ * ── The grid, and the panel painted from it (#1147) ────────────────────
+ *
+ * 🔴 A GLYPH WAS DRAWN WHERE ITS BYTE WAS HANDED TO THE PORT, which is inside
+ * cons.c's hold of the port's lock, and a hold masks interrupts.  On GitHub's
+ * Intel 6975P-C runners under KVM a glyph sometimes cost 2.8 ms and a line's
+ * end that scrolled up to 2.8 s, all of it with interrupts off; and the clock
+ * tick, which drained the console before it armed the next tick, stopped the
+ * clock for half a second at a time, once for 13.6 s.
+ *
+ * So a byte now changes the GRID and nothing else.  fbcons_putc() decodes it,
+ * moves the cursor, writes the cell, and at the bottom scrolls by copying the
+ * grid's rows: memory, in the order the wire has the bytes, under the port's
+ * lock.  fbcons_paint() draws the panel from the grid, outside every hold, in
+ * whoever asks: a drainer after each byte it handed over, with interrupts as
+ * it has them, an idle processor, the way down.
+ *
+ *   fb_shown    what the panel shows, cell for cell, as fb_cell[] is what it
+ *               should show; written by the painter alone
+ *   fb_dirty    rows whose cells changed since a painter last looked
+ *   fb_stale    rows whose panel nobody knows -- nothing drawn on it yet, or
+ *               a task drew over it (#499) -- painted every cell, whatever
+ *               fb_shown[] says
+ *   fb_painter  who paints: zero, or the painting processor's number + 1
+ *
+ * 🔑 ONE PAINTER AT A TIME, AND NO ROW LEFT MARKED WITH NOBODY TO PAINT IT.
+ * Two painters on one cell could leave the panel showing the glyph fb_shown[]
+ * does not name, and that cell would never be drawn again.  A writer that
+ * finds a painter at work may leave its rows to it, because a painter that
+ * lets go looks at the marks once more: a row marked while it held the flag
+ * is painted by it, or by whoever took the flag after it.
+ *
+ * ⚠️ WHAT THIS GIVES UP: a line that scrolls away before anybody paints is
+ * never on the panel.  A drainer paints after each byte, so it takes one that
+ * paints nothing -- a writer with interrupts masked -- handing over more than
+ * half a screen, and those lines were on the panel, before, only for as long
+ * as the rest of the burst took to draw.
+ */
+static uint8_t		 fb_shown[FB_MAX_ROWS * FB_MAX_COLS];
+
+#define FB_ROW_WORDS	((FB_MAX_ROWS + 63) / 64)
+
+static volatile uint64_t fb_dirty[FB_ROW_WORDS];
+static volatile uint64_t fb_stale[FB_ROW_WORDS];
+static volatile uint32_t fb_painter;
+
+/*
+ * How long the way down waits for a painter elsewhere before it paints
+ * regardless, and whether a wait has already run out (#1147): cons.c's
+ * bound for the port's lock, for the same reason -- a processor stopped or
+ * parked with the flag will never let go, and once one wait has failed the
+ * next byte tries once instead of paying the bound again.
+ */
+#define FB_PAINTER_SPINS	1000000u
+
+static int		 fb_painter_gave_up;
+
+/*
+ * #1147: the looks that painted, and of them those made with interrupts
+ * masked once a thread had run -- which nothing but the way down may make,
+ * and which the quiet census says WRONG of (cons_ring_so_far()).  Advisory
+ * and unlocked, like the counts above.
+ */
+static uint64_t		 fb_paints;
+static uint64_t		 fb_paints_masked;
+static uint64_t		 fb_paint_cycles;	/* in fbcons_paint_as(), waits included */
 
 /*
  * ⚠️ Advisory and unlocked, like the console's own counters and for the same
@@ -274,14 +345,28 @@ static void render_glyph(uint8_t c, unsigned col, unsigned row)
 }
 
 /*
- * Record that it is what is on screen, and draw it -- unless a task maps the
- * framebuffer, when only the record is kept (#499).
+ * A cell of the grid, and its row marked for the painter (#1147).
+ *
+ * ⚠️ The mark after the cell, by a locked instruction.  A painter clears a
+ * row's mark before it reads the row's cells, so a cell written after the
+ * painter read it is marked after the painter cleared the mark, and painted
+ * at the next look.  Testing the mark first and skipping the locked write
+ * would let the cell's store wait in the store buffer past the painter's
+ * read, which x86 allows a load to pass: the row clean, the panel stale.
  */
-static void draw_cell(uint8_t c, unsigned col, unsigned row)
+static void grid_cell(uint8_t c, unsigned col, unsigned row)
+{
+	fb_cell[row * FB_MAX_COLS + col] = c;
+	(void) atomic_test_and_set_bit(&fb_dirty[row / 64], row % 64);
+}
+
+/*
+ * A cell of the panel -- unless a task maps the framebuffer, when the panel is
+ * the task's and nothing is drawn on it (#499).
+ */
+static void paint_cell(uint8_t c, unsigned col, unsigned row)
 {
 	uint64_t t0;
-
-	fb_cell[row * FB_MAX_COLS + col] = c;
 
 	/*
 	 * #499: counted in before the flag is read, by a locked instruction,
@@ -299,35 +384,40 @@ static void draw_cell(uint8_t c, unsigned col, unsigned row)
 }
 
 /*
- * Slide the screen up one row.
+ * Every row, in one of the two maps (#1147).  Rows past the screen's are
+ * marked too, and the painter passes over them.
+ */
+static void fbcons_mark(volatile uint64_t *map)
+{
+	unsigned w;
+
+	for (w = 0; w < FB_ROW_WORDS; w++)
+		(void) atomic_swap64(&map[w], ~0ULL);
+}
+
+/*
+ * Jump the grid up by fb_step rows, and mark every row (#568, #1147).
  *
- * 🔑 IT REDRAWS ONLY WHAT CHANGES, and on a console that is a small fraction
- * of it.  After a shift, row r must show what row r+1 showed; where those two
- * already agree -- which on a log screen is most of the width, because most of
- * a line is trailing spaces -- there is nothing to write.  The cell grid holds
- * what is on screen precisely so this comparison can be made without asking
- * the framebuffer, which cannot be asked cheaply.
+ * 🔑 THE GRID'S ROWS MOVE, AND NOTHING IS DRAWN HERE.  This redrew, in place,
+ * every cell whose row below held something else -- the whole cost of this
+ * console, and inside the port's hold.  The painter makes the same comparison
+ * now, each cell against what the panel shows, outside it: a cell whose glyph
+ * did not change is still not drawn.
  *
- * ⚠️ Top down, and that order is load-bearing: row r is written from row r+1,
- * which must still hold its old contents when r is done.  Going the other way
- * would smear the top line down the screen.
+ * ⚠️ Top down: row r is written from row r + fb_step, which must still hold
+ * its old contents when r is done.  Going the other way would smear the top
+ * line down the screen.
  */
 static void fbcons_scroll(void)
 {
-	unsigned r, c;
+	unsigned r;
 
 	for (r = 0; r + fb_step < fb_rows; r++)
-		for (c = 0; c < fb_cols; c++) {
-			uint8_t want = fb_cell[(r + fb_step) * FB_MAX_COLS + c];
-
-			if (want != fb_cell[r * FB_MAX_COLS + c])
-				draw_cell(want, c, r);
-		}
-
+		memcpy(&fb_cell[r * FB_MAX_COLS],
+		       &fb_cell[(r + fb_step) * FB_MAX_COLS], fb_cols);
 	for (r = fb_rows - fb_step; r < fb_rows; r++)
-		for (c = 0; c < fb_cols; c++)
-			if (fb_cell[r * FB_MAX_COLS + c] != ' ')
-				draw_cell(' ', c, r);
+		memset(&fb_cell[r * FB_MAX_COLS], ' ', fb_cols);
+	fbcons_mark(fb_dirty);
 
 	fb_row = fb_rows - fb_step;
 	fb_scrolls++;
@@ -339,15 +429,187 @@ void fbcons_flush(void)
 		__asm__ volatile("sfence" : : : "memory");
 }
 
-/* Every cell, as the grid has it (#499). */
-static void fbcons_repaint(void)
+/*
+ * Whether a row is marked (#1147), asked without the flag: a row marked after
+ * the answer is marked by a writer that paints it or leaves it to a painter
+ * at work, who looks again when it lets go.
+ */
+static int fbcons_marked(void)
 {
-	unsigned r, c;
+	unsigned w;
 
-	for (r = 0; r < fb_rows; r++)
-		for (c = 0; c < fb_cols; c++)
-			render_glyph(fb_cell[r * FB_MAX_COLS + c], c, r);
-	fbcons_flush();
+	for (w = 0; w < FB_ROW_WORDS; w++)
+		if (fb_dirty[w] != 0)
+			return 1;
+	return 0;
+}
+
+/*
+ * Every marked row, drawn where the panel differs from the grid (#1147), by
+ * the painter.  The fence at the end puts it on the panel: once a look and
+ * not once a glyph, as it was once a line (#568).
+ *
+ * ⚠️ The mark is cleared BEFORE the row is read, so a byte that writes a cell
+ * after the read marks the row again (grid_cell()) and the next look draws
+ * it.  A row read in the middle of a scroll's copy is drawn as it was read,
+ * and the scroll's own marks draw it again.
+ */
+static void fbcons_paint_rows(void)
+{
+	const volatile uint8_t	*grid = fb_cell;
+	unsigned		 w, b, r, c, i;
+
+	for (w = 0; w < FB_ROW_WORDS; w++) {
+		uint64_t rows = atomic_swap64(&fb_dirty[w], 0);
+
+		for (b = 0; rows != 0; b++, rows >>= 1) {
+			int all;
+
+			if ((rows & 1) == 0)
+				continue;
+			r = w * 64 + b;
+			if (r >= fb_rows)
+				continue;
+			all = atomic_test_and_clear_bit(&fb_stale[w], b);
+			for (c = 0; c < fb_cols; c++) {
+				uint8_t want;
+
+				i = r * FB_MAX_COLS + c;
+				want = grid[i];
+				if (!all && want == fb_shown[i])
+					continue;
+				fb_shown[i] = want;
+				paint_cell(want, c, r);
+			}
+		}
+	}
+	__asm__ volatile("sfence" : : : "memory");
+}
+
+/*
+ * The painter's flag (#1147): 1 when it is taken, 0 when another processor
+ * holds it and will paint what is marked, -1 when the way down paints
+ * without it.
+ */
+static int fbcons_painter_take(uint32_t me, int how)
+{
+	unsigned	spins = 0;
+	uint32_t	holder;
+
+	for (;;) {
+		holder = fb_painter;
+		if (holder == 0) {
+			if (atomic_cmpxchg32(&fb_painter, 0, me) == 0) {
+				if (how == FBCONS_PAINT_NOW)
+					fb_painter_gave_up = 0;
+				return 1;
+			}
+			continue;
+		}
+		/*
+		 * This processor's own painter, under an interrupt or a fault in
+		 * the middle of a glyph: it paints what is marked when it goes
+		 * on, and a wait for it here would never end.
+		 */
+		if (holder == me)
+			return how == FBCONS_PAINT_NOW ? -1 : 0;
+		if (how == FBCONS_PAINT_TRY)
+			return 0;
+		if (how == FBCONS_PAINT_NOW &&
+		    (fb_painter_gave_up || ++spins >= FB_PAINTER_SPINS)) {
+			fb_painter_gave_up = 1;
+			return -1;
+		}
+		cpu_pause();
+	}
+}
+
+/*
+ * Paint what is marked (#1147); fbcons.h says the three ways to ask.
+ *
+ * Preemption off while the flag is held or waited for, as a spin lock's
+ * holder has it (#461): a painter taken off its processor would leave every
+ * writer that waits for it waiting for the scheduler.
+ *
+ * 🔑 A PAINTER THAT LETS GO LOOKS AGAIN.  A writer that found the flag held
+ * left its rows to this painter; if they were marked after this painter's
+ * last look, the look after letting go finds them, and takes the flag again
+ * -- or finds it taken by another, who will paint them.  The exchange that
+ * lets go is a locked instruction, so the look is not made before it.
+ */
+static void fbcons_paint_as(int how)
+{
+	uint32_t	me;
+	int		held, masked;
+	uint64_t	t0;
+
+	if (!fbcons_marked())
+		return;
+	t0 = rdtsc_ordered();
+	/*
+	 * Asked once, of the way this paint was asked for: the looks after
+	 * letting go are tries whoever asked, and the way down's are not
+	 * a writer's (found in review: a DDB session that went on would have
+	 * been counted, and the census said WRONG of it).
+	 */
+	masked = how != FBCONS_PAINT_NOW && !interrupts_enabled() &&
+		 percpu_active_thread() != 0;
+	disable_preemption();
+	/*
+	 * The number through %gs, read pinned, and not the local APIC's id:
+	 * that is a register, and under KVM without a virtual APIC every read
+	 * of it is an exit to the host -- once a byte, it made a console byte
+	 * a quarter dearer under KVM on victus.  fbcons paints only once the
+	 * screen is open, by which time every processor has its block.
+	 */
+	me = (uint32_t) cpu_number() + 1;
+	for (;;) {
+		held = fbcons_painter_take(me, how);
+		if (held == 0)
+			break;
+		fb_paints++;
+		if (masked)
+			fb_paints_masked++;
+		fbcons_paint_rows();
+		if (held < 0)
+			break;
+		(void) atomic_swap32(&fb_painter, 0);
+		if (!fbcons_marked())
+			break;
+		how = FBCONS_PAINT_TRY;
+	}
+	enable_preemption_no_check();
+	fb_paint_cycles += rdtsc_ordered() - t0;
+}
+
+void fbcons_paint(int how)
+{
+	if (fb_ready)
+		fbcons_paint_as(how);
+}
+
+void fbcons_paint_counts(uint64_t *paints, uint64_t *masked)
+{
+	*paints = fb_paints;
+	*masked = fb_paints_masked;
+}
+
+uint64_t fbcons_paint_cycles(void)
+{
+	return fb_paint_cycles;
+}
+
+/*
+ * Every cell, as the grid has it (#499): the panel forgotten -- a task, the
+ * firmware or nothing at all drew what it holds -- so every row is stale and
+ * every cell of it painted (#1147).  Stale first and marked after, so a
+ * painter that finds a row marked finds it stale.
+ */
+static void fbcons_repaint(int how)
+{
+	fbcons_mark(fb_stale);
+	fbcons_mark(fb_dirty);
+	fbcons_paint_as(how);
 }
 
 /* Raise the flag, and wait out the draws that began before it (#499). */
@@ -368,13 +630,14 @@ void fbcons_hand_over(void)
 	fbcons_stop_drawing();
 }
 
+/* The last mapping gone, and a thread with no lock held (#499). */
 void fbcons_take_back(void)
 {
 	if (!fb_held)
 		return;
 	fb_held = 0;
 	fb_given = 0;
-	fbcons_repaint();
+	fbcons_repaint(FBCONS_PAINT_WAIT);
 }
 
 /*
@@ -391,15 +654,15 @@ void fbcons_way_down(void)
 	if (!fb_ready || !fb_given)
 		return;
 	fb_given = 0;
-	fbcons_repaint();
+	fbcons_repaint(FBCONS_PAINT_NOW);
 }
 
 /*
  * ⚠️ AND NO WAIT FOR THE DRAWS IN FLIGHT (#970).  DDB gives the console back
  * before it lets the other processors go (ddb_enter: cons_ddb_session(0), then
- * ddb_release_others()), and one its NMI parked inside draw_cell(), between
+ * ddb_release_others()), and one its NMI parked inside paint_cell(), between
  * the two counts, keeps fb_drawing above zero until it runs again -- as does
- * this processor, when the breakpoint DDB stopped at was inside draw_cell():
+ * this processor, when the breakpoint DDB stopped at was inside paint_cell():
  * fbcons_stop_drawing()'s wait would never end, and the machine would hang
  * leaving the debugger.  The flag goes up and nothing waits: a glyph a parked
  * processor had begun may land on the task's screen when it runs on, the
@@ -413,16 +676,12 @@ void fbcons_ddb_left(void)
 	}
 }
 
+/*
+ * The line that ended reaches the panel when it is painted, and the painter's
+ * fence puts it there (#568, #1147).
+ */
 static void fbcons_newline(void)
 {
-	/*
-	 * The line that just ended reaches the panel here (#568).  Per line
-	 * and not per glyph: a fence every eight pixels would give back most
-	 * of what write-combining buys, and a line is the unit a reader needs
-	 * to be sure of.
-	 */
-	fbcons_flush();
-
 	fb_col = 0;
 	if (fb_row + 1 < fb_rows)
 		fb_row++;
@@ -439,7 +698,7 @@ static void fbcons_put(uint8_t glyph)
 	if (fb_col >= fb_cols)
 		fbcons_newline();
 
-	draw_cell(glyph, fb_col, fb_row);
+	grid_cell(glyph, fb_col, fb_row);
 	fb_col++;
 }
 
@@ -738,14 +997,16 @@ static int fbcons_open(void)
 	 * ⚠️ Painted rather than assumed cleared.  Whatever the firmware or
 	 * the loader left on the panel is still there, and a console that
 	 * started writing over a GRUB menu would be legible only in the places
-	 * it had reached.  Written through draw_cell()'s neighbour so the cost
-	 * of the clear is counted like every other glyph: it is the largest
-	 * single thing this console ever does, and a per-boot figure that
-	 * silently left it out would be describing a different console.
+	 * it had reached.  Every row stale, so every cell is painted through
+	 * paint_cell() and the cost of the clear is counted like every other
+	 * glyph: it is the largest single thing this console ever does, and a
+	 * per-boot figure that silently left it out would be describing a
+	 * different console.
 	 */
 	for (r = 0; r < fb_rows; r++)
 		for (c = 0; c < fb_cols; c++)
-			draw_cell(' ', c, r);
+			fb_cell[r * FB_MAX_COLS + c] = ' ';
+	fbcons_repaint(FBCONS_PAINT_NOW);
 
 	cons_printf("UrMach x86-64: fbcons: %ux%u characters at %llx, the "
 		    "aperture's range registers say %s, mapped "
@@ -791,9 +1052,11 @@ static void fbcons_early_draw(void)
 			fbcons_byte(c);
 			if (c == '\n') {
 				lines++;
+				fbcons_paint_as(FBCONS_PAINT_NOW);
 				delay(FB_EARLY_LINE_US);
 			}
 		}
+	fbcons_paint_as(FBCONS_PAINT_NOW);	/* #1147: a line left open */
 
 	fb_early_closed = 1;
 	offered = fb_early_len;

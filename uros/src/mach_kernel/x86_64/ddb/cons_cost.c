@@ -84,7 +84,8 @@ cons_cost_report(void)
 		"console: this line is timed, five times (#551)\n";
 	uint64_t	took[COST_LINES];
 	uint64_t	hold[COST_LINES];
-	uint64_t	t0, w0, hz, med, med_hold, us, ns_byte, ns_hold;
+	uint64_t	t0, w0, p0, painted, hz, med, med_hold, us, ns_byte,
+			ns_hold;
 	unsigned	i, len, peak, dropped;
 
 	len = sizeof line - 1;
@@ -92,6 +93,7 @@ cons_cost_report(void)
 	cons_tx_spins_reset();
 	for (i = 0; i < COST_LINES; i++) {
 		w0 = cons_wire_cycles();
+		p0 = fbcons_paint_cycles();
 		t0 = rdtsc_ordered();
 		printf("%s", line);
 		took[i] = rdtsc_ordered() - t0;
@@ -108,8 +110,18 @@ cons_cost_report(void)
 		 * with the ring not armed -- the #567 ablation, or i386 --
 		 * cons_wire_cycles() never moves and the window is the whole
 		 * line, which is exactly what it was.
+		 *
+		 * #1147: and what it spent painting the screen, which is
+		 * outside the window too: after the line is in the ring, with
+		 * interrupts as the writer had them.  The glyphs were drawn in
+		 * the wire's drain until then, and counted with the wire.  The
+		 * sum is every processor's, and an idle one may paint this
+		 * line while this one waits for it, both counted: so never
+		 * more than what is left of the line.
 		 */
 		hold[i] = took[i] - (cons_wire_cycles() - w0);
+		painted = fbcons_paint_cycles() - p0;
+		hold[i] -= painted < hold[i] ? painted : hold[i];
 	}
 
 	med = cost_median(took);
@@ -314,7 +326,7 @@ cons_ring_report(void)
 
 	report_printf("UrMach x86-64: console: over this boot the ring was "
 		      "handed over %u times by the thread that printed, %u by "
-		      "a tick or an idle processor, %u on the way down; %u "
+		      "an idle processor, %u on the way down; %u "
 		      "writers paid for room, %u bytes are still queued "
 		      "(#567)\n", cons_drains(CONS_DRAIN_WRITER),
 		      cons_drains(CONS_DRAIN_DEFERRED),
@@ -347,7 +359,7 @@ cons_ring_so_far(const char *lead, int log_only)
 	 * which nobody reads on a healthy boot; the census proper is drawn */
 	if (!fbcons_present())
 		printf_log_only_if(log_only, "%sconsole so far: ring handed over %u/%u/%u times "
-		       "(writer/tick or idle/way down), %u writers paid for "
+		       "(writer/idle/way down), %u writers paid for "
 		       "room, %u bytes queued; no framebuffer (#567)\n", lead,
 		       cons_drains(CONS_DRAIN_WRITER),
 		       cons_drains(CONS_DRAIN_DEFERRED),
@@ -361,7 +373,7 @@ cons_ring_so_far(const char *lead, int log_only)
 		if (n == 0)
 			printf_log_only_if(log_only,
 			       "%sconsole so far: ring handed over %u/%u/%u "
-			       "times (writer/tick or idle/way down), %u "
+			       "times (writer/idle/way down), %u "
 			       "writers paid for room, %u bytes queued; "
 			       "framebuffer %llu glyphs, %llu scrolls, 0 without "
 			       "a glyph, %u not UTF-8 (#567, #568, #661)\n",
@@ -375,7 +387,7 @@ cons_ring_so_far(const char *lead, int log_only)
 		else
 			printf_log_only_if(log_only,
 			       "%sconsole so far: ring handed over %u/%u/%u "
-			       "times (writer/tick or idle/way down), %u "
+			       "times (writer/idle/way down), %u "
 			       "writers paid for room, %u bytes queued; "
 			       "framebuffer %llu glyphs, %llu scrolls, %u "
 			       "without a glyph (the first U+%04X), %u not "
@@ -387,5 +399,28 @@ cons_ring_so_far(const char *lead, int log_only)
 			       (unsigned long long) fbcons_glyphs(),
 			       (unsigned long long) fbcons_scrolls(),
 			       n, first, fbcons_not_utf8());
+	}
+
+	/*
+	 * #1147: and how the console was served.  The panel is never painted
+	 * with interrupts masked once a thread has run, the way down's apart,
+	 * and no interrupt handler drains the ring for others: the screen's
+	 * time is a device's, and paid there it is paid with the processor's
+	 * clock stopped -- the tick's drain paid it so, and stopped the clock
+	 * for up to 13.6 s.  Drawn when it is WRONG, as every verdict is (#920).
+	 */
+	{
+		uint64_t paints, masked;
+		unsigned handlers = cons_drains_in_interrupt();
+
+		fbcons_paint_counts(&paints, &masked);
+		printf_log_only_if(log_only && masked == 0 && handlers == 0,
+		       "%sthe panel painted %llu times so far, %llu with "
+		       "interrupts masked once a thread had run; the ring "
+		       "drained by %u interrupt handlers%s (#1147)\n", lead,
+		       (unsigned long long) paints, (unsigned long long) masked,
+		       handlers, masked == 0 && handlers == 0 ? "" :
+		       " -- WRONG: the console paid with a processor's clock "
+		       "stopped");
 	}
 }

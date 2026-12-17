@@ -1,0 +1,28 @@
+Kind: ablation
+Issue: #1147
+Over: 1147-widen-slow-glyph.patch
+Takes out: the panel painted outside the port's hold -- cons_tx_one() paints the marked rows inside the hold, after the byte's cell, as each glyph was drawn there before, and cons_drain_run() no longer paints after it: interrupts masked for each byte's paint, 3 ms a glyph under the widen
+Run: --entry 14 600 -smp 1
+Expect: quiet_census: the panel painted [0-9]+ times so far, [0-9]+ with interrupts masked once a thread had run; the ring drained by [0-9]+ interrupt handlers -- WRONG
+Expect: fewer than half the ticks the window holds, the clock stopped
+
+diff --git a/uros/src/mach_kernel/x86_64/ddb/cons.c b/uros/src/mach_kernel/x86_64/ddb/cons.c
+index 88607cf26..fbc16dc7b 100644
+--- a/uros/src/mach_kernel/x86_64/ddb/cons.c
++++ b/uros/src/mach_kernel/x86_64/ddb/cons.c
+@@ -1001,6 +1001,7 @@ static int cons_tx_one(int may_wait)
+ 		 * #373); the panel is painted after this hold (#1147).
+ 		 */
+ 		cons_said_but(c, log_only);
++		fbcons_paint(FBCONS_PAINT_TRY);	/* 1147-painted-in-the-hold */
+ 		/* And not to the port, if it is no longer ours (#497). */
+ 		if (!cons_port_given_away) {
+ 			outb(COM1 + UART_DATA, (uint8_t)c);
+@@ -1051,7 +1052,6 @@ static unsigned cons_drain_run(int may_wait, unsigned site)
+ 	for (sent = 0; sent < owed; sent++) {
+ 		if (!cons_tx_one(may_wait))
+ 			break;
+-		cons_paint_after(site);
+ 	}
+ 	t = rdtsc_ordered() - t0;
+ 	p = fbcons_paint_cycles() - p0;
