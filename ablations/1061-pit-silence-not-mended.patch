@@ -1,0 +1,21 @@
+Kind: ablation
+Issue: #1061
+Takes out: the master's tick starting the 8254's channel 0 again when the backstop has been silent a second -- the 8254 stopped, as a stray program of its channel 0 leaves it, stays stopped, and the backstop with it: callout_test [9]'s silence is not mended
+Accel: tcg,kvm
+Run: --entry 14 300 -smp 4
+Expect: callout_test: \[9\] the backstop, the 8254, its channel 0 stopped: mended by the master's tick, and not beating again, .* -- WRONG
+
+diff --git a/uros/src/mach_kernel/x86_64/time/backstop.c b/uros/src/mach_kernel/x86_64/time/backstop.c
+index 5512220e9..73c16a85c 100644
+--- a/uros/src/mach_kernel/x86_64/time/backstop.c
++++ b/uros/src/mach_kernel/x86_64/time/backstop.c
+@@ -245,8 +245,7 @@ backstop_tick(void)
+ 		return;
+ 	if (source == BACKSTOP_RTC)
+ 		(void) rtc_periodic_ack();
+-	else
+-		(void) pit_periodic_start(BACKSTOP_PIT_HZ);
++	/* 1061-pit-silence-not-mended: the 8254 not started again */
+ 	seen_tsc = now;
+ 	if (silence_asked) {
+ 		silence_asked = 0;

@@ -3,13 +3,13 @@ Issue: #1061
 Holds open: a timer interrupt lost on its way to the master -- the first it takes once it has counted 1200 ticks, 12 s in, past window 1's 1102, for its tick or for its callouts, acknowledged and nothing else done: not counted, no callout run, the timer not armed again.  The deadline it was armed for stays behind, and what arms a processor's timer outside its handler, clock_event_callout_arm(), arms it only for a deadline sooner than the one it is armed for, which no deadline to come is.  So the master's timer is armed no more, as #1061's master's tick stopped 14 s in and stayed stopped, and its callout queue, sched_tick's among them, runs no more
 Run: --entry 14 300 -smp 4 -s
 Premise: clock_event: \[widen\] processor 0's timer interrupt at its tick [0-9]+ acknowledged and nothing else
-Note: with -s, so that the harness walks the machine before it kills it, and its verdict says THE TIMEOUTS STOPPED with the clocks and the local APICs (0f431385): the boot goes quiet once a test waits on a timeout of the master's queue
+Note: with -s, so that a boot cut short is walked before it is killed and its verdict says THE TIMEOUTS STOPPED with the clocks and the local APICs (0f431385).  Over the fix the loss is found a second after its deadline -- by the backstop's interrupt on the boot processor, the 8254's or the RTC's, or at another processor's message -- said WRONG and its timer armed again, and the harness excuses that one line as this widen's (b8897cd7): the boot passes.  Without the fix it goes quiet once a test waits on a timeout of the master's queue
 
 diff --git a/uros/src/mach_kernel/x86_64/time/clock_event.c b/uros/src/mach_kernel/x86_64/time/clock_event.c
-index 3aa50a360..a04c3e82f 100644
+index ab1b4b44a..271fbc6dd 100644
 --- a/uros/src/mach_kernel/x86_64/time/clock_event.c
 +++ b/uros/src/mach_kernel/x86_64/time/clock_event.c
-@@ -1319,6 +1319,9 @@ task_panic_hold(unsigned cpu, uint64_t t0)
+@@ -1368,6 +1368,9 @@ task_panic_hold(unsigned cpu, uint64_t t0)
  		cpu_pause();
  }
  
@@ -19,7 +19,7 @@ index 3aa50a360..a04c3e82f 100644
  void
  clock_event_tick(struct trap_frame *frame)
  {
-@@ -1326,6 +1329,28 @@ clock_event_tick(struct trap_frame *frame)
+@@ -1375,6 +1378,28 @@ clock_event_tick(struct trap_frame *frame)
  	boolean_t	usermode;
  	vm_offset_t	pc;
  
@@ -30,8 +30,8 @@ index 3aa50a360..a04c3e82f 100644
 +	 * KVM -- for its tick or for its callouts, is acknowledged and nothing
 +	 * else is done: not counted, no callout run, the timer not armed
 +	 * again, as an interrupt lost on its way.  The deadline it was armed
-+	 * for stays behind, and what arms the timer after it arms only for a
-+	 * deadline sooner than that one.
++	 * for stays behind, and nothing arms the timer again until the loss is
++	 * found, a second on (clock_event_lost()).
 +	 */
 +	if (cpu == (unsigned) master_cpu && cpu < NCPUS && frame->cs != 0 &&
 +	    tick_count[cpu] >= 1200 && !w1061_lost) {
@@ -46,5 +46,5 @@ index 3aa50a360..a04c3e82f 100644
 +	}
 +
  	/*
- 	 * #1025: armed for this processor's callout queue, before its tick --
- 	 * the callouts due, and the timer armed for whichever comes first,
+ 	 * #1061: how long after its deadline this interrupt came, the latest of
+ 	 * them kept -- what clock_event_lost()'s second is measured against.  Of

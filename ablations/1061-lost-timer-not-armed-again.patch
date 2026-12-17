@@ -1,0 +1,30 @@
+Kind: ablation
+Issue: #1061
+Over: 1061-widen-master-tick-lost.patch
+Takes out: the arm in clock_event_lost() -- the loss is found a second after its deadline, noted and said WRONG, and the timer is left armed for the deadline gone by, as every timer that lost its interrupt was before the fix: the master's clock stays stopped, its callout queue runs no more, and the boot goes quiet once a test waits on a timeout of that queue
+Accel: tcg,kvm
+Run: --entry 14 300 -smp 4 -s
+Expect: THE TIMEOUTS STOPPED \(#1061\)
+diff --git a/uros/src/mach_kernel/x86_64/time/clock_event.c b/uros/src/mach_kernel/x86_64/time/clock_event.c
+index 540fb0dcd..33acf7ce4 100644
+--- a/uros/src/mach_kernel/x86_64/time/clock_event.c
++++ b/uros/src/mach_kernel/x86_64/time/clock_event.c
+@@ -1786,16 +1786,8 @@ clock_event_lost(unsigned cpu, unsigned by)
+ 		lost_count[cpu] = k + 1;
+ 	}
+ 
+-	(void) clock_event_arm_tick();
+-	c = callout_due_tsc[cpu];
+-	if (c != 0 && c < armed_tsc[cpu]) {
+-		if (c < now)
+-			c = now;
+-		if (ops->arm_until(c)) {
+-			armed_tsc[cpu] = c;
+-			armed_for_callout[cpu] = 1;
+-		}
+-	}
++	/* 1061-lost-timer-not-armed-again: the loss noted, the timer left */
++	(void) c;
+ 	return 1;
+ }
+ 

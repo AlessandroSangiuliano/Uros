@@ -1,0 +1,23 @@
+Kind: ablation
+Issue: #1061
+Takes out: the master's tick reading the RTC's register C again when the backstop has been silent a second -- an RTC whose register C was not read keeps its flags set and IRQ 8 high, and gives no edge again: callout_test [9]'s silence, the register left unread once as a lost edge leaves it, is not mended
+Accel: tcg,kvm
+Run: --no-pit --entry 14 300
+Expect: callout_test: \[9\] the backstop, the RTC, its register C left unread once: mended by the master's tick, and not beating again, .* -- WRONG
+
+diff --git a/uros/src/mach_kernel/x86_64/time/backstop.c b/uros/src/mach_kernel/x86_64/time/backstop.c
+index 5512220e9..c6cb775b7 100644
+--- a/uros/src/mach_kernel/x86_64/time/backstop.c
++++ b/uros/src/mach_kernel/x86_64/time/backstop.c
+@@ -243,9 +243,8 @@ backstop_tick(void)
+ 	}
+ 	if (now - seen_tsc < BACKSTOP_SILENT_MS * rate / 1000)
+ 		return;
+-	if (source == BACKSTOP_RTC)
+-		(void) rtc_periodic_ack();
+-	else
++	/* 1061-rtc-silence-not-mended: the RTC's register C not read again */
++	if (source == BACKSTOP_PIT)
+ 		(void) pit_periodic_start(BACKSTOP_PIT_HZ);
+ 	seen_tsc = now;
+ 	if (silence_asked) {
