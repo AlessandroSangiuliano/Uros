@@ -257,8 +257,6 @@ static void	clock_event_callout_message(struct trap_frame *frame);
  * sends a message for one.
  */
 #define LOST_SAID		4
-#define LOST_BY_IDLE		0	/* its idle loop, about to wait */
-#define LOST_BY_MESSAGE		1	/* a message for its queue (IPI 0xE3) */
 
 struct lost_note {
 	uint64_t	late;		/* TSC counts past the deadline */
@@ -275,6 +273,13 @@ static volatile uint32_t	lost_count[NCPUS];
 static volatile uint32_t	lost_said[NCPUS];
 static volatile uint64_t	lost_knocked[NCPUS];
 static uint64_t			lost_latest[NCPUS];
+
+/*
+ * #1061, callout_test [7]: a loss the test asked for (clock_event_lose()), and
+ * what found it, CLOCK_EVENT_LOST_BY_* + 1.  Each processor's own.
+ */
+static volatile unsigned char	lost_asked[NCPUS];
+static volatile unsigned char	lost_asked_by[NCPUS];
 
 static int	clock_event_lost(unsigned cpu, unsigned by);
 static void	clock_event_lost_knock(unsigned me);
@@ -1706,7 +1711,7 @@ clock_event_callout_message(struct trap_frame *frame)
 		lapic_eoi();
 	if (cpu < NCPUS) {
 		callout_messages[cpu]++;
-		(void) clock_event_lost(cpu, LOST_BY_MESSAGE);	/* #1061 */
+		(void) clock_event_lost(cpu, CLOCK_EVENT_LOST_BY_MESSAGE);	/* #1061 */
 		clock_event_callout_arm(cpu);
 	}
 }
@@ -1760,20 +1765,26 @@ clock_event_lost(unsigned cpu, unsigned by)
 	    lapic_requested(v) || lapic_in_service(v))
 		return 0;
 
-	k = lost_count[cpu];
-	if (k < LOST_SAID) {
-		n = &lost_note[cpu][k];
-		n->late = now - armed;
-		n->deadline = ops == &tscdl_ops;
-		n->reg = n->deadline ? rdmsr(MSR_IA32_TSC_DEADLINE)
-				     : lapic_timer_count();
-		n->lvt = lapic_timer_lvt();
-		n->level = p->ipl;
-		n->for_callout = armed_for_callout[cpu];
-		n->by = (unsigned char) by;
+	if (lost_asked[cpu]) {
+		/* callout_test [7]'s, asked for: the test's, not the machine's */
+		lost_asked[cpu] = 0;
+		lost_asked_by[cpu] = (unsigned char) (by + 1);
+	} else {
+		k = lost_count[cpu];
+		if (k < LOST_SAID) {
+			n = &lost_note[cpu][k];
+			n->late = now - armed;
+			n->deadline = ops == &tscdl_ops;
+			n->reg = n->deadline ? rdmsr(MSR_IA32_TSC_DEADLINE)
+					     : lapic_timer_count();
+			n->lvt = lapic_timer_lvt();
+			n->level = p->ipl;
+			n->for_callout = armed_for_callout[cpu];
+			n->by = (unsigned char) by;
+		}
+		smp_wmb();
+		lost_count[cpu] = k + 1;
 	}
-	smp_wmb();
-	lost_count[cpu] = k + 1;
 
 	(void) clock_event_arm_tick();
 	c = callout_due_tsc[cpu];
@@ -1814,7 +1825,7 @@ clock_event_overdue(void)
 		return 0;
 	if (now - armed < rate)
 		return 1;
-	(void) clock_event_lost(cpu, LOST_BY_IDLE);
+	(void) clock_event_lost(cpu, CLOCK_EVENT_LOST_BY_IDLE);
 	return 0;
 }
 
@@ -1872,12 +1883,56 @@ clock_event_lost_say(unsigned cpu, uint32_t i)
 	       "level %u; armed again, the %u%s time -- WRONG (#1061)\n", cpu,
 	       n->for_callout ? "callouts" : "tick",
 	       (unsigned long long) (khz != 0 ? n->late / khz : 0),
-	       n->by == LOST_BY_IDLE ? "by its idle loop" : "at a message",
+	       n->by == CLOCK_EVENT_LOST_BY_IDLE ? "by its idle loop" : "at a message",
 	       !n->deadline ? "countdown had" :
 	       n->reg == 0 ? "timer fired, IA32_TSC_DEADLINE" :
 	       "timer never fired, IA32_TSC_DEADLINE",
 	       (unsigned long long) n->reg, n->deadline ? "" : " left",
 	       n->lvt, n->level, i + 1, nth[i]);
+}
+
+/*
+ * #1061, callout_test [7]: a loss asked for (<x86_64/time/clock_event.h>).
+ * The timer is armed an hour on, which replaces the deadline it was armed for
+ * and leaves armed_tsc[] at it, as an interrupt lost on its way leaves it; one
+ * that had fired already waits in the APIC, and then nothing is lost, and the
+ * timer is armed again for that deadline.
+ */
+int
+clock_event_lose(void)
+{
+	unsigned	cpu = cpu_number();
+	uint64_t	rate = tsc_hz();
+
+	if (cpu >= NCPUS || rate == 0 || (ops != &tscdl_ops && ops != &lapic_ops) ||
+	    armed_tsc[cpu] == 0)
+		return 0;
+	lost_asked_by[cpu] = 0;
+	lost_asked[cpu] = 1;
+	(void) ops->arm_until(rdtsc() + 3600 * rate);
+	if (lapic_requested(event_vector)) {
+		clock_event_lose_undo();
+		return 0;
+	}
+	return 1;
+}
+
+unsigned
+clock_event_lose_found(unsigned cpu)
+{
+	return cpu < NCPUS ? lost_asked_by[cpu] : 0;
+}
+
+void
+clock_event_lose_undo(void)
+{
+	unsigned	cpu = cpu_number();
+
+	if (cpu >= NCPUS || !lost_asked[cpu])
+		return;
+	lost_asked[cpu] = 0;
+	/* for the deadline it was armed for: gone by, it fires at once */
+	(void) ops->arm_until(armed_tsc[cpu]);
 }
 
 /*

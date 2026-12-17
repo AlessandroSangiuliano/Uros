@@ -204,6 +204,25 @@ int		clock_event_overdue(void);
 uint32_t	clock_event_lost_so_far(unsigned cpu);
 uint64_t	clock_event_latest_us(unsigned cpu);
 
+/* #1061: what found a timer interrupt lost. */
+#define CLOCK_EVENT_LOST_BY_IDLE	0	/* its idle loop, about to wait */
+#define CLOCK_EVENT_LOST_BY_MESSAGE	1	/* a message for its queue, IPI 0xE3 */
+
+/*
+ * #1061, callout_test [7]: this processor's timer loses the interrupt it is
+ * armed for -- armed again an hour on, as far as its countdown reaches, its
+ * deadline left where it was -- as an interrupt lost on its way, and the loss,
+ * once found, is the test's: not counted, not said WRONG, and answered by
+ * clock_event_lose_found(), CLOCK_EVENT_LOST_BY_* + 1, 0 while nothing has
+ * found it.  clock_event_lose() answers 0 where it could not: no processor's
+ * timer armed for a deadline of its own, or an interrupt of this one's already
+ * waiting in the APIC.  clock_event_lose_undo() arms it again where nothing
+ * found it.  Interrupts off, on the processor that loses.
+ */
+int		clock_event_lose(void);
+unsigned	clock_event_lose_found(unsigned cpu);
+void		clock_event_lose_undo(void);
+
 /*
  * The tick handler itself: hertz_tick(), the EOI, and the re-arm.
  *

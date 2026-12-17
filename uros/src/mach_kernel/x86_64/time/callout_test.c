@@ -61,6 +61,19 @@
  *     urmach_wait_until() for as long, through its own clamp: still waiting
  *     after CT_X_MS, and KERN_ABORTED when woken.  Asked on every timebase.
  *
+ * [7] A timer that lost its interrupt is found by another processor's tick,
+ *     on a processor that never waits (#1061).  This thread, bound to a
+ *     processor not the master's, has its timer lose the interrupt it is
+ *     armed for just after a tick (clock_event_lose()), and spins with
+ *     interrupts on: never at its idle loop, as #1061's master spun on
+ *     thread_switch(), and with no tick to preempt it.  Another processor's
+ *     tick must find its deadline a second gone and send it a message, whose
+ *     handler finds the loss and arms the timer again, within CT_LOST_SECS:
+ *     found by nothing else, and not found, are WRONG.  The loss is the
+ *     test's, not counted and not said WRONG by the kernel.  NOT ASKED with
+ *     one processor, on the HPET's broadcast, with no TSC rate, and where an
+ *     interrupt of the timer already waited at each of CT_LOST_TRIES ticks.
+ *
  * Every development boot, after tick_hold, from machine_processors_ready().
  */
 #include <stdint.h>
@@ -91,6 +104,8 @@
 #define	CT_PHASED_NS	10000000ULL	/* each one's 10 ms */
 #define	CT_X_MS		50		/* [6]: how long never is looked at */
 #define	CT_X_FAR	(UINT64_MAX - 1000)	/* [6]: from now, past 64 bits */
+#define	CT_LOST_SECS	3		/* [7]: how long the spin waits */
+#define	CT_LOST_TRIES	8		/* [7]: ticks to make the loss at */
 #define	CT_NS_PER_SEC	1000000000ULL
 
 static struct callout		ct_co;
@@ -471,10 +486,85 @@ ct_extremes(int *ok)
 	       (unsigned) ct_xw_kr, ok_w ? "" : " -- WRONG");
 }
 
+/* [7]: true when it was asked; *ok whether it passed. */
+static int
+ct_lost(int *ok)
+{
+	struct machine_time_info	t;
+	uint64_t			t0, waited;
+	unsigned long			ticks;
+	unsigned			found, tries;
+	int				x, lost = 0;
+
+	machine_time_info(&t);
+	if ((t.backend != HOST_TIME_BACKEND_TSC_DEADLINE &&
+	     t.backend != HOST_TIME_BACKEND_LAPIC) || t.tsc_hz == 0) {
+		printf("callout_test: [7] a timer's lost interrupt, found by "
+		       "another processor's tick: NOT ASKED -- %s (#1061)\n",
+		       t.backend == HOST_TIME_BACKEND_HPET ?
+		       "the HPET's broadcast, whose deadline is no processor's "
+		       "own" : t.tsc_hz == 0 ? "no TSC rate to arm a deadline by"
+		       : "no timer of a processor's own");
+		return (0);
+	}
+	x = ct_other(master_cpu, master_cpu);
+	if (x < 0) {
+		printf("callout_test: [7] a timer's lost interrupt, found by "
+		       "another processor's tick: NOT ASKED -- one processor, "
+		       "no other's tick to find it (#1061)\n");
+		return (0);
+	}
+	thread_bind(current_thread(), cpu_to_processor(x));
+	thread_block((void (*)(void)) 0);	/* runs next where it is bound */
+
+	/* Just after a tick, so that its next interrupt is a tick away. */
+	for (tries = 0; tries < CT_LOST_TRIES && !lost; tries++) {
+		ticks = clock_event_ticks((unsigned) x);
+		t0 = rdtsc();
+		while (clock_event_ticks((unsigned) x) == ticks &&
+		       rdtsc() - t0 < t.tsc_hz)
+			cpu_pause();
+		interrupts_disable();
+		lost = clock_event_lose();
+		interrupts_enable();
+	}
+	if (!lost) {
+		thread_bind(current_thread(), PROCESSOR_NULL);
+		printf("callout_test: [7] a timer's lost interrupt, found by "
+		       "another processor's tick: NOT ASKED -- an interrupt of "
+		       "cpu %d's timer already waited at each of %u ticks "
+		       "(#1061)\n", x, CT_LOST_TRIES);
+		return (0);
+	}
+	t0 = rdtsc();
+	while ((found = clock_event_lose_found((unsigned) x)) == 0 &&
+	       rdtsc() - t0 < CT_LOST_SECS * t.tsc_hz)
+		cpu_pause();
+	waited = rdtsc() - t0;
+	if (found == 0) {
+		interrupts_disable();
+		clock_event_lose_undo();
+		interrupts_enable();
+	}
+	thread_bind(current_thread(), PROCESSOR_NULL);
+
+	*ok = found == CLOCK_EVENT_LOST_BY_MESSAGE + 1;
+	printf("callout_test: [7] cpu %d's timer lost the interrupt it was armed "
+	       "for, its thread spinning and never waiting: %s %llu ms on%s "
+	       "(#1061)\n", x,
+	       found == 0 ? "not found" :
+	       found == CLOCK_EVENT_LOST_BY_MESSAGE + 1 ?
+	       "found at another processor's message" :
+	       "found by its idle loop, which it never reached,",
+	       (unsigned long long) (waited * 1000 / t.tsc_hz),
+	       *ok ? "" : " -- WRONG");
+	return (1);
+}
+
 void
 callout_test(void)
 {
-	int	asked = 0, passed = 0, ok, ok3, ok4, ok5, ok6;
+	int	asked = 0, passed = 0, ok, ok3, ok4, ok5, ok6, ok7;
 
 	printf("callout_test: starting: a callout on another processor's "
 	       "queue, a wait timer's wakeup in the clock's interrupt, and the "
@@ -502,6 +592,11 @@ callout_test(void)
 	ct_extremes(&ok6);
 	asked++;
 	passed += ok6;
+	ok7 = 0;
+	if (ct_lost(&ok7)) {
+		asked++;
+		passed += ok7;
+	}
 	printf("callout_test: %d of %d arms passed%s\n", passed, asked,
 	       passed == asked ? "" : " -- WRONG");
 }
