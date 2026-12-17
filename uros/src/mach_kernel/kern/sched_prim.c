@@ -2904,6 +2904,15 @@ run_queue_enqueue(
 	checkrq((rq), "run_queue_enqueue: before adding thread");
 #endif	/* DEBUG */
 	assert(th->runq == RUN_QUEUE_NULL);
+	/*
+	 * #1158: and the thread's lock held, by whoever puts it here.  A null
+	 * runq is the thread lock's (kern/thread.h), so a thread put on a queue
+	 * without its lock lands under the feet of one that holds it and has
+	 * just read it on none: thread_depress_timeout()'s set_pri() did, and
+	 * asserted that it still was.  Read, not owned -- the word says only
+	 * that the lock is held, which is what the protocol asks.
+	 */
+	assert(hw_lock_held(&th->lock.interlock));
 	if ( tail ) {
 		enqueue_tail(&(rq)->runq[whichq], (queue_entry_t) (th));
 	} else {
