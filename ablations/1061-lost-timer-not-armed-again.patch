@@ -3,8 +3,10 @@ Issue: #1061
 Over: 1061-widen-master-tick-lost.patch
 Takes out: the arm in clock_event_lost() -- the loss is found a second after its deadline, noted and said WRONG, and the timer is left armed for the deadline gone by, as every timer that lost its interrupt was before the fix: the master's clock stays stopped, its callout queue runs no more, and the boot goes quiet once a test waits on a timeout of that queue
 Accel: tcg,kvm
-Run: --entry 14 300 -smp 4 -s
-Expect: THE TIMEOUTS STOPPED \(#1061\)
+Run: --entry 14 300 -smp 4
+Expect: clock_event: cpu 0's timer interrupt for its [a-z]+ never came, .*the 2nd time -- WRONG \(#1061\)
+Note: without -s, which ablations-in-slots cannot give two boots side by side, one gdb stub's port each: the timer left armed for the deadline gone by, the backstop's next interrupt finds the same loss again, a second note the fixed tree over the widen never says
+
 diff --git a/uros/src/mach_kernel/x86_64/time/clock_event.c b/uros/src/mach_kernel/x86_64/time/clock_event.c
 index 540fb0dcd..33acf7ce4 100644
 --- a/uros/src/mach_kernel/x86_64/time/clock_event.c

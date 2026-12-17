@@ -1,9 +1,10 @@
 Kind: ablation
 Issue: #1061
 Takes out: the master's tick reading the RTC's register C again when the backstop has been silent a second -- an RTC whose register C was not read keeps its flags set and IRQ 8 high, and gives no edge again: callout_test [9]'s silence, the register left unread once as a lost edge leaves it, is not mended
-Accel: tcg,kvm
+Accel: kvm
 Run: --no-pit --entry 14 300
 Expect: callout_test: \[9\] the backstop, the RTC, its register C left unread once: mended by the master's tick, and not beating again, .* -- WRONG
+Note: under KVM alone: QEMU's own I/O APIC, under TCG and with kernel-irqchip=split, takes each raise of the RTC's line, still high, as a new edge, so that register C left unread silences nothing there and callout_test [9] says NOT ASKED
 
 diff --git a/uros/src/mach_kernel/x86_64/time/backstop.c b/uros/src/mach_kernel/x86_64/time/backstop.c
 index 5512220e9..c6cb775b7 100644

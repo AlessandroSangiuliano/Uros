@@ -2,8 +2,9 @@ Kind: ablation
 Issue: #1061
 Takes out: the backstop's look at the boot processor's own timer -- the boot processor's timer, its interrupt lost, has nothing else to find it, halted or spinning, at one processor as at more: callout_test [8]'s sleep on it never ends, and the boot stops there
 Accel: tcg,kvm
-Run: --entry 14 300 -s
-Expect: THE TIMEOUTS STOPPED \(#1061\)
+Run: --entry 14 300
+Expect: still waiting for: callout_test
+Note: without -s, for the slots' reason: the boot stops inside callout_test [8], whose count the harness then says it was still waiting for
 
 diff --git a/uros/src/mach_kernel/x86_64/time/clock_event.c b/uros/src/mach_kernel/x86_64/time/clock_event.c
 index a8c1f35d8..127ea8f61 100644
