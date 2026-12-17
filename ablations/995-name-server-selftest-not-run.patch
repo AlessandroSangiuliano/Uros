@@ -10,15 +10,15 @@ Script: 4
 Expect: FAILED: 'bootstrap: loading \[\^0-9\]' appeared and 'name_server: making the four notifications it does not ask for' never did\.
 
 diff --git a/uros/src/servers/name_server/netname.c b/uros/src/servers/name_server/netname.c
-index 96f2fe66b..9b2b167e2 100644
+index afa76ba78..1217d569d 100644
 --- a/uros/src/servers/name_server/netname.c
 +++ b/uros/src/servers/name_server/netname.c
-@@ -269,7 +269,7 @@ main(int argc, char **argv)
-      * them, before any request.  #1037: a development build's only.
+@@ -294,7 +294,7 @@ main(int argc, char **argv)
+      * #1157: and the four ways a watcher ends, on its watchers' port.
       */
  #ifndef NDEBUG
 -    ns_notify_selftest();
 +    (void)0;
+     ns_watcher_selftest();
  #endif
  
-     /*
