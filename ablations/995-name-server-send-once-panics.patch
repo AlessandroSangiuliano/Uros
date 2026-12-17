@@ -5,13 +5,14 @@ Run: --entry 14 600 -smp 4
 Expect: name_server: do_mach_notify_send_once
 
 diff --git a/uros/src/servers/name_server/nprocs.c b/uros/src/servers/name_server/nprocs.c
+index de81da491..50d98fd34 100644
 --- a/uros/src/servers/name_server/nprocs.c
 +++ b/uros/src/servers/name_server/nprocs.c
-@@ -963,6 +963,7 @@
+@@ -1357,6 +1357,7 @@ do_mach_notify_no_senders(mach_port_t notify, mach_port_mscount_t mscount)
  kern_return_t
  do_mach_notify_send_once(mach_port_t notify)
  {
 +    panic("%s: do_mach_notify_send_once\n", program);
-     printf("%s: a send-once notification%s, on its notification port: said, "
- 	   "and the name server goes on (#995)\n", program,
- 	   ns_selftest_paid(notify, NS_SELFTEST_SEND_ONCE));
+     printf("%s: a send-once notification%s, on %s: said, and the name server "
+ 	   "goes on (#995)\n", program,
+ 	   ns_selftest_paid(notify, NS_SELFTEST_SEND_ONCE),

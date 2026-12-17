@@ -18,9 +18,19 @@
  */
 extern uint64_t snames_request_sender;
 
+/*
+ * #1157: the port the dead-name requests on its watchers' rights go to, apart
+ * from its notification port: a watcher told cancels its request, and the
+ * port-deleted notice that brings is one this port expects and the other
+ * does not (#995).
+ */
+#include <mach/port.h>
+extern mach_port_t watcher_port;
+
 /* #995: the notifications the name server does not ask for, made as it starts. */
 #ifndef NDEBUG
 extern void ns_notify_selftest(void);	/* #1037: a development build's */
+extern void ns_watcher_selftest(void);	/* #1157: and its watchers' */
 #endif
 
 #endif	/* _SNAMES_H_ */
