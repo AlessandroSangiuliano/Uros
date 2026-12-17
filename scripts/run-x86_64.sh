@@ -2507,9 +2507,16 @@ missing_reports() {
 # above asks.  It was written inline in the loop's condition, and a second copy
 # for the verdict would have been two halves free to disagree -- the note in
 # the loop already records one such pair going out of step.
+#
+# #1061: and callout_test, the kernel's, whose [8] sleeps on the boot
+# processor's timer made to lose its interrupt: with nothing to find the loss
+# the sleep never ends, the log stops, and the watchdog's list named only the
+# user tests still going -- must_report, which names callout_test, is asked
+# after the run and never after the watchdog.
 expected_reports() {
 	"$@" \
 		"bootstrap: stage-2: waiting for 'disk0a'" "bootstrap: stage-2: 'disk0a' acquired" \
+		'callout_test: starting' 'callout_test: [0-9]* of [0-9]* arms passed' \
 		'netname_test: started' 'netname_test: [0-9]* of [0-9]* arms passed' \
 		'boot_ports_test: asking bootstrap (none)' 'boot_ports_test: [0-9]* of [0-9]* arms passed (none)' \
 		'boot_ports_test: asking bootstrap (device)' 'boot_ports_test: [0-9]* of [0-9]* arms passed (device)' \
