@@ -1,0 +1,25 @@
+Kind: ablation
+Issue: #684
+Over: 684-widen-forget-refused.patch
+Takes out: an AMD forget's answer -- iommu_forget_msi() drops what iommu_amd_forget_entry() answered and says gone, as before 6496fff9
+Run: --iommu amd-xt --entry 37 300
+Expect: device_md_msi_unregister: WRONG -- slot [0-9]+'s remapping entry is still live, though its forget said it was gone \(#684\)
+Note: the fixed arm fails as well, by construction -- it says the entry could not be forgotten (#1139's shape) -- and does not print this Expect, which needs the forget's answer and the table to disagree
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu.c b/uros/src/mach_kernel/x86_64/cpu/iommu.c
+index 97662c5df..5a66ec22a 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/iommu.c
++++ b/uros/src/mach_kernel/x86_64/cpu/iommu.c
+@@ -611,8 +611,10 @@ int iommu_forget_msi(unsigned slot, uint16_t bdf, uint8_t vector)
+ 	if (!iommu_interrupts_remapped())
+ 		return 1;
+ 
+-	if (found_vendor == IOMMU_AMD)
+-		return iommu_amd_forget_entry(bdf, vector);
++	if (found_vendor == IOMMU_AMD) {
++		(void) iommu_amd_forget_entry(bdf, vector);
++		return 1;
++	}
+ 	return iommu_vtd_forget_msi(slot);
+ }
+ 

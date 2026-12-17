@@ -384,6 +384,7 @@ __attribute__((noinline)) static void device_entry_test(void)
 {
 	uint32_t gsi = acpi_irq_to_gsi(0);
 	int had_interrupts;
+	int routed = 1;		/* #684: 0 only if a route was refused */
 
 	if (!ioapic_init()) {
 		/*
@@ -418,8 +419,8 @@ __attribute__((noinline)) static void device_entry_test(void)
 	interrupts_enable();
 
 	if (pit_periodic_start(1000)) {
-		ioapic_route(gsi, IOAPIC_ISA_VECTOR_BASE, lapic_id(),
-			     acpi_irq_flags(0));
+		routed = ioapic_route(gsi, IOAPIC_ISA_VECTOR_BASE, lapic_id(),
+				      acpi_irq_flags(0));
 		entry_probe_spin(SPIN_SLOW);
 		ioapic_mask(gsi);
 	}
@@ -440,6 +441,14 @@ __attribute__((noinline)) static void device_entry_test(void)
 		cons_puts(pit_refusal());
 		cons_puts(" -- a device interrupt through the probe, and the"
 			  " backtrace from it (#679)\r\n");
+		return;
+	}
+
+	/* #684: a pin whose remapping entry was refused routes nothing. */
+	if (!routed) {
+		cons_puts("UrMach x86-64: a device interrupt through the probe:"
+			  " its pin could not be routed, its remapping entry"
+			  " refused — WRONG (#684)\r\n");
 		return;
 	}
 

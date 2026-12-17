@@ -6989,8 +6989,9 @@ static void iommu_selftest(void)
 		kputs(" wrong");
 		if (ok) {
 			kputs(" — each entry stepped by its own length, an ACPI"
-			      "-named device by its UID, and no device named"
-			      " that the entries do not name (#681)\r\n");
+			      "-named device by its UID, no device named"
+			      " that the entries do not name (#681), and each"
+			      " with the pass bits its entry gives (#684)\r\n");
 		} else {
 			kputs(" — WRONG, the walk misread ");
 			kputs(which ? which : "a block");
@@ -7338,6 +7339,27 @@ static void iommu_selftest(void)
 				 */
 				if (sc->depth > 1)
 					kputs("(behind bridges)");
+				/*
+				 * #684: what its IVRS entry says it may
+				 * assert -- Table 106's INITPass, EIntPass,
+				 * NMIPass, Lint0Pass and Lint1Pass, bits 0-2,
+				 * 6 and 7 -- which its interrupt word passes
+				 * under -i rather than target-aborting.
+				 */
+				if (sc->setting & 0xC7u) {
+					kputs("[passes");
+					if (sc->setting & 0x01u)
+						kputs(" init");
+					if (sc->setting & 0x02u)
+						kputs(" extint");
+					if (sc->setting & 0x04u)
+						kputs(" nmi");
+					if (sc->setting & 0x40u)
+						kputs(" lint0");
+					if (sc->setting & 0x80u)
+						kputs(" lint1");
+					kputs("]");
+				}
 			}
 			kputs("\r\n");
 		}
@@ -7367,6 +7389,18 @@ static void iommu_selftest(void)
 		 * "nobody could read it" are three answers and the third must
 		 * not be rendered as the second.
 		 */
+		/*
+		 * #684: and zero levels from an engine whose IVHD says HATDis
+		 * is no refusal: it translates nothing, by its own description,
+		 * and remaps interrupts.  QEMU's dma-translation=off.
+		 */
+		if (u->page_levels == 0 && iommu_vendor() == IOMMU_AMD
+		    && iommu_amd_hat_disabled(i)) {
+			kputs("UrMach x86-64:     translates nothing — HATDis,"
+			      " its ivhd says host translation is not supported"
+			      " — and remaps interrupts (#684)\r\n");
+			continue;
+		}
 		if (u->page_levels == 0) {
 			/* not judged here (#839) */
 			kputs("UrMach x86-64:     ITS FEATURE REGISTER USES AN"
@@ -7585,34 +7619,53 @@ static void iommu_selftest(void)
 	 * that closes it.
 	 */
 	{
-		unsigned widths_read = 0;
-
-		for (unsigned i = 0; i < units; i++)
-			if (iommu_unit(i)->answered
-			    && iommu_unit(i)->address_bits)
-				widths_read++;
-
-		kputs("UrMach x86-64:   every engine reaches the platform's ");
-		kputdec(iommu_platform_address_bits());
-		kputs(" bits");
+		unsigned widths_read = 0, untranslating = 0;
 
 		/*
-		 * ⚠️ Three outcomes and not two.  An engine whose width was
-		 * never decoded makes iommu_address_bits_ok() answer no --
-		 * correctly, since it refuses to promise what nobody read --
-		 * and printing that as "an engine is narrower" would report a
-		 * hardware finding where there is only an unfinished reader.
+		 * #684: an engine with HATDis has no width to read -- it
+		 * translates nothing -- and is not asked.
 		 */
-		if (widths_read < answered)
-			/* not judged here (#839) */
-			kputs(" — UNKNOWN, engine widths not decoded on this"
-			      " vendor\r\n");
-		else
-			kputs(iommu_address_bits_ok(iommu_platform_address_bits())
-			      ? "\r\n"
-			      /* not judged here (#839) */
-			      : " — NO, AN ENGINE IS NARROWER THAN THE"
-				" MACHINE\r\n");
+		for (unsigned i = 0; i < units; i++) {
+			if (!iommu_unit(i)->answered)
+				continue;
+			if (iommu_vendor() == IOMMU_AMD
+			    && iommu_amd_hat_disabled(i))
+				untranslating++;
+			else if (iommu_unit(i)->address_bits)
+				widths_read++;
+		}
+
+		if (untranslating != 0 && untranslating == answered) {
+			kputs("UrMach x86-64:   no engine translates, every one"
+			      " with HATDis, so no address width is asked"
+			      " (#684)\r\n");
+		} else {
+			kputs("UrMach x86-64:   every engine reaches the"
+			      " platform's ");
+			kputdec(iommu_platform_address_bits());
+			kputs(" bits");
+
+			/*
+			 * ⚠️ Three outcomes and not two.  An engine whose
+			 * width was never decoded makes
+			 * iommu_address_bits_ok() answer no -- correctly,
+			 * since it refuses to promise what nobody read -- and
+			 * printing that as "an engine is narrower" would report
+			 * a hardware finding where there is only an unfinished
+			 * reader.
+			 */
+			if (widths_read < answered - untranslating)
+				/* not judged here (#839) */
+				kputs(" — UNKNOWN, engine widths not decoded on"
+				      " this vendor\r\n");
+			else
+				kputs(iommu_address_bits_ok(
+					      iommu_platform_address_bits())
+				      ? "\r\n"
+				      /* not judged here (#839) */
+				      : " — NO, AN ENGINE IS NARROWER THAN THE"
+					" MACHINE\r\n");
+		}
 	}
 
 	/*
@@ -7854,7 +7907,7 @@ static void iommu_selftest(void)
 		 * anyone can do.
 		 */
 		if (ok && boot_flag('I')) {
-			int on = iommu_enable_passthrough();
+			int on = iommu_enable_translation();	/* #684 */
 
 			kputs("UrMach x86-64:   -I given: translation ");
 			kputs(on ? "IS ON, every device passing through —"
@@ -8008,10 +8061,24 @@ static void iommu_selftest(void)
 			const struct acpi_ioapic *io = acpi_ioapic(0);
 			uint16_t sid;
 
-			if (n != 0 && !was_on && iommu_translating())
+			if (n != 0 && !was_on && iommu_translating()) {
 				kputs("UrMach x86-64:   -i turned the engine on,"
 				      " every device passing through — amd-vi"
 				      " remaps only with it on\r\n");
+				/*
+				 * #684: and that is not -I.  The engine being on
+				 * made iommu_can_isolate() say yes, and every
+				 * driver's first DMA allocation then confined its
+				 * device in a boot that asked only for remapping.
+				 */
+				kputs("UrMach x86-64:   a device could be confined"
+				      " to what it is granted: ");
+				kputs(iommu_can_isolate()
+				      ? "yes — WRONG, isolation is -I's and -I was"
+					" not given (#684)\r\n"
+				      : "no — isolation is -I's, and -I was not"
+					" given (#684)\r\n");
+			}
 
 			/* #659: only a firmware can leave one on; QEMU never does. */
 			if (iommu_remapping_found_on() != 0) {
@@ -8057,15 +8124,36 @@ static void iommu_selftest(void)
 					" and a message with no entry refused"
 					"\r\n"
 				      : "IS ON — every pin and message-signalled"
-					" slot through an entry this kernel wrote, a"
-					" message in the old format refused"
+					" slot through an entry this kernel wrote"
 					"\r\n");
 				for (unsigned i = 0; i < iommu_unit_count(); i++) {
 					kputs("UrMach x86-64:   unit ");
 					kputdec(i);
-					kputs(iommu_unit_remaps(i)
-					      ? " remaps interrupts\r\n"
-					      : " does not remap — WRONG\r\n");
+					if (!iommu_unit_remaps(i)) {
+						kputs(" does not remap — WRONG\r\n");
+						continue;
+					}
+					kputs(" remaps interrupts");
+					/*
+					 * #684: and what its CFIS read once IRE
+					 * was set.  The line said "a message in
+					 * the old format refused" from a bit read
+					 * before IRE, and QEMU passes such a
+					 * message whatever the bit says
+					 * (vtd_interrupt_remap_msi()): what the
+					 * engine was told is said, not what it
+					 * does with it.
+					 */
+					if (iommu_unit_cfis(i) == 0)
+						kputs(", CFIS read clear with IRE"
+						      " set: a message in the old"
+						      " format is to be refused"
+						      " (#684)");
+					else if (iommu_unit_cfis(i) == 1)
+						kputs(", CFIS read SET with IRE set"
+						      " — WRONG, a message in the old"
+						      " format passes (#684)");
+					kputs("\r\n");
 				}
 				/*
 				 * #659: what the entries' destinations
@@ -8124,7 +8212,22 @@ static void iommu_selftest(void)
 			 * wrote.  This branch was Intel's alone, so the AMD
 			 * half of #677 was written and never reached.
 			 */
-			unsigned on;
+			unsigned on, required = 0;
+
+			/*
+			 * #684: an Intel engine that reports IRREQ blocks every
+			 * interrupt request while its remapping is off (VT-d
+			 * 5.20 §5.1.4: "If Interrupt Remapping Required is
+			 * reported as Set (ECAP_REG.IRREQ=1), the interrupt
+			 * request is blocked"), and every pin and slot below
+			 * is routed in the old format: said, WRONG, before the
+			 * first pin is.  The listing above said the engine
+			 * "blocks every interrupt until it remaps", and then
+			 * nothing acted on it.
+			 */
+			for (unsigned i = 0; i < iommu_unit_count(); i++)
+				if (iommu_unit(i)->interrupt.required)
+					required++;
 
 			iommu_turn_off_inherited_remapping();
 			on = iommu_engines_remapping();
@@ -8134,6 +8237,13 @@ static void iommu_selftest(void)
 				kputdec(on);
 				kputs(" engine(s) — WRONG, a message in the old"
 				      " format may be refused (#659)\r\n");
+			} else if (required != 0) {
+				kputs("off, and required by ");
+				kputdec(required);
+				kputs(" engine(s), which block every interrupt"
+				      " until it is on — WRONG, every pin and"
+				      " slot below is sent in the old format"
+				      " (#684)\r\n");
 			} else if (iommu_remapping_found_on() != 0) {
 				kputs("was on in ");
 				kputdec(iommu_remapping_found_on());
@@ -8598,7 +8708,27 @@ static void msix_table_selftest(void)
 	 * bit in the table the kernel owns, and it stops the write at source.
 	 */
 	pci_msix_disarm(&m, 0);
-	msi_unremap_vector(slot, 0, nic, 0);
+	{
+		/*
+		 * #684: what the forget answered against the entry read back
+		 * from the table -- they have to agree, and a forget whose
+		 * failure was dropped says gone of an entry still live.
+		 */
+		int forgot = msi_unremap_vector(slot, 0, nic, 0);
+		int live = msi_entry_live(slot, 0, nic, 0);
+
+		if (forgot && live)
+			kputs("UrMach x86-64: the 82574L's slot's remapping"
+			      " entry is still live, and its forget said it was"
+			      " gone — WRONG (#684)\r\n");
+		else if (!forgot)
+			kputs(live ? "UrMach x86-64: the 82574L's slot's"
+				     " remapping entry could not be forgotten,"
+				     " and it is still live — WRONG (#684)\r\n"
+				   : "UrMach x86-64: the 82574L's slot's"
+				     " remapping entry is gone, and its forget"
+				     " said it failed — WRONG (#684)\r\n");
+	}
 	device_md_msi_unregister(slot);
 }
 
@@ -8779,6 +8909,7 @@ static void ioapic_selftest(void)
 	uint32_t gsi = acpi_irq_to_gsi(0);
 	uint16_t flags = acpi_irq_flags(0);
 	uint64_t while_masked, after_routing;
+	int routed;			/* #684 */
 	int had_interrupts;
 
 	if (!ioapic_present()) {
@@ -8928,7 +9059,7 @@ static void ioapic_selftest(void)
 	while_masked = device_irqs;
 
 	/* And now the one pin, at this processor. */
-	ioapic_route(gsi, IOAPIC_ISA_VECTOR_BASE, lapic_id(), flags);
+	routed = ioapic_route(gsi, IOAPIC_ISA_VECTOR_BASE, lapic_id(), flags);
 
 	pit_delay_us(20000);
 	after_routing = device_irqs - while_masked;
@@ -8948,6 +9079,15 @@ static void ioapic_selftest(void)
 	if (pit_not_asked("irq 0 delivered only through its pin, the 8254"
 			  " its source"))
 		return;
+
+	/* #684: a pin whose remapping entry was refused is not routed. */
+	if (!routed) {
+		kputs("UrMach x86-64: irq 0 on pin ");
+		kputdec((unsigned)gsi);
+		kputs(" could not be routed, its remapping entry refused —"
+		      " WRONG, the pin left masked (#684)\r\n");
+		return;
+	}
 
 	kputs("UrMach x86-64: irq 0 on pin ");
 	kputdec((unsigned)gsi);
@@ -9888,15 +10028,21 @@ static void reach_pin_selftest(uint32_t target)
 		kputs("UrMach x86-64: the 8254 refused the requested rate"
 		      " — WRONG (#659)\r\n");
 	} else {
-		ioapic_route(gsi, IOAPIC_ISA_VECTOR_BASE, target, flags);
+		int routed = ioapic_route(gsi, IOAPIC_ISA_VECTOR_BASE, target,
+					  flags);
+
 		pit_delay_us(20000);
 		ioapic_mask(gsi);
 		pit_periodic_stop();
 
 		/* One period more, for a message already on its way. */
 		pit_delay_us(1000);
-		if (!pit_not_asked("irq 0 at the processor it was routed to,"
-				   " the 8254 its source"))
+		if (!routed)
+			kputs("UrMach x86-64: irq 0 at the processor it was"
+			      " routed to: its pin could not be routed, its"
+			      " remapping entry refused — WRONG (#684)\r\n");
+		else if (!pit_not_asked("irq 0 at the processor it was routed"
+					" to, the 8254 its source"))
 			reach_said("irq 0", target);
 	}
 
@@ -9970,7 +10116,27 @@ static void reach_msix_selftest(uint32_t target)
 	pci_msix_disarm(&m, 0);
 	if (!(control & PCI_MSIX_CTL_ENABLE))
 		pci_msix_disable(&m);
-	msi_unremap_vector(slot, 0, nic, 0);
+	{
+		/*
+		 * #684: what the forget answered against the entry read back
+		 * from the table -- they have to agree, and a forget whose
+		 * failure was dropped says gone of an entry still live.
+		 */
+		int forgot = msi_unremap_vector(slot, 0, nic, 0);
+		int live = msi_entry_live(slot, 0, nic, 0);
+
+		if (forgot && live)
+			kputs("UrMach x86-64: the 82574L's slot's remapping"
+			      " entry is still live, and its forget said it was"
+			      " gone — WRONG (#684)\r\n");
+		else if (!forgot)
+			kputs(live ? "UrMach x86-64: the 82574L's slot's"
+				     " remapping entry could not be forgotten,"
+				     " and it is still live — WRONG (#684)\r\n"
+				   : "UrMach x86-64: the 82574L's slot's"
+				     " remapping entry is gone, and its forget"
+				     " said it failed — WRONG (#684)\r\n");
+	}
 	device_md_msi_unregister(slot);
 	if (!had_interrupts)
 		interrupts_disable();

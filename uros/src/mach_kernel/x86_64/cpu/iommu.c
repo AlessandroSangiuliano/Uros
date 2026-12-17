@@ -39,7 +39,6 @@
  * iommu_truncated(), which is why that function exists and says so.
  */
 #define	IOMMU_MAX_RESERVED	16
-#define	IOMMU_MAX_SCOPES	64
 
 static enum iommu_vendor	found_vendor;
 static int			discovered;
@@ -348,6 +347,16 @@ void iommu_record_tables(uint64_t root, uint64_t root_bytes,
 
 static int translating;
 
+/*
+ * #684: whether -I asked for translation.  AMD remaps only with its engine on,
+ * so on that vendor -i turns the engine on too, every device passing through
+ * (enable_amd()), and translating is set -- and iommu_can_isolate(), which
+ * asked translating alone, then promised isolation in a boot that never asked
+ * for it: every driver's first DMA allocation confined its device.  Isolation
+ * is -I's, whatever -i had to turn on.
+ */
+static int translation_asked;
+
 void iommu_record_registers(unsigned index, uint64_t va)
 {
 	if (index < nunits)
@@ -378,6 +387,13 @@ int iommu_enable_passthrough(void)
 		translating = iommu_amd_enable();
 
 	return translating;
+}
+
+/* #684: what -I calls, and the one way isolation can be asked for. */
+int iommu_enable_translation(void)
+{
+	translation_asked = 1;
+	return iommu_enable_passthrough();
 }
 
 int iommu_build_passthrough(void)
@@ -577,15 +593,27 @@ int iommu_remap_hpet(uint8_t number, unsigned comparator, uint8_t vector,
 				    address, data);
 }
 
-void iommu_forget_msi(unsigned slot, uint16_t bdf, uint8_t vector)
+/*
+ * #684: whether a slot's entry is live, read from the table itself -- the other
+ * half of what iommu_forget_msi() answers, so that the two can be compared.
+ */
+int iommu_msi_entry_live(unsigned slot, uint16_t bdf, uint8_t vector)
 {
 	if (!iommu_interrupts_remapped())
-		return;
+		return 0;
+	if (found_vendor == IOMMU_AMD)
+		return iommu_amd_entry_live(bdf, vector);
+	return iommu_vtd_msi_live(slot);
+}
+
+int iommu_forget_msi(unsigned slot, uint16_t bdf, uint8_t vector)
+{
+	if (!iommu_interrupts_remapped())
+		return 1;
 
 	if (found_vendor == IOMMU_AMD)
-		iommu_amd_forget_entry(bdf, vector);
-	else
-		iommu_vtd_forget_msi(slot);
+		return iommu_amd_forget_entry(bdf, vector);
+	return iommu_vtd_forget_msi(slot);
 }
 
 /*
@@ -805,6 +833,18 @@ unsigned iommu_enable_interrupt_remapping(const char **why, int *asked)
 	return on;
 }
 
+/*
+ * #684: an Intel engine's CFIS as read once its remapping was on -- 1 set, a
+ * message in the old format passing; 0 clear -- and -1 where there is no such
+ * bit, AMD's.
+ */
+int iommu_unit_cfis(unsigned unit)
+{
+	if (found_vendor != IOMMU_INTEL)
+		return -1;
+	return iommu_vtd_unit_cfis(unit);
+}
+
 int iommu_unit_remaps(unsigned unit)
 {
 	if (found_vendor == IOMMU_AMD)
@@ -901,6 +941,8 @@ struct decode_case {
 	 * the struct's order: can forget, x2apic, required, x2apic required.
 	 */
 	struct iommu_interrupt_caps interrupt;
+
+	int		 hat_disabled;	/* #684: AMD's IVHD said HATDis */
 };
 
 /* Levels 1..N, which is what AMD's HATS means: a ceiling, not a set. */
@@ -942,6 +984,13 @@ static const struct decode_case decode_cases[] = {
 	 */
 	{ "amd, hats reserved (synthetic)", 1, 3ULL << 10, 1ULL << 10,
 	  0, 0, 0, 0, { 1, 0, 0, 0 } },
+	/*
+	 * #684: and the same word with HATDis in the IVHD, which QEMU's
+	 * dma-translation=off makes (hw/i386/amd_iommu.c): HATS is not
+	 * meaningful, the engine translates nothing and remaps interrupts.
+	 */
+	{ "amd, hats 11b with hatdis, qemu's dma-translation=off", 1,
+	  3ULL << 10, 1ULL << 10, 0, 0, 1, 1, { 1, 0, 0, 0 }, 1 },
 
 	/*
 	 * QEMU's intel-iommu on q35, as our own boot reads it.  SAGAW 0x06 is
@@ -1029,8 +1078,8 @@ int iommu_decode_check(unsigned *ran, unsigned *wrong, const char **which)
 		in.required = in.x2apic_required = -1;
 
 		if (c->amd) {
-			iommu_amd_decode(c->a, c->b, &bits, &levels,
-					 &ir, &coherent);
+			iommu_amd_decode(c->a, c->b, c->hat_disabled, &bits,
+					 &levels, &ir, &coherent);
 			iommu_amd_interrupt_decode(c->a, &in);
 		} else {
 			iommu_vtd_decode(c->a, c->b, &bits, &levels,
@@ -1190,6 +1239,7 @@ struct ivrs_want {
 	uint8_t		kind;
 	uint16_t	first, last;		/* DeviceIDs, inclusive */
 	uint8_t		enumeration_id;
+	uint8_t		setting;		/* #684: Table 106 */
 };
 
 struct ivrs_case {
@@ -1229,12 +1279,12 @@ static const struct ivrs_want ivrs_pavillion_want[] = {
 	{ IOMMU_SCOPE_ENDPOINT,  0x0008, 0xFFFE, 0 },
 	{ IOMMU_SCOPE_ENDPOINT,  0xFF00, 0xFFFF, 0 },
 	{ IOMMU_SCOPE_HPET,      0x00A0, 0x00A0, 0 },
-	{ IOMMU_SCOPE_IOAPIC,    0x00A0, 0x00A0, 0x0D },
-	{ IOMMU_SCOPE_IOAPIC,    0x0001, 0x0001, 0x0E },
-	{ IOMMU_SCOPE_NAMESPACE, 0x00A5, 0x00A5, 0 },
-	{ IOMMU_SCOPE_NAMESPACE, 0x00A5, 0x00A5, 0 },
-	{ IOMMU_SCOPE_NAMESPACE, 0x00A5, 0x00A5, 0 },
-	{ IOMMU_SCOPE_NAMESPACE, 0x00A5, 0x00A5, 0 },
+	{ IOMMU_SCOPE_IOAPIC,    0x00A0, 0x00A0, 0x0D, 0xD7 },
+	{ IOMMU_SCOPE_IOAPIC,    0x0001, 0x0001, 0x0E, 0 },
+	{ IOMMU_SCOPE_NAMESPACE, 0x00A5, 0x00A5, 0, 0x40 },
+	{ IOMMU_SCOPE_NAMESPACE, 0x00A5, 0x00A5, 0, 0x40 },
+	{ IOMMU_SCOPE_NAMESPACE, 0x00A5, 0x00A5, 0, 0x40 },
+	{ IOMMU_SCOPE_NAMESPACE, 0x00A5, 0x00A5, 0, 0x40 },
 };
 
 /*
@@ -1351,6 +1401,7 @@ static int ivrs_scope_is(const struct iommu_scope *s, const struct ivrs_want *w)
 {
 	return s->kind == w->kind && s->segment == 0 && s->depth == 1
 	    && s->enumeration_id == w->enumeration_id
+	    && s->setting == w->setting
 	    && s->bus == (uint8_t)(w->first >> 8)
 	    && s->dev == (uint8_t)((w->first >> 3) & 0x1F)
 	    && s->func == (uint8_t)(w->first & 0x7)
@@ -1388,6 +1439,43 @@ int iommu_ivrs_check(unsigned *ran, unsigned *wrong, const char **which)
 			bad++;
 			if (which && *which == 0)
 				*which = c->what;
+		}
+	}
+
+	/*
+	 * #684: and the interrupt pass bits pavillion's entries give three of
+	 * its DeviceIDs, as words: 00:14.0 is named by its HPET's entry, setting
+	 * 0, and by its I/O APIC's, D7h -- INIT, ExtInt, NMI, LINT0 and LINT1,
+	 * bits 56-58, 62 and 63 -- and gets D7h's; 00:14.5, the four UARTs', 40h,
+	 * LINT0 alone; 00:01.0, in a range of setting 0, none.  And SysMgt and
+	 * ATCPermit, 38h, pass nothing.
+	 */
+	{
+		static const struct { uint16_t id; uint64_t pass; } want[] = {
+			{ 0x00A0, 0xC700000000000000ULL },
+			{ 0x00A5, 0x4000000000000000ULL },
+			{ 0x0008, 0 },
+		};
+		struct ivrs_seen seen;
+		int same;
+
+		seen.n = 0;
+		seen.overflow = 0;
+		(void) iommu_amd_walk_entries(ivrs_pavillion, ivrs_pavillion
+					      + sizeof(ivrs_pavillion), 0,
+					      ivrs_collect, &seen);
+		same = !seen.overflow && iommu_amd_dte_pass(0x38) == 0;
+		for (unsigned k = 0; same && k < sizeof(want) / sizeof(want[0]);
+		     k++)
+			same = iommu_amd_pass_for(seen.scope, seen.n,
+						  want[k].id) == want[k].pass;
+
+		n++;
+		if (!same) {
+			bad++;
+			if (which && *which == 0)
+				*which = "the pass bits pavillion's entries"
+					 " give its devices";
 		}
 	}
 
@@ -1728,14 +1816,28 @@ int iommu_unit_for(uint16_t segment, uint8_t bus, uint8_t dev, uint8_t func)
 	return catch_all;
 }
 
+/*
+ * #684: an engine that answered and translates nothing -- AMD's HATDis, which
+ * passes every device through and walks no table.  It bounds no address and
+ * no depth, and is left out of the questions that only translation asks.
+ */
+static int unit_translates_nothing(unsigned i)
+{
+	return found_vendor == IOMMU_AMD && units[i].answered
+	    && iommu_amd_hat_disabled(i);
+}
+
 int iommu_address_bits_ok(unsigned bits)
 {
 	if (nunits == 0)
 		return 0;
 
-	for (unsigned i = 0; i < nunits; i++)
+	for (unsigned i = 0; i < nunits; i++) {
+		if (unit_translates_nothing(i))
+			continue;
 		if (!units[i].answered || units[i].address_bits < bits)
 			return 0;
+	}
 
 	return 1;
 }
@@ -2859,7 +2961,7 @@ static unsigned			ndevice_domains;
 int iommu_can_isolate(void)
 {
 	/*
-	 * ⚠️ Five separate noes, and the truncation one is the one that would
+	 * ⚠️ Six separate noes, and the truncation one is the one that would
 	 * be missed.  A description that did not fit is a set of engines
 	 * nobody programs, and iommu_truncated() says so -- promising
 	 * isolation on such a machine would be promising it for the devices
@@ -2870,8 +2972,22 @@ int iommu_can_isolate(void)
 		return 0;
 	if (truncated || !walk_exact)
 		return 0;
-	if (!translating)
+	/*
+	 * #684: and translation asked for, not merely on -- on AMD -i turns the
+	 * engine on with every device passing through, and that is not a
+	 * request to confine anything.
+	 */
+	if (!translating || !translation_asked)
 		return 0;
+
+	/*
+	 * #684: and every engine translates.  An AMD engine with HATDis
+	 * passes every device through and walks no table: a domain given to a
+	 * device behind it would confine nothing.
+	 */
+	for (unsigned i = 0; i < nunits; i++)
+		if (units[i].page_levels == 0)
+			return 0;
 
 	for (unsigned i = 0; i < nunits; i++)
 		if (!units[i].answered || units[i].register_va == 0)
@@ -2926,7 +3042,8 @@ static unsigned domain_levels(void)
 	uint32_t common = 0xFFFFFFFFu;
 
 	for (unsigned i = 0; i < nunits; i++)
-		common &= units[i].page_levels;
+		if (!unit_translates_nothing(i))	/* #684 */
+			common &= units[i].page_levels;
 
 	/*
 	 * 🔴 FROM THREE AND NOT FROM TWO, because the depth has to reach the
@@ -3098,7 +3215,8 @@ static uint64_t domain_top(const struct device_domain *s, uint64_t limit)
 		top = depth_top(s->domain.levels);
 	if (!iommu_address_bits_ok(64))
 		for (unsigned i = 0; i < nunits; i++)
-			if (units[i].address_bits < 64
+			if (!unit_translates_nothing(i)		/* #684 */
+			    && units[i].address_bits < 64
 			    && top > (1ULL << units[i].address_bits) - 1)
 				top = (1ULL << units[i].address_bits) - 1;
 	return top;
@@ -4098,8 +4216,13 @@ static const struct dte_case dte_cases[] = {
 	{ "amd dte, table length reserved (synthetic)", 0, 0,
 	  0x2000000012345699ULL, -1, 0 },
 	/* NMIPass: a device allowed to send NMIs (synthetic). */
-	{ "amd dte, nmi passed through (synthetic)", 0, 0,
-	  0x2400000012345691ULL, -1, 0 },
+	/*
+	 * NMIPass set, as an IVRS setting with bit 2 asks (#684): remapped
+	 * through its table all the same -- the pass bits say nothing of it.
+	 * This was -1, "not ours", while the prepare wrote every pass bit clear.
+	 */
+	{ "amd dte, nmi passed as an ivrs setting asks", 0x12345680ULL, 8,
+	  0x2400000012345691ULL, 1, 0 },
 	/*
 	 * Bit 6 of the root set: a word the field can hold, for a table
 	 * that would start on a 64-byte boundary (synthetic).  The encoder

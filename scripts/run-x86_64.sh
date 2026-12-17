@@ -7,7 +7,7 @@
 # ISO on -cdrom, with a separate data disk beside it; it is now the disk
 # itself, which is the whole of what QEMU is handed (#520).
 #
-# Usage: run-x86_64.sh [--iommu intel|amd|intel-eim|amd-xt] [--hpet fsb] [--entry N] [--kvm] [--socket1-cpu] [--no-pit] [seconds] [qemu args...]
+# Usage: run-x86_64.sh [--iommu intel|amd|intel-eim|amd-xt|amd-xt-notrans] [--hpet fsb] [--entry N] [--kvm] [--socket1-cpu] [--no-pit] [seconds] [qemu args...]
 #   run-x86_64.sh
 #   run-x86_64.sh 30 -smp 4
 #   run-x86_64.sh 20 -cpu max -m 2G
@@ -1649,7 +1649,12 @@ while :; do
 		intel-eim)
 			IOMMU_ARGS="-device intel-iommu,intremap=on,eim=on" ;;
 		amd-xt)	IOMMU_ARGS="-device amd-iommu,dma-remap=on,xtsup=on" ;;
-		*)	echo "usage: $0 [--iommu intel|amd|intel-eim|amd-xt] [--entry <n>] [seconds] [qemu args]" >&2
+		# #684: the same engine with dma-translation=off, which reports
+		# HATS 11b and puts HATDis in its IVHD: it remaps interrupts and
+		# translates nothing (hw/i386/amd_iommu.c, 11.1.3).
+		amd-xt-notrans)
+			IOMMU_ARGS="-device amd-iommu,dma-remap=on,xtsup=on,dma-translation=off" ;;
+		*)	echo "usage: $0 [--iommu intel|amd|intel-eim|amd-xt|amd-xt-notrans] [--entry <n>] [seconds] [qemu args]" >&2
 			exit 2 ;;
 		esac
 		IOMMU_NAME=$2
@@ -2132,7 +2137,8 @@ fi
 if [ -n "$IOMMU_ARGS" ]; then
 	BOARD="q35"
 	case "$IOMMU_NAME:$ACCEL" in
-	intel-eim:KVM*|amd-xt:KVM*)	BOARD="q35,kernel-irqchip=split" ;;
+	intel-eim:KVM*|amd-xt:KVM*|amd-xt-notrans:KVM*)
+		BOARD="q35,kernel-irqchip=split" ;;
 	esac
 	[ "$NO_PIT" = 1 ] && BOARD="$BOARD,pit=off"
 	case " $* " in

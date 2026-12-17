@@ -165,8 +165,11 @@ static void
 race_give_back(unsigned int claimed)
 {
 	for (unsigned int s = 0; s < claimed; s++) {
-		msi_unremap_vector(race_slot[s], race_m.bus, race_m.dev,
-				   race_m.func);
+		if (!msi_unremap_vector(race_slot[s], race_m.bus, race_m.dev,
+					race_m.func))
+			printf("msi_function_race_test: WRONG -- slot %u's "
+			       "remapping entry could not be forgotten (#684)\n",
+			       race_slot[s]);
 		device_md_msi_unregister(race_slot[s]);
 	}
 }

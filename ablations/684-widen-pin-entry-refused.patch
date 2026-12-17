@@ -1,0 +1,19 @@
+Kind: widen
+Issue: #684
+Holds open: a pin whose remapping entry cannot be written -- iommu_remap_pin() refuses every pin, as it does when an entry's write or its invalidation fails
+Run: --iommu amd-xt --entry 37 300
+Premise: irq 0 on pin [0-9]+ could not be routed, its remapping entry refused
+Note: the fixed tree fails under it, by construction: every pin is refused, and the boot says so, WRONG, which is what #684 makes it do instead of panicking
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu.c b/uros/src/mach_kernel/x86_64/cpu/iommu.c
+index 4570e70a1..ece8c5652 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/iommu.c
++++ b/uros/src/mach_kernel/x86_64/cpu/iommu.c
+@@ -553,6 +553,7 @@ int iommu_remap_pin(unsigned pin, uint8_t vector, uint32_t apic_id,
+ 	if (!iommu_interrupts_remapped() || a == 0
+ 	    || !iommu_ioapic_source(a->id, &source))
+ 		return 0;
++	return 0;
+ 
+ 	/*
+ 	 * On AMD the words stay as they are -- the vector is the index into

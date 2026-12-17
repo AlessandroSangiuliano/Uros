@@ -1,0 +1,36 @@
+Kind: ablation
+Issue: #684
+Takes out: HATDis -- iommu_amd_decode() reads HATS 11b as a refusal again, as before 3f907d1c, so an engine that remaps and translates nothing, QEMU's dma-translation=off, is refused by -i as an engine that did not answer
+Run: --iommu amd-xt-notrans --entry 37 300
+Expect: -i given: interrupt remapping NOT ASKED — an engine did not answer
+Note: refused before it is asked -- enable_amd() turns down an engine without interrupt remapping before *asked is set, so the boot says NOT ASKED, and the decode check fails as well, naming its case of HATS 11b with HATDis; the fixed arm says IS ON
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu_amd.c b/uros/src/mach_kernel/x86_64/cpu/iommu_amd.c
+index 8a4985e84..55427a109 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/iommu_amd.c
++++ b/uros/src/mach_kernel/x86_64/cpu/iommu_amd.c
+@@ -385,23 +385,7 @@ void iommu_amd_decode(uint64_t efr, uint64_t control, int hat_disabled,
+ 	unsigned hats = AMD_EFR_HATS(efr);
+ 	unsigned deepest;
+ 
+-	/*
+-	 * #684: an engine whose IVHD says HATDis translates nothing -- "Host
+-	 * Address Translation is not supported.  Value in MMIO Offset
+-	 * 0030h[HATS] is not meaningful" (Rev 3.11 Table 98) -- and remaps
+-	 * interrupts as any engine does.  QEMU's dma-translation=off makes
+-	 * exactly that engine, HATS 11b and HATDis in its IVHD, and this read
+-	 * HATS 11b alone as a refusal of everything, remapping included: -i
+-	 * then refused the one thing the engine was built to do.  "For hardware
+-	 * implementations of the IOMMU, this bit must be 0b."
+-	 */
+-	if (hat_disabled) {
+-		*address_bits = 0;
+-		*page_levels = 0;
+-		*interrupt_remapping = 1;
+-		*coherent = AMD_CONTROL_COHERENT(control);
+-		return;
+-	}
++	(void)hat_disabled;
+ 
+ 	/*
+ 	 * 11b is reserved.  Refused, which the caller reads as "the register

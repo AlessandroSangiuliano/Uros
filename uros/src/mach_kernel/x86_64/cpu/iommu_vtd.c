@@ -230,6 +230,7 @@ static int read_scopes(const uint8_t *from, const uint8_t *end,
 		out.segment = segment;
 		out.bus = s->start_bus;
 		out.depth = (uint8_t)hops;
+		out.setting = 0;	/* #684: AMD's alone */
 
 		/*
 		 * The first hop, which is the device on `start_bus'.  With one
@@ -2150,6 +2151,8 @@ unsigned iommu_queue_exercise(unsigned unit, unsigned n)
  * it may assume anything about.
  */
 static int	vtd_remapping[IOMMU_MAX_UNITS];
+/* #684: GSTS.CFIS as each engine read it once IRES was set. */
+static uint8_t	vtd_cfis[IOMMU_MAX_UNITS];
 static int	vtd_irt_uncached;	/* a remapping engine has ECAP.C clear */
 
 int iommu_vtd_remapping(void)
@@ -2281,13 +2284,33 @@ int iommu_vtd_remap_hpet(unsigned comparator, uint16_t source, uint8_t vector,
 	return 1;
 }
 
-void iommu_vtd_forget_msi(unsigned slot)
+/*
+ * #684: whether a slot's entry is live, read from the table -- Present, bit 0
+ * (Rev 5.20 §9.10) -- and not from what a write answered.
+ */
+int iommu_vtd_msi_live(unsigned slot)
+{
+	const struct iommu_interrupt_tables *t = iommu_interrupt_tables();
+	uint32_t index;
+
+	if (t->intel_table == 0
+	    || !iommu_vtd_irt_index(IOMMU_VTD_IRT_MSI, slot, &index)
+	    || index >= VTD_IRT_ENTRIES)
+		return 0;
+	return (((volatile uint64_t *)(uintptr_t)
+		 phys_to_direct(t->intel_table + (uint64_t)index * 16u))[0]
+		& 1u) != 0;
+}
+
+/* #684: answers whether the entry is gone, as AMD's does. */
+int iommu_vtd_forget_msi(unsigned slot)
 {
 	static const uint64_t absent[2] = { 0, 0 };
 	uint32_t index;
 
-	if (iommu_vtd_irt_index(IOMMU_VTD_IRT_MSI, slot, &index))
-		(void) vtd_irte_write(index, absent);
+	if (!iommu_vtd_irt_index(IOMMU_VTD_IRT_MSI, slot, &index))
+		return 1;		/* no entry was ever this slot's */
+	return vtd_irte_write(index, absent);
 }
 
 /*
@@ -2397,7 +2420,18 @@ static int vtd_ir_on(unsigned unit, volatile uint8_t *regs,
 	}
 
 	*(volatile uint32_t *)(regs + VTD_GCMD) = keep | (uint32_t)VTD_GCMD_IRE;
-	return wait_bit(regs, VTD_GSTS, VTD_GSTS_IRES, 1, 0);
+	if (!wait_bit(regs, VTD_GSTS, VTD_GSTS_IRES, 1, 0))
+		return 0;
+
+	/*
+	 * #684: and CFIS as it reads with remapping on, which is what the boot
+	 * names.  It was read before IRE alone, so "a message in the old format
+	 * refused" was a sentence about the request, not the engine.
+	 */
+	if (unit < IOMMU_MAX_UNITS)
+		vtd_cfis[unit] = (*(volatile uint32_t *)(regs + VTD_GSTS)
+				  & VTD_GSTS_CFIS) != 0;
+	return 1;
 }
 
 unsigned iommu_vtd_ir_enable(void)
@@ -2430,6 +2464,12 @@ unsigned iommu_vtd_ir_enable(void)
 	}
 
 	return on;
+}
+
+/* #684: whether the engine's CFIS read set once its remapping was on. */
+int iommu_vtd_unit_cfis(unsigned unit)
+{
+	return unit < IOMMU_MAX_UNITS && vtd_cfis[unit];
 }
 
 int iommu_vtd_unit_remapping(unsigned unit)

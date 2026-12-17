@@ -49,7 +49,7 @@ void iommu_vtd_decode(uint64_t cap, uint64_t ecap,
 		      unsigned *address_bits, uint32_t *page_levels,
 		      int *interrupt_remapping, int *coherent);
 
-void iommu_amd_decode(uint64_t efr, uint64_t control,
+void iommu_amd_decode(uint64_t efr, uint64_t control, int hat_disabled,
 		      unsigned *address_bits, uint32_t *page_levels,
 		      int *interrupt_remapping, int *coherent);
 
@@ -218,7 +218,8 @@ int iommu_vtd_remap_hpet(unsigned comparator, uint16_t source, uint8_t vector,
 int iommu_vtd_hpet_words(unsigned comparator, uint16_t source, uint8_t vector,
 			 uint32_t apic_id, int x2apic, uint32_t *index,
 			 uint64_t irte[2], uint32_t *address, uint32_t *data);
-void iommu_vtd_forget_msi(unsigned slot);
+int iommu_vtd_forget_msi(unsigned slot);	/* #684: 0 if it stayed */
+int iommu_vtd_msi_live(unsigned slot);		/* #684: read from the table */
 
 /*
  * #598 phase 4: turn remapping on in every Intel engine, all or nothing, and
@@ -228,6 +229,7 @@ void iommu_vtd_forget_msi(unsigned slot);
  */
 unsigned iommu_vtd_ir_enable(void);
 int iommu_vtd_unit_remapping(unsigned unit);
+int iommu_vtd_unit_cfis(unsigned unit);	/* #684: CFIS read with IRE set */
 unsigned iommu_vtd_ir_found_on(void);
 
 /*
@@ -264,7 +266,8 @@ unsigned iommu_amd_ir_found_on(void);
 void iommu_amd_ir_off_inherited(void);
 unsigned iommu_amd_ir_running(void);
 int iommu_amd_remap_entry(uint16_t device, uint8_t vector, uint32_t apic_id);
-void iommu_amd_forget_entry(uint16_t device, uint8_t vector);
+int iommu_amd_entry_live(uint16_t device, uint8_t vector);	/* #684 */
+int iommu_amd_forget_entry(uint16_t device, uint8_t vector);
 
 /*
  * ── Stage 3: page-table entries ──────────────────────────────────────
@@ -718,19 +721,37 @@ int iommu_vtd_irta(uint64_t table_pa, unsigned entries, int x2apic,
  * iommu_amd_detach() keep the word as they find it, and only the remapping
  * code writes it.
  *
- * Remapped, with every pass bit clear: NMI, INIT, ExtInt and LINT0/1 from the
- * device are target aborted, because a device that sends one of those has no
- * business doing so, and IG clear so that a refusal is logged.  `log2_entries'
- * is IntTabLen; the table must be aligned to 128 bytes.  Answers zero, and
- * leaves the entry alone, when either is not encodable.
+ * Remapped, with every pass bit clear, and IG clear so that a refusal is
+ * logged.  `log2_entries' is IntTabLen; the table must be aligned to 128
+ * bytes.  Answers zero, and leaves the entry alone, when either is not
+ * encodable.
+ *
+ * 🔴 #684: THE PASS BITS ARE THE IVRS'S, NOT THIS ENCODER'S.  This said a
+ * device that sends NMI, INIT, ExtInt or LINT "has no business doing so", and
+ * the prepare wrote every one clear into all 65536 entries -- the FCH I/O
+ * APIC's among them, whose IVHD entry on pavillion says D7h: NMI, INIT,
+ * ExtInt, LINT0 and LINT1.  The prepare now ORs into each device's word what
+ * iommu_amd_pass_for() finds for it.
  */
 int iommu_amd_dte_interrupts(uint64_t table_pa, unsigned log2_entries,
 			     uint64_t dte[4]);
 
 /*
+ * #684: an interrupt word's pass bits for a DTE setting byte (Rev 3.11 Table
+ * 106) -- INITPass, EIntPass, NMIPass at 56-58, Lint0Pass and Lint1Pass at 62
+ * and 63 -- and the bits `n' scopes give DeviceID `id' of segment 0, ORed over
+ * every scope whose range holds it.  Pure, both: the IVRS check asks them of
+ * pavillion's own entries.
+ */
+uint64_t iommu_amd_dte_pass(uint8_t setting);
+uint64_t iommu_amd_pass_for(const struct iommu_scope *s, unsigned n,
+			    uint16_t id);
+
+/*
  * Read that half back: 1 remapped through a table, 0 passed through unmapped
  * (IV clear, or IntCtl 01b), -1 anything this kernel does not write --
- * interrupts aborted wholesale, a reserved IntCtl or IntTabLen, a pass bit set.
+ * interrupts aborted wholesale, a reserved IntCtl or IntTabLen, IG set.  The
+ * pass bits are not asked: the IVRS gives them (#684).
  */
 int iommu_amd_dte_interrupts_decode(const uint64_t dte[4], uint64_t *table_pa,
 				    unsigned *log2_entries);
@@ -792,6 +813,12 @@ int iommu_vtd_qi_wait(uint64_t status_pa, uint32_t data, uint64_t out[2]);
  * per-engine state sized by it too (#598: one queue per intel engine).
  */
 #define	IOMMU_MAX_UNITS		8
+
+/*
+ * And of its scope table, here because the AMD prepare gathers the scopes whose
+ * DTE setting passes something into one of its own (#684).
+ */
+#define	IOMMU_MAX_SCOPES	64
 
 struct iommu_vtd_queue {
 	volatile uint64_t	*iqh, *iqt;	/* the engine's head, our tail  */

@@ -650,9 +650,12 @@ static void hpet_ev_start(uint8_t vector)
 	 * tick never comes here needs it as much.
 	 */
 	comparator_route();
-	if (route != ROUTE_FSB)
-		ioapic_route(route_gsi, HPET_EVENT_VECTOR, broadcaster_apic,
-			     acpi_irq_flags(0));
+	if (route != ROUTE_FSB
+	    && !ioapic_route(route_gsi, HPET_EVENT_VECTOR, broadcaster_apic,
+			     acpi_irq_flags(0)))
+		printf("clock_event: hpet: WRONG -- GSI %u could not be routed, "
+		       "its remapping entry refused: no tick arrives through it "
+		       "(#684)\n", route_gsi);
 
 	window_open(hpet_read32());
 	started = 1;

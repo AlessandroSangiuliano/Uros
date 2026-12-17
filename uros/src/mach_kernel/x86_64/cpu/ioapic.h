@@ -94,8 +94,14 @@ unsigned ioapic_pin_count(void);
  * than one handled slowly, the other because it hands the choice to the
  * hardware before there is a scheduler with an opinion.
  */
-void ioapic_route(uint32_t gsi, uint8_t vector, uint32_t apic_id,
-		  uint16_t flags);
+int ioapic_route(uint32_t gsi, uint8_t vector, uint32_t apic_id,
+		 uint16_t flags);
+
+/*
+ * ⚠️ #684: it answers.  1 routed; 0 when interrupts are remapped and the pin's
+ * entry could not be written -- the pin left masked and nothing of it written,
+ * for the caller to refuse what it was asked.  It panicked.
+ */
 
 /*
  * Mask and unmask one pin.
@@ -180,6 +186,8 @@ uint32_t ioapic_set_first_gsi(uint32_t gsi);
 #define IOAPIC_OWNER_NONE	0u
 #define IOAPIC_OWNER_CLOCK	1u		/* the HPET's LegacyReplacement */
 #define IOAPIC_OWNER_LINE(n)	(2u + (n))	/* ISA line n, device_md_irq_register() */
+#define IOAPIC_OWNER_UNROUTED	0xFFu		/* #684: in *holder alone -- nobody
+						   holds it, and routing it was refused */
 
 /* Who holds a pin: IOAPIC_OWNER_NONE for a pin nobody claimed or not this
  * controller's. */
@@ -188,7 +196,8 @@ unsigned ioapic_owner(uint32_t gsi);
 /*
  * Claim a pin for `owner' and route it, as ioapic_route() does -- or refuse,
  * touching nothing, when another owner holds it, and say which in *holder.  A
- * pin this controller does not own is refused with *holder NONE.
+ * pin this controller does not own is refused with *holder NONE, and one whose
+ * routing ioapic_route() refused with *holder UNROUTED, the claim undone (#684).
  */
 int ioapic_claim_route(uint32_t gsi, unsigned owner, uint8_t vector,
 		       uint32_t apic_id, uint16_t flags, unsigned *holder);

@@ -634,7 +634,12 @@ device_md_irq_register(unsigned int irq, device_md_intr_t handler)
 				(uint8_t)DEVICE_MD_VECTOR(irq), target,
 				acpi_irq_flags((uint8_t)irq), &holder)) {
 		irq_handler[irq] = 0;
-		if (holder == IOAPIC_OWNER_CLOCK)
+		if (holder == IOAPIC_OWNER_UNROUTED)
+			printf("device_md_irq_register: REFUSED -- ISA line %u "
+			       "arrives on GSI %u, whose remapping entry could "
+			       "not be written, and interrupts are remapped: "
+			       "the pin stays masked (#684)\n", irq, gsi);
+		else if (holder == IOAPIC_OWNER_CLOCK)
 			printf("device_md_irq_register: REFUSED -- ISA line %u "
 			       "arrives on GSI %u, the HPET's: this kernel "
 			       "switched LegacyReplacement on for its clock, and "
@@ -951,15 +956,27 @@ msi_remap_vector(unsigned int slot, unsigned int bus, unsigned int dev,
 	return 1;
 }
 
-void
+int
+msi_entry_live(unsigned int slot, unsigned int bus, unsigned int dev,
+	       unsigned int func)
+{
+	if (slot < DEVICE_MD_MSI_BASE || slot >= DEVICE_MD_SLOTS)
+		return 0;
+	return iommu_msi_entry_live(slot - DEVICE_MD_MSI_BASE,
+				    (uint16_t)((bus << 8) | (dev << 3) | func),
+				    (uint8_t)DEVICE_MD_VECTOR(slot));
+}
+
+/* #684: answers whether the slot's remapping entry is gone. */
+int
 msi_unremap_vector(unsigned int slot, unsigned int bus, unsigned int dev,
 		   unsigned int func)
 {
 	if (slot < DEVICE_MD_MSI_BASE || slot >= DEVICE_MD_SLOTS)
-		return;
-	iommu_forget_msi(slot - DEVICE_MD_MSI_BASE,
-			 (uint16_t)((bus << 8) | (dev << 3) | func),
-			 (uint8_t)DEVICE_MD_VECTOR(slot));
+		return 1;
+	return iommu_forget_msi(slot - DEVICE_MD_MSI_BASE,
+				(uint16_t)((bus << 8) | (dev << 3) | func),
+				(uint8_t)DEVICE_MD_VECTOR(slot));
 }
 
 /*
@@ -1165,7 +1182,10 @@ msi_register_plain(unsigned int bus, unsigned int dev, unsigned int func,
 		return KERN_FAILURE;
 	}
 	if (!msi_attach_plain(slot, &p, addr, data)) {
-		msi_unremap_vector(slot, bus, dev, func);
+		if (!msi_unremap_vector(slot, bus, dev, func))
+			printf("msi_register_plain: WRONG -- slot %u's remapping "
+			       "entry could not be forgotten: the function may "
+			       "still reach its vector (#684)\n", slot);
 		msi_release_vector(slot);
 		return KERN_FAILURE;
 	}
@@ -1217,6 +1237,8 @@ device_md_msi_unregister(unsigned int slot)
 {
 	struct pci_msix	gone;
 	struct pci_msi	plain;
+	unsigned int	bus = 0, dev = 0, func = 0;
+	int		detached = 0, forgot = 1, live = 0;	/* #684 */
 
 	if (slot < DEVICE_MD_MSI_BASE || slot >= DEVICE_MD_SLOTS)
 		return;
@@ -1227,11 +1249,45 @@ device_md_msi_unregister(unsigned int slot)
 	 * instead of reaching whoever holds the vector next.  #977: a table's
 	 * entry or a plain MSI, whichever the slot was given.
 	 */
-	if (msi_detach(slot, &gone))
-		msi_unremap_vector(slot, gone.bus, gone.dev, gone.func);
-	else if (msi_detach_plain(slot, &plain))
-		msi_unremap_vector(slot, plain.bus, plain.dev, plain.func);
+	if (msi_detach(slot, &gone)) {
+		bus = gone.bus;
+		dev = gone.dev;
+		func = gone.func;
+		detached = 1;
+	} else if (msi_detach_plain(slot, &plain)) {
+		bus = plain.bus;
+		dev = plain.dev;
+		func = plain.func;
+		detached = 1;
+	}
 
+	/*
+	 * #684: what the forget answered, and the entry read back from the
+	 * table: the two halves have to agree.  A forget whose failure was
+	 * dropped calls an entry gone that is still live.
+	 */
+	if (detached) {
+		forgot = msi_unremap_vector(slot, bus, dev, func);
+		live = msi_entry_live(slot, bus, dev, func);
+	}
+	if (forgot && live)
+		printf("device_md_msi_unregister: WRONG -- slot %u's remapping "
+		       "entry is still live, though its forget said it was "
+		       "gone (#684)\n", slot);
+
+	/*
+	 * #684: and said when its entry could not be forgotten -- its write or
+	 * its invalidation failed, and the device may still reach the vector.
+	 * The handler goes all the same: slots are handed out in order and never
+	 * again (msi_claim_vector_to()), so the vector reaches no new owner, and
+	 * a handler kept for a driver that unregistered would be called for a
+	 * device it no longer runs.  The trampoline acknowledges a slot with no
+	 * handler.
+	 */
+	if (!forgot)
+		printf("device_md_msi_unregister: WRONG -- slot %u's remapping "
+		       "entry could not be forgotten: the device may still "
+		       "reach its vector (#684)\n", slot);
 	msi_release_vector(slot);
 }
 

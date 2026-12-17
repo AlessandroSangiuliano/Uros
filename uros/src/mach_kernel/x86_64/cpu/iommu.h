@@ -117,6 +117,14 @@ struct iommu_scope {
 	 * description locates and one it merely describes the route to.
 	 */
 	uint8_t		depth;
+
+	/*
+	 * #684: AMD's DTE setting byte for it (Rev 3.11 Table 106), from the
+	 * entry that named it: which of INIT, ExtInt, NMI, LINT0 and LINT1 the
+	 * device may assert (bits 0, 1, 2, 6, 7), its SysMgt (5:4) and
+	 * ATCPermit (3).  Zero for VT-d's, whose table has no such byte.
+	 */
+	uint8_t		setting;
 };
 
 /*
@@ -407,6 +415,9 @@ int iommu_ivrs_check(unsigned *ran, unsigned *wrong, const char **which);
  */
 int iommu_amd_registers_answer(uint64_t control, uint64_t features);
 int iommu_amd_cap_enabled(unsigned unit);
+
+/* #684: whether an AMD engine's IVHD said HATDis: it remaps, translates nothing. */
+int iommu_amd_hat_disabled(unsigned unit);
 int iommu_amd_answer_check(unsigned *ran, unsigned *wrong);
 
 /*
@@ -611,7 +622,13 @@ int iommu_remap_hpet(uint8_t number, unsigned comparator, uint8_t vector,
  * function and the vector too, because on AMD the entry is the vector's in
  * that function's own table.
  */
-void iommu_forget_msi(unsigned slot, uint16_t bdf, uint8_t vector);
+/*
+ * #684: answers whether the slot's entry is gone -- 0 when its write or its
+ * invalidation failed, the entry possibly still live: that slot's vector is
+ * not to be handed out again.
+ */
+int iommu_forget_msi(unsigned slot, uint16_t bdf, uint8_t vector);
+int iommu_msi_entry_live(unsigned slot, uint16_t bdf, uint8_t vector);
 
 /*
  * The requester id an I/O APIC's messages carry, from the firmware's table:
@@ -661,6 +678,7 @@ int iommu_prepare_interrupt_remapping(void);
 
 /* Whether that engine remaps interrupts, as this kernel turned it on. */
 int iommu_unit_remaps(unsigned unit);
+int iommu_unit_cfis(unsigned unit);	/* #684: 1, 0, or -1 on AMD */
 
 /*
  * #659: how many engines were remapping already -- left on by whoever ran
@@ -685,8 +703,11 @@ unsigned iommu_engines_remapping(void);
  *
  * 🔴 THE FIRST THING IN #432 THAT CAN STOP A MACHINE, and therefore the first
  * that is asked for rather than assumed: it happens only when `-I' is on the
- * boot command line.  A default boot builds the tables and enables nothing, so
- * a machine that cannot survive this can still be booted to find out why.
+ * boot command line -- or on AMD when -i is, because that vendor remaps only
+ * with its engine on, every device passing through.  Isolation is -I's alone
+ * (#684): -I calls iommu_enable_translation(), and iommu_can_isolate() asks
+ * that it did.  A default boot builds the tables and enables nothing, so a
+ * machine that cannot survive this can still be booted to find out why.
  *
  * 🔑 And the flag is what makes the cost measurable at all.  #432 asks for the
  * performance cost to be measured rather than assumed, and measuring it means
@@ -698,6 +719,13 @@ unsigned iommu_engines_remapping(void);
  * on which it does NOT work says so loudly rather than subtly.
  */
 int iommu_enable_passthrough(void);
+
+/*
+ * #684: the same, asked for by -I: the one call after which a device may be
+ * confined.  enable_amd() turns the engine on with iommu_enable_passthrough()
+ * and asks for nothing.
+ */
+int iommu_enable_translation(void);
 
 /* Whether translation is on, and what the hardware says about it. */
 int iommu_translating(void);
@@ -1290,11 +1318,13 @@ int iommu_amd_devtab_uncached(void);
 /*
  * Whether a domain could be given to a device at all on this machine.
  *
- * ⚠️ Asked rather than assumed, because there are five separate ways for the
+ * ⚠️ Asked rather than assumed, because there are six separate ways for the
  * answer to be no and each of them is a real machine: no engine at all, an
  * engine that did not answer, a description that was truncated, translation
- * not turned on, and on Intel a processor without cmpxchg16b, which a present
- * context entry is changed with (#598's C20).  A grant that failed for one of
+ * not turned on, translation on but not asked for -- AMD's -i turns the engine
+ * on, and that confines nothing (#684) -- and on Intel a processor without
+ * cmpxchg16b, which a present context entry is changed with (#598's C20).  A
+ * grant that failed for one of
  * those is not a bug in the caller, and a caller that cannot tell them apart
  * will report it as one.
  */
