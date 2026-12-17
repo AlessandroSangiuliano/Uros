@@ -55,5 +55,6 @@ void		backstop_drain_report(void);	/* thread context */
  * backstop.
  */
 int		backstop_silence(void);
+void		backstop_silence_cancel(void);	/* one that never came */
 
 #endif	/* _X86_64_TIME_BACKSTOP_H_ */

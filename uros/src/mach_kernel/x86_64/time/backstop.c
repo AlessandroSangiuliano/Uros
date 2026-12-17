@@ -336,6 +336,20 @@ backstop_drain_report(void)
  * 0 stopped, as a stray program of it would leave it -- for the tick to mend,
  * and counted as the test's.  0 where there is no backstop.
  */
+/*
+ * callout_test [9]: a silence asked for that never came -- the RTC giving its
+ * interrupts with register C unread, where the I/O APIC takes each raise of a
+ * line still high as a new edge, as QEMU's own does under TCG and with
+ * kernel-irqchip=split -- taken back, so that a later silence is the
+ * machine's and said.
+ */
+void
+backstop_silence_cancel(void)
+{
+	skip_ack = 0;
+	silence_asked = 0;
+}
+
 int
 backstop_silence(void)
 {

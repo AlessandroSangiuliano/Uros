@@ -91,7 +91,11 @@
  *     8254's channel 0 stopped (backstop_silence()).  Within CT_SILENCE_SECS
  *     the tick must have read register C again or started the channel again,
  *     and two of the backstop's interrupts have come after.  The silence is
- *     the test's, not said WRONG.  NOT ASKED where there is no backstop.
+ *     the test's, not said WRONG.  NOT ASKED where there is no backstop, and
+ *     where the RTC gives CT_NOT_SILENT interrupts with register C unread:
+ *     an I/O APIC that takes each raise of a line still high as an edge, as
+ *     QEMU's own does under TCG and with kernel-irqchip=split, leaves it no
+ *     silence to make -- and no edge of its own to lose.
  *
  * Every development boot, after tick_hold, from machine_processors_ready().
  */
@@ -128,6 +132,7 @@
 #define	CT_LOST_TRIES	8		/* [7]: ticks to make the loss at */
 #define	CT_LOST_NAP_NS	10000000ULL	/* [8]: the sleep on the lost timer */
 #define	CT_SILENCE_SECS	5		/* [9]: the backstop's mending */
+#define	CT_NOT_SILENT	6		/* [9]: its interrupts, unsilenced */
 #define	CT_NS_PER_SEC	1000000000ULL
 
 static struct callout		ct_co;
@@ -660,7 +665,7 @@ ct_lost_backstop(int *ok)
 static int
 ct_backstop_silence(int *ok)
 {
-	uint64_t	rate = tsc_hz(), t0, b0 = 0, waited;
+	uint64_t	rate = tsc_hz(), t0, b0 = 0, bs, waited;
 	uint32_t	m0 = backstop_mended_asked();
 	int		mended = 0;
 
@@ -671,6 +676,7 @@ ct_backstop_silence(int *ok)
 		return (0);
 	}
 	(void) backstop_silence();
+	bs = backstop_interrupts();
 	t0 = rdtsc();
 	while (rdtsc() - t0 < CT_SILENCE_SECS * rate) {
 		if (!mended && backstop_mended_asked() != m0) {
@@ -679,9 +685,21 @@ ct_backstop_silence(int *ok)
 		}
 		if (mended && backstop_interrupts() - b0 >= 2)
 			break;
+		if (!mended && backstop_interrupts() - bs >= CT_NOT_SILENT)
+			break;
 		cpu_pause();
 	}
 	waited = rdtsc() - t0;
+	if (!mended && backstop_interrupts() - bs >= CT_NOT_SILENT) {
+		backstop_silence_cancel();
+		printf("callout_test: [9] the backstop, silent, mended by the "
+		       "master's tick: NOT ASKED -- %s gave %u interrupts with "
+		       "register C unread: an I/O APIC taking each raise of a "
+		       "line still high as an edge, as QEMU's does, leaves it no "
+		       "silence (#1061)\n", backstop_name(),
+		       (unsigned) (backstop_interrupts() - bs));
+		return (0);
+	}
 	*ok = mended && backstop_interrupts() - b0 >= 2;
 	printf("callout_test: [9] the backstop, %s, %s: %s %llu ms on%s "
 	       "(#1061)\n", backstop_name(),
