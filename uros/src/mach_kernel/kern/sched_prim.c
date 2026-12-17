@@ -4160,7 +4160,10 @@ idle_thread_continue(void)
 			 */
 			if ((new_thread = (thread_t)*threadp)!= THREAD_NULL) {
 				*threadp = (volatile thread_t) THREAD_NULL;
+				/* #1158: queued under its own lock */
+				thread_lock(new_thread);
 				thread_setrun(new_thread, FALSE, TAIL_Q);
+				thread_unlock(new_thread);
 			}
 
 #if	FAST_IDLE
