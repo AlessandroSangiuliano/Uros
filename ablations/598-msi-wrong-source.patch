@@ -2,6 +2,8 @@ Kind: ablation
 Issue: #598
 Takes out: the slot's entry naming the function given the slot -- it names the next function over, so the card that rings is a device using another device's entry, refused for its source-id (26h, #598 point 2)
 Run: --iommu intel --entry 36 900 -smp 1
+Accel: tcg
+Note: under TCG only, until #1133.  Under KVM the plain intel-iommu keeps the host's full irqchip and remaps nothing (run-x86_64.sh, #659): the boot says "interrupt remapping: firmware says no" and builds no remapping table, so what this takes out is never reached and both arms pass there -- caught under TCG and not under KVM in every giro that asked both
 Expect: irq_claim_test: \[12\] WRONG
 Expect: invalid IRTE SID
 

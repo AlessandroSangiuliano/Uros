@@ -2,6 +2,8 @@ Kind: ablation
 Issue: #598
 Takes out: the I/O APIC initialised before -i -- ioapic_init() runs in ioapic_selftest() again, after remapping was turned on, with the firmware's routing still in the controller
 Run: --iommu amd --entry 36 600 -smp 1
+Accel: tcg
+Note: under TCG only, until #1133.  Under KVM the plain amd-iommu keeps the host's full irqchip (run-x86_64.sh, #659), and the IVRS there names no I/O APIC: the boot says "-i given: interrupt remapping NOT ASKED — the ivrs names no i/o apic" and writes no entry, so what this takes out is never reached and both arms pass there -- caught under TCG and not under KVM in every giro that asked both
 Expect: interrupt remapping COULD NOT BE TURNED ON — WRONG, the i/o apic was never initialised
 
 diff --git a/uros/src/mach_kernel/x86_64/boot/boot_c.c b/uros/src/mach_kernel/x86_64/boot/boot_c.c
