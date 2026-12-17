@@ -245,6 +245,41 @@ static void	clock_event_callout_arm(unsigned cpu);
 static void	clock_event_callout_interrupt(unsigned cpu);
 static void	clock_event_callout_message(struct trap_frame *frame);
 
+/*
+ * #1061: the timer interrupts each processor lost -- its timer armed for a
+ * deadline gone by a second and more, and no interrupt for it held back by
+ * the level, waiting in the APIC or in service -- each processor's first
+ * LOST_SAID noted as found, to be said in thread context as the clock's other
+ * reports are; and how late, at the latest, an interrupt of its timer has come
+ * after its deadline, which that second is measured against.  The count and
+ * the notes are written by their processor alone, with interrupts off;
+ * lost_said[] by whoever says a note, and lost_knocked[] by whichever tick
+ * sends a message for one.
+ */
+#define LOST_SAID		4
+#define LOST_BY_IDLE		0	/* its idle loop, about to wait */
+#define LOST_BY_MESSAGE		1	/* a message for its queue (IPI 0xE3) */
+
+struct lost_note {
+	uint64_t	late;		/* TSC counts past the deadline */
+	uint64_t	reg;		/* IA32_TSC_DEADLINE, or the countdown */
+	uint32_t	lvt;		/* the LVT timer */
+	uint32_t	level;
+	unsigned char	deadline;	/* reg is IA32_TSC_DEADLINE */
+	unsigned char	for_callout;
+	unsigned char	by;
+};
+
+static struct lost_note		lost_note[NCPUS][LOST_SAID];
+static volatile uint32_t	lost_count[NCPUS];
+static volatile uint32_t	lost_said[NCPUS];
+static volatile uint64_t	lost_knocked[NCPUS];
+static uint64_t			lost_latest[NCPUS];
+
+static int	clock_event_lost(unsigned cpu, unsigned by);
+static void	clock_event_lost_knock(unsigned me);
+static void	clock_event_lost_say(unsigned cpu, uint32_t i);
+
 static uint64_t next_due_tsc(uint64_t now, uint64_t ticks)
 {
 	unsigned cpu = cpu_number();
@@ -1268,6 +1303,20 @@ clock_event_drain_reports(void)
 		       clock_event_name());
 	}
 
+	/*
+	 * #1061: the timer interrupts each processor lost, as each was found --
+	 * the first LOST_SAID of each, the census counting the rest.  Each note
+	 * is said once: by whoever moves lost_said[] past it.
+	 */
+	for (cpu = 0; cpu < NCPUS; cpu++) {
+		uint32_t	k = lost_count[cpu], s;
+
+		smp_rmb();
+		while ((s = lost_said[cpu]) < k && s < LOST_SAID)
+			if (__sync_bool_compare_and_swap(&lost_said[cpu], s, s + 1))
+				clock_event_lost_say(cpu, s);
+	}
+
 	/* Every processor's ticks, whatever the backend (#593). */
 	tick_window_print();
 
@@ -1325,6 +1374,19 @@ clock_event_tick(struct trap_frame *frame)
 	unsigned	cpu = cpu_number();
 	boolean_t	usermode;
 	vm_offset_t	pc;
+
+	/*
+	 * #1061: how long after its deadline this interrupt came, the latest of
+	 * them kept -- what clock_event_lost()'s second is measured against.  Of
+	 * one that came now only: a replayed tick (frame->cs == 0) came when the
+	 * level held it back, and its handler runs as the level drops.
+	 */
+	if (cpu < NCPUS && frame->cs != 0 && armed_tsc[cpu] != 0) {
+		uint64_t	now = rdtsc(), armed = armed_tsc[cpu];
+
+		if (now > armed && now - armed > lost_latest[cpu])
+			lost_latest[cpu] = now - armed;
+	}
 
 	/*
 	 * #1025: armed for this processor's callout queue, before its tick --
@@ -1522,6 +1584,7 @@ clock_event_tick(struct trap_frame *frame)
 		lapic_eoi();
 	(void) clock_event_arm_tick();
 	clock_event_callout_arm(cpu);	/* #1025: the queue's, if sooner */
+	clock_event_lost_knock(cpu);	/* #1061: another's, if it lost one */
 
 	/*
 	 * And the other half of the pair above (#461).
@@ -1627,9 +1690,11 @@ clock_event_callout_interrupt(unsigned cpu)
 }
 
 /*
- * IPI_VECTOR_CALLOUT: another processor put a callout on this one's queue,
- * sooner than this one's timer is armed for.  Acknowledged first and only
- * when it really arrived, as the AST's is (#748).
+ * IPI_VECTOR_CALLOUT: another processor put a callout on this one's queue, or
+ * its tick found this one's timer armed for a deadline gone by a second and
+ * more (#1061, clock_event_lost_knock()).  Acknowledged first and only when it
+ * really arrived, as the AST's is (#748); then the timer is looked at for an
+ * interrupt it lost, and armed for the queue if that comes first.
  */
 static void
 clock_event_callout_message(struct trap_frame *frame)
@@ -1641,8 +1706,196 @@ clock_event_callout_message(struct trap_frame *frame)
 		lapic_eoi();
 	if (cpu < NCPUS) {
 		callout_messages[cpu]++;
+		(void) clock_event_lost(cpu, LOST_BY_MESSAGE);	/* #1061 */
 		clock_event_callout_arm(cpu);
 	}
+}
+
+/*
+ * #1061: whether this processor's timer lost its interrupt, and if it did,
+ * the timer armed again and the loss noted.  Interrupts off, on `cpu'.
+ *
+ * One lost interrupt stopped a processor's clock for good.  The tick arms its
+ * next deadline in its own handler, and clock_event_callout_arm() arms only
+ * for a deadline sooner than the one armed, which after a lost one none is;
+ * in #1061's boot the master's tick stopped 14 s in and nothing on its queue
+ * ran for the 600 s after, and 1061-widen-master-tick-lost stops it so.
+ *
+ * Lost is armed for a deadline gone by a second and more, with no interrupt
+ * for it held back by the level -- spl_defer() counts a tick it holds, and the
+ * level's drop gives it back -- waiting in the APIC, or in service.  A second
+ * and not a tick or two, because an interrupt can be late without being lost:
+ * under TCG the timer is QEMU's, run by its main loop, which a loaded host can
+ * hold while the deadline goes by with nothing in the APIC, and a timer armed
+ * again takes the late interrupt away -- a new deadline replaces the old --
+ * and says WRONG of a boot with nothing wrong.  How late one has come is kept
+ * (lost_latest[]) and said, so that the second is measured against a number.
+ *
+ * Armed again for the next tick, and for the queue's next event if that comes
+ * first -- long due by now, and so at once.  The note keeps what the timer's
+ * own register read: IA32_TSC_DEADLINE, which the timer clears as it fires
+ * (SDM Vol. 3A 253668-093US 13.5.4.1), so that 0 says a timer that fired and
+ * an interrupt that never reached its handler, and the deadline still there a
+ * timer that never fired; or the countdown, which reads 0 once it has run out.
+ */
+static int
+clock_event_lost(unsigned cpu, unsigned by)
+{
+	struct percpu		*p;
+	struct lost_note	*n;
+	uint64_t		armed, now, c, rate = tsc_hz();
+	uint32_t		k;
+	uint8_t			v = event_vector;
+
+	if (cpu >= NCPUS || rate == 0 || (ops != &tscdl_ops && ops != &lapic_ops))
+		return 0;
+	armed = armed_tsc[cpu];
+	now = rdtsc();
+	if (armed == 0 || in_clock_handler[cpu] || now <= armed ||
+	    now - armed < rate)
+		return 0;
+	p = percpu();
+	if (p->pending_ticks != 0 ||
+	    (p->pending[v >> 6] & (1ULL << (v & 63))) != 0 ||
+	    lapic_requested(v) || lapic_in_service(v))
+		return 0;
+
+	k = lost_count[cpu];
+	if (k < LOST_SAID) {
+		n = &lost_note[cpu][k];
+		n->late = now - armed;
+		n->deadline = ops == &tscdl_ops;
+		n->reg = n->deadline ? rdmsr(MSR_IA32_TSC_DEADLINE)
+				     : lapic_timer_count();
+		n->lvt = lapic_timer_lvt();
+		n->level = p->ipl;
+		n->for_callout = armed_for_callout[cpu];
+		n->by = (unsigned char) by;
+	}
+	smp_wmb();
+	lost_count[cpu] = k + 1;
+
+	(void) clock_event_arm_tick();
+	c = callout_due_tsc[cpu];
+	if (c != 0 && c < armed_tsc[cpu]) {
+		if (c < now)
+			c = now;
+		if (ops->arm_until(c)) {
+			armed_tsc[cpu] = c;
+			armed_for_callout[cpu] = 1;
+		}
+	}
+	return 1;
+}
+
+/*
+ * #1061: for the idle loop, with interrupts off, before it waits -- whether
+ * this processor's timer went by its deadline with no interrupt taken for it,
+ * so that the wait would have nothing to end it on a machine with nothing
+ * else to wake it.  The loop goes round again instead, and an interrupt only
+ * late comes meanwhile; one a second late is lost, noted and the timer armed
+ * again here (clock_event_lost()), and then there is a deadline to wait for.
+ * No register is read for the answer: an interrupt waiting in the APIC is
+ * taken as soon as the loop has interrupts on again.
+ */
+int
+clock_event_overdue(void)
+{
+	unsigned	cpu = cpu_number();
+	uint64_t	armed, now, rate = tsc_hz();
+
+	if (cpu >= NCPUS || rate == 0 || (ops != &tscdl_ops && ops != &lapic_ops))
+		return 0;
+	armed = armed_tsc[cpu];
+	if (armed == 0 || in_clock_handler[cpu])
+		return 0;
+	now = rdtsc();
+	if (now <= armed)
+		return 0;
+	if (now - armed < rate)
+		return 1;
+	(void) clock_event_lost(cpu, LOST_BY_IDLE);
+	return 0;
+}
+
+/*
+ * #1061: from each processor's tick, a message for its queue to any other
+ * processor up whose timer is armed for a deadline gone by a second and more,
+ * one a second at most for each, whichever processor's tick sends it: its
+ * handler asks clock_event_lost().  A processor that lost its interrupt and
+ * never comes to its idle loop -- #1061's master ran a thread spinning on
+ * thread_switch() -- has nothing of its own that would find it.
+ */
+static void
+clock_event_lost_knock(unsigned me)
+{
+	uint64_t	now, rate = tsc_hz();
+	unsigned	c;
+
+	if (rate == 0 || (ops != &tscdl_ops && ops != &lapic_ops))
+		return;
+	now = rdtsc();
+	for (c = 0; c < NCPUS; c++) {
+		uint64_t	a, k;
+
+		if (c == me || !machine_slot[c].is_cpu || !machine_slot[c].running)
+			continue;
+		a = *(volatile uint64_t *) &armed_tsc[c];
+		if (a == 0 || now <= a || now - a < rate)
+			continue;
+		k = lost_knocked[c];
+		if (k != 0 && (now <= k || now - k < rate))
+			continue;
+		if (!__sync_bool_compare_and_swap(&lost_knocked[c], k, now))
+			continue;
+		lapic_send_ipi(cpu_to_apic(c), IPI_VECTOR_CALLOUT);
+	}
+}
+
+/*
+ * #1061: one lost interrupt, said in thread context: which processor, what
+ * its timer was armed for, how long after its deadline it was found and by
+ * what, what the timer's register read, its LVT and its level.  One printf
+ * with no buffer of its own -- the kernel's sprintf() writes through one
+ * static pointer (time/line.h) -- and under the console's 256 bytes (#802)
+ * with every field at its widest.
+ */
+static void
+clock_event_lost_say(unsigned cpu, uint32_t i)
+{
+	struct lost_note	*n = &lost_note[cpu][i];
+	uint64_t		khz = tsc_hz() / 1000;
+	static const char * const nth[LOST_SAID] = { "st", "nd", "rd", "th" };
+
+	printf("clock_event: cpu %u's timer interrupt for its %s never came, "
+	       "found %llu ms after its deadline %s; the %s %#llx%s; LVT %#x, "
+	       "level %u; armed again, the %u%s time -- WRONG (#1061)\n", cpu,
+	       n->for_callout ? "callouts" : "tick",
+	       (unsigned long long) (khz != 0 ? n->late / khz : 0),
+	       n->by == LOST_BY_IDLE ? "by its idle loop" : "at a message",
+	       !n->deadline ? "countdown had" :
+	       n->reg == 0 ? "timer fired, IA32_TSC_DEADLINE" :
+	       "timer never fired, IA32_TSC_DEADLINE",
+	       (unsigned long long) n->reg, n->deadline ? "" : " left",
+	       n->lvt, n->level, i + 1, nth[i]);
+}
+
+/*
+ * #1061: the census's numbers -- the interrupts `cpu''s timer lost so far,
+ * and the latest one came after its deadline, in microseconds.
+ */
+uint32_t
+clock_event_lost_so_far(unsigned cpu)
+{
+	return cpu < NCPUS ? lost_count[cpu] : 0;
+}
+
+uint64_t
+clock_event_latest_us(unsigned cpu)
+{
+	uint64_t	mhz = tsc_hz() / 1000000;
+
+	return cpu < NCPUS && mhz != 0 ? lost_latest[cpu] / mhz : 0;
 }
 
 /*

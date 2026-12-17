@@ -787,8 +787,21 @@ machine_idle(int mycpu)
 	/*
 	 * From here to the wait, closed.  Anything that arrives is held pending
 	 * and ends the wait itself rather than being consumed before it.
+	 *
+	 * 🔴 #1061: and no wait on a timer whose deadline went by with no
+	 * interrupt taken for it.  A lost interrupt leaves the timer armed for
+	 * nothing, and on a processor nothing else wakes -- the only one, or one
+	 * whose every thread waits on its own queue -- the wait would never end.
+	 * Back to the scheduler's loop instead, its word still RUNNING, so that
+	 * a waker sends nothing and the loop's own reads find the work: a late
+	 * interrupt comes meanwhile, and a lost one, a second on, is noted and
+	 * the timer armed again, and then the wait is waited.
 	 */
 	interrupts_disable();
+	if (clock_event_overdue()) {
+		interrupts_enable();
+		return;
+	}
 	if (st->kind == IDLE_KIND_HLT)
 		idle_wait_hlt(mycpu, st, me);
 	else

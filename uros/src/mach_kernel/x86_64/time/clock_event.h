@@ -189,6 +189,22 @@ uint64_t	clock_event_callout_interrupts(unsigned cpu);
 uint64_t	clock_event_armed_tsc(unsigned cpu);
 
 /*
+ * #1061: for the idle loop, interrupts off, before it waits: 1 where this
+ * processor's timer went by its deadline with no interrupt taken for it --
+ * the loop goes round again rather than wait on a timer that may never end
+ * the wait.  A second after the deadline the interrupt is lost: it is noted,
+ * to be said WRONG by clock_event_drain_reports(), and the timer armed again.
+ */
+int		clock_event_overdue(void);
+
+/*
+ * #1061: the timer interrupts `cpu' lost so far, and how long after its
+ * deadline, at the latest, one has come, in microseconds: the census's.
+ */
+uint32_t	clock_event_lost_so_far(unsigned cpu);
+uint64_t	clock_event_latest_us(unsigned cpu);
+
+/*
  * The tick handler itself: hertz_tick(), the EOI, and the re-arm.
  *
  * ⚠️ Reads cs and rip from the frame, so it must NOT be reachable through an
