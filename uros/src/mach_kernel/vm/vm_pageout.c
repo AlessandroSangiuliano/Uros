@@ -1652,7 +1652,7 @@ vm_pageout_scan(void)
 			 *	so we can't rely on tail-recursion.
 			 */
 			thread_block((void (*)(void)) 0);
-			reset_timeout_check(&current_thread()->timer);
+			thread_timer_cancel(current_thread());
 			vm_pageout_scan_continue();
 			goto Restart;
 			/*NOTREACHED*/
@@ -2144,12 +2144,12 @@ vm_pageout(void)
 		 */
 		assert_wait((event_t) &vm_page_free_wanted, FALSE);
 		if (vm_page_free_wanted != 0)
-			thread_set_timeout(convert_ipc_timeout_to_ticks(
-						vm_pageout_empty_wait));
+			thread_set_timeout_ns((uint64_t)
+					      vm_pageout_empty_wait * 1000000);
 		mutex_unlock(&vm_page_queue_free_lock);
 		counter(c_vm_pageout_block++);
 		thread_block((void (*)(void)) 0);
-		reset_timeout_check(&current_thread()->timer);
+		thread_timer_cancel(current_thread());
 	}
 	/*NOTREACHED*/
 }

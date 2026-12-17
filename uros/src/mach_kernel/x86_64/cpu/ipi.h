@@ -63,6 +63,19 @@
 #define IPI_VECTOR_AST		0xE2
 
 /*
+ * "Your callout queue wants its interrupt sooner" (#1025).
+ *
+ * Sent by a processor that put a callout on another one's queue earlier than
+ * anything that one's timer is armed for -- FreeBSD's IPI_HARDCLOCK, which
+ * cpu_new_callout() sends for the same reason.  It carries nothing: the new
+ * deadline is in the clock's per-processor state, written under the queue's
+ * lock before the send, and the handler arms the timer for it.  Class
+ * fourteen, beside the tick and the AST, for their reason: nobody waits on
+ * it, and its handler arms the clock, which splsched() is meant to hold off.
+ */
+#define IPI_VECTOR_CALLOUT	0xE3
+
+/*
  * "Stop" (#461).
  *
  * The dying kernel's message, and the one cross-call that must not be built

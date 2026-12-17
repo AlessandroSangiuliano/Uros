@@ -419,6 +419,18 @@ extern kern_return_t urmach_thread_set_fs_base(
 
 extern kern_return_t urmach_thread_set_cleartid(
 				vm_offset_t	cleartid_addr);
+
+/*
+ * Uros-specific trap (#1025): wait until `when' on URMACH_MONOTONIC_CLOCK,
+ * with TIME_ABSOLUTE, or `when' nanoseconds from now, with TIME_RELATIVE
+ * (the flags of clock_sleep()), and at most `precision' nanoseconds past
+ * it.  KERN_SUCCESS once the time has come, KERN_ABORTED if the wait was
+ * aborted first, KERN_INVALID_VALUE for other flags.
+ */
+extern kern_return_t urmach_wait_until(
+				unsigned long long	when,
+				unsigned long long	precision,
+				int			flags);
 				
 extern kern_return_t syscall_thread_abort_safely(
 				mach_port_t	target_thread);

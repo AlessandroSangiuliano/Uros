@@ -57,6 +57,8 @@
 #include <x86_64/time/tsc.h>
 #include <x86_64/sync/atomic.h>		/* atomic_cmpxchg64 -- the monotonic clock's floor */
 #include <x86_64/time/timebase.h>	/* #318: both clocks read from it */
+#include <kern/callout.h>		/* #1025: the alarms */
+#include <kern/cpu_number.h>		/* #1025: the asking processor's queue */
 
 /*
  * ⚠️ <sys/time.h> is deliberately not included, although it is where the rest
@@ -126,25 +128,51 @@ wall_init(void)
  */
 static volatile uint64_t	mono_given;	/* the largest reading given out */
 
-static void
-clocks_read(uint64_t *mono, uint64_t *real)
+/* A reading of the monotonic time, through the floor: `m' or the largest. */
+static uint64_t
+mono_floor(uint64_t m)
 {
-	uint64_t	m, r, given, seen;
+	uint64_t	given, seen;
 
-	timebase_both_ns(&m, &r);
 	given = mono_given;
 	while (m > given) {
 		seen = atomic_cmpxchg64(&mono_given, given, m);
 		if (seen == given)
-			break;
+			return m;
 		given = seen;
 	}
-	if (m < given) {
-		r += given - m;
-		m = given;
-	}
-	*mono = m;
-	*real = r;
+	return given;
+}
+
+static void
+clocks_read(uint64_t *mono, uint64_t *real)
+{
+	uint64_t	m, r, f;
+
+	timebase_both_ns(&m, &r);
+	f = mono_floor(m);
+	*mono = f;
+	*real = r + (f - m);
+}
+
+/*
+ * #1025: the monotonic time through the floor, for the callout queues'
+ * clock (clock_event.c's machine_callout_now()).  A deadline is a time on
+ * the clock a program reads, so the queues read that clock.  On the timebase
+ * alone, a processor whose counter is a little behind the one that gave the
+ * last reading takes a deadline from now a little early, and one a little
+ * ahead runs a callout while the clocks still read before its deadline: the
+ * wait it ends is short by the skew, as musl_test [25]'s sleeps of 10 ms were
+ * over 923-widen-tsc-skew (9.52 ms under TCG and 9.61 under KVM on OMEGA,
+ * 13/12).  Read through the floor, a deadline from now is past every reading
+ * given out, and a callout runs only once the floor itself has reached its
+ * deadline, so every reading after its wakeup is at or past it.  0 before the
+ * timebase starts, as timebase_mono_ns() answers.
+ */
+uint64_t
+urmach_monotonic_ns(void)
+{
+	return mono_floor(timebase_mono_ns());
 }
 
 static kern_return_t
@@ -258,14 +286,15 @@ wall_getattr(
  *              (kern/posixtime.c allocates and maintains it), so what is
  *              missing is the device entry, not the mechanism.
  *
- *   c_setalrm  needs a one-shot timer that is not the one the scheduler has
- *              already claimed.  When this machine grows a second one,
- *              clock_sleep() and clock_alarm() become reachable by filling
- *              this slot and nothing else changes.
+ *   c_setalrm  was empty until #1025, for want of a one-shot timer that
+ *              was not the one the scheduler had claimed: the callout
+ *              queues multiplex it now, and wall_setalrm() is below.
  */
+static void	wall_setalrm(tvalspec_t *alarm_time);
+
 struct clock_ops rtc_ops = {
 	wall_config,	wall_init,	wall_gettime,	wall_settime,
-	wall_getattr,	0,		0,		0,
+	wall_getattr,	0,		0,		wall_setalrm,
 };
 
 /*
@@ -414,7 +443,82 @@ mono_getattr(
 	return (KERN_SUCCESS);
 }
 
+/*
+ * ── The alarms (#1025) ───────────────────────────────────────────────────
+ *
+ * kern/clock.c keeps each clock's alarms sorted and asks the clock, through
+ * c_setalrm, for one interrupt at the earliest; clock_alarm_intr() then wakes
+ * the alarms that are due and asks again for the next.  Here that interrupt is
+ * a callout on the queue of the processor that asked, at the alarm's time
+ * turned into a deadline on the timebase, run in the clock's interrupt: what
+ * clock_alarm_intr() does is wake threads, a sleeper or the alarm thread.  No
+ * precision: clock_sleep() asks for a time, and gets it.
+ *
+ * The wall clock's alarm is a time of day, and its deadline is taken from the
+ * offset between the two clocks when it is asked.  A time of day set or slewed
+ * after that moves the alarm's time and not its deadline, and
+ * clock_alarm_intr() reads the time of day when it runs and wakes only what is
+ * due by it: an alarm the deadline reached early is asked for again, from the
+ * new offset, and one it reached late is woken late by what the setting moved.
+ * Before the timebase starts there is no offset, and the alarm is looked at
+ * again a tick later until it is due.
+ */
+static struct callout	wall_alarm;
+static struct callout	mono_alarm;
+
+static void
+alarm_arm(struct callout *c, callout_func_t *fire, int ready, uint64_t deadline)
+{
+	if (ready)
+		(void) callout_reset_on(c, deadline, 0, fire, (void *) 0,
+					cpu_number(), C_ABSOLUTE | C_DIRECT_EXEC);
+	else
+		(void) callout_reset_on(c, (uint64_t) tick * 1000, 0, fire,
+					(void *) 0, cpu_number(), C_DIRECT_EXEC);
+}
+
+static void
+wall_alarm_fire(void *arg)
+{
+	tvalspec_t	now;
+
+	(void) arg;
+	(void) wall_gettime(&now);
+	clock_alarm_intr(REALTIME_CLOCK, &now);
+}
+
+static void
+wall_setalrm(tvalspec_t *alarm_time)
+{
+	uint64_t	mono = 0, real = 0, at;
+
+	if (timebase_ready())
+		clocks_read(&mono, &real);
+	at = (uint64_t) alarm_time->tv_sec * NSEC_PER_SEC
+	   + (unsigned int) alarm_time->tv_nsec;
+	alarm_arm(&wall_alarm, wall_alarm_fire, timebase_ready(),
+		  at > real ? mono + (at - real) : mono);
+}
+
+static void
+mono_alarm_fire(void *arg)
+{
+	tvalspec_t	now;
+
+	(void) arg;
+	(void) mono_gettime(&now);
+	clock_alarm_intr(URMACH_MONOTONIC_CLOCK, &now);
+}
+
+static void
+mono_setalrm(tvalspec_t *alarm_time)
+{
+	alarm_arm(&mono_alarm, mono_alarm_fire, timebase_ready(),
+		  (uint64_t) alarm_time->tv_sec * NSEC_PER_SEC
+		  + (unsigned int) alarm_time->tv_nsec);
+}
+
 struct clock_ops urmach_mono_ops = {
 	mono_config,	mono_init,	mono_gettime,	0,
-	mono_getattr,	0,		0,		0,
+	mono_getattr,	0,		0,		mono_setalrm,
 };

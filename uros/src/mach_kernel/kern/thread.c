@@ -551,6 +551,9 @@ thread_act_t	active_kloaded[NCPUS];	/*  + act if kernel loaded	*/
 struct zone *thread_shuttle_zone;
 
 queue_head_t		reaper_queue;
+
+/* #1025: threads freed with a timer of theirs still pending or running. */
+unsigned long		threads_freed_with_a_callout;
 decl_simple_lock_data(,reaper_lock)
 
 extern int		tick;
@@ -1759,6 +1762,26 @@ thread_deallocate(
 	thread_unlock(thread);
 	splx(s);
 
+	/*
+	 * #1025: the wait timer and the depression timer hold no reference,
+	 * so they are stopped here, and a run in progress waited for --
+	 * thread_timeout() in a clock's interrupt, thread_depress_timeout() in a
+	 * softclock thread: past this, nothing of the timers' touches the
+	 * thread.  Here and not under the lock below, which that run takes, and
+	 * where a wait may block, as pset_lock() just after does.
+	 */
+	(void) callout_drain(&thread->timer);
+	(void) callout_drain(&thread->depress_timer);
+
+	/*
+	 * And nothing of either is left, which is what the drains promise:
+	 * counted where it is broken, for depress_ref_test (#1025).
+	 */
+	if (callout_pending(&thread->timer) || callout_running(&thread->timer) ||
+	    callout_pending(&thread->depress_timer) ||
+	    callout_running(&thread->depress_timer))
+		threads_freed_with_a_callout++;
+
 #if	MACH_HOST
 	thread_freeze(thread);
 #endif	/* MACH_HOST */
@@ -1769,32 +1792,12 @@ thread_deallocate(
 	s = splsched();
 	thread_lock(thread);
 
-	{
-		/*
-		 * The references a set timer holds on the thread (#787): the
-		 * wait timer and the depression timer each take one in
-		 * set_timeout().  When the only references left are ours and
-		 * those timers', cancel them -- reset_timeout_check() gives
-		 * each one back -- so the drop below reaches zero and the
-		 * thread is freed.  A timer that has fired is TELT_PENDING,
-		 * not TELT_SET: its reference is in flight to its timeout
-		 * function, which will deallocate the thread, so it is not
-		 * counted here and the drop then leaves the thread for it.
-		 */
-		int	timer_refs = 0;
-
-		if (thread->timer.set == TELT_SET &&
-		    thread->timer.fcn == (timeout_fcn_t) thread_timeout)
-			timer_refs++;
-		if (thread->depress_timer.set == TELT_SET &&
-		    thread->depress_timer.fcn ==
-			(timeout_fcn_t) thread_depress_timeout)
-			timer_refs++;
-		if (thread->ref_count == 1 + timer_refs) {
-			reset_timeout_check(&thread->timer);
-			reset_timeout_check(&thread->depress_timer);
-		}
-	}
+	/*
+	 * #1025: no timer holds a reference on the thread any more -- #787 had
+	 * the wait timer and the depression timer each take one, and cancelled
+	 * them here when they were all that was left.  Both are callouts now,
+	 * drained below once the count is zero.
+	 */
 
 	if (thread_ref_drop(thread) > 0) {
 #if	MACH_HOST
@@ -1834,11 +1837,8 @@ thread_deallocate(
 	    panic("thread deallocating itself");
 
 	/*
-	 *	Remove pending timeouts.
+	 *	The timers were drained above (#1025).
 	 */
-	reset_timeout_check(&thread->timer);
-
-	reset_timeout_check(&thread->depress_timer);
 	thread->depress_priority = -1;
 
 	pset_remove_thread(pset, thread);

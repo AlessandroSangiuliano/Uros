@@ -1,0 +1,37 @@
+Kind: ablation
+Issue: #722
+Takes out: the clamp of a wait asked from now -- callout_when() and urmach_wait_until() add the time asked to now and a count of the source without asking whether the sum overflows 64 bits, so a wait of UINT64_MAX - 1000 ns wraps to a deadline already past and ends at once: the wrap #722 found in timeout_ticks, which fired a timeout across it early, in the deadlines #1025 made 64-bit nanoseconds.  callout_test [6] must say the callout asked from now for that long ran, and the thread that asked urmach_wait_until() for it had returned
+Accel: tcg,kvm
+Run: --entry 0 300 -smp 4
+Expect: callout_test: \[6\] .* -- WRONG \(#722\)
+
+diff --git a/uros/src/mach_kernel/kern/callout.c b/uros/src/mach_kernel/kern/callout.c
+index fbc76658b..fada07ae3 100644
+--- a/uros/src/mach_kernel/kern/callout.c
++++ b/uros/src/mach_kernel/kern/callout.c
+@@ -636,10 +636,7 @@ callout_when(uint64_t when, uint64_t precision, int flags,
+ 		return;
+ 	}
+ 	to = machine_callout_now() + machine_callout_resolution();
+-	if (UINT64_MAX - to < when)
+-		to = UINT64_MAX;
+-	else
+-		to += when;
++	to += when;	/* 722-deadline-from-now-wraps */
+ 	*res = to;
+ 	to_pr = ((C_PRELGET(flags) < 0) ? when >> CALLOUT_PRECEXP :
+ 	    when >> C_PRELGET(flags));
+diff --git a/uros/src/mach_kernel/kern/sched_prim.c b/uros/src/mach_kernel/kern/sched_prim.c
+index 875a4c8e9..cba8d706c 100644
+--- a/uros/src/mach_kernel/kern/sched_prim.c
++++ b/uros/src/mach_kernel/kern/sched_prim.c
+@@ -669,8 +669,7 @@ urmach_wait_until(
+ 		if (when == 0)
+ 			return (KERN_SUCCESS);
+ 		deadline = now + machine_callout_resolution();
+-		deadline = UINT64_MAX - deadline < when ? UINT64_MAX
+-							: deadline + when;
++		deadline += when;	/* 722-deadline-from-now-wraps */
+ 	} else {
+ 		if (when <= now)
+ 			return (KERN_SUCCESS);

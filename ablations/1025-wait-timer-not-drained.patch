@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #1025
+Over: 1025-widen-timeout-held-after-its-run.patch
+Takes out: thread_deallocate()'s drain of the wait timer -- a thread whose thread_timeout() is still running on another processor is freed under it, and the run goes on against freed memory, which the zone may already have handed to the next thread: what #787 closed with a reference the fired timer carried, which the timer has not held since #1025.  In the place of 787-timeout-release-on-pending, whose reference is gone.
+Accel: tcg,kvm
+Run: --entry 59 600 -smp 4
+Expect: timer_ref_test: WRONG .* freed with their wait timer's callout
+
+diff --git a/uros/src/mach_kernel/kern/thread.c b/uros/src/mach_kernel/kern/thread.c
+index a44e8bc13..ca88b97e6 100644
+--- a/uros/src/mach_kernel/kern/thread.c
++++ b/uros/src/mach_kernel/kern/thread.c
+@@ -1770,7 +1770,6 @@ thread_deallocate(
+ 	 * thread.  Here and not under the lock below, which that run takes, and
+ 	 * where a wait may block, as pset_lock() just after does.
+ 	 */
+-	(void) callout_drain(&thread->timer);
+ 	(void) callout_drain(&thread->depress_timer);
+ 
+ 	/*

@@ -5,7 +5,7 @@ Run: --entry 0 600 -smp 4
 Expect: WRONG, a raised level does not hold the AST message
 
 diff --git a/uros/src/mach_kernel/x86_64/cpu/ipi.h b/uros/src/mach_kernel/x86_64/cpu/ipi.h
-index 5ba26227..68d4c902 100644
+index 9721574c8..6b5f27ca9 100644
 --- a/uros/src/mach_kernel/x86_64/cpu/ipi.h
 +++ b/uros/src/mach_kernel/x86_64/cpu/ipi.h
 @@ -60,7 +60,7 @@
@@ -16,4 +16,4 @@ index 5ba26227..68d4c902 100644
 +#define IPI_VECTOR_AST		0xF2
  
  /*
-  * "Stop" (#461).
+  * "Your callout queue wants its interrupt sooner" (#1025).

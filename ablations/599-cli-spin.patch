@@ -1,24 +1,23 @@
 Kind: ablation
 Issue: #599
-Takes out: nothing -- a probe: at its tick 3000 processor 0 takes the timeout list's lock and spins with interrupts off, never sending its EOI, and the clock watch must say the tick stopped
+Takes out: nothing -- a probe: at its tick 3000 processor 0 takes every running processor's callout queue lock and spins with interrupts off, never sending its EOI, and the clock watch must say the tick stopped
 Run: i386, UROS_NCPUS > 1 -- scripts/run-qemu.sh --fresh-disk --smp 4 -display none -serial mon:stdio
 Expect: clock: processor 0's tick has not run for
 
 diff --git a/uros/src/mach_kernel/i386/clock_watch.c b/uros/src/mach_kernel/i386/clock_watch.c
-index c4f1e049..e49f9bc6 100644
+index 0bf190191..7b299ef21 100644
 --- a/uros/src/mach_kernel/i386/clock_watch.c
 +++ b/uros/src/mach_kernel/i386/clock_watch.c
-@@ -71,6 +71,9 @@
+@@ -71,6 +71,8 @@
  #include <i386/clock_watch.h>
  #include <i386/cn_nolock.h>		/* the stopped processor may hold the console lock */
  
-+#include <kern/lock.h>
-+decl_simple_lock_data(extern, timer_lock)	/* kern/mach_clock.c */
++extern void	callout_cpu_locks_kept(void);	/* kern/callout.c, this probe's */
 +
  extern int			db_active;		/* a processor is in DDB */
  extern volatile unsigned int	nmi_cpu_tick[];		/* nmi_watchdog.c */
  extern unsigned int		mp_tsc_per_us;		/* rtclock.c */
-@@ -83,6 +86,7 @@ extern volatile unsigned int	ioapic_overlaps;	/* ioapic.c */
+@@ -83,6 +85,7 @@ extern volatile unsigned int	ioapic_overlaps;	/* ioapic.c */
  #define	CW_STOP_TICKS	200	/* ... and for this many of the watcher's own */
  #define	CW_REPEAT_MS	10000	/* the line again, while the stop lasts */
  #define	CW_CONFIRM_MS	100	/* a spin's second look, see clock_watch_spin */
@@ -26,12 +25,13 @@ index c4f1e049..e49f9bc6 100644
  
  /*
   * One per watcher.  Each is written only by its own processor, from its own
-@@ -168,6 +172,38 @@ clock_watch_init(void)
+@@ -168,6 +171,46 @@ clock_watch_init(void)
  {
  	printf("clock: the other processors watch processor 0's tick, and say "
  	       "so when it has not run for %u ms (#599)\n", CW_STOP_MS);
-+	printf("clock: #599 ablation -- at tick %u processor 0 takes the timeout "
-+	       "list's lock and spins with interrupts off\n", CW_ABLATE_AT);
++	printf("clock: #599 ablation -- at tick %u processor 0 takes every "
++	       "processor's callout queue lock and spins with interrupts off\n",
++	       CW_ABLATE_AT);
 +}
 +
 +/*
@@ -50,15 +50,22 @@ index c4f1e049..e49f9bc6 100644
 +	done = 1;
 +	/*
 +	 * Processor 0 spinning with interrupts off, never sending its EOI.  It
-+	 * takes the timeout list's lock first and keeps it, so that any other
-+	 * processor arming a timeout ends up spinning on it within a tick --
-+	 * which, with the watch kept off the tick, makes "only a spin can say
-+	 * so" a certain answer rather than a matter of what the others were
-+	 * doing.
++	 * takes every running processor's callout queue lock first and keeps
++	 * them: one lock, timer_lock, until #1025 made a queue for each
++	 * processor, and since then the one each processor's own tick takes,
++	 * callout_process() running its queue from every tick.  Each of the
++	 * others then spins on its own queue's lock from its next tick, within
++	 * 10 ms, whatever it was doing -- an idle one is woken by that tick.
++	 * Holding processor 0's queue alone, the others took it only to wake
++	 * or arm a timer on it: a boot stopped there under TCG at four
++	 * processors had them halted in machine_idle 20 and 35 s later, their
++	 * queues' locks free, and nothing spinning to say so.  That, with the
++	 * watch kept off the tick, makes "only a spin can say so" a certain
++	 * answer rather than a matter of what the others were doing.
 +	 */
-+	cn_puts("\nclock: #599 ablation -- processor 0 takes the timeout list's "
-+		"lock and spins with interrupts off now\n");
-+	simple_lock(&timer_lock);
++	cn_puts("\nclock: #599 ablation -- processor 0 takes every processor's "
++		"callout queue lock and spins with interrupts off now\n");
++	callout_cpu_locks_kept();
 +	__asm__ volatile("cli");
 +	for (;;)
 +		__asm__ volatile("pause");
@@ -66,7 +73,7 @@ index c4f1e049..e49f9bc6 100644
  
  /*
 diff --git a/uros/src/mach_kernel/i386/clock_watch.h b/uros/src/mach_kernel/i386/clock_watch.h
-index 8d2b05e2..411336d4 100644
+index 8d2b05e2e..411336d4f 100644
 --- a/uros/src/mach_kernel/i386/clock_watch.h
 +++ b/uros/src/mach_kernel/i386/clock_watch.h
 @@ -41,4 +41,6 @@ extern void	clock_watch_tick(int cpu);
@@ -77,10 +84,10 @@ index 8d2b05e2..411336d4 100644
 +
  #endif	/* _I386_CLOCK_WATCH_H_ */
 diff --git a/uros/src/mach_kernel/i386/hardclock.c b/uros/src/mach_kernel/i386/hardclock.c
-index ac53dcc8..5258e0a7 100644
+index 41b143d28..838fbfc9b 100644
 --- a/uros/src/mach_kernel/i386/hardclock.c
 +++ b/uros/src/mach_kernel/i386/hardclock.c
-@@ -145,6 +145,10 @@
+@@ -136,6 +136,10 @@
  #include <i386/mach_param.h>	/* for HZ */
  #endif	/* MACH_MP_DEBUG */
  
@@ -91,7 +98,7 @@ index ac53dcc8..5258e0a7 100644
  extern	char	return_to_iret[];
  
  #if	TIME_STAMP && AT386 && NCPUS > 1
-@@ -225,6 +229,9 @@ hardclock(
+@@ -216,6 +220,9 @@ hardclock(
  	nmi_heartbeat++;
  	/* #355: per-cpu tick so the NMI can pinpoint a single wedged core. */
  	nmi_cpu_tick[mycpu]++;
@@ -101,3 +108,29 @@ index ac53dcc8..5258e0a7 100644
  
  #ifdef	PARANOID_KDB
  	if (paranoid_cpu == mycpu &&
+diff --git a/uros/src/mach_kernel/kern/callout.c b/uros/src/mach_kernel/kern/callout.c
+index af5ba3976..35a040f04 100644
+--- a/uros/src/mach_kernel/kern/callout.c
++++ b/uros/src/mach_kernel/kern/callout.c
+@@ -946,3 +946,21 @@ callout_init(struct callout *c)
+ 	bzero((char *) c, sizeof *c);
+ 	c->c_cpu = cc_default_cpu;
+ }
++
++/*
++ * 599-cli-spin: every running processor's callout queue lock, taken and never
++ * given back -- the probe's processor 0 stops holding them.  No path holds two
++ * queues' locks at once, callout_cpu_switch() letting one go before it takes
++ * the other, so each is waited for only while its holder is in that queue.
++ * Running processors only: a development kernel's simple locks are kept on a
++ * stack 20 deep for each processor (USLOCK_STACK_DEPTH), and NCPUS is 64.
++ */
++void
++callout_cpu_locks_kept(void)
++{
++	int cpu;
++
++	for (cpu = 0; cpu < NCPUS; cpu++)
++		if (machine_slot[cpu].is_cpu && machine_slot[cpu].running)
++			CC_LOCK(CC_CPU(cpu));
++}

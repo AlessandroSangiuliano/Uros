@@ -183,6 +183,8 @@
 #include <kern/thread.h>
 #include <kern/thread_swap.h>
 #include <kern/time_out.h>
+#include <kern/callout.h>
+#include <machine_timebase.h>		/* MACHINE_TIMEBASE (#1025) */
 #include <vm/vm_kern.h>
 #include <sys/time.h>
 #include <machine/mach_param.h>	/* HZ */
@@ -199,8 +201,7 @@
 #endif
 
 /* Forwards */
-void	softclock(void);
-void	timeout_tick(void);
+static void	timeout_callouts_init(void);	/* #1025 */
 
 boolean_t profile_kernel_services = TRUE;	/* Indicates wether or not we
 						 * account kernel services 
@@ -215,6 +216,54 @@ extern unsigned int kern_test_intr_enable;
 extern void kernel_test_intr(void);
 
 #endif	/* KERNEL_TEST */
+
+
+#ifndef	MACHINE_TIMEBASE
+/*
+ * The callout queues' clock where the machine keeps no timebase (#1025,
+ * decided 12/12): the master processor's ticks, in nanoseconds.
+ *
+ * Sixty-four bits, so that it does not wrap, where timeout_ticks wraps after
+ * 497 days at 100 Hz and a timeout across the wrap fires early (#722).  And
+ * read whole: on i386 a 64-bit load is two loads, and one between the master's
+ * two stores could read a count a turn of the low half away -- so read and
+ * advanced with cmpxchg8b (__sync_*), which -march=i686 has.
+ */
+static volatile uint64_t	callout_tick_count;
+
+static void
+callout_tick_advance(void)
+{
+	(void) __sync_add_and_fetch(&callout_tick_count, 1);
+}
+
+uint64_t
+machine_callout_now(void)
+{
+	return __sync_val_compare_and_swap(&callout_tick_count, 0, 0) *
+	       (uint64_t) (1000000000 / hz);
+}
+
+uint64_t
+machine_callout_resolution(void)
+{
+	return (uint64_t) (1000000000 / hz);
+}
+
+/*
+ * Nothing to arm: every processor's tick runs its queue from hertz_tick(), so
+ * a callout runs at its processor's first tick at or past its deadline --
+ * within a tick past it whatever its precision, the clock's resolution, which
+ * callout_when() adds to a wait asked from now so that none ends early.
+ */
+void
+machine_callout_new(int cpu, uint64_t latest, uint64_t earliest)
+{
+	(void) cpu;
+	(void) latest;
+	(void) earliest;
+}
+#endif	/* MACHINE_TIMEBASE */
 
 
 /*
@@ -369,9 +418,20 @@ hertz_tick(
 	 * exclusively.
 	 */
 	if (my_cpu == master_cpu) {
-		timeout_tick();		/* update kernel timeout list   */
+		timeout_ticks++;	/* the ticks since boot (#1025) */
 		utime_tick();		/* update Unix (universal) time */
 	}
+
+#ifndef	MACHINE_TIMEBASE
+	/*
+	 * #1025: where the machine keeps no timebase, every processor's tick
+	 * runs its own callout queue, at the time the master's ticks count.
+	 * A machine that keeps one runs its queues from its own clock.
+	 */
+	if (my_cpu == master_cpu)
+		callout_tick_advance();
+	callout_process(machine_callout_now());
+#endif	/* MACHINE_TIMEBASE */
 
 #if	MACH_PROF
 #if     DCI
@@ -468,263 +528,74 @@ hertz_tick(
  */
 
 natural_t timeout_ticks = 0;	/* ticks elapsed since bootup */
-decl_simple_lock_data(,timer_lock)		/* lock for ... */
-timer_elt_data_t	timer_head;	/* ordered list of timeouts */
-					/* (doubles as end-of-list) */
-
-/*
- *	The two timers whose param is a thread and that take a reference on it
- *	in set_timeout(), so the thread cannot be freed while a timeout is on
- *	its way (#787): the thread's own wait timer (thread_timeout) and its
- *	priority-depression timer (thread_depress_timeout).  Both release that
- *	reference exactly once -- reset_timeout()/untimeout() on a cancel that
- *	finds the timer still set, and the timeout function itself when it has
- *	fired.  Only thread_timeout uses TELT_PENDING, to tell a fire from a
- *	cancel for the wakeup; thread_depress_timeout arbitrates its own action
- *	on depress_priority and releases whatever it finds.
- */
-extern void	thread_depress_timeout(thread_t);
-
-static boolean_t
-timer_holds_thread_ref(timeout_fcn_t fcn)
-{
-	return fcn == (timeout_fcn_t) thread_timeout ||
-	       fcn == (timeout_fcn_t) thread_depress_timeout;
-}
-/*
- *	There is a nasty race between softclock and reset_timeout.
- *	For example, scheduling code looks at timer_set and calls
- *	reset_timeout, thinking the timer is set.  However, softclock
- *	has already removed the timer but hasn't called thread_timeout
- *	yet.
- *
- *	Interim solution:  We initialize timers after pulling
- *	them out of the queue, so a race with reset_timeout won't
- *	hurt.  The timeout functions (eg, thread_timeout,
- *	thread_depress_timeout) check timer_set/depress_priority
- *	to see if the timer has been cancelled and if so do nothing --
- *	except that thread_timeout() releases the reference the fired
- *	timer held either way, which a reset_timeout() of a PENDING timer
- *	leaves to it (#787).
- */
-
-void
-softclock(void)
-{
-	/*
-	 *	Handle timeouts.
-	 */
-	spl_t	s;
-	register timer_elt_t	telt;
-	register void	(*fcn)(void *param);
-	register void	*param;
-#if	NCPUS > 1
-	processor_t	processor;
-	thread_t	cur_thread = current_thread();
-#endif	/* NCPUS > 1 */
-
-	for (;;) {
-	    while (TRUE) {
-		s = splsched();
-		simple_lock(&timer_lock);
-
-		telt = (timer_elt_t) queue_first(&timer_head.chain);
-		if (telt->ticks > timeout_ticks) {
-		    assert_wait((event_t)&timer_head, FALSE);
-		    simple_unlock(&timer_lock);
-		    splx(s);
-		    break;
-		}
-		fcn = telt->fcn;
-		param = telt->param;
-#if	NCPUS > 1
-		processor = telt->bound_processor;
-#endif	/* NCPUS > 1 */
-		assert(telt->set == TELT_SET);
-		remqueue(&timer_head.chain, (queue_entry_t)telt);
-		if (fcn == (timeout_fcn_t) thread_timeout) {
-			telt->set = TELT_PENDING;
-		} else {
-			telt->set = TELT_UNSET;
-		}
-		simple_unlock(&timer_lock);
-		splx(s);
-
-		assert(fcn != 0);
-#if	NCPUS > 1
-		if (processor != PROCESSOR_NULL) {
-		    thread_bind(cur_thread, processor);
-		    mp_disable_preemption();
-		    if (current_processor() != processor) {
-			mp_enable_preemption();
-			thread_block((void (*)(void)) 0);
-		    } else {
-			mp_enable_preemption();
-		    }
-		}
-#endif	/* NCPUS > 1 */
-		(*fcn)(param);
-#if	NCPUS > 1
-		if (processor != PROCESSOR_NULL) {
-		    thread_bind(cur_thread, PROCESSOR_NULL);
-		    mp_disable_preemption();
-		    if (csw_needed(cur_thread, current_processor())) {
-			/*
-			 * Switch to another processor if some threads
-			 * are waiting for this one.
-			 */
-			mp_enable_preemption();
-			thread_block((void (*)(void)) 0);
-		    } else {
-			mp_enable_preemption();
-		    }
-		}
-#endif	/* NCPUS > 1 */
-	    }
-	    thread_block((void (*)(void)) 0);
-	}
-}
-
-/*
- *	Set timeout.
- *
- *	Parameters:
- *		telt	 timer element.  Function and param are already set.
- *		interval time-out interval, in hz.
- */
-void
-set_timeout(
-	register timer_elt_t	telt,	/* already loaded */
-	register natural_t interval)
-{
-	spl_t	s;
-	register timer_elt_t	next;
-
-	s = splsched();
-	simple_lock(&timer_lock);
-
-	interval += timeout_ticks;
-	assert(interval != ~0);
-	assert(telt->set != TELT_SET);
-
-	for (next = (timer_elt_t)queue_first(&timer_head.chain);
-	     ;
-	     next = (timer_elt_t)queue_next((queue_entry_t)next)) {
-
-	    if (next->ticks >= interval)
-		break;
-	}
-	telt->ticks = interval;
-
-	/*
-	 * Insert new timer element before 'next'
-	 * (after 'next'->prev)
-	 */
-	insque((queue_entry_t) telt, ((queue_entry_t)next)->prev);
-	telt->set = TELT_SET;
-	simple_unlock(&timer_lock);
-
-	if (timer_holds_thread_ref(telt->fcn)) {
-		thread_t	thread;
-
-		/*
-		 * Take an extra reference to make sure that the thread
-		 * doesn't disappear while a timeout is on its way.
-		 * Atomically, as every change of the count is (#787).
-		 * The depression timer takes one too now, where it took
-		 * none and a thread freed as its depression ran out was
-		 * written into by thread_depress_timeout (#787 section 11).
-		 */
-		thread = (thread_t) (telt->param);
-		assert(thread->ref_count > 0);
-		thread_ref_take(thread);
-	}
-
-	splx(s);
-}
-
-boolean_t
-reset_timeout(
-	register timer_elt_t	telt)
-{
-	spl_t	s;
-	boolean_t	retval = FALSE;
-
-	s = splsched();
-	simple_lock(&timer_lock);
-
-	if (telt->set == TELT_SET) {
-		remqueue(&timer_head.chain, (queue_entry_t)telt);
-		telt->set = TELT_UNSET;
-		retval = TRUE;
-	} else if (telt->set == TELT_PENDING) {
-		telt->set = TELT_UNSET;
-	}
-
-	assert(telt->set == TELT_UNSET);
-	simple_unlock(&timer_lock);
-
-	if (retval == TRUE &&
-	    timer_holds_thread_ref(telt->fcn)) {
-		thread_t	thread;
-
-		/*
-		 * Release the extra reference on the thread, taken
-		 * in set_timeout().  Atomically (#787): most callers hold
-		 * no lock of the thread's -- a thread just woken cancels
-		 * its own timer -- and a decrement beside an increment
-		 * under the lock lost one of the two.  Never the last
-		 * reference: the caller holds one.  Only on TELT_SET, a
-		 * cancel before the timer fired; a timer that fired is
-		 * TELT_UNSET here (softclock cleared it) and its reference
-		 * is the timeout function's to release.
-		 */
-		thread = (thread_t) (telt->param);
-		assert(thread->ref_count > 1);
-		(void) thread_ref_drop(thread);
-	}
-	splx(s);
-	return retval;
-}
-
 void
 timeout_init(void)
 {
-	simple_lock_init(&timer_lock, ETAP_MISC_TIMER);
-	queue_init(&timer_head.chain);
-	timer_head.ticks = ~0;	/* MAXUINT - sentinel */
 	timeout_ticks = 0;
-}
-
-void
-timeout_tick(void)
-{
-	register timer_elt_t	telt;
-	boolean_t		do_wakeup = FALSE;
-	spl_t			s;
-
-	s = splsched();
-	simple_lock(&timer_lock);
-	timeout_ticks++;
-	telt = (timer_elt_t)queue_first(&timer_head.chain);
-	if (telt->ticks <= timeout_ticks)
-		do_wakeup = TRUE;
-	simple_unlock(&timer_lock);
-	splx(s);
-
-	if (do_wakeup)
-		thread_wakeup((event_t)&timer_head);
+	timeout_callouts_init();		/* #1025 */
 }
 
 /*
- *	Compatibility for device drivers.
- *	New code should use set_timeout/reset_timeout and private timers.
- *	These code can't use a zone to allocate timers, because
- *	it can be called from interrupt handlers.
+ *	Compatibility for device drivers: timeout() and untimeout() (#1025).
+ *
+ *	A pool of callouts on the master processor's queue, run by its softclock
+ *	thread, where the old list ran every one of these bound to the master
+ *	("mandatory for drivers on platforms with asymmetric i/o").  The
+ *	interval in ticks, a tick's nanoseconds each, and the precision a wait
+ *	that says none gets.  Not allocated from a zone, because these can be
+ *	called from interrupt handlers, as the old pool was not.
+ *
+ *	`set' is the pool's, under its lock: armed and not yet run nor taken
+ *	back.  The function checks it there before it calls, so an untimeout()
+ *	that comes first wins and one that comes after answers FALSE, as the old
+ *	one did for an element already off the list.
  */
 
 #define NTIMERS		20
-timer_elt_data_t timeout_timers[NTIMERS];
+
+static struct timeout_callout {
+	struct callout	co;
+	timeout_fcn_t	fcn;
+	void		*param;
+	boolean_t	set;
+} timeout_callouts[NTIMERS];
+decl_simple_lock_data(static, timeout_callouts_lock)
+
+static void
+timeout_callouts_init(void)
+{
+	int	i;
+
+	simple_lock_init(&timeout_callouts_lock, ETAP_MISC_TIMER);
+	for (i = 0; i < NTIMERS; i++) {
+		callout_init(&timeout_callouts[i].co);
+		timeout_callouts[i].set = FALSE;
+	}
+}
+
+static void
+timeout_callout_run(void *arg)
+{
+	struct timeout_callout	*t = (struct timeout_callout *) arg;
+	timeout_fcn_t		fcn;
+	void			*param;
+	spl_t			s;
+
+	s = splsched();
+	simple_lock(&timeout_callouts_lock);
+	if (!t->set || callout_pending(&t->co)) {
+		/* taken back, or set again for later */
+		simple_unlock(&timeout_callouts_lock);
+		splx(s);
+		return;
+	}
+	fcn = t->fcn;
+	param = t->param;
+	t->set = FALSE;
+	simple_unlock(&timeout_callouts_lock);
+	splx(s);
+	(*fcn)(param);
+}
 
 /*
  *	Set timeout.
@@ -739,43 +610,24 @@ timeout(
 	void		*param,
 	int		interval)
 {
-	spl_t	s;
-	register timer_elt_t elt;
+	struct timeout_callout	*t;
+	spl_t			s;
 
 	s = splsched();
-	simple_lock(&timer_lock);
-	for (elt = &timeout_timers[0]; elt < &timeout_timers[NTIMERS]; elt++)
-	    if (elt->set == TELT_UNSET)
-		break;
-	if (elt == &timeout_timers[NTIMERS])
-	    panic("timeout");
-	elt->fcn = fcn;
-	elt->param = param;
-	elt->set = TELT_ALLOC;
-
-	/*	
-	 * When invoking timeout() ask the softclock thread to bind itself on
-	 * the master processor. This is mandatory for drivers on platforms 
-	 * with assymetric i/o.
-	 *
-	 * We could fix all existing drivers and add thread_bind
-	 * calls corresponding functions. This is a lot of work and
-	 * would not solve the problem for contributed drivers.
-	 *
-	 * Instead of systematically binding to the master processor we
-	 * could check if the calling thread is itself wired on a processor.
-	 * Unfortunately, timeout can also be called interrupt time. It would
-	 * be nice to have a generic call (with a machine dependant implementation)
-	 * telling whether or not we are in interrupt mode or not.
-	 */
-
-#if	NCPUS > 1
-	elt->bound_processor = master_processor;
-#endif	/* NCPUS > 1 */
-	simple_unlock(&timer_lock);
+	simple_lock(&timeout_callouts_lock);
+	for (t = &timeout_callouts[0]; t < &timeout_callouts[NTIMERS]; t++)
+		if (!t->set)
+			break;
+	if (t == &timeout_callouts[NTIMERS])
+		panic("timeout");
+	t->fcn = fcn;
+	t->param = param;
+	t->set = TRUE;
+	(void) callout_reset_on(&t->co,
+				(uint64_t) interval * (uint64_t) (1000000000 / hz),
+				0, timeout_callout_run, t, master_cpu, 0);
+	simple_unlock(&timeout_callouts_lock);
 	splx(s);
-
-	set_timeout(elt, (unsigned int)interval);
 }
 
 /*
@@ -787,86 +639,22 @@ untimeout(
 	register timeout_fcn_t	fcn,
 	register void		*param)
 {
-	spl_t	s;
-	register timer_elt_t elt;
+	struct timeout_callout	*t;
+	boolean_t		found = FALSE;
+	spl_t			s;
 
 	s = splsched();
-	simple_lock(&timer_lock);
-	queue_iterate(&timer_head.chain, elt, timer_elt_t, chain) {
-
-	    if ((fcn == elt->fcn) && (param == elt->param)) {
-		/*
-		 *	Found it.
-		 */
-		remqueue(&timer_head.chain, (queue_entry_t)elt);
-		elt->set = TELT_UNSET;
-
-		simple_unlock(&timer_lock);
-
-		if (timer_holds_thread_ref(fcn)) {
-			thread_t	thread;
-
-			/*
-			 * Release the extra reference on the thread, taken
-			 * in set_timeout() -- atomically, as reset_timeout()
-			 * does and for its reason (#787).
-			 */
-			thread = (thread_t) (elt->param);
-			assert(thread->ref_count > 1);
-			(void) thread_ref_drop(thread);
+	simple_lock(&timeout_callouts_lock);
+	for (t = &timeout_callouts[0]; t < &timeout_callouts[NTIMERS]; t++) {
+		if (t->set && t->fcn == fcn && t->param == param) {
+			t->set = FALSE;
+			(void) callout_stop(&t->co);
+			found = TRUE;
+			break;
 		}
-
-		splx(s);
-		return (TRUE);
-	    }
 	}
-	simple_unlock(&timer_lock);
+	simple_unlock(&timeout_callouts_lock);
 	splx(s);
-	return (FALSE);
+	return (found);
 }
 
-/*
- * Setup routine for timeout servicing thread. The timeout thread
- * is used to perform softclock() servicing.
- */
-void
-timeout_thread(void)
-{
-	thread_t			thread;
-	processor_set_t			pset;
-        kern_return_t                   ret;
-        policy_base_t                   base;
-        policy_limit_t                  limit;
-        struct policy_fifo_base         fifo_base;
-        struct policy_fifo_limit        fifo_limit;
-	extern void vm_page_free_reserve(int pages);
-
-        /*
-         * Set thread privileges.
-         */
-	thread = current_thread();
-        thread->vm_privilege = TRUE;
-	vm_page_free_reserve(5);	/* XXX */
-        stack_privilege(thread);
-	thread_swappable(current_act(), FALSE);
-
-	/*
-	 * Set thread priority and scheduling policy.
-	 */
-	pset = thread->processor_set;
-        base = (policy_base_t) &fifo_base;
-        limit = (policy_limit_t) &fifo_limit;
-        fifo_base.base_priority = BASEPRI_KERNEL+1;
-        fifo_limit.max_priority = BASEPRI_KERNEL+1;
-        ret = thread_set_policy(thread->top_act, pset, POLICY_FIFO, 
-				base, POLICY_FIFO_BASE_COUNT,
-				limit, POLICY_FIFO_LIMIT_COUNT);
-        if (ret != KERN_SUCCESS)
-                printf("WARNING: softclock_thread is being TIMESHARED!\n");
-
-	/*
-	 * Run softclock() routine.
-	 */
-	softclock();
-        /*NOTREACHED*/
-}

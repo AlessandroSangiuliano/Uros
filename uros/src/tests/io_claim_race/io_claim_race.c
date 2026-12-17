@@ -129,12 +129,14 @@ extern mach_port_t	bootstrap_port;
  * a few messages -- shorter than a grace period on a busy machine.  Four
  * slots, one of them uart.so's, hammered without a pause would run the
  * table out of reusable slots, and both claimants would be told
- * KERN_RESOURCE_SHORTAGE: not a torn table, a full one.  A millisecond lets
- * every processor report a quiescent state between rounds.  Rounds where
+ * KERN_RESOURCE_SHORTAGE: not a torn table, a full one.  A tick lets every
+ * processor report a quiescent state between rounds, at its own tick: it was
+ * a millisecond, which lasted a tick until #1025 counted timeouts in
+ * nanoseconds, and a millisecond is less than a grace period.  Rounds where
  * it still happens are counted apart, so that a starved table cannot be
  * mistaken for a torn one in either direction.
  */
-#define	BREATH_MS	1
+#define	BREATH_MS	10
 
 /*
  * [3]'s wait for a table full of retiring slots (#602).  A grace period is a

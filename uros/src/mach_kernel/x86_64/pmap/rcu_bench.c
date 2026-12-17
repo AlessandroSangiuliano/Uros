@@ -53,7 +53,7 @@
 #include <kern/task.h>
 #include <kern/thread_swap.h>		/* thread_swappable */
 #include <kern/misc_protos.h>
-#include <kern/lock.h>			/* mutex_pause */
+#include <kern/lock.h>			/* mutex_pause, tick_pause */
 #include <kern/rcu.h>
 #include <sync/atomic.h>		/* atomic_add32 */
 #include <vm/pmap.h>
@@ -221,7 +221,7 @@ rcu_busy_bench(void)
 				break;
 			}
 		}
-		mutex_pause();
+		tick_pause();	/* RCU_BENCH_PER_TICK a tick (#1025) */
 	}
 	ms = (rdtsc() - t0) * 1000 / hz;
 

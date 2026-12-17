@@ -4,19 +4,26 @@ Over: 318-widen-pair-retaken-each-tick.patch
 Takes out: the floor the two clocks are read under -- a reading on a processor whose counter is behind the master's comes out below one already given there, and is given out
 Run: --entry 0 300 -smp 4
 Expect: clock_walk: [A-Z_]+ read [0-9]+ times .* WRONG -- [1-9][0-9]* step\(s\) back
+Note: made again on 13/12 for #1025: the floor is mono_floor()'s, which the callout queues' clock reads as well (urmach_monotonic_ns()); clocks_read() still publishes its reading as the largest and gives out its own reading below it, as this took the clamp out before
 
 diff --git a/uros/src/mach_kernel/x86_64/time/clock_dev.c b/uros/src/mach_kernel/x86_64/time/clock_dev.c
-index 0d7de3dae..099d4baf5 100644
+index 97699e707..02ec096ba 100644
 --- a/uros/src/mach_kernel/x86_64/time/clock_dev.c
 +++ b/uros/src/mach_kernel/x86_64/time/clock_dev.c
-@@ -139,10 +139,6 @@ clocks_read(uint64_t *mono, uint64_t *real)
- 			break;
- 		given = seen;
- 	}
--	if (m < given) {
--		r += given - m;
--		m = given;
--	}
- 	*mono = m;
- 	*real = r;
+@@ -147,12 +147,12 @@ mono_floor(uint64_t m)
+ static void
+ clocks_read(uint64_t *mono, uint64_t *real)
+ {
+-	uint64_t	m, r, f;
++	uint64_t	m, r;
+ 
+ 	timebase_both_ns(&m, &r);
+-	f = mono_floor(m);
+-	*mono = f;
+-	*real = r + (f - m);
++	(void) mono_floor(m);	/* 318-floor-gone: the largest kept, not given */
++	*mono = m;
++	*real = r;
  }
+ 
+ /*

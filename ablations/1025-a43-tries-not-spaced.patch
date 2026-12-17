@@ -1,0 +1,39 @@
+Kind: ablation
+Issue: #1025
+Over: 1025-widen-a43-burst.patch
+Takes out: 8786d91c -- act_test [43]'s tries one after the other again, each a round of about 140 ms, and the three fit inside the widen's burst: each reads the zone grown by the ports the burst took meanwhile, and [43] must say WRONG of a leak there is not
+Run: --entry 14 600 -smp 4
+Tries: 2
+Note: a race with pthread_test's own trap sweep, whose ports come back 1 to 3 s after it: a first try they came back in read the zone fall, -688 in one boot of four under KVM on OMEGA, the widen's burst notwithstanding, and [43] passed on that try
+Expect: act_test: \[43\] [0-9]+ receive\(s\) timed out grew ipc ports by [0-9]+
+
+diff --git a/uros/src/tests/act_test/act_test.c b/uros/src/tests/act_test/act_test.c
+index 75b20a07a..495a05396 100644
+--- a/uros/src/tests/act_test/act_test.c
++++ b/uros/src/tests/act_test/act_test.c
+@@ -9150,16 +9150,6 @@ a43_round(mach_port_t host, const char *zone, int what, int *grew)
+  * began inside such a burst read it fall by 840.  A port this test leaks stays
+  * gone however far apart the tries are.
+  */
+-static void
+-a43_space(void)
+-{
+-	struct act_window	w;
+-
+-	act_window_start(&w, 100);
+-	while (!act_window_over(&w, A43_SPACE_MS))
+-		act_window_wait(&w);
+-}
+-
+ static int
+ a43_asked(mach_port_t host, const char *zone, int what, const char *how)
+ {
+@@ -9167,8 +9157,6 @@ a43_asked(mach_port_t host, const char *zone, int what, const char *how)
+ 	unsigned	try;
+ 
+ 	for (try = 0; try < A43_TRIES; try++) {
+-		if (try > 0)
+-			a43_space();
+ 		if (!a43_round(host, zone, what, &grew)) {
+ 			printf("act_test: [43] %s could not be read — WRONG\n",
+ 			       zone);

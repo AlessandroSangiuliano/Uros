@@ -7,10 +7,10 @@ Expect: clear_wait_test: WRONG
 Expect: assert_wait: already asserted event 0xffffffffffffffff
 
 diff --git a/uros/src/mach_kernel/kern/sched_prim.c b/uros/src/mach_kernel/kern/sched_prim.c
-index 901dca7c..7ed3213c 100644
+index c3d2bd53d..e2add5b4a 100644
 --- a/uros/src/mach_kernel/kern/sched_prim.c
 +++ b/uros/src/mach_kernel/kern/sched_prim.c
-@@ -1213,15 +1213,6 @@ clear_wait_locked(
+@@ -1344,15 +1344,6 @@ clear_wait_locked(
  			event = NO_EVENT;		/* cause to run below */
  		}
  		simple_unlock(lock);
@@ -25,4 +25,4 @@ index 901dca7c..7ed3213c 100644
 -			clear_wait_relock_waits++;
  	}
  	if (event == NO_EVENT) {
- 		reset_timeout_check(&thread->timer);
+ 		thread_timer_cancel(thread);	/* #1025 */

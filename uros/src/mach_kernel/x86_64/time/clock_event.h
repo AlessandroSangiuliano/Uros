@@ -101,6 +101,12 @@ struct clock_event_ops {
 	 * install (#593).  Null for a backend that is all per-processor
 	 * state.  Must be idempotent: a -C boot chooses the clock twice. */
 	void		(*start)(uint8_t vector);
+	/* #1025: fire at the TSC's `tsc', now if it has gone by, and leave
+	 * the tick's own schedule (due_tsc[], #593) as it is: for a callout
+	 * due before the next tick, and for the tick again after it.  Null
+	 * for a backend whose deadline is not this processor's own, the
+	 * HPET's broadcast: there a callout runs at the tick. */
+	int		(*arm_until)(uint64_t tsc);
 };
 
 /*
@@ -168,6 +174,19 @@ unsigned	clock_event_hz(void);
  */
 void	clock_event_drain_reports(void);
 uint64_t	clock_event_tick_ns(void);
+
+/*
+ * #1025: the interrupts `cpu''s timer gave for its callout queue alone, armed
+ * for the queue's next event and not for the tick: what callout_test counts.
+ */
+uint64_t	clock_event_callout_interrupts(unsigned cpu);
+
+/*
+ * #1025: the TSC count `cpu''s timer is armed for, its tick's deadline or its
+ * queue's next event, 0 where it is armed for neither: what callout_test [1]
+ * waits on before it puts a callout on that processor's queue.
+ */
+uint64_t	clock_event_armed_tsc(unsigned cpu);
 
 /*
  * The tick handler itself: hertz_tick(), the EOI, and the re-arm.

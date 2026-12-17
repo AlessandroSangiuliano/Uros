@@ -246,6 +246,9 @@ extern kern_return_t	not_implemented(void);
 extern kern_return_t	urmach_futex(unsigned int *uaddr, int op,
 				     unsigned int val, unsigned int timeout_ms,
 				     unsigned int *wake_uaddr);
+extern kern_return_t	urmach_wait_until(unsigned long long when,
+					  unsigned long long precision,
+					  int flags);
 
 /*
  *	To add a new entry:
@@ -503,6 +506,15 @@ mach_trap_t	mach_trap_table[] = {
 	MACH_TRAP(syscall_memory_object_lock_request, 7),	/* 175 */
 	MACH_TRAP(syscall_memory_object_discard_reply, 7),	/* 176 */
 	MACH_TRAP(syscall_memory_object_data_supply, 8),	/* 177 */
+	/*
+	 * #1025: two 64-bit values and an int -- three registers on x86-64,
+	 * five words of the caller's stack on i386, which copies that many.
+	 */
+#ifdef	__x86_64__
+	MACH_TRAP(urmach_wait_until, 3),			/* 178 */
+#else
+	MACH_TRAP(urmach_wait_until, 5),			/* 178 */
+#endif
 
 };
 

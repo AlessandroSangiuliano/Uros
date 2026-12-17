@@ -9473,11 +9473,12 @@ static void device_master_irq_selftest(void)
  * — the deferral counter is what says it arrived. Lowered, what was deferred
  * must run, and exactly once.
  *
- * ⚠️ The timer is at class fifteen and SPLHI is fourteen, so SPLHI cannot
- * block it — deliberately, because a level that stopped a processor
- * answering cross-calls would be a deadlock wearing a priority's clothes.
- * The test therefore raises above it, which is a thing only a test has any
- * business doing.
+ * ⚠️ The timer was at class fifteen when this was written, and SPLHI is
+ * fourteen, so SPLHI could not block it — deliberately, because a level that
+ * stopped a processor answering cross-calls would be a deadlock wearing a
+ * priority's clothes.  The test therefore raises above it, which is a thing
+ * only a test has any business doing.  Since #522 the timer is class
+ * fourteen and SPLHI defers it too; the raise to fifteen still does (#717).
  */
 #define SPL_ABOVE_TIMER	15u
 

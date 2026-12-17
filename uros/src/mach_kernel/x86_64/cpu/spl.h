@@ -63,7 +63,7 @@ typedef unsigned int spl_t;
 /*
  * Everything through, and nothing maskable through.
  *
- * SPLHI is fifteen and not sixteen on purpose: class fifteen is where the
+ * SPLHI is fourteen and not fifteen on purpose: class fifteen is where the
  * cross-processor calls live, and a level that blocked those would let one
  * processor stop answering the others while it held a lock — which is a
  * deadlock rather than a priority.

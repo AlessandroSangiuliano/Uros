@@ -48,7 +48,6 @@
 #include <kern/sched_prim.h>		/* assert_wait/thread_block/thread_wakeup (#324) */
 #include <kern/thread.h>		/* current_map() (#324) */
 #include <kern/time_out.h>		/* hz (#324) */
-#include <kern/ipc_sched.h>		/* convert_ipc_timeout_to_ticks() (#708) */
 #include <vm/vm_map.h>			/* vm_map_pmap() (#324) */
 #include <vm/pmap.h>			/* pmap_extract() (#324) */
 #include <kern/syscall_profile.h>	/* #554: where the round trip goes */
@@ -364,39 +363,26 @@ semaphore_wait_common (semaphore_t semaphore, tvalspec_t *wait_time)
 {
 	thread_t	thread;
 	spl_t		spl_level;
-	int             res, ticks_to_wait;
+	int             res;
+	uint64_t	ns_to_wait = 0;
 
 	if (semaphore == SEMAPHORE_NULL)
 		return KERN_INVALID_ARGUMENT;
 
 	if (wait_time != 0) {
-		unsigned long long	ticks;
-
 		if (BAD_TVALSPEC(wait_time) || wait_time->tv_sec < 0)
 			return KERN_INVALID_VALUE;
 		/*
-		 * The timeout in ticks, the nanoseconds rounded UP, so that a
-		 * timeout shorter than a tick still waits one (#708).  This was
-		 * tv_nsec / (NSEC_PER_SEC) / hz, integer division from the left
-		 * and so 0 for any timeout under a second; and a timeout with no
-		 * whole second in it then answered KERN_OPERATION_TIMED_OUT here,
-		 * before the count had been looked at.  A zero timeout is a try:
-		 * the decrement below takes a count that is there, and the test
-		 * under the lock answers for one that is not.
-		 *
-		 * The seconds in 64 bits: a wait too long for the int
-		 * thread_set_timeout() takes is made infinite, as it was -- 248
-		 * days at 100 Hz.  The nanoseconds in 32, which hold them, so
-		 * that i386 divides them with an instruction and not a call.
+		 * #1025: the timeout in nanoseconds, as it was asked: the callout
+		 * queue ends the wait there and a sixteenth past at most, where
+		 * it was rounded up to ticks (#708) and counted from the next
+		 * one.  A zero timeout is a try: the decrement below takes a
+		 * count that is there, and the test under the lock answers for
+		 * one that is not.  The seconds in 64 bits, which hold every
+		 * tv_sec there is; no division, so i386 needs no call either.
 		 */
-		ticks = (unsigned long long) wait_time->tv_sec * hz
-			+ ((unsigned int) wait_time->tv_nsec
-			   + NSEC_PER_SEC / hz - 1)
-			  / (NSEC_PER_SEC / hz);
-		if (ticks > 0x7fffffff)
-			wait_time = 0;
-		else
-			ticks_to_wait = (int) ticks;
+		ns_to_wait = (uint64_t) wait_time->tv_sec * NSEC_PER_SEC
+			   + (unsigned int) wait_time->tv_nsec;
 	}
 
 	spl_level = splsched();
@@ -408,7 +394,7 @@ semaphore_wait_common (semaphore_t semaphore, tvalspec_t *wait_time)
 		return KERN_TERMINATED;
 	}
 
-	if (wait_time != 0 && ticks_to_wait == 0 && semaphore->count <= 0) {
+	if (wait_time != 0 && ns_to_wait == 0 && semaphore->count <= 0) {
 		semaphore_unlock(semaphore);
 		splx(spl_level);
 		return KERN_OPERATION_TIMED_OUT;
@@ -428,7 +414,7 @@ semaphore_wait_common (semaphore_t semaphore, tvalspec_t *wait_time)
 
 		ETAP_SET_REASON(thread, BLOCKED_ON_SEMAPHORE);
 		if (wait_time != 0)
-			thread_set_timeout(ticks_to_wait);
+			thread_set_timeout_ns(ns_to_wait);
 		thread_block((void (*)(void)) SAFE_MISCELLANEOUS);
 
 		/*
@@ -797,19 +783,20 @@ futex_wait(unsigned int *uaddr, unsigned int val, unsigned int timeout_ms,
 	event_t		key;
 	unsigned int	cur;
 	spl_t		s;
-	int		ticks = 0;
+	uint64_t	ns = 0;
 
 	key = futex_key(uaddr, is_private);
 	if (key == (event_t) 0)
 		return KERN_INVALID_ADDRESS;
 
 	/*
-	 * Rounded up, by the conversion mach_msg()'s timeouts go through.  It
-	 * was rounded down here, with one tick for anything under one, so a
-	 * 15 ms wait was given one tick, 10 ms at most at 100 Hz (#708).
+	 * #1025: the milliseconds as nanoseconds, a sixteenth past them at
+	 * most, as mach_msg()'s timeouts are now.  It was rounded down to ticks
+	 * here, so a 15 ms wait was given one tick (#708), and then up, with a
+	 * tick added.
 	 */
 	if (timeout_ms != 0)
-		ticks = (int) convert_ipc_timeout_to_ticks(timeout_ms);
+		ns = (uint64_t) timeout_ms * 1000000;
 
 	/*
 	 * #299: touch the futex word now, while we can still fault safely
@@ -855,8 +842,8 @@ futex_wait(unsigned int *uaddr, unsigned int val, unsigned int timeout_ms,
 	}
 	splx(s);
 
-	if (ticks != 0)
-		thread_set_timeout(ticks);
+	if (ns != 0)
+		thread_set_timeout_ns(ns);
 
 	/*
 	 * Say which word, for whoever has to look at this thread later.
@@ -926,7 +913,7 @@ futex_wake_wait(unsigned int *wake_uaddr, unsigned int *wait_uaddr,
 	event_t		wait_key, wake_key;
 	unsigned int	cur;
 	spl_t		s;
-	int		ticks = 0;
+	uint64_t	ns = 0;
 
 	wait_key = futex_key(wait_uaddr, is_private);
 	wake_key = futex_key(wake_uaddr, is_private);
@@ -934,8 +921,8 @@ futex_wake_wait(unsigned int *wake_uaddr, unsigned int *wait_uaddr,
 		return KERN_INVALID_ADDRESS;
 	SP_MARK(SP_FX_KEY);		/* #554: two user addresses -> two keys */
 
-	if (timeout_ms != 0)	/* rounded up, as in futex_wait() (#708) */
-		ticks = (int) convert_ipc_timeout_to_ticks(timeout_ms);
+	if (timeout_ms != 0)	/* as in futex_wait() (#1025) */
+		ns = (uint64_t) timeout_ms * 1000000;
 
 	/* #299: page the wait word in now (see futex_wait), so that the re-read
 	 * under splsched finds it resident unless it was taken away between
@@ -970,8 +957,8 @@ futex_wake_wait(unsigned int *wake_uaddr, unsigned int *wait_uaddr,
 		(void) futex_wake(wake_uaddr, 1, is_private);
 		return KERN_NOT_WAITING;
 	}
-	if (ticks != 0)
-		thread_set_timeout(ticks);
+	if (ns != 0)
+		thread_set_timeout_ns(ns);
 	splx(s);
 	SP_MARK(SP_FX_ASSERT);		/* #554: the scheduler state change */
 
@@ -1040,7 +1027,7 @@ futex_waitv(struct urmach_futexv *uwaiters, unsigned int nr,
 	struct futexv_waiter	*slot = (struct futexv_waiter *) 0;
 	unsigned int		i;
 	unsigned int		cur;
-	int			ticks = 0;
+	uint64_t		ns = 0;
 	int			changed = -1;	/* >=0 the word that moved */
 	int			woken;
 	spl_t			s;
@@ -1071,8 +1058,8 @@ futex_waitv(struct urmach_futexv *uwaiters, unsigned int nr,
 			return KERN_INVALID_ADDRESS;
 	}
 
-	if (timeout_ms != 0)	/* rounded up, as in futex_wait() (#708) */
-		ticks = (int) convert_ipc_timeout_to_ticks(timeout_ms);
+	if (timeout_ms != 0)	/* as in futex_wait() (#1025) */
+		ns = (uint64_t) timeout_ms * 1000000;
 
 	s = splsched();
 	simple_lock(&futexv_lock);
@@ -1138,8 +1125,8 @@ futex_waitv(struct urmach_futexv *uwaiters, unsigned int nr,
 	}
 	splx(s);
 
-	if (ticks != 0)
-		thread_set_timeout(ticks);
+	if (ns != 0)
+		thread_set_timeout_ns(ns);
 	thread_block((void (*)(void)) 0);
 
 	woken = futexv_unregister(slot);
@@ -1158,8 +1145,8 @@ futex_waitv(struct urmach_futexv *uwaiters, unsigned int nr,
  *	Routine:	urmach_futex	(trap)
  *
  *	WAIT(uaddr,val,timeout_ms): if *uaddr == val, block until woken or
- *	    the timeout elapses: milliseconds, rounded up to whole ticks as
- *	    mach_msg()'s are, the first of them partial; 0 = forever (#708).
+ *	    the timeout elapses: milliseconds, and a sixteenth past them at
+ *	    most, as mach_msg()'s are (#1025); 0 = forever (#708).
  *	    Returns KERN_NOT_WAITING if the value already differs (caller
  *	    re-checks and retries).
  *	WAKE(uaddr,n):  wake up to n waiters on uaddr (n==1 -> exactly one).

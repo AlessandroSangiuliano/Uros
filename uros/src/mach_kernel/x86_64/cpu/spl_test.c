@@ -16,9 +16,11 @@
  *
  *   - the processor it LEFT is now at SPLHI, under whatever thread it is
  *     running, and nobody who raised it will ever lower it.  At SPLHI that
- *     processor defers its own tick; when it is the master, timeout_tick()
- *     stops and every timed wait in the machine sleeps for good.  That is
- *     how #526's boots stopped.
+ *     processor defers its own tick, and with it the callout queue the
+ *     tick runs: every timed wait on that processor sleeps for good.  Before
+ *     #1025 the master's timeout_tick() ran every timed wait in the machine,
+ *     and when the processor was the master all of them slept: that is how
+ *     #526's boots stopped.
  *   - the processor it ARRIVED at stays at zero, so the thread runs its
  *     critical section believing it is at SPLHI when it is not.
  *

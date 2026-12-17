@@ -268,6 +268,7 @@
 #include <kern/task.h>
 #include <kern/cpu_data.h>
 #include <kern/time_out.h>
+#include <kern/callout.h>		/* #1025: the wait's timer */
 #include <kern/timer.h>
 #include <kern/lock.h>
 #include <kern/sched.h>
@@ -506,8 +507,8 @@ typedef struct thread_shuttle {
 	unsigned int	sched_delta;	/* weighted cpu usage since update */
 
 	/* Time-outs */
-	timer_elt_data_t timer;		/* timer for thread */
-	timer_elt_data_t depress_timer;	/* timer for priority depression */
+	struct callout	timer;		/* its wait's deadline (#1025) */
+	struct callout	depress_timer;	/* its depression's end (#1025) */
 
 	/* Ast/Halt data structures */
 	boolean_t	active;		/* how alive is the thread */
@@ -707,10 +708,10 @@ extern void		thread_init(void);
 /*
  * The two ways a thread's reference count changes (#787): an atomic
  * increment, and an atomic decrement that answers with the count it leaves.
- * reset_timeout() and untimeout() drop a timer's reference for callers that
- * hold the thread's lock and for callers that do not, so the lock could not
- * make the count whole: their decrement, beside an increment under the lock,
- * lost one of the two.  The lock still orders what the count is read with,
+ * reset_timeout() and untimeout() dropped a timer's reference for callers
+ * that held the thread's lock and for callers that did not, so the lock could
+ * not make the count whole: their decrement, beside an increment under the
+ * lock, lost one of the two.  No timer holds one since #1025.  The lock still orders what the count is read with,
  * thread_deallocate()'s last reference and the processor set's.  The field
  * is a long because that is what atomic_incl() works on, as for ipc_space
  * (#453); on x86-64 it fills the hole before kernel_stack, and on i386 a
@@ -773,6 +774,9 @@ extern thread_t		kernel_thread(
 
 /* Reaps threads waiting to be destroyed */
 extern void		reaper_thread(void);
+
+/* #1025: threads freed with a timer of theirs pending or running, 0 */
+extern unsigned long	threads_freed_with_a_callout;
 
 #if	MACH_HOST
 /* Preclude thread processor set assignement */

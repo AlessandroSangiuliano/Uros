@@ -1,0 +1,23 @@
+Kind: ablation
+Issue: #717
+Takes out: the callout queues' clock read from the timebase -- machine_callout_now() counts the master's ticks, timeout_ticks times a tick, as the timeouts were counted before #1025, so that a tick the master holds back is lost to the timeouts for good: the hold gives back one tick when it ends, and a timeout due inside it fires as many ticks after it as the hold swallowed.  tick_hold's timeout, due 40 ms into a hold of 55, must then fire some 30 ms after the hold where it fires at once
+Accel: tcg,kvm
+Run: --entry 0 300 -smp 4
+Expect: tick_hold: the master held .* a timeout due .* -- WRONG
+Note: made again on 13/12 for 94f46a96, where machine_callout_now() reads the timebase through the floor; what it takes out is the same
+
+diff --git a/uros/src/mach_kernel/x86_64/time/clock_event.c b/uros/src/mach_kernel/x86_64/time/clock_event.c
+index f406d23bc..daf18b1aa 100644
+--- a/uros/src/mach_kernel/x86_64/time/clock_event.c
++++ b/uros/src/mach_kernel/x86_64/time/clock_event.c
+@@ -1643,7 +1643,9 @@ clock_event_callout_message(struct trap_frame *frame)
+ uint64_t
+ machine_callout_now(void)
+ {
+-	return urmach_monotonic_ns();
++	extern natural_t timeout_ticks;	/* 717-queue-clock-counted-in-ticks */
++
++	return (uint64_t) timeout_ticks * tick_ns;	/* 717-queue-clock-counted-in-ticks */
+ }
+ 
+ uint64_t

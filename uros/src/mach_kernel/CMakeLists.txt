@@ -229,6 +229,7 @@ if(UROS_TARGET_ARCH STREQUAL "x86_64")
     ${CMAKE_CURRENT_SOURCE_DIR}/x86_64/time/timer_ref_test.c
     ${CMAKE_CURRENT_SOURCE_DIR}/x86_64/time/clock_walk_test.c
     ${CMAKE_CURRENT_SOURCE_DIR}/x86_64/time/tick_hold_test.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/x86_64/time/callout_test.c
     ${CMAKE_CURRENT_SOURCE_DIR}/x86_64/time/time_baseline.c
     ${CMAKE_CURRENT_SOURCE_DIR}/x86_64/cpu/pset_test.c
     ${CMAKE_CURRENT_SOURCE_DIR}/x86_64/cpu/doassign_test.c
@@ -862,6 +863,7 @@ if(UROS_TARGET_ARCH STREQUAL "x86_64")
     ${CMAKE_CURRENT_SOURCE_DIR}/kern/ast.c
     ${CMAKE_CURRENT_SOURCE_DIR}/kern/boot_script.c
     ${CMAKE_CURRENT_SOURCE_DIR}/kern/bootstrap.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/kern/callout.c
     ${CMAKE_CURRENT_SOURCE_DIR}/kern/cap.c
     ${CMAKE_CURRENT_SOURCE_DIR}/kern/clock.c
     ${CMAKE_CURRENT_SOURCE_DIR}/kern/counters.c
@@ -1391,6 +1393,7 @@ set(KERN_SOURCES
     kern/ast.c
     kern/bootstrap.c
     kern/boot_script.c
+    kern/callout.c
     kern/lock_smoke.c
     kern/clock.c
     kern/counters.c

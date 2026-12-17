@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #1025
+Takes out: a callout's never running before its deadline -- callout_process() runs every callout due within 2 ms of now, so that a wait ends up to 2 ms before the time it asked; time_test's waits of 1 ms then end at once and its 10 and 15 ms ones a little early, and their arms must say WRONG.  In the place of 1024-wait-ends-a-tick-early, which took out the tick convert_ipc_timeout_to_ticks() added, gone with the ticks since #1025: the failing side of #1024's second box, asked of the queue that ends the waits now.
+Accel: tcg,kvm
+Run: --entry 78 600 -smp 4
+Expect: time_test: \[[0-9]\] WRONG -- [1-9][0-9]* of 100 ended early
+
+diff --git a/uros/src/mach_kernel/kern/callout.c b/uros/src/mach_kernel/kern/callout.c
+index 7aba9519b..de2401fb2 100644
+--- a/uros/src/mach_kernel/kern/callout.c
++++ b/uros/src/mach_kernel/kern/callout.c
+@@ -345,7 +345,7 @@ callout_process(uint64_t now)
+ 		     !queue_end(sc, (queue_entry_t) c); c = next) {
+ 			next = callout_of(queue_next(&c->c_links));
+ 			/* Run the callout if present time within allowed. */
+-			if (c->c_time <= now) {
++			if (c->c_time <= now + 2000000) {
+ 				/*
+ 				 * Consumer told us the callout may be run
+ 				 * directly from hardware interrupt context.

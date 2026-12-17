@@ -6,18 +6,18 @@ Expect: <vm_pageout\+0x
 Note: -m 112M, measured on 10/12/2026 on OMEGA at the epic's tree 5a094900, two boots an arm under TCG and KVM: at 96M the fixed tree passed 0 of 4 -- musl_test, xfile and mount_test never finished -- with the ablated caught 4 of 4; at 112M passed 4 of 4 and caught 4 of 4; at 128M, 160M and 192M passed 4 of 4 and caught 0 of 4, no thread waiting for a free page when a scan ends.  The window is narrow, above 96M and under 128M, and it moves with what entry 14's tests ask of memory: on 26/11 the fixed tree passed 1 of 4 at 96M (#986)
 
 diff --git a/uros/src/mach_kernel/vm/vm_pageout.c b/uros/src/mach_kernel/vm/vm_pageout.c
-index 3dc72753..d8f8a3e3 100644
+index 86b669b07..498359f57 100644
 --- a/uros/src/mach_kernel/vm/vm_pageout.c
 +++ b/uros/src/mach_kernel/vm/vm_pageout.c
-@@ -2217,10 +2217,8 @@ vm_pageout(void)
+@@ -2142,10 +2142,8 @@ vm_pageout(void)
  		 * waiting the sleep has an end: vm_pageout_empty_wait, the
  		 * pause the scan takes itself when it has nothing to do.
  		 */
 +		assert(vm_page_free_wanted == 0);
  		assert_wait((event_t) &vm_page_free_wanted, FALSE);
 -		if (vm_page_free_wanted != 0)
--			thread_set_timeout(convert_ipc_timeout_to_ticks(
--						vm_pageout_empty_wait));
+-			thread_set_timeout_ns((uint64_t)
+-					      vm_pageout_empty_wait * 1000000);
  		mutex_unlock(&vm_page_queue_free_lock);
  		counter(c_vm_pageout_block++);
  		thread_block((void (*)(void)) 0);

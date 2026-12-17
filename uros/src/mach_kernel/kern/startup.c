@@ -214,6 +214,7 @@
 #include <kern/rcu.h>
 #include <kern/sched_prim.h>
 #include <kern/startup.h>
+#include <kern/callout.h>		/* #1025 */
 #include <kern/task.h>
 #include <kern/thread.h>
 #ifdef	__x86_64__
@@ -299,6 +300,7 @@ setup_main(void)
 
 	init_timers();
 	timeout_init();
+	callout_cpu_init_all();		/* #1025: a callout queue a processor */
 
 
 	dev_lookup_init();
@@ -448,7 +450,7 @@ start_kernel_threads(void)
 	}
 #endif	/* TASK_SWAPPER */
 	(void) kernel_thread(kernel_task, sched_thread, (char *) 0);
-	(void) kernel_thread(kernel_task, timeout_thread, (char *) 0);
+	callout_start_softclocks();	/* #1025: one a processor, bound */
 
 	/*
 	 * #608: the thread that runs RCU callbacks on a machine that never

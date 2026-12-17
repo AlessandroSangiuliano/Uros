@@ -1228,7 +1228,7 @@ task_swapper(void)
 			printf("task_swapper: blocking\n");
 		thread_block((void (*)(void)) 0);
 		if (timeout) {
-			reset_timeout_check(&current_thread()->timer);
+			thread_timer_cancel(current_thread());
 		}
 		/* reset locals */
 		loopcnt = 0;

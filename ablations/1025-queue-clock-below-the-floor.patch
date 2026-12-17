@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #1025
+Over: 923-widen-tsc-skew.patch
+Takes out: the floor in the callout queues' clock -- machine_callout_now() reads the timebase as it is, and not through the floor URMACH_MONOTONIC_CLOCK and REALTIME_CLOCK are read through, so that over the widen's skew a deadline from now is taken a little early on a processor whose counter is behind, and a callout runs on one whose counter is ahead while the clocks still read before its deadline: musl_test [25]'s sleeps of 10 ms must then end short by both clocks, as they did at 2fcfa315 in the four fixed boots of 923-no-monotonic-floor in the union's giro on OMEGA (3 and 4 of 50 under KVM, 11 and 8 under TCG, the shortest 9.51 ms)
+Run: --entry 14 600 -smp 4
+Expect: musl_test: \[25\] WRONG -- and [1-9][0-9]* of [0-9]+ 10 ms sleeps short
+
+diff --git a/uros/src/mach_kernel/x86_64/time/clock_event.c b/uros/src/mach_kernel/x86_64/time/clock_event.c
+index f406d23bc..a02909aa9 100644
+--- a/uros/src/mach_kernel/x86_64/time/clock_event.c
++++ b/uros/src/mach_kernel/x86_64/time/clock_event.c
+@@ -1643,7 +1643,7 @@ clock_event_callout_message(struct trap_frame *frame)
+ uint64_t
+ machine_callout_now(void)
+ {
+-	return urmach_monotonic_ns();
++	return timebase_mono_ns();	/* 1025-queue-clock-below-the-floor */
+ }
+ 
+ uint64_t

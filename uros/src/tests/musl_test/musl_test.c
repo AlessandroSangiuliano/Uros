@@ -3004,10 +3004,35 @@ arm_wait_stops(void)
  * ── [38] wait4()'s rusage (#934) ──────────────────────────────────────────
  *
  * It was left as the caller had it, and what proc_server read of a task's
- * time counted only its threads that had ended.  A child spins for 500 ms
- * and exits; wait4() must give it some of that time, at least 50 ms of the
- * 500 on a busy boot.
+ * time counted only its threads that had ended.  A child spins and exits, and
+ * wait4() must give it some of that time.
+ *
+ * #1025: spun until it has been ON THE PROCESSOR 500 ms, by its own reading of
+ * the clock, and asked for half of that.  It spun 500 ms of the wall, and the
+ * test asked for 50 ms "on a busy boot": at one processor under TCG, in entry
+ * 55, the child stood still up to 2.8 s of its 500 on #1025's union -- each
+ * time beside act_test's [48], threads that hand the processor to one another
+ * with thread_switch() and a hint, or near [25]'s spinner, where on the epic
+ * it always fell inside act_test's sleepy [43] -- and wait4() gave it 40 ms
+ * once.  The test asked how much of the wall the child had, which is not what
+ * wait4() answers.  A gap of more than RU_GAP_US between two readings of the
+ * clock was time off the processor: a reading comes every 20 us under KVM and
+ * every 0.3 ms under TCG.  There is no clock of a process's CPU time to ask
+ * instead -- clock_gettime() reads the realtime and the monotonic clocks
+ * alone, and CPU time is sampled at the tick (#788).
  */
+#define RU_RUN_US	500000LL	/* on the processor, by its own clock */
+#define RU_GAP_US	2000LL		/* a longer gap was time off it */
+#define RU_WALL_US	20000000LL	/* within this much of the wall */
+#define RU_NOT_ON	2		/* the child's answer: not on it so long */
+
+static long long
+ru_us(const struct timespec *a, const struct timespec *b)
+{
+	return (long long)(b->tv_sec - a->tv_sec) * 1000000LL +
+	       (long long)(b->tv_nsec - a->tv_nsec) / 1000LL;
+}
+
 static int
 wait_rusage_run(void)
 {
@@ -3021,27 +3046,40 @@ wait_rusage_run(void)
 	if (c < 0)
 		return fork_refused_status();
 	if (c == 0) {
-		struct timespec		t0, t;
+		struct timespec		t0, pv, t;
 		volatile unsigned long	n = 0;
+		long long		on = 0, gap;
 		int			i;
 
 		(void)clock_gettime(CLOCK_MONOTONIC, &t0);
+		pv = t0;
 		do {
 			for (i = 0; i < 100000; i++)
 				n++;
 			(void)clock_gettime(CLOCK_MONOTONIC, &t);
-		} while ((t.tv_sec - t0.tv_sec) * 1000 +
-			 (t.tv_nsec - t0.tv_nsec) / 1000000 < 500);
-		_exit(n == 0);		/* 0: it counted, as it must have */
+			gap = ru_us(&pv, &t);
+			if (gap <= RU_GAP_US)
+				on += gap;
+			pv = t;
+		} while (on < RU_RUN_US && ru_us(&t0, &t) < RU_WALL_US);
+		printf("musl_test (rusage): the child was on the processor %lld "
+		       "ms by its own clock, in %lld ms of the wall\n",
+		       on / 1000, ru_us(&t0, &t) / 1000);
+		(void)fflush(stdout);	/* _exit() flushes nothing */
+		/* 0: it counted, as it must have, and long enough */
+		_exit(n == 0 ? 1 : on < RU_RUN_US ? RU_NOT_ON : 0);
 	}
 	r = wait4(c, &st, 0, &ru);
 	user_ms = ru.ru_utime.tv_sec * 1000 + ru.ru_utime.tv_usec / 1000;
 	sys_ms = ru.ru_stime.tv_sec * 1000 + ru.ru_stime.tv_usec / 1000;
-	printf("musl_test (rusage): a child that spun for 500 ms ended %d "
-	       "status %#x, and wait4() gave %ld ms of user time and %ld ms of "
-	       "system time\n", (int)r, (unsigned)st, user_ms, sys_ms);
+	printf("musl_test (rusage): a child that spun on the processor for 500 "
+	       "ms ended %d status %#x, and wait4() gave %ld ms of user time and "
+	       "%ld ms of system time\n", (int)r, (unsigned)st, user_ms, sys_ms);
+	if (r == c && WIFEXITED(st) && WEXITSTATUS(st) == RU_NOT_ON)
+		return RU_NOT_ON;
 	return r == c && WIFEXITED(st) && WEXITSTATUS(st) == 0 &&
-	       user_ms + sys_ms >= 50 && user_ms + sys_ms < 60000 ? 0 : 1;
+	       user_ms + sys_ms >= RU_RUN_US / 2000 &&
+	       user_ms + sys_ms < 60000 ? 0 : 1;
 }
 
 static void
@@ -3051,11 +3089,17 @@ arm_wait_rusage(void)
 
 	if (bounded_fork_refused(38, r))
 		return;
-	verdict(38, r == 0, "wait4() of a child that spun for 500 ms answered "
-		"%d: %s", r,
+	if (r == RU_NOT_ON) {
+		not_asked(38, "the child was not on the processor 500 ms in 20 s "
+			  "of the wall");
+		return;
+	}
+	verdict(38, r == 0, "wait4() of a child that spun on the processor for "
+		"500 ms answered %d: %s", r,
 		/* not judged here (#839) */
 		r < 0 ? "it did not end in 30 s" : r == 0
-		? "its time was there" : "its time was NOT there");
+		? "its time was there, half of it at least"
+		: "its time was NOT there");
 }
 
 /*

@@ -46,6 +46,14 @@ int spl_defer(unsigned vector)
 	 * time that never happened, and the boot's own check saw it as 82 ticks
 	 * where it had asked for 100.
 	 *
+	 * ⚠️ What it can give back (#717).  Every clock-event backend is one-shot:
+	 * armed for one deadline, the timer arrives once while held back, however
+	 * long the hold, and the replay gives back that one tick.  The count is for
+	 * a timer that arrives more than once while held, as a periodic one did.
+	 * The ticks a hold spans are lost to what counts ticks -- timeout_ticks,
+	 * sched_tick, the time charged by sampling -- and not to the kept time, read
+	 * from the timebase (#318), nor to the timeouts, deadlines on it (#1025).
+	 *
 	 * ⚠️ Capped, and the cap is a real answer rather than a formality: a
 	 * level held for a very long time would otherwise queue an unbounded
 	 * burst to be replayed back-to-back with interrupts off, which is a

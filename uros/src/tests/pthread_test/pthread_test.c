@@ -2960,10 +2960,15 @@ static pthread_t volatile	ownstack_leaver_self;
 static volatile int		ownstack_takers_end;	/* main -> takers */
 static volatile mach_port_t	ownstack_taker_port[OWNSTACK_TAKERS];
 
+/*
+ * A tick or so: 10 ms.  It asked 1, which lasted a tick while timeouts were
+ * counted in ticks, and 400 of them were the 4 s OWNSTACK_NAPS says -- 8 from
+ * 963ca2cc on; since #1025 they lasted 0.43 s (#1009).
+ */
 static void
 ownstack_nap(void)
 {
-	(void) thread_switch(MACH_PORT_NULL, SWITCH_OPTION_WAIT, 1);
+	(void) thread_switch(MACH_PORT_NULL, SWITCH_OPTION_WAIT, 10);
 }
 
 /* Naps until cond holds, OWNSTACK_NAPS times at most. */

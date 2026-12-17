@@ -287,6 +287,31 @@ halt_all_cpus(boolean_t reboot)
 	cons_async_set(0);
 
 	/*
+	 * 🔴 AND FROM THE STOP ON, THIS THREAD KEEPS THIS PROCESSOR (#1025).
+	 *
+	 * The stop takes the others away without telling the scheduler: a
+	 * processor stopped in its idle loop stays on the set's idle queue, and
+	 * thread_setrun() hands a runnable thread to the first processor there,
+	 * as its next_thread.  A thread that called this -- the restart of -b
+	 * (cpu/reset.c), host_reboot()'s caller -- and was preempted after the
+	 * stop went back through thread_setrun() to a stopped processor, and
+	 * the machine was never restarted.  Each processor's softclock is bound
+	 * to it and runs above such a thread, so a callout of this processor's
+	 * that falls due in the window takes the processor from it.  Entry 52
+	 * lost its restart in 2 of 16 boots at four processors under KVM in the
+	 * merge test of #1025's union (run 49146535868): "restarting the
+	 * machine", processors 1 to 3 stopped together, processor 0 idle for
+	 * fourteen minutes, and the restarting thread on neither run queue.
+	 *
+	 * Interrupts off, as halt_cpu() turns them off before its own stop: a
+	 * thread leaves its processor only at a trap's return (trap_take_ast()),
+	 * and no handler then runs here that could spin on a lock a stopped
+	 * processor holds.  What follows -- the wait for the others, the latch,
+	 * the reset -- runs with them off on a panic's way down already.
+	 */
+	interrupts_disable();
+
+	/*
 	 * The others first, then this one: stopping this processor first would
 	 * leave the rest running with nobody to stop them.
 	 *

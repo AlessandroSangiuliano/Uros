@@ -49,6 +49,8 @@
 /* Stamped here, read by x86_64/time/clock_dev.c's wall_gettime (#318). */
 /* And the monotonic clock advanced with the same stamp (#923). */
 extern void			urmach_monotonic_tick(void);
+/* The monotonic time through clock_dev.c's floor: the queues' clock (#1025). */
+extern uint64_t			urmach_monotonic_ns(void);
 #include <cpus.h>			/* NCPUS */
 #include <trap/trap.h>			/* struct trap_frame */
 #include <mach/machine/vm_types.h>	/* vm_offset_t */
@@ -57,6 +59,9 @@ extern void			urmach_monotonic_tick(void);
 #include <kern/thread.h>		/* #688: current_act(), for -t */
 #include <kern/task.h>			/* #688: kernel_task, for -t */
 #include <kern/ast.h>			/* #459 TEMP */
+#include <kern/callout.h>		/* #1025: each processor's queue */
+#include <x86_64/time/timebase.h>	/* #1025: the queues' clock */
+#include <x86_64/cpu/smp.h>		/* #1025: cpu_to_apic, for the message */
 
 /* ------------------------------------------------------------------ rate */
 
@@ -207,8 +212,11 @@ static void tscdl_setup(uint8_t vector)
  * From the last deadline when this processor is re-arming after it: the
  * deadline has passed, by less than the interval.  From now otherwise -- the
  * first arm, one after the backend changed, or a tick held back so long that
- * the next deadline has gone as well; the ticks lost there are the spl
- * replay's business (#522), and a deadline is never armed in the past.
+ * the next deadline has gone as well; the ticks lost there are lost, the spl
+ * replay giving back the one interrupt the timer made while held (#522,
+ * #717) -- to what counts ticks, and not to the kept time, read from the
+ * timebase (#318), nor to the timeouts, deadlines on it (#1025) -- and a
+ * deadline is never armed in the past.
  *
  * In TSC counts, for both of the APIC timer's modes: the deadline mode
  * writes TSC values anyway, and the countdown says nothing about when it
@@ -216,6 +224,26 @@ static void tscdl_setup(uint8_t vector)
  * that no longer counts.
  */
 static uint64_t	due_tsc[NCPUS];
+
+/*
+ * #1025: where each processor's timer is armed now, in TSC counts, and
+ * whether for its callout queue's next event rather than its tick (due_tsc[]);
+ * the queue's next event, as machine_callout_new() gave it, 0 for none; and
+ * whether the processor is inside its clock's handler, which arms the timer
+ * itself once it is done.  Each processor's own, except that callout_due_tsc[]
+ * of another one is written by whoever put a callout on its queue, under that
+ * queue's lock.
+ */
+static uint64_t		armed_tsc[NCPUS];
+static unsigned char	armed_for_callout[NCPUS];
+static volatile uint64_t	callout_due_tsc[NCPUS];
+static unsigned char	in_clock_handler[NCPUS];
+static uint64_t		callout_interrupts[NCPUS];
+static uint64_t		callout_messages[NCPUS];
+
+static void	clock_event_callout_arm(unsigned cpu);
+static void	clock_event_callout_interrupt(unsigned cpu);
+static void	clock_event_callout_message(struct trap_frame *frame);
 
 static uint64_t next_due_tsc(uint64_t now, uint64_t ticks)
 {
@@ -227,6 +255,10 @@ static uint64_t next_due_tsc(uint64_t now, uint64_t ticks)
 		next = last + ticks;
 	if (cpu < NCPUS)
 		due_tsc[cpu] = next;
+	if (cpu < NCPUS) {
+		armed_tsc[cpu] = next;		/* #1025 */
+		armed_for_callout[cpu] = 0;
+	}
 	return next;
 }
 
@@ -236,6 +268,10 @@ static void forget_due_tsc(void)
 
 	if (cpu < NCPUS)
 		due_tsc[cpu] = 0;
+	if (cpu < NCPUS) {
+		armed_tsc[cpu] = 0;		/* #1025 */
+		armed_for_callout[cpu] = 0;
+	}
 }
 
 static int tscdl_arm(uint64_t ns)
@@ -278,8 +314,19 @@ static void tscdl_stop(void)
 	forget_due_tsc();
 }
 
+/*
+ * #1025: fire at `tsc', absolute as the register is.  Zero would disarm it
+ * (tscdl_stop()); one count has gone by as surely.
+ */
+static int tscdl_arm_until(uint64_t tsc)
+{
+	wrmsr(MSR_IA32_TSC_DEADLINE, tsc != 0 ? tsc : 1);
+	return 1;
+}
+
 static const struct clock_event_ops tscdl_ops = {
-	"tsc-deadline", tscdl_probe, tscdl_setup, tscdl_arm, tscdl_stop, 0
+	"tsc-deadline", tscdl_probe, tscdl_setup, tscdl_arm, tscdl_stop, 0,
+	tscdl_arm_until
 };
 
 /* ----------------------------------------------------- lapic one-shot --- */
@@ -342,9 +389,32 @@ static void lapic_stop_ev(void)
 	forget_due_tsc();
 }
 
+/*
+ * #1025: fire at the TSC's `tsc', counted down from now.  Rounded up, so that
+ * the countdown does not end before the TSC reaches it: a callout's interrupt
+ * a little early finds nothing due and costs a second one.  With no TSC rate
+ * there is no `tsc' to count to, and machine_callout_new() asks for none.
+ */
+static int lapic_arm_until(uint64_t tsc)
+{
+	uint64_t hz = lapic_timer_hz(), rate = tsc_hz(), now, d, count;
+
+	if (hz == 0 || rate == 0)
+		return 0;
+	now = rdtsc();
+	d = tsc > now ? tsc - now : 1;
+	/* d * hz / rate, split as lapic_arm() splits it, rounded up. */
+	count = (d / rate) * hz + ((d % rate) * hz + rate - 1) / rate;
+	if (count == 0)
+		count = 1;
+	if (count > 0xFFFFFFFFULL)
+		count = 0xFFFFFFFFULL;
+	return lapic_timer_oneshot_arm((uint32_t)count);
+}
+
 static const struct clock_event_ops lapic_ops = {
 	"lapic-oneshot", lapic_probe_ev, lapic_setup_ev, lapic_arm,
-	lapic_stop_ev, 0
+	lapic_stop_ev, 0, lapic_arm_until
 };
 
 /* --------------------------------------------------------- selection ---- */
@@ -381,6 +451,7 @@ clock_event_init(uint8_t vector)
 	int forced_lapic, forced_hpet;
 
 	tick_ns = NS_PER_SEC / event_hz;
+	trap_set_handler(IPI_VECTOR_CALLOUT, clock_event_callout_message); /* #1025 */
 	event_vector = vector;
 
 	/*
@@ -553,6 +624,7 @@ clock_event_arm_cost(uint64_t *cycles, unsigned n, unsigned *on_cpu)
 			: (left / rate) * NS_PER_SEC
 			  + ((left % rate) * NS_PER_SEC) / rate);
 	due_tsc[cpu] = saved;
+	clock_event_callout_arm(cpu);	/* #1025: and the queue's, if sooner */
 	percpu_intr_enable();
 	return n;
 }
@@ -594,6 +666,7 @@ clock_event_resetup(void *arg)
 	leaving->stop();
 	ops->setup(event_vector);
 	(void) ops->arm(tick_ns);
+	clock_event_callout_arm(cpu_number());	/* #1025 */
 }
 
 static int
@@ -658,6 +731,22 @@ uint64_t
 clock_event_tick_ns(void)
 {
 	return tick_ns;
+}
+
+uint64_t
+clock_event_callout_interrupts(unsigned cpu)
+{
+	return cpu < NCPUS ? callout_interrupts[cpu] : 0;
+}
+
+/*
+ * Read from another processor, as `cpu' last wrote it: a 64-bit load, which
+ * x86-64 does in one, and volatile, so that a caller's loop reads it again.
+ */
+uint64_t
+clock_event_armed_tsc(unsigned cpu)
+{
+	return cpu < NCPUS ? *(volatile uint64_t *) &armed_tsc[cpu] : 0;
 }
 
 /* ------------------------------------------------------- burn-in ------- */
@@ -852,14 +941,14 @@ clock_event_ticks(unsigned cpu)
  * deadlocked the machine.
  *
  * printf() takes printf_lock.  A thread holding it can be interrupted -- the
- * timer is class 15 on this machine, deliberately unmaskable, so it arrives
- * wherever the processor happens to be -- and the handler then reaches for the
- * same lock, on the same processor, with IF already cleared by the gate.  It
- * waits for a lock that only it could release.  The other processors pile onto
- * the same lock the next time any of them prints, and the machine stops: four
- * processors, one instruction, interrupts off.  Measured at three boots in six
- * of the #461 test; the mid-message truncation in the log was the holder being
- * caught in the act.
+ * timer is class 14, which arrives wherever the processor's level is below
+ * SPLHI, as a thread's is while it holds printf_lock (#522, #717) -- and the
+ * handler then reaches for the same lock, on the same processor, with IF
+ * already cleared by the gate.  It waits for a lock that only it could release.
+ * The other processors pile onto the same lock the next time any of them
+ * prints, and the machine stops: four processors, one instruction, interrupts
+ * off.  Measured at three boots in six of the #461 test; the mid-message
+ * truncation in the log was the holder being caught in the act.
  *
  * A lock shared between thread context and interrupt context has to be taken
  * with interrupts off on BOTH sides, and printf_lock is not -- so the rule
@@ -1238,6 +1327,16 @@ clock_event_tick(struct trap_frame *frame)
 	vm_offset_t	pc;
 
 	/*
+	 * #1025: armed for this processor's callout queue, before its tick --
+	 * the callouts due, and the timer armed for whichever comes first,
+	 * and none of the tick's work, which waits for the tick's own deadline.
+	 */
+	if (cpu < NCPUS && armed_for_callout[cpu]) {
+		clock_event_callout_interrupt(cpu);
+		return;
+	}
+
+	/*
 	 * A real frame always has a code segment with the selector's index
 	 * set; a stub frame is all zeros.  Distinguishing them on cs is exact
 	 * here because no valid cs is zero -- a null selector cannot be the
@@ -1387,6 +1486,22 @@ clock_event_tick(struct trap_frame *frame)
 		tick_window_account();
 
 	/*
+	 * #1025: this processor's callouts due by now -- the ones that only make
+	 * a thread runnable run here, the others go to its softclock thread --
+	 * and the queue's next event, which the timer is armed for below if it
+	 * comes before the next tick.  After the tick is counted: a timebase
+	 * kept at the tick (timebase=tick) counts the master's, and a queue run
+	 * before the count read the tick before -- on the master every wait
+	 * lasted a tick more, callout_test [5].  i386's hertz_tick() counts and
+	 * then runs its queue, as here.
+	 */
+	if (cpu < NCPUS)
+		in_clock_handler[cpu] = 1;
+	callout_process(machine_callout_now());
+	if (cpu < NCPUS)
+		in_clock_handler[cpu] = 0;
+
+	/*
 	 * Acknowledge, then re-arm.
 	 *
 	 * In this order because they are not interchangeable: the APIC holds
@@ -1406,6 +1521,7 @@ clock_event_tick(struct trap_frame *frame)
 	if (!trap_in_replay())
 		lapic_eoi();
 	(void) clock_event_arm_tick();
+	clock_event_callout_arm(cpu);	/* #1025: the queue's, if sooner */
 
 	/*
 	 * And the other half of the pair above (#461).
@@ -1428,4 +1544,181 @@ clock_event_tick(struct trap_frame *frame)
 	 * hardware has been put back.
 	 */
 	enable_preemption_no_check();
+}
+
+/*
+ * #1025: the TSC count at which the timebase will read `when', from the two
+ * read now: what a backend arms by.  Off by the difference of the two clocks'
+ * rates over the wait where the timebase is not on the TSC -- a callout's
+ * interrupt that comes a little early finds it not due and is armed again.
+ * Four seconds at most, past which the tick comes first anyway.  0 with no
+ * TSC rate.
+ */
+static uint64_t
+callout_ns_to_tsc(uint64_t when)
+{
+	uint64_t	rate = tsc_hz(), now_tsc, now_ns, d;
+
+	if (rate == 0)
+		return 0;
+	now_tsc = rdtsc();
+	now_ns = machine_callout_now();
+	if (when <= now_ns)
+		return now_tsc;
+	d = when - now_ns;
+	if (d > 4 * NS_PER_SEC)
+		d = 4 * NS_PER_SEC;
+	return now_tsc + (d / NS_PER_SEC) * rate
+	       + ((d % NS_PER_SEC) * rate + NS_PER_SEC - 1) / NS_PER_SEC;
+}
+
+/*
+ * Arm this processor's timer for its queue's next event if that comes before
+ * what it is armed for: outside the clock's handler, as a callout is put on
+ * the queue, and inside it, after the tick's own arm.  Interrupts held off or
+ * deferred by the caller.
+ */
+static void
+clock_event_callout_arm(unsigned cpu)
+{
+	uint64_t	c;
+
+	if (cpu >= NCPUS || ops == 0 || ops->arm_until == 0)
+		return;
+	c = callout_due_tsc[cpu];
+	if (c != 0 && (armed_tsc[cpu] == 0 || c < armed_tsc[cpu]) &&
+	    ops->arm_until(c)) {
+		armed_tsc[cpu] = c;
+		armed_for_callout[cpu] = 1;
+	}
+}
+
+/*
+ * The interrupt the timer gave for the queue: its callouts due run, the ones
+ * that only make a thread runnable here; then the timer is armed for the
+ * tick's deadline, or the queue's next event if that is sooner.  Preemption
+ * held off across it, for clock_event_tick()'s reason, and acknowledged
+ * before the arm, for its other one.
+ */
+static void
+clock_event_callout_interrupt(unsigned cpu)
+{
+	uint64_t	tick, c;
+
+	callout_interrupts[cpu]++;
+	disable_preemption();
+	in_clock_handler[cpu] = 1;
+	callout_process(machine_callout_now());
+	in_clock_handler[cpu] = 0;
+	if (!trap_in_replay())
+		lapic_eoi();
+	tick = due_tsc[cpu];
+	c = callout_due_tsc[cpu];
+	if (c != 0 && (tick == 0 || c < tick) && ops->arm_until(c)) {
+		armed_tsc[cpu] = c;
+		armed_for_callout[cpu] = 1;
+	} else if (tick != 0 && ops->arm_until(tick)) {
+		armed_tsc[cpu] = tick;
+		armed_for_callout[cpu] = 0;
+	} else {
+		(void) clock_event_arm_tick();
+	}
+	enable_preemption_no_check();
+}
+
+/*
+ * IPI_VECTOR_CALLOUT: another processor put a callout on this one's queue,
+ * sooner than this one's timer is armed for.  Acknowledged first and only
+ * when it really arrived, as the AST's is (#748).
+ */
+static void
+clock_event_callout_message(struct trap_frame *frame)
+{
+	unsigned	cpu = cpu_number();
+
+	(void) frame;
+	if (!trap_in_replay())
+		lapic_eoi();
+	if (cpu < NCPUS) {
+		callout_messages[cpu]++;
+		clock_event_callout_arm(cpu);
+	}
+}
+
+/*
+ * #1025: the callout queues' clock (<kern/callout.h>) -- the timebase's time
+ * since its start and one count of its source (#318), through the floor that
+ * URMACH_MONOTONIC_CLOCK and REALTIME_CLOCK are read through (clock_dev.c's
+ * urmach_monotonic_ns()): the clock a program reads, so that no wait ends
+ * before its time by that clock where the processors' counters differ a
+ * little.  Read here and only here: callout_when() and urmach_wait_until()
+ * take a wait's deadline from it, the clock's interrupts run the queue by it,
+ * and callout_ns_to_tsc() arms a deadline from it.
+ */
+uint64_t
+machine_callout_now(void)
+{
+	return urmach_monotonic_ns();
+}
+
+uint64_t
+machine_callout_resolution(void)
+{
+	return timebase_resolution_ns();
+}
+
+/*
+ * `cpu''s queue wants an interrupt by `latest' (FreeBSD's cpu_new_callout()),
+ * under that queue's lock: its timer armed for it now if this is `cpu' and
+ * not inside its clock's handler, which arms it when it is done; told by
+ * IPI_VECTOR_CALLOUT if it is another processor.  At FreeBSD's end of the
+ * window, `latest': the deadlines and precisions callout_process() joined
+ * end there, and `earliest' is for the day an idle processor waits for the
+ * first (#1026).
+ *
+ * ⚠️ On the HPET's broadcast, or with no TSC rate, nothing is armed: the
+ * queue runs at its processor's tick, as on a machine with no timebase.
+ */
+/*
+ * Whether the callout queues run at the tick, no processor arming its timer
+ * for its queue: a callout then runs at its processor's first tick at or past
+ * its deadline.  So with the HPET's broadcast, whose comparators no processor
+ * arms for itself; with no TSC rate to arm a deadline by; and on a timebase
+ * that counts ticks (timebase=tick), which reads a deadline between two ticks
+ * only at the second -- a timer armed between them came, found nothing due by
+ * the tick the timebase still read, and was armed again as far past it: 68
+ * interrupts for nothing in callout_test [2]'s eight sleeps of 1 ms at entry
+ * 79, each sleep ending at a tick all the same (#1025, decided 13/12).
+ */
+static int
+clock_event_queue_at_the_tick(void)
+{
+	return ops == 0 || ops->arm_until == 0 || tsc_hz() == 0 ||
+	       timebase_resolution_ns() >= tick_ns;
+}
+
+void
+machine_callout_new(int cpu, uint64_t latest, uint64_t earliest)
+{
+	uint64_t	t;
+
+	(void) earliest;
+	if (cpu < 0 || cpu >= NCPUS)
+		return;
+	if (clock_event_queue_at_the_tick()) {
+		callout_due_tsc[cpu] = 0;	/* nor a message to arm one */
+		return;
+	}
+	t = callout_ns_to_tsc(latest);
+	if (t == 0)
+		return;
+	callout_due_tsc[cpu] = t;
+	if ((unsigned) cpu == (unsigned) cpu_number()) {
+		if (!in_clock_handler[cpu])
+			clock_event_callout_arm((unsigned) cpu);
+	} else if (machine_slot[cpu].running) {
+		__sync_synchronize();	/* the deadline before the message */
+		lapic_send_ipi(cpu_to_apic((unsigned) cpu),
+			       IPI_VECTOR_CALLOUT);
+	}
 }

@@ -1,0 +1,47 @@
+Kind: ablation
+Issue: #1025
+Takes out: a tick's callout queue run after the tick is counted -- clock_event_tick() runs the queue before tick_count[] moves, as before 5ac35180, so that on a timebase that counts ticks the master's queue reads the tick before and every wait on the master lasts a tick more; callout_test [5], the median of sixteen sleeps of 10 ms on the master at entry 79 (timebase=tick), must say it passed the time asked and a count of the source
+Accel: tcg,kvm
+Run: --entry 79 300 -smp 4
+Expect: callout_test: \[5\] .* -- WRONG \(#1025\)
+
+diff --git a/uros/src/mach_kernel/x86_64/time/clock_event.c b/uros/src/mach_kernel/x86_64/time/clock_event.c
+index 1e460fedf..93ee5ec7e 100644
+--- a/uros/src/mach_kernel/x86_64/time/clock_event.c
++++ b/uros/src/mach_kernel/x86_64/time/clock_event.c
+@@ -1443,6 +1443,12 @@ clock_event_tick(struct trap_frame *frame)
+ 	 */
+ 	urmach_rcu_quiescent_state();
+ 
++	if (cpu < NCPUS)
++		in_clock_handler[cpu] = 1;
++	callout_process(machine_callout_now());	/* 1025-queue-before-the-tick-counts */
++	if (cpu < NCPUS)
++		in_clock_handler[cpu] = 0;
++
+ 	/*
+ 	 * And one step of the grace-period machine, so that deferred
+ 	 * reclamation makes progress without anybody blocking in a grace
+@@ -1465,22 +1471,6 @@ clock_event_tick(struct trap_frame *frame)
+ 	if (cpu == (unsigned) master_cpu)
+ 		tick_window_account();
+ 
+-	/*
+-	 * #1025: this processor's callouts due by now -- the ones that only make
+-	 * a thread runnable run here, the others go to its softclock thread --
+-	 * and the queue's next event, which the timer is armed for below if it
+-	 * comes before the next tick.  After the tick is counted: a timebase
+-	 * kept at the tick (timebase=tick) counts the master's, and a queue run
+-	 * before the count read the tick before -- on the master every wait
+-	 * lasted a tick more, callout_test [5].  i386's hertz_tick() counts and
+-	 * then runs its queue, as here.
+-	 */
+-	if (cpu < NCPUS)
+-		in_clock_handler[cpu] = 1;
+-	callout_process(machine_callout_now());
+-	if (cpu < NCPUS)
+-		in_clock_handler[cpu] = 0;
+-
+ 	/*
+ 	 * Acknowledge, then re-arm.
+ 	 *

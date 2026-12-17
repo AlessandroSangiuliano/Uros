@@ -1,0 +1,507 @@
+/*
+ * Copyright (c) 2026 Alessandro Sangiuliano (Slex) <alex22_7@hotmail.com>
+ * SPDX-License-Identifier: MIT
+ *
+ * callout_test: six of the callout queues' promises (#1025, #722).
+ *
+ * [1] A callout put on another processor's queue runs there at its deadline.
+ *     This thread, bound to one processor, puts a callout 2 ms ahead on the
+ *     queue of another, CT_ROUNDS times, each processor in turn -- each time
+ *     once that processor's timer is armed CT_LEAD_NS ahead or more, for its
+ *     tick or its queue's next event, so that only the message
+ *     machine_callout_new() sends it (IPI_VECTOR_CALLOUT) can bring the
+ *     callout in on time: without the message the callout waits for that
+ *     interrupt, 4 ms late or more.  Put at any moment, it came in on time
+ *     without the message wherever the other's timer happened to fire inside
+ *     its 2 ms.  So the median lateness must stay under CT_LATE_NS, each
+ *     callout must run on the processor asked, and none may run before its
+ *     deadline.  A round whose processor's timer is not armed that far ahead
+ *     within CT_WAIT_TICKS is not put, and with fewer than half of them put
+ *     the arm is NOT ASKED.  NOT ASKED with one processor, and where the
+ *     queues run at the tick (ct_at_the_tick()): there a callout waits for its
+ *     processor's tick, message or none.
+ *
+ * [2] A thread's wait timer makes the thread runnable in the clock's
+ *     interrupt.  This thread waits CT_SLEEPS times with a 1 ms timeout, and
+ *     thread_timeout() counts its runs by where they were: none may have been
+ *     handed to a softclock thread (callout_running_direct()).
+ *
+ * [3] Where the queues run at the tick, no processor's timer is armed for its
+ *     queue, and [2]'s sleeps must take no interrupt of a queue's own.  On a
+ *     timebase that counts ticks, a timer armed between two of them comes,
+ *     finds nothing due by the time the timebase still reads, the tick before,
+ *     and is armed again as far past that, until the next tick.  NOT ASKED
+ *     where each processor arms its timer for its queue.
+ *
+ * [4] A wait from now on a timebase that counts ticks never ends a tick
+ *     early.  The timebase reads up to a tick behind the time, and a wait
+ *     adds one count of its source to what it asks (callout_when()).  This
+ *     thread, bound to the master, sleeps CT_PHASED times for 10 ms, the
+ *     i-th begun i/CT_PHASED of a tick after the master counted one, timed
+ *     by the TSC: none may end more than half a tick before its time.
+ *     Without the count the i-th ends i/CT_PHASED of a tick early, half of
+ *     them by more than half a tick; with it, only as early as a tick is
+ *     counted late, which TCG on a loaded host made up to 1.5 ms (88d0e738).
+ *
+ * [5] And the master's queue runs after its tick is counted: [4]'s sleeps
+ *     end at the tick that counts past their deadline, and their median
+ *     must stay within the time asked and a count of the source.  A queue
+ *     run before the count reads the tick before, and every sleep lasts a
+ *     tick more.  [4] and [5] NOT ASKED where the timebase counts finer
+ *     than the tick, or with no TSC rate to time the sleeps by.
+ *
+ * [6] The deadline's extremes (#722).  timeout_ticks was 32 bits, wrapped
+ *     after 497 days at 100 Hz and fired a timeout across the wrap early; a
+ *     deadline is nanoseconds in 64 bits since #1025, and UINT64_MAX is
+ *     never.  A callout put at UINT64_MAX must stay on its queue; one put at
+ *     a deadline long past must run at once; and one asked for from now for
+ *     so long that now and it overflow 64 bits must be put at never by
+ *     callout_when()'s clamp, and stay -- without the clamp it wraps to a
+ *     deadline already past and runs at once.  So must a thread that asks
+ *     urmach_wait_until() for as long, through its own clamp: still waiting
+ *     after CT_X_MS, and KERN_ABORTED when woken.  Asked on every timebase.
+ *
+ * Every development boot, after tick_hold, from machine_processors_ready().
+ */
+#include <stdint.h>
+#include <kern/callout.h>
+#include <kern/cpu_number.h>
+#include <kern/misc_protos.h>		/* printf */
+#include <kern/processor.h>
+#include <kern/sched_prim.h>
+#include <mach/clock_types.h>		/* TIME_RELATIVE: [6] */
+#include <kern/thread.h>
+#include <kern/time_out.h>		/* timeout_ticks */
+#include <mach/machine.h>		/* machine_slot[] */
+#include <mach/host_info.h>		/* HOST_TIME_BACKEND_HPET */
+#include <machine_time.h>		/* machine_time_info */
+#include <cpu/regs.h>			/* cpu_pause */
+#include <time/clock_event.h>		/* the tick's period, the queues' interrupts */
+#include <time/timebase.h>
+#include <time/tsc.h>			/* tsc_hz, rdtsc: [4]'s ruler */
+#include <time/callout_test.h>
+
+#define	CT_ROUNDS	16
+#define	CT_AHEAD_NS	2000000ULL	/* the callout's deadline, from now */
+#define	CT_LATE_NS	2000000ULL	/* the median's bound: a fifth of a tick */
+#define	CT_LEAD_NS	6000000ULL	/* [1]: the other's timer armed this far */
+#define	CT_WAIT_TICKS	50		/* a round's wait, half a second */
+#define	CT_SLEEPS	8
+#define	CT_PHASED	16		/* [4], [5]: sleeps begun at spread phases */
+#define	CT_PHASED_NS	10000000ULL	/* each one's 10 ms */
+#define	CT_X_MS		50		/* [6]: how long never is looked at */
+#define	CT_X_FAR	(UINT64_MAX - 1000)	/* [6]: from now, past 64 bits */
+#define	CT_NS_PER_SEC	1000000000ULL
+
+static struct callout		ct_co;
+static volatile int		ct_fired;
+static volatile int		ct_ran_on;
+static volatile uint64_t	ct_at;
+static int			ct_sleep_event;
+static struct callout		ct_x[3];	/* [6]: never, long past, far */
+static volatile int		ct_x_ran[3];
+static volatile uint64_t	ct_x_at[3];
+static thread_t volatile	ct_xw_self;	/* [6]: urmach_wait_until()'s */
+static volatile int		ct_xw_done;
+static volatile kern_return_t	ct_xw_kr;
+
+static void
+ct_fire(void *arg)
+{
+	(void) arg;
+	ct_at = machine_callout_now();
+	ct_ran_on = cpu_number();
+	ct_fired = 1;
+}
+
+/*
+ * Why the queues run at the tick here, or null where each processor arms its
+ * timer for its queue.  At the tick a callout runs at its processor's first
+ * tick at or past its deadline: with the HPET's broadcast, whose comparators
+ * no processor arms for itself; with no TSC rate, by which a deadline is
+ * armed; and on a timebase that counts ticks, which reads a time between two
+ * ticks only at the second.  Read from the clock's own facts and not from the
+ * kernel's clock_event_queue_at_the_tick(), so that [3] holds the kernel to
+ * them.
+ */
+static const char *
+ct_at_the_tick(void)
+{
+	struct machine_time_info	t;
+
+	machine_time_info(&t);
+	if (t.backend == HOST_TIME_BACKEND_HPET)
+		return ("the HPET's broadcast, which no processor arms for "
+			"itself");
+	if (t.tsc_hz == 0)
+		return ("no TSC rate to arm a deadline by");
+	if (timebase_resolution_ns() >= clock_event_tick_ns())
+		return ("a timebase that counts ticks");
+	return ((const char *) 0);
+}
+
+/* The interrupts the processors' timers gave for their queues alone. */
+static uint64_t
+ct_queue_interrupts(void)
+{
+	uint64_t	n = 0;
+	unsigned	c;
+
+	for (c = 0; c < NCPUS; c++)
+		n += clock_event_callout_interrupts(c);
+	return (n);
+}
+
+/* The next online processor after `from' that is not `self', or -1. */
+static int
+ct_other(int from, int self)
+{
+	int	i, c;
+
+	for (i = 1; i <= NCPUS; i++) {
+		c = (from + i) % NCPUS;
+		if (c != self && machine_slot[c].is_cpu &&
+		    machine_slot[c].running)
+			return (c);
+	}
+	return (-1);
+}
+
+/*
+ * [1]: whether `cpu''s timer is armed `lead' TSC counts past now or more.  Its
+ * count and this processor's are taken as one TSC, as the timebase takes them
+ * where it is on the TSC (#318): nanoseconds apart, against milliseconds.
+ */
+static int
+ct_led(int cpu, uint64_t lead)
+{
+	uint64_t	armed = clock_event_armed_tsc((unsigned) cpu);
+	uint64_t	now = rdtsc();
+
+	return (armed > now && armed - now >= lead);
+}
+
+/* [1]: true when it was asked; *ok whether it passed. */
+static int
+ct_remote(int *ok)
+{
+	uint64_t	late[CT_ROUNDS], x, deadline, lead;
+	unsigned	r, i, j, done = 0, early = 0, elsewhere = 0, missing = 0;
+	unsigned	unput = 0;
+	int		self, b;
+	natural_t	t0;
+	const char	*why = ct_at_the_tick();
+
+	if (why != 0) {
+		printf("callout_test: [1] a callout on another processor's "
+		       "queue: NOT ASKED -- the queues run at the tick here, "
+		       "with %s (#1025)\n", why);
+		return (0);
+	}
+
+	/* Bound where it is, its number read once it cannot move (#646). */
+	self = thread_bind_here();
+	b = ct_other(self, self);
+	if (b < 0) {
+		thread_bind(current_thread(), PROCESSOR_NULL);
+		printf("callout_test: [1] a callout on another processor's "
+		       "queue: NOT ASKED -- one processor (#1025)\n");
+		return (0);
+	}
+
+	/* CT_LEAD_NS in the TSC's counts: ct_at_the_tick() found it a rate. */
+	lead = (CT_LEAD_NS * tsc_hz()) / CT_NS_PER_SEC;
+	callout_init(&ct_co);
+	for (r = 0; r < CT_ROUNDS; r++, b = ct_other(b, self)) {
+		t0 = timeout_ticks;
+		while (!ct_led(b, lead) && timeout_ticks - t0 < CT_WAIT_TICKS)
+			cpu_pause();
+		if (!ct_led(b, lead)) {
+			unput++;
+			continue;
+		}
+		ct_fired = 0;
+		deadline = machine_callout_now() + CT_AHEAD_NS;
+		(void) callout_reset_on(&ct_co, deadline, 0, ct_fire,
+					(void *) 0, b,
+					C_ABSOLUTE | C_DIRECT_EXEC);
+		t0 = timeout_ticks;
+		while (!ct_fired && timeout_ticks - t0 < CT_WAIT_TICKS)
+			cpu_pause();
+		while (callout_running(&ct_co))
+			cpu_pause();
+		if (!ct_fired) {
+			(void) callout_stop(&ct_co);
+			missing++;
+			continue;
+		}
+		if (ct_at < deadline)
+			early++;
+		if (ct_ran_on != b)
+			elsewhere++;
+		late[done++] = ct_at >= deadline ? ct_at - deadline : 0;
+	}
+	thread_bind(current_thread(), PROCESSOR_NULL);
+
+	if (2 * unput > CT_ROUNDS) {
+		printf("callout_test: [1] a callout on another processor's "
+		       "queue: NOT ASKED -- in %u of %u rounds its timer was not "
+		       "armed 6 ms ahead within %u ticks (#1025)\n", unput,
+		       CT_ROUNDS, CT_WAIT_TICKS);
+		return (0);
+	}
+	for (i = 1; i < done; i++) {
+		x = late[i];
+		for (j = i; j > 0 && late[j - 1] > x; j--)
+			late[j] = late[j - 1];
+		late[j] = x;
+	}
+	*ok = missing == 0 && early == 0 && elsewhere == 0 &&
+	      late[done / 2] < CT_LATE_NS;
+	printf("callout_test: [1] %u callouts put 2 ms ahead on another "
+	       "processor's queue, its timer armed 6 ms ahead or more: median "
+	       "%llu ns late, the most %llu; %u early, %u elsewhere, %u never "
+	       "ran, %u not put%s (#1025)\n", CT_ROUNDS - unput,
+	       done ? (unsigned long long) late[done / 2] : 0ULL,
+	       done ? (unsigned long long) late[done - 1] : 0ULL, early,
+	       elsewhere, missing, unput, *ok ? "" : " -- WRONG");
+	return (1);
+}
+
+/*
+ * [2], always asked, and [3], asked where the queues run at the tick: *ok2 and
+ * *ok3 whether they passed; true when [3] was asked.
+ */
+static int
+ct_direct(int *ok2, int *ok3)
+{
+	unsigned long	d0 = thread_timeouts_direct;
+	unsigned long	t0 = thread_timeouts_threaded;
+	uint64_t	q0 = ct_queue_interrupts(), q;
+	unsigned long	d, t;
+	unsigned	i;
+	const char	*why = ct_at_the_tick();
+
+	for (i = 0; i < CT_SLEEPS; i++) {
+		assert_wait((event_t) &ct_sleep_event, FALSE);
+		thread_set_timeout_ns(1000000);
+		thread_block((void (*)(void)) 0);
+	}
+	q = ct_queue_interrupts() - q0;
+	d = thread_timeouts_direct - d0;
+	t = thread_timeouts_threaded - t0;
+	*ok2 = t == 0 && d >= CT_SLEEPS;
+	printf("callout_test: [2] a wait timer's wakeup, %u sleeps of 1 ms: "
+	       "%lu in the clock's interrupt, %lu in a softclock thread%s "
+	       "(#1025)\n", CT_SLEEPS, d, t, *ok2 ? "" : " -- WRONG");
+
+	if (why == 0) {
+		printf("callout_test: [3] a queue's own interrupts where the "
+		       "queues run at the tick: NOT ASKED -- each processor arms "
+		       "its timer for its queue (#1025)\n");
+		return (0);
+	}
+	*ok3 = q == 0;
+	printf("callout_test: [3] the queues run at the tick here, with %s: "
+	       "[2]'s %u sleeps took %llu interrupts of a queue's own, where "
+	       "none is armed%s (#1025)\n", why, CT_SLEEPS,
+	       (unsigned long long) q, *ok3 ? "" : " -- WRONG");
+	return (1);
+}
+
+/*
+ * [4] and [5], asked where the timebase counts ticks: *ok4 and *ok5 whether
+ * they passed; true when they were asked.
+ */
+static int
+ct_phased(int *ok4, int *ok5)
+{
+	uint64_t	rate = tsc_hz(), tick = clock_event_tick_ns();
+	uint64_t	count = timebase_resolution_ns();
+	uint64_t	d[CT_PHASED], t0, tb, x, spin;
+	unsigned	i, j, early = 0;
+
+	if (rate == 0 || count < tick) {
+		printf("callout_test: [4] [5] a wait from now on a timebase that "
+		       "counts ticks: NOT ASKED -- %s (#1025)\n",
+		       rate == 0 ? "no TSC rate to time it by"
+				 : "the timebase counts finer than the tick");
+		return (0);
+	}
+	thread_bind(current_thread(), cpu_to_processor(master_cpu));
+	thread_block((void (*)(void)) 0);	/* runs next where it is bound */
+	for (i = 0; i < CT_PHASED; i++) {
+		/* The moment the master counts a tick, */
+		tb = timebase_mono_ns();
+		while (timebase_mono_ns() == tb)
+			cpu_pause();
+		/* and i/CT_PHASED of a tick after it, by the TSC. */
+		spin = tick * i / CT_PHASED * rate / CT_NS_PER_SEC;
+		t0 = rdtsc();
+		while (rdtsc() - t0 < spin)
+			cpu_pause();
+		t0 = rdtsc();
+		assert_wait((event_t) &ct_sleep_event, FALSE);
+		thread_set_timeout_ns(CT_PHASED_NS);
+		thread_block((void (*)(void)) 0);
+		d[i] = (rdtsc() - t0) * CT_NS_PER_SEC / rate;
+	}
+	thread_bind(current_thread(), PROCESSOR_NULL);
+
+	for (i = 1; i < CT_PHASED; i++) {
+		x = d[i];
+		for (j = i; j > 0 && d[j - 1] > x; j--)
+			d[j] = d[j - 1];
+		d[j] = x;
+	}
+	for (i = 0; i < CT_PHASED; i++)
+		if (d[i] + tick / 2 < CT_PHASED_NS)
+			early++;
+	*ok4 = early == 0;
+	*ok5 = d[CT_PHASED / 2] <= CT_PHASED_NS + count;
+	printf("callout_test: [4] %u sleeps of 10 ms on the master, begun at "
+	       "spread phases of its tick on a timebase that counts ticks: the "
+	       "shortest %llu us, %u ended more than half a tick early%s "
+	       "(#1025)\n", CT_PHASED, (unsigned long long) (d[0] / 1000),
+	       early, *ok4 ? "" : " -- WRONG");
+	printf("callout_test: [5] their median %llu us, %s the 10 ms asked and "
+	       "a count of the source, %llu us%s (#1025)\n",
+	       (unsigned long long) (d[CT_PHASED / 2] / 1000),
+	       *ok5 ? "within" : "past", (unsigned long long) (count / 1000),
+	       *ok5 ? "" : " -- WRONG");
+	return (1);
+}
+
+static void
+ct_x_fire(void *arg)
+{
+	int	i = (int) (uintptr_t) arg;
+
+	ct_x_at[i] = machine_callout_now();
+	ct_x_ran[i] = 1;
+}
+
+/* [6]'s thread: asks urmach_wait_until() for CT_X_FAR from now. */
+static void
+ct_x_waiter(void)
+{
+	ct_xw_self = current_thread();
+	ct_xw_kr = urmach_wait_until(CT_X_FAR, 0, TIME_RELATIVE);
+	ct_xw_done = 1;
+	thread_terminate_self();
+}
+
+/* [6], always asked: *ok whether it passed. */
+static void
+ct_extremes(int *ok)
+{
+	uint64_t	put, past_us = 0;
+	int		never_ran, far_ran, never_kept, far_kept, waited;
+	int		stop_never, stop_far, woke, ok_q, ok_w;
+	unsigned	i;
+	natural_t	t0;
+
+	for (i = 0; i < 3; i++) {
+		callout_init(&ct_x[i]);
+		ct_x_ran[i] = 0;
+	}
+	ct_xw_self = THREAD_NULL;
+	ct_xw_done = 0;
+	ct_xw_kr = KERN_FAILURE;
+	if (kernel_thread(kernel_task, ct_x_waiter, (char *) 0) == THREAD_NULL) {
+		printf("callout_test: [6] the deadline's extremes: a thread could "
+		       "not be made -- WRONG (#722)\n");
+		*ok = 0;
+		return;
+	}
+	put = machine_callout_now();
+	(void) callout_reset_on(&ct_x[0], UINT64_MAX, 0, ct_x_fire,
+				(void *) 0, -1, C_ABSOLUTE | C_DIRECT_EXEC);
+	(void) callout_reset_on(&ct_x[1], 1, 0, ct_x_fire, (void *) 1, -1,
+				C_ABSOLUTE | C_DIRECT_EXEC);
+	(void) callout_reset_on(&ct_x[2], CT_X_FAR, 0, ct_x_fire,
+				(void *) 2, -1, C_DIRECT_EXEC);
+
+	/* CT_X_MS asleep: long past is due at once, never and far not. */
+	assert_wait((event_t) &ct_sleep_event, FALSE);
+	thread_set_timeout_ns((uint64_t) CT_X_MS * 1000000);
+	thread_block((void (*)(void)) 0);
+
+	never_ran = ct_x_ran[0];
+	far_ran = ct_x_ran[2];
+	if (ct_x_ran[1] && ct_x_at[1] >= put)
+		past_us = (ct_x_at[1] - put) / 1000;
+	never_kept = callout_pending(&ct_x[0]) != 0;
+	far_kept = callout_pending(&ct_x[2]) != 0;
+	stop_never = callout_stop(&ct_x[0]);
+	stop_far = callout_stop(&ct_x[2]);
+	waited = !ct_xw_done && ct_xw_self != THREAD_NULL;
+
+	/* The thread woken as an abort would: KERN_ABORTED, not a timeout. */
+	woke = 0;
+	if (ct_xw_self != THREAD_NULL) {
+		t0 = timeout_ticks;
+		while (!ct_xw_done && timeout_ticks - t0 < CT_WAIT_TICKS) {
+			thread_wakeup((event_t) &ct_xw_self->timer);
+			assert_wait((event_t) &ct_sleep_event, FALSE);
+			thread_set_timeout_ns(1000000);
+			thread_block((void (*)(void)) 0);
+		}
+		woke = ct_xw_done && ct_xw_kr == KERN_ABORTED;
+	}
+
+	ok_q = !never_ran && never_kept && stop_never == 1 && ct_x_ran[1] &&
+	       !far_ran && far_kept && stop_far == 1;
+	ok_w = waited && woke;
+	*ok = ok_q && ok_w;
+	/* Two lines, each under a kernel line's 256 bytes (#802). */
+	printf("callout_test: [6] the deadline's extremes: a callout at "
+	       "UINT64_MAX %s, one at a deadline long past %s%llu us after it "
+	       "was put, one asked from now for UINT64_MAX - 1000 ns %s%s "
+	       "(#722)\n",
+	       never_ran ? "ran" : never_kept && stop_never == 1 ?
+	       "stayed on its queue" : "left its queue unrun",
+	       ct_x_ran[1] ? "ran " : "never ran, ", (unsigned long long) past_us,
+	       far_ran ? "ran" : far_kept && stop_far == 1 ?
+	       "stayed on its queue" : "left its queue unrun",
+	       ok_q ? "" : " -- WRONG");
+	printf("callout_test: [6] and a thread that asked urmach_wait_until() "
+	       "as long %s after %d ms, answering 0x%x when woken%s (#722)\n",
+	       waited ? "was waiting" : "had returned", CT_X_MS,
+	       (unsigned) ct_xw_kr, ok_w ? "" : " -- WRONG");
+}
+
+void
+callout_test(void)
+{
+	int	asked = 0, passed = 0, ok, ok3, ok4, ok5, ok6;
+
+	printf("callout_test: starting: a callout on another processor's "
+	       "queue, a wait timer's wakeup in the clock's interrupt, and the "
+	       "queues at the tick (#1025)\n");
+	ok = 0;
+	if (ct_remote(&ok)) {
+		asked++;
+		passed += ok;
+	}
+	ok = 0;
+	ok3 = 0;
+	if (ct_direct(&ok, &ok3)) {
+		asked++;
+		passed += ok3;
+	}
+	asked++;
+	passed += ok;
+	ok4 = 0;
+	ok5 = 0;
+	if (ct_phased(&ok4, &ok5)) {
+		asked += 2;
+		passed += ok4 + ok5;
+	}
+	ok6 = 0;
+	ct_extremes(&ok6);
+	asked++;
+	passed += ok6;
+	printf("callout_test: %d of %d arms passed%s\n", passed, asked,
+	       passed == asked ? "" : " -- WRONG");
+}

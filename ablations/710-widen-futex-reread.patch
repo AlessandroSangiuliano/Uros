@@ -5,10 +5,10 @@ Run: --entry 14 1200 -smp 4
 Premise: #710 widen: a futex waiter held [0-9]+ ms between its two reads
 
 diff --git a/uros/src/mach_kernel/kern/sync_sema.c b/uros/src/mach_kernel/kern/sync_sema.c
-index c6301e2d..b13968b8 100644
+index 8ff4b2b59..9568b33f8 100644
 --- a/uros/src/mach_kernel/kern/sync_sema.c
 +++ b/uros/src/mach_kernel/kern/sync_sema.c
-@@ -750,6 +750,41 @@ futex_pass_on_wake(event_t key)
+@@ -775,6 +775,41 @@ futex_pass_on_wake(event_t key)
  	thread_wakeup_one(key);
  }
  
@@ -50,15 +50,15 @@ index c6301e2d..b13968b8 100644
  static kern_return_t
  futex_wait(unsigned int *uaddr, unsigned int val, unsigned int timeout_ms,
  	   boolean_t is_private)
-@@ -759,6 +794,7 @@ futex_wait(unsigned int *uaddr, unsigned int val, unsigned int timeout_ms,
+@@ -784,6 +819,7 @@ futex_wait(unsigned int *uaddr, unsigned int val, unsigned int timeout_ms,
  	unsigned int	cur;
  	spl_t		s;
- 	int		ticks = 0;
+ 	uint64_t	ns = 0;
 +	boolean_t	hold;
  
  	key = futex_key(uaddr, is_private);
  	if (key == (event_t) 0)
-@@ -785,9 +821,12 @@ futex_wait(unsigned int *uaddr, unsigned int val, unsigned int timeout_ms,
+@@ -809,9 +845,12 @@ futex_wait(unsigned int *uaddr, unsigned int val, unsigned int timeout_ms,
  	 */
  	if (copyin((const char *) uaddr, (char *) &cur, sizeof(cur)) != 0)
  		return KERN_INVALID_ADDRESS;

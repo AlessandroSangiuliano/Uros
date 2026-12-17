@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #1025
+Takes out: a thread's wait timer running its wakeup in the clock's interrupt -- thread_timer_set() without C_DIRECT_EXEC hands thread_timeout() to the processor's softclock thread, a switch more for every timed wait, as the old list's softclock did; callout_test [2] must count the wakeups of its sleeps in a softclock thread.
+Accel: tcg,kvm
+Run: --entry 0 300 -smp 1
+Expect: callout_test: \[2\] .* -- WRONG \(#1025\)
+
+diff --git a/uros/src/mach_kernel/kern/sched_prim.c b/uros/src/mach_kernel/kern/sched_prim.c
+index 875a4c8e9..c7f3d1407 100644
+--- a/uros/src/mach_kernel/kern/sched_prim.c
++++ b/uros/src/mach_kernel/kern/sched_prim.c
+@@ -575,7 +575,7 @@ thread_timer_set(
+ {
+ 	(void) callout_reset_on(&thread->timer, when, precision,
+ 				(callout_func_t *) thread_timeout, thread,
+-				cpu_number(), flags | C_DIRECT_EXEC);
++				cpu_number(), flags);
+ }
+ 
+ /*

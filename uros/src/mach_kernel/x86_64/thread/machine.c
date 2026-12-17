@@ -1326,10 +1326,10 @@ load_context(thread_t thread)
 	 *
 	 * ⚠️ i386 can arm earlier because its timer sits in a class that spl
 	 * masks, so the first tick simply waits at the door until the AP drops
-	 * to spllo inside the scheduler.  Here it cannot: SPLHI is 14 and the
-	 * timer is class 15, left deliberately unmaskable so that a processor
-	 * holding a lock never stops answering the others.  So the clock is
-	 * started when it is safe rather than held back after it is started.
+	 * to spllo inside the scheduler.  Here it could not while the timer was
+	 * class 15, which SPLHI (14) lets through; since #522 it is class 14 and
+	 * SPLHI defers it (#717), but the clock is still started when it is safe
+	 * rather than held back after it is started.
 	 *
 	 * Every processor runs this for its own first thread, which is what
 	 * makes the tick per-processor: scheduler accounting on 64 processors
@@ -1408,8 +1408,9 @@ thread_machine_set_current(thread_t thread)
 	 *
 	 * current_thread() reads the per-CPU block, in one %gs-relative load
 	 * (<machine/cpu_data.h>), so the thread's identity changes with the
-	 * first store below, which an interrupt cannot land inside -- and the
-	 * tick can arrive here, being class 15 above SPLHI.  cpu_data[] is the
+	 * first store below, which an interrupt cannot land inside -- and an
+	 * interrupt can arrive here: a cross-call, class 15, above SPLHI at any
+	 * level, and the tick, class 14, below it (#522, #717).  cpu_data[] is the
 	 * machine-independent tree's array, read by processor number (ddb, the
 	 * quiet census), and is written second.  The syscall entry reads the
 	 * block's copy too, out of %gs before it has a stack.

@@ -294,6 +294,14 @@ kernel_trap(syscall_memory_object_lock_request,-175,7)
 kernel_trap(syscall_memory_object_discard_reply,-176,7)
 kernel_trap(syscall_memory_object_data_supply,-177,8)
 
+/*
+ *	urmach_wait_until (#1025) -- wait until a time on URMACH_MONOTONIC_CLOCK,
+ *	or for a time from now, within a precision: see <mach/mach_syscalls.h>.
+ *	The kernel's table counts its arguments per machine, three registers on
+ *	x86-64 and five words on i386; the stub carries none of them itself.
+ */
+kernel_trap(urmach_wait_until,-178,3)
+
 /* Traps for the old IPC interface. */
 
 #if	MACH_IPC_COMPAT

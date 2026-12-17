@@ -5,10 +5,10 @@ Run: --entry 25 600 -smp 4
 Expect: handoff: WRONG — a driver with an abort pending was parked by the hand-off
 
 diff --git a/uros/src/mach_kernel/kern/sched_prim.c b/uros/src/mach_kernel/kern/sched_prim.c
-index bb9b4a56..f582739b 100644
+index c3d2bd53d..f3b235be3 100644
 --- a/uros/src/mach_kernel/kern/sched_prim.c
 +++ b/uros/src/mach_kernel/kern/sched_prim.c
-@@ -1342,8 +1342,7 @@ unsigned int	handoff_declined_swapped;
+@@ -1489,8 +1489,7 @@ unsigned int	handoff_declined_swapped;
   *	Returns TRUE if the hand-off happened (current thread blocked and was
   *	later resumed).  Returns FALSE if no parked waiter was found (the
   *	caller should fall back to a normal block); a found-but-not-parked
@@ -18,7 +18,7 @@ index bb9b4a56..f582739b 100644
   */
  boolean_t
  thread_handoff_to_parked_waiter(
-@@ -1355,7 +1354,7 @@ thread_handoff_to_parked_waiter(
+@@ -1502,7 +1501,7 @@ thread_handoff_to_parked_waiter(
  	register thread_t	self = current_thread();
  	register simple_lock_t	lock;
  	thread_t		victim = THREAD_NULL;
@@ -27,7 +27,7 @@ index bb9b4a56..f582739b 100644
  	register int		ostate;
  	spl_t			s;
  
-@@ -1385,20 +1384,6 @@ thread_handoff_to_parked_waiter(
+@@ -1532,20 +1531,6 @@ thread_handoff_to_parked_waiter(
  		return FALSE;
  	}
  
@@ -46,9 +46,9 @@ index bb9b4a56..f582739b 100644
 -	thread_unlock(self);
 -
  	thread_lock(victim);
- 	reset_timeout_check(&victim->timer);
+ 	thread_timer_cancel(victim);	/* #1025 */
  	victim->wait_event = NO_EVENT;
-@@ -1418,15 +1403,14 @@ thread_handoff_to_parked_waiter(
+@@ -1565,15 +1550,14 @@ thread_handoff_to_parked_waiter(
  	ostate = victim->state;
  	parked = ((ostate & (TH_SCHED_STATE | TH_SWAPPED_OUT)) == TH_WAIT);
  

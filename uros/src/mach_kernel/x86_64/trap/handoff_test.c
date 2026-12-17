@@ -47,7 +47,7 @@
  * leaves the kernel and touches nothing of its task's but the task.
  */
 
-#include <kern/lock.h>			/* mutex_pause() */
+#include <kern/lock.h>			/* tick_pause() (#1025) */
 #include <kern/misc_protos.h>
 #include <kern/sched.h>			/* sched_tick */
 #include <kern/sched_prim.h>
@@ -153,7 +153,7 @@ hq_parked_on(thread_t th, event_t event)
 
 		if (parked)
 			return 1;
-		mutex_pause();
+		tick_pause();
 	}
 	return 0;
 }
@@ -238,7 +238,7 @@ hq_swapped_arm(void)
 	 * the scan, with the bar lowered to it and put back after.
 	 */
 	for (int i = 0; sched_tick <= th->sleep_stamp && i < 5 * hz; i++)
-		mutex_pause();
+		tick_pause();
 
 	old = maxslp;
 	maxslp = 0;
@@ -452,7 +452,7 @@ hq_aborted_arm(void)
 	 * and lose the futex's wakeup.
 	 */
 	for (int i = 0; i < 10 * hz && !hq_ran; i++)
-		mutex_pause();
+		tick_pause();
 	hq_quiet = 0;
 	if (!hq_ran) {
 		printf("handoff: WRONG — the hand-off declined for the driver's "

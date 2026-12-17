@@ -1,0 +1,30 @@
+Kind: widen
+Issue: #1025
+Holds open: the child of musl_test [38] off the processor while it spins -- the parent stops it with SIGSTOP 10 ms after the fork and lets it go on with SIGCONT 1 s later, as a thread that kept the processor from it would.  On a good tree the child does not count the second it stood still, spins on until it has been on the processor 500 ms, and wait4() gives it at least half of that
+Run: --entry 14 600 -smp 4
+Premise: musl_test \(rusage\) widen: the child stopped 10 ms in, for 1 s
+
+diff --git a/uros/src/tests/musl_test/musl_test.c b/uros/src/tests/musl_test/musl_test.c
+index 65ef0d484..9db169c3a 100644
+--- a/uros/src/tests/musl_test/musl_test.c
++++ b/uros/src/tests/musl_test/musl_test.c
+@@ -3069,6 +3069,19 @@ wait_rusage_run(void)
+ 		/* 0: it counted, as it must have, and long enough */
+ 		_exit(n == 0 ? 1 : on < RU_RUN_US ? RU_NOT_ON : 0);
+ 	}
++	{
++		/* 1025-widen-38-child-stopped: off the processor 1 s */
++		struct timespec	d = { 0, 10000000 };
++
++		(void)nanosleep(&d, NULL);
++		(void)kill(c, SIGSTOP);
++		d.tv_sec = 1;
++		d.tv_nsec = 0;
++		(void)nanosleep(&d, NULL);
++		(void)kill(c, SIGCONT);
++		printf("musl_test (rusage) widen: the child stopped 10 ms in, "
++		       "for 1 s\n");
++	}
+ 	r = wait4(c, &st, 0, &ru);
+ 	user_ms = ru.ru_utime.tv_sec * 1000 + ru.ru_utime.tv_usec / 1000;
+ 	sys_ms = ru.ru_stime.tv_sec * 1000 + ru.ru_stime.tv_usec / 1000;

@@ -91,6 +91,8 @@ tb_put_vector(struct line *l, unsigned v, unsigned tick)
 		put_s(l, " (call)");
 	else if (v == IPI_VECTOR_AST)
 		put_s(l, " (AST)");
+	else if (v == IPI_VECTOR_CALLOUT)
+		put_s(l, " (callout)");	/* #1025 */
 	else if (v == IPI_VECTOR_HALT)
 		put_s(l, " (halt)");
 }
@@ -140,7 +142,7 @@ tb_idle_window(uint64_t rate)
 	assert_wait((event_t) &tb_event, FALSE);
 	thread_set_timeout((int) secs * hz);
 	thread_block((void (*)(void)) 0);
-	reset_timeout_check(&current_thread()->timer);
+	thread_timer_cancel(current_thread());
 	t1 = rdtsc_ordered();
 	quiet_census_release();
 	cycles = t1 - t0;
