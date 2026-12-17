@@ -298,6 +298,68 @@ for i in range(int(nslots) if nslots is not None else 0):
               ev("cpu_data[%d].active_thread" % i),
               ev("processor_array[%d].runq.count" % i),
               ev("processor_array[%d].quantum" % i), ev("need_ast[%d]" % i)))
+# #1061: and each processor's clock.  In #1061's boot the master's tick stopped
+# 14 s in and stayed stopped, and this walk could say sched_tick and nothing of
+# why.  A processor whose timer is armed no more -- a tick lost on a one-shot
+# backend, which nothing arms again -- counts no more ticks where the others
+# go on, and the deadline it was last armed for falls behind theirs for as long
+# as the machine runs.  Its level and the vectors waiting for the level to
+# drop say whether a raise held the tick back; the deadline armed and its
+# callout queue's next event say whether the timer was armed at all.  What the
+# hardware holds, the local APIC's timer and its IRR and ISR, is qemu's to say:
+# the harness asks its monitor beside this walk.
+PERCPU = 0xffffe00000000000		# PERCPU_BASE, x86_64/pmap/layout.h: a page a processor
+
+
+def cev(name):
+    # clock_event.c's statics, by its file first: another file may have one so named.
+    v = ev("'clock_event.c'::%s" % name)
+    return v if v is not None else ev(name)
+
+
+def num(v):
+    try:
+        return int(v)
+    except Exception:
+        return None
+
+
+clocks = []
+for i in range(int(nslots) if nslots is not None else 0):
+    slot = ev("machine_slot[%d].is_cpu" % i)
+    if slot is None or not int(slot):
+        continue
+    pc = "((struct percpu *) %#x)" % (PERCPU + i * 0x1000)
+    pend = [num(ev("%s->pending[%d]" % (pc, k))) for k in range(4)]
+    vecs = [k * 64 + b for k in range(4) if pend[k] for b in range(64) if (pend[k] >> b) & 1]
+    ticks = num(cev("tick_count[%d]" % i))
+    armed = num(cev("armed_tsc[%d]" % i))
+    for_callout = num(cev("armed_for_callout[%d]" % i))
+    clocks.append((i, ticks, armed))
+    print("=== cpu%d clock: ipl=%s pending=%s deferred=%s replayed=%s in_replay=%s "
+          "pending_ticks=%s ticks=%s armed_tsc=%s%s due_tsc=%s callout_due_tsc=%s "
+          "in_handler=%s" % (
+              i, ev("%s->ipl" % pc), ",".join("%#x" % v for v in vecs) or "none",
+              ev("%s->deferred" % pc), ev("%s->replayed" % pc), ev("%s->in_replay" % pc),
+              ev("%s->pending_ticks" % pc), ticks, armed,
+              " (for its callouts)" if for_callout else "",
+              num(cev("due_tsc[%d]" % i)), num(cev("callout_due_tsc[%d]" % i)),
+              num(cev("in_clock_handler[%d]" % i))))
+# The line the harness repeats: each processor's ticks, and how far its armed
+# deadline is behind the latest any processor armed -- a processor that keeps
+# ticking arms a tick ahead of now, so the latest is about now.
+rate = num(ev("'tsc.c'::tsc_rate")) or num(ev("tsc_rate"))
+latest = max([a for _, _, a in clocks if a] or [0])
+parts = []
+for i, ticks, armed in clocks:
+    if not armed:
+        when = "not armed"
+    elif rate:
+        when = "armed %d ms behind the latest" % ((latest - armed) * 1000 // rate)
+    else:
+        when = "armed %d counts behind the latest" % (latest - armed)
+    parts.append("cpu%d %s ticks, %s" % (i, "?" if ticks is None else ticks, when))
+print("=== clocks: %s (#1061)" % ("; ".join(parts) or "none read"))
 # Addresses as unsigned: a kernel address read as a signed long is negative,
 # and the head read so never equalled the links that lead back to it.
 M64 = (1 << 64) - 1

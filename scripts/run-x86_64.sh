@@ -2660,6 +2660,30 @@ if [ -z "$RUN_END" ]; then
 	fi
 fi
 
+# #1061: and each processor's local APIC as qemu holds it, asked of qemu's
+# monitor before the walk attaches and stops the machine: the timer's LVT and
+# count, and the vectors in its IRR and ISR.  In #1061's boot the master's tick
+# stopped 14 s in, and nothing said whether its timer was armed, a vector was
+# held in service, or the interrupt was never delivered.  Every processor
+# `info cpus' names, by its index, whatever its APIC id.  And the run's seconds
+# at this moment, which the verdict sets beside the walk's sched_tick.
+CUT_SECONDS=""
+if [ "$CUT_SHORT" = 1 ]; then
+	CUT_SECONDS=$(( $(date +%s) - RUN_STARTED ))
+	_lapic_cpus=$(timeout 20 python3 -I "$REPO/scripts/qmp-hmp.py" "$QMP_SOCK" 'info cpus' 2>/dev/null |
+		sed -n 's/^[* ] *CPU #\([0-9][0-9]*\):.*/\1/p')
+	_lapic_asks=()
+	for _c in $_lapic_cpus; do
+		_lapic_asks+=("@$_c info lapic")
+	done
+	if [ ${#_lapic_asks[@]} -gt 0 ]; then
+		timeout 60 python3 -I "$REPO/scripts/qmp-hmp.py" "$QMP_SOCK" "${_lapic_asks[@]}" \
+			> "$LOG.lapic.txt" 2>&1 || true
+	else
+		echo "not asked: qemu's monitor named no processor" > "$LOG.lapic.txt"
+	fi
+fi
+
 # 🔴 A run cut short with the gdb stub on is walked before it is killed (#526).
 #
 # The kill below throws away the one thing a stall leaves: the machine in the
@@ -2860,6 +2884,30 @@ if [ "$CUT_SHORT" = 1 ]; then
 		echo "          is simply slow (check the governor: this one drops to"
 		echo "          1.4 GHz on battery) give it more seconds; if it is wedged,"
 		echo "          that is the bug."
+	fi
+	# 🔴 #1061: WHETHER THE TIMEOUTS HAD STOPPED, SAID AND NOT LEFT IN A FILE.
+	# sched_tick goes up once a second for as long as timeouts run, and in the
+	# 50 walks of silences before #1061 it was within 30 s of the run's
+	# length; in #1061's it was 14 after 620 s, the master's tick stopped,
+	# and nothing said so but a number in the walk beside the log.  The
+	# walk's clocks and qemu's local APICs are said here with it.  Without
+	# the stub there is no walk, and only the APICs are said.
+	if [ -s "$LOG.walk.txt" ]; then
+		_st=$(sed -n 's/^=== active=.* sched_tick=\([0-9][0-9]*\).*/\1/p' "$LOG.walk.txt" | head -n 1)
+		if [ -n "$_st" ] && [ -n "$CUT_SECONDS" ] && [ $((CUT_SECONDS - _st)) -gt 30 ]; then
+			echo "  then:   THE TIMEOUTS STOPPED (#1061): sched_tick read $_st when the"
+			echo "          run was cut, ${CUT_SECONDS}s in -- the timeouts stopped about ${_st}s"
+			echo "          in, $((CUT_SECONDS - _st))s before the cut."
+		elif [ -n "$_st" ] && [ -n "$CUT_SECONDS" ]; then
+			echo "          sched_tick read $_st when the run was cut, ${CUT_SECONDS}s in:"
+			echo "          the timeouts were running (#1061)."
+		fi
+		_clocks=$(sed -n 's/^=== clocks: //p' "$LOG.walk.txt" | head -n 1)
+		[ -z "$_clocks" ] || echo "          the clocks, from the walk: $_clocks"
+	fi
+	if [ -s "$LOG.lapic.txt" ]; then
+		echo "          the local APICs, from qemu's monitor (#1061), $LOG.lapic.txt:"
+		awk '/^== /{cpu=$2} /^LVTT/{t=$0} /^ISR/{i=$0} /^IRR/{r=$0; sub(/[ \t]+/," ",t); sub(/[ \t]+/," ",i); sub(/[ \t]+/," ",r); printf "            cpu %s: %s; %s; %s\n", substr(cpu,2), t, i, r}' "$LOG.lapic.txt"
 	fi
 	# #578: say what was being waited for, and whether the wire carries
 	# lines with two programs' output in them -- a boot whose expected line
