@@ -4,10 +4,10 @@ Takes out: the tick's trap_in_replay() question -- a tick held at SPLHI is ackno
 Run: --entry 0 600 -smp 4
 Expect: WRONG, a replayed handler acknowledged again
 diff --git a/uros/src/mach_kernel/x86_64/time/clock_event.c b/uros/src/mach_kernel/x86_64/time/clock_event.c
-index ab1b4b44a..d948e9aef 100644
+index a8c1f35d8..b44f0f07d 100644
 --- a/uros/src/mach_kernel/x86_64/time/clock_event.c
 +++ b/uros/src/mach_kernel/x86_64/time/clock_event.c
-@@ -1580,8 +1580,7 @@ clock_event_tick(struct trap_frame *frame)
+@@ -1590,8 +1590,7 @@ clock_event_tick(struct trap_frame *frame)
  	 * second acknowledgement there dismissed whatever the processor had in
  	 * service by then, which <trap/trap.h> says of trap_in_replay().
  	 */
@@ -16,4 +16,4 @@ index ab1b4b44a..d948e9aef 100644
 +	lapic_eoi();
  	(void) clock_event_arm_tick();
  	clock_event_callout_arm(cpu);	/* #1025: the queue's, if sooner */
- 	clock_event_lost_knock(cpu);	/* #1061: another's, if it lost one */
+ 	if (cpu == (unsigned) master_cpu)
