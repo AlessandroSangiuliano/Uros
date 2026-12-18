@@ -249,11 +249,20 @@ unsigned iommu_vtd_te_found_on(void);
 void iommu_vtd_te_off_inherited(void);
 unsigned iommu_vtd_te_running(void);
 
+/* #683: every Intel engine taken over as found (iommu_take_over()). */
+void iommu_vtd_take_over(struct iommu_takeover *out);
+
 /*
  * #659: whether a DMAR's flags byte opts out of x2APIC mode -- bit 1, valid
  * only with bit 0 set (Rev 5.20 §8.1).  Pure, for iommu_decode_check().
  */
 int iommu_vtd_dmar_opts_out(uint8_t flags);
+
+/*
+ * #683: whether a DMAR's flags byte opts out of DMA remapping -- bit 3, alone
+ * (Rev 5.20 §8.1).  Pure, for iommu_decode_check().
+ */
+int iommu_vtd_dmar_remap_opt_out(uint8_t flags);
 
 /*
  * #598: AMD's half.  Prepare writes every device table entry's interrupt
@@ -969,6 +978,9 @@ void iommu_record_vendor(enum iommu_vendor vendor);
  */
 void iommu_record_platform(unsigned address_bits, int interrupt_remapping,
 			   int x2apic_discouraged);
+
+/* #683: and whether it asks system software not to enable DMA remapping. */
+void iommu_record_remapping_opt_out(int discouraged);
 
 /*
  * Whether the reader's cursor finished exactly on the end the table's own

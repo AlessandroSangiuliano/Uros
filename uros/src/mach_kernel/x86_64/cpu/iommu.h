@@ -331,6 +331,14 @@ int iommu_platform_interrupt_remapping(void);
  */
 int iommu_x2apic_discouraged(void);
 
+/*
+ * #683: whether the firmware asks system software not to enable DMA remapping
+ * -- the DMAR's DMA_REMAP_OPT_OUT, bit 3 of its flags (VT-d 5.20 §8.1).  -I
+ * honours it and leaves translation off.  0 on AMD, whose IVRS has no such
+ * request.
+ */
+int iommu_dma_remapping_discouraged(void);
+
 unsigned iommu_unit_count(void);
 const struct iommu_unit *iommu_unit(unsigned index);
 
@@ -708,6 +716,23 @@ unsigned iommu_engines_remapping(void);
 unsigned iommu_translation_found_on(void);
 void iommu_turn_off_inherited_translation(void);
 unsigned iommu_engines_translating(void);
+
+/*
+ * #683: every engine taken over as found, in every boot and before anything
+ * programs one -- protected memory turned off, the fault interrupt masked, a
+ * predecessor's queue errors, fault records and overflow cleared -- and what
+ * it found and what it left, in engines (records: in records).  Intel's; all
+ * zero on AMD, whose enable decides its engine's state (#611, #677).
+ */
+struct iommu_takeover {
+	unsigned	engines;
+	unsigned	pmen_found, pmen_left;		/* protected memory on      */
+	unsigned	fectl_found, fectl_left;	/* fault message unmasked   */
+	unsigned	errors_found, errors_left;	/* IQE, ICE, ITE; left: any */
+	unsigned	records, overflows;		/* a predecessor's faults   */
+};
+
+void iommu_take_over(struct iommu_takeover *out);
 
 /*
  * ── Stage 2b: point the engines at those tables and let them run ─────

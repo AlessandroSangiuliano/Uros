@@ -49,6 +49,7 @@ static int			both_tables;
 static unsigned			platform_address_bits;
 static int			platform_interrupt_remapping;
 static int			x2apic_discouraged;
+static int			dma_remapping_discouraged;	/* #683 */
 
 static struct iommu_unit	units[IOMMU_MAX_UNITS];
 static unsigned			nunits;
@@ -200,7 +201,14 @@ void iommu_record_reset(void)
 	platform_address_bits = 0;
 	platform_interrupt_remapping = 0;
 	x2apic_discouraged = 0;
+	dma_remapping_discouraged = 0;
 	found_vendor = IOMMU_NONE;
+}
+
+/* #683: the DMAR's DMA_REMAP_OPT_OUT, read by iommu_vtd_read(). */
+void iommu_record_remapping_opt_out(int off)
+{
+	dma_remapping_discouraged = off;
 }
 
 /*
@@ -896,6 +904,14 @@ unsigned iommu_engines_translating(void)
 	return found_vendor == IOMMU_INTEL ? iommu_vtd_te_running() : 0;
 }
 
+void iommu_take_over(struct iommu_takeover *out)
+{
+	if (found_vendor == IOMMU_INTEL)
+		iommu_vtd_take_over(out);
+	else
+		*out = (struct iommu_takeover){ 0 };
+}
+
 unsigned iommu_platform_address_bits(void)
 {
 	return platform_address_bits;
@@ -909,6 +925,11 @@ int iommu_platform_interrupt_remapping(void)
 int iommu_x2apic_discouraged(void)
 {
 	return x2apic_discouraged;
+}
+
+int iommu_dma_remapping_discouraged(void)
+{
+	return dma_remapping_discouraged;
 }
 
 /*
@@ -1223,6 +1244,23 @@ int iommu_decode_check(unsigned *ran, unsigned *wrong, const char **which)
 			n++;
 			if (iommu_vtd_dmar_opts_out(f[i].flags) != f[i].out)
 				DECODE_BAD("the DMAR's x2APIC opt-out");
+		}
+	}
+
+	/*
+	 * #683: and its DMA_REMAP_OPT_OUT, bit 3 alone (Rev 5.20 §8.1): the
+	 * three below it are other flags, and bits 7:4 are reserved.
+	 */
+	{
+		static const struct { uint8_t flags; int out; } f[] = {
+			{ 0x0, 0 }, { 0x7, 0 }, { 0x8, 1 }, { 0xF, 1 },
+			{ 0x10, 0 }, { 0xF7, 0 },
+		};
+
+		for (unsigned i = 0; i < sizeof(f) / sizeof(f[0]); i++) {
+			n++;
+			if (iommu_vtd_dmar_remap_opt_out(f[i].flags) != f[i].out)
+				DECODE_BAD("the DMAR's DMA remapping opt-out");
 		}
 	}
 

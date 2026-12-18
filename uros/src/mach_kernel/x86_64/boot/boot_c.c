@@ -7258,6 +7258,8 @@ static void iommu_selftest(void)
 	kputs(" bits");
 	if (iommu_x2apic_discouraged())
 		kputs(", firmware asks for no x2apic");
+	if (iommu_dma_remapping_discouraged())		/* #683 */
+		kputs(", firmware asks for no dma remapping, which -I honours");
 	kputs("\r\n");
 
 	for (unsigned i = 0; i < units; i++) {
@@ -7888,6 +7890,74 @@ static void iommu_selftest(void)
 		}
 
 		/*
+		 * #683: every Intel engine taken over as found, in every boot
+		 * and before anything below programs one: protected memory a
+		 * predecessor left on blocks DMA and reports nothing, an
+		 * unmasked fault message goes out on a vector this kernel never
+		 * claimed, and its queue errors and fault records stop the queue
+		 * and fill the first poll.  Said with what it found, and WRONG of
+		 * whatever is still set once it is done.
+		 */
+		if (iommu_vendor() == IOMMU_INTEL) {
+			struct iommu_takeover to;
+
+			iommu_take_over(&to);
+			kputs("UrMach x86-64:   ");
+			kputdec(to.engines);
+			kputs(" engine(s) taken over as found: protected memory ");
+			if (to.pmen_found != 0) {
+				kputs("was on in ");
+				kputdec(to.pmen_found);
+				kputs(", turned off; ");
+			} else {
+				kputs("off; ");
+			}
+			kputs("the fault message ");
+			if (to.fectl_found != 0) {
+				kputs("unmasked in ");
+				kputdec(to.fectl_found);
+				kputs(", masked; ");
+			} else {
+				kputs("masked; ");
+			}
+			if (to.errors_found + to.records + to.overflows == 0) {
+				kputs("no queue error, fault record or overflow a"
+				      " predecessor left (#683)\r\n");
+			} else {
+				kputdec(to.errors_found);
+				kputs(" engine(s) with queue errors, ");
+				kputdec(to.records);
+				kputs(" fault record(s) and ");
+				kputdec(to.overflows);
+				kputs(" overflow(s) a predecessor left, cleared"
+				      " (#683)\r\n");
+			}
+			if (to.pmen_left != 0) {
+				kputs("UrMach x86-64:   protected memory still on in ");
+				kputdec(to.pmen_left);
+				kputs(" engine(s) after the takeover — WRONG, DMA to"
+				      " its regions refused and never reported"
+				      " (#683)\r\n");
+			}
+			if (to.fectl_left != 0) {
+				kputs("UrMach x86-64:   the fault message still unmasked"
+				      " in ");
+				kputdec(to.fectl_left);
+				kputs(" engine(s) after the takeover — WRONG, a fault"
+				      " would send it on a vector this kernel never"
+				      " claimed (#683)\r\n");
+			}
+			if (to.errors_left != 0) {
+				kputs("UrMach x86-64:   a queue error or a fault still"
+				      " set in ");
+				kputdec(to.errors_left);
+				kputs(" engine(s) after the takeover — WRONG, its queue"
+				      " stopped or its first poll a predecessor's"
+				      " (#683)\r\n");
+			}
+		}
+
+		/*
 		 * #598: what remapping must do before translation is on.  On
 		 * AMD that is every device table entry's interrupt half, which
 		 * an engine already running could have cached; on Intel there
@@ -7906,7 +7976,7 @@ static void iommu_selftest(void)
 		 * #432's "measure the cost rather than assume it" a thing
 		 * anyone can do.
 		 */
-		if (ok && boot_flag('I')) {
+		if (ok && boot_flag('I') && !iommu_dma_remapping_discouraged()) {
 			int on = iommu_enable_translation();	/* #684 */
 
 			kputs("UrMach x86-64:   -I given: translation ");
@@ -8083,9 +8153,15 @@ static void iommu_selftest(void)
 
 				iommu_turn_off_inherited_translation();
 				left = iommu_engines_translating();
-				kputs(boot_flag('I')
-				      ? "UrMach x86-64:   -I not run: translation "
-				      : "UrMach x86-64:   no -I: translation ");
+				if (!boot_flag('I'))
+					kputs("UrMach x86-64:   no -I: translation ");
+				else if (ok && iommu_dma_remapping_discouraged())
+					kputs("UrMach x86-64:   -I declined, the"
+					      " firmware asking for no dma"
+					      " remapping: translation ");
+				else
+					kputs("UrMach x86-64:   -I not run:"
+					      " translation ");
 				if (left != 0) {
 					kputs("still ON in ");
 					kputdec(left);
@@ -8103,7 +8179,13 @@ static void iommu_selftest(void)
 					      " (#683)\r\n");
 				}
 			}
-			if (ok) {
+			if (ok && boot_flag('I')) {
+				/* not judged here (#839) */
+				kputs("UrMach x86-64:   translation left OFF — -I"
+				      " given, and the DMAR's DMA_REMAP_OPT_OUT asks"
+				      " for no dma remapping (VT-d 5.20 §8.1):"
+				      " honoured (#683)\r\n");
+			} else if (ok) {
 				/* not judged here (#839) */
 				kputs("UrMach x86-64:   translation left OFF (pass"
 				      " -I to enable it) — nothing programmed\r\n");
