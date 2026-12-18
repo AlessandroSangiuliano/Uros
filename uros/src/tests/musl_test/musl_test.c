@@ -25,6 +25,7 @@
 #include <pthread.h>
 #include <setjmp.h>
 #include <signal.h>
+#include <spawn.h>	/* posix_spawn (#1146) */
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -4121,6 +4122,107 @@ arm_raise_stop(void)
 		r > 0 && (r & RS_PIPE) ? "; pipe2() refused" : "");
 }
 
+/*
+ * ── [55] posix_spawn() comes back to its caller (#1146) ────────────────────
+ *
+ * musl's posix_spawn() started its child with __clone(CLONE_VM|CLONE_VFORK),
+ * and libposix-uros's __clone() makes a thread in the caller's own task, with
+ * no TLS: at one processor posix_spawn() answered at once with the thread's
+ * port name for a pid and the program never started, waitpid() saying
+ * ECHILD; at four the thread faulted on its own thread state, and the fault
+ * ended the caller (#1165).  A child of this arm's own calls posix_spawn() on
+ * /hello_world, which exits 0, waits for the pid it was given, and answers
+ * SPAWN_RETURNED when that pid ended with hello_world's status.
+ */
+#define SPAWN_RETURNED	 55	/* [55]/[56]'s child came back, and read right */
+#define SPAWN_BAD_STATUS 56	/* it came back; the status it read was wrong */
+#define SPAWN_FAILED	 57	/* it came back; the call said it failed */
+#define SPAWN_NO_CHILD	 58	/* it came back; the pid it gave is no child */
+
+static int
+spawn_probe(void)
+{
+	char	*argv[2];
+	char	*envp[1];
+	pid_t	pid = 0, got;
+	int	st = 0;
+
+	argv[0] = (char *)"/hello_world";
+	argv[1] = NULL;
+	envp[0] = NULL;
+	if (posix_spawn(&pid, "/hello_world", NULL, NULL, argv, envp) != 0)
+		return SPAWN_FAILED;
+	got = waitpid(pid, &st, 0);
+	if (got < 0 && errno == ECHILD)
+		return SPAWN_NO_CHILD;
+	return got == pid && WIFEXITED(st) && WEXITSTATUS(st) == 0 ?
+	       SPAWN_RETURNED : SPAWN_BAD_STATUS;
+}
+
+/* What [55] and [56] say of their child's answer `r'. */
+static void
+spawn_verdict(int arm, const char *call, int r)
+{
+	if (bounded_fork_refused(arm, r))
+		return;
+	if (r == SPAWN_RETURNED)
+		verdict(arm, 1, "%s came back to its caller, and the status "
+			"of what it started was read", call);
+	else if (r == SPAWN_BAD_STATUS)
+		verdict(arm, 0, "%s came back to its caller, and the status "
+			"read of what it started was not that program's", call);
+	else if (r == SPAWN_FAILED)
+		verdict(arm, 0, "%s came back to its caller, saying it failed",
+			call);
+	else if (r == SPAWN_NO_CHILD)
+		verdict(arm, 0, "%s came back to its caller with a pid that "
+			"names no child of it: waitpid() answered ECHILD", call);
+	else if (r == -1)
+		verdict(arm, 0, "%s did not come back in 10 s, and its caller "
+			"was killed", call);
+	else
+		verdict(arm, 0, "%s did not come back: its caller's pid ended "
+			"with status %d, what it started ended its caller and "
+			"took its place", call, r);
+}
+
+static void
+arm_posix_spawn(void)
+{
+	if (!program_is_there(55, "/hello_world"))
+		return;
+	spawn_verdict(55, "posix_spawn() of /hello_world",
+		      run_bounded(spawn_probe, 10));
+}
+
+/*
+ * ── [56] system() comes back to its caller (#1146) ─────────────────────────
+ *
+ * musl's system() is a posix_spawn() of /bin/sh and a waitpid() of the pid it
+ * gave.  The disk has no /bin/sh, and the right answer is then -1 with
+ * posix_spawn()'s ENOENT; a shell that ran answers 3 in the status.
+ */
+static int
+system_probe(void)
+{
+	int	st = system("exit 3"), e = errno;
+
+	if (st == -1 && e == ECHILD)
+		return SPAWN_NO_CHILD;
+	/* No /bin/sh on the disk: posix_spawn()'s ENOENT, and -1, is right. */
+	if (st == -1)
+		return e == ENOENT && access_by_stat("/bin/sh") != 0 ?
+		       SPAWN_RETURNED : SPAWN_FAILED;
+	return WIFEXITED(st) && WEXITSTATUS(st) == 3 ?
+	       SPAWN_RETURNED : SPAWN_BAD_STATUS;
+}
+
+static void
+arm_system(void)
+{
+	spawn_verdict(56, "system(\"exit 3\")", run_bounded(system_probe, 10));
+}
+
 int
 main(int argc, char **argv)
 {
@@ -4222,6 +4324,10 @@ main(int argc, char **argv)
 	/* #1044: a signal a process sends itself, delivered before kill() returns. */
 	arm_raise_handler();
 	arm_raise_stop();
+
+	/* #1146: posix_spawn() and system() come back to their caller. */
+	arm_posix_spawn();
+	arm_system();
 
 	printf("musl_test: %d of %d arms passed%s\n", arms_passed, arms_run,
 	       arms_passed == arms_run ? "" : " -- WRONG");
