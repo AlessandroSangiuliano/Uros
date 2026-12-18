@@ -5,12 +5,13 @@ Run: --entry 14 600 -smp 4
 Expect: name_server: do_mach_notify_port_deleted
 
 diff --git a/uros/src/servers/name_server/nprocs.c b/uros/src/servers/name_server/nprocs.c
+index de81da491..0d5f31389 100644
 --- a/uros/src/servers/name_server/nprocs.c
 +++ b/uros/src/servers/name_server/nprocs.c
-@@ -933,6 +933,7 @@
- kern_return_t
- do_mach_notify_port_deleted(mach_port_t notify, mach_port_t name)
- {
+@@ -1327,6 +1327,7 @@ do_mach_notify_port_deleted(mach_port_t notify, mach_port_t name)
+ 		   "theirs (#1157)\n", program, mark);
+ 	return KERN_SUCCESS;
+     }
 +    panic("%s: do_mach_notify_port_deleted\n", program);
      printf("%s: a port-deleted notification%s for 0x%x, on its notification "
  	   "port: said, and the name server goes on (#995)\n", program,
