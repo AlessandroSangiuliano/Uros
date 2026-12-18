@@ -4829,15 +4829,17 @@ arm_fork_signals(void)
  * caught back to its default, and keep the calling thread's mask and the
  * signals pending.  An exec'd image ran __uros_signals_init() from scratch:
  * every signal at SIG_DFL, the mask empty and nothing pending.  A child
- * catches SIGUSR1, ignores SIGUSR2, blocks SIGALRM and raises it, and execs
- * this program, which reads the four back.
+ * catches SIGUSR1, ignores SIGUSR2, blocks SIGALRM and SIGURG and raises
+ * SIGURG, and execs this program, which reads the four back.  The pending one
+ * is SIGURG, whose default ignores it: an image that kept the pending signals
+ * and not the mask takes it at once, where a pending SIGALRM would end it.
  */
 #define ES_CAUGHT	1	/* SIGUSR1 not back at its default */
 #define ES_IGNORED	2	/* SIGUSR2 not kept ignored */
 #define ES_BLOCKED	4	/* SIGALRM not kept blocked */
 #define ES_SETUP	8	/* the child's sigaction(), raise() or sigprocmask() refused */
 #define ES_EXEC		16	/* the execve() came back */
-#define ES_PENDING	32	/* SIGALRM not kept pending */
+#define ES_PENDING	32	/* SIGURG not kept pending */
 
 static volatile sig_atomic_t	es_caught;
 
@@ -4859,12 +4861,13 @@ exec_signals_run(void)
 	sa.sa_handler = es_handler;
 	sigemptyset(&s);
 	sigaddset(&s, SIGALRM);
+	sigaddset(&s, SIGURG);
 	if (sigaction(SIGUSR1, &sa, NULL) != 0 ||
 	    signal(SIGUSR2, SIG_IGN) == SIG_ERR ||
 	    raise(SIGUSR1) != 0 || es_caught != 1 ||
 	    sigprocmask(SIG_BLOCK, &s, NULL) != 0 ||
-	    raise(SIGALRM) != 0 || sigpending(&p) != 0 ||
-	    !sigismember(&p, SIGALRM))
+	    raise(SIGURG) != 0 || sigpending(&p) != 0 ||
+	    !sigismember(&p, SIGURG))
 		return ES_SETUP;
 	argv[0] = (char *)"/musl_test";
 	argv[1] = (char *)"exec-signals";
@@ -4889,7 +4892,7 @@ as_exec_signals_child(void)
 	if (sigprocmask(SIG_BLOCK, NULL, &cur) != 0 ||
 	    !sigismember(&cur, SIGALRM))
 		wrong |= ES_BLOCKED;
-	if (sigpending(&p) != 0 || !sigismember(&p, SIGALRM))
+	if (sigpending(&p) != 0 || !sigismember(&p, SIGURG))
 		wrong |= ES_PENDING;
 	return wrong;
 }
@@ -4905,18 +4908,18 @@ arm_exec_signals(void)
 	if (bounded_fork_refused(64, r))
 		return;
 	verdict(64, r == 0, "an image exec'd after catching SIGUSR1, ignoring "
-		"SIGUSR2 and blocking SIGALRM, pending, answered %d%s%s%s%s%s%s%s",
-		r,
+		"SIGUSR2 and blocking SIGALRM, SIGURG pending, answered "
+		"%d%s%s%s%s%s%s%s", r,
 		/* not judged here (#839) */
 		r == 0 ? ": SIGUSR1 at its default, SIGUSR2 ignored, SIGALRM "
-		"blocked and pending" : "",
+		"blocked, SIGURG pending" : "",
 		r < 0 ? ": it did not end in 30 s" : "",
 		r > 0 && (r & ES_CAUGHT) ? "; SIGUSR1 NOT at its default" : "",
 		r > 0 && (r & ES_IGNORED) ? "; SIGUSR2 NOT kept ignored" : "",
 		r > 0 && (r & ES_BLOCKED) ? "; SIGALRM NOT kept blocked" : "",
-		r > 0 && (r & ES_PENDING) ? "; SIGALRM NOT pending" : "",
+		r > 0 && (r & ES_PENDING) ? "; SIGURG NOT pending" : "",
 		r > 0 && (r & (ES_SETUP | ES_EXEC))
-		? "; setup or execve() FAILED" : "");
+		? "; setup or exec FAILED" : "");
 }
 
 /*
