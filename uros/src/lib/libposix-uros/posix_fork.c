@@ -93,6 +93,7 @@ extern mach_port_t  __uros_proc_port;
 extern mach_port_t  __uros_exec_port;     /* defined as static — fwd here via getter */
 extern unsigned int __uros_my_pid;
 extern __uros_port_t __cached_task_self;  /* in handlers.c */
+extern void __uros_sig_fork_child(void);   /* signals.c (#1169) */
 extern void          __uros_post_fork_init(void);
 
 /* posix_exec.c keeps __uros_exec_port file-static for lookup caching.
@@ -241,6 +242,8 @@ __uros_fork(void)
          *    __uros_post_fork_init re-allocate + re-register.
          */
         __cached_task_self = 0;
+        /* #1169: no signal pending, before musl's fork() puts the mask back */
+        __uros_sig_fork_child();
         /* Reset the MIG caches (reply port + task-self) BEFORE anything
          * that issues an RPC: the parent's reply port is meaningless
          * in our fresh IPC space.  __uros_set_thread_area_tp installs the

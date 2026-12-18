@@ -1,0 +1,23 @@
+Kind: ablation
+Issue: #1169
+Over: 1169-widen-signal-thread-decides-late.patch
+Takes out: the signal thread's second look at the masks -- a signal it adds to the pending set stays there even when a thread unblocked it meanwhile and looked at the set before it was there, so musl_test [67]'s last SIGUSR1, unblocked while the signal thread waits to keep it, must never run
+Run: --entry 14 300
+Expect: musl_test: \[67\] WRONG -- .*LOST
+
+diff --git a/uros/src/lib/libposix-uros/signals.c b/uros/src/lib/libposix-uros/signals.c
+index 127e1210c..a51570439 100644
+--- a/uros/src/lib/libposix-uros/signals.c
++++ b/uros/src/lib/libposix-uros/signals.c
+@@ -264,10 +264,7 @@ sig_take(int signo)
+         (void)syscall_thread_switch(MACH_PORT_NULL, SWITCH_OPTION_WAIT, 400);
+     }
+     __atomic_fetch_or(&__sig_pending, SIG_BIT(signo), __ATOMIC_SEQ_CST);
+-    if ((__uros_sig_unblocked() & SIG_BIT(signo)) &&
+-        (__atomic_fetch_and(&__sig_pending, ~SIG_BIT(signo), __ATOMIC_SEQ_CST)
+-         & SIG_BIT(signo)))
+-        sig_act(signo);
++    /* 1169-no-second-look: kept, whoever unblocked it meanwhile */
+ }
+ 
+ /* #1169: every pending signal some thread has unblocked now, delivered. */

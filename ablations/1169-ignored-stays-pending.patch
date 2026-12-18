@@ -1,0 +1,28 @@
+Kind: ablation
+Issue: #1169
+Takes out: the dropping of a pending signal set to be ignored -- __uros_sigaction() leaves it pending, so musl_test [66]'s SIGUSR2, pending and set to SIG_IGN, must still be pending
+Run: --entry 14 300
+Expect: musl_test: \[66\] WRONG -- .*SIG_IGN did NOT drop it
+
+diff --git a/uros/src/lib/libposix-uros/signals.c b/uros/src/lib/libposix-uros/signals.c
+index 68b2b4ed4..0a7940ddc 100644
+--- a/uros/src/lib/libposix-uros/signals.c
++++ b/uros/src/lib/libposix-uros/signals.c
+@@ -640,16 +640,7 @@ __uros_sigaction(int signo, const void *act_, void *old_)
+         slot->sa_handler = act->handler;
+         slot->sa_flags   = (int)act->flags;
+         memcpy(&slot->sa_mask, act->mask, sizeof act->mask);
+-        /*
+-         * #1169: a pending signal set to SIG_IGN, or to SIG_DFL when its
+-         * default is to ignore it, is dropped, blocked or not (POSIX's
+-         * sigaction()).
+-         */
+-        if (slot->sa_handler == SIG_IGN ||
+-            (slot->sa_handler == SIG_DFL &&
+-             proc_sig_default(signo) == PROC_SIG_DFL_IGN))
+-            __atomic_fetch_and(&__sig_pending, ~SIG_BIT(signo),
+-                               __ATOMIC_SEQ_CST);
++        /* 1169-ignored-stays-pending: SIG_IGN drops nothing pending */
+     }
+     return 0;
+ }

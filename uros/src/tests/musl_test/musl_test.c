@@ -5076,6 +5076,326 @@ arm_thread_masks(void)
 		r > 0 && (r & TM_SETUP) ? "; a call FAILED" : "");
 }
 
+/*
+ * ── [66] A signal sent while blocked waits for its unblocking (#1169) ──
+ *
+ * POSIX keeps a blocked signal pending, once however often it was sent, shows
+ * it in sigpending(), and delivers it before the sigprocmask() that unblocks
+ * it returns.  A fork child starts with no signal pending, and a pending
+ * signal set to SIG_IGN is dropped.  libposix-uros delivered every signal as
+ * it came, blocked or not, and did not serve sigpending().  A child with a
+ * handler for SIGUSR1 blocks it and raises it twice, reads sigpending(),
+ * forks a child that reads its own, and unblocks SIGUSR1; the handler
+ * unblocks SIGUSR2 in its own mask, which POSIX puts back as it returns.
+ * Then the child raises SIGUSR2 blocked, which must wait all the same, sets
+ * it to SIG_IGN and back, and unblocks it.
+ */
+#define BP_EARLY	1	/* a handler ran while its signal was blocked */
+#define BP_UNSEEN	2	/* sigpending() did not show SIGUSR1 */
+#define BP_RUNS		4	/* SIGUSR1's handler had not run once when the unblocking returned */
+#define BP_KEPT		8	/* sigpending() showed SIGUSR1 once it had run */
+#define BP_CHILD	16	/* a fork child had SIGUSR1 pending */
+#define BP_IGNORED	32	/* SIGUSR2, pending and set to SIG_IGN, was not dropped */
+#define BP_SETUP	128	/* a sigaction(), sigprocmask() or the child's wait refused */
+
+static volatile sig_atomic_t	bp_usr1, bp_usr2;
+
+static void
+bp_handler(int signo)
+{
+	sigset_t	u;
+
+	if (signo == SIGUSR1) {
+		bp_usr1++;
+		sigemptyset(&u);
+		sigaddset(&u, SIGUSR2);
+		(void)sigprocmask(SIG_UNBLOCK, &u, NULL);
+	} else {
+		bp_usr2++;
+	}
+}
+
+static int
+blocked_pending_run(void)
+{
+	struct sigaction	sa;
+	sigset_t		s1, s2, p;
+	pid_t			c;
+	int			st = 0, wrong = 0;
+
+	memset(&sa, 0, sizeof sa);
+	sa.sa_handler = bp_handler;
+	sigemptyset(&s1);
+	sigaddset(&s1, SIGUSR1);
+	sigemptyset(&s2);
+	sigaddset(&s2, SIGUSR2);
+	if (sigaction(SIGUSR1, &sa, NULL) != 0 ||
+	    sigaction(SIGUSR2, &sa, NULL) != 0 ||
+	    sigprocmask(SIG_BLOCK, &s1, NULL) != 0)
+		return BP_SETUP;
+	(void)raise(SIGUSR1);
+	(void)raise(SIGUSR1);
+	if (bp_usr1 != 0)
+		wrong |= BP_EARLY;
+	if (sigpending(&p) != 0 || !sigismember(&p, SIGUSR1))
+		wrong |= BP_UNSEEN;
+	c = fork();
+	if (c < 0)
+		return fork_refused_status();
+	if (c == 0) {
+		if (sigpending(&p) != 0)
+			_exit(2);
+		_exit(sigismember(&p, SIGUSR1) ? 1 : 0);
+	}
+	if (waitpid(c, &st, 0) != c || !WIFEXITED(st) || WEXITSTATUS(st) > 2)
+		wrong |= BP_SETUP;
+	else if (WEXITSTATUS(st) == 1)
+		wrong |= BP_CHILD;
+	else if (WEXITSTATUS(st) == 2)
+		wrong |= BP_UNSEEN;
+	if (sigprocmask(SIG_UNBLOCK, &s1, NULL) != 0)
+		return wrong | BP_SETUP;
+	if (bp_usr1 != 1)
+		wrong |= BP_RUNS;
+	if (sigpending(&p) == 0 && sigismember(&p, SIGUSR1))
+		wrong |= BP_KEPT;
+
+	if (sigprocmask(SIG_BLOCK, &s2, NULL) != 0)
+		return wrong | BP_SETUP;
+	(void)raise(SIGUSR2);
+	if (bp_usr2 != 0)
+		return wrong | BP_EARLY;
+	sa.sa_handler = SIG_IGN;
+	if (sigaction(SIGUSR2, &sa, NULL) != 0)
+		return wrong | BP_SETUP;
+	if (sigpending(&p) == 0 && sigismember(&p, SIGUSR2))
+		wrong |= BP_IGNORED;
+	sa.sa_handler = bp_handler;
+	if (sigaction(SIGUSR2, &sa, NULL) != 0 ||
+	    sigprocmask(SIG_UNBLOCK, &s2, NULL) != 0)
+		return wrong | BP_SETUP;
+	if (bp_usr2 != 0)
+		wrong |= BP_IGNORED;
+	return wrong;
+}
+
+static void
+arm_blocked_pending(void)
+{
+	int	r = run_bounded(blocked_pending_run, 30);
+
+	if (bounded_fork_refused(66, r))
+		return;
+	verdict(66, r == 0, "a signal raised while blocked answered %d%s%s%s%s%s%s%s%s",
+		r,
+		/* not judged here (#839) */
+		r == 0 ? ": SIGUSR1, raised twice, was pending once, none in a "
+		"fork child, ran once as it was unblocked, and SIGUSR2, pending, "
+		"was dropped by SIG_IGN" : "",
+		r < 0 ? ": it did not end in 30 s" : "",
+		r > 0 && (r & BP_EARLY) ? "; a handler RAN while blocked" : "",
+		r > 0 && (r & BP_UNSEEN) ? "; sigpending() did NOT show it" : "",
+		r > 0 && (r & BP_RUNS) ? "; NOT run once by its unblocking" : "",
+		r > 0 && (r & BP_KEPT) ? "; still pending once run" : "",
+		r > 0 && (r & BP_CHILD) ? "; a fork child had it PENDING" : "",
+		r > 0 && (r & (BP_IGNORED | BP_SETUP)) ?
+		"; SIG_IGN did NOT drop it, or a call FAILED" : "");
+}
+
+/*
+ * ── [67] A signal sent to the process waits for a thread that has it
+ *    unblocked (#1169) ──
+ *
+ * POSIX delivers a signal sent to a process to one of its threads that has
+ * it unblocked, and keeps it pending while every thread blocks it -- a thread
+ * being made among them, which starts with its maker's mask.  The main thread
+ * blocks SIGUSR1 and raises it, makes a thread and sends itself SIGUSR2, whose
+ * handler runs: SIGUSR1 must still wait.  The thread unblocks SIGUSR1, which
+ * must have run when its sigprocmask() returns; the main thread sends it
+ * again, and it must run; the thread blocks it, the main thread sends it, and
+ * it must wait, shown by sigpending(); the thread unblocks it, and it must
+ * have run.  Last the thread blocks it, another process sends it, and the
+ * thread unblocks it 50 ms after it was asked for, while the signal thread
+ * may still be deciding, and it must run within two seconds.  It comes from
+ * another process, which queues nothing behind it: the mark a kill() of the
+ * caller's own process queues (#1044) has the pending signals looked at
+ * again, and would deliver one a thread's unblocking had missed.
+ */
+#define PT_EARLY	1	/* SIGUSR1 ran while every thread blocked it */
+#define PT_NEWBORN	2	/* a thread being made took it, its maker blocking it */
+#define PT_LATE		4	/* its unblocking returned before it had run */
+#define PT_HELD		8	/* it did not run, a thread having it unblocked */
+#define PT_UNSEEN	16	/* sigpending() did not show it while it waited */
+#define PT_LOST		32	/* unblocked as it was being sent, it never ran */
+#define PT_SETUP	128	/* a sigaction(), pthread_sigmask(), the thread or a wait refused */
+
+static volatile sig_atomic_t	pt_usr1, pt_usr2;
+static pthread_mutex_t		pt_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t		pt_cond = PTHREAD_COND_INITIALIZER;
+static int			pt_step;
+
+static void
+pt_handler(int signo)
+{
+	if (signo == SIGUSR1)
+		pt_usr1++;
+	else
+		pt_usr2++;
+}
+
+static void
+pt_reach(int step)
+{
+	(void)pthread_mutex_lock(&pt_lock);
+	pt_step = step;
+	(void)pthread_cond_broadcast(&pt_cond);
+	(void)pthread_mutex_unlock(&pt_lock);
+}
+
+static void
+pt_wait_for(int step)
+{
+	(void)pthread_mutex_lock(&pt_lock);
+	while (pt_step < step)
+		(void)pthread_cond_wait(&pt_cond, &pt_lock);
+	(void)pthread_mutex_unlock(&pt_lock);
+}
+
+/* 1 if SIGUSR1 has run `n' times by `ms' milliseconds from now. */
+static int
+pt_ran_by(int n, long ms)
+{
+	for (long t = 0; pt_usr1 < n && t < ms; t += 10)
+		nap_ms(10);
+	return pt_usr1 >= n;
+}
+
+static void *
+pt_thread(void *arg)
+{
+	sigset_t	s1;
+	int		wrong = 0;
+
+	(void)arg;
+	sigemptyset(&s1);
+	sigaddset(&s1, SIGUSR1);
+	pt_wait_for(1);
+	if (pthread_sigmask(SIG_UNBLOCK, &s1, NULL) != 0)
+		wrong |= PT_SETUP;
+	else if (pt_usr1 != 1)
+		wrong |= PT_LATE;
+	pt_reach(2);
+	pt_wait_for(3);
+	if (pthread_sigmask(SIG_BLOCK, &s1, NULL) != 0)
+		wrong |= PT_SETUP;
+	pt_reach(4);
+	pt_wait_for(5);
+	if (pthread_sigmask(SIG_UNBLOCK, &s1, NULL) != 0)
+		wrong |= PT_SETUP;
+	else if (pt_usr1 != 3)
+		wrong |= PT_LATE;
+	if (pthread_sigmask(SIG_BLOCK, &s1, NULL) != 0)
+		wrong |= PT_SETUP;
+	pt_reach(6);
+	pt_wait_for(7);
+	nap_ms(50);
+	if (pthread_sigmask(SIG_UNBLOCK, &s1, NULL) != 0)
+		wrong |= PT_SETUP;
+	else if (!pt_ran_by(4, 2000))
+		wrong |= PT_LOST;
+	return (void *)(uintptr_t)wrong;
+}
+
+static int
+process_signal_run(void)
+{
+	struct sigaction	sa;
+	sigset_t		s1, p;
+	pthread_t		th;
+	void			*back = NULL;
+	pid_t			sender, self = getpid();
+	int			wrong = 0, go[2];
+	char			b;
+
+	/*
+	 * The other process, which sends SIGUSR1 once it reads a byte -- to the
+	 * pid it was given: getppid() is not served, and answers -1.
+	 */
+	if (pipe(go) != 0)
+		return PT_SETUP;
+	sender = fork();
+	if (sender < 0)
+		return fork_refused_status();
+	if (sender == 0) {
+		(void)close(go[1]);
+		if (read(go[0], &b, 1) == 1)
+			(void)kill(self, SIGUSR1);
+		_exit(0);
+	}
+	(void)close(go[0]);
+
+	memset(&sa, 0, sizeof sa);
+	sa.sa_handler = pt_handler;
+	sigemptyset(&s1);
+	sigaddset(&s1, SIGUSR1);
+	if (sigaction(SIGUSR1, &sa, NULL) != 0 ||
+	    sigaction(SIGUSR2, &sa, NULL) != 0 ||
+	    pthread_sigmask(SIG_BLOCK, &s1, NULL) != 0)
+		return PT_SETUP;
+	(void)raise(SIGUSR1);
+	if (pt_usr1 != 0)
+		wrong |= PT_EARLY;
+	if (pthread_create(&th, NULL, pt_thread, NULL) != 0)
+		return wrong | PT_SETUP;
+	(void)kill(getpid(), SIGUSR2);
+	if (pt_usr2 != 1 || pt_usr1 != (wrong & PT_EARLY ? 1 : 0))
+		wrong |= pt_usr2 != 1 ? PT_SETUP : PT_NEWBORN;
+
+	pt_reach(1);
+	pt_wait_for(2);
+	(void)kill(getpid(), SIGUSR1);
+	if (!pt_ran_by(2, 2000))
+		wrong |= PT_HELD;
+	pt_reach(3);
+	pt_wait_for(4);
+	(void)kill(getpid(), SIGUSR1);
+	if (pt_usr1 != 2)
+		wrong |= PT_EARLY;
+	if (sigpending(&p) != 0 || !sigismember(&p, SIGUSR1))
+		wrong |= PT_UNSEEN;
+	pt_reach(5);
+	pt_wait_for(6);
+	pt_reach(7);
+	if (write(go[1], "x", 1) != 1)
+		wrong |= PT_SETUP;
+	if (pthread_join(th, &back) != 0 || waitpid(sender, NULL, 0) != sender)
+		return wrong | PT_SETUP;
+	return wrong | (int)(uintptr_t)back;
+}
+
+static void
+arm_process_signal(void)
+{
+	int	r = run_bounded(process_signal_run, 30);
+
+	if (bounded_fork_refused(67, r))
+		return;
+	verdict(67, r == 0, "a signal sent to a process of two threads answered "
+		"%d%s%s%s%s%s%s%s%s", r,
+		/* not judged here (#839) */
+		r == 0 ? ": it waited while each blocked it, a thread being made "
+		"too, and ran when one had it unblocked, before an unblocking "
+		"returned, and once unblocked as it was sent" : "",
+		r < 0 ? ": it did not end in 30 s" : "",
+		r > 0 && (r & PT_EARLY) ? "; RAN while each blocked it" : "",
+		r > 0 && (r & PT_NEWBORN) ? "; a thread being made TOOK it" : "",
+		r > 0 && (r & PT_LATE) ? "; an unblocking returned BEFORE it" : "",
+		r > 0 && (r & PT_HELD) ? "; HELD, a thread unblocking it" : "",
+		r > 0 && (r & PT_UNSEEN) ? "; sigpending() did NOT show it" : "",
+		r > 0 && (r & (PT_LOST | PT_SETUP)) ?
+		"; LOST, or a call FAILED" : "");
+}
+
 int
 main(int argc, char **argv)
 {
@@ -5186,6 +5506,9 @@ main(int argc, char **argv)
 	arm_fork_signals();
 	arm_exec_signals();
 	arm_thread_masks();
+	/* #1169: a blocked signal waits, for the process and in each thread. */
+	arm_blocked_pending();
+	arm_process_signal();
 
 	/* #1146: posix_spawn() and system() come back to their caller. */
 	arm_posix_spawn();
