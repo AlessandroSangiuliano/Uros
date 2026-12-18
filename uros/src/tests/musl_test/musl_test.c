@@ -4822,26 +4822,22 @@ arm_fork_signals(void)
 }
 
 /*
- * ── [64] An exec'd image keeps the ignored signals and the mask (#1169) ───
+ * ── [64] An exec'd image keeps the ignored signals, the mask and the pending
+ *    signals (#1169) ──
  *
  * POSIX has an exec keep ignored each signal its caller ignored, put each it
- * caught back to its default, and keep the calling thread's mask.  An exec'd
- * image ran __uros_signals_init() from scratch: every signal at SIG_DFL and
- * the mask empty.  A child catches SIGUSR1, ignores SIGUSR2 and blocks
- * SIGALRM, and execs this program, which reads the three back.
- *
- * Each side waits for its own signal thread before it reads or sets the
- * mask, because musl's start() sets the process's one mask back, as that
- * thread starts, to what it was when the thread was made (#1169).  The child
- * raises SIGUSR1 before it blocks SIGALRM, and the image raises SIGURG, whose
- * default does nothing, before it reads its mask: raise() returns once the
- * signal thread has taken the signal (#1044).
+ * caught back to its default, and keep the calling thread's mask and the
+ * signals pending.  An exec'd image ran __uros_signals_init() from scratch:
+ * every signal at SIG_DFL, the mask empty and nothing pending.  A child
+ * catches SIGUSR1, ignores SIGUSR2, blocks SIGALRM and raises it, and execs
+ * this program, which reads the four back.
  */
 #define ES_CAUGHT	1	/* SIGUSR1 not back at its default */
 #define ES_IGNORED	2	/* SIGUSR2 not kept ignored */
 #define ES_BLOCKED	4	/* SIGALRM not kept blocked */
 #define ES_SETUP	8	/* the child's sigaction(), raise() or sigprocmask() refused */
 #define ES_EXEC		16	/* the execve() came back */
+#define ES_PENDING	32	/* SIGALRM not kept pending */
 
 static volatile sig_atomic_t	es_caught;
 
@@ -4856,7 +4852,7 @@ static int
 exec_signals_run(void)
 {
 	struct sigaction	sa;
-	sigset_t		s;
+	sigset_t		s, p;
 	char			*argv[3], *envp[1];
 
 	memset(&sa, 0, sizeof sa);
@@ -4866,7 +4862,9 @@ exec_signals_run(void)
 	if (sigaction(SIGUSR1, &sa, NULL) != 0 ||
 	    signal(SIGUSR2, SIG_IGN) == SIG_ERR ||
 	    raise(SIGUSR1) != 0 || es_caught != 1 ||
-	    sigprocmask(SIG_BLOCK, &s, NULL) != 0)
+	    sigprocmask(SIG_BLOCK, &s, NULL) != 0 ||
+	    raise(SIGALRM) != 0 || sigpending(&p) != 0 ||
+	    !sigismember(&p, SIGALRM))
 		return ES_SETUP;
 	argv[0] = (char *)"/musl_test";
 	argv[1] = (char *)"exec-signals";
@@ -4881,17 +4879,18 @@ static int
 as_exec_signals_child(void)
 {
 	struct sigaction	got;
-	sigset_t		cur;
+	sigset_t		cur, p;
 	int			wrong = 0;
 
 	if (sigaction(SIGUSR1, NULL, &got) != 0 || got.sa_handler != SIG_DFL)
 		wrong |= ES_CAUGHT;
 	if (sigaction(SIGUSR2, NULL, &got) != 0 || got.sa_handler != SIG_IGN)
 		wrong |= ES_IGNORED;
-	(void)raise(SIGURG);		/* the signal thread has started */
 	if (sigprocmask(SIG_BLOCK, NULL, &cur) != 0 ||
 	    !sigismember(&cur, SIGALRM))
 		wrong |= ES_BLOCKED;
+	if (sigpending(&p) != 0 || !sigismember(&p, SIGALRM))
+		wrong |= ES_PENDING;
 	return wrong;
 }
 
@@ -4905,18 +4904,19 @@ arm_exec_signals(void)
 	r = run_bounded(exec_signals_run, 30);
 	if (bounded_fork_refused(64, r))
 		return;
-	verdict(64, r == 0, "an image exec'd by a process that catches SIGUSR1, "
-		"ignores SIGUSR2 and blocks SIGALRM answered %d%s%s%s%s%s%s", r,
+	verdict(64, r == 0, "an image exec'd after catching SIGUSR1, ignoring "
+		"SIGUSR2 and blocking SIGALRM, pending, answered %d%s%s%s%s%s%s%s",
+		r,
 		/* not judged here (#839) */
 		r == 0 ? ": SIGUSR1 at its default, SIGUSR2 ignored, SIGALRM "
-		"blocked" : "",
+		"blocked and pending" : "",
 		r < 0 ? ": it did not end in 30 s" : "",
-		r > 0 && (r & ES_CAUGHT) ? "; SIGUSR1 NOT back at its default"
-		: "",
+		r > 0 && (r & ES_CAUGHT) ? "; SIGUSR1 NOT at its default" : "",
 		r > 0 && (r & ES_IGNORED) ? "; SIGUSR2 NOT kept ignored" : "",
 		r > 0 && (r & ES_BLOCKED) ? "; SIGALRM NOT kept blocked" : "",
+		r > 0 && (r & ES_PENDING) ? "; SIGALRM NOT pending" : "",
 		r > 0 && (r & (ES_SETUP | ES_EXEC))
-		? "; the child's setup or its execve() FAILED" : "");
+		? "; setup or execve() FAILED" : "");
 }
 
 /*
