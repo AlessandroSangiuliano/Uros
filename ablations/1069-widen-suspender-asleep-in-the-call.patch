@@ -1,0 +1,58 @@
+Kind: widen
+Issue: #1069
+Holds open: the suspender off its processor inside thread_suspend(), before the stop is asked -- the call naps 5 ms at its start, as act_lock_thread() naps for a lock another holds and as the message waits for the space lock cap_test's sweep holds asleep, at one processor, for a thread of the caller's own task that is ready to run and not yet asked to stop: act_test [8]'s spinner turns inside the call in every round, as it did 37700 times in a boot of the epic at b146545f under TCG (run 49999044160), with nothing yet asking it to stop.  On a good tree [8] says those turns, the kernel's count of returns to ring 3 asked to stop says nothing, and the arm passes
+Run: --entry 14 1200 -smp 1
+Premise: #1069 widen: thread_suspend\(\) naps [0-9]+ ms before it asks thread 0x[0-9a-f]+ to stop
+Premise: act_test: \[8\] a spinner asked to stop while it was off its processor never turned again once thread_suspend answered: 10 rounds at one processor \(#603\); in the call, [1-9][0-9]* with at most [1-9][0-9]* turns
+
+diff --git a/uros/src/mach_kernel/kern/thread_act.c b/uros/src/mach_kernel/kern/thread_act.c
+index 76d882094..726889354 100644
+--- a/uros/src/mach_kernel/kern/thread_act.c
++++ b/uros/src/mach_kernel/kern/thread_act.c
+@@ -405,6 +405,38 @@ thread_release(
+ 		nudge( thr_act );
+ }
+ 
++/*
++ * #1069 widen: thread_suspend() naps WIDEN_1069_NAPS milliseconds before it
++ * asks for the stop, as act_lock_thread() naps for a lock another holds and as
++ * the message waits for a space lock cap_test's sweep holds asleep -- at one
++ * processor, for a thread of the caller's own task that is ready to run and
++ * not yet asked to stop: act_test [8]'s spinner, and [7]'s page toucher.  The
++ * thread runs while its suspender naps, before anything has asked it to stop.
++ * The first WIDEN_1069_SAID say so on the console.
++ */
++#define	WIDEN_1069_NAPS		5
++#define	WIDEN_1069_SAID		4
++
++static int	widen_1069_holds;
++
++static void
++widen_1069_nap(thread_act_t thr_act)
++{
++	thread_t	thread = thr_act->thread;
++	int		i;
++
++	if (machine_info.avail_cpus != 1 || thr_act->task != current_task() ||
++	    thr_act->user_stop_count != 0 || thread == THREAD_NULL ||
++	    thread == current_thread() ||
++	    (thread->state & (TH_RUN | TH_WAIT)) != TH_RUN)
++		return;
++	if (widen_1069_holds++ < WIDEN_1069_SAID)
++		printf("#1069 widen: thread_suspend() naps %d ms before it asks "
++		       "thread %p to stop\n", WIDEN_1069_NAPS, thread);
++	for (i = 0; i < WIDEN_1069_NAPS; i++)
++		mutex_pause();
++}
++
+ kern_return_t
+ thread_suspend(
+ 	register thread_act_t	thr_act)
+@@ -414,6 +446,7 @@ thread_suspend(
+ 	if (thr_act == THR_ACT_NULL) {
+ 		return(KERN_INVALID_ARGUMENT);
+ 	}
++	widen_1069_nap(thr_act);
+ 	thread = act_lock_thread(thr_act);
+ 	if (!thr_act->active) {
+ 		act_unlock_thread(thr_act);

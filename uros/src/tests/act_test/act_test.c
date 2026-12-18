@@ -1735,23 +1735,28 @@ arm_seven_suspend_in_page_faults(void)
  * whose return takes the AST even in one pass: the arm asks nothing there,
  * and says so.
  *
- * #1069: and only the turns that came after the call.  The suspender can lose
- * the processor between its read of the count and its call -- a thread woken
- * at its own deadline preempts it there, where until #1025 every timeout was
- * taken just after a tick -- and the spinner then has its quantum before
- * anything asked it to stop.  The development kernel's count of returns to
- * ring 3 asked to stop was 0 in the boots that said WRONG of it, two on
- * #1025's union.  So the spinner stamps each turn with the TSC, this thread
- * stamps the call, and a round whose every added turn came before the call is
- * asked again, ARM8_AGAIN times at most.
+ * #1069: and the turns inside the call are said, not judged.  thread_suspend()
+ * is a message the kernel serves in this thread: it translates the thread's
+ * name under this task's space lock, which cap_test's sweep holds asleep
+ * (#926, #1148), and act_lock_thread() naps for a lock another holds -- and
+ * the spinner turns while this thread waits there, before anything has asked
+ * it to stop.  On the epic at b146545f a round so said WRONG of 37700 turns
+ * at one processor under TCG, the development kernel's count of returns to
+ * ring 3 asked to stop at 0; a stamp of the call before the message, which
+ * #1069's first round took for the moment of the stop, cannot be that -- arm
+ * seven met the same of its pages on 07/10, its 🔴 note above.  The count is
+ * the exact judge of a spinner that goes back to ring 3 asked to stop, and at
+ * one processor says WRONG itself (trap.c, return_ast_check(),
+ * thread_return_ast_report()).  What this arm judges is a turn after
+ * thread_suspend() answered, by when the spinner has stopped.
+ * ablations/1069-widen-suspender-asleep-in-the-call.patch holds the sleep
+ * open, and 1069-turns-in-the-call-judged over it judges those turns again.
  */
 #define	ARM8_ROUNDS	10
-#define	ARM8_AGAIN	10
 #define	ARM8_NOT_ASKED	(-1)
 
 static volatile mach_port_t		arm_eight_thread;
 static volatile unsigned long		arm_eight_spins;
-static volatile unsigned long long	arm_eight_last;	/* its last turn's TSC */
 static volatile int			arm_eight_stop;
 
 static void *
@@ -1760,10 +1765,8 @@ the_thread_that_spins(void *arg)
 	(void) arg;
 
 	arm_eight_thread = mach_thread_self();
-	while (!arm_eight_stop) {
+	while (!arm_eight_stop)
 		arm_eight_spins++;
-		arm_eight_last = __builtin_ia32_rdtsc();
-	}
 	return NULL;
 }
 
@@ -1784,9 +1787,8 @@ arm_eight_suspend_a_spinner(void)
 {
 	pthread_t		spinner;
 	unsigned long		asked, answered, later, most = 0;
-	unsigned long long	called, last;
 	unsigned		ncpu = processors();
-	int			i, round, ran_on = 0, ran_after = 0, again = 0;
+	int			i, round, ran_on = 0, ran_after = 0;
 	kern_return_t		kr;
 
 	if (ncpu != 1) {
@@ -1812,10 +1814,8 @@ arm_eight_suspend_a_spinner(void)
 	for (round = 0; round < ARM8_ROUNDS; round++) {
 		nap(20);		/* it runs; this comes back */
 		asked = arm_eight_spins;
-		called = __builtin_ia32_rdtsc();
 		kr = thread_suspend(arm_eight_thread);
 		answered = arm_eight_spins;
-		last = arm_eight_last;
 		if (kr != KERN_SUCCESS) {
 			printf("act_test: [8] thread_suspend answered %d — "
 			       "WRONG\n", kr);
@@ -1825,21 +1825,6 @@ arm_eight_suspend_a_spinner(void)
 		}
 		nap(30);
 		later = arm_eight_spins;
-		if (answered != asked && later == answered && last < called) {
-			/* #1069: every turn came before the call */
-			(void) thread_resume(arm_eight_thread);
-			if (++again > ARM8_AGAIN) {
-				printf("act_test: [8] NOT ASKED — in %d rounds this "
-				       "thread lost the processor between its read "
-				       "and its call, and the spinner turned before "
-				       "anything asked it to stop (#1069)\n", again);
-				arm_eight_stop = 1;
-				(void) pthread_join(spinner, NULL);
-				return ARM8_NOT_ASKED;
-			}
-			round--;
-			continue;
-		}
 		if (answered - asked > most)
 			most = answered - asked;
 		if (answered != asked)
@@ -1857,17 +1842,11 @@ arm_eight_suspend_a_spinner(void)
 		       ran_after, ARM8_ROUNDS);
 		return 0;
 	}
-	if (ran_on != 0) {
-		printf("act_test: [8] in %d of %d rounds a spinner asked to stop "
-		       "while it was off its processor spun on: up to %lu turns "
-		       "inside thread_suspend — WRONG (#603)\n",
-		       ran_on, ARM8_ROUNDS, most);
-		return 0;
-	}
 	printf("act_test: [8] a spinner asked to stop while it was off its "
-	       "processor never turned again: %d rounds at one processor "
-	       "(#603), and %d asked again, this thread off the processor "
-	       "before its call (#1069)\n", ARM8_ROUNDS, again);
+	       "processor never turned again once thread_suspend answered: %d "
+	       "rounds at one processor (#603); in the call, %d with at most "
+	       "%lu turns, the kernel's to judge (#1069)\n",
+	       ARM8_ROUNDS, ran_on, most);
 	return 1;
 }
 
