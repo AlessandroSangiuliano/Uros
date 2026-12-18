@@ -324,12 +324,22 @@ __uros_signals_init(void)
     int is_post_fork = (__uros_my_pid != 0
                         && __uros_proc_port != MACH_PORT_NULL);
 
-    /* Initialise table: every signal defaults to SIG_DFL, empty mask. */
-    for (int i = 0; i < PROC_NSIG; i++)
-        __sig_actions[i].sa_handler = SIG_DFL;
-    sigemptyset(&__sig_mask);
-
     if (!is_post_fork) {
+        /*
+         * 0. Initialise table: every signal defaults to SIG_DFL, empty mask
+         * -- in a new process alone (#1169).  A fork child keeps its
+         * parent's actions and mask, as POSIX has it: both are this
+         * process's memory, which the fork copied as it stood, the handlers'
+         * addresses good here as there.  musl's fork() has put back the mask
+         * its caller had (src/process/fork.c) before it runs the child
+         * handler that brings us here, and the signal thread made below sets
+         * the mask, as it starts, to that same one (pthread_create()'s
+         * start()).
+         */
+        for (int i = 0; i < PROC_NSIG; i++)
+            __sig_actions[i].sa_handler = SIG_DFL;
+        sigemptyset(&__sig_mask);
+
         /* 1. Resolve proc_server. */
         kr = lookup_proc_server(&__uros_proc_port);
         if (kr != KERN_SUCCESS)
