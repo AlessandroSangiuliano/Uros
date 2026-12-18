@@ -730,6 +730,7 @@ struct iommu_takeover {
 	unsigned	fectl_found, fectl_left;	/* fault message unmasked   */
 	unsigned	errors_found, errors_left;	/* IQE, ICE, ITE; left: any */
 	unsigned	records, overflows;		/* a predecessor's faults   */
+	unsigned	queues_off, queues_unquiesced;	/* a predecessor's queue on */
 };
 
 void iommu_take_over(struct iommu_takeover *out);

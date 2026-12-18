@@ -2753,6 +2753,47 @@ void iommu_vtd_take_over(struct iommu_takeover *out)
 				fsts & VTD_FSTS_QUEUE;
 		}
 
+		/*
+		 * A queue a predecessor left on, quiesced and turned off: this
+		 * kernel starts its own where it wants one (vtd_queue_start()).
+		 * "Once enabled, to disable the queued invalidation interface,
+		 * software must: Quiesce the invalidation queue" (§6.5.2) --
+		 * which a queue stopped on an error never is: its head stays on
+		 * the descriptor it refused, in the predecessor's ring, which
+		 * this kernel cannot correct, and clearing IQE has it fetched
+		 * and refused again.  Such a queue is turned off unquiesced and
+		 * its error cleared again; the global invalidations this
+		 * kernel's own queue sends first cover whatever it held.
+		 */
+		if ((*(volatile uint32_t *)(regs + VTD_GSTS) & VTD_GSTS_QIES)
+		    && !vtd_queue_running(i)) {
+			unsigned spin = 0;
+			uint32_t keep;
+			int drained;
+
+			while (VTD_IQ_INDEX(*(volatile uint64_t *)(regs + VTD_IQH))
+			       != VTD_IQ_INDEX(*(volatile uint64_t *)(regs + VTD_IQT))
+			       && !(*(volatile uint32_t *)(regs + VTD_FSTS)
+				    & VTD_FSTS_QUEUE)
+			       && ++spin < VTD_QUEUE_SPINS)
+				;
+			drained = VTD_IQ_INDEX(*(volatile uint64_t *)(regs + VTD_IQH))
+				  == VTD_IQ_INDEX(*(volatile uint64_t *)(regs + VTD_IQT));
+
+			keep = *(volatile uint32_t *)(regs + VTD_GSTS) & VTD_GSTS_KEEP;
+			*(volatile uint32_t *)(regs + VTD_GCMD) =
+				keep & ~(uint32_t)VTD_GCMD_QIE;
+			(void) wait_bit(regs, VTD_GSTS, VTD_GSTS_QIES, 0, 0);
+
+			out->queues_off++;
+			if (!drained) {
+				out->queues_unquiesced++;
+				*(volatile uint32_t *)(regs + VTD_FSTS) =
+					*(volatile uint32_t *)(regs + VTD_FSTS)
+					& VTD_FSTS_QUEUE;
+			}
+		}
+
 		if (iommu_vtd_records_of(i, &v)) {
 			out->records += vtd_walk_records(&v, 0);
 			if (*v.fsts & VTD_FSTS_PFO) {
