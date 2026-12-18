@@ -1,0 +1,65 @@
+Kind: widen
+Issue: #1061
+Holds open: the master away from its looks with the backstop's next beat not yet in -- once, 2 s after callout_test [9]'s silence was mended, the master is held 1.2 s inside its tick with the 8254's channel 0 stopped, and the channel is started again just before the look, so that the look comes 1.2 s after the one before and the 8254's next beat 52 ms after it.  So a fixed boot of the union's giro on OMEGA, 1147-tick-drains-again under TCG at one processor, had a tick come 1084 ms after its deadline and the backstop say the 8254 silent a second
+Run: --entry 14 300
+Premise: clock_event: \[widen\] the master held [0-9]+ ms in its tick with the 8254 stopped, started again before its next look
+Note: one processor, so that no other waits 1.2 s on the master for an interprocessor interrupt; the hold is in the master's tick, interrupts off, as a held processor or a host that does not run it leaves the look
+
+diff --git a/uros/src/mach_kernel/x86_64/time/backstop.c b/uros/src/mach_kernel/x86_64/time/backstop.c
+index 650779c2a..fc9c8ee44 100644
+--- a/uros/src/mach_kernel/x86_64/time/backstop.c
++++ b/uros/src/mach_kernel/x86_64/time/backstop.c
+@@ -80,6 +80,18 @@ static volatile uint32_t	mended;		/* silences mended, the machine's */
+ static volatile uint32_t	mended_said;
+ static uint32_t			mended_ms[BACKSTOP_SAID];	/* how long silent */
+ static uint32_t			mended_gap_ms[BACKSTOP_SAID];	/* looked every */
++
++/*
++ * 1061-widen-master-away-with-the-8254: once, 2 s after callout_test [9]'s
++ * silence was mended, the master held 1.2 s inside its tick with the 8254's
++ * channel 0 stopped, and the channel started again just before the look --
++ * so that the look comes 1.2 s after the one before, its tick overdue, and
++ * the 8254's next beat 52 ms after it, as in the fixed boot of the union's
++ * giro whose tick came 1084 ms late.
++ */
++static int			widen_state;
++static uint64_t			widen_t0, widen_held_ms;
++static volatile int		widen_said;
+ static volatile uint32_t	mended_asked;	/* callout_test [9]'s */
+ static volatile int		silence_asked;
+ static volatile int		skip_ack;
+@@ -242,6 +254,21 @@ backstop_tick(void)
+ 	 */
+ 	if (!proved || rate == 0)
+ 		return;
++	/* 1061-widen-master-away-with-the-8254 */
++	if (widen_state == 0 && mended_asked > 0 && !silence_asked &&
++	    source == BACKSTOP_PIT) {
++		widen_state = 1;
++		widen_t0 = rdtsc();
++	} else if (widen_state == 1 && rdtsc() - widen_t0 >= 2 * rate) {
++		uint64_t	h0 = rdtsc();
++
++		widen_state = 2;
++		pit_periodic_stop();
++		while (rdtsc() - h0 < rate / 10 * 12)
++			cpu_pause();
++		(void) pit_periodic_start(BACKSTOP_PIT_HZ);
++		widen_held_ms = (rdtsc() - h0) / (rate / 1000);
++	}
+ 	b = beats;
+ 	now = rdtsc();
+ 	gap = last_look != 0 && now > last_look ? now - last_look : 0;
+@@ -358,6 +385,12 @@ backstop_drain_report(void)
+ {
+ 	uint32_t	k = mended, s;
+ 
++	/* 1061-widen-master-away-with-the-8254: said once, in thread context */
++	if (widen_state == 2 && __sync_bool_compare_and_swap(&widen_said, 0, 1))
++		printf("clock_event: [widen] the master held %llu ms in its tick "
++		       "with the 8254 stopped, started again before its next "
++		       "look (1061-widen-master-away-with-the-8254)\n",
++		       (unsigned long long) widen_held_ms);
+ 	smp_rmb();
+ 	while ((s = mended_said) < k && s < BACKSTOP_SAID)
+ 		if (__sync_bool_compare_and_swap(&mended_said, s, s + 1))

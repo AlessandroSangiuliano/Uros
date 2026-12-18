@@ -1,0 +1,23 @@
+Kind: ablation
+Issue: #1061
+Over: 1061-widen-master-away-with-the-8254.patch
+Takes out: the master's absence from the backstop's judgement -- a look that comes 100 ms or more after the one before judges the silence again, as before d7451db98, so that the look after the widen's hold finds the 8254 silent since before the hold and mends it
+Accel: tcg,kvm
+Run: --entry 14 300
+Expect: clock_event: the backstop, the 8254, was silent [0-9]+ ms while the master looked every [0-9]+ ms at most: its channel 0 started again, the 1st time -- WRONG \(#1061\)
+
+diff --git a/uros/src/mach_kernel/x86_64/time/backstop.c b/uros/src/mach_kernel/x86_64/time/backstop.c
+index fc9c8ee44..47655ddba 100644
+--- a/uros/src/mach_kernel/x86_64/time/backstop.c
++++ b/uros/src/mach_kernel/x86_64/time/backstop.c
+@@ -289,8 +289,8 @@ backstop_tick(void)
+ 	 * every BACKSTOP_LOOK_GAP_MS at least -- the line says how long, and how
+ 	 * often it looked.
+ 	 */
+-	if (b != seen_beats || now < seen_tsc ||
+-	    gap >= BACKSTOP_LOOK_GAP_MS * rate / 1000) {
++	/* 1061-look-after-a-gap-judges: a look after the master's absence judges */
++	if (b != seen_beats || now < seen_tsc) {
+ 		seen_beats = b;
+ 		seen_tsc = now;
+ 		silence_from = now;
