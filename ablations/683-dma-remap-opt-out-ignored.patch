@@ -1,0 +1,21 @@
+Kind: ablation
+Issue: #683
+Over: 683-widen-dma-remap-opt-out.patch
+Takes out: honouring the DMAR's DMA_REMAP_OPT_OUT under -I -- -I turns translation on whatever the firmware asks, as before 04959813
+Run: --iommu intel --entry 16 300 -smp 1
+Expect: -I given: translation IS ON
+Note: the ablated boot passes its harness -- translation on is no failure in itself -- and what tells it is this line, which the fixed arm, declining -I, never prints
+
+diff --git a/uros/src/mach_kernel/x86_64/boot/boot_c.c b/uros/src/mach_kernel/x86_64/boot/boot_c.c
+index 9869fbd40..4a54e0a65 100644
+--- a/uros/src/mach_kernel/x86_64/boot/boot_c.c
++++ b/uros/src/mach_kernel/x86_64/boot/boot_c.c
+@@ -7976,7 +7976,7 @@ static void iommu_selftest(void)
+ 		 * #432's "measure the cost rather than assume it" a thing
+ 		 * anyone can do.
+ 		 */
+-		if (ok && boot_flag('I') && !iommu_dma_remapping_discouraged()) {
++		if (ok && boot_flag('I')) {
+ 			int on = iommu_enable_translation();	/* #684 */
+ 
+ 			kputs("UrMach x86-64:   -I given: translation ");
