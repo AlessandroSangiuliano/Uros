@@ -1,0 +1,21 @@
+Kind: ablation
+Issue: #1165
+Takes out: the refusal of a chdir action: posix_spawn() skips it and answers 0, where Uros, with no current directory, can honour none
+Run: --entry 14 300
+Expect: musl_test: \[62\] WRONG -- .*posix_spawn\(\) answered 0 where it must refuse
+
+diff --git a/uros/src/lib/libposix-uros/posix_spawn.c b/uros/src/lib/libposix-uros/posix_spawn.c
+index c2abf8641..22f696965 100644
+--- a/uros/src/lib/libposix-uros/posix_spawn.c
++++ b/uros/src/lib/libposix-uros/posix_spawn.c
+@@ -136,8 +136,8 @@ spawn_section(unsigned char *sp, const struct __uros_spawn_op *ops, int nops,
+                 return -ENAMETOOLONG;
+             len = (sizeof *a + pathlen + 7) & ~(size_t)7;
+             break;
+-        default:        /* chdir, fchdir: no current directory here */
+-            return -ENOSYS;
++        default:        /* 1165-chdir-ignored: chdir, fchdir, skipped */
++            continue;
+         }
+         if (len > (size_t)(end - p))
+             return -ENOMEM;

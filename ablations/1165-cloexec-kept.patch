@@ -1,0 +1,22 @@
+Kind: ablation
+Issue: #1165
+Takes out: the close of the close-on-exec files handed only for a dup2(): the child keeps them open after its actions, as no exec would
+Run: --entry 14 300
+Expect: musl_test: \[58\] WRONG -- .*54, close-on-exec, was still open in the child
+
+diff --git a/uros/src/lib/libposix-uros/posix_exec_fds.c b/uros/src/lib/libposix-uros/posix_exec_fds.c
+index 7202b03e2..d9f17d420 100644
+--- a/uros/src/lib/libposix-uros/posix_exec_fds.c
++++ b/uros/src/lib/libposix-uros/posix_exec_fds.c
+@@ -276,9 +276,8 @@ run_spawn_actions(const unsigned char *page, int *after, int nafter)
+         }
+         p += len;
+     }
+-    for (i = 0; i < (uint32_t)nafter; i++)
+-        if (after[i] >= 0)
+-            (void)__uros_close(after[i]);
++    /* 1165-cloexec-kept: the close-on-exec sources left open */
++    (void)after;
+ }
+ 
+ /*

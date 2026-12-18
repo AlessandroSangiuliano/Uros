@@ -1,0 +1,21 @@
+Kind: ablation
+Issue: #1165
+Takes out: the order of the file actions: musl's list is walked from its head, the action added last run first, so that the dup2() comes before the open it copies
+Run: --entry 14 300
+Expect: musl_test: \[57\] WRONG -- posix_spawn\(\)'s file actions
+
+diff --git a/uros/src/contrib/musl/src/process/posix_spawn.c b/uros/src/contrib/musl/src/process/posix_spawn.c
+index 2e2792f11..23b44013f 100644
+--- a/uros/src/contrib/musl/src/process/posix_spawn.c
++++ b/uros/src/contrib/musl/src/process/posix_spawn.c
+@@ -45,8 +45,8 @@ int posix_spawn(pid_t *restrict res, const char *restrict path,
+ 		n++;
+ 		ops = malloc(n * sizeof *ops);
+ 		if (!ops) return ENOMEM;
+-		/* The list's head is the action added last: from its tail back. */
+-		for (; op; op = op->prev, i++) {
++		/* 1165-actions-in-reverse: from the head, the last added first */
++		for (op = fa->__actions; op; op = op->next, i++) {
+ 			ops[i].cmd = op->cmd;
+ 			ops[i].fd = op->fd;
+ 			ops[i].srcfd = op->srcfd;
