@@ -5,15 +5,15 @@ Run: --entry 14 300
 Expect: musl_test: \[64\] WRONG -- .*answered 2; SIGUSR2 NOT kept ignored
 
 diff --git a/uros/src/lib/libposix-uros/posix_exec.c b/uros/src/lib/libposix-uros/posix_exec.c
-index 4606a0f5b..a7267bb33 100644
+index 77c58b0cc..32a56c606 100644
 --- a/uros/src/lib/libposix-uros/posix_exec.c
 +++ b/uros/src/lib/libposix-uros/posix_exec.c
-@@ -479,7 +479,7 @@ __uros_execve(const char *path, char *const argv[], char *const envp[])
+@@ -481,7 +481,7 @@ __uros_execve(const char *path, char *const argv[], char *const envp[])
      h.magic   = UROS_SPAWN_HANDOFF_MAGIC;
      h.flags   = UROS_SPAWN_HAS_MASK;
      h.sigmask = mask;
 -    h.ignored = ignored;
 +    h.ignored = 0;      /* 1169-exec-keeps-no-ignored: none ignored still */
+     h.pending = __uros_sig_pending_set();
      int r = __uros_spawn_ext(path, argv, envp, NULL, NULL, NULL,
                               1 /* replace_self: hand our pid to the new task */,
-                              NULL, &h, sizeof h, 0, 0, 0);
