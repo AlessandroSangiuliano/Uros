@@ -2,6 +2,8 @@ Kind: ablation
 Issue: #598
 Takes out: the FSB guard and LegacyReplacement at once -- the double fault hpet_ev_start()'s no-route panic is for.  With interrupts remapped and no table naming the HPET, choose_route() takes the FSB message anyway, fsb_compose() finds no entry it can write, and legacy_route() has nothing to fall back to.  The panic must name that cause, not "where the probe had found one"
 Run: --iommu intel --hpet fsb --entry 38 900 -smp 1
+Accel: tcg
+Note: under TCG only, until #1133.  Under KVM the plain intel-iommu keeps the host's full irqchip and remaps nothing (run-x86_64.sh, #659): the boot says "interrupt remapping: firmware says no" and builds no remapping table, so what this takes out is never reached and both arms pass there -- caught under TCG and not under KVM in every giro that asked both
 Expect: panic\(cpu [0-9]+\): clock_event: hpet: no route -- comparator [0-9]+'s entry for its FSB message could not be written, and there is no LegacyReplacement to fall back to
 
 diff --git a/uros/src/mach_kernel/x86_64/time/hpet_event.c b/uros/src/mach_kernel/x86_64/time/hpet_event.c
