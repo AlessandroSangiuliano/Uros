@@ -1,25 +1,27 @@
 Kind: ablation
 Issue: #683
 Over: 683-widen-queue-error-left.patch
-Takes out: turning off a queue a predecessor left on -- the takeover quiesces it and leaves it running, where this kernel then cannot start its own
+Takes out: turning off a queue a predecessor left on -- the takeover quiesces it, a wait of this kernel's its last descriptor, and leaves it running, where this kernel then cannot start its own
 Run: --iommu intel --entry 16 300 -smp 1
 Expect: a predecessor's invalidation queue still on in [0-9]+ engine\(s\) after the takeover — WRONG
 
 diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c b/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c
-index d4ec5663c..95b7eb71a 100644
+index a62f3fe9a..874024aad 100644
 --- a/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c
 +++ b/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c
-@@ -2882,11 +2882,8 @@ void iommu_vtd_take_over(struct iommu_takeover *out)
- 			    == VTD_IQ_INDEX(*(volatile uint64_t *)(regs + VTD_IQT))
- 			    && !(*(volatile uint32_t *)(regs + VTD_FSTS)
- 				 & (VTD_FSTS_IQE | VTD_FSTS_ITE))) {
--				keep = *(volatile uint32_t *)(regs + VTD_GSTS)
--				       & VTD_GSTS_KEEP;
+@@ -2924,14 +2924,7 @@ void iommu_vtd_take_over(struct iommu_takeover *out)
+ 			}
+ 			out->corrected += fixes;
+ 
+-			if (quiesced) {
+-				uint32_t keep = *(volatile uint32_t *)(regs + VTD_GSTS)
+-						& VTD_GSTS_KEEP;
+-
 -				*(volatile uint32_t *)(regs + VTD_GCMD) =
 -					keep & ~(uint32_t)VTD_GCMD_QIE;
 -				(void) wait_bit(regs, VTD_GSTS, VTD_GSTS_QIES, 0, 0);
-+				keep = 0;
-+				(void) keep;
- 			}
+-			}
++			(void) quiesced;
  			if (*(volatile uint32_t *)(regs + VTD_GSTS) & VTD_GSTS_QIES)
  				out->queues_left++;
+ 			else

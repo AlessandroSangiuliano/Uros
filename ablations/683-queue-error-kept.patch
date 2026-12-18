@@ -6,10 +6,10 @@ Run: --iommu intel --entry 16 300 -smp 1
 Expect: a predecessor's invalidation queue still on in [0-9]+ engine\(s\) after the takeover — WRONG
 
 diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c b/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c
-index d4ec5663c..33d6a2db9 100644
+index a62f3fe9a..c105106ef 100644
 --- a/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c
 +++ b/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c
-@@ -2829,11 +2829,8 @@ void iommu_vtd_take_over(struct iommu_takeover *out)
+@@ -2825,11 +2825,8 @@ void iommu_vtd_take_over(struct iommu_takeover *out)
  			out->fectl_left++;
  
  		fsts = *(volatile uint32_t *)(regs + VTD_FSTS);
@@ -22,12 +22,12 @@ index d4ec5663c..33d6a2db9 100644
  
  		/*
  		 * A queue a predecessor left on, quiesced and turned off: this
-@@ -2866,8 +2863,6 @@ void iommu_vtd_take_over(struct iommu_takeover *out)
- 					fixes++;
- 				}
- 				if (f & VTD_FSTS_QUEUE) {
--					*(volatile uint32_t *)(regs + VTD_FSTS) =
--						f & VTD_FSTS_QUEUE;
- 					*(volatile uint64_t *)(regs + VTD_IQT) =
- 						*(volatile uint64_t *)(regs + VTD_IQT);
- 					continue;
+@@ -2890,8 +2887,6 @@ void iommu_vtd_take_over(struct iommu_takeover *out)
+ 						fixes++;
+ 					}
+ 					if (f & VTD_FSTS_QUEUE) {
+-						*(volatile uint32_t *)(regs + VTD_FSTS) =
+-							f & VTD_FSTS_QUEUE;
+ 						*(volatile uint64_t *)(regs + VTD_IQT) =
+ 							*(volatile uint64_t *)(regs + VTD_IQT);
+ 						continue;
