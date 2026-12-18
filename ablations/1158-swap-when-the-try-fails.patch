@@ -1,0 +1,35 @@
+Kind: ablation
+Issue: #1158
+Over: 787-widen-tick-probe.patch
+Takes out: the fix where the displaced thread's lock is another's -- thread_setrun() swaps a dispatched thread out and queues it all the same when its try for the lock fails, as it did before #1158 every time, so that a thread whose lock thread_depress_timeout() holds goes on a run queue under it.  run_queue_enqueue()'s assertion sees nothing, the lock being held, and dispatch_test [4], whose holder on the other processor reads L's runq all along, is the one to see it
+Run: --entry 62 300 -smp 2
+Expect: dispatch_test: \[4\] L's lock held on cpu [0-9]+ from its wakeup to [0-9]+ ms past H's, null runq: L was put on a run queue meanwhile -- WRONG
+
+diff --git a/uros/src/mach_kernel/kern/sched_prim.c b/uros/src/mach_kernel/kern/sched_prim.c
+index f726a41d7..355f25a0a 100644
+--- a/uros/src/mach_kernel/kern/sched_prim.c
++++ b/uros/src/mach_kernel/kern/sched_prim.c
+@@ -3402,8 +3402,9 @@ thread_setrun(
+ 			    th = cur_th;
+ 			    displaced = TRUE;
+ 			} else {
+-			    processor->first_quantum = FALSE;
+-			    ast_on(cpu_number(), ast_flags);
++			    /* 1158-swap-when-the-try-fails: its lock another's */
++			    processor->next_thread = th;
++			    th = cur_th;
+ 			}
+ 		    }
+ 		} else {
+@@ -3486,8 +3487,9 @@ thread_setrun(
+ 				th = cur_th;
+ 				displaced = TRUE;
+ 			    } else {
+-				processor->first_quantum = FALSE;
+-				ast_on(cpu_number(), ast_flags);
++				/* 1158-swap-when-the-try-fails: its lock another's */
++				processor->next_thread = th;
++				th = cur_th;
+ 			    }
+ 			}
+ 		    } else {
