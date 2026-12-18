@@ -2727,30 +2727,26 @@ unsigned iommu_vtd_ir_running(void)
 #define	VTD_FSTS_QUEUE		(VTD_FSTS_IQE | VTD_FSTS_ICE | VTD_FSTS_ITE)
 #define	VTD_IQA_DW		(1ULL << 11)	/* 256-bit descriptors         */
 #define	VTD_TAKEOVER_FIXES	16u		/* refusals corrected, at most */
+#define	VTD_TAKEOVER_DONE	0x683u		/* what its waits write        */
 
 /*
- * The descriptor a predecessor's queue refused, corrected in its ring as
- * §6.5.2.11 asks: "Software is expected to correct any error conditions that
- * generated the fault event prior to clearing the IQE field".  An IOTLB global
- * invalidation goes in its place -- a descriptor every mode takes (Table 26),
- * and one that only empties a cache.  The ring is the predecessor's, its base
- * in IQA's bits 63:12 and the refused descriptor at the offset IQH holds; it is
- * mapped here for the one write, and a 256-bit queue's descriptor (IQA.DW) has
- * its upper half zeroed.
+ * One descriptor written into a predecessor's ring, at an offset from its base:
+ * IQA's bits 63:12, the queue 2^QS 4 KB pages long (IQA's bits 2:0), and its
+ * descriptors 16 bytes, or 32 where IQA.DW says so, whose upper half is zeroed
+ * here (Rev 5.20, IQA_REG).  The ring is not this kernel's memory: its page is
+ * mapped for the write, and found only through what the engine says of it.
  */
-static int vtd_correct_refused(volatile uint8_t *regs)
+static int vtd_ring_put(volatile uint8_t *regs, uint64_t offset,
+			const uint64_t d[2])
 {
 	uint64_t iqa = *(volatile uint64_t *)(regs + VTD_IQA);
-	uint64_t at = (iqa & ~0xFFFULL)
-		      + (*(volatile uint64_t *)(regs + VTD_IQH) & 0x7FFF0ULL);
+	uint64_t at = (iqa & ~0xFFFULL) + offset % (4096ULL << (iqa & 7u));
 	uint64_t va = pmap_map_device(at & ~0xFFFULL, 4096);
 	volatile uint64_t *slot;
-	uint64_t d[2];
 
 	if (va == 0)
 		return 0;
 	slot = (volatile uint64_t *)(uintptr_t)(va + (at & 0xFFFu));
-	iommu_vtd_qi_iotlb_global(d);
 	slot[0] = d[0];
 	slot[1] = d[1];
 	if (iqa & VTD_IQA_DW) {
@@ -2809,51 +2805,99 @@ void iommu_vtd_take_over(struct iommu_takeover *out)
 		 * A queue a predecessor left on, quiesced and turned off: this
 		 * kernel starts its own where it wants one (vtd_queue_start()).
 		 * "Once enabled, to disable the queued invalidation interface,
-		 * software must: Quiesce the invalidation queue" (§6.5.2), and
-		 * QEMU turns off no queue whose head is not its tail.  A queue
-		 * stopped on an error is quiesced as §6.5.2.11 gives: the
-		 * descriptor it refused corrected (vtd_correct_refused()), IQE
-		 * cleared, and the tail written again so that it fetches --
-		 * QEMU fetches at a write of the tail, an engine at the clear --
-		 * as often as it refuses one, VTD_TAKEOVER_FIXES times at most.
-		 * Turned off only once its head is its tail, and counted off
-		 * only where QIES says it is.
+		 * software must: Quiesce the invalidation queue.  The
+		 * invalidation queue is considered quiesced when the queue is
+		 * empty (head and tail registers equal) and the last descriptor
+		 * completed is an Invalidation Wait Descriptor" (§6.5.2) -- and
+		 * QEMU turns off no other.  So:
+		 *  - a queue stopped on an error has the descriptor it refused
+		 *    corrected, as §6.5.2.11 asks before IQE is cleared: a wait
+		 *    in its place, writing this kernel's status cell.  IQE is
+		 *    cleared and the tail written again -- QEMU fetches at a
+		 *    write of the tail, an engine at the clear -- as often as it
+		 *    refuses one, VTD_TAKEOVER_FIXES times at most;
+		 *  - once its head is its tail, a wait of this kernel's goes at
+		 *    the tail, so that the last descriptor completed is one, and
+		 *    its status write is waited for;
+		 *  - then it is turned off, and counted off only where QIES
+		 *    says so.
+		 * The status cell is the one this unit's own queue uses later
+		 * (vtd_queue_start()), free until then.
 		 */
 		if ((*(volatile uint32_t *)(regs + VTD_GSTS) & VTD_GSTS_QIES)
-		    && !vtd_queue_running(i)) {
+		    && !vtd_queue_running(i) && i < IOMMU_MAX_UNITS) {
+			uint64_t status_pa = 0, d[2];
+			volatile uint32_t *status = 0;
 			unsigned fixes = 0;
-			uint32_t keep;
+			int quiesced = 0;
 
-			*(volatile uint64_t *)(regs + VTD_IQT) =
-				*(volatile uint64_t *)(regs + VTD_IQT);
-			for (unsigned spin = 0; spin < VTD_QUEUE_SPINS; spin++) {
-				uint32_t f = *(volatile uint32_t *)(regs + VTD_FSTS);
+			if (vtd_status_frame == 0)
+				vtd_status_frame = boot_frame_alloc();
+			if (vtd_status_frame != 0) {
+				status_pa = vtd_status_frame
+					    + (uint64_t)i * VTD_STATUS_STRIDE;
+				status = (volatile uint32_t *)(uintptr_t)
+					 phys_to_direct(status_pa);
+			}
 
-				if (f & VTD_FSTS_IQE) {
-					if (fixes == VTD_TAKEOVER_FIXES
-					    || !vtd_correct_refused(regs))
+			if (status != 0
+			    && iommu_vtd_qi_wait(status_pa, VTD_TAKEOVER_DONE, d)) {
+				uint64_t iqa = *(volatile uint64_t *)(regs + VTD_IQA);
+				uint64_t t;
+
+				*(volatile uint64_t *)(regs + VTD_IQT) =
+					*(volatile uint64_t *)(regs + VTD_IQT);
+				for (unsigned spin = 0; spin < VTD_QUEUE_SPINS; spin++) {
+					uint32_t f = *(volatile uint32_t *)(regs + VTD_FSTS);
+
+					if (f & VTD_FSTS_IQE) {
+						if (fixes == VTD_TAKEOVER_FIXES
+						    || !vtd_ring_put(regs,
+							   *(volatile uint64_t *)
+							   (regs + VTD_IQH)
+							   & 0x7FFF0ULL, d))
+							break;
+						fixes++;
+					}
+					if (f & VTD_FSTS_QUEUE) {
+						*(volatile uint32_t *)(regs + VTD_FSTS) =
+							f & VTD_FSTS_QUEUE;
+						*(volatile uint64_t *)(regs + VTD_IQT) =
+							*(volatile uint64_t *)(regs + VTD_IQT);
+						continue;
+					}
+					if (VTD_IQ_INDEX(*(volatile uint64_t *)(regs + VTD_IQH))
+					    == VTD_IQ_INDEX(*(volatile uint64_t *)(regs + VTD_IQT)))
 						break;
-					fixes++;
 				}
-				if (f & VTD_FSTS_QUEUE) {
-					*(volatile uint32_t *)(regs + VTD_FSTS) =
-						f & VTD_FSTS_QUEUE;
-					*(volatile uint64_t *)(regs + VTD_IQT) =
-						*(volatile uint64_t *)(regs + VTD_IQT);
-					continue;
-				}
+
+				t = *(volatile uint64_t *)(regs + VTD_IQT) & 0x7FFF0ULL;
+				*status = 0;
 				if (VTD_IQ_INDEX(*(volatile uint64_t *)(regs + VTD_IQH))
-				    == VTD_IQ_INDEX(*(volatile uint64_t *)(regs + VTD_IQT)))
-					break;
+				    == VTD_IQ_INDEX(t)
+				    && !(*(volatile uint32_t *)(regs + VTD_FSTS)
+					 & (VTD_FSTS_IQE | VTD_FSTS_ITE))
+				    && vtd_ring_put(regs, t, d)) {
+					*(volatile uint64_t *)(regs + VTD_IQT) =
+						(t + ((iqa & VTD_IQA_DW) ? 32u : 16u))
+						% (4096ULL << (iqa & 7u));
+					for (unsigned spin = 0;
+					     spin < VTD_QUEUE_SPINS
+					     && *status != VTD_TAKEOVER_DONE; spin++)
+						;
+					quiesced = *status == VTD_TAKEOVER_DONE
+						   && VTD_IQ_INDEX(*(volatile uint64_t *)
+								   (regs + VTD_IQH))
+						      == VTD_IQ_INDEX(*(volatile uint64_t *)
+								      (regs + VTD_IQT));
+				}
 			}
 			out->corrected += fixes;
 
-			if (VTD_IQ_INDEX(*(volatile uint64_t *)(regs + VTD_IQH))
-			    == VTD_IQ_INDEX(*(volatile uint64_t *)(regs + VTD_IQT))
-			    && !(*(volatile uint32_t *)(regs + VTD_FSTS)
-				 & (VTD_FSTS_IQE | VTD_FSTS_ITE))) {
-				keep = *(volatile uint32_t *)(regs + VTD_GSTS)
-				       & VTD_GSTS_KEEP;
+			if (quiesced) {
+				uint32_t keep = *(volatile uint32_t *)(regs + VTD_GSTS)
+						& VTD_GSTS_KEEP;
+
 				*(volatile uint32_t *)(regs + VTD_GCMD) =
 					keep & ~(uint32_t)VTD_GCMD_QIE;
 				(void) wait_bit(regs, VTD_GSTS, VTD_GSTS_QIES, 0, 0);
