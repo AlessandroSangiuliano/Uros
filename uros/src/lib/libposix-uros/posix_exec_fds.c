@@ -33,7 +33,8 @@ extern vfs_fd_t __uros_pfd_cloexec_file(int fd);			/* #1165 */
 extern long __uros_close(int fd);
 extern long __uros_dup2(int oldfd, int newfd);
 extern long __uros_open(const char *path, int flags, int mode);
-extern void __uros_sig_inherit(int has_mask, uint64_t mask, uint64_t ignored);
+extern void __uros_sig_inherit(int has_mask, uint64_t mask, uint64_t ignored,
+                               uint64_t pending);
 extern void _exit(int status) __attribute__((noreturn));
 extern int  __uros_pfd_install_alias(int posix_fd, int of_fd);
 extern int  __uros_pfd_enum_pipes(int *posix_fds, struct uros_pipe **pipes,
@@ -239,7 +240,7 @@ run_spawn_actions(const unsigned char *page, int *after, int nafter)
         h->bytes > UROS_SPAWN_HANDOFF_ROOM - sizeof *h)
         return;
     __uros_sig_inherit((h->flags & UROS_SPAWN_HAS_MASK) != 0, h->sigmask,
-                       h->ignored);
+                       h->ignored, h->pending);
     end = p + h->bytes;
     for (i = 0; i < h->nactions; i++) {
         const struct uros_spawn_action *a = (const void *)p;

@@ -691,7 +691,8 @@ k_sigset_del(unsigned long *words, int signo)
  * first.  The mask is the calling thread's, the kernel set's eight bytes
  * that __uros_sigprocmask() below reads and changes (#1169): the spawning
  * thread's, and in the child its first thread's.  SIGKILL and SIGSTOP are
- * never taken.
+ * never taken.  An exec keeps the signals pending, too, which a spawn, a fork
+ * and an exec in one, starts without (#1169).
  */
 void
 __uros_sig_snapshot(uint64_t *mask, uint64_t *ignored)
@@ -706,11 +707,20 @@ __uros_sig_snapshot(uint64_t *mask, uint64_t *ignored)
     *ignored = ig;
 }
 
+/* #1169: the signals pending for the process, what an exec hands on. */
+uint64_t
+__uros_sig_pending_set(void)
+{
+    return __atomic_load_n(&__sig_pending, __ATOMIC_SEQ_CST);
+}
+
 void
-__uros_sig_inherit(int has_mask, uint64_t mask, uint64_t ignored)
+__uros_sig_inherit(int has_mask, uint64_t mask, uint64_t ignored,
+                   uint64_t pending)
 {
     const uint64_t never = (1ULL << (PROC_SIGKILL - 1)) |
                            (1ULL << (PROC_SIGSTOP - 1));
+    uint64_t       now = 0;
 
     if (has_mask) {
         mask &= ~never;
@@ -722,6 +732,17 @@ __uros_sig_inherit(int has_mask, uint64_t mask, uint64_t ignored)
             memset(&__sig_actions[s], 0, sizeof __sig_actions[s]);
             __sig_actions[s].sa_handler = SIG_IGN;
         }
+    /*
+     * #1169: the pending signals, which the exec's caller blocked as every
+     * thread did, and this thread blocks still; one it does not, it has
+     * delivered before its main(), as an unblocking would.  An ignored one
+     * was dropped where it was ignored.
+     */
+    pending &= (uint64_t)(SIG_BIT(PROC_NSIG) - 1) & ~never & ~ignored;
+    __atomic_store_n(&__sig_pending, (unsigned)pending, __ATOMIC_SEQ_CST);
+    memcpy(&now, __uros_thread_sigmask(), sizeof now);
+    if (pending & ~now)
+        sig_wait_delivered();
 }
 
 int
