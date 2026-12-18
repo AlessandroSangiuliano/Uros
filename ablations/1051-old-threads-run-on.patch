@@ -6,10 +6,10 @@ Run: --entry 14 900 -smp 4
 Expect: musl_test: \[40\] WRONG -- a waiting thread gone with an exec, and the new image's wait answered
 
 diff --git a/uros/src/lib/libposix-uros/posix_exec.c b/uros/src/lib/libposix-uros/posix_exec.c
-index a325bd21a..85f7c7528 100644
+index 7c74396e2..daa7fd91c 100644
 --- a/uros/src/lib/libposix-uros/posix_exec.c
 +++ b/uros/src/lib/libposix-uros/posix_exec.c
-@@ -110,36 +110,6 @@ serialise_blob(char *const *vec, char *buf, size_t buf_size)
+@@ -112,36 +112,6 @@ serialise_blob(char *const *vec, char *buf, size_t buf_size)
      return (long)total;
  }
  
@@ -46,8 +46,8 @@ index a325bd21a..85f7c7528 100644
  /* ------------------------------------------------------------------ */
  /* Public: spawn (used by execve below + by Phase 5 smoke directly)    */
  /* ------------------------------------------------------------------ */
-@@ -299,11 +269,6 @@ __uros_spawn(const char *path,
-         }
+@@ -342,11 +312,6 @@ __uros_spawn_ext(const char *path,
+         pthread_mutex_unlock(&handoff_lock);
      }
  
 -    /* #1051: the old image's other threads stop before its pid is handed
