@@ -1,20 +1,33 @@
 Kind: ablation
 Issue: #603
-Takes out: the loop on the way back to ring 3 -- a return takes ASTs once, not until none is pending, so one raised while the thread was off the processor is never looked at
+Takes out: the loop on the way back to ring 3 -- a return takes ASTs once, not until none is pending, so one raised while the thread was off the processor is never looked at; the return is still counted by return_ast_check() and stamped by SP_LEFT(), as every way back to ring 3 is in the tree, so that the instruments stay in and only the loop goes
 Run: --entry 14 1200 -smp 1
-Expect: act_test: \[8\] .*WRONG
+Expect: trap: [0-9]+ return\(s\) to ring 3 of an activation asked to stop -- WRONG
+Note: caught by the development kernel's count of returns to ring 3 asked to stop since #1069's second round, act_test [8] no longer judging the turns inside thread_suspend(), which a suspender asleep before the stop also gives; made again then, the call to thread_return_ast() it took out having become the instruments' place as well
 
 diff --git a/uros/src/mach_kernel/x86_64/trap/trap.c b/uros/src/mach_kernel/x86_64/trap/trap.c
-index 252383aa..0173c31e 100644
+index d36f14004..5c4a9c139 100644
 --- a/uros/src/mach_kernel/x86_64/trap/trap.c
 +++ b/uros/src/mach_kernel/x86_64/trap/trap.c
-@@ -1188,8 +1188,7 @@ trap_take_ast(struct trap_frame *frame)
+@@ -1181,6 +1181,7 @@ void trap_dispatch_paranoid(struct trap_frame *frame, uint64_t gs_on_entry,
+ #define	AST_KERNEL_SAFE		AST_PREEMPT
+ 
+ void thread_return_ast(void);		/* below: the loop both share */
++static void return_ast_check(int read_on);
+ 
+ static void
+ trap_take_ast(struct trap_frame *frame)
+@@ -1322,7 +1323,12 @@ trap_take_ast(struct trap_frame *frame)
  		 * So a return to ring 3 is the same loop as the other four ways
  		 * back to ring 3, by being the same function.
  		 */
 -		thread_return_ast();
--		return;
 +		take = AST_ALL;
++		if ((need_ast[cpu] & take) != 0)
++			ast_taken(FALSE, take, splsched());
++		interrupts_disable();
++		return_ast_check(cpu_number());
++		SP_LEFT();
+ 		return;
  	} else {
  		if (get_preemption_level() != 0)
- 			return;
