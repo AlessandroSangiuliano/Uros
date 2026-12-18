@@ -184,7 +184,7 @@ uint32_t ioapic_set_first_gsi(uint32_t gsi);
  * self-tests route theirs by hand, before any claim is made.
  */
 #define IOAPIC_OWNER_NONE	0u
-#define IOAPIC_OWNER_CLOCK	1u		/* the HPET's LegacyReplacement */
+#define IOAPIC_OWNER_CLOCK	1u		/* LegacyReplacement, the backstop */
 #define IOAPIC_OWNER_LINE(n)	(2u + (n))	/* ISA line n, device_md_irq_register() */
 #define IOAPIC_OWNER_UNROUTED	0xFFu		/* #684: in *holder alone -- nobody
 						   holds it, and routing it was refused */

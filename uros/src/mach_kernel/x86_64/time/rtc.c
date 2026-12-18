@@ -55,6 +55,7 @@
 #include <cpu/regs.h>
 #include <cpu/spl.h>
 #include <sync/atomic.h>	/* atomic_swap8, cmos_pair_lock */
+#include <time/rtc.h>		/* #1061: the periodic interrupt */
 
 /*
  * The index/data port pair.  Writing an index selects a register; the value
@@ -118,6 +119,82 @@ cmos_read(uint8_t index)
 	if (flags & RFLAGS_IF)
 		interrupts_enable();
 	return value;
+}
+
+/* #1061: as cmos_read(), for the backstop's writes to registers A and B. */
+static void
+cmos_write(uint8_t index, uint8_t value)
+{
+	uint64_t	flags = read_rflags();
+
+	interrupts_disable();
+	while (atomic_swap8(&cmos_pair_lock, 1) != 0)
+		cpu_pause();
+	outb(RTC_INDEX, index);
+	outb(RTC_DATA, value);
+	__asm__ volatile("" ::: "memory");
+	cmos_pair_lock = 0;
+	if (flags & RFLAGS_IF)
+		interrupts_enable();
+}
+
+/*
+ * #1061: the periodic interrupt, the timer interrupts' backstop where the 8254
+ * does not count (time/backstop.c).  Register A's rate select, its bits 3:0,
+ * at 1111b: 2 Hz from the 32.768 kHz time base its divider bits keep; register
+ * B's periodic-interrupt enable, bit 6; and register C, whose read says what
+ * raised the line and lowers it.  Its flags stay set, and IRQ 8 with them,
+ * until register C is read: a periodic interrupt whose register C nobody read
+ * is the last one there is.  Register A's bit 7 reads the update in progress
+ * and takes no write.
+ */
+#define	RTC_REG_C	0x0c
+#define	REG_A_DIVIDER	0x70		/* the time base, bits 6:4 */
+#define	REG_A_RATE_2HZ	0x0f		/* rate select, bits 3:0 */
+#define	REG_B_PIE	0x40
+
+/*
+ * Registers A and B as the firmware left them, kept at the first start and
+ * put back by the stop: they are battery-backed, and a restart does not
+ * clear them -- the system booted next would find an interrupt at 2 Hz it
+ * never asked for.
+ */
+static uint8_t	found_a, found_b;
+static int	found;
+
+void
+rtc_periodic_start(void)
+{
+	uint8_t	a, b;
+
+	(void) cmos_read(RTC_REG_C);
+	a = cmos_read(RTC_REG_A);
+	b = cmos_read(RTC_REG_B);
+	if (!found) {
+		found_a = a;
+		found_b = b;
+		found = 1;
+	}
+	cmos_write(RTC_REG_A, (uint8_t) ((a & REG_A_DIVIDER) | REG_A_RATE_2HZ));
+	cmos_write(RTC_REG_B, (uint8_t) (b | REG_B_PIE));
+}
+
+uint8_t
+rtc_periodic_ack(void)
+{
+	return cmos_read(RTC_REG_C);
+}
+
+void
+rtc_periodic_stop(void)
+{
+	if (found) {
+		cmos_write(RTC_REG_B, found_b);
+		cmos_write(RTC_REG_A, (uint8_t) (found_a & ~REG_A_UIP));
+	} else
+		cmos_write(RTC_REG_B,
+			   (uint8_t) (cmos_read(RTC_REG_B) & ~REG_B_PIE));
+	(void) cmos_read(RTC_REG_C);
 }
 
 /*

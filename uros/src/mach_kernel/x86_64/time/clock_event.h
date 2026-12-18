@@ -189,6 +189,42 @@ uint64_t	clock_event_callout_interrupts(unsigned cpu);
 uint64_t	clock_event_armed_tsc(unsigned cpu);
 
 /*
+ * #1061: the backstop's interrupt, on the boot processor (time/backstop.c):
+ * its own timer looked at for an interrupt it lost -- armed for a deadline a
+ * second gone, none held back, waiting or in service; noted, to be said WRONG
+ * by clock_event_drain_reports(), and the timer armed again -- and every other
+ * processor whose deadline went by a second ago sent a message for its queue,
+ * whose handler looks at its own.
+ */
+void		clock_event_backstop_check(void);
+
+/*
+ * #1061: the timer interrupts `cpu' lost so far, and how long after its
+ * deadline, at the latest, one has come, in microseconds: the census's.
+ */
+uint32_t	clock_event_lost_so_far(unsigned cpu);
+uint64_t	clock_event_latest_us(unsigned cpu);
+
+/* #1061: what found a timer interrupt lost. */
+#define CLOCK_EVENT_LOST_BY_MESSAGE	0	/* a message for its queue, IPI 0xE3 */
+#define CLOCK_EVENT_LOST_BY_BACKSTOP	1	/* the backstop's interrupt */
+
+/*
+ * #1061, callout_test [7]: this processor's timer loses the interrupt it is
+ * armed for -- armed again an hour on, as far as its countdown reaches, its
+ * deadline left where it was -- as an interrupt lost on its way, and the loss,
+ * once found, is the test's: not counted, not said WRONG, and answered by
+ * clock_event_lose_found(), CLOCK_EVENT_LOST_BY_* + 1, 0 while nothing has
+ * found it.  clock_event_lose() answers 0 where it could not: no processor's
+ * timer armed for a deadline of its own, or an interrupt of this one's already
+ * waiting in the APIC.  clock_event_lose_undo() arms it again where nothing
+ * found it.  Interrupts off, on the processor that loses.
+ */
+int		clock_event_lose(void);
+unsigned	clock_event_lose_found(unsigned cpu);
+void		clock_event_lose_undo(void);
+
+/*
  * The tick handler itself: hertz_tick(), the EOI, and the re-arm.
  *
  * ⚠️ Reads cs and rip from the frame, so it must NOT be reachable through an

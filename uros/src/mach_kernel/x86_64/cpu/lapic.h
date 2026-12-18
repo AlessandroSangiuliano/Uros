@@ -157,6 +157,13 @@ void lapic_eoi(void);
 int lapic_in_service(uint8_t vector);
 
 /*
+ * #1061: whether `vector' waits in this processor's interrupt-request register
+ * -- delivered to its APIC and not yet accepted.  A register read, as
+ * lapic_in_service() is, and not for the interrupt path either.
+ */
+int lapic_requested(uint8_t vector);
+
+/*
  * How many interrupts this processor has acknowledged.
  *
  * 🔑 One per interrupt is the invariant, and it is one nobody can check from
@@ -359,6 +366,10 @@ void lapic_timer_oneshot_setup(uint8_t vector);
  */
 void lapic_timer_deadline_setup(uint8_t vector);
 int  lapic_timer_oneshot_arm(uint32_t count);
+
+/* #1061: this processor's LVT timer, and what its countdown has left. */
+uint32_t lapic_timer_lvt(void);
+uint32_t lapic_timer_count(void);
 void lapic_broadcast_ipi(uint8_t vector);
 
 #endif	/* _X86_64_CPU_LAPIC_H_ */
