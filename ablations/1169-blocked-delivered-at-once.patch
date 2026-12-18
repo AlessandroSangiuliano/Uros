@@ -1,0 +1,28 @@
+Kind: ablation
+Issue: #1169
+Takes out: a signal kept pending while every thread blocks it -- the signal thread takes each signal as it comes, as before 18d61808, so musl_test [66]'s SIGUSR1, raised while blocked, must run its handler at once
+Run: --entry 14 300
+Expect: musl_test: \[66\] WRONG -- .*a handler RAN while blocked
+
+diff --git a/uros/src/lib/libposix-uros/signals.c b/uros/src/lib/libposix-uros/signals.c
+index 68b2b4ed4..64dd97a36 100644
+--- a/uros/src/lib/libposix-uros/signals.c
++++ b/uros/src/lib/libposix-uros/signals.c
+@@ -247,15 +247,8 @@ sig_act(int signo)
+ static void
+ sig_take(int signo)
+ {
+-    if (__uros_sig_unblocked() & SIG_BIT(signo)) {
+-        sig_act(signo);
+-        return;
+-    }
+-    __atomic_fetch_or(&__sig_pending, SIG_BIT(signo), __ATOMIC_SEQ_CST);
+-    if ((__uros_sig_unblocked() & SIG_BIT(signo)) &&
+-        (__atomic_fetch_and(&__sig_pending, ~SIG_BIT(signo), __ATOMIC_SEQ_CST)
+-         & SIG_BIT(signo)))
+-        sig_act(signo);
++    /* 1169-blocked-delivered-at-once: taken as it comes, as before 18d61808 */
++    sig_act(signo);
+ }
+ 
+ /* #1169: every pending signal some thread has unblocked now, delivered. */

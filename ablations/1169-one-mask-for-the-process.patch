@@ -5,10 +5,10 @@ Run: --entry 14 300
 Expect: musl_test: \[65\] WRONG -- .*its end CHANGED its maker
 
 diff --git a/uros/src/contrib/musl/src/internal/uros_main_thread.c b/uros/src/contrib/musl/src/internal/uros_main_thread.c
-index c9ccde0b5..f03240e24 100644
+index 98236d818..0e54c84d7 100644
 --- a/uros/src/contrib/musl/src/internal/uros_main_thread.c
 +++ b/uros/src/contrib/musl/src/internal/uros_main_thread.c
-@@ -74,7 +74,10 @@ void *__uros_mach_thread_state(void)
+@@ -75,7 +75,10 @@ void *__uros_mach_thread_state(void)
   */
  unsigned long *__uros_thread_sigmask(void)
  {
@@ -19,4 +19,4 @@ index c9ccde0b5..f03240e24 100644
 +	return mask;
  }
  
- void __uros_libc_init(char **envp, char *pn)
+ /*

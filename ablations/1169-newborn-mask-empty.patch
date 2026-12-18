@@ -1,0 +1,24 @@
+Kind: ablation
+Issue: #1169
+Over: 1169-widen-thread-starts-late.patch
+Takes out: a new thread's mask from its making -- pthread_create() leaves the new thread's structure zeroed until its start() sets its mask, every signal unblocked, so the signal thread takes the thread musl_test [67] makes, while SIGUSR1 waits pending and its maker blocks it, for one that has it unblocked
+Run: --entry 14 300
+Expect: musl_test: \[67\] WRONG -- .*a thread being made TOOK it
+
+diff --git a/uros/src/contrib/musl/src/thread/pthread_create.c b/uros/src/contrib/musl/src/thread/pthread_create.c
+index b30f4cba9..ab0bb25ee 100644
+--- a/uros/src/contrib/musl/src/thread/pthread_create.c
++++ b/uros/src/contrib/musl/src/thread/pthread_create.c
+@@ -343,11 +343,7 @@ int __pthread_create(pthread_t *restrict res, const pthread_attr_t *restrict att
+ 	 * that the lock is AS-safe. */
+ 	__block_app_sigs(&set);
+ 
+-	/* Uros (#1169): until its start() sets its own, the new thread has the
+-	 * mask its maker has now, every application signal blocked, as Linux's
+-	 * clone gives it.  libposix-uros's signal thread reads every thread's
+-	 * mask, and a structure still zeroed would say every signal unblocked. */
+-	memcpy(new->uros_sigmask, self->uros_sigmask, sizeof new->uros_sigmask);
++	/* 1169-newborn-mask-empty: zeroed until start() sets it */
+ 
+ 	/* Ensure SIGCANCEL is unblocked in new thread. This requires
+ 	 * working with a copy of the set so we can restore the

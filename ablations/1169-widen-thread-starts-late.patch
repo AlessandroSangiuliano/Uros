@@ -1,0 +1,60 @@
+Kind: widen
+Issue: #1169
+Holds open: a new thread between its making and its start() -- the thread musl_test [67] makes while SIGUSR1 waits pending waits 300 ms before musl's start() sets its mask, so that the signal thread, which looks at every thread's mask when [67] then sends SIGUSR2, finds it in the list with the mask it was made with
+Run: --entry 14 300
+Premise: musl_test: \[widen\] \[67\]'s thread waits 300 ms before its start\(\)
+
+diff --git a/uros/src/lib/libposix-uros/posix_clone.c b/uros/src/lib/libposix-uros/posix_clone.c
+index 116c0a40f..c2cd3aa03 100644
+--- a/uros/src/lib/libposix-uros/posix_clone.c
++++ b/uros/src/lib/libposix-uros/posix_clone.c
+@@ -32,6 +32,7 @@
+ 
+ #include <stdint.h>
+ #include <stddef.h>
++#include <mach/thread_switch.h>  /* 1169-widen */
+ 
+ #include <mach.h>
+ #include <mach/mach_traps.h>
+@@ -82,6 +83,8 @@ extern void   _exit(int);
+  * registration of its clear-tid word, which the trap makes for the thread
+  * that calls it.
+  */
++volatile int __uros_widen_late_start;   /* 1169-widen: set by musl_test [67] */
++
+ void
+ __uros_thread_bootstrap(int (*fn)(void *), void *arg,
+                         uintptr_t tls_base, uintptr_t ctid_addr)
+@@ -100,6 +103,12 @@ __uros_thread_bootstrap(int (*fn)(void *), void *arg,
+ 
+     BOOT_TRACE("bootstrap calling fn");
+ 
++    /* 1169-widen: the thread asked for waits 300 ms before its start() */
++    if (__uros_widen_late_start) {
++        __uros_widen_late_start = 0;
++        (void)syscall_thread_switch(MACH_PORT_NULL, SWITCH_OPTION_WAIT, 300);
++    }
++
+     int rc = fn(arg);
+     _exit(rc);
+     for (;;) { /* unreachable */ }
+diff --git a/uros/src/tests/musl_test/musl_test.c b/uros/src/tests/musl_test/musl_test.c
+index be391420a..e4c5ca672 100644
+--- a/uros/src/tests/musl_test/musl_test.c
++++ b/uros/src/tests/musl_test/musl_test.c
+@@ -4634,6 +4634,15 @@ process_signal_run(void)
+ 	(void)raise(SIGUSR1);
+ 	if (pt_usr1 != 0)
+ 		wrong |= PT_EARLY;
++	{
++		/* 1169-widen: the thread made here starts 300 ms late */
++		extern volatile int __uros_widen_late_start;
++
++		printf("musl_test: [widen] [67]'s thread waits 300 ms before "
++		       "its start() (#1169)\n");
++		fflush(stdout);
++		__uros_widen_late_start = 1;
++	}
+ 	if (pthread_create(&th, NULL, pt_thread, NULL) != 0)
+ 		return wrong | PT_SETUP;
+ 	(void)kill(getpid(), SIGUSR2);

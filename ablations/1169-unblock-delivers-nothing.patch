@@ -1,0 +1,44 @@
+Kind: ablation
+Issue: #1169
+Takes out: the delivery an unblocking asks for -- __uros_sigprocmask() unblocks a pending signal and returns without looking at the pending set, so musl_test [66]'s SIGUSR1, raised while blocked, must not have run when its sigprocmask() returns
+Run: --entry 14 300
+Expect: musl_test: \[66\] WRONG -- .*NOT run once by its unblocking
+
+diff --git a/uros/src/lib/libposix-uros/signals.c b/uros/src/lib/libposix-uros/signals.c
+index 68b2b4ed4..3c51fa449 100644
+--- a/uros/src/lib/libposix-uros/signals.c
++++ b/uros/src/lib/libposix-uros/signals.c
+@@ -688,7 +688,6 @@ __uros_sigprocmask(int how, const void *set_, void *old_, unsigned setsize)
+     unsigned long       *old = old_;
+     unsigned long       *cur = __uros_thread_sigmask();     /* #1169 */
+     unsigned long        next[UROS_K_SIGSET_WORDS];
+-    unsigned             freed;
+ 
+     if (setsize != UROS_K_SIGSET_BYTES)
+         return -EINVAL;
+@@ -710,24 +709,9 @@ __uros_sigprocmask(int how, const void *set_, void *old_, unsigned setsize)
+     k_sigset_del(next, PROC_SIGKILL);
+     k_sigset_del(next, PROC_SIGSTOP);
+ 
+-    /* #1169: the signals sent to a process, 1 to PROC_NSIG - 1, this unblocks */
+-    freed = (unsigned)(cur[0] & ~next[0]) & (SIG_BIT(PROC_NSIG) - 1);
+     for (unsigned i = 0; i < UROS_K_SIGSET_WORDS; i++)
+         cur[i] = next[i];
+-    /*
+-     * #1169: and one of them pending is delivered before this returns, as
+-     * POSIX has it: the signal thread delivers it at the mark that
+-     * sig_wait_delivered() queues, and passes the mark once it has.  The
+-     * barrier puts the new mask before the look at the pending set, against
+-     * the signal thread's adding to the set before its second look at the
+-     * masks (sig_take()).  A call from the signal thread does not wait, for
+-     * itself: its own mask is no thread's that counts.
+-     */
+-    if (freed) {
+-        __atomic_thread_fence(__ATOMIC_SEQ_CST);
+-        if (__atomic_load_n(&__sig_pending, __ATOMIC_SEQ_CST) & freed)
+-            sig_wait_delivered();
+-    }
++    /* 1169-unblock-delivers-nothing: a pending signal unblocked waits on */
+     return 0;
+ }
+ 

@@ -5,10 +5,10 @@ Run: --entry 14 600 -smp 1
 Premise: libposix-uros: \[widen\] holds signal [0-9]+ 300 ms before taking it
 
 diff --git a/uros/src/lib/libposix-uros/signals.c b/uros/src/lib/libposix-uros/signals.c
-index db8ed0ee1..0aafc0d3a 100644
+index 68b2b4ed4..6bc2edf6b 100644
 --- a/uros/src/lib/libposix-uros/signals.c
 +++ b/uros/src/lib/libposix-uros/signals.c
-@@ -48,6 +48,8 @@
+@@ -49,6 +49,8 @@
  #include <stddef.h>
  #include <stdint.h>
  #include <string.h>
@@ -17,10 +17,11 @@ index db8ed0ee1..0aafc0d3a 100644
  #include <sys/syscall.h>
  
  #include <mach.h>
-@@ -149,6 +151,20 @@ sig_take(const proc_signal_msg_t *m)
+@@ -284,6 +286,21 @@ sig_take_msg(const proc_signal_msg_t *m)
+     int signo = m->signo;
      if (signo <= 0 || signo >= PROC_NSIG)
          return;
- 
++
 +    /* The widen (#1044): SIGUSR1 and SIGTSTP held 300 ms before they are taken. */
 +    if (signo == PROC_SIGUSR1 || signo == PROC_SIGTSTP) {
 +        static int      w_said;
@@ -35,6 +36,6 @@ index db8ed0ee1..0aafc0d3a 100644
 +        (void)nanosleep(&w_ts, NULL);
 +    }
 +
-     void (*h)(int) = __sig_actions[signo].sa_handler;
-     if (h == SIG_IGN)
-         return;
+     sig_take(signo);
+ }
+ 

@@ -1,0 +1,54 @@
+Kind: ablation
+Issue: #1169
+Takes out: the signal thread's mask put back after a handler -- what a handler unblocks in its own mask stays unblocked in the signal thread, which then counts as a thread that has it unblocked, so musl_test [66]'s SIGUSR2, which SIGUSR1's handler unblocked for itself, must run its handler at once when raised while blocked
+Run: --entry 14 300
+Expect: musl_test: \[66\] WRONG -- .*a handler RAN while blocked
+
+diff --git a/uros/src/lib/libposix-uros/signals.c b/uros/src/lib/libposix-uros/signals.c
+index 68b2b4ed4..5744b8178 100644
+--- a/uros/src/lib/libposix-uros/signals.c
++++ b/uros/src/lib/libposix-uros/signals.c
+@@ -114,7 +114,6 @@ extern uint64_t          __uros_sig_unblocked(void);
+ #define SIG_BIT(signo)   (1u << ((signo) - 1))
+ 
+ static void sig_wait_delivered(void);
+-static void sig_block_all_here(void);
+ 
+ /* proc_server handle + our own pid + signal_port we own. */
+ mach_port_t              __uros_proc_port    = MACH_PORT_NULL;
+@@ -226,13 +225,7 @@ sig_act(int signo)
+ 
+     /* SA_SIGINFO is best-effort in Phase 4 — we don't fill siginfo_t. */
+     h(signo);
+-
+-    /*
+-     * #1169: what the handler did to this thread's mask ends with it, as
+-     * POSIX puts a handler's mask back as it returns: this thread blocks
+-     * every signal, so that it is never one that has a signal unblocked.
+-     */
+-    sig_block_all_here();
++    /* 1169-handler-mask-kept: what the handler unblocked stays unblocked */
+ }
+ 
+ /*
+@@ -752,20 +745,6 @@ __uros_sigpending(void *set_, unsigned setsize)
+     return 0;
+ }
+ 
+-/*
+- * #1169: the signal thread's mask, every signal blocked -- after each handler
+- * it runs, which may have changed it.
+- */
+-static void
+-sig_block_all_here(void)
+-{
+-    unsigned long all[UROS_K_SIGSET_WORDS];
+-
+-    for (unsigned i = 0; i < UROS_K_SIGSET_WORDS; i++)
+-        all[i] = ~0ul;
+-    (void)__uros_sigprocmask(SIG_SETMASK, all, NULL, UROS_K_SIGSET_BYTES);
+-}
+-
+ /*
+  * #1169: a fork child starts with no signal pending, as POSIX has it.
+  * __uros_fork() calls this in the child as it starts, before musl's fork()
