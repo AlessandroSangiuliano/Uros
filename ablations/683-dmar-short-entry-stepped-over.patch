@@ -1,0 +1,22 @@
+Kind: ablation
+Issue: #683
+Takes out: a short DRHD or RMRR making the DMAR walk inexact -- a structure shorter than its fixed part is stepped over with the walk still exact, as before 0d298fdb, and the literal blocks of twelve and twenty bytes must say so
+Run: --entry 0 300 -smp 1
+Expect: literal DMAR blocks walked, 2 wrong — WRONG
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c b/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c
+index dc72f6c60..0c87abfc6 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c
++++ b/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c
+@@ -1521,11 +1521,6 @@ int iommu_vtd_walk_dmar(const uint8_t *p, const uint8_t *end,
+ 		 * not read: inexact, where it was stepped over as if it had
+ 		 * read it.
+ 		 */
+-		if ((e->type == DMAR_DRHD && e->length < sizeof(struct dmar_drhd))
+-		    || (e->type == DMAR_RMRR
+-			&& e->length < sizeof(struct dmar_rmrr)))
+-			exact = 0;
+-
+ 		if (e->type == DMAR_DRHD
+ 		    && e->length >= sizeof(struct dmar_drhd)) {
+ 			const struct dmar_drhd *d = (const void *)p;
