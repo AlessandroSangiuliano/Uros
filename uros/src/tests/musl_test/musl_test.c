@@ -4121,6 +4121,83 @@ arm_raise_stop(void)
 		r > 0 && (r & RS_PIPE) ? "; pipe2() refused" : "");
 }
 
+/*
+ * ── [63] A fork child keeps its parent's signal actions and mask (#1169) ──
+ *
+ * POSIX has a fork child keep its parent's signal dispositions, and the mask
+ * of the thread that called fork().  libposix-uros's child ran
+ * __uros_signals_init() again, as a new process does, and that sets every
+ * signal to SIG_DFL and empties the mask.  A child catches SIGUSR1, ignores
+ * SIGUSR2 and blocks SIGALRM, and forks; its own child reads the three back
+ * as it starts, and answers a bit for each it found otherwise.
+ */
+#define FS_CAUGHT	1	/* SIGUSR1's handler not the parent's */
+#define FS_IGNORED	2	/* SIGUSR2 not ignored */
+#define FS_BLOCKED	4	/* SIGALRM not blocked */
+#define FS_SETUP	8	/* the parent's sigaction() or sigprocmask() refused */
+#define FS_NO_EXIT	16	/* the child's end was not an exit */
+
+static void
+fs_handler(int signo)
+{
+	(void)signo;
+}
+
+static int
+fork_signals_run(void)
+{
+	struct sigaction	sa, got;
+	sigset_t		s, cur;
+	pid_t			c;
+	int			st = 0, wrong = 0;
+
+	memset(&sa, 0, sizeof sa);
+	sa.sa_handler = fs_handler;
+	sigemptyset(&s);
+	sigaddset(&s, SIGALRM);
+	if (sigaction(SIGUSR1, &sa, NULL) != 0 ||
+	    signal(SIGUSR2, SIG_IGN) == SIG_ERR ||
+	    sigprocmask(SIG_BLOCK, &s, NULL) != 0)
+		return FS_SETUP;
+	c = fork();
+	if (c < 0)
+		return fork_refused_status();
+	if (c == 0) {
+		if (sigaction(SIGUSR1, NULL, &got) != 0 ||
+		    got.sa_handler != fs_handler)
+			wrong |= FS_CAUGHT;
+		if (sigaction(SIGUSR2, NULL, &got) != 0 ||
+		    got.sa_handler != SIG_IGN)
+			wrong |= FS_IGNORED;
+		if (sigprocmask(SIG_BLOCK, NULL, &cur) != 0 ||
+		    !sigismember(&cur, SIGALRM))
+			wrong |= FS_BLOCKED;
+		_exit(wrong);
+	}
+	if (waitpid(c, &st, 0) != c || !WIFEXITED(st))
+		return FS_NO_EXIT;
+	return WEXITSTATUS(st);
+}
+
+static void
+arm_fork_signals(void)
+{
+	int	r = run_bounded(fork_signals_run, 30);
+
+	if (bounded_fork_refused(63, r))
+		return;
+	verdict(63, r == 0, "a fork child of a process that catches SIGUSR1, "
+		"ignores SIGUSR2 and blocks SIGALRM answered %d%s%s%s%s%s%s", r,
+		/* not judged here (#839) */
+		r == 0 ? ": it found all three as its parent had them" : "",
+		r < 0 ? ": it did not end in 30 s" : "",
+		r > 0 && (r & FS_CAUGHT) ? "; SIGUSR1's handler NOT kept" : "",
+		r > 0 && (r & FS_IGNORED) ? "; SIGUSR2 NOT kept ignored" : "",
+		r > 0 && (r & FS_BLOCKED) ? "; SIGALRM NOT kept blocked" : "",
+		r > 0 && (r & (FS_SETUP | FS_NO_EXIT))
+		? "; the parent's setup or the child's exit FAILED" : "");
+}
+
 int
 main(int argc, char **argv)
 {
@@ -4222,6 +4299,7 @@ main(int argc, char **argv)
 	/* #1044: a signal a process sends itself, delivered before kill() returns. */
 	arm_raise_handler();
 	arm_raise_stop();
+	arm_fork_signals();
 
 	printf("musl_test: %d of %d arms passed%s\n", arms_passed, arms_run,
 	       arms_passed == arms_run ? "" : " -- WRONG");
