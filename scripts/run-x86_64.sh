@@ -1264,6 +1264,30 @@ must_report 'name_server: making the four notifications it does not ask for' 'na
 must_report 'name_server: making the four notifications it does not ask for' 'name_server: the self-test.s control:' \
 	'The name server'"'"'s self-test never made its control, the notice it does not owe (#995).' \
 	'the name server'"'"'s control'
+# #1157: and the four ways a watcher ends, which the name server makes as it
+# starts, after #995's notices: a name's watcher and a mount's that stop
+# waiting, each taken off with its name gone; a watcher told after it had
+# stopped, its right let go when the send was refused and the notice's
+# reference after; and a watcher told, whose request went with its right and
+# brings no unasked line.  Without the dead-name request on a watcher's right
+# none of the four is said.  Asked of a development build alone, as #995's.
+if [ "$FLAVOR" != release ]; then
+must_report 'bootstrap: loading [^0-9]' 'name_server: watching its watchers' \
+	'Bootstrap loaded a server and the name server never said it watched its watchers: its self-test did not run, and the pairs on its watchers asked nothing (#1157).' \
+	'the name server'"'"'s self-test of watchers'
+fi
+must_report 'name_server: watching its watchers' 'name_server: the watcher of the name "ns-selftest-1157" from its self-test stopped waiting before it was told: its record taken off, its references let go (0x0), the name gone' \
+	'The name server kept a watcher of a name whose port died before it was told, and never said it took it off: the watcher and its right, a dead name, are kept for good (#1157).' \
+	'the name server and a name'"'"'s watcher that stopped waiting'
+must_report 'name_server: watching its watchers' 'name_server: the watcher of the mount "/ns-selftest-1157" from its self-test stopped waiting before it was told: its record taken off, its references let go (0x0), the name gone' \
+	'The name server kept a watcher of a mount whose port died before it was told, and never said it took it off: the watcher and its right, a dead name, are kept for good (#1157).' \
+	'the name server and a mount'"'"'s watcher that stopped waiting'
+must_report 'name_server: watching its watchers' 'name_server: a watcher from its self-test told after it had stopped waiting: the notice.s reference let go (0x0), the name gone' \
+	'The name server told a watcher whose port had died, and never said its name went: a refused send keeps the right, a dead name, for good (#1157).' \
+	'the name server and a watcher told after it stopped waiting'
+must_report 'name_server: watching its watchers' 'name_server: a watcher from its self-test told: its dead-name request went with its right' \
+	'The name server told a watcher and never said the port-deleted notice the move of its right brings: the watcher was not watched, or its notice was taken as one nobody asked for (#1157).' \
+	'the name server and a watcher told'
 # #995: and bootstrap's own question, before any server is made, of the two
 # handlers that find a server by the task a request names: a request naming
 # no task finds none (the fifth and sixth review rounds of 24/11).  The pair

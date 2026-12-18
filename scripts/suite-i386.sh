@@ -165,6 +165,13 @@ PAIRS=(
 	'name_server: making the four notifications it does not ask for'	'name_server: a dead-name notification from its self-test for 0x[0-9a-f]*, which no port it watches has: its reference let go (0x0), the name gone, and the name server goes on'
 	'name_server: making the four notifications it does not ask for'	'name_server: a dead-name notification from its self-test for 0x[0-9a-f]*: the port its port-destroyed notice brought is destroyed; its references let go (0x0), the name gone, and the name server goes on'
 	'name_server: making the four notifications it does not ask for'	'name_server: the self-test.s control:'
+	# #1157: and the four ways a watcher ends, made by the name server as it
+	# starts: a name's and a mount's that stop waiting, one told after it had
+	# stopped, and one told, each said as its self-test's.
+	'name_server: watching its watchers'	'name_server: the watcher of the name "ns-selftest-1157" from its self-test stopped waiting before it was told: its record taken off, its references let go (0x0), the name gone'
+	'name_server: watching its watchers'	'name_server: the watcher of the mount "/ns-selftest-1157" from its self-test stopped waiting before it was told: its record taken off, its references let go (0x0), the name gone'
+	'name_server: watching its watchers'	'name_server: a watcher from its self-test told after it had stopped waiting: the notice.s reference let go (0x0), the name gone'
+	'name_server: watching its watchers'	'name_server: a watcher from its self-test told: its dead-name request went with its right'
 	'=== kernel242_test ('		'=== kernel242_test: [0-9]* PASS, [0-9]* FAIL ==='
 	'=== sig_test ('			'=== sig_test: [0-9]* PASS, [0-9]* FAIL ==='
 	'fperr_test: x87 arm starting'	'fperr_test: x87 arm \(PASS\|NOT ASKED\|FAIL\)'
@@ -199,6 +206,7 @@ MUST=()
 [ "$FLAVOR" = release ] || MUST+=(
 	'bootstrap: making the four notifications it does not ask for'
 	'name_server: making the four notifications it does not ask for'
+	'name_server: watching its watchers'	# #1157
 )
 MUST+=(
 	'pthread_test: \(ALL [0-9]* TESTS PASSED\|SOME TESTS FAILED\)'

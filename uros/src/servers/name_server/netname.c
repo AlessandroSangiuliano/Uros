@@ -69,6 +69,7 @@ char *program = NULL;
 boolean_t Debug = FALSE;
 
 mach_port_t notify_port;
+mach_port_t watcher_port;	/* #1157: its watchers' dead-name requests */
 mach_port_t netname_port;
 
 mach_port_t root_ledger_wired;
@@ -151,6 +152,23 @@ main(int argc, char **argv)
 
     kr = mach_port_allocate(mach_task_self(),
 			    MACH_PORT_RIGHT_RECEIVE, &notify_port);
+    if (kr != KERN_SUCCESS) {
+	panic("%s: mach_port_allocate: %s\n",
+		program, mach_error_string(kr));
+    }
+
+    /*
+     * #1157: and the port its watchers' rights are watched on.  A watcher is
+     * a send-once right a task gave it with netname_notify() or
+     * netname_notify_mount(), kept until the name or the mount it waits for
+     * is checked in; a task that stops waiting first destroys the port the
+     * right is to, and the dead-name notice on this port takes the watcher
+     * off.  Apart from notify_port because a watcher told is a right moved
+     * out with its request on it, which brings a port-deleted notice: one
+     * this port expects, and notify_port's handler says as unasked (#995).
+     */
+    kr = mach_port_allocate(mach_task_self(),
+			    MACH_PORT_RIGHT_RECEIVE, &watcher_port);
     if (kr != KERN_SUCCESS) {
 	panic("%s: mach_port_allocate: %s\n",
 		program, mach_error_string(kr));
@@ -263,13 +281,21 @@ main(int argc, char **argv)
 		program, mach_error_string(kr));
     }
 
+    kr = mach_port_move_member(mach_task_self(), watcher_port, pset);
+    if (kr != KERN_SUCCESS) {
+	panic("%s: mach_port_move_member: %s\n",
+		program, mach_error_string(kr));
+    }
+
     /*
      * #995: the notifications it does not ask for, made on its notification
      * port now that the port is in the set: the service loop below takes
      * them, before any request.  #1037: a development build's only.
+     * #1157: and the four ways a watcher ends, on its watchers' port.
      */
 #ifndef NDEBUG
     ns_notify_selftest();
+    ns_watcher_selftest();
 #endif
 
     /*
@@ -313,7 +339,8 @@ snames_demux(mach_msg_header_t *request, mach_msg_header_t *reply)
     snames_request_sender = urmach_msg_sender(request);
     if (request->msgh_local_port == netname_port)
 	return netname_server(request, reply);
-    else if (request->msgh_local_port == notify_port)
+    else if (request->msgh_local_port == notify_port ||
+	     request->msgh_local_port == watcher_port)	/* #1157 */
 	return notify_server(request, reply);
     panic("%s: snames_demux: port = %x\n",
 	  program, request->msgh_local_port);

@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #1157
+Takes out: watcher_port -- the dead-name request on a watcher's right goes to the name server's notification port, as its requests on the ports it records do.  There #995's handler takes a watcher dead before it was told for a dead name no port record has: it lets the notice's reference go and keeps the right's, and the name stays, unmarked, for the self-test's name's watcher and mount's watcher alike; and a watcher told brings a port-deleted notice it says as unasked.  What must show is the name kept, said by #995's handler of a notice the self-test did not make
+Run: --entry 14 600 -smp 4
+Expect: name_server: a dead-name notification for 0x[0-9a-f]+, which no port it watches has: its reference let go \(0x0\), the name kept, 1 reference\(s\) left
+Note: Run: and not Script:, because the harness stops at the first pair of ns_watcher_selftest() left open, before it reads the unasked notices; the console's line is the one that says why a port apart is needed
+
+diff --git a/uros/src/servers/name_server/nprocs.c b/uros/src/servers/name_server/nprocs.c
+index de81da491..2ab36fb07 100644
+--- a/uros/src/servers/name_server/nprocs.c
++++ b/uros/src/servers/name_server/nprocs.c
+@@ -278,7 +278,7 @@ watch_watcher(mach_port_t notify, const char *key)
+ 
+     kr = mach_port_request_notification(mach_task_self(), notify,
+ 					MACH_NOTIFY_DEAD_NAME, TRUE,
+-					watcher_port,
++					notify_port,	/* ABLATION (#1157) */
+ 					MACH_MSG_TYPE_MAKE_SEND_ONCE,
+ 					&previous);
+     if (kr != KERN_SUCCESS)
