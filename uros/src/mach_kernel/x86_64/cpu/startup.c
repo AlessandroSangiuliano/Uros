@@ -38,6 +38,7 @@
 #include <cpu/lapic.h>		/* #459: LAPIC_TIMER_VECTOR */
 #include <cpu/regs.h>		/* #461: cpu_pause */
 #include <time/clock_event.h>	/* #459: the scheduler clock */
+#include <time/backstop.h>	/* #1061: a second interrupt */
 #include <time/tsc.h>		/* #748: the hold's bound */
 #include <cpu/ipi.h>		/* #748: the AST message, to this processor */
 #include <time/preempt_test.h>	/* #461: -P on an application processor */
@@ -722,7 +723,18 @@ machine_processors_ready(void)
 		 * keeps the time.
 		 */
 		tick_hold_test();
+#endif	/* UROS_DEVELOPMENT */
 
+		/*
+		 * #1061: the backstop, a second interrupt that finds a timer
+		 * interrupt lost (time/backstop.c).  Every boot, release kernels
+		 * too, since a processor alone has nothing else to find one;
+		 * after the self-tests above that count interrupts in short
+		 * windows, and before callout_test, which asks it.
+		 */
+		backstop_start();
+
+#if	UROS_DEVELOPMENT
 		/*
 		 * #1025: a callout put on another processor's queue runs there
 		 * at its deadline, a wait timer's wakeup runs in the clock's
@@ -1159,6 +1171,9 @@ machine_processors_ready(void)
 	 */
 	printf("startup: WRONG — %u of %u processors reached the scheduler; "
 	       "the rest were woken and never arrived (#461)\n", got, want);
+
+	/* #1061: the backstop, on the processors that did. */
+	backstop_start();
 }
 
 /*

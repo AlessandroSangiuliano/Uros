@@ -63,6 +63,8 @@
  *               nobody waits on (#748)
  *   0xE3        the callout message: a queue wants its processor's timer
  *               sooner, and nobody waits on it either (#1025)
+ *   0xE4        the backstop: the 8254's or the RTC's interrupt, on the boot
+ *               processor, that finds a timer interrupt lost (#1061)
  *   0xF0        the HPET comparator that broadcasts the tick when the local
  *               APIC timer cannot be used (#593) -- class fifteen, because
  *               one processor's spl level must not stop every clock

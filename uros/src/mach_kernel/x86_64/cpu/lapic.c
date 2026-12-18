@@ -34,6 +34,7 @@
 #define LAPIC_EOI		0x0B0	/* end of interrupt        */
 #define LAPIC_SVR		0x0F0	/* spurious vector, and the enable bit */
 #define LAPIC_ISR		0x100	/* eight registers, 32 vectors apiece */
+#define LAPIC_IRR		0x200	/* the same, for those not yet accepted */
 #define LAPIC_ICR_LOW		0x300
 #define LAPIC_ICR_HIGH		0x310
 #define LAPIC_LVT_TIMER		0x320	/* vector, mode and mask   */
@@ -372,6 +373,18 @@ uint64_t lapic_ack_count(void)
 int lapic_in_service(uint8_t vector)
 {
 	unsigned reg = LAPIC_ISR + ((unsigned)vector >> 5) * 0x10;
+
+	return (lapic_read(reg) >> (vector & 31)) & 1;
+}
+
+/*
+ * #1061: the interrupt-request register, laid out as the in-service one: set
+ * from the moment the interrupt is delivered to this APIC until the processor
+ * accepts it (SDM Vol. 3A 253668-093US 13.8.4).
+ */
+int lapic_requested(uint8_t vector)
+{
+	unsigned reg = LAPIC_IRR + ((unsigned)vector >> 5) * 0x10;
 
 	return (lapic_read(reg) >> (vector & 31)) & 1;
 }
@@ -821,6 +834,22 @@ int lapic_timer_oneshot_arm(uint32_t count)
 
 	lapic_write(LAPIC_TIMER_INIT, count);
 	return 1;
+}
+
+/*
+ * #1061: this processor's LVT timer as it stands -- its vector, its mode and
+ * its mask bit -- and what its countdown has left, 0 once it has reached zero
+ * (SDM Vol. 3A 253668-093US 13.5.4).  For what a timer whose interrupt never
+ * came was doing when it was found.
+ */
+uint32_t lapic_timer_lvt(void)
+{
+	return lapic_present() ? lapic_read(LAPIC_LVT_TIMER) : 0;
+}
+
+uint32_t lapic_timer_count(void)
+{
+	return lapic_present() ? lapic_read(LAPIC_TIMER_CUR) : 0;
 }
 
 void lapic_broadcast_ipi(uint8_t vector)
