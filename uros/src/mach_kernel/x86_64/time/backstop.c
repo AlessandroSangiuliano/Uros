@@ -26,10 +26,10 @@
  * interrupt at 2 Hz.  Its flags stay set, and IRQ 8 high, until its register
  * C is read, so one edge of its own lost would leave it silent for good: the
  * boot processor's tick reads register C again when the RTC has been silent a
- * second (backstop_tick()), and for the 8254 starts its channel 0 again.  Not
- * the HPET: QEMU's sends no FSB message unless asked to, on its pc board
- * reaches I/O APIC input 2 alone, the 8254's, and choosing an input for a
- * comparator is not written (#593).
+ * second it watched (backstop_tick()), and for the 8254 starts its channel 0
+ * again.  Not the HPET: QEMU's sends no FSB message unless asked to, on its pc
+ * board reaches I/O APIC input 2 alone, the 8254's, and choosing an input for
+ * a comparator is not written (#593).
  *
  * Each is proved at the start, two of its interrupts waited for, or it is not
  * the backstop.  None is needed where the HPET's broadcast is the clock, whose
@@ -64,6 +64,7 @@
 #define	BACKSTOP_PIT_WAIT_MS	500	/* for two interrupts: ten periods */
 #define	BACKSTOP_RTC_WAIT_MS	2500	/* for two interrupts: five periods */
 #define	BACKSTOP_SILENT_MS	1000	/* silent this long, and mended */
+#define	BACKSTOP_LOOK_GAP_MS	100	/* the master away this long: no judgement */
 #define	BACKSTOP_SAID		4	/* the first mendings said, the rest counted */
 
 static volatile unsigned	source = BACKSTOP_NONE;
@@ -72,8 +73,13 @@ static uint32_t			gsi;
 static volatile uint64_t	beats;		/* its interrupts, on the boot processor */
 static uint64_t			seen_beats;	/* backstop_tick()'s last look */
 static uint64_t			seen_tsc;
+static uint64_t			silence_from;	/* seen_tsc, until a mending */
+static uint64_t			last_look;	/* backstop_tick()'s last */
+static uint64_t			look_gap_max;	/* the longest gap in the silence */
 static volatile uint32_t	mended;		/* silences mended, the machine's */
 static volatile uint32_t	mended_said;
+static uint32_t			mended_ms[BACKSTOP_SAID];	/* how long silent */
+static uint32_t			mended_gap_ms[BACKSTOP_SAID];	/* looked every */
 static volatile uint32_t	mended_asked;	/* callout_test [9]'s */
 static volatile int		silence_asked;
 static volatile int		skip_ack;
@@ -159,6 +165,7 @@ backstop_try(unsigned src, const char **why)
 	if (beats - b0 >= 2) {
 		gsi = g;
 		seen_tsc = rdtsc();
+		silence_from = seen_tsc;
 		seen_beats = beats;
 		smp_wmb();		/* the look's start before the look */
 		proved = 1;
@@ -226,7 +233,8 @@ backstop_start(void)
 void
 backstop_tick(void)
 {
-	uint64_t	rate = tsc_hz(), now, b;
+	uint64_t	rate = tsc_hz(), now, b, gap;
+	uint32_t	k;
 
 	/*
 	 * Not before it was proved: while a device is tried its interrupts are
@@ -236,9 +244,30 @@ backstop_tick(void)
 		return;
 	b = beats;
 	now = rdtsc();
-	if (b != seen_beats || now < seen_tsc) {
+	gap = last_look != 0 && now > last_look ? now - last_look : 0;
+	last_look = now;
+	if (gap > look_gap_max)
+		look_gap_max = gap;
+	/*
+	 * 🔴 A LOOK LONG AFTER THE ONE BEFORE JUDGES NOTHING.  The master took
+	 * no tick in between -- its interrupts off, its level raised, or its
+	 * host not running it -- and the device's interrupt may come in after
+	 * this look, whatever its vector says of the order.  In the giro of
+	 * #1061's union, under TCG at one processor on OMEGA with every
+	 * processor busy, a tick came 1084 ms after its deadline, its look found
+	 * the 8254 silent since before it, and the backstop said WRONG of a
+	 * boot whose 8254 beat on: 1 boot of about 490 with the backstop there,
+	 * none of 6688 on GitHub's runners.  So the silence is counted again
+	 * from this look, and a silence said is one the master watched, looking
+	 * every BACKSTOP_LOOK_GAP_MS at least -- the line says how long, and how
+	 * often it looked.
+	 */
+	if (b != seen_beats || now < seen_tsc ||
+	    gap >= BACKSTOP_LOOK_GAP_MS * rate / 1000) {
 		seen_beats = b;
 		seen_tsc = now;
+		silence_from = now;
+		look_gap_max = 0;
 		return;
 	}
 	if (now - seen_tsc < BACKSTOP_SILENT_MS * rate / 1000)
@@ -251,8 +280,19 @@ backstop_tick(void)
 	if (silence_asked) {
 		silence_asked = 0;
 		mended_asked++;
-	} else
-		mended++;
+	} else {
+		k = mended;
+		if (k < BACKSTOP_SAID) {
+			mended_ms[k] = (uint32_t)
+			    ((now - silence_from) / (rate / 1000));
+			mended_gap_ms[k] = (uint32_t)
+			    (look_gap_max / (rate / 1000));
+		}
+		smp_wmb();		/* the figures before the count */
+		mended = k + 1;
+	}
+	silence_from = now;
+	look_gap_max = 0;
 }
 
 /*
@@ -321,9 +361,11 @@ backstop_drain_report(void)
 	smp_rmb();
 	while ((s = mended_said) < k && s < BACKSTOP_SAID)
 		if (__sync_bool_compare_and_swap(&mended_said, s, s + 1))
-			printf("clock_event: the backstop, %s, was silent a "
-			       "second: %s, the %u%s time -- WRONG (#1061)\n",
-			       backstop_name(), source == BACKSTOP_RTC ?
+			printf("clock_event: the backstop, %s, was silent %u ms "
+			       "while the master looked every %u ms at most: %s, "
+			       "the %u%s time -- WRONG (#1061)\n",
+			       backstop_name(), mended_ms[s], mended_gap_ms[s],
+			       source == BACKSTOP_RTC ?
 			       "its register C read again" :
 			       "its channel 0 started again", s + 1,
 			       s == 0 ? "st" : s == 1 ? "nd" : s == 2 ? "rd"
