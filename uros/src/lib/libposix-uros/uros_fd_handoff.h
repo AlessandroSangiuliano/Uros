@@ -55,8 +55,20 @@ struct uros_fd_handoff_rec {
      * them did.  It fits a byte: UROS_FD_HANDOFF_MAX is below 255.
      */
     uint8_t   same_as;
-    uint8_t   _pad[2];
+    /*
+     * #1165: UROS_FD_HANDOFF_LENT, the file is a posix_spawn()'s parent's,
+     * which goes on holding it, and the child's last close of it tells its
+     * server nothing (#932); UROS_FD_HANDOFF_CLOSE_AFTER, the parent marked
+     * it close-on-exec and handed it only for a dup2() of the child's file
+     * actions, after which the child closes it.  0 from an execve, whose
+     * caller ends, and from an image built before.
+     */
+    uint8_t   share;
+    uint8_t   _pad;
 };
+
+#define UROS_FD_HANDOFF_LENT          0x1
+#define UROS_FD_HANDOFF_CLOSE_AFTER   0x2
 
 _Static_assert(sizeof(struct uros_fd_handoff_rec) == 32,
                "a handoff record changed size: images of two builds would "
@@ -67,5 +79,53 @@ struct uros_fd_handoff {
     uint32_t  count;        /* number of valid recs */
     struct uros_fd_handoff_rec recs[UROS_FD_HANDOFF_MAX];
 };
+
+/*
+ * ── #1165: what a posix_spawn() asks of its child ──────────────────────────
+ *
+ * In the same page, at UROS_SPAWN_HANDOFF_OFFSET, after the descriptors: the
+ * child's signal mask and the signals it keeps ignored, and its file actions
+ * in the order they were added, which the child runs before main() as POSIX
+ * has a child run them before its exec.  An execve writes none, and an image
+ * built before this reads only the descriptors.
+ */
+#define UROS_SPAWN_HANDOFF_MAGIC   0x31575053u    /* "SPW1" */
+#define UROS_SPAWN_HANDOFF_OFFSET  2048u
+#define UROS_SPAWN_HANDOFF_ROOM    2048u          /* the page's second half */
+
+#define UROS_SPAWN_HAS_MASK        0x1    /* sigmask is the child's mask */
+
+#define UROS_SPAWN_ACT_CLOSE       1
+#define UROS_SPAWN_ACT_DUP2        2
+#define UROS_SPAWN_ACT_OPEN        3
+
+struct uros_spawn_handoff {
+    uint32_t  magic;        /* UROS_SPAWN_HANDOFF_MAGIC */
+    uint32_t  flags;        /* UROS_SPAWN_HAS_MASK */
+    uint64_t  sigmask;      /* bit n - 1 for signal n */
+    uint64_t  ignored;      /* signals the child keeps at SIG_IGN */
+    uint32_t  nactions;
+    uint32_t  bytes;        /* of actions[] in use */
+    /* the actions, each a struct uros_spawn_action and its path, 8-aligned */
+};
+
+struct uros_spawn_action {
+    uint16_t  cmd;          /* UROS_SPAWN_ACT_* */
+    uint16_t  pathlen;      /* OPEN: the path's bytes, its NUL included */
+    int32_t   fd;
+    int32_t   srcfd;        /* DUP2 */
+    int32_t   oflag;        /* OPEN: musl's O_* */
+    uint32_t  mode;         /* OPEN */
+    uint32_t  _pad;
+    /* OPEN: the path follows */
+};
+
+_Static_assert(sizeof(struct uros_fd_handoff) <= UROS_SPAWN_HANDOFF_OFFSET,
+               "the descriptors' records reach into the spawn's half of "
+               "the handoff page");
+_Static_assert(sizeof(struct uros_spawn_handoff) == 32 &&
+               sizeof(struct uros_spawn_action) == 24,
+               "a spawn handoff changed size: images of two builds would "
+               "read each other's actions at different strides");
 
 #endif /* UROS_FD_HANDOFF_H */

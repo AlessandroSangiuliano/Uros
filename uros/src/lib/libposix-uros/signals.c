@@ -547,6 +547,47 @@ __uros_sigaction(int signo, const void *act_, void *old_)
 #define UROS_K_SIGSET_BYTES 8
 #define UROS_K_SIGSET_WORDS (UROS_K_SIGSET_BYTES / sizeof(unsigned long))
 
+/*
+ * #1165: the signal state a posix_spawn() hands its child, bit n - 1 for
+ * signal n: its mask, and the signals at SIG_IGN.  And the child's taking of
+ * it, once __uros_signals_init() has set the defaults: the mask it was
+ * handed, when it was handed one, and SIG_IGN for each signal it keeps
+ * ignored.  An exec keeps a caught signal at its default and an ignored one
+ * ignored; a spawn's POSIX_SPAWN_SETSIGDEF takes some out of the second set
+ * first.  The kernel set is the sigset_t's first eight bytes, as
+ * __uros_sigprocmask() below reads it; SIGKILL and SIGSTOP are never taken.
+ */
+void
+__uros_sig_snapshot(uint64_t *mask, uint64_t *ignored)
+{
+    uint64_t m = 0, ig = 0;
+
+    memcpy(&m, &__sig_mask, sizeof m);
+    for (int s = 1; s < PROC_NSIG; s++)
+        if (__sig_actions[s].sa_handler == SIG_IGN)
+            ig |= 1ULL << (s - 1);
+    *mask    = m;
+    *ignored = ig;
+}
+
+void
+__uros_sig_inherit(int has_mask, uint64_t mask, uint64_t ignored)
+{
+    const uint64_t never = (1ULL << (PROC_SIGKILL - 1)) |
+                           (1ULL << (PROC_SIGSTOP - 1));
+
+    if (has_mask) {
+        mask &= ~never;
+        memcpy(&__sig_mask, &mask, sizeof mask);
+    }
+    ignored &= ~never;
+    for (int s = 1; s < PROC_NSIG; s++)
+        if ((ignored >> (s - 1)) & 1) {
+            memset(&__sig_actions[s], 0, sizeof __sig_actions[s]);
+            __sig_actions[s].sa_handler = SIG_IGN;
+        }
+}
+
 int
 __uros_sigprocmask(int how, const void *set_, void *old_, unsigned setsize)
 {
