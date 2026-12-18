@@ -1512,10 +1512,28 @@ int iommu_vtd_read(void)
 			break;
 		}
 
+		/*
+		 * #683: a DRHD shorter than its sixteen fixed bytes, or an RMRR
+		 * shorter than its twenty-four, is a structure this walk could
+		 * not read: inexact, where it was stepped over as if it had
+		 * read it.
+		 */
+		if ((e->type == DMAR_DRHD && e->length < sizeof(struct dmar_drhd))
+		    || (e->type == DMAR_RMRR
+			&& e->length < sizeof(struct dmar_rmrr)))
+			exact = 0;
+
 		if (e->type == DMAR_DRHD
 		    && e->length >= sizeof(struct dmar_drhd)) {
 			const struct dmar_drhd *d = (const void *)p;
-			uint64_t size = 4096ULL << (d->size & 0x1F);
+			/*
+			 * #683: Size is bits 3:0, "If the value in this field
+			 * is N, the size of the register set is 2^N 4 KB
+			 * pages", and bits 7:4 are reserved (Rev 5.20 §8.3):
+			 * read through 0x1F, a reserved bit 4 multiplied it
+			 * by 65536.
+			 */
+			uint64_t size = 4096ULL << (d->size & 0xF);
 
 			if (iommu_record_unit(d->segment, d->register_base,
 					      size,
