@@ -933,6 +933,26 @@ int iommu_dma_remapping_discouraged(void)
 }
 
 /*
+ * #683: why -I is declined, or 0.  The DMAR's DMA_REMAP_OPT_OUT asks for it;
+ * and an Intel engine of a PCI segment other than 0 would translate its
+ * devices by tables that do not describe them -- iommu_vtd_build() builds one
+ * root table from segment 0's configuration space and every engine is given
+ * it.  A second segment is refused here and said, rather than honoured.
+ */
+const char *iommu_translation_declined(void)
+{
+	if (iommu_dma_remapping_discouraged())
+		return "the firmware asking for no dma remapping";
+	if (found_vendor == IOMMU_INTEL)
+		for (unsigned i = 0; i < nunits; i++)
+			if (units[i].segment != 0)
+				return "an engine of a pci segment other than 0,"
+				       " which this kernel's one root table does"
+				       " not describe";
+	return 0;
+}
+
+/*
  * The minimum over the units, and not the first one's.
  *
  * ⚠️ A unit whose registers did not answer is not skipped -- it makes the

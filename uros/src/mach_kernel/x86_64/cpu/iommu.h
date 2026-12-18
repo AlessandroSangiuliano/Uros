@@ -339,6 +339,13 @@ int iommu_x2apic_discouraged(void);
  */
 int iommu_dma_remapping_discouraged(void);
 
+/*
+ * #683: why -I is declined, as a phrase the boot says, or 0 -- that opt-out,
+ * or an Intel engine of a PCI segment other than 0, which the one root table
+ * this kernel builds, from segment 0, does not describe.
+ */
+const char *iommu_translation_declined(void);
+
 unsigned iommu_unit_count(void);
 const struct iommu_unit *iommu_unit(unsigned index);
 

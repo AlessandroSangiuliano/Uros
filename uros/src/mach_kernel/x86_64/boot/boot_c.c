@@ -8020,7 +8020,7 @@ static void iommu_selftest(void)
 		 * #432's "measure the cost rather than assume it" a thing
 		 * anyone can do.
 		 */
-		if (ok && boot_flag('I') && !iommu_dma_remapping_discouraged()) {
+		if (ok && boot_flag('I') && iommu_translation_declined() == 0) {
 			int on = iommu_enable_translation();	/* #684 */
 
 			kputs("UrMach x86-64:   -I given: translation ");
@@ -8199,11 +8199,11 @@ static void iommu_selftest(void)
 				left = iommu_engines_translating();
 				if (!boot_flag('I'))
 					kputs("UrMach x86-64:   no -I: translation ");
-				else if (ok && iommu_dma_remapping_discouraged())
-					kputs("UrMach x86-64:   -I declined, the"
-					      " firmware asking for no dma"
-					      " remapping: translation ");
-				else
+				else if (ok && iommu_translation_declined() != 0) {
+					kputs("UrMach x86-64:   -I declined, ");
+					kputs(iommu_translation_declined());
+					kputs(": translation ");
+				} else
 					kputs("UrMach x86-64:   -I not run:"
 					      " translation ");
 				if (left != 0) {
@@ -8226,9 +8226,9 @@ static void iommu_selftest(void)
 			if (ok && boot_flag('I')) {
 				/* not judged here (#839) */
 				kputs("UrMach x86-64:   translation left OFF — -I"
-				      " given, and the DMAR's DMA_REMAP_OPT_OUT asks"
-				      " for no dma remapping (VT-d 5.20 §8.1):"
-				      " honoured (#683)\r\n");
+				      " given and declined, ");
+				kputs(iommu_translation_declined());
+				kputs(" (#683)\r\n");
 			} else if (ok) {
 				/* not judged here (#839) */
 				kputs("UrMach x86-64:   translation left OFF (pass"
