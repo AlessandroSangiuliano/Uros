@@ -3,7 +3,7 @@ Issue: #683
 Holds open: an Intel engine of a PCI segment other than 0 -- every DRHD is recorded as segment 1, which QEMU's DMAR never names, so that -I meets an engine its one root table, built from segment 0, does not describe
 Run: --iommu intel --entry 16 300 -smp 1
 Premise: -I declined, an engine of a pci segment other than 0
-Note: the devices of segment 0 are then named by no engine, as the boot's listing says; nothing is programmed for them under the widen
+Note: only the engine is recorded as segment 1; its device scopes keep the DRHD's own segment, 0, so the boot's listing still says "8 of 8 devices on bus 0 have an engine responsible for them" over it, and only the decline reads the engine's segment
 
 diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c b/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c
 index dc72f6c60..4c27b91e3 100644
