@@ -750,6 +750,16 @@ static long h_rt_sigaction(long sig, long act, long old,
  * 128-byte POSIX sigset_t, and __uros_sigprocmask needs the size to
  * refuse anything it would otherwise read past.
  */
+/* #1169: sigpending(), the pending signals the caller blocks. */
+extern int  __uros_sigpending(void *set, unsigned setsize);
+
+static long h_rt_sigpending(long set, long size, long a3,
+                            long a4, long a5, long a6)
+{
+    (void)a3; (void)a4; (void)a5; (void)a6;
+    return __uros_sigpending((void *)set, (unsigned)size);
+}
+
 static long h_rt_sigprocmask(long how, long set, long old,
                              long a4, long a5, long a6)
 {
@@ -965,6 +975,7 @@ static const struct entry table[] = {
     { SYS_writev,           h_writev          },
     { SYS_rt_sigaction,     h_rt_sigaction    },
     { SYS_rt_sigprocmask,   h_rt_sigprocmask  },
+    { SYS_rt_sigpending,    h_rt_sigpending   },      /* #1169 */
 #ifdef SYS_mmap2
     { SYS_mmap2,            h_mmap2           },
 #else

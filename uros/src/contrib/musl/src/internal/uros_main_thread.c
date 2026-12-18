@@ -30,6 +30,7 @@
 
 #include <elf.h>
 #include <limits.h>
+#include <stdint.h>		/* #1169 */
 #include <unistd.h>		/* __environ (#916) */
 #include "pthread_impl.h"
 #include "libc.h"
@@ -75,6 +76,33 @@ void *__uros_mach_thread_state(void)
 unsigned long *__uros_thread_sigmask(void)
 {
 	return __pthread_self()->uros_sigmask;
+}
+
+/*
+ * #1169: the signals some thread of the process has unblocked, bit n - 1 for
+ * signal n.  libposix-uros's signal thread asks before it delivers a signal
+ * sent to the process, which POSIX delivers to a thread that has it unblocked
+ * and keeps pending while every thread blocks it.  The walk is under the
+ * thread list's lock, so that no thread is added or ends under it, and each
+ * mask is read a word at a time, as its thread changes it without the lock.
+ */
+uint64_t __uros_sig_unblocked(void)
+{
+	pthread_t self = __pthread_self(), td = self;
+	uint64_t any = 0;
+	size_t i;
+
+	__tl_lock();
+	do {
+		const volatile unsigned long *m = td->uros_sigmask;
+		uint64_t w = 0;
+		for (i = 0; i < sizeof td->uros_sigmask / sizeof *m; i++)
+			w |= (uint64_t)m[i] << (8 * sizeof(long) * i);
+		any |= ~w;
+		td = td->next;
+	} while (td != self);
+	__tl_unlock();
+	return any;
 }
 
 void __uros_libc_init(char **envp, char *pn)

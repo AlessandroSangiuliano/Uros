@@ -343,6 +343,12 @@ int __pthread_create(pthread_t *restrict res, const pthread_attr_t *restrict att
 	 * that the lock is AS-safe. */
 	__block_app_sigs(&set);
 
+	/* Uros (#1169): until its start() sets its own, the new thread has the
+	 * mask its maker has now, every application signal blocked, as Linux's
+	 * clone gives it.  libposix-uros's signal thread reads every thread's
+	 * mask, and a structure still zeroed would say every signal unblocked. */
+	memcpy(new->uros_sigmask, self->uros_sigmask, sizeof new->uros_sigmask);
+
 	/* Ensure SIGCANCEL is unblocked in new thread. This requires
 	 * working with a copy of the set so we can restore the
 	 * original mask in the calling thread. */
