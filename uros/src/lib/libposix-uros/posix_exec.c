@@ -48,6 +48,7 @@
 /* posix_exec_fds.c: serialise the surviving fd set into 'blob'. */
 extern int __uros_serialize_fds(struct uros_fd_handoff *blob);
 extern int __uros_waitpid(int pid, int *status, int options);
+extern void __uros_sig_snapshot(uint64_t *mask, uint64_t *ignored);  /* #1169 */
 
 extern mach_port_t  __uros_proc_port;
 extern unsigned int __uros_my_pid;
@@ -462,8 +463,26 @@ __uros_spawn(const char *path,
 int
 __uros_execve(const char *path, char *const argv[], char *const envp[])
 {
-    int r = __uros_spawn(path, argv, envp, NULL, NULL, NULL,
-                         1 /* replace_self: hand our pid to the new task */);
+    /*
+     * #1169: and the signal state an exec keeps -- the calling thread's mask,
+     * and each signal ignored, ignored still; a caught one goes back to its
+     * default, where the new image starts.  The spawn's half of the handoff
+     * page carries them, with no actions (uros_fd_handoff.h), and the image
+     * takes them before its main() as a posix_spawn()'s child does.  It
+     * started from the defaults, every signal at SIG_DFL and nothing blocked.
+     */
+    struct uros_spawn_handoff h;
+    uint64_t mask, ignored;
+
+    __uros_sig_snapshot(&mask, &ignored);
+    memset(&h, 0, sizeof h);
+    h.magic   = UROS_SPAWN_HANDOFF_MAGIC;
+    h.flags   = UROS_SPAWN_HAS_MASK;
+    h.sigmask = mask;
+    h.ignored = ignored;
+    int r = __uros_spawn_ext(path, argv, envp, NULL, NULL, NULL,
+                             1 /* replace_self: hand our pid to the new task */,
+                             NULL, &h, sizeof h, 0, 0, 0);
     if (r != 0)
         return r;
     /* New task is alive — politely vanish.  task_terminate doesn't

@@ -86,8 +86,9 @@ struct uros_fd_handoff {
  * In the same page, at UROS_SPAWN_HANDOFF_OFFSET, after the descriptors: the
  * child's signal mask and the signals it keeps ignored, and its file actions
  * in the order they were added, which the child runs before main() as POSIX
- * has a child run them before its exec.  An execve writes none, and an image
- * built before this reads only the descriptors.
+ * has a child run them before its exec.  An execve writes its signal state
+ * and no actions (#1169), and an image built before this reads only the
+ * descriptors.
  */
 #define UROS_SPAWN_HANDOFF_MAGIC   0x31575053u    /* "SPW1" */
 #define UROS_SPAWN_HANDOFF_OFFSET  2048u
