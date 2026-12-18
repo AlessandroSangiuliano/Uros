@@ -1,0 +1,21 @@
+Kind: ablation
+Issue: #1169
+Takes out: SIGKILL and SIGSTOP taken out of the mask -- __uros_sigprocmask() leaves them in the calling thread's mask when they are asked for, the rule bde51280 wrote again bit by bit, so musl_test [7], which asks for both with SIGUSR2 and a signal above bit 31, must read them blocked
+Run: --entry 14 300
+Expect: musl_test: \[7\] WRONG -- .*SIGKILL or SIGSTOP BLOCKED
+
+diff --git a/uros/src/lib/libposix-uros/signals.c b/uros/src/lib/libposix-uros/signals.c
+index 2d43cb5a6..007554401 100644
+--- a/uros/src/lib/libposix-uros/signals.c
++++ b/uros/src/lib/libposix-uros/signals.c
+@@ -608,9 +608,7 @@ __uros_sigprocmask(int how, const void *set_, void *old_, unsigned setsize)
+     default:
+         return -EINVAL;
+     }
+-    /* SIG_KILL / SIG_STOP can never be blocked. */
+-    k_sigset_del(cur, PROC_SIGKILL);
+-    k_sigset_del(cur, PROC_SIGSTOP);
++    /* 1169-kill-and-stop-blockable: SIGKILL and SIGSTOP left in the mask */
+     return 0;
+ }
+ 

@@ -5,18 +5,18 @@ Run: --entry 14 300
 Expect: musl_test: \[63\] WRONG -- .*answered 7
 
 diff --git a/uros/src/lib/libposix-uros/signals.c b/uros/src/lib/libposix-uros/signals.c
-index 8e737ae40..0572a26c4 100644
+index 2d43cb5a6..dcb832578 100644
 --- a/uros/src/lib/libposix-uros/signals.c
 +++ b/uros/src/lib/libposix-uros/signals.c
-@@ -324,6 +324,11 @@ __uros_signals_init(void)
+@@ -334,6 +334,11 @@ __uros_signals_init(void)
      int is_post_fork = (__uros_my_pid != 0
                          && __uros_proc_port != MACH_PORT_NULL);
  
 +    /* 1169-fork-child-resets-signals: a fork child's too, as before eed5b0c1 */
 +    for (int i = 0; i < PROC_NSIG; i++)
 +        __sig_actions[i].sa_handler = SIG_DFL;
-+    sigemptyset(&__sig_mask);
++    memset(__uros_thread_sigmask(), 0, 8);      /* the kernel set's eight bytes */
 +
      if (!is_post_fork) {
          /*
-          * 0. Initialise table: every signal defaults to SIG_DFL, empty mask
+          * 0. Initialise table: every signal defaults to SIG_DFL -- in a new

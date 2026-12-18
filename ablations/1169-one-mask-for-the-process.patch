@@ -1,0 +1,22 @@
+Kind: ablation
+Issue: #1169
+Takes out: each thread's own signal mask -- __uros_thread_sigmask() answers one word for every thread, as the process's word in signals.c was before bde51280, so a thread's block reaches its maker and its maker's reaches it, its fork child is given the word, and the application signals __pthread_exit() blocks in a thread that ends stay blocked in the process: musl_test [65] must say its end changed its maker's
+Run: --entry 14 300
+Expect: musl_test: \[65\] WRONG -- .*its end CHANGED its maker
+
+diff --git a/uros/src/contrib/musl/src/internal/uros_main_thread.c b/uros/src/contrib/musl/src/internal/uros_main_thread.c
+index c9ccde0b5..f03240e24 100644
+--- a/uros/src/contrib/musl/src/internal/uros_main_thread.c
++++ b/uros/src/contrib/musl/src/internal/uros_main_thread.c
+@@ -74,7 +74,10 @@ void *__uros_mach_thread_state(void)
+  */
+ unsigned long *__uros_thread_sigmask(void)
+ {
+-	return __pthread_self()->uros_sigmask;
++	/* 1169-one-mask-for-the-process: one word for every thread, as before */
++	static unsigned long mask[_NSIG/8/sizeof(long)];
++
++	return mask;
+ }
+ 
+ void __uros_libc_init(char **envp, char *pn)
