@@ -193,6 +193,7 @@ set(LIBPOSIX_UROS_SRCS
   signals.c
   exceptions.c
   posix_exec.c
+  posix_spawn.c
   posix_wait.c
   posix_fork.c
   posix_clone.c
