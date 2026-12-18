@@ -26,6 +26,7 @@
  */
 
 #include <errno.h>
+#include <pthread.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
@@ -46,6 +47,7 @@
 
 /* posix_exec_fds.c: serialise the surviving fd set into 'blob'. */
 extern int __uros_serialize_fds(struct uros_fd_handoff *blob);
+extern int __uros_waitpid(int pid, int *status, int options);
 
 extern mach_port_t  __uros_proc_port;
 extern unsigned int __uros_my_pid;
@@ -155,14 +157,31 @@ stop_other_threads(void)
  * an execve-style "replace and die" the caller only cares that the
  * spawn succeeded so it can task_terminate itself.
  */
+/*
+ * #1165: and what a posix_spawn() adds to it.  `fds', when not NULL, is the
+ * child's descriptors, made by the caller (posix_spawn.c), in place of the
+ * ones an execve hands over; `spawn' and `spawn_bytes', when not 0, the
+ * second half of the handoff page (uros_fd_handoff.h); `setsid_child' and
+ * `setpgid_child' a new session and a process group `pgrp' (0: the child's
+ * own) for the child, asked of proc_server before its thread is resumed, in
+ * that order, as musl's child asked them of itself.
+ */
+static pthread_mutex_t  handoff_lock = PTHREAD_MUTEX_INITIALIZER;
+
 int
-__uros_spawn(const char *path,
-             char *const argv[],
-             char *const envp[],
-             mach_port_t *out_task,
-             mach_port_t *out_thread,
-             proc_pid_t *out_pid,
-             int replace_self)
+__uros_spawn_ext(const char *path,
+                 char *const argv[],
+                 char *const envp[],
+                 mach_port_t *out_task,
+                 mach_port_t *out_thread,
+                 proc_pid_t *out_pid,
+                 int replace_self,
+                 const struct uros_fd_handoff *fds,
+                 const void *spawn,
+                 size_t spawn_bytes,
+                 int setsid_child,
+                 int setpgid_child,
+                 proc_pid_t pgrp)
 {
     kern_return_t kr;
     int rc;
@@ -249,20 +268,43 @@ __uros_spawn(const char *path,
      * reads it before main.  Skip entirely when nothing is inheritable.
      */
     {
-        static struct uros_fd_handoff blob;   /* ~2 KiB — keep off the stack */
-        int nfd = __uros_serialize_fds(&blob);
-        if (nfd > 0) {
+        /*
+         * The page as it goes to the child: the descriptors' records, and a
+         * posix_spawn()'s half after them (#1165), so that one vm_write() of
+         * a whole page carries both.  Static, ~4 KiB, so under its lock: two
+         * threads may spawn at once.
+         */
+        static union {
+            struct uros_fd_handoff  blob;
+            unsigned char           bytes[EXEC_FD_HANDOFF_SIZE];
+        } page;
+        struct uros_fd_handoff *const bp = &page.blob;
+        int nfd;
+
+        pthread_mutex_lock(&handoff_lock);
+        memset(&page, 0, sizeof page);
+        if (fds != NULL) {
+            *bp = *fds;
+            nfd = (int)bp->count;
+        } else {
+            nfd = __uros_serialize_fds(bp);
+        }
+        if (spawn_bytes > UROS_SPAWN_HANDOFF_ROOM)
+            spawn_bytes = 0;        /* posix_spawn.c refused it before this */
+        if (spawn_bytes > 0)
+            memcpy(page.bytes + UROS_SPAWN_HANDOFF_OFFSET, spawn, spawn_bytes);
+        if (nfd > 0 || spawn_bytes > 0) {
             vm_address_t hv = (vm_address_t)EXEC_FD_HANDOFF_VA;
             if (vm_allocate(new_task, &hv, EXEC_FD_HANDOFF_SIZE, FALSE)
                 == KERN_SUCCESS) {
                 int i, j;
                 for (i = 0; i < nfd; i++) {
-                    mach_port_t name = (mach_port_t)blob.recs[i].fs_port;
+                    mach_port_t name = (mach_port_t)bp->recs[i].fs_port;
                     mach_port_t right = MACH_PORT_NULL;
                     mach_msg_type_name_t acq = 0;
                     int dup = 0;
                     for (j = 0; j < i; j++)
-                        if (blob.recs[j].fs_port == blob.recs[i].fs_port) {
+                        if (bp->recs[j].fs_port == bp->recs[i].fs_port) {
                             dup = 1; break;
                         }
                     if (dup)
@@ -281,11 +323,11 @@ __uros_spawn(const char *path,
                  * for the same process.
                  */
                 for (i = 0; i < nfd; i++) {
-                    mach_port_t name = (mach_port_t)blob.recs[i].handle;
+                    mach_port_t name = (mach_port_t)bp->recs[i].handle;
                     mach_port_t right = MACH_PORT_NULL;
                     mach_msg_type_name_t acq = 0;
-                    if (blob.recs[i].type != UROS_FD_HANDOFF_FIFO ||
-                        blob.recs[i].same_as != 0 || name == MACH_PORT_NULL)
+                    if (bp->recs[i].type != UROS_FD_HANDOFF_FIFO ||
+                        bp->recs[i].same_as != 0 || name == MACH_PORT_NULL)
                         continue;
                     if (mach_port_extract_right(mach_task_self(), name,
                             MACH_MSG_TYPE_COPY_SEND, &right, &acq)
@@ -294,9 +336,10 @@ __uros_spawn(const char *path,
                                                      right, acq);
                 }
                 (void)vm_write(new_task, (vm_address_t)EXEC_FD_HANDOFF_VA,
-                               (vm_offset_t)&blob, sizeof blob);
+                               (vm_offset_t)page.bytes, sizeof page.bytes);
             }
         }
+        pthread_mutex_unlock(&handoff_lock);
     }
 
     /* #1051: the old image's other threads stop before its pid is handed
@@ -346,6 +389,41 @@ __uros_spawn(const char *path,
             (void)mach_port_deallocate(mach_task_self(), proc_task);
     }
 
+    /*
+     * #1165: a posix_spawn()'s session and group for its child, which has
+     * not run.  A child with no pid, or one proc_server would not move, is
+     * ended and reaped here, and posix_spawn() answers why.
+     */
+    if (!replace_self && (setsid_child || setpgid_child || fds != NULL)) {
+        int err = 0, r = PROC_ERR_INVAL;
+
+        if (new_pid == 0 || prc != PROC_OK)
+            err = -EAGAIN;
+        if (err == 0 && setsid_child) {
+            proc_pid_t sid = 0;
+
+            (void)proc_setsid(__uros_proc_port, new_pid, &sid, &r);
+            if (r != PROC_OK)
+                err = -EPERM;
+        }
+        if (err == 0 && setpgid_child) {
+            r = PROC_ERR_INVAL;
+            (void)proc_setpgid(__uros_proc_port, new_pid, pgrp, &r);
+            if (r != PROC_OK)
+                err = r == PROC_ERR_NOT_FOUND ? -ESRCH : -EPERM;
+        }
+        if (err != 0) {
+            int st = 0;
+
+            (void)task_terminate(new_task);
+            (void)mach_port_deallocate(mach_task_self(), new_task);
+            (void)mach_port_deallocate(mach_task_self(), new_thread);
+            if (new_pid != 0)
+                (void)__uros_waitpid((int)new_pid, &st, 0);
+            return err;
+        }
+    }
+
     /* The initial thread came back suspended (#262 step 3) — start it now
      * that the fd handoff is in place and proc knows its identity. */
     (void)thread_resume(new_thread);
@@ -357,6 +435,19 @@ __uros_spawn(const char *path,
     if (out_pid)    *out_pid = new_pid;
 
     return 0;
+}
+
+int
+__uros_spawn(const char *path,
+             char *const argv[],
+             char *const envp[],
+             mach_port_t *out_task,
+             mach_port_t *out_thread,
+             proc_pid_t *out_pid,
+             int replace_self)
+{
+    return __uros_spawn_ext(path, argv, envp, out_task, out_thread, out_pid,
+                            replace_self, NULL, NULL, 0, 0, 0, 0);
 }
 
 /* ------------------------------------------------------------------ */
