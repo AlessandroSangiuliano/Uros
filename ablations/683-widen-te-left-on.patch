@@ -1,0 +1,69 @@
+Kind: widen
+Issue: #683
+Holds open: an engine a firmware left translating -- the root table set and TE on in every Intel engine through this kernel's own tables, uncounted, just before the boot without -I looks and before -I's enable, as a firmware's would be -- so that both find translation on
+Run: --iommu intel --entry 0 300 -smp 1
+Premise: translation was on in [0-9]+ engine\(s\), left by whoever ran before
+Note: QEMU never leaves an engine on; a firmware with pre-boot DMA protection does
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c b/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c
+index 0f57f6913..f526ff66f 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c
++++ b/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c
+@@ -634,10 +634,48 @@ static int vtd_queue_running(unsigned unit);
+ static int vtd_forget(unsigned unit, volatile uint8_t *regs, unsigned iro,
+ 		      int contexts);
+ 
++/*
++ * widen 683-widen-te-left-on: a firmware that left translation on -- the root
++ * table set and TE on, as a firmware's would be, through this kernel's tables
++ * and uncounted -- since QEMU never leaves one on.  Once before -I's enable,
++ * and before the boot without -I looks.
++ */
++static void widen_firmware_left_te_on(void)
++{
++	const struct iommu_tables *t = iommu_tables();
++
++	if (t->root == 0)
++		return;
++	for (unsigned i = 0; i < iommu_unit_count(); i++) {
++		const struct iommu_unit *u = iommu_unit(i);
++		volatile uint8_t *regs =
++			(volatile uint8_t *)(uintptr_t)u->register_va;
++		uint32_t keep;
++
++		if (!u->answered || regs == 0)
++			continue;
++		*(volatile uint64_t *)(regs + VTD_RTADDR) = t->root;
++		keep = *(volatile uint32_t *)(regs + VTD_GSTS) & VTD_GSTS_KEEP;
++		*(volatile uint32_t *)(regs + VTD_GCMD) =
++			keep | (uint32_t)VTD_GCMD_SRTP;
++		(void) wait_bit(regs, VTD_GSTS, VTD_GSTS_RTPS, 1, 0);
++		keep = *(volatile uint32_t *)(regs + VTD_GSTS) & VTD_GSTS_KEEP;
++		*(volatile uint32_t *)(regs + VTD_GCMD) =
++			keep | (uint32_t)VTD_GCMD_TE;
++		(void) wait_bit(regs, VTD_GSTS, VTD_GSTS_TES, 1, 0);
++	}
++}
++
+ int iommu_vtd_enable(void)
+ {
+ 	const struct iommu_tables *t = iommu_tables();
+ 	unsigned enabled = 0;
++	static int widen_played;	/* widen 683-widen-te-left-on */
++
++	if (!widen_played) {
++		widen_played = 1;
++		widen_firmware_left_te_on();
++	}
+ 
+ 	for (unsigned i = 0; i < iommu_unit_count(); i++) {
+ 		const struct iommu_unit *u = iommu_unit(i);
+@@ -732,6 +770,8 @@ unsigned iommu_vtd_te_found_on(void)
+  */
+ void iommu_vtd_te_off_inherited(void)
+ {
++	widen_firmware_left_te_on();	/* widen 683-widen-te-left-on */
++
+ 	for (unsigned i = 0; i < iommu_unit_count(); i++) {
+ 		const struct iommu_unit *u = iommu_unit(i);
+ 		volatile uint8_t *regs =
