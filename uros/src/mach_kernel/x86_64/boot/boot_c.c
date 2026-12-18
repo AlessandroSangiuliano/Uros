@@ -7934,12 +7934,19 @@ static void iommu_selftest(void)
 			}
 			if (to.queues_off != 0) {
 				kputs("UrMach x86-64:   a predecessor's invalidation"
-				      " queue turned off in ");
+				      " queue quiesced and turned off in ");
 				kputdec(to.queues_off);
 				kputs(" engine(s), ");
-				kputdec(to.queues_unquiesced);
-				kputs(" of them unquiesced, stopped on an error"
+				kputdec(to.corrected);
+				kputs(" descriptor(s) it had refused corrected first"
 				      " (#683)\r\n");
+			}
+			if (to.queues_left != 0) {
+				kputs("UrMach x86-64:   a predecessor's invalidation"
+				      " queue still on in ");
+				kputdec(to.queues_left);
+				kputs(" engine(s) after the takeover — WRONG, this"
+				      " kernel cannot start its own there (#683)\r\n");
 			}
 			if (to.pmen_left != 0) {
 				kputs("UrMach x86-64:   protected memory still on in ");
