@@ -71,7 +71,6 @@
 
 /* #934: below, used by the handler thread above them. */
 void __uros_die_of_signal(int signo) __attribute__((noreturn));
-void __uros_absorb_spawn_signals(void);		/* posix_exec_fds.c, #1165 */
 void __uros_stop_self(int signo);
 void __uros_record_signal_death(int signo);
 
@@ -329,17 +328,6 @@ __uros_signals_init(void)
     for (int i = 0; i < PROC_NSIG; i++)
         __sig_actions[i].sa_handler = SIG_DFL;
     sigemptyset(&__sig_mask);
-
-    /*
-     * #1165: and then what a posix_spawn() handed this image, before the
-     * signal thread below is made.  The mask is the process's, one for all
-     * its threads, and musl's pthread_create() has a new thread set it, as
-     * it starts, to what its creator's was when it was made: taken after,
-     * the mask a spawn handed went back to this empty one whenever the
-     * thread started later -- [59] said SIGUSR2 not blocked in 1 boot of 4
-     * under TCG at four processors on OMEGA.
-     */
-    __uros_absorb_spawn_signals();
 
     if (!is_post_fork) {
         /* 1. Resolve proc_server. */

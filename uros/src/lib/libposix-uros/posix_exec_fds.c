@@ -238,6 +238,8 @@ run_spawn_actions(const unsigned char *page, int *after, int nafter)
     if (h->magic != UROS_SPAWN_HANDOFF_MAGIC ||
         h->bytes > UROS_SPAWN_HANDOFF_ROOM - sizeof *h)
         return;
+    __uros_sig_inherit((h->flags & UROS_SPAWN_HAS_MASK) != 0, h->sigmask,
+                       h->ignored);
     end = p + h->bytes;
     for (i = 0; i < h->nactions; i++) {
         const struct uros_spawn_action *a = (const void *)p;
@@ -277,36 +279,6 @@ run_spawn_actions(const unsigned char *page, int *after, int nafter)
     for (i = 0; i < (uint32_t)nafter; i++)
         if (after[i] >= 0)
             (void)__uros_close(after[i]);
-}
-
-/*
- * #1165: the signal state a posix_spawn() handed this image, from the same
- * page: its mask, and the signals it keeps ignored.  Called by
- * __uros_signals_init(), once it has set the defaults and before it makes
- * the signal thread, whose start would set the mask back to what it was when
- * the thread was made (signals.c); the file actions run later, from
- * __uros_absorb_inherited_fds().  A page with no spawn's half, an execve's or
- * none at all, leaves the defaults.
- */
-void
-__uros_absorb_spawn_signals(void)
-{
-    pointer_t data = 0;
-    mach_msg_type_number_t cnt = 0;
-    const struct uros_fd_handoff *f;
-    const struct uros_spawn_handoff *h;
-
-    if (vm_read(mach_task_self(), (vm_address_t)EXEC_FD_HANDOFF_VA,
-                EXEC_FD_HANDOFF_SIZE, &data, &cnt) != KERN_SUCCESS)
-        return;
-    f = (const struct uros_fd_handoff *)data;
-    h = (const struct uros_spawn_handoff *)
-        ((const unsigned char *)data + UROS_SPAWN_HANDOFF_OFFSET);
-    if (cnt >= EXEC_FD_HANDOFF_SIZE && f->magic == UROS_FD_HANDOFF_MAGIC &&
-        h->magic == UROS_SPAWN_HANDOFF_MAGIC)
-        __uros_sig_inherit((h->flags & UROS_SPAWN_HAS_MASK) != 0,
-                           h->sigmask, h->ignored);
-    (void)vm_deallocate(mach_task_self(), (vm_address_t)data, cnt);
 }
 
 /*
