@@ -1,0 +1,19 @@
+Kind: ablation
+Issue: #1169
+Takes out: the mask an exec keeps -- __uros_execve() hands the new image no mask, as before 3302a1e5, and the image keeps the empty one it started with, so musl_test [64]'s image, whose caller blocks SIGALRM, must find it unblocked
+Run: --entry 14 300
+Expect: musl_test: \[64\] WRONG -- .*answered 4; SIGALRM NOT kept blocked
+
+diff --git a/uros/src/lib/libposix-uros/posix_exec.c b/uros/src/lib/libposix-uros/posix_exec.c
+index 4606a0f5b..c7638f2c7 100644
+--- a/uros/src/lib/libposix-uros/posix_exec.c
++++ b/uros/src/lib/libposix-uros/posix_exec.c
+@@ -477,7 +477,7 @@ __uros_execve(const char *path, char *const argv[], char *const envp[])
+     __uros_sig_snapshot(&mask, &ignored);
+     memset(&h, 0, sizeof h);
+     h.magic   = UROS_SPAWN_HANDOFF_MAGIC;
+-    h.flags   = UROS_SPAWN_HAS_MASK;
++    h.flags   = 0;      /* 1169-exec-keeps-no-mask: the image's own, empty */
+     h.sigmask = mask;
+     h.ignored = ignored;
+     int r = __uros_spawn_ext(path, argv, envp, NULL, NULL, NULL,
