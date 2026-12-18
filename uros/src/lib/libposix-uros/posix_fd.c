@@ -163,6 +163,10 @@ struct posix_ofd {
     unsigned  token;        /* a freed description's copy only: the token of
                                its end, to give back when it was the end's
                                last (#904), or 0 */
+    int       lent;         /* OFD_VFS: a file a posix_spawn()'s parent
+                               lent this task and still holds (#1165): its
+                               last close forgets it and tells the server
+                               nothing, which counts no holders (#932) */
 };
 
 struct posix_fd {
@@ -215,6 +219,7 @@ static struct posix_ofd *ofd_alloc_locked(int kind, vfs_fd_t vfd,
         o->tty_dev_id = tty_dev_id;
         o->pipe       = NULL;
         o->token      = 0;
+        o->lent       = 0;
         return o;
     }
     return NULL;
@@ -257,13 +262,16 @@ static int pfd_unbind_locked(int fd, struct posix_ofd *gone)
     o->vfd        = VFS_FD_INVALID;
     o->tty_dev_id = 0;
     o->pipe       = NULL;
+    o->lent       = 0;
     return 1;
 }
 
 /* What a freed description leaves to do, with pfd_lock dropped. */
 static void ofd_release(const struct posix_ofd *gone)
 {
-    if (gone->kind == OFD_VFS)
+    if (gone->kind == OFD_VFS && gone->lent)
+        vfs_forget(gone->vfd);          /* #1165: the parent holds it */
+    else if (gone->kind == OFD_VFS)
         vfs_close(gone->vfd);
     if (OFD_IS_PIPE(gone->kind))
         __uros_pipe_token_put(gone->token);     /* 0: not the end's last */
@@ -1377,6 +1385,27 @@ int __uros_pfd_enum_inheritable(int *posix_fds, vfs_fd_t *vfds, int max)
 }
 
 /*
+ * #1165: descriptor `fd`'s file, when it is a file this task holds and is
+ * marked close-on-exec: what a posix_spawn() hands its child for a dup2()
+ * from it, which the child makes before its own exec would have closed it.
+ * Returns its libvfs fd, or VFS_FD_INVALID.
+ */
+vfs_fd_t __uros_pfd_cloexec_file(int fd)
+{
+    vfs_fd_t vfd = VFS_FD_INVALID;
+
+    if (fd < 3 || fd >= POSIX_OPEN_MAX)
+        return VFS_FD_INVALID;
+    pthread_mutex_lock(&pfd_lock);
+    pfd_init_locked();
+    if (pfds[fd].ofd != NULL && pfds[fd].cloexec &&
+        pfds[fd].ofd->kind == OFD_VFS)
+        vfd = pfds[fd].ofd->vfd;
+    pthread_mutex_unlock(&pfd_lock);
+    return vfd;
+}
+
+/*
  * #904: the pipe ends that survive execve, from fd 0 up: a pipe on a shell's
  * stdin or stdout is what `a | b' is.  For each, its pipe, its end, whether
  * O_NONBLOCK, and its description's index, which two descriptors of one
@@ -1444,7 +1473,7 @@ int __uros_pfd_install_pipe(int posix_fd, struct uros_pipe *p, int end,
  * the freshly-execed task (#262 step 3).  Cleared O_CLOEXEC: an fd that
  * crossed exec is by definition not close-on-exec.
  */
-void __uros_pfd_install(int posix_fd, vfs_fd_t vfd)
+static void pfd_install(int posix_fd, vfs_fd_t vfd, int lent)
 {
     struct posix_ofd gone, *o;
     int freed = 0;
@@ -1456,13 +1485,32 @@ void __uros_pfd_install(int posix_fd, vfs_fd_t vfd)
     if (pfds[posix_fd].ofd != NULL)
         freed = pfd_unbind_locked(posix_fd, &gone);
     o = ofd_alloc_locked(OFD_VFS, vfd, 0);
-    if (o != NULL)
+    if (o != NULL) {
+        o->lent = lent;
         pfd_bind_locked(posix_fd, o, 0);
+    }
     pthread_mutex_unlock(&pfd_lock);
     if (freed)
         ofd_release(&gone);
-    if (o == NULL)
+    if (o == NULL && lent)
+        vfs_forget(vfd);
+    else if (o == NULL)
         vfs_close(vfd);
+}
+
+void __uros_pfd_install(int posix_fd, vfs_fd_t vfd)
+{
+    pfd_install(posix_fd, vfd, 0);
+}
+
+/*
+ * #1165: the same, for a file a posix_spawn()'s parent lent this task and
+ * goes on holding.  Its last close here forgets it: the server would close it
+ * for the parent as well.
+ */
+void __uros_pfd_install_lent(int posix_fd, vfs_fd_t vfd)
+{
+    pfd_install(posix_fd, vfd, 1);
 }
 
 /*

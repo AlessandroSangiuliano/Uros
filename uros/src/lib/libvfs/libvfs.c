@@ -438,6 +438,43 @@ vfs_close(vfs_fd_t fd)
 }
 
 /*
+ * #1165: drop this task's fd 'fd' and tell its server nothing.  The file is
+ * another task's as well -- a posix_spawn()'s child holds what its parent lent
+ * it, and the parent goes on holding it -- and a server counts no holders of
+ * a handle (#932): a close here would close it for the other task too.  Its
+ * buffered writes go to the server first, as a close's do.
+ */
+int
+vfs_forget(vfs_fd_t fd)
+{
+    struct vfs_fd_entry *e;
+    vm_offset_t pf, wb;
+
+    (void)vfs_flipc_wb_flush(fd);
+
+    pthread_mutex_lock(&vfs_lock);
+    e = vfs_fd_get(fd);
+    if (!e) {
+        pthread_mutex_unlock(&vfs_lock);
+        return -1;
+    }
+    e->in_use = 0;
+    e->dead   = 0;
+    pf = e->pf_buf;
+    wb = e->wb_buf;
+    e->pf_buf = 0;
+    e->pf_len = 0;
+    e->wb_buf = 0;
+    e->wb_len = 0;
+    pthread_mutex_unlock(&vfs_lock);
+    if (pf)
+        (void)vm_deallocate(mach_task_self(), pf, VFS_PREFETCH_SIZE);
+    if (wb)
+        (void)vm_deallocate(mach_task_self(), wb, VFS_PREFETCH_SIZE);
+    return 0;
+}
+
+/*
  * Flush every fd's write-behind buffer.  libposix-uros calls this before
  * execve hands the fd table to a new image (the buffer lives in this
  * task's heap and would otherwise be lost across exec).
