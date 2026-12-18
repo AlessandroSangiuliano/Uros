@@ -1,0 +1,55 @@
+Kind: widen
+Issue: #1165
+Holds open: the start of an image's signal thread -- musl's start() sets the new thread's mask, which is the whole process's here, to what its creator's was when the thread was made; the widen has it do so 50 ms late, once, for the thread __uros_signals_init() makes, as a thread that started late under TCG at four processors did on OMEGA, so that a signal state a posix_spawn() handed the image after that thread was made is set back to the default's empty mask
+Run: --entry 14 300
+Premise: none -- its hold is on the path every time a program starts: every image's signal thread starts through it, and musl_test's [59] spawns its programs through posix_spawn()
+
+diff --git a/uros/src/contrib/musl/src/thread/pthread_create.c b/uros/src/contrib/musl/src/thread/pthread_create.c
+index 087f6206d..5b160a09c 100644
+--- a/uros/src/contrib/musl/src/thread/pthread_create.c
++++ b/uros/src/contrib/musl/src/thread/pthread_create.c
+@@ -191,6 +191,9 @@ struct start_args {
+ 	unsigned long sig_mask[_NSIG/8/sizeof(long)];
+ };
+ 
++/* 1165-widen-signal-thread-starts-late: set by signals.c, read here once */
++extern volatile int __uros_widen_late_mask __attribute__((__weak__));
++
+ static int start(void *p)
+ {
+ 	struct start_args *args = p;
+@@ -203,6 +206,12 @@ static int start(void *p)
+ 			for (;;) __syscall(SYS_exit, 0);
+ 		}
+ 	}
++	/* 1165-widen-signal-thread-starts-late: its mask set 50 ms late */
++	if (&__uros_widen_late_mask && __uros_widen_late_mask) {
++		struct timespec ts = { 0, 50000000 };
++		__uros_widen_late_mask = 0;
++		__syscall(SYS_nanosleep, &ts, 0);
++	}
+ 	__syscall(SYS_rt_sigprocmask, SIG_SETMASK, &args->sig_mask, 0, _NSIG/8);
+ 	__pthread_exit(args->start_func(args->start_arg));
+ 	return 0;
+diff --git a/uros/src/lib/libposix-uros/signals.c b/uros/src/lib/libposix-uros/signals.c
+index 66a532ec3..1ebfcf3e7 100644
+--- a/uros/src/lib/libposix-uros/signals.c
++++ b/uros/src/lib/libposix-uros/signals.c
+@@ -273,12 +273,17 @@ sig_thread_main(void *arg)
+     return 0;       /* unreachable */
+ }
+ 
++/* 1165-widen-signal-thread-starts-late: musl's start() reads it, once */
++volatile int __uros_widen_late_mask;
++
+ static kern_return_t
+ spawn_handler_thread(void)
+ {
+     pthread_attr_t attr;
+     pthread_t      th;
+ 
++    __uros_widen_late_mask = 1;     /* 1165-widen-signal-thread-starts-late */
++
+     if (pthread_attr_init(&attr) != 0)
+         return KERN_RESOURCE_SHORTAGE;
+     /* Detached: the signal thread runs for the life of the task and is
