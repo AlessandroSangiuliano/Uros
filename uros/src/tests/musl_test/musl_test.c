@@ -575,7 +575,9 @@ arm_detached(void)
  *
  * Nothing is delivered here: that is sig_test's.  This is the structure the
  * rt_ calls carry, which has cost two defects on i386 (#397, #401) and whose
- * words are another size here.
+ * words are another size here.  SIGKILL and SIGSTOP, asked for with the two,
+ * must not be blocked: the rule was written again when the mask became the
+ * thread's (#1169).
  */
 static void
 handler_a(int sig)
@@ -592,6 +594,7 @@ arm_signals(void)
 		sigset_t	set;
 		uint64_t	guard;
 	} back;
+	int			ks;
 
 	memset(&sa, 0, sizeof sa);
 	sa.sa_handler = handler_a;
@@ -618,6 +621,8 @@ arm_signals(void)
 	(void)sigemptyset(&set);
 	(void)sigaddset(&set, SIGUSR2);
 	(void)sigaddset(&set, SIGRTMIN + 5);	/* above bit 31 */
+	(void)sigaddset(&set, SIGKILL);		/* never blocked (#1169) */
+	(void)sigaddset(&set, SIGSTOP);
 	if (sigprocmask(SIG_BLOCK, &set, &was) != 0) {
 		verdict(7, 0, "sigprocmask failed, errno %d", errno);
 		return;
@@ -629,11 +634,16 @@ arm_signals(void)
 			errno);
 		return;
 	}
+	ks = sigismember(&back.set, SIGKILL) != 0
+	     || sigismember(&back.set, SIGSTOP) != 0;
 	verdict(7, sigismember(&back.set, SIGUSR2) == 1
-		&& sigismember(&back.set, SIGRTMIN + 5) == 1
+		&& sigismember(&back.set, SIGRTMIN + 5) == 1 && !ks
 		&& back.guard == 0x1234567890abcdefULL,
 		"the action came back whole, and the mask with a signal on "
-		"each side of bit 31, nothing written past it");
+		"each side of bit 31, nothing written past it%s",
+		/* not judged here (#839) */
+		ks ? "; SIGKILL or SIGSTOP BLOCKED when asked (#1169)"
+		: ", and neither SIGKILL nor SIGSTOP blocked when asked");
 }
 
 /*
