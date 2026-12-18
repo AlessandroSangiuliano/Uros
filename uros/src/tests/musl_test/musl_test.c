@@ -4811,6 +4811,104 @@ arm_fork_signals(void)
 		? "; the parent's setup or the child's exit FAILED" : "");
 }
 
+/*
+ * ── [64] An exec'd image keeps the ignored signals and the mask (#1169) ───
+ *
+ * POSIX has an exec keep ignored each signal its caller ignored, put each it
+ * caught back to its default, and keep the calling thread's mask.  An exec'd
+ * image ran __uros_signals_init() from scratch: every signal at SIG_DFL and
+ * the mask empty.  A child catches SIGUSR1, ignores SIGUSR2 and blocks
+ * SIGALRM, and execs this program, which reads the three back.
+ *
+ * Each side waits for its own signal thread before it reads or sets the
+ * mask, because musl's start() sets the process's one mask back, as that
+ * thread starts, to what it was when the thread was made (#1169).  The child
+ * raises SIGUSR1 before it blocks SIGALRM, and the image raises SIGURG, whose
+ * default does nothing, before it reads its mask: raise() returns once the
+ * signal thread has taken the signal (#1044).
+ */
+#define ES_CAUGHT	1	/* SIGUSR1 not back at its default */
+#define ES_IGNORED	2	/* SIGUSR2 not kept ignored */
+#define ES_BLOCKED	4	/* SIGALRM not kept blocked */
+#define ES_SETUP	8	/* the child's sigaction(), raise() or sigprocmask() refused */
+#define ES_EXEC		16	/* the execve() came back */
+
+static volatile sig_atomic_t	es_caught;
+
+static void
+es_handler(int signo)
+{
+	(void)signo;
+	es_caught++;
+}
+
+static int
+exec_signals_run(void)
+{
+	struct sigaction	sa;
+	sigset_t		s;
+	char			*argv[3], *envp[1];
+
+	memset(&sa, 0, sizeof sa);
+	sa.sa_handler = es_handler;
+	sigemptyset(&s);
+	sigaddset(&s, SIGALRM);
+	if (sigaction(SIGUSR1, &sa, NULL) != 0 ||
+	    signal(SIGUSR2, SIG_IGN) == SIG_ERR ||
+	    raise(SIGUSR1) != 0 || es_caught != 1 ||
+	    sigprocmask(SIG_BLOCK, &s, NULL) != 0)
+		return ES_SETUP;
+	argv[0] = (char *)"/musl_test";
+	argv[1] = (char *)"exec-signals";
+	argv[2] = NULL;
+	envp[0] = NULL;
+	(void)execve(argv[0], argv, envp);
+	return ES_EXEC;
+}
+
+/* [64]'s image: what the exec left it, a bit for each thing otherwise. */
+static int
+as_exec_signals_child(void)
+{
+	struct sigaction	got;
+	sigset_t		cur;
+	int			wrong = 0;
+
+	if (sigaction(SIGUSR1, NULL, &got) != 0 || got.sa_handler != SIG_DFL)
+		wrong |= ES_CAUGHT;
+	if (sigaction(SIGUSR2, NULL, &got) != 0 || got.sa_handler != SIG_IGN)
+		wrong |= ES_IGNORED;
+	(void)raise(SIGURG);		/* the signal thread has started */
+	if (sigprocmask(SIG_BLOCK, NULL, &cur) != 0 ||
+	    !sigismember(&cur, SIGALRM))
+		wrong |= ES_BLOCKED;
+	return wrong;
+}
+
+static void
+arm_exec_signals(void)
+{
+	int	r;
+
+	if (!program_is_there(64, "/musl_test"))
+		return;
+	r = run_bounded(exec_signals_run, 30);
+	if (bounded_fork_refused(64, r))
+		return;
+	verdict(64, r == 0, "an image exec'd by a process that catches SIGUSR1, "
+		"ignores SIGUSR2 and blocks SIGALRM answered %d%s%s%s%s%s%s", r,
+		/* not judged here (#839) */
+		r == 0 ? ": SIGUSR1 at its default, SIGUSR2 ignored, SIGALRM "
+		"blocked" : "",
+		r < 0 ? ": it did not end in 30 s" : "",
+		r > 0 && (r & ES_CAUGHT) ? "; SIGUSR1 NOT back at its default"
+		: "",
+		r > 0 && (r & ES_IGNORED) ? "; SIGUSR2 NOT kept ignored" : "",
+		r > 0 && (r & ES_BLOCKED) ? "; SIGALRM NOT kept blocked" : "",
+		r > 0 && (r & (ES_SETUP | ES_EXEC))
+		? "; the child's setup or its execve() FAILED" : "");
+}
+
 int
 main(int argc, char **argv)
 {
@@ -4830,6 +4928,9 @@ main(int argc, char **argv)
 		return as_exec_child();
 	if (argc > 1 && strcmp(argv[1], "env") == 0)
 		return as_env_child();
+	/* #1169, [64]: an image exec'd with signals caught, ignored, blocked. */
+	if (argc > 1 && strcmp(argv[1], "exec-signals") == 0)
+		return as_exec_signals_child();
 	if (argc > 1 && strcmp(argv[1], "dup") == 0)
 		return as_dup_child();
 	if (argc > 3 && strcmp(argv[1], "waitgone") == 0)
@@ -4916,6 +5017,7 @@ main(int argc, char **argv)
 	arm_raise_handler();
 	arm_raise_stop();
 	arm_fork_signals();
+	arm_exec_signals();
 
 	/* #1146: posix_spawn() and system() come back to their caller. */
 	arm_posix_spawn();
