@@ -63,6 +63,9 @@ struct pthread {
 		unsigned reply_port;
 		int err_no;
 	} uros_mach_state;
+	/* Uros (#1169): the thread's signal mask, the kernel set of
+	 * rt_sigprocmask(), bit n - 1 for signal n; libposix-uros keeps it. */
+	unsigned long uros_sigmask[_NSIG/8/sizeof(long)];
 
 	/* Part 3 -- the positions of these fields relative to
 	 * the end of the structure is external and internal ABI. */
