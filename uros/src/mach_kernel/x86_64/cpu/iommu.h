@@ -699,6 +699,17 @@ void iommu_turn_off_inherited_remapping(void);
 unsigned iommu_engines_remapping(void);
 
 /*
+ * #683: the same for translation, Intel's -- how many engines a predecessor
+ * left translating, turned off (under -I before the root table was set, since
+ * a root table set under a running engine must give the old one's results,
+ * VT-d 5.20 §6.6); the boot without -I turning every such engine off; and how
+ * many translate now, from their own status.  0 on AMD (iommu.c says why).
+ */
+unsigned iommu_translation_found_on(void);
+void iommu_turn_off_inherited_translation(void);
+unsigned iommu_engines_translating(void);
+
+/*
  * ── Stage 2b: point the engines at those tables and let them run ─────
  *
  * 🔴 THE FIRST THING IN #432 THAT CAN STOP A MACHINE, and therefore the first

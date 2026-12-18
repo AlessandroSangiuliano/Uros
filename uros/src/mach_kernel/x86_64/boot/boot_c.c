@@ -7916,6 +7916,35 @@ static void iommu_selftest(void)
 				   " confirm it\r\n");
 
 			/*
+			 * #683: what a predecessor left translating, turned off
+			 * before the root table was set (VT-d 5.20 §6.6); and,
+			 * refused, whether an engine the enable reached still
+			 * translates -- every one is to be off again, as AMD's
+			 * enable leaves them.
+			 */
+			if (iommu_translation_found_on() != 0) {
+				kputs("UrMach x86-64:   translation was on in ");
+				kputdec(iommu_translation_found_on());
+				kputs(" engine(s), left by whoever ran before:"
+				      " turned off before its root table was set"
+				      " (#683)\r\n");
+			}
+			if (!on && iommu_vendor() == IOMMU_INTEL) {
+				unsigned left = iommu_engines_translating();
+
+				kputs("UrMach x86-64:   -I refused: translation ");
+				if (left != 0) {
+					kputs("still ON in ");
+					kputdec(left);
+					kputs(" engine(s) — WRONG, engines this"
+					      " kernel counts off (#683)\r\n");
+				} else {
+					kputs("off again in every engine the"
+					      " enable reached (#683)\r\n");
+				}
+			}
+
+			/*
 			 * #611: and every AMD engine told to forget what a
 			 * firmware's run left in its caches, right after
 			 * IommuEn -- read off its ring, whose first command is
@@ -8038,10 +8067,47 @@ static void iommu_selftest(void)
 			      ? "yes — the next dma allocation moves one\r\n"
 			      : "NO — see the conditions in"
 				" iommu_can_isolate()\r\n");
-		} else if (ok) {
-			/* not judged here (#839) */
-			kputs("UrMach x86-64:   translation left OFF (pass"
-			      " -I to enable it) — nothing programmed\r\n");
+		} else {
+			/*
+			 * #683: no engine is programmed here, and one a
+			 * predecessor left translating -- pre-boot DMA
+			 * protection does -- keeps every device translating
+			 * through tables this kernel never read: turned off, as
+			 * #659 turns off a remapping, and read back.  Before
+			 * any device is programmed, the drivers coming later.
+			 * Also where -I was given and its tables could not be
+			 * built, which leaves the engines to this branch.
+			 */
+			if (iommu_vendor() == IOMMU_INTEL) {
+				unsigned left;
+
+				iommu_turn_off_inherited_translation();
+				left = iommu_engines_translating();
+				kputs(boot_flag('I')
+				      ? "UrMach x86-64:   -I not run: translation "
+				      : "UrMach x86-64:   no -I: translation ");
+				if (left != 0) {
+					kputs("still ON in ");
+					kputdec(left);
+					kputs(" engine(s) — WRONG, every device"
+					      " translating by tables this kernel"
+					      " did not write (#683)\r\n");
+				} else if (iommu_translation_found_on() != 0) {
+					kputs("was on in ");
+					kputdec(iommu_translation_found_on());
+					kputs(" engine(s), left by whoever ran"
+					      " before: turned off, nothing here"
+					      " programming them (#683)\r\n");
+				} else {
+					kputs("off in every engine, as found"
+					      " (#683)\r\n");
+				}
+			}
+			if (ok) {
+				/* not judged here (#839) */
+				kputs("UrMach x86-64:   translation left OFF (pass"
+				      " -I to enable it) — nothing programmed\r\n");
+			}
 		}
 
 		/*

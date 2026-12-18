@@ -240,6 +240,16 @@ void iommu_vtd_ir_off_inherited(void);
 unsigned iommu_vtd_ir_running(void);
 
 /*
+ * #683: translation as #659 treats remapping -- how many engines were found
+ * translating, left on by whoever ran before and turned off (under -I before
+ * the root table was set); in a boot without -I, every such engine turned off
+ * and counted with those; and how many translate now, read from their status.
+ */
+unsigned iommu_vtd_te_found_on(void);
+void iommu_vtd_te_off_inherited(void);
+unsigned iommu_vtd_te_running(void);
+
+/*
  * #659: whether a DMAR's flags byte opts out of x2APIC mode -- bit 1, valid
  * only with bit 0 set (Rev 5.20 §8.1).  Pure, for iommu_decode_check().
  */

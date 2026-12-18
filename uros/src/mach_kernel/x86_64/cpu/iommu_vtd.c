@@ -592,6 +592,42 @@ static int wait_bit(volatile uint8_t *regs, unsigned off, uint64_t bit,
 	return 0;
 }
 
+/*
+ * #683: translation off in one engine -- TE cleared with the rest of GCMD kept,
+ * and TES waited for: "0: Disable DMA remapping", its status reported "through
+ * the TES field in the Global Status register" (Rev 5.20, GCMD_REG bit 31).
+ */
+static int vtd_te_off(volatile uint8_t *regs)
+{
+	uint32_t keep = *(volatile uint32_t *)(regs + VTD_GSTS) & VTD_GSTS_KEEP;
+
+	*(volatile uint32_t *)(regs + VTD_GCMD) = keep & ~(uint32_t)VTD_GCMD_TE;
+	return wait_bit(regs, VTD_GSTS, VTD_GSTS_TES, 0, 0);
+}
+
+static unsigned vtd_te_found_on;	/* #683: engines a predecessor left on */
+
+/*
+ * #683: a refused -I turns off every engine it turned on.  The enable returned
+ * at the first engine that failed a step with the engines before it
+ * translating, while iommu.c's `translating' stayed 0: their refusals were
+ * never drained, and the boot said "COULD NOT BE ENABLED" of engines that were
+ * on.  AMD's enable turns every engine before the refusing one off again
+ * (amd_engines_off()); so does this, the refusing engine with them, whatever
+ * step it reached.  Answers 0, the enable's refusal.
+ */
+static int vtd_refuse(unsigned last)
+{
+	for (unsigned i = 0; i <= last && i < iommu_unit_count(); i++) {
+		const struct iommu_unit *u = iommu_unit(i);
+
+		if (u->answered && u->register_va != 0)
+			(void) vtd_te_off((volatile uint8_t *)(uintptr_t)
+					  u->register_va);
+	}
+	return 0;
+}
+
 /* #598: an engine's queue, and forgetting through it -- at the end of this file. */
 static int vtd_queue_start(unsigned unit, volatile uint8_t *regs, unsigned iro);
 static int vtd_queue_running(unsigned unit);
@@ -610,9 +646,29 @@ int iommu_vtd_enable(void)
 		unsigned iro;
 
 		if (!u->answered || u->register_va == 0)
-			return 0;
+			return vtd_refuse(i);
 
 		regs = (volatile uint8_t *)(uintptr_t)u->register_va;
+
+		/*
+		 * #683: translation a predecessor left on, off before the root
+		 * table is set.  With TES set, a new root-table pointer must
+		 * "provide identical remapping results as the structures
+		 * referenced by the previous root-table pointer", and with
+		 * ESRTPS clear the TTM field may not change (Rev 5.20 §6.6):
+		 * a firmware's tables are neither, and omen's engines report
+		 * ESRTPS clear.  "The 'Set Root Table Pointer' operation must
+		 * be performed before enabling or re-enabling (after
+		 * disabling) DMA remapping" -- off, then the root, then on.
+		 * Counted, for the boot to say; read again, as vtd_ir_on()
+		 * reads IRES, and refused if it is still on.
+		 */
+		if (*(volatile uint32_t *)(regs + VTD_GSTS) & VTD_GSTS_TES) {
+			vtd_te_found_on++;
+			(void) vtd_te_off(regs);
+		}
+		if (*(volatile uint32_t *)(regs + VTD_GSTS) & VTD_GSTS_TES)
+			return vtd_refuse(i);
 
 		/*
 		 * The root table, in legacy mode: TTM is bits 11:10 and zero
@@ -625,7 +681,7 @@ int iommu_vtd_enable(void)
 		*(volatile uint32_t *)(regs + VTD_GCMD) =
 			keep | (uint32_t)VTD_GCMD_SRTP;
 		if (!wait_bit(regs, VTD_GSTS, VTD_GSTS_RTPS, 1, 0))
-			return 0;
+			return vtd_refuse(i);
 
 		iro = VTD_ECAP_IRO(u->vendor_caps[1]);
 
@@ -637,7 +693,7 @@ int iommu_vtd_enable(void)
 		 */
 		if (VTD_ECAP_QI(u->vendor_caps[1]) && !vtd_queue_running(i)
 		    && !vtd_queue_start(i, regs, iro))
-			return 0;
+			return vtd_refuse(i);
 
 		/*
 		 * 🔴 INVALIDATE BEFORE ENABLING, both caches, globally.  The
@@ -647,18 +703,63 @@ int iommu_vtd_enable(void)
 		 * device reaching memory by an old description.  Once.
 		 */
 		if (!vtd_forget(i, regs, iro, 1))
-			return 0;
+			return vtd_refuse(i);
 
 		keep = *(volatile uint32_t *)(regs + VTD_GSTS) & VTD_GSTS_KEEP;
 		*(volatile uint32_t *)(regs + VTD_GCMD) =
 			keep | (uint32_t)VTD_GCMD_TE;
 		if (!wait_bit(regs, VTD_GSTS, VTD_GSTS_TES, 1, 0))
-			return 0;
+			return vtd_refuse(i);
 
 		enabled++;
 	}
 
 	return enabled > 0;
+}
+
+/* #683: how many engines were found translating, left on by whoever ran before. */
+unsigned iommu_vtd_te_found_on(void)
+{
+	return vtd_te_found_on;
+}
+
+/*
+ * #683: a boot without -I, which programs no engine -- every engine a
+ * predecessor left translating turned off, as #659 turns off a remapping, and
+ * counted with the enable's finds.  A translation a firmware left on, as
+ * pre-boot DMA protection does, keeps every device translating for the whole
+ * boot through tables this kernel never read.
+ */
+void iommu_vtd_te_off_inherited(void)
+{
+	for (unsigned i = 0; i < iommu_unit_count(); i++) {
+		const struct iommu_unit *u = iommu_unit(i);
+		volatile uint8_t *regs =
+			(volatile uint8_t *)(uintptr_t)u->register_va;
+
+		if (!u->answered || regs == 0
+		    || !(*(volatile uint32_t *)(regs + VTD_GSTS) & VTD_GSTS_TES))
+			continue;
+		vtd_te_found_on++;
+		(void) vtd_te_off(regs);
+	}
+}
+
+/* #683: how many engines translate now, by their own status. */
+unsigned iommu_vtd_te_running(void)
+{
+	unsigned on = 0;
+
+	for (unsigned i = 0; i < iommu_unit_count(); i++) {
+		const struct iommu_unit *u = iommu_unit(i);
+		volatile uint8_t *regs =
+			(volatile uint8_t *)(uintptr_t)u->register_va;
+
+		if (u->answered && regs != 0
+		    && (*(volatile uint32_t *)(regs + VTD_GSTS) & VTD_GSTS_TES))
+			on++;
+	}
+	return on;
 }
 
 /*

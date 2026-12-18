@@ -875,6 +875,27 @@ unsigned iommu_engines_remapping(void)
 	return found_vendor == IOMMU_INTEL ? iommu_vtd_ir_running() : 0;
 }
 
+/*
+ * #683: and Intel's translation, as #659 did its remapping.  AMD's: an engine
+ * on is its remapping's as well, a refused -I turns every engine it reached
+ * off again (amd_engines_off()), and one a firmware left on is #677's.
+ */
+unsigned iommu_translation_found_on(void)
+{
+	return found_vendor == IOMMU_INTEL ? iommu_vtd_te_found_on() : 0;
+}
+
+void iommu_turn_off_inherited_translation(void)
+{
+	if (found_vendor == IOMMU_INTEL)
+		iommu_vtd_te_off_inherited();
+}
+
+unsigned iommu_engines_translating(void)
+{
+	return found_vendor == IOMMU_INTEL ? iommu_vtd_te_running() : 0;
+}
+
 unsigned iommu_platform_address_bits(void)
 {
 	return platform_address_bits;
