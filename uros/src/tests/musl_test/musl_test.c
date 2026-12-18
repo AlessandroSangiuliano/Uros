@@ -576,7 +576,9 @@ arm_detached(void)
  *
  * Nothing is delivered here: that is sig_test's.  This is the structure the
  * rt_ calls carry, which has cost two defects on i386 (#397, #401) and whose
- * words are another size here.
+ * words are another size here.  SIGKILL and SIGSTOP, asked for with the two,
+ * must not be blocked: the rule was written again when the mask became the
+ * thread's (#1169).
  */
 static void
 handler_a(int sig)
@@ -593,6 +595,7 @@ arm_signals(void)
 		sigset_t	set;
 		uint64_t	guard;
 	} back;
+	int			ks;
 
 	memset(&sa, 0, sizeof sa);
 	sa.sa_handler = handler_a;
@@ -619,6 +622,8 @@ arm_signals(void)
 	(void)sigemptyset(&set);
 	(void)sigaddset(&set, SIGUSR2);
 	(void)sigaddset(&set, SIGRTMIN + 5);	/* above bit 31 */
+	(void)sigaddset(&set, SIGKILL);		/* never blocked (#1169) */
+	(void)sigaddset(&set, SIGSTOP);
 	if (sigprocmask(SIG_BLOCK, &set, &was) != 0) {
 		verdict(7, 0, "sigprocmask failed, errno %d", errno);
 		return;
@@ -630,11 +635,16 @@ arm_signals(void)
 			errno);
 		return;
 	}
+	ks = sigismember(&back.set, SIGKILL) != 0
+	     || sigismember(&back.set, SIGSTOP) != 0;
 	verdict(7, sigismember(&back.set, SIGUSR2) == 1
-		&& sigismember(&back.set, SIGRTMIN + 5) == 1
+		&& sigismember(&back.set, SIGRTMIN + 5) == 1 && !ks
 		&& back.guard == 0x1234567890abcdefULL,
 		"the action came back whole, and the mask with a signal on "
-		"each side of bit 31, nothing written past it");
+		"each side of bit 31, nothing written past it%s",
+		/* not judged here (#839) */
+		ks ? "; SIGKILL or SIGSTOP BLOCKED when asked (#1169)"
+		: ", and neither SIGKILL nor SIGSTOP blocked when asked");
 }
 
 /*
@@ -4909,6 +4919,163 @@ arm_exec_signals(void)
 		? "; the child's setup or its execve() FAILED" : "");
 }
 
+/*
+ * ── [65] Each thread its own signal mask (#1169) ──
+ *
+ * POSIX gives each thread a signal mask of its own: a thread starts with the
+ * mask of the thread that made it, a change is the changer's alone, and a
+ * fork child is given the forking thread's.  libposix-uros kept one word for
+ * the process, so a thread's pthread_sigmask() was every thread's, and the
+ * block of the application signals that musl's __pthread_exit() makes in the
+ * thread that ends stayed in the process for good.  The main thread blocks
+ * SIGUSR2 alone and makes a thread, which reads its mask, blocks SIGALRM and
+ * waits while the main thread reads its own and blocks SIGUSR1; then the
+ * thread reads its mask again, forks a child that reads the one it was
+ * given, and ends, and the main thread reads its own once more.  Each read
+ * must be what that thread asked for, no more and no less, and a bit is
+ * answered for each that is not.
+ */
+#define TM_START	1	/* the thread did not start with its maker's mask */
+#define TM_MAKER	2	/* the maker's mask changed by the thread's block */
+#define TM_THREAD	4	/* the thread's mask changed by its maker */
+#define TM_FORK		8	/* the thread's fork child given another mask */
+#define TM_END		16	/* the thread's end changed its maker's mask */
+#define TM_SETUP	32	/* a pthread_sigmask(), the thread's making, a join or a wait refused */
+
+static pthread_mutex_t	tm_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t	tm_cond = PTHREAD_COND_INITIALIZER;
+static int		tm_step;
+static int		tm_fork_errno;
+
+/* 1 if `got' blocks the signals `want' blocks, 1 to 64, and no other. */
+static int
+tm_same(const sigset_t *got, const sigset_t *want)
+{
+	for (int s = 1; s < _NSIG; s++)
+		if (sigismember(got, s) != sigismember(want, s))
+			return 0;
+	return 1;
+}
+
+static void
+tm_reach(int step)
+{
+	(void)pthread_mutex_lock(&tm_lock);
+	tm_step = step;
+	(void)pthread_cond_broadcast(&tm_cond);
+	(void)pthread_mutex_unlock(&tm_lock);
+}
+
+static void
+tm_wait_for(int step)
+{
+	(void)pthread_mutex_lock(&tm_lock);
+	while (tm_step < step)
+		(void)pthread_cond_wait(&tm_cond, &tm_lock);
+	(void)pthread_mutex_unlock(&tm_lock);
+}
+
+static void *
+tm_thread(void *arg)
+{
+	sigset_t	cur, s, want;
+	pid_t		c;
+	int		st = 0, wrong = 0;
+
+	(void)arg;
+	sigemptyset(&want);
+	sigaddset(&want, SIGUSR2);
+	if (pthread_sigmask(SIG_BLOCK, NULL, &cur) != 0)
+		wrong |= TM_SETUP;
+	else if (!tm_same(&cur, &want))
+		wrong |= TM_START;
+	sigemptyset(&s);
+	sigaddset(&s, SIGALRM);
+	if (pthread_sigmask(SIG_BLOCK, &s, NULL) != 0)
+		wrong |= TM_SETUP;
+	tm_reach(1);
+	tm_wait_for(2);
+
+	sigaddset(&want, SIGALRM);
+	if (pthread_sigmask(SIG_BLOCK, NULL, &cur) != 0)
+		wrong |= TM_SETUP;
+	else if (!tm_same(&cur, &want))
+		wrong |= TM_THREAD;
+	c = fork();
+	if (c < 0) {
+		tm_fork_errno = errno;
+	} else if (c == 0) {
+		if (sigprocmask(SIG_BLOCK, NULL, &cur) != 0)
+			_exit(2);
+		_exit(tm_same(&cur, &want) ? 0 : 1);
+	} else if (waitpid(c, &st, 0) != c || !WIFEXITED(st) ||
+		   WEXITSTATUS(st) > 1) {
+		wrong |= TM_SETUP;
+	} else if (WEXITSTATUS(st) == 1) {
+		wrong |= TM_FORK;
+	}
+	return (void *)(uintptr_t)wrong;
+}
+
+static int
+thread_masks_run(void)
+{
+	sigset_t	cur, s, want;
+	pthread_t	th;
+	void		*back = NULL;
+	int		wrong = 0;
+
+	sigemptyset(&want);
+	sigaddset(&want, SIGUSR2);
+	if (pthread_sigmask(SIG_SETMASK, &want, NULL) != 0 ||
+	    pthread_create(&th, NULL, tm_thread, NULL) != 0)
+		return TM_SETUP;
+	tm_wait_for(1);
+	if (pthread_sigmask(SIG_BLOCK, NULL, &cur) != 0)
+		wrong |= TM_SETUP;
+	else if (!tm_same(&cur, &want))
+		wrong |= TM_MAKER;
+	sigemptyset(&s);
+	sigaddset(&s, SIGUSR1);
+	if (pthread_sigmask(SIG_BLOCK, &s, NULL) != 0)
+		wrong |= TM_SETUP;
+	tm_reach(2);
+	if (pthread_join(th, &back) != 0)
+		return wrong | TM_SETUP;
+	if (tm_fork_errno != 0)
+		return tm_fork_errno == ENOSYS ? FORK_NO_SERVER : FORK_REFUSED;
+	wrong |= (int)(uintptr_t)back;
+
+	sigaddset(&want, SIGUSR1);
+	if (pthread_sigmask(SIG_BLOCK, NULL, &cur) != 0)
+		wrong |= TM_SETUP;
+	else if (!tm_same(&cur, &want))
+		wrong |= TM_END;
+	return wrong;
+}
+
+static void
+arm_thread_masks(void)
+{
+	int	r = run_bounded(thread_masks_run, 30);
+
+	if (bounded_fork_refused(65, r))
+		return;
+	verdict(65, r == 0, "a thread's own signal mask, made with SIGUSR2 "
+		"blocked, answered %d%s%s%s%s%s%s%s%s", r,
+		/* not judged here (#839) */
+		r == 0 ? ": it started with it, its SIGALRM and its maker's "
+		"SIGUSR1 were each the blocker's alone, its fork child was "
+		"given its own, and its end left its maker's as it was" : "",
+		r < 0 ? ": it did not end in 30 s" : "",
+		r > 0 && (r & TM_START) ? "; NOT started with its maker's" : "",
+		r > 0 && (r & TM_MAKER) ? "; its maker's CHANGED by it" : "",
+		r > 0 && (r & TM_THREAD) ? "; its own CHANGED by its maker" : "",
+		r > 0 && (r & TM_FORK) ? "; its child given ANOTHER" : "",
+		r > 0 && (r & TM_END) ? "; its end CHANGED its maker's" : "",
+		r > 0 && (r & TM_SETUP) ? "; a call FAILED" : "");
+}
+
 int
 main(int argc, char **argv)
 {
@@ -5018,6 +5185,7 @@ main(int argc, char **argv)
 	arm_raise_stop();
 	arm_fork_signals();
 	arm_exec_signals();
+	arm_thread_masks();
 
 	/* #1146: posix_spawn() and system() come back to their caller. */
 	arm_posix_spawn();

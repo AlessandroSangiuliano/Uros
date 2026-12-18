@@ -35,8 +35,8 @@
  *   - Hardware traps via Mach exception ports (SIGSEGV/SIGFPE/SIGBUS)
  *   - SA_RESTART on syscall interruption
  *   - sigsuspend / sigwait / sigtimedwait / sigqueue
- *   - Pending-queue replay on sigprocmask UNBLOCK
- *   - Per-thread masks (pthread_sigmask — needs real pthread, Phase 6)
+ *   - Pending-queue replay on sigprocmask UNBLOCK: each thread keeps a
+ *     mask of its own (#1169), and nothing holds a signal back for it
  *
  * Author: Alessandro Sangiuliano (Slex) <alex22_7@hotmail.com>
  * License: MIT
@@ -83,8 +83,18 @@ void __uros_record_signal_death(int signo);
  * i386 layout — matches what musl-side sigaction passes in).
  */
 static struct sigaction  __sig_actions[PROC_NSIG];
-static sigset_t          __sig_mask;
 static int               __sig_initialised;
+
+/*
+ * #1169: the calling thread's signal mask, in musl's struct pthread
+ * (src/internal/uros_main_thread.c): the kernel set rt_sigprocmask() hands
+ * over, eight bytes, bit n - 1 for signal n.  POSIX gives each thread its
+ * own, and the word this file kept for the process was every thread's: a
+ * thread's pthread_sigmask() changed them all, and the application signals
+ * musl's __pthread_exit() blocks in a thread that ends stayed blocked in the
+ * process for good.
+ */
+extern unsigned long *__uros_thread_sigmask(void);
 
 /* proc_server handle + our own pid + signal_port we own. */
 mach_port_t              __uros_proc_port    = MACH_PORT_NULL;
@@ -326,19 +336,18 @@ __uros_signals_init(void)
 
     if (!is_post_fork) {
         /*
-         * 0. Initialise table: every signal defaults to SIG_DFL, empty mask
-         * -- in a new process alone (#1169).  A fork child keeps its
-         * parent's actions and mask, as POSIX has it: both are this
-         * process's memory, which the fork copied as it stood, the handlers'
-         * addresses good here as there.  musl's fork() has put back the mask
-         * its caller had (src/process/fork.c) before it runs the child
-         * handler that brings us here, and the signal thread made below sets
-         * the mask, as it starts, to that same one (pthread_create()'s
-         * start()).
+         * 0. Initialise table: every signal defaults to SIG_DFL -- in a new
+         * process alone (#1169).  A fork child keeps its parent's actions,
+         * as POSIX has it: they are this process's memory, which the fork
+         * copied as it stood, the handlers' addresses good here as there.
+         * The mask is the thread's (__uros_thread_sigmask()): empty in a new
+         * process's first thread, and in a fork child the forking thread's,
+         * which musl's fork() has put back to the one its caller had
+         * (src/process/fork.c) before it runs the child handler that brings
+         * us here.  The signal thread made below starts with it as its own.
          */
         for (int i = 0; i < PROC_NSIG; i++)
             __sig_actions[i].sa_handler = SIG_DFL;
-        sigemptyset(&__sig_mask);
 
         /* 1. Resolve proc_server. */
         kr = lookup_proc_server(&__uros_proc_port);
@@ -544,7 +553,8 @@ __uros_sigaction(int signo, const void *act_, void *old_)
 /*
  * rt_sigprocmask carries the *kernel* sigset: eight bytes on both targets,
  * two words on i386 and one on x86-64 -- musl passes exactly _NSIG/8 bytes
- * and hands us that size in the fourth argument.  The POSIX sigset_t stored above is 128 bytes, so
+ * and hands us that size in the fourth argument.  Each thread keeps those
+ * eight bytes as its mask (#1169).  The POSIX sigset_t is 128 bytes, so
  * declaring the parameters as sigset_t read and wrote 128 bytes through
  * pointers to 8-byte objects: the .rodata masks behind musl's
  * __block_all_sigs / __block_app_sigs, and a struct field on the new
@@ -556,6 +566,16 @@ __uros_sigaction(int signo, const void *act_, void *old_)
  */
 #define UROS_K_SIGSET_BYTES 8
 #define UROS_K_SIGSET_WORDS (UROS_K_SIGSET_BYTES / sizeof(unsigned long))
+#define UROS_K_WORD_BITS    (8 * sizeof(unsigned long))
+
+/* Signal n's bit, n - 1, taken out of a kernel set. */
+static void
+k_sigset_del(unsigned long *words, int signo)
+{
+    unsigned bit = (unsigned)signo - 1;
+
+    words[bit / UROS_K_WORD_BITS] &= ~(1UL << (bit % UROS_K_WORD_BITS));
+}
 
 /*
  * #1165: the signal state a posix_spawn() hands its child, bit n - 1 for
@@ -564,15 +584,17 @@ __uros_sigaction(int signo, const void *act_, void *old_)
  * handed, when it was handed one, and SIG_IGN for each signal it keeps
  * ignored.  An exec keeps a caught signal at its default and an ignored one
  * ignored; a spawn's POSIX_SPAWN_SETSIGDEF takes some out of the second set
- * first.  The kernel set is the sigset_t's first eight bytes, as
- * __uros_sigprocmask() below reads it; SIGKILL and SIGSTOP are never taken.
+ * first.  The mask is the calling thread's, the kernel set's eight bytes
+ * that __uros_sigprocmask() below reads and changes (#1169): the spawning
+ * thread's, and in the child its first thread's.  SIGKILL and SIGSTOP are
+ * never taken.
  */
 void
 __uros_sig_snapshot(uint64_t *mask, uint64_t *ignored)
 {
     uint64_t m = 0, ig = 0;
 
-    memcpy(&m, &__sig_mask, sizeof m);
+    memcpy(&m, __uros_thread_sigmask(), sizeof m);
     for (int s = 1; s < PROC_NSIG; s++)
         if (__sig_actions[s].sa_handler == SIG_IGN)
             ig |= 1ULL << (s - 1);
@@ -588,7 +610,7 @@ __uros_sig_inherit(int has_mask, uint64_t mask, uint64_t ignored)
 
     if (has_mask) {
         mask &= ~never;
-        memcpy(&__sig_mask, &mask, sizeof mask);
+        memcpy(__uros_thread_sigmask(), &mask, sizeof mask);
     }
     ignored &= ~never;
     for (int s = 1; s < PROC_NSIG; s++)
@@ -603,7 +625,7 @@ __uros_sigprocmask(int how, const void *set_, void *old_, unsigned setsize)
 {
     const unsigned long *set = set_;
     unsigned long       *old = old_;
-    unsigned long       *cur = (unsigned long *)&__sig_mask;
+    unsigned long       *cur = __uros_thread_sigmask();     /* #1169 */
 
     if (setsize != UROS_K_SIGSET_BYTES)
         return -EINVAL;
@@ -623,9 +645,6 @@ __uros_sigprocmask(int how, const void *set_, void *old_, unsigned setsize)
             cur[i] &= ~set[i];
         break;
     case SIG_SETMASK:
-        /* Wipe the whole POSIX mask first: assigning only the two
-         * kernel words would leave stale bits in the tail. */
-        sigemptyset(&__sig_mask);
         for (unsigned i = 0; i < UROS_K_SIGSET_WORDS; i++)
             cur[i] = set[i];
         break;
@@ -633,8 +652,8 @@ __uros_sigprocmask(int how, const void *set_, void *old_, unsigned setsize)
         return -EINVAL;
     }
     /* SIG_KILL / SIG_STOP can never be blocked. */
-    sigdelset(&__sig_mask, PROC_SIGKILL);
-    sigdelset(&__sig_mask, PROC_SIGSTOP);
+    k_sigset_del(cur, PROC_SIGKILL);
+    k_sigset_del(cur, PROC_SIGSTOP);
     return 0;
 }
 
