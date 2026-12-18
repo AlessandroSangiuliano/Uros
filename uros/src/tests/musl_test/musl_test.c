@@ -4374,8 +4374,10 @@ arm_thread_masks(void)
  * signal set to SIG_IGN is dropped.  libposix-uros delivered every signal as
  * it came, blocked or not, and did not serve sigpending().  A child with a
  * handler for SIGUSR1 blocks it and raises it twice, reads sigpending(),
- * forks a child that reads its own, and unblocks SIGUSR1; then it raises
- * SIGUSR2 blocked, sets it to SIG_IGN and back, and unblocks it.
+ * forks a child that reads its own, and unblocks SIGUSR1; the handler
+ * unblocks SIGUSR2 in its own mask, which POSIX puts back as it returns.
+ * Then the child raises SIGUSR2 blocked, which must wait all the same, sets
+ * it to SIG_IGN and back, and unblocks it.
  */
 #define BP_EARLY	1	/* a handler ran while its signal was blocked */
 #define BP_UNSEEN	2	/* sigpending() did not show SIGUSR1 */
@@ -4390,10 +4392,16 @@ static volatile sig_atomic_t	bp_usr1, bp_usr2;
 static void
 bp_handler(int signo)
 {
-	if (signo == SIGUSR1)
+	sigset_t	u;
+
+	if (signo == SIGUSR1) {
 		bp_usr1++;
-	else
+		sigemptyset(&u);
+		sigaddset(&u, SIGUSR2);
+		(void)sigprocmask(SIG_UNBLOCK, &u, NULL);
+	} else {
 		bp_usr2++;
+	}
 }
 
 static int
@@ -4495,9 +4503,12 @@ arm_blocked_pending(void)
  * must have run when its sigprocmask() returns; the main thread sends it
  * again, and it must run; the thread blocks it, the main thread sends it, and
  * it must wait, shown by sigpending(); the thread unblocks it, and it must
- * have run.  Last the thread blocks it and unblocks it 10 ms after the main
- * thread has been told to send it, while the signal thread may be deciding,
- * and it must run within a second.
+ * have run.  Last the thread blocks it, another process sends it, and the
+ * thread unblocks it 50 ms after it was asked for, while the signal thread
+ * may still be deciding, and it must run within two seconds.  It comes from
+ * another process, which queues nothing behind it: the mark a kill() of the
+ * caller's own process queues (#1044) has the pending signals looked at
+ * again, and would deliver one a thread's unblocking had missed.
  */
 #define PT_EARLY	1	/* SIGUSR1 ran while every thread blocked it */
 #define PT_NEWBORN	2	/* a thread being made took it, its maker blocking it */
@@ -4576,10 +4587,10 @@ pt_thread(void *arg)
 		wrong |= PT_SETUP;
 	pt_reach(6);
 	pt_wait_for(7);
-	nap_ms(10);
+	nap_ms(50);
 	if (pthread_sigmask(SIG_UNBLOCK, &s1, NULL) != 0)
 		wrong |= PT_SETUP;
-	else if (!pt_ran_by(4, 1000))
+	else if (!pt_ran_by(4, 2000))
 		wrong |= PT_LOST;
 	return (void *)(uintptr_t)wrong;
 }
@@ -4591,7 +4602,26 @@ process_signal_run(void)
 	sigset_t		s1, p;
 	pthread_t		th;
 	void			*back = NULL;
-	int			wrong = 0;
+	pid_t			sender, self = getpid();
+	int			wrong = 0, go[2];
+	char			b;
+
+	/*
+	 * The other process, which sends SIGUSR1 once it reads a byte -- to the
+	 * pid it was given: getppid() is not served, and answers -1.
+	 */
+	if (pipe(go) != 0)
+		return PT_SETUP;
+	sender = fork();
+	if (sender < 0)
+		return fork_refused_status();
+	if (sender == 0) {
+		(void)close(go[1]);
+		if (read(go[0], &b, 1) == 1)
+			(void)kill(self, SIGUSR1);
+		_exit(0);
+	}
+	(void)close(go[0]);
 
 	memset(&sa, 0, sizeof sa);
 	sa.sa_handler = pt_handler;
@@ -4625,8 +4655,9 @@ process_signal_run(void)
 	pt_reach(5);
 	pt_wait_for(6);
 	pt_reach(7);
-	(void)kill(getpid(), SIGUSR1);
-	if (pthread_join(th, &back) != 0)
+	if (write(go[1], "x", 1) != 1)
+		wrong |= PT_SETUP;
+	if (pthread_join(th, &back) != 0 || waitpid(sender, NULL, 0) != sender)
 		return wrong | PT_SETUP;
 	return wrong | (int)(uintptr_t)back;
 }
