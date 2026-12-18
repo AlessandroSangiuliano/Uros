@@ -1547,6 +1547,148 @@ int iommu_ivrs_check(unsigned *ran, unsigned *wrong, const char **which)
 }
 
 /*
+ * ── #683: the DMAR's remapping structures, walked out of literal blocks ─
+ *
+ * QEMU's DMAR has one DRHD of Size 0 on segment 0, so the walk's rules are
+ * asked of blocks written here, on every board: a DRHD or an RMRR shorter than
+ * its fixed part makes the walk inexact, Size is bits 3:0 with 7:4 reserved
+ * (Rev 5.20 §8.3), and each engine keeps the PCI segment its DRHD names.  Every
+ * DRHD below has its registers at 0xFED90000.
+ */
+static const uint8_t dmar_one[] = {		/* Size 0, segment 0, all     */
+	0x00, 0x00, 0x10, 0x00, 0x01, 0x00, 0x00, 0x00,
+	0x00, 0x00, 0xD9, 0xFE, 0x00, 0x00, 0x00, 0x00,
+};
+static const uint8_t dmar_size_bit4[] = {	/* Size 11h: N is 1, bit 4 not */
+	0x00, 0x00, 0x10, 0x00, 0x01, 0x11, 0x00, 0x00,
+	0x00, 0x00, 0xD9, 0xFE, 0x00, 0x00, 0x00, 0x00,
+};
+static const uint8_t dmar_short_drhd[] = {	/* twelve bytes of a DRHD      */
+	0x00, 0x00, 0x0C, 0x00, 0x01, 0x00, 0x00, 0x00,
+	0x00, 0x00, 0xD9, 0xFE,
+};
+static const uint8_t dmar_short_rmrr[] = {	/* twenty bytes of an RMRR     */
+	0x01, 0x00, 0x14, 0x00, 0x00, 0x00, 0x00, 0x00,
+	0x00, 0x00, 0x0E, 0x00, 0x00, 0x00, 0x00, 0x00,
+	0xFF, 0xFF, 0x0E, 0x00,
+};
+static const uint8_t dmar_segment_1[] = {	/* PCI segment 1               */
+	0x00, 0x00, 0x10, 0x00, 0x01, 0x00, 0x01, 0x00,
+	0x00, 0x00, 0xD9, 0xFE, 0x00, 0x00, 0x00, 0x00,
+};
+static const uint8_t dmar_endpoint[] = {	/* naming 00:02.0, one hop     */
+	0x00, 0x00, 0x18, 0x00, 0x00, 0x00, 0x00, 0x00,
+	0x00, 0x00, 0xD9, 0xFE, 0x00, 0x00, 0x00, 0x00,
+	0x01, 0x08, 0x00, 0x00, 0x00, 0x00, 0x02, 0x00,
+};
+
+struct dmar_case {
+	const char	*what;
+	const uint8_t	*bytes;
+	unsigned	 length;
+	int		 exact;
+	unsigned	 units, reserved, scopes;
+	uint16_t	 segment;		/* the unit's, where there is one */
+	uint64_t	 size;			/* likewise                        */
+};
+
+#define	DMAR_CASE(what, bytes, exact, units, reserved, scopes, seg, size) \
+	{ (what), (bytes), sizeof(bytes), (exact), (units), (reserved),	 \
+	  (scopes), (seg), (size) }
+
+static const struct dmar_case dmar_cases[] = {
+	DMAR_CASE("a DRHD of Size 0 on segment 0", dmar_one, 1, 1, 0, 0, 0,
+		  4096),
+	DMAR_CASE("a DRHD whose Size has its reserved bit 4 set",
+		  dmar_size_bit4, 1, 1, 0, 0, 0, 8192),
+	DMAR_CASE("a DRHD twelve bytes long", dmar_short_drhd, 0, 0, 0, 0, 0, 0),
+	DMAR_CASE("an RMRR twenty bytes long", dmar_short_rmrr, 0, 0, 0, 0, 0, 0),
+	DMAR_CASE("a DRHD of PCI segment 1", dmar_segment_1, 1, 1, 0, 0, 1,
+		  4096),
+	DMAR_CASE("a DRHD naming 00:02.0", dmar_endpoint, 1, 1, 0, 1, 0, 4096),
+};
+
+struct dmar_seen {
+	unsigned		units, reserved, scopes;
+	uint16_t		segment;
+	uint64_t		base, size;
+	struct iommu_scope	scope;
+};
+
+static int dmar_unit(uint16_t segment, uint64_t base, uint64_t size,
+		     int covers_rest, void *arg)
+{
+	struct dmar_seen *seen = arg;
+
+	(void) covers_rest;
+	seen->units++;
+	seen->segment = segment;
+	seen->base = base;
+	seen->size = size;
+	return 0;
+}
+
+static int dmar_reserved(uint16_t segment, uint64_t base, uint64_t limit,
+			 void *arg)
+{
+	(void) segment;
+	(void) base;
+	(void) limit;
+	((struct dmar_seen *)arg)->reserved++;
+	return 0;
+}
+
+static void dmar_scope(const struct iommu_scope *s, void *arg)
+{
+	struct dmar_seen *seen = arg;
+
+	seen->scopes++;
+	seen->scope = *s;
+}
+
+int iommu_dmar_check(unsigned *ran, unsigned *wrong, const char **which)
+{
+	unsigned n = 0, bad = 0;
+
+	if (which)
+		*which = 0;
+
+	for (unsigned i = 0; i < sizeof(dmar_cases) / sizeof(dmar_cases[0]);
+	     i++) {
+		const struct dmar_case *c = &dmar_cases[i];
+		struct dmar_seen seen = { 0 };
+		const struct iommu_vtd_dmar_walk w = {
+			dmar_unit, dmar_reserved, dmar_scope, &seen
+		};
+		int exact, same;
+
+		exact = iommu_vtd_walk_dmar(c->bytes, c->bytes + c->length, &w);
+		same = exact == c->exact && seen.units == c->units
+		    && seen.reserved == c->reserved && seen.scopes == c->scopes;
+		if (same && c->units != 0)
+			same = seen.segment == c->segment
+			    && seen.base == 0xFED90000ULL && seen.size == c->size;
+		if (same && c->scopes != 0)
+			same = seen.scope.kind == IOMMU_SCOPE_ENDPOINT
+			    && seen.scope.bus == 0 && seen.scope.dev == 2
+			    && seen.scope.func == 0 && seen.scope.depth == 1;
+		n++;
+		if (!same) {
+			bad++;
+			if (which && *which == 0)
+				*which = c->what;
+		}
+	}
+
+	if (ran)
+		*ran = n;
+	if (wrong)
+		*wrong = bad;
+
+	return bad == 0;
+}
+
+/*
  * ── #611: a command ring restarted, on a fabricated engine ───────────
  *
  * QEMU's engine goes on after a command error, so the restart is asked of a

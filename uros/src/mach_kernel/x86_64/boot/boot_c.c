@@ -7000,6 +7000,34 @@ static void iommu_selftest(void)
 	}
 
 	/*
+	 * #683: and the DMAR's remapping structures, walked out of literal
+	 * blocks on every board: QEMU's DMAR has one DRHD of Size 0 on segment
+	 * 0, so a short structure, a reserved bit of Size and a second segment
+	 * are asked of blocks written in iommu.c.
+	 */
+	{
+		unsigned ran = 0, wrong = 0;
+		const char *which = 0;
+		int ok = iommu_dmar_check(&ran, &wrong, &which);
+
+		kputs("UrMach x86-64: ");
+		kputdec(ran);
+		kputs(" literal DMAR blocks walked, ");
+		kputdec(wrong);
+		kputs(" wrong");
+		if (ok) {
+			kputs(" — a DRHD or RMRR short of its fixed part makes"
+			      " the walk inexact, a DRHD's size is read from its"
+			      " four bits, and each engine keeps its PCI segment"
+			      " (#683)\r\n");
+		} else {
+			kputs(" — WRONG, the walk misread ");
+			kputs(which ? which : "a block");
+			kputs(" (#683)\r\n");
+		}
+	}
+
+	/*
 	 * #681: and the test an AMD engine's registers pass before the engine
 	 * is recorded -- that they answered, which is what decides, the
 	 * capability's Enable bit being one QEMU's engine never sets.

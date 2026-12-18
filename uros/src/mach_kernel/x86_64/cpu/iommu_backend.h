@@ -265,6 +265,26 @@ int iommu_vtd_dmar_opts_out(uint8_t flags);
 int iommu_vtd_dmar_remap_opt_out(uint8_t flags);
 
 /*
+ * #683: the DMAR's remapping structures walked over any bytes -- every engine
+ * (a DRHD: its segment, register base, size, and whether it covers the rest of
+ * its segment) and every reserved region (an RMRR) handed to a callback, which
+ * answers 0 or more for the structure's device scopes to be handed on as well
+ * -- and whether the walk came out on the end exactly.  iommu_vtd_read()
+ * records through it; iommu_dmar_check() walks literal blocks with it.
+ */
+struct iommu_vtd_dmar_walk {
+	int	(*unit)(uint16_t segment, uint64_t base, uint64_t size,
+			int covers_rest, void *arg);
+	int	(*reserved)(uint16_t segment, uint64_t base, uint64_t limit,
+			    void *arg);
+	void	(*scope)(const struct iommu_scope *s, void *arg);
+	void	*arg;
+};
+
+int iommu_vtd_walk_dmar(const uint8_t *p, const uint8_t *end,
+			const struct iommu_vtd_dmar_walk *w);
+
+/*
  * #598: AMD's half.  Prepare writes every device table entry's interrupt
  * half with the engine off; enable answers how many engines remap once one
  * is on.  An entry is written into the table of the DeviceID given -- the

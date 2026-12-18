@@ -208,7 +208,8 @@ _Static_assert(sizeof(struct dmar_scope) == 6, "a device scope header is six byt
 #define	VTD_VER_MAJOR(v)	(((v) >> 4) & 0xF)
 
 /*
- * Walk one structure's device scopes and record them.
+ * Walk one structure's device scopes and hand each to the walk's scope callback
+ * (#683: iommu_vtd_read()'s records it).
  *
  * `from' is the first byte after the structure's own fixed part and `end' the
  * byte after the structure.  A scope whose length does not advance the cursor
@@ -216,7 +217,7 @@ _Static_assert(sizeof(struct dmar_scope) == 6, "a device scope header is six byt
  * and for the same reason.
  */
 static int read_scopes(const uint8_t *from, const uint8_t *end,
-		       uint16_t segment)
+		       uint16_t segment, const struct iommu_vtd_dmar_walk *w)
 {
 	while (from + sizeof(struct dmar_scope) <= end) {
 		const struct dmar_scope *s = (const struct dmar_scope *)from;
@@ -260,7 +261,7 @@ static int read_scopes(const uint8_t *from, const uint8_t *end,
 		out.last_dev = out.dev;
 		out.last_func = out.func;
 
-		iommu_record_scope(&out);
+		w->scope(&out, w->arg);
 
 		from += s->length;
 	}
@@ -1465,38 +1466,40 @@ static void read_hardware(unsigned index, uint64_t base, uint64_t size)
 	iommu_record_registers(index, (uint64_t)(uintptr_t)regs);
 }
 
-int iommu_vtd_read(void)
+/* #683: iommu_vtd_read()'s callbacks -- the walk, recorded. */
+static int record_unit(uint16_t segment, uint64_t base, uint64_t size,
+		       int covers_rest, void *arg)
 {
-	const struct dmar_table *dmar;
-	const uint8_t *p, *end;
-	unsigned first_unit;
-	int exact;
+	(void) arg;
+	return iommu_record_unit(segment, base, size, covers_rest);
+}
 
-	dmar = (const struct dmar_table *)acpi_find_table("DMAR");
-	if (dmar == 0)
-		return 0;
+static int record_reserved(uint16_t segment, uint64_t base, uint64_t limit,
+			   void *arg)
+{
+	(void) arg;
+	return iommu_record_reserved(segment, base, limit);
+}
 
-	if (dmar->header.length < sizeof(*dmar))
-		return 0;
+static void record_scope(const struct iommu_scope *s, void *arg)
+{
+	(void) arg;
+	iommu_record_scope(s);
+}
 
-	/*
-	 * The width field is one less than the number of bits, and a zero in
-	 * it would therefore mean a one-bit machine.  Read as "the table did
-	 * not say" instead, which is what it means -- and reported as zero
-	 * rather than as one, so that nothing downstream does arithmetic on a
-	 * number nobody wrote.
-	 */
-	iommu_record_platform(dmar->host_address_width
-			      ? dmar->host_address_width + 1u : 0u,
-			      (dmar->flags & DMAR_FLAG_INTR_REMAP) != 0,
-			      iommu_vtd_dmar_opts_out(dmar->flags));
-	iommu_record_remapping_opt_out(iommu_vtd_dmar_remap_opt_out(dmar->flags));
-
-	first_unit = iommu_unit_count();
-	exact = 1;
-
-	p = (const uint8_t *)dmar + sizeof(*dmar);
-	end = (const uint8_t *)dmar + dmar->header.length;
+/*
+ * #683: the DMAR's remapping structures walked over any bytes -- each engine
+ * and each reserved region handed to its callback, and their device scopes to
+ * the scope callback after it, where the callback answers 0 or more -- and
+ * whether the walk came out on the end exactly.  iommu_vtd_read() records
+ * through it; iommu_dmar_check() walks literal blocks with it, into lists of
+ * its own.  Pure as iommu_amd_walk_entries() is: the bytes are read and
+ * nothing else.
+ */
+int iommu_vtd_walk_dmar(const uint8_t *p, const uint8_t *end,
+			const struct iommu_vtd_dmar_walk *w)
+{
+	int exact = 1;
 
 	while (p + sizeof(struct dmar_entry) <= end) {
 		const struct dmar_entry *e = (const struct dmar_entry *)p;
@@ -1535,22 +1538,21 @@ int iommu_vtd_read(void)
 			 */
 			uint64_t size = 4096ULL << (d->size & 0xF);
 
-			if (iommu_record_unit(d->segment, d->register_base,
-					      size,
-					      (d->flags & DRHD_INCLUDE_PCI_ALL) != 0)
-			    >= 0) {
+			if (w->unit(d->segment, d->register_base, size,
+				    (d->flags & DRHD_INCLUDE_PCI_ALL) != 0,
+				    w->arg) >= 0) {
 				if (!read_scopes(p + sizeof(*d), p + e->length,
-						 d->segment))
+						 d->segment, w))
 					exact = 0;
 			}
 		} else if (e->type == DMAR_RMRR
 			   && e->length >= sizeof(struct dmar_rmrr)) {
 			const struct dmar_rmrr *r = (const void *)p;
 
-			if (iommu_record_reserved(r->segment, r->base,
-						  r->limit) >= 0) {
+			if (w->reserved(r->segment, r->base, r->limit,
+					w->arg) >= 0) {
 				if (!read_scopes(p + sizeof(*r), p + e->length,
-						 r->segment))
+						 r->segment, w))
 					exact = 0;
 			}
 		}
@@ -1571,6 +1573,43 @@ int iommu_vtd_read(void)
 
 	if (p != end)
 		exact = 0;
+
+	return exact;
+}
+
+int iommu_vtd_read(void)
+{
+	const struct dmar_table *dmar;
+	const struct iommu_vtd_dmar_walk record = {
+		record_unit, record_reserved, record_scope, 0
+	};
+	unsigned first_unit;
+	int exact;
+
+	dmar = (const struct dmar_table *)acpi_find_table("DMAR");
+	if (dmar == 0)
+		return 0;
+
+	if (dmar->header.length < sizeof(*dmar))
+		return 0;
+
+	/*
+	 * The width field is one less than the number of bits, and a zero in
+	 * it would therefore mean a one-bit machine.  Read as "the table did
+	 * not say" instead, which is what it means -- and reported as zero
+	 * rather than as one, so that nothing downstream does arithmetic on a
+	 * number nobody wrote.
+	 */
+	iommu_record_platform(dmar->host_address_width
+			      ? dmar->host_address_width + 1u : 0u,
+			      (dmar->flags & DMAR_FLAG_INTR_REMAP) != 0,
+			      iommu_vtd_dmar_opts_out(dmar->flags));
+	iommu_record_remapping_opt_out(iommu_vtd_dmar_remap_opt_out(dmar->flags));
+
+	first_unit = iommu_unit_count();
+	exact = iommu_vtd_walk_dmar((const uint8_t *)dmar + sizeof(*dmar),
+				    (const uint8_t *)dmar + dmar->header.length,
+				    &record);
 
 	/*
 	 * A DMAR with no engines in it is not a machine with an IOMMU.  Left

@@ -415,6 +415,14 @@ int iommu_decode_check(unsigned *ran, unsigned *wrong, const char **which);
 int iommu_ivrs_check(unsigned *ran, unsigned *wrong, const char **which);
 
 /*
+ * #683: and the DMAR's remapping structures, walked out of literal blocks: a
+ * DRHD or RMRR short of its fixed part makes the walk inexact, Size is read
+ * from its four bits, and each engine keeps its PCI segment (VT-d 5.20 §8.3).
+ * Every board; `which', if not zero, names the first block walked wrong.
+ */
+int iommu_dmar_check(unsigned *ran, unsigned *wrong, const char **which);
+
+/*
  * #681: whether an AMD engine's registers answered -- not all ones, which is
  * what space nobody decodes reads -- the test confirm_engine() makes before it
  * records an engine; and whether its capability's Enable bit was set, which is
