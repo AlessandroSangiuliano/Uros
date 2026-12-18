@@ -1,0 +1,91 @@
+Kind: ablation
+Issue: #1161
+Over: 1161-widen-walk-held-in-a-line.patch
+Takes out: the periodic report's lines of their own -- quiet_deferrals_so_far() and quiet_timer_losses_so_far() build their lines in census_line again, without the processor set's lock, as before 10502280b, so that cpu 0's report writes into the line -c's walk is building on another processor
+Run: --entry 35 600 -smp 4
+Expect: quiet_census: \[widen\] the walk's line held [0-9]+ ms, until cpu 0's report had run, which wrote into it: [0-9]+ bytes before, [0-9]+ after -- WRONG \(#1161\)
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/quiet_census.c b/uros/src/mach_kernel/x86_64/cpu/quiet_census.c
+index faed7fda2..63367633c 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/quiet_census.c
++++ b/uros/src/mach_kernel/x86_64/cpu/quiet_census.c
+@@ -999,23 +999,25 @@ quiet_idle_wakes_so_far(int periodic)
+ static void
+ quiet_deferrals_so_far(int periodic)
+ {
+-	struct line	l;
+ 	unsigned int	irq, lines = 0;
+ 
+-	line_start(&l);
+-	put_s(&l, "quiet_census: deferrals so far of the I/O APIC's lines:");
++	/* 1161-periodic-lines-in-the-census-line: census_line, without its lock */
++	census_len = 0;
++	census_cut = 0;
++	census_add("quiet_census: deferrals so far of the I/O APIC's lines:");
+ 	for (irq = 0; irq < 16; irq++) {
+ 		uint32_t	n = urmach_device_md_irq_deferrals(irq);
+ 
+ 		if (n == 0)
+ 			continue;
+-		put_s(&l, lines++ != 0 ? ", irq " : " irq ");
+-		put_u(&l, irq);
+-		put_s(&l, ": ");
+-		put_u(&l, n);
++		census_add("%s irq %u: %u", lines++ != 0 ? "," : "", irq, n);
+ 	}
+-	put_s(&l, lines == 0 ? " none (#857)" : " (#857)");
+-	printf_log_only_if(periodic, "%s\n", l.b);
++	census_add("%s (#857)", lines == 0 ? " none" : "");
++	census_line[census_len] = '\0';
++	printf_log_only_if(periodic, "%s%s\n", census_line,
++			   census_cut ? " [cut]" : "");
++	census_len = 0;
++	census_cut = 0;
+ }
+ 
+ /*
+@@ -1049,12 +1051,13 @@ quiet_backstop_so_far(int periodic)
+ static void
+ quiet_timer_losses_so_far(int periodic)
+ {
+-	struct line	l;
+ 	unsigned int	c, lost = 0, latest_cpu = 0;
+ 	uint64_t	latest = 0;
+ 
+-	line_start(&l);
+-	put_s(&l, "quiet_census: timer interrupts lost so far:");
++	/* 1161-periodic-lines-in-the-census-line: census_line, without its lock */
++	census_len = 0;
++	census_cut = 0;
++	census_add("quiet_census: timer interrupts lost so far:");
+ 	for (c = 0; c < NCPUS; c++) {
+ 		uint32_t	n;
+ 		uint64_t	us;
+@@ -1069,18 +1072,16 @@ quiet_timer_losses_so_far(int periodic)
+ 		}
+ 		if (n == 0)
+ 			continue;
+-		put_s(&l, lost++ != 0 ? ", cpu " : " cpu ");
+-		put_u(&l, c);
+-		put_s(&l, ": ");
+-		put_u(&l, n);
++		census_add("%s cpu %u: %u", lost++ != 0 ? "," : "", c, n);
+ 	}
+-	put_s(&l, lost == 0 ? " none; the latest that came, " :
+-			      "; the latest that came, ");
+-	put_u(&l, latest);
+-	put_s(&l, " us after its deadline, cpu ");
+-	put_u(&l, latest_cpu);
+-	put_s(&l, "'s (#1061)");
+-	printf_log_only_if(periodic, "%s\n", l.b);
++	census_add("%s; the latest that came, %llu us after its deadline, "
++		   "cpu %u's (#1061)", lost == 0 ? " none" : "",
++		   (unsigned long long) latest, latest_cpu);
++	census_line[census_len] = '\0';
++	printf_log_only_if(periodic, "%s%s\n", census_line,
++			   census_cut ? " [cut]" : "");
++	census_len = 0;
++	census_cut = 0;
+ }
+ 
+ static void

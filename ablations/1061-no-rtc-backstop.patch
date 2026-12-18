@@ -1,0 +1,25 @@
+Kind: ablation
+Issue: #1061
+Takes out: the RTC as the backstop where the 8254 does not count -- on a board without the 8254, as QEMU's pit=off and a chipset whose firmware gates it leave one (#679), nothing finds a timer interrupt lost by a processor alone, and the start says so
+Accel: tcg,kvm
+Run: --no-pit --entry 14 300
+Expect: clock_event: no backstop: the 8254 not, .*; the RTC not, not tried: .* -- WRONG \(#1061\)
+
+diff --git a/uros/src/mach_kernel/x86_64/time/backstop.c b/uros/src/mach_kernel/x86_64/time/backstop.c
+index 5512220e9..72ca82b00 100644
+--- a/uros/src/mach_kernel/x86_64/time/backstop.c
++++ b/uros/src/mach_kernel/x86_64/time/backstop.c
+@@ -211,12 +211,7 @@ backstop_start(void)
+ 		       gsi, master_cpu);
+ 		return;
+ 	}
+-	if (backstop_try(BACKSTOP_RTC, &why_rtc)) {
+-		printf("clock_event: the backstop: the RTC's periodic interrupt "
+-		       "at 2 Hz, on GSI %u to cpu %d, the 8254 not: %s (#1061)\n",
+-		       gsi, master_cpu, why_pit);
+-		return;
+-	}
++	/* 1061-no-rtc-backstop: the RTC not tried */
+ 	why_none = "neither the 8254 nor the RTC";
+ 	printf("clock_event: no backstop: the 8254 not, %s; the RTC not, %s: a "
+ 	       "timer interrupt lost by a processor alone is found by nothing "

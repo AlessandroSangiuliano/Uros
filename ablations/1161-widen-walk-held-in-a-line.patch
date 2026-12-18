@@ -1,0 +1,106 @@
+Kind: widen
+Issue: #1161
+Holds open: -c's walk inside the first line it builds, census_line half written, until cpu 0's idle pass has printed its periodic report -- asked for at its next pass, every 10 ms, 2 s at most -- and then the half the walk wrote is looked at again: another writer in census_line meanwhile is said WRONG.  Unwidened, the report landed inside the walk in 2 of the 16 boots of entry 35 under TCG at four processors in the merge test of the union of #1012, #1061, #1069, #1157 and #1158 (run 50114291536)
+Run: --entry 35 600 -smp 4
+Premise: quiet_census: \[widen\] the walk's line held [0-9]+ ms, until cpu 0's report had run
+Note: the hold is waited out by the TSC on the walk's processor, with the processor set's lock held, so cpu 0's full census, which only tries that lock, is put off while it lasts; a report that never comes in 2 s is said NOT ASKED, and the fixed boot then lacks its premise
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/quiet_census.c b/uros/src/mach_kernel/x86_64/cpu/quiet_census.c
+index a75e9bf67..faed7fda2 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/quiet_census.c
++++ b/uros/src/mach_kernel/x86_64/cpu/quiet_census.c
+@@ -59,6 +59,8 @@
+ #include <time/clock_event.h>	/* #1061: the timer interrupts lost */
+ #include <time/backstop.h>	/* #1061: and the backstop */
+ #include <time/line.h>		/* #1161: a line built without the set's lock */
++#include <time/tsc.h>		/* 1161-widen-walk-held-in-a-line */
++#include <cpu/regs.h>		/* 1161-widen-walk-held-in-a-line: cpu_pause */
+ 
+ /*
+  * How long "quiet" is.
+@@ -415,6 +417,66 @@ census_stack(thread_t th)
+ static const mutex_t	*census_watch;
+ static unsigned int	 census_watched;
+ 
++/*
++ * 1161-widen-walk-held-in-a-line: -c's walk held inside the first line it
++ * builds, census_line half written, until cpu 0's idle pass has printed its
++ * periodic report -- asked for at its next pass, every 10 ms, 2 s at most --
++ * and the half it wrote then looked at again: another writer in census_line
++ * meanwhile is said WRONG.
++ */
++static int			census_widen_held;
++static volatile unsigned long	census_widen_reports;	/* cpu 0's, done */
++
++static void
++census_widen_hold(void)
++{
++	char		before[64];
++	unsigned	len = census_len, k, i;
++	unsigned long	asked = census_widen_reports;
++	uint64_t	hz = tsc_hz(), t0 = rdtsc(), last = 0, now, ms;
++	int		came = 0, same = 1;
++
++	if (hz < 1000) {
++		printf("quiet_census: [widen] no TSC rate to hold the walk by: "
++		       "NOT ASKED (1161-widen-walk-held-in-a-line)\n");
++		return;
++	}
++	k = len < sizeof(before) ? len : (unsigned) sizeof(before);
++	for (i = 0; i < k; i++)
++		before[i] = census_line[i];
++	while ((now = rdtsc()) - t0 < 2 * hz) {
++		if (census_widen_reports != asked) {
++			came = 1;
++			break;
++		}
++		if (now - last >= hz / 100) {
++			last = now;
++			quiet_next_report = quiet_all_passes + 1;
++		}
++		cpu_pause();
++	}
++	if (census_len != len)
++		same = 0;
++	for (i = 0; i < k && same; i++)
++		if (census_line[i] != before[i])
++			same = 0;
++	ms = (rdtsc() - t0) / (hz / 1000);
++	if (!came)
++		printf("quiet_census: [widen] the walk's line held %llu ms and cpu "
++		       "0's report never came: NOT ASKED "
++		       "(1161-widen-walk-held-in-a-line)\n", (unsigned long long) ms);
++	else if (same)
++		printf("quiet_census: [widen] the walk's line held %llu ms, until "
++		       "cpu 0's report had run; its %u bytes as they were "
++		       "(1161-widen-walk-held-in-a-line)\n",
++		       (unsigned long long) ms, len);
++	else
++		printf("quiet_census: [widen] the walk's line held %llu ms, until "
++		       "cpu 0's report had run, which wrote into it: %u bytes "
++		       "before, %u after -- WRONG (#1161)\n",
++		       (unsigned long long) ms, len, census_len);
++}
++
+ /*
+  * The census's walk: every thread of the processor set, a line each, then who
+  * is on each processor.  Answers how many threads it listed.
+@@ -453,6 +515,10 @@ census_threads(void)
+ 		event_t		ev;
+ 
+ 		census_add("quiet_census:   th=%p state=%#x", th, th->state);
++		if (census_watch != 0 && !census_widen_held) {
++			census_widen_held = 1;	/* 1161-widen-walk-held-in-a-line */
++			census_widen_hold();
++		}
+ 		census_state(th->state);
+ 		/*
+ 		 * #561: does this thread's vector state travel with it?  A
+@@ -1151,6 +1217,7 @@ quiet_census_pass(int mycpu)
+ 		quiet_deferrals_so_far(1);
+ 		quiet_timer_losses_so_far(1);
+ 		quiet_backstop_so_far(1);
++		census_widen_reports++;	/* 1161-widen-walk-held-in-a-line */
+ 	}
+ 
+ 	if (quiet_passes < QUIET_PASSES)

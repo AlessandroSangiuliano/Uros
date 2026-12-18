@@ -251,6 +251,44 @@ static watcher_record_t watchers;
  */
 static watcher_record_t mount_watchers;
 
+/*
+ * 🔴 A WATCHER'S RIGHT IS WATCHED (#1157).
+ *
+ * A watcher is a send-once right a task gave with netname_notify() or
+ * netname_notify_mount(), kept until the name or the mount it waits for is
+ * checked in, and nothing watched it.  A task that stopped waiting first -- a
+ * bounded wait run out, as chora_test's root_served() gives up on "/" after
+ * 120 s, or its death -- destroyed the port the right is to, and left the
+ * right a dead name here, with its record, for as long as the name server
+ * runs.  A check-in after that sent the notice to the dead name: a dead name
+ * is no destination, so the send was refused without taking the right, and the
+ * record was freed and the name was not.
+ *
+ * Now each watcher's right has a dead-name request on it, to watcher_port, as
+ * add_reference() puts one on every port it records, and its notice takes the
+ * watcher off (watcher_gone()).  Asked with sync, so that a right already
+ * dead when it is kept brings its notice at once.  A request that could not be
+ * made is said, and the watcher kept unwatched, as before.
+ */
+static void
+watch_watcher(mach_port_t notify, const char *key)
+{
+    mach_port_t previous = MACH_PORT_NULL;
+    kern_return_t kr;
+
+    kr = mach_port_request_notification(mach_task_self(), notify,
+					MACH_NOTIFY_DEAD_NAME, TRUE,
+					watcher_port,
+					MACH_MSG_TYPE_MAKE_SEND_ONCE,
+					&previous);
+    if (kr != KERN_SUCCESS)
+	printf("%s: the watcher of \"%.40s\" could not be watched (0x%x): it "
+	       "is kept unwatched (#1157)\n", program, key, kr);
+    /* None was on it: a send-once right is given here once, and moved on. */
+    if (MACH_PORT_VALID(previous))
+	(void)mach_port_deallocate(mach_task_self(), previous);
+}
+
 static boolean_t
 netname_find(netname_name_in_t key, name_record_t *thisp, name_record_t **prevp)
 {
@@ -333,6 +371,16 @@ notify_watcher_with(mach_port_t notify, mach_port_t service_port,
     if (kr != KERN_SUCCESS && Debug)
 	printf("%s: notify_watcher: mach_msg: %s\n",
 	       program, mach_error_string(kr));
+
+    /*
+     * #1157: a watcher told after it had stopped waiting: its right is a dead
+     * name, which the send refused without taking, and it is let go here.  The
+     * dead-name notice its request brought lets its own reference go when
+     * watcher_port's handler takes it (watcher_gone()).
+     */
+    if (kr == MACH_SEND_INVALID_DEST)
+	(void)mach_port_mod_refs(mach_task_self(), notify,
+				 MACH_PORT_RIGHT_DEAD_NAME, -1);
 }
 
 static void
@@ -883,8 +931,10 @@ ns_selftest_said(int kind, const char *step, kern_return_t kr)
  * each, from the self-test.  The first four panicked the name server, and the
  * fifth read a port record that was not there.  None comes otherwise: the
  * name server keeps a reference to each port it watches until the port dies
- * (sub_reference()), so no request of its is cancelled, and it asks for no
- * other kind.  A step that fails lets go of every right it made.
+ * (sub_reference()), so no request of its on this port is cancelled, and it
+ * asks for no other kind.  Its watchers' requests, which a watcher told does
+ * cancel, go to watcher_port (#1157).  A step that fails lets go of every
+ * right it made.
  */
 void
 ns_notify_selftest(void)
@@ -1042,10 +1092,213 @@ ns_notify_selftest(void)
     if (MACH_PORT_VALID(prev))
 	(void)mach_port_deallocate(me, prev);
 }
+
+/*
+ * #1157: the four ways a watcher ends, made as the name server starts, after
+ * #995's notices: a name's watcher and a mount's that stop waiting, a watcher
+ * told after it had stopped, and a watcher told.  Each is the name server's
+ * own: a receive right of its, and a send-once right to it given to
+ * do_netname_notify() or do_netname_notify_mount() as a task's request gives
+ * it.  A watcher stops waiting as a task's does, its receive right destroyed;
+ * one is told as a check-in tells it, by notify_watchers_for(), with no name
+ * recorded.  The server loop takes their notices on watcher_port once it runs,
+ * and the harness reads a line for each, marked as the self-test's.  Without
+ * the dead-name request on a watcher's right none comes; and a right that a
+ * refused send kept is a name left, which the late watcher's line says.
+ */
+#define NS_WATCH_NAME_KEY	"ns-selftest-1157"
+#define NS_WATCH_MOUNT_KEY	"/ns-selftest-1157"
+#define NS_WATCH_LATE_KEY	"ns-selftest-1157-late"
+#define NS_WATCH_TOLD_KEY	"ns-selftest-1157-told"
+
+enum {
+    NS_WATCH_NAME,
+    NS_WATCH_MOUNT,
+    NS_WATCH_LATE,
+    NS_WATCH_TOLD,
+    NS_WATCH_KINDS
+};
+
+/* Each the name of the self-test's watcher's right, until its notice comes. */
+static mach_port_t ns_watch_owed[NS_WATCH_KINDS];
+
+/* " from its self-test", for the notice the self-test's watcher `kind' owed. */
+static const char *
+ns_watch_paid(mach_port_t notify, int kind, mach_port_t name)
+{
+    return notify == watcher_port && MACH_PORT_VALID(name) &&
+	   __atomic_compare_exchange_n(&ns_watch_owed[kind], &name,
+				       MACH_PORT_NULL, 0, __ATOMIC_ACQ_REL,
+				       __ATOMIC_ACQUIRE) ?
+	   " from its self-test" : "";
+}
+
+/* #1157: one step of ns_watcher_selftest() that could not be made, said. */
+static void
+ns_watch_said(int kind, const char *step, kern_return_t kr)
+{
+    __atomic_store_n(&ns_watch_owed[kind], MACH_PORT_NULL, __ATOMIC_RELEASE);
+    printf("%s: the self-test's %s could not be made: %s (0x%x) (#1157)\n",
+	   program, step, mach_error_string(kr), kr);
+}
+
+/*
+ * A watcher of the self-test's: a receive right in *recv, and a send-once
+ * right to it kept as a watcher of `key', a mount's if `mount', and owed.
+ */
+static kern_return_t
+ns_watch_make(int kind, const char *key, int mount, mach_port_t *recv)
+{
+    mach_port_t me = mach_task_self();
+    mach_port_t so = MACH_PORT_NULL;
+    mach_msg_type_name_t type;
+    kern_return_t kr;
+
+    *recv = MACH_PORT_NULL;
+    kr = mach_port_allocate(me, MACH_PORT_RIGHT_RECEIVE, recv);
+    if (kr == KERN_SUCCESS)
+	kr = mach_port_extract_right(me, *recv, MACH_MSG_TYPE_MAKE_SEND_ONCE,
+				     &so, &type);
+    if (kr == KERN_SUCCESS) {
+	__atomic_store_n(&ns_watch_owed[kind], so, __ATOMIC_RELEASE);
+	kr = mount ? do_netname_notify_mount(netname_port, (char *)key, so)
+		   : do_netname_notify(netname_port, (char *)key, so);
+	/* Refused, the right is still this task's, and goes. */
+	if (kr != NETNAME_SUCCESS)
+	    (void)mach_port_deallocate(me, so);
+    }
+    return kr;
+}
+
+void
+ns_watcher_selftest(void)
+{
+    mach_port_t me = mach_task_self();
+    mach_port_t recv;
+    kern_return_t kr;
+
+    printf("%s: watching its watchers: a name's and a mount's that stop "
+	   "waiting, one told after it had stopped, and one told (#1157)\n",
+	   program);
+
+    /* A name's watcher that stops waiting: its port destroyed. */
+    kr = ns_watch_make(NS_WATCH_NAME, NS_WATCH_NAME_KEY, 0, &recv);
+    if (MACH_PORT_VALID(recv))
+	(void)mach_port_mod_refs(me, recv, MACH_PORT_RIGHT_RECEIVE, -1);
+    if (kr != KERN_SUCCESS)
+	ns_watch_said(NS_WATCH_NAME, "name's watcher", kr);
+
+    /* A mount's watcher that stops waiting. */
+    kr = ns_watch_make(NS_WATCH_MOUNT, NS_WATCH_MOUNT_KEY, 1, &recv);
+    if (MACH_PORT_VALID(recv))
+	(void)mach_port_mod_refs(me, recv, MACH_PORT_RIGHT_RECEIVE, -1);
+    if (kr != KERN_SUCCESS)
+	ns_watch_said(NS_WATCH_MOUNT, "mount's watcher", kr);
+
+    /*
+     * A watcher told after it had stopped waiting: its port destroyed, and
+     * its dead-name notice owed, before a check-in of its name sends it the
+     * notice -- the send is refused, and the right is let go there.
+     */
+    kr = ns_watch_make(NS_WATCH_LATE, NS_WATCH_LATE_KEY, 0, &recv);
+    if (MACH_PORT_VALID(recv))
+	(void)mach_port_mod_refs(me, recv, MACH_PORT_RIGHT_RECEIVE, -1);
+    if (kr == KERN_SUCCESS)
+	notify_watchers_for((char *)NS_WATCH_LATE_KEY, netname_port);
+    else
+	ns_watch_said(NS_WATCH_LATE, "late watcher", kr);
+
+    /*
+     * A watcher told: the notice moves its right out with the request on it,
+     * which brings a port-deleted notice to watcher_port.  The notice it was
+     * told goes with the port it came to.
+     */
+    kr = ns_watch_make(NS_WATCH_TOLD, NS_WATCH_TOLD_KEY, 0, &recv);
+    if (kr == KERN_SUCCESS)
+	notify_watchers_for((char *)NS_WATCH_TOLD_KEY, netname_port);
+    else
+	ns_watch_said(NS_WATCH_TOLD, "told watcher", kr);
+    if (MACH_PORT_VALID(recv))
+	(void)mach_port_mod_refs(me, recv, MACH_PORT_RIGHT_RECEIVE, -1);
+}
 #else	/* NDEBUG */
 /* #1037: no self-test is made, so no notice is owed to one. */
 #define ns_selftest_paid(notify, kind)	""
+#define ns_watch_paid(notify, kind, name)	""		/* #1157 */
 #endif	/* NDEBUG */
+
+/*
+ * #1157: a watcher's right died before it was told.  Its record is taken off
+ * the list of names or of mounts it was on, and its name let go: two
+ * references, the right's and the notice's.  With no record left, it was told
+ * after it had stopped waiting, and notify_watcher_with() let the right's
+ * reference go then: the notice's alone is left.  Said, with what is left of
+ * the name: a name kept is a right this server holds for nothing.
+ */
+static void
+watcher_gone(mach_port_t notify, mach_port_t name)
+{
+    watcher_record_t *prev, this;
+    const char *kind = NULL, *mark;
+    char key[sizeof(netname_name_t)];
+    mach_port_urefs_t refs = 0;
+    kern_return_t kr, kg;
+    char left[48];
+    int found = 0;
+
+    for (prev = &watchers; (this = *prev) != NULL; prev = &this->next)
+	if (this->notify == name) {
+	    kind = "name";
+	    break;
+	}
+    if (this == NULL)
+	for (prev = &mount_watchers; (this = *prev) != NULL;
+	     prev = &this->next)
+	    if (this->notify == name) {
+		kind = "mount";
+		break;
+	    }
+    if (this != NULL) {
+	(void) strncpy(key, this->key, sizeof key - 1);
+	key[sizeof key - 1] = '\0';
+	*prev = this->next;
+	free(this);
+	found = 1;
+    }
+
+    kr = mach_port_mod_refs(mach_task_self(), name, MACH_PORT_RIGHT_DEAD_NAME,
+			    found ? -2 : -1);
+    kg = mach_port_get_refs(mach_task_self(), name, MACH_PORT_RIGHT_DEAD_NAME,
+			    &refs);
+    if (kg == KERN_INVALID_NAME)
+	(void)snprintf(left, sizeof left, "the name gone");
+    else if (kg == KERN_SUCCESS)
+	(void)snprintf(left, sizeof left, "the name kept, %u reference(s) left",
+		       (unsigned)refs);
+    else
+	(void)snprintf(left, sizeof left, "the name not asked (0x%x)", kg);
+
+    if (found) {
+	mark = ns_watch_paid(notify, kind[0] == 'n' ? NS_WATCH_NAME :
+			     NS_WATCH_MOUNT, name);
+	printf("%s: the watcher of the %s \"%.40s\"%s stopped waiting before "
+	       "it was told: its record taken off, its references let go "
+	       "(0x%x), %s (#1157)\n", program, kind, key, mark, kr, left);
+    } else {
+	mark = ns_watch_paid(notify, NS_WATCH_LATE, name);
+	printf("%s: a watcher%s told after it had stopped waiting: the "
+	       "notice's reference let go (0x%x), %s (#1157)\n", program, mark,
+	       kr, left);
+    }
+}
+
+/* #1157: the port a notification came to, in the words its line says it in. */
+static const char *
+notify_port_said(mach_port_t notify)
+{
+    return notify == watcher_port ? "its watchers' port" :
+				    "its notification port";
+}
 
 /*
  * #995: a notification the name server did not ask for is said, and the
@@ -1053,11 +1306,27 @@ ns_notify_selftest(void)
  * comes today but the self-test's; a port-deleted one would be a death it no
  * longer hears of, said where it stopped everything.  A port-destroyed notice
  * is refused, and the server loop destroys its message with the right as the
- * message brought it.
+ * message brought it.  #1157: on its watchers' port too, but for the two
+ * kinds a watcher's request brings there, a dead name and a port deleted.
  */
 kern_return_t
 do_mach_notify_port_deleted(mach_port_t notify, mach_port_t name)
 {
+    /*
+     * #1157: a watcher told -- its right moved out in the notice with its
+     * dead-name request on it, which the move cancels.  Every watcher told
+     * brings one, and nothing is said of it; the self-test's, which shows the
+     * way it is taken, is said.
+     */
+    if (notify == watcher_port) {
+	const char *mark = ns_watch_paid(notify, NS_WATCH_TOLD, name);
+
+	if (mark[0] != '\0')
+	    printf("%s: a watcher%s told: its dead-name request went with its "
+		   "right, as every watcher told's does, and nothing is said of "
+		   "theirs (#1157)\n", program, mark);
+	return KERN_SUCCESS;
+    }
     printf("%s: a port-deleted notification%s for 0x%x, on its notification "
 	   "port: said, and the name server goes on (#995)\n", program,
 	   ns_selftest_paid(notify, NS_SELFTEST_PORT_DELETED), (unsigned)name);
@@ -1078,19 +1347,20 @@ do_mach_notify_port_destroyed(mach_port_t notify, mach_port_t port)
 kern_return_t
 do_mach_notify_no_senders(mach_port_t notify, mach_port_mscount_t mscount)
 {
-    printf("%s: a no-senders notification%s, make-send count %u, on its "
-	   "notification port: said, and the name server goes on (#995)\n",
+    printf("%s: a no-senders notification%s, make-send count %u, on %s: "
+	   "said, and the name server goes on (#995)\n",
 	   program, ns_selftest_paid(notify, NS_SELFTEST_NO_SENDERS),
-	   (unsigned)mscount);
+	   (unsigned)mscount, notify_port_said(notify));
     return KERN_SUCCESS;
 }
 
 kern_return_t
 do_mach_notify_send_once(mach_port_t notify)
 {
-    printf("%s: a send-once notification%s, on its notification port: said, "
-	   "and the name server goes on (#995)\n", program,
-	   ns_selftest_paid(notify, NS_SELFTEST_SEND_ONCE));
+    printf("%s: a send-once notification%s, on %s: said, and the name server "
+	   "goes on (#995)\n", program,
+	   ns_selftest_paid(notify, NS_SELFTEST_SEND_ONCE),
+	   notify_port_said(notify));
     return KERN_SUCCESS;
 }
 
@@ -1111,6 +1381,12 @@ do_mach_notify_dead_name(mach_port_t notify, mach_port_t name)
 {
     if (Debug)
 	printf("%s: do_mach_notify_dead_name: %x\n", program, name);
+
+    /* #1157: a watcher's right, dead before it was told. */
+    if (notify == watcher_port) {
+	watcher_gone(notify, name);
+	return KERN_SUCCESS;
+    }
 
 #ifndef NDEBUG
     /*
@@ -1215,6 +1491,7 @@ do_netname_notify(mach_port_t server, netname_name_in_t key,
 	w->notify = notify;
 	w->next = watchers;
 	watchers = w;
+	watch_watcher(notify, w->key);	/* #1157 */
     }
 
     return NETNAME_SUCCESS;
@@ -1253,6 +1530,7 @@ do_netname_notify_mount(mach_port_t server, netname_name_in_t prefix,
     w->notify = notify;
     w->next = mount_watchers;
     mount_watchers = w;
+    watch_watcher(notify, w->key);	/* #1157 */
     return NETNAME_SUCCESS;
 }
 

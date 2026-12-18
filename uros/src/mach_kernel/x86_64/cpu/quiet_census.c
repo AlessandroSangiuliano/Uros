@@ -56,6 +56,9 @@
 #include <ddb/cons_cost.h>	/* #567: the console's counts, with each report */
 #include <power_save.h>		/* #738: machine_idle_wake_counts() */
 #include <trap/trap.h>		/* #857: a line's deferrals */
+#include <time/clock_event.h>	/* #1061: the timer interrupts lost */
+#include <time/backstop.h>	/* #1061: and the backstop */
+#include <time/line.h>		/* #1161: a line built without the set's lock */
 
 /*
  * How long "quiet" is.
@@ -195,9 +198,20 @@ quiet_census_release(void)
  * per-processor lines were each a dozen printf() calls, and another
  * processor's line could land after any of them -- in three boots of one
  * series it landed after the first: "state=0x1clock_event: cpu 1 -- 10
- * ticks took ...", failed by the harness as GARBLED.  Only cpu 0 runs the
- * census (QUIET_CPU), so one static line serves; what does not fit is cut,
- * and the cut is said.
+ * ticks took ...", failed by the harness as GARBLED.  What does not fit is
+ * cut, and the cut is said.
+ *
+ * 🔴 ONE BUFFER, BECAUSE ONE LOCK (#1161).  Every line built here is built
+ * under the processor set's lock: census_threads() and what it calls, for the
+ * census of cpu 0's idle pass and for quiet_census_walk(), which -c runs on
+ * whatever processor census_test's thread is on (#657).  This said that only
+ * cpu 0 runs the census, so one static line serves -- and the periodic report,
+ * which cpu 0 prints without that lock, built its I/O APIC (#857) and
+ * lost-timer (#1061) lines here too.  In 2 of the 16 boots of entry 35 under
+ * TCG at four processors the walk's line of a thread and the lost-timer line
+ * came out mixed byte by byte, 288 and 262 bytes, and the harness failed them
+ * as TOO LONG.  A line built without the processor set's lock is built in a
+ * struct line of its own, on its builder's stack (time/line.h).
  */
 static char	census_line[1024];
 static unsigned	census_len;
@@ -912,29 +926,95 @@ quiet_idle_wakes_so_far(int periodic)
  * level, so far -- the lines deferred at least once, and "none" when no line
  * was.  Once per occurrence is what a deferral should cost; a level line
  * acknowledged with its pin open comes back at once, and costs thousands.
- * Built into one line and printed with one call, as census_said() does.
+ * Built into one line and printed with one call -- a line of its own and not
+ * census_line, which only the processor set's lock keeps whole: the periodic
+ * report calls this without it (#1161).
  */
 static void
 quiet_deferrals_so_far(int periodic)
 {
+	struct line	l;
 	unsigned int	irq, lines = 0;
 
-	census_len = 0;
-	census_cut = 0;
-	census_add("quiet_census: deferrals so far of the I/O APIC's lines:");
+	line_start(&l);
+	put_s(&l, "quiet_census: deferrals so far of the I/O APIC's lines:");
 	for (irq = 0; irq < 16; irq++) {
 		uint32_t	n = urmach_device_md_irq_deferrals(irq);
 
 		if (n == 0)
 			continue;
-		census_add("%s irq %u: %u", lines++ != 0 ? "," : "", irq, n);
+		put_s(&l, lines++ != 0 ? ", irq " : " irq ");
+		put_u(&l, irq);
+		put_s(&l, ": ");
+		put_u(&l, n);
 	}
-	census_add("%s (#857)", lines == 0 ? " none" : "");
-	census_line[census_len] = '\0';
-	printf_log_only_if(periodic, "%s%s\n", census_line,
-			   census_cut ? " [cut]" : "");
-	census_len = 0;
-	census_cut = 0;
+	put_s(&l, lines == 0 ? " none (#857)" : " (#857)");
+	printf_log_only_if(periodic, "%s\n", l.b);
+}
+
+/*
+ * #1061: the backstop -- which device, its interrupts so far and the silences
+ * the master's tick mended, the machine's and callout_test [9]'s -- or why
+ * there is none.
+ */
+static void
+quiet_backstop_so_far(int periodic)
+{
+	if (backstop_source() == BACKSTOP_NONE) {
+		printf_log_only_if(periodic, "quiet_census: no backstop: %s "
+				   "(#1061)\n", backstop_why_none());
+		return;
+	}
+	printf_log_only_if(periodic, "quiet_census: the backstop, %s: %llu "
+			   "interrupts, %u silences mended and %u asked by "
+			   "callout_test (#1061)\n", backstop_name(),
+			   (unsigned long long) backstop_interrupts(),
+			   backstop_mended(), backstop_mended_asked());
+}
+
+/*
+ * #1061: the timer interrupts each processor up lost so far -- each said WRONG
+ * as it was found, the first four of each processor -- and "none" when none
+ * was; and how long after its deadline, at the latest, an interrupt of any
+ * processor's timer has come, which a second after its deadline calls lost.
+ * Built into one line of its own and printed with one call, as the
+ * deferrals' is, and for the same reason (#1161).
+ */
+static void
+quiet_timer_losses_so_far(int periodic)
+{
+	struct line	l;
+	unsigned int	c, lost = 0, latest_cpu = 0;
+	uint64_t	latest = 0;
+
+	line_start(&l);
+	put_s(&l, "quiet_census: timer interrupts lost so far:");
+	for (c = 0; c < NCPUS; c++) {
+		uint32_t	n;
+		uint64_t	us;
+
+		if (!machine_slot[c].is_cpu || !machine_slot[c].running)
+			continue;
+		n = clock_event_lost_so_far(c);
+		us = clock_event_latest_us(c);
+		if (us > latest) {
+			latest = us;
+			latest_cpu = c;
+		}
+		if (n == 0)
+			continue;
+		put_s(&l, lost++ != 0 ? ", cpu " : " cpu ");
+		put_u(&l, c);
+		put_s(&l, ": ");
+		put_u(&l, n);
+	}
+	put_s(&l, lost == 0 ? " none; the latest that came, " :
+			      "; the latest that came, ");
+	put_u(&l, latest);
+	put_s(&l, " us after its deadline, cpu ");
+	put_u(&l, latest_cpu);
+	put_s(&l, "'s (#1061)");
+	printf_log_only_if(periodic, "%s\n", l.b);
 }
 
 static void
@@ -1069,6 +1149,8 @@ quiet_census_pass(int mycpu)
 		quiet_handoff_so_far(1);
 		quiet_idle_wakes_so_far(1);
 		quiet_deferrals_so_far(1);
+		quiet_timer_losses_so_far(1);
+		quiet_backstop_so_far(1);
 	}
 
 	if (quiet_passes < QUIET_PASSES)
@@ -1124,6 +1206,8 @@ quiet_census_pass(int mycpu)
 
 	quiet_handoff_so_far(0);
 	quiet_deferrals_so_far(0);
+	quiet_timer_losses_so_far(0);
+	quiet_backstop_so_far(0);
 
 	(void) census_threads();
 	pset_unlock(&default_pset);

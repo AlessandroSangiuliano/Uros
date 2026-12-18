@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #1061
+Takes out: the backstop's message to another processor whose timer is armed for a deadline gone by a second -- a processor that lost its timer interrupt and spins, never coming to its idle loop, as #1061's master spun on thread_switch(), has nothing else to find it: callout_test [7]'s processor, its loss asked for and its thread spinning, is not found
+Accel: tcg,kvm
+Run: --entry 14 300 -smp 4
+Expect: callout_test: \[7\] cpu [0-9]+'s timer lost the interrupt it was armed for, .* not found [0-9]+ ms on -- WRONG
+
+diff --git a/uros/src/mach_kernel/x86_64/time/clock_event.c b/uros/src/mach_kernel/x86_64/time/clock_event.c
+index a8c1f35d8..5572a440c 100644
+--- a/uros/src/mach_kernel/x86_64/time/clock_event.c
++++ b/uros/src/mach_kernel/x86_64/time/clock_event.c
+@@ -1820,7 +1820,7 @@ clock_event_backstop_check(void)
+ 	if (cpu >= NCPUS)
+ 		return;
+ 	(void) clock_event_lost(cpu, CLOCK_EVENT_LOST_BY_BACKSTOP);
+-	clock_event_lost_knock(cpu);
++	/* 1061-no-knock: no message to another processor that lost one */
+ }
+ 
+ /*

@@ -1019,7 +1019,8 @@ row() {	# round entry accel smp opt result kind path-a-WRONG-line-names
 		dest=failed
 		[ "$res" = stopped ] && dest=stopped
 		mkdir -p "$OUT/$dest/r$r"
-		for x in "$h" "$f" "$f.walk.txt"; do
+		# #1061: and each processor's local APIC beside the walk.
+		for x in "$h" "$f" "$f.walk.txt" "$f.lapic.txt"; do
 			[ -f "$x" ] && cp -p "$x" "$OUT/$dest/r$r/"
 		done
 		[ -f "$keep" ] && log=$dest/r$r/${keep##*/}

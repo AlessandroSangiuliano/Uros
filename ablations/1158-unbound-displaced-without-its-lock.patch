@@ -1,0 +1,31 @@
+Kind: ablation
+Issue: #1158
+Over: 787-widen-tick-probe.patch
+Takes out: the try of the displaced thread's lock in thread_setrun()'s unbound branch -- a better unbound thread woken on a dispatching processor takes next_thread's place and the displaced thread goes to a run queue with no lock of its, as before the fix: at one processor dispatch_test [3]'s L does, [2]'s bound pair having passed, and run_queue_enqueue() asserts its lock held
+Accel: tcg,kvm
+Run: --entry 62 300
+Expect: Assertion failed: file "src/mach_kernel/kern/sched_prim.c", line [0-9]+: hw_lock_held\(&th->lock.interlock\)
+
+diff --git a/uros/src/mach_kernel/kern/sched_prim.c b/uros/src/mach_kernel/kern/sched_prim.c
+index f726a41d7..431468fd2 100644
+--- a/uros/src/mach_kernel/kern/sched_prim.c
++++ b/uros/src/mach_kernel/kern/sched_prim.c
+@@ -3396,15 +3396,10 @@ thread_setrun(
+ 		     * thread lock waited for on top of th's could wait for one
+ 		     * that waits for th's.
+ 		     */
++		    /* 1158-unbound-displaced-without-its-lock */
+ 		    if (cur_th->sched_pri > th->sched_pri) {
+-			if (simple_lock_try(&cur_th->lock)) {
+-			    processor->next_thread = th;
+-			    th = cur_th;
+-			    displaced = TRUE;
+-			} else {
+-			    processor->first_quantum = FALSE;
+-			    ast_on(cpu_number(), ast_flags);
+-			}
++			processor->next_thread = th;
++			th = cur_th;
+ 		    }
+ 		} else {
+ 		    processor->first_quantum = FALSE;

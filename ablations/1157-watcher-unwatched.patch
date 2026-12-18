@@ -1,0 +1,26 @@
+Kind: ablation
+Issue: #1157
+Takes out: the dead-name request watch_watcher() puts on a watcher's right -- a watcher whose port dies before it is told is watched by nothing again, and its right is a dead name kept with its record, as before #1157.  None of the four lines of ns_watcher_selftest() comes, and the harness must fail the boot on the first of their pairs, the name's watcher's
+Script: scripts/run-x86_64.sh
+Script: --entry
+Script: 14
+Script: 1200
+Script: -smp
+Script: 4
+Expect: FAILED: 'name_server: watching its watchers' appeared and 'name_server: the watcher of the name "ns-selftest-1157" from its self-test stopped waiting before it was told
+Note: Script: and not Run:, because what catches it is a line that never comes, which only the harness's verdict says
+
+diff --git a/uros/src/servers/name_server/nprocs.c b/uros/src/servers/name_server/nprocs.c
+index de81da491..b475655a5 100644
+--- a/uros/src/servers/name_server/nprocs.c
++++ b/uros/src/servers/name_server/nprocs.c
+@@ -276,6 +276,9 @@ watch_watcher(mach_port_t notify, const char *key)
+     mach_port_t previous = MACH_PORT_NULL;
+     kern_return_t kr;
+ 
++    /* ABLATION (#1157): no dead-name request on a watcher's right -- one
++     * whose port dies before it is told is watched by nothing, as before. */
++    return;
+     kr = mach_port_request_notification(mach_task_self(), notify,
+ 					MACH_NOTIFY_DEAD_NAME, TRUE,
+ 					watcher_port,

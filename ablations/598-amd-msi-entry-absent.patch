@@ -2,6 +2,8 @@ Kind: ablation
 Issue: #598
 Takes out: a slot's entry written on AMD -- the card keeps its message and its entry in its own table stays empty, which the engine refuses
 Run: --iommu amd --entry 36 400 -smp 1
+Accel: tcg
+Note: under TCG only, until #1133.  Under KVM the plain amd-iommu keeps the host's full irqchip (run-x86_64.sh, #659), and the IVRS there names no I/O APIC: the boot says "-i given: interrupt remapping NOT ASKED — the ivrs names no i/o apic" and writes no entry, so what this takes out is never reached and both arms pass there -- caught under TCG and not under KVM in every giro that asked both
 Expect: the card was asked to raise a link change, and slot [0-9]+ ran 0 times
 Expect: irq_claim_test: \[12\] WRONG
 

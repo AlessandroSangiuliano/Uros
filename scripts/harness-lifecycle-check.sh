@@ -1895,6 +1895,41 @@ if wanted i386judge; then
 				say "i386judge without $gone" "a passing log without \"$cut\": exit $JRC, $(tail -n 1 <<< "$JOUT"), not said spawned and never reported ($IJ/without-$gone.log)" WRONG
 			fi
 		done
+		# #1012: the exec tests' report spread among ush's banner, three
+		# bytes of it to two of the banner, as xfile_write's NOT ASKED was
+		# on 26/11 -- --judge must say it never reported and say it mixed
+		# with another writer's bytes; and the log without the report at
+		# all must say it never reported and no mix.
+		python3 -I - "$IJ/passing.log" "$IJ/mixed.log" <<'PY'
+import sys
+report = b'(hello_server): exec tests: 4 of 4 arms passed'
+banner = '\r\nush v0.1.0 — Uros shell (#275.5)\r\nush$ '.encode()
+out = []
+for line in open(sys.argv[1], 'rb').read().split(b'\n'):
+    if line == report:
+        mix, i, j = b'', 0, 0
+        while i < len(report) or j < len(banner):
+            mix += report[i:i + 3] + banner[j:j + 2]
+            i, j = i + 3, j + 2
+        line = mix
+    out.append(line)
+open(sys.argv[2], 'wb').write(b'\n'.join(out))
+PY
+		judge "$IJ/mixed.log"
+		if [ $JRC = 1 ] && grep -qF "started and never reported: (hello_server): exec tests" <<< "$JOUT" &&
+		   grep -qF "a report mixed with another writer's bytes: (hello_server): exec tests" <<< "$JOUT"; then
+			say "i386judge mixed" "a passing log with the exec tests' report spread among ush's banner: FAILED, never reported and mixed with another writer's bytes" PASS
+		else
+			say "i386judge mixed" "a passing log with the exec tests' report spread among ush's banner: exit $JRC, $(tail -n 1 <<< "$JOUT"), not said mixed ($IJ/mixed.log)" WRONG
+		fi
+		grep -avF '(hello_server): exec tests: 4 of 4 arms passed' "$IJ/passing.log" > "$IJ/without-report.log"
+		judge "$IJ/without-report.log"
+		if [ $JRC = 1 ] && grep -qF "started and never reported: (hello_server): exec tests" <<< "$JOUT" &&
+		   ! grep -qF "mixed with another writer's bytes" <<< "$JOUT"; then
+			say "i386judge without the report" "a passing log without the exec tests' report: FAILED, never reported, and no mix said" PASS
+		else
+			say "i386judge without the report" "a passing log without the exec tests' report: exit $JRC, $(tail -n 1 <<< "$JOUT"), not as asked ($IJ/without-report.log)" WRONG
+		fi
 	fi
 fi
 

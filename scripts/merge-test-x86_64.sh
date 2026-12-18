@@ -1510,7 +1510,7 @@ for boot in "${PLAN[@]}"; do
 		# the last run's here, and the judges that read only the full log --
 		# stop13, ioapic, msirace, panic2, earlypanic, restart* -- passed on
 		# a boot that never happened.
-		rm -f "$h" "$f" "$f.walk.txt"
+		rm -f "$h" "$f" "$f.walk.txt" "$f.lapic.txt"	# #1061
 		if [ -n "$refused" ]; then
 			verdict_line "$e" "$a" "$n" "$shown" WRONG "did not run, the $side build: $refused" "$h"
 			echo "$refused" > "$h"
