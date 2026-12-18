@@ -4256,6 +4256,8 @@ arm_system(void)
 #define SPN_CALLER_HURT		102	/* the caller's own descriptors changed */
 #define SPN_SETUP		103	/* the arm's own opens failed */
 #define SPN_WRONG_ERRNO		104	/* a refusal answered another errno */
+#define SPN_NOT_REFUSED		105	/* posix_spawn() answered 0 where it must
+					   refuse */
 
 static int
 spn_run(const char *mode, const posix_spawn_file_actions_t *fa,
@@ -4329,6 +4331,9 @@ spn_verdict(int arm, int r, const char *right, const char *subject,
 			 F_PATH);
 	else if (r == SPN_WRONG_ERRNO)
 		snprintf(why, sizeof why, "a refusal answered another errno");
+	else if (r == SPN_NOT_REFUSED)
+		snprintf(why, sizeof why, "posix_spawn() answered 0 where it "
+			 "must refuse");
 	else {
 		why[0] = '\0';
 		for (i = 0; i < nbits && n < sizeof why; i++)
@@ -4632,13 +4637,15 @@ spawn_probe_refusals(void)
 	r = posix_spawn(&pid, "/musl_test_no_such_program", NULL, NULL, argv,
 			envp);
 	if (r != ENOENT)
-		return r == 0 ? SPN_CALL_FAILED : SPN_WRONG_ERRNO;
+		return r == 0 ? SPN_NOT_REFUSED : SPN_WRONG_ERRNO;
 	(void)posix_spawn_file_actions_init(&fa);
 	(void)posix_spawn_file_actions_addchdir_np(&fa, "/");
-	r = posix_spawn(&pid, SPN_PROG, &fa, NULL, argv, envp);
+	r = posix_spawn(&pid, "/hello_world", &fa, NULL, argv, envp);
 	(void)posix_spawn_file_actions_destroy(&fa);
+	if (r == 0)
+		(void)waitpid(pid, &st, 0);     /* what it started, reaped */
 	if (r != ENOSYS)
-		return r == 0 ? SPN_CALL_FAILED : SPN_WRONG_ERRNO;
+		return r == 0 ? SPN_NOT_REFUSED : SPN_WRONG_ERRNO;
 	(void)setenv("PATH", "/musl_test_nowhere:/", 1);
 	if (posix_spawnp(&pid, "hello_world", NULL, NULL, argv, envp) != 0)
 		return SPN_CALL_FAILED;
