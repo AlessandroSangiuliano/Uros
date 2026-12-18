@@ -1,15 +1,15 @@
 Kind: ablation
 Issue: #683
 Over: 683-widen-queue-error-left.patch
-Takes out: clearing the queue errors a predecessor left -- IQE, ICE and ITE are counted and left set at the takeover, as before 04959813, and the queue this kernel starts then never fetches a descriptor
+Takes out: clearing the queue errors a predecessor left -- IQE, ICE and ITE are counted and left set at the takeover, as before 04959813, so its queue never fetches again and never drains
 Run: --iommu intel --entry 16 300 -smp 1
-Expect: a queue error or a fault still set in [0-9]+ engine\(s\) after the takeover — WRONG
+Expect: a predecessor's invalidation queue still on in [0-9]+ engine\(s\) after the takeover — WRONG
 
 diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c b/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c
-index d46ff6440..4a468169b 100644
+index d4ec5663c..33d6a2db9 100644
 --- a/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c
 +++ b/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c
-@@ -2777,11 +2777,8 @@ void iommu_vtd_take_over(struct iommu_takeover *out)
+@@ -2829,11 +2829,8 @@ void iommu_vtd_take_over(struct iommu_takeover *out)
  			out->fectl_left++;
  
  		fsts = *(volatile uint32_t *)(regs + VTD_FSTS);
@@ -22,17 +22,12 @@ index d46ff6440..4a468169b 100644
  
  		/*
  		 * A queue a predecessor left on, quiesced and turned off: this
-@@ -2816,12 +2813,8 @@ void iommu_vtd_take_over(struct iommu_takeover *out)
- 			(void) wait_bit(regs, VTD_GSTS, VTD_GSTS_QIES, 0, 0);
- 
- 			out->queues_off++;
--			if (!drained) {
-+			if (!drained)
- 				out->queues_unquiesced++;
--				*(volatile uint32_t *)(regs + VTD_FSTS) =
--					*(volatile uint32_t *)(regs + VTD_FSTS)
--					& VTD_FSTS_QUEUE;
--			}
- 		}
- 
- 		if (iommu_vtd_records_of(i, &v)) {
+@@ -2866,8 +2863,6 @@ void iommu_vtd_take_over(struct iommu_takeover *out)
+ 					fixes++;
+ 				}
+ 				if (f & VTD_FSTS_QUEUE) {
+-					*(volatile uint32_t *)(regs + VTD_FSTS) =
+-						f & VTD_FSTS_QUEUE;
+ 					*(volatile uint64_t *)(regs + VTD_IQT) =
+ 						*(volatile uint64_t *)(regs + VTD_IQT);
+ 					continue;

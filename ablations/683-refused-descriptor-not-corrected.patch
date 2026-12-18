@@ -1,0 +1,28 @@
+Kind: ablation
+Issue: #683
+Over: 683-widen-queue-error-left.patch
+Takes out: correcting the descriptor a predecessor's queue refused -- the takeover clears IQE and has the queue fetch again with the refused descriptor still in its ring, which it refuses again, as many times as it is asked
+Run: --iommu intel --entry 16 300 -smp 1
+Expect: a predecessor's invalidation queue still on in [0-9]+ engine\(s\) after the takeover — WRONG
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c b/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c
+index d4ec5663c..5e096e4de 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c
++++ b/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c
+@@ -2749,14 +2749,8 @@ static int vtd_correct_refused(volatile uint8_t *regs)
+ 
+ 	if (va == 0)
+ 		return 0;
+-	slot = (volatile uint64_t *)(uintptr_t)(va + (at & 0xFFFu));
+-	iommu_vtd_qi_iotlb_global(d);
+-	slot[0] = d[0];
+-	slot[1] = d[1];
+-	if (iqa & VTD_IQA_DW) {
+-		slot[2] = 0;
+-		slot[3] = 0;
+-	}
++	(void) slot;
++	(void) d;
+ 	return 1;
+ }
+ 

@@ -1,23 +1,25 @@
 Kind: ablation
 Issue: #683
 Over: 683-widen-queue-error-left.patch
-Takes out: turning off a queue a predecessor left on -- the takeover clears its error and leaves it running, and the engine fetches the descriptor it refused and refuses it again
+Takes out: turning off a queue a predecessor left on -- the takeover quiesces it and leaves it running, where this kernel then cannot start its own
 Run: --iommu intel --entry 16 300 -smp 1
-Expect: a queue error or a fault still set in [0-9]+ engine\(s\) after the takeover — WRONG
+Expect: a predecessor's invalidation queue still on in [0-9]+ engine\(s\) after the takeover — WRONG
 
 diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c b/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c
-index d46ff6440..1832f82d0 100644
+index d4ec5663c..95b7eb71a 100644
 --- a/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c
 +++ b/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c
-@@ -2810,10 +2810,7 @@ void iommu_vtd_take_over(struct iommu_takeover *out)
- 			drained = VTD_IQ_INDEX(*(volatile uint64_t *)(regs + VTD_IQH))
- 				  == VTD_IQ_INDEX(*(volatile uint64_t *)(regs + VTD_IQT));
- 
--			keep = *(volatile uint32_t *)(regs + VTD_GSTS) & VTD_GSTS_KEEP;
--			*(volatile uint32_t *)(regs + VTD_GCMD) =
--				keep & ~(uint32_t)VTD_GCMD_QIE;
--			(void) wait_bit(regs, VTD_GSTS, VTD_GSTS_QIES, 0, 0);
-+			(void) keep;
- 
- 			out->queues_off++;
- 			if (!drained) {
+@@ -2882,11 +2882,8 @@ void iommu_vtd_take_over(struct iommu_takeover *out)
+ 			    == VTD_IQ_INDEX(*(volatile uint64_t *)(regs + VTD_IQT))
+ 			    && !(*(volatile uint32_t *)(regs + VTD_FSTS)
+ 				 & (VTD_FSTS_IQE | VTD_FSTS_ITE))) {
+-				keep = *(volatile uint32_t *)(regs + VTD_GSTS)
+-				       & VTD_GSTS_KEEP;
+-				*(volatile uint32_t *)(regs + VTD_GCMD) =
+-					keep & ~(uint32_t)VTD_GCMD_QIE;
+-				(void) wait_bit(regs, VTD_GSTS, VTD_GSTS_QIES, 0, 0);
++				keep = 0;
++				(void) keep;
+ 			}
+ 			if (*(volatile uint32_t *)(regs + VTD_GSTS) & VTD_GSTS_QIES)
+ 				out->queues_left++;
