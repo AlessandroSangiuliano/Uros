@@ -7028,6 +7028,34 @@ static void iommu_selftest(void)
 	}
 
 	/*
+	 * #683: and an engine's register window, reckoned for literal engines:
+	 * every engine booted so far -- omen's two, QEMU's -- keeps its IOTLB
+	 * registers and its fault records inside its DRHD's Size, so the
+	 * window's growth is asked of engines written in iommu.c.
+	 */
+	{
+		unsigned ran = 0, wrong = 0;
+		const char *which = 0;
+		int ok = iommu_vtd_window_check(&ran, &wrong, &which);
+
+		kputs("UrMach x86-64: ");
+		kputdec(ran);
+		kputs(" register windows reckoned for literal engines, ");
+		kputdec(wrong);
+		kputs(" wrong");
+		if (ok) {
+			kputs(" — an engine's registers are mapped to its DRHD's"
+			      " size at the least, and past it to the end of its"
+			      " IOTLB registers and of its last fault record,"
+			      " where its IRO and FRO put them (#683)\r\n");
+		} else {
+			kputs(" — WRONG, the window is wrong for ");
+			kputs(which ? which : "an engine");
+			kputs(" (#683)\r\n");
+		}
+	}
+
+	/*
 	 * #681: and the test an AMD engine's registers pass before the engine
 	 * is recorded -- that they answered, which is what decides, the
 	 * capability's Enable bit being one QEMU's engine never sets.
@@ -7210,6 +7238,29 @@ static void iommu_selftest(void)
 			 : " — WRONG, a predecessor's faults could be read as this"
 			   " kernel's, or its overflow keep the engine from"
 			   " recording (#683)\r\n");
+	}
+
+	/*
+	 * #683: and protected memory a predecessor left on, turned off on a
+	 * fabricated engine: QEMU's has no PMEN, and omen's firmware leaves it
+	 * off.
+	 */
+	{
+		unsigned ran = 0, wrong = 0;
+		int ok = iommu_vtd_pmen_check(&ran, &wrong);
+
+		kputs("UrMach x86-64: ");
+		kputdec(ran);
+		kputs(" protected-memory cases on a fabricated engine, ");
+		kputdec(wrong);
+		kputs(" wrong");
+		kputs(ok ? " — protected memory a predecessor left on turned off"
+			   " where the engine has it, its reserved bits kept, an"
+			   " engine without it left alone, and one still protecting"
+			   " counted as left on (#683)\r\n"
+			 : " — WRONG, protected memory a predecessor left on could"
+			   " go on blocking dma unreported, or a register an engine"
+			   " does not have be written (#683)\r\n");
 	}
 
 	/*

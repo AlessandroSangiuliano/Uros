@@ -430,6 +430,21 @@ int iommu_ivrs_check(unsigned *ran, unsigned *wrong, const char **which);
 int iommu_dmar_check(unsigned *ran, unsigned *wrong, const char **which);
 
 /*
+ * #683: and an engine's register window, reckoned for literal engines --
+ * omen's two, QEMU's, and engines whose IOTLB registers or last fault record
+ * lie past their DRHD's Size, which no engine booted so far has.  Every board;
+ * `which', if not zero, names the first engine reckoned wrong.
+ */
+int iommu_vtd_window_check(unsigned *ran, unsigned *wrong, const char **which);
+
+/*
+ * #683: and protected memory a predecessor left on, turned off on a fabricated
+ * engine -- QEMU's has no PMEN, and omen's firmware leaves it off.  Every
+ * board.
+ */
+int iommu_vtd_pmen_check(unsigned *ran, unsigned *wrong);
+
+/*
  * #681: whether an AMD engine's registers answered -- not all ones, which is
  * what space nobody decodes reads -- the test confirm_engine() makes before it
  * records an engine; and whether its capability's Enable bit was set, which is

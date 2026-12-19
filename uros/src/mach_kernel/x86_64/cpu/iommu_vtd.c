@@ -1412,6 +1412,30 @@ unsigned iommu_vtd_records_forget(const struct iommu_vtd_records *v,
 }
 
 /*
+ * #683: an engine's register window.  The IOTLB registers and the fault
+ * records are where the engine places them: ECAP.IRO and CAP.FRO are offsets
+ * "relative to the register base address of this remapping hardware unit", at
+ * 16 times their value, the IOTLB registers two of eight bytes and the records
+ * CAP.NFR+1 of sixteen (Rev 5.20, ECAP_REG and CAP_REG), and nothing holds
+ * them inside the DRHD's Size.  Read through a mapping of Size alone, a record
+ * past it would be read through no mapping at all.  Size is never cut: the
+ * window is the larger of it and the end of each, to the next 4 KiB.
+ */
+uint64_t iommu_vtd_register_window(uint64_t size, uint64_t cap, uint64_t ecap)
+{
+	uint64_t need = size;
+	uint64_t iotlb = (uint64_t)VTD_ECAP_IRO(ecap) + 16u;
+	uint64_t records = (uint64_t)VTD_CAP_FRO(cap)
+			   + (uint64_t)VTD_CAP_NFR(cap) * 16u;
+
+	if (iotlb > need)
+		need = iotlb;
+	if (records > need)
+		need = records;
+	return (need + 0xFFFu) & ~0xFFFULL;
+}
+
+/*
  * Ask one engine what it can do.
  *
  * ⚠️ The registers are mapped uncached and never unmapped.  A handful of pages
@@ -1449,25 +1473,13 @@ static void read_hardware(unsigned index, uint64_t base, uint64_t size)
 
 	/*
 	 * #683: the mapping grown to the IOTLB registers and the fault records,
-	 * which the engine places itself: ECAP.IRO and CAP.FRO are offsets
-	 * "relative to the register base address of this remapping hardware
-	 * unit", at 16 times their value (Rev 5.20), and nothing holds them
-	 * inside the DRHD's Size.  Read through a mapping of Size alone, a
-	 * record past it would be read through no mapping at all.  Mapped again
-	 * at the size they need; the first mapping stays, as every register
-	 * mapping here does.
+	 * where they lie past the DRHD's Size (iommu_vtd_register_window()).
+	 * Mapped again at the size they need; the first mapping stays, as
+	 * every register mapping here does.
 	 */
 	{
-		uint64_t need = size;
-		uint64_t iotlb = (uint64_t)VTD_ECAP_IRO(ecap) + 16u;
-		uint64_t records = (uint64_t)VTD_CAP_FRO(cap)
-				   + (uint64_t)VTD_CAP_NFR(cap) * 16u;
+		uint64_t need = iommu_vtd_register_window(size, cap, ecap);
 
-		if (iotlb > need)
-			need = iotlb;
-		if (records > need)
-			need = records;
-		need = (need + 0xFFFu) & ~0xFFFULL;
 		if (need > size) {
 			regs = (volatile uint8_t *)(uintptr_t)
 				pmap_map_device(base, need);
@@ -2814,6 +2826,35 @@ static int vtd_ring_put(volatile uint8_t *regs, uint64_t offset,
 	return 1;
 }
 
+/*
+ * #683: protected memory a predecessor left on, turned off -- EPM cleared with
+ * every other bit written back as read (bits 30:1 are RsvdP, PRS read-only),
+ * and PRS waited for, bounded as every wait here is.  Only where CAP.PLMR or
+ * CAP.PHMR says the engine has PMEN: with neither the register is not there to
+ * write.  Over any view of the register, so that a fabricated engine asks it
+ * (iommu_vtd_pmen_check()).
+ */
+int iommu_vtd_pmen_off(const struct iommu_vtd_pmen *p, int *left)
+{
+	uint32_t pmen;
+	int found = 0;
+
+	*left = 0;
+	if (!VTD_CAP_PLMR(p->cap) && !VTD_CAP_PHMR(p->cap))
+		return 0;
+
+	pmen = *p->pmen;
+	if (pmen & (VTD_PMEN_EPM | VTD_PMEN_PRS)) {
+		found = 1;
+		*p->pmen = pmen & ~VTD_PMEN_EPM;
+		(void) wait_bit((volatile uint8_t *)p->status, 0, VTD_PMEN_PRS,
+				0, 0);
+	}
+	*left = (*p->pmen & VTD_PMEN_EPM) != 0
+		|| (*p->status & VTD_PMEN_PRS) != 0;
+	return found;
+}
+
 void iommu_vtd_take_over(struct iommu_takeover *out)
 {
 	*out = (struct iommu_takeover){ 0 };
@@ -2823,23 +2864,22 @@ void iommu_vtd_take_over(struct iommu_takeover *out)
 		volatile uint8_t *regs =
 			(volatile uint8_t *)(uintptr_t)u->register_va;
 		struct iommu_vtd_records v;
-		uint32_t pmen, fectl, fsts;
+		uint32_t fectl, fsts;
 
 		if (!u->answered || regs == 0)
 			continue;
 		out->engines++;
 
-		if (VTD_CAP_PLMR(u->vendor_caps[0])
-		    || VTD_CAP_PHMR(u->vendor_caps[0])) {
-			pmen = *(volatile uint32_t *)(regs + VTD_PMEN);
-			if (pmen & (VTD_PMEN_EPM | VTD_PMEN_PRS)) {
+		{
+			struct iommu_vtd_pmen p;
+			int left;
+
+			p.pmen = (volatile uint32_t *)(regs + VTD_PMEN);
+			p.status = p.pmen;
+			p.cap = u->vendor_caps[0];
+			if (iommu_vtd_pmen_off(&p, &left))
 				out->pmen_found++;
-				*(volatile uint32_t *)(regs + VTD_PMEN) =
-					pmen & ~VTD_PMEN_EPM;
-				(void) wait_bit(regs, VTD_PMEN, VTD_PMEN_PRS, 0, 0);
-			}
-			if (*(volatile uint32_t *)(regs + VTD_PMEN)
-			    & (VTD_PMEN_EPM | VTD_PMEN_PRS))
+			if (left)
 				out->pmen_left++;
 		}
 

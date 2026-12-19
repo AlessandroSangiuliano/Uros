@@ -1709,6 +1709,136 @@ int iommu_dmar_check(unsigned *ran, unsigned *wrong, const char **which)
 }
 
 /*
+ * ── #683: an engine's register window, for literal engines ───────────
+ *
+ * Every engine booted so far keeps its IOTLB registers and its fault records
+ * inside the page its DRHD's Size gives -- omen's two at 0x500 and 0x400,
+ * QEMU's at 0xF0 and 0x220 -- so the window's growth is asked of engines
+ * written here, on every board.  WINDOW_CAP() builds a CAP from its FRO field,
+ * in sixteen-byte units, and its count of fault records, which NFR holds less
+ * one; WINDOW_ECAP() an ECAP from its IRO field, in sixteen-byte units (Rev
+ * 5.20, CAP_REG bits 33:24 and 47:40, ECAP_REG bits 17:8).
+ */
+#define	WINDOW_CAP(fro, records)					\
+	(((uint64_t)(fro) << 24) | ((uint64_t)((records) - 1) << 40))
+#define	WINDOW_ECAP(iro)	((uint64_t)(iro) << 8)
+
+static const struct window_case {
+	const char	*what;
+	uint64_t	 size, cap, ecap, window;
+} window_cases[] = {
+	{ "omen's engine 0", 4096,
+	  0x01c0000c40660462ULL, 0x0000019e2ff0505eULL, 4096 },
+	{ "omen's engine 1", 4096,
+	  0x00d2008c40660462ULL, 0x0000000000f050daULL, 4096 },
+	{ "QEMU's engine", 4096,
+	  0x80d2008c222f0606ULL, 0x0000000000000f42ULL, 4096 },
+	{ "an engine whose IOTLB registers end where its page does", 4096,
+	  WINDOW_CAP(0x40, 1), WINDOW_ECAP(0xFF), 4096 },
+	{ "an engine whose IOTLB registers lie past its page", 4096,
+	  WINDOW_CAP(0x40, 1), WINDOW_ECAP(0x100), 8192 },
+	{ "an engine whose sixteenth fault record lies past its page", 4096,
+	  WINDOW_CAP(0xF8, 16), WINDOW_ECAP(0x50), 8192 },
+	{ "a DRHD of two pages with every register in the first", 8192,
+	  0x01c0000c40660462ULL, 0x0000019e2ff0505eULL, 8192 },
+	{ "an engine with the widest fields and 256 fault records", 4096,
+	  WINDOW_CAP(0x3FF, 256), WINDOW_ECAP(0x3FF), 20480 },
+};
+
+int iommu_vtd_window_check(unsigned *ran, unsigned *wrong, const char **which)
+{
+	unsigned n = 0, bad = 0;
+
+	if (which)
+		*which = 0;
+
+	for (unsigned i = 0; i < sizeof(window_cases) / sizeof(window_cases[0]);
+	     i++) {
+		const struct window_case *c = &window_cases[i];
+
+		n++;
+		if (iommu_vtd_register_window(c->size, c->cap, c->ecap)
+		    != c->window) {
+			bad++;
+			if (which && *which == 0)
+				*which = c->what;
+		}
+	}
+
+	if (ran)
+		*ran = n;
+	if (wrong)
+		*wrong = bad;
+
+	return bad == 0;
+}
+
+/*
+ * ── #683: protected memory a predecessor left on, on a fabricated engine ─
+ *
+ * QEMU's engine has no PMEN -- its CAP has neither PLMR nor PHMR -- and omen's
+ * firmware leaves it off on both engines, so the takeover's part is asked of a
+ * fabricated engine, on every board: its PMEN a word of memory, and PRS read
+ * from a word of its own, which each case sets to what an engine would answer
+ * once EPM is written (Rev 5.20, PMEN_REG: EPM bit 31, PRS bit 0, bits 30:1
+ * RsvdP; CAP_REG: PLMR bit 5, PHMR bit 6).
+ *
+ *	M1: PLMR, EPM and PRS found set, PRS clear once written: found and
+ *	    turned off, every other bit written back as read.
+ *	M2: PHMR alone, EPM found set beside reserved bits: found, EPM
+ *	    cleared and the reserved bits kept.
+ *	M3: neither PLMR nor PHMR, EPM and PRS in the word: the register is
+ *	    not there, so nothing is found and nothing written.
+ *	M4: PLMR and PHMR, PMEN clear: nothing found, nothing left.
+ *	M5: PLMR, EPM found set and PRS still set once it is written: found,
+ *	    and left on -- what the boot says WRONG of.
+ */
+#define	FAKE_PMEN_EPM	(1u << 31)
+#define	FAKE_PMEN_PRS	(1u << 0)
+#define	FAKE_CAP_PLMR	(1ULL << 5)
+#define	FAKE_CAP_PHMR	(1ULL << 6)
+
+static const struct pmen_case {
+	uint64_t	cap;
+	uint32_t	pmen;		/* as found                         */
+	uint32_t	status;		/* PRS, once EPM is written         */
+	int		found, left;
+	uint32_t	after;		/* the word once the takeover is done */
+} pmen_cases[] = {
+	{ FAKE_CAP_PLMR, FAKE_PMEN_EPM | FAKE_PMEN_PRS, 0, 1, 0,
+	  FAKE_PMEN_PRS },
+	{ FAKE_CAP_PHMR, FAKE_PMEN_EPM | 0x00000F00u, 0, 1, 0, 0x00000F00u },
+	{ 0, FAKE_PMEN_EPM | FAKE_PMEN_PRS, FAKE_PMEN_PRS, 0, 0,
+	  FAKE_PMEN_EPM | FAKE_PMEN_PRS },
+	{ FAKE_CAP_PLMR | FAKE_CAP_PHMR, 0, 0, 0, 0, 0 },
+	{ FAKE_CAP_PLMR, FAKE_PMEN_EPM, FAKE_PMEN_PRS, 1, 1, 0 },
+};
+
+int iommu_vtd_pmen_check(unsigned *ran, unsigned *wrong)
+{
+	*ran = 0;
+	*wrong = 0;
+
+	for (unsigned i = 0; i < sizeof(pmen_cases) / sizeof(pmen_cases[0]);
+	     i++) {
+		const struct pmen_case *c = &pmen_cases[i];
+		uint32_t word = c->pmen, status = c->status;
+		struct iommu_vtd_pmen p;
+		int found, left;
+
+		p.pmen = &word;
+		p.status = &status;
+		p.cap = c->cap;
+		found = iommu_vtd_pmen_off(&p, &left);
+		(*ran)++;
+		if (found != c->found || left != c->left || word != c->after)
+			(*wrong)++;
+	}
+
+	return *wrong == 0;
+}
+
+/*
  * ── #611: a command ring restarted, on a fabricated engine ───────────
  *
  * QEMU's engine goes on after a command error, so the restart is asked of a
