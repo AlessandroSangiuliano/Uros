@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #683
+Takes out: asking CAP.PLMR and CAP.PHMR before PMEN is touched -- an engine with neither has no PMEN to read or write (VT-d 5.20, PMEN_REG), and its word is read and written all the same; the fabricated engine with neither bit has its word found on and rewritten
+Run: --entry 0 300 -smp 1
+Expect: protected-memory cases on a fabricated engine, 1 wrong — WRONG
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c b/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c
+index 113023b5f..2c5fb8ab6 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c
++++ b/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c
+@@ -2840,9 +2840,6 @@ int iommu_vtd_pmen_off(const struct iommu_vtd_pmen *p, int *left)
+ 	int found = 0;
+ 
+ 	*left = 0;
+-	if (!VTD_CAP_PLMR(p->cap) && !VTD_CAP_PHMR(p->cap))
+-		return 0;
+-
+ 	pmen = *p->pmen;
+ 	if (pmen & (VTD_PMEN_EPM | VTD_PMEN_PRS)) {
+ 		found = 1;
