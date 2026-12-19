@@ -7056,6 +7056,35 @@ static void iommu_selftest(void)
 	}
 
 	/*
+	 * #683: and whether engines' largest address widths differ, judged for
+	 * literal sets of engines: -I is declined where they do, the one root
+	 * table carrying one pass-through width, and every machine booted so
+	 * far has had engines of one width.
+	 */
+	{
+		unsigned ran = 0, wrong = 0;
+		const char *which = 0;
+		int ok = iommu_vtd_widths_check(&ran, &wrong, &which);
+
+		kputs("UrMach x86-64: ");
+		kputdec(ran);
+		kputs(" sets of literal engines judged for one pass-through"
+		      " width, ");
+		kputdec(wrong);
+		kputs(" wrong");
+		if (ok) {
+			kputs(" — engines whose largest address widths differ"
+			      " are told apart from engines of one largest width,"
+			      " and an engine with no width is not compared"
+			      " (#683)\r\n");
+		} else {
+			kputs(" — WRONG, the widths were misjudged for ");
+			kputs(which ? which : "a set of engines");
+			kputs(" (#683)\r\n");
+		}
+	}
+
+	/*
 	 * #681: and the test an AMD engine's registers pass before the engine
 	 * is recorded -- that they answered, which is what decides, the
 	 * capability's Enable bit being one QEMU's engine never sets.

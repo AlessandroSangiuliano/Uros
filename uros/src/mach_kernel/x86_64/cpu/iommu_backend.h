@@ -294,6 +294,15 @@ int iommu_vtd_walk_dmar(const uint8_t *p, const uint8_t *end,
 uint64_t iommu_vtd_register_window(uint64_t size, uint64_t cap, uint64_t ecap);
 
 /*
+ * #683: whether engines' largest address widths differ -- each given as the
+ * mask of page-table depths it supports, as iommu_vtd_decode() gives it, and
+ * an engine with none not compared.  Pure; -I is declined where they differ,
+ * one root table being unable to give each engine its own pass-through width
+ * (Rev 5.20 §9.3).  iommu_vtd_widths_check() asks it of literal engines.
+ */
+int iommu_vtd_widths_differ(const uint32_t *page_levels, unsigned n);
+
+/*
  * #598: AMD's half.  Prepare writes every device table entry's interrupt
  * half with the engine off; enable answers how many engines remap once one
  * is on.  An entry is written into the table of the DeviceID given -- the

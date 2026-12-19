@@ -937,18 +937,33 @@ int iommu_dma_remapping_discouraged(void)
  * and an Intel engine of a PCI segment other than 0 would translate its
  * devices by tables that do not describe them -- iommu_vtd_build() builds one
  * root table from segment 0's configuration space and every engine is given
- * it.  A second segment is refused here and said, rather than honoured.
+ * it.  A second segment is refused here and said, rather than honoured.  So
+ * are engines whose largest address widths differ: that one root table carries
+ * one pass-through width, and each engine's must be its largest (Rev 5.20
+ * §9.3, iommu_vtd_widths_differ()).  Engines whose registers did not answer
+ * have no widths to compare.
  */
 const char *iommu_translation_declined(void)
 {
 	if (iommu_dma_remapping_discouraged())
 		return "the firmware asking for no dma remapping";
-	if (found_vendor == IOMMU_INTEL)
+	if (found_vendor == IOMMU_INTEL) {
+		uint32_t widths[IOMMU_MAX_UNITS];
+		unsigned n = 0;
+
 		for (unsigned i = 0; i < nunits; i++)
 			if (units[i].segment != 0)
 				return "an engine of a pci segment other than 0,"
 				       " which this kernel's one root table does"
 				       " not describe";
+		for (unsigned i = 0; i < nunits && n < IOMMU_MAX_UNITS; i++)
+			if (units[i].answered)
+				widths[n++] = units[i].page_levels;
+		if (iommu_vtd_widths_differ(widths, n))
+			return "engines whose largest address widths differ,"
+			       " which this kernel's one root table cannot give"
+			       " each its own pass-through width";
+	}
 	return 0;
 }
 
@@ -1759,6 +1774,70 @@ int iommu_vtd_window_check(unsigned *ran, unsigned *wrong, const char **which)
 		n++;
 		if (iommu_vtd_register_window(c->size, c->cap, c->ecap)
 		    != c->window) {
+			bad++;
+			if (which && *which == 0)
+				*which = c->what;
+		}
+	}
+
+	if (ran)
+		*ran = n;
+	if (wrong)
+		*wrong = bad;
+
+	return bad == 0;
+}
+
+/*
+ * ── #683: one pass-through width, for literal sets of engines ────────
+ *
+ * Every machine booted so far has had engines of one width -- omen's two
+ * 4-level, QEMU's one 3- and 4-level -- so whether two engines' largest widths
+ * differ, which declines -I, is asked of sets written here, on every board.  A
+ * width is the mask of page-table depths an engine supports, bit L for L
+ * levels, as iommu_vtd_decode() gives it.
+ */
+#define	WIDTH_L3	(1u << 3)
+#define	WIDTH_L4	(1u << 4)
+#define	WIDTH_L5	(1u << 5)
+
+static const struct widths_case {
+	const char	*what;
+	unsigned	 n;
+	uint32_t	 levels[3];
+	int		 differ;
+} widths_cases[] = {
+	{ "omen's two engines, both 4-level", 2,
+	  { WIDTH_L4, WIDTH_L4 }, 0 },
+	{ "QEMU's one engine, 3- and 4-level", 1,
+	  { WIDTH_L3 | WIDTH_L4 }, 0 },
+	{ "a 3- and 4-level engine beside a 4-level one", 2,
+	  { WIDTH_L3 | WIDTH_L4, WIDTH_L4 }, 0 },
+	{ "a 4-level engine beside a 4- and 5-level one", 2,
+	  { WIDTH_L4, WIDTH_L4 | WIDTH_L5 }, 1 },
+	{ "three engines whose largest is 5-level", 3,
+	  { WIDTH_L4 | WIDTH_L5, WIDTH_L4 | WIDTH_L5,
+	    WIDTH_L3 | WIDTH_L4 | WIDTH_L5 }, 0 },
+	{ "a 3-level engine beside a 3- and 4-level one", 2,
+	  { WIDTH_L3, WIDTH_L3 | WIDTH_L4 }, 1 },
+	{ "an engine with no width between two 4-level ones", 3,
+	  { WIDTH_L4, 0, WIDTH_L4 }, 0 },
+	{ "no engine at all", 0, { 0 }, 0 },
+};
+
+int iommu_vtd_widths_check(unsigned *ran, unsigned *wrong, const char **which)
+{
+	unsigned n = 0, bad = 0;
+
+	if (which)
+		*which = 0;
+
+	for (unsigned i = 0; i < sizeof(widths_cases) / sizeof(widths_cases[0]);
+	     i++) {
+		const struct widths_case *c = &widths_cases[i];
+
+		n++;
+		if (iommu_vtd_widths_differ(c->levels, c->n) != c->differ) {
 			bad++;
 			if (which && *which == 0)
 				*which = c->what;

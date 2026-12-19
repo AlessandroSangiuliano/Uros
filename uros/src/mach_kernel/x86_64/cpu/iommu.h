@@ -438,6 +438,13 @@ int iommu_dmar_check(unsigned *ran, unsigned *wrong, const char **which);
 int iommu_vtd_window_check(unsigned *ran, unsigned *wrong, const char **which);
 
 /*
+ * #683: and whether sets of literal engines' largest address widths differ,
+ * which declines -I -- every machine booted so far has had engines of one
+ * width.  Every board; `which', if not zero, names the first set judged wrong.
+ */
+int iommu_vtd_widths_check(unsigned *ran, unsigned *wrong, const char **which);
+
+/*
  * #683: and protected memory a predecessor left on, turned off on a fabricated
  * engine -- QEMU's has no PMEN, and omen's firmware leaves it off.  Every
  * board.

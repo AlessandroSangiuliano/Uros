@@ -468,6 +468,42 @@ static unsigned deepest_level(void)
 	return deepest;
 }
 
+/*
+ * #683: whether the engines' largest address widths differ -- the widest page
+ * table each supports, its SAGAW's highest bit.  A pass-through entry's AW
+ * "must be programmed to indicate the largest AGAW value supported by
+ * hardware" (Rev 5.20 §9.3), each engine's own, and iommu_vtd_build() writes
+ * one root table that every engine is given, at the deepest level they all
+ * share: where two engines' largest differ, one of them is given a width that
+ * is not its largest, and its untranslated requests above it "are blocked and
+ * treated as translation faults".  -I is declined there
+ * (iommu_translation_declined()).  Where they agree, the deepest shared level
+ * is each one's largest.  An engine with no width is not compared: it cannot
+ * translate at all, which iommu_vtd_build() refuses on its own.  Pure, over
+ * any widths, so that iommu_vtd_widths_check() asks it of literal engines --
+ * every machine booted so far has had one width.
+ */
+int iommu_vtd_widths_differ(const uint32_t *page_levels, unsigned n)
+{
+	unsigned first = 0;
+
+	for (unsigned i = 0; i < n; i++) {
+		unsigned top = 0;
+
+		if (page_levels[i] == 0)
+			continue;
+		for (unsigned l = 0; l < 32; l++)
+			if (page_levels[i] & (1u << l))
+				top = l;
+		if (first == 0)
+			first = top;
+		else if (top != first)
+			return 1;
+	}
+
+	return 0;
+}
+
 int iommu_vtd_build(void)
 {
 	uint64_t root_pa;
