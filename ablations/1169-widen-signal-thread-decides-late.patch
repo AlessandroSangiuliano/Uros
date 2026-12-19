@@ -1,11 +1,11 @@
 Kind: widen
 Issue: #1169
-Holds open: the signal thread's decision to keep a signal pending -- after its walk of the masks has found no thread with the signal unblocked, it waits 400 ms before it adds the signal to the set, so that a thread can unblock it in between, look at the set before the signal is there, and ask for nothing: musl_test [67]'s last send, from another process, comes to a thread that unblocks it 50 ms after it was asked for
+Holds open: the signal thread's decision to keep a signal pending -- after its look at the counts has found no thread with the signal unblocked, it waits 400 ms before it adds the signal to the set, so that a thread can unblock it in between, look at the set before the signal is there, and ask for nothing: musl_test [67]'s last send, from another process, comes to a thread that unblocks it 50 ms after it was asked for
 Run: --entry 14 300
 Premise: signals: \[widen\] the signal thread waits 400 ms before it keeps a signal pending
 
 diff --git a/uros/src/lib/libposix-uros/signals.c b/uros/src/lib/libposix-uros/signals.c
-index 68b2b4ed4..127e1210c 100644
+index fc2d943a9..10e4a0f65 100644
 --- a/uros/src/lib/libposix-uros/signals.c
 +++ b/uros/src/lib/libposix-uros/signals.c
 @@ -50,6 +50,7 @@
@@ -16,7 +16,7 @@ index 68b2b4ed4..127e1210c 100644
  
  #include <mach.h>
  #include <mach/mach_traps.h>
-@@ -251,6 +252,17 @@ sig_take(int signo)
+@@ -286,6 +287,17 @@ sig_take(int signo)
          sig_act(signo);
          return;
      }
@@ -32,5 +32,5 @@ index 68b2b4ed4..127e1210c 100644
 +        (void)syscall_thread_switch(MACH_PORT_NULL, SWITCH_OPTION_WAIT, 400);
 +    }
      __atomic_fetch_or(&__sig_pending, SIG_BIT(signo), __ATOMIC_SEQ_CST);
-     if ((__uros_sig_unblocked() & SIG_BIT(signo)) &&
+     if (sig_unblocked_anywhere(signo) &&
          (__atomic_fetch_and(&__sig_pending, ~SIG_BIT(signo), __ATOMIC_SEQ_CST)

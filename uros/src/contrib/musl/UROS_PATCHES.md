@@ -46,8 +46,7 @@ each entry by hand.
 | 2026-12-18 | `src/internal/uros_syscall_stub.c`   | #1165 | WEAK `__uros_posix_spawnx`, so that musl's own libc.so links standalone. |
 | 2026-12-18 | `src/internal/pthread_impl.h`        | #1169 | `struct __pthread` gains `uros_sigmask`, in part 2: each thread's signal mask, the eight bytes of `rt_sigprocmask()`'s kernel set, which libposix-uros keeps.  It kept one word for the process, so a thread's `pthread_sigmask()` was every thread's, and the application signals `__pthread_exit()` blocks in a thread that ends stayed blocked in the process. |
 | 2026-12-18 | `src/internal/uros_main_thread.c`    | #1169 | `__uros_thread_sigmask()`, the calling thread's `uros_sigmask`, what libposix-uros's `rt_sigprocmask()` reads and changes. |
-| 2026-12-18 | `src/internal/uros_main_thread.c`    | #1169 | `__uros_sig_unblocked()`: the signals some thread of the process has unblocked, from a walk of the thread list under `__tl_lock()`.  libposix-uros's signal thread asks it before it delivers a signal sent to the process, which waits pending while every thread blocks it. |
-| 2026-12-18 | `src/thread/pthread_create.c`        | #1169 | A new thread's `uros_sigmask` is its maker's, with every application signal blocked, from its making until its `start()` sets its own, as Linux's clone gives it: the signal thread reads every thread's mask, and a structure still zeroed would say every signal unblocked. |
+| 2026-12-18 | `src/thread/pthread_create.c`        | #1169 | A new thread's `uros_sigmask` is its maker's, with every application signal blocked, from its making until its `start()` sets its own, as Linux's clone gives it.  libposix-uros counts the threads that have each signal unblocked as their masks change, and counts a new thread for none: a structure still zeroed would say every signal unblocked. |
 
 ## Planned future patches (Phase 3+)
 

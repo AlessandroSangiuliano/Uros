@@ -1,20 +1,19 @@
 Kind: ablation
 Issue: #1169
-Takes out: a fork child's empty pending set -- __uros_fork() no longer clears it in the child, which keeps its parent's, so musl_test [66]'s fork child, whose parent has SIGUSR1 pending, must find it pending too
+Takes out: a fork child's empty pending set -- __uros_sig_fork_child() no longer clears it in the child, which keeps its parent's, so musl_test [66]'s fork child, whose parent has SIGUSR1 pending, must find it pending too
 Run: --entry 14 300
 Expect: musl_test: \[66\] WRONG -- .*a fork child had it PENDING
 
-diff --git a/uros/src/lib/libposix-uros/posix_fork.c b/uros/src/lib/libposix-uros/posix_fork.c
-index 4cde95d18..609a5697c 100644
---- a/uros/src/lib/libposix-uros/posix_fork.c
-+++ b/uros/src/lib/libposix-uros/posix_fork.c
-@@ -242,8 +242,7 @@ __uros_fork(void)
-          *    __uros_post_fork_init re-allocate + re-register.
-          */
-         __cached_task_self = 0;
--        /* #1169: no signal pending, before musl's fork() puts the mask back */
--        __uros_sig_fork_child();
-+        /* 1169-fork-child-keeps-pending: the parent's pending kept */
-         /* Reset the MIG caches (reply port + task-self) BEFORE anything
-          * that issues an RPC: the parent's reply port is meaningless
-          * in our fresh IPC space.  __uros_set_thread_area_tp installs the
+diff --git a/uros/src/lib/libposix-uros/signals.c b/uros/src/lib/libposix-uros/signals.c
+index fc2d943a9..3ded8901c 100644
+--- a/uros/src/lib/libposix-uros/signals.c
++++ b/uros/src/lib/libposix-uros/signals.c
+@@ -829,7 +829,7 @@ __uros_sig_fork_child(void)
+ {
+     unsigned mine = ~(unsigned)__uros_thread_sigmask()[0] & SIG_SENT;
+ 
+-    __atomic_store_n(&__sig_pending, 0, __ATOMIC_SEQ_CST);
++    /* 1169-fork-child-keeps-pending: the parent's pending kept */
+     for (int s = 1; s < PROC_NSIG; s++)
+         __atomic_store_n(&__sig_unblocked_by[s], (int)((mine >> (s - 1)) & 1),
+                          __ATOMIC_SEQ_CST);
