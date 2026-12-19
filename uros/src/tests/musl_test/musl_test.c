@@ -4833,6 +4833,10 @@ arm_fork_signals(void)
  * SIGURG, and execs this program, which reads the four back.  The pending one
  * is SIGURG, whose default ignores it: an image that kept the pending signals
  * and not the mask takes it at once, where a pending SIGALRM would end it.
+ * The image sends itself SIGWINCH, whose default ignores it too, before it
+ * reads its pending signals: its signal thread then looks at them again, and
+ * would deliver SIGURG if it counted the image's thread one that has it
+ * unblocked.
  */
 #define ES_CAUGHT	1	/* SIGUSR1 not back at its default */
 #define ES_IGNORED	2	/* SIGUSR2 not kept ignored */
@@ -4892,6 +4896,7 @@ as_exec_signals_child(void)
 	if (sigprocmask(SIG_BLOCK, NULL, &cur) != 0 ||
 	    !sigismember(&cur, SIGALRM))
 		wrong |= ES_BLOCKED;
+	(void)raise(SIGWINCH);
 	if (sigpending(&p) != 0 || !sigismember(&p, SIGURG))
 		wrong |= ES_PENDING;
 	return wrong;
