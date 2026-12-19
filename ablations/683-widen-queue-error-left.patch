@@ -6,11 +6,11 @@ Premise: a predecessor's invalidation queue quiesced and turned off in [0-9]+ en
 Note: QEMU never leaves a queue on; the descriptor stays in the ring uncorrected, as a predecessor's would, for the takeover to correct (VT-d 5.20 §6.5.2.11)
 
 diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c b/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c
-index c0546bf48..a62f3fe9a 100644
+index 113023b5f..8f0aa5726 100644
 --- a/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c
 +++ b/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c
-@@ -2756,9 +2756,39 @@ static int vtd_ring_put(volatile uint8_t *regs, uint64_t offset,
- 	return 1;
+@@ -2855,9 +2855,39 @@ int iommu_vtd_pmen_off(const struct iommu_vtd_pmen *p, int *left)
+ 	return found;
  }
  
 +/*
