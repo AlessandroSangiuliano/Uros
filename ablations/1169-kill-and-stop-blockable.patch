@@ -5,10 +5,10 @@ Run: --entry 14 300
 Expect: musl_test: \[7\] WRONG -- .*SIGKILL or SIGSTOP BLOCKED
 
 diff --git a/uros/src/lib/libposix-uros/signals.c b/uros/src/lib/libposix-uros/signals.c
-index 68b2b4ed4..e600d5fcb 100644
+index fc2d943a9..f9ba1a414 100644
 --- a/uros/src/lib/libposix-uros/signals.c
 +++ b/uros/src/lib/libposix-uros/signals.c
-@@ -672,14 +672,6 @@ __uros_sigaction(int signo, const void *act_, void *old_)
+@@ -717,14 +717,6 @@ __uros_sigaction(int signo, const void *act_, void *old_)
  #define UROS_K_SIGSET_WORDS (UROS_K_SIGSET_BYTES / sizeof(unsigned long))
  #define UROS_K_WORD_BITS    (8 * sizeof(unsigned long))
  
@@ -23,7 +23,7 @@ index 68b2b4ed4..e600d5fcb 100644
  
  int
  __uros_sigprocmask(int how, const void *set_, void *old_, unsigned setsize)
-@@ -706,9 +698,7 @@ __uros_sigprocmask(int how, const void *set_, void *old_, unsigned setsize)
+@@ -751,9 +743,7 @@ __uros_sigprocmask(int how, const void *set_, void *old_, unsigned setsize)
          default:            return -EINVAL;
          }
      }
@@ -32,5 +32,5 @@ index 68b2b4ed4..e600d5fcb 100644
 -    k_sigset_del(next, PROC_SIGSTOP);
 +    /* 1169-kill-and-stop-blockable: SIGKILL and SIGSTOP left in the mask */
  
-     /* #1169: the signals sent to a process, 1 to PROC_NSIG - 1, this unblocks */
-     freed = (unsigned)(cur[0] & ~next[0]) & (SIG_BIT(PROC_NSIG) - 1);
+     /*
+      * #1169: the signals sent to a process, 1 to PROC_NSIG - 1, that this

@@ -1,0 +1,24 @@
+Kind: ablation
+Issue: #1169
+Takes out: a fork child's counts of its own thread -- __uros_sig_fork_child() leaves the counts the parent had, of all its threads, so musl_test [68]'s child, whose only thread blocks SIGUSR1 while its parent's other thread had it unblocked, must have its handler run as it raises it
+Run: --entry 14 300
+Expect: musl_test: \[68\] WRONG -- .*its handler RAN
+
+diff --git a/uros/src/lib/libposix-uros/signals.c b/uros/src/lib/libposix-uros/signals.c
+index fc2d943a9..5cc3523ac 100644
+--- a/uros/src/lib/libposix-uros/signals.c
++++ b/uros/src/lib/libposix-uros/signals.c
+@@ -827,12 +827,8 @@ sig_block_all_here(void)
+ void
+ __uros_sig_fork_child(void)
+ {
+-    unsigned mine = ~(unsigned)__uros_thread_sigmask()[0] & SIG_SENT;
+-
+     __atomic_store_n(&__sig_pending, 0, __ATOMIC_SEQ_CST);
+-    for (int s = 1; s < PROC_NSIG; s++)
+-        __atomic_store_n(&__sig_unblocked_by[s], (int)((mine >> (s - 1)) & 1),
+-                         __ATOMIC_SEQ_CST);
++    /* 1169-fork-child-keeps-counts: the parent's counts, all its threads */
+ }
+ 
+ /*
