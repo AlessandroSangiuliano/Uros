@@ -4608,7 +4608,7 @@ process_signal_run(void)
 
 	/*
 	 * The other process, which sends SIGUSR1 once it reads a byte -- to the
-	 * pid it was given: getppid() is not served, and answers -1.
+	 * pid it was given: getppid() is not served, and answers -1 (#1171).
 	 */
 	if (pipe(go) != 0)
 		return PT_SETUP;
