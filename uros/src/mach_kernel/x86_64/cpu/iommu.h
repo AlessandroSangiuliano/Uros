@@ -341,8 +341,10 @@ int iommu_dma_remapping_discouraged(void);
 
 /*
  * #683: why -I is declined, as a phrase the boot says, or 0 -- that opt-out,
- * or an Intel engine of a PCI segment other than 0, which the one root table
- * this kernel builds, from segment 0, does not describe.
+ * an Intel engine of a PCI segment other than 0, which the one root table
+ * this kernel builds, from segment 0, does not describe, or Intel engines
+ * whose largest address widths differ, which that one table cannot give each
+ * its own pass-through width (#1173 would give each engine a table).
  */
 const char *iommu_translation_declined(void);
 
