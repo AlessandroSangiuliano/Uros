@@ -104,14 +104,48 @@ extern unsigned long *__uros_thread_sigmask(void);
  * unblocked, and keeps it pending while every thread blocks it.  The signal
  * thread adds to it and takes from it; a thread that unblocks a signal looks
  * at it, and asks the signal thread for what it finds (__uros_sigprocmask()).
- * __uros_sig_unblocked(), of musl's struct pthread (uros_main_thread.c), says
- * which signals some thread has unblocked.  The signal thread and the
- * exceptions thread block every signal, and count for none.
  */
 static unsigned          __sig_pending;
-extern uint64_t          __uros_sig_unblocked(void);
 
 #define SIG_BIT(signo)   (1u << ((signo) - 1))
+#define SIG_SENT         (SIG_BIT(PROC_NSIG) - 1)   /* 1 to PROC_NSIG - 1 */
+
+/*
+ * #1169: for each signal, how many threads of the program have it unblocked
+ * -- which the signal thread asks before it delivers a signal sent to the
+ * process.  Each change of a mask counts as it is made (__uros_sigprocmask()),
+ * and nothing else needs to: a thread is made with every application signal
+ * blocked, its maker's mask as musl's pthread_create() blocks them all
+ * (pthread_create.c, Uros), and it ends with them all blocked, by musl's
+ * __pthread_exit().  The first thread starts with every signal unblocked, one
+ * for each here; a fork child counts its own thread alone
+ * (__uros_sig_fork_child()).  The signal thread and the exceptions thread
+ * block every signal, and count for none.  A count, and not a walk of the
+ * threads: the walk was under musl's thread list lock, which fork() holds
+ * across its RPC to proc_server, and proc_server, sending a SIGCHLD to a
+ * port the waiting signal thread had let fill, waited for good in its turn.
+ */
+static int               __sig_unblocked_by[PROC_NSIG] =
+    { [1 ... PROC_NSIG - 1] = 1 };
+
+/* `bits', bit n - 1 for signal n, changed in one thread's mask: by +1 or -1 */
+static void
+sig_count(unsigned bits, int by)
+{
+    while (bits) {
+        int s = __builtin_ctz(bits) + 1;
+
+        bits &= bits - 1;
+        __atomic_fetch_add(&__sig_unblocked_by[s], by, __ATOMIC_SEQ_CST);
+    }
+}
+
+/* Has some thread of the program `signo' unblocked? */
+static int
+sig_unblocked_anywhere(int signo)
+{
+    return __atomic_load_n(&__sig_unblocked_by[signo], __ATOMIC_SEQ_CST) > 0;
+}
 
 static void sig_wait_delivered(void);
 static void sig_block_all_here(void);
@@ -238,21 +272,22 @@ sig_act(int signo)
 /*
  * #1169: a signal sent to the process, delivered while some thread has it
  * unblocked, and kept pending while every thread blocks it.  A thread that
- * unblocks it between the walk of the masks and its adding to the set looks
- * at the set before it is there, and asks for nothing: the second walk sees
- * that thread's mask.  The set's change here and the thread's mask and look
- * there are each behind a full barrier, so of the two, at least one sees
- * what the other did; when both do, the bit taken back once is taken once.
+ * unblocks it between the first look at the counts and its adding to the set
+ * looks at the set before it is there, and asks for nothing: the second look
+ * sees that thread's count.  The set's change here and the count's change and
+ * look there are each sequentially consistent, so of the two, at least one
+ * sees what the other did; when both do, the bit taken back once is taken
+ * once.
  */
 static void
 sig_take(int signo)
 {
-    if (__uros_sig_unblocked() & SIG_BIT(signo)) {
+    if (sig_unblocked_anywhere(signo)) {
         sig_act(signo);
         return;
     }
     __atomic_fetch_or(&__sig_pending, SIG_BIT(signo), __ATOMIC_SEQ_CST);
-    if ((__uros_sig_unblocked() & SIG_BIT(signo)) &&
+    if (sig_unblocked_anywhere(signo) &&
         (__atomic_fetch_and(&__sig_pending, ~SIG_BIT(signo), __ATOMIC_SEQ_CST)
          & SIG_BIT(signo)))
         sig_act(signo);
@@ -262,11 +297,21 @@ sig_take(int signo)
 static void
 sig_deliver_pending(void)
 {
-    unsigned ready;
+    unsigned pending, ready;
 
-    while ((ready = __atomic_load_n(&__sig_pending, __ATOMIC_SEQ_CST)) != 0
-           && (ready &= (unsigned)__uros_sig_unblocked()) != 0) {
-        int signo = __builtin_ctz(ready) + 1;
+    while ((pending = __atomic_load_n(&__sig_pending, __ATOMIC_SEQ_CST)) != 0) {
+        int signo;
+
+        ready = 0;
+        for (unsigned left = pending; left != 0; left &= left - 1) {
+            int s = __builtin_ctz(left) + 1;
+
+            if (sig_unblocked_anywhere(s))
+                ready |= SIG_BIT(s);
+        }
+        if (ready == 0)
+            return;
+        signo = __builtin_ctz(ready) + 1;
 
         if (__atomic_fetch_and(&__sig_pending, ~SIG_BIT(signo),
                                __ATOMIC_SEQ_CST) & SIG_BIT(signo))
@@ -688,7 +733,7 @@ __uros_sigprocmask(int how, const void *set_, void *old_, unsigned setsize)
     unsigned long       *old = old_;
     unsigned long       *cur = __uros_thread_sigmask();     /* #1169 */
     unsigned long        next[UROS_K_SIGSET_WORDS];
-    unsigned             freed;
+    unsigned             was, now, freed;
 
     if (setsize != UROS_K_SIGSET_BYTES)
         return -EINVAL;
@@ -710,24 +755,29 @@ __uros_sigprocmask(int how, const void *set_, void *old_, unsigned setsize)
     k_sigset_del(next, PROC_SIGKILL);
     k_sigset_del(next, PROC_SIGSTOP);
 
-    /* #1169: the signals sent to a process, 1 to PROC_NSIG - 1, this unblocks */
-    freed = (unsigned)(cur[0] & ~next[0]) & (SIG_BIT(PROC_NSIG) - 1);
+    /*
+     * #1169: the signals sent to a process, 1 to PROC_NSIG - 1, that this
+     * blocks and unblocks, counted: a block before the mask changes, an
+     * unblock after it.
+     */
+    was   = ~(unsigned)cur[0] & SIG_SENT;
+    now   = ~(unsigned)next[0] & SIG_SENT;
+    freed = now & ~was;
+    sig_count(was & ~now, -1);
     for (unsigned i = 0; i < UROS_K_SIGSET_WORDS; i++)
         cur[i] = next[i];
+    sig_count(freed, +1);
     /*
      * #1169: and one of them pending is delivered before this returns, as
      * POSIX has it: the signal thread delivers it at the mark that
      * sig_wait_delivered() queues, and passes the mark once it has.  The
-     * barrier puts the new mask before the look at the pending set, against
-     * the signal thread's adding to the set before its second look at the
-     * masks (sig_take()).  A call from the signal thread does not wait, for
-     * itself: its own mask is no thread's that counts.
+     * count's change comes before the look at the pending set, against the
+     * signal thread's adding to the set before its second look at the counts
+     * (sig_take()).  A call from the signal thread does not wait, for itself:
+     * its own mask blocks every signal but in a handler, which it puts back.
      */
-    if (freed) {
-        __atomic_thread_fence(__ATOMIC_SEQ_CST);
-        if (__atomic_load_n(&__sig_pending, __ATOMIC_SEQ_CST) & freed)
-            sig_wait_delivered();
-    }
+    if (freed && (__atomic_load_n(&__sig_pending, __ATOMIC_SEQ_CST) & freed))
+        sig_wait_delivered();
     return 0;
 }
 
@@ -767,15 +817,22 @@ sig_block_all_here(void)
 }
 
 /*
- * #1169: a fork child starts with no signal pending, as POSIX has it.
- * __uros_fork() calls this in the child as it starts, before musl's fork()
- * gives the child back its caller's mask: an unblocking there that found the
- * parent's pending would wait for a signal thread the child has yet to make.
+ * #1169: a fork child starts with no signal pending, as POSIX has it, and one
+ * thread, the copy of the one that forked, whose mask is all the counts
+ * hold.  __uros_fork() calls this in the child as it starts, before musl's
+ * fork() gives the child back its caller's mask: an unblocking there that
+ * found the parent's pending would wait for a signal thread the child has
+ * yet to make.
  */
 void
 __uros_sig_fork_child(void)
 {
+    unsigned mine = ~(unsigned)__uros_thread_sigmask()[0] & SIG_SENT;
+
     __atomic_store_n(&__sig_pending, 0, __ATOMIC_SEQ_CST);
+    for (int s = 1; s < PROC_NSIG; s++)
+        __atomic_store_n(&__sig_unblocked_by[s], (int)((mine >> (s - 1)) & 1),
+                         __ATOMIC_SEQ_CST);
 }
 
 /*
