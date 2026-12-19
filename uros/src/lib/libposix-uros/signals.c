@@ -759,6 +759,9 @@ __uros_sig_pending_set(void)
     return __atomic_load_n(&__sig_pending, __ATOMIC_SEQ_CST);
 }
 
+int __uros_sigprocmask(int how, const void *set_, void *old_,
+                       unsigned setsize);
+
 void
 __uros_sig_inherit(int has_mask, uint64_t mask, uint64_t ignored,
                    uint64_t pending)
@@ -768,8 +771,12 @@ __uros_sig_inherit(int has_mask, uint64_t mask, uint64_t ignored,
     uint64_t       now = 0;
 
     if (has_mask) {
+        /* #1169: through __uros_sigprocmask(), which counts the change */
+        unsigned long words[UROS_K_SIGSET_WORDS];
+
         mask &= ~never;
-        memcpy(__uros_thread_sigmask(), &mask, sizeof mask);
+        memcpy(words, &mask, sizeof words);
+        (void)__uros_sigprocmask(SIG_SETMASK, words, NULL, UROS_K_SIGSET_BYTES);
     }
     ignored &= ~never;
     for (int s = 1; s < PROC_NSIG; s++)
