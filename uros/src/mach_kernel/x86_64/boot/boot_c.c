@@ -7194,6 +7194,24 @@ static void iommu_selftest(void)
 			   " so\r\n");
 	}
 
+	/* #683: and the takeover's part, on a fabricated engine. */
+	{
+		unsigned ran = 0, wrong = 0;
+		int ok = iommu_fault_takeover_check(&ran, &wrong);
+
+		kputs("UrMach x86-64: ");
+		kputdec(ran);
+		kputs(" takeover cases on a fabricated engine, ");
+		kputdec(wrong);
+		kputs(" wrong");
+		kputs(ok ? " — a predecessor's fault records freed unread and none"
+			   " of them logged, its overflow cleared after them, and"
+			   " an engine with none left alone (#683)\r\n"
+			 : " — WRONG, a predecessor's faults could be read as this"
+			   " kernel's, or its overflow keep the engine from"
+			   " recording (#683)\r\n");
+	}
+
 	/*
 	 * #611: an AMD command ring its engine stopped, restarted -- asked of a
 	 * fabricated engine on every board, QEMU's never stopping.

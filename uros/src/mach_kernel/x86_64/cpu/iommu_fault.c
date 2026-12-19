@@ -501,6 +501,86 @@ int iommu_fault_drain_check(unsigned *ran, unsigned *wrong, unsigned *failed)
 }
 
 /*
+ * #683: the takeover's part in a fault record's life, on a fabricated Intel
+ * engine -- QEMU leaves no record behind for a kernel to find.  Every record a
+ * predecessor left is freed unread and none reaches the log, PFO is cleared
+ * after them, and an engine with nothing left is left alone.  The fabricated
+ * registers keep what is written to them: a freed record's high word reads F
+ * alone afterwards, where it held its reason and its source, and PFO's clear is
+ * the write to a cell of its own.
+ */
+#define	FAKE_TAKEOVER_RECORDS	3
+#define	FAKE_REC_DMA	(FAKE_VTD_F | (0x06ULL << 32) | 0x0018)	/* 06h, 00:03.0 */
+#define	FAKE_REC_IR	(FAKE_VTD_F | (0x22ULL << 32) | 0x00A0)	/* 22h, 00:14.0 */
+#define	FAKE_REC_EMPTY	((0x05ULL << 32) | 0x0010)		/* F clear      */
+
+static uint64_t			fake_takeover_rec[2 * FAKE_TAKEOVER_RECORDS];
+
+static unsigned fake_takeover(uint32_t fsts, uint32_t *w1c, int *overflow)
+{
+	struct iommu_vtd_records v;
+	uint32_t f = fsts;
+
+	v.fsts = &f;
+	v.fsts_w1c = w1c;
+	v.records = (volatile uint8_t *)fake_takeover_rec;
+	v.count = FAKE_TAKEOVER_RECORDS;
+	return iommu_vtd_records_forget(&v, overflow);
+}
+
+int iommu_fault_takeover_check(unsigned *ran, unsigned *wrong)
+{
+	uint64_t logged = fake_ledger.total;
+	uint32_t w1c;
+	unsigned freed;
+	int overflow;
+
+	*ran = 0;
+	*wrong = 0;
+
+	/* T1: two records full, a refused DMA and a refused interrupt, and a
+	 * third empty: both full ones freed, the empty one untouched. */
+	fake_takeover_rec[0] = 0x1000;
+	fake_takeover_rec[1] = FAKE_REC_DMA;
+	fake_takeover_rec[2] = 0;
+	fake_takeover_rec[3] = FAKE_REC_IR;
+	fake_takeover_rec[4] = 0x2000;
+	fake_takeover_rec[5] = FAKE_REC_EMPTY;
+	w1c = 0;
+	freed = fake_takeover(FAKE_VTD_PPF, &w1c, &overflow);
+	(*ran)++;
+	if (freed != 2 || fake_takeover_rec[1] != FAKE_VTD_F
+	    || fake_takeover_rec[3] != FAKE_VTD_F
+	    || fake_takeover_rec[5] != FAKE_REC_EMPTY)
+		(*wrong)++;
+
+	/* T2: PFO set, the records already free: cleared, by its write. */
+	w1c = 0;
+	(void) fake_takeover(FAKE_VTD_PFO, &w1c, &overflow);
+	(*ran)++;
+	if (!overflow || w1c != FAKE_VTD_PFO)
+		(*wrong)++;
+
+	/* T3: nothing full, FSTS clear: nothing freed, nothing written. */
+	fake_takeover_rec[1] = 0;
+	fake_takeover_rec[3] = 0;
+	fake_takeover_rec[5] = 0;
+	w1c = 0x5A5Au;
+	freed = fake_takeover(0, &w1c, &overflow);
+	(*ran)++;
+	if (freed != 0 || overflow || w1c != 0x5A5Au || fake_takeover_rec[1] != 0
+	    || fake_takeover_rec[3] != 0 || fake_takeover_rec[5] != 0)
+		(*wrong)++;
+
+	/* T4: and none of them reached the log -- they were a predecessor's. */
+	(*ran)++;
+	if (fake_ledger.total != logged)
+		(*wrong)++;
+
+	return *wrong == 0;
+}
+
+/*
  * Every engine drained, with iommu_fault_lock held.
  *
  * ⚠️ Nothing to read before the engines are running.  A unit's fault

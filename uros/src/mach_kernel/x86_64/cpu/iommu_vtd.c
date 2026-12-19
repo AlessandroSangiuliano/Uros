@@ -1393,6 +1393,25 @@ unsigned iommu_vtd_records_drain(const struct iommu_vtd_records *v,
 }
 
 /*
+ * #683: a predecessor's fault records, every one whose F is set freed unread --
+ * none is this kernel's to report -- and PFO cleared after them, as the drain
+ * clears it; over any view of an engine's records, so that a fabricated one
+ * asks it (iommu_fault_takeover_check()).  Every record is walked, PPF not
+ * consulted: it is the OR of the F fields, and the takeover runs once.
+ * Answers how many it freed; *overflow says whether PFO was set.
+ */
+unsigned iommu_vtd_records_forget(const struct iommu_vtd_records *v,
+				  int *overflow)
+{
+	unsigned freed = vtd_walk_records(v, 0);
+
+	*overflow = (*v->fsts & VTD_FSTS_PFO) != 0;
+	if (*overflow)
+		*v->fsts_w1c = VTD_FSTS_PFO;
+	return freed;
+}
+
+/*
  * Ask one engine what it can do.
  *
  * ⚠️ The registers are mapped uncached and never unmapped.  A handful of pages
@@ -2948,11 +2967,10 @@ void iommu_vtd_take_over(struct iommu_takeover *out)
 		}
 
 		if (iommu_vtd_records_of(i, &v)) {
-			out->records += vtd_walk_records(&v, 0);
-			if (*v.fsts & VTD_FSTS_PFO) {
-				out->overflows++;
-				*v.fsts_w1c = VTD_FSTS_PFO;
-			}
+			int overflow;
+
+			out->records += iommu_vtd_records_forget(&v, &overflow);
+			out->overflows += overflow != 0;
 		}
 
 		if (*(volatile uint32_t *)(regs + VTD_FSTS)

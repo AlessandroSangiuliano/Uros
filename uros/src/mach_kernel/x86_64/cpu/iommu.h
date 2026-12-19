@@ -1039,6 +1039,13 @@ int iommu_fault_ledger_check(unsigned *ran, unsigned *wrong);
 int iommu_fault_drain_check(unsigned *ran, unsigned *wrong, unsigned *failed);
 
 /*
+ * #683: the takeover's part, on a fabricated Intel engine -- a predecessor's
+ * fault records freed unread and none of them logged, its PFO cleared after
+ * them, and an engine with nothing left alone.
+ */
+int iommu_fault_takeover_check(unsigned *ran, unsigned *wrong);
+
+/*
  * Encode and decode the words interrupt remapping is made of, against values
  * written from the two specifications, on every boot and every board (#598).
  *

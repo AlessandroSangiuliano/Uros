@@ -577,6 +577,9 @@ unsigned iommu_amd_evtlog_drain(const struct iommu_amd_evtlog *v,
 int iommu_vtd_records_of(unsigned unit, struct iommu_vtd_records *v);
 unsigned iommu_vtd_records_drain(const struct iommu_vtd_records *v,
 				 unsigned unit, struct iommu_fault_sink *s);
+/* #683: a predecessor's records freed unread, and PFO cleared after them. */
+unsigned iommu_vtd_records_forget(const struct iommu_vtd_records *v,
+				  int *overflow);
 
 /*
  * ── #598: the entry an interrupt is remapped through ─────────────────
