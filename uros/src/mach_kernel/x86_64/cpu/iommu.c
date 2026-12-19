@@ -308,6 +308,15 @@ const struct iommu_unit *iommu_unit(unsigned index)
 	return index < nunits ? &units[index] : 0;
 }
 
+unsigned iommu_unit_drains(unsigned index)
+{
+	if (found_vendor != IOMMU_INTEL || index >= nunits
+	    || !units[index].answered)
+		return 0;
+	return iommu_vtd_drains(units[index].version,
+				units[index].vendor_caps[0]);
+}
+
 unsigned iommu_reserved_count(void)
 {
 	return nreserved;
@@ -4727,7 +4736,8 @@ enum { QI_CONTEXT, QI_IOTLB, QI_IEC_ALL, QI_IEC, QI_WAIT };
 struct qi_case {
 	const char	*what;
 	int		 kind;
-	uint64_t	 arg;		/* the index, or the status address  */
+	uint64_t	 arg;		/* the index, the status address, or
+					   the IOTLB's drains (#682)         */
 	uint32_t	 arg2;		/* the mask, or the status data      */
 	int		 encodes;	/* 1 must produce lo/hi, -1 must refuse */
 	uint64_t	 lo;
@@ -4739,6 +4749,10 @@ static const struct qi_case qi_cases[] = {
 	  0x0000000000000011ULL, 0 },
 	{ "intel qi, iotlb, global", QI_IOTLB, 0, 0, 1,
 	  0x0000000000000012ULL, 0 },
+	/* #682: DR in bit 7, DW in bit 6. */
+	{ "intel qi, iotlb, global, reads and writes drained", QI_IOTLB,
+	  IOMMU_VTD_DRAIN_READS | IOMMU_VTD_DRAIN_WRITES, 0, 1,
+	  0x00000000000000D2ULL, 0 },
 	{ "intel qi, interrupt cache, global", QI_IEC_ALL, 0, 0, 1,
 	  0x0000000000000004ULL, 0 },
 	/* Entry 5 alone: G set, IM 0, IIDX 5 in 47:32. */
@@ -4776,7 +4790,7 @@ static unsigned qi_check(unsigned *ran)
 			iommu_vtd_qi_context_global(w);
 			break;
 		case QI_IOTLB:
-			iommu_vtd_qi_iotlb_global(w);
+			iommu_vtd_qi_iotlb_global((unsigned)c->arg, w);
 			break;
 		case QI_IEC_ALL:
 			iommu_vtd_qi_iec_global(w);
@@ -5109,7 +5123,7 @@ int iommu_queue_check(unsigned *ran, unsigned *wrong)
 	uint32_t seq;
 
 	iommu_vtd_qi_context_global(a);
-	iommu_vtd_qi_iotlb_global(b);
+	iommu_vtd_qi_iotlb_global(0, b);
 	(void) iommu_vtd_qi_wait(FAKE_IQ_STATUS_PA, 1, w);
 
 	const uint64_t two[2][2] = { { a[0], a[1] }, { b[0], b[1] } };
@@ -5195,6 +5209,45 @@ int iommu_queue_check(unsigned *ran, unsigned *wrong)
 	n++;
 	if (iommu_vtd_queue_wait(&f.q, 7, 4) != 0)
 		bad++;
+
+	/*
+	 * #682: what an IOTLB invalidation asks of a fabricated engine's VER and
+	 * CAP, queued and through IOTLB_REG -- DR in the descriptor's bit 7 and
+	 * the register's 49, DW in 6 and 48 (Rev 5.20 §6.5.2.3, IOTLB_REG).
+	 *	D1: omen's engine 1, version 1.0 with CAP.DRD and CAP.DWD: both.
+	 *	D2: version 1.0 with CAP.DRD alone: reads alone.
+	 *	D3: version 1.0 with neither: nothing it could do.
+	 *	D4: version 2.0, both reported for older software: nothing, as it
+	 *	    drains without being asked.
+	 */
+	{
+		static const struct {
+			uint32_t	version;
+			uint64_t	cap, lo, reg;
+		} d[] = {
+			{ 0x10, 0x00d2008c40660462ULL, 0x00000000000000D2ULL,
+			  0x9003000000000000ULL },
+			{ 0x10, 1ULL << 55, 0x0000000000000092ULL,
+			  0x9002000000000000ULL },
+			{ 0x10, 0, 0x0000000000000012ULL,
+			  0x9000000000000000ULL },
+			{ 0x20, (1ULL << 55) | (1ULL << 54),
+			  0x0000000000000012ULL, 0x9000000000000000ULL },
+		};
+
+		for (unsigned i = 0; i < sizeof(d) / sizeof(d[0]); i++) {
+			unsigned drains = iommu_vtd_drains(d[i].version,
+							   d[i].cap);
+			uint64_t x[2] = { ~0ULL, ~0ULL };
+
+			iommu_vtd_qi_iotlb_global(drains, x);
+			n++;
+			if (x[0] != d[i].lo || x[1] != 0
+			    || iommu_vtd_iotlb_global_register(drains)
+			       != d[i].reg)
+				bad++;
+		}
+	}
 
 	if (ran)
 		*ran = n;

@@ -351,6 +351,17 @@ const char *iommu_translation_declined(void);
 unsigned iommu_unit_count(void);
 const struct iommu_unit *iommu_unit(unsigned index);
 
+/*
+ * #682: the drains this kernel's IOTLB invalidations ask of a unit's engine
+ * (iommu_vtd_drains()): IOMMU_VTD_DRAIN_READS where it offers to drain reads,
+ * IOMMU_VTD_DRAIN_WRITES where it offers to drain writes, on an Intel engine
+ * of major version below 2.  0 for one of version 2 or later, which drains
+ * without being asked, for one of version 1 that offers neither, and on AMD.
+ */
+#define	IOMMU_VTD_DRAIN_READS	0x1u
+#define	IOMMU_VTD_DRAIN_WRITES	0x2u
+unsigned iommu_unit_drains(unsigned index);
+
 unsigned iommu_reserved_count(void);
 const struct iommu_reserved *iommu_reserved(unsigned index);
 
