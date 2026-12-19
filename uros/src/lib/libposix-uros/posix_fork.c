@@ -242,8 +242,6 @@ __uros_fork(void)
          *    __uros_post_fork_init re-allocate + re-register.
          */
         __cached_task_self = 0;
-        /* #1169: no signal pending, before musl's fork() puts the mask back */
-        __uros_sig_fork_child();
         /* Reset the MIG caches (reply port + task-self) BEFORE anything
          * that issues an RPC: the parent's reply port is meaningless
          * in our fresh IPC space.  __uros_set_thread_area_tp installs the
@@ -257,6 +255,12 @@ __uros_fork(void)
          * and CoW'd into our address space. */
         (void)__uros_set_thread_area_tp((void *)__uros_fork_saved_tp);
 #endif
+        /*
+         * #1169: no signal pending, and the counts of this thread alone,
+         * before musl's fork() puts the mask back.  After the TLS, as it
+         * reads this thread's mask: on i386 %gs reaches nothing before.
+         */
+        __uros_sig_fork_child();
         /*
          * #292: do NOT run __uros_post_fork_init() here.  It spawns the
          * signal handler pthread, which must happen AFTER musl's __post_Fork
