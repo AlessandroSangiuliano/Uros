@@ -7,15 +7,15 @@ Expect: -I given: translation IS ON
 Note: the ablated boot passes its harness -- translation on is no failure in itself -- and what tells it is this line, which the fixed arm, declining -I, never prints
 
 diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu.c b/uros/src/mach_kernel/x86_64/cpu/iommu.c
-index 66f3699c3..ee437bba5 100644
+index a28549bca..4d6cf7114 100644
 --- a/uros/src/mach_kernel/x86_64/cpu/iommu.c
 +++ b/uros/src/mach_kernel/x86_64/cpu/iommu.c
-@@ -941,8 +941,6 @@ int iommu_dma_remapping_discouraged(void)
+@@ -945,8 +945,6 @@ int iommu_dma_remapping_discouraged(void)
   */
  const char *iommu_translation_declined(void)
  {
 -	if (iommu_dma_remapping_discouraged())
 -		return "the firmware asking for no dma remapping";
- 	if (found_vendor == IOMMU_INTEL)
- 		for (unsigned i = 0; i < nunits; i++)
- 			if (units[i].segment != 0)
+ 	if (found_vendor == IOMMU_INTEL) {
+ 		uint32_t widths[IOMMU_MAX_UNITS];
+ 		unsigned n = 0;
