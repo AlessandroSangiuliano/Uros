@@ -1,0 +1,25 @@
+Kind: ablation
+Issue: #1169
+Takes out: the count of an exec'd image's mask -- __uros_sig_inherit() copies the handed mask into the thread, as before 3fcf3421, and the counts keep the image's first thread one that has every signal unblocked, so musl_test [64]'s image, whose SIGWINCH has its signal thread look at its pending signals again, must have its pending SIGURG delivered
+Run: --entry 14 300
+Expect: musl_test: \[64\] WRONG -- .*answered 32; SIGURG NOT pending
+
+diff --git a/uros/src/lib/libposix-uros/signals.c b/uros/src/lib/libposix-uros/signals.c
+index 06fdc4430..7e63d916a 100644
+--- a/uros/src/lib/libposix-uros/signals.c
++++ b/uros/src/lib/libposix-uros/signals.c
+@@ -771,12 +771,9 @@ __uros_sig_inherit(int has_mask, uint64_t mask, uint64_t ignored,
+     uint64_t       now = 0;
+ 
+     if (has_mask) {
+-        /* #1169: through __uros_sigprocmask(), which counts the change */
+-        unsigned long words[UROS_K_SIGSET_WORDS];
+-
++        /* 1169-exec-mask-uncounted: copied, as before 3fcf3421 */
+         mask &= ~never;
+-        memcpy(words, &mask, sizeof words);
+-        (void)__uros_sigprocmask(SIG_SETMASK, words, NULL, UROS_K_SIGSET_BYTES);
++        memcpy(__uros_thread_sigmask(), &mask, sizeof mask);
+     }
+     ignored &= ~never;
+     for (int s = 1; s < PROC_NSIG; s++)

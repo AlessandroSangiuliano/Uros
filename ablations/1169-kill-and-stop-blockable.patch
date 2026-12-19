@@ -5,7 +5,7 @@ Run: --entry 14 300
 Expect: musl_test: \[7\] WRONG -- .*SIGKILL or SIGSTOP BLOCKED
 
 diff --git a/uros/src/lib/libposix-uros/signals.c b/uros/src/lib/libposix-uros/signals.c
-index fc2d943a9..f9ba1a414 100644
+index 06fdc4430..15908a407 100644
 --- a/uros/src/lib/libposix-uros/signals.c
 +++ b/uros/src/lib/libposix-uros/signals.c
 @@ -717,14 +717,6 @@ __uros_sigaction(int signo, const void *act_, void *old_)
@@ -21,9 +21,9 @@ index fc2d943a9..f9ba1a414 100644
 -    words[bit / UROS_K_WORD_BITS] &= ~(1UL << (bit % UROS_K_WORD_BITS));
 -}
  
- int
- __uros_sigprocmask(int how, const void *set_, void *old_, unsigned setsize)
-@@ -751,9 +743,7 @@ __uros_sigprocmask(int how, const void *set_, void *old_, unsigned setsize)
+ /*
+  * #1165: the signal state a posix_spawn() hands its child, bit n - 1 for
+@@ -822,9 +814,7 @@ __uros_sigprocmask(int how, const void *set_, void *old_, unsigned setsize)
          default:            return -EINVAL;
          }
      }
