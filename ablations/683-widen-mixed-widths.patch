@@ -1,0 +1,21 @@
+Kind: widen
+Issue: #683
+Holds open: engines whose largest address widths differ -- a second engine, with 5-level tables only, is added to the widths -I's decision compares, beside QEMU's 3- and 4-level one, since QEMU gives one engine
+Run: --iommu intel --entry 16 300 -smp 1
+Premise: -I declined, engines whose largest address widths differ
+Note: only the decision sees the second engine; nothing is recorded or built for it, and the boot's listing still names one engine
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu.c b/uros/src/mach_kernel/x86_64/cpu/iommu.c
+index 54432f2b0..2ea40a784 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/iommu.c
++++ b/uros/src/mach_kernel/x86_64/cpu/iommu.c
+@@ -959,6 +959,9 @@ const char *iommu_translation_declined(void)
+ 		for (unsigned i = 0; i < nunits && n < IOMMU_MAX_UNITS; i++)
+ 			if (units[i].answered)
+ 				widths[n++] = units[i].page_levels;
++		/* widen 683-widen-mixed-widths: a second engine, 5-level only, which QEMU never gives */
++		if (n > 0 && n < IOMMU_MAX_UNITS)
++			widths[n++] = 1u << 5;
+ 		if (iommu_vtd_widths_differ(widths, n))
+ 			return "engines whose largest address widths differ,"
+ 			       " which this kernel's one root table cannot give"

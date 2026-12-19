@@ -1,0 +1,23 @@
+Kind: ablation
+Issue: #683
+Over: 683-widen-mixed-widths.patch
+Takes out: declining -I for engines whose largest address widths differ -- iommu_translation_declined() no longer compares them, so the engines are given one root table at the deepest width they share, as before 40f6694f
+Run: --iommu intel --entry 16 300 -smp 1
+Expect: -I given: translation IS ON
+Note: under QEMU the ablated boot passes its harness, the one real engine's largest width being the table's; what tells it is this line, which the fixed arm, declining -I, never prints
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu.c b/uros/src/mach_kernel/x86_64/cpu/iommu.c
+index 2ea40a784..bfdb2491b 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/iommu.c
++++ b/uros/src/mach_kernel/x86_64/cpu/iommu.c
+@@ -962,10 +962,6 @@ const char *iommu_translation_declined(void)
+ 		/* widen 683-widen-mixed-widths: a second engine, 5-level only, which QEMU never gives */
+ 		if (n > 0 && n < IOMMU_MAX_UNITS)
+ 			widths[n++] = 1u << 5;
+-		if (iommu_vtd_widths_differ(widths, n))
+-			return "engines whose largest address widths differ,"
+-			       " which this kernel's one root table cannot give"
+-			       " each its own pass-through width";
+ 	}
+ 	return 0;
+ }

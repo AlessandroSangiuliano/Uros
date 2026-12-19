@@ -1,0 +1,19 @@
+Kind: ablation
+Issue: #683
+Takes out: telling engines of different largest widths apart -- iommu_vtd_widths_differ() answers that they agree whatever they are, so -I gives every engine the one root table at the deepest width they share, as before 40f6694f; the literal sets of a 4-level engine beside a 4- and 5-level one, and of a 3-level beside a 3- and 4-level one, say so
+Run: --entry 0 300 -smp 1
+Expect: sets of literal engines judged for one pass-through width, 2 wrong — WRONG
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c b/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c
+index fe843d698..999c6d293 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c
++++ b/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c
+@@ -497,8 +497,6 @@ int iommu_vtd_widths_differ(const uint32_t *page_levels, unsigned n)
+ 				top = l;
+ 		if (first == 0)
+ 			first = top;
+-		else if (top != first)
+-			return 1;
+ 	}
+ 
+ 	return 0;
