@@ -4685,6 +4685,120 @@ arm_process_signal(void)
 		"; LOST, or a call FAILED" : "");
 }
 
+/*
+ * ── [68] A fork child's signal waits for the child's own thread (#1169) ──
+ *
+ * A fork child has one thread, the copy of the one that forked, and a signal
+ * sent to it waits while that thread blocks it, whatever the parent's other
+ * threads had unblocked.  libposix-uros counts, for each signal, the threads
+ * that have it unblocked, and a child's count is its own thread's alone.  The
+ * main thread blocks SIGUSR1 while another thread has it unblocked, and
+ * forks; the child catches SIGUSR1, raises it, and must find it pending and
+ * its handler not run.
+ */
+#define FC_RAN		1	/* the child's handler ran, its thread blocking SIGUSR1 */
+#define FC_UNSEEN	2	/* the child's sigpending() did not show SIGUSR1 */
+#define FC_SETUP	4	/* a call, the thread or the child's wait refused */
+
+static volatile sig_atomic_t	fc_ran;
+static pthread_mutex_t		fc_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t		fc_cond = PTHREAD_COND_INITIALIZER;
+static int			fc_step;
+
+static void
+fc_handler(int signo)
+{
+	(void)signo;
+	fc_ran++;
+}
+
+static void
+fc_reach(int step)
+{
+	(void)pthread_mutex_lock(&fc_lock);
+	fc_step = step;
+	(void)pthread_cond_broadcast(&fc_cond);
+	(void)pthread_mutex_unlock(&fc_lock);
+}
+
+static void
+fc_wait_for(int step)
+{
+	(void)pthread_mutex_lock(&fc_lock);
+	while (fc_step < step)
+		(void)pthread_cond_wait(&fc_cond, &fc_lock);
+	(void)pthread_mutex_unlock(&fc_lock);
+}
+
+static void *
+fc_thread(void *arg)
+{
+	sigset_t	s1;
+
+	sigemptyset(&s1);
+	sigaddset(&s1, SIGUSR1);
+	*(int *)arg = pthread_sigmask(SIG_UNBLOCK, &s1, NULL) != 0;
+	fc_reach(1);
+	fc_wait_for(2);
+	return NULL;
+}
+
+static int
+fork_child_count_run(void)
+{
+	struct sigaction	sa;
+	sigset_t		s1, p;
+	pthread_t		th;
+	pid_t			c;
+	int			st = 0, refused = 0, wrong = 0;
+
+	sigemptyset(&s1);
+	sigaddset(&s1, SIGUSR1);
+	if (pthread_sigmask(SIG_BLOCK, &s1, NULL) != 0 ||
+	    pthread_create(&th, NULL, fc_thread, &refused) != 0)
+		return FC_SETUP;
+	fc_wait_for(1);
+	c = fork();
+	if (c == 0) {
+		memset(&sa, 0, sizeof sa);
+		sa.sa_handler = fc_handler;
+		if (sigaction(SIGUSR1, &sa, NULL) != 0 || raise(SIGUSR1) != 0)
+			_exit(FC_SETUP);
+		if (fc_ran != 0)
+			wrong |= FC_RAN;
+		if (sigpending(&p) != 0 || !sigismember(&p, SIGUSR1))
+			wrong |= FC_UNSEEN;
+		_exit(wrong);
+	}
+	fc_reach(2);
+	if (pthread_join(th, NULL) != 0 || refused)
+		wrong |= FC_SETUP;
+	if (c < 0)
+		return fork_refused_status();
+	if (waitpid(c, &st, 0) != c || !WIFEXITED(st))
+		return wrong | FC_SETUP;
+	return wrong | WEXITSTATUS(st);
+}
+
+static void
+arm_fork_child_count(void)
+{
+	int	r = run_bounded(fork_child_count_run, 30);
+
+	if (bounded_fork_refused(68, r))
+		return;
+	verdict(68, r == 0, "a fork child whose only thread blocks SIGUSR1, its "
+		"parent's other thread having it unblocked, answered %d%s%s%s%s%s",
+		r,
+		/* not judged here (#839) */
+		r == 0 ? ": SIGUSR1 it raised waited pending, its handler not run"
+		: "",
+		r < 0 ? ": it did not end in 30 s" : "",
+		r > 0 && (r & FC_RAN) ? "; its handler RAN" : "",
+		r > 0 && (r & FC_UNSEEN) ? "; sigpending() did NOT show it" : "",
+		r > 0 && (r & FC_SETUP) ? "; a call FAILED" : "");
+}
+
 int
 main(int argc, char **argv)
 {
@@ -4791,6 +4905,7 @@ main(int argc, char **argv)
 	/* #1169: a blocked signal waits, for the process and in each thread. */
 	arm_blocked_pending();
 	arm_process_signal();
+	arm_fork_child_count();
 
 	printf("musl_test: %d of %d arms passed%s\n", arms_passed, arms_run,
 	       arms_passed == arms_run ? "" : " -- WRONG");
