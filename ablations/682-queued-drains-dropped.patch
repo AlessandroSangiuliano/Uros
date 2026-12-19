@@ -1,0 +1,22 @@
+Kind: ablation
+Issue: #682
+Takes out: asking for the drains in a queued IOTLB invalidation -- iommu_vtd_qi_iotlb_global() sets neither DR nor DW, as before 2121049b, so on a version-1 engine a revoke completes while a write it had already translated can still be queued in the root complex; the fabricated engines of version 1.0 with CAP.DRD say so
+Run: --entry 0 300 -smp 1
+Expect: invalidation-queue cases on a fabricated engine, 2 wrong — WRONG
+Note: the encoders' table says it too, its descriptor with both drains read as 12h
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c b/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c
+index 1cbcbe9f8..a5226d53d 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c
++++ b/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c
+@@ -2116,10 +2116,6 @@ unsigned iommu_vtd_drains(uint32_t version, uint64_t cap)
+ void iommu_vtd_qi_iotlb_global(unsigned drains, uint64_t out[2])
+ {
+ 	out[0] = VTD_QI_TYPE_IOTLB | VTD_QI_G_GLOBAL;
+-	if (drains & IOMMU_VTD_DRAIN_READS)
+-		out[0] |= VTD_QI_IOTLB_DR;
+-	if (drains & IOMMU_VTD_DRAIN_WRITES)
+-		out[0] |= VTD_QI_IOTLB_DW;
+ 	out[1] = 0;
+ }
+ 

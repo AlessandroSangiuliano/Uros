@@ -1,0 +1,21 @@
+Kind: ablation
+Issue: #682
+Takes out: asking for the drains through IOTLB_REG -- iommu_vtd_iotlb_global_register() sets neither DR nor DW, as before 2121049b, so an engine without a queue completes an invalidation while a write it had already translated can still be queued in the root complex; the fabricated engines of version 1.0 with CAP.DRD say so
+Run: --entry 0 300 -smp 1
+Expect: invalidation-queue cases on a fabricated engine, 2 wrong — WRONG
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c b/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c
+index 1cbcbe9f8..cb52ac943 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c
++++ b/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c
+@@ -2128,10 +2128,6 @@ uint64_t iommu_vtd_iotlb_global_register(unsigned drains)
+ {
+ 	uint64_t v = VTD_IOTLB_IVT | VTD_IOTLB_GLOBAL;
+ 
+-	if (drains & IOMMU_VTD_DRAIN_READS)
+-		v |= VTD_IOTLB_DR;
+-	if (drains & IOMMU_VTD_DRAIN_WRITES)
+-		v |= VTD_IOTLB_DW;
+ 	return v;
+ }
+ 
