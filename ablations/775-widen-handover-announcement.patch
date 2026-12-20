@@ -2,14 +2,6 @@ Kind: widen
 Issue: #775
 Holds open: the announcement of COM1's handover (cons_port_release()) said in two halves, with a long pause between them in the middle of the phrase the char verdict asks for ("COM1 handed over to its" | "driver; ..."). With the announcement under printf_lock the other processors' lines wait for the second half; with it out of the lock they land inside it, as one did in the campaign of 708734c4.
 Accel: tcg
-Script: scripts/merge-test-x86_64.sh
-Script: -a
-Script: kvm
-Script: -e
-Script: 14
-Script: -s
-Script: 4
-Script: -G
 Note: the boots are under KVM, asked of the merge test with -a kvm, as 765's are; Accel: tcg is only what ablate.sh writes on the rows.
 Premise: none -- the pause is fixed, but another processor's line must land in it, and the fixed tree, which holds the lock across it, keeps every such line out: no line of a fixed boot can show the window met
 
