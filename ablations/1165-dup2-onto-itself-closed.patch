@@ -1,0 +1,25 @@
+Kind: ablation
+Issue: #1165
+Takes out: a descriptor dup2()'d onto itself handed over with FD_CLOEXEC clear -- the child runs no dup2() of a descriptor onto itself, as before, but no longer takes it off the descriptors it closes once its actions have run, so a close-on-exec one is closed: what shows that [58] asks a dup2() of a descriptor onto itself
+Run: --entry 14 300
+Expect: musl_test: \[58\] WRONG -- a close-on-exec file and posix_spawn\(\): 56, close-on-exec and dup2\(\)'d onto itself, did not read F_PATH in the child
+
+diff --git a/uros/src/lib/libposix-uros/posix_exec_fds.c b/uros/src/lib/libposix-uros/posix_exec_fds.c
+index 0e48a32e1..7717bf864 100644
+--- a/uros/src/lib/libposix-uros/posix_exec_fds.c
++++ b/uros/src/lib/libposix-uros/posix_exec_fds.c
+@@ -270,9 +270,11 @@ run_spawn_actions(const unsigned char *page, int *after, int nafter)
+             }
+             drop_after(after, nafter, a->fd);
+         } else if (a->cmd == UROS_SPAWN_ACT_DUP2) {
+-            if (a->srcfd != a->fd && __uros_dup2(a->srcfd, a->fd) < 0)
+-                _exit(127);
+-            drop_after(after, nafter, a->fd);
++            if (a->srcfd != a->fd) {    /* 1165-dup2-onto-itself-closed */
++                if (__uros_dup2(a->srcfd, a->fd) < 0)
++                    _exit(127);
++                drop_after(after, nafter, a->fd);
++            }
+         } else if (a->cmd == UROS_SPAWN_ACT_CLOSE) {
+             (void)__uros_close(a->fd);
+             drop_after(after, nafter, a->fd);

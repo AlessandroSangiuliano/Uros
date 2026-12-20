@@ -1,0 +1,27 @@
+Kind: ablation
+Issue: #1165
+Takes out: the caller's process group left as it was by a spawn -- a spawn with POSIX_SPAWN_SETPGROUP moves the caller into the group as well, by setpgid(0, pgrp), whose 0 names the caller.  The child is moved as before, so only the caller is wrong: what shows that [61] looks at the caller's own group and session after each spawn
+Run: --entry 14 300
+Expect: musl_test: \[61\] WRONG -- a spawned child's group and session: the caller's own process group or session was changed by the spawn
+
+diff --git a/uros/src/lib/libposix-uros/posix_spawn.c b/uros/src/lib/libposix-uros/posix_spawn.c
+index cf72f3009..cb8260f3f 100644
+--- a/uros/src/lib/libposix-uros/posix_spawn.c
++++ b/uros/src/lib/libposix-uros/posix_spawn.c
+@@ -43,6 +43,7 @@
+ #include <stdint.h>
+ #include <stdlib.h>
+ #include <string.h>
++#include <unistd.h>  /* 1165-caller-group-moved */
+ 
+ #include <mach.h>
+ 
+@@ -184,6 +185,8 @@ spawn_one(pid_t *res, const char *path, const struct uros_fd_handoff *blob,
+         return -r;
+     if (res)
+         *res = (pid_t)pid;
++    if (flags & POSIX_SPAWN_SETPGROUP)      /* 1165-caller-group-moved */
++        (void)setpgid(0, pgrp);
+     return 0;
+ }
+ 
