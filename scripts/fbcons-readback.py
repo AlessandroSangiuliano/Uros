@@ -73,7 +73,10 @@
 # unassigned_io_read()): what pavillion, omen and OMEGA are.  There is no wire
 # to wait on or to compare with, so --wait-for is looked for ON THE SCREEN:
 # the machine runs --poll seconds, is paused, and its screen dumped and read;
-# where the text is, it stays paused, which is --freeze.  A line the screen
+# where the text is, it stays paused, which is --freeze.  The pauses begin
+# once a row of the kernel's is on the screen; before it the screen is read
+# with the machine running, since under KVM a pause every --poll seconds kept
+# SeaBIOS and GRUB from ever handing over (#1174).  A line the screen
 # draws during -f's replay is there for a few tenths of a second, so a
 # machine that went on running while each dump was read would scroll it away
 # between two looks.  Exit 0 then means the --expect texts are on the screen.
@@ -122,6 +125,9 @@ PR_SET_PDEATHSIG = 1		# prctl(2): a signal for when the parent dies
 FONT_H = "uros/src/mach_kernel/device/fbcons_font.h"
 # The kernel's first line, which boot.S says before anything else (#661).
 KERNEL_FIRST = "UrMach x86-64: reached 32-bit multiboot entry"
+# #1174: how --no-uart, which has no wire, knows the kernel's console is on
+# the screen -- a row that begins as most of the kernel's lines do.
+KERNEL_ROW = "UrMach x86-64: "
 GRUB_CFG = "uros/src/mach_kernel/x86_64/boot/grub.cfg"
 # What the kernel says once the screen exists, with -f and without it (#666).
 F_DRAWN = "fbcons: -f: the "
@@ -755,7 +761,22 @@ def main():
 
     def screen_wait_for(text, budget):
         """--no-uart: run, pause, read the screen; left paused where the
-        text is (#670)."""
+        text is (#670).
+
+        🔑 Paused only once a row of the kernel's is on the screen (#1174).
+        Before it the panel is the firmware's and the loader's, with nothing
+        to read, and under KVM a pause every --poll seconds kept SeaBIOS and
+        GRUB from ever handing over: 670-uart-presence-skipped's fixed arm
+        stayed at "Booting from Hard Disk..." for all of its 400 s on omen,
+        pavillion and OMEGA, where the same machine unpaused, or paused from
+        its tenth second on, reached the kernel's console in seconds.  Every
+        cont starts the 8254 again, as watch() says of GRUB's calibration.
+        So until then the screen is dumped and read with the machine running.
+        fbcons draws its first row after the kernel's own measures against
+        the 8254 are done -- the TSC and the local APIC timer are measured
+        before fbcons_open() -- and from that look on each look is paused, the
+        first at once, so that a line of -f's replay is not scrolled away
+        between the look that saw the console and the first pause."""
         end = time.time() + budget
         m = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         m.settimeout(30.0)
@@ -772,8 +793,22 @@ def main():
         try:
             hmp(m)				# the banner, up to the first prompt
             last = None
-            while time.time() < end and q.poll() is None:
+            console = False
+            while time.time() < end and q.poll() is None and not console:
                 time.sleep(a.poll)
+                stop_if_asked()
+                hmp(m, f"screendump {ppm}")
+                raw = open(ppm, "rb").read()
+                if raw != last:
+                    last = raw
+                    console = any(l.startswith(fold(KERNEL_ROW))
+                                  for l in screen_lines(ppm, by_bitmap)[0])
+            last = None
+            first = True
+            while time.time() < end and q.poll() is None:
+                if not first:
+                    time.sleep(a.poll)
+                first = False
                 stop_if_asked()
                 hmp(m, "stop")
                 hmp(m, f"screendump {ppm}")
