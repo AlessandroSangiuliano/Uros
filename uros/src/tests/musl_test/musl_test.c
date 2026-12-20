@@ -4268,6 +4268,8 @@ arm_system(void)
 #define SPN_WRONG_ERRNO		104	/* a refusal answered another errno */
 #define SPN_NOT_REFUSED		105	/* posix_spawn() answered 0 where it must
 					   refuse */
+#define SPN_ACTIONS_FAILED	127	/* the child's file actions failed, before
+					   its main(), as POSIX has it end */
 
 static int
 spn_run(const char *mode, const posix_spawn_file_actions_t *fa,
@@ -4344,6 +4346,9 @@ spn_verdict(int arm, int r, const char *right, const char *subject,
 	else if (r == SPN_NOT_REFUSED)
 		snprintf(why, sizeof why, "posix_spawn() answered 0 where it "
 			 "must refuse");
+	else if (r == SPN_ACTIONS_FAILED)
+		snprintf(why, sizeof why, "the spawned program ended with 127 "
+			 "before its main(): one of its file actions failed");
 	else {
 		why[0] = '\0';
 		for (i = 0; i < nbits && n < sizeof why; i++)
@@ -4680,6 +4685,76 @@ arm_spawn_refusals(void)
 }
 
 /*
+ * ── [69] A pipe's end handed to a spawned child is the child's own (#1165) ─
+ *
+ * A shell starts each command of a pipeline with the pipe's ends handed to it
+ * by dup2() actions, and closes its own copies at once.  pipe_server counts
+ * an end's holders by their tokens, and the spawn handed the child the
+ * caller's own token, as an exec hands its new image, which is the same
+ * process: the caller's close of its copy then left the end held by nobody,
+ * and the child lost it.  ush's second command ended with 127 before its
+ * main(), its dup2() from a read end that was gone.  Here the caller hands a
+ * child its read end on stdin, closes its own copy, and writes a line: the
+ * write must find a reader, and the child must read the line.  SIGPIPE is
+ * ignored in the arm's child, so that a refused write answers EPIPE.
+ */
+#define SPN_PIPE_LINE	"musl_test [69]: a line through the pipe\n"
+
+static int
+spawn_probe_pipe(void)
+{
+	posix_spawn_file_actions_t fa;
+	char	*argv[4], *envp[1];
+	pid_t	pid = 0;
+	int	q[2], st = 0, wrong = 0, r;
+	ssize_t	w;
+
+	if (signal(SIGPIPE, SIG_IGN) == SIG_ERR || pipe(q) != 0)
+		return SPN_SETUP;
+	(void)posix_spawn_file_actions_init(&fa);
+	(void)posix_spawn_file_actions_adddup2(&fa, q[0], 0);
+	(void)posix_spawn_file_actions_addclose(&fa, q[0]);
+	(void)posix_spawn_file_actions_addclose(&fa, q[1]);
+	argv[0] = (char *)SPN_PROG;
+	argv[1] = (char *)"spawn-child";
+	argv[2] = (char *)"69";
+	argv[3] = NULL;
+	envp[0] = NULL;
+	r = posix_spawn(&pid, SPN_PROG, &fa, NULL, argv, envp);
+	(void)posix_spawn_file_actions_destroy(&fa);
+	if (r != 0)
+		return SPN_CALL_FAILED;
+	(void)close(q[0]);		/* as a shell lets its copy go */
+	w = write(q[1], SPN_PIPE_LINE, sizeof SPN_PIPE_LINE - 1);
+	(void)close(q[1]);
+	if (w != (ssize_t)(sizeof SPN_PIPE_LINE - 1))
+		wrong |= SPN_B;
+	if (waitpid(pid, &st, 0) != pid || !WIFEXITED(st))
+		return SPN_NOT_WAITED;
+	if (WEXITSTATUS(st) == SPN_ACTIONS_FAILED)
+		return SPN_ACTIONS_FAILED;
+	return wrong | WEXITSTATUS(st);
+}
+
+static void
+arm_spawn_pipe(void)
+{
+	static const char *const bits[] = {
+		"the child did not read the caller's line on its stdin",
+		"the caller's write was refused once it had closed its copy: "
+		"no reader left",
+	};
+
+	if (!program_is_there(69, SPN_PROG))
+		return;
+	spn_verdict(69, run_bounded(spawn_probe_pipe, 10),
+		    "a pipe's read end handed to a spawned child stayed its own "
+		    "once the caller closed its copy: the caller's line written, "
+		    "and read by the child",
+		    "a pipe's end handed to a spawned child", bits, 2);
+}
+
+/*
  * The program [57]-[61] spawn: "spawn-child" and the arm, looking at what it
  * was handed and exiting with a bit for each thing wrong, 0 for none.
  */
@@ -4729,6 +4804,17 @@ as_spawn_child(const char *mode)
 		if (sigaction(SIGTERM, NULL, &sa) != 0 ||
 		    sa.sa_handler != SIG_DFL)
 			wrong |= SPN_C;
+	} else if (strcmp(mode, "69") == 0) {
+		char	line[sizeof SPN_PIPE_LINE];
+		size_t	n = 0;
+		ssize_t	k;
+
+		while (n < sizeof line - 1 &&
+		       (k = read(0, line + n, sizeof line - 1 - n)) > 0)
+			n += (size_t)k;
+		line[n] = '\0';
+		if (strcmp(line, SPN_PIPE_LINE) != 0)
+			wrong |= SPN_A;
 	} else if (strcmp(mode, "61a") == 0) {
 		if (getpgrp() != getpid())
 			wrong |= SPN_A;
@@ -5642,6 +5728,7 @@ main(int argc, char **argv)
 	arm_spawn_dispositions();
 	arm_spawn_group();
 	arm_spawn_refusals();
+	arm_spawn_pipe();
 
 	printf("musl_test: %d of %d arms passed%s\n", arms_passed, arms_run,
 	       arms_passed == arms_run ? "" : " -- WRONG");
