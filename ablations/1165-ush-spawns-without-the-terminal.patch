@@ -1,0 +1,21 @@
+Kind: ablation
+Issue: #1165
+Takes out: ush's tcsetpgrp action for a foreground job's first command -- the spawned child runs with the shell's group in the terminal's foreground until the shell gives it the terminal, as a spawn without posix_spawn_file_actions_addtcsetpgrp_np() leaves it, and fg-probe finds a group not its own there
+Over: 1165-widen-shell-gives-terminal-late.patch
+Script: scripts/ush-x86_64.py
+Expect: ush-x86_64: '/musl_test fg-probe' never said
+
+diff --git a/uros/src/cmds/ush/ush.c b/uros/src/cmds/ush/ush.c
+index afab0a8e7..38822565f 100644
+--- a/uros/src/cmds/ush/ush.c
++++ b/uros/src/cmds/ush/ush.c
+@@ -439,8 +439,7 @@ run_pipeline(char **stage[], int n, int bg)
+         (void)posix_spawn_file_actions_init(&fa);
+         (void)posix_spawnattr_init(&attr);
+         /* First, while tty_fd is still the shell's own descriptor. */
+-        if (!bg && i == 0)
+-            (void)posix_spawn_file_actions_addtcsetpgrp_np(&fa, tty_fd);
++        /* 1165-ush-spawns-without-the-terminal: no tcsetpgrp action */
+         if (in >= 0) {
+             (void)posix_spawn_file_actions_adddup2(&fa, in, 0);
+             (void)posix_spawn_file_actions_addclose(&fa, in);
