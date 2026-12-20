@@ -100,6 +100,7 @@ struct uros_fd_handoff {
 #define UROS_SPAWN_ACT_CLOSE       1
 #define UROS_SPAWN_ACT_DUP2        2
 #define UROS_SPAWN_ACT_OPEN        3
+#define UROS_SPAWN_ACT_TCSETPGRP   4      /* glibc's addtcsetpgrp_np (#1165) */
 
 struct uros_spawn_handoff {
     uint32_t  magic;        /* UROS_SPAWN_HANDOFF_MAGIC */

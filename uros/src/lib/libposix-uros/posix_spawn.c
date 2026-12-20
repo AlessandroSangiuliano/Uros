@@ -28,7 +28,10 @@
  *     before its exec.  The caller's own table is never touched.
  *
  * A new session and a process group are asked of proc_server before the
- * child's thread is resumed.  What cannot be honoured is refused with an
+ * child's thread is resumed.  glibc's posix_spawn_file_actions_addtcsetpgrp_np()
+ * is a file action here too: the child makes its group the foreground one of
+ * the terminal it names, in its order among the actions, before any code of
+ * the program's own runs.  What cannot be honoured is refused with an
  * errno, not ignored: chdir() and fchdir() actions (Uros has no current
  * directory, and no chdir()), and the scheduling attributes.  RESETIDS is
  * nothing to do with one user, and USEVFORK nothing at all.
@@ -59,6 +62,7 @@ struct __uros_spawn_op {
 #define SPAWN_OP_OPEN    3
 #define SPAWN_OP_CHDIR   4
 #define SPAWN_OP_FCHDIR  5
+#define SPAWN_OP_TCSETPGRP  6   /* Uros's fdop.h: glibc's addtcsetpgrp_np */
 
 /* What PATH is when the environment has none, as musl's execvp() takes it. */
 #define SPAWN_DEFAULT_PATH  "/usr/local/bin:/bin:/usr/bin"
@@ -130,6 +134,8 @@ spawn_section(unsigned char *sp, const struct __uros_spawn_op *ops, int nops,
             if (*nsrc < UROS_FD_HANDOFF_MAX)
                 src[(*nsrc)++] = ops[i].srcfd;
             break;
+        case SPAWN_OP_TCSETPGRP:
+            break;
         case SPAWN_OP_OPEN:
             pathlen = strlen(ops[i].path) + 1;
             if (pathlen > UINT16_MAX)
@@ -144,7 +150,9 @@ spawn_section(unsigned char *sp, const struct __uros_spawn_op *ops, int nops,
         a->cmd     = (uint16_t)(ops[i].cmd == SPAWN_OP_CLOSE ?
                                 UROS_SPAWN_ACT_CLOSE :
                                 ops[i].cmd == SPAWN_OP_DUP2 ?
-                                UROS_SPAWN_ACT_DUP2 : UROS_SPAWN_ACT_OPEN);
+                                UROS_SPAWN_ACT_DUP2 :
+                                ops[i].cmd == SPAWN_OP_TCSETPGRP ?
+                                UROS_SPAWN_ACT_TCSETPGRP : UROS_SPAWN_ACT_OPEN);
         a->pathlen = (uint16_t)pathlen;
         a->fd      = ops[i].fd;
         a->srcfd   = ops[i].srcfd;

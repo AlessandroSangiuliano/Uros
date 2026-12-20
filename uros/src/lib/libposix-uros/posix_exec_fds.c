@@ -33,6 +33,7 @@ extern vfs_fd_t __uros_pfd_cloexec_file(int fd);			/* #1165 */
 extern long __uros_close(int fd);
 extern long __uros_dup2(int oldfd, int newfd);
 extern long __uros_open(const char *path, int flags, int mode);
+extern long __uros_tcsetpgrp_own_group(int fd);			/* #1165 */
 extern void __uros_sig_inherit(int has_mask, uint64_t mask, uint64_t ignored,
                                uint64_t pending);
 extern void _exit(int status) __attribute__((noreturn));
@@ -210,7 +211,10 @@ __uros_serialize_fds_lent(struct uros_fd_handoff *blob, const int *src,
 /*
  * #1165: the file actions a posix_spawn() handed its child, run in the order
  * they were added, as POSIX has a child run them before its exec: close,
- * dup2, open.  `after' lists the descriptors to close once they have run,
+ * dup2, open, and glibc's tcsetpgrp, which makes the child's group its
+ * terminal's foreground one before any code of the program's own has run, so
+ * that a foreground job's first command never reads its terminal from the
+ * background.  `after' lists the descriptors to close once they have run,
  * and an action that makes one of them anew takes it off the list: a dup2()
  * onto it, an open() of it, or a dup2() of it onto itself, which POSIX says
  * clears its close-on-exec.  An action that fails ends the child with status
@@ -272,6 +276,9 @@ run_spawn_actions(const unsigned char *page, int *after, int nafter)
         } else if (a->cmd == UROS_SPAWN_ACT_CLOSE) {
             (void)__uros_close(a->fd);
             drop_after(after, nafter, a->fd);
+        } else if (a->cmd == UROS_SPAWN_ACT_TCSETPGRP) {
+            if (__uros_tcsetpgrp_own_group(a->fd) < 0)
+                _exit(127);
         } else {
             _exit(127);
         }
