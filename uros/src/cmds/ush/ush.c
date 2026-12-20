@@ -254,8 +254,10 @@ ush_setup(int target_vt)
      * foreground process group (#397), and while no job is running that
      * group is the shell's own.  A shell must therefore not take the
      * default action for them: ^C at the prompt has to abandon the input
-     * line, not kill the session.  Ignore them here and restore SIG_DFL
-     * in the child before execve, so foreground jobs stay interruptible.
+     * line, not kill the session.  Ignore them here: each command's
+     * posix_spawn() sets them back to SIG_DFL in the child
+     * (POSIX_SPAWN_SETSIGDEF, run_pipeline()), so foreground jobs stay
+     * interruptible.
      */
     (void)signal(SIGINT,  SIG_IGN);
     (void)signal(SIGQUIT, SIG_IGN);
