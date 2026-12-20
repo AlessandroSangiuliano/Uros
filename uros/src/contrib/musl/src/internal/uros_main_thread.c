@@ -63,6 +63,20 @@ void *__uros_mach_thread_state(void)
 	return &__pthread_self()->uros_mach_state;
 }
 
+/*
+ * #1169: the calling thread's signal mask, which libposix-uros's
+ * rt_sigprocmask() reads and changes: POSIX gives each thread its own, and
+ * it was one word for the process.  Here for the reason the reply port is.
+ * A thread's structure starts zeroed, the empty mask, in the first thread of
+ * a new process as in the threads pthread_create() makes, whose start() then
+ * sets the mask their maker had; a fork child's thread is a copy of the
+ * thread that forked, its mask with it.
+ */
+unsigned long *__uros_thread_sigmask(void)
+{
+	return __pthread_self()->uros_sigmask;
+}
+
 void __uros_libc_init(char **envp, char *pn)
 {
 	size_t i;

@@ -1,0 +1,24 @@
+Kind: ablation
+Issue: #1169
+Takes out: a new thread's mask from its making -- pthread_create() leaves the new thread's structure zeroed until its start() sets its mask, every signal unblocked, which no count holds: the start() that blocks SIGUSR1 counts it down from there, below the threads that have it unblocked, so musl_test [67]'s thread, made while its maker blocks SIGUSR1 and then unblocking it, must not have it delivered before its unblocking returns
+Run: --entry 14 300
+Expect: musl_test: \[67\] WRONG -- .*an unblocking returned BEFORE it
+
+diff --git a/uros/src/contrib/musl/src/thread/pthread_create.c b/uros/src/contrib/musl/src/thread/pthread_create.c
+index c4ea8465a..ab0bb25ee 100644
+--- a/uros/src/contrib/musl/src/thread/pthread_create.c
++++ b/uros/src/contrib/musl/src/thread/pthread_create.c
+@@ -343,12 +343,7 @@ int __pthread_create(pthread_t *restrict res, const pthread_attr_t *restrict att
+ 	 * that the lock is AS-safe. */
+ 	__block_app_sigs(&set);
+ 
+-	/* Uros (#1169): until its start() sets its own, the new thread has the
+-	 * mask its maker has now, every application signal blocked, as Linux's
+-	 * clone gives it.  libposix-uros counts the threads that have each signal
+-	 * unblocked as their masks change, and counts a new one for none: a
+-	 * structure still zeroed would say every signal unblocked. */
+-	memcpy(new->uros_sigmask, self->uros_sigmask, sizeof new->uros_sigmask);
++	/* 1169-newborn-mask-empty: zeroed until start() sets it */
+ 
+ 	/* Ensure SIGCANCEL is unblocked in new thread. This requires
+ 	 * working with a copy of the set so we can restore the

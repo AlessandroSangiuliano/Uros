@@ -1,0 +1,22 @@
+Kind: ablation
+Issue: #1169
+Takes out: a fork child's keeping of its parent's signal actions and mask -- __uros_signals_init() sets every signal to SIG_DFL and empties the mask in a fork child as in a new process, as before eed5b0c1, so musl_test [63]'s child, whose parent catches SIGUSR1, ignores SIGUSR2 and blocks SIGALRM, must find all three lost
+Run: --entry 14 300
+Expect: musl_test: \[63\] WRONG -- .*answered 7
+
+diff --git a/uros/src/lib/libposix-uros/signals.c b/uros/src/lib/libposix-uros/signals.c
+index 2d43cb5a6..dcb832578 100644
+--- a/uros/src/lib/libposix-uros/signals.c
++++ b/uros/src/lib/libposix-uros/signals.c
+@@ -334,6 +334,11 @@ __uros_signals_init(void)
+     int is_post_fork = (__uros_my_pid != 0
+                         && __uros_proc_port != MACH_PORT_NULL);
+ 
++    /* 1169-fork-child-resets-signals: a fork child's too, as before eed5b0c1 */
++    for (int i = 0; i < PROC_NSIG; i++)
++        __sig_actions[i].sa_handler = SIG_DFL;
++    memset(__uros_thread_sigmask(), 0, 8);      /* the kernel set's eight bytes */
++
+     if (!is_post_fork) {
+         /*
+          * 0. Initialise table: every signal defaults to SIG_DFL -- in a new

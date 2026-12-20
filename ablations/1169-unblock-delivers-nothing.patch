@@ -1,0 +1,29 @@
+Kind: ablation
+Issue: #1169
+Takes out: the delivery an unblocking asks for -- __uros_sigprocmask() unblocks a pending signal and returns without looking at the pending set, so musl_test [66]'s SIGUSR1, raised while blocked, must not have run when its sigprocmask() returns
+Run: --entry 14 300
+Expect: musl_test: \[66\] WRONG -- .*NOT run once by its unblocking
+
+diff --git a/uros/src/lib/libposix-uros/signals.c b/uros/src/lib/libposix-uros/signals.c
+index fc2d943a9..6b57f2bfc 100644
+--- a/uros/src/lib/libposix-uros/signals.c
++++ b/uros/src/lib/libposix-uros/signals.c
+@@ -767,17 +767,7 @@ __uros_sigprocmask(int how, const void *set_, void *old_, unsigned setsize)
+     for (unsigned i = 0; i < UROS_K_SIGSET_WORDS; i++)
+         cur[i] = next[i];
+     sig_count(freed, +1);
+-    /*
+-     * #1169: and one of them pending is delivered before this returns, as
+-     * POSIX has it: the signal thread delivers it at the mark that
+-     * sig_wait_delivered() queues, and passes the mark once it has.  The
+-     * count's change comes before the look at the pending set, against the
+-     * signal thread's adding to the set before its second look at the counts
+-     * (sig_take()).  A call from the signal thread does not wait, for itself:
+-     * its own mask blocks every signal but in a handler, which it puts back.
+-     */
+-    if (freed && (__atomic_load_n(&__sig_pending, __ATOMIC_SEQ_CST) & freed))
+-        sig_wait_delivered();
++    /* 1169-unblock-delivers-nothing: a pending signal unblocked waits on */
+     return 0;
+ }
+ 

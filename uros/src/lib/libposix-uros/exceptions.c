@@ -46,6 +46,7 @@
 extern unsigned int __uros_my_pid;
 extern void __uros_record_exit_code(int status);
 extern void __uros_record_signal_death(int signo);	/* #934 */
+extern int  __uros_internal_thread(pthread_t *th, void *(*fn)(void *));	/* #1169 */
 
 mach_port_t  __uros_exc_port = MACH_PORT_NULL;
 
@@ -260,12 +261,8 @@ __uros_exceptions_init(void)
      * making the stack canary and the printf diagnostic in __uros_exc_loop
      * safe.  The old raw thread ran with %gs=USER_DS, so those TLS reads
      * landed at low linear addresses (fine only while page 0 was mapped). */
-    pthread_attr_t attr;
     pthread_t      th;
 
-    if (pthread_attr_init(&attr) != 0)
-        return;
-    (void)pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
-    (void)pthread_create(&th, &attr, exc_thread_main, NULL);
-    (void)pthread_attr_destroy(&attr);
+    /* #1169: detached, and with every signal blocked: not the program's. */
+    (void)__uros_internal_thread(&th, exc_thread_main);
 }

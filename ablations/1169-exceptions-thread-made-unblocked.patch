@@ -1,0 +1,25 @@
+Kind: ablation
+Issue: #1169
+Takes out: the exceptions thread's mask, every signal blocked from its making -- it is made with its maker's, as before 18d61808, and counts as a thread that has a signal unblocked, so musl_test [66]'s SIGUSR1, raised while the only thread of the program blocks it, must run its handler at once
+Run: --entry 14 300
+Expect: musl_test: \[66\] WRONG -- .*a handler RAN while blocked
+
+diff --git a/uros/src/lib/libposix-uros/exceptions.c b/uros/src/lib/libposix-uros/exceptions.c
+index 02a35cd6d..9c58feb69 100644
+--- a/uros/src/lib/libposix-uros/exceptions.c
++++ b/uros/src/lib/libposix-uros/exceptions.c
+@@ -262,7 +262,12 @@ __uros_exceptions_init(void)
+      * safe.  The old raw thread ran with %gs=USER_DS, so those TLS reads
+      * landed at low linear addresses (fine only while page 0 was mapped). */
+     pthread_t      th;
++    pthread_attr_t attr;
+ 
+-    /* #1169: detached, and with every signal blocked: not the program's. */
+-    (void)__uros_internal_thread(&th, exc_thread_main);
++    /* 1169-exceptions-thread-made-unblocked: with its maker's mask, as before */
++    if (pthread_attr_init(&attr) != 0)
++        return;
++    (void)pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
++    (void)pthread_create(&th, &attr, exc_thread_main, NULL);
++    (void)pthread_attr_destroy(&attr);
+ }

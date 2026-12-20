@@ -6,11 +6,12 @@ Run: --entry 14 300 -smp 4
 Expect: musl_test: \[7\] WRONG -- sigprocmask failed, errno 22
 
 diff --git a/uros/src/lib/libposix-uros/signals.c b/uros/src/lib/libposix-uros/signals.c
+index fc2d943a9..95719178a 100644
 --- a/uros/src/lib/libposix-uros/signals.c
 +++ b/uros/src/lib/libposix-uros/signals.c
-@@ -424,7 +424,7 @@
-     unsigned long       *old = old_;
-     unsigned long       *cur = (unsigned long *)&__sig_mask;
+@@ -735,7 +735,7 @@ __uros_sigprocmask(int how, const void *set_, void *old_, unsigned setsize)
+     unsigned long        next[UROS_K_SIGSET_WORDS];
+     unsigned             was, now, freed;
  
 -    if (setsize != UROS_K_SIGSET_BYTES)
 +    if (setsize != 2 * sizeof(unsigned long))
