@@ -4780,6 +4780,149 @@ arm_spawn_pipe(void)
 }
 
 /*
+ * ── [70] What a spawn cannot honour is refused, RESETIDS honoured (#1165) ─
+ *
+ * Uros has no current directory and no scheduling attributes a spawn could
+ * set.  An fchdir action, as [62]'s chdir, and POSIX_SPAWN_SETSCHEDPARAM and
+ * POSIX_SPAWN_SETSCHEDULER must each be refused with ENOSYS, starting
+ * nothing.  POSIX_SPAWN_RESETIDS, with one user, has nothing to reset: the
+ * spawn must start its program, which finds its effective ids its real ones.
+ */
+#define SPN_RESETIDS_CHILD	3	/* RESETIDS's child's bits, shifted */
+
+/* 0 when posix_spawn() refuses with ENOSYS; what it started is reaped. */
+static int
+spn_refused(const posix_spawn_file_actions_t *fa,
+	    const posix_spawnattr_t *attr)
+{
+	char	*argv[4], *envp[1];
+	pid_t	pid = 0;
+	int	st = 0, r;
+
+	argv[0] = (char *)SPN_PROG;
+	argv[1] = (char *)"spawn-child";
+	argv[2] = (char *)"70";
+	argv[3] = NULL;
+	envp[0] = NULL;
+	r = posix_spawn(&pid, SPN_PROG, fa, attr, argv, envp);
+	if (r == 0)
+		(void)waitpid(pid, &st, 0);
+	return r != ENOSYS;
+}
+
+static int
+spawn_probe_unhonoured(void)
+{
+	posix_spawn_file_actions_t fa;
+	posix_spawnattr_t at;
+	int	wrong = 0, r;
+
+	(void)posix_spawn_file_actions_init(&fa);
+	(void)posix_spawn_file_actions_addfchdir_np(&fa, 0);
+	if (spn_refused(&fa, NULL))
+		wrong |= SPN_A;
+	(void)posix_spawn_file_actions_destroy(&fa);
+	(void)posix_spawnattr_init(&at);
+	(void)posix_spawnattr_setflags(&at, POSIX_SPAWN_SETSCHEDPARAM);
+	if (spn_refused(NULL, &at))
+		wrong |= SPN_B;
+	(void)posix_spawnattr_setflags(&at, POSIX_SPAWN_SETSCHEDULER);
+	if (spn_refused(NULL, &at))
+		wrong |= SPN_C;
+	(void)posix_spawnattr_setflags(&at, POSIX_SPAWN_RESETIDS);
+	r = spn_run("70", NULL, &at);
+	(void)posix_spawnattr_destroy(&at);
+	if (r == SPN_CALL_FAILED || r == SPN_NOT_WAITED)
+		return r;
+	return wrong | (r << SPN_RESETIDS_CHILD);
+}
+
+static void
+arm_spawn_unhonoured(void)
+{
+	static const char *const bits[] = {
+		"an fchdir action was not refused with ENOSYS",
+		"POSIX_SPAWN_SETSCHEDPARAM was not refused with ENOSYS",
+		"POSIX_SPAWN_SETSCHEDULER was not refused with ENOSYS",
+		"POSIX_SPAWN_RESETIDS's child found its effective ids not its "
+		"real ones",
+	};
+
+	if (!program_is_there(70, SPN_PROG))
+		return;
+	spn_verdict(70, run_bounded(spawn_probe_unhonoured, 10),
+		    "an fchdir action, POSIX_SPAWN_SETSCHEDPARAM and "
+		    "POSIX_SPAWN_SETSCHEDULER each refused with ENOSYS, and "
+		    "POSIX_SPAWN_RESETIDS's child started, its effective ids its "
+		    "real ones",
+		    "what a spawn cannot honour, and RESETIDS", bits, 4);
+}
+
+/*
+ * ── [71] A program that cannot be loaded is refused with ENOEXEC (#1165) ──
+ *
+ * [51] asks execve() for an i386 program, and for an x86-64 one whose dynamic
+ * linker is i386.  posix_spawn() must refuse both as execve() does, with
+ * ENOEXEC, to a caller still running, and start nothing; posix_spawnp() must
+ * end its search of PATH at the first and say so, as execvp() does, and not
+ * go on to a later directory.
+ */
+static int
+spawn_probe_enoexec(void)
+{
+	char	*argv[2], *envp[1];
+	pid_t	pid = 0;
+	int	st = 0, wrong = 0, r;
+
+	argv[0] = (char *)"probe";
+	argv[1] = NULL;
+	envp[0] = NULL;
+	r = posix_spawn(&pid, "/elf32_probe", NULL, NULL, argv, envp);
+	if (r == 0)
+		(void)waitpid(pid, &st, 0);
+	if (r != ENOEXEC)
+		wrong |= SPN_A;
+	r = posix_spawn(&pid, "/interp_probe", NULL, NULL, argv, envp);
+	if (r == 0)
+		(void)waitpid(pid, &st, 0);
+	if (r != ENOEXEC)
+		wrong |= SPN_B;
+	(void)setenv("PATH", "/musl_test_nowhere:/:/musl_test_nowhere_after", 1);
+	r = posix_spawnp(&pid, "elf32_probe", NULL, NULL, argv, envp);
+	if (r == 0)
+		(void)waitpid(pid, &st, 0);
+	if (r != ENOEXEC)
+		wrong |= SPN_C;
+	if (waitpid(-1, &st, WNOHANG) != -1 || errno != ECHILD)
+		wrong |= SPN_C << 1;
+	return wrong;
+}
+
+static void
+arm_spawn_enoexec(void)
+{
+	static const char *const bits[] = {
+		"posix_spawn() of /elf32_probe, an i386 program, did not answer "
+		"ENOEXEC",
+		"posix_spawn() of /interp_probe, its dynamic linker i386, did not "
+		"answer ENOEXEC",
+		"posix_spawnp() of elf32_probe did not end its search with "
+		"ENOEXEC",
+		"a child was left to the caller",
+	};
+
+	if (!program_is_there(71, "/elf32_probe") ||
+	    !program_is_there(71, "/interp_probe"))
+		return;
+	spn_verdict(71, run_bounded(spawn_probe_enoexec, 10),
+		    "posix_spawn() of an i386 program and of one whose dynamic "
+		    "linker is i386 each answered ENOEXEC to a caller still "
+		    "running, posix_spawnp() ended its search there with ENOEXEC, "
+		    "and no child was left",
+		    "programs that cannot be loaded", bits, 4);
+}
+
+/*
  * The program [57]-[61] spawn: "spawn-child" and the arm, looking at what it
  * was handed and exiting with a bit for each thing wrong, 0 for none.
  */
@@ -4839,6 +4982,9 @@ as_spawn_child(const char *mode)
 			n += (size_t)k;
 		line[n] = '\0';
 		if (strcmp(line, SPN_PIPE_LINE) != 0)
+			wrong |= SPN_A;
+	} else if (strcmp(mode, "70") == 0) {
+		if (getuid() != geteuid() || getgid() != getegid())
 			wrong |= SPN_A;
 	} else if (strcmp(mode, "61a") == 0) {
 		if (getpgrp() != getpid())
@@ -5757,6 +5903,8 @@ main(int argc, char **argv)
 	arm_spawn_group();
 	arm_spawn_refusals();
 	arm_spawn_pipe();
+	arm_spawn_unhonoured();
+	arm_spawn_enoexec();
 
 	printf("musl_test: %d of %d arms passed%s\n", arms_passed, arms_run,
 	       arms_passed == arms_run ? "" : " -- WRONG");
