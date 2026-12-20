@@ -73,6 +73,14 @@ struct uros_pipe *__uros_pipe_adopt(unsigned int port, unsigned int token,
  * child_pid.  Before the child's first instruction. */
 void __uros_pipe_fork(unsigned int child, unsigned int child_pid);
 
+/* posix_spawn(), posix_exec.c: the child (a task port) given a token of its
+ * own for the end of the pipe whose port it was handed, asked for child_pid,
+ * under `name', the name its handoff record keeps.  Before the child's first
+ * instruction.  0, or a negative errno (#1165). */
+int __uros_pipe_spawn_token(unsigned int child, unsigned int child_pid,
+			    unsigned int port, unsigned int name,
+			    int write_end);
+
 /* read() and readv(), write() and writev(), on the pipe's two ends: bytes
  * moved, or a negative errno. */
 long __uros_pipe_read(struct uros_pipe *p, const struct uros_pipe_iov *iov,

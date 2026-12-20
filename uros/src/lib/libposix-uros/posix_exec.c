@@ -50,6 +50,9 @@ extern int __uros_serialize_fds(struct uros_fd_handoff *blob);
 extern int __uros_waitpid(int pid, int *status, int options);
 extern void __uros_sig_snapshot(uint64_t *mask, uint64_t *ignored);  /* #1169 */
 extern uint64_t __uros_sig_pending_set(void);                       /* #1169 */
+extern int __uros_pipe_spawn_token(unsigned int child, unsigned int child_pid,
+                                   unsigned int port, unsigned int name,
+                                   int write_end);                  /* #1165 */
 
 extern mach_port_t  __uros_proc_port;
 extern unsigned int __uros_my_pid;
@@ -210,6 +213,15 @@ __uros_spawn_ext(const char *path,
     mach_port_t new_task = MACH_PORT_NULL;
     mach_port_t new_thread = MACH_PORT_NULL;
 
+    /*
+     * #1165: the pipe ends a spawned child is handed, as their records name
+     * them, for tokens of its own once it has a pid.
+     */
+    unsigned int spawn_pipe_port[UROS_FD_HANDOFF_MAX];
+    unsigned int spawn_pipe_name[UROS_FD_HANDOFF_MAX];
+    int          spawn_pipe_write[UROS_FD_HANDOFF_MAX];
+    int          spawn_npipes = 0;
+
     /* MIG name_t / exec_path_t is char[1024]; size the local buffer
      * properly so -Wstringop-overflow is satisfied. */
     char path_buf[EXEC_PATH_MAX];
@@ -323,6 +335,14 @@ __uros_spawn_ext(const char *path,
                  * its two ends' tokens differ.  A copy: this task's goes
                  * when it dies, and the new image's keeps the end held,
                  * for the same process.
+                 *
+                 * #1165: a posix_spawn()'s child is another process, which
+                 * a copy of this task's token would not make a holder of
+                 * the end: pipe_server counts holders by their tokens, and
+                 * this task's close of its own copy, at once in a shell,
+                 * would leave the end held by nobody.  The child gets a
+                 * token of its own, as a fork child does, once it has a
+                 * pid, below.
                  */
                 for (i = 0; i < nfd; i++) {
                     mach_port_t name = (mach_port_t)bp->recs[i].handle;
@@ -331,6 +351,15 @@ __uros_spawn_ext(const char *path,
                     if (bp->recs[i].type != UROS_FD_HANDOFF_FIFO ||
                         bp->recs[i].same_as != 0 || name == MACH_PORT_NULL)
                         continue;
+                    if (!replace_self) {
+                        spawn_pipe_port[spawn_npipes] = bp->recs[i].fs_port;
+                        spawn_pipe_name[spawn_npipes] = (unsigned int)name;
+                        spawn_pipe_write[spawn_npipes] =
+                            (bp->recs[i].flags &
+                             UROS_FD_HANDOFF_PIPE_WRITE) != 0;
+                        spawn_npipes++;
+                        continue;
+                    }
                     if (mach_port_extract_right(mach_task_self(), name,
                             MACH_MSG_TYPE_COPY_SEND, &right, &acq)
                         == KERN_SUCCESS)
@@ -393,11 +422,14 @@ __uros_spawn_ext(const char *path,
 
     /*
      * #1165: a posix_spawn()'s session and group for its child, which has
-     * not run.  A child with no pid, or one proc_server would not move, is
-     * ended and reaped here, and posix_spawn() answers why.
+     * not run, and its own token for each pipe end it was handed, asked of
+     * pipe_server for its pid.  A child with no pid, one proc_server would
+     * not move, or one pipe_server would give no token, is ended and reaped
+     * here, and posix_spawn() answers why.
      */
-    if (!replace_self && (setsid_child || setpgid_child || fds != NULL)) {
-        int err = 0, r = PROC_ERR_INVAL;
+    if (!replace_self &&
+        (setsid_child || setpgid_child || fds != NULL || spawn_npipes > 0)) {
+        int err = 0, r = PROC_ERR_INVAL, i;
 
         if (new_pid == 0 || prc != PROC_OK)
             err = -EAGAIN;
@@ -414,6 +446,11 @@ __uros_spawn_ext(const char *path,
             if (r != PROC_OK)
                 err = r == PROC_ERR_NOT_FOUND ? -ESRCH : -EPERM;
         }
+        for (i = 0; err == 0 && i < spawn_npipes; i++)
+            err = __uros_pipe_spawn_token(new_task, (unsigned int)new_pid,
+                                          spawn_pipe_port[i],
+                                          spawn_pipe_name[i],
+                                          spawn_pipe_write[i]);
         if (err != 0) {
             int st = 0;
 

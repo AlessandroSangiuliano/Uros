@@ -723,6 +723,36 @@ __uros_pipe_fork(mach_port_t child, unsigned int child_pid)
 	pthread_mutex_unlock(&pipes_lock);
 }
 
+/*
+ * posix_spawn(), the caller's side (posix_exec.c, #1165): a spawned child's
+ * own hold on a pipe end it is handed, as a fork child's.  An exec's new image
+ * is the same process as the old one and takes the old image's token, which
+ * goes with the old task; a spawned child is another process, and a copy of
+ * this task's token would not make it a holder: this task's close of its own
+ * copy, at once in a shell, would leave the end held by nobody, and the child
+ * without it.  So it is given a token of its own, asked of pipe_server for its
+ * pid, under the name the handoff's record keeps for the end, before its first
+ * instruction.  0, or a negative errno, and then the child has no right under
+ * that name.
+ */
+int
+__uros_pipe_spawn_token(mach_port_t child, unsigned int child_pid,
+			unsigned int port, unsigned int name, int write_end)
+{
+	mach_port_t	t = MACH_PORT_NULL;
+
+	if (pipe_token((mach_port_t)port,
+		       write_end ? PIPE_END_WRITE : PIPE_END_READ,
+		       (int)child_pid, &t) != KERN_SUCCESS)
+		return -EAGAIN;
+	if (mach_port_insert_right(child, (mach_port_t)name, t,
+				   MACH_MSG_TYPE_MOVE_SEND) != KERN_SUCCESS) {
+		(void)mach_port_deallocate(mach_task_self(), t);
+		return -EAGAIN;
+	}
+	return 0;
+}
+
 /* ------------------------------------------------------------------ */
 /*  Making and letting go                                              */
 /* ------------------------------------------------------------------ */
