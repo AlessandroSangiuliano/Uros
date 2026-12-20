@@ -2588,6 +2588,31 @@ as_pipe_head(void)
 	return 0;
 }
 
+/*
+ * #1165: a foreground job's first command, typed at ush
+ * (scripts/ush-x86_64.py), asks at its start whether its own process group is
+ * its terminal's foreground one.  ush started it with fork() and execve(), its
+ * fork child taking the terminal before its exec; it starts it with
+ * posix_spawn() now, and the child's tcsetpgrp action
+ * (posix_spawn_file_actions_addtcsetpgrp_np) takes it before main().  A child
+ * that ran before the shell gave it the terminal would read it from the
+ * background, and SIGTTIN would stop it.
+ */
+static int
+as_fg_probe(void)
+{
+	pid_t	fg = tcgetpgrp(0), own = getpgrp();
+
+	if (fg == own) {
+		printf("musl_test (fg-probe): its terminal's foreground group its "
+		       "own from its start\n");
+		return 0;
+	}
+	printf("musl_test (fg-probe): WRONG -- its terminal's foreground group "
+	       "%d at its start, NOT its own %d\n", (int)fg, (int)own);
+	return 1;
+}
+
 static void
 arm_pipe_exec(void)
 {
@@ -5619,6 +5644,9 @@ main(int argc, char **argv)
 		return as_pipe_yes();
 	if (argc > 1 && strcmp(argv[1], "pipe-head") == 0)
 		return as_pipe_head();
+	/* #1165: a foreground job's first command, typed at ush. */
+	if (argc > 1 && strcmp(argv[1], "fg-probe") == 0)
+		return as_fg_probe();
 	if (argc > 1 && strcmp(argv[1], "child") == 0)
 		return as_exec_child();
 	if (argc > 1 && strcmp(argv[1], "env") == 0)

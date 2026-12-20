@@ -72,6 +72,14 @@ COMMANDS = (
     ("/musl_test pipe-yes | /musl_test pipe-head",
      "musl_test (pipe-head): one line read, and gone",
      "musl_test (pipe-yes): write answered EPIPE once the reader had gone"),
+    # #1165: a foreground job's first command asks, at its start, whether its
+    # group is its terminal's foreground one.  ush starts it with
+    # posix_spawn(), and the child's tcsetpgrp action has made it so before
+    # main(); a child the shell gave the terminal only later would read it
+    # from the background.
+    ("/musl_test fg-probe",
+     "musl_test (fg-probe): its terminal's foreground group its own from "
+     "its start"),
 )
 
 
