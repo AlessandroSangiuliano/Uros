@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #1165
+Takes out: POSIX_SPAWN_RESETIDS honoured, which with one user has nothing to reset -- posix_spawn() refuses it with ENOSYS, as it refuses what it cannot honour, and [70]'s RESETIDS child is never started: what shows that [70] reads that spawn's answer
+Run: --entry 14 300
+Expect: musl_test: \[70\] WRONG -- .*posix_spawn\(\) said it failed
+
+diff --git a/uros/src/lib/libposix-uros/posix_spawn.c b/uros/src/lib/libposix-uros/posix_spawn.c
+index cf72f3009..935254177 100644
+--- a/uros/src/lib/libposix-uros/posix_spawn.c
++++ b/uros/src/lib/libposix-uros/posix_spawn.c
+@@ -200,7 +200,8 @@ __uros_posix_spawnx(pid_t *res, const char *path, int search,
+     const char *dirs, *d, *e;
+     char name[SPAWN_NAME_MAX];
+ 
+-    if (flags & (POSIX_SPAWN_SETSCHEDPARAM | POSIX_SPAWN_SETSCHEDULER))
++    if (flags & (POSIX_SPAWN_SETSCHEDPARAM | POSIX_SPAWN_SETSCHEDULER |
++                 POSIX_SPAWN_RESETIDS))   /* 1165-resetids-refused */
+         return ENOSYS;
+     /* Off the stack: two pages' worth, and posix_spawn() is no leaf. */
+     blob = malloc(sizeof *blob + UROS_SPAWN_HANDOFF_ROOM);

@@ -1,0 +1,19 @@
+Kind: ablation
+Issue: #1165
+Takes out: the refusal of an fchdir action: posix_spawn() skips it and answers 0, where Uros, with no current directory, can honour none
+Run: --entry 14 300
+Expect: musl_test: \[70\] WRONG -- .*an fchdir action was not refused with ENOSYS
+
+diff --git a/uros/src/lib/libposix-uros/posix_spawn.c b/uros/src/lib/libposix-uros/posix_spawn.c
+index cf72f3009..0be3f881e 100644
+--- a/uros/src/lib/libposix-uros/posix_spawn.c
++++ b/uros/src/lib/libposix-uros/posix_spawn.c
+@@ -136,6 +136,8 @@ spawn_section(unsigned char *sp, const struct __uros_spawn_op *ops, int nops,
+             break;
+         case SPAWN_OP_TCSETPGRP:
+             break;
++        case SPAWN_OP_FCHDIR:   /* 1165-fchdir-ignored: skipped */
++            continue;
+         case SPAWN_OP_OPEN:
+             pathlen = strlen(ops[i].path) + 1;
+             if (pathlen > UINT16_MAX)

@@ -1,0 +1,21 @@
+Kind: ablation
+Issue: #1165
+Takes out: posix_spawnp()'s end of its search at a program that cannot be loaded -- it goes on to PATH's next directory, as at a name not there, and ends answering ENOENT where execvp() answers ENOEXEC
+Run: --entry 14 300
+Expect: musl_test: \[71\] WRONG -- .*posix_spawnp\(\) of elf32_probe did not end its search with ENOEXEC
+
+diff --git a/uros/src/lib/libposix-uros/posix_spawn.c b/uros/src/lib/libposix-uros/posix_spawn.c
+index cf72f3009..44a351e23 100644
+--- a/uros/src/lib/libposix-uros/posix_spawn.c
++++ b/uros/src/lib/libposix-uros/posix_spawn.c
+@@ -248,8 +248,8 @@ __uros_posix_spawnx(pid_t *res, const char *path, int search,
+                 break;
+             if (r == EACCES)
+                 eacces = 1;
+-            else if (r != ENOENT && r != ENOTDIR)
+-                break;
++            else if (r != ENOENT && r != ENOTDIR && r != ENOEXEC)
++                break;  /* 1165-spawnp-searches-past-enoexec */
+         }
+         if (*e == '\0')
+             break;

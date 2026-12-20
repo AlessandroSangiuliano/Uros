@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #1165
+Takes out: the refusal of the scheduling attributes: posix_spawn() starts its program and sets nothing of what POSIX_SPAWN_SETSCHEDPARAM and POSIX_SPAWN_SETSCHEDULER ask
+Run: --entry 14 300
+Expect: musl_test: \[70\] WRONG -- .*POSIX_SPAWN_SETSCHEDPARAM was not refused with ENOSYS; POSIX_SPAWN_SETSCHEDULER was not refused
+
+diff --git a/uros/src/lib/libposix-uros/posix_spawn.c b/uros/src/lib/libposix-uros/posix_spawn.c
+index cf72f3009..e27a296e7 100644
+--- a/uros/src/lib/libposix-uros/posix_spawn.c
++++ b/uros/src/lib/libposix-uros/posix_spawn.c
+@@ -200,8 +200,7 @@ __uros_posix_spawnx(pid_t *res, const char *path, int search,
+     const char *dirs, *d, *e;
+     char name[SPAWN_NAME_MAX];
+ 
+-    if (flags & (POSIX_SPAWN_SETSCHEDPARAM | POSIX_SPAWN_SETSCHEDULER))
+-        return ENOSYS;
++    /* 1165-sched-not-refused: the scheduling attributes ignored */
+     /* Off the stack: two pages' worth, and posix_spawn() is no leaf. */
+     blob = malloc(sizeof *blob + UROS_SPAWN_HANDOFF_ROOM);
+     if (blob == NULL)
