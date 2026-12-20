@@ -1,0 +1,19 @@
+Kind: ablation
+Issue: #1165
+Takes out: the signal mask a posix_spawn() hands its child: the child keeps the default's empty mask, neither the caller's nor POSIX_SPAWN_SETSIGMASK's
+Run: --entry 14 300
+Expect: musl_test: \[59\] WRONG -- .*SIGUSR2, the caller's, was not blocked
+
+diff --git a/uros/src/lib/libposix-uros/posix_spawn.c b/uros/src/lib/libposix-uros/posix_spawn.c
+index c2abf8641..c5de2dc4c 100644
+--- a/uros/src/lib/libposix-uros/posix_spawn.c
++++ b/uros/src/lib/libposix-uros/posix_spawn.c
+@@ -111,7 +111,7 @@ spawn_section(unsigned char *sp, const struct __uros_spawn_op *ops, int nops,
+     memset(sp, 0, UROS_SPAWN_HANDOFF_ROOM);
+     __uros_sig_snapshot(&caller_mask, &caller_ignored);
+     h->magic   = UROS_SPAWN_HANDOFF_MAGIC;
+-    h->flags   = UROS_SPAWN_HAS_MASK;
++    h->flags   = 0;     /* 1165-mask-not-handed: the default's empty mask */
+     h->sigmask = (flags & POSIX_SPAWN_SETSIGMASK) && mask ? sigset64(mask)
+                                                           : caller_mask;
+     h->ignored = caller_ignored;

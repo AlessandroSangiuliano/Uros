@@ -75,3 +75,17 @@ UROS_SYS_STUB void __uros_unmapself(void *base, unsigned long size)
  */
 UROS_SYS_STUB void __uros_start_personality(void)
 { }
+
+/*
+ * posix_spawn() reaches for this one (#1165): libposix-uros's spawn of a new
+ * task.  Here only so that musl's own libc.so links under --no-undefined, as
+ * the ones above; a program that runs links libposix-uros's strong one.
+ */
+UROS_SYS_STUB int __uros_posix_spawnx(void *res, const char *path, int search,
+	const void *ops, int nops, int flags, int pgrp, const void *mask,
+	const void *def, char *const argv[], char *const envp[])
+{
+	(void)res; (void)path; (void)search; (void)ops; (void)nops;
+	(void)flags; (void)pgrp; (void)mask; (void)def; (void)argv; (void)envp;
+	return ENOSYS;
+}

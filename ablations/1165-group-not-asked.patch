@@ -1,0 +1,22 @@
+Kind: ablation
+Issue: #1165
+Takes out: the session and the process group asked of proc_server for a spawned child: POSIX_SPAWN_SETSID and POSIX_SPAWN_SETPGROUP are let go by
+Run: --entry 14 300
+Expect: musl_test: \[61\] WRONG -- .*was not its own group
+
+diff --git a/uros/src/lib/libposix-uros/posix_spawn.c b/uros/src/lib/libposix-uros/posix_spawn.c
+index c2abf8641..0817c5219 100644
+--- a/uros/src/lib/libposix-uros/posix_spawn.c
++++ b/uros/src/lib/libposix-uros/posix_spawn.c
+@@ -168,9 +168,9 @@ spawn_one(pid_t *res, const char *path, const struct uros_fd_handoff *blob,
+     proc_pid_t pid = 0;
+     int r;
+ 
++    (void)flags;        /* 1165-group-not-asked */
+     r = __uros_spawn_ext(path, argv, envp, NULL, NULL, &pid, 0, blob, sp,
+-                         spb, (flags & POSIX_SPAWN_SETSID) != 0,
+-                         (flags & POSIX_SPAWN_SETPGROUP) != 0,
++                         spb, 0, 0,  /* 1165-group-not-asked */
+                          (proc_pid_t)pgrp);
+     if (r != 0)
+         return -r;

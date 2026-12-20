@@ -109,7 +109,8 @@ XSDT
 # The user-space tests' names: errno values, wait() flags, the servers and the
 # pieces of ELF, POSIX and the processor their lines name, proc_server's PERM,
 # a thread's state as the kernel reports it (WAITING), the signature CPUID
-# gives under TCG, and the words of "ALL TESTS PASSED", the verdict
+# gives under TCG, the environment's PATH that posix_spawnp() searches (#1165),
+# and the words of "ALL TESTS PASSED", the verdict
 # run-x86_64.sh and the i386 suite wait for.  A signal is named by its form
 # (SIGCHLD, SIGWINCH), not listed.
 NAMES |= set("""
@@ -121,6 +122,7 @@ ETIMEDOUT EWOULDBLOCK EXDEV WCONTINUED WNOHANG WNOWAIT WUNTRACED
 AUXV BDS CMOS CPL DEL ELCR FLIPC GOT HAL KAT NDR NUL NULL PIE PLT POSIX RELA
 RELATIVE SHA SIMD VZEROALL XINUSE XMM ASCII LBA ERRORCHECK RECURSIVE WIRED
 WRITE WAIT WAITV TIMEOFDAY THRI TEST TESTS ALL PERM WAITING TCGTCGTCGTCG
+PATH
 """.split())
 # The servers' names (#1107): AHCI's registers and fields and ATA's commands,
 # the partition schemes, the ELF relocation kind, a module's ABI, a terminal,

@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #1165
+Takes out: posix_spawnp()'s search of PATH: a name with no slash is spawned as it is
+Run: --entry 14 300
+Expect: musl_test: \[62\] WRONG -- posix_spawn\(\)'s refusals and posix_spawnp\(\)'s search
+
+diff --git a/uros/src/lib/libposix-uros/posix_spawn.c b/uros/src/lib/libposix-uros/posix_spawn.c
+index c2abf8641..61e0b26c6 100644
+--- a/uros/src/lib/libposix-uros/posix_spawn.c
++++ b/uros/src/lib/libposix-uros/posix_spawn.c
+@@ -206,7 +206,8 @@ __uros_posix_spawnx(pid_t *res, const char *path, int search,
+     }
+     (void)__uros_serialize_fds_lent(blob, src, nsrc);
+ 
+-    if (!search || strchr(path, '/') != NULL) {
++    (void)search;       /* 1165-spawnp-searches-nothing */
++    {
+         r = spawn_one(res, path, blob, sp, (size_t)spb, flags, pgrp, argv,
+                       envp);
+         free(blob);

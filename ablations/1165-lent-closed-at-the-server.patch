@@ -1,0 +1,22 @@
+Kind: ablation
+Issue: #1165
+Takes out: the lent mark of a file a posix_spawn()'s parent lent its child: the child's last close of it closes it at its server, which counts no holders (#932), and the caller loses its own descriptor
+Run: --entry 14 300
+Expect: musl_test: \[57\] WRONG -- posix_spawn\(\)'s file actions: the caller's own descriptors were changed by the spawn
+
+diff --git a/uros/src/lib/libposix-uros/posix_fd.c b/uros/src/lib/libposix-uros/posix_fd.c
+index 286ca262e..ec4a90956 100644
+--- a/uros/src/lib/libposix-uros/posix_fd.c
++++ b/uros/src/lib/libposix-uros/posix_fd.c
+@@ -269,9 +269,8 @@ static int pfd_unbind_locked(int fd, struct posix_ofd *gone)
+ /* What a freed description leaves to do, with pfd_lock dropped. */
+ static void ofd_release(const struct posix_ofd *gone)
+ {
+-    if (gone->kind == OFD_VFS && gone->lent)
+-        vfs_forget(gone->vfd);          /* #1165: the parent holds it */
+-    else if (gone->kind == OFD_VFS)
++    /* 1165-lent-closed-at-the-server: a lent file closed at its server */
++    if (gone->kind == OFD_VFS)
+         vfs_close(gone->vfd);
+     if (OFD_IS_PIPE(gone->kind))
+         __uros_pipe_token_put(gone->token);     /* 0: not the end's last */

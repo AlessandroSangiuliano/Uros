@@ -1,0 +1,19 @@
+Kind: ablation
+Issue: #1169
+Takes out: the signals pending an exec keeps -- __uros_execve() hands the new image none, as before c1a67eff, so musl_test [64]'s image, whose caller raised SIGURG while it blocked it, must find nothing pending
+Run: --entry 14 300
+Expect: musl_test: \[64\] WRONG -- .*answered 32; SIGURG NOT pending
+
+diff --git a/uros/src/lib/libposix-uros/posix_exec.c b/uros/src/lib/libposix-uros/posix_exec.c
+index 77c58b0cc..3afa07b9a 100644
+--- a/uros/src/lib/libposix-uros/posix_exec.c
++++ b/uros/src/lib/libposix-uros/posix_exec.c
+@@ -482,7 +482,7 @@ __uros_execve(const char *path, char *const argv[], char *const envp[])
+     h.flags   = UROS_SPAWN_HAS_MASK;
+     h.sigmask = mask;
+     h.ignored = ignored;
+-    h.pending = __uros_sig_pending_set();
++    h.pending = 0;      /* 1169-exec-keeps-no-pending: none pending still */
+     int r = __uros_spawn_ext(path, argv, envp, NULL, NULL, NULL,
+                              1 /* replace_self: hand our pid to the new task */,
+                              NULL, &h, sizeof h, 0, 0, 0);

@@ -1,0 +1,19 @@
+Kind: ablation
+Issue: #1165
+Takes out: the signals a posix_spawn()'s child keeps ignored: every one comes back at its default, where an exec keeps an ignored signal ignored
+Run: --entry 14 300
+Expect: musl_test: \[60\] WRONG -- .*SIGUSR1, ignored by the caller, was not ignored
+
+diff --git a/uros/src/lib/libposix-uros/posix_spawn.c b/uros/src/lib/libposix-uros/posix_spawn.c
+index c2abf8641..7dea5229b 100644
+--- a/uros/src/lib/libposix-uros/posix_spawn.c
++++ b/uros/src/lib/libposix-uros/posix_spawn.c
+@@ -114,7 +114,7 @@ spawn_section(unsigned char *sp, const struct __uros_spawn_op *ops, int nops,
+     h->flags   = UROS_SPAWN_HAS_MASK;
+     h->sigmask = (flags & POSIX_SPAWN_SETSIGMASK) && mask ? sigset64(mask)
+                                                           : caller_mask;
+-    h->ignored = caller_ignored;
++    h->ignored = 0;     /* 1165-ignored-not-kept: every signal at its default */
+     if ((flags & POSIX_SPAWN_SETSIGDEF) && def)
+         h->ignored &= ~sigset64(def);
+ 

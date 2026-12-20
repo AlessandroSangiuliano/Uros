@@ -5,10 +5,10 @@ Run: --entry 14 900 -smp 4
 Premise: exec: \[widen\] /musl_test waitgone: the old image holds on 2 s past its hand-off
 
 diff --git a/uros/src/lib/libposix-uros/posix_exec.c b/uros/src/lib/libposix-uros/posix_exec.c
-index a325bd21a..cd4df6552 100644
+index 77c58b0cc..56ac8b8a5 100644
 --- a/uros/src/lib/libposix-uros/posix_exec.c
 +++ b/uros/src/lib/libposix-uros/posix_exec.c
-@@ -43,6 +43,9 @@
+@@ -44,6 +44,9 @@
  #include "proc_types.h"
  #include "uros_fd_handoff.h"
  #include "internal.h"       /* #927: __uros_process_port */
@@ -18,10 +18,10 @@ index a325bd21a..cd4df6552 100644
  
  /* posix_exec_fds.c: serialise the surviving fd set into 'blob'. */
  extern int __uros_serialize_fds(struct uros_fd_handoff *blob);
-@@ -371,10 +374,23 @@ __uros_spawn(const char *path,
- int
- __uros_execve(const char *path, char *const argv[], char *const envp[])
- {
+@@ -483,11 +486,24 @@ __uros_execve(const char *path, char *const argv[], char *const envp[])
+     h.sigmask = mask;
+     h.ignored = ignored;
+     h.pending = __uros_sig_pending_set();
 +    /*
 +     * 1051-widen: musl_test's [40] (argv[1] "waitgone") -- the old image
 +     * outlives the hand-off by 2 s, as a slow teardown would keep it, so
@@ -33,8 +33,9 @@ index a325bd21a..cd4df6552 100644
 +    if (hold)
 +        printf("exec: [widen] %s waitgone: the old image holds on 2 s past "
 +               "its hand-off (#1051)\n", path);
-     int r = __uros_spawn(path, argv, envp, NULL, NULL, NULL,
-                          1 /* replace_self: hand our pid to the new task */);
+     int r = __uros_spawn_ext(path, argv, envp, NULL, NULL, NULL,
+                              1 /* replace_self: hand our pid to the new task */,
+                              NULL, &h, sizeof h, 0, 0, 0);
      if (r != 0)
          return r;
 +    if (hold)
@@ -43,10 +44,10 @@ index a325bd21a..cd4df6552 100644
       * return; the for(;;) is just to satisfy non-void return type. */
      (void)task_terminate(mach_task_self());
 diff --git a/uros/src/tests/musl_test/musl_test.c b/uros/src/tests/musl_test/musl_test.c
-index 3b8b9965f..31c93886d 100644
+index 736c73699..82c80f9d6 100644
 --- a/uros/src/tests/musl_test/musl_test.c
 +++ b/uros/src/tests/musl_test/musl_test.c
-@@ -3189,11 +3189,18 @@ static pid_t	wgone_child;
+@@ -3244,11 +3244,18 @@ static pid_t	wgone_child;
  static void *
  wgone_waiter(void *arg)
  {

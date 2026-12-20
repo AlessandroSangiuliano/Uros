@@ -28,6 +28,14 @@ _Static_assert(UROS_FD_HANDOFF_FIFO == VFS_FT_FIFO,
 /* POSIX-fd table accessors (posix_fd.c). */
 extern int  __uros_pfd_enum_inheritable(int *posix_fds, vfs_fd_t *vfds, int max);
 extern void __uros_pfd_install(int posix_fd, vfs_fd_t vfd);
+extern void __uros_pfd_install_lent(int posix_fd, vfs_fd_t vfd);	/* #1165 */
+extern vfs_fd_t __uros_pfd_cloexec_file(int fd);			/* #1165 */
+extern long __uros_close(int fd);
+extern long __uros_dup2(int oldfd, int newfd);
+extern long __uros_open(const char *path, int flags, int mode);
+extern void __uros_sig_inherit(int has_mask, uint64_t mask, uint64_t ignored,
+                               uint64_t pending);
+extern void _exit(int status) __attribute__((noreturn));
 extern int  __uros_pfd_install_alias(int posix_fd, int of_fd);
 extern int  __uros_pfd_enum_pipes(int *posix_fds, struct uros_pipe **pipes,
                                   int *ends, int *nonblock, int *desc, int max);
@@ -151,6 +159,130 @@ __uros_serialize_fds(struct uros_fd_handoff *blob)
 }
 
 /*
+ * #1165: a posix_spawn()'s descriptors.  Those an execve would hand over, each
+ * marked lent: the parent goes on holding them, and the child's last close of
+ * one must not close it at its server (#932).  And then each of `src', the
+ * sources of the file actions' dup2()s, that is a file this task marked
+ * close-on-exec and so is not among them: handed over too, marked to be
+ * closed once the child's actions have run.  A source that is neither is
+ * not handed over, and the child's dup2() from it answers EBADF, as it
+ * would after a fork.  Returns the record count.
+ */
+int
+__uros_serialize_fds_lent(struct uros_fd_handoff *blob, const int *src,
+                          int nsrc)
+{
+    int out = __uros_serialize_fds(blob), i, j;
+
+    for (i = 0; i < out; i++)
+        if (blob->recs[i].type != UROS_FD_HANDOFF_FIFO)
+            blob->recs[i].share = UROS_FD_HANDOFF_LENT;
+    for (i = 0; i < nsrc && out < UROS_FD_HANDOFF_MAX; i++) {
+        struct uros_fd_handoff_rec *r = &blob->recs[out];
+        mach_port_t port = MACH_PORT_NULL;
+        uint64_t    handle = 0, offset = 0;
+        int         flags = 0, have = 0;
+        uint8_t     type = 0;
+        vfs_fd_t    vfd;
+
+        for (j = 0; j < out; j++)
+            if (blob->recs[j].posix_fd == src[i])
+                have = 1;
+        vfd = have ? VFS_FD_INVALID : __uros_pfd_cloexec_file(src[i]);
+        if (vfd == VFS_FD_INVALID ||
+            vfs_export_fd(vfd, &port, &handle, &offset, &flags, &type) != 0 ||
+            port == MACH_PORT_NULL)
+            continue;
+        memset(r, 0, sizeof *r);
+        r->posix_fd = src[i];
+        r->fs_port  = (uint32_t)port;
+        r->handle   = handle;
+        r->offset   = offset;
+        r->flags    = flags;
+        r->type     = type;
+        r->share    = UROS_FD_HANDOFF_LENT | UROS_FD_HANDOFF_CLOSE_AFTER;
+        out++;
+    }
+    blob->count = (uint32_t)out;
+    return out;
+}
+
+/*
+ * #1165: the file actions a posix_spawn() handed its child, run in the order
+ * they were added, as POSIX has a child run them before its exec: close,
+ * dup2, open.  `after' lists the descriptors to close once they have run,
+ * and an action that makes one of them anew takes it off the list: a dup2()
+ * onto it, an open() of it, or a dup2() of it onto itself, which POSIX says
+ * clears its close-on-exec.  An action that fails ends the child with status
+ * 127, before its main(): what posix_spawn() then gave its caller is the pid
+ * of a child that exits 127, as POSIX allows.  A close() of a descriptor that
+ * names nothing is no failure, as musl's child counted it none.
+ */
+static void
+drop_after(int *after, int nafter, int fd)
+{
+    for (int i = 0; i < nafter; i++)
+        if (after[i] == fd)
+            after[i] = -1;
+}
+
+static void
+run_spawn_actions(const unsigned char *page, int *after, int nafter)
+{
+    const struct uros_spawn_handoff *h =
+        (const void *)(page + UROS_SPAWN_HANDOFF_OFFSET);
+    const unsigned char *p = (const unsigned char *)(h + 1);
+    const unsigned char *end;
+    uint32_t i;
+    long r, t;
+
+    if (h->magic != UROS_SPAWN_HANDOFF_MAGIC ||
+        h->bytes > UROS_SPAWN_HANDOFF_ROOM - sizeof *h)
+        return;
+    __uros_sig_inherit((h->flags & UROS_SPAWN_HAS_MASK) != 0, h->sigmask,
+                       h->ignored, h->pending);
+    end = p + h->bytes;
+    for (i = 0; i < h->nactions; i++) {
+        const struct uros_spawn_action *a = (const void *)p;
+        size_t len = sizeof *a;
+
+        if (p + len > end)
+            _exit(127);
+        if (a->cmd == UROS_SPAWN_ACT_OPEN) {
+            const char *path = (const char *)(a + 1);
+
+            len = (sizeof *a + a->pathlen + 7) & ~(size_t)7;
+            if (a->pathlen == 0 || p + len > end ||
+                path[a->pathlen - 1] != '\0')
+                _exit(127);
+            t = __uros_open(path, a->oflag, (int)a->mode);
+            if (t < 0)
+                _exit(127);
+            if (t != a->fd) {
+                r = __uros_dup2((int)t, a->fd);
+                (void)__uros_close((int)t);
+                if (r < 0)
+                    _exit(127);
+            }
+            drop_after(after, nafter, a->fd);
+        } else if (a->cmd == UROS_SPAWN_ACT_DUP2) {
+            if (a->srcfd != a->fd && __uros_dup2(a->srcfd, a->fd) < 0)
+                _exit(127);
+            drop_after(after, nafter, a->fd);
+        } else if (a->cmd == UROS_SPAWN_ACT_CLOSE) {
+            (void)__uros_close(a->fd);
+            drop_after(after, nafter, a->fd);
+        } else {
+            _exit(127);
+        }
+        p += len;
+    }
+    for (i = 0; i < (uint32_t)nafter; i++)
+        if (after[i] >= 0)
+            (void)__uros_close(after[i]);
+}
+
+/*
  * New-image side: rebuild the fd tables from the handoff page, if one
  * was planted.  Probe with vm_read (no fault if the VA is unmapped, as
  * for every bootstrap-launched task) and bail unless the magic matches.
@@ -165,12 +297,16 @@ __uros_absorb_inherited_fds(void)
     const struct uros_fd_handoff *h;
     uint32_t i;
 
+    int after[UROS_FD_HANDOFF_MAX];
+    int nafter = 0;
+
+    /* #1165: the whole page, whose second half a posix_spawn() writes. */
     kr = vm_read(mach_task_self(), (vm_address_t)EXEC_FD_HANDOFF_VA,
-                 sizeof(struct uros_fd_handoff), &data, &cnt);
+                 EXEC_FD_HANDOFF_SIZE, &data, &cnt);
     if (kr != KERN_SUCCESS)
         return;                     /* no handoff page — normal startup */
 
-    if (cnt < sizeof(struct uros_fd_handoff)) {
+    if (cnt < EXEC_FD_HANDOFF_SIZE) {
         (void)vm_deallocate(mach_task_self(), (vm_address_t)data, cnt);
         return;
     }
@@ -182,6 +318,9 @@ __uros_absorb_inherited_fds(void)
 
     for (i = 0; i < h->count && i < UROS_FD_HANDOFF_MAX; i++) {
         const struct uros_fd_handoff_rec *r = &h->recs[i];
+
+        if (r->share & UROS_FD_HANDOFF_CLOSE_AFTER)
+            after[nafter++] = r->posix_fd;
 
         /* #897: a second name of an earlier record's description.  Only an
          * earlier one: same_as is 1 + its index, so it is below i + 1. */
@@ -208,9 +347,14 @@ __uros_absorb_inherited_fds(void)
         }
         vfs_fd_t vfd = vfs_import_fd((mach_port_t)r->fs_port, r->handle,
                                      r->offset, r->flags, r->type);
-        if (vfd != VFS_FD_INVALID)
+        if (vfd != VFS_FD_INVALID && (r->share & UROS_FD_HANDOFF_LENT))
+            __uros_pfd_install_lent(r->posix_fd, vfd);
+        else if (vfd != VFS_FD_INVALID)
             __uros_pfd_install(r->posix_fd, vfd);
     }
+
+    /* #1165: what a posix_spawn() asked of this child, after its descriptors. */
+    run_spawn_actions((const unsigned char *)data, after, nafter);
 
     (void)vm_deallocate(mach_task_self(), (vm_address_t)data, cnt);
 }

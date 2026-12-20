@@ -82,6 +82,8 @@ kern_return_t   vfs_open_rc(const char *path, int flags, int mode,
                             vfs_fd_t *fd_out);
 
 int             vfs_close(vfs_fd_t fd);
+/* #1165: drop the fd and tell its server nothing: another task holds it too. */
+int             vfs_forget(vfs_fd_t fd);
 
 ssize_t         vfs_read(vfs_fd_t fd, void *buf, size_t count);
 ssize_t         vfs_write(vfs_fd_t fd, const void *buf, size_t count);

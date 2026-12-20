@@ -25,6 +25,7 @@
 #include <pthread.h>
 #include <setjmp.h>
 #include <signal.h>
+#include <spawn.h>	/* posix_spawn (#1146) */
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -4132,6 +4133,618 @@ arm_raise_stop(void)
 }
 
 /*
+ * ── [55] posix_spawn() comes back to its caller (#1146) ────────────────────
+ *
+ * musl's posix_spawn() started its child with __clone(CLONE_VM|CLONE_VFORK),
+ * and libposix-uros's __clone() makes a thread in the caller's own task, with
+ * no TLS: at one processor posix_spawn() answered at once with the thread's
+ * port name for a pid and the program never started, waitpid() saying
+ * ECHILD; at four the thread faulted on its own thread state, and the fault
+ * ended the caller (#1165).  A child of this arm's own calls posix_spawn() on
+ * /hello_world, which exits 0, waits for the pid it was given, and answers
+ * SPAWN_RETURNED when that pid ended with hello_world's status.
+ */
+#define SPAWN_RETURNED	 55	/* [55]/[56]'s child came back, and read right */
+#define SPAWN_BAD_STATUS 56	/* it came back; the status it read was wrong */
+#define SPAWN_FAILED	 57	/* it came back; the call said it failed */
+#define SPAWN_NO_CHILD	 58	/* it came back; the pid it gave is no child */
+
+static int
+spawn_probe(void)
+{
+	char	*argv[2];
+	char	*envp[1];
+	pid_t	pid = 0, got;
+	int	st = 0;
+
+	argv[0] = (char *)"/hello_world";
+	argv[1] = NULL;
+	envp[0] = NULL;
+	if (posix_spawn(&pid, "/hello_world", NULL, NULL, argv, envp) != 0)
+		return SPAWN_FAILED;
+	got = waitpid(pid, &st, 0);
+	if (got < 0 && errno == ECHILD)
+		return SPAWN_NO_CHILD;
+	return got == pid && WIFEXITED(st) && WEXITSTATUS(st) == 0 ?
+	       SPAWN_RETURNED : SPAWN_BAD_STATUS;
+}
+
+/* What [55] and [56] say of their child's answer `r'. */
+static void
+spawn_verdict(int arm, const char *call, int r)
+{
+	if (bounded_fork_refused(arm, r))
+		return;
+	if (r == SPAWN_RETURNED)
+		verdict(arm, 1, "%s came back to its caller, and the status "
+			"of what it started was read", call);
+	else if (r == SPAWN_BAD_STATUS)
+		verdict(arm, 0, "%s came back to its caller, and the status "
+			"read of what it started was not that program's", call);
+	else if (r == SPAWN_FAILED)
+		verdict(arm, 0, "%s came back to its caller, saying it failed",
+			call);
+	else if (r == SPAWN_NO_CHILD)
+		verdict(arm, 0, "%s came back to its caller with a pid that "
+			"names no child of it: waitpid() answered ECHILD", call);
+	else if (r == -1)
+		verdict(arm, 0, "%s did not come back in 10 s, and its caller "
+			"was killed", call);
+	else
+		verdict(arm, 0, "%s did not come back: its caller's pid ended "
+			"with status %d, what it started ended its caller and "
+			"took its place", call, r);
+}
+
+static void
+arm_posix_spawn(void)
+{
+	if (!program_is_there(55, "/hello_world"))
+		return;
+	spawn_verdict(55, "posix_spawn() of /hello_world",
+		      run_bounded(spawn_probe, 10));
+}
+
+/*
+ * ── [56] system() comes back to its caller (#1146) ─────────────────────────
+ *
+ * musl's system() is a posix_spawn() of /bin/sh and a waitpid() of the pid it
+ * gave.  The disk has no /bin/sh, and the right answer is then -1 with
+ * posix_spawn()'s ENOENT; a shell that ran answers 3 in the status.
+ */
+static int
+system_probe(void)
+{
+	int	st = system("exit 3"), e = errno;
+
+	if (st == -1 && e == ECHILD)
+		return SPAWN_NO_CHILD;
+	/* No /bin/sh on the disk: posix_spawn()'s ENOENT, and -1, is right. */
+	if (st == -1)
+		return e == ENOENT && access_by_stat("/bin/sh") != 0 ?
+		       SPAWN_RETURNED : SPAWN_FAILED;
+	return WIFEXITED(st) && WEXITSTATUS(st) == 3 ?
+	       SPAWN_RETURNED : SPAWN_BAD_STATUS;
+}
+
+static void
+arm_system(void)
+{
+	spawn_verdict(56, "system(\"exit 3\")", run_bounded(system_probe, 10));
+}
+
+/*
+ * ── [57]-[62] posix_spawn()'s file actions and attributes (#1165) ─────────
+ *
+ * Each arm's child of its own calls posix_spawn() on /musl_test itself, given
+ * "spawn-child" and what to look at, and waits for it.  The program spawned
+ * looks from inside -- its descriptors, its signal state, its group and its
+ * session -- and exits with a bit for each thing it found wrong, 0 for none
+ * (as_spawn_child()).  The arm's child then looks at its own side, which a
+ * spawn must leave as it was, and answers 0 when all was right, the spawned
+ * program's bits -- the second spawn's three bits up -- or one of SPN_* below.
+ * The descriptors are read, never written: F_PATH, which nobody writes.
+ */
+#define SPN_PROG		"/musl_test"
+/*
+ * The descriptors the arms use, far above what musl_test holds: an arm's child
+ * is a fork, and its close of one it inherited would close the file for
+ * musl_test as well (#932), so it closes none it did not make.
+ */
+#define SPN_OPEN_FD		50	/* [57]: the child's open action */
+#define SPN_DUP_FD		51	/* [57]: a dup2() of it */
+#define SPN_HELD_FD		52	/* [57]: the caller's, closed in the child */
+#define SPN_TO_FD		53	/* [58]: the dup2()'s target */
+#define SPN_CLOEXEC_FD		54	/* [58]: close-on-exec, dup2()'s source */
+#define SPN_UNNAMED_FD		55	/* [58]: close-on-exec, never named */
+#define SPN_A			0x01
+#define SPN_B			0x02
+#define SPN_C			0x04
+#define SPN_SECOND		3		/* the second spawn's bits, shifted */
+#define SPN_CALL_FAILED		100	/* posix_spawn() said it failed */
+#define SPN_NOT_WAITED		101	/* the child's exit status was not read */
+#define SPN_CALLER_HURT		102	/* the caller's own descriptors changed */
+#define SPN_SETUP		103	/* the arm's own opens failed */
+#define SPN_WRONG_ERRNO		104	/* a refusal answered another errno */
+#define SPN_NOT_REFUSED		105	/* posix_spawn() answered 0 where it must
+					   refuse */
+
+static int
+spn_run(const char *mode, const posix_spawn_file_actions_t *fa,
+	const posix_spawnattr_t *attr)
+{
+	char	*argv[4];
+	char	*envp[1];
+	pid_t	pid = 0;
+	int	st = 0;
+
+	argv[0] = (char *)SPN_PROG;
+	argv[1] = (char *)"spawn-child";
+	argv[2] = (char *)mode;
+	argv[3] = NULL;
+	envp[0] = NULL;
+	if (posix_spawn(&pid, SPN_PROG, fa, attr, argv, envp) != 0)
+		return SPN_CALL_FAILED;
+	if (waitpid(pid, &st, 0) != pid || !WIFEXITED(st))
+		return SPN_NOT_WAITED;
+	return WEXITSTATUS(st);
+}
+
+/* F_PATH's first `n' bytes, read by a descriptor of this process's own. */
+static int
+spn_head(unsigned char *buf, int n)
+{
+	int	f = open(F_PATH, O_RDONLY), ok;
+
+	if (f < 0)
+		return 0;
+	ok = read(f, buf, n) == n;
+	(void)close(f);
+	return ok;
+}
+
+/* Whether descriptor `fd' names nothing: what a closed one answers. */
+static int
+spn_closed(int fd)
+{
+	return lseek(fd, 0, SEEK_CUR) == -1 && errno == EBADF;
+}
+
+/* What an arm says of its child's answer `r'. */
+static void
+spn_verdict(int arm, int r, const char *right, const char *subject,
+	    const char *const *bits, int nbits)
+{
+	char		why[320];
+	size_t		n = 0;
+	int		i;
+
+	if (bounded_fork_refused(arm, r))
+		return;
+	if (r == 0) {
+		verdict(arm, 1, "%s", right);
+		return;
+	}
+	if (r == -1)
+		snprintf(why, sizeof why, "its child did not come back in 10 s, "
+			 "or was killed");
+	else if (r == SPN_CALL_FAILED)
+		snprintf(why, sizeof why, "posix_spawn() said it failed");
+	else if (r == SPN_NOT_WAITED)
+		snprintf(why, sizeof why, "the spawned program's exit status "
+			 "was not read");
+	else if (r == SPN_CALLER_HURT)
+		snprintf(why, sizeof why, "the caller's own descriptors were "
+			 "changed by the spawn");
+	else if (r == SPN_SETUP)
+		snprintf(why, sizeof why, "the arm's own opens of %s failed",
+			 F_PATH);
+	else if (r == SPN_WRONG_ERRNO)
+		snprintf(why, sizeof why, "a refusal answered another errno");
+	else if (r == SPN_NOT_REFUSED)
+		snprintf(why, sizeof why, "posix_spawn() answered 0 where it "
+			 "must refuse");
+	else {
+		why[0] = '\0';
+		for (i = 0; i < nbits && n < sizeof why; i++)
+			if (r & (1 << i))
+				n += (size_t)snprintf(why + n, sizeof why - n,
+						      "%s%s", n ? "; " : "",
+						      bits[i]);
+		if (n == 0)
+			snprintf(why, sizeof why, "the child answered %d", r);
+	}
+	verdict(arm, 0, "%s: %s", subject, why);
+}
+
+/*
+ * ── [57] The file actions: open, dup2, close (#1165) ──────────────────────
+ *
+ * The child must find F_PATH open on 50, 51 a dup2() of it at one offset,
+ * and 52, which the caller holds, closed.  The caller must find 50 and 51
+ * still free and 52 still its file: the child's close of a descriptor lent
+ * it tells the file's server nothing, which would close it for the caller as
+ * well (#932).
+ */
+static int
+spawn_probe_actions(void)
+{
+	posix_spawn_file_actions_t fa;
+	unsigned char	want[2 * DUP_READ], got[2 * DUP_READ];
+	int		f, r;
+
+	if (!spn_head(want, sizeof want) || !spn_closed(SPN_OPEN_FD) ||
+	    !spn_closed(SPN_DUP_FD) || !spn_closed(SPN_HELD_FD))
+		return SPN_SETUP;
+	f = open(F_PATH, O_RDONLY);
+	if (f < 0 || dup2(f, SPN_HELD_FD) != SPN_HELD_FD)
+		return SPN_SETUP;
+	(void)close(f);
+	(void)posix_spawn_file_actions_init(&fa);
+	(void)posix_spawn_file_actions_addopen(&fa, SPN_OPEN_FD, F_PATH,
+					       O_RDONLY, 0);
+	(void)posix_spawn_file_actions_adddup2(&fa, SPN_OPEN_FD, SPN_DUP_FD);
+	(void)posix_spawn_file_actions_addclose(&fa, SPN_HELD_FD);
+	r = spn_run("57", &fa, NULL);
+	(void)posix_spawn_file_actions_destroy(&fa);
+	if (r != 0)
+		return r;
+	if (!spn_closed(SPN_OPEN_FD) || !spn_closed(SPN_DUP_FD) ||
+	    lseek(SPN_HELD_FD, 0, SEEK_SET) != 0 ||
+	    read(SPN_HELD_FD, got, sizeof got) != (ssize_t)sizeof got ||
+	    memcmp(got, want, sizeof got) != 0)
+		return SPN_CALLER_HURT;
+	return 0;
+}
+
+static void
+arm_spawn_actions(void)
+{
+	static const char *const bits[] = {
+		"50 did not read F_PATH's first bytes",
+		"51 did not read on from where 50 left: no dup2() of it",
+		"52 was still open in the child",
+	};
+
+	if (!program_is_there(57, SPN_PROG) || !program_is_there(57, F_PATH))
+		return;
+	spn_verdict(57, run_bounded(spawn_probe_actions, 10),
+		    "a spawned child found F_PATH open on 50 by its open action, "
+		    "51 a dup2() of it at the same offset and 52 closed, and "
+		    "the caller its 50 and 51 free and its 52 still its file",
+		    "posix_spawn()'s file actions", bits, 3);
+}
+
+/*
+ * ── [58] A close-on-exec file reaches a spawned child through a dup2() ────
+ *
+ * Only (#1165): 54 and 55 are close-on-exec in the caller, and the child is
+ * asked a dup2() of 54 onto 53.  It must find 53 its file, and 54 and 55
+ * closed, as after a fork and an exec; the caller, 54 and 55 still its files
+ * and 53 free.
+ */
+static int
+spawn_probe_cloexec(void)
+{
+	posix_spawn_file_actions_t fa;
+	unsigned char	buf[DUP_READ];
+	int		a, b, r;
+
+	if (!spn_closed(SPN_TO_FD) || !spn_closed(SPN_CLOEXEC_FD) ||
+	    !spn_closed(SPN_UNNAMED_FD))
+		return SPN_SETUP;
+	a = open(F_PATH, O_RDONLY | O_CLOEXEC);
+	b = open(F_PATH, O_RDONLY | O_CLOEXEC);
+	if (a < 0 || b < 0 ||
+	    dup3(a, SPN_CLOEXEC_FD, O_CLOEXEC) != SPN_CLOEXEC_FD ||
+	    dup3(b, SPN_UNNAMED_FD, O_CLOEXEC) != SPN_UNNAMED_FD)
+		return SPN_SETUP;
+	(void)close(a);
+	(void)close(b);
+	(void)posix_spawn_file_actions_init(&fa);
+	(void)posix_spawn_file_actions_adddup2(&fa, SPN_CLOEXEC_FD, SPN_TO_FD);
+	r = spn_run("58", &fa, NULL);
+	(void)posix_spawn_file_actions_destroy(&fa);
+	if (r != 0)
+		return r;
+	if (!spn_closed(SPN_TO_FD) || lseek(SPN_CLOEXEC_FD, 0, SEEK_SET) != 0 ||
+	    read(SPN_CLOEXEC_FD, buf, sizeof buf) != (ssize_t)sizeof buf ||
+	    lseek(SPN_UNNAMED_FD, 0, SEEK_SET) != 0 ||
+	    read(SPN_UNNAMED_FD, buf, sizeof buf) != (ssize_t)sizeof buf)
+		return SPN_CALLER_HURT;
+	return 0;
+}
+
+static void
+arm_spawn_cloexec(void)
+{
+	static const char *const bits[] = {
+		"53 did not read F_PATH: the dup2() of a close-on-exec 54",
+		"54, close-on-exec, was still open in the child",
+		"55, close-on-exec and never named, was open in the child",
+	};
+
+	if (!program_is_there(58, SPN_PROG) || !program_is_there(58, F_PATH))
+		return;
+	spn_verdict(58, run_bounded(spawn_probe_cloexec, 10),
+		    "a spawned child found 53 a dup2() of the caller's "
+		    "close-on-exec 54, and 54 and 55 closed, and the caller 54 "
+		    "and 55 still its files",
+		    "a close-on-exec file and posix_spawn()", bits, 3);
+}
+
+/*
+ * ── [59] A spawned child's signal mask (#1165) ─────────────────────────────
+ *
+ * The caller's, with SIGUSR2 blocked; and POSIX_SPAWN_SETSIGMASK's, SIGUSR1
+ * alone, when it is asked for.
+ */
+static int
+spawn_probe_mask(void)
+{
+	posix_spawnattr_t	at;
+	sigset_t		s;
+	int			r;
+
+	sigemptyset(&s);
+	sigaddset(&s, SIGUSR2);
+	(void)sigprocmask(SIG_BLOCK, &s, NULL);
+	r = spn_run("59a", NULL, NULL);
+	if (r != 0)
+		return r;
+	(void)posix_spawnattr_init(&at);
+	sigemptyset(&s);
+	sigaddset(&s, SIGUSR1);
+	(void)posix_spawnattr_setsigmask(&at, &s);
+	(void)posix_spawnattr_setflags(&at, POSIX_SPAWN_SETSIGMASK);
+	r = spn_run("59b", NULL, &at);
+	(void)posix_spawnattr_destroy(&at);
+	return r != 0 && r < SPN_CALL_FAILED ? r << SPN_SECOND : r;
+}
+
+static void
+arm_spawn_mask(void)
+{
+	static const char *const bits[] = {
+		"with no mask asked, SIGUSR2, the caller's, was not blocked",
+		"with no mask asked, SIGUSR1 was blocked",
+		"",
+		"with POSIX_SPAWN_SETSIGMASK's SIGUSR1, SIGUSR1 was not blocked",
+		"with POSIX_SPAWN_SETSIGMASK's SIGUSR1, SIGUSR2 was blocked",
+	};
+
+	if (!program_is_there(59, SPN_PROG))
+		return;
+	spn_verdict(59, run_bounded(spawn_probe_mask, 10),
+		    "a spawned child's signal mask was its caller's, SIGUSR2, "
+		    "and POSIX_SPAWN_SETSIGMASK's, SIGUSR1, when asked",
+		    "a spawned child's signal mask", bits, 5);
+}
+
+/*
+ * ── [60] A spawned child's ignored and default signals (#1165) ────────────
+ *
+ * The caller ignores SIGUSR1 and SIGUSR2 and catches SIGTERM, and asks
+ * POSIX_SPAWN_SETSIGDEF for SIGUSR2.  The child must find SIGUSR1 ignored, as
+ * an exec keeps it, SIGUSR2 at its default, and SIGTERM at its default, as an
+ * exec gives back a caught signal.
+ */
+static void
+spn_on_term(int sig)
+{
+	(void)sig;
+}
+
+static int
+spawn_probe_dispositions(void)
+{
+	posix_spawnattr_t	at;
+	struct sigaction	sa;
+	sigset_t		d;
+	int			r;
+
+	memset(&sa, 0, sizeof sa);
+	sa.sa_handler = SIG_IGN;
+	(void)sigaction(SIGUSR1, &sa, NULL);
+	(void)sigaction(SIGUSR2, &sa, NULL);
+	sa.sa_handler = spn_on_term;
+	(void)sigaction(SIGTERM, &sa, NULL);
+	(void)posix_spawnattr_init(&at);
+	sigemptyset(&d);
+	sigaddset(&d, SIGUSR2);
+	(void)posix_spawnattr_setsigdefault(&at, &d);
+	(void)posix_spawnattr_setflags(&at, POSIX_SPAWN_SETSIGDEF);
+	r = spn_run("60", NULL, &at);
+	(void)posix_spawnattr_destroy(&at);
+	return r;
+}
+
+static void
+arm_spawn_dispositions(void)
+{
+	static const char *const bits[] = {
+		"SIGUSR1, ignored by the caller, was not ignored",
+		"SIGUSR2, which POSIX_SPAWN_SETSIGDEF names, was not at its "
+		"default",
+		"SIGTERM, caught by the caller, was not at its default",
+	};
+
+	if (!program_is_there(60, SPN_PROG))
+		return;
+	spn_verdict(60, run_bounded(spawn_probe_dispositions, 10),
+		    "a spawned child kept SIGUSR1 ignored, had SIGUSR2 at its "
+		    "default by POSIX_SPAWN_SETSIGDEF, and SIGTERM, which the "
+		    "caller catches, at its default",
+		    "a spawned child's signal dispositions", bits, 3);
+}
+
+/*
+ * ── [61] A spawned child's process group and session (#1165) ───────────────
+ *
+ * POSIX_SPAWN_SETPGROUP with 0 makes the child a group of its own, and
+ * POSIX_SPAWN_SETSID a session of its own, which proc_server is asked for
+ * before the child runs.
+ */
+static int
+spawn_probe_group(void)
+{
+	posix_spawnattr_t	at;
+	int			r;
+
+	(void)posix_spawnattr_init(&at);
+	(void)posix_spawnattr_setpgroup(&at, 0);
+	(void)posix_spawnattr_setflags(&at, POSIX_SPAWN_SETPGROUP);
+	r = spn_run("61a", NULL, &at);
+	if (r == 0) {
+		(void)posix_spawnattr_setflags(&at, POSIX_SPAWN_SETSID);
+		r = spn_run("61b", NULL, &at);
+		if (r != 0 && r < SPN_CALL_FAILED)
+			r <<= SPN_SECOND;
+	}
+	(void)posix_spawnattr_destroy(&at);
+	return r;
+}
+
+static void
+arm_spawn_group(void)
+{
+	static const char *const bits[] = {
+		"with POSIX_SPAWN_SETPGROUP 0, the child was not its own group",
+		"",
+		"",
+		"with POSIX_SPAWN_SETSID, the child was not its own session",
+		"with POSIX_SPAWN_SETSID, the child was not its own group",
+	};
+
+	if (!program_is_there(61, SPN_PROG))
+		return;
+	spn_verdict(61, run_bounded(spawn_probe_group, 10),
+		    "a spawned child was a process group of its own with "
+		    "POSIX_SPAWN_SETPGROUP, and a session of its own with "
+		    "POSIX_SPAWN_SETSID",
+		    "a spawned child's group and session", bits, 5);
+}
+
+/*
+ * ── [62] What a posix_spawn() refuses, and posix_spawnp()'s search (#1165) ─
+ *
+ * A program that is not there is ENOENT, with the caller still running to be
+ * told; a chdir() action ENOSYS, Uros having no current directory; and
+ * posix_spawnp() finds hello_world in the second directory of PATH.
+ */
+static int
+spawn_probe_refusals(void)
+{
+	posix_spawn_file_actions_t fa;
+	char	*argv[2];
+	char	*envp[1];
+	pid_t	pid = 0;
+	int	st = 0, r;
+
+	argv[0] = (char *)"hello_world";
+	argv[1] = NULL;
+	envp[0] = NULL;
+	r = posix_spawn(&pid, "/musl_test_no_such_program", NULL, NULL, argv,
+			envp);
+	if (r != ENOENT)
+		return r == 0 ? SPN_NOT_REFUSED : SPN_WRONG_ERRNO;
+	(void)posix_spawn_file_actions_init(&fa);
+	(void)posix_spawn_file_actions_addchdir_np(&fa, "/");
+	r = posix_spawn(&pid, "/hello_world", &fa, NULL, argv, envp);
+	(void)posix_spawn_file_actions_destroy(&fa);
+	if (r == 0)
+		(void)waitpid(pid, &st, 0);     /* what it started, reaped */
+	if (r != ENOSYS)
+		return r == 0 ? SPN_NOT_REFUSED : SPN_WRONG_ERRNO;
+	(void)setenv("PATH", "/musl_test_nowhere:/", 1);
+	if (posix_spawnp(&pid, "hello_world", NULL, NULL, argv, envp) != 0)
+		return SPN_CALL_FAILED;
+	if (waitpid(pid, &st, 0) != pid || !WIFEXITED(st) ||
+	    WEXITSTATUS(st) != 0)
+		return SPN_NOT_WAITED;
+	return 0;
+}
+
+static void
+arm_spawn_refusals(void)
+{
+	if (!program_is_there(62, SPN_PROG) || !program_is_there(62, "/hello_world"))
+		return;
+	spn_verdict(62, run_bounded(spawn_probe_refusals, 10),
+		    "posix_spawn() of a program not there answered ENOENT to a "
+		    "caller still running, a chdir action ENOSYS, and "
+		    "posix_spawnp() found hello_world in PATH's second "
+		    "directory, which exited 0",
+		    "posix_spawn()'s refusals and posix_spawnp()'s search",
+		    NULL, 0);
+}
+
+/*
+ * The program [57]-[61] spawn: "spawn-child" and the arm, looking at what it
+ * was handed and exiting with a bit for each thing wrong, 0 for none.
+ */
+static int
+as_spawn_child(const char *mode)
+{
+	unsigned char	want[2 * DUP_READ], got[2 * DUP_READ];
+	struct sigaction sa;
+	sigset_t	cur;
+	int		wrong = 0;
+
+	if (strcmp(mode, "57") == 0) {
+		if (!spn_head(want, sizeof want))
+			return SPN_A | SPN_B;
+		if (read(SPN_OPEN_FD, got, DUP_READ) != DUP_READ ||
+		    memcmp(got, want, DUP_READ) != 0)
+			wrong |= SPN_A;
+		if (read(SPN_DUP_FD, got + DUP_READ, DUP_READ) != DUP_READ ||
+		    memcmp(got + DUP_READ, want + DUP_READ, DUP_READ) != 0)
+			wrong |= SPN_B;
+		if (!spn_closed(SPN_HELD_FD))
+			wrong |= SPN_C;
+	} else if (strcmp(mode, "58") == 0) {
+		if (!spn_head(want, DUP_READ) ||
+		    read(SPN_TO_FD, got, DUP_READ) != DUP_READ ||
+		    memcmp(got, want, DUP_READ) != 0)
+			wrong |= SPN_A;
+		if (!spn_closed(SPN_CLOEXEC_FD))
+			wrong |= SPN_B;
+		if (!spn_closed(SPN_UNNAMED_FD))
+			wrong |= SPN_C;
+	} else if (strcmp(mode, "59a") == 0 || strcmp(mode, "59b") == 0) {
+		int	usr1 = mode[2] == 'b';
+
+		(void)sigprocmask(SIG_BLOCK, NULL, &cur);
+		if (!sigismember(&cur, usr1 ? SIGUSR1 : SIGUSR2))
+			wrong |= SPN_A;
+		if (sigismember(&cur, usr1 ? SIGUSR2 : SIGUSR1))
+			wrong |= SPN_B;
+	} else if (strcmp(mode, "60") == 0) {
+		if (sigaction(SIGUSR1, NULL, &sa) != 0 ||
+		    sa.sa_handler != SIG_IGN)
+			wrong |= SPN_A;
+		if (sigaction(SIGUSR2, NULL, &sa) != 0 ||
+		    sa.sa_handler != SIG_DFL)
+			wrong |= SPN_B;
+		if (sigaction(SIGTERM, NULL, &sa) != 0 ||
+		    sa.sa_handler != SIG_DFL)
+			wrong |= SPN_C;
+	} else if (strcmp(mode, "61a") == 0) {
+		if (getpgrp() != getpid())
+			wrong |= SPN_A;
+	} else if (strcmp(mode, "61b") == 0) {
+		if (getsid(0) != getpid())
+			wrong |= SPN_A;
+		if (getpgrp() != getpid())
+			wrong |= SPN_B;
+	} else {
+		wrong = SPN_A | SPN_B | SPN_C;
+	}
+	printf("musl_test (spawn child %s): %d\n", mode, wrong);
+	return wrong;
+}
+
+/*
  * ── [63] A fork child keeps its parent's signal actions and mask (#1169) ──
  *
  * POSIX has a fork child keep its parent's signal dispositions, and the mask
@@ -4206,6 +4819,112 @@ arm_fork_signals(void)
 		r > 0 && (r & FS_BLOCKED) ? "; SIGALRM NOT kept blocked" : "",
 		r > 0 && (r & (FS_SETUP | FS_NO_EXIT))
 		? "; the parent's setup or the child's exit FAILED" : "");
+}
+
+/*
+ * ── [64] An exec'd image keeps the ignored signals, the mask and the pending
+ *    signals (#1169) ──
+ *
+ * POSIX has an exec keep ignored each signal its caller ignored, put each it
+ * caught back to its default, and keep the calling thread's mask and the
+ * signals pending.  An exec'd image ran __uros_signals_init() from scratch:
+ * every signal at SIG_DFL, the mask empty and nothing pending.  A child
+ * catches SIGUSR1, ignores SIGUSR2, blocks SIGALRM and SIGURG and raises
+ * SIGURG, and execs this program, which reads the four back.  The pending one
+ * is SIGURG, whose default ignores it: an image that kept the pending signals
+ * and not the mask takes it at once, where a pending SIGALRM would end it.
+ * The image sends itself SIGWINCH, whose default ignores it too, before it
+ * reads its pending signals: its signal thread then looks at them again, and
+ * would deliver SIGURG if it counted the image's thread one that has it
+ * unblocked.
+ */
+#define ES_CAUGHT	1	/* SIGUSR1 not back at its default */
+#define ES_IGNORED	2	/* SIGUSR2 not kept ignored */
+#define ES_BLOCKED	4	/* SIGALRM not kept blocked */
+#define ES_SETUP	8	/* the child's sigaction(), raise() or sigprocmask() refused */
+#define ES_EXEC		16	/* the execve() came back */
+#define ES_PENDING	32	/* SIGURG not kept pending */
+
+static volatile sig_atomic_t	es_caught;
+
+static void
+es_handler(int signo)
+{
+	(void)signo;
+	es_caught++;
+}
+
+static int
+exec_signals_run(void)
+{
+	struct sigaction	sa;
+	sigset_t		s, p;
+	char			*argv[3], *envp[1];
+
+	memset(&sa, 0, sizeof sa);
+	sa.sa_handler = es_handler;
+	sigemptyset(&s);
+	sigaddset(&s, SIGALRM);
+	sigaddset(&s, SIGURG);
+	if (sigaction(SIGUSR1, &sa, NULL) != 0 ||
+	    signal(SIGUSR2, SIG_IGN) == SIG_ERR ||
+	    raise(SIGUSR1) != 0 || es_caught != 1 ||
+	    sigprocmask(SIG_BLOCK, &s, NULL) != 0 ||
+	    raise(SIGURG) != 0 || sigpending(&p) != 0 ||
+	    !sigismember(&p, SIGURG))
+		return ES_SETUP;
+	argv[0] = (char *)"/musl_test";
+	argv[1] = (char *)"exec-signals";
+	argv[2] = NULL;
+	envp[0] = NULL;
+	(void)execve(argv[0], argv, envp);
+	return ES_EXEC;
+}
+
+/* [64]'s image: what the exec left it, a bit for each thing otherwise. */
+static int
+as_exec_signals_child(void)
+{
+	struct sigaction	got;
+	sigset_t		cur, p;
+	int			wrong = 0;
+
+	if (sigaction(SIGUSR1, NULL, &got) != 0 || got.sa_handler != SIG_DFL)
+		wrong |= ES_CAUGHT;
+	if (sigaction(SIGUSR2, NULL, &got) != 0 || got.sa_handler != SIG_IGN)
+		wrong |= ES_IGNORED;
+	if (sigprocmask(SIG_BLOCK, NULL, &cur) != 0 ||
+	    !sigismember(&cur, SIGALRM))
+		wrong |= ES_BLOCKED;
+	(void)raise(SIGWINCH);
+	if (sigpending(&p) != 0 || !sigismember(&p, SIGURG))
+		wrong |= ES_PENDING;
+	return wrong;
+}
+
+static void
+arm_exec_signals(void)
+{
+	int	r;
+
+	if (!program_is_there(64, "/musl_test"))
+		return;
+	r = run_bounded(exec_signals_run, 30);
+	if (bounded_fork_refused(64, r))
+		return;
+	verdict(64, r == 0, "an image exec'd after catching SIGUSR1, ignoring "
+		"SIGUSR2 and blocking SIGALRM, SIGURG pending, answered "
+		"%d%s%s%s%s%s%s%s", r,
+		/* not judged here (#839) */
+		r == 0 ? ": SIGUSR1 at its default, SIGUSR2 ignored, SIGALRM "
+		"blocked, SIGURG pending" : "",
+		r < 0 ? ": it did not end in 30 s" : "",
+		r > 0 && (r & ES_CAUGHT) ? "; SIGUSR1 NOT at its default" : "",
+		r > 0 && (r & ES_IGNORED) ? "; SIGUSR2 NOT kept ignored" : "",
+		r > 0 && (r & ES_BLOCKED) ? "; SIGALRM NOT kept blocked" : "",
+		r > 0 && (r & ES_PENDING) ? "; SIGURG NOT pending" : "",
+		r > 0 && (r & (ES_SETUP | ES_EXEC))
+		? "; setup or exec FAILED" : "");
 }
 
 /*
@@ -4818,10 +5537,16 @@ main(int argc, char **argv)
 		return as_exec_child();
 	if (argc > 1 && strcmp(argv[1], "env") == 0)
 		return as_env_child();
+	/* #1169, [64]: an image exec'd with signals caught, ignored, blocked. */
+	if (argc > 1 && strcmp(argv[1], "exec-signals") == 0)
+		return as_exec_signals_child();
 	if (argc > 1 && strcmp(argv[1], "dup") == 0)
 		return as_dup_child();
 	if (argc > 3 && strcmp(argv[1], "waitgone") == 0)
 		return as_waitgone_child(argv[2], argv[3]);
+	/* #1165: what [57]-[61] spawn. */
+	if (argc > 2 && strcmp(argv[1], "spawn-child") == 0)
+		return as_spawn_child(argv[2]);
 
 	printf("musl_test: started -- a static C program, on %zu-bit "
 	       "pointers (#414)\n", sizeof(void *) * 8);
@@ -4901,11 +5626,22 @@ main(int argc, char **argv)
 	arm_raise_handler();
 	arm_raise_stop();
 	arm_fork_signals();
+	arm_exec_signals();
 	arm_thread_masks();
 	/* #1169: a blocked signal waits, for the process and in each thread. */
 	arm_blocked_pending();
 	arm_process_signal();
 	arm_fork_child_count();
+
+	/* #1146: posix_spawn() and system() come back to their caller. */
+	arm_posix_spawn();
+	arm_system();
+	arm_spawn_actions();
+	arm_spawn_cloexec();
+	arm_spawn_mask();
+	arm_spawn_dispositions();
+	arm_spawn_group();
+	arm_spawn_refusals();
 
 	printf("musl_test: %d of %d arms passed%s\n", arms_passed, arms_run,
 	       arms_passed == arms_run ? "" : " -- WRONG");

@@ -6,12 +6,12 @@ Expect: musl_test: \[31\] WRONG -- .*a read on 20 left 21 where it was
 Note: 4 of 4 caught and 4 of 4 passed at 0881d372 on OMEGA, TCG and KVM: in every ablated boot the exec'd child's read of 16 bytes on 20 answered 16 and left 21 at 16, where the fixed tree's moved it to 32
 
 diff --git a/uros/src/lib/libposix-uros/posix_exec_fds.c b/uros/src/lib/libposix-uros/posix_exec_fds.c
-index a3eb8113..dded81bb 100644
+index 7202b03e2..50d829556 100644
 --- a/uros/src/lib/libposix-uros/posix_exec_fds.c
 +++ b/uros/src/lib/libposix-uros/posix_exec_fds.c
-@@ -183,15 +183,7 @@ __uros_absorb_inherited_fds(void)
-     for (i = 0; i < h->count && i < UROS_FD_HANDOFF_MAX; i++) {
-         const struct uros_fd_handoff_rec *r = &h->recs[i];
+@@ -321,15 +321,7 @@ __uros_absorb_inherited_fds(void)
+         if (r->share & UROS_FD_HANDOFF_CLOSE_AFTER)
+             after[nafter++] = r->posix_fd;
  
 -        /* #897: a second name of an earlier record's description.  Only an
 -         * earlier one: same_as is 1 + its index, so it is below i + 1. */
