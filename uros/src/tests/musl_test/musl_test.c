@@ -4855,7 +4855,8 @@ arm_spawn_unhonoured(void)
 		    "POSIX_SPAWN_SETSCHEDULER each refused with ENOSYS, and "
 		    "POSIX_SPAWN_RESETIDS's child started, its effective ids its "
 		    "real ones",
-		    "what a spawn cannot honour, and RESETIDS", bits, 4);
+		    "what a spawn cannot honour, and POSIX_SPAWN_RESETIDS", bits,
+		    4);
 }
 
 /*
