@@ -154,6 +154,12 @@
 #              builds and boots nothing, the first sent the stop while it
 #              runs -- exit 130 within 15 s, the first stopped, the second
 #              never begun
+#   onecommand ablate.sh refuses a run whose Script: lines are in two of its
+#              patches, a widen and the ablation over it each with the same
+#              line, which handed the script its own path (#1165): its --plan
+#              and its --check, 2, naming both; and it plans an ablation whose
+#              widen alone has the line, and checks two chains given together
+#              each alone; nothing is built or booted
 #
 # Each line ends PASS or WRONG; a check that could not be posed says NOT
 # ASKED.  The boots are entry 6's, which ends as soon as ring 3 has answered --
@@ -189,7 +195,7 @@ BUILD=${UROS_BUILD_DIR:-$REPO/uros/build-x86_64}
 LOCK=/tmp/uros-x86_64-run.lock
 ENTRY=6
 KVM=()
-ONLY=bystander,signals,lockover,refuse,tools,endstop,orphan,killed,unitstop,mtstop,abstop,jobstop,jobfail,jobnokvm,deafqemu,expectcut,runexpect,klogloss,longline,bundleend,noentry,runend,judgeharness,toolsdisk,refstale,fixedexpect,tries,suiteruns,i386judge,slots,slotsstop
+ONLY=bystander,signals,lockover,refuse,tools,endstop,orphan,killed,unitstop,mtstop,abstop,jobstop,jobfail,jobnokvm,deafqemu,expectcut,runexpect,klogloss,longline,bundleend,noentry,runend,judgeharness,toolsdisk,refstale,fixedexpect,tries,suiteruns,i386judge,slots,slotsstop,onecommand
 OUT=$HOME/uros-tests/lifecycle/$(date +%Y%m%d-%H%M%S)
 
 while [ $# -gt 0 ]; do
@@ -2087,6 +2093,77 @@ STANDIN
 		done
 		kill -KILL "$ss" 2>/dev/null
 		wait "$ss" 2>/dev/null
+	fi
+fi
+
+# #1165: a run's Script: lines are one command, which one patch of the run
+# has.  ablate.sh took them from every patch, a base's first, and a widen with
+# the same line as the ablation over it handed the script its own path:
+# 1165-terminal-action-skipped and 1165-ush-spawns-without-the-terminal ended
+# with status 2 at their first boot.  Patches made here, each a new file of its
+# own, so that they apply to any tree: a widen with `Script:
+# scripts/onecommand-probe.sh', an ablation over it with the same line, whose
+# --plan and --check must both be refused, 2, naming the two; an ablation over
+# the same widen with no Script: line, as 1009-uart-ring-wait-by-the-clock-alone
+# is, which must be planned; and that one with an ablation of its own lines
+# beside it, two chains, which --check asks each alone and must pass.  The
+# script named is never run: nothing is built or booted.
+if wanted onecommand; then
+	OC=$OUT/onecommand
+	rm -rf "$OC"
+	mkdir -p "$OC/dir"
+	oc_patch() {	# NAME KIND HEADER-LINE...
+		local n=$1 k=$2
+		shift 2
+		printf '%s\n' "Kind: $k" "Issue: #1165" "$@" "" \
+			"diff --git a/onecommand-$n b/onecommand-$n" "new file mode 100644" \
+			"--- /dev/null" "+++ b/onecommand-$n" "@@ -0,0 +1 @@" "+$n" > "$OC/$n.patch"
+	}
+	oc_patch 9999-oc-widen widen "Holds open: nothing -- the widen of the onecommand check" \
+		"Premise: none -- nothing is booted" "Script: scripts/onecommand-probe.sh"
+	oc_patch 9999-oc-doubled ablation "Over: 9999-oc-widen.patch" \
+		"Takes out: nothing -- an ablation of the onecommand check, with the Script: line its widen has" \
+		"Script: scripts/onecommand-probe.sh" "Expect: ^onecommand probe"
+	oc_patch 9999-oc-held ablation "Over: 9999-oc-widen.patch" \
+		"Takes out: nothing -- an ablation of the onecommand check, whose widen has its Script: line" \
+		"Expect: ^onecommand probe"
+	oc_patch 9999-oc-alone ablation \
+		"Takes out: nothing -- an ablation of the onecommand check, with a Script: line and no base" \
+		"Script: scripts/onecommand-probe.sh" "Expect: ^onecommand probe"
+	oc_ablate() {	# OUTPUT-NAME ABLATE-ARGUMENT...
+		local o=$1
+		shift
+		(cd "$REPO" && UROS_ABLATE_DIR="$OC/dir" UROS_ABLATE_REF_BUILD="$BUILD" \
+			scripts/ablate.sh "$@") > "$OC/$o.out" 2>&1
+	}
+	both='^ablate: 9999-oc-widen.patch and 9999-oc-doubled.patch both have Script: lines'
+	oc_ablate plan --plan "$OC/9999-oc-doubled.patch"
+	r=$?
+	if [ $r = 2 ] && grep -q "$both" "$OC/plan.out"; then
+		say "onecommand plan" "--plan of an ablation over a widen, each with the same Script: line: refused, 2, naming both" PASS
+	else
+		say "onecommand plan" "--plan of an ablation over a widen, each with the same Script: line: it came back $r without naming the two ($OC/plan.out)" WRONG
+	fi
+	oc_ablate check --check "$OC/9999-oc-doubled.patch"
+	r=$?
+	if [ $r = 2 ] && grep -q "$both" "$OC/check.out"; then
+		say "onecommand check" "--check of an ablation over a widen, each with the same Script: line: refused, 2, naming both" PASS
+	else
+		say "onecommand check" "--check of an ablation over a widen, each with the same Script: line: it came back $r without naming the two ($OC/check.out)" WRONG
+	fi
+	oc_ablate held --plan "$OC/9999-oc-held.patch"
+	r=$?
+	if [ $r = 0 ] && grep -q '^ablate: plan: scripts/onecommand-probe.sh is run, given: *$' "$OC/held.out"; then
+		say "onecommand held" "--plan of an ablation whose widen alone has the Script: line: planned, 0, the script given nothing" PASS
+	else
+		say "onecommand held" "--plan of an ablation whose widen alone has the Script: line: it came back $r ($OC/held.out)" WRONG
+	fi
+	oc_ablate chains --check "$OC/9999-oc-held.patch" "$OC/9999-oc-alone.patch"
+	r=$?
+	if [ $r = 0 ]; then
+		say "onecommand chains" "--check of two chains given together, each with one patch of Script: lines: each checked alone, 0" PASS
+	else
+		say "onecommand chains" "--check of two chains given together, each with one patch of Script: lines: it came back $r ($OC/chains.out)" WRONG
 	fi
 fi
 
