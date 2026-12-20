@@ -14,10 +14,11 @@
  *   3. char_tty_acquire_ctty(dev_id, sid)                      # bind it as ctty
  *   4. open("/dev/tty", O_RDWR)                                # routed to char_server
  *   5. read line, parse "cmd args [| cmd args ...] [&]",       # job-control loop
- *      fork+execve each command of the pipeline
- *      - foreground: setpgid(child,first), tcsetpgrp(fd,first),
- *                    waitpid(each), tcsetpgrp(fd, getpid())
- *      - background: setpgid(child,first), no tcsetpgrp
+ *      posix_spawn each command of the pipeline (#1165)
+ *      - foreground: its group the first's, the first's tcsetpgrp
+ *                    action, tcsetpgrp(fd,first), waitpid(each),
+ *                    tcsetpgrp(fd, getpid())
+ *      - background: its group the first's, no tcsetpgrp
  *
  * v0.1.0 scope: absolute-path commands only ("/hello_exec"), single
  * "exit" builtin, no quoting, no globbing, no redirections.  Pipelines
@@ -28,6 +29,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
+#include <spawn.h>
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -389,11 +391,22 @@ split_pipeline(char *argv[], char **stage[USH_MAX_STAGES])
 }
 
 /*
- * Run the commands of a pipeline, a child each, in one process group, the
- * first child's: the stdin of each but the first on the read end of the
- * pipe before it, the stdout of each but the last on the write end of the
- * pipe after it, and the group the terminal's foreground while it runs.  A
- * command alone is a pipeline of one.
+ * Run the commands of a pipeline, a task each, started with posix_spawn()
+ * (#1165), in one process group, the first command's: the stdin of each but
+ * the first on the read end of the pipe before it, the stdout of each but the
+ * last on the write end of the pipe after it, and the group the terminal's
+ * foreground while it runs.  A command alone is a pipeline of one.
+ *
+ * A fork child did all that in itself before its execve(), and a command was
+ * two tasks: the copy of the shell, then its image.  A spawn is one, and
+ * each of those steps is the spawn's: the group an attribute, set before the
+ * child runs; SIGINT, SIGQUIT and SIGTSTP, which the shell ignores (#397),
+ * set back to their default by another; the pipe ends file actions; and, for
+ * a foreground job's first command, the terminal given to its group by the
+ * child's tcsetpgrp action before its main().  The shell gives it the
+ * terminal once more after starting the job, as it always did, and the
+ * action is what keeps the first command from reading it before then, from
+ * the background, where SIGTTIN would stop it.
  *
  * #904: the shell closes its copy of each pipe end as soon as the children
  * that use it have theirs.  A write end left open here is a writer that the
@@ -407,7 +420,15 @@ run_pipeline(char **stage[], int n, int bg)
     pid_t pgid      = 0;
     pid_t pgid_self = getpid();
     int   in        = -1;          /* the read end of the pipe before stage i */
-    int   fds[2], i, k, status;
+    int   fds[2], i, k, r, status;
+    posix_spawn_file_actions_t fa;
+    posix_spawnattr_t          attr;
+    sigset_t                   dfl;
+
+    (void)sigemptyset(&dfl);
+    (void)sigaddset(&dfl, SIGINT);
+    (void)sigaddset(&dfl, SIGQUIT);
+    (void)sigaddset(&dfl, SIGTSTP);
 
     for (i = 0; i < n; i++) {
         fds[0] = fds[1] = -1;
@@ -415,43 +436,40 @@ run_pipeline(char **stage[], int n, int bg)
             printf("ush: pipe failed errno=%d\n", errno);
             break;
         }
-        pid[i] = fork();
-        if (pid[i] < 0) {
-            printf("ush: fork failed errno=%d\n", errno);
+        (void)posix_spawn_file_actions_init(&fa);
+        (void)posix_spawnattr_init(&attr);
+        /* First, while tty_fd is still the shell's own descriptor. */
+        if (!bg && i == 0)
+            (void)posix_spawn_file_actions_addtcsetpgrp_np(&fa, tty_fd);
+        if (in >= 0) {
+            (void)posix_spawn_file_actions_adddup2(&fa, in, 0);
+            (void)posix_spawn_file_actions_addclose(&fa, in);
+        }
+        if (fds[1] >= 0) {
+            (void)posix_spawn_file_actions_adddup2(&fa, fds[1], 1);
+            (void)posix_spawn_file_actions_addclose(&fa, fds[1]);
+            (void)posix_spawn_file_actions_addclose(&fa, fds[0]);
+        }
+        (void)posix_spawnattr_setpgroup(&attr, pgid);
+        (void)posix_spawnattr_setsigdefault(&attr, &dfl);
+        (void)posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETPGROUP |
+                                              POSIX_SPAWN_SETSIGDEF);
+        r = posix_spawn(&pid[i], stage[i][0], &fa, &attr, stage[i],
+                        (char *const[]){ NULL });
+        (void)posix_spawn_file_actions_destroy(&fa);
+        (void)posix_spawnattr_destroy(&attr);
+        if (r != 0) {
+            printf("ush: posix_spawn(%s) failed errno=%d\n", stage[i][0], r);
             if (fds[0] >= 0) {
                 (void)close(fds[0]);
                 (void)close(fds[1]);
             }
             break;
         }
-        if (pid[i] == 0) {
-            /* Child: the pipeline's pgrp, foreground if requested. */
-            (void)setpgid(0, pgid);
-            if (!bg && i == 0)
-                (void)tcsetpgrp(tty_fd, getpid());
-            if (in >= 0) {
-                (void)dup2(in, 0);
-                (void)close(in);
-            }
-            if (fds[1] >= 0) {
-                (void)dup2(fds[1], 1);
-                (void)close(fds[1]);
-                (void)close(fds[0]);
-            }
-            /* Undo the shell's own guard (#397): a job must be interruptible
-             * even though the shell that spawned it ignores these. */
-            (void)signal(SIGINT,  SIG_DFL);
-            (void)signal(SIGQUIT, SIG_DFL);
-            (void)signal(SIGTSTP, SIG_DFL);
-            execve(stage[i][0], stage[i], (char *const[]){ NULL });
-            printf("ush: execve(%s) failed errno=%d\n", stage[i][0], errno);
-            _exit(127);
-        }
 
-        /* Parent: race-safe duplicate of setpgid, then its copies go. */
+        /* The group is the first command's; the shell's copies go. */
         if (i == 0)
             pgid = pid[0];
-        (void)setpgid(pid[i], pgid);
         if (in >= 0)
             (void)close(in);
         if (fds[1] >= 0)
