@@ -1087,7 +1087,10 @@ int iommu_fault_takeover_check(unsigned *ran, unsigned *wrong);
  * The same argument as the two above, and the same reason it has to run where
  * nothing is remapped: these words are written once and read only by an engine,
  * so a wrong bit is not a wrong answer -- it is an interrupt delivered to the
- * wrong processor, or one any device can trigger.
+ * wrong processor, or one any device can trigger.  Intel's invalidation
+ * descriptors are among them: a wrong bit in one leaves an entry or a
+ * translation cached after the kernel takes it as forgotten, or a wait that
+ * never sees its own answer (#682).
  */
 int iommu_interrupt_check(unsigned *ran, unsigned *wrong);
 

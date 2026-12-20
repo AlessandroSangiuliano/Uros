@@ -7316,7 +7316,12 @@ static void iommu_selftest(void)
 	 * ⚠️ AND THE WORDS INTERRUPT REMAPPING IS MADE OF, ON EVERY BOARD
 	 * (#598).  An entry is written once and read only by an engine, so a
 	 * wrong bit is not a wrong answer here: it is an interrupt delivered
-	 * to the wrong processor, or one that any device can trigger.
+	 * to the wrong processor, or one that any device can trigger.  Intel's
+	 * invalidation descriptors are checked here too, and a wrong bit in
+	 * one leaves an entry or a translation cached after the kernel takes
+	 * it as forgotten, or a wait that never sees its own answer -- the
+	 * WRONG says all three, where it named only the interrupt and the
+	 * IOTLB's case with #682's drains failed under it (#682).
 	 */
 	{
 		unsigned ran = 0, wrong = 0;
@@ -7332,7 +7337,9 @@ static void iommu_selftest(void)
 			   " ours, and an index's sixteenth bit travels"
 			   " apart\r\n"
 			 : " — WRONG, an interrupt would go somewhere the"
-			   " kernel did not send it\r\n");
+			   " kernel did not send it, an invalidation leave"
+			   " cached what it was sent to forget, or a wait"
+			   " never see its own answer\r\n");
 	}
 
 	/*
