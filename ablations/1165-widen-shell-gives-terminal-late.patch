@@ -1,7 +1,6 @@
 Kind: widen
 Issue: #1165
 Holds open: a foreground job's first command running before the shell gives it the terminal, 500 ms -- ush sleeps between starting the job and its own tcsetpgrp(), so that a first command whose group the spawn did not make the terminal's foreground one finds at its start the shell's group there.  On a good tree the child's tcsetpgrp action has made its group the foreground one before its main(), and fg-probe says so
-Script: scripts/ush-x86_64.py
 Premise: none -- the widen sleeps 500 ms before the shell's own tcsetpgrp() on every foreground job, whatever the boot
 
 diff --git a/uros/src/cmds/ush/ush.c b/uros/src/cmds/ush/ush.c
