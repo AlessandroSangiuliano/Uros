@@ -180,6 +180,20 @@
 #              flavour dispatch's PASS, FAIL, never ended; and act_test started,
 #              an arm's WRONG and nothing more FAILS, never ended, the WRONG
 #              shown beneath
+#   flavourlog the build's flavour is read from the log (#1117): a run's
+#              conditions say its build's; a log whose bootstrap loads a
+#              program and says none of a development build's self-tests,
+#              judged beside a build that is a development cache and beside
+#              one that is a release cache, FAILS beside both when its
+#              conditions say development, passes beside both when they say
+#              release, and with no such field is judged by the cache beside
+#              it, the verdict saying so
+#   i386flavour suite-i386.sh --judge reads it from the log too (#1117):
+#              i386judge's passing log with conditions that say release
+#              passes beside a development cache, with conditions that say
+#              development FAILS beside a release one, the self-tests' lines
+#              never said, and with no conditions is judged by the cache,
+#              saying so
 #
 # Each line ends PASS or WRONG; a check that could not be posed says NOT
 # ASKED.  The boots are entry 6's, which ends as soon as ring 3 has answered --
@@ -215,7 +229,7 @@ BUILD=${UROS_BUILD_DIR:-$REPO/uros/build-x86_64}
 LOCK=/tmp/uros-x86_64-run.lock
 ENTRY=6
 KVM=()
-ONLY=bystander,signals,lockover,refuse,tools,endstop,orphan,killed,unitstop,mtstop,abstop,jobstop,jobfail,jobnokvm,deafqemu,expectcut,runexpect,klogloss,longline,bundleend,noentry,runend,judgeharness,toolsdisk,refstale,fixedexpect,tries,suiteruns,i386judge,slots,slotsstop,onecommand,stayend,bundlepairs,endwrong
+ONLY=bystander,signals,lockover,refuse,tools,endstop,orphan,killed,unitstop,mtstop,abstop,jobstop,jobfail,jobnokvm,deafqemu,expectcut,runexpect,klogloss,longline,bundleend,noentry,runend,judgeharness,toolsdisk,refstale,fixedexpect,tries,suiteruns,i386judge,slots,slotsstop,onecommand,stayend,bundlepairs,endwrong,flavourlog,i386flavour
 OUT=$HOME/uros-tests/lifecycle/$(date +%Y%m%d-%H%M%S)
 
 while [ $# -gt 0 ]; do
@@ -2458,6 +2472,176 @@ if wanted endwrong; then
 		else
 			say "endwrong quiet" "act_test started, an arm's WRONG and nothing more: exit $ew_rc_quiet, $(ew_head "$EW/quiet.judge"), the WRONG $(grep -qF -- 'the message came back as id 42' "$EW/quiet.judge" && echo shown || echo 'not shown') ($EW/quiet.judge)" WRONG
 		fi
+	fi
+fi
+
+# ── flavourlog ────────────────────────────────────────────────────────
+# #1117: the build's flavour (#485) is read from the log.  The verdict read it
+# from the cache of the build beside the harness that judged, so one log had
+# two verdicts on two machines: ~/uros-tests/1037/x86-release.log passed live,
+# and judged beside a development build it failed on #1000's pair.  A stand-in
+# in front of the real qemu prints a boot of entry 14 to its end, as runend's
+# end does, and the run's conditions must say its build's flavour.  A copy of
+# its log in which bootstrap loads a program, and no self-test a development
+# build makes says a line, is given conditions that say development, that say
+# release and that say nothing, and each is judged by --judge beside two
+# builds that are a cache each, one development and one release:
+#   cond          the run's conditions say the flavour of the build this
+#                 check is given;
+#   devdev devrel development in the log: FAILED beside either, the same
+#                 pair unended;
+#   reldev relrel release in the log: passed beside either, the verdict
+#                 saying that a release build was asked nothing only a
+#                 development build makes;
+#   olddev oldrel nothing in the log: judged by the build beside it, FAILED
+#                 and passed, the verdict saying where it read the flavour.
+if wanted flavourlog; then
+	FL=$OUT/flavourlog
+	mkdir -p "$FL/bin" "$FL/development-build" "$FL/release-build"
+	echo 'UROS_KERNEL_FLAVOR:STRING=development' > "$FL/development-build/CMakeCache.txt"
+	echo 'UROS_KERNEL_FLAVOR:STRING=release' > "$FL/release-build/CMakeCache.txt"
+	{
+		echo '#!/bin/bash'
+		echo '# A guest of entry 14 whose log the flavourlog check makes its own from (#1117).'
+		echo 'echo "UrMach x86-64: reached 32-bit multiboot entry"'
+		echo 'echo "UrMach x86-64: entering setup_main"'
+		echo 'echo "startup: first thread"'
+		echo 'echo "state_test: PASS — 54 checks on the flavour dispatch: counts, refusals, and 44 words of registers out and back (#408)"'
+		echo 'echo "cow_test: started"'
+		echo 'echo "cow_test: 3 of 3 arms passed"'
+		echo 'while :; do sleep 1 & wait $!; done'
+	} > "$FL/bin/qemu-system-x86_64"
+	chmod +x "$FL/bin/qemu-system-x86_64"
+	KEPT_PATH=$PATH
+	PATH=$FL/bin:$PATH
+	UROS_X86_64_LOG="$FL/base.log" "$REPO/scripts/run-x86_64.sh" "${KVM[@]}" \
+		--entry 14 120 > "$FL/base.out" 2>&1
+	fl_rc_base=$?
+	PATH=$KEPT_PATH
+	fl_head() {	# FILE: the verdict's first line
+		grep -m1 -E '^  (passed|FAILED|NOT SEEN WHOLE)' "$1" || echo "no verdict"
+	}
+	fl_want=$(sed -n 's/^UROS_KERNEL_FLAVOR:[A-Z]*=//p' "$BUILD/CMakeCache.txt" 2>/dev/null)
+	fl_want=${fl_want:-development}
+	if [ "$fl_rc_base" != 0 ] ||
+	   ! grep -q '^  passed: reached the end, nothing unexplained' "$FL/base.out"; then
+		say flavourlog "the stand-in's run to entry 14's end did not pass as it is: exit $fl_rc_base, $(fl_head "$FL/base.out") ($FL/base.out), so nothing made from it could be asked" "NOT ASKED"
+	else
+		fl_said=$(sed -n 's/^  flavour:      //p' "$FL/base.log" | tail -n 1)
+		if [ "${fl_said%%[ ,:]*}" = "$fl_want" ]; then
+			say "flavourlog cond" "the run's conditions say its build's flavour, $fl_want: \"$fl_said\"" PASS
+		else
+			say "flavourlog cond" "the run's conditions say ${fl_said:-no flavour}, where its build's cache says $fl_want ($FL/base.log)" WRONG
+		fi
+		# The copies: bootstrap loads a program, and the field is written
+		# anew after the build's, or not at all.
+		for f in dev rel old; do
+			awk -v f=$f '
+				/^  flavour:      / { next }
+				{ print }
+				/^state_test: / { print "bootstrap: loading /dev/boot_device/mach_servers/cap_server" }
+				/^  build:        / && f == "dev" { print "  flavour:      development, the stand-in of the flavourlog check" }
+				/^  build:        / && f == "rel" { print "  flavour:      release, the stand-in of the flavourlog check" }
+			' "$FL/base.log" > "$FL/$f.log"
+			for b in development release; do
+				UROS_BUILD_DIR="$FL/$b-build" "$REPO/scripts/run-x86_64.sh" --judge "$FL/$f.log" \
+					> "$FL/$f-$b.judge" 2>&1
+				eval "fl_rc_${f}_$b=\$?"
+			done
+		done
+		fl_dd=$(fl_head "$FL/dev-development.judge")
+		fl_dr=$(fl_head "$FL/dev-release.judge")
+		if [ "$fl_rc_dev_development" = 1 ] && [ "$fl_rc_dev_release" = 1 ] &&
+		   printf '%s\n' "$fl_dd" | grep -q "^  FAILED: 'bootstrap: loading \[^0-9\]' appeared and .* never did" &&
+		   [ "$fl_dd" = "$fl_dr" ]; then
+			say "flavourlog devdev devrel" "development in the log: FAILED beside a development build and beside a release one, the same pair unended" PASS
+		else
+			say "flavourlog devdev devrel" "development in the log: exit $fl_rc_dev_development beside a development build, $fl_dd; exit $fl_rc_dev_release beside a release one, $fl_dr ($FL/dev-*.judge)" WRONG
+		fi
+		fl_rel_said='^  a release build, as its conditions say: '
+		if [ "$fl_rc_rel_development" = 0 ] && [ "$fl_rc_rel_release" = 0 ] &&
+		   grep -q '^  passed: reached the end, nothing unexplained' "$FL/rel-development.judge" &&
+		   grep -q '^  passed: reached the end, nothing unexplained' "$FL/rel-release.judge" &&
+		   grep -q "$fl_rel_said" "$FL/rel-development.judge" &&
+		   grep -q "$fl_rel_said" "$FL/rel-release.judge"; then
+			say "flavourlog reldev relrel" "release in the log: passed beside a development build and beside a release one, the verdict saying a release build is asked nothing only a development one makes" PASS
+		else
+			say "flavourlog reldev relrel" "release in the log: exit $fl_rc_rel_development beside a development build, $(fl_head "$FL/rel-development.judge"); exit $fl_rc_rel_release beside a release one, $(fl_head "$FL/rel-release.judge") ($FL/rel-*.judge)" WRONG
+		fi
+		if [ "$fl_rc_old_development" = 1 ] && [ "$fl_rc_old_release" = 0 ] &&
+		   grep -q "^  flavour: development, read from $FL/development-build's cache" "$FL/old-development.judge" &&
+		   grep -q "^  flavour: release, read from $FL/release-build's cache" "$FL/old-release.judge"; then
+			say "flavourlog olddev oldrel" "nothing in the log: judged by the build beside it, FAILED and passed, the verdict saying where it read the flavour" PASS
+		else
+			say "flavourlog olddev oldrel" "nothing in the log: exit $fl_rc_old_development beside a development build, $(fl_head "$FL/old-development.judge"); exit $fl_rc_old_release beside a release one, $(fl_head "$FL/old-release.judge"); the source said: $(grep -c '^  flavour: .*, read from ' "$FL"/old-*.judge | tr '\n' ' ')" WRONG
+		fi
+	fi
+fi
+
+# ── i386flavour ───────────────────────────────────────────────────────
+# #1117: suite-i386.sh's --judge read the flavour from the cache beside it as
+# run-x86_64.sh's did, and the i386 suite's logs are run-qemu.sh's, whose
+# conditions say it now.  i386judge's passing log, which says none of the
+# self-tests bootstrap and the name server make in a development build, is
+# given conditions:
+#   reldev  that say release, judged beside a development build: PASSED;
+#   devrel  that say development, beside a release one: FAILED, bootstrap's
+#           self-test of notifications never said;
+#   old     none, beside a release build: PASSED, saying the flavour was read
+#           from that build's cache.
+if wanted i386flavour; then
+	I8=$OUT/i386flavour
+	mkdir -p "$I8/development-build" "$I8/release-build"
+	echo 'UROS_KERNEL_FLAVOR:STRING=development' > "$I8/development-build/CMakeCache.txt"
+	echo 'UROS_KERNEL_FLAVOR:STRING=release' > "$I8/release-build/CMakeCache.txt"
+	printf '%s\n' \
+		'pthread_test: ALL 23 TESTS PASSED' \
+		'cap_test: ALL TESTS PASSED' \
+		'(hello_server): exec tests: started' \
+		'(hello_server): spawned /hello_dyn pid=7 task=0x1b03' \
+		'hello_dyn: reached main via ld-musl' \
+		'(hello_server): spawned /dlopen_test pid=8 task=0x1c03' \
+		'dlopen_test: PASS — dlopen end-to-end works' \
+		'(hello_server): exec tests: 4 of 4 arms passed' \
+		'(hello_server): console: a NUL in the middle of this line went out' \
+		'(hello_server): console: a line of 155 characters, more than the 80 bytes musl formats at a time unbuffered, with a conversion after them: this one (#764)' \
+		'  protected payload: 3 PASS, 0 FAIL' \
+		'=== Benchmark complete ===' > "$I8/lines"
+	for f in rel dev; do
+		case $f in
+		rel)	fw=release ;;
+		*)	fw=development ;;
+		esac
+		{
+			echo '=== run conditions (#516) ==='
+			echo '  target:       i386'
+			echo "  flavour:      $fw, the stand-in of the i386flavour check"
+			echo '=== end run conditions ==='
+			cat "$I8/lines"
+		} > "$I8/$f.log"
+	done
+	i8_judge() {	# NAME LOG BUILD
+		UROS_BUILD_DIR="$I8/$3-build" "$REPO/scripts/suite-i386.sh" --judge "$2" > "$I8/$1.out" 2>&1
+		eval "i8_rc_$1=\$?"
+	}
+	i8_judge reldev "$I8/rel.log" development
+	i8_judge devrel "$I8/dev.log" release
+	i8_judge old "$I8/lines" release
+	if [ "$i8_rc_reldev" = 0 ] && grep -q ': PASSED$' "$I8/reldev.out"; then
+		say "i386flavour reldev" "release in the log, beside a development build: PASSED" PASS
+	else
+		say "i386flavour reldev" "release in the log, beside a development build: exit $i8_rc_reldev, $(tail -n 1 "$I8/reldev.out") ($I8/reldev.out)" WRONG
+	fi
+	if [ "$i8_rc_devrel" = 1 ] &&
+	   grep -q "never said: bootstrap: making the four notifications it does not ask for" "$I8/devrel.out"; then
+		say "i386flavour devrel" "development in the log, beside a release build: FAILED, bootstrap's self-test of notifications never said" PASS
+	else
+		say "i386flavour devrel" "development in the log, beside a release build: exit $i8_rc_devrel, $(tail -n 1 "$I8/devrel.out") ($I8/devrel.out)" WRONG
+	fi
+	if [ "$i8_rc_old" = 0 ] && grep -q "flavour release, read from $I8/release-build's cache" "$I8/old.out"; then
+		say "i386flavour old" "no conditions, beside a release build: PASSED, saying where it read the flavour" PASS
+	else
+		say "i386flavour old" "no conditions, beside a release build: exit $i8_rc_old, $(tail -n 1 "$I8/old.out"), the source $(grep -q "read from $I8/release-build's cache" "$I8/old.out" && echo said || echo 'not said') ($I8/old.out)" WRONG
 	fi
 fi
 
