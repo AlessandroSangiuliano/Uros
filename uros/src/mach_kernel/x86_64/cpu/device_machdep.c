@@ -1423,6 +1423,12 @@ device_md_dma_revoke(unsigned int bdf, unsigned long pa, unsigned long size)
 }
 
 int
+device_md_dma_still_granted(unsigned long pa, unsigned long size)
+{
+	return iommu_grant_stands((uint64_t)pa, (uint64_t)size);	/* #610 */
+}
+
+int
 device_md_dma_faults(unsigned int bdf, struct device_md_faults *a)
 {
 	struct iommu_fault_answer f;

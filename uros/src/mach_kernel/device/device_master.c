@@ -30,6 +30,7 @@
  */
 
 #include <pci.h>
+#include <mach_assert.h>	/* #610: the development kernel's free check */
 
 #include <mach/kern_return.h>
 #include <mach/mach_types.h>
@@ -2240,6 +2241,21 @@ dma_memory_give_back(vm_map_t map, vm_offset_t kva, vm_size_t size,
 		       round_page(size) == PAGE_SIZE ? "it" : "them");
 		return;
 	}
+#if MACH_ASSERT
+	/*
+	 * And a development kernel looks before it frees: a grant of this
+	 * buffer that still stands -- the record every revoke looks up, by its
+	 * first frame and size -- is a device that may still reach it.  Said,
+	 * WRONG, and the memory freed as asked, so that the run goes on to the
+	 * next question.
+	 */
+	if (device_md_dma_still_granted(
+		(unsigned long)pmap_extract(pmap_kernel(), kva),
+		(unsigned long)round_page(size)))
+		printf("device: WRONG, a DMA buffer at 0x%lx is freed while a "
+		       "device's grant of it stands (#610)\n",
+		       (unsigned long)kva);
+#endif
 	kmem_free(map, kva, size);
 }
 

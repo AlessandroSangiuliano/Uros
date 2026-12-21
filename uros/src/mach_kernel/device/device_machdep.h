@@ -477,6 +477,15 @@ extern int		device_md_dma_revoke(unsigned int bdf,
 					     unsigned long size);
 
 /*
+ * #610: whether some device's grant of [pa, pa + size) still stands -- what
+ * device_md_dma_revoke() would find to take back.  Non-zero when one does;
+ * zero i386 always, and wherever nothing isolates.  A development kernel asks
+ * it of memory it is about to free (dma_memory_give_back()).
+ */
+extern int		device_md_dma_still_granted(unsigned long pa,
+						    unsigned long size);
+
+/*
  * What the machine knows of this device's refused DMA requests (#599): how
  * many since boot and the last address refused, how many times refusals may
  * have gone uncounted, and how many of the count this call itself had to read

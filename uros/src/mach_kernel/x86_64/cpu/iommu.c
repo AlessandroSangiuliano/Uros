@@ -4318,6 +4318,28 @@ int iommu_revoke(uint16_t bdf, uint64_t pa, uint64_t size)
 }
 
 /*
+ * #610: whether any device's grant of [pa, pa + size) still stands -- the
+ * record a revoke looks up, in every domain.  A free path asks it of memory it
+ * is about to give back: a grant still standing is a device that may still
+ * reach the memory, which then reaches whoever is given it next.
+ */
+int iommu_grant_stands(uint64_t pa, uint64_t size)
+{
+	int stands = 0;
+
+	mutex_lock(&iommu_domain_lock);
+	for (unsigned d = 0; d < ndevice_domains && !stands; d++)
+		for (unsigned i = 0; i < device_domains[d].ngrants; i++)
+			if (device_domains[d].grants[i].pa == pa
+			    && device_domains[d].grants[i].size == size) {
+				stands = 1;
+				break;
+			}
+	domain_unlock();
+	return stands;
+}
+
+/*
  * #610: what a revoke takes back, asked at every boot and on every board of a
  * scratch domain in each table format -- the grant_take_back() a revoke runs,
  * on grants recorded as a grant records them.  The tables are real and no

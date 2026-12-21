@@ -1346,6 +1346,12 @@ int iommu_domain_release(uint16_t bdf);
 int iommu_revoke(uint16_t bdf, uint64_t pa, uint64_t size);
 
 /*
+ * #610: whether any device's grant of [pa, pa + size) still stands -- the
+ * record iommu_revoke() looks up, in every domain.  Non-zero when one does.
+ */
+int iommu_grant_stands(uint64_t pa, uint64_t size);
+
+/*
  * Whether a device is in a domain, or still passing through.
  *
  * 🔑 "No" IS the answer for most devices, and it is the one worth reporting: a

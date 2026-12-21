@@ -582,6 +582,14 @@ device_md_dma_revoke(unsigned int bdf, unsigned long pa, unsigned long size)
 }
 
 int
+device_md_dma_still_granted(unsigned long pa, unsigned long size)
+{
+	(void)pa;
+	(void)size;
+	return 0;				/* #610: nothing is ever granted */
+}
+
+int
 device_md_dma_faults(unsigned int bdf, struct device_md_faults *a)
 {
 	/*
