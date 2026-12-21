@@ -223,6 +223,13 @@
 #              state_test's second half, 1 with -r's line and 45 with each of
 #              its three, as it should be, and each without one WRONG, naming
 #              the flag; entry 14, which exists for none, as it should be
+#   judgecounts three judges count what they asked of one line (#1118): by -J,
+#              hpetgaps with each of the gapped board's six window-0 lines,
+#              as it should be, and without cpu 3's WRONG; restart with its
+#              reset taken, as it should be, and with "reset: still running"
+#              after it WRONG; and char with char_test's 3 of 3, [2] alone
+#              NOT ASKED, as it should be, with [3] NOT ASKED and 2 of 2 WRONG,
+#              and with 2 of 3 WRONG
 #
 # Each line ends PASS or WRONG; a check that could not be posed says NOT
 # ASKED.  The boots are entry 6's, which ends as soon as ring 3 has answered --
@@ -258,7 +265,7 @@ BUILD=${UROS_BUILD_DIR:-$REPO/uros/build-x86_64}
 LOCK=/tmp/uros-x86_64-run.lock
 ENTRY=6
 KVM=()
-ONLY=bystander,signals,lockover,refuse,tools,endstop,orphan,killed,unitstop,mtstop,abstop,jobstop,jobfail,jobnokvm,deafqemu,expectcut,runexpect,klogloss,longline,bundleend,noentry,runend,judgeharness,toolsdisk,refstale,fixedexpect,tries,suiteruns,i386judge,slots,slotsstop,onecommand,stayend,bundlepairs,endwrong,flavourlog,i386flavour,keyedpairs,minors,alonecpus,flagtook
+ONLY=bystander,signals,lockover,refuse,tools,endstop,orphan,killed,unitstop,mtstop,abstop,jobstop,jobfail,jobnokvm,deafqemu,expectcut,runexpect,klogloss,longline,bundleend,noentry,runend,judgeharness,toolsdisk,refstale,fixedexpect,tries,suiteruns,i386judge,slots,slotsstop,onecommand,stayend,bundlepairs,endwrong,flavourlog,i386flavour,keyedpairs,minors,alonecpus,flagtook,judgecounts
 OUT=$HOME/uros-tests/lifecycle/$(date +%Y%m%d-%H%M%S)
 
 while [ $# -gt 0 ]; do
@@ -3114,6 +3121,59 @@ if wanted flagtook; then
 			say "flagtook $n" "entry $e: exit $rc, \"$said\", where exit $want_rc and \"$want\" are asked ($FT/$n.judge)" WRONG
 		fi
 	done
+fi
+
+# ── judgecounts ───────────────────────────────────────────────────────
+# #1118: three judges asked one line where the question is a count.  hpetgaps
+# asked cpu 5's window-0 line, and a boot that lost cpu 3 or 4 of the gapped
+# topology passed; restart took "writing ... to the FADT's reset register",
+# said before the write, for a reset that worked, where "reset: still running"
+# after it says it did nothing and 0xcf9 restarted the machine instead; char
+# printed char_test's count and did not compare it, and an arm that says NOT
+# ASKED is taken off it, so 2 of 2 passed without [3], the COM1 ownership
+# check the char build exists for.  By -J over logs of the kernel's and the
+# test's own lines, as boots of entries 22, 42 and 14 @char said them, beside
+# a harness that passed the boot.
+if wanted judgecounts; then
+	JC=$OUT/judgecounts
+	mkdir -p "$JC"
+	printf '%s\n' "  passed: reached the end, nothing unexplained" > "$JC/passed.out"
+	for c in 0 1 2 3 4 5; do
+		echo "clock_event: cpu $c took 101 ticks in window 0, 1004 per mille of nominal by the TSC, 1005 by the PM timer"
+	done > "$JC/gapsall.log"
+	grep -v 'cpu 3 took' "$JC/gapsall.log" > "$JC/gapsno3.log"
+	zone="reset: the zone at 0x1000 reads back as ramoops would read it: signature, start 0 and size 4096 as written, the 512 bytes hashing as written and beginning with the 64 kept before it existed, 0 dropped"
+	printf '%s\n' "reset: -b: 20 seconds since the scheduler started" "$zone" \
+		"reset: writing 0x0f to the FADT's reset register" > "$JC/restartok.log"
+	{ cat "$JC/restartok.log"; echo "reset: still running 100 ms after the FADT's register was written"; \
+	  echo "reset: port 0xcf9, 0x02 then 0x06"; } > "$JC/restartstill.log"
+	printf '%s\n' 'console: COM1 handed over to its driver' \
+		"char_server: forwarding the kernel's klog to the tty it now owns" \
+		'char_test: [1] this line left through char_server' \
+		'char_test: [2] NOT ASKED — nothing was typed in 40 tries, so the input path was never exercised' > "$JC/charhead"
+	{ cat "$JC/charhead"; echo 'char_test: [3] COM1 0x3ff is refused to this task, COM2 0x2ff too until this task claims it, and then it is written'; \
+	  echo 'char_test: 3 of 3 arms passed'; } > "$JC/charok.log"
+	{ cat "$JC/charhead"; echo 'char_test: [3] NOT ASKED — no uart module attached on COM2'; \
+	  echo 'char_test: 2 of 2 arms passed'; } > "$JC/char3.log"
+	{ cat "$JC/charhead"; echo 'char_test: [3] WRONG — COM1 was written by this task'; \
+	  echo 'char_test: 2 of 3 arms passed -- WRONG'; } > "$JC/charcount.log"
+	jc() {	# NAME KIND ENTRY SMP WANTED-RC WANTED-TAIL
+		"$REPO/scripts/merge-test-x86_64.sh" -J "$2" "$JC/passed.out" "$JC/$1.log" "$3" kvm "$4" > "$JC/$1.judge" 2>&1
+		local rc=$? said
+		said=$(tail -n 1 "$JC/$1.judge")
+		if [ "$rc" = "$5" ] && [ "${said#*-- }" = "$6" ]; then
+			say "judgecounts $1" "$said" PASS
+		else
+			say "judgecounts $1" "exit $rc, \"$said\", where exit $5 and \"$6\" are asked ($JC/$1.judge)" WRONG
+		fi
+	}
+	jc gapsall hpetgaps 22 6,sockets=2,cores=3 0 'as it should be'
+	jc gapsno3 hpetgaps 22 6,sockets=2,cores=3 1 "WRONG (no window-0 line of cpu 3, of the board's 6)"
+	jc restartok restart 42 4 0 'as it should be'
+	jc restartstill restart 42 4 1 "WRONG (the reset it wrote did not take: reset: still running 100 ms after the FADT's register was written)"
+	jc charok char 14 4 0 'as it should be (char_test: 3 of 3 arms passed)'
+	jc char3 char 14 4 1 'WRONG (char_test did not ask [3]: char_test: 2 of 2 arms passed)'
+	jc charcount char 14 4 1 'WRONG (char_test: 2 of 3 arms passed, an arm it asked did not pass)'
 fi
 
 echo "lifecycle: $pass PASS, $wrong WRONG, $unasked NOT ASKED -- $OUT"
