@@ -1867,6 +1867,9 @@ echo "merge-test: $LOST whose kernel log lost bytes on the way to the wire, $UNS
 echo "$PATCHES_SAID"
 echo "$SWEEP_SAID"
 echo "$FIXED_SAID"
+# #1118: and #839's, which the exit counts as UNWORDED: without it a run
+# could end "0 wrong" and exit 1, its reason at the top of the log alone.
+echo "$WORDS_SAID"
 echo "$PAIRS_SAID"
 echo "merge-test: $WRONG wrong"
 # #951: and a stopped run dies of the signal, as run-x86_64.sh does, so that
