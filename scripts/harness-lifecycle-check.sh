@@ -230,6 +230,9 @@
 #              after it WRONG; and char with char_test's 3 of 3, [2] alone
 #              NOT ASKED, as it should be, with [3] NOT ASKED and 2 of 2 WRONG,
 #              and with 2 of 3 WRONG
+#   notstarted the merge test's not_started(), taken from it as it is (#1118):
+#              run-x86_64.sh's 2 and ush-x86_64.py's refusal are runs not made,
+#              and ush-x86_64.py's boot that never reached its prompt is not
 #
 # Each line ends PASS or WRONG; a check that could not be posed says NOT
 # ASKED.  The boots are entry 6's, which ends as soon as ring 3 has answered --
@@ -265,7 +268,7 @@ BUILD=${UROS_BUILD_DIR:-$REPO/uros/build-x86_64}
 LOCK=/tmp/uros-x86_64-run.lock
 ENTRY=6
 KVM=()
-ONLY=bystander,signals,lockover,refuse,tools,endstop,orphan,killed,unitstop,mtstop,abstop,jobstop,jobfail,jobnokvm,deafqemu,expectcut,runexpect,klogloss,longline,bundleend,noentry,runend,judgeharness,toolsdisk,refstale,fixedexpect,tries,suiteruns,i386judge,slots,slotsstop,onecommand,stayend,bundlepairs,endwrong,flavourlog,i386flavour,keyedpairs,minors,alonecpus,flagtook,judgecounts
+ONLY=bystander,signals,lockover,refuse,tools,endstop,orphan,killed,unitstop,mtstop,abstop,jobstop,jobfail,jobnokvm,deafqemu,expectcut,runexpect,klogloss,longline,bundleend,noentry,runend,judgeharness,toolsdisk,refstale,fixedexpect,tries,suiteruns,i386judge,slots,slotsstop,onecommand,stayend,bundlepairs,endwrong,flavourlog,i386flavour,keyedpairs,minors,alonecpus,flagtook,judgecounts,notstarted
 OUT=$HOME/uros-tests/lifecycle/$(date +%Y%m%d-%H%M%S)
 
 while [ $# -gt 0 ]; do
@@ -867,7 +870,8 @@ fi
 # gives run-x86_64.sh only its list's options, so its boot cannot be held at
 # -S: it boots entry 1, its shortest line judged by the harness, and the
 # signal goes as soon as that boot's qemu is there; a boot that ended first
-# makes the check one that could not be posed.
+# makes the check one that could not be posed.  #1118: and its summary, beside
+# the total, says #839's verdict, which the run's exit counts.
 if wanted mtstop; then
 	acc=tcg
 	[ ${#KVM[@]} = 0 ] || acc=kvm
@@ -909,6 +913,13 @@ if wanted mtstop; then
 				left="$left; it did not say it stopped at boot 1 of 1: $(grep -a '^merge-test: stopped' "$OUT/mtstop.out" || echo 'it said nothing of it')"
 			grep -aqE '^merge-test: [0-9]+ wrong$' "$OUT/mtstop.out" ||
 				left="$left; it printed no total"
+			# #1118: and its summary says #839's verdict, which its exit
+			# counts: a run could end "0 wrong" and exit 1.
+			awk '/^merge-test: [0-9]+ where the debug registers came back/ { s = 1; w = 0 }
+			     s && /^merge-test: self-tests: / { w = 1 }
+			     s && /^merge-test: [0-9]+ wrong$/ { found = w }
+			     END { exit !found }' "$OUT/mtstop.out" ||
+				left="$left; its summary did not say #839's verdict"
 			[ "$ended" = "signal $(kill -l TERM)" ] ||
 				left="$left; it ended by ${ended:-nothing said}, not by the signal"
 			if [ -n "$left" ]; then
@@ -3174,6 +3185,40 @@ if wanted judgecounts; then
 	jc charok char 14 4 0 'as it should be (char_test: 3 of 3 arms passed)'
 	jc char3 char 14 4 1 'WRONG (char_test did not ask [3]: char_test: 2 of 2 arms passed)'
 	jc charcount char 14 4 1 'WRONG (char_test: 2 of 3 arms passed, an arm it asked did not pass)'
+fi
+
+# ── notstarted ────────────────────────────────────────────────────────
+# #1118: the merge test said every status 2 "did not run", and ush-x86_64.py's
+# 2 is also a boot that never reached its prompt -- one that ran, whose machine
+# answered nothing, and which ush's judge judges.  not_started() says why a run
+# was not made, or nothing; taken from the merge test as it stands and asked
+# of three last lines a runner leaves.
+if wanted notstarted; then
+	NS=$OUT/notstarted
+	mkdir -p "$NS"
+	def=$(sed -n '/^not_started() {/,/^}/p' "$REPO/scripts/merge-test-x86_64.sh")
+	if [ -z "$def" ]; then
+		say notstarted "the merge test has no not_started()" WRONG
+	else
+		eval "$def"
+		printf '%s\n' "run-x86_64.sh: the build in /x failed -- nothing was booted" > "$NS/run.out"
+		printf '%s\n' "ush-x86_64: no kernel at /x/mach_kernel" > "$NS/ushrefused.out"
+		printf '%s\n' "ush-x86_64: the boot never reached 'ush\$ ' in 600s: the log stopped" > "$NS/ushunreached.out"
+		for c in 'run:run-x86_64.sh:run-x86_64.sh did not start: the build in /x failed -- nothing was booted' \
+			 'ushrefused:ush-x86_64.py:ush-x86_64.py did not start: no kernel at /x/mach_kernel' \
+			 'ushunreached:ush-x86_64.py:'; do
+			n=${c%%:*}
+			rest=${c#*:}
+			r=${rest%%:*}
+			want=${rest#*:}
+			said=$(not_started "$r" "$NS/$n.out")
+			if [ "$said" = "$want" ]; then
+				say "notstarted $n" "${said:-judged, a run that was made}" PASS
+			else
+				say "notstarted $n" "\"${said:-nothing}\", where \"${want:-nothing}\" is asked" WRONG
+			fi
+		done
+	fi
 fi
 
 echo "lifecycle: $pass PASS, $wrong WRONG, $unasked NOT ASKED -- $OUT"
