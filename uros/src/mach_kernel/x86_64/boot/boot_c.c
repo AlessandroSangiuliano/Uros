@@ -7227,10 +7227,10 @@ static void iommu_selftest(void)
 		kputs(" grants taken back from scratch domains, ");
 		kputdec(wrong);
 		kputs(" wrong");
-		kputs(ok ? " — every page of each unmapped and the page beside"
-			   " it left, a scatter-gather grant whose first frame"
-			   " lies just below the interrupt range among them"
-			   " (#610)\r\n"
+		kputs(ok ? " — every page of each out of the device's reach and"
+			   " the page beside it still within it, a"
+			   " scatter-gather grant whose first frame lies just"
+			   " below the interrupt range among them (#610)\r\n"
 			 : " — WRONG, a revoke would leave a device reaching"
 			   " pages that are freed next, or take a page it was"
 			   " not given (#610)\r\n");

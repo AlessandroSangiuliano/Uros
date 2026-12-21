@@ -4324,8 +4324,9 @@ int iommu_revoke(uint16_t bdf, uint64_t pa, uint64_t size)
  * engine sees them, so nothing is flushed: the flush is the revoke's other
  * half, which the invalidation-queue cases ask.
  *
- * Four grants in each, every page of each unmapped, and the page beside each
- * still mapped, for the take-back is the grant's and no more:
+ * Four grants in each, every page of each out of the device's reach, and the
+ * page beside each still within it, for the take-back is the grant's and no
+ * more:
  *  - a scatter-gather grant whose first frame lies just below the interrupt
  *    range, its others above 4 GiB: the revoke refused it whole, and its pages
  *    were freed with every one of them still mapped;
@@ -4337,13 +4338,20 @@ static struct device_domain	take_back_scratch;
 
 #define	TAKE_BACK_BESIDE	0x0000000000700000ULL	/* a neighbour's frame */
 
-static int take_back_mapped(uint64_t iova)
+/*
+ * Whether the device would reach `iova': a translation that lets it read or
+ * write.  An AMD page entry written with no access stays present (its PR is
+ * always set, iommu_amd_pte()), and the unmap before domain_unmap() left every
+ * entry so; out of reach either way, so reach is what is asked, not presence.
+ */
+static int take_back_reachable(uint64_t iova)
 {
 	uint64_t pa;
-	int read, write;
+	int read = 0, write = 0;
 
 	return iommu_domain_walk(&take_back_scratch.domain, iova, &pa, &read,
-				 &write);
+				 &write)
+	       && (read || write);
 }
 
 /*
@@ -4351,7 +4359,8 @@ static int take_back_mapped(uint64_t iova)
  * with the page after it mapped too; then taken back.  `pa' is the grant's
  * frames, or for a contiguous grant its first; `identity' its frames when it
  * is an identity grant, each mapped where it is.  Wrong unless the take-back
- * said yes, no page of the grant translates, and the neighbour still does.
+ * said yes, no page of the grant is within the device's reach, and the
+ * neighbour still is.
  */
 static unsigned take_back_one(uint64_t iova, const uint64_t *pa, unsigned n,
 			      int contiguous, uint64_t *identity)
@@ -4386,10 +4395,10 @@ static unsigned take_back_one(uint64_t iova, const uint64_t *pa, unsigned n,
 	s->ngrants--;
 
 	for (k = 0; k < n; k++)
-		if (take_back_mapped(identity != 0 ? identity[k]
-						   : iova + (uint64_t)k * 4096u))
+		if (take_back_reachable(identity != 0 ? identity[k]
+						      : iova + (uint64_t)k * 4096u))
 			ok = 0;
-	if (!take_back_mapped(beside))
+	if (!take_back_reachable(beside))
 		ok = 0;
 
 	return ok ? 0 : 1;
