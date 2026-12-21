@@ -218,6 +218,11 @@
 #              a processor added, and where the harness did not pass the boot,
 #              each note saying which; and a socket1 row whose added processor
 #              never came online FAILS, judged "harness" and "reach"
+#   flagtook   an entry that exists for a flag asks that the flag took effect
+#              (#1118): by -J "harness", entry 46 with its -2 line, 7 with
+#              state_test's second half, 1 with -r's line and 45 with each of
+#              its three, as it should be, and each without one WRONG, naming
+#              the flag; entry 14, which exists for none, as it should be
 #
 # Each line ends PASS or WRONG; a check that could not be posed says NOT
 # ASKED.  The boots are entry 6's, which ends as soon as ring 3 has answered --
@@ -253,7 +258,7 @@ BUILD=${UROS_BUILD_DIR:-$REPO/uros/build-x86_64}
 LOCK=/tmp/uros-x86_64-run.lock
 ENTRY=6
 KVM=()
-ONLY=bystander,signals,lockover,refuse,tools,endstop,orphan,killed,unitstop,mtstop,abstop,jobstop,jobfail,jobnokvm,deafqemu,expectcut,runexpect,klogloss,longline,bundleend,noentry,runend,judgeharness,toolsdisk,refstale,fixedexpect,tries,suiteruns,i386judge,slots,slotsstop,onecommand,stayend,bundlepairs,endwrong,flavourlog,i386flavour,keyedpairs,minors,alonecpus
+ONLY=bystander,signals,lockover,refuse,tools,endstop,orphan,killed,unitstop,mtstop,abstop,jobstop,jobfail,jobnokvm,deafqemu,expectcut,runexpect,klogloss,longline,bundleend,noentry,runend,judgeharness,toolsdisk,refstale,fixedexpect,tries,suiteruns,i386judge,slots,slotsstop,onecommand,stayend,bundlepairs,endwrong,flavourlog,i386flavour,keyedpairs,minors,alonecpus,flagtook
 OUT=$HOME/uros-tests/lifecycle/$(date +%Y%m%d-%H%M%S)
 
 while [ $# -gt 0 ]; do
@@ -3061,6 +3066,52 @@ if wanted alonecpus; then
 			say "alonecpus $n" "$said" PASS
 		else
 			say "alonecpus $n" "exit $rc, \"$said\", where exit $want_rc and \"$want\" are asked ($AC/$n.judge)" WRONG
+		fi
+	done
+fi
+
+# ── flagtook ──────────────────────────────────────────────────────────
+# #1118: an entry that exists for a flag passed "harness" whether its flag took
+# effect or not -- a test that never starts opens no pair, and a mode never
+# turned on is the default.  The merge test's harness judge asks each such
+# entry for the lines that say its flag took effect.  By -J over logs of a few
+# lines, the kernel's own, beside a harness that passed the boot:
+#   46on 46off   x2APIC turned on by -2 under a hypervisor, and not said;
+#   7on 7off     state_test's second half under -G started, and only its
+#                first half, which every boot says;
+#   1on 1off     the debugger armed by -r, and not said;
+#   45on 45off   -H, -i and -C each said, and the burn-in not;
+#   14           entry 14, which exists for no flag: as it should be.
+if wanted flagtook; then
+	FT=$OUT/flagtook
+	mkdir -p "$FT"
+	printf '%s\n' "  passed: reached the end, nothing unexplained" > "$FT/passed.out"
+	FIRST_HALF='state_test: PASS — 54 checks on the flavour dispatch: counts, refusals, and 44 words of registers out and back (#408)'
+	printf '%s\n' 'UrMach x86-64: local apic in x2APIC mode, turned on by -2 under a hypervisor (#659)' > "$FT/46on.log"
+	printf '%s\n' 'UrMach x86-64: local apic in xAPIC mode' > "$FT/46off.log"
+	printf '%s\n' "$FIRST_HALF" 'state_test: the target is parked on processor 0 with TH_RUN clear; asking it for its registers' > "$FT/7on.log"
+	printf '%s\n' "$FIRST_HALF" > "$FT/7off.log"
+	printf '%s\n' 'UrMach x86-64: the debugger is armed (-r): a fault or a Debugger() call stops at its prompt instead of halting (#428)' > "$FT/1on.log"
+	printf '%s\n' 'UrMach x86-64: entering setup_main (#458)' > "$FT/1off.log"
+	printf '%s\n' 'clock_event: lapic-oneshot available, skipped by -H' \
+		'UrMach x86-64:   -i given: interrupt remapping IS ON — every pin and message-signalled slot through an entry this kernel wrote' \
+		'clock_event: burn-in hpet — 100 ticks in 1 s, expected 100 (0 per mille)' > "$FT/45on.log"
+	grep -v 'burn-in' "$FT/45on.log" > "$FT/45off.log"
+	printf '%s\n' "$FIRST_HALF" > "$FT/14.log"
+	for c in 46on:46:0: '46off:46:1:-2' 7on:7:0: '7off:7:1:-G' 1on:1:0: '1off:1:1:-r' 45on:45:0: '45off:45:1:-C' 14:14:0:; do
+		IFS=: read -r n e want_rc fl <<< "$c"
+		"$REPO/scripts/merge-test-x86_64.sh" -J harness "$FT/passed.out" "$FT/$n.log" "$e" kvm 4 > "$FT/$n.judge" 2>&1
+		rc=$?
+		said=$(tail -n 1 "$FT/$n.judge")
+		if [ "$want_rc" = 0 ]; then
+			want="merge-test: -J harness -- as it should be"
+		else
+			want="merge-test: -J harness -- WRONG (nothing said that $fl took effect, which this entry exists for #1118)"
+		fi
+		if [ "$rc" = "$want_rc" ] && [ "$said" = "$want" ]; then
+			say "flagtook $n" "entry $e: $said" PASS
+		else
+			say "flagtook $n" "entry $e: exit $rc, \"$said\", where exit $want_rc and \"$want\" are asked ($FT/$n.judge)" WRONG
 		fi
 	done
 fi
