@@ -2315,10 +2315,40 @@ esac
 # pass-through (#567).  Reading only "$@" would have printed `accelerator: TCG'
 # at the top of a KVM run -- the conditions block lying about the one condition
 # it exists to record, which is worse than not recording it.
-case " $KVM_ARGS $* " in
-*" -enable-kvm "*|*" -accel "*)	ACCEL="KVM (asked for on the command line)" ;;
-*)				ACCEL="TCG (no -enable-kvm; add it to use the host)" ;;
-esac
+#
+# 🔴 #1117: AND -accel BY ITS VALUE.  Any -accel was taken for KVM, so a run
+# given `-accel tcg' said KVM in its conditions, and an engine's board took
+# KVM's split irqchip under TCG.  Each accelerator the command line names --
+# -enable-kvm, -accel's value, -machine's accel= -- in its order, and qemu
+# takes the first it can start: the first named is the one said, and KVM, which
+# a host may refuse, is said as asked for.
+ACCEL=
+_accel_next=
+for _a in $KVM_ARGS "$@"; do
+	_said=
+	case $_accel_next in
+	accel)	case $_a in
+		kvm|kvm,*)	_said="KVM (asked for on the command line)" ;;
+		*)		_said="$(printf '%s' "${_a%%,*}" | tr a-z A-Z) (asked for on the command line: -accel $_a)" ;;
+		esac ;;
+	machine) case ",$_a," in
+		*,accel=kvm*)	_said="KVM (asked for on the command line)" ;;
+		*,accel=*)	_m=${_a#*accel=}
+				_m=${_m%%,*}
+				_said="$(printf '%s' "${_m%%:*}" | tr a-z A-Z) (asked for on the command line: -machine ...accel=$_m)" ;;
+		esac ;;
+	*)	case $_a in
+		-enable-kvm)	_said="KVM (asked for on the command line)" ;;
+		esac ;;
+	esac
+	case $_accel_next:$_a in
+	:-accel)		_accel_next=accel ;;
+	:-machine|:-M)		_accel_next=machine ;;
+	*)			_accel_next= ;;
+	esac
+	[ -n "$ACCEL" ] || ACCEL=$_said
+done
+[ -n "$ACCEL" ] || ACCEL="TCG (no -enable-kvm; add it to use the host)"
 echo "=== accelerator: $ACCEL ==="
 
 # The board, when --iommu asked for an engine and the caller named none.
