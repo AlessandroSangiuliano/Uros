@@ -1,0 +1,28 @@
+Kind: widen
+Issue: #610
+Holds open: a revoke that cannot take its grant back -- the first revoke of a translated grant in the boot answers IOMMU_STILL_MAPPED and leaves the grant mapped and recorded, as a failed unmap or flush would; the drop that asked it then keeps the buffer's pages, and the console says so
+Run: --iommu intel --entry 16 600 -smp 1
+Premise: of a DMA buffer at 0x[0-9a-f]+ (is|are) kept and never freed
+Note: what the fixed tree does with a revoke that fails: the buffer goes back to nobody; an ablation over it takes that out
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu.c b/uros/src/mach_kernel/x86_64/cpu/iommu.c
+index 2d3eded32..4b7fe92fe 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/iommu.c
++++ b/uros/src/mach_kernel/x86_64/cpu/iommu.c
+@@ -4284,6 +4284,16 @@ static int revoke_locked(uint16_t bdf, uint64_t pa, uint64_t size)
+ 	if (i == s->ngrants)
+ 		return IOMMU_NOT_GRANTED;
+ 
++	/* 610-widen-revoke-left-standing: the first translated grant's revoke fails. */
++	{
++		static int failed_once;
++
++		if (!failed_once && s->grants[i].pages == 0) {
++			failed_once = 1;
++			return IOMMU_STILL_MAPPED;
++		}
++	}
++
+ 	/*
+ 	 * 🔴 #610: and a grant that could not be taken back is not "no", it is
+ 	 * "still mapped": the device may go on reaching these pages, and the
