@@ -69,7 +69,10 @@ BUILD=${UROS_BUILD_DIR:-$REPO/uros/build-x86_64}
 # server makes inside itself are a development build's, and a release one has
 # none (decided with the user on 29/11): the lines that ask for them are not
 # asked of a release build.  No cache, as a build made by hand may have, is
-# taken for the default, development.  #1018: "|| true", or under set -e the
+# taken for the default, development.  #1117: this is the build this run
+# boots, and the run's conditions say its flavour; the verdict reads the
+# flavour from the log, and this only for a log whose conditions do not say
+# it, saying so.  #1018: "|| true", or under set -e the
 # assignment of a substitution that failed ends the script with sed's 2 and
 # nothing said: --judge of a log on a machine with no build there did, on 30/11.
 FLAVOR=$(sed -n 's/^UROS_KERNEL_FLAVOR:[A-Z]*=//p' "$BUILD/CMakeCache.txt" 2>/dev/null || true)
@@ -394,6 +397,25 @@ awk -f "$REPO/scripts/rejoin-lines.awk" "$RAWLOG" > "$LOG"
 # because that is what the default used to be.
 VACCEL=$(sed -n 's/^  accelerator:  //p' "$LOG" | head -1)
 [ -n "$VACCEL" ] || VACCEL="NOT RECORDED — this log predates #516"
+# 🔑 #1117: and the build's flavour, out of the LOG as well.  It was read from
+# the cache of the build beside the judge, so one log had two verdicts on two
+# machines: ~/uros-tests/1037/x86-release.log, a release build's boot, passed
+# live, and judged beside a development build it failed on #1000's pair, a
+# self-test a release build does not make.  A run's conditions say it since; a
+# log whose conditions do not is judged by the cache beside the judge, as it
+# was, and the verdict says so.
+if VFLAVOR=$(uros_log_flavour "$LOG"); then
+	VFLAVOR_FROM="as its conditions say"
+	VFLAVOR_SAID=
+elif [ -n "$FLAVOR" ]; then
+	VFLAVOR=$FLAVOR
+	VFLAVOR_FROM="as that cache says"
+	VFLAVOR_SAID="  flavour: $FLAVOR, read from $BUILD's cache: this log's conditions do not say it (#1117), and that build may not be the one its boot was made from"
+else
+	VFLAVOR=development
+	VFLAVOR_FROM=
+	VFLAVOR_SAID="  flavour: development, the default: this log's conditions do not say it (#1117), and no cache in $BUILD names one"
+fi
 
 TESTS=$(grep -ac 'UrMach x86-64:' "$LOG" || true)
 EXCUSED=$(grep -a 'WRONG' "$LOG" | grep -ac "$KNOWN" || true)
@@ -576,6 +598,9 @@ NBAD=$(test -n "$BAD" && printf '%s\n' "$BAD" | wc -l || echo 0)
 
 echo
 echo "=== verdict: $TESTS self-tests, under $VACCEL ==="
+[ -z "$VFLAVOR_SAID" ] || echo "$VFLAVOR_SAID"
+[ "$VFLAVOR" != release ] ||
+	echo "  a release build, $VFLAVOR_FROM: nothing only a development build makes is asked of it (#1005, #1037)"
 [ "$EXCUSED" -gt 0 ] && echo "  $EXCUSED excused: the TSC could not be calibrated, and its consumers said NOT ASKED (#508, #586)"
 [ "$LOST_EXCUSED" -gt 0 ] && echo "  $LOST_EXCUSED excused: processor $WIDEN_LOST_CPU's timer interrupt, which 1061-widen-master-tick-lost dropped, found lost and its timer armed again (#1061)"
 if [ "$UNKNOWNS" -gt 0 ]; then
@@ -1181,7 +1206,7 @@ must_report "bootstrap: stage-2: waiting for 'disk0a'" "bootstrap: stage-2: 'dis
 # what one arm of its timer costs and what woke each processor over a second
 # with nothing to run -- the time before #1023 changes it.  A release kernel
 # measures nothing, and is asked nothing.
-if [ "$FLAVOR" != release ]; then
+if [ "$VFLAVOR" != release ]; then
 must_report 'startup: [0-9]* processors in the scheduler' 'time: one arm of the [a-z-]* timer' \
 	'The kernel put its processors in the scheduler and never said what one arm of its timer costs: its measurement did not run (#1024).' \
 	'the kernel'"'"'s arm of the timer'
@@ -1205,7 +1230,7 @@ must_report 'callout_test: starting' 'callout_test: [0-9]* of [0-9]* arms passed
 	'callout_test started and never said its count of arms: the callout of a round did not run, or a sleep did not end (#1025).' \
 	callout_test
 fi
-if [ "$FLAVOR" != release ]; then
+if [ "$VFLAVOR" != release ]; then
 must_report 'bootstrap: loading [^0-9]' 'bootstrap: [0-9]* bootstrap_environment requests to itself' \
 	'Bootstrap loaded a server and never said what its replies of nothing cost it: its self-test did not run (#1000).' \
 	'bootstrap'"'"'s self-test of empty replies'
@@ -1214,14 +1239,14 @@ fi
 # before it reads the real configuration, which has no -d line: the line
 # comes before any server is loaded, and its verdict is the line's end.  A
 # release build has no such self-test.
-if [ "$FLAVOR" != release ]; then
+if [ "$VFLAVOR" != release ]; then
 must_report 'bootstrap: loading [^0-9]' 'bootstrap: its configuration parser, given three servers the middle one -d, answered' \
 	'Bootstrap loaded a server and never said what its configuration parser made of a -d line: its self-test did not run (#1005).' \
 	'bootstrap'"'"'s configuration self-test'
 fi
 # #1037: a release build makes no self-test of notifications, and the pairs
 # below open on its line: none is asked of it.
-if [ "$FLAVOR" != release ]; then
+if [ "$VFLAVOR" != release ]; then
 must_report 'bootstrap: loading [^0-9]' 'bootstrap: making the four notifications it does not ask for' \
 	'Bootstrap loaded a server and never said it made the four notifications it does not ask for: its self-test did not run, and the pairs on its notices asked nothing (#995).' \
 	'bootstrap'"'"'s self-test of notifications'
@@ -1277,7 +1302,7 @@ must_report 'bootstrap: making the four notifications it does not ask for' 'boot
 # panicked it, and the fifth read a record that was not there.  Its line is
 # asked once bootstrap loads a server, as bootstrap's is, of a development
 # build alone (#1037).
-if [ "$FLAVOR" != release ]; then
+if [ "$VFLAVOR" != release ]; then
 must_report 'bootstrap: loading [^0-9]' 'name_server: making the four notifications it does not ask for' \
 	'Bootstrap loaded a server and the name server never said it made the notifications it does not ask for: its self-test did not run, and the pairs on its notices asked nothing (#995).' \
 	'the name server'"'"'s self-test of notifications'
@@ -1310,7 +1335,7 @@ must_report 'name_server: making the four notifications it does not ask for' 'na
 # reference after; and a watcher told, whose request went with its right and
 # brings no unasked line.  Without the dead-name request on a watcher's right
 # none of the four is said.  Asked of a development build alone, as #995's.
-if [ "$FLAVOR" != release ]; then
+if [ "$VFLAVOR" != release ]; then
 must_report 'bootstrap: loading [^0-9]' 'name_server: watching its watchers' \
 	'Bootstrap loaded a server and the name server never said it watched its watchers: its self-test did not run, and the pairs on its watchers asked nothing (#1157).' \
 	'the name server'"'"'s self-test of watchers'
@@ -2946,6 +2971,7 @@ UROS_COND=$(uros_conditions_block "x86-64" "$ACCEL" \
 	"tree:         $UROS_TREE_LINE" \
 	"tree since:   $(uros_tree_since "$TREE_AT_IMAGE" "$TREE_AT_END")" \
 	"build:        $BUILD" \
+	"flavour:      $(uros_build_flavour "$BUILD")" \
 	"${UROS_HARNESS_LINE:+harness:      $UROS_HARNESS_LINE -- the scripts that ran this, from another tree than its image}" \
 	"${SLOT:+slot:         $SLOT, its qemu pinned to processors $SLOT_CORES, beside the runs of the other slots -- not a timing (#1130)}" \
 	"clock in run: $CLOCK_LINE (cores running qemu's threads)" \
