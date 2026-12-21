@@ -233,6 +233,11 @@
 #   notstarted the merge test's not_started(), taken from it as it is (#1118):
 #              run-x86_64.sh's 2 and ush-x86_64.py's refusal are runs not made,
 #              and ush-x86_64.py's boot that never reached its prompt is not
+#   acceltold  a Script: is told its arm's accelerator, --kvm or --tcg (#1118):
+#              the merge test takes each, alone and beside -a, and refuses an
+#              arm said one way and an -a the other, and both flags; ablate.sh's
+#              plan of a Script: shows each arm's command with its flag; and a
+#              Script: that names neither is refused before anything is built
 #
 # Each line ends PASS or WRONG; a check that could not be posed says NOT
 # ASKED.  The boots are entry 6's, which ends as soon as ring 3 has answered --
@@ -268,7 +273,7 @@ BUILD=${UROS_BUILD_DIR:-$REPO/uros/build-x86_64}
 LOCK=/tmp/uros-x86_64-run.lock
 ENTRY=6
 KVM=()
-ONLY=bystander,signals,lockover,refuse,tools,endstop,orphan,killed,unitstop,mtstop,abstop,jobstop,jobfail,jobnokvm,deafqemu,expectcut,runexpect,klogloss,longline,bundleend,noentry,runend,judgeharness,toolsdisk,refstale,fixedexpect,tries,suiteruns,i386judge,slots,slotsstop,onecommand,stayend,bundlepairs,endwrong,flavourlog,i386flavour,keyedpairs,minors,alonecpus,flagtook,judgecounts,notstarted
+ONLY=bystander,signals,lockover,refuse,tools,endstop,orphan,killed,unitstop,mtstop,abstop,jobstop,jobfail,jobnokvm,deafqemu,expectcut,runexpect,klogloss,longline,bundleend,noentry,runend,judgeharness,toolsdisk,refstale,fixedexpect,tries,suiteruns,i386judge,slots,slotsstop,onecommand,stayend,bundlepairs,endwrong,flavourlog,i386flavour,keyedpairs,minors,alonecpus,flagtook,judgecounts,notstarted,acceltold
 OUT=$HOME/uros-tests/lifecycle/$(date +%Y%m%d-%H%M%S)
 
 while [ $# -gt 0 ]; do
@@ -3220,6 +3225,71 @@ if wanted notstarted; then
 				say "notstarted $n" "\"${said:-nothing}\", where \"${want:-nothing}\" is asked" WRONG
 			fi
 		done
+	fi
+fi
+
+# ── acceltold ─────────────────────────────────────────────────────────
+# #1118: ablate.sh said only --kvm, under KVM, to a Script:, and the merge
+# test, which reads a letter a flag, refused it: the 19 ablations that ran it
+# said "Accel: tcg", the arm told nothing, and 13 booted under KVM by an -a
+# of their own.  Now every Script: is told its arm's accelerator, --kvm or
+# --tcg.  Nothing is booted:
+#   mtacc       the merge test's -C, which says under which accelerators a run
+#               would boot: nothing, both; --kvm, kvm; --tcg, tcg; --tcg with
+#               -a both, both; --kvm with -a tcg and --kvm with --tcg, exit 2;
+#   plan        ablate.sh's plan of 765-char-test-uncounted under KVM shows
+#               the merge test run with --kvm, and of 769's under TCG, --tcg;
+#   unnamed     a probe whose Script: names neither flag -- rejoin-lines.awk,
+#               which takes no argument -- is refused at its plan, exit 2.
+if wanted acceltold; then
+	AT=$OUT/acceltold
+	mkdir -p "$AT"
+	M=$REPO/scripts/merge-test-x86_64.sh
+	at_bad=""
+	for c in ':0:tcg kvm' '--kvm:0:kvm' '--tcg:0:tcg' '--tcg -a both:0:tcg kvm' '--kvm -a tcg:2:' '--kvm --tcg:2:'; do
+		args=${c%%:*}
+		rest=${c#*:}
+		want_rc=${rest%%:*}
+		want=${rest#*:}
+		# shellcheck disable=SC2086
+		"$M" $args -C -s 1 -e 48 > "$AT/mt.out" 2>&1
+		rc=$?
+		said=$(sed -n 's/^merge-test: plan: under //p' "$AT/mt.out" | tail -n 1)
+		if [ "$rc" != "$want_rc" ] || [ "$said" != "$want" ]; then
+			at_bad="${at_bad:+$at_bad; }'${args:-nothing}' exit $rc under '${said:-none}', where exit $want_rc under '${want:-none}'"
+		fi
+	done
+	if [ -z "$at_bad" ]; then
+		say "acceltold mtacc" "the merge test under both, kvm, tcg and both as asked, and the two contradictions refused" PASS
+	else
+		say "acceltold mtacc" "$at_bad" WRONG
+	fi
+	"$REPO/scripts/ablate.sh" --accel kvm --plan "$REPO/ablations/765-char-test-uncounted.patch" > "$AT/plan-kvm.out" 2>&1
+	"$REPO/scripts/ablate.sh" --accel tcg --plan "$REPO/ablations/769-merge-test-names-a-rotted-patch.patch" > "$AT/plan-tcg.out" 2>&1
+	if grep -q '^ablate: plan: under kvm, as scripts/merge-test-x86_64.sh --kvm -e 14 -G$' "$AT/plan-kvm.out" &&
+	   grep -q '^ablate: plan: under tcg, as scripts/merge-test-x86_64.sh --tcg -e 0 -G$' "$AT/plan-tcg.out"; then
+		say "acceltold plan" "ablate.sh's plan runs the merge test with --kvm under KVM and with --tcg under TCG" PASS
+	else
+		say "acceltold plan" "the plans say: $(grep -h 'under [a-z]*, as' "$AT"/plan-*.out | tr '\n' ' ' || echo nothing) ($AT)" WRONG
+	fi
+	# The probe: ablations/README.md with one line more, run by a Script: that
+	# names neither flag.
+	cp "$REPO/ablations/README.md" "$AT/readme.new"
+	echo "acceltold probe" >> "$AT/readme.new"
+	{
+		printf '%s\n' 'Kind: ablation' 'Issue: #1118' \
+			"Takes out: nothing -- harness-lifecycle-check.sh's probe for acceltold, whose Script: names neither --kvm nor --tcg" \
+			'Script: scripts/rejoin-lines.awk' 'Expect: never' ''
+		diff -u --label a/ablations/README.md --label b/ablations/README.md \
+			"$REPO/ablations/README.md" "$AT/readme.new" |
+			sed '1i diff --git a/ablations/README.md b/ablations/README.md'
+	} > "$AT/probe.patch"
+	"$REPO/scripts/ablate.sh" --accel tcg --plan "$AT/probe.patch" > "$AT/probe.out" 2>&1
+	prc=$?
+	if [ $prc = 2 ] && grep -q 'scripts/rejoin-lines.awk at [0-9a-f]* is told its arm.s accelerator, --kvm or --tcg, and names no --kvm' "$AT/probe.out"; then
+		say "acceltold unnamed" "a Script: naming neither flag: refused at its plan, exit 2, saying so" PASS
+	else
+		say "acceltold unnamed" "a Script: naming neither flag: exit $prc, $(tail -n 1 "$AT/probe.out") ($AT/probe.out)" WRONG
 	fi
 fi
 
