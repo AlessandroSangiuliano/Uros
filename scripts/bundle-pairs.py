@@ -62,17 +62,21 @@ JUDGED_BY = {
 
 
 def pairs_of(harness):
-    """The must_report calls of the harness, as (start, end, why, name)."""
+    """The must_report calls of the harness, as (start, end, why, name): must_report START END WHY NAME, and
+    must_report_keyed MODE START END KEY WHY NAME, a pair asked of each instance apart (#1117)."""
     text = open(harness, encoding="utf-8").read().replace("\\\n", " ")
     calls = []
     for line in text.split("\n"):
-        if not line.startswith("must_report "):
+        if not line.startswith(("must_report ", "must_report_keyed ")):
             continue
         try:
             words = shlex.split(line, comments=False, posix=True)
         except ValueError as e:
             raise SystemExit(f"bundle-pairs: {harness}: a must_report line it cannot read ({e}): {line[:120]}")
-        args = words[1:] + [""] * 4
+        if words[0] == "must_report_keyed":
+            args = words[2:4] + words[5:] + [""] * 4
+        else:
+            args = words[1:] + [""] * 4
         calls.append(tuple(args[:4]))
     return calls
 
