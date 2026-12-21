@@ -1410,9 +1410,16 @@ int
 device_md_dma_revoke(unsigned int bdf, unsigned long pa, unsigned long size)
 {
 	if (bdf > 0xFFFFu)
-		return 0;
+		return DEVICE_MD_DMA_NOT_GRANTED;
 
-	return iommu_revoke((uint16_t)bdf, (uint64_t)pa, (uint64_t)size);
+	switch (iommu_revoke((uint16_t)bdf, (uint64_t)pa, (uint64_t)size)) {
+	case IOMMU_REVOKED:
+		return DEVICE_MD_DMA_REVOKED;
+	case IOMMU_STILL_MAPPED:
+		return DEVICE_MD_DMA_STILL_MAPPED;	/* #610 */
+	default:
+		return DEVICE_MD_DMA_NOT_GRANTED;
+	}
 }
 
 int

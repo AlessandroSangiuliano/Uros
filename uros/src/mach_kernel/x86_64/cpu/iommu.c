@@ -2544,6 +2544,61 @@ int iommu_domain_map(struct iommu_domain *d, uint64_t iova, uint64_t pa,
 	return 1;
 }
 
+/*
+ * #610: clear what [iova, iova + size) maps, and nothing else.
+ *
+ * 🔴 BY THE ADDRESSES THE DEVICE WAS GIVEN, AND NO FRAME.  Every unmap went
+ * through iommu_domain_map() with no access, which wants a frame and holds it
+ * to the interrupt range -- and the revoke of a scatter-gather grant handed it
+ * the grant's first frame with the grant's whole size, a range nobody mapped:
+ * a buffer whose first frame lay within that size below 0xFEE00000 was
+ * refused, nothing was unmapped, and its pages were freed with every one of
+ * them still mapped.  Taking a mapping away makes nothing reachable, so there
+ * is nothing for that guard to keep out here.
+ *
+ * And no road is built: a level with nothing under it maps nothing there, where
+ * the old unmap allocated tables to clear an entry that never was.  Each entry
+ * cleared goes out of the caches as a mapping's does (#598's C7), and counts
+ * as a page entry written.
+ */
+static int domain_unmap(struct iommu_domain *d, uint64_t iova, uint64_t size)
+{
+	if (d->root == 0 || size == 0 || ((iova | size) & 0xFFFULL) != 0)
+		return 0;
+
+	for (uint64_t off = 0; off < size; off += 4096) {
+		uint64_t here = iova + off;
+		uint64_t table = d->root;
+		unsigned level = d->levels;
+		int none = 0;
+
+		while (level > 1) {
+			volatile uint64_t *entries = table_at(table);
+			struct iommu_pt_step step;
+
+			if (!pt_decode(d->vendor,
+				       entries[level_index(here, level)], level,
+				       &step)) {
+				none = 1;
+				break;
+			}
+			/* A large page over it: nothing here builds one. */
+			if (step.level == 0)
+				return 0;
+			table = step.next;
+			level = step.level;
+		}
+		if (none)
+			continue;
+
+		table_at(table)[level_index(here, 1)] = 0;
+		iommu_table_written(&table_at(table)[level_index(here, 1)]);
+		d->pages++;
+	}
+
+	return 1;
+}
+
 int iommu_domain_walk(const struct iommu_domain *d, uint64_t iova,
 		      uint64_t *pa, int *read, int *write)
 {
@@ -3799,8 +3854,7 @@ static int identity_unmap(struct device_domain *s, const uint64_t *pages,
 	int	ok = 1;
 
 	for (unsigned i = 0; i < n; i++)
-		if (!iommu_domain_map(&s->domain, pages[i], pages[i], 4096u,
-				      0, 0))
+		if (!domain_unmap(&s->domain, pages[i], 4096u))
 			ok = 0;
 	return ok;
 }
@@ -3808,31 +3862,21 @@ static int identity_unmap(struct device_domain *s, const uint64_t *pages,
 /*
  * #610: a translated grant that failed after it began to map takes back what
  * it may have mapped, and flushes, before it says no -- its caller frees the
- * memory next, and a mapping left behind would reach it.  `pages' is a
- * scatter-gather grant's frames, of which the first `n' may be mapped from
- * `iova' on; null for a contiguous grant, mapped whole or in part from `pa'.
- * This said that an address nobody was told is unreachable, and the next one
- * of a bump is predictable (#610, item 2).
+ * memory next, and a mapping left behind would reach it.  [iova, iova + size)
+ * is what it may have mapped: a contiguous grant's whole range, or a
+ * scatter-gather grant's pages up to the one that failed, which may have its
+ * road built and not its entry.  Taken back by those addresses, which is where
+ * they were mapped (domain_unmap()).  This said that an address nobody was told
+ * is unreachable, and the next one of a bump is predictable (#610, item 2).
  *
  * When even that fails the range is not known to be empty.  The window above
  * never hands it out again; the low window would, so it closes for good
  * (#417), and the console says so.
  */
-static void grant_undo(struct device_domain *s, uint64_t iova, uint64_t pa,
-		       uint64_t size, const uint64_t *pages, unsigned n)
+static void grant_undo(struct device_domain *s, uint64_t iova, uint64_t size)
 {
-	int ok;
+	int ok = domain_unmap(&s->domain, iova, size);
 
-	if (pages == 0)
-		ok = iommu_domain_map(&s->domain, iova, pa, size, 0, 0);
-	else {
-		ok = 1;
-		for (unsigned i = 0; i < n; i++)
-			if (!iommu_domain_map(&s->domain,
-					      iova + (uint64_t)i * 4096u,
-					      pages[i], 4096u, 0, 0))
-				ok = 0;
-	}
 	if (!domain_flush(&s->domain))
 		ok = 0;
 
@@ -3860,7 +3904,7 @@ static int grant_locked(uint16_t bdf, uint64_t pa, uint64_t size, int read,
 
 	if (!iommu_domain_map(&s->domain, iova, pa, size, read, write)
 	    || !domain_flush(&s->domain)) {
-		grant_undo(s, iova, pa, size, 0, 0);
+		grant_undo(s, iova, size);
 		return 0;
 	}
 
@@ -3956,7 +4000,8 @@ static int grant_pages_locked(uint16_t bdf, const uint64_t *pa, unsigned n,
 			break;
 
 	if (mapped < n || !domain_flush(&s->domain)) {
-		grant_undo(s, iova, 0, 0, pa, mapped < n ? mapped + 1 : n);
+		grant_undo(s, iova,
+			   (uint64_t)(mapped < n ? mapped + 1 : n) * 4096u);
 		return 0;
 	}
 
@@ -4198,13 +4243,32 @@ int iommu_domain_release(uint16_t bdf)
 	return ok;
 }
 
+/*
+ * #610: what a revoke does to a grant's mapping, before its flush -- taken
+ * back where it was mapped.  An identity grant's frames are each mapped where
+ * they are; a translated grant, contiguous or scatter-gather, is mapped from
+ * its IOVA on, whatever its frames.  The revoke of a scatter-gather grant
+ * handed iommu_domain_map() the grant's first frame and its whole size, which
+ * the interrupt range's guard refused whenever that frame lay within the size
+ * below 0xFEE00000.  Here and not inline so that the boot asks the same code a
+ * revoke runs (iommu_grant_take_back_check()).
+ */
+static int grant_take_back(struct device_domain *s,
+			   const struct iommu_granted *g)
+{
+	if (g->pages != 0)
+		return identity_unmap(s, g->pages, (unsigned)(g->size / 4096u));
+
+	return domain_unmap(&s->domain, g->iova, g->size);
+}
+
 static int revoke_locked(uint16_t bdf, uint64_t pa, uint64_t size)
 {
 	struct device_domain *s = domain_slot(bdf);
 	unsigned i;
 
 	if (s == 0)
-		return 0;
+		return IOMMU_NOT_GRANTED;
 
 	for (i = 0; i < s->ngrants; i++)
 		if (s->grants[i].pa == pa && s->grants[i].size == size)
@@ -4218,18 +4282,16 @@ static int revoke_locked(uint16_t bdf, uint64_t pa, uint64_t size)
 	 * moment decided by an unrelated free.
 	 */
 	if (i == s->ngrants)
-		return 0;
+		return IOMMU_NOT_GRANTED;
 
-	if (s->grants[i].pages != 0) {
-		if (!identity_unmap(s, s->grants[i].pages,
-				    (unsigned)(size / 4096u)))
-			return 0;
-	} else if (!iommu_domain_map(&s->domain, s->grants[i].iova, pa, size,
-				     0, 0))
-		return 0;
-
-	if (!domain_flush(&s->domain))
-		return 0;
+	/*
+	 * 🔴 #610: and a grant that could not be taken back is not "no", it is
+	 * "still mapped": the device may go on reaching these pages, and the
+	 * caller must not give them to anybody else.  The record stays, so that
+	 * a later revoke tries again.
+	 */
+	if (!grant_take_back(s, &s->grants[i]) || !domain_flush(&s->domain))
+		return IOMMU_STILL_MAPPED;
 
 	if (s->grants[i].pages != 0)
 		kfree((vm_offset_t)s->grants[i].pages,
@@ -4242,7 +4304,7 @@ static int revoke_locked(uint16_t bdf, uint64_t pa, uint64_t size)
 	 */
 	s->grants[i] = s->grants[s->ngrants - 1];
 	s->ngrants--;
-	return 1;
+	return IOMMU_REVOKED;
 }
 
 int iommu_revoke(uint16_t bdf, uint64_t pa, uint64_t size)

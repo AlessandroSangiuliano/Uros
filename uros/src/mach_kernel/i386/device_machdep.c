@@ -578,7 +578,7 @@ device_md_dma_revoke(unsigned int bdf, unsigned long pa, unsigned long size)
 	(void)bdf;
 	(void)pa;
 	(void)size;
-	return 0;
+	return DEVICE_MD_DMA_NOT_GRANTED;	/* nothing isolates, nothing granted */
 }
 
 int

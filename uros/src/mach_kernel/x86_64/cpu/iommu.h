@@ -1310,7 +1310,15 @@ int iommu_domain_release(uint16_t bdf);
 
 /*
  * Take a granted range back, naming it by the PHYSICAL address it was granted
- * from.  Answers non-zero when the range was there and is now unreachable.
+ * from -- the first frame and the size, for a scatter-gather grant.  Answers
+ * IOMMU_REVOKED when the range was there and is now unreachable,
+ * IOMMU_NOT_GRANTED when this device was given no such range, and
+ * IOMMU_STILL_MAPPED when it was and could not be taken back.
+ *
+ * 🔴 #610: THE LAST IS NOT A "NO".  It said 0 as the second does, and every
+ * caller freed the pages after it whatever it said: a device that could still
+ * reach them reached whoever was given them next.  Still mapped, they must not
+ * be given to anybody; the grant stays recorded, so a later revoke tries again.
  *
  * 🔑 BY THE PHYSICAL ADDRESS AND NOT BY THE IOVA, because the caller is a free
  * path and what a free path has is the memory: device_dma_free is handed a
@@ -1323,6 +1331,9 @@ int iommu_domain_release(uint16_t bdf);
  * reaching all of memory -- and re-attaching pass-through under it would make
  * every free a window.
  */
+#define	IOMMU_REVOKED		1
+#define	IOMMU_NOT_GRANTED	0
+#define	IOMMU_STILL_MAPPED	(-1)
 int iommu_revoke(uint16_t bdf, uint64_t pa, uint64_t size);
 
 /*

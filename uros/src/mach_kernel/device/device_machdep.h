@@ -454,13 +454,24 @@ extern int		device_md_dma_grant_pages(unsigned int bdf,
 extern int		device_md_dma_translates(unsigned int bdf);
 
 /*
- * Take a granted range back.  Answers non-zero when the device can no longer
- * reach it.
+ * Take a granted range back.  Answers DEVICE_MD_DMA_REVOKED when the device can
+ * no longer reach it, DEVICE_MD_DMA_NOT_GRANTED when it was given no such range
+ * -- i386 always, and wherever nothing isolates -- and DEVICE_MD_DMA_STILL_MAPPED
+ * when it was and could not be taken back.
+ *
+ * 🔴 #610: STILL MAPPED MEANS THE PAGES ARE NOT FREED.  The device may go on
+ * reaching them, so they go back to nobody; the grant stays recorded, and a
+ * later revoke tries again.  The answer was "non-zero when the device can no
+ * longer reach it", and zero said "not granted" and "still mapped" alike: every
+ * caller freed the pages after it whatever it said.
  *
  * ⚠️ The device stays in its domain.  A device whose last buffer is freed is a
  * device between transfers, and putting it back on pass-through would make
  * every free a window in which it reaches everything again.
  */
+#define	DEVICE_MD_DMA_REVOKED		1
+#define	DEVICE_MD_DMA_NOT_GRANTED	0
+#define	DEVICE_MD_DMA_STILL_MAPPED	(-1)
 extern int		device_md_dma_revoke(unsigned int bdf,
 					     unsigned long pa,
 					     unsigned long size);
