@@ -519,9 +519,12 @@ fi
 # children died of EXC_BAD_ACCESS and the run was reported passed.  One test
 # kills tasks this way on purpose, act_test's arm 53 (#414), at an address kept
 # for it.  Of 3493 logs, the 18 with the line otherwise are ablations and runs
-# that failed anyway, so every other one is unexplained.
+# that failed anyway, so every other one is unexplained.  #1117: [53]'s death
+# whole -- EXC_BAD_ACCESS for an address not mapped, at that address and no
+# other: it was "code[1]=0x5300000" anywhere in the line, which took any
+# exception at it, and any address it begins, 0x53000001 among them.
 DEATHS=$(grep -a 'exception_no_server: terminating task' "$LOG" |
-	 grep -av 'code\[1\]=0x5300000' || true)
+	 grep -av 'exception 1, code\[0\]=0x1 code\[1\]=0x5300000\([^0-9a-f]\|$\)' || true)
 [ -n "$DEATHS" ] && BAD=$(printf '%s\n%s' "$BAD" "$DEATHS" | sed '/^$/d')
 # 🔴 #1061: a timer interrupt the kernel found lost is WRONG -- said as it was
 # found, its timer armed again -- except the one 1061-widen-master-tick-lost
