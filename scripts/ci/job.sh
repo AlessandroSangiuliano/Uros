@@ -593,6 +593,7 @@ else
 	echo "job: rows: $CSV; logs of WRONG boots: $OUT/failed/"
 	echo "job: and every patch of ablations/ asked whether it still applies to the tree (scripts/ablate.sh --check)"
 	echo "job: and every self-test's string asked whether it says a failure in the words run-x86_64.sh reads, and every summary whether it says WRONG when an arm asked did not pass (scripts/self-test-words.py)"
+	echo "job: and every program a bundle starts asked whether it is a server, a test a session tool judges, or a test with a must_report pair (scripts/bundle-pairs.py)"
 fi
 [ -z "$STOP_AT" ] ||
 	echo "job: it stops at $(when "$STOP_AT") (--stop-at $STOP_AT), or when it is sent SIGTERM: the merge test or ablate.sh is sent SIGTERM, and the boot it is running is said to be stopped"
@@ -1146,6 +1147,37 @@ case $WORDS_RC in
 	die 3 "scripts/self-test-words.py could not answer (status $WORDS_RC)" ;;
 esac
 
+# #1117: every program a bundle starts asked whether it is a server, a test a
+# session tool judges, or a test with a must_report pair, of
+# scripts/bundle-pairs.py, which the merge test asks as well.  A test with no
+# pair that stops dead is passed by omission, as fperr_test's two arms would
+# have been.  A program that is none of the three is named, and fails the job
+# once its boots are done, as a string that breaks #839's rule does.
+pairs=$(mktemp) || die 3 "cannot create a scratch file"
+step python3 "$REPO/scripts/bundle-pairs.py" > "$pairs" 2>&1
+PAIRS_RC=$?
+PAIRS_OUT=$(cat "$pairs")
+rm -f "$pairs"
+stopped_before "asking whether every program a bundle starts has a pair"
+PAIRS_BAD=$(grep -c '^bundle-pairs: .* -- WRONG' <<< "$PAIRS_OUT" || true)
+case $PAIRS_RC in
+0)	PAIRS_LINE=$(sed -n 's/^bundle-pairs: \(every program of [1-9][0-9]* bundle(s), [1-9][0-9]* in all, .* ([1-9][0-9]* pairs read)\)$/\1/p' <<< "$PAIRS_OUT")
+	if [ -z "$PAIRS_LINE" ]; then
+		printf '%s\n' "$PAIRS_OUT" | tail -n 20 >&2
+		die 3 "scripts/bundle-pairs.py answered 0 without saying what it read (#1117)"
+	fi
+	echo "job: pairs: $PAIRS_LINE (scripts/bundle-pairs.py)"
+	echo "pairs:    $PAIRS_LINE" >> "$OUT/job.txt" ;;
+1)	if [ "$PAIRS_BAD" -eq 0 ]; then
+		printf '%s\n' "$PAIRS_OUT" | tail -n 20 >&2
+		die 3 "scripts/bundle-pairs.py failed (status 1) without naming a program"
+	fi
+	grep '^bundle-pairs: .* -- WRONG' <<< "$PAIRS_OUT" | sed 's/^/job: pairs: /'
+	echo "pairs:    $PAIRS_BAD program(s) a bundle starts have no must_report pair (#1117)" >> "$OUT/job.txt" ;;
+*)	printf '%s\n' "$PAIRS_OUT" | tail -n 20 >&2
+	die 3 "scripts/bundle-pairs.py could not answer (status $PAIRS_RC)" ;;
+esac
+
 echo "$HEADER" > "$CSV"
 BOOTS=0
 WRONG=0
@@ -1255,7 +1287,8 @@ done
 [ ${#MATCHED[@]} = 0 ] || echo "job: ablations: an Expect a boot of the fixed tree matched, so the ablated arm is caught whatever it takes out: ${!MATCHED[*]} (#1094)" >&2
 [ $PROFILE_BAD = 0 ] || echo "job: a kernel with UROS_SYSCALL_PROFILE on did not build without a warning: $OUT/profile-builds/" >&2
 [ $WORDS_RC = 0 ] || echo "job: self-tests: $WORDS_BAD string(s) say a failure in words of their own or say no WRONG of fewer arms passed than asked, named above (#839, #1106)" >&2
+[ $PAIRS_RC = 0 ] || echo "job: pairs: $PAIRS_BAD program(s) a bundle starts have no must_report pair, named above (#1117)" >&2
 [ $WRONG = 0 ] || exit 1
 [ $SHORT = 0 ] && [ -z "$STOPPED" ] && [ $UNFOUND = 0 ] && [ ${#MALFORMED[@]} = 0 ] || exit 3
-[ -z "$ROTTED" ] && [ ${#MATCHED[@]} = 0 ] && [ $PROFILE_BAD = 0 ] && [ $WORDS_RC = 0 ] || exit 2
+[ -z "$ROTTED" ] && [ ${#MATCHED[@]} = 0 ] && [ $PROFILE_BAD = 0 ] && [ $WORDS_RC = 0 ] && [ $PAIRS_RC = 0 ] || exit 2
 exit 0

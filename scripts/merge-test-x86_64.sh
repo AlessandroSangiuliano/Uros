@@ -618,6 +618,32 @@ words_kept() {
 	WORDS_SAID="merge-test: self-tests: scripts/self-test-words.py did not answer (status $rc)"
 	return 2
 }
+# #1117: whether every program a bundle starts is a server, a test a session
+# tool judges, or a test with a must_report pair, asked of
+# scripts/bundle-pairs.py, which ci/job.sh asks too.  A test with no pair that
+# stops dead is passed by omission: fperr_test's two arms were in the default
+# bundle with none.  Returns 0 if every program is one of the three, 1 if one is
+# not, 2 if the question could not be asked; the verdict, one line, in
+# PAIRS_SAID, and the programs on stderr.
+PAIRS_SAID=""
+pairs_kept() {
+	local out rc n
+	out=$(python3 "$HERE/scripts/bundle-pairs.py" 2>&1)
+	rc=$?
+	case $rc in
+	0)	PAIRS_SAID=$(sed -n 's/^bundle-pairs: \(every program of [1-9][0-9]* bundle(s), [1-9][0-9]* in all, .* ([1-9][0-9]* pairs read)\)$/merge-test: pairs: \1 (#1117)/p' <<< "$out")
+		[ -n "$PAIRS_SAID" ] && return 0 ;;
+	1)	n=$(grep -c '^bundle-pairs: .* -- WRONG' <<< "$out")
+		if [ "$n" -gt 0 ]; then
+			grep '^bundle-pairs: .* -- WRONG' <<< "$out" >&2
+			PAIRS_SAID="merge-test: pairs: $n program(s) a bundle starts, no server, have no must_report pair -- WRONG (#1117)"
+			return 1
+		fi ;;
+	esac
+	printf '%s\n' "$out" | tail -n 10 >&2
+	PAIRS_SAID="merge-test: pairs: scripts/bundle-pairs.py did not answer (status $rc)"
+	return 2
+}
 # #1094: every ablation's Expect read against the fixed tree's boots that the
 # patch's own Run: names, here.  ablate.sh calls an ablated boot CAUGHT when a
 # line of it matches the Expect, so a fixed boot of the same entry that matches
@@ -742,6 +768,10 @@ if [ $PATCHES_ONLY = 1 ]; then
 	src=$?
 	echo "$WORDS_SAID"
 	[ $src -le $rc ] || rc=$src
+	pairs_kept
+	src=$?
+	echo "$PAIRS_SAID"
+	[ $src -le $rc ] || rc=$src
 	exit $rc
 fi
 # #1030: how many boots a run makes at -s, without booting any.  ci/job.sh
@@ -794,6 +824,10 @@ if [ -z "$JUDGE_KIND" ]; then
 	UNWORDED=$?
 	echo "$WORDS_SAID"
 	[ $UNWORDED -le 1 ] || exit 2
+	pairs_kept
+	UNPAIRED=$?
+	echo "$PAIRS_SAID"
+	[ $UNPAIRED -le 1 ] || exit 2
 	mkdir -p "$OUT"
 fi
 
@@ -1673,6 +1707,7 @@ echo "merge-test: $LOST whose kernel log lost bytes on the way to the wire, $UNS
 echo "$PATCHES_SAID"
 echo "$SWEEP_SAID"
 echo "$FIXED_SAID"
+echo "$PAIRS_SAID"
 echo "merge-test: $WRONG wrong"
 # #951: and a stopped run dies of the signal, as run-x86_64.sh does, so that
 # whoever sent it sees it obeyed.
@@ -1681,5 +1716,5 @@ if [ -n "$STOP" ]; then
 	kill -TERM $$
 fi
 # #782: whether, not how many -- see the header.
-[ $((WRONG + ROTTEN + UNSWEPT + UNWORDED + FIXED)) -eq 0 ] || exit 1
+[ $((WRONG + ROTTEN + UNSWEPT + UNWORDED + UNPAIRED + FIXED)) -eq 0 ] || exit 1
 exit 0
