@@ -203,6 +203,15 @@
 #              passes; and live, a run whose chora on one device never ended
 #              while another's did does not end at its end line, and waits,
 #              saying for which device
+#   minors     #1117's lesser holes: an end line another writer cut is the
+#              run's end, live; -accel tcg is said TCG, -accel kvm and
+#              -machine's accel=kvm KVM; the verdict says what it counts, lines
+#              of the machine-dependent boot, not self-tests; a task's death at
+#              an address act_test [53]'s only begins is unexplained, [53]'s
+#              own is not; and the run waits for gpu_server's word on its
+#              display, which #1108's check reads the absence of: a session
+#              said after the end line passes, and a word never said is waited
+#              for and named
 #
 # Each line ends PASS or WRONG; a check that could not be posed says NOT
 # ASKED.  The boots are entry 6's, which ends as soon as ring 3 has answered --
@@ -238,7 +247,7 @@ BUILD=${UROS_BUILD_DIR:-$REPO/uros/build-x86_64}
 LOCK=/tmp/uros-x86_64-run.lock
 ENTRY=6
 KVM=()
-ONLY=bystander,signals,lockover,refuse,tools,endstop,orphan,killed,unitstop,mtstop,abstop,jobstop,jobfail,jobnokvm,deafqemu,expectcut,runexpect,klogloss,longline,bundleend,noentry,runend,judgeharness,toolsdisk,refstale,fixedexpect,tries,suiteruns,i386judge,slots,slotsstop,onecommand,stayend,bundlepairs,endwrong,flavourlog,i386flavour,keyedpairs
+ONLY=bystander,signals,lockover,refuse,tools,endstop,orphan,killed,unitstop,mtstop,abstop,jobstop,jobfail,jobnokvm,deafqemu,expectcut,runexpect,klogloss,longline,bundleend,noentry,runend,judgeharness,toolsdisk,refstale,fixedexpect,tries,suiteruns,i386judge,slots,slotsstop,onecommand,stayend,bundlepairs,endwrong,flavourlog,i386flavour,keyedpairs,minors
 OUT=$HOME/uros-tests/lifecycle/$(date +%Y%m%d-%H%M%S)
 
 while [ $# -gt 0 ]; do
@@ -1561,7 +1570,7 @@ fi
 # the end, nothing unexplained" -- and so did a run whose qemu left on its own.
 # A stand-in in front of the real qemu on PATH prints the kernel's lines of a
 # boot of entry 14 -- the multiboot entry, setup_main, the first thread,
-# state_test's summary -- and then:
+# state_test's NOT ASKED, a line that ends an entry with no bundle -- and then:
 #   end    cow_test's lines, entry 14's end, and stays, as qemu does: the run
 #          ends there and passes, its conditions saying "run end: its end
 #          line".  The others are made from it, so it must pass as it is;
@@ -1571,7 +1580,10 @@ fi
 # --judge:
 #   old    as it is: passed, by its end line;
 #   oldcut without cow_test's lines: FAILED, no line of it being one entry 14
-#          ends at -- state_test's summary ends only an entry without a bundle.
+#          ends at -- state_test's NOT ASKED ends only an entry without a
+#          bundle (#1065).  It said "54 of 54 checks passed", which the kernel
+#          never says (#1117): its own, for a machine that would not calibrate
+#          the TSC, is said here.
 # ⚠️ 12 s, past the 10 s run-x86_64.sh waits for qemu's monitor socket (#1040),
 # which a stand-in makes none of: left's qemu is gone while the run watches.
 RUNEND_S=12
@@ -1585,7 +1597,7 @@ if wanted runend; then
 			echo 'echo "UrMach x86-64: reached 32-bit multiboot entry"'
 			echo 'echo "UrMach x86-64: entering setup_main"'
 			echo 'echo "startup: first thread"'
-			echo 'echo "state_test: 54 of 54 checks passed"'
+			echo 'echo "state_test: NOT ASKED — no calibrated TSC on this machine, so the waits below cannot be bounded (#408, #318)"'
 			if [ $c = end ]; then
 				echo 'echo "cow_test: started"'
 				echo 'echo "cow_test: 3 of 3 arms passed"'
@@ -2827,6 +2839,145 @@ if wanted keyedpairs; then
 		else
 			say "keyedpairs loopend" "crash_probe and the card's chora each ended: exit $kp_rc_loopend, $(kp_head "$KP/loopend.out"), run end: $(sed -n 's/^  run end:      //p' "$KP/loopend.log") ($KP/loopend.out)" WRONG
 		fi
+	fi
+fi
+
+# ── minors ────────────────────────────────────────────────────────────
+# #1117's lesser holes, each fixed and asked here.  Stand-ins in front of the
+# real qemu print a boot of entry 14 to its end, as runend's end does, and:
+#   cutend      its end line, cow_test's count, cut by another writer (#757),
+#               its rest a line later: the run ends at it and passes -- the
+#               loop read the ends on the log as written, waited out its quiet
+#               budget and said the run cut short;
+#   accel       given -accel tcg, -accel kvm and -machine pc,accel=kvm: the
+#               conditions say TCG, KVM and KVM -- any -accel was said KVM,
+#               and -machine's accel= was not read;
+#   header      accelkvm's verdict counts lines of the machine-dependent
+#               boot, which it called self-tests;
+#   gpusession  gpu_server in the bundle, bootfb driving the display, and
+#               gpu_server's session said fifteen seconds after the end line,
+#               past the ten run-x86_64.sh waits for qemu's monitor (#1040):
+#               the run waits for it, ends and passes -- it ended at the end
+#               line, and #1108's check failed it for a session about to come;
+#   gpustuck    gpu_server in the bundle and no word on its display: the run
+#               waits for it, and is cut short naming it;
+# and by --judge, accelkvm's log with a task the kernel killed:
+#   death53     at act_test [53]'s address, as [53] kills them: passed;
+#   deathnear   at 0x53000001, an address [53]'s only begins: FAILED, the
+#               death unexplained -- the exclusion was a substring.
+MINOR_S=20
+if wanted minors; then
+	MN=$OUT/minors
+	mkdir -p "$MN"
+	mn_stand_in() {	# NAME SCRIPT-LINES-FILE [ARGS...]: a guest of entry 14
+		local n=$1 f=$2
+		shift 2
+		mkdir -p "$MN/bin-$n"
+		{
+			echo '#!/bin/bash'
+			echo "# A guest of entry 14 whose run is the minors check's $n (#1117)."
+			echo 'echo "UrMach x86-64: reached 32-bit multiboot entry"'
+			echo 'echo "UrMach x86-64: entering setup_main"'
+			echo 'echo "startup: first thread"'
+			echo 'echo "state_test: PASS — 54 checks on the flavour dispatch: counts, refusals, and 44 words of registers out and back (#408)"'
+			cat "$f"
+			echo 'while :; do sleep 1 & wait $!; done'
+		} > "$MN/bin-$n/qemu-system-x86_64"
+		chmod +x "$MN/bin-$n/qemu-system-x86_64"
+		KEPT_PATH=$PATH
+		PATH=$MN/bin-$n:$PATH
+		UROS_X86_64_LOG="$MN/$n.log" "$REPO/scripts/run-x86_64.sh" "${KVM[@]}" \
+			--entry 14 "$MINOR_S" "$@" > "$MN/$n.out" 2>&1
+		eval "mn_rc_$n=\$?"
+		PATH=$KEPT_PATH
+	}
+	mn_head() {	# FILE: the verdict's first line
+		grep -m1 -E '^  (passed|FAILED|NOT SEEN WHOLE)' "$1" || echo "no verdict"
+	}
+	printf '%s\n' 'echo "cow_test: started"' 'echo "cow_test: 3 of 3 arms passed"' > "$MN/end.sh"
+	{
+		echo 'echo "cow_test: started"'
+		echo 'echo "cow_test: 3 of 3 ar <-cut [t:ffffc0000aaa0000]"'
+		echo 'echo "lock_smoke: 1000 acquire/release cycles, counter ok (#303)"'
+		echo 'echo "[t:ffffc0000aaa0000]-> ms passed"'
+	} > "$MN/cutend.sh"
+	{
+		echo 'echo "=== gpu_server (skeleton, #194) ==="'
+		echo 'echo "bootfb@00:02.0: claimed 00:02.0, 1234:1111 of class 0x030000"'
+		echo 'echo "bootfb@00:02.0: bootfb drives the device"'
+		echo 'echo "cow_test: started"'
+		echo 'echo "cow_test: 3 of 3 arms passed"'
+		echo 'sleep 15'
+		echo "echo \"gpu_server: display: bootfb@00:02.0's session, 1280x800x32, 160x50 characters on 4 surfaces, drawn here and presented there (#970)\""
+	} > "$MN/gpusession.sh"
+	{
+		echo 'echo "=== gpu_server (skeleton, #194) ==="'
+		echo 'echo "cow_test: started"'
+		echo 'echo "cow_test: 3 of 3 arms passed"'
+	} > "$MN/gpustuck.sh"
+	mn_stand_in cutend "$MN/cutend.sh"
+	mn_stand_in acceltcg "$MN/end.sh" -accel tcg
+	mn_stand_in accelkvm "$MN/end.sh" -accel kvm
+	mn_stand_in accelmachine "$MN/end.sh" -machine pc,accel=kvm
+	mn_stand_in gpusession "$MN/gpusession.sh"
+	mn_stand_in gpustuck "$MN/gpustuck.sh"
+	if [ "$mn_rc_cutend" = 0 ] && grep -q '^  passed: reached the end, nothing unexplained' "$MN/cutend.out" &&
+	   grep -q '^  run end:      its end line$' "$MN/cutend.log"; then
+		say "minors cutend" "the end line cut by another writer: the run ended at it, and passed" PASS
+	else
+		say "minors cutend" "the end line cut by another writer: exit $mn_rc_cutend, $(mn_head "$MN/cutend.out"), run end: $(sed -n 's/^  run end:      //p' "$MN/cutend.log") ($MN/cutend.out)" WRONG
+	fi
+	for c in acceltcg:'TCG (asked for on the command line: -accel tcg)' \
+		 accelkvm:'KVM (asked for on the command line)' \
+		 accelmachine:'KVM (asked for on the command line)'; do
+		n=${c%%:*}
+		want=${c#*:}
+		said=$(sed -n 's/^  accelerator:  //p' "$MN/$n.log" | head -n 1)
+		if [ "$said" = "$want" ]; then
+			say "minors $n" "the conditions say \"$said\"" PASS
+		else
+			say "minors $n" "the conditions say \"${said:-nothing}\", where \"$want\" is asked ($MN/$n.log)" WRONG
+		fi
+	done
+	if grep -q '^=== verdict: [0-9]* lines of the machine-dependent boot, under ' "$MN/accelkvm.out"; then
+		say "minors header" "the verdict counts lines of the machine-dependent boot, and says so" PASS
+	else
+		say "minors header" "the verdict's header: $(grep -m1 '^=== verdict' "$MN/accelkvm.out" || echo none) ($MN/accelkvm.out)" WRONG
+	fi
+	if [ "$mn_rc_gpusession" = 0 ] && grep -q '^  passed: reached the end, nothing unexplained' "$MN/gpusession.out" &&
+	   grep -q '^  run end:      its end line$' "$MN/gpusession.log"; then
+		say "minors gpusession" "gpu_server's session said after the end line: waited for, and passed" PASS
+	else
+		say "minors gpusession" "gpu_server's session said after the end line: exit $mn_rc_gpusession, $(mn_head "$MN/gpusession.out") ($MN/gpusession.out)" WRONG
+	fi
+	if [ "$mn_rc_gpustuck" = 1 ] && grep -q "^  FAILED: NOTHING ARRIVED for ${MINOR_S}s" "$MN/gpustuck.out" &&
+	   grep -q 'still waiting for: gpu_server: ' "$MN/gpustuck.out"; then
+		say "minors gpustuck" "gpu_server's word on its display never said: waited for, cut short, named" PASS
+	else
+		say "minors gpustuck" "gpu_server's word on its display never said: exit $mn_rc_gpustuck, $(mn_head "$MN/gpustuck.out") ($MN/gpustuck.out)" WRONG
+	fi
+	if [ "$mn_rc_accelkvm" = 0 ]; then
+		for d in death53:0x5300000 deathnear:0x53000001; do
+			n=${d%%:*}
+			a=${d#*:}
+			awk -v a="$a" '{ print } /^state_test: / { print "exception_no_server: terminating task 0xffffc0000149ccf8 — exception 1, code[0]=0x1 code[1]=" a }' \
+				"$MN/accelkvm.log" > "$MN/$n.log"
+			"$REPO/scripts/run-x86_64.sh" --judge "$MN/$n.log" > "$MN/$n.judge" 2>&1
+			eval "mn_rc_$n=\$?"
+		done
+		if [ "$mn_rc_death53" = 0 ] && grep -q '^  passed: reached the end, nothing unexplained' "$MN/death53.judge"; then
+			say "minors death53" "a task killed at act_test [53]'s address, as [53] kills them: passed" PASS
+		else
+			say "minors death53" "a task killed at act_test [53]'s address: exit $mn_rc_death53, $(mn_head "$MN/death53.judge") ($MN/death53.judge)" WRONG
+		fi
+		if [ "$mn_rc_deathnear" = 1 ] && grep -q '^  FAILED: 1 unexplained:$' "$MN/deathnear.judge" &&
+		   grep -qF 'code[1]=0x53000001' "$MN/deathnear.judge"; then
+			say "minors deathnear" "a task killed at 0x53000001, which [53]'s address only begins: FAILED, the death unexplained" PASS
+		else
+			say "minors deathnear" "a task killed at 0x53000001: exit $mn_rc_deathnear, $(mn_head "$MN/deathnear.judge") ($MN/deathnear.judge)" WRONG
+		fi
+	else
+		say "minors death53 deathnear" "accelkvm's run did not pass, so no log was made from it" "NOT ASKED"
 	fi
 fi
 
