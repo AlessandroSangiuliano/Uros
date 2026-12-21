@@ -1,0 +1,23 @@
+Kind: ablation
+Issue: #1117
+Takes out: act_test [53]'s deaths excused whole -- the excuse is "code[1]=0x5300000" anywhere in the line again, as before 05e52dd6, so that a task killed at an address [53]'s only begins is excused, and harness-lifecycle-check.sh's minors says so
+Script: scripts/harness-lifecycle-check.sh
+Script: --only
+Script: minors
+Expect: lifecycle: minors deathnear: a task killed at 0x53000001: exit 0, .* -- WRONG
+Premise: lifecycle: minors deathnear: a task killed at 0x53000001, which \[53\]'s address only begins: FAILED, the death unexplained -- PASS
+Note: minors boots nothing: stand-ins in front of qemu on PATH print a guest's lines, and each arm's build is asked only for run-x86_64.sh to make its disk, so either accelerator reads the same.  The run of the fixed arm says "lifecycle: 9 PASS, 0 WRONG, 0 NOT ASKED"; in the ablated arm "minors deathnear" alone says WRONG.
+
+diff --git a/scripts/run-x86_64.sh b/scripts/run-x86_64.sh
+index e7935a03b..f72c8a0d1 100755
+--- a/scripts/run-x86_64.sh
++++ b/scripts/run-x86_64.sh
+@@ -524,7 +524,7 @@ fi
+ # other: it was "code[1]=0x5300000" anywhere in the line, which took any
+ # exception at it, and any address it begins, 0x53000001 among them.
+ DEATHS=$(grep -a 'exception_no_server: terminating task' "$LOG" |
+-	 grep -av 'exception 1, code\[0\]=0x1 code\[1\]=0x5300000\([^0-9a-f]\|$\)' || true)
++	 grep -av 'code\[1\]=0x5300000' || true)
+ [ -n "$DEATHS" ] && BAD=$(printf '%s\n%s' "$BAD" "$DEATHS" | sed '/^$/d')
+ # 🔴 #1061: a timer interrupt the kernel found lost is WRONG -- said as it was
+ # found, its timer armed again -- except the one 1061-widen-master-tick-lost

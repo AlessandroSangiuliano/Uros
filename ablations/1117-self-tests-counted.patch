@@ -1,0 +1,23 @@
+Kind: ablation
+Issue: #1117
+Takes out: the verdict's header saying what it counts -- it says self-tests of the lines of the machine-dependent boot again, as before 123d83d5, and harness-lifecycle-check.sh's minors says so
+Script: scripts/harness-lifecycle-check.sh
+Script: --only
+Script: minors
+Expect: lifecycle: minors header: the verdict's header: === verdict: [0-9]+ self-tests, .* -- WRONG
+Premise: lifecycle: minors header: the verdict counts lines of the machine-dependent boot, and says so -- PASS
+Note: minors boots nothing: stand-ins in front of qemu on PATH print a guest's lines, and each arm's build is asked only for run-x86_64.sh to make its disk, so either accelerator reads the same.  The run of the fixed arm says "lifecycle: 9 PASS, 0 WRONG, 0 NOT ASKED"; in the ablated arm "minors header" alone says WRONG.
+
+diff --git a/scripts/run-x86_64.sh b/scripts/run-x86_64.sh
+index e7935a03b..58e707afa 100755
+--- a/scripts/run-x86_64.sh
++++ b/scripts/run-x86_64.sh
+@@ -645,7 +645,7 @@ done
+ NBAD=$(test -n "$BAD" && printf '%s\n' "$BAD" | wc -l || echo 0)
+ 
+ echo
+-echo "=== verdict: $TESTS lines of the machine-dependent boot, under $VACCEL ==="
++echo "=== verdict: $TESTS self-tests, under $VACCEL ==="
+ [ -z "$VFLAVOR_SAID" ] || echo "$VFLAVOR_SAID"
+ [ "$VFLAVOR" != release ] ||
+ 	echo "  a release build, $VFLAVOR_FROM: nothing only a development build makes is asked of it (#1005, #1037)"

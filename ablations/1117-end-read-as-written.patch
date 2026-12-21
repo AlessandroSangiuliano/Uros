@@ -1,0 +1,25 @@
+Kind: ablation
+Issue: #1117
+Takes out: an end line another writer cut as the run's end -- live_seen() asks the log as written alone, as the loop did before 0e4780ca, so that a run whose end line was cut waits out its quiet budget and is said cut short, and harness-lifecycle-check.sh's minors says so
+Script: scripts/harness-lifecycle-check.sh
+Script: --only
+Script: minors
+Expect: lifecycle: minors cutend: the end line cut by another writer: exit 1, .* -- WRONG
+Premise: lifecycle: minors cutend: the end line cut by another writer: the run ended at it, and passed -- PASS
+Note: minors boots nothing: stand-ins in front of qemu on PATH print a guest's lines, and each arm's build is asked only for run-x86_64.sh to make its disk, so either accelerator reads the same.  The run of the fixed arm says "lifecycle: 9 PASS, 0 WRONG, 0 NOT ASKED"; in the ablated arm "minors cutend" alone says WRONG.
+
+diff --git a/scripts/run-x86_64.sh b/scripts/run-x86_64.sh
+index e7935a03b..2286d811d 100755
+--- a/scripts/run-x86_64.sh
++++ b/scripts/run-x86_64.sh
+@@ -2775,9 +2775,7 @@ all_keyed_reported() {
+ # same in both -- and there are a handful where there are any, so the loop
+ # does not rejoin the whole log five times a second beside the guest.
+ live_seen() {	# ERE: whether the log, as the verdict reads it, has a line of it
+-	grep -aqE "$1" "$LOG" && return 0
+-	grep -aE ' <-cut \[|^\[(t:[0-9a-f]+|cpu[0-9]+:irq|raw)\]-> ' "$LOG" |
+-		awk -f "$REPO/scripts/rejoin-lines.awk" | grep -aqE "$1"
++	grep -aqE "$1" "$LOG"
+ }
+ 
+ missing_keyed_reports() {
