@@ -1360,6 +1360,23 @@ must_report 'pthread_test: starting' '\[mach_print: cut at 255 bytes\]' \
 must_report 'fault_test: started' 'fault_test: [0-9]* of [0-9]* arms passed' \
 	'It is the last thing a bundle boot does, so it is also what tells this script the run is over (#489) -- a fault_test that starts and says nothing leaves the machine idling until the watchdog, which used to be reported as the run failing rather than as this test not answering.'
 
+# #1117: fperr_test's two instances, blk_write_label_test and hello_world were
+# in bundles with no pair, which scripts/bundle-pairs.py now finds of any
+# program a bundle starts; ci/job.sh and the merge test ask it before they boot.
+# fperr_test's arms end on PASS, NOT ASKED or FAIL, its own word for a failure,
+# which closes the pair and fails the boot as any FAIL line does.
+must_report 'fperr_test: x87 arm starting' 'fperr_test: x87 arm \(PASS\|NOT ASKED\|FAIL\)' \
+	'It divides by zero with the x87 exception unmasked and asks whether the fault reaches its own exception port and the faulting routine comes back (#515); an arm that stops dead would otherwise pass by omission.' \
+	'fperr_test (x87 arm)'
+must_report 'fperr_test: SIMD arm starting' 'fperr_test: SIMD arm \(PASS\|NOT ASKED\|FAIL\)' \
+	'The same with SIMD'"'"'s division by zero, whose #XF is a precise fault (#515).' \
+	'fperr_test (SIMD arm)'
+must_report 'blk_write_label_test: started' 'blk_write_label_test: \([0-9]* of [0-9]* arms passed\|NOT ASKED\)' \
+	'It waits for the block server to publish the log'"'"'s label, then asks every partition for a write open, which only the labelled one may give (#915); silence is a wait that never ended.'
+must_report 'bootstrap: loading .*/hello_world' "bootstrap: '.*/hello_world' task terminated" \
+	'bootstrap starts it, and it prints one line and ends.  The line goes to char_server'"'"'s terminal, which most builds have not, so bootstrap'"'"'s two lines are its pair: a hello_world that never ends would otherwise pass by omission.' \
+	hello_world
+
 # ⚠️ The terminator matches either verdict, like pthread_test's above.
 #
 # 🔥 cap_test crossed in #495 and was in NEITHER list for exactly one run,
@@ -1383,7 +1400,8 @@ must_report 'dl_test: starting' 'dl_test: [0-9]* of [0-9]* arms passed' \
 # the DMA region table so the second can find it given back (#513).  A hog that
 # reported arms would be reporting on a fixture.
 must_report 'dma_reclaim: started' 'dma_reclaim: [0-9]* of [0-9]* arms passed' \
-	'It says it started before it waits for the holder to check in and to die, facts waited for with no bound of their own (#1110): silence after that line is a holder that never came or never died, a death the kernel never told it of, or an RPC of its own to the HAL or cap_server that never came back, which its last progress line names.  The slots of a dead task kept by the kernel it says WRONG of, after a bounded wait for room.'
+	'It says it started before it waits for the holder to check in and to die, facts waited for with no bound of their own (#1110): silence after that line is a holder that never came or never died, a death the kernel never told it of, or an RPC of its own to the HAL or cap_server that never came back, which its last progress line names.  The slots of a dead task kept by the kernel it says WRONG of, after a bounded wait for room.' \
+	'dma_reclaim_test'
 
 # 🔑 Its arm COUNT is not fixed, and that is deliberate (#427).  The sizes are
 # checked on any board; the arms about a device above four gigabytes run only
@@ -1392,7 +1410,8 @@ must_report 'dma_reclaim: started' 'dma_reclaim: [0-9]* of [0-9]* arms passed' \
 # because the high device was absent is a true statement, and demanding a fixed
 # count would turn it into a failure.
 must_report 'hal_bar: started' 'hal_bar: [0-9]* of [0-9]* arms passed' \
-	'It reads the region records the HAL measured and asks for a rescan.  A HAL that never probed does not fail loudly -- it reports regions of size zero -- so the absence of this verdict means the program did not reach the end, which is a different finding from a wrong size.'
+	'It reads the region records the HAL measured and asks for a rescan.  A HAL that never probed does not fail loudly -- it reports regions of size zero -- so the absence of this verdict means the program did not reach the end, which is a different finding from a wrong size.' \
+	'hal_bar_test'
 
 # 🔑 A SERVER, so its last sentence is not a count of arms but the line it
 # prints before it starts serving (#498).  `ready' is printed only after the
@@ -1453,9 +1472,11 @@ must_report '=== ext2 filesystem server' 'ext2: ready, entering message loop' \
 # -- the reader when the other target has written nothing, either one when
 # /mnt/disk2 is not attached -- and that is its last sentence too (#563).
 must_report 'xfile_read: started' 'xfile_read: \([0-9]* of [0-9]* arms passed\|NOT ASKED\)' \
-	'It reads a file the OTHER target wrote on /mnt/disk2 and checks every byte (#498).  Silence is a client of libvfs that stopped inside an RPC to ext_server, which is a different finding from a byte that came back wrong.'
+	'It reads a file the OTHER target wrote on /mnt/disk2 and checks every byte (#498).  Silence is a client of libvfs that stopped inside an RPC to ext_server, which is a different finding from a byte that came back wrong.' \
+	'xfile_test (read)'
 must_report 'xfile_write: started' 'xfile_write: \([0-9]* of [0-9]* arms passed\|NOT ASKED\)' \
-	'It writes, syncs and reads back the file the other target will read (#498).  Silence is a write, a sync or a read that never returned.'
+	'It writes, syncs and reads back the file the other target will read (#498).  Silence is a write, a sync or a read that never returned.' \
+	'xfile_test (write)'
 must_report 'xfile_write: \[1\] wrote' 'xfile-verify: [0-9]* of [0-9]* checks passed' \
 	'The host reads the disk image back after the run with e2fsck and debugfs (#498).  Without that line nobody but the writer has looked, and the writer once reported a clean sync over a file of zeros (#573).'
 must_report 'xfile_write: \[1\] wrote' 'ext2-times: [0-9]* of [0-9]* checks passed' \
@@ -2553,6 +2574,10 @@ expected_reports() {
 		'boot_ports_test: asking bootstrap (both)' 'boot_ports_test: [0-9]* of [0-9]* arms passed (both)' \
 		'pthread_test: starting' 'pthread_test: \(ALL [0-9]* TESTS PASSED\|SOME TESTS FAILED\)' \
 		'fault_test: started'   'fault_test: [0-9]* of [0-9]* arms passed' \
+		'fperr_test: x87 arm starting' 'fperr_test: x87 arm \(PASS\|NOT ASKED\|FAIL\)' \
+		'fperr_test: SIMD arm starting' 'fperr_test: SIMD arm \(PASS\|NOT ASKED\|FAIL\)' \
+		'blk_write_label_test: started' 'blk_write_label_test: \([0-9]* of [0-9]* arms passed\|NOT ASKED\)' \
+		'bootstrap: loading .*/hello_world' "bootstrap: '.*/hello_world' task terminated" \
 		'act_test: started'     'act_test: [0-9]* of [0-9]* arms passed' \
 		'msg_server_test: started' 'msg_server_test: [0-9]* of [0-9]* arms passed' \
 		'cap_test: starting'    'cap_test: \(ALL TESTS PASSED\|SOME TESTS FAILED\)' \
