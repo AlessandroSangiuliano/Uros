@@ -4317,6 +4317,130 @@ int iommu_revoke(uint16_t bdf, uint64_t pa, uint64_t size)
 	return ok;
 }
 
+/*
+ * #610: what a revoke takes back, asked at every boot and on every board of a
+ * scratch domain in each table format -- the grant_take_back() a revoke runs,
+ * on grants recorded as a grant records them.  The tables are real and no
+ * engine sees them, so nothing is flushed: the flush is the revoke's other
+ * half, which the invalidation-queue cases ask.
+ *
+ * Four grants in each, every page of each unmapped, and the page beside each
+ * still mapped, for the take-back is the grant's and no more:
+ *  - a scatter-gather grant whose first frame lies just below the interrupt
+ *    range, its others above 4 GiB: the revoke refused it whole, and its pages
+ *    were freed with every one of them still mapped;
+ *  - a scatter-gather grant whose first frame lies anywhere else;
+ *  - a contiguous grant, from its IOVA;
+ *  - an identity grant, each frame where it is.
+ */
+static struct device_domain	take_back_scratch;
+
+#define	TAKE_BACK_BESIDE	0x0000000000700000ULL	/* a neighbour's frame */
+
+static int take_back_mapped(uint64_t iova)
+{
+	uint64_t pa;
+	int read, write;
+
+	return iommu_domain_walk(&take_back_scratch.domain, iova, &pa, &read,
+				 &write);
+}
+
+/*
+ * A grant of `n' pages, mapped and recorded as a grant maps and records it,
+ * with the page after it mapped too; then taken back.  `pa' is the grant's
+ * frames, or for a contiguous grant its first; `identity' its frames when it
+ * is an identity grant, each mapped where it is.  Wrong unless the take-back
+ * said yes, no page of the grant translates, and the neighbour still does.
+ */
+static unsigned take_back_one(uint64_t iova, const uint64_t *pa, unsigned n,
+			      int contiguous, uint64_t *identity)
+{
+	struct device_domain *s = &take_back_scratch;
+	uint64_t beside = identity != 0 ? identity[n - 1] + 4096u
+					: iova + (uint64_t)n * 4096u;
+	unsigned k;
+	int ok;
+
+	if (s->ngrants >= IOMMU_MAX_GRANTS)
+		return 1;
+
+	for (k = 0; k < n; k++) {
+		uint64_t at = identity != 0 ? identity[k]
+					    : iova + (uint64_t)k * 4096u;
+		uint64_t frame = identity != 0 ? at
+			       : contiguous ? pa[0] + (uint64_t)k * 4096u
+			       : pa[k];
+
+		if (!iommu_domain_map(&s->domain, at, frame, 4096u, 1, 1))
+			return 1;
+	}
+	if (!iommu_domain_map(&s->domain, beside,
+			      identity != 0 ? beside : TAKE_BACK_BESIDE, 4096u,
+			      1, 1))
+		return 1;
+
+	grant_record(s, pa[0], identity != 0 ? pa[0] : iova,
+		     (uint64_t)n * 4096u, identity);
+	ok = grant_take_back(s, &s->grants[s->ngrants - 1]);
+	s->ngrants--;
+
+	for (k = 0; k < n; k++)
+		if (take_back_mapped(identity != 0 ? identity[k]
+						   : iova + (uint64_t)k * 4096u))
+			ok = 0;
+	if (!take_back_mapped(beside))
+		ok = 0;
+
+	return ok ? 0 : 1;
+}
+
+int iommu_grant_take_back_check(unsigned *ran, unsigned *wrong)
+{
+	static const uint64_t below_ir[4] = {
+		0x00000000FEDFF000ULL,	/* one page below 0xFEE00000 */
+		0x0000000100000000ULL, 0x0000000100001000ULL,
+		0x0000000100003000ULL
+	};
+	static const uint64_t plain[3] = {
+		0x0000000000200000ULL, 0x0000000000340000ULL,
+		0x0000000000201000ULL
+	};
+	static const uint64_t contiguous[1] = { 0x0000000000800000ULL };
+	static uint64_t identity[2] = {
+		0x0000000000500000ULL, 0x0000000000601000ULL
+	};
+	static const enum iommu_vendor vendors[2] = { IOMMU_INTEL, IOMMU_AMD };
+	unsigned n = 0, bad = 0;
+
+	for (unsigned v = 0; v < 2; v++) {
+		struct device_domain *s = &take_back_scratch;
+
+		s->identity = 0;
+		s->ngrants = 0;
+		s->next_low = 0;
+		s->low_closed = 0;
+		n += 4;
+		if (!iommu_domain_create(&s->domain, vendors[v],
+					 IOMMU_DOMAIN_PASSTHROUGH + 1u, 4)) {
+			bad += 4;
+			continue;
+		}
+		bad += take_back_one(IOMMU_IOVA_BASE, below_ir, 4, 0, 0);
+		bad += take_back_one(IOMMU_IOVA_BASE + 0x10000ULL, plain, 3,
+				     0, 0);
+		bad += take_back_one(IOMMU_IOVA_BASE + 0x20000ULL, contiguous,
+				     3, 1, 0);
+		bad += take_back_one(0, identity, 2, 0, identity);
+	}
+
+	if (ran)
+		*ran = n;
+	if (wrong)
+		*wrong = bad;
+	return bad == 0;
+}
+
 int iommu_fault_decode_check(unsigned *ran, unsigned *wrong,
 			     const char **which)
 {

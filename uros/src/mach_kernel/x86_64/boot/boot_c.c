@@ -7213,6 +7213,29 @@ static void iommu_selftest(void)
 			   " cannot reach, or one in use (#417)\r\n");
 	}
 
+	/*
+	 * #610: what a revoke takes back, on scratch domains in both formats:
+	 * the scatter-gather grant whose first frame lies just below the
+	 * interrupt range was refused whole, and its pages freed still mapped.
+	 */
+	{
+		unsigned ran = 0, wrong = 0;
+		int ok = iommu_grant_take_back_check(&ran, &wrong);
+
+		kputs("UrMach x86-64: ");
+		kputdec(ran);
+		kputs(" grants taken back from scratch domains, ");
+		kputdec(wrong);
+		kputs(" wrong");
+		kputs(ok ? " — every page of each unmapped and the page beside"
+			   " it left, a scatter-gather grant whose first frame"
+			   " lies just below the interrupt range among them"
+			   " (#610)\r\n"
+			 : " — WRONG, a revoke would leave a device reaching"
+			   " pages that are freed next, or take a page it was"
+			   " not given (#610)\r\n");
+	}
+
 	/* #599: the per-device refusal count, on a scratch table. */
 	{
 		unsigned ran = 0, wrong = 0;

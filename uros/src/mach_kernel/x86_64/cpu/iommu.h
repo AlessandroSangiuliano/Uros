@@ -1208,6 +1208,14 @@ void iommu_set_low_window(uint64_t top);
 int iommu_iova_check(unsigned *ran, unsigned *wrong);
 
 /*
+ * #610: what a revoke takes back, on a scratch domain in each table format, no
+ * engine needed -- four grants each, every page of each unmapped and the page
+ * beside each left mapped, one a scatter-gather grant whose first frame lies
+ * just below the interrupt range.  Non-zero when every case is right.
+ */
+int iommu_grant_take_back_check(unsigned *ran, unsigned *wrong);
+
+/*
  * Make `size' bytes of physical memory at `pa' reachable by `bdf', and answer
  * the address the DEVICE must be programmed with.  Non-zero on success.
  *
