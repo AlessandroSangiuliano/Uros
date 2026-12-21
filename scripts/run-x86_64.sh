@@ -2718,6 +2718,23 @@ all_keyed_reported() {
 	done
 	return 0
 }
+# 🔑 #1117: AN END LINE ANOTHER WRITER CUT IS AN END LINE (#757).
+#
+# The loop read the run's ends -- its end line, a panic, a restart, a stay --
+# on the log as written, and the pairs on it rejoined: an end line another
+# writer had cut in two, " <-cut [W]" and then "[W]-> ", was never seen there,
+# and the run waited out its quiet budget and was said cut short, where the
+# verdict, which reads the log rejoined, would have found the line.  Asked here
+# of the log as written and, failing that, of its cut lines rejoined: only
+# they can hold a line the first grep missed -- a line with no mark is the
+# same in both -- and there are a handful where there are any, so the loop
+# does not rejoin the whole log five times a second beside the guest.
+live_seen() {	# ERE: whether the log, as the verdict reads it, has a line of it
+	grep -aqE "$1" "$LOG" && return 0
+	grep -aE ' <-cut \[|^\[(t:[0-9a-f]+|cpu[0-9]+:irq|raw)\]-> ' "$LOG" |
+		awk -f "$REPO/scripts/rejoin-lines.awk" | grep -aqE "$1"
+}
+
 missing_keyed_reports() {
 	awk -f "$REPO/scripts/rejoin-lines.awk" "$LOG" > "$LOG.live-joined"
 	while [ $# -ge 4 ]; do
@@ -2811,9 +2828,9 @@ while kill -0 "$QPID" 2>/dev/null; do
 	# and waiting for it -- all_reported -- held every panicking run for its
 	# whole quiet budget, twenty minutes under TCG, after the machine had
 	# stopped.  The wait below still lets the backtraces finish.
-	if ! waited grep -aqE "$RESTART_RE" "$LOG" &&
-	   { waited grep -aqE "$PANIC_RE" "$LOG" \
-	     || { waited grep -aqE "$RUN_DONE_RE" "$LOG" &&
+	if ! waited live_seen "$RESTART_RE" &&
+	   { waited live_seen "$PANIC_RE" \
+	     || { waited live_seen "$RUN_DONE_RE" &&
 		  waited expected_reports all_reported &&
 		  waited expected_keyed all_keyed_reported; }; }; then
 		# #599: a panic is not over at its first line.  The console's
@@ -2834,13 +2851,13 @@ while kill -0 "$QPID" 2>/dev/null; do
 		# reached.  The wait now watches for the restart line too, and a
 		# boot that says it restarts goes back to waiting for qemu to leave,
 		# within the quiet budget and the wall cap like any other.
-		if waited grep -aqE "$PANIC_RE" "$LOG"; then
+		if waited live_seen "$PANIC_RE"; then
 			_PANIC_SIZE=-1
 			_PANIC_STILL=0
 			_PANIC_WAITED=0
 			while [ "$_PANIC_STILL" -lt 3 ] && [ "$_PANIC_WAITED" -lt 60 ] &&
 			      kill -0 "$QPID" 2>/dev/null; do
-				waited grep -aqE "$RESTART_RE" "$LOG" && break
+				waited live_seen "$RESTART_RE" && break
 				waited_line _PANIC_NOW stat -c %s "$LOG"
 				if [ "$_PANIC_NOW" = "$_PANIC_SIZE" ]; then
 					_PANIC_STILL=$((_PANIC_STILL + 1))
@@ -2851,7 +2868,7 @@ while kill -0 "$QPID" 2>/dev/null; do
 				waited sleep 1
 				_PANIC_WAITED=$((_PANIC_WAITED + 1))
 			done
-			waited grep -aqE "$RESTART_RE" "$LOG" && continue
+			waited live_seen "$RESTART_RE" && continue
 			RUN_END="its death (PANIC_RE)"
 		else
 			waited sleep 1
@@ -2903,7 +2920,7 @@ if [ -z "$RUN_END" ]; then
 	if [ "$CUT_SHORT" = 1 ]; then
 		if [ "$CUT_REASON" = livelock ]; then
 			RUN_END="cut short: still producing output at the hard cap"
-		elif ! grep -aqE "$RESTART_RE" "$LOG" && grep -aqE "$STAY_RE" "$LOG"; then
+		elif ! live_seen "$RESTART_RE" && live_seen "$STAY_RE"; then
 			# Not cut short: this is where such a boot ends, so no
 			# stall is walked and the verdict below is the one asked.
 			RUN_END="its stay (-S), then nothing for ${SECS}s"
@@ -2911,11 +2928,11 @@ if [ -z "$RUN_END" ]; then
 		else
 			RUN_END="cut short: nothing arrived for ${SECS}s"
 		fi
-	elif grep -aqE "$RESTART_RE" "$LOG"; then
+	elif live_seen "$RESTART_RE"; then
 		RUN_END="its restart"
-	elif grep -aqE "$PANIC_RE" "$LOG"; then
+	elif live_seen "$PANIC_RE"; then
 		RUN_END="its death (PANIC_RE)"
-	elif grep -aqE "$RUN_DONE_RE" "$LOG" && expected_reports all_reported &&
+	elif live_seen "$RUN_DONE_RE" && expected_reports all_reported &&
 	     expected_keyed all_keyed_reported; then
 		RUN_END="its end line"
 	else
