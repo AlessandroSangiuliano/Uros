@@ -9,14 +9,14 @@ Premise: lifecycle: alonecpus lost: merge-test: -J harness -- WRONG \(1 processo
 Note: alonecpus boots nothing: merge-test-x86_64.sh -J judges logs the check writes, so either accelerator reads the same.  The run of the fixed arm says "lifecycle: 6 PASS, 0 WRONG, 0 NOT ASKED"; in the ablated arm "alonecpus lost" and "alonecpus reachlost" say WRONG.
 
 diff --git a/scripts/merge-test-x86_64.sh b/scripts/merge-test-x86_64.sh
-index 26a5ba1e2..9b9572fd3 100755
+index cea748d4b..6cb2d0b39 100755
 --- a/scripts/merge-test-x86_64.sh
 +++ b/scripts/merge-test-x86_64.sh
-@@ -1013,7 +1013,6 @@ chora_dma() {	# entry full-log
+@@ -1101,7 +1101,6 @@ chora_dma() {	# entry full-log
  judge() {	# entry verdict log-of-the-harness full-log accelerator -smp
  	local e=$1 v=$2 h=$3 f=$4 a=$5 n=${6:-} out dma unasked
  	NOTE=""
 -	board_online "${n:-1}" "$f" || return 1
  	case $v in
- 	harness) harness_ended "$h" ;;
+ 	harness) harness_ended "$h" && flag_took "$e" "$f" ;;
  	# #499: the default bundle's fb_test, which maps the framebuffer the
