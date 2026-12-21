@@ -1070,6 +1070,17 @@ must_report 'gpustat: started, a bench' 'gpustat: ended' \
 must_report 'chora_test: started' 'chora_test: [0-9]* of [0-9]* arms passed' \
 	'It starts chora on the network card twice and waits for each, every wait bounded at 30 s, so silence is a stop inside exec_load(), inside the HAL or inside the kernel it asks about the claim (#963).  It is the last line of chora.conf and its count ends the run.'
 
+# #977: and edu_probe's chora, on QEMU's educational device, in a pair of its
+# own: the pair below was met by the network card's chora alone, and the boot
+# could end on chora_test's count before edu_probe's last line.  #1117 asks
+# every chora by its device, and this pair is asked first, so that a chora on
+# edu that never ended is said in edu_probe's words, as 821-refusal-keeps-
+# queue-lock expects it said.
+must_report_keyed count 'edu_probe@[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]\.[0-7]: claimed ' 'edu_probe@[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]\.[0-7]: \(edu_probe drives the device\|.* did not take the device\|.* did not load\)' \
+	'@\([0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]\.[0-7]\): ' \
+	'The chora on the edu device claimed it and never said whether edu_probe took it.  edu_probe waits a second for its interrupt and three for each half of its DMA round trip, and says so either way (#977, #978).' \
+	edu_probe
+
 # #1117: asked of each device apart.  A chora on one device claimed it and
 # stopped dead passed beside any other chora's end; and the module that did
 # not load was asked as "modules/... did not load", which chora has not said
@@ -1081,14 +1092,6 @@ must_report_keyed count '@[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]\.[0-7]: claimed ' '@
 
 must_report 'modload_test: started' 'modload_test: [0-9]* of [0-9]* arms passed' \
 	'It fetches the modules of two pools from bootstrap and dlopens them, and nothing in it waits, so silence is a stop inside the module pool, inside libdl or inside the code of a module (#973).  chora.conf waits for it before it starts chora_test.'
-
-# #977: and edu_probe's chora, on QEMU's educational device, in a pair of its
-# own: the pair above is met by the network card's chora alone, and the boot
-# ends on chora_test's count, which may come before edu_probe's last line.
-must_report_keyed count 'edu_probe@[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]\.[0-7]: claimed ' 'edu_probe@[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]\.[0-7]: \(edu_probe drives the device\|.* did not take the device\|.* did not load\)' \
-	'@\([0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]\.[0-7]\): ' \
-	'The chora on the edu device claimed it and never said whether edu_probe took it.  edu_probe waits a second for its interrupt and three for each half of its DMA round trip, and says so either way (#977, #978).' \
-	edu_probe
 
 # #964: the HAL says, for each device it finds, which module of the device's
 # pool declares it.  Each pair here is a device's line and the decision that
