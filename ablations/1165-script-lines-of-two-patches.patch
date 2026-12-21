@@ -8,7 +8,7 @@ Expect: lifecycle: onecommand (plan|check): .* came back 0 without naming the tw
 Premise: lifecycle: onecommand plan: --plan of an ablation over a widen, each with the same Script: line
 
 diff --git a/scripts/ablate.sh b/scripts/ablate.sh
-index 1c664614d..32c05fa99 100755
+index d0c151ca6..5c9de73bb 100755
 --- a/scripts/ablate.sh
 +++ b/scripts/ablate.sh
 @@ -276,7 +276,6 @@ VISITING=()
@@ -19,11 +19,11 @@ index 1c664614d..32c05fa99 100755
  
  # A patch's Accel: line names the accelerators it can show anything under,
  # and the run takes only those (#659): under KVM's full irqchip QEMU's plain
-@@ -349,7 +348,6 @@ if [ $CHECK = 1 ]; then
+@@ -394,7 +393,6 @@ if [ $CHECK = 1 ]; then
  		EXPANDED=()
  		VISITING=()
  		with_bases "$p"
 -		one_command
- 		check_applies "${EXPANDED[@]}" || bad=1
- 	done
- 	# #769: the answer, one line, each name once.  A widen is asked on its
+ 		if check_applies "${EXPANDED[@]}"; then
+ 			script_flags_named
+ 		else
