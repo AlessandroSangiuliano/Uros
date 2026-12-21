@@ -47,6 +47,9 @@ each entry by hand.
 | 2026-12-18 | `src/internal/pthread_impl.h`        | #1169 | `struct __pthread` gains `uros_sigmask`, in part 2: each thread's signal mask, the eight bytes of `rt_sigprocmask()`'s kernel set, which libposix-uros keeps.  It kept one word for the process, so a thread's `pthread_sigmask()` was every thread's, and the application signals `__pthread_exit()` blocks in a thread that ends stayed blocked in the process. |
 | 2026-12-18 | `src/internal/uros_main_thread.c`    | #1169 | `__uros_thread_sigmask()`, the calling thread's `uros_sigmask`, what libposix-uros's `rt_sigprocmask()` reads and changes. |
 | 2026-12-18 | `src/thread/pthread_create.c`        | #1169 | A new thread's `uros_sigmask` is its maker's, with every application signal blocked, from its making until its `start()` sets its own, as Linux's clone gives it.  libposix-uros counts the threads that have each signal unblocked as their masks change, and counts a new thread for none: a structure still zeroed would say every signal unblocked. |
+| 2026-12-20 | `include/spawn.h`                    | #1165 | Declares `posix_spawn_file_actions_addtcsetpgrp_np()`, glibc's since 2.35, beside the other `_np` actions. |
+| 2026-12-20 | `src/process/fdop.h`                 | #1165 | `FDOP_TCSETPGRP`, that action's command, which posix_spawn.c hands libposix-uros in its order with the others. |
+| 2026-12-20 | `src/process/posix_spawn_file_actions_addtcsetpgrp_np.c` | #1165 | NEW file.  The action: the child makes its own process group the foreground one of the terminal `fd` is, as `tcsetpgrp(fd, getpgrp())` would, in its order among the actions and before any code of the program's own runs (libposix-uros's posix_exec_fds.c runs it).  ush needs it to start a foreground job's first command with `posix_spawn()`: a spawned child would otherwise read its terminal from the background until the shell gave it the terminal. |
 
 ## Planned future patches (Phase 3+)
 

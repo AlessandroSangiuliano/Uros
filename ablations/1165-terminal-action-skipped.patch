@@ -1,0 +1,21 @@
+Kind: ablation
+Issue: #1165
+Takes out: the spawned child's run of its tcsetpgrp action -- libposix-uros skips it, so that posix_spawn_file_actions_addtcsetpgrp_np() is asked for and nothing is done, and fg-probe finds a group not its own in the terminal's foreground
+Over: 1165-widen-shell-gives-terminal-late.patch
+Script: scripts/ush-x86_64.py
+Expect: ush-x86_64: '/musl_test fg-probe' never said
+
+diff --git a/uros/src/lib/libposix-uros/posix_exec_fds.c b/uros/src/lib/libposix-uros/posix_exec_fds.c
+index 0e48a32e1..c2f8fd8ca 100644
+--- a/uros/src/lib/libposix-uros/posix_exec_fds.c
++++ b/uros/src/lib/libposix-uros/posix_exec_fds.c
+@@ -277,8 +277,7 @@ run_spawn_actions(const unsigned char *page, int *after, int nafter)
+             (void)__uros_close(a->fd);
+             drop_after(after, nafter, a->fd);
+         } else if (a->cmd == UROS_SPAWN_ACT_TCSETPGRP) {
+-            if (__uros_tcsetpgrp_own_group(a->fd) < 0)
+-                _exit(127);
++            /* 1165-terminal-action-skipped */
+         } else {
+             _exit(127);
+         }

@@ -1,0 +1,19 @@
+Kind: ablation
+Issue: #1165
+Takes out: a spawned child's own token for each pipe end it is handed -- the spawn copies it the caller's token again, as an exec hands its new image, so that the caller's close of its own copy leaves the end held by nobody and the child without it
+Run: --entry 14 300
+Expect: musl_test: \[69\] WRONG -- a pipe's end handed to a spawned child
+
+diff --git a/uros/src/lib/libposix-uros/posix_exec.c b/uros/src/lib/libposix-uros/posix_exec.c
+index 0d3b3ebc9..f4d7c0673 100644
+--- a/uros/src/lib/libposix-uros/posix_exec.c
++++ b/uros/src/lib/libposix-uros/posix_exec.c
+@@ -351,7 +351,7 @@ __uros_spawn_ext(const char *path,
+                     if (bp->recs[i].type != UROS_FD_HANDOFF_FIFO ||
+                         bp->recs[i].same_as != 0 || name == MACH_PORT_NULL)
+                         continue;
+-                    if (!replace_self) {
++                    if (0) {    /* 1165-spawn-child-shares-tokens */
+                         spawn_pipe_port[spawn_npipes] = bp->recs[i].fs_port;
+                         spawn_pipe_name[spawn_npipes] = (unsigned int)name;
+                         spawn_pipe_write[spawn_npipes] =

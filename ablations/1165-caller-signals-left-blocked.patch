@@ -1,0 +1,23 @@
+Kind: ablation
+Issue: #1165
+Takes out: the caller's signal mask left as it was by a spawn -- __uros_posix_spawnx() blocks every signal of the calling thread once the child's half of the handoff page is written, as musl's posix_spawn() blocks them around its clone, and never sets the mask back.  The child is handed the mask from before, so only the caller is wrong: what shows that [57]-[61] and [70] look at the caller's own mask after each spawn
+Run: --entry 14 300
+Expect: musl_test: \[59\] WRONG -- a spawned child's signal mask: the caller's own signal mask was changed by the spawn
+
+diff --git a/uros/src/lib/libposix-uros/posix_spawn.c b/uros/src/lib/libposix-uros/posix_spawn.c
+index cf72f3009..9a855bb8e 100644
+--- a/uros/src/lib/libposix-uros/posix_spawn.c
++++ b/uros/src/lib/libposix-uros/posix_spawn.c
+@@ -213,6 +213,12 @@ __uros_posix_spawnx(pid_t *res, const char *path, int search,
+         return (int)-spb;
+     }
+     (void)__uros_serialize_fds_lent(blob, src, nsrc);
++    {   /* 1165-caller-signals-left-blocked */
++        sigset_t all;
++
++        (void)sigfillset(&all);
++        (void)sigprocmask(SIG_BLOCK, &all, NULL);
++    }
+ 
+     if (!search || strchr(path, '/') != NULL) {
+         r = spawn_one(res, path, blob, sp, (size_t)spb, flags, pgrp, argv,

@@ -106,21 +106,42 @@ def main(argv):
     if git("rev-parse", "-q", "--verify", ref + "^{commit}") is None:
         die("no commit " + ref)
 
-    kinds, bootable, over = {}, {}, {}
+    kinds, bootable, over, heads = {}, {}, {}, {}
     for name in sorted(os.listdir(ABL)):
         if not name.endswith(".patch"):
             continue
         h = header(os.path.join(ABL, name))
         n = name[:-len(".patch")]
+        heads[n] = h
         kinds[n] = (h.get("Kind") or ["?"])[0]
         over[n] = [b[:-len(".patch")] if b.endswith(".patch") else b
                    for b in h.get("Over", [])]
+
+    def chain(n, seen, visiting=()):
+        """n's bases, theirs first, each once, then n: what ablate.sh applies
+        for it.  A patch over itself, which ablate.sh refuses, is cut."""
+        if n in seen or n in visiting:
+            return seen
+        for b in over.get(n, []):
+            chain(b, seen, visiting + (n,))
+        seen.append(n)
+        return seen
+
+    for n, h in heads.items():
         # A giro boots what ablate.sh can judge: a Run: line of run-x86_64.sh
         # arguments, or a Script: or Screen: line, with an Expect:, on any
-        # machine.  "Run: i386, not run-x86_64.sh -- ..." it cannot.
-        runs = "Script" in h or "Screen" in h or \
-            any(r.startswith("-") for r in h.get("Run", []))
-        bootable[n] = runs and "Expect" in h and "Machine" not in h
+        # machine.  "Run: i386, not run-x86_64.sh -- ..." it cannot.  ablate.sh
+        # reads the Script:, Screen: and Machine: lines of the patch's bases
+        # too, and their Run: when the patch has none: 920-verdict-log-only
+        # and 1009-uart-ring-wait-by-the-clock-alone have no such line of
+        # their own, their widens having it, and read as not bootable by a
+        # giro here, so --stalest never gave them their turn (#1165).
+        hs = [heads[b] for b in chain(n, []) if b in heads]
+        run = (h.get("Run", []) + [r for x in hs for r in x.get("Run", [])])[:1]
+        runs = any("Script" in x or "Screen" in x for x in hs) or \
+            any(r.startswith("-") for r in run)
+        bootable[n] = runs and "Expect" in h and \
+            not any("Machine" in x for x in hs)
 
     last = {}      # name -> (date time, host, base, accel) of its last catch
     booted = {}    # name -> date time of its last ablated boot, caught or not

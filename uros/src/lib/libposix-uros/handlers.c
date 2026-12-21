@@ -632,6 +632,30 @@ static long h_ioctl(long fd, long request, long arg,
     }
 }
 
+/*
+ * #1165: the action of posix_spawn_file_actions_addtcsetpgrp_np(), glibc's,
+ * which a spawned child runs before its main() in its order among the file
+ * actions (posix_exec_fds.c): its own process group made the foreground one
+ * of the terminal `fd' is, as tcsetpgrp(fd, getpgrp()) does, and by the same
+ * ioctl.  0, or a negative errno.
+ */
+long __uros_tcsetpgrp_own_group(int fd);
+
+long
+__uros_tcsetpgrp_own_group(int fd)
+{
+    unsigned int pgrp = 0;
+    int rc = 0, arg;
+
+    if (__uros_proc_port == 0 || __uros_my_pid == 0)
+        return -ENOTTY;
+    if (proc_getpgid(__uros_proc_port, __uros_my_pid, &pgrp, &rc) != 0 ||
+        rc != UROS_PROC_OK)
+        return -ESRCH;
+    arg = (int)pgrp;
+    return h_ioctl(fd, LX_TIOCSPGRP, (long)&arg, 0, 0, 0);
+}
+
 /* ------------------------------------------------------------------ */
 /* Session / process-group syscalls (#275.4).                          */
 /* ------------------------------------------------------------------ */

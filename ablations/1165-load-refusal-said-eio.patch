@@ -1,0 +1,19 @@
+Kind: ablation
+Issue: #1165
+Takes out: the loader's errno to posix_spawn()'s caller: every refusal to start the program is answered EIO, so that the caller of a spawn of a program that cannot be loaded is not told why
+Run: --entry 14 300
+Expect: musl_test: \[71\] WRONG -- .*posix_spawn\(\) of /elf32_probe, an i386 program, did not answer ENOEXEC
+
+diff --git a/uros/src/lib/libposix-uros/posix_spawn.c b/uros/src/lib/libposix-uros/posix_spawn.c
+index cf72f3009..bd92eb95a 100644
+--- a/uros/src/lib/libposix-uros/posix_spawn.c
++++ b/uros/src/lib/libposix-uros/posix_spawn.c
+@@ -181,7 +181,7 @@ spawn_one(pid_t *res, const char *path, const struct uros_fd_handoff *blob,
+                          (flags & POSIX_SPAWN_SETPGROUP) != 0,
+                          (proc_pid_t)pgrp);
+     if (r != 0)
+-        return -r;
++        return EIO;     /* 1165-load-refusal-said-eio */
+     if (res)
+         *res = (pid_t)pid;
+     return 0;

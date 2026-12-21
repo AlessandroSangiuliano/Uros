@@ -243,11 +243,40 @@ with_bases() {
 	done
 	EXPANDED+=("$p")
 }
+# #1165: a run's Script: lines are one command, the script and then one
+# argument a line, and its Screen: lines are fbcons-readback.py's arguments:
+# one patch of the run has them.  They are taken from every patch, a base's
+# first, and 1165-widen-shell-gives-terminal-late and each ablation over it
+# had `Script: scripts/ush-x86_64.py': the script was handed its own path as
+# an argument and refused it, and on OMEGA at 769a6ef1
+# 1165-terminal-action-skipped and 1165-ush-spawns-without-the-terminal ended
+# with status 2 at their first boot.  590-halves-not-waited,
+# 765-char-test-not-waited and 775-handover-announcement-unlocked each had
+# merge-test-x86_64.sh's line twice, their widen's first, and nothing said so:
+# getopts stops at the second copy, and the merge test ran as asked.  A widen
+# leaves the lines to the ablations over it, as 958-widen-ready-first does, or
+# has them for ablations that have none, as 1009-widen-uart-writer-held does.
+# Asked of the patches of a run together, and under --check of each patch's
+# own chain, a patch being checked alone.
+one_command() {
+	local key q first
+
+	for key in Script Screen; do
+		first=""
+		for q in "${EXPANDED[@]}"; do
+			header "$q" "$key" | grep -q . || continue
+			[ -z "$first" ] ||
+				die 2 "$(basename "$first") and $(basename "$q") both have $key: lines, and a run's are one command, which one patch of the run has: a widen leaves them to the ablations over it, or has them for ablations that have none"
+			first=$q
+		done
+	done
+}
 EXPANDED=()
 VISITING=()
 for p in "${PATCHES[@]}"; do
 	with_bases "$p"
 done
+[ $CHECK = 1 ] || one_command
 
 # A patch's Accel: line names the accelerators it can show anything under,
 # and the run takes only those (#659): under KVM's full irqchip QEMU's plain
@@ -320,6 +349,7 @@ if [ $CHECK = 1 ]; then
 		EXPANDED=()
 		VISITING=()
 		with_bases "$p"
+		one_command
 		check_applies "${EXPANDED[@]}" || bad=1
 	done
 	# #769: the answer, one line, each name once.  A widen is asked on its

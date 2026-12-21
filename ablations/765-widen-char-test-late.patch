@@ -2,12 +2,6 @@ Kind: widen
 Issue: #765
 Holds open: the race the run's end had with char_test. char_test waits 60 seconds after its start line before its first arm, so every other test the run waits for has reported by then, and the run ends once the last of them has unless the loop waits for char_test's count. The fixed tree waits for it (expected_reports lists the pair) and passes; the ablation that takes the pair out of that list is cut with char_test between its arms. The hold was 8 seconds, made when ipc_bench's start line was the run's end: in the union of #414, #496, #421 and #733 with #744, #716 and #574 entry 14's char build runs no ipc_bench, act_test's count came after char_test's, and the ablation was caught in no boot of 2 under KVM on OMEGA. A time and not a count, and 60 seconds against a whole run of about 17 there.
 Accel: tcg
-Script: scripts/merge-test-x86_64.sh
-Script: -a
-Script: kvm
-Script: -e
-Script: 14
-Script: -G
 Note: the boots are under KVM, asked of the merge test with -a kvm, as 765-char-test-uncounted is; Accel: tcg is only what ablate.sh writes on the rows.
 Premise: none -- its hold is on the path every time the test drives it, and nothing a boot does can skip it: the test's own lines, which the harness asks for, say the path was driven
 

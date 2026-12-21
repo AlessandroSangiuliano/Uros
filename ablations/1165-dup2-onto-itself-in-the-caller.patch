@@ -1,0 +1,40 @@
+Kind: ablation
+Issue: #1165
+Takes out: the caller's close-on-exec flag left as it was by a dup2() of a descriptor onto itself -- __uros_posix_spawnx() takes FD_CLOEXEC off such a descriptor in the caller's own table, by a dup2() onto it of a dup() of it, once the handoff page is written, as a child that shared the caller's table would with musl's fcntl().  The child is handed what it was before, so only the caller is wrong: what shows that [58]'s second spawn finds 56 still close-on-exec
+Run: --entry 14 300
+Expect: musl_test: \[58\] WRONG -- a close-on-exec file and posix_spawn\(\): 56 was no longer close-on-exec in the caller
+
+diff --git a/uros/src/lib/libposix-uros/posix_spawn.c b/uros/src/lib/libposix-uros/posix_spawn.c
+index cf72f3009..65519b271 100644
+--- a/uros/src/lib/libposix-uros/posix_spawn.c
++++ b/uros/src/lib/libposix-uros/posix_spawn.c
+@@ -79,6 +79,9 @@ extern int  __uros_spawn_ext(const char *path, char *const argv[],
+ extern int  __uros_serialize_fds_lent(struct uros_fd_handoff *blob,
+                                       const int *src, int nsrc);
+ extern void __uros_sig_snapshot(uint64_t *mask, uint64_t *ignored);
++extern long __uros_dup(int oldfd);      /* 1165-dup2-onto-itself-in-the-caller */
++extern long __uros_dup2(int oldfd, int newfd);
++extern long __uros_close(int fd);
+ 
+ int __uros_posix_spawnx(pid_t *res, const char *path, int search,
+                         const struct __uros_spawn_op *ops, int nops,
+@@ -213,6 +216,19 @@ __uros_posix_spawnx(pid_t *res, const char *path, int search,
+         return (int)-spb;
+     }
+     (void)__uros_serialize_fds_lent(blob, src, nsrc);
++    {   /* 1165-dup2-onto-itself-in-the-caller */
++        int i;
++
++        for (i = 0; i < nops; i++)
++            if (ops[i].cmd == SPAWN_OP_DUP2 && ops[i].srcfd == ops[i].fd) {
++                long t = __uros_dup(ops[i].fd);
++
++                if (t >= 0) {
++                    (void)__uros_dup2((int)t, ops[i].fd);
++                    (void)__uros_close((int)t);
++                }
++            }
++    }
+ 
+     if (!search || strchr(path, '/') != NULL) {
+         r = spawn_one(res, path, blob, sp, (size_t)spb, flags, pgrp, argv,

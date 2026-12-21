@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #1165
+Takes out: POSIX_SPAWN_USEVFORK taken -- posix_spawn() refuses it with ENOSYS, as it refuses the scheduling attributes, and [70]'s USEVFORK child is never started: what shows that [70] asks it
+Run: --entry 14 300
+Expect: musl_test: \[70\] WRONG -- .*POSIX_SPAWN_USEVFORK was refused
+
+diff --git a/uros/src/lib/libposix-uros/posix_spawn.c b/uros/src/lib/libposix-uros/posix_spawn.c
+index cf72f3009..c9d890146 100644
+--- a/uros/src/lib/libposix-uros/posix_spawn.c
++++ b/uros/src/lib/libposix-uros/posix_spawn.c
+@@ -200,7 +200,8 @@ __uros_posix_spawnx(pid_t *res, const char *path, int search,
+     const char *dirs, *d, *e;
+     char name[SPAWN_NAME_MAX];
+ 
+-    if (flags & (POSIX_SPAWN_SETSCHEDPARAM | POSIX_SPAWN_SETSCHEDULER))
++    if (flags & (POSIX_SPAWN_SETSCHEDPARAM | POSIX_SPAWN_SETSCHEDULER |
++                 POSIX_SPAWN_USEVFORK))   /* 1165-usevfork-refused */
+         return ENOSYS;
+     /* Off the stack: two pages' worth, and posix_spawn() is no leaf. */
+     blob = malloc(sizeof *blob + UROS_SPAWN_HANDOFF_ROOM);

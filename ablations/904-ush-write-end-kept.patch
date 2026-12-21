@@ -5,11 +5,11 @@ Script: scripts/ush-x86_64.py
 Expect: ush-x86_64: '/musl_test pipe-out \| /musl_test pipe-count' never said
 
 diff --git a/uros/src/cmds/ush/ush.c b/uros/src/cmds/ush/ush.c
-index 7f64e84c..6a398299 100644
+index afab0a8e7..9554579ec 100644
 --- a/uros/src/cmds/ush/ush.c
 +++ b/uros/src/cmds/ush/ush.c
-@@ -454,8 +454,7 @@ run_pipeline(char **stage[], int n, int bg)
-         (void)setpgid(pid[i], pgid);
+@@ -472,8 +472,7 @@ run_pipeline(char **stage[], int n, int bg)
+             pgid = pid[0];
          if (in >= 0)
              (void)close(in);
 -        if (fds[1] >= 0)

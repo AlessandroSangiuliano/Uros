@@ -5,15 +5,15 @@ Script: scripts/ush-x86_64.py
 Expect: ush-x86_64: \| musl_test \(pipe-count\): WRONG -- 0 bytes of 7400
 
 diff --git a/uros/src/cmds/ush/ush.c b/uros/src/cmds/ush/ush.c
-index 7f64e84c..80536aaa 100644
+index afab0a8e7..f23bde802 100644
 --- a/uros/src/cmds/ush/ush.c
 +++ b/uros/src/cmds/ush/ush.c
-@@ -434,7 +434,7 @@ run_pipeline(char **stage[], int n, int bg)
-                 (void)close(in);
-             }
-             if (fds[1] >= 0) {
--                (void)dup2(fds[1], 1);
-+                /* 904-ush-stdout-not-piped: stdout stays the terminal */
-                 (void)close(fds[1]);
-                 (void)close(fds[0]);
-             }
+@@ -446,7 +446,7 @@ run_pipeline(char **stage[], int n, int bg)
+             (void)posix_spawn_file_actions_addclose(&fa, in);
+         }
+         if (fds[1] >= 0) {
+-            (void)posix_spawn_file_actions_adddup2(&fa, fds[1], 1);
++            /* 904-ush-stdout-not-piped: stdout stays the terminal */
+             (void)posix_spawn_file_actions_addclose(&fa, fds[1]);
+             (void)posix_spawn_file_actions_addclose(&fa, fds[0]);
+         }

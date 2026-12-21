@@ -1,0 +1,24 @@
+Kind: ablation
+Issue: #1165
+Takes out: the caller's signal dispositions left as they were by a spawn -- __uros_posix_spawnx() sets POSIX_SPAWN_SETSIGDEF's signals back to their default in the caller's own table once the child's half of the handoff page is written, as musl's child did, in a clone that shared the caller's memory.  The child is handed the dispositions from before, so only the caller is wrong: what shows that [60] looks at the caller's own dispositions after its spawn
+Run: --entry 14 300
+Expect: musl_test: \[60\] WRONG -- a spawned child's signal dispositions: the caller's own signal dispositions were changed by the spawn
+
+diff --git a/uros/src/lib/libposix-uros/posix_spawn.c b/uros/src/lib/libposix-uros/posix_spawn.c
+index cf72f3009..f2b4a5824 100644
+--- a/uros/src/lib/libposix-uros/posix_spawn.c
++++ b/uros/src/lib/libposix-uros/posix_spawn.c
+@@ -213,6 +213,13 @@ __uros_posix_spawnx(pid_t *res, const char *path, int search,
+         return (int)-spb;
+     }
+     (void)__uros_serialize_fds_lent(blob, src, nsrc);
++    if ((flags & POSIX_SPAWN_SETSIGDEF) && def) {   /* 1165-sigdef-in-the-caller */
++        int s;
++
++        for (s = 1; s < 65; s++)
++            if (sigismember(def, s) == 1)
++                (void)signal(s, SIG_DFL);
++    }
+ 
+     if (!search || strchr(path, '/') != NULL) {
+         r = spawn_one(res, path, blob, sp, (size_t)spb, flags, pgrp, argv,

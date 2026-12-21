@@ -3,6 +3,7 @@
 #define FDOP_OPEN 3
 #define FDOP_CHDIR 4
 #define FDOP_FCHDIR 5
+#define FDOP_TCSETPGRP 6	/* Uros (#1165): glibc's addtcsetpgrp_np */
 
 struct fdop {
 	struct fdop *next, *prev;
