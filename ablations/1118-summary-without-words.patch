@@ -1,0 +1,22 @@
+Kind: ablation
+Issue: #1118
+Takes out: #839's verdict in the merge test's summary -- it says the patches', the sweep's and the pairs' beside the total and not #839's again, as before abf49ba4, and harness-lifecycle-check.sh's mtstop says so
+Script: scripts/harness-lifecycle-check.sh
+Script: --only
+Script: mtstop
+Expect: lifecycle: mtstop: .*its summary did not say #839's verdict -- WRONG
+Premise: lifecycle: mtstop: sent SIGTERM with its boot's qemu \(pid [0-9]+\) up, it said that boot was stopped
+Note: mtstop boots entry 1 through the merge test, under the arm's accelerator, and stops it by SIGTERM: in the ablated arm it says WRONG, the summary of the boots it made having no line of #839's.
+
+diff --git a/scripts/merge-test-x86_64.sh b/scripts/merge-test-x86_64.sh
+index ace9f8445..491f0915e 100755
+--- a/scripts/merge-test-x86_64.sh
++++ b/scripts/merge-test-x86_64.sh
+@@ -1869,7 +1869,6 @@ echo "$SWEEP_SAID"
+ echo "$FIXED_SAID"
+ # #1118: and #839's, which the exit counts as UNWORDED: without it a run
+ # could end "0 wrong" and exit 1, its reason at the top of the log alone.
+-echo "$WORDS_SAID"
+ echo "$PAIRS_SAID"
+ echo "merge-test: $WRONG wrong"
+ # #951: and a stopped run dies of the signal, as run-x86_64.sh does, so that
