@@ -341,6 +341,51 @@ check_applies() {
 	return $bad
 }
 
+# 🔴 #1118: A SCRIPT: IS TOLD ITS ARM'S ACCELERATOR, AND MUST TAKE BOTH.  Only
+# --kvm was said, under KVM, and the merge test, which reads a letter a flag,
+# refused it: each of the 19 ablations that ran it said "Accel: tcg", to be run
+# in the one arm told nothing, and 13 booted under KVM by an -a of their own,
+# the header saying an accelerator the boots did not have.  Every arm now
+# tells its script --kvm or --tcg (script_args()), and a script that names
+# neither -- a check that boots nothing says in a line that it ignores them --
+# would take the one it was not written for as an argument of its own: it is
+# refused here, under --check too, so that ci/job.sh and the merge test say it
+# before anything is built.  The script is read as each arm has it, on a
+# scratch index: REV with the widens for the fixed arm, with every patch for
+# the ablated one -- a widen may add the script, an ablation change it.  The
+# run --before makes over another tree is ablate.sh over that tree, which asks
+# it there.  Called once the patches are known to apply.
+script_flags_named() {
+	local idx="$DIR/.index-flags.$$" s arm q src flag
+	local -a pats
+
+	s=$(for q in "${EXPANDED[@]}"; do header "$q" Script; done | head -n 1)
+	[ -n "$s" ] || return 0
+	for arm in fixed ablated; do
+		pats=()
+		for q in "${EXPANDED[@]}"; do
+			if [ $arm = ablated ] || [ "$(header "$q" Kind | head -n 1)" = widen ]; then
+				pats+=("$q")
+			fi
+		done
+		GIT_INDEX_FILE=$idx git -C "$REPO" read-tree "$REV"
+		for q in ${pats[@]+"${pats[@]}"}; do
+			GIT_INDEX_FILE=$idx git -C "$REPO" apply --cached "$q"
+		done
+		if ! src=$(GIT_INDEX_FILE=$idx git -C "$REPO" show ":$s" 2>/dev/null); then
+			rm -f "$idx"
+			die 2 "$s, a Script:, is no file of the $arm arm's tree over $SHORT"
+		fi
+		for flag in --kvm --tcg; do
+			if ! grep -q -e "$flag" <<< "$src"; then
+				rm -f "$idx"
+				die 2 "$s, as the $arm arm has it over $SHORT, is told its arm's accelerator, --kvm or --tcg, and names no $flag: it would take it for an argument of its own (#1118)"
+			fi
+		done
+	done
+	rm -f "$idx"
+}
+
 # Each patch on its own, over its bases: a patch is not checked over the
 # unrelated ones given beside it, which may touch the same lines.
 if [ $CHECK = 1 ]; then
@@ -350,7 +395,11 @@ if [ $CHECK = 1 ]; then
 		VISITING=()
 		with_bases "$p"
 		one_command
-		check_applies "${EXPANDED[@]}" || bad=1
+		if check_applies "${EXPANDED[@]}"; then
+			script_flags_named
+		else
+			bad=1
+		fi
 	done
 	# #769: the answer, one line, each name once.  A widen is asked on its
 	# own and again under every patch over it, and an ablation whose hunks
@@ -413,6 +462,7 @@ for p in "${EXPANDED[@]}"; do
 done
 
 check_applies "${EXPANDED[@]}" || exit 2
+script_flags_named
 
 # #670: a test read off the screen.  Screen: lines, one argument of
 # fbcons-readback.py each so that none needs quoting, boot every arm with that
@@ -431,26 +481,6 @@ mapfile -t SCREEN < <(for p in "${EXPANDED[@]}"; do header "$p" Screen; done)
 mapfile -t SCRIPT < <(for p in "${EXPANDED[@]}"; do header "$p" Script; done)
 [ ${#SCREEN[@]} -gt 0 ] && [ ${#SCRIPT[@]} -gt 0 ] &&
 	die 2 "the patches have both Screen: and Script: lines: an arm is run one way"
-# 🔴 #1118: AND THE SCRIPT TAKES BOTH.  Only --kvm was said, under KVM, and the
-# merge test, which reads a letter a flag, refused it: each of the 19 ablations
-# that ran it said "Accel: tcg", to be run in the one arm told nothing, and 13
-# booted under KVM by an -a of their own, the header saying an accelerator the
-# boots did not have.  A script that names neither flag -- a check that boots
-# nothing says in a line that it ignores them -- would take the one it was not
-# written for as its own argument, and is refused here, before anything is
-# built, where a run of it would have said it could not run.  It is read as
-# the arms have it: at the revision they are made of, and at --before's, whose
-# scripts, older than #1118, may know --kvm alone.
-if [ ${#SCRIPT[@]} -gt 0 ]; then
-	for r in "$REV" ${BREV:+"$BREV"}; do
-		src=$(git -C "$REPO" show "$r:${SCRIPT[0]}" 2>/dev/null) ||
-			die 2 "${SCRIPT[0]}, a Script:, is no file of $(git -C "$REPO" rev-parse --short "$r")"
-		for flag in --kvm --tcg; do
-			grep -q -e "$flag" <<< "$src" ||
-				die 2 "${SCRIPT[0]} at $(git -C "$REPO" rev-parse --short "$r") is told its arm's accelerator, --kvm or --tcg, and names no $flag: it would take it for an argument of its own (#1118)"
-		done
-	done
-fi
 # #1118: a Script:'s arguments under ACC, in SARGS: what the plan says of each
 # accelerator and what each arm of it runs, one list, so that the plan cannot
 # say one command line and the arms run another.
