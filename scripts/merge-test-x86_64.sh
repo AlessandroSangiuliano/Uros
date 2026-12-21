@@ -925,16 +925,54 @@ klog_lost() {	# full-log
 		}'
 }
 
+# #1118: the processors the board was given -- -smp's count, and each one a
+# -device adds, which run-x86_64.sh says in its conditions' cpu field: the one
+# --socket1-cpu adds on socket 1 (#663).  -smp 1,sockets=2,... with it is a
+# board of two.
+board_cpus() {	# -smp full-log
+	local added
+	added=$(grep -a -m1 '^  cpu:          ' "$2" | grep -o -- '-device [a-z0-9_-]*-cpu' | wc -l)
+	echo $(( ${1%%,*} + added ))
+}
+
+# #1118: and a board given more than -smp's count must have them online, by
+# the kernel's count once it has woken the others.  Entry 14's socket1 row was
+# judged "harness" and entry 37's "reach", and a boot that lost the processor
+# --socket1-cpu adds passed both, the second as one processor's NOT ASKED.
+# Asked before every judge, and of no other board.  No parenthesis in the
+# note: ci/job.sh reads a verdict up to the first closing one.
+board_online() {	# -smp full-log
+	local cpus online
+	cpus=$(board_cpus "$1" "$2")
+	[ "$cpus" -gt "${1%%,*}" ] || return 0
+	online=$(sed -n 's/.*UrMach x86-64: woke [0-9]* processors, [0-9]* reported in — \([0-9]*\) online.*/\1/p' "$2" | tail -n 1)
+	[ "$online" = "$cpus" ] && return 0
+	NOTE="${online:-no count of} processors online of the board's $cpus, the one --socket1-cpu adds among them #663"
+	return 1
+}
+
 # #779: a question one processor cannot pose.  There the test says NOT ASKED
 # -- alone, no other processor to pose it with -- and the boot goes on, so the
 # verdict is the harness's and NOT ASKED, counted with the other questions not
 # asked (#705).  At more processors the same words mean processors that never
-# came, and the verdict stays WRONG.
+# came, and the verdict stays WRONG.  #1118: one processor of the board's, not
+# -smp's first field, which entry 37's socket1 rows give as 1; and where the
+# test said its words, the note says which half failed -- a board of more, or
+# a harness that did not pass the boot, which wakee's note named as
+# wakee_test's NOT ASKED (the comment of 09/12 on #1118).
 alone_ok() {	# -smp log-of-the-harness full-log the-test's-words-on-one-processor
-	[ "${1%%,*}" = 1 ] &&
-		harness_ended "$2" &&
-		grep -aqF "$4" "$3" &&
-		NOTE="NOT ASKED: one processor"
+	local cpus
+	grep -aqF "$4" "$3" || return 1
+	cpus=$(board_cpus "$1" "$3")
+	if [ "$cpus" != 1 ]; then
+		NOTE="NOT ASKED as one processor says it, on a board of $cpus"
+		return 1
+	fi
+	if ! harness_ended "$2"; then
+		NOTE="NOT ASKED on one processor, and the harness did not pass the boot"
+		return 1
+	fi
+	NOTE="NOT ASKED: one processor"
 }
 
 # #978: edu_probe's DMA round trip, and the kind of address it went through,
@@ -975,6 +1013,7 @@ chora_dma() {	# entry full-log
 judge() {	# entry verdict log-of-the-harness full-log accelerator -smp
 	local e=$1 v=$2 h=$3 f=$4 a=$5 n=${6:-} out dma unasked
 	NOTE=""
+	board_online "${n:-1}" "$f" || return 1
 	case $v in
 	harness) harness_ended "$h" ;;
 	# #499: the default bundle's fb_test, which maps the framebuffer the
@@ -1039,7 +1078,7 @@ judge() {	# entry verdict log-of-the-harness full-log accelerator -smp
 		NOTE='timebase: on the tick, as timebase=tick asks' ;;
 	tbhpet32) harness_ended "$h" &&
 		grep -aq "timebase: on the HPET's counter at [0-9]* Hz, read as a 32-bit count -- timebase=hpet32 asks for it" "$f" &&
-		{ [ "$n" = 1 ] || grep -aq 'clock_walk: the timebase.s 32-bit count, .*: it wrapped inside the walk' "$f"; } &&
+		{ [ "$(board_cpus "$n" "$f")" = 1 ] || grep -aq 'clock_walk: the timebase.s 32-bit count, .*: it wrapped inside the walk' "$f"; } &&
 		NOTE='timebase: on the HPET as a 32-bit count, as timebase=hpet32 asks' ;;
 	fb) harness_ended "$h" &&
 		grep -aq 'fb_test: 8 of 8 arms passed' "$f" &&
@@ -1299,7 +1338,7 @@ judge() {	# entry verdict log-of-the-harness full-log accelerator -smp
 			harness_ended "$h" ;;
 		"")	NOTE="no wakee_test verdict"; false ;;
 		*)	alone_ok "$n" "$h" "$f" 'wakee_test: NOT ASKED — 1 processor(s)' ||
-			{ out=${out#*wakee_test: }; NOTE="wakee_test said ${out%% —*}"; false; } ;;
+			{ [ -n "$NOTE" ] || { out=${out#*wakee_test: }; NOTE="wakee_test said ${out%% —*}"; }; false; } ;;
 		esac ;;
 	# #738: -s, a waiting processor woken, and cross-calls to it.  Its
 	# [wait], [call] and [call busy] PASS are asked for.  Its [window] half
@@ -1324,7 +1363,7 @@ judge() {	# entry verdict log-of-the-harness full-log accelerator -smp
 			fi ;;
 		"")	NOTE="no idle_wake_test verdict"; false ;;
 		*)	alone_ok "$n" "$h" "$f" 'idle_wake_test: NOT ASKED — 1 processor(s)' ||
-			{ out=${out#*idle_wake_test: }; NOTE="idle_wake_test said ${out%% —*}"; false; } ;;
+			{ [ -n "$NOTE" ] || { out=${out#*idle_wake_test: }; NOTE="idle_wake_test said ${out%% —*}"; }; false; } ;;
 		esac ;;
 	# #963: chora on the network card, from chora.conf.  The harness passes a
 	# boot whose chora_test answered with nothing unexplained, and the lines
