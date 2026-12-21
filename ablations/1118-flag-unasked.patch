@@ -1,0 +1,23 @@
+Kind: ablation
+Issue: #1118
+Takes out: the line that says an entry's flag took effect, asked -- the merge test's harness judge asks flag_took() nothing, as before c3536d9c, so that an entry that exists for a flag passes whether its flag took effect or not, and harness-lifecycle-check.sh's flagtook says so
+Script: scripts/harness-lifecycle-check.sh
+Script: --only
+Script: flagtook
+Expect: lifecycle: flagtook (46off|7off|1off|45off): entry [0-9]+: exit 0, .* -- WRONG
+Premise: lifecycle: flagtook 46off: entry 46: merge-test: -J harness -- WRONG \(nothing said that -2 took effect, which this entry exists for #1118\) -- PASS
+Note: flagtook boots nothing: merge-test-x86_64.sh -J judges logs the check writes, so either accelerator reads the same.  The run of the fixed arm says "lifecycle: 9 PASS, 0 WRONG, 0 NOT ASKED"; in the ablated arm the four with their lines and entry 14 pass, and 46off, 7off, 1off and 45off say WRONG.
+
+diff --git a/scripts/merge-test-x86_64.sh b/scripts/merge-test-x86_64.sh
+index 687dffe08..c7062cbbe 100755
+--- a/scripts/merge-test-x86_64.sh
++++ b/scripts/merge-test-x86_64.sh
+@@ -1091,7 +1091,7 @@ judge() {	# entry verdict log-of-the-harness full-log accelerator -smp
+ 	NOTE=""
+ 	board_online "${n:-1}" "$f" || return 1
+ 	case $v in
+-	harness) harness_ended "$h" && flag_took "$e" "$f" ;;
++	harness) harness_ended "$h" ;;
+ 	# #499: the default bundle's fb_test, which maps the framebuffer the
+ 	# kernel publishes and reads the console step back and come back.  Its
+ 	# count and the console's two lines are asked for: a fb_test that said
