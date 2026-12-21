@@ -1,0 +1,32 @@
+Kind: ablation
+Issue: #1117
+Takes out: the unexplained lines beneath a check that fails before their list -- missing_line_context() names a panic and the lines in pieces again and no WRONG, as before 7a2dec5e: a test that said WRONG and then went quiet is said never to have ended, and its WRONG, which failed the boot, is in no line of the verdict, and harness-lifecycle-check.sh's endwrong says so
+Script: scripts/harness-lifecycle-check.sh
+Script: --only
+Script: endwrong
+Expect: lifecycle: endwrong quiet: act_test started, an arm's WRONG and nothing more: exit 1, +FAILED: 'act_test: started' appeared and .* never did\., the WRONG not shown .* -- WRONG
+Premise: lifecycle: endwrong quiet: act_test started, an arm's WRONG and nothing more: FAILED, never ended, the WRONG beneath -- PASS
+Note: endwrong boots nothing: a stand-in in front of qemu on PATH prints a guest's lines, and each arm's build is asked only for run-x86_64.sh to make its disk, so either accelerator reads the same.  The run of the fixed arm says "lifecycle: 10 PASS, 0 WRONG, 0 NOT ASKED"; in the ablated arm "endwrong quiet" alone says WRONG.
+
+diff --git a/scripts/run-x86_64.sh b/scripts/run-x86_64.sh
+index beb0230b0..c47318752 100755
+--- a/scripts/run-x86_64.sh
++++ b/scripts/run-x86_64.sh
+@@ -699,17 +699,6 @@ missing_line_context() {
+ 		echo "          the machine had panicked (#624):"
+ 		echo "            $_panic"
+ 	fi
+-	# #1117: and a WRONG, which the list of unexplained lines would have shown.
+-	# A check that fails here exits before that list: a test that said WRONG
+-	# and then went quiet was said never to have ended, and its WRONG, what
+-	# failed the boot, was in no line of the verdict.  The lines are the list's
+-	# own, the panic named above and the lines in pieces named below left out.
+-	_bad=$(printf '%s\n' "$BAD" | grep -avE "$PANIC_RE" |
+-	       grep -av -e '^PANIC (#624)' -e '^GARBLED (#578)' | sed '/^$/d')
+-	if [ -n "$_bad" ]; then
+-		echo "          and $(printf '%s\n' "$_bad" | wc -l) unexplained (#1117):"
+-		printf '%s\n' "$_bad" | sed 's/^/            /'
+-	fi
+ 	# #578: "never did" is also what a line looks like when it arrived in
+ 	# two pieces with another program's output between them.  If the wire
+ 	# has such lines, they are shown here.
