@@ -5,7 +5,7 @@ Accel: tcg
 Script: scripts/merge-test-x86_64.sh
 Script: -L
 Expect: merge-test: lists: entry [0-9]+ is in grub.cfg and in neither list .*a probe of #755
-Note: -L boots nothing, so one accelerator says all of it; under KVM ablate.sh would give the script --kvm, which it does not take. The Expect names the entry by its title, not its number: an entry appended to grub.cfg after this one moves the number, not the title -- and stops the patch applying, which is when to look at it again.
+Note: -L boots nothing, so one accelerator says all of it. The Expect names the entry by its title, not its number: an entry appended to grub.cfg after this one moves the number, not the title -- and stops the patch applying, which is when to look at it again.
 
 diff --git a/uros/src/mach_kernel/x86_64/boot/grub.cfg b/uros/src/mach_kernel/x86_64/boot/grub.cfg
 index 0d30fbbfe..eff3fc9e5 100644

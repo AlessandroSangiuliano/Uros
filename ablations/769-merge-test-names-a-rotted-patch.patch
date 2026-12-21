@@ -3,13 +3,11 @@ Issue: #769
 Takes out: nothing -- a probe: puts into ablations/ a patch that does not apply, as a merge that moved the code under one would leave it; the merge test must name it and fail, where before #769 it asked nothing of the patches and passed
 Accel: tcg
 Script: scripts/merge-test-x86_64.sh
-Script: -a
-Script: tcg
 Script: -e
 Script: 0
 Script: -G
 Expect: merge-test: ablations: [0-9]+ of the [0-9]+ patches of ablations/ no longer apply to [0-9a-f]+ -- regenerate them: (.* )?769-rotted-on-purpose\.patch( .*)? -- WRONG \(#769\)
-Note: a whole run, entry 0 alone, and not -P: the question is asked in the run a merge is decided on, and its line comes out beside the totals. Accel: tcg because under KVM ablate.sh would give the script --kvm, which it does not take; the run's own -a tcg names the accelerator.
+Note: a whole run, entry 0 alone, and not -P: the question is asked in the run a merge is decided on, and its line comes out beside the totals. Its arm is told --tcg (#1118).
 
 diff --git a/ablations/769-rotted-on-purpose.patch b/ablations/769-rotted-on-purpose.patch
 new file mode 100644

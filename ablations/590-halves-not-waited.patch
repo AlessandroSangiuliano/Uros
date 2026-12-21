@@ -2,15 +2,13 @@ Kind: ablation
 Issue: #590
 Over: 590-widen-msi-half-late.patch
 Takes out: irq_claim_test's two pairs, from must_report and from expected_reports(), the list the loop waits on before it ends a run -- the state before #590, when neither half printed a line a pair could open on.  With the widen the message-signalled half starts its arms a minute late, the run ends before they run, and the merge test's msix check, on the 82574L, finds none of the three lines it asks
-Accel: tcg
+Accel: kvm
 Script: scripts/merge-test-x86_64.sh
-Script: -a
-Script: kvm
 Script: -e
 Script: 14
 Script: -G
 Expect: merge-test: entry 14 kvm -smp 4 \(--e1000e\) -- WRONG \(msix
-Note: the boots are under KVM, asked of the merge test with -a kvm; Accel: tcg is only what ablate.sh writes on the rows.
+Note: the boots are under KVM, the arm told --kvm, which the merge test takes since #1118.
 
 diff --git a/scripts/run-x86_64.sh b/scripts/run-x86_64.sh
 index 284e978ba..2084577b5 100755

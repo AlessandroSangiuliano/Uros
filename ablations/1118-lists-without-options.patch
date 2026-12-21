@@ -3,8 +3,6 @@ Issue: #1118
 Takes out: each boot's options in the merge test's lists of the boots not asked and of #742's -- they say entry, accelerator and -smp alone again, as before cefabf6a, so that two rows of one entry read as one boot twice
 Accel: tcg
 Script: scripts/merge-test-x86_64.sh
-Script: -a
-Script: tcg
 Script: -s
 Script: 1
 Script: -e
