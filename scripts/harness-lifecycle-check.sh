@@ -212,6 +212,12 @@
 #              display, which #1108's check reads the absence of: a session
 #              said after the end line passes, and a word never said is waited
 #              for and named
+#   alonecpus  the merge test's judges count the board's processors (#1118):
+#              by -J, a test's NOT ASKED of one processor passes on a board of
+#              one, and FAILS on entry 37's socket1 board, -smp 1,sockets=2 and
+#              a processor added, and where the harness did not pass the boot,
+#              each note saying which; and a socket1 row whose added processor
+#              never came online FAILS, judged "harness" and "reach"
 #
 # Each line ends PASS or WRONG; a check that could not be posed says NOT
 # ASKED.  The boots are entry 6's, which ends as soon as ring 3 has answered --
@@ -247,7 +253,7 @@ BUILD=${UROS_BUILD_DIR:-$REPO/uros/build-x86_64}
 LOCK=/tmp/uros-x86_64-run.lock
 ENTRY=6
 KVM=()
-ONLY=bystander,signals,lockover,refuse,tools,endstop,orphan,killed,unitstop,mtstop,abstop,jobstop,jobfail,jobnokvm,deafqemu,expectcut,runexpect,klogloss,longline,bundleend,noentry,runend,judgeharness,toolsdisk,refstale,fixedexpect,tries,suiteruns,i386judge,slots,slotsstop,onecommand,stayend,bundlepairs,endwrong,flavourlog,i386flavour,keyedpairs,minors
+ONLY=bystander,signals,lockover,refuse,tools,endstop,orphan,killed,unitstop,mtstop,abstop,jobstop,jobfail,jobnokvm,deafqemu,expectcut,runexpect,klogloss,longline,bundleend,noentry,runend,judgeharness,toolsdisk,refstale,fixedexpect,tries,suiteruns,i386judge,slots,slotsstop,onecommand,stayend,bundlepairs,endwrong,flavourlog,i386flavour,keyedpairs,minors,alonecpus
 OUT=$HOME/uros-tests/lifecycle/$(date +%Y%m%d-%H%M%S)
 
 while [ $# -gt 0 ]; do
@@ -2979,6 +2985,84 @@ if wanted minors; then
 	else
 		say "minors death53 deathnear" "accelkvm's run did not pass, so no log was made from it" "NOT ASKED"
 	fi
+fi
+
+# ── alonecpus ─────────────────────────────────────────────────────────
+# #1118: alone_ok read -smp's first field for the processors a board has, so
+# entry 37's socket1 rows, -smp 1,sockets=2,... with a processor added on
+# socket 1 (#663), passed a boot that lost it as one processor's NOT ASKED;
+# entry 14's socket1 row was judged "harness", and nothing asked after its
+# second processor; and where the harness did not pass a boot, wakee's note
+# named wakee_test's NOT ASKED (the comment of 09/12).  Each judge is asked by
+# -J over a log holding the run's cpu field and the kernel's count of the
+# processors online, as a boot of entry 14's socket1 row said them:
+#   one       wakee_test's NOT ASKED of one processor at -smp 1: as it should
+#             be, NOT ASKED;
+#   socket1   the same at entry 37's -smp, a processor added and both
+#             online: WRONG, a board of two;
+#   harness   at -smp 1, the harness having failed the boot: WRONG, the note
+#             saying the harness did not pass it;
+#   online    "harness" at entry 14's socket1 -smp, both processors online: as
+#             it should be;
+#   lost      the same with one online: WRONG, naming the board's two;
+#   reachlost "reach" at entry 37's, one processor online, reach's NOT ASKED
+#             of one processor said: WRONG.
+if wanted alonecpus; then
+	AC=$OUT/alonecpus
+	mkdir -p "$AC"
+	printf '%s\n' "  passed: reached the end, nothing unexplained" > "$AC/passed.out"
+	printf '%s\n' "  FAILED: 1 unexplained:" "    irq_claim_test: [19] WRONG -- a line of another program's" > "$AC/failed.out"
+	ac_log() {	# NAME SOCKET1(0|1) ONLINE LINE...: a log with the run's cpu field
+		local n=$1 s1=$2 on=$3
+		shift 3
+		{
+			echo '=== run conditions (#516) ==='
+			if [ "$s1" = 1 ]; then
+				echo '  cpu:          -cpu max, and -device max-x86_64-cpu,socket-id=1,core-id=0,thread-id=0 (#663)'
+			else
+				echo '  cpu:          -cpu max'
+			fi
+			echo '=== end run conditions ==='
+			echo "UrMach x86-64: woke $((on - 1)) processors, $((on - 1)) reported in — $on online"
+			printf '%s\n' "$@"
+		} > "$AC/$n.log"
+	}
+	WAKEE_ALONE='wakee_test: NOT ASKED — 1 processor(s), the stand-in of the alonecpus check'
+	ac_log one 0 1 "$WAKEE_ALONE"
+	ac_log socket1 1 2 "$WAKEE_ALONE"
+	ac_log harness 0 1 "$WAKEE_ALONE"
+	ac_log online 1 2 'UrMach x86-64:   awake, number:apic id: 1:64'
+	ac_log lost 1 1
+	ac_log reachlost 1 1 'UrMach x86-64: entries for 32-bit apic ids, the stand-in of the alonecpus check' \
+		'UrMach x86-64: where an interrupt arrives: NOT ASKED, one processor, the stand-in of the alonecpus check'
+	ac_judge() {	# NAME KIND HARNESS-OUT ENTRY SMP
+		"$REPO/scripts/merge-test-x86_64.sh" -J "$2" "$AC/$3.out" "$AC/$1.log" "$4" kvm "$5" > "$AC/$1.judge" 2>&1
+		eval "ac_rc_$1=\$?"
+	}
+	ac_judge one wakee passed 66 1
+	ac_judge socket1 wakee passed 37 1,sockets=2,cores=256,maxcpus=512
+	ac_judge harness wakee failed 66 1
+	ac_judge online harness passed 14 1,sockets=2,cores=64,maxcpus=128
+	ac_judge lost harness passed 14 1,sockets=2,cores=64,maxcpus=128
+	ac_judge reachlost reach passed 37 1,sockets=2,cores=256,maxcpus=512
+	for c in 'one:0:as it should be (NOT ASKED: one processor)' \
+		 'socket1:1:WRONG (NOT ASKED as one processor says it, on a board of 2)' \
+		 'harness:1:WRONG (NOT ASKED on one processor, and the harness did not pass the boot)' \
+		 'online:0:as it should be' \
+		 "lost:1:WRONG (1 processors online of the board's 2, the one --socket1-cpu adds among them #663)" \
+		 "reachlost:1:WRONG (1 processors online of the board's 2, the one --socket1-cpu adds among them #663)"; do
+		n=${c%%:*}
+		rest=${c#*:}
+		want_rc=${rest%%:*}
+		want=${rest#*:}
+		eval "rc=\$ac_rc_$n"
+		said=$(tail -n 1 "$AC/$n.judge")
+		if [ "$rc" = "$want_rc" ] && [ "${said#*-- }" = "$want" ]; then
+			say "alonecpus $n" "$said" PASS
+		else
+			say "alonecpus $n" "exit $rc, \"$said\", where exit $want_rc and \"$want\" are asked ($AC/$n.judge)" WRONG
+		fi
+	done
 fi
 
 echo "lifecycle: $pass PASS, $wrong WRONG, $unasked NOT ASKED -- $OUT"
