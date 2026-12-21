@@ -1,0 +1,19 @@
+Kind: ablation
+Issue: #683
+Takes out: every fault record but the first from the register window -- the records end at FRO plus 16, as if CAP.NFR were zero, so an engine whose later records lie past its DRHD's Size would have them read through no mapping at all; the literal engines with 16 and 256 records say so
+Run: --entry 0 300 -smp 1
+Expect: register windows reckoned for literal engines, 2 wrong — WRONG
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c b/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c
+index 113023b5f..928e8a08c 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c
++++ b/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c
+@@ -1426,7 +1426,7 @@ uint64_t iommu_vtd_register_window(uint64_t size, uint64_t cap, uint64_t ecap)
+ 	uint64_t need = size;
+ 	uint64_t iotlb = (uint64_t)VTD_ECAP_IRO(ecap) + 16u;
+ 	uint64_t records = (uint64_t)VTD_CAP_FRO(cap)
+-			   + (uint64_t)VTD_CAP_NFR(cap) * 16u;
++			   + 16u;
+ 
+ 	if (iotlb > need)
+ 		need = iotlb;

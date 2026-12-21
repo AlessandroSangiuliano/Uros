@@ -331,6 +331,23 @@ int iommu_platform_interrupt_remapping(void);
  */
 int iommu_x2apic_discouraged(void);
 
+/*
+ * #683: whether the firmware asks system software not to enable DMA remapping
+ * -- the DMAR's DMA_REMAP_OPT_OUT, bit 3 of its flags (VT-d 5.20 §8.1).  -I
+ * honours it and leaves translation off.  0 on AMD, whose IVRS has no such
+ * request.
+ */
+int iommu_dma_remapping_discouraged(void);
+
+/*
+ * #683: why -I is declined, as a phrase the boot says, or 0 -- that opt-out,
+ * an Intel engine of a PCI segment other than 0, which the one root table
+ * this kernel builds, from segment 0, does not describe, or Intel engines
+ * whose largest address widths differ, which that one table cannot give each
+ * its own pass-through width (#1173 would give each engine a table).
+ */
+const char *iommu_translation_declined(void);
+
 unsigned iommu_unit_count(void);
 const struct iommu_unit *iommu_unit(unsigned index);
 
@@ -405,6 +422,36 @@ int iommu_decode_check(unsigned *ran, unsigned *wrong, const char **which);
  * decode check; `which', if not zero, names the first block walked wrong.
  */
 int iommu_ivrs_check(unsigned *ran, unsigned *wrong, const char **which);
+
+/*
+ * #683: and the DMAR's remapping structures, walked out of literal blocks: a
+ * DRHD or RMRR short of its fixed part makes the walk inexact, Size is read
+ * from its four bits, and each engine keeps its PCI segment (VT-d 5.20 §8.3).
+ * Every board; `which', if not zero, names the first block walked wrong.
+ */
+int iommu_dmar_check(unsigned *ran, unsigned *wrong, const char **which);
+
+/*
+ * #683: and an engine's register window, reckoned for literal engines --
+ * omen's two, QEMU's, and engines whose IOTLB registers or last fault record
+ * lie past their DRHD's Size, which no engine booted so far has.  Every board;
+ * `which', if not zero, names the first engine reckoned wrong.
+ */
+int iommu_vtd_window_check(unsigned *ran, unsigned *wrong, const char **which);
+
+/*
+ * #683: and whether sets of literal engines' largest address widths differ,
+ * which declines -I -- every machine booted so far has had engines of one
+ * width.  Every board; `which', if not zero, names the first set judged wrong.
+ */
+int iommu_vtd_widths_check(unsigned *ran, unsigned *wrong, const char **which);
+
+/*
+ * #683: and protected memory a predecessor left on, turned off on a fabricated
+ * engine -- QEMU's has no PMEN, and omen's firmware leaves it off.  Every
+ * board.
+ */
+int iommu_vtd_pmen_check(unsigned *ran, unsigned *wrong);
 
 /*
  * #681: whether an AMD engine's registers answered -- not all ones, which is
@@ -699,6 +746,36 @@ void iommu_turn_off_inherited_remapping(void);
 unsigned iommu_engines_remapping(void);
 
 /*
+ * #683: the same for translation, Intel's -- how many engines a predecessor
+ * left translating, turned off (under -I before the root table was set, since
+ * a root table set under a running engine must give the old one's results,
+ * VT-d 5.20 §6.6); the boot without -I turning every such engine off; and how
+ * many translate now, from their own status.  0 on AMD (iommu.c says why).
+ */
+unsigned iommu_translation_found_on(void);
+void iommu_turn_off_inherited_translation(void);
+unsigned iommu_engines_translating(void);
+
+/*
+ * #683: every engine taken over as found, in every boot and before anything
+ * programs one -- protected memory turned off, the fault interrupt masked, a
+ * predecessor's queue errors, fault records and overflow cleared -- and what
+ * it found and what it left, in engines (records: in records).  Intel's; all
+ * zero on AMD, whose enable decides its engine's state (#611, #677).
+ */
+struct iommu_takeover {
+	unsigned	engines;
+	unsigned	pmen_found, pmen_left;		/* protected memory on      */
+	unsigned	fectl_found, fectl_left;	/* fault message unmasked   */
+	unsigned	errors_found, errors_left;	/* IQE, ICE, ITE; left: any */
+	unsigned	records, overflows;		/* a predecessor's faults   */
+	unsigned	queues_off, queues_left;	/* a predecessor's queue on */
+	unsigned	corrected;	/* descriptors it had refused, rewritten */
+};
+
+void iommu_take_over(struct iommu_takeover *out);
+
+/*
  * ── Stage 2b: point the engines at those tables and let them run ─────
  *
  * 🔴 THE FIRST THING IN #432 THAT CAN STOP A MACHINE, and therefore the first
@@ -984,6 +1061,13 @@ int iommu_fault_ledger_check(unsigned *ran, unsigned *wrong);
  * counted as lost, and nothing else is.
  */
 int iommu_fault_drain_check(unsigned *ran, unsigned *wrong, unsigned *failed);
+
+/*
+ * #683: the takeover's part, on a fabricated Intel engine -- a predecessor's
+ * fault records freed unread and none of them logged, its PFO cleared after
+ * them, and an engine with nothing left alone.
+ */
+int iommu_fault_takeover_check(unsigned *ran, unsigned *wrong);
 
 /*
  * Encode and decode the words interrupt remapping is made of, against values

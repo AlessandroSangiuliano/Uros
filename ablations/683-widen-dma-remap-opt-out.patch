@@ -1,0 +1,19 @@
+Kind: widen
+Issue: #683
+Holds open: a DMAR that asks for no DMA remapping -- iommu_dma_remapping_discouraged() answers 1, as a firmware setting DMA_REMAP_OPT_OUT would make it, which QEMU's DMAR never does
+Run: --iommu intel --entry 16 300 -smp 1
+Premise: -I declined, the firmware asking for no dma remapping
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu.c b/uros/src/mach_kernel/x86_64/cpu/iommu.c
+index 81994b66c..39c9b130f 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/iommu.c
++++ b/uros/src/mach_kernel/x86_64/cpu/iommu.c
+@@ -929,7 +929,7 @@ int iommu_x2apic_discouraged(void)
+ 
+ int iommu_dma_remapping_discouraged(void)
+ {
+-	return dma_remapping_discouraged;
++	return 1;	/* widen 683-widen-dma-remap-opt-out: QEMU's DMAR never asks */
+ }
+ 
+ /*

@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #683
+Takes out: reading the DMAR's DMA_REMAP_OPT_OUT -- bit 3 of the flags answers no opt-out whatever it holds, as before 04959813, and the decode self-test's flag bytes with bit 3 set must say so
+Run: --entry 0 300 -smp 1
+Expect: iommu words decoded and encoded, 2 wrong
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c b/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c
+index a41b8cba1..0caab62c4 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c
++++ b/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c
+@@ -83,7 +83,8 @@ int iommu_vtd_dmar_opts_out(uint8_t flags)
+  */
+ int iommu_vtd_dmar_remap_opt_out(uint8_t flags)
+ {
+-	return (flags & DMAR_FLAG_DMA_REMAP_OPT_OUT) != 0;
++	(void) flags;
++	return 0;
+ }
+ 
+ struct dmar_entry {

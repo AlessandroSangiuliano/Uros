@@ -7000,6 +7000,91 @@ static void iommu_selftest(void)
 	}
 
 	/*
+	 * #683: and the DMAR's remapping structures, walked out of literal
+	 * blocks on every board: QEMU's DMAR has one DRHD of Size 0 on segment
+	 * 0, so a short structure, a reserved bit of Size and a second segment
+	 * are asked of blocks written in iommu.c.
+	 */
+	{
+		unsigned ran = 0, wrong = 0;
+		const char *which = 0;
+		int ok = iommu_dmar_check(&ran, &wrong, &which);
+
+		kputs("UrMach x86-64: ");
+		kputdec(ran);
+		kputs(" literal DMAR blocks walked, ");
+		kputdec(wrong);
+		kputs(" wrong");
+		if (ok) {
+			kputs(" — a DRHD or RMRR short of its fixed part makes"
+			      " the walk inexact, a DRHD's size is read from its"
+			      " four bits, and each engine keeps its PCI segment"
+			      " (#683)\r\n");
+		} else {
+			kputs(" — WRONG, the walk misread ");
+			kputs(which ? which : "a block");
+			kputs(" (#683)\r\n");
+		}
+	}
+
+	/*
+	 * #683: and an engine's register window, reckoned for literal engines:
+	 * every engine booted so far -- omen's two, QEMU's -- keeps its IOTLB
+	 * registers and its fault records inside its DRHD's Size, so the
+	 * window's growth is asked of engines written in iommu.c.
+	 */
+	{
+		unsigned ran = 0, wrong = 0;
+		const char *which = 0;
+		int ok = iommu_vtd_window_check(&ran, &wrong, &which);
+
+		kputs("UrMach x86-64: ");
+		kputdec(ran);
+		kputs(" register windows reckoned for literal engines, ");
+		kputdec(wrong);
+		kputs(" wrong");
+		if (ok) {
+			kputs(" — an engine's registers are mapped to its DRHD's"
+			      " size at the least, and past it to the end of its"
+			      " IOTLB registers and of its last fault record,"
+			      " where its IRO and FRO put them (#683)\r\n");
+		} else {
+			kputs(" — WRONG, the window is wrong for ");
+			kputs(which ? which : "an engine");
+			kputs(" (#683)\r\n");
+		}
+	}
+
+	/*
+	 * #683: and whether engines' largest address widths differ, judged for
+	 * literal sets of engines: -I is declined where they do, the one root
+	 * table carrying one pass-through width, and every machine booted so
+	 * far has had engines of one width.
+	 */
+	{
+		unsigned ran = 0, wrong = 0;
+		const char *which = 0;
+		int ok = iommu_vtd_widths_check(&ran, &wrong, &which);
+
+		kputs("UrMach x86-64: ");
+		kputdec(ran);
+		kputs(" sets of literal engines judged for one pass-through"
+		      " width, ");
+		kputdec(wrong);
+		kputs(" wrong");
+		if (ok) {
+			kputs(" — engines whose largest address widths differ"
+			      " are told apart from engines of one largest width,"
+			      " and an engine with no width is not compared"
+			      " (#683)\r\n");
+		} else {
+			kputs(" — WRONG, the widths were misjudged for ");
+			kputs(which ? which : "a set of engines");
+			kputs(" (#683)\r\n");
+		}
+	}
+
+	/*
 	 * #681: and the test an AMD engine's registers pass before the engine
 	 * is recorded -- that they answered, which is what decides, the
 	 * capability's Enable bit being one QEMU's engine never sets.
@@ -7166,6 +7251,47 @@ static void iommu_selftest(void)
 			   " so\r\n");
 	}
 
+	/* #683: and the takeover's part, on a fabricated engine. */
+	{
+		unsigned ran = 0, wrong = 0;
+		int ok = iommu_fault_takeover_check(&ran, &wrong);
+
+		kputs("UrMach x86-64: ");
+		kputdec(ran);
+		kputs(" takeover cases on a fabricated engine, ");
+		kputdec(wrong);
+		kputs(" wrong");
+		kputs(ok ? " — a predecessor's fault records freed unread and none"
+			   " of them logged, its overflow cleared after them, and"
+			   " an engine with none left alone (#683)\r\n"
+			 : " — WRONG, a predecessor's faults could be read as this"
+			   " kernel's, or its overflow keep the engine from"
+			   " recording (#683)\r\n");
+	}
+
+	/*
+	 * #683: and protected memory a predecessor left on, turned off on a
+	 * fabricated engine: QEMU's has no PMEN, and omen's firmware leaves it
+	 * off.
+	 */
+	{
+		unsigned ran = 0, wrong = 0;
+		int ok = iommu_vtd_pmen_check(&ran, &wrong);
+
+		kputs("UrMach x86-64: ");
+		kputdec(ran);
+		kputs(" protected-memory cases on a fabricated engine, ");
+		kputdec(wrong);
+		kputs(" wrong");
+		kputs(ok ? " — protected memory a predecessor left on turned off"
+			   " where the engine has it, its reserved bits kept, an"
+			   " engine without it left alone, and one still protecting"
+			   " counted as left on (#683)\r\n"
+			 : " — WRONG, protected memory a predecessor left on could"
+			   " go on blocking dma unreported, or a register an engine"
+			   " does not have be written (#683)\r\n");
+	}
+
 	/*
 	 * #611: an AMD command ring its engine stopped, restarted -- asked of a
 	 * fabricated engine on every board, QEMU's never stopping.
@@ -7258,6 +7384,8 @@ static void iommu_selftest(void)
 	kputs(" bits");
 	if (iommu_x2apic_discouraged())
 		kputs(", firmware asks for no x2apic");
+	if (iommu_dma_remapping_discouraged())		/* #683 */
+		kputs(", firmware asks for no dma remapping, which -I honours");
 	kputs("\r\n");
 
 	for (unsigned i = 0; i < units; i++) {
@@ -7888,6 +8016,90 @@ static void iommu_selftest(void)
 		}
 
 		/*
+		 * #683: every Intel engine taken over as found, in every boot
+		 * and before anything below programs one: protected memory a
+		 * predecessor left on blocks DMA and reports nothing, an
+		 * unmasked fault message goes out on a vector this kernel never
+		 * claimed, and its queue errors and fault records stop the queue
+		 * and fill the first poll.  Said with what it found, and WRONG of
+		 * whatever is still set once it is done.
+		 */
+		if (iommu_vendor() == IOMMU_INTEL) {
+			struct iommu_takeover to;
+
+			iommu_take_over(&to);
+			kputs("UrMach x86-64:   ");
+			kputdec(to.engines);
+			kputs(" engine(s) taken over as found: protected memory ");
+			if (to.pmen_found != 0) {
+				kputs("was on in ");
+				kputdec(to.pmen_found);
+				kputs(", turned off; ");
+			} else {
+				kputs("off; ");
+			}
+			kputs("the fault message ");
+			if (to.fectl_found != 0) {
+				kputs("unmasked in ");
+				kputdec(to.fectl_found);
+				kputs(", masked; ");
+			} else {
+				kputs("masked; ");
+			}
+			if (to.errors_found + to.records + to.overflows == 0) {
+				kputs("no queue error, fault record or overflow a"
+				      " predecessor left (#683)\r\n");
+			} else {
+				kputdec(to.errors_found);
+				kputs(" engine(s) with queue errors, ");
+				kputdec(to.records);
+				kputs(" fault record(s) and ");
+				kputdec(to.overflows);
+				kputs(" overflow(s) a predecessor left, cleared"
+				      " (#683)\r\n");
+			}
+			if (to.queues_off != 0) {
+				kputs("UrMach x86-64:   a predecessor's invalidation"
+				      " queue quiesced and turned off in ");
+				kputdec(to.queues_off);
+				kputs(" engine(s), ");
+				kputdec(to.corrected);
+				kputs(" descriptor(s) it had refused corrected first"
+				      " (#683)\r\n");
+			}
+			if (to.queues_left != 0) {
+				kputs("UrMach x86-64:   a predecessor's invalidation"
+				      " queue still on in ");
+				kputdec(to.queues_left);
+				kputs(" engine(s) after the takeover — WRONG, this"
+				      " kernel cannot start its own there (#683)\r\n");
+			}
+			if (to.pmen_left != 0) {
+				kputs("UrMach x86-64:   protected memory still on in ");
+				kputdec(to.pmen_left);
+				kputs(" engine(s) after the takeover — WRONG, DMA to"
+				      " its regions refused and never reported"
+				      " (#683)\r\n");
+			}
+			if (to.fectl_left != 0) {
+				kputs("UrMach x86-64:   the fault message still unmasked"
+				      " in ");
+				kputdec(to.fectl_left);
+				kputs(" engine(s) after the takeover — WRONG, a fault"
+				      " would send it on a vector this kernel never"
+				      " claimed (#683)\r\n");
+			}
+			if (to.errors_left != 0) {
+				kputs("UrMach x86-64:   a queue error or a fault still"
+				      " set in ");
+				kputdec(to.errors_left);
+				kputs(" engine(s) after the takeover — WRONG, its queue"
+				      " stopped or its first poll a predecessor's"
+				      " (#683)\r\n");
+			}
+		}
+
+		/*
 		 * #598: what remapping must do before translation is on.  On
 		 * AMD that is every device table entry's interrupt half, which
 		 * an engine already running could have cached; on Intel there
@@ -7906,7 +8118,7 @@ static void iommu_selftest(void)
 		 * #432's "measure the cost rather than assume it" a thing
 		 * anyone can do.
 		 */
-		if (ok && boot_flag('I')) {
+		if (ok && boot_flag('I') && iommu_translation_declined() == 0) {
 			int on = iommu_enable_translation();	/* #684 */
 
 			kputs("UrMach x86-64:   -I given: translation ");
@@ -7914,6 +8126,35 @@ static void iommu_selftest(void)
 				   " and the hardware says so\r\n"
 				 : "COULD NOT BE ENABLED, WRONG — the engine did not"
 				   " confirm it\r\n");
+
+			/*
+			 * #683: what a predecessor left translating, turned off
+			 * before the root table was set (VT-d 5.20 §6.6); and,
+			 * refused, whether an engine the enable reached still
+			 * translates -- every one is to be off again, as AMD's
+			 * enable leaves them.
+			 */
+			if (iommu_translation_found_on() != 0) {
+				kputs("UrMach x86-64:   translation was on in ");
+				kputdec(iommu_translation_found_on());
+				kputs(" engine(s), left by whoever ran before:"
+				      " turned off before its root table was set"
+				      " (#683)\r\n");
+			}
+			if (!on && iommu_vendor() == IOMMU_INTEL) {
+				unsigned left = iommu_engines_translating();
+
+				kputs("UrMach x86-64:   -I refused: translation ");
+				if (left != 0) {
+					kputs("still ON in ");
+					kputdec(left);
+					kputs(" engine(s) — WRONG, engines this"
+					      " kernel counts off (#683)\r\n");
+				} else {
+					kputs("off again in every engine the"
+					      " enable reached (#683)\r\n");
+				}
+			}
 
 			/*
 			 * #611: and every AMD engine told to forget what a
@@ -8038,10 +8279,59 @@ static void iommu_selftest(void)
 			      ? "yes — the next dma allocation moves one\r\n"
 			      : "NO — see the conditions in"
 				" iommu_can_isolate()\r\n");
-		} else if (ok) {
-			/* not judged here (#839) */
-			kputs("UrMach x86-64:   translation left OFF (pass"
-			      " -I to enable it) — nothing programmed\r\n");
+		} else {
+			/*
+			 * #683: no engine is programmed here, and one a
+			 * predecessor left translating -- pre-boot DMA
+			 * protection does -- keeps every device translating
+			 * through tables this kernel never read: turned off, as
+			 * #659 turns off a remapping, and read back.  Before
+			 * any device is programmed, the drivers coming later.
+			 * Also where -I was given and its tables could not be
+			 * built, which leaves the engines to this branch.
+			 */
+			if (iommu_vendor() == IOMMU_INTEL) {
+				unsigned left;
+
+				iommu_turn_off_inherited_translation();
+				left = iommu_engines_translating();
+				if (!boot_flag('I'))
+					kputs("UrMach x86-64:   no -I: translation ");
+				else if (ok && iommu_translation_declined() != 0) {
+					kputs("UrMach x86-64:   -I declined, ");
+					kputs(iommu_translation_declined());
+					kputs(": translation ");
+				} else
+					kputs("UrMach x86-64:   -I not run:"
+					      " translation ");
+				if (left != 0) {
+					kputs("still ON in ");
+					kputdec(left);
+					kputs(" engine(s) — WRONG, every device"
+					      " translating by tables this kernel"
+					      " did not write (#683)\r\n");
+				} else if (iommu_translation_found_on() != 0) {
+					kputs("was on in ");
+					kputdec(iommu_translation_found_on());
+					kputs(" engine(s), left by whoever ran"
+					      " before: turned off, nothing here"
+					      " programming them (#683)\r\n");
+				} else {
+					kputs("off in every engine, as found"
+					      " (#683)\r\n");
+				}
+			}
+			if (ok && boot_flag('I')) {
+				/* not judged here (#839) */
+				kputs("UrMach x86-64:   translation left OFF — -I"
+				      " given and declined, ");
+				kputs(iommu_translation_declined());
+				kputs(" (#683)\r\n");
+			} else if (ok) {
+				/* not judged here (#839) */
+				kputs("UrMach x86-64:   translation left OFF (pass"
+				      " -I to enable it) — nothing programmed\r\n");
+			}
 		}
 
 		/*

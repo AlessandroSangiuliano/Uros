@@ -1,0 +1,19 @@
+Kind: ablation
+Issue: #683
+Over: 683-widen-te-left-on.patch
+Takes out: the boot without -I turning off the translation it finds on -- each engine with TES set is counted and left translating, as every boot before e16d777b left it, unread
+Run: --iommu intel --entry 0 300 -smp 1
+Expect: no -I: translation still ON in [0-9]+ engine\(s\) — WRONG
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c b/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c
+index f526ff66f..5592d1a40 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c
++++ b/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c
+@@ -781,7 +781,6 @@ void iommu_vtd_te_off_inherited(void)
+ 		    || !(*(volatile uint32_t *)(regs + VTD_GSTS) & VTD_GSTS_TES))
+ 			continue;
+ 		vtd_te_found_on++;
+-		(void) vtd_te_off(regs);
+ 	}
+ }
+ 

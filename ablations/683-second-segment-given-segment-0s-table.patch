@@ -1,0 +1,24 @@
+Kind: ablation
+Issue: #683
+Over: 683-widen-second-segment.patch
+Takes out: declining -I for an engine of another PCI segment -- iommu_translation_declined() no longer looks at the engines' segments, so the engine is given the root table built from segment 0, as before 81576f21
+Run: --iommu intel --entry 16 300 -smp 1
+Expect: -I given: translation IS ON
+Note: under QEMU the ablated boot passes its harness, segment 0's tables describing what the engine reaches there; what tells it is this line, which the fixed arm, declining -I, never prints
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu.c b/uros/src/mach_kernel/x86_64/cpu/iommu.c
+index 54432f2b0..933d5f0db 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/iommu.c
++++ b/uros/src/mach_kernel/x86_64/cpu/iommu.c
+@@ -951,11 +951,6 @@ const char *iommu_translation_declined(void)
+ 		uint32_t widths[IOMMU_MAX_UNITS];
+ 		unsigned n = 0;
+ 
+-		for (unsigned i = 0; i < nunits; i++)
+-			if (units[i].segment != 0)
+-				return "an engine of a pci segment other than 0,"
+-				       " which this kernel's one root table does"
+-				       " not describe";
+ 		for (unsigned i = 0; i < nunits && n < IOMMU_MAX_UNITS; i++)
+ 			if (units[i].answered)
+ 				widths[n++] = units[i].page_levels;

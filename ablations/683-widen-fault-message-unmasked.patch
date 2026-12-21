@@ -1,0 +1,24 @@
+Kind: widen
+Issue: #683
+Holds open: an engine whose fault message a firmware left unmasked -- FECTL.IM cleared in every Intel engine just before the takeover reads it, as a firmware that wanted fault interrupts would leave it
+Run: --iommu intel --entry 0 300 -smp 1
+Premise: the fault message unmasked in [0-9]+, masked
+Note: QEMU resets IM to 1, the masked state, so only a firmware -- or this -- shows the path
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c b/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c
+index a41b8cba1..6d9ef10ba 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c
++++ b/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c
+@@ -2737,6 +2737,12 @@ void iommu_vtd_take_over(struct iommu_takeover *out)
+ 				out->pmen_left++;
+ 		}
+ 
++		/*
++		 * widen 683-widen-fault-message-unmasked: a firmware that left
++		 * the fault message unmasked -- QEMU resets IM to 1.
++		 */
++		*(volatile uint32_t *)(regs + VTD_FECTL) &= ~VTD_FECTL_IM;
++
+ 		fectl = *(volatile uint32_t *)(regs + VTD_FECTL);
+ 		if (!(fectl & VTD_FECTL_IM)) {
+ 			out->fectl_found++;

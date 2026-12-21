@@ -58,6 +58,7 @@ struct dmar_table {
 #define	DMAR_FLAG_INTR_REMAP	0x1
 #define	DMAR_FLAG_X2APIC_OPT_OUT 0x2
 #define	DMAR_FLAG_DMA_CTRL_OPT_IN 0x4
+#define	DMAR_FLAG_DMA_REMAP_OPT_OUT 0x8	/* #683, new in Rev 5.20 */
 
 _Static_assert(sizeof(struct dmar_table) == 48,
 	       "the DMAR header is forty-eight bytes before its structures");
@@ -72,6 +73,17 @@ int iommu_vtd_dmar_opts_out(uint8_t flags)
 {
 	return (flags & (DMAR_FLAG_INTR_REMAP | DMAR_FLAG_X2APIC_OPT_OUT))
 	       == (DMAR_FLAG_INTR_REMAP | DMAR_FLAG_X2APIC_OPT_OUT);
+}
+
+/*
+ * #683: bit 3, DMA_REMAP_OPT_OUT -- "Platform firmware may Set this field to
+ * request system software to opt out of enabling DMA remapping (TE)" (Rev
+ * 5.20 §8.1, the revision that adds it).  Read, said, and honoured: -I then
+ * leaves translation off, as #659 honours the x2APIC opt-out.
+ */
+int iommu_vtd_dmar_remap_opt_out(uint8_t flags)
+{
+	return (flags & DMAR_FLAG_DMA_REMAP_OPT_OUT) != 0;
 }
 
 struct dmar_entry {
@@ -196,7 +208,8 @@ _Static_assert(sizeof(struct dmar_scope) == 6, "a device scope header is six byt
 #define	VTD_VER_MAJOR(v)	(((v) >> 4) & 0xF)
 
 /*
- * Walk one structure's device scopes and record them.
+ * Walk one structure's device scopes and hand each to the walk's scope callback
+ * (#683: iommu_vtd_read()'s records it).
  *
  * `from' is the first byte after the structure's own fixed part and `end' the
  * byte after the structure.  A scope whose length does not advance the cursor
@@ -204,7 +217,7 @@ _Static_assert(sizeof(struct dmar_scope) == 6, "a device scope header is six byt
  * and for the same reason.
  */
 static int read_scopes(const uint8_t *from, const uint8_t *end,
-		       uint16_t segment)
+		       uint16_t segment, const struct iommu_vtd_dmar_walk *w)
 {
 	while (from + sizeof(struct dmar_scope) <= end) {
 		const struct dmar_scope *s = (const struct dmar_scope *)from;
@@ -248,7 +261,7 @@ static int read_scopes(const uint8_t *from, const uint8_t *end,
 		out.last_dev = out.dev;
 		out.last_func = out.func;
 
-		iommu_record_scope(&out);
+		w->scope(&out, w->arg);
 
 		from += s->length;
 	}
@@ -455,6 +468,42 @@ static unsigned deepest_level(void)
 	return deepest;
 }
 
+/*
+ * #683: whether the engines' largest address widths differ -- the widest page
+ * table each supports, its SAGAW's highest bit.  A pass-through entry's AW
+ * "must be programmed to indicate the largest AGAW value supported by
+ * hardware" (Rev 5.20 §9.3), each engine's own, and iommu_vtd_build() writes
+ * one root table that every engine is given, at the deepest level they all
+ * share: where two engines' largest differ, one of them is given a width that
+ * is not its largest, and its untranslated requests above it "are blocked and
+ * treated as translation faults".  -I is declined there
+ * (iommu_translation_declined()).  Where they agree, the deepest shared level
+ * is each one's largest.  An engine with no width is not compared: it cannot
+ * translate at all, which iommu_vtd_build() refuses on its own.  Pure, over
+ * any widths, so that iommu_vtd_widths_check() asks it of literal engines --
+ * every machine booted so far has had one width.
+ */
+int iommu_vtd_widths_differ(const uint32_t *page_levels, unsigned n)
+{
+	unsigned first = 0;
+
+	for (unsigned i = 0; i < n; i++) {
+		unsigned top = 0;
+
+		if (page_levels[i] == 0)
+			continue;
+		for (unsigned l = 0; l < 32; l++)
+			if (page_levels[i] & (1u << l))
+				top = l;
+		if (first == 0)
+			first = top;
+		else if (top != first)
+			return 1;
+	}
+
+	return 0;
+}
+
 int iommu_vtd_build(void)
 {
 	uint64_t root_pa;
@@ -592,6 +641,42 @@ static int wait_bit(volatile uint8_t *regs, unsigned off, uint64_t bit,
 	return 0;
 }
 
+/*
+ * #683: translation off in one engine -- TE cleared with the rest of GCMD kept,
+ * and TES waited for: "0: Disable DMA remapping", its status reported "through
+ * the TES field in the Global Status register" (Rev 5.20, GCMD_REG bit 31).
+ */
+static int vtd_te_off(volatile uint8_t *regs)
+{
+	uint32_t keep = *(volatile uint32_t *)(regs + VTD_GSTS) & VTD_GSTS_KEEP;
+
+	*(volatile uint32_t *)(regs + VTD_GCMD) = keep & ~(uint32_t)VTD_GCMD_TE;
+	return wait_bit(regs, VTD_GSTS, VTD_GSTS_TES, 0, 0);
+}
+
+static unsigned vtd_te_found_on;	/* #683: engines a predecessor left on */
+
+/*
+ * #683: a refused -I turns off every engine it turned on.  The enable returned
+ * at the first engine that failed a step with the engines before it
+ * translating, while iommu.c's `translating' stayed 0: their refusals were
+ * never drained, and the boot said "COULD NOT BE ENABLED" of engines that were
+ * on.  AMD's enable turns every engine before the refusing one off again
+ * (amd_engines_off()); so does this, the refusing engine with them, whatever
+ * step it reached.  Answers 0, the enable's refusal.
+ */
+static int vtd_refuse(unsigned last)
+{
+	for (unsigned i = 0; i <= last && i < iommu_unit_count(); i++) {
+		const struct iommu_unit *u = iommu_unit(i);
+
+		if (u->answered && u->register_va != 0)
+			(void) vtd_te_off((volatile uint8_t *)(uintptr_t)
+					  u->register_va);
+	}
+	return 0;
+}
+
 /* #598: an engine's queue, and forgetting through it -- at the end of this file. */
 static int vtd_queue_start(unsigned unit, volatile uint8_t *regs, unsigned iro);
 static int vtd_queue_running(unsigned unit);
@@ -610,9 +695,29 @@ int iommu_vtd_enable(void)
 		unsigned iro;
 
 		if (!u->answered || u->register_va == 0)
-			return 0;
+			return vtd_refuse(i);
 
 		regs = (volatile uint8_t *)(uintptr_t)u->register_va;
+
+		/*
+		 * #683: translation a predecessor left on, off before the root
+		 * table is set.  With TES set, a new root-table pointer must
+		 * "provide identical remapping results as the structures
+		 * referenced by the previous root-table pointer", and with
+		 * ESRTPS clear the TTM field may not change (Rev 5.20 §6.6):
+		 * a firmware's tables are neither, and omen's engines report
+		 * ESRTPS clear.  "The 'Set Root Table Pointer' operation must
+		 * be performed before enabling or re-enabling (after
+		 * disabling) DMA remapping" -- off, then the root, then on.
+		 * Counted, for the boot to say; read again, as vtd_ir_on()
+		 * reads IRES, and refused if it is still on.
+		 */
+		if (*(volatile uint32_t *)(regs + VTD_GSTS) & VTD_GSTS_TES) {
+			vtd_te_found_on++;
+			(void) vtd_te_off(regs);
+		}
+		if (*(volatile uint32_t *)(regs + VTD_GSTS) & VTD_GSTS_TES)
+			return vtd_refuse(i);
 
 		/*
 		 * The root table, in legacy mode: TTM is bits 11:10 and zero
@@ -625,7 +730,7 @@ int iommu_vtd_enable(void)
 		*(volatile uint32_t *)(regs + VTD_GCMD) =
 			keep | (uint32_t)VTD_GCMD_SRTP;
 		if (!wait_bit(regs, VTD_GSTS, VTD_GSTS_RTPS, 1, 0))
-			return 0;
+			return vtd_refuse(i);
 
 		iro = VTD_ECAP_IRO(u->vendor_caps[1]);
 
@@ -637,7 +742,7 @@ int iommu_vtd_enable(void)
 		 */
 		if (VTD_ECAP_QI(u->vendor_caps[1]) && !vtd_queue_running(i)
 		    && !vtd_queue_start(i, regs, iro))
-			return 0;
+			return vtd_refuse(i);
 
 		/*
 		 * 🔴 INVALIDATE BEFORE ENABLING, both caches, globally.  The
@@ -647,18 +752,63 @@ int iommu_vtd_enable(void)
 		 * device reaching memory by an old description.  Once.
 		 */
 		if (!vtd_forget(i, regs, iro, 1))
-			return 0;
+			return vtd_refuse(i);
 
 		keep = *(volatile uint32_t *)(regs + VTD_GSTS) & VTD_GSTS_KEEP;
 		*(volatile uint32_t *)(regs + VTD_GCMD) =
 			keep | (uint32_t)VTD_GCMD_TE;
 		if (!wait_bit(regs, VTD_GSTS, VTD_GSTS_TES, 1, 0))
-			return 0;
+			return vtd_refuse(i);
 
 		enabled++;
 	}
 
 	return enabled > 0;
+}
+
+/* #683: how many engines were found translating, left on by whoever ran before. */
+unsigned iommu_vtd_te_found_on(void)
+{
+	return vtd_te_found_on;
+}
+
+/*
+ * #683: a boot without -I, which programs no engine -- every engine a
+ * predecessor left translating turned off, as #659 turns off a remapping, and
+ * counted with the enable's finds.  A translation a firmware left on, as
+ * pre-boot DMA protection does, keeps every device translating for the whole
+ * boot through tables this kernel never read.
+ */
+void iommu_vtd_te_off_inherited(void)
+{
+	for (unsigned i = 0; i < iommu_unit_count(); i++) {
+		const struct iommu_unit *u = iommu_unit(i);
+		volatile uint8_t *regs =
+			(volatile uint8_t *)(uintptr_t)u->register_va;
+
+		if (!u->answered || regs == 0
+		    || !(*(volatile uint32_t *)(regs + VTD_GSTS) & VTD_GSTS_TES))
+			continue;
+		vtd_te_found_on++;
+		(void) vtd_te_off(regs);
+	}
+}
+
+/* #683: how many engines translate now, by their own status. */
+unsigned iommu_vtd_te_running(void)
+{
+	unsigned on = 0;
+
+	for (unsigned i = 0; i < iommu_unit_count(); i++) {
+		const struct iommu_unit *u = iommu_unit(i);
+		volatile uint8_t *regs =
+			(volatile uint8_t *)(uintptr_t)u->register_va;
+
+		if (u->answered && regs != 0
+		    && (*(volatile uint32_t *)(regs + VTD_GSTS) & VTD_GSTS_TES))
+			on++;
+	}
+	return on;
 }
 
 /*
@@ -1197,7 +1347,11 @@ unsigned iommu_vtd_fault_drain(unsigned unit, struct iommu_fault_sink *s)
 	return iommu_vtd_records_drain(&v, unit, s);
 }
 
-/* Every record whose F is set, decoded, handed on and freed. */
+/*
+ * Every record whose F is set, decoded, handed on and freed -- or, with no sink
+ * (#683, the takeover), freed unread: a predecessor's, which no poll is to
+ * report as this kernel's.
+ */
 static unsigned vtd_walk_records(const struct iommu_vtd_records *v,
 				 struct iommu_fault_sink *s)
 {
@@ -1219,10 +1373,11 @@ static unsigned vtd_walk_records(const struct iommu_vtd_records *v,
 		if (!(hi & VTD_FR_F))
 			continue;
 
-		if (!iommu_vtd_fault_decode(rec[0], hi, &f))
-			continue;
-
-		iommu_fault_sink_record(s, &f);
+		if (s != 0) {
+			if (!iommu_vtd_fault_decode(rec[0], hi, &f))
+				continue;
+			iommu_fault_sink_record(s, &f);
+		}
 		found++;
 
 		/*
@@ -1274,6 +1429,49 @@ unsigned iommu_vtd_records_drain(const struct iommu_vtd_records *v,
 }
 
 /*
+ * #683: a predecessor's fault records, every one whose F is set freed unread --
+ * none is this kernel's to report -- and PFO cleared after them, as the drain
+ * clears it; over any view of an engine's records, so that a fabricated one
+ * asks it (iommu_fault_takeover_check()).  Every record is walked, PPF not
+ * consulted: it is the OR of the F fields, and the takeover runs once.
+ * Answers how many it freed; *overflow says whether PFO was set.
+ */
+unsigned iommu_vtd_records_forget(const struct iommu_vtd_records *v,
+				  int *overflow)
+{
+	unsigned freed = vtd_walk_records(v, 0);
+
+	*overflow = (*v->fsts & VTD_FSTS_PFO) != 0;
+	if (*overflow)
+		*v->fsts_w1c = VTD_FSTS_PFO;
+	return freed;
+}
+
+/*
+ * #683: an engine's register window.  The IOTLB registers and the fault
+ * records are where the engine places them: ECAP.IRO and CAP.FRO are offsets
+ * "relative to the register base address of this remapping hardware unit", at
+ * 16 times their value, the IOTLB registers two of eight bytes and the records
+ * CAP.NFR+1 of sixteen (Rev 5.20, ECAP_REG and CAP_REG), and nothing holds
+ * them inside the DRHD's Size.  Read through a mapping of Size alone, a record
+ * past it would be read through no mapping at all.  Size is never cut: the
+ * window is the larger of it and the end of each, to the next 4 KiB.
+ */
+uint64_t iommu_vtd_register_window(uint64_t size, uint64_t cap, uint64_t ecap)
+{
+	uint64_t need = size;
+	uint64_t iotlb = (uint64_t)VTD_ECAP_IRO(ecap) + 16u;
+	uint64_t records = (uint64_t)VTD_CAP_FRO(cap)
+			   + (uint64_t)VTD_CAP_NFR(cap) * 16u;
+
+	if (iotlb > need)
+		need = iotlb;
+	if (records > need)
+		need = records;
+	return (need + 0xFFFu) & ~0xFFFULL;
+}
+
+/*
  * Ask one engine what it can do.
  *
  * ⚠️ The registers are mapped uncached and never unmapped.  A handful of pages
@@ -1309,6 +1507,23 @@ static void read_hardware(unsigned index, uint64_t base, uint64_t size)
 	cap = *(volatile uint64_t *)(regs + VTD_CAP);
 	ecap = *(volatile uint64_t *)(regs + VTD_ECAP);
 
+	/*
+	 * #683: the mapping grown to the IOTLB registers and the fault records,
+	 * where they lie past the DRHD's Size (iommu_vtd_register_window()).
+	 * Mapped again at the size they need; the first mapping stays, as
+	 * every register mapping here does.
+	 */
+	{
+		uint64_t need = iommu_vtd_register_window(size, cap, ecap);
+
+		if (need > size) {
+			regs = (volatile uint8_t *)(uintptr_t)
+				pmap_map_device(base, need);
+			if (regs == 0)
+				return;
+		}
+	}
+
 	iommu_vtd_decode(cap, ecap, &bits, &levels, &ir, &coherent);
 	iommu_vtd_interrupt_decode(ecap, &interrupt);
 
@@ -1318,10 +1533,123 @@ static void read_hardware(unsigned index, uint64_t base, uint64_t size)
 	iommu_record_registers(index, (uint64_t)(uintptr_t)regs);
 }
 
+/* #683: iommu_vtd_read()'s callbacks -- the walk, recorded. */
+static int record_unit(uint16_t segment, uint64_t base, uint64_t size,
+		       int covers_rest, void *arg)
+{
+	(void) arg;
+	return iommu_record_unit(segment, base, size, covers_rest);
+}
+
+static int record_reserved(uint16_t segment, uint64_t base, uint64_t limit,
+			   void *arg)
+{
+	(void) arg;
+	return iommu_record_reserved(segment, base, limit);
+}
+
+static void record_scope(const struct iommu_scope *s, void *arg)
+{
+	(void) arg;
+	iommu_record_scope(s);
+}
+
+/*
+ * #683: the DMAR's remapping structures walked over any bytes -- each engine
+ * and each reserved region handed to its callback, and their device scopes to
+ * the scope callback after it, where the callback answers 0 or more -- and
+ * whether the walk came out on the end exactly.  iommu_vtd_read() records
+ * through it; iommu_dmar_check() walks literal blocks with it, into lists of
+ * its own.  Pure as iommu_amd_walk_entries() is: the bytes are read and
+ * nothing else.
+ */
+int iommu_vtd_walk_dmar(const uint8_t *p, const uint8_t *end,
+			const struct iommu_vtd_dmar_walk *w)
+{
+	int exact = 1;
+
+	while (p + sizeof(struct dmar_entry) <= end) {
+		const struct dmar_entry *e = (const struct dmar_entry *)p;
+
+		/*
+		 * A structure shorter than its own header would not advance
+		 * the cursor.  Stop, and say the walk did not add up -- which
+		 * is the difference between "this table has a kind of
+		 * structure I do not know" and "this table is not one".
+		 */
+		if (e->length < sizeof(*e) || p + e->length > end) {
+			exact = 0;
+			break;
+		}
+
+		/*
+		 * #683: a DRHD shorter than its sixteen fixed bytes, or an RMRR
+		 * shorter than its twenty-four, is a structure this walk could
+		 * not read: inexact, where it was stepped over as if it had
+		 * read it.
+		 */
+		if ((e->type == DMAR_DRHD && e->length < sizeof(struct dmar_drhd))
+		    || (e->type == DMAR_RMRR
+			&& e->length < sizeof(struct dmar_rmrr)))
+			exact = 0;
+
+		if (e->type == DMAR_DRHD
+		    && e->length >= sizeof(struct dmar_drhd)) {
+			const struct dmar_drhd *d = (const void *)p;
+			/*
+			 * #683: Size is bits 3:0, "If the value in this field
+			 * is N, the size of the register set is 2^N 4 KB
+			 * pages", and bits 7:4 are reserved (Rev 5.20 §8.3):
+			 * read through 0x1F, a reserved bit 4 multiplied it
+			 * by 65536.
+			 */
+			uint64_t size = 4096ULL << (d->size & 0xF);
+
+			if (w->unit(d->segment, d->register_base, size,
+				    (d->flags & DRHD_INCLUDE_PCI_ALL) != 0,
+				    w->arg) >= 0) {
+				if (!read_scopes(p + sizeof(*d), p + e->length,
+						 d->segment, w))
+					exact = 0;
+			}
+		} else if (e->type == DMAR_RMRR
+			   && e->length >= sizeof(struct dmar_rmrr)) {
+			const struct dmar_rmrr *r = (const void *)p;
+
+			if (w->reserved(r->segment, r->base, r->limit,
+					w->arg) >= 0) {
+				if (!read_scopes(p + sizeof(*r), p + e->length,
+						 r->segment, w))
+					exact = 0;
+			}
+		}
+
+		/*
+		 * ATSR, RHSA and ANDD are stepped over rather than read.  Each
+		 * matters to a later stage -- device-side TLBs to
+		 * invalidation, affinity to where an engine's tables should be
+		 * allocated, AML names to devices with no BDF -- and none of
+		 * them changes what stage 1 can say about whether this machine
+		 * could enforce isolation.  ⚠️ Stepping over them is only
+		 * correct because the cursor check below notices if their
+		 * lengths do not add up.
+		 */
+
+		p += e->length;
+	}
+
+	if (p != end)
+		exact = 0;
+
+	return exact;
+}
+
 int iommu_vtd_read(void)
 {
 	const struct dmar_table *dmar;
-	const uint8_t *p, *end;
+	const struct iommu_vtd_dmar_walk record = {
+		record_unit, record_reserved, record_scope, 0
+	};
 	unsigned first_unit;
 	int exact;
 
@@ -1343,68 +1671,12 @@ int iommu_vtd_read(void)
 			      ? dmar->host_address_width + 1u : 0u,
 			      (dmar->flags & DMAR_FLAG_INTR_REMAP) != 0,
 			      iommu_vtd_dmar_opts_out(dmar->flags));
+	iommu_record_remapping_opt_out(iommu_vtd_dmar_remap_opt_out(dmar->flags));
 
 	first_unit = iommu_unit_count();
-	exact = 1;
-
-	p = (const uint8_t *)dmar + sizeof(*dmar);
-	end = (const uint8_t *)dmar + dmar->header.length;
-
-	while (p + sizeof(struct dmar_entry) <= end) {
-		const struct dmar_entry *e = (const struct dmar_entry *)p;
-
-		/*
-		 * A structure shorter than its own header would not advance
-		 * the cursor.  Stop, and say the walk did not add up -- which
-		 * is the difference between "this table has a kind of
-		 * structure I do not know" and "this table is not one".
-		 */
-		if (e->length < sizeof(*e) || p + e->length > end) {
-			exact = 0;
-			break;
-		}
-
-		if (e->type == DMAR_DRHD
-		    && e->length >= sizeof(struct dmar_drhd)) {
-			const struct dmar_drhd *d = (const void *)p;
-			uint64_t size = 4096ULL << (d->size & 0x1F);
-
-			if (iommu_record_unit(d->segment, d->register_base,
-					      size,
-					      (d->flags & DRHD_INCLUDE_PCI_ALL) != 0)
-			    >= 0) {
-				if (!read_scopes(p + sizeof(*d), p + e->length,
-						 d->segment))
-					exact = 0;
-			}
-		} else if (e->type == DMAR_RMRR
-			   && e->length >= sizeof(struct dmar_rmrr)) {
-			const struct dmar_rmrr *r = (const void *)p;
-
-			if (iommu_record_reserved(r->segment, r->base,
-						  r->limit) >= 0) {
-				if (!read_scopes(p + sizeof(*r), p + e->length,
-						 r->segment))
-					exact = 0;
-			}
-		}
-
-		/*
-		 * ATSR, RHSA and ANDD are stepped over rather than read.  Each
-		 * matters to a later stage -- device-side TLBs to
-		 * invalidation, affinity to where an engine's tables should be
-		 * allocated, AML names to devices with no BDF -- and none of
-		 * them changes what stage 1 can say about whether this machine
-		 * could enforce isolation.  ⚠️ Stepping over them is only
-		 * correct because the cursor check below notices if their
-		 * lengths do not add up.
-		 */
-
-		p += e->length;
-	}
-
-	if (p != end)
-		exact = 0;
+	exact = iommu_vtd_walk_dmar((const uint8_t *)dmar + sizeof(*dmar),
+				    (const uint8_t *)dmar + dmar->header.length,
+				    &record);
 
 	/*
 	 * A DMAR with no engines in it is not a machine with an IOMMU.  Left
@@ -2518,4 +2790,267 @@ unsigned iommu_vtd_ir_running(void)
 			on++;
 	}
 	return on;
+}
+
+/*
+ * ── #683: every engine taken over as found ──────────────────────────
+ *
+ * Whoever ran an engine before this kernel may have left its protected memory
+ * on, its fault interrupt unmasked, its invalidation queue stopped on an error
+ * and its fault records full, and nothing here looked:
+ *
+ *	PMEN	"DMA requests blocked due to protected memory region violation
+ *		are not recorded or reported as remapping faults" (Rev 5.20,
+ *		PMEN_REG): a device kept out of memory, and no fault to say so.
+ *		Turned off where the engine has protected regions -- CAP.PLMR or
+ *		PHMR; without them the register is read-only -- its reserved bits
+ *		kept, and PRS waited for, as the register asks before it is
+ *		written again.
+ *	FECTL	IM clear sends a message at the first fault, on the vector a
+ *		predecessor gave: this kernel polls (#599) and claims no such
+ *		vector.  Masked, "Hardware is prohibited from sending the
+ *		interrupt message when this field is Set".
+ *	FSTS	IQE and ITE stop the queue's fetches until software clears them
+ *		(§6.5.2.11), and iommu_vtd_queue_wait() answers -1 while either
+ *		is set, so -I and -i failed on whoever ran before.  ICE with
+ *		them; all three are cleared by writing them.
+ *	records	every fault record a predecessor left, and PFO: the first poll
+ *		reported them as this kernel's, under -I as a refusal under
+ *		pass-through.  Freed unread, and PFO cleared after them, as the
+ *		drain clears it.
+ *
+ * In every boot, before anything programs an engine; counted, and each engine
+ * read back, for the boot to say.
+ */
+#define	VTD_FECTL		0x38
+#define	VTD_FECTL_IM		(1u << 31)	/* no fault message sent       */
+#define	VTD_PMEN		0x64
+#define	VTD_PMEN_EPM		(1u << 31)	/* protected memory enabled    */
+#define	VTD_PMEN_PRS		(1u << 0)	/* ... as its status says      */
+#define	VTD_CAP_PLMR(c)		((((c) >> 5) & 0x1) != 0)
+#define	VTD_CAP_PHMR(c)		((((c) >> 6) & 0x1) != 0)
+#define	VTD_FSTS_ICE		(1u << 5)	/* a device-TLB answer refused */
+#define	VTD_FSTS_QUEUE		(VTD_FSTS_IQE | VTD_FSTS_ICE | VTD_FSTS_ITE)
+#define	VTD_IQA_DW		(1ULL << 11)	/* 256-bit descriptors         */
+#define	VTD_TAKEOVER_FIXES	16u		/* refusals corrected, at most */
+#define	VTD_TAKEOVER_DONE	0x683u		/* what its waits write        */
+
+/*
+ * One descriptor written into a predecessor's ring, at an offset from its base:
+ * IQA's bits 63:12, the queue 2^QS 4 KB pages long (IQA's bits 2:0), and its
+ * descriptors 16 bytes, or 32 where IQA.DW says so, whose upper half is zeroed
+ * here (Rev 5.20, IQA_REG).  The ring is not this kernel's memory: its page is
+ * mapped for the write, and found only through what the engine says of it.
+ */
+static int vtd_ring_put(volatile uint8_t *regs, uint64_t offset,
+			const uint64_t d[2])
+{
+	uint64_t iqa = *(volatile uint64_t *)(regs + VTD_IQA);
+	uint64_t at = (iqa & ~0xFFFULL) + offset % (4096ULL << (iqa & 7u));
+	uint64_t va = pmap_map_device(at & ~0xFFFULL, 4096);
+	volatile uint64_t *slot;
+
+	if (va == 0)
+		return 0;
+	slot = (volatile uint64_t *)(uintptr_t)(va + (at & 0xFFFu));
+	slot[0] = d[0];
+	slot[1] = d[1];
+	if (iqa & VTD_IQA_DW) {
+		slot[2] = 0;
+		slot[3] = 0;
+	}
+	return 1;
+}
+
+/*
+ * #683: protected memory a predecessor left on, turned off -- EPM cleared with
+ * every other bit written back as read (bits 30:1 are RsvdP, PRS read-only),
+ * and PRS waited for, bounded as every wait here is.  Only where CAP.PLMR or
+ * CAP.PHMR says the engine has PMEN: with neither the register is not there to
+ * write.  Over any view of the register, so that a fabricated engine asks it
+ * (iommu_vtd_pmen_check()).
+ */
+int iommu_vtd_pmen_off(const struct iommu_vtd_pmen *p, int *left)
+{
+	uint32_t pmen;
+	int found = 0;
+
+	*left = 0;
+	if (!VTD_CAP_PLMR(p->cap) && !VTD_CAP_PHMR(p->cap))
+		return 0;
+
+	pmen = *p->pmen;
+	if (pmen & (VTD_PMEN_EPM | VTD_PMEN_PRS)) {
+		found = 1;
+		*p->pmen = pmen & ~VTD_PMEN_EPM;
+		(void) wait_bit((volatile uint8_t *)p->status, 0, VTD_PMEN_PRS,
+				0, 0);
+	}
+	*left = (*p->pmen & VTD_PMEN_EPM) != 0
+		|| (*p->status & VTD_PMEN_PRS) != 0;
+	return found;
+}
+
+void iommu_vtd_take_over(struct iommu_takeover *out)
+{
+	*out = (struct iommu_takeover){ 0 };
+
+	for (unsigned i = 0; i < iommu_unit_count(); i++) {
+		const struct iommu_unit *u = iommu_unit(i);
+		volatile uint8_t *regs =
+			(volatile uint8_t *)(uintptr_t)u->register_va;
+		struct iommu_vtd_records v;
+		uint32_t fectl, fsts;
+
+		if (!u->answered || regs == 0)
+			continue;
+		out->engines++;
+
+		{
+			struct iommu_vtd_pmen p;
+			int left;
+
+			p.pmen = (volatile uint32_t *)(regs + VTD_PMEN);
+			p.status = p.pmen;
+			p.cap = u->vendor_caps[0];
+			if (iommu_vtd_pmen_off(&p, &left))
+				out->pmen_found++;
+			if (left)
+				out->pmen_left++;
+		}
+
+		fectl = *(volatile uint32_t *)(regs + VTD_FECTL);
+		if (!(fectl & VTD_FECTL_IM)) {
+			out->fectl_found++;
+			*(volatile uint32_t *)(regs + VTD_FECTL) =
+				fectl | VTD_FECTL_IM;
+		}
+		if (!(*(volatile uint32_t *)(regs + VTD_FECTL) & VTD_FECTL_IM))
+			out->fectl_left++;
+
+		fsts = *(volatile uint32_t *)(regs + VTD_FSTS);
+		if (fsts & VTD_FSTS_QUEUE) {
+			out->errors_found++;
+			*(volatile uint32_t *)(regs + VTD_FSTS) =
+				fsts & VTD_FSTS_QUEUE;
+		}
+
+		/*
+		 * A queue a predecessor left on, quiesced and turned off: this
+		 * kernel starts its own where it wants one (vtd_queue_start()).
+		 * "Once enabled, to disable the queued invalidation interface,
+		 * software must: Quiesce the invalidation queue.  The
+		 * invalidation queue is considered quiesced when the queue is
+		 * empty (head and tail registers equal) and the last descriptor
+		 * completed is an Invalidation Wait Descriptor" (§6.5.2) -- and
+		 * QEMU turns off no other.  So:
+		 *  - a queue stopped on an error has the descriptor it refused
+		 *    corrected, as §6.5.2.11 asks before IQE is cleared: a wait
+		 *    in its place, writing this kernel's status cell.  IQE is
+		 *    cleared and the tail written again -- QEMU fetches at a
+		 *    write of the tail, an engine at the clear -- as often as it
+		 *    refuses one, VTD_TAKEOVER_FIXES times at most;
+		 *  - once its head is its tail, a wait of this kernel's goes at
+		 *    the tail, so that the last descriptor completed is one, and
+		 *    its status write is waited for;
+		 *  - then it is turned off, and counted off only where QIES
+		 *    says so.
+		 * The status cell is the one this unit's own queue uses later
+		 * (vtd_queue_start()), free until then.
+		 */
+		if ((*(volatile uint32_t *)(regs + VTD_GSTS) & VTD_GSTS_QIES)
+		    && !vtd_queue_running(i) && i < IOMMU_MAX_UNITS) {
+			uint64_t status_pa = 0, d[2];
+			volatile uint32_t *status = 0;
+			unsigned fixes = 0;
+			int quiesced = 0;
+
+			if (vtd_status_frame == 0)
+				vtd_status_frame = boot_frame_alloc();
+			if (vtd_status_frame != 0) {
+				status_pa = vtd_status_frame
+					    + (uint64_t)i * VTD_STATUS_STRIDE;
+				status = (volatile uint32_t *)(uintptr_t)
+					 phys_to_direct(status_pa);
+			}
+
+			if (status != 0
+			    && iommu_vtd_qi_wait(status_pa, VTD_TAKEOVER_DONE, d)) {
+				uint64_t iqa = *(volatile uint64_t *)(regs + VTD_IQA);
+				uint64_t t;
+
+				*(volatile uint64_t *)(regs + VTD_IQT) =
+					*(volatile uint64_t *)(regs + VTD_IQT);
+				for (unsigned spin = 0; spin < VTD_QUEUE_SPINS; spin++) {
+					uint32_t f = *(volatile uint32_t *)(regs + VTD_FSTS);
+
+					if (f & VTD_FSTS_IQE) {
+						if (fixes == VTD_TAKEOVER_FIXES
+						    || !vtd_ring_put(regs,
+							   *(volatile uint64_t *)
+							   (regs + VTD_IQH)
+							   & 0x7FFF0ULL, d))
+							break;
+						fixes++;
+					}
+					if (f & VTD_FSTS_QUEUE) {
+						*(volatile uint32_t *)(regs + VTD_FSTS) =
+							f & VTD_FSTS_QUEUE;
+						*(volatile uint64_t *)(regs + VTD_IQT) =
+							*(volatile uint64_t *)(regs + VTD_IQT);
+						continue;
+					}
+					if (VTD_IQ_INDEX(*(volatile uint64_t *)(regs + VTD_IQH))
+					    == VTD_IQ_INDEX(*(volatile uint64_t *)(regs + VTD_IQT)))
+						break;
+				}
+
+				t = *(volatile uint64_t *)(regs + VTD_IQT) & 0x7FFF0ULL;
+				*status = 0;
+				if (VTD_IQ_INDEX(*(volatile uint64_t *)(regs + VTD_IQH))
+				    == VTD_IQ_INDEX(t)
+				    && !(*(volatile uint32_t *)(regs + VTD_FSTS)
+					 & (VTD_FSTS_IQE | VTD_FSTS_ITE))
+				    && vtd_ring_put(regs, t, d)) {
+					*(volatile uint64_t *)(regs + VTD_IQT) =
+						(t + ((iqa & VTD_IQA_DW) ? 32u : 16u))
+						% (4096ULL << (iqa & 7u));
+					for (unsigned spin = 0;
+					     spin < VTD_QUEUE_SPINS
+					     && *status != VTD_TAKEOVER_DONE; spin++)
+						;
+					quiesced = *status == VTD_TAKEOVER_DONE
+						   && VTD_IQ_INDEX(*(volatile uint64_t *)
+								   (regs + VTD_IQH))
+						      == VTD_IQ_INDEX(*(volatile uint64_t *)
+								      (regs + VTD_IQT));
+				}
+			}
+			out->corrected += fixes;
+
+			if (quiesced) {
+				uint32_t keep = *(volatile uint32_t *)(regs + VTD_GSTS)
+						& VTD_GSTS_KEEP;
+
+				*(volatile uint32_t *)(regs + VTD_GCMD) =
+					keep & ~(uint32_t)VTD_GCMD_QIE;
+				(void) wait_bit(regs, VTD_GSTS, VTD_GSTS_QIES, 0, 0);
+			}
+			if (*(volatile uint32_t *)(regs + VTD_GSTS) & VTD_GSTS_QIES)
+				out->queues_left++;
+			else
+				out->queues_off++;
+		}
+
+		if (iommu_vtd_records_of(i, &v)) {
+			int overflow;
+
+			out->records += iommu_vtd_records_forget(&v, &overflow);
+			out->overflows += overflow != 0;
+		}
+
+		if (*(volatile uint32_t *)(regs + VTD_FSTS)
+		    & (VTD_FSTS_QUEUE | VTD_FSTS_PFO | VTD_FSTS_PPF))
+			out->errors_left++;
+	}
 }

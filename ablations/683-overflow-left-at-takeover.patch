@@ -1,0 +1,19 @@
+Kind: ablation
+Issue: #683
+Takes out: clearing a predecessor's PFO at the takeover -- it is said and left set, and while it is set "hardware does not record any new faults" (VT-d 5.20 §11.4.7.1); the fabricated engine's PFO cell is never written
+Run: --entry 0 300 -smp 1
+Expect: takeover cases on a fabricated engine, 1 wrong — WRONG
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c b/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c
+index cd1c973d7..6aed2a91e 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c
++++ b/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c
+@@ -1406,8 +1406,6 @@ unsigned iommu_vtd_records_forget(const struct iommu_vtd_records *v,
+ 	unsigned freed = vtd_walk_records(v, 0);
+ 
+ 	*overflow = (*v->fsts & VTD_FSTS_PFO) != 0;
+-	if (*overflow)
+-		*v->fsts_w1c = VTD_FSTS_PFO;
+ 	return freed;
+ }
+ 

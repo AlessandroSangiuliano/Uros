@@ -1,0 +1,26 @@
+Kind: widen
+Issue: #683
+Holds open: a refused -I after an engine was turned on -- QEMU has one intel-iommu, so the enable, its engine on, refuses at the end as a second engine's failed step would
+Run: --iommu intel --entry 16 300 -smp 1
+Premise: -I refused: translation off again in every engine the enable reached
+Note: every -I it runs in is refused, so a boot over it says "COULD NOT BE ENABLED, WRONG": the fixed arm of an ablation over it fails by construction
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c b/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c
+index 0f57f6913..9fa37c13e 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c
++++ b/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c
+@@ -714,6 +714,14 @@ int iommu_vtd_enable(void)
+ 		enabled++;
+ 	}
+ 
++	/*
++	 * widen 683-widen-later-engine-refuses: an engine after the last one
++	 * refusing a step, as a second engine's would -- QEMU has one
++	 * intel-iommu, and this one is on.
++	 */
++	if (enabled > 0)
++		return vtd_refuse(iommu_unit_count() - 1);
++
+ 	return enabled > 0;
+ }
+ 

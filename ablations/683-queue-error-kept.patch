@@ -1,0 +1,33 @@
+Kind: ablation
+Issue: #683
+Over: 683-widen-queue-error-left.patch
+Takes out: clearing the queue errors a predecessor left -- IQE, ICE and ITE are counted and left set at the takeover, as before 04959813, so its queue never fetches again and never drains
+Run: --iommu intel --entry 16 300 -smp 1
+Expect: a predecessor's invalidation queue still on in [0-9]+ engine\(s\) after the takeover — WRONG
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c b/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c
+index a62f3fe9a..c105106ef 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c
++++ b/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c
+@@ -2825,11 +2825,8 @@ void iommu_vtd_take_over(struct iommu_takeover *out)
+ 			out->fectl_left++;
+ 
+ 		fsts = *(volatile uint32_t *)(regs + VTD_FSTS);
+-		if (fsts & VTD_FSTS_QUEUE) {
++		if (fsts & VTD_FSTS_QUEUE)
+ 			out->errors_found++;
+-			*(volatile uint32_t *)(regs + VTD_FSTS) =
+-				fsts & VTD_FSTS_QUEUE;
+-		}
+ 
+ 		/*
+ 		 * A queue a predecessor left on, quiesced and turned off: this
+@@ -2890,8 +2887,6 @@ void iommu_vtd_take_over(struct iommu_takeover *out)
+ 						fixes++;
+ 					}
+ 					if (f & VTD_FSTS_QUEUE) {
+-						*(volatile uint32_t *)(regs + VTD_FSTS) =
+-							f & VTD_FSTS_QUEUE;
+ 						*(volatile uint64_t *)(regs + VTD_IQT) =
+ 							*(volatile uint64_t *)(regs + VTD_IQT);
+ 						continue;

@@ -1,0 +1,19 @@
+Kind: ablation
+Issue: #683
+Takes out: reading a DRHD's Size from its four bits -- it is read through 0x1F again, as before 0d298fdb, so a reserved bit 4 multiplies the register set by 65536, and the literal block whose Size is 11h must say so
+Run: --entry 0 300 -smp 1
+Expect: literal DMAR blocks walked, 1 wrong — WRONG
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c b/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c
+index dc72f6c60..34a534818 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c
++++ b/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c
+@@ -1536,7 +1536,7 @@ int iommu_vtd_walk_dmar(const uint8_t *p, const uint8_t *end,
+ 			 * read through 0x1F, a reserved bit 4 multiplied it
+ 			 * by 65536.
+ 			 */
+-			uint64_t size = 4096ULL << (d->size & 0xF);
++			uint64_t size = 4096ULL << (d->size & 0x1F);
+ 
+ 			if (w->unit(d->segment, d->register_base, size,
+ 				    (d->flags & DRHD_INCLUDE_PCI_ALL) != 0,

@@ -1,0 +1,24 @@
+Kind: ablation
+Issue: #683
+Over: 683-widen-fault-message-unmasked.patch
+Takes out: masking the fault message at the takeover -- an unmasked FECTL is counted and left so, as every boot before 04959813 left it, unread: the first fault sends a message on a vector this kernel never claimed
+Run: --iommu intel --entry 0 300 -smp 1
+Expect: the fault message still unmasked in [0-9]+ engine\(s\) after the takeover — WRONG
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c b/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c
+index 6d9ef10ba..2d6f3f2f2 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c
++++ b/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c
+@@ -2744,11 +2744,8 @@ void iommu_vtd_take_over(struct iommu_takeover *out)
+ 		*(volatile uint32_t *)(regs + VTD_FECTL) &= ~VTD_FECTL_IM;
+ 
+ 		fectl = *(volatile uint32_t *)(regs + VTD_FECTL);
+-		if (!(fectl & VTD_FECTL_IM)) {
++		if (!(fectl & VTD_FECTL_IM))
+ 			out->fectl_found++;
+-			*(volatile uint32_t *)(regs + VTD_FECTL) =
+-				fectl | VTD_FECTL_IM;
+-		}
+ 		if (!(*(volatile uint32_t *)(regs + VTD_FECTL) & VTD_FECTL_IM))
+ 			out->fectl_left++;
+ 

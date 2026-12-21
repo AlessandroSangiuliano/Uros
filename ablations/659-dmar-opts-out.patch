@@ -4,10 +4,10 @@ Holds open: a DMAR that opts out of x2APIC mode -- QEMU's never sets the bit, ev
 Premise: none -- a condition it puts in place on every boot it runs in, not a window that a boot may or may not meet
 
 diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu.c b/uros/src/mach_kernel/x86_64/cpu/iommu.c
-index 1eebb9e8..496097d1 100644
+index 81994b66c..7bfb9ed54 100644
 --- a/uros/src/mach_kernel/x86_64/cpu/iommu.c
 +++ b/uros/src/mach_kernel/x86_64/cpu/iommu.c
-@@ -404,7 +404,7 @@ int iommu_platform_interrupt_remapping(void)
+@@ -924,7 +924,7 @@ int iommu_platform_interrupt_remapping(void)
  
  int iommu_x2apic_discouraged(void)
  {
@@ -15,4 +15,4 @@ index 1eebb9e8..496097d1 100644
 +	return 1;	/* #659: a DMAR that opts out, which QEMU's does not */
  }
  
- /*
+ int iommu_dma_remapping_discouraged(void)

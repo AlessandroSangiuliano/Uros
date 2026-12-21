@@ -1,0 +1,18 @@
+Kind: ablation
+Issue: #683
+Takes out: turning off protected memory a predecessor left on -- iommu_vtd_pmen_off() finds it and writes nothing, as nothing read PMEN before 04959813, so the regions it protects go on blocking DMA, which is "not recorded or reported as remapping faults" (VT-d 5.20 §11.4.8.1); the fabricated engine's EPM stays set in the three cases that find it
+Run: --entry 0 300 -smp 1
+Expect: protected-memory cases on a fabricated engine, 3 wrong — WRONG
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c b/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c
+index 113023b5f..820a1b475 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c
++++ b/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c
+@@ -2846,7 +2846,6 @@ int iommu_vtd_pmen_off(const struct iommu_vtd_pmen *p, int *left)
+ 	pmen = *p->pmen;
+ 	if (pmen & (VTD_PMEN_EPM | VTD_PMEN_PRS)) {
+ 		found = 1;
+-		*p->pmen = pmen & ~VTD_PMEN_EPM;
+ 		(void) wait_bit((volatile uint8_t *)p->status, 0, VTD_PMEN_PRS,
+ 				0, 0);
+ 	}

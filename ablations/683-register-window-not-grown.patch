@@ -1,0 +1,21 @@
+Kind: ablation
+Issue: #683
+Takes out: growing an engine's register window past its DRHD's Size -- iommu_vtd_register_window() answers Size, as read_hardware() mapped before 04959813, so an engine whose IOTLB registers or fault records lie past it would have them read through no mapping at all; the three literal engines whose registers lie past their page say so
+Run: --entry 0 300 -smp 1
+Expect: register windows reckoned for literal engines, 3 wrong — WRONG
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c b/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c
+index 113023b5f..9e583d22d 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c
++++ b/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c
+@@ -1428,10 +1428,6 @@ uint64_t iommu_vtd_register_window(uint64_t size, uint64_t cap, uint64_t ecap)
+ 	uint64_t records = (uint64_t)VTD_CAP_FRO(cap)
+ 			   + (uint64_t)VTD_CAP_NFR(cap) * 16u;
+ 
+-	if (iotlb > need)
+-		need = iotlb;
+-	if (records > need)
+-		need = records;
+ 	return (need + 0xFFFu) & ~0xFFFULL;
+ }
+ 

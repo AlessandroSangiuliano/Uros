@@ -1,0 +1,27 @@
+Kind: ablation
+Issue: #683
+Over: 683-widen-later-engine-refuses.patch
+Takes out: a refused -I turning off the engines it reached -- vtd_refuse() turns nothing off, as the enable returned before e16d777b, its engines translating while the kernel counted them off
+Run: --iommu intel --entry 16 300 -smp 1
+Expect: -I refused: translation still ON in [0-9]+ engine\(s\) — WRONG
+Note: the fixed arm fails as well, by construction: the widen refuses every -I, so both arms say "-I given: translation COULD NOT BE ENABLED, WRONG" (#1139's shape); what tells them apart is this line, the engines read back after the refusal
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c b/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c
+index 9fa37c13e..f79638ad0 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c
++++ b/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c
+@@ -618,13 +618,7 @@ static unsigned vtd_te_found_on;	/* #683: engines a predecessor left on */
+  */
+ static int vtd_refuse(unsigned last)
+ {
+-	for (unsigned i = 0; i <= last && i < iommu_unit_count(); i++) {
+-		const struct iommu_unit *u = iommu_unit(i);
+-
+-		if (u->answered && u->register_va != 0)
+-			(void) vtd_te_off((volatile uint8_t *)(uintptr_t)
+-					  u->register_va);
+-	}
++	(void) last;
+ 	return 0;
+ }
+ 

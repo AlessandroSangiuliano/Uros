@@ -1,0 +1,19 @@
+Kind: ablation
+Issue: #683
+Over: 683-widen-te-left-on.patch
+Takes out: turning off, before the root table is set, a translation a predecessor left on -- the engine found translating is counted and not turned off, and read again with TES still set it refuses -I, where before e16d777b its root table was set under it (VT-d 5.20 §6.6)
+Run: --iommu intel --entry 16 300 -smp 1
+Expect: -I given: translation COULD NOT BE ENABLED, WRONG
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c b/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c
+index f526ff66f..c19908d0a 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c
++++ b/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c
+@@ -703,7 +703,6 @@ int iommu_vtd_enable(void)
+ 		 */
+ 		if (*(volatile uint32_t *)(regs + VTD_GSTS) & VTD_GSTS_TES) {
+ 			vtd_te_found_on++;
+-			(void) vtd_te_off(regs);
+ 		}
+ 		if (*(volatile uint32_t *)(regs + VTD_GSTS) & VTD_GSTS_TES)
+ 			return vtd_refuse(i);

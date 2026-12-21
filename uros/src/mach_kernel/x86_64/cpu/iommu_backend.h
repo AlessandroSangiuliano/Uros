@@ -240,10 +240,67 @@ void iommu_vtd_ir_off_inherited(void);
 unsigned iommu_vtd_ir_running(void);
 
 /*
+ * #683: translation as #659 treats remapping -- how many engines were found
+ * translating, left on by whoever ran before and turned off (under -I before
+ * the root table was set); in a boot without -I, every such engine turned off
+ * and counted with those; and how many translate now, read from their status.
+ */
+unsigned iommu_vtd_te_found_on(void);
+void iommu_vtd_te_off_inherited(void);
+unsigned iommu_vtd_te_running(void);
+
+/* #683: every Intel engine taken over as found (iommu_take_over()). */
+void iommu_vtd_take_over(struct iommu_takeover *out);
+
+/*
  * #659: whether a DMAR's flags byte opts out of x2APIC mode -- bit 1, valid
  * only with bit 0 set (Rev 5.20 §8.1).  Pure, for iommu_decode_check().
  */
 int iommu_vtd_dmar_opts_out(uint8_t flags);
+
+/*
+ * #683: whether a DMAR's flags byte opts out of DMA remapping -- bit 3, alone
+ * (Rev 5.20 §8.1).  Pure, for iommu_decode_check().
+ */
+int iommu_vtd_dmar_remap_opt_out(uint8_t flags);
+
+/*
+ * #683: the DMAR's remapping structures walked over any bytes -- every engine
+ * (a DRHD: its segment, register base, size, and whether it covers the rest of
+ * its segment) and every reserved region (an RMRR) handed to a callback, which
+ * answers 0 or more for the structure's device scopes to be handed on as well
+ * -- and whether the walk came out on the end exactly.  iommu_vtd_read()
+ * records through it; iommu_dmar_check() walks literal blocks with it.
+ */
+struct iommu_vtd_dmar_walk {
+	int	(*unit)(uint16_t segment, uint64_t base, uint64_t size,
+			int covers_rest, void *arg);
+	int	(*reserved)(uint16_t segment, uint64_t base, uint64_t limit,
+			    void *arg);
+	void	(*scope)(const struct iommu_scope *s, void *arg);
+	void	*arg;
+};
+
+int iommu_vtd_walk_dmar(const uint8_t *p, const uint8_t *end,
+			const struct iommu_vtd_dmar_walk *w);
+
+/*
+ * #683: how much of an engine's registers is mapped -- its DRHD's Size at the
+ * least, grown to the end of its IOTLB registers and of its last fault record
+ * where ECAP.IRO and CAP.FRO put them, to the next 4 KiB.  Pure, a function of
+ * the three numbers alone; iommu_vtd_window_check() asks it of literal
+ * engines, no engine booted so far needing it grown.
+ */
+uint64_t iommu_vtd_register_window(uint64_t size, uint64_t cap, uint64_t ecap);
+
+/*
+ * #683: whether engines' largest address widths differ -- each given as the
+ * mask of page-table depths it supports, as iommu_vtd_decode() gives it, and
+ * an engine with none not compared.  Pure; -I is declined where they differ,
+ * one root table being unable to give each engine its own pass-through width
+ * (Rev 5.20 §9.3).  iommu_vtd_widths_check() asks it of literal engines.
+ */
+int iommu_vtd_widths_differ(const uint32_t *page_levels, unsigned n);
 
 /*
  * #598: AMD's half.  Prepare writes every device table entry's interrupt
@@ -538,6 +595,25 @@ unsigned iommu_amd_evtlog_drain(const struct iommu_amd_evtlog *v,
 int iommu_vtd_records_of(unsigned unit, struct iommu_vtd_records *v);
 unsigned iommu_vtd_records_drain(const struct iommu_vtd_records *v,
 				 unsigned unit, struct iommu_fault_sink *s);
+/* #683: a predecessor's records freed unread, and PFO cleared after them. */
+unsigned iommu_vtd_records_forget(const struct iommu_vtd_records *v,
+				  int *overflow);
+
+/*
+ * #683: an engine's protected memory as the takeover finds it.  PMEN is
+ * written through `pmen' and its status read through `status' (Rev 5.20,
+ * PMEN_REG: EPM bit 31, PRS bit 0 the status, bits 30:1 RsvdP): one register
+ * on a live engine (status == pmen), two words on a fabricated one, so that
+ * iommu_vtd_pmen_check() says what PRS answers once EPM is written.  `cap' is
+ * the engine's CAP: without PLMR or PHMR it has no PMEN to read or write.
+ * Answers 1 where protected memory was found on; *left says whether it still
+ * is once turned off.
+ */
+struct iommu_vtd_pmen {
+	volatile uint32_t	*pmen, *status;
+	uint64_t		 cap;
+};
+int iommu_vtd_pmen_off(const struct iommu_vtd_pmen *p, int *left);
 
 /*
  * ── #598: the entry an interrupt is remapped through ─────────────────
@@ -959,6 +1035,9 @@ void iommu_record_vendor(enum iommu_vendor vendor);
  */
 void iommu_record_platform(unsigned address_bits, int interrupt_remapping,
 			   int x2apic_discouraged);
+
+/* #683: and whether it asks system software not to enable DMA remapping. */
+void iommu_record_remapping_opt_out(int discouraged);
 
 /*
  * Whether the reader's cursor finished exactly on the end the table's own

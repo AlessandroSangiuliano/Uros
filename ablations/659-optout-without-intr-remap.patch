@@ -5,9 +5,10 @@ Run: --entry 0 300 -smp 1
 Expect: iommu words decoded and encoded, 2 wrong
 
 diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c b/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c
+index a41b8cba1..f883112ed 100644
 --- a/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c
 +++ b/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c
-@@ -70,8 +70,7 @@
+@@ -71,8 +71,7 @@ _Static_assert(sizeof(struct dmar_table) == 48,
   */
  int iommu_vtd_dmar_opts_out(uint8_t flags)
  {
@@ -16,4 +17,4 @@ diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c b/uros/src/mach_kernel/
 +	return (flags & DMAR_FLAG_X2APIC_OPT_OUT) != 0;
  }
  
- struct dmar_entry {
+ /*

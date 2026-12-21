@@ -1,0 +1,51 @@
+Kind: widen
+Issue: #683
+Holds open: a queue a predecessor left on, stopped on an error -- this kernel's queue started in every Intel engine with one, a descriptor of type 0Fh, which is none, placed and rung so that the engine sets IQE and stops on it, and the queue forgotten as this kernel's just before the takeover
+Run: --iommu intel --entry 16 300 -smp 1
+Premise: a predecessor's invalidation queue quiesced and turned off in [0-9]+ engine\(s\), [1-9][0-9]* descriptor\(s\) it had refused corrected first
+Note: QEMU never leaves a queue on; the descriptor stays in the ring uncorrected, as a predecessor's would, for the takeover to correct (VT-d 5.20 §6.5.2.11)
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c b/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c
+index 113023b5f..8f0aa5726 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c
++++ b/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c
+@@ -2855,9 +2855,39 @@ int iommu_vtd_pmen_off(const struct iommu_vtd_pmen *p, int *left)
+ 	return found;
+ }
+ 
++/*
++ * widen 683-widen-queue-error-left: a predecessor's queue stopped on an error --
++ * this kernel's queue started in every Intel engine that has one, a descriptor
++ * of a type that is none placed and rung (0Fh; legacy mode takes 1h to 5h, Rev
++ * 5.20 Table 26), IQE waited for, and the queue forgotten as this kernel's --
++ * since QEMU never leaves one.
++ */
++static void widen_queue_error_left(void)
++{
++	for (unsigned i = 0; i < iommu_unit_count() && i < IOMMU_MAX_UNITS; i++) {
++		const struct iommu_unit *u = iommu_unit(i);
++		volatile uint8_t *regs =
++			(volatile uint8_t *)(uintptr_t)u->register_va;
++		struct iommu_vtd_queue *q = &vtd_queue[i];
++		unsigned t;
++
++		if (!u->answered || regs == 0 || !VTD_ECAP_QI(u->vendor_caps[1])
++		    || !vtd_queue_start(i, regs, VTD_ECAP_IRO(u->vendor_caps[1])))
++			continue;
++		t = q->tail;
++		q->ring[2 * t + 0] = 0xF;
++		q->ring[2 * t + 1] = 0;
++		q->tail = (t + 1u) % IOMMU_VTD_QUEUE_SLOTS;
++		iommu_vtd_queue_ring(q);
++		(void) wait_bit(regs, VTD_FSTS, VTD_FSTS_IQE, 1, 0);
++		vtd_counts[i].on = 0;
++	}
++}
++
+ void iommu_vtd_take_over(struct iommu_takeover *out)
+ {
+ 	*out = (struct iommu_takeover){ 0 };
++	widen_queue_error_left();	/* widen 683-widen-queue-error-left */
+ 
+ 	for (unsigned i = 0; i < iommu_unit_count(); i++) {
+ 		const struct iommu_unit *u = iommu_unit(i);
