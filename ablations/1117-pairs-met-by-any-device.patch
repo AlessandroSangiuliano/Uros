@@ -1,0 +1,29 @@
+Kind: ablation
+Issue: #1117
+Takes out: the pairs of a device asked of each device apart -- keyed_unended() takes any end line of a pair as the end of every start, as grep did before 145c1109: one chora's end closes every chora's claim, in the verdict and in the run's own loop, and the HAL's stop of one driver a stop of another, and harness-lifecycle-check.sh's keyedpairs says so
+Script: scripts/harness-lifecycle-check.sh
+Script: --only
+Script: keyedpairs
+Expect: lifecycle: keyedpairs (two|again|stops|card|loop): .* -- WRONG
+Premise: lifecycle: keyedpairs two: without crash_probe's five ends: FAILED, naming 00:07.0, 5 start\(s\) and 0 end\(s\) -- PASS
+Note: keyedpairs boots nothing: a stand-in in front of qemu on PATH prints a guest's lines, and each arm's build is asked only for run-x86_64.sh to make its disk, so either accelerator reads the same.  The run of the fixed arm says "lifecycle: 8 PASS, 0 WRONG, 0 NOT ASKED"; in the ablated arm pass, load and loopend pass and the other five say WRONG.
+
+diff --git a/scripts/run-x86_64.sh b/scripts/run-x86_64.sh
+index d5dcd97aa..f74a338cf 100755
+--- a/scripts/run-x86_64.sh
++++ b/scripts/run-x86_64.sh
+@@ -411,11 +411,10 @@ keyed_unended() {
+ 		$1 == "S" { s[$2]++ }
+ 		$1 == "E" { e[$2]++ }
+ 		END {
+-			for (k in s) {
+-				need = (mode == "count") ? s[k] : 1
+-				if (e[k] + 0 < need)
++			for (k in e) ne += e[k]
++			for (k in s)
++				if (ne == 0)
+ 					printf "%s, %d start(s) and %d end(s)\n", k, s[k], e[k] + 0
+-			}
+ 		}' | sort
+ }
+ 
