@@ -1523,6 +1523,20 @@ zone_kept() {
 	fi
 }
 
+# #1118: status 2 of a run is one not made -- run-x86_64.sh says 2 of nothing
+# but a refusal before qemu starts -- but for ush-x86_64.py, whose 2 is also a
+# boot that never reached the prompt: that boot ran, its machine answered
+# nothing, and it is judged as one, ush's note saying so, where it was said
+# "did not run".  The reason a run was not made, or nothing.
+not_started() {	# runner log-of-the-harness
+	local said
+	said=$(grep -av '^ *$' "$2" | tail -n 1 | sed 's/^ *//; s/^run-x86_64.sh: //; s/^ush-x86_64: //')
+	case $1:$said in
+	ush-x86_64.py:"the boot never reached "*) ;;
+	*)	echo "$1 did not start: $said" ;;
+	esac
+}
+
 # #1118: -J, one judge over a harness's output and a log, and nothing booted --
 # so that a judge's answer to a boot the harness FAILED can be asked of a log
 # made for it, as harness-lifecycle-check.sh asks run-x86_64.sh's verdict by
@@ -1745,7 +1759,8 @@ for boot in "${PLAN[@]}"; do
 		# words "did not run, " and names its harness log, the only one.
 		notrun=""
 		case $rc in
-		2)	notrun="$runner did not start: $(grep -av '^ *$' "$h" | tail -n 1 | sed 's/^ *//; s/^run-x86_64.sh: //; s/^ush-x86_64: //')" ;;
+		2)	notrun=$(not_started "$runner" "$h")
+			[ -n "$notrun" ] || [ -e "$f" ] || notrun="no full log was written" ;;
 		3)	notrun="qemu never ran, or said nothing" ;;
 		129|1[3-9][0-9]|2[0-5][0-9])
 			notrun="$runner was stopped by SIG$(kill -l $((rc - 128)) 2>/dev/null || echo $((rc - 128)))" ;;
