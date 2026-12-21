@@ -160,6 +160,11 @@
 #              and its --check, 2, naming both; and it plans an ablation whose
 #              widen alone has the line, and checks two chains given together
 #              each alone; nothing is built or booted
+#   stayend    a boot that stays up on request ends at its quiet budget once it
+#              has said so (#1117): entry 12 quiet after startup's "staying up
+#              on request (-S)" passes; quiet with no such line, or entry 43
+#              (-b with -S) quiet after it with no restart, FAILS, cut short;
+#              and the first's log with its end written as before passes too
 #   bundlepairs scripts/bundle-pairs.py, which ci/job.sh and the merge test
 #              ask before they boot (#1117): on the tree, 0, every program of
 #              every bundle a server, a test its session tool judges or one
@@ -201,7 +206,7 @@ BUILD=${UROS_BUILD_DIR:-$REPO/uros/build-x86_64}
 LOCK=/tmp/uros-x86_64-run.lock
 ENTRY=6
 KVM=()
-ONLY=bystander,signals,lockover,refuse,tools,endstop,orphan,killed,unitstop,mtstop,abstop,jobstop,jobfail,jobnokvm,deafqemu,expectcut,runexpect,klogloss,longline,bundleend,noentry,runend,judgeharness,toolsdisk,refstale,fixedexpect,tries,suiteruns,i386judge,slots,slotsstop,onecommand,bundlepairs
+ONLY=bystander,signals,lockover,refuse,tools,endstop,orphan,killed,unitstop,mtstop,abstop,jobstop,jobfail,jobnokvm,deafqemu,expectcut,runexpect,klogloss,longline,bundleend,noentry,runend,judgeharness,toolsdisk,refstale,fixedexpect,tries,suiteruns,i386judge,slots,slotsstop,onecommand,stayend,bundlepairs
 OUT=$HOME/uros-tests/lifecycle/$(date +%Y%m%d-%H%M%S)
 
 while [ $# -gt 0 ]; do
@@ -1597,6 +1602,88 @@ if wanted runend; then
 		else
 			say "runend oldcut" "end's log without its \"run end:\" and cow_test's lines: exit $crc, $(runend_head "$OUT/runend-oldcut.judge") ($OUT/runend-oldcut.judge)" WRONG
 		fi
+	fi
+fi
+
+# ── stayend ───────────────────────────────────────────────────────────
+# #1117: a boot that stays up on request ends at its quiet budget once it has
+# said so.  -S parks the boot when the kernel's tests are done and idles for
+# good, and since the run's end was asked (2d619be3) every run of entry 12 was
+# said cut short, its ablations' fixed arms failing every boot.  Stand-ins in
+# front of the real qemu, as runend's, print the kernel's first lines and then:
+#   stay        entry 12: startup's "staying up on request (-S)", then nothing:
+#               passed, its conditions saying it ended at its stay;
+#   staycut     entry 12: nothing after the first thread, no stay line: FAILED,
+#               cut short (NOTHING ARRIVED) -- a boot that stopped before staying up;
+#   stayrestart entry 43, -b with -S: reset's "-b: the machine restarts", the
+#               stay line, then nothing and no restart: FAILED, cut short -- a
+#               boot that restarts ends at its restart and nowhere else;
+# and stay's log with its end written as before the stay was named, "cut
+# short: nothing arrived", by --judge:
+#   stayold     passed, read as its stay.
+STAY_S=20
+if wanted stayend; then
+	SB=$OUT/stayend-bin
+	for c in stay staycut stayrestart; do
+		mkdir -p "$SB/$c"
+		{
+			echo '#!/bin/bash'
+			echo "# A guest whose run is the stayend check's $c (#1117)."
+			echo 'echo "UrMach x86-64: reached 32-bit multiboot entry"'
+			echo 'echo "UrMach x86-64: entering setup_main"'
+			[ $c = stayrestart ] &&
+				echo 'echo "reset: -b: the machine restarts after the quiet census, the stand-in of the stayend check"'
+			# state_test's line when it passes, which is no end line
+			# (KERNEL_TEST_DONE_RE takes its failures and NOT ASKED).
+			echo 'echo "state_test: PASS — 11 checks on the flavour dispatch: the stand-in of the stayend check"'
+			echo 'echo "startup: first thread"'
+			[ $c = staycut ] ||
+				echo 'echo "startup: staying up on request (-S) — the machine idles here; press Ctrl-\\ on the console for the debugger (#428)"'
+			echo 'while :; do sleep 1 & wait $!; done'
+		} > "$SB/$c/qemu-system-x86_64"
+		chmod +x "$SB/$c/qemu-system-x86_64"
+		e=12
+		[ $c = stayrestart ] && e=43
+		KEPT_PATH=$PATH
+		PATH=$SB/$c:$PATH
+		UROS_X86_64_LOG="$OUT/stayend-$c.log" "$REPO/scripts/run-x86_64.sh" "${KVM[@]}" \
+			--entry $e $STAY_S > "$OUT/stayend-$c.out" 2>&1
+		eval "stayend_rc_$c=\$?"
+		PATH=$KEPT_PATH
+	done
+	stay_head() {	# FILE: the verdict's first line
+		grep -m1 -E '^  (passed|FAILED|NOT SEEN WHOLE)' "$1" || echo "no verdict"
+	}
+	if [ "$stayend_rc_stay" = 0 ] && grep -q '^  passed: reached the end' "$OUT/stayend-stay.out" &&
+	   grep -q "^  run end:      its stay (-S), then nothing for ${STAY_S}s\$" "$OUT/stayend-stay.log"; then
+		say "stayend stay" "entry 12 quiet after its stay line: passed, its conditions saying it ended at its stay" PASS
+	else
+		say "stayend stay" "entry 12 quiet after its stay line: exit $stayend_rc_stay, $(stay_head "$OUT/stayend-stay.out"), run end: $(sed -n 's/^  run end:      //p' "$OUT/stayend-stay.log") ($OUT/stayend-stay.out)" WRONG
+	fi
+	if [ "$stayend_rc_staycut" = 1 ] &&
+	   grep -q "^  FAILED: NOTHING ARRIVED for ${STAY_S}s" "$OUT/stayend-staycut.out"; then
+		say "stayend staycut" "entry 12 quiet with no stay line: FAILED, cut short" PASS
+	else
+		say "stayend staycut" "entry 12 quiet with no stay line: exit $stayend_rc_staycut, $(stay_head "$OUT/stayend-staycut.out") ($OUT/stayend-staycut.out)" WRONG
+	fi
+	if [ "$stayend_rc_stayrestart" = 1 ] &&
+	   grep -q "^  FAILED: NOTHING ARRIVED for ${STAY_S}s" "$OUT/stayend-stayrestart.out"; then
+		say "stayend stayrestart" "entry 43, -b with -S, quiet after its stay and no restart: FAILED, cut short" PASS
+	else
+		say "stayend stayrestart" "entry 43, -b with -S, quiet after its stay and no restart: exit $stayend_rc_stayrestart, $(stay_head "$OUT/stayend-stayrestart.out") ($OUT/stayend-stayrestart.out)" WRONG
+	fi
+	sed "s/^  run end:      its stay (-S), then nothing for /  run end:      cut short: nothing arrived for /" \
+		"$OUT/stayend-stay.log" > "$OUT/stayend-old.log"
+	if grep -q '^  run end:      cut short: nothing arrived for ' "$OUT/stayend-old.log"; then
+		"$REPO/scripts/run-x86_64.sh" --judge "$OUT/stayend-old.log" > "$OUT/stayend-old.judge" 2>&1
+		orc=$?
+		if [ $orc = 0 ] && grep -q '^  passed: reached the end' "$OUT/stayend-old.judge"; then
+			say "stayend stayold" "stay's log with its end written \"cut short: nothing arrived\", as before the stay was named: passed, read as its stay" PASS
+		else
+			say "stayend stayold" "stay's log with its end written \"cut short: nothing arrived\": exit $orc, $(stay_head "$OUT/stayend-old.judge") ($OUT/stayend-old.judge)" WRONG
+		fi
+	else
+		say "stayend stayold" "stay's log had no stay end to write as before ($OUT/stayend-stay.log)" "NOT ASKED"
 	fi
 fi
 
