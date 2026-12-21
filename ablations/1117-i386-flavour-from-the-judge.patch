@@ -1,0 +1,38 @@
+Kind: ablation
+Issue: #1117
+Takes out: the build's flavour read from the log in the i386 suite -- suite-i386.sh's judge_bundle() and over() ask a development build's lines by the cache of the build beside the suite again, whatever the log's conditions say, as before d026d07f, and a boot of its own run whose conditions do not say the flavour is no longer refused; harness-lifecycle-check.sh's i386flavour says so
+Script: scripts/harness-lifecycle-check.sh
+Script: --only
+Script: i386flavour
+Expect: lifecycle: i386flavour (reldev|devrel): .* -- WRONG
+Premise: lifecycle: i386flavour reldev: release in the log, beside a development build: PASSED -- PASS
+Note: i386flavour boots nothing: suite-i386.sh --judge reads logs the check writes, beside two caches it writes, so either accelerator reads the same.  The run of the fixed arm says "lifecycle: 3 PASS, 0 WRONG, 0 NOT ASKED"; in the ablated arm "i386flavour old" passes and reldev and devrel say WRONG.  The refusal of a boot of the suite's own run without the field is asked by 1117-i386-flavour-unsaid, which boots.
+
+diff --git a/scripts/suite-i386.sh b/scripts/suite-i386.sh
+index a8935c50c..d15e0ed7f 100755
+--- a/scripts/suite-i386.sh
++++ b/scripts/suite-i386.sh
+@@ -340,7 +340,7 @@ over() {
+ 		clean "$log" | grep -aq "$m" || return 1
+ 	done
+ 	# #1117: and a development build's self-tests, by the log's flavour.
+-	fl=$(uros_log_flavour "$log") || fl=${FLAVOR:-development}
++	fl=${FLAVOR:-development}
+ 	if [ "$fl" != release ]; then
+ 		for m in "${DEV_MUST[@]}"; do
+ 			clean "$log" | grep -aq "$m" || return 1
+@@ -355,13 +355,7 @@ judge_bundle() {	# judge_bundle LOG CUT -> prints the reasons; status 0 = passed
+ 	# #1117: the flavour the log's conditions say, or the cache's.  A boot of
+ 	# this run must say it: run-qemu.sh writes it, and a log of ours without
+ 	# it would be judged by the cache, as every log was, with nobody the wiser.
+-	if ! fl=$(uros_log_flavour "$log"); then
+-		fl=${FLAVOR:-development}
+-		if [ -z "$JUDGE" ]; then
+-			echo "    the run's conditions do not say its build's flavour (#1117): run-qemu.sh wrote none"
+-			bad=1
+-		fi
+-	fi
++	fl=${FLAVOR:-development}
+ 	# #591: every disk controller on the board must have attached, as
+ 	# run-x86_64.sh asks; run-qemu.sh records the board in the conditions.
+ 	# First, so that a boot cut short for want of a disk names the disk.

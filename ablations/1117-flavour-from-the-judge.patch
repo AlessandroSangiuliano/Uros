@@ -1,0 +1,36 @@
+Kind: ablation
+Issue: #1117
+Takes out: the build's flavour read from the log -- run-x86_64.sh's verdict asks a development build's questions by the cache of the build beside the judge again, whatever the log's conditions say, and says nothing of where it read it, as before f6542a7b: one log has two verdicts on two machines, and harness-lifecycle-check.sh's flavourlog says so
+Script: scripts/harness-lifecycle-check.sh
+Script: --only
+Script: flavourlog
+Expect: lifecycle: flavourlog (devdev devrel|reldev relrel|olddev oldrel): .* -- WRONG
+Premise: lifecycle: flavourlog reldev relrel: release in the log: passed beside a development build and beside a release one, .* -- PASS
+Note: flavourlog boots nothing: a stand-in in front of qemu on PATH prints a guest's lines, each arm's build is asked only for run-x86_64.sh to make its disk and for its cache, and the copies are judged beside two caches the check writes, so either accelerator reads the same.  The run of the fixed arm says "lifecycle: 4 PASS, 0 WRONG, 0 NOT ASKED"; in the ablated arm "flavourlog cond" passes and the other three say WRONG.
+
+diff --git a/scripts/run-x86_64.sh b/scripts/run-x86_64.sh
+index 42bfc39e2..def4e674b 100755
+--- a/scripts/run-x86_64.sh
++++ b/scripts/run-x86_64.sh
+@@ -404,18 +404,9 @@ VACCEL=$(sed -n 's/^  accelerator:  //p' "$LOG" | head -1)
+ # self-test a release build does not make.  A run's conditions say it since; a
+ # log whose conditions do not is judged by the cache beside the judge, as it
+ # was, and the verdict says so.
+-if VFLAVOR=$(uros_log_flavour "$LOG"); then
+-	VFLAVOR_FROM="as its conditions say"
+-	VFLAVOR_SAID=
+-elif [ -n "$FLAVOR" ]; then
+-	VFLAVOR=$FLAVOR
+-	VFLAVOR_FROM="as that cache says"
+-	VFLAVOR_SAID="  flavour: $FLAVOR, read from $BUILD's cache: this log's conditions do not say it (#1117), and that build may not be the one its boot was made from"
+-else
+-	VFLAVOR=development
+-	VFLAVOR_FROM=
+-	VFLAVOR_SAID="  flavour: development, the default: this log's conditions do not say it (#1117), and no cache in $BUILD names one"
+-fi
++VFLAVOR=${FLAVOR:-development}
++VFLAVOR_FROM="as that cache says"
++VFLAVOR_SAID=
+ 
+ TESTS=$(grep -ac 'UrMach x86-64:' "$LOG" || true)
+ EXCUSED=$(grep -a 'WRONG' "$LOG" | grep -ac "$KNOWN" || true)

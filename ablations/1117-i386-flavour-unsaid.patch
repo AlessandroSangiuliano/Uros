@@ -1,0 +1,19 @@
+Kind: ablation
+Issue: #1117
+Takes out: the build's flavour in run-qemu.sh's conditions -- the i386 runs write no "flavour:" field, as before d026d07f, so that every i386 log is judged by the cache beside whoever judges it
+Run: i386 -- scripts/suite-i386.sh -r bundle-kvm-4, from a worktree with the patch and a build of its own; scripts/ablate.sh cannot judge it
+Expect: the run's conditions do not say its build's flavour \(#1117\): run-qemu.sh wrote none
+Note: the suite refuses a boot of its own run whose conditions do not say its flavour (d026d07f), so the ablated arm FAILS each boot on that line, and the fixed arm, the suite of the giro, passes each boot with its build's flavour in the conditions of each log.
+
+diff --git a/scripts/run-qemu.sh b/scripts/run-qemu.sh
+index 5478b2235..8274855be 100755
+--- a/scripts/run-qemu.sh
++++ b/scripts/run-qemu.sh
+@@ -467,7 +467,6 @@ uros_conditions_block "i386" "$ACCEL" \
+ 	"tree:         $UROS_TREE_LINE" \
+ 	"tree since:   $(uros_tree_since "$TREE_AT_IMAGE" execs)" \
+ 	"build:        $BUILD_DIR" \
+-	"flavour:      $(uros_build_flavour "$BUILD_DIR")" \
+ 	"${UROS_HARNESS_LINE:+harness:      $UROS_HARNESS_LINE -- the scripts that ran this, from another tree than its image}" \
+ 	"clock in run: not measured (this harness execs qemu; see host end)" \
+ 	"cpu/accel:    $ACCEL_ARGS" \
