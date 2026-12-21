@@ -237,7 +237,8 @@
 #              the merge test takes each, alone and beside -a, and refuses an
 #              arm said one way and an -a the other, and both flags; ablate.sh's
 #              plan of a Script: shows each arm's command with its flag; and a
-#              Script: that names neither is refused before anything is built
+#              Script: that names neither is refused before anything is built,
+#              by --check too, the script read as each arm has it
 #
 # Each line ends PASS or WRONG; a check that could not be posed says NOT
 # ASKED.  The boots are entry 6's, which ends as soon as ring 3 has answered --
@@ -3242,7 +3243,14 @@ fi
 #   plan        ablate.sh's plan of 765-char-test-uncounted under KVM shows
 #               the merge test run with --kvm, and of 769's under TCG, --tcg;
 #   unnamed     a probe whose Script: names neither flag -- rejoin-lines.awk,
-#               which takes no argument -- is refused at its plan, exit 2.
+#               which takes no argument -- is refused at its plan, exit 2;
+#   unnamedcheck the same refused by --check, exit 2, as ci/job.sh and the
+#               merge test ask every patch;
+#   added       a widen that adds the script its Script: line names, which
+#               names both flags, and an ablation over it: planned, 0, the
+#               script read as the arms have it, not as REV has it;
+#   dropped     an ablation over that widen whose patch takes --tcg out of the
+#               script: refused, 2, as the ablated arm has it.
 if wanted acceltold; then
 	AT=$OUT/acceltold
 	mkdir -p "$AT"
@@ -3288,10 +3296,54 @@ if wanted acceltold; then
 	} > "$AT/probe.patch"
 	"$REPO/scripts/ablate.sh" --accel tcg --plan "$AT/probe.patch" > "$AT/probe.out" 2>&1
 	prc=$?
-	if [ $prc = 2 ] && grep -q 'scripts/rejoin-lines.awk at [0-9a-f]* is told its arm.s accelerator, --kvm or --tcg, and names no --kvm' "$AT/probe.out"; then
+	unnamed='scripts/rejoin-lines.awk, as the fixed arm has it over [0-9a-f]*, is told its arm.s accelerator, --kvm or --tcg, and names no --kvm'
+	if [ $prc = 2 ] && grep -q "$unnamed" "$AT/probe.out"; then
 		say "acceltold unnamed" "a Script: naming neither flag: refused at its plan, exit 2, saying so" PASS
 	else
 		say "acceltold unnamed" "a Script: naming neither flag: exit $prc, $(tail -n 1 "$AT/probe.out") ($AT/probe.out)" WRONG
+	fi
+	"$REPO/scripts/ablate.sh" --check "$AT/probe.patch" > "$AT/probe-check.out" 2>&1
+	prc=$?
+	if [ $prc = 2 ] && grep -q "$unnamed" "$AT/probe-check.out"; then
+		say "acceltold unnamedcheck" "a Script: naming neither flag: refused by --check, exit 2, saying so" PASS
+	else
+		say "acceltold unnamedcheck" "a Script: naming neither flag: --check exit $prc, $(tail -n 1 "$AT/probe-check.out") ($AT/probe-check.out)" WRONG
+	fi
+	# A widen that adds the script, which no tree has, and two ablations
+	# over it: one that adds a file of its own, one that takes --tcg out of
+	# the script.  New files each, so that they apply to any tree.
+	at_new() {	# NAME KIND FILE LINE HEADER-LINE...
+		local n=$1 k=$2 f=$3 l=$4
+		shift 4
+		printf '%s\n' "Kind: $k" "Issue: #1118" "$@" "" \
+			"diff --git a/$f b/$f" "new file mode 100644" \
+			"--- /dev/null" "+++ b/$f" "@@ -0,0 +1 @@" "+$l" > "$AT/$n.patch"
+	}
+	probe_line="# acceltold's probe, told --kvm or --tcg: it is never run"
+	at_new 9999-at-widen widen scripts/acceltold-probe.sh "$probe_line" \
+		"Holds open: nothing -- acceltold's widen, which adds the script its Script: line names" \
+		"Premise: none -- nothing is booted" "Script: scripts/acceltold-probe.sh"
+	at_new 9999-at-added ablation acceltold-added added "Over: 9999-at-widen.patch" \
+		"Takes out: nothing -- acceltold's probe over a widen that adds its script" "Expect: never"
+	printf '%s\n' "Kind: ablation" "Issue: #1118" "Over: 9999-at-widen.patch" \
+		"Takes out: nothing -- acceltold's probe that takes --tcg out of the script its widen adds" \
+		"Expect: never" "" \
+		"diff --git a/scripts/acceltold-probe.sh b/scripts/acceltold-probe.sh" \
+		"--- a/scripts/acceltold-probe.sh" "+++ b/scripts/acceltold-probe.sh" "@@ -1 +1 @@" \
+		"-$probe_line" "+# acceltold's probe, told --kvm: it is never run" > "$AT/9999-at-dropped.patch"
+	"$REPO/scripts/ablate.sh" --accel tcg --plan "$AT/9999-at-added.patch" > "$AT/added.out" 2>&1
+	prc=$?
+	if [ $prc = 0 ] && grep -q '^ablate: plan: under tcg, as scripts/acceltold-probe.sh --tcg$' "$AT/added.out"; then
+		say "acceltold added" "a Script: its widen adds, naming both flags: planned, 0, under tcg with --tcg" PASS
+	else
+		say "acceltold added" "a Script: its widen adds, naming both flags: exit $prc, $(tail -n 1 "$AT/added.out") ($AT/added.out)" WRONG
+	fi
+	"$REPO/scripts/ablate.sh" --accel tcg --plan "$AT/9999-at-dropped.patch" > "$AT/dropped.out" 2>&1
+	prc=$?
+	if [ $prc = 2 ] && grep -q 'scripts/acceltold-probe.sh, as the ablated arm has it over [0-9a-f]*, is told its arm.s accelerator, --kvm or --tcg, and names no --tcg' "$AT/dropped.out"; then
+		say "acceltold dropped" "a Script: whose ablation takes --tcg out of it: refused, 2, as the ablated arm has it" PASS
+	else
+		say "acceltold dropped" "a Script: whose ablation takes --tcg out of it: exit $prc, $(tail -n 1 "$AT/dropped.out") ($AT/dropped.out)" WRONG
 	fi
 fi
 
