@@ -2112,13 +2112,20 @@ dma_region_of(vm_offset_t pa, unsigned int *index)
  * address was ignored here and kmem_free ran on it anyway, so any holder of
  * the master port freed whatever kernel memory it named, and could free a
  * buffer twice.
+ *
+ * #610: `kept', when given, is set when a device may still reach the
+ * region's pages -- a revoke answered DEVICE_MD_DMA_STILL_MAPPED -- and the
+ * caller must then not free them (dma_memory_give_back()).
  */
 static kern_return_t
-dma_region_drop(vm_offset_t kva, task_t owner, vm_size_t size, natural_t bdf)
+dma_region_drop(vm_offset_t kva, task_t owner, vm_size_t size, natural_t bdf,
+		boolean_t *kept)
 {
-	unsigned int i, u;
+	unsigned int i, u, still_mapped = 0;
 	struct dma_region snap;
 
+	if (kept != 0)
+		*kept = FALSE;
 	mutex_lock(&device_table_lock);
 	for (i = 0; i < DEVICE_MAX_DMA_REGIONS; i++) {
 		struct dma_region *r = &dma_region[i];
@@ -2155,10 +2162,18 @@ dma_region_drop(vm_offset_t kva, task_t owner, vm_size_t size, natural_t bdf)
 		r->retiring = 1;
 		mutex_unlock(&device_table_lock);
 
+		/*
+		 * 🔴 #610: and a revoke that could not take its mapping back
+		 * keeps the memory.  Every answer here was discarded and the
+		 * caller freed the pages, so a device that still reached them
+		 * reached whoever was given them next.
+		 */
 		for (u = 0; u < snap.nusers; u++)
-			(void) device_md_dma_revoke(snap.user[u].bdf,
-						    (unsigned long)snap.pa[0],
-						    (unsigned long)snap.size);
+			if (device_md_dma_revoke(snap.user[u].bdf,
+						 (unsigned long)snap.pa[0],
+						 (unsigned long)snap.size)
+			    == DEVICE_MD_DMA_STILL_MAPPED)
+				still_mapped++;
 
 		/*
 		 * #599: and the owner's own grant, from the record.  The free
@@ -2166,10 +2181,14 @@ dma_region_drop(vm_offset_t kva, task_t owner, vm_size_t size, natural_t bdf)
 		 * the first page; two of device_dma_alloc_sg's failure paths
 		 * never revoked it at all.
 		 */
-		if (snap.own_bdf != DEVICE_DMA_NO_BDF && device_md_dma_isolates())
-			(void) device_md_dma_revoke(snap.own_bdf,
-						    (unsigned long)snap.pa[0],
-						    (unsigned long)snap.size);
+		if (snap.own_bdf != DEVICE_DMA_NO_BDF && device_md_dma_isolates()
+		    && device_md_dma_revoke(snap.own_bdf,
+					    (unsigned long)snap.pa[0],
+					    (unsigned long)snap.size)
+		       == DEVICE_MD_DMA_STILL_MAPPED)
+			still_mapped++;
+		if (kept != 0)
+			*kept = still_mapped != 0;
 
 		if (snap.task != TASK_NULL) {
 			/*
@@ -2197,6 +2216,45 @@ dma_region_drop(vm_offset_t kva, task_t owner, vm_size_t size, natural_t bdf)
 	}
 	mutex_unlock(&device_table_lock);
 	return KERN_INVALID_ADDRESS;
+}
+
+/*
+ * #610: a DMA buffer's memory goes back to the kernel -- unless a device may
+ * still reach it, as dma_region_drop() says through `kept'.  Then it goes back
+ * to nobody, for good, and the console says so: a page a device can still
+ * write is a page nobody else may be given.  Every caller freed it whatever the
+ * revokes had answered.
+ */
+static void
+dma_memory_give_back(vm_map_t map, vm_offset_t kva, vm_size_t size,
+		     boolean_t kept)
+{
+	if (kept) {
+		printf("device: the %lu page%s of a DMA buffer at 0x%lx %s kept "
+		       "and never freed -- a device's mapping of %s could not "
+		       "be taken back (#610)\n",
+		       (unsigned long)(round_page(size) / PAGE_SIZE),
+		       round_page(size) == PAGE_SIZE ? "" : "s",
+		       (unsigned long)kva,
+		       round_page(size) == PAGE_SIZE ? "is" : "are",
+		       round_page(size) == PAGE_SIZE ? "it" : "them");
+		return;
+	}
+	kmem_free(map, kva, size);
+}
+
+/*
+ * #610: the kernel undoing an allocation of its own -- a failure part way, a
+ * dead task's reclaim: the record goes, and the memory too unless a device may
+ * still reach it.
+ */
+static void
+dma_region_undo(vm_offset_t kva, vm_size_t size)
+{
+	boolean_t kept;
+
+	(void) dma_region_drop(kva, TASK_NULL, 0, 0, &kept);
+	dma_memory_give_back(kernel_map, kva, size, kept);
 }
 
 
@@ -2353,8 +2411,7 @@ ds_master_device_dma_alloc(
 		if (!device_md_dma_grant(bdf, (unsigned long)pa,
 					 (unsigned long)size, TRUE, TRUE,
 					 (unsigned long)reach, &iova)) {
-			(void) dma_region_drop(kva, TASK_NULL, 0, 0);
-			kmem_free(kernel_map, kva, size);
+			dma_region_undo(kva, size);
 			return KERN_FAILURE;
 		}
 
@@ -2375,6 +2432,7 @@ ds_master_device_dma_free(
 	vm_size_t		size)
 {
 	kern_return_t kr;
+	boolean_t kept;
 
 	kr = check_driver_port(master_port);
 	if (kr != KERN_SUCCESS)
@@ -2402,12 +2460,17 @@ ds_master_device_dma_free(
 	 * it was allocated for, once -- the drop says which it is not, and
 	 * nothing is freed then.  This freed whatever it was handed.
 	 */
-	kr = dma_region_drop((vm_offset_t)vaddr, current_task(), size, bdf);
+	kr = dma_region_drop((vm_offset_t)vaddr, current_task(), size, bdf,
+			     &kept);
 	if (kr != KERN_SUCCESS)
 		return kr;
 	dma_regions_freed++;
 
-	kmem_free(kernel_map, (vm_offset_t)vaddr, size);
+	/*
+	 * #610: gone for the driver either way -- its record and its mapping
+	 * are -- but its pages go back only if no device can still reach them.
+	 */
+	dma_memory_give_back(kernel_map, (vm_offset_t)vaddr, size, kept);
 	return KERN_SUCCESS;
 }
 
@@ -2628,11 +2691,10 @@ ds_master_device_dma_alloc_sg(
 	kr = map_pages_into_task(task, 0, (const vm_offset_t *)list, n_pages,
 				 &uva);
 	if (kr != KERN_SUCCESS) {
-		(void) dma_region_drop(kva, TASK_NULL, 0, 0);
+		dma_region_undo(kva, size);
 		(void) vm_map_unwire(ipc_kernel_map, list, list + list_size,
 				     FALSE);
 		kmem_free(ipc_kernel_map, list, list_size);
-		kmem_free(kernel_map, kva, size);
 		task_deallocate(task);
 		return kr;
 	}
@@ -2652,11 +2714,10 @@ ds_master_device_dma_alloc_sg(
 			 * removing the range here as well would be a second
 			 * removal of a range that may since be somebody's.
 			 */
-			(void) dma_region_drop(kva, TASK_NULL, 0, 0);
+			dma_region_undo(kva, size);
 			(void) vm_map_unwire(ipc_kernel_map, list,
 					     list + list_size, FALSE);
 			kmem_free(ipc_kernel_map, list, list_size);
-			kmem_free(kernel_map, kva, size);
 			task_deallocate(task);
 			return KERN_RESOURCE_SHORTAGE;
 		}
@@ -2681,8 +2742,7 @@ ds_master_device_dma_alloc_sg(
 		kmem_free(ipc_kernel_map, list, list_size);
 		/* The region owns the user mapping now, so it takes it down
 		 * along with itself (#531). */
-		(void) dma_region_drop(kva, TASK_NULL, 0, 0);
-		kmem_free(kernel_map, kva, size);
+		dma_region_undo(kva, size);
 		return kr;
 	}
 
@@ -2697,8 +2757,7 @@ ds_master_device_dma_alloc_sg(
 		kmem_free(ipc_kernel_map, list, list_size);
 		/* The region owns the user mapping now, so it takes it down
 		 * along with itself (#531). */
-		(void) dma_region_drop(kva, TASK_NULL, 0, 0);
-		kmem_free(kernel_map, kva, size);
+		dma_region_undo(kva, size);
 		return kr;
 	}
 
@@ -5524,7 +5583,7 @@ irq_forward_release_for(task_t holder, natural_t bdf)
 void
 device_master_cap_revoked(uint64_t cap_id)
 {
-	unsigned i, u, torn = 0;
+	unsigned i, u, torn = 0, stuck = 0;
 
 	/*
 	 * #599: first every foreign grant resting on the capability -- a
@@ -5546,9 +5605,22 @@ device_master_cap_revoked(uint64_t cap_id)
 				u++;
 				continue;
 			}
-			(void) device_md_dma_revoke(r->user[u].bdf,
-						    (unsigned long)r->pa[0],
-						    (unsigned long)r->size);
+			/*
+			 * 🔴 #610: a mapping that could not be taken back
+			 * stays recorded.  It was forgotten whatever the
+			 * revoke answered, and the buffer's free then revoked
+			 * every device but this one and freed the pages under
+			 * it; kept, the free tries again, and keeps the pages
+			 * if that fails too.
+			 */
+			if (device_md_dma_revoke(r->user[u].bdf,
+						 (unsigned long)r->pa[0],
+						 (unsigned long)r->size)
+			    == DEVICE_MD_DMA_STILL_MAPPED) {
+				stuck++;
+				u++;
+				continue;
+			}
 			r->user[u] = r->user[r->nusers - 1];
 			r->nusers--;
 			torn++;
@@ -5559,6 +5631,12 @@ device_master_cap_revoked(uint64_t cap_id)
 		printf("device: capability %llu was revoked — %u device "
 		       "mapping%s of a buffer resting on it taken down\n",
 		       (unsigned long long)cap_id, torn, torn == 1 ? "" : "s");
+	if (stuck != 0)
+		printf("device: capability %llu was revoked, and %u device "
+		       "mapping%s of a buffer resting on it could not be taken "
+		       "back -- recorded still, the buffer's free tries again "
+		       "(#610)\n",
+		       (unsigned long long)cap_id, stuck, stuck == 1 ? "" : "s");
 
 	for (i = 0; i < device_nclaims; i++) {
 		natural_t bdf;
@@ -5788,8 +5866,7 @@ device_master_task_terminating(task_t task)
 		 * this file's reference is one of the ones keeping it so, and
 		 * that is exactly why the hook cannot live on the free path.
 		 */
-		(void) dma_region_drop(kva, TASK_NULL, 0, 0);
-		kmem_free(kernel_map, kva, size);
+		dma_region_undo(kva, size);
 		dma_regions_reclaimed++;
 	}
 
