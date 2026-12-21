@@ -194,6 +194,15 @@
 #              development FAILS beside a release one, the self-tests' lines
 #              never said, and with no conditions is judged by the cache,
 #              saying so
+#   keyedpairs the pairs of a device asked of each device apart (#1117): by
+#              --judge, a log with #964's HAL and choras as a boot of its own
+#              said them passes; with crash_probe's ends gone, with its fifth
+#              gone, with a second stop the HAL never ended and with a second
+#              card the HAL decided otherwise, it FAILS, naming the device;
+#              with a chora whose module did not load as its only end, it
+#              passes; and live, a run whose chora on one device never ended
+#              while another's did does not end at its end line, and waits,
+#              saying for which device
 #
 # Each line ends PASS or WRONG; a check that could not be posed says NOT
 # ASKED.  The boots are entry 6's, which ends as soon as ring 3 has answered --
@@ -229,7 +238,7 @@ BUILD=${UROS_BUILD_DIR:-$REPO/uros/build-x86_64}
 LOCK=/tmp/uros-x86_64-run.lock
 ENTRY=6
 KVM=()
-ONLY=bystander,signals,lockover,refuse,tools,endstop,orphan,killed,unitstop,mtstop,abstop,jobstop,jobfail,jobnokvm,deafqemu,expectcut,runexpect,klogloss,longline,bundleend,noentry,runend,judgeharness,toolsdisk,refstale,fixedexpect,tries,suiteruns,i386judge,slots,slotsstop,onecommand,stayend,bundlepairs,endwrong,flavourlog,i386flavour
+ONLY=bystander,signals,lockover,refuse,tools,endstop,orphan,killed,unitstop,mtstop,abstop,jobstop,jobfail,jobnokvm,deafqemu,expectcut,runexpect,klogloss,longline,bundleend,noentry,runend,judgeharness,toolsdisk,refstale,fixedexpect,tries,suiteruns,i386judge,slots,slotsstop,onecommand,stayend,bundlepairs,endwrong,flavourlog,i386flavour,keyedpairs
 OUT=$HOME/uros-tests/lifecycle/$(date +%Y%m%d-%H%M%S)
 
 while [ $# -gt 0 ]; do
@@ -2642,6 +2651,182 @@ if wanted i386flavour; then
 		say "i386flavour old" "no conditions, beside a release build: PASSED, saying where it read the flavour" PASS
 	else
 		say "i386flavour old" "no conditions, beside a release build: exit $i8_rc_old, $(tail -n 1 "$I8/old.out"), the source $(grep -q "read from $I8/release-build's cache" "$I8/old.out" && echo said || echo 'not said') ($I8/old.out)" WRONG
+	fi
+fi
+
+# ── keyedpairs ────────────────────────────────────────────────────────
+# #1117: a pair whose lines name a device is asked of each device apart.  It
+# was asked by grep, start and end anywhere in the log, so one chora's "drives
+# the device" closed every chora's claim -- with --testdev, crash_probe's five
+# "did not take the device" closed it on every boot -- and the HAL's stop of
+# one driver closed a stop of another.  A stand-in in front of the real qemu
+# prints a boot of entry 14 to its end, as runend's end does, and the HAL's and
+# the choras' lines of a boot of #964's entry 70 under KVM at four processors
+# (~/uros-tests/964/boot-passo4-e70-amd-kvm-4.log), put in after state_test's,
+# are judged by --judge -- all but its "/" is served, which opens pairs on the
+# disk's pools that a boot of that tree had no line for:
+#   pass     as that boot said them: passed;
+#   two      without crash_probe's five ends: FAILED, its device unended;
+#   again    without its fifth: FAILED, its device with five starts and four
+#            ends -- the HAL starts a chora again, and it claims again;
+#   stops    with a stop of edu's driver the HAL never ended: FAILED, the HAL
+#            stopping a driver, edu's device unended;
+#   card     with a second card the HAL decided otherwise at its scan:
+#            FAILED, the HAL on the network card, that card's device unended;
+#   load     a chora whose module did not load and nothing else: passed, the
+#            line chora says taken as its end -- the pair asked for "modules/
+#            ... did not load", which chora has not said since it was given
+#            its module, and another chora's end stood in for it.
+# And live, stand-ins whose chora on the card drives it and whose crash_probe
+# claimed its device:
+#   loop     and never ended: the run does not end at cow_test's line, which
+#            ends entry 14, and is cut short, waiting for crash_probe's device;
+#   loopend  and ended: the run ends at that line, and passes.
+KEYED_S=20
+if wanted keyedpairs; then
+	KP=$OUT/keyedpairs
+	mkdir -p "$KP"
+	kp_stand_in() {	# NAME LINE...: a guest of entry 14 printing LINEs before cow_test's
+		local n=$1
+		shift
+		mkdir -p "$KP/bin-$n"
+		{
+			echo '#!/bin/bash'
+			echo "# A guest of entry 14 whose run is the keyedpairs check's $n (#1117)."
+			echo 'echo "UrMach x86-64: reached 32-bit multiboot entry"'
+			echo 'echo "UrMach x86-64: entering setup_main"'
+			echo 'echo "startup: first thread"'
+			echo 'echo "state_test: PASS — 54 checks on the flavour dispatch: counts, refusals, and 44 words of registers out and back (#408)"'
+			for l in "$@"; do
+				printf 'echo %q\n' "$l"
+			done
+			echo 'echo "cow_test: started"'
+			echo 'echo "cow_test: 3 of 3 arms passed"'
+			echo 'while :; do sleep 1 & wait $!; done'
+		} > "$KP/bin-$n/qemu-system-x86_64"
+		chmod +x "$KP/bin-$n/qemu-system-x86_64"
+		KEPT_PATH=$PATH
+		PATH=$KP/bin-$n:$PATH
+		UROS_X86_64_LOG="$KP/$n.log" "$REPO/scripts/run-x86_64.sh" "${KVM[@]}" \
+			--entry 14 "$KEYED_S" > "$KP/$n.out" 2>&1
+		eval "kp_rc_$n=\$?"
+		PATH=$KEPT_PATH
+	}
+	kp_head() {	# FILE: the verdict's first line
+		grep -m1 -E '^  (passed|FAILED|NOT SEEN WHOLE)' "$1" || echo "no verdict"
+	}
+	kp_stand_in base
+	if [ "$kp_rc_base" != 0 ] ||
+	   ! grep -q '^  passed: reached the end, nothing unexplained' "$KP/base.out"; then
+		say keyedpairs "the stand-in's run to entry 14's end did not pass as it is: exit $kp_rc_base, $(kp_head "$KP/base.out") ($KP/base.out), so nothing made from it could be asked" "NOT ASKED"
+	else
+		# #964's lines, as that boot said them.
+		CRASH_CLAIM='crash_probe@00:07.0: claimed 00:07.0, 1b36:0005 of class 0x00ff00'
+		CRASH_END='crash_probe@00:07.0: crash_probe did not take the device'
+		{
+			echo "hal: 00:02.0 8086:10d3 class 020000: no module of the bundle's net declares it; the disk's are read once \"/\" is served"
+			echo 'hal: 00:06.0 1234:11e8 class 00ff00: misc/edu_probe.so declares it, and its chora is started'
+			echo 'hal: 00:07.0 1b36:0005 class 00ff00: misc/crash_probe.so declares it, and its chora is started'
+			echo "$CRASH_CLAIM"
+			echo 'edu_probe@00:06.0: claimed 00:06.0, 1234:11e8 of class 0x00ff00'
+			echo "$CRASH_END"
+			echo 'edu_probe@00:06.0: edu_probe drives the device'
+			for i in 1 2 3 4; do
+				echo 'hal: the chora of 00:07.0 has ended (#964)'
+				echo "hal: the chora of 00:07.0, misc/crash_probe.so, is started again in $((100 << (i - 1))) ms, after $i start(s) (#964)"
+				echo "hal: the chora of 00:07.0 is started again: start $((i + 1)) (#964)"
+				echo "$CRASH_CLAIM"
+				echo "$CRASH_END"
+			done
+			echo 'hal: the chora of 00:07.0 has ended (#964)'
+			echo 'hal: the chora of 00:07.0 died soon after each of its last 5 starts: it is not started again (#964)'
+			echo 'hal: 00:02.0 8086:10d3 class 020000: net/chora_probe.so, on the disk, declares it, and its chora is started'
+			echo 'chora_probe@00:02.0: claimed 00:02.0, 8086:10d3 of class 0x020000'
+			echo 'chora_probe@00:02.0: chora_probe drives the device'
+			echo 'hal: the chora of 00:02.0 has ended (#964)'
+			echo 'hal: the chora of 00:02.0, net/chora_probe.so, is started again in 100 ms, after 1 start(s) (#964)'
+			echo 'hal: the chora of 00:02.0 is started again: start 2 (#964)'
+			echo 'chora_probe@00:02.0: claimed 00:02.0, 8086:10d3 of class 0x020000'
+			echo 'chora_probe@00:02.0: chora_probe drives the device'
+			echo 'hal: the chora of 00:02.0 is stopped on request, after 2 start(s) (#964)'
+			echo 'hal: the chora of 00:02.0 has ended (#964)'
+			echo 'hal: the chora of 00:02.0 was stopped on request: it is not started again (#964)'
+			echo 'hal: the chora of 00:02.0 is started on request, with net/chora_probe.so: start 3 (#964)'
+			echo 'chora_probe@00:02.0: claimed 00:02.0, 8086:10d3 of class 0x020000'
+			echo 'chora_probe@00:02.0: chora_probe drives the device'
+		} > "$KP/lines-964"
+		kp_make() {	# NAME LINES-FILE: the base's log with the lines after state_test's
+			awk -v f="$2" '{ print } /^state_test: / { while ((getline l < f) > 0) print l }' \
+				"$KP/base.log" > "$KP/$1.log"
+		}
+		cp "$KP/lines-964" "$KP/lines-pass"
+		grep -vxF "$CRASH_END" "$KP/lines-964" > "$KP/lines-two"
+		awk -v e="$CRASH_END" '$0 == e { n++; if (n == 5) next } { print }' "$KP/lines-964" > "$KP/lines-again"
+		{ cat "$KP/lines-964"; echo 'hal: the chora of 00:06.0 is stopped on request, after 1 start(s) (#964)'; } > "$KP/lines-stops"
+		{ cat "$KP/lines-964"; echo 'hal: 00:03.0 8086:100e class 020000: net/chora_probe.so declares it, and its chora is started'; } > "$KP/lines-card"
+		printf '%s\n' 'host_bridge_wrong_ops@00:00.0: claimed 00:00.0, 8086:29c0 of class 0x060000' \
+			'host_bridge_wrong_ops@00:00.0: misc/host_bridge_wrong_ops.so, the module it was given, did not load' \
+			> "$KP/lines-load"
+		for n in pass two again stops card load; do
+			kp_make $n "$KP/lines-$n"
+			"$REPO/scripts/run-x86_64.sh" --judge "$KP/$n.log" > "$KP/$n.judge" 2>&1
+			eval "kp_rc_$n=\$?"
+		done
+		for n in pass load; do
+			eval "rc=\$kp_rc_$n"
+			case $n in
+			pass)	what="#964's HAL and choras as that boot said them" ;;
+			*)	what="a chora whose module did not load, and nothing else" ;;
+			esac
+			if [ "$rc" = 0 ] && grep -q '^  passed: reached the end, nothing unexplained' "$KP/$n.judge"; then
+				say "keyedpairs $n" "$what: passed" PASS
+			else
+				say "keyedpairs $n" "$what: exit $rc, $(kp_head "$KP/$n.judge") ($KP/$n.judge)" WRONG
+			fi
+		done
+		for n in two again stops card; do
+			case $n in
+			two)	what="without crash_probe's five ends"
+				pair="'@[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]\\.[0-7]: claimed '"
+				dev='00:07.0, 5 start(s) and 0 end(s)' ;;
+			again)	what="without crash_probe's fifth end"
+				pair="'@[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]\\.[0-7]: claimed '"
+				dev='00:07.0, 5 start(s) and 4 end(s)' ;;
+			stops)	what="with a stop of edu's driver the HAL never ended"
+				pair="'hal: the chora of [0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]\\.[0-7] is stopped on request'"
+				dev='00:06.0, 1 start(s) and 0 end(s)' ;;
+			card)	what="with a second card the HAL decided otherwise at its scan"
+				pair="'hal: [0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]\\.[0-7] 8086:\\(100e\\|10d3\\) class 0200[0-9a-f][0-9a-f]: '"
+				dev='00:03.0, 1 start(s) and 0 end(s)' ;;
+			esac
+			eval "rc=\$kp_rc_$n"
+			if [ "$rc" = 1 ] &&
+			   grep -qF -- "  FAILED: $pair appeared and" "$KP/$n.judge" &&
+			   grep -q -- ' never did, for each of these (#1117):$' "$KP/$n.judge" &&
+			   grep -qxF -- "            $dev" "$KP/$n.judge"; then
+				say "keyedpairs $n" "$what: FAILED, naming $dev" PASS
+			else
+				say "keyedpairs $n" "$what: exit $rc, $(kp_head "$KP/$n.judge") ($KP/$n.judge)" WRONG
+			fi
+		done
+		# Live: the run's own loop.
+		CARD_CLAIM='chora_probe@00:02.0: claimed 00:02.0, 8086:10d3 of class 0x020000'
+		CARD_END='chora_probe@00:02.0: chora_probe drives the device'
+		kp_stand_in loop "$CARD_CLAIM" "$CRASH_CLAIM" "$CARD_END"
+		kp_stand_in loopend "$CARD_CLAIM" "$CRASH_CLAIM" "$CARD_END" "$CRASH_END"
+		if [ "$kp_rc_loop" = 1 ] &&
+		   grep -q "^  FAILED: NOTHING ARRIVED for ${KEYED_S}s" "$KP/loop.out" &&
+		   grep -qF -- ', of 00:07.0, 1 start(s) and 0 end(s)' "$KP/loop.out"; then
+			say "keyedpairs loop" "crash_probe claimed its device and never ended beside the card's chora that did: not ended at entry 14's end line, cut short, waiting for 00:07.0" PASS
+		else
+			say "keyedpairs loop" "crash_probe claimed its device and never ended beside the card's chora that did: exit $kp_rc_loop, $(kp_head "$KP/loop.out"), $(grep -c ', of 00:07.0, ' "$KP/loop.out") line(s) waiting for 00:07.0 ($KP/loop.out)" WRONG
+		fi
+		if [ "$kp_rc_loopend" = 0 ] && grep -q '^  passed: reached the end, nothing unexplained' "$KP/loopend.out" &&
+		   grep -q '^  run end:      its end line$' "$KP/loopend.log"; then
+			say "keyedpairs loopend" "crash_probe and the card's chora each ended: the run ended at its end line, and passed" PASS
+		else
+			say "keyedpairs loopend" "crash_probe and the card's chora each ended: exit $kp_rc_loopend, $(kp_head "$KP/loopend.out"), run end: $(sed -n 's/^  run end:      //p' "$KP/loopend.log") ($KP/loopend.out)" WRONG
+		fi
 	fi
 fi
 
