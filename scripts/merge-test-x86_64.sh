@@ -1500,11 +1500,19 @@ judge() {	# entry verdict log-of-the-harness full-log accelerator -smp
 
 # #373: the zone's check said it reads back as ramoops would read it, nothing
 # was dropped, and the reset was written after it -- the FADT's register, or
-# 0xcf9 on a board whose FADT has none.
+# 0xcf9 on a board whose FADT has none.  #1118: and it took: "writing ... to
+# the FADT's reset register" is said before the write, and a write that did
+# nothing is followed by "reset: still running", and 0xcf9, the keyboard
+# controller or a triple fault restart the machine all the same -- a restart
+# the entry did not ask for, passed on its first line.
 zone_kept() {
 	grep -aqE 'reset: the zone at 0x[0-9a-f]+ reads back as ramoops would read it: signature, start [0-9]+ and size [1-9][0-9]* as written, the [1-9][0-9]* bytes hashing as written and beginning with the [1-9][0-9]* kept before it existed, 0 dropped' "$1" &&
 		grep -aqE '^reset: (writing 0x[0-9a-f]+ to the FADT.s reset register|port 0xcf9, )' "$1" &&
-		! grep -aq 'does NOT read back as ramoops would read it' "$1"
+		! grep -aq 'does NOT read back as ramoops would read it' "$1" || return 1
+	if grep -aq '^reset: still running' "$1"; then
+		NOTE="the reset it wrote did not take: $(grep -a -m1 '^reset: still running' "$1" | tr -d '\r()' | cut -c1-100)"
+		return 1
+	fi
 }
 
 # #1118: -J, one judge over a harness's output and a log, and nothing booted --
