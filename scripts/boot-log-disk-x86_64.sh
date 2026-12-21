@@ -19,7 +19,7 @@
 #     mounted at /log -- is there with bootlog's head and the boot's own lines
 #     in it (blk_write_label_test's count).
 #
-# Usage:  scripts/boot-log-disk-x86_64.sh [-o DIR] [--kvm] [-smp N]
+# Usage:  scripts/boot-log-disk-x86_64.sh [-o DIR] [--kvm|--tcg] [-smp N]
 #             [--ports A,B,C] [--boots N] [BUDGET]
 #   -o DIR   where the image, the disks and the log go (a NEW directory;
 #            default: the build's log-disk/<date-time>)
@@ -28,6 +28,7 @@
 #   --boots  boots one after another on the same disks (default 1): the Nth
 #            must leave /log/boot-N.txt and every earlier file as it was
 #   --kvm    under KVM; the default is TCG
+#   --tcg    under TCG, said: ablate.sh says it of a TCG arm (#1118)
 #   -smp N   processors (default 4)
 #   BUDGET   seconds the boot may take before -b restarts it (default 600)
 #
@@ -52,6 +53,7 @@ while [ $# -gt 0 ]; do
 	case "$1" in
 	-o)	OUT=${2:?-o needs a directory}; shift 2 ;;
 	--kvm)	KVM=1; shift ;;
+	--tcg)	KVM=0; shift ;;
 	-smp)	SMP=${2:?-smp needs a number}; shift 2 ;;
 	--ports) PORTS=${2:?--ports needs three port numbers}; shift 2 ;;
 	--boots) BOOTS=${2:?--boots needs a number}; shift 2 ;;

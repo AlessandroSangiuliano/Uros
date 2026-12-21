@@ -135,6 +135,8 @@ def main():
     ap.add_argument("--entry", type=int, default=14,
                     help="GRUB entry to boot (default 14)")
     ap.add_argument("--kvm", action="store_true", help="boot under KVM")
+    ap.add_argument("--tcg", action="store_true",
+                    help="boot under TCG, the default, as ablate.sh says of a TCG arm (#1118)")
     ap.add_argument("--smp", type=int, default=2)
     ap.add_argument("--rounds", type=int, default=50,
                     help="keys, and moves, sent (default 50)")

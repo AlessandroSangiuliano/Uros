@@ -20,6 +20,8 @@
 #   another union the merge test named is of another commit: not tested, exit 1
 #
 # Usage:  scripts/ci/tree-tested-check.sh
+# Any argument is ignored: --kvm and --tcg, which ablate.sh gives a Script: as
+# its arm's accelerator, say nothing to a check that boots nothing (#1118).
 # Each case's line ends PASS or WRONG.  Exit status: 0 every case PASS ·
 # 1 a case WRONG · 2 the repository could not be made.
 

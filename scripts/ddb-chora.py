@@ -69,6 +69,7 @@ def main():
     ap.add_argument("--build", default=os.environ.get("UROS_BUILD_DIR")
                     or os.path.join(REPO, "uros/build-x86_64"))
     ap.add_argument("--kvm", action="store_true")
+    ap.add_argument("--tcg", action="store_true")	# #1118: the default, said by ablate.sh of a TCG arm
     ap.add_argument("--smp", type=int, default=4)
     ap.add_argument("--budget", type=float, default=600.0,
                     help="seconds for the boot to reach chora driving the "

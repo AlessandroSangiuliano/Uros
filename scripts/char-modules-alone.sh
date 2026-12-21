@@ -24,6 +24,9 @@
 set -u
 REPO=$(cd "$(dirname "$0")/.." && pwd)
 ARCH=x86_64
+# #1118: ablate.sh tells a Script: its arm's accelerator, --kvm or --tcg, which
+# says nothing to a build that boots nothing.
+case ${1:-} in --kvm|--tcg) shift ;; esac
 case ${1:-} in
 --arch)	ARCH=${2:?--arch takes x86_64 or i386} ;;
 "")	;;

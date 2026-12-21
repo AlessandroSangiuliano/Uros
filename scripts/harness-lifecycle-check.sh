@@ -241,7 +241,7 @@
 # entry 1's, which it gives no -S.  jobfail boots nothing: its configure fails
 # before the build.
 #
-# Usage:  harness-lifecycle-check.sh [--kvm] [--only CHECK[,CHECK...]] [--out DIR]
+# Usage:  harness-lifecycle-check.sh [--kvm|--tcg] [--only CHECK[,CHECK...]] [--out DIR]
 # Exit:   0 every check PASS · 1 a check WRONG · 2 it could not be run (the
 #         lock already held, no build)
 #
@@ -274,9 +274,11 @@ OUT=$HOME/uros-tests/lifecycle/$(date +%Y%m%d-%H%M%S)
 while [ $# -gt 0 ]; do
 	case $1 in
 	--kvm)	KVM=(--kvm); shift ;;
+	# #1118: TCG, the default, which ablate.sh says of a TCG arm.
+	--tcg)	KVM=(); shift ;;
 	--only)	ONLY=$2; shift 2 ;;
 	--out)	OUT=$2; shift 2 ;;
-	*)	echo "usage: $0 [--kvm] [--only CHECK[,CHECK...]] [--out DIR]" >&2; exit 2 ;;
+	*)	echo "usage: $0 [--kvm|--tcg] [--only CHECK[,CHECK...]] [--out DIR]" >&2; exit 2 ;;
 	esac
 done
 
