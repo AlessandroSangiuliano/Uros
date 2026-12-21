@@ -458,6 +458,10 @@ else
 	VFLAVOR_SAID="  flavour: development, the default: this log's conditions do not say it (#1117), and no cache in $BUILD names one"
 fi
 
+# #1117: the lines the machine-dependent boot says, "UrMach x86-64:" each --
+# its steps, its maps and the exceptions it expects, which a boot cut short
+# says fewer of: it said "self-tests", which they are not, the first verdict's
+# word for them (#451).
 TESTS=$(grep -ac 'UrMach x86-64:' "$LOG" || true)
 EXCUSED=$(grep -a 'WRONG' "$LOG" | grep -ac "$KNOWN" || true)
 UNASKED=$(grep -ac "$NOT_ASKED" "$LOG" || true)
@@ -638,7 +642,7 @@ done
 NBAD=$(test -n "$BAD" && printf '%s\n' "$BAD" | wc -l || echo 0)
 
 echo
-echo "=== verdict: $TESTS self-tests, under $VACCEL ==="
+echo "=== verdict: $TESTS lines of the machine-dependent boot, under $VACCEL ==="
 [ -z "$VFLAVOR_SAID" ] || echo "$VFLAVOR_SAID"
 [ "$VFLAVOR" != release ] ||
 	echo "  a release build, $VFLAVOR_FROM: nothing only a development build makes is asked of it (#1005, #1037)"
