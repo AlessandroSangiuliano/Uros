@@ -1177,11 +1177,19 @@ judge() {	# entry verdict log-of-the-harness full-log accelerator -smp
 	# asked for because nothing else does: a bundle without char_server
 	# passes "harness", and run-x86_64.sh's pair for char_test opens only on
 	# its start.  The count goes into the verdict as char_test printed it.
+	# #1118: and compared -- every arm asked passed, and none but [2] said
+	# NOT ASKED.  An arm that says it is taken off the count, so "2 of 2"
+	# passed without [3], the COM1 ownership check this build exists for;
+	# [2] is what was typed, which an unattended boot asks of nobody.
 	char) harness_ended "$h" &&
 		grep -aq 'console: COM1 handed over to its driver' "$f" &&
 		grep -aq "char_server: forwarding the kernel's klog to the tty it now owns" "$f" &&
 		out=$(grep -aoE 'char_test: [0-9]+ of [0-9]+ arms passed' "$f" | tail -n 1) &&
-		[ -n "$out" ] && NOTE=$out ;;
+		[ -n "$out" ] && NOTE=$out &&
+		unasked=$(grep -aoE 'char_test: \[[0-9]+\] NOT ASKED' "$f" | grep -oE '\[[0-9]+\]' | grep -vx '\[2\]' | tr '\n' ' ') &&
+		{ [ -z "$unasked" ] || { NOTE="char_test did not ask ${unasked% }: $out"; false; }; } &&
+		{ out=${out#char_test: }; [ "${out%% of *}" = "$(printf '%s' "${out#* of }" | cut -d' ' -f1)" ] ||
+		  { NOTE="char_test: $out, an arm it asked did not pass"; false; }; } ;;
 	# #952: the ush build, typed at by ush-x86_64.py.  Its count is the
 	# verdict, every command of its list answered and at least one: a
 	# session that stopped at a command says fewer, and one that never got
