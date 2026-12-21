@@ -2275,12 +2275,14 @@ fi
 # 1165-terminal-action-skipped and 1165-ush-spawns-without-the-terminal ended
 # with status 2 at their first boot.  Patches made here, each a new file of its
 # own, so that they apply to any tree: a widen with `Script:
-# scripts/onecommand-probe.sh', an ablation over it with the same line, whose
+# scripts/self-test-words.py', an ablation over it with the same line, whose
 # --plan and --check must both be refused, 2, naming the two; an ablation over
 # the same widen with no Script: line, as 1009-uart-ring-wait-by-the-clock-alone
 # is, which must be planned; and that one with an ablation of its own lines
 # beside it, two chains, which --check asks each alone and must pass.  The
-# script named is never run: nothing is built or booted.
+# script named is never run: nothing is built or booted.  It is one of the
+# tree's, which names --kvm and --tcg, as ablate.sh asks of every Script: since
+# #1118: scripts/onecommand-probe.sh, which no tree has, would be refused.
 if wanted onecommand; then
 	OC=$OUT/onecommand
 	rm -rf "$OC"
@@ -2293,16 +2295,16 @@ if wanted onecommand; then
 			"--- /dev/null" "+++ b/onecommand-$n" "@@ -0,0 +1 @@" "+$n" > "$OC/$n.patch"
 	}
 	oc_patch 9999-oc-widen widen "Holds open: nothing -- the widen of the onecommand check" \
-		"Premise: none -- nothing is booted" "Script: scripts/onecommand-probe.sh"
+		"Premise: none -- nothing is booted" "Script: scripts/self-test-words.py"
 	oc_patch 9999-oc-doubled ablation "Over: 9999-oc-widen.patch" \
 		"Takes out: nothing -- an ablation of the onecommand check, with the Script: line its widen has" \
-		"Script: scripts/onecommand-probe.sh" "Expect: ^onecommand probe"
+		"Script: scripts/self-test-words.py" "Expect: ^onecommand probe"
 	oc_patch 9999-oc-held ablation "Over: 9999-oc-widen.patch" \
 		"Takes out: nothing -- an ablation of the onecommand check, whose widen has its Script: line" \
 		"Expect: ^onecommand probe"
 	oc_patch 9999-oc-alone ablation \
 		"Takes out: nothing -- an ablation of the onecommand check, with a Script: line and no base" \
-		"Script: scripts/onecommand-probe.sh" "Expect: ^onecommand probe"
+		"Script: scripts/self-test-words.py" "Expect: ^onecommand probe"
 	oc_ablate() {	# OUTPUT-NAME ABLATE-ARGUMENT...
 		local o=$1
 		shift
@@ -2326,7 +2328,7 @@ if wanted onecommand; then
 	fi
 	oc_ablate held --plan "$OC/9999-oc-held.patch"
 	r=$?
-	if [ $r = 0 ] && grep -q '^ablate: plan: scripts/onecommand-probe.sh is run, given: *$' "$OC/held.out"; then
+	if [ $r = 0 ] && grep -q '^ablate: plan: scripts/self-test-words.py is run, given: *$' "$OC/held.out"; then
 		say "onecommand held" "--plan of an ablation whose widen alone has the Script: line: planned, 0, the script given nothing" PASS
 	else
 		say "onecommand held" "--plan of an ablation whose widen alone has the Script: line: it came back $r ($OC/held.out)" WRONG
