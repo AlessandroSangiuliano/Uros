@@ -844,13 +844,25 @@ must_report 'startup: [0-9]* processors in the scheduler' 'tsc_agree: \(the coun
 must_report 'UrMach x86-64: plain MSI: the edu device at ' 'UrMach x86-64: plain MSI: \(given back, \|the edu device at .*WRONG\)' \
 	'The plain-MSI test names the device it found, then ends in the line that says what giving it back left, or in a WRONG that says why it could not go on (#977).' \
 	'plain MSI test'
-must_report 'preempt_test: starting' 'preempt_test: \(PASS\|NOT ASKED\)' \
+# #1117: a pair's end is each line the test can end in once it has started,
+# its own failure among them.  must_report exits before the unexplained lines
+# are listed, so a pair that waited for PASS alone said a test that ended in
+# its own WRONG had never ended -- FAILED, but for a reason that was not so --
+# and the WRONG itself was never shown.  With the failure taken here, the pair
+# is reported and the list below shows the WRONG as what failed the boot.
+# Each end is read in the test's source: its three words (#563), and its
+# summary of failures where it has one.  state_test's pair is its second
+# half's, -G's, whose PASS is said "through thread_get_state": the flavour
+# dispatch before it says PASS too, and is no end of this.  And no count is in
+# a pattern: `PASS — 11' took 110 to 119, and `3 threads' a change of
+# FPU_STRESS_THREADS for a start that never came.
+must_report 'preempt_test: starting' 'preempt_test: \(PASS\|WRONG\|NOT ASKED\)' \
 	'Its failure mode is silence: a processor never taken from a thread that will not yield prints nothing at all (#459/#461).'
-must_report 'fpu_stress: 3 threads' 'fpu_stress: \(PASS\|NOT ASKED\)' \
+must_report 'fpu_stress: [0-9]* threads on processor' 'fpu_stress: \(PASS\|WRONG\|NOT ASKED\|[0-9]* of [0-9]* threads came back wrong\)' \
 	'The threads hold vector state for a second and then report; a boot cut short before that answers nothing (#408).'
-must_report 'state_test: the target is parked' 'state_test: PASS — 11' \
+must_report 'state_test: the target is parked' 'state_test: \(PASS — [0-9]* checks through thread_get_state\|WRONG\|NOT ASKED\|[0-9]* of [0-9]* checks through the entry points failed\)' \
 	'thread_get_state() on a target that never stops waits for it for ever, and waiting for ever looks exactly like a short run (#408).'
-must_report 'ast_test: arming AST_APC' 'ast_test: PASS' \
+must_report 'ast_test: arming AST_APC' 'ast_test: \(PASS\|WRONG\|NOT ASKED\)' \
 	'A kernel that takes AST_APC on a ring-0 return panics in the first round; one that hangs instead is the same defect with its quiet face (#463).'
 must_report 'ioapic_race: racing' 'ioapic_race: \(PASS\|WRONG\|NOT ASKED\)' \
 	'Both sides are bounded and the verdict is printed either way; a run that stops after the start line has stopped inside the race (#599).'
@@ -937,8 +949,8 @@ must_report 'cow_test: started' 'cow_test: [0-9]* of [0-9]* arms passed' \
 must_report 'act_test: started' 'act_test: [0-9]* of [0-9]* arms passed' \
 	'It was in NEITHER list until #425 -- not the one that ends the run and not the one that fails it for silence -- so it could start, stop dead, and be reported as a pass by omission.'
 
-must_report '=== sig_test (' '=== sig_test: [0-9]* PASS, 0 FAIL ===' \
-	'It sends signals through proc_server, and the line that ends it has a count of failures in it.  The pattern asks for none: this program predates WRONG, and a FAIL of its own is not a line the unexplained scan reads (#496).' \
+must_report '=== sig_test (' '\(=== sig_test: [0-9]* PASS, [0-9]* FAIL ===\|sig_test: proc_server never appeared -- WRONG\)' \
+	'It sends signals through proc_server, and ends in its count of passes and failures, whatever the count, or in its WRONG when proc_server never came: the unexplained lines take a count of failures that is not none, and the WRONG, so a failure of its own is shown as one (#496, #1117).' \
 	sig_test
 
 must_report 'hello_exec: hello from exec_server' 'hello_exec: AUXV AT_PAGESZ (tag=6) = 0x0000000000001000' \
@@ -2621,7 +2633,7 @@ expected_reports() {
 		'musl_test: started'    'musl_test: [0-9]* of [0-9]* arms passed' \
 		'time_test: started'    'time_test: [0-9]* of [0-9]* arms passed' \
 		'fork_cap_test: started' 'fork_cap_test: [0-9]* of [0-9]* arms passed' \
-		'=== sig_test ('        '=== sig_test: [0-9]* PASS, [0-9]* FAIL ===' \
+		'=== sig_test ('        '\(=== sig_test: [0-9]* PASS, [0-9]* FAIL ===\|sig_test: proc_server never appeared -- WRONG\)' \
 		'=== ext2 filesystem server' "ext2: ready, entering message loop\\|ext_server' task terminated" \
 		'xfile_read: started'   'xfile_read: \([0-9]* of [0-9]* arms passed\|NOT ASKED\)' \
 		'xfile_write: started'  'xfile_write: \([0-9]* of [0-9]* arms passed\|NOT ASKED\)' \
