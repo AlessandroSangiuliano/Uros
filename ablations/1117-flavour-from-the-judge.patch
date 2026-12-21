@@ -9,10 +9,10 @@ Premise: lifecycle: flavourlog reldev relrel: release in the log: passed beside 
 Note: flavourlog boots nothing: a stand-in in front of qemu on PATH prints a guest's lines, each arm's build is asked only for run-x86_64.sh to make its disk and for its cache, and the copies are judged beside two caches the check writes, so either accelerator reads the same.  The run of the fixed arm says "lifecycle: 4 PASS, 0 WRONG, 0 NOT ASKED"; in the ablated arm "flavourlog cond" passes and the other three say WRONG.
 
 diff --git a/scripts/run-x86_64.sh b/scripts/run-x86_64.sh
-index 42bfc39e2..def4e674b 100755
+index e7935a03b..0580ffda5 100755
 --- a/scripts/run-x86_64.sh
 +++ b/scripts/run-x86_64.sh
-@@ -404,18 +404,9 @@ VACCEL=$(sed -n 's/^  accelerator:  //p' "$LOG" | head -1)
+@@ -445,18 +445,9 @@ VACCEL=$(sed -n 's/^  accelerator:  //p' "$LOG" | head -1)
  # self-test a release build does not make.  A run's conditions say it since; a
  # log whose conditions do not is judged by the cache beside the judge, as it
  # was, and the verdict says so.
@@ -32,5 +32,5 @@ index 42bfc39e2..def4e674b 100755
 +VFLAVOR_FROM="as that cache says"
 +VFLAVOR_SAID=
  
- TESTS=$(grep -ac 'UrMach x86-64:' "$LOG" || true)
- EXCUSED=$(grep -a 'WRONG' "$LOG" | grep -ac "$KNOWN" || true)
+ # #1117: the lines the machine-dependent boot says, "UrMach x86-64:" each --
+ # its steps, its maps and the exceptions it expects, which a boot cut short

@@ -8,10 +8,10 @@ Expect: lifecycle: stayend stay: entry 12 quiet after its stay line: exit 1, .* 
 Premise: lifecycle: stayend stay: entry 12 quiet after its stay line: passed
 
 diff --git a/scripts/run-x86_64.sh b/scripts/run-x86_64.sh
-index 0958010cd..c66aec901 100755
+index e7935a03b..1be065612 100755
 --- a/scripts/run-x86_64.sh
 +++ b/scripts/run-x86_64.sh
-@@ -1566,7 +1566,7 @@ _run_end=$(sed -n 's/^  run end:      //p' "$LOG" | tail -n 1)
+@@ -1701,7 +1701,7 @@ _run_end=$(sed -n 's/^  run end:      //p' "$LOG" | tail -n 1)
  # quiet budget once it has said so: the live run names that end, and a log from
  # before it did, cut short by its quiet budget, is read the same way.
  _stays=0
@@ -20,11 +20,11 @@ index 0958010cd..c66aec901 100755
  case $_run_end in
  'cut short: nothing arrived for '*)
  	[ $_stays = 0 ] || _run_end="its stay (-S), then nothing for ${_run_end#cut short: nothing arrived for }" ;;
-@@ -2755,7 +2755,7 @@ if [ -z "$RUN_END" ]; then
+@@ -2966,7 +2966,7 @@ if [ -z "$RUN_END" ]; then
  	if [ "$CUT_SHORT" = 1 ]; then
  		if [ "$CUT_REASON" = livelock ]; then
  			RUN_END="cut short: still producing output at the hard cap"
--		elif ! grep -aqE "$RESTART_RE" "$LOG" && grep -aqE "$STAY_RE" "$LOG"; then
+-		elif ! live_seen "$RESTART_RE" && live_seen "$STAY_RE"; then
 +		elif false; then	# 1117-stay-is-no-end
  			# Not cut short: this is where such a boot ends, so no
  			# stall is walked and the verdict below is the one asked.
