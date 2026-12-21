@@ -1801,7 +1801,7 @@ for boot in "${PLAN[@]}"; do
 			if grep -aq 'the debug registers came back' "$f"; then
 				NOTE="${NOTE:+$NOTE; }#742: the debug registers came back"
 				CAMEBACK=$((CAMEBACK + 1))
-				CAMEBACK_WHERE="$CAMEBACK_WHERE, entry $e $a -smp $n"
+				CAMEBACK_WHERE="$CAMEBACK_WHERE, entry $e $a -smp $n${shown:+ ($shown)}"
 			fi
 			# #1018: passed on the harness's NOT SEEN WHOLE -- its own
 			# word, whatever this reading of the log counted -- said
@@ -1818,7 +1818,7 @@ for boot in "${PLAN[@]}"; do
 			case $NOTE in
 			"NOT ASKED"*)
 				UNASKED=$((UNASKED + 1))
-				UNASKED_WHERE="$UNASKED_WHERE, entry $e $a -smp $n" ;;
+				UNASKED_WHERE="$UNASKED_WHERE, entry $e $a -smp $n${shown:+ ($shown)}" ;;
 			esac
 		fi
 		if [ -n "$lost" ] || [ "$lost_as" = "not seen whole" ]; then
