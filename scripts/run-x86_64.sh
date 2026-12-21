@@ -378,6 +378,47 @@ klog_loss_context() {
 	printf '%s\n' "$_losses" | sed 's/^/            line /'
 }
 
+# 🔑 A PAIR ASKED OF EACH INSTANCE APART (#1117).
+#
+# A pair is asked by grep, its start and its end each anywhere in the log, so a
+# pair whose lines name a device was met by any device's end: one chora's
+# "drives the device" closed every chora's claim -- with --testdev
+# crash_probe's five "did not take the device" closed it on every boot -- and
+# the HAL's stop of one driver closed a stop of another.  A chora that claimed
+# its device and stopped dead passed beside one that did not.  A keyed pair
+# reads which instance a line is of, by KEY, and asks each apart, here and in
+# the run's own loop.
+#
+# keyed_unended MODE KEY START END FILE -- the instances of the pair that FILE
+# leaves unended, one a line, with their counts:
+#   KEY   a sed BRE with one group, the instance a start or an end line is of:
+#         a device by its address.  The text around the group pins it, for
+#         the .* before it takes all it can; it holds no |, which delimits it,
+#         and the group no blank.  A start line KEY does not read is an
+#         instance of its own, "?", that no end meets: a KEY gone out of step
+#         with its pattern fails its pair, and does not pass it by reading
+#         nothing.
+#   MODE  count: each start of an instance has an end of its own -- the HAL
+#         starts a chora again on its device, and the chora claims it again
+#         and ends again; once: an instance that started has an end -- the HAL
+#         says a device at its scan and again once "/" is served, and its
+#         pair asks what it decided at the first.
+keyed_unended() {
+	{
+		grep -a "$3" "$5" | sed -e "s|^.*$2.*\$|S \\1|" -e t -e 's|.*|S ?|'
+		grep -a "$4" "$5" | sed -n "s|^.*$2.*\$|E \\1|p"
+	} | awk -v mode="$1" '
+		$1 == "S" { s[$2]++ }
+		$1 == "E" { e[$2]++ }
+		END {
+			for (k in s) {
+				need = (mode == "count") ? s[k] : 1
+				if (e[k] + 0 < need)
+					printf "%s, %d start(s) and %d end(s)\n", k, s[k], e[k] + 0
+			}
+		}' | sort
+}
+
 verdict() {
 # 🔑 #757: JUDGED ON THE CONSOLE AS ITS WRITERS WROTE IT.  The kernel no longer
 # splices a line: a writer that prints into another writer's open line closes
@@ -850,6 +891,24 @@ must_report() {
 	exit 1
 }
 
+# #1117: must_report of a pair asked of each instance apart --
+# must_report_keyed MODE START END KEY WHY NAME, MODE and KEY as keyed_unended
+# reads them, WHY and NAME as must_report's.
+must_report_keyed() {
+	grep -aq "$2" "$LOG" || return 0
+	_unended=$(keyed_unended "$1" "$4" "$2" "$3" "$LOG")
+	if [ -z "$_unended" ]; then
+		echo "  $6: reported, by each instance (#1117)"
+		return 0
+	fi
+	echo "  FAILED: '$2' appeared and '$3' never did, for each of these (#1117):"
+	printf '%s\n' "$_unended" | sed 's/^/            /'
+	echo "          $5"
+	missing_line_context
+	echo "  log: ${RAWLOG:-$LOG}"
+	exit 1
+}
+
 # #586: NOT ASKED is an ending too -- without a calibrated TSC neither test can
 # be timed, and the kernel says so in the word counted above.  Demanding PASS
 # failed a boot for a question the kernel had correctly declined.
@@ -1011,7 +1070,12 @@ must_report 'gpustat: started, a bench' 'gpustat: ended' \
 must_report 'chora_test: started' 'chora_test: [0-9]* of [0-9]* arms passed' \
 	'It starts chora on the network card twice and waits for each, every wait bounded at 30 s, so silence is a stop inside exec_load(), inside the HAL or inside the kernel it asks about the claim (#963).  It is the last line of chora.conf and its count ends the run.'
 
-must_report '@[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]\.[0-7]: claimed ' '@[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]\.[0-7]: \(.* drives the device\|.* did not take the device\|modules/.* did not load\)' \
+# #1117: asked of each device apart.  A chora on one device claimed it and
+# stopped dead passed beside any other chora's end; and the module that did
+# not load was asked as "modules/... did not load", which chora has not said
+# since it was given its module, and which another chora's end stood in for.
+must_report_keyed count '@[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]\.[0-7]: claimed ' '@[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]\.[0-7]: \(.* drives the device\|.* did not take the device\|.*, the module it was given, did not load\)' \
+	'@\([0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]\.[0-7]\): ' \
 	'A chora claimed its device and never said whether its module took it.  It says so either way, so a stop here is a module that did not come back from attaching to its device -- a wait for an interrupt with no bound, or a fault (#963).' \
 	chora
 
@@ -1021,7 +1085,8 @@ must_report 'modload_test: started' 'modload_test: [0-9]* of [0-9]* arms passed'
 # #977: and edu_probe's chora, on QEMU's educational device, in a pair of its
 # own: the pair above is met by the network card's chora alone, and the boot
 # ends on chora_test's count, which may come before edu_probe's last line.
-must_report 'edu_probe@[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]\.[0-7]: claimed ' 'edu_probe@[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]\.[0-7]: \(edu_probe drives the device\|.* did not take the device\|.* did not load\)' \
+must_report_keyed count 'edu_probe@[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]\.[0-7]: claimed ' 'edu_probe@[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]\.[0-7]: \(edu_probe drives the device\|.* did not take the device\|.* did not load\)' \
+	'@\([0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]\.[0-7]\): ' \
 	'The chora on the edu device claimed it and never said whether edu_probe took it.  edu_probe waits a second for its interrupt and three for each half of its DMA round trip, and says so either way (#977, #978).' \
 	edu_probe
 
@@ -1034,13 +1099,15 @@ must_report 'edu_probe@[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]\.[0-7]: claimed ' 'edu_
 # no pool of the bundle: at its scan the HAL finds none for the card, and
 # leaves it to others or waits for "/"; once "/" is served it reads the disk's
 # pools for the devices that waited, which the second pair asks for the card.
-must_report 'hal: [0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]\.[0-7] 8086:\(100e\|10d3\) class 0200[0-9a-f][0-9a-f]: ' 'hal: [0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]\.[0-7] 8086:\(100e\|10d3\) class 0200[0-9a-f][0-9a-f]: no module of the bundle.s net declares it' \
+must_report_keyed once 'hal: [0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]\.[0-7] 8086:\(100e\|10d3\) class 0200[0-9a-f][0-9a-f]: ' 'hal: [0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]\.[0-7] 8086:\(100e\|10d3\) class 0200[0-9a-f][0-9a-f]: no module of the bundle.s net declares it' \
+	'hal: \([0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]\.[0-7]\) ' \
 	'The HAL named the network card and did not say that no module of the bundle declares it, chora_probe being on the disk alone: its line says what it decided instead (#964).' \
 	'the HAL on the network card'
 must_report 'hal: "/" is served: the disk.s pools are read' 'hal: [0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]\.[0-7] 8086:\(100e\|10d3\) class 0200[0-9a-f][0-9a-f]: \(net/chora_probe\.so, on the disk, declares it\|no module of the bundle.s net declares it, and the HAL.s line leaves class 020000\)' \
 	'The HAL read the disk.s pools and did not say that chora_probe, on the disk, declares the card, nor had it left the card to others: its line says what it decided instead (#964).' \
 	'the HAL on the card, from the disk'
-must_report 'hal: [0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]\.[0-7] 1234:11e8 class ' 'hal: [0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]\.[0-7] 1234:11e8 class [0-9a-f]*: misc/edu_probe\.so declares it' \
+must_report_keyed once 'hal: [0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]\.[0-7] 1234:11e8 class ' 'hal: [0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]\.[0-7] 1234:11e8 class [0-9a-f]*: misc/edu_probe\.so declares it' \
+	'hal: \([0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]\.[0-7]\) ' \
 	'The HAL named the edu device and did not say that edu_probe drives it, which declares edu by its vendor and device: its line says what it decided instead (#964).' \
 	'the HAL on edu'
 # And where the HAL's line leaves the network class to others, the card is left:
@@ -1056,10 +1123,12 @@ must_report 'hal: class 0x020000 left to others by its line' 'hal: [0-9a-f][0-9a
 # all the same, one start, so that chora_test's count cannot tell it: these
 # lines can.  The update's pair names edu_next, since [13]'s start of the card
 # and [16]'s of edu write lines of the same shape.
-must_report 'hal: the chora of [0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]\.[0-7] is stopped on request' 'hal: the chora of [0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]\.[0-7] was stopped on request: it is not started again' \
+must_report_keyed count 'hal: the chora of [0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]\.[0-7] is stopped on request' 'hal: the chora of [0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]\.[0-7] was stopped on request: it is not started again' \
+	'hal: the chora of \([0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]\.[0-7]\) ' \
 	'The HAL ended a chora it was asked to stop and did not say, at its death, that it is not started again: it took the death for a crash, or never heard of it (#964).' \
 	'the HAL stopping a driver'
-must_report 'hal: the driver of [0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]\.[0-7] is updated on request: misc/edu_next\.so' 'hal: the chora of [0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]\.[0-7] is started on request, with misc/edu_next\.so: start' \
+must_report_keyed count 'hal: the driver of [0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]\.[0-7] is updated on request: misc/edu_next\.so' 'hal: the chora of [0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]\.[0-7] is started on request, with misc/edu_next\.so: start' \
+	'hal: the [a-z]* of \([0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]\.[0-7]\) is ' \
 	'The HAL took edu_next to update a driver with and never said it started the driver with it on request: it took the old chora'"'"'s death for a crash, which waits and counts in the row, or never heard of it (#964).' \
 	'the HAL updating a driver'
 # #964: and a module of a pool no chora could run declares nothing, which the
@@ -2628,6 +2697,35 @@ missing_reports() {
 	done
 }
 
+# #1117: and the pairs asked of each instance apart, four words a pair --
+# MODE KEY START END, as keyed_unended reads them -- for the two askers above
+# in their keyed forms.  The chora pairs left expected_reports for this list:
+# there one chora's end let the run end while another chora was still
+# attaching, and edu_probe's pair was written for that (#977).
+expected_keyed() {
+	"$@" \
+		count '@\([0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]\.[0-7]\): ' '@[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]\.[0-7]: claimed ' '@[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]\.[0-7]: \(.* drives the device\|.* did not take the device\|.*, the module it was given, did not load\)' \
+		count '@\([0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]\.[0-7]\): ' 'edu_probe@[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]\.[0-7]: claimed ' 'edu_probe@[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]\.[0-7]: \(edu_probe drives the device\|.* did not take the device\|.* did not load\)'
+}
+all_keyed_reported() {
+	awk -f "$REPO/scripts/rejoin-lines.awk" "$LOG" > "$LOG.live-joined"
+	while [ $# -ge 4 ]; do
+		[ -z "$(keyed_unended "$1" "$2" "$3" "$4" "$LOG.live-joined")" ] || return 1
+		shift 4
+	done
+	return 0
+}
+missing_keyed_reports() {
+	awk -f "$REPO/scripts/rejoin-lines.awk" "$LOG" > "$LOG.live-joined"
+	while [ $# -ge 4 ]; do
+		keyed_unended "$1" "$2" "$3" "$4" "$LOG.live-joined" |
+		while IFS= read -r _u; do
+			printf '          still waiting for: %s, of %s\n' "$4" "$_u"
+		done
+		shift 4
+	done
+}
+
 # 🔑 ONE list of the tests this loop waits for, handed to whichever of the two
 # above asks.  It was written inline in the loop's condition, and a second copy
 # for the verdict would have been two halves free to disagree -- the note in
@@ -2678,8 +2776,6 @@ expected_reports() {
 		'display_test: started' 'display_test: [0-9]* of [0-9]* arms passed' \
 		'gpu_test: started'     'gpu_test: [0-9]* of [0-9]* arms passed' \
 		'modload_test: started' 'modload_test: [0-9]* of [0-9]* arms passed' \
-		'@[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]\.[0-7]: claimed ' '@[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]\.[0-7]: \(.* drives the device\|.* did not take the device\|modules/.* did not load\)' \
-		'edu_probe@[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]\.[0-7]: claimed ' 'edu_probe@[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]\.[0-7]: \(edu_probe drives the device\|.* did not take the device\|modules/.* did not load\)' \
 		'mount_test: started'   'mount_test: [0-9]* of [0-9]* arms passed' \
 		'mount_test (die): started' 'mount_test (die): dying' \
 		'notify_forge_test: started' 'notify_forge_test: [0-9]* of [0-9]* arms passed' \
@@ -2715,7 +2811,8 @@ while kill -0 "$QPID" 2>/dev/null; do
 	if ! waited grep -aqE "$RESTART_RE" "$LOG" &&
 	   { waited grep -aqE "$PANIC_RE" "$LOG" \
 	     || { waited grep -aqE "$RUN_DONE_RE" "$LOG" &&
-		  waited expected_reports all_reported; }; }; then
+		  waited expected_reports all_reported &&
+		  waited expected_keyed all_keyed_reported; }; }; then
 		# #599: a panic is not over at its first line.  The console's
 		# final copy and every processor's backtrace come after it, at
 		# the wire's pace -- four processors' worth is seconds of bytes
@@ -2815,7 +2912,8 @@ if [ -z "$RUN_END" ]; then
 		RUN_END="its restart"
 	elif grep -aqE "$PANIC_RE" "$LOG"; then
 		RUN_END="its death (PANIC_RE)"
-	elif grep -aqE "$RUN_DONE_RE" "$LOG" && expected_reports all_reported; then
+	elif grep -aqE "$RUN_DONE_RE" "$LOG" && expected_reports all_reported &&
+	     expected_keyed all_keyed_reported; then
 		RUN_END="its end line"
 	else
 		RUN_END="qemu left on its own, before its end line"
@@ -3080,6 +3178,7 @@ if [ "$CUT_SHORT" = 1 ]; then
 	# a real wedge must still read as one.  Review found the first version
 	# made that choice for the reader.
 	expected_reports missing_reports
+	expected_keyed missing_keyed_reports
 	_garbled=$(awk -f "$REPO/scripts/garbled-lines.awk" "$LOG")
 	if [ -n "$_garbled" ]; then
 		echo "          the wire also carries lines with two programs' output in"
