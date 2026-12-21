@@ -951,6 +951,82 @@ board_online() {	# -smp full-log
 	return 1
 }
 
+# 🔑 #1118: AN ENTRY THAT EXISTS FOR A FLAG ASKS THAT THE FLAG TOOK EFFECT.
+#
+# #412's lesson, which -x and -n learned and these had not: a flag that stops
+# arriving -- a parser that opened `-rB' as B and silently not r (ddb.c says
+# how), a grub.cfg line that lost a letter -- takes its test or its mode with
+# it, and the boot that is left passes "harness": a test that never starts
+# opens no pair, and a mode never turned on is the default, which passes.
+# Entry 46 exists for x2APIC turned on by -2 under a hypervisor (#659), and
+# nothing asked for that line; state_test's second half under -G opens its
+# pair on its own start.  Each entry judged "harness" whose boot exists for a
+# flag says here the line its flag's taking effect says: the test's own lines,
+# its start or its NOT ASKED among them, which no boot without the flag says
+# -- none of them is in a boot of entry 14 -- or the mode's line.  Read on the
+# boots of each, of victus from 12/12, where there are any: 4, 6, 17 and 20,
+# which none ran here, are read in the kernel's source.  Entry 47 exists for
+# the mode GRUB leaves on, which the kernel keeps.  Every line of an entry is
+# asked; the note names the flags no line said, and no line's pattern: no
+# parenthesis in a note, which ci/job.sh reads up to the first closing one.
+# Entry, flag, ERE, a tab apart.
+FLAG_LINES="
+1	-r	UrMach x86-64: the debugger is armed \(-r\)
+3	-C	clock_event: burn-in [a-z-]+ — [0-9]+ ticks in
+4	-C	clock_event: burn-in [a-z-]+ — [0-9]+ ticks in
+4	-T	clock_event: tsc-deadline (available|unavailable), skipped by -T
+5	-P	preempt_test: (starting|NOT ASKED)
+6	-F	fpu_stress: ([0-9]+ threads on processor|NOT ASKED)
+7	-G	state_test: (the target is parked|NOT ASKED|WRONG — could not create the target|WRONG — the target never parked)
+8	-A	ast_test: (arming AST_APC|NOT ASKED|WRONG — could not create the probe)
+9	-M	pmap_bench: 
+15	-r	UrMach x86-64: the debugger is armed \(-r\)
+16	-I	UrMach x86-64:   (-I given|-I declined|-I not run|translation left OFF — -I)
+17	-W	wait_preempt: (arming AST_BLOCK|NOT ASKED|WRONG — could not create the probe)
+20	-C	clock_event: burn-in [a-z-]+ — [0-9]+ ticks in
+20	-H	clock_event: [a-z-]+ (available|unavailable), skipped by -H
+22	-H	clock_event: [a-z-]+ (available|unavailable), skipped by -H
+25	-Q	handoff: 
+25	-Q	swap_disable: 
+26	-N	startup: the IPC direct thread switch is on \(-N
+27	-O	swapper storm: 
+28	-O	swapper storm: 
+28	-N	startup: the IPC direct thread switch is on \(-N
+29	-R	rcu_bench: 
+30	-E	spl_test: (starting: [0-9]+ threads on [0-9]+ processors raise from zero|NOT ASKED)
+31	-J	shootdown_test: 
+32	-U	rcu_tick: 
+33	-K	sprintf_test: 
+34	-V	clear_wait_test: 
+35	-c	census_test: 
+36	-I	UrMach x86-64:   (-I given|-I declined|-I not run|translation left OFF — -I)
+36	-i	UrMach x86-64:   -i given: interrupt remapping 
+37	-i	UrMach x86-64:   -i given: interrupt remapping 
+38	-H	clock_event: [a-z-]+ (available|unavailable), skipped by -H
+38	-i	UrMach x86-64:   -i given: interrupt remapping 
+45	-C	clock_event: burn-in [a-z-]+ — [0-9]+ ticks in
+45	-H	clock_event: [a-z-]+ (available|unavailable), skipped by -H
+45	-i	UrMach x86-64:   -i given: interrupt remapping 
+46	-2	UrMach x86-64: local apic in x2APIC mode, turned on by -2 
+47	x2APIC mode left on by GRUB	UrMach x86-64: local apic in x2APIC mode, kept as the firmware left it
+59	-o	timer_ref_test: 
+60	-q	pset_test: 
+61	-k	rr_resume_test: 
+63	-g	passover_test: 
+64	-h	bound_ipi_test: 
+65	-y	depress_ref_test: 
+"
+flag_took() {	# entry full-log
+	local k fl re unsaid=""
+	while IFS=$'\t' read -r k fl re; do
+		[ "$k" = "$1" ] || continue
+		grep -aqE -- "$re" "$2" || unsaid="${unsaid:+$unsaid, }$fl"
+	done <<< "$FLAG_LINES"
+	[ -z "$unsaid" ] && return 0
+	NOTE="nothing said that $unsaid took effect, which this entry exists for #1118"
+	return 1
+}
+
 # #779: a question one processor cannot pose.  There the test says NOT ASKED
 # -- alone, no other processor to pose it with -- and the boot goes on, so the
 # verdict is the harness's and NOT ASKED, counted with the other questions not
@@ -1015,7 +1091,7 @@ judge() {	# entry verdict log-of-the-harness full-log accelerator -smp
 	NOTE=""
 	board_online "${n:-1}" "$f" || return 1
 	case $v in
-	harness) harness_ended "$h" ;;
+	harness) harness_ended "$h" && flag_took "$e" "$f" ;;
 	# #499: the default bundle's fb_test, which maps the framebuffer the
 	# kernel publishes and reads the console step back and come back.  Its
 	# count and the console's two lines are asked for: a fb_test that said
