@@ -1,31 +1,35 @@
 Kind: ablation
 Issue: #1118
-Takes out: the check that a Script: names --kvm and --tcg -- ablate.sh plans and runs a script it tells its arm's accelerator without reading that it knows the flag, so that a script that names neither takes it for an argument of its own once its arms are built, and harness-lifecycle-check.sh's acceltold says a probe whose Script: is rejoin-lines.awk was planned
+Takes out: the check that a Script: names --kvm and --tcg -- script_flags_named() is called neither by a run nor by --check, as before #1118, so that ablate.sh plans and runs a script it tells its arm's accelerator without reading that it knows the flag, a script that names neither taking it for an argument of its own once its arms are built, and harness-lifecycle-check.sh's acceltold says a probe whose Script: is rejoin-lines.awk was planned and checked
 Script: scripts/harness-lifecycle-check.sh
 Script: --only
 Script: acceltold
 Expect: lifecycle: acceltold unnamed: a Script: naming neither flag: exit 0, .* -- WRONG
 Premise: lifecycle: acceltold unnamed: a Script: naming neither flag: refused at its plan, exit 2, saying so -- PASS
-Note: acceltold boots nothing, so either accelerator reads the same.  In the ablated arm "acceltold unnamed" says WRONG, the probe's plan ending with 0, and the other two pass.
+Note: acceltold boots nothing, so either accelerator reads the same.  In the ablated arm "acceltold unnamed", "acceltold unnamedcheck" and "acceltold dropped" say WRONG, the probes' plan and check ending with 0, and the other three pass.
 
 diff --git a/scripts/ablate.sh b/scripts/ablate.sh
-index 7239d0b84..8c6baa4ae 100755
+index d0c151ca6..7bfc07e5d 100755
 --- a/scripts/ablate.sh
 +++ b/scripts/ablate.sh
-@@ -441,16 +441,6 @@ mapfile -t SCRIPT < <(for p in "${EXPANDED[@]}"; do header "$p" Script; done)
- # built, where a run of it would have said it could not run.  It is read as
- # the arms have it: at the revision they are made of, and at --before's, whose
- # scripts, older than #1118, may know --kvm alone.
--if [ ${#SCRIPT[@]} -gt 0 ]; then
--	for r in "$REV" ${BREV:+"$BREV"}; do
--		src=$(git -C "$REPO" show "$r:${SCRIPT[0]}" 2>/dev/null) ||
--			die 2 "${SCRIPT[0]}, a Script:, is no file of $(git -C "$REPO" rev-parse --short "$r")"
--		for flag in --kvm --tcg; do
--			grep -q -e "$flag" <<< "$src" ||
--				die 2 "${SCRIPT[0]} at $(git -C "$REPO" rev-parse --short "$r") is told its arm's accelerator, --kvm or --tcg, and names no $flag: it would take it for an argument of its own (#1118)"
--		done
--	done
--fi
- # #1118: a Script:'s arguments under ACC, in SARGS: what the plan says of each
- # accelerator and what each arm of it runs, one list, so that the plan cannot
- # say one command line and the arms run another.
+@@ -395,11 +395,7 @@ if [ $CHECK = 1 ]; then
+ 		VISITING=()
+ 		with_bases "$p"
+ 		one_command
+-		if check_applies "${EXPANDED[@]}"; then
+-			script_flags_named
+-		else
+-			bad=1
+-		fi
++		check_applies "${EXPANDED[@]}" || bad=1
+ 	done
+ 	# #769: the answer, one line, each name once.  A widen is asked on its
+ 	# own and again under every patch over it, and an ablation whose hunks
+@@ -462,7 +458,6 @@ for p in "${EXPANDED[@]}"; do
+ done
+ 
+ check_applies "${EXPANDED[@]}" || exit 2
+-script_flags_named
+ 
+ # #670: a test read off the screen.  Screen: lines, one argument of
+ # fbcons-readback.py each so that none needs quoting, boot every arm with that
