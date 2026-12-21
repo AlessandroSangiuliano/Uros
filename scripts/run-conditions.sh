@@ -558,6 +558,37 @@ uros_tree_warnings() {
 	return 0
 }
 
+# uros_build_flavour <build dir> -- the conditions field of the build's
+# flavour (#485): its first word what the build makes, development or release,
+# then where that was read.  UROS_KERNEL_FLAVOR, from the cache the build was
+# configured with; a cache that names none, or no cache, builds the default,
+# development, and the field says so.
+#
+# 🔑 WRITTEN INTO THE LOG, TO BE READ FROM IT (#1117).  The verdicts read the
+# flavour from the cache of the build beside whoever judged, so one log had two
+# verdicts on two machines: a release build's boot, judged beside a development
+# build, failed on the self-tests a release build does not make.
+uros_build_flavour() {
+	_fl=$(sed -n 's/^UROS_KERNEL_FLAVOR:[A-Z]*=//p' "$1/CMakeCache.txt" 2>/dev/null) || _fl=
+	if [ -n "$_fl" ]; then
+		echo "$_fl, UROS_KERNEL_FLAVOR in the build's cache (#485)"
+	else
+		echo "development, the default: the build's cache names no UROS_KERNEL_FLAVOR (#485)"
+	fi
+}
+
+# uros_log_flavour <log> -- the flavour its run's conditions say, the first
+# word of their field; nothing, and status 1, for a log whose conditions do not
+# say it -- one from before #1117, or with no conditions at all (#516) -- of
+# which the judge must say where it read the flavour instead.  Within the block
+# alone, which is the harness's record: a guest's line is not.
+uros_log_flavour() {
+	_fl=$(sed -n '/^=== run conditions (#516) ===$/,/^=== end run conditions ===$/s/^  flavour:      \([^ ,:]*\).*/\1/p' \
+		"$1" 2>/dev/null | tail -n 1) || _fl=
+	[ -n "$_fl" ] || return 1
+	echo "$_fl"
+}
+
 # uros_conditions_open  — call BEFORE the run.  Remembers the starting host
 # state in UROS_HOST_AT_START.
 uros_conditions_open() {
@@ -1330,6 +1361,39 @@ A  $(_g hash-object uros/st.c) uros/st.c
 		_tt "no first look: no warning either" \
 			"" "$(uros_tree_warnings "$_b" "$_e")"
 	fi
+	# The build's flavour (#1117): caches and logs written here and read
+	# back, for uros_build_flavour's subject is a file and uros_log_flavour's
+	# which lines of a log count.
+	mkdir -p "$_tree/fl-release" "$_tree/fl-development" "$_tree/fl-unnamed" "$_tree/fl-none"
+	echo 'UROS_KERNEL_FLAVOR:STRING=release' > "$_tree/fl-release/CMakeCache.txt"
+	echo 'UROS_KERNEL_FLAVOR:STRING=development' > "$_tree/fl-development/CMakeCache.txt"
+	echo 'CMAKE_BUILD_TYPE:STRING=Release' > "$_tree/fl-unnamed/CMakeCache.txt"
+	_tt "a release build's cache: release, and where it was read" \
+		"release, UROS_KERNEL_FLAVOR in the build's cache (#485)" \
+		"$(uros_build_flavour "$_tree/fl-release")"
+	_tt "a development build's cache: development" \
+		"development, UROS_KERNEL_FLAVOR in the build's cache (#485)" \
+		"$(uros_build_flavour "$_tree/fl-development")"
+	_tt "a cache that names no flavour: the default, said to be one" \
+		"development, the default: the build's cache names no UROS_KERNEL_FLAVOR (#485)" \
+		"$(uros_build_flavour "$_tree/fl-unnamed")"
+	_tt "no cache at all: the same" \
+		"development, the default: the build's cache names no UROS_KERNEL_FLAVOR (#485)" \
+		"$(uros_build_flavour "$_tree/fl-none")"
+	printf '%s\n' 'state_test: PASS' '=== run conditions (#516) ===' '  target:       x86-64' \
+		"  flavour:      $(uros_build_flavour "$_tree/fl-release")" \
+		'=== end run conditions ===' > "$_tree/fl-said.log"
+	printf '%s\n' '  flavour:      release, a line of the guest and not the record' \
+		'=== run conditions (#516) ===' '  target:       x86-64' \
+		'=== end run conditions ===' > "$_tree/fl-guest.log"
+	printf '%s\n' '=== run conditions (#516) ===' '  target:       x86-64' \
+		'=== end run conditions ===' > "$_tree/fl-old.log"
+	_tt "conditions that say it: its first word" \
+		"release" "$(uros_log_flavour "$_tree/fl-said.log" || true)"
+	_tt "the same field outside the block is no record" \
+		"" "$(uros_log_flavour "$_tree/fl-guest.log" || true)"
+	_tt "conditions from before #1117: nothing, and status 1" \
+		"1" "$(uros_log_flavour "$_tree/fl-old.log" > /dev/null || echo $?)"
 	rm -rf "$_tree"
 
 	if [ "$_fails" -gt 0 ]; then
