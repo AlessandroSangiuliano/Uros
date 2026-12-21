@@ -699,6 +699,17 @@ missing_line_context() {
 		echo "          the machine had panicked (#624):"
 		echo "            $_panic"
 	fi
+	# #1117: and a WRONG, which the list of unexplained lines would have shown.
+	# A check that fails here exits before that list: a test that said WRONG
+	# and then went quiet was said never to have ended, and its WRONG, what
+	# failed the boot, was in no line of the verdict.  The lines are the list's
+	# own, the panic named above and the lines in pieces named below left out.
+	_bad=$(printf '%s\n' "$BAD" | grep -avE "$PANIC_RE" |
+	       grep -av -e '^PANIC (#624)' -e '^GARBLED (#578)' | sed '/^$/d')
+	if [ -n "$_bad" ]; then
+		echo "          and $(printf '%s\n' "$_bad" | wc -l) unexplained (#1117):"
+		printf '%s\n' "$_bad" | sed 's/^/            /'
+	fi
 	# #578: "never did" is also what a line looks like when it arrived in
 	# two pieces with another program's output between them.  If the wire
 	# has such lines, they are shown here.
