@@ -1027,6 +1027,18 @@ flag_took() {	# entry full-log
 	return 1
 }
 
+# #1118: clock_event's line of each processor of the board for the HPET's
+# window 0, cpu 0 to the board's last, by the kernel's own numbers.
+window0_every_cpu() {	# -smp full-log
+	local c=0 cpus
+	cpus=$(board_cpus "$1" "$2")
+	while [ "$c" -lt "$cpus" ]; do
+		grep -aqE "clock_event: cpu $c took [0-9]+ ticks in window 0," "$2" ||
+			{ NOTE="no window-0 line of cpu $c, of the board's $cpus"; return 1; }
+		c=$((c + 1))
+	done
+}
+
 # #779: a question one processor cannot pose.  There the test says NOT ASKED
 # -- alone, no other processor to pose it with -- and the boot goes on, so the
 # verdict is the harness's and NOT ASKED, counted with the other questions not
@@ -1196,8 +1208,10 @@ judge() {	# entry verdict log-of-the-harness full-log accelerator -smp
 		alone_ok "$n" "$h" "$f" 'ioapic_race: NOT ASKED — alone' ;;
 	# #663: numbered with gaps -- APIC ids 0-2 and 4-6, as pavillion's are
 	# 0-5 and 8-13 -- every processor takes the HPET's tick in window 0.
+	# #1118: each processor of the board says its line: cpu 5's alone was
+	# asked, and a boot that lost cpu 3 or 4 of the gapped topology passed.
 	hpetgaps) harness_ended "$h" &&
-		grep -aqE 'cpu 5 took [0-9]+ ticks in window 0' "$f" &&
+		window0_every_cpu "$n" "$f" &&
 		! grep -aqE 'took [0-9] ticks in window 0,' "$f" ;;
 	msirace) { harness_ended "$h" && grep -aq 'msi_race: PASS' "$f"; } ||
 		alone_ok "$n" "$h" "$f" 'msi_race: NOT ASKED — alone' ;;
