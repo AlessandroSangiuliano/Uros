@@ -82,6 +82,9 @@ BUILD=${UROS_BUILD_DIR:-$REPO/uros/build}
 # #1037: the build's flavour (#485), read off its cache as run-x86_64.sh reads
 # it.  A release build makes none of the self-tests bootstrap and the name
 # server make inside themselves, and none of their lines is asked of it.
+# #1117: each boot's log says it in run-qemu.sh's conditions, and a log is
+# judged by its own; this is read only for a log whose conditions do not say
+# it, and --judge says so.
 FLAVOR=$(sed -n 's/^UROS_KERNEL_FLAVOR:[A-Z]*=//p' "$BUILD/CMakeCache.txt" 2>/dev/null)
 # The tree the build compiles, not this checkout's (#587): with UROS_BUILD_DIR
 # it can be a worktree's.  It names the logs' directory and the summary; each
@@ -199,16 +202,16 @@ PAIRS=(
 	'(hello_server): console: started'	'(hello_server): console: a line of [0-9]* characters, more than the 80 bytes musl formats at a time unbuffered, with a conversion after them: this one (#764)'
 )
 # What every full boot must have said: the tests that are always in the bundle.
-MUST=()
 # #995: the self-test of the notifications bootstrap does not ask for, which
 # opens the pairs on its notices, and the name server's, which opens the pairs
-# on its: a development build's alone (#1037).
-[ "$FLAVOR" = release ] || MUST+=(
+# on its: a development build's alone (#1037), asked of a log whose flavour is
+# not release (#1117).
+DEV_MUST=(
 	'bootstrap: making the four notifications it does not ask for'
 	'name_server: making the four notifications it does not ask for'
 	'name_server: watching its watchers'	# #1157
 )
-MUST+=(
+MUST=(
 	'pthread_test: \(ALL [0-9]* TESTS PASSED\|SOME TESTS FAILED\)'
 	'cap_test: \(ALL TESTS PASSED\|SOME TESTS FAILED\)'
 	'(hello_server): exec tests: \([0-9]* of [0-9]* arms passed\|NOT ASKED\)'
@@ -332,16 +335,33 @@ quiet_cut() {	# quiet_cut LOG SECONDS -> the reason, one line
 }
 
 over() {
-	local log=$1 m
+	local log=$1 m fl
 	for m in "${MUST[@]}"; do
 		clean "$log" | grep -aq "$m" || return 1
 	done
+	# #1117: and a development build's self-tests, by the log's flavour.
+	fl=$(uros_log_flavour "$log") || fl=${FLAVOR:-development}
+	if [ "$fl" != release ]; then
+		for m in "${DEV_MUST[@]}"; do
+			clean "$log" | grep -aq "$m" || return 1
+		done
+	fi
 	[ -z "$(open_reports "$log")" ]
 }
 
 judge_bundle() {	# judge_bundle LOG CUT -> prints the reasons; status 0 = passed
-	local log=$1 cut=$2 bad=0 m disks unmarked who ann ctl port said controls=
+	local log=$1 cut=$2 bad=0 m disks unmarked who ann ctl port said controls= fl
 	local selftests="bootstrap name_server"
+	# #1117: the flavour the log's conditions say, or the cache's.  A boot of
+	# this run must say it: run-qemu.sh writes it, and a log of ours without
+	# it would be judged by the cache, as every log was, with nobody the wiser.
+	if ! fl=$(uros_log_flavour "$log"); then
+		fl=${FLAVOR:-development}
+		if [ -z "$JUDGE" ]; then
+			echo "    the run's conditions do not say its build's flavour (#1117): run-qemu.sh wrote none"
+			bad=1
+		fi
+	fi
 	# #591: every disk controller on the board must have attached, as
 	# run-x86_64.sh asks; run-qemu.sh records the board in the conditions.
 	# First, so that a boot cut short for want of a disk names the disk.
@@ -356,7 +376,7 @@ judge_bundle() {	# judge_bundle LOG CUT -> prints the reasons; status 0 = passed
 	# of 24/11).
 	unmarked=$(clean "$log" | grep -a '\(bootstrap\|name_server\): a \(send-once\|port-deleted\|no-senders\|port-destroyed\|dead-name\) notification\(,\| for\|:\)' || true)
 	# #1037: a release build has no self-test, and so no control to ask for.
-	[ "$FLAVOR" != release ] || selftests=
+	[ "$fl" != release ] || selftests=
 	for who in $selftests; do
 		ann=$(clean "$log" | grep -a "$who: the self-test's control:" | head -n 1)
 		[ -n "$ann" ] || continue
@@ -384,12 +404,26 @@ judge_bundle() {	# judge_bundle LOG CUT -> prints the reasons; status 0 = passed
 	for m in "${MUST[@]}"; do
 		clean "$log" | grep -aq "$m" || { echo "    never said: $m"; bad=1; }
 	done
+	if [ "$fl" != release ]; then
+		for m in "${DEV_MUST[@]}"; do
+			clean "$log" | grep -aq "$m" || { echo "    never said: $m"; bad=1; }
+		done
+	fi
 	open_reports "$log" | sed 's/^/    started and never reported: /' | grep . && bad=1
 	mixed_reports "$log" | sed 's/^/    a report mixed with another writer'\''s bytes: /' | grep . && bad=1
 	return $bad
 }
 
 if [ "$JUDGE" ]; then
+	# #1117: a log whose conditions do not say its flavour is judged by the
+	# cache beside the judge, as all were, and that is said.
+	if ! uros_log_flavour "$JUDGE" > /dev/null; then
+		if [ -n "$FLAVOR" ]; then
+			echo "suite-i386: $JUDGE: flavour $FLAVOR, read from $BUILD's cache: its conditions do not say it (#1117), and that build may not be the one its boot was made from"
+		else
+			echo "suite-i386: $JUDGE: flavour development, the default: its conditions do not say it (#1117), and no cache in $BUILD names one"
+		fi
+	fi
 	judge_bundle "$JUDGE" ""
 	if [ $? = 0 ]; then echo "suite-i386: $JUDGE: PASSED"; exit 0; fi
 	echo "suite-i386: $JUDGE: FAILED"; exit 1
