@@ -618,6 +618,10 @@ int iommu_vtd_build(void)
 #define	VTD_CCMD_GLOBAL	(1ULL << 61)	/* ... globally                  */
 #define	VTD_IOTLB_IVT	(1ULL << 63)
 #define	VTD_IOTLB_GLOBAL (1ULL << 60)
+#define	VTD_IOTLB_DR	(1ULL << 49)	/* #682: drain reads, IOTLB_REG  */
+#define	VTD_IOTLB_DW	(1ULL << 48)	/* ... and writes                */
+#define	VTD_CAP_DRD(c)	((((c) >> 55) & 0x1) != 0)	/* can drain reads  */
+#define	VTD_CAP_DWD(c)	((((c) >> 54) & 0x1) != 0)	/* ... and writes   */
 #define	VTD_ECAP_IRO(e)	((unsigned)((((e) >> 8) & 0x3FF) * 16))
 
 /*
@@ -2068,6 +2072,8 @@ int iommu_vtd_irt_build(int x2apic)
 #define	VTD_QI_IEC_IIDX(i)	((uint64_t)(i) << 32)
 #define	VTD_QI_WAIT_SW		(1ULL << 5)
 #define	VTD_QI_WAIT_DATA(d)	((uint64_t)(d) << 32)
+#define	VTD_QI_IOTLB_DW		(1ULL << 6)	/* #682: drain writes */
+#define	VTD_QI_IOTLB_DR		(1ULL << 7)	/* ... and reads      */
 
 void iommu_vtd_qi_context_global(uint64_t out[2])
 {
@@ -2076,14 +2082,57 @@ void iommu_vtd_qi_context_global(uint64_t out[2])
 }
 
 /*
- * Without DR or DW, as the register form #432 uses today: an engine of major
- * version 2 or later drains before the next wait regardless (§6.5.2.3), and
- * QEMU's is 1.0 and has nothing to drain.
+ * #682: the drains an IOTLB invalidation asks of an engine.  A read or a write
+ * the engine has already translated can still be queued in the root complex
+ * when the invalidation completes, and a revoke returns on that completion:
+ * the page goes back to the pool, and the write lands in it after someone
+ * else was given it.  Drain Reads and Drain Writes ask the engine to complete
+ * what it queued "before the next Invalidation Wait Descriptor ... is
+ * completed", and through IOTLB_REG before it clears IVT (Rev 5.20 §6.5.2.3,
+ * §6.5.4).  So:
+ *  - an engine of major version 2 or later "will ignore this flag and always
+ *    drain", and reports CAP.DRD and CAP.DWD as 1 for older software alone:
+ *    nothing is asked of it;
+ *  - one of version 1 drains only when asked, and only what CAP.DRD (bit 55)
+ *    and CAP.DWD (bit 54) say it can: each is asked for where it is set --
+ *    IOTLB_REG ignores DR where CAP.DRD is clear, and DW where CAP.DWD is.
+ * omen's two engines are version 1.0 with both set, and so is QEMU's, which
+ * queues nothing and takes the two bits as it takes the rest of a descriptor.
  */
-void iommu_vtd_qi_iotlb_global(uint64_t out[2])
+unsigned iommu_vtd_drains(uint32_t version, uint64_t cap)
+{
+	unsigned drains = 0;
+
+	if (VTD_VER_MAJOR(version) >= 2)
+		return 0;
+	if (VTD_CAP_DRD(cap))
+		drains |= IOMMU_VTD_DRAIN_READS;
+	if (VTD_CAP_DWD(cap))
+		drains |= IOMMU_VTD_DRAIN_WRITES;
+	return drains;
+}
+
+/* A global IOTLB invalidation, queued: DR in bit 7, DW in bit 6 (§6.5.2.3). */
+void iommu_vtd_qi_iotlb_global(unsigned drains, uint64_t out[2])
 {
 	out[0] = VTD_QI_TYPE_IOTLB | VTD_QI_G_GLOBAL;
+	if (drains & IOMMU_VTD_DRAIN_READS)
+		out[0] |= VTD_QI_IOTLB_DR;
+	if (drains & IOMMU_VTD_DRAIN_WRITES)
+		out[0] |= VTD_QI_IOTLB_DW;
 	out[1] = 0;
+}
+
+/* ... and through IOTLB_REG: DR in bit 49, DW in bit 48. */
+uint64_t iommu_vtd_iotlb_global_register(unsigned drains)
+{
+	uint64_t v = VTD_IOTLB_IVT | VTD_IOTLB_GLOBAL;
+
+	if (drains & IOMMU_VTD_DRAIN_READS)
+		v |= VTD_IOTLB_DR;
+	if (drains & IOMMU_VTD_DRAIN_WRITES)
+		v |= VTD_IOTLB_DW;
+	return v;
 }
 
 void iommu_vtd_qi_iec_global(uint64_t out[2])
@@ -2356,15 +2405,23 @@ static int vtd_queue_submit(unsigned unit, const uint64_t (*desc)[2], unsigned n
  * fail at once: it would spin to its bound and answer no.
  * ablations/598-qi-flush-by-register.patch does that for a flush, and entry
  * 16's grants must then fail.
+ *
+ * #682: either way the IOTLB invalidation asks for the drains the engine
+ * offers (iommu_vtd_drains()), so that a revoke completes only once what the
+ * engine had already translated has landed.
  */
 static int vtd_forget(unsigned unit, volatile uint8_t *regs, unsigned iro,
 		      int contexts)
 {
+	const struct iommu_unit *u = iommu_unit(unit);
+	unsigned drains = u != 0 ? iommu_vtd_drains(u->version,
+						    u->vendor_caps[0]) : 0;
+
 	if (unit < IOMMU_MAX_UNITS && vtd_counts[unit].on) {
 		uint64_t cc[2], io[2];
 
 		iommu_vtd_qi_context_global(cc);
-		iommu_vtd_qi_iotlb_global(io);
+		iommu_vtd_qi_iotlb_global(drains, io);
 
 		const uint64_t both[2][2] = { { cc[0], cc[1] },
 					      { io[0], io[1] } };
@@ -2380,7 +2437,8 @@ static int vtd_forget(unsigned unit, volatile uint8_t *regs, unsigned iro,
 			return 0;
 	}
 
-	*(volatile uint64_t *)(regs + iro + 8) = VTD_IOTLB_IVT | VTD_IOTLB_GLOBAL;
+	*(volatile uint64_t *)(regs + iro + 8) =
+		iommu_vtd_iotlb_global_register(drains);
 	return wait_bit(regs, iro + 8, VTD_IOTLB_IVT, 0, 1);
 }
 

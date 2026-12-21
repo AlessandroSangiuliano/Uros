@@ -7316,7 +7316,12 @@ static void iommu_selftest(void)
 	 * ⚠️ AND THE WORDS INTERRUPT REMAPPING IS MADE OF, ON EVERY BOARD
 	 * (#598).  An entry is written once and read only by an engine, so a
 	 * wrong bit is not a wrong answer here: it is an interrupt delivered
-	 * to the wrong processor, or one that any device can trigger.
+	 * to the wrong processor, or one that any device can trigger.  Intel's
+	 * invalidation descriptors are checked here too, and a wrong bit in
+	 * one leaves an entry or a translation cached after the kernel takes
+	 * it as forgotten, or a wait that never sees its own answer -- the
+	 * WRONG says all three, where it named only the interrupt and the
+	 * IOTLB's case with #682's drains failed under it (#682).
 	 */
 	{
 		unsigned ran = 0, wrong = 0;
@@ -7332,7 +7337,9 @@ static void iommu_selftest(void)
 			   " ours, and an index's sixteenth bit travels"
 			   " apart\r\n"
 			 : " — WRONG, an interrupt would go somewhere the"
-			   " kernel did not send it\r\n");
+			   " kernel did not send it, an invalidation leave"
+			   " cached what it was sent to forget, or a wait"
+			   " never see its own answer\r\n");
 	}
 
 	/*
@@ -7350,10 +7357,13 @@ static void iommu_selftest(void)
 		kputdec(wrong);
 		kputs(" wrong");
 		kputs(ok ? " — a full ring writes nothing, the end wraps to"
-			   " slot zero, and only a wait's own number answers"
-			   " it\r\n"
+			   " slot zero, only a wait's own number answers it,"
+			   " and an IOTLB invalidation asks a version-1 engine"
+			   " for the drains its CAP offers (#682)\r\n"
 			 : " — WRONG, the engine would read a descriptor nobody"
-			   " wrote, or a wait would end before its work\r\n");
+			   " wrote, a wait would end before its work, or a"
+			   " revoked page take a write already translated"
+			   " (#682)\r\n");
 	}
 
 	if (iommu_vendor() == IOMMU_NONE) {
@@ -7620,6 +7630,35 @@ static void iommu_selftest(void)
 		kputs(" ");
 		kputhex64(u->vendor_caps[1]);
 		kputs("\r\n");
+
+		/*
+		 * #682: what this kernel's IOTLB invalidations ask of the
+		 * engine -- the drains a version-1 engine offers, which it does
+		 * only when asked (iommu_unit_drains()).  Said in every boot:
+		 * under -I every revoke and detach goes through them.
+		 */
+		if (iommu_vendor() == IOMMU_INTEL && u->version != 0) {
+			unsigned d = iommu_unit_drains(i);
+
+			kputs("UrMach x86-64:     its IOTLB invalidations ");
+			if (((u->version >> 4) & 0xF) >= 2)
+				kputs("drain without being asked, version 2 or"
+				      " later");
+			else if (d == (IOMMU_VTD_DRAIN_READS
+				       | IOMMU_VTD_DRAIN_WRITES))
+				kputs("ask for reads and writes drained, as its"
+				      " CAP.DRD and CAP.DWD offer");
+			else if (d == IOMMU_VTD_DRAIN_READS)
+				kputs("ask for reads drained, as its CAP.DRD"
+				      " offers, and cannot ask for writes");
+			else if (d == IOMMU_VTD_DRAIN_WRITES)
+				kputs("ask for writes drained, as its CAP.DWD"
+				      " offers, and cannot ask for reads");
+			else
+				kputs("cannot ask for a drain, its CAP.DRD and"
+				      " CAP.DWD clear");
+			kputs(" (#682)\r\n");
+		}
 	}
 
 	for (unsigned i = 0; i < iommu_reserved_count(); i++) {

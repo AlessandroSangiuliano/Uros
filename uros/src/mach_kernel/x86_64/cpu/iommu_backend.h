@@ -847,7 +847,19 @@ int iommu_amd_dte_interrupts_decode(const uint64_t dte[4], uint64_t *table_pa,
  * figures, as entries_agree() does for the context and device table entries.
  */
 void iommu_vtd_qi_context_global(uint64_t out[2]);	/* type 1, G 01b */
-void iommu_vtd_qi_iotlb_global(uint64_t out[2]);	/* type 2, G 01b */
+
+/*
+ * #682: the drains an IOTLB invalidation asks of an engine, from its VER and
+ * CAP: reads where CAP.DRD is set and writes where CAP.DWD is, on an engine of
+ * major version below 2 -- one of version 2 or later drains without being
+ * asked (Rev 5.20 §6.5.2.3).  Pure, so that iommu_queue_check() asks it of
+ * fabricated engines; the two builders put the answer in a queued descriptor
+ * (DR bit 7, DW bit 6) and in IOTLB_REG's value (DR bit 49, DW bit 48).  The
+ * answer's two bits, IOMMU_VTD_DRAIN_READS and _WRITES, are in <cpu/iommu.h>.
+ */
+unsigned iommu_vtd_drains(uint32_t version, uint64_t cap);
+void iommu_vtd_qi_iotlb_global(unsigned drains, uint64_t out[2]); /* type 2, G 01b */
+uint64_t iommu_vtd_iotlb_global_register(unsigned drains);
 
 /*
  * Type 4: the whole interrupt entry cache, or the 2^`mask_log2' entries from
