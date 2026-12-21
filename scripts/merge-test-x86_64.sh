@@ -34,8 +34,11 @@
 # to #755 -- so the script refuses to run until each entry of grub.cfg is in
 # exactly one list and each list names only entries grub.cfg has (lists_cover).
 #
-# Usage:  scripts/merge-test-x86_64.sh [-a tcg|kvm|both] [-s SMP] [-o DIR] [-e "N ..."] [-G] [-L] [-P] [-C]
+# Usage:  scripts/merge-test-x86_64.sh [-a tcg|kvm|both | --kvm | --tcg] [-s SMP] [-o DIR] [-e "N ..."] [-G] [-L] [-P] [-C]
 #   -a  accelerator(s), default both     -s  processors, default 4
+#   --kvm, --tcg  one arm's accelerator, as ablate.sh tells it to every
+#       Script: it runs: -a kvm or -a tcg, and with -a as well -a names it
+#       or both (#1118)
 #       (where two lines are then one boot -- -s 1 makes fourteen entries'
 #       line without a count their "- 1" line -- it is booted once, and said)
 #   -o  directory for the logs, default ./merge-test-logs, or beside the log
@@ -102,11 +105,36 @@ PATCHES_ONLY=0
 COUNT_ONLY=0
 JUDGE_KIND=""
 FIXED_DIR=""
+# 🔑 #1118: --kvm AND --tcg, ONE ARM'S ACCELERATOR, AS ABLATE.SH SAYS IT.
+#
+# ablate.sh gives every Script: it runs its arm's accelerator, --kvm under KVM
+# and --tcg under TCG, and getopts, which reads a letter a flag, refused --kvm:
+# a run of this script as a Script: could not be asked under KVM.  So each of
+# the 19 ablations that ran it said "Accel: tcg", to be run in the one arm that
+# was told nothing, and 13 of them booted under KVM by an -a kvm or -a both of
+# their own -- the header saying an accelerator the boots did not have.  Taken
+# out here, before getopts.  With -a as well, -a must name that accelerator or
+# both: an arm said tcg that boots under KVM is refused, and is no longer said.
+ARM_ACC=""
+ACC_GIVEN=0
+_args=()
+for _x in "$@"; do
+	case $_x in
+	--kvm|--tcg)
+		if [ -n "$ARM_ACC" ] && [ "$ARM_ACC" != "${_x#--}" ]; then
+			echo "merge-test: --kvm and --tcg both given: one arm has one accelerator" >&2
+			exit 2
+		fi
+		ARM_ACC=${_x#--} ;;
+	*)	_args+=("$_x") ;;
+	esac
+done
+set -- ${_args[@]+"${_args[@]}"}
 while getopts "a:s:o:e:GLPCJ:E:" o; do
 	case $o in
 	J) JUDGE_KIND=$OPTARG ;;
 	E) FIXED_DIR=$OPTARG ;;
-	a) ACC=$OPTARG ;;
+	a) ACC=$OPTARG; ACC_GIVEN=1 ;;
 	s) SMP=$OPTARG ;;
 	o) OUT=$OPTARG ;;
 	e) ONLY=" $OPTARG " ;;
@@ -117,6 +145,14 @@ while getopts "a:s:o:e:GLPCJ:E:" o; do
 	*) sed -n '/^# Usage:/,/^# judged wrong/p' "$0"; exit 2 ;;
 	esac
 done
+if [ -n "$ARM_ACC" ]; then
+	if [ $ACC_GIVEN = 0 ]; then
+		ACC=$ARM_ACC
+	elif [ "$ACC" != "$ARM_ACC" ] && [ "$ACC" != both ]; then
+		echo "merge-test: --$ARM_ACC and -a $ACC: the arm is $ARM_ACC, and -a names it or both (#1118)" >&2
+		exit 2
+	fi
+fi
 case $ACC in
 tcg) ACCS="tcg" ;;
 kvm) ACCS="kvm" ;;
@@ -785,6 +821,9 @@ if [ $COUNT_ONLY = 1 ]; then
 		exit 2
 	fi
 	echo "merge-test: plan: ${#PLAN[@]} boots an accelerator at -smp $SMP"
+	# #1118: and under which, so that what --kvm, --tcg and -a asked for
+	# can be read off a run that boots nothing.
+	echo "merge-test: plan: under $ACCS"
 	exit 0
 fi
 # #951: a run sent SIGTERM stops the boot it is running, says so of that boot
