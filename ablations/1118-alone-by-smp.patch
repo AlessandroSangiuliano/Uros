@@ -1,0 +1,23 @@
+Kind: ablation
+Issue: #1118
+Takes out: the board's processors in alone_ok -- it reads -smp's first field again, as before 4461fa47, so that a test's NOT ASKED of one processor passes on entry 37's socket1 board of two, and harness-lifecycle-check.sh's alonecpus says so
+Script: scripts/harness-lifecycle-check.sh
+Script: --only
+Script: alonecpus
+Expect: lifecycle: alonecpus socket1: exit 0, .* -- WRONG
+Premise: lifecycle: alonecpus socket1: merge-test: -J wakee -- WRONG \(NOT ASKED as one processor says it, on a board of 2\) -- PASS
+Note: alonecpus boots nothing: merge-test-x86_64.sh -J judges logs the check writes, so either accelerator reads the same.  The run of the fixed arm says "lifecycle: 6 PASS, 0 WRONG, 0 NOT ASKED"; in the ablated arm "alonecpus socket1" alone says WRONG.
+
+diff --git a/scripts/merge-test-x86_64.sh b/scripts/merge-test-x86_64.sh
+index 26a5ba1e2..77ec4f1a8 100755
+--- a/scripts/merge-test-x86_64.sh
++++ b/scripts/merge-test-x86_64.sh
+@@ -963,7 +963,7 @@ board_online() {	# -smp full-log
+ alone_ok() {	# -smp log-of-the-harness full-log the-test's-words-on-one-processor
+ 	local cpus
+ 	grep -aqF "$4" "$3" || return 1
+-	cpus=$(board_cpus "$1" "$3")
++	cpus=${1%%,*}
+ 	if [ "$cpus" != 1 ]; then
+ 		NOTE="NOT ASKED as one processor says it, on a board of $cpus"
+ 		return 1

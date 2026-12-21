@@ -1,0 +1,32 @@
+Kind: ablation
+Issue: #1118
+Takes out: alone_ok's note kept by wakee and idle_wake -- they name the test's NOT ASKED again where the harness did not pass the boot, as before 4461fa47, and harness-lifecycle-check.sh's alonecpus says so
+Script: scripts/harness-lifecycle-check.sh
+Script: --only
+Script: alonecpus
+Expect: lifecycle: alonecpus harness: exit 1, "merge-test: -J wakee -- WRONG \(wakee_test said NOT ASKED\)", .* -- WRONG
+Premise: lifecycle: alonecpus harness: merge-test: -J wakee -- WRONG \(NOT ASKED on one processor, and the harness did not pass the boot\) -- PASS
+Note: alonecpus boots nothing: merge-test-x86_64.sh -J judges logs the check writes, so either accelerator reads the same.  The run of the fixed arm says "lifecycle: 6 PASS, 0 WRONG, 0 NOT ASKED"; in the ablated arm "alonecpus socket1" and "alonecpus harness" say WRONG, each note wakee_test's NOT ASKED where alone_ok said which half failed.
+
+diff --git a/scripts/merge-test-x86_64.sh b/scripts/merge-test-x86_64.sh
+index 26a5ba1e2..ab3910a8a 100755
+--- a/scripts/merge-test-x86_64.sh
++++ b/scripts/merge-test-x86_64.sh
+@@ -1338,7 +1338,7 @@ judge() {	# entry verdict log-of-the-harness full-log accelerator -smp
+ 			harness_ended "$h" ;;
+ 		"")	NOTE="no wakee_test verdict"; false ;;
+ 		*)	alone_ok "$n" "$h" "$f" 'wakee_test: NOT ASKED — 1 processor(s)' ||
+-			{ [ -n "$NOTE" ] || { out=${out#*wakee_test: }; NOTE="wakee_test said ${out%% —*}"; }; false; } ;;
++			{ out=${out#*wakee_test: }; NOTE="wakee_test said ${out%% —*}"; false; } ;;
+ 		esac ;;
+ 	# #738: -s, a waiting processor woken, and cross-calls to it.  Its
+ 	# [wait], [call] and [call busy] PASS are asked for.  Its [window] half
+@@ -1363,7 +1363,7 @@ judge() {	# entry verdict log-of-the-harness full-log accelerator -smp
+ 			fi ;;
+ 		"")	NOTE="no idle_wake_test verdict"; false ;;
+ 		*)	alone_ok "$n" "$h" "$f" 'idle_wake_test: NOT ASKED — 1 processor(s)' ||
+-			{ [ -n "$NOTE" ] || { out=${out#*idle_wake_test: }; NOTE="idle_wake_test said ${out%% —*}"; }; false; } ;;
++			{ out=${out#*idle_wake_test: }; NOTE="idle_wake_test said ${out%% —*}"; false; } ;;
+ 		esac ;;
+ 	# #963: chora on the network card, from chora.conf.  The harness passes a
+ 	# boot whose chora_test answered with nothing unexplained, and the lines
