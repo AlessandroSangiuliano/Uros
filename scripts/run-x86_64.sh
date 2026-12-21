@@ -338,6 +338,22 @@ entry_has_bundle() {
 # had stopped growing.  The quiet budget and the wall cap still bound it.
 RESTART_RE='reset: -b: the machine restarts|panic: -b: restarting the machine'
 
+# 🔑 A BOOT THAT STAYS UP ON REQUEST ENDS WHERE IT SAYS SO (#1117).  -S parks
+# the boot once the kernel's own tests are done, before any program of a
+# bundle starts, and the machine idles for good -- for an operator to break in
+# (#428) -- saying so in this line first.  Nothing it prints after it is
+# progress: clock_event's windows and the TSC watchdog's lines are idle
+# chatter.  So its run ends at its quiet budget, and since the run's end was
+# asked (2d619be3, 07/12) every such run was said cut short: the fixed arms of
+# entry 12's ablations failed every boot (the comment of 13/12 on #1117).  A
+# quiet budget that runs out after this line is the end of such a boot; one
+# that runs out before it is a boot that stopped short of staying up, and
+# stays a failure, as does the hard cap.  🔴 And only of a boot that does not
+# restart: entries 43 and 52 stay up with -S AND restart with -b, which says
+# so in RESTART_RE's line, and such a boot ends at its restart and nowhere
+# else -- one that went quiet after its stay is a reset that did not happen.
+STAY_RE='startup: staying up on request \(-S\)'
+
 # #1018: where the kernel's log lost bytes on the way to the wire.  char_server's
 # klog forwarder says so where each gap is (#762), and scripts/klog-losses.awk
 # lists those lines, numbered as in the log the verdict names -- RAWLOG inside
@@ -1546,12 +1562,22 @@ fi
 # its conditions name, the kernel tests' summaries only for an entry without a
 # bundle (#1065), a restart, or a death, which the checks above judge.
 _run_end=$(sed -n 's/^  run end:      //p' "$LOG" | tail -n 1)
+# A boot that stays up on request (STAY_RE) and does not restart ends at its
+# quiet budget once it has said so: the live run names that end, and a log from
+# before it did, cut short by its quiet budget, is read the same way.
+_stays=0
+grep -aqE "$RESTART_RE" "$LOG" || ! grep -aqE "$STAY_RE" "$LOG" || _stays=1
 case $_run_end in
-'its end line'|'its restart'|'its death (PANIC_RE)')
+'cut short: nothing arrived for '*)
+	[ $_stays = 0 ] || _run_end="its stay (-S), then nothing for ${_run_end#cut short: nothing arrived for }" ;;
+esac
+case $_run_end in
+'its end line'|'its restart'|'its death (PANIC_RE)'|'its stay (-S), then nothing for '*)
 	;;
 '')
 	_entry=$(sed -n 's/^  entry:        \([0-9][0-9]*\)$/\1/p' "$LOG" | tail -n 1)
 	_end_re="$DONE_RE|$RESTART_RE|$PANIC_RE"
+	[ $_stays = 0 ] || _end_re="$_end_re|$STAY_RE"
 	entry_has_bundle "${_entry:-0}" || _end_re="$_end_re|$KERNEL_TEST_DONE_RE"
 	if ! grep -aqE "$_end_re" "$LOG"; then
 		echo "  FAILED: the run never reached its end: no line of the log is one"
@@ -2721,13 +2747,19 @@ rm -f "$WAITED_LINE"
 # the way it ended goes into the conditions block, which the verdict reads.
 # qemu leaving is the end of a boot that restarts itself (RESTART_RE), and of
 # a death or an end line it left right after; any other is a run that never
-# reached its end.  ⚠️ No word of the field may be one a reader of the log
+# reached its end.  The quiet budget is the end of a boot that said it stays up
+# (STAY_RE), and of no other.  ⚠️ No word of the field may be one a reader of the log
 # greps for: both-accelerators.sh lines up every line that says panic, so a
 # death is named by its pattern (run-conditions.sh says why).
 if [ -z "$RUN_END" ]; then
 	if [ "$CUT_SHORT" = 1 ]; then
 		if [ "$CUT_REASON" = livelock ]; then
 			RUN_END="cut short: still producing output at the hard cap"
+		elif ! grep -aqE "$RESTART_RE" "$LOG" && grep -aqE "$STAY_RE" "$LOG"; then
+			# Not cut short: this is where such a boot ends, so no
+			# stall is walked and the verdict below is the one asked.
+			RUN_END="its stay (-S), then nothing for ${SECS}s"
+			CUT_SHORT=0
 		else
 			RUN_END="cut short: nothing arrived for ${SECS}s"
 		fi
