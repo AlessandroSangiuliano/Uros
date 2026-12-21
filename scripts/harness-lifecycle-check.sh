@@ -160,6 +160,12 @@
 #              and its --check, 2, naming both; and it plans an ablation whose
 #              widen alone has the line, and checks two chains given together
 #              each alone; nothing is built or booted
+#   bundlepairs scripts/bundle-pairs.py, which ci/job.sh and the merge test
+#              ask before they boot (#1117): on the tree, 0, every program of
+#              every bundle a server, a test its session tool judges or one
+#              with a must_report pair; a bundle with a test no pair names,
+#              1, naming it; and a pair that says its test by another name
+#              counts only when its fourth argument names the program
 #
 # Each line ends PASS or WRONG; a check that could not be posed says NOT
 # ASKED.  The boots are entry 6's, which ends as soon as ring 3 has answered --
@@ -195,7 +201,7 @@ BUILD=${UROS_BUILD_DIR:-$REPO/uros/build-x86_64}
 LOCK=/tmp/uros-x86_64-run.lock
 ENTRY=6
 KVM=()
-ONLY=bystander,signals,lockover,refuse,tools,endstop,orphan,killed,unitstop,mtstop,abstop,jobstop,jobfail,jobnokvm,deafqemu,expectcut,runexpect,klogloss,longline,bundleend,noentry,runend,judgeharness,toolsdisk,refstale,fixedexpect,tries,suiteruns,i386judge,slots,slotsstop,onecommand
+ONLY=bystander,signals,lockover,refuse,tools,endstop,orphan,killed,unitstop,mtstop,abstop,jobstop,jobfail,jobnokvm,deafqemu,expectcut,runexpect,klogloss,longline,bundleend,noentry,runend,judgeharness,toolsdisk,refstale,fixedexpect,tries,suiteruns,i386judge,slots,slotsstop,onecommand,bundlepairs
 OUT=$HOME/uros-tests/lifecycle/$(date +%Y%m%d-%H%M%S)
 
 while [ $# -gt 0 ]; do
@@ -2164,6 +2170,52 @@ if wanted onecommand; then
 		say "onecommand chains" "--check of two chains given together, each with one patch of Script: lines: each checked alone, 0" PASS
 	else
 		say "onecommand chains" "--check of two chains given together, each with one patch of Script: lines: it came back $r ($OC/chains.out)" WRONG
+	fi
+fi
+
+# #1117: scripts/bundle-pairs.py, which ci/job.sh and the merge test ask before
+# they boot, asked of the tree, which must pass, and of bundles and a harness
+# made here: a bundle with a test no pair names must be refused, 1, naming it;
+# and a pair whose lines say its test by another name counts only when its
+# fourth argument names the program, as dma_reclaim_test's and hal_bar_test's
+# do.  Nothing is built or booted.
+if wanted bundlepairs; then
+	BP=$OUT/bundlepairs
+	rm -rf "$BP"
+	mkdir -p "$BP"
+	bp() {	# OUTPUT-NAME ARGUMENT...
+		local o=$1
+		shift
+		python3 "$REPO/scripts/bundle-pairs.py" "$@" > "$BP/$o.out" 2>&1
+	}
+	bp tree
+	r=$?
+	if [ $r = 0 ] && grep -q '^bundle-pairs: every program of [1-9][0-9]* bundle(s), ' "$BP/tree.out"; then
+		say "bundlepairs tree" "every program of the tree's bundles: $(sed -n 's/^bundle-pairs: every program of \([0-9]* bundle(s), [0-9]* in all\).*/\1/p' "$BP/tree.out"), each paired or no test, 0" PASS
+	else
+		say "bundlepairs tree" "the tree's bundles: it came back $r -- $(grep -c -- '-- WRONG' "$BP/tree.out") program(s) with no pair: $(sed -n 's/^bundle-pairs: \([a-z0-9_]*\), .*/\1/p' "$BP/tree.out" | tr '\n' ' ')($BP/tree.out)" WRONG
+	fi
+	printf '%s\n' "name_server name_server" "cap_server cap_server" "-H bp9999_pairless_test bp9999_pairless_test" > "$BP/unpaired.conf"
+	bp unpaired --conf "$BP/unpaired.conf"
+	r=$?
+	if [ $r = 1 ] && grep -q '^bundle-pairs: bp9999_pairless_test, .* -- WRONG' "$BP/unpaired.out"; then
+		say "bundlepairs unpaired" "a bundle starting a test no pair names: refused, 1, naming it" PASS
+	else
+		say "bundlepairs unpaired" "a bundle starting a test no pair names: it came back $r without naming it ($BP/unpaired.out)" WRONG
+	fi
+	printf '%s\n' "cap_server cap_server" "bp9999_renamed_test bp9999_renamed_test" > "$BP/renamed.conf"
+	printf '%s\n' "must_report 'bp9999: started' 'bp9999: [0-9]* of [0-9]* arms passed' \\" \
+		"	'A test whose lines say it by another name.' \\" "	'bp9999_renamed_test'" > "$BP/named.sh"
+	printf '%s\n' "must_report 'bp9999: started' 'bp9999: [0-9]* of [0-9]* arms passed' \\" \
+		"	'A test whose lines say it by another name.'" > "$BP/unnamed.sh"
+	bp named --conf "$BP/renamed.conf" --harness "$BP/named.sh"
+	r=$?
+	bp unnamed --conf "$BP/renamed.conf" --harness "$BP/unnamed.sh"
+	s=$?
+	if [ $r = 0 ] && [ $s = 1 ] && grep -q '^bundle-pairs: bp9999_renamed_test, .* -- WRONG' "$BP/unnamed.out"; then
+		say "bundlepairs renamed" "a pair whose lines say its test by another name: paired, 0, with its fourth argument the program's name; refused, 1, without it" PASS
+	else
+		say "bundlepairs renamed" "a pair whose lines say its test by another name: $r with its fourth argument the program's name, $s without ($BP/named.out, $BP/unnamed.out)" WRONG
 	fi
 fi
 
