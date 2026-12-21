@@ -1,0 +1,27 @@
+Kind: ablation
+Issue: #1118
+Takes out: char_test's count compared -- the char judge prints it and asks nothing of it again, as before bbac35c3, so that 2 of 2 passes without [3] and 2 of 3 passes, and harness-lifecycle-check.sh's judgecounts says so
+Script: scripts/harness-lifecycle-check.sh
+Script: --only
+Script: judgecounts
+Expect: lifecycle: judgecounts (char3|charcount): exit 0, .* -- WRONG
+Premise: lifecycle: judgecounts char3: merge-test: -J char -- WRONG \(char_test did not ask \[3\]: char_test: 2 of 2 arms passed\) -- PASS
+Note: judgecounts boots nothing: merge-test-x86_64.sh -J judges logs the check writes, so either accelerator reads the same.  The run of the fixed arm says "lifecycle: 7 PASS, 0 WRONG, 0 NOT ASKED"; in the ablated arm "judgecounts char3" and "judgecounts charcount" say WRONG.
+
+diff --git a/scripts/merge-test-x86_64.sh b/scripts/merge-test-x86_64.sh
+index cea748d4b..9578e3e41 100755
+--- a/scripts/merge-test-x86_64.sh
++++ b/scripts/merge-test-x86_64.sh
+@@ -1185,11 +1185,7 @@ judge() {	# entry verdict log-of-the-harness full-log accelerator -smp
+ 		grep -aq 'console: COM1 handed over to its driver' "$f" &&
+ 		grep -aq "char_server: forwarding the kernel's klog to the tty it now owns" "$f" &&
+ 		out=$(grep -aoE 'char_test: [0-9]+ of [0-9]+ arms passed' "$f" | tail -n 1) &&
+-		[ -n "$out" ] && NOTE=$out &&
+-		unasked=$(grep -aoE 'char_test: \[[0-9]+\] NOT ASKED' "$f" | grep -oE '\[[0-9]+\]' | grep -vx '\[2\]' | tr '\n' ' ') &&
+-		{ [ -z "$unasked" ] || { NOTE="char_test did not ask ${unasked% }: $out"; false; }; } &&
+-		{ out=${out#char_test: }; [ "${out%% of *}" = "$(printf '%s' "${out#* of }" | cut -d' ' -f1)" ] ||
+-		  { NOTE="char_test: $out, an arm it asked did not pass"; false; }; } ;;
++		[ -n "$out" ] && NOTE=$out ;;
+ 	# #952: the ush build, typed at by ush-x86_64.py.  Its count is the
+ 	# verdict, every command of its list answered and at least one: a
+ 	# session that stopped at a command says fewer, and one that never got
