@@ -171,6 +171,15 @@
 #              with a must_report pair; a bundle with a test no pair names,
 #              1, naming it; and a pair that says its test by another name
 #              counts only when its fourth argument names the program
+#   endwrong   a test's own failure ends its pair, and a WRONG is shown as one
+#              (#1117): over a stand-in's boot of entry 14, by --judge,
+#              preempt_test, fpu_stress, state_test, ast_test and sig_test
+#              ending in their failures FAIL on them, each shown among the
+#              unexplained lines, and passing, pass; fpu_stress started with
+#              four threads, and state_test's second half with only the
+#              flavour dispatch's PASS, FAIL, never ended; and act_test started,
+#              an arm's WRONG and nothing more FAILS, never ended, the WRONG
+#              shown beneath
 #
 # Each line ends PASS or WRONG; a check that could not be posed says NOT
 # ASKED.  The boots are entry 6's, which ends as soon as ring 3 has answered --
@@ -206,7 +215,7 @@ BUILD=${UROS_BUILD_DIR:-$REPO/uros/build-x86_64}
 LOCK=/tmp/uros-x86_64-run.lock
 ENTRY=6
 KVM=()
-ONLY=bystander,signals,lockover,refuse,tools,endstop,orphan,killed,unitstop,mtstop,abstop,jobstop,jobfail,jobnokvm,deafqemu,expectcut,runexpect,klogloss,longline,bundleend,noentry,runend,judgeharness,toolsdisk,refstale,fixedexpect,tries,suiteruns,i386judge,slots,slotsstop,onecommand,stayend,bundlepairs
+ONLY=bystander,signals,lockover,refuse,tools,endstop,orphan,killed,unitstop,mtstop,abstop,jobstop,jobfail,jobnokvm,deafqemu,expectcut,runexpect,klogloss,longline,bundleend,noentry,runend,judgeharness,toolsdisk,refstale,fixedexpect,tries,suiteruns,i386judge,slots,slotsstop,onecommand,stayend,bundlepairs,endwrong
 OUT=$HOME/uros-tests/lifecycle/$(date +%Y%m%d-%H%M%S)
 
 while [ $# -gt 0 ]; do
@@ -1635,7 +1644,7 @@ if wanted stayend; then
 				echo 'echo "reset: -b: the machine restarts after the quiet census, the stand-in of the stayend check"'
 			# state_test's line when it passes, which is no end line
 			# (KERNEL_TEST_DONE_RE takes its failures and NOT ASKED).
-			echo 'echo "state_test: PASS — 11 checks on the flavour dispatch: the stand-in of the stayend check"'
+			echo 'echo "state_test: PASS — 54 checks on the flavour dispatch: the stand-in of the stayend check"'
 			echo 'echo "startup: first thread"'
 			[ $c = staycut ] ||
 				echo 'echo "startup: staying up on request (-S) — the machine idles here; press Ctrl-\\ on the console for the debugger (#428)"'
@@ -2303,6 +2312,152 @@ if wanted bundlepairs; then
 		say "bundlepairs renamed" "a pair whose lines say its test by another name: paired, 0, with its fourth argument the program's name; refused, 1, without it" PASS
 	else
 		say "bundlepairs renamed" "a pair whose lines say its test by another name: $r with its fourth argument the program's name, $s without ($BP/named.out, $BP/unnamed.out)" WRONG
+	fi
+fi
+
+# ── endwrong ──────────────────────────────────────────────────────────
+# #1117: a test's own failure ends its pair, and a WRONG is shown as one.
+# preempt_test's, fpu_stress's, state_test's and ast_test's pairs ended at
+# PASS alone, and sig_test's at its count of no failures, so a test that ended
+# in its own failure was said never to have ended; and must_report exits
+# before the list of unexplained lines, so its WRONG was in no line of the
+# verdict.  A stand-in in front of the real qemu prints a boot of entry 14 to
+# its end, as runend's end does, and its log, with a test's lines put in after
+# state_test's, is judged by --judge.  The lines are the kernel's and the
+# programs' own, from their logs or their sources:
+#   pass         each of the five started and passed: passed;
+#   sig          sig_test's FAIL and its count of one failure,
+#   signoproc    sig_test's WRONG when proc_server never came, and no count,
+#   preempt, fpu, state, ast   the test's start and its WRONG, fpu_stress's and
+#                state_test's with their summaries of failures: FAILED, the
+#                failure among the unexplained lines and no pair said unended;
+#   fpufour      fpu_stress started with four threads, and nothing more: FAILED,
+#                never ended -- a start a count in its pattern did not see;
+#   stateflavour state_test's second half started, and only the flavour
+#                dispatch's PASS, of a count `PASS — 11' took: FAILED, never
+#                ended;
+#   quiet        act_test started, an arm's WRONG, and nothing more: FAILED,
+#                never ended, the WRONG beneath as unexplained.
+if wanted endwrong; then
+	EW=$OUT/endwrong
+	mkdir -p "$EW/bin"
+	{
+		echo '#!/bin/bash'
+		echo '# A guest of entry 14 whose log the endwrong check makes its own from (#1117).'
+		echo 'echo "UrMach x86-64: reached 32-bit multiboot entry"'
+		echo 'echo "UrMach x86-64: entering setup_main"'
+		echo 'echo "startup: first thread"'
+		echo 'echo "state_test: PASS — 54 checks on the flavour dispatch: counts, refusals, and 44 words of registers out and back (#408)"'
+		echo 'echo "cow_test: started"'
+		echo 'echo "cow_test: 3 of 3 arms passed"'
+		echo 'while :; do sleep 1 & wait $!; done'
+	} > "$EW/bin/qemu-system-x86_64"
+	chmod +x "$EW/bin/qemu-system-x86_64"
+	KEPT_PATH=$PATH
+	PATH=$EW/bin:$PATH
+	UROS_X86_64_LOG="$EW/base.log" "$REPO/scripts/run-x86_64.sh" "${KVM[@]}" \
+		--entry 14 120 > "$EW/base.out" 2>&1
+	ew_rc_base=$?
+	PATH=$KEPT_PATH
+	ew_head() {	# FILE: the verdict's first line
+		grep -m1 -E '^  (passed|FAILED|NOT SEEN WHOLE)' "$1" || echo "no verdict"
+	}
+	ew_make() {	# NAME LINE...: the base's log with LINEs after state_test's
+		local n=$1
+		shift
+		awk -v extra="$(printf '%s\n' "$@")" '{ print } /^state_test: / { print extra }' \
+			"$EW/base.log" > "$EW/$n.log"
+	}
+	EW_PRE_START='preempt_test: starting — three threads bound to processor 0, clock hpet at 100 Hz'
+	EW_FPU_START='fpu_stress: 3 threads on processor 1, one vector pattern each, watched from processor 3 (XSAVEOPT/XRSTOR)'
+	EW_STATE_START='state_test: the target is parked on processor 0 with TH_RUN clear; asking it for its registers'
+	EW_AST_START='ast_test: arming AST_APC inside the assert_wait window on processor 0, 20 times — an unfixed kernel cannot finish the first (#463)'
+	EW_SIG_START='=== sig_test (proc_server v0.2.0/v0.3.0/v0.4.0 / #238 + #239 + #240) ==='
+	if [ "$ew_rc_base" != 0 ] ||
+	   ! grep -q '^  passed: reached the end, nothing unexplained' "$EW/base.out"; then
+		say endwrong "the stand-in's run to entry 14's end did not pass as it is: exit $ew_rc_base, $(ew_head "$EW/base.out") ($EW/base.out), so nothing made from it could be asked" "NOT ASKED"
+	else
+		ew_make pass "$EW_PRE_START" \
+			'preempt_test: PASS — processor 0 was taken from a running thread and given to another 10 times in 100 ticks, where a quantum of 10 ticks promises about 10 (#723)' \
+			"$EW_FPU_START" \
+			'fpu_stress: PASS — 3 threads shared processor 1 for a second, each holding a different pattern in all sixteen vector registers, and every one of them read its own back (XSAVEOPT/XRSTOR)' \
+			"$EW_STATE_START" \
+			'state_test: PASS — 11 checks through thread_get_state and thread_set_state on a stopped thread: the caller refused, the target held, and the registers out and back (#408)' \
+			"$EW_AST_START" \
+			'ast_test: PASS — 20 rounds with AST_APC pending across an outstanding assert_wait, on processor 0: a kernel-mode trap return deferred it instead of running the handler (#463)' \
+			"$EW_SIG_START" '=== sig_test: 15 PASS, 0 FAIL ==='
+		ew_make sig "$EW_SIG_START" '  FAIL: SIGXCPU did not end a task with no signal port (line 446)' \
+			'=== sig_test: 14 PASS, 1 FAIL ==='
+		ew_make signoproc "$EW_SIG_START" '  sig_test: proc_server never appeared -- WRONG'
+		ew_make preempt "$EW_PRE_START" \
+			'preempt_test: WRONG — processor 0 changed hands 100 times in 100 ticks, where a quantum of 10 ticks promises about 10 (#723)'
+		ew_make fpu "$EW_FPU_START" \
+			'fpu_stress: WRONG — thread 2 held pattern 0x0202020202020202 and read back differences 0x00000000000000ff: vector state did not survive being taken off the processor (#408)' \
+			'fpu_stress: 1 of 3 threads came back wrong'
+		ew_make state "$EW_STATE_START" \
+			'state_test: WRONG — a kernel thread with no user frame reported registers through thread_get_state (#408)' \
+			"state_test: WRONG — the refused thread_get_state wrote into the caller's buffer (#408)" \
+			'state_test: 2 of 11 checks through the entry points failed'
+		ew_make ast "$EW_AST_START" \
+			"ast_test: WRONG — 3 of 20 rounds after thirty seconds, armed 4 times: the probe is wedged, which is this defect's quiet face (#463)"
+		ew_make fpufour 'fpu_stress: 4 threads on processor 1, one vector pattern each, watched from processor 3 (XSAVEOPT/XRSTOR)'
+		ew_make stateflavour "$EW_STATE_START"
+		sed -i 's/^state_test: PASS — 54 checks on the flavour dispatch/state_test: PASS — 112 checks on the flavour dispatch/' \
+			"$EW/stateflavour.log"
+		ew_make quiet 'act_test: started (#475, #474)' \
+			'act_test: [42] the message came back as id 42, 48 bytes — WRONG (#870)'
+		for n in pass sig signoproc preempt fpu state ast fpufour stateflavour quiet; do
+			"$REPO/scripts/run-x86_64.sh" --judge "$EW/$n.log" > "$EW/$n.judge" 2>&1
+			eval "ew_rc_$n=\$?"
+		done
+		if [ "$ew_rc_pass" = 0 ] && grep -q '^  passed: reached the end, nothing unexplained' "$EW/pass.judge"; then
+			say "endwrong pass" "the five started and passed: passed" PASS
+		else
+			say "endwrong pass" "the five started and passed: exit $ew_rc_pass, $(ew_head "$EW/pass.judge") ($EW/pass.judge)" WRONG
+		fi
+		for n in sig signoproc preempt fpu state ast; do
+			case $n in
+			sig)	what="sig_test's FAIL and its count of one failure"
+				want='=== sig_test: 14 PASS, 1 FAIL ===' ;;
+			signoproc) what="sig_test's WRONG when proc_server never came"
+				want='sig_test: proc_server never appeared -- WRONG' ;;
+			preempt) what="preempt_test started and its WRONG"
+				want='preempt_test: WRONG — processor 0 changed hands 100 times' ;;
+			fpu)	what="fpu_stress started, its WRONG and its summary"
+				want='fpu_stress: WRONG — thread 2 held pattern' ;;
+			state)	what="state_test's second half started, its WRONGs and its summary"
+				want='state_test: WRONG — a kernel thread with no user frame' ;;
+			ast)	what="ast_test started and its WRONG"
+				want='ast_test: WRONG — 3 of 20 rounds after thirty seconds' ;;
+			esac
+			eval "rc=\$ew_rc_$n"
+			if [ "$rc" = 1 ] && grep -q '^  FAILED: [0-9]* unexplained:$' "$EW/$n.judge" &&
+			   grep -qF -- "$want" "$EW/$n.judge" && ! grep -q 'never did' "$EW/$n.judge"; then
+				say "endwrong $n" "$what: FAILED, the failure among the unexplained lines" PASS
+			else
+				say "endwrong $n" "$what: exit $rc, $(ew_head "$EW/$n.judge") ($EW/$n.judge)" WRONG
+			fi
+		done
+		if [ "$ew_rc_fpufour" = 1 ] &&
+		   grep -q "^  FAILED: 'fpu_stress: .* never did" "$EW/fpufour.judge"; then
+			say "endwrong fpufour" "fpu_stress started with four threads, and nothing more: FAILED, never ended" PASS
+		else
+			say "endwrong fpufour" "fpu_stress started with four threads, and nothing more: exit $ew_rc_fpufour, $(ew_head "$EW/fpufour.judge") ($EW/fpufour.judge)" WRONG
+		fi
+		if [ "$ew_rc_stateflavour" = 1 ] &&
+		   grep -q "^  FAILED: 'state_test: the target is parked' appeared and .* never did" "$EW/stateflavour.judge"; then
+			say "endwrong stateflavour" "state_test's second half started, and only the flavour dispatch's PASS of 112: FAILED, never ended" PASS
+		else
+			say "endwrong stateflavour" "state_test's second half started, and only the flavour dispatch's PASS of 112: exit $ew_rc_stateflavour, $(ew_head "$EW/stateflavour.judge") ($EW/stateflavour.judge)" WRONG
+		fi
+		if [ "$ew_rc_quiet" = 1 ] &&
+		   grep -q "^  FAILED: 'act_test: started' appeared and .* never did" "$EW/quiet.judge" &&
+		   grep -q '^          and 1 unexplained (#1117):$' "$EW/quiet.judge" &&
+		   grep -qF -- 'act_test: [42] the message came back as id 42, 48 bytes — WRONG (#870)' "$EW/quiet.judge"; then
+			say "endwrong quiet" "act_test started, an arm's WRONG and nothing more: FAILED, never ended, the WRONG beneath" PASS
+		else
+			say "endwrong quiet" "act_test started, an arm's WRONG and nothing more: exit $ew_rc_quiet, $(ew_head "$EW/quiet.judge"), the WRONG $(grep -qF -- 'the message came back as id 42' "$EW/quiet.judge" && echo shown || echo 'not shown') ($EW/quiet.judge)" WRONG
+		fi
 	fi
 fi
 
