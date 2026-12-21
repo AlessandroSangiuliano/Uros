@@ -424,12 +424,39 @@ mapfile -t SCREEN < <(for p in "${EXPANDED[@]}"; do header "$p" Screen; done)
 # #618: a test that is a script of its own.  Script: lines, the first the
 # script's path in the tree and each one after it one argument, run every arm
 # with that script of the arm's own tree, its build in UROS_BUILD_DIR and
-# --kvm under KVM, and Expect: is matched against what it printed, and the log
-# of a boot it made through run-x86_64.sh beside it (#1102).  For what
-# no single run's log can show: a run interrupted, and what it left behind.
+# its arm's accelerator, --kvm under KVM and --tcg under TCG (#1118), and
+# Expect: is matched against what it printed, and the log of a boot it made
+# through run-x86_64.sh beside it (#1102).  For what no single run's log can
+# show: a run interrupted, and what it left behind.
 mapfile -t SCRIPT < <(for p in "${EXPANDED[@]}"; do header "$p" Script; done)
 [ ${#SCREEN[@]} -gt 0 ] && [ ${#SCRIPT[@]} -gt 0 ] &&
 	die 2 "the patches have both Screen: and Script: lines: an arm is run one way"
+# 🔴 #1118: AND THE SCRIPT TAKES BOTH.  Only --kvm was said, under KVM, and the
+# merge test, which reads a letter a flag, refused it: each of the 19 ablations
+# that ran it said "Accel: tcg", to be run in the one arm told nothing, and 13
+# booted under KVM by an -a of their own, the header saying an accelerator the
+# boots did not have.  A script that names neither flag -- a check that boots
+# nothing says in a line that it ignores them -- would take the one it was not
+# written for as its own argument, and is refused here, before anything is
+# built, where a run of it would have said it could not run.  It is read as
+# the arms have it: at the revision they are made of, and at --before's, whose
+# scripts, older than #1118, may know --kvm alone.
+if [ ${#SCRIPT[@]} -gt 0 ]; then
+	for r in "$REV" ${BREV:+"$BREV"}; do
+		src=$(git -C "$REPO" show "$r:${SCRIPT[0]}" 2>/dev/null) ||
+			die 2 "${SCRIPT[0]}, a Script:, is no file of $(git -C "$REPO" rev-parse --short "$r")"
+		for flag in --kvm --tcg; do
+			grep -q -e "$flag" <<< "$src" ||
+				die 2 "${SCRIPT[0]} at $(git -C "$REPO" rev-parse --short "$r") is told its arm's accelerator, --kvm or --tcg, and names no $flag: it would take it for an argument of its own (#1118)"
+		done
+	done
+fi
+# #1118: a Script:'s arguments under ACC, in SARGS: what the plan says of each
+# accelerator and what each arm of it runs, one list, so that the plan cannot
+# say one command line and the arms run another.
+script_args() {	# ACC
+	SARGS=("--$1" "${SCRIPT[@]:1}")
+}
 
 # #970: build options of the patches' own.  Option: lines, one CMake -D each,
 # which every arm's build takes after the main build's configuration: for a
@@ -566,6 +593,11 @@ if [ $PLAN = 1 ]; then
 		read_from="what fbcons-readback.py printed"
 	elif [ ${#SCRIPT[@]} -gt 0 ]; then
 		echo "ablate: plan: ${SCRIPT[0]} is run, given: ${SCRIPT[*]:1}"
+		# #1118: and told its arm's accelerator, as each arm runs it.
+		for a in "${ACCELS[@]}"; do
+			script_args "$a"
+			echo "ablate: plan: under $a, as ${SCRIPT[0]} ${SARGS[*]}"
+		done
 		read_from="what ${SCRIPT[0]} printed, or of the log of a boot it made,"
 	else
 		echo "ablate: plan: run-x86_64.sh is given: ${RUN[*]}"
@@ -851,9 +883,10 @@ launch_arm() {	# ARM INDEX
 		# writes the log beside this output, not over the
 		# default one, which every arm would share (#591).
 		log="$RUNDIR/$arm-$acc-$b.out"
+		script_args "$acc"
 		UROS_BUILD_DIR="$RUNDIR/$arm/uros/build-x86_64" \
 		UROS_X86_64_LOG="$RUNDIR/$arm-$acc-$b.log" \
-			env --default-signal=INT,QUIT "$RUNDIR/$arm/${SCRIPT[0]}" "${kvm[@]}" "${SCRIPT[@]:1}" \
+			env --default-signal=INT,QUIT "$RUNDIR/$arm/${SCRIPT[0]}" "${SARGS[@]}" \
 			> "$log" 2>&1 <&0 &
 	else
 		# #1130: in its slot when the arms boot side by side.
