@@ -1,0 +1,19 @@
+Kind: ablation
+Issue: #610
+Takes out: the take-back by IOVA (domain_unmap()) in grant_take_back() -- a translated grant is unmapped again by its first frame and its whole size through iommu_domain_map() with no access, as the revoke did: the interrupt range's guard refuses that range for a scatter-gather grant whose first frame lies within the size below 0xFEE00000, so the boot's scratch grant at 0xFEDFF000 is left mapped, in each table format, and a revoke would answer that it was still mapped and keep its pages
+Run: --entry 0 300 -smp 1
+Expect: grants taken back from scratch domains, 2 wrong — WRONG
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu.c b/uros/src/mach_kernel/x86_64/cpu/iommu.c
+index 7815eb8fe..1c54de3bd 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/iommu.c
++++ b/uros/src/mach_kernel/x86_64/cpu/iommu.c
+@@ -4259,7 +4259,7 @@ static int grant_take_back(struct device_domain *s,
+ 	if (g->pages != 0)
+ 		return identity_unmap(s, g->pages, (unsigned)(g->size / 4096u));
+ 
+-	return domain_unmap(&s->domain, g->iova, g->size);
++	return iommu_domain_map(&s->domain, g->iova, g->pa, g->size, 0, 0);
+ }
+ 
+ static int revoke_locked(uint16_t bdf, uint64_t pa, uint64_t size)
