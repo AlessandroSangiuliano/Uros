@@ -662,6 +662,11 @@ bridge_confined(void)
  * still reach is what the kernel has to go on knowing, so that the buffer's
  * free takes it back or keeps the pages.  Counted as nobody's, with the bridge
  * still in the domain, is a FAIL.
+ *
+ * And so it does where the kernel refused the mapping and could not take back
+ * what it had mapped of it, if it counts the bridge all the same: the page is
+ * then freed first, with the bridge in its domain, and the free is what has to
+ * take it back.  Refused and counted as nobody's is a FAIL here as before.
  */
 static void
 a_claim_takes_its_grants(void)
@@ -711,6 +716,19 @@ a_claim_takes_its_grants(void)
 						   CAP_OP_DMA_DEVICE_WRITE,
 						   (char *)&t, sizeof(t), &dma);
 	(void) device_dma_region_users(device_port, rid, &u0);
+	if (kr == KERN_SUCCESS && kr_map != KERN_SUCCESS && u0 == 1) {
+		(void) vm_deallocate(mach_task_self(), (vm_address_t)pa_list,
+				     pa_cnt * sizeof(vm_address_t));
+		kr = device_dma_free(device_port, DEVICE_DMA_NO_BDF, kva, 4096);
+		kr_rev = cap_revoke(bridge_claim_cap);
+		printf("dma_reclaim: [7] a claim takes its grants — NOT "
+		       "ASKED, the kernel refused the mapping (kr=%d), could "
+		       "not take back what it had mapped, and counted it until "
+		       "the page was freed (kr=%d), before the claim was "
+		       "revoked (kr=%d) (#610)\n", (int)kr_map, (int)kr,
+		       (int)kr_rev);
+		return;
+	}
 	if (kr_map == KERN_SUCCESS)
 		kr_rev = cap_revoke(bridge_claim_cap);
 	(void) device_dma_region_users(device_port, rid, &u1);
