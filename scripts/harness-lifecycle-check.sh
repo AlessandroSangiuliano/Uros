@@ -249,7 +249,9 @@
 #
 # Usage:  harness-lifecycle-check.sh [--kvm|--tcg] [--only CHECK[,CHECK...]] [--out DIR]
 # Exit:   0 every check PASS · 1 a check WRONG · 2 it could not be run (the
-#         lock already held, no build)
+#         lock already held, no build, a check's name it does not have) · 4 no
+#         check WRONG and one or more NOT ASKED, which is not a pass either:
+#         ablate.sh says the arm was not asked (#1010)
 #
 # The build is UROS_BUILD_DIR's, or uros/build-x86_64, as run-x86_64.sh's.
 
@@ -274,7 +276,8 @@ BUILD=${UROS_BUILD_DIR:-$REPO/uros/build-x86_64}
 LOCK=/tmp/uros-x86_64-run.lock
 ENTRY=6
 KVM=()
-ONLY=bystander,signals,lockover,refuse,tools,endstop,orphan,killed,unitstop,mtstop,abstop,jobstop,jobfail,jobnokvm,deafqemu,expectcut,runexpect,klogloss,longline,bundleend,noentry,runend,judgeharness,toolsdisk,refstale,fixedexpect,tries,suiteruns,i386judge,slots,slotsstop,onecommand,stayend,bundlepairs,endwrong,flavourlog,i386flavour,keyedpairs,minors,alonecpus,flagtook,judgecounts,notstarted,acceltold
+CHECKS=bystander,signals,lockover,refuse,tools,endstop,orphan,killed,unitstop,mtstop,abstop,jobstop,jobfail,jobnokvm,deafqemu,expectcut,runexpect,klogloss,longline,bundleend,noentry,runend,judgeharness,toolsdisk,refstale,fixedexpect,tries,suiteruns,i386judge,slots,slotsstop,onecommand,stayend,bundlepairs,endwrong,flavourlog,i386flavour,keyedpairs,minors,alonecpus,flagtook,judgecounts,notstarted,acceltold
+ONLY=$CHECKS
 OUT=$HOME/uros-tests/lifecycle/$(date +%Y%m%d-%H%M%S)
 
 while [ $# -gt 0 ]; do
@@ -285,6 +288,15 @@ while [ $# -gt 0 ]; do
 	--only)	ONLY=$2; shift 2 ;;
 	--out)	OUT=$2; shift 2 ;;
 	*)	echo "usage: $0 [--kvm|--tcg] [--only CHECK[,CHECK...]] [--out DIR]" >&2; exit 2 ;;
+	esac
+done
+# #1010: a name no check has, mistyped or since renamed, asked nothing and
+# ended with 0, "0 PASS, 0 WRONG, 0 NOT ASKED": refused.
+[ -n "${ONLY//,/}" ] || { echo "lifecycle: --only names no check" >&2; exit 2; }
+for c in ${ONLY//,/ }; do
+	case ",$CHECKS," in
+	*",$c,"*) ;;
+	*)	echo "lifecycle: --only $c: no check has that name, of ${CHECKS//,/, }" >&2; exit 2 ;;
 	esac
 done
 
@@ -3371,4 +3383,8 @@ if wanted acceltold; then
 fi
 
 echo "lifecycle: $pass PASS, $wrong WRONG, $unasked NOT ASKED -- $OUT"
-[ $wrong = 0 ]
+[ $wrong = 0 ] || exit 1
+# #1010: and a check NOT ASKED is not a pass either, as this file's header and
+# the boot scripts beside it say.
+[ $unasked = 0 ] || exit 4
+exit 0

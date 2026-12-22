@@ -23,8 +23,9 @@
 #
 # Usage:  scripts/census-release-check.sh [--kvm|--tcg] [--out DIR]
 # The build is UROS_BUILD_DIR's, or uros/build-x86_64, as run-x86_64.sh's.
-# Each line ends PASS, WRONG or NOT ASKED.  Exit status: 0 no WRONG · 1 a
-# WRONG · 2 the command line is wrong.
+# Each line ends PASS, WRONG or NOT ASKED.  Exit status: 0 every line PASS ·
+# 1 a WRONG · 2 the command line is wrong · 4 no WRONG and one or more NOT
+# ASKED, which is not a pass either (#1010).
 
 set -u
 
@@ -55,7 +56,7 @@ flavor=$(sed -n 's/^UROS_KERNEL_FLAVOR:[A-Z]*=//p' "$BUILD/CMakeCache.txt" 2>/de
 if [ "$flavor" != release ]; then
 	say build "the build in $BUILD is ${flavor:-of no flavour}, not release: it takes the census in every boot and runs census_test on -c, and nothing is asked of it" "NOT ASKED"
 	echo "census-release: $pass PASS, $wrong WRONG, $unasked NOT ASKED -- $OUT"
-	exit 0
+	exit 4
 fi
 
 END_RE='^taskpanic_load: .*no load'
@@ -104,4 +105,6 @@ else
 fi
 
 echo "census-release: $pass PASS, $wrong WRONG, $unasked NOT ASKED -- $OUT"
-[ "$wrong" = 0 ]
+[ "$wrong" = 0 ] || exit 1
+[ "$unasked" = 0 ] || exit 4
+exit 0
