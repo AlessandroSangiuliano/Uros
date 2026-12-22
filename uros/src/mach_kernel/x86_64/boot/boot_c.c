@@ -7013,8 +7013,10 @@ static void iommu_selftest(void)
 		if (ok) {
 			kputs(" — each entry stepped by its own length, an ACPI"
 			      "-named device by its UID, no device named"
-			      " that the entries do not name (#681), and each"
-			      " with the pass bits its entry gives (#684)\r\n");
+			      " that the entries do not name (#681), each"
+			      " with the pass bits its entry gives (#684), and"
+			      " with the id an alias entry says it sends as"
+			      " (#610)\r\n");
 		} else {
 			kputs(" — WRONG, the walk misread ");
 			kputs(which ? which : "a block");
@@ -7041,13 +7043,36 @@ static void iommu_selftest(void)
 		if (ok) {
 			kputs(" — a DRHD or RMRR short of its fixed part makes"
 			      " the walk inexact, a DRHD's size is read from its"
-			      " four bits, and each engine keeps its PCI segment"
-			      " (#683)\r\n");
+			      " four bits, each engine keeps its PCI segment"
+			      " (#683), and a scope's path is followed through"
+			      " its bridges to the device (#610)\r\n");
 		} else {
 			kputs(" — WRONG, the walk misread ");
 			kputs(which ? which : "a block");
 			kputs(" (#683)\r\n");
 		}
+	}
+
+	/*
+	 * #610: and AMD's memory definition blocks, which no board here has:
+	 * a region's flags, its segment and "for every device" were all
+	 * dropped, so one no device may reach read as one its devices must.
+	 */
+	{
+		unsigned ran = 0, wrong = 0;
+		int ok = iommu_ivmd_check(&ran, &wrong);
+
+		kputs("UrMach x86-64: ");
+		kputdec(ran);
+		kputs(" literal IVMD blocks read, ");
+		kputdec(wrong);
+		kputs(" wrong");
+		kputs(ok ? " — a region with its segment, its devices or every"
+			   " one, and what they may do there, never included"
+			   " (#610)\r\n"
+			 : " — WRONG, a region no device may reach would be"
+			   " mapped for one, or one it must would not (#610)"
+			   "\r\n");
 	}
 
 	/*
@@ -7588,6 +7613,20 @@ static void iommu_selftest(void)
 				kputdec(sc->dev);
 				kputs(".");
 				kputdec(sc->func);
+				/*
+				 * A range, as AMD's tables give one (#610): it
+				 * read as its first device alone.
+				 */
+				if (sc->last_bus != sc->bus
+				    || sc->last_dev != sc->dev
+				    || sc->last_func != sc->func) {
+					kputs("-");
+					kputdec(sc->last_bus);
+					kputs(":");
+					kputdec(sc->last_dev);
+					kputs(".");
+					kputdec(sc->last_func);
+				}
 				if (sc->kind == IOMMU_SCOPE_IOAPIC)
 					kputs("(ioapic)");
 				else if (sc->kind == IOMMU_SCOPE_HPET)
@@ -7603,13 +7642,32 @@ static void iommu_selftest(void)
 				else if (sc->kind == IOMMU_SCOPE_NAMESPACE)
 					kputs("(acpi)");
 				/*
-				 * A path longer than one hop means the bus
-				 * above is where the ROUTE starts, not where
-				 * the device is.  Said here rather than
-				 * silently, because the two look identical.
+				 * A path longer than one hop was followed to
+				 * the device; where a bridge of it is not
+				 * there, the bus above is where the ROUTE
+				 * starts (#610).  Said, because the two look
+				 * identical.
 				 */
-				if (sc->depth > 1)
+				if (!sc->located)
+					kputs("(a route that ends nowhere)");
+				else if (sc->depth > 1)
 					kputs("(behind bridges)");
+				if (sc->below_first != 0) {
+					kputs("(buses ");
+					kputdec(sc->below_first);
+					kputs("-");
+					kputdec(sc->below_last);
+					kputs(")");
+				}
+				if (sc->aliased) {
+					kputs("(sends as ");
+					kputdec(sc->alias >> 8);
+					kputs(":");
+					kputdec((sc->alias >> 3) & 0x1F);
+					kputs(".");
+					kputdec(sc->alias & 7);
+					kputs(")");
+				}
 				/*
 				 * #684: what its IVRS entry says it may
 				 * assert -- Table 106's INITPass, EIntPass,
@@ -7808,8 +7866,26 @@ static void iommu_selftest(void)
 		kputs("..");
 		kputhex64(r->limit);
 		kputs(" for ");
-		kputdec(r->scope_count);
-		kputs(" device(s), which must keep reaching it\r\n");
+		if (r->every) {
+			kputs("every device");
+		} else {
+			kputdec(r->scope_count);
+			kputs(" device(s)");
+		}
+
+		/*
+		 * #610: an AMD block can say the opposite of the two others,
+		 * and all three were said to be memory a device must reach.
+		 */
+		if (r->access == 0)
+			kputs(", which must never reach it (#610)");
+		else if (r->access == IOMMU_RESERVED_READ)
+			kputs(", which must keep reading it");
+		else if (r->access == IOMMU_RESERVED_WRITE)
+			kputs(", which must keep writing it");
+		else
+			kputs(", which must keep reaching it");
+		kputs("\r\n");
 	}
 
 	/*

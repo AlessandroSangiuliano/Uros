@@ -15,6 +15,7 @@
 #include <cpu/iommu_backend.h>
 #include <cpu/ioapic.h>		/* no pin routed before -i, #598 */
 #include <cpu/lapic.h>		/* the mode the entries are for, #659 */
+#include <cpu/pci_tree.h>	/* the routes through bridges, #610 */
 #include <cpu/regs.h>		/* cpu_has_cmpxchg16b, #598 */
 #include <sync/atomic.h>	/* iommu_store_entry16(), #598's C20 */
 #include <kern/kalloc.h>	/* an identity grant's page list, #599 */
@@ -97,7 +98,8 @@ int iommu_record_unit(uint16_t segment, uint64_t base, uint64_t size,
 	return (int)last_index;
 }
 
-int iommu_record_reserved(uint16_t segment, uint64_t base, uint64_t limit)
+int iommu_record_reserved(uint16_t segment, uint64_t base, uint64_t limit,
+			  uint8_t access, int every)
 {
 	struct iommu_reserved *r;
 
@@ -109,6 +111,8 @@ int iommu_record_reserved(uint16_t segment, uint64_t base, uint64_t limit)
 
 	r = &reserved[nreserved];
 	r->segment = segment;
+	r->access = access;
+	r->every = every != 0;
 	r->base = base;
 	r->limit = limit;
 	r->scope_first = nscopes;
@@ -243,6 +247,15 @@ enum iommu_vendor iommu_discover(void)
 
 	discovered = 1;
 	mutex_init(&iommu_domain_lock, ETAP_MISC_MASTER);	/* #599 */
+
+	/*
+	 * #610: the bridges, before the tables that name devices by the route
+	 * through them, and here where one processor runs: what comes later
+	 * asks the tree without a lock.  A machine with neither table has no
+	 * engine to ask about, and is not made to pay the reads.
+	 */
+	if (acpi_find_table("DMAR") != 0 || acpi_find_table("IVRS") != 0)
+		(void) pci_tree();
 
 	/*
 	 * ⚠️ The first reader to claim the machine ends it, on the assumption
@@ -537,7 +550,7 @@ static int named_source(uint8_t kind, uint8_t id, uint16_t *source)
 
 			if (sc->kind != kind || sc->enumeration_id != id)
 				continue;
-			if (sc->depth != 1)
+			if (!sc->located)
 				return 0;
 			*source = (uint16_t)((sc->bus << 8) | (sc->dev << 3)
 					     | sc->func);
@@ -1352,6 +1365,7 @@ struct ivrs_want {
 	uint16_t	first, last;		/* DeviceIDs, inclusive */
 	uint8_t		enumeration_id;
 	uint8_t		setting;		/* #684: Table 106 */
+	uint16_t	alias;			/* #610: Table 107, or zero */
 };
 
 struct ivrs_case {
@@ -1389,7 +1403,7 @@ static const uint8_t ivrs_pavillion[] = {
 
 static const struct ivrs_want ivrs_pavillion_want[] = {
 	{ IOMMU_SCOPE_ENDPOINT,  0x0008, 0xFFFE, 0 },
-	{ IOMMU_SCOPE_ENDPOINT,  0xFF00, 0xFFFF, 0 },
+	{ IOMMU_SCOPE_ENDPOINT,  0xFF00, 0xFFFF, 0, 0, 0x00A5 },
 	{ IOMMU_SCOPE_HPET,      0x00A0, 0x00A0, 0 },
 	{ IOMMU_SCOPE_IOAPIC,    0x00A0, 0x00A0, 0x0D, 0xD7 },
 	{ IOMMU_SCOPE_IOAPIC,    0x0001, 0x0001, 0x0E, 0 },
@@ -1454,6 +1468,34 @@ static const struct ivrs_want ivrs_special_varieties_want[] = {
 };
 
 /*
+ * #610: the three ways a device sends as another -- a PCI Express to PCI
+ * bridge at 00:04.0, whose bus 1 sends as 01:00.0, and a conventional one at
+ * 00:05.0, whose bus 2 sends as the bridge, both as QEMU 11.1.3 writes them;
+ * and one device, 03:02.0, that sends as 03:00.0.  The range after them has no
+ * alias, and takes none from the ranges before.
+ */
+static const uint8_t ivrs_aliases[] = {
+	0x02, 0x20, 0x00, 0x00,				/* select 00:04.0  */
+	0x43, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x00,	/* from 01:00.0    */
+	0x04, 0xFF, 0x01, 0x00,				/* to 01:1f.7      */
+	0x02, 0x28, 0x00, 0x00,				/* select 00:05.0  */
+	0x43, 0x00, 0x02, 0x00, 0x00, 0x28, 0x00, 0x00,	/* from 02:00.0    */
+	0x04, 0xFF, 0x02, 0x00,				/* to 02:1f.7      */
+	0x42, 0x10, 0x03, 0x00, 0x00, 0x00, 0x03, 0x00,	/* 03:02.0         */
+	0x03, 0x00, 0x04, 0x00,				/* from 04:00.0    */
+	0x04, 0xFF, 0x04, 0x00,				/* to 04:1f.7      */
+};
+
+static const struct ivrs_want ivrs_aliases_want[] = {
+	{ IOMMU_SCOPE_ENDPOINT, 0x0020, 0x0020, 0 },
+	{ IOMMU_SCOPE_ENDPOINT, 0x0100, 0x01FF, 0, 0, 0x0100 },
+	{ IOMMU_SCOPE_ENDPOINT, 0x0028, 0x0028, 0 },
+	{ IOMMU_SCOPE_ENDPOINT, 0x0200, 0x02FF, 0, 0, 0x0028 },
+	{ IOMMU_SCOPE_ENDPOINT, 0x0310, 0x0310, 0, 0, 0x0300 },
+	{ IOMMU_SCOPE_ENDPOINT, 0x0400, 0x04FF, 0 },
+};
+
+/*
  * An F0h entry whose UID runs four bytes past its block, and one whose fixed
  * part does: neither is stepped past the end, neither is recorded, and the
  * walk is inexact.  The select before each still names its device.
@@ -1485,6 +1527,7 @@ static const struct ivrs_case ivrs_cases[] = {
 		  ivrs_unknown_variable, 0, 0, ivrs_unknown_variable_want),
 	IVRS_CASE("special entries of reserved varieties",
 		  ivrs_special_varieties, 0, 1, ivrs_special_varieties_want),
+	IVRS_CASE("alias entries (#610)", ivrs_aliases, 0, 1, ivrs_aliases_want),
 	IVRS_CASE("a UID past its block's end", ivrs_uid_past_end, 4, 0,
 		  ivrs_past_end_want),
 	IVRS_CASE("an ACPI HID entry's fixed part past its block's end",
@@ -1512,8 +1555,10 @@ static void ivrs_collect(const struct iommu_scope *s, void *arg)
 static int ivrs_scope_is(const struct iommu_scope *s, const struct ivrs_want *w)
 {
 	return s->kind == w->kind && s->segment == 0 && s->depth == 1
+	    && s->located
 	    && s->enumeration_id == w->enumeration_id
 	    && s->setting == w->setting
+	    && s->aliased == (w->alias != 0) && s->alias == w->alias
 	    && s->bus == (uint8_t)(w->first >> 8)
 	    && s->dev == (uint8_t)((w->first >> 3) & 0x1F)
 	    && s->func == (uint8_t)(w->first & 0x7)
@@ -1607,6 +1652,12 @@ int iommu_ivrs_check(unsigned *ran, unsigned *wrong, const char **which)
  * its fixed part makes the walk inexact, Size is bits 3:0 with 7:4 reserved
  * (Rev 5.20 §8.3), and each engine keeps the PCI segment its DRHD names.  Every
  * DRHD below has its registers at 0xFED90000.
+ *
+ * #610: and a scope's path is followed to the device it ends at, through the
+ * bridges of dmar_behind() below -- 00:1c.0, to buses 1 to 3, and behind it
+ * 01:00.0, to buses 2 and 3 -- while one through a bridge that is not there is
+ * recorded as its first pair and not located; and a sub-hierarchy covers the
+ * buses behind its bridge (§8.3.1).
  */
 static const uint8_t dmar_one[] = {		/* Size 0, segment 0, all     */
 	0x00, 0x00, 0x10, 0x00, 0x01, 0x00, 0x00, 0x00,
@@ -1635,6 +1686,36 @@ static const uint8_t dmar_endpoint[] = {	/* naming 00:02.0, one hop     */
 	0x01, 0x08, 0x00, 0x00, 0x00, 0x00, 0x02, 0x00,
 };
 
+static const uint8_t dmar_two_hops[] = {	/* an RMRR of 01:03.1's       */
+	0x01, 0x00, 0x22, 0x00, 0x00, 0x00, 0x00, 0x00,
+	0x00, 0x00, 0x0E, 0x00, 0x00, 0x00, 0x00, 0x00,
+	0xFF, 0xFF, 0x0E, 0x00, 0x00, 0x00, 0x00, 0x00,
+	0x01, 0x0A, 0x00, 0x00, 0x00, 0x00, 0x1C, 0x00, 0x03, 0x01,
+};
+static const uint8_t dmar_three_hops[] = {	/* and one of 02:05.0's       */
+	0x01, 0x00, 0x24, 0x00, 0x00, 0x00, 0x00, 0x00,
+	0x00, 0x00, 0x0E, 0x00, 0x00, 0x00, 0x00, 0x00,
+	0xFF, 0xFF, 0x0E, 0x00, 0x00, 0x00, 0x00, 0x00,
+	0x01, 0x0C, 0x00, 0x00, 0x00, 0x00, 0x1C, 0x00, 0x00, 0x00, 0x05, 0x00,
+};
+static const uint8_t dmar_lost_hop[] = {	/* through 00:1b.0, no bridge */
+	0x01, 0x00, 0x22, 0x00, 0x00, 0x00, 0x00, 0x00,
+	0x00, 0x00, 0x0E, 0x00, 0x00, 0x00, 0x00, 0x00,
+	0xFF, 0xFF, 0x0E, 0x00, 0x00, 0x00, 0x00, 0x00,
+	0x01, 0x0A, 0x00, 0x00, 0x00, 0x00, 0x1B, 0x00, 0x03, 0x01,
+};
+static const uint8_t dmar_hierarchy[] = {	/* a DRHD of all below 1c.0   */
+	0x00, 0x00, 0x18, 0x00, 0x00, 0x00, 0x00, 0x00,
+	0x00, 0x00, 0xD9, 0xFE, 0x00, 0x00, 0x00, 0x00,
+	0x02, 0x08, 0x00, 0x00, 0x00, 0x00, 0x1C, 0x00,
+};
+
+/* What the walk makes of a block's one scope, where it has one (#610). */
+struct dmar_scope_want {
+	uint8_t		kind, bus, dev, func;
+	uint8_t		depth, located, below_first, below_last;
+};
+
 struct dmar_case {
 	const char	*what;
 	const uint8_t	*bytes;
@@ -1643,22 +1724,36 @@ struct dmar_case {
 	unsigned	 units, reserved, scopes;
 	uint16_t	 segment;		/* the unit's, where there is one */
 	uint64_t	 size;			/* likewise                        */
+	struct dmar_scope_want scope;
 };
 
-#define	DMAR_CASE(what, bytes, exact, units, reserved, scopes, seg, size) \
+#define	DMAR_CASE(what, bytes, exact, units, reserved, scopes, seg, size, ...) \
 	{ (what), (bytes), sizeof(bytes), (exact), (units), (reserved),	 \
-	  (scopes), (seg), (size) }
+	  (scopes), (seg), (size), { __VA_ARGS__ } }
 
 static const struct dmar_case dmar_cases[] = {
 	DMAR_CASE("a DRHD of Size 0 on segment 0", dmar_one, 1, 1, 0, 0, 0,
-		  4096),
+		  4096, 0),
 	DMAR_CASE("a DRHD whose Size has its reserved bit 4 set",
-		  dmar_size_bit4, 1, 1, 0, 0, 0, 8192),
-	DMAR_CASE("a DRHD twelve bytes long", dmar_short_drhd, 0, 0, 0, 0, 0, 0),
-	DMAR_CASE("an RMRR twenty bytes long", dmar_short_rmrr, 0, 0, 0, 0, 0, 0),
+		  dmar_size_bit4, 1, 1, 0, 0, 0, 8192, 0),
+	DMAR_CASE("a DRHD twelve bytes long", dmar_short_drhd, 0, 0, 0, 0, 0, 0,
+		  0),
+	DMAR_CASE("an RMRR twenty bytes long", dmar_short_rmrr, 0, 0, 0, 0, 0, 0,
+		  0),
 	DMAR_CASE("a DRHD of PCI segment 1", dmar_segment_1, 1, 1, 0, 0, 1,
-		  4096),
-	DMAR_CASE("a DRHD naming 00:02.0", dmar_endpoint, 1, 1, 0, 1, 0, 4096),
+		  4096, 0),
+	DMAR_CASE("a DRHD naming 00:02.0", dmar_endpoint, 1, 1, 0, 1, 0, 4096,
+		  IOMMU_SCOPE_ENDPOINT, 0, 2, 0, 1, 1, 0, 0),
+	DMAR_CASE("an RMRR's device behind one bridge (#610)", dmar_two_hops, 1,
+		  0, 1, 1, 0, 0, IOMMU_SCOPE_ENDPOINT, 1, 3, 1, 2, 1, 0, 0),
+	DMAR_CASE("an RMRR's device behind two bridges (#610)",
+		  dmar_three_hops, 1, 0, 1, 1, 0, 0,
+		  IOMMU_SCOPE_ENDPOINT, 2, 5, 0, 3, 1, 0, 0),
+	DMAR_CASE("a path through a bridge that is not there (#610)",
+		  dmar_lost_hop, 1, 0, 1, 1, 0, 0,
+		  IOMMU_SCOPE_ENDPOINT, 0, 0x1b, 0, 2, 0, 0, 0),
+	DMAR_CASE("a DRHD of a sub-hierarchy (#610)", dmar_hierarchy, 1, 1, 0, 1,
+		  0, 4096, IOMMU_SCOPE_BRIDGE, 0, 0x1c, 0, 1, 1, 1, 3),
 };
 
 struct dmar_seen {
@@ -1699,6 +1794,29 @@ static void dmar_scope(const struct iommu_scope *s, void *arg)
 	seen->scope = *s;
 }
 
+/* The bridges of the literal blocks: 00:1c.0 and 01:00.0, of segment 0. */
+static int dmar_behind(uint16_t segment, uint16_t bdf, uint8_t *first,
+		       uint8_t *last, void *arg)
+{
+	(void) arg;
+	if (segment != 0 || (bdf != 0x00E0u && bdf != 0x0100u))
+		return 0;
+	*first = bdf == 0x00E0u ? 1 : 2;
+	*last = 3;
+	return 1;
+}
+
+static int dmar_scope_is(const struct iommu_scope *s,
+			 const struct dmar_scope_want *w)
+{
+	return s->kind == w->kind && s->bus == w->bus && s->dev == w->dev
+	    && s->func == w->func && s->last_bus == w->bus
+	    && s->last_dev == w->dev && s->last_func == w->func
+	    && s->depth == w->depth && s->located == w->located
+	    && s->below_first == w->below_first
+	    && s->below_last == w->below_last && !s->aliased;
+}
+
 int iommu_dmar_check(unsigned *ran, unsigned *wrong, const char **which)
 {
 	unsigned n = 0, bad = 0;
@@ -1711,7 +1829,7 @@ int iommu_dmar_check(unsigned *ran, unsigned *wrong, const char **which)
 		const struct dmar_case *c = &dmar_cases[i];
 		struct dmar_seen seen = { 0 };
 		const struct iommu_vtd_dmar_walk w = {
-			dmar_unit, dmar_reserved, dmar_scope, &seen
+			dmar_unit, dmar_reserved, dmar_scope, dmar_behind, &seen
 		};
 		int exact, same;
 
@@ -1722,9 +1840,7 @@ int iommu_dmar_check(unsigned *ran, unsigned *wrong, const char **which)
 			same = seen.segment == c->segment
 			    && seen.base == 0xFED90000ULL && seen.size == c->size;
 		if (same && c->scopes != 0)
-			same = seen.scope.kind == IOMMU_SCOPE_ENDPOINT
-			    && seen.scope.bus == 0 && seen.scope.dev == 2
-			    && seen.scope.func == 0 && seen.scope.depth == 1;
+			same = dmar_scope_is(&seen.scope, &c->scope);
 		n++;
 		if (!same) {
 			bad++;
@@ -1738,6 +1854,82 @@ int iommu_dmar_check(unsigned *ran, unsigned *wrong, const char **which)
 	if (wrong)
 		*wrong = bad;
 
+	return bad == 0;
+}
+
+/*
+ * ── #610: IVMD blocks, read out of literal bytes ─────────────────────
+ *
+ * Rev 3.11 Tables 111 to 113.  No machine here has one, QEMU's IVRS among them,
+ * so what a block says of a region -- where, for which DeviceIDs of which
+ * segment, and what they may do there -- is asked of blocks written here.
+ */
+#define	IVMD_BLOCK(type, flags, length, id, aux, seg, start_b2, len_b1)	\
+	{ (type), (flags), (length), 0x00,				\
+	  (id) & 0xFF, (id) >> 8, (aux) & 0xFF, (aux) >> 8,		\
+	  (seg), 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,		\
+	  0x00, 0x00, (start_b2), 0x00, 0x00, 0x00, 0x00, 0x00,		\
+	  0x00, (len_b1), 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 }
+
+static const struct {
+	uint8_t			bytes[32];
+	unsigned		length;		/* of the bytes there are */
+	int			read;
+	struct iommu_ivmd	want;
+} ivmd_cases[] = {
+	/* 00:14.0's, read and written at the same address: unity, IR, IW. */
+	{ IVMD_BLOCK(0x21, 0x07, 0x20, 0x00A0, 0, 0, 0x0E, 0x80), 32, 1,
+	  { 0x0E0000, 0x0E7FFF, 0, 0x00A0, 0x00A0, 0,
+	    IOMMU_RESERVED_READ | IOMMU_RESERVED_WRITE } },
+	/* Read only, by a range of segment 1. */
+	{ IVMD_BLOCK(0x22, 0x03, 0x20, 0x0100, 0x01FF, 1, 0x0E, 0x10), 32, 1,
+	  { 0x0E0000, 0x0E0FFF, 1, 0x0100, 0x01FF, 0, IOMMU_RESERVED_READ } },
+	/* Neither, for every device, whatever its reserved fields hold. */
+	{ IVMD_BLOCK(0x20, 0x00, 0x20, 0x0008, 0x0010, 1, 0x0F, 0x10), 32, 1,
+	  { 0x0F0000, 0x0F0FFF, 0, 0x0000, 0xFFFF, 1, 0 } },
+	/* Written alone, at any address: unity clear. */
+	{ IVMD_BLOCK(0x21, 0x04, 0x20, 0x0010, 0, 0, 0x0E, 0x10), 32, 1,
+	  { 0x0E0000, 0x0E0FFF, 0, 0x0010, 0x0010, 0, IOMMU_RESERVED_WRITE } },
+	/* An exclusion range: IR and IW are ignored, and clear. */
+	{ IVMD_BLOCK(0x21, 0x08, 0x20, 0x0010, 0, 0, 0x0E, 0x10), 32, 1,
+	  { 0x0E0000, 0x0E0FFF, 0, 0x0010, 0x0010, 0,
+	    IOMMU_RESERVED_READ | IOMMU_RESERVED_WRITE } },
+	/* No length: its first address, to be seen. */
+	{ IVMD_BLOCK(0x21, 0x07, 0x20, 0x0010, 0, 0, 0x0E, 0x00), 32, 1,
+	  { 0x0E0000, 0x0E0000, 0, 0x0010, 0x0010, 0,
+	    IOMMU_RESERVED_READ | IOMMU_RESERVED_WRITE } },
+	/* Twenty-eight bytes by its own word; past the table's end; no IVMD. */
+	{ IVMD_BLOCK(0x21, 0x07, 0x1C, 0x00A0, 0, 0, 0x0E, 0x10), 32, 0, { 0 } },
+	{ IVMD_BLOCK(0x21, 0x07, 0x20, 0x00A0, 0, 0, 0x0E, 0x10), 28, 0, { 0 } },
+	{ IVMD_BLOCK(0x23, 0x07, 0x20, 0x00A0, 0, 0, 0x0E, 0x10), 32, 0, { 0 } },
+};
+
+#undef	IVMD_BLOCK
+
+int iommu_ivmd_check(unsigned *ran, unsigned *wrong)
+{
+	unsigned n = 0, bad = 0;
+
+	for (unsigned i = 0; i < sizeof(ivmd_cases) / sizeof(ivmd_cases[0]);
+	     i++) {
+		const struct iommu_ivmd *w = &ivmd_cases[i].want;
+		struct iommu_ivmd got = { 0 };
+		int read = iommu_amd_ivmd(ivmd_cases[i].bytes,
+					  ivmd_cases[i].bytes
+					  + ivmd_cases[i].length, &got);
+
+		n++;
+		if (read != ivmd_cases[i].read
+		    || (read && (got.base != w->base || got.limit != w->limit
+				 || got.segment != w->segment
+				 || got.first != w->first || got.last != w->last
+				 || got.every != w->every
+				 || got.access != w->access)))
+			bad++;
+	}
+
+	*ran = n;
+	*wrong = bad;
 	return bad == 0;
 }
 

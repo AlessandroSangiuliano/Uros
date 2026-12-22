@@ -116,12 +116,60 @@ struct ivmd_header {
 	struct ivrs_block	block;
 	uint16_t		device_id;
 	uint16_t		aux;
-	uint64_t		reserved;
+	uint16_t		segment;	/* types 21h and 22h, #610 */
+	uint8_t			reserved[6];
 	uint64_t		start;
 	uint64_t		length;		/* bytes, not a limit */
 } __attribute__((packed));
 
 _Static_assert(sizeof(struct ivmd_header) == 32, "an IVMD is thirty-two bytes");
+
+/* Table 113's flags. */
+#define	IVMD_FLAG_READ		0x02u	/* IR */
+#define	IVMD_FLAG_WRITE		0x04u	/* IW */
+#define	IVMD_FLAG_EXCLUSION	0x08u	/* and the three others are ignored */
+
+int iommu_amd_ivmd(const uint8_t *p, const uint8_t *end,
+		   struct iommu_ivmd *out)
+{
+	const struct ivmd_header *m = (const void *)p;
+
+	if (p + sizeof(*m) > end || m->block.length < sizeof(*m)
+	    || p + m->block.length > end
+	    || (m->block.type != IVRS_IVMD_ALL && m->block.type != IVRS_IVMD_ONE
+		&& m->block.type != IVRS_IVMD_RANGE))
+		return 0;
+
+	/*
+	 * ⚠️ AMD gives a LENGTH where Intel gives a limit, and <cpu/iommu.h>
+	 * holds a limit.  Converted here rather than by making the description
+	 * hold both, because a field that means two things depending on who
+	 * filled it is a field every reader gets right once.
+	 *
+	 * A zero-length region would make the limit one below the base;
+	 * recorded as base..base instead, so that a region nobody can map is
+	 * still a region somebody can see.
+	 */
+	out->base = m->start;
+	out->limit = m->length ? m->start + m->length - 1 : m->start;
+
+	/*
+	 * #610: "Type 20h: field reserved" of both the DeviceID and the
+	 * segment, since it is for every device.
+	 */
+	out->every = m->block.type == IVRS_IVMD_ALL;
+	out->segment = out->every ? 0 : m->segment;
+	out->first = out->every ? 0 : m->device_id;
+	out->last = out->every ? 0xFFFFu
+		  : m->block.type == IVRS_IVMD_RANGE ? m->aux : m->device_id;
+
+	out->access = 0;
+	if (m->block.flags & (IVMD_FLAG_READ | IVMD_FLAG_EXCLUSION))
+		out->access |= IOMMU_RESERVED_READ;
+	if (m->block.flags & (IVMD_FLAG_WRITE | IVMD_FLAG_EXCLUSION))
+		out->access |= IOMMU_RESERVED_WRITE;
+	return 1;
+}
 
 /*
  * Device entries, Rev 3.11 §5.2.2.1, Table 103.  The top two bits of the type
@@ -2071,37 +2119,21 @@ unsigned iommu_amd_evtlog_drain(const struct iommu_amd_evtlog *v,
 }
 
 /*
- * A scope whose range is a single device: AMD's ordinary case.  `setting' is
- * the entry's DTE setting byte (#684), zero where the entry has none.
+ * A scope of the DeviceIDs `first' to `last'.  `setting' is the entry's DTE
+ * setting byte (#684), zero where the entry has none, and `alias' the DeviceID
+ * an alias entry says they send as (#610), or AMD_NO_ALIAS.  AMD's tables name
+ * a device by the number it answers at, so there is no path to follow.
  */
-static void one_device(uint16_t segment, uint16_t bdf, uint8_t kind,
-		       uint8_t enumeration_id, uint8_t setting,
-		       iommu_amd_scope_fn emit, void *arg)
+#define	AMD_NO_ALIAS	(-1)
+
+static void device_range(uint16_t segment, uint16_t first, uint16_t last,
+			 uint8_t kind, uint8_t enumeration_id, uint8_t setting,
+			 int alias, iommu_amd_scope_fn emit, void *arg)
 {
 	struct iommu_scope s;
 
 	s.kind = kind;
 	s.enumeration_id = enumeration_id;
-	s.segment = segment;
-	s.bus = (uint8_t)(bdf >> 8);
-	s.dev = (uint8_t)((bdf >> 3) & 0x1F);
-	s.func = (uint8_t)(bdf & 0x7);
-	s.last_bus = s.bus;
-	s.last_dev = s.dev;
-	s.last_func = s.func;
-	s.depth = 1;
-	s.setting = setting;
-
-	emit(&s, arg);
-}
-
-static void device_range(uint16_t segment, uint16_t first, uint16_t last,
-			 uint8_t setting, iommu_amd_scope_fn emit, void *arg)
-{
-	struct iommu_scope s;
-
-	s.kind = IOMMU_SCOPE_ENDPOINT;
-	s.enumeration_id = 0;
 	s.segment = segment;
 	s.bus = (uint8_t)(first >> 8);
 	s.dev = (uint8_t)((first >> 3) & 0x1F);
@@ -2110,9 +2142,23 @@ static void device_range(uint16_t segment, uint16_t first, uint16_t last,
 	s.last_dev = (uint8_t)((last >> 3) & 0x1F);
 	s.last_func = (uint8_t)(last & 0x7);
 	s.depth = 1;
+	s.located = 1;
+	s.below_first = 0;
+	s.below_last = 0;
+	s.aliased = alias != AMD_NO_ALIAS;
+	s.alias = s.aliased ? (uint16_t)alias : 0;
 	s.setting = setting;
 
 	emit(&s, arg);
+}
+
+/* The ordinary case: a range that is a single device, sending as itself. */
+static void one_device(uint16_t segment, uint16_t bdf, uint8_t kind,
+		       uint8_t enumeration_id, uint8_t setting,
+		       iommu_amd_scope_fn emit, void *arg)
+{
+	device_range(segment, bdf, bdf, kind, enumeration_id, setting,
+		     AMD_NO_ALIAS, emit, arg);
 }
 
 /* Into the description: what the reading below hands its scopes to. */
@@ -2151,6 +2197,7 @@ int iommu_amd_walk_entries(const uint8_t *p, const uint8_t *end,
 {
 	uint16_t range_first = 0;
 	uint8_t range_setting = 0;	/* #684: the start's, Table 105 */
+	int range_alias = AMD_NO_ALIAS;	/* #610: and its alias, Table 107 */
 	int in_range = 0;
 
 	while (p + 4 <= end) {
@@ -2164,15 +2211,25 @@ int iommu_amd_walk_entries(const uint8_t *p, const uint8_t *end,
 		bdf = (uint16_t)(p[1] | ((uint16_t)p[2] << 8));
 
 		if (type == IVHD_DEV_SELECT
-		    || type == IVHD_DEV_ALIAS_SELECT
 		    || type == IVHD_DEV_EXT_SELECT) {
 			one_device(segment, bdf, IOMMU_SCOPE_ENDPOINT, 0, p[3],
 				   emit, arg);
+		} else if (type == IVHD_DEV_ALIAS_SELECT) {
+			/*
+			 * #610: "device uses DevIDb as source identification
+			 * information" (Table 107), DevIDb at offset 5.  This
+			 * was recorded as the plain select above, so nothing
+			 * knew that the entry its requests use is another's.
+			 */
+			device_range(segment, bdf, bdf, IOMMU_SCOPE_ENDPOINT, 0,
+				     p[3], p[5] | (p[6] << 8), emit, arg);
 		} else if (type == IVHD_DEV_RANGE_START
 			   || type == IVHD_DEV_ALIAS_RANGE
 			   || type == IVHD_DEV_EXT_RANGE) {
 			range_first = bdf;
 			range_setting = p[3];
+			range_alias = type == IVHD_DEV_ALIAS_RANGE
+				    ? p[5] | (p[6] << 8) : AMD_NO_ALIAS;
 			in_range = 1;
 		} else if (type == IVHD_DEV_RANGE_END) {
 			/*
@@ -2183,7 +2240,9 @@ int iommu_amd_walk_entries(const uint8_t *p, const uint8_t *end,
 			 */
 			if (in_range)
 				device_range(segment, range_first, bdf,
-					     range_setting, emit, arg);
+					     IOMMU_SCOPE_ENDPOINT, 0,
+					     range_setting, range_alias, emit,
+					     arg);
 			in_range = 0;
 		} else if (type == IVHD_DEV_SPECIAL) {
 			/*
@@ -2227,7 +2286,9 @@ int iommu_amd_walk_entries(const uint8_t *p, const uint8_t *end,
 			 * what is recorded here is the setting, as a range of
 			 * every DeviceID, and only where there is one to carry.
 			 */
-			device_range(segment, 0x0000, 0xFFFF, p[3], emit, arg);
+			device_range(segment, 0x0000, 0xFFFF,
+				     IOMMU_SCOPE_ENDPOINT, 0, p[3],
+				     AMD_NO_ALIAS, emit, arg);
 		}
 
 		/*
@@ -2448,36 +2509,26 @@ int iommu_amd_read(void)
 				 */
 				confirm_engine((unsigned)index, h);
 			}
-		} else if ((b->type == IVRS_IVMD_ALL || b->type == IVRS_IVMD_ONE
-			    || b->type == IVRS_IVMD_RANGE)
-			   && b->length >= sizeof(struct ivmd_header)) {
-			const struct ivmd_header *m = (const void *)p;
+		} else if (b->type == IVRS_IVMD_ALL || b->type == IVRS_IVMD_ONE
+			   || b->type == IVRS_IVMD_RANGE) {
+			struct iommu_ivmd m;
 
 			/*
-			 * ⚠️ AMD gives a LENGTH where Intel gives a limit, and
-			 * <cpu/iommu.h> holds a limit.  Converted here rather
-			 * than by making the description hold both, because a
-			 * field that means two things depending on who filled
-			 * it is a field every reader gets right once.
-			 *
-			 * A zero-length region would make the limit one below
-			 * the base; recorded as base..base instead, so that a
-			 * region nobody can map is still a region somebody can
-			 * see.
+			 * #610: with its segment, what its flags let a device
+			 * do there, and whether it is for every device -- all
+			 * three were dropped.  One shorter than its thirty-two
+			 * bytes is a structure this walk could not read, and
+			 * makes it inexact, as a short RMRR does (#683).
 			 */
-			uint64_t limit = m->length
-				       ? m->start + m->length - 1 : m->start;
-
-			if (iommu_record_reserved(0, m->start, limit) >= 0
-			    && b->type != IVRS_IVMD_ALL) {
-				if (b->type == IVRS_IVMD_ONE)
-					one_device(0, m->device_id,
-						   IOMMU_SCOPE_ENDPOINT, 0, 0,
-						   record_scope, 0);
-				else
-					device_range(0, m->device_id, m->aux,
-						     0, record_scope, 0);
-			}
+			if (!iommu_amd_ivmd(p, p + b->length, &m))
+				exact = 0;
+			else if (iommu_record_reserved(m.segment, m.base,
+						       m.limit, m.access,
+						       m.every) >= 0
+				 && !m.every)
+				device_range(m.segment, m.first, m.last,
+					     IOMMU_SCOPE_ENDPOINT, 0, 0,
+					     AMD_NO_ALIAS, record_scope, 0);
 		}
 
 		p += b->length;

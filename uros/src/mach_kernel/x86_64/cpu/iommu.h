@@ -106,17 +106,37 @@ struct iommu_scope {
 	uint8_t		last_func;
 
 	/*
-	 * How many hops the table took to reach it.
+	 * How many hops the table took to reach it, and whether the numbers
+	 * above are its own.
 	 *
-	 * 🔴 A depth above one means `bus' IS NOT THE DEVICE'S BUS.  Intel
-	 * names a device behind bridges by a starting bus and a path of
-	 * device/function pairs, and turning that into the bus the device is
-	 * actually on means reading each bridge's secondary bus number out of
-	 * configuration space.  Stage 1 does not do that -- it reports the
-	 * depth so that a reader can see the difference between a device this
-	 * description locates and one it merely describes the route to.
+	 * 🔴 WHERE `located' IS CLEAR THEY ARE NOT.  Intel names a device
+	 * behind bridges by a starting bus and a path of device/function
+	 * pairs, and the bus it is on is the secondary bus of the last bridge
+	 * of the path (Rev 5.20 §8.3.1).  Stage 1 recorded the first bridge
+	 * and the depth, and nothing followed the path; #610 follows it, in
+	 * the PCI tree (<cpu/pci_tree.h>).  Clear means that a bridge of the
+	 * path is not there, or was never numbered: what is recorded is then
+	 * the first of the path, and the device is behind none that answers.
 	 */
 	uint8_t		depth;
+	uint8_t		located;
+
+	/*
+	 * #610: the buses behind it, first to last, where the table names a
+	 * bridge and all that is downstream of it (IOMMU_SCOPE_BRIDGE) and the
+	 * tree knows the bridge.  Zero otherwise: no bus behind a bridge is
+	 * bus 0.
+	 */
+	uint8_t		below_first;
+	uint8_t		below_last;
+
+	/*
+	 * #610: AMD's alias entries, 42h and 43h (Rev 3.11 Table 107): the
+	 * device, or every device of the range, sends as `alias' and not as
+	 * itself, so that DeviceID's table entry is the one its requests use.
+	 */
+	uint8_t		aliased;
+	uint16_t	alias;
 
 	/*
 	 * #684: AMD's DTE setting byte for it (Rev 3.11 Table 106), from the
@@ -234,16 +254,26 @@ struct iommu_unit {
  * an error: it produces a machine whose keyboard stops, and a fault log
  * entry, if we have got as far as a fault log.
  *
- * Intel calls them RMRRs and AMD calls them IVMDs, and they mean the same
- * thing.
+ * Intel calls them RMRRs and AMD calls them IVMDs.  🔴 AND THEY DO NOT MEAN
+ * THE SAME THING (#610).  An RMRR is always memory its devices read and write.
+ * An IVMD says which of the two they may do, and one that says neither says the
+ * opposite: "the memory range is not to be mapped into the peripheral device
+ * address space" (Rev 3.11 §5.2.2.2).  And an IVMD of type 20h names no device
+ * because it is for every one, where a region with no scope read as for none.
+ * Both were recorded as a base and a limit.
  */
 struct iommu_reserved {
 	uint16_t	segment;
+	uint8_t		access;		/* IOMMU_RESERVED_*; zero is never */
+	uint8_t		every;		/* for every device, and no scope */
 	uint64_t	base;
-	uint64_t	limit;		/* inclusive, as both tables give it */
+	uint64_t	limit;		/* inclusive, as Intel's table gives it */
 	unsigned	scope_first;
 	unsigned	scope_count;
 };
+
+#define	IOMMU_RESERVED_READ	0x1u
+#define	IOMMU_RESERVED_WRITE	0x2u
 
 /*
  * Find the remapping hardware and read what it can do.  Answers the vendor,
@@ -437,10 +467,18 @@ int iommu_ivrs_check(unsigned *ran, unsigned *wrong, const char **which);
 /*
  * #683: and the DMAR's remapping structures, walked out of literal blocks: a
  * DRHD or RMRR short of its fixed part makes the walk inexact, Size is read
- * from its four bits, and each engine keeps its PCI segment (VT-d 5.20 §8.3).
- * Every board; `which', if not zero, names the first block walked wrong.
+ * from its four bits, each engine keeps its PCI segment (VT-d 5.20 §8.3), and a
+ * scope's path is followed to its device (#610, §8.3.1).  Every board; `which',
+ * if not zero, names the first block walked wrong.
  */
 int iommu_dmar_check(unsigned *ran, unsigned *wrong, const char **which);
+
+/*
+ * #610: IVMD blocks read out of literal bytes -- a region's segment, its
+ * devices, one, a range or every one, and what they may do there, never among
+ * it.  Every board.
+ */
+int iommu_ivmd_check(unsigned *ran, unsigned *wrong);
 
 /*
  * #683: and an engine's register window, reckoned for literal engines --

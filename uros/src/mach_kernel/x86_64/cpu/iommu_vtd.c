@@ -21,6 +21,7 @@
 #include <cpu/iommu_backend.h>
 #include <cpu/lapic.h>		/* LAPIC_XAPIC_ID_MAX, #659 */
 #include <cpu/pci_cfg.h>
+#include <cpu/pci_tree.h>	/* a scope's path, #610 */
 #include <pmap/bootmem.h>
 #include <pmap/layout.h>
 #include <pmap/pmap.h>
@@ -126,9 +127,9 @@ _Static_assert(sizeof(struct dmar_rmrr) == 24, "an RMRR is twenty-four bytes");
  *
  * The path is why a scope is not simply a BDF.  A device behind bridges is
  * named by the bus the FIRST bridge is on and then one pair per hop, so
- * turning it into the address the device answers at means reading each
- * bridge's secondary bus number out of configuration space.  Stage 1 records
- * the first hop and the depth: see the comment on iommu_scope.depth.
+ * turning it into the address the device answers at means knowing each
+ * bridge's secondary bus number: §8.3.1's pseudocode, which read_scopes()
+ * follows through the PCI tree (#610).  See iommu_scope.located.
  */
 struct dmar_scope {
 	uint8_t		type;
@@ -221,8 +222,10 @@ static int read_scopes(const uint8_t *from, const uint8_t *end,
 {
 	while (from + sizeof(struct dmar_scope) <= end) {
 		const struct dmar_scope *s = (const struct dmar_scope *)from;
+		const uint8_t *path = from + sizeof(*s);
 		struct iommu_scope out;
-		unsigned hops;
+		unsigned hops, hop;
+		uint8_t bus = s->start_bus, last;
 
 		if (s->length < sizeof(*s) || from + s->length > end)
 			return 0;
@@ -241,20 +244,47 @@ static int read_scopes(const uint8_t *from, const uint8_t *end,
 
 		out.enumeration_id = s->enumeration_id;
 		out.segment = segment;
-		out.bus = s->start_bus;
 		out.depth = (uint8_t)hops;
 		out.setting = 0;	/* #684: AMD's alone */
+		out.aliased = 0;	/* #610: likewise */
+		out.alias = 0;
+		out.below_first = 0;
+		out.below_last = 0;
 
 		/*
-		 * The first hop, which is the device on `start_bus'.  With one
-		 * hop that IS the device; with more it is the first bridge,
-		 * and depth says so.  A scope with no hops at all names the
-		 * bus itself and is recorded as device zero function zero
-		 * rather than being dropped, because dropping it would make
-		 * the scope count disagree with the table.
+		 * #610: down the path, each bridge's secondary bus being the
+		 * bus of the pair after it, to the device itself.  Where one
+		 * is not there the first pair is what is recorded, and
+		 * `located' is clear: it was, whatever the depth, so a device
+		 * behind bridges was neither covered nor given its reserved
+		 * region.  A scope with no pairs at all names nothing, and is
+		 * recorded as device zero function zero rather than being
+		 * dropped, because dropping it would make the scope count
+		 * disagree with the table.
 		 */
-		out.dev = hops ? from[sizeof(*s)] : 0;
-		out.func = hops ? from[sizeof(*s) + 1] : 0;
+		out.located = hops != 0;
+		for (hop = 0; out.located && hop + 1u < hops; hop++)
+			if (!w->behind(segment,
+				       (uint16_t)((bus << 8)
+						  | ((path[2 * hop] & 0x1F) << 3)
+						  | (path[2 * hop + 1] & 0x7)),
+				       &bus, &last, w->arg))
+				out.located = 0;
+		if (!out.located) {
+			bus = s->start_bus;
+			hop = 0;
+		}
+		out.bus = bus;
+		out.dev = hops ? path[2 * hop] : 0;
+		out.func = hops ? path[2 * hop + 1] : 0;
+
+		if (out.kind == IOMMU_SCOPE_BRIDGE && out.located)
+			(void) w->behind(segment,
+					 (uint16_t)((bus << 8)
+						    | ((out.dev & 0x1F) << 3)
+						    | (out.func & 0x7)),
+					 &out.below_first, &out.below_last,
+					 w->arg);
 
 		/* Intel names one device at a time; the range is a point. */
 		out.last_bus = out.bus;
@@ -1567,13 +1597,27 @@ static int record_reserved(uint16_t segment, uint64_t base, uint64_t limit,
 			   void *arg)
 {
 	(void) arg;
-	return iommu_record_reserved(segment, base, limit);
+	/*
+	 * #610: always read and written, "identity mapping ... with read and
+	 * write permissions" (§3.16), and always for the devices it names.
+	 */
+	return iommu_record_reserved(segment, base, limit,
+				     IOMMU_RESERVED_READ | IOMMU_RESERVED_WRITE,
+				     0);
 }
 
 static void record_scope(const struct iommu_scope *s, void *arg)
 {
 	(void) arg;
 	iommu_record_scope(s);
+}
+
+/* #610: of segment 0, the one whose configuration space this kernel reads. */
+static int machine_behind(uint16_t segment, uint16_t bdf, uint8_t *first,
+			  uint8_t *last, void *arg)
+{
+	(void) arg;
+	return segment == 0 && pci_tree_behind(pci_tree(), bdf, first, last);
 }
 
 /*
@@ -1670,7 +1714,7 @@ int iommu_vtd_read(void)
 {
 	const struct dmar_table *dmar;
 	const struct iommu_vtd_dmar_walk record = {
-		record_unit, record_reserved, record_scope, 0
+		record_unit, record_reserved, record_scope, machine_behind, 0
 	};
 	unsigned first_unit;
 	int exact;

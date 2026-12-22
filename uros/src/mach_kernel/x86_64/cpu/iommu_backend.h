@@ -278,6 +278,14 @@ struct iommu_vtd_dmar_walk {
 	int	(*reserved)(uint16_t segment, uint64_t base, uint64_t limit,
 			    void *arg);
 	void	(*scope)(const struct iommu_scope *s, void *arg);
+	/*
+	 * #610: the buses behind the bridge `bdf' of `segment', first to last,
+	 * or zero where it is none: what a scope's path is followed with, and
+	 * what a sub-hierarchy covers.  iommu_vtd_read() asks the PCI tree, and
+	 * a literal block has a literal answer.
+	 */
+	int	(*behind)(uint16_t segment, uint16_t bdf, uint8_t *first,
+			  uint8_t *last, void *arg);
 	void	*arg;
 };
 
@@ -301,6 +309,28 @@ uint64_t iommu_vtd_register_window(uint64_t size, uint64_t cap, uint64_t ecap);
  * (Rev 5.20 §9.3).  iommu_vtd_widths_check() asks it of literal engines.
  */
 int iommu_vtd_widths_differ(const uint32_t *page_levels, unsigned n);
+
+/*
+ * #610: one IVMD block (Rev 3.11 Tables 111 to 113), read -- the region, what a
+ * device it is for may do there, as struct iommu_reserved says it, and which
+ * devices those are: every one, or the DeviceIDs `first' to `last' of a
+ * segment.  An exclusion range is one the devices reach untranslated and
+ * unchecked (MMIO Offset 0020h), and is read and write here: "IR, IW, and Unity
+ * are ignored when ExclusionRange = 1b".  Zero for a block that is no IVMD, or
+ * is shorter than its thirty-two bytes, or runs past `end'.  Pure, so that
+ * iommu_ivmd_check() asks it of literal blocks: no board here has one.
+ */
+struct iommu_ivmd {
+	uint64_t	base;
+	uint64_t	limit;		/* inclusive; a table gives a length */
+	uint16_t	segment;
+	uint16_t	first, last;
+	uint8_t		every;
+	uint8_t		access;
+};
+
+int iommu_amd_ivmd(const uint8_t *p, const uint8_t *end,
+		   struct iommu_ivmd *out);
 
 /*
  * #598: AMD's half.  Prepare writes every device table entry's interrupt
@@ -1038,9 +1068,12 @@ int iommu_record_unit(uint16_t segment, uint64_t base, uint64_t size,
 		      int covers_rest);
 
 /*
- * Start a reserved region.  Same contract as above, and the same -1.
+ * Start a reserved region.  Same contract as above, and the same -1.  What its
+ * devices may do in it, and whether it is for every one of them, are struct
+ * iommu_reserved's (#610).
  */
-int iommu_record_reserved(uint16_t segment, uint64_t base, uint64_t limit);
+int iommu_record_reserved(uint16_t segment, uint64_t base, uint64_t limit,
+			  uint8_t access, int every);
 
 /*
  * Attach one scope to whichever unit or region was recorded last.
