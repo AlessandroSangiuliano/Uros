@@ -3174,7 +3174,8 @@ ds_master_device_dma_map_user(
  * kernel could not take back is not one it may give.  It is written down under
  * device_table_lock with the claim looked for again, so a revocation that ran
  * between the check and the mapping finds the record, or the record finds the
- * claim gone and the mapping is undone.
+ * claim gone and the mapping is undone.  #610: and MMIO in the claim, since the
+ * one found can be another this task has made meanwhile, that carries none.
  *
  * ⚠️ Taken back by its frames and not by its address (vm_map_remove_frames(),
  * #599): the task may have unmapped the range and mapped something else there.
@@ -3281,19 +3282,14 @@ static kern_return_t
 mmio_mapping_keep(natural_t bdf, task_t task, vm_offset_t uva, vm_size_t size,
 		  vm_offset_t phys)
 {
-	task_t		me = current_task();
-	unsigned	i, n;
+	unsigned	i;
 	kern_return_t	kr = KERN_RESOURCE_SHORTAGE;
 	int		fb = mmio_covers_framebuffer(phys, size);	/* #499 */
 	int		handed = 0;
 
 	mutex_lock(&fb_hand_lock);			/* #1101 */
 	mutex_lock(&device_table_lock);
-	n = device_nclaims;
-	for (i = 0; i < n; i++)
-		if (device_claim[i].bdf == bdf && device_claim[i].task == me)
-			break;
-	if (i == n) {
+	if (!claim_still_carries(bdf, (unsigned int)CAP_OP_PCI_MMIO_MAP)) {
 		kr = KERN_NO_ACCESS;
 	} else {
 		for (i = 0; i < MMIO_MAPPINGS_MAX; i++)
@@ -3326,7 +3322,8 @@ mmio_mapping_keep(natural_t bdf, task_t task, vm_offset_t uva, vm_size_t size,
 		printf("device: a mapping of %02x:%02x.%u is not given: %s "
 		       "(#745)\n", (unsigned)(bdf >> 8),
 		       (unsigned)((bdf >> 3) & 0x1F), (unsigned)(bdf & 7),
-		       kr == KERN_NO_ACCESS ? "its claim ended while it was made"
+		       kr == KERN_NO_ACCESS ? "its claim ended, or gave the "
+		       "registers up, while it was made"
 		       : "the kernel has no room to record it, so it could "
 		       "not be taken back");
 		mmio_mapping_take_back(task, uva, size, phys);
@@ -5010,15 +5007,19 @@ dma_map_foreign_pages(
 	 * checking that the slot still holds the region found above, by
 	 * identity, and that the device is still this task's: the region may
 	 * have been dropped, and the claim released, in between.
+	 *
+	 * #610: two answers, since they are two facts.  A claim that ended here
+	 * is refused as one that had ended before the call, and not as a buffer
+	 * that is gone: the block server forgets a capability on that.
 	 */
 	mutex_lock(&device_table_lock);
-	if (r->kva == 0 || r->id != rid ||
-	    !claim_still_carries(bdf, (unsigned int)CAP_OP_PCI_DMA_MAP)) {
-		mutex_unlock(&device_table_lock);
-		return KERN_INVALID_ADDRESS;
-	}
-	kr = dma_grant_locked(r, bdf, &cap, reads, writes, &base, &identity,
-			      &granted, &u_reads, &u_writes);
+	if (r->kva == 0 || r->id != rid)
+		kr = KERN_INVALID_ADDRESS;
+	else if (!claim_still_carries(bdf, (unsigned int)CAP_OP_PCI_DMA_MAP))
+		kr = KERN_NO_ACCESS;
+	else
+		kr = dma_grant_locked(r, bdf, &cap, reads, writes, &base,
+				      &identity, &granted, &u_reads, &u_writes);
 	if (kr == KERN_SUCCESS &&
 	    ((op == CAP_OP_DMA_DEVICE_READ && !u_reads) ||
 	     (op == CAP_OP_DMA_DEVICE_WRITE && !u_writes)))
@@ -5174,9 +5175,10 @@ ds_master_device_dma_map_foreign_region(
 	}
 
 	mutex_lock(&device_table_lock);
-	if (r->kva == 0 || r->id != rid || r->npages != npages ||
-	    !claim_still_carries(bdf, (unsigned int)CAP_OP_PCI_DMA_MAP))
+	if (r->kva == 0 || r->id != rid || r->npages != npages)
 		kr = KERN_INVALID_ADDRESS;
+	else if (!claim_still_carries(bdf, (unsigned int)CAP_OP_PCI_DMA_MAP))
+		kr = KERN_NO_ACCESS;		/* #610: as for one page's ask */
 	else
 		kr = dma_grant_locked(r, bdf, &cap, reads, writes, &b, &id,
 				      &granted, &u_reads, &u_writes);

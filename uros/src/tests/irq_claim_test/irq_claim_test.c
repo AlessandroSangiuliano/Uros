@@ -1658,6 +1658,109 @@ arm_eleven_an_interrupt_asked_for_as_the_claim_ends(void)
 	return passed;
 }
 
+/*
+ * [24]: the card's registers, asked for under a claim that carries MMIO, which
+ * this task makes again without it as soon as it has ended (#610).
+ *
+ * 🔴 THE MAPPING LOOKED FOR THE CLAIM AGAIN AND NOT FOR WHAT IT CARRIES (#745).
+ * One made while the first claim ended found this task holding the card, by a
+ * claim that gives no registers, and stayed.
+ *
+ * So a second thread maps the card's first page, this one revokes the claim's
+ * capability and claims the card again with DMA and IRQ alone, and when both
+ * are done the page is not in this task's map: mapped before the end, the end
+ * took it back, and after it, there is no claim that allows it.  Nothing is
+ * read or written through it.
+ */
+struct late_map {
+	volatile int	in;		/* it is asking */
+	kern_return_t	kr;
+	vm_address_t	uva;
+};
+
+static void *
+late_map_thread(void *arg)
+{
+	struct late_map	*l = arg;
+
+	l->in = 1;
+	l->kr = device_mmio_map(master_device, (vm_address_t)nic_region.base,
+				(vm_size_t)IQ_PAGE, mach_task_self(), &l->uva);
+	return NULL;
+}
+
+static int
+arm_twelve_registers_asked_for_as_the_claim_changes(void)
+{
+	struct late_map	l;
+	struct uros_cap	tok, again;
+	pthread_t	th;
+	kern_return_t	k_claim, k_rev, k_again;
+	int		tries, mapped;
+
+	if (!nic_owned || nic_region.size == 0) {
+		printf("irq_claim_test: [24] NOT ASKED — no owned card with a "
+		       "memory region to map (#610)\n");
+		iq_set_aside++;
+		return 0;
+	}
+	memset(&l, 0, sizeof(l));
+	l.kr = KERN_FAILURE;
+	memset(&tok, 0, sizeof(tok));
+	memset(&again, 0, sizeof(again));
+	k_claim = cap_request(RESOURCE_PCI_DEVICE, (uint64_t)nic_class,
+			      CAP_OP_PCI_DMA_MAP | CAP_OP_PCI_MMIO_MAP
+			      | CAP_OP_PCI_IRQ, 0, &tok);
+	if (k_claim == KERN_SUCCESS)
+		k_claim = cap_request(RESOURCE_PCI_DEVICE, (uint64_t)nic_class,
+				      CAP_OP_PCI_DMA_MAP | CAP_OP_PCI_IRQ, 0,
+				      &again);
+	if (k_claim == KERN_SUCCESS)
+		k_claim = device_claim(master_device, nic_bdf, (char *)&tok,
+				       sizeof(tok));
+	if (k_claim != KERN_SUCCESS
+	    || pthread_create(&th, NULL, late_map_thread, &l) != 0) {
+		printf("irq_claim_test: [24] WRONG — no claim (%d) or no thread "
+		       "to ask it with (#610)\n", (int)k_claim);
+		(void) cap_revoke(tok.cap_id);
+		return 0;
+	}
+	for (tries = 0; !l.in && tries < IQ_LATE_TRIES; tries++)
+		(void) thread_switch(MACH_PORT_NULL, SWITCH_OPTION_WAIT,
+				     IQ_LATE_MS);
+	(void) thread_switch(MACH_PORT_NULL, SWITCH_OPTION_WAIT, IQ_LATE_MS);
+	k_rev = cap_revoke(tok.cap_id);
+	k_again = device_claim(master_device, nic_bdf, (char *)&again,
+			       sizeof(again));
+	(void) pthread_join(th, NULL);
+	mapped = l.kr == KERN_SUCCESS && page_mapped(l.uva);
+	if (mapped)
+		(void) device_mmio_unmap(master_device, l.uva,
+					 (vm_size_t)IQ_PAGE, mach_task_self());
+	(void) cap_revoke(again.cap_id);
+
+	if (k_rev != KERN_SUCCESS || k_again != KERN_SUCCESS) {
+		printf("irq_claim_test: [24] WRONG — revoking the claim's "
+		       "capability answered %d, and claiming the card again "
+		       "%d (#610)\n", (int)k_rev, (int)k_again);
+		return 0;
+	}
+	if (mapped) {
+		printf("irq_claim_test: [24] WRONG — the card's first page, asked "
+		       "for as its claim ended, was mapped at 0x%llx under a "
+		       "claim that carries no MMIO (#610)\n",
+		       (unsigned long long)l.uva);
+		return 0;
+	}
+	printf("irq_claim_test: [24] the card's first page, asked for as its "
+	       "claim ended and the card was claimed again without MMIO, %s "
+	       "(#610)\n", l.kr == KERN_SUCCESS
+	       ? "was mapped and is gone with the claim that allowed it"
+	       : l.kr == KERN_NO_ACCESS ? "was refused with KERN_NO_ACCESS"
+	       : "was not mapped");
+	return 1;
+}
+
 int
 main(int argc, char **argv)
 {
@@ -1721,11 +1824,13 @@ main(int argc, char **argv)
 	passed += arm_nine_a_revocation_takes_back_what_the_claim_made();
 	/* It claims the card again, until a deadline (#747). */
 	passed += arm_ten_a_deadline_takes_back_what_the_claim_made();
-	/* Last: twice more, revoked under a second thread (#610). */
+	/* And twice more, revoked under a second thread (#610). */
 	passed += arm_eleven_an_interrupt_asked_for_as_the_claim_ends();
+	/* Last: revoked under a second thread and made again (#610). */
+	passed += arm_twelve_registers_asked_for_as_the_claim_changes();
 	printf("irq_claim_test: %d of %d message-signalled, mapping, operation, "
 	       "revocation and deadline arms passed%s\n", passed,
-	       17 - (int)iq_set_aside,
-	       passed == 17 - (int)iq_set_aside ? "" : " -- WRONG");
-	return passed == 17 - (int)iq_set_aside ? 0 : 1;
+	       18 - (int)iq_set_aside,
+	       passed == 18 - (int)iq_set_aside ? "" : " -- WRONG");
+	return passed == 18 - (int)iq_set_aside ? 0 : 1;
 }
