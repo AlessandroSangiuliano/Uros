@@ -943,7 +943,10 @@ check_claim(natural_t bdf)
  * #599, #610: is `bdf' still claimed by the calling task, with `op' in the
  * claim?  Asked under the lock what it lets through is recorded under, so
  * that the answer holds until that is done: device_table_lock for a grant,
- * which every writer of the claims takes.
+ * which every writer of the claims takes, and irq_forward_lock for an
+ * interrupt.  The end of a claim takes the holder out of the entry and then
+ * gives back its interrupts under that lock (irq_forward_release_for()), so a
+ * registration that finds the claim here is one the end will find there.
  *
  * 🔴 EVERY GRANT ASKS IT, AND GRANTS IN THE SAME HOLD (#610).
  * check_claim_op() answers at the top of a call that then allocates, and may
@@ -1428,6 +1431,17 @@ ds_master_device_intr_register(
 		splx(s);
 		return KERN_RESOURCE_SHORTAGE;	/* already registered */
 	}
+	/*
+	 * #610: and the claim again, for a claimed device's line: one that
+	 * ended since check_irq_owner() has given its interrupts back already,
+	 * and this one would have stayed with a task that lost the device.
+	 */
+	if (bdf != DEVICE_DMA_NO_BDF
+	    && !claim_still_carries(bdf, (unsigned int)CAP_OP_PCI_IRQ)) {
+		simple_unlock(&irq_forward_lock);
+		splx(s);
+		return KERN_NO_ACCESS;
+	}
 
 	/*
 	 * The table entry before the claim, because the claim is what makes
@@ -1533,6 +1547,14 @@ ds_master_device_msi_register(
 	 */
 	s = splhigh();
 	simple_lock(&irq_forward_lock);
+
+	/* #610: the claim again, as for a line (ds_master_device_intr_register). */
+	if (!claim_still_carries((natural_t)((bus << 8) | (dev << 3) | func),
+				 (unsigned int)CAP_OP_PCI_IRQ)) {
+		simple_unlock(&irq_forward_lock);
+		splx(s);
+		return KERN_NO_ACCESS;
+	}
 
 	/*
 	 * #590: the machine's answer, as it gives it.  KERN_NOT_SUPPORTED is a
@@ -5759,6 +5781,9 @@ claim_wait_locked(natural_t bdf)
  * holds the interrupts of every device it claimed, and one claim's end is not
  * the others'.  A line no claimed device raises rests on no claim and stays.
  * Returns how many were given back.
+ *
+ * #610: every slot is looked at under the lock.  A look before it could pass a
+ * slot that a registration was filling, having found the claim still there.
  */
 static unsigned int
 irq_forward_release_for(task_t holder, natural_t bdf)
@@ -5770,9 +5795,6 @@ irq_forward_release_for(task_t holder, natural_t bdf)
 		task_t	owner;
 		int	msi;
 
-		if (irq_forward_table[i].owner != holder ||
-		    irq_forward_table[i].bdf != bdf)
-			continue;
 		s = splhigh();
 		simple_lock(&irq_forward_lock);
 		if (irq_forward_table[i].owner != holder ||
