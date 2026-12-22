@@ -1,0 +1,19 @@
+Kind: ablation
+Issue: #610
+Over: 610-widen-end-of-a-claim-held.patch
+Takes out: the bdf staying in the entry until the end of the claim is over -- it goes with the holder, as it did, and a claim made meanwhile is given the domain the end then releases
+Run: --iommu intel --entry 16 600 -smp 1
+Expect: dma_reclaim: \[12\] a claim taken as the last one ends has its own domain +FAIL
+
+diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
+index e6f26394e..0418e6d84 100644
+--- a/uros/src/mach_kernel/device/device_master.c
++++ b/uros/src/mach_kernel/device/device_master.c
+@@ -5713,6 +5713,7 @@ claim_end_begin_locked(unsigned int i)
+ 	task_t holder = device_claim[i].task;
+ 
+ 	device_claim[i].task = TASK_NULL;
++	device_claim[i].bdf = DEVICE_DMA_NO_BDF;
+ 	publish_barrier();
+ 	device_claim[i].cap_id = 0;
+ 	device_claim[i].ops = 0;

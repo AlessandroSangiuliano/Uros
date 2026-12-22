@@ -1,0 +1,165 @@
+Kind: widen
+Issue: #610
+Holds open: the time between a call's look at its claim and what the claim lets it do -- a buffer of 0:0.0's, once it is in a domain, a scatter-gather buffer, the same, its physical addresses, and, of a task with two threads, a page or the whole of a buffer lent to 0:0.0, and a network card's interrupt and its registers, each go on once the claim no longer carries the operation, and the device is claimed again or has been nobody's for a tenth of a second; five seconds at most, and each says how it went on
+Run: --iommu intel --entry 16 600 -smp 1
+Premise: 610-widen-claim-gone-by-then: device_dma_alloc of 00:00\.0 goes on once its claim is gone
+Premise: 610-widen-claim-gone-by-then: device_dma_alloc of 00:00\.0 goes on once it is claimed again
+Premise: 610-widen-claim-gone-by-then: device_dma_alloc_sg of 00:00\.0 goes on once its claim is gone
+Premise: 610-widen-claim-gone-by-then: device_dma_identity of 00:00\.0 goes on once its claim is gone
+Premise: 610-widen-claim-gone-by-then: device_msi_register of [0-9a-f:.]+ goes on once its claim is gone
+Premise: 610-widen-claim-gone-by-then: device_intr_register of [0-9a-f:.]+ goes on once its claim is gone
+Premise: 610-widen-claim-gone-by-then: a lent page of 00:00\.0 goes on once its claim is gone
+Premise: 610-widen-claim-gone-by-then: a lent buffer of 00:00\.0 goes on once its claim is gone
+Premise: 610-widen-claim-gone-by-then: a mapping of [0-9a-f:.]+ goes on once it is claimed again
+Note: dma_reclaim_test's [9] to [12] and [15] to [17] and irq_claim_test's [22] to [24] revoke the claim's capability while a second thread is inside such a call; an ablation over this takes out the look the call takes under the lock it acts under
+
+diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
+index 42508b57a..3ccc6e6f6 100644
+--- a/uros/src/mach_kernel/device/device_master.c
++++ b/uros/src/mach_kernel/device/device_master.c
+@@ -976,6 +976,41 @@ claim_still_carries(natural_t bdf, unsigned int op)
+ 	return carries;
+ }
+ 
++/*
++ * 610-widen-claim-gone-by-then: a call that has looked at the claim of `bdf'
++ * goes on once the claim no longer carries `op', and the device is claimed
++ * again or nobody has claimed it for a tenth of a second more; five seconds
++ * at most.
++ */
++static void
++claim_gone_hold(natural_t bdf, unsigned int op, const char *what)
++{
++	unsigned int i, ms, after = 0;
++	int here;
++
++	for (ms = 0; ms < 5000 && claim_still_carries(bdf, op); ms++)
++		mutex_pause();
++	here = claim_still_carries(bdf, op);
++	for (; !here && after < 100; after++) {
++		int again = 0;
++
++		urmach_rcu_read_lock();
++		for (i = 0; i < device_nclaims; i++)
++			if (device_claim[i].bdf == bdf
++			    && device_claim[i].task != TASK_NULL)
++				again = 1;
++		urmach_rcu_read_unlock();
++		if (again)
++			break;
++		mutex_pause();
++	}
++	printf("610-widen-claim-gone-by-then: %s of %02x:%02x.%u goes on %s\n",
++	       what, (unsigned)(bdf >> 8), (unsigned)((bdf >> 3) & 0x1F),
++	       (unsigned)(bdf & 7), here ? "with its claim still there"
++	       : after < 100 ? "once it is claimed again"
++	       : "once its claim is gone");
++}
++
+ /*
+  * #417: how far `bdf''s DMA reaches, as its claimant declared -- everything
+  * when it declared nothing, or nobody holds it.  The first in a read section,
+@@ -1419,6 +1454,14 @@ ds_master_device_intr_register(
+ 	/* Spawn the bottom-half kthread on first registration. */
+ 	irq_forward_thread_start();
+ 
++	/* 610-widen-claim-gone-by-then: a network card's, of a task with two threads. */
++	if (bdf != DEVICE_DMA_NO_BDF
++	    && me->thr_act_count > 1
++	    && (device_md_pci_read((unsigned)(bdf >> 8),
++				   (unsigned)((bdf >> 3) & 0x1F),
++				   (unsigned)(bdf & 7), 0x08) >> 24) == 0x02)
++		claim_gone_hold(bdf, (unsigned int)CAP_OP_PCI_IRQ, "device_intr_register");
++
+ 	s = splhigh();
+ 	simple_lock(&irq_forward_lock);
+ 	/*
+@@ -1540,6 +1583,13 @@ ds_master_device_msi_register(
+ 
+ 	irq_forward_thread_start();
+ 
++	/* 610-widen-claim-gone-by-then: a network card's, of a task with two threads. */
++	if (me->thr_act_count > 1
++	    && (device_md_pci_read(bus, dev, func, 0x08) >> 24) == 0x02)
++		claim_gone_hold((natural_t)((bus << 8) | (dev << 3) | func),
++				(unsigned int)CAP_OP_PCI_IRQ,
++				"device_msi_register");
++
+ 	/*
+ 	 * Under irq_forward_lock from the allocation on (#599): the machine's
+ 	 * slot counter (x86-64's msi_next) is a read and an increment, and two
+@@ -2490,6 +2540,11 @@ ds_master_device_dma_alloc(
+ 	if (bdf != DEVICE_DMA_NO_BDF && device_md_dma_isolates()) {
+ 		unsigned long iova = 0;
+ 
++		/* 610-widen-claim-gone-by-then: not the first of a domain. */
++		if (bdf == 0 && device_md_dma_confined(bdf))
++			claim_gone_hold(bdf, (unsigned int)CAP_OP_PCI_DMA_MAP,
++					"device_dma_alloc");
++
+ 		/* #610: the claim again, in the hold that grants. */
+ 		mutex_lock(&device_table_lock);
+ 		if (!claim_still_carries(bdf, (unsigned int)CAP_OP_PCI_DMA_MAP))
+@@ -2793,6 +2848,11 @@ ds_master_device_dma_alloc_sg(
+ 		unsigned long iova = 0;
+ 		int identity = 0;
+ 
++		/* 610-widen-claim-gone-by-then: not the first of a domain. */
++		if (bdf == 0 && device_md_dma_confined(bdf))
++			claim_gone_hold(bdf, (unsigned int)CAP_OP_PCI_DMA_MAP,
++					"device_dma_alloc_sg");
++
+ 		/* #610: the claim again, in the hold that grants. */
+ 		mutex_lock(&device_table_lock);
+ 		if (!claim_still_carries(bdf, (unsigned int)CAP_OP_PCI_DMA_MAP))
+@@ -3287,6 +3347,14 @@ mmio_mapping_keep(natural_t bdf, task_t task, vm_offset_t uva, vm_size_t size,
+ 	int		fb = mmio_covers_framebuffer(phys, size);	/* #499 */
+ 	int		handed = 0;
+ 
++	/* 610-widen-claim-gone-by-then: a network card's, of a task with two threads. */
++	if (current_task()->thr_act_count > 1
++	    && (device_md_pci_read((unsigned)(bdf >> 8),
++				   (unsigned)((bdf >> 3) & 0x1F),
++				   (unsigned)(bdf & 7), 0x08) >> 24) == 0x02)
++		claim_gone_hold(bdf, (unsigned int)CAP_OP_PCI_MMIO_MAP,
++				"a mapping");
++
+ 	mutex_lock(&fb_hand_lock);			/* #1101 */
+ 	mutex_lock(&device_table_lock);
+ 	if (!claim_still_carries(bdf, (unsigned int)CAP_OP_PCI_MMIO_MAP)) {
+@@ -4460,6 +4528,11 @@ ds_master_device_dma_identity(
+ 	if (!device_md_dma_isolates())
+ 		return KERN_SUCCESS;
+ 
++	/* 610-widen-claim-gone-by-then */
++	if (bdf == 0)
++		claim_gone_hold(bdf, (unsigned int)CAP_OP_PCI_DMA_MAP,
++				"device_dma_identity");
++
+ 	/* #610: the claim again, in the hold that opens the domain. */
+ 	mutex_lock(&device_table_lock);
+ 	if (!claim_still_carries(bdf, (unsigned int)CAP_OP_PCI_DMA_MAP))
+@@ -5031,6 +5104,11 @@ dma_map_foreign_pages(
+ 	 * is refused as one that had ended before the call, and not as a buffer
+ 	 * that is gone: the block server forgets a capability on that.
+ 	 */
++	/* 610-widen-claim-gone-by-then: 0:0.0's, of a task with two threads. */
++	if (bdf == 0 && cap.expires == 0 && current_task()->thr_act_count > 1)
++		claim_gone_hold(bdf, (unsigned int)CAP_OP_PCI_DMA_MAP,
++				"a lent page");
++
+ 	mutex_lock(&device_table_lock);
+ 	if (r->kva == 0 || r->id != rid)
+ 		kr = KERN_INVALID_ADDRESS;
+@@ -5193,6 +5271,11 @@ ds_master_device_dma_map_foreign_region(
+ 		return kr;
+ 	}
+ 
++	/* 610-widen-claim-gone-by-then: 0:0.0's, of a task with two threads. */
++	if (bdf == 0 && cap.expires == 0 && current_task()->thr_act_count > 1)
++		claim_gone_hold(bdf, (unsigned int)CAP_OP_PCI_DMA_MAP,
++				"a lent buffer");
++
+ 	mutex_lock(&device_table_lock);
+ 	if (r->kva == 0 || r->id != rid || r->npages != npages)
+ 		kr = KERN_INVALID_ADDRESS;

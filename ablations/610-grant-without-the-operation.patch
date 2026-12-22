@@ -1,0 +1,21 @@
+Kind: ablation
+Issue: #610
+Over: 610-widen-claim-gone-by-then.patch
+Takes out: the operation from the look a grant takes at the claim -- a buffer asked for under a claim that carried DMA is granted under the one that took its place, which carries none
+Run: --iommu intel --entry 16 600 -smp 1
+Expect: dma_reclaim: \[15\] a buffer is not given under a claim without DMA +FAIL
+
+diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
+index 3ccc6e6f6..5b13211d0 100644
+--- a/uros/src/mach_kernel/device/device_master.c
++++ b/uros/src/mach_kernel/device/device_master.c
+@@ -968,8 +968,7 @@ claim_still_carries(natural_t bdf, unsigned int op)
+ 	n = device_nclaims;
+ 	for (i = 0; i < n; i++)
+ 		if (device_claim[i].bdf == bdf) {
+-			carries = device_claim[i].task == current_task()
+-				  && (device_claim[i].ops & op) != 0;
++			carries = device_claim[i].task == current_task();
+ 			break;
+ 		}
+ 	urmach_rcu_read_unlock();

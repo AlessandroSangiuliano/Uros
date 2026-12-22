@@ -1,0 +1,33 @@
+Kind: widen
+Issue: #610
+Holds open: the time between a message-signalled registration's look at its claim and the slot it fills, both under irq_forward_lock -- 300 ms, once, for a network card's asked for by a task with two threads
+Run: --iommu intel --entry 16 600 -smp 4
+Premise: irq_claim_test: \[22\] the card's message-signalled slot, asked for as its claim ended, was given and is not this task's once the claim is gone
+Note: irq_claim_test's [22] revokes the claim's capability 20 ms after its second thread asked, so the end of the claim goes over the slots while that one is being filled, on another processor
+
+diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
+index 42508b57a..6081be3c8 100644
+--- a/uros/src/mach_kernel/device/device_master.c
++++ b/uros/src/mach_kernel/device/device_master.c
+@@ -1556,6 +1556,21 @@ ds_master_device_msi_register(
+ 		return KERN_NO_ACCESS;
+ 	}
+ 
++	/*
++	 * 610-widen-slot-filled-slowly: the first network card's slot asked
++	 * for by a task with two threads is filled 300 ms after its claim is
++	 * found, the lock held.
++	 */
++	if (me->thr_act_count > 1
++	    && (device_md_pci_read(bus, dev, func, 0x08) >> 24) == 0x02) {
++		static int slowly;
++
++		if (!slowly) {
++			slowly = 1;
++			delay(300000);
++		}
++	}
++
+ 	/*
+ 	 * #590: the machine's answer, as it gives it.  KERN_NOT_SUPPORTED is a
+ 	 * device with no message-signalled interrupt and nothing else, the one

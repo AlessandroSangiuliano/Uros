@@ -1,0 +1,35 @@
+Kind: ablation
+Issue: #610
+Over: 610-widen-domain-left-by-a-claim.patch
+Takes out: device_claim()'s look for a domain the last claim left -- the device is handed on in it, and its new holder's first buffer is mapped beside the old holder's
+Run: --iommu intel --entry 16 600 -smp 1
+Expect: dma_reclaim: \[12\] a claim taken as the last one ends has its own domain +FAIL
+
+diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
+index 1c757cecf..c98c79941 100644
+--- a/uros/src/mach_kernel/device/device_master.c
++++ b/uros/src/mach_kernel/device/device_master.c
+@@ -5576,23 +5576,6 @@ ds_master_device_claim(
+ 		return kr;
+ 	}
+ 
+-	/*
+-	 * #610: a claim starts with the device in no domain.  One is left only
+-	 * by a claim whose release failed, with what that claim was granted
+-	 * still in it: it goes now, or the device is not handed on.
+-	 */
+-	if (device_md_dma_confined(bdf)
+-	    && !device_leaves_its_domain_locked(bdf)) {
+-		mutex_unlock(&device_table_lock);
+-		task_deallocate(me);
+-		printf("device: %02x:%02x.%u REFUSED to task 0x%lx — it is still "
+-		       "in the domain of a claim that ended, which could not be "
+-		       "released (#610)\n", (unsigned)(bdf >> 8),
+-		       (unsigned)((bdf >> 3) & 0x1F), (unsigned)(bdf & 7),
+-		       (unsigned long)me);
+-		return KERN_FAILURE;
+-	}
+-
+ 	/* A released slot is reused before the table grows -- once its
+ 	 * grace period is over (#538). */
+ 	for (i = 0; i < device_nclaims; i++)
