@@ -1,0 +1,23 @@
+Kind: ablation
+Issue: #610
+Takes out: iommu_vtd_entry_install()'s way back -- a context entry whose invalidation failed stays as written and the attach answers that it was not made, as iommu_vtd_attach() did: the device is left in a domain nobody records, whose id the next domain opened is given
+Run: --entry 0 300 -smp 1
+Expect: attaches whose invalidation fails, on entries of the boot's own, 2 wrong — WRONG
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c b/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c
+index 16ada5d44..231688e9c 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c
++++ b/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c
+@@ -1069,11 +1069,7 @@ int iommu_vtd_entry_install(volatile uint64_t *slot, const uint64_t want[2],
+ 
+ 	if (slot[0] == want[0] && slot[1] == want[1] && forget(arg))
+ 		return IOMMU_ATTACHED;
+-
+-	if (!iommu_store_entry16(slot, was))
+-		return IOMMU_ATTACH_STUCK;
+-	iommu_table_written(slot);
+-	return forget(arg) ? IOMMU_ATTACH_UNDONE : IOMMU_ATTACH_STUCK;
++	return IOMMU_ATTACH_UNDONE;
+ }
+ 
+ int iommu_vtd_detach(uint16_t bdf)
