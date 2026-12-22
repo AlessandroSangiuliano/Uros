@@ -83,6 +83,7 @@
 #include <mach/bootstrap.h>
 
 #include <stdio.h>
+#include <pthread.h>		/* #610: who asks while a claim ends */
 
 #include "device_master.h"
 #include "hal_server.h"		/* struct hal_device_info (#511) */
@@ -393,6 +394,7 @@ static const char		*nic_unowned = "no card was asked for";
 static unsigned int		iq_set_aside;
 static unsigned int		nic_class;	/* its class, for [13]'s tokens */
 static uint64_t			nic_cap_id;	/* the claim's token, for [18] (#745) */
+static natural_t		nic_line;	/* its line, once [13] has taken it (#610) */
 
 static int
 own_the_network_card(natural_t *bdf_out)
@@ -960,6 +962,7 @@ arm_eight_each_operation_its_own(void)
 					  MACH_MSG_TYPE_MAKE_SEND);
 		if (k4 == KERN_SUCCESS) {
 			line_ours = 1;
+			nic_line = line;		/* #610: for [23] */
 			(void) device_intr_unregister(master_device, line);
 		}
 	}
@@ -1482,6 +1485,167 @@ arm_ten_a_deadline_takes_back_what_the_claim_made(void)
 	return 0;
 }
 
+/*
+ * [22] and [23]: an interrupt asked for while its claim ends (#610).
+ *
+ * 🔴 THE REGISTRATION LOOKED AT THE CLAIM AND FILLED THE SLOT LATER, under
+ * another lock.  The end of a claim gives its interrupts back by going over
+ * the slots, so one filled after it had gone by stayed with this task: the
+ * card's messages still sent to it, or its line taken from the next driver,
+ * with no claim left whose end would ever give it back.
+ *
+ * So a second thread registers the card's interrupt while this one revokes the
+ * capability the claim rests on, and when both are done the slot it was last
+ * given is given back once more, as in [19]: nobody's, or another task's by
+ * now, is what the end of the claim leaves, and this task's own is what it
+ * missed.  A message-signalled slot, in [22], is taken and given back over and
+ * over until the claim is gone; the card's line, in [23], is taken once.
+ *
+ * ⚠️ [23] only of a card with message-signalled interrupts.  One without is
+ * qemu's 82540EM on the i440FX, whose line is the virtio-blk disk's too
+ * (#972), and a line held while the disk's driver starts is one it does not
+ * get (#1049).
+ */
+#define IQ_LATE_MS	20u	/* the second thread gets inside its call */
+
+struct late_irq {
+	unsigned int	line;		/* zero for a message-signalled slot */
+	mach_port_t	port;
+	volatile int	stop;		/* the revocation failed: give up */
+	kern_return_t	kr;		/* the answer that ended the asking */
+	int		left;		/* one was given, and not given back */
+	natural_t	slot;		/* which */
+	unsigned int	given;
+};
+
+static void *
+late_irq_thread(void *arg)
+{
+	struct late_irq	*l = arg;
+	natural_t	bus = nic_bdf >> 8, dev = (nic_bdf >> 3) & 0x1F;
+	natural_t	fn = nic_bdf & 0x7, cfg = 0, slot = 0;
+
+	if (l->line != 0) {
+		l->kr = device_intr_register(master_device, l->line, l->port,
+					     MACH_MSG_TYPE_MAKE_SEND);
+		l->slot = l->line;
+		l->left = l->kr == KERN_SUCCESS;
+		return NULL;
+	}
+	while (!l->stop) {
+		l->kr = device_msi_register(master_device, bus, dev, fn, 0,
+					    l->port, MACH_MSG_TYPE_MAKE_SEND,
+					    &slot);
+		if (l->kr != KERN_SUCCESS)
+			break;
+		l->given++;
+		/* The claim gone since, or the slot: left to be asked about. */
+		if (device_pci_config_read(master_device, bus, dev, fn, 0x00,
+					   &cfg) != KERN_SUCCESS
+		    || device_intr_unregister(master_device, slot)
+		       != KERN_SUCCESS) {
+			l->slot = slot;
+			l->left = 1;
+			break;
+		}
+	}
+	return NULL;
+}
+
+/* One of the two: what it says, 1 when it passed. */
+static int
+late_irq_arm(int n, unsigned int line)
+{
+	struct late_irq	l;
+	struct uros_cap	tok;
+	pthread_t	th;
+	kern_return_t	k_claim, k_rev = KERN_FAILURE;
+	kern_return_t	k_unreg = KERN_INVALID_ARGUMENT;
+	const char	*kind = line != 0 ? "line" : "message-signalled slot";
+
+	memset(&l, 0, sizeof(l));
+	l.line = line;
+	l.kr = KERN_FAILURE;
+	memset(&tok, 0, sizeof(tok));
+	k_claim = cap_request(RESOURCE_PCI_DEVICE, (uint64_t)nic_class,
+			      CAP_OP_PCI_DMA_MAP | CAP_OP_PCI_MMIO_MAP
+			      | CAP_OP_PCI_IRQ, 0, &tok);
+	if (k_claim == KERN_SUCCESS)
+		k_claim = device_claim(master_device, nic_bdf, (char *)&tok,
+				       sizeof(tok));
+	if (k_claim != KERN_SUCCESS
+	    || mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE,
+				  &l.port) != KERN_SUCCESS
+	    || pthread_create(&th, NULL, late_irq_thread, &l) != 0) {
+		printf("irq_claim_test: [%d] WRONG — no claim (%d), port or "
+		       "thread to ask it with (#610)\n", n, (int)k_claim);
+		if (k_claim == KERN_SUCCESS)
+			(void) cap_revoke(tok.cap_id);
+		return 0;
+	}
+	(void) thread_switch(MACH_PORT_NULL, SWITCH_OPTION_WAIT, IQ_LATE_MS);
+	k_rev = cap_revoke(tok.cap_id);
+	if (k_rev != KERN_SUCCESS)
+		l.stop = 1;
+	(void) pthread_join(th, NULL);
+	if (l.left)
+		k_unreg = device_intr_unregister(master_device, l.slot);
+	release(l.port);
+
+	if (k_rev != KERN_SUCCESS) {
+		printf("irq_claim_test: [%d] WRONG — revoking the claim's "
+		       "capability answered %d (#610)\n", n, (int)k_rev);
+		return 0;
+	}
+	if (!l.left && l.given == 0 && l.kr != KERN_NO_ACCESS) {
+		printf("irq_claim_test: [%d] NOT ASKED — the card's %s was refused "
+		       "with %d before its claim ended (#610)\n", n, kind,
+		       (int)l.kr);
+		iq_set_aside++;
+		return 0;
+	}
+	if (l.left && k_unreg == KERN_SUCCESS) {
+		printf("irq_claim_test: [%d] WRONG — the card's %s %u, asked for "
+		       "as its claim ended, was still this task's when the claim "
+		       "was gone (#610)\n", n, kind, (unsigned)l.slot);
+		return 0;
+	}
+	printf("irq_claim_test: [%d] the card's %s, asked for as its claim ended, "
+	       "%s (#610)\n", n, kind, l.left
+	       ? "was given and is not this task's once the claim is gone"
+	       : "was refused with KERN_NO_ACCESS");
+	return 1;
+}
+
+static int
+arm_eleven_an_interrupt_asked_for_as_the_claim_ends(void)
+{
+	int		passed;
+	unsigned int	aside = iq_set_aside;
+
+	if (!nic_owned) {
+		printf("irq_claim_test: [22] NOT ASKED — no owned card, so no "
+		       "claim to end (#610)\n");
+		printf("irq_claim_test: [23] NOT ASKED — nor its line\n");
+		iq_set_aside += 2;
+		return 0;
+	}
+	passed = late_irq_arm(22, 0);
+	if (iq_set_aside != aside) {
+		printf("irq_claim_test: [23] NOT ASKED — a card with no "
+		       "message-signalled interrupt may share its line with the "
+		       "disk (#972)\n");
+		iq_set_aside++;
+		return passed;
+	}
+	if (nic_line != 0)
+		return passed + late_irq_arm(23, nic_line);
+	printf("irq_claim_test: [23] NOT ASKED — the card's line was no control "
+	       "in [13], another claimed device's or none (#610)\n");
+	iq_set_aside++;
+	return passed;
+}
+
 int
 main(int argc, char **argv)
 {
@@ -1543,11 +1707,13 @@ main(int argc, char **argv)
 	passed += arm_eight_each_operation_its_own();	/* it narrows */
 	/* It revokes, and the card is left unclaimed (#745). */
 	passed += arm_nine_a_revocation_takes_back_what_the_claim_made();
-	/* Last: it claims the card again, until a deadline (#747). */
+	/* It claims the card again, until a deadline (#747). */
 	passed += arm_ten_a_deadline_takes_back_what_the_claim_made();
+	/* Last: twice more, revoked under a second thread (#610). */
+	passed += arm_eleven_an_interrupt_asked_for_as_the_claim_ends();
 	printf("irq_claim_test: %d of %d message-signalled, mapping, operation, "
 	       "revocation and deadline arms passed%s\n", passed,
-	       15 - (int)iq_set_aside,
-	       passed == 15 - (int)iq_set_aside ? "" : " -- WRONG");
-	return passed == 15 - (int)iq_set_aside ? 0 : 1;
+	       17 - (int)iq_set_aside,
+	       passed == 17 - (int)iq_set_aside ? "" : " -- WRONG");
+	return passed == 17 - (int)iq_set_aside ? 0 : 1;
 }
