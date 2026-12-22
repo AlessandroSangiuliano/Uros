@@ -239,6 +239,15 @@
 #              plan of a Script: shows each arm's command with its flag; and a
 #              Script: that names neither is refused before anything is built,
 #              by --check too, the script read as each arm has it
+#   notasked   NOT ASKED is not a pass (#1010): a run of this script whose one
+#              check was NOT ASKED exits 4, and census-release-check.sh does
+#              over a development build; a check's name this script does not
+#              have is refused, 2, where it passed with nothing asked
+#   unaskedarm ablate.sh reads that 4 (#1010): a fixed boot whose check was NOT
+#              ASKED is said so, neither passed nor failed, and the ablated one
+#              beside it not askable; an ablated boot alone NOT ASKED is no
+#              miss; and a Premise: that names the check the ablation stands on
+#              passes a fixed boot that shows it, another check NOT ASKED
 #
 # Each line ends PASS or WRONG; a check that could not be posed says NOT
 # ASKED.  The boots are entry 6's, which ends as soon as ring 3 has answered --
@@ -276,7 +285,7 @@ BUILD=${UROS_BUILD_DIR:-$REPO/uros/build-x86_64}
 LOCK=/tmp/uros-x86_64-run.lock
 ENTRY=6
 KVM=()
-CHECKS=bystander,signals,lockover,refuse,tools,endstop,orphan,killed,unitstop,mtstop,abstop,jobstop,jobfail,jobnokvm,deafqemu,expectcut,runexpect,klogloss,longline,bundleend,noentry,runend,judgeharness,toolsdisk,refstale,fixedexpect,tries,suiteruns,i386judge,slots,slotsstop,onecommand,stayend,bundlepairs,endwrong,flavourlog,i386flavour,keyedpairs,minors,alonecpus,flagtook,judgecounts,notstarted,acceltold
+CHECKS=bystander,signals,lockover,refuse,tools,endstop,orphan,killed,unitstop,mtstop,abstop,jobstop,jobfail,jobnokvm,deafqemu,expectcut,runexpect,klogloss,longline,bundleend,noentry,runend,judgeharness,toolsdisk,refstale,fixedexpect,tries,suiteruns,i386judge,slots,slotsstop,onecommand,stayend,bundlepairs,endwrong,flavourlog,i386flavour,keyedpairs,minors,alonecpus,flagtook,judgecounts,notstarted,acceltold,notasked,unaskedarm
 ONLY=$CHECKS
 OUT=$HOME/uros-tests/lifecycle/$(date +%Y%m%d-%H%M%S)
 
@@ -3380,6 +3389,134 @@ if wanted acceltold; then
 	else
 		say "acceltold ablatedonly" "a Script: its ablation adds: exit $prc, $(tail -n 1 "$AT/alone.out"); with --ab exit $arc, $(tail -n 1 "$AT/alone-ab.out") ($AT)" WRONG
 	fi
+fi
+
+# ── notasked ──────────────────────────────────────────────────────────
+# #1010: this script's header says 0 is every check PASS, and it exited 0 with
+# checks NOT ASKED: ablate.sh passed the fixed arm of 986's four ablations on a
+# tries that asked nothing (omen, 22/12).  Four boot scripts beside it say NOT
+# ASKED "is not a pass either".  Nothing is booted:
+#   exit    this script run on one processor with slots alone, which has no two
+#           slots to give there and says NOT ASKED: 4;
+#   name    a check's name it does not have, beside one it has: refused, 2,
+#           naming it, before anything is asked;
+#   census  census-release-check.sh over a build that says development, which it
+#           asks nothing of: 4.
+if wanted notasked; then
+	NA=$OUT/notasked
+	rm -rf "$NA"
+	mkdir -p "$NA/dev"
+	one=$(taskset -cp $$ 2>/dev/null | sed -n 's/.*: \([0-9]*\).*/\1/p')
+	if [ -z "$one" ]; then
+		say "notasked exit" "no taskset to run on one processor with" "NOT ASKED"
+	else
+		taskset -c "$one" "$REPO/scripts/harness-lifecycle-check.sh" --only slots --out "$NA/one" > "$NA/one.out" 2>&1
+		r=$?
+		if ! grep -q '^lifecycle: slots: one processor: .* -- NOT ASKED$' "$NA/one.out"; then
+			say "notasked exit" "slots on one processor did not say NOT ASKED: exit $r ($NA/one.out)" "NOT ASKED"
+		elif [ $r = 4 ]; then
+			say "notasked exit" "a run whose one check was NOT ASKED: exit 4, not a pass" PASS
+		else
+			say "notasked exit" "a run whose one check was NOT ASKED: exit $r, where 4 is asked ($NA/one.out)" WRONG
+		fi
+	fi
+	"$REPO/scripts/harness-lifecycle-check.sh" --only bundlepairs,nosuchcheck --out "$NA/name" > "$NA/name.out" 2>&1
+	r=$?
+	if [ $r = 2 ] && grep -q 'nosuchcheck' "$NA/name.out" && ! grep -q '^lifecycle: bundlepairs' "$NA/name.out"; then
+		say "notasked name" "a check's name this script does not have: refused, 2, naming it, nothing asked" PASS
+	else
+		say "notasked name" "a check's name this script does not have: exit $r, $(tail -n 1 "$NA/name.out" | cut -c1-90) ($NA/name.out)" WRONG
+	fi
+	echo 'UROS_KERNEL_FLAVOR:STRING=development' > "$NA/dev/CMakeCache.txt"
+	UROS_BUILD_DIR="$NA/dev" "$REPO/scripts/census-release-check.sh" --out "$NA/census" > "$NA/census.out" 2>&1
+	r=$?
+	if [ $r = 4 ] && grep -q -e '-- NOT ASKED$' "$NA/census.out"; then
+		say "notasked census" "census-release-check.sh over a development build, of which nothing is asked: exit 4, not a pass" PASS
+	else
+		say "notasked census" "census-release-check.sh over a development build, of which nothing is asked: exit $r, where 4 is asked ($NA/census.out)" WRONG
+	fi
+fi
+
+# ── unaskedarm ────────────────────────────────────────────────────────
+# #1010: ablate.sh over Script: probes that say a check was NOT ASKED and exit
+# 4, as this script does.  Each is a widen that adds the probe and an ablation
+# over it, so that both arms have it; nothing is booted, and each run builds
+# its arms:
+#   arms     its one check NOT ASKED in both arms, no Premise:, with --ab: the
+#            fixed boot NOT ASKED, neither passed nor failed, the ablated one
+#            NOT ASKABLE, exit 4 -- 986's four read NOT CAUGHT beside a fixed
+#            tree that passed;
+#   alone    the same without --ab: the ablated boot NOT ASKED, exit 4, not 0;
+#   premise  two checks, the one the ablation breaks and another NOT ASKED, and
+#            a Premise: naming the first's PASS: the fixed boot PASSED, the
+#            ablated one CAUGHT, exit 0.
+if wanted unaskedarm; then
+	UA=$OUT/unaskedarm
+	rm -rf "$UA"
+	mkdir -p "$UA/arms" "$UA/alone" "$UA/premise"
+	ua_note="# harness-lifecycle-check.sh's probe for unaskedarm (#1010): told --kvm or --tcg, it reads no argument."
+	{
+		printf '%s\n' 'Kind: widen' 'Issue: #1010' \
+			"Holds open: nothing -- unaskedarm's widen, which adds the probe its Script: line names" \
+			'Premise: none -- nothing is booted' 'Script: scripts/unasked-probe.sh' '' \
+			'diff --git a/scripts/unasked-probe.sh b/scripts/unasked-probe.sh' 'new file mode 100755' \
+			'--- /dev/null' '+++ b/scripts/unasked-probe.sh' '@@ -0,0 +1,4 @@' '+#!/bin/bash' "+$ua_note" \
+			'+echo "probe: its one check -- NOT ASKED"' '+exit 4'
+	} > "$UA/9999-ua-widen.patch"
+	printf '%s\n' 'Kind: ablation' 'Issue: #1010' 'Over: 9999-ua-widen.patch' \
+		"Takes out: nothing -- unaskedarm's probe whose one check is NOT ASKED in both arms" 'Expect: ^never$' '' \
+		'diff --git a/unaskedarm b/unaskedarm' 'new file mode 100644' '--- /dev/null' '+++ b/unaskedarm' \
+		'@@ -0,0 +1 @@' '+unaskedarm' > "$UA/9999-ua-arms.patch"
+	{
+		printf '%s\n' 'Kind: widen' 'Issue: #1010' \
+			"Holds open: nothing -- unaskedarm's widen, whose probe has two checks" \
+			'Premise: none -- nothing is booted' 'Script: scripts/unasked-probe2.sh' '' \
+			'diff --git a/scripts/unasked-probe2.sh b/scripts/unasked-probe2.sh' 'new file mode 100755' \
+			'--- /dev/null' '+++ b/scripts/unasked-probe2.sh' '@@ -0,0 +1,5 @@' '+#!/bin/bash' "+$ua_note" \
+			'+echo "probe: the check it stands on -- PASS"' '+echo "probe: another -- NOT ASKED"' '+exit 4'
+	} > "$UA/9999-ua-widen2.patch"
+	{
+		printf '%s\n' 'Kind: ablation' 'Issue: #1010' 'Over: 9999-ua-widen2.patch' \
+			"Takes out: nothing -- unaskedarm's probe whose first check the ablated arm breaks" \
+			'Premise: ^probe: the check it stands on -- PASS$' 'Expect: ^probe: the check it stands on -- WRONG$' '' \
+			'diff --git a/scripts/unasked-probe2.sh b/scripts/unasked-probe2.sh' \
+			'--- a/scripts/unasked-probe2.sh' '+++ b/scripts/unasked-probe2.sh' '@@ -1,5 +1,5 @@' ' #!/bin/bash' " $ua_note" \
+			'-echo "probe: the check it stands on -- PASS"' '+echo "probe: the check it stands on -- WRONG"' \
+			' echo "probe: another -- NOT ASKED"' '-exit 4' '+exit 1'
+	} > "$UA/9999-ua-premise.patch"
+	ua_run() {	# NAME ABLATE-ARGUMENT...
+		local n=$1
+		shift
+		UROS_ABLATE_DIR="$UA/$n" UROS_ABLATE_REF_BUILD="$BUILD" \
+			"$REPO/scripts/ablate.sh" --boots 1 --accel tcg "$@" > "$UA/$n.out" 2>&1
+		echo $? > "$UA/$n.rc"
+	}
+	ua_run arms --ab "$UA/9999-ua-arms.patch" &
+	ua_pids=$!
+	ua_run alone "$UA/9999-ua-arms.patch" &
+	ua_pids="$ua_pids $!"
+	ua_run premise --ab "$UA/9999-ua-premise.patch" &
+	ua_pids="$ua_pids $!"
+	# shellcheck disable=SC2086
+	wait $ua_pids
+	ua_rows() {	# NAME: its rows, ARM=VERDICT
+		tail -n +2 "$UA/$1/ablate.csv" 2>/dev/null | awk -F, '{print $6 "=" $13}' | paste -sd';' -
+	}
+	while IFS='|' read -r n want_rc want_rows what; do
+		r=$(cat "$UA/$n.rc" 2>/dev/null)
+		rows=$(ua_rows "$n")
+		if [ -z "$rows" ]; then
+			say "unaskedarm $n" "ablate.sh wrote no row (status ${r:-none}, $UA/$n.out)" "NOT ASKED"
+		elif [ "$r" = "$want_rc" ] && [ "$rows" = "$want_rows" ]; then
+			say "unaskedarm $n" "$what: $rows, exit $r" PASS
+		else
+			say "unaskedarm $n" "$what: $rows, exit $r, where $want_rows, exit $want_rc, is asked ($UA/$n.out)" WRONG
+		fi
+	done <<-EOF
+	arms|4|fixed=NOT ASKED;ablated=NOT ASKABLE|a check NOT ASKED in both arms
+	alone|4|ablated=NOT ASKED|a check NOT ASKED in the ablated arm, run alone
+	premise|0|fixed=PASSED;ablated=CAUGHT|a check NOT ASKED beside the one its Premise: names
+	EOF
 fi
 
 echo "lifecycle: $pass PASS, $wrong WRONG, $unasked NOT ASKED -- $OUT"
