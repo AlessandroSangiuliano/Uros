@@ -6,7 +6,7 @@ Script: --only
 Script: acceltold
 Expect: lifecycle: acceltold mtacc: .*'--kvm' exit 2 under 'none', where exit 0 under 'kvm'.* -- WRONG
 Premise: lifecycle: acceltold mtacc: the merge test under both, kvm, tcg and both as asked, and the two contradictions refused -- PASS
-Note: acceltold boots nothing, so either accelerator reads the same.  In the ablated arm "acceltold mtacc" says WRONG of --kvm, --tcg and --tcg -a both, each ended with 2; "acceltold plan" passes, ablate.sh's plan saying what it would run, not running it, and so do the other four.
+Note: acceltold boots nothing, so either accelerator reads the same.  In the ablated arm "acceltold mtacc" says WRONG of --kvm, --tcg and --tcg -a both, each ended with 2; "acceltold plan" passes, ablate.sh's plan saying what it would run, not running it, and so do the other five.
 
 diff --git a/scripts/merge-test-x86_64.sh b/scripts/merge-test-x86_64.sh
 index 5e3a8ef0b..d889918a3 100755

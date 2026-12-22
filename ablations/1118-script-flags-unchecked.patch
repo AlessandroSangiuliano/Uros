@@ -6,13 +6,13 @@ Script: --only
 Script: acceltold
 Expect: lifecycle: acceltold unnamed: a Script: naming neither flag: exit 0, .* -- WRONG
 Premise: lifecycle: acceltold unnamed: a Script: naming neither flag: refused at its plan, exit 2, saying so -- PASS
-Note: acceltold boots nothing, so either accelerator reads the same.  In the ablated arm "acceltold unnamed", "acceltold unnamedcheck" and "acceltold dropped" say WRONG, the probes' plan and check ending with 0, and the other three pass.
+Note: acceltold boots nothing, so either accelerator reads the same.  In the ablated arm "acceltold unnamed", "acceltold unnamedcheck", "acceltold dropped" and "acceltold ablatedonly" say WRONG, the probes' plans and check ending with 0, and the other three pass.
 
 diff --git a/scripts/ablate.sh b/scripts/ablate.sh
-index d0c151ca6..7bfc07e5d 100755
+index 819569e93..7a1d6e0d4 100755
 --- a/scripts/ablate.sh
 +++ b/scripts/ablate.sh
-@@ -395,11 +395,7 @@ if [ $CHECK = 1 ]; then
+@@ -409,11 +409,7 @@ if [ $CHECK = 1 ]; then
  		VISITING=()
  		with_bases "$p"
  		one_command
@@ -25,11 +25,12 @@ index d0c151ca6..7bfc07e5d 100755
  	done
  	# #769: the answer, one line, each name once.  A widen is asked on its
  	# own and again under every patch over it, and an ablation whose hunks
-@@ -462,7 +458,6 @@ for p in "${EXPANDED[@]}"; do
- done
+@@ -556,8 +552,6 @@ if [ $AB = 1 ]; then
+ else
+ 	ARMS=(ablated)
+ fi
+-# #1118: the Script:'s flags, of the arms the run has.
+-script_flags_named "${ARMS[@]}"
  
- check_applies "${EXPANDED[@]}" || exit 2
--script_flags_named
- 
- # #670: a test read off the screen.  Screen: lines, one argument of
- # fbcons-readback.py each so that none needs quoting, boot every arm with that
+ # #1130: UROS_ABLATE_SLOTS="NAME:PROCESSORS ..." -- the arms of each pair boot
+ # side by side, each in a slot of run-x86_64.sh's (UROS_X86_64_SLOT and

@@ -4,20 +4,20 @@ Takes out: the script read as each arm has it -- script_flags_named() reads a Sc
 Script: scripts/harness-lifecycle-check.sh
 Script: --only
 Script: acceltold
-Expect: lifecycle: acceltold added: a Script: its widen adds, naming both flags: exit 2, .* is no file of the fixed arm.s tree .* -- WRONG
+Expect: lifecycle: acceltold added: a Script: its widen adds, naming both flags: exit 2, .* is no file of the (fixed|ablated) arm.s tree .* -- WRONG
 Premise: lifecycle: acceltold added: a Script: its widen adds, naming both flags: planned, 0, under tcg with --tcg -- PASS
-Note: acceltold boots nothing, so either accelerator reads the same.  In the ablated arm "acceltold added" and "acceltold dropped" say WRONG and the other four pass.
+Note: acceltold boots nothing, so either accelerator reads the same.  In the ablated arm "acceltold added", "acceltold dropped" and "acceltold ablatedonly" say WRONG and the other four pass.
 
 diff --git a/scripts/ablate.sh b/scripts/ablate.sh
-index d0c151ca6..53f2c6cc6 100755
+index 819569e93..bad384736 100755
 --- a/scripts/ablate.sh
 +++ b/scripts/ablate.sh
-@@ -372,7 +372,7 @@ script_flags_named() {
+@@ -381,7 +381,7 @@ script_flags_named() {	# [ARM...] -- the arms that run; none: --check's
  		for q in ${pats[@]+"${pats[@]}"}; do
  			GIT_INDEX_FILE=$idx git -C "$REPO" apply --cached "$q"
  		done
 -		if ! src=$(GIT_INDEX_FILE=$idx git -C "$REPO" show ":$s" 2>/dev/null); then
 +		if ! src=$(git -C "$REPO" show "$REV:$s" 2>/dev/null); then
- 			rm -f "$idx"
- 			die 2 "$s, a Script:, is no file of the $arm arm's tree over $SHORT"
- 		fi
+ 			if [ $must = 1 ]; then
+ 				rm -f "$idx"
+ 				die 2 "$s, a Script:, is no file of the $arm arm's tree over $SHORT, which runs it"
