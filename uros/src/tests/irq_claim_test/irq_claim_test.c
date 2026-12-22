@@ -1506,11 +1506,13 @@ arm_ten_a_deadline_takes_back_what_the_claim_made(void)
  * (#972), and a line held while the disk's driver starts is one it does not
  * get (#1049).
  */
-#define IQ_LATE_MS	20u	/* the second thread gets inside its call */
+#define IQ_LATE_MS	20u	/* the second thread, once it is asking */
+#define IQ_LATE_TRIES	250	/* and how often its word is looked for */
 
 struct late_irq {
 	unsigned int	line;		/* zero for a message-signalled slot */
 	mach_port_t	port;
+	volatile int	in;		/* it is asking */
 	volatile int	stop;		/* the revocation failed: give up */
 	kern_return_t	kr;		/* the answer that ended the asking */
 	int		left;		/* one was given, and not given back */
@@ -1525,6 +1527,7 @@ late_irq_thread(void *arg)
 	natural_t	bus = nic_bdf >> 8, dev = (nic_bdf >> 3) & 0x1F;
 	natural_t	fn = nic_bdf & 0x7, cfg = 0, slot = 0;
 
+	l->in = 1;
 	if (l->line != 0) {
 		l->kr = device_intr_register(master_device, l->line, l->port,
 					     MACH_MSG_TYPE_MAKE_SEND);
@@ -1562,6 +1565,7 @@ late_irq_arm(int n, unsigned int line)
 	kern_return_t	k_claim, k_rev = KERN_FAILURE;
 	kern_return_t	k_unreg = KERN_INVALID_ARGUMENT;
 	const char	*kind = line != 0 ? "line" : "message-signalled slot";
+	int		tries;
 
 	memset(&l, 0, sizeof(l));
 	l.line = line;
@@ -1583,6 +1587,14 @@ late_irq_arm(int n, unsigned int line)
 			(void) cap_revoke(tok.cap_id);
 		return 0;
 	}
+	/*
+	 * Its word, for a patience of five seconds, and not a time: beside the
+	 * other tests, at one processor, a thread can go unrun for longer than
+	 * the 20 ms it is given once it is asking.
+	 */
+	for (tries = 0; !l.in && tries < IQ_LATE_TRIES; tries++)
+		(void) thread_switch(MACH_PORT_NULL, SWITCH_OPTION_WAIT,
+				     IQ_LATE_MS);
 	(void) thread_switch(MACH_PORT_NULL, SWITCH_OPTION_WAIT, IQ_LATE_MS);
 	k_rev = cap_revoke(tok.cap_id);
 	if (k_rev != KERN_SUCCESS)
