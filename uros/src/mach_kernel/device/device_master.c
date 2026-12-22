@@ -2494,10 +2494,10 @@ ds_master_device_dma_alloc(
 		mutex_lock(&device_table_lock);
 		if (!claim_still_carries(bdf, (unsigned int)CAP_OP_PCI_DMA_MAP))
 			kr = KERN_NO_ACCESS;
-		else if (!device_md_dma_grant(bdf, (unsigned long)pa,
+		else if (device_md_dma_grant(bdf, (unsigned long)pa,
 				(unsigned long)size, TRUE, TRUE,
 				(unsigned long)claim_dma_reach_locked(bdf),
-				&iova))
+				&iova) != DEVICE_MD_DMA_GRANTED)
 			kr = KERN_FAILURE;
 		mutex_unlock(&device_table_lock);
 		if (kr != KERN_SUCCESS) {
@@ -2797,10 +2797,10 @@ ds_master_device_dma_alloc_sg(
 		mutex_lock(&device_table_lock);
 		if (!claim_still_carries(bdf, (unsigned int)CAP_OP_PCI_DMA_MAP))
 			kr = KERN_NO_ACCESS;
-		else if (!device_md_dma_grant_pages(bdf,
+		else if (device_md_dma_grant_pages(bdf,
 				(const unsigned long *)list, n_pages, TRUE, TRUE,
 				(unsigned long)claim_dma_reach_locked(bdf),
-				&iova, &identity))
+				&iova, &identity) != DEVICE_MD_DMA_GRANTED)
 			kr = KERN_RESOURCE_SHORTAGE;
 		mutex_unlock(&device_table_lock);
 		if (kr != KERN_SUCCESS) {
@@ -4855,10 +4855,13 @@ dma_grant_locked(struct dma_region *r, natural_t bdf,
 {
 	unsigned int u;
 	kern_return_t kr;
+	int made;
 
 	for (u = 0; u < r->nusers; u++)
 		if (r->user[u].bdf == bdf)
 			break;
+	if (u < r->nusers && !r->user[u].reads && !r->user[u].writes)
+		return KERN_FAILURE;	/* #610: a failed grant, standing */
 	if (u < r->nusers) {
 		*base = (unsigned long)r->user[u].dma;
 		*identity = r->user[u].identity;
@@ -4877,11 +4880,25 @@ dma_grant_locked(struct dma_region *r, natural_t bdf,
 		return kr;
 	if (r->nusers >= DEVICE_MAX_REGION_USERS)
 		return KERN_RESOURCE_SHORTAGE;
-	if (!device_md_dma_grant_pages(bdf, (const unsigned long *)r->pa,
-				       r->npages, reads, writes,
-				       (unsigned long)claim_dma_reach_locked(bdf),
-				       base, identity))
+	made = device_md_dma_grant_pages(bdf, (const unsigned long *)r->pa,
+					 r->npages, reads, writes,
+					 (unsigned long)claim_dma_reach_locked(bdf),
+					 base, identity);
+	if (made == DEVICE_MD_DMA_NOT_GRANTED)
 		return KERN_FAILURE;
+	if (made == DEVICE_MD_DMA_STILL_MAPPED) {
+		/*
+		 * 🔴 #610: refused, and the device may reach the buffer all the
+		 * same: what the grant had mapped could not be taken back.  So
+		 * the device is written down as having it, in neither
+		 * direction, and what ends a grant ends this one -- the
+		 * capability's revocation, the device leaving its domain, the
+		 * buffer's free, which keeps the pages if it fails too.
+		 */
+		*base = 0;
+		*identity = 0;
+		reads = writes = 0;
+	}
 	r->user[r->nusers].bdf = bdf;
 	r->user[r->nusers].dma = (vm_offset_t)*base;
 	r->user[r->nusers].identity = (unsigned char)*identity;
@@ -4890,6 +4907,8 @@ dma_grant_locked(struct dma_region *r, natural_t bdf,
 	r->user[r->nusers].cap_id = cap->cap_id;
 	publish_barrier();
 	r->nusers++;
+	if (made != DEVICE_MD_DMA_GRANTED)
+		return KERN_FAILURE;
 	*granted = 1;
 	*u_reads = reads;
 	*u_writes = writes;

@@ -545,7 +545,7 @@ device_md_dma_grant(unsigned int bdf, unsigned long pa, unsigned long size,
 	(void)write;
 	(void)limit;
 	(void)dma_addr;
-	return 0;
+	return DEVICE_MD_DMA_NOT_GRANTED;
 }
 
 int
@@ -562,7 +562,7 @@ device_md_dma_grant_pages(unsigned int bdf, const unsigned long *pa,
 	(void)limit;
 	(void)dma_addr;
 	(void)identity;
-	return 0;
+	return DEVICE_MD_DMA_NOT_GRANTED;
 }
 
 int

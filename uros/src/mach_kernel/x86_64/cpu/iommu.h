@@ -1226,6 +1226,17 @@ int iommu_iova_check(unsigned *ran, unsigned *wrong);
 int iommu_grant_take_back_check(unsigned *ran, unsigned *wrong);
 
 /*
+ * #610: a grant that fails once it has mapped, on a scratch domain in each
+ * table format, no engine needed -- its flush refused, or its third frame in
+ * the interrupt range, contiguous, scatter-gather or in an identity domain:
+ * every page of it out of the device's reach before the flush that says so,
+ * and none of it recorded; and one that could not be taken back recorded, its
+ * range handed out to nothing else, until a revoke takes it.  Non-zero when
+ * every case is right.
+ */
+int iommu_failed_grant_check(unsigned *ran, unsigned *wrong);
+
+/*
  * #610: the domain ids, on literal tables -- the ids an Intel engine holds by
  * its CAP.ND, and the id a new domain is given beside live ones: never zero or
  * pass-through's, never a live one, never one an engine cannot hold.  Non-zero
@@ -1272,12 +1283,19 @@ int iommu_attach_undo_check(unsigned *ran, unsigned *wrong);
  * ON PURPOSE, because it no longer holds a number that means anything to any
  * other device.
  *
- * ⚠️ Answering zero can mean the device is now in a domain that is missing
- * part of what was asked for.  The caller must treat a failed grant as a
- * failed allocation -- there is no half-granted buffer that is safe to hand to
- * a device, and the fault it takes would name an address the driver believes
- * it owns.
+ * Answers IOMMU_GRANTED; IOMMU_NOT_GRANTED, with nothing of the range within
+ * the device's reach; or IOMMU_STILL_MAPPED.  The caller must treat either of
+ * the last two as a failed allocation -- there is no half-granted buffer that
+ * is safe to hand to a device, and the fault it takes would name an address
+ * the driver believes it owns.
+ *
+ * 🔴 #610: THE LAST IS A GRANT THAT FAILED ONCE IT HAD MAPPED, AND COULD NOT BE
+ * TAKEN BACK: the device may still reach the range.  It is recorded as a grant
+ * that stands, so the range is handed out to nothing else, and iommu_revoke()
+ * of it tries again; until that answers IOMMU_REVOKED the memory must go to
+ * nobody.
  */
+#define	IOMMU_GRANTED		1
 int iommu_grant(uint16_t bdf, uint64_t pa, uint64_t size, int read, int write,
 		uint64_t limit, uint64_t *iova_out);
 
@@ -1295,6 +1313,8 @@ int iommu_grant(uint16_t bdf, uint64_t pa, uint64_t size, int read, int write,
  * a length, and the scattering stays a fact about the machine rather than
  * something every driver has to carry.  It is also what keeps the record of
  * the grant one entry instead of a thousand.
+ *
+ * Answers as iommu_grant() does.
  */
 int iommu_grant_pages(uint16_t bdf, const uint64_t *pa, unsigned n,
 		      int read, int write, uint64_t limit, uint64_t *iova_out,

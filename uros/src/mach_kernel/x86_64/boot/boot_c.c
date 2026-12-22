@@ -7239,6 +7239,27 @@ static void iommu_selftest(void)
 	}
 
 	/*
+	 * #610: a grant that fails once it has mapped, which no boot that goes
+	 * well makes a device's own do.
+	 */
+	{
+		unsigned ran = 0, wrong = 0;
+		int ok = iommu_failed_grant_check(&ran, &wrong);
+
+		kputs("UrMach x86-64: ");
+		kputdec(ran);
+		kputs(" grants on scratch domains, their flush or their third"
+		      " page refused, ");
+		kputdec(wrong);
+		kputs(" wrong");
+		kputs(ok ? " — what each had mapped is out of the device's reach"
+			   " and then flushed, and one that could not be taken"
+			   " back stands until a revoke takes it (#610)\r\n"
+			 : " — WRONG, a grant that failed would leave a device"
+			   " reaching pages that are freed next (#610)\r\n");
+	}
+
+	/*
 	 * #610: the domain ids -- pass-through's was the first device
 	 * domain's, and a domain opened after a release took a live one's.
 	 */

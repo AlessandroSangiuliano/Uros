@@ -1341,18 +1341,21 @@ device_md_dma_grant(unsigned int bdf, unsigned long pa, unsigned long size,
 	before = iommu_domain_count();
 	ok = iommu_grant((uint16_t)bdf, (uint64_t)pa, (uint64_t)size,
 			 read, write, (uint64_t)limit, &iova);
+	if (ok != IOMMU_GRANTED)			/* #610 */
+		return ok == IOMMU_STILL_MAPPED ? DEVICE_MD_DMA_STILL_MAPPED
+						: DEVICE_MD_DMA_NOT_GRANTED;
 
-	if (ok && iommu_domain_count() != before)
+	if (iommu_domain_count() != before)
 		printf("iommu: %02x:%02x.%u is now in a domain of its own, "
 		       "and sees its first buffer at 0x%lx — an address that "
 		       "is not where the memory is\n",
 		       (unsigned)(bdf >> 8), (unsigned)((bdf >> 3) & 0x1F),
 		       (unsigned)(bdf & 7), (unsigned long)iova);
 
-	if (ok && dma_addr != 0)
+	if (dma_addr != 0)
 		*dma_addr = (unsigned long)iova;
 
-	return ok;
+	return DEVICE_MD_DMA_GRANTED;
 }
 
 int
@@ -1381,20 +1384,23 @@ device_md_dma_grant_pages(unsigned int bdf, const unsigned long *pa,
 	before = iommu_domain_count();
 	ok = iommu_grant_pages((uint16_t)bdf, (const uint64_t *)pa, n,
 			       read, write, (uint64_t)limit, &iova, &id);
+	if (ok != IOMMU_GRANTED)			/* #610 */
+		return ok == IOMMU_STILL_MAPPED ? DEVICE_MD_DMA_STILL_MAPPED
+						: DEVICE_MD_DMA_NOT_GRANTED;
 
-	if (ok && iommu_domain_count() != before)
+	if (iommu_domain_count() != before)
 		printf("iommu: %02x:%02x.%u is now in a domain of its own, "
 		       "and sees its first buffer at 0x%lx — an address that "
 		       "is not where the memory is\n",
 		       (unsigned)(bdf >> 8), (unsigned)((bdf >> 3) & 0x1F),
 		       (unsigned)(bdf & 7), (unsigned long)iova);
 
-	if (ok && dma_addr != 0)
+	if (dma_addr != 0)
 		*dma_addr = (unsigned long)iova;
-	if (ok && identity != 0)
+	if (identity != 0)
 		*identity = id;
 
-	return ok;
+	return DEVICE_MD_DMA_GRANTED;
 }
 
 int

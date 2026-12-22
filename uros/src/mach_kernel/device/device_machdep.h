@@ -392,7 +392,14 @@ extern int		device_md_dma_isolates(void);
 
 /*
  * Make `size' bytes of physical memory at `pa' reachable by the device at
- * `bdf', and by nothing else new.  Answers non-zero when it is done.
+ * `bdf', and by nothing else new.  Answers DEVICE_MD_DMA_GRANTED when it is
+ * done; DEVICE_MD_DMA_NOT_GRANTED when it is not, with nothing of it left
+ * within the device's reach; and DEVICE_MD_DMA_STILL_MAPPED when it failed once
+ * it had mapped and what it had mapped could not be taken back (#610).
+ *
+ * 🔴 #610: THE LAST IS A GRANT THAT STANDS, though it gave no address: the
+ * device may reach the memory, and device_md_dma_revoke() of it tries again.
+ * Who frees the memory must ask that, as of a grant that was made.
  *
  * 🔑 The device is named as a packed bus/device/function because that is the
  * name the HARDWARE knows it by: an IOMMU indexes its tables by the requester
@@ -415,9 +422,11 @@ extern int		device_md_dma_isolates(void);
  * owner declared (device_dma_reach), and `*dma_addr' is at or below it -- the
  * engine places the address there, as Linux places one below a device's mask.
  *
- * i386 answers zero, and device_md_dma_isolates() answering zero is what says
- * that is a property of the machine rather than a failure.
+ * i386 answers DEVICE_MD_DMA_NOT_GRANTED, zero, and device_md_dma_isolates()
+ * answering zero is what says that is a property of the machine rather than a
+ * failure.
  */
+#define	DEVICE_MD_DMA_GRANTED		1
 extern int		device_md_dma_grant(unsigned int bdf,
 					    unsigned long pa,
 					    unsigned long size,
@@ -435,7 +444,8 @@ extern int		device_md_dma_grant(unsigned int bdf,
  * 🔑 One call and one window.  A scatter-gather buffer is scattered in
  * physical memory and there is no reason for it to be scattered in the
  * device's -- so a driver receives one address and a length, and the
- * scattering stays a fact about the machine.
+ * scattering stays a fact about the machine.  Answers as device_md_dma_grant()
+ * does.
  */
 extern int		device_md_dma_grant_pages(unsigned int bdf,
 						  const unsigned long *pa,
