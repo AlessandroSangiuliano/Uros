@@ -2738,7 +2738,9 @@ int iommu_domain_walk(const struct iommu_domain *d, uint64_t iova,
  * 🔴 A DIFFERENT INDEX AT EVERY LEVEL, AND NONE OF THEM ZERO.  A range starting
  * at zero has every index zero, so a walk with the shift wrong at one level
  * reads entry zero of the right table and answers correctly.  This one puts 5,
- * 4, 3 and 2 at levels 4 down to 1, so a wrong shift lands somewhere empty.
+ * 4, 3 and 2 at levels 4 down to 1, so a wrong shift lands somewhere empty --
+ * where the walk alone has it wrong.  The builder and the walk take theirs from
+ * one function, and what sees that one wrong is check_places() below (#610).
  */
 static uint64_t check_iova(void)
 {
@@ -2930,6 +2932,57 @@ static unsigned check_skipping(struct iommu_domain *d, uint64_t probe,
 	return bad;
 }
 
+/*
+ * #610: and where a page's entries must be, level by level, written out.
+ *
+ * 🔴 WHAT THE TABLES SAY TO AN ENGINE, WHICH HAS NO level_index().  That one
+ * function builds the tables and walks them, so with two of its levels swapped
+ * it put every entry where the wrong bits of the address say, read it back by
+ * the same wrong bits, and agreed with itself on all thousand pages -- while a
+ * device's own walk would have found nothing, or another page.  An engine takes
+ * bits 47:39 of the address at level 4, 38:30 at 3, 29:21 at 2 and 20:12 at 1
+ * (AMD Rev 3.11 Table 15, Intel Rev 5.20 §3.6); these are check_iova()'s pages
+ * on either side of each end of a bottom table, and the last.
+ */
+static const struct {
+	unsigned	page;
+	unsigned	index[PT_CHECK_LEVELS];		/* level 4's first */
+} pt_places[] = {
+	{    0, { 5, 4, 3,   2 } },
+	{  509, { 5, 4, 3, 511 } },
+	{  510, { 5, 4, 4,   0 } },
+	{ 1021, { 5, 4, 4, 511 } },
+	{ 1022, { 5, 4, 5,   0 } },
+	{ 1024, { 5, 4, 5,   2 } },
+};
+
+static unsigned check_places(const struct iommu_domain *d, unsigned *walked)
+{
+	unsigned bad = 0;
+
+	for (unsigned i = 0; i < sizeof(pt_places) / sizeof(pt_places[0]);
+	     i++) {
+		uint64_t at = d->root;
+		int found = 1;
+
+		for (unsigned n = 0; found && n < PT_CHECK_LEVELS; n++) {
+			unsigned level = PT_CHECK_LEVELS - n;
+			struct iommu_pt_step step;
+
+			found = pt_decode(d->vendor,
+					  table_at(at)[pt_places[i].index[n]],
+					  level, &step)
+				&& step.level == level - 1u;
+			if (found)
+				at = step.next;
+		}
+		(*walked)++;
+		if (!found || at != check_pa(pt_places[i].page))
+			bad++;
+	}
+	return bad;
+}
+
 static unsigned check_one_vendor(enum iommu_vendor vendor, unsigned *walked)
 {
 	struct iommu_domain d;
@@ -2959,6 +3012,8 @@ static unsigned check_one_vendor(enum iommu_vendor vendor, unsigned *walked)
 		    || write != check_write(i))
 			bad++;
 	}
+
+	bad += check_places(&d, walked);		/* #610 */
 
 	/*
 	 * 🔴 AND ONE ADDRESS THAT WAS NEVER MAPPED, WHICH MUST NOT ANSWER.

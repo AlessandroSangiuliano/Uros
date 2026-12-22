@@ -7120,11 +7120,13 @@ static void iommu_selftest(void)
 		kputs(" iommu page-table walks, ");
 		kputdec(wrong);
 		kputs(" wrong");
-		kputs(ok ? " — both formats built and read back, each damaged"
+		kputs(ok ? " — both formats built and read back, their entries"
+			   " where an engine looks for them (#610), each damaged"
 			   " in every way its own format allows, and amd's"
 			   " level skipping followed once and refused once\r\n"
 			 : " — WRONG, a table this kernel built does not read"
-			   " back the way it was written\r\n");
+			   " back the way it was written, or its entries are"
+			   " not where an engine looks for them\r\n");
 	}
 
 	/* #598's C7, on every board for the same reason. */
