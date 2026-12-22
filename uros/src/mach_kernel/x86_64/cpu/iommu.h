@@ -994,10 +994,13 @@ struct iommu_fault {
 /*
  * Intel's fault record does not carry one, AMD's does.
  *
- * ⚠️ A sentinel and not zero, because zero is a domain id and one of ours:
- * IOMMU_DOMAIN_PASSTHROUGH is the domain everything starts in, and reporting
- * "domain 0" for a record that said nothing would name the wrong culprit in
- * exactly the case that matters.
+ * ⚠️ A sentinel and not zero, because zero is a domain id an AMD record can
+ * carry -- a DTE's DomainID is software's, all sixteen bits -- and reporting
+ * "domain 0" for a record that said nothing would name a culprit in exactly
+ * the case that matters.  This kernel hands out neither zero nor
+ * IOMMU_DOMAIN_PASSTHROUGH, which is one and the domain everything starts in;
+ * it said pass-through was zero (#610) -- nor this sentinel: the ids it hands
+ * out stop below it (domain_id_pick()).
  */
 #define	IOMMU_FAULT_NO_DOMAIN	0xFFFFu
 
@@ -1215,6 +1218,14 @@ int iommu_iova_check(unsigned *ran, unsigned *wrong);
  * case is right.
  */
 int iommu_grant_take_back_check(unsigned *ran, unsigned *wrong);
+
+/*
+ * #610: the domain ids, on literal tables -- the ids an Intel engine holds by
+ * its CAP.ND, and the id a new domain is given beside live ones: never zero or
+ * pass-through's, never a live one, never one an engine cannot hold.  Non-zero
+ * when every case is right.
+ */
+int iommu_domain_id_check(unsigned *ran, unsigned *wrong);
 
 /*
  * Make `size' bytes of physical memory at `pa' reachable by `bdf', and answer

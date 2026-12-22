@@ -2082,6 +2082,23 @@ void iommu_vtd_qi_context_global(uint64_t out[2])
 }
 
 /*
+ * #610: how many domain ids an engine holds, from CAP.ND (bits 2:0, Rev 5.20
+ * §11.4.2): 000b is 4-bit ids, 16 domains, and each step four times as many,
+ * to 110b, 16-bit ids and 64K.  111b is reserved, and is read as the fewest:
+ * an id the engine cannot hold has its high bits "treated as reserved by
+ * hardware" (§9.3, DID), so two domains could carry one id in its tags.
+ * omen's engines say 010b, 256; QEMU's 110b.
+ */
+#define	VTD_CAP_ND(c)		((unsigned)((c) & 0x7))
+
+unsigned iommu_vtd_domain_ids(uint64_t cap)
+{
+	unsigned nd = VTD_CAP_ND(cap);
+
+	return nd > 6 ? 16u : 1u << (4u + 2u * nd);
+}
+
+/*
  * #682: the drains an IOTLB invalidation asks of an engine.  A read or a write
  * the engine has already translated can still be queued in the root complex
  * when the invalidation completes, and a revoke returns on that completion:

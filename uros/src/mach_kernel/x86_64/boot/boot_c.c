@@ -7236,6 +7236,27 @@ static void iommu_selftest(void)
 			   " not given (#610)\r\n");
 	}
 
+	/*
+	 * #610: the domain ids -- pass-through's was the first device
+	 * domain's, and a domain opened after a release took a live one's.
+	 */
+	{
+		unsigned ran = 0, wrong = 0;
+		int ok = iommu_domain_id_check(&ran, &wrong);
+
+		kputs("UrMach x86-64: ");
+		kputdec(ran);
+		kputs(" domain id cases, ");
+		kputdec(wrong);
+		kputs(" wrong");
+		kputs(ok ? " — a new domain's id is never zero, pass-through's"
+			   " or a live one's, and never one its engines cannot"
+			   " hold by their CAP.ND (#610)\r\n"
+			 : " — WRONG, two domains would share an id, and an"
+			   " engine serve one of them the other's cached"
+			   " translations (#610)\r\n");
+	}
+
 	/* #599: the per-device refusal count, on a scratch table. */
 	{
 		unsigned ran = 0, wrong = 0;

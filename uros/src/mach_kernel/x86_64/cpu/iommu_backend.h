@@ -859,6 +859,13 @@ void iommu_vtd_qi_context_global(uint64_t out[2]);	/* type 1, G 01b */
  */
 unsigned iommu_vtd_drains(uint32_t version, uint64_t cap);
 void iommu_vtd_qi_iotlb_global(unsigned drains, uint64_t out[2]); /* type 2, G 01b */
+
+/*
+ * #610: the domain ids an engine holds, from CAP.ND -- 16 for 000b, four times
+ * as many each step to 64K for 110b, and the fewest for the reserved 111b.
+ * Pure, so that the boot asks it of literal engines.
+ */
+unsigned iommu_vtd_domain_ids(uint64_t cap);
 uint64_t iommu_vtd_iotlb_global_register(unsigned drains);
 
 /*

@@ -3385,10 +3385,15 @@ static const struct fault_case fault_cases[] = {
  * grant that cannot be recorded must fail, since the alternative is a device
  * that thinks it was granted memory and an engine that was never told.
  *
- * 🔴 THE DOMAIN ID STARTS AT ONE.  IOMMU_DOMAIN_PASSTHROUGH is zero and is the
- * domain every device is in before this, so handing a real domain the same id
- * would make "which domain refused this" unanswerable in exactly the case the
- * fault log exists for.
+ * 🔴 A DEVICE'S DOMAIN ID IS ITS OWN (#610).  Two ids are never handed out:
+ * zero, which Intel reserves on an engine that reports Caching Mode, and one,
+ * IOMMU_DOMAIN_PASSTHROUGH, the domain every other device is in.  Nor is an id
+ * a live domain carries, nor one an engine cannot hold (CAP.ND): both vendors
+ * tag their caches by domain id, and entries that share one must share one
+ * table (VT-d Rev 5.20 §9.3, DID; AMD 48882 Rev 3.11, DTE[DomainID]).  This
+ * said the id started at one with pass-through at zero, and it gave the first
+ * device domain pass-through's id, and a domain opened after a release the id
+ * of one still live (domain_id_pick()).
  */
 /*
  * One grant, so it can be taken back.
@@ -3559,6 +3564,50 @@ static unsigned domain_levels(void)
 }
 
 /*
+ * #610: the ids every engine holds -- the fewest an Intel engine's CAP.ND says,
+ * over every engine that answered, since a domain's context entry is written in
+ * each; an AMD DTE carries sixteen bits, all of them software's.
+ */
+static unsigned domain_id_limit(void)
+{
+	unsigned limit = 65536u;
+
+	if (found_vendor != IOMMU_INTEL)
+		return limit;
+	for (unsigned i = 0; i < nunits; i++)
+		if (units[i].answered
+		    && iommu_vtd_domain_ids(units[i].vendor_caps[0]) < limit)
+			limit = iommu_vtd_domain_ids(units[i].vendor_caps[0]);
+	return limit;
+}
+
+/*
+ * #610: the id a new domain is given -- the lowest from IOMMU_DOMAIN_FIRST_ID
+ * up that none of the `n' live domains in `slots' carries and that is below
+ * `limit', or zero when there is none, which is never an id this hands out.
+ * domain_open() asks it of device_domains[], and the boot of tables of its own
+ * (iommu_domain_id_check()).  It was `ndevice_domains + 1': one, pass-through's,
+ * for the first device domain; and since a release moves the last slot into
+ * the freed one, the next domain opened took the id of one still live.
+ */
+#define	IOMMU_DOMAIN_FIRST_ID	(IOMMU_DOMAIN_PASSTHROUGH + 1u)
+
+static uint16_t domain_id_pick(const struct device_domain *slots, unsigned n,
+			       unsigned limit)
+{
+	for (unsigned id = IOMMU_DOMAIN_FIRST_ID;
+	     id < limit && id < IOMMU_FAULT_NO_DOMAIN; id++) {
+		unsigned i;
+
+		for (i = 0; i < n && slots[i].domain.id != id; i++)
+			;
+		if (i == n)
+			return (uint16_t)id;
+	}
+	return 0;
+}
+
+/*
  * Create a device's domain and move it into it, in that order, atomically as
  * far as anything outside can tell: a slot is claimed only once both halves
  * have succeeded.
@@ -3573,9 +3622,14 @@ static struct device_domain *domain_open(uint16_t bdf, int identity)
 {
 	struct device_domain *s;
 	unsigned levels = domain_levels();
+	uint16_t id;
 	int ok;
 
 	if (ndevice_domains >= IOMMU_MAX_DEVICE_DOMAINS || levels == 0)
+		return 0;
+
+	id = domain_id_pick(device_domains, ndevice_domains, domain_id_limit());
+	if (id == 0)
 		return 0;
 
 	s = &device_domains[ndevice_domains];
@@ -3587,8 +3641,7 @@ static struct device_domain *domain_open(uint16_t bdf, int identity)
 	s->next_low = 0;
 	s->low_closed = 0;
 
-	if (!iommu_domain_create(&s->domain, found_vendor,
-				 (uint16_t)(ndevice_domains + 1u), levels))
+	if (!iommu_domain_create(&s->domain, found_vendor, id, levels))
 		return 0;
 
 	s->domain.next_iova = IOMMU_IOVA_BASE;
@@ -4470,6 +4523,72 @@ int iommu_grant_take_back_check(unsigned *ran, unsigned *wrong)
 	if (wrong)
 		*wrong = bad;
 	return bad == 0;
+}
+
+/*
+ * #610: the domain ids, asked of literal tables at every boot: the ids an
+ * Intel engine holds by its CAP.ND, and the id domain_id_pick() gives a new
+ * domain beside live ones -- the same function domain_open() asks of
+ * device_domains[].  The tables are records only: no domain is built.
+ */
+static struct device_domain	id_scratch[IOMMU_MAX_DEVICE_DOMAINS];
+
+/* The id given beside the live ids `ids', `n' of them, under `limit'. */
+static uint16_t id_scratch_pick(const uint16_t *ids, unsigned n, unsigned limit)
+{
+	for (unsigned i = 0; i < n; i++)
+		id_scratch[i].domain.id = ids[i];
+	return domain_id_pick(id_scratch, n, limit);
+}
+
+int iommu_domain_id_check(unsigned *ran, unsigned *wrong)
+{
+	static const struct {
+		uint64_t	cap;
+		unsigned	ids;
+	} nd[] = {
+		{ 0x0000000000000000ULL, 16 },		/* ND 000b: 4-bit ids */
+		{ 0x00d2008c40660462ULL, 256 },		/* omen's engine 1, 010b */
+		{ 0x80d2008c222f0606ULL, 65536 },	/* QEMU's, 110b */
+		{ 0x0000000000000007ULL, 16 },		/* 111b, reserved: the fewest */
+	};
+	static const uint16_t two_three[2] = { 2, 3 };
+	static const uint16_t after_release[2] = { 4, 3 };	/* 2 released */
+	static const uint16_t gap[2] = { 2, 4 };
+	static const uint16_t sixteen[16] = {
+		3, 2, 5, 4, 7, 6, 9, 8, 11, 10, 13, 12, 15, 14, 17, 16
+	};
+	unsigned r = 0, w = 0;
+
+#define	ID_CASE(cond)	do { r++; if (!(cond)) w++; } while (0)
+
+	for (unsigned i = 0; i < sizeof(nd) / sizeof(nd[0]); i++)
+		ID_CASE(iommu_vtd_domain_ids(nd[i].cap) == nd[i].ids);
+
+	/* The first device domain: not 0, not pass-through's 1. */
+	ID_CASE(id_scratch_pick(0, 0, 65536) == 2);
+	/* Beside two live ones, the next. */
+	ID_CASE(id_scratch_pick(two_three, 2, 65536) == 4);
+	/* After a release moved the last slot into the freed one: not 3. */
+	ID_CASE(id_scratch_pick(after_release, 2, 65536) == 2);
+	/* A freed id comes back, below the live ones. */
+	ID_CASE(id_scratch_pick(gap, 2, 65536) == 3);
+	/* An engine of 4-bit ids holding 2 to 15: none left, and none given. */
+	ID_CASE(id_scratch_pick(sixteen, 14, 16) == 0);
+	/* The same fourteen on an engine of 64: the next above them. */
+	ID_CASE(id_scratch_pick(sixteen, 14, 64) == 16);
+	/* Every slot taken, the ids out of order: above them all. */
+	ID_CASE(id_scratch_pick(sixteen, 16, 256) == 18);
+	/* A limit with no room above pass-through: nothing. */
+	ID_CASE(id_scratch_pick(0, 0, 2) == 0);
+
+#undef	ID_CASE
+
+	if (ran)
+		*ran = r;
+	if (wrong)
+		*wrong = w;
+	return w == 0;
 }
 
 int iommu_fault_decode_check(unsigned *ran, unsigned *wrong,
