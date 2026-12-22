@@ -3449,7 +3449,9 @@ fi
 #   alone    the same without --ab: the ablated boot NOT ASKED, exit 4, not 0;
 #   premise  two checks, the one the ablation breaks and another NOT ASKED, and
 #            a Premise: naming the first's PASS: the fixed boot PASSED, the
-#            ablated one CAUGHT, exit 0.
+#            ablated one CAUGHT, exit 0;
+#   job      the line ci/job.sh's sweep looks for, to say that reason and not a
+#            premise's, is in what arms and alone printed and not in premise's.
 if wanted unaskedarm; then
 	UA=$OUT/unaskedarm
 	rm -rf "$UA"
@@ -3517,6 +3519,14 @@ if wanted unaskedarm; then
 	alone|4|ablated=NOT ASKED|a check NOT ASKED in the ablated arm, run alone
 	premise|0|fixed=PASSED;ablated=CAUGHT|a check NOT ASKED beside the one its Premise: names
 	EOF
+	line=$(sed -n "s/^[[:space:]]*elif grep -q '\(\^ablate: [^']*\)' .*/\1/p" "$REPO/scripts/ci/job.sh")
+	if [ -z "$(ua_rows alone)" ] || [ -z "$(ua_rows arms)" ]; then
+		say "unaskedarm job" "arms or alone has no row, so ci/job.sh's line could not be looked for" "NOT ASKED"
+	elif [ -n "$line" ] && grep -q "$line" "$UA/alone.out" && grep -q "$line" "$UA/arms.out" && ! grep -q "$line" "$UA/premise.out"; then
+		say "unaskedarm job" "the line ci/job.sh's sweep looks for is in both runs that were not asked, and not in the one that was" PASS
+	else
+		say "unaskedarm job" "the line ci/job.sh's sweep looks for, \"${line:-none}\", is not in the two runs that were not asked alone ($UA)" WRONG
+	fi
 fi
 
 echo "lifecycle: $pass PASS, $wrong WRONG, $unasked NOT ASKED -- $OUT"
