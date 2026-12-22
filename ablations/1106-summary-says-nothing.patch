@@ -7,17 +7,17 @@ Accel: tcg
 Note: a check of the sources: nothing is booted and no build is read, so one run of each arm is the question, and the accelerator does not enter
 
 diff --git a/uros/src/tests/irq_claim_test/irq_claim_test.c b/uros/src/tests/irq_claim_test/irq_claim_test.c
-index df4d5a9d..b1eb0f30 100644
+index e870b3e64..8e02a82e0 100644
 --- a/uros/src/tests/irq_claim_test/irq_claim_test.c
 +++ b/uros/src/tests/irq_claim_test/irq_claim_test.c
-@@ -1480,8 +1480,7 @@ main(int argc, char **argv)
- 	/* Last: it claims the card again, until a deadline (#747). */
- 	passed += arm_ten_a_deadline_takes_back_what_the_claim_made();
+@@ -1829,8 +1829,7 @@ main(int argc, char **argv)
+ 	/* Last: revoked under a second thread and made again (#610). */
+ 	passed += arm_twelve_registers_asked_for_as_the_claim_changes();
  	printf("irq_claim_test: %d of %d message-signalled, mapping, operation, "
 -	       "revocation and deadline arms passed%s\n", passed,
--	       15 - (int)iq_set_aside,
--	       passed == 15 - (int)iq_set_aside ? "" : " -- WRONG");
+-	       18 - (int)iq_set_aside,
+-	       passed == 18 - (int)iq_set_aside ? "" : " -- WRONG");
 +	       "revocation and deadline arms passed\n", passed,
-+	       15 - (int)iq_set_aside);
- 	return passed == 15 - (int)iq_set_aside ? 0 : 1;
++	       18 - (int)iq_set_aside);
+ 	return passed == 18 - (int)iq_set_aside ? 0 : 1;
  }
