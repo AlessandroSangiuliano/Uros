@@ -2338,6 +2338,28 @@ qemu_pci_functions() {
 		echo "not asked: qmp-hmp.py said $(printf '%s\n' "$_qp_out" | tail -1)"
 		return
 	fi
+	# #610: behind a bridge a function's bus is the number the firmware gives
+	# it, and this comes as qemu starts: before the numbering qemu leaves
+	# those functions out, and during it it puts them on bus 255.  So a board
+	# with a bridge is asked again once the kernel has spoken, the firmware
+	# being done by then and this kernel numbering no bus.
+	case $_qp_out in
+	*'PCI bridge:'*)
+		_qp_i=0
+		while ! grep -a -q '^UrMach x86-64: ' "$LOG" \
+		      && [ "$_qp_i" -lt 600 ] && kill -0 "$QPID" 2>/dev/null; do
+			sleep 0.1
+			_qp_i=$((_qp_i + 1))
+		done
+		if ! grep -a -q '^UrMach x86-64: ' "$LOG"; then
+			echo "not asked: the board has a bridge, and the kernel had not spoken $((_qp_i / 10)) s after qemu started, so what is behind it may not be numbered"
+			return
+		fi
+		if ! _qp_out=$(python3 -I "$REPO/scripts/qmp-hmp.py" "$QMP_SOCK" 'info pci' 2>&1); then
+			echo "not asked: qmp-hmp.py said $(printf '%s\n' "$_qp_out" | tail -1)"
+			return
+		fi ;;
+	esac
 	_qp_list=$(printf '%s\n' "$_qp_out" | awk '
 		/^ *Bus +[0-9]+, device +[0-9]+, function +[0-9]+:/ {
 			gsub(/[,:]/, ""); b = $2; d = $4; f = $6; want = 1; next
