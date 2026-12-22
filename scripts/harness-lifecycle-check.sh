@@ -2925,7 +2925,7 @@ if wanted minors; then
 		chmod +x "$MN/bin-$n/qemu-system-x86_64"
 		KEPT_PATH=$PATH
 		PATH=$MN/bin-$n:$PATH
-		UROS_X86_64_LOG="$MN/$n.log" "$REPO/scripts/run-x86_64.sh" "${KVM[@]}" \
+		UROS_X86_64_LOG="$MN/$n.log" "$REPO/scripts/run-x86_64.sh" ${MN_ACC[@]+"${MN_ACC[@]}"} \
 			--entry 14 "$MINOR_S" "$@" > "$MN/$n.out" 2>&1
 		eval "mn_rc_$n=\$?"
 		PATH=$KEPT_PATH
@@ -2954,10 +2954,17 @@ if wanted minors; then
 		echo 'echo "cow_test: started"'
 		echo 'echo "cow_test: 3 of 3 arms passed"'
 	} > "$MN/gpustuck.sh"
+	MN_ACC=("${KVM[@]}")
 	mn_stand_in cutend "$MN/cutend.sh"
+	# The three of the accelerator are given their accelerator by their own
+	# words alone: the lifecycle's --kvm, which comes first, would be the one
+	# each says -- acceltcg said KVM under ablate.sh's KVM arm, and accelkvm
+	# and accelmachine asked nothing there (#1117, the giro of 22/12).
+	MN_ACC=()
 	mn_stand_in acceltcg "$MN/end.sh" -accel tcg
 	mn_stand_in accelkvm "$MN/end.sh" -accel kvm
 	mn_stand_in accelmachine "$MN/end.sh" -machine pc,accel=kvm
+	MN_ACC=("${KVM[@]}")
 	mn_stand_in gpusession "$MN/gpusession.sh"
 	mn_stand_in gpustuck "$MN/gpustuck.sh"
 	if [ "$mn_rc_cutend" = 0 ] && grep -q '^  passed: reached the end, nothing unexplained' "$MN/cutend.out" &&
