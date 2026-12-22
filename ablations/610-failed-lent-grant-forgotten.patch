@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #610
+Over: 610-widen-lent-grant-fails.patch
+Takes out: a refused grant of a lent buffer that stands being written down with the buffer -- nobody is recorded as having it, and the buffer's free asks no device and gives back pages 0:0.0 still reaches
+Run: --iommu intel --entry 16 600 -smp 1
+Expect: is freed while a device's grant of it stands
+
+diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
+index 909787bd2..295ca3255 100644
+--- a/uros/src/mach_kernel/device/device_master.c
++++ b/uros/src/mach_kernel/device/device_master.c
+@@ -4892,7 +4892,7 @@ dma_grant_locked(struct dma_region *r, natural_t bdf,
+ 					 r->npages, reads, writes,
+ 					 (unsigned long)claim_dma_reach_locked(bdf),
+ 					 base, identity);
+-	if (made == DEVICE_MD_DMA_NOT_GRANTED)
++	if (made != DEVICE_MD_DMA_GRANTED)
+ 		return KERN_FAILURE;
+ 	if (made == DEVICE_MD_DMA_STILL_MAPPED) {
+ 		/*
