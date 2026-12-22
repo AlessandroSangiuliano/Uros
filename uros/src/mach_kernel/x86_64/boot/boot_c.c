@@ -7257,6 +7257,28 @@ static void iommu_selftest(void)
 			   " translations (#610)\r\n");
 	}
 
+	/*
+	 * #610: which engine covers a function -- an I/O APIC's, an HPET's or
+	 * a namespace's scope, or a route's first hop, counted as covering.
+	 */
+	{
+		unsigned ran = 0, wrong = 0;
+		int ok = iommu_coverage_check(&ran, &wrong);
+
+		kputs("UrMach x86-64: ");
+		kputdec(ran);
+		kputs(" coverage cases on literal tables, ");
+		kputdec(wrong);
+		kputs(" wrong");
+		kputs(ok ? " — a function is covered by the scope that names it,"
+			   " a range or the rest of its segment, and not by an"
+			   " I/O APIC's, an HPET's or a namespace's numbers, nor"
+			   " by a route's first hop (#610)\r\n"
+			 : " — WRONG, a device behind no engine would be given a"
+			   " domain no engine reads, its DMA reaching physical"
+			   " memory at the address it was told (#610)\r\n");
+	}
+
 	/* #599: the per-device refusal count, on a scratch table. */
 	{
 		unsigned ran = 0, wrong = 0;

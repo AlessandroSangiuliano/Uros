@@ -588,6 +588,15 @@ int iommu_remap_msi(unsigned slot, uint16_t bdf, uint8_t vector,
 	if (!iommu_interrupts_remapped())
 		return 0;
 
+	/*
+	 * #610: and only for a function an engine covers.  An uncovered one
+	 * was given an entry and a remappable-format message that no engine
+	 * decodes; refused, its caller refuses the message.
+	 */
+	if (iommu_unit_for(0, (uint8_t)(bdf >> 8), (uint8_t)((bdf >> 3) & 0x1F),
+			   (uint8_t)(bdf & 7)) < 0)
+		return 0;
+
 	if (found_vendor == IOMMU_AMD)
 		return iommu_amd_remap_entry(bdf, vector, apic_id);
 
@@ -2208,13 +2217,27 @@ static int entries_agree(void)
 	return ok;
 }
 
-/* Whether one scope's range contains this device. */
+/*
+ * Whether one scope's range contains this device.
+ *
+ * #610: only a PCI function's or a bridge's scope, reached in one hop.  An I/O
+ * APIC's, an HPET's or a namespace's names something that is not a PCI device
+ * -- its bus, device and function are a requester id the engine remaps
+ * interrupts from, not a function a driver programs -- and a scope of more
+ * than one hop names the first bridge of a route, whose bus is not the
+ * device's (struct iommu_scope's depth).  Each was taken as covering the
+ * function at those numbers, so an engine that named none was said to police
+ * it, and a grant gave it a domain no engine reads.
+ */
 static int scope_covers(const struct iommu_scope *s, uint16_t segment,
 			uint8_t bus, uint8_t dev, uint8_t func)
 {
 	uint32_t want, first, last;
 
 	if (s->segment != segment)
+		return 0;
+	if ((s->kind != IOMMU_SCOPE_ENDPOINT && s->kind != IOMMU_SCOPE_BRIDGE)
+	    || s->depth > 1)
 		return 0;
 
 	/*
@@ -2231,15 +2254,23 @@ static int scope_covers(const struct iommu_scope *s, uint16_t segment,
 	return want >= first && want <= last;
 }
 
-int iommu_unit_for(uint16_t segment, uint8_t bus, uint8_t dev, uint8_t func)
+/*
+ * #610: which of the `n' units in `us' is responsible for a function, their
+ * scopes in `sc' -- the one that names it, or else the one that claims the
+ * rest of its segment, or -1.  iommu_unit_for() asks it of this machine's
+ * tables and the boot of literal ones (iommu_coverage_check()).
+ */
+static int unit_for_in(const struct iommu_unit *us, unsigned n,
+		       const struct iommu_scope *sc, uint16_t segment,
+		       uint8_t bus, uint8_t dev, uint8_t func)
 {
 	int catch_all = -1;
 
-	for (unsigned i = 0; i < nunits; i++) {
-		const struct iommu_unit *u = &units[i];
+	for (unsigned i = 0; i < n; i++) {
+		const struct iommu_unit *u = &us[i];
 
 		for (unsigned s = 0; s < u->scope_count; s++)
-			if (scope_covers(&scopes[u->scope_first + s], segment,
+			if (scope_covers(&sc[u->scope_first + s], segment,
 					 bus, dev, func))
 				return (int)i;
 
@@ -2253,6 +2284,11 @@ int iommu_unit_for(uint16_t segment, uint8_t bus, uint8_t dev, uint8_t func)
 	}
 
 	return catch_all;
+}
+
+int iommu_unit_for(uint16_t segment, uint8_t bus, uint8_t dev, uint8_t func)
+{
+	return unit_for_in(units, nunits, scopes, segment, bus, dev, func);
 }
 
 /*
@@ -3628,6 +3664,32 @@ static struct device_domain *domain_open(uint16_t bdf, int identity)
 	if (ndevice_domains >= IOMMU_MAX_DEVICE_DOMAINS || levels == 0)
 		return 0;
 
+	/*
+	 * 🔴 #610: and only for a device an engine covers.  This asked only
+	 * iommu_can_isolate(), which answers for the machine: a device behind
+	 * no engine was given a domain no engine reads, an IOVA its DMA then
+	 * used as a physical address, and iommu_domain_confined() said yes of
+	 * it.  Refused here, the grant, the identity request and the claim to
+	 * be confined are refused with it; said once a device.
+	 */
+	if (iommu_unit_for(0, (uint8_t)(bdf >> 8), (uint8_t)((bdf >> 3) & 0x1F),
+			   (uint8_t)(bdf & 7)) < 0) {
+		static uint16_t	said[8];
+		static unsigned	nsaid;
+		unsigned	k;
+
+		for (k = 0; k < nsaid && said[k] != bdf; k++)
+			;
+		if (k == nsaid && nsaid < 8) {
+			said[nsaid++] = bdf;
+			printf("iommu: %02x:%02x.%u is covered by no engine, so it "
+			       "is given no domain and its grants are refused "
+			       "(#610)\n", (unsigned)(bdf >> 8),
+			       (unsigned)((bdf >> 3) & 0x1F), (unsigned)(bdf & 7));
+		}
+		return 0;
+	}
+
 	id = domain_id_pick(device_domains, ndevice_domains, domain_id_limit());
 	if (id == 0)
 		return 0;
@@ -4583,6 +4645,77 @@ int iommu_domain_id_check(unsigned *ran, unsigned *wrong)
 	ID_CASE(id_scratch_pick(0, 0, 2) == 0);
 
 #undef	ID_CASE
+
+	if (ran)
+		*ran = r;
+	if (wrong)
+		*wrong = w;
+	return w == 0;
+}
+
+/*
+ * #610: which engine covers a function, asked of literal tables at every boot
+ * through unit_for_in(), which iommu_unit_for() asks of this machine's.  Unit
+ * 0 names a function, an I/O APIC, an HPET, a namespace, a route of two hops,
+ * a range as AMD's tables give one, and a bridge of another segment; the
+ * second table adds unit 1, which claims the rest of segment 0.
+ */
+#define	COVER_SCOPE(k, b, d, f, lb, ld, lf, dep, seg) \
+	{ .kind = (k), .segment = (seg), .bus = (b), .dev = (d), .func = (f), \
+	  .last_bus = (lb), .last_dev = (ld), .last_func = (lf), .depth = (dep) }
+
+static const struct iommu_scope cover_scopes[] = {
+	COVER_SCOPE(IOMMU_SCOPE_ENDPOINT, 0x00, 0x1f, 0, 0x00, 0x1f, 0, 1, 0),
+	COVER_SCOPE(IOMMU_SCOPE_IOAPIC, 0xf0, 0x1f, 0, 0xf0, 0x1f, 0, 1, 0),
+	COVER_SCOPE(IOMMU_SCOPE_HPET, 0x00, 0x1e, 6, 0x00, 0x1e, 6, 1, 0),
+	COVER_SCOPE(IOMMU_SCOPE_NAMESPACE, 0x00, 0x15, 0, 0x00, 0x15, 0, 1, 0),
+	COVER_SCOPE(IOMMU_SCOPE_ENDPOINT, 0x00, 0x1c, 0, 0x00, 0x1c, 0, 2, 0),
+	COVER_SCOPE(IOMMU_SCOPE_ENDPOINT, 0x01, 0x00, 0, 0x01, 0x1f, 7, 1, 0),
+	COVER_SCOPE(IOMMU_SCOPE_BRIDGE, 0x00, 0x01, 0, 0x00, 0x01, 0, 1, 1),
+};
+
+#undef	COVER_SCOPE
+
+static struct iommu_unit	cover_units[2];
+
+int iommu_coverage_check(unsigned *ran, unsigned *wrong)
+{
+	static const struct {
+		unsigned	nunits;
+		uint16_t	segment;
+		uint8_t		bus, dev, func;
+		int		unit;
+	} cases[] = {
+		{ 1, 0, 0x00, 0x1f, 0,  0 },	/* the function it names */
+		{ 1, 0, 0x00, 0x02, 0, -1 },	/* one it does not */
+		{ 1, 0, 0xf0, 0x1f, 0, -1 },	/* the I/O APIC's numbers */
+		{ 1, 0, 0x00, 0x1e, 6, -1 },	/* the HPET's */
+		{ 1, 0, 0x00, 0x15, 0, -1 },	/* the namespace's */
+		{ 1, 0, 0x00, 0x1c, 0, -1 },	/* the first hop of two */
+		{ 1, 0, 0x01, 0x10, 3,  0 },	/* inside the range */
+		{ 1, 0, 0x00, 0x01, 0, -1 },	/* the bridge is segment 1's */
+		{ 2, 0, 0x00, 0x02, 0,  1 },	/* the rest: the catch-all */
+		{ 2, 0, 0x00, 0x1f, 0,  0 },	/* named beats the rest */
+		{ 2, 0, 0xf0, 0x1f, 0,  1 },	/* not named: the rest */
+	};
+	unsigned r = 0, w = 0;
+
+	cover_units[0].segment = 0;
+	cover_units[0].covers_rest = 0;
+	cover_units[0].scope_first = 0;
+	cover_units[0].scope_count = sizeof(cover_scopes) / sizeof(cover_scopes[0]);
+	cover_units[1].segment = 0;
+	cover_units[1].covers_rest = 1;
+	cover_units[1].scope_first = 0;
+	cover_units[1].scope_count = 0;
+
+	for (unsigned i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+		r++;
+		if (unit_for_in(cover_units, cases[i].nunits, cover_scopes,
+				cases[i].segment, cases[i].bus, cases[i].dev,
+				cases[i].func) != cases[i].unit)
+			w++;
+	}
 
 	if (ran)
 		*ran = r;

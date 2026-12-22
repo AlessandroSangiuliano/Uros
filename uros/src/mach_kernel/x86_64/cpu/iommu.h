@@ -510,6 +510,12 @@ uint64_t iommu_amd_ring_slot(unsigned unit, unsigned slot);
  * that: a device behind a bridge named in a scope is reported as uncovered,
  * which errs toward saying "unpoliced" about something that may be policed.
  * The other direction would be the dangerous one.
+ *
+ * #610: and only a PCI function's or a bridge's scope reached in one hop
+ * covers anything.  An I/O APIC's, an HPET's or a namespace's scope, and the
+ * first hop of a deeper route, were each taken as covering the function at
+ * their numbers.  An uncovered device is now refused a domain: no grant, no
+ * identity request, and iommu_domain_confined() says no of it.
  */
 int iommu_unit_for(uint16_t segment, uint8_t bus, uint8_t dev, uint8_t func);
 
@@ -1226,6 +1232,15 @@ int iommu_grant_take_back_check(unsigned *ran, unsigned *wrong);
  * when every case is right.
  */
 int iommu_domain_id_check(unsigned *ran, unsigned *wrong);
+
+/*
+ * #610: which engine covers a function, on literal tables, through the same
+ * search iommu_unit_for() makes -- a named function, a range, the rest of a
+ * segment, and none for an I/O APIC's, an HPET's or a namespace's numbers, the
+ * first hop of a route, or another segment's scope.  Non-zero when every case
+ * is right.
+ */
+int iommu_coverage_check(unsigned *ran, unsigned *wrong);
 
 /*
  * Make `size' bytes of physical memory at `pa' reachable by `bdf', and answer
