@@ -4835,6 +4835,7 @@ dma_grant_locked(struct dma_region *r, natural_t bdf,
 		 int *u_reads, int *u_writes)
 {
 	unsigned int u;
+	kern_return_t kr;
 
 	for (u = 0; u < r->nusers; u++)
 		if (r->user[u].bdf == bdf)
@@ -4846,8 +4847,15 @@ dma_grant_locked(struct dma_region *r, natural_t bdf,
 		*u_writes = r->user[u].writes;
 		return KERN_SUCCESS;
 	}
-	if (cap_id_revoked(cap->cap_id))
-		return CAP_ERR_REVOKED;
+	/*
+	 * #610: the whole check and not the revoked mark alone.  A deadline's
+	 * revocation leaves no mark (#974) -- the deadline refuses the token
+	 * by itself -- so a grant could rest on a token that ended between the
+	 * caller's check and here, with its revocation already gone by.
+	 */
+	kr = cap_check_in_kernel(cap, RESOURCE_DMA_BUFFER, 0, cap->resource_id);
+	if (kr != KERN_SUCCESS)
+		return kr;
 	if (r->nusers >= DEVICE_MAX_REGION_USERS)
 		return KERN_RESOURCE_SHORTAGE;
 	if (!device_md_dma_grant_pages(bdf, (const unsigned long *)r->pa,
@@ -5502,6 +5510,27 @@ ds_master_device_claim(
 			       (unsigned long)holder, holder_name);
 			return KERN_NO_ACCESS;
 		}
+
+	/*
+	 * #610: and the capability again, whole, under the lock that a
+	 * revocation walks this table under.  It was checked before the device
+	 * was measured, which takes six BAR probes, and one revoked in between
+	 * left a claim resting on it that nothing would ever take back.  A
+	 * revocation marks the id before it walks, and a deadline's comes
+	 * after the deadline: the claim is here for the walk to end, or
+	 * refused now.
+	 */
+	kr = cap_check_in_kernel(&cap, check_type, 0, check_id);
+	if (kr != KERN_SUCCESS) {
+		mutex_unlock(&device_table_lock);
+		task_deallocate(me);
+		printf("device: %02x:%02x.%u REFUSED to task 0x%lx — its "
+		       "capability ended while the device was measured (kr=%d) "
+		       "(#610)\n", (unsigned)(bdf >> 8),
+		       (unsigned)((bdf >> 3) & 0x1F), (unsigned)(bdf & 7),
+		       (unsigned long)me, (int)kr);
+		return kr;
+	}
 
 	/*
 	 * #610: a claim starts with the device in no domain.  One is left only
