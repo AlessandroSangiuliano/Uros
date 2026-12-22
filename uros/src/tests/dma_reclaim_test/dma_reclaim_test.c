@@ -740,7 +740,7 @@ a_claim_takes_its_grants(void)
 }
 
 /*
- * ── [9] to [15] What is asked for while a claim ends (#610) ──────────
+ * ── [9] to [17] What is asked for while a claim ends (#610) ──────────
  *
  * 🔴 A CLAIM ENDS WHILE ITS HOLDER GOES ON RUNNING, when the capability it
  * rests on is revoked, and the holder may be inside a call that has looked at
@@ -765,7 +765,11 @@ a_claim_takes_its_grants(void)
  *		mapping must end with it, and it is the deadline that revokes;
  *  [15]	a buffer asked for under a claim that carries DMA, which this
  *		task takes again without it as soon as it is gone: the bridge
- *		must be in no domain, since the claim that stands allows none.
+ *		must be in no domain, since the claim that stands allows none;
+ *  [16] and [17]	a page of a buffer lent to the bridge, and the whole of
+ *		one, as [9] to [11] -- and refused for the claim, not as a
+ *		buffer that is gone, on which the block server forgets its
+ *		client's capability.
  *
  * ⚠️ In most boots the two threads do not meet inside the window, and an arm
  * passes whichever way the kernel does it.  The 610-widen-* patches hold each
@@ -775,12 +779,15 @@ a_claim_takes_its_grants(void)
 #define LENT_MS		300	/* [14]: the capability's life */
 
 enum late_how {
-	LATE_BUFFER, LATE_SG, LATE_PHYSICAL, LATE_CLAIM_AGAIN, LATE_CLAIM
+	LATE_BUFFER, LATE_SG, LATE_PHYSICAL, LATE_CLAIM_AGAIN, LATE_CLAIM,
+	LATE_LENT_PAGE, LATE_LENT_WHOLE
 };
 
 struct late {
 	enum late_how	how;
-	struct uros_cap	tok;		/* what [12] and [13] claim with */
+	struct uros_cap	tok;		/* what [12] and [13] claim with, and
+					   what [16] and [17] are lent on */
+	vm_address_t	page;		/* the lent page, for [16] */
 	volatile int	in;		/* it is asking: see late_starts() */
 	volatile int	stop;		/* the revocation failed: give up */
 	kern_return_t	kr;		/* the answer that ended the asking */
@@ -837,6 +844,32 @@ late_thread(void *arg)
 	if (l->how == LATE_PHYSICAL) {
 		l->in = 1;
 		l->kr = device_dma_identity(device_port, BRIDGE_BDF);
+		return NULL;
+	}
+	if (l->how == LATE_LENT_PAGE) {
+		l->in = 1;
+		l->kr = device_dma_map_foreign_op(device_port, BRIDGE_BDF,
+						  l->page,
+						  CAP_OP_DMA_DEVICE_WRITE,
+						  (char *)&l->tok,
+						  sizeof(l->tok), &l->dma);
+		return NULL;
+	}
+	if (l->how == LATE_LENT_WHOLE) {
+		natural_t		isolated = 0, identity = 0, ops = 0;
+		vm_address_t		*pages = NULL;
+		mach_msg_type_number_t	cnt = 0;
+
+		l->in = 1;
+		l->kr = device_dma_map_foreign_region(device_port, BRIDGE_BDF,
+						      (char *)&l->tok,
+						      sizeof(l->tok), &isolated,
+						      &identity, &l->dma, &ops,
+						      &pages, &cnt);
+		if (pages != NULL)
+			(void) vm_deallocate(mach_task_self(),
+					     (vm_address_t)pages,
+					     cnt * sizeof(vm_address_t));
 		return NULL;
 	}
 	/*
@@ -1085,6 +1118,61 @@ lent_until_a_deadline(void)
 	(void) cap_revoke(bridge_claim_cap);
 }
 
+/* [16] and [17]. */
+static void
+lent_as_it_ends(int n, enum late_how how, const char *what)
+{
+	struct late		l;
+	vm_address_t		kva = 0, uva = 0, *list = NULL;
+	mach_msg_type_number_t	cnt = 0;
+	uint64_t		rid = 0;
+	natural_t		users = 1;
+	kern_return_t		kr, kr_rev;
+	int			in;
+
+	memset(&l, 0, sizeof(l));
+	l.how = how;
+	kr = device_dma_alloc_sg(device_port, DEVICE_DMA_NO_BDF, 1,
+				 mach_task_self(), &kva, &uva, &list, &cnt,
+				 &rid);
+	if (kr == KERN_NO_SPACE) {
+		printf("dma_reclaim: [%d] %s — NOT ASKED, the region table was "
+		       "full (kr=%d) (#610)\n", n, what, (int)kr);
+		return;
+	}
+	if (kr == KERN_SUCCESS && cnt == 1) {
+		l.page = list[0];
+		kr = cap_request(RESOURCE_DMA_BUFFER, rid,
+				 CAP_OP_DMA_DEVICE_READ | CAP_OP_DMA_DEVICE_WRITE,
+				 0, &l.tok);
+	}
+	if (list != NULL)
+		(void) vm_deallocate(mach_task_self(), (vm_address_t)list,
+				     cnt * sizeof(vm_address_t));
+	if (kr != KERN_SUCCESS || l.page == 0 || !claim_the_bridge()) {
+		printf("dma_reclaim:     no buffer to lend, or no claim (kr=%d)\n",
+		       (int)kr);
+		arm(n, what, 0);
+		if (kva != 0)
+			(void) device_dma_free(device_port, DEVICE_DMA_NO_BDF,
+					       kva, REGION_BYTES);
+		return;
+	}
+	kr_rev = revoke_under(&l, bridge_claim_cap);
+	in = bridge_confined();
+	(void) device_dma_region_users(device_port, rid, &users);
+	printf("dma_reclaim:     lent, and asked for (kr=%d); the claim revoked "
+	       "(kr=%d), 0:0.0 is in %s and %u device%s may reach it (#610)\n",
+	       (int)l.kr, (int)kr_rev, in < 0 ? "a state the kernel would not say"
+	       : in ? "a domain" : "no domain", (unsigned)users,
+	       users == 1 ? "" : "s");
+	arm(n, what, kr_rev == KERN_SUCCESS && in == 0 && users == 0
+	    && (l.kr == KERN_SUCCESS || l.kr == KERN_NO_ACCESS));
+	(void) cap_revoke(l.tok.cap_id);
+	(void) device_dma_free(device_port, DEVICE_DMA_NO_BDF, kva,
+			       REGION_BYTES);
+}
+
 /* [15]. */
 static void
 claimed_again_without_dma(void)
@@ -1142,8 +1230,8 @@ while_a_claim_ends(void)
 	 */
 	(void) cap_revoke(bridge_claim_cap);
 	if (!claim_the_bridge()) {
-		printf("dma_reclaim: [9] to [15] cannot run — WRONG\n");
-		n_fail += 7;
+		printf("dma_reclaim: [9] to [17] cannot run — WRONG\n");
+		n_fail += 9;
 		return;
 	}
 	kr = device_dma_alloc(device_port, BRIDGE_BDF, REGION_BYTES, &kva,
@@ -1175,8 +1263,12 @@ while_a_claim_ends(void)
 	if (in > 0) {
 		lent_until_a_deadline();
 		claimed_again_without_dma();
+		lent_as_it_ends(16, LATE_LENT_PAGE,
+				"a lent page asked for as its claim ends");
+		lent_as_it_ends(17, LATE_LENT_WHOLE,
+				"a lent buffer asked for whole, the same");
 	} else
-		printf("dma_reclaim: [14] and [15] NOT ASKED — nothing confines "
+		printf("dma_reclaim: [14] to [17] NOT ASKED — nothing confines "
 		       "0:0.0 here, so nothing is mapped for it (#610)\n");
 }
 
@@ -1825,11 +1917,11 @@ main(int argc, char **argv)
 		/* #599 [7]: while the claim is held. */
 		if (claimed) {
 			a_claim_takes_its_grants();
-			while_a_claim_ends();		/* #610: [9] to [15] */
+			while_a_claim_ends();		/* #610: [9] to [17] */
 		} else {
 			printf("dma_reclaim: [7] a claim takes its grants — "
 			       "NOT ASKED, the bridge was not claimed\n");
-			printf("dma_reclaim: [9] to [15] NOT ASKED — nor was it "
+			printf("dma_reclaim: [9] to [17] NOT ASKED — nor was it "
 			       "to be claimed again (#610)\n");
 		}
 	} else {
