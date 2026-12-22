@@ -1402,6 +1402,80 @@ static int amd_send(unsigned unit, volatile uint8_t *regs,
 }
 
 /*
+ * #610: an attach's ask of every engine, `arg' pointing at the device's id and
+ * the domain's: the device's entry, then the pages of the domain it names --
+ * an id handed out before may still have translations cached under it, and
+ * the device reads through that id from now on.  Not the old domain's (#681:
+ * this said it was): §2.4.2 asks for those when a device leaves a domain, and
+ * the detach sends them (#611); an attach is reached only for a device with no
+ * domain of its own.  On an attach's way back the same ask drops what may
+ * have been cached under the new id in between.
+ */
+static int amd_forget_device(const void *arg)
+{
+	const uint16_t *ask = arg;		/* the device, the domain */
+	const struct iommu_tables *t = iommu_tables();
+	unsigned forgot = 0;
+
+	for (unsigned i = 0; i < iommu_unit_count(); i++) {
+		const struct iommu_unit *u = iommu_unit(i);
+		const uint64_t cmds[2][2] = {
+			{ AMD_CMD_INVALIDATE_DEVTAB | ask[0], 0 },
+			{ AMD_CMD_INVALIDATE_PAGES | ((uint64_t)ask[1] << 32),
+			  AMD_CMD_PAGES_ALL | AMD_CMD_PAGES_S | AMD_CMD_PAGES_PDE }
+		};
+
+		if (u == 0 || !u->answered || u->register_va == 0
+		    || !amd_send(i, (volatile uint8_t *)(uintptr_t)u->register_va,
+				 t, cmds, 2))
+			return 0;
+		forgot++;
+	}
+	return forgot > 0;
+}
+
+/*
+ * #610: write `want' over a device's DTE and have the engines forget it; when
+ * the write or the forgetting fails, the DTE that was there goes back and is
+ * forgotten in its turn (iommu_amd_attach()'s answers).
+ *
+ * 🔴 THE THREE HIGH WORDS BEFORE THE ONE THAT CARRIES V on the way in, for
+ * the same reason Intel's Present goes last -- and §3.2.2.1 asks for exactly
+ * this: change the entry, then set V, then invalidate.  An engine that read a
+ * half-written entry would find it valid and pointing at a table with a mode
+ * field from the previous entry.  And THAT WORD FIRST on the way back: the
+ * entry an attach replaces translates nothing -- pass-through or blocked --
+ * so with its word 0 back no engine reads the new table, whatever the words
+ * after it still hold, the new domain id among them (word 1).
+ */
+int iommu_amd_entry_install(volatile uint64_t *dt, uint16_t bdf,
+			    const uint64_t want[4],
+			    int (*invalidate)(const void *arg), const void *arg)
+{
+	volatile uint64_t *e = &dt[(uint64_t)bdf * AMD_DTE_WORDS];
+	uint64_t was[AMD_DTE_WORDS];
+
+	for (unsigned k = 0; k < AMD_DTE_WORDS; k++)
+		was[k] = e[k];
+
+	e[1] = want[1];
+	e[2] = want[2];
+	e[3] = want[3];
+	e[0] = want[0];
+	amd_devtab_written(dt, bdf, 1);			/* C7 */
+
+	if (e[0] == want[0] && e[1] == want[1] && invalidate(arg))
+		return IOMMU_ATTACHED;
+
+	e[0] = was[0];
+	e[1] = was[1];
+	e[2] = was[2];
+	e[3] = was[3];
+	amd_devtab_written(dt, bdf, 1);
+	return invalidate(arg) ? IOMMU_ATTACH_UNDONE : IOMMU_ATTACH_STUCK;
+}
+
+/*
  * #611: every cache an engine may hold, invalidated and waited for.
  *
  * INVALIDATE_IOMMU_ALL where the engine has it, EFR IASup -- QEMU's engine and
@@ -1489,7 +1563,7 @@ int iommu_amd_attach(uint16_t bdf, const struct iommu_domain *d)
 	const struct iommu_tables *t = iommu_tables();
 	volatile uint64_t *dt;
 	uint64_t want[AMD_DTE_WORDS];
-	unsigned attached = 0;
+	uint16_t ask[2];		/* #610: the device and its domain */
 
 	if (t == 0 || t->root == 0 || t->command == 0 || d == 0 || d->root == 0)
 		return 0;
@@ -1505,57 +1579,9 @@ int iommu_amd_attach(uint16_t bdf, const struct iommu_domain *d)
 	 */
 	want[2] = dt[bdf * AMD_DTE_WORDS + 2];
 
-	/*
-	 * 🔴 THE THREE HIGH WORDS BEFORE THE ONE THAT CARRIES V, for the same
-	 * reason Intel's Present goes last -- and §3.2.2.1 asks for exactly
-	 * this: change the entry, then set V, then invalidate.  An engine that
-	 * read a half-written entry would find it valid and pointing at a
-	 * table with a mode field from the previous entry.
-	 */
-	dt[bdf * AMD_DTE_WORDS + 1] = want[1];
-	dt[bdf * AMD_DTE_WORDS + 2] = want[2];
-	dt[bdf * AMD_DTE_WORDS + 3] = want[3];
-	dt[bdf * AMD_DTE_WORDS + 0] = want[0];
-	amd_devtab_written(dt, bdf, 1);			/* C7 */
-
-	if (dt[bdf * AMD_DTE_WORDS + 0] != want[0]
-	    || dt[bdf * AMD_DTE_WORDS + 1] != want[1])
-		return 0;
-
-	for (unsigned i = 0; i < iommu_unit_count(); i++) {
-		const struct iommu_unit *u = iommu_unit(i);
-		volatile uint8_t *regs;
-
-		if (u == 0 || !u->answered || u->register_va == 0)
-			return 0;
-
-		regs = (volatile uint8_t *)(uintptr_t)u->register_va;
-
-		/*
-		 * The device table entry first, then the NEW domain's pages:
-		 * an id handed out before may still have translations cached
-		 * under it, and the device reads through that id from now on.
-		 *
-		 * ⚠️ Not the old domain's (#681: this said it was).  §2.4.2
-		 * asks for those when a device leaves a domain -- "When
-		 * removing a device from a domain, software must issue
-		 * INVALIDATE_IOMMU_PAGES for the associated DomainID" -- and
-		 * the detach below sends them (#611); an attach is reached
-		 * here only for a device that has no domain of its own.
-		 */
-		const uint64_t cmds[2][2] = {
-			{ AMD_CMD_INVALIDATE_DEVTAB | bdf, 0 },
-			{ AMD_CMD_INVALIDATE_PAGES | ((uint64_t)d->id << 32),
-			  AMD_CMD_PAGES_ALL | AMD_CMD_PAGES_S | AMD_CMD_PAGES_PDE }
-		};
-
-		if (!amd_send(i, regs, t, cmds, 2))
-			return 0;
-
-		attached++;
-	}
-
-	return attached > 0;
+	ask[0] = bdf;
+	ask[1] = d->id;
+	return iommu_amd_entry_install(dt, bdf, want, amd_forget_device, ask);
 }
 
 int iommu_amd_detach(uint16_t bdf)

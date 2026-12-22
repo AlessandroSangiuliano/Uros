@@ -948,8 +948,18 @@ int iommu_vtd_queue_wait(const struct iommu_vtd_queue *q, uint32_t seq,
  * ── Stage 3d: pointing a live engine at a new table ──────────────────
  *
  * Rewrite the entry the engine reads for `bdf' so that it walks `d', and make
- * the engine forget what it cached about that device.  Answers non-zero when
- * the entry was written and the invalidation completed.
+ * the engine forget what it cached about that device.  Answers IOMMU_ATTACHED
+ * when the entry was written and the invalidation completed;
+ * IOMMU_ATTACH_UNDONE when it did not, and the entry the device had is back
+ * and forgotten in its turn -- the device is as it was, and `d''s id named by
+ * nothing; IOMMU_ATTACH_STUCK when even that could not be made sure of, and
+ * an engine may still hold the entry that names `d''s id, which must then not
+ * be given to another domain.
+ *
+ * 🔴 #610: an attach whose invalidation failed returned "no" with the new
+ * entry left in place, its slot never recorded, so the next domain opened
+ * took its id while an entry, in memory and perhaps in an engine's cache,
+ * named that id with another table.
  *
  * 🔴 THE INVALIDATION IS THE HALF THAT CANNOT BE SEEN TO BE MISSING.  Both
  * engines cache the device's entry and its translations, and both are entitled
@@ -963,8 +973,28 @@ int iommu_vtd_queue_wait(const struct iommu_vtd_queue *q, uint32_t seq,
  * because those two are only ever right together and an interface that can
  * express one without the other will eventually be used that way.
  */
+#define	IOMMU_ATTACHED		1
+#define	IOMMU_ATTACH_UNDONE	0
+#define	IOMMU_ATTACH_STUCK	(-1)
 int iommu_vtd_attach(uint16_t bdf, const struct iommu_domain *d);
 int iommu_amd_attach(uint16_t bdf, const struct iommu_domain *d);
+
+/*
+ * #610: the half of an attach that can be asked without an engine -- write
+ * `want' over a context entry (VT-d, two words at `slot') or a DTE (AMD, four
+ * words, entry `bdf' of the table at `dt'), call `forget'/`invalidate' with
+ * `arg' to make the engines forget the device, and when that or the write
+ * fails put back what was there and call it again.  The answers are the
+ * attach's above.  The attaches pass the engines' invalidation; the boot
+ * passes one that fails as it is told, on an entry of its own
+ * (iommu_attach_undo_check()).
+ */
+int iommu_vtd_entry_install(volatile uint64_t *slot, const uint64_t want[2],
+			    int (*forget)(const void *arg), const void *arg);
+int iommu_amd_entry_install(volatile uint64_t *dt, uint16_t bdf,
+			    const uint64_t want[4],
+			    int (*invalidate)(const void *arg),
+			    const void *arg);
 
 /*
  * A mapping inside `d' changed; make the engine forget what it translated

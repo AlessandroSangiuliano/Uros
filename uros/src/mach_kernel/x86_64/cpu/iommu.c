@@ -3619,8 +3619,11 @@ static unsigned domain_id_limit(void)
 
 /*
  * #610: the id a new domain is given -- the lowest from IOMMU_DOMAIN_FIRST_ID
- * up that none of the `n' live domains in `slots' carries and that is below
- * `limit', or zero when there is none, which is never an id this hands out.
+ * up that none of the `n' live domains in `slots' carries, none of the
+ * `nretired' in `retired' is, and that is below `limit', or zero when there is
+ * none, which is never an id this hands out.  A retired id is one an attach
+ * could not take back for certain: an engine may still hold an entry naming it
+ * with that attach's table (IOMMU_ATTACH_STUCK).
  * domain_open() asks it of device_domains[], and the boot of tables of its own
  * (iommu_domain_id_check()).  It was `ndevice_domains + 1': one, pass-through's,
  * for the first device domain; and since a release moves the last slot into
@@ -3629,19 +3632,26 @@ static unsigned domain_id_limit(void)
 #define	IOMMU_DOMAIN_FIRST_ID	(IOMMU_DOMAIN_PASSTHROUGH + 1u)
 
 static uint16_t domain_id_pick(const struct device_domain *slots, unsigned n,
+			       const uint16_t *retired, unsigned nretired,
 			       unsigned limit)
 {
 	for (unsigned id = IOMMU_DOMAIN_FIRST_ID;
 	     id < limit && id < IOMMU_FAULT_NO_DOMAIN; id++) {
-		unsigned i;
+		unsigned i, k;
 
 		for (i = 0; i < n && slots[i].domain.id != id; i++)
 			;
-		if (i == n)
+		for (k = 0; k < nretired && retired[k] != id; k++)
+			;
+		if (i == n && k == nretired)
 			return (uint16_t)id;
 	}
 	return 0;
 }
+
+/* #610: the ids retired so, for good; when full, no domain is opened again. */
+static uint16_t	retired_ids[IOMMU_MAX_DEVICE_DOMAINS];
+static unsigned	nretired_ids;
 
 /*
  * Create a device's domain and move it into it, in that order, atomically as
@@ -3690,7 +3700,10 @@ static struct device_domain *domain_open(uint16_t bdf, int identity)
 		return 0;
 	}
 
-	id = domain_id_pick(device_domains, ndevice_domains, domain_id_limit());
+	if (nretired_ids >= IOMMU_MAX_DEVICE_DOMAINS)
+		return 0;
+	id = domain_id_pick(device_domains, ndevice_domains, retired_ids,
+			    nretired_ids, domain_id_limit());
 	if (id == 0)
 		return 0;
 
@@ -3712,7 +3725,24 @@ static struct device_domain *domain_open(uint16_t bdf, int identity)
 	     ? iommu_vtd_attach(bdf, &s->domain)
 	     : iommu_amd_attach(bdf, &s->domain);
 
-	if (!ok)
+	/*
+	 * #610: an attach that failed has put the device's entry back, and the
+	 * id is named by nothing (IOMMU_ATTACH_UNDONE) -- or could not make
+	 * sure of that, and an engine may hold an entry naming this id with
+	 * this table: the id is retired for good (IOMMU_ATTACH_STUCK).  It was
+	 * left in the entry either way, its slot unrecorded, and the next
+	 * domain opened took it.  The table's frames stay, as a release's do.
+	 */
+	if (ok == IOMMU_ATTACH_STUCK) {
+		retired_ids[nretired_ids++] = id;
+		printf("iommu: %02x:%02x.%u: an attach whose invalidation failed "
+		       "could not be undone for certain, so domain id %u is "
+		       "retired and the device refused a domain (#610)\n",
+		       (unsigned)(bdf >> 8), (unsigned)((bdf >> 3) & 0x1F),
+		       (unsigned)(bdf & 7), (unsigned)id);
+		return 0;
+	}
+	if (ok != IOMMU_ATTACHED)
 		return 0;
 
 	s->used = 1;
@@ -4600,7 +4630,7 @@ static uint16_t id_scratch_pick(const uint16_t *ids, unsigned n, unsigned limit)
 {
 	for (unsigned i = 0; i < n; i++)
 		id_scratch[i].domain.id = ids[i];
-	return domain_id_pick(id_scratch, n, limit);
+	return domain_id_pick(id_scratch, n, 0, 0, limit);
 }
 
 int iommu_domain_id_check(unsigned *ran, unsigned *wrong)
@@ -4620,6 +4650,7 @@ int iommu_domain_id_check(unsigned *ran, unsigned *wrong)
 	static const uint16_t sixteen[16] = {
 		3, 2, 5, 4, 7, 6, 9, 8, 11, 10, 13, 12, 15, 14, 17, 16
 	};
+	static const uint16_t retired_three[1] = { 3 };
 	unsigned r = 0, w = 0;
 
 #define	ID_CASE(cond)	do { r++; if (!(cond)) w++; } while (0)
@@ -4643,6 +4674,10 @@ int iommu_domain_id_check(unsigned *ran, unsigned *wrong)
 	ID_CASE(id_scratch_pick(sixteen, 16, 256) == 18);
 	/* A limit with no room above pass-through: nothing. */
 	ID_CASE(id_scratch_pick(0, 0, 2) == 0);
+	/* Beside a live 2, a retired 3 is not given either (#610, an attach
+	 * that could not be undone for certain). */
+	id_scratch[0].domain.id = 2;
+	ID_CASE(domain_id_pick(id_scratch, 1, retired_three, 1, 65536) == 4);
 
 #undef	ID_CASE
 
@@ -4715,6 +4750,103 @@ int iommu_coverage_check(unsigned *ran, unsigned *wrong)
 				cases[i].segment, cases[i].bus, cases[i].dev,
 				cases[i].func) != cases[i].unit)
 			w++;
+	}
+
+	if (ran)
+		*ran = r;
+	if (wrong)
+		*wrong = w;
+	return w == 0;
+}
+
+/*
+ * #610: an attach whose invalidation fails, asked of each format's install on
+ * an entry of the boot's own, with an invalidation that fails as many times as
+ * it is told: none, the attach is made; once, the entry that was there is back
+ * and forgotten; twice, it is back and the attach says it could not be sure.
+ * No engine reads these entries.
+ */
+static int	undo_fails;		/* how many asks to fail, from now */
+static unsigned	undo_asks;		/* how many were made */
+
+static int undo_forget(const void *arg)
+{
+	(void)arg;
+	undo_asks++;
+	if (undo_fails > 0) {
+		undo_fails--;
+		return 0;
+	}
+	return 1;
+}
+
+static volatile uint64_t undo_ctx[2] __attribute__((aligned(16)));
+static volatile uint64_t undo_dte[4] __attribute__((aligned(32)));
+
+int iommu_attach_undo_check(unsigned *ran, unsigned *wrong)
+{
+	static const uint64_t ctx_was[2] = {
+		0x0000000000300001ULL, 0x0000000000000101ULL
+	};
+	static const uint64_t ctx_want[2] = {
+		0x0000000000412001ULL, 0x0000000000020302ULL
+	};
+	static const uint64_t dte_was[4] = {
+		0x0000000000000003ULL, 0x0000000000000001ULL,
+		0x2000000000500001ULL, 0
+	};
+	static const uint64_t dte_want[4] = {
+		0x6000000000412603ULL, 0x0000000000000002ULL,
+		0x2000000000500001ULL, 0
+	};
+	static const struct {
+		int	fails;
+		int	answer;
+		int	back;		/* the entry that was there is back */
+		unsigned asks;
+	} cases[] = {
+		{ 0, IOMMU_ATTACHED, 0, 1 },
+		{ 1, IOMMU_ATTACH_UNDONE, 1, 2 },
+		{ 2, IOMMU_ATTACH_STUCK, 1, 2 },
+	};
+	unsigned r = 0, w = 0;
+
+	for (unsigned i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+		const uint64_t *ctx_end = cases[i].back ? ctx_was : ctx_want;
+		const uint64_t *dte_end = cases[i].back ? dte_was : dte_want;
+		int got;
+
+		/* VT-d's, where the processor can store sixteen bytes at once. */
+		if (cpu_has_cmpxchg16b()) {
+			undo_ctx[0] = ctx_was[0];
+			undo_ctx[1] = ctx_was[1];
+			undo_fails = cases[i].fails;
+			undo_asks = 0;
+			got = iommu_vtd_entry_install(undo_ctx, ctx_want,
+						      undo_forget, 0);
+			r++;
+			if (got != cases[i].answer || undo_asks != cases[i].asks
+			    || undo_ctx[0] != ctx_end[0]
+			    || undo_ctx[1] != ctx_end[1])
+				w++;
+		}
+
+		/* AMD's DTE, entry 0 of a table of one. */
+		for (unsigned k = 0; k < 4; k++)
+			undo_dte[k] = dte_was[k];
+		undo_fails = cases[i].fails;
+		undo_asks = 0;
+		got = iommu_amd_entry_install(undo_dte, 0, dte_want, undo_forget,
+					      0);
+		r++;
+		if (got != cases[i].answer || undo_asks != cases[i].asks)
+			w++;
+		else
+			for (unsigned k = 0; k < 4; k++)
+				if (undo_dte[k] != dte_end[k]) {
+					w++;
+					break;
+				}
 	}
 
 	if (ran)

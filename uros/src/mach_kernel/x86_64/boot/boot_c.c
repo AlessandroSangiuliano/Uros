@@ -7279,6 +7279,27 @@ static void iommu_selftest(void)
 			   " memory at the address it was told (#610)\r\n");
 	}
 
+	/*
+	 * #610: an attach whose invalidation failed left the new entry in
+	 * place, and its id free for the next domain.
+	 */
+	{
+		unsigned ran = 0, wrong = 0;
+		int ok = iommu_attach_undo_check(&ran, &wrong);
+
+		kputs("UrMach x86-64: ");
+		kputdec(ran);
+		kputs(" attaches whose invalidation fails, on entries of the"
+		      " boot's own, ");
+		kputdec(wrong);
+		kputs(" wrong");
+		kputs(ok ? " — the entry that was there is back and forgotten,"
+			   " and an attach that cannot be sure of it says so"
+			   " (#610)\r\n"
+			 : " — WRONG, a device would be left in a domain nobody"
+			   " records, its id given to the next (#610)\r\n");
+	}
+
 	/* #599: the per-device refusal count, on a scratch table. */
 	{
 		unsigned ran = 0, wrong = 0;

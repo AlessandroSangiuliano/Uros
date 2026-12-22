@@ -1243,6 +1243,14 @@ int iommu_domain_id_check(unsigned *ran, unsigned *wrong);
 int iommu_coverage_check(unsigned *ran, unsigned *wrong);
 
 /*
+ * #610: an attach whose invalidation fails, on an entry of the boot's own in
+ * each format -- made when nothing fails, the entry that was there back and
+ * forgotten when the invalidation fails once, back and said unsure when it
+ * fails twice.  Non-zero when every case is right.
+ */
+int iommu_attach_undo_check(unsigned *ran, unsigned *wrong);
+
+/*
  * Make `size' bytes of physical memory at `pa' reachable by `bdf', and answer
  * the address the DEVICE must be programmed with.  Non-zero on success.
  *

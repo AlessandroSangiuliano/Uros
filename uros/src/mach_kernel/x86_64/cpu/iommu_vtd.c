@@ -686,6 +686,7 @@ static int vtd_queue_start(unsigned unit, volatile uint8_t *regs, unsigned iro);
 static int vtd_queue_running(unsigned unit);
 static int vtd_forget(unsigned unit, volatile uint8_t *regs, unsigned iro,
 		      int contexts);
+static int vtd_forget_every(const void *arg);	/* #610 */
 
 int iommu_vtd_enable(void)
 {
@@ -1001,7 +1002,6 @@ int iommu_vtd_attach(uint16_t bdf, const struct iommu_domain *d)
 	unsigned devfn = (unsigned)(bdf & 0xFF);
 	volatile uint64_t *root, *ctx;
 	uint64_t ctx_pa, entry[VTD_ENTRY_WORDS];
-	unsigned attached = 0;
 
 	if (t == 0 || t->root == 0 || d == 0 || d->root == 0)
 		return 0;
@@ -1023,39 +1023,57 @@ int iommu_vtd_attach(uint16_t bdf, const struct iommu_domain *d)
 
 	iommu_vtd_context_domain(d->id, d->levels, d->root, entry);
 
-	/*
-	 * The pass-through entry this replaces is present, so it changes in
-	 * one store.  It used to be two, high word first: between them an
-	 * engine read a present pass-through entry carrying this domain's id
-	 * and address width -- the entry nobody wrote, which the order was
-	 * meant to avoid and only moved (C20).
-	 */
-	if (!iommu_store_entry16(&ctx[devfn * VTD_ENTRY_WORDS], entry))
-		return 0;
-	iommu_table_written(&ctx[devfn * VTD_ENTRY_WORDS]);	/* C7 */
+	return iommu_vtd_entry_install(&ctx[devfn * VTD_ENTRY_WORDS], entry,
+				       vtd_forget_every, 0);
+}
 
-	if (ctx[devfn * VTD_ENTRY_WORDS + 0] != entry[0]
-	    || ctx[devfn * VTD_ENTRY_WORDS + 1] != entry[1])
-		return 0;
+/* #610: every engine forgets every device's context and translations. */
+static int vtd_forget_every(const void *arg)
+{
+	unsigned forgot = 0;
 
+	(void)arg;
 	for (unsigned i = 0; i < iommu_unit_count(); i++) {
 		const struct iommu_unit *u = iommu_unit(i);
-		volatile uint8_t *regs;
-		unsigned iro;
 
-		if (u == 0 || !u->answered || u->register_va == 0)
+		if (u == 0 || !u->answered || u->register_va == 0
+		    || !vtd_forget(i, (volatile uint8_t *)(uintptr_t)u->register_va,
+				   VTD_ECAP_IRO(u->vendor_caps[1]), 1))
 			return 0;
-
-		regs = (volatile uint8_t *)(uintptr_t)u->register_va;
-		iro = VTD_ECAP_IRO(u->vendor_caps[1]);
-
-		if (!vtd_forget(i, regs, iro, 1))
-			return 0;
-
-		attached++;
+		forgot++;
 	}
+	return forgot > 0;
+}
 
-	return attached > 0;
+/*
+ * #610: write `want' over a device's context entry and have the engines
+ * forget it; when the write or the forgetting fails, the entry that was there
+ * goes back and is forgotten in its turn (iommu_vtd_attach()'s answers).
+ *
+ * The pass-through entry an attach replaces is present, so it changes in one
+ * store.  It used to be two, high word first: between them an engine read a
+ * present pass-through entry carrying this domain's id and address width --
+ * the entry nobody wrote, which the order was meant to avoid and only moved
+ * (C20).  The way back is one store too, for the same reason.
+ */
+int iommu_vtd_entry_install(volatile uint64_t *slot, const uint64_t want[2],
+			    int (*forget)(const void *arg), const void *arg)
+{
+	uint64_t was[2];
+
+	was[0] = slot[0];
+	was[1] = slot[1];
+	if (!iommu_store_entry16(slot, want))
+		return IOMMU_ATTACH_UNDONE;		/* nothing was written */
+	iommu_table_written(slot);			/* C7 */
+
+	if (slot[0] == want[0] && slot[1] == want[1] && forget(arg))
+		return IOMMU_ATTACHED;
+
+	if (!iommu_store_entry16(slot, was))
+		return IOMMU_ATTACH_STUCK;
+	iommu_table_written(slot);
+	return forget(arg) ? IOMMU_ATTACH_UNDONE : IOMMU_ATTACH_STUCK;
 }
 
 int iommu_vtd_detach(uint16_t bdf)
