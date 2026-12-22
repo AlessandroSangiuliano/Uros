@@ -176,6 +176,13 @@ Holding the port is not enough to reach a device:
   calls, MMIO for `device_mmio_map()` and `device_region_map()`, IRQ for
   `device_msi_register()` and for `device_intr_register()` on a line the
   device raises. A second claim by the holder only narrows them.
+- A claim ends when the capability it rests on is revoked, by hand or by its
+  deadline, and when its task dies. Its interrupts, the mappings of its
+  registers (#745) and its DMA domain, with every buffer in it, end with it.
+  A call that was already in the kernel is given nothing by a claim that has
+  ended: it answers `KERN_NO_ACCESS` (#610).
+- The next claim of the device waits for that end, and starts with the device
+  in no domain (#610).
 
 ## Future Evolution (x86-64)
 

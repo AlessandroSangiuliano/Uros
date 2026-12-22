@@ -105,6 +105,9 @@ routine device_pci_config_write(
  * When the specified IRQ fires, the kernel sends a simple
  * notification message to notify_port.  Only one registration
  * per IRQ is allowed.
+ *
+ * A line that a claimed device raises is its holder's, for as long as the
+ * claim lasts (#745, #610): see device_claim.
  */
 routine device_intr_register(
 		master_port	: mach_port_t;
@@ -544,6 +547,34 @@ skip;	/* was device_dma_map_foreign */
  * revoking the first token still ends the claim.  It answers KERN_SUCCESS,
  * as a second claim by the holder always has.
  *
+ * 🔑 A CLAIM ENDS when the token that established it is revoked, by hand or by
+ * its deadline, and when its task dies -- and what it gave ends with it: the
+ * device's interrupts, the mappings of its registers, and its DMA, the domain
+ * and every buffer mapped in it, lent ones too.  A buffer's memory stays its
+ * owner's: device_dma_free asks for a claim of the device the buffer was
+ * allocated for, so it is given back under the owner's next claim of it, or
+ * when the owner dies.
+ *
+ * #610: nothing is given by a claim that has ended, to a call that was already
+ * in the kernel either.  dma_alloc, dma_alloc_sg, dma_identity, the
+ * dma_map_foreign routines, mmio_map, region_map, msi_register, and
+ * intr_register on a line the device raises look at the claim again as they
+ * act, and answer KERN_NO_ACCESS, as they do to one made afterwards.  What
+ * they look for is the claim with the operation in it: one that has given the
+ * operation up, or was made again without it, is no claim for them.
+ *
+ * And a claim of a device whose last claim is still ending waits for that end,
+ * and starts with the device in no domain: what the last holder was granted is
+ * nothing of the new one's.
+ *
+ * What device_claim answers besides KERN_SUCCESS: KERN_NO_ACCESS when another
+ * task holds the device, or the token covers none of its operations; the
+ * token's own error, a CAP_ERR_* code, when it was revoked or came to its
+ * deadline while the device was being measured (#610); KERN_FAILURE when the
+ * device is still in the domain of its last claim, which the engine would not
+ * let go of (#610); KERN_RESOURCE_SHORTAGE when the table of claims is full;
+ * KERN_INVALID_ARGUMENT for a device that is not there.
+ *
  * 🔴 AND WHAT IS CHECKED AFTERWARDS IS THE CLAIM, WITH WHAT IT CARRIES.  The
  * buffer calls -- dma_alloc, dma_alloc_sg, dma_identity and the
  * dma_map_foreign routines -- need the claim to carry DMA_MAP (#621), the
@@ -790,7 +821,8 @@ routine device_io_port_unclaim(
  * Asked for every page of every transfer: a server that keeps no answers
  * has none that can go stale when a buffer is freed or a capability
  * revoked.  Refusals are silent here and the caller says them: KERN_NO_ACCESS
- * (the page is not in the buffer the capability names), KERN_INVALID_ADDRESS
+ * (the page is not in the buffer the capability names, or the device is not
+ * the caller's, or is no longer: device_claim), KERN_INVALID_ADDRESS
  * (that buffer is gone), KERN_PROTECTION_FAILURE (not for this direction), a
  * CAP_ERR_* code (the capability itself), KERN_RESOURCE_SHORTAGE or
  * KERN_FAILURE (the grant could not be made).
