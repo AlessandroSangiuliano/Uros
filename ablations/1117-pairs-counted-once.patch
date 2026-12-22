@@ -1,0 +1,23 @@
+Kind: ablation
+Issue: #1117
+Takes out: a start of an instance ended by an end of its own -- keyed_unended() asks every pair once per device, its count mode as its once, so that a chora the HAL started again, which claimed its device again and never ended, passes on its first claim's end, and harness-lifecycle-check.sh's keyedpairs says so
+Script: scripts/harness-lifecycle-check.sh
+Script: --only
+Script: keyedpairs
+Expect: lifecycle: keyedpairs again: without crash_probe's fifth end: exit 0, .* -- WRONG
+Premise: lifecycle: keyedpairs again: without crash_probe's fifth end: FAILED, naming 00:07.0, 5 start\(s\) and 4 end\(s\) -- PASS
+Note: keyedpairs boots nothing: a stand-in in front of qemu on PATH prints a guest's lines, and each arm's build is asked only for run-x86_64.sh to make its disk, so either accelerator reads the same.  The run of the fixed arm says "lifecycle: 8 PASS, 0 WRONG, 0 NOT ASKED"; in the ablated arm "keyedpairs again" alone says WRONG.
+
+diff --git a/scripts/run-x86_64.sh b/scripts/run-x86_64.sh
+index d5dcd97aa..a2affb2d8 100755
+--- a/scripts/run-x86_64.sh
++++ b/scripts/run-x86_64.sh
+@@ -412,7 +412,7 @@ keyed_unended() {
+ 		$1 == "E" { e[$2]++ }
+ 		END {
+ 			for (k in s) {
+-				need = (mode == "count") ? s[k] : 1
++				need = 1
+ 				if (e[k] + 0 < need)
+ 					printf "%s, %d start(s) and %d end(s)\n", k, s[k], e[k] + 0
+ 			}

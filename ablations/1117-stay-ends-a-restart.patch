@@ -1,0 +1,31 @@
+Kind: ablation
+Issue: #1117
+Takes out: a restart's being the only end of a boot that also restarts -- entries 43 and 52 stay up with -S and restart with -b, and with this a run of theirs that went quiet after its stay line, its reset never done, ends at its stay and passes; harness-lifecycle-check.sh's stayend says so
+Script: scripts/harness-lifecycle-check.sh
+Script: --only
+Script: stayend
+Expect: lifecycle: stayend stayrestart: entry 43, -b with -S, quiet after its stay and no restart: exit 0, .* -- WRONG
+Premise: lifecycle: stayend stayrestart: entry 43, -b with -S, quiet after its stay and no restart: FAILED, cut short
+
+diff --git a/scripts/run-x86_64.sh b/scripts/run-x86_64.sh
+index e7935a03b..f02853cc5 100755
+--- a/scripts/run-x86_64.sh
++++ b/scripts/run-x86_64.sh
+@@ -1701,7 +1701,7 @@ _run_end=$(sed -n 's/^  run end:      //p' "$LOG" | tail -n 1)
+ # quiet budget once it has said so: the live run names that end, and a log from
+ # before it did, cut short by its quiet budget, is read the same way.
+ _stays=0
+-grep -aqE "$RESTART_RE" "$LOG" || ! grep -aqE "$STAY_RE" "$LOG" || _stays=1
++! grep -aqE "$STAY_RE" "$LOG" || _stays=1	# 1117-stay-ends-a-restart
+ case $_run_end in
+ 'cut short: nothing arrived for '*)
+ 	[ $_stays = 0 ] || _run_end="its stay (-S), then nothing for ${_run_end#cut short: nothing arrived for }" ;;
+@@ -2966,7 +2966,7 @@ if [ -z "$RUN_END" ]; then
+ 	if [ "$CUT_SHORT" = 1 ]; then
+ 		if [ "$CUT_REASON" = livelock ]; then
+ 			RUN_END="cut short: still producing output at the hard cap"
+-		elif ! live_seen "$RESTART_RE" && live_seen "$STAY_RE"; then
++		elif live_seen "$STAY_RE"; then	# 1117-stay-ends-a-restart
+ 			# Not cut short: this is where such a boot ends, so no
+ 			# stall is walked and the verdict below is the one asked.
+ 			RUN_END="its stay (-S), then nothing for ${SECS}s"

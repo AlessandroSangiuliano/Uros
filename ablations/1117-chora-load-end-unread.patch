@@ -1,0 +1,32 @@
+Kind: ablation
+Issue: #1117
+Takes out: the line chora says when its module does not load, as an end of the chora pair -- the pair asks for "modules/... did not load" again, in the verdict and in the run's own loop, as before 145c1109, which chora has not said since it was given its module, so that such a chora is never ended, and harness-lifecycle-check.sh's keyedpairs says so
+Script: scripts/harness-lifecycle-check.sh
+Script: --only
+Script: keyedpairs
+Expect: lifecycle: keyedpairs load: a chora whose module did not load, and nothing else: exit 1, .* -- WRONG
+Premise: lifecycle: keyedpairs load: a chora whose module did not load, and nothing else: passed -- PASS
+Note: keyedpairs boots nothing: a stand-in in front of qemu on PATH prints a guest's lines, and each arm's build is asked only for run-x86_64.sh to make its disk, so either accelerator reads the same.  The run of the fixed arm says "lifecycle: 8 PASS, 0 WRONG, 0 NOT ASKED"; in the ablated arm "keyedpairs load" alone says WRONG.
+
+diff --git a/scripts/run-x86_64.sh b/scripts/run-x86_64.sh
+index d5dcd97aa..56b4c982d 100755
+--- a/scripts/run-x86_64.sh
++++ b/scripts/run-x86_64.sh
+@@ -1074,7 +1074,7 @@ must_report 'chora_test: started' 'chora_test: [0-9]* of [0-9]* arms passed' \
+ # stopped dead passed beside any other chora's end; and the module that did
+ # not load was asked as "modules/... did not load", which chora has not said
+ # since it was given its module, and which another chora's end stood in for.
+-must_report_keyed count '@[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]\.[0-7]: claimed ' '@[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]\.[0-7]: \(.* drives the device\|.* did not take the device\|.*, the module it was given, did not load\)' \
++must_report_keyed count '@[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]\.[0-7]: claimed ' '@[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]\.[0-7]: \(.* drives the device\|.* did not take the device\|modules/.* did not load\)' \
+ 	'@\([0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]\.[0-7]\): ' \
+ 	'A chora claimed its device and never said whether its module took it.  It says so either way, so a stop here is a module that did not come back from attaching to its device -- a wait for an interrupt with no bound, or a fault (#963).' \
+ 	chora
+@@ -2704,7 +2704,7 @@ missing_reports() {
+ # attaching, and edu_probe's pair was written for that (#977).
+ expected_keyed() {
+ 	"$@" \
+-		count '@\([0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]\.[0-7]\): ' '@[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]\.[0-7]: claimed ' '@[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]\.[0-7]: \(.* drives the device\|.* did not take the device\|.*, the module it was given, did not load\)' \
++		count '@\([0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]\.[0-7]\): ' '@[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]\.[0-7]: claimed ' '@[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]\.[0-7]: \(.* drives the device\|.* did not take the device\|modules/.* did not load\)' \
+ 		count '@\([0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]\.[0-7]\): ' 'edu_probe@[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]\.[0-7]: claimed ' 'edu_probe@[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]\.[0-7]: \(edu_probe drives the device\|.* did not take the device\|.* did not load\)'
+ }
+ all_keyed_reported() {

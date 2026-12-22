@@ -69,7 +69,10 @@ BUILD=${UROS_BUILD_DIR:-$REPO/uros/build-x86_64}
 # server makes inside itself are a development build's, and a release one has
 # none (decided with the user on 29/11): the lines that ask for them are not
 # asked of a release build.  No cache, as a build made by hand may have, is
-# taken for the default, development.  #1018: "|| true", or under set -e the
+# taken for the default, development.  #1117: this is the build this run
+# boots, and the run's conditions say its flavour; the verdict reads the
+# flavour from the log, and this only for a log whose conditions do not say
+# it, saying so.  #1018: "|| true", or under set -e the
 # assignment of a substitution that failed ends the script with sed's 2 and
 # nothing said: --judge of a log on a machine with no build there did, on 30/11.
 FLAVOR=$(sed -n 's/^UROS_KERNEL_FLAVOR:[A-Z]*=//p' "$BUILD/CMakeCache.txt" 2>/dev/null || true)
@@ -338,6 +341,22 @@ entry_has_bundle() {
 # had stopped growing.  The quiet budget and the wall cap still bound it.
 RESTART_RE='reset: -b: the machine restarts|panic: -b: restarting the machine'
 
+# 🔑 A BOOT THAT STAYS UP ON REQUEST ENDS WHERE IT SAYS SO (#1117).  -S parks
+# the boot once the kernel's own tests are done, before any program of a
+# bundle starts, and the machine idles for good -- for an operator to break in
+# (#428) -- saying so in this line first.  Nothing it prints after it is
+# progress: clock_event's windows and the TSC watchdog's lines are idle
+# chatter.  So its run ends at its quiet budget, and since the run's end was
+# asked (2d619be3, 07/12) every such run was said cut short: the fixed arms of
+# entry 12's ablations failed every boot (the comment of 13/12 on #1117).  A
+# quiet budget that runs out after this line is the end of such a boot; one
+# that runs out before it is a boot that stopped short of staying up, and
+# stays a failure, as does the hard cap.  🔴 And only of a boot that does not
+# restart: entries 43 and 52 stay up with -S AND restart with -b, which says
+# so in RESTART_RE's line, and such a boot ends at its restart and nowhere
+# else -- one that went quiet after its stay is a reset that did not happen.
+STAY_RE='startup: staying up on request \(-S\)'
+
 # #1018: where the kernel's log lost bytes on the way to the wire.  char_server's
 # klog forwarder says so where each gap is (#762), and scripts/klog-losses.awk
 # lists those lines, numbered as in the log the verdict names -- RAWLOG inside
@@ -359,6 +378,47 @@ klog_loss_context() {
 	printf '%s\n' "$_losses" | sed 's/^/            line /'
 }
 
+# 🔑 A PAIR ASKED OF EACH INSTANCE APART (#1117).
+#
+# A pair is asked by grep, its start and its end each anywhere in the log, so a
+# pair whose lines name a device was met by any device's end: one chora's
+# "drives the device" closed every chora's claim -- with --testdev
+# crash_probe's five "did not take the device" closed it on every boot -- and
+# the HAL's stop of one driver closed a stop of another.  A chora that claimed
+# its device and stopped dead passed beside one that did not.  A keyed pair
+# reads which instance a line is of, by KEY, and asks each apart, here and in
+# the run's own loop.
+#
+# keyed_unended MODE KEY START END FILE -- the instances of the pair that FILE
+# leaves unended, one a line, with their counts:
+#   KEY   a sed BRE with one group, the instance a start or an end line is of:
+#         a device by its address.  The text around the group pins it, for
+#         the .* before it takes all it can; it holds no |, which delimits it,
+#         and the group no blank.  A start line KEY does not read is an
+#         instance of its own, "?", that no end meets: a KEY gone out of step
+#         with its pattern fails its pair, and does not pass it by reading
+#         nothing.
+#   MODE  count: each start of an instance has an end of its own -- the HAL
+#         starts a chora again on its device, and the chora claims it again
+#         and ends again; once: an instance that started has an end -- the HAL
+#         says a device at its scan and again once "/" is served, and its
+#         pair asks what it decided at the first.
+keyed_unended() {
+	{
+		grep -a "$3" "$5" | sed -e "s|^.*$2.*\$|S \\1|" -e t -e 's|.*|S ?|'
+		grep -a "$4" "$5" | sed -n "s|^.*$2.*\$|E \\1|p"
+	} | awk -v mode="$1" '
+		$1 == "S" { s[$2]++ }
+		$1 == "E" { e[$2]++ }
+		END {
+			for (k in s) {
+				need = (mode == "count") ? s[k] : 1
+				if (e[k] + 0 < need)
+					printf "%s, %d start(s) and %d end(s)\n", k, s[k], e[k] + 0
+			}
+		}' | sort
+}
+
 verdict() {
 # 🔑 #757: JUDGED ON THE CONSOLE AS ITS WRITERS WROTE IT.  The kernel no longer
 # splices a line: a writer that prints into another writer's open line closes
@@ -378,7 +438,30 @@ awk -f "$REPO/scripts/rejoin-lines.awk" "$RAWLOG" > "$LOG"
 # because that is what the default used to be.
 VACCEL=$(sed -n 's/^  accelerator:  //p' "$LOG" | head -1)
 [ -n "$VACCEL" ] || VACCEL="NOT RECORDED — this log predates #516"
+# 🔑 #1117: and the build's flavour, out of the LOG as well.  It was read from
+# the cache of the build beside the judge, so one log had two verdicts on two
+# machines: ~/uros-tests/1037/x86-release.log, a release build's boot, passed
+# live, and judged beside a development build it failed on #1000's pair, a
+# self-test a release build does not make.  A run's conditions say it since; a
+# log whose conditions do not is judged by the cache beside the judge, as it
+# was, and the verdict says so.
+if VFLAVOR=$(uros_log_flavour "$LOG"); then
+	VFLAVOR_FROM="as its conditions say"
+	VFLAVOR_SAID=
+elif [ -n "$FLAVOR" ]; then
+	VFLAVOR=$FLAVOR
+	VFLAVOR_FROM="as that cache says"
+	VFLAVOR_SAID="  flavour: $FLAVOR, read from $BUILD's cache: this log's conditions do not say it (#1117), and that build may not be the one its boot was made from"
+else
+	VFLAVOR=development
+	VFLAVOR_FROM=
+	VFLAVOR_SAID="  flavour: development, the default: this log's conditions do not say it (#1117), and no cache in $BUILD names one"
+fi
 
+# #1117: the lines the machine-dependent boot says, "UrMach x86-64:" each --
+# its steps, its maps and the exceptions it expects, which a boot cut short
+# says fewer of: it said "self-tests", which they are not, the first verdict's
+# word for them (#451).
 TESTS=$(grep -ac 'UrMach x86-64:' "$LOG" || true)
 EXCUSED=$(grep -a 'WRONG' "$LOG" | grep -ac "$KNOWN" || true)
 UNASKED=$(grep -ac "$NOT_ASKED" "$LOG" || true)
@@ -436,9 +519,12 @@ fi
 # children died of EXC_BAD_ACCESS and the run was reported passed.  One test
 # kills tasks this way on purpose, act_test's arm 53 (#414), at an address kept
 # for it.  Of 3493 logs, the 18 with the line otherwise are ablations and runs
-# that failed anyway, so every other one is unexplained.
+# that failed anyway, so every other one is unexplained.  #1117: [53]'s death
+# whole -- EXC_BAD_ACCESS for an address not mapped, at that address and no
+# other: it was "code[1]=0x5300000" anywhere in the line, which took any
+# exception at it, and any address it begins, 0x53000001 among them.
 DEATHS=$(grep -a 'exception_no_server: terminating task' "$LOG" |
-	 grep -av 'code\[1\]=0x5300000' || true)
+	 grep -av 'exception 1, code\[0\]=0x1 code\[1\]=0x5300000\([^0-9a-f]\|$\)' || true)
 [ -n "$DEATHS" ] && BAD=$(printf '%s\n%s' "$BAD" "$DEATHS" | sed '/^$/d')
 # 🔴 #1061: a timer interrupt the kernel found lost is WRONG -- said as it was
 # found, its timer armed again -- except the one 1061-widen-master-tick-lost
@@ -559,7 +645,10 @@ done
 NBAD=$(test -n "$BAD" && printf '%s\n' "$BAD" | wc -l || echo 0)
 
 echo
-echo "=== verdict: $TESTS self-tests, under $VACCEL ==="
+echo "=== verdict: $TESTS lines of the machine-dependent boot, under $VACCEL ==="
+[ -z "$VFLAVOR_SAID" ] || echo "$VFLAVOR_SAID"
+[ "$VFLAVOR" != release ] ||
+	echo "  a release build, $VFLAVOR_FROM: nothing only a development build makes is asked of it (#1005, #1037)"
 [ "$EXCUSED" -gt 0 ] && echo "  $EXCUSED excused: the TSC could not be calibrated, and its consumers said NOT ASKED (#508, #586)"
 [ "$LOST_EXCUSED" -gt 0 ] && echo "  $LOST_EXCUSED excused: processor $WIDEN_LOST_CPU's timer interrupt, which 1061-widen-master-tick-lost dropped, found lost and its timer armed again (#1061)"
 if [ "$UNKNOWNS" -gt 0 ]; then
@@ -683,6 +772,17 @@ missing_line_context() {
 		echo "          the machine had panicked (#624):"
 		echo "            $_panic"
 	fi
+	# #1117: and a WRONG, which the list of unexplained lines would have shown.
+	# A check that fails here exits before that list: a test that said WRONG
+	# and then went quiet was said never to have ended, and its WRONG, what
+	# failed the boot, was in no line of the verdict.  The lines are the list's
+	# own, the panic named above and the lines in pieces named below left out.
+	_bad=$(printf '%s\n' "$BAD" | grep -avE "$PANIC_RE" |
+	       grep -av -e '^PANIC (#624)' -e '^GARBLED (#578)' | sed '/^$/d')
+	if [ -n "$_bad" ]; then
+		echo "          and $(printf '%s\n' "$_bad" | wc -l) unexplained (#1117):"
+		printf '%s\n' "$_bad" | sed 's/^/            /'
+	fi
 	# #578: "never did" is also what a line looks like when it arrived in
 	# two pieces with another program's output between them.  If the wire
 	# has such lines, they are shown here.
@@ -798,6 +898,24 @@ must_report() {
 	exit 1
 }
 
+# #1117: must_report of a pair asked of each instance apart --
+# must_report_keyed MODE START END KEY WHY NAME, MODE and KEY as keyed_unended
+# reads them, WHY and NAME as must_report's.
+must_report_keyed() {
+	grep -aq "$2" "$LOG" || return 0
+	_unended=$(keyed_unended "$1" "$4" "$2" "$3" "$LOG")
+	if [ -z "$_unended" ]; then
+		echo "  $6: reported, by each instance (#1117)"
+		return 0
+	fi
+	echo "  FAILED: '$2' appeared and '$3' never did, for each of these (#1117):"
+	printf '%s\n' "$_unended" | sed 's/^/            /'
+	echo "          $5"
+	missing_line_context
+	echo "  log: ${RAWLOG:-$LOG}"
+	exit 1
+}
+
 # #586: NOT ASKED is an ending too -- without a calibrated TSC neither test can
 # be timed, and the kernel says so in the word counted above.  Demanding PASS
 # failed a boot for a question the kernel had correctly declined.
@@ -828,13 +946,25 @@ must_report 'startup: [0-9]* processors in the scheduler' 'tsc_agree: \(the coun
 must_report 'UrMach x86-64: plain MSI: the edu device at ' 'UrMach x86-64: plain MSI: \(given back, \|the edu device at .*WRONG\)' \
 	'The plain-MSI test names the device it found, then ends in the line that says what giving it back left, or in a WRONG that says why it could not go on (#977).' \
 	'plain MSI test'
-must_report 'preempt_test: starting' 'preempt_test: \(PASS\|NOT ASKED\)' \
+# #1117: a pair's end is each line the test can end in once it has started,
+# its own failure among them.  must_report exits before the unexplained lines
+# are listed, so a pair that waited for PASS alone said a test that ended in
+# its own WRONG had never ended -- FAILED, but for a reason that was not so --
+# and the WRONG itself was never shown.  With the failure taken here, the pair
+# is reported and the list below shows the WRONG as what failed the boot.
+# Each end is read in the test's source: its three words (#563), and its
+# summary of failures where it has one.  state_test's pair is its second
+# half's, -G's, whose PASS is said "through thread_get_state": the flavour
+# dispatch before it says PASS too, and is no end of this.  And no count is in
+# a pattern: `PASS — 11' took 110 to 119, and `3 threads' a change of
+# FPU_STRESS_THREADS for a start that never came.
+must_report 'preempt_test: starting' 'preempt_test: \(PASS\|WRONG\|NOT ASKED\)' \
 	'Its failure mode is silence: a processor never taken from a thread that will not yield prints nothing at all (#459/#461).'
-must_report 'fpu_stress: 3 threads' 'fpu_stress: \(PASS\|NOT ASKED\)' \
+must_report 'fpu_stress: [0-9]* threads on processor' 'fpu_stress: \(PASS\|WRONG\|NOT ASKED\|[0-9]* of [0-9]* threads came back wrong\)' \
 	'The threads hold vector state for a second and then report; a boot cut short before that answers nothing (#408).'
-must_report 'state_test: the target is parked' 'state_test: PASS — 11' \
+must_report 'state_test: the target is parked' 'state_test: \(PASS — [0-9]* checks through thread_get_state\|WRONG\|NOT ASKED\|[0-9]* of [0-9]* checks through the entry points failed\)' \
 	'thread_get_state() on a target that never stops waits for it for ever, and waiting for ever looks exactly like a short run (#408).'
-must_report 'ast_test: arming AST_APC' 'ast_test: PASS' \
+must_report 'ast_test: arming AST_APC' 'ast_test: \(PASS\|WRONG\|NOT ASKED\)' \
 	'A kernel that takes AST_APC on a ring-0 return panics in the first round; one that hangs instead is the same defect with its quiet face (#463).'
 must_report 'ioapic_race: racing' 'ioapic_race: \(PASS\|WRONG\|NOT ASKED\)' \
 	'Both sides are bounded and the verdict is printed either way; a run that stops after the start line has stopped inside the race (#599).'
@@ -921,8 +1051,8 @@ must_report 'cow_test: started' 'cow_test: [0-9]* of [0-9]* arms passed' \
 must_report 'act_test: started' 'act_test: [0-9]* of [0-9]* arms passed' \
 	'It was in NEITHER list until #425 -- not the one that ends the run and not the one that fails it for silence -- so it could start, stop dead, and be reported as a pass by omission.'
 
-must_report '=== sig_test (' '=== sig_test: [0-9]* PASS, 0 FAIL ===' \
-	'It sends signals through proc_server, and the line that ends it has a count of failures in it.  The pattern asks for none: this program predates WRONG, and a FAIL of its own is not a line the unexplained scan reads (#496).' \
+must_report '=== sig_test (' '\(=== sig_test: [0-9]* PASS, [0-9]* FAIL ===\|sig_test: proc_server never appeared -- WRONG\)' \
+	'It sends signals through proc_server, and ends in its count of passes and failures, whatever the count, or in its WRONG when proc_server never came: the unexplained lines take a count of failures that is not none, and the WRONG, so a failure of its own is shown as one (#496, #1117).' \
 	sig_test
 
 must_report 'hello_exec: hello from exec_server' 'hello_exec: AUXV AT_PAGESZ (tag=6) = 0x0000000000001000' \
@@ -938,6 +1068,14 @@ must_report 'display_test: started' 'display_test: [0-9]* of [0-9]* arms passed'
 must_report 'fbpanic: started' 'fbpanic: .* holds the screen; asking the kernel for its debugger\|fbpanic: NOT ASKED\|fbpanic: .*-- WRONG' \
 	'It waits ten seconds at most for bootfb'"'"'s control port, then asks the kernel for its debugger, which panics, so silence is a stop inside bootfb'"'"'s chora or the HAL before it (#499).  Its panic ends the run of fbpanic.conf.'
 
+# #1117: and gpu_server's word on its display, which #1108's check below reads
+# the absence of: a session on it, none and why, or no display named.  The run
+# did not wait for it, and a boot that reached its end line before gpu_server
+# had its session was failed for a session it was about to have.
+must_report '=== gpu_server (skeleton' 'gpu_server: \(display: \(.*'"'"'s session, \|no session on \|.* answers .*: not drawn on\|cap_server issued no capability\|the HAL names no display device\)\|the HAL named no display device\|the HAL'"'"'s check-in could not be waited for\)' \
+	'gpu_server says what became of the display it looks for -- its session on it, none and why, or no display named -- and #1108'"'"'s check asks the session of a boot whose bootfb drove the display: one that never said it stopped short of its display, waiting for the HAL or for the display'"'"'s driver (#1108, #1117).' \
+	gpu_server
+
 must_report 'gpu_test: started' 'gpu_test: [0-9]* of [0-9]* arms passed' \
 	'It waits ten seconds at most for gpu_server to check "gpu" in, then asks it twice and writes, and waits on text_sync, which gpu_server answers once all of it is drawn; then it kills the display'"'"'s driver and waits ten seconds at most for the HAL to start it again before its last text_sync, so silence is a stop inside gpu_server, its session on the display'"'"'s driver, the driver itself or the HAL (#970).  It is the last line of gpu.conf and its count ends the run.'
 
@@ -947,19 +1085,28 @@ must_report 'gpustat: started, a bench' 'gpustat: ended' \
 must_report 'chora_test: started' 'chora_test: [0-9]* of [0-9]* arms passed' \
 	'It starts chora on the network card twice and waits for each, every wait bounded at 30 s, so silence is a stop inside exec_load(), inside the HAL or inside the kernel it asks about the claim (#963).  It is the last line of chora.conf and its count ends the run.'
 
-must_report '@[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]\.[0-7]: claimed ' '@[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]\.[0-7]: \(.* drives the device\|.* did not take the device\|modules/.* did not load\)' \
+# #977: and edu_probe's chora, on QEMU's educational device, in a pair of its
+# own: the pair below was met by the network card's chora alone, and the boot
+# could end on chora_test's count before edu_probe's last line.  #1117 asks
+# every chora by its device, and this pair is asked first, so that a chora on
+# edu that never ended is said in edu_probe's words, as 821-refusal-keeps-
+# queue-lock expects it said.
+must_report_keyed count 'edu_probe@[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]\.[0-7]: claimed ' 'edu_probe@[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]\.[0-7]: \(edu_probe drives the device\|.* did not take the device\|.* did not load\)' \
+	'@\([0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]\.[0-7]\): ' \
+	'The chora on the edu device claimed it and never said whether edu_probe took it.  edu_probe waits a second for its interrupt and three for each half of its DMA round trip, and says so either way (#977, #978).' \
+	edu_probe
+
+# #1117: asked of each device apart.  A chora on one device claimed it and
+# stopped dead passed beside any other chora's end; and the module that did
+# not load was asked as "modules/... did not load", which chora has not said
+# since it was given its module, and which another chora's end stood in for.
+must_report_keyed count '@[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]\.[0-7]: claimed ' '@[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]\.[0-7]: \(.* drives the device\|.* did not take the device\|.*, the module it was given, did not load\)' \
+	'@\([0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]\.[0-7]\): ' \
 	'A chora claimed its device and never said whether its module took it.  It says so either way, so a stop here is a module that did not come back from attaching to its device -- a wait for an interrupt with no bound, or a fault (#963).' \
 	chora
 
 must_report 'modload_test: started' 'modload_test: [0-9]* of [0-9]* arms passed' \
 	'It fetches the modules of two pools from bootstrap and dlopens them, and nothing in it waits, so silence is a stop inside the module pool, inside libdl or inside the code of a module (#973).  chora.conf waits for it before it starts chora_test.'
-
-# #977: and edu_probe's chora, on QEMU's educational device, in a pair of its
-# own: the pair above is met by the network card's chora alone, and the boot
-# ends on chora_test's count, which may come before edu_probe's last line.
-must_report 'edu_probe@[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]\.[0-7]: claimed ' 'edu_probe@[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]\.[0-7]: \(edu_probe drives the device\|.* did not take the device\|.* did not load\)' \
-	'The chora on the edu device claimed it and never said whether edu_probe took it.  edu_probe waits a second for its interrupt and three for each half of its DMA round trip, and says so either way (#977, #978).' \
-	edu_probe
 
 # #964: the HAL says, for each device it finds, which module of the device's
 # pool declares it.  Each pair here is a device's line and the decision that
@@ -970,13 +1117,15 @@ must_report 'edu_probe@[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]\.[0-7]: claimed ' 'edu_
 # no pool of the bundle: at its scan the HAL finds none for the card, and
 # leaves it to others or waits for "/"; once "/" is served it reads the disk's
 # pools for the devices that waited, which the second pair asks for the card.
-must_report 'hal: [0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]\.[0-7] 8086:\(100e\|10d3\) class 0200[0-9a-f][0-9a-f]: ' 'hal: [0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]\.[0-7] 8086:\(100e\|10d3\) class 0200[0-9a-f][0-9a-f]: no module of the bundle.s net declares it' \
+must_report_keyed once 'hal: [0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]\.[0-7] 8086:\(100e\|10d3\) class 0200[0-9a-f][0-9a-f]: ' 'hal: [0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]\.[0-7] 8086:\(100e\|10d3\) class 0200[0-9a-f][0-9a-f]: no module of the bundle.s net declares it' \
+	'hal: \([0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]\.[0-7]\) ' \
 	'The HAL named the network card and did not say that no module of the bundle declares it, chora_probe being on the disk alone: its line says what it decided instead (#964).' \
 	'the HAL on the network card'
 must_report 'hal: "/" is served: the disk.s pools are read' 'hal: [0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]\.[0-7] 8086:\(100e\|10d3\) class 0200[0-9a-f][0-9a-f]: \(net/chora_probe\.so, on the disk, declares it\|no module of the bundle.s net declares it, and the HAL.s line leaves class 020000\)' \
 	'The HAL read the disk.s pools and did not say that chora_probe, on the disk, declares the card, nor had it left the card to others: its line says what it decided instead (#964).' \
 	'the HAL on the card, from the disk'
-must_report 'hal: [0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]\.[0-7] 1234:11e8 class ' 'hal: [0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]\.[0-7] 1234:11e8 class [0-9a-f]*: misc/edu_probe\.so declares it' \
+must_report_keyed once 'hal: [0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]\.[0-7] 1234:11e8 class ' 'hal: [0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]\.[0-7] 1234:11e8 class [0-9a-f]*: misc/edu_probe\.so declares it' \
+	'hal: \([0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]\.[0-7]\) ' \
 	'The HAL named the edu device and did not say that edu_probe drives it, which declares edu by its vendor and device: its line says what it decided instead (#964).' \
 	'the HAL on edu'
 # And where the HAL's line leaves the network class to others, the card is left:
@@ -992,10 +1141,12 @@ must_report 'hal: class 0x020000 left to others by its line' 'hal: [0-9a-f][0-9a
 # all the same, one start, so that chora_test's count cannot tell it: these
 # lines can.  The update's pair names edu_next, since [13]'s start of the card
 # and [16]'s of edu write lines of the same shape.
-must_report 'hal: the chora of [0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]\.[0-7] is stopped on request' 'hal: the chora of [0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]\.[0-7] was stopped on request: it is not started again' \
+must_report_keyed count 'hal: the chora of [0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]\.[0-7] is stopped on request' 'hal: the chora of [0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]\.[0-7] was stopped on request: it is not started again' \
+	'hal: the chora of \([0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]\.[0-7]\) ' \
 	'The HAL ended a chora it was asked to stop and did not say, at its death, that it is not started again: it took the death for a crash, or never heard of it (#964).' \
 	'the HAL stopping a driver'
-must_report 'hal: the driver of [0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]\.[0-7] is updated on request: misc/edu_next\.so' 'hal: the chora of [0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]\.[0-7] is started on request, with misc/edu_next\.so: start' \
+must_report_keyed count 'hal: the driver of [0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]\.[0-7] is updated on request: misc/edu_next\.so' 'hal: the chora of [0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]\.[0-7] is started on request, with misc/edu_next\.so: start' \
+	'hal: the [a-z]* of \([0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]\.[0-7]\) is ' \
 	'The HAL took edu_next to update a driver with and never said it started the driver with it on request: it took the old chora'"'"'s death for a crash, which waits and counts in the row, or never heard of it (#964).' \
 	'the HAL updating a driver'
 # #964: and a module of a pool no chora could run declares nothing, which the
@@ -1142,7 +1293,7 @@ must_report "bootstrap: stage-2: waiting for 'disk0a'" "bootstrap: stage-2: 'dis
 # what one arm of its timer costs and what woke each processor over a second
 # with nothing to run -- the time before #1023 changes it.  A release kernel
 # measures nothing, and is asked nothing.
-if [ "$FLAVOR" != release ]; then
+if [ "$VFLAVOR" != release ]; then
 must_report 'startup: [0-9]* processors in the scheduler' 'time: one arm of the [a-z-]* timer' \
 	'The kernel put its processors in the scheduler and never said what one arm of its timer costs: its measurement did not run (#1024).' \
 	'the kernel'"'"'s arm of the timer'
@@ -1166,7 +1317,7 @@ must_report 'callout_test: starting' 'callout_test: [0-9]* of [0-9]* arms passed
 	'callout_test started and never said its count of arms: the callout of a round did not run, or a sleep did not end (#1025).' \
 	callout_test
 fi
-if [ "$FLAVOR" != release ]; then
+if [ "$VFLAVOR" != release ]; then
 must_report 'bootstrap: loading [^0-9]' 'bootstrap: [0-9]* bootstrap_environment requests to itself' \
 	'Bootstrap loaded a server and never said what its replies of nothing cost it: its self-test did not run (#1000).' \
 	'bootstrap'"'"'s self-test of empty replies'
@@ -1175,14 +1326,14 @@ fi
 # before it reads the real configuration, which has no -d line: the line
 # comes before any server is loaded, and its verdict is the line's end.  A
 # release build has no such self-test.
-if [ "$FLAVOR" != release ]; then
+if [ "$VFLAVOR" != release ]; then
 must_report 'bootstrap: loading [^0-9]' 'bootstrap: its configuration parser, given three servers the middle one -d, answered' \
 	'Bootstrap loaded a server and never said what its configuration parser made of a -d line: its self-test did not run (#1005).' \
 	'bootstrap'"'"'s configuration self-test'
 fi
 # #1037: a release build makes no self-test of notifications, and the pairs
 # below open on its line: none is asked of it.
-if [ "$FLAVOR" != release ]; then
+if [ "$VFLAVOR" != release ]; then
 must_report 'bootstrap: loading [^0-9]' 'bootstrap: making the four notifications it does not ask for' \
 	'Bootstrap loaded a server and never said it made the four notifications it does not ask for: its self-test did not run, and the pairs on its notices asked nothing (#995).' \
 	'bootstrap'"'"'s self-test of notifications'
@@ -1238,7 +1389,7 @@ must_report 'bootstrap: making the four notifications it does not ask for' 'boot
 # panicked it, and the fifth read a record that was not there.  Its line is
 # asked once bootstrap loads a server, as bootstrap's is, of a development
 # build alone (#1037).
-if [ "$FLAVOR" != release ]; then
+if [ "$VFLAVOR" != release ]; then
 must_report 'bootstrap: loading [^0-9]' 'name_server: making the four notifications it does not ask for' \
 	'Bootstrap loaded a server and the name server never said it made the notifications it does not ask for: its self-test did not run, and the pairs on its notices asked nothing (#995).' \
 	'the name server'"'"'s self-test of notifications'
@@ -1271,7 +1422,7 @@ must_report 'name_server: making the four notifications it does not ask for' 'na
 # reference after; and a watcher told, whose request went with its right and
 # brings no unasked line.  Without the dead-name request on a watcher's right
 # none of the four is said.  Asked of a development build alone, as #995's.
-if [ "$FLAVOR" != release ]; then
+if [ "$VFLAVOR" != release ]; then
 must_report 'bootstrap: loading [^0-9]' 'name_server: watching its watchers' \
 	'Bootstrap loaded a server and the name server never said it watched its watchers: its self-test did not run, and the pairs on its watchers asked nothing (#1157).' \
 	'the name server'"'"'s self-test of watchers'
@@ -1360,6 +1511,23 @@ must_report 'pthread_test: starting' '\[mach_print: cut at 255 bytes\]' \
 must_report 'fault_test: started' 'fault_test: [0-9]* of [0-9]* arms passed' \
 	'It is the last thing a bundle boot does, so it is also what tells this script the run is over (#489) -- a fault_test that starts and says nothing leaves the machine idling until the watchdog, which used to be reported as the run failing rather than as this test not answering.'
 
+# #1117: fperr_test's two instances, blk_write_label_test and hello_world were
+# in bundles with no pair, which scripts/bundle-pairs.py now finds of any
+# program a bundle starts; ci/job.sh and the merge test ask it before they boot.
+# fperr_test's arms end on PASS, NOT ASKED or FAIL, its own word for a failure,
+# which closes the pair and fails the boot as any FAIL line does.
+must_report 'fperr_test: x87 arm starting' 'fperr_test: x87 arm \(PASS\|NOT ASKED\|FAIL\)' \
+	'It divides by zero with the x87 exception unmasked and asks whether the fault reaches its own exception port and the faulting routine comes back (#515); an arm that stops dead would otherwise pass by omission.' \
+	'fperr_test (x87 arm)'
+must_report 'fperr_test: SIMD arm starting' 'fperr_test: SIMD arm \(PASS\|NOT ASKED\|FAIL\)' \
+	'The same with SIMD'"'"'s division by zero, whose #XF is a precise fault (#515).' \
+	'fperr_test (SIMD arm)'
+must_report 'blk_write_label_test: started' 'blk_write_label_test: \([0-9]* of [0-9]* arms passed\|NOT ASKED\)' \
+	'It waits for the block server to publish the log'"'"'s label, then asks every partition for a write open, which only the labelled one may give (#915); silence is a wait that never ended.'
+must_report 'bootstrap: loading .*/hello_world' "bootstrap: '.*/hello_world' task terminated" \
+	'bootstrap starts it, and it prints one line and ends.  The line goes to char_server'"'"'s terminal, which most builds have not, so bootstrap'"'"'s two lines are its pair: a hello_world that never ends would otherwise pass by omission.' \
+	hello_world
+
 # ⚠️ The terminator matches either verdict, like pthread_test's above.
 #
 # 🔥 cap_test crossed in #495 and was in NEITHER list for exactly one run,
@@ -1383,7 +1551,8 @@ must_report 'dl_test: starting' 'dl_test: [0-9]* of [0-9]* arms passed' \
 # the DMA region table so the second can find it given back (#513).  A hog that
 # reported arms would be reporting on a fixture.
 must_report 'dma_reclaim: started' 'dma_reclaim: [0-9]* of [0-9]* arms passed' \
-	'It says it started before it waits for the holder to check in and to die, facts waited for with no bound of their own (#1110): silence after that line is a holder that never came or never died, a death the kernel never told it of, or an RPC of its own to the HAL or cap_server that never came back, which its last progress line names.  The slots of a dead task kept by the kernel it says WRONG of, after a bounded wait for room.'
+	'It says it started before it waits for the holder to check in and to die, facts waited for with no bound of their own (#1110): silence after that line is a holder that never came or never died, a death the kernel never told it of, or an RPC of its own to the HAL or cap_server that never came back, which its last progress line names.  The slots of a dead task kept by the kernel it says WRONG of, after a bounded wait for room.' \
+	'dma_reclaim_test'
 
 # 🔑 Its arm COUNT is not fixed, and that is deliberate (#427).  The sizes are
 # checked on any board; the arms about a device above four gigabytes run only
@@ -1392,7 +1561,8 @@ must_report 'dma_reclaim: started' 'dma_reclaim: [0-9]* of [0-9]* arms passed' \
 # because the high device was absent is a true statement, and demanding a fixed
 # count would turn it into a failure.
 must_report 'hal_bar: started' 'hal_bar: [0-9]* of [0-9]* arms passed' \
-	'It reads the region records the HAL measured and asks for a rescan.  A HAL that never probed does not fail loudly -- it reports regions of size zero -- so the absence of this verdict means the program did not reach the end, which is a different finding from a wrong size.'
+	'It reads the region records the HAL measured and asks for a rescan.  A HAL that never probed does not fail loudly -- it reports regions of size zero -- so the absence of this verdict means the program did not reach the end, which is a different finding from a wrong size.' \
+	'hal_bar_test'
 
 # 🔑 A SERVER, so its last sentence is not a count of arms but the line it
 # prints before it starts serving (#498).  `ready' is printed only after the
@@ -1453,9 +1623,11 @@ must_report '=== ext2 filesystem server' 'ext2: ready, entering message loop' \
 # -- the reader when the other target has written nothing, either one when
 # /mnt/disk2 is not attached -- and that is its last sentence too (#563).
 must_report 'xfile_read: started' 'xfile_read: \([0-9]* of [0-9]* arms passed\|NOT ASKED\)' \
-	'It reads a file the OTHER target wrote on /mnt/disk2 and checks every byte (#498).  Silence is a client of libvfs that stopped inside an RPC to ext_server, which is a different finding from a byte that came back wrong.'
+	'It reads a file the OTHER target wrote on /mnt/disk2 and checks every byte (#498).  Silence is a client of libvfs that stopped inside an RPC to ext_server, which is a different finding from a byte that came back wrong.' \
+	'xfile_test (read)'
 must_report 'xfile_write: started' 'xfile_write: \([0-9]* of [0-9]* arms passed\|NOT ASKED\)' \
-	'It writes, syncs and reads back the file the other target will read (#498).  Silence is a write, a sync or a read that never returned.'
+	'It writes, syncs and reads back the file the other target will read (#498).  Silence is a write, a sync or a read that never returned.' \
+	'xfile_test (write)'
 must_report 'xfile_write: \[1\] wrote' 'xfile-verify: [0-9]* of [0-9]* checks passed' \
 	'The host reads the disk image back after the run with e2fsck and debugfs (#498).  Without that line nobody but the writer has looked, and the writer once reported a clean sync over a file of zeros (#573).'
 must_report 'xfile_write: \[1\] wrote' 'ext2-times: [0-9]* of [0-9]* checks passed' \
@@ -1525,12 +1697,22 @@ fi
 # its conditions name, the kernel tests' summaries only for an entry without a
 # bundle (#1065), a restart, or a death, which the checks above judge.
 _run_end=$(sed -n 's/^  run end:      //p' "$LOG" | tail -n 1)
+# A boot that stays up on request (STAY_RE) and does not restart ends at its
+# quiet budget once it has said so: the live run names that end, and a log from
+# before it did, cut short by its quiet budget, is read the same way.
+_stays=0
+grep -aqE "$RESTART_RE" "$LOG" || ! grep -aqE "$STAY_RE" "$LOG" || _stays=1
 case $_run_end in
-'its end line'|'its restart'|'its death (PANIC_RE)')
+'cut short: nothing arrived for '*)
+	[ $_stays = 0 ] || _run_end="its stay (-S), then nothing for ${_run_end#cut short: nothing arrived for }" ;;
+esac
+case $_run_end in
+'its end line'|'its restart'|'its death (PANIC_RE)'|'its stay (-S), then nothing for '*)
 	;;
 '')
 	_entry=$(sed -n 's/^  entry:        \([0-9][0-9]*\)$/\1/p' "$LOG" | tail -n 1)
 	_end_re="$DONE_RE|$RESTART_RE|$PANIC_RE"
+	[ $_stays = 0 ] || _end_re="$_end_re|$STAY_RE"
 	entry_has_bundle "${_entry:-0}" || _end_re="$_end_re|$KERNEL_TEST_DONE_RE"
 	if ! grep -aqE "$_end_re" "$LOG"; then
 		echo "  FAILED: the run never reached its end: no line of the log is one"
@@ -2148,10 +2330,40 @@ esac
 # pass-through (#567).  Reading only "$@" would have printed `accelerator: TCG'
 # at the top of a KVM run -- the conditions block lying about the one condition
 # it exists to record, which is worse than not recording it.
-case " $KVM_ARGS $* " in
-*" -enable-kvm "*|*" -accel "*)	ACCEL="KVM (asked for on the command line)" ;;
-*)				ACCEL="TCG (no -enable-kvm; add it to use the host)" ;;
-esac
+#
+# 🔴 #1117: AND -accel BY ITS VALUE.  Any -accel was taken for KVM, so a run
+# given `-accel tcg' said KVM in its conditions, and an engine's board took
+# KVM's split irqchip under TCG.  Each accelerator the command line names --
+# -enable-kvm, -accel's value, -machine's accel= -- in its order, and qemu
+# takes the first it can start: the first named is the one said, and KVM, which
+# a host may refuse, is said as asked for.
+ACCEL=
+_accel_next=
+for _a in $KVM_ARGS "$@"; do
+	_said=
+	case $_accel_next in
+	accel)	case $_a in
+		kvm|kvm,*)	_said="KVM (asked for on the command line)" ;;
+		*)		_said="$(printf '%s' "${_a%%,*}" | tr a-z A-Z) (asked for on the command line: -accel $_a)" ;;
+		esac ;;
+	machine) case ",$_a," in
+		*,accel=kvm*)	_said="KVM (asked for on the command line)" ;;
+		*,accel=*)	_m=${_a#*accel=}
+				_m=${_m%%,*}
+				_said="$(printf '%s' "${_m%%:*}" | tr a-z A-Z) (asked for on the command line: -machine ...accel=$_m)" ;;
+		esac ;;
+	*)	case $_a in
+		-enable-kvm)	_said="KVM (asked for on the command line)" ;;
+		esac ;;
+	esac
+	case $_accel_next:$_a in
+	:-accel)		_accel_next=accel ;;
+	:-machine|:-M)		_accel_next=machine ;;
+	*)			_accel_next= ;;
+	esac
+	[ -n "$ACCEL" ] || ACCEL=$_said
+done
+[ -n "$ACCEL" ] || ACCEL="TCG (no -enable-kvm; add it to use the host)"
 echo "=== accelerator: $ACCEL ==="
 
 # The board, when --iommu asked for an engine and the caller named none.
@@ -2533,6 +2745,52 @@ missing_reports() {
 	done
 }
 
+# #1117: and the pairs asked of each instance apart, four words a pair --
+# MODE KEY START END, as keyed_unended reads them -- for the two askers above
+# in their keyed forms.  The chora pairs left expected_reports for this list:
+# there one chora's end let the run end while another chora was still
+# attaching, and edu_probe's pair was written for that (#977).
+expected_keyed() {
+	"$@" \
+		count '@\([0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]\.[0-7]\): ' '@[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]\.[0-7]: claimed ' '@[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]\.[0-7]: \(.* drives the device\|.* did not take the device\|.*, the module it was given, did not load\)' \
+		count '@\([0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]\.[0-7]\): ' 'edu_probe@[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]\.[0-7]: claimed ' 'edu_probe@[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]\.[0-7]: \(edu_probe drives the device\|.* did not take the device\|.* did not load\)'
+}
+all_keyed_reported() {
+	awk -f "$REPO/scripts/rejoin-lines.awk" "$LOG" > "$LOG.live-joined"
+	while [ $# -ge 4 ]; do
+		[ -z "$(keyed_unended "$1" "$2" "$3" "$4" "$LOG.live-joined")" ] || return 1
+		shift 4
+	done
+	return 0
+}
+# 🔑 #1117: AN END LINE ANOTHER WRITER CUT IS AN END LINE (#757).
+#
+# The loop read the run's ends -- its end line, a panic, a restart, a stay --
+# on the log as written, and the pairs on it rejoined: an end line another
+# writer had cut in two, " <-cut [W]" and then "[W]-> ", was never seen there,
+# and the run waited out its quiet budget and was said cut short, where the
+# verdict, which reads the log rejoined, would have found the line.  Asked here
+# of the log as written and, failing that, of its cut lines rejoined: only
+# they can hold a line the first grep missed -- a line with no mark is the
+# same in both -- and there are a handful where there are any, so the loop
+# does not rejoin the whole log five times a second beside the guest.
+live_seen() {	# ERE: whether the log, as the verdict reads it, has a line of it
+	grep -aqE "$1" "$LOG" && return 0
+	grep -aE ' <-cut \[|^\[(t:[0-9a-f]+|cpu[0-9]+:irq|raw)\]-> ' "$LOG" |
+		awk -f "$REPO/scripts/rejoin-lines.awk" | grep -aqE "$1"
+}
+
+missing_keyed_reports() {
+	awk -f "$REPO/scripts/rejoin-lines.awk" "$LOG" > "$LOG.live-joined"
+	while [ $# -ge 4 ]; do
+		keyed_unended "$1" "$2" "$3" "$4" "$LOG.live-joined" |
+		while IFS= read -r _u; do
+			printf '          still waiting for: %s, of %s\n' "$4" "$_u"
+		done
+		shift 4
+	done
+}
+
 # 🔑 ONE list of the tests this loop waits for, handed to whichever of the two
 # above asks.  It was written inline in the loop's condition, and a second copy
 # for the verdict would have been two halves free to disagree -- the note in
@@ -2553,6 +2811,10 @@ expected_reports() {
 		'boot_ports_test: asking bootstrap (both)' 'boot_ports_test: [0-9]* of [0-9]* arms passed (both)' \
 		'pthread_test: starting' 'pthread_test: \(ALL [0-9]* TESTS PASSED\|SOME TESTS FAILED\)' \
 		'fault_test: started'   'fault_test: [0-9]* of [0-9]* arms passed' \
+		'fperr_test: x87 arm starting' 'fperr_test: x87 arm \(PASS\|NOT ASKED\|FAIL\)' \
+		'fperr_test: SIMD arm starting' 'fperr_test: SIMD arm \(PASS\|NOT ASKED\|FAIL\)' \
+		'blk_write_label_test: started' 'blk_write_label_test: \([0-9]* of [0-9]* arms passed\|NOT ASKED\)' \
+		'bootstrap: loading .*/hello_world' "bootstrap: '.*/hello_world' task terminated" \
 		'act_test: started'     'act_test: [0-9]* of [0-9]* arms passed' \
 		'msg_server_test: started' 'msg_server_test: [0-9]* of [0-9]* arms passed' \
 		'cap_test: starting'    'cap_test: \(ALL TESTS PASSED\|SOME TESTS FAILED\)' \
@@ -2570,7 +2832,7 @@ expected_reports() {
 		'musl_test: started'    'musl_test: [0-9]* of [0-9]* arms passed' \
 		'time_test: started'    'time_test: [0-9]* of [0-9]* arms passed' \
 		'fork_cap_test: started' 'fork_cap_test: [0-9]* of [0-9]* arms passed' \
-		'=== sig_test ('        '=== sig_test: [0-9]* PASS, [0-9]* FAIL ===' \
+		'=== sig_test ('        '\(=== sig_test: [0-9]* PASS, [0-9]* FAIL ===\|sig_test: proc_server never appeared -- WRONG\)' \
 		'=== ext2 filesystem server' "ext2: ready, entering message loop\\|ext_server' task terminated" \
 		'xfile_read: started'   'xfile_read: \([0-9]* of [0-9]* arms passed\|NOT ASKED\)' \
 		'xfile_write: started'  'xfile_write: \([0-9]* of [0-9]* arms passed\|NOT ASKED\)' \
@@ -2578,9 +2840,8 @@ expected_reports() {
 		'bootfb_test: started'  'bootfb_test: [0-9]* of [0-9]* arms passed' \
 		'display_test: started' 'display_test: [0-9]* of [0-9]* arms passed' \
 		'gpu_test: started'     'gpu_test: [0-9]* of [0-9]* arms passed' \
+		'=== gpu_server (skeleton' 'gpu_server: \(display: \(.*'"'"'s session, \|no session on \|.* answers .*: not drawn on\|cap_server issued no capability\|the HAL names no display device\)\|the HAL named no display device\|the HAL'"'"'s check-in could not be waited for\)' \
 		'modload_test: started' 'modload_test: [0-9]* of [0-9]* arms passed' \
-		'@[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]\.[0-7]: claimed ' '@[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]\.[0-7]: \(.* drives the device\|.* did not take the device\|modules/.* did not load\)' \
-		'edu_probe@[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]\.[0-7]: claimed ' 'edu_probe@[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]\.[0-7]: \(edu_probe drives the device\|.* did not take the device\|modules/.* did not load\)' \
 		'mount_test: started'   'mount_test: [0-9]* of [0-9]* arms passed' \
 		'mount_test (die): started' 'mount_test (die): dying' \
 		'notify_forge_test: started' 'notify_forge_test: [0-9]* of [0-9]* arms passed' \
@@ -2613,10 +2874,11 @@ while kill -0 "$QPID" 2>/dev/null; do
 	# and waiting for it -- all_reported -- held every panicking run for its
 	# whole quiet budget, twenty minutes under TCG, after the machine had
 	# stopped.  The wait below still lets the backtraces finish.
-	if ! waited grep -aqE "$RESTART_RE" "$LOG" &&
-	   { waited grep -aqE "$PANIC_RE" "$LOG" \
-	     || { waited grep -aqE "$RUN_DONE_RE" "$LOG" &&
-		  waited expected_reports all_reported; }; }; then
+	if ! waited live_seen "$RESTART_RE" &&
+	   { waited live_seen "$PANIC_RE" \
+	     || { waited live_seen "$RUN_DONE_RE" &&
+		  waited expected_reports all_reported &&
+		  waited expected_keyed all_keyed_reported; }; }; then
 		# #599: a panic is not over at its first line.  The console's
 		# final copy and every processor's backtrace come after it, at
 		# the wire's pace -- four processors' worth is seconds of bytes
@@ -2635,13 +2897,13 @@ while kill -0 "$QPID" 2>/dev/null; do
 		# reached.  The wait now watches for the restart line too, and a
 		# boot that says it restarts goes back to waiting for qemu to leave,
 		# within the quiet budget and the wall cap like any other.
-		if waited grep -aqE "$PANIC_RE" "$LOG"; then
+		if waited live_seen "$PANIC_RE"; then
 			_PANIC_SIZE=-1
 			_PANIC_STILL=0
 			_PANIC_WAITED=0
 			while [ "$_PANIC_STILL" -lt 3 ] && [ "$_PANIC_WAITED" -lt 60 ] &&
 			      kill -0 "$QPID" 2>/dev/null; do
-				waited grep -aqE "$RESTART_RE" "$LOG" && break
+				waited live_seen "$RESTART_RE" && break
 				waited_line _PANIC_NOW stat -c %s "$LOG"
 				if [ "$_PANIC_NOW" = "$_PANIC_SIZE" ]; then
 					_PANIC_STILL=$((_PANIC_STILL + 1))
@@ -2652,7 +2914,7 @@ while kill -0 "$QPID" 2>/dev/null; do
 				waited sleep 1
 				_PANIC_WAITED=$((_PANIC_WAITED + 1))
 			done
-			waited grep -aqE "$RESTART_RE" "$LOG" && continue
+			waited live_seen "$RESTART_RE" && continue
 			RUN_END="its death (PANIC_RE)"
 		else
 			waited sleep 1
@@ -2696,21 +2958,28 @@ rm -f "$WAITED_LINE"
 # the way it ended goes into the conditions block, which the verdict reads.
 # qemu leaving is the end of a boot that restarts itself (RESTART_RE), and of
 # a death or an end line it left right after; any other is a run that never
-# reached its end.  ⚠️ No word of the field may be one a reader of the log
+# reached its end.  The quiet budget is the end of a boot that said it stays up
+# (STAY_RE), and of no other.  ⚠️ No word of the field may be one a reader of the log
 # greps for: both-accelerators.sh lines up every line that says panic, so a
 # death is named by its pattern (run-conditions.sh says why).
 if [ -z "$RUN_END" ]; then
 	if [ "$CUT_SHORT" = 1 ]; then
 		if [ "$CUT_REASON" = livelock ]; then
 			RUN_END="cut short: still producing output at the hard cap"
+		elif ! live_seen "$RESTART_RE" && live_seen "$STAY_RE"; then
+			# Not cut short: this is where such a boot ends, so no
+			# stall is walked and the verdict below is the one asked.
+			RUN_END="its stay (-S), then nothing for ${SECS}s"
+			CUT_SHORT=0
 		else
 			RUN_END="cut short: nothing arrived for ${SECS}s"
 		fi
-	elif grep -aqE "$RESTART_RE" "$LOG"; then
+	elif live_seen "$RESTART_RE"; then
 		RUN_END="its restart"
-	elif grep -aqE "$PANIC_RE" "$LOG"; then
+	elif live_seen "$PANIC_RE"; then
 		RUN_END="its death (PANIC_RE)"
-	elif grep -aqE "$RUN_DONE_RE" "$LOG" && expected_reports all_reported; then
+	elif live_seen "$RUN_DONE_RE" && expected_reports all_reported &&
+	     expected_keyed all_keyed_reported; then
 		RUN_END="its end line"
 	else
 		RUN_END="qemu left on its own, before its end line"
@@ -2866,6 +3135,7 @@ UROS_COND=$(uros_conditions_block "x86-64" "$ACCEL" \
 	"tree:         $UROS_TREE_LINE" \
 	"tree since:   $(uros_tree_since "$TREE_AT_IMAGE" "$TREE_AT_END")" \
 	"build:        $BUILD" \
+	"flavour:      $(uros_build_flavour "$BUILD")" \
 	"${UROS_HARNESS_LINE:+harness:      $UROS_HARNESS_LINE -- the scripts that ran this, from another tree than its image}" \
 	"${SLOT:+slot:         $SLOT, its qemu pinned to processors $SLOT_CORES, beside the runs of the other slots -- not a timing (#1130)}" \
 	"clock in run: $CLOCK_LINE (cores running qemu's threads)" \
@@ -2974,6 +3244,7 @@ if [ "$CUT_SHORT" = 1 ]; then
 	# a real wedge must still read as one.  Review found the first version
 	# made that choice for the reader.
 	expected_reports missing_reports
+	expected_keyed missing_keyed_reports
 	_garbled=$(awk -f "$REPO/scripts/garbled-lines.awk" "$LOG")
 	if [ -n "$_garbled" ]; then
 		echo "          the wire also carries lines with two programs' output in"

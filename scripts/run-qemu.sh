@@ -467,6 +467,7 @@ uros_conditions_block "i386" "$ACCEL" \
 	"tree:         $UROS_TREE_LINE" \
 	"tree since:   $(uros_tree_since "$TREE_AT_IMAGE" execs)" \
 	"build:        $BUILD_DIR" \
+	"flavour:      $(uros_build_flavour "$BUILD_DIR")" \
 	"${UROS_HARNESS_LINE:+harness:      $UROS_HARNESS_LINE -- the scripts that ran this, from another tree than its image}" \
 	"clock in run: not measured (this harness execs qemu; see host end)" \
 	"cpu/accel:    $ACCEL_ARGS" \

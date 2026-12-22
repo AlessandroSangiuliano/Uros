@@ -9,10 +9,10 @@ Expect: lifecycle: runend oldcut: .* -- WRONG
 Note: runend boots nothing: a stand-in in front of qemu on PATH prints a guest's lines, and each arm's build is asked only for run-x86_64.sh to make its disk, so either accelerator reads the same.  The run of the fixed arm says "lifecycle: 4 PASS, 0 WRONG, 0 NOT ASKED"; in the ablated arm "runend left" and "runend oldcut" are passed, and say WRONG.
 
 diff --git a/scripts/run-x86_64.sh b/scripts/run-x86_64.sh
-index c4ccdb31b..0cd84b9d0 100755
+index 0958010cd..de9f02af0 100755
 --- a/scripts/run-x86_64.sh
 +++ b/scripts/run-x86_64.sh
-@@ -1398,40 +1398,6 @@ if [ "$NBAD" -gt 0 ]; then
+@@ -1551,50 +1551,6 @@ if [ "$NBAD" -gt 0 ]; then
  	exit 1
  fi
  
@@ -27,12 +27,22 @@ index c4ccdb31b..0cd84b9d0 100755
 -# its conditions name, the kernel tests' summaries only for an entry without a
 -# bundle (#1065), a restart, or a death, which the checks above judge.
 -_run_end=$(sed -n 's/^  run end:      //p' "$LOG" | tail -n 1)
+-# A boot that stays up on request (STAY_RE) and does not restart ends at its
+-# quiet budget once it has said so: the live run names that end, and a log from
+-# before it did, cut short by its quiet budget, is read the same way.
+-_stays=0
+-grep -aqE "$RESTART_RE" "$LOG" || ! grep -aqE "$STAY_RE" "$LOG" || _stays=1
 -case $_run_end in
--'its end line'|'its restart'|'its death (PANIC_RE)')
+-'cut short: nothing arrived for '*)
+-	[ $_stays = 0 ] || _run_end="its stay (-S), then nothing for ${_run_end#cut short: nothing arrived for }" ;;
+-esac
+-case $_run_end in
+-'its end line'|'its restart'|'its death (PANIC_RE)'|'its stay (-S), then nothing for '*)
 -	;;
 -'')
 -	_entry=$(sed -n 's/^  entry:        \([0-9][0-9]*\)$/\1/p' "$LOG" | tail -n 1)
 -	_end_re="$DONE_RE|$RESTART_RE|$PANIC_RE"
+-	[ $_stays = 0 ] || _end_re="$_end_re|$STAY_RE"
 -	entry_has_bundle "${_entry:-0}" || _end_re="$_end_re|$KERNEL_TEST_DONE_RE"
 -	if ! grep -aqE "$_end_re" "$LOG"; then
 -		echo "  FAILED: the run never reached its end: no line of the log is one"

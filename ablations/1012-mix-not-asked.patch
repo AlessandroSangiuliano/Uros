@@ -8,12 +8,12 @@ Expect: lifecycle: i386judge mixed: a passing log with the exec tests' report sp
 Note: nothing is booted: i386judge asks suite-i386.sh --judge of logs it writes, so either accelerator reads the same
 
 diff --git a/scripts/suite-i386.sh b/scripts/suite-i386.sh
-index 8ad7aa9e8..7451e138f 100755
+index a8935c50c..92e63cbab 100755
 --- a/scripts/suite-i386.sh
 +++ b/scripts/suite-i386.sh
-@@ -377,7 +377,6 @@ judge_bundle() {	# judge_bundle LOG CUT -> prints the reasons; status 0 = passed
- 		clean "$log" | grep -aq "$m" || { echo "    never said: $m"; bad=1; }
- 	done
+@@ -410,7 +410,6 @@ judge_bundle() {	# judge_bundle LOG CUT -> prints the reasons; status 0 = passed
+ 		done
+ 	fi
  	open_reports "$log" | sed 's/^/    started and never reported: /' | grep . && bad=1
 -	mixed_reports "$log" | sed 's/^/    a report mixed with another writer'\''s bytes: /' | grep . && bad=1
  	return $bad

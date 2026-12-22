@@ -1,0 +1,52 @@
+Kind: ablation
+Issue: #1117
+Takes out: -accel read by its value -- any -accel is taken for KVM and -machine's accel= is not read, as before 82b188ba, and harness-lifecycle-check.sh's minors says so
+Script: scripts/harness-lifecycle-check.sh
+Script: --only
+Script: minors
+Expect: lifecycle: minors (acceltcg|accelmachine): the conditions say .*, where .* is asked .* -- WRONG
+Premise: lifecycle: minors acceltcg: the conditions say "TCG \(asked for on the command line: -accel tcg\)" -- PASS
+Note: minors boots nothing: stand-ins in front of qemu on PATH print a guest's lines, and each arm's build is asked only for run-x86_64.sh to make its disk, so either accelerator reads the same.  The run of the fixed arm says "lifecycle: 9 PASS, 0 WRONG, 0 NOT ASKED"; in the ablated arm "minors acceltcg" and "minors accelmachine" say WRONG.
+
+diff --git a/scripts/run-x86_64.sh b/scripts/run-x86_64.sh
+index e7935a03b..a2944b73b 100755
+--- a/scripts/run-x86_64.sh
++++ b/scripts/run-x86_64.sh
+@@ -2337,33 +2337,10 @@ esac
+ # -enable-kvm, -accel's value, -machine's accel= -- in its order, and qemu
+ # takes the first it can start: the first named is the one said, and KVM, which
+ # a host may refuse, is said as asked for.
+-ACCEL=
+-_accel_next=
+-for _a in $KVM_ARGS "$@"; do
+-	_said=
+-	case $_accel_next in
+-	accel)	case $_a in
+-		kvm|kvm,*)	_said="KVM (asked for on the command line)" ;;
+-		*)		_said="$(printf '%s' "${_a%%,*}" | tr a-z A-Z) (asked for on the command line: -accel $_a)" ;;
+-		esac ;;
+-	machine) case ",$_a," in
+-		*,accel=kvm*)	_said="KVM (asked for on the command line)" ;;
+-		*,accel=*)	_m=${_a#*accel=}
+-				_m=${_m%%,*}
+-				_said="$(printf '%s' "${_m%%:*}" | tr a-z A-Z) (asked for on the command line: -machine ...accel=$_m)" ;;
+-		esac ;;
+-	*)	case $_a in
+-		-enable-kvm)	_said="KVM (asked for on the command line)" ;;
+-		esac ;;
+-	esac
+-	case $_accel_next:$_a in
+-	:-accel)		_accel_next=accel ;;
+-	:-machine|:-M)		_accel_next=machine ;;
+-	*)			_accel_next= ;;
+-	esac
+-	[ -n "$ACCEL" ] || ACCEL=$_said
+-done
+-[ -n "$ACCEL" ] || ACCEL="TCG (no -enable-kvm; add it to use the host)"
++case " $KVM_ARGS $* " in
++*" -enable-kvm "*|*" -accel "*)	ACCEL="KVM (asked for on the command line)" ;;
++*)				ACCEL="TCG (no -enable-kvm; add it to use the host)" ;;
++esac
+ echo "=== accelerator: $ACCEL ==="
+ 
+ # The board, when --iommu asked for an engine and the caller named none.

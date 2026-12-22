@@ -1,0 +1,22 @@
+Kind: ablation
+Issue: #1117
+Takes out: the build's flavour in the run's conditions -- run-x86_64.sh writes no "flavour:" field, as before f6542a7b, so that every log it makes is judged by the cache beside whoever judges it, and harness-lifecycle-check.sh's flavourlog says so
+Script: scripts/harness-lifecycle-check.sh
+Script: --only
+Script: flavourlog
+Expect: lifecycle: flavourlog cond: the run's conditions say no flavour, .* -- WRONG
+Premise: lifecycle: flavourlog cond: the run's conditions say its build's flavour, .* -- PASS
+Note: flavourlog boots nothing: a stand-in in front of qemu on PATH prints a guest's lines, and each arm's build is asked only for run-x86_64.sh to make its disk and for its cache, so either accelerator reads the same.  The run of the fixed arm says "lifecycle: 4 PASS, 0 WRONG, 0 NOT ASKED"; in the ablated arm "flavourlog cond" alone says WRONG, for the copies of its log are given their field anew.
+
+diff --git a/scripts/run-x86_64.sh b/scripts/run-x86_64.sh
+index 42bfc39e2..f6a9e06b2 100755
+--- a/scripts/run-x86_64.sh
++++ b/scripts/run-x86_64.sh
+@@ -2971,7 +2971,6 @@ UROS_COND=$(uros_conditions_block "x86-64" "$ACCEL" \
+ 	"tree:         $UROS_TREE_LINE" \
+ 	"tree since:   $(uros_tree_since "$TREE_AT_IMAGE" "$TREE_AT_END")" \
+ 	"build:        $BUILD" \
+-	"flavour:      $(uros_build_flavour "$BUILD")" \
+ 	"${UROS_HARNESS_LINE:+harness:      $UROS_HARNESS_LINE -- the scripts that ran this, from another tree than its image}" \
+ 	"${SLOT:+slot:         $SLOT, its qemu pinned to processors $SLOT_CORES, beside the runs of the other slots -- not a timing (#1130)}" \
+ 	"clock in run: $CLOCK_LINE (cores running qemu's threads)" \

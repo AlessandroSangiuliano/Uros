@@ -160,6 +160,58 @@
 #              and its --check, 2, naming both; and it plans an ablation whose
 #              widen alone has the line, and checks two chains given together
 #              each alone; nothing is built or booted
+#   stayend    a boot that stays up on request ends at its quiet budget once it
+#              has said so (#1117): entry 12 quiet after startup's "staying up
+#              on request (-S)" passes; quiet with no such line, or entry 43
+#              (-b with -S) quiet after it with no restart, FAILS, cut short;
+#              and the first's log with its end written as before passes too
+#   bundlepairs scripts/bundle-pairs.py, which ci/job.sh and the merge test
+#              ask before they boot (#1117): on the tree, 0, every program of
+#              every bundle a server, a test its session tool judges or one
+#              with a must_report pair; a bundle with a test no pair names,
+#              1, naming it; and a pair that says its test by another name
+#              counts only when its fourth argument names the program
+#   endwrong   a test's own failure ends its pair, and a WRONG is shown as one
+#              (#1117): over a stand-in's boot of entry 14, by --judge,
+#              preempt_test, fpu_stress, state_test, ast_test and sig_test
+#              ending in their failures FAIL on them, each shown among the
+#              unexplained lines, and passing, pass; fpu_stress started with
+#              four threads, and state_test's second half with only the
+#              flavour dispatch's PASS, FAIL, never ended; and act_test started,
+#              an arm's WRONG and nothing more FAILS, never ended, the WRONG
+#              shown beneath
+#   flavourlog the build's flavour is read from the log (#1117): a run's
+#              conditions say its build's; a log whose bootstrap loads a
+#              program and says none of a development build's self-tests,
+#              judged beside a build that is a development cache and beside
+#              one that is a release cache, FAILS beside both when its
+#              conditions say development, passes beside both when they say
+#              release, and with no such field is judged by the cache beside
+#              it, the verdict saying so
+#   i386flavour suite-i386.sh --judge reads it from the log too (#1117):
+#              i386judge's passing log with conditions that say release
+#              passes beside a development cache, with conditions that say
+#              development FAILS beside a release one, the self-tests' lines
+#              never said, and with no conditions is judged by the cache,
+#              saying so
+#   keyedpairs the pairs of a device asked of each device apart (#1117): by
+#              --judge, a log with #964's HAL and choras as a boot of its own
+#              said them passes; with crash_probe's ends gone, with its fifth
+#              gone, with a second stop the HAL never ended and with a second
+#              card the HAL decided otherwise, it FAILS, naming the device;
+#              with a chora whose module did not load as its only end, it
+#              passes; and live, a run whose chora on one device never ended
+#              while another's did does not end at its end line, and waits,
+#              saying for which device
+#   minors     #1117's lesser holes: an end line another writer cut is the
+#              run's end, live; -accel tcg is said TCG, -accel kvm and
+#              -machine's accel=kvm KVM; the verdict says what it counts, lines
+#              of the machine-dependent boot, not self-tests; a task's death at
+#              an address act_test [53]'s only begins is unexplained, [53]'s
+#              own is not; and the run waits for gpu_server's word on its
+#              display, which #1108's check reads the absence of: a session
+#              said after the end line passes, and a word never said is waited
+#              for and named
 #
 # Each line ends PASS or WRONG; a check that could not be posed says NOT
 # ASKED.  The boots are entry 6's, which ends as soon as ring 3 has answered --
@@ -195,7 +247,7 @@ BUILD=${UROS_BUILD_DIR:-$REPO/uros/build-x86_64}
 LOCK=/tmp/uros-x86_64-run.lock
 ENTRY=6
 KVM=()
-ONLY=bystander,signals,lockover,refuse,tools,endstop,orphan,killed,unitstop,mtstop,abstop,jobstop,jobfail,jobnokvm,deafqemu,expectcut,runexpect,klogloss,longline,bundleend,noentry,runend,judgeharness,toolsdisk,refstale,fixedexpect,tries,suiteruns,i386judge,slots,slotsstop,onecommand
+ONLY=bystander,signals,lockover,refuse,tools,endstop,orphan,killed,unitstop,mtstop,abstop,jobstop,jobfail,jobnokvm,deafqemu,expectcut,runexpect,klogloss,longline,bundleend,noentry,runend,judgeharness,toolsdisk,refstale,fixedexpect,tries,suiteruns,i386judge,slots,slotsstop,onecommand,stayend,bundlepairs,endwrong,flavourlog,i386flavour,keyedpairs,minors
 OUT=$HOME/uros-tests/lifecycle/$(date +%Y%m%d-%H%M%S)
 
 while [ $# -gt 0 ]; do
@@ -1518,7 +1570,7 @@ fi
 # the end, nothing unexplained" -- and so did a run whose qemu left on its own.
 # A stand-in in front of the real qemu on PATH prints the kernel's lines of a
 # boot of entry 14 -- the multiboot entry, setup_main, the first thread,
-# state_test's summary -- and then:
+# state_test's NOT ASKED, a line that ends an entry with no bundle -- and then:
 #   end    cow_test's lines, entry 14's end, and stays, as qemu does: the run
 #          ends there and passes, its conditions saying "run end: its end
 #          line".  The others are made from it, so it must pass as it is;
@@ -1528,7 +1580,10 @@ fi
 # --judge:
 #   old    as it is: passed, by its end line;
 #   oldcut without cow_test's lines: FAILED, no line of it being one entry 14
-#          ends at -- state_test's summary ends only an entry without a bundle.
+#          ends at -- state_test's NOT ASKED ends only an entry without a
+#          bundle (#1065).  It said "54 of 54 checks passed", which the kernel
+#          never says (#1117): its own, for a machine that would not calibrate
+#          the TSC, is said here.
 # ⚠️ 12 s, past the 10 s run-x86_64.sh waits for qemu's monitor socket (#1040),
 # which a stand-in makes none of: left's qemu is gone while the run watches.
 RUNEND_S=12
@@ -1542,7 +1597,7 @@ if wanted runend; then
 			echo 'echo "UrMach x86-64: reached 32-bit multiboot entry"'
 			echo 'echo "UrMach x86-64: entering setup_main"'
 			echo 'echo "startup: first thread"'
-			echo 'echo "state_test: 54 of 54 checks passed"'
+			echo 'echo "state_test: NOT ASKED — no calibrated TSC on this machine, so the waits below cannot be bounded (#408, #318)"'
 			if [ $c = end ]; then
 				echo 'echo "cow_test: started"'
 				echo 'echo "cow_test: 3 of 3 arms passed"'
@@ -1591,6 +1646,88 @@ if wanted runend; then
 		else
 			say "runend oldcut" "end's log without its \"run end:\" and cow_test's lines: exit $crc, $(runend_head "$OUT/runend-oldcut.judge") ($OUT/runend-oldcut.judge)" WRONG
 		fi
+	fi
+fi
+
+# ── stayend ───────────────────────────────────────────────────────────
+# #1117: a boot that stays up on request ends at its quiet budget once it has
+# said so.  -S parks the boot when the kernel's tests are done and idles for
+# good, and since the run's end was asked (2d619be3) every run of entry 12 was
+# said cut short, its ablations' fixed arms failing every boot.  Stand-ins in
+# front of the real qemu, as runend's, print the kernel's first lines and then:
+#   stay        entry 12: startup's "staying up on request (-S)", then nothing:
+#               passed, its conditions saying it ended at its stay;
+#   staycut     entry 12: nothing after the first thread, no stay line: FAILED,
+#               cut short (NOTHING ARRIVED) -- a boot that stopped before staying up;
+#   stayrestart entry 43, -b with -S: reset's "-b: the machine restarts", the
+#               stay line, then nothing and no restart: FAILED, cut short -- a
+#               boot that restarts ends at its restart and nowhere else;
+# and stay's log with its end written as before the stay was named, "cut
+# short: nothing arrived", by --judge:
+#   stayold     passed, read as its stay.
+STAY_S=20
+if wanted stayend; then
+	SB=$OUT/stayend-bin
+	for c in stay staycut stayrestart; do
+		mkdir -p "$SB/$c"
+		{
+			echo '#!/bin/bash'
+			echo "# A guest whose run is the stayend check's $c (#1117)."
+			echo 'echo "UrMach x86-64: reached 32-bit multiboot entry"'
+			echo 'echo "UrMach x86-64: entering setup_main"'
+			[ $c = stayrestart ] &&
+				echo 'echo "reset: -b: the machine restarts after the quiet census, the stand-in of the stayend check"'
+			# state_test's line when it passes, which is no end line
+			# (KERNEL_TEST_DONE_RE takes its failures and NOT ASKED).
+			echo 'echo "state_test: PASS — 54 checks on the flavour dispatch: the stand-in of the stayend check"'
+			echo 'echo "startup: first thread"'
+			[ $c = staycut ] ||
+				echo 'echo "startup: staying up on request (-S) — the machine idles here; press Ctrl-\\ on the console for the debugger (#428)"'
+			echo 'while :; do sleep 1 & wait $!; done'
+		} > "$SB/$c/qemu-system-x86_64"
+		chmod +x "$SB/$c/qemu-system-x86_64"
+		e=12
+		[ $c = stayrestart ] && e=43
+		KEPT_PATH=$PATH
+		PATH=$SB/$c:$PATH
+		UROS_X86_64_LOG="$OUT/stayend-$c.log" "$REPO/scripts/run-x86_64.sh" "${KVM[@]}" \
+			--entry $e $STAY_S > "$OUT/stayend-$c.out" 2>&1
+		eval "stayend_rc_$c=\$?"
+		PATH=$KEPT_PATH
+	done
+	stay_head() {	# FILE: the verdict's first line
+		grep -m1 -E '^  (passed|FAILED|NOT SEEN WHOLE)' "$1" || echo "no verdict"
+	}
+	if [ "$stayend_rc_stay" = 0 ] && grep -q '^  passed: reached the end' "$OUT/stayend-stay.out" &&
+	   grep -q "^  run end:      its stay (-S), then nothing for ${STAY_S}s\$" "$OUT/stayend-stay.log"; then
+		say "stayend stay" "entry 12 quiet after its stay line: passed, its conditions saying it ended at its stay" PASS
+	else
+		say "stayend stay" "entry 12 quiet after its stay line: exit $stayend_rc_stay, $(stay_head "$OUT/stayend-stay.out"), run end: $(sed -n 's/^  run end:      //p' "$OUT/stayend-stay.log") ($OUT/stayend-stay.out)" WRONG
+	fi
+	if [ "$stayend_rc_staycut" = 1 ] &&
+	   grep -q "^  FAILED: NOTHING ARRIVED for ${STAY_S}s" "$OUT/stayend-staycut.out"; then
+		say "stayend staycut" "entry 12 quiet with no stay line: FAILED, cut short" PASS
+	else
+		say "stayend staycut" "entry 12 quiet with no stay line: exit $stayend_rc_staycut, $(stay_head "$OUT/stayend-staycut.out") ($OUT/stayend-staycut.out)" WRONG
+	fi
+	if [ "$stayend_rc_stayrestart" = 1 ] &&
+	   grep -q "^  FAILED: NOTHING ARRIVED for ${STAY_S}s" "$OUT/stayend-stayrestart.out"; then
+		say "stayend stayrestart" "entry 43, -b with -S, quiet after its stay and no restart: FAILED, cut short" PASS
+	else
+		say "stayend stayrestart" "entry 43, -b with -S, quiet after its stay and no restart: exit $stayend_rc_stayrestart, $(stay_head "$OUT/stayend-stayrestart.out") ($OUT/stayend-stayrestart.out)" WRONG
+	fi
+	sed "s/^  run end:      its stay (-S), then nothing for /  run end:      cut short: nothing arrived for /" \
+		"$OUT/stayend-stay.log" > "$OUT/stayend-old.log"
+	if grep -q '^  run end:      cut short: nothing arrived for ' "$OUT/stayend-old.log"; then
+		"$REPO/scripts/run-x86_64.sh" --judge "$OUT/stayend-old.log" > "$OUT/stayend-old.judge" 2>&1
+		orc=$?
+		if [ $orc = 0 ] && grep -q '^  passed: reached the end' "$OUT/stayend-old.judge"; then
+			say "stayend stayold" "stay's log with its end written \"cut short: nothing arrived\", as before the stay was named: passed, read as its stay" PASS
+		else
+			say "stayend stayold" "stay's log with its end written \"cut short: nothing arrived\": exit $orc, $(stay_head "$OUT/stayend-old.judge") ($OUT/stayend-old.judge)" WRONG
+		fi
+	else
+		say "stayend stayold" "stay's log had no stay end to write as before ($OUT/stayend-stay.log)" "NOT ASKED"
 	fi
 fi
 
@@ -2164,6 +2301,683 @@ if wanted onecommand; then
 		say "onecommand chains" "--check of two chains given together, each with one patch of Script: lines: each checked alone, 0" PASS
 	else
 		say "onecommand chains" "--check of two chains given together, each with one patch of Script: lines: it came back $r ($OC/chains.out)" WRONG
+	fi
+fi
+
+# #1117: scripts/bundle-pairs.py, which ci/job.sh and the merge test ask before
+# they boot, asked of the tree, which must pass, and of bundles and a harness
+# made here: a bundle with a test no pair names must be refused, 1, naming it;
+# and a pair whose lines say its test by another name counts only when its
+# fourth argument names the program, as dma_reclaim_test's and hal_bar_test's
+# do.  Nothing is built or booted.
+if wanted bundlepairs; then
+	BP=$OUT/bundlepairs
+	rm -rf "$BP"
+	mkdir -p "$BP"
+	bp() {	# OUTPUT-NAME ARGUMENT...
+		local o=$1
+		shift
+		python3 "$REPO/scripts/bundle-pairs.py" "$@" > "$BP/$o.out" 2>&1
+	}
+	bp tree
+	r=$?
+	if [ $r = 0 ] && grep -q '^bundle-pairs: every program of [1-9][0-9]* bundle(s), ' "$BP/tree.out"; then
+		say "bundlepairs tree" "every program of the tree's bundles: $(sed -n 's/^bundle-pairs: every program of \([0-9]* bundle(s), [0-9]* in all\).*/\1/p' "$BP/tree.out"), each paired or no test, 0" PASS
+	else
+		say "bundlepairs tree" "the tree's bundles: it came back $r -- $(grep -c -- '-- WRONG' "$BP/tree.out") program(s) with no pair: $(sed -n 's/^bundle-pairs: \([a-z0-9_]*\), .*/\1/p' "$BP/tree.out" | tr '\n' ' ')($BP/tree.out)" WRONG
+	fi
+	printf '%s\n' "name_server name_server" "cap_server cap_server" "-H bp9999_pairless_test bp9999_pairless_test" > "$BP/unpaired.conf"
+	bp unpaired --conf "$BP/unpaired.conf"
+	r=$?
+	if [ $r = 1 ] && grep -q '^bundle-pairs: bp9999_pairless_test, .* -- WRONG' "$BP/unpaired.out"; then
+		say "bundlepairs unpaired" "a bundle starting a test no pair names: refused, 1, naming it" PASS
+	else
+		say "bundlepairs unpaired" "a bundle starting a test no pair names: it came back $r without naming it ($BP/unpaired.out)" WRONG
+	fi
+	printf '%s\n' "cap_server cap_server" "bp9999_renamed_test bp9999_renamed_test" > "$BP/renamed.conf"
+	printf '%s\n' "must_report 'bp9999: started' 'bp9999: [0-9]* of [0-9]* arms passed' \\" \
+		"	'A test whose lines say it by another name.' \\" "	'bp9999_renamed_test'" > "$BP/named.sh"
+	printf '%s\n' "must_report 'bp9999: started' 'bp9999: [0-9]* of [0-9]* arms passed' \\" \
+		"	'A test whose lines say it by another name.'" > "$BP/unnamed.sh"
+	bp named --conf "$BP/renamed.conf" --harness "$BP/named.sh"
+	r=$?
+	bp unnamed --conf "$BP/renamed.conf" --harness "$BP/unnamed.sh"
+	s=$?
+	if [ $r = 0 ] && [ $s = 1 ] && grep -q '^bundle-pairs: bp9999_renamed_test, .* -- WRONG' "$BP/unnamed.out"; then
+		say "bundlepairs renamed" "a pair whose lines say its test by another name: paired, 0, with its fourth argument the program's name; refused, 1, without it" PASS
+	else
+		say "bundlepairs renamed" "a pair whose lines say its test by another name: $r with its fourth argument the program's name, $s without ($BP/named.out, $BP/unnamed.out)" WRONG
+	fi
+fi
+
+# ── endwrong ──────────────────────────────────────────────────────────
+# #1117: a test's own failure ends its pair, and a WRONG is shown as one.
+# preempt_test's, fpu_stress's, state_test's and ast_test's pairs ended at
+# PASS alone, and sig_test's at its count of no failures, so a test that ended
+# in its own failure was said never to have ended; and must_report exits
+# before the list of unexplained lines, so its WRONG was in no line of the
+# verdict.  A stand-in in front of the real qemu prints a boot of entry 14 to
+# its end, as runend's end does, and its log, with a test's lines put in after
+# state_test's, is judged by --judge.  The lines are the kernel's and the
+# programs' own, from their logs or their sources:
+#   pass         each of the five started and passed: passed;
+#   sig          sig_test's FAIL and its count of one failure,
+#   signoproc    sig_test's WRONG when proc_server never came, and no count,
+#   preempt, fpu, state, ast   the test's start and its WRONG, fpu_stress's and
+#                state_test's with their summaries of failures: FAILED, the
+#                failure among the unexplained lines and no pair said unended;
+#   fpufour      fpu_stress started with four threads, and nothing more: FAILED,
+#                never ended -- a start a count in its pattern did not see;
+#   stateflavour state_test's second half started, and only the flavour
+#                dispatch's PASS, of a count `PASS — 11' took: FAILED, never
+#                ended;
+#   quiet        act_test started, an arm's WRONG, and nothing more: FAILED,
+#                never ended, the WRONG beneath as unexplained.
+if wanted endwrong; then
+	EW=$OUT/endwrong
+	mkdir -p "$EW/bin"
+	{
+		echo '#!/bin/bash'
+		echo '# A guest of entry 14 whose log the endwrong check makes its own from (#1117).'
+		echo 'echo "UrMach x86-64: reached 32-bit multiboot entry"'
+		echo 'echo "UrMach x86-64: entering setup_main"'
+		echo 'echo "startup: first thread"'
+		echo 'echo "state_test: PASS — 54 checks on the flavour dispatch: counts, refusals, and 44 words of registers out and back (#408)"'
+		echo 'echo "cow_test: started"'
+		echo 'echo "cow_test: 3 of 3 arms passed"'
+		echo 'while :; do sleep 1 & wait $!; done'
+	} > "$EW/bin/qemu-system-x86_64"
+	chmod +x "$EW/bin/qemu-system-x86_64"
+	KEPT_PATH=$PATH
+	PATH=$EW/bin:$PATH
+	UROS_X86_64_LOG="$EW/base.log" "$REPO/scripts/run-x86_64.sh" "${KVM[@]}" \
+		--entry 14 120 > "$EW/base.out" 2>&1
+	ew_rc_base=$?
+	PATH=$KEPT_PATH
+	ew_head() {	# FILE: the verdict's first line
+		grep -m1 -E '^  (passed|FAILED|NOT SEEN WHOLE)' "$1" || echo "no verdict"
+	}
+	ew_make() {	# NAME LINE...: the base's log with LINEs after state_test's
+		local n=$1
+		shift
+		awk -v extra="$(printf '%s\n' "$@")" '{ print } /^state_test: / { print extra }' \
+			"$EW/base.log" > "$EW/$n.log"
+	}
+	EW_PRE_START='preempt_test: starting — three threads bound to processor 0, clock hpet at 100 Hz'
+	EW_FPU_START='fpu_stress: 3 threads on processor 1, one vector pattern each, watched from processor 3 (XSAVEOPT/XRSTOR)'
+	EW_STATE_START='state_test: the target is parked on processor 0 with TH_RUN clear; asking it for its registers'
+	EW_AST_START='ast_test: arming AST_APC inside the assert_wait window on processor 0, 20 times — an unfixed kernel cannot finish the first (#463)'
+	EW_SIG_START='=== sig_test (proc_server v0.2.0/v0.3.0/v0.4.0 / #238 + #239 + #240) ==='
+	if [ "$ew_rc_base" != 0 ] ||
+	   ! grep -q '^  passed: reached the end, nothing unexplained' "$EW/base.out"; then
+		say endwrong "the stand-in's run to entry 14's end did not pass as it is: exit $ew_rc_base, $(ew_head "$EW/base.out") ($EW/base.out), so nothing made from it could be asked" "NOT ASKED"
+	else
+		ew_make pass "$EW_PRE_START" \
+			'preempt_test: PASS — processor 0 was taken from a running thread and given to another 10 times in 100 ticks, where a quantum of 10 ticks promises about 10 (#723)' \
+			"$EW_FPU_START" \
+			'fpu_stress: PASS — 3 threads shared processor 1 for a second, each holding a different pattern in all sixteen vector registers, and every one of them read its own back (XSAVEOPT/XRSTOR)' \
+			"$EW_STATE_START" \
+			'state_test: PASS — 11 checks through thread_get_state and thread_set_state on a stopped thread: the caller refused, the target held, and the registers out and back (#408)' \
+			"$EW_AST_START" \
+			'ast_test: PASS — 20 rounds with AST_APC pending across an outstanding assert_wait, on processor 0: a kernel-mode trap return deferred it instead of running the handler (#463)' \
+			"$EW_SIG_START" '=== sig_test: 15 PASS, 0 FAIL ==='
+		ew_make sig "$EW_SIG_START" '  FAIL: SIGXCPU did not end a task with no signal port (line 446)' \
+			'=== sig_test: 14 PASS, 1 FAIL ==='
+		ew_make signoproc "$EW_SIG_START" '  sig_test: proc_server never appeared -- WRONG'
+		ew_make preempt "$EW_PRE_START" \
+			'preempt_test: WRONG — processor 0 changed hands 100 times in 100 ticks, where a quantum of 10 ticks promises about 10 (#723)'
+		ew_make fpu "$EW_FPU_START" \
+			'fpu_stress: WRONG — thread 2 held pattern 0x0202020202020202 and read back differences 0x00000000000000ff: vector state did not survive being taken off the processor (#408)' \
+			'fpu_stress: 1 of 3 threads came back wrong'
+		ew_make state "$EW_STATE_START" \
+			'state_test: WRONG — a kernel thread with no user frame reported registers through thread_get_state (#408)' \
+			"state_test: WRONG — the refused thread_get_state wrote into the caller's buffer (#408)" \
+			'state_test: 2 of 11 checks through the entry points failed'
+		ew_make ast "$EW_AST_START" \
+			"ast_test: WRONG — 3 of 20 rounds after thirty seconds, armed 4 times: the probe is wedged, which is this defect's quiet face (#463)"
+		ew_make fpufour 'fpu_stress: 4 threads on processor 1, one vector pattern each, watched from processor 3 (XSAVEOPT/XRSTOR)'
+		ew_make stateflavour "$EW_STATE_START"
+		sed -i 's/^state_test: PASS — 54 checks on the flavour dispatch/state_test: PASS — 112 checks on the flavour dispatch/' \
+			"$EW/stateflavour.log"
+		ew_make quiet 'act_test: started (#475, #474)' \
+			'act_test: [42] the message came back as id 42, 48 bytes — WRONG (#870)'
+		for n in pass sig signoproc preempt fpu state ast fpufour stateflavour quiet; do
+			"$REPO/scripts/run-x86_64.sh" --judge "$EW/$n.log" > "$EW/$n.judge" 2>&1
+			eval "ew_rc_$n=\$?"
+		done
+		if [ "$ew_rc_pass" = 0 ] && grep -q '^  passed: reached the end, nothing unexplained' "$EW/pass.judge"; then
+			say "endwrong pass" "the five started and passed: passed" PASS
+		else
+			say "endwrong pass" "the five started and passed: exit $ew_rc_pass, $(ew_head "$EW/pass.judge") ($EW/pass.judge)" WRONG
+		fi
+		for n in sig signoproc preempt fpu state ast; do
+			case $n in
+			sig)	what="sig_test's FAIL and its count of one failure"
+				want='=== sig_test: 14 PASS, 1 FAIL ===' ;;
+			signoproc) what="sig_test's WRONG when proc_server never came"
+				want='sig_test: proc_server never appeared -- WRONG' ;;
+			preempt) what="preempt_test started and its WRONG"
+				want='preempt_test: WRONG — processor 0 changed hands 100 times' ;;
+			fpu)	what="fpu_stress started, its WRONG and its summary"
+				want='fpu_stress: WRONG — thread 2 held pattern' ;;
+			state)	what="state_test's second half started, its WRONGs and its summary"
+				want='state_test: WRONG — a kernel thread with no user frame' ;;
+			ast)	what="ast_test started and its WRONG"
+				want='ast_test: WRONG — 3 of 20 rounds after thirty seconds' ;;
+			esac
+			eval "rc=\$ew_rc_$n"
+			if [ "$rc" = 1 ] && grep -q '^  FAILED: [0-9]* unexplained:$' "$EW/$n.judge" &&
+			   grep -qF -- "$want" "$EW/$n.judge" && ! grep -q 'never did' "$EW/$n.judge"; then
+				say "endwrong $n" "$what: FAILED, the failure among the unexplained lines" PASS
+			else
+				say "endwrong $n" "$what: exit $rc, $(ew_head "$EW/$n.judge") ($EW/$n.judge)" WRONG
+			fi
+		done
+		if [ "$ew_rc_fpufour" = 1 ] &&
+		   grep -q "^  FAILED: 'fpu_stress: .* never did" "$EW/fpufour.judge"; then
+			say "endwrong fpufour" "fpu_stress started with four threads, and nothing more: FAILED, never ended" PASS
+		else
+			say "endwrong fpufour" "fpu_stress started with four threads, and nothing more: exit $ew_rc_fpufour, $(ew_head "$EW/fpufour.judge") ($EW/fpufour.judge)" WRONG
+		fi
+		if [ "$ew_rc_stateflavour" = 1 ] &&
+		   grep -q "^  FAILED: 'state_test: the target is parked' appeared and .* never did" "$EW/stateflavour.judge"; then
+			say "endwrong stateflavour" "state_test's second half started, and only the flavour dispatch's PASS of 112: FAILED, never ended" PASS
+		else
+			say "endwrong stateflavour" "state_test's second half started, and only the flavour dispatch's PASS of 112: exit $ew_rc_stateflavour, $(ew_head "$EW/stateflavour.judge") ($EW/stateflavour.judge)" WRONG
+		fi
+		if [ "$ew_rc_quiet" = 1 ] &&
+		   grep -q "^  FAILED: 'act_test: started' appeared and .* never did" "$EW/quiet.judge" &&
+		   grep -q '^          and 1 unexplained (#1117):$' "$EW/quiet.judge" &&
+		   grep -qF -- 'act_test: [42] the message came back as id 42, 48 bytes — WRONG (#870)' "$EW/quiet.judge"; then
+			say "endwrong quiet" "act_test started, an arm's WRONG and nothing more: FAILED, never ended, the WRONG beneath" PASS
+		else
+			say "endwrong quiet" "act_test started, an arm's WRONG and nothing more: exit $ew_rc_quiet, $(ew_head "$EW/quiet.judge"), the WRONG $(grep -qF -- 'the message came back as id 42' "$EW/quiet.judge" && echo shown || echo 'not shown') ($EW/quiet.judge)" WRONG
+		fi
+	fi
+fi
+
+# ── flavourlog ────────────────────────────────────────────────────────
+# #1117: the build's flavour (#485) is read from the log.  The verdict read it
+# from the cache of the build beside the harness that judged, so one log had
+# two verdicts on two machines: ~/uros-tests/1037/x86-release.log passed live,
+# and judged beside a development build it failed on #1000's pair.  A stand-in
+# in front of the real qemu prints a boot of entry 14 to its end, as runend's
+# end does, and the run's conditions must say its build's flavour.  A copy of
+# its log in which bootstrap loads a program, and no self-test a development
+# build makes says a line, is given conditions that say development, that say
+# release and that say nothing, and each is judged by --judge beside two
+# builds that are a cache each, one development and one release:
+#   cond          the run's conditions say the flavour of the build this
+#                 check is given;
+#   devdev devrel development in the log: FAILED beside either, the same
+#                 pair unended;
+#   reldev relrel release in the log: passed beside either, the verdict
+#                 saying that a release build was asked nothing only a
+#                 development build makes;
+#   olddev oldrel nothing in the log: judged by the build beside it, FAILED
+#                 and passed, the verdict saying where it read the flavour.
+if wanted flavourlog; then
+	FL=$OUT/flavourlog
+	mkdir -p "$FL/bin" "$FL/development-build" "$FL/release-build"
+	echo 'UROS_KERNEL_FLAVOR:STRING=development' > "$FL/development-build/CMakeCache.txt"
+	echo 'UROS_KERNEL_FLAVOR:STRING=release' > "$FL/release-build/CMakeCache.txt"
+	{
+		echo '#!/bin/bash'
+		echo '# A guest of entry 14 whose log the flavourlog check makes its own from (#1117).'
+		echo 'echo "UrMach x86-64: reached 32-bit multiboot entry"'
+		echo 'echo "UrMach x86-64: entering setup_main"'
+		echo 'echo "startup: first thread"'
+		echo 'echo "state_test: PASS — 54 checks on the flavour dispatch: counts, refusals, and 44 words of registers out and back (#408)"'
+		echo 'echo "cow_test: started"'
+		echo 'echo "cow_test: 3 of 3 arms passed"'
+		echo 'while :; do sleep 1 & wait $!; done'
+	} > "$FL/bin/qemu-system-x86_64"
+	chmod +x "$FL/bin/qemu-system-x86_64"
+	KEPT_PATH=$PATH
+	PATH=$FL/bin:$PATH
+	UROS_X86_64_LOG="$FL/base.log" "$REPO/scripts/run-x86_64.sh" "${KVM[@]}" \
+		--entry 14 120 > "$FL/base.out" 2>&1
+	fl_rc_base=$?
+	PATH=$KEPT_PATH
+	fl_head() {	# FILE: the verdict's first line
+		grep -m1 -E '^  (passed|FAILED|NOT SEEN WHOLE)' "$1" || echo "no verdict"
+	}
+	fl_want=$(sed -n 's/^UROS_KERNEL_FLAVOR:[A-Z]*=//p' "$BUILD/CMakeCache.txt" 2>/dev/null)
+	fl_want=${fl_want:-development}
+	if [ "$fl_rc_base" != 0 ] ||
+	   ! grep -q '^  passed: reached the end, nothing unexplained' "$FL/base.out"; then
+		say flavourlog "the stand-in's run to entry 14's end did not pass as it is: exit $fl_rc_base, $(fl_head "$FL/base.out") ($FL/base.out), so nothing made from it could be asked" "NOT ASKED"
+	else
+		fl_said=$(sed -n 's/^  flavour:      //p' "$FL/base.log" | tail -n 1)
+		if [ "${fl_said%%[ ,:]*}" = "$fl_want" ]; then
+			say "flavourlog cond" "the run's conditions say its build's flavour, $fl_want: \"$fl_said\"" PASS
+		else
+			say "flavourlog cond" "the run's conditions say ${fl_said:-no flavour}, where its build's cache says $fl_want ($FL/base.log)" WRONG
+		fi
+		# The copies: bootstrap loads a program, and the field is written
+		# anew after the build's, or not at all.
+		for f in dev rel old; do
+			awk -v f=$f '
+				/^  flavour:      / { next }
+				{ print }
+				/^state_test: / { print "bootstrap: loading /dev/boot_device/mach_servers/cap_server" }
+				/^  build:        / && f == "dev" { print "  flavour:      development, the stand-in of the flavourlog check" }
+				/^  build:        / && f == "rel" { print "  flavour:      release, the stand-in of the flavourlog check" }
+			' "$FL/base.log" > "$FL/$f.log"
+			for b in development release; do
+				UROS_BUILD_DIR="$FL/$b-build" "$REPO/scripts/run-x86_64.sh" --judge "$FL/$f.log" \
+					> "$FL/$f-$b.judge" 2>&1
+				eval "fl_rc_${f}_$b=\$?"
+			done
+		done
+		fl_dd=$(fl_head "$FL/dev-development.judge")
+		fl_dr=$(fl_head "$FL/dev-release.judge")
+		if [ "$fl_rc_dev_development" = 1 ] && [ "$fl_rc_dev_release" = 1 ] &&
+		   printf '%s\n' "$fl_dd" | grep -q "^  FAILED: 'bootstrap: loading \[^0-9\]' appeared and .* never did" &&
+		   [ "$fl_dd" = "$fl_dr" ]; then
+			say "flavourlog devdev devrel" "development in the log: FAILED beside a development build and beside a release one, the same pair unended" PASS
+		else
+			say "flavourlog devdev devrel" "development in the log: exit $fl_rc_dev_development beside a development build, $fl_dd; exit $fl_rc_dev_release beside a release one, $fl_dr ($FL/dev-*.judge)" WRONG
+		fi
+		fl_rel_said='^  a release build, as its conditions say: '
+		if [ "$fl_rc_rel_development" = 0 ] && [ "$fl_rc_rel_release" = 0 ] &&
+		   grep -q '^  passed: reached the end, nothing unexplained' "$FL/rel-development.judge" &&
+		   grep -q '^  passed: reached the end, nothing unexplained' "$FL/rel-release.judge" &&
+		   grep -q "$fl_rel_said" "$FL/rel-development.judge" &&
+		   grep -q "$fl_rel_said" "$FL/rel-release.judge"; then
+			say "flavourlog reldev relrel" "release in the log: passed beside a development build and beside a release one, the verdict saying a release build is asked nothing only a development one makes" PASS
+		else
+			say "flavourlog reldev relrel" "release in the log: exit $fl_rc_rel_development beside a development build, $(fl_head "$FL/rel-development.judge"); exit $fl_rc_rel_release beside a release one, $(fl_head "$FL/rel-release.judge") ($FL/rel-*.judge)" WRONG
+		fi
+		if [ "$fl_rc_old_development" = 1 ] && [ "$fl_rc_old_release" = 0 ] &&
+		   grep -q "^  flavour: development, read from $FL/development-build's cache" "$FL/old-development.judge" &&
+		   grep -q "^  flavour: release, read from $FL/release-build's cache" "$FL/old-release.judge"; then
+			say "flavourlog olddev oldrel" "nothing in the log: judged by the build beside it, FAILED and passed, the verdict saying where it read the flavour" PASS
+		else
+			say "flavourlog olddev oldrel" "nothing in the log: exit $fl_rc_old_development beside a development build, $(fl_head "$FL/old-development.judge"); exit $fl_rc_old_release beside a release one, $(fl_head "$FL/old-release.judge"); the source said: $(grep -c '^  flavour: .*, read from ' "$FL"/old-*.judge | tr '\n' ' ')" WRONG
+		fi
+	fi
+fi
+
+# ── i386flavour ───────────────────────────────────────────────────────
+# #1117: suite-i386.sh's --judge read the flavour from the cache beside it as
+# run-x86_64.sh's did, and the i386 suite's logs are run-qemu.sh's, whose
+# conditions say it now.  i386judge's passing log, which says none of the
+# self-tests bootstrap and the name server make in a development build, is
+# given conditions:
+#   reldev  that say release, judged beside a development build: PASSED;
+#   devrel  that say development, beside a release one: FAILED, bootstrap's
+#           self-test of notifications never said;
+#   old     none, beside a release build: PASSED, saying the flavour was read
+#           from that build's cache.
+if wanted i386flavour; then
+	I8=$OUT/i386flavour
+	mkdir -p "$I8/development-build" "$I8/release-build"
+	echo 'UROS_KERNEL_FLAVOR:STRING=development' > "$I8/development-build/CMakeCache.txt"
+	echo 'UROS_KERNEL_FLAVOR:STRING=release' > "$I8/release-build/CMakeCache.txt"
+	printf '%s\n' \
+		'pthread_test: ALL 23 TESTS PASSED' \
+		'cap_test: ALL TESTS PASSED' \
+		'(hello_server): exec tests: started' \
+		'(hello_server): spawned /hello_dyn pid=7 task=0x1b03' \
+		'hello_dyn: reached main via ld-musl' \
+		'(hello_server): spawned /dlopen_test pid=8 task=0x1c03' \
+		'dlopen_test: PASS — dlopen end-to-end works' \
+		'(hello_server): exec tests: 4 of 4 arms passed' \
+		'(hello_server): console: a NUL in the middle of this line went out' \
+		'(hello_server): console: a line of 155 characters, more than the 80 bytes musl formats at a time unbuffered, with a conversion after them: this one (#764)' \
+		'  protected payload: 3 PASS, 0 FAIL' \
+		'=== Benchmark complete ===' > "$I8/lines"
+	for f in rel dev; do
+		case $f in
+		rel)	fw=release ;;
+		*)	fw=development ;;
+		esac
+		{
+			echo '=== run conditions (#516) ==='
+			echo '  target:       i386'
+			echo "  flavour:      $fw, the stand-in of the i386flavour check"
+			echo '=== end run conditions ==='
+			cat "$I8/lines"
+		} > "$I8/$f.log"
+	done
+	i8_judge() {	# NAME LOG BUILD
+		UROS_BUILD_DIR="$I8/$3-build" "$REPO/scripts/suite-i386.sh" --judge "$2" > "$I8/$1.out" 2>&1
+		eval "i8_rc_$1=\$?"
+	}
+	i8_judge reldev "$I8/rel.log" development
+	i8_judge devrel "$I8/dev.log" release
+	i8_judge old "$I8/lines" release
+	if [ "$i8_rc_reldev" = 0 ] && grep -q ': PASSED$' "$I8/reldev.out"; then
+		say "i386flavour reldev" "release in the log, beside a development build: PASSED" PASS
+	else
+		say "i386flavour reldev" "release in the log, beside a development build: exit $i8_rc_reldev, $(tail -n 1 "$I8/reldev.out") ($I8/reldev.out)" WRONG
+	fi
+	if [ "$i8_rc_devrel" = 1 ] &&
+	   grep -q "never said: bootstrap: making the four notifications it does not ask for" "$I8/devrel.out"; then
+		say "i386flavour devrel" "development in the log, beside a release build: FAILED, bootstrap's self-test of notifications never said" PASS
+	else
+		say "i386flavour devrel" "development in the log, beside a release build: exit $i8_rc_devrel, $(tail -n 1 "$I8/devrel.out") ($I8/devrel.out)" WRONG
+	fi
+	if [ "$i8_rc_old" = 0 ] && grep -q "flavour release, read from $I8/release-build's cache" "$I8/old.out"; then
+		say "i386flavour old" "no conditions, beside a release build: PASSED, saying where it read the flavour" PASS
+	else
+		say "i386flavour old" "no conditions, beside a release build: exit $i8_rc_old, $(tail -n 1 "$I8/old.out"), the source $(grep -q "read from $I8/release-build's cache" "$I8/old.out" && echo said || echo 'not said') ($I8/old.out)" WRONG
+	fi
+fi
+
+# ── keyedpairs ────────────────────────────────────────────────────────
+# #1117: a pair whose lines name a device is asked of each device apart.  It
+# was asked by grep, start and end anywhere in the log, so one chora's "drives
+# the device" closed every chora's claim -- with --testdev, crash_probe's five
+# "did not take the device" closed it on every boot -- and the HAL's stop of
+# one driver closed a stop of another.  A stand-in in front of the real qemu
+# prints a boot of entry 14 to its end, as runend's end does, and the HAL's and
+# the choras' lines of a boot of #964's entry 70 under KVM at four processors
+# (~/uros-tests/964/boot-passo4-e70-amd-kvm-4.log), put in after state_test's,
+# are judged by --judge -- all but its "/" is served, which opens pairs on the
+# disk's pools that a boot of that tree had no line for:
+#   pass     as that boot said them: passed;
+#   two      without crash_probe's five ends: FAILED, its device unended;
+#   again    without its fifth: FAILED, its device with five starts and four
+#            ends -- the HAL starts a chora again, and it claims again;
+#   stops    with a stop of edu's driver the HAL never ended: FAILED, the HAL
+#            stopping a driver, edu's device unended;
+#   card     with a second card the HAL decided otherwise at its scan:
+#            FAILED, the HAL on the network card, that card's device unended;
+#   load     a chora whose module did not load and nothing else: passed, the
+#            line chora says taken as its end -- the pair asked for "modules/
+#            ... did not load", which chora has not said since it was given
+#            its module, and another chora's end stood in for it.
+# And live, stand-ins whose chora on the card drives it and whose crash_probe
+# claimed its device:
+#   loop     and never ended: the run does not end at cow_test's line, which
+#            ends entry 14, and is cut short, waiting for crash_probe's device;
+#   loopend  and ended: the run ends at that line, and passes.
+KEYED_S=20
+if wanted keyedpairs; then
+	KP=$OUT/keyedpairs
+	mkdir -p "$KP"
+	kp_stand_in() {	# NAME LINE...: a guest of entry 14 printing LINEs before cow_test's
+		local n=$1
+		shift
+		mkdir -p "$KP/bin-$n"
+		{
+			echo '#!/bin/bash'
+			echo "# A guest of entry 14 whose run is the keyedpairs check's $n (#1117)."
+			echo 'echo "UrMach x86-64: reached 32-bit multiboot entry"'
+			echo 'echo "UrMach x86-64: entering setup_main"'
+			echo 'echo "startup: first thread"'
+			echo 'echo "state_test: PASS — 54 checks on the flavour dispatch: counts, refusals, and 44 words of registers out and back (#408)"'
+			for l in "$@"; do
+				printf 'echo %q\n' "$l"
+			done
+			echo 'echo "cow_test: started"'
+			echo 'echo "cow_test: 3 of 3 arms passed"'
+			echo 'while :; do sleep 1 & wait $!; done'
+		} > "$KP/bin-$n/qemu-system-x86_64"
+		chmod +x "$KP/bin-$n/qemu-system-x86_64"
+		KEPT_PATH=$PATH
+		PATH=$KP/bin-$n:$PATH
+		UROS_X86_64_LOG="$KP/$n.log" "$REPO/scripts/run-x86_64.sh" "${KVM[@]}" \
+			--entry 14 "$KEYED_S" > "$KP/$n.out" 2>&1
+		eval "kp_rc_$n=\$?"
+		PATH=$KEPT_PATH
+	}
+	kp_head() {	# FILE: the verdict's first line
+		grep -m1 -E '^  (passed|FAILED|NOT SEEN WHOLE)' "$1" || echo "no verdict"
+	}
+	kp_stand_in base
+	if [ "$kp_rc_base" != 0 ] ||
+	   ! grep -q '^  passed: reached the end, nothing unexplained' "$KP/base.out"; then
+		say keyedpairs "the stand-in's run to entry 14's end did not pass as it is: exit $kp_rc_base, $(kp_head "$KP/base.out") ($KP/base.out), so nothing made from it could be asked" "NOT ASKED"
+	else
+		# #964's lines, as that boot said them.
+		CRASH_CLAIM='crash_probe@00:07.0: claimed 00:07.0, 1b36:0005 of class 0x00ff00'
+		CRASH_END='crash_probe@00:07.0: crash_probe did not take the device'
+		{
+			echo "hal: 00:02.0 8086:10d3 class 020000: no module of the bundle's net declares it; the disk's are read once \"/\" is served"
+			echo 'hal: 00:06.0 1234:11e8 class 00ff00: misc/edu_probe.so declares it, and its chora is started'
+			echo 'hal: 00:07.0 1b36:0005 class 00ff00: misc/crash_probe.so declares it, and its chora is started'
+			echo "$CRASH_CLAIM"
+			echo 'edu_probe@00:06.0: claimed 00:06.0, 1234:11e8 of class 0x00ff00'
+			echo "$CRASH_END"
+			echo 'edu_probe@00:06.0: edu_probe drives the device'
+			for i in 1 2 3 4; do
+				echo 'hal: the chora of 00:07.0 has ended (#964)'
+				echo "hal: the chora of 00:07.0, misc/crash_probe.so, is started again in $((100 << (i - 1))) ms, after $i start(s) (#964)"
+				echo "hal: the chora of 00:07.0 is started again: start $((i + 1)) (#964)"
+				echo "$CRASH_CLAIM"
+				echo "$CRASH_END"
+			done
+			echo 'hal: the chora of 00:07.0 has ended (#964)'
+			echo 'hal: the chora of 00:07.0 died soon after each of its last 5 starts: it is not started again (#964)'
+			echo 'hal: 00:02.0 8086:10d3 class 020000: net/chora_probe.so, on the disk, declares it, and its chora is started'
+			echo 'chora_probe@00:02.0: claimed 00:02.0, 8086:10d3 of class 0x020000'
+			echo 'chora_probe@00:02.0: chora_probe drives the device'
+			echo 'hal: the chora of 00:02.0 has ended (#964)'
+			echo 'hal: the chora of 00:02.0, net/chora_probe.so, is started again in 100 ms, after 1 start(s) (#964)'
+			echo 'hal: the chora of 00:02.0 is started again: start 2 (#964)'
+			echo 'chora_probe@00:02.0: claimed 00:02.0, 8086:10d3 of class 0x020000'
+			echo 'chora_probe@00:02.0: chora_probe drives the device'
+			echo 'hal: the chora of 00:02.0 is stopped on request, after 2 start(s) (#964)'
+			echo 'hal: the chora of 00:02.0 has ended (#964)'
+			echo 'hal: the chora of 00:02.0 was stopped on request: it is not started again (#964)'
+			echo 'hal: the chora of 00:02.0 is started on request, with net/chora_probe.so: start 3 (#964)'
+			echo 'chora_probe@00:02.0: claimed 00:02.0, 8086:10d3 of class 0x020000'
+			echo 'chora_probe@00:02.0: chora_probe drives the device'
+		} > "$KP/lines-964"
+		kp_make() {	# NAME LINES-FILE: the base's log with the lines after state_test's
+			awk -v f="$2" '{ print } /^state_test: / { while ((getline l < f) > 0) print l }' \
+				"$KP/base.log" > "$KP/$1.log"
+		}
+		cp "$KP/lines-964" "$KP/lines-pass"
+		grep -vxF "$CRASH_END" "$KP/lines-964" > "$KP/lines-two"
+		awk -v e="$CRASH_END" '$0 == e { n++; if (n == 5) next } { print }' "$KP/lines-964" > "$KP/lines-again"
+		{ cat "$KP/lines-964"; echo 'hal: the chora of 00:06.0 is stopped on request, after 1 start(s) (#964)'; } > "$KP/lines-stops"
+		{ cat "$KP/lines-964"; echo 'hal: 00:03.0 8086:100e class 020000: net/chora_probe.so declares it, and its chora is started'; } > "$KP/lines-card"
+		printf '%s\n' 'host_bridge_wrong_ops@00:00.0: claimed 00:00.0, 8086:29c0 of class 0x060000' \
+			'host_bridge_wrong_ops@00:00.0: misc/host_bridge_wrong_ops.so, the module it was given, did not load' \
+			> "$KP/lines-load"
+		for n in pass two again stops card load; do
+			kp_make $n "$KP/lines-$n"
+			"$REPO/scripts/run-x86_64.sh" --judge "$KP/$n.log" > "$KP/$n.judge" 2>&1
+			eval "kp_rc_$n=\$?"
+		done
+		for n in pass load; do
+			eval "rc=\$kp_rc_$n"
+			case $n in
+			pass)	what="#964's HAL and choras as that boot said them" ;;
+			*)	what="a chora whose module did not load, and nothing else" ;;
+			esac
+			if [ "$rc" = 0 ] && grep -q '^  passed: reached the end, nothing unexplained' "$KP/$n.judge"; then
+				say "keyedpairs $n" "$what: passed" PASS
+			else
+				say "keyedpairs $n" "$what: exit $rc, $(kp_head "$KP/$n.judge") ($KP/$n.judge)" WRONG
+			fi
+		done
+		for n in two again stops card; do
+			case $n in
+			two)	what="without crash_probe's five ends"
+				pair="'@[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]\\.[0-7]: claimed '"
+				dev='00:07.0, 5 start(s) and 0 end(s)' ;;
+			again)	what="without crash_probe's fifth end"
+				pair="'@[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]\\.[0-7]: claimed '"
+				dev='00:07.0, 5 start(s) and 4 end(s)' ;;
+			stops)	what="with a stop of edu's driver the HAL never ended"
+				pair="'hal: the chora of [0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]\\.[0-7] is stopped on request'"
+				dev='00:06.0, 1 start(s) and 0 end(s)' ;;
+			card)	what="with a second card the HAL decided otherwise at its scan"
+				pair="'hal: [0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]\\.[0-7] 8086:\\(100e\\|10d3\\) class 0200[0-9a-f][0-9a-f]: '"
+				dev='00:03.0, 1 start(s) and 0 end(s)' ;;
+			esac
+			eval "rc=\$kp_rc_$n"
+			if [ "$rc" = 1 ] &&
+			   grep -qF -- "  FAILED: $pair appeared and" "$KP/$n.judge" &&
+			   grep -q -- ' never did, for each of these (#1117):$' "$KP/$n.judge" &&
+			   grep -qxF -- "            $dev" "$KP/$n.judge"; then
+				say "keyedpairs $n" "$what: FAILED, naming $dev" PASS
+			else
+				say "keyedpairs $n" "$what: exit $rc, $(kp_head "$KP/$n.judge") ($KP/$n.judge)" WRONG
+			fi
+		done
+		# Live: the run's own loop.
+		CARD_CLAIM='chora_probe@00:02.0: claimed 00:02.0, 8086:10d3 of class 0x020000'
+		CARD_END='chora_probe@00:02.0: chora_probe drives the device'
+		kp_stand_in loop "$CARD_CLAIM" "$CRASH_CLAIM" "$CARD_END"
+		kp_stand_in loopend "$CARD_CLAIM" "$CRASH_CLAIM" "$CARD_END" "$CRASH_END"
+		if [ "$kp_rc_loop" = 1 ] &&
+		   grep -q "^  FAILED: NOTHING ARRIVED for ${KEYED_S}s" "$KP/loop.out" &&
+		   grep -qF -- ', of 00:07.0, 1 start(s) and 0 end(s)' "$KP/loop.out"; then
+			say "keyedpairs loop" "crash_probe claimed its device and never ended beside the card's chora that did: not ended at entry 14's end line, cut short, waiting for 00:07.0" PASS
+		else
+			say "keyedpairs loop" "crash_probe claimed its device and never ended beside the card's chora that did: exit $kp_rc_loop, $(kp_head "$KP/loop.out"), $(grep -c ', of 00:07.0, ' "$KP/loop.out") line(s) waiting for 00:07.0 ($KP/loop.out)" WRONG
+		fi
+		if [ "$kp_rc_loopend" = 0 ] && grep -q '^  passed: reached the end, nothing unexplained' "$KP/loopend.out" &&
+		   grep -q '^  run end:      its end line$' "$KP/loopend.log"; then
+			say "keyedpairs loopend" "crash_probe and the card's chora each ended: the run ended at its end line, and passed" PASS
+		else
+			say "keyedpairs loopend" "crash_probe and the card's chora each ended: exit $kp_rc_loopend, $(kp_head "$KP/loopend.out"), run end: $(sed -n 's/^  run end:      //p' "$KP/loopend.log") ($KP/loopend.out)" WRONG
+		fi
+	fi
+fi
+
+# ── minors ────────────────────────────────────────────────────────────
+# #1117's lesser holes, each fixed and asked here.  Stand-ins in front of the
+# real qemu print a boot of entry 14 to its end, as runend's end does, and:
+#   cutend      its end line, cow_test's count, cut by another writer (#757),
+#               its rest a line later: the run ends at it and passes -- the
+#               loop read the ends on the log as written, waited out its quiet
+#               budget and said the run cut short;
+#   accel       given -accel tcg, -accel kvm and -machine pc,accel=kvm: the
+#               conditions say TCG, KVM and KVM -- any -accel was said KVM,
+#               and -machine's accel= was not read;
+#   header      accelkvm's verdict counts lines of the machine-dependent
+#               boot, which it called self-tests;
+#   gpusession  gpu_server in the bundle, bootfb driving the display, and
+#               gpu_server's session said fifteen seconds after the end line,
+#               past the ten run-x86_64.sh waits for qemu's monitor (#1040):
+#               the run waits for it, ends and passes -- it ended at the end
+#               line, and #1108's check failed it for a session about to come;
+#   gpustuck    gpu_server in the bundle and no word on its display: the run
+#               waits for it, and is cut short naming it;
+# and by --judge, accelkvm's log with a task the kernel killed:
+#   death53     at act_test [53]'s address, as [53] kills them: passed;
+#   deathnear   at 0x53000001, an address [53]'s only begins: FAILED, the
+#               death unexplained -- the exclusion was a substring.
+MINOR_S=20
+if wanted minors; then
+	MN=$OUT/minors
+	mkdir -p "$MN"
+	mn_stand_in() {	# NAME SCRIPT-LINES-FILE [ARGS...]: a guest of entry 14
+		local n=$1 f=$2
+		shift 2
+		mkdir -p "$MN/bin-$n"
+		{
+			echo '#!/bin/bash'
+			echo "# A guest of entry 14 whose run is the minors check's $n (#1117)."
+			echo 'echo "UrMach x86-64: reached 32-bit multiboot entry"'
+			echo 'echo "UrMach x86-64: entering setup_main"'
+			echo 'echo "startup: first thread"'
+			echo 'echo "state_test: PASS — 54 checks on the flavour dispatch: counts, refusals, and 44 words of registers out and back (#408)"'
+			cat "$f"
+			echo 'while :; do sleep 1 & wait $!; done'
+		} > "$MN/bin-$n/qemu-system-x86_64"
+		chmod +x "$MN/bin-$n/qemu-system-x86_64"
+		KEPT_PATH=$PATH
+		PATH=$MN/bin-$n:$PATH
+		UROS_X86_64_LOG="$MN/$n.log" "$REPO/scripts/run-x86_64.sh" "${KVM[@]}" \
+			--entry 14 "$MINOR_S" "$@" > "$MN/$n.out" 2>&1
+		eval "mn_rc_$n=\$?"
+		PATH=$KEPT_PATH
+	}
+	mn_head() {	# FILE: the verdict's first line
+		grep -m1 -E '^  (passed|FAILED|NOT SEEN WHOLE)' "$1" || echo "no verdict"
+	}
+	printf '%s\n' 'echo "cow_test: started"' 'echo "cow_test: 3 of 3 arms passed"' > "$MN/end.sh"
+	{
+		echo 'echo "cow_test: started"'
+		echo 'echo "cow_test: 3 of 3 ar <-cut [t:ffffc0000aaa0000]"'
+		echo 'echo "lock_smoke: 1000 acquire/release cycles, counter ok (#303)"'
+		echo 'echo "[t:ffffc0000aaa0000]-> ms passed"'
+	} > "$MN/cutend.sh"
+	{
+		echo 'echo "=== gpu_server (skeleton, #194) ==="'
+		echo 'echo "bootfb@00:02.0: claimed 00:02.0, 1234:1111 of class 0x030000"'
+		echo 'echo "bootfb@00:02.0: bootfb drives the device"'
+		echo 'echo "cow_test: started"'
+		echo 'echo "cow_test: 3 of 3 arms passed"'
+		echo 'sleep 15'
+		echo "echo \"gpu_server: display: bootfb@00:02.0's session, 1280x800x32, 160x50 characters on 4 surfaces, drawn here and presented there (#970)\""
+	} > "$MN/gpusession.sh"
+	{
+		echo 'echo "=== gpu_server (skeleton, #194) ==="'
+		echo 'echo "cow_test: started"'
+		echo 'echo "cow_test: 3 of 3 arms passed"'
+	} > "$MN/gpustuck.sh"
+	mn_stand_in cutend "$MN/cutend.sh"
+	mn_stand_in acceltcg "$MN/end.sh" -accel tcg
+	mn_stand_in accelkvm "$MN/end.sh" -accel kvm
+	mn_stand_in accelmachine "$MN/end.sh" -machine pc,accel=kvm
+	mn_stand_in gpusession "$MN/gpusession.sh"
+	mn_stand_in gpustuck "$MN/gpustuck.sh"
+	if [ "$mn_rc_cutend" = 0 ] && grep -q '^  passed: reached the end, nothing unexplained' "$MN/cutend.out" &&
+	   grep -q '^  run end:      its end line$' "$MN/cutend.log"; then
+		say "minors cutend" "the end line cut by another writer: the run ended at it, and passed" PASS
+	else
+		say "minors cutend" "the end line cut by another writer: exit $mn_rc_cutend, $(mn_head "$MN/cutend.out"), run end: $(sed -n 's/^  run end:      //p' "$MN/cutend.log") ($MN/cutend.out)" WRONG
+	fi
+	for c in acceltcg:'TCG (asked for on the command line: -accel tcg)' \
+		 accelkvm:'KVM (asked for on the command line)' \
+		 accelmachine:'KVM (asked for on the command line)'; do
+		n=${c%%:*}
+		want=${c#*:}
+		said=$(sed -n 's/^  accelerator:  //p' "$MN/$n.log" | head -n 1)
+		if [ "$said" = "$want" ]; then
+			say "minors $n" "the conditions say \"$said\"" PASS
+		else
+			say "minors $n" "the conditions say \"${said:-nothing}\", where \"$want\" is asked ($MN/$n.log)" WRONG
+		fi
+	done
+	if grep -q '^=== verdict: [0-9]* lines of the machine-dependent boot, under ' "$MN/accelkvm.out"; then
+		say "minors header" "the verdict counts lines of the machine-dependent boot, and says so" PASS
+	else
+		say "minors header" "the verdict's header: $(grep -m1 '^=== verdict' "$MN/accelkvm.out" || echo none) ($MN/accelkvm.out)" WRONG
+	fi
+	if [ "$mn_rc_gpusession" = 0 ] && grep -q '^  passed: reached the end, nothing unexplained' "$MN/gpusession.out" &&
+	   grep -q '^  run end:      its end line$' "$MN/gpusession.log"; then
+		say "minors gpusession" "gpu_server's session said after the end line: waited for, and passed" PASS
+	else
+		say "minors gpusession" "gpu_server's session said after the end line: exit $mn_rc_gpusession, $(mn_head "$MN/gpusession.out") ($MN/gpusession.out)" WRONG
+	fi
+	if [ "$mn_rc_gpustuck" = 1 ] && grep -q "^  FAILED: NOTHING ARRIVED for ${MINOR_S}s" "$MN/gpustuck.out" &&
+	   grep -q 'still waiting for: gpu_server: ' "$MN/gpustuck.out"; then
+		say "minors gpustuck" "gpu_server's word on its display never said: waited for, cut short, named" PASS
+	else
+		say "minors gpustuck" "gpu_server's word on its display never said: exit $mn_rc_gpustuck, $(mn_head "$MN/gpustuck.out") ($MN/gpustuck.out)" WRONG
+	fi
+	if [ "$mn_rc_accelkvm" = 0 ]; then
+		for d in death53:0x5300000 deathnear:0x53000001; do
+			n=${d%%:*}
+			a=${d#*:}
+			awk -v a="$a" '{ print } /^state_test: / { print "exception_no_server: terminating task 0xffffc0000149ccf8 — exception 1, code[0]=0x1 code[1]=" a }' \
+				"$MN/accelkvm.log" > "$MN/$n.log"
+			"$REPO/scripts/run-x86_64.sh" --judge "$MN/$n.log" > "$MN/$n.judge" 2>&1
+			eval "mn_rc_$n=\$?"
+		done
+		if [ "$mn_rc_death53" = 0 ] && grep -q '^  passed: reached the end, nothing unexplained' "$MN/death53.judge"; then
+			say "minors death53" "a task killed at act_test [53]'s address, as [53] kills them: passed" PASS
+		else
+			say "minors death53" "a task killed at act_test [53]'s address: exit $mn_rc_death53, $(mn_head "$MN/death53.judge") ($MN/death53.judge)" WRONG
+		fi
+		if [ "$mn_rc_deathnear" = 1 ] && grep -q '^  FAILED: 1 unexplained:$' "$MN/deathnear.judge" &&
+		   grep -qF 'code[1]=0x53000001' "$MN/deathnear.judge"; then
+			say "minors deathnear" "a task killed at 0x53000001, which [53]'s address only begins: FAILED, the death unexplained" PASS
+		else
+			say "minors deathnear" "a task killed at 0x53000001: exit $mn_rc_deathnear, $(mn_head "$MN/deathnear.judge") ($MN/deathnear.judge)" WRONG
+		fi
+	else
+		say "minors death53 deathnear" "accelkvm's run did not pass, so no log was made from it" "NOT ASKED"
 	fi
 fi
 
