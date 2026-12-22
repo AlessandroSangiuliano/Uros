@@ -30,6 +30,7 @@
 #include <cpu/pci_cfg.h>
 #include <cpu/pci_msix.h>
 #include <cpu/pci_msi.h>	/* #977: a message without a table */
+#include <cpu/pci_tree.h>	/* #610: whose id a request carries */
 #include "pci_bar.h"		/* #457: the decode, in the kernel too */	/* #457: a device's own MSI-X table */
 #include <device/device_machdep.h>
 #include <device/pci.h>		/* #457: the capability list */	/* #457: claim a line as a driver does */
@@ -6629,6 +6630,28 @@ static void pci_cfg_selftest(void)
  */
 #define	PCI_CAP_SEEN_MAX	16
 
+/*
+ * #610: the bridges, out of a configuration space written in pci_tree.c: most
+ * boards booted here have a PCI Express port or no bridge at all, and what a
+ * conventional bridge or a PCI Express to PCI one does to an id would be asked
+ * of none.
+ */
+static void pci_tree_selftest(void)
+{
+	unsigned ran = 0, wrong = 0;
+	int ok = pci_tree_check(&ran, &wrong);
+
+	kputs("UrMach x86-64: pci tree: ");
+	kputdec(ran);
+	kputs(" questions of a literal configuration space, ");
+	kputdec(wrong);
+	kputs(" wrong");
+	kputs(ok ? " — the buses behind each bridge, and the id a function's"
+		   " requests carry past it (#610)\r\n"
+		 : " — WRONG, a function whose requests carry another's id would"
+		   " be given a domain its DMA does not go through (#610)\r\n");
+}
+
 static void pci_cap_selftest(void)
 {
 	unsigned	listed = 0;	/* capabilities the devices list  */
@@ -12124,6 +12147,7 @@ void x86_64_boot(uint32_t magic, uint32_t info)
 	timer_selftest();
 	pci_cfg_selftest();
 	pci_cap_selftest();
+	pci_tree_selftest();		/* #610 */
 	/*
 	 * #598: the I/O APIC is masked before -i can turn remapping on, so
 	 * whatever the firmware left routed never reaches an engine that
