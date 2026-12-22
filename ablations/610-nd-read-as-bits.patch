@@ -5,10 +5,10 @@ Run: --entry 0 300 -smp 1
 Expect: domain id cases, 2 wrong — WRONG
 
 diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c b/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c
-index 24e87bd2d..a91889c31 100644
+index 16ada5d44..f55c3ccc7 100644
 --- a/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c
 +++ b/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c
-@@ -2095,7 +2095,7 @@ unsigned iommu_vtd_domain_ids(uint64_t cap)
+@@ -2113,7 +2113,7 @@ unsigned iommu_vtd_domain_ids(uint64_t cap)
  {
  	unsigned nd = VTD_CAP_ND(cap);
  

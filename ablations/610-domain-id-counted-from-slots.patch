@@ -1,18 +1,18 @@
 Kind: ablation
 Issue: #610
-Takes out: domain_id_pick()'s search -- a new domain is given `n + 1', the count of live domains plus one, as domain_open() gave it: the first device domain gets 1, pass-through's id, and after a release has moved the last slot into the freed one the next gets the id of one still live; nor is the engines' CAP.ND asked
+Takes out: domain_id_pick()'s search -- a new domain is given `n + 1', the count of live domains plus one, as domain_open() gave it: the first device domain gets 1, pass-through's id, and after a release has moved the last slot into the freed one the next gets the id of one still live; nor are the engines' CAP.ND and the retired ids asked
 Run: --entry 0 300 -smp 1
-Expect: domain id cases, 7 wrong — WRONG
+Expect: domain id cases, 8 wrong — WRONG
 
 diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu.c b/uros/src/mach_kernel/x86_64/cpu/iommu.c
-index 3e6bea4c4..037e2ca5c 100644
+index a93f17613..a2fc726bd 100644
 --- a/uros/src/mach_kernel/x86_64/cpu/iommu.c
 +++ b/uros/src/mach_kernel/x86_64/cpu/iommu.c
-@@ -3595,6 +3595,7 @@ static unsigned domain_id_limit(void)
- static uint16_t domain_id_pick(const struct device_domain *slots, unsigned n,
+@@ -3635,6 +3635,7 @@ static uint16_t domain_id_pick(const struct device_domain *slots, unsigned n,
+ 			       const uint16_t *retired, unsigned nretired,
  			       unsigned limit)
  {
 +	return (uint16_t)(n + 1u);
  	for (unsigned id = IOMMU_DOMAIN_FIRST_ID;
  	     id < limit && id < IOMMU_FAULT_NO_DOMAIN; id++) {
- 		unsigned i;
+ 		unsigned i, k;
