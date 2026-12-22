@@ -543,19 +543,35 @@ uint64_t iommu_amd_ring_slot(unsigned unit, unsigned slot);
  * -- while the same QEMU under TCG does.  So "covered by nobody" is something
  * a firmware really writes, and something this had better be able to say.
  *
- * ⚠️ A bridge scope covers everything BEHIND it, and resolving that means
- * reading secondary bus numbers out of configuration space.  This does not do
- * that: a device behind a bridge named in a scope is reported as uncovered,
- * which errs toward saying "unpoliced" about something that may be policed.
- * The other direction would be the dangerous one.
+ * A bridge scope covers the bridge and everything BEHIND it, and a scope with a
+ * longer path covers the device at its end, both read in the PCI tree (#610,
+ * iommu_scope.located).  Where the tree does not follow the path the scope
+ * covers nothing: that errs toward saying "unpoliced" about something that may
+ * be policed, and the other direction would be the dangerous one.
  *
- * #610: and only a PCI function's or a bridge's scope reached in one hop
- * covers anything.  An I/O APIC's, an HPET's or a namespace's scope, and the
- * first hop of a deeper route, were each taken as covering the function at
- * their numbers.  An uncovered device is now refused a domain: no grant, no
- * identity request, and iommu_domain_confined() says no of it.
+ * #610: and only a PCI function's or a bridge's scope covers anything.  An I/O
+ * APIC's, an HPET's or a namespace's was taken as covering the function at its
+ * numbers.  An uncovered device is now refused a domain: no grant, no identity
+ * request, and iommu_domain_confined() says no of it.
  */
 int iommu_unit_for(uint16_t segment, uint8_t bus, uint8_t dev, uint8_t func);
+
+/*
+ * #610: whether a function's requests carry an id that is not its own alone,
+ * and in *as the id they carry: what is behind a conventional PCI bridge sends
+ * as the bridge, what is behind a PCI Express to PCI one may send as the first
+ * function of the bus behind it (<cpu/pci_tree.h>), and the IVRS names others
+ * (iommu_scope.aliased).
+ *
+ * 🔴 SUCH A FUNCTION IS GIVEN NO DOMAIN AND NO REMAPPED MESSAGE, and its grants
+ * are refused, as an uncovered one's are.  An engine finds a domain by the id a
+ * request carries: under the function's own numbers its DMA went on passing
+ * through, to the physical address its IOVA happened to be, and
+ * iommu_domain_confined() said yes of it.  All that share an id can only be
+ * put in one domain together (VT-d Rev 5.20 §3.12.1), which this kernel's
+ * domains, one device each, cannot say.
+ */
+int iommu_shares_id(uint16_t bdf, uint16_t *as);
 
 /*
  * ── Stage 2a: the tables, built and read back, hardware untouched ────
@@ -1290,6 +1306,22 @@ int iommu_domain_id_check(unsigned *ran, unsigned *wrong);
  * is right.
  */
 int iommu_coverage_check(unsigned *ran, unsigned *wrong);
+
+/*
+ * #610: whose id a function sends as, on literal tables.  Non-zero when every
+ * case is right.
+ */
+int iommu_alias_check(unsigned *ran, unsigned *wrong);
+
+/*
+ * #610: and this machine's own functions that share an id, each asked for a
+ * domain and for a remapped message through `slot', which nothing may be using
+ * yet, and refused both.  Answers how many there are, the first in *first and
+ * the id it sends as in *as, and how many of the requests were granted.  None
+ * where nothing is translated.  From a thread.
+ */
+unsigned iommu_shared_id_check(unsigned slot, uint16_t *first, uint16_t *as,
+			       unsigned *wrong);
 
 /*
  * #610: an attach whose invalidation fails, on an entry of the boot's own in

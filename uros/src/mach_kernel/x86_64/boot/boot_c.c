@@ -7342,12 +7342,32 @@ static void iommu_selftest(void)
 		kputdec(wrong);
 		kputs(" wrong");
 		kputs(ok ? " — a function is covered by the scope that names it,"
-			   " a range or the rest of its segment, and not by an"
-			   " I/O APIC's, an HPET's or a namespace's numbers, nor"
-			   " by a route's first hop (#610)\r\n"
+			   " a range, a bridge above it or the rest of its"
+			   " segment, and not by an I/O APIC's, an HPET's or a"
+			   " namespace's numbers, nor by a route that ends"
+			   " nowhere (#610)\r\n"
 			 : " — WRONG, a device behind no engine would be given a"
 			   " domain no engine reads, its DMA reaching physical"
 			   " memory at the address it was told (#610)\r\n");
+	}
+
+	/*
+	 * #610: and whose id its requests carry, by the IVRS's alias entries
+	 * and past a bridge: such a function was given a domain of its own.
+	 */
+	{
+		unsigned ran = 0, wrong = 0;
+		int ok = iommu_alias_check(&ran, &wrong);
+
+		kputs("UrMach x86-64: ");
+		kputdec(ran);
+		kputs(" questions of whose id a function sends as, ");
+		kputdec(wrong);
+		kputs(" wrong");
+		kputs(ok ? " — another's by an alias entry or past a bridge, and"
+			   " its own where nothing else sends it (#610)\r\n"
+			 : " — WRONG, a function would be given a domain that its"
+			   " own requests do not go through (#610)\r\n");
 	}
 
 	/*

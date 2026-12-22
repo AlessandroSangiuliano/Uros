@@ -70,6 +70,7 @@
 #include <trap/refused_fault_test.h>	/* #750: -j */
 #include <sync/mutex_uaf_test.h>	/* #753: -u */
 #include <cpu/hwp.h>		/* #736 */
+#include <cpu/iommu.h>		/* #610: whose id a function sends as */
 #include <cpu/pmc.h>		/* #804 */
 #include <thread/fpu_stress.h>	/* #408: -F, vector state across preemption */
 #include <thread/state_test.h>	/* #408: the thread state flavour dispatch */
@@ -423,6 +424,35 @@ current_stack_selftest(void)
 	       ? "WRONG, stack_privilege() recorded another" : "PASS");
 }
 
+#if	UROS_DEVELOPMENT
+/*
+ * #610: the functions of this machine whose requests carry an id that is not
+ * their own alone -- behind a conventional PCI bridge, or by the IVRS's alias
+ * entries -- are refused a domain and a remapped message, asked of each.
+ * Nothing is said where there are none, or where nothing is translated.
+ */
+static void
+shared_id_check(void)
+{
+	uint16_t	first = 0, as = 0;
+	unsigned	wrong = 0, n = iommu_shared_id_check(0, &first, &as, &wrong);
+
+	if (n == 0)
+		return;
+	printf("startup: iommu: %u function(s) share the id their requests "
+	       "carry, %02x:%02x.%u the first, sending as %02x:%02x.%u: %s "
+	       "(#610)\n", n, (unsigned) (first >> 8),
+	       (unsigned) ((first >> 3) & 0x1f), (unsigned) (first & 7),
+	       (unsigned) (as >> 8), (unsigned) ((as >> 3) & 0x1f),
+	       (unsigned) (as & 7),
+	       wrong != 0 ? "WRONG, one was given a domain or a remapped "
+			    "message, and its requests go through another's" :
+	       iommu_interrupts_remapped()
+	       ? "each refused a domain and a remapped message"
+	       : "each refused a domain");
+}
+#endif	/* UROS_DEVELOPMENT: a release kernel tests nothing */
+
 /*
  * 🔴 THE AST MESSAGE IS HELD BY A RAISED LEVEL, AND ACKNOWLEDGED ONCE (#748).
  *
@@ -723,6 +753,15 @@ machine_processors_ready(void)
 		 * keeps the time.
 		 */
 		tick_hold_test();
+
+		/*
+		 * #610: a function whose requests carry an id that is not its
+		 * own alone is refused a domain and a remapped message, on a
+		 * machine that translates and has one.  Here because a domain's
+		 * lock is a mutex, and before bootstrap because no driver holds
+		 * a message's slot yet.
+		 */
+		shared_id_check();
 #endif	/* UROS_DEVELOPMENT */
 
 		/*

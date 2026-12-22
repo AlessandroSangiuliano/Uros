@@ -15,8 +15,10 @@
 #include <cpu/iommu_backend.h>
 #include <cpu/ioapic.h>		/* no pin routed before -i, #598 */
 #include <cpu/lapic.h>		/* the mode the entries are for, #659 */
-#include <cpu/pci_tree.h>	/* the routes through bridges, #610 */
+#include <cpu/pci_cfg.h>		/* which of them are there, #610 */
+#include <cpu/pci_tree.h>	/* whose id a request carries, #610 */
 #include <cpu/regs.h>		/* cpu_has_cmpxchg16b, #598 */
+#include <device/pci.h>
 #include <sync/atomic.h>	/* iommu_store_entry16(), #598's C20 */
 #include <kern/kalloc.h>	/* an identity grant's page list, #599 */
 #include <kern/lock.h>		/* iommu_domain_lock, #599 */
@@ -595,6 +597,8 @@ int iommu_remap_pin(unsigned pin, uint8_t vector, uint32_t apic_id,
 				   active_low, lo, hi);
 }
 
+static int polices_alone(uint16_t bdf);	/* below, beside iommu_unit_for() */
+
 int iommu_remap_msi(unsigned slot, uint16_t bdf, uint8_t vector,
 		    uint32_t apic_id, uint64_t *address, uint32_t *data)
 {
@@ -602,12 +606,13 @@ int iommu_remap_msi(unsigned slot, uint16_t bdf, uint8_t vector,
 		return 0;
 
 	/*
-	 * #610: and only for a function an engine covers.  An uncovered one
-	 * was given an entry and a remappable-format message that no engine
-	 * decodes; refused, its caller refuses the message.
+	 * #610: and only for a function an engine polices by itself.  An
+	 * uncovered one was given an entry and a remappable-format message
+	 * that no engine decodes, and one that sends as another an entry for
+	 * an id its message does not carry; refused, its caller refuses the
+	 * message.
 	 */
-	if (iommu_unit_for(0, (uint8_t)(bdf >> 8), (uint8_t)((bdf >> 3) & 0x1F),
-			   (uint8_t)(bdf & 7)) < 0)
+	if (!polices_alone(bdf))
 		return 0;
 
 	if (found_vendor == IOMMU_AMD)
@@ -2410,27 +2415,20 @@ static int entries_agree(void)
 }
 
 /*
- * Whether one scope's range contains this device.
- *
- * #610: only a PCI function's or a bridge's scope, reached in one hop.  An I/O
- * APIC's, an HPET's or a namespace's names something that is not a PCI device
- * -- its bus, device and function are a requester id the engine remaps
- * interrupts from, not a function a driver programs -- and a scope of more
- * than one hop names the first bridge of a route, whose bus is not the
- * device's (struct iommu_scope's depth).  Each was taken as covering the
- * function at those numbers, so an engine that named none was said to police
- * it, and a grant gave it a domain no engine reads.
+ * Whether one scope's numbers contain this bus, device and function, whatever
+ * its kind: inside its range, or on a bus behind the bridge it names (#610).  A
+ * scope the PCI tree could not follow to its end holds nothing, since its
+ * numbers are the first bridge's of a route (struct iommu_scope's located).
  */
-static int scope_covers(const struct iommu_scope *s, uint16_t segment,
-			uint8_t bus, uint8_t dev, uint8_t func)
+static int scope_holds(const struct iommu_scope *s, uint16_t segment,
+		       uint8_t bus, uint8_t dev, uint8_t func)
 {
 	uint32_t want, first, last;
 
-	if (s->segment != segment)
+	if (s->segment != segment || !s->located)
 		return 0;
-	if ((s->kind != IOMMU_SCOPE_ENDPOINT && s->kind != IOMMU_SCOPE_BRIDGE)
-	    || s->depth > 1)
-		return 0;
+	if (s->below_first != 0 && bus >= s->below_first && bus <= s->below_last)
+		return 1;
 
 	/*
 	 * Compared as one number rather than three, because a range is
@@ -2444,6 +2442,23 @@ static int scope_covers(const struct iommu_scope *s, uint16_t segment,
 	      | s->last_func;
 
 	return want >= first && want <= last;
+}
+
+/*
+ * Whether one scope says its engine polices this device.
+ *
+ * #610: only a PCI function's or a bridge's does.  An I/O APIC's, an HPET's or
+ * a namespace's names something that is not a PCI device -- its bus, device
+ * and function are a requester id the engine remaps interrupts from, not a
+ * function a driver programs.  Each was taken as covering the function at
+ * those numbers, so an engine that named none was said to police it, and a
+ * grant gave it a domain no engine reads.
+ */
+static int scope_covers(const struct iommu_scope *s, uint16_t segment,
+			uint8_t bus, uint8_t dev, uint8_t func)
+{
+	return (s->kind == IOMMU_SCOPE_ENDPOINT || s->kind == IOMMU_SCOPE_BRIDGE)
+	    && scope_holds(s, segment, bus, dev, func);
 }
 
 /*
@@ -2481,6 +2496,59 @@ static int unit_for_in(const struct iommu_unit *us, unsigned n,
 int iommu_unit_for(uint16_t segment, uint8_t bus, uint8_t dev, uint8_t func)
 {
 	return unit_for_in(units, nunits, scopes, segment, bus, dev, func);
+}
+
+/*
+ * #610: whether a function's requests carry an id that is not its own alone --
+ * a bridge above it puts another in its place, or the IVRS says it sends as
+ * another, or others send as it.  *as is the id they carry.  An engine finds
+ * the domain by that id, so one given to the function under its own numbers is
+ * one its DMA does not go through.
+ */
+static int shares_id_in(const struct iommu_scope *sc, unsigned n,
+			const struct pci_above *above, uint16_t bdf,
+			uint16_t *as)
+{
+	if (pci_tree_shares_id(above, bdf, as) != PCI_ABOVE_NONE)
+		return 1;
+
+	for (unsigned i = 0; i < n; i++) {
+		const struct iommu_scope *s = &sc[i];
+		int one = s->bus == s->last_bus && s->dev == s->last_dev
+		       && s->func == s->last_func;
+
+		if (!s->aliased || s->segment != 0)
+			continue;
+		if (one && s->alias == ((s->bus << 8) | (s->dev << 3) | s->func))
+			continue;	/* it sends as itself, alone */
+		if (s->alias == bdf
+		    || scope_holds(s, 0, (uint8_t)(bdf >> 8),
+				   (uint8_t)((bdf >> 3) & 0x1F),
+				   (uint8_t)(bdf & 7))) {
+			*as = s->alias;
+			return 1;
+		}
+	}
+	return 0;
+}
+
+int iommu_shares_id(uint16_t bdf, uint16_t *as)
+{
+	return shares_id_in(scopes, nscopes, pci_tree(), bdf, as);
+}
+
+/*
+ * #610: whether an engine polices this function by itself: one covers it, and
+ * what it sends carries its own id and nothing else's does.
+ */
+static int polices_alone(uint16_t bdf)
+{
+	uint16_t as;
+
+	return iommu_unit_for(0, (uint8_t)(bdf >> 8),
+			      (uint8_t)((bdf >> 3) & 0x1F),
+			      (uint8_t)(bdf & 7)) >= 0
+	    && !iommu_shares_id(bdf, &as);
 }
 
 /*
@@ -3897,6 +3965,24 @@ static uint16_t	retired_ids[IOMMU_MAX_DEVICE_DOMAINS];
 static unsigned	nretired_ids;
 
 /*
+ * Whether a refusal of this device's domain is still to be said.  Under
+ * iommu_domain_lock.
+ */
+static int say_once(uint16_t bdf)
+{
+	static uint16_t	said[8];
+	static unsigned	nsaid;
+
+	for (unsigned k = 0; k < nsaid; k++)
+		if (said[k] == bdf)
+			return 0;
+	if (nsaid == 8)
+		return 0;
+	said[nsaid++] = bdf;
+	return 1;
+}
+
+/*
  * Create a device's domain and move it into it, in that order, atomically as
  * far as anything outside can tell: a slot is claimed only once both halves
  * have succeeded.
@@ -3918,27 +4004,34 @@ static struct device_domain *domain_open(uint16_t bdf, int identity)
 		return 0;
 
 	/*
-	 * 🔴 #610: and only for a device an engine covers.  This asked only
-	 * iommu_can_isolate(), which answers for the machine: a device behind
-	 * no engine was given a domain no engine reads, an IOVA its DMA then
-	 * used as a physical address, and iommu_domain_confined() said yes of
-	 * it.  Refused here, the grant, the identity request and the claim to
-	 * be confined are refused with it; said once a device.
+	 * 🔴 #610: and only for a device an engine polices by itself.  This
+	 * asked only iommu_can_isolate(), which answers for the machine: a
+	 * device behind no engine was given a domain no engine reads, and one
+	 * whose requests carry a bridge's id a domain they do not go through,
+	 * and either an IOVA its DMA then used as a physical address, with
+	 * iommu_domain_confined() saying yes of it.  Refused here, the grant,
+	 * the identity request and the claim to be confined are refused with
+	 * it; said once a device.
 	 */
-	if (iommu_unit_for(0, (uint8_t)(bdf >> 8), (uint8_t)((bdf >> 3) & 0x1F),
-			   (uint8_t)(bdf & 7)) < 0) {
-		static uint16_t	said[8];
-		static unsigned	nsaid;
-		unsigned	k;
+	if (!polices_alone(bdf)) {
+		if (say_once(bdf)) {
+			uint16_t as;
 
-		for (k = 0; k < nsaid && said[k] != bdf; k++)
-			;
-		if (k == nsaid && nsaid < 8) {
-			said[nsaid++] = bdf;
-			printf("iommu: %02x:%02x.%u is covered by no engine, so it "
-			       "is given no domain and its grants are refused "
-			       "(#610)\n", (unsigned)(bdf >> 8),
-			       (unsigned)((bdf >> 3) & 0x1F), (unsigned)(bdf & 7));
+			if (iommu_shares_id(bdf, &as))
+				printf("iommu: %02x:%02x.%u sends as %02x:%02x.%u, "
+				       "an id that is not its own alone, so it is "
+				       "given no domain and its grants are refused "
+				       "(#610)\n", (unsigned)(bdf >> 8),
+				       (unsigned)((bdf >> 3) & 0x1F),
+				       (unsigned)(bdf & 7), (unsigned)(as >> 8),
+				       (unsigned)((as >> 3) & 0x1F),
+				       (unsigned)(as & 7));
+			else
+				printf("iommu: %02x:%02x.%u is covered by no engine, "
+				       "so it is given no domain and its grants are "
+				       "refused (#610)\n", (unsigned)(bdf >> 8),
+				       (unsigned)((bdf >> 3) & 0x1F),
+				       (unsigned)(bdf & 7));
 		}
 		return 0;
 	}
@@ -5136,22 +5229,36 @@ int iommu_domain_id_check(unsigned *ran, unsigned *wrong)
 /*
  * #610: which engine covers a function, asked of literal tables at every boot
  * through unit_for_in(), which iommu_unit_for() asks of this machine's.  Unit
- * 0 names a function, an I/O APIC, an HPET, a namespace, a route of two hops,
- * a range as AMD's tables give one, and a bridge of another segment; the
- * second table adds unit 1, which claims the rest of segment 0.
+ * 0 names a function, an I/O APIC, an HPET, a namespace, a route whose first
+ * bridge is not there, a range as AMD's tables give one, a bridge of another
+ * segment, a device two hops away and a bridge with buses 4 to 6 behind it;
+ * the second table adds unit 1, which claims the rest of segment 0.
  */
-#define	COVER_SCOPE(k, b, d, f, lb, ld, lf, dep, seg) \
+#define	COVER_SCOPE(k, b, d, f, lb, ld, lf, dep, seg, loc, b1, b2) \
 	{ .kind = (k), .segment = (seg), .bus = (b), .dev = (d), .func = (f), \
-	  .last_bus = (lb), .last_dev = (ld), .last_func = (lf), .depth = (dep) }
+	  .last_bus = (lb), .last_dev = (ld), .last_func = (lf), \
+	  .depth = (dep), .located = (loc), .below_first = (b1), \
+	  .below_last = (b2) }
 
 static const struct iommu_scope cover_scopes[] = {
-	COVER_SCOPE(IOMMU_SCOPE_ENDPOINT, 0x00, 0x1f, 0, 0x00, 0x1f, 0, 1, 0),
-	COVER_SCOPE(IOMMU_SCOPE_IOAPIC, 0xf0, 0x1f, 0, 0xf0, 0x1f, 0, 1, 0),
-	COVER_SCOPE(IOMMU_SCOPE_HPET, 0x00, 0x1e, 6, 0x00, 0x1e, 6, 1, 0),
-	COVER_SCOPE(IOMMU_SCOPE_NAMESPACE, 0x00, 0x15, 0, 0x00, 0x15, 0, 1, 0),
-	COVER_SCOPE(IOMMU_SCOPE_ENDPOINT, 0x00, 0x1c, 0, 0x00, 0x1c, 0, 2, 0),
-	COVER_SCOPE(IOMMU_SCOPE_ENDPOINT, 0x01, 0x00, 0, 0x01, 0x1f, 7, 1, 0),
-	COVER_SCOPE(IOMMU_SCOPE_BRIDGE, 0x00, 0x01, 0, 0x00, 0x01, 0, 1, 1),
+	COVER_SCOPE(IOMMU_SCOPE_ENDPOINT, 0x00, 0x1f, 0, 0x00, 0x1f, 0, 1, 0,
+		    1, 0, 0),
+	COVER_SCOPE(IOMMU_SCOPE_IOAPIC, 0xf0, 0x1f, 0, 0xf0, 0x1f, 0, 1, 0,
+		    1, 0, 0),
+	COVER_SCOPE(IOMMU_SCOPE_HPET, 0x00, 0x1e, 6, 0x00, 0x1e, 6, 1, 0,
+		    1, 0, 0),
+	COVER_SCOPE(IOMMU_SCOPE_NAMESPACE, 0x00, 0x15, 0, 0x00, 0x15, 0, 1, 0,
+		    1, 0, 0),
+	COVER_SCOPE(IOMMU_SCOPE_ENDPOINT, 0x00, 0x1c, 0, 0x00, 0x1c, 0, 2, 0,
+		    0, 0, 0),
+	COVER_SCOPE(IOMMU_SCOPE_ENDPOINT, 0x01, 0x00, 0, 0x01, 0x1f, 7, 1, 0,
+		    1, 0, 0),
+	COVER_SCOPE(IOMMU_SCOPE_BRIDGE, 0x00, 0x01, 0, 0x00, 0x01, 0, 1, 1,
+		    1, 8, 9),
+	COVER_SCOPE(IOMMU_SCOPE_ENDPOINT, 0x03, 0x02, 1, 0x03, 0x02, 1, 2, 0,
+		    1, 0, 0),
+	COVER_SCOPE(IOMMU_SCOPE_BRIDGE, 0x00, 0x1b, 0, 0x00, 0x1b, 0, 1, 0,
+		    1, 4, 6),
 };
 
 #undef	COVER_SCOPE
@@ -5171,9 +5278,16 @@ int iommu_coverage_check(unsigned *ran, unsigned *wrong)
 		{ 1, 0, 0xf0, 0x1f, 0, -1 },	/* the I/O APIC's numbers */
 		{ 1, 0, 0x00, 0x1e, 6, -1 },	/* the HPET's */
 		{ 1, 0, 0x00, 0x15, 0, -1 },	/* the namespace's */
-		{ 1, 0, 0x00, 0x1c, 0, -1 },	/* the first hop of two */
+		{ 1, 0, 0x00, 0x1c, 0, -1 },	/* a route that ends nowhere */
 		{ 1, 0, 0x01, 0x10, 3,  0 },	/* inside the range */
 		{ 1, 0, 0x00, 0x01, 0, -1 },	/* the bridge is segment 1's */
+		{ 1, 0, 0x08, 0x00, 0, -1 },	/* and so are its buses */
+		{ 1, 0, 0x03, 0x02, 1,  0 },	/* a device two hops away */
+		{ 1, 0, 0x03, 0x02, 0, -1 },	/* and not its neighbour */
+		{ 1, 0, 0x00, 0x1b, 0,  0 },	/* the bridge of a hierarchy */
+		{ 1, 0, 0x04, 0x00, 0,  0 },	/* the first bus behind it */
+		{ 1, 0, 0x06, 0x1f, 7,  0 },	/* and the last */
+		{ 1, 0, 0x07, 0x00, 0, -1 },	/* and the one after */
 		{ 2, 0, 0x00, 0x02, 0,  1 },	/* the rest: the catch-all */
 		{ 2, 0, 0x00, 0x1f, 0,  0 },	/* named beats the rest */
 		{ 2, 0, 0xf0, 0x1f, 0,  1 },	/* not named: the rest */
@@ -5202,6 +5316,124 @@ int iommu_coverage_check(unsigned *ran, unsigned *wrong)
 	if (wrong)
 		*wrong = w;
 	return w == 0;
+}
+
+/*
+ * #610: whose id a function's requests carry, on literal tables -- the IVRS's
+ * alias entries, a range that sends as its first, a function that sends as
+ * another and one that sends as itself, and a bus behind a PCI Express to PCI
+ * bridge, whose tree pci_tree_check() asks of a configuration space.
+ */
+#define	ALIAS_SCOPE(b, d, f, lb, ld, lf, a) \
+	{ .kind = IOMMU_SCOPE_ENDPOINT, .bus = (b), .dev = (d), .func = (f), \
+	  .last_bus = (lb), .last_dev = (ld), .last_func = (lf), .depth = 1, \
+	  .located = 1, .aliased = 1, .alias = (a) }
+
+static const struct iommu_scope alias_scopes[] = {
+	ALIAS_SCOPE(0x01, 0x00, 0, 0x01, 0x1f, 7, 0x0100),
+	ALIAS_SCOPE(0x03, 0x02, 0, 0x03, 0x02, 0, 0x0300),
+	ALIAS_SCOPE(0x04, 0x00, 0, 0x04, 0x00, 0, 0x0400),
+};
+
+#undef	ALIAS_SCOPE
+
+int iommu_alias_check(unsigned *ran, unsigned *wrong)
+{
+	static const struct {
+		uint16_t	bdf;
+		int		shares;
+		uint16_t	as;
+	} cases[] = {
+		{ 0x0128, 1, 0x0100 },	/* in a range that sends as its first */
+		{ 0x0100, 1, 0x0100 },	/* and that first, others' id too     */
+		{ 0x0310, 1, 0x0300 },	/* one that sends as another          */
+		{ 0x0300, 1, 0x0300 },	/* and that other                     */
+		{ 0x0308, 0, 0x0308 },	/* its neighbour, that does neither   */
+		{ 0x0400, 0, 0x0400 },	/* one that sends as itself           */
+		{ 0x0218, 1, 0x0200 },	/* behind the bridge, in no entry     */
+		{ 0x00e0, 0, 0x00e0 },	/* and that bridge                    */
+	};
+	static struct pci_above	above[PCI_TREE_BUSES];
+	unsigned r = 0, w = 0;
+
+	above[2].kind = PCI_ABOVE_PCIE_TO_PCI;
+	above[2].last = 2;
+	above[2].bridge = 0x00e0;
+
+	for (unsigned i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+		uint16_t as = 0xFFFFu;
+
+		r++;
+		if (shares_id_in(alias_scopes,
+				 sizeof(alias_scopes) / sizeof(alias_scopes[0]),
+				 above, cases[i].bdf, &as) != cases[i].shares
+		    || as != cases[i].as)
+			w++;
+	}
+
+	*ran = r;
+	*wrong = w;
+	return w == 0;
+}
+
+/*
+ * #610: and the refusal, of this machine's own functions that share an id,
+ * where it has one: a request for a domain and, where interrupts are remapped,
+ * one for a message, each refused.  In thread context, since a domain's lock
+ * is a mutex, and before any driver, since `slot' is then nobody's.
+ */
+unsigned iommu_shared_id_check(unsigned slot, uint16_t *first, uint16_t *as,
+			       unsigned *wrong)
+{
+	unsigned n = 0, w = 0, any = 0;
+
+	for (unsigned b = 0; b < PCI_TREE_BUSES; b++)
+		any |= pci_tree()[b].kind == PCI_ABOVE_BRIDGE
+		    || pci_tree()[b].kind == PCI_ABOVE_PCIE_TO_PCI;
+	for (unsigned i = 0; i < nscopes; i++)
+		any |= scopes[i].aliased;
+
+	*wrong = 0;
+	if (!any || !iommu_can_isolate())
+		return 0;
+
+	for (unsigned id = 0; id < 0x10000u; id++) {
+		uint8_t bus = (uint8_t)(id >> 8), dev = (uint8_t)((id >> 3) & 0x1F);
+		uint16_t sends;
+		uint64_t address = 0;
+		uint32_t data = 0;
+
+		/*
+		 * Function 0 first, and the seven others only where it says it
+		 * has more than one: a device that ignores the function number
+		 * answers for all eight.
+		 */
+		if (!iommu_shares_id((uint16_t)id, &sends)
+		    || pci_cfg_read(0, bus, dev, 0, PCI_VENDOR_ID) == 0xFFFFFFFFu
+		    || ((id & 7) != 0
+			&& (!(PCI_HEADER_TYPE_OF(pci_cfg_read(0, bus, dev, 0,
+							      PCI_HDR_DWORD))
+			      & PCI_HEADER_MULTIFUNC)
+			    || pci_cfg_read(0, bus, dev, (uint8_t)(id & 7),
+					    PCI_VENDOR_ID) == 0xFFFFFFFFu)))
+			continue;
+
+		if (n++ == 0) {
+			*first = (uint16_t)id;
+			*as = sends;
+		}
+		if (iommu_domain_identity((uint16_t)id)) {
+			w++;
+			(void) iommu_domain_release((uint16_t)id);
+		}
+		if (iommu_interrupts_remapped()
+		    && iommu_remap_msi(slot, (uint16_t)id, 0x40, 0, &address,
+				       &data))
+			w++;
+	}
+
+	*wrong = w;
+	return n;
 }
 
 /*
