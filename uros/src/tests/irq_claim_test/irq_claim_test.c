@@ -1506,18 +1506,53 @@ arm_ten_a_deadline_takes_back_what_the_claim_made(void)
  * (#972), and a line held while the disk's driver starts is one it does not
  * get (#1049).
  */
-#define IQ_LATE_MS	20u	/* the second thread, once it is asking */
-#define IQ_LATE_TRIES	250	/* and how often its word is looked for */
+#define IQ_LATE_MS	20u	/* between two looks at the second thread */
+#define IQ_LATE_TRIES	250	/* and how many there are */
+
+/*
+ * The second thread, waited for until it is inside its call, for a patience of
+ * five seconds: its word that it is asking, its port, and then the kernel's
+ * word that it is blocked, or gone, in two looks running -- or, of one that
+ * asks over and over, a slot it was given.
+ *
+ * 🔴 ITS WORD WAS NOT ENOUGH.  Beside the other tests, at one processor, it
+ * lost the processor between saying so and making the call, for longer than the
+ * 20 ms it was then given, and the claim ended under a call not made yet: the
+ * arm passed, having asked nothing.
+ */
+static void
+late_goes_in(const volatile mach_port_t *thread,
+	     const volatile unsigned int *given)
+{
+	int	tries, still = 0;
+
+	for (tries = 0; still < 2 && tries < IQ_LATE_TRIES; tries++) {
+		thread_basic_info_data_t	info;
+		mach_msg_type_number_t		n = THREAD_BASIC_INFO_COUNT;
+
+		if (given != NULL && *given != 0)
+			break;
+		if (*thread != MACH_PORT_NULL
+		    && (thread_info(*thread, THREAD_BASIC_INFO,
+				    (thread_info_t)&info, &n) != KERN_SUCCESS
+			|| info.run_state != TH_STATE_RUNNING))
+			still++;
+		else
+			still = 0;
+		(void) thread_switch(MACH_PORT_NULL, SWITCH_OPTION_WAIT,
+				     IQ_LATE_MS);
+	}
+}
 
 struct late_irq {
 	unsigned int	line;		/* zero for a message-signalled slot */
 	mach_port_t	port;
-	volatile int	in;		/* it is asking */
+	volatile mach_port_t thread;	/* itself, once it is asking */
 	volatile int	stop;		/* the revocation failed: give up */
 	kern_return_t	kr;		/* the answer that ended the asking */
 	int		left;		/* one was given, and not given back */
 	natural_t	slot;		/* which */
-	unsigned int	given;
+	volatile unsigned int given;
 };
 
 static void *
@@ -1527,7 +1562,7 @@ late_irq_thread(void *arg)
 	natural_t	bus = nic_bdf >> 8, dev = (nic_bdf >> 3) & 0x1F;
 	natural_t	fn = nic_bdf & 0x7, cfg = 0, slot = 0;
 
-	l->in = 1;
+	l->thread = mach_thread_self();
 	if (l->line != 0) {
 		l->kr = device_intr_register(master_device, l->line, l->port,
 					     MACH_MSG_TYPE_MAKE_SEND);
@@ -1565,7 +1600,6 @@ late_irq_arm(int n, unsigned int line)
 	kern_return_t	k_claim, k_rev = KERN_FAILURE;
 	kern_return_t	k_unreg = KERN_INVALID_ARGUMENT;
 	const char	*kind = line != 0 ? "line" : "message-signalled slot";
-	int		tries;
 
 	memset(&l, 0, sizeof(l));
 	l.line = line;
@@ -1587,19 +1621,13 @@ late_irq_arm(int n, unsigned int line)
 			(void) cap_revoke(tok.cap_id);
 		return 0;
 	}
-	/*
-	 * Its word, for a patience of five seconds, and not a time: beside the
-	 * other tests, at one processor, a thread can go unrun for longer than
-	 * the 20 ms it is given once it is asking.
-	 */
-	for (tries = 0; !l.in && tries < IQ_LATE_TRIES; tries++)
-		(void) thread_switch(MACH_PORT_NULL, SWITCH_OPTION_WAIT,
-				     IQ_LATE_MS);
-	(void) thread_switch(MACH_PORT_NULL, SWITCH_OPTION_WAIT, IQ_LATE_MS);
+	late_goes_in(&l.thread, &l.given);
 	k_rev = cap_revoke(tok.cap_id);
 	if (k_rev != KERN_SUCCESS)
 		l.stop = 1;
 	(void) pthread_join(th, NULL);
+	if (l.thread != MACH_PORT_NULL)
+		(void) mach_port_deallocate(mach_task_self(), l.thread);
 	if (l.left)
 		k_unreg = device_intr_unregister(master_device, l.slot);
 	release(l.port);
@@ -1673,7 +1701,7 @@ arm_eleven_an_interrupt_asked_for_as_the_claim_ends(void)
  * read or written through it.
  */
 struct late_map {
-	volatile int	in;		/* it is asking */
+	volatile mach_port_t thread;	/* itself, once it is asking */
 	kern_return_t	kr;
 	vm_address_t	uva;
 };
@@ -1683,7 +1711,7 @@ late_map_thread(void *arg)
 {
 	struct late_map	*l = arg;
 
-	l->in = 1;
+	l->thread = mach_thread_self();
 	l->kr = device_mmio_map(master_device, (vm_address_t)nic_region.base,
 				(vm_size_t)IQ_PAGE, mach_task_self(), &l->uva);
 	return NULL;
@@ -1696,7 +1724,7 @@ arm_twelve_registers_asked_for_as_the_claim_changes(void)
 	struct uros_cap	tok, again;
 	pthread_t	th;
 	kern_return_t	k_claim, k_rev, k_again;
-	int		tries, mapped;
+	int		mapped;
 
 	if (!nic_owned || nic_region.size == 0) {
 		printf("irq_claim_test: [24] NOT ASKED — no owned card with a "
@@ -1725,14 +1753,13 @@ arm_twelve_registers_asked_for_as_the_claim_changes(void)
 		(void) cap_revoke(tok.cap_id);
 		return 0;
 	}
-	for (tries = 0; !l.in && tries < IQ_LATE_TRIES; tries++)
-		(void) thread_switch(MACH_PORT_NULL, SWITCH_OPTION_WAIT,
-				     IQ_LATE_MS);
-	(void) thread_switch(MACH_PORT_NULL, SWITCH_OPTION_WAIT, IQ_LATE_MS);
+	late_goes_in(&l.thread, NULL);
 	k_rev = cap_revoke(tok.cap_id);
 	k_again = device_claim(master_device, nic_bdf, (char *)&again,
 			       sizeof(again));
 	(void) pthread_join(th, NULL);
+	if (l.thread != MACH_PORT_NULL)
+		(void) mach_port_deallocate(mach_task_self(), l.thread);
 	mapped = l.kr == KERN_SUCCESS && page_mapped(l.uva);
 	if (mapped)
 		(void) device_mmio_unmap(master_device, l.uva,

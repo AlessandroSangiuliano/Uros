@@ -98,6 +98,7 @@
 #include <pthread.h>		/* #610: who asks while a claim ends */
 #include <mach.h>
 #include <mach/bootstrap.h>
+#include <mach/mach_traps.h>		/* mach_thread_self */
 #include <mach/thread_switch.h>
 #include <sys/timers.h>			/* #1009: getclock(), the waits' ms */
 #include <sa_mach.h>			/* printf_init -- the header, not an
@@ -793,7 +794,6 @@ a_claim_takes_its_grants(void)
  * passes whichever way the kernel does it.  The 610-widen-* patches hold each
  * window open, and what the ablations over them take out is caught here.
  */
-#define LATE_MS		20	/* the second thread, once it is asking */
 #define LENT_MS		300	/* [14]: the capability's life */
 
 enum late_how {
@@ -807,12 +807,13 @@ struct late {
 					   what [16] and [17] are lent on */
 	vm_address_t	page;		/* the lent page, for [16] */
 	volatile int	in;		/* it is asking: see late_starts() */
+	volatile mach_port_t thread;	/* itself */
 	volatile int	stop;		/* the revocation failed: give up */
 	kern_return_t	kr;		/* the answer that ended the asking */
 	kern_return_t	kr_claim;
 	kern_return_t	kr_buf;		/* [12]: the new claim's buffer */
 	vm_address_t	kva, dma;	/* and where it is */
-	unsigned	given;		/* asks answered yes */
+	volatile unsigned given;	/* asks answered yes */
 	unsigned	kept;		/* buffers whose free found no claim */
 };
 
@@ -853,6 +854,7 @@ late_thread(void *arg)
 	struct late	*l = arg;
 	uint64_t	id = 0;
 
+	l->thread = mach_thread_self();
 	if (l->how == LATE_CLAIM) {
 		l->in = 1;
 		l->kr_claim = device_claim(device_port, BRIDGE_BDF,
@@ -916,24 +918,50 @@ late_thread(void *arg)
 }
 
 /*
- * The second thread, started, and waited for until it is asking: it has been
- * given one buffer and is after the next, or is about to make its one call.
- * What is waited for is its word, for a patience, and not a time -- at one
- * processor, beside the other tests, it did not run at all in the 20 ms this
- * gave it, and its arm passed with nothing asked.  Zero when there is none.
+ * The second thread, started, and waited for until it is inside its call: its
+ * word that it is asking -- it has been given one buffer and is after the
+ * next, or is about to make its one call -- and then the kernel's word that it
+ * is blocked, or gone, in three looks running, or a second buffer.  All of it
+ * for one patience, and not a time: at one processor, beside the other tests,
+ * it did not run at all in the 20 ms this gave it, and its arm passed with
+ * nothing asked; nor is its word enough, since it can lose the processor
+ * between that and the call for longer than 20 ms.  Zero when there is no
+ * thread.
  */
 static int
 late_starts(struct late *l, pthread_t *th)
 {
 	struct reclaim_wait	w;
+	int			still = 0;
 
 	if (pthread_create(th, NULL, late_thread, l) != 0)
 		return 0;
 	reclaim_wait_start(&w);
 	while (!l->in && !reclaim_wait_over(&w))
 		reclaim_wait_pause(&w);
-	(void) thread_switch(MACH_PORT_NULL, SWITCH_OPTION_WAIT, LATE_MS);
+	while (still < 3 && l->given < 2 && !reclaim_wait_over(&w)) {
+		thread_basic_info_data_t	info;
+		mach_msg_type_number_t		n = THREAD_BASIC_INFO_COUNT;
+
+		if (thread_info(l->thread, THREAD_BASIC_INFO,
+				(thread_info_t)&info, &n) != KERN_SUCCESS
+		    || info.run_state != TH_STATE_RUNNING)
+			still++;
+		else
+			still = 0;
+		reclaim_wait_pause(&w);
+	}
 	return 1;
+}
+
+/* And joined, its port given back. */
+static void
+late_ends(struct late *l, pthread_t th)
+{
+	(void) pthread_join(th, NULL);
+	if (l->thread != MACH_PORT_NULL)
+		(void) mach_port_deallocate(mach_task_self(), l->thread);
+	l->thread = MACH_PORT_NULL;
 }
 
 /*
@@ -962,7 +990,7 @@ revoke_under(struct late *l, uint64_t cap_id)
 	kr = cap_revoke(cap_id);
 	if (kr != KERN_SUCCESS)
 		l->stop = 1;
-	(void) pthread_join(th, NULL);
+	late_ends(l, th);
 	return kr;
 }
 
@@ -1218,7 +1246,7 @@ claimed_again_without_dma(void)
 				sizeof(again));
 	if (kr_rev != KERN_SUCCESS || kr_again != KERN_SUCCESS)
 		l.stop = 1;
-	(void) pthread_join(th, NULL);
+	late_ends(&l, th);
 	in = bridge_confined();
 	printf("dma_reclaim:     %u asked for and given, then kr=%d; the claim "
 	       "revoked (kr=%d) and made again without DMA (kr=%d), 0:0.0 is in "
