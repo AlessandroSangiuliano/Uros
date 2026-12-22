@@ -930,6 +930,40 @@ check_claim(natural_t bdf)
 }
 
 /*
+ * #599, #610: is `bdf' still claimed by the calling task, with `op' in the
+ * claim?  Asked under the lock what it lets through is recorded under, so
+ * that the answer holds until that is done: device_table_lock for a grant,
+ * which every writer of the claims takes.
+ *
+ * 🔴 EVERY GRANT ASKS IT, AND GRANTS IN THE SAME HOLD (#610).
+ * check_claim_op() answers at the top of a call that then allocates, and may
+ * sleep, before it grants: a capability revoked in between ended the claim
+ * and released the device's domain, and the grant opened a new one -- the old
+ * holder's buffer mapped in it, at the first address every domain hands out,
+ * for whoever claimed the device next.  Under the lock a grant is either in
+ * the domain that the end of its claim releases, or refused.  And the
+ * operation with the claim: a task that lost a claim carrying DMA can hold
+ * another by now that does not.
+ */
+static int
+claim_still_carries(natural_t bdf, unsigned int op)
+{
+	unsigned int i, n;
+	int carries = 0;
+
+	urmach_rcu_read_lock();
+	n = device_nclaims;
+	for (i = 0; i < n; i++)
+		if (device_claim[i].bdf == bdf) {
+			carries = device_claim[i].task == current_task()
+				  && (device_claim[i].ops & op) != 0;
+			break;
+		}
+	urmach_rcu_read_unlock();
+	return carries;
+}
+
+/*
  * #417: how far `bdf''s DMA reaches, as its claimant declared -- everything
  * when it declared nothing, or nobody holds it.  The first in a read section,
  * the second for a caller that holds device_table_lock.
@@ -2424,11 +2458,19 @@ ds_master_device_dma_alloc(
 	if (bdf != DEVICE_DMA_NO_BDF && device_md_dma_isolates()) {
 		unsigned long iova = 0;
 
-		if (!device_md_dma_grant(bdf, (unsigned long)pa,
-					 (unsigned long)size, TRUE, TRUE,
-					 (unsigned long)reach, &iova)) {
+		/* #610: the claim again, in the hold that grants. */
+		mutex_lock(&device_table_lock);
+		if (!claim_still_carries(bdf, (unsigned int)CAP_OP_PCI_DMA_MAP))
+			kr = KERN_NO_ACCESS;
+		else if (!device_md_dma_grant(bdf, (unsigned long)pa,
+				(unsigned long)size, TRUE, TRUE,
+				(unsigned long)claim_dma_reach_locked(bdf),
+				&iova))
+			kr = KERN_FAILURE;
+		mutex_unlock(&device_table_lock);
+		if (kr != KERN_SUCCESS) {
 			dma_region_undo(kva, size);
-			return KERN_FAILURE;
+			return kr;
 		}
 
 		dma = (vm_address_t)iova;
@@ -2719,11 +2761,17 @@ ds_master_device_dma_alloc_sg(
 		unsigned long iova = 0;
 		int identity = 0;
 
-		if (!device_md_dma_grant_pages(bdf,
-					       (const unsigned long *)list,
-					       n_pages, TRUE, TRUE,
-					       (unsigned long)reach, &iova,
-					       &identity)) {
+		/* #610: the claim again, in the hold that grants. */
+		mutex_lock(&device_table_lock);
+		if (!claim_still_carries(bdf, (unsigned int)CAP_OP_PCI_DMA_MAP))
+			kr = KERN_NO_ACCESS;
+		else if (!device_md_dma_grant_pages(bdf,
+				(const unsigned long *)list, n_pages, TRUE, TRUE,
+				(unsigned long)claim_dma_reach_locked(bdf),
+				&iova, &identity))
+			kr = KERN_RESOURCE_SHORTAGE;
+		mutex_unlock(&device_table_lock);
+		if (kr != KERN_SUCCESS) {
 			/*
 			 * dma_region_drop() takes the user mapping down
 			 * itself now that the region records it (#531);
@@ -2735,7 +2783,7 @@ ds_master_device_dma_alloc_sg(
 					     list + list_size, FALSE);
 			kmem_free(ipc_kernel_map, list, list_size);
 			task_deallocate(task);
-			return KERN_RESOURCE_SHORTAGE;
+			return kr;
 		}
 
 		/*
@@ -4383,8 +4431,15 @@ ds_master_device_dma_identity(
 	if (!device_md_dma_isolates())
 		return KERN_SUCCESS;
 
-	if (!device_md_dma_identity(bdf))
-		return KERN_FAILURE;
+	/* #610: the claim again, in the hold that opens the domain. */
+	mutex_lock(&device_table_lock);
+	if (!claim_still_carries(bdf, (unsigned int)CAP_OP_PCI_DMA_MAP))
+		kr = KERN_NO_ACCESS;
+	else if (!device_md_dma_identity(bdf))
+		kr = KERN_FAILURE;
+	mutex_unlock(&device_table_lock);
+	if (kr != KERN_SUCCESS)
+		return kr;
 
 	/*
 	 * #599: the domain confines the device only if its DMA goes through
@@ -4606,21 +4661,6 @@ ds_master_device_dma_owned(
 
 	*by_other = (natural_t)device_claimed_by_other(bdf);
 	return KERN_SUCCESS;
-}
-
-/*
- * #599: is `bdf' claimed by the calling task?  With device_table_lock held,
- * which every claim writer takes, so the answer holds until it is dropped.
- */
-static int
-claim_is_mine_locked(natural_t bdf)
-{
-	unsigned int i;
-
-	for (i = 0; i < device_nclaims; i++)
-		if (device_claim[i].bdf == bdf)
-			return device_claim[i].task == current_task();
-	return 0;
 }
 
 /*
@@ -4932,7 +4972,8 @@ dma_map_foreign_pages(
 	 * have been dropped, and the claim released, in between.
 	 */
 	mutex_lock(&device_table_lock);
-	if (r->kva == 0 || r->id != rid || !claim_is_mine_locked(bdf)) {
+	if (r->kva == 0 || r->id != rid ||
+	    !claim_still_carries(bdf, (unsigned int)CAP_OP_PCI_DMA_MAP)) {
 		mutex_unlock(&device_table_lock);
 		return KERN_INVALID_ADDRESS;
 	}
@@ -5094,7 +5135,7 @@ ds_master_device_dma_map_foreign_region(
 
 	mutex_lock(&device_table_lock);
 	if (r->kva == 0 || r->id != rid || r->npages != npages ||
-	    !claim_is_mine_locked(bdf))
+	    !claim_still_carries(bdf, (unsigned int)CAP_OP_PCI_DMA_MAP))
 		kr = KERN_INVALID_ADDRESS;
 	else
 		kr = dma_grant_locked(r, bdf, &cap, reads, writes, &b, &id,
