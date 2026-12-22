@@ -1,8 +1,8 @@
 Kind: widen
 Issue: #590
 Holds open: the race the run's end has with irq_claim_test's message-signalled half. The half waits a minute after its start line before its first arm, so every other test the run waits for has reported by then, and the run ends once the last of them has unless the loop waits for this half too
-Accel: tcg
-Note: the boots are under KVM, asked of the merge test with -a kvm, as 765-widen-char-test-late is; Accel: tcg is only what ablate.sh writes on the rows.
+Accel: kvm
+Note: the boots are under KVM, the arm told --kvm, as 765-widen-char-test-late is (#1118).
 Premise: none -- its hold is on the path every time the half runs, and the half's own lines, which the merge test's msix check asks for, say it ran
 
 diff --git a/uros/src/tests/irq_claim_test/irq_claim_test.c b/uros/src/tests/irq_claim_test/irq_claim_test.c

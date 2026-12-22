@@ -1,0 +1,23 @@
+Kind: ablation
+Issue: #1118
+Takes out: the script read as each arm has it -- script_flags_named() reads a Script: at the revision the arms are made of, as ccf949c3 did, and not on the scratch index of REV with the arm's patches, so that a script a widen adds is no file to it and a change an ablation makes to one is not read, and harness-lifecycle-check.sh's acceltold says a Script: its widen adds was refused and one whose ablation takes --tcg out of it was refused as no file, not as the ablated arm has it
+Script: scripts/harness-lifecycle-check.sh
+Script: --only
+Script: acceltold
+Expect: lifecycle: acceltold added: a Script: its widen adds, naming both flags: exit 2, .* is no file of the (fixed|ablated) arm.s tree .* -- WRONG
+Premise: lifecycle: acceltold added: a Script: its widen adds, naming both flags: planned, 0, under tcg with --tcg -- PASS
+Note: acceltold boots nothing, so either accelerator reads the same.  In the ablated arm "acceltold added", "acceltold dropped" and "acceltold ablatedonly" say WRONG and the other four pass.
+
+diff --git a/scripts/ablate.sh b/scripts/ablate.sh
+index 819569e93..bad384736 100755
+--- a/scripts/ablate.sh
++++ b/scripts/ablate.sh
+@@ -381,7 +381,7 @@ script_flags_named() {	# [ARM...] -- the arms that run; none: --check's
+ 		for q in ${pats[@]+"${pats[@]}"}; do
+ 			GIT_INDEX_FILE=$idx git -C "$REPO" apply --cached "$q"
+ 		done
+-		if ! src=$(GIT_INDEX_FILE=$idx git -C "$REPO" show ":$s" 2>/dev/null); then
++		if ! src=$(git -C "$REPO" show "$REV:$s" 2>/dev/null); then
+ 			if [ $must = 1 ]; then
+ 				rm -f "$idx"
+ 				die 2 "$s, a Script:, is no file of the $arm arm's tree over $SHORT, which runs it"

@@ -7,7 +7,7 @@
 # ISO on -cdrom, with a separate data disk beside it; it is now the disk
 # itself, which is the whole of what QEMU is handed (#520).
 #
-# Usage: run-x86_64.sh [--iommu intel|amd|intel-eim|amd-xt|amd-xt-notrans] [--hpet fsb] [--entry N] [--kvm] [--socket1-cpu] [--no-pit] [seconds] [qemu args...]
+# Usage: run-x86_64.sh [--iommu intel|amd|intel-eim|amd-xt|amd-xt-notrans] [--hpet fsb] [--entry N] [--kvm|--tcg] [--socket1-cpu] [--no-pit] [seconds] [qemu args...]
 #   run-x86_64.sh
 #   run-x86_64.sh 30 -smp 4
 #   run-x86_64.sh 20 -cpu max -m 2G
@@ -1788,6 +1788,9 @@ echo "    disagree — which is the only thing neither run can say on its own."
 [ -z "$NOT_SEEN_WHOLE" ] || exit 4
 }
 
+# #1118: ablate.sh gives a Script: its arm's accelerator first, --kvm or --tcg,
+# and a judge of a log boots nothing.
+case ${1:-}:${2:-} in --kvm:--judge|--tcg:--judge) shift ;; esac
 if [ "${1:-}" = "--judge" ]; then
 	[ -n "${2:-}" ] || { echo "usage: $0 --judge <log>" >&2; exit 2; }
 	LOG=$2
@@ -1953,6 +1956,11 @@ while :; do
 		# Asked for here, before the positionals, it cannot land in the
 		# wrong slot at all.
 		KVM_ARGS="-enable-kvm"
+		shift ;;
+	--tcg)
+		# #1118: TCG, the default, said: ablate.sh gives it to a Script:
+		# of a TCG arm as it gives --kvm to one of a KVM arm.
+		KVM_ARGS=""
 		shift ;;
 	--socket1-cpu)
 		# 🔑 A PROCESSOR WHOSE APIC ID IS NOT ITS NUMBER (#663).

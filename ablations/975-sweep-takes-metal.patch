@@ -5,7 +5,7 @@ Accel: tcg
 Script: scripts/merge-test-x86_64.sh
 Script: -P
 Expect: merge-test: ablations: the sweep of every patch does not plan, ablate\.sh refuses [1-9][0-9]* of the [0-9]+ patches of this sweep -- WRONG \(#975\)
-Note: -P boots nothing: it asks whether every patch applies and whether the sweep of every patch plans.  Accel: tcg is only the accelerator ablate.sh writes on the arm's rows, since under KVM it would give the script --kvm, which the merge test does not take (as 765-char-build-without-char-server says).
+Note: -P boots nothing: it asks whether every patch applies and whether the sweep of every patch plans.  One accelerator says all of it.
 
 diff --git a/scripts/ci/job.sh b/scripts/ci/job.sh
 index 590baeda8..f07b25ef2 100755

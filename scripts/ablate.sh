@@ -341,6 +341,65 @@ check_applies() {
 	return $bad
 }
 
+# 🔴 #1118: A SCRIPT: IS TOLD ITS ARM'S ACCELERATOR, AND MUST TAKE BOTH.  Only
+# --kvm was said, under KVM, and the merge test, which reads a letter a flag,
+# refused it: each of the 19 ablations that ran it said "Accel: tcg", to be run
+# in the one arm told nothing, and 13 booted under KVM by an -a of their own,
+# the header saying an accelerator the boots did not have.  Every arm now
+# tells its script --kvm or --tcg (script_args()), and a script that names
+# neither -- a check that boots nothing says in a line that it ignores them --
+# would take the one it was not written for as an argument of its own: it is
+# refused here, under --check too, so that ci/job.sh and the merge test say it
+# before anything is built.  The script is read as each arm has it, on a
+# scratch index: REV with the widens for the fixed arm, with every patch for
+# the ablated one -- a widen may add the script, an ablation change it.  A run
+# asks it of the arms it runs, ARMS, each of which must have it: without --ab
+# the ablated arm alone runs, and harness-lifecycle-check.sh's tries makes a
+# probe whose script its ablation adds, which the fixed arm has not.  --check,
+# which knows no arms, asks it of each arm that has it, and refuses a script
+# neither has.  The run --before makes over another tree is ablate.sh over
+# that tree, which asks it there.  Called once the patches are known to apply.
+script_flags_named() {	# [ARM...] -- the arms that run; none: --check's
+	local idx="$DIR/.index-flags.$$" s arm q src flag found="" must=1
+	local -a pats arms
+
+	s=$(for q in "${EXPANDED[@]}"; do header "$q" Script; done | head -n 1)
+	[ -n "$s" ] || return 0
+	arms=("$@")
+	if [ ${#arms[@]} = 0 ]; then
+		arms=(fixed ablated)
+		must=0
+	fi
+	for arm in "${arms[@]}"; do
+		pats=()
+		for q in "${EXPANDED[@]}"; do
+			if [ $arm = ablated ] || [ "$(header "$q" Kind | head -n 1)" = widen ]; then
+				pats+=("$q")
+			fi
+		done
+		GIT_INDEX_FILE=$idx git -C "$REPO" read-tree "$REV"
+		for q in ${pats[@]+"${pats[@]}"}; do
+			GIT_INDEX_FILE=$idx git -C "$REPO" apply --cached "$q"
+		done
+		if ! src=$(GIT_INDEX_FILE=$idx git -C "$REPO" show ":$s" 2>/dev/null); then
+			if [ $must = 1 ]; then
+				rm -f "$idx"
+				die 2 "$s, a Script:, is no file of the $arm arm's tree over $SHORT, which runs it"
+			fi
+			continue
+		fi
+		found=1
+		for flag in --kvm --tcg; do
+			if ! grep -q -e "$flag" <<< "$src"; then
+				rm -f "$idx"
+				die 2 "$s, as the $arm arm has it over $SHORT, is told its arm's accelerator, --kvm or --tcg, and names no $flag: it would take it for an argument of its own (#1118)"
+			fi
+		done
+	done
+	rm -f "$idx"
+	[ -n "$found" ] || die 2 "$s, a Script:, is no file of either arm's tree over $SHORT"
+}
+
 # Each patch on its own, over its bases: a patch is not checked over the
 # unrelated ones given beside it, which may touch the same lines.
 if [ $CHECK = 1 ]; then
@@ -350,7 +409,11 @@ if [ $CHECK = 1 ]; then
 		VISITING=()
 		with_bases "$p"
 		one_command
-		check_applies "${EXPANDED[@]}" || bad=1
+		if check_applies "${EXPANDED[@]}"; then
+			script_flags_named
+		else
+			bad=1
+		fi
 	done
 	# #769: the answer, one line, each name once.  A widen is asked on its
 	# own and again under every patch over it, and an ablation whose hunks
@@ -424,12 +487,19 @@ mapfile -t SCREEN < <(for p in "${EXPANDED[@]}"; do header "$p" Screen; done)
 # #618: a test that is a script of its own.  Script: lines, the first the
 # script's path in the tree and each one after it one argument, run every arm
 # with that script of the arm's own tree, its build in UROS_BUILD_DIR and
-# --kvm under KVM, and Expect: is matched against what it printed, and the log
-# of a boot it made through run-x86_64.sh beside it (#1102).  For what
-# no single run's log can show: a run interrupted, and what it left behind.
+# its arm's accelerator, --kvm under KVM and --tcg under TCG (#1118), and
+# Expect: is matched against what it printed, and the log of a boot it made
+# through run-x86_64.sh beside it (#1102).  For what no single run's log can
+# show: a run interrupted, and what it left behind.
 mapfile -t SCRIPT < <(for p in "${EXPANDED[@]}"; do header "$p" Script; done)
 [ ${#SCREEN[@]} -gt 0 ] && [ ${#SCRIPT[@]} -gt 0 ] &&
 	die 2 "the patches have both Screen: and Script: lines: an arm is run one way"
+# #1118: a Script:'s arguments under ACC, in SARGS: what the plan says of each
+# accelerator and what each arm of it runs, one list, so that the plan cannot
+# say one command line and the arms run another.
+script_args() {	# ACC
+	SARGS=("--$1" "${SCRIPT[@]:1}")
+}
 
 # #970: build options of the patches' own.  Option: lines, one CMake -D each,
 # which every arm's build takes after the main build's configuration: for a
@@ -486,6 +556,8 @@ if [ $AB = 1 ]; then
 else
 	ARMS=(ablated)
 fi
+# #1118: the Script:'s flags, of the arms the run has.
+script_flags_named "${ARMS[@]}"
 
 # #1130: UROS_ABLATE_SLOTS="NAME:PROCESSORS ..." -- the arms of each pair boot
 # side by side, each in a slot of run-x86_64.sh's (UROS_X86_64_SLOT and
@@ -566,6 +638,11 @@ if [ $PLAN = 1 ]; then
 		read_from="what fbcons-readback.py printed"
 	elif [ ${#SCRIPT[@]} -gt 0 ]; then
 		echo "ablate: plan: ${SCRIPT[0]} is run, given: ${SCRIPT[*]:1}"
+		# #1118: and told its arm's accelerator, as each arm runs it.
+		for a in "${ACCELS[@]}"; do
+			script_args "$a"
+			echo "ablate: plan: under $a, as ${SCRIPT[0]} ${SARGS[*]}"
+		done
 		read_from="what ${SCRIPT[0]} printed, or of the log of a boot it made,"
 	else
 		echo "ablate: plan: run-x86_64.sh is given: ${RUN[*]}"
@@ -851,9 +928,10 @@ launch_arm() {	# ARM INDEX
 		# writes the log beside this output, not over the
 		# default one, which every arm would share (#591).
 		log="$RUNDIR/$arm-$acc-$b.out"
+		script_args "$acc"
 		UROS_BUILD_DIR="$RUNDIR/$arm/uros/build-x86_64" \
 		UROS_X86_64_LOG="$RUNDIR/$arm-$acc-$b.log" \
-			env --default-signal=INT,QUIT "$RUNDIR/$arm/${SCRIPT[0]}" "${kvm[@]}" "${SCRIPT[@]:1}" \
+			env --default-signal=INT,QUIT "$RUNDIR/$arm/${SCRIPT[0]}" "${SARGS[@]}" \
 			> "$log" 2>&1 <&0 &
 	else
 		# #1130: in its slot when the arms boot side by side.

@@ -9,7 +9,7 @@ Script: -e
 Script: 1
 Script: -G
 Expect: merge-test: entry 1 (tcg|kvm) -smp 4 -- WRONG \(harness\)
-Note: Accel: tcg because under KVM ablate.sh would give the script --kvm, which it does not take; the run's own -a both boots the line under TCG and under KVM, and so makes the two lines.
+Note: Its one arm is told --tcg, and the run's own -a both boots the line under TCG and under KVM, and so makes the two lines (#1118).
 
 diff --git a/uros/src/mach_kernel/x86_64/boot/boot_c.c b/uros/src/mach_kernel/x86_64/boot/boot_c.c
 index 3107b9fa..c38ee2e9 100644

@@ -1,14 +1,12 @@
 Kind: widen
 Issue: #1009
 Holds open: a writer kept off the processor while it waits on uart.so's transmit ring, 1500 ms, past UART_TX_RING_MS -- as one was under TCG on GitHub's runners in 6 of 40 boots of entry 14 @char on 28/11, and dropped the kernel's log.  char_test [4]'s fourth write waits on the ring from its first byte, the wait's first look skipped and its first yield 1500 ms by a timed wait.  On a good tree the writer still has its 64 yields under the clock, looks again, makes room, and the fourth line comes out whole
-Accel: tcg
+Accel: kvm
 Script: scripts/merge-test-x86_64.sh
-Script: -a
-Script: kvm
 Script: -e
 Script: 14
 Script: -G
-Note: the boots are under KVM, asked of the merge test with -a kvm, as 765's are; Accel: tcg is only what ablate.sh writes on the rows.  The widen's line, "uart: [widen] char_test [4]'s fourth write waits on the ring", is in the char build's log of entry 14, which ablate.sh does not read for a Script: run.
+Note: the boots are under KVM, the arm told --kvm, as 765's are (#1118).  The widen's line, "uart: [widen] char_test [4]'s fourth write waits on the ring", is in the char build's log of entry 14, which ablate.sh does not read for a Script: run.
 Premise: none -- the widen puts its condition in place on every boot that runs char_test [4]: the fourth write waits from its first byte whatever the ring holds, and its first yield lasts 1500 ms; the harness asks for [4]'s fourth line once its first came
 
 diff --git a/uros/src/servers/char_server/modules/uart.c b/uros/src/servers/char_server/modules/uart.c

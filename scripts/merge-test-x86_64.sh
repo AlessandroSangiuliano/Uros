@@ -34,8 +34,11 @@
 # to #755 -- so the script refuses to run until each entry of grub.cfg is in
 # exactly one list and each list names only entries grub.cfg has (lists_cover).
 #
-# Usage:  scripts/merge-test-x86_64.sh [-a tcg|kvm|both] [-s SMP] [-o DIR] [-e "N ..."] [-G] [-L] [-P] [-C]
+# Usage:  scripts/merge-test-x86_64.sh [-a tcg|kvm|both | --kvm | --tcg] [-s SMP] [-o DIR] [-e "N ..."] [-G] [-L] [-P] [-C]
 #   -a  accelerator(s), default both     -s  processors, default 4
+#   --kvm, --tcg  one arm's accelerator, as ablate.sh tells it to every
+#       Script: it runs: -a kvm or -a tcg, and with -a as well -a names it
+#       or both (#1118)
 #       (where two lines are then one boot -- -s 1 makes fourteen entries'
 #       line without a count their "- 1" line -- it is booted once, and said)
 #   -o  directory for the logs, default ./merge-test-logs, or beside the log
@@ -102,11 +105,36 @@ PATCHES_ONLY=0
 COUNT_ONLY=0
 JUDGE_KIND=""
 FIXED_DIR=""
+# 🔑 #1118: --kvm AND --tcg, ONE ARM'S ACCELERATOR, AS ABLATE.SH SAYS IT.
+#
+# ablate.sh gives every Script: it runs its arm's accelerator, --kvm under KVM
+# and --tcg under TCG, and getopts, which reads a letter a flag, refused --kvm:
+# a run of this script as a Script: could not be asked under KVM.  So each of
+# the 19 ablations that ran it said "Accel: tcg", to be run in the one arm that
+# was told nothing, and 13 of them booted under KVM by an -a kvm or -a both of
+# their own -- the header saying an accelerator the boots did not have.  Taken
+# out here, before getopts.  With -a as well, -a must name that accelerator or
+# both: an arm said tcg that boots under KVM is refused, and is no longer said.
+ARM_ACC=""
+ACC_GIVEN=0
+_args=()
+for _x in "$@"; do
+	case $_x in
+	--kvm|--tcg)
+		if [ -n "$ARM_ACC" ] && [ "$ARM_ACC" != "${_x#--}" ]; then
+			echo "merge-test: --kvm and --tcg both given: one arm has one accelerator" >&2
+			exit 2
+		fi
+		ARM_ACC=${_x#--} ;;
+	*)	_args+=("$_x") ;;
+	esac
+done
+set -- ${_args[@]+"${_args[@]}"}
 while getopts "a:s:o:e:GLPCJ:E:" o; do
 	case $o in
 	J) JUDGE_KIND=$OPTARG ;;
 	E) FIXED_DIR=$OPTARG ;;
-	a) ACC=$OPTARG ;;
+	a) ACC=$OPTARG; ACC_GIVEN=1 ;;
 	s) SMP=$OPTARG ;;
 	o) OUT=$OPTARG ;;
 	e) ONLY=" $OPTARG " ;;
@@ -117,6 +145,14 @@ while getopts "a:s:o:e:GLPCJ:E:" o; do
 	*) sed -n '/^# Usage:/,/^# judged wrong/p' "$0"; exit 2 ;;
 	esac
 done
+if [ -n "$ARM_ACC" ]; then
+	if [ $ACC_GIVEN = 0 ]; then
+		ACC=$ARM_ACC
+	elif [ "$ACC" != "$ARM_ACC" ] && [ "$ACC" != both ]; then
+		echo "merge-test: --$ARM_ACC and -a $ACC: the arm is $ARM_ACC, and -a names it or both (#1118)" >&2
+		exit 2
+	fi
+fi
 case $ACC in
 tcg) ACCS="tcg" ;;
 kvm) ACCS="kvm" ;;
@@ -785,6 +821,9 @@ if [ $COUNT_ONLY = 1 ]; then
 		exit 2
 	fi
 	echo "merge-test: plan: ${#PLAN[@]} boots an accelerator at -smp $SMP"
+	# #1118: and under which, so that what --kvm, --tcg and -a asked for
+	# can be read off a run that boots nothing.
+	echo "merge-test: plan: under $ACCS"
 	exit 0
 fi
 # #951: a run sent SIGTERM stops the boot it is running, says so of that boot
@@ -925,16 +964,142 @@ klog_lost() {	# full-log
 		}'
 }
 
+# #1118: the processors the board was given -- -smp's count, and each one a
+# -device adds, which run-x86_64.sh says in its conditions' cpu field: the one
+# --socket1-cpu adds on socket 1 (#663).  -smp 1,sockets=2,... with it is a
+# board of two.
+board_cpus() {	# -smp full-log
+	local added
+	added=$(grep -a -m1 '^  cpu:          ' "$2" | grep -o -- '-device [a-z0-9_-]*-cpu' | wc -l)
+	echo $(( ${1%%,*} + added ))
+}
+
+# #1118: and a board given more than -smp's count must have them online, by
+# the kernel's count once it has woken the others.  Entry 14's socket1 row was
+# judged "harness" and entry 37's "reach", and a boot that lost the processor
+# --socket1-cpu adds passed both, the second as one processor's NOT ASKED.
+# Asked before every judge, and of no other board.  No parenthesis in the
+# note: ci/job.sh reads a verdict up to the first closing one.
+board_online() {	# -smp full-log
+	local cpus online
+	cpus=$(board_cpus "$1" "$2")
+	[ "$cpus" -gt "${1%%,*}" ] || return 0
+	online=$(sed -n 's/.*UrMach x86-64: woke [0-9]* processors, [0-9]* reported in — \([0-9]*\) online.*/\1/p' "$2" | tail -n 1)
+	[ "$online" = "$cpus" ] && return 0
+	NOTE="${online:-no count of} processors online of the board's $cpus, the one --socket1-cpu adds among them #663"
+	return 1
+}
+
+# 🔑 #1118: AN ENTRY THAT EXISTS FOR A FLAG ASKS THAT THE FLAG TOOK EFFECT.
+#
+# #412's lesson, which -x and -n learned and these had not: a flag that stops
+# arriving -- a parser that opened `-rB' as B and silently not r (ddb.c says
+# how), a grub.cfg line that lost a letter -- takes its test or its mode with
+# it, and the boot that is left passes "harness": a test that never starts
+# opens no pair, and a mode never turned on is the default, which passes.
+# Entry 46 exists for x2APIC turned on by -2 under a hypervisor (#659), and
+# nothing asked for that line; state_test's second half under -G opens its
+# pair on its own start.  Each entry judged "harness" whose boot exists for a
+# flag says here the line its flag's taking effect says: the test's own lines,
+# its start or its NOT ASKED among them, which no boot without the flag says
+# -- none of them is in a boot of entry 14 -- or the mode's line.  Read on the
+# boots of each, of victus from 12/12, where there are any: 4, 6, 17 and 20,
+# which none ran here, are read in the kernel's source.  Entry 47 exists for
+# the mode GRUB leaves on, which the kernel keeps.  Every line of an entry is
+# asked; the note names the flags no line said, and no line's pattern: no
+# parenthesis in a note, which ci/job.sh reads up to the first closing one.
+# Entry, flag, ERE, a tab apart.
+FLAG_LINES="
+1	-r	UrMach x86-64: the debugger is armed \(-r\)
+3	-C	clock_event: burn-in [a-z-]+ — [0-9]+ ticks in
+4	-C	clock_event: burn-in [a-z-]+ — [0-9]+ ticks in
+4	-T	clock_event: tsc-deadline (available|unavailable), skipped by -T
+5	-P	preempt_test: (starting|NOT ASKED)
+6	-F	fpu_stress: ([0-9]+ threads on processor|NOT ASKED)
+7	-G	state_test: (the target is parked|NOT ASKED|WRONG — could not create the target|WRONG — the target never parked)
+8	-A	ast_test: (arming AST_APC|NOT ASKED|WRONG — could not create the probe)
+9	-M	pmap_bench: 
+15	-r	UrMach x86-64: the debugger is armed \(-r\)
+16	-I	UrMach x86-64:   (-I given|-I declined|-I not run|translation left OFF — -I)
+17	-W	wait_preempt: (arming AST_BLOCK|NOT ASKED|WRONG — could not create the probe)
+20	-C	clock_event: burn-in [a-z-]+ — [0-9]+ ticks in
+20	-H	clock_event: [a-z-]+ (available|unavailable), skipped by -H
+22	-H	clock_event: [a-z-]+ (available|unavailable), skipped by -H
+25	-Q	handoff: 
+25	-Q	swap_disable: 
+26	-N	startup: the IPC direct thread switch is on \(-N
+27	-O	swapper storm: 
+28	-O	swapper storm: 
+28	-N	startup: the IPC direct thread switch is on \(-N
+29	-R	rcu_bench: 
+30	-E	spl_test: (starting: [0-9]+ threads on [0-9]+ processors raise from zero|NOT ASKED)
+31	-J	shootdown_test: 
+32	-U	rcu_tick: 
+33	-K	sprintf_test: 
+34	-V	clear_wait_test: 
+35	-c	census_test: 
+36	-I	UrMach x86-64:   (-I given|-I declined|-I not run|translation left OFF — -I)
+36	-i	UrMach x86-64:   -i given: interrupt remapping 
+37	-i	UrMach x86-64:   -i given: interrupt remapping 
+38	-H	clock_event: [a-z-]+ (available|unavailable), skipped by -H
+38	-i	UrMach x86-64:   -i given: interrupt remapping 
+45	-C	clock_event: burn-in [a-z-]+ — [0-9]+ ticks in
+45	-H	clock_event: [a-z-]+ (available|unavailable), skipped by -H
+45	-i	UrMach x86-64:   -i given: interrupt remapping 
+46	-2	UrMach x86-64: local apic in x2APIC mode, turned on by -2 
+47	x2APIC mode left on by GRUB	UrMach x86-64: local apic in x2APIC mode, kept as the firmware left it
+59	-o	timer_ref_test: 
+60	-q	pset_test: 
+61	-k	rr_resume_test: 
+63	-g	passover_test: 
+64	-h	bound_ipi_test: 
+65	-y	depress_ref_test: 
+"
+flag_took() {	# entry full-log
+	local k fl re unsaid=""
+	while IFS=$'\t' read -r k fl re; do
+		[ "$k" = "$1" ] || continue
+		grep -aqE -- "$re" "$2" || unsaid="${unsaid:+$unsaid, }$fl"
+	done <<< "$FLAG_LINES"
+	[ -z "$unsaid" ] && return 0
+	NOTE="nothing said that $unsaid took effect, which this entry exists for #1118"
+	return 1
+}
+
+# #1118: clock_event's line of each processor of the board for the HPET's
+# window 0, cpu 0 to the board's last, by the kernel's own numbers.
+window0_every_cpu() {	# -smp full-log
+	local c=0 cpus
+	cpus=$(board_cpus "$1" "$2")
+	while [ "$c" -lt "$cpus" ]; do
+		grep -aqE "clock_event: cpu $c took [0-9]+ ticks in window 0," "$2" ||
+			{ NOTE="no window-0 line of cpu $c, of the board's $cpus"; return 1; }
+		c=$((c + 1))
+	done
+}
+
 # #779: a question one processor cannot pose.  There the test says NOT ASKED
 # -- alone, no other processor to pose it with -- and the boot goes on, so the
 # verdict is the harness's and NOT ASKED, counted with the other questions not
 # asked (#705).  At more processors the same words mean processors that never
-# came, and the verdict stays WRONG.
+# came, and the verdict stays WRONG.  #1118: one processor of the board's, not
+# -smp's first field, which entry 37's socket1 rows give as 1; and where the
+# test said its words, the note says which half failed -- a board of more, or
+# a harness that did not pass the boot, which wakee's note named as
+# wakee_test's NOT ASKED (the comment of 09/12 on #1118).
 alone_ok() {	# -smp log-of-the-harness full-log the-test's-words-on-one-processor
-	[ "${1%%,*}" = 1 ] &&
-		harness_ended "$2" &&
-		grep -aqF "$4" "$3" &&
-		NOTE="NOT ASKED: one processor"
+	local cpus
+	grep -aqF "$4" "$3" || return 1
+	cpus=$(board_cpus "$1" "$3")
+	if [ "$cpus" != 1 ]; then
+		NOTE="NOT ASKED as one processor says it, on a board of $cpus"
+		return 1
+	fi
+	if ! harness_ended "$2"; then
+		NOTE="NOT ASKED on one processor, and the harness did not pass the boot"
+		return 1
+	fi
+	NOTE="NOT ASKED: one processor"
 }
 
 # #978: edu_probe's DMA round trip, and the kind of address it went through,
@@ -975,8 +1140,9 @@ chora_dma() {	# entry full-log
 judge() {	# entry verdict log-of-the-harness full-log accelerator -smp
 	local e=$1 v=$2 h=$3 f=$4 a=$5 n=${6:-} out dma unasked
 	NOTE=""
+	board_online "${n:-1}" "$f" || return 1
 	case $v in
-	harness) harness_ended "$h" ;;
+	harness) harness_ended "$h" && flag_took "$e" "$f" ;;
 	# #499: the default bundle's fb_test, which maps the framebuffer the
 	# kernel publishes and reads the console step back and come back.  Its
 	# count and the console's two lines are asked for: a fb_test that said
@@ -1039,7 +1205,7 @@ judge() {	# entry verdict log-of-the-harness full-log accelerator -smp
 		NOTE='timebase: on the tick, as timebase=tick asks' ;;
 	tbhpet32) harness_ended "$h" &&
 		grep -aq "timebase: on the HPET's counter at [0-9]* Hz, read as a 32-bit count -- timebase=hpet32 asks for it" "$f" &&
-		{ [ "$n" = 1 ] || grep -aq 'clock_walk: the timebase.s 32-bit count, .*: it wrapped inside the walk' "$f"; } &&
+		{ [ "$(board_cpus "$n" "$f")" = 1 ] || grep -aq 'clock_walk: the timebase.s 32-bit count, .*: it wrapped inside the walk' "$f"; } &&
 		NOTE='timebase: on the HPET as a 32-bit count, as timebase=hpet32 asks' ;;
 	fb) harness_ended "$h" &&
 		grep -aq 'fb_test: 8 of 8 arms passed' "$f" &&
@@ -1050,11 +1216,19 @@ judge() {	# entry verdict log-of-the-harness full-log accelerator -smp
 	# asked for because nothing else does: a bundle without char_server
 	# passes "harness", and run-x86_64.sh's pair for char_test opens only on
 	# its start.  The count goes into the verdict as char_test printed it.
+	# #1118: and compared -- every arm asked passed, and none but [2] said
+	# NOT ASKED.  An arm that says it is taken off the count, so "2 of 2"
+	# passed without [3], the COM1 ownership check this build exists for;
+	# [2] is what was typed, which an unattended boot asks of nobody.
 	char) harness_ended "$h" &&
 		grep -aq 'console: COM1 handed over to its driver' "$f" &&
 		grep -aq "char_server: forwarding the kernel's klog to the tty it now owns" "$f" &&
 		out=$(grep -aoE 'char_test: [0-9]+ of [0-9]+ arms passed' "$f" | tail -n 1) &&
-		[ -n "$out" ] && NOTE=$out ;;
+		[ -n "$out" ] && NOTE=$out &&
+		unasked=$(grep -aoE 'char_test: \[[0-9]+\] NOT ASKED' "$f" | grep -oE '\[[0-9]+\]' | grep -vx '\[2\]' | tr '\n' ' ') &&
+		{ [ -z "$unasked" ] || { NOTE="char_test did not ask ${unasked% }: $out"; false; }; } &&
+		{ out=${out#char_test: }; [ "${out%% of *}" = "$(printf '%s' "${out#* of }" | cut -d' ' -f1)" ] ||
+		  { NOTE="char_test: $out, an arm it asked did not pass"; false; }; } ;;
 	# #952: the ush build, typed at by ush-x86_64.py.  Its count is the
 	# verdict, every command of its list answered and at least one: a
 	# session that stopped at a command says fewer, and one that never got
@@ -1081,8 +1255,10 @@ judge() {	# entry verdict log-of-the-harness full-log accelerator -smp
 		alone_ok "$n" "$h" "$f" 'ioapic_race: NOT ASKED — alone' ;;
 	# #663: numbered with gaps -- APIC ids 0-2 and 4-6, as pavillion's are
 	# 0-5 and 8-13 -- every processor takes the HPET's tick in window 0.
+	# #1118: each processor of the board says its line: cpu 5's alone was
+	# asked, and a boot that lost cpu 3 or 4 of the gapped topology passed.
 	hpetgaps) harness_ended "$h" &&
-		grep -aqE 'cpu 5 took [0-9]+ ticks in window 0' "$f" &&
+		window0_every_cpu "$n" "$f" &&
 		! grep -aqE 'took [0-9] ticks in window 0,' "$f" ;;
 	msirace) { harness_ended "$h" && grep -aq 'msi_race: PASS' "$f"; } ||
 		alone_ok "$n" "$h" "$f" 'msi_race: NOT ASKED — alone' ;;
@@ -1299,7 +1475,7 @@ judge() {	# entry verdict log-of-the-harness full-log accelerator -smp
 			harness_ended "$h" ;;
 		"")	NOTE="no wakee_test verdict"; false ;;
 		*)	alone_ok "$n" "$h" "$f" 'wakee_test: NOT ASKED — 1 processor(s)' ||
-			{ out=${out#*wakee_test: }; NOTE="wakee_test said ${out%% —*}"; false; } ;;
+			{ [ -n "$NOTE" ] || { out=${out#*wakee_test: }; NOTE="wakee_test said ${out%% —*}"; }; false; } ;;
 		esac ;;
 	# #738: -s, a waiting processor woken, and cross-calls to it.  Its
 	# [wait], [call] and [call busy] PASS are asked for.  Its [window] half
@@ -1324,7 +1500,7 @@ judge() {	# entry verdict log-of-the-harness full-log accelerator -smp
 			fi ;;
 		"")	NOTE="no idle_wake_test verdict"; false ;;
 		*)	alone_ok "$n" "$h" "$f" 'idle_wake_test: NOT ASKED — 1 processor(s)' ||
-			{ out=${out#*idle_wake_test: }; NOTE="idle_wake_test said ${out%% —*}"; false; } ;;
+			{ [ -n "$NOTE" ] || { out=${out#*idle_wake_test: }; NOTE="idle_wake_test said ${out%% —*}"; }; false; } ;;
 		esac ;;
 	# #963: chora on the network card, from chora.conf.  The harness passes a
 	# boot whose chora_test answered with nothing unexplained, and the lines
@@ -1371,11 +1547,33 @@ judge() {	# entry verdict log-of-the-harness full-log accelerator -smp
 
 # #373: the zone's check said it reads back as ramoops would read it, nothing
 # was dropped, and the reset was written after it -- the FADT's register, or
-# 0xcf9 on a board whose FADT has none.
+# 0xcf9 on a board whose FADT has none.  #1118: and it took: "writing ... to
+# the FADT's reset register" is said before the write, and a write that did
+# nothing is followed by "reset: still running", and 0xcf9, the keyboard
+# controller or a triple fault restart the machine all the same -- a restart
+# the entry did not ask for, passed on its first line.
 zone_kept() {
 	grep -aqE 'reset: the zone at 0x[0-9a-f]+ reads back as ramoops would read it: signature, start [0-9]+ and size [1-9][0-9]* as written, the [1-9][0-9]* bytes hashing as written and beginning with the [1-9][0-9]* kept before it existed, 0 dropped' "$1" &&
 		grep -aqE '^reset: (writing 0x[0-9a-f]+ to the FADT.s reset register|port 0xcf9, )' "$1" &&
-		! grep -aq 'does NOT read back as ramoops would read it' "$1"
+		! grep -aq 'does NOT read back as ramoops would read it' "$1" || return 1
+	if grep -aq '^reset: still running' "$1"; then
+		NOTE="the reset it wrote did not take: $(grep -a -m1 '^reset: still running' "$1" | tr -d '\r()' | cut -c1-100)"
+		return 1
+	fi
+}
+
+# #1118: status 2 of a run is one not made -- run-x86_64.sh says 2 of nothing
+# but a refusal before qemu starts -- but for ush-x86_64.py, whose 2 is also a
+# boot that never reached the prompt: that boot ran, its machine answered
+# nothing, and it is judged as one, ush's note saying so, where it was said
+# "did not run".  The reason a run was not made, or nothing.
+not_started() {	# runner log-of-the-harness
+	local said
+	said=$(grep -av '^ *$' "$2" | tail -n 1 | sed 's/^ *//; s/^run-x86_64.sh: //; s/^ush-x86_64: //')
+	case $1:$said in
+	ush-x86_64.py:"the boot never reached "*) ;;
+	*)	echo "$1 did not start: $said" ;;
+	esac
 }
 
 # #1118: -J, one judge over a harness's output and a log, and nothing booted --
@@ -1600,7 +1798,8 @@ for boot in "${PLAN[@]}"; do
 		# words "did not run, " and names its harness log, the only one.
 		notrun=""
 		case $rc in
-		2)	notrun="$runner did not start: $(grep -av '^ *$' "$h" | tail -n 1 | sed 's/^ *//; s/^run-x86_64.sh: //; s/^ush-x86_64: //')" ;;
+		2)	notrun=$(not_started "$runner" "$h")
+			[ -n "$notrun" ] || [ -e "$f" ] || notrun="no full log was written" ;;
 		3)	notrun="qemu never ran, or said nothing" ;;
 		129|1[3-9][0-9]|2[0-5][0-9])
 			notrun="$runner was stopped by SIG$(kill -l $((rc - 128)) 2>/dev/null || echo $((rc - 128)))" ;;
@@ -1656,7 +1855,7 @@ for boot in "${PLAN[@]}"; do
 			if grep -aq 'the debug registers came back' "$f"; then
 				NOTE="${NOTE:+$NOTE; }#742: the debug registers came back"
 				CAMEBACK=$((CAMEBACK + 1))
-				CAMEBACK_WHERE="$CAMEBACK_WHERE, entry $e $a -smp $n"
+				CAMEBACK_WHERE="$CAMEBACK_WHERE, entry $e $a -smp $n${shown:+ ($shown)}"
 			fi
 			# #1018: passed on the harness's NOT SEEN WHOLE -- its own
 			# word, whatever this reading of the log counted -- said
@@ -1673,7 +1872,7 @@ for boot in "${PLAN[@]}"; do
 			case $NOTE in
 			"NOT ASKED"*)
 				UNASKED=$((UNASKED + 1))
-				UNASKED_WHERE="$UNASKED_WHERE, entry $e $a -smp $n" ;;
+				UNASKED_WHERE="$UNASKED_WHERE, entry $e $a -smp $n${shown:+ ($shown)}" ;;
 			esac
 		fi
 		if [ -n "$lost" ] || [ "$lost_as" = "not seen whole" ]; then
@@ -1707,6 +1906,9 @@ echo "merge-test: $LOST whose kernel log lost bytes on the way to the wire, $UNS
 echo "$PATCHES_SAID"
 echo "$SWEEP_SAID"
 echo "$FIXED_SAID"
+# #1118: and #839's, which the exit counts as UNWORDED: without it a run
+# could end "0 wrong" and exit 1, its reason at the top of the log alone.
+echo "$WORDS_SAID"
 echo "$PAIRS_SAID"
 echo "merge-test: $WRONG wrong"
 # #951: and a stopped run dies of the signal, as run-x86_64.sh does, so that

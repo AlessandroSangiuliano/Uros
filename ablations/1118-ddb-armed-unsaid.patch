@@ -1,0 +1,32 @@
+Kind: ablation
+Issue: #1118
+Takes out: the boot's line that -r armed the debugger -- boot_c.c says nothing of it after ddb_init(), as before f39c15ab, so that the merge test cannot tell a boot of entry 1 or 15 that took -r from one that did not, and its judge of entry 1 says so
+Script: scripts/merge-test-x86_64.sh
+Script: -e
+Script: 1
+Script: -G
+Expect: merge-test: entry 1 (tcg|kvm) -smp [0-9]+ -- WRONG \(harness: nothing said that -r took effect
+Note: asked of the merge test's own judge of entry 1, harness, which asks -r's line since c3536d9c: the ablated kernel boots and passes the harness, and the judge says the flag untaken.  It has no Accel: line, the line being the kernel's under either accelerator: each arm is told its own, --tcg or --kvm, and its run of the merge test boots entry 1 under that one (#1118).  It builds both arms and boots them, and is the giro's.
+
+diff --git a/uros/src/mach_kernel/x86_64/boot/boot_c.c b/uros/src/mach_kernel/x86_64/boot/boot_c.c
+index 8fd927f5e..a307e818c 100644
+--- a/uros/src/mach_kernel/x86_64/boot/boot_c.c
++++ b/uros/src/mach_kernel/x86_64/boot/boot_c.c
+@@ -520,17 +520,6 @@ static void bootmem_selftest(uint32_t info)
+ 	 * to have been found before the first frame is handed out.
+ 	 */
+ 	ddb_init(info);
+-	/*
+-	 * #1118: and the boot says -r armed it.  A fault or a Debugger() call
+-	 * is the only place -r shows, and a boot with neither -- entries 1 and
+-	 * 15, which exist to give the flag -- passed with it or without: `-rB'
+-	 * once gave B and silently not r (ddb.c says how).  The merge test
+-	 * asks this line of those two entries.
+-	 */
+-	if (ddb_enabled())
+-		kputs("UrMach x86-64: the debugger is armed (-r): a fault or a "
+-		      "Debugger() call stops at its prompt instead of halting "
+-		      "(#428)\r\n");
+ 	ksym_init(info);
+ 
+ 	boot_frame_init(info);

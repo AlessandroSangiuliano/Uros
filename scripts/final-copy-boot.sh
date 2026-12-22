@@ -17,7 +17,7 @@
 #   ...
 #   Expect: final-copy-check: WRONG
 #
-# Usage:  final-copy-boot.sh [--kvm] RUN-ARGS...
+# Usage:  final-copy-boot.sh [--kvm|--tcg] RUN-ARGS...
 #         (run-x86_64.sh's arguments after the accelerator)
 #
 # Exit status: 0 the boot passed and the check said PASS · 1 either did not,
@@ -31,6 +31,9 @@ HERE=$(cd "$(dirname "$0")/.." && pwd)
 KVM=()
 if [ "${1:-}" = --kvm ]; then
 	KVM=(--kvm)
+	shift
+elif [ "${1:-}" = --tcg ]; then
+	# #1118: TCG, the default, which ablate.sh says of a TCG arm.
 	shift
 fi
 [ $# -gt 0 ] || { echo "final-copy-boot: no run-x86_64.sh arguments" >&2; exit 2; }

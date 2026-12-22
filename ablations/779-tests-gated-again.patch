@@ -11,7 +11,7 @@ Script: -e
 Script: 23 24 39
 Script: -G
 Expect: merge-test: entry (23|24|39) (tcg|kvm) -smp 1 (\([^)]*\) )?-- WRONG \((ioapic|panic2|msirace)\)
-Note: Accel: tcg because under KVM ablate.sh would give the script --kvm, which it does not take; the run's own -a both boots each line under TCG and under KVM.
+Note: Its one arm is told --tcg, and the run's own -a both boots each line under TCG and under KVM (#1118).
 
 diff --git a/uros/src/mach_kernel/x86_64/cpu/startup.c b/uros/src/mach_kernel/x86_64/cpu/startup.c
 index 7a3c6c09..98b79ca9 100644

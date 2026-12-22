@@ -1,0 +1,24 @@
+Kind: ablation
+Issue: #1118
+Takes out: the accelerator of a TCG arm -- script_args() gives a Script: --kvm under KVM and nothing under TCG, as ablate.sh did before #1118, so that the merge test run as a Script: boots under both accelerators in an arm said tcg, by its own default, and harness-lifecycle-check.sh's acceltold says the plan of 769-merge-test-names-a-rotted-patch under TCG runs it without --tcg
+Script: scripts/harness-lifecycle-check.sh
+Script: --only
+Script: acceltold
+Expect: lifecycle: acceltold plan: the plans say: .*under tcg, as scripts/merge-test-x86_64.sh -e 0 -G .* -- WRONG
+Premise: lifecycle: acceltold plan: ablate.sh's plan runs the merge test with --kvm under KVM and with --tcg under TCG -- PASS
+Note: acceltold boots nothing: the merge test's -C and ablate.sh's --plan read the arm's tree and its lists, so either accelerator reads the same.  The plan and launch_arm() take a Script:'s arguments from script_args() alike, so the plan's line is what an arm runs.  The run of the fixed arm says "lifecycle: 7 PASS, 0 WRONG, 0 NOT ASKED"; in the ablated arm "acceltold plan", "acceltold added" and "acceltold ablatedonly", whose plans under TCG no longer say --tcg, say WRONG, and the other four pass.
+
+diff --git a/scripts/ablate.sh b/scripts/ablate.sh
+index 7239d0b84..b9fa98568 100755
+--- a/scripts/ablate.sh
++++ b/scripts/ablate.sh
+@@ -455,7 +455,8 @@ fi
+ # accelerator and what each arm of it runs, one list, so that the plan cannot
+ # say one command line and the arms run another.
+ script_args() {	# ACC
+-	SARGS=("--$1" "${SCRIPT[@]:1}")
++	SARGS=("${SCRIPT[@]:1}")
++	[ "$1" != kvm ] || SARGS=(--kvm "${SARGS[@]}")
+ }
+ 
+ # #970: build options of the patches' own.  Option: lines, one CMake -D each,

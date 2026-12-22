@@ -19,7 +19,7 @@
 # -t's panic is raised in clock_event_tick(), so the backtrace must have a
 # frame there.
 #
-# Usage:  ddb-report-boot.sh [--kvm] [SECONDS]
+# Usage:  ddb-report-boot.sh [--kvm|--tcg] [SECONDS]
 #
 # Exit status: 0 the check said PASS · 1 it said WRONG, or NOT ASKED, which is
 # not a pass either · 2 the boot could not be made, which says nothing about
@@ -30,6 +30,9 @@ HERE=$(cd "$(dirname "$0")/.." && pwd)
 KVM=()
 if [ "${1:-}" = --kvm ]; then
 	KVM=(--kvm)
+	shift
+elif [ "${1:-}" = --tcg ]; then
+	# #1118: TCG, the default, which ablate.sh says of a TCG arm.
 	shift
 fi
 SECS=${1:-600}

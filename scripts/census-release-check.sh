@@ -21,7 +21,7 @@
 # a boot that does not is NOT ASKED.  A development build takes the census in
 # every boot and runs census_test on -c: nothing is asked of it.
 #
-# Usage:  scripts/census-release-check.sh [--kvm] [--out DIR]
+# Usage:  scripts/census-release-check.sh [--kvm|--tcg] [--out DIR]
 # The build is UROS_BUILD_DIR's, or uros/build-x86_64, as run-x86_64.sh's.
 # Each line ends PASS, WRONG or NOT ASKED.  Exit status: 0 no WRONG · 1 a
 # WRONG · 2 the command line is wrong.
@@ -35,8 +35,9 @@ OUT=$HOME/uros-tests/census-release/$(date +%Y%m%d-%H%M%S)
 while [ $# -gt 0 ]; do
 	case $1 in
 	--kvm)	KVM=(--kvm); shift ;;
+	--tcg)	KVM=(); shift ;;	# #1118: the default, said by ablate.sh of a TCG arm
 	--out)	OUT=$2; shift 2 ;;
-	*)	echo "usage: $0 [--kvm] [--out DIR]" >&2; exit 2 ;;
+	*)	echo "usage: $0 [--kvm|--tcg] [--out DIR]" >&2; exit 2 ;;
 	esac
 done
 mkdir -p "$OUT" || exit 2

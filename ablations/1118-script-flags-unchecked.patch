@@ -1,0 +1,36 @@
+Kind: ablation
+Issue: #1118
+Takes out: the check that a Script: names --kvm and --tcg -- script_flags_named() is called neither by a run nor by --check, as before #1118, so that ablate.sh plans and runs a script it tells its arm's accelerator without reading that it knows the flag, a script that names neither taking it for an argument of its own once its arms are built, and harness-lifecycle-check.sh's acceltold says a probe whose Script: is rejoin-lines.awk was planned and checked
+Script: scripts/harness-lifecycle-check.sh
+Script: --only
+Script: acceltold
+Expect: lifecycle: acceltold unnamed: a Script: naming neither flag: exit 0, .* -- WRONG
+Premise: lifecycle: acceltold unnamed: a Script: naming neither flag: refused at its plan, exit 2, saying so -- PASS
+Note: acceltold boots nothing, so either accelerator reads the same.  In the ablated arm "acceltold unnamed", "acceltold unnamedcheck", "acceltold dropped" and "acceltold ablatedonly" say WRONG, the probes' plans and check ending with 0, and the other three pass.
+
+diff --git a/scripts/ablate.sh b/scripts/ablate.sh
+index 819569e93..7a1d6e0d4 100755
+--- a/scripts/ablate.sh
++++ b/scripts/ablate.sh
+@@ -409,11 +409,7 @@ if [ $CHECK = 1 ]; then
+ 		VISITING=()
+ 		with_bases "$p"
+ 		one_command
+-		if check_applies "${EXPANDED[@]}"; then
+-			script_flags_named
+-		else
+-			bad=1
+-		fi
++		check_applies "${EXPANDED[@]}" || bad=1
+ 	done
+ 	# #769: the answer, one line, each name once.  A widen is asked on its
+ 	# own and again under every patch over it, and an ablation whose hunks
+@@ -556,8 +552,6 @@ if [ $AB = 1 ]; then
+ else
+ 	ARMS=(ablated)
+ fi
+-# #1118: the Script:'s flags, of the arms the run has.
+-script_flags_named "${ARMS[@]}"
+ 
+ # #1130: UROS_ABLATE_SLOTS="NAME:PROCESSORS ..." -- the arms of each pair boot
+ # side by side, each in a slot of run-x86_64.sh's (UROS_X86_64_SLOT and

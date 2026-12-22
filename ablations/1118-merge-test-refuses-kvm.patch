@@ -1,0 +1,34 @@
+Kind: ablation
+Issue: #1118
+Takes out: --kvm and --tcg in the merge test -- they reach getopts again, which reads a letter a flag and refuses them with the usage and 2, as before #1118, so that no Script: of the merge test can be run in an arm, ablate.sh telling every arm its accelerator, and harness-lifecycle-check.sh's acceltold says the merge test's -C refused --kvm, --tcg and --tcg with -a both
+Script: scripts/harness-lifecycle-check.sh
+Script: --only
+Script: acceltold
+Expect: lifecycle: acceltold mtacc: .*'--kvm' exit 2 under 'none', where exit 0 under 'kvm'.* -- WRONG
+Premise: lifecycle: acceltold mtacc: the merge test under both, kvm, tcg and both as asked, and the two contradictions refused -- PASS
+Note: acceltold boots nothing, so either accelerator reads the same.  In the ablated arm "acceltold mtacc" says WRONG of --kvm, --tcg and --tcg -a both, each ended with 2; "acceltold plan" passes, ablate.sh's plan saying what it would run, not running it, and so do the other five.
+
+diff --git a/scripts/merge-test-x86_64.sh b/scripts/merge-test-x86_64.sh
+index 5e3a8ef0b..d889918a3 100755
+--- a/scripts/merge-test-x86_64.sh
++++ b/scripts/merge-test-x86_64.sh
+@@ -117,19 +117,6 @@ FIXED_DIR=""
+ # both: an arm said tcg that boots under KVM is refused, and is no longer said.
+ ARM_ACC=""
+ ACC_GIVEN=0
+-_args=()
+-for _x in "$@"; do
+-	case $_x in
+-	--kvm|--tcg)
+-		if [ -n "$ARM_ACC" ] && [ "$ARM_ACC" != "${_x#--}" ]; then
+-			echo "merge-test: --kvm and --tcg both given: one arm has one accelerator" >&2
+-			exit 2
+-		fi
+-		ARM_ACC=${_x#--} ;;
+-	*)	_args+=("$_x") ;;
+-	esac
+-done
+-set -- ${_args[@]+"${_args[@]}"}
+ while getopts "a:s:o:e:GLPCJ:E:" o; do
+ 	case $o in
+ 	J) JUDGE_KIND=$OPTARG ;;

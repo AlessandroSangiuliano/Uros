@@ -520,6 +520,17 @@ static void bootmem_selftest(uint32_t info)
 	 * to have been found before the first frame is handed out.
 	 */
 	ddb_init(info);
+	/*
+	 * #1118: and the boot says -r armed it.  A fault or a Debugger() call
+	 * is the only place -r shows, and a boot with neither -- entries 1 and
+	 * 15, which exist to give the flag -- passed with it or without: `-rB'
+	 * once gave B and silently not r (ddb.c says how).  The merge test
+	 * asks this line of those two entries.
+	 */
+	if (ddb_enabled())
+		kputs("UrMach x86-64: the debugger is armed (-r): a fault or a "
+		      "Debugger() call stops at its prompt instead of halting "
+		      "(#428)\r\n");
 	ksym_init(info);
 
 	boot_frame_init(info);

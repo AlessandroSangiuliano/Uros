@@ -38,6 +38,9 @@ KVM=
 if [ "${1:-}" = --kvm ]; then
 	KVM=-enable-kvm
 	shift
+elif [ "${1:-}" = --tcg ]; then
+	# #1118: TCG, the default, which ablate.sh says of a TCG arm.
+	shift
 fi
 
 BUILD=${UROS_BUILD_DIR:-$REPO/uros/build-x86_64}

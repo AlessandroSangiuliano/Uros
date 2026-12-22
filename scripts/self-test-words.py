@@ -407,4 +407,6 @@ def main(argv):
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv))
+    # #1118: ablate.sh tells a Script: its arm's accelerator, --kvm or --tcg,
+    # which says nothing to a check that boots nothing -- and is no file.
+    sys.exit(main([a for a in sys.argv if a not in ("--kvm", "--tcg")]))

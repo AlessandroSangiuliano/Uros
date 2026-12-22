@@ -1,15 +1,13 @@
 Kind: ablation
 Issue: #973
 Takes out: modload_test's line in chora.conf.  The test is never started, so it never says it started, and the harness, which waits for a test that did, passes every boot of entry 68.  The merge test's chora verdict asks for modload_test's count, finds none, and says WRONG.  A verdict that asked only for the harness's would pass it.
-Accel: tcg
+Accel: kvm
 Script: scripts/merge-test-x86_64.sh
-Script: -a
-Script: kvm
 Script: -e
 Script: 68
 Script: -G
 Expect: merge-test: entry 68 kvm -smp 4 \([^)]*\) -- WRONG \(chora\)
-Note: the boots are under KVM, asked of the merge test with -a kvm; Accel: tcg is only the accelerator ablate.sh writes on the arm's rows, since under KVM it would give the script --kvm, which the merge test does not take (as 765-char-build-without-char-server says).  Read in the ablated arm's harness log that the boot passed, "reached the end, nothing unexplained", and in its full log that there is no "modload_test: started".
+Note: the boots are under KVM, the arm told --kvm, which the merge test takes since #1118.  Read in the ablated arm's harness log that the boot passed, "reached the end, nothing unexplained", and in its full log that there is no "modload_test: started".
 
 diff --git a/uros/src/servers/bootstrap/CMakeLists.txt b/uros/src/servers/bootstrap/CMakeLists.txt
 index f20bc3dcb..344852644 100644

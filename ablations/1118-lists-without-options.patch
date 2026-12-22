@@ -1,0 +1,36 @@
+Kind: ablation
+Issue: #1118
+Takes out: each boot's options in the merge test's lists of the boots not asked and of #742's -- they say entry, accelerator and -smp alone again, as before cefabf6a, so that two rows of one entry read as one boot twice
+Accel: tcg
+Script: scripts/merge-test-x86_64.sh
+Script: -s
+Script: 1
+Script: -e
+Script: 48
+Script: -G
+Expect: ^merge-test: [0-9]+ not asked: entry 48 tcg -smp 1, entry 48 tcg -smp 1$
+Premise: merge-test: [0-9]+ not asked: entry 48 tcg -smp 1 \(--iommu intel-eim\)
+Note: asked of a merge test of entry 48's two rows at one processor under TCG, each NOT ASKED there: the fixed arm's list says each row's engine, the ablated arm's says one boot twice.  It builds both arms and boots them, and is the giro's.
+
+diff --git a/scripts/merge-test-x86_64.sh b/scripts/merge-test-x86_64.sh
+index ace9f8445..47547a5af 100755
+--- a/scripts/merge-test-x86_64.sh
++++ b/scripts/merge-test-x86_64.sh
+@@ -1816,7 +1816,7 @@ for boot in "${PLAN[@]}"; do
+ 			if grep -aq 'the debug registers came back' "$f"; then
+ 				NOTE="${NOTE:+$NOTE; }#742: the debug registers came back"
+ 				CAMEBACK=$((CAMEBACK + 1))
+-				CAMEBACK_WHERE="$CAMEBACK_WHERE, entry $e $a -smp $n${shown:+ ($shown)}"
++				CAMEBACK_WHERE="$CAMEBACK_WHERE, entry $e $a -smp $n"
+ 			fi
+ 			# #1018: passed on the harness's NOT SEEN WHOLE -- its own
+ 			# word, whatever this reading of the log counted -- said
+@@ -1833,7 +1833,7 @@ for boot in "${PLAN[@]}"; do
+ 			case $NOTE in
+ 			"NOT ASKED"*)
+ 				UNASKED=$((UNASKED + 1))
+-				UNASKED_WHERE="$UNASKED_WHERE, entry $e $a -smp $n${shown:+ ($shown)}" ;;
++				UNASKED_WHERE="$UNASKED_WHERE, entry $e $a -smp $n" ;;
+ 			esac
+ 		fi
+ 		if [ -n "$lost" ] || [ "$lost_as" = "not seen whole" ]; then

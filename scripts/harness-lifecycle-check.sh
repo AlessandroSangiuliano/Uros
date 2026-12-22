@@ -212,6 +212,33 @@
 #              display, which #1108's check reads the absence of: a session
 #              said after the end line passes, and a word never said is waited
 #              for and named
+#   alonecpus  the merge test's judges count the board's processors (#1118):
+#              by -J, a test's NOT ASKED of one processor passes on a board of
+#              one, and FAILS on entry 37's socket1 board, -smp 1,sockets=2 and
+#              a processor added, and where the harness did not pass the boot,
+#              each note saying which; and a socket1 row whose added processor
+#              never came online FAILS, judged "harness" and "reach"
+#   flagtook   an entry that exists for a flag asks that the flag took effect
+#              (#1118): by -J "harness", entry 46 with its -2 line, 7 with
+#              state_test's second half, 1 with -r's line and 45 with each of
+#              its three, as it should be, and each without one WRONG, naming
+#              the flag; entry 14, which exists for none, as it should be
+#   judgecounts three judges count what they asked of one line (#1118): by -J,
+#              hpetgaps with each of the gapped board's six window-0 lines,
+#              as it should be, and without cpu 3's WRONG; restart with its
+#              reset taken, as it should be, and with "reset: still running"
+#              after it WRONG; and char with char_test's 3 of 3, [2] alone
+#              NOT ASKED, as it should be, with [3] NOT ASKED and 2 of 2 WRONG,
+#              and with 2 of 3 WRONG
+#   notstarted the merge test's not_started(), taken from it as it is (#1118):
+#              run-x86_64.sh's 2 and ush-x86_64.py's refusal are runs not made,
+#              and ush-x86_64.py's boot that never reached its prompt is not
+#   acceltold  a Script: is told its arm's accelerator, --kvm or --tcg (#1118):
+#              the merge test takes each, alone and beside -a, and refuses an
+#              arm said one way and an -a the other, and both flags; ablate.sh's
+#              plan of a Script: shows each arm's command with its flag; and a
+#              Script: that names neither is refused before anything is built,
+#              by --check too, the script read as each arm has it
 #
 # Each line ends PASS or WRONG; a check that could not be posed says NOT
 # ASKED.  The boots are entry 6's, which ends as soon as ring 3 has answered --
@@ -220,7 +247,7 @@
 # entry 1's, which it gives no -S.  jobfail boots nothing: its configure fails
 # before the build.
 #
-# Usage:  harness-lifecycle-check.sh [--kvm] [--only CHECK[,CHECK...]] [--out DIR]
+# Usage:  harness-lifecycle-check.sh [--kvm|--tcg] [--only CHECK[,CHECK...]] [--out DIR]
 # Exit:   0 every check PASS · 1 a check WRONG · 2 it could not be run (the
 #         lock already held, no build)
 #
@@ -247,15 +274,17 @@ BUILD=${UROS_BUILD_DIR:-$REPO/uros/build-x86_64}
 LOCK=/tmp/uros-x86_64-run.lock
 ENTRY=6
 KVM=()
-ONLY=bystander,signals,lockover,refuse,tools,endstop,orphan,killed,unitstop,mtstop,abstop,jobstop,jobfail,jobnokvm,deafqemu,expectcut,runexpect,klogloss,longline,bundleend,noentry,runend,judgeharness,toolsdisk,refstale,fixedexpect,tries,suiteruns,i386judge,slots,slotsstop,onecommand,stayend,bundlepairs,endwrong,flavourlog,i386flavour,keyedpairs,minors
+ONLY=bystander,signals,lockover,refuse,tools,endstop,orphan,killed,unitstop,mtstop,abstop,jobstop,jobfail,jobnokvm,deafqemu,expectcut,runexpect,klogloss,longline,bundleend,noentry,runend,judgeharness,toolsdisk,refstale,fixedexpect,tries,suiteruns,i386judge,slots,slotsstop,onecommand,stayend,bundlepairs,endwrong,flavourlog,i386flavour,keyedpairs,minors,alonecpus,flagtook,judgecounts,notstarted,acceltold
 OUT=$HOME/uros-tests/lifecycle/$(date +%Y%m%d-%H%M%S)
 
 while [ $# -gt 0 ]; do
 	case $1 in
 	--kvm)	KVM=(--kvm); shift ;;
+	# #1118: TCG, the default, which ablate.sh says of a TCG arm.
+	--tcg)	KVM=(); shift ;;
 	--only)	ONLY=$2; shift 2 ;;
 	--out)	OUT=$2; shift 2 ;;
-	*)	echo "usage: $0 [--kvm] [--only CHECK[,CHECK...]] [--out DIR]" >&2; exit 2 ;;
+	*)	echo "usage: $0 [--kvm|--tcg] [--only CHECK[,CHECK...]] [--out DIR]" >&2; exit 2 ;;
 	esac
 done
 
@@ -849,7 +878,8 @@ fi
 # gives run-x86_64.sh only its list's options, so its boot cannot be held at
 # -S: it boots entry 1, its shortest line judged by the harness, and the
 # signal goes as soon as that boot's qemu is there; a boot that ended first
-# makes the check one that could not be posed.
+# makes the check one that could not be posed.  #1118: and its summary, beside
+# the total, says #839's verdict, which the run's exit counts.
 if wanted mtstop; then
 	acc=tcg
 	[ ${#KVM[@]} = 0 ] || acc=kvm
@@ -891,6 +921,13 @@ if wanted mtstop; then
 				left="$left; it did not say it stopped at boot 1 of 1: $(grep -a '^merge-test: stopped' "$OUT/mtstop.out" || echo 'it said nothing of it')"
 			grep -aqE '^merge-test: [0-9]+ wrong$' "$OUT/mtstop.out" ||
 				left="$left; it printed no total"
+			# #1118: and its summary says #839's verdict, which its exit
+			# counts: a run could end "0 wrong" and exit 1.
+			awk '/^merge-test: [0-9]+ where the debug registers came back/ { s = 1; w = 0 }
+			     s && /^merge-test: self-tests: / { w = 1 }
+			     s && /^merge-test: [0-9]+ wrong$/ { found = w }
+			     END { exit !found }' "$OUT/mtstop.out" ||
+				left="$left; its summary did not say #839's verdict"
 			[ "$ended" = "signal $(kill -l TERM)" ] ||
 				left="$left; it ended by ${ended:-nothing said}, not by the signal"
 			if [ -n "$left" ]; then
@@ -1923,7 +1960,7 @@ if wanted tries; then
 			'diff --git a/scripts/tries-probe.sh b/scripts/tries-probe.sh' 'new file mode 100755' \
 			'--- /dev/null' '+++ b/scripts/tries-probe.sh' '@@ -0,0 +1,6 @@' \
 			'+#!/bin/bash' \
-			"+# harness-lifecycle-check.sh's probe for tries (#986): its runs, counted beside the log." \
+			"+# harness-lifecycle-check.sh's probe for tries (#986): its runs, counted beside the log; told --kvm or --tcg, it reads no argument." \
 			'+d=$(dirname "${UROS_X86_64_LOG:?}")' \
 			'+n=$(( $(cat "$d/tries-probe.count" 2>/dev/null || echo 0) + 1 ))' \
 			'+echo "$n" > "$d/tries-probe.count"' \
@@ -2239,12 +2276,14 @@ fi
 # 1165-terminal-action-skipped and 1165-ush-spawns-without-the-terminal ended
 # with status 2 at their first boot.  Patches made here, each a new file of its
 # own, so that they apply to any tree: a widen with `Script:
-# scripts/onecommand-probe.sh', an ablation over it with the same line, whose
+# scripts/self-test-words.py', an ablation over it with the same line, whose
 # --plan and --check must both be refused, 2, naming the two; an ablation over
 # the same widen with no Script: line, as 1009-uart-ring-wait-by-the-clock-alone
 # is, which must be planned; and that one with an ablation of its own lines
 # beside it, two chains, which --check asks each alone and must pass.  The
-# script named is never run: nothing is built or booted.
+# script named is never run: nothing is built or booted.  It is one of the
+# tree's, which names --kvm and --tcg, as ablate.sh asks of every Script: since
+# #1118: scripts/onecommand-probe.sh, which no tree has, would be refused.
 if wanted onecommand; then
 	OC=$OUT/onecommand
 	rm -rf "$OC"
@@ -2257,16 +2296,16 @@ if wanted onecommand; then
 			"--- /dev/null" "+++ b/onecommand-$n" "@@ -0,0 +1 @@" "+$n" > "$OC/$n.patch"
 	}
 	oc_patch 9999-oc-widen widen "Holds open: nothing -- the widen of the onecommand check" \
-		"Premise: none -- nothing is booted" "Script: scripts/onecommand-probe.sh"
+		"Premise: none -- nothing is booted" "Script: scripts/self-test-words.py"
 	oc_patch 9999-oc-doubled ablation "Over: 9999-oc-widen.patch" \
 		"Takes out: nothing -- an ablation of the onecommand check, with the Script: line its widen has" \
-		"Script: scripts/onecommand-probe.sh" "Expect: ^onecommand probe"
+		"Script: scripts/self-test-words.py" "Expect: ^onecommand probe"
 	oc_patch 9999-oc-held ablation "Over: 9999-oc-widen.patch" \
 		"Takes out: nothing -- an ablation of the onecommand check, whose widen has its Script: line" \
 		"Expect: ^onecommand probe"
 	oc_patch 9999-oc-alone ablation \
 		"Takes out: nothing -- an ablation of the onecommand check, with a Script: line and no base" \
-		"Script: scripts/onecommand-probe.sh" "Expect: ^onecommand probe"
+		"Script: scripts/self-test-words.py" "Expect: ^onecommand probe"
 	oc_ablate() {	# OUTPUT-NAME ABLATE-ARGUMENT...
 		local o=$1
 		shift
@@ -2290,7 +2329,7 @@ if wanted onecommand; then
 	fi
 	oc_ablate held --plan "$OC/9999-oc-held.patch"
 	r=$?
-	if [ $r = 0 ] && grep -q '^ablate: plan: scripts/onecommand-probe.sh is run, given: *$' "$OC/held.out"; then
+	if [ $r = 0 ] && grep -q '^ablate: plan: scripts/self-test-words.py is run, given: *$' "$OC/held.out"; then
 		say "onecommand held" "--plan of an ablation whose widen alone has the Script: line: planned, 0, the script given nothing" PASS
 	else
 		say "onecommand held" "--plan of an ablation whose widen alone has the Script: line: it came back $r ($OC/held.out)" WRONG
@@ -2886,7 +2925,7 @@ if wanted minors; then
 		chmod +x "$MN/bin-$n/qemu-system-x86_64"
 		KEPT_PATH=$PATH
 		PATH=$MN/bin-$n:$PATH
-		UROS_X86_64_LOG="$MN/$n.log" "$REPO/scripts/run-x86_64.sh" "${KVM[@]}" \
+		UROS_X86_64_LOG="$MN/$n.log" "$REPO/scripts/run-x86_64.sh" ${MN_ACC[@]+"${MN_ACC[@]}"} \
 			--entry 14 "$MINOR_S" "$@" > "$MN/$n.out" 2>&1
 		eval "mn_rc_$n=\$?"
 		PATH=$KEPT_PATH
@@ -2915,10 +2954,17 @@ if wanted minors; then
 		echo 'echo "cow_test: started"'
 		echo 'echo "cow_test: 3 of 3 arms passed"'
 	} > "$MN/gpustuck.sh"
+	MN_ACC=("${KVM[@]}")
 	mn_stand_in cutend "$MN/cutend.sh"
+	# The three of the accelerator are given their accelerator by their own
+	# words alone: the lifecycle's --kvm, which comes first, would be the one
+	# each says -- acceltcg said KVM under ablate.sh's KVM arm, and accelkvm
+	# and accelmachine asked nothing there (#1117, the giro of 22/12).
+	MN_ACC=()
 	mn_stand_in acceltcg "$MN/end.sh" -accel tcg
 	mn_stand_in accelkvm "$MN/end.sh" -accel kvm
 	mn_stand_in accelmachine "$MN/end.sh" -machine pc,accel=kvm
+	MN_ACC=("${KVM[@]}")
 	mn_stand_in gpusession "$MN/gpusession.sh"
 	mn_stand_in gpustuck "$MN/gpustuck.sh"
 	if [ "$mn_rc_cutend" = 0 ] && grep -q '^  passed: reached the end, nothing unexplained' "$MN/cutend.out" &&
@@ -2978,6 +3024,349 @@ if wanted minors; then
 		fi
 	else
 		say "minors death53 deathnear" "accelkvm's run did not pass, so no log was made from it" "NOT ASKED"
+	fi
+fi
+
+# ── alonecpus ─────────────────────────────────────────────────────────
+# #1118: alone_ok read -smp's first field for the processors a board has, so
+# entry 37's socket1 rows, -smp 1,sockets=2,... with a processor added on
+# socket 1 (#663), passed a boot that lost it as one processor's NOT ASKED;
+# entry 14's socket1 row was judged "harness", and nothing asked after its
+# second processor; and where the harness did not pass a boot, wakee's note
+# named wakee_test's NOT ASKED (the comment of 09/12).  Each judge is asked by
+# -J over a log holding the run's cpu field and the kernel's count of the
+# processors online, as a boot of entry 14's socket1 row said them:
+#   one       wakee_test's NOT ASKED of one processor at -smp 1: as it should
+#             be, NOT ASKED;
+#   socket1   the same at entry 37's -smp, a processor added and both
+#             online: WRONG, a board of two;
+#   harness   at -smp 1, the harness having failed the boot: WRONG, the note
+#             saying the harness did not pass it;
+#   online    "harness" at entry 14's socket1 -smp, both processors online: as
+#             it should be;
+#   lost      the same with one online: WRONG, naming the board's two;
+#   reachlost "reach" at entry 37's, one processor online, reach's NOT ASKED
+#             of one processor said: WRONG.
+if wanted alonecpus; then
+	AC=$OUT/alonecpus
+	mkdir -p "$AC"
+	printf '%s\n' "  passed: reached the end, nothing unexplained" > "$AC/passed.out"
+	printf '%s\n' "  FAILED: 1 unexplained:" "    irq_claim_test: [19] WRONG -- a line of another program's" > "$AC/failed.out"
+	ac_log() {	# NAME SOCKET1(0|1) ONLINE LINE...: a log with the run's cpu field
+		local n=$1 s1=$2 on=$3
+		shift 3
+		{
+			echo '=== run conditions (#516) ==='
+			if [ "$s1" = 1 ]; then
+				echo '  cpu:          -cpu max, and -device max-x86_64-cpu,socket-id=1,core-id=0,thread-id=0 (#663)'
+			else
+				echo '  cpu:          -cpu max'
+			fi
+			echo '=== end run conditions ==='
+			echo "UrMach x86-64: woke $((on - 1)) processors, $((on - 1)) reported in — $on online"
+			printf '%s\n' "$@"
+		} > "$AC/$n.log"
+	}
+	WAKEE_ALONE='wakee_test: NOT ASKED — 1 processor(s), the stand-in of the alonecpus check'
+	ac_log one 0 1 "$WAKEE_ALONE"
+	ac_log socket1 1 2 "$WAKEE_ALONE"
+	ac_log harness 0 1 "$WAKEE_ALONE"
+	ac_log online 1 2 'UrMach x86-64:   awake, number:apic id: 1:64'
+	ac_log lost 1 1
+	ac_log reachlost 1 1 'UrMach x86-64: entries for 32-bit apic ids, the stand-in of the alonecpus check' \
+		'UrMach x86-64: where an interrupt arrives: NOT ASKED, one processor, the stand-in of the alonecpus check'
+	ac_judge() {	# NAME KIND HARNESS-OUT ENTRY SMP
+		"$REPO/scripts/merge-test-x86_64.sh" -J "$2" "$AC/$3.out" "$AC/$1.log" "$4" kvm "$5" > "$AC/$1.judge" 2>&1
+		eval "ac_rc_$1=\$?"
+	}
+	ac_judge one wakee passed 66 1
+	ac_judge socket1 wakee passed 37 1,sockets=2,cores=256,maxcpus=512
+	ac_judge harness wakee failed 66 1
+	ac_judge online harness passed 14 1,sockets=2,cores=64,maxcpus=128
+	ac_judge lost harness passed 14 1,sockets=2,cores=64,maxcpus=128
+	ac_judge reachlost reach passed 37 1,sockets=2,cores=256,maxcpus=512
+	for c in 'one:0:as it should be (NOT ASKED: one processor)' \
+		 'socket1:1:WRONG (NOT ASKED as one processor says it, on a board of 2)' \
+		 'harness:1:WRONG (NOT ASKED on one processor, and the harness did not pass the boot)' \
+		 'online:0:as it should be' \
+		 "lost:1:WRONG (1 processors online of the board's 2, the one --socket1-cpu adds among them #663)" \
+		 "reachlost:1:WRONG (1 processors online of the board's 2, the one --socket1-cpu adds among them #663)"; do
+		n=${c%%:*}
+		rest=${c#*:}
+		want_rc=${rest%%:*}
+		want=${rest#*:}
+		eval "rc=\$ac_rc_$n"
+		said=$(tail -n 1 "$AC/$n.judge")
+		if [ "$rc" = "$want_rc" ] && [ "${said#*-- }" = "$want" ]; then
+			say "alonecpus $n" "$said" PASS
+		else
+			say "alonecpus $n" "exit $rc, \"$said\", where exit $want_rc and \"$want\" are asked ($AC/$n.judge)" WRONG
+		fi
+	done
+fi
+
+# ── flagtook ──────────────────────────────────────────────────────────
+# #1118: an entry that exists for a flag passed "harness" whether its flag took
+# effect or not -- a test that never starts opens no pair, and a mode never
+# turned on is the default.  The merge test's harness judge asks each such
+# entry for the lines that say its flag took effect.  By -J over logs of a few
+# lines, the kernel's own, beside a harness that passed the boot:
+#   46on 46off   x2APIC turned on by -2 under a hypervisor, and not said;
+#   7on 7off     state_test's second half under -G started, and only its
+#                first half, which every boot says;
+#   1on 1off     the debugger armed by -r, and not said;
+#   45on 45off   -H, -i and -C each said, and the burn-in not;
+#   14           entry 14, which exists for no flag: as it should be.
+if wanted flagtook; then
+	FT=$OUT/flagtook
+	mkdir -p "$FT"
+	printf '%s\n' "  passed: reached the end, nothing unexplained" > "$FT/passed.out"
+	FIRST_HALF='state_test: PASS — 54 checks on the flavour dispatch: counts, refusals, and 44 words of registers out and back (#408)'
+	printf '%s\n' 'UrMach x86-64: local apic in x2APIC mode, turned on by -2 under a hypervisor (#659)' > "$FT/46on.log"
+	printf '%s\n' 'UrMach x86-64: local apic in xAPIC mode' > "$FT/46off.log"
+	printf '%s\n' "$FIRST_HALF" 'state_test: the target is parked on processor 0 with TH_RUN clear; asking it for its registers' > "$FT/7on.log"
+	printf '%s\n' "$FIRST_HALF" > "$FT/7off.log"
+	printf '%s\n' 'UrMach x86-64: the debugger is armed (-r): a fault or a Debugger() call stops at its prompt instead of halting (#428)' > "$FT/1on.log"
+	printf '%s\n' 'UrMach x86-64: entering setup_main (#458)' > "$FT/1off.log"
+	printf '%s\n' 'clock_event: lapic-oneshot available, skipped by -H' \
+		'UrMach x86-64:   -i given: interrupt remapping IS ON — every pin and message-signalled slot through an entry this kernel wrote' \
+		'clock_event: burn-in hpet — 100 ticks in 1 s, expected 100 (0 per mille)' > "$FT/45on.log"
+	grep -v 'burn-in' "$FT/45on.log" > "$FT/45off.log"
+	printf '%s\n' "$FIRST_HALF" > "$FT/14.log"
+	for c in 46on:46:0: '46off:46:1:-2' 7on:7:0: '7off:7:1:-G' 1on:1:0: '1off:1:1:-r' 45on:45:0: '45off:45:1:-C' 14:14:0:; do
+		IFS=: read -r n e want_rc fl <<< "$c"
+		"$REPO/scripts/merge-test-x86_64.sh" -J harness "$FT/passed.out" "$FT/$n.log" "$e" kvm 4 > "$FT/$n.judge" 2>&1
+		rc=$?
+		said=$(tail -n 1 "$FT/$n.judge")
+		if [ "$want_rc" = 0 ]; then
+			want="merge-test: -J harness -- as it should be"
+		else
+			want="merge-test: -J harness -- WRONG (nothing said that $fl took effect, which this entry exists for #1118)"
+		fi
+		if [ "$rc" = "$want_rc" ] && [ "$said" = "$want" ]; then
+			say "flagtook $n" "entry $e: $said" PASS
+		else
+			say "flagtook $n" "entry $e: exit $rc, \"$said\", where exit $want_rc and \"$want\" are asked ($FT/$n.judge)" WRONG
+		fi
+	done
+fi
+
+# ── judgecounts ───────────────────────────────────────────────────────
+# #1118: three judges asked one line where the question is a count.  hpetgaps
+# asked cpu 5's window-0 line, and a boot that lost cpu 3 or 4 of the gapped
+# topology passed; restart took "writing ... to the FADT's reset register",
+# said before the write, for a reset that worked, where "reset: still running"
+# after it says it did nothing and 0xcf9 restarted the machine instead; char
+# printed char_test's count and did not compare it, and an arm that says NOT
+# ASKED is taken off it, so 2 of 2 passed without [3], the COM1 ownership
+# check the char build exists for.  By -J over logs of the kernel's and the
+# test's own lines, as boots of entries 22, 42 and 14 @char said them, beside
+# a harness that passed the boot.
+if wanted judgecounts; then
+	JC=$OUT/judgecounts
+	mkdir -p "$JC"
+	printf '%s\n' "  passed: reached the end, nothing unexplained" > "$JC/passed.out"
+	for c in 0 1 2 3 4 5; do
+		echo "clock_event: cpu $c took 101 ticks in window 0, 1004 per mille of nominal by the TSC, 1005 by the PM timer"
+	done > "$JC/gapsall.log"
+	grep -v 'cpu 3 took' "$JC/gapsall.log" > "$JC/gapsno3.log"
+	zone="reset: the zone at 0x1000 reads back as ramoops would read it: signature, start 0 and size 4096 as written, the 512 bytes hashing as written and beginning with the 64 kept before it existed, 0 dropped"
+	printf '%s\n' "reset: -b: 20 seconds since the scheduler started" "$zone" \
+		"reset: writing 0x0f to the FADT's reset register" > "$JC/restartok.log"
+	{ cat "$JC/restartok.log"; echo "reset: still running 100 ms after the FADT's register was written"; \
+	  echo "reset: port 0xcf9, 0x02 then 0x06"; } > "$JC/restartstill.log"
+	printf '%s\n' 'console: COM1 handed over to its driver' \
+		"char_server: forwarding the kernel's klog to the tty it now owns" \
+		'char_test: [1] this line left through char_server' \
+		'char_test: [2] NOT ASKED — nothing was typed in 40 tries, so the input path was never exercised' > "$JC/charhead"
+	{ cat "$JC/charhead"; echo 'char_test: [3] COM1 0x3ff is refused to this task, COM2 0x2ff too until this task claims it, and then it is written'; \
+	  echo 'char_test: 3 of 3 arms passed'; } > "$JC/charok.log"
+	{ cat "$JC/charhead"; echo 'char_test: [3] NOT ASKED — no uart module attached on COM2'; \
+	  echo 'char_test: 2 of 2 arms passed'; } > "$JC/char3.log"
+	{ cat "$JC/charhead"; echo 'char_test: [3] WRONG — COM1 was written by this task'; \
+	  echo 'char_test: 2 of 3 arms passed -- WRONG'; } > "$JC/charcount.log"
+	jc() {	# NAME KIND ENTRY SMP WANTED-RC WANTED-TAIL
+		"$REPO/scripts/merge-test-x86_64.sh" -J "$2" "$JC/passed.out" "$JC/$1.log" "$3" kvm "$4" > "$JC/$1.judge" 2>&1
+		local rc=$? said
+		said=$(tail -n 1 "$JC/$1.judge")
+		if [ "$rc" = "$5" ] && [ "${said#*-- }" = "$6" ]; then
+			say "judgecounts $1" "$said" PASS
+		else
+			say "judgecounts $1" "exit $rc, \"$said\", where exit $5 and \"$6\" are asked ($JC/$1.judge)" WRONG
+		fi
+	}
+	jc gapsall hpetgaps 22 6,sockets=2,cores=3 0 'as it should be'
+	jc gapsno3 hpetgaps 22 6,sockets=2,cores=3 1 "WRONG (no window-0 line of cpu 3, of the board's 6)"
+	jc restartok restart 42 4 0 'as it should be'
+	jc restartstill restart 42 4 1 "WRONG (the reset it wrote did not take: reset: still running 100 ms after the FADT's register was written)"
+	jc charok char 14 4 0 'as it should be (char_test: 3 of 3 arms passed)'
+	jc char3 char 14 4 1 'WRONG (char_test did not ask [3]: char_test: 2 of 2 arms passed)'
+	jc charcount char 14 4 1 'WRONG (char_test: 2 of 3 arms passed, an arm it asked did not pass)'
+fi
+
+# ── notstarted ────────────────────────────────────────────────────────
+# #1118: the merge test said every status 2 "did not run", and ush-x86_64.py's
+# 2 is also a boot that never reached its prompt -- one that ran, whose machine
+# answered nothing, and which ush's judge judges.  not_started() says why a run
+# was not made, or nothing; taken from the merge test as it stands and asked
+# of three last lines a runner leaves.
+if wanted notstarted; then
+	NS=$OUT/notstarted
+	mkdir -p "$NS"
+	def=$(sed -n '/^not_started() {/,/^}/p' "$REPO/scripts/merge-test-x86_64.sh")
+	if [ -z "$def" ]; then
+		say notstarted "the merge test has no not_started()" WRONG
+	else
+		eval "$def"
+		printf '%s\n' "run-x86_64.sh: the build in /x failed -- nothing was booted" > "$NS/run.out"
+		printf '%s\n' "ush-x86_64: no kernel at /x/mach_kernel" > "$NS/ushrefused.out"
+		printf '%s\n' "ush-x86_64: the boot never reached 'ush\$ ' in 600s: the log stopped" > "$NS/ushunreached.out"
+		for c in 'run:run-x86_64.sh:run-x86_64.sh did not start: the build in /x failed -- nothing was booted' \
+			 'ushrefused:ush-x86_64.py:ush-x86_64.py did not start: no kernel at /x/mach_kernel' \
+			 'ushunreached:ush-x86_64.py:'; do
+			n=${c%%:*}
+			rest=${c#*:}
+			r=${rest%%:*}
+			want=${rest#*:}
+			said=$(not_started "$r" "$NS/$n.out")
+			if [ "$said" = "$want" ]; then
+				say "notstarted $n" "${said:-judged, a run that was made}" PASS
+			else
+				say "notstarted $n" "\"${said:-nothing}\", where \"${want:-nothing}\" is asked" WRONG
+			fi
+		done
+	fi
+fi
+
+# ── acceltold ─────────────────────────────────────────────────────────
+# #1118: ablate.sh said only --kvm, under KVM, to a Script:, and the merge
+# test, which reads a letter a flag, refused it: the 19 ablations that ran it
+# said "Accel: tcg", the arm told nothing, and 13 booted under KVM by an -a
+# of their own.  Now every Script: is told its arm's accelerator, --kvm or
+# --tcg.  Nothing is booted:
+#   mtacc       the merge test's -C, which says under which accelerators a run
+#               would boot: nothing, both; --kvm, kvm; --tcg, tcg; --tcg with
+#               -a both, both; --kvm with -a tcg and --kvm with --tcg, exit 2;
+#   plan        ablate.sh's plan of 765-char-test-uncounted under KVM shows
+#               the merge test run with --kvm, and of 769's under TCG, --tcg;
+#   unnamed     a probe whose Script: names neither flag -- rejoin-lines.awk,
+#               which takes no argument -- is refused at its plan, exit 2;
+#   unnamedcheck the same refused by --check, exit 2, as ci/job.sh and the
+#               merge test ask every patch;
+#   added       a widen that adds the script its Script: line names, which
+#               names both flags, and an ablation over it: planned, 0, the
+#               script read as the arms have it, not as REV has it;
+#   dropped     an ablation over that widen whose patch takes --tcg out of the
+#               script: refused, 2, as the ablated arm has it;
+#   ablatedonly an ablation that adds the script itself, as tries' probe does:
+#               planned, 0, the ablated arm alone running it; with --ab,
+#               refused, 2, the fixed arm, which runs it then, having none.
+if wanted acceltold; then
+	AT=$OUT/acceltold
+	mkdir -p "$AT"
+	M=$REPO/scripts/merge-test-x86_64.sh
+	at_bad=""
+	for c in ':0:tcg kvm' '--kvm:0:kvm' '--tcg:0:tcg' '--tcg -a both:0:tcg kvm' '--kvm -a tcg:2:' '--kvm --tcg:2:'; do
+		args=${c%%:*}
+		rest=${c#*:}
+		want_rc=${rest%%:*}
+		want=${rest#*:}
+		# shellcheck disable=SC2086
+		"$M" $args -C -s 1 -e 48 > "$AT/mt.out" 2>&1
+		rc=$?
+		said=$(sed -n 's/^merge-test: plan: under //p' "$AT/mt.out" | tail -n 1)
+		if [ "$rc" != "$want_rc" ] || [ "$said" != "$want" ]; then
+			at_bad="${at_bad:+$at_bad; }'${args:-nothing}' exit $rc under '${said:-none}', where exit $want_rc under '${want:-none}'"
+		fi
+	done
+	if [ -z "$at_bad" ]; then
+		say "acceltold mtacc" "the merge test under both, kvm, tcg and both as asked, and the two contradictions refused" PASS
+	else
+		say "acceltold mtacc" "$at_bad" WRONG
+	fi
+	"$REPO/scripts/ablate.sh" --accel kvm --plan "$REPO/ablations/765-char-test-uncounted.patch" > "$AT/plan-kvm.out" 2>&1
+	"$REPO/scripts/ablate.sh" --accel tcg --plan "$REPO/ablations/769-merge-test-names-a-rotted-patch.patch" > "$AT/plan-tcg.out" 2>&1
+	if grep -q '^ablate: plan: under kvm, as scripts/merge-test-x86_64.sh --kvm -e 14 -G$' "$AT/plan-kvm.out" &&
+	   grep -q '^ablate: plan: under tcg, as scripts/merge-test-x86_64.sh --tcg -e 0 -G$' "$AT/plan-tcg.out"; then
+		say "acceltold plan" "ablate.sh's plan runs the merge test with --kvm under KVM and with --tcg under TCG" PASS
+	else
+		say "acceltold plan" "the plans say: $(grep -h 'under [a-z]*, as' "$AT"/plan-*.out | tr '\n' ' ' || echo nothing) ($AT)" WRONG
+	fi
+	# The probe: ablations/README.md with one line more, run by a Script: that
+	# names neither flag.
+	cp "$REPO/ablations/README.md" "$AT/readme.new"
+	echo "acceltold probe" >> "$AT/readme.new"
+	{
+		printf '%s\n' 'Kind: ablation' 'Issue: #1118' \
+			"Takes out: nothing -- harness-lifecycle-check.sh's probe for acceltold, whose Script: names neither --kvm nor --tcg" \
+			'Script: scripts/rejoin-lines.awk' 'Expect: never' ''
+		diff -u --label a/ablations/README.md --label b/ablations/README.md \
+			"$REPO/ablations/README.md" "$AT/readme.new" |
+			sed '1i diff --git a/ablations/README.md b/ablations/README.md'
+	} > "$AT/probe.patch"
+	"$REPO/scripts/ablate.sh" --accel tcg --plan "$AT/probe.patch" > "$AT/probe.out" 2>&1
+	prc=$?
+	unnamed='scripts/rejoin-lines.awk, as the (fixed|ablated) arm has it over [0-9a-f]*, is told its arm.s accelerator, --kvm or --tcg, and names no --kvm'
+	if [ $prc = 2 ] && grep -E -q "$unnamed" "$AT/probe.out"; then
+		say "acceltold unnamed" "a Script: naming neither flag: refused at its plan, exit 2, saying so" PASS
+	else
+		say "acceltold unnamed" "a Script: naming neither flag: exit $prc, $(tail -n 1 "$AT/probe.out") ($AT/probe.out)" WRONG
+	fi
+	"$REPO/scripts/ablate.sh" --check "$AT/probe.patch" > "$AT/probe-check.out" 2>&1
+	prc=$?
+	if [ $prc = 2 ] && grep -E -q "$unnamed" "$AT/probe-check.out"; then
+		say "acceltold unnamedcheck" "a Script: naming neither flag: refused by --check, exit 2, saying so" PASS
+	else
+		say "acceltold unnamedcheck" "a Script: naming neither flag: --check exit $prc, $(tail -n 1 "$AT/probe-check.out") ($AT/probe-check.out)" WRONG
+	fi
+	# A widen that adds the script, which no tree has, and two ablations
+	# over it: one that adds a file of its own, one that takes --tcg out of
+	# the script.  New files each, so that they apply to any tree.
+	at_new() {	# NAME KIND FILE LINE HEADER-LINE...
+		local n=$1 k=$2 f=$3 l=$4
+		shift 4
+		printf '%s\n' "Kind: $k" "Issue: #1118" "$@" "" \
+			"diff --git a/$f b/$f" "new file mode 100644" \
+			"--- /dev/null" "+++ b/$f" "@@ -0,0 +1 @@" "+$l" > "$AT/$n.patch"
+	}
+	probe_line="# acceltold's probe, told --kvm or --tcg: it is never run"
+	at_new 9999-at-widen widen scripts/acceltold-probe.sh "$probe_line" \
+		"Holds open: nothing -- acceltold's widen, which adds the script its Script: line names" \
+		"Premise: none -- nothing is booted" "Script: scripts/acceltold-probe.sh"
+	at_new 9999-at-added ablation acceltold-added added "Over: 9999-at-widen.patch" \
+		"Takes out: nothing -- acceltold's probe over a widen that adds its script" "Expect: never"
+	printf '%s\n' "Kind: ablation" "Issue: #1118" "Over: 9999-at-widen.patch" \
+		"Takes out: nothing -- acceltold's probe that takes --tcg out of the script its widen adds" \
+		"Expect: never" "" \
+		"diff --git a/scripts/acceltold-probe.sh b/scripts/acceltold-probe.sh" \
+		"--- a/scripts/acceltold-probe.sh" "+++ b/scripts/acceltold-probe.sh" "@@ -1 +1 @@" \
+		"-$probe_line" "+# acceltold's probe, told --kvm: it is never run" > "$AT/9999-at-dropped.patch"
+	"$REPO/scripts/ablate.sh" --accel tcg --plan "$AT/9999-at-added.patch" > "$AT/added.out" 2>&1
+	prc=$?
+	if [ $prc = 0 ] && grep -q '^ablate: plan: under tcg, as scripts/acceltold-probe.sh --tcg$' "$AT/added.out"; then
+		say "acceltold added" "a Script: its widen adds, naming both flags: planned, 0, under tcg with --tcg" PASS
+	else
+		say "acceltold added" "a Script: its widen adds, naming both flags: exit $prc, $(tail -n 1 "$AT/added.out") ($AT/added.out)" WRONG
+	fi
+	"$REPO/scripts/ablate.sh" --accel tcg --plan "$AT/9999-at-dropped.patch" > "$AT/dropped.out" 2>&1
+	prc=$?
+	if [ $prc = 2 ] && grep -q 'scripts/acceltold-probe.sh, as the ablated arm has it over [0-9a-f]*, is told its arm.s accelerator, --kvm or --tcg, and names no --tcg' "$AT/dropped.out"; then
+		say "acceltold dropped" "a Script: whose ablation takes --tcg out of it: refused, 2, as the ablated arm has it" PASS
+	else
+		say "acceltold dropped" "a Script: whose ablation takes --tcg out of it: exit $prc, $(tail -n 1 "$AT/dropped.out") ($AT/dropped.out)" WRONG
+	fi
+	at_new 9999-at-alone ablation scripts/acceltold-alone.sh "$probe_line" \
+		"Takes out: nothing -- acceltold's probe whose ablation adds its script, as tries' probe does" \
+		"Script: scripts/acceltold-alone.sh" "Expect: never"
+	"$REPO/scripts/ablate.sh" --accel tcg --plan "$AT/9999-at-alone.patch" > "$AT/alone.out" 2>&1
+	prc=$?
+	"$REPO/scripts/ablate.sh" --accel tcg --ab --plan "$AT/9999-at-alone.patch" > "$AT/alone-ab.out" 2>&1
+	arc=$?
+	if [ $prc = 0 ] && grep -q '^ablate: plan: under tcg, as scripts/acceltold-alone.sh --tcg$' "$AT/alone.out" &&
+	   [ $arc = 2 ] && grep -q "scripts/acceltold-alone.sh, a Script:, is no file of the fixed arm's tree over [0-9a-f]*, which runs it" "$AT/alone-ab.out"; then
+		say "acceltold ablatedonly" "a Script: its ablation adds: planned, 0, with the ablated arm alone; refused, 2, with --ab" PASS
+	else
+		say "acceltold ablatedonly" "a Script: its ablation adds: exit $prc, $(tail -n 1 "$AT/alone.out"); with --ab exit $arc, $(tail -n 1 "$AT/alone-ab.out") ($AT)" WRONG
 	fi
 fi
 

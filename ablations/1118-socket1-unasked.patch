@@ -1,0 +1,22 @@
+Kind: ablation
+Issue: #1118
+Takes out: the added processor asked of a socket1 row -- board_online() is asked before no judge, as before 4461fa47, so that a socket1 boot that lost its added processor passes "harness" and "reach", and harness-lifecycle-check.sh's alonecpus says so
+Script: scripts/harness-lifecycle-check.sh
+Script: --only
+Script: alonecpus
+Expect: lifecycle: alonecpus (lost|reachlost): exit 0, .* -- WRONG
+Premise: lifecycle: alonecpus lost: merge-test: -J harness -- WRONG \(1 processors online of the board's 2, the one --socket1-cpu adds among them #663\) -- PASS
+Note: alonecpus boots nothing: merge-test-x86_64.sh -J judges logs the check writes, so either accelerator reads the same.  The run of the fixed arm says "lifecycle: 6 PASS, 0 WRONG, 0 NOT ASKED"; in the ablated arm "alonecpus lost" and "alonecpus reachlost" say WRONG.
+
+diff --git a/scripts/merge-test-x86_64.sh b/scripts/merge-test-x86_64.sh
+index cea748d4b..6cb2d0b39 100755
+--- a/scripts/merge-test-x86_64.sh
++++ b/scripts/merge-test-x86_64.sh
+@@ -1101,7 +1101,6 @@ chora_dma() {	# entry full-log
+ judge() {	# entry verdict log-of-the-harness full-log accelerator -smp
+ 	local e=$1 v=$2 h=$3 f=$4 a=$5 n=${6:-} out dma unasked
+ 	NOTE=""
+-	board_online "${n:-1}" "$f" || return 1
+ 	case $v in
+ 	harness) harness_ended "$h" && flag_took "$e" "$f" ;;
+ 	# #499: the default bundle's fb_test, which maps the framebuffer the

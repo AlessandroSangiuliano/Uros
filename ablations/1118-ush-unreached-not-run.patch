@@ -1,0 +1,26 @@
+Kind: ablation
+Issue: #1118
+Takes out: a boot ush-x86_64.py made, whose machine never reached the prompt, judged -- not_started() says every status 2 a run not made again, as before 3a9a2337, and harness-lifecycle-check.sh's notstarted says so
+Script: scripts/harness-lifecycle-check.sh
+Script: --only
+Script: notstarted
+Expect: lifecycle: notstarted ushunreached: .* -- WRONG
+Premise: lifecycle: notstarted ushunreached: judged, a run that was made -- PASS
+Note: notstarted boots nothing: it takes not_started() from the merge test and asks it of lines it writes, so either accelerator reads the same.  The run of the fixed arm says "lifecycle: 3 PASS, 0 WRONG, 0 NOT ASKED"; in the ablated arm "notstarted ushunreached" alone says WRONG.
+
+diff --git a/scripts/merge-test-x86_64.sh b/scripts/merge-test-x86_64.sh
+index ace9f8445..0b0200fd0 100755
+--- a/scripts/merge-test-x86_64.sh
++++ b/scripts/merge-test-x86_64.sh
+@@ -1531,10 +1531,7 @@ zone_kept() {
+ not_started() {	# runner log-of-the-harness
+ 	local said
+ 	said=$(grep -av '^ *$' "$2" | tail -n 1 | sed 's/^ *//; s/^run-x86_64.sh: //; s/^ush-x86_64: //')
+-	case $1:$said in
+-	ush-x86_64.py:"the boot never reached "*) ;;
+-	*)	echo "$1 did not start: $said" ;;
+-	esac
++	echo "$1 did not start: $said"
+ }
+ 
+ # #1118: -J, one judge over a harness's output and a log, and nothing booted --

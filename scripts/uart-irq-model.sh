@@ -7,8 +7,9 @@
 # The model is a host test (src/tests/uart_irq_model): uart.so's interrupt
 # handler against a model of the 16550.  This is how ablate.sh asks it: a
 # Script: line runs this from the arm's tree with the arm's build in
-# UROS_BUILD_DIR, and its Expect: reads what the model printed.  --kvm, which
-# ablate.sh passes under KVM, says nothing to a test that boots nothing.
+# UROS_BUILD_DIR, and its Expect: reads what the model printed.  --kvm and
+# --tcg, which ablate.sh passes under KVM and under TCG (#1118), say nothing to
+# a test that boots nothing.
 #
 # Exit status: 0 both ABIs passed · 1 a model said WRONG · 2 no model in the
 # build.

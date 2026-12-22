@@ -1,0 +1,23 @@
+Kind: ablation
+Issue: #1118
+Takes out: every processor's window-0 line asked by hpetgaps -- it asks cpu 5's alone again, as before b543a566, so that a boot that lost cpu 3 or 4 of the gapped topology passes, and harness-lifecycle-check.sh's judgecounts says so
+Script: scripts/harness-lifecycle-check.sh
+Script: --only
+Script: judgecounts
+Expect: lifecycle: judgecounts gapsno3: exit 0, .* -- WRONG
+Premise: lifecycle: judgecounts gapsno3: merge-test: -J hpetgaps -- WRONG \(no window-0 line of cpu 3, of the board's 6\) -- PASS
+Note: judgecounts boots nothing: merge-test-x86_64.sh -J judges logs the check writes, so either accelerator reads the same.  The run of the fixed arm says "lifecycle: 7 PASS, 0 WRONG, 0 NOT ASKED"; in the ablated arm "judgecounts gapsno3" alone says WRONG.
+
+diff --git a/scripts/merge-test-x86_64.sh b/scripts/merge-test-x86_64.sh
+index cea748d4b..892353326 100755
+--- a/scripts/merge-test-x86_64.sh
++++ b/scripts/merge-test-x86_64.sh
+@@ -1219,7 +1219,7 @@ judge() {	# entry verdict log-of-the-harness full-log accelerator -smp
+ 	# #1118: each processor of the board says its line: cpu 5's alone was
+ 	# asked, and a boot that lost cpu 3 or 4 of the gapped topology passed.
+ 	hpetgaps) harness_ended "$h" &&
+-		window0_every_cpu "$n" "$f" &&
++		grep -aqE 'cpu 5 took [0-9]+ ticks in window 0' "$f" &&
+ 		! grep -aqE 'took [0-9] ticks in window 0,' "$f" ;;
+ 	msirace) { harness_ended "$h" && grep -aq 'msi_race: PASS' "$f"; } ||
+ 		alone_ok "$n" "$h" "$f" 'msi_race: NOT ASKED — alone' ;;
