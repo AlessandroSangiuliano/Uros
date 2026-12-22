@@ -8,10 +8,10 @@ Expect: lifecycle: refstale stale: .* -- WRONG
 Note: refstale builds nothing and boots nothing: it configures two references from the arm's own preset and asks the arm's own ablate.sh --plan over them, so either accelerator reads the same.  The run of the fixed arm says "lifecycle: 3 PASS, 0 WRONG, 0 NOT ASKED"; in the ablated arm entry 74's 204-empty-token-taken is planned over a reference configured with gpu_server off, and "refstale stale" says WRONG.
 
 diff --git a/scripts/ablate.sh b/scripts/ablate.sh
-index 8116e8fed..444b527d2 100755
+index 9358feb53..514974ff1 100755
 --- a/scripts/ablate.sh
 +++ b/scripts/ablate.sh
-@@ -85,9 +85,8 @@
+@@ -94,9 +94,8 @@
  #
  # Exit status: 0 every ablated ask was caught -- its boot, or one of its
  # tries -- and every fixed boot passed · 1 at least one was not · 2 a patch
@@ -22,8 +22,8 @@ index 8116e8fed..444b527d2 100755
 +# harness could not run a boot -- which says
  # nothing about the test · 4 no boot was uncaught or failed, and a fixed
  # boot was without its premise, or a boot was not seen whole, the kernel's log
- # having lost bytes on the way to the wire (#1018): the ablation could not be
-@@ -486,43 +485,6 @@ if [ ${#SLOTS[@]} -gt 0 ]; then
+ # having lost bytes on the way to the wire (#1018), or a Script: said a check
+@@ -597,43 +596,6 @@ if [ ${#SLOTS[@]} -gt 0 ]; then
  	fi
  fi
  

@@ -1,0 +1,24 @@
+Kind: ablation
+Issue: #1010
+Takes out: ablate.sh's reading of a Script:'s 4 -- the words NOT ASKED are not looked for, as before 20fdf9db, and a fixed boot that says them reads FAILED and an ablated one NOT CAUGHT, a check never asked said to have failed and to have missed
+Script: scripts/harness-lifecycle-check.sh
+Script: --only
+Script: unaskedarm
+Expect: lifecycle: unaskedarm arms: .*: fixed=FAILED;ablated=NOT CAUGHT, exit 1, where .* -- WRONG
+Expect: lifecycle: unaskedarm alone: .*: ablated=NOT CAUGHT, exit 1, where .* -- WRONG
+Premise: lifecycle: unaskedarm arms: .*: fixed=NOT ASKED;ablated=NOT ASKABLE, exit 4 -- PASS
+Note: nothing is booted, so either accelerator reads the same.
+
+diff --git a/scripts/ablate.sh b/scripts/ablate.sh
+index 9358feb53..583cf815d 100755
+--- a/scripts/ablate.sh
++++ b/scripts/ablate.sh
+@@ -1064,8 +1064,6 @@ for i in $(seq 1 "$BOOTS"); do
+ 					# #1010: whether what it asks was asked.  A 4 without
+ 					# the words is a boot not seen whole, as above.
+ 					unasked=""
+-					[ ${#SCRIPT[@]} -eq 0 ] || [ $rc != 4 ] ||
+-						unasked=$(grep -a -m1 -e '-- NOT ASKED$' "$RUNDIR/$arm-$acc-$b.out") || true
+ 					if [ "$arm" = ablated ]; then
+ 						if [ $hit = 1 ]; then
+ 							verdict=CAUGHT

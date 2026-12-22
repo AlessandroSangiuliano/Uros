@@ -1,0 +1,30 @@
+Kind: ablation
+Issue: #1010
+Takes out: the refusal of a name no check has -- --only takes any, as before 01fb1a80, and one mistyped or since renamed asks nothing and says so to nobody
+Script: scripts/harness-lifecycle-check.sh
+Script: --only
+Script: notasked
+Expect: lifecycle: notasked name: a check.s name this script does not have: exit 0, .* -- WRONG
+Premise: lifecycle: notasked name: a check.s name this script does not have: refused, 2, .* -- PASS
+Note: nothing is booted, so either accelerator reads the same.
+
+diff --git a/scripts/harness-lifecycle-check.sh b/scripts/harness-lifecycle-check.sh
+index 4c7669e2e..db80438ab 100755
+--- a/scripts/harness-lifecycle-check.sh
++++ b/scripts/harness-lifecycle-check.sh
+@@ -299,15 +299,6 @@ while [ $# -gt 0 ]; do
+ 	*)	echo "usage: $0 [--kvm|--tcg] [--only CHECK[,CHECK...]] [--out DIR]" >&2; exit 2 ;;
+ 	esac
+ done
+-# #1010: a name no check has, mistyped or since renamed, asked nothing and
+-# ended with 0, "0 PASS, 0 WRONG, 0 NOT ASKED": refused.
+-[ -n "${ONLY//,/}" ] || { echo "lifecycle: --only names no check" >&2; exit 2; }
+-for c in ${ONLY//,/ }; do
+-	case ",$CHECKS," in
+-	*",$c,"*) ;;
+-	*)	echo "lifecycle: --only $c: no check has that name, of ${CHECKS//,/, }" >&2; exit 2 ;;
+-	esac
+-done
+ 
+ [ -x "$BUILD/export/uros/boot/mach_kernel" ] || [ -f "$BUILD/export/uros/boot/mach_kernel" ] ||
+ 	{ echo "lifecycle: no kernel in $BUILD" >&2; exit 2; }

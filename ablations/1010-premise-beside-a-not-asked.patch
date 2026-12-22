@@ -1,0 +1,23 @@
+Kind: ablation
+Issue: #1010
+Takes out: the premise's word over a check NOT ASKED -- a fixed boot that shows its patch's Premise: reads NOT ASKED all the same when another check of its script was, and an ablation of a script that asks several things could not be asked on a machine that lacks what one of them needs
+Script: scripts/harness-lifecycle-check.sh
+Script: --only
+Script: unaskedarm
+Expect: lifecycle: unaskedarm premise: .*: fixed=NOT ASKED;ablated=CAUGHT, exit 4, where .* -- WRONG
+Premise: lifecycle: unaskedarm premise: .*: fixed=PASSED;ablated=CAUGHT, exit 0 -- PASS
+Note: nothing is booted, so either accelerator reads the same.
+
+diff --git a/scripts/ablate.sh b/scripts/ablate.sh
+index 9358feb53..023589373 100755
+--- a/scripts/ablate.sh
++++ b/scripts/ablate.sh
+@@ -1106,7 +1106,7 @@ for i in $(seq 1 "$BOOTS"); do
+ 							pair_premise=missing
+ 						# #1010: a check of its script's NOT ASKED, and no
+ 						# premise that names the one the catch stands on.
+-						elif [ $hit = 0 ] && [ -n "$unasked" ] && [ -z "$PREMISE" ]; then
++						elif [ $hit = 0 ] && [ -n "$unasked" ]; then
+ 							verdict="NOT ASKED"
+ 							unasked_fixed=$((unasked_fixed + 1))
+ 							pair_premise=missing

@@ -1,0 +1,23 @@
+Kind: ablation
+Issue: #1010
+Takes out: census-release-check.sh's 4 over a build it asks nothing of -- it ends with 0 there, as before 01fb1a80, and an ablation asked of it over a development build has a fixed arm that passes on nothing
+Script: scripts/harness-lifecycle-check.sh
+Script: --only
+Script: notasked
+Expect: lifecycle: notasked census: .* of which nothing is asked: exit 0, where 4 is asked .* -- WRONG
+Premise: lifecycle: notasked census: .*: exit 4, not a pass -- PASS
+Note: nothing is booted, so either accelerator reads the same.
+
+diff --git a/scripts/census-release-check.sh b/scripts/census-release-check.sh
+index 602d5039a..f9bcd6cfa 100755
+--- a/scripts/census-release-check.sh
++++ b/scripts/census-release-check.sh
+@@ -56,7 +56,7 @@ flavor=$(sed -n 's/^UROS_KERNEL_FLAVOR:[A-Z]*=//p' "$BUILD/CMakeCache.txt" 2>/de
+ if [ "$flavor" != release ]; then
+ 	say build "the build in $BUILD is ${flavor:-of no flavour}, not release: it takes the census in every boot and runs census_test on -c, and nothing is asked of it" "NOT ASKED"
+ 	echo "census-release: $pass PASS, $wrong WRONG, $unasked NOT ASKED -- $OUT"
+-	exit 4
++	exit 0
+ fi
+ 
+ END_RE='^taskpanic_load: .*no load'

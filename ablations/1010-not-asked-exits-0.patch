@@ -1,0 +1,22 @@
+Kind: ablation
+Issue: #1010
+Takes out: the lifecycle's 4 -- it ends with 0 whenever none of its checks was WRONG, as before 01fb1a80, whatever its header says, and ablate.sh reads the fixed arm of a check that asked nothing as passed
+Script: scripts/harness-lifecycle-check.sh
+Script: --only
+Script: notasked
+Expect: lifecycle: notasked exit: a run whose one check was NOT ASKED: exit 0, where 4 is asked .* -- WRONG
+Premise: lifecycle: notasked exit: a run whose one check was NOT ASKED: exit 4, not a pass -- PASS
+Note: nothing is booted, so either accelerator reads the same.
+
+diff --git a/scripts/harness-lifecycle-check.sh b/scripts/harness-lifecycle-check.sh
+index 4c7669e2e..67f5da381 100755
+--- a/scripts/harness-lifecycle-check.sh
++++ b/scripts/harness-lifecycle-check.sh
+@@ -3531,7 +3531,4 @@ fi
+ 
+ echo "lifecycle: $pass PASS, $wrong WRONG, $unasked NOT ASKED -- $OUT"
+ [ $wrong = 0 ] || exit 1
+-# #1010: and a check NOT ASKED is not a pass either, as this file's header and
+-# the boot scripts beside it say.
+-[ $unasked = 0 ] || exit 4
+ exit 0

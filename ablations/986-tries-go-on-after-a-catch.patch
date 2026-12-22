@@ -8,12 +8,12 @@ Expect: lifecycle: tries: two asks of up to three tries, of a probe caught on it
 Note: nothing is booted: tries runs ablate.sh on a Script: probe new in its ablated tree, which says its Expect on its second run only, so either accelerator reads the same
 
 diff --git a/scripts/ablate.sh b/scripts/ablate.sh
-index 19de678b1..a9c5ccfa5 100755
+index 9358feb53..054489175 100755
 --- a/scripts/ablate.sh
 +++ b/scripts/ablate.sh
-@@ -923,7 +923,6 @@ for i in $(seq 1 "$BOOTS"); do
- 				echo "ablate: $arm, $acc, $bsaid: $verdict (harness status $rc, ${clock:-?} MHz, power ${power:-?})"
+@@ -1152,7 +1152,6 @@ for i in $(seq 1 "$BOOTS"); do
  				[ -z "$lacks" ] || echo "ablate:   no line of it matches the premise: $lacks"
+ 				[ -z "$unasked" ] || echo "ablate:   a check of it was not asked: $unasked"
  			done
 -			[ $ask_caught = 0 ] || break
  		done

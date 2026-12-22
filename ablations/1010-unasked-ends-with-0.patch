@@ -1,0 +1,22 @@
+Kind: ablation
+Issue: #1010
+Takes out: a check NOT ASKED in ablate.sh's own exit -- the run ends with 0, every ablated ask caught and every fixed boot passed, when none was caught and none passed: the rows say NOT ASKED and nothing that reads the status alone sees it
+Script: scripts/harness-lifecycle-check.sh
+Script: --only
+Script: unaskedarm
+Expect: lifecycle: unaskedarm arms: .*, exit 0, where .* -- WRONG
+Expect: lifecycle: unaskedarm alone: .*, exit 0, where .* -- WRONG
+Premise: lifecycle: unaskedarm alone: .*: ablated=NOT ASKED, exit 4 -- PASS
+Note: nothing is booted, so either accelerator reads the same.
+
+diff --git a/scripts/ablate.sh b/scripts/ablate.sh
+index 9358feb53..70b602cd3 100755
+--- a/scripts/ablate.sh
++++ b/scripts/ablate.sh
+@@ -1287,5 +1287,5 @@ if [ -n "$STOP" ]; then
+ 	kill -s "$STOP" "$$"
+ fi
+ [ $missed = 0 ] && [ $failed = 0 ] || exit 1
+-[ $((unpremised + unseen_ablated + unseen_fixed + unasked_ablated + unasked_fixed)) = 0 ] || exit 4
++[ $((unpremised + unseen_ablated + unseen_fixed)) = 0 ] || exit 4
+ exit 0

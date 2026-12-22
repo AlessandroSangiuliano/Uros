@@ -1,0 +1,23 @@
+Kind: ablation
+Issue: #1010
+Takes out: ci/job.sh's third reason -- a patch of a sweep whose check was NOT ASKED is said to have a fixed tree that did not show its premise, in a sweep that boots no fixed tree
+Script: scripts/harness-lifecycle-check.sh
+Script: --only
+Script: unaskedarm
+Expect: lifecycle: unaskedarm job: the line ci/job.sh.s sweep looks for, .none., .* -- WRONG
+Premise: lifecycle: unaskedarm job: the line ci/job.sh.s sweep looks for is in both runs that were not asked, .* -- PASS
+Note: nothing is booted, so either accelerator reads the same.
+
+diff --git a/scripts/ci/job.sh b/scripts/ci/job.sh
+index cd50883f1..ab88d60ea 100755
+--- a/scripts/ci/job.sh
++++ b/scripts/ci/job.sh
+@@ -947,8 +947,6 @@ if [ -n "$SWEEP" ]; then
+ 		# ASKED (#1010), each of which ablate.sh says on a line.
+ 		4)	if grep -q 'not seen whole' "$OUT/sweep/$name.out"; then
+ 				say="not askable: a boot was not seen whole, the kernel's log having lost bytes on the way to the wire (#1018)"
+-			elif grep -q '^ablate: .* not askable, a check of the' "$OUT/sweep/$name.out"; then
+-				say="not askable: a check of its script said NOT ASKED (#1010)"
+ 			else
+ 				say="not askable: the fixed tree did not show the premise its catch stands on"
+ 			fi
