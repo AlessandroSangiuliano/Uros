@@ -352,16 +352,25 @@ check_applies() {
 # refused here, under --check too, so that ci/job.sh and the merge test say it
 # before anything is built.  The script is read as each arm has it, on a
 # scratch index: REV with the widens for the fixed arm, with every patch for
-# the ablated one -- a widen may add the script, an ablation change it.  The
-# run --before makes over another tree is ablate.sh over that tree, which asks
-# it there.  Called once the patches are known to apply.
-script_flags_named() {
-	local idx="$DIR/.index-flags.$$" s arm q src flag
-	local -a pats
+# the ablated one -- a widen may add the script, an ablation change it.  A run
+# asks it of the arms it runs, ARMS, each of which must have it: without --ab
+# the ablated arm alone runs, and harness-lifecycle-check.sh's tries makes a
+# probe whose script its ablation adds, which the fixed arm has not.  --check,
+# which knows no arms, asks it of each arm that has it, and refuses a script
+# neither has.  The run --before makes over another tree is ablate.sh over
+# that tree, which asks it there.  Called once the patches are known to apply.
+script_flags_named() {	# [ARM...] -- the arms that run; none: --check's
+	local idx="$DIR/.index-flags.$$" s arm q src flag found="" must=1
+	local -a pats arms
 
 	s=$(for q in "${EXPANDED[@]}"; do header "$q" Script; done | head -n 1)
 	[ -n "$s" ] || return 0
-	for arm in fixed ablated; do
+	arms=("$@")
+	if [ ${#arms[@]} = 0 ]; then
+		arms=(fixed ablated)
+		must=0
+	fi
+	for arm in "${arms[@]}"; do
 		pats=()
 		for q in "${EXPANDED[@]}"; do
 			if [ $arm = ablated ] || [ "$(header "$q" Kind | head -n 1)" = widen ]; then
@@ -373,9 +382,13 @@ script_flags_named() {
 			GIT_INDEX_FILE=$idx git -C "$REPO" apply --cached "$q"
 		done
 		if ! src=$(GIT_INDEX_FILE=$idx git -C "$REPO" show ":$s" 2>/dev/null); then
-			rm -f "$idx"
-			die 2 "$s, a Script:, is no file of the $arm arm's tree over $SHORT"
+			if [ $must = 1 ]; then
+				rm -f "$idx"
+				die 2 "$s, a Script:, is no file of the $arm arm's tree over $SHORT, which runs it"
+			fi
+			continue
 		fi
+		found=1
 		for flag in --kvm --tcg; do
 			if ! grep -q -e "$flag" <<< "$src"; then
 				rm -f "$idx"
@@ -384,6 +397,7 @@ script_flags_named() {
 		done
 	done
 	rm -f "$idx"
+	[ -n "$found" ] || die 2 "$s, a Script:, is no file of either arm's tree over $SHORT"
 }
 
 # Each patch on its own, over its bases: a patch is not checked over the
@@ -462,7 +476,6 @@ for p in "${EXPANDED[@]}"; do
 done
 
 check_applies "${EXPANDED[@]}" || exit 2
-script_flags_named
 
 # #670: a test read off the screen.  Screen: lines, one argument of
 # fbcons-readback.py each so that none needs quoting, boot every arm with that
@@ -543,6 +556,8 @@ if [ $AB = 1 ]; then
 else
 	ARMS=(ablated)
 fi
+# #1118: the Script:'s flags, of the arms the run has.
+script_flags_named "${ARMS[@]}"
 
 # #1130: UROS_ABLATE_SLOTS="NAME:PROCESSORS ..." -- the arms of each pair boot
 # side by side, each in a slot of run-x86_64.sh's (UROS_X86_64_SLOT and

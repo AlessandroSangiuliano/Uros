@@ -1960,7 +1960,7 @@ if wanted tries; then
 			'diff --git a/scripts/tries-probe.sh b/scripts/tries-probe.sh' 'new file mode 100755' \
 			'--- /dev/null' '+++ b/scripts/tries-probe.sh' '@@ -0,0 +1,6 @@' \
 			'+#!/bin/bash' \
-			"+# harness-lifecycle-check.sh's probe for tries (#986): its runs, counted beside the log." \
+			"+# harness-lifecycle-check.sh's probe for tries (#986): its runs, counted beside the log; told --kvm or --tcg, it reads no argument." \
 			'+d=$(dirname "${UROS_X86_64_LOG:?}")' \
 			'+n=$(( $(cat "$d/tries-probe.count" 2>/dev/null || echo 0) + 1 ))' \
 			'+echo "$n" > "$d/tries-probe.count"' \
@@ -3257,7 +3257,10 @@ fi
 #               names both flags, and an ablation over it: planned, 0, the
 #               script read as the arms have it, not as REV has it;
 #   dropped     an ablation over that widen whose patch takes --tcg out of the
-#               script: refused, 2, as the ablated arm has it.
+#               script: refused, 2, as the ablated arm has it;
+#   ablatedonly an ablation that adds the script itself, as tries' probe does:
+#               planned, 0, the ablated arm alone running it; with --ab,
+#               refused, 2, the fixed arm, which runs it then, having none.
 if wanted acceltold; then
 	AT=$OUT/acceltold
 	mkdir -p "$AT"
@@ -3303,15 +3306,15 @@ if wanted acceltold; then
 	} > "$AT/probe.patch"
 	"$REPO/scripts/ablate.sh" --accel tcg --plan "$AT/probe.patch" > "$AT/probe.out" 2>&1
 	prc=$?
-	unnamed='scripts/rejoin-lines.awk, as the fixed arm has it over [0-9a-f]*, is told its arm.s accelerator, --kvm or --tcg, and names no --kvm'
-	if [ $prc = 2 ] && grep -q "$unnamed" "$AT/probe.out"; then
+	unnamed='scripts/rejoin-lines.awk, as the (fixed|ablated) arm has it over [0-9a-f]*, is told its arm.s accelerator, --kvm or --tcg, and names no --kvm'
+	if [ $prc = 2 ] && grep -E -q "$unnamed" "$AT/probe.out"; then
 		say "acceltold unnamed" "a Script: naming neither flag: refused at its plan, exit 2, saying so" PASS
 	else
 		say "acceltold unnamed" "a Script: naming neither flag: exit $prc, $(tail -n 1 "$AT/probe.out") ($AT/probe.out)" WRONG
 	fi
 	"$REPO/scripts/ablate.sh" --check "$AT/probe.patch" > "$AT/probe-check.out" 2>&1
 	prc=$?
-	if [ $prc = 2 ] && grep -q "$unnamed" "$AT/probe-check.out"; then
+	if [ $prc = 2 ] && grep -E -q "$unnamed" "$AT/probe-check.out"; then
 		say "acceltold unnamedcheck" "a Script: naming neither flag: refused by --check, exit 2, saying so" PASS
 	else
 		say "acceltold unnamedcheck" "a Script: naming neither flag: --check exit $prc, $(tail -n 1 "$AT/probe-check.out") ($AT/probe-check.out)" WRONG
@@ -3351,6 +3354,19 @@ if wanted acceltold; then
 		say "acceltold dropped" "a Script: whose ablation takes --tcg out of it: refused, 2, as the ablated arm has it" PASS
 	else
 		say "acceltold dropped" "a Script: whose ablation takes --tcg out of it: exit $prc, $(tail -n 1 "$AT/dropped.out") ($AT/dropped.out)" WRONG
+	fi
+	at_new 9999-at-alone ablation scripts/acceltold-alone.sh "$probe_line" \
+		"Takes out: nothing -- acceltold's probe whose ablation adds its script, as tries' probe does" \
+		"Script: scripts/acceltold-alone.sh" "Expect: never"
+	"$REPO/scripts/ablate.sh" --accel tcg --plan "$AT/9999-at-alone.patch" > "$AT/alone.out" 2>&1
+	prc=$?
+	"$REPO/scripts/ablate.sh" --accel tcg --ab --plan "$AT/9999-at-alone.patch" > "$AT/alone-ab.out" 2>&1
+	arc=$?
+	if [ $prc = 0 ] && grep -q '^ablate: plan: under tcg, as scripts/acceltold-alone.sh --tcg$' "$AT/alone.out" &&
+	   [ $arc = 2 ] && grep -q "scripts/acceltold-alone.sh, a Script:, is no file of the fixed arm's tree over [0-9a-f]*, which runs it" "$AT/alone-ab.out"; then
+		say "acceltold ablatedonly" "a Script: its ablation adds: planned, 0, with the ablated arm alone; refused, 2, with --ab" PASS
+	else
+		say "acceltold ablatedonly" "a Script: its ablation adds: exit $prc, $(tail -n 1 "$AT/alone.out"); with --ab exit $arc, $(tail -n 1 "$AT/alone-ab.out") ($AT)" WRONG
 	fi
 fi
 
