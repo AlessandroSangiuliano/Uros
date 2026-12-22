@@ -8,8 +8,8 @@ Script: both
 Script: -e
 Script: 23
 Script: -G
-Expect: merge-test: entry 23 (tcg|kvm) -smp 4 -- WRONG \(ioapic\)
-Note: at the merge test's own -smp 4. Its one arm is told --tcg, and the run's own -a both boots entry 23 under TCG and under KVM, so an arm caught is caught on two lines, which the merge test says with its status 1 (#782, #1118).
+Expect: merge-test: entry 23 (tcg|kvm) -smp 4 -- WRONG \(ioapic: NOT ASKED as one processor says it, on a board of 4\)
+Note: at the merge test's own -smp 4. Its one arm is told --tcg, and the run's own -a both boots entry 23 under TCG and under KVM, so an arm caught is caught on two lines, which the merge test says with its status 1 (#782, #1118).  Since #1118 alone_ok says why in the WRONG, the board's processors beside the test's words: the Expect read "WRONG (ioapic)" alone and caught 0 of 2 in the giro of the union of #1117 and #1118, each ablated run having said this line under both accelerators.
 
 diff --git a/uros/src/mach_kernel/x86_64/cpu/ioapic_race_test.c b/uros/src/mach_kernel/x86_64/cpu/ioapic_race_test.c
 index 87a8511b..63548bb5 100644
