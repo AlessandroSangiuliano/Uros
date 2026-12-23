@@ -4296,13 +4296,15 @@ static uint32_t regions_of(const struct iommu_reserved *rs, unsigned n,
 	return mine;
 }
 
-/* #1179: this machine's of each of these ids: a domain holds them all. */
-static uint32_t regions_of_all(const uint16_t *ids, unsigned n)
+/* #1179: and those of each of `many' ids: one domain holds them all. */
+static uint32_t regions_of_all(const struct iommu_reserved *rs, unsigned n,
+			       const struct iommu_scope *sc,
+			       const uint16_t *ids, unsigned many)
 {
 	uint32_t all = 0;
 
-	for (unsigned i = 0; i < n; i++)
-		all |= regions_of(reserved, nreserved, scopes, ids[i]);
+	for (unsigned i = 0; i < many; i++)
+		all |= regions_of(rs, n, sc, ids[i]);
 	return all;
 }
 
@@ -4589,7 +4591,8 @@ static struct device_domain *domain_open(uint16_t bdf, int identity)
 	s->nwindows = nmachine_windows;
 
 	/* #610: the memory it must go on reaching, which decides the depth. */
-	refused = regions_given(s, regions_of_all(ids, n), &which);
+	refused = regions_given(s, regions_of_all(reserved, nreserved, scopes,
+						  ids, n), &which);
 	if (refused != 0) {
 		if (say_once(bdf))
 			printf("iommu: %02x:%02x.%u has a reserved region, "
@@ -5536,8 +5539,9 @@ enum iommu_closed iommu_device_close(uint16_t bdf)
 	if (s != 0) {
 		ok = IOMMU_CLOSED;		/* it is in one already */
 	} else if (n != 0
-		   && regions_given(&region_scratch, regions_of_all(ids, n),
-				    &which) == 0) {
+		   && regions_given(&region_scratch,
+				    regions_of_all(reserved, nreserved, scopes,
+						   ids, n), &which) == 0) {
 		ok = IOMMU_CLOSE_FAILED;
 		if (regions_reach(&region_scratch) != 0) {
 			s = domain_open(bdf, 0);
@@ -6229,6 +6233,7 @@ static unsigned region_access(uint64_t at)
 int iommu_region_check(unsigned *ran, unsigned *wrong)
 {
 	static const enum iommu_vendor vendors[2] = { IOMMU_INTEL, IOMMU_AMD };
+	static const uint16_t both[2] = { 0x00A0, 0x0128 };
 	static uint64_t pages[3];
 	const uint64_t usb = region_table[0].base;
 	const uint64_t scattered[3] = { 0x00200000ULL, 0x00340000ULL,
@@ -6244,6 +6249,10 @@ int iommu_region_check(unsigned *ran, unsigned *wrong)
 	REGION_CASE(regions_of(region_table, 6, region_scopes, 0x0128) == 0x1Cu);
 	REGION_CASE(regions_of(region_table, 6, region_scopes, 0x0310) == 0x0Cu);
 	REGION_CASE(regions_of(region_table, 6, region_scopes, 0x0010) == 0x04u);
+
+	/* #1179: a domain for 00:14.0 and for 01:05.0 holds the two's. */
+	REGION_CASE(regions_of_all(region_table, 6, region_scopes, both, 2)
+		    == 0x1Fu);
 
 	/* The depth is the shallowest that holds them, where there is one. */
 	REGION_CASE(levels_for(0x18u, 0) == 3
@@ -6403,7 +6412,9 @@ enum iommu_region_device iommu_region_device(unsigned *at, uint16_t *bdf)
 				    (uint8_t)(*bdf & 7), PCI_VENDOR_ID)
 		       != 0xFFFFFFFFu)
 			return regions_given(&region_scratch,
-					     regions_of_all(ids, many), &which)
+					     regions_of_all(reserved, nreserved,
+							    scopes, ids, many),
+					     &which)
 			       == 0 ? IOMMU_REGION_HELD : IOMMU_REGION_REFUSED;
 	}
 	return IOMMU_REGION_NO_MORE;
@@ -6783,6 +6794,10 @@ static const char *group_tried(uint16_t a, uint16_t b, unsigned slot,
 	    || !group_reaches(a, ia, pa[0]) || !iommu_domain_confined(a))
 		return "a page granted to one is not in the domain of every id";
 	if (b != a) {
+		/* One that must have physical addresses cannot be in it. */
+		if (iommu_domain_identity(b))
+			return "one was let have physical addresses in a domain"
+			       " that gives the first others";
 		if (iommu_domain_confined(b)
 		    || iommu_grant(b, pa[1], 4096u, 1, 1, ~0ULL, &ib)
 		       != IOMMU_GRANTED
