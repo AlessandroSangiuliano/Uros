@@ -1,0 +1,146 @@
+Kind: widen
+Issue: #610
+Holds open: a machine whose firmware reserves memory for its devices, which no QEMU board is -- two regions of two pages each for 00:00.0 and every edu of bus 0, one of them at the start of the window addresses are handed out from, and one that no domain can hold, in this kernel's own memory, for 00:1f.0; a third of a second between a device's attach and what comes after it; and an edu's reads, of its reserved memory as it is attached and once it is released, and then of memory that is not its
+Run: --iommu intel --edu --entry 16 600 -smp 1
+Premise: 610-widen-regions-on-this-board: [0-9a-f:.]+ read its reserved memory in its domain and once it was released, and then memory that is not its, refused [1-9][0-9]* times
+Premise: startup: iommu: [0-9a-f:.]+, which firmware reserves memory for that no domain can hold, was refused a domain -- PASS
+Note: 00:00.0 is the device dma_reclaim_test claims, so its arms run on one that stays in its domain when a claim ends
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu.c b/uros/src/mach_kernel/x86_64/cpu/iommu.c
+index 067315e14..609f635a2 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/iommu.c
++++ b/uros/src/mach_kernel/x86_64/cpu/iommu.c
+@@ -318,6 +318,34 @@ enum iommu_vendor iommu_discover(void)
+ 		iommu_record_vendor(IOMMU_NONE);
+ 	}
+ 
++	/*
++	 * 610-widen-regions-on-this-board: as if firmware reserved memory for
++	 * 00:00.0 and each edu of bus 0: two pages of the BIOS's, and two near
++	 * the start of the window addresses are handed out from.  And two of
++	 * the memory this kernel hands out, for 00:1f.0.
++	 */
++	for (unsigned r = 0; r < 3 && found_vendor != IOMMU_NONE; r++) {
++		static const uint64_t bases[3] = {
++			0xF0000, IOMMU_IOVA_BASE + 0x1000, 0x200000
++		};
++
++		(void) iommu_record_reserved(0, bases[r], bases[r] + 0x1FFF,
++					     IOMMU_RESERVED_READ
++					     | IOMMU_RESERVED_WRITE, 0);
++		for (unsigned d = 0; d < 32; d++) {
++			struct iommu_scope s = {
++				.kind = IOMMU_SCOPE_ENDPOINT, .dev = (uint8_t)d,
++				.last_dev = (uint8_t)d, .depth = 1, .located = 1
++			};
++
++			if (r == 2 ? d == 0x1F
++			    : d == 0 || pci_cfg_read(0, 0, (uint8_t)d, 0,
++						     PCI_VENDOR_ID)
++					== 0x11E81234u)
++				iommu_record_scope(&s);
++		}
++	}
++
+ 	return found_vendor;
+ }
+ 
+@@ -4471,6 +4499,10 @@ static struct device_domain *domain_open(uint16_t bdf, int identity)
+ 	     ? iommu_vtd_attach(bdf, &s->domain)
+ 	     : iommu_amd_attach(bdf, &s->domain);
+ 
++	/* 610-widen-regions-on-this-board: what edu was asked ends in here. */
++	for (unsigned ms = 0; s->regions != 0 && ms < 300; ms++)
++		mutex_pause();
++
+ 	/*
+ 	 * #610: an attach that failed has put the device's entry back, and the
+ 	 * id is named by nothing (IOMMU_ATTACH_UNDONE) -- or could not make
+diff --git a/uros/src/mach_kernel/x86_64/cpu/startup.c b/uros/src/mach_kernel/x86_64/cpu/startup.c
+index 46c8b2982..edf2bfe71 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/startup.c
++++ b/uros/src/mach_kernel/x86_64/cpu/startup.c
+@@ -71,6 +71,8 @@
+ #include <sync/mutex_uaf_test.h>	/* #753: -u */
+ #include <cpu/hwp.h>		/* #736 */
+ #include <cpu/iommu.h>		/* #610: whose id a function sends as */
++#include <cpu/pci_cfg.h>	/* 610-widen-regions-on-this-board */
++#include <device/pci.h>
+ #include <cpu/pmc.h>		/* #804 */
+ #include <thread/fpu_stress.h>	/* #408: -F, vector state across preemption */
+ #include <thread/state_test.h>	/* #408: the thread state flavour dispatch */
+@@ -464,6 +466,38 @@ region_wait(void)
+ 	thread_timer_cancel(current_thread());
+ }
+ 
++/*
++ * 610-widen-regions-on-this-board: an edu is asked for a read of 2048 bytes at
++ * `at', which its timer makes a tenth of a second from now; zero, of any other
++ * device.
++ */
++static int
++widen_edu_reads(uint16_t bdf, uint64_t at)
++{
++	static volatile uint64_t	*regs;
++	static uint16_t			whose;
++	uint8_t		bus = (uint8_t) (bdf >> 8);
++	uint8_t		dev = (uint8_t) ((bdf >> 3) & 0x1f);
++	uint8_t		fn = (uint8_t) (bdf & 7);
++
++	if (pci_cfg_read(0, bus, dev, fn, PCI_VENDOR_ID) != 0x11E81234u)
++		return 0;
++	if (regs == 0 || whose != bdf) {
++		pci_cfg_write(0, bus, dev, fn, PCI_COMMAND,
++			      (pci_cfg_read(0, bus, dev, fn, PCI_COMMAND)
++			       & 0xFFFFu) | 6u);
++		regs = (volatile uint64_t *) (uintptr_t) pmap_map_device(
++			pci_cfg_read(0, bus, dev, fn, PCI_BAR(0)) & ~0xFu,
++			0x1000);
++		whose = bdf;
++	}
++	regs[0x80 / 8] = at;		/* from */
++	regs[0x88 / 8] = 0x40000;	/* to its own buffer */
++	regs[0x90 / 8] = 2048;
++	regs[0x98 / 8] = 1;		/* now */
++	return 1;
++}
++
+ /*
+  * #610: each device of this machine that a reserved region names is closed as a
+  * claim closes it, moved into a domain as its first grant moves it, and
+@@ -504,6 +538,7 @@ reserved_region_check(void)
+ 
+ 		iommu_fault_ask(bdf, &f);
+ 		was = f.recorded;
++		(void) widen_edu_reads(bdf, 0xF0000);
+ 		closed = iommu_device_close(bdf) == IOMMU_CLOSED &&
+ 			 iommu_device_reach(bdf) == IOMMU_REACHES_NOTHING;
+ 		(void) iommu_region_pages(bdf, &shut);
+@@ -512,6 +547,7 @@ reserved_region_check(void)
+ 		pages = iommu_region_pages(bdf, &in);
+ 		region_wait();
+ 		released = iommu_domain_release(bdf);
++		(void) widen_edu_reads(bdf, 0xF1000);
+ 		(void) iommu_region_pages(bdf, &out);
+ 		region_wait();
+ 		iommu_fault_ask(bdf, &f);
+@@ -533,6 +569,19 @@ reserved_region_check(void)
+ 		       out != pages ? "WRONG, it lost them with its driver" :
+ 		       refused != 0 ? "WRONG, it reaches for more than its "
+ 				      "tables say" : "PASS");
++
++		if (widen_edu_reads(bdf, 0x200000)) {
++			was = f.recorded;
++			region_wait();
++			iommu_fault_ask(bdf, &f);
++			printf("610-widen-regions-on-this-board: %02x:%02x.%u read "
++			       "its reserved memory in its domain and once it was "
++			       "released, and then memory that is not its, refused "
++			       "%llu times\n", (unsigned) (bdf >> 8),
++			       (unsigned) ((bdf >> 3) & 0x1f),
++			       (unsigned) (bdf & 7),
++			       (unsigned long long) (f.recorded - was));
++		}
+ 	}
+ }
+ #endif	/* UROS_DEVELOPMENT: a release kernel tests nothing */

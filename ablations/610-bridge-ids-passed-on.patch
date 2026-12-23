@@ -1,0 +1,28 @@
+Kind: ablation
+Issue: #610
+Takes out: the bridges that do not pass on the id of what is behind them -- a function behind one is said to send as itself
+Run: --entry 0 300 -smp 1
+Expect: pci tree: [0-9]+ questions of a literal configuration space, [1-9][0-9]* wrong — WRONG
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/pci_tree.c b/uros/src/mach_kernel/x86_64/cpu/pci_tree.c
+index 59c3d98c6..afe81362b 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/pci_tree.c
++++ b/uros/src/mach_kernel/x86_64/cpu/pci_tree.c
+@@ -155,16 +155,7 @@ pci_tree_shares_id(const struct pci_above above[PCI_TREE_BUSES], uint16_t bdf,
+ 	 * Up to the root, and the last bridge that does not pass ids on is the
+ 	 * one whose word the root complex hears.
+ 	 */
+-	while (above[bus].kind != PCI_ABOVE_NONE) {
+-		if (above[bus].kind == PCI_ABOVE_BRIDGE) {
+-			shares = PCI_ABOVE_BRIDGE;
+-			*as = above[bus].bridge;
+-		} else if (above[bus].kind == PCI_ABOVE_PCIE_TO_PCI) {
+-			shares = PCI_ABOVE_PCIE_TO_PCI;
+-			*as = (uint16_t)(bus << 8);
+-		}
+-		bus = (unsigned)(above[bus].bridge >> 8);
+-	}
++	(void)bus;
+ 	if (shares != PCI_ABOVE_NONE)
+ 		return shares;
+ 

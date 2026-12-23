@@ -1,0 +1,21 @@
+Kind: ablation
+Issue: #610
+Over: 610-widen-regions-on-this-board.patch
+Takes out: a device with reserved memory left in its domain when its driver goes -- it is blocked like any other, and its reserved memory is out of its reach
+Run: --iommu intel --edu --entry 16 600 -smp 1
+Expect: startup: iommu: [0-9a-f:.]+ was closed, given a domain, and released.*WRONG, it lost them with its driver
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu.c b/uros/src/mach_kernel/x86_64/cpu/iommu.c
+index 609f635a2..fa53b2521 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/iommu.c
++++ b/uros/src/mach_kernel/x86_64/cpu/iommu.c
+@@ -5366,9 +5366,6 @@ static int domain_release_locked(uint16_t bdf)
+ 	 * keyboard goes on working in it for firmware, whether or not a driver
+ 	 * of ours lives.
+ 	 */
+-	if (regions_reach(s) != 0 && domain_rest(s))
+-		return 1;
+-
+ 	ok = found_vendor == IOMMU_INTEL ? iommu_vtd_detach(bdf)
+ 					 : iommu_amd_detach(bdf);
+ 	if (!ok)

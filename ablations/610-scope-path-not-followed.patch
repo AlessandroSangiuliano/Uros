@@ -1,0 +1,26 @@
+Kind: ablation
+Issue: #610
+Takes out: a DMAR scope's path followed through its bridges -- the first pair of the path is taken for the device, on the bus the route starts from
+Run: --entry 0 300 -smp 1
+Expect: literal DMAR blocks walked, [1-9][0-9]* wrong — WRONG, the walk misread an RMRR's device behind (one bridge|two bridges) \(#610\)
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c b/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c
+index 51f3a7b04..14f54da38 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c
++++ b/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c
+@@ -263,13 +263,8 @@ static int read_scopes(const uint8_t *from, const uint8_t *end,
+ 		 * disagree with the table.
+ 		 */
+ 		out.located = hops != 0;
+-		for (hop = 0; out.located && hop + 1u < hops; hop++)
+-			if (!w->behind(segment,
+-				       (uint16_t)((bus << 8)
+-						  | ((path[2 * hop] & 0x1F) << 3)
+-						  | (path[2 * hop + 1] & 0x7)),
+-				       &bus, &last, w->arg))
+-				out.located = 0;
++		(void)last;
++		hop = 0;
+ 		if (!out.located) {
+ 			bus = s->start_bus;
+ 			hop = 0;

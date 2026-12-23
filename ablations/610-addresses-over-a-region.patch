@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #610
+Takes out: the addresses that go round a device's reserved memory -- a buffer is mapped over it, and its revoke leaves a hole there
+Run: --entry 0 300 -smp 1
+Expect: reserved-region cases on literal tables, [1-9][0-9]* wrong — WRONG
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu.c b/uros/src/mach_kernel/x86_64/cpu/iommu.c
+index 067315e14..76b0de952 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/iommu.c
++++ b/uros/src/mach_kernel/x86_64/cpu/iommu.c
+@@ -4696,7 +4696,8 @@ static uint64_t past_regions(const struct device_domain *s, uint64_t iova,
+ {
+ 	const struct iommu_reserved *r = region_over(s, iova, iova + size - 1, 0);
+ 
+-	return r != 0 ? region_last(r) + 1 : iova;
++	(void)r;
++	return iova;
+ }
+ 
+ /*
