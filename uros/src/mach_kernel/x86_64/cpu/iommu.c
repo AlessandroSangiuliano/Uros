@@ -6794,10 +6794,6 @@ static const char *group_tried(uint16_t a, uint16_t b, unsigned slot,
 	    || !group_reaches(a, ia, pa[0]) || !iommu_domain_confined(a))
 		return "a page granted to one is not in the domain of every id";
 	if (b != a) {
-		/* One that must have physical addresses cannot be in it. */
-		if (iommu_domain_identity(b))
-			return "one was let have physical addresses in a domain"
-			       " that gives the first others";
 		if (iommu_domain_confined(b)
 		    || iommu_grant(b, pa[1], 4096u, 1, 1, ~0ULL, &ib)
 		       != IOMMU_GRANTED
@@ -6810,6 +6806,10 @@ static const char *group_tried(uint16_t a, uint16_t b, unsigned slot,
 		if (!group_reaches(b, ib, pa[1]))
 			return "the first let go, and the page of the second went"
 			       " with it";
+		/* Last, since it needs all of the above to mean anything. */
+		if (iommu_domain_identity(a) || iommu_domain_confined(a))
+			return "one was let have physical addresses where another"
+			       " is given others";
 	}
 	if (!iommu_domain_release(b)
 	    || iommu_device_reach(a) != IOMMU_REACHES_NOTHING
@@ -6899,7 +6899,7 @@ static volatile uint64_t *undo_ctx_of(uint16_t id)
 	return &undo_ctx[id * 2u];
 }
 
-/* Entries 0 to 3 of each table, the last of the device's `odd' one apart. */
+/* Entries 0 to 3 of each table, alike; or the last of the device's three not. */
 static void undo_reset(const uint64_t ctx[2], const uint64_t dte[4], int odd)
 {
 	for (unsigned i = 0; i < 4; i++) {
