@@ -1506,13 +1506,12 @@ arm_ten_a_deadline_takes_back_what_the_claim_made(void)
  * (#972), and a line held while the disk's driver starts is one it does not
  * get (#1049).
  *
- * 🔴 AND NOT OF A LINE ANOTHER TASK'S DEVICE RAISES TOO.  One is refused with
- * KERN_NO_ACCESS as well, at the top of the call and whatever the claim does:
- * on qemu's q35 the card's line is the next slot's as well, and in one boot of
- * four that device had been claimed by then, the arm took its refusal for the
- * one it asks about, and passed.  So the line is asked about once more when
- * the claim is gone, on no port, which takes nothing: KERN_NO_ACCESS then is
- * another's, whose claim outlives this arm.
+ * 🔴 KERN_NO_ACCESS IS THE ANSWER ONLY ONCE THE CLAIM IS GONE.  On qemu's q35
+ * the card's line is the next slot's as well, and where that device had been
+ * claimed into an earlier entry of the kernel's table the line was refused for
+ * that, with this claim standing: the arm took it for the refusal it asks
+ * about, and passed.  So the thread that is refused reads the card's
+ * configuration space, which only a claim that stands allows.
  */
 #define IQ_LATE_MS	20u	/* between two looks at the second thread */
 #define IQ_LATE_TRIES	250	/* and how many there are */
@@ -1559,6 +1558,7 @@ struct late_irq {
 	volatile int	stop;		/* the revocation failed: give up */
 	kern_return_t	kr;		/* the answer that ended the asking */
 	int		left;		/* one was given, and not given back */
+	int		stood;		/* refused, and the claim still there */
 	natural_t	slot;		/* which */
 	volatile unsigned int given;
 };
@@ -1576,6 +1576,10 @@ late_irq_thread(void *arg)
 					     MACH_MSG_TYPE_MAKE_SEND);
 		l->slot = l->line;
 		l->left = l->kr == KERN_SUCCESS;
+		l->stood = l->kr == KERN_NO_ACCESS
+			   && device_pci_config_read(master_device, bus, dev,
+						     fn, 0x00, &cfg)
+			      == KERN_SUCCESS;
 		return NULL;
 	}
 	while (!l->stop) {
@@ -1652,13 +1656,10 @@ late_irq_arm(int n, unsigned int line)
 		iq_set_aside++;
 		return 0;
 	}
-	if (line != 0 && !l.left
-	    && device_intr_register(master_device, line, MACH_PORT_NULL,
-				    MACH_MSG_TYPE_COPY_SEND) == KERN_NO_ACCESS) {
-		printf("irq_claim_test: [%d] NOT ASKED — the card's line %u is "
-		       "another task's device's too, and refused for that "
-		       "(#610)\n", n, line);
-		iq_set_aside++;
+	if (l.stood) {
+		printf("irq_claim_test: [%d] WRONG — the card's %s was refused "
+		       "with KERN_NO_ACCESS while the card was this task's "
+		       "(#610)\n", n, kind);
 		return 0;
 	}
 	if (l.left && k_unreg == KERN_SUCCESS) {

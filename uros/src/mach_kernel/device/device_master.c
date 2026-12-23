@@ -1331,13 +1331,19 @@ check_irq_owner(unsigned int irq, natural_t *bdf_out)
 		if (line == 0 || line == 0xFF || line != irq)
 			continue;
 
+		/*
+		 * #610: another task's device may raise the line too, and it
+		 * is this task's all the same.  The first claim that raised it
+		 * was the answer, so a driver was given its own device's line
+		 * or refused it by which of the two had the earlier slot.
+		 */
 		if (device_claim[i].task == me) {
 			mine = 1;
 			ops = device_claim[i].ops;
 			my_bdf = bdf;
-		} else
-			other_bdf = bdf;
-		break;
+			break;
+		}
+		other_bdf = bdf;
 	}
 	urmach_rcu_read_unlock();
 
