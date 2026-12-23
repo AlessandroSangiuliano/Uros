@@ -1534,13 +1534,20 @@ unsigned iommu_domain_count(void);
  * #610: the reserved memory of this machine's own devices, for the check a
  * development kernel makes of it.  iommu_region_device() answers with each
  * function that a region it must reach names by itself, one a call from *at =
- * 0 on, where it is there and can be given a domain -- until half the domains
- * there can be are taken, since one asked keeps its own.  iommu_region_pages()
+ * 0 on, where it is there and is policed alone, and with whether a domain can
+ * hold its regions -- until half the domains there can be are taken, since one
+ * asked keeps its own, and then with no more.  iommu_region_pages()
  * answers how many pages its regions are, and in *held how many of them the
  * domain it is in now, or was left in, maps one to one with the access they
  * ask.
  */
-int iommu_region_device(unsigned *at, uint16_t *bdf);
+enum iommu_region_device {
+	IOMMU_REGION_NO_MORE,
+	IOMMU_REGION_HELD,		/* a domain is given with them in it */
+	IOMMU_REGION_REFUSED		/* and no domain is given at all */
+};
+
+enum iommu_region_device iommu_region_device(unsigned *at, uint16_t *bdf);
 unsigned iommu_region_pages(uint16_t bdf, unsigned *held);
 
 /*

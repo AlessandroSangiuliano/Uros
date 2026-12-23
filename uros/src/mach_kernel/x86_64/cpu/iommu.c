@@ -5792,14 +5792,14 @@ static int region_names(unsigned n, uint16_t *bdf)
 	return -1;
 }
 
-int iommu_region_device(unsigned *at, uint16_t *bdf)
+enum iommu_region_device iommu_region_device(unsigned *at, uint16_t *bdf)
 {
 	int names;
 
 	/* A device asked keeps its slot, and half of them are for drivers. */
 	if (!iommu_can_isolate()
 	    || ndevice_domains >= IOMMU_MAX_DEVICE_DOMAINS / 2)
-		return 0;
+		return IOMMU_REGION_NO_MORE;
 
 	while ((names = region_names(*at, bdf)) >= 0) {
 		unsigned n = (*at)++, which;
@@ -5810,16 +5810,16 @@ int iommu_region_device(unsigned *at, uint16_t *bdf)
 				names = 0;	/* asked already */
 
 		if (names && polices_alone(*bdf)
-		    && regions_given(&region_scratch,
-				     regions_of(reserved, nreserved, scopes,
-						*bdf), &which) == 0
 		    && pci_cfg_read(0, (uint8_t)(*bdf >> 8),
 				    (uint8_t)((*bdf >> 3) & 0x1F),
 				    (uint8_t)(*bdf & 7), PCI_VENDOR_ID)
 		       != 0xFFFFFFFFu)
-			return 1;
+			return regions_given(&region_scratch,
+					     regions_of(reserved, nreserved,
+							scopes, *bdf), &which)
+			       == 0 ? IOMMU_REGION_HELD : IOMMU_REGION_REFUSED;
 	}
-	return 0;
+	return IOMMU_REGION_NO_MORE;
 }
 
 unsigned iommu_region_pages(uint16_t bdf, unsigned *held)

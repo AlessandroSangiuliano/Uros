@@ -470,20 +470,34 @@ region_wait(void)
  * in the domain whole, and the engines to refuse the device nothing for a fifth
  * of a second -- a graphics controller reads the screen out of its region all
  * the while.  It is left as a driver that has gone leaves it, reaching its
- * reserved memory and nothing else.  Nothing is said where no device has any,
- * or nothing is translated.
+ * reserved memory and nothing else.  One whose reserved memory no domain can
+ * hold has to be refused a domain.  Nothing is said where no device has any, or
+ * nothing is translated.
  */
 static void
 reserved_region_check(void)
 {
 	struct iommu_fault_answer	f;
+	enum iommu_region_device	its;
 	unsigned			at = 0;
 	uint16_t			bdf;
 
-	while (iommu_region_device(&at, &bdf)) {
+	while ((its = iommu_region_device(&at, &bdf)) != IOMMU_REGION_NO_MORE) {
 		unsigned	pages, in = 0, out = 0;
 		uint64_t	was, refused;
 		int		opened, released;
+
+		if (its == IOMMU_REGION_REFUSED) {
+			printf("startup: iommu: %02x:%02x.%u, which firmware "
+			       "reserves memory for that no domain can hold, was "
+			       "%s (#610)\n", (unsigned) (bdf >> 8),
+			       (unsigned) ((bdf >> 3) & 0x1f),
+			       (unsigned) (bdf & 7),
+			       iommu_domain_identity(bdf) ?
+			       "given a domain without it -- WRONG" :
+			       "refused a domain -- PASS");
+			continue;
+		}
 
 		iommu_fault_ask(bdf, &f);
 		was = f.recorded;
