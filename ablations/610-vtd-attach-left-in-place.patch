@@ -5,10 +5,10 @@ Run: --entry 0 300 -smp 1
 Expect: attaches whose invalidation fails, on entries of the boot's own, 2 wrong — WRONG
 
 diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c b/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c
-index 16ada5d44..231688e9c 100644
+index 51f3a7b04..07a219554 100644
 --- a/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c
 +++ b/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c
-@@ -1069,11 +1069,7 @@ int iommu_vtd_entry_install(volatile uint64_t *slot, const uint64_t want[2],
+@@ -1100,11 +1100,7 @@ int iommu_vtd_entry_install(volatile uint64_t *slot, const uint64_t want[2],
  
  	if (slot[0] == want[0] && slot[1] == want[1] && forget(arg))
  		return IOMMU_ATTACHED;
@@ -20,4 +20,4 @@ index 16ada5d44..231688e9c 100644
 +	return IOMMU_ATTACH_UNDONE;
  }
  
- int iommu_vtd_detach(uint16_t bdf)
+ /*
