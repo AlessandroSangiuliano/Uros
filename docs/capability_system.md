@@ -1097,7 +1097,7 @@ Stated so nobody reads this document as a description of a finished system.
 - **Devices that share an id share no domain (#1179).** Those behind one PCI
   bridge are one device to an engine, so they have to be claimed together and
   share a domain. Until then each is refused one (#610).
-- **Nothing keeps two devices below one PCI Express switch apart (#610).** A
+- **Nothing keeps two devices below one PCI Express switch apart (#1181).** A
   request from one to the other's registers can be routed inside the switch, and
   no engine sees it. Access Control Services sends it up to the engine; the
   kernel does not turn that on.
