@@ -1189,14 +1189,14 @@ judge() {	# entry verdict log-of-the-harness full-log accelerator -smp
 	# #1024: entry 78's time.conf -- time_test's waits, nanosleep(),
 	# mach_msg()'s receive timeout and, since #1025, clock_sleep() on the
 	# realtime clock, timed at the kernel's TSC rate, alone in their boot;
-	# and since #788 four arms of what a thread is charged for.  An arm that
+	# and since #788 five arms of what a thread is charged for.  An arm that
 	# says NOT ASKED is off the count, and is no pass here.  The kernel's
 	# lines of the same time, its idle window and one arm of its timer, are
 	# run-x86_64.sh's to ask of a development kernel, in this boot as in
 	# every other.
 	time) harness_ended "$h" &&
-		grep -aq 'time_test: 13 of 13 arms passed' "$f" &&
-		NOTE='time_test: 13 of 13 arms passed' ;;
+		grep -aq 'time_test: 14 of 14 arms passed' "$f" &&
+		NOTE='time_test: 14 of 14 arms passed' ;;
 	# #318: entries 79 and 80, the timebase forced onto the tick and onto
 	# the HPET's counter read as a 32-bit count.  The source said is the
 	# one forced; at more than one processor clock_walk read the clocks on

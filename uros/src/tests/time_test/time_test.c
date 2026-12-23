@@ -31,13 +31,14 @@
  * tick, as back-to-back waits do; one ended at its deadline is late only by
  * the time its thread took to run, well inside half a tick.
  *
- * And four arms ask what the kernel charges a thread for (#788), through
+ * And five arms ask what the kernel charges a thread for (#788), through
  * thread_info(): [10] a known time, [11] which half of it a second in ring 3
  * and a second in the kernel go to, [12] a thread that is asleep at every tick,
- * and whether timesharing sees it, and [13] a thread that runs while another
- * reads it.  The kernel charged a tick, 10 ms, to whoever ran when the tick
- * came: 0 for [10] and [12], however long they ran, and 10 ms at a time for
- * [13].
+ * and whether timesharing sees it, [13] a thread that runs while another reads
+ * it, and [14] a second in the kernel after many ticks that found the thread in
+ * ring 3 and hardly running.  The kernel charged a tick, 10 ms, to whoever ran
+ * when the tick came: 0 for [10] and [12], however long they ran, and 10 ms at
+ * a time for [13] and [14].
  *
  * Alone in a boot of its own, GRUB entry 78's time.conf, so that nothing else
  * runs while it waits and the numbers are the waits' own.
@@ -225,7 +226,7 @@ tt_arm(unsigned arm, const char *what, unsigned ms, unsigned prec_den,
 /*
  * ---- What a thread is charged for (#788) -------------------------------
  *
- * All four arms read the thread's own two times, user and system, which
+ * All five arms read the thread's own two times, user and system, which
  * thread_info() gives in whole microseconds, and hold them against the TSC
  * read in ring 3.
  */
@@ -435,47 +436,68 @@ tt_charged(unsigned arm)
 		tt_passed++;
 }
 
+#define	TT_HALF_MS	1000
+#define	TT_PAGES	2048
+
+/* TT_PAGES pages that are all there, or 0. */
+static vm_offset_t
+tt_pages(void)
+{
+	vm_offset_t	area;
+	unsigned	j;
+
+	if (vm_allocate(mach_task_self(), &area, TT_PAGES * vm_page_size, TRUE)
+							!= KERN_SUCCESS)
+		return 0;
+	for (j = 0; j < TT_PAGES; j++)
+		*(volatile char *) (area + j * vm_page_size) = 1;
+	return area;
+}
+
+/* TT_HALF_MS in the kernel, in calls over them: how many, 0 if one failed. */
+static unsigned
+tt_in_kernel(vm_offset_t area)
+{
+	uint64_t	start = tt_tsc(), want = tt_hz / 1000 * TT_HALF_MS;
+	unsigned	calls;
+
+	for (calls = 0; tt_tsc() - start < want; calls++)
+		if (vm_protect(mach_task_self(), area, TT_PAGES * vm_page_size,
+			       FALSE, calls & 1 ? VM_PROT_READ | VM_PROT_WRITE
+						: VM_PROT_READ) != KERN_SUCCESS)
+			return 0;
+	return calls;
+}
+
 /*
  * [11] Its two halves: a second in ring 3, and a second in the kernel.
  *
  * What a thread ran is counted, and how much of it was in ring 3 is sampled:
- * the ticks that found it there, among all that found it.  So what is asked is
- * a second, a hundred ticks, and not a window.  The one in ring 3 is tt_run()'s
- * loop.  The other is vm_protect() of TT_PAGES pages that are all there: a
- * tenth of a millisecond a call, of which a kernel that counted ring 3's time
- * apart gave ring 3 a thousandth.  Three quarters of what the thread is charged
- * in each second must go to the half it was spent in: a few ticks of a hundred
- * may well find it in the other, as TCG's do, and a quarter of them do not.
+ * each tick gives the half it finds the thread in what the thread ran since the
+ * one before.  So what is asked is a second, a hundred ticks, and not a window.
+ * The one in ring 3 is tt_run()'s loop.  The other is vm_protect() of TT_PAGES
+ * pages that are all there: a tenth of a millisecond a call, of which a kernel
+ * that counted ring 3's time apart gave ring 3 a thousandth.  Three quarters of
+ * what the thread is charged in each second must go to the half it was spent
+ * in: a few ticks of a hundred may well find it in the other, as TCG's do, and
+ * a quarter of them do not.
  */
-#define	TT_HALF_MS	1000
-#define	TT_PAGES	2048
-
 static void
 tt_halves(unsigned arm)
 {
 	mach_port_t	self = mach_thread_self();
 	struct tt_times	t0, t1, t2;
-	uint64_t	start, want = tt_hz / 1000 * TT_HALF_MS;
-	vm_offset_t	area = 0;
+	vm_offset_t	area = tt_pages();
 	int64_t		ring3, kernel, user, system;
-	unsigned	j, calls = 0, failed = 0, wrong;
+	unsigned	calls = 0, wrong;
 	char		a[24], b[24], c[24], d[24];
 
 	tt_asked++;
-	if (vm_allocate(mach_task_self(), &area, TT_PAGES * vm_page_size, TRUE)
-							!= KERN_SUCCESS)
-		failed++;
-	for (j = 0; failed == 0 && j < TT_PAGES; j++)
-		*(volatile char *) (area + j * vm_page_size) = 1;
-
 	tt_times(self, &t0, NULL);
-	(void) tt_run(want);
+	(void) tt_run(tt_hz / 1000 * TT_HALF_MS);
 	tt_times(self, &t1, NULL);
-	for (start = tt_tsc(); failed == 0 && tt_tsc() - start < want; calls++)
-		if (vm_protect(mach_task_self(), area, TT_PAGES * vm_page_size,
-			       FALSE, calls & 1 ? VM_PROT_READ | VM_PROT_WRITE
-						: VM_PROT_READ) != KERN_SUCCESS)
-			failed++;
+	if (area != 0)
+		calls = tt_in_kernel(area);
 	tt_times(self, &t2, NULL);
 	if (area != 0)
 		(void) vm_deallocate(mach_task_self(), area,
@@ -495,8 +517,8 @@ tt_halves(unsigned arm)
 	       TT_HALF_MS, TT_PAGES, calls,
 	       tt_ms3(c, sizeof c, kernel), tt_ms3(d, sizeof d, system),
 	       wrong ? " -- WRONG, not the half it was in" : "",
-	       failed != 0 ? " -- WRONG, a call failed" : "");
-	if (tt_all_read(arm) && !wrong && failed == 0)
+	       calls == 0 ? " -- WRONG, a call failed" : "");
+	if (tt_all_read(arm) && !wrong && calls != 0)
 		tt_passed++;
 }
 
@@ -633,13 +655,14 @@ tt_cheat(unsigned arm)
  * And the two together grow by no more than the time that passed, from the
  * first reading to the last.  From one to the next they may: a reading that
  * comes between the processor's reading its clock and its writing the account
- * is short by that moment, and the one after it is not.  The moment is some
- * nanoseconds, or as long as a hypervisor keeps the processor there, so there
- * are few of those steps, and the tick's, 10 ms at a time to whoever runs, are
- * TT_STEPS and more.
+ * is short by that moment, and the one after it is not.  However many readings
+ * fall there, what those steps are too long by comes to no more than the time
+ * the processor spent there: some nanoseconds a switch, or what a hypervisor
+ * keeps it there for.  TT_OVER of the whole is let pass; a kernel that charged
+ * a tick to whoever ran, 10 ms at a time, was over by all of it.
  */
 #define	TT_READ_MS	1000
-#define	TT_STEPS	10
+#define	TT_OVER		100		/* one part in a hundred */
 
 static volatile int	tt_stop;
 static volatile mach_port_t	tt_busy_port;
@@ -666,9 +689,9 @@ tt_read_running(unsigned arm)
 	struct tt_times	first, was, is;
 	pthread_t	th;
 	uint64_t	start, before, c0, c1;
-	int64_t		grew, passed, most = 0;
+	int64_t		grew, passed, most = 0, over = 0;
 	unsigned	i, back = 0, steps = 0, wrong;
-	char		a[24], b[24], c[24], d[24];
+	char		a[24], b[24], c[24], d[24], e[24];
 
 	tt_asked++;
 	if (pthread_create(&th, NULL, tt_busy, NULL) != 0) {
@@ -690,6 +713,7 @@ tt_read_running(unsigned arm)
 			back++;
 		if (grew > passed) {
 			steps++;
+			over += grew - passed;
 			if (grew - passed > most)
 				most = grew - passed;
 		}
@@ -704,16 +728,159 @@ tt_read_running(unsigned arm)
 
 	grew = tt_all(&first, &was);
 	passed = tt_ns(c1 - start);
-	wrong = back != 0 || steps >= TT_STEPS || grew > passed + 2000;
+	wrong = back != 0 || over > passed / TT_OVER || grew > passed + 2000;
 	printf("time_test: [%u] a running thread read %u times in %s ms: %u went "
-	       "back, %u steps longer than their time, by %s ms at most; charged "
-	       "%s ms as user, %s as system%s (#788)\n", arm, i,
+	       "back, %u steps longer than their time, by %s ms at most and %s "
+	       "in all; charged %s ms as user, %s as system%s (#788)\n", arm, i,
 	       tt_ms3(a, sizeof a, passed), back, steps, tt_ms3(b, sizeof b, most),
+	       tt_ms3(e, sizeof e, over),
 	       tt_ms3(c, sizeof c, (was.user - first.user) * 1000),
 	       tt_ms3(d, sizeof d, (was.system - first.system) * 1000),
 	       !wrong ? "" : back != 0 ? " -- WRONG, less than it said before"
 	       : " -- WRONG, more than the time that passed");
 	if (tt_all_read(arm) && !wrong)
+		tt_passed++;
+}
+
+/*
+ * [14] A second in the kernel, after ticks that found the thread in ring 3 and
+ * hardly running.
+ *
+ * The thread is a new one, so that nothing else is in its account.  It sleeps,
+ * and wakes TT_MET_US before its processor's tick to run in ring 3 until the
+ * tick has come: each of TT_MET ticks finds it there, and it has run that long
+ * since the one before.  Then it spends a second in vm_protect(), as [11] does,
+ * and three quarters of what that is charged must be the kernel's.  They are
+ * where a tick is worth what the thread ran since the last.  Where every tick
+ * was worth the same, the TT_MET outnumbered the hundred of that second, and
+ * half of it was told as ring 3's.
+ *
+ * Each processor's tick has its own place, and a thread that wakes may do it on
+ * another processor than it slept on.  So the place is looked for again there,
+ * and after TT_MISSED rounds in which nothing came at it: a tick a whole period
+ * late moves the ones after it.  Looking for it is twenty periods in ring 3.
+ */
+#define	TT_MET		150
+#define	TT_MET_US	500
+#define	TT_MISSED	5
+#define	TT_LOOKED	8
+
+struct tt_met {
+	vm_offset_t	area;		/* the pages of its calls */
+	unsigned	met;		/* the ticks that found it */
+	unsigned	looked;		/* times it looked for their place */
+	unsigned	calls;		/* and the calls after them */
+	struct tt_times	t[2];		/* its times before those, and after */
+};
+
+/* This processor, by the id its APIC came up with: CPUID.01H:EBX[31:24]. */
+static unsigned
+tt_processor(void)
+{
+	unsigned	a = 1, b, c = 0, d;
+
+	__asm__ volatile("cpuid" : "+a" (a), "=b" (b), "+c" (c), "=d" (d));
+	return b >> 24;
+}
+
+/* tt_run(), and whether something came between two of its readings. */
+static int
+tt_run_met(uint64_t want)
+{
+	uint64_t	start, last, now;
+	int		met = 0;
+
+	start = last = __builtin_ia32_rdtsc();
+	do {
+		now = __builtin_ia32_rdtsc();
+		met |= now - last > tt_gap;
+		last = now;
+	} while (now - start < want);
+	return met;
+}
+
+static void *
+tt_met_by_ticks(void *arg)
+{
+	struct tt_met	*m = arg;
+	mach_port_t	self = mach_thread_self();
+	uint64_t	period = tt_hz / tt_tick_hz, tick = 0, left;
+	uint64_t	near = tt_hz / 1000000 * TT_MET_US;
+	struct timespec	nap = { 0, 0 };
+	unsigned	i, cpu = 0, missed = TT_MISSED;
+
+	for (i = 0; m->met < TT_MET && i < 3 * TT_MET; i++) {
+		if (missed == TT_MISSED || tt_processor() != cpu) {
+			if (m->looked++ == TT_LOOKED)
+				break;
+			missed = 0;
+			cpu = tt_processor();
+			tick = tt_find_tick(period);
+		}
+		left = period - (tt_tsc() - tick) % period;
+		if (left > near) {
+			nap.tv_nsec = (long) tt_ns(left - near);
+			(void) nanosleep(&nap, NULL);
+			left = period - (tt_tsc() - tick) % period;
+		}
+		missed++;
+		if (left > near || tt_processor() != cpu)
+			continue;	/* it woke late, or elsewhere */
+		if (left > near / 10)
+			(void) tt_run(left - near / 10);
+		if (tt_run_met(near / 5)) {
+			m->met++;
+			missed = 0;
+		}
+	}
+	tt_times(self, &m->t[0], NULL);
+	m->calls = tt_in_kernel(m->area);
+	tt_times(self, &m->t[1], NULL);
+	(void) mach_port_deallocate(mach_task_self(), self);
+	return arg;
+}
+
+static void
+tt_hardly_running(unsigned arm)
+{
+	struct tt_met	m;
+	pthread_t	th;
+	int64_t		kernel, system;
+	unsigned	wrong;
+	char		a[24], b[24], c[24];
+
+	memset(&m, 0, sizeof m);
+	m.area = tt_pages();
+	if (m.area == 0
+	    || pthread_create(&th, NULL, tt_met_by_ticks, &m) != 0) {
+		tt_asked++;
+		printf("time_test: [%u] WRONG -- no pages, or no thread for "
+		       "the ticks to find (#788)\n", arm);
+		return;
+	}
+	(void) pthread_join(th, NULL);
+	(void) vm_deallocate(mach_task_self(), m.area, TT_PAGES * vm_page_size);
+	if (m.met < TT_MET / 3 * 2) {
+		printf("time_test: [%u] found by ticks while it hardly runs: NOT "
+		       "ASKED -- %u ticks of %u found it, their place looked "
+		       "for %u times (#788)\n", arm, m.met, TT_MET, m.looked);
+		return;
+	}
+
+	tt_asked++;
+	kernel = tt_all(&m.t[0], &m.t[1]);
+	system = (m.t[1].system - m.t[0].system) * 1000;
+	wrong = kernel <= 0 || system < kernel / 4 * 3;
+	printf("time_test: [%u] found in ring 3 by %u ticks, their place looked "
+	       "for x%u, in the %s ms it ran, then %u ms of vm_protect() x%u, "
+	       "charged %s ms, %s of it as system%s%s (#788)\n", arm, m.met,
+	       m.looked,
+	       tt_ms3(a, sizeof a, (m.t[0].user + m.t[0].system) * 1000),
+	       TT_HALF_MS, m.calls, tt_ms3(b, sizeof b, kernel),
+	       tt_ms3(c, sizeof c, system),
+	       wrong ? " -- WRONG, not the half it was in" : "",
+	       m.calls == 0 ? " -- WRONG, a call failed" : "");
+	if (tt_all_read(arm) && !wrong && m.calls != 0)
 		tt_passed++;
 }
 
@@ -769,7 +936,7 @@ main(void)
 	}
 
 	if (tt_hz == 0 || tt_tick_hz == 0) {
-		printf("time_test: [10] to [13]: NOT ASKED -- the kernel gives "
+		printf("time_test: [10] to [14]: NOT ASKED -- the kernel gives "
 		       "no TSC rate and tick rate to time them by (#788)\n");
 	} else {
 		tt_find_gap();
@@ -777,6 +944,7 @@ main(void)
 		tt_halves(11);
 		tt_cheat(12);
 		tt_read_running(13);
+		tt_hardly_running(14);
 	}
 
 	printf("time_test: %u of %u arms passed%s\n", tt_passed, tt_asked,
