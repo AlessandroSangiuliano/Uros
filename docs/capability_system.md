@@ -622,6 +622,29 @@ so under `-I` an id passes through only where a function has it, sends as it, or
 the machine's tables name it by itself. The others are blocked before the
 engines are turned on.
 
+🔴 **A domain is not what keeps a device from another's registers (#1181).** An
+engine confines the requests that reach it. A PCI Express switch sends a request
+for an address behind one of its ports straight there, and the functions of one
+device may reach each other inside it. So under `-I` the kernel turns on Access
+Control Services in every port and function that has them, once translation is
+on: requests between devices, and completions, are sent up to the engine, ports
+below pass on what was turned up under them, and a port refuses an id that is not
+from below it. Two controls of the same register that would let a request go
+across all the same are turned off. Each is read back, and the boot says what it
+found.
+
+Where the hardware has nothing to turn on, those devices have **one holder**: a
+claim is refused while another task holds one that nothing keeps apart from it,
+since the driver of one could drive the other. Each still has a domain of its
+own. When a claim of one ends, its bus mastering is turned off as well, because
+its domain does not stop what it sends its neighbours. The devices of the root
+complex itself need none of this: an engine there translates a request before it
+looks at whose address it is (VT-d Rev 5.20 §3.17), and each may be given a domain
+by itself (§3.12.4).
+
+A claim cannot undo it. Through one a task writes its device's command register
+and no other register of configuration space, and no task claims a bridge.
+
 🔴 **Everything the claim made, not only the domain (#745).** A claim
 materialises three things: the domain, the interrupts registered under it and
 the mappings of the device's registers. A revocation used to end the claim and
@@ -1097,10 +1120,14 @@ Stated so nobody reads this document as a description of a finished system.
 - **Devices that share an id share no domain (#1179).** Those behind one PCI
   bridge are one device to an engine, so they have to be claimed together and
   share a domain. Until then each is refused one (#610).
-- **Nothing keeps two devices below one PCI Express switch apart (#1181).** A
-  request from one to the other's registers can be routed inside the switch, and
-  no engine sees it. Access Control Services sends it up to the engine; the
-  kernel does not turn that on.
+- **Some hardware cannot be kept apart (#1181).** Where a switch, or a device of
+  several functions, has no Access Control Services, one device reaches another's
+  registers and no engine sees it. Those devices go to one task (§6.3), and the
+  HAL, which starts a task for each device, is refused all but the first of them.
+- **A device behind a port that does not check ids can send under another's**, and
+  an engine looks its requests up in the other's domain. A driver cannot make an
+  ordinary device do that. The boot names each such port, and nothing else is
+  done (#1181).
 - **The kernel writes down at most 64 mappings of device memory at once**
   (`MMIO_MAPPINGS_MAX`), and refuses the next one, since a revocation takes
   back only the mappings it can find (#745). A table that grows waits for a
@@ -1159,6 +1186,10 @@ this is where to look, and what to break to confirm it still works.
 | a revoke takes back what was granted, wherever its frames lie, from the table the engine walks | the boot's `grants taken back from scratch domains` and `iommu page-table walks` | `ablations/610-sg-revoke-by-first-frame`, `610-levels-swapped` |
 | a domain's id is nobody else's, and one every engine holds | the boot's `domain id cases` | `ablations/610-domain-id-counted-from-slots`, `610-domain-id-past-nd`, `610-nd-read-as-bits` |
 | an attach that fails leaves the device as it was | the boot's `attaches whose invalidation fails` | `ablations/610-vtd-attach-left-in-place`, `610-amd-attach-left-in-place` |
+| a request between devices goes up to the engine | the boot's `pci access control`, `pci_apart_test [2]`, `[3]` | `ablations/1181-nothing-turned-on`, `1181-forwarding-left-off`, `1181-egress-left-on`, `1181-control-where-the-ecn-has-it` |
+| devices that nothing keeps apart have one holder | `pci_apart_test [2]`, `[3]`, `[6]` | `ablations/1181-beside-another-tasks`, `1181-master-left-on` |
+| a claim writes the command register alone | `pci_apart_test [4]`, `[7]` | `ablations/1181-any-register-written`, `1181-written-after-the-claim` |
+| a bridge is nobody's | `pci_apart_test [5]` | `ablations/1181-bridge-claimed` |
 | a device no engine polices by itself is given no domain and no remapped message | the boot's `coverage cases on literal tables`, `pci tree`, `literal DMAR blocks` and `literal IVHD blocks`; `startup: iommu: … function(s) share the id their requests carry` | `ablations/610-scope-of-any-kind-covers`, `610-behind-a-bridge-uncovered`, `610-bridge-ids-passed-on`, `610-scope-path-not-followed`, `610-ivrs-alias-dropped`, `610-shared-id-given-a-domain`, `610-shared-id-given-a-message` |
 | a claim closes its device, and one that cannot be closed for certain is not given | `dma_reclaim_test [18]`; `edu_probe` | `ablations/610-claim-leaves-its-device-open`, `610-closed-in-word-only`; `610-unclosed-device-handed-on`, over `610-widen-close-fails-once` |
 | a device goes on reaching what firmware reserves for it, claimed or not, and nothing is granted over it | `startup: iommu: … was closed, given a domain, and released from it`; the boot's `reserved-region cases on literal tables` and `literal IVMD blocks` | `ablations/610-closed-without-its-regions`, `610-regions-not-mapped`, `610-regions-mapped-late`, `610-regions-gone-with-the-driver`, `610-rest-never-woken`, `610-refused-regions-given`, over `610-widen-regions-on-this-board`; `610-rest-keeps-its-grants`, `610-rest-not-flushed`, `610-addresses-over-a-region`, `610-forbidden-memory-granted`, `610-region-depth-ignored`, `610-amd-special-addresses-given`, `610-regions-read-and-written`, `610-region-in-ram-mapped`, `610-ivmd-flags-dropped`, `610-ivmd-whose-dropped` |
