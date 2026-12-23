@@ -107,6 +107,21 @@
 #define	PCI_SECONDARY_OF(d)	(((d) >> 8) & 0xFFu)
 #define	PCI_SUBORDINATE_OF(d)	(((d) >> 16) & 0xFFu)
 
+/*
+ * And its two windows of memory: what it sends down, and so does not send up
+ * when it comes from below (#1181).  One dword each, whole megabytes: the base in
+ * the low half and the limit in the high one, bits 31:20 of the address in bits
+ * 15:4.  The second is for what may be prefetched, and where its low four bits
+ * say so it has 64, with the upper halves in the two dwords after it.
+ */
+#define	PCI_BRIDGE_MEMORY		0x20
+#define	PCI_BRIDGE_PREFETCHED		0x24
+#define	PCI_BRIDGE_PREFETCHED_BASE_HI	0x28
+#define	PCI_BRIDGE_PREFETCHED_LIMIT_HI	0x2C
+#define	PCI_WINDOW_BASE_OF(d)		(((d) & 0xFFF0u) << 16)
+#define	PCI_WINDOW_LIMIT_OF(d)		(((d) & 0xFFF00000u) | 0xFFFFFu)
+#define	PCI_WINDOW_IS_64(d)		(((d) & 0xFu) == 1u)
+
 /* ── The command register ─────────────────────────────────────────── */
 #define	PCI_CMD_IO_ENABLE	(1u << 0)
 #define	PCI_CMD_MEM_ENABLE	(1u << 1)

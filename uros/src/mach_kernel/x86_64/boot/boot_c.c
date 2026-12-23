@@ -6682,10 +6682,12 @@ static void pci_tree_selftest(void)
 	kputs(" questions of a literal configuration space, ");
 	kputdec(wrong);
 	kputs(" wrong");
-	kputs(ok ? " — the buses behind each bridge, and the id a function's"
-		   " requests carry past it (#610)\r\n"
+	kputs(ok ? " — the buses behind each bridge, the id a function's"
+		   " requests carry past it (#610), and the windows it does not"
+		   " send up (#1181)\r\n"
 		 : " — WRONG, a function whose requests carry another's id would"
-		   " be given a domain its DMA does not go through (#610)\r\n");
+		   " be given a domain its DMA does not go through (#610), or a"
+		   " buffer an address its bridge does not send up (#1181)\r\n");
 }
 
 /*
@@ -7096,6 +7098,39 @@ static void pci_acs_turned_on(void)
 }
 
 /*
+ * #1181: and no buffer is given an address that is behind a root port, which
+ * would not send it up to the engine.  Below 4 GiB none is, and what firmware
+ * put above is said.
+ */
+static void pci_windows_avoided(void)
+{
+	const struct pci_above *above = pci_tree();
+
+	for (unsigned bus = 1; bus < PCI_TREE_BUSES; bus++) {
+		uint16_t port = above[bus].bridge;
+
+		if (above[bus].kind == PCI_ABOVE_NONE
+		    || above[port >> 8].kind != PCI_ABOVE_NONE)
+			continue;	/* its root port's cover it */
+		for (int prefetched = 0; prefetched < 2; prefetched++) {
+			uint64_t first, last;
+
+			if (!pci_window(port, prefetched, &first, &last)
+			    || last < IOMMU_IOVA_BASE)
+				continue;
+			iommu_avoid_window(first, last);
+			kputs("UrMach x86-64:   no buffer is given an address from ");
+			kputhex64(first);
+			kputs(" to ");
+			kputhex64(last);
+			kputs(", which ");
+			kputbdf(port >> 8, (port >> 3) & 0x1Fu, port & 7u);
+			kputs(" would not send up (#1181)\r\n");
+		}
+	}
+}
+
+/*
  * A scope's device after a space, or, of a range, as AMD's tables give one, its
  * first and its last (#610): it read as its first device alone.
  */
@@ -7425,10 +7460,12 @@ static void iommu_selftest(void)
 		kputs(ok ? " — a reach short of 4 GiB is placed from 1 MiB,"
 			   " where a freed address comes back only after the"
 			   " window has gone round and never over a live one;"
-			   " the table's depth bounds the window, and an"
-			   " identity frame is held to the reach (#417, #610)\r\n"
+			   " the table's depth bounds the window, an"
+			   " identity frame is held to the reach (#417, #610),"
+			   " and a bridge's windows are gone round (#1181)\r\n"
 			 : " — WRONG, a device would be given an address it"
-			   " cannot reach, or one in use (#417)\r\n");
+			   " cannot reach, or one in use (#417), or one its"
+			   " bridge does not send up (#1181)\r\n");
 	}
 
 	/*
@@ -8603,6 +8640,7 @@ static void iommu_selftest(void)
 					" a device that comes to send under one goes"
 					" round its domain (#610)\r\n");
 				pci_acs_turned_on();		/* #1181 */
+				pci_windows_avoided();
 			}
 
 			/*

@@ -660,6 +660,15 @@ The devices of the root complex itself need none of this: an engine there
 translates a request before it looks at whose address it is (VT-d Rev 5.20
 §3.17), and each may be given a domain by itself (§3.12.4).
 
+**And a buffer's address is never one that a port keeps to itself (#1181).** A
+root port sends up what is outside its windows, and what is inside them is for a
+device behind it. Addresses in a domain are the kernel's to choose, and they
+begin at 4 GiB, where firmware may put a card with much memory. A transfer to
+such an address would go to that card's registers, or nowhere, and no engine
+would translate it. So under `-I` the boot reads each root port's windows, says
+those above 4 GiB, and no domain hands out an address in one. Below 4 GiB
+addresses end with the machine's memory, under the windows.
+
 A claim cannot undo it. Through one a task writes its device's command register
 and no other register of configuration space. No task claims a bridge, nor an
 IOMMU where one is a function, as on AMD. And a device of one function, which may
@@ -1216,6 +1225,7 @@ this is where to look, and what to break to confirm it still works.
 | devices that nothing keeps apart have one holder | `pci_apart_test [2]`, `[3]`, `[7]` | `ablations/1181-beside-another-tasks`, `1181-master-left-on` |
 | or two, where both capabilities let them | `pci_apart_test [2]`, `[3]`, `[4]` | `ablations/1181-asker-let-is-enough`, `1181-holder-let-is-enough`, `1181-beside-never-let` |
 | the HAL lets the drivers it starts | entry 70 with `--edu-pair` | `ablations/1181-hal-lets-none`, `1181-policy-lets-none` |
+| no buffer has an address a port does not send up | the boot's `pci tree` and `IOVA placement cases`, entry 70 with `--edu-pair` | `ablations/1181-addresses-behind-a-port`, `1181-window-not-gone-round`, `1181-window-read-as-32-bits` |
 | a claim writes the command register alone | `pci_apart_test [5]`, `[8]` | `ablations/1181-any-register-written`, `1181-written-after-the-claim` |
 | a bridge is nobody's, nor is an IOMMU | `pci_apart_test [6]` | `ablations/1181-bridge-claimed`, `1181-iommu-claimed` |
 | one device is claimed once, whatever numbers it answers to | `pci_apart_test [9]` | `ablations/1181-one-function-claimed-as-two` |
