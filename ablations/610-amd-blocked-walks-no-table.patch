@@ -1,0 +1,23 @@
+Kind: ablation
+Issue: #610
+Takes out: the empty table an AMD device that reaches nothing walks -- its entry is translation mode 000b with no permission, which refuses every request as well, and which QEMU's engine refuses without logging: the driver is told that nothing was refused
+Run: --iommu amd --edu --entry 70 600 -smp 4
+Expect: iommu words decoded and encoded, [1-9][0-9]* wrong — WRONG, the kernel disagrees with the specifications: the two vendors' empty entries
+Expect: edu_probe@[0-9a-f:.]+: WRONG -- claimed and given no buffer yet, the device was told to read memory at 0x100000, and nothing refused it
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu_amd.c b/uros/src/mach_kernel/x86_64/cpu/iommu_amd.c
+index 5ae891c00..68f70f0a5 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/iommu_amd.c
++++ b/uros/src/mach_kernel/x86_64/cpu/iommu_amd.c
+@@ -608,9 +608,8 @@ void iommu_amd_dte_domain(uint16_t domain, unsigned levels, uint64_t root_pa,
+ 
+ void iommu_amd_dte_blocked(uint64_t empty_pa, uint64_t out[4])
+ {
+-	out[0] = AMD_DTE_V | AMD_DTE_TV
+-	       | ((uint64_t)AMD_BLOCKED_LEVELS << AMD_DTE_MODE_SHIFT)
+-	       | (empty_pa & AMD_DTE_ROOT_MASK);
++	(void)empty_pa;
++	out[0] = AMD_DTE_V | AMD_DTE_TV;
+ 	out[1] = IOMMU_AMD_DOMAIN_CLOSED;
+ 	out[2] = 0;
+ 	out[3] = 0;
