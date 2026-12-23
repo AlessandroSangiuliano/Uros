@@ -1242,11 +1242,15 @@ unsigned iommu_queue_exercise(unsigned unit, unsigned n);
  * property the userspace driver model has been claiming all along.
  *
  * The model is deliberately small: a device is named by its bus/device/
- * function, its domain is created the first time anything is granted to it,
- * and the grant is what moves it off pass-through.  There is no attach call in
- * this header, because an attached domain with nothing in it is a device that
- * has just lost its memory -- and an interface that lets a caller do that in
- * two steps is an interface that will be half-done somewhere.
+ * function, and its domain is created the first time anything is granted to
+ * it.  There is no attach call in this header, because an interface that lets a
+ * caller attach and grant in two steps is an interface that will be half-done
+ * somewhere.
+ *
+ * 🔴 #610: AND A CLAIM IS WHAT MOVES IT OFF PASS-THROUGH, iommu_device_close(),
+ * and not the grant, which was: a driver that asked for no buffer had a device
+ * that reached all of memory, with the address it wrote in the device's own
+ * registers.
  */
 #define	IOMMU_MAX_DEVICE_DOMAINS	16
 
@@ -1462,6 +1466,38 @@ int iommu_translates(uint16_t bdf);
 int iommu_domain_identity(uint16_t bdf);
 
 /*
+ * #610: this device has been claimed: from here on it reaches its reserved
+ * memory and what it is granted, and nothing else.
+ *
+ * LEFT_OPEN where nothing here polices it by itself: translation was not asked
+ * for, no engine covers it, it sends an id that is not its own alone, or no
+ * domain can hold its reserved memory.  It reaches whatever address it is
+ * given, as it did, and its grants are refused (iommu_domain_confined()).
+ * CLOSE_FAILED where it should be closed and is not for certain -- an engine did
+ * not confirm it, or there was no domain left to hold its reserved memory: it
+ * is to be given to nobody.
+ *
+ * iommu_device_reach() is what it reaches now: ALL, whatever address it is
+ * given; its GRANTS, in the domain of a driver's; or NOTHING but its reserved
+ * memory -- claimed and granted nothing yet, or its last claim over -- which is
+ * read in the entry its engine reads, and not in a record.
+ */
+enum iommu_closed {
+	IOMMU_CLOSE_FAILED,
+	IOMMU_CLOSED,
+	IOMMU_LEFT_OPEN
+};
+
+enum iommu_reach {
+	IOMMU_REACHES_ALL,
+	IOMMU_REACHES_GRANTS,
+	IOMMU_REACHES_NOTHING
+};
+
+enum iommu_closed iommu_device_close(uint16_t bdf);
+enum iommu_reach iommu_device_reach(uint16_t bdf);
+
+/*
  * Take this device out of its domain and leave it reaching NOTHING -- but the
  * memory firmware reserved for it, which it must go on reaching with a driver or
  * without (#610): such a device stays in its domain, every grant taken back and
@@ -1525,11 +1561,11 @@ int iommu_revoke(uint16_t bdf, uint64_t pa, uint64_t size);
 int iommu_grant_stands(uint64_t pa, uint64_t size);
 
 /*
- * Whether a device is in a domain, or still passing through.
+ * Whether a device is in a domain of a driver's.
  *
- * 🔑 "No" IS the answer for most devices, and it is the one worth reporting: a
- * device with no domain is a device this kernel is not policing, which is what
- * #432 exists to stop being invisible.
+ * 🔑 "No" IS the answer for most devices, and it does not say what the device
+ * reaches: one nobody has claimed passes through, and one claimed and granted
+ * nothing is closed (#610).  iommu_device_reach() says that.
  *
  * "No" as well for a device its last driver left in its domain with its
  * reserved memory alone (#610): the question is whether the domain is a

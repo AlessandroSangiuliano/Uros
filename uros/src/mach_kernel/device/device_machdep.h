@@ -413,8 +413,8 @@ extern int		device_md_dma_isolates(void);
  * is the physical address, so one interface answers both and no caller has to
  * know which kind of machine it is on.
  *
- * ⚠️ The first grant for a device is what takes it OFF pass-through, so a
- * failure here can leave it in a domain missing part of what was asked for.
+ * ⚠️ The first grant for a device is what gives it a domain, so a failure here
+ * can leave it in one missing part of what was asked for.
  * The caller must treat that as a failed allocation: a half-granted buffer is
  * one a device will fault on at an address its driver believes it owns.
  *
@@ -516,14 +516,33 @@ extern int		device_md_dma_faults(unsigned int bdf,
 					     struct device_md_faults *a);
 
 /*
- * Whether this device is confined to what it has been granted right now.
+ * Whether this device is in a domain right now, with what it was granted.
  *
  * 🔑 Not the same question as device_md_dma_isolates(), and the difference is
  * the one that matters: that one says the MACHINE could confine a device, this
- * one says THIS device is confined.  A device that has never asked for a DMA
- * buffer is still passing through on a machine that polices perfectly.
+ * one says THIS device has a domain.
  */
 extern int		device_md_dma_confined(unsigned int bdf);
+
+/*
+ * #610: a device that is claimed is closed: it reaches nothing, but what
+ * firmware reserves for it, until it is granted something.  It passed through
+ * until its first grant, so a driver that asked for no buffer had a device that
+ * reached all of memory.
+ *
+ * DEVICE_MD_DMA_LEFT_OPEN where nothing here can confine it -- no engine, none
+ * asked to translate, none that covers it or can tell it from another -- and it
+ * reaches whatever address it is given.  DEVICE_MD_DMA_CLOSE_FAILED where it
+ * should be closed and is not for certain: it is to be given to nobody.
+ *
+ * device_md_dma_reach() is what it reaches now, <device/device_types.h>'s
+ * DEVICE_DMA_UNCONFINED, DEVICE_DMA_IN_DOMAIN or DEVICE_DMA_CLOSED.
+ */
+#define DEVICE_MD_DMA_CLOSE_FAILED	0
+#define DEVICE_MD_DMA_CLOSED		1
+#define DEVICE_MD_DMA_LEFT_OPEN		2
+extern int		device_md_dma_close(unsigned int bdf);
+extern unsigned int	device_md_dma_reach(unsigned int bdf);
 
 /*
  * Confine this device, but map its grants where the memory really is.

@@ -635,9 +635,9 @@ claim_the_bridge(void)
 	return 1;
 }
 
-/* Whether the bridge is in a domain now; -1 when the kernel would not say. */
+/* What the bridge reaches now, DEVICE_DMA_*; -1 when the kernel would not say. */
 static int
-bridge_confined(void)
+bridge_reaches(void)
 {
 	natural_t	confined = 0, count = 0, lost = 0, undrained = 0;
 	vm_address_t	at = 0;
@@ -645,7 +645,16 @@ bridge_confined(void)
 	if (device_dma_faults(device_port, BRIDGE_BDF, &confined, &count, &at,
 			      &lost, &undrained) != KERN_SUCCESS)
 		return -1;
-	return confined != 0;
+	return (int)confined;
+}
+
+/* Whether the bridge is in a domain now; -1 when the kernel would not say. */
+static int
+bridge_confined(void)
+{
+	int	reaches = bridge_reaches();
+
+	return reaches < 0 ? -1 : reaches == DEVICE_DMA_IN_DOMAIN;
 }
 
 /*
@@ -759,7 +768,7 @@ a_claim_takes_its_grants(void)
 }
 
 /*
- * ── [9] to [17] What is asked for while a claim ends (#610) ──────────
+ * ── [9] to [18] What is asked for while a claim ends (#610) ──────────
  *
  * 🔴 A CLAIM ENDS WHILE ITS HOLDER GOES ON RUNNING, when the capability it
  * rests on is revoked, and the holder may be inside a call that has looked at
@@ -790,11 +799,21 @@ a_claim_takes_its_grants(void)
  *		buffer that is gone, on which the block server forgets its
  *		client's capability.
  *
+ * And one about a claim that has ended, of a device never given anything:
+ *
+ *  [18]	the holder claimed the bridge, asked for no buffer for it and
+ *		died.  A claim closes its device, so it is closed still: it went
+ *		on reaching all of memory, while it was claimed and after.
+ *		Asked before anything else claims it, bridge_left, since the end
+ *		of a claim that was given a buffer blocks it whatever the claim
+ *		did.
+ *
  * ⚠️ In most boots the two threads do not meet inside the window, and an arm
  * passes whichever way the kernel does it.  The 610-widen-* patches hold each
  * window open, and what the ablations over them take out is caught here.
  */
 #define LENT_MS		300	/* [14]: the capability's life */
+static int		bridge_left = -1;	/* [18]: DEVICE_DMA_*, or -1 */
 
 enum late_how {
 	LATE_BUFFER, LATE_SG, LATE_PHYSICAL, LATE_CLAIM_AGAIN, LATE_CLAIM,
@@ -1276,8 +1295,8 @@ while_a_claim_ends(void)
 	 */
 	(void) cap_revoke(bridge_claim_cap);
 	if (!claim_the_bridge()) {
-		printf("dma_reclaim: [9] to [17] cannot run — WRONG\n");
-		n_fail += 9;
+		printf("dma_reclaim: [9] to [18] cannot run — WRONG\n");
+		n_fail += 10;
 		return;
 	}
 	kr = device_dma_alloc(device_port, BRIDGE_BDF, REGION_BYTES, &kva,
@@ -1313,8 +1332,16 @@ while_a_claim_ends(void)
 				"a lent page asked for as its claim ends");
 		lent_as_it_ends(17, LATE_LENT_WHOLE,
 				"a lent buffer asked for whole, the same");
+		printf("dma_reclaim:     0:0.0, claimed by the task that died and "
+		       "given no buffer, was left reaching %s (#610)\n",
+		       bridge_left < 0 ? "what the kernel would not say"
+		       : bridge_left == DEVICE_DMA_CLOSED ? "nothing"
+		       : bridge_left == DEVICE_DMA_IN_DOMAIN
+		       ? "what a domain has in it" : "all of memory");
+		arm(18, "a device claimed and given nothing reaches nothing",
+		    bridge_left == DEVICE_DMA_CLOSED);
 	} else
-		printf("dma_reclaim: [14] to [17] NOT ASKED — nothing confines "
+		printf("dma_reclaim: [14] to [18] NOT ASKED — nothing confines "
 		       "0:0.0 here, so nothing is mapped for it (#610)\n");
 }
 
@@ -1657,6 +1684,8 @@ main(int argc, char **argv)
 		die();
 	}
 
+	bridge_left = bridge_reaches();		/* #610 [18] */
+
 	/*
 	 * 🔴 THE ARM, AND IT USED TO BE THE WRONG HALF OF IT (#530).
 	 *
@@ -1963,11 +1992,11 @@ main(int argc, char **argv)
 		/* #599 [7]: while the claim is held. */
 		if (claimed) {
 			a_claim_takes_its_grants();
-			while_a_claim_ends();		/* #610: [9] to [17] */
+			while_a_claim_ends();		/* #610: [9] to [18] */
 		} else {
 			printf("dma_reclaim: [7] a claim takes its grants — "
 			       "NOT ASKED, the bridge was not claimed\n");
-			printf("dma_reclaim: [9] to [17] NOT ASKED — nor was it "
+			printf("dma_reclaim: [9] to [18] NOT ASKED — nor was it "
 			       "to be claimed again (#610)\n");
 		}
 	} else {

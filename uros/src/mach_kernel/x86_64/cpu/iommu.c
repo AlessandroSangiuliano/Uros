@@ -4318,7 +4318,7 @@ static const char *regions_given(struct device_domain *s, uint32_t regions,
 	return regions_refused(s, domain_top(s, ~0ULL), which);
 }
 
-/* A slot nobody's, for the questions the boot asks before there is any. */
+/* A slot nobody's, for the boot's questions and, under the lock, a claim's. */
 static struct device_domain	region_scratch;
 
 const char *iommu_reserved_refusal(unsigned index)
@@ -5258,6 +5258,65 @@ static int domain_rest(struct device_domain *s)
 	s->identity = 0;
 	s->used = 0;
 	return 1;
+}
+
+/*
+ * #610: from here on this device reaches its reserved memory and what it is
+ * granted, and nothing else (<cpu/iommu.h>).
+ */
+enum iommu_closed iommu_device_close(uint16_t bdf)
+{
+	enum iommu_closed ok = IOMMU_LEFT_OPEN;
+	struct device_domain *s = 0;
+	unsigned which;
+
+	if (!iommu_can_isolate())
+		return ok;
+
+	mutex_lock(&iommu_domain_lock);
+	for (unsigned i = 0; i < ndevice_domains && s == 0; i++)
+		if (device_domains[i].bdf == bdf)
+			s = &device_domains[i];
+	if (s != 0) {
+		ok = IOMMU_CLOSED;		/* it is in one already */
+	} else if (polices_alone(bdf)
+		   && regions_given(&region_scratch,
+				    regions_of(reserved, nreserved, scopes,
+					       bdf), &which) == 0) {
+		ok = IOMMU_CLOSE_FAILED;
+		if (regions_reach(&region_scratch) != 0) {
+			s = domain_open(bdf, 0);
+			if (s != 0 && domain_rest(s))
+				ok = IOMMU_CLOSED;
+		} else if (found_vendor == IOMMU_INTEL ? iommu_vtd_detach(bdf)
+						       : iommu_amd_detach(bdf)) {
+			ok = IOMMU_CLOSED;
+		}
+	}
+	domain_unlock();
+	return ok;
+}
+
+/* In one hold: a grant that came between two would be taken for neither. */
+enum iommu_reach iommu_device_reach(uint16_t bdf)
+{
+	enum iommu_reach reach = IOMMU_REACHES_ALL;
+
+	if (!iommu_can_isolate())
+		return reach;
+
+	mutex_lock(&iommu_domain_lock);
+	if (domain_slot(bdf) != 0) {
+		reach = IOMMU_REACHES_GRANTS;
+	} else if (polices_alone(bdf)) {
+		if (id_blocked(bdf))
+			reach = IOMMU_REACHES_NOTHING;
+		for (unsigned i = 0; i < ndevice_domains; i++)
+			if (device_domains[i].bdf == bdf)	/* at rest */
+				reach = IOMMU_REACHES_NOTHING;
+	}
+	mutex_unlock(&iommu_domain_lock);
+	return reach;
 }
 
 static int domain_release_locked(uint16_t bdf)

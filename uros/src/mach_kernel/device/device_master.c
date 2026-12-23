@@ -2352,8 +2352,8 @@ dma_region_undo(vm_offset_t kva, vm_size_t size)
  *
  * 🔴 AND IT IS NOW ACTED ON, ON A MACHINE THAT CAN (#432 stage 3d).  Every
  * page allocated for a named device is put in that device's IOMMU domain, and
- * the first such page is what takes the device off pass-through -- after which
- * it reaches what it has been granted and nothing else in the machine.
+ * the device, closed since its claim (#610), reaches what it has been granted
+ * and nothing else in the machine.
  *
  * 🔴🔴 AND THE ADDRESS RETURNED IS NO LONGER THE PHYSICAL ONE (#432 stage 3e).
  * It is the address the DEVICE must be programmed with: an IOVA, meaningless
@@ -4400,7 +4400,7 @@ ds_master_device_dma_faults(
 	if (!device_md_dma_faults(bdf, &a))
 		return KERN_INVALID_ARGUMENT;
 
-	*confined = (natural_t)device_md_dma_confined(bdf);
+	*confined = (natural_t)device_md_dma_reach(bdf);	/* #610 */
 	*count = (natural_t)a.count;
 	*address = (vm_address_t)a.last;
 	*lost = (natural_t)a.lost;
@@ -4500,7 +4500,7 @@ ds_master_device_dma_identity(
  * lent page does not know the device at all.
  *
  * ⚠️ What was placed before keeps its address: a buffer the device holds is
- * not moved under it.  Said once per change, as the move off pass-through is:
+ * not moved under it.  Said once per change, as a device's first domain is:
  * a device that reaches less than the machine has is a fact about it the boot
  * log should carry.
  */
@@ -5331,6 +5331,7 @@ ds_master_device_claim(
 	unsigned int		ops = 0, was;
 	uint32_t		check_type;
 	uint64_t		check_id;
+	int			closed;		/* #610: DEVICE_MD_DMA_* */
 
 	kr = check_driver_port(master_port);
 	if (kr != KERN_SUCCESS)
@@ -5604,6 +5605,24 @@ ds_master_device_claim(
 	}
 
 	/*
+	 * #610: and from the claim on the device reaches nothing but what it is
+	 * granted, and what firmware reserves for it.  It passed through until
+	 * its first grant, and a driver that asked for none had a device that
+	 * reached all of memory.
+	 */
+	closed = bdf == DEVICE_BDF_BUS ? DEVICE_MD_DMA_LEFT_OPEN
+				       : device_md_dma_close(bdf);
+	if (closed == DEVICE_MD_DMA_CLOSE_FAILED) {
+		mutex_unlock(&device_table_lock);
+		task_deallocate(me);
+		printf("device: %02x:%02x.%u REFUSED to task 0x%lx — its DMA "
+		       "could not be closed for certain (#610)\n",
+		       (unsigned)(bdf >> 8), (unsigned)((bdf >> 3) & 0x1F),
+		       (unsigned)(bdf & 7), (unsigned long)me);
+		return KERN_FAILURE;
+	}
+
+	/*
 	 * Everything, then the barrier, then the two fields lookups match on
 	 * -- task for check_io_port(), bdf for check_claim() -- and, for a
 	 * slot past the end, the count that brings it into the walk.
@@ -5635,6 +5654,11 @@ ds_master_device_claim(
 	       (unsigned)(bdf >> 8), (unsigned)((bdf >> 3) & 0x1F),
 	       (unsigned)(bdf & 7), (unsigned long)class_id,
 	       (unsigned long)me, claim_ops_name(ops));
+	if (closed == DEVICE_MD_DMA_LEFT_OPEN && device_md_dma_isolates())
+		printf("device: %02x:%02x.%u is NOT CONFINED — no domain can be "
+		       "given to it, so its DMA reaches whatever address its "
+		       "driver gives it (#610)\n", (unsigned)(bdf >> 8),
+		       (unsigned)((bdf >> 3) & 0x1F), (unsigned)(bdf & 7));
 	return KERN_SUCCESS;
 }
 

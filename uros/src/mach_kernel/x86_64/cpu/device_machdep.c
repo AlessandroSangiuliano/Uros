@@ -22,6 +22,7 @@
  */
 
 #include <device/device_machdep.h>
+#include <device/device_types.h>	/* #610: DEVICE_DMA_CLOSED */
 
 #include <mach/boolean.h>	/* <ddb/ddb.h> declares in boolean_t */
 
@@ -1330,11 +1331,11 @@ device_md_dma_grant(unsigned int bdf, unsigned long pa, unsigned long size,
 		return 0;
 
 	/*
-	 * 🔑 SAID ONCE PER DEVICE, on the grant that moves it.  A device
-	 * leaving pass-through is the single most consequential thing #432
-	 * does -- from that instant it reaches what it was given and nothing
-	 * else -- and it happens deep inside an RPC, at a moment no boot log
-	 * would otherwise mention.  Printing it on every grant would bury it;
+	 * 🔑 SAID ONCE PER DEVICE, on the grant that gives it a domain: from
+	 * that instant it reaches memory, what it was given and nothing else,
+	 * where it had reached none since its claim (#610) -- and it happens
+	 * deep inside an RPC, at a moment no boot log would otherwise
+	 * mention.  Printing it on every grant would bury it;
 	 * printing it when the count of domains goes up names each device
 	 * exactly once.
 	 */
@@ -1464,6 +1465,34 @@ device_md_dma_confined(unsigned int bdf)
 		return 0;
 
 	return iommu_domain_confined((uint16_t)bdf);	/* #599: locked */
+}
+
+int
+device_md_dma_close(unsigned int bdf)
+{
+	if (bdf > 0xFFFFu)
+		return DEVICE_MD_DMA_LEFT_OPEN;
+
+	switch (iommu_device_close((uint16_t)bdf)) {
+	case IOMMU_CLOSED:	return DEVICE_MD_DMA_CLOSED;
+	case IOMMU_LEFT_OPEN:	return DEVICE_MD_DMA_LEFT_OPEN;
+	case IOMMU_CLOSE_FAILED: break;
+	}
+	return DEVICE_MD_DMA_CLOSE_FAILED;
+}
+
+unsigned int
+device_md_dma_reach(unsigned int bdf)
+{
+	if (bdf > 0xFFFFu)
+		return DEVICE_DMA_UNCONFINED;
+
+	switch (iommu_device_reach((uint16_t)bdf)) {
+	case IOMMU_REACHES_GRANTS:	return DEVICE_DMA_IN_DOMAIN;
+	case IOMMU_REACHES_NOTHING:	return DEVICE_DMA_CLOSED;
+	case IOMMU_REACHES_ALL:		break;
+	}
+	return DEVICE_DMA_UNCONFINED;
 }
 
 int

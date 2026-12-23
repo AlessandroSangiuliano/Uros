@@ -488,6 +488,12 @@ routine device_ddb_break(
  * although something does", and the second is a security failure while the
  * first is a Tuesday.
  *
+ * It is one of <device/device_types.h>'s three: DEVICE_DMA_UNCONFINED;
+ * DEVICE_DMA_IN_DOMAIN once the device has been granted something; and
+ * DEVICE_DMA_CLOSED before that, from its claim on, and after the claim's end,
+ * when it reaches nothing but what firmware reserves for it.  A claimed device
+ * reached all of memory until its first grant (#610).
+ *
  * `count' is since boot and does not wrap with the kernel's log; `address' is
  * the last one recorded and is meaningless when the count is zero.
  */

@@ -17,6 +17,7 @@
  */
 
 #include <device/device_machdep.h>
+#include <device/device_types.h>	/* #610: DEVICE_DMA_UNCONFINED */
 
 #include <chips/busses.h>	/* take_irq / reset_irq / intr_t */
 #include <i386/pci/pci.h>
@@ -611,6 +612,20 @@ device_md_dma_confined(unsigned int bdf)
 {
 	(void)bdf;
 	return 0;
+}
+
+int
+device_md_dma_close(unsigned int bdf)
+{
+	(void)bdf;
+	return DEVICE_MD_DMA_LEFT_OPEN;
+}
+
+unsigned int
+device_md_dma_reach(unsigned int bdf)
+{
+	(void)bdf;
+	return DEVICE_DMA_UNCONFINED;
 }
 
 int

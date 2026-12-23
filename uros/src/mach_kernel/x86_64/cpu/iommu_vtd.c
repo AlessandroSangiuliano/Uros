@@ -1007,8 +1007,9 @@ int iommu_vtd_pt_skip(uint64_t next_table_pa, unsigned next_level,
  * ── Stage 3d: moving one device into a domain, live ──────────────────
  *
  * The root table stays where stage 2 put it and so do the context tables; what
- * changes is ONE context entry, from the pass-through pair to the pair that
- * names a second-stage root.  Then the engine is told to forget the device.
+ * changes is ONE context entry, from the blocked pair its claim left (#610), or
+ * the pass-through one, to the pair that names a second-stage root.  Then the
+ * engine is told to forget the device.
  *
  * 🔴 CONTEXT CACHE FIRST, IOTLB SECOND, AND NOT THE OTHER WAY.  The context
  * entry is what says which page table to walk; the IOTLB holds translations
@@ -1080,7 +1081,7 @@ static int vtd_forget_every(const void *arg)
  * forget it; when the write or the forgetting fails, the entry that was there
  * goes back and is forgotten in its turn (iommu_vtd_attach()'s answers).
  *
- * The pass-through entry an attach replaces is present, so it changes in one
+ * A pass-through entry an attach replaces is present, so it changes in one
  * store.  It used to be two, high word first: between them an engine read a
  * present pass-through entry carrying this domain's id and address width --
  * the entry nobody wrote, which the order was meant to avoid and only moved
@@ -1172,9 +1173,10 @@ int iommu_vtd_detach(uint16_t bdf)
 	if (t == 0 || t->root == 0)
 		return 0;
 
+	/* #610: a bus with no table is blocked whole, and was from the start. */
 	root = (volatile uint64_t *)(uintptr_t)phys_to_direct(t->root);
 	if ((root[bus * VTD_ENTRY_WORDS + 0] & VTD_ROOT_PRESENT) == 0)
-		return 0;
+		return 1;
 
 	ctx_pa = root[bus * VTD_ENTRY_WORDS + 0] & VTD_CTX_SSPTPTR_MASK;
 	ctx = (volatile uint64_t *)(uintptr_t)phys_to_direct(ctx_pa);
