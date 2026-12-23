@@ -1,0 +1,27 @@
+Kind: widen
+Issue: #610
+Holds open: the time in which another task's device raises the card's line too -- irq_claim_test's [23] waits for one to be claimed, thirty seconds at most, before it asks for the line as its claim ends
+Run: --iommu intel --entry 16 600 -smp 1
+Premise: irq_claim_test: \[23\] NOT ASKED — the card's line [0-9]+ is another task's device's too, and refused for that
+Note: on qemu's q35 the card at 00:02.0 and the disk at 00:03.0 raise one line; without this the disk's driver has claimed its device by then in some boots and not in others
+
+diff --git a/uros/src/tests/irq_claim_test/irq_claim_test.c b/uros/src/tests/irq_claim_test/irq_claim_test.c
+index c18f62245..887c868c4 100644
+--- a/uros/src/tests/irq_claim_test/irq_claim_test.c
++++ b/uros/src/tests/irq_claim_test/irq_claim_test.c
+@@ -1695,6 +1695,15 @@ arm_eleven_an_interrupt_asked_for_as_the_claim_ends(void)
+ 		iq_set_aside++;
+ 		return passed;
+ 	}
++	/*
++	 * 610-widen-line-claimed-first: [23] is asked once another task has
++	 * claimed a device whose line this is too, thirty seconds at most.
++	 */
++	for (int w = 0; nic_line != 0 && w < 300
++	     && device_intr_register(master_device, nic_line, MACH_PORT_NULL,
++				     MACH_MSG_TYPE_COPY_SEND) != KERN_NO_ACCESS;
++	     w++)
++		(void) thread_switch(MACH_PORT_NULL, SWITCH_OPTION_WAIT, 100);
+ 	if (nic_line != 0)
+ 		return passed + late_irq_arm(23, nic_line);
+ 	printf("irq_claim_test: [23] NOT ASKED — the card's line was no control "
