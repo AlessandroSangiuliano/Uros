@@ -17,23 +17,20 @@
 /* As pci_cfg_find_cap() bounds the same walk, for the same reason. */
 #define	TREE_CAP_HOPS		48u
 
-#define	TREE_NOT_EXPRESS	0xFFu
-
 /*
- * The device type a function's PCI Express capability gives, or
- * TREE_NOT_EXPRESS.  A capability list that does not end is one this cannot
- * read, and its bridge is taken for a conventional one: the kind that shares
- * an id, which costs a device its domain and never confines one that is not.
+ * A capability list that does not end is one this cannot read, and its bridge
+ * is taken for a conventional one: the kind that shares an id, which costs a
+ * device its domain and never confines one that is not.
  */
-static unsigned
-express_type(pci_tree_read_fn read, void *arg, uint8_t bus, uint8_t dev,
-	     uint8_t func)
+unsigned
+pci_tree_express_type(pci_tree_read_fn read, void *arg, uint8_t bus,
+		      uint8_t dev, uint8_t func)
 {
 	uint32_t status = read(bus, dev, func, PCI_COMMAND, arg) >> 16;
 	unsigned at, hops;
 
 	if (!(status & PCI_STATUS_CAP_LIST))
-		return TREE_NOT_EXPRESS;
+		return PCI_TREE_NOT_EXPRESS;
 
 	at = read(bus, dev, func, PCI_CAP_POINTER, arg) & 0xFCu;
 	for (hops = 0; hops < TREE_CAP_HOPS && at >= 0x40u; hops++) {
@@ -43,7 +40,7 @@ express_type(pci_tree_read_fn read, void *arg, uint8_t bus, uint8_t dev,
 			return PCI_EXP_TYPE_OF(cap);
 		at = (cap >> 8) & 0xFCu;
 	}
-	return TREE_NOT_EXPRESS;
+	return PCI_TREE_NOT_EXPRESS;
 }
 
 /* One function, written down above the bus behind it where it is a bridge. */
@@ -71,7 +68,7 @@ note_bridge(pci_tree_read_fn read, void *arg, uint8_t bus, uint8_t dev,
 	if (behind <= bus || above[behind].kind != PCI_ABOVE_NONE)
 		return;
 
-	switch (express_type(read, arg, bus, dev, func)) {
+	switch (pci_tree_express_type(read, arg, bus, dev, func)) {
 	case PCI_EXP_TYPE_ROOT_PORT:
 	case PCI_EXP_TYPE_UPSTREAM:
 	case PCI_EXP_TYPE_DOWNSTREAM:

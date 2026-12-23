@@ -31,6 +31,7 @@
 #include <cpu/pci_msix.h>
 #include <cpu/pci_msi.h>	/* #977: a message without a table */
 #include <cpu/pci_tree.h>	/* #610: whose id a request carries */
+#include <cpu/pci_acs.h>	/* #1181: and which reach an engine */
 #include "pci_bar.h"		/* #457: the decode, in the kernel too */	/* #457: a device's own MSI-X table */
 #include <device/device_machdep.h>
 #include <device/pci.h>		/* #457: the capability list */	/* #457: claim a line as a driver does */
@@ -6687,6 +6688,27 @@ static void pci_tree_selftest(void)
 		   " be given a domain its DMA does not go through (#610)\r\n");
 }
 
+/*
+ * #1181: requests between devices turned up towards the root complex, on two
+ * literal configuration spaces: no board QEMU has offers a port without it, or
+ * a device of several functions with it.
+ */
+static void pci_acs_selftest(void)
+{
+	unsigned ran = 0, wrong = 0;
+	int ok = pci_acs_check(&ran, &wrong);
+
+	kputs("UrMach x86-64: pci access control: ");
+	kputdec(ran);
+	kputs(" questions of two literal configuration spaces, ");
+	kputdec(wrong);
+	kputs(" wrong");
+	kputs(ok ? " — what is turned on, read back, and which devices nothing"
+		   " keeps apart (#1181)\r\n"
+		 : " — WRONG, devices that reach each other round the engine would"
+		   " be said to be kept apart (#1181)\r\n");
+}
+
 static void pci_cap_selftest(void)
 {
 	unsigned	listed = 0;	/* capabilities the devices list  */
@@ -6992,6 +7014,76 @@ static void kputbdf(unsigned bus, unsigned dev, unsigned func)
 	};
 
 	kputs(name);
+}
+
+/*
+ * #1181: and on this machine, now that an engine translates.  What could not be
+ * kept apart is named, and so is each port behind which a device may send under
+ * an id that is not its own.
+ */
+static void pci_acs_turned_on(void)
+{
+	struct pci_acs_count n;
+	const struct pci_above *above = pci_tree();
+
+	pci_acs_enable(&n);
+	kputs("UrMach x86-64:   requests between devices: access control turned on"
+	      " in ");
+	kputdec(n.have - n.refused);
+	kputs(" of ");
+	kputdec(n.have);
+	kputs(" function(s) that have it, as read back; ");
+	kputdec(n.ports);
+	kputs(" port(s), ");
+	kputdec(n.unvalidated);
+	kputs(" of which pass on any id (#1181)\r\n");
+
+	/* Each set of two or more, its bridges left out: nobody claims one. */
+	for (unsigned set = 1; set < PCI_TREE_BUSES; set++) {
+		uint16_t first = 0;
+		unsigned members = 0;
+
+		for (unsigned f = set << 8; f < 0x10000u; f++) {
+			uint32_t head;
+
+			if (pci_acs_set((uint8_t)(f >> 8)) != set) {
+				f |= 0xFFu;
+				continue;
+			}
+			head = pci_cfg_read(0, (uint8_t)(f >> 8),
+					    (uint8_t)((f >> 3) & 0x1F),
+					    (uint8_t)(f & 7), PCI_HDR_DWORD);
+			if (head == 0xFFFFFFFFu
+			    || (PCI_HEADER_TYPE_OF(head) & PCI_HEADER_TYPE_MASK)
+			       != PCI_HEADER_TYPE_NORMAL)
+				continue;
+			if (++members == 1) {
+				first = (uint16_t)f;
+				continue;
+			}
+			if (members == 2) {
+				kputs("UrMach x86-64:   these reach each other's"
+				      " registers and no engine sees it: ");
+				kputbdf(first >> 8, (first >> 3) & 0x1Fu,
+					first & 7u);
+			}
+			kputs(" ");
+			kputbdf(f >> 8, (f >> 3) & 0x1Fu, f & 7u);
+		}
+		if (members > 1)
+			kputs(" (#1181)\r\n");
+	}
+	for (unsigned bus = 1; bus < PCI_TREE_BUSES; bus++) {
+		uint16_t port = above[bus].bridge;
+
+		if (above[bus].kind != PCI_ABOVE_PORT
+		    || !pci_acs_passes_any_id(port))
+			continue;
+		kputs("UrMach x86-64:   a device behind ");
+		kputbdf(port >> 8, (port >> 3) & 0x1Fu, port & 7u);
+		kputs(" may send under another's id: the port does not check"
+		      " (#1181)\r\n");
+	}
 }
 
 /*
@@ -8501,6 +8593,7 @@ static void iommu_selftest(void)
 				      : " of them are sent by nothing known, WRONG —"
 					" a device that comes to send under one goes"
 					" round its domain (#610)\r\n");
+				pci_acs_turned_on();		/* #1181 */
 			}
 
 			/*
@@ -12352,6 +12445,7 @@ void x86_64_boot(uint32_t magic, uint32_t info)
 	pci_cfg_selftest();
 	pci_cap_selftest();
 	pci_tree_selftest();		/* #610 */
+	pci_acs_selftest();		/* #1181 */
 	/*
 	 * #598: the I/O APIC is masked before -i can turn remapping on, so
 	 * whatever the firmware left routed never reaches an engine that

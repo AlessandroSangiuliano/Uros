@@ -50,6 +50,14 @@ typedef uint32_t (*pci_tree_read_fn)(uint8_t bus, uint8_t dev, uint8_t func,
 				     uint16_t reg, void *arg);
 
 /*
+ * What a function's PCI Express capability says it is, a PCI_EXP_TYPE_*, or
+ * PCI_TREE_NOT_EXPRESS where it has none.
+ */
+#define	PCI_TREE_NOT_EXPRESS	0xFFu
+unsigned pci_tree_express_type(pci_tree_read_fn read, void *arg, uint8_t bus,
+			       uint8_t dev, uint8_t func);
+
+/*
  * Read the bridges out of configuration space, all 256 buses of it, into what
  * is above each bus.  Function 0 of every device is asked for, and the other
  * seven where it answers: some 8200 reads, once a boot, on a machine with an

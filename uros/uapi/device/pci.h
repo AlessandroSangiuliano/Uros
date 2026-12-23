@@ -202,6 +202,32 @@
 #define	PCI_EXP_TYPE_TO_PCI	0x7u	/* PCI Express to PCI or PCI-X     */
 
 /*
+ * PCI Express's own list of capabilities, from 0x100 up, past what the two
+ * ports reach (#1181).  One dword heads each: the id in bits 15:0, a version in
+ * 19:16 and the next one's offset in 31:20, zero in the last.
+ */
+#define	PCI_EXT_CAP_FIRST	0x100u
+#define	PCI_EXT_CAP_ID_OF(d)	((d) & 0xFFFFu)
+#define	PCI_EXT_CAP_NEXT_OF(d)	(((d) >> 20) & 0xFFCu)
+
+/*
+ * Access Control Services: what a port or a function does with a request that
+ * is for one beside it (#1181).  The dword after the head has what it can do in
+ * its low half, and what it is set to do, the same bits, in its high one
+ * (PCI-SIG, ECN of 11 October 2006, 7.16.2 and 7.16.3).
+ */
+#define	PCI_EXT_CAP_ID_ACS	0x000Du
+#define	PCI_ACS_REGS		0x04	/* that dword, from the capability  */
+#define	PCI_ACS_SOURCE		0x01u	/* V: an id not from below: refused */
+#define	PCI_ACS_TRANSLATED	0x02u	/* B: "already translated": refused */
+#define	PCI_ACS_REDIRECT	0x04u	/* R: a request for a peer goes up  */
+#define	PCI_ACS_COMPLETION	0x08u	/* C: and a completion              */
+#define	PCI_ACS_FORWARD		0x10u	/* U: and what was turned up below  */
+#define	PCI_ACS_EGRESS		0x20u	/* E: a vector says which go across */
+#define	PCI_ACS_DIRECT		0x40u	/* T: one "already translated" does */
+#define	PCI_ACS_MASK		0x7Fu
+
+/*
  * ── MSI-X ────────────────────────────────────────────────────────────
  *
  * 🔑 An interrupt that is not a wire.  The device is told an address and a
