@@ -32,11 +32,12 @@
  * the time its thread took to run, well inside half a tick.
  *
  * And four arms ask what the kernel charges a thread for (#788), through
- * thread_info(): [10] a known time in ring 3, [11] a known time inside one
- * system call, [12] a thread that is asleep at every tick, and whether
- * timesharing sees it, and [13] a thread that runs while another reads it.
- * The kernel charged a tick, 10 ms, to whoever ran when the tick came: 0 for
- * the first three, however long they ran, and 10 ms at a time for the last.
+ * thread_info(): [10] a known time, [11] which half of it a second in ring 3
+ * and a second in the kernel go to, [12] a thread that is asleep at every tick,
+ * and whether timesharing sees it, and [13] a thread that runs while another
+ * reads it.  The kernel charged a tick, 10 ms, to whoever ran when the tick
+ * came: 0 for [10] and [12], however long they ran, and 10 ms at a time for
+ * [13].
  *
  * Alone in a boot of its own, GRUB entry 78's time.conf, so that nothing else
  * runs while it waits and the numbers are the waits' own.
@@ -269,6 +270,13 @@ tt_all_read(unsigned arm)
 	return n == 0;
 }
 
+/* What was charged from one reading to the next, in nanoseconds. */
+static int64_t
+tt_all(const struct tt_times *was, const struct tt_times *is)
+{
+	return (is->user - was->user + is->system - was->system) * 1000;
+}
+
 static int64_t
 tt_us(uint64_t c)
 {
@@ -321,31 +329,28 @@ tt_find_gap(void)
 		tt_gap = tt_hz / 5000000;
 }
 
-#define	TT_WINDOWS	40		/* undisturbed windows of [10] and [11] */
+#define	TT_WINDOWS	40		/* [10]'s windows left alone */
 #define	TT_TRIES	2000		/* and how many they are looked for in */
-#define	TT_WINDOW_US	250		/* each of [10]'s: a host that ticks at
-					 * 1000 Hz comes between longer ones */
-#define	TT_PAGES	2048		/* what [11] gives back in one call */
+#define	TT_WINDOW_US	250		/* each: a host that ticks at 1000 Hz
+					 * comes between longer ones */
 
 /*
- * [10] A known time in ring 3, and thread_info() around it.
+ * [10] A known time, and thread_info() around it.
  *
- * In a window left alone, no step of the loop longer than a turn of it, the
- * time in ring 3 is known: what the loop counted, and the user half of one call
- * of thread_info() -- the way out of the first and the way into the second --
- * which a thousand calls back to back give.  The loop does not see those two:
- * what came there, a host that ran something else, made the call longer, and a
- * window is left alone only where neither call took TT_CALL_NS more than such
- * calls do.  In every one the user time charged must be the time known, within
- * the microsecond thread_info() rounds each reading to and one more, and within
- * one microsecond on their average, where the rounding goes away.
+ * In a window left alone, no step of the loop longer than a turn of it and
+ * neither call of thread_info() more than TT_CALL_NS longer than a quarter of
+ * such calls, nothing ran on this processor but the thread.  It must be charged
+ * the time that passed between the two readings: the loop's, and one call's,
+ * since each reading is taken at the same place in its call.  In every window
+ * within the microsecond thread_info() rounds each reading to and one more,
+ * and within one microsecond on their average, where the rounding goes away.
  */
 #define	TT_CALL_NS	400
 
 struct tt_window {
-	int64_t		user;		/* charged between the readings, ns */
-	uint64_t	seen;		/* what the loop counted between them */
-	uint64_t	unseen;		/* and what it did not */
+	int64_t		charged;	/* between the readings, ns */
+	uint64_t	passed;		/* from one call to the other */
+	uint64_t	unseen;		/* and what of it the loop did not see */
 	uint64_t	call[2];	/* how long each reading took */
 };
 
@@ -353,37 +358,31 @@ static void
 tt_window(mach_port_t self, struct tt_window *w)
 {
 	struct tt_times	t0, t1;
-	uint64_t	c0, c1, c2;
+	uint64_t	c0, c1, c2, seen;
 
 	c0 = tt_tsc();
 	tt_times(self, &t0, NULL);
 	c1 = tt_tsc();
 	w->call[0] = c1 - c0;
-	w->seen = tt_run(tt_hz / 1000000 * TT_WINDOW_US);
+	seen = tt_run(tt_hz / 1000000 * TT_WINDOW_US);
 	c2 = tt_tsc();
-	w->unseen = c2 - c1 - w->seen;
+	w->passed = c2 - c1;
+	w->unseen = w->passed - seen;
 	tt_times(self, &t1, NULL);
 	w->call[1] = tt_tsc() - c2;
-	w->user = (t1.user - t0.user) * 1000;
+	w->charged = tt_all(&t0, &t1);
 }
 
 static void
-tt_charged_user(unsigned arm)
+tt_charged(unsigned arm)
 {
 	static uint64_t	took[2][100];
 	mach_port_t	self = mach_thread_self();
-	struct tt_times	t0, t1;
 	struct tt_window	w, worst;
-	int64_t		call, off, sum = 0, most = 0;
+	int64_t		off, sum = 0, most = 0;
 	unsigned	i, clean = 0, wrong = 0, tries;
-	char		a[24], b[24], c[24];
 
 	tt_asked++;
-	tt_times(self, &t0, NULL);
-	for (i = 0; i < 1000; i++)
-		tt_times(self, &t1, NULL);
-	call = t1.user - t0.user;	/* of a thousand: in nanoseconds */
-
 	/* What the two calls of a window take: a quarter took no longer. */
 	for (i = 0; i < 100; i++) {
 		tt_window(self, &w);
@@ -401,7 +400,8 @@ tt_charged_user(unsigned arm)
 		    || tt_ns(w.call[1]) > tt_ns(took[1][25]) + TT_CALL_NS)
 			continue;
 		clean++;
-		off = w.user - tt_ns(w.seen) - call;
+		off = w.charged - tt_ns(w.passed
+					+ (w.call[0] + w.call[1]) / 2);
 		sum += off;
 		if (off < -2000 || off > 2000)
 			wrong++;
@@ -414,26 +414,25 @@ tt_charged_user(unsigned arm)
 	(void) mach_port_deallocate(mach_task_self(), self);
 	if (clean < TT_WINDOWS / 4) {
 		tt_asked--;
-		printf("time_test: [%u] charged for ring 3: NOT ASKED -- %u of "
-		       "%u windows of %u us were left alone (#788)\n",
+		printf("time_test: [%u] charged for the time it ran: NOT ASKED "
+		       "-- %u of %u windows of %u us were left alone (#788)\n",
 		       arm, clean, tries, TT_WINDOW_US);
 		return;
 	}
 	sum /= clean;
 	wrong += sum < -1000 || sum > 1000;
-	printf("time_test: [%u] %u us in ring 3, %u windows left alone of %u: "
-	       "charged as user %s ms off on average, %s at worst, a call of "
-	       "thread_info() being %s%s (#788)\n", arm, TT_WINDOW_US, clean,
-	       tries,
-	       tt_ms3(a, sizeof a, sum), tt_ms3(b, sizeof b, most),
-	       tt_ms3(c, sizeof c, call),
+	printf("time_test: [%u] %u us and a call of thread_info() of %lld ns, "
+	       "%u windows left alone of %u: charged %lld ns off on average, "
+	       "%lld at worst%s (#788)\n", arm, TT_WINDOW_US,
+	       (long long) tt_ns(took[0][25]), clean, tries, (long long) sum,
+	       (long long) most,
 	       wrong != 0 ? " -- WRONG, not the time it ran" : "");
 	if (wrong != 0)
 		printf("time_test: [%u] WRONG -- the worst was charged %lld ns, "
-		       "the loop saw %lld and not %lld, its calls took %lld and "
-		       "%lld where %lld and %lld are usual\n", arm,
-		       (long long) worst.user, (long long) tt_ns(worst.seen),
-		       (long long) tt_ns(worst.unseen),
+		       "where %lld passed between its calls, which took %lld "
+		       "and %lld where %lld and %lld are usual\n", arm,
+		       (long long) worst.charged,
+		       (long long) tt_ns(worst.passed),
 		       (long long) tt_ns(worst.call[0]),
 		       (long long) tt_ns(worst.call[1]),
 		       (long long) tt_ns(took[0][25]),
@@ -443,77 +442,67 @@ tt_charged_user(unsigned arm)
 }
 
 /*
- * [11] One long system call, and thread_info() around it.
+ * [11] Its two halves: a second in ring 3, and a second in the kernel.
  *
- * vm_deallocate() of pages all touched frees each of them in this thread, in
- * the kernel: a tenth of a millisecond or more in one call.  The time that
- * passed around the call is known, and in a window nothing else ran in, the
- * thread is charged all of it, as system time but for the way in and out.  A
- * window in which another thread ran is charged less, and none is ever charged
- * more than the time that passed: half the windows must be charged what
- * passed, and every one no more.  And half must be charged a tenth of it at
- * most as user, for the stubs' own ring 3: a host that ran something else in
- * there makes one more.
+ * What a thread ran is counted, and how much of it was in ring 3 is sampled:
+ * the ticks that found it there, among all that found it.  So what is asked is
+ * a second, a hundred ticks, and not a window.  The one in ring 3 is tt_run()'s
+ * loop.  The other is vm_protect() of TT_PAGES pages that are all there: a
+ * tenth of a millisecond a call, of which a kernel that counted ring 3's time
+ * apart gave ring 3 a thousandth.  Three quarters of what the thread is charged
+ * in each second must go to the half it was spent in: a few ticks of a hundred
+ * may well find it in the other, as TCG's do, and a quarter of them do not.
  */
+#define	TT_HALF_MS	1000
+#define	TT_PAGES	2048
+
 static void
-tt_charged_system(unsigned arm)
+tt_halves(unsigned arm)
 {
 	mach_port_t	self = mach_thread_self();
-	struct tt_times	t0, t1;
-	vm_offset_t	area;
-	int64_t		in = 0, out, user, all, low = 0, high = 0;
-	uint64_t	c0, c1, c2, c3;
-	unsigned	i, j, whole = 0, over = 0, failed = 0, system = 0;
-	char		a[24], b[24], c[24];
+	struct tt_times	t0, t1, t2;
+	uint64_t	start, want = tt_hz / 1000 * TT_HALF_MS;
+	vm_offset_t	area = 0;
+	int64_t		ring3, kernel, user, system;
+	unsigned	j, calls = 0, failed = 0, wrong;
+	char		a[24], b[24], c[24], d[24];
 
 	tt_asked++;
-	for (i = 0; i < TT_WINDOWS; i++) {
-		area = 0;
-		if (vm_allocate(mach_task_self(), &area,
-				TT_PAGES * vm_page_size, TRUE) != KERN_SUCCESS) {
+	if (vm_allocate(mach_task_self(), &area, TT_PAGES * vm_page_size, TRUE)
+							!= KERN_SUCCESS)
+		failed++;
+	for (j = 0; failed == 0 && j < TT_PAGES; j++)
+		*(volatile char *) (area + j * vm_page_size) = 1;
+
+	tt_times(self, &t0, NULL);
+	(void) tt_run(want);
+	tt_times(self, &t1, NULL);
+	for (start = tt_tsc(); failed == 0 && tt_tsc() - start < want; calls++)
+		if (vm_protect(mach_task_self(), area, TT_PAGES * vm_page_size,
+			       FALSE, calls & 1 ? VM_PROT_READ | VM_PROT_WRITE
+						: VM_PROT_READ) != KERN_SUCCESS)
 			failed++;
-			continue;
-		}
-		for (j = 0; j < TT_PAGES; j++)
-			*(volatile char *) (area + j * vm_page_size) = 1;
-		c0 = tt_tsc();
-		tt_times(self, &t0, NULL);
-		c1 = tt_tsc();
-		if (vm_deallocate(mach_task_self(), area,
-				  TT_PAGES * vm_page_size) != KERN_SUCCESS)
-			failed++;
-		c2 = tt_tsc();
-		tt_times(self, &t1, NULL);
-		c3 = tt_tsc();
-		in = tt_ns(c2 - c1);	/* passed between the two readings, */
-		out = tt_ns(c3 - c0);	/* at least and at most */
-		user = (t1.user - t0.user) * 1000;
-		all = user + (t1.system - t0.system) * 1000;
-		if (all >= in - 2000)
-			whole++;
-		if (all > out + 2000)
-			over++;
-		if (i == 0 || all - in < low)
-			low = all - in;
-		if (i == 0 || all - out > high)
-			high = all - out;
-		if (user <= in / 10 + 2000)
-			system++;
-	}
+	tt_times(self, &t2, NULL);
+	if (area != 0)
+		(void) vm_deallocate(mach_task_self(), area,
+				     TT_PAGES * vm_page_size);
 	(void) mach_port_deallocate(mach_task_self(), self);
-	failed += system < TT_WINDOWS / 2;
-	printf("time_test: [%u] vm_deallocate() of %u pages x%u, the last %s ms: "
-	       "%u charged the time that passed, %u more than it, %u a tenth of "
-	       "it at most as user%s (#788)\n", arm, TT_PAGES, TT_WINDOWS,
-	       tt_ms3(a, sizeof a, in), whole, over, system,
-	       whole < TT_WINDOWS / 2 || over != 0 || failed != 0
-	       ? " -- WRONG" : "");
-	if (whole < TT_WINDOWS / 2 || over != 0)
-		printf("time_test: [%u] WRONG -- charged from %s ms off what "
-		       "passed to %s ms past it\n", arm,
-		       tt_ms3(b, sizeof b, low), tt_ms3(c, sizeof c, high));
-	if (tt_all_read(arm) && whole >= TT_WINDOWS / 2 && over == 0
-	    && failed == 0)
+
+	ring3 = tt_all(&t0, &t1);
+	user = (t1.user - t0.user) * 1000;
+	kernel = tt_all(&t1, &t2);
+	system = (t2.system - t1.system) * 1000;
+	wrong = ring3 <= 0 || user < ring3 / 4 * 3
+		|| kernel <= 0 || system < kernel / 4 * 3;
+	printf("time_test: [%u] %u ms in ring 3, charged %s ms, %s of it as "
+	       "user; %u ms of vm_protect() of %u pages x%u, charged %s ms, %s "
+	       "of it as system%s%s (#788)\n", arm, TT_HALF_MS,
+	       tt_ms3(a, sizeof a, ring3), tt_ms3(b, sizeof b, user),
+	       TT_HALF_MS, TT_PAGES, calls,
+	       tt_ms3(c, sizeof c, kernel), tt_ms3(d, sizeof d, system),
+	       wrong ? " -- WRONG, not the half it was in" : "",
+	       failed != 0 ? " -- WRONG, a call failed" : "");
+	if (tt_all_read(arm) && !wrong && failed == 0)
 		tt_passed++;
 }
 
@@ -568,9 +557,9 @@ tt_find_tick(uint64_t period)
  * a tick to nine tenths of the way to the next and sleeps past it, for three
  * seconds.  It ran four fifths of them, and the kernel that charges whoever
  * runs at the tick charges it nothing and leaves it the priority of a thread
- * that never ran.  It must be charged as user what it saw itself run, and no
- * more than the time it was not asleep; and timesharing must see it, in its
- * usage and in its priority.
+ * that never ran.  It must be charged what it saw itself run, and no more than
+ * the time it did not ask to sleep, a nap lasting no less than it was asked
+ * for; and timesharing must see it, in its usage and in its priority.
  */
 #define	TT_CHEAT_TICKS	300
 
@@ -580,11 +569,11 @@ tt_cheat(unsigned arm)
 	mach_port_t		self = mach_thread_self();
 	policy_timeshare_info_data_t	p;
 	mach_msg_type_number_t	n = POLICY_TIMESHARE_INFO_COUNT;
-	uint64_t		period = tt_hz / tt_tick_hz, tick, now, from;
-	uint64_t		turn, seen = 0, awake = 0, gone;
+	uint64_t		period = tt_hz / tt_tick_hz, tick, now;
+	uint64_t		turn, seen = 0, gone;
 	struct tt_times		t0, t1;
 	struct timespec		nap = { 0, 160000000L / (long) tt_tick_hz };
-	int64_t			user;
+	int64_t			all, awake;
 	int			usage = 0, less, more, unseen;
 	unsigned		i, met = 0;
 	char			a[24], b[24], c[24];
@@ -600,8 +589,7 @@ tt_cheat(unsigned arm)
 	tt_asked++;
 	(void) nanosleep(&nap, NULL);
 	tt_times(self, &t0, NULL);
-	from = tt_tsc();
-	gone = from;
+	gone = tt_tsc();
 	for (i = 0; i < TT_CHEAT_TICKS; i++) {
 		now = tt_tsc() - tick;
 		turn = now / period;
@@ -609,9 +597,7 @@ tt_cheat(unsigned arm)
 		if (now < period * 9 / 10)
 			seen += tt_run(period * 9 / 10 - now);
 		met += (tt_tsc() - tick) / period != turn;
-		awake += tt_tsc() - from;
 		(void) nanosleep(&nap, NULL);
-		from = tt_tsc();
 	}
 	gone = tt_tsc() - gone;
 	tt_times(self, &t1, &usage);
@@ -620,17 +606,18 @@ tt_cheat(unsigned arm)
 		p.base_priority = p.cur_priority = -1;
 	(void) mach_port_deallocate(mach_task_self(), self);
 
-	user = (t1.user - t0.user) * 1000;
-	less = user < tt_ns(seen) - 2000;
-	more = user > tt_ns(awake) + tt_ns(awake) / 100;
+	all = tt_all(&t0, &t1);
+	awake = tt_ns(gone) - (int64_t) TT_CHEAT_TICKS * nap.tv_nsec;
+	less = all < tt_ns(seen) - 2000;
+	more = all > awake + awake / 100;
 	/* Aged by 5/8 a second, three seconds in: under half what it ran. */
 	unseen = usage < (int) (seen * 1000 / gone) / 4
 		 || p.cur_priority <= p.base_priority;
 	printf("time_test: [%u] asleep at %u ticks of %u: ran %s ms of %s, "
-	       "charged %s as user%s; its usage %d of 1000, its priority %d "
+	       "charged %s%s; its usage %d of 1000, its priority %d "
 	       "from %d%s (#788)\n", arm, TT_CHEAT_TICKS - met, TT_CHEAT_TICKS,
 	       tt_ms3(a, sizeof a, tt_ns(seen)), tt_ms3(b, sizeof b, tt_ns(gone)),
-	       tt_ms3(c, sizeof c, user),
+	       tt_ms3(c, sizeof c, all),
 	       less ? " -- WRONG, less than it ran" :
 	       more ? " -- WRONG, more than it was awake" : "",
 	       usage, p.cur_priority, p.base_priority,
@@ -777,8 +764,8 @@ main(void)
 		       "no TSC rate and tick rate to time them by (#788)\n");
 	} else {
 		tt_find_gap();
-		tt_charged_user(10);
-		tt_charged_system(11);
+		tt_charged(10);
+		tt_halves(11);
 		tt_cheat(12);
 		tt_read_running(13);
 	}
