@@ -6,10 +6,10 @@ Premise: device: 00:00\.0 could not be taken out of the domain of the claim that
 Note: in every other end of 0:0.0's claim nobody is waiting, and the domain is released; dma_reclaim_test's [12] is the one that claims it again as it ends
 
 diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
-index 315cefe4e..b450f27ac 100644
+index 25896f0d1..639d5c146 100644
 --- a/uros/src/mach_kernel/device/device_master.c
 +++ b/uros/src/mach_kernel/device/device_master.c
-@@ -124,6 +124,7 @@ static void	dma_slot_retired(struct urmach_rcu_head *h);
+@@ -125,6 +125,7 @@ static void	dma_slot_retired(struct urmach_rcu_head *h);
  
  /* #610: how a claim ends, beside device_master_cap_revoked(). */
  static void	claim_wait_locked(natural_t bdf);
@@ -17,9 +17,9 @@ index 315cefe4e..b450f27ac 100644
  static int	device_leaves_its_domain_locked(natural_t bdf);
  
  /* ================================================================
-@@ -5758,8 +5759,20 @@ claim_end_finish(unsigned int i, natural_t bdf, task_t holder)
- {
- 	int out, closed;
+@@ -5937,8 +5938,20 @@ claim_end_finish(unsigned int i, natural_t bdf, task_t holder)
+ 	if (!device_md_dma_apart(bdf, bdf))
+ 		cfg_bus_master_off(bdf);
  
 +	/*
 +	 * 610-widen-domain-left-by-a-claim: 0:0.0's claim waits 300 ms for
@@ -39,10 +39,10 @@ index 315cefe4e..b450f27ac 100644
  	closed = device_md_dma_reach(bdf) == DEVICE_DMA_CLOSED;
  	device_claim[i].bdf = DEVICE_DMA_NO_BDF;
  	mutex_unlock(&device_table_lock);
-@@ -5796,9 +5809,11 @@ claim_wait_locked(natural_t bdf)
- 	while (i < device_nclaims)
- 		if (device_claim[i].bdf == bdf
- 		    && device_claim[i].task == TASK_NULL) {
+@@ -5977,9 +5990,11 @@ claim_wait_locked(natural_t bdf)
+ 		if (device_claim[i].task == TASK_NULL
+ 		    && (device_claim[i].bdf == bdf
+ 			|| !device_md_dma_apart(device_claim[i].bdf, bdf))) {
 +			claim_waiters++;
  			thread_sleep_mutex((event_t)&device_claim[i],
  					   &device_table_lock, FALSE);
