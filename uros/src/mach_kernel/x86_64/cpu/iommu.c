@@ -2368,9 +2368,10 @@ static int entries_agree(void)
 	ok &= d[0] == 0x6000000000000003ULL && d[1] == 1 && d[2] == 0
 	   && d[3] == 0;
 
-	/* Blocked is the same entry with the permission bits gone. */
-	iommu_amd_dte_blocked(1, d);
-	ok &= d[0] == 0x0000000000000003ULL && d[1] == 1;
+	/* Blocked: an empty table of three levels, neither permission, and the
+	 * domain id of nothing else (#610). */
+	iommu_amd_dte_blocked(0x123456000ULL, d);
+	ok &= d[0] == 0x0000000123456603ULL && d[1] == 0xFFFE;
 
 	/*
 	 * 🔴 And an AMD entry of all zeros is NOT blocked: V=0 forwards.  The
@@ -4072,7 +4073,8 @@ static unsigned domain_levels(uint64_t reach)
 /*
  * #610: the ids every engine holds -- the fewest an Intel engine's CAP.ND says,
  * over every engine that answered, since a domain's context entry is written in
- * each; an AMD DTE carries sixteen bits, all of them software's.
+ * each; an AMD DTE carries sixteen bits, all of them software's, of which
+ * domain_id_pick() leaves the last two.
  */
 static unsigned domain_id_limit(void)
 {
@@ -4093,7 +4095,9 @@ static unsigned domain_id_limit(void)
  * `nretired' in `retired' is, and that is below `limit', or zero when there is
  * none, which is never an id this hands out.  A retired id is one an attach
  * could not take back for certain: an engine may still hold an entry naming it
- * with that attach's table (IOMMU_ATTACH_STUCK).
+ * with that attach's table (IOMMU_ATTACH_STUCK).  Nor is the id of the AMD
+ * devices that are blocked handed out, or the one after it, which a fault that
+ * names no domain is said to have.
  * domain_open() asks it of device_domains[], and the boot of tables of its own
  * (iommu_domain_id_check()).  It was `ndevice_domains + 1': one, pass-through's,
  * for the first device domain; and since a release moves the last slot into
@@ -4106,7 +4110,7 @@ static uint16_t domain_id_pick(const struct device_domain *slots, unsigned n,
 			       unsigned limit)
 {
 	for (unsigned id = IOMMU_DOMAIN_FIRST_ID;
-	     id < limit && id < IOMMU_FAULT_NO_DOMAIN; id++) {
+	     id < limit && id < IOMMU_AMD_DOMAIN_CLOSED; id++) {
 		unsigned i, k;
 
 		for (i = 0; i < n && slots[i].domain.id != id; i++)

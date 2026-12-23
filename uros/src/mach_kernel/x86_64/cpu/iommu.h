@@ -1095,7 +1095,8 @@ struct iommu_fault {
  * the case that matters.  This kernel hands out neither zero nor
  * IOMMU_DOMAIN_PASSTHROUGH, which is one and the domain everything starts in;
  * it said pass-through was zero (#610) -- nor this sentinel: the ids it hands
- * out stop below it (domain_id_pick()).
+ * out stop below it, and below the one of the AMD devices that are blocked
+ * (domain_id_pick()).
  */
 #define	IOMMU_FAULT_NO_DOMAIN	0xFFFFu
 

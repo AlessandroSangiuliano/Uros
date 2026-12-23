@@ -596,15 +596,22 @@ void iommu_amd_dte_domain(uint16_t domain, unsigned levels, uint64_t root_pa,
 }
 
 /*
- * Blocked: the device is described, and allowed nothing.
+ * Blocked: the device is described, and allowed nothing -- a table with nothing
+ * in it, and neither permission bit besides, which every walk ANDs in (#610,
+ * iommu_backend.h).  Three levels, which every engine that translates walks:
+ * HATS counts from four.
  *
  * ⚠️ Not the same as an empty entry, and that is the whole point of having
  * this beside the one above.
  */
-void iommu_amd_dte_blocked(uint16_t domain, uint64_t out[4])
+#define	AMD_BLOCKED_LEVELS	3u
+
+void iommu_amd_dte_blocked(uint64_t empty_pa, uint64_t out[4])
 {
-	out[0] = AMD_DTE_V | AMD_DTE_TV | (0ULL << AMD_DTE_MODE_SHIFT);
-	out[1] = domain;
+	out[0] = AMD_DTE_V | AMD_DTE_TV
+	       | ((uint64_t)AMD_BLOCKED_LEVELS << AMD_DTE_MODE_SHIFT)
+	       | (empty_pa & AMD_DTE_ROOT_MASK);
+	out[1] = IOMMU_AMD_DOMAIN_CLOSED;
 	out[2] = 0;
 	out[3] = 0;
 }
@@ -643,10 +650,13 @@ static void amd_devtab_written(volatile uint64_t *dt, unsigned first,
 		iommu_flush_line((const volatile void *)at);
 }
 
+/* #610: the table of a device that reaches nothing: one page, and no entry. */
+static uint64_t	amd_empty_table;
+
 int iommu_amd_build(void)
 {
-	uint64_t table, command, event;
-	volatile uint64_t *dt;
+	uint64_t table, command, event, empty;
+	volatile uint64_t *dt, *none;
 	uint64_t want[AMD_DTE_WORDS];
 	unsigned written = 0;
 
@@ -675,8 +685,18 @@ int iommu_amd_build(void)
 	 */
 	command = boot_frames_alloc(iommu_unit_count() ? iommu_unit_count() : 1);
 	event = boot_frames_alloc(iommu_unit_count() ? iommu_unit_count() : 1);
-	if (command == 0 || event == 0)
+	empty = boot_frames_alloc(1);
+	if (command == 0 || event == 0 || empty == 0)
 		return 0;
+
+	none = (volatile uint64_t *)(uintptr_t)phys_to_direct(empty);
+	for (unsigned i = 0; i < 512; i++)
+		none[i] = 0;
+	for (unsigned i = 0; i < 512; i++)
+		if (none[i] != 0)
+			return 0;
+	iommu_table_frame_written(empty);		/* C7 */
+	amd_empty_table = empty;
 
 	dt = (volatile uint64_t *)(uintptr_t)phys_to_direct(table);
 	iommu_amd_dte_passthrough(IOMMU_DOMAIN_PASSTHROUGH, want);
@@ -706,7 +726,7 @@ int iommu_amd_build(void)
 
 	iommu_record_tables(table, (uint64_t)AMD_DEVICE_TABLE_FRAMES * 4096u,
 			    command, event, written, 0,
-			    AMD_DEVICE_TABLE_FRAMES +
+			    AMD_DEVICE_TABLE_FRAMES + 1u +
 			    2u * (iommu_unit_count() ? iommu_unit_count() : 1));
 	return 1;
 }
@@ -1642,7 +1662,9 @@ int iommu_amd_close_ids(const uint8_t *ids)
 				phys_to_direct(iommu_tables()->root);
 	uint64_t none[AMD_DTE_WORDS];
 
-	iommu_amd_dte_blocked(IOMMU_DOMAIN_PASSTHROUGH, none);
+	if (amd_empty_table == 0)
+		return 0;
+	iommu_amd_dte_blocked(amd_empty_table, none);
 	for (unsigned id = 0; id < AMD_DEVICE_IDS; id++) {
 		if ((ids[id >> 3] >> (id & 7)) & 1u)
 			continue;
@@ -1678,20 +1700,19 @@ int iommu_amd_detach(uint16_t bdf)
 	unsigned detached = 0;
 	uint16_t old;
 
-	if (t == 0 || t->root == 0 || t->command == 0)
+	if (t == 0 || t->root == 0 || t->command == 0 || amd_empty_table == 0)
 		return 0;
 
 	dt = (volatile uint64_t *)(uintptr_t)phys_to_direct(t->root);
 
 	/*
-	 * ⚠️ The domain id is the one this device WAS in.  A blocked entry
-	 * translates nothing, so in the entry the field names a domain nobody
-	 * will walk, written from the existing one so the log of what happened
-	 * stays readable -- and it is the id whose pages are invalidated below
-	 * (#611).
+	 * ⚠️ `old' is the domain this device WAS in, whose pages are
+	 * invalidated below (#611).  The blocked entry has an id of its own
+	 * (#610): it carried this one, with a mode and a root that are not that
+	 * domain's.
 	 */
 	old = (uint16_t)(dt[bdf * AMD_DTE_WORDS + 1] & 0xFFFF);
-	iommu_amd_dte_blocked(old, want);
+	iommu_amd_dte_blocked(amd_empty_table, want);
 	want[2] = dt[bdf * AMD_DTE_WORDS + 2];	/* #598: see attach */
 
 	/* Valid last on attach; valid FIRST to go here.  See the VT-d note. */

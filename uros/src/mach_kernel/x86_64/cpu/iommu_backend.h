@@ -138,9 +138,21 @@ unsigned iommu_amd_detach_commands(uint16_t bdf, uint16_t old,
  * TRANSLATION.  So a table allocated and zeroed is a closed door on one
  * machine and an open one on the other, and the paired `blocked' encoders
  * exist so that neither is ever left to a zeroing.
+ *
+ * 🔴 #610: AND AMD'S BLOCKED ENTRY WALKS A TABLE, `empty_pa', with nothing in
+ * it.  It was the pass-through entry without its permission bits, mode 000b,
+ * which refuses every request as well -- but what an engine logs is what it
+ * meets "when the IOMMU performs a lookup in the page tables for a device" (Rev
+ * 3.11 §2.5.3), and mode 000b has none to look in.  QEMU's engine refused such
+ * a device and logged nothing, so its driver was told that nothing had been
+ * refused.  All of them share that table, and one domain id nobody else has:
+ * "I/O devices that share the same DTE[DomainID] must have identical settings
+ * in the DTE[Mode] and page table root pointer fields" (Table 7).
  */
+#define	IOMMU_AMD_DOMAIN_CLOSED		0xFFFEu
+
 void iommu_amd_dte_passthrough(uint16_t domain, uint64_t out[4]);
-void iommu_amd_dte_blocked(uint16_t domain, uint64_t out[4]);
+void iommu_amd_dte_blocked(uint64_t empty_pa, uint64_t out[4]);
 
 /*
  * ── Building the tables (stage 2a) ───────────────────────────────────
