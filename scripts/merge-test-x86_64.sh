@@ -241,7 +241,10 @@ LOST=0 UNSEEN=0 LOST_WHERE=""
 #             functions of one (--edu-pair), which nothing keeps apart: the
 #             HAL's driver of each drives it, and the kernel said that it gave
 #             the second beside the first -- a driver refused its device is no
-#             WRONG of the harness's (#1181)
+#             WRONG of the harness's.  And a card with 4 GiB of memory beside
+#             the two, which the firmware puts from 4 GiB up: each edu's first
+#             buffer has the address after it, where a domain's begin at it
+#             (#1181)
 #   msix      the harness's verdict, with the 82574L in place of the default
 #             board's card (--e1000e): irq_claim_test's message-signalled
 #             arms took a slot of 16 and up on the card it owns, gave it
@@ -1302,7 +1305,9 @@ judge() {	# entry verdict log-of-the-harness full-log accelerator -smp
 	# #1181: and two that are both let be beside each other go to a task each.
 	beside)	harness_ended "$h" &&
 		[ "$(grep -aoE 'edu_probe@[0-9a-f]{2}:[0-9a-f]{2}\.[01]: edu_probe drives the device' "$f" | sort -u | wc -l)" = 2 ] &&
-		grep -aqE 'device: [0-9a-f]{2}:[0-9a-f]{2}\.[01] is given beside 1 device\(s\) of other tasks .* \(edu_probe@' "$f" ;;
+		grep -aqE 'device: [0-9a-f]{2}:[0-9a-f]{2}\.[01] is given beside 1 device\(s\) of other tasks .* \(edu_probe@' "$f" &&
+		grep -aq 'no buffer is given an address from 0x0000000100000000 to 0x00000001ffffffff, which ' "$f" &&
+		[ "$(grep -aoE 'edu_probe@[0-9a-f]{2}:[0-9a-f]{2}\.[01]: a DMA round trip of 4096 bytes through the device.s buffer, at device address 0x200000000: ' "$f" | sort -u | wc -l)" = 2 ] ;;
 	# #590: irq_claim_test's message-signalled arms on a card that has a
 	# message to give -- a slot the kernel chose, 16 and up, given back,
 	# and rung by the card.  A NOT ASKED passes the harness and asks

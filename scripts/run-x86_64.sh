@@ -1960,10 +1960,16 @@ while :; do
 		# nothing keeps them apart, and the HAL starts a driver for each.
 		# It takes PCI Express, and Intel's engine: the check below says
 		# why.
+		#
+		# And beside them a card with 4 GiB of memory, on a processor of
+		# 38 address bits, so that the firmware puts it from 4 GiB up,
+		# where a domain's addresses begin: with more bits it has 64-bit
+		# windows at the top of them, past what a domain hands out.
 		EDU_PAIR=1
 		EDU_ARGS="-device pcie-root-port,id=ep0,chassis=9,slot=9"
 		EDU_ARGS="$EDU_ARGS -device edu,bus=ep0,addr=0.0,multifunction=on,dma_mask=0xffffffffffffffff"
 		EDU_ARGS="$EDU_ARGS -device edu,bus=ep0,addr=0.1,dma_mask=0xffffffffffffffff"
+		EDU_ARGS="$EDU_ARGS -object memory-backend-ram,id=ep1,size=4G,reserve=off -device ivshmem-plain,memdev=ep1,bus=ep0,addr=0.2"
 		shift ;;
 	--switch)
 		# #1181: a board with devices that nothing keeps apart, for
@@ -2336,7 +2342,7 @@ echo "=== booting disk-x86_64.img (watchdog ${SECS}s, a backstop only) $* ==="
 # is a property of the command line, not of whatever qemu picks this year.
 case " $* " in
 *" -cpu "*)	CPU_ARGS="" ;;
-*)		CPU_ARGS="-cpu max" ;;
+*)		CPU_ARGS="-cpu max${EDU_PAIR:+,host-phys-bits=off,phys-bits=38}" ;;
 esac
 
 # The added processor's type has to be the -cpu model's, and only the default
