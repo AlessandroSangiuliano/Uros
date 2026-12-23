@@ -6,7 +6,7 @@ Run: --iommu intel --edu --entry 16 600 -smp 1
 Expect: startup: iommu: [0-9a-f:.]+, which firmware reserves memory for that no domain can hold, was given a domain without it -- WRONG
 
 diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu.c b/uros/src/mach_kernel/x86_64/cpu/iommu.c
-index d48dc2dce..c6ae8ef03 100644
+index 0579d9dc3..b0272410e 100644
 --- a/uros/src/mach_kernel/x86_64/cpu/iommu.c
 +++ b/uros/src/mach_kernel/x86_64/cpu/iommu.c
 @@ -4621,7 +4621,7 @@ static struct device_domain *domain_open(uint16_t bdf, int identity)
@@ -16,5 +16,5 @@ index d48dc2dce..c6ae8ef03 100644
 -	if (refused != 0) {
 +	if (refused != 0 && 0) {
  		if (say_once(bdf))
- 			printf("iommu: %02x:%02x.%u has a reserved region, "
+ 			printf("iommu: %02x:%02x.%u%s has a reserved region, "
  			       "0x%llx-0x%llx, %s, so it is given no domain and "
