@@ -145,6 +145,7 @@
 #include <kern/task_swap.h>
 #include <kern/thread_act.h>
 #include <kern/thread_pool.h>
+#include <kern/thread_switch.h>		/* #1072 */
 #include <kern/misc_protos.h>
 #include <kern/assert.h>
 #include <kern/exception.h>
@@ -1422,6 +1423,32 @@ switch_act(
 
 	return(old);
 }
+
+#if	UROS_DEVELOPMENT
+/*
+ * What thread_activation_check() (kern/thread_switch.h) found, said with all it
+ * read: which of the five is wrong says what was done to the thread, and the
+ * other four say what was not (#1072).
+ */
+void
+thread_activation_wrong(
+	thread_t	thread,
+	const char	*field)
+{
+	thread_act_t	act = thread->top_act;
+
+	if (act == THR_ACT_NULL)
+		panic("a processor is switching to thread %p, which has no "
+		      "activation: its %s is null -- state 0x%x, ref_count %ld, "
+		      "active %d (#1072)", thread, field, thread->state,
+		      (long) thread->ref_count, thread->active);
+	panic("a processor is switching to thread %p, whose activation %p is not "
+	      "its own alone: %s -- the activation's thread %p, lower %p, higher "
+	      "%p, pool_port %p; the thread's state 0x%x (#1072)",
+	      thread, act, field, act->thread, act->lower, act->higher,
+	      act->pool_port, thread->state);
+}
+#endif	/* UROS_DEVELOPMENT */
 
 /*
  * act_attach	- Attach an thr_act to the top of a thread ("push the stack").

@@ -331,6 +331,7 @@
 #include <kern/syscall_subr.h>
 #include <kern/thread.h>
 #include <kern/thread_swap.h>
+#include <kern/thread_switch.h>		/* #1072 */
 #include <kern/time_out.h>
 #include <kern/uslock_census.h>		/* #486 */
 #include <vm/pmap.h>
@@ -2048,10 +2049,7 @@ thread_invoke(
 	/*
 	 *	Set up ast context of new thread and switch to its timer.
 	 */
-	mp_disable_preemption();
-	ast_context(new_thread->top_act, cpu_number());
-	mp_enable_preemption();
-	timer_switch(&new_thread->system_timer);
+	thread_switch_prepare(new_thread);
 
 	/*
 	 *	switch_context is machine-dependent.  It does the
