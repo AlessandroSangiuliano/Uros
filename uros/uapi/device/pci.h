@@ -34,6 +34,14 @@
 #define	_DEVICE_PCI_H_
 
 /*
+ * How much configuration space a function has: 256 bytes, all that the two
+ * ports can name, and 4096 where it is reached as memory, which PCI Express
+ * keeps its extended capabilities in (#1181).
+ */
+#define	PCI_CFG_BYTES		0x100u
+#define	PCI_CFG_BYTES_EXPRESS	0x1000u
+
+/*
  * ── Configuration-space offsets ──────────────────────────────────────
  *
  * Type 0 header (an ordinary device; a bridge is type 1 and differs from

@@ -58,6 +58,9 @@ extern void pci_cfg_init(void);
  * the bus returns and not an error this layer invents.  A caller enumerating
  * has to know that number; a caller that already knows the device is there
  * can treat it as a fault.
+ *
+ * #1181: and so does a read of a register past the pci_cfg_bytes() this
+ * machine reaches, and a write of one is dropped.
  */
 extern uint32_t pci_cfg_read(uint16_t segment, uint8_t bus, uint8_t dev,
 			     uint8_t func, uint16_t reg);
@@ -79,6 +82,12 @@ extern uint32_t	pci_cfg_command_dword(uint32_t read, uint16_t set,
 				      uint16_t clear);
 extern void	pci_cfg_command(uint16_t segment, uint8_t bus, uint8_t dev,
 				uint8_t func, uint16_t set, uint16_t clear);
+
+/*
+ * How many bytes of a function's configuration space this machine reaches:
+ * PCI_CFG_BYTES through the port pair, PCI_CFG_BYTES_EXPRESS through ECAM.
+ */
+extern uint16_t pci_cfg_bytes(void);
 
 /*
  * Whether configuration space is reached through ECAM on this machine.

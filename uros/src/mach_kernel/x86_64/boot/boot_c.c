@@ -6618,6 +6618,30 @@ static void pci_cfg_selftest(void)
 			      : " of 2 — WRONG, a write would clear the"
 				" device's pending errors\r\n");
 	}
+
+	/*
+	 * #1181: the first register past what this machine reaches, of every
+	 * function bus 0 has room for: nothing answers for it.  The function's
+	 * own register 0 did through the two ports, and through ECAM the
+	 * function's beside it, which on a Q35 is asked at 00:1f.2.
+	 */
+	{
+		uint16_t past = pci_cfg_bytes();
+		unsigned answered = 0;
+
+		for (unsigned fn = 0; fn < 256; fn++)
+			if (pci_cfg_read(0, 0, (uint8_t)(fn >> 3),
+					 (uint8_t)(fn & 7), past) != 0xFFFFFFFFu)
+				answered++;
+		kputs("UrMach x86-64: register ");
+		kputhex64(past);
+		kputs(", past what it reaches, answered for by ");
+		kputdec(answered);
+		kputs(answered == 0
+		      ? " of bus 0's 256 functions — it is nobody's (#1181)\r\n"
+		      : " of bus 0's 256 functions — WRONG, another register is"
+			" read and written in its place (#1181)\r\n");
+	}
 }
 
 /*
