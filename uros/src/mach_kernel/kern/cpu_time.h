@@ -6,13 +6,15 @@
  * asks for it (#788).
  *
  * A machine counts it by its own clock, at every switch, and says how in
- * <machine/cpu_time.h>: STAT_TIME 0, x86-64.  Or the tick samples it, a whole
- * tick to whoever runs when the tick comes: STAT_TIME 1, i386 (kern/timer.h,
- * kern/mach_clock.c).
+ * <machine/cpu_time.h>: STAT_TIME 0, x86-64, where the tick is asked only which
+ * half of it was in user mode.  Or the tick samples the whole, 10 ms to whoever
+ * runs when it comes: STAT_TIME 1, i386 (kern/timer.h, kern/mach_clock.c).
  *
  *	cpu_time_init(thread)		a thread made, and not run yet
  *	cpu_time_start(thread)		the first one a processor runs
  *	cpu_time_switch(old, fresh)	every switch, at splsched
+ *	cpu_time_sample(thread, usermode)
+ *					every tick, of the thread it found
  *	thread_read_times()		what it was charged, user and system
  *	cpu_time_delta(thread)		what it was charged since this was
  *					last asked, in microseconds: the usage

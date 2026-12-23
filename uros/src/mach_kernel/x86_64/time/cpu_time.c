@@ -2,9 +2,9 @@
  * Copyright (c) 2026 Alessandro Sangiuliano (Slex) <alex22_7@hotmail.com>
  * SPDX-License-Identifier: MIT
  *
- * What a thread has been charged, read (#788).  The accounts are
- * <machine/cpu_time.h>'s: counts of the TSC, one word each, negative while
- * they run.
+ * What a thread has been charged, read (#788).  The account is
+ * <machine/cpu_time.h>'s: counts of the TSC, one word, negative while it runs;
+ * and the ticks that say how it divides.
  */
 
 #include <stdint.h>
@@ -12,42 +12,35 @@
 #include <mach/time_value.h>
 #include <kern/cpu_time.h>
 #include <kern/misc_protos.h>		/* panic */
+#include <kern/task.h>			/* kernel_task */
 #include <kern/thread.h>
 #include <kern/thread_act.h>
 #include <time/tsc.h>
 
 /*
- * A thread's two accounts, in counts of the TSC: each its word, and the clock
- * besides while it runs.
+ * What a thread has run, in counts of the TSC: its word, and the clock besides
+ * while it runs.
  *
  * Nothing holds the thread still, and it may be running on another processor.
- * So the clock is read first and the words after it: an account that stops in
+ * So the clock is read first and the word after it: an account that stops in
  * between is read as it was left, and one that starts in between, short by the
  * time since.  Off, then, by no more than this takes, or than that processor
  * takes from reading its clock to writing the word -- tens of nanoseconds, or
  * as long as a hypervisor keeps either of the two from its next step -- and by
  * the difference of the two processors' TSCs.  A thread that asks about itself
- * is alone with its accounts, and what it reads is exact.
+ * is alone with its account, and what it reads is exact.
  */
-static void
-cpu_time_read(thread_t thread, uint64_t *user_p, uint64_t *total_p)
+static uint64_t
+cpu_time_read(thread_t thread)
 {
-	thread_act_t		act = thread->top_act;
-	volatile int64_t	*totalp = &thread->cpu_time;
-	int64_t			now = (int64_t) rdtsc_ordered();
-	int64_t			total, user = 0;
+	int64_t		now = (int64_t) rdtsc_ordered();
+	int64_t		total;
 
 	__asm__ volatile("lfence" ::: "memory");
-	total = *totalp;
-	if (act != THR_ACT_NULL)	/* the reaper's, it has none (#749) */
-		user = *(volatile int64_t *) &act->mact.pcb->user_time;
-
+	total = *(volatile int64_t *) &thread->cpu_time;
 	if (total < 0)
 		total += now;
-	if (user < 0)
-		user += now;
-	*total_p = total < 0 ? 0 : (uint64_t) total;
-	*user_p = user < 0 ? 0 : (uint64_t) user;
+	return total < 0 ? 0 : (uint64_t) total;
 }
 
 /*
@@ -62,6 +55,27 @@ cpu_time_usec(uint64_t counts, uint64_t hz)
 	return counts / hz * 1000000 + counts % hz * 1000000 / hz;
 }
 
+/*
+ * How much of `total' was in ring 3, by the ticks that found the thread there
+ * among all that found it.  A thread no tick has found yet has run little, and
+ * nothing says where: it is given as ring 3's, and as the kernel's for a
+ * thread that is the kernel's own.  Split so that nothing overflows: the ticks
+ * together are fewer than 2^32 (cpu_time_sample()).
+ */
+static uint64_t
+cpu_time_in_user(thread_t thread, uint64_t total)
+{
+	thread_act_t	act = thread->top_act;	/* none at the reaper (#749) */
+	uint64_t	user = *(volatile unsigned *) &thread->user_ticks;
+	uint64_t	ticks = user
+				+ *(volatile unsigned *) &thread->system_ticks;
+
+	if (ticks == 0)
+		return act != THR_ACT_NULL && act->task == kernel_task
+		       ? 0 : total;
+	return total / ticks * user + total % ticks * user / ticks;
+}
+
 static void
 cpu_time_value(uint64_t usec, time_value_t *tv)
 {
@@ -73,8 +87,9 @@ cpu_time_value(uint64_t usec, time_value_t *tv)
  * What the thread has been charged, to the moment of asking whether it runs or
  * not.  The two halves are the whole of it, and neither is ever less than this
  * said before: a program that takes one reading from another is not to find
- * the later one the smaller, which cpu_time_read()'s nanoseconds, and the one
- * change of the TSC's rate at its refinement, could otherwise make it.
+ * the later one the smaller.  Every tick changes how the whole is divided, back
+ * as well as forward, and cpu_time_read()'s nanoseconds and the one change of
+ * the TSC's rate, at its refinement, could change the whole.
  *
  * The thread is locked, which is what keeps what was said.
  */
@@ -84,13 +99,12 @@ thread_read_times(
 	time_value_t	*user_time_p,
 	time_value_t	*system_time_p)
 {
-	uint64_t	user, total, hz = tsc_span_hz();
+	uint64_t	user, total;
 
-	cpu_time_read(thread, &user, &total);
-	user = cpu_time_usec(user, hz);
-	total = cpu_time_usec(total, hz);
+	total = cpu_time_usec(cpu_time_read(thread), tsc_span_hz());
 	if (total < thread->user_time_told + thread->system_time_told)
 		total = thread->user_time_told + thread->system_time_told;
+	user = cpu_time_in_user(thread, total);
 	if (user > total - thread->system_time_told)
 		user = total - thread->system_time_told;
 	if (user < thread->user_time_told)
@@ -112,10 +126,9 @@ unsigned
 cpu_time_delta(
 	thread_t	thread)
 {
-	uint64_t	user, total, usec, seen = thread->cpu_time_seen;
+	uint64_t	usec, seen = thread->cpu_time_seen;
 
-	cpu_time_read(thread, &user, &total);
-	usec = cpu_time_usec(total, tsc_span_hz());
+	usec = cpu_time_usec(cpu_time_read(thread), tsc_span_hz());
 	if (usec <= seen)
 		return 0;
 	thread->cpu_time_seen = usec;
@@ -129,21 +142,12 @@ cpu_time_wrong(
 	thread_t	fresh,
 	int64_t		now)
 {
-	int64_t		user = old->top_act->mact.pcb->user_time;
-	const char	*why;
-
-	if (old->cpu_time >= 0)
-		why = "the thread that leaves was not being charged";
-	else if (fresh->cpu_time < 0)
-		why = "the thread that comes is being charged already";
-	else if (user < 0)
-		why = "a way into the kernel did not stop the account of ring 3";
-	else
-		why = "a way back to ring 3 did not start the account of it";
 	panic("a processor switches from thread %p to thread %p, and %s: the "
-	      "accounts are %lld and %lld counts of the TSC, %lld in ring 3, "
-	      "and the TSC is at %lld (#788)", old, fresh, why,
+	      "accounts are %lld and %lld counts of the TSC, and the TSC is at "
+	      "%lld (#788)", old, fresh, old->cpu_time >= 0
+	      ? "the thread that leaves was not being charged"
+	      : "the thread that comes is being charged already",
 	      (long long) old->cpu_time, (long long) fresh->cpu_time,
-	      (long long) user, (long long) now);
+	      (long long) now);
 }
 #endif	/* UROS_DEVELOPMENT */

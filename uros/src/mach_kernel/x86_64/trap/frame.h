@@ -38,13 +38,6 @@
 #define	TF_SS		168
 
 /*
- * #788: and the word under it, where the frame is a thread's: the thread's
- * account of its time in ring 3, pcb->user_time (<machine/cpu_time.h>).
- * Asserted against the pcb in <machine/thread_act.h>.
- */
-#define	TF_USER_TIME	(-8)
-
-/*
  * #771: the two flags a frame can hold that only iretq returns on as they
  * are.  SYSRET clears RF, and restores TF so that the single-step trap is
  * taken before the next instruction rather than after it.

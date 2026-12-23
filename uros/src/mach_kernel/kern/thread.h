@@ -516,6 +516,8 @@ typedef struct thread_shuttle {
 	timer_save_data_t user_timer_save;  /* saved user timer value */
 	timer_save_data_t system_timer_save;  /* saved sys timer val. */
 #else	/* STAT_TIME */
+	unsigned	user_ticks;	/* the ticks that found it in ring 3, */
+	unsigned	system_ticks;	/* and in the kernel (#788) */
 	uint64_t	cpu_time_seen;	/* what cpu_time_delta() last saw, us */
 	uint64_t	user_time_told;	/* and what thread_read_times() last */
 	uint64_t	system_time_told;	/* said, us */

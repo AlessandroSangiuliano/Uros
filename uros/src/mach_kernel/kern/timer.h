@@ -198,8 +198,9 @@ MACRO_BEGIN							\
 MACRO_END
 
 /*
- *	What kern/cpu_time.h asks of a machine whose tick samples: a thread
- *	made has its timers at zero, and a switch charges nothing.
+ *	What kern/cpu_time.h asks of a machine whose tick samples the whole:
+ *	a thread made has its timers at zero, a switch charges nothing, and
+ *	hertz_tick() bumps the timer itself.
  */
 #define cpu_time_init(thread)					\
 MACRO_BEGIN							\
@@ -211,7 +212,8 @@ MACRO_BEGIN							\
 	(thread)->system_timer_save.high = 0;			\
 MACRO_END
 
-#define cpu_time_start(thread)		((void) 0)
-#define cpu_time_switch(old, fresh)	((void) 0)
+#define cpu_time_start(thread)			((void) 0)
+#define cpu_time_switch(old, fresh)		((void) 0)
+#define cpu_time_sample(thread, usermode)	((void) 0)	/* TICKBUMP */
 
 #endif	/* _KERN_TIMER_H_ */

@@ -18,7 +18,6 @@
 #include <cpu/regs.h>
 #include <cpu/percpu.h>	/* #599: PERCPU_USER_RETURNS */
 #include <trap/frame.h>	/* #650: TF_VECTOR */
-#include <trap/user_time.h>	/* #788: the thread's account of ring 3 */
 
 	.section .text
 	.code64
@@ -296,14 +295,10 @@ trap_common:
 	 * and C goes on there.  %rbx carries the frame across the call: the
 	 * user's %rbx is saved in it, and C preserves the register, through a
 	 * block and a resume on another processor as well.
-	 *
-	 * And from ring 3 the thread's account of its time there stops (#788),
-	 * the word under the frame.
 	 */
 	movq	%rsp, %rbx
 	testb	$3, TF_CS(%rsp)
 	jz	3f
-	USER_TIME_STOP %rsp
 	movq	%gs:PERCPU_KERNEL_STACK, %rsp
 3:
 	call	trap_dispatch
@@ -331,17 +326,9 @@ trap_common:
 	 * there would push its own frame below ours -- into the pcb.  The
 	 * vectors that ignore IF run on stacks of their own (IST), and iretq
 	 * gives the interrupted code its flags back.
-	 *
-	 * And with interrupts off the thread's account of its time in ring 3
-	 * starts again (#788), if ring 3 is where the frame goes: asked of the
-	 * frame, for the reason the swapgs below gives.
 	 */
 	cli
 	movq	%rbx, %rsp
-	testb	$3, TF_CS(%rsp)
-	jz	5f
-	USER_TIME_START %rsp
-5:
 	RESTORE_REGS
 
 	/*
@@ -758,7 +745,6 @@ thread_user_frame_return:
 	callq	act_user_return_frame	/* %rax = the frame, iretq-able (#780) */
 	cli
 	movq	%rax, %rsp
-	USER_TIME_START %rsp		/* ring 3 again, by either way (#788) */
 
 	/*
 	 * 🔥 BY SYSRET WHEN IT WOULD LEAVE RING 3 EXACTLY AS IRETQ WOULD (#771).

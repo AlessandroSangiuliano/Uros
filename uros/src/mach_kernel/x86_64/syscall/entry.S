@@ -16,7 +16,6 @@
 #include <cpu/percpu.h>
 #include <syscall/syscall.h>
 #include <trap/frame.h>	/* #474: where the saved user frame's fields are */
-#include <trap/user_time.h>	/* #788: the thread's account of ring 3 */
 
 	.section .text
 	.code64
@@ -248,19 +247,6 @@ syscall_entry:
 	movq	%rbx, TF_RBX(%rsp)
 
 	/*
-	 * The thread is in ring 3 no longer, and its account of that stops
-	 * (#788).  Here because %rsp is still the frame, whose neighbour the
-	 * account is, and after the writes above because they free the two
-	 * registers that keep what the reading destroys: the call's number and
-	 * its third argument.
-	 */
-	movq	%rax, %rcx
-	movq	%rdx, %r11
-	USER_TIME_STOP %rsp
-	movq	%rcx, %rax
-	movq	%r11, %rdx
-
-	/*
 	 * And off the frame, onto the thread's stack, before anything is pushed
 	 * (#770).  The frame is the thread's -- pcb->user names it, and a reader
 	 * may read it while the thread sleeps in here -- and C runs on
@@ -281,12 +267,11 @@ syscall_entry:
 	 * weigh the two message copies against, and a floor measured from its
 	 * own far end reads as zero and flatters every conclusion drawn from it.
 	 *
-	 * ⚠️ TWENTY-SIX INSTRUCTIONS ARE OUTSIDE IT, named rather than glossed:
+	 * ⚠️ EIGHTEEN INSTRUCTIONS ARE OUTSIDE IT, named rather than glossed:
 	 * the swapgs, the three moves of %rsp, the load of the caller's stack
-	 * pointer for the frame, the frame's thirteen writes above -- five
+	 * pointer for the frame, and the frame's thirteen writes above -- five
 	 * since #770, and since #771 rcx and r11 and the six callee-saved
-	 * registers -- and the eight that stop the account of ring 3 (#788),
-	 * a reading of this same clock among them.  The
+	 * registers.  The
 	 * reading needs a stack to save two registers on, and the frame's
 	 * stack is not one any more -- the frame is the thread's and C runs on
 	 * kernel_stack -- so the phase begins once that stack is in %rsp, and
@@ -574,9 +559,9 @@ syscall_entry:
 	 */
 	SYSCALL_PROFILE_MARK PERCPU_SYSCALL_RET_MARK
 
-	movq	%gs:PERCPU_KERNEL_RSP, %rsi	/* the frame (#770) */
-	movq	TF_RFLAGS(%rsi), %r11	/* flags */
-	movq	TF_RIP(%rsi), %rcx	/* resume address */
+	movq	%gs:PERCPU_KERNEL_RSP, %rdx	/* the frame (#770) */
+	movq	TF_RFLAGS(%rdx), %r11	/* flags */
+	movq	TF_RIP(%rdx), %rcx	/* resume address */
 
 	/*
 	 * SYSRET takes the return address from rcx, and on Intel parts it
@@ -653,17 +638,6 @@ syscall_entry:
 	xorl	%r9d, %r9d
 	xorl	%r10d, %r10d
 	.endm
-
-	/*
-	 * The thread's account of ring 3 starts again (#788): the return is
-	 * decided, since the slow way above has branched off, and interrupts
-	 * have been off since thread_return_ast().  %rsi is the frame still,
-	 * and %rdi keeps the trap's answer from the reading; both are cleared
-	 * below.
-	 */
-	movq	%rax, %rdi
-	USER_TIME_START %rsi
-	movq	%rdi, %rax
 
 	/*
 	 * ⚠️ And off again before the way out begins.  From here to SYSRET the

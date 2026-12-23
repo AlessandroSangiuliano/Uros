@@ -55,14 +55,13 @@ typedef struct pcb {
 	struct context		ctx;
 
 	/*
-	 * The thread's account of its time in ring 3 (#788), started and
-	 * stopped by the entry paths as the word under the frame
-	 * (TF_USER_TIME): <machine/cpu_time.h> says what it holds.  Here, and
-	 * not in the processor's block, because the entry paths have the
-	 * frame's address in %rsp when they need it, and a word that is the
-	 * thread's has nothing to be carried over at a switch.
+	 * The frame trap entry saves on the way in from ring 3, or NULL for a
+	 * thread that never goes there (#616).  This is what thread_get_state
+	 * reads and thread_set_state writes; it points at user_frame below
+	 * rather than being a copy, so there is one place where the user's
+	 * registers live and no second copy to reconcile on the way out.
 	 */
-	int64_t			user_time;
+	struct trap_frame	*user;
 
 	/*
 	 * 🔑 THE FRAME ITSELF, HERE, WHERE i386 HAS ALWAYS KEPT IT (#770).
@@ -89,15 +88,6 @@ typedef struct pcb {
 	struct trap_frame	user_frame __attribute__((aligned(16)));
 
 	/*
-	 * The frame trap entry saves on the way in from ring 3, or NULL for a
-	 * thread that never goes there (#616).  This is what thread_get_state
-	 * reads and thread_set_state writes; it points at user_frame above
-	 * rather than being a copy, so there is one place where the user's
-	 * registers live and no second copy to reconcile on the way out.
-	 */
-	struct trap_frame	*user;
-
-	/*
 	 * The segment bases this thread uses, which the frame has nowhere to
 	 * keep: they are MSRs and no trap pushes them (#422).
 	 *
@@ -120,10 +110,6 @@ typedef struct pcb {
 
 	decl_simple_lock_data(,lock)
 } *pcb_t;
-
-_Static_assert(__builtin_offsetof(struct pcb, user_time)
-	       == __builtin_offsetof(struct pcb, user_frame) + TF_USER_TIME,
-	       "TF_USER_TIME is not where the pcb keeps user_time (#788)");
 
 #define	PCB_NULL	((pcb_t) 0)
 
