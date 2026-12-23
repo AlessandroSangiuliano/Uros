@@ -4595,11 +4595,11 @@ static struct device_domain *domain_open(uint16_t bdf, int identity)
 						  ids, n), &which);
 	if (refused != 0) {
 		if (say_once(bdf))
-			printf("iommu: %02x:%02x.%u has a reserved region, "
+			printf("iommu: %02x:%02x.%u%s has a reserved region, "
 			       "0x%llx-0x%llx, %s, so it is given no domain and "
 			       "its grants are refused (#610)\n",
 			       (unsigned)(bdf >> 8), (unsigned)((bdf >> 3) & 0x1F),
-			       (unsigned)(bdf & 7),
+			       (unsigned)(bdf & 7), n == 1 ? "" : "'s group",
 			       (unsigned long long)reserved[which].base,
 			       (unsigned long long)reserved[which].limit, refused);
 		return 0;
@@ -4644,10 +4644,10 @@ static struct device_domain *domain_open(uint16_t bdf, int identity)
 
 	for (unsigned i = 0; i < nreserved; i++)
 		if ((s->regions & (1u << i)) && reserved[i].access != 0)
-			printf("iommu: %02x:%02x.%u goes on reaching its reserved "
+			printf("iommu: %02x:%02x.%u goes on reaching its %sreserved "
 			       "0x%llx-0x%llx in the domain it is given (#610)\n",
 			       (unsigned)(bdf >> 8), (unsigned)((bdf >> 3) & 0x1F),
-			       (unsigned)(bdf & 7),
+			       (unsigned)(bdf & 7), n == 1 ? "" : "group's ",
 			       (unsigned long long)reserved[i].base,
 			       (unsigned long long)reserved[i].limit);
 

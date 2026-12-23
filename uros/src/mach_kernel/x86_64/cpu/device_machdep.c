@@ -1313,15 +1313,22 @@ device_md_dma_isolates(void)
 	return iommu_can_isolate();
 }
 
-/* #1179: nor are two that one domain is for, wherever they are; and of a device
- * and itself, one that shares its id with any. */
+/*
+ * #1179: nor are two that one domain is for, wherever they are.  Each is asked
+ * about by the id that it sends as: of the same group as its own -- but of one
+ * in no group, which was not there when they were read or did not fit, the id
+ * whose domain its requests go through.  And of a device and itself, one that
+ * shares its id with any.
+ */
 static int
 one_domain(uint16_t a, uint16_t b)
 {
-	const uint16_t *ids;
+	uint16_t as_a, as_b;
+	int shares = iommu_shares_id(a, &as_a);
 
-	return iommu_can_isolate() && iommu_group_of(a) == iommu_group_of(b)
-	    && iommu_groups_ids(iommu_groups(), &a, &ids) != 1;
+	(void) iommu_shares_id(b, &as_b);
+	return iommu_can_isolate() && (a != b || shares)
+	    && iommu_group_of(as_a) == iommu_group_of(as_b);
 }
 
 int
