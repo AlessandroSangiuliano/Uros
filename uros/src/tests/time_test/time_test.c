@@ -277,12 +277,6 @@ tt_all(const struct tt_times *was, const struct tt_times *is)
 	return (is->user - was->user + is->system - was->system) * 1000;
 }
 
-static int64_t
-tt_us(uint64_t c)
-{
-	return tt_ns(c) / 1000;
-}
-
 /*
  * Run in ring 3 until `want' counts of the TSC have gone by, and answer how
  * many of them were this thread's for certain.
@@ -629,12 +623,23 @@ tt_cheat(unsigned arm)
 /*
  * [13] A thread that runs, read by another.
  *
- * tt_busy() goes in and out of the kernel as fast as it can, runs in ring 3
- * and gives its processor up.  Each reading of its times is no less than the
- * one before, and grows by no more than the time from before the one to after
- * the other, the kernel having read the clock somewhere in each.
+ * tt_busy() goes in and out of the kernel as fast as it can, runs in ring 3,
+ * gives its processor up and sleeps, and for a second another thread reads its
+ * times as fast as it can.  Every tick changes how the kernel divides them,
+ * back as well as forward, and every sleep stops an account that a reading may
+ * have found running: neither half may be told less than the reading before
+ * told it.
+ *
+ * And the two together grow by no more than the time that passed, from the
+ * first reading to the last.  From one to the next they may: a reading that
+ * comes between the processor's reading its clock and its writing the account
+ * is short by that moment, and the one after it is not.  The moment is some
+ * nanoseconds, or as long as a hypervisor keeps the processor there, so there
+ * are few of those steps, and the tick's, 10 ms at a time to whoever runs, are
+ * TT_STEPS and more.
  */
-#define	TT_READINGS	20000
+#define	TT_READ_MS	1000
+#define	TT_STEPS	10
 
 static volatile int	tt_stop;
 static volatile mach_port_t	tt_busy_port;
@@ -642,6 +647,7 @@ static volatile mach_port_t	tt_busy_port;
 static void *
 tt_busy(void *arg)
 {
+	struct timespec	nap = { 0, 20000 };
 	unsigned	i;
 
 	tt_busy_port = mach_thread_self();
@@ -649,6 +655,7 @@ tt_busy(void *arg)
 		for (i = 0; i < 200; i++)
 			(void) swtch();
 		(void) tt_run(tt_hz / 50000);	/* 20 us */
+		(void) nanosleep(&nap, NULL);
 	}
 	return arg;
 }
@@ -656,12 +663,12 @@ tt_busy(void *arg)
 static void
 tt_read_running(unsigned arm)
 {
-	struct tt_times	was, is;
+	struct tt_times	first, was, is;
 	pthread_t	th;
-	uint64_t	before, c0, c1;
-	int64_t		grew, passed, worst = 0;
-	unsigned	i, back = 0, over = 0, still = 0;
-	char		a[24], b[24];
+	uint64_t	start, before, c0, c1;
+	int64_t		grew, passed, most = 0;
+	unsigned	i, back = 0, steps = 0, wrong;
+	char		a[24], b[24], c[24], d[24];
 
 	tt_asked++;
 	if (pthread_create(&th, NULL, tt_busy, NULL) != 0) {
@@ -670,22 +677,22 @@ tt_read_running(unsigned arm)
 	}
 	while (tt_busy_port == MACH_PORT_NULL)
 		(void) nanosleep(&(struct timespec) { 0, 1000000 }, NULL);
-	before = tt_tsc();
-	tt_times(tt_busy_port, &was, NULL);
-	for (i = 0; i < TT_READINGS; i++) {
+	start = before = c1 = tt_tsc();
+	tt_times(tt_busy_port, &first, NULL);
+	was = first;
+	for (i = 0; c1 - start < tt_hz / 1000 * TT_READ_MS; i++) {
 		c0 = tt_tsc();
 		tt_times(tt_busy_port, &is, NULL);
 		c1 = tt_tsc();
-		grew = is.user - was.user + is.system - was.system;
-		passed = tt_us(c1 - before) + 2;
+		grew = tt_all(&was, &is);
+		passed = tt_ns(c1 - before) + 2000;
 		if (is.user < was.user || is.system < was.system)
 			back++;
-		if (grew > passed)
-			over++;
-		if (grew - passed > worst)
-			worst = grew - passed;
-		if (grew == 0)
-			still++;
+		if (grew > passed) {
+			steps++;
+			if (grew - passed > most)
+				most = grew - passed;
+		}
 		was = is;
 		before = c0;
 		if (i % 100 == 0)	/* one processor: the other's turn */
@@ -694,17 +701,19 @@ tt_read_running(unsigned arm)
 	tt_stop = 1;
 	(void) pthread_join(th, NULL);
 	(void) mach_port_deallocate(mach_task_self(), tt_busy_port);
-	printf("time_test: [%u] a running thread read %u times: %u went back, "
-	       "%u grew by more than the time between them%s, %u did not grow; "
-	       "%s ms as user, %s as system%s (#788)\n", arm, TT_READINGS,
-	       back, over, over != 0 ? " and 2 us" : "", still,
-	       tt_ms3(a, sizeof a, was.user * 1000),
-	       tt_ms3(b, sizeof b, was.system * 1000),
-	       back != 0 || over != 0 ? " -- WRONG" : "");
-	if (over != 0)
-		printf("time_test: [%u] WRONG -- by up to %lld us\n", arm,
-		       (long long) worst);
-	if (tt_all_read(arm) && back == 0 && over == 0)
+
+	grew = tt_all(&first, &was);
+	passed = tt_ns(c1 - start);
+	wrong = back != 0 || steps >= TT_STEPS || grew > passed + 2000;
+	printf("time_test: [%u] a running thread read %u times in %s ms: %u went "
+	       "back, %u steps longer than their time, by %s ms at most; charged "
+	       "%s ms as user, %s as system%s (#788)\n", arm, i,
+	       tt_ms3(a, sizeof a, passed), back, steps, tt_ms3(b, sizeof b, most),
+	       tt_ms3(c, sizeof c, (was.user - first.user) * 1000),
+	       tt_ms3(d, sizeof d, (was.system - first.system) * 1000),
+	       !wrong ? "" : back != 0 ? " -- WRONG, less than it said before"
+	       : " -- WRONG, more than the time that passed");
+	if (tt_all_read(arm) && !wrong)
 		tt_passed++;
 }
 
