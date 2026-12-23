@@ -611,13 +611,37 @@ mapped into the domain before the device is attached to it, a claim closes the
 device to everything else, and when the claim ends the device stays in the
 domain with that memory alone.
 
-⚠️ **A device no engine can tell apart is not confined, and it is said
-(#610).** One that no engine covers, one whose requests carry an id that is not
-its own alone, as behind a PCI bridge, and one whose reserved memory no domain
-can hold are given no domain: their grants are refused, since an address in a
-domain their requests do not go through would be a physical address to them, and
-so is a remapped interrupt message. They may still be claimed, and the claim
-says NOT CONFINED.
+⚠️ **A device that no engine can confine is given no domain, and it is said
+(#610).** One that no engine covers, and one whose reserved memory no domain can
+hold: their grants are refused, since an address in a domain their requests do
+not go through would be a physical address to them, and so is a remapped
+interrupt message. They may still be claimed, and the claim says NOT CONFINED.
+
+🔴 **Devices that share an id are confined together (#1179).** An engine tells
+devices apart by the id a request carries. A conventional PCI bridge sends
+everything behind it under its own id, and a PCI Express to PCI bridge may send
+it under a number of its own. An alias entry of the IVRS can say the same of any
+device. All the ids that one function may send under, and all the functions that
+may send under one of them, are a **group**, and the boot names each group. To
+the engine a group is one device:
+
+- a claim of one of its devices closes them all;
+- the first grant to one opens a domain, and every id of the group is given it;
+- the memory firmware reserves for any of them is in that domain;
+- on Intel an interrupt entry takes what the bridge sends on, by the bridge's id
+  or by the buses behind it, and on AMD the group has one interrupt table;
+- a refusal is counted for all of them, because the engine cannot say whose it
+  was.
+
+What each device was granted is written down as its own. A buffer given back, or
+a claim that ends, takes out of the domain what that device had, and the domain
+is closed when none of them has a driver.
+
+Inside the domain, though, each device reaches what any of them was granted. So
+the rule for devices that nothing keeps apart, below, holds for a group as well:
+it has one holder, or two whose capabilities both allow it. When a claim of one
+ends while another has a driver, the kernel turns its bus mastering off, since
+the domain it is still in holds the other's buffers.
 
 🔴 **And an id nobody sends reaches nothing (#610).** What confines a device is
 the id its requests carry. A device that comes to send under another, as one
@@ -640,16 +664,17 @@ found.
 Where the hardware has nothing to turn on, those devices have **one holder**: a
 claim is refused while another task holds one that nothing keeps apart from it,
 since the driver of one could drive the other. Each still has a domain of its
-own. When a claim of one ends, its bus mastering is turned off as well, because
+own, unless they share an id. When a claim of one ends, its bus mastering is turned off as well, because
 its domain does not stop what it sends its neighbours.
 
 🔑 **Or two, where the policy lets both (`CAP_OP_PCI_BESIDE`, #1181).** One holder
 is one task for all the drivers of those devices, and one that dies takes the
 others with it. In a laptop that has its graphics, USB, audio and disks in one
 chip, that is all of them. The system's own drivers are trusted with each
-other's devices, so their capabilities carry a permission beside the operations,
-and a claim is given next to another task's when **both** have it: each driver
-is exposed to the other. The kernel names the pair as it gives the claim. The
+other's devices, and with each other's buffers where the devices share a domain,
+so their capabilities carry a permission beside the operations, and a claim is
+given next to another task's when **both** have it: each driver is exposed to the
+other. The kernel names the pair as it gives the claim. The
 permission is in the HAL's `delegatable` line, for the drivers it starts, and in
 the manifests of the servers that claim a device themselves. A driver from
 elsewhere, or whoever drives a device for a virtual machine, has none: it is
@@ -1150,9 +1175,19 @@ Stated so nobody reads this document as a description of a finished system.
   bootstrap, the file says only what they ask for: what they get is cut by
   their caller's `delegatable[]` (#743).
 - **Budgets do not exist.** `RESOURCE_BUDGET` is a reserved number.
-- **Devices that share an id share no domain (#1179).** Those behind one PCI
-  bridge are one device to an engine, so they have to be claimed together and
-  share a domain. Until then each is refused one (#610).
+- **The devices of a group are kept from the machine, and not from each other
+  (#1179).** Those behind one PCI bridge have one domain, because the engine
+  cannot tell them apart, and each reaches the buffers of the others. No software
+  can change that. The kernel gives them to one task, or to two that the policy
+  trusts with each other's buffers (§6.3).
+- **In a group the first driver decides how addresses are given (#1179).** A
+  device that must be programmed with physical addresses is refused them once
+  another of its group has buffers at other addresses. QEMU's legacy virtio is the
+  one such device here.
+- **A group that is not all known has no domain (#1179).** The kernel keeps 256
+  ids that are shared, over all groups. On a machine with more, or for a function
+  that turns up behind a bridge after the boot, the grants are refused as they
+  were before.
 - **Some hardware cannot be kept apart (#1181).** Where a switch, or a device of
   several functions, has no Access Control Services, one device reaches another's
   registers and no engine sees it. The system's own drivers hold such devices in
@@ -1234,7 +1269,13 @@ this is where to look, and what to break to confirm it still works.
 | a claim writes the command register alone | `pci_apart_test [5]`, `[8]` | `ablations/1181-any-register-written`, `1181-written-after-the-claim` |
 | a bridge is nobody's, nor is an IOMMU | `pci_apart_test [6]` | `ablations/1181-bridge-claimed`, `1181-iommu-claimed` |
 | one device is claimed once, whatever numbers it answers to | `pci_apart_test [9]` | `ablations/1181-one-function-claimed-as-two` |
-| a device no engine polices by itself is given no domain and no remapped message | the boot's `coverage cases on literal tables`, `pci tree`, `literal DMAR blocks` and `literal IVHD blocks`; `startup: iommu: … function(s) share the id their requests carry` | `ablations/610-scope-of-any-kind-covers`, `610-behind-a-bridge-uncovered`, `610-bridge-ids-passed-on`, `610-scope-path-not-followed`, `610-ivrs-alias-dropped`, `610-shared-id-given-a-domain`, `610-shared-id-given-a-message` |
+| a device no engine polices is given no domain and no remapped message | the boot's `coverage cases on literal tables`, `pci tree`, `literal DMAR blocks` and `literal IVHD blocks` | `ablations/610-scope-of-any-kind-covers`, `610-behind-a-bridge-uncovered`, `610-bridge-ids-passed-on`, `610-scope-path-not-followed`, `610-ivrs-alias-dropped` |
+| functions whose requests may carry one id are known as a group | the boot's `questions of what is one device to an engine` | `ablations/1179-bridges-put-no-id`, `1179-nearest-bridge-alone`, `1179-alias-entries-ignored`, `1179-more-than-fit-taken-as-all` |
+| a group is closed, given its domain and put back as one | `startup: iommu: … group(s) of … functions in all`; the boot's `attaches whose invalidation fails`; `pci_group_test [4]`; `edu_probe` | `ablations/1179-own-id-alone-attached`, `1179-own-id-alone-closed`, `1179-one-id-put-back`, `1179-entries-not-alike-written` |
+| its devices have one domain, and each what it was granted | `pci_group_test [5]`, `[7]`, `[8]`; the boot's `questions of two devices in one scratch domain` and `reserved-region cases on literal tables` | `ablations/1179-a-domain-each`, `1179-others-taken-back-with-it`, `1179-domain-gone-with-the-first`, `1179-buffers-stay-in-the-domain`, `1179-revoke-asks-no-device`, `1179-shared-page-unmapped-for-both`, `1179-physical-addresses-in-a-translated-domain`, `1179-regions-of-the-first-alone` |
+| a group has one holder, or two that are both let | `pci_group_test [1]`, `[2]` | `ablations/1179-one-domain-two-strangers`, over `1179-widen-group-by-the-tables-alone` |
+| a message that one of its devices sends is delivered | `pci_group_test [3]`; the boot's `interrupt remapping words` | `ablations/1179-message-from-the-function-alone`, `1179-message-from-the-function-behind-a-conventional-bridge`, `1179-interrupt-table-of-the-function-alone`, `1179-buses-written-backwards` |
+| a refusal is counted for the group | `edu_probe`, on entry 70 with `--bridge` | `ablations/1179-refusal-counted-for-the-bridge` |
 | a claim closes its device, and one that cannot be closed for certain is not given | `dma_reclaim_test [18]`; `edu_probe` | `ablations/610-claim-leaves-its-device-open`, `610-closed-in-word-only`; `610-unclosed-device-handed-on`, over `610-widen-close-fails-once` |
 | a device goes on reaching what firmware reserves for it, claimed or not, and nothing is granted over it | `startup: iommu: … was closed, given a domain, and released from it`; the boot's `reserved-region cases on literal tables` and `literal IVMD blocks` | `ablations/610-closed-without-its-regions`, `610-regions-not-mapped`, `610-regions-mapped-late`, `610-regions-gone-with-the-driver`, `610-rest-never-woken`, `610-refused-regions-given`, over `610-widen-regions-on-this-board`; `610-rest-keeps-its-grants`, `610-rest-not-flushed`, `610-addresses-over-a-region`, `610-forbidden-memory-granted`, `610-region-depth-ignored`, `610-amd-special-addresses-given`, `610-regions-read-and-written`, `610-region-in-ram-mapped`, `610-ivmd-flags-dropped`, `610-ivmd-whose-dropped` |
 | an id nobody sends reaches nothing | the boot's `questions of which ids pass through` and `of 65536 ids pass through` | `ablations/610-vtd-unknown-ids-pass`, `610-amd-unknown-ids-pass`, `610-ids-of-a-range-pass`, `610-id-sent-as-blocked`, `610-ids-in-the-tables-blocked` |
