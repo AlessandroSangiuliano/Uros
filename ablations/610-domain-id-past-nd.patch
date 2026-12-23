@@ -5,15 +5,15 @@ Run: --entry 0 300 -smp 1
 Expect: domain id cases, 2 wrong — WRONG
 
 diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu.c b/uros/src/mach_kernel/x86_64/cpu/iommu.c
-index a93f17613..087f91305 100644
+index 955cc4f65..c5e2cd1b3 100644
 --- a/uros/src/mach_kernel/x86_64/cpu/iommu.c
 +++ b/uros/src/mach_kernel/x86_64/cpu/iommu.c
-@@ -3636,7 +3636,7 @@ static uint16_t domain_id_pick(const struct device_domain *slots, unsigned n,
+@@ -4110,7 +4110,7 @@ static uint16_t domain_id_pick(const struct device_domain *slots, unsigned n,
  			       unsigned limit)
  {
  	for (unsigned id = IOMMU_DOMAIN_FIRST_ID;
--	     id < limit && id < IOMMU_FAULT_NO_DOMAIN; id++) {
-+	     id < IOMMU_FAULT_NO_DOMAIN; id++) {
+-	     id < limit && id < IOMMU_AMD_DOMAIN_CLOSED; id++) {
++	     id < IOMMU_AMD_DOMAIN_CLOSED; id++) {
  		unsigned i, k;
  
  		for (i = 0; i < n && slots[i].domain.id != id; i++)
