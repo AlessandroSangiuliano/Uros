@@ -7016,6 +7016,22 @@ static void kputbdf(unsigned bus, unsigned dev, unsigned func)
 	kputs(name);
 }
 
+/* #1181: a function for the list below: there, no bridge, and not function 0
+ * once more under another number, which a device of one function may answer to. */
+static int pci_acs_listed(unsigned f)
+{
+	uint8_t bus = (uint8_t)(f >> 8), dev = (uint8_t)((f >> 3) & 0x1F);
+	uint32_t head = pci_cfg_read(0, bus, dev, (uint8_t)(f & 7), PCI_HDR_DWORD);
+
+	if (head == 0xFFFFFFFFu
+	    || (PCI_HEADER_TYPE_OF(head) & PCI_HEADER_TYPE_MASK)
+	       != PCI_HEADER_TYPE_NORMAL)
+		return 0;
+	return (f & 7u) == 0
+	    || (PCI_HEADER_TYPE_OF(pci_cfg_read(0, bus, dev, 0, PCI_HDR_DWORD))
+		& PCI_HEADER_MULTIFUNC) != 0;
+}
+
 /*
  * #1181: and on this machine, now that an engine translates.  What could not be
  * kept apart is named, and so is each port behind which a device may send under
@@ -7044,18 +7060,11 @@ static void pci_acs_turned_on(void)
 		unsigned members = 0;
 
 		for (unsigned f = set << 8; f < 0x10000u; f++) {
-			uint32_t head;
-
 			if (pci_acs_set((uint8_t)(f >> 8)) != set) {
 				f |= 0xFFu;
 				continue;
 			}
-			head = pci_cfg_read(0, (uint8_t)(f >> 8),
-					    (uint8_t)((f >> 3) & 0x1F),
-					    (uint8_t)(f & 7), PCI_HDR_DWORD);
-			if (head == 0xFFFFFFFFu
-			    || (PCI_HEADER_TYPE_OF(head) & PCI_HEADER_TYPE_MASK)
-			       != PCI_HEADER_TYPE_NORMAL)
+			if (!pci_acs_listed(f))
 				continue;
 			if (++members == 1) {
 				first = (uint16_t)f;
