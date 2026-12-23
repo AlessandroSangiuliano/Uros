@@ -201,9 +201,10 @@ claim_device_for_driver(unsigned int bus, unsigned int slot, unsigned int func,
 
 	memset(&tok, 0, sizeof(tok));
 
-	kr = cap_request(RESOURCE_PCI_DEVICE, (uint64_t)(class_rev >> 8),
-			 CAP_OP_PCI_DMA_MAP | CAP_OP_PCI_MMIO_MAP
-			 | CAP_OP_PCI_IRQ, 0, &tok);
+	kr = cap_request_to_drive(RESOURCE_PCI_DEVICE,
+				  (uint64_t)(class_rev >> 8),
+				  CAP_OP_PCI_DMA_MAP | CAP_OP_PCI_MMIO_MAP
+				  | CAP_OP_PCI_IRQ, &tok);
 	if (kr != KERN_SUCCESS) {
 		printf("blk: cap_server would not issue a capability for "
 		       "class 0x%06x (kr=%d)\n", class_rev >> 8, (int)kr);

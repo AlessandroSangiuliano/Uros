@@ -192,6 +192,10 @@ tokens carry and the token that established it. A driver can give MMIO up once
 its registers are mapped; it cannot get anything back, and revoking the first
 token still ends the claim.
 
+A fourth bit goes with the three, and is no operation: `CAP_OP_PCI_BESIDE` lets
+the device be held beside another task's that no hardware keeps apart from it
+(§6.3).
+
 ---
 
 ## 4. The policy: manifests
@@ -637,10 +641,24 @@ Where the hardware has nothing to turn on, those devices have **one holder**: a
 claim is refused while another task holds one that nothing keeps apart from it,
 since the driver of one could drive the other. Each still has a domain of its
 own. When a claim of one ends, its bus mastering is turned off as well, because
-its domain does not stop what it sends its neighbours. The devices of the root
-complex itself need none of this: an engine there translates a request before it
-looks at whose address it is (VT-d Rev 5.20 §3.17), and each may be given a domain
-by itself (§3.12.4).
+its domain does not stop what it sends its neighbours.
+
+🔑 **Or two, where the policy lets both (`CAP_OP_PCI_BESIDE`, #1181).** One holder
+is one task for all the drivers of those devices, and one that dies takes the
+others with it. In a laptop that has its graphics, USB, audio and disks in one
+chip, that is all of them. The system's own drivers are trusted with each
+other's devices, so their capabilities carry a permission beside the operations,
+and a claim is given next to another task's when **both** have it: each driver
+is exposed to the other. The kernel names the pair as it gives the claim. The
+permission is in the HAL's `delegatable` line, for the drivers it starts, and in
+the manifests of the servers that claim a device themselves. A driver from
+elsewhere, or whoever drives a device for a virtual machine, has none: it is
+beside nobody, and nobody comes beside it. A machine that wants the isolation
+more than drivers that fail alone takes the bit out of those lines.
+
+The devices of the root complex itself need none of this: an engine there
+translates a request before it looks at whose address it is (VT-d Rev 5.20
+§3.17), and each may be given a domain by itself (§3.12.4).
 
 A claim cannot undo it. Through one a task writes its device's command register
 and no other register of configuration space. No task claims a bridge, nor an
@@ -1124,8 +1142,9 @@ Stated so nobody reads this document as a description of a finished system.
   share a domain. Until then each is refused one (#610).
 - **Some hardware cannot be kept apart (#1181).** Where a switch, or a device of
   several functions, has no Access Control Services, one device reaches another's
-  registers and no engine sees it. Those devices go to one task (§6.3), and the
-  HAL, which starts a task for each device, is refused all but the first of them.
+  registers and no engine sees it. The system's own drivers hold such devices in
+  a task each all the same (§6.3): one that goes wrong can drive another's
+  device. The boot names those devices, and the claim names the pair.
 - **A device behind a port that does not check ids can send under another's**, and
   an engine looks its requests up in the other's domain. A driver cannot make an
   ordinary device do that. The boot names each such port, and nothing else is
@@ -1194,10 +1213,12 @@ this is where to look, and what to break to confirm it still works.
 | a domain's id is nobody else's, and one every engine holds | the boot's `domain id cases` | `ablations/610-domain-id-counted-from-slots`, `610-domain-id-past-nd`, `610-nd-read-as-bits` |
 | an attach that fails leaves the device as it was | the boot's `attaches whose invalidation fails` | `ablations/610-vtd-attach-left-in-place`, `610-amd-attach-left-in-place` |
 | a request between devices goes up to the engine | the boot's `pci access control`, `pci_apart_test [2]`, `[3]` | `ablations/1181-nothing-turned-on`, `1181-forwarding-left-off`, `1181-egress-left-on`, `1181-control-where-the-ecn-has-it`, `1181-control-taken-at-its-word` |
-| devices that nothing keeps apart have one holder | `pci_apart_test [2]`, `[3]`, `[6]` | `ablations/1181-beside-another-tasks`, `1181-master-left-on` |
-| a claim writes the command register alone | `pci_apart_test [4]`, `[7]` | `ablations/1181-any-register-written`, `1181-written-after-the-claim` |
-| a bridge is nobody's, nor is an IOMMU | `pci_apart_test [5]` | `ablations/1181-bridge-claimed`, `1181-iommu-claimed` |
-| one device is claimed once, whatever numbers it answers to | `pci_apart_test [8]` | `ablations/1181-one-function-claimed-as-two` |
+| devices that nothing keeps apart have one holder | `pci_apart_test [2]`, `[3]`, `[7]` | `ablations/1181-beside-another-tasks`, `1181-master-left-on` |
+| or two, where both capabilities let them | `pci_apart_test [2]`, `[3]`, `[4]` | `ablations/1181-asker-let-is-enough`, `1181-holder-let-is-enough`, `1181-beside-never-let` |
+| the HAL lets the drivers it starts | entry 70 with `--edu-pair` | `ablations/1181-hal-lets-none`, `1181-policy-lets-none` |
+| a claim writes the command register alone | `pci_apart_test [5]`, `[8]` | `ablations/1181-any-register-written`, `1181-written-after-the-claim` |
+| a bridge is nobody's, nor is an IOMMU | `pci_apart_test [6]` | `ablations/1181-bridge-claimed`, `1181-iommu-claimed` |
+| one device is claimed once, whatever numbers it answers to | `pci_apart_test [9]` | `ablations/1181-one-function-claimed-as-two` |
 | a device no engine polices by itself is given no domain and no remapped message | the boot's `coverage cases on literal tables`, `pci tree`, `literal DMAR blocks` and `literal IVHD blocks`; `startup: iommu: … function(s) share the id their requests carry` | `ablations/610-scope-of-any-kind-covers`, `610-behind-a-bridge-uncovered`, `610-bridge-ids-passed-on`, `610-scope-path-not-followed`, `610-ivrs-alias-dropped`, `610-shared-id-given-a-domain`, `610-shared-id-given-a-message` |
 | a claim closes its device, and one that cannot be closed for certain is not given | `dma_reclaim_test [18]`; `edu_probe` | `ablations/610-claim-leaves-its-device-open`, `610-closed-in-word-only`; `610-unclosed-device-handed-on`, over `610-widen-close-fails-once` |
 | a device goes on reaching what firmware reserves for it, claimed or not, and nothing is granted over it | `startup: iommu: … was closed, given a domain, and released from it`; the boot's `reserved-region cases on literal tables` and `literal IVMD blocks` | `ablations/610-closed-without-its-regions`, `610-regions-not-mapped`, `610-regions-mapped-late`, `610-regions-gone-with-the-driver`, `610-rest-never-woken`, `610-refused-regions-given`, over `610-widen-regions-on-this-board`; `610-rest-keeps-its-grants`, `610-rest-not-flushed`, `610-addresses-over-a-region`, `610-forbidden-memory-granted`, `610-region-depth-ignored`, `610-amd-special-addresses-given`, `610-regions-read-and-written`, `610-region-in-ram-mapped`, `610-ivmd-flags-dropped`, `610-ivmd-whose-dropped` |
