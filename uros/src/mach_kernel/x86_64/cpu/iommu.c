@@ -5771,6 +5771,71 @@ int iommu_region_check(unsigned *ran, unsigned *wrong)
 }
 
 /*
+ * #610: and this machine's own.  Scope `n' of the reserved regions, counted
+ * over all of them: one, and which function, where it names by itself one that
+ * must reach the region, zero where it does not, and less past the last.
+ */
+static int region_names(unsigned n, uint16_t *bdf)
+{
+	for (unsigned i = 0; i < nreserved; n -= reserved[i++].scope_count) {
+		const struct iommu_scope *s;
+
+		if (n >= reserved[i].scope_count)
+			continue;
+		s = &scopes[reserved[i].scope_first + n];
+		*bdf = (uint16_t)((s->bus << 8) | (s->dev << 3) | s->func);
+		return reserved[i].access != 0 && s->segment == 0 && s->located
+		       && s->kind == IOMMU_SCOPE_ENDPOINT
+		       && s->last_bus == s->bus && s->last_dev == s->dev
+		       && s->last_func == s->func;
+	}
+	return -1;
+}
+
+int iommu_region_device(unsigned *at, uint16_t *bdf)
+{
+	int names;
+
+	/* A device asked keeps its slot, and half of them are for drivers. */
+	if (!iommu_can_isolate()
+	    || ndevice_domains >= IOMMU_MAX_DEVICE_DOMAINS / 2)
+		return 0;
+
+	while ((names = region_names(*at, bdf)) >= 0) {
+		unsigned n = (*at)++, which;
+		uint16_t before;
+
+		for (unsigned i = 0; names && i < n; i++)
+			if (region_names(i, &before) > 0 && before == *bdf)
+				names = 0;	/* asked already */
+
+		if (names && polices_alone(*bdf)
+		    && regions_given(&region_scratch,
+				     regions_of(reserved, nreserved, scopes,
+						*bdf), &which) == 0
+		    && pci_cfg_read(0, (uint8_t)(*bdf >> 8),
+				    (uint8_t)((*bdf >> 3) & 0x1F),
+				    (uint8_t)(*bdf & 7), PCI_VENDOR_ID)
+		       != 0xFFFFFFFFu)
+			return 1;
+	}
+	return 0;
+}
+
+unsigned iommu_region_pages(uint16_t bdf, unsigned *held)
+{
+	unsigned n = 0;
+
+	*held = 0;
+	mutex_lock(&iommu_domain_lock);
+	for (unsigned i = 0; i < ndevice_domains; i++)
+		if (device_domains[i].bdf == bdf)
+			n = regions_pages(&device_domains[i], held);
+	domain_unlock();
+	return n;
+}
+
+/*
  * #610: the domain ids, asked of literal tables at every boot: the ids an
  * Intel engine holds by its CAP.ND, and the id domain_id_pick() gives a new
  * domain beside live ones -- the same function domain_open() asks of

@@ -451,6 +451,66 @@ shared_id_check(void)
 	       ? "each refused a domain and a remapped message"
 	       : "each refused a domain");
 }
+
+/* A fifth of a second: some twelve frames of a screen, read out of memory. */
+static void
+region_wait(void)
+{
+	static int	event;
+
+	assert_wait((event_t) &event, FALSE);
+	thread_set_timeout(hz / 5);
+	thread_block((void (*)(void)) 0);
+	thread_timer_cancel(current_thread());
+}
+
+/*
+ * #610: each device of this machine that a reserved region names is moved into
+ * a domain of its own and released from it, and each time its region has to be
+ * in the domain whole, and the engines to refuse the device nothing for a fifth
+ * of a second -- a graphics controller reads the screen out of its region all
+ * the while.  It is left as a driver that has gone leaves it, reaching its
+ * reserved memory and nothing else.  Nothing is said where no device has any,
+ * or nothing is translated.
+ */
+static void
+reserved_region_check(void)
+{
+	struct iommu_fault_answer	f;
+	unsigned			at = 0;
+	uint16_t			bdf;
+
+	while (iommu_region_device(&at, &bdf)) {
+		unsigned	pages, in = 0, out = 0;
+		uint64_t	was, refused;
+		int		opened, released;
+
+		iommu_fault_ask(bdf, &f);
+		was = f.recorded;
+		opened = iommu_domain_identity(bdf);
+		pages = iommu_region_pages(bdf, &in);
+		region_wait();
+		released = iommu_domain_release(bdf);
+		(void) iommu_region_pages(bdf, &out);
+		region_wait();
+		iommu_fault_ask(bdf, &f);
+		refused = f.recorded - was;
+
+		printf("startup: iommu: %02x:%02x.%u was given a domain, and "
+		       "released from it: of the %u pages firmware reserves for "
+		       "it %u and then %u were in its reach, and %llu of its "
+		       "requests refused -- %s (#610)\n", (unsigned) (bdf >> 8),
+		       (unsigned) ((bdf >> 3) & 0x1f), (unsigned) (bdf & 7),
+		       pages, in, out, (unsigned long long) refused,
+		       !opened ? "WRONG, it was not given one" :
+		       !released ? "WRONG, it was not released" :
+		       pages == 0 || in != pages ?
+		       "WRONG, it lost them on the way in" :
+		       out != pages ? "WRONG, it lost them with its driver" :
+		       refused != 0 ? "WRONG, it reaches for more than its "
+				      "tables say" : "PASS");
+	}
+}
 #endif	/* UROS_DEVELOPMENT: a release kernel tests nothing */
 
 /*
@@ -762,6 +822,13 @@ machine_processors_ready(void)
 		 * a message's slot yet.
 		 */
 		shared_id_check();
+
+		/*
+		 * #610: and a device that firmware reserves memory for goes on
+		 * reaching it in a domain of its own, and when it is released.
+		 * Here for the same two reasons, no driver having claimed one.
+		 */
+		reserved_region_check();
 #endif	/* UROS_DEVELOPMENT */
 
 		/*
