@@ -515,6 +515,7 @@
 #include <kern/processor.h>
 #include <kern/queue.h>
 #include <kern/sched.h>
+#include <kern/cpu_time.h>			/* #788 */
 #include <kern/sched_prim.h>
 #include <kern/syscall_subr.h>	/* thread_depress_timeout (#787) */
 #include <kern/task.h>
@@ -905,12 +906,7 @@ thread_init(
 
 	/* thr_sh_template.<IPC structures> (later) */
 
-	timer_init(&(thr_sh_template.user_timer));
-	timer_init(&(thr_sh_template.system_timer));
-	thr_sh_template.user_timer_save.low = 0;
-	thr_sh_template.user_timer_save.high = 0;
-	thr_sh_template.system_timer_save.low = 0;
-	thr_sh_template.system_timer_save.high = 0;
+	cpu_time_init(&thr_sh_template);
 	thr_sh_template.cpu_delta = 0;
 	thr_sh_template.sched_delta = 0;
 
@@ -1059,7 +1055,11 @@ thread_terminate_self(void)
 	if (task != TASK_NULL) {
 		time_value_t user_time, system_time;
 
+		s = splsched();
+		thread_lock(thread);
 		thread_read_times(thread, &user_time, &system_time);
+		thread_unlock(thread);
+		splx(s);
 
 #if	THREAD_SWAPPER
 		thread_swap_disable(thr_act);

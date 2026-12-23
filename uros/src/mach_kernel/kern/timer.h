@@ -89,31 +89,27 @@
 #ifndef	_KERN_TIMER_H_
 #define _KERN_TIMER_H_
 
-#include <cpus.h>
 #include <stat_time.h>
 
 #include <kern/macro_help.h>
-#include <kern/thread.h>
 
-#if	STAT_TIME
+#if	!STAT_TIME
+#error "the tick's timers, and this machine counts by its clock: kern/cpu_time.h (#788)"
+#endif	/* !STAT_TIME */
+
 /*
  *	Statistical timer definitions - use microseconds in timer, seconds
  *	in high unit field.  No adjustment needed to convert to time_value_t
- *	as a result.  Service timers once an hour.
+ *	as a result.
+ *
+ *	The other kind, timed by the machine at every switch and every trap,
+ *	was here and in timer.c until #788, and no machine ever built it: it
+ *	wanted a <machine/timer.h> that neither has.  A machine that counts
+ *	by its clock says how in <machine/cpu_time.h>.
  */
 
 #define TIMER_RATE	1000000
 #define TIMER_HIGH_UNIT	TIMER_RATE
-#undef	TIMER_ADJUST
-
-#else	/* STAT_TIME */
-/*
- *	Machine dependent definitions based on hardware support.
- */
-
-#include <machine/timer.h>
-
-#endif	/* STAT_TIME */
 
 /*
  *	Definitions for accurate timers.  high_bits_check is a copy of
@@ -124,7 +120,6 @@ struct timer {
 	unsigned	low_bits;
 	unsigned	high_bits;
 	unsigned	high_bits_check;
-	unsigned	tstamp;
 };
 
 typedef struct timer		timer_data_t;
@@ -135,13 +130,6 @@ typedef	struct timer		*timer_t;
  */
 
 #define	TIMER_LOW_FULL	0x80000000
-
-/*
- *	Kernel timers and current timer array.  [Exported]
- */
-
-extern timer_t		current_timer[NCPUS];
-extern timer_data_t	kernel_timer[NCPUS];
 
 /*
  *	save structure for timer readings.  This is used to save timer
@@ -159,22 +147,6 @@ typedef struct timer_save	timer_save_data_t, *timer_save_t;
  *	Exported kernel interface to timers
  */
 
-#if	STAT_TIME
-#define start_timer(timer)
-#define timer_switch(timer)
-#else	/* STAT_TIME */
-/* Start timer for this cpu */
-extern void		start_timer(
-				timer_t		timer);
-
-/* Switch to a new timer */
-extern void		timer_switch(
-				timer_t		new_timer);
-#endif	/* STAT_TIME */
-
-/* Initialize timer module */
-extern void		init_timers(void);
-
 /*
  * Initializes a single timer.
  */
@@ -185,23 +157,11 @@ extern void		timer_init(
 extern void		timer_normalize(
 				timer_t	timer);
 
-/* Read value of timer into tv */
-extern void		timer_read(
-				timer_t timer,
-				time_value_t *tv);
-
-/* Read thread times */
-extern void		thread_read_times(
-				thread_t 	thread,
-				time_value_t	*user_time_p,
-				time_value_t	*system_time_p);
-
 /* Compute timer difference */
 extern unsigned		timer_delta(
 				timer_t		timer,
 				timer_save_t	save);
 
-#if	STAT_TIME
 /*
  *	Macro to bump timer values.
  */	
@@ -212,30 +172,6 @@ MACRO_BEGIN							\
 		timer_normalize(timer);				\
 	}							\
 MACRO_END
-
-#else	/* STAT_TIME */
-/*
- *	Exported hardware interface to timers
- */
-/* Time trap entry */
-extern void		time_trap_uentry(
-				unsigned	ts);
-
-/* Time trap exit */
-extern void		time_trap_uexit(
-				unsigned	ts);
-
-/* Time interrupt entry */
-extern timer_t		time_int_entry(
-				unsigned	ts,
-				timer_t		new_timer);
-
-/* Time interrrupt exit */
-extern void		time_int_exit(
-				unsigned	ts,
-				timer_t		old_timer);
-
-#endif	/* STAT_TIME */
 
 /*
  *	TIMER_DELTA finds the difference between a timer and a saved value,
@@ -260,5 +196,22 @@ MACRO_BEGIN							\
 		(save).low = temp;				\
 	}							\
 MACRO_END
+
+/*
+ *	What kern/cpu_time.h asks of a machine whose tick samples: a thread
+ *	made has its timers at zero, and a switch charges nothing.
+ */
+#define cpu_time_init(thread)					\
+MACRO_BEGIN							\
+	timer_init(&(thread)->user_timer);			\
+	timer_init(&(thread)->system_timer);			\
+	(thread)->user_timer_save.low = 0;			\
+	(thread)->user_timer_save.high = 0;			\
+	(thread)->system_timer_save.low = 0;			\
+	(thread)->system_timer_save.high = 0;			\
+MACRO_END
+
+#define cpu_time_start(thread)		((void) 0)
+#define cpu_time_switch(old, fresh)	((void) 0)
 
 #endif	/* _KERN_TIMER_H_ */

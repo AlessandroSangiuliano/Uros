@@ -332,6 +332,7 @@
 #include <kern/thread.h>
 #include <kern/thread_swap.h>
 #include <kern/thread_switch.h>		/* #1072 */
+#include <kern/cpu_time.h>		/* #788: thread_timer_delta */
 #include <kern/time_out.h>
 #include <kern/uslock_census.h>		/* #486 */
 #include <vm/pmap.h>
@@ -2047,9 +2048,9 @@ thread_invoke(
 	ETAP_SET_REASON(old_thread, BLOCKED_ON_CLEAR);
 
 	/*
-	 *	Set up ast context of new thread and switch to its timer.
+	 *	Set up ast context of new thread and charge it from here on.
 	 */
-	thread_switch_prepare(new_thread);
+	thread_switch_prepare(old_thread, new_thread);
 
 	/*
 	 *	switch_context is machine-dependent.  It does the

@@ -353,6 +353,7 @@
 #include <kern/misc_protos.h>
 #include <kern/task.h>
 #include <kern/thread.h>
+#include <kern/cpu_time.h>		/* #788: thread_read_times */
 #include <kern/zalloc.h>
 #include <kern/kalloc.h>
 #if	MACH_RT
