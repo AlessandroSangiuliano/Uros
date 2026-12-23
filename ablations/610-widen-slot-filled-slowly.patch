@@ -1,48 +1,98 @@
 Kind: widen
 Issue: #610
-Holds open: the time between a message-signalled registration's look at its claim and the slot it fills, both under irq_forward_lock -- 300 ms, once, for a network card's asked for by a task with two threads
+Holds open: the time between a message-signalled registration's look at its claim and the slot it fills, both under irq_forward_lock -- for a network card's slot asked for by a task with two threads, once: the registration, before it takes the lock, and the end of its claim wait for each other, and the slot is filled 300 ms after that end has begun
 Run: --iommu intel --entry 16 600 -smp 4
 Premise: irq_claim_test: \[22\] the card's message-signalled slot, asked for as its claim ended, was given and is not this task's once the claim is gone
-Note: irq_claim_test's [22] waits until its second thread is blocked in its call, and this one spins there, irq_forward_lock being one that is spun for: so here the thread's word that it asks is taken, and the capability revoked 40 ms after it, the end of the claim going over the slots while that one is being filled, on another processor
+Note: irq_claim_test's [22] revokes the claim's capability once its second thread is blocked in its call, which here is the wait before the lock
 
 diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
-index 67932cb82..4a0615992 100644
+index 315cefe4e..03b9ade90 100644
 --- a/uros/src/mach_kernel/device/device_master.c
 +++ b/uros/src/mach_kernel/device/device_master.c
-@@ -1556,6 +1556,21 @@ ds_master_device_msi_register(
+@@ -124,6 +124,8 @@ static void	dma_slot_retired(struct urmach_rcu_head *h);
+ 
+ /* #610: how a claim ends, beside device_master_cap_revoked(). */
+ static void	claim_wait_locked(natural_t bdf);
++/* 610-widen-slot-filled-slowly */
++static volatile int claim_end_waits, slot_being_filled;
+ static int	device_leaves_its_domain_locked(natural_t bdf);
+ 
+ /* ================================================================
+@@ -1508,6 +1510,7 @@ ds_master_device_msi_register(
+ 	kern_return_t	kr;
+ 	spl_t		s;
+ 	unsigned int	slot = 0;
++	int		slowly;		/* 610-widen-slot-filled-slowly */
+ 
+ 	kr = check_driver_port(master_port);
+ 	if (kr != KERN_SUCCESS)
+@@ -1540,6 +1543,20 @@ ds_master_device_msi_register(
+ 
+ 	irq_forward_thread_start();
+ 
++	/*
++	 * 610-widen-slot-filled-slowly: the first network card's slot asked
++	 * for by a task with two threads is asked for as its claim ends: this
++	 * waits for the end to be waiting for it, five seconds at most.
++	 */
++	slowly = me->thr_act_count > 1 && !slot_being_filled
++		 && (device_md_pci_read(bus, dev, func, 0x08) >> 24) == 0x02;
++	if (slowly) {
++		unsigned int ms;
++
++		for (ms = 0; ms < 5000 && !claim_end_waits; ms++)
++			mutex_pause();
++	}
++
+ 	/*
+ 	 * Under irq_forward_lock from the allocation on (#599): the machine's
+ 	 * slot counter (x86-64's msi_next) is a read and an increment, and two
+@@ -1556,6 +1573,24 @@ ds_master_device_msi_register(
  		return KERN_NO_ACCESS;
  	}
  
 +	/*
-+	 * 610-widen-slot-filled-slowly: the first network card's slot asked
-+	 * for by a task with two threads is filled 300 ms after its claim is
-+	 * found, the lock held.
++	 * 610-widen-slot-filled-slowly: and it is filled 300 ms after the end
++	 * of the claim has begun, the lock held.
 +	 */
-+	if (me->thr_act_count > 1
-+	    && (device_md_pci_read(bus, dev, func, 0x08) >> 24) == 0x02) {
-+		static int slowly;
++	if (slowly) {
++		unsigned int ms;
 +
-+		if (!slowly) {
-+			slowly = 1;
-+			delay(300000);
-+		}
++		slot_being_filled = 1;
++		for (ms = 0; ms < 1000
++			     && claim_still_carries((natural_t)((bus << 8)
++								| (dev << 3)
++								| func),
++						    (unsigned int)
++						    CAP_OP_PCI_IRQ); ms++)
++			delay(1000);
++		delay(300000);
 +	}
 +
  	/*
  	 * #590: the machine's answer, as it gives it.  KERN_NOT_SUPPORTED is a
  	 * device with no message-signalled interrupt and nothing else, the one
-diff --git a/uros/src/tests/irq_claim_test/irq_claim_test.c b/uros/src/tests/irq_claim_test/irq_claim_test.c
-index 412c3236e..7ad0ed4f4 100644
---- a/uros/src/tests/irq_claim_test/irq_claim_test.c
-+++ b/uros/src/tests/irq_claim_test/irq_claim_test.c
-@@ -1535,7 +1535,9 @@ late_goes_in(const volatile mach_port_t *thread,
- 		if (*thread != MACH_PORT_NULL
- 		    && (thread_info(*thread, THREAD_BASIC_INFO,
- 				    (thread_info_t)&info, &n) != KERN_SUCCESS
--			|| info.run_state != TH_STATE_RUNNING))
-+			|| info.run_state != TH_STATE_RUNNING
-+			/* 610-widen-slot-filled-slowly: this one spins. */
-+			|| info.run_state == TH_STATE_RUNNING))
- 			still++;
- 		else
- 			still = 0;
+@@ -5945,6 +5980,23 @@ device_master_cap_revoked(uint64_t cap_id)
+ 			continue;
+ 		}
+ 		bdf = device_claim[i].bdf;
++		/*
++		 * 610-widen-slot-filled-slowly: the claim of a network card
++		 * that a task with two threads holds ends once a slot of it is
++		 * being filled: five seconds at most, and the first time.  Not
++		 * slept for, so that it begins at once.
++		 */
++		if (bdf <= 0xFFFFu && device_claim[i].task != TASK_NULL
++		    && device_claim[i].task->thr_act_count > 1
++		    && !slot_being_filled
++		    && (device_md_pci_read(bdf >> 8, (bdf >> 3) & 0x1F, bdf & 7,
++					   0x08) >> 24) == 0x02) {
++			unsigned int ms;
++
++			claim_end_waits = 1;
++			for (ms = 0; ms < 5000 && !slot_being_filled; ms++)
++				delay(1000);
++		}
+ 		/*
+ 		 * 🔥 AND THE TOKEN, WHICH WAS LEFT BEHIND -- with an `i--' after
+ 		 * it that dated from when a release COMPACTED this table by

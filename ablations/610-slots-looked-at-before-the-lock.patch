@@ -6,10 +6,10 @@ Run: --iommu intel --entry 16 600 -smp 4
 Expect: irq_claim_test: \[22\] WRONG — the card's message-signalled slot [0-9]+, asked for as its claim ended, was still this task's
 
 diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
-index 4a0615992..2f42691dd 100644
+index 03b9ade90..ab941017f 100644
 --- a/uros/src/mach_kernel/device/device_master.c
 +++ b/uros/src/mach_kernel/device/device_master.c
-@@ -5855,6 +5855,9 @@ irq_forward_release_for(task_t holder, natural_t bdf)
+@@ -5887,6 +5887,9 @@ irq_forward_release_for(task_t holder, natural_t bdf)
  		task_t	owner;
  		int	msi;
  
