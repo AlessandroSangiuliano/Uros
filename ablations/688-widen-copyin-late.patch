@@ -1,19 +1,79 @@
 Kind: widen
 Issue: #688
-Holds open: the window between a request's arrival in mach_msg()'s hot path and the lock-free resolve's reading of the space -- a message with task_info()'s id, 2098, which only act_test [14]'s third thread sends since task_info() goes through its trap, sleeps a tick there with mutex_pause(), the sleep ref_task_port_locked() takes when a task's lock is held; task_terminate() finds the thread stopped in it, releases it, and destroys the space before the tick is over, so the thread reads the generation ipc_space_destroy() moved, the cache misses, the lock-free resolve refuses a dead space, and the locked lookup is where it goes; a busy wait in the same place, delay(3000), was caught 0 times in 6, since thread_stop_wait() waits for a thread that does not block until it has passed the lookup; the fixed tree must still pass
+Holds open: the window between a request's arrival in mach_msg()'s hot path and the lock-free resolve's reading of the space, for act_test [14]'s third thread, whose question is task_info()'s message to its own task, id 2098 -- until its space has died: asleep a millisecond at a time while the thread is still its task's, where thread_stop_wait() finds it stopped, then, taken off the task and its sleep aborted, awake, up to a second by the clock in all; so the thread reads the generation ipc_space_destroy() moved, the cache misses, the lock-free resolve refuses a dead space, and the locked lookup is where it goes.  It was one mutex_pause(), a tick long until #1025 and 1 ms since, which act_abort() ends at once: most of [14]'s 50 questions went on with their space alive, and 688-copyin-asserts-live was caught 29 times of 36 on OMEGA (#1156).  A busy wait in the same place, delay(3000), was caught 0 times in 6, since thread_stop_wait() waits for a thread that does not block until it has passed the lookup; the fixed tree must still pass
 Run: --entry 14 1200 -smp 4
-Premise: none -- its hold is on the path every time the test drives it, and nothing a boot does can skip it: the test's own lines, which the harness asks for, say the path was driven
+Premise: #688 widen: a question was held until its space had died
 
 diff --git a/uros/src/mach_kernel/ipc/mach_msg.c b/uros/src/mach_kernel/ipc/mach_msg.c
-index ce46cd69..5c189ab4 100644
+index fa17b83b8..28b1c22e4 100644
 --- a/uros/src/mach_kernel/ipc/mach_msg.c
 +++ b/uros/src/mach_kernel/ipc/mach_msg.c
-@@ -1535,6 +1535,8 @@ urmach_msg_overwrite_trap_call(
+@@ -1379,6 +1379,59 @@ urmach_msg(
+ 	return mr;
+ }
+ 
++/*
++ * 688-widen-copyin-late: act_test [14]'s third thread, held with its question
++ * in hand until its task's space has died.  Asleep a millisecond at a time
++ * while the thread is still its task's, where thread_stop_wait() finds it
++ * stopped; task_terminate() then takes it off the task and aborts the sleep,
++ * and waits for it no more, and the thread waits on.  Up to a second, by the
++ * clock.
++ *
++ * Its question is task_info()'s message, sent to its own task.  [54] sends the
++ * same message to another task, and [14] sends one itself before its first
++ * child: neither sender's space dies, and neither is held.
++ */
++static void
++w688_copyin_late(
++	ipc_space_t		space,
++	mach_msg_header_t	*hdr)
++{
++	extern uint64_t	timebase_mono_ns(void);
++	extern void	delay(int);
++	static int	asked, held;
++	ipc_entry_t	entry;
++	boolean_t	own;
++	uint64_t	t0;
++
++	if (hdr->msgh_id != 2098)
++		return;
++	is_read_lock(space);
++	entry = space->is_active ?
++	    ipc_entry_lookup(space, hdr->msgh_remote_port) : IE_NULL;
++	own = entry != IE_NULL &&
++	    entry->ie_object == (ipc_object_t) current_task()->itk_self;
++	is_read_unlock(space);
++	if (!own || asked++ == 0)
++		return;
++
++	t0 = timebase_mono_ns();
++	while (space->is_active && timebase_mono_ns() - t0 < 1000000000ULL)
++		if (current_act()->active)
++			mutex_pause();
++		else
++			delay(100);
++	if (space->is_active)
++		printf("#688 widen: a question was let go with its space alive, "
++		       "after %u us\n",
++		       (unsigned) ((timebase_mono_ns() - t0) / 1000));
++	else if (!held) {
++		held = 1;
++		printf("#688 widen: a question was held until its space had "
++		       "died, for %u us\n",
++		       (unsigned) ((timebase_mono_ns() - t0) / 1000));
++	}
++}
++
+ /*
+  *	Routine:	mach_msg_overwrite_trap [mach trap]
+  *	Purpose:
+@@ -1611,6 +1664,8 @@ urmach_msg_overwrite_trap_call(
  			index = MACH_PORT_INDEX(reply_name);
  			gen = MACH_PORT_GEN(reply_name);
  
-+			if (hdr->msgh_id == 2098)	/* act_test [14]'s message */
-+				mutex_pause();
++			w688_copyin_late(space, hdr);
++
  			/*
  			 * #331 step 2 part 3b: try resolving both names WITHOUT
  			 * the space lock.  On success both ports are locked and
