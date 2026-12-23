@@ -1128,6 +1128,11 @@ Stated so nobody reads this document as a description of a finished system.
   an engine looks its requests up in the other's domain. A driver cannot make an
   ordinary device do that. The boot names each such port, and nothing else is
   done (#1181).
+- **A switch's own registers are not kept from what is below it (#1181).** What
+  is turned on is what the first text of Access Control Services has (PCI-SIG,
+  ECN of 11 October 2006), and it is about requests from one device to another.
+  Later versions of PCI Express add controls for the memory of the ports
+  themselves; the kernel leaves them as firmware did.
 - **The kernel writes down at most 64 mappings of device memory at once**
   (`MMIO_MAPPINGS_MAX`), and refuses the next one, since a revocation takes
   back only the mappings it can find (#745). A table that grows waits for a

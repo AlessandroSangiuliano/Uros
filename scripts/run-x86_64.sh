@@ -1182,6 +1182,15 @@ must_report 'notify_forge_test: started' 'notify_forge_test: [0-9]* of [0-9]* ar
 must_report 'pci_function_test: started' 'pci_function_test: [0-9]* of [0-9]* arms passed' \
 	'It asks the HAL for two edu devices, claims one, derives a child it never starts and asks its port, and nothing in it waits but for the HAL'"'"'s name, so silence is a stop inside the HAL, cap_server or the kernel'"'"'s claim (#982).  Without two edu devices it says NOT ASKED and counts 0 of 0.'
 
+must_report 'pci_apart_test: started' 'pci_apart_test: [0-9]* of [0-9]* arms passed' \
+	'It asks the HAL for five xHCI controllers (--switch), and where there are not five it says so at once; with them it waits for the HAL'"'"'s name, for its other task'"'"'s and, once told to end, for that one'"'"'s death, so silence is a stop inside the HAL, cap_server or the kernel'"'"'s claims (#1181).' \
+	'pci_apart_test'
+
+# #1181: under -I, what keeps devices apart is turned on once translation is.
+must_report 'I given: translation IS ON' 'requests between devices: access control turned on in [0-9]* of [0-9]* function' \
+	'Translation was turned on and the boot never said that requests between devices are sent up to the engine: the walk of the ports stopped, or was not made (#1181).' \
+	'access control between devices'
+
 must_report 'fb_test: started' 'fb_test: [0-9]* of [0-9]* arms passed' \
 	'It asks the HAL for the display device, claims it, asks the kernel for the framebuffer and maps it, fills the screen, prints eight lines, waits 300 ms and reads every pixel back, unmaps it and maps it again; it waits for nothing but the HAL'"'"'s name, so silence is a stop inside the HAL, cap_server or the kernel'"'"'s device master and console (#499).  Without a display device, or with gpu_server registered, it says NOT ASKED and counts 0 of 0.'
 
@@ -1845,6 +1854,7 @@ KVM_ARGS=""
 HPET_ARGS=""
 EDU_ARGS=""
 TESTDEV_ARGS=""
+SWITCH_ARGS=""
 NIC_ARGS=""
 PIT_ARGS=""
 NO_PIT=0
@@ -1943,6 +1953,22 @@ while :; do
 		# pci_function_test: a capability for one function claims
 		# that one and is refused the other.  Each as --edu makes it.
 		EDU_ARGS="-device edu,dma_mask=0xffffffffffffffff -device edu,dma_mask=0xffffffffffffffff"
+		shift ;;
+	--switch)
+		# #1181: a board with devices that nothing keeps apart, for
+		# pci_apart_test, which asks about five of QEMU's xHCI
+		# controllers: one behind each port of a switch, whose ports
+		# have no Access Control Services in QEMU 11.1.3; two that are
+		# functions of one device, behind a root port; and one by
+		# itself behind another.  The root ports have it.  It takes
+		# PCI Express, and so --iommu, whose board is a Q35.  An option,
+		# as --edu2 is, so that the merge test can ask.
+		SWITCH_ARGS="-device pcie-root-port,id=sw0,chassis=1,slot=1 -device x3130-upstream,id=sw1,bus=sw0"
+		SWITCH_ARGS="$SWITCH_ARGS -device xio3130-downstream,id=sw2,bus=sw1,chassis=2,slot=2 -device qemu-xhci,bus=sw2"
+		SWITCH_ARGS="$SWITCH_ARGS -device xio3130-downstream,id=sw3,bus=sw1,chassis=3,slot=3 -device qemu-xhci,bus=sw3"
+		SWITCH_ARGS="$SWITCH_ARGS -device pcie-root-port,id=sw4,chassis=4,slot=4"
+		SWITCH_ARGS="$SWITCH_ARGS -device qemu-xhci,bus=sw4,addr=0.0,multifunction=on -device qemu-xhci,bus=sw4,addr=0.1"
+		SWITCH_ARGS="$SWITCH_ARGS -device pcie-root-port,id=sw5,chassis=5,slot=5 -device qemu-xhci,bus=sw5"
 		shift ;;
 	--kvm)
 		# 🔑 AN OPTION AND NOT A PASS-THROUGH FLAG (#567).
@@ -2602,7 +2628,7 @@ PIN=""
 # APICs of an earlier run under the same name would be read as this one's.
 rm -f "$LOG.walk.txt" "$LOG.lapic.txt"
 # shellcheck disable=SC2086
-$PIN qemu-system-x86_64 $CPU_ARGS $MEM_ARGS $DISK_ARGS $IOMMU_ARGS $PIT_ARGS $HPET_ARGS $EDU_ARGS $TESTDEV_ARGS $NIC_ARGS $KVM_ARGS $SOCKET1_ARGS "$@" \
+$PIN qemu-system-x86_64 $CPU_ARGS $MEM_ARGS $DISK_ARGS $IOMMU_ARGS $PIT_ARGS $HPET_ARGS $EDU_ARGS $TESTDEV_ARGS $SWITCH_ARGS $NIC_ARGS $KVM_ARGS $SOCKET1_ARGS "$@" \
 	-qmp "unix:$QMP_SOCK,server=on,wait=off" \
 	-nographic -serial mon:stdio -no-reboot > "$LOG" 2> "$QERR" &
 QPID=$!

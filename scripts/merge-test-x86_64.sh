@@ -232,6 +232,11 @@ LOST=0 UNSEEN=0 LOST_WHERE=""
 #             capability for the first's function, and the bus refused to a
 #             capability for one function, which the HAL's own claim on the bus
 #             would hide from the test (#982)
+#   apart     the harness's verdict, with a switch on the board (--switch):
+#             pci_apart_test's seven arms passed, and every function that has
+#             access control took it, as the boot read it back -- what
+#             "harness" would pass a test that found no such board and said
+#             NOT ASKED (#1181)
 #   msix      the harness's verdict, with the 82574L in place of the default
 #             board's card (--e1000e): irq_claim_test's message-signalled
 #             arms took a slot of 16 and up on the card it owns, gave it
@@ -341,11 +346,13 @@ ENTRIES="
 15 harness
 16 harness --iommu_amd
 16 harness --iommu_intel
+16 apart --iommu_intel_--switch
 36 harness --iommu_intel
 37 harness --iommu_intel
 37 msiplain --iommu_intel_--edu
 38 harness --iommu_intel
 36 harness --iommu_amd
+36 apart --iommu_amd_--switch
 37 harness --iommu_amd
 38 harness --iommu_amd
 38 hpetfsb --iommu_intel_--hpet_fsb
@@ -1279,6 +1286,13 @@ judge() {	# entry verdict log-of-the-harness full-log accelerator -smp
 		grep -aq 'pci_function_test: 7 of 7 arms passed' "$f" &&
 		grep -aq 'REFUSED to task .* its capability does not cover this function with any device operation' "$f" &&
 		grep -aq 'device: the bus REFUSED to task .* a capability for one function claims no bus' "$f" ;;
+	# #1181: devices that nothing keeps apart go to one task, and a claim
+	# does not reach what keeps the others apart.  The boot's line is asked
+	# for with one number twice: a function that did not take what it offers
+	# is no WRONG of its own, since what is behind it is then joined.
+	apart)	harness_ended "$h" &&
+		grep -aq 'pci_apart_test: 7 of 7 arms passed' "$f" &&
+		grep -aqE 'requests between devices: access control turned on in ([1-9][0-9]*) of \1 function' "$f" ;;
 	# #590: irq_claim_test's message-signalled arms on a card that has a
 	# message to give -- a slot the kernel chose, 16 and up, given back,
 	# and rung by the card.  A NOT ASKED passes the harness and asks
