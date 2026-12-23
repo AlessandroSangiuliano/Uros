@@ -235,7 +235,12 @@ functions_apart(pci_tree_read_fn read, void *arg, const struct pci_above *above,
 	return there < 2 || loose == 0;
 }
 
-/* The bus inside a switch: whether each port on it sends up what is for another. */
+/*
+ * The bus inside a switch: whether each port on it sends up what is for another.
+ * Nothing else has a place there.  A function that is no such port says nothing
+ * of what it reaches, or its bus is not the inside of a switch, and the port
+ * above it says so wrongly.
+ */
 static int
 switch_apart(pci_tree_read_fn read, void *arg, const struct pci_above *above,
 	     uint8_t bus)
@@ -244,11 +249,11 @@ switch_apart(pci_tree_read_fn read, void *arg, const struct pci_above *above,
 		uint16_t bdf = (uint16_t)((bus << 8) | f);
 		struct pci_acs a;
 
-		if (!is_there(read, arg, bdf)
-		    || type_of(read, arg, bdf) != PCI_EXP_TYPE_DOWNSTREAM)
+		if (!is_there(read, arg, bdf))
 			continue;
 		a = pci_acs_of(read, arg, bdf);
-		if (!redirects(&a) || !goes_up(read, arg, above, bus))
+		if (type_of(read, arg, bdf) != PCI_EXP_TYPE_DOWNSTREAM
+		    || !redirects(&a) || !goes_up(read, arg, above, bus))
 			return 0;
 	}
 	return 1;
@@ -440,6 +445,7 @@ pci_acs_passes_any_id(uint16_t bdf)
  *		1c.1	to buses 16 and 17
  *		1d.0	a root port, to buses 18 and 19
  *		1e.0	a root port whose list never ends, to bus 20
+ *		1f.0	a root port, to buses 21 to 23
  *	bus 1	00.0	two functions that have the redirect
  *		00.1
  *	bus 2	00.0	two functions, the second without the capability
@@ -458,7 +464,10 @@ pci_acs_passes_any_id(uint16_t bdf)
  *	bus 13	00.0	  to buses 14 and 15
  *		01.0
  *	bus 18	00.0	a PCI Express to PCI bridge, to bus 19
- *	buses 6 7 11 14 15 16 17 20	00.0	an endpoint; bus 19, two
+ *	bus 21	00.0	a switch, whose one port has the capability,
+ *	bus 22	00.0	  to bus 23, and beside it
+ *		01.0	  an endpoint without it
+ *	buses 6 7 11 14 15 16 17 20 23	00.0	an endpoint; bus 19, two
  *
  * And another, of three root ports that offer the redirect, to buses 1, 2 and
  * 3, and 02.0 alone takes it.  01.0 takes it a dword further on, and is not
@@ -525,6 +534,8 @@ static struct space_dword space_one[] = {
 	SPACE_ACS(SPACE_FN(0, 29, 0), 0x100, SPACE_FULL, 0, SPACE_FULL),
 	SPACE_PORT(SPACE_FN(0, 30, 0), SPACE_ID, PCI_EXP_TYPE_ROOT_PORT, 20, 20),
 	SPACE_CAP(SPACE_FN(0, 30, 0), 0x100, 0x0001, 0x100),
+	SPACE_PORT(SPACE_FN(0, 31, 0), SPACE_ID, PCI_EXP_TYPE_ROOT_PORT, 21, 23),
+	SPACE_ACS(SPACE_FN(0, 31, 0), 0x100, SPACE_FULL, 0, SPACE_FULL),
 
 	SPACE_END(SPACE_FN(1, 0, 0)),
 	SPACE_ACS(SPACE_FN(1, 0, 0), 0x100, 0x0C, 0, 0x0C),
@@ -552,6 +563,11 @@ static struct space_dword space_one[] = {
 	SPACE_PORT(SPACE_FN(13, 0, 0), SPACE_ID, PCI_EXP_TYPE_DOWNSTREAM, 14, 14),
 	SPACE_ACS(SPACE_FN(13, 0, 0), 0x100, SPACE_FULL, 0, SPACE_FULL),
 	SPACE_PORT(SPACE_FN(13, 1, 0), SPACE_ID, PCI_EXP_TYPE_DOWNSTREAM, 15, 15),
+
+	SPACE_PORT(SPACE_FN(21, 0, 0), SPACE_ID, PCI_EXP_TYPE_UPSTREAM, 22, 23),
+	SPACE_PORT(SPACE_FN(22, 0, 0), SPACE_ID, PCI_EXP_TYPE_DOWNSTREAM, 23, 23),
+	SPACE_ACS(SPACE_FN(22, 0, 0), 0x100, SPACE_FULL, 0, SPACE_FULL),
+	SPACE_END(SPACE_FN(22, 1, 0)), SPACE_END(SPACE_FN(23, 0, 0)),
 
 	SPACE_PORT(SPACE_FN(18, 0, 0), SPACE_ID, PCI_EXP_TYPE_TO_PCI, 19, 19),
 	{ SPACE_FN(19, 1, 0), PCI_VENDOR_ID, 0x12341AF4u, 0 },
@@ -651,6 +667,7 @@ pci_acs_check(unsigned *ran, unsigned *wrong)
 		{ SPACE_FN(16, 0, 0), SPACE_FN(20, 0, 0), 1 },
 		{ SPACE_FN(19, 1, 0), SPACE_FN(19, 2, 0), 0 },
 		{ SPACE_FN(19, 1, 0), SPACE_FN(18, 0, 0), 1 },
+		{ SPACE_FN(23, 0, 0), SPACE_FN(22, 1, 0), 0 },
 		{ SPACE_FN(0, 1, 0), SPACE_FN(0, 2, 0), 1 },
 	};
 	struct space one = { space_one, sizeof(space_one) / sizeof(space_one[0]) };
@@ -676,13 +693,13 @@ pci_acs_check(unsigned *ran, unsigned *wrong)
 			bad++;
 	}
 	/*
-	 * Seventeen functions have it and each took it; of sixteen ports, 02.0,
+	 * Nineteen functions have it and each took it; of eighteen ports, 02.0,
 	 * 1c.0, 1c.1, 1e.0 and 0d:01.0 check no id.
 	 */
 	asked += 3;
-	bad += n.have != 17;
+	bad += n.have != 19;
 	bad += n.refused != 0;
-	bad += n.ports != 16 || n.unvalidated != 5;
+	bad += n.ports != 18 || n.unvalidated != 5;
 
 	pci_tree_walk(space_read, &two, above);
 	pci_acs_turn_on(space_read, space_write, &two, above, joined, &n);
