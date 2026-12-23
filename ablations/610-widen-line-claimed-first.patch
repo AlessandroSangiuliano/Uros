@@ -1,6 +1,6 @@
 Kind: widen
 Issue: #610
-Holds open: the order in which two devices that raise one line are claimed -- irq_claim_test's [23] waits for another task's device that raises the card's line to be claimed, thirty seconds at most, and a network card's claim goes into the kernel's table after every other
+Holds open: the order in which two devices that raise one line are claimed -- irq_claim_test's [23] is asked whether or not another task's device had the card's line when [13] looked, and waits for one that raises it to be claimed, thirty seconds at most, and a network card's claim goes into the kernel's table after every other
 Run: --iommu intel --entry 16 600 -smp 1
 Premise: 610-widen-line-claimed-first: another task's device raises line [0-9]+ too
 Note: on qemu's q35 the card at 00:02.0 and the disk at 00:03.0 raise one line; without this the disk's driver has claimed its device by then in some boots and not in others, and into an earlier entry or a later one
@@ -27,10 +27,18 @@ index 133ffafc6..6838400dd 100644
  		mutex_unlock(&device_table_lock);
  		task_deallocate(me);
 diff --git a/uros/src/tests/irq_claim_test/irq_claim_test.c b/uros/src/tests/irq_claim_test/irq_claim_test.c
-index b25423ef4..5fb619cc8 100644
+index b25423ef4..4f14cddc4 100644
 --- a/uros/src/tests/irq_claim_test/irq_claim_test.c
 +++ b/uros/src/tests/irq_claim_test/irq_claim_test.c
-@@ -1696,6 +1696,21 @@ arm_eleven_an_interrupt_asked_for_as_the_claim_ends(void)
+@@ -965,6 +965,7 @@ arm_eight_each_operation_its_own(void)
+ 			nic_line = line;		/* #610: for [23] */
+ 			(void) device_intr_unregister(master_device, line);
+ 		}
++		nic_line = line;	/* 610-widen-line-claimed-first */
+ 	}
+ 	if (k1 == KERN_SUCCESS && k2 == KERN_SUCCESS) {
+ 		printf("irq_claim_test: [13] with DMA, MMIO and IRQ in the "
+@@ -1696,6 +1697,21 @@ arm_eleven_an_interrupt_asked_for_as_the_claim_ends(void)
  		iq_set_aside++;
  		return passed;
  	}
