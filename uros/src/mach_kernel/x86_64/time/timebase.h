@@ -31,5 +31,6 @@ const char	*timebase_asked(void);		/* timebase= not done, or "" */
 const char	*timebase_wrong(void);		/* null, or the rule's source */
 int		timebase_wrap_in(uint64_t ns);	/* clock_walk: a 32-bit wrap */
 uint64_t	timebase_count(void);		/* clock_walk: the count now */
+uint64_t	timebase_tsc_hz(void);		/* the TSC against it (#788) */
 
 #endif	/* _X86_64_TIME_TIMEBASE_H_ */

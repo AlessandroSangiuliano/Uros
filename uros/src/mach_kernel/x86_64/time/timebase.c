@@ -104,6 +104,7 @@ static int		tb_wlock_ready;
 static int64_t		tb_wall_early;	/* a time of day set before the start */
 static int		tb_wall_early_set;
 static uint64_t		tb_tsc_rate;	/* the TSC's, as last given */
+static uint64_t		tb_tsc_start;	/* and its count at the start (#788) */
 static int		tb_tsc_left;	/* withdrawn, and not to be chosen again */
 static const char	*tb_why = "it has not started";
 static const char	*tb_asked = "";	/* what timebase= asked, where not done */
@@ -511,7 +512,27 @@ timebase_start(uint64_t rate)
 	}
 	tb_tsc_rate = rate;
 	tb_choose(&source, &width);
+	tb_tsc_start = rdtsc_ordered();
 	tb_switch(source, width);
+}
+
+/*
+ * How fast the TSC has counted against this time since both started (#788):
+ * what a count of it is worth where no ruler gave it a rate, so that a thread's
+ * processor time is not nothing there.  Both are halved until the product fits
+ * a word, which leaves the count 33 bits at least.
+ */
+uint64_t
+timebase_tsc_hz(void)
+{
+	uint64_t	ns = timebase_mono_ns();
+	uint64_t	counts = rdtsc_ordered() - tb_tsc_start;
+
+	while (counts >> 34) {
+		counts >>= 1;
+		ns >>= 1;
+	}
+	return ns == 0 ? 0 : counts * NS_PER_SEC / ns;
 }
 
 /* A new rate for the TSC: its line goes on from where it is now. */

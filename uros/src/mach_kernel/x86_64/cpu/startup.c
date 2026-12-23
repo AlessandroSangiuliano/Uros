@@ -106,9 +106,9 @@ machine_init(void)
 	/*
 	 * Choose the clock backend and put its handler in the IDT (#459).
 	 *
-	 * Here because kern/startup.c calls this after init_timers() and
-	 * timeout_init() and before any thread runs: the wheel the tick feeds
-	 * exists, and nothing can tick yet.
+	 * Here because kern/startup.c calls this after timeout_init() and
+	 * before any thread runs: the wheel the tick feeds exists, and
+	 * nothing can tick yet.
 	 *
 	 * ⚠️ Chosen here, ARMED elsewhere.  No processor's timer is started
 	 * by this call -- load_context() does that, for each processor, at the

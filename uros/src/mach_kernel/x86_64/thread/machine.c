@@ -1436,6 +1436,10 @@ thread_machine_set_current(thread_t thread)
  * processor to be removable from the scheduler's sets.  Neither is true
  * here yet, and a version that switched somewhere plausible would leave a
  * processor running an unowned stack.
+ *
+ * Whoever writes it stops the thread's processor time too, before the thread
+ * can run elsewhere (#788): thread_switch_prepare() does that at a switch to
+ * another thread, and this is not one.
  */
 void
 switch_to_shutdown_context(thread_t thread, void (*routine)(processor_t),
