@@ -7,9 +7,10 @@ Run: --entry 14 300 -smp 4
 Expect: mutex_lock: thread 0x[0-9a-f]+ asks for mutex 0x[0-9a-f]+, which it took at 0x[0-9a-f]+ and holds
 
 diff --git a/uros/src/mach_kernel/kern/task.c b/uros/src/mach_kernel/kern/task.c
+index 123c8294e..4763587c8 100644
 --- a/uros/src/mach_kernel/kern/task.c
 +++ b/uros/src/mach_kernel/kern/task.c
-@@ -1429,7 +1429,7 @@
+@@ -1503,7 +1503,7 @@ task_wait_locked(
  	register task_t		task)
  {
  	register queue_head_t	*list;
@@ -18,7 +19,7 @@ diff --git a/uros/src/mach_kernel/kern/task.c b/uros/src/mach_kernel/kern/task.c
  	register thread_t	thread, cur_thr;
  
  	cur_thr = current_thread();
-@@ -1465,14 +1465,16 @@
+@@ -1539,14 +1539,16 @@ task_wait_locked(
  				break;
  			}
  			thread = act_lock_thread(thr_act);
@@ -35,5 +36,5 @@ diff --git a/uros/src/mach_kernel/kern/task.c b/uros/src/mach_kernel/kern/task.c
  				task_unlock(task);
 -				act_deallocate(last_thr_act);
  				(void)thread_wait(thread);
- 				{
- 					extern void delay(int);
+ 				w414_reaper_first(thr_act);
+ 				task_lock(task);
