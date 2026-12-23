@@ -41,7 +41,9 @@
  * so at the thread's next switch: cpu_time_check().
  *
  * The NMI, #DF and #MC are not among those ways: each runs on a stack of its
- * own and goes back to what it interrupted, and its time is that's.
+ * own and goes back to what it interrupted, and its time is that's.  A #DB
+ * from ring 3 leaves its own stack at once, and is a gate's way in as any other
+ * (#650).
  */
 
 #ifndef _X86_64_CPU_TIME_H_
