@@ -1,0 +1,19 @@
+Kind: ablation
+Issue: #1181
+Takes out: the two that are turned off -- a port whose egress vector firmware left in use sends a request for a peer straight across, redirect or no redirect
+Run: --entry 0 300 -smp 1
+Expect: UrMach x86-64: pci access control: [0-9]+ questions of two literal configuration spaces, [1-9][0-9]* wrong — WRONG
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/pci_acs.c b/uros/src/mach_kernel/x86_64/cpu/pci_acs.c
+index cae8d38ad..7ad4f28b0 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/pci_acs.c
++++ b/uros/src/mach_kernel/x86_64/cpu/pci_acs.c
+@@ -137,7 +137,7 @@ turn_on(pci_tree_read_fn read, pci_acs_write_fn write, void *arg, uint16_t bdf,
+ 	uint32_t control = late ? was : was >> 16;
+ 	uint16_t want = a->offers & ACS_APART, on;
+ 
+-	control = (control & ~(uint32_t)ACS_ACROSS) | want;
++	control |= want;
+ 	write(ACS_BUS(bdf), ACS_DEV(bdf), ACS_FUNC(bdf), reg,
+ 	      late ? control : (control << 16) | (was & 0xFFFFu), arg);
+ 

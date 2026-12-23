@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #1181
+Takes out: pci_cfg_read()'s bound -- a register past what the machine reaches is read all the same: through the port pair 0x100 is register 0 again, a vendor and a device id, which a walk of the extended capabilities would take for one
+Run: --entry 0 300 -smp 1
+Expect: UrMach x86-64: register 0x0+100, past what it reaches, answered for by [1-9][0-9]* of bus 0's 256 functions — WRONG
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/pci_cfg.c b/uros/src/mach_kernel/x86_64/cpu/pci_cfg.c
+index a2ca0263d..908869ba0 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/pci_cfg.c
++++ b/uros/src/mach_kernel/x86_64/cpu/pci_cfg.c
+@@ -193,9 +193,6 @@ uint32_t
+ pci_cfg_read(uint16_t segment, uint8_t bus, uint8_t dev, uint8_t func,
+ 	     uint16_t reg)
+ {
+-	if (reg >= pci_cfg_bytes())		/* #1181 */
+-		return 0xFFFFFFFFu;
+-
+ 	if (ecam_va != 0) {
+ 		volatile uint32_t *p = ecam_at(segment, bus, dev, func, reg);
+ 

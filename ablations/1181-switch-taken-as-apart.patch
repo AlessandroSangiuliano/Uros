@@ -1,0 +1,22 @@
+Kind: ablation
+Issue: #1181
+Takes out: the look at a switch's ports -- the devices behind two that have no access control are said to be kept apart, and go to two tasks
+Run: --iommu intel --entry 16 600 -smp 1 -device pcie-root-port,id=rp1,chassis=1,slot=1 -device x3130-upstream,id=up1,bus=rp1 -device xio3130-downstream,id=dp1,bus=up1,chassis=2,slot=2 -device xio3130-downstream,id=dp2,bus=up1,chassis=3,slot=3 -device qemu-xhci,bus=dp1 -device qemu-xhci,bus=dp2 -device pcie-root-port,id=rp2,chassis=4,slot=4 -device qemu-xhci,bus=rp2,addr=0.0,multifunction=on -device qemu-xhci,bus=rp2,addr=0.1 -device pcie-root-port,id=rp3,chassis=5,slot=5 -device qemu-xhci,bus=rp3
+Expect: UrMach x86-64: pci access control: [0-9]+ questions of two literal configuration spaces, [1-9][0-9]* wrong — WRONG
+Expect: pci_apart_test: \[2\] .* -- WRONG
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/pci_acs.c b/uros/src/mach_kernel/x86_64/cpu/pci_acs.c
+index cae8d38ad..47e123cbd 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/pci_acs.c
++++ b/uros/src/mach_kernel/x86_64/cpu/pci_acs.c
+@@ -222,8 +222,8 @@ switch_apart(pci_tree_read_fn read, void *arg, const struct pci_above *above,
+ 		    || type_of(read, arg, bdf) != PCI_EXP_TYPE_DOWNSTREAM)
+ 			continue;
+ 		a = pci_acs_of(read, arg, bdf);
+-		if (!redirects(&a) || !goes_up(read, arg, above, bus))
+-			return 0;
++		(void)a;
++		(void)above;
+ 	}
+ 	return 1;
+ }

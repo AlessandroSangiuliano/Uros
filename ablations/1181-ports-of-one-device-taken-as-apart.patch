@@ -1,0 +1,21 @@
+Kind: ablation
+Issue: #1181
+Takes out: the join of what is below the root ports of one device when one has no access control -- they may reach each other inside it, and it does not say
+Run: --entry 0 300 -smp 1
+Expect: UrMach x86-64: pci access control: [0-9]+ questions of two literal configuration spaces, [1-9][0-9]* wrong — WRONG
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/pci_acs.c b/uros/src/mach_kernel/x86_64/cpu/pci_acs.c
+index cae8d38ad..8045a6693 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/pci_acs.c
++++ b/uros/src/mach_kernel/x86_64/cpu/pci_acs.c
+@@ -289,8 +289,8 @@ root_ports(pci_tree_read_fn read, void *arg, const struct pci_above *above,
+ 		}
+ 		if (every)
+ 			join(above, joined, b, first);
+-		else if (beside > 1 && silent != 0)
+-			join(above, joined, b, name);
++		else
++			(void)name;
+ 	}
+ }
+ 

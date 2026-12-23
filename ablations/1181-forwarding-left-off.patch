@@ -1,0 +1,19 @@
+Kind: ablation
+Issue: #1181
+Takes out: one of the four that are turned on, upstream forwarding -- a port is left free to send what was turned up below it back down to the device it was for
+Run: --entry 0 300 -smp 1
+Expect: UrMach x86-64: pci access control: [0-9]+ questions of two literal configuration spaces, [1-9][0-9]* wrong — WRONG
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/pci_acs.c b/uros/src/mach_kernel/x86_64/cpu/pci_acs.c
+index cae8d38ad..5f7e10fea 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/pci_acs.c
++++ b/uros/src/mach_kernel/x86_64/cpu/pci_acs.c
+@@ -22,7 +22,7 @@
+  * not from below it (V), which an engine would look up in another's domain.
+  */
+ #define	ACS_APART	(PCI_ACS_SOURCE | PCI_ACS_REDIRECT | \
+-			 PCI_ACS_COMPLETION | PCI_ACS_FORWARD)
++			 PCI_ACS_COMPLETION)
+ 
+ /*
+  * 🔴 AND THE TWO TURNED OFF.  With an egress vector in use a request for a peer

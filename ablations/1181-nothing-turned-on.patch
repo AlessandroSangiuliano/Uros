@@ -1,0 +1,21 @@
+Kind: ablation
+Issue: #1181
+Takes out: the write that turns access control on -- each control register stays as firmware left it, a request between devices goes across, and the devices are said not to be kept apart
+Run: --entry 0 300 -smp 1
+Expect: UrMach x86-64: pci access control: [0-9]+ questions of two literal configuration spaces, [1-9][0-9]* wrong — WRONG
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/pci_acs.c b/uros/src/mach_kernel/x86_64/cpu/pci_acs.c
+index cae8d38ad..635f221a1 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/pci_acs.c
++++ b/uros/src/mach_kernel/x86_64/cpu/pci_acs.c
+@@ -138,8 +138,8 @@ turn_on(pci_tree_read_fn read, pci_acs_write_fn write, void *arg, uint16_t bdf,
+ 	uint16_t want = a->offers & ACS_APART, on;
+ 
+ 	control = (control & ~(uint32_t)ACS_ACROSS) | want;
+-	write(ACS_BUS(bdf), ACS_DEV(bdf), ACS_FUNC(bdf), reg,
+-	      late ? control : (control << 16) | (was & 0xFFFFu), arg);
++	(void)write;
++	(void)control;
+ 
+ 	on = pci_acs_of(read, arg, bdf).on;
+ 	return (on & want) == want && (on & ACS_ACROSS) == 0;
