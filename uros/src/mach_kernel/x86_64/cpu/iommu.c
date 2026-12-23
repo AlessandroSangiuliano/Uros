@@ -3958,8 +3958,6 @@ void iommu_set_low_window(uint64_t top)
 	low_window_top = top;
 }
 
-static uint64_t depth_top(unsigned levels);		/* below, by domain_top() */
-
 static struct iommu_window	machine_windows[IOMMU_MAX_WINDOWS];
 static unsigned			nmachine_windows;
 
@@ -3967,9 +3965,9 @@ void iommu_avoid_window(uint64_t first, uint64_t last)
 {
 	struct iommu_window *w;
 
-	/* No table reaches past the deepest one's, nor does an address. */
-	if (last > depth_top(5))
-		last = depth_top(5);
+	/* The deepest table there is has five levels, 57 bits of address. */
+	if (last >= 1ULL << 57)
+		last = (1ULL << 57) - 1;
 	if (first > last || last < IOMMU_IOVA_BASE)
 		return;
 	if (nmachine_windows < IOMMU_MAX_WINDOWS) {
@@ -4072,6 +4070,8 @@ unsigned iommu_domain_count(void)
  * not a wrong translation, it is an engine that stops working with nothing to
  * read.
  */
+static uint64_t depth_top(unsigned levels);		/* below, by domain_top() */
+
 static unsigned levels_for(uint32_t common, uint64_t reach)
 {
 	/*
