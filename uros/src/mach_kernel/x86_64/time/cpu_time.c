@@ -4,7 +4,7 @@
  *
  * What a thread has been charged, read (#788).  The account is
  * <machine/cpu_time.h>'s: counts of the TSC, one word, negative while it runs;
- * and the ticks that say how it divides.
+ * and what the ticks say of how it divides.
  */
 
 #include <stdint.h>
@@ -56,24 +56,31 @@ cpu_time_usec(uint64_t counts, uint64_t hz)
 }
 
 /*
- * How much of `total' was in ring 3, by the ticks that found the thread there
- * among all that found it.  A thread no tick has found yet has run little, and
+ * How much of `total' was in ring 3, as the ticks divided what the thread had
+ * run at the last of them (cpu_time_sample()); what it has run since is taken
+ * to divide the same.  A thread no tick has found yet has run little, and
  * nothing says where: it is given as ring 3's, and as the kernel's for a
- * thread that is the kernel's own.  Split so that nothing overflows: the ticks
- * together are fewer than 2^32 (cpu_time_sample()).
+ * thread that is the kernel's own.  32 bits of the two say how they divide, a
+ * millisecond off in a month of running, and nothing overflows.
  */
 static uint64_t
 cpu_time_in_user(thread_t thread, uint64_t total)
 {
 	thread_act_t	act = thread->top_act;	/* none at the reaper (#749) */
-	uint64_t	user = *(volatile unsigned *) &thread->user_ticks;
-	uint64_t	ticks = user
-				+ *(volatile unsigned *) &thread->system_ticks;
+	uint64_t	user = *(volatile uint64_t *) &thread->user_sampled;
+	uint64_t	sampled = user
+			+ *(volatile uint64_t *) &thread->system_sampled;
+	unsigned	drop;
 
-	if (ticks == 0)
+	if (sampled == 0)
 		return act != THR_ACT_NULL && act->task == kernel_task
 		       ? 0 : total;
-	return total / ticks * user + total % ticks * user / ticks;
+	if (sampled >> 32) {
+		drop = 32 - __builtin_clzll(sampled);
+		user >>= drop;
+		sampled >>= drop;
+	}
+	return total / sampled * user + total % sampled * user / sampled;
 }
 
 static void
@@ -149,5 +156,15 @@ cpu_time_wrong(
 	      : "the thread that comes is being charged already",
 	      (long long) old->cpu_time, (long long) fresh->cpu_time,
 	      (long long) now);
+}
+
+void
+cpu_time_tick_wrong(
+	thread_t	thread,
+	int64_t		now)
+{
+	panic("a tick finds thread %p running, and it is not being charged: its "
+	      "account is %lld counts of the TSC, and the TSC is at %lld (#788)",
+	      thread, (long long) thread->cpu_time, (long long) now);
 }
 #endif	/* UROS_DEVELOPMENT */

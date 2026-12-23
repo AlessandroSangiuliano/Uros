@@ -26,9 +26,16 @@
  * ── And its two halves are sampled ─────────────────────────────────────
  *
  * How much a thread ran is measured.  How much of it was in ring 3 and how
- * much in the kernel is asked of the ticks: each counts itself to the half it
- * found the thread in, and what the thread ran is divided as they are
- * (thread_read_times()).
+ * much in the kernel is asked of the ticks: each gives the half it finds the
+ * thread in what the thread has run since the tick that found it last, and
+ * what the thread ran is divided as the two are (thread_read_times()).
+ *
+ * What it has run, and not a tick's 10 ms: a thread is not found by a tick at
+ * every 10 ms it runs.  A virtual processor that its host stops for half a
+ * second has one tick for all of it, and a thread found at each of its wakes
+ * may have run a hundredth of 10 ms since the last.  Where every tick counted
+ * the same, a second in the kernel was told as a third ring 3's after the one
+ * (time_test's [11] on OMEGA), and as half ring 3's after the other ([14]).
  *
  * Measuring that too takes a reading of the TSC at every way into the kernel
  * from ring 3 and at every way back.  It was built, and it is in this branch's
@@ -56,12 +63,14 @@
 
 #define	cpu_time_init(thread)						\
 	((void) ((thread)->cpu_time = 0, (thread)->cpu_time_seen = 0,	\
-		 (thread)->user_ticks = 0, (thread)->system_ticks = 0,	\
+		 (thread)->user_sampled = 0, (thread)->system_sampled = 0, \
 		 (thread)->user_time_told = 0,				\
 		 (thread)->system_time_told = 0))
 
 #if	UROS_DEVELOPMENT
 extern void	cpu_time_wrong(thread_t old, thread_t fresh, int64_t now)
+			__attribute__((__cold__));
+extern void	cpu_time_tick_wrong(thread_t thread, int64_t now)
 			__attribute__((__cold__));
 
 /*
@@ -75,8 +84,17 @@ cpu_time_check(thread_t old, thread_t fresh, int64_t now)
 	if (old->cpu_time >= 0 || fresh->cpu_time < 0)
 		cpu_time_wrong(old, fresh, now);
 }
+
+/* And each tick: the thread it finds is the one being charged. */
+static __inline__ void
+cpu_time_check_tick(thread_t thread, int64_t now)
+{
+	if (thread->cpu_time >= 0)
+		cpu_time_tick_wrong(thread, now);
+}
 #else	/* UROS_DEVELOPMENT */
 #define	cpu_time_check(old, fresh, now)	((void) 0)
+#define	cpu_time_check_tick(thread, now)	((void) 0)
 #endif	/* UROS_DEVELOPMENT */
 
 /* The first thread of a processor, which nobody switches to. */
@@ -98,23 +116,26 @@ cpu_time_switch(thread_t old, thread_t fresh)
 }
 
 /*
- * The half a tick found the running thread in.  At the tick, on the thread's
- * own processor, so nobody else writes the two counts.  They are halved
- * together when either comes to 2^31, eight months of ticks: how they divide
- * does not change, and the product of one with anything under their sum fits a
- * word (cpu_time_in_user()).
+ * What the running thread has run since the tick that found it last, given to
+ * the half this one finds it in: the two together are all it had run then.
+ *
+ * At the tick, on the thread's own processor, so nobody else writes the two;
+ * and one of them a tick, so a reader on another processor finds them as they
+ * were before it or as they are after it.
  */
 static __inline__ void
 cpu_time_sample(thread_t thread, boolean_t usermode)
 {
+	int64_t		now = (int64_t) rdtsc();
+	uint64_t	since;
+
+	cpu_time_check_tick(thread, now);
+	since = (uint64_t) (thread->cpu_time + now)
+		- (thread->user_sampled + thread->system_sampled);
 	if (usermode)
-		thread->user_ticks++;
+		thread->user_sampled += since;
 	else
-		thread->system_ticks++;
-	if ((thread->user_ticks | thread->system_ticks) >> 31) {
-		thread->user_ticks >>= 1;
-		thread->system_ticks >>= 1;
-	}
+		thread->system_sampled += since;
 }
 
 #endif	/* _X86_64_CPU_TIME_H_ */
