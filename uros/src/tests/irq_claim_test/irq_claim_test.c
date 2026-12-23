@@ -1505,6 +1505,14 @@ arm_ten_a_deadline_takes_back_what_the_claim_made(void)
  * qemu's 82540EM on the i440FX, whose line is the virtio-blk disk's too
  * (#972), and a line held while the disk's driver starts is one it does not
  * get (#1049).
+ *
+ * 🔴 AND NOT OF A LINE ANOTHER TASK'S DEVICE RAISES TOO.  One is refused with
+ * KERN_NO_ACCESS as well, at the top of the call and whatever the claim does:
+ * on qemu's q35 the card's line is the next slot's as well, and in one boot of
+ * four that device had been claimed by then, the arm took its refusal for the
+ * one it asks about, and passed.  So the line is asked about once more when
+ * the claim is gone, on no port, which takes nothing: KERN_NO_ACCESS then is
+ * another's, whose claim outlives this arm.
  */
 #define IQ_LATE_MS	20u	/* between two looks at the second thread */
 #define IQ_LATE_TRIES	250	/* and how many there are */
@@ -1641,6 +1649,15 @@ late_irq_arm(int n, unsigned int line)
 		printf("irq_claim_test: [%d] NOT ASKED — the card's %s was refused "
 		       "with %d before its claim ended (#610)\n", n, kind,
 		       (int)l.kr);
+		iq_set_aside++;
+		return 0;
+	}
+	if (line != 0 && !l.left
+	    && device_intr_register(master_device, line, MACH_PORT_NULL,
+				    MACH_MSG_TYPE_COPY_SEND) == KERN_NO_ACCESS) {
+		printf("irq_claim_test: [%d] NOT ASKED — the card's line %u is "
+		       "another task's device's too, and refused for that "
+		       "(#610)\n", n, line);
 		iq_set_aside++;
 		return 0;
 	}
