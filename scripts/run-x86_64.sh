@@ -1853,6 +1853,7 @@ BOARD=""
 KVM_ARGS=""
 HPET_ARGS=""
 EDU_ARGS=""
+EDU_PAIR=""
 TESTDEV_ARGS=""
 SWITCH_ARGS=""
 NIC_ARGS=""
@@ -1954,6 +1955,16 @@ while :; do
 		# that one and is refused the other.  Each as --edu makes it.
 		EDU_ARGS="-device edu,dma_mask=0xffffffffffffffff -device edu,dma_mask=0xffffffffffffffff"
 		shift ;;
+	--edu-pair)
+		# #1181: the two as functions of one device, behind a root port:
+		# nothing keeps them apart, and the HAL starts a driver for each.
+		# It takes PCI Express, and Intel's engine: the check below says
+		# why.
+		EDU_PAIR=1
+		EDU_ARGS="-device pcie-root-port,id=ep0,chassis=9,slot=9"
+		EDU_ARGS="$EDU_ARGS -device edu,bus=ep0,addr=0.0,multifunction=on,dma_mask=0xffffffffffffffff"
+		EDU_ARGS="$EDU_ARGS -device edu,bus=ep0,addr=0.1,dma_mask=0xffffffffffffffff"
+		shift ;;
 	--switch)
 		# #1181: a board with devices that nothing keeps apart, for
 		# pci_apart_test, which asks about five of QEMU's xHCI
@@ -2023,6 +2034,19 @@ esac
 if [ "${UROS_X86_64_BOOT_ENTRY:-0}" -ge "$GRUB_ENTRIES" ]; then
 	echo "run-x86_64: entry ${UROS_X86_64_BOOT_ENTRY} is not in this tree's grub.cfg, which has $GRUB_ENTRIES entries, 0 to $((GRUB_ENTRIES - 1)): refused, since GRUB would boot entry 0 in its place (#1098)" >&2
 	exit 2
+fi
+
+# #1181: QEMU's AMD engine writes a refused device down by its device and function
+# alone -- amdvi_page_fault() is given as->devfn (hw/i386/amd_iommu.c, 11.1.3) --
+# so in its log one behind a root port is bus 0's, and edu_probe, which asks the
+# kernel what its device was refused, has no answer there.  Refused, as an entry
+# that is not there is.
+if [ -n "$EDU_PAIR" ]; then
+	case "$IOMMU_NAME" in
+	intel*)	;;
+	*)	echo "run-x86_64: --edu-pair asks Intel's engine, --iommu intel, and there is $IOMMU_NAME: refused (#1181)" >&2
+		exit 2 ;;
+	esac
 fi
 
 # ── The seconds are a BACKSTOP, not the instrument (#408) ──────────────────

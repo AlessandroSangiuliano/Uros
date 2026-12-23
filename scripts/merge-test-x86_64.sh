@@ -237,6 +237,11 @@ LOST=0 UNSEEN=0 LOST_WHERE=""
 #             access control took it, as the boot read it back -- what
 #             "harness" would pass a test that found no such board and said
 #             NOT ASKED (#1181)
+#   beside    the harness's verdict, with two of QEMU's edu devices that are
+#             functions of one (--edu-pair), which nothing keeps apart: the
+#             HAL's driver of each drives it, and the kernel said that it gave
+#             the second beside the first -- a driver refused its device is no
+#             WRONG of the harness's (#1181)
 #   msix      the harness's verdict, with the 82574L in place of the default
 #             board's card (--e1000e): irq_claim_test's message-signalled
 #             arms took a slot of 16 and up on the card it owns, gave it
@@ -446,6 +451,7 @@ ENTRIES="
 68 chora --testdev_--iommu_intel_--edu 1
 70 chora --testdev_--edu_--iommu_intel
 70 chora --testdev_--edu_--iommu_amd
+70 beside --edu-pair_--iommu_intel
 "
 
 # Not run, and why -- said on every run so the list cannot shrink in silence.
@@ -1293,6 +1299,10 @@ judge() {	# entry verdict log-of-the-harness full-log accelerator -smp
 	apart)	harness_ended "$h" &&
 		grep -aq 'pci_apart_test: 9 of 9 arms passed' "$f" &&
 		grep -aqE 'requests between devices: access control turned on in ([1-9][0-9]*) of \1 function' "$f" ;;
+	# #1181: and two that are both let be beside each other go to a task each.
+	beside)	harness_ended "$h" &&
+		[ "$(grep -aoE 'edu_probe@[0-9a-f]{2}:[0-9a-f]{2}\.[01]: edu_probe drives the device' "$f" | sort -u | wc -l)" = 2 ] &&
+		grep -aqE 'device: [0-9a-f]{2}:[0-9a-f]{2}\.[01] is given beside 1 device\(s\) of other tasks .* \(edu_probe@' "$f" ;;
 	# #590: irq_claim_test's message-signalled arms on a card that has a
 	# message to give -- a slot the kernel chose, 16 and up, given back,
 	# and rung by the card.  A NOT ASKED passes the harness and asks
