@@ -5,7 +5,7 @@ Run: --entry 0 300 -smp 1
 Expect: UrMach x86-64: [0-9]+ IOVA placement cases, [1-9][0-9]* wrong
 
 diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu.c b/uros/src/mach_kernel/x86_64/cpu/iommu.c
-index 46c2a5fb4..2a18ad28b 100644
+index a4c013651..855118acd 100644
 --- a/uros/src/mach_kernel/x86_64/cpu/iommu.c
 +++ b/uros/src/mach_kernel/x86_64/cpu/iommu.c
 @@ -4739,10 +4739,6 @@ static uint64_t past_regions(const struct device_domain *s, uint64_t iova,

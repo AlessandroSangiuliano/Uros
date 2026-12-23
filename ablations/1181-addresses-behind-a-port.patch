@@ -5,7 +5,7 @@ Run: --iommu intel --edu-pair --entry 70 600 -smp 4
 Expect: edu_probe@[0-9a-f]{2}:[0-9a-f]{2}\.[01]: a DMA round trip of 4096 bytes through the device's buffer, at device address 0x100000000: 
 
 diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu.c b/uros/src/mach_kernel/x86_64/cpu/iommu.c
-index 46c2a5fb4..dfc1bb9c5 100644
+index a4c013651..3cf15288b 100644
 --- a/uros/src/mach_kernel/x86_64/cpu/iommu.c
 +++ b/uros/src/mach_kernel/x86_64/cpu/iommu.c
 @@ -4478,7 +4478,8 @@ static struct device_domain *domain_open(uint16_t bdf, int identity)
