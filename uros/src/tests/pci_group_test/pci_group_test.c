@@ -95,8 +95,10 @@
 /* The first page of the kernel's own image: given to no device, and not zero. */
 #define NOT_GIVEN		0x100000u
 
-/* What each page holds: no two alike in more than a few bytes. */
+/* What each page holds: no two alike in more than a few bytes.  And what is in
+ * the one that E writes to, before it does. */
 enum { LOADED = 0x11, E_PAGE = 0xA5, X_PAGE = 0x3C, X_AGAIN = 0x7E };
+#define FILL			0xEEu
 
 struct buffer {
 	volatile uint8_t	*va;	/* here */
@@ -384,7 +386,7 @@ come_from(uint64_t at, unsigned char who)
 	volatile uint8_t	*got = e.va + 2 * PAGE;
 	unsigned int		i, n = 0;
 
-	memset((void *)got, 0xEE, PAGE);
+	memset((void *)got, FILL, PAGE);
 	if (!edu_moves(e.at, EDU_BUF, 0) || !edu_moves(at, EDU_BUF, 0)
 	    || !edu_moves(EDU_BUF, e.at + 2 * PAGE, EDU_DMA_TO_RAM))
 		return ~0u;
@@ -393,23 +395,23 @@ come_from(uint64_t at, unsigned char who)
 	return n;
 }
 
-/* And after that, how many came that are neither zero nor what it had. */
+/*
+ * How many bytes came of the page at `at', which should be out of reach, whoever
+ * has it by now: those that are neither zero, nor what the device had, nor what
+ * was here before it wrote.
+ */
 static unsigned int
-strange(void)
+anything_from(uint64_t at)
 {
 	volatile uint8_t	*got = e.va + 2 * PAGE;
 	unsigned int		i, n = 0;
 
+	if (come_from(at, LOADED) == ~0u)
+		return ~0u;
 	for (i = 0; i < PAGE; i++)
-		n += got[i] != 0 && got[i] != pattern(i, LOADED);
+		n += got[i] != 0 && got[i] != FILL
+		     && got[i] != pattern(i, LOADED);
 	return n;
-}
-
-/* Out of reach: but for the bytes that two patterns, or zeros, have alike. */
-static int
-few(unsigned int came)
-{
-	return came <= PAGE / 16;
 }
 
 /* [3] */
@@ -490,8 +492,7 @@ ask_all(mach_port_t holder, struct uros_cap *tok)
 	       : " -- WRONG, they have one id and not one domain");
 
 	before = refusals(&confined);
-	(void) come_from(NOT_GIVEN, E_PAGE);
-	came = strange();
+	came = anything_from(NOT_GIVEN);
 	after = refusals(&confined);
 	arm(came == 0);
 	printf("pci_group_test: [6] and a page neither was given, at 0x%x: %u bytes "
@@ -501,11 +502,11 @@ ask_all(mach_port_t holder, struct uros_cap *tok)
 
 	ended = end_the_holder(holder);
 	own = come_from(e.at + PAGE, E_PAGE);
-	its = come_from(x_at, X_PAGE);
-	arm(ended && own == PAGE && few(its));
+	came = anything_from(x_at);
+	arm(ended && own == PAGE && came == 0);
 	printf("pci_group_test: [7] X's holder %s: of X's buffer %u bytes came, and "
-	       "of E's %u%s\n", ended ? "ended" : "could not be told to end", its,
-	       own, ended && own == PAGE && few(its) ? "" : " -- WRONG");
+	       "of E's %u%s\n", ended ? "ended" : "could not be told to end", came,
+	       own, ended && own == PAGE && came == 0 ? "" : " -- WRONG");
 
 	/* Both of this task's now, and then E's claim ends by itself. */
 	old = e.at + PAGE;
@@ -527,12 +528,12 @@ ask_all(mach_port_t holder, struct uros_cap *tok)
 		return;
 	}
 	its = come_from(x.at, X_AGAIN);
-	own = come_from(old, E_PAGE);
-	arm(its == PAGE && few(own));
+	came = anything_from(old);
+	arm(its == PAGE && came == 0);
 	printf("pci_group_test: [8] E's claim ended and X's did not: of E's old "
 	       "buffer, at 0x%llx, %u bytes came, and of X's, at 0x%llx, %u%s\n",
-	       (unsigned long long)old, own, (unsigned long long)x.at, its,
-	       its == PAGE && few(own) ? "" : " -- WRONG");
+	       (unsigned long long)old, came, (unsigned long long)x.at, its,
+	       its == PAGE && came == 0 ? "" : " -- WRONG");
 }
 
 static int
