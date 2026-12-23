@@ -7,10 +7,10 @@ Expect: musl_test: \[21\] WRONG -- fork 0 failed, errno 11
 Expect: libposix: fork\(\) refused: thread_create_running\(\) answered \(os/kern\) failure \(0x00000005\)
 
 diff --git a/uros/src/mach_kernel/kern/thread.c b/uros/src/mach_kernel/kern/thread.c
-index 311ffc9..2556ee9 100644
+index 78fdc6e75..41ffc3720 100644
 --- a/uros/src/mach_kernel/kern/thread.c
 +++ b/uros/src/mach_kernel/kern/thread.c
-@@ -1615,23 +1615,8 @@ thread_create_running_port(
+@@ -1618,23 +1618,8 @@ thread_create_running_port(
                  return(ret);
          }
  
@@ -34,7 +34,7 @@ index 311ffc9..2556ee9 100644
                  (void) thread_terminate(act);
                  act_deallocate(act);
                  return(ret);
-@@ -1661,6 +1646,15 @@ thread_create_running_port(
+@@ -1664,6 +1649,15 @@ thread_create_running_port(
                         gone ? "gone" : "there");
          }
  

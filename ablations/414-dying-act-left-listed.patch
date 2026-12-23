@@ -7,9 +7,10 @@ Run: --entry 14 300 -smp 4
 Expect: <thread_terminate\+0x[0-9a-f]+>
 
 diff --git a/uros/src/mach_kernel/kern/thread.c b/uros/src/mach_kernel/kern/thread.c
+index 9a080aa74..d384f8fac 100644
 --- a/uros/src/mach_kernel/kern/thread.c
 +++ b/uros/src/mach_kernel/kern/thread.c
-@@ -1049,7 +1049,7 @@
+@@ -1052,7 +1052,7 @@ thread_terminate_self(void)
  	 * The thread holds a reference to the task, so it cannot be deleted
  	 * out from under it.
  	 */
@@ -17,4 +18,4 @@ diff --git a/uros/src/mach_kernel/kern/thread.c b/uros/src/mach_kernel/kern/thre
 +	if( task && task->active) {
  		time_value_t user_time, system_time;
  
- 		thread_read_times(thread, &user_time, &system_time);
+ 		s = splsched();
