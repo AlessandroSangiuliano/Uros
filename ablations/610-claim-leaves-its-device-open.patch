@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #610
+Takes out: a device closed by its claim -- it passes through until its first grant, and a driver that asks for no buffer has a device that reaches all of memory
+Run: --iommu intel --entry 16 600 -smp 1
+Expect: dma_reclaim: \[18\] a device claimed and given nothing reaches nothing +FAIL
+
+diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
+index 67932cb82..4e069ba8c 100644
+--- a/uros/src/mach_kernel/device/device_master.c
++++ b/uros/src/mach_kernel/device/device_master.c
+@@ -5610,8 +5610,7 @@ ds_master_device_claim(
+ 	 * its first grant, and a driver that asked for none had a device that
+ 	 * reached all of memory.
+ 	 */
+-	closed = bdf == DEVICE_BDF_BUS ? DEVICE_MD_DMA_LEFT_OPEN
+-				       : device_md_dma_close(bdf);
++	closed = DEVICE_MD_DMA_LEFT_OPEN;
+ 	if (closed == DEVICE_MD_DMA_CLOSE_FAILED) {
+ 		mutex_unlock(&device_table_lock);
+ 		task_deallocate(me);

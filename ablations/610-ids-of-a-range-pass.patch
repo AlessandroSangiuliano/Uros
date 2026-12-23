@@ -1,0 +1,27 @@
+Kind: ablation
+Issue: #610
+Takes out: the difference between an id the tables name and a range of them -- every id of a range passes through, and an IVRS names whole buses by one
+Run: --entry 0 300 -smp 1
+Expect: questions of which ids pass through, [1-9][0-9]* wrong — WRONG
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu.c b/uros/src/mach_kernel/x86_64/cpu/iommu.c
+index 067315e14..a8b155f02 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/iommu.c
++++ b/uros/src/mach_kernel/x86_64/cpu/iommu.c
+@@ -518,10 +518,12 @@ static unsigned ids_fill(uint8_t *ids, pci_tree_read_fn read, void *arg,
+ 			continue;
+ 		if (s->aliased)
+ 			id_mark(ids, s->alias);
+-		else if (s->bus == s->last_bus && s->dev == s->last_dev
+-			 && s->func == s->last_func)
+-			id_mark(ids, ((unsigned)s->bus << 8)
+-				     | ((unsigned)s->dev << 3) | s->func);
++		else for (unsigned id = ((unsigned)s->bus << 8)
++				       | ((unsigned)s->dev << 3) | s->func;
++			  id <= (((unsigned)s->last_bus << 8)
++				 | ((unsigned)s->last_dev << 3) | s->last_func);
++			  id++)
++			id_mark(ids, id);
+ 	}
+ 
+ 	for (unsigned id = 0; id < 65536; id++)
