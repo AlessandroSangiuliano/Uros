@@ -3,6 +3,7 @@ Issue: #610
 Over: 610-widen-claim-gone-by-then.patch
 Takes out: the operation from the look a grant takes at the claim -- a buffer asked for under a claim that carried DMA is granted under the one that took its place, which carries none
 Run: --iommu intel --entry 16 600 -smp 1
+Premise: 610-widen-claim-gone-by-then: device_dma_alloc of 00:00\.0 goes on once it is claimed again
 Expect: dma_reclaim: \[15\] a buffer is not given under a claim without DMA +FAIL
 
 diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c

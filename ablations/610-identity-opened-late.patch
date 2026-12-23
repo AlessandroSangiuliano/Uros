@@ -3,6 +3,7 @@ Issue: #610
 Over: 610-widen-claim-gone-by-then.patch
 Takes out: device_dma_identity()'s look at the claim in the hold that opens the domain -- a device whose claim ended is put in an identity domain, which the next to claim it would be given its buffers in
 Run: --iommu intel --entry 16 600 -smp 1
+Premise: 610-widen-claim-gone-by-then: device_dma_identity of 00:00\.0 goes on once its claim is gone
 Expect: dma_reclaim: \[11\] physical addresses, the same +FAIL
 
 diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c

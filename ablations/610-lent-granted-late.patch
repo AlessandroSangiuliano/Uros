@@ -3,6 +3,8 @@ Issue: #610
 Over: 610-widen-claim-gone-by-then.patch
 Takes out: the two foreign mappings' look at the claim in the hold that grants -- a lent page, or a lent buffer whole, asked for before the claim ended is mapped after, in a new domain of a device nobody holds
 Run: --iommu intel --entry 16 600 -smp 1
+Premise: 610-widen-claim-gone-by-then: a lent page of 00:00\.0 goes on once its claim is gone
+Premise: 610-widen-claim-gone-by-then: a lent buffer of 00:00\.0 goes on once its claim is gone
 Expect: dma_reclaim: \[16\] a lent page asked for as its claim ends +FAIL
 Expect: dma_reclaim: \[17\] a lent buffer asked for whole, the same +FAIL
 

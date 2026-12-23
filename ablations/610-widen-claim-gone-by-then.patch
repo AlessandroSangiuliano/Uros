@@ -2,15 +2,7 @@ Kind: widen
 Issue: #610
 Holds open: the time between a call's look at its claim and what the claim lets it do -- a buffer of 0:0.0's, once it is in a domain, a scatter-gather buffer, the same, its physical addresses, and, of a task with two threads, a page or the whole of a buffer lent to 0:0.0, and a network card's interrupt and its registers, each go on once the claim no longer carries the operation, and the device is claimed again or has been nobody's for a tenth of a second; five seconds at most, and each says how it went on
 Run: --iommu intel --entry 16 600 -smp 1
-Premise: 610-widen-claim-gone-by-then: device_dma_alloc of 00:00\.0 goes on once its claim is gone
-Premise: 610-widen-claim-gone-by-then: device_dma_alloc of 00:00\.0 goes on once it is claimed again
-Premise: 610-widen-claim-gone-by-then: device_dma_alloc_sg of 00:00\.0 goes on once its claim is gone
-Premise: 610-widen-claim-gone-by-then: device_dma_identity of 00:00\.0 goes on once its claim is gone
-Premise: 610-widen-claim-gone-by-then: device_msi_register of [0-9a-f:.]+ goes on once its claim is gone
-Premise: 610-widen-claim-gone-by-then: device_intr_register of [0-9a-f:.]+ goes on once its claim is gone
-Premise: 610-widen-claim-gone-by-then: a lent page of 00:00\.0 goes on once its claim is gone
-Premise: 610-widen-claim-gone-by-then: a lent buffer of 00:00\.0 goes on once its claim is gone
-Premise: 610-widen-claim-gone-by-then: a mapping of [0-9a-f:.]+ goes on once it is claimed again
+Premise: none -- it holds nine calls open, and each ablation over it names the one it asks about
 Note: dma_reclaim_test's [9] to [12] and [15] to [17] and irq_claim_test's [22] to [24] revoke the claim's capability while a second thread is inside such a call; an ablation over this takes out the look the call takes under the lock it acts under
 
 diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c

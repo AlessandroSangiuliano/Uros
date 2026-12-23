@@ -3,6 +3,7 @@ Issue: #610
 Over: 610-widen-claim-gone-by-then.patch
 Takes out: device_msi_register()'s look at the claim under irq_forward_lock -- a message-signalled slot asked for before the claim ended is filled after the end gave its interrupts back, and stays with a task that has no claim
 Run: --iommu intel --entry 16 600 -smp 1
+Premise: 610-widen-claim-gone-by-then: device_msi_register of [0-9a-f:.]+ goes on once its claim is gone
 Expect: irq_claim_test: \[22\] WRONG — the card's message-signalled slot [0-9]+, asked for as its claim ended, was still this task's
 
 diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c

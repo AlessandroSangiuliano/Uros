@@ -3,6 +3,8 @@ Issue: #610
 Over: 610-widen-claim-gone-by-then.patch
 Takes out: the claim's own answer from the two foreign mappings -- a claim that ended inside the call is answered KERN_INVALID_ADDRESS, as a buffer that is gone, and on that the block server forgets its client's capability for good
 Run: --iommu intel --entry 16 600 -smp 1
+Premise: 610-widen-claim-gone-by-then: a lent page of 00:00\.0 goes on once its claim is gone
+Premise: 610-widen-claim-gone-by-then: a lent buffer of 00:00\.0 goes on once its claim is gone
 Expect: dma_reclaim: \[16\] a lent page asked for as its claim ends +FAIL
 Expect: dma_reclaim: \[17\] a lent buffer asked for whole, the same +FAIL
 

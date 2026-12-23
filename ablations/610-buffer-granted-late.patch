@@ -3,6 +3,7 @@ Issue: #610
 Over: 610-widen-claim-gone-by-then.patch
 Takes out: device_dma_alloc()'s look at the claim in the hold that grants -- a buffer asked for before the claim ended is granted after, in a new domain of a device nobody holds, as it was when only the top of the call looked
 Run: --iommu intel --entry 16 600 -smp 1
+Premise: 610-widen-claim-gone-by-then: device_dma_alloc of 00:00\.0 goes on once its claim is gone
 Expect: dma_reclaim: \[9\] a buffer asked for as its claim ends +FAIL
 
 diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
