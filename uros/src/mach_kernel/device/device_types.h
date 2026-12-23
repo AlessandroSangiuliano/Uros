@@ -235,7 +235,9 @@ typedef int		dev_status_data_t[DEV_STATUS_MAX];
 
 /*
  * What a device reaches by DMA, as device_dma_faults() answers it in
- * `confined' (#432, #610).
+ * `confined' (#432, #610).  Of one whose requests carry the id of others, as
+ * behind a PCI bridge, it is what any of them reaches: they have one domain
+ * (#1179).
  */
 #define	DEVICE_DMA_UNCONFINED	0	/* whatever address it is given     */
 #define	DEVICE_DMA_IN_DOMAIN	1	/* what it has been granted         */

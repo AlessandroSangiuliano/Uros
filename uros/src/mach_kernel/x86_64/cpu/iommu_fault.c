@@ -5,12 +5,14 @@
  * The log of DMA refusals (#432 stage 3d), and each device's count of them
  * (#599): drained out of the engines by the vendor code, kept here, printed
  * from here.  It reaches the unit table only through iommu_vendor(),
- * iommu_unit_count(), iommu_translating() and iommu_interrupts_remapped().
+ * iommu_unit_count(), iommu_translating() and iommu_interrupts_remapped(), and
+ * the groups of devices through iommu_groups(), which the boot has read.
  */
 
 #include <stdint.h>
 
 #include <cpu/iommu_backend.h>
+#include <cpu/iommu_group.h>
 #include <kern/assert.h>
 #include <kern/misc_protos.h>	/* printf, bzero */
 #include <kern/sched_prim.h>	/* the reporter's sleep, #599 */
@@ -163,7 +165,9 @@ void iommu_fault_sink_record(struct iommu_fault_sink *s,
 	 * was charged to 00:00.0, which had done nothing.
 	 */
 	if (f->kind != IOMMU_FAULT_COMMAND)
-		fault_table_note(&l->table, f->source, f->address);
+		fault_table_note(&l->table,
+				 s->live ? iommu_group_of(f->source) : f->source,
+				 f->address);
 	s->found++;
 }
 
@@ -675,6 +679,18 @@ static const char *fault_kind_name(uint8_t kind)
 _Static_assert((IOMMU_FAULT_LOG & (IOMMU_FAULT_LOG - 1)) == 0,
 	       "IOMMU_FAULT_LOG must be a power of two");
 
+/*
+ * #1179: what is said of a sender that others may be: the id is a bridge's, or
+ * nobody's, and the kernel names the group where it is read.
+ */
+static const char *fault_sender(uint16_t source)
+{
+	const uint16_t *ids;
+
+	return iommu_groups_ids(iommu_groups(), &source, &ids) == 1 ? ""
+	       : ", sent by one of a group";
+}
+
 static unsigned fault_report_print(void)
 {
 	static uint64_t reported;
@@ -738,34 +754,37 @@ static unsigned fault_report_print(void)
 			       (unsigned)f->reason);
 		else if (f->kind != IOMMU_FAULT_INTERRUPT)
 			printf("iommu: %02x:%02x.%u was REFUSED a %s at "
-			       "0x%lx — %s (reason 0x%02x)\n",
+			       "0x%lx — %s (reason 0x%02x)%s\n",
 			       (unsigned)(f->source >> 8),
 			       (unsigned)((f->source >> 3) & 0x1F),
 			       (unsigned)(f->source & 7),
 			       f->write ? "write" : "transfer",
 			       (unsigned long)f->address,
-			       fault_kind_name(f->kind), (unsigned)f->reason);
+			       fault_kind_name(f->kind), (unsigned)f->reason,
+			       fault_sender(f->source));
 		else if (f->index != IOMMU_FAULT_NO_INDEX)
 			printf("iommu: %02x:%02x.%u was REFUSED an interrupt "
-			       "through entry %u (reason 0x%02x)\n",
+			       "through entry %u (reason 0x%02x)%s\n",
 			       (unsigned)(f->source >> 8),
 			       (unsigned)((f->source >> 3) & 0x1F),
 			       (unsigned)(f->source & 7),
-			       (unsigned)f->index, (unsigned)f->reason);
+			       (unsigned)f->index, (unsigned)f->reason,
+			       fault_sender(f->source));
 		else if (f->address != 0)
 			printf("iommu: %02x:%02x.%u was REFUSED an interrupt "
-			       "written to 0x%lx (reason 0x%02x)\n",
+			       "written to 0x%lx (reason 0x%02x)%s\n",
 			       (unsigned)(f->source >> 8),
 			       (unsigned)((f->source >> 3) & 0x1F),
 			       (unsigned)(f->source & 7),
-			       (unsigned long)f->address, (unsigned)f->reason);
+			       (unsigned long)f->address, (unsigned)f->reason,
+			       fault_sender(f->source));
 		else
 			printf("iommu: %02x:%02x.%u was REFUSED an interrupt "
-			       "before any entry was read (reason 0x%02x)\n",
+			       "before any entry was read (reason 0x%02x)%s\n",
 			       (unsigned)(f->source >> 8),
 			       (unsigned)((f->source >> 3) & 0x1F),
 			       (unsigned)(f->source & 7),
-			       (unsigned)f->reason);
+			       (unsigned)f->reason, fault_sender(f->source));
 		printed++;
 	}
 	if (lost != 0)
@@ -826,10 +845,14 @@ void iommu_fault_ask(uint16_t bdf, struct iommu_fault_answer *a)
 	 * noisier device could push it out while the count stayed); and how
 	 * many of them this drain found, which is what a driver's refusal
 	 * looks like when nothing else read the engines in time.
+	 *
+	 * #1179: counted by the group, where the engine cannot say whose they
+	 * were, and so answered of any device in it.
 	 */
 	const struct fault_device *d;
 	uint64_t before;
 
+	bdf = iommu_group_of(bdf);
 	hw_lock_lock(&iommu_fault_lock);
 	d = fault_table_find(&ledger.table, bdf);
 	before = d != 0 ? d->recorded : 0;

@@ -28,6 +28,7 @@
 
 #include <cpu/acpi.h>
 #include <cpu/iommu.h>	/* #432: what polices DMA, if anything */
+#include <cpu/iommu_group.h>	/* #1179 */
 #include <cpu/ioapic.h>
 #include <cpu/lapic.h>	/* lapic_eoi, and which processor to route to */
 #include <cpu/pci_acs.h>	/* #1181 */
@@ -1312,11 +1313,47 @@ device_md_dma_isolates(void)
 	return iommu_can_isolate();
 }
 
+/* #1179: nor are two that one domain is for, wherever they are; and of a device
+ * and itself, one that shares its id with any. */
+static int
+one_domain(uint16_t a, uint16_t b)
+{
+	const uint16_t *ids;
+
+	return iommu_can_isolate() && iommu_group_of(a) == iommu_group_of(b)
+	    && iommu_groups_ids(iommu_groups(), &a, &ids) != 1;
+}
+
 int
 device_md_dma_apart(unsigned int a, unsigned int b)
 {
 	return a > 0xFFFFu || b > 0xFFFFu
-	    || pci_acs_apart((uint16_t)a, (uint16_t)b);
+	    || (pci_acs_apart((uint16_t)a, (uint16_t)b)
+		&& !one_domain((uint16_t)a, (uint16_t)b));
+}
+
+/*
+ * 🔑 SAID ONCE PER DEVICE, on the grant that gives it a domain: from that instant
+ * it reaches memory, what it was given and nothing else, where it had reached
+ * none since its claim (#610) -- and it happens deep inside an RPC, at a moment
+ * no boot log would otherwise mention.  Printing it on every grant would bury
+ * it; printing it when the count of devices in one goes up names each once.
+ */
+static void
+domain_said(uint16_t bdf, unsigned before, uint64_t iova)
+{
+	const uint16_t *ids;
+
+	if (iommu_domain_count() == before)
+		return;
+	printf("iommu: %02x:%02x.%u is now in %s, "
+	       "and sees its first buffer at 0x%lx — an address that "
+	       "is not where the memory is\n",
+	       (unsigned)(bdf >> 8), (unsigned)((bdf >> 3) & 0x1F),
+	       (unsigned)(bdf & 7),
+	       iommu_groups_ids(iommu_groups(), &bdf, &ids) == 1
+	       ? "a domain of its own" : "the one domain of its group",
+	       (unsigned long)iova);
 }
 
 int
@@ -1338,15 +1375,6 @@ device_md_dma_grant(unsigned int bdf, unsigned long pa, unsigned long size,
 	if (bdf > 0xFFFFu)
 		return 0;
 
-	/*
-	 * 🔑 SAID ONCE PER DEVICE, on the grant that gives it a domain: from
-	 * that instant it reaches memory, what it was given and nothing else,
-	 * where it had reached none since its claim (#610) -- and it happens
-	 * deep inside an RPC, at a moment no boot log would otherwise
-	 * mention.  Printing it on every grant would bury it;
-	 * printing it when the count of domains goes up names each device
-	 * exactly once.
-	 */
 	before = iommu_domain_count();
 	ok = iommu_grant((uint16_t)bdf, (uint64_t)pa, (uint64_t)size,
 			 read, write, (uint64_t)limit, &iova);
@@ -1354,12 +1382,7 @@ device_md_dma_grant(unsigned int bdf, unsigned long pa, unsigned long size,
 		return ok == IOMMU_STILL_MAPPED ? DEVICE_MD_DMA_STILL_MAPPED
 						: DEVICE_MD_DMA_NOT_GRANTED;
 
-	if (iommu_domain_count() != before)
-		printf("iommu: %02x:%02x.%u is now in a domain of its own, "
-		       "and sees its first buffer at 0x%lx — an address that "
-		       "is not where the memory is\n",
-		       (unsigned)(bdf >> 8), (unsigned)((bdf >> 3) & 0x1F),
-		       (unsigned)(bdf & 7), (unsigned long)iova);
+	domain_said((uint16_t)bdf, before, iova);
 
 	if (dma_addr != 0)
 		*dma_addr = (unsigned long)iova;
@@ -1397,12 +1420,7 @@ device_md_dma_grant_pages(unsigned int bdf, const unsigned long *pa,
 		return ok == IOMMU_STILL_MAPPED ? DEVICE_MD_DMA_STILL_MAPPED
 						: DEVICE_MD_DMA_NOT_GRANTED;
 
-	if (iommu_domain_count() != before)
-		printf("iommu: %02x:%02x.%u is now in a domain of its own, "
-		       "and sees its first buffer at 0x%lx — an address that "
-		       "is not where the memory is\n",
-		       (unsigned)(bdf >> 8), (unsigned)((bdf >> 3) & 0x1F),
-		       (unsigned)(bdf & 7), (unsigned long)iova);
+	domain_said((uint16_t)bdf, before, iova);
 
 	if (dma_addr != 0)
 		*dma_addr = (unsigned long)iova;
