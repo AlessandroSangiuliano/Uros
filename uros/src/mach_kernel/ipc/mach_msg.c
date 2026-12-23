@@ -209,6 +209,7 @@ unsigned int	c_route_msg_continue = 0;
 #include <ipc/mach_msg.h>
 #include <kern/kalloc.h>
 #include <kern/thread_swap.h>
+#include <kern/thread_switch.h>		/* #1072 */
 #if	MACH_RT
 #include <kern/rtalloc.h>
 #endif	/* MACH_RT */
@@ -2441,10 +2442,7 @@ urmach_msg_overwrite_trap_call(
 			 * Inlined: thread_invoke(self, receiver, 0);
 			 */
 			{   thread_t old_thread;
-			    mp_disable_preemption();
-			    ast_context(receiver->top_act, cpu_number());
-			    mp_enable_preemption();
-			    timer_switch(&receiver->system_timer);
+			    thread_switch_prepare(receiver);
 			    disable_preemption();
 
 			    /*
