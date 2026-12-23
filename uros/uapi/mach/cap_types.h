@@ -179,6 +179,22 @@ typedef enum {
 #define CAP_OP_PCI_IRQ       0x0000000000000004ULL  /* claim its interrupt */
 
 /*
+ * And a permission beside them, which is no operation on the device (#1181).
+ *
+ * 🔑 SOME DEVICES NOTHING KEEPS APART: the functions of one card, or what is
+ * behind one switch, may write each other's registers with no IOMMU seeing it.
+ * Whoever drives one could drive the other, and so they go to one task -- unless
+ * the capabilities of both carry this bit, the one shown for a device and the
+ * one its neighbour is held by.  Each driver is exposed to the other, so the
+ * policy has to have said it of each.
+ *
+ * It is for the system's own drivers, which are better off in a task each: one
+ * that dies takes no other with it.  A driver from elsewhere, or whoever drives
+ * a device for a virtual machine, is given none, and is never beside another.
+ */
+#define CAP_OP_PCI_BESIDE    0x0000000000000008ULL  /* hold it beside another's */
+
+/*
  * RESOURCE_DMA_BUFFER (#432).  What the HOLDER of the capability may ask a
  * device to do with the buffer -- not what the owner may do with it, which is
  * ordinary memory and needs no capability at all.

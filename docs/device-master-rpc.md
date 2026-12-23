@@ -177,7 +177,8 @@ Holding the port is not enough to reach a device:
   I/O window of a PCI device claimed with `device_claim()`. A port nobody
   claimed is refused (#620).
 - A bridge is claimed by nobody, nor is an IOMMU that is a function, and two
-  devices that nothing keeps apart are claimed by one task (#1181,
+  devices that nothing keeps apart are claimed by one task, or by two whose
+  capabilities both carry `CAP_OP_PCI_BESIDE` (#1181,
   `docs/capability_system.md` §6.3).
 - A function other than 0 is there only if function 0 says that the device has
   others: a claim of one that is not answers `KERN_INVALID_ARGUMENT` (#1181).

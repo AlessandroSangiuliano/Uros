@@ -625,7 +625,8 @@ static struct device_claim_entry {
 	uint64_t	cap_id;		/* the token that established it */
 
 	/*
-	 * The device operations that token carries, CAP_OP_PCI_* (#621), each
+	 * The device operations that token carries, CAP_OP_PCI_* (#621), and
+	 * whether it may be beside another task's (CLAIM_BESIDE, #1181), each
 	 * checked by the kernel when the claim was made; a later claim by the
 	 * same task can only take some away.  Written under the mutex, read
 	 * in the read sections like the rest; a word, so a reader sees the
@@ -670,6 +671,10 @@ static unsigned device_nclaims;
  */
 _Static_assert(CAP_OP_PCI_DMA_MAP == 1 && CAP_OP_PCI_MMIO_MAP == 2
 	       && CAP_OP_PCI_IRQ == 4, "claim_ops_name() indexes by these bits");
+
+/* #1181: kept with them, and no operation: whether the claim may be beside
+ * another task's of a device that nothing keeps apart from this one. */
+#define	CLAIM_BESIDE	((unsigned int)CAP_OP_PCI_BESIDE)
 
 static const char *
 claim_ops_name(unsigned int ops)
@@ -5497,7 +5502,12 @@ ds_master_device_dma_region_users(
 static void
 claim_narrowed_say(natural_t bdf, task_t me, unsigned int was, unsigned int now)
 {
-	if (was == now)
+	if (was & ~now & CLAIM_BESIDE)
+		printf("device: %02x:%02x.%u — task 0x%lx narrowed its claim: it is "
+		       "no longer to be beside another task's (#1181)\n",
+		       (unsigned)(bdf >> 8), (unsigned)((bdf >> 3) & 0x1F),
+		       (unsigned)(bdf & 7), (unsigned long)me);
+	if (((was ^ now) & ~CLAIM_BESIDE) == 0)
 		return;
 	printf("device: %02x:%02x.%u — task 0x%lx narrowed its claim from %s "
 	       "to %s (#621)\n", (unsigned)(bdf >> 8),
@@ -5514,37 +5524,62 @@ claim_narrowed_say(natural_t bdf, task_t me, unsigned int was, unsigned int now)
  * one would drive the other, which is another task's.  The boot names the
  * devices it is so of (device_md_dma_apart()), and they go to one task.
  *
+ * 🔑 OR TO TWO THAT ARE BOTH LET, by CAP_OP_PCI_BESIDE in the capability of
+ * each: the policy's word that it trusts the one with the other's device, as it
+ * does the system's own drivers.  One of the two is not enough, since each is
+ * exposed to the other.  It is asked when the second is claimed, and said.
+ */
+
+/* With device_table_lock held: the first claim, from `i' on, that is another
+ * task's and of a device nothing keeps apart from `bdf'; or device_nclaims. */
+static unsigned int
+claim_beside_locked(natural_t bdf, task_t me, unsigned int i)
+{
+	while (i < device_nclaims
+	       && (device_claim[i].task == TASK_NULL
+		   || device_claim[i].task == me
+		   || device_md_dma_apart(device_claim[i].bdf, bdf)))
+		i++;
+	return i;
+}
+
+/*
  * With device_table_lock held.  Non-zero when another task holds a device that
- * nothing keeps apart from `bdf': it is said, and the lock is let go.
+ * nothing keeps apart from `bdf', and `ops' or its claim does not let the two be
+ * beside each other: it is said, and the lock is let go.
  */
 static int
-claim_beside_refused(natural_t bdf, task_t me)
+claim_beside_refused(natural_t bdf, task_t me, unsigned int ops)
 {
 	char		me_name[URMACH_TASK_NAME_MAX];
 	char		holder_name[URMACH_TASK_NAME_MAX];
+	const char	*lets;
 	task_t		holder;
 	natural_t	beside;
 	unsigned int	i;
 
-	for (i = 0; i < device_nclaims; i++)
-		if (device_claim[i].task != TASK_NULL
-		    && device_claim[i].task != me
-		    && !device_md_dma_apart(device_claim[i].bdf, bdf))
-			break;
+	for (i = claim_beside_locked(bdf, me, 0);
+	     i < device_nclaims && (ops & device_claim[i].ops & CLAIM_BESIDE);
+	     i = claim_beside_locked(bdf, me, i + 1))
+		;
 	if (i == device_nclaims)
 		return 0;
 
 	holder = device_claim[i].task;
 	beside = device_claim[i].bdf;
+	lets = (ops & CLAIM_BESIDE) ? "only this task's"
+	     : (device_claim[i].ops & CLAIM_BESIDE) ? "only the holder's"
+	     : "neither";
 	task_name_for_message(holder, holder_name);
 	mutex_unlock(&device_table_lock);
 	task_name_for_message(me, me_name);
 	printf("device: %02x:%02x.%u REFUSED to task 0x%lx (%s) — nothing keeps "
-	       "it apart from %02x:%02x.%u, which task 0x%lx (%s) holds (#1181)\n",
+	       "it apart from %02x:%02x.%u, which task 0x%lx (%s) holds, and %s "
+	       "capability lets it be beside another task's (#1181)\n",
 	       (unsigned)(bdf >> 8), (unsigned)((bdf >> 3) & 0x1F),
 	       (unsigned)(bdf & 7), (unsigned long)me, me_name,
 	       (unsigned)(beside >> 8), (unsigned)((beside >> 3) & 0x1F),
-	       (unsigned)(beside & 7), (unsigned long)holder, holder_name);
+	       (unsigned)(beside & 7), (unsigned long)holder, holder_name, lets);
 	return 1;
 }
 
@@ -5574,6 +5609,10 @@ ds_master_device_claim(
 	uint32_t		check_type;
 	uint64_t		check_id;
 	int			closed;		/* #610: DEVICE_MD_DMA_* */
+	unsigned int		nbeside = 0;	/* #1181 */
+	natural_t		beside = 0;
+	task_t			beside_task = TASK_NULL;	/* a number to say */
+	char			beside_name[URMACH_TASK_NAME_MAX];
 
 	kr = check_driver_port(master_port);
 	if (kr != KERN_SUCCESS)
@@ -5716,6 +5755,10 @@ ds_master_device_claim(
 		       (unsigned long)class_id, (int)kr);
 		return KERN_NO_ACCESS;
 	}
+	/* #1181: no operation, and so asked of a token that has one. */
+	if (cap_check_in_kernel(&cap, check_type, (uint32_t)CAP_OP_PCI_BESIDE,
+				check_id) == KERN_SUCCESS)
+		ops |= CLAIM_BESIDE;
 
 	/*
 	 * First look, under the lock: a device somebody else holds is refused
@@ -5763,7 +5806,7 @@ ds_master_device_claim(
 			       device_nclaims);
 			return KERN_NO_ACCESS;
 		}
-	if (claim_beside_refused(bdf, me))			/* #1181 */
+	if (claim_beside_refused(bdf, me, ops))			/* #1181 */
 		return KERN_NO_ACCESS;
 	mutex_unlock(&device_table_lock);
 
@@ -5819,7 +5862,7 @@ ds_master_device_claim(
 			       (unsigned long)holder, holder_name);
 			return KERN_NO_ACCESS;
 		}
-	if (claim_beside_refused(bdf, me)) {			/* #1181 */
+	if (claim_beside_refused(bdf, me, ops)) {		/* #1181 */
 		task_deallocate(me);
 		return KERN_NO_ACCESS;
 	}
@@ -5909,6 +5952,14 @@ ds_master_device_claim(
 		publish_barrier();
 		device_nclaims++;
 	}
+	/* #1181: beside whom, while the claims that say it are held. */
+	for (b = claim_beside_locked(bdf, me, 0); b < device_nclaims;
+	     b = claim_beside_locked(bdf, me, b + 1))
+		if (nbeside++ == 0) {
+			beside = device_claim[b].bdf;
+			beside_task = device_claim[b].task;
+			task_name_for_message(beside_task, beside_name);
+		}
 	mutex_unlock(&device_table_lock);
 
 	if (bdf == DEVICE_BDF_BUS) {
@@ -5923,6 +5974,15 @@ ds_master_device_claim(
 	       (unsigned)(bdf >> 8), (unsigned)((bdf >> 3) & 0x1F),
 	       (unsigned)(bdf & 7), (unsigned long)class_id,
 	       (unsigned long)me, claim_ops_name(ops));
+	if (nbeside != 0)
+		printf("device: %02x:%02x.%u is given beside %u device(s) of "
+		       "other tasks that nothing keeps apart from it, the first "
+		       "%02x:%02x.%u of task 0x%lx (%s): their capabilities "
+		       "allow it (#1181)\n",
+		       (unsigned)(bdf >> 8), (unsigned)((bdf >> 3) & 0x1F),
+		       (unsigned)(bdf & 7), nbeside, (unsigned)(beside >> 8),
+		       (unsigned)((beside >> 3) & 0x1F), (unsigned)(beside & 7),
+		       (unsigned long)beside_task, beside_name);
 	if (closed == DEVICE_MD_DMA_LEFT_OPEN && device_md_dma_isolates())
 		printf("device: %02x:%02x.%u is NOT CONFINED — no domain can be "
 		       "given to it, so its DMA reaches whatever address its "

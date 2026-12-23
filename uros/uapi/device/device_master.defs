@@ -602,6 +602,14 @@ skip;	/* was device_dma_map_foreign */
  * holds one, a claim of another by a second task is refused.  When a claim of
  * one ends, its bus mastering is turned off, and the next holder turns it on.
  *
+ * 🔑 UNLESS BOTH ARE LET (#1181): the capability the first is held by and the one
+ * shown for the second both carry CAP_OP_PCI_BESIDE.  Each driver is exposed to
+ * the other, so one of the two is not enough.  It is the policy's word that it
+ * trusts them with each other's device, as it does the system's own drivers,
+ * and then each can have a task of its own.  It is asked as the second is
+ * claimed, and the kernel says whom it is beside; a holder that gives it up
+ * later, by a claim without it, keeps out who comes after that.
+ *
  * 🔑 AND A BRIDGE HAS NONE (#1181), under -I or not: its registers are the bus
  * numbers and the windows of all that is behind it.  Nor has an IOMMU, where one
  * is a PCI function: it polices the rest.
@@ -611,8 +619,9 @@ skip;	/* was device_dma_map_foreign */
  * a claim of another of them is KERN_INVALID_ARGUMENT, as where nothing is.
  *
  * What device_claim answers besides KERN_SUCCESS: KERN_NO_ACCESS when another
- * task holds the device, or one that nothing keeps apart from it, when it is a
- * bridge, or when the token covers none of its operations; the
+ * task holds the device, or one that nothing keeps apart from it and the two
+ * are not both let, when it is a bridge or an IOMMU, or when the token covers
+ * none of its operations; the
  * token's own error, a CAP_ERR_* code, when it was revoked or came to its
  * deadline while the device was being measured (#610); KERN_FAILURE when the
  * device is still in the domain of its last claim, which the engine would not

@@ -11,7 +11,8 @@
  * switch, or the device both are functions of, sends the request across by
  * itself: no engine sees it.  The kernel turns on what sends such a request up
  * to one, and where there is nothing to turn on it gives the devices to one
- * task at a time.
+ * task at a time -- or to two, when the capabilities of both let them be beside
+ * each other (CAP_OP_PCI_BESIDE).
  *
  * It needs a board that has some, and five of QEMU's xHCI controllers, which no
  * driver here takes: two behind the two ports of a switch (S1 and S2), two
@@ -20,28 +21,32 @@
  *
  * The same binary is two tasks, by argv[1]:
  *
- *	holder	claims S1 and F0, says so under a name, and ends when told
+ *	holder	claims S1, not let, and F0, let, says so under a name, and ends
+ *		when told
  *	check	asks
  *
  *   [1] X, which is kept apart, is given while another task holds S1 and F0;
- *   [2] S2 is refused then, and [3] so is F1;
- *   [4] X's command register is written, and no other of its registers: its
+ *   [2] S2 is refused then, asked for with leave to be beside another's, which
+ *       S1's holder has not;
+ *   [3] so is F1 without it, which F0's holder has;
+ *   [4] and F1 is given with it;
+ *   [5] X's command register is written, and no other of its registers: its
  *       first BAR, its interrupt line, its PCI Express device control, whose
  *       top bit resets a function, and the first past 0xFF;
- *   [5] no bridge is claimed, nor an IOMMU where one is a function;
- *   [6] once the holder has ended, S1 and S2, F0 and F1 are given to this task,
+ *   [6] no bridge is claimed, nor an IOMMU where one is a function;
+ *   [7] once the holder has ended, S1 and S2, F0 and F1 are given to this task,
  *       and S1 and F0, which the holder had mastering the bus, master it no
  *       more: a domain would not have stopped what they sent their neighbours;
- *   [7] X's command register, written by a second thread as the claim of X ends,
+ *   [8] X's command register, written by a second thread as the claim of X ends,
  *       is written while it stands or not at all: it says which;
- *   [8] X, a device of one function, is not claimed once more as function 1.
+ *   [9] X, a device of one function, is not claimed once more as function 1.
  *       A device may answer to all eight numbers; none of QEMU's does, and
  *       ablations/1181-widen-one-function-for-eight.patch has X do it.
  *
- * [1], [2], [3] and [6] are asked where the kernel isolates devices (-I).
+ * [1] to [4] and [7] are asked where the kernel isolates devices (-I).
  */
 
-#include <pthread.h>			/* [7]'s second thread */
+#include <pthread.h>			/* [8]'s second thread */
 #include <mach.h>
 #include <mach/bootstrap.h>		/* bootstrap_ports() */
 #include <mach/mach_traps.h>		/* mach_thread_self() */
@@ -71,6 +76,7 @@
 #define GO_MSG_ID		1181
 #define OPS			(CAP_OP_PCI_DMA_MAP | CAP_OP_PCI_MMIO_MAP | \
 				 CAP_OP_PCI_IRQ)
+#define LET			(OPS | CAP_OP_PCI_BESIDE)
 #define MAX_KERNELS		16
 
 /* The five, in the order of their addresses. */
@@ -142,11 +148,11 @@ find_the_board(void)
 }
 
 static kern_return_t
-claim_with(unsigned int bdf, struct uros_cap *tok)
+claim_with(unsigned int bdf, uint64_t ops, struct uros_cap *tok)
 {
 	kern_return_t	kr;
 
-	kr = cap_request(RESOURCE_PCI_FUNCTION, bdf, OPS, 0, tok);
+	kr = cap_request(RESOURCE_PCI_FUNCTION, bdf, ops, 0, tok);
 	if (kr == KERN_SUCCESS)
 		kr = device_claim(master, bdf, (char *)tok, sizeof(*tok));
 	return kr;
@@ -157,7 +163,15 @@ claim(unsigned int bdf)
 {
 	struct uros_cap	tok;
 
-	return claim_with(bdf, &tok);
+	return claim_with(bdf, OPS, &tok);
+}
+
+static kern_return_t
+claim_let(unsigned int bdf)
+{
+	struct uros_cap	tok;
+
+	return claim_with(bdf, LET, &tok);
 }
 
 static kern_return_t
@@ -204,7 +218,7 @@ hold(void)
 		return 0;	/* and the other says so */
 
 	k1 = claim(xhci[S1]);
-	k2 = claim(xhci[F0]);
+	k2 = claim_let(xhci[F0]);
 	if (k1 == KERN_SUCCESS)
 		k1 = bus_master(xhci[S1], 1);
 	if (k2 == KERN_SUCCESS)
@@ -276,24 +290,25 @@ end_the_holder(mach_port_t holder)
 	    && urmach_notification_from_kernel(&dn.n.not_header);
 }
 
-/* [2] and [3] */
+/* [2] to [4]: the device beside one that the holder has, asked for with leave to
+ * be there or without; both have to have it. */
 static void
-beside_is_refused(int n, int held, int other)
+beside_the_holder(int n, int held, int held_let, int other, int other_let)
 {
 	char		a[16], b[16];
-	kern_return_t	kr = claim(xhci[other]);
+	kern_return_t	kr = other_let ? claim_let(xhci[other])
+				       : claim(xhci[other]);
+	int		given = held_let && other_let;
+	int		ok = kr == (given ? KERN_SUCCESS : KERN_NO_ACCESS);
 
 	bdf_str(xhci[held], a, sizeof(a));
 	bdf_str(xhci[other], b, sizeof(b));
-	arm(kr == KERN_NO_ACCESS);
-	if (kr == KERN_NO_ACCESS)
-		printf("pci_apart_test: [%d] %s, which nothing keeps apart from "
-		       "%s, was refused while another task holds that one\n", n,
-		       b, a);
-	else
-		printf("pci_apart_test: [%d] %s, which nothing keeps apart from "
-		       "%s, was answered 0x%x while another task holds that one "
-		       "-- WRONG\n", n, b, a, kr);
+	arm(ok);
+	printf("pci_apart_test: [%d] %s, which nothing keeps apart from %s, was %s: "
+	       "0x%x -- this task is%s let be beside another, and the one that holds "
+	       "that is%s%s\n", n, b, a, kr == KERN_SUCCESS ? "given" : "refused",
+	       kr, other_let ? "" : " not", held_let ? "" : " not",
+	       ok ? "" : given ? " -- WRONG, both are" : " -- WRONG, not both are");
 }
 
 /* The offset of X's PCI Express capability, off its own list, or zero. */
@@ -318,7 +333,7 @@ express_of(unsigned int bdf)
 	return 0;
 }
 
-/* [4] */
+/* [5] */
 static void
 registers_a_claim_writes(void)
 {
@@ -350,7 +365,7 @@ registers_a_claim_writes(void)
 			now = ~was;
 		if (kr == KERN_NO_ACCESS && now == was)
 			continue;
-		printf("pci_apart_test: [4] register 0x%x of %s, written through "
+		printf("pci_apart_test: [5] register 0x%x of %s, written through "
 		       "a claim, was answered 0x%x and reads 0x%x where it was "
 		       "0x%x\n", reg[i], x, kr, (unsigned)now, (unsigned)was);
 		(void) cfg_write(xhci[X], reg[i], was);
@@ -358,16 +373,16 @@ registers_a_claim_writes(void)
 	}
 	arm(own && open == 0);
 	if (own && open == 0)
-		printf("pci_apart_test: [4] a claim of %s writes its command "
+		printf("pci_apart_test: [5] a claim of %s writes its command "
 		       "register, and was refused the %u others asked for\n", x,
 		       n);
 	else
-		printf("pci_apart_test: [4] a claim of %s %s its command register, "
+		printf("pci_apart_test: [5] a claim of %s %s its command register, "
 		       "and %u of the %u others it asked for -- WRONG\n", x,
 		       own ? "writes" : "does not write", open, n);
 }
 
-/* [5] */
+/* [6] */
 static void
 the_kernels_are_nobodys(void)
 {
@@ -378,13 +393,13 @@ the_kernels_are_nobodys(void)
 		if (claim(kernels[i]) != KERN_NO_ACCESS)
 			given++;
 	arm(given == 0);
-	printf("pci_apart_test: [5] %u bridges and %u IOMMU, %s the first: %u were "
+	printf("pci_apart_test: [6] %u bridges and %u IOMMU, %s the first: %u were "
 	       "refused a claim, %u given%s\n", n_kernels - n_iommus, n_iommus,
 	       bdf_str(kernels[0], b, sizeof(b)), n_kernels - given, given,
 	       given == 0 ? "" : " -- WRONG, what is behind one is its holder's");
 }
 
-/* [8] */
+/* [9] */
 static void
 no_function_beside_the_one(void)
 {
@@ -393,14 +408,14 @@ no_function_beside_the_one(void)
 	char		x[16], y[16];
 
 	arm(kr == KERN_INVALID_ARGUMENT);
-	printf("pci_apart_test: [8] %s, where %s says that it is alone, was "
+	printf("pci_apart_test: [9] %s, where %s says that it is alone, was "
 	       "answered 0x%x%s\n", bdf_str(bdf, y, sizeof(y)),
 	       bdf_str(xhci[X], x, sizeof(x)), kr,
 	       kr == KERN_INVALID_ARGUMENT ? ": nothing is there"
 	       : " -- WRONG, one device is claimed twice");
 }
 
-/* [6] */
+/* [7] */
 static void
 all_four_after_it(void)
 {
@@ -416,14 +431,14 @@ all_four_after_it(void)
 	     && cfg_read(xhci[F0], PCI_COMMAND, &f0) == KERN_SUCCESS
 	     && !((s1 | f0) & PCI_CMD_BUS_MASTER);
 	arm(given == 4 && quiet);
-	printf("pci_apart_test: [6] the holder ended, and this task was given %u "
+	printf("pci_apart_test: [7] the holder ended, and this task was given %u "
 	       "of the four; the two it had held read command 0x%x and 0x%x%s\n",
 	       given, (unsigned)s1 & 0xFFFFu, (unsigned)f0 & 0xFFFFu,
 	       given != 4 ? " -- WRONG" : quiet ? ", mastering the bus no more"
 	       : " -- WRONG, still mastering the bus with no holder");
 }
 
-/* [7]: the register written once more, with the bus mastered. */
+/* [8]: the register written once more, with the bus mastered. */
 struct late_write {
 	volatile mach_port_t	thread;	/* itself, once it is asking */
 	natural_t		command;
@@ -479,7 +494,7 @@ written_as_the_claim_ends(struct uros_cap *tok)
 	l.command = (cmd & 0xFFFFu) | PCI_CMD_BUS_MASTER;
 	if (kr != KERN_SUCCESS || pthread_create(&th, NULL, late_writer, &l)) {
 		arm(0);
-		printf("pci_apart_test: [7] no command register or no thread to "
+		printf("pci_apart_test: [8] no command register or no thread to "
 		       "ask it with: 0x%x -- WRONG\n", kr);
 		return;
 	}
@@ -498,7 +513,7 @@ written_as_the_claim_ends(struct uros_cap *tok)
 	  && (l.kr == KERN_SUCCESS || l.kr == KERN_NO_ACCESS)
 	  && (l.kr == KERN_SUCCESS) == ((cmd & PCI_CMD_BUS_MASTER) != 0);
 	arm(ok);
-	printf("pci_apart_test: [7] the command register of %s, written as its "
+	printf("pci_apart_test: [8] the command register of %s, written as its "
 	       "claim ended, %s: 0x%x, and it reads 0x%x%s\n", x,
 	       l.kr == KERN_SUCCESS ? "was written" : "was refused", l.kr,
 	       (unsigned)cmd & 0xFFFFu, ok ? "" : " -- WRONG");
@@ -525,29 +540,30 @@ check(void)
 	kr = netname_wait(name_server_port, HOLDER_NAME, &holder);
 	if (kr != KERN_SUCCESS || holder == MACH_PORT_NULL) {
 		printf("pci_apart_test: the holder was not found: 0x%x\n"
-		       "pci_apart_test: 0 of 8 arms passed -- WRONG\n", kr);
+		       "pci_apart_test: 0 of 9 arms passed -- WRONG\n", kr);
 		return 0;
 	}
 
 	bdf_str(xhci[X], x, sizeof(x));
-	kr = claim_with(xhci[X], &token);
+	kr = claim_with(xhci[X], OPS, &token);
 	(void) device_dma_faults(master, xhci[X], &confined, &count, &address,
 				 &lost, &undrained);
 	if (confined == DEVICE_DMA_UNCONFINED) {
-		printf("pci_apart_test: [1] to [3] and [6] NOT ASKED -- nothing "
+		printf("pci_apart_test: [1] to [4] and [7] NOT ASKED -- nothing "
 		       "isolates devices here (-I)\n");
 	} else {
 		arm(kr == KERN_SUCCESS);
 		printf("pci_apart_test: [1] %s, which is kept apart, was %s\n", x,
 		       kr == KERN_SUCCESS ? "given" : "refused -- WRONG");
-		beside_is_refused(2, S1, S2);
-		beside_is_refused(3, F0, F1);
+		beside_the_holder(2, S1, 0, S2, 1);
+		beside_the_holder(3, F0, 1, F1, 0);
+		beside_the_holder(4, F0, 1, F1, 1);
 	}
 	registers_a_claim_writes();
 	the_kernels_are_nobodys();
 	if (!end_the_holder(holder)) {
 		arm(0);
-		printf("pci_apart_test: [6] the holder could not be told to end, "
+		printf("pci_apart_test: [7] the holder could not be told to end, "
 		       "or its death waited for -- WRONG\n");
 	} else if (confined != DEVICE_DMA_UNCONFINED)
 		all_four_after_it();
@@ -572,7 +588,7 @@ main(int argc, char **argv)
 	    || master == MACH_PORT_NULL) {
 		printf("pci_apart_test: no master device port -- WRONG\n");
 		if (!holds)
-			printf("pci_apart_test: 0 of 8 arms passed -- WRONG\n");
+			printf("pci_apart_test: 0 of 9 arms passed -- WRONG\n");
 		return 0;
 	}
 	return holds ? hold() : check();
