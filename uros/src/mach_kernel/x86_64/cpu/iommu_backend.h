@@ -1067,6 +1067,17 @@ int iommu_vtd_detach(uint16_t bdf);
 int iommu_amd_detach(uint16_t bdf);
 
 /*
+ * #610: block every id that has no bit in `ids', a bit for each of the 65536,
+ * and read each entry back.  With no engine on, which has nothing to forget:
+ * iommu_enable_translation() asks it before it turns one on.  And whether the
+ * entry the engine reads for this id refuses it every read and write.
+ */
+int iommu_vtd_close_ids(const uint8_t *ids);
+int iommu_amd_close_ids(const uint8_t *ids);
+int iommu_vtd_blocks(uint16_t bdf);
+int iommu_amd_blocks(uint16_t bdf);
+
+/*
  * Start a unit, and get back the index that iommu_record_scope() will attach
  * scopes to.  Answers -1 when there is no room, having set the truncation
  * flag -- and a reader that ignores the -1 will write into a unit that is not

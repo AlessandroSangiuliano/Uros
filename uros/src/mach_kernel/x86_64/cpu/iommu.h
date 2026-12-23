@@ -890,8 +890,25 @@ int iommu_enable_passthrough(void);
  * #684: the same, asked for by -I: the one call after which a device may be
  * confined.  enable_amd() turns the engine on with iommu_enable_passthrough()
  * and asks for nothing.
+ *
+ * #610: and every id that nothing known sends is blocked before it: what a
+ * device is confined by is its id, and one that comes to send under another, as
+ * a function with SR-IOV does once its driver has turned that on, went round
+ * its domain.  An id passes where a function has it, or sends as it, or the
+ * tables name it by itself.  A function that turns up later is blocked until it
+ * is granted memory.
+ *
+ * iommu_ids_passing() is how many ids pass, counted in the tables the engines
+ * read; `unknown' is how many of them nothing known sends, and is to be none.
  */
 int iommu_enable_translation(void);
+unsigned iommu_ids_passing(unsigned *unknown);
+
+/*
+ * #610: which ids those are, on a literal configuration space and literal
+ * scopes.  Non-zero when every one is right.
+ */
+int iommu_ids_check(unsigned *ran, unsigned *wrong);
 
 /* Whether translation is on, and what the hardware says about it. */
 int iommu_translating(void);

@@ -439,10 +439,127 @@ int iommu_enable_passthrough(void)
 	return translating;
 }
 
-/* #684: what -I calls, and the one way isolation can be asked for. */
+/*
+ * ── #610: the ids that pass through, and those that nobody sends ──────
+ *
+ * Until its device is claimed an id passes through, and the tables of stage 2a
+ * let every id do so: all 256 of a bus with a function on it, and AMD's 65536.
+ * A device does not send under its own number alone for ever -- a function with
+ * SR-IOV, or with phantom functions, sends under others of its bus once its
+ * driver has turned them on -- and those numbers passed through, past the
+ * domain the device is in.
+ *
+ * 🔑 So an id passes where something known sends it, and nowhere else: a
+ * function that answers in configuration space, the id such a function sends as
+ * (iommu_shares_id()), and what the tables name one by one -- an I/O APIC's, an
+ * HPET's, a device's that is in ACPI alone, an alias.  ⚠️ A range of the tables
+ * is no evidence that each id of it exists, and gives none.
+ */
+static int shares_id_in(const struct iommu_scope *sc, unsigned n,
+			const struct pci_above *above, uint16_t bdf,
+			uint16_t *as);		/* below, by the coverage */
+
+static uint8_t	ids_sent[65536 / 8];
+
+static void id_mark(uint8_t *ids, unsigned id)
+{
+	ids[id >> 3] |= (uint8_t)(1u << (id & 7));
+}
+
+static int id_blocked(uint16_t id)
+{
+	return found_vendor == IOMMU_INTEL ? iommu_vtd_blocks(id)
+					   : iommu_amd_blocks(id);
+}
+
+static uint32_t machine_dword(uint8_t bus, uint8_t dev, uint8_t func,
+			      uint16_t reg, void *arg)
+{
+	(void)arg;
+	return pci_cfg_read(0, bus, dev, func, reg);
+}
+
+/*
+ * A bus is asked for all 256 of its ids where a bridge leads to it or a
+ * function 0 answers on it, whatever a header says of being multi-function.
+ */
+static unsigned ids_fill(uint8_t *ids, pci_tree_read_fn read, void *arg,
+			 const struct pci_above *above,
+			 const struct iommu_scope *sc, unsigned n)
+{
+	unsigned marked = 0;
+
+	for (unsigned i = 0; i < 65536 / 8; i++)
+		ids[i] = 0;
+
+	for (unsigned bus = 0; bus < PCI_TREE_BUSES; bus++) {
+		int here = above[bus].kind != PCI_ABOVE_NONE;
+
+		for (unsigned dev = 0; dev < 32 && !here; dev++)
+			here = (read((uint8_t)bus, (uint8_t)dev, 0,
+				     PCI_VENDOR_ID, arg) & 0xFFFFu) != 0xFFFFu;
+		for (unsigned fn = 0; fn < 256 && here; fn++) {
+			uint16_t bdf = (uint16_t)((bus << 8) | fn), as;
+
+			if ((read((uint8_t)bus, (uint8_t)(fn >> 3),
+				  (uint8_t)(fn & 7), PCI_VENDOR_ID, arg)
+			     & 0xFFFFu) == 0xFFFFu)
+				continue;
+			id_mark(ids, bdf);
+			if (shares_id_in(sc, n, above, bdf, &as))
+				id_mark(ids, as);
+		}
+	}
+
+	for (unsigned i = 0; i < n; i++) {
+		const struct iommu_scope *s = &sc[i];
+
+		if (s->segment != 0 || !s->located)
+			continue;
+		if (s->aliased)
+			id_mark(ids, s->alias);
+		else if (s->bus == s->last_bus && s->dev == s->last_dev
+			 && s->func == s->last_func)
+			id_mark(ids, ((unsigned)s->bus << 8)
+				     | ((unsigned)s->dev << 3) | s->func);
+	}
+
+	for (unsigned id = 0; id < 65536; id++)
+		marked += (ids[id >> 3] >> (id & 7)) & 1u;
+	return marked;
+}
+
+unsigned iommu_ids_passing(unsigned *unknown)
+{
+	unsigned passing = 0;
+
+	*unknown = 0;
+	for (unsigned id = 0; id < 65536; id++) {
+		if (id_blocked((uint16_t)id))
+			continue;
+		passing++;
+		if (((ids_sent[id >> 3] >> (id & 7)) & 1u) == 0)
+			(*unknown)++;
+	}
+	return passing;
+}
+
+/*
+ * #684: what -I calls, and the one way isolation can be asked for.  #610: every
+ * id nobody sends is closed first, with no engine on to have cached its entry;
+ * where one could not be, or does not read back, nothing is turned on.
+ */
 int iommu_enable_translation(void)
 {
 	translation_asked = 1;
+	if (!translating && built.verified && built.root != 0) {
+		(void) ids_fill(ids_sent, machine_dword, 0, pci_tree(), scopes,
+				nscopes);
+		if (!(found_vendor == IOMMU_INTEL
+		      ? iommu_vtd_close_ids(ids_sent)
+		      : iommu_amd_close_ids(ids_sent)))
+			return 0;
+	}
 	return iommu_enable_passthrough();
 }
 
@@ -5833,6 +5950,80 @@ unsigned iommu_region_pages(uint16_t bdf, unsigned *held)
 			n = regions_pages(&device_domains[i], held);
 	domain_unlock();
 	return n;
+}
+
+/*
+ * #610: the ids that pass through, on a literal configuration space and
+ * literal scopes: two functions on bus 0 and a bridge of each kind, a device
+ * behind each, and what the tables name.
+ */
+static uint32_t ids_literal(uint8_t bus, uint8_t dev, uint8_t func,
+			    uint16_t reg, void *arg)
+{
+	/* 00:00.0, 00:1c.0 (to bus 1), 00:1d.3 (to bus 2), 01:03.0, 02:04.1 */
+	static const uint16_t there[] = { 0x0000, 0x00E0, 0x00EB, 0x0118, 0x0221 };
+	uint16_t bdf = (uint16_t)((bus << 8) | (dev << 3) | func);
+
+	(void)reg;
+	(void)arg;
+	for (unsigned i = 0; i < sizeof(there) / sizeof(there[0]); i++)
+		if (there[i] == bdf)
+			return 0x11E81234u;
+	return 0xFFFFFFFFu;
+}
+
+int iommu_ids_check(unsigned *ran, unsigned *wrong)
+{
+	static struct pci_above above[PCI_TREE_BUSES];
+	static uint8_t ids[65536 / 8];
+	static const struct iommu_scope named[] = {
+		{ .kind = IOMMU_SCOPE_IOAPIC, .bus = 0xF0, .dev = 0x1F,
+		  .last_bus = 0xF0, .last_dev = 0x1F, .depth = 1, .located = 1 },
+		{ .kind = IOMMU_SCOPE_ENDPOINT, .bus = 0xFF,
+		  .last_bus = 0xFF, .last_dev = 0x1F, .last_func = 7,
+		  .depth = 1, .located = 1, .aliased = 1, .alias = 0x00A5 },
+		{ .kind = IOMMU_SCOPE_ENDPOINT, .func = 2, .last_bus = 0xFF,
+		  .last_dev = 0x1F, .last_func = 6, .depth = 1, .located = 1 },
+		{ .kind = IOMMU_SCOPE_ENDPOINT, .segment = 1, .dev = 9,
+		  .last_dev = 9, .depth = 1, .located = 1 },
+		{ .kind = IOMMU_SCOPE_ENDPOINT, .dev = 10, .last_dev = 10,
+		  .depth = 2, .located = 0 },
+	};
+	static const struct { uint16_t id; uint8_t passes; } ask[] = {
+		{ 0x0000, 1 }, { 0x00E0, 1 },	/* a function that answers     */
+		{ 0x00EB, 1 },			/* and one with no function 0  */
+		{ 0x0118, 1 }, { 0x0221, 1 },	/* behind a bridge of each kind */
+		{ 0x0200, 1 },			/* what 02:04.1 may send as    */
+		{ 0x0100, 0 },			/* bus 1's send as 00:1c.0     */
+		{ 0x0001, 0 }, { 0x0222, 0 },	/* nobody, beside somebody     */
+		{ 0x0300, 0 },			/* nor on a bus nobody has     */
+		{ 0xF0F8, 1 },			/* an I/O APIC's               */
+		{ 0x00A5, 1 }, { 0xFF28, 0 },	/* an alias, not its range     */
+		{ 0x0010, 0 },			/* in a range, and no function */
+		{ 0x0048, 0 }, { 0x0050, 0 },	/* another segment's, nobody's */
+	};
+	unsigned r = 0, w = 0, marked;
+
+	above[1].kind = PCI_ABOVE_BRIDGE;
+	above[1].bridge = 0x00E0;
+	above[2].kind = PCI_ABOVE_PCIE_TO_PCI;
+	above[2].bridge = 0x00EB;
+
+	marked = ids_fill(ids, ids_literal, 0, above, named,
+			  sizeof(named) / sizeof(named[0]));
+	for (unsigned i = 0; i < sizeof(ask) / sizeof(ask[0]); i++) {
+		r++;
+		if (((ids[ask[i].id >> 3] >> (ask[i].id & 7)) & 1u)
+		    != ask[i].passes)
+			w++;
+	}
+	r++;
+	if (marked != 8)
+		w++;
+
+	*ran = r;
+	*wrong = w;
+	return w == 0;
 }
 
 /*

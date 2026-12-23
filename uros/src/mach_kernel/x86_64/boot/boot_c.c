@@ -7397,6 +7397,25 @@ static void iommu_selftest(void)
 	}
 
 	/*
+	 * #610: and which ids pass through under -I before anybody claims their
+	 * device: all of a bus's did, and AMD's 65536.
+	 */
+	{
+		unsigned ran = 0, wrong = 0;
+		int ok = iommu_ids_check(&ran, &wrong);
+
+		kputs("UrMach x86-64: ");
+		kputdec(ran);
+		kputs(" questions of which ids pass through, ");
+		kputdec(wrong);
+		kputs(" wrong");
+		kputs(ok ? " — a function's, the one it sends as and one the"
+			   " tables name by itself, and no other (#610)\r\n"
+			 : " — WRONG, a device sending under an id nobody has"
+			   " would go round its domain (#610)\r\n");
+	}
+
+	/*
 	 * #610: and whose id its requests carry, by the IVRS's alias entries
 	 * and past a bridge: such a function was given a domain of its own.
 	 */
@@ -8422,10 +8441,23 @@ static void iommu_selftest(void)
 			int on = iommu_enable_translation();	/* #684 */
 
 			kputs("UrMach x86-64:   -I given: translation ");
-			kputs(on ? "IS ON, every device passing through —"
-				   " and the hardware says so\r\n"
+			kputs(on ? "IS ON — and the hardware says so\r\n"
 				 : "COULD NOT BE ENABLED, WRONG — the engine did not"
 				   " confirm it\r\n");
+			if (on) {
+				unsigned unknown;
+
+				kputs("UrMach x86-64:   ");
+				kputdec(iommu_ids_passing(&unknown));
+				kputs(" of 65536 ids pass through, each until its"
+				      " device is claimed, and ");
+				kputdec(unknown);
+				kputs(unknown == 0
+				      ? " of them are sent by nothing known (#610)\r\n"
+				      : " of them are sent by nothing known, WRONG —"
+					" a device that comes to send under one goes"
+					" round its domain (#610)\r\n");
+			}
 
 			/*
 			 * #683: what a predecessor left translating, turned off

@@ -1632,6 +1632,44 @@ int iommu_amd_attach(uint16_t bdf, const struct iommu_domain *d)
 	return iommu_amd_entry_install(dt, bdf, want, amd_forget_device, ask);
 }
 
+/*
+ * #610: the device table entry of every id with no bit in `ids', blocked and
+ * read back; its interrupt half, which -i may have written, stays.
+ */
+int iommu_amd_close_ids(const uint8_t *ids)
+{
+	volatile uint64_t *dt = (volatile uint64_t *)(uintptr_t)
+				phys_to_direct(iommu_tables()->root);
+	uint64_t none[AMD_DTE_WORDS];
+
+	iommu_amd_dte_blocked(IOMMU_DOMAIN_PASSTHROUGH, none);
+	for (unsigned id = 0; id < AMD_DEVICE_IDS; id++) {
+		if ((ids[id >> 3] >> (id & 7)) & 1u)
+			continue;
+		dt[id * AMD_DTE_WORDS + 0] = none[0];
+		dt[id * AMD_DTE_WORDS + 1] = none[1];
+		if (dt[id * AMD_DTE_WORDS + 0] != none[0]
+		    || dt[id * AMD_DTE_WORDS + 1] != none[1])
+			return 0;
+	}
+	amd_devtab_written(dt, 0, AMD_DEVICE_IDS);	/* C7 */
+	return 1;
+}
+
+/* #610: whether the engine refuses every read and write of this id. */
+int iommu_amd_blocks(uint16_t bdf)
+{
+	const struct iommu_tables *t = iommu_tables();
+	uint64_t entry;
+
+	if (t->root == 0)
+		return 0;
+	entry = ((const volatile uint64_t *)(uintptr_t)phys_to_direct(t->root))
+		[(unsigned)bdf * AMD_DTE_WORDS + 0];
+	return (entry & (AMD_DTE_V | AMD_DTE_TV)) == (AMD_DTE_V | AMD_DTE_TV)
+	       && (entry & (AMD_DTE_IR | AMD_DTE_IW)) == 0;
+}
+
 int iommu_amd_detach(uint16_t bdf)
 {
 	const struct iommu_tables *t = iommu_tables();

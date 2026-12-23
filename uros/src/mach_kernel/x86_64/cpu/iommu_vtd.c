@@ -1106,6 +1106,60 @@ int iommu_vtd_entry_install(volatile uint64_t *slot, const uint64_t want[2],
 	return forget(arg) ? IOMMU_ATTACH_UNDONE : IOMMU_ATTACH_STUCK;
 }
 
+/*
+ * #610: the context entry of every id with no bit in `ids', blocked and read
+ * back.  A bus with no table is blocked whole already.
+ */
+int iommu_vtd_close_ids(const uint8_t *ids)
+{
+	volatile uint64_t *root = (volatile uint64_t *)(uintptr_t)
+				  phys_to_direct(iommu_tables()->root);
+	uint64_t none[VTD_ENTRY_WORDS];
+
+	iommu_vtd_context_blocked(none);
+	for (unsigned bus = 0; bus < VTD_BUSES; bus++) {
+		uint64_t ctx_pa = root[bus * VTD_ENTRY_WORDS + 0];
+		volatile uint64_t *ctx;
+
+		if ((ctx_pa & VTD_ROOT_PRESENT) == 0)
+			continue;
+		ctx_pa &= VTD_CTX_SSPTPTR_MASK;
+		ctx = (volatile uint64_t *)(uintptr_t)phys_to_direct(ctx_pa);
+		for (unsigned fn = 0; fn < VTD_DEVFNS; fn++) {
+			unsigned id = (bus << 8) | fn;
+
+			if ((ids[id >> 3] >> (id & 7)) & 1u)
+				continue;
+			ctx[fn * VTD_ENTRY_WORDS + 0] = none[0];
+			ctx[fn * VTD_ENTRY_WORDS + 1] = none[1];
+			if (ctx[fn * VTD_ENTRY_WORDS + 0] != none[0]
+			    || ctx[fn * VTD_ENTRY_WORDS + 1] != none[1])
+				return 0;
+		}
+		iommu_table_frame_written(ctx_pa);	/* C7 */
+	}
+	return 1;
+}
+
+/* #610: whether the engine reads this id's requests as nobody's. */
+int iommu_vtd_blocks(uint16_t bdf)
+{
+	const struct iommu_tables *t = iommu_tables();
+	const volatile uint64_t *root, *ctx;
+	uint64_t at;
+
+	if (t->root == 0)
+		return 0;
+	root = (const volatile uint64_t *)(uintptr_t)phys_to_direct(t->root);
+	at = root[(unsigned)(bdf >> 8) * VTD_ENTRY_WORDS + 0];
+	if ((at & VTD_ROOT_PRESENT) == 0)
+		return 1;
+	ctx = (const volatile uint64_t *)(uintptr_t)
+	      phys_to_direct(at & VTD_CTX_SSPTPTR_MASK);
+	return (ctx[(unsigned)(bdf & 0xFF) * VTD_ENTRY_WORDS + 0]
+		& VTD_CTX_PRESENT) == 0;
+}
+
 int iommu_vtd_detach(uint16_t bdf)
 {
 	const struct iommu_tables *t = iommu_tables();
