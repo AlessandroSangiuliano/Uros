@@ -637,9 +637,10 @@ What each device was granted is written down as its own. A buffer given back, or
 a claim that ends, takes out of the domain what that device had, and the domain
 is closed when none of them has a driver.
 
-Inside the domain, though, each device reaches what any of them was granted. So
-the rule for devices that nothing keeps apart, below, holds for a group as well:
-it has one holder, or two whose capabilities both allow it. When a claim of one
+Inside the domain, though, each device reaches what any of them was granted, and
+each can raise the interrupts of the others, whose entries are checked by the
+same id. So the rule for devices that nothing keeps apart, below, holds for a
+group as well: it has one holder, or two whose capabilities both allow it. When a claim of one
 ends while another has a driver, the kernel turns its bus mastering off, since
 the domain it is still in holds the other's buffers.
 
@@ -664,15 +665,16 @@ found.
 Where the hardware has nothing to turn on, those devices have **one holder**: a
 claim is refused while another task holds one that nothing keeps apart from it,
 since the driver of one could drive the other. Each still has a domain of its
-own, unless they share an id. When a claim of one ends, its bus mastering is turned off as well, because
-its domain does not stop what it sends its neighbours.
+own, unless they share an id. When a claim of one ends, its bus mastering is
+turned off as well, because its domain does not stop what it sends its
+neighbours.
 
 🔑 **Or two, where the policy lets both (`CAP_OP_PCI_BESIDE`, #1181).** One holder
 is one task for all the drivers of those devices, and one that dies takes the
 others with it. In a laptop that has its graphics, USB, audio and disks in one
 chip, that is all of them. The system's own drivers are trusted with each
-other's devices, and with each other's buffers where the devices share a domain,
-so their capabilities carry a permission beside the operations, and a claim is
+other's devices, and with each other's buffers and interrupts where the devices
+share a domain, so their capabilities carry a permission beside the operations, and a claim is
 given next to another task's when **both** have it: each driver is exposed to the
 other. The kernel names the pair as it gives the claim. The
 permission is in the HAL's `delegatable` line, for the drivers it starts, and in
@@ -1177,9 +1179,9 @@ Stated so nobody reads this document as a description of a finished system.
 - **Budgets do not exist.** `RESOURCE_BUDGET` is a reserved number.
 - **The devices of a group are kept from the machine, and not from each other
   (#1179).** Those behind one PCI bridge have one domain, because the engine
-  cannot tell them apart, and each reaches the buffers of the others. No software
-  can change that. The kernel gives them to one task, or to two that the policy
-  trusts with each other's buffers (§6.3).
+  cannot tell them apart, and each reaches the buffers of the others and can raise
+  their interrupts. No software can change that. The kernel gives them to one
+  task, or to two that the policy trusts with each other's devices (§6.3).
 - **In a group the first driver decides how addresses are given (#1179).** A
   device that must be programmed with physical addresses is refused them once
   another of its group has buffers at other addresses. QEMU's legacy virtio is the
