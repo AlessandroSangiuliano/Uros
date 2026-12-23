@@ -5748,18 +5748,30 @@ claim_end_begin_locked(unsigned int i)
  * back: the device leaves its domain, the holder's reference goes, and the
  * device may be claimed again.  A domain that could not be released is said,
  * and tried again by the next claim, which has the device only if it goes.
+ *
+ * #610: and how the device is left is said, where the machine confines any: it
+ * was said to reach nothing by every end of a claim, before its domain had gone
+ * and of a device that no domain can be given to.
  */
 static void
 claim_end_finish(unsigned int i, natural_t bdf, task_t holder)
 {
-	int out;
+	int out, closed;
 
 	mutex_lock(&device_table_lock);
 	out = device_leaves_its_domain_locked(bdf);
+	closed = device_md_dma_reach(bdf) == DEVICE_DMA_CLOSED;
 	device_claim[i].bdf = DEVICE_DMA_NO_BDF;
 	mutex_unlock(&device_table_lock);
 	thread_wakeup((event_t)&device_claim[i]);
 
+	if (out && bdf != DEVICE_BDF_BUS && device_md_dma_isolates())
+		printf("device: %02x:%02x.%u is left %s (#610)\n",
+		       (unsigned)(bdf >> 8), (unsigned)((bdf >> 3) & 0x1F),
+		       (unsigned)(bdf & 7), closed
+		       ? "closed: it reaches no memory it is not granted"
+		       : "NOT CONFINED, as it was: its DMA reaches whatever "
+			 "address it holds");
 	if (!out)
 		printf("device: %02x:%02x.%u could not be taken out of the "
 		       "domain of the claim that ended -- the next claim tries "
@@ -5948,8 +5960,7 @@ device_master_cap_revoked(uint64_t cap_id)
 		mutex_unlock(&device_table_lock);
 
 		printf("device: the capability behind %02x:%02x.%u was revoked "
-		       "— the claim is dropped and the device is left reaching "
-		       "nothing\n",
+		       "— the claim is dropped\n",
 		       (unsigned)(bdf >> 8), (unsigned)((bdf >> 3) & 0x1F),
 		       (unsigned)(bdf & 7));
 
@@ -6171,8 +6182,7 @@ device_master_task_terminating(task_t task)
 		mutex_unlock(&device_table_lock);
 
 		printf("device: task 0x%lx died driving %02x:%02x.%u — the "
-		       "claim is dropped and the device is left reaching "
-		       "nothing\n", (unsigned long)task,
+		       "claim is dropped\n", (unsigned long)task,
 		       (unsigned)(bdf >> 8), (unsigned)((bdf >> 3) & 0x1F),
 		       (unsigned)(bdf & 7));
 
