@@ -1,0 +1,19 @@
+Kind: ablation
+Issue: #610
+Over: 610-widen-line-claimed-first.patch
+Takes out: check_irq_owner()'s look past the first claim that raises a line -- a driver is refused its own device's line where another task's device raises it too and was claimed into an earlier entry
+Run: --iommu intel --entry 16 600 -smp 1
+Expect: irq_claim_test: \[23\] WRONG — the card's line was refused with KERN_NO_ACCESS while the card was this task's
+
+diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
+index 6838400dd..a1c780d1f 100644
+--- a/uros/src/mach_kernel/device/device_master.c
++++ b/uros/src/mach_kernel/device/device_master.c
+@@ -1344,6 +1344,7 @@ check_irq_owner(unsigned int irq, natural_t *bdf_out)
+ 			break;
+ 		}
+ 		other_bdf = bdf;
++		break;
+ 	}
+ 	urmach_rcu_read_unlock();
+ 
