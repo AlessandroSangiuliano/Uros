@@ -3,7 +3,7 @@ Issue: #610
 Takes out: the empty table an AMD device that reaches nothing walks -- its entry is translation mode 000b with no permission, which refuses every request as well, and which QEMU's engine refuses without logging: the driver is told that nothing was refused
 Run: --iommu amd --edu --entry 70 600 -smp 4
 Expect: iommu words decoded and encoded, [1-9][0-9]* wrong — WRONG, the kernel disagrees with the specifications: the two vendors' empty entries
-Expect: edu_probe@[0-9a-f:.]+: WRONG -- claimed and given no buffer yet, the device was told to read memory at 0x100000, and nothing refused it
+Expect: edu_probe@[0-9a-f:.]+: WRONG -- before its first buffer the device was told to read memory at 0x100000, and nothing refused it
 
 diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu_amd.c b/uros/src/mach_kernel/x86_64/cpu/iommu_amd.c
 index 5ae891c00..68f70f0a5 100644

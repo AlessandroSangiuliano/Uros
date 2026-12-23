@@ -2,7 +2,7 @@ Kind: ablation
 Issue: #610
 Takes out: the block written when a claim closes a device -- the claim is told it is closed, and its entry passes through still
 Run: --iommu amd --edu --entry 70 600 -smp 4
-Expect: edu_probe@[0-9a-f:.]+: WRONG -- claimed and given no buffer yet, the device was told to read memory at 0x100000, and nothing refused it
+Expect: edu_probe@[0-9a-f:.]+: WRONG -- before its first buffer the device was told to read memory at 0x100000, and nothing refused it
 
 diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu.c b/uros/src/mach_kernel/x86_64/cpu/iommu.c
 index 067315e14..1a88f82ef 100644

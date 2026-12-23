@@ -348,17 +348,16 @@ edu_was_closed(struct driver *d, enum driver_dma_verdict verdict)
 		return 0;
 	}
 	if (verdict != DRIVER_DMA_REFUSED) {
-		driver_log(d, "WRONG -- claimed and given no buffer yet, the "
-			   "device was told to read memory at 0x%x, and %s "
-			   "(#610)", EDU_NOT_GIVEN,
+		driver_log(d, "WRONG -- before its first buffer the device was "
+			   "told to read memory at 0x%x, and %s (#610)",
+			   EDU_NOT_GIVEN,
 			   verdict == DRIVER_DMA_UNKNOWN
 			   ? "the kernel cannot say that it refused it"
 			   : "nothing refused it");
 		return -1;
 	}
-	driver_log(d, "claimed and given no buffer yet, the device was told to "
-		   "read memory at 0x%x, and was refused it (#610)",
-		   EDU_NOT_GIVEN);
+	driver_log(d, "before its first buffer the device was told to read "
+		   "memory at 0x%x, and was refused it (#610)", EDU_NOT_GIVEN);
 	return 0;
 }
 
