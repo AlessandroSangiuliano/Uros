@@ -3,7 +3,8 @@ Issue: #1067
 Takes out: the release kernel's question of census=1 -- the census runs on every idle pass of a release kernel again, asked or not, as it did before #1067
 Script: scripts/census-release-check.sh
 Premise: census-release: 71: census=1: [0-9]+ periodic report
-Note: the reference build must be a release one, UROS_ABLATE_REF_BUILD at a build with UROS_KERNEL_FLAVOR=release: a development build takes the census in every boot, and the check says NOT ASKED of it, which the Premise does not take
+Option: -DUROS_KERNEL_FLAVOR=release
+Note: its Option: makes each arm's build a release one, whatever the reference: a development build takes the census in every boot, and the check says NOT ASKED of it and exits 4, which the Premise does not take.  Without it the reference had to be a release build, and over the preset's no boot of it was asked, on OMEGA on 22/12 as in a sweep (#1010)
 Expect: census-release: 14: .* -- WRONG
 
 diff --git a/uros/src/mach_kernel/x86_64/cpu/quiet_census.c b/uros/src/mach_kernel/x86_64/cpu/quiet_census.c
