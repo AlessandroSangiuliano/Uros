@@ -39,24 +39,15 @@
 #define	ACS_CAP_HOPS	480u
 
 /*
- * 🔴 INTEL'S 100 AND C230 SERIES HAVE THE CONTROL REGISTER A DWORD FURTHER ON,
- * where the others keep the egress vector, and what is written where the ECN
- * puts it stays zero: "ACS aware software must account for and access ACSCTLR
- * at Offset 0x148 as documented in the Datasheet" (332692-015, erratum 23;
- * the registers are 332691's 12.1.48 and 12.1.49).  Their twenty root ports are
- * A110 to A11F and A167 to A16A (332690, the PCH-H's device ids).
+ * 🔴 SOME OF INTEL'S ROOT PORTS HAVE THE CONTROL REGISTER A DWORD FURTHER ON,
+ * where others keep the egress vector, and what is written where the ECN puts
+ * it stays zero: "ACS aware software must account for and access ACSCTLR at
+ * Offset 0x148 as documented in the Datasheet" (332692-015, erratum 23, the 100
+ * and C230 series; 335194-006, erratum 22, the 200, X299 and Z370).  No one
+ * document has all of those it is so of, and the port is asked instead: the
+ * register is the one that takes what is written to it.
  */
 #define	ACS_LATE_CONTROL	0x08	/* from the capability */
-
-static int
-control_is_late(uint32_t id)
-{
-	uint32_t device = id >> 16;
-
-	return (id & 0xFFFFu) == 0x8086u
-	    && ((device >= 0xA110u && device <= 0xA11Fu)
-		|| (device >= 0xA167u && device <= 0xA16Au));
-}
 
 #define	ACS_BUS(bdf)	((uint8_t)((bdf) >> 8))
 #define	ACS_DEV(bdf)	((uint8_t)(((bdf) >> 3) & 0x1F))
@@ -79,6 +70,16 @@ type_of(pci_tree_read_fn read, void *arg, uint16_t bdf)
 {
 	return pci_tree_express_type(read, arg, ACS_BUS(bdf), ACS_DEV(bdf),
 				     ACS_FUNC(bdf));
+}
+
+/* Whether a function is one whose control may be further on: the egress vector
+ * is not there, and it is one of Intel's root ports. */
+static int
+may_be_late(pci_tree_read_fn read, void *arg, uint16_t bdf, uint16_t offers)
+{
+	return !(offers & PCI_ACS_EGRESS)
+	    && (rd(read, arg, bdf, PCI_VENDOR_ID) & 0xFFFFu) == 0x8086u
+	    && type_of(read, arg, bdf) == PCI_EXP_TYPE_ROOT_PORT;
 }
 
 /*
@@ -120,29 +121,54 @@ pci_acs_of(pci_tree_read_fn read, void *arg, uint16_t bdf)
 
 	regs = rd(read, arg, bdf, a.at + PCI_ACS_REGS);
 	a.offers = regs & PCI_ACS_MASK;
-	if (control_is_late(rd(read, arg, bdf, PCI_VENDOR_ID)))
-		regs = rd(read, arg, bdf, a.at + ACS_LATE_CONTROL) << 16;
 	a.on = (regs >> 16) & PCI_ACS_MASK;
+	if (a.on == 0 && may_be_late(read, arg, bdf, a.offers)) {
+		regs = rd(read, arg, bdf, a.at + ACS_LATE_CONTROL);
+		if ((regs & ~PCI_ACS_MASK) == 0)
+			a.on = (uint16_t)regs;
+	}
 	return a;
 }
 
-/* One function set as this file wants it.  Zero when it does not stay so. */
+static int
+takes(pci_tree_read_fn read, pci_acs_write_fn write, void *arg, uint16_t bdf,
+      uint16_t reg, uint32_t value)
+{
+	write(ACS_BUS(bdf), ACS_DEV(bdf), ACS_FUNC(bdf), reg, value, arg);
+	return rd(read, arg, bdf, reg) == value;
+}
+
+/*
+ * One function set as this file wants it.  Zero when it does not stay so.
+ *
+ * ⚠️ Further on, a register that reads as asked is not yet the control: it is
+ * when it takes zero, and then what is asked.  One that is something else is
+ * left as it was found.
+ */
 static int
 turn_on(pci_tree_read_fn read, pci_acs_write_fn write, void *arg, uint16_t bdf,
 	const struct pci_acs *a)
 {
-	int late = control_is_late(rd(read, arg, bdf, PCI_VENDOR_ID));
-	uint16_t reg = a->at + (late ? ACS_LATE_CONTROL : PCI_ACS_REGS);
-	uint32_t was = rd(read, arg, bdf, reg);
-	uint32_t control = late ? was : was >> 16;
-	uint16_t want = a->offers & ACS_APART, on;
+	uint16_t want = a->offers & ACS_APART, late = a->at + ACS_LATE_CONTROL;
+	uint32_t regs = rd(read, arg, bdf, a->at + PCI_ACS_REGS), was;
+	uint32_t control = ((regs >> 16) & ~ACS_ACROSS) | want;
 
-	control = (control & ~(uint32_t)ACS_ACROSS) | want;
-	write(ACS_BUS(bdf), ACS_DEV(bdf), ACS_FUNC(bdf), reg,
-	      late ? control : (control << 16) | (was & 0xFFFFu), arg);
+	write(ACS_BUS(bdf), ACS_DEV(bdf), ACS_FUNC(bdf), a->at + PCI_ACS_REGS,
+	      (control << 16) | (regs & 0xFFFFu), arg);
+	control = rd(read, arg, bdf, a->at + PCI_ACS_REGS) >> 16;
+	if ((control & want) == want)
+		return (control & ACS_ACROSS) == 0;
+	if ((control & PCI_ACS_MASK) != 0 || !may_be_late(read, arg, bdf, a->offers))
+		return 0;
 
-	on = pci_acs_of(read, arg, bdf).on;
-	return (on & want) == want && (on & ACS_ACROSS) == 0;
+	was = rd(read, arg, bdf, late);
+	if ((was & ~PCI_ACS_MASK) == 0
+	    && takes(read, write, arg, bdf, late, 0)
+	    && takes(read, write, arg, bdf, late,
+		     (was & PCI_ACS_TRANSLATED) | want))
+		return 1;
+	write(ACS_BUS(bdf), ACS_DEV(bdf), ACS_FUNC(bdf), late, was, arg);
+	return 0;
 }
 
 /* A root port, or one of a switch's away from the root. */
@@ -242,32 +268,17 @@ join(const struct pci_above *above, uint8_t *joined, unsigned bus, uint8_t name)
  *
  * One that offers the redirect says that it does ("must be implemented by Root
  * Ports that support peer-to-peer traffic with other Root Ports", the ECN,
- * §6.11.1.1): where it did not turn on, nothing says which others it reaches,
- * and what is below each of them is one set.  One that has the capability and
+ * §6.11.1.1): where one did not stay as asked (`loose'), nothing says which
+ * others it reaches, and what is below each is one set.  One that has it and
  * no redirect in it reaches none.  One without the capability is taken at its
  * word for the root complex, unless it is a function of a device with other
  * ports: those may reach each other inside it, and it does not say.
  */
 static void
 root_ports(pci_tree_read_fn read, void *arg, const struct pci_above *above,
-	   uint8_t *joined)
+	   uint8_t *joined, int loose)
 {
-	int every = 0;
 	uint8_t first = 0;
-
-	for (unsigned b = 1; b < PCI_TREE_BUSES; b++) {
-		struct pci_acs a;
-
-		if (above[b].kind != PCI_ABOVE_PORT
-		    || type_of(read, arg, above[b].bridge)
-		       != PCI_EXP_TYPE_ROOT_PORT)
-			continue;
-		if (first == 0)
-			first = (uint8_t)b;
-		a = pci_acs_of(read, arg, above[b].bridge);
-		if ((a.offers & PCI_ACS_REDIRECT) && !redirects(&a))
-			every = 1;
-	}
 
 	for (unsigned b = 1; b < PCI_TREE_BUSES; b++) {
 		uint8_t name = 0;
@@ -277,6 +288,8 @@ root_ports(pci_tree_read_fn read, void *arg, const struct pci_above *above,
 		    || type_of(read, arg, above[b].bridge)
 		       != PCI_EXP_TYPE_ROOT_PORT)
 			continue;
+		if (first == 0)
+			first = (uint8_t)b;
 		for (unsigned c = 1; c < PCI_TREE_BUSES; c++) {
 			if (above[c].kind != PCI_ABOVE_PORT
 			    || above[c].bridge >> 3 != above[b].bridge >> 3)
@@ -287,7 +300,7 @@ root_ports(pci_tree_read_fn read, void *arg, const struct pci_above *above,
 			if (pci_acs_of(read, arg, above[c].bridge).at == 0)
 				silent++;
 		}
-		if (every)
+		if (loose)
 			join(above, joined, b, first);
 		else if (beside > 1 && silent != 0)
 			join(above, joined, b, name);
@@ -299,6 +312,8 @@ pci_acs_turn_on(pci_tree_read_fn read, pci_acs_write_fn write, void *arg,
 		const struct pci_above above[PCI_TREE_BUSES],
 		uint8_t joined[PCI_TREE_BUSES], struct pci_acs_count *n)
 {
+	int loose = 0;
+
 	*n = (struct pci_acs_count){ 0 };
 
 	for (unsigned f = 0; f < 0x10000u; f++) {
@@ -317,8 +332,12 @@ pci_acs_turn_on(pci_tree_read_fn read, pci_acs_write_fn write, void *arg,
 		if (a.at == 0)
 			continue;
 		n->have++;
-		if (!turn_on(read, write, arg, (uint16_t)f, &a))
-			n->refused++;
+		if (turn_on(read, write, arg, (uint16_t)f, &a))
+			continue;
+		n->refused++;
+		if ((a.offers & PCI_ACS_REDIRECT)
+		    && type_of(read, arg, (uint16_t)f) == PCI_EXP_TYPE_ROOT_PORT)
+			loose = 1;
 	}
 
 	/*
@@ -342,7 +361,7 @@ pci_acs_turn_on(pci_tree_read_fn read, pci_acs_write_fn write, void *arg,
 		if (!apart)
 			join(above, joined, b, (uint8_t)b);
 	}
-	root_ports(read, arg, above, joined);
+	root_ports(read, arg, above, joined, loose);
 
 	for (unsigned b = 1; b < PCI_TREE_BUSES; b++) {
 		if (joined[b] != 0)
@@ -413,8 +432,8 @@ pci_acs_passes_any_id(uint16_t bdf)
  *	bus 0	01.0	a root port, to bus 1.  Error reporting first in its
  *			list; firmware left E, T and B on
  *		02.0	a root port without the capability, to bus 2
- *		03.0	one of Intel's 100 series, to bus 3
- *		04.0	the same, to buses 4 to 7
+ *		03.0	one of Intel's, its control a dword further on, to bus 3
+ *		04.0	the same, and one that no document names, to buses 4 to 7
  *		05.0	a root port, to buses 8 to 11
  *		06.0	a root port, to buses 12 to 15
  *		1c.0	two root ports of one device without the capability,
@@ -441,8 +460,10 @@ pci_acs_passes_any_id(uint16_t bdf)
  *	bus 18	00.0	a PCI Express to PCI bridge, to bus 19
  *	buses 6 7 11 14 15 16 17 20	00.0	an endpoint; bus 19, two
  *
- * And another, of two root ports: 01.0 offers the redirect and never turns it
- * on, 02.0 does; buses 1 and 2.
+ * And another, of three root ports that offer the redirect, to buses 1, 2 and
+ * 3, and 02.0 alone takes it.  01.0 takes it a dword further on, and is not
+ * Intel's: what is there nobody knows.  03.0 is, and what it has there reads as
+ * asked and does not change.
  */
 #define	SPACE_FN(b, d, f)	(uint16_t)(((b) << 8) | ((d) << 3) | (f))
 
@@ -476,10 +497,11 @@ struct space {
 	SPACE_CAP(fn, at, PCI_EXT_CAP_ID_ACS, 0),			\
 	{ fn, (at) + PCI_ACS_REGS, ((uint32_t)(left) << 16) | (offers),	\
 	  (uint32_t)(takes) << 16 }
-#define	SPACE_LATE(fn)		/* as 332691 has it, at 140h */		\
+/* Its control a dword further on (332691 has it so at 140h), reading `is'. */
+#define	SPACE_LATE(fn, is, takes)					\
 	SPACE_CAP(fn, 0x100, PCI_EXT_CAP_ID_ACS, 0),			\
 	{ fn, 0x104, 0x0F, 0 },						\
-	{ fn, 0x108, 0, 0x0F }
+	{ fn, 0x108, is, takes }
 #define	SPACE_ID	0x000C1B36u
 #define	SPACE_FULL	(ACS_APART | PCI_ACS_TRANSLATED | PCI_ACS_DIRECT)
 
@@ -490,9 +512,9 @@ static struct space_dword space_one[] = {
 		  ACS_ACROSS | PCI_ACS_TRANSLATED, PCI_ACS_MASK),
 	SPACE_PORT(SPACE_FN(0, 2, 0), SPACE_ID, PCI_EXP_TYPE_ROOT_PORT, 2, 2),
 	SPACE_PORT(SPACE_FN(0, 3, 0), 0xA1148086u, PCI_EXP_TYPE_ROOT_PORT, 3, 3),
-	SPACE_LATE(SPACE_FN(0, 3, 0)),
-	SPACE_PORT(SPACE_FN(0, 4, 0), 0xA1678086u, PCI_EXP_TYPE_ROOT_PORT, 4, 7),
-	SPACE_LATE(SPACE_FN(0, 4, 0)),
+	SPACE_LATE(SPACE_FN(0, 3, 0), 0, 0x0F),
+	SPACE_PORT(SPACE_FN(0, 4, 0), 0x12348086u, PCI_EXP_TYPE_ROOT_PORT, 4, 7),
+	SPACE_LATE(SPACE_FN(0, 4, 0), 0, 0x0F),
 	SPACE_PORT(SPACE_FN(0, 5, 0), SPACE_ID, PCI_EXP_TYPE_ROOT_PORT, 8, 11),
 	SPACE_ACS(SPACE_FN(0, 5, 0), 0x100, SPACE_FULL, 0, SPACE_FULL),
 	SPACE_PORT(SPACE_FN(0, 6, 0), SPACE_ID, PCI_EXP_TYPE_ROOT_PORT, 12, 15),
@@ -545,10 +567,13 @@ static struct space_dword space_one[] = {
 
 static struct space_dword space_two[] = {
 	SPACE_PORT(SPACE_FN(0, 1, 0), SPACE_ID, PCI_EXP_TYPE_ROOT_PORT, 1, 1),
-	SPACE_ACS(SPACE_FN(0, 1, 0), 0x100, SPACE_FULL, 0, 0),
+	SPACE_LATE(SPACE_FN(0, 1, 0), 0, 0x0F),
 	SPACE_PORT(SPACE_FN(0, 2, 0), SPACE_ID, PCI_EXP_TYPE_ROOT_PORT, 2, 2),
 	SPACE_ACS(SPACE_FN(0, 2, 0), 0x100, SPACE_FULL, 0, SPACE_FULL),
+	SPACE_PORT(SPACE_FN(0, 3, 0), 0x12348086u, PCI_EXP_TYPE_ROOT_PORT, 3, 3),
+	SPACE_LATE(SPACE_FN(0, 3, 0), 0x0F, 0),
 	SPACE_END(SPACE_FN(1, 0, 0)), SPACE_END(SPACE_FN(2, 0, 0)),
+	SPACE_END(SPACE_FN(3, 0, 0)),
 };
 
 /* As the two readers of configuration space: a register nobody wrote down is
@@ -661,9 +686,10 @@ pci_acs_check(unsigned *ran, unsigned *wrong)
 
 	pci_tree_walk(space_read, &two, above);
 	pci_acs_turn_on(space_read, space_write, &two, above, joined, &n);
-	asked += 2;
-	bad += n.have != 2 || n.refused != 1;
+	asked += 3;
+	bad += n.have != 3 || n.refused != 2;
 	bad += apart_in(joined, SPACE_FN(1, 0, 0), SPACE_FN(2, 0, 0)) != 0;
+	bad += apart_in(joined, SPACE_FN(2, 0, 0), SPACE_FN(3, 0, 0)) != 0;
 
 	*ran = asked;
 	*wrong = bad;
