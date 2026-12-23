@@ -245,6 +245,15 @@ LOST=0 UNSEEN=0 LOST_WHERE=""
 #             the two, which the firmware puts from 4 GiB up: each edu's first
 #             buffer has the address after it, where a domain's begin at it
 #             (#1181)
+#   group     the harness's verdict, with an edu and an xHCI controller behind
+#             one bridge (--bridge): the kernel asked the group they are for a
+#             domain and a message, and pci_group_test's eight arms passed --
+#             what "harness" would pass a test that found no such board and said
+#             NOT ASKED (#1179)
+#   edus      the harness's verdict, with two edu devices behind one bridge
+#             (--bridge edus): the HAL's driver of each drives it, the second is
+#             given beside the first, and both have their buffers in one domain,
+#             the addresses of a domain given to each in turn (#1179)
 #   msix      the harness's verdict, with the 82574L in place of the default
 #             board's card (--e1000e): irq_claim_test's message-signalled
 #             arms took a slot of 16 and up on the card it owns, gave it
@@ -361,6 +370,10 @@ ENTRIES="
 38 harness --iommu_intel
 36 harness --iommu_amd
 36 apart --iommu_amd_--switch
+36 group --iommu_intel_--bridge_pci
+36 group --bridge_pcie_--iommu_intel-eim
+36 group --iommu_amd_--bridge_pcie
+36 group --bridge_pci_--iommu_amd-xt
 37 harness --iommu_amd
 38 harness --iommu_amd
 38 hpetfsb --iommu_intel_--hpet_fsb
@@ -455,6 +468,7 @@ ENTRIES="
 70 chora --testdev_--edu_--iommu_intel
 70 chora --testdev_--edu_--iommu_amd
 70 beside --iommu_intel_--edu-pair
+70 edus --iommu_intel_--bridge_edus
 "
 
 # Not run, and why -- said on every run so the list cannot shrink in silence.
@@ -1308,6 +1322,15 @@ judge() {	# entry verdict log-of-the-harness full-log accelerator -smp
 		grep -aqE 'device: [0-9a-f]{2}:[0-9a-f]{2}\.[01] is given beside 1 device\(s\) of other tasks .* \(edu_probe@' "$f" &&
 		grep -aq 'no buffer is given an address from 0x0000000100000000 to 0x00000001ffffffff, which ' "$f" &&
 		[ "$(grep -aoE 'edu_probe@[0-9a-f]{2}:[0-9a-f]{2}\.[01]: a DMA round trip of 4096 bytes through the device.s buffer, at device address 0x200000000: ' "$f" | sort -u | wc -l)" = 2 ] ;;
+	# #1179: what shares an id has one domain, on the board that has some; and
+	# of two that have a driver each, no two first buffers have one address.
+	group)	harness_ended "$h" &&
+		grep -aqE 'startup: iommu: 1 group\(s\) of 2 functions in all, .*: each group was closed as one, given one domain, and let go of -- PASS' "$f" &&
+		grep -aq 'pci_group_test: 8 of 8 arms passed' "$f" ;;
+	edus)	harness_ended "$h" &&
+		[ "$(grep -aoE 'edu_probe@[0-9a-f]{2}:0[12]\.0: edu_probe drives the device' "$f" | sort -u | wc -l)" = 2 ] &&
+		grep -aqE 'device: [0-9a-f]{2}:0[12]\.0 is given beside 1 device\(s\) of other tasks .* \(edu_probe@' "$f" &&
+		[ "$(grep -aoE 'iommu: [0-9a-f]{2}:0[12]\.0 is now in the one domain of its group, and sees its first buffer at 0x10000[01]000 ' "$f" | grep -oE '0x[0-9a-f]+' | sort -u | wc -l)" = 2 ] ;;
 	# #590: irq_claim_test's message-signalled arms on a card that has a
 	# message to give -- a slot the kernel chose, 16 and up, given back,
 	# and rung by the card.  A NOT ASKED passes the harness and asks

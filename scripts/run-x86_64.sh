@@ -1186,6 +1186,10 @@ must_report 'pci_apart_test: started' 'pci_apart_test: [0-9]* of [0-9]* arms pas
 	'It asks the HAL for five xHCI controllers (--switch), and where there are not five it says so at once; with them it waits for the HAL'"'"'s name, for its other task'"'"'s and, once told to end, for that one'"'"'s death, so silence is a stop inside the HAL, cap_server or the kernel'"'"'s claims (#1181).' \
 	'pci_apart_test'
 
+must_report 'pci_group_test: started' 'pci_group_test: [0-9]* of [0-9]* arms passed' \
+	'It asks the HAL for an edu and an xHCI controller behind one bridge (--bridge), and where there are none it says so at once; with them it waits for the HAL'"'"'s name, for its other task'"'"'s, its answer and, once told to end, its death, and at most ten seconds for each transfer of the device, so silence is a stop inside the HAL, cap_server or the kernel'"'"'s claims and domains (#1179).' \
+	'pci_group_test'
+
 # #1181: under -I, what keeps devices apart is turned on once translation is.
 must_report 'I given: translation IS ON' 'requests between devices: access control turned on in [0-9]* of [0-9]* function' \
 	'Translation was turned on and the boot never said that requests between devices are sent up to the engine: the walk of the ports stopped, or was not made (#1181).' \
@@ -1856,6 +1860,7 @@ EDU_ARGS=""
 EDU_PAIR=""
 TESTDEV_ARGS=""
 SWITCH_ARGS=""
+BRIDGE_ARGS=""
 NIC_ARGS=""
 PIT_ARGS=""
 NO_PIT=0
@@ -1987,6 +1992,29 @@ while :; do
 		SWITCH_ARGS="$SWITCH_ARGS -device qemu-xhci,bus=sw4,addr=0.0,multifunction=on -device qemu-xhci,bus=sw4,addr=0.1"
 		SWITCH_ARGS="$SWITCH_ARGS -device pcie-root-port,id=sw5,chassis=5,slot=5 -device qemu-xhci,bus=sw5"
 		shift ;;
+	--bridge)
+		# #1179: a board with two devices behind one PCI bridge, whose
+		# requests carry one id, for pci_group_test: an edu, whose DMA it
+		# drives, and an xHCI controller, which it holds.  "pci" is a
+		# conventional bridge on the root complex, which sends all under
+		# its own id; "pcie" a PCI Express to PCI bridge behind a root
+		# port, which sends it under its secondary bus number; "edus" is
+		# that with two edu devices, for entry 70, whose HAL starts a
+		# driver for each.  It takes --iommu, whose board is a Q35.
+		case "${2:-}" in
+		pci)	BRIDGE_ARGS="-device i82801b11-bridge,id=br0,bus=pcie.0" ;;
+		pcie|edus)
+			BRIDGE_ARGS="-device pcie-root-port,id=br1,chassis=11,slot=11 -device pcie-pci-bridge,id=br0,bus=br1" ;;
+		*)	echo "usage: $0 --iommu intel|amd --bridge pci|pcie|edus [--entry <n>] [seconds] [qemu args]" >&2
+			exit 2 ;;
+		esac
+		BRIDGE_ARGS="$BRIDGE_ARGS -device edu,bus=br0,addr=1.0,dma_mask=0xffffffffffffffff"
+		if [ "$2" = edus ]; then
+			BRIDGE_ARGS="$BRIDGE_ARGS -device edu,bus=br0,addr=2.0,dma_mask=0xffffffffffffffff"
+		else
+			BRIDGE_ARGS="$BRIDGE_ARGS -device qemu-xhci,bus=br0,addr=2.0"
+		fi
+		shift 2 ;;
 	--kvm)
 		# 🔑 AN OPTION AND NOT A PASS-THROUGH FLAG (#567).
 		#
@@ -2658,7 +2686,7 @@ PIN=""
 # APICs of an earlier run under the same name would be read as this one's.
 rm -f "$LOG.walk.txt" "$LOG.lapic.txt"
 # shellcheck disable=SC2086
-$PIN qemu-system-x86_64 $CPU_ARGS $MEM_ARGS $DISK_ARGS $IOMMU_ARGS $PIT_ARGS $HPET_ARGS $EDU_ARGS $TESTDEV_ARGS $SWITCH_ARGS $NIC_ARGS $KVM_ARGS $SOCKET1_ARGS "$@" \
+$PIN qemu-system-x86_64 $CPU_ARGS $MEM_ARGS $DISK_ARGS $IOMMU_ARGS $PIT_ARGS $HPET_ARGS $EDU_ARGS $TESTDEV_ARGS $SWITCH_ARGS $BRIDGE_ARGS $NIC_ARGS $KVM_ARGS $SOCKET1_ARGS "$@" \
 	-qmp "unix:$QMP_SOCK,server=on,wait=off" \
 	-nographic -serial mon:stdio -no-reboot > "$LOG" 2> "$QERR" &
 QPID=$!
@@ -2908,6 +2936,7 @@ expected_reports() {
 		'dma_reclaim: started'  'dma_reclaim: [0-9]* of [0-9]* arms passed' \
 		'hal_bar: started'      'hal_bar: [0-9]* of [0-9]* arms passed' \
 		'pci_function_test: started' 'pci_function_test: [0-9]* of [0-9]* arms passed' \
+		'pci_group_test: started' 'pci_group_test: [0-9]* of [0-9]* arms passed' \
 		'fb_test: started' 'fb_test: [0-9]* of [0-9]* arms passed' \
 		'driver_port_test: started' 'driver_port_test: [0-9]* of [0-9]* arms passed' \
 		'driver_port_test: child: started' 'driver_port_test: child: [0-9]* of [0-9]* arms passed' \
