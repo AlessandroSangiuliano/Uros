@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #1181
+Takes out: the permission, from what the HAL gives the drivers it starts -- of two devices that nothing keeps apart one has its driver, and the other's is refused it
+Run: --iommu intel --edu-pair --entry 70 600 -smp 4
+Expect: edu_probe@[0-9a-f]{2}:[0-9a-f]{2}\.[01]: the claim on .* was refused
+
+diff --git a/uros/src/servers/hal_server/hal_modules.c b/uros/src/servers/hal_server/hal_modules.c
+index a278d82a8..b5a6c3118 100644
+--- a/uros/src/servers/hal_server/hal_modules.c
++++ b/uros/src/servers/hal_server/hal_modules.c
+@@ -387,8 +387,7 @@ chora_launch(struct chora_record *r)
+ 	 * would take the others with it.  The line of the HAL's manifest cuts
+ 	 * this, as it cuts the rest.
+ 	 */
+-	want.ops = CAP_OP_PCI_DMA_MAP | CAP_OP_PCI_MMIO_MAP | CAP_OP_PCI_IRQ
+-		   | CAP_OP_PCI_BESIDE;
++	want.ops = CAP_OP_PCI_DMA_MAP | CAP_OP_PCI_MMIO_MAP | CAP_OP_PCI_IRQ;
+ 	blen = cap_manifest_build("chora", &want, 1, NULL, 0, blob,
+ 				  sizeof blob);
+ 	if (blen == 0) {

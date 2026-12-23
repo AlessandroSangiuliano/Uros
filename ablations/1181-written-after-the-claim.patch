@@ -3,13 +3,13 @@ Issue: #1181
 Over: 1181-widen-written-as-it-ends.patch
 Takes out: the second look at the claim, in the hold that writes -- a command register written as the claim ends is written after it, when the device may be another task's
 Run: --iommu intel --switch --entry 16 600 -smp 1
-Expect: pci_apart_test: \[7\] .* was written: 
+Expect: pci_apart_test: \[8\] .* was written: 
 
 diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
-index 7cf08ed56..32b309101 100644
+index 089690df8..45454bd04 100644
 --- a/uros/src/mach_kernel/device/device_master.c
 +++ b/uros/src/mach_kernel/device/device_master.c
-@@ -1238,7 +1238,9 @@ ds_master_device_pci_config_write(
+@@ -1243,7 +1243,9 @@ ds_master_device_pci_config_write(
  
  	mutex_lock(&device_table_lock);
  	rights = cfg_rights_locked(bdf);

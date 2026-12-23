@@ -2,13 +2,13 @@ Kind: ablation
 Issue: #1181
 Takes out: the choice of the registers a task writes -- through a claim every one is, and with them access control, a function reset and the device's BARs
 Run: --iommu intel --switch --entry 16 600 -smp 1
-Expect: pci_apart_test: \[4\] .* -- WRONG
+Expect: pci_apart_test: \[5\] .* -- WRONG
 
 diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
-index cc5566aa9..7f9955749 100644
+index 15d02a2ae..df65f5534 100644
 --- a/uros/src/mach_kernel/device/device_master.c
 +++ b/uros/src/mach_kernel/device/device_master.c
-@@ -1143,10 +1143,9 @@ cfg_register_open(natural_t bdf, unsigned int reg, unsigned int rights)
+@@ -1148,10 +1148,9 @@ cfg_register_open(natural_t bdf, unsigned int reg, unsigned int rights)
  {
  	unsigned int slots = 0;
  

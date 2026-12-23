@@ -2,13 +2,13 @@ Kind: ablation
 Issue: #1181
 Takes out: the end of its bus mastering when the claim of a device ends that nothing keeps apart from another -- what its last driver had it send its neighbours goes on, and no domain stops it
 Run: --iommu intel --switch --entry 16 600 -smp 1
-Expect: pci_apart_test: \[6\] .* -- WRONG, still mastering the bus with no holder
+Expect: pci_apart_test: \[7\] .* -- WRONG, still mastering the bus with no holder
 
 diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
-index cc5566aa9..3e1111e67 100644
+index 15d02a2ae..df941c411 100644
 --- a/uros/src/mach_kernel/device/device_master.c
 +++ b/uros/src/mach_kernel/device/device_master.c
-@@ -5971,8 +5971,7 @@ claim_end_finish(unsigned int i, natural_t bdf, task_t holder)
+@@ -6031,8 +6031,7 @@ claim_end_finish(unsigned int i, natural_t bdf, task_t holder)
  	 * keeps apart from it, and the next to claim that one may be another
  	 * task.  So it sends nothing: whoever claims it next turns that on.
  	 */
