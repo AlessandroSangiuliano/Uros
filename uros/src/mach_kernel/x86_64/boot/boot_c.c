@@ -6943,6 +6943,29 @@ static void pci_cap_selftest(void)
  */
 
 /*
+ * A scope's device after a space, or, of a range, as AMD's tables give one, its
+ * first and its last (#610): it read as its first device alone.
+ */
+static void scope_say(const struct iommu_scope *sc)
+{
+	kputs(" ");
+	kputdec(sc->bus);
+	kputs(":");
+	kputdec(sc->dev);
+	kputs(".");
+	kputdec(sc->func);
+	if (sc->last_bus == sc->bus && sc->last_dev == sc->dev
+	    && sc->last_func == sc->func)
+		return;
+	kputs("-");
+	kputdec(sc->last_bus);
+	kputs(":");
+	kputdec(sc->last_dev);
+	kputs(".");
+	kputdec(sc->last_func);
+}
+
+/*
  * #598: waits sent through each intel queue under -I, one submission each --
  * more than the 256 slots of its ring, so the tail goes round it on the real
  * engine at least once.
@@ -7649,26 +7672,7 @@ static void iommu_selftest(void)
 				const struct iommu_scope *sc
 					= iommu_scope(u->scope_first + s);
 
-				kputs(" ");
-				kputdec(sc->bus);
-				kputs(":");
-				kputdec(sc->dev);
-				kputs(".");
-				kputdec(sc->func);
-				/*
-				 * A range, as AMD's tables give one (#610): it
-				 * read as its first device alone.
-				 */
-				if (sc->last_bus != sc->bus
-				    || sc->last_dev != sc->dev
-				    || sc->last_func != sc->func) {
-					kputs("-");
-					kputdec(sc->last_bus);
-					kputs(":");
-					kputdec(sc->last_dev);
-					kputs(".");
-					kputdec(sc->last_func);
-				}
+				scope_say(sc);
 				if (sc->kind == IOMMU_SCOPE_IOAPIC)
 					kputs("(ioapic)");
 				else if (sc->kind == IOMMU_SCOPE_HPET)
@@ -7898,10 +7902,9 @@ static void iommu_selftest(void)
 		const struct iommu_reserved *r = iommu_reserved(i);
 
 		/*
-		 * The regions firmware left devices running in.  Reported one
-		 * by one rather than counted, because stage 2 has to map every
-		 * one of them and a region that was counted and not named is a
-		 * region nobody maps.
+		 * The regions firmware left devices running in, one by one and
+		 * each with whose it is, because each is in the domain any of
+		 * them is given (#610): it said how many devices, and not which.
 		 */
 		kputs("UrMach x86-64:   reserved ");
 		kputhex64(r->base);
@@ -7913,6 +7916,8 @@ static void iommu_selftest(void)
 		} else {
 			kputdec(r->scope_count);
 			kputs(" device(s)");
+			for (unsigned s = 0; s < r->scope_count; s++)
+				scope_say(iommu_scope(r->scope_first + s));
 		}
 
 		/*

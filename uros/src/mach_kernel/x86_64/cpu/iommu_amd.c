@@ -2984,9 +2984,11 @@ int iommu_amd_irt_build(int x2apic)
  * prepares before -I turns the engine on, and a call that finds it on
  * refuses.
  *
- * ⚠️ A function behind a bridge may reach the engine under its bridge's
- * DeviceID, which the IVRS's alias entries say and this does not read: its
- * messages would land on the alias's entry.  No board here has one.
+ * ⚠️ A function that sends as another -- an alias entry of the IVRS says so, or
+ * a bridge between it and the engine -- has a table here that no message of its
+ * goes through: they go through the alias's, whose entries are closed or the
+ * alias's own.  So such a function is given no message at all
+ * (iommu_remap_msi(), #610).
  */
 static int	amd_prepared;
 static int	amd_remapping;
