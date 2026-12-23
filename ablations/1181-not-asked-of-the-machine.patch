@@ -6,15 +6,15 @@ Expect: pci_apart_test: \[2\] .* -- WRONG
 Expect: pci_apart_test: \[3\] .* -- WRONG
 
 diff --git a/uros/src/mach_kernel/x86_64/boot/boot_c.c b/uros/src/mach_kernel/x86_64/boot/boot_c.c
-index 16a623b04..ce787d915 100644
+index ab250e2e8..b911daace 100644
 --- a/uros/src/mach_kernel/x86_64/boot/boot_c.c
 +++ b/uros/src/mach_kernel/x86_64/boot/boot_c.c
-@@ -8602,7 +8602,7 @@ static void iommu_selftest(void)
+@@ -8639,7 +8639,7 @@ static void iommu_selftest(void)
  				      : " of them are sent by nothing known, WRONG —"
  					" a device that comes to send under one goes"
  					" round its domain (#610)\r\n");
 -				pci_acs_turned_on();		/* #1181 */
 +				(void)pci_acs_turned_on;
+ 				pci_windows_avoided();
  			}
  
- 			/*

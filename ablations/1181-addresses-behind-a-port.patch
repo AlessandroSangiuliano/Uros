@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #1181
+Takes out: the bridges' windows from the domains -- a buffer is given an address that is a neighbour's memory, which the port above does not send up to the engine: the first one, where the firmware has put a card's from 4 GiB up
+Run: --iommu intel --edu-pair --entry 70 600 -smp 4
+Expect: edu_probe@[0-9a-f]{2}:[0-9a-f]{2}\.[01]: a DMA round trip of 4096 bytes through the device's buffer, at device address 0x100000000: 
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu.c b/uros/src/mach_kernel/x86_64/cpu/iommu.c
+index 46c2a5fb4..dfc1bb9c5 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/iommu.c
++++ b/uros/src/mach_kernel/x86_64/cpu/iommu.c
+@@ -4478,7 +4478,8 @@ static struct device_domain *domain_open(uint16_t bdf, int identity)
+ 	s->ngrants = 0;
+ 	s->next_low = 0;
+ 	s->windows = machine_windows;			/* #1181 */
+-	s->nwindows = nmachine_windows;
++	s->nwindows = 0;
++	(void)nmachine_windows;
+ 
+ 	/* #610: the memory it must go on reaching, which decides the depth. */
+ 	refused = regions_given(s, regions_of(reserved, nreserved, scopes, bdf),
