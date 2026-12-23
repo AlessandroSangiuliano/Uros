@@ -6,7 +6,7 @@ Expect: a processor is switching to thread 0x[0-9a-f]+, whose activation 0x[0-9a
 Note: the other two are caught in thread_invoke(); this one in the direct switch, urmach_msg_overwrite_trap in the panic's backtrace.  Set while a thread sleeps instead, act->thread at another thread left nobody able to wake it, and the machine stood still before any switch to it
 
 diff --git a/uros/src/mach_kernel/ipc/mach_msg.c b/uros/src/mach_kernel/ipc/mach_msg.c
-index fa17b83b8..627d9a8dc 100644
+index 5b5c05938..3cd8b9f71 100644
 --- a/uros/src/mach_kernel/ipc/mach_msg.c
 +++ b/uros/src/mach_kernel/ipc/mach_msg.c
 @@ -2442,6 +2442,7 @@ urmach_msg_overwrite_trap_call(
@@ -14,6 +14,6 @@ index fa17b83b8..627d9a8dc 100644
  			 */
  			{   thread_t old_thread;
 +			    receiver->top_act->thread = self;
- 			    thread_switch_prepare(receiver);
+ 			    thread_switch_prepare(self, receiver);
  			    disable_preemption();
  

@@ -1,0 +1,26 @@
+Kind: ablation
+Issue: #788
+Over: 788-widen-late-stop.patch
+Takes out: what thread_read_times() said before as the floor of what it says -- each half is as it was read, and a program that reads another thread's times twice finds the second less
+Run: --entry 78 200 -smp 4
+Expect: time_test: \[13\] a running thread read [0-9]+ times: [1-9][0-9]* went back
+
+diff --git a/uros/src/mach_kernel/x86_64/time/cpu_time.c b/uros/src/mach_kernel/x86_64/time/cpu_time.c
+index 7763b6246..d3cb0fbd6 100644
+--- a/uros/src/mach_kernel/x86_64/time/cpu_time.c
++++ b/uros/src/mach_kernel/x86_64/time/cpu_time.c
+@@ -89,12 +89,8 @@ thread_read_times(
+ 	cpu_time_read(thread, &user, &total);
+ 	user = cpu_time_usec(user, hz);
+ 	total = cpu_time_usec(total, hz);
+-	if (total < thread->user_time_told + thread->system_time_told)
+-		total = thread->user_time_told + thread->system_time_told;
+-	if (user > total - thread->system_time_told)
+-		user = total - thread->system_time_told;
+-	if (user < thread->user_time_told)
+-		user = thread->user_time_told;
++	if (user > total)
++		user = total;
+ 	thread->user_time_told = user;
+ 	thread->system_time_told = total - user;
+ 	cpu_time_value(user, user_time_p);

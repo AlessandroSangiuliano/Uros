@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #788
+Takes out: the charge at the switch -- no thread but a processor's first has a processor time, and what it ran in ring 3 is part of nothing
+Run: --entry 78 200 -smp 4
+Expect: time_test: \[10\] .* -- WRONG, not the time it ran
+Expect: time_test: \[12\] .* -- WRONG, less than it ran
+Note: with no charge there is no check at the switch either, so this is the tests' alone to catch
+
+diff --git a/uros/src/mach_kernel/kern/thread_switch.h b/uros/src/mach_kernel/kern/thread_switch.h
+index 6426fdb19..894d47ed9 100644
+--- a/uros/src/mach_kernel/kern/thread_switch.h
++++ b/uros/src/mach_kernel/kern/thread_switch.h
+@@ -76,7 +76,6 @@ thread_switch_prepare(thread_t old_thread, thread_t new_thread)
+ 	mp_disable_preemption();
+ 	ast_context(new_thread->top_act, cpu_number());
+ 	mp_enable_preemption();
+-	cpu_time_switch(old_thread, new_thread);
+ }
+ 
+ #endif	/* _KERN_THREAD_SWITCH_H_ */

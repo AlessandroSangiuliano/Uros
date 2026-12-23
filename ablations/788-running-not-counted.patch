@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #788
+Takes out: the time since a running thread took its processor -- OSF's reader left it out as well, "Time accumulated since last timestamp is not included", so a thread that asks what it has run is told nothing of the run it asks in
+Run: --entry 78 200 -smp 4
+Expect: time_test: \[10\] .* -- WRONG, not the time it ran
+Expect: time_test: \[11\] .* -- WRONG
+
+diff --git a/uros/src/mach_kernel/x86_64/time/cpu_time.c b/uros/src/mach_kernel/x86_64/time/cpu_time.c
+index 7763b6246..11cb13dd2 100644
+--- a/uros/src/mach_kernel/x86_64/time/cpu_time.c
++++ b/uros/src/mach_kernel/x86_64/time/cpu_time.c
+@@ -42,8 +42,6 @@ cpu_time_read(thread_t thread, uint64_t *user_p, uint64_t *total_p)
+ 	if (act != THR_ACT_NULL)	/* the reaper's, it has none (#749) */
+ 		user = *(volatile int64_t *) &act->mact.pcb->user_time;
+ 
+-	if (total < 0)
+-		total += now;
+ 	if (user < 0)
+ 		user += now;
+ 	*total_p = total < 0 ? 0 : (uint64_t) total;

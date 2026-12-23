@@ -1,0 +1,24 @@
+Kind: ablation
+Issue: #788
+Takes out: timesharing's sight of what a thread was charged -- cpu_time_delta() answers nothing, as the tick's samples did for a thread asleep at every tick, and thread_info() goes on telling its times
+Run: --entry 78 200 -smp 4
+Expect: time_test: \[12\] .* -- WRONG, timesharing does not see it
+
+diff --git a/uros/src/mach_kernel/x86_64/time/cpu_time.c b/uros/src/mach_kernel/x86_64/time/cpu_time.c
+index 7763b6246..cce6b3551 100644
+--- a/uros/src/mach_kernel/x86_64/time/cpu_time.c
++++ b/uros/src/mach_kernel/x86_64/time/cpu_time.c
+@@ -116,10 +116,9 @@ cpu_time_delta(
+ 
+ 	cpu_time_read(thread, &user, &total);
+ 	usec = cpu_time_usec(total, tsc_span_hz());
+-	if (usec <= seen)
+-		return 0;
+-	thread->cpu_time_seen = usec;
+-	return (unsigned) (usec - seen);
++	(void) usec;
++	(void) seen;
++	return 0;
+ }
+ 
+ #if	UROS_DEVELOPMENT

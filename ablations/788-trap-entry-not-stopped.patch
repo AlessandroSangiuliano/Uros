@@ -1,0 +1,18 @@
+Kind: ablation
+Issue: #788
+Takes out: a gate's half of the account of ring 3 -- a fault or an interrupt from ring 3 leaves it running, and the way back starts it a second time; the thread's next switch has to say it
+Run: --entry 78 200 -smp 4
+Expect: a processor switches from thread 0x[0-9a-f]+ to thread 0x[0-9a-f]+, and a way into the kernel did not stop the account of ring 3: .*\(#788\)
+
+diff --git a/uros/src/mach_kernel/x86_64/trap/entry.S b/uros/src/mach_kernel/x86_64/trap/entry.S
+index ba8f542e6..676065ed2 100644
+--- a/uros/src/mach_kernel/x86_64/trap/entry.S
++++ b/uros/src/mach_kernel/x86_64/trap/entry.S
+@@ -303,7 +303,6 @@ trap_common:
+ 	movq	%rsp, %rbx
+ 	testb	$3, TF_CS(%rsp)
+ 	jz	3f
+-	USER_TIME_STOP %rsp
+ 	movq	%gs:PERCPU_KERNEL_STACK, %rsp
+ 3:
+ 	call	trap_dispatch

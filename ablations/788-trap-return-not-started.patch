@@ -1,0 +1,21 @@
+Kind: ablation
+Issue: #788
+Takes out: the start of the account of ring 3 on the way back from a fault or an interrupt -- the next way in adds the whole TSC to an account that was stopped, and the thread's next switch has to say it
+Run: --entry 78 200 -smp 4
+Expect: a processor switches from thread 0x[0-9a-f]+ to thread 0x[0-9a-f]+, and a way back to ring 3 did not start the account of it: .*\(#788\)
+
+diff --git a/uros/src/mach_kernel/x86_64/trap/entry.S b/uros/src/mach_kernel/x86_64/trap/entry.S
+index ba8f542e6..b53d5c0cf 100644
+--- a/uros/src/mach_kernel/x86_64/trap/entry.S
++++ b/uros/src/mach_kernel/x86_64/trap/entry.S
+@@ -338,10 +338,6 @@ trap_common:
+ 	 */
+ 	cli
+ 	movq	%rbx, %rsp
+-	testb	$3, TF_CS(%rsp)
+-	jz	5f
+-	USER_TIME_START %rsp
+-5:
+ 	RESTORE_REGS
+ 
+ 	/*

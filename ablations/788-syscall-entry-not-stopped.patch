@@ -1,0 +1,23 @@
+Kind: ablation
+Issue: #788
+Takes out: SYSCALL's half of the account of ring 3 -- the way in leaves it running, and the kernel's time would be counted as the program's; the thread's next switch has to say it
+Run: --entry 78 200 -smp 4
+Expect: a processor switches from thread 0x[0-9a-f]+ to thread 0x[0-9a-f]+, and a way into the kernel did not stop the account of ring 3: .*\(#788\)
+
+diff --git a/uros/src/mach_kernel/x86_64/syscall/entry.S b/uros/src/mach_kernel/x86_64/syscall/entry.S
+index d46d6fb3c..3f8976022 100644
+--- a/uros/src/mach_kernel/x86_64/syscall/entry.S
++++ b/uros/src/mach_kernel/x86_64/syscall/entry.S
+@@ -254,12 +254,6 @@ syscall_entry:
+ 	 * registers that keep what the reading destroys: the call's number and
+ 	 * its third argument.
+ 	 */
+-	movq	%rax, %rcx
+-	movq	%rdx, %r11
+-	USER_TIME_STOP %rsp
+-	movq	%rcx, %rax
+-	movq	%r11, %rdx
+-
+ 	/*
+ 	 * And off the frame, onto the thread's stack, before anything is pushed
+ 	 * (#770).  The frame is the thread's -- pcb->user names it, and a reader

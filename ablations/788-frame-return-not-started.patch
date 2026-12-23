@@ -1,0 +1,18 @@
+Kind: ablation
+Issue: #788
+Takes out: the start of the account of ring 3 in thread_user_frame_return() -- a thread's first way to ring 3, and the way back of one that slept with a continuation, by SYSRET or by iretq; the thread's next switch has to say it
+Run: --entry 78 200 -smp 4
+Expect: a processor switches from thread 0x[0-9a-f]+ to thread 0x[0-9a-f]+, and a way back to ring 3 did not start the account of it: .*\(#788\)
+
+diff --git a/uros/src/mach_kernel/x86_64/trap/entry.S b/uros/src/mach_kernel/x86_64/trap/entry.S
+index ba8f542e6..aa630c702 100644
+--- a/uros/src/mach_kernel/x86_64/trap/entry.S
++++ b/uros/src/mach_kernel/x86_64/trap/entry.S
+@@ -758,7 +758,6 @@ thread_user_frame_return:
+ 	callq	act_user_return_frame	/* %rax = the frame, iretq-able (#780) */
+ 	cli
+ 	movq	%rax, %rsp
+-	USER_TIME_START %rsp		/* ring 3 again, by either way (#788) */
+ 
+ 	/*
+ 	 * 🔥 BY SYSRET WHEN IT WOULD LEAVE RING 3 EXACTLY AS IRETQ WOULD (#771).
