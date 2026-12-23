@@ -1,6 +1,6 @@
 Kind: ablation
 Issue: #788
-Takes out: the charge at the switch -- no thread but a processor's first has a processor time, and what it ran in ring 3 is part of nothing
+Takes out: the charge at the switch -- no thread but a processor's first has a processor time
 Run: --entry 78 200 -smp 4
 Expect: time_test: \[10\] .* -- WRONG, not the time it ran
 Expect: time_test: \[12\] .* -- WRONG, less than it ran

@@ -1,0 +1,23 @@
+Kind: ablation
+Issue: #788
+Takes out: the half in what a tick counts -- every tick counts itself to the kernel, wherever it found the thread, and a second in ring 3 is told as system time
+Run: --entry 78 200 -smp 4
+Expect: time_test: \[11\] .* -- WRONG, not the half it was in
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu_time.h b/uros/src/mach_kernel/x86_64/cpu_time.h
+index 5b65de5e3..18428d92a 100644
+--- a/uros/src/mach_kernel/x86_64/cpu_time.h
++++ b/uros/src/mach_kernel/x86_64/cpu_time.h
+@@ -107,10 +107,8 @@ cpu_time_switch(thread_t old, thread_t fresh)
+ static __inline__ void
+ cpu_time_sample(thread_t thread, boolean_t usermode)
+ {
+-	if (usermode)
+-		thread->user_ticks++;
+-	else
+-		thread->system_ticks++;
++	(void) usermode;
++	thread->system_ticks++;
+ 	if ((thread->user_ticks | thread->system_ticks) >> 31) {
+ 		thread->user_ticks >>= 1;
+ 		thread->system_ticks >>= 1;

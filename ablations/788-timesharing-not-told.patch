@@ -5,13 +5,13 @@ Run: --entry 78 200 -smp 4
 Expect: time_test: \[12\] .* -- WRONG, timesharing does not see it
 
 diff --git a/uros/src/mach_kernel/x86_64/time/cpu_time.c b/uros/src/mach_kernel/x86_64/time/cpu_time.c
-index 7763b6246..cce6b3551 100644
+index 936f4659f..33e411368 100644
 --- a/uros/src/mach_kernel/x86_64/time/cpu_time.c
 +++ b/uros/src/mach_kernel/x86_64/time/cpu_time.c
-@@ -116,10 +116,9 @@ cpu_time_delta(
+@@ -129,10 +129,9 @@ cpu_time_delta(
+ 	uint64_t	usec, seen = thread->cpu_time_seen;
  
- 	cpu_time_read(thread, &user, &total);
- 	usec = cpu_time_usec(total, tsc_span_hz());
+ 	usec = cpu_time_usec(cpu_time_read(thread), tsc_span_hz());
 -	if (usec <= seen)
 -		return 0;
 -	thread->cpu_time_seen = usec;
