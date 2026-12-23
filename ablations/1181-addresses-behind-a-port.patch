@@ -5,10 +5,10 @@ Run: --iommu intel --edu-pair --entry 70 600 -smp 4
 Expect: edu_probe@[0-9a-f]{2}:[0-9a-f]{2}\.[01]: a DMA round trip of 4096 bytes through the device's buffer, at device address 0x100000000: 
 
 diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu.c b/uros/src/mach_kernel/x86_64/cpu/iommu.c
-index a4c013651..3cf15288b 100644
+index 38816f579..9f7dfd61e 100644
 --- a/uros/src/mach_kernel/x86_64/cpu/iommu.c
 +++ b/uros/src/mach_kernel/x86_64/cpu/iommu.c
-@@ -4478,7 +4478,8 @@ static struct device_domain *domain_open(uint16_t bdf, int identity)
+@@ -4586,7 +4586,8 @@ static struct device_domain *domain_open(uint16_t bdf, int identity)
  	s->ngrants = 0;
  	s->next_low = 0;
  	s->windows = machine_windows;			/* #1181 */
@@ -17,4 +17,4 @@ index a4c013651..3cf15288b 100644
 +	(void)nmachine_windows;
  
  	/* #610: the memory it must go on reaching, which decides the depth. */
- 	refused = regions_given(s, regions_of(reserved, nreserved, scopes, bdf),
+ 	refused = regions_given(s, regions_of_all(ids, n), &which);

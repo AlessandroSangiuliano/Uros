@@ -6,21 +6,19 @@ Run: --iommu amd --edu --entry 36 600 -smp 4
 Expect: startup: iommu: [0-9a-f:.]+ was closed, given a domain, and released.*WRONG, a claim takes them from it
 
 diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu.c b/uros/src/mach_kernel/x86_64/cpu/iommu.c
-index 609f635a2..8d5230291 100644
+index fe89eeb11..b7290963f 100644
 --- a/uros/src/mach_kernel/x86_64/cpu/iommu.c
 +++ b/uros/src/mach_kernel/x86_64/cpu/iommu.c
-@@ -5316,14 +5316,9 @@ enum iommu_closed iommu_device_close(uint16_t bdf)
- 				    regions_of(reserved, nreserved, scopes,
- 					       bdf), &which) == 0) {
+@@ -5571,13 +5571,8 @@ enum iommu_closed iommu_device_close(uint16_t bdf)
+ 		   && regions_given(&region_scratch, regions_of_all(ids, n),
+ 				    &which) == 0) {
  		ok = IOMMU_CLOSE_FAILED;
 -		if (regions_reach(&region_scratch) != 0) {
 -			s = domain_open(bdf, 0);
 -			if (s != 0 && domain_rest(s))
 -				ok = IOMMU_CLOSED;
--		} else if (found_vendor == IOMMU_INTEL ? iommu_vtd_detach(bdf)
--						       : iommu_amd_detach(bdf)) {
-+		if (found_vendor == IOMMU_INTEL ? iommu_vtd_detach(bdf)
-+						: iommu_amd_detach(bdf))
+-		} else if (engines_detach(ids, n)) {
++		if (engines_detach(ids, n))
  			ok = IOMMU_CLOSED;
 -		}
  	}

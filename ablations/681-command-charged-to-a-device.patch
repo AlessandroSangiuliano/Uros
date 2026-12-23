@@ -5,10 +5,10 @@ Run: --entry 0 300
 Expect: fault-drain cases on fabricated engines, [0-9]+ wrong \(bits: [^)]*; failed mask 4096\) — WRONG
 
 diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu_fault.c b/uros/src/mach_kernel/x86_64/cpu/iommu_fault.c
-index 45e7601ea..084e0f848 100644
+index 1163cc8b9..c339824b9 100644
 --- a/uros/src/mach_kernel/x86_64/cpu/iommu_fault.c
 +++ b/uros/src/mach_kernel/x86_64/cpu/iommu_fault.c
-@@ -158,12 +158,7 @@ void iommu_fault_sink_record(struct iommu_fault_sink *s,
+@@ -160,14 +160,9 @@ void iommu_fault_sink_record(struct iommu_fault_sink *s,
  	assert(!s->live || hw_lock_held(&iommu_fault_lock));
  	l->ring[l->total % IOMMU_FAULT_LOG] = *f;
  	l->total++;
@@ -17,8 +17,12 @@ index 45e7601ea..084e0f848 100644
 -	 * was charged to 00:00.0, which had done nothing.
 -	 */
 -	if (f->kind != IOMMU_FAULT_COMMAND)
--		fault_table_note(&l->table, f->source, f->address);
-+	fault_table_note(&l->table, f->source, f->address);
+-		fault_table_note(&l->table,
+-				 s->live ? iommu_group_of(f->source) : f->source,
+-				 f->address);
++	fault_table_note(&l->table,
++			 s->live ? iommu_group_of(f->source) : f->source,
++			 f->address);
  	s->found++;
  }
  

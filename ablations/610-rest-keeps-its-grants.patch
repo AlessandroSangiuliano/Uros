@@ -5,16 +5,18 @@ Run: --entry 0 300 -smp 1
 Expect: reserved-region cases on literal tables, [1-9][0-9]* wrong — WRONG
 
 diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu.c b/uros/src/mach_kernel/x86_64/cpu/iommu.c
-index 067315e14..db95f1632 100644
+index 38816f579..b05947ab9 100644
 --- a/uros/src/mach_kernel/x86_64/cpu/iommu.c
 +++ b/uros/src/mach_kernel/x86_64/cpu/iommu.c
-@@ -5248,9 +5248,6 @@ static int domain_rest(struct device_domain *s)
+@@ -5509,8 +5509,10 @@ static int grants_take_back(struct device_domain *s, uint16_t bdf, int all)
+  */
+ static int domain_rest(struct device_domain *s)
  {
- 	int ok = 1;
- 
--	for (unsigned i = 0; i < s->ngrants; i++)
--		if (!grant_take_back(s, &s->grants[i]))
--			ok = 0;
- 	if (!domain_flush(&s->domain) || !ok)
+-	if (!grants_take_back(s, 0, 1))
++	if (!domain_flush(&s->domain))
  		return 0;
- 
++	grants_going(s, 0, 1, 1);
++	grants_forget(s);
+ 	s->identity = 0;
+ 	s->nusers = 0;
+ 	return 1;
