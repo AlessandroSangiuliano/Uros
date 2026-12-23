@@ -1,14 +1,14 @@
 Kind: ablation
 Issue: #1181
 Takes out: the end of its bus mastering when the claim of a device ends that nothing keeps apart from another -- what its last driver had it send its neighbours goes on, and no domain stops it
-Run: --iommu intel --entry 16 600 -smp 1 -device pcie-root-port,id=rp1,chassis=1,slot=1 -device x3130-upstream,id=up1,bus=rp1 -device xio3130-downstream,id=dp1,bus=up1,chassis=2,slot=2 -device xio3130-downstream,id=dp2,bus=up1,chassis=3,slot=3 -device qemu-xhci,bus=dp1 -device qemu-xhci,bus=dp2 -device pcie-root-port,id=rp2,chassis=4,slot=4 -device qemu-xhci,bus=rp2,addr=0.0,multifunction=on -device qemu-xhci,bus=rp2,addr=0.1 -device pcie-root-port,id=rp3,chassis=5,slot=5 -device qemu-xhci,bus=rp3
+Run: --iommu intel --switch --entry 16 600 -smp 1
 Expect: pci_apart_test: \[6\] .* -- WRONG, still mastering the bus with no holder
 
 diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
-index 25896f0d1..15e1d2040 100644
+index cc5566aa9..3e1111e67 100644
 --- a/uros/src/mach_kernel/device/device_master.c
 +++ b/uros/src/mach_kernel/device/device_master.c
-@@ -5934,8 +5934,7 @@ claim_end_finish(unsigned int i, natural_t bdf, task_t holder)
+@@ -5971,8 +5971,7 @@ claim_end_finish(unsigned int i, natural_t bdf, task_t holder)
  	 * keeps apart from it, and the next to claim that one may be another
  	 * task.  So it sends nothing: whoever claims it next turns that on.
  	 */

@@ -1,0 +1,21 @@
+Kind: ablation
+Issue: #1181
+Takes out: the claim's look for an IOMMU that is a PCI function -- the one that polices the others is given like any device, and its command register with it
+Run: --iommu amd --switch --entry 36 600 -smp 1
+Expect: pci_apart_test: \[5\] .* -- WRONG, what is behind one is its holder's
+
+diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
+index cc5566aa9..137d29e85 100644
+--- a/uros/src/mach_kernel/device/device_master.c
++++ b/uros/src/mach_kernel/device/device_master.c
+@@ -5572,9 +5572,7 @@ ds_master_device_claim(
+ 		 * used for any purpose other than" that (48882 Rev 3.11 §3.1),
+ 		 * and it polices the others.
+ 		 */
+-		if (cfg_header_type(bdf) != PCI_HEADER_TYPE_NORMAL
+-		    || (PCI_CLASS_OF(class_word) == PCI_CLASS_SYSTEM
+-			&& PCI_SUBCLASS_OF(class_word) == PCI_SUBCLASS_IOMMU)) {
++		if (cfg_header_type(bdf) != PCI_HEADER_TYPE_NORMAL) {
+ 			printf("device: %02x:%02x.%u REFUSED to task 0x%lx — it "
+ 			       "is %s, and the kernel's (#1181)\n",
+ 			       (unsigned)(bdf >> 8),

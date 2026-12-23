@@ -5,10 +5,10 @@ Run: --entry 0 300 -smp 1
 Expect: UrMach x86-64: pci access control: [0-9]+ questions of two literal configuration spaces, [1-9][0-9]* wrong — WRONG
 
 diff --git a/uros/src/mach_kernel/x86_64/cpu/pci_acs.c b/uros/src/mach_kernel/x86_64/cpu/pci_acs.c
-index cae8d38ad..ba7bb330e 100644
+index e8ec6e06a..1a03af5fa 100644
 --- a/uros/src/mach_kernel/x86_64/cpu/pci_acs.c
 +++ b/uros/src/mach_kernel/x86_64/cpu/pci_acs.c
-@@ -167,9 +167,8 @@ goes_up(pci_tree_read_fn read, void *arg, const struct pci_above *above,
+@@ -193,9 +193,8 @@ goes_up(pci_tree_read_fn read, void *arg, const struct pci_above *above,
  	while (above[bus].kind != PCI_ABOVE_NONE) {
  		uint16_t port = above[bus].bridge;
  

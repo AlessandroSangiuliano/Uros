@@ -5,7 +5,7 @@ Run: --entry 0 300 -smp 1
 Expect: UrMach x86-64: pci access control: [0-9]+ questions of two literal configuration spaces, [1-9][0-9]* wrong — WRONG
 
 diff --git a/uros/src/mach_kernel/x86_64/cpu/pci_acs.c b/uros/src/mach_kernel/x86_64/cpu/pci_acs.c
-index cae8d38ad..5f7e10fea 100644
+index e8ec6e06a..cac28d532 100644
 --- a/uros/src/mach_kernel/x86_64/cpu/pci_acs.c
 +++ b/uros/src/mach_kernel/x86_64/cpu/pci_acs.c
 @@ -22,7 +22,7 @@

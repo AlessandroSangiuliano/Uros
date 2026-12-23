@@ -1,0 +1,18 @@
+Kind: ablation
+Issue: #1181
+Takes out: the zero that is written first a dword further on -- a register there that reads as asked and does not change is taken for the control, and what is below its port is said to be kept apart
+Run: --entry 0 300 -smp 1
+Expect: UrMach x86-64: pci access control: [0-9]+ questions of two literal configuration spaces, [1-9][0-9]* wrong — WRONG
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/pci_acs.c b/uros/src/mach_kernel/x86_64/cpu/pci_acs.c
+index e8ec6e06a..20e7d1a2e 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/pci_acs.c
++++ b/uros/src/mach_kernel/x86_64/cpu/pci_acs.c
+@@ -163,7 +163,6 @@ turn_on(pci_tree_read_fn read, pci_acs_write_fn write, void *arg, uint16_t bdf,
+ 
+ 	was = rd(read, arg, bdf, late);
+ 	if ((was & ~PCI_ACS_MASK) == 0
+-	    && takes(read, write, arg, bdf, late, 0)
+ 	    && takes(read, write, arg, bdf, late,
+ 		     (was & PCI_ACS_TRANSLATED) | want))
+ 		return 1;

@@ -5,17 +5,24 @@ Run: --entry 0 300 -smp 1
 Expect: UrMach x86-64: pci access control: [0-9]+ questions of two literal configuration spaces, [1-9][0-9]* wrong — WRONG
 
 diff --git a/uros/src/mach_kernel/x86_64/cpu/pci_acs.c b/uros/src/mach_kernel/x86_64/cpu/pci_acs.c
-index cae8d38ad..635f221a1 100644
+index e8ec6e06a..a6d5387f0 100644
 --- a/uros/src/mach_kernel/x86_64/cpu/pci_acs.c
 +++ b/uros/src/mach_kernel/x86_64/cpu/pci_acs.c
-@@ -138,8 +138,8 @@ turn_on(pci_tree_read_fn read, pci_acs_write_fn write, void *arg, uint16_t bdf,
- 	uint16_t want = a->offers & ACS_APART, on;
- 
- 	control = (control & ~(uint32_t)ACS_ACROSS) | want;
--	write(ACS_BUS(bdf), ACS_DEV(bdf), ACS_FUNC(bdf), reg,
--	      late ? control : (control << 16) | (was & 0xFFFFu), arg);
+@@ -134,7 +134,7 @@ static int
+ takes(pci_tree_read_fn read, pci_acs_write_fn write, void *arg, uint16_t bdf,
+       uint16_t reg, uint32_t value)
+ {
+-	write(ACS_BUS(bdf), ACS_DEV(bdf), ACS_FUNC(bdf), reg, value, arg);
 +	(void)write;
-+	(void)control;
+ 	return rd(read, arg, bdf, reg) == value;
+ }
  
- 	on = pci_acs_of(read, arg, bdf).on;
- 	return (on & want) == want && (on & ACS_ACROSS) == 0;
+@@ -153,8 +153,6 @@ turn_on(pci_tree_read_fn read, pci_acs_write_fn write, void *arg, uint16_t bdf,
+ 	uint32_t regs = rd(read, arg, bdf, a->at + PCI_ACS_REGS), was;
+ 	uint32_t control = ((regs >> 16) & ~ACS_ACROSS) | want;
+ 
+-	write(ACS_BUS(bdf), ACS_DEV(bdf), ACS_FUNC(bdf), a->at + PCI_ACS_REGS,
+-	      (control << 16) | (regs & 0xFFFFu), arg);
+ 	control = rd(read, arg, bdf, a->at + PCI_ACS_REGS) >> 16;
+ 	if ((control & want) == want)
+ 		return (control & ACS_ACROSS) == 0;
