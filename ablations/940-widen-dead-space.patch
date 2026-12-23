@@ -1,13 +1,55 @@
 Kind: widen
 Issue: #940
 Over: 940-probe-given-back.patch
-Holds open: act_test [57]'s question, msgh_id 5757, in mach_msg()'s hot path before its resolve, until its space has died and the port its destination named is back in its zone.  It notes that port, then sleeps a tick at a time while the thread is still its task's, where thread_stop_wait() finds it stopped; task_terminate() takes the thread off the task and aborts the sleep, and waits for it no more, and the thread waits on, up to a second in all, until the space is dead, then until the port carries 940-probe-given-back's mark, up to 300 ms.  After the resolve the zone hands out its free ports, each given back at once, until it hands out that one, up to 512, for the probe to ask whether the resolve took its lock.  The port zone runs without its per-CPU magazines (#330), so that the free ports come from one list.  A single tick asleep, as 688-widen-copyin-late sleeps for [14], was caught 0 times in 4: thread_terminate()'s act_abort() woke the thread at once, before the space was destroyed, and a diagnostic boot found it awake with the space alive in 20 rounds of 20.  With the fix the resolve refuses the dead space before it touches a port; the fixed tree must pass
+Holds open: act_test [57]'s question, msgh_id 5757, in mach_msg()'s hot path before its resolve, until its space has died and the port its destination named is back in its zone.  It notes that port, then sleeps a millisecond at a time while the thread is still its task's, where thread_stop_wait() finds it stopped; task_terminate() takes the thread off the task and aborts the sleep, and waits for it no more, and the thread waits on, up to a second in all, by the clock, until the space is dead, then until the port carries 940-probe-given-back's mark, up to 300 ms.  ipc_space_destroy() keeps the space's table until the question has read it, up to a second.  Given back to its pool at once, as it is without this, the table goes to the next space made, which is [57]'s next child, and that child's port has the same name: in a boot of each accelerator on 23/12, 19 questions of 20 read that port in the table, and only the last, with no child after it, the one that had died, so 940-dead-space-read stood on one question a boot, and was caught 28 times of 36 on OMEGA (#1156).  A question let go without any of the three says so.  After the resolve the zone hands out its free ports, each given back at once, until it hands out that one, up to 512, for the probe to ask whether the resolve took its lock.  The port zone runs without its per-CPU magazines (#330), so that the free ports come from one list.  A single tick asleep, as 688-widen-copyin-late slept for [14], was caught 0 times in 4: thread_terminate()'s act_abort() woke the thread at once, before the space was destroyed, and a diagnostic boot found it awake with the space alive in 20 rounds of 20.  With the fix the resolve refuses the dead space before it touches a port; the fixed tree must pass
 Run: --entry 14 600 -smp 4
+Premise: #940 widen: a question was held until its space had died and its port was back in its zone, the space's table still naming it
+
+diff --git a/uros/src/mach_kernel/ipc/ipc_space.c b/uros/src/mach_kernel/ipc/ipc_space.c
+index 9404b901e..ee0eba9e7 100644
+--- a/uros/src/mach_kernel/ipc/ipc_space.c
++++ b/uros/src/mach_kernel/ipc/ipc_space.c
+@@ -293,10 +293,15 @@ ipc_space_destroy_entry(
+  *		Nothing locked.
+  */
+ 
++volatile ipc_space_t	w940_asking;	/* 940-widen-dead-space: the space whose
++					 * question mach_msg() holds */
++
+ void
+ ipc_space_destroy(
+ 	ipc_space_t	space)
+ {
++	extern uint64_t	timebase_mono_ns(void);
++	uint64_t	w940_t0;
+ 	ipc_entry_t table;
+ 	ipc_entry_num_t size;
+ 	mach_port_index_t index;
+@@ -364,6 +369,19 @@ ipc_space_destroy(
+ 		}
+ 	}
+ 
++	/*
++	 * 940-widen-dead-space: the table goes back to its pool, where the
++	 * next space made takes it and writes it over, once the question held
++	 * has read it; or a second later, by the clock.
++	 */
++	w940_t0 = timebase_mono_ns();
++	while (w940_asking == space &&
++	       timebase_mono_ns() - w940_t0 < 1000000000ULL)
++		mutex_pause();
++	if (w940_asking == space)
++		printf("#940 widen: a dead space's table went back to its pool "
++		       "a second after, with a question still held\n");
++
+ 	it_entries_free(space->is_table_next-1, table);
+ 
+ 	/* #331: clean every sparse overflow right and free the radix. */
 diff --git a/uros/src/mach_kernel/ipc/mach_msg.c b/uros/src/mach_kernel/ipc/mach_msg.c
-index 581bd595..ce07eb64 100644
+index fa17b83b8..5edf8ed7f 100644
 --- a/uros/src/mach_kernel/ipc/mach_msg.c
 +++ b/uros/src/mach_kernel/ipc/mach_msg.c
-@@ -1597,6 +1597,7 @@ urmach_msg_overwrite_trap_call(
+@@ -1600,6 +1600,7 @@ urmach_msg_overwrite_trap_call(
  		    {
  			register mach_port_t reply_name =
  				hdr->msgh_local_port;
@@ -15,14 +57,17 @@ index 581bd595..ce07eb64 100644
  
  			if (reply_name != rcv_name) {
  				HOT(c_mmot_g_slow_copyin3++);
-@@ -1608,6 +1609,46 @@ urmach_msg_overwrite_trap_call(
+@@ -1611,6 +1612,92 @@ urmach_msg_overwrite_trap_call(
  			index = MACH_PORT_INDEX(reply_name);
  			gen = MACH_PORT_GEN(reply_name);
  
 +			if (hdr->msgh_id == 5757) {	/* 940-widen-dead-space */
 +				extern void	delay(int);
++				extern uint64_t	timebase_mono_ns(void);
++				extern volatile ipc_space_t w940_asking;
++				static int	w940_held;
 +				ipc_entry_t	w940_e;
-+				int		w;
++				uint64_t	w940_t0;
 +
 +				/* act_test [57]'s question: the port its
 +				 * destination names now */
@@ -32,44 +77,89 @@ index 581bd595..ce07eb64 100644
 +						     hdr->msgh_remote_port) :
 +				    IE_NULL;
 +				if (w940_e != IE_NULL &&
-+				    (w940_e->ie_bits & MACH_PORT_TYPE_SEND))
++				    (w940_e->ie_bits & MACH_PORT_TYPE_SEND)) {
 +					w940d_port = (ipc_port_t)
 +						w940_e->ie_object;
++					/* ipc_space_destroy() keeps the table
++					 * for this question from here on */
++					w940_asking = space;
++				}
 +				is_read_unlock(space);
-+				/* asleep a tick at a time while the thread is
-+				 * still its task's, where thread_stop_wait()
-+				 * finds it stopped; task_terminate() then
-+				 * takes it off the task and aborts the sleep,
-+				 * and waits for it no more, and the thread
-+				 * waits on until the space is dead */
-+				for (w = 0; w < 100 && space->is_active; w++) {
++				/* asleep a millisecond at a time while the
++				 * thread is still its task's, where
++				 * thread_stop_wait() finds it stopped;
++				 * task_terminate() then takes it off the task
++				 * and aborts the sleep, and waits for it no
++				 * more, and the thread waits on until the space
++				 * is dead, up to a second by the clock */
++				w940_t0 = timebase_mono_ns();
++				while (space->is_active &&
++				       timebase_mono_ns() - w940_t0 <
++						1000000000ULL)
 +					if (current_act()->active)
 +						mutex_pause();
 +					else
 +						delay(100);
++				if (space->is_active) {
++					printf("#940 widen: a question was let "
++					       "go with its space alive, after "
++					       "%u us\n", (unsigned)
++					       ((timebase_mono_ns() - w940_t0) /
++						1000));
++					w940d_port = IP_NULL;
++					w940_asking = IS_NULL;
 +				}
 +				/* then until the port's memory is back in its
-+				 * zone, as 940-probe-given-back marks it */
-+				if (space->is_active)
-+					w940d_port = IP_NULL;
-+				for (w = 0; w940d_port != IP_NULL &&
-+					    w < 300000 &&
-+					    (vm_offset_t) w940d_port->ip_rcu.func !=
-+					    (vm_offset_t) 0xf4eef4eef4eef4eeUL; w++)
++				 * zone, as 940-probe-given-back marks it, up
++				 * to 300 ms */
++				w940_t0 = timebase_mono_ns();
++				while (w940d_port != IP_NULL &&
++				       (vm_offset_t) w940d_port->ip_rcu.func !=
++				       (vm_offset_t) 0xf4eef4eef4eef4eeUL &&
++				       timebase_mono_ns() - w940_t0 <
++						300000000ULL)
 +					delay(1);
++				w940_e = w940d_port == IP_NULL ? IE_NULL :
++				    ipc_entry_lookup_lockfree(space,
++						hdr->msgh_remote_port);
++				if (w940d_port == IP_NULL)
++					;
++				else if ((vm_offset_t) w940d_port->ip_rcu.func !=
++					 (vm_offset_t) 0xf4eef4eef4eef4eeUL)
++					printf("#940 widen: a question's port "
++					       "was not back in its zone %u us "
++					       "after its space died\n",
++					       (unsigned) ((timebase_mono_ns() -
++							    w940_t0) / 1000));
++				else if (w940_e == IE_NULL ||
++					 (ipc_port_t) w940_e->ie_object !=
++					 w940d_port)
++					printf("#940 widen: a dead space's table "
++					       "no longer named the port of the "
++					       "question held\n");
++				else if (!w940_held) {
++					w940_held = 1;
++					printf("#940 widen: a question was held "
++					       "until its space had died and "
++					       "its port was back in its zone, "
++					       "the space's table still naming "
++					       "it\n");
++				}
 +			}
 +
  			/*
  			 * #331 step 2 part 3b: try resolving both names WITHOUT
  			 * the space lock.  On success both ports are locked and
-@@ -1627,6 +1668,26 @@ urmach_msg_overwrite_trap_call(
+@@ -1630,6 +1717,28 @@ urmach_msg_overwrite_trap_call(
  			}
  		    }
  
 +			if (w940d_port != IP_NULL) {	/* 940-widen-dead-space */
++				extern volatile ipc_space_t w940_asking;
 +				ipc_port_t	w;
 +				int		i;
 +
++				w940_asking = IS_NULL;	/* the table may go */
 +				/* the zone hands out its free ports, each
 +				 * given back at once, until it hands out this
 +				 * one, for 940-probe-given-back to ask whether
@@ -90,7 +180,7 @@ index 581bd595..ce07eb64 100644
  
  			size = space->is_table_size;
 diff --git a/uros/src/mach_kernel/kern/zalloc.c b/uros/src/mach_kernel/kern/zalloc.c
-index c44ac078..7bf84801 100644
+index c44ac078a..7bf84801b 100644
 --- a/uros/src/mach_kernel/kern/zalloc.c
 +++ b/uros/src/mach_kernel/kern/zalloc.c
 @@ -710,8 +710,8 @@ zone_enable_hot_magazines(void)
