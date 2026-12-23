@@ -4,7 +4,7 @@ Takes out: the charge at the switch -- no thread but a processor's first has a p
 Run: --entry 78 200 -smp 4
 Expect: time_test: \[10\] .* -- WRONG, not the time it ran
 Expect: time_test: \[12\] .* -- WRONG, less than it ran
-Note: with no charge there is no check at the switch either, so this is the tests' alone to catch
+Note: with no charge there is no check at the switch, and this takes the tick's out as well, so it is the tests' alone to catch
 
 diff --git a/uros/src/mach_kernel/kern/thread_switch.h b/uros/src/mach_kernel/kern/thread_switch.h
 index 6426fdb19..894d47ed9 100644
@@ -18,3 +18,15 @@ index 6426fdb19..894d47ed9 100644
  }
  
  #endif	/* _KERN_THREAD_SWITCH_H_ */
+diff --git a/uros/src/mach_kernel/x86_64/cpu_time.h b/uros/src/mach_kernel/x86_64/cpu_time.h
+index 1d4a76f79..3afca659b 100644
+--- a/uros/src/mach_kernel/x86_64/cpu_time.h
++++ b/uros/src/mach_kernel/x86_64/cpu_time.h
+@@ -127,7 +127,6 @@ cpu_time_sample(thread_t thread, boolean_t usermode)
+ 	int64_t		now = (int64_t) rdtsc();
+ 	uint64_t	since;
+ 
+-	cpu_time_check_tick(thread, now);
+ 	since = (uint64_t) (thread->cpu_time + now)
+ 		- (thread->user_sampled + thread->system_sampled);
+ 	if (usermode)

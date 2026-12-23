@@ -1,23 +1,23 @@
 Kind: ablation
 Issue: #788
-Takes out: the half in what a tick counts -- every tick counts itself to the kernel, wherever it found the thread, and a second in ring 3 is told as system time
+Takes out: the half in what a tick gives -- what a thread has run since the tick before goes to the kernel, wherever the tick found it, and a second in ring 3 is told as system time
 Run: --entry 78 200 -smp 4
 Expect: time_test: \[11\] .* -- WRONG, not the half it was in
 
 diff --git a/uros/src/mach_kernel/x86_64/cpu_time.h b/uros/src/mach_kernel/x86_64/cpu_time.h
-index 5b65de5e3..18428d92a 100644
+index 1d4a76f79..33b9c1924 100644
 --- a/uros/src/mach_kernel/x86_64/cpu_time.h
 +++ b/uros/src/mach_kernel/x86_64/cpu_time.h
-@@ -107,10 +107,8 @@ cpu_time_switch(thread_t old, thread_t fresh)
- static __inline__ void
- cpu_time_sample(thread_t thread, boolean_t usermode)
- {
+@@ -130,10 +130,8 @@ cpu_time_sample(thread_t thread, boolean_t usermode)
+ 	cpu_time_check_tick(thread, now);
+ 	since = (uint64_t) (thread->cpu_time + now)
+ 		- (thread->user_sampled + thread->system_sampled);
 -	if (usermode)
--		thread->user_ticks++;
+-		thread->user_sampled += since;
 -	else
--		thread->system_ticks++;
+-		thread->system_sampled += since;
 +	(void) usermode;
-+	thread->system_ticks++;
- 	if ((thread->user_ticks | thread->system_ticks) >> 31) {
- 		thread->user_ticks >>= 1;
- 		thread->system_ticks >>= 1;
++	thread->system_sampled += since;
+ }
+ 
+ #endif	/* _X86_64_CPU_TIME_H_ */

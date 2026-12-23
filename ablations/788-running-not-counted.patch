@@ -4,6 +4,7 @@ Takes out: the time since a running thread took its processor -- OSF's reader le
 Run: --entry 78 200 -smp 4
 Expect: time_test: \[10\] .* -- WRONG, not the time it ran
 Expect: time_test: \[11\] .* -- WRONG, not the half it was in
+Expect: time_test: \[13\] .* -- WRONG, more than the time that passed
 
 diff --git a/uros/src/mach_kernel/x86_64/time/cpu_time.c b/uros/src/mach_kernel/x86_64/time/cpu_time.c
 index 936f4659f..e1de98ed5 100644

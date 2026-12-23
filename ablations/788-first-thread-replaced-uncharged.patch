@@ -1,8 +1,8 @@
 Kind: ablation
 Issue: #788
-Takes out: the account's going over where load_context() starts another thread than the one it was given, preempt_test's reporter under -P at one processor -- the reporter runs uncharged, the first thread is charged for it, and the first switch has to say it
+Takes out: the account's going over where load_context() starts another thread than the one it was given, preempt_test's reporter under -P at one processor -- the reporter runs uncharged, the first thread is charged for it, and the first switch has to say it, or a tick that comes before it
 Run: --entry 5 200 -smp 1
-Expect: a processor switches from thread 0x[0-9a-f]+ to thread 0x[0-9a-f]+, and the thread that leaves was not being charged: .*\(#788\)
+Expect: (a processor switches from thread 0x[0-9a-f]+ to thread 0x[0-9a-f]+, and the thread that leaves was not being charged|a tick finds thread 0x[0-9a-f]+ running, and it is not being charged): .*\(#788\)
 
 diff --git a/uros/src/mach_kernel/x86_64/thread/machine.c b/uros/src/mach_kernel/x86_64/thread/machine.c
 index 144809191..42253cec3 100644
