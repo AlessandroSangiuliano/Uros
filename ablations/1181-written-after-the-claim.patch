@@ -6,17 +6,16 @@ Run: --iommu intel --entry 16 600 -smp 1 -device pcie-root-port,id=rp1,chassis=1
 Expect: pci_apart_test: \[7\] .* was written: 
 
 diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
-index 3107407bd..012f51e17 100644
+index 16bf9c0fa..5b891f6e9 100644
 --- a/uros/src/mach_kernel/device/device_master.c
 +++ b/uros/src/mach_kernel/device/device_master.c
-@@ -1212,8 +1212,9 @@ ds_master_device_pci_config_write(
- 	}
+@@ -1213,7 +1213,9 @@ ds_master_device_pci_config_write(
  
  	mutex_lock(&device_table_lock);
--	rights = cfg_rights_locked(bdf);
+ 	rights = cfg_rights_locked(bdf);
 -	open = rights != 0 && cfg_register_open(bdf, reg, rights);
-+	rights = CFG_HOLDER;
-+	(void)cfg_rights_locked;
++	if (rights == 0)
++		rights = CFG_HOLDER;
 +	open = cfg_register_open(bdf, reg, rights);
  	if (open)
  		device_md_pci_write(bus, slot, func, reg, data);
