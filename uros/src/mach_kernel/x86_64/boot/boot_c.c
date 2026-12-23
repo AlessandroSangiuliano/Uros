@@ -6943,26 +6943,35 @@ static void pci_cap_selftest(void)
  */
 
 /*
+ * A function's bus, device and function, BB:DD.F in hexadecimal, as the lines
+ * of the kernel's own printf name one: these were decimal, and one boot called
+ * a device 0:20.0 and 00:14.0 (#610).
+ */
+static void kputbdf(unsigned bus, unsigned dev, unsigned func)
+{
+	static const char digit[] = "0123456789abcdef";
+	const char name[] = {
+		digit[(bus >> 4) & 0xFu], digit[bus & 0xFu], ':',
+		digit[(dev >> 4) & 0xFu], digit[dev & 0xFu], '.',
+		digit[func & 0xFu], 0
+	};
+
+	kputs(name);
+}
+
+/*
  * A scope's device after a space, or, of a range, as AMD's tables give one, its
  * first and its last (#610): it read as its first device alone.
  */
 static void scope_say(const struct iommu_scope *sc)
 {
 	kputs(" ");
-	kputdec(sc->bus);
-	kputs(":");
-	kputdec(sc->dev);
-	kputs(".");
-	kputdec(sc->func);
+	kputbdf(sc->bus, sc->dev, sc->func);
 	if (sc->last_bus == sc->bus && sc->last_dev == sc->dev
 	    && sc->last_func == sc->func)
 		return;
 	kputs("-");
-	kputdec(sc->last_bus);
-	kputs(":");
-	kputdec(sc->last_dev);
-	kputs(".");
-	kputdec(sc->last_func);
+	kputbdf(sc->last_bus, sc->last_dev, sc->last_func);
 }
 
 /*
