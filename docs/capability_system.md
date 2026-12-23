@@ -1189,7 +1189,8 @@ Stated so nobody reads this document as a description of a finished system.
 - **A group that is not all known has no domain (#1179).** The kernel keeps 256
   ids that are shared, over all groups. On a machine with more, or for a function
   that turns up behind a bridge after the boot, the grants are refused as they
-  were before.
+  were before. Its requests may still go through the domain of those it shares an
+  id with, so it is claimed by the rule for a group (§6.3).
 - **Some hardware cannot be kept apart (#1181).** Where a switch, or a device of
   several functions, has no Access Control Services, one device reaches another's
   registers and no engine sees it. The system's own drivers hold such devices in
