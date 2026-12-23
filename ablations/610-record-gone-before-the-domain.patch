@@ -1,0 +1,24 @@
+Kind: ablation
+Issue: #610
+Over: 610-widen-release-fails-once.patch
+Takes out: the record of what a device was lent staying while the device is in the domain -- it goes whatever the release answered, as it did, and the buffer's free gives back pages the device still reaches
+Run: --iommu intel --entry 16 600 -smp 1
+Expect: dma_reclaim: \[7\] a claim that ends takes its device's grants +FAIL
+Expect: is freed while a device's grant of it stands
+
+diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
+index 90bcfb052..32894e940 100644
+--- a/uros/src/mach_kernel/device/device_master.c
++++ b/uros/src/mach_kernel/device/device_master.c
+@@ -5693,10 +5693,8 @@ device_leaves_its_domain_locked(natural_t bdf)
+ 		       "domain\n");
+ 	} else
+ 		(void) device_md_dma_release(bdf);
+-	if (device_md_dma_confined(bdf))
+-		return 0;
+ 	(void) purge_grants_for_locked(bdf);
+-	return 1;
++	return !device_md_dma_confined(bdf);
+ }
+ 
+ /*

@@ -1,0 +1,21 @@
+Kind: ablation
+Issue: #610
+Takes out: what a grant that failed part way clears of what it had mapped -- the flush is asked and the pages stay in the device's tables, at addresses its driver can work out, while the caller frees them
+Run: --entry 0 300 -smp 1
+Expect: grants on scratch domains, their flush or their third page refused, [1-9][0-9]* wrong — WRONG, a grant that failed would leave a device reaching pages that are freed next
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu.c b/uros/src/mach_kernel/x86_64/cpu/iommu.c
+index 680d9d9a7..580716d10 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/iommu.c
++++ b/uros/src/mach_kernel/x86_64/cpu/iommu.c
+@@ -4144,8 +4144,9 @@ static int grant_undo(struct device_domain *s, uint64_t pa, uint64_t iova,
+ 		      uint64_t size, uint64_t *pages)
+ {
+ 	const struct iommu_granted g = { pa, iova, size, pages };
+-	int ok = grant_take_back(s, &g);
++	int ok = 1;
+ 
++	(void)g;
+ 	if (!domain_flush(&s->domain))
+ 		ok = 0;
+ 	if (ok)

@@ -392,7 +392,14 @@ extern int		device_md_dma_isolates(void);
 
 /*
  * Make `size' bytes of physical memory at `pa' reachable by the device at
- * `bdf', and by nothing else new.  Answers non-zero when it is done.
+ * `bdf', and by nothing else new.  Answers DEVICE_MD_DMA_GRANTED when it is
+ * done; DEVICE_MD_DMA_NOT_GRANTED when it is not, with nothing of it left
+ * within the device's reach; and DEVICE_MD_DMA_STILL_MAPPED when it failed once
+ * it had mapped and what it had mapped could not be taken back (#610).
+ *
+ * 🔴 #610: THE LAST IS A GRANT THAT STANDS, though it gave no address: the
+ * device may reach the memory, and device_md_dma_revoke() of it tries again.
+ * Who frees the memory must ask that, as of a grant that was made.
  *
  * 🔑 The device is named as a packed bus/device/function because that is the
  * name the HARDWARE knows it by: an IOMMU indexes its tables by the requester
@@ -406,8 +413,8 @@ extern int		device_md_dma_isolates(void);
  * is the physical address, so one interface answers both and no caller has to
  * know which kind of machine it is on.
  *
- * ⚠️ The first grant for a device is what takes it OFF pass-through, so a
- * failure here can leave it in a domain missing part of what was asked for.
+ * ⚠️ The first grant for a device is what gives it a domain, so a failure here
+ * can leave it in one missing part of what was asked for.
  * The caller must treat that as a failed allocation: a half-granted buffer is
  * one a device will fault on at an address its driver believes it owns.
  *
@@ -415,9 +422,11 @@ extern int		device_md_dma_isolates(void);
  * owner declared (device_dma_reach), and `*dma_addr' is at or below it -- the
  * engine places the address there, as Linux places one below a device's mask.
  *
- * i386 answers zero, and device_md_dma_isolates() answering zero is what says
- * that is a property of the machine rather than a failure.
+ * i386 answers DEVICE_MD_DMA_NOT_GRANTED, zero, and device_md_dma_isolates()
+ * answering zero is what says that is a property of the machine rather than a
+ * failure.
  */
+#define	DEVICE_MD_DMA_GRANTED		1
 extern int		device_md_dma_grant(unsigned int bdf,
 					    unsigned long pa,
 					    unsigned long size,
@@ -435,7 +444,8 @@ extern int		device_md_dma_grant(unsigned int bdf,
  * 🔑 One call and one window.  A scatter-gather buffer is scattered in
  * physical memory and there is no reason for it to be scattered in the
  * device's -- so a driver receives one address and a length, and the
- * scattering stays a fact about the machine.
+ * scattering stays a fact about the machine.  Answers as device_md_dma_grant()
+ * does.
  */
 extern int		device_md_dma_grant_pages(unsigned int bdf,
 						  const unsigned long *pa,
@@ -454,16 +464,36 @@ extern int		device_md_dma_grant_pages(unsigned int bdf,
 extern int		device_md_dma_translates(unsigned int bdf);
 
 /*
- * Take a granted range back.  Answers non-zero when the device can no longer
- * reach it.
+ * Take a granted range back.  Answers DEVICE_MD_DMA_REVOKED when the device can
+ * no longer reach it, DEVICE_MD_DMA_NOT_GRANTED when it was given no such range
+ * -- i386 always, and wherever nothing isolates -- and DEVICE_MD_DMA_STILL_MAPPED
+ * when it was and could not be taken back.
+ *
+ * 🔴 #610: STILL MAPPED MEANS THE PAGES ARE NOT FREED.  The device may go on
+ * reaching them, so they go back to nobody; the grant stays recorded, and a
+ * later revoke tries again.  The answer was "non-zero when the device can no
+ * longer reach it", and zero said "not granted" and "still mapped" alike: every
+ * caller freed the pages after it whatever it said.
  *
  * ⚠️ The device stays in its domain.  A device whose last buffer is freed is a
  * device between transfers, and putting it back on pass-through would make
  * every free a window in which it reaches everything again.
  */
+#define	DEVICE_MD_DMA_REVOKED		1
+#define	DEVICE_MD_DMA_NOT_GRANTED	0
+#define	DEVICE_MD_DMA_STILL_MAPPED	(-1)
 extern int		device_md_dma_revoke(unsigned int bdf,
 					     unsigned long pa,
 					     unsigned long size);
+
+/*
+ * #610: whether some device's grant of [pa, pa + size) still stands -- what
+ * device_md_dma_revoke() would find to take back.  Non-zero when one does;
+ * zero i386 always, and wherever nothing isolates.  A development kernel asks
+ * it of memory it is about to free (dma_memory_give_back()).
+ */
+extern int		device_md_dma_still_granted(unsigned long pa,
+						    unsigned long size);
 
 /*
  * What the machine knows of this device's refused DMA requests (#599): how
@@ -486,14 +516,33 @@ extern int		device_md_dma_faults(unsigned int bdf,
 					     struct device_md_faults *a);
 
 /*
- * Whether this device is confined to what it has been granted right now.
+ * Whether this device is in a domain right now, with what it was granted.
  *
  * 🔑 Not the same question as device_md_dma_isolates(), and the difference is
  * the one that matters: that one says the MACHINE could confine a device, this
- * one says THIS device is confined.  A device that has never asked for a DMA
- * buffer is still passing through on a machine that polices perfectly.
+ * one says THIS device has a domain.
  */
 extern int		device_md_dma_confined(unsigned int bdf);
+
+/*
+ * #610: a device that is claimed is closed: it reaches nothing, but what
+ * firmware reserves for it, until it is granted something.  It passed through
+ * until its first grant, so a driver that asked for no buffer had a device that
+ * reached all of memory.
+ *
+ * DEVICE_MD_DMA_LEFT_OPEN where nothing here can confine it -- no engine, none
+ * asked to translate, none that covers it or can tell it from another -- and it
+ * reaches whatever address it is given.  DEVICE_MD_DMA_CLOSE_FAILED where it
+ * should be closed and is not for certain: it is to be given to nobody.
+ *
+ * device_md_dma_reach() is what it reaches now, <device/device_types.h>'s
+ * DEVICE_DMA_UNCONFINED, DEVICE_DMA_IN_DOMAIN or DEVICE_DMA_CLOSED.
+ */
+#define DEVICE_MD_DMA_CLOSE_FAILED	0
+#define DEVICE_MD_DMA_CLOSED		1
+#define DEVICE_MD_DMA_LEFT_OPEN		2
+extern int		device_md_dma_close(unsigned int bdf);
+extern unsigned int	device_md_dma_reach(unsigned int bdf);
 
 /*
  * Confine this device, but map its grants where the memory really is.

@@ -1,0 +1,21 @@
+Kind: ablation
+Issue: #610
+Over: 610-widen-slot-filled-slowly.patch
+Takes out: the look at each slot under irq_forward_lock when a claim ends -- looked at before it, a slot being filled is nobody's yet and is passed over, and stays with a task that has no claim
+Run: --iommu intel --entry 16 600 -smp 4
+Expect: irq_claim_test: \[22\] WRONG — the card's message-signalled slot [0-9]+, asked for as its claim ended, was still this task's
+
+diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
+index 03b9ade90..ab941017f 100644
+--- a/uros/src/mach_kernel/device/device_master.c
++++ b/uros/src/mach_kernel/device/device_master.c
+@@ -5887,6 +5887,9 @@ irq_forward_release_for(task_t holder, natural_t bdf)
+ 		task_t	owner;
+ 		int	msi;
+ 
++		if (irq_forward_table[i].owner != holder ||
++		    irq_forward_table[i].bdf != bdf)
++			continue;
+ 		s = splhigh();
+ 		simple_lock(&irq_forward_lock);
+ 		if (irq_forward_table[i].owner != holder ||

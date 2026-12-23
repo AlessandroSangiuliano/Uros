@@ -22,6 +22,7 @@
  */
 
 #include <device/device_machdep.h>
+#include <device/device_types.h>	/* #610: DEVICE_DMA_CLOSED */
 
 #include <mach/boolean.h>	/* <ddb/ddb.h> declares in boolean_t */
 
@@ -1330,29 +1331,32 @@ device_md_dma_grant(unsigned int bdf, unsigned long pa, unsigned long size,
 		return 0;
 
 	/*
-	 * 🔑 SAID ONCE PER DEVICE, on the grant that moves it.  A device
-	 * leaving pass-through is the single most consequential thing #432
-	 * does -- from that instant it reaches what it was given and nothing
-	 * else -- and it happens deep inside an RPC, at a moment no boot log
-	 * would otherwise mention.  Printing it on every grant would bury it;
+	 * 🔑 SAID ONCE PER DEVICE, on the grant that gives it a domain: from
+	 * that instant it reaches memory, what it was given and nothing else,
+	 * where it had reached none since its claim (#610) -- and it happens
+	 * deep inside an RPC, at a moment no boot log would otherwise
+	 * mention.  Printing it on every grant would bury it;
 	 * printing it when the count of domains goes up names each device
 	 * exactly once.
 	 */
 	before = iommu_domain_count();
 	ok = iommu_grant((uint16_t)bdf, (uint64_t)pa, (uint64_t)size,
 			 read, write, (uint64_t)limit, &iova);
+	if (ok != IOMMU_GRANTED)			/* #610 */
+		return ok == IOMMU_STILL_MAPPED ? DEVICE_MD_DMA_STILL_MAPPED
+						: DEVICE_MD_DMA_NOT_GRANTED;
 
-	if (ok && iommu_domain_count() != before)
+	if (iommu_domain_count() != before)
 		printf("iommu: %02x:%02x.%u is now in a domain of its own, "
 		       "and sees its first buffer at 0x%lx — an address that "
 		       "is not where the memory is\n",
 		       (unsigned)(bdf >> 8), (unsigned)((bdf >> 3) & 0x1F),
 		       (unsigned)(bdf & 7), (unsigned long)iova);
 
-	if (ok && dma_addr != 0)
+	if (dma_addr != 0)
 		*dma_addr = (unsigned long)iova;
 
-	return ok;
+	return DEVICE_MD_DMA_GRANTED;
 }
 
 int
@@ -1381,20 +1385,23 @@ device_md_dma_grant_pages(unsigned int bdf, const unsigned long *pa,
 	before = iommu_domain_count();
 	ok = iommu_grant_pages((uint16_t)bdf, (const uint64_t *)pa, n,
 			       read, write, (uint64_t)limit, &iova, &id);
+	if (ok != IOMMU_GRANTED)			/* #610 */
+		return ok == IOMMU_STILL_MAPPED ? DEVICE_MD_DMA_STILL_MAPPED
+						: DEVICE_MD_DMA_NOT_GRANTED;
 
-	if (ok && iommu_domain_count() != before)
+	if (iommu_domain_count() != before)
 		printf("iommu: %02x:%02x.%u is now in a domain of its own, "
 		       "and sees its first buffer at 0x%lx — an address that "
 		       "is not where the memory is\n",
 		       (unsigned)(bdf >> 8), (unsigned)((bdf >> 3) & 0x1F),
 		       (unsigned)(bdf & 7), (unsigned long)iova);
 
-	if (ok && dma_addr != 0)
+	if (dma_addr != 0)
 		*dma_addr = (unsigned long)iova;
-	if (ok && identity != 0)
+	if (identity != 0)
 		*identity = id;
 
-	return ok;
+	return DEVICE_MD_DMA_GRANTED;
 }
 
 int
@@ -1410,9 +1417,22 @@ int
 device_md_dma_revoke(unsigned int bdf, unsigned long pa, unsigned long size)
 {
 	if (bdf > 0xFFFFu)
-		return 0;
+		return DEVICE_MD_DMA_NOT_GRANTED;
 
-	return iommu_revoke((uint16_t)bdf, (uint64_t)pa, (uint64_t)size);
+	switch (iommu_revoke((uint16_t)bdf, (uint64_t)pa, (uint64_t)size)) {
+	case IOMMU_REVOKED:
+		return DEVICE_MD_DMA_REVOKED;
+	case IOMMU_STILL_MAPPED:
+		return DEVICE_MD_DMA_STILL_MAPPED;	/* #610 */
+	default:
+		return DEVICE_MD_DMA_NOT_GRANTED;
+	}
+}
+
+int
+device_md_dma_still_granted(unsigned long pa, unsigned long size)
+{
+	return iommu_grant_stands((uint64_t)pa, (uint64_t)size);	/* #610 */
 }
 
 int
@@ -1445,6 +1465,34 @@ device_md_dma_confined(unsigned int bdf)
 		return 0;
 
 	return iommu_domain_confined((uint16_t)bdf);	/* #599: locked */
+}
+
+int
+device_md_dma_close(unsigned int bdf)
+{
+	if (bdf > 0xFFFFu)
+		return DEVICE_MD_DMA_LEFT_OPEN;
+
+	switch (iommu_device_close((uint16_t)bdf)) {
+	case IOMMU_CLOSED:	return DEVICE_MD_DMA_CLOSED;
+	case IOMMU_LEFT_OPEN:	return DEVICE_MD_DMA_LEFT_OPEN;
+	case IOMMU_CLOSE_FAILED: break;
+	}
+	return DEVICE_MD_DMA_CLOSE_FAILED;
+}
+
+unsigned int
+device_md_dma_reach(unsigned int bdf)
+{
+	if (bdf > 0xFFFFu)
+		return DEVICE_DMA_UNCONFINED;
+
+	switch (iommu_device_reach((uint16_t)bdf)) {
+	case IOMMU_REACHES_GRANTS:	return DEVICE_DMA_IN_DOMAIN;
+	case IOMMU_REACHES_NOTHING:	return DEVICE_DMA_CLOSED;
+	case IOMMU_REACHES_ALL:		break;
+	}
+	return DEVICE_DMA_UNCONFINED;
 }
 
 int

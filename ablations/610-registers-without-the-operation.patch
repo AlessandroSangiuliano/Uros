@@ -1,0 +1,21 @@
+Kind: ablation
+Issue: #610
+Over: 610-widen-claim-gone-by-then.patch
+Takes out: the operation from the look a register mapping takes at the claim before it is recorded -- registers asked for under a claim that carried MMIO are kept under the one that took its place, which carries none
+Run: --iommu intel --entry 16 600 -smp 1
+Premise: 610-widen-claim-gone-by-then: a mapping of [0-9a-f:.]+ goes on once it is claimed again
+Expect: irq_claim_test: \[24\] WRONG — the card's first page, asked for as its claim ended, was mapped at 0x[0-9a-f]+ under a claim that carries no MMIO
+
+diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
+index 3ccc6e6f6..aedf514fc 100644
+--- a/uros/src/mach_kernel/device/device_master.c
++++ b/uros/src/mach_kernel/device/device_master.c
+@@ -3357,7 +3357,7 @@ mmio_mapping_keep(natural_t bdf, task_t task, vm_offset_t uva, vm_size_t size,
+ 
+ 	mutex_lock(&fb_hand_lock);			/* #1101 */
+ 	mutex_lock(&device_table_lock);
+-	if (!claim_still_carries(bdf, (unsigned int)CAP_OP_PCI_MMIO_MAP)) {
++	if (!claim_still_carries(bdf, ~0U)) {
+ 		kr = KERN_NO_ACCESS;
+ 	} else {
+ 		for (i = 0; i < MMIO_MAPPINGS_MAX; i++)

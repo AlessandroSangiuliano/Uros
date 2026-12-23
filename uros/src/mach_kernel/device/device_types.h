@@ -234,6 +234,16 @@ typedef int		dev_status_data_t[DEV_STATUS_MAX];
 #define	DEVICE_DMA_NO_BDF		0xFFFFFFFFu
 
 /*
+ * What a device reaches by DMA, as device_dma_faults() answers it in
+ * `confined' (#432, #610).
+ */
+#define	DEVICE_DMA_UNCONFINED	0	/* whatever address it is given     */
+#define	DEVICE_DMA_IN_DOMAIN	1	/* what it has been granted         */
+#define	DEVICE_DMA_CLOSED	2	/* nothing but what firmware reserves
+					 * for it: granted nothing yet, or its
+					 * claim over */
+
+/*
  * THE BUS ITSELF, as something that can be claimed (#511).
  *
  * 🔴 Configuration space used to answer anyone holding the master device

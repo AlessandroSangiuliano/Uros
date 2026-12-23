@@ -17,6 +17,7 @@
  */
 
 #include <device/device_machdep.h>
+#include <device/device_types.h>	/* #610: DEVICE_DMA_UNCONFINED */
 
 #include <chips/busses.h>	/* take_irq / reset_irq / intr_t */
 #include <i386/pci/pci.h>
@@ -545,7 +546,7 @@ device_md_dma_grant(unsigned int bdf, unsigned long pa, unsigned long size,
 	(void)write;
 	(void)limit;
 	(void)dma_addr;
-	return 0;
+	return DEVICE_MD_DMA_NOT_GRANTED;
 }
 
 int
@@ -562,7 +563,7 @@ device_md_dma_grant_pages(unsigned int bdf, const unsigned long *pa,
 	(void)limit;
 	(void)dma_addr;
 	(void)identity;
-	return 0;
+	return DEVICE_MD_DMA_NOT_GRANTED;
 }
 
 int
@@ -578,7 +579,15 @@ device_md_dma_revoke(unsigned int bdf, unsigned long pa, unsigned long size)
 	(void)bdf;
 	(void)pa;
 	(void)size;
-	return 0;
+	return DEVICE_MD_DMA_NOT_GRANTED;	/* nothing isolates, nothing granted */
+}
+
+int
+device_md_dma_still_granted(unsigned long pa, unsigned long size)
+{
+	(void)pa;
+	(void)size;
+	return 0;				/* #610: nothing is ever granted */
 }
 
 int
@@ -603,6 +612,20 @@ device_md_dma_confined(unsigned int bdf)
 {
 	(void)bdf;
 	return 0;
+}
+
+int
+device_md_dma_close(unsigned int bdf)
+{
+	(void)bdf;
+	return DEVICE_MD_DMA_LEFT_OPEN;
+}
+
+unsigned int
+device_md_dma_reach(unsigned int bdf)
+{
+	(void)bdf;
+	return DEVICE_DMA_UNCONFINED;
 }
 
 int

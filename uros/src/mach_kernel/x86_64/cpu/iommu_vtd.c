@@ -21,6 +21,7 @@
 #include <cpu/iommu_backend.h>
 #include <cpu/lapic.h>		/* LAPIC_XAPIC_ID_MAX, #659 */
 #include <cpu/pci_cfg.h>
+#include <cpu/pci_tree.h>	/* a scope's path, #610 */
 #include <pmap/bootmem.h>
 #include <pmap/layout.h>
 #include <pmap/pmap.h>
@@ -126,9 +127,9 @@ _Static_assert(sizeof(struct dmar_rmrr) == 24, "an RMRR is twenty-four bytes");
  *
  * The path is why a scope is not simply a BDF.  A device behind bridges is
  * named by the bus the FIRST bridge is on and then one pair per hop, so
- * turning it into the address the device answers at means reading each
- * bridge's secondary bus number out of configuration space.  Stage 1 records
- * the first hop and the depth: see the comment on iommu_scope.depth.
+ * turning it into the address the device answers at means knowing each
+ * bridge's secondary bus number: §8.3.1's pseudocode, which read_scopes()
+ * follows through the PCI tree (#610).  See iommu_scope.located.
  */
 struct dmar_scope {
 	uint8_t		type;
@@ -221,8 +222,10 @@ static int read_scopes(const uint8_t *from, const uint8_t *end,
 {
 	while (from + sizeof(struct dmar_scope) <= end) {
 		const struct dmar_scope *s = (const struct dmar_scope *)from;
+		const uint8_t *path = from + sizeof(*s);
 		struct iommu_scope out;
-		unsigned hops;
+		unsigned hops, hop;
+		uint8_t bus = s->start_bus, last;
 
 		if (s->length < sizeof(*s) || from + s->length > end)
 			return 0;
@@ -241,20 +244,47 @@ static int read_scopes(const uint8_t *from, const uint8_t *end,
 
 		out.enumeration_id = s->enumeration_id;
 		out.segment = segment;
-		out.bus = s->start_bus;
 		out.depth = (uint8_t)hops;
 		out.setting = 0;	/* #684: AMD's alone */
+		out.aliased = 0;	/* #610: likewise */
+		out.alias = 0;
+		out.below_first = 0;
+		out.below_last = 0;
 
 		/*
-		 * The first hop, which is the device on `start_bus'.  With one
-		 * hop that IS the device; with more it is the first bridge,
-		 * and depth says so.  A scope with no hops at all names the
-		 * bus itself and is recorded as device zero function zero
-		 * rather than being dropped, because dropping it would make
-		 * the scope count disagree with the table.
+		 * #610: down the path, each bridge's secondary bus being the
+		 * bus of the pair after it, to the device itself.  Where one
+		 * is not there the first pair is what is recorded, and
+		 * `located' is clear: it was, whatever the depth, so a device
+		 * behind bridges was neither covered nor given its reserved
+		 * region.  A scope with no pairs at all names nothing, and is
+		 * recorded as device zero function zero rather than being
+		 * dropped, because dropping it would make the scope count
+		 * disagree with the table.
 		 */
-		out.dev = hops ? from[sizeof(*s)] : 0;
-		out.func = hops ? from[sizeof(*s) + 1] : 0;
+		out.located = hops != 0;
+		for (hop = 0; out.located && hop + 1u < hops; hop++)
+			if (!w->behind(segment,
+				       (uint16_t)((bus << 8)
+						  | ((path[2 * hop] & 0x1F) << 3)
+						  | (path[2 * hop + 1] & 0x7)),
+				       &bus, &last, w->arg))
+				out.located = 0;
+		if (!out.located) {
+			bus = s->start_bus;
+			hop = 0;
+		}
+		out.bus = bus;
+		out.dev = hops ? path[2 * hop] : 0;
+		out.func = hops ? path[2 * hop + 1] : 0;
+
+		if (out.kind == IOMMU_SCOPE_BRIDGE && out.located)
+			(void) w->behind(segment,
+					 (uint16_t)((bus << 8)
+						    | ((out.dev & 0x1F) << 3)
+						    | (out.func & 0x7)),
+					 &out.below_first, &out.below_last,
+					 w->arg);
 
 		/* Intel names one device at a time; the range is a point. */
 		out.last_bus = out.bus;
@@ -686,6 +716,7 @@ static int vtd_queue_start(unsigned unit, volatile uint8_t *regs, unsigned iro);
 static int vtd_queue_running(unsigned unit);
 static int vtd_forget(unsigned unit, volatile uint8_t *regs, unsigned iro,
 		      int contexts);
+static int vtd_forget_every(const void *arg);	/* #610 */
 
 int iommu_vtd_enable(void)
 {
@@ -976,8 +1007,9 @@ int iommu_vtd_pt_skip(uint64_t next_table_pa, unsigned next_level,
  * ── Stage 3d: moving one device into a domain, live ──────────────────
  *
  * The root table stays where stage 2 put it and so do the context tables; what
- * changes is ONE context entry, from the pass-through pair to the pair that
- * names a second-stage root.  Then the engine is told to forget the device.
+ * changes is ONE context entry, from the blocked pair its claim left (#610), or
+ * the pass-through one, to the pair that names a second-stage root.  Then the
+ * engine is told to forget the device.
  *
  * 🔴 CONTEXT CACHE FIRST, IOTLB SECOND, AND NOT THE OTHER WAY.  The context
  * entry is what says which page table to walk; the IOTLB holds translations
@@ -1001,7 +1033,6 @@ int iommu_vtd_attach(uint16_t bdf, const struct iommu_domain *d)
 	unsigned devfn = (unsigned)(bdf & 0xFF);
 	volatile uint64_t *root, *ctx;
 	uint64_t ctx_pa, entry[VTD_ENTRY_WORDS];
-	unsigned attached = 0;
 
 	if (t == 0 || t->root == 0 || d == 0 || d->root == 0)
 		return 0;
@@ -1023,39 +1054,111 @@ int iommu_vtd_attach(uint16_t bdf, const struct iommu_domain *d)
 
 	iommu_vtd_context_domain(d->id, d->levels, d->root, entry);
 
-	/*
-	 * The pass-through entry this replaces is present, so it changes in
-	 * one store.  It used to be two, high word first: between them an
-	 * engine read a present pass-through entry carrying this domain's id
-	 * and address width -- the entry nobody wrote, which the order was
-	 * meant to avoid and only moved (C20).
-	 */
-	if (!iommu_store_entry16(&ctx[devfn * VTD_ENTRY_WORDS], entry))
-		return 0;
-	iommu_table_written(&ctx[devfn * VTD_ENTRY_WORDS]);	/* C7 */
+	return iommu_vtd_entry_install(&ctx[devfn * VTD_ENTRY_WORDS], entry,
+				       vtd_forget_every, 0);
+}
 
-	if (ctx[devfn * VTD_ENTRY_WORDS + 0] != entry[0]
-	    || ctx[devfn * VTD_ENTRY_WORDS + 1] != entry[1])
-		return 0;
+/* #610: every engine forgets every device's context and translations. */
+static int vtd_forget_every(const void *arg)
+{
+	unsigned forgot = 0;
 
+	(void)arg;
 	for (unsigned i = 0; i < iommu_unit_count(); i++) {
 		const struct iommu_unit *u = iommu_unit(i);
-		volatile uint8_t *regs;
-		unsigned iro;
 
-		if (u == 0 || !u->answered || u->register_va == 0)
+		if (u == 0 || !u->answered || u->register_va == 0
+		    || !vtd_forget(i, (volatile uint8_t *)(uintptr_t)u->register_va,
+				   VTD_ECAP_IRO(u->vendor_caps[1]), 1))
 			return 0;
-
-		regs = (volatile uint8_t *)(uintptr_t)u->register_va;
-		iro = VTD_ECAP_IRO(u->vendor_caps[1]);
-
-		if (!vtd_forget(i, regs, iro, 1))
-			return 0;
-
-		attached++;
+		forgot++;
 	}
+	return forgot > 0;
+}
 
-	return attached > 0;
+/*
+ * #610: write `want' over a device's context entry and have the engines
+ * forget it; when the write or the forgetting fails, the entry that was there
+ * goes back and is forgotten in its turn (iommu_vtd_attach()'s answers).
+ *
+ * A pass-through entry an attach replaces is present, so it changes in one
+ * store.  It used to be two, high word first: between them an engine read a
+ * present pass-through entry carrying this domain's id and address width --
+ * the entry nobody wrote, which the order was meant to avoid and only moved
+ * (C20).  The way back is one store too, for the same reason.
+ */
+int iommu_vtd_entry_install(volatile uint64_t *slot, const uint64_t want[2],
+			    int (*forget)(const void *arg), const void *arg)
+{
+	uint64_t was[2];
+
+	was[0] = slot[0];
+	was[1] = slot[1];
+	if (!iommu_store_entry16(slot, want))
+		return IOMMU_ATTACH_UNDONE;		/* nothing was written */
+	iommu_table_written(slot);			/* C7 */
+
+	if (slot[0] == want[0] && slot[1] == want[1] && forget(arg))
+		return IOMMU_ATTACHED;
+
+	if (!iommu_store_entry16(slot, was))
+		return IOMMU_ATTACH_STUCK;
+	iommu_table_written(slot);
+	return forget(arg) ? IOMMU_ATTACH_UNDONE : IOMMU_ATTACH_STUCK;
+}
+
+/*
+ * #610: the context entry of every id with no bit in `ids', blocked and read
+ * back.  A bus with no table is blocked whole already.
+ */
+int iommu_vtd_close_ids(const uint8_t *ids)
+{
+	volatile uint64_t *root = (volatile uint64_t *)(uintptr_t)
+				  phys_to_direct(iommu_tables()->root);
+	uint64_t none[VTD_ENTRY_WORDS];
+
+	iommu_vtd_context_blocked(none);
+	for (unsigned bus = 0; bus < VTD_BUSES; bus++) {
+		uint64_t ctx_pa = root[bus * VTD_ENTRY_WORDS + 0];
+		volatile uint64_t *ctx;
+
+		if ((ctx_pa & VTD_ROOT_PRESENT) == 0)
+			continue;
+		ctx_pa &= VTD_CTX_SSPTPTR_MASK;
+		ctx = (volatile uint64_t *)(uintptr_t)phys_to_direct(ctx_pa);
+		for (unsigned fn = 0; fn < VTD_DEVFNS; fn++) {
+			unsigned id = (bus << 8) | fn;
+
+			if ((ids[id >> 3] >> (id & 7)) & 1u)
+				continue;
+			ctx[fn * VTD_ENTRY_WORDS + 0] = none[0];
+			ctx[fn * VTD_ENTRY_WORDS + 1] = none[1];
+			if (ctx[fn * VTD_ENTRY_WORDS + 0] != none[0]
+			    || ctx[fn * VTD_ENTRY_WORDS + 1] != none[1])
+				return 0;
+		}
+		iommu_table_frame_written(ctx_pa);	/* C7 */
+	}
+	return 1;
+}
+
+/* #610: whether the engine reads this id's requests as nobody's. */
+int iommu_vtd_blocks(uint16_t bdf)
+{
+	const struct iommu_tables *t = iommu_tables();
+	const volatile uint64_t *root, *ctx;
+	uint64_t at;
+
+	if (t->root == 0)
+		return 0;
+	root = (const volatile uint64_t *)(uintptr_t)phys_to_direct(t->root);
+	at = root[(unsigned)(bdf >> 8) * VTD_ENTRY_WORDS + 0];
+	if ((at & VTD_ROOT_PRESENT) == 0)
+		return 1;
+	ctx = (const volatile uint64_t *)(uintptr_t)
+	      phys_to_direct(at & VTD_CTX_SSPTPTR_MASK);
+	return (ctx[(unsigned)(bdf & 0xFF) * VTD_ENTRY_WORDS + 0]
+		& VTD_CTX_PRESENT) == 0;
 }
 
 int iommu_vtd_detach(uint16_t bdf)
@@ -1070,9 +1173,10 @@ int iommu_vtd_detach(uint16_t bdf)
 	if (t == 0 || t->root == 0)
 		return 0;
 
+	/* #610: a bus with no table is blocked whole, and was from the start. */
 	root = (volatile uint64_t *)(uintptr_t)phys_to_direct(t->root);
 	if ((root[bus * VTD_ENTRY_WORDS + 0] & VTD_ROOT_PRESENT) == 0)
-		return 0;
+		return 1;
 
 	ctx_pa = root[bus * VTD_ENTRY_WORDS + 0] & VTD_CTX_SSPTPTR_MASK;
 	ctx = (volatile uint64_t *)(uintptr_t)phys_to_direct(ctx_pa);
@@ -1549,13 +1653,27 @@ static int record_reserved(uint16_t segment, uint64_t base, uint64_t limit,
 			   void *arg)
 {
 	(void) arg;
-	return iommu_record_reserved(segment, base, limit);
+	/*
+	 * #610: always read and written, "identity mapping ... with read and
+	 * write permissions" (§3.16), and always for the devices it names.
+	 */
+	return iommu_record_reserved(segment, base, limit,
+				     IOMMU_RESERVED_READ | IOMMU_RESERVED_WRITE,
+				     0);
 }
 
 static void record_scope(const struct iommu_scope *s, void *arg)
 {
 	(void) arg;
 	iommu_record_scope(s);
+}
+
+/* #610: of segment 0, the one whose configuration space this kernel reads. */
+static int machine_behind(uint16_t segment, uint16_t bdf, uint8_t *first,
+			  uint8_t *last, void *arg)
+{
+	(void) arg;
+	return segment == 0 && pci_tree_behind(pci_tree(), bdf, first, last);
 }
 
 /*
@@ -1652,7 +1770,7 @@ int iommu_vtd_read(void)
 {
 	const struct dmar_table *dmar;
 	const struct iommu_vtd_dmar_walk record = {
-		record_unit, record_reserved, record_scope, 0
+		record_unit, record_reserved, record_scope, machine_behind, 0
 	};
 	unsigned first_unit;
 	int exact;
@@ -2079,6 +2197,23 @@ void iommu_vtd_qi_context_global(uint64_t out[2])
 {
 	out[0] = VTD_QI_TYPE_CONTEXT | VTD_QI_G_GLOBAL;
 	out[1] = 0;
+}
+
+/*
+ * #610: how many domain ids an engine holds, from CAP.ND (bits 2:0, Rev 5.20
+ * §11.4.2): 000b is 4-bit ids, 16 domains, and each step four times as many,
+ * to 110b, 16-bit ids and 64K.  111b is reserved, and is read as the fewest:
+ * an id the engine cannot hold has its high bits "treated as reserved by
+ * hardware" (§9.3, DID), so two domains could carry one id in its tags.
+ * omen's engines say 010b, 256; QEMU's 110b.
+ */
+#define	VTD_CAP_ND(c)		((unsigned)((c) & 0x7))
+
+unsigned iommu_vtd_domain_ids(uint64_t cap)
+{
+	unsigned nd = VTD_CAP_ND(cap);
+
+	return nd > 6 ? 16u : 1u << (4u + 2u * nd);
 }
 
 /*

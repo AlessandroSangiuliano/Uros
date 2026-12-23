@@ -1,0 +1,19 @@
+Kind: ablation
+Issue: #610
+Takes out: the engines' limit in domain_id_pick() -- an id is given whatever CAP.ND says the engines hold, so on an engine of 4-bit ids a fifteenth device domain gets 16, whose high bits the engine treats as reserved, and an id is given where no id is left
+Run: --entry 0 300 -smp 1
+Expect: domain id cases, 2 wrong — WRONG
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu.c b/uros/src/mach_kernel/x86_64/cpu/iommu.c
+index 955cc4f65..c5e2cd1b3 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/iommu.c
++++ b/uros/src/mach_kernel/x86_64/cpu/iommu.c
+@@ -4110,7 +4110,7 @@ static uint16_t domain_id_pick(const struct device_domain *slots, unsigned n,
+ 			       unsigned limit)
+ {
+ 	for (unsigned id = IOMMU_DOMAIN_FIRST_ID;
+-	     id < limit && id < IOMMU_AMD_DOMAIN_CLOSED; id++) {
++	     id < IOMMU_AMD_DOMAIN_CLOSED; id++) {
+ 		unsigned i, k;
+ 
+ 		for (i = 0; i < n && slots[i].domain.id != id; i++)

@@ -1,0 +1,27 @@
+Kind: ablation
+Issue: #610
+Takes out: the depth a device's reserved memory asks of its table -- the shallowest every engine walks is taken, and a region past it cannot be mapped
+Run: --entry 0 300 -smp 1
+Expect: reserved-region cases on literal tables, [1-9][0-9]* wrong — WRONG
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu.c b/uros/src/mach_kernel/x86_64/cpu/iommu.c
+index 067315e14..7fe029d3e 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/iommu.c
++++ b/uros/src/mach_kernel/x86_64/cpu/iommu.c
+@@ -4038,6 +4038,7 @@ static uint64_t depth_top(unsigned levels);		/* below, by domain_top() */
+ 
+ static unsigned levels_for(uint32_t common, uint64_t reach)
+ {
++	(void)reach;
+ 	/*
+ 	 * 🔴 FROM THREE AND NOT FROM TWO, because the depth has to reach the
+ 	 * addresses this kernel hands out.  Each level is nine bits over a
+@@ -4052,7 +4053,7 @@ static unsigned levels_for(uint32_t common, uint64_t reach)
+ 	 * lies there (#610).
+ 	 */
+ 	for (unsigned l = 3; l <= 5; l++)
+-		if ((common & (1u << l)) && depth_top(l) >= reach)
++		if (common & (1u << l))
+ 			return l;
+ 
+ 	return 0;

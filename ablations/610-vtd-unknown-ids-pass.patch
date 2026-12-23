@@ -1,0 +1,23 @@
+Kind: ablation
+Issue: #610
+Takes out: the ids nobody sends blocked under -I, on an Intel engine -- all 256 of a bus with a function on it pass through, and a device that comes to send under one goes round its domain
+Run: --iommu intel --entry 16 300 -smp 1
+Expect: ids pass through, each until its device is claimed, and [1-9][0-9]* of them are sent by nothing known, WRONG
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c b/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c
+index 51f3a7b04..a2fdaf641 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c
++++ b/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c
+@@ -1131,11 +1131,7 @@ int iommu_vtd_close_ids(const uint8_t *ids)
+ 
+ 			if ((ids[id >> 3] >> (id & 7)) & 1u)
+ 				continue;
+-			ctx[fn * VTD_ENTRY_WORDS + 0] = none[0];
+-			ctx[fn * VTD_ENTRY_WORDS + 1] = none[1];
+-			if (ctx[fn * VTD_ENTRY_WORDS + 0] != none[0]
+-			    || ctx[fn * VTD_ENTRY_WORDS + 1] != none[1])
+-				return 0;
++			(void)none;
+ 		}
+ 		iommu_table_frame_written(ctx_pa);	/* C7 */
+ 	}

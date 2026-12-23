@@ -6,12 +6,12 @@ Premise: translation was on in [0-9]+ engine\(s\), left by whoever ran before
 Note: QEMU never leaves an engine on; a firmware with pre-boot DMA protection does
 
 diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c b/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c
-index 0f57f6913..f526ff66f 100644
+index 16ada5d44..6baeccae5 100644
 --- a/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c
 +++ b/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c
-@@ -634,10 +634,48 @@ static int vtd_queue_running(unsigned unit);
- static int vtd_forget(unsigned unit, volatile uint8_t *regs, unsigned iro,
+@@ -688,10 +688,48 @@ static int vtd_forget(unsigned unit, volatile uint8_t *regs, unsigned iro,
  		      int contexts);
+ static int vtd_forget_every(const void *arg);	/* #610 */
  
 +/*
 + * widen 683-widen-te-left-on: a firmware that left translation on -- the root
@@ -58,7 +58,7 @@ index 0f57f6913..f526ff66f 100644
  
  	for (unsigned i = 0; i < iommu_unit_count(); i++) {
  		const struct iommu_unit *u = iommu_unit(i);
-@@ -732,6 +770,8 @@ unsigned iommu_vtd_te_found_on(void)
+@@ -786,6 +824,8 @@ unsigned iommu_vtd_te_found_on(void)
   */
  void iommu_vtd_te_off_inherited(void)
  {

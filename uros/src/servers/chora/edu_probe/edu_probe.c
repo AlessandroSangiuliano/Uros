@@ -43,6 +43,8 @@
  *
  * So: the device's first region mapped; the interrupt asked of libdriver,
  * which must be a message; 977h raised; up to a second for the handler; the
+ * device told to read memory of the machine's before it has been given any,
+ * which has to be refused where the machine confines it (#610); the
  * round trip at the device's whole reach; the device's reach declared as
  * edu's default 28 bits, and the round trip again, through an address the
  * kernel must place below them (#417); then the reach declared as 20 bits,
@@ -75,6 +77,13 @@
 #define EDU_DMA_TO_RAM		0x2u		/* 0: from the machine's memory */
 #define EDU_DMA_RAISE		0x4u
 #define EDU_DMA_DONE		0x100u		/* the status it raises */
+
+/*
+ * Memory of the machine's that is given to no device, the kernel's own image:
+ * read by the device into its buffer, where it stays, before the device has
+ * been given anything (#610).
+ */
+#define EDU_NOT_GIVEN		0x100000u
 
 #define EDU_BUF			0x40000u	/* in the device's own space */
 #define EDU_BUF_BYTES		4096u
@@ -306,6 +315,53 @@ edu_round_trip(struct driver *d, const char *within)
 }
 
 /*
+ * #610: the device told to read what it was not given, before it is given
+ * anything: from its claim on it is to reach nothing, and it reached all of
+ * memory until its first buffer.  Whether anything confines it is known once it
+ * has had one, so the verdict is judged there, edu_was_closed().
+ */
+static int
+edu_reads_what_it_has_not(struct driver *d, enum driver_dma_verdict *verdict)
+{
+	struct driver_dma_faults	before, after;
+
+	if (driver_dma_faults(d, &before) != KERN_SUCCESS)
+		return -1;
+	if (edu_dma(d, EDU_NOT_GIVEN, EDU_BUF, 0) != 0)
+		return -1;
+	if (driver_dma_faults(d, &after) != KERN_SUCCESS)
+		return -1;
+	*verdict = driver_dma_verdict(&before, &after);
+	return 0;
+}
+
+static int
+edu_was_closed(struct driver *d, enum driver_dma_verdict verdict)
+{
+	struct driver_dma_faults	now;
+
+	if (driver_dma_faults(d, &now) != KERN_SUCCESS)
+		return -1;
+	if (!now.confined) {
+		driver_log(d, "a read of memory it was not given -- NOT ASKED, "
+			   "nothing confines the device here (#610)");
+		return 0;
+	}
+	if (verdict != DRIVER_DMA_REFUSED) {
+		driver_log(d, "WRONG -- before its first buffer the device was "
+			   "told to read memory at 0x%x, and %s (#610)",
+			   EDU_NOT_GIVEN,
+			   verdict == DRIVER_DMA_UNKNOWN
+			   ? "the kernel cannot say that it refused it"
+			   : "nothing refused it");
+		return -1;
+	}
+	driver_log(d, "before its first buffer the device was told to read "
+		   "memory at 0x%x, and was refused it (#610)", EDU_NOT_GIVEN);
+	return 0;
+}
+
+/*
  * The reach declared (#417): edu's default 28 bits, and the round trip again,
  * through an address the kernel placed below them -- from the low IOVA window
  * where the machine translates, memory below 256 MiB where it does not; then
@@ -375,6 +431,7 @@ edu_attach(struct driver *d)
 	int		i, clocked;
 	struct timespec	t0;
 	long		took = 0;
+	enum driver_dma_verdict	early;
 
 	kr = driver_map_region(d, 0, &va, &size);
 	if (kr != KERN_SUCCESS) {
@@ -416,7 +473,11 @@ edu_attach(struct driver *d)
 	driver_log(d, "took an interrupt, message slot %u, status 0x%x",
 		   (unsigned)d->irq_slot, (unsigned)rang_status);
 
+	if (edu_reads_what_it_has_not(d, &early) != 0)
+		return -1;
 	if (edu_round_trip(d, "") != 0)
+		return -1;
+	if (edu_was_closed(d, early) != 0)
 		return -1;
 	return edu_reaches(d);
 }

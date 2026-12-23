@@ -7,10 +7,10 @@ Note: under TCG only, until #1133.  Under KVM the plain amd-iommu keeps the host
 Expect: interrupt remapping COULD NOT BE TURNED ON — WRONG, the i/o apic was never initialised
 
 diff --git a/uros/src/mach_kernel/x86_64/boot/boot_c.c b/uros/src/mach_kernel/x86_64/boot/boot_c.c
-index 809e31f23..e5ea8e8f3 100644
+index 4e479499f..29f7cabd0 100644
 --- a/uros/src/mach_kernel/x86_64/boot/boot_c.c
 +++ b/uros/src/mach_kernel/x86_64/boot/boot_c.c
-@@ -8861,7 +8861,7 @@ static void ioapic_selftest(void)
+@@ -9534,7 +9534,7 @@ static void ioapic_selftest(void)
  	int routed;			/* #684 */
  	int had_interrupts;
  
@@ -19,10 +19,10 @@ index 809e31f23..e5ea8e8f3 100644
  		/*
  		 * 🔑 WHICH OF THE TWO SILENCES (#563).
  		 *
-@@ -11613,13 +11613,6 @@ void x86_64_boot(uint32_t magic, uint32_t info)
- 	timer_selftest();
+@@ -12308,13 +12308,6 @@ void x86_64_boot(uint32_t magic, uint32_t info)
  	pci_cfg_selftest();
  	pci_cap_selftest();
+ 	pci_tree_selftest();		/* #610 */
 -	/*
 -	 * #598: the I/O APIC is masked before -i can turn remapping on, so
 -	 * whatever the firmware left routed never reaches an engine that

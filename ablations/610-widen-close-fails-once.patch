@@ -1,0 +1,57 @@
+Kind: widen
+Issue: #610
+Holds open: a claim whose device no engine confirms closed, which no QEMU engine answers -- the first close of 0:0.0 is answered as one that failed, and dma_reclaim's holder claims it once more before the claim it always made
+Run: --iommu intel --entry 16 600 -smp 1
+Premise: 610-widen-close-fails-once: the first claim of 0:0.0 finds no engine to confirm that it is closed
+Premise: 610-widen-close-fails-once: a device that could not be closed was refused to its claimant
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu.c b/uros/src/mach_kernel/x86_64/cpu/iommu.c
+index 067315e14..da6fd8dd1 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/iommu.c
++++ b/uros/src/mach_kernel/x86_64/cpu/iommu.c
+@@ -5266,6 +5266,14 @@ static int domain_rest(struct device_domain *s)
+  */
+ enum iommu_closed iommu_device_close(uint16_t bdf)
+ {
++	static int once;	/* 610-widen-close-fails-once */
++
++	if (bdf == 0 && iommu_can_isolate() && once++ == 0) {
++		printf("610-widen-close-fails-once: the first claim of 0:0.0 "
++		       "finds no engine to confirm that it is closed\n");
++		return IOMMU_CLOSE_FAILED;
++	}
++
+ 	enum iommu_closed ok = IOMMU_LEFT_OPEN;
+ 	struct device_domain *s = 0;
+ 	unsigned which;
+diff --git a/uros/src/tests/dma_reclaim_test/dma_reclaim_test.c b/uros/src/tests/dma_reclaim_test/dma_reclaim_test.c
+index 6306019ea..605b80e02 100644
+--- a/uros/src/tests/dma_reclaim_test/dma_reclaim_test.c
++++ b/uros/src/tests/dma_reclaim_test/dma_reclaim_test.c
+@@ -1621,7 +1621,25 @@ main(int argc, char **argv)
+ 		 * program carries on: the buffer arms below do not depend on
+ 		 * it, and half a fixture is better than a boot that stops.
+ 		 */
+-		if (become_a_driver() && claim_the_bridge()) {
++		if (become_a_driver()) {
++			/* 610-widen-close-fails-once: the first is refused. */
++			struct uros_cap	tok;
++			kern_return_t	ckr;
++
++			memset(&tok, 0, sizeof(tok));
++			(void) cap_request(RESOURCE_PCI_DEVICE, BRIDGE_CLASS,
++					   CAP_OP_PCI_DMA_MAP
++					   | CAP_OP_PCI_MMIO_MAP
++					   | CAP_OP_PCI_IRQ, 0, &tok);
++			ckr = device_claim(device_port, BRIDGE_BDF,
++					   (char *)&tok, sizeof(tok));
++			printf("610-widen-close-fails-once: a device that could "
++			       "not be closed was %s (kr=%d)\n",
++			       ckr == KERN_FAILURE ? "refused to its claimant"
++			       : "claimed all the same -- WRONG", (int)ckr);
++			(void) cap_revoke(tok.cap_id);
++		}
++		if (hal_port != MACH_PORT_NULL && claim_the_bridge()) {
+ 			kern_return_t rkr;
+ 
+ 			printf("dma_reclaim: reporting the bind to the HAL\n");

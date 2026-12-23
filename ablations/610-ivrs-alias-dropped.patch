@@ -1,0 +1,23 @@
+Kind: ablation
+Issue: #610
+Takes out: the DeviceID an IVRS alias entry says a device sends as -- 42h and 43h read as the plain select and range, as they were
+Run: --entry 0 300 -smp 1
+Expect: literal IVHD blocks walked, 2 wrong — WRONG, the walk misread pavillion's four ACPI-named UARTs
+Note: two blocks go wrong and the first is named: pavillion's own has a range that sends as another, ff:00.0 to ff:1f.7 as 00:14.5, and the other is the one of alias entries.  684-setting-not-recorded, which is caught on the same words, goes wrong twice on pavillion's block
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu_amd.c b/uros/src/mach_kernel/x86_64/cpu/iommu_amd.c
+index cd900e2d4..d7d998ced 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/iommu_amd.c
++++ b/uros/src/mach_kernel/x86_64/cpu/iommu_amd.c
+@@ -2183,8 +2183,9 @@ static void device_range(uint16_t segment, uint16_t first, uint16_t last,
+ 	s.located = 1;
+ 	s.below_first = 0;
+ 	s.below_last = 0;
+-	s.aliased = alias != AMD_NO_ALIAS;
+-	s.alias = s.aliased ? (uint16_t)alias : 0;
++	(void)alias;
++	s.aliased = 0;
++	s.alias = 0;
+ 	s.setting = setting;
+ 
+ 	emit(&s, arg);

@@ -1,0 +1,19 @@
+Kind: ablation
+Issue: #610
+Takes out: CAP.ND's steps of two bits -- each step read as doubling the ids rather than multiplying them by four, so omen's 010b reads 64 ids where the engine holds 256, and QEMU's 110b 1024 where it holds 64K
+Run: --entry 0 300 -smp 1
+Expect: domain id cases, 2 wrong — WRONG
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c b/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c
+index 16ada5d44..f55c3ccc7 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c
++++ b/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c
+@@ -2113,7 +2113,7 @@ unsigned iommu_vtd_domain_ids(uint64_t cap)
+ {
+ 	unsigned nd = VTD_CAP_ND(cap);
+ 
+-	return nd > 6 ? 16u : 1u << (4u + 2u * nd);
++	return nd > 6 ? 16u : 1u << (4u + nd);
+ }
+ 
+ /*

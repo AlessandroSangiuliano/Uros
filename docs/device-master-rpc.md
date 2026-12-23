@@ -107,16 +107,21 @@ Restores the original interrupt handler for the given IRQ.
 
 ```c
 kern_return_t device_dma_alloc(
-    mach_port_t  master_port,
-    unsigned int size,          // requested size (rounded up to page)
-    unsigned int *vaddr,        // OUT: kernel virtual address
-    unsigned int *paddr         // OUT: physical address
+    mach_port_t   master_port,
+    natural_t     bdf,          // the device that will use it, claimed by the
+                                // caller, or DEVICE_DMA_NO_BDF
+    vm_size_t     size,         // requested size (rounded up to page)
+    vm_address_t  *vaddr,       // OUT: kernel virtual address
+    vm_address_t  *dma_addr,    // OUT: the address to program the device with
+    uint64_t      *region_id    // OUT: what a capability for it names
 );
 ```
 
 Allocates a physically contiguous, wired memory region suitable
 for DMA. Uses `kmem_alloc_contig()` which guarantees physical
-contiguity. The physical address is extracted via `pmap_extract()`.
+contiguity. `dma_addr` is not always the physical address: where an IOMMU
+confines the device it is an address in the device's own domain, which
+means nothing to the processor or to another device (#432).
 
 The returned `vaddr` is a kernel virtual address. To access the
 buffer from userspace, the driver must map it into its own address
@@ -132,9 +137,10 @@ Typical uses for AHCI:
 
 ```c
 kern_return_t device_dma_free(
-    mach_port_t  master_port,
-    unsigned int vaddr,         // kernel virtual address from dma_alloc
-    unsigned int size           // same size passed to dma_alloc
+    mach_port_t   master_port,
+    natural_t     bdf,          // the bdf the buffer was allocated for
+    vm_address_t  vaddr,        // kernel virtual address from dma_alloc
+    vm_size_t     size          // same size passed to dma_alloc
 );
 ```
 
@@ -176,11 +182,24 @@ Holding the port is not enough to reach a device:
   calls, MMIO for `device_mmio_map()` and `device_region_map()`, IRQ for
   `device_msi_register()` and for `device_intr_register()` on a line the
   device raises. A second claim by the holder only narrows them.
+- Where an IOMMU translates (x86-64 with `-I`), a device is closed by its
+  claim: from then on it reaches the buffers it is given, the memory firmware
+  reserves for it, and nothing else (#610). A device that no engine can confine
+  by itself is claimed as well, its buffers are refused, and the kernel says
+  that it is NOT CONFINED. `device_dma_faults()` answers which of the three it
+  is.
+- A claim ends when the capability it rests on is revoked, by hand or by its
+  deadline, and when its task dies. Its interrupts, the mappings of its
+  registers (#745) and its DMA domain, with every buffer in it, end with it.
+  A call that was already in the kernel is given nothing by a claim that has
+  ended: it answers `KERN_NO_ACCESS` (#610).
+- The next claim of the device waits for that end, and starts with the device
+  in no domain (#610).
 
-## Future Evolution (x86-64)
+## On x86-64
 
-On x86-64 with IOMMU (VT-d), the DMA primitives will be extended
-with IOMMU domain management, allowing full isolation of device DMA
-without kernel-mediated buffer allocation. PCI config access will
-migrate to ECAM (memory-mapped PCI Express configuration) for zero
-I/O port overhead.
+The same calls, with two differences. Configuration space is reached through
+ECAM, the memory-mapped configuration of PCI Express, where the machine has it,
+and through the ports where it does not. And with `-I` the DMA calls work on
+IOMMU domains, on Intel's engines and on AMD's: `docs/capability_system.md`,
+§6.3, says what a claimed device reaches and what a revocation takes back.

@@ -1,0 +1,22 @@
+Kind: ablation
+Issue: #610
+Over: 610-widen-disk-line-waits.patch
+Over: 610-widen-claim-gone-by-then.patch
+Takes out: device_intr_register()'s look at the claim under irq_forward_lock -- a line asked for before the claim ended is registered after the end gave its interrupts back, and stays with a task that has no claim
+Run: --iommu intel --entry 16 600 -smp 1
+Premise: 610-widen-claim-gone-by-then: device_intr_register of [0-9a-f:.]+ goes on once its claim is gone
+Expect: irq_claim_test: \[23\] WRONG — the card's line [0-9]+, asked for as its claim ended, was still this task's
+
+diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
+index 18823c51e..c175bef24 100644
+--- a/uros/src/mach_kernel/device/device_master.c
++++ b/uros/src/mach_kernel/device/device_master.c
+@@ -1514,7 +1514,7 @@ ds_master_device_intr_register(
+ 	 * ended since check_irq_owner() has given its interrupts back already,
+ 	 * and this one would have stayed with a task that lost the device.
+ 	 */
+-	if (bdf != DEVICE_DMA_NO_BDF
++	if (0 && bdf != DEVICE_DMA_NO_BDF
+ 	    && !claim_still_carries(bdf, (unsigned int)CAP_OP_PCI_IRQ)) {
+ 		simple_unlock(&irq_forward_lock);
+ 		splx(s);

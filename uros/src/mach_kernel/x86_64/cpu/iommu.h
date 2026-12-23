@@ -106,17 +106,37 @@ struct iommu_scope {
 	uint8_t		last_func;
 
 	/*
-	 * How many hops the table took to reach it.
+	 * How many hops the table took to reach it, and whether the numbers
+	 * above are its own.
 	 *
-	 * 🔴 A depth above one means `bus' IS NOT THE DEVICE'S BUS.  Intel
-	 * names a device behind bridges by a starting bus and a path of
-	 * device/function pairs, and turning that into the bus the device is
-	 * actually on means reading each bridge's secondary bus number out of
-	 * configuration space.  Stage 1 does not do that -- it reports the
-	 * depth so that a reader can see the difference between a device this
-	 * description locates and one it merely describes the route to.
+	 * 🔴 WHERE `located' IS CLEAR THEY ARE NOT.  Intel names a device
+	 * behind bridges by a starting bus and a path of device/function
+	 * pairs, and the bus it is on is the secondary bus of the last bridge
+	 * of the path (Rev 5.20 §8.3.1).  Stage 1 recorded the first bridge
+	 * and the depth, and nothing followed the path; #610 follows it, in
+	 * the PCI tree (<cpu/pci_tree.h>).  Clear means that a bridge of the
+	 * path is not there, or was never numbered: what is recorded is then
+	 * the first of the path, and the device is behind none that answers.
 	 */
 	uint8_t		depth;
+	uint8_t		located;
+
+	/*
+	 * #610: the buses behind it, first to last, where the table names a
+	 * bridge and all that is downstream of it (IOMMU_SCOPE_BRIDGE) and the
+	 * tree knows the bridge.  Zero otherwise: no bus behind a bridge is
+	 * bus 0.
+	 */
+	uint8_t		below_first;
+	uint8_t		below_last;
+
+	/*
+	 * #610: AMD's alias entries, 42h and 43h (Rev 3.11 Table 107): the
+	 * device, or every device of the range, sends as `alias' and not as
+	 * itself, so that DeviceID's table entry is the one its requests use.
+	 */
+	uint8_t		aliased;
+	uint16_t	alias;
 
 	/*
 	 * #684: AMD's DTE setting byte for it (Rev 3.11 Table 106), from the
@@ -234,16 +254,34 @@ struct iommu_unit {
  * an error: it produces a machine whose keyboard stops, and a fault log
  * entry, if we have got as far as a fault log.
  *
- * Intel calls them RMRRs and AMD calls them IVMDs, and they mean the same
- * thing.
+ * Intel calls them RMRRs and AMD calls them IVMDs.  🔴 AND THEY DO NOT MEAN
+ * THE SAME THING (#610).  An RMRR is always memory its devices read and write.
+ * An IVMD says which of the two they may do, and one that says neither says the
+ * opposite: "the memory range is not to be mapped into the peripheral device
+ * address space" (Rev 3.11 §5.2.2.2).  And an IVMD of type 20h names no device
+ * because it is for every one, where a region with no scope read as for none.
+ * Both were recorded as a base and a limit.
+ *
+ * What is done with them (#610): one its devices must reach is mapped one to
+ * one into the domain a device is given, before the device is moved there, and
+ * stays when its driver has gone (iommu_domain_release()); the addresses of its
+ * buffers go round it; and no memory a device may never reach is granted to it.
+ * A device whose regions a domain cannot hold is given none
+ * (iommu_reserved_refusal()).
  */
 struct iommu_reserved {
 	uint16_t	segment;
+	uint8_t		access;		/* IOMMU_RESERVED_*; zero is never */
+	uint8_t		every;		/* for every device, and no scope */
+	uint8_t		in_ram;		/* it touches memory handed out */
 	uint64_t	base;
-	uint64_t	limit;		/* inclusive, as both tables give it */
+	uint64_t	limit;		/* inclusive, as Intel's table gives it */
 	unsigned	scope_first;
 	unsigned	scope_count;
 };
+
+#define	IOMMU_RESERVED_READ	0x1u
+#define	IOMMU_RESERVED_WRITE	0x2u
 
 /*
  * Find the remapping hardware and read what it can do.  Answers the vendor,
@@ -363,6 +401,16 @@ const struct iommu_unit *iommu_unit(unsigned index);
 unsigned iommu_unit_drains(unsigned index);
 
 unsigned iommu_reserved_count(void);
+
+/*
+ * #610: why no device that must reach region `index' is given a domain, or zero
+ * when one can be: the region is no range, or it touches the interrupt range,
+ * which nothing may be mapped onto, or memory this system hands out, though
+ * firmware must report it as reserved (VT-d Rev 5.20 §8.4), or it is past what
+ * every engine translates, or larger than what a domain maps page by page, or
+ * another says that some of it is never to be mapped.
+ */
+const char *iommu_reserved_refusal(unsigned index);
 const struct iommu_reserved *iommu_reserved(unsigned index);
 
 const struct iommu_scope *iommu_scope(unsigned index);
@@ -437,10 +485,18 @@ int iommu_ivrs_check(unsigned *ran, unsigned *wrong, const char **which);
 /*
  * #683: and the DMAR's remapping structures, walked out of literal blocks: a
  * DRHD or RMRR short of its fixed part makes the walk inexact, Size is read
- * from its four bits, and each engine keeps its PCI segment (VT-d 5.20 §8.3).
- * Every board; `which', if not zero, names the first block walked wrong.
+ * from its four bits, each engine keeps its PCI segment (VT-d 5.20 §8.3), and a
+ * scope's path is followed to its device (#610, §8.3.1).  Every board; `which',
+ * if not zero, names the first block walked wrong.
  */
 int iommu_dmar_check(unsigned *ran, unsigned *wrong, const char **which);
+
+/*
+ * #610: IVMD blocks read out of literal bytes -- a region's segment, its
+ * devices, one, a range or every one, and what they may do there, never among
+ * it.  Every board.
+ */
+int iommu_ivmd_check(unsigned *ran, unsigned *wrong);
 
 /*
  * #683: and an engine's register window, reckoned for literal engines --
@@ -505,13 +561,35 @@ uint64_t iommu_amd_ring_slot(unsigned unit, unsigned slot);
  * -- while the same QEMU under TCG does.  So "covered by nobody" is something
  * a firmware really writes, and something this had better be able to say.
  *
- * ⚠️ A bridge scope covers everything BEHIND it, and resolving that means
- * reading secondary bus numbers out of configuration space.  This does not do
- * that: a device behind a bridge named in a scope is reported as uncovered,
- * which errs toward saying "unpoliced" about something that may be policed.
- * The other direction would be the dangerous one.
+ * A bridge scope covers the bridge and everything BEHIND it, and a scope with a
+ * longer path covers the device at its end, both read in the PCI tree (#610,
+ * iommu_scope.located).  Where the tree does not follow the path the scope
+ * covers nothing: that errs toward saying "unpoliced" about something that may
+ * be policed, and the other direction would be the dangerous one.
+ *
+ * #610: and only a PCI function's or a bridge's scope covers anything.  An I/O
+ * APIC's, an HPET's or a namespace's was taken as covering the function at its
+ * numbers.  An uncovered device is now refused a domain: no grant, no identity
+ * request, and iommu_domain_confined() says no of it.
  */
 int iommu_unit_for(uint16_t segment, uint8_t bus, uint8_t dev, uint8_t func);
+
+/*
+ * #610: whether a function's requests carry an id that is not its own alone,
+ * and in *as the id they carry: what is behind a conventional PCI bridge sends
+ * as the bridge, what is behind a PCI Express to PCI one may send as the first
+ * function of the bus behind it (<cpu/pci_tree.h>), and the IVRS names others
+ * (iommu_scope.aliased).
+ *
+ * 🔴 SUCH A FUNCTION IS GIVEN NO DOMAIN AND NO REMAPPED MESSAGE, and its grants
+ * are refused, as an uncovered one's are.  An engine finds a domain by the id a
+ * request carries: under the function's own numbers its DMA went on passing
+ * through, to the physical address its IOVA happened to be, and
+ * iommu_domain_confined() said yes of it.  All that share an id can only be
+ * put in one domain together (VT-d Rev 5.20 §3.12.1), which this kernel's
+ * domains, one device each, cannot say.
+ */
+int iommu_shares_id(uint16_t bdf, uint16_t *as);
 
 /*
  * ── Stage 2a: the tables, built and read back, hardware untouched ────
@@ -812,8 +890,25 @@ int iommu_enable_passthrough(void);
  * #684: the same, asked for by -I: the one call after which a device may be
  * confined.  enable_amd() turns the engine on with iommu_enable_passthrough()
  * and asks for nothing.
+ *
+ * #610: and every id that nothing known sends is blocked before it: what a
+ * device is confined by is its id, and one that comes to send under another, as
+ * a function with SR-IOV does once its driver has turned that on, went round
+ * its domain.  An id passes where a function has it, or sends as it, or the
+ * tables name it by itself.  A function that turns up later is blocked until it
+ * is granted memory.
+ *
+ * iommu_ids_passing() is how many ids pass, counted in the tables the engines
+ * read; `unknown' is how many of them nothing known sends, and is to be none.
  */
 int iommu_enable_translation(void);
+unsigned iommu_ids_passing(unsigned *unknown);
+
+/*
+ * #610: which ids those are, on a literal configuration space and literal
+ * scopes.  Non-zero when every one is right.
+ */
+int iommu_ids_check(unsigned *ran, unsigned *wrong);
 
 /* Whether translation is on, and what the hardware says about it. */
 int iommu_translating(void);
@@ -994,10 +1089,14 @@ struct iommu_fault {
 /*
  * Intel's fault record does not carry one, AMD's does.
  *
- * ⚠️ A sentinel and not zero, because zero is a domain id and one of ours:
- * IOMMU_DOMAIN_PASSTHROUGH is the domain everything starts in, and reporting
- * "domain 0" for a record that said nothing would name the wrong culprit in
- * exactly the case that matters.
+ * ⚠️ A sentinel and not zero, because zero is a domain id an AMD record can
+ * carry -- a DTE's DomainID is software's, all sixteen bits -- and reporting
+ * "domain 0" for a record that said nothing would name a culprit in exactly
+ * the case that matters.  This kernel hands out neither zero nor
+ * IOMMU_DOMAIN_PASSTHROUGH, which is one and the domain everything starts in;
+ * it said pass-through was zero (#610) -- nor this sentinel: the ids it hands
+ * out stop below it, and below the one of the AMD devices that are blocked
+ * (domain_id_pick()).
  */
 #define	IOMMU_FAULT_NO_DOMAIN	0xFFFFu
 
@@ -1144,11 +1243,15 @@ unsigned iommu_queue_exercise(unsigned unit, unsigned n);
  * property the userspace driver model has been claiming all along.
  *
  * The model is deliberately small: a device is named by its bus/device/
- * function, its domain is created the first time anything is granted to it,
- * and the grant is what moves it off pass-through.  There is no attach call in
- * this header, because an attached domain with nothing in it is a device that
- * has just lost its memory -- and an interface that lets a caller do that in
- * two steps is an interface that will be half-done somewhere.
+ * function, and its domain is created the first time anything is granted to
+ * it.  There is no attach call in this header, because an interface that lets a
+ * caller attach and grant in two steps is an interface that will be half-done
+ * somewhere.
+ *
+ * 🔴 #610: AND A CLAIM IS WHAT MOVES IT OFF PASS-THROUGH, iommu_device_close(),
+ * and not the grant, which was: a driver that asked for no buffer had a device
+ * that reached all of memory, with the address it wrote in the device's own
+ * registers.
  */
 #define	IOMMU_MAX_DEVICE_DOMAINS	16
 
@@ -1208,6 +1311,76 @@ void iommu_set_low_window(uint64_t top);
 int iommu_iova_check(unsigned *ran, unsigned *wrong);
 
 /*
+ * #610: what a revoke takes back, on a scratch domain in each table format, no
+ * engine needed -- four grants each, every page of each out of the device's
+ * reach and the page beside each still within it, one a scatter-gather grant
+ * whose first frame lies just below the interrupt range.  Non-zero when every
+ * case is right.
+ */
+int iommu_grant_take_back_check(unsigned *ran, unsigned *wrong);
+
+/*
+ * #610: a grant that fails once it has mapped, on a scratch domain in each
+ * table format, no engine needed -- its flush refused, or its third frame in
+ * the interrupt range, contiguous, scatter-gather or in an identity domain:
+ * every page of it out of the device's reach before the flush that says so,
+ * and none of it recorded; and one that could not be taken back recorded, its
+ * range handed out to nothing else, until a revoke takes it.  Non-zero when
+ * every case is right.
+ */
+int iommu_failed_grant_check(unsigned *ran, unsigned *wrong);
+
+/*
+ * #610: the memory firmware reserves for a device, on literal tables and on a
+ * scratch domain in each table format, no engine needed -- whose a region is,
+ * which a domain cannot hold, the pages mapped one to one and those beside them
+ * not, addresses and grants that go round them, and a release that takes every
+ * grant and leaves them.  Non-zero when every case is right.
+ */
+int iommu_region_check(unsigned *ran, unsigned *wrong);
+
+/*
+ * #610: the domain ids, on literal tables -- the ids an Intel engine holds by
+ * its CAP.ND, and the id a new domain is given beside live ones: never zero or
+ * pass-through's, never a live one, never one an engine cannot hold.  Non-zero
+ * when every case is right.
+ */
+int iommu_domain_id_check(unsigned *ran, unsigned *wrong);
+
+/*
+ * #610: which engine covers a function, on literal tables, through the same
+ * search iommu_unit_for() makes -- a named function, a range, the rest of a
+ * segment, and none for an I/O APIC's, an HPET's or a namespace's numbers, the
+ * first hop of a route, or another segment's scope.  Non-zero when every case
+ * is right.
+ */
+int iommu_coverage_check(unsigned *ran, unsigned *wrong);
+
+/*
+ * #610: whose id a function sends as, on literal tables.  Non-zero when every
+ * case is right.
+ */
+int iommu_alias_check(unsigned *ran, unsigned *wrong);
+
+/*
+ * #610: and this machine's own functions that share an id, each asked for a
+ * domain and for a remapped message through `slot', which nothing may be using
+ * yet, and refused both.  Answers how many there are, the first in *first and
+ * the id it sends as in *as, and how many of the requests were granted.  None
+ * where nothing is translated.  From a thread.
+ */
+unsigned iommu_shared_id_check(unsigned slot, uint16_t *first, uint16_t *as,
+			       unsigned *wrong);
+
+/*
+ * #610: an attach whose invalidation fails, on an entry of the boot's own in
+ * each format -- made when nothing fails, the entry that was there back and
+ * forgotten when the invalidation fails once, back and said unsure when it
+ * fails twice.  Non-zero when every case is right.
+ */
+int iommu_attach_undo_check(unsigned *ran, unsigned *wrong);
+
+/*
  * Make `size' bytes of physical memory at `pa' reachable by `bdf', and answer
  * the address the DEVICE must be programmed with.  Non-zero on success.
  *
@@ -1229,12 +1402,19 @@ int iommu_iova_check(unsigned *ran, unsigned *wrong);
  * ON PURPOSE, because it no longer holds a number that means anything to any
  * other device.
  *
- * ⚠️ Answering zero can mean the device is now in a domain that is missing
- * part of what was asked for.  The caller must treat a failed grant as a
- * failed allocation -- there is no half-granted buffer that is safe to hand to
- * a device, and the fault it takes would name an address the driver believes
- * it owns.
+ * Answers IOMMU_GRANTED; IOMMU_NOT_GRANTED, with nothing of the range within
+ * the device's reach; or IOMMU_STILL_MAPPED.  The caller must treat either of
+ * the last two as a failed allocation -- there is no half-granted buffer that
+ * is safe to hand to a device, and the fault it takes would name an address
+ * the driver believes it owns.
+ *
+ * 🔴 #610: THE LAST IS A GRANT THAT FAILED ONCE IT HAD MAPPED, AND COULD NOT BE
+ * TAKEN BACK: the device may still reach the range.  It is recorded as a grant
+ * that stands, so the range is handed out to nothing else, and iommu_revoke()
+ * of it tries again; until that answers IOMMU_REVOKED the memory must go to
+ * nobody.
  */
+#define	IOMMU_GRANTED		1
 int iommu_grant(uint16_t bdf, uint64_t pa, uint64_t size, int read, int write,
 		uint64_t limit, uint64_t *iova_out);
 
@@ -1252,6 +1432,8 @@ int iommu_grant(uint16_t bdf, uint64_t pa, uint64_t size, int read, int write,
  * a length, and the scattering stays a fact about the machine rather than
  * something every driver has to carry.  It is also what keeps the record of
  * the grant one entry instead of a thousand.
+ *
+ * Answers as iommu_grant() does.
  */
 int iommu_grant_pages(uint16_t bdf, const uint64_t *pa, unsigned n,
 		      int read, int write, uint64_t limit, uint64_t *iova_out,
@@ -1285,7 +1467,44 @@ int iommu_translates(uint16_t bdf);
 int iommu_domain_identity(uint16_t bdf);
 
 /*
- * Take this device out of its domain and leave it reaching NOTHING.
+ * #610: this device has been claimed: from here on it reaches its reserved
+ * memory and what it is granted, and nothing else.
+ *
+ * LEFT_OPEN where nothing here polices it by itself: translation was not asked
+ * for, no engine covers it, it sends an id that is not its own alone, or no
+ * domain can hold its reserved memory.  It reaches whatever address it is
+ * given, as it did, and its grants are refused (iommu_domain_confined()).
+ * CLOSE_FAILED where it should be closed and is not for certain -- an engine did
+ * not confirm it, or there was no domain left to hold its reserved memory: it
+ * is to be given to nobody.
+ *
+ * iommu_device_reach() is what it reaches now: ALL, whatever address it is
+ * given; its GRANTS, in the domain of a driver's; or NOTHING but its reserved
+ * memory -- claimed and granted nothing yet, or its last claim over -- which is
+ * read in the entry its engine reads, and not in a record.
+ */
+enum iommu_closed {
+	IOMMU_CLOSE_FAILED,
+	IOMMU_CLOSED,
+	IOMMU_LEFT_OPEN
+};
+
+enum iommu_reach {
+	IOMMU_REACHES_ALL,
+	IOMMU_REACHES_GRANTS,
+	IOMMU_REACHES_NOTHING
+};
+
+enum iommu_closed iommu_device_close(uint16_t bdf);
+enum iommu_reach iommu_device_reach(uint16_t bdf);
+
+/*
+ * Take this device out of its domain and leave it reaching NOTHING -- but the
+ * memory firmware reserved for it, which it must go on reaching with a driver or
+ * without (#610): such a device stays in its domain, every grant taken back and
+ * flushed, and its next grant finds it there.  Where a grant could not be taken
+ * back it is blocked like any other, its reserved memory with the rest, and
+ * that is said.
  *
  * 🔴 BLOCKED AND NOT PASS-THROUGH.  The caller is a revocation: something has
  * just decided this driver may no longer drive this device.  Restoring the
@@ -1310,7 +1529,15 @@ int iommu_domain_release(uint16_t bdf);
 
 /*
  * Take a granted range back, naming it by the PHYSICAL address it was granted
- * from.  Answers non-zero when the range was there and is now unreachable.
+ * from -- the first frame and the size, for a scatter-gather grant.  Answers
+ * IOMMU_REVOKED when the range was there and is now unreachable,
+ * IOMMU_NOT_GRANTED when this device was given no such range, and
+ * IOMMU_STILL_MAPPED when it was and could not be taken back.
+ *
+ * 🔴 #610: THE LAST IS NOT A "NO".  It said 0 as the second does, and every
+ * caller freed the pages after it whatever it said: a device that could still
+ * reach them reached whoever was given them next.  Still mapped, they must not
+ * be given to anybody; the grant stays recorded, so a later revoke tries again.
  *
  * 🔑 BY THE PHYSICAL ADDRESS AND NOT BY THE IOVA, because the caller is a free
  * path and what a free path has is the memory: device_dma_free is handed a
@@ -1323,14 +1550,27 @@ int iommu_domain_release(uint16_t bdf);
  * reaching all of memory -- and re-attaching pass-through under it would make
  * every free a window.
  */
+#define	IOMMU_REVOKED		1
+#define	IOMMU_NOT_GRANTED	0
+#define	IOMMU_STILL_MAPPED	(-1)
 int iommu_revoke(uint16_t bdf, uint64_t pa, uint64_t size);
 
 /*
- * Whether a device is in a domain, or still passing through.
+ * #610: whether any device's grant of [pa, pa + size) still stands -- the
+ * record iommu_revoke() looks up, in every domain.  Non-zero when one does.
+ */
+int iommu_grant_stands(uint64_t pa, uint64_t size);
+
+/*
+ * Whether a device is in a domain of a driver's.
  *
- * 🔑 "No" IS the answer for most devices, and it is the one worth reporting: a
- * device with no domain is a device this kernel is not policing, which is what
- * #432 exists to stop being invisible.
+ * 🔑 "No" IS the answer for most devices, and it does not say what the device
+ * reaches: one nobody has claimed passes through, and one claimed and granted
+ * nothing is closed (#610).  iommu_device_reach() says that.
+ *
+ * "No" as well for a device its last driver left in its domain with its
+ * reserved memory alone (#610): the question is whether the domain is a
+ * driver's.
  *
  * #599: asked under iommu_domain_lock.  It was iommu_domain_of(), which
  * handed out a pointer into device_domains[] with no lock, while a release
@@ -1338,8 +1578,31 @@ int iommu_revoke(uint16_t bdf, uint64_t pa, uint64_t size);
  */
 int iommu_domain_confined(uint16_t bdf);
 
-/* How many devices have been taken off pass-through. */
+/*
+ * How many devices are in a domain of a driver's.  One left in its domain with
+ * its reserved memory alone is not among them (#610).
+ */
 unsigned iommu_domain_count(void);
+
+/*
+ * #610: the reserved memory of this machine's own devices, for the check a
+ * development kernel makes of it.  iommu_region_device() answers with each
+ * function that a region it must reach names by itself, one a call from *at =
+ * 0 on, where it is there and is policed alone, and with whether a domain can
+ * hold its regions -- until half the domains there can be are taken, since one
+ * asked keeps its own, and then with no more.  iommu_region_pages()
+ * answers how many pages its regions are, and in *held how many of them the
+ * domain it is in now, or was left in, maps one to one with the access they
+ * ask.
+ */
+enum iommu_region_device {
+	IOMMU_REGION_NO_MORE,
+	IOMMU_REGION_HELD,		/* a domain is given with them in it */
+	IOMMU_REGION_REFUSED		/* and no domain is given at all */
+};
+
+enum iommu_region_device iommu_region_device(unsigned *at, uint16_t *bdf);
+unsigned iommu_region_pages(uint16_t bdf, unsigned *held);
 
 /*
  * The thread that drains every engine every 100 ms and prints what they

@@ -1,0 +1,21 @@
+Kind: ablation
+Issue: #610
+Takes out: the look at whose id a function's requests carry when it is given a remapped message -- one behind a PCI bridge has an entry in the table of its own numbers, and its message is looked up in another's
+Run: --iommu amd --entry 36 900 -smp 1 -device pcie-root-port,id=rp1,chassis=9,slot=9 -device pcie-pci-bridge,id=pb1,bus=rp1 -device edu,bus=pb1,addr=3 -device i82801b11-bridge,id=db1 -device edu,bus=db1,addr=4
+Expect: startup: iommu: [0-9]+ function\(s\) share the id their requests carry.*WRONG, one was given a domain or a remapped message
+Accel: tcg
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu.c b/uros/src/mach_kernel/x86_64/cpu/iommu.c
+index 067315e14..506464d8a 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/iommu.c
++++ b/uros/src/mach_kernel/x86_64/cpu/iommu.c
+@@ -747,7 +747,8 @@ int iommu_remap_msi(unsigned slot, uint16_t bdf, uint8_t vector,
+ 	 * an id its message does not carry; refused, its caller refuses the
+ 	 * message.
+ 	 */
+-	if (!polices_alone(bdf))
++	if (iommu_unit_for(0, (uint8_t)(bdf >> 8), (uint8_t)((bdf >> 3) & 0x1F),
++			   (uint8_t)(bdf & 7)) < 0)
+ 		return 0;
+ 
+ 	if (found_vendor == IOMMU_AMD)
