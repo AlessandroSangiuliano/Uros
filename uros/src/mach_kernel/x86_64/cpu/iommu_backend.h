@@ -509,6 +509,14 @@ void iommu_amd_dte_domain(uint16_t domain, unsigned levels, uint64_t root_pa,
 #define	IOMMU_INTERRUPT_RANGE_LIMIT	0xFEEFFFFFULL
 
 /*
+ * #610: where AMD's special addresses begin, to FF_FFFF_FFFFh -- interrupts,
+ * system management, I/O space and configuration (Rev 3.11 Table 3) -- so that
+ * no domain of an AMD engine hands one out.  Out of a three-level table's
+ * reach; a device whose reserved memory asks for a deeper one has them in it.
+ */
+#define	IOMMU_AMD_SPECIAL_BASE		0xFD00000000ULL
+
+/*
  * #598's C7: a table line written, out of the processor's caches when an
  * engine reads its tables from memory (iommu_tables_uncached()), and fenced,
  * so that the invalidation which follows cannot overtake it.  A whole frame is

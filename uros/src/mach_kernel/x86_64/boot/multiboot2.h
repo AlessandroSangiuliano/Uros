@@ -214,6 +214,13 @@ uint64_t mb2_usable_ram(uint32_t info_pa);
 uint64_t mb2_top_of_ram_below(uint32_t info_pa, uint64_t limit);
 
 /*
+ * Whether any available RAM lies in [first, last], inclusive: memory this
+ * system hands out, which firmware may not name as reserved for a device
+ * (#610, <cpu/iommu.h>).
+ */
+int mb2_ram_touches(uint32_t info_pa, uint64_t first, uint64_t last);
+
+/*
  * Remember where the loader's structure is, so that code running long after
  * boot can still ask.  Called once, from the boot entry (#453).
  *

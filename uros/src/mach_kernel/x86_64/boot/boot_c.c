@@ -7329,6 +7329,28 @@ static void iommu_selftest(void)
 	}
 
 	/*
+	 * #610: and the memory firmware reserves for a device, which was
+	 * recorded, printed below, and in no domain.
+	 */
+	{
+		unsigned ran = 0, wrong = 0;
+		int ok = iommu_region_check(&ran, &wrong);
+
+		kputs("UrMach x86-64: ");
+		kputdec(ran);
+		kputs(" reserved-region cases on literal tables, ");
+		kputdec(wrong);
+		kputs(" wrong");
+		kputs(ok ? " — a device's own are mapped one to one in its"
+			   " domain, no address or grant lies over them, a"
+			   " release leaves them, and one a domain cannot hold"
+			   " leaves the device without a domain (#610)\r\n"
+			 : " — WRONG, a device given a domain would lose the"
+			   " memory its firmware runs it in, or reach memory it"
+			   " never may (#610)\r\n");
+	}
+
+	/*
 	 * #610: which engine covers a function -- an I/O APIC's, an HPET's or
 	 * a namespace's scope, or a route's first hop, counted as covering.
 	 */
@@ -7905,6 +7927,11 @@ static void iommu_selftest(void)
 			kputs(", which must keep writing it");
 		else
 			kputs(", which must keep reaching it");
+		if (iommu_reserved_refusal(i) != 0) {
+			kputs(" -- and ");
+			kputs(iommu_reserved_refusal(i));
+			kputs(": a device it is for is given no domain (#610)");
+		}
 		kputs("\r\n");
 	}
 

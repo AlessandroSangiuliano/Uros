@@ -261,11 +261,19 @@ struct iommu_unit {
  * address space" (Rev 3.11 §5.2.2.2).  And an IVMD of type 20h names no device
  * because it is for every one, where a region with no scope read as for none.
  * Both were recorded as a base and a limit.
+ *
+ * What is done with them (#610): one its devices must reach is mapped one to
+ * one into the domain a device is given, before the device is moved there, and
+ * stays when its driver has gone (iommu_domain_release()); the addresses of its
+ * buffers go round it; and no memory a device may never reach is granted to it.
+ * A device whose regions a domain cannot hold is given none
+ * (iommu_reserved_refusal()).
  */
 struct iommu_reserved {
 	uint16_t	segment;
 	uint8_t		access;		/* IOMMU_RESERVED_*; zero is never */
 	uint8_t		every;		/* for every device, and no scope */
+	uint8_t		in_ram;		/* it touches memory handed out */
 	uint64_t	base;
 	uint64_t	limit;		/* inclusive, as Intel's table gives it */
 	unsigned	scope_first;
@@ -393,6 +401,16 @@ const struct iommu_unit *iommu_unit(unsigned index);
 unsigned iommu_unit_drains(unsigned index);
 
 unsigned iommu_reserved_count(void);
+
+/*
+ * #610: why no device that must reach region `index' is given a domain, or zero
+ * when one can be: the region is no range, or it touches the interrupt range,
+ * which nothing may be mapped onto, or memory this system hands out, though
+ * firmware must report it as reserved (VT-d Rev 5.20 §8.4), or it is past what
+ * every engine translates, or larger than what a domain maps page by page, or
+ * another says that some of it is never to be mapped.
+ */
+const char *iommu_reserved_refusal(unsigned index);
 const struct iommu_reserved *iommu_reserved(unsigned index);
 
 const struct iommu_scope *iommu_scope(unsigned index);
@@ -1291,6 +1309,15 @@ int iommu_grant_take_back_check(unsigned *ran, unsigned *wrong);
 int iommu_failed_grant_check(unsigned *ran, unsigned *wrong);
 
 /*
+ * #610: the memory firmware reserves for a device, on literal tables and on a
+ * scratch domain in each table format, no engine needed -- whose a region is,
+ * which a domain cannot hold, the pages mapped one to one and those beside them
+ * not, addresses and grants that go round them, and a release that takes every
+ * grant and leaves them.  Non-zero when every case is right.
+ */
+int iommu_region_check(unsigned *ran, unsigned *wrong);
+
+/*
  * #610: the domain ids, on literal tables -- the ids an Intel engine holds by
  * its CAP.ND, and the id a new domain is given beside live ones: never zero or
  * pass-through's, never a live one, never one an engine cannot hold.  Non-zero
@@ -1418,7 +1445,12 @@ int iommu_translates(uint16_t bdf);
 int iommu_domain_identity(uint16_t bdf);
 
 /*
- * Take this device out of its domain and leave it reaching NOTHING.
+ * Take this device out of its domain and leave it reaching NOTHING -- but the
+ * memory firmware reserved for it, which it must go on reaching with a driver or
+ * without (#610): such a device stays in its domain, every grant taken back and
+ * flushed, and its next grant finds it there.  Where a grant could not be taken
+ * back it is blocked like any other, its reserved memory with the rest, and
+ * that is said.
  *
  * 🔴 BLOCKED AND NOT PASS-THROUGH.  The caller is a revocation: something has
  * just decided this driver may no longer drive this device.  Restoring the
@@ -1482,13 +1514,20 @@ int iommu_grant_stands(uint64_t pa, uint64_t size);
  * device with no domain is a device this kernel is not policing, which is what
  * #432 exists to stop being invisible.
  *
+ * "No" as well for a device its last driver left in its domain with its
+ * reserved memory alone (#610): the question is whether the domain is a
+ * driver's.
+ *
  * #599: asked under iommu_domain_lock.  It was iommu_domain_of(), which
  * handed out a pointer into device_domains[] with no lock, while a release
  * compacts that array.
  */
 int iommu_domain_confined(uint16_t bdf);
 
-/* How many devices have been taken off pass-through. */
+/*
+ * How many devices are in a domain of a driver's.  One left in its domain with
+ * its reserved memory alone is not among them (#610).
+ */
 unsigned iommu_domain_count(void);
 
 /*
