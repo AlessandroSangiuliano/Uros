@@ -1,0 +1,31 @@
+Kind: ablation
+Issue: #1179
+Takes out: the one interrupt table of a group on AMD -- each function has its own, and a message is looked up in the one that the id it carries names, which has no entry for it
+Run: --iommu amd --bridge pcie --entry 36 600 -smp 1
+Expect: pci_group_test: \[3\] .* did not arrive in 5 s: 
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu_amd.c b/uros/src/mach_kernel/x86_64/cpu/iommu_amd.c
+index 9113c4c77..9fd5289d2 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/iommu_amd.c
++++ b/uros/src/mach_kernel/x86_64/cpu/iommu_amd.c
+@@ -2953,10 +2953,8 @@ static uint64_t amd_irt_table(struct iommu_interrupt_tables *t)
+ /* Which table belongs to `device', which is its group's, or -1. */
+ static int amd_irt_find(uint16_t device)
+ {
+-	uint16_t name = iommu_group_of(device);
+-
+ 	for (unsigned k = 0; k < amd_irt_count; k++)
+-		if (amd_irt[k].device == name)
++		if (amd_irt[k].device == device)
+ 			return (int)k;
+ 	return -1;
+ }
+@@ -2983,7 +2981,7 @@ static int amd_irt_add(uint16_t device, uint8_t kind,
+ 	if (pa == 0)
+ 		return 0;
+ 
+-	amd_irt[amd_irt_count].device = iommu_group_of(device);
++	amd_irt[amd_irt_count].device = device;
+ 	amd_irt[amd_irt_count].kinds = (uint8_t)(1u << kind);
+ 	amd_irt[amd_irt_count].table = pa;
+ 	amd_irt_count++;

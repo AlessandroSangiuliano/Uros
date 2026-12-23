@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #1179
+Takes out: the look at whether another of the group has a driver still, where a device leaves the domain -- every id of the group is blocked under the other's driver
+Run: --iommu amd --bridge pci --entry 36 600 -smp 1
+Expect: startup: iommu: [0-9]+ group\(s\) of [0-9]+ functions in all, .*: WRONG, the first let go, and the page of the second went with it
+Expect: pci_group_test: \[8\] .* -- WRONG
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu.c b/uros/src/mach_kernel/x86_64/cpu/iommu.c
+index b4779e01d..b5c46287f 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/iommu.c
++++ b/uros/src/mach_kernel/x86_64/cpu/iommu.c
+@@ -5594,7 +5594,7 @@ static int domain_release_locked(uint16_t bdf)
+ 	 * #1179: while a driver has another of its group, that one's domain is
+ 	 * this device's still, and all that ends is what this one was granted.
+ 	 */
+-	if (s->nusers > 1) {
++	if (0 && s->nusers > 1) {
+ 		if (!grants_take_back(s, bdf, 0))
+ 			return 0;
+ 		for (i = 0; s->user[i] != bdf; i++)

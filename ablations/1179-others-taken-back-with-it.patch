@@ -1,0 +1,24 @@
+Kind: ablation
+Issue: #1179
+Takes out: whose a grant is, from what the end of a claim takes back -- with one device's go the buffers of the other, which its driver has still
+Run: --iommu intel --bridge pcie --entry 36 600 -smp 1
+Expect: UrMach x86-64: [0-9]+ questions of two devices in one scratch domain, [1-9][0-9]* wrong — WRONG
+Expect: startup: iommu: [0-9]+ group\(s\) of [0-9]+ functions in all, .*: WRONG, the first let go, and the page of the second went with it
+Expect: pci_group_test: \[8\] .* -- WRONG
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu.c b/uros/src/mach_kernel/x86_64/cpu/iommu.c
+index b4779e01d..6db379566 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/iommu.c
++++ b/uros/src/mach_kernel/x86_64/cpu/iommu.c
+@@ -5482,8 +5482,9 @@ static void grants_going(struct device_domain *s, uint16_t bdf, int all,
+ 			 uint8_t going)
+ {
+ 	for (unsigned i = 0; i < s->ngrants; i++)
+-		if (all || s->grants[i].bdf == bdf)
+-			s->grants[i].going = going;
++		s->grants[i].going = going;
++	(void)bdf;
++	(void)all;
+ }
+ 
+ /*

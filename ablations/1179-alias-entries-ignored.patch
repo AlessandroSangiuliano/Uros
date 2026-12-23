@@ -1,0 +1,19 @@
+Kind: ablation
+Issue: #1179
+Takes out: what the IVRS's alias entries say a device sends as -- one that no bridge of the tree shows is taken for a device by itself
+Run: --entry 0 300 -smp 1
+Expect: UrMach x86-64: [0-9]+ questions of what is one device to an engine, [1-9][0-9]* wrong — WRONG
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu_group.c b/uros/src/mach_kernel/x86_64/cpu/iommu_group.c
+index 5a94a6b2f..d5fa08686 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/iommu_group.c
++++ b/uros/src/mach_kernel/x86_64/cpu/iommu_group.c
+@@ -91,7 +91,7 @@ link_what_it_sends(struct iommu_groups *g, const struct pci_above *above,
+ 			link(g, id, (uint16_t)(bus << 8));
+ 
+ 	for (unsigned i = 0; i < n; i++)
+-		if (renames(&sc[i], id))
++		if (0 && renames(&sc[i], id))
+ 			link(g, id, sc[i].alias);
+ }
+ 

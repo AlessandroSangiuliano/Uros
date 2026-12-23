@@ -1,0 +1,19 @@
+Kind: ablation
+Issue: #1179
+Takes out: the group from the count of a refusal -- it is counted for the id that the engine wrote down, a bridge's or nobody's, and a driver that asks about its device is told of none
+Run: --iommu intel --bridge pcie --entry 70 600 -smp 1
+Expect: edu_probe@[0-9a-f:.]+: before its first buffer .* but the kernel knows of no refusal of this device's
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu_fault.c b/uros/src/mach_kernel/x86_64/cpu/iommu_fault.c
+index 1163cc8b9..961e8d315 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/iommu_fault.c
++++ b/uros/src/mach_kernel/x86_64/cpu/iommu_fault.c
+@@ -166,7 +166,7 @@ void iommu_fault_sink_record(struct iommu_fault_sink *s,
+ 	 */
+ 	if (f->kind != IOMMU_FAULT_COMMAND)
+ 		fault_table_note(&l->table,
+-				 s->live ? iommu_group_of(f->source) : f->source,
++				 f->source,
+ 				 f->address);
+ 	s->found++;
+ }

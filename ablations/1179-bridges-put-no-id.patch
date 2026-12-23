@@ -1,0 +1,25 @@
+Kind: ablation
+Issue: #1179
+Takes out: what the bridges above a function put in place of its id -- what is behind one is taken for as many devices, each with a domain that its requests do not go through
+Run: --entry 0 300 -smp 1
+Expect: UrMach x86-64: [0-9]+ questions of what is one device to an engine, [1-9][0-9]* wrong — WRONG
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu_group.c b/uros/src/mach_kernel/x86_64/cpu/iommu_group.c
+index 5a94a6b2f..427c8f074 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/iommu_group.c
++++ b/uros/src/mach_kernel/x86_64/cpu/iommu_group.c
+@@ -83,13 +83,7 @@ static void
+ link_what_it_sends(struct iommu_groups *g, const struct pci_above *above,
+ 		   const struct iommu_scope *sc, unsigned n, uint16_t id)
+ {
+-	for (unsigned bus = id >> 8; above[bus].kind != PCI_ABOVE_NONE;
+-	     bus = above[bus].bridge >> 8)
+-		if (above[bus].kind == PCI_ABOVE_BRIDGE)
+-			link(g, id, above[bus].bridge);
+-		else if (above[bus].kind == PCI_ABOVE_PCIE_TO_PCI)
+-			link(g, id, (uint16_t)(bus << 8));
+-
++	(void)above;
+ 	for (unsigned i = 0; i < n; i++)
+ 		if (renames(&sc[i], id))
+ 			link(g, id, sc[i].alias);

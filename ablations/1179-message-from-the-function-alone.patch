@@ -1,0 +1,19 @@
+Kind: ablation
+Issue: #1179
+Takes out: whose messages an Intel entry takes, by the bridges above the device -- it takes the function's own id, which the message does not carry, and the engine refuses it
+Run: --iommu intel --bridge pcie --entry 36 600 -smp 1
+Expect: pci_group_test: \[3\] .* did not arrive in 5 s: 
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu.c b/uros/src/mach_kernel/x86_64/cpu/iommu.c
+index b4779e01d..124efe651 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/iommu.c
++++ b/uros/src/mach_kernel/x86_64/cpu/iommu.c
+@@ -767,6 +767,8 @@ int iommu_remap_msi(unsigned slot, uint16_t bdf, uint8_t vector,
+ 		return iommu_amd_remap_entry(bdf, vector, apic_id);
+ 
+ 	source = message_source(pci_tree(), bdf, &buses);
++	source = bdf;
++	buses = 0;
+ 	return iommu_vtd_remap_msi(slot, source, buses, vector, apic_id,
+ 				   address, data);
+ }
