@@ -28,12 +28,15 @@
  *   [4] X's command register is written, and no other of its registers: its
  *       first BAR, its interrupt line, its PCI Express device control, whose
  *       top bit resets a function, and the first past 0xFF;
- *   [5] no bridge is claimed;
+ *   [5] no bridge is claimed, nor an IOMMU where one is a function;
  *   [6] once the holder has ended, S1 and S2, F0 and F1 are given to this task,
  *       and S1 and F0, which the holder had mastering the bus, master it no
  *       more: a domain would not have stopped what they sent their neighbours;
  *   [7] X's command register, written by a second thread as the claim of X ends,
- *       is written while it stands or not at all: it says which.
+ *       is written while it stands or not at all: it says which;
+ *   [8] X, a device of one function, is not claimed once more as function 1.
+ *       A device may answer to all eight numbers; none of QEMU's does, and
+ *       ablations/1181-widen-one-function-for-eight.patch has X do it.
  *
  * [1], [2], [3] and [6] are asked where the kernel isolates devices (-I).
  */
@@ -68,15 +71,15 @@
 #define GO_MSG_ID		1181
 #define OPS			(CAP_OP_PCI_DMA_MAP | CAP_OP_PCI_MMIO_MAP | \
 				 CAP_OP_PCI_IRQ)
-#define MAX_BRIDGES		16
+#define MAX_KERNELS		16
 
 /* The five, in the order of their addresses. */
 enum { S1, S2, F0, F1, X, FIVE };
 
 static mach_port_t	master;
 static unsigned int	xhci[FIVE];
-static unsigned int	bridge[MAX_BRIDGES];
-static unsigned int	n_bridges;
+static unsigned int	kernels[MAX_KERNELS];	/* bridges, and IOMMUs */
+static unsigned int	n_kernels, n_iommus;
 static int		asked, passed;
 
 static const char *
@@ -93,7 +96,7 @@ arm(int ok)
 	passed += ok != 0;
 }
 
-/* The board's xHCI controllers and bridges, off the HAL's list. */
+/* The board's xHCI controllers, and what is the kernel's, off the HAL's list. */
 static unsigned int
 find_the_board(void)
 {
@@ -114,11 +117,16 @@ find_the_board(void)
 	for (i = 0; i < n; i++) {
 		unsigned int bdf = (d[i].bus << 8) | (d[i].slot << 3)
 				   | d[i].func;
+		int iommu = PCI_CLASS_OF(d[i].class_rev) == PCI_CLASS_SYSTEM
+			 && PCI_SUBCLASS_OF(d[i].class_rev)
+			    == PCI_SUBCLASS_IOMMU;
 
-		if (PCI_CLASS_OF(d[i].class_rev) == 0x06
-		    && PCI_SUBCLASS_OF(d[i].class_rev) == 0x04
-		    && n_bridges < MAX_BRIDGES)
-			bridge[n_bridges++] = bdf;
+		if ((iommu || (PCI_CLASS_OF(d[i].class_rev) == 0x06
+			       && PCI_SUBCLASS_OF(d[i].class_rev) == 0x04))
+		    && n_kernels < MAX_KERNELS) {
+			kernels[n_kernels++] = bdf;
+			n_iommus += iommu;
+		}
 		if (d[i].vendor_device != XHCI_VENDOR_DEVICE)
 			continue;
 		if (found < FIVE) {
@@ -361,19 +369,35 @@ registers_a_claim_writes(void)
 
 /* [5] */
 static void
-bridges_are_nobodys(void)
+the_kernels_are_nobodys(void)
 {
 	unsigned int	i, given = 0;
 	char		b[16];
 
-	for (i = 0; i < n_bridges; i++)
-		if (claim(bridge[i]) != KERN_NO_ACCESS)
+	for (i = 0; i < n_kernels; i++)
+		if (claim(kernels[i]) != KERN_NO_ACCESS)
 			given++;
 	arm(given == 0);
-	printf("pci_apart_test: [5] %u of %u bridges, %s the first, were refused a "
-	       "claim%s\n", n_bridges - given, n_bridges,
-	       bdf_str(bridge[0], b, sizeof(b)),
+	printf("pci_apart_test: [5] %u bridges and %u IOMMU, %s the first: %u were "
+	       "refused a claim, %u given%s\n", n_kernels - n_iommus, n_iommus,
+	       bdf_str(kernels[0], b, sizeof(b)), n_kernels - given, given,
 	       given == 0 ? "" : " -- WRONG, what is behind one is its holder's");
+}
+
+/* [8] */
+static void
+no_function_beside_the_one(void)
+{
+	unsigned int	bdf = xhci[X] | 1;
+	kern_return_t	kr = claim(bdf);
+	char		x[16], y[16];
+
+	arm(kr == KERN_INVALID_ARGUMENT);
+	printf("pci_apart_test: [8] %s, where %s says that it is alone, was "
+	       "answered 0x%x%s\n", bdf_str(bdf, y, sizeof(y)),
+	       bdf_str(xhci[X], x, sizeof(x)), kr,
+	       kr == KERN_INVALID_ARGUMENT ? ": nothing is there"
+	       : " -- WRONG, one device is claimed twice");
 }
 
 /* [6] */
@@ -501,7 +525,7 @@ check(void)
 	kr = netname_wait(name_server_port, HOLDER_NAME, &holder);
 	if (kr != KERN_SUCCESS || holder == MACH_PORT_NULL) {
 		printf("pci_apart_test: the holder was not found: 0x%x\n"
-		       "pci_apart_test: 0 of 7 arms passed -- WRONG\n", kr);
+		       "pci_apart_test: 0 of 8 arms passed -- WRONG\n", kr);
 		return 0;
 	}
 
@@ -520,7 +544,7 @@ check(void)
 		beside_is_refused(3, F0, F1);
 	}
 	registers_a_claim_writes();
-	bridges_are_nobodys();
+	the_kernels_are_nobodys();
 	if (!end_the_holder(holder)) {
 		arm(0);
 		printf("pci_apart_test: [6] the holder could not be told to end, "
@@ -528,6 +552,7 @@ check(void)
 	} else if (confined != DEVICE_DMA_UNCONFINED)
 		all_four_after_it();
 	written_as_the_claim_ends(&token);
+	no_function_beside_the_one();
 	printf("pci_apart_test: %d of %d arms passed%s\n", passed, asked,
 	       passed == asked ? "" : " -- WRONG");
 	return 0;
@@ -547,7 +572,7 @@ main(int argc, char **argv)
 	    || master == MACH_PORT_NULL) {
 		printf("pci_apart_test: no master device port -- WRONG\n");
 		if (!holds)
-			printf("pci_apart_test: 0 of 7 arms passed -- WRONG\n");
+			printf("pci_apart_test: 0 of 8 arms passed -- WRONG\n");
 		return 0;
 	}
 	return holds ? hold() : check();

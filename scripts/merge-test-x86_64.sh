@@ -233,7 +233,7 @@ LOST=0 UNSEEN=0 LOST_WHERE=""
 #             capability for one function, which the HAL's own claim on the bus
 #             would hide from the test (#982)
 #   apart     the harness's verdict, with a switch on the board (--switch):
-#             pci_apart_test's seven arms passed, and every function that has
+#             pci_apart_test's eight arms passed, and every function that has
 #             access control took it, as the boot read it back -- what
 #             "harness" would pass a test that found no such board and said
 #             NOT ASKED (#1181)
@@ -1291,7 +1291,7 @@ judge() {	# entry verdict log-of-the-harness full-log accelerator -smp
 	# for with one number twice: a function that did not take what it offers
 	# is no WRONG of its own, since what is behind it is then joined.
 	apart)	harness_ended "$h" &&
-		grep -aq 'pci_apart_test: 7 of 7 arms passed' "$f" &&
+		grep -aq 'pci_apart_test: 8 of 8 arms passed' "$f" &&
 		grep -aqE 'requests between devices: access control turned on in ([1-9][0-9]*) of \1 function' "$f" ;;
 	# #590: irq_claim_test's message-signalled arms on a card that has a
 	# message to give -- a slot the kernel chose, 16 and up, given back,

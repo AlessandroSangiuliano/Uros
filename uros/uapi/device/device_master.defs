@@ -603,7 +603,12 @@ skip;	/* was device_dma_map_foreign */
  * one ends, its bus mastering is turned off, and the next holder turns it on.
  *
  * 🔑 AND A BRIDGE HAS NONE (#1181), under -I or not: its registers are the bus
- * numbers and the windows of all that is behind it.
+ * numbers and the windows of all that is behind it.  Nor has an IOMMU, where one
+ * is a PCI function: it polices the rest.
+ *
+ * ⚠️ A function other than 0 is there only where function 0 says that there are
+ * others (#1181).  A device of one function may answer to all eight numbers, and
+ * a claim of another of them is KERN_INVALID_ARGUMENT, as where nothing is.
  *
  * What device_claim answers besides KERN_SUCCESS: KERN_NO_ACCESS when another
  * task holds the device, or one that nothing keeps apart from it, when it is a

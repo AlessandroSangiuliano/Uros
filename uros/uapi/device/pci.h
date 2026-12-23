@@ -153,6 +153,8 @@
 
 #define	PCI_CLASS_STORAGE	0x01
 #define	PCI_CLASS_DISPLAY	0x03
+#define	PCI_CLASS_SYSTEM	0x08	/* a system peripheral, by base class */
+#define	PCI_SUBCLASS_IOMMU	0x06	/* and the one that polices DMA       */
 
 /*
  * 🔑 A device that says it IS memory.  Class 5 subclass 0 is a RAM controller,

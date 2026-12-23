@@ -176,8 +176,11 @@ Holding the port is not enough to reach a device:
   the access: a legacy range claimed with `device_io_port_claim()`, or the
   I/O window of a PCI device claimed with `device_claim()`. A port nobody
   claimed is refused (#620).
-- A bridge is claimed by nobody, and two devices that nothing keeps apart are
-  claimed by one task (#1181, `docs/capability_system.md` §6.3).
+- A bridge is claimed by nobody, nor is an IOMMU that is a function, and two
+  devices that nothing keeps apart are claimed by one task (#1181,
+  `docs/capability_system.md` §6.3).
+- A function other than 0 is there only if function 0 says that the device has
+  others: a claim of one that is not answers `KERN_INVALID_ARGUMENT` (#1181).
 - The ports the kernel keeps are refused even to a claim.
   `device_md_io_reserved()` names them: the 8254 and its gate, the PCI
   configuration ports, the CMOS, the 8259s and their edge/level registers,

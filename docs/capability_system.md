@@ -643,7 +643,9 @@ looks at whose address it is (VT-d Rev 5.20 §3.17), and each may be given a dom
 by itself (§3.12.4).
 
 A claim cannot undo it. Through one a task writes its device's command register
-and no other register of configuration space, and no task claims a bridge.
+and no other register of configuration space. No task claims a bridge, nor an
+IOMMU where one is a function, as on AMD. And a device of one function, which may
+answer to all eight function numbers, is claimed as function 0 alone.
 
 🔴 **Everything the claim made, not only the domain (#745).** A claim
 materialises three things: the domain, the interrupts registered under it and
@@ -1191,10 +1193,11 @@ this is where to look, and what to break to confirm it still works.
 | a revoke takes back what was granted, wherever its frames lie, from the table the engine walks | the boot's `grants taken back from scratch domains` and `iommu page-table walks` | `ablations/610-sg-revoke-by-first-frame`, `610-levels-swapped` |
 | a domain's id is nobody else's, and one every engine holds | the boot's `domain id cases` | `ablations/610-domain-id-counted-from-slots`, `610-domain-id-past-nd`, `610-nd-read-as-bits` |
 | an attach that fails leaves the device as it was | the boot's `attaches whose invalidation fails` | `ablations/610-vtd-attach-left-in-place`, `610-amd-attach-left-in-place` |
-| a request between devices goes up to the engine | the boot's `pci access control`, `pci_apart_test [2]`, `[3]` | `ablations/1181-nothing-turned-on`, `1181-forwarding-left-off`, `1181-egress-left-on`, `1181-control-where-the-ecn-has-it` |
+| a request between devices goes up to the engine | the boot's `pci access control`, `pci_apart_test [2]`, `[3]` | `ablations/1181-nothing-turned-on`, `1181-forwarding-left-off`, `1181-egress-left-on`, `1181-control-where-the-ecn-has-it`, `1181-control-taken-at-its-word` |
 | devices that nothing keeps apart have one holder | `pci_apart_test [2]`, `[3]`, `[6]` | `ablations/1181-beside-another-tasks`, `1181-master-left-on` |
 | a claim writes the command register alone | `pci_apart_test [4]`, `[7]` | `ablations/1181-any-register-written`, `1181-written-after-the-claim` |
-| a bridge is nobody's | `pci_apart_test [5]` | `ablations/1181-bridge-claimed` |
+| a bridge is nobody's, nor is an IOMMU | `pci_apart_test [5]` | `ablations/1181-bridge-claimed`, `1181-iommu-claimed` |
+| one device is claimed once, whatever numbers it answers to | `pci_apart_test [8]` | `ablations/1181-one-function-claimed-as-two` |
 | a device no engine polices by itself is given no domain and no remapped message | the boot's `coverage cases on literal tables`, `pci tree`, `literal DMAR blocks` and `literal IVHD blocks`; `startup: iommu: … function(s) share the id their requests carry` | `ablations/610-scope-of-any-kind-covers`, `610-behind-a-bridge-uncovered`, `610-bridge-ids-passed-on`, `610-scope-path-not-followed`, `610-ivrs-alias-dropped`, `610-shared-id-given-a-domain`, `610-shared-id-given-a-message` |
 | a claim closes its device, and one that cannot be closed for certain is not given | `dma_reclaim_test [18]`; `edu_probe` | `ablations/610-claim-leaves-its-device-open`, `610-closed-in-word-only`; `610-unclosed-device-handed-on`, over `610-widen-close-fails-once` |
 | a device goes on reaching what firmware reserves for it, claimed or not, and nothing is granted over it | `startup: iommu: … was closed, given a domain, and released from it`; the boot's `reserved-region cases on literal tables` and `literal IVMD blocks` | `ablations/610-closed-without-its-regions`, `610-regions-not-mapped`, `610-regions-mapped-late`, `610-regions-gone-with-the-driver`, `610-rest-never-woken`, `610-refused-regions-given`, over `610-widen-regions-on-this-board`; `610-rest-keeps-its-grants`, `610-rest-not-flushed`, `610-addresses-over-a-region`, `610-forbidden-memory-granted`, `610-region-depth-ignored`, `610-amd-special-addresses-given`, `610-regions-read-and-written`, `610-region-in-ram-mapped`, `610-ivmd-flags-dropped`, `610-ivmd-whose-dropped` |

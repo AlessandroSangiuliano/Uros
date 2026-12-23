@@ -1089,15 +1089,40 @@ cfg_rights_locked(natural_t bdf)
 	return rights;
 }
 
-/* The kind of header a function has: PCI_HEADER_TYPE_NORMAL, or a bridge's. */
+/* A function's header byte, all ones where there is no function. */
 static unsigned int
-cfg_header_type(natural_t bdf)
+cfg_header(natural_t bdf)
 {
 	return PCI_HEADER_TYPE_OF(device_md_pci_read((unsigned)(bdf >> 8),
 						     (unsigned)((bdf >> 3) & 0x1F),
 						     (unsigned)(bdf & 7),
-						     PCI_HDR_DWORD))
-	       & PCI_HEADER_TYPE_MASK;
+						     PCI_HDR_DWORD));
+}
+
+/* The kind of header it has: PCI_HEADER_TYPE_NORMAL, or a bridge's. */
+static unsigned int
+cfg_header_type(natural_t bdf)
+{
+	return cfg_header(bdf) & PCI_HEADER_TYPE_MASK;
+}
+
+/*
+ * Whether `bdf' is a function, by what function 0 of its device says.
+ *
+ * 🔴 A DEVICE OF ONE FUNCTION "may optionally respond to all function numbers as
+ * the same function" (PCI Local Bus Specification 3.0, 3.2.2.3.4), so a number
+ * that answers may be another's device, claimed once more under it.  Function 0
+ * says whether there are others, and a device with others always has it (ibid.).
+ */
+static int
+cfg_function_is_there(natural_t bdf)
+{
+	unsigned int first;
+
+	if ((bdf & 7) == 0)
+		return 1;
+	first = cfg_header(bdf & ~(natural_t)7);
+	return first != 0xFFu && (first & PCI_HEADER_MULTIFUNC) != 0;
 }
 
 /* The status half is written zero, which leaves what the device reports. */
@@ -5595,7 +5620,7 @@ ds_master_device_claim(
 						(unsigned)((bdf >> 3) & 0x1F),
 						(unsigned)(bdf & 7), 0x08);
 
-		if (class_word == 0xFFFFFFFFu)
+		if (class_word == 0xFFFFFFFFu || !cfg_function_is_there(bdf))
 			return KERN_INVALID_ARGUMENT;	/* nothing is there */
 
 		class_id = (uint64_t)(class_word >> 8);
@@ -5603,15 +5628,21 @@ ds_master_device_claim(
 		/*
 		 * #1181: a bridge is nobody's.  Its registers are where what is
 		 * behind it stands, and whether that is kept apart: its holder
-		 * would have every device there, with no claim of any.
+		 * would have every device there, with no claim of any.  Nor is an
+		 * IOMMU, which some machines have as a function: it "cannot be
+		 * used for any purpose other than" that (48882 Rev 3.11 §3.1),
+		 * and it polices the others.
 		 */
-		if (cfg_header_type(bdf) != PCI_HEADER_TYPE_NORMAL) {
+		if (cfg_header_type(bdf) != PCI_HEADER_TYPE_NORMAL
+		    || (PCI_CLASS_OF(class_word) == PCI_CLASS_SYSTEM
+			&& PCI_SUBCLASS_OF(class_word) == PCI_SUBCLASS_IOMMU)) {
 			printf("device: %02x:%02x.%u REFUSED to task 0x%lx — it "
-			       "is a bridge, and the kernel's: what is behind it "
-			       "is claimed device by device (#1181)\n",
+			       "is %s, and the kernel's (#1181)\n",
 			       (unsigned)(bdf >> 8),
 			       (unsigned)((bdf >> 3) & 0x1F),
-			       (unsigned)(bdf & 7), (unsigned long)me);
+			       (unsigned)(bdf & 7), (unsigned long)me,
+			       cfg_header_type(bdf) != PCI_HEADER_TYPE_NORMAL
+			       ? "a bridge" : "an IOMMU");
 			return KERN_NO_ACCESS;
 		}
 	}
