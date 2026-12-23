@@ -36,6 +36,15 @@
 # A patch that needs none says why, `Premise: none -- WHY', and nothing is
 # read off a boot for it.
 #
+# A Script: that asks several things says with its 4, in a line that ends in
+# "-- NOT ASKED", that none was WRONG and one was not asked, as
+# harness-lifecycle-check.sh does.  That is no pass and no miss (#1010): a
+# fixed boot is said NOT ASKED, and the ablated one beside it not askable; and
+# so is an ablated boot that says it itself.  A patch with a premise names what
+# its catch stands on, and a fixed boot that shows it passes, whatever else was
+# not asked.  With 0 for that, the fixed tree passed 4 of 4 beside 986's four,
+# caught 0 of 4, on a check that had asked nothing in either arm.
+#
 # A patch whose catch is a race one boot does not always reach says how many
 # boots the catch may take, with `Tries: N': each ask boots the ablated arm
 # until a boot is caught, N at most, and is caught if one was (#986).  A boot
@@ -90,8 +99,8 @@
 # could not run a boot -- which says
 # nothing about the test · 4 no boot was uncaught or failed, and a fixed
 # boot was without its premise, or a boot was not seen whole, the kernel's log
-# having lost bytes on the way to the wire (#1018): the ablation could not be
-# asked there.  What
+# having lost bytes on the way to the wire (#1018), or a Script: said a check
+# NOT ASKED (#1010): the ablation could not be asked there.  What
 # --before finds over the other tree is said and leaves the status as it is.
 # Sent SIGTERM, it stops what it is doing, the boot it is running or the
 # build, says so -- a stopped boot has a row whose verdict is "stopped" --
@@ -880,6 +889,8 @@ caught_at=()
 # #1010: fixed boots without their premise, and the ablated boots beside them
 # that were not caught: not asked, rather than uncaught.
 unpremised=0 unaskable=0
+# #1010: and fixed boots, and ablated asks, whose Script: said a check NOT ASKED.
+unasked_fixed=0 unasked_ablated=0
 # #1018: boots not seen whole, the kernel's log having lost bytes on the way
 # to the wire: an ablated one is neither caught nor missed, a fixed one
 # neither passed nor failed.
@@ -956,7 +967,7 @@ for i in $(seq 1 "$BOOTS"); do
 	for acc in "${ACCELS[@]}"; do
 		# #986: an ask's tries -- one, for a patch without Tries: -- each a pair
 		# where the fixed arm is booted, until one is caught.
-		ask_caught=0 ask_unseen=0 ask_unaskable=0
+		ask_caught=0 ask_unseen=0 ask_unaskable=0 ask_unasked=0
 		for t in $(seq 1 "$TRIES"); do
 			# The boot's name in its files, its row and its lines: the ask,
 			# and the try where there are tries.
@@ -1050,6 +1061,11 @@ for i in $(seq 1 "$BOOTS"); do
 						-e "^          the kernel.s log lost bytes on the way to the wire" \
 						-e "^merge-test: entry .*the kernel.s log lost [0-9]+ bytes" \
 						"$RUNDIR/$arm-$acc-$b.out" && seen=part
+					# #1010: whether what it asks was asked.  A 4 without
+					# the words is a boot not seen whole, as above.
+					unasked=""
+					[ ${#SCRIPT[@]} -eq 0 ] || [ $rc != 4 ] ||
+						unasked=$(grep -a -m1 -e '-- NOT ASKED$' "$RUNDIR/$arm-$acc-$b.out") || true
 					if [ "$arm" = ablated ]; then
 						if [ $hit = 1 ]; then
 							verdict=CAUGHT
@@ -1060,10 +1076,13 @@ for i in $(seq 1 "$BOOTS"); do
 						elif [ "$pair_premise" = missing ]; then
 							verdict="NOT ASKABLE"
 							ask_unaskable=$((ask_unaskable + 1))
+						elif [ -n "$unasked" ]; then
+							verdict="NOT ASKED"
+							ask_unasked=$((ask_unasked + 1))
 						# #986: a miss with tries still to come, or after a
 						# try that could not be asked, is a try missed; the
 						# ask's own miss is its last try's, every try asked.
-						elif [ "$t" -lt "$TRIES" ] || [ $((ask_unseen + ask_unaskable)) -gt 0 ]; then
+						elif [ "$t" -lt "$TRIES" ] || [ $((ask_unseen + ask_unaskable + ask_unasked)) -gt 0 ]; then
 							verdict="MISSED TRY"
 							missed_tries=$((missed_tries + 1))
 						else
@@ -1085,6 +1104,12 @@ for i in $(seq 1 "$BOOTS"); do
 							verdict="NO PREMISE"
 							unpremised=$((unpremised + 1))
 							pair_premise=missing
+						# #1010: a check of its script's NOT ASKED, and no
+						# premise that names the one the catch stands on.
+						elif [ $hit = 0 ] && [ -n "$unasked" ] && [ -z "$PREMISE" ]; then
+							verdict="NOT ASKED"
+							unasked_fixed=$((unasked_fixed + 1))
+							pair_premise=missing
 						# #1018: a boot that would have passed, its kernel
 						# log not seen whole -- the harness's 4, or the merge
 						# test's 0 with the words in its note.  A failure
@@ -1096,7 +1121,7 @@ for i in $(seq 1 "$BOOTS"); do
 							verdict="NOT SEEN WHOLE"
 							unseen_fixed=$((unseen_fixed + 1))
 							pair_premise=shown
-						elif [ $rc = 0 ] && [ $hit = 0 ]; then
+						elif [ $hit = 0 ] && { [ $rc = 0 ] || [ -n "$unasked" ]; }; then
 							verdict=PASSED
 							passed=$((passed + 1))
 							pair_premise=shown
@@ -1125,6 +1150,7 @@ for i in $(seq 1 "$BOOTS"); do
 				fi
 				echo "ablate: $arm, $acc, $bsaid: $verdict (harness status $rc, ${clock:-?} MHz, power ${power:-?})"
 				[ -z "$lacks" ] || echo "ablate:   no line of it matches the premise: $lacks"
+				[ -z "$unasked" ] || echo "ablate:   a check of it was not asked: $unasked"
 			done
 			[ $ask_caught = 0 ] || break
 		done
@@ -1138,6 +1164,8 @@ for i in $(seq 1 "$BOOTS"); do
 			unaskable=$((unaskable + 1))
 		elif [ $ask_unseen -gt 0 ]; then
 			unseen_ablated=$((unseen_ablated + 1))
+		elif [ $ask_unasked -gt 0 ]; then
+			unasked_ablated=$((unasked_ablated + 1))
 		else
 			missed=$((missed + 1))
 			case ",$MISSED_ACCS," in
@@ -1170,9 +1198,11 @@ if [ "$TRIES" != 1 ]; then
 	[ ${#caught_at[@]} = 0 ] || at="caught at try $(printf '%s\n' "${caught_at[@]}" | paste -sd, - | sed 's/,/, /g'); "
 	echo "ablate: each ask up to $TRIES tries until one is caught (Tries:): $at$missed_tries missed tr$([ "$missed_tries" = 1 ] && echo y || echo ies)"
 fi
-[ $unaskable = 0 ] || echo "ablate: $unaskable ablated $asks not askable, not caught beside a fixed boot without its premise (#1010)"
+[ $unaskable = 0 ] || echo "ablate: $unaskable ablated $asks not askable, not caught beside a fixed boot without its premise, or NOT ASKED itself (#1010)"
 [ $unseen_ablated = 0 ] || echo "ablate: $unseen_ablated ablated $asks not seen whole, neither caught nor missed: the kernel's log lost bytes on the way to the wire, and the Expect may have been among them (#1018)"
-[ $AB = 1 ] && echo "ablate: fixed tree passed $passed of $((passed + failed + unpremised))"
+[ $unasked_ablated = 0 ] || echo "ablate: $unasked_ablated ablated $asks not askable, a check of their own said NOT ASKED (#1010)"
+[ $AB = 1 ] && echo "ablate: fixed tree passed $passed of $((passed + failed + unpremised + unasked_fixed))"
+[ $unasked_fixed = 0 ] || echo "ablate: $unasked_fixed fixed boot(s) not askable, a check of theirs said NOT ASKED and no Premise: names the one the ablation stands on (#1010)"
 [ $unseen_fixed = 0 ] || echo "ablate: $unseen_fixed fixed boot(s) not seen whole, neither passed nor failed: the kernel's log lost bytes on the way to the wire (#1018)"
 [ $unpremised = 0 ] || echo "ablate: the premise was missing in $unpremised of $((passed + failed + unpremised)) fixed boot(s): the ablation could not be asked there (#1010)"
 # #1010: --before.  The ablated arm read NOT CAUGHT is booted again over the
@@ -1257,5 +1287,5 @@ if [ -n "$STOP" ]; then
 	kill -s "$STOP" "$$"
 fi
 [ $missed = 0 ] && [ $failed = 0 ] || exit 1
-[ $((unpremised + unseen_ablated + unseen_fixed)) = 0 ] || exit 4
+[ $((unpremised + unseen_ablated + unseen_fixed + unasked_ablated + unasked_fixed)) = 0 ] || exit 4
 exit 0
