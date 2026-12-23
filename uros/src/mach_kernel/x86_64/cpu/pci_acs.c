@@ -433,11 +433,13 @@ pci_acs_passes_any_id(uint16_t bdf)
  *	bus 8	00.0	a switch, both its ports with the capability,
  *	bus 9	00.0	  to buses 10 and 11
  *		01.0
+ *	bus 10	00.0	two functions, below ports that forward, the second
+ *		00.1	without the capability
  *	bus 12	00.0	a switch, its second port without it,
  *	bus 13	00.0	  to buses 14 and 15
  *		01.0
  *	bus 18	00.0	a PCI Express to PCI bridge, to bus 19
- *	buses 6 7 10 11 14 15 16 17 20	00.0	an endpoint; bus 19, two
+ *	buses 6 7 11 14 15 16 17 20	00.0	an endpoint; bus 19, two
  *
  * And another, of two root ports: 01.0 offers the redirect and never turns it
  * on, 02.0 does; buses 1 and 2.
@@ -534,6 +536,8 @@ static struct space_dword space_one[] = {
 	{ SPACE_FN(19, 2, 0), PCI_VENDOR_ID, 0x12341AF4u, 0 },
 	SPACE_END(SPACE_FN(6, 0, 0)), SPACE_END(SPACE_FN(7, 0, 0)),
 	SPACE_END(SPACE_FN(10, 0, 0)), SPACE_END(SPACE_FN(11, 0, 0)),
+	SPACE_ACS(SPACE_FN(10, 0, 0), 0x100, 0x0C, 0, 0x0C),
+	SPACE_END(SPACE_FN(10, 0, 1)),
 	SPACE_END(SPACE_FN(14, 0, 0)), SPACE_END(SPACE_FN(15, 0, 0)),
 	SPACE_END(SPACE_FN(16, 0, 0)), SPACE_END(SPACE_FN(17, 0, 0)),
 	SPACE_END(SPACE_FN(20, 0, 0)),
@@ -614,6 +618,7 @@ pci_acs_check(unsigned *ran, unsigned *wrong)
 		{ SPACE_FN(3, 0, 0), SPACE_FN(3, 0, 1), 1 },
 		{ SPACE_FN(6, 0, 0), SPACE_FN(7, 0, 0), 0 },
 		{ SPACE_FN(6, 0, 0), SPACE_FN(3, 0, 0), 1 },
+		{ SPACE_FN(10, 0, 0), SPACE_FN(10, 0, 1), 0 },
 		{ SPACE_FN(10, 0, 0), SPACE_FN(11, 0, 0), 1 },
 		{ SPACE_FN(14, 0, 0), SPACE_FN(15, 0, 0), 0 },
 		{ SPACE_FN(14, 0, 0), SPACE_FN(10, 0, 0), 1 },
@@ -646,11 +651,11 @@ pci_acs_check(unsigned *ran, unsigned *wrong)
 			bad++;
 	}
 	/*
-	 * Sixteen functions have it and each took it; of sixteen ports, 02.0,
+	 * Seventeen functions have it and each took it; of sixteen ports, 02.0,
 	 * 1c.0, 1c.1, 1e.0 and 0d:01.0 check no id.
 	 */
 	asked += 3;
-	bad += n.have != 16;
+	bad += n.have != 17;
 	bad += n.refused != 0;
 	bad += n.ports != 16 || n.unvalidated != 5;
 
