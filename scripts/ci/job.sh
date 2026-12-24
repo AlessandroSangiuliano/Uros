@@ -308,6 +308,13 @@ fi
 # #1184).  Its A/B is ours, on a host that is one.
 # #975: and one whose Run: line is written for a person, the i386 ones', whose
 # boots no script here makes: ablate.sh refuses the line.
+# #975: a job has its step's time and no more, and a patch, its builds most of
+# it, took 1.8 to 3.2 minutes of one in the sweeps of 29/11 to 20/12.  With 95
+# patches a job none was cut by its limit, with 108 one, with 114 three, and
+# their last patches went unasked.  So the plan says how many jobs the patches
+# ask for, SWEEP_PER_JOB each at the most, and campaign.yml gives a sweep as many
+# when it was dispatched with fewer: the patches grow, and its cron does not.
+SWEEP_PER_JOB=${UROS_SWEEP_PER_JOB:-90}
 SWEPT=()
 METAL=()
 HOSTED=()
@@ -587,6 +594,7 @@ if [ -n "$ABLATE" ]; then
 elif [ -n "$SWEEP" ]; then
 	echo "job: a sweep instead of the merge test: ${#SWEPT[@]} of the ${#NAMES[@]} patches (share $SHARE), each once in an ablate.sh run of its own, the ablated arm alone, $(boots_said $SW_LEAST $SW_WANT) boots under $ACCS but where a patch's Accel: line says otherwise:"
 	printf 'job:   %s\n' "${SW_PLAN[@]}"
+	echo "job: ${#NAMES[@]} patches ask for $(((${#NAMES[@]} + SWEEP_PER_JOB - 1) / SWEEP_PER_JOB)) job(s), $SWEEP_PER_JOB each at the most (#975)"
 	[ ${#METAL[@]} = 0 ] ||
 		echo "job: ${#METAL[@]} patch(es) left out of all, as judged on a machine's metal (their Machine:), which ablate.sh refuses under QEMU: ${METAL[*]}"
 	[ ${#HOSTED[@]} = 0 ] ||

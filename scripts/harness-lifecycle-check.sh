@@ -262,6 +262,9 @@
 #              ones' are, is refused at ablate.sh's plan, 2, with the line said,
 #              and planned when it is given run-x86_64.sh's arguments after --
 #              (#975); nothing is booted
+#   sweepjobs  campaign.yml's Plan step, taken from it as it is, gives a sweep
+#              the jobs its patches ask for when it was dispatched with fewer,
+#              and leaves it more than they ask for (#975); nothing is booted
 #
 # Each line ends PASS or WRONG; a check that could not be posed says NOT
 # ASKED.  The boots are entry 6's, which ends as soon as ring 3 has answered --
@@ -299,7 +302,7 @@ BUILD=${UROS_BUILD_DIR:-$REPO/uros/build-x86_64}
 LOCK=/tmp/uros-x86_64-run.lock
 ENTRY=6
 KVM=()
-CHECKS=bystander,signals,lockover,refuse,tools,endstop,orphan,killed,unitstop,mtstop,abstop,jobstop,jobfail,jobnokvm,deafqemu,expectcut,runexpect,klogloss,longline,bundleend,noentry,runend,judgeharness,toolsdisk,refstale,fixedexpect,tries,suiteruns,i386judge,slots,slotsstop,onecommand,stayend,bundlepairs,endwrong,flavourlog,i386flavour,keyedpairs,minors,alonecpus,flagtook,judgecounts,notstarted,acceltold,notasked,unaskedarm,hostkind,needsbuild,handrun
+CHECKS=bystander,signals,lockover,refuse,tools,endstop,orphan,killed,unitstop,mtstop,abstop,jobstop,jobfail,jobnokvm,deafqemu,expectcut,runexpect,klogloss,longline,bundleend,noentry,runend,judgeharness,toolsdisk,refstale,fixedexpect,tries,suiteruns,i386judge,slots,slotsstop,onecommand,stayend,bundlepairs,endwrong,flavourlog,i386flavour,keyedpairs,minors,alonecpus,flagtook,judgecounts,notstarted,acceltold,notasked,unaskedarm,hostkind,needsbuild,handrun,sweepjobs
 ONLY=$CHECKS
 OUT=$HOME/uros-tests/lifecycle/$(date +%Y%m%d-%H%M%S)
 
@@ -3693,6 +3696,41 @@ if wanted handrun; then
 			say "handrun given" "$n given --entry 14 after --: exit $grc, $(tail -n 1 "$HR/given.out" | cut -c1-150) ($HR/given.out)" WRONG
 		fi
 	fi
+fi
+
+# ── sweepjobs ─────────────────────────────────────────────────────────
+# #975: a sweep dispatched with eight jobs outgrew them: with 107 patches a job
+# on 06/12 one was cut by its limit, with 114 on 13/12 three.  job.sh's plan
+# says how many jobs the patches ask for, and campaign.yml's Plan step reads it:
+# the step's own shell is taken from the workflow here, and run as GitHub runs
+# it, bash -e, over a sweep of two patches:
+#   raised  dispatched with one job, at one patch a job: two, the matrix [1,2];
+#   kept    dispatched with two, at two patches a job, which ask for one: two.
+if wanted sweepjobs; then
+	SJ=$OUT/sweepjobs
+	mkdir -p "$SJ"
+	awk '/^      - name: Plan$/ { step = 1 }
+	     step && /^        run: \|$/ { body = 1; next }
+	     body && !/^          / && !/^$/ { exit }
+	     body { print substr($0, 11) }' "$REPO/.github/workflows/campaign.yml" > "$SJ/plan.sh"
+	for k in raised:1:1 kept:2:2; do
+		per=${k##*:} jobs=${k%:*}
+		jobs=${jobs#*:} k=${k%%:*}
+		: > "$SJ/$k.output"
+		(cd "$REPO" && env JOBS="$jobs" UROS_SWEEP_PER_JOB="$per" EVENT=workflow_dispatch NIGHTLY=false \
+			ROUNDS= ENTRIES= SMP= MODE= ABLATE= BOOTS= MINUTES= \
+			SWEEP="765-char-test-uncounted 769-merge-test-names-a-rotted-patch" \
+			GITHUB_OUTPUT="$SJ/$k.output" GITHUB_STEP_SUMMARY="$SJ/$k.summary" \
+			UROS_ABLATE_REF_BUILD="$BUILD" bash -e "$SJ/plan.sh") > "$SJ/$k.out" 2>&1
+		jrc=$?
+		if [ $jrc = 0 ] && grep -qx 'jobs=2' "$SJ/$k.output" && grep -qx 'matrix=\[1,2\]' "$SJ/$k.output"; then
+			say "sweepjobs $k" "two patches at $per a job at the most, dispatched with $jobs: two jobs" PASS
+		elif [ $jrc = 0 ] && [ -s "$SJ/plan.sh" ]; then
+			say "sweepjobs $k" "two patches at $per a job at the most, dispatched with $jobs: $(grep -m1 '^matrix=' "$SJ/$k.output" || echo 'no matrix') ($SJ/$k.out)" WRONG
+		else
+			say "sweepjobs $k" "the Plan step could not be run: exit $jrc, $(tail -n 1 "$SJ/$k.out" | cut -c1-150) ($SJ/$k.out)" "NOT ASKED"
+		fi
+	done
 fi
 
 echo "lifecycle: $pass PASS, $wrong WRONG, $unasked NOT ASKED -- $OUT"

@@ -21,7 +21,9 @@
 # another workflow starts by dispatch is github-actions[bot]'s, and its failure
 # is told to nobody, where a scheduled run's is told to whoever last wrote its
 # cron.  Before a release, by hand:
-#   gh workflow run campaign.yml --ref BRANCH -f sweep=all -f jobs=8
+#   gh workflow run campaign.yml --ref BRANCH -f sweep=all
+# The plan gives either as many jobs as its patches ask for, if it was
+# dispatched with fewer (job.sh's SWEEP_PER_JOB).
 # A patch the sweep says is no longer caught is a hole in what the tests guard:
 # its test no longer looks, its Expect: no longer matches what the test says
 # (973-modload-test-not-started's, once #977 had changed entry 68's line), or
@@ -218,7 +220,22 @@ jobs:
               echo "::error::sweep boots each patch once, in place of the merge test and an A/B: leave entries, rounds, smp, ablate and boots empty"
               exit 1
             fi
-            scripts/ci/job.sh --dry-run --no-install --sweep "$SWEEP"
+            # #975: and given the jobs its patches ask for, so that none is cut
+            # by its time with its last patches unasked, as five of the sixteen
+            # of 13/12 and 20/12 were.  Twenty is what GitHub runs side by side.
+            if ! said=$(scripts/ci/job.sh --dry-run --no-install --sweep "$SWEEP" 2>&1); then
+              printf '%s\n' "$said"
+              exit 1
+            fi
+            printf '%s\n' "$said"
+            need=$(sed -n 's/^job: [0-9]* patches ask for \([0-9]*\) job(s), .*/\1/p' <<< "$said")
+            if [ "${need:-0}" -gt 20 ]; then
+              need=20
+            fi
+            if [ "${need:-0}" -gt "$jobs" ]; then
+              echo "::notice::the sweep has $need jobs and not $jobs, for its patches (#975)"
+              jobs=$need
+            fi
             scripts/ci/job.sh --dry-run --no-install --sweep "$SWEEP" --share "$jobs/$jobs" > /dev/null
           # An A/B replaces the merge test: what it boots is its patches'
           # Run: line, so the merge test's two inputs would mean nothing.
