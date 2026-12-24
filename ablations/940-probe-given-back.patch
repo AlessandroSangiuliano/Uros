@@ -30,7 +30,7 @@ index da301256..160004d8 100644
 +
 +	if (otype != IOT_PORT || port == IP_NULL)
 +		return elem;
-+	m = &((rpc_common_t) port)->rcd_io_lock_data;
++	m = &((ipc_common_t) port)->ic_lock;
 +	if ((vm_offset_t) port->ip_rcu.func == W940_GIVEN_BACK &&
 +	    m->own_pc != W940_GIVEN_BACK)
 +		panic("940-probe-given-back: a port's lock was taken after its "
@@ -48,7 +48,7 @@ index da301256..160004d8 100644
  				__builtin_offsetof(struct ipc_port, ip_rcu));
  
 +	/* 940-probe-given-back */
-+	((rpc_common_t) port)->rcd_io_lock_data.own_pc = W940_GIVEN_BACK;
++	((ipc_common_t) port)->ic_lock.own_pc = W940_GIVEN_BACK;
 +	port->ip_rcu.func = (void (*)(struct urmach_rcu_head *)) W940_GIVEN_BACK;
  	zfree(ipc_object_zones[IOT_PORT], (vm_offset_t) port);
 +	if (port == w940_watch)		/* 940-probe-given-back */

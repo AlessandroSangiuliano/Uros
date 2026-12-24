@@ -4,11 +4,12 @@ Takes out: the privilege check in kernel_task_create() -- both the x86-64 refusa
 Run: --entry 14 1200 -smp 1
 Expect: pcb_user_to_kernel: this machine has no kernel-loaded tasks
 Expect: making a thread in it to show the cost
+
 diff --git a/uros/src/mach_kernel/kern/task.c b/uros/src/mach_kernel/kern/task.c
-index 3bcc7884..60bf77f9 100644
+index 32736adfb..6f370e797 100644
 --- a/uros/src/mach_kernel/kern/task.c
 +++ b/uros/src/mach_kernel/kern/task.c
-@@ -512,37 +512,12 @@ kernel_task_create(
+@@ -527,36 +527,11 @@ kernel_task_create(
  	vm_size_t		map_size,
  	task_t			*child_task)
  {
@@ -30,7 +31,6 @@ index 3bcc7884..60bf77f9 100644
 -#else	/* __x86_64__ */
  	kern_return_t		retval;
  	task_t			new_task;
- 	task_user_data_data_t	user_data;
  	vm_map_t		old_map;
  
 -	/*

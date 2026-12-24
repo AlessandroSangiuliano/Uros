@@ -6,10 +6,10 @@ Premise: 1144-widen: a thread of task 0x[0-9a-f]+ held before itk_lock until the
 Premise: 1144-widen: a thread of task 0x[0-9a-f]+ held before its task's port until the task's IPC was shut down
 
 diff --git a/uros/src/mach_kernel/kern/exception.c b/uros/src/mach_kernel/kern/exception.c
-index 1dbe7b5ad..e4bcb92c7 100644
+index 8268dc2e3..f2f69108b 100644
 --- a/uros/src/mach_kernel/kern/exception.c
 +++ b/uros/src/mach_kernel/kern/exception.c
-@@ -324,6 +324,40 @@ exception_task_identity(
+@@ -305,6 +305,39 @@ exception_task_identity(
  	return task_port;
  }
  
@@ -46,11 +46,10 @@ index 1dbe7b5ad..e4bcb92c7 100644
 +		printf("1144-widen: a thread of task %p held %s until the "
 +		       "task's IPC was shut down\n", (void *)task, where);
 +}
-+
  
- #ifdef MACHINE_FAST_EXCEPTION	/* from <machine/thread.h> if at all */
  /*
-@@ -813,6 +847,8 @@ exception(
+  *	If continuations are not used/supported, the NOTREACHED comments
+@@ -410,6 +443,8 @@ exception(
  
  	case EXCEPTION_DEFAULT:
  		c_thr_exc_raise++;
@@ -59,7 +58,7 @@ index 1dbe7b5ad..e4bcb92c7 100644
  		task_port = exception_task_identity(a_self, exc_port, exception);
  		kr = exception_raise(exc_port,
  				retrieve_act_self_fast(a_self),
-@@ -916,6 +952,7 @@ exception_try_task(
+@@ -510,6 +545,7 @@ exception_try_task(
  	 *	Optimized version of retrieve_task_exception.
  	 */
  
@@ -80,10 +79,10 @@ index 10f81718a..92711e85e 100644
  	/* release the naked send rights */
  
 diff --git a/uros/src/mach_kernel/kern/task.c b/uros/src/mach_kernel/kern/task.c
-index 382b478ae..87582ae92 100644
+index 32736adfb..8c5c27fb6 100644
 --- a/uros/src/mach_kernel/kern/task.c
 +++ b/uros/src/mach_kernel/kern/task.c
-@@ -740,6 +740,7 @@ task_create_local(
+@@ -704,6 +704,7 @@ task_create_local(
  	new_task->user_data = 0;
  	/* #963: born with no name -- a fork's child does not take its parent's */
  	bzero(new_task->name, sizeof new_task->name);

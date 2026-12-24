@@ -1,16 +1,17 @@
 Kind: widen
 Issue: #414
-Holds open: the moment between the reaper's unlinking a shuttle's top_act and its dropping the activation's references -- 2 ms for each of act_test [53]'s threads, stopped at the address the arm makes them fault at, 0x5300000, whose task is no longer active, task_terminate() having begun, so that a task_terminate() walking the task's list meets an activation in that state whenever one is still listed.  On a good kernel none is.  Every other shuttle goes through as it would without the widen (#1149): held for every one, under KVM the bundle's ended threads piled up behind the reaper, at most 500 a second, and act_test [9], which counts every task's threads, said WRONG in the fixed tree
+Holds open: the moment between the reaper's unlinking a shuttle's top_act and its dropping the thread's reference on the activation -- 2 ms for each of act_test [53]'s threads, stopped at the address the arm makes them fault at, 0x5300000, whose task is no longer active, task_terminate() having begun, so that a task_terminate() walking the task's list meets an activation in that state whenever one is still listed.  On a good kernel none is.  Every other shuttle goes through as it would without the widen (#1149): held for every one, under KVM the bundle's ended threads piled up behind the reaper, at most 500 a second, and act_test [9], which counts every task's threads, said WRONG in the fixed tree
 Run: --entry 14 300 -smp 4
 Premise: none -- its hold is on the path each time one of [53]'s threads is reaped with its task being terminated, which act_test [53] drives in each of its 32 rounds, and nothing a boot does can skip it: the test's own lines, which the harness asks for, say the path was driven
 Note: held for every thread the reaper destroyed, 2 ms each, the reaper fell some 5.5 s behind whenever pthread_test, alongside act_test, created and terminated its 2000 threads in about 10 ms -- 2700 to 3000 in its queue; once #1025's deadlines ended act_test's timed waits when asked, act_test came to [53] with 950 to 1031 threads still queued ahead of its own in 7 boots of 8, the tasks' walks were over before the reaper reached any of [53]'s, and 414-dying-act-left-listed was caught in none of 4 boots, where with the waits a tick longer the queue was empty by [53] and it was caught in 4 of 4.  The same queue held the threads act_test [9] counts, and the fixed tree failed [9] whenever the 2000 fell in its window.  So the hold is kept to the arm's threads, as 979-reaper-late's delay is, and, as #1149 keeps it, to those whose task is being terminated: in [53] one thread terminates the task and the others find it so and end themselves, and those are the ones the walk can meet
 
 diff --git a/uros/src/mach_kernel/kern/thread.c b/uros/src/mach_kernel/kern/thread.c
+index 5feb4c8a0..e53d93832 100644
 --- a/uros/src/mach_kernel/kern/thread.c
 +++ b/uros/src/mach_kernel/kern/thread.c
-@@ -2143,6 +2143,20 @@ reaper_thread(void)
+@@ -2096,6 +2096,20 @@ reaper_thread(void)
+ 
  			rpc_unlock(thread);
- 			if (pool_port != IP_NULL) ip_unlock(pool_port);
  			act_unlock(thr_act);
 +#ifdef __x86_64__
 +			/*
@@ -27,5 +28,5 @@ diff --git a/uros/src/mach_kernel/kern/thread.c b/uros/src/mach_kernel/kern/thre
 +			}
 +#endif
  
- 			/* Remove the reference held by a rooted thread */
- 			if (pool_port == IP_NULL) act_deallocate(thr_act);
+ 			/* Remove the reference held by the thread: */
+ 			act_deallocate(thr_act);
