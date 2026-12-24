@@ -463,11 +463,22 @@ done
 # not one.
 # "slow" is every core's cpufreq ceiling at 1.6 GHz or under; a host with no
 # cpufreq to ask is not one.
-host_is() {	# amd | intel | slow
+# 🔴 #1184: "physical" is a host that is no guest itself, whose processors do
+# not have CPUID's hypervisor bit.  A guest under KVM there is a guest's guest,
+# and one left its HLT and MWAIT, by qemu's -overcommit cpu-pm=on, never came
+# up on GitHub's Intel runners: 5 boots of 5, and in the sweep of 20/12 no
+# guest of that runner's ran after one, eight ablations read NOT CAUGHT by
+# boots that printed nothing, and the job's last forty never asked.
+# A patch with several Host: lines asks for a host that is all of them.
+# UROS_ABLATE_CPUINFO names a file read instead of /proc/cpuinfo, for
+# harness-lifecycle-check.sh, which has one host to ask of both kinds.
+CPUINFO=${UROS_ABLATE_CPUINFO:-/proc/cpuinfo}
+host_is() {	# amd | intel | slow | physical
 	local f top=0
 	case $1 in
-	amd)	grep -q '^vendor_id[[:space:]]*: AuthenticAMD' /proc/cpuinfo ;;
-	intel)	grep -q '^vendor_id[[:space:]]*: GenuineIntel' /proc/cpuinfo ;;
+	amd)	grep -q '^vendor_id[[:space:]]*: AuthenticAMD' "$CPUINFO" ;;
+	intel)	grep -q '^vendor_id[[:space:]]*: GenuineIntel' "$CPUINFO" ;;
+	physical) ! grep -q '^flags[[:space:]]*:.* hypervisor\( \|$\)' "$CPUINFO" ;;
 	slow)	for f in /sys/devices/system/cpu/cpu[0-9]*/cpufreq/scaling_max_freq; do
 			[ -r "$f" ] || return 1
 			[ "$(cat "$f")" -le "$top" ] || top=$(cat "$f")

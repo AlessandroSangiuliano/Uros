@@ -248,6 +248,11 @@
 #              beside it not askable; an ablated boot alone NOT ASKED is no
 #              miss; and a Premise: that names the check the ablation stands on
 #              passes a fixed boot that shows it, another check NOT ASKED
+#   hostkind   a patch whose Run: gives a guest its HLT and MWAIT, qemu's
+#              -overcommit cpu-pm=on, is refused on a host that is a guest
+#              itself, by its Host: physical, and planned on one that is not
+#              (#1184): each such patch of ablations/, by ablate.sh --plan, over
+#              two files in /proc/cpuinfo's place; nothing is booted
 #
 # Each line ends PASS or WRONG; a check that could not be posed says NOT
 # ASKED.  The boots are entry 6's, which ends as soon as ring 3 has answered --
@@ -285,7 +290,7 @@ BUILD=${UROS_BUILD_DIR:-$REPO/uros/build-x86_64}
 LOCK=/tmp/uros-x86_64-run.lock
 ENTRY=6
 KVM=()
-CHECKS=bystander,signals,lockover,refuse,tools,endstop,orphan,killed,unitstop,mtstop,abstop,jobstop,jobfail,jobnokvm,deafqemu,expectcut,runexpect,klogloss,longline,bundleend,noentry,runend,judgeharness,toolsdisk,refstale,fixedexpect,tries,suiteruns,i386judge,slots,slotsstop,onecommand,stayend,bundlepairs,endwrong,flavourlog,i386flavour,keyedpairs,minors,alonecpus,flagtook,judgecounts,notstarted,acceltold,notasked,unaskedarm
+CHECKS=bystander,signals,lockover,refuse,tools,endstop,orphan,killed,unitstop,mtstop,abstop,jobstop,jobfail,jobnokvm,deafqemu,expectcut,runexpect,klogloss,longline,bundleend,noentry,runend,judgeharness,toolsdisk,refstale,fixedexpect,tries,suiteruns,i386judge,slots,slotsstop,onecommand,stayend,bundlepairs,endwrong,flavourlog,i386flavour,keyedpairs,minors,alonecpus,flagtook,judgecounts,notstarted,acceltold,notasked,unaskedarm,hostkind
 ONLY=$CHECKS
 OUT=$HOME/uros-tests/lifecycle/$(date +%Y%m%d-%H%M%S)
 
@@ -3527,6 +3532,43 @@ if wanted unaskedarm; then
 	else
 		say "unaskedarm job" "the line ci/job.sh's sweep looks for, \"${line:-none}\", is not in the two runs that were not asked alone ($UA)" WRONG
 	fi
+fi
+
+# ── hostkind ──────────────────────────────────────────────────────────
+# #1184: KVM on GitHub's Intel runners, which are guests themselves, stopped at
+# every boot given -overcommit cpu-pm=on, 5 of 5, and on 20/12 ran no guest
+# after one, so that a sweep read eight ablations NOT CAUGHT by boots that
+# printed nothing and never asked forty.  Host: physical keeps such a patch off
+# a host whose processors say `hypervisor'.  Every patch whose Run: has the
+# option is planned over two files in /proc/cpuinfo's place, one of a guest's
+# processor and one of a physical one's, Intel's both, since
+# 738-wake-without-the-store asks for Intel's as well: refused, 2, naming its
+# Host:, over the first, and planned, 0, over the second -- a refusal alone
+# would be another line's.  A patch that gives the option without the line is
+# WRONG here, before a sweep boots it.
+if wanted hostkind; then
+	HK=$OUT/hostkind
+	mkdir -p "$HK"
+	printf 'vendor_id\t: GenuineIntel\nflags\t\t: fpu vme sse2 vmx monitor hypervisor lahf_lm\n' > "$HK/guest"
+	printf 'vendor_id\t: GenuineIntel\nflags\t\t: fpu vme sse2 vmx monitor lahf_lm\n' > "$HK/physical"
+	hk_patches=$(grep -l '^Run:.*cpu-pm=on' "$REPO"/ablations/*.patch)
+	[ -n "$hk_patches" ] || say hostkind "no patch of ablations/ gives a guest its HLT and MWAIT" "NOT ASKED"
+	for p in $hk_patches; do
+		n=$(basename "$p" .patch)
+		for h in guest physical; do
+			UROS_ABLATE_CPUINFO="$HK/$h" UROS_ABLATE_REF_BUILD="$BUILD" \
+				"$REPO/scripts/ablate.sh" --plan --accel kvm "$p" > "$HK/$n-$h.out" 2>&1
+			echo $? > "$HK/$n-$h.rc"
+		done
+		grc=$(cat "$HK/$n-guest.rc") prc=$(cat "$HK/$n-physical.rc")
+		if [ "$prc" != 0 ]; then
+			say "hostkind $n" "on a physical host it was not planned either: exit $prc, $(tail -n 1 "$HK/$n-physical.out") ($HK), so a refusal on a guest would say nothing" "NOT ASKED"
+		elif [ "$grc" = 2 ] && grep -q 'is asked on a host that is physical (its Host:), and this one is not' "$HK/$n-guest.out"; then
+			say "hostkind $n" "refused, 2, on a host that is a guest itself, naming its Host:, and planned on one that is not" PASS
+		else
+			say "hostkind $n" "on a host that is a guest itself: exit $grc, $(grep -m1 -E '^ablate: (plan|.*Host:)' "$HK/$n-guest.out" | cut -c1-150) ($HK/$n-guest.out)" WRONG
+		fi
+	done
 fi
 
 echo "lifecycle: $pass PASS, $wrong WRONG, $unasked NOT ASKED -- $OUT"

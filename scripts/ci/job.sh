@@ -294,7 +294,8 @@ fi
 # #986: and one asked only on a host of its own (Host: amd, Host: slow), which
 # ablate.sh refuses elsewhere: the plan is made on the machine that dispatches
 # the campaign, not on the runner the job lands on, and a runner held at 1.6
-# GHz is none of GitHub's.  Its A/B is ours, on a host that is one.
+# GHz is none of GitHub's, nor one that is no guest itself (Host: physical,
+# #1184).  Its A/B is ours, on a host that is one.
 SWEPT=()
 METAL=()
 HOSTED=()
