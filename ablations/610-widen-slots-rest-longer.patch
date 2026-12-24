@@ -1,0 +1,33 @@
+Kind: widen
+Issue: #610
+Holds open: the rest of a slot of the DMA region table -- a slot given back waits for ten grace periods more before it can be taken again, so that a task that gives back as fast as it asks has the whole table resting under TCG too
+Premise: dma_slot_retired: \[widen\] a slot given back rests for ten grace periods more
+Note: at one processor urmach_call_rcu() runs the callback at once, and no slot rests however many times it is asked
+
+diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
+index 4bd5be5ce..2b07816ec 100644
+--- a/uros/src/mach_kernel/device/device_master.c
++++ b/uros/src/mach_kernel/device/device_master.c
+@@ -3885,6 +3885,22 @@ dma_slot_retired(struct urmach_rcu_head *h)
+ 	struct dma_region *r = (struct dma_region *)
+ 		((char *)h - __builtin_offsetof(struct dma_region, rcu));
+ 
++	{	/* 610-widen-slots-rest-longer */
++		static unsigned int	rests[DEVICE_MAX_DMA_REGIONS];
++		static int		said;
++
++		if (!said) {
++			said = 1;
++			printf("dma_slot_retired: [widen] a slot given back "
++			       "rests for ten grace periods more (#610)\n");
++		}
++		if (rests[r - dma_region]++ < 10) {
++			urmach_call_rcu(h, dma_slot_retired);
++			return;
++		}
++		rests[r - dma_region] = 0;
++	}
++
+ 	if (r->pa != 0)
+ 		kfree((vm_offset_t)r->pa, r->npages * sizeof(vm_offset_t));
+ 	if (r->ix != 0)
