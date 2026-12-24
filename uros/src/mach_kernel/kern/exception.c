@@ -336,7 +336,6 @@ exception(
 	thread_act_t		a_self = self->top_act;
 	ipc_port_t		exc_port;
 	ipc_port_t		task_port;
-	int			i;
 	struct exception_action *excp = &a_self->exc_actions[exception];
 	int			flavor;
 	kern_return_t		kr;
@@ -501,7 +500,7 @@ exception_try_task(
 	register task_t task = a_self->task;
 	register 	ipc_port_t exc_port;
 	ipc_port_t	task_port;
-	int 		flavor, i;
+	int 		flavor;
 	kern_return_t 	kr;
 
 	self->ith_scatter_list = MACH_MSG_BODY_NULL;

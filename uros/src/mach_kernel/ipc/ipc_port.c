@@ -1547,8 +1547,6 @@ static void ipc_entry_print(struct ipc_entry *iep, char *tag)
  *	Purpose:
  *		Pretty-print a port for kdb.
  */
-int	ipc_port_print_long = 0;	/* set for more detail */
-
 void
 ipc_port_print(
 	ipc_port_t	port,
