@@ -132,6 +132,17 @@
 #              only, two asks of up to three tries -- the first caught at its
 #              second try with no third, the second missed in three, the one
 #              miss; nothing is booted
+#   atline     ablate.sh stops an ablated boot at the first line its Expect
+#              matches, and calls it CAUGHT (#980): over stand-ins in front of
+#              the real qemu on PATH, a boot that says the line and then waits
+#              is stopped there, its row saying so, and not at half a line
+#              still being written; one that never says it runs to its end, NOT
+#              CAUGHT, and so does each of the fixed tree's; no qemu and no
+#              slot's lock is left
+#   atlineplan ablate.sh's plan says whether a caught boot is stopped at its
+#              line (#980): it is, and is not with --whole, nor over a patch
+#              that changes scripts/, which the stop goes through; nothing is
+#              built or booted
 #   suiteruns  suite-i386.sh asks every -r's runs (#1046): its --plan, which
 #              boots nothing, given one -r per name, plans the two runs one
 #              -r with both names plans, in the same order
@@ -305,7 +316,7 @@ BUILD=${UROS_BUILD_DIR:-$REPO/uros/build-x86_64}
 LOCK=/tmp/uros-x86_64-run.lock
 ENTRY=6
 KVM=()
-CHECKS=bystander,signals,lockover,refuse,tools,endstop,orphan,killed,unitstop,mtstop,abstop,jobstop,jobfail,jobnokvm,deafqemu,expectcut,runexpect,klogloss,longline,bundleend,noentry,runend,judgeharness,toolsdisk,refstale,fixedexpect,tries,suiteruns,i386judge,slots,slotsstop,onecommand,walkreads,stayend,bundlepairs,endwrong,flavourlog,i386flavour,keyedpairs,minors,alonecpus,flagtook,judgecounts,notstarted,acceltold,notasked,unaskedarm,hostkind,needsbuild,handrun,sweepjobs
+CHECKS=bystander,signals,lockover,refuse,tools,endstop,orphan,killed,unitstop,mtstop,abstop,jobstop,jobfail,jobnokvm,deafqemu,expectcut,runexpect,klogloss,longline,bundleend,noentry,runend,judgeharness,toolsdisk,refstale,fixedexpect,tries,atline,atlineplan,suiteruns,i386judge,slots,slotsstop,onecommand,walkreads,stayend,bundlepairs,endwrong,flavourlog,i386flavour,keyedpairs,minors,alonecpus,flagtook,judgecounts,notstarted,acceltold,notasked,unaskedarm,hostkind,needsbuild,handrun,sweepjobs
 ONLY=$CHECKS
 OUT=$HOME/uros-tests/lifecycle/$(date +%Y%m%d-%H%M%S)
 
@@ -1391,8 +1402,10 @@ if wanted runexpect; then
 			sed '1i diff --git a/ablations/README.md b/ablations/README.md'
 	} > "$OUT/runexpect.patch"
 	rm -f "$OUT/runexpect-readme.new"
+	# --whole: stopped at its line (#980), the boot would leave a log that ends
+	# before the kernel's first, and the line's absence from it would say little.
 	UROS_ABLATE_DIR="$OUT/runexpect-dir" UROS_ABLATE_REF_BUILD="$BUILD" \
-		"$REPO/scripts/ablate.sh" --boots 1 --accel "$acc" "$OUT/runexpect.patch" \
+		"$REPO/scripts/ablate.sh" --whole --boots 1 --accel "$acc" "$OUT/runexpect.patch" \
 		> "$OUT/runexpect.out" 2>&1
 	rc=$?
 	run=$(ls -d "$OUT/runexpect-dir/runs/"*/ 2>/dev/null | tail -n 1)
@@ -2085,6 +2098,150 @@ if wanted tries; then
 		[ -d "$w" ] && git -C "$REPO" worktree remove --force "$w" 2>/dev/null
 	done
 	git -C "$REPO" worktree prune 2>/dev/null
+fi
+
+# ── atline ────────────────────────────────────────────────────────────
+# #980: an ablated boot is stopped at the first line its Expect matches, which
+# is the whole of its verdict.  It ran on to the run's own end, and a boot its
+# defect leaves waiting ends at the limit of silence of its Run: line, ten
+# minutes and more: 36 caught boots of the sweep of 20/12 ran over five minutes
+# past the median of their entry, 7.7 of the sweep's 37.3 hours.  Two pairs
+# boot side by side, over stand-ins in front of the real qemu on PATH that
+# print the kernel's lines of a boot of entry 14 and then, by the arm and the
+# boot their log is named for:
+#   fixed      cow_test's lines, the entry's end: PASSED, twice;
+#   ablated 1  once the fixed boot beside it has its row, and so ablate.sh
+#              looks at this one: half a line, which one of the two Expects
+#              matches as it stands and not once it is whole, its rest four
+#              seconds later, the defect's line, and nothing more: CAUGHT, its
+#              row saying it was stopped at its line, and the defect's line in
+#              its log.  Said from the boot's start, the half line was whole
+#              before the first look, and 980-half-a-line-stops-it was missed;
+#   ablated 2  nothing more: NOT CAUGHT, by the harness's own status, at the
+#              limit of silence.
+# So ablate.sh exits 1, and no stand-in and no slot's lock is left.  The probe,
+# as abstop's, changes a line of ablations/README.md and so nothing built.
+at_line_probe() {	# DIR: the probe, DIR/atline.patch
+	cp "$REPO/ablations/README.md" "$1/readme.new"
+	echo "atline probe of $(date '+%F %T')" >> "$1/readme.new"
+	{
+		printf '%s\n' 'Kind: ablation' 'Issue: #980' \
+			"Takes out: nothing -- harness-lifecycle-check.sh's probe for atline, whose boots are stand-ins'" \
+			'Run: --entry 14 20' 'Expect: ^atline: the line of the defect -- WRONG$' 'Expect: ^atline: half a line$' ''
+		diff -u --label a/ablations/README.md --label b/ablations/README.md \
+			"$REPO/ablations/README.md" "$1/readme.new" |
+			sed '1i diff --git a/ablations/README.md b/ablations/README.md'
+	} > "$1/atline.patch"
+}
+if wanted atline; then
+	acc=tcg
+	[ ${#KVM[@]} = 0 ] || acc=kvm
+	AL=$OUT/atline
+	rm -rf "$AL"
+	mkdir -p "$AL/bin" "$AL/dir"
+	{
+		echo '#!/bin/bash'
+		echo "# A guest of entry 14, as the atline check wants each arm's boots (#980)."
+		echo 'echo $$ > "${UROS_X86_64_LOG%.log}.standin"'
+		echo 'echo "UrMach x86-64: reached 32-bit multiboot entry"'
+		echo 'echo "UrMach x86-64: entering setup_main"'
+		echo 'echo "startup: first thread"'
+		echo 'echo "state_test: NOT ASKED — no calibrated TSC on this machine, so the waits below cannot be bounded (#408, #318)"'
+		echo 'case ${UROS_X86_64_LOG##*/} in'
+		echo 'fixed-*)	echo "cow_test: started"; echo "cow_test: 3 of 3 arms passed" ;;'
+		echo "ablated-*-1.log) until grep -qs ',fixed,1,' \"\${UROS_X86_64_LOG%/runs/*}/ablate.csv\"; do"
+		echo '		echo "atline: the fixed boot beside this one has no row yet"; sleep 1'
+		echo '	done'
+		echo "	printf 'atline: half a line'; sleep 4; echo ', and its rest'"
+		echo '	echo "atline: the line of the defect -- WRONG" ;;'
+		echo 'esac'
+		echo 'while :; do sleep 1 & wait $!; done'
+	} > "$AL/bin/qemu-system-x86_64"
+	chmod +x "$AL/bin/qemu-system-x86_64"
+	at_line_probe "$AL"
+	PATH="$AL/bin:$PATH" UROS_ABLATE_DIR="$AL/dir" UROS_ABLATE_REF_BUILD="$BUILD" \
+		UROS_ABLATE_SLOTS="atline-a:0 atline-b:1" \
+		"$REPO/scripts/ablate.sh" --ab --boots 2 --accel "$acc" "$AL/atline.patch" > "$AL/atline.out" 2>&1
+	rc=$?
+	run=$(ls -d "$AL/dir/runs/"*/ 2>/dev/null | tail -n 1)
+	al_row() {	# ARM BOOT: its row, VERDICT (HARNESS STATUS)
+		tail -n +2 "$AL/dir/ablate.csv" 2>/dev/null |
+			awk -F, -v a="$1" -v b="$2" '$6 == a && $7 == b { print $13 " (" $12 ")" }'
+	}
+	left=""
+	for f in "$run"*.standin; do
+		[ -s "$f" ] && kill -0 "$(cat "$f")" 2>/dev/null || continue
+		left="$left; the stand-in of $(basename "$f" .standin) is STILL RUNNING"
+		kill -KILL "$(cat "$f")" 2>/dev/null
+	done
+	for s in a b; do
+		[ -d "$LOCK.slot-atline-$s" ] || continue
+		left="$left; the lock of slot atline-$s is STILL THERE"
+		rmdir "$LOCK.slot-atline-$s"
+	done
+	if [ "$(al_row fixed 1)" != "PASSED (0)" ]; then
+		say atline "the fixed arm's stand-in, a boot to entry 14's end, was not PASSED: $(al_row fixed 1 | grep . || echo 'no row') (status $rc, $AL/atline.out), so nothing beside it could be asked" "NOT ASKED"
+	else
+		one=$(al_row ablated 1)
+		if [ "$one" != "CAUGHT (stopped at its line)" ]; then
+			say "atline stop" "a boot that said its Expect's line and then waited read ${one:-nothing, with no row}, where CAUGHT, stopped at its line, is asked: $(grep -a '^ablate: ablated, .*, boot 1: \|^ablate: ablated, .*could not run' "$AL/atline.out" | head -n 1)$left ($AL/atline.out)" WRONG
+		elif ! grep -q '^atline: the line of the defect -- WRONG$' "${run}ablated-$acc-1.log"; then
+			say "atline stop" "a boot was stopped at half a line, still being written, which matched an Expect the whole line does not (${run}ablated-$acc-1.log)$left" WRONG
+		elif [ -n "$left" ]; then
+			say "atline stop" "a boot was stopped at its line and CAUGHT$left" WRONG
+		else
+			say "atline stop" "a boot that said its Expect's line and then waited was stopped there and CAUGHT, its row saying so, and not at half a line still being written; no qemu and no slot's lock left" PASS
+		fi
+		two=$(al_row ablated 2)
+		if [ "$two" = "NOT CAUGHT (1)" ] && [ "$(al_row fixed 2)" = "PASSED (0)" ] && [ $rc = 1 ] &&
+		   grep -q '^ablate: ablated tree caught 1 of 2$' "$AL/atline.out" &&
+		   grep -q '^ablate: fixed tree passed 2 of 2$' "$AL/atline.out"; then
+			say "atline end" "a boot that never said it ran to its limit of silence and was NOT CAUGHT, and each of the fixed tree's to its own end, PASSED: caught 1 of 2, exit 1" PASS
+		else
+			say "atline end" "a boot that never said its Expect's line read ${two:-nothing, with no row}, the fixed one beside it $(al_row fixed 2 | grep . || echo nothing), exit $rc, where NOT CAUGHT (1) beside PASSED (0), exit 1, is asked ($AL/atline.out)" WRONG
+		fi
+	fi
+	# An ablate.sh that stopped short leaves its worktrees, which the check
+	# removes once the verdict is said.
+	for w in "$AL"/dir/runs/*/ablated "$AL"/dir/runs/*/fixed; do
+		[ -d "$w" ] && git -C "$REPO" worktree remove --force "$w" 2>/dev/null
+	done
+	git -C "$REPO" worktree prune 2>/dev/null
+fi
+
+# ── atlineplan ────────────────────────────────────────────────────────
+# #980: which runs stop a caught boot at its line, by ablate.sh's plan, and why
+# the others do not: one of atline's probe does; with --whole it does not, for
+# a reader who wants the rest of the boot; and one of a probe that changes
+# scripts/ does not: the stop goes through the arm's own run-x86_64.sh, and a
+# patch that breaks how it ends would leave the qemu and the lock of every boot
+# it caught.
+if wanted atlineplan; then
+	AP=$OUT/atlineplan
+	rm -rf "$AP"
+	mkdir -p "$AP/dir"
+	at_line_probe "$AP"
+	printf '%s\n' 'Kind: ablation' 'Issue: #980' \
+		"Takes out: nothing -- harness-lifecycle-check.sh's probe for atlineplan, which changes scripts/" \
+		'Run: --entry 14 20' 'Expect: ^never$' '' \
+		'diff --git a/scripts/atline-probe b/scripts/atline-probe' 'new file mode 100644' \
+		'--- /dev/null' '+++ b/scripts/atline-probe' '@@ -0,0 +1 @@' '+atlineplan' > "$AP/scripts.patch"
+	ap_plan() {	# NAME ABLATE-ARGUMENT...: "stopped", or why its plan says a caught boot runs on
+		local n=$1
+		shift
+		UROS_ABLATE_DIR="$AP/dir" UROS_ABLATE_REF_BUILD="$BUILD" "$REPO/scripts/ablate.sh" --plan "$@" > "$AP/$n.plan" 2>&1 ||
+			{ echo "refused, $?"; return; }
+		sed -n -e 's/^ablate: plan: an ablated boot is stopped at the first line that matches.*/stopped/p' \
+			-e 's/^ablate: plan: an ablated boot runs to its end once caught too: \([^,]*\).* (#980)$/\1/p' "$AP/$n.plan" |
+			grep . || echo "nothing of it"
+	}
+	plans="$(ap_plan probe "$AP/atline.patch"); $(ap_plan whole --whole "$AP/atline.patch"); $(ap_plan scripts "$AP/scripts.patch")"
+	want="stopped; --whole was given; a patch changes scripts/"
+	if [ "$plans" = "$want" ]; then
+		say atlineplan "the plan says a caught boot is stopped at its line, and that it runs on with --whole and with a patch that changes scripts/" PASS
+	else
+		say atlineplan "of atline's probe, of it with --whole and of one that changes scripts/, the plans say \"$plans\", where \"$want\" is asked ($AP/*.plan)" WRONG
+	fi
 fi
 
 # ── suiteruns ──────────────────────────────────────────────────────────

@@ -54,6 +54,19 @@
 # judged as any.  The run takes the largest Tries: of its ablations, and
 # --boots counts asks.
 #
+# An ablated boot is stopped at the first line an Expect: matches, and CAUGHT
+# there (#980): that line is the whole of its verdict, and a boot its defect
+# leaves waiting ran on to the limit of silence of its Run: line, ten minutes
+# and more after it.  In the sweep of 20/12 the 36 caught boots that ran over
+# five minutes past the median of their entry took 7.7 of its 37.3 hours so.
+# Its row has "stopped at its line" where the harness's status goes, and no
+# clock and no power source, which the harness writes as a run ends.  A fixed
+# boot's pass and an ablated one's miss are of whole boots, and run to their
+# end.  So does a caught boot of a Screen: or a Script:, another tool's, one of
+# a Measure: patch, which is timed, and one of a run with a patch that changes
+# scripts/, since the stop goes through the arm's own run-x86_64.sh; and with
+# --whole every boot does, to read what else an ablation breaks.
+#
 # With --before REV, an ablated arm read NOT CAUGHT raises the question a
 # union's giro asks first: did the tree under test lose the catch, or was it
 # so before?  The run boots the ablated arm again over REV, the tree the one
@@ -63,10 +76,10 @@
 # hand, for 922-wait-whole-arm).
 #
 # Usage:
-#   ablate.sh [--base REV] [--before REV] [--boots N] [--accel tcg,kvm] [--ab] [--keep] PATCH... [-- RUN-ARGS...]
+#   ablate.sh [--base REV] [--before REV] [--boots N] [--accel tcg,kvm] [--ab] [--whole] [--keep] PATCH... [-- RUN-ARGS...]
 #   ablate.sh --check [--base REV] PATCH...
 #   ablate.sh --check-all [--base REV]
-#   ablate.sh --plan [--base REV] [--boots N] [--accel L] [--ab] PATCH... [-- RUN-ARGS...]
+#   ablate.sh --plan [--base REV] [--boots N] [--accel L] [--ab] [--whole] PATCH... [-- RUN-ARGS...]
 #   ablate.sh --make COMMIT PATH...
 #
 #   --base REV   the tree to take the fix out of (default HEAD)
@@ -78,6 +91,8 @@
 #   --accel L    accelerators, comma-separated, of tcg and kvm (default tcg)
 #   --ab         alternate every ablated boot with a boot of the fixed tree:
 #                the widen patches, without the ablations
+#   --whole      let an ablated boot run to its end past the line that caught
+#                it (#980)
 #   --keep       keep the worktrees and their builds afterwards
 #   --check      only say whether each patch still applies to REV, over its
 #                bases, each on its own
@@ -151,6 +166,7 @@ ACCEL=tcg
 AB=0
 AB_GIVEN=0
 KEEP=0
+WHOLE=0
 CHECK=0
 ALL=0
 PLAN=0
@@ -170,6 +186,7 @@ while [ $# -gt 0 ]; do
 		esac
 		shift 2 ;;
 	--ab)		AB=1; AB_GIVEN=1; shift ;;
+	--whole)	WHOLE=1; shift ;;
 	--keep)		KEEP=1; shift ;;
 	--check)	CHECK=1; shift ;;
 	--check-all)	CHECK=1; ALL=1; shift ;;
@@ -628,6 +645,19 @@ if [ ${#SLOTS[@]} -gt 0 ]; then
 	fi
 fi
 
+# #980: why this run's ablated boots are let run past the line that catches
+# them, empty when they are stopped there.
+RUNS_ON=""
+if [ $WHOLE = 1 ]; then
+	RUNS_ON="--whole was given"
+elif [ ${#SCREEN[@]} -gt 0 ] || [ ${#SCRIPT[@]} -gt 0 ]; then
+	RUNS_ON="a Screen: or Script: patch's boot is another tool's"
+elif for p in "${EXPANDED[@]}"; do header "$p" Measure; done | grep -q .; then
+	RUNS_ON="a Measure: patch's boots are timed"
+elif grep -q '^diff --git a/scripts/' "${EXPANDED[@]}"; then
+	RUNS_ON="a patch changes scripts/, and the stop goes through the arm's own run-x86_64.sh"
+fi
+
 # 🔴 #1116: THE REFERENCE BUILD'S CACHE AGAINST THE PRESET OF THE TREE TESTED.
 #
 # Each arm is configured with the options of the reference build's cache
@@ -696,6 +726,11 @@ if [ $PLAN = 1 ]; then
 			echo "ablate: plan: asked only beside a fixed boot that shows, in its log or what its run printed: $e (Premise:)"
 		done <<< "$PREMISE"
 		[ $PREMISE_AB = 0 ] || echo "ablate: plan: the fixed arm is booted for the premise, though --ab was not given"
+	fi
+	if [ -z "$RUNS_ON" ]; then
+		echo "ablate: plan: an ablated boot is stopped at the first line that matches, and caught there (#980)"
+	else
+		echo "ablate: plan: an ablated boot runs to its end once caught too: $RUNS_ON (#980)"
 	fi
 	if [ $AB = 1 ]; then
 		echo "ablate: plan: the fixed arm is $SHORT with the ${#WIDENS[@]} widen patch(es), the ablated arm with all ${#EXPANDED[@]}"
@@ -988,6 +1023,35 @@ launch_arm() {	# ARM INDEX
 	[ -z "$STOP" ] || kill -TERM "$!" 2>/dev/null
 	return 0
 }
+# #980: waits for an ablated boot until it ends, or until a line of its files
+# matches an Expect:, and then stops it as a stop from outside does: SIGTERM to
+# run-x86_64.sh, which stops its qemu and gives its lock back (#801).  Answers 0
+# if it sent one.  The files are the two the verdict is read from, read as it
+# reads them, but for a line still being written: half a line can match what
+# the whole of it does not, and is left for the next look.  Of two arms side by
+# side, the ablated boot is looked at once the fixed one is judged: the pair
+# lasts as long as that one, whichever way.
+stop_at_line() {	# PID FILE...
+	local pid=$1 f n size last=""
+	shift
+	while kill -0 "$pid" 2>/dev/null; do
+		# #951: a stop from outside, which its trap has passed on.
+		[ -z "$STOP" ] || return 1
+		size=$(stat -c %s "$@" 2>/dev/null | paste -sd+)
+		if [ "$size" != "$last" ]; then
+			last=$size
+			for f in "$@"; do
+				[ -s "$f" ] || continue
+				n=$(wc -l < "$f")
+				"$REPO/scripts/ablate-match.sh" <(head -n "$n" "$f") "$RUNDIR/expect" || continue
+				kill -TERM "$pid" 2>/dev/null
+				return 0
+			done
+		fi
+		sleep 1
+	done
+	return 1
+}
 MADE=0
 TOTAL=$(( BOOTS * ${#ACCELS[@]} * ${#ARMS[@]} * TRIES ))
 # #986: with tries, the most the run can make.
@@ -1033,6 +1097,12 @@ for i in $(seq 1 "$BOOTS"); do
 				set +e
 				log=${ARM_LOG[$arm]}
 				started=${ARM_START[$arm]}
+				# #980: how far into the boot it was stopped at its line.
+				at_line=""
+				if [ "$arm" = ablated ] && [ -z "$RUNS_ON" ] &&
+				   stop_at_line "${ARM_CHILD[$arm]}" "$RUNDIR/$arm-$acc-$b.log" "$RUNDIR/$arm-$acc-$b.out"; then
+					at_line=$((SECONDS - started))
+				fi
 				wait "${ARM_CHILD[$arm]}"
 				rc=$?
 				if [ -n "$STOP" ] && [ $rc -gt 128 ]; then
@@ -1048,15 +1118,22 @@ for i in $(seq 1 "$BOOTS"); do
 				# Stopped by the signal, the boot is said to be, and judged no
 				# further; one that ended by itself first is judged as any
 				# other, and the run stops before the next.
-				if [ -n "$STOP" ] && [ $rc -gt 128 ]; then
+				# #980: one that ended by itself before its stop came has the
+				# status it ended with.
+				[ $rc = 143 ] || at_line=""
+				status=$rc
+				ended="harness status $rc"
+				if [ -n "$STOP" ] && [ $rc -gt 128 ] && [ -z "$at_line" ]; then
 					verdict=stopped
 				else
 					# Above 128 the boot's runner was killed by a signal: a
 					# run not made, like 2 and 3, and not a verdict on the
-					# tree (#661's review, seven rounds).
+					# tree (#661's review, seven rounds).  Not the signal
+					# this script sent it at its line (#980).
 					case $rc in
 					2|3|129|1[3-9][0-9]|2[0-5][0-9])
-						die 3 "$arm, $acc, $bsaid: the harness could not run it (status $rc), see $RUNDIR/$arm-$acc-$b.out" ;;
+						[ -n "$at_line" ] ||
+							die 3 "$arm, $acc, $bsaid: the harness could not run it (status $rc), see $RUNDIR/$arm-$acc-$b.out" ;;
 					esac
 					hit=0
 					# In UTF-8 wherever this runs: over ssh a machine can have
@@ -1075,6 +1152,15 @@ for i in $(seq 1 "$BOOTS"); do
 						[ -f "$f" ] || continue
 						"$REPO/scripts/ablate-match.sh" "$f" "$RUNDIR/expect" && { hit=1; break; }
 					done
+					# #980: the stop and the verdict read the same files the
+					# same way: apart, they would be this script's fault, and
+					# no answer on the tree.
+					if [ -n "$at_line" ]; then
+						[ $hit = 1 ] ||
+							die 3 "$arm, $acc, $bsaid: stopped at a line that matched, and none of $RUNDIR/$arm-$acc-$b.log or .out does"
+						status="stopped at its line"
+						ended="stopped at its line, $at_line s into the boot"
+					fi
 					lacks=""
 					# #1018: whether the boot was seen whole.  run-x86_64.sh
 					# says NOT SEEN WHOLE of a boot that would have passed and
@@ -1173,13 +1259,13 @@ for i in $(seq 1 "$BOOTS"); do
 				# made a row of more columns, refused (#659).  The merge
 				# test writes its topology the same way, with ';'.
 				runcol=${runcol//,/;}
-				echo "$(date +%F,%T),$host,$SHORT,$names,$arm,$b,$acc,\"$runcol\",$clock,$power,$rc,$verdict,$log" >> "$CSV"
+				echo "$(date +%F,%T),$host,$SHORT,$names,$arm,$b,$acc,\"$runcol\",$clock,$power,$status,$verdict,$log" >> "$CSV"
 				if [ "$verdict" = stopped ]; then
 					echo "ablate: $arm, $acc, $bsaid: stopped (SIG$STOP $((SECONDS - started)) s into the boot, harness status $rc)"
 					STOPPED_AT="at boot $MADE of $TOTAL_SAID, $arm, $acc, $bsaid"
 					break 4
 				fi
-				echo "ablate: $arm, $acc, $bsaid: $verdict (harness status $rc, ${clock:-?} MHz, power ${power:-?})"
+				echo "ablate: $arm, $acc, $bsaid: $verdict ($ended, ${clock:-?} MHz, power ${power:-?})"
 				[ -z "$lacks" ] || echo "ablate:   no line of it matches the premise: $lacks"
 				[ -z "$unasked" ] || echo "ablate:   a check of it was not asked: $unasked"
 			done
@@ -1276,6 +1362,7 @@ if [ ${#bnew[@]} -gt 0 ]; then
 elif [ -n "$BEFORE" ] && [ $missed -gt 0 ] && [ -z "$STOP" ]; then
 	bargs=(--base "$BREV" --boots "$BOOTS" --accel "$MISSED_ACCS")
 	[ $AB_GIVEN = 0 ] || bargs+=(--ab)
+	[ $WHOLE = 0 ] || bargs+=(--whole)
 	[ $KEEP = 0 ] || bargs+=(--keep)
 	bargs+=("${bpatches[@]}")
 	[ $RUN_GIVEN = 0 ] || bargs+=(-- "${RUN[@]}")
