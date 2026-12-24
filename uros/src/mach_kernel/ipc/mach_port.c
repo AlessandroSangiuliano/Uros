@@ -1703,33 +1703,6 @@ mach_port_set_attributes(
 }
 
 
-/*
- * Create an empty thread_activation (sans thread_shuttle) attached to
- * a port or port set in a given task to receive incoming threads.
- */
-/*
- * NOTE: the following calls targeted at a thread_act port may be
- * called on an empty thread_act:
- *
- * thread_get_exception_ports  thread_set_exception_ports
- * thread_get_special_port     thread_set_special_port
- * thread_get_state            thread_suspend
- * thread_resume               thread_swap_exception_ports
- * thread_sample               thread_terminate
- *
- * The following calls targeted at a thread_act port may _not_ be
- * called on an empty thread_act (and will return KERN_INVALID_ARGUMENT
- * if they are called with one):
- *
- * thread_abort                thread_info
- * thread_abort_safely         thread_wire
- * thread_depress_abort
- *
- * Also, if thread_switch() is called with an empty thread_act as
- * its first argument, the argument will be ignored (i.e., the
- * function will behave as if a zero-valued argument had been
- * given).
- */
 kern_return_t
 thread_activation_create(task_t task, mach_port_t name,
                          vm_offset_t user_stack, vm_size_t stack_size, 

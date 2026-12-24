@@ -1834,9 +1834,7 @@ thread_reference(
 }
 
 /*
- * Called with "appropriate" thread-related locks held on
- * thread and its top_act for synchrony with RPC (see
- * act_lock_thread()).
+ * Called with act_lock_thread()'s locks held.
  */
 kern_return_t
 Thread_info(
@@ -2477,8 +2475,7 @@ thread_priority(
  *	thread_priority_locked:
  *
  *	Kernel-internal work function for thread_priority().  Called
- *	with thread "properly locked" to ensure synchrony with RPC
- *	(see act_lock_thread()).
+ *	with act_lock_thread()'s locks held.
  */
 kern_return_t
 thread_priority_locked(
@@ -2598,8 +2595,7 @@ thread_max_priority(
  *
  *	Work function for thread_max_priority.
  *
- *	Called with all RPC-related locks held for thread (see
- *	act_lock_thread()).
+ *	Called with act_lock_thread()'s locks held.
  */
 kern_return_t
 thread_max_priority_locked(

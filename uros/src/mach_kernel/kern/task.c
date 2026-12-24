@@ -1053,8 +1053,8 @@ task_terminate(
 		 *	Check if current thread_act or task is being terminated.
 		 *
 		 *	#380: do NOT act_lock_thread(cur_thr_act) here.  Taking the
-		 *	current RPC thread's activation/rpc lock while already holding
-		 *	BOTH task locks nests the act-lock chain under the victim's
+		 *	current thread's activation and rpc locks while already holding
+		 *	BOTH task locks nests the two under the victim's
 		 *	task lock; against the concurrent teardown of the victim's own
 		 *	threads this deadlocks intermittently -- act_lock_thread()
 		 *	spins forever in mutex_pause() (the SMP task_terminate hang hit

@@ -321,8 +321,7 @@ thread_terminate(
  *	This is a recursive-style suspension of the thread, a count of
  *	suspends is maintained.
  *
- *	Called with thr_act locked "appropriately" for synchrony with
- *	RPC (see act_lock_thread()).  Returns same way.
+ *	Called with act_lock_thread()'s locks held.  Returns same way.
  */
 void
 thread_hold(
@@ -341,8 +340,7 @@ thread_hold(
  * Decrement internal suspension count for thr_act, setting thread
  * runnable when count falls to zero.
  *
- * Called with thr_act locked "appropriately" for synchrony
- * with RPC (see act_lock_thread()).
+ * Called with act_lock_thread()'s locks held.
  */
 void
 thread_release(
@@ -443,9 +441,9 @@ thread_resume(
 }
 
 /*
- * Already locked: all RPC-related locks for thr_act (see
- * act_lock_thread()).  A thread runs on one activation, its own (#1072), so
- * the thread of an activation that is aborted is one that runs on it.
+ * Already locked: act_lock_thread()'s locks.  A thread runs on one
+ * activation, its own (#1072), so the thread of an activation that is aborted
+ * is one that runs on it.
  */
 kern_return_t
 act_abort( thread_act_t thr_act )
@@ -1218,7 +1216,7 @@ thread_unlock_act(
  *	Install the special returnhandler that handles suspension and
  *	termination, if it hasn't been installed already.
  *
- * Already locked: RPC-related locks for thr_act, but not
+ * Already locked: act_lock_thread()'s locks, but not the
  * scheduling lock (thread_lock()) of the associated thread.
  */
 void
@@ -1254,7 +1252,7 @@ install_special_handler(
  * install_special_handler_locked
  *	Do the work of installing the special_handler.
  *
- * Already locked: RPC-related locks for thr_act, plus the
+ * Already locked: act_lock_thread()'s locks, plus the
  * scheduling lock (thread_lock()) of the associated thread.
  */
 void
@@ -1518,7 +1516,7 @@ act_user_to_kernel(
 }
 
 /*
- * Already locked: thr_act->task, RPC-related locks for thr_act
+ * Already locked: thr_act->task, and act_lock_thread()'s locks
  *
  * Detach an activation from its task, and prepare it to terminate
  * itself.

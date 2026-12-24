@@ -618,8 +618,8 @@ thread_machine_flush(thread_act_t thr_act)
  * Point a kernel stack at `continuation' -- the thread will resume there
  * rather than where it was interrupted.
  *
- * For a thread with nothing on its stack to come back to: one being started,
- * or sent back up an RPC whose server ended (kern/thread.c).  A thread that
+ * For a thread with nothing on its stack to come back to, which is one being
+ * started (thread_create_in(), kern/thread.c).  A thread that
  * blocks with a continuation does not come through here: the switch saves
  * nothing for it and jumps to its restart (context_switch_continuation(),
  * #771, #777), and what is on its stack is left as it was.
@@ -925,9 +925,8 @@ dump_act(thread_act_t thr_act)
  * ── One that belongs to a facility this machine does not have ─────────
  *
  * It exists for tasks created by kernel_task_create() -- servers linked into
- * the kernel's own address space.  x86-64 has no collocation and no RPC trap
- * (#453, <mach/x86_64/rpc.h>), so there is no such task to convert an
- * activation for.
+ * the kernel's own address space.  x86-64 has no collocation (#453), so there
+ * is no such task to convert an activation for.
  *
  * It panics rather than doing nothing.  A silent no-op here would let a
  * caller believe an activation had been converted and continue with one that
