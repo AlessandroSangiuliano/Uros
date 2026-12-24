@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #1141
+Takes out: the level's hold over the sixteen lines -- trap_dispatch() runs a line's handler whatever the processor's level.  ioapic_level_selftest's handler reads ICR at SPLHI, so nothing is deferred and nothing replayed, and the arm says that the handler ran at SPLHI, where it said that the replay had not left the pin
+Run: --entry 0 600 -smp 1
+Expect: held back at SPLHI for 2000 us: it came [0-9]+ us after the ring, deferred 0 time\(s\), the handler ran 1 time\(s\) in the hold .* -- WRONG: the handler ran at SPLHI
+
+diff --git a/uros/src/mach_kernel/x86_64/trap/trap.c b/uros/src/mach_kernel/x86_64/trap/trap.c
+index d36f14004..ee1e959f2 100644
+--- a/uros/src/mach_kernel/x86_64/trap/trap.c
++++ b/uros/src/mach_kernel/x86_64/trap/trap.c
+@@ -2101,7 +2101,8 @@ void trap_dispatch(struct trap_frame *frame)
+ 			 * local APIC would otherwise hold that class busy and
+ 			 * the deferral would become a silence.
+ 			 */
+-			if (spl_defer(frame->vector)) {
++			if ((frame->vector < 0x40 || frame->vector >= 0x50)
++			    && spl_defer(frame->vector)) {
+ 				/* #857: the lines' machine layer, told first */
+ 				urmach_device_md_irq_deferred(frame->vector);
+ 				lapic_eoi();
