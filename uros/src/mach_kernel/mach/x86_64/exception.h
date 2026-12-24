@@ -25,7 +25,7 @@
 #ifndef	_MACH_X86_64_EXCEPTION_H_
 #define _MACH_X86_64_EXCEPTION_H_
 
-#define	EXC_TYPES_COUNT		10	/* incl. illegal exception 0 */
+#define	EXC_TYPES_COUNT		9	/* incl. illegal exception 0 */
 
 /* Currently a code and a subcode. */
 #define EXCEPTION_CODE_MAX	2

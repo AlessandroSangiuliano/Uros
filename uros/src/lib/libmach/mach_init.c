@@ -49,7 +49,6 @@
 
 #include <mach.h>
 #include <machine/ndr_def.h>
-#include <mach/machine/rpc.h>
 #include <mach/mach_traps.h>
 #include <mach/mach_host.h>
 #include "externs.h"
@@ -57,9 +56,6 @@
 mach_port_t	mach_task_self_ = MACH_PORT_NULL;
 
 vm_size_t	vm_page_size;
-
-static void* _rpc_glue_vector_data;
-rpc_glue_vector_t _rpc_glue_vector;
 
 /*
  * Forward internal declarations for automatic mach_init during
@@ -131,7 +127,7 @@ static int		mach_init(void)
 	mach_init_ports();
 
 	/*
-	 * Initialize glue vector needed for direct RPC.
+	 * Was this task started by a debugger that wants it stopped here?
 	 */
 	user_data.user_data = 0;
 	(void)task_info(mach_task_self_, TASK_USER_DATA,
@@ -163,12 +159,6 @@ static int		mach_init(void)
 #undef MACH_GDB_RUN_MAGIC_NUMBER  
 #endif /* MACH_GDB_RUN_MAGIC_NUMBER */
 
-	if (user_data.user_data == 0) {
-	    user_data.user_data = &_rpc_glue_vector_data;
-	    (void)task_set_info(mach_task_self_, TASK_USER_DATA,
-				(task_info_t)&user_data, user_data_count);
-	}
-	_rpc_glue_vector = (rpc_glue_vector_t)user_data.user_data;
 	/*
          * Reserve page 0 so that the program doesn't get it as
 	 * the result of a vm_allocate() or whatever.

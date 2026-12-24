@@ -1202,12 +1202,13 @@ test_activation_create_refused(void)
 /* =========================================================================
  * kern/syscall_sw.c  traps 35 and 36 -- OSF's thread-migration RPC (#783).
  *
- * Nothing in the system calls them and nothing could make them work: they
- * need activations waiting in a port's thread pool, and nothing fills one.
+ * Nothing in the system called them and nothing could make them work: they
+ * needed activations waiting in a port's thread pool, and nothing filled one.
  * Any task could call them all the same.  36, the return half of an RPC,
  * asserted that the caller was in one -- a panic, from any thread, in one
  * trap -- and 35 kept the send right it copied in on every call it refused.
- * Both are not_implemented now, as they always were on x86-64.
+ * Both are not_implemented now, as they always were on x86-64, and the call
+ * gate they had to themselves, selector 0x0f, is gone (#1053).
  *
  * Called raw, with the sequence <mach/i386/syscall_sw.h>'s kernel_trap()
  * emits: no library has a stub for either, which is part of the point.
@@ -1237,12 +1238,37 @@ __asm__(
     "    .byte 0x0f, 0x34\n"        /* sysenter */
     "9:  ret\n");
 
+/*
+ * Is there a descriptor behind this selector that ring 3 may use?  LAR asks
+ * the processor: it sets ZF for one whose access rights it can read, a call
+ * gate's among them, and clears it for an empty slot.
+ */
+static int
+k242_selector_there(unsigned int selector)
+{
+    unsigned int rights;
+    unsigned char there;
+
+    __asm__ volatile("lar %2,%0; setz %1"
+                     : "=r" (rights), "=q" (there) : "r" (selector) : "cc");
+    return there;
+}
+
 static void
 test_rpc_traps_refused(void)
 {
     kern_return_t kr35, kr36;
+    int syscall_gate, rpc_gate;
 
     BEGIN_TEST("traps 35 and 36, the thread-migration RPC (#783)");
+
+    syscall_gate = k242_selector_there(0x07);
+    rpc_gate = k242_selector_there(0x0f);
+    printf("  the call gates: 0x07, the system calls', %s; 0x0f, that RPC's, "
+           "%s\n", syscall_gate ? "there" : "not there",
+           rpc_gate ? "there" : "not there");
+    EXPECT(syscall_gate, "0x07 is a gate, so the question can be answered");
+    EXPECT(!rpc_gate, "0x0f is no gate (#1053)");
 
     /*
      * A send right this task certainly holds, so that 35 gets past its

@@ -180,8 +180,6 @@
  * SVC_LCALL — legacy path through the LDT call gate (LCALL $0x7:$0).
  * Kept for fallback / compatibility.  Define USE_LCALL to make SVC
  * use the legacy LCALL path (e.g. for bootstrap).
- *
- * RPC_SVC — Mach RPC call gate (unchanged).
  */
 #define SVC_LCALL .byte 0x9a; .long 0; .word 0x7
 
@@ -203,8 +201,6 @@
 	.byte 0x0f, 0x34; /* sysenter */ \
 	8:
 #endif
-
-#define RPC_SVC .byte 0x9a; .long 0; .word 0xf
 
 #define String	.asciz
 #define Value	.word

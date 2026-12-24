@@ -9,9 +9,9 @@
  * stopped in the middle of a kernel call -- which is not an edge case but the
  * normal working of a debugger, a personality server, or a pthread
  * cancellation.  Every one of those crossings ends in special_handler(), and
- * on this machine special_handler() had never been reached: the panic in
- * act_machine_return() was found by #467's test doing the obvious thing in its
- * exception handler.
+ * on this machine special_handler() had never been reached: the panic it ended
+ * in, in x86-64's act_machine_return(), was found by #467's test doing the
+ * obvious thing in its exception handler.
  *
  * ⚠️ So this is a denial of service before it is a gap.  Nothing here is
  * privileged; a program does this to its own threads.
@@ -626,10 +626,10 @@ arm_one_terminate_in_exception(void)
  *
  * Same machinery, different ending.  thread_abort() installs the special
  * handler on an activation that is still ACTIVE, so special_handler() does not
- * reach act_machine_return() at all -- it clears TH_ABORT and returns, and the
- * interrupted call comes back to ring 3 with MACH_RCV_INTERRUPTED.
+ * end the thread -- it clears TH_ABORT and returns, and the interrupted call
+ * comes back to ring 3 with MACH_RCV_INTERRUPTED.
  *
- * Worth its own arm because that return is the half act_machine_return() does
+ * Worth its own arm because that return is the half ending the thread does
  * not cover: the thread has to get out of the kernel through the return path
  * and be alive on the other side.  A machine that only ever killed the thread
  * it interrupted would pass arm one and fail this.

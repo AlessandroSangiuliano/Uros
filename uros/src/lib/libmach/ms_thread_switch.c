@@ -49,7 +49,6 @@
 
 #include <mach.h>
 #include <mach/message.h>
-#include <mach/rpc.h>
 #include <mach/mach_syscalls.h>
 #include <mach/thread_switch.h>
 
@@ -59,11 +58,5 @@ thread_switch(
 	int			option,
 	mach_msg_timeout_t	option_time)
 {
-	kern_return_t result;
-
-	if (CAN_SHCIRCUIT(thread_switch))
-		result = THREAD_SWITCH(thread, option, option_time);
-	else
-		result = syscall_thread_switch(thread, option, option_time);
-	return (result);
+	return syscall_thread_switch(thread, option, option_time);
 }

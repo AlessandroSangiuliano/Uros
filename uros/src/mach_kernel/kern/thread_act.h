@@ -199,32 +199,6 @@ typedef struct thread_activation {
 	vm_offset_t	user_stack;
 	vm_size_t	user_stack_size;
 
-	/* RPC state */
-        union {
-                struct {
-                        rpc_subsystem_t         r_subsystem;
-                        mach_rpc_id_t           r_routine_num;
-                        mach_rpc_signature_t    r_sig_ptr;
-                        mach_rpc_size_t         r_sig_size;
-                        vm_offset_t             r_new_argv;
-                        vm_offset_t            *r_arg_buf;
-                        vm_offset_t             r_arg_buf_data[RPC_KBUF_SIZE];
-                        rpc_copy_state_t        r_state;
-                        rpc_copy_state_data_t   r_state_data[RPC_DESC_COUNT];
-                        unsigned int            r_port_flags;
-                } regular;
-                struct {
-                        ipc_port_t              r_port;
-                        ipc_port_t              r_exc_port;
-			int			r_exc_flavor;
-			mach_msg_type_number_t	r_ostate_cnt;
-			exception_data_type_t	r_code[EXCEPTION_CODE_MAX];
-#if                     ETAP_EVENT_MONITOR
-                        exception_type_t        r_exception;
-#endif
-                } exception;
-        } rpc_state;
-
 	/*** Thread linkage ***/
 	/* Shuttle using this activation, zero if not in use.  The shuttle
 	 * holds a reference on the activation while this is nonzero.
@@ -238,15 +212,6 @@ typedef struct thread_activation {
 	 * undefined.  The bottommost activation is always the null_act.
 	 */
 	struct thread_activation *higher, *lower;
-
-	/* Alert bits pending at this activation; some of them may have
-	 * propagated from lower activations.
-	 */
-	unsigned	alerts;
-
-	/* Mask of alert bits to be allowed to pass through from lower levels.
-	 */
-	unsigned	alert_mask;
 
 	/* Saved policy and priority of shuttle if changed to migrate into
 	 * higher-priority or more real-time task.  Only valid if
@@ -360,29 +325,6 @@ typedef struct thread_activation {
 
 #define THR_ACT_NULL ((thread_act_t)0)
 
-/* RPC state fields */
-#define r_subsystem     rpc_state.regular.r_subsystem
-#define r_routine_num   rpc_state.regular.r_routine_num
-#define r_sig_ptr       rpc_state.regular.r_sig_ptr
-#define r_sig_size      rpc_state.regular.r_sig_size
-#define r_new_argv      rpc_state.regular.r_new_argv
-#define r_arg_buf       rpc_state.regular.r_arg_buf
-#define r_arg_buf_data  rpc_state.regular.r_arg_buf_data
-#define r_state         rpc_state.regular.r_state
-#define r_state_data    rpc_state.regular.r_state_data
-#define r_port_flags    rpc_state.regular.r_port_flags
-#define r_port          rpc_state.exception.r_port
-#define r_exc_port      rpc_state.exception.r_exc_port
-#define r_exc_flavor	rpc_state.exception.r_exc_flavor
-#define r_ostate_cnt	rpc_state.exception.r_ostate_cnt
-#define r_code          rpc_state.exception.r_code
-#define r_exception     rpc_state.exception.r_exception
-
-/* Alert bits */
-#define SERVER_TERMINATED	0x01
-#define ORPHANED		0x02
-#define CLIENT_TERMINATED	0x04
-
 #if THREAD_SWAPPER
 /*
  * Encapsulate the actions needed to ensure that next lower act on
@@ -423,8 +365,6 @@ MACRO_END
 
 /* Exported to world */
 
-extern kern_return_t	act_alert(thread_act_t, unsigned);
-extern kern_return_t	act_alert_mask(thread_act_t, unsigned );
 extern kern_return_t	act_create(struct task *, vm_offset_t, vm_size_t,
 				   thread_act_t *);
 extern kern_return_t	act_get_state(thread_act_t, int, thread_state_t,
@@ -518,13 +458,12 @@ extern void		act_unlock_thread(thread_act_t);
 extern void		install_special_handler(thread_act_t);
 extern thread_act_t	thread_lock_act(thread_t);
 extern void		thread_unlock_act(thread_t);
-extern void		act_attach(thread_act_t, thread_t, unsigned);
+extern void		act_attach(thread_act_t, thread_t);
 extern void		act_execute_returnhandlers(void);
 extern void		act_detach(thread_act_t);
 extern void		act_free(thread_act_t);
 
 /* machine-dependent functions */
-extern void		act_machine_return(kern_return_t);
 extern void		act_machine_init(void);
 extern kern_return_t	act_machine_create(struct task *, thread_act_t);
 extern void		act_machine_destroy(thread_act_t);

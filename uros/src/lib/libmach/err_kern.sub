@@ -98,9 +98,9 @@ static const char * err_codes_kern[] = {
 	"(os/kern) lock owned by another",	/* 40 */
 	"(os/kern) lock owned by self",
 	"(os/kern) semaphore destroyed",
-	"(os/kern) RPC terminated",
-	"(os/kern) terminate orphan",
-	"(os/kern) let orphan continue",	/* 45 */
+	NO_SUCH_ERROR,				/* 43: was RPC terminated */
+	NO_SUCH_ERROR,				/* 44: was terminate orphan */
+	NO_SUCH_ERROR,				/* 45: was let orphan continue */
 	"(os/kern) empty thread activation",
 	"(os/kern) remote node down",
 };

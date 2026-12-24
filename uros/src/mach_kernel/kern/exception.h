@@ -51,10 +51,4 @@ extern void exception_raise_continue_fast(
 /* Restart syscall */
 extern void restart_mach_syscall(void);
 
-/* Make an up-call to a thread's alert handler */
-extern kern_return_t alert_exception(
-	exception_type_t	exception,
-	exception_data_t	code,
-	int			codeCnt	);
-
 #endif	/* _EXCEPTION_H_ */

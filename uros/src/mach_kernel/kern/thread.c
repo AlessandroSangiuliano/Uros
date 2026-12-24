@@ -964,7 +964,7 @@ thread_terminate_self(void)
 {
 	spl_t		s;
 	thread_t	thread;
-	thread_act_t	thr_act, prev_act;
+	thread_act_t	thr_act;
 	task_t		task;
 	etap_data_t	probe_data;
 
@@ -975,11 +975,6 @@ thread_terminate_self(void)
 			    current_thread(), current_thread()->ref_count);
 #endif	/* MACH_ASSERT */
 
-	/*	
-	 *	Check for rpc chain. If so, switch to the previous 
-	 *	activation, set error code, switch stacks and jump
- 	 *	to mach_rpc_return_error.
-	 */
 	thread = current_thread();
 
 	thr_act = thread->top_act;
@@ -992,36 +987,6 @@ thread_terminate_self(void)
 			thread,
 			&probe_data,
 			ETAP_DATA_ENTRY*3);
-
-	thread = act_lock_thread(thr_act);
-#if	MACHINE_RPC_GLUE
-	if (thr_act->lower) {
-		act_unlock(thr_act);
-		act_switch_swapcheck(thread, (ipc_port_t)0);
-		act_lock(thr_act);	/* hierarchy violation XXX */
-		(void) switch_act(THR_ACT_NULL);
-		assert(thr_act->ref_count == 1);	/* XXX */
-		/* act_deallocate(thr_act);		   XXX */
-		prev_act = thread->top_act;
-		MACH_RPC_RET(prev_act) = KERN_RPC_SERVER_TERMINATED;
-		machine_kernel_stack_init(thread,
-			(void (*)(void)) mach_rpc_return_error);
-		Load_context(thread);
-		/* NOTREACHED */
-	}
-#else	/* MACHINE_RPC_GLUE */
-	/*
-	 * An activation chain is built only by the short-circuited RPC path,
-	 * so on a machine without it there is nothing here to unwind (#453).
-	 *
-	 * Asserted rather than assumed.  Deleting the branch on the strength
-	 * of an argument is how a machine ends up quietly not unwinding a
-	 * chain it did turn out to build; this way the argument is checked
-	 * every time a thread terminates, and stops being an argument.
-	 */
-	assert(thr_act->lower == THR_ACT_NULL);
-#endif	/* MACHINE_RPC_GLUE */
-	act_unlock_thread(thr_act);
 
 	s = splsched();
 	thread_lock(thread);
@@ -1216,7 +1181,7 @@ thread_create_in(thread_act_t thr_act, void (*start_pos)(void),
 	/* Synchronize with act_lock_thread() et al. */
 	act_lock(thr_act);
 	act_locked_act_reference(thr_act);	/* Thread holds a ref to the thr_act */
-	act_attach(thr_act, new_thread, 0);
+	act_attach(thr_act, new_thread);
 	act_unlock(thr_act);
 
 	/*

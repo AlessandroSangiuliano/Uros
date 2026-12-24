@@ -1124,8 +1124,7 @@ main(int argc, char **argv)
 	kr = task_set_exception_ports(bootstrap_self,
 				      EXC_MASK_ALL &
 				      ~(EXC_MASK_SYSCALL |
-					EXC_MASK_MACH_SYSCALL |
-					EXC_MASK_RPC_ALERT),
+					EXC_MASK_MACH_SYSCALL),
 				      bootstrap_exception_port,
 				      EXCEPTION_STATE_IDENTITY,
 				      MACHINE_THREAD_STATE);
@@ -1439,8 +1438,7 @@ main(int argc, char **argv)
 	    kr = task_set_exception_ports(user_task,
 					  EXC_MASK_ALL &
 					  ~(EXC_MASK_SYSCALL |
-					    EXC_MASK_MACH_SYSCALL |
-					    EXC_MASK_RPC_ALERT),
+					    EXC_MASK_MACH_SYSCALL),
 					  bootstrap_exception_port,
 					  EXCEPTION_STATE_IDENTITY, 
 					  MACHINE_THREAD_STATE);

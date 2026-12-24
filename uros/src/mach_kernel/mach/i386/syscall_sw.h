@@ -94,10 +94,4 @@ ENTRY(trap_name) \
 	SVC; \
 	ret; 
 
-#define rpc_trap(trap_name,trap_number,number_args) \
-ENTRY(trap_name) \
-        movl    $ trap_number,%eax; \
-        RPC_SVC; \
-        ret; 
-
 #endif	/* _MACH_I386_SYSCALL_SW_H_ */

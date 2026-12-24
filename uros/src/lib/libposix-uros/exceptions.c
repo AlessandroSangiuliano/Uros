@@ -76,7 +76,6 @@ exc_to_name(int exc, const int *code, int codeCnt, int *out_signo)
     case EXC_BREAKPOINT:      *out_signo =  5; return "SIGTRAP";
     case EXC_SYSCALL:
     case EXC_MACH_SYSCALL:    *out_signo =  6; return "SIGSYS";
-    case EXC_RPC_ALERT:       *out_signo = 14; return "SIGALRM";
     default:                  *out_signo = 11; return "SIG?";
     }
 }

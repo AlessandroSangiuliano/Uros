@@ -260,8 +260,8 @@ i386_set_ldt(
 	    }
 	}
 	/*
-	 * Always reserve room for the LDTSZ system slots (USER_SCALL,
-	 * USER_RPC, USER_CS, USER_DS).  Even when the caller writes a
+	 * Always reserve room for the LDTSZ system slots (USER_SCALL, an
+	 * empty one, USER_CS, USER_DS).  Even when the caller writes a
 	 * smaller LDT, the running CPU still expects those selectors to
 	 * resolve — copyout/copyin reload %es with USER_DS, the SYSENTER
 	 * return path uses USER_CS, and any LDT_relative segment register

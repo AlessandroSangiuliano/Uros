@@ -200,8 +200,10 @@ kernel_trap(mach_msg_overwrite_trap,-32,9)
  *	task_by_pid in 1990 and nobody ever came for it.
  */
 kernel_trap(urmach_msg,-33,6)
-rpc_trap(mach_rpc_trap,-35,4)
-rpc_trap(mach_rpc_return_trap,-36,0)
+/*
+ *	35 and 36 were mach_rpc_trap and mach_rpc_return_trap, OSF's migrating
+ *	RPC (#783, #1053).
+ */
 
 kernel_trap(swtch_pri,-59,1)
 kernel_trap(swtch,-60,0)

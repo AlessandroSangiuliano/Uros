@@ -49,7 +49,6 @@
 
 #include <mach.h>
 #include <mach/message.h>
-#include <mach/rpc.h>
 #include <mach/mach_host.h>
 #include <mach/mach_syscalls.h>
 #include <mach/mach_migcalls.h>
@@ -60,12 +59,8 @@ thread_depress_abort(
 {
 	kern_return_t result;
 
-	if (CAN_SHCIRCUIT(thread_depress_abort))
-		result = THREAD_DEPRESS_ABORT(target_thread);
-	else {
-		result = syscall_thread_depress_abort(target_thread);
-		if (result == MACH_SEND_INTERRUPTED)
-			result = mig_thread_depress_abort(target_thread);
-	}
+	result = syscall_thread_depress_abort(target_thread);
+	if (result == MACH_SEND_INTERRUPTED)
+		result = mig_thread_depress_abort(target_thread);
 	return(result);
 }

@@ -903,7 +903,6 @@ if(UROS_TARGET_ARCH STREQUAL "x86_64")
     ${CMAKE_CURRENT_SOURCE_DIR}/kern/processor.c
     ${CMAKE_CURRENT_SOURCE_DIR}/kern/queue.c
     ${CMAKE_CURRENT_SOURCE_DIR}/kern/rcu.c
-    ${CMAKE_CURRENT_SOURCE_DIR}/kern/rpc.c
     ${CMAKE_CURRENT_SOURCE_DIR}/kern/sched_prim.c
     ${CMAKE_CURRENT_SOURCE_DIR}/kern/sha256.c
     ${CMAKE_CURRENT_SOURCE_DIR}/kern/sscanf.c
@@ -1428,7 +1427,6 @@ set(KERN_SOURCES
     kern/processor.c
     kern/queue.c
     kern/rcu.c
-    kern/rpc.c
     kern/sched_prim.c
     kern/sscanf.c
     kern/startup.c
@@ -1568,7 +1566,6 @@ set(I386_C_SOURCES
     i386/phys.c
     i386/kmap.c
     i386/pic.c
-    i386/i386_rpc.c
     i386/rtclock.c
     # #560 acceptance: does the switch carry a thread's floating-point
     # state?  Armed by the -F boot argument, inert otherwise.

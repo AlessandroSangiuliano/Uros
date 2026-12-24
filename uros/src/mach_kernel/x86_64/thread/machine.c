@@ -984,58 +984,11 @@ pcb_user_to_kernel(thread_act_t thr_act)
 }
 
 /*
- * ── How a thread leaves an RPC it is not going to finish (#475) ───────
- *
- * special_handler() calls this when it finds the activation it is running on
- * top of no longer active -- somebody called thread_terminate() on a thread
- * that was stopped inside a call.  Every blocking crossing arrives here:
- * exception_raise() waiting for a debugger's reply, a user thread asleep in
- * mach_msg, a device read.  All of them are reachable from ring 3 by a task
- * holding a thread port, so what this function does is what a user program
- * can ask for on purpose.
- *
- * It panicked until now, and the panic was not wrong when it was written:
- * i386's version has two cases and #453 had ported neither.
- *
- *   1. the activation is the only one on its thread -- terminate the thread
- *   2. it is one of several stacked by the short-circuited RPC path --
- *      unlink it, hand KERN_RPC_SERVER_TERMINATED to the one below, and
- *      resume that one on its own stack
- *
- * The second is the RPC activation chain, and it is the half that does not
- * exist here.  But the FIRST needs nothing machine-dependent at all: it is a
- * thread ending, and kern/thread.c already knows how to end one.  A stub
- * covering both was a stub covering one case too many, and the case it
- * refused is the only case this machine can reach.
- *
- * ⚠️ Nothing below checks that the chain is absent, and that is deliberate
- * rather than an omission: thread_terminate_self() opens by asserting
- * `thr_act->lower == THR_ACT_NULL' for exactly this reason, on every thread
- * that ends rather than only on the ones that end this way.  A second copy
- * of the same assertion here would be a second place to keep true.
- */
-void
-act_machine_return(kern_return_t code)
-{
-
-	/*
-	 * The one caller passes KERN_TERMINATED and the name says why: an
-	 * activation returns, on this machine, for no other reason.
-	 */
-	assert(code == KERN_TERMINATED);
-	(void) code;
-
-	thread_terminate_self();
-	/*NOTREACHED*/
-	panic("act_machine_return: a thread came back from its own end (#475)");
-}
-
-/*
  * An activation for a thread of the KERNEL's own making.
  *
  * ⚠️ The name misleads, and it misled me.  "kernel" here qualifies the thread
  * being created, not the "kernel-loaded" (collocated) task facility that
- * pcb_user_to_kernel and act_machine_return above belong to.  Every kernel
+ * pcb_user_to_kernel above belongs to.  Every kernel
  * thread comes through here: kern/thread.c's thread_create_at() calls it
  * unconditionally, which is the first thing the boot proved when this
  * panicked on the startup thread (#458).
