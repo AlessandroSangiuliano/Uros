@@ -1,0 +1,27 @@
+Kind: widen
+Issue: #1190
+Holds open: the child of musl_test [49] off the processor while it spins -- a second child stops it with SIGSTOP 10 ms after the fork and lets it go on with SIGCONT 1 s later, as threads that kept the processor from it would.  On a good tree the child does not count the second it stood still, says it has been on the processor 500 ms once it has, and is killed then: wait4() gives it at least half of that
+Run: --entry 14 600 -smp 4
+Premise: musl_test \(killed rusage\) widen: the child stopped 10 ms in, for 1 s
+
+diff --git a/uros/src/tests/musl_test/musl_test.c b/uros/src/tests/musl_test/musl_test.c
+--- a/uros/src/tests/musl_test/musl_test.c
++++ b/uros/src/tests/musl_test/musl_test.c
+@@ -3808,6 +3808,17 @@ wait_killed_rusage_run(void)
+ 		for (;;)
+ 			ru_spun++;		/* until SIGKILL */
+ 	}
++	if (fork() == 0) {
++		/* 1190-widen-49-child-stopped: off the processor 1 s */
++		nap_ms(10);
++		(void)kill(c, SIGSTOP);
++		nap_ms(1000);
++		(void)kill(c, SIGCONT);
++		printf("musl_test (killed rusage) widen: the child stopped 10 "
++		       "ms in, for 1 s\n");
++		(void)fflush(stdout);
++		_exit(0);
++	}
+ 	(void)close(told[1]);		/* a child that ends unheard is an EOF */
+ 	if (read(told[0], &on, sizeof on) != sizeof on)
+ 		on = -1;

@@ -1,0 +1,35 @@
+Kind: ablation
+Issue: #1190
+Over: 1190-widen-49-child-stopped.patch
+Takes out: the child's own count of its time on the processor -- ru_spin() counts the wall, the time it stood still with the rest, as [49]'s parent did when it killed the child after 600 ms: stopped by the widen for 1 s from 10 ms in, the child says it has been on the processor when it has been about 10 ms, and [49] must say its time was not there
+Run: --entry 14 600 -smp 4
+Expect: musl_test: \[49\] WRONG -- .*its time NOT there
+
+diff --git a/uros/src/tests/musl_test/musl_test.c b/uros/src/tests/musl_test/musl_test.c
+--- a/uros/src/tests/musl_test/musl_test.c
++++ b/uros/src/tests/musl_test/musl_test.c
+@@ -3078,21 +3078,17 @@ static volatile unsigned long	ru_spun;	/
+ static long long
+ ru_spin(long long *wall)
+ {
+-	struct timespec	t0, pv, t;
+-	long long	on = 0, gap;
++	struct timespec	t0, t;
++	long long	on = 0;
+ 	int		i;
+ 
+ 	(void)clock_gettime(CLOCK_MONOTONIC, &t0);
+-	pv = t0;
+ 	do {
+ 		for (i = 0; i < 100000; i++)
+ 			ru_spun++;
+ 		(void)clock_gettime(CLOCK_MONOTONIC, &t);
+-		gap = ru_us(&pv, &t);
+-		if (gap <= RU_GAP_US)
+-			on += gap;
+-		pv = t;
+ 		*wall = ru_us(&t0, &t);
++		on = *wall;
+ 	} while (on < RU_RUN_US && *wall < RU_WALL_US);
+ 	return on;
+ }
