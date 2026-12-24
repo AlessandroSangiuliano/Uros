@@ -1,0 +1,19 @@
+Kind: ablation
+Issue: #1189
+Takes out: the try of all_psets_lock in compute_mach_factor() -- the thread that brings the stuck threads' priorities up to date waits for a mutex, as it did, and whoever holds it may be the thread stuck
+Run: --entry 61 300 -smp 1
+Expect: turn_test: \[2\] a beat of sched_thread's sleeps on a mutex, all_psets_lock held .* -- WRONG
+
+diff --git a/uros/src/mach_kernel/kern/mach_factor.c b/uros/src/mach_kernel/kern/mach_factor.c
+--- a/uros/src/mach_kernel/kern/mach_factor.c
++++ b/uros/src/mach_kernel/kern/mach_factor.c
+@@ -155,8 +155,7 @@
+ 	 *	date, and who holds one of these may be stuck itself.  A set whose
+ 	 *	lock is busy keeps its averages until the next second.
+ 	 */
+-	if (!mutex_try(&all_psets_lock))
+-		return;
++	mutex_lock(&all_psets_lock);
+ 	pset = (processor_set_t) queue_first(&all_psets);
+ 	while (!queue_end(&all_psets, (queue_entry_t)pset)) {
+ 

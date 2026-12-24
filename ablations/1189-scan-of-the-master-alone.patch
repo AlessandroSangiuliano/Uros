@@ -1,0 +1,18 @@
+Kind: ablation
+Issue: #1189
+Takes out: the scan of the other processors' own queues -- a thread that waits on one of them is never brought up to date, as before
+Run: --entry 61 300 -smp 4
+Expect: turn_test: \[3\] a thread [0-9]+ seconds on processor [1-9][0-9]*'s own queue, a scan done: .* -- WRONG
+
+diff --git a/uros/src/mach_kernel/kern/sched_prim.c b/uros/src/mach_kernel/kern/sched_prim.c
+--- a/uros/src/mach_kernel/kern/sched_prim.c
++++ b/uros/src/mach_kernel/kern/sched_prim.c
+@@ -4462,7 +4462,7 @@
+ 		do_runq_scan(&pset->runq, &stuck);
+ 	simple_unlock(&all_psets_list_lock);
+ #if	NCPUS > 1
+-	for (i = 0; i < NCPUS; i++)
++	for (i = master_cpu; i <= master_cpu; i++)
+ 		if (cpu_to_processor(i)->runq.count > 0)
+ 			do_runq_scan(&cpu_to_processor(i)->runq, &stuck);
+ #endif	/* NCPUS > 1 */
