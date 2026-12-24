@@ -507,7 +507,7 @@ db_stack_trace_cmd(
 	char		*filename;
 	int		linenum;
 	task_t		task;
-	thread_act_t	th, top_act;
+	thread_act_t	th;
 	int		user_frame;
 	int		frame_count;
 	jmp_buf_t	*prev;
@@ -570,8 +570,6 @@ db_stack_trace_cmd(
 	    count = 65535;
 
     next_thread:
-	top_act = THR_ACT_NULL;
-
 	user_frame = 0;
 	frame_count = count;
 
@@ -597,9 +595,6 @@ db_stack_trace_cmd(
 	    if (trace_all_threads)
 		db_printf("---------- Thread 0x%x (#%d of %d) ----------\n",
 		      addr, thcount, th->task->thr_act_count);
-
-	next_activation:
-	    user_frame = 0;
 
 	    task = th->task;
 	    if (th == current_act()) {
@@ -642,47 +637,35 @@ db_stack_trace_cmd(
 			    break;
 			}
 		    }
-		    if (top_act != THR_ACT_NULL) {
-			    /*
-			     * Trying to get the backtrace of an activation
-			     * which is not the top_most one in the RPC chain:
-			     * use the activation's pcb.
-			     */
-			    register struct i386_saved_state *iss =
-				&th->mact.pcb->iss;
-			    frame = (struct i386_frame *) (iss->ebp);
-			    callpc = (db_addr_t) (iss->eip);
-		    } else {
-			if (cpu == NCPUS) {
-			    register struct i386_kernel_state *iks;
-			    int r;
+		    if (cpu == NCPUS) {
+			register struct i386_kernel_state *iks;
+			int r;
 
-			    iks = STACK_IKS(th->thread->kernel_stack);
-			    prev = db_recover;
-			    if ((r = _setjmp(db_recover = &db_jmp_buf)) == 0) {
-				frame = (struct i386_frame *) (iks->k_ebp);
-				callpc = (db_addr_t) (iks->k_eip);
-			    } else {
-				/*
-				 * The kernel stack has probably been
-				 * paged out (swapped out activation).
-				 */
-				db_recover = prev;
-				if (r == 2)	/* 'q' from db_more() */
-				    db_error(0);
-				db_printf("<kernel stack (0x%x) error "
-					  "(probably swapped out)>\n",
-					  iks);
-				goto thread_done;
-			    }
-			    db_recover = prev;
+			iks = STACK_IKS(th->thread->kernel_stack);
+			prev = db_recover;
+			if ((r = _setjmp(db_recover = &db_jmp_buf)) == 0) {
+			    frame = (struct i386_frame *) (iks->k_ebp);
+			    callpc = (db_addr_t) (iks->k_eip);
 			} else {
-			    db_printf(">>>>> active on cpu %d <<<<<\n",
-				      cpu);
-			    frame = (struct i386_frame *)
-				saved_state[cpu]->ebp;
-			    callpc = (db_addr_t) saved_state[cpu]->eip;
+			    /*
+			     * The kernel stack has probably been
+			     * paged out (swapped out activation).
+			     */
+			    db_recover = prev;
+			    if (r == 2)	/* 'q' from db_more() */
+				db_error(0);
+			    db_printf("<kernel stack (0x%x) error "
+				      "(probably swapped out)>\n",
+				      iks);
+			    goto thread_done;
 			}
+			db_recover = prev;
+		    } else {
+			db_printf(">>>>> active on cpu %d <<<<<\n",
+				  cpu);
+			frame = (struct i386_frame *)
+			    saved_state[cpu]->ebp;
+			callpc = (db_addr_t) saved_state[cpu]->eip;
 		    }
 	        }
 	    }
@@ -819,20 +802,8 @@ db_stack_trace_cmd(
 	    db_nextframe(&lastframe, &frame, &callpc, frame_type,
 			 (user_frame) ? th : THR_ACT_NULL);
 
-	    if (frame == 0) {
-		if (th->lower != THR_ACT_NULL) {
-		    if (top_act == THR_ACT_NULL)
-			top_act = th;
-		    th = th->lower;
-		    db_printf(">>>>> next activation 0x%x ($task%d.%d) <<<<<\n",
-			      th,
-			      db_lookup_task(th->task),
-			      db_lookup_task_act(th->task, th));
-		    goto next_activation;
-		}
-		/* end of chain */
-		break;
-	    }
+	    if (frame == 0)
+		break;		/* end of chain */
 	    if (!INKERNELSTACK(lastframe, th) ||
 		!INKERNELSTACK((unsigned)frame, th))
 		user_frame++;
@@ -856,8 +827,6 @@ db_stack_trace_cmd(
 
     thread_done:
 	if (trace_all_threads) {
-	    if (top_act != THR_ACT_NULL)
-		th = top_act;
 	    th = (thread_act_t) queue_next(&th->thr_acts);
 	    if (! queue_end(act_list, (queue_entry_t) th)) {
 		db_printf("\n");

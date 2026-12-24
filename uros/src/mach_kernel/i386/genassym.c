@@ -206,7 +206,6 @@ main(
 	DECLARE("ACT_PCB",	offsetof(thread_act_t, mact.pcb));
 	DECLARE("ACT_KLOADED",	offsetof(thread_act_t, kernel_loaded));
 	DECLARE("ACT_KLOADING",	offsetof(thread_act_t, kernel_loading));
-	DECLARE("ACT_LOWER",	offsetof(thread_act_t, lower));
 	DECLARE("ACT_MAP",	offsetof(thread_act_t, map));
 
 	DECLARE("MAP_PMAP",	offsetof(vm_map_t, pmap));

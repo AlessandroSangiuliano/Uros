@@ -25,19 +25,18 @@
 
 #if	UROS_DEVELOPMENT
 /*
- * A thread has one activation, its own, with nothing above or below it.
+ * A thread has one activation, its own.
  *
- * OSF's migrating RPC ran a client's shuttle on a server's activation, pushed
- * on the shuttle's chain and taken from a port's pool.  Nothing does since
- * #783, and an activation runs only on the stack of the shuttle it was made
- * with (#770), so every reader of top_act and of act->thread takes the two for
- * one thread.  #1053 takes the machinery out and #1071 makes the two objects
- * one: what both rely on is asked here, of every thread a processor is about
- * to run, and one that is otherwise is said by name.  Asked before ast_context(),
- * which reads the activation: a null one is said too, and is not a page fault
- * at a small address.
+ * OSF's migrating RPC ran a client's shuttle on a server's activation, taken
+ * from a port's pool and pushed on the shuttle's chain.  #1053 took all of it
+ * out, and an activation runs only on the stack of the shuttle it was made with
+ * (#770), so every reader of top_act and of act->thread takes the two for one
+ * thread, and #1071 makes the two objects one.  What both rely on is asked here,
+ * of every thread a processor is about to run, and one that is otherwise is said
+ * by name.  Asked before ast_context(), which reads the activation: a null one
+ * is said too, and is not a page fault at a small address.
  *
- * Development kernels alone: four loads and four compares at a switch.
+ * Development kernels alone: two loads and two compares at a switch.
  */
 extern void	thread_activation_wrong(thread_t thread, const char *field)
 			__attribute__((__cold__));
@@ -51,10 +50,6 @@ thread_activation_check(thread_t thread)
 		thread_activation_wrong(thread, "top_act");
 	if (act->thread != thread)
 		thread_activation_wrong(thread, "thread");
-	if (act->lower != THR_ACT_NULL)
-		thread_activation_wrong(thread, "lower");
-	if (act->higher != THR_ACT_NULL)
-		thread_activation_wrong(thread, "higher");
 }
 #else	/* UROS_DEVELOPMENT */
 #define	thread_activation_check(thread)	((void) 0)

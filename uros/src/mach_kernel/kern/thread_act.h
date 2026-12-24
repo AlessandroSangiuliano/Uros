@@ -185,23 +185,11 @@ typedef struct thread_activation {
 	struct task	*task;
 	vm_map_t	map;		/* cached current map */
 
-	/* User stack location and size for initialization on migrating RPCs */
-	vm_offset_t	user_stack;
-	vm_size_t	user_stack_size;
-
 	/*** Thread linkage ***/
 	/* The thread this activation is of, zero before it has one.  The
 	 * thread holds a reference on the activation.
 	 */
 	struct thread_shuttle	*thread;
-
-	/* The rest in this section is only valid when thread is nonzero.  */
-
-	/* Next higher and next lower activation on the thread's activation
-	 * stack.  For a topmost activation or the null_act, higher is
-	 * undefined.  The bottommost activation is always the null_act.
-	 */
-	struct thread_activation *higher, *lower;
 
 	/*** Control information ***/
 
@@ -250,10 +238,6 @@ typedef struct thread_activation {
 #if	MACH_ASSERT
 	boolean_t	kernel_stack_swapped_in;
 					/* debug for thread swapping */
-#if	THREAD_SWAP_UNWIRE_USER_STACK
-	boolean_t	user_stack_swapped_in;
-					/* debug for thread swapping */
-#endif	/* THREAD_SWAP_UNWIRE_USER_STACK */
 #endif	/* MACH_ASSERT */
 #endif	/* THREAD_SWAPPER */
 
@@ -306,8 +290,7 @@ typedef struct thread_activation {
 
 /* Exported to world */
 
-extern kern_return_t	act_create(struct task *, vm_offset_t, vm_size_t,
-				   thread_act_t *);
+extern kern_return_t	act_create(struct task *, thread_act_t *);
 extern kern_return_t	act_get_state(thread_act_t, int, thread_state_t,
 				mach_msg_type_number_t *);
 extern kern_return_t	act_set_state(thread_act_t, int, thread_state_t,
@@ -386,8 +369,7 @@ extern void		thread_hold(thread_act_t);
 		MACRO_END
 
 extern void		act_init(void);
-extern kern_return_t	act_create_kernel(task_t, vm_offset_t, vm_size_t,
-					  thread_act_t *);
+extern kern_return_t	act_create_kernel(task_t, thread_act_t *);
 extern kern_return_t	thread_get_special_port(thread_act_t, int,
 					ipc_port_t *);
 extern kern_return_t	thread_set_special_port(thread_act_t, int,
@@ -397,7 +379,6 @@ extern void		act_unlock_thread(thread_act_t);
 extern void		install_special_handler(thread_act_t);
 extern thread_act_t	thread_lock_act(thread_t);
 extern void		thread_unlock_act(thread_t);
-extern void		act_attach(thread_act_t, thread_t);
 extern void		act_execute_returnhandlers(void);
 extern void		act_free(thread_act_t);
 

@@ -1179,7 +1179,8 @@ thread_create_in(thread_act_t thr_act, void (*start_pos)(void),
 	/* Synchronize with act_lock_thread() et al. */
 	act_lock(thr_act);
 	act_locked_act_reference(thr_act);	/* Thread holds a ref to the thr_act */
-	act_attach(thr_act, new_thread);
+	thr_act->thread = new_thread;
+	new_thread->top_act = thr_act;
 	act_unlock(thr_act);
 
 	/*
@@ -1262,7 +1263,7 @@ thread_create_in(thread_act_t thr_act, void (*start_pos)(void),
 		/*
 		 * 🔴 UNDO THE ATTACH BEFORE FREEING THE THREAD (#935).
 		 *
-		 * act_attach() above put new_thread in thr_act->thread, and the
+		 * The attach above put new_thread in thr_act->thread, and the
 		 * two thread_deallocate() below free it (its template ref_count
 		 * is 2).  Without this, thr_act->thread is left pointing at
 		 * freed memory, and every caller answers the failure with
@@ -1273,7 +1274,7 @@ thread_create_in(thread_act_t thr_act, void (*start_pos)(void),
 		 *
 		 * This leaves the activation exactly as the early failure
 		 * (thread_machine_create()) does: no thread.  The two links
-		 * act_attach() set are cleared, and the reference the thread
+		 * the attach set are cleared, and the reference the thread
 		 * took on the activation (act_locked_act_reference()) is given
 		 * back.
 		 */
@@ -1417,7 +1418,7 @@ thread_create_unstarted(task_t task, thread_act_t *new_act,
 	int rc;
 	extern void thread_bootstrap_return(void);
 
-	if ((rc = act_create(task, 0, 0, &thr_act)) != KERN_SUCCESS)
+	if ((rc = act_create(task, &thr_act)) != KERN_SUCCESS)
 		return(rc);
 
 	if ((rc = thread_create_in(thr_act, thread_bootstrap_return, &thread,
@@ -1455,7 +1456,7 @@ thread_create(task_t task, thread_act_t *new_act)
 		printf("thread_create(task=%p,&thr_act=%p)\n",task, new_act);
 #endif	/* MACH_ASSERT */
 
-	if ((rc = act_create(task, 0, 0, &thr_act)) != KERN_SUCCESS) {
+	if ((rc = act_create(task, &thr_act)) != KERN_SUCCESS) {
 		return(rc);
 	}
 
@@ -1499,8 +1500,7 @@ thread_create_at(task_t parent_task, thread_t *child_thread,
 				parent_task,child_thread,start_pos);
 #endif	/* MACH_ASSERT */
 
-	if ((rc = act_create_kernel(parent_task, (vm_offset_t) 0, 
-				    (vm_size_t) 0, &thr_act)) != KERN_SUCCESS)
+	if ((rc = act_create_kernel(parent_task, &thr_act)) != KERN_SUCCESS)
 		return rc;
 	if ((rc = thread_create_in(thr_act, start_pos, child_thread, FALSE))
 							!= KERN_SUCCESS) {
@@ -2092,7 +2092,7 @@ reaper_thread(void)
 			 * thread_unlock_act() finds the activation through the
 			 * pointer that is gone.
 			 */
-			thread->top_act = thr_act->lower;
+			thread->top_act = THR_ACT_NULL;
 
 			rpc_unlock(thread);
 			act_unlock(thr_act);

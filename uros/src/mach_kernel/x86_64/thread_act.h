@@ -125,17 +125,6 @@ typedef struct MachineThrAct {
 } MachineThrAct, *MachineThrAct_t;
 
 /*
- * Whether a swapped-out thread's user stack gets unwired.
- *
- * i386 answers TRUE because the user stacks of collocated servers are wired
- * there.  Nothing is collocated here and nothing wires a user stack, so
- * unwiring on swap-out would be an operation with no subject.  It becomes a
- * real question if collocated servers arrive; until then the honest answer
- * is that there is nothing to unwire.
- */
-#define THREAD_SWAP_UNWIRE_USER_STACK	FALSE
-
-/*
  * ── Reaching a thread's user registers (#453) ─────────────────────────
  *
  * The machine-independent tree asks four questions of an activation, and

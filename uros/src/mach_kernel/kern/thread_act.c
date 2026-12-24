@@ -172,12 +172,6 @@ unsigned int	watchacts =	  0 /* WA_ALL */
 int act_free_swapin = 0;
 extern boolean_t thread_swap_unwire_stack;
 
-#if	THREAD_SWAP_UNWIRE_USER_STACK
-extern boolean_t thread_swap_unwire_user_stack;
-#else	/* THREAD_SWAP_UNWIRE_USER_STACK */
-#define thread_swap_unwire_user_stack	FALSE
-#endif	/* THREAD_SWAP_UNWIRE_USER_STACK */
-
 /*
  * Forward declarations for functions local to this file.
  */
@@ -937,8 +931,7 @@ act_init(void)
  * act_create	- Create a new activation in a specific task.
  */
 kern_return_t
-act_create(task_t task, vm_offset_t user_stack, vm_size_t stack_size,
-	   thread_act_t *new_act)
+act_create(task_t task, thread_act_t *new_act)
 {
 	thread_act_t thr_act;
 	int rc;
@@ -960,8 +953,8 @@ act_create(task_t task, vm_offset_t user_stack, vm_size_t stack_size,
 
 #if	MACH_ASSERT
 	if (watchacts & WA_ACT_LNK)
-		printf("act_create(task=%p,stk=%lx,thr_act@%p=%p)\n",
-			task, (unsigned long) user_stack, new_act, thr_act);
+		printf("act_create(task=%p,thr_act@%p=%p)\n",
+			task, new_act, thr_act);
 #endif	/* MACH_ASSERT */
 
 	/* Start by zeroing everything; then init non-zero items only */
@@ -975,15 +968,10 @@ act_create(task_t task, vm_offset_t user_stack, vm_size_t stack_size,
 	thr_act->task = task;
 	task_reference(task);
 	thr_act->active = 1;
-	thr_act->user_stack = user_stack;
-	thr_act->user_stack_size = stack_size;
 #if	THREAD_SWAPPER
 	thr_act->swap_state = TH_SW_IN;
 #if	MACH_ASSERT
 	thr_act->kernel_stack_swapped_in = TRUE;
-#if	THREAD_SWAP_UNWIRE_USER_STACK
-	thr_act->user_stack_swapped_in = TRUE;
-#endif	/* THREAD_SWAP_UNWIRE_USER_STACK */
 #endif	/* MACH_ASSERT */
 #endif	/* THREAD_SWAPPER */
 
@@ -1010,18 +998,8 @@ act_create(task_t task, vm_offset_t user_stack, vm_size_t stack_size,
 	 * If thr_act created in kernel-loaded task, alter its saved
 	 * state to so indicate
 	 */
-	if (task->kernel_loaded) {
+	if (task->kernel_loaded)
 		act_user_to_kernel(thr_act);
-		/*
-		 * If a user_stack was given, assume this is not a "base"
-		 * activation -- assert that it's fully kernel-loaded
-		 * already.
-		 */
-		if (user_stack) {
-			thr_act->kernel_loading = FALSE;
-			thr_act->kernel_loaded = TRUE;
-		}
-	}
 
 	/*
 	 * 🔴 NOT ON THE TASK'S LIST YET (#935).  The chaining moved to
@@ -1146,9 +1124,8 @@ act_free(thread_act_t thr_act)
 
 #if	UROS_DEVELOPMENT
 /*
- * What thread_activation_check() (kern/thread_switch.h) found, said with all it
- * read: which of the four is wrong says what was done to the thread, and the
- * other three say what was not (#1072).
+ * What thread_activation_check() (kern/thread_switch.h) found, said with what it
+ * read (#1072).
  */
 void
 thread_activation_wrong(
@@ -1163,48 +1140,10 @@ thread_activation_wrong(
 		      "active %d (#1072)", thread, field, thread->state,
 		      (long) thread->ref_count, thread->active);
 	panic("a processor is switching to thread %p, whose activation %p is not "
-	      "its own alone: %s -- the activation's thread %p, lower %p, higher "
-	      "%p; the thread's state 0x%x (#1072)",
-	      thread, act, field, act->thread, act->lower, act->higher,
-	      thread->state);
+	      "its own: %s -- the activation's thread %p; the thread's state 0x%x "
+	      "(#1072)", thread, act, field, act->thread, thread->state);
 }
 #endif	/* UROS_DEVELOPMENT */
-
-/*
- * act_attach	- Attach an thr_act to the top of a thread ("push the stack").
- *
- * The thread_shuttle must be either the current one or a brand-new one.
- * Assumes the thr_act is active but not in use.
- *
- * Already locked: thr_act plus "appropriate" thread-related locks
- * (see act_lock_thread()).
- */
-void 
-act_attach(
-	thread_act_t	thr_act,
-	thread_t	thread)
-{
-        thread_act_t    lower;
-
-#if	MACH_ASSERT
-	assert(thread == current_thread() || thread->top_act == THR_ACT_NULL);
-	if (watchacts & WA_ACT_LNK)
-		printf("act_attach(thr_act %p(%d) thread %p(%ld))\n",
-		       thr_act, thr_act->ref_count, thread, thread->ref_count);
-#endif	/* MACH_ASSERT */
-
-	/* 
-	 *	Chain the thr_act onto the thread's thr_act stack.
-	 */
-	thr_act->thread = thread;
-	thr_act->higher = THR_ACT_NULL;  /*safety*/
-	lower = thr_act->lower = thread->top_act;
-
-	if (lower != THR_ACT_NULL)
-		lower->higher = thr_act;
-
-	thread->top_act = thr_act;
-}
 
 /*
  * Lock an activation and its thread's rpc_lock().  Called with nothing
@@ -1537,7 +1476,8 @@ nudge(thread_act_t	thr_act)
 #endif	/* MACH_ASSERT */
 
 	/*
-	 * Don't need to do anything at all if this thr_act isn't the topmost.
+	 * Nothing to wake with no thread behind it yet, or once the reaper has
+	 * taken the activation off its thread (#749).
 	 */
 	if (thr_act->thread && thr_act->thread->top_act == thr_act) {
 		/*
@@ -1621,8 +1561,7 @@ act_disable_task_locked(
 		 * Thread is supposed to be unswappable by now...
 		 */
 		assert(thr_act->swap_state == TH_SW_UNSWAPPABLE ||
-		       !(thread_swap_unwire_stack ||
-			 thread_swap_unwire_user_stack));
+		       !thread_swap_unwire_stack);
 #endif	/* THREAD_SWAPPER */
 		task->res_act_count--;
 		mutex_unlock(&task->act_list_lock);

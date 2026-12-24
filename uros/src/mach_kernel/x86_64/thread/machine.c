@@ -959,10 +959,9 @@ pcb_user_to_kernel(thread_act_t thr_act)
  * we have decided against.  Two different things that share a word.
  */
 kern_return_t
-act_create_kernel(task_t task, vm_offset_t stack, vm_size_t stack_size,
-		  thread_act_t *out_act)
+act_create_kernel(task_t task, thread_act_t *out_act)
 {
-	return act_create(task, stack, stack_size, out_act);
+	return act_create(task, out_act);
 }
 
 /*

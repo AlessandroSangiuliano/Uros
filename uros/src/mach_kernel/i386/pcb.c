@@ -1185,18 +1185,17 @@ act_machine_create(task_t task, thread_act_t thr_act)
 }
 
 kern_return_t
-act_create_kernel(task_t task, vm_offset_t stack, vm_size_t stack_size, 
-		  thread_act_t *out_act)
+act_create_kernel(task_t task, thread_act_t *out_act)
 {
 	int rc;
 
 #if	MACH_ASSERT
 	if (watchacts & WA_PCB)
-		printf("act_create_kernel(task=%p,stk=%x,&thr_act=%p)\n",
-				task, stack, out_act);
+		printf("act_create_kernel(task=%p,&thr_act=%p)\n",
+				task, out_act);
 #endif	/* MACH_ASSERT */
 
-	rc = act_create(task, stack, stack_size, out_act);
+	rc = act_create(task, out_act);
 	return rc;
 }
 
@@ -1279,9 +1278,7 @@ dump_act(thread_act_t thr_act)
 	printf("\tsusp=%d user_stop=%d active=%x ast=%x\n",
 		       thr_act->suspend_count, thr_act->user_stop_count,
 		       thr_act->active, thr_act->ast);
-	printf("\thi=%p lo=%p\n", thr_act->higher, thr_act->lower);
-	printf("\tpcb=%p, ustk=%x\n",
-		       thr_act->mact.pcb, thr_act->user_stack);
+	printf("\tpcb=%p\n", thr_act->mact.pcb);
 
 	if (thr_act->thread && thr_act->thread->kernel_stack) {
 	    vm_offset_t stack = thr_act->thread->kernel_stack;

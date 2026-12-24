@@ -358,23 +358,11 @@ task_swapout(task_t task)
 	list = &task->thr_acts;
 	thr_act = (thread_act_t) queue_first(list);
 	while (!queue_end(list, (queue_entry_t) thr_act)) {
-		boolean_t swappable;
-		thread_act_t ract;
-
 		thread = act_lock_thread(thr_act);
 		s = splsched();
-		if (!thread)
-			swappable = (thr_act->swap_state != TH_SW_UNSWAPPABLE);
-		else {
+		if (thread)
 			thread_lock(thread);
-			swappable = TRUE;
-			for (ract = thread->top_act; ract; ract = ract->lower)
-				if (ract->swap_state == TH_SW_UNSWAPPABLE) {
-					swappable = FALSE;
-					break;
-				}
-		}
-		if (swappable)
+		if (thr_act->swap_state != TH_SW_UNSWAPPABLE)
 			thread_ast_set(thr_act, AST_SWAPOUT);
 		if (thread)
 			thread_unlock(thread);

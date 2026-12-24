@@ -196,10 +196,4 @@ typedef struct MachineThrAct {
 
 } MachineThrAct, *MachineThrAct_t;
 
-/*
- * On i386, user stacks of collocated servers are wired.
- * Unwire these user stacks when their threads are swapped out.
- */
-#define THREAD_SWAP_UNWIRE_USER_STACK	TRUE
-
 #endif	/* _I386_THREAD_ACT_H_ */
