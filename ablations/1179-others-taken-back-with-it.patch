@@ -7,7 +7,7 @@ Expect: startup: iommu: [0-9]+ group\(s\) of [0-9]+ functions in all, .*: WRONG,
 Expect: pci_group_test: \[8\] .* -- WRONG
 
 diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu.c b/uros/src/mach_kernel/x86_64/cpu/iommu.c
-index b4779e01d..6db379566 100644
+index bbab56538..40ef05866 100644
 --- a/uros/src/mach_kernel/x86_64/cpu/iommu.c
 +++ b/uros/src/mach_kernel/x86_64/cpu/iommu.c
 @@ -5482,8 +5482,9 @@ static void grants_going(struct device_domain *s, uint16_t bdf, int all,

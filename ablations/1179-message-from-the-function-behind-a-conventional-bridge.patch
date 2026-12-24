@@ -1,11 +1,11 @@
 Kind: ablation
 Issue: #1179
 Takes out: the same where the bridge is a conventional one, which sends every message under its own id
-Run: --iommu intel --bridge pci --entry 36 600 -smp 1
+Run: --iommu intel-eim --bridge pci --entry 36 600 -smp 1
 Expect: pci_group_test: \[3\] .* did not arrive in 5 s: 
 
 diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu.c b/uros/src/mach_kernel/x86_64/cpu/iommu.c
-index b4779e01d..4783796b3 100644
+index bbab56538..b74d692ca 100644
 --- a/uros/src/mach_kernel/x86_64/cpu/iommu.c
 +++ b/uros/src/mach_kernel/x86_64/cpu/iommu.c
 @@ -767,6 +767,7 @@ int iommu_remap_msi(unsigned slot, uint16_t bdf, uint8_t vector,

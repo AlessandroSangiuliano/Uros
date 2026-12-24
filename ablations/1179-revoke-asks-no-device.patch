@@ -5,7 +5,7 @@ Run: --entry 0 300 -smp 1
 Expect: UrMach x86-64: [0-9]+ questions of two devices in one scratch domain, [1-9][0-9]* wrong — WRONG
 
 diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu.c b/uros/src/mach_kernel/x86_64/cpu/iommu.c
-index b4779e01d..c549bcc9e 100644
+index bbab56538..718b07fef 100644
 --- a/uros/src/mach_kernel/x86_64/cpu/iommu.c
 +++ b/uros/src/mach_kernel/x86_64/cpu/iommu.c
 @@ -5663,7 +5663,7 @@ static int revoke_from(struct device_domain *s, uint16_t bdf, uint64_t pa,

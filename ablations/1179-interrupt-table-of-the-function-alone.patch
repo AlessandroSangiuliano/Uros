@@ -1,7 +1,7 @@
 Kind: ablation
 Issue: #1179
 Takes out: the one interrupt table of a group on AMD -- each function has its own, and a message is looked up in the one that the id it carries names, which has no entry for it
-Run: --iommu amd --bridge pcie --entry 36 600 -smp 1
+Run: --iommu amd-xt --bridge pcie --entry 36 600 -smp 1
 Expect: pci_group_test: \[3\] .* did not arrive in 5 s: 
 
 diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu_amd.c b/uros/src/mach_kernel/x86_64/cpu/iommu_amd.c

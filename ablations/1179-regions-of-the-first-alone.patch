@@ -5,7 +5,7 @@ Run: --entry 0 300 -smp 1
 Expect: reserved-region cases on literal tables, [1-9][0-9]* wrong — WRONG
 
 diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu.c b/uros/src/mach_kernel/x86_64/cpu/iommu.c
-index b4779e01d..260438639 100644
+index bbab56538..659e0b42e 100644
 --- a/uros/src/mach_kernel/x86_64/cpu/iommu.c
 +++ b/uros/src/mach_kernel/x86_64/cpu/iommu.c
 @@ -4303,7 +4303,7 @@ static uint32_t regions_of_all(const struct iommu_reserved *rs, unsigned n,

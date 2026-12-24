@@ -5,7 +5,7 @@ Run: --iommu amd --bridge pcie --entry 70 600 -smp 1
 Expect: startup: iommu: [0-9]+ group\(s\) of [0-9]+ functions in all, .*: WRONG, a claim of one did not close them all
 
 diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu.c b/uros/src/mach_kernel/x86_64/cpu/iommu.c
-index b4779e01d..7e986b81b 100644
+index bbab56538..645189ade 100644
 --- a/uros/src/mach_kernel/x86_64/cpu/iommu.c
 +++ b/uros/src/mach_kernel/x86_64/cpu/iommu.c
 @@ -5547,7 +5547,7 @@ enum iommu_closed iommu_device_close(uint16_t bdf)

@@ -5,7 +5,7 @@ Run: --entry 0 300 -smp 1
 Expect: UrMach x86-64: [0-9]+ questions of two devices in one scratch domain, [1-9][0-9]* wrong — WRONG
 
 diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu.c b/uros/src/mach_kernel/x86_64/cpu/iommu.c
-index b4779e01d..8daf1db28 100644
+index bbab56538..82ff64dd0 100644
 --- a/uros/src/mach_kernel/x86_64/cpu/iommu.c
 +++ b/uros/src/mach_kernel/x86_64/cpu/iommu.c
 @@ -5014,7 +5014,9 @@ static unsigned identity_access(const struct device_domain *s, uint64_t pa)

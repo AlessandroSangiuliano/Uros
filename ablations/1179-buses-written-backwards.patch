@@ -5,7 +5,7 @@ Run: --entry 0 300 -smp 1
 Expect: interrupt remapping words encoded and decoded, [1-9][0-9]* wrong
 
 diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu.c b/uros/src/mach_kernel/x86_64/cpu/iommu.c
-index b4779e01d..8a2820529 100644
+index bbab56538..4f892dd69 100644
 --- a/uros/src/mach_kernel/x86_64/cpu/iommu.c
 +++ b/uros/src/mach_kernel/x86_64/cpu/iommu.c
 @@ -741,7 +741,7 @@ static uint16_t message_source(const struct pci_above *above, uint16_t bdf,

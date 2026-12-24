@@ -6,10 +6,10 @@ Run: --iommu amd --bridge pcie --entry 36 600 -smp 1
 Expect: pci_group_test: \[1\] .* -- WRONG, each reaches the other's buffers
 
 diff --git a/uros/src/mach_kernel/x86_64/cpu/device_machdep.c b/uros/src/mach_kernel/x86_64/cpu/device_machdep.c
-index 51038ec3b..ad115dca6 100644
+index 4287533b7..5d21bac47 100644
 --- a/uros/src/mach_kernel/x86_64/cpu/device_machdep.c
 +++ b/uros/src/mach_kernel/x86_64/cpu/device_machdep.c
-@@ -1332,7 +1332,7 @@ device_md_dma_apart(unsigned int a, unsigned int b)
+@@ -1339,7 +1339,7 @@ device_md_dma_apart(unsigned int a, unsigned int b)
  	    || ((pci_acs_apart((uint16_t)a, (uint16_t)b)
  		 || pci_tree()[a >> 8].kind == PCI_ABOVE_BRIDGE
  		 || pci_tree()[a >> 8].kind == PCI_ABOVE_PCIE_TO_PCI)

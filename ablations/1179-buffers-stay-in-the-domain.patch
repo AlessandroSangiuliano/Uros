@@ -6,7 +6,7 @@ Expect: startup: iommu: [0-9]+ group\(s\) of [0-9]+ functions in all, .*: WRONG,
 Expect: pci_group_test: \[8\] .* -- WRONG
 
 diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu.c b/uros/src/mach_kernel/x86_64/cpu/iommu.c
-index a998b5d25..65b0f7859 100644
+index bbab56538..8d73f7495 100644
 --- a/uros/src/mach_kernel/x86_64/cpu/iommu.c
 +++ b/uros/src/mach_kernel/x86_64/cpu/iommu.c
 @@ -5595,8 +5595,6 @@ static int domain_release_locked(uint16_t bdf)
