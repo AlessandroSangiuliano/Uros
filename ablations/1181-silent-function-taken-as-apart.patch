@@ -5,18 +5,20 @@ Run: --entry 0 300 -smp 1
 Expect: UrMach x86-64: pci access control: [0-9]+ questions of two literal configuration spaces, [1-9][0-9]* wrong — WRONG
 
 diff --git a/uros/src/mach_kernel/x86_64/cpu/pci_acs.c b/uros/src/mach_kernel/x86_64/cpu/pci_acs.c
-index e8ec6e06a..4ff04e213 100644
+index f6700ff03..482224b93 100644
 --- a/uros/src/mach_kernel/x86_64/cpu/pci_acs.c
 +++ b/uros/src/mach_kernel/x86_64/cpu/pci_acs.c
-@@ -227,9 +227,8 @@ functions_apart(pci_tree_read_fn read, void *arg, const struct pci_above *above,
+@@ -229,10 +229,9 @@ functions_apart(pci_tree_read_fn read, void *arg, const struct pci_above *above,
  			continue;
  		there++;
  		a = pci_acs_of(read, arg, bdf);
 -		if (a.at == 0
 -		    || ((a.offers & PCI_ACS_REDIRECT)
--			&& !(redirects(&a) && goes_up(read, arg, above, bus))))
+-			&& !(redirects(&a)
+-			     && goes_up(read, arg, above, ACS_BUS(bdf)))))
 +		if ((a.offers & PCI_ACS_REDIRECT)
-+		    && !(redirects(&a) && goes_up(read, arg, above, bus)))
++		    && !(redirects(&a)
++			 && goes_up(read, arg, above, ACS_BUS(bdf))))
  			loose++;
  	}
  	return there < 2 || loose == 0;
