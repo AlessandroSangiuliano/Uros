@@ -600,7 +600,7 @@ patches_apply() {
 # not be asked; the verdict, one line, in SWEEP_SAID.
 SWEEP_SAID=""
 sweep_plans() {
-	local out rc n left hosted
+	local out rc n left hosted byhand
 	out=$("$HERE/scripts/ci/job.sh" --dry-run --no-install --sweep all 2>&1)
 	rc=$?
 	case $rc in
@@ -608,8 +608,9 @@ sweep_plans() {
 		left=$(sed -n 's/^job: \([0-9]*\) patch(es) left out of all, as judged on a machine.s metal .*$/\1/p' <<< "$out")
 		# #986: and those asked only on a host of their own, said apart.
 		hosted=$(sed -n 's/^job: \([0-9]*\) patch(es) left out of all, as asked only on a host of their own .*$/\1/p' <<< "$out")
+		byhand=$(sed -n 's/^job: \([0-9]*\) patch(es) left out of all, as run by hand, .*$/\1/p' <<< "$out")
 		if [ -n "$n" ]; then
-			SWEEP_SAID="merge-test: ablations: the sweep of every patch plans, $n patches, ${left:-none} left out as judged on a machine's metal${hosted:+, $hosted as asked only on a host of their own}"
+			SWEEP_SAID="merge-test: ablations: the sweep of every patch plans, $n patches, ${left:-none} left out as judged on a machine's metal${hosted:+, $hosted as asked only on a host of their own}${byhand:+, $byhand as run by hand, the i386 ones}"
 			return 0
 		fi ;;
 	2)	SWEEP_SAID=$(sed -n 's/^job: \(ablate\.sh refuses [0-9]* of the [0-9]* patches of this sweep\)$/merge-test: ablations: the sweep of every patch does not plan, \1 -- WRONG (#975)/p' <<< "$out")

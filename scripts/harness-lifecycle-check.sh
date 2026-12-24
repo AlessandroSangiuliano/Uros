@@ -258,6 +258,10 @@
 #              ablate.sh refuses a patch that runs one without the Option:
 #              lines its Needs: line asks for, by --check and at its plan, and
 #              takes it with them; nothing is booted
+#   handrun    an ablation whose Run: line is written for a person, as the i386
+#              ones' are, is refused at ablate.sh's plan, 2, with the line said,
+#              and planned when it is given run-x86_64.sh's arguments after --
+#              (#975); nothing is booted
 #
 # Each line ends PASS or WRONG; a check that could not be posed says NOT
 # ASKED.  The boots are entry 6's, which ends as soon as ring 3 has answered --
@@ -295,7 +299,7 @@ BUILD=${UROS_BUILD_DIR:-$REPO/uros/build-x86_64}
 LOCK=/tmp/uros-x86_64-run.lock
 ENTRY=6
 KVM=()
-CHECKS=bystander,signals,lockover,refuse,tools,endstop,orphan,killed,unitstop,mtstop,abstop,jobstop,jobfail,jobnokvm,deafqemu,expectcut,runexpect,klogloss,longline,bundleend,noentry,runend,judgeharness,toolsdisk,refstale,fixedexpect,tries,suiteruns,i386judge,slots,slotsstop,onecommand,stayend,bundlepairs,endwrong,flavourlog,i386flavour,keyedpairs,minors,alonecpus,flagtook,judgecounts,notstarted,acceltold,notasked,unaskedarm,hostkind,needsbuild
+CHECKS=bystander,signals,lockover,refuse,tools,endstop,orphan,killed,unitstop,mtstop,abstop,jobstop,jobfail,jobnokvm,deafqemu,expectcut,runexpect,klogloss,longline,bundleend,noentry,runend,judgeharness,toolsdisk,refstale,fixedexpect,tries,suiteruns,i386judge,slots,slotsstop,onecommand,stayend,bundlepairs,endwrong,flavourlog,i386flavour,keyedpairs,minors,alonecpus,flagtook,judgecounts,notstarted,acceltold,notasked,unaskedarm,hostkind,needsbuild,handrun
 ONLY=$CHECKS
 OUT=$HOME/uros-tests/lifecycle/$(date +%Y%m%d-%H%M%S)
 
@@ -3650,6 +3654,44 @@ if wanted needsbuild; then
 		say "needsbuild options" "the same patch with the two Option: lines: planned, 0" PASS
 	else
 		say "needsbuild options" "the same patch with the two Option: lines: exit $nrc, $(tail -n 1 "$NB/options.out" | cut -c1-150) ($NB/options.out)" WRONG
+	fi
+fi
+
+# ── handrun ───────────────────────────────────────────────────────────
+# #975: 21 ablations are run by hand, with i386's harness, and their Run: line
+# says how to whoever does: "i386 -- scripts/suite-i386.sh -r bundle-kvm-4".
+# ablate.sh gave the line to run-x86_64.sh once both arms were built, and
+# "'i386' is not a number" came back from it, a run not made, 3, in seven or
+# eight of the eight jobs of each sweep of every patch.  ci/job.sh leaves them
+# out of such a sweep, which merge-test-x86_64.sh -P asks; that ablate.sh
+# refuses one is asked here, of the first of them, and beside it that the
+# arguments given after -- are taken in the line's place: the refusal is the
+# line's and not the patch's.
+if wanted handrun; then
+	HR=$OUT/handrun
+	mkdir -p "$HR"
+	hr_patch=""
+	for p in "$REPO"/ablations/*.patch; do
+		grep -q '^Run:[[:space:]]*[^-[:space:]]' "$p" && grep -qx 'Kind: ablation' "$p" && { hr_patch=$p; break; }
+	done
+	if [ -z "$hr_patch" ]; then
+		say handrun "no ablation has a Run: line written for a person" "NOT ASKED"
+	else
+		n=$(basename "$hr_patch" .patch)
+		"$REPO/scripts/ablate.sh" --plan "$hr_patch" > "$HR/line.out" 2>&1
+		hrc=$?
+		"$REPO/scripts/ablate.sh" --plan "$hr_patch" -- --entry 14 > "$HR/given.out" 2>&1
+		grc=$?
+		if [ $hrc = 2 ] && grep -q 'the Run: line is written for a person, not for run-x86_64.sh (#975): "i386' "$HR/line.out"; then
+			say "handrun line" "$n, whose Run: line is a person's: refused at its plan, 2, the line said" PASS
+		else
+			say "handrun line" "$n, whose Run: line is a person's: exit $hrc, $(tail -n 1 "$HR/line.out" | cut -c1-150) ($HR/line.out)" WRONG
+		fi
+		if [ $grc = 0 ]; then
+			say "handrun given" "$n given --entry 14 after --: planned, 0" PASS
+		else
+			say "handrun given" "$n given --entry 14 after --: exit $grc, $(tail -n 1 "$HR/given.out" | cut -c1-150) ($HR/given.out)" WRONG
+		fi
 	fi
 fi
 

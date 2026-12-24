@@ -306,9 +306,12 @@ fi
 # the campaign, not on the runner the job lands on, and a runner held at 1.6
 # GHz is none of GitHub's, nor one that is no guest itself (Host: physical,
 # #1184).  Its A/B is ours, on a host that is one.
+# #975: and one whose Run: line is written for a person, the i386 ones', whose
+# boots no script here makes: ablate.sh refuses the line.
 SWEPT=()
 METAL=()
 HOSTED=()
+BYHAND=()
 if [ -n "$SWEEP" ]; then
 	[ -z "$ABLATE" ] || die 2 "--ablate is one A/B and --sweep every patch once: give one or the other"
 	[ $ROUNDS_SET = 0 ] && [ -z "$ENTRIES" ] ||
@@ -340,6 +343,10 @@ if [ -n "$SWEEP" ]; then
 			fi
 			if grep -q '^Host:' <<< "$hdr"; then
 				HOSTED+=("$(basename "$p" .patch)")
+				continue
+			fi
+			if grep -q '^Run:[[:space:]]*[^-[:space:]]' <<< "$hdr" && ! grep -qE '^(Script|Screen):' <<< "$hdr"; then
+				BYHAND+=("$(basename "$p" .patch)")
 				continue
 			fi
 			NAMES+=("$(basename "$p" .patch)")
@@ -584,6 +591,8 @@ elif [ -n "$SWEEP" ]; then
 		echo "job: ${#METAL[@]} patch(es) left out of all, as judged on a machine's metal (their Machine:), which ablate.sh refuses under QEMU: ${METAL[*]}"
 	[ ${#HOSTED[@]} = 0 ] ||
 		echo "job: ${#HOSTED[@]} patch(es) left out of all, as asked only on a host of their own (their Host:), which ablate.sh refuses on any other: ${HOSTED[*]}"
+	[ ${#BYHAND[@]} = 0 ] ||
+		echo "job: ${#BYHAND[@]} patch(es) left out of all, as run by hand, the i386 ones (their Run:, written for a person), which ablate.sh refuses: ${BYHAND[*]}"
 	echo "job: rows: $CSV; every boot's log: $OUT/ablate/runs/; what ablate.sh said of each patch: $OUT/sweep/"
 else
 	if [ ${#SMP_LIST[@]} = 0 ]; then

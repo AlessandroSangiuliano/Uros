@@ -543,6 +543,15 @@ mapfile -t OPTION < <(for p in "${EXPANDED[@]}"; do header "$p" Option; done)
 if [ ${#RUN[@]} -eq 0 ] && [ ${#SCREEN[@]} -eq 0 ] && [ ${#SCRIPT[@]} -eq 0 ]; then
 	run=$(for p in "${PATCHES[@]}" "${EXPANDED[@]}"; do header "$p" Run; done | head -n 1)
 	[ -n "$run" ] || die 2 "no Run: line in the patches, and no RUN-ARGS after --"
+	# #975: a line written for a person -- "i386 -- scripts/suite-i386.sh -r
+	# bundle-kvm-4", an i386 ablation's -- is nothing run-x86_64.sh can be
+	# handed: it said "'i386' is not a number" once both arms were built, and
+	# each sweep of every patch, 22/11 to 20/12, had seven or eight of its
+	# eight jobs end with 3 for the 20 of them.
+	case "$run" in
+	-*)	;;
+	*)	die 2 "the Run: line is written for a person, not for run-x86_64.sh (#975): \"$run\"" ;;
+	esac
 	read -r -a RUN <<< "$run"
 fi
 
