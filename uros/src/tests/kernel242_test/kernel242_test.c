@@ -575,7 +575,9 @@ test_user_ldt(void)
 
     BEGIN_TEST("i386_set_ldt (user_ldt.c Retry loop)");
 
-    /* A single zero descriptor at selector 1.  i386_set_ldt accepts a
+    /* A single zero descriptor at selector 1, which is slot 0, the system
+     * calls' gate 0x07: this thread has none from here on, and makes its
+     * system calls by SYSENTER.  i386_set_ldt accepts a
      * descriptor with access == 0 ("valid empty descriptor") and will
      * allocate an LDT on this PCB if there isn't one yet — that is
      * exactly the path we replaced the Retry: goto with. */
@@ -1254,13 +1256,17 @@ k242_selector_there(unsigned int selector)
     return there;
 }
 
+/*
+ * Asked before test_user_ldt(), which gives this thread an LDT of its own and
+ * puts an empty descriptor in its first slot: from there on 0x07 is no gate
+ * for this thread, and the question could not be answered.
+ */
 static void
-test_rpc_traps_refused(void)
+test_rpc_gate_gone(void)
 {
-    kern_return_t kr35, kr36;
     int syscall_gate, rpc_gate;
 
-    BEGIN_TEST("traps 35 and 36, the thread-migration RPC (#783)");
+    BEGIN_TEST("the thread-migration RPC's call gate (#1053)");
 
     syscall_gate = k242_selector_there(0x07);
     rpc_gate = k242_selector_there(0x0f);
@@ -1269,6 +1275,15 @@ test_rpc_traps_refused(void)
            rpc_gate ? "there" : "not there");
     EXPECT(syscall_gate, "0x07 is a gate, so the question can be answered");
     EXPECT(!rpc_gate, "0x0f is no gate (#1053)");
+    PASS();
+}
+
+static void
+test_rpc_traps_refused(void)
+{
+    kern_return_t kr35, kr36;
+
+    BEGIN_TEST("traps 35 and 36, the thread-migration RPC (#783)");
 
     /*
      * A send right this task certainly holds, so that 35 gets past its
@@ -1322,6 +1337,7 @@ main(int argc, char **argv)
     test_vm_msync();
     test_pager_busy();
     test_default_pager_objects();
+    test_rpc_gate_gone();	/* before test_user_ldt(), said there */
     test_user_ldt();
     test_io_port_list();
     test_evc_wait();
