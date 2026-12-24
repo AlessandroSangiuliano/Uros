@@ -58,9 +58,17 @@
  * which must be refused before bootstrap has named any task; [10] checks
  * "cap_server" in, which the name server must already hold, for the port in
  * this task's CAP_SERVER_SLOT.
+ *
+ * ── A wait with a limit (#1153) ──
+ *
+ * [11] is netname_wait_for() of a name nobody checks in: it must run out, with
+ * no port, and not before its limit by the clock -- a wait that gave up at once
+ * would call a name absent that was on its way.  And of "cap_server", which is
+ * there, with no time to wait at all: it must hand back its port.
  */
 
 #include <mach.h>
+#include <mach/clock.h>		/* #1153: [11]'s clock */
 #include <mach/mach_traps.h>
 #include <mach/message.h>
 #include <mach/port.h>
@@ -72,6 +80,7 @@
 
 #include <servers/netname.h>
 #include <servers/netname_defs.h>
+#include <servers/netname_wait.h>
 
 /*
  * libmach fills this from mach_ports_lookup() during startup, out of the port
@@ -85,6 +94,7 @@ extern mach_port_t	name_server_port;
 #define	ABSENT_NAME	"netname_test_absent"
 #define	UNSIGNED_NAME	"netname_test_unsigned"
 #define	SELF_SIGNED_NAME "netname_test_self_signed"
+#define	LIMIT_MS	100	/* [11]'s wait for ABSENT_NAME */
 
 /*
  * Whether TEST_NAME still answers with `mine'.  A task holds one name for all
@@ -118,6 +128,33 @@ another_port(void)
 	return p;
 }
 
+/*
+ * netname_wait_for() of ABSENT_NAME for LIMIT_MS: its answer and the port it
+ * left, and in *ms how long it took by the realtime clock, or -1 when the clock
+ * could not be read.
+ */
+static kern_return_t
+wait_for_nobody(mach_port_t *none, long *ms)
+{
+	mach_port_t	host = mach_host_self(), clk = MACH_PORT_NULL;
+	tvalspec_t	t0, t1;
+	kern_return_t	ck, kr;
+
+	ck = host_get_clock_service(host, REALTIME_CLOCK, &clk);
+	if (ck == KERN_SUCCESS)
+		ck = clock_get_time(clk, &t0);
+	kr = netname_wait_for(name_server_port, ABSENT_NAME, LIMIT_MS, none);
+	if (ck == KERN_SUCCESS)
+		ck = clock_get_time(clk, &t1);
+	*ms = ck != KERN_SUCCESS ? -1
+	      : (long)(t1.tv_sec - t0.tv_sec) * 1000 +
+		((long)t1.tv_nsec - (long)t0.tv_nsec) / 1000000;
+	if (MACH_PORT_VALID(clk))
+		(void)mach_port_deallocate(mach_task_self(), clk);
+	(void)mach_port_deallocate(mach_task_self(), host);
+	return kr;
+}
+
 int
 main(int argc, char **argv)
 {
@@ -136,7 +173,7 @@ main(int argc, char **argv)
 		printf("netname_test: WRONG — no name server port in this "
 		       "task's registered ports, so it cannot be contacted "
 		       "from here at all\n");
-		printf("netname_test: 0 of 10 arms passed -- WRONG\n");
+		printf("netname_test: 0 of 11 arms passed -- WRONG\n");
 		return 1;
 	}
 
@@ -147,7 +184,7 @@ main(int argc, char **argv)
 	if (kr != KERN_SUCCESS) {
 		printf("netname_test: WRONG — no port or no signature: %d\n",
 		       kr);
-		printf("netname_test: 0 of 10 arms passed -- WRONG\n");
+		printf("netname_test: 0 of 11 arms passed -- WRONG\n");
 		return 1;
 	}
 
@@ -413,6 +450,37 @@ main(int argc, char **argv)
 		if (kr == NETNAME_SUCCESS)
 			(void)netname_check_out(name_server_port, "cap_server",
 						sig);
+	}
+
+	/*
+	 * [11] A wait with a limit (#1153): the whole of it for a name nobody
+	 * checks in, and none for one that is there.
+	 */
+	arms++;
+	{
+		mach_port_t	none = MACH_PORT_NULL;
+		kern_return_t	gone;
+		long		ms;
+
+		gone = wait_for_nobody(&none, &ms);
+		got = MACH_PORT_NULL;
+		kr = netname_wait_for(name_server_port, "cap_server", 0, &got);
+		if (gone == MACH_RCV_TIMED_OUT && none == MACH_PORT_NULL
+		    && ms >= LIMIT_MS && kr == KERN_SUCCESS
+		    && MACH_PORT_VALID(got) && got == urmach_cap_server_port) {
+			printf("netname_test: [11] a wait of %u ms for \"%s\", "
+			       "which nobody checks in, ran out after %ld ms with "
+			       "no port, and one of 0 ms for \"cap_server\" had "
+			       "its port (#1153)\n", LIMIT_MS, ABSENT_NAME, ms);
+			passed++;
+		} else
+			printf("netname_test: [11] WRONG — a wait of %u ms for "
+			       "\"%s\", which nobody checks in: 0x%x (run out is "
+			       "0x%x) after %ld ms, port 0x%x; one of 0 ms for "
+			       "\"cap_server\": 0x%x, port 0x%x (its port is "
+			       "0x%x) (#1153)\n", LIMIT_MS, ABSENT_NAME, gone,
+			       MACH_RCV_TIMED_OUT, ms, none, kr, got,
+			       urmach_cap_server_port);
 	}
 
 	printf("netname_test: %d of %d arms passed%s\n", passed, arms,

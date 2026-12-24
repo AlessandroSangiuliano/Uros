@@ -257,12 +257,12 @@ static watcher_record_t mount_watchers;
  * A watcher is a send-once right a task gave with netname_notify() or
  * netname_notify_mount(), kept until the name or the mount it waits for is
  * checked in, and nothing watched it.  A task that stopped waiting first -- a
- * bounded wait run out, as chora_test's root_served() gives up on "/" after
- * 120 s, or its death -- destroyed the port the right is to, and left the
- * right a dead name here, with its record, for as long as the name server
- * runs.  A check-in after that sent the notice to the dead name: a dead name
- * is no destination, so the send was refused without taking the right, and the
- * record was freed and the name was not.
+ * bounded wait run out, as netname_wait_for()'s does (#1153), or its death --
+ * destroyed the port the right is to, and left the right a dead name here,
+ * with its record, for as long as the name server runs.  A check-in after that
+ * sent the notice to the dead name: a dead name is no destination, so the send
+ * was refused without taking the right, and the record was freed and the name
+ * was not.
  *
  * Now each watcher's right has a dead-name request on it, to watcher_port, as
  * add_reference() puts one on every port it records, and its notice takes the

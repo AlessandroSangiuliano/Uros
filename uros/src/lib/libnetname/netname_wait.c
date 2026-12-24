@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: MIT
  *
  * netname_wait() -- wait for a name to be checked in, on the check-in itself
- * (#696).
+ * (#696), and netname_wait_for(), with a limit (#1153).
  */
 
 #include <mach.h>
@@ -25,16 +25,31 @@
  * ⚠️ On nothing else: a name that is never checked in is waited for as long as
  * the caller lives.  Whether one is coming is known to whoever starts what the
  * bundle holds, not to the name server, and #696 is to say it.
+ *
+ * 🔑 WITH A LIMIT, STILL ON THE FACT (#1153).  A caller that must say something
+ * when nobody checks in waited by hand: for "/" alone hello_server, xfile_test
+ * and chora_test did, each in its own way, two of them looking it up every
+ * 100 ms.  netname_wait_for() is this wait with a timed receive: the check-in
+ * ends it, or the limit does.
  */
+
 /*
  * The wait itself, for a name and for a mount (#964): a receive right only the
  * name server is given a right to, once, by `ask', and the one message on it,
- * which must be the notification `id' with a port.
+ * which must be the notification `id' with a port.  `timed' is
+ * MACH_RCV_TIMEOUT for a wait of at most `limit_ms', or 0 for one without a
+ * limit.
+ *
+ * A limit that runs out needs nothing undone by hand.  The receive right goes
+ * as it does after a notification: one that came in between goes with it, and
+ * the right it carried; and the name server, whose right to it is then dead,
+ * takes the watcher off its list (#1157).
  */
 static kern_return_t
 wait_on(mach_port_t server, const char *key,
 	kern_return_t (*ask)(mach_port_t, const char *, mach_port_t),
-	mach_msg_id_t id, mach_port_t *port)
+	mach_msg_id_t id, mach_msg_option_t timed, mach_msg_timeout_t limit_ms,
+	mach_port_t *port)
 {
 	netname_notify_msg_t	m;
 	mach_port_t		recv = MACH_PORT_NULL;
@@ -47,8 +62,8 @@ wait_on(mach_port_t server, const char *key,
 		return kr;
 	kr = (*ask)(server, key, recv);
 	if (kr == KERN_SUCCESS)
-		kr = mach_msg(&m.head, MACH_RCV_MSG, 0, sizeof(m), recv,
-			      MACH_MSG_TIMEOUT_NONE, MACH_PORT_NULL);
+		kr = mach_msg(&m.head, MACH_RCV_MSG | timed, 0, sizeof(m), recv,
+			      limit_ms, MACH_PORT_NULL);
 	if (kr == KERN_SUCCESS) {
 		/* Only the name server holds a right to `recv', and once. */
 		if (m.head.msgh_id == id &&
@@ -81,12 +96,29 @@ ask_mount(mach_port_t server, const char *prefix, mach_port_t recv)
 kern_return_t
 netname_wait(mach_port_t server, const char *name, mach_port_t *port)
 {
-	return wait_on(server, name, ask_name, NETNAME_NOTIFY_MSID, port);
+	return wait_on(server, name, ask_name, NETNAME_NOTIFY_MSID, 0,
+		       MACH_MSG_TIMEOUT_NONE, port);
 }
 
 kern_return_t
 netname_wait_mount(mach_port_t server, const char *prefix, mach_port_t *port)
 {
+	return wait_on(server, prefix, ask_mount, NETNAME_NOTIFY_MOUNT_MSID, 0,
+		       MACH_MSG_TIMEOUT_NONE, port);
+}
+
+kern_return_t
+netname_wait_for(mach_port_t server, const char *name, unsigned int limit_ms,
+		 mach_port_t *port)
+{
+	return wait_on(server, name, ask_name, NETNAME_NOTIFY_MSID,
+		       MACH_RCV_TIMEOUT, limit_ms, port);
+}
+
+kern_return_t
+netname_wait_mount_for(mach_port_t server, const char *prefix,
+		       unsigned int limit_ms, mach_port_t *port)
+{
 	return wait_on(server, prefix, ask_mount, NETNAME_NOTIFY_MOUNT_MSID,
-		       port);
+		       MACH_RCV_TIMEOUT, limit_ms, port);
 }

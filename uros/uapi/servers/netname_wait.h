@@ -3,7 +3,8 @@
  * SPDX-License-Identifier: MIT
  *
  * netname_wait() -- wait for a name to be checked in with the name server, on
- * the check-in itself and not on a count of tries or a deadline (#696).
+ * the check-in itself and not on a count of tries or a deadline (#696); and
+ * netname_wait_for(), the same wait with a limit (#1153).
  */
 
 #ifndef _SERVERS_NETNAME_WAIT_H_
@@ -32,5 +33,25 @@ extern kern_return_t netname_wait(mach_port_t server, const char *name,
  */
 extern kern_return_t netname_wait_mount(mach_port_t server, const char *prefix,
 					mach_port_t *port);
+
+/*
+ * #1153: the same two waits, at most `limit_ms' milliseconds long, for a
+ * caller that has something to say or to do when nobody checks in.  0 asks
+ * without waiting: the name server tells a watcher of what it already has
+ * before it answers the request, so the notification is there to be taken.
+ *
+ * MACH_RCV_TIMED_OUT, and *port MACH_PORT_NULL, when the check-in did not come
+ * in that time; any other error is the request's.  The name server then takes
+ * the watcher off its list, with a line on the console (#1157), and a later
+ * check-in tells nobody.  So these are for a wait, or for one question: a
+ * program that asks again and again looks the name up.
+ */
+extern kern_return_t netname_wait_for(mach_port_t server, const char *name,
+				      unsigned int limit_ms,
+				      mach_port_t *port);
+extern kern_return_t netname_wait_mount_for(mach_port_t server,
+					    const char *prefix,
+					    unsigned int limit_ms,
+					    mach_port_t *port);
 
 #endif	/* _SERVERS_NETNAME_WAIT_H_ */

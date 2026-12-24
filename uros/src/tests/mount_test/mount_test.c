@@ -84,6 +84,13 @@
  * ends.  netname_wait_mount() of "/" last, once "/" has been told at once.
  * The HAL waits for "/" so, whose disk holds the modules the bundle does not.
  *
+ * [42], asked after it, is the same wait with a limit, netname_wait_mount_for()
+ * (#1153): of a prefix nobody mounts it must run out and hand back no port, and
+ * of "/", with no time to wait at all, it must hand back "/"'s.  How long it
+ * waits is netname_test's [11] to ask.  [1] does not wait for "/" with it, but
+ * by the look-up: a wait that never ended there would leave [33] and [42] not
+ * asked, which are what would say why.
+ *
  * ── What ext_server's FLIPC endpoint takes from a client (#715) ──
  *
  * Any task could look the endpoint up by name and connect, and the server
@@ -146,7 +153,7 @@
 #include "mount_test.h"
 
 #define	MT_PREFIX	"/mount_test"
-#define	MT_ARMS		41
+#define	MT_ARMS		42
 #define	MT_WAIT_STEPS	1200		/* x 100 ms: "/" has 120 s to appear */
 
 /* #574: what `mount_test die' checks in and dies with, and the word it waits
@@ -1173,6 +1180,50 @@ mt_notify_arm(mach_port_t mine, mach_port_t sig, char *tok_blob,
 		       : "not its port");
 		mt_result(0);
 	}
+}
+
+/*
+ * [42] netname_wait_mount_for() (#1153): run out on a prefix nobody mounts,
+ * and "/"'s port at once.  The watcher the first leaves with the name server
+ * is taken off its list, which it says (#1157).
+ */
+#define	MT_ABSENT	"/mount_test_absent"
+#define	MT_ABSENT_MS	50
+
+static void
+mt_wait_for_arm(mach_port_t root, int have_root)
+{
+	mach_port_t	none = MACH_PORT_NULL, got = MACH_PORT_NULL;
+	kern_return_t	none_kr, kr;
+
+	if (!have_root) {
+		printf("mount_test: [42] WRONG — not asked: no \"/\"\n");
+		mt_result(0);
+		return;
+	}
+	none_kr = netname_wait_mount_for(name_server_port, MT_ABSENT,
+					 MT_ABSENT_MS, &none);
+	kr = netname_wait_mount_for(name_server_port, "/", 0, &got);
+	if (none_kr == MACH_RCV_TIMED_OUT && none == MACH_PORT_NULL &&
+	    kr == KERN_SUCCESS && got == root) {
+		printf("mount_test: [42] a wait of %u ms for a mount at "
+		       MT_ABSENT ", where nobody mounts, ran out with no port, "
+		       "and one of 0 ms for \"/\" had its port (#1153)\n",
+		       MT_ABSENT_MS);
+		mt_result(1);
+	} else {
+		printf("mount_test: [42] WRONG — a wait of %u ms for a mount at "
+		       MT_ABSENT ", where nobody mounts: 0x%x (run out is 0x%x), "
+		       "port 0x%x; one of 0 ms for \"/\": 0x%x, port 0x%x "
+		       "(\"/\"'s is 0x%x) (#1153)\n", MT_ABSENT_MS, none_kr,
+		       MACH_RCV_TIMED_OUT, (unsigned)none, kr, (unsigned)got,
+		       (unsigned)root);
+		mt_result(0);
+	}
+	if (MACH_PORT_VALID(none))
+		(void)mach_port_deallocate(mach_task_self(), none);
+	if (MACH_PORT_VALID(got))
+		(void)mach_port_deallocate(mach_task_self(), got);
 }
 
 /*
@@ -2327,6 +2378,7 @@ main(int argc, char **argv)
 		    have_tok, have_root);			/* [32], #964 */
 	mt_notify_arm(mine, sig, tok_blob, (mach_msg_type_number_t)sizeof tok,
 		      have_tok, root, have_root);		/* [33], #964 */
+	mt_wait_for_arm(root, have_root);		/* [42], #1153 */
 	mt_flipc_bounds_arms(root, have_root);		/* [34] to [38], #715 */
 	mt_client_input_arms(root, have_root);		/* [39] to [41], #714 */
 
