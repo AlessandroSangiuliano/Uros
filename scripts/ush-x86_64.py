@@ -12,6 +12,9 @@ back.  So this waits for the prompt, types, and reads what comes back.
     ninja -C uros/build-x86_64-ush
     scripts/ush-x86_64.py --build uros/build-x86_64-ush --kvm
 
+Another build is refused, by the next line, which scripts/ablate.sh reads too:
+Needs: -DOSFMK_BUILD_CHAR_SERVER=ON -DUROS_BUNDLE_USH=ON
+
 It drives QEMU directly for the reason scripts/char-roundtrip.py does, and takes
 the same lock: nothing in run-x86_64.sh can write to the serial line.
 
@@ -200,6 +203,8 @@ def main():
     kernel = os.path.join(build, "export/uros/boot/mach_kernel")
     if not os.path.exists(kernel):
         print(f"ush-x86_64: no kernel at {kernel}", file=sys.stderr)
+        return 2
+    if not run_lock.built_as_needed(build, __doc__, "ush-x86_64"):	# #988
         return 2
 
     run_lock.stop_like_ctrl_c()

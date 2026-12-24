@@ -1,12 +1,13 @@
 Kind: ablation
 Issue: #1057
 Takes out: ps2.so's reach through the kernel -- ps2_in() and ps2_out() execute their own in and out again, as before #1057, which on x86-64 is a general protection at ps2.so's attach, and char_server ends before input_test can subscribe
+Option: -DOSFMK_BUILD_CHAR_SERVER=ON
+Option: -DUROS_BUNDLE_PS2=ON
 Script: scripts/ps2-input-x86_64.py
 Script: --apart
 Script: --rounds
 Script: 5
 Expect: ps2-input-x86_64: WRONG -- char_server ended before input_test subscribed
-Note: asks a build configured with UROS_BUNDLE_PS2: run it with UROS_ABLATE_REF_BUILD=<tree>/uros/build-x86_64-ps2
 
 diff --git a/uros/src/servers/char_server/modules/ps2.c b/uros/src/servers/char_server/modules/ps2.c
 index 3c861518..fc230632 100644

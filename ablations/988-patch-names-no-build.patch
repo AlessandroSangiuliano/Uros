@@ -1,0 +1,23 @@
+Kind: ablation
+Issue: #988
+Takes out: ablate.sh's question whether the Option: lines give what its Script: needs -- script_flags_named() reads the script for --kvm and --tcg alone, as before #988, and a patch that runs ush-x86_64.py with the preset's build is planned and checked: the twelve of the sweep of 20/12, each read as a boot that could not be made
+Script: scripts/harness-lifecycle-check.sh
+Script: --only
+Script: needsbuild
+Expect: lifecycle: needsbuild (check|plan): a patch that runs ush-x86_64.py with no Option: line: --(check|plan).s exit 0, .* -- WRONG
+Premise: lifecycle: needsbuild options: the same patch with the two Option: lines: planned, 0 -- PASS
+Note: nothing is booted, so either accelerator reads the same.  In the ablated arm the two scripts still refuse the build, and the patch with the lines is planned as in the fixed one.
+
+diff --git a/scripts/ablate.sh b/scripts/ablate.sh
+index 849670e62..40087428e 100755
+--- a/scripts/ablate.sh
++++ b/scripts/ablate.sh
+@@ -410,7 +410,7 @@ script_flags_named() {	# [ARM...] -- the arms that run; none: --check's
+ 				die 2 "$s, as the $arm arm has it over $SHORT, is told its arm's accelerator, --kvm or --tcg, and names no $flag: it would take it for an argument of its own (#1118)"
+ 			fi
+ 		done
+-		for need in $(sed -n -E 's/^(#[[:space:]]*)?Needs:[[:space:]]*//p' <<< "$src"); do
++		for need in ; do	# 988-patch-names-no-build: the Needs: line is not read
+ 			for q in "${EXPANDED[@]}"; do header "$q" Option; done | grep -qxF -e "$need" && continue
+ 			rm -f "$idx"
+ 			die 2 "$s, as the $arm arm has it over $SHORT, needs a build with $need (its Needs: line), and no Option: line of the patches gives it: both arms would boot a bundle it cannot type at (#988)"

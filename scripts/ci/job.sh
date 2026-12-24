@@ -135,6 +135,13 @@ KIND=${CAMPAIGN_KIND:-}
 # util-linux holds none.  GitHub's runner image has fdisk installed, so its
 # jobs never missed it; an Ubuntu installed from the list did, and stopped at
 # make-disk-x86_64.sh's "sfdisk not found" (20/11, in a chroot of 26.04.1).
+#
+# #987: and what the scripts a Script: line runs ask for beside those.
+# grub-mkrescue makes its image with xorriso, libisoburn's in Arch, and the
+# image's EFI partition with mformat, mtools': boot-log-disk-x86_64.sh and
+# ddb-common.sh, through the build's uros_iso, need it, and three ablations
+# were not run in any sweep.  diffutils is cmp and diff, which ablate.sh and
+# harness-lifecycle-check.sh call: Arch's container holds neither.
 PACKAGE_TABLE='
 gcc		gcc
 binutils	binutils
@@ -153,6 +160,9 @@ iproute2	iproute2
 gdb		gdb
 lib32-glibc	gcc-multilib
 lib32-gcc-libs	gcc-multilib
+diffutils	diffutils
+libisoburn	xorriso
+mtools		mtools
 '
 # One column of the table, arch or ubuntu, on one line, each name once and in
 # the table's order.  A row that is not two names fails it, rather than
@@ -294,10 +304,21 @@ fi
 # #986: and one asked only on a host of its own (Host: amd, Host: slow), which
 # ablate.sh refuses elsewhere: the plan is made on the machine that dispatches
 # the campaign, not on the runner the job lands on, and a runner held at 1.6
-# GHz is none of GitHub's.  Its A/B is ours, on a host that is one.
+# GHz is none of GitHub's, nor one that is no guest itself (Host: physical,
+# #1184).  Its A/B is ours, on a host that is one.
+# #975: and one whose Run: line is written for a person, the i386 ones', whose
+# boots no script here makes: ablate.sh refuses the line.
+# #975: a job has its step's time and no more, and a patch, its builds most of
+# it, took 1.8 to 3.2 minutes of one in the sweeps of 29/11 to 20/12.  With 95
+# patches a job none was cut by its limit, with 108 one, with 114 three, and
+# their last patches went unasked.  So the plan says how many jobs the patches
+# ask for, SWEEP_PER_JOB each at the most, and campaign.yml gives a sweep as many
+# when it was dispatched with fewer: the patches grow, and its cron does not.
+SWEEP_PER_JOB=${UROS_SWEEP_PER_JOB:-90}
 SWEPT=()
 METAL=()
 HOSTED=()
+BYHAND=()
 if [ -n "$SWEEP" ]; then
 	[ -z "$ABLATE" ] || die 2 "--ablate is one A/B and --sweep every patch once: give one or the other"
 	[ $ROUNDS_SET = 0 ] && [ -z "$ENTRIES" ] ||
@@ -329,6 +350,10 @@ if [ -n "$SWEEP" ]; then
 			fi
 			if grep -q '^Host:' <<< "$hdr"; then
 				HOSTED+=("$(basename "$p" .patch)")
+				continue
+			fi
+			if grep -q '^Run:[[:space:]]*[^-[:space:]]' <<< "$hdr" && ! grep -qE '^(Script|Screen):' <<< "$hdr"; then
+				BYHAND+=("$(basename "$p" .patch)")
 				continue
 			fi
 			NAMES+=("$(basename "$p" .patch)")
@@ -569,10 +594,13 @@ if [ -n "$ABLATE" ]; then
 elif [ -n "$SWEEP" ]; then
 	echo "job: a sweep instead of the merge test: ${#SWEPT[@]} of the ${#NAMES[@]} patches (share $SHARE), each once in an ablate.sh run of its own, the ablated arm alone, $(boots_said $SW_LEAST $SW_WANT) boots under $ACCS but where a patch's Accel: line says otherwise:"
 	printf 'job:   %s\n' "${SW_PLAN[@]}"
+	echo "job: ${#NAMES[@]} patches ask for $(((${#NAMES[@]} + SWEEP_PER_JOB - 1) / SWEEP_PER_JOB)) job(s), $SWEEP_PER_JOB each at the most (#975)"
 	[ ${#METAL[@]} = 0 ] ||
 		echo "job: ${#METAL[@]} patch(es) left out of all, as judged on a machine's metal (their Machine:), which ablate.sh refuses under QEMU: ${METAL[*]}"
 	[ ${#HOSTED[@]} = 0 ] ||
 		echo "job: ${#HOSTED[@]} patch(es) left out of all, as asked only on a host of their own (their Host:), which ablate.sh refuses on any other: ${HOSTED[*]}"
+	[ ${#BYHAND[@]} = 0 ] ||
+		echo "job: ${#BYHAND[@]} patch(es) left out of all, as run by hand, the i386 ones (their Run:, written for a person), which ablate.sh refuses: ${BYHAND[*]}"
 	echo "job: rows: $CSV; every boot's log: $OUT/ablate/runs/; what ablate.sh said of each patch: $OUT/sweep/"
 else
 	if [ ${#SMP_LIST[@]} = 0 ]; then

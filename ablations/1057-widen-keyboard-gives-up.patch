@@ -2,7 +2,7 @@ Kind: widen
 Issue: #1057
 Holds open: ps2.so's claim of the 8042's ports given back while ps2_mouse.so still reaches them -- the bundle loads ps2_mouse.so before ps2.so, and ps2.so's attach gives up right after its claim and gives the two ports back, as an attach that fails gives back what it took; the core says, of each give-back, how many held the port
 Premise: char: \[widen\] 0x60 given back by one of 2 holders
-Note: no keyboard is left, so ps2-input-x86_64.py sends moves alone and input_test ends on the quiet.  The arms' build must have UROS_BUNDLE_PS2: UROS_ABLATE_REF_BUILD=<tree>/uros/build-x86_64-ps2.
+Note: no keyboard is left, so ps2-input-x86_64.py sends moves alone and input_test ends on the quiet.
 
 diff --git a/uros/src/servers/bootstrap/CMakeLists.txt b/uros/src/servers/bootstrap/CMakeLists.txt
 index 2f35f6a5..43508f16 100644

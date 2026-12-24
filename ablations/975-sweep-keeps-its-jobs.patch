@@ -1,0 +1,23 @@
+Kind: ablation
+Issue: #975
+Takes out: the jobs campaign.yml's plan adds to a sweep whose patches ask for more than it was dispatched with -- it keeps the number it was given, as before: the weekly one's eight, five of sixteen of which were cut by their time on 13/12 and 20/12, with their last patches unasked
+Script: scripts/harness-lifecycle-check.sh
+Script: --only
+Script: sweepjobs
+Expect: lifecycle: sweepjobs raised: two patches at 1 a job at the most, dispatched with 1: matrix=\[1\] .* -- WRONG
+Premise: lifecycle: sweepjobs raised: two patches at 1 a job at the most, dispatched with 1: two jobs -- PASS
+Note: nothing is booted, so either accelerator reads the same.
+
+diff --git a/.github/workflows/campaign.yml b/.github/workflows/campaign.yml
+index b22b3c774..556b7e778 100644
+--- a/.github/workflows/campaign.yml
++++ b/.github/workflows/campaign.yml
+@@ -234,7 +234,7 @@ jobs:
+             fi
+             if [ "${need:-0}" -gt "$jobs" ]; then
+               echo "::notice::the sweep has $need jobs and not $jobs, for its patches (#975)"
+-              jobs=$need
++              : # 975-sweep-keeps-its-jobs
+             fi
+             scripts/ci/job.sh --dry-run --no-install --sweep "$SWEEP" --share "$jobs/$jobs" > /dev/null
+           # An A/B replaces the merge test: what it boots is its patches'

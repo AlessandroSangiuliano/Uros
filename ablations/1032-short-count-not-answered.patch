@@ -2,6 +2,8 @@ Kind: ablation
 Issue: #1032
 Takes out: libposix-uros's short count -- tty_send() answers EIO for a write the device cut short, whatever it took, as it answered any refusal before #1032, so that fork_tty_test's [w1], 73 of whose 115 bytes went out, is told none did
 Over: 1032-widen-libposix-write-cut.patch
+Option: -DOSFMK_BUILD_CHAR_SERVER=ON
+Option: -DUROS_BUNDLE_USH=ON
 Script: scripts/ush-x86_64.py
 Script: --smp
 Script: 4

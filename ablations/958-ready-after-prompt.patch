@@ -2,6 +2,8 @@ Kind: ablation
 Issue: #958
 Takes out: the look for ext2's ready line from the boot's first character -- it looks only past the prompt again, as before #958, so that under 958-widen-ready-first, whose ext2 is ready before the prompt every time, the line is never found and no command is typed
 Over: 958-widen-ready-first.patch
+Option: -DOSFMK_BUILD_CHAR_SERVER=ON
+Option: -DUROS_BUNDLE_USH=ON
 Script: scripts/ush-x86_64.py
 Expect: ush-x86_64: 'ext2: ready, entering message loop' is not in what the boot printed from character [1-9][0-9]* on
 

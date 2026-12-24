@@ -368,8 +368,14 @@ check_applies() {
 # which knows no arms, asks it of each arm that has it, and refuses a script
 # neither has.  The run --before makes over another tree is ablate.sh over
 # that tree, which asks it there.  Called once the patches are known to apply.
+# 🔴 #988: and a script that drives a bundle only another build has says that
+# build's options in a Needs: line, and the run's Option: lines must have them.
+# ush-x86_64.py's and ps2-input-x86_64.py's patches left the build to whoever
+# ran them, UROS_ABLATE_REF_BUILD in a Note, and every sweep and giro gave them
+# the preset's: no char_server, the default bundle, and "the boot never reached
+# ush\$" 300 s later, in both arms, read as a boot that could not be made.
 script_flags_named() {	# [ARM...] -- the arms that run; none: --check's
-	local idx="$DIR/.index-flags.$$" s arm q src flag found="" must=1
+	local idx="$DIR/.index-flags.$$" s arm q src flag need found="" must=1
 	local -a pats arms
 
 	s=$(for q in "${EXPANDED[@]}"; do header "$q" Script; done | head -n 1)
@@ -403,6 +409,11 @@ script_flags_named() {	# [ARM...] -- the arms that run; none: --check's
 				rm -f "$idx"
 				die 2 "$s, as the $arm arm has it over $SHORT, is told its arm's accelerator, --kvm or --tcg, and names no $flag: it would take it for an argument of its own (#1118)"
 			fi
+		done
+		for need in $(sed -n -E 's/^(#[[:space:]]*)?Needs:[[:space:]]*//p' <<< "$src"); do
+			for q in "${EXPANDED[@]}"; do header "$q" Option; done | grep -qxF -e "$need" && continue
+			rm -f "$idx"
+			die 2 "$s, as the $arm arm has it over $SHORT, needs a build with $need (its Needs: line), and no Option: line of the patches gives it: both arms would boot a bundle it cannot type at (#988)"
 		done
 	done
 	rm -f "$idx"
@@ -463,11 +474,22 @@ done
 # not one.
 # "slow" is every core's cpufreq ceiling at 1.6 GHz or under; a host with no
 # cpufreq to ask is not one.
-host_is() {	# amd | intel | slow
+# 🔴 #1184: "physical" is a host that is no guest itself, whose processors do
+# not have CPUID's hypervisor bit.  A guest under KVM there is a guest's guest,
+# and one left its HLT and MWAIT, by qemu's -overcommit cpu-pm=on, never came
+# up on GitHub's Intel runners: 5 boots of 5, and in the sweep of 20/12 no
+# guest of that runner's ran after one, eight ablations read NOT CAUGHT by
+# boots that printed nothing, and the job's last forty never asked.
+# A patch with several Host: lines asks for a host that is all of them.
+# UROS_ABLATE_CPUINFO names a file read instead of /proc/cpuinfo, for
+# harness-lifecycle-check.sh, which has one host to ask of both kinds.
+CPUINFO=${UROS_ABLATE_CPUINFO:-/proc/cpuinfo}
+host_is() {	# amd | intel | slow | physical
 	local f top=0
 	case $1 in
-	amd)	grep -q '^vendor_id[[:space:]]*: AuthenticAMD' /proc/cpuinfo ;;
-	intel)	grep -q '^vendor_id[[:space:]]*: GenuineIntel' /proc/cpuinfo ;;
+	amd)	grep -q '^vendor_id[[:space:]]*: AuthenticAMD' "$CPUINFO" ;;
+	intel)	grep -q '^vendor_id[[:space:]]*: GenuineIntel' "$CPUINFO" ;;
+	physical) ! grep -q '^flags[[:space:]]*:.* hypervisor\( \|$\)' "$CPUINFO" ;;
 	slow)	for f in /sys/devices/system/cpu/cpu[0-9]*/cpufreq/scaling_max_freq; do
 			[ -r "$f" ] || return 1
 			[ "$(cat "$f")" -le "$top" ] || top=$(cat "$f")
@@ -521,6 +543,15 @@ mapfile -t OPTION < <(for p in "${EXPANDED[@]}"; do header "$p" Option; done)
 if [ ${#RUN[@]} -eq 0 ] && [ ${#SCREEN[@]} -eq 0 ] && [ ${#SCRIPT[@]} -eq 0 ]; then
 	run=$(for p in "${PATCHES[@]}" "${EXPANDED[@]}"; do header "$p" Run; done | head -n 1)
 	[ -n "$run" ] || die 2 "no Run: line in the patches, and no RUN-ARGS after --"
+	# #975: a line written for a person -- "i386 -- scripts/suite-i386.sh -r
+	# bundle-kvm-4", an i386 ablation's -- is nothing run-x86_64.sh can be
+	# handed: it said "'i386' is not a number" once both arms were built, and
+	# each sweep of every patch, 22/11 to 20/12, had seven or eight of its
+	# eight jobs end with 3 for the 20 of them.
+	case "$run" in
+	-*)	;;
+	*)	die 2 "the Run: line is written for a person, not for run-x86_64.sh (#975): \"$run\"" ;;
+	esac
 	read -r -a RUN <<< "$run"
 fi
 
