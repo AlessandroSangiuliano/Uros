@@ -3054,8 +3054,7 @@ arm_wait_stops(void)
  * wait4() answers.  A gap of more than RU_GAP_US between two readings of the
  * clock was time off the processor: a reading comes every 20 us under KVM and
  * every 0.3 ms under TCG.  There is no clock of a process's CPU time to ask
- * instead -- clock_gettime() reads the realtime and the monotonic clocks
- * alone, and CPU time is sampled at the tick (#788).
+ * instead: clock_gettime() reads the realtime and the monotonic clocks alone.
  */
 #define RU_RUN_US	500000LL	/* on the processor, by its own clock */
 #define RU_GAP_US	2000LL		/* a longer gap was time off it */

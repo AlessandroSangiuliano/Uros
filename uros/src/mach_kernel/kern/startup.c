@@ -225,7 +225,7 @@
 #endif
 #include <kern/thread_swap.h>
 #include <kern/time_out.h>
-#include <kern/timer.h>
+#include <kern/cpu_time.h>
 #include <kern/xpr.h>
 #include <kern/zalloc.h>
 #include <vm/vm_kern.h>
@@ -298,7 +298,6 @@ setup_main(void)
 	 */
 	PMAP_ACTIVATE_KERNEL(master_cpu);
 
-	init_timers();
 	timeout_init();
 	callout_cpu_init_all();		/* #1025: a callout queue a processor */
 
@@ -652,8 +651,6 @@ cpu_launch_first_thread(
 
 	cpu_up(mycpu);
 
-	start_timer(&kernel_timer[mycpu]);
-
 	/*
 	 * Block all interrupts for choose_thread.
 	 */
@@ -672,7 +669,7 @@ cpu_launch_first_thread(
 	thread_lock(th);
 	th->state &= ~TH_UNINT;
 	thread_unlock(th);
-	timer_switch(&th->system_timer);
+	cpu_time_start(th);
 
 	PMAP_ACTIVATE_USER(th->top_act, mycpu);
 

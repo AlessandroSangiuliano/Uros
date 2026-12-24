@@ -26,7 +26,7 @@
 #
 # ── The question that is left ────────────────────────────────────────────
 #
-# Four machine-independent sources are deliberately NOT in the x86-64 kernel.
+# Five machine-independent sources are deliberately NOT in the x86-64 kernel.
 # The build cannot tell you whether that is still right, because a file it
 # does not compile is a file it knows nothing about.  That is this script's
 # job now: compile the excluded ones, and say what happens.
@@ -58,6 +58,8 @@ excluded_reason() {
 		echo "in-kernel network device glue: same" ;;
 	device/test_device.c)
 		echo "pseudo-device whose only purpose is to feed net_io packets" ;;
+	kern/timer.c)
+		echo "the tick's processor time: x86-64 counts it by the TSC, <machine/cpu_time.h> (#788)" ;;
 	device/device_master.c)
 		echo "i386 code in device/: needs ECAM, MSI-X and IOMMU here (#457)" ;;
 	device/device_master_server.c)

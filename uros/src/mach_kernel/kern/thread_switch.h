@@ -20,8 +20,8 @@
 #include <kern/ast.h>
 #include <kern/cpu_data.h>
 #include <kern/cpu_number.h>
+#include <kern/cpu_time.h>
 #include <kern/thread.h>
-#include <kern/timer.h>
 
 #if	UROS_DEVELOPMENT
 /*
@@ -64,18 +64,19 @@ thread_activation_check(thread_t thread)
 #endif	/* UROS_DEVELOPMENT */
 
 /*
- * The new thread's ASTs become this processor's, and its timer the one that
- * runs.  At splsched, the thread claimed: nobody else can run it.
+ * The new thread's ASTs become this processor's, and the processor's time is
+ * charged to it and no longer to the old one (#788).  At splsched, the new
+ * thread claimed: nobody else can run it.
  */
 static __inline__ void
-thread_switch_prepare(thread_t thread)
+thread_switch_prepare(thread_t old_thread, thread_t new_thread)
 {
-	thread_activation_check(thread);
+	thread_activation_check(new_thread);
 
 	mp_disable_preemption();
-	ast_context(thread->top_act, cpu_number());
+	ast_context(new_thread->top_act, cpu_number());
 	mp_enable_preemption();
-	timer_switch(&thread->system_timer);
+	cpu_time_switch(old_thread, new_thread);
 }
 
 #endif	/* _KERN_THREAD_SWITCH_H_ */

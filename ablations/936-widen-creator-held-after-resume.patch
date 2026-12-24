@@ -5,19 +5,19 @@ Run: --entry 14 600 -smp 1
 Premise: widen-936: held the creator of a thread in task [0-9a-f]+ 200 ms after its resume: the thread's self-port is gone
 
 diff --git a/uros/src/mach_kernel/kern/thread.c b/uros/src/mach_kernel/kern/thread.c
-index 886daff89..311ffc9cf 100644
+index d98476176..78fdc6e75 100644
 --- a/uros/src/mach_kernel/kern/thread.c
 +++ b/uros/src/mach_kernel/kern/thread.c
-@@ -516,6 +516,8 @@
- #include <kern/queue.h>
+@@ -517,6 +517,8 @@
  #include <kern/sched.h>
+ #include <kern/cpu_time.h>			/* #788 */
  #include <kern/sched_prim.h>
 +#include <kern/time_out.h>		/* 936 widen */
 +#include <mach/urmach_identity.h>	/* 936 widen */
  #include <kern/syscall_subr.h>	/* thread_depress_timeout (#787) */
  #include <kern/task.h>
  #include <kern/thread.h>
-@@ -1635,6 +1637,30 @@ thread_create_running_port(
+@@ -1638,6 +1640,30 @@ thread_create_running_port(
                  return(ret);
          }
  

@@ -109,7 +109,6 @@
 #include <cpus.h>
 #include <mach_rt.h>
 #include <simple_clock.h>
-#include <stat_time.h>
 
 #include <mach/policy.h>
 #include <kern/kern_types.h>
@@ -117,22 +116,12 @@
 #include <kern/lock.h>
 #include <kern/macro_help.h>
 
-#if	STAT_TIME
-
 /*
- *	Statistical timing uses microseconds as timer units.  18 bit shift
- *	yields priorities.  PRI_SHIFT_2 isn't needed.
+ *	Usage is counted in microseconds, whoever counts it
+ *	(kern/cpu_time.h).  18 bit shift yields priorities.  PRI_SHIFT_2
+ *	isn't needed.
  */
 #define PRI_SHIFT	18
-
-#else	/* STAT_TIME */
-
-/*
- *	Otherwise machine provides shift(s) based on time units it uses.
- */
-#include <machine/sched_param.h>
-
-#endif	/* STAT_TIME */
 
 #if	MACH_RT
 #define	NRQS	128			/* 128 run queues per cpu */
@@ -256,18 +245,15 @@ extern unsigned	sched_tick;
 #define SCHED_SHIFT	7
 
 /*
- *	thread_timer_delta macro takes care of both thread timers.
+ *	thread_timer_delta adds to a thread's usage what it was charged
+ *	since the last time, user and system (kern/cpu_time.h).
  */
 
 #define thread_timer_delta(thread)  				\
 MACRO_BEGIN							\
 	register unsigned	delta;				\
 								\
-	delta = 0;						\
-	TIMER_DELTA((thread)->system_timer,			\
-		(thread)->system_timer_save, delta);		\
-	TIMER_DELTA((thread)->user_timer,			\
-		(thread)->user_timer_save, delta);		\
+	delta = cpu_time_delta(thread);				\
 	(thread)->cpu_delta += delta;				\
 	(thread)->sched_delta += delta * 			\
 			(thread)->processor_set->sched_load;	\

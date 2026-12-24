@@ -1,0 +1,24 @@
+Kind: ablation
+Issue: #788
+Takes out: what thread_read_times() said before as the floor of what it says -- each half is as the ticks divide the whole at that moment, and a program that reads another thread's times twice, a tick between, finds one of them less
+Run: --entry 78 200 -smp 4
+Expect: time_test: \[13\] a running thread read [0-9]+ times in [0-9.]+ ms: [1-9][0-9]* went back
+
+diff --git a/uros/src/mach_kernel/x86_64/time/cpu_time.c b/uros/src/mach_kernel/x86_64/time/cpu_time.c
+index 936f4659f..aad2d0ebc 100644
+--- a/uros/src/mach_kernel/x86_64/time/cpu_time.c
++++ b/uros/src/mach_kernel/x86_64/time/cpu_time.c
+@@ -102,13 +102,7 @@ thread_read_times(
+ 	uint64_t	user, total;
+ 
+ 	total = cpu_time_usec(cpu_time_read(thread), tsc_span_hz());
+-	if (total < thread->user_time_told + thread->system_time_told)
+-		total = thread->user_time_told + thread->system_time_told;
+ 	user = cpu_time_in_user(thread, total);
+-	if (user > total - thread->system_time_told)
+-		user = total - thread->system_time_told;
+-	if (user < thread->user_time_told)
+-		user = thread->user_time_told;
+ 	thread->user_time_told = user;
+ 	thread->system_time_told = total - user;
+ 	cpu_time_value(user, user_time_p);

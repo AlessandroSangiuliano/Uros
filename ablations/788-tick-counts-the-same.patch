@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #788
+Takes out: what a tick is worth -- each counts the same, whatever the thread ran since the one before, and ticks that found it hardly running in ring 3 outweigh a second it then spends in the kernel
+Run: --entry 78 200 -smp 4
+Expect: time_test: \[14\] .* -- WRONG, not the half it was in
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu_time.h b/uros/src/mach_kernel/x86_64/cpu_time.h
+index 1d4a76f79..8ebc2de82 100644
+--- a/uros/src/mach_kernel/x86_64/cpu_time.h
++++ b/uros/src/mach_kernel/x86_64/cpu_time.h
+@@ -128,8 +128,7 @@ cpu_time_sample(thread_t thread, boolean_t usermode)
+ 	uint64_t	since;
+ 
+ 	cpu_time_check_tick(thread, now);
+-	since = (uint64_t) (thread->cpu_time + now)
+-		- (thread->user_sampled + thread->system_sampled);
++	since = 1;
+ 	if (usermode)
+ 		thread->user_sampled += since;
+ 	else

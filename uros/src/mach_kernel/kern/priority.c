@@ -99,6 +99,7 @@
 #include <kern/host.h>
 #include <kern/mach_param.h>
 #include <kern/sched.h>
+#include <kern/cpu_time.h>		/* #788: thread_timer_delta */
 #include <kern/spl.h>
 #include <kern/thread.h>
 #include <kern/time_out.h>

@@ -110,6 +110,11 @@ uint64_t tsc_hz(void)
 	return tsc_withdrawn ? 0 : tsc_rate;
 }
 
+uint64_t tsc_span_hz(void)
+{
+	return tsc_rate != 0 ? tsc_rate : timebase_tsc_hz();
+}
+
 void tsc_distrust(void)
 {
 	timebase_withdraw_tsc();	/* #318: the time goes on from the tick */
