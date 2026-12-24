@@ -1,0 +1,24 @@
+Kind: ablation
+Issue: #980
+Takes out: the stop of an ablated boot at the line its Expect: matches: it runs on to the run's own end, as before #980, a boot its defect leaves waiting to its limit of silence
+Script: scripts/harness-lifecycle-check.sh
+Script: --only
+Script: atline
+Accel: tcg
+Expect: ^lifecycle: atline stop: a boot that said its Expect's line and then waited read CAUGHT \(1\), .* -- WRONG$
+Note: the check boots stand-ins for qemu, so one accelerator asks it whole.
+
+diff --git a/scripts/ablate.sh b/scripts/ablate.sh
+--- a/scripts/ablate.sh
++++ b/scripts/ablate.sh
+@@ -1097,10 +1097,6 @@
+ 				started=${ARM_START[$arm]}
+ 				# #980: how far into the boot it was stopped at its line.
+ 				at_line=""
+-				if [ "$arm" = ablated ] && [ -z "$RUNS_ON" ] &&
+-				   stop_at_line "${ARM_CHILD[$arm]}" "$RUNDIR/$arm-$acc-$b.log" "$RUNDIR/$arm-$acc-$b.out"; then
+-					at_line=$((SECONDS - started))
+-				fi
+ 				wait "${ARM_CHILD[$arm]}"
+ 				rc=$?
+ 				if [ -n "$STOP" ] && [ $rc -gt 128 ]; then

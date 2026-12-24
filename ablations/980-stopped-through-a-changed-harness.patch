@@ -1,0 +1,22 @@
+Kind: ablation
+Issue: #980
+Takes out: the rule that a run with a patch that changes scripts/ lets its caught boots run to their end: they are stopped through the run-x86_64.sh the patch may have broken
+Script: scripts/harness-lifecycle-check.sh
+Script: --only
+Script: atlineplan
+Accel: tcg
+Expect: ^lifecycle: atlineplan: .* the plans say "stopped; --whole was given; stopped", .* -- WRONG$
+Note: the check reads three plans and boots nothing, so one accelerator asks it whole.
+
+diff --git a/scripts/ablate.sh b/scripts/ablate.sh
+--- a/scripts/ablate.sh
++++ b/scripts/ablate.sh
+@@ -654,8 +654,6 @@
+ 	RUNS_ON="a Screen: or Script: patch's boot is another tool's"
+ elif for p in "${EXPANDED[@]}"; do header "$p" Measure; done | grep -q .; then
+ 	RUNS_ON="a Measure: patch's boots are timed"
+-elif grep -q '^diff --git a/scripts/' "${EXPANDED[@]}"; then
+-	RUNS_ON="a patch changes scripts/, and the stop goes through the arm's own run-x86_64.sh"
+ fi
+ 
+ # 🔴 #1116: THE REFERENCE BUILD'S CACHE AGAINST THE PRESET OF THE TREE TESTED.
