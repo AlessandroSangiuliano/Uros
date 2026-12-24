@@ -2,12 +2,13 @@ Kind: ablation
 Issue: #1057
 Over: 1057-widen-keyboard-gives-up.patch
 Takes out: the core's count of a port range's holders -- every claim and every give-back goes to the kernel, which keeps one claim per task and range, so ps2.so giving its claim back, as the widen has it, takes the 8042's ports from ps2_mouse.so, attached before it, and no move reaches input_test
+Option: -DOSFMK_BUILD_CHAR_SERVER=ON
+Option: -DUROS_BUNDLE_PS2=ON
 Script: scripts/ps2-input-x86_64.py
 Script: --apart
 Script: --rounds
 Script: 10
 Expect: ps2-input-x86_64: WRONG -- the mouse moved \(0, 0\)
-Note: asks a build configured with UROS_BUNDLE_PS2: UROS_ABLATE_REF_BUILD=<tree>/uros/build-x86_64-ps2
 
 diff --git a/uros/src/servers/char_server/core.c b/uros/src/servers/char_server/core.c
 index a633562b..3ef94392 100644

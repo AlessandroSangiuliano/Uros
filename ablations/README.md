@@ -51,7 +51,7 @@ Script: signals
 Expect: lifecycle: signal [A-Z]+: .*STILL RUNNING
 ```
 
-- `Option:` lines are CMake options, one `-D` each, that every arm's build takes after the main build's configuration: for a test that only a build with something more boots. Both arms take them, so the patch is still the one difference between the two. This is how gpu_server's tests are caught, on entry 74, which only a build with gpu_server has (#970):
+- `Option:` lines are CMake options, one `-D` each, that every arm's build takes after the main build's configuration: for a test that only a build with something more boots. Both arms take them, so the patch is still the one difference between the two. This is how gpu_server's tests are caught, on entry 74, which only a build with gpu_server has (#970), and how `scripts/ush-x86_64.py` and `scripts/ps2-input-x86_64.py` get a build with the bundle they type at. A script that needs options says them in a line of its own that begins with `Needs:`, and `scripts/ablate.sh` refuses a run, or a `--check`, of a patch that runs it without an `Option:` line for each, since both arms would boot a bundle the script cannot drive (#988):
 
 ```
 Option: -DOSFMK_BUILD_GPU_SERVER=ON

@@ -253,6 +253,11 @@
 #              itself, by its Host: physical, and planned on one that is not
 #              (#1184): each such patch of ablations/, by ablate.sh --plan, over
 #              two files in /proc/cpuinfo's place; nothing is booted
+#   needsbuild ush-x86_64.py and ps2-input-x86_64.py refuse a build without the
+#              bundle each types at, 2, saying what it lacks (#988), and
+#              ablate.sh refuses a patch that runs one without the Option:
+#              lines its Needs: line asks for, by --check and at its plan, and
+#              takes it with them; nothing is booted
 #
 # Each line ends PASS or WRONG; a check that could not be posed says NOT
 # ASKED.  The boots are entry 6's, which ends as soon as ring 3 has answered --
@@ -290,7 +295,7 @@ BUILD=${UROS_BUILD_DIR:-$REPO/uros/build-x86_64}
 LOCK=/tmp/uros-x86_64-run.lock
 ENTRY=6
 KVM=()
-CHECKS=bystander,signals,lockover,refuse,tools,endstop,orphan,killed,unitstop,mtstop,abstop,jobstop,jobfail,jobnokvm,deafqemu,expectcut,runexpect,klogloss,longline,bundleend,noentry,runend,judgeharness,toolsdisk,refstale,fixedexpect,tries,suiteruns,i386judge,slots,slotsstop,onecommand,stayend,bundlepairs,endwrong,flavourlog,i386flavour,keyedpairs,minors,alonecpus,flagtook,judgecounts,notstarted,acceltold,notasked,unaskedarm,hostkind
+CHECKS=bystander,signals,lockover,refuse,tools,endstop,orphan,killed,unitstop,mtstop,abstop,jobstop,jobfail,jobnokvm,deafqemu,expectcut,runexpect,klogloss,longline,bundleend,noentry,runend,judgeharness,toolsdisk,refstale,fixedexpect,tries,suiteruns,i386judge,slots,slotsstop,onecommand,stayend,bundlepairs,endwrong,flavourlog,i386flavour,keyedpairs,minors,alonecpus,flagtook,judgecounts,notstarted,acceltold,notasked,unaskedarm,hostkind,needsbuild
 ONLY=$CHECKS
 OUT=$HOME/uros-tests/lifecycle/$(date +%Y%m%d-%H%M%S)
 
@@ -337,6 +342,15 @@ say() {		# CHECK, what was seen, verdict
 wanted() {
 	case ",$ONLY," in *",$1,"*) return 0 ;; esac
 	return 1
+}
+
+# #988: a stand-in for a build with, or without, the bundles the session tools
+# type at: a link to the real build's export, and a cache that has the options
+# at VALUE.
+bundle_build() {	# DIR ON|OFF
+	mkdir -p "$1"
+	ln -sfn "$(realpath "$BUILD")/export" "$1/export"
+	printf "%s:BOOL=$2\n" OSFMK_BUILD_CHAR_SERVER UROS_BUNDLE_USH UROS_BUNDLE_PS2 > "$1/CMakeCache.txt"
 }
 
 # The qemu-system children of a process, from /proc, as run-conditions.sh
@@ -1847,7 +1861,13 @@ if wanted toolsdisk; then
 	TD=$OUT/toolsdisk
 	mkdir -p "$TD"
 	for t in ush-x86_64.py ps2-input-x86_64.py char-roundtrip.py ddb-chora.py rip-sample.py uart-stall.py; do
-		UROS_GRUB_I386_PC="$TD/no-grub" python3 "$REPO/scripts/$t" --build "$BUILD" > "$TD/$t.out" 2>&1
+		tb=$BUILD
+		case $t in
+		ush-x86_64.py|ps2-input-x86_64.py)	# #988: they refuse one without their bundle first
+			tb=$TD/$t.build
+			bundle_build "$tb" ON ;;
+		esac
+		UROS_GRUB_I386_PC="$TD/no-grub" python3 "$REPO/scripts/$t" --build "$tb" > "$TD/$t.out" 2>&1
 		trc=$?
 		if [ $trc = 2 ] && grep -q 'make-disk-x86_64.sh could not make the disk' "$TD/$t.out"; then
 			say "toolsdisk $t" "a disk make-disk-x86_64.sh could not make: exit 2, the tool saying so" PASS
@@ -3569,6 +3589,68 @@ if wanted hostkind; then
 			say "hostkind $n" "on a host that is a guest itself: exit $grc, $(grep -m1 -E '^ablate: (plan|.*Host:)' "$HK/$n-guest.out" | cut -c1-150) ($HK/$n-guest.out)" WRONG
 		fi
 	done
+fi
+
+# ── needsbuild ────────────────────────────────────────────────────────
+# #988: ush-x86_64.py and ps2-input-x86_64.py type at a bundle that only a build
+# configured for it starts, and the patches that run them said so in a Note at
+# the most: the sweep of 20/12 gave twelve the preset's build, and each waited
+# 300 s for a prompt nothing was to print and was said not to have run.  What a
+# script needs is in a Needs: line of its own now, which it asks its build and
+# ablate.sh asks the patch:
+#   SCRIPT      over a stand-in whose cache has the options off: refused, 2,
+#               naming its bundle's.  UROS_GRUB_I386_PC names no GRUB, so that
+#               one which did not refuse would end at its disk, and boot
+#               nothing;
+#   check       a probe that runs ush-x86_64.py and has no Option: line: refused
+#               by ablate.sh --check, 2, naming the option;
+#   plan        and at its plan;
+#   options     the same probe with the two lines: planned, 0, since a refusal
+#               alone could be another line's.
+if wanted needsbuild; then
+	NB=$OUT/needsbuild
+	mkdir -p "$NB"
+	bundle_build "$NB/build" OFF
+	for t in ush-x86_64.py:UROS_BUNDLE_USH ps2-input-x86_64.py:UROS_BUNDLE_PS2; do
+		o=${t#*:} t=${t%%:*}
+		UROS_GRUB_I386_PC="$NB/no-grub" python3 "$REPO/scripts/$t" --build "$NB/build" > "$NB/$t.out" 2>&1
+		nrc=$?
+		if [ $nrc = 2 ] && grep -q "was configured without .*-D$o=ON" "$NB/$t.out"; then
+			say "needsbuild $t" "a build without its bundle: refused, 2, naming $o" PASS
+		else
+			say "needsbuild $t" "a build without its bundle: exit $nrc, $(tail -n 1 "$NB/$t.out" | cut -c1-150) ($NB/$t.out)" WRONG
+		fi
+	done
+	cp "$REPO/ablations/README.md" "$NB/readme.new"
+	echo "needsbuild probe" >> "$NB/readme.new"
+	for k in without with; do
+		{
+			printf '%s\n' 'Kind: ablation' 'Issue: #988' \
+				"Takes out: nothing -- harness-lifecycle-check.sh's probe for needsbuild, which runs ush-x86_64.py $k the options it needs"
+			[ $k = without ] || printf 'Option: %s\n' -DOSFMK_BUILD_CHAR_SERVER=ON -DUROS_BUNDLE_USH=ON
+			printf '%s\n' 'Script: scripts/ush-x86_64.py' 'Expect: never' ''
+			diff -u --label a/ablations/README.md --label b/ablations/README.md \
+				"$REPO/ablations/README.md" "$NB/readme.new" |
+				sed '1i diff --git a/ablations/README.md b/ablations/README.md'
+		} > "$NB/$k.patch"
+	done
+	nb_said='scripts/ush-x86_64.py, as the (fixed|ablated) arm has it over [0-9a-f]*, needs a build with -DOSFMK_BUILD_CHAR_SERVER=ON \(its Needs: line\), and no Option: line'
+	for k in check plan; do
+		"$REPO/scripts/ablate.sh" --$k "$NB/without.patch" > "$NB/$k.out" 2>&1
+		nrc=$?
+		if [ $nrc = 2 ] && grep -E -q "$nb_said" "$NB/$k.out"; then
+			say "needsbuild $k" "a patch that runs ush-x86_64.py with no Option: line: refused by --$k, 2, naming the option" PASS
+		else
+			say "needsbuild $k" "a patch that runs ush-x86_64.py with no Option: line: --$k's exit $nrc, $(tail -n 1 "$NB/$k.out" | cut -c1-150) ($NB/$k.out)" WRONG
+		fi
+	done
+	"$REPO/scripts/ablate.sh" --plan "$NB/with.patch" > "$NB/options.out" 2>&1
+	nrc=$?
+	if [ $nrc = 0 ]; then
+		say "needsbuild options" "the same patch with the two Option: lines: planned, 0" PASS
+	else
+		say "needsbuild options" "the same patch with the two Option: lines: exit $nrc, $(tail -n 1 "$NB/options.out" | cut -c1-150) ($NB/options.out)" WRONG
+	fi
 fi
 
 echo "lifecycle: $pass PASS, $wrong WRONG, $unasked NOT ASKED -- $OUT"

@@ -2,7 +2,7 @@ Kind: widen
 Issue: #1032
 Holds open: a write(2) on a tty that uart.so cuts short -- fork_tty_test, which writes through libposix-uros on the /dev/tty it opens from ush's session, gets an arm [w] from this patch: its write [w1] of 115 bytes uart.so takes up to the end of the first line, 73, and its write [w2] not at all, as uart.so drops the rest of a write once its transmit ring has stayed full through its wait (#551), without the wait.  [w] asks that write() answer 73, the short count POSIX gives a write cut short, and then -1 with EIO.  The cut is keyed on the writes' first bytes, so nothing else is cut
 Premise: uart: \[widen\] fork_tty_test's write \[w1\] is cut
-Note: [w] counts among fork_tty_test's arms, and the patch has ush-x86_64.py wait for "2 of 2 arms passed", so that a [w] that fails stops the session there and its WRONG line is in what the script prints, where ablate.sh reads an Expect of a Script: run.  The arms' build must be a ush build: UROS_ABLATE_REF_BUILD names one.
+Note: [w] counts among fork_tty_test's arms, and the patch has ush-x86_64.py wait for "2 of 2 arms passed", so that a [w] that fails stops the session there and its WRONG line is in what the script prints, where ablate.sh reads an Expect of a Script: run.
 
 diff --git a/scripts/ush-x86_64.py b/scripts/ush-x86_64.py
 index ca7d76bf..e5fbce9a 100755

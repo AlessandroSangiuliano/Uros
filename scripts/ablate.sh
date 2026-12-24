@@ -368,8 +368,14 @@ check_applies() {
 # which knows no arms, asks it of each arm that has it, and refuses a script
 # neither has.  The run --before makes over another tree is ablate.sh over
 # that tree, which asks it there.  Called once the patches are known to apply.
+# 🔴 #988: and a script that drives a bundle only another build has says that
+# build's options in a Needs: line, and the run's Option: lines must have them.
+# ush-x86_64.py's and ps2-input-x86_64.py's patches left the build to whoever
+# ran them, UROS_ABLATE_REF_BUILD in a Note, and every sweep and giro gave them
+# the preset's: no char_server, the default bundle, and "the boot never reached
+# ush\$" 300 s later, in both arms, read as a boot that could not be made.
 script_flags_named() {	# [ARM...] -- the arms that run; none: --check's
-	local idx="$DIR/.index-flags.$$" s arm q src flag found="" must=1
+	local idx="$DIR/.index-flags.$$" s arm q src flag need found="" must=1
 	local -a pats arms
 
 	s=$(for q in "${EXPANDED[@]}"; do header "$q" Script; done | head -n 1)
@@ -403,6 +409,11 @@ script_flags_named() {	# [ARM...] -- the arms that run; none: --check's
 				rm -f "$idx"
 				die 2 "$s, as the $arm arm has it over $SHORT, is told its arm's accelerator, --kvm or --tcg, and names no $flag: it would take it for an argument of its own (#1118)"
 			fi
+		done
+		for need in $(sed -n -E 's/^(#[[:space:]]*)?Needs:[[:space:]]*//p' <<< "$src"); do
+			for q in "${EXPANDED[@]}"; do header "$q" Option; done | grep -qxF -e "$need" && continue
+			rm -f "$idx"
+			die 2 "$s, as the $arm arm has it over $SHORT, needs a build with $need (its Needs: line), and no Option: line of the patches gives it: both arms would boot a bundle it cannot type at (#988)"
 		done
 	done
 	rm -f "$idx"
