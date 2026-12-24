@@ -1,0 +1,22 @@
+Kind: ablation
+Issue: #788
+Takes out: the walk's reading of a thread's time as #788 keeps it -- ran() asks for user_timer, a field that went with it, and a walk of a boot that stopped tells no thread, each a line of gdb's own error
+Script: scripts/harness-lifecycle-check.sh
+Script: --only
+Script: walkreads
+Accel: kvm
+Expect: lifecycle: walkreads: a live kernel walked: 0 threads told, and [0-9]+ lines short of a field, .* -- WRONG
+Note: under KVM alone: what is asked is gdb's reading of the kernel's symbols, which no accelerator changes, and entry 14 comes to its tests in seconds there
+
+diff --git a/scripts/x86_64-walk-threads.py b/scripts/x86_64-walk-threads.py
+--- a/scripts/x86_64-walk-threads.py
++++ b/scripts/x86_64-walk-threads.py
+@@ -95,7 +95,7 @@
+     # ran by then is what the ticks found, the two halves together.  These were
+     # user_timer and system_timer, and reading those once they were gone left
+     # every activation unreadable.
+-    got = int(th["cpu_time"])
++    got = int(th["user_timer"]["low_bits"])
+     user, system = int(th["user_sampled"]), int(th["system_sampled"])
+     ms = (int(TSC_HZ) if TSC_HZ is not None else 0) / 1000 or 1
+     unit = "ms" if ms != 1 else "cycles"
