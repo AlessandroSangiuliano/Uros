@@ -1,0 +1,24 @@
+Kind: ablation
+Issue: #975
+Takes out: ablate.sh's refusal of a Run: line written for a person -- "i386 -- scripts/suite-i386.sh -r bundle-kvm-4" is run-x86_64.sh's argument again, which it refuses only once both arms are built, "'i386' is not a number"
+Script: scripts/harness-lifecycle-check.sh
+Script: --only
+Script: handrun
+Expect: lifecycle: handrun line: [0-9a-z-]+, whose Run: line is a person's: exit 0, .* -- WRONG
+Premise: lifecycle: handrun line: [0-9a-z-]+, whose Run: line is a person's: refused at its plan, 2, the line said -- PASS
+Note: nothing is booted, so either accelerator reads the same.
+
+diff --git a/scripts/ablate.sh b/scripts/ablate.sh
+index 849670e62..f432f1c95 100755
+--- a/scripts/ablate.sh
++++ b/scripts/ablate.sh
+@@ -549,8 +549,7 @@ if [ ${#RUN[@]} -eq 0 ] && [ ${#SCREEN[@]} -eq 0 ] && [ ${#SCRIPT[@]} -eq 0 ]; t
+ 	# each sweep of every patch, 22/11 to 20/12, had seven or eight of its
+ 	# eight jobs end with 3 for the 20 of them.
+ 	case "$run" in
+-	-*)	;;
+-	*)	die 2 "the Run: line is written for a person, not for run-x86_64.sh (#975): \"$run\"" ;;
++	*)	;;	# 975-hand-run-line-taken: whatever it says
+ 	esac
+ 	read -r -a RUN <<< "$run"
+ fi

@@ -1,0 +1,25 @@
+Kind: ablation
+Issue: #975
+Takes out: what --sweep all leaves out: it takes the ablations whose Run: line is written for a person again, i386's, and ablate.sh refuses each at its plan, so the sweep of every patch does not plan.  Before both, it planned them, built both arms of each and ended with status 3 for a boot run-x86_64.sh could not be asked for.
+Accel: tcg
+Script: scripts/merge-test-x86_64.sh
+Script: -P
+Expect: merge-test: ablations: the sweep of every patch does not plan, ablate\.sh refuses [1-9][0-9]* of the [0-9]+ patches of this sweep -- WRONG \(#975\)
+Note: -P boots nothing: it asks whether every patch applies and whether the sweep of every patch plans.  One accelerator says all of it.
+
+diff --git a/scripts/ci/job.sh b/scripts/ci/job.sh
+index 00c357810..b4abab65c 100755
+--- a/scripts/ci/job.sh
++++ b/scripts/ci/job.sh
+@@ -345,10 +345,7 @@ if [ -n "$SWEEP" ]; then
+ 				HOSTED+=("$(basename "$p" .patch)")
+ 				continue
+ 			fi
+-			if grep -q '^Run:[[:space:]]*[^-[:space:]]' <<< "$hdr" && ! grep -qE '^(Script|Screen):' <<< "$hdr"; then
+-				BYHAND+=("$(basename "$p" .patch)")
+-				continue
+-			fi
++			# 975-sweep-takes-the-hand-run: one whose Run: line is a person's too
+ 			NAMES+=("$(basename "$p" .patch)")
+ 		done
+ 	else

@@ -1,0 +1,23 @@
+Kind: ablation
+Issue: #1184
+Takes out: ablate.sh's look at CPUID's hypervisor bit -- Host: physical is every host, so that a patch whose boots leave a guest its HLT and MWAIT, qemu's -overcommit cpu-pm=on, is planned on a machine that is a guest itself, as GitHub's runners are: on their Intel ones KVM stopped at each such boot, and once ran no guest after it
+Script: scripts/harness-lifecycle-check.sh
+Script: --only
+Script: hostkind
+Expect: lifecycle: hostkind 738-[a-z-]+: on a host that is a guest itself: exit 0, .* -- WRONG
+Premise: lifecycle: hostkind 738-no-read-after-monitor: refused, 2, on a host that is a guest itself, naming its Host:, and planned on one that is not -- PASS
+Note: hostkind boots nothing and reads two files in /proc/cpuinfo's place, so it asks the same on any host and under either accelerator.
+
+diff --git a/scripts/ablate.sh b/scripts/ablate.sh
+index 849670e62..01f6144ee 100755
+--- a/scripts/ablate.sh
++++ b/scripts/ablate.sh
+@@ -489,7 +489,7 @@ host_is() {	# amd | intel | slow | physical
+ 	case $1 in
+ 	amd)	grep -q '^vendor_id[[:space:]]*: AuthenticAMD' "$CPUINFO" ;;
+ 	intel)	grep -q '^vendor_id[[:space:]]*: GenuineIntel' "$CPUINFO" ;;
+-	physical) ! grep -q '^flags[[:space:]]*:.* hypervisor\( \|$\)' "$CPUINFO" ;;
++	physical) ;;	# 1184-guest-taken-for-physical: every host is one
+ 	slow)	for f in /sys/devices/system/cpu/cpu[0-9]*/cpufreq/scaling_max_freq; do
+ 			[ -r "$f" ] || return 1
+ 			[ "$(cat "$f")" -le "$top" ] || top=$(cat "$f")

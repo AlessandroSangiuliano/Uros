@@ -1,0 +1,24 @@
+Kind: ablation
+Issue: #988
+Takes out: the refusal of a build without the bundle a script types at -- run_lock.built_as_needed() finds nothing lacking, as before #988, so ush-x86_64.py and ps2-input-x86_64.py go on to make a disk of it and to boot it, and wait 300 s for a prompt its bundle does not start
+Script: scripts/harness-lifecycle-check.sh
+Script: --only
+Script: needsbuild
+Expect: lifecycle: needsbuild (ush|ps2-input)-x86_64\.py: a build without its bundle: exit 2, .*make-disk-x86_64\.sh could not make the disk.* -- WRONG
+Premise: lifecycle: needsbuild ush-x86_64\.py: a build without its bundle: refused, 2, naming UROS_BUNDLE_USH -- PASS
+Note: nothing is booted, so either accelerator reads the same: the check names no GRUB, and the ablated scripts end at their disk.
+
+diff --git a/scripts/run_lock.py b/scripts/run_lock.py
+index 8ed5702be..9421d9637 100644
+--- a/scripts/run_lock.py
++++ b/scripts/run_lock.py
+@@ -227,8 +227,7 @@ def built_as_needed(build, doc, who):
+                 cache[name.partition(":")[0]] = value
+     except FileNotFoundError:
+         return True
+-    lacks = [o for o in needs			# each is -DNAME=ON
+-             if cache.get(o[2:-len("=ON")], "").upper() not in on]
++    lacks = []				# 988-script-takes-any-build
+     if lacks:
+         print(f"{who}: {build} was configured without {' '.join(lacks)}, "
+               "which this script needs: its bundle would not start what is "
