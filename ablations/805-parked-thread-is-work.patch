@@ -1,0 +1,32 @@
+Kind: ablation
+Issue: #805
+Takes out: the question whether the thread that starts the kernel has run -- that it is there is work, so that one which never wakes keeps the census silent for good, and -S's boot, which waits in it, is restarted by -b's deadline and not by the census.  The entry's command line is given a deadline of 60 s, where it has 300
+Run: --entry 43 400 -smp 1
+Expect: reset: -b: 60 seconds since the scheduler started and the boot has not ended; restarting the machine
+
+diff --git a/uros/src/mach_kernel/x86_64/boot/grub.cfg b/uros/src/mach_kernel/x86_64/boot/grub.cfg
+index 216f4d27c..6476d1b0e 100644
+--- a/uros/src/mach_kernel/x86_64/boot/grub.cfg
++++ b/uros/src/mach_kernel/x86_64/boot/grub.cfg
+@@ -641,7 +641,7 @@ menuentry "UrMach x86-64 (-b: the machine restarts on its deadline)" {
+ # kernel's own word that the boot is over, or has stopped making progress --
+ # and the machine restarts after it.  APPENDED.
+ menuentry "UrMach x86-64 (-b: the machine restarts after the quiet census)" {
+-	multiboot2 /boot/mach_kernel -b -S ramoops=0x1f000000
++	multiboot2 /boot/mach_kernel -b -S reset_after=60 ramoops=0x1f000000
+ 	module2 /boot/boot_probe boot_probe
+ 	boot
+ }
+diff --git a/uros/src/mach_kernel/x86_64/cpu/quiet_census.c b/uros/src/mach_kernel/x86_64/cpu/quiet_census.c
+index d684ea382..47aed899a 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/quiet_census.c
++++ b/uros/src/mach_kernel/x86_64/cpu/quiet_census.c
+@@ -222,7 +222,7 @@ quiet_worked(void)
+ 			      __atomic_load_n(&startup->cpu_time,
+ 					      __ATOMIC_RELAXED);
+ 	int		worked = returns != quiet_returns ||
+-				 ran != quiet_startup_ran;
++				 startup != THREAD_NULL;
+ 
+ 	quiet_returns = returns;
+ 	quiet_startup_ran = ran;
