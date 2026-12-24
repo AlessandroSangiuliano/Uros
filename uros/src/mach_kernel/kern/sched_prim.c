@@ -1963,13 +1963,27 @@ thread_select(
 	if (thread->policy == POLICY_RR ||
 	    thread->policy == POLICY_FIFO)
 		myprocessor->quantum = thread->unconsumed_quantum;
-	else
+	else {
+		/*
+		 * #1189: a timesharing thread too goes on with what was left
+		 * of its quantum, if it was preempted, and has a whole one if
+		 * it slept or its last one ran out: thread_dispatch() leaves
+		 * nothing then.  Each time it was chosen it had a whole one,
+		 * and it goes back to the head of its queue when preempted, so
+		 * one preempted more often than a quantum kept its equals off
+		 * the processor for as long as that lasted.
+		 */
+		int	left = thread->unconsumed_quantum;
 #if	NCPUS > 1
-		myprocessor->quantum = (thread->bound_processor ?
-					min_quantum : pset->set_quantum);
+		int	whole = thread->bound_processor ?
+				min_quantum : pset->set_quantum;
 #else	/* NCPUS > 1 */
-		myprocessor->quantum = pset->set_quantum;
+		int	whole = pset->set_quantum;
 #endif	/* NCPUS > 1 */
+
+		thread->unconsumed_quantum = 0;
+		myprocessor->quantum = (left > 0 && left < whole) ? left : whole;
+	}
 	return (thread);
 }
 
@@ -2613,8 +2627,12 @@ thread_dispatch(
 		 */
 	
 		if (thread->reason & AST_QUANTUM) {
+			/* #1189: before the queue, where another processor
+			 * may take it at once */
+			thread->unconsumed_quantum =
+				thread->policy == POLICY_TIMESHARE ?
+				0 : thread->sched_data;
 			thread_setrun(thread, FALSE, TAIL_Q);
-			thread->unconsumed_quantum = thread->sched_data;
 		}
 		else {
 			thread_setrun(thread, FALSE, HEAD_Q);
@@ -2631,6 +2649,8 @@ thread_dispatch(
 		 *	Waiting
 		 */
 		thread->state &= ~TH_RUN;
+		if (thread->policy == POLICY_TIMESHARE)
+			thread->unconsumed_quantum = 0;		/* #1189 */
 		if (thread->wake_active) {
 		    thread->wake_active = FALSE;
 			thread_unlock(thread);
