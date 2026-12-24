@@ -209,6 +209,7 @@ struct processor processor_array[NCPUS];
 queue_head_t		all_psets;
 int			all_psets_count;
 decl_mutex_data(,	all_psets_lock)
+decl_simple_lock_data(,	all_psets_list_lock)	/* #1189 */
 
 processor_t	master_processor;
 processor_t	processor_ptr[NCPUS];
@@ -264,6 +265,7 @@ pset_sys_bootstrap(void)
 	master_processor = cpu_to_processor(master_cpu);
 	queue_init(&all_psets);
 	mutex_init(&all_psets_lock, ETAP_THREAD_PSET_ALL);
+	simple_lock_init(&all_psets_list_lock, ETAP_THREAD_PSET_ALL);
 	queue_enter(&all_psets, &default_pset, processor_set_t, all_psets);
 	all_psets_count = 1;
 	default_pset.active = TRUE;
@@ -666,6 +668,8 @@ void
 pset_deallocate(
 	processor_set_t	pset)
 {
+	spl_t	s;
+
 	if (pset == PROCESSOR_SET_NULL)
 		return;
 
@@ -710,7 +714,11 @@ pset_deallocate(
 	/*
 	 *	Remove from all_psets queue.
 	 */
+	s = splsched();
+	simple_lock(&all_psets_list_lock);
 	queue_remove(&all_psets, pset, processor_set_t, all_psets);
+	simple_unlock(&all_psets_list_lock);
+	splx(s);
 	all_psets_count--;
 
 	pset_unlock(pset);
@@ -915,6 +923,7 @@ processor_set_create(
 	processor_set_t *new_name)
 {
 	processor_set_t	pset;
+	spl_t		s;
 
 	if (host == HOST_NULL)
 		return(KERN_INVALID_ARGUMENT);
@@ -926,7 +935,11 @@ processor_set_create(
 	pset->active = TRUE;
 
 	mutex_lock(&all_psets_lock);
+	s = splsched();
+	simple_lock(&all_psets_list_lock);
 	queue_enter(&all_psets, pset, processor_set_t, all_psets);
+	simple_unlock(&all_psets_list_lock);
+	splx(s);
 	all_psets_count++;
 	mutex_unlock(&all_psets_lock);
 

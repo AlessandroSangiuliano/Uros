@@ -382,8 +382,9 @@ int		run_queue_enqueue(
 void		idle_thread_continue(void);
 void		sched_thread_continue(void);
 void		do_thread_scan(void);
-boolean_t	do_runq_scan(
-			run_queue_t	runq);
+static void	do_runq_scan(
+			run_queue_t	runq,
+			queue_t		stuck);
 
 #if	FAST_IDLE
 int		idle_thread_loop(int);
@@ -4386,8 +4387,6 @@ sched_thread(void)
     /*NOTREACHED*/
 }
 
-#define	MAX_STUCK_THREADS	64
-
 /*
  *	do_thread_scan: scan for stuck threads.  A thread is stuck if
  *	it is runnable but its priority is so low that it has not
@@ -4395,124 +4394,88 @@ sched_thread(void)
  *	won't be until it runs and calls update_priority.  The scanner
  *	finds these threads and does the updates.
  *
- *	Scanner runs in two passes.  Pass one squirrels likely
- *	thread ids away in an array  (takes out references for them).
- *	Pass two does the priority updates.  This is necessary because
- *	the run queue lock is required for the candidate scan, but
- *	cannot be held during updates [set_pri will deadlock].
+ *	Scanner runs in two passes.  Pass one takes the stuck threads off
+ *	their run queue, on a list of its own; pass two puts each back with
+ *	thread_setrun(), which brings its priority up to date first.  The run
+ *	queue lock is required for the first and cannot be held during the
+ *	second.  A thread on neither queue runs nowhere, so it cannot end
+ *	while it is on the list, and no reference is needed.
  *
- *	Array length should be enough so that restart isn't necessary,
- *	but restart logic is included.  Does not scan processor runqs.
- *
+ *	NOTHING HERE SLEEPS (#1189).  Whoever holds a mutex may be one of the
+ *	threads stuck: waiting for it would leave it stuck, and everyone who
+ *	waits for that mutex with it.  So the list of the sets is read under
+ *	its simple lock, not under all_psets_lock.
  */
-
-thread_t		stuck_threads[MAX_STUCK_THREADS];
-int			stuck_count = 0;
 
 /*
- *	do_runq_scan is the guts of pass 1.  It scans a runq for
- *	stuck threads.  A boolean is returned indicating whether
- *	it ran out of space.
+ *	do_runq_scan is the guts of pass 1: it moves the stuck threads of a
+ *	run queue to the list.  At splsched.
  */
-
-boolean_t
+static void
 do_runq_scan(
-	run_queue_t	runq)
+	run_queue_t	runq,
+	queue_t		stuck)
 {
-	spl_t			s;
-	register queue_t	q;
-	register thread_t	thread;
-	register int		count;
+	queue_t		q;
+	thread_t	thread, next;
+	int		pri;
 
-	s = splsched();
 	simple_lock(&runq->lock);
-	if((count = runq->count) > 0) {
-	    q = runq->runq + runq->low;
-	    while (count > 0) {
-		queue_iterate(q, thread, thread_t, links) {
-		    if ((thread->state & (TH_WAIT|TH_SUSP)) == 0 &&
-			sched_tick - thread->sched_stamp > 1) {
-			    /*
-			     *	Stuck, save its id for later.
-			     */
-			    if (stuck_count == MAX_STUCK_THREADS) {
-				/*
-				 *	!@#$% No more room.
-				 */
-				simple_unlock(&runq->lock);
-				splx(s);
-				return(TRUE);
-			    }
-			    /*
-			     *	Inline version of thread_reference
-			     * XXX - lock ordering problem here:
-			     * thread locks should be taken before runq
-			     * locks: just try and get the thread's locks
-			     * and ignore this thread if we fail, we might
-			     * have better luck next time.
-			     */
-			    if (simple_lock_try(&thread->lock)) {
-				    thread_ref_take(thread);
-				    thread_unlock(thread);
-				    stuck_threads[stuck_count++] = thread;
-			    }
-		    }
-		    count--;
+	for (pri = runq->low; pri <= MINPRI && runq->count > 0; pri++) {
+		q = runq->runq + pri;
+		for (thread = (thread_t) queue_first(q);
+		     !queue_end(q, (queue_entry_t) thread); thread = next) {
+			next = (thread_t) queue_next(&thread->links);
+			if ((thread->state & (TH_WAIT|TH_SUSP)) != 0 ||
+			    sched_tick - thread->sched_stamp <= 1)
+				continue;
+			remqueue(q, (queue_entry_t) thread);
+			runq->count--;
+			if (pri == DEPRESSPRI)
+				runq->depress_count--;
+			thread->runq = RUN_QUEUE_NULL;
+			enqueue_tail(stuck, (queue_entry_t) thread);
 		}
-		q++;
-	    }
+		if (queue_empty(q))
+			clrbit(pri, runq->bitmap);
 	}
+	runq->low = ffsbit(runq->bitmap);
 	simple_unlock(&runq->lock);
-	splx(s);
-
-	return(FALSE);
 }
 
 void
 do_thread_scan(void)
 {
-	spl_t			s;
-	register boolean_t	restart_needed = 0;
-	register thread_t	thread;
-#if	MACH_HOST
-	register processor_set_t	pset;
-#endif	/* MACH_HOST */
-
-	do {
-#if	MACH_HOST
-	    mutex_lock(&all_psets_lock);
-	    queue_iterate(&all_psets, pset, processor_set_t, all_psets) {
-		if (restart_needed = do_runq_scan(&pset->runq))
-			break;
-	    }
-	    mutex_unlock(&all_psets_lock);
-#else	/* MACH_HOST */
-	    restart_needed = do_runq_scan(&default_pset.runq);
-#endif	/* MACH_HOST */
+	queue_head_t	stuck;
+	thread_t	thread;
+	processor_set_t	pset;
+	spl_t		s;
 #if	NCPUS > 1
-	    if (!restart_needed)
-	    	restart_needed = do_runq_scan(&master_processor->runq);
-#endif	/*NCPUS > 1*/
+	int		i;
+#endif	/* NCPUS > 1 */
 
-	    /*
-	     *	Ok, we now have a collection of candidates -- fix them.
-	     */
+	queue_init(&stuck);
 
-	    while (stuck_count > 0) {
-		thread = stuck_threads[--stuck_count];
-		stuck_threads[stuck_count] = THREAD_NULL;
+	s = splsched();
+	simple_lock(&all_psets_list_lock);
+	queue_iterate(&all_psets, pset, processor_set_t, all_psets)
+		do_runq_scan(&pset->runq, &stuck);
+	simple_unlock(&all_psets_list_lock);
+#if	NCPUS > 1
+	for (i = 0; i < NCPUS; i++)
+		if (cpu_to_processor(i)->runq.count > 0)
+			do_runq_scan(&cpu_to_processor(i)->runq, &stuck);
+#endif	/* NCPUS > 1 */
+	splx(s);
+
+	while (!queue_empty(&stuck)) {
+		thread = (thread_t) dequeue_head(&stuck);
 		s = splsched();
 		thread_lock(thread);
-		if ((thread->state & (TH_WAIT|TH_SUSP)) == 0 &&
-		    sched_tick - thread->sched_stamp > 1) {
-			update_priority(thread);
-		}
+		thread_setrun(thread, TRUE, TAIL_Q);
 		thread_unlock(thread);
 		splx(s);
-		thread_deallocate(thread);
-	    }
-
-	} while (restart_needed);
+	}
 }
 		
 /*
