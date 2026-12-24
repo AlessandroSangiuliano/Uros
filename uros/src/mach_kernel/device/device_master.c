@@ -1788,6 +1788,13 @@ ds_master_device_intr_enable(
  * ⚠️ It is a bound per TASK and not per driver.  Every block driver is a
  * module inside one server, so that server asks as a single task for every
  * controller it owns.
+ *
+ * 🔴 AND A SLOT IS IN ITS TASK'S SHARE UNTIL IT CAN BE TAKEN AGAIN (#610).
+ * The bound counted the regions held, and a slot given back rests for a grace
+ * period first (#538): a task that gave its buffers back as fast as it asked
+ * for them had as many slots resting as it liked, the whole table, and what
+ * the bound was written for came back.  dma_reclaim_test's [9] and [10] do
+ * just that, and irq_claim_test, beside them, was told there was no room.
  */
 #define	DEVICE_MAX_DMA_REGIONS		64
 #define	DEVICE_MAX_REGIONS_PER_TASK	16
@@ -1827,6 +1834,15 @@ struct dma_region {
 	 */
 	uint64_t	id;
 	task_t		owner;		/* who allocated it; holds a ref */
+
+	/*
+	 * #610: the task whose share of the table the slot is in: the owner,
+	 * and after the free the one that was, until the slot can be taken
+	 * again (dma_share_locked()).  Compared with a task and never
+	 * followed: it holds no reference, and a task made where a dead one
+	 * was waits, at the most, for the slots that one gave back.
+	 */
+	task_t		share;
 
 	/*
 	 * #599: the device the owner allocated it for, or DEVICE_DMA_NO_BDF.
@@ -2060,6 +2076,47 @@ dma_ix_selftest(void)
 		       DMA_IX_TEST_PAGES, found, DMA_IX_TEST_PAGES, bad, absent);
 }
 
+/*
+ * With device_table_lock held, which it lets go while it waits: whether `me'
+ * may have one more slot of the table.  KERN_NO_ACCESS when it holds as many
+ * regions as it may, which no waiting mends.
+ *
+ * #610: a share full with the slots it has given back is another matter.  They
+ * rest until no reader can be in them (#538), a tick or two, and the task that
+ * gave them back waits for them here rather than take the others' -- or be
+ * refused, holding next to nothing.
+ *
+ * ⚠️ `kva' tells held from resting, and not `retiring': `kva' changes under
+ * the lock, and dma_slot_retired() clears the other two without it.  A slot
+ * that comes back while this counts is counted resting, and looked at again
+ * a tick later; it is never counted as held.
+ */
+static kern_return_t
+dma_share_locked(task_t me)
+{
+	unsigned int	i, held, resting;
+
+	for (;;) {
+		held = resting = 0;
+		for (i = 0; i < DEVICE_MAX_DMA_REGIONS; i++) {
+			if (dma_region[i].share != me)
+				continue;
+			if (dma_region[i].kva != 0)
+				held++;
+			else
+				resting++;
+		}
+		if (held >= DEVICE_MAX_REGIONS_PER_TASK)
+			return KERN_NO_ACCESS;
+		if (held + resting < DEVICE_MAX_REGIONS_PER_TASK)
+			return KERN_SUCCESS;
+
+		mutex_unlock(&device_table_lock);
+		tick_pause();
+		mutex_lock(&device_table_lock);
+	}
+}
+
 static kern_return_t
 dma_region_add(vm_offset_t kva, vm_size_t size, const vm_offset_t *pa,
 	       unsigned int npages, task_t task, vm_offset_t uva,
@@ -2069,8 +2126,9 @@ dma_region_add(vm_offset_t kva, vm_size_t size, const vm_offset_t *pa,
 	vm_offset_t	  *pa_copy;
 	struct dma_page_ix *ix;
 	task_t		   me = current_task();
-	unsigned int	   i, held = 0;
+	unsigned int	   i;
 	uint64_t	   id;
+	kern_return_t	   kr;
 
 	/* Before the lock: kalloc may block, and a mutex is not held across
 	 * anything that can (#538). */
@@ -2091,16 +2149,16 @@ dma_region_add(vm_offset_t kva, vm_size_t size, const vm_offset_t *pa,
 	/*
 	 * A ceiling per task, so a server that leaks buffers cannot take the
 	 * table from every other one -- counted under the lock, because the
-	 * count is what the lock exists to make true.
+	 * count is what the lock exists to make true.  And the lock is let go
+	 * if this has to wait for its own slots, before a free one is looked
+	 * for (#610).
 	 */
-	for (i = 0; i < DEVICE_MAX_DMA_REGIONS; i++)
-		if (dma_region[i].kva != 0 && dma_region[i].owner == me)
-			held++;
-	if (held >= DEVICE_MAX_REGIONS_PER_TASK) {
+	kr = dma_share_locked(me);
+	if (kr != KERN_SUCCESS) {
 		mutex_unlock(&device_table_lock);
 		kfree((vm_offset_t)pa_copy, npages * sizeof(vm_offset_t));
 		kfree((vm_offset_t)ix, npages * sizeof(struct dma_page_ix));
-		return KERN_NO_ACCESS;
+		return kr;
 	}
 
 	for (i = 0; i < DEVICE_MAX_DMA_REGIONS; i++)
@@ -2128,6 +2186,7 @@ dma_region_add(vm_offset_t kva, vm_size_t size, const vm_offset_t *pa,
 	r->uva = uva;
 	r->id = id = dma_region_next_id++;
 	r->owner = me;
+	r->share = me;
 	r->own_bdf = own_bdf;
 	task_reference(me);
 	if (task != TASK_NULL)
@@ -2231,7 +2290,8 @@ dma_region_drop(vm_offset_t kva, task_t owner, vm_size_t size, natural_t bdf,
 		r->task = TASK_NULL;
 		r->owner = TASK_NULL;
 		/* pa and npages stay: dma_region_of() reads them after the
-		 * kva test, and the callback is what frees them (#538). */
+		 * kva test, and the callback is what frees them (#538).  And
+		 * share stays: the slot is the owner's while it rests (#610). */
 		r->retiring = 1;
 		mutex_unlock(&device_table_lock);
 
@@ -3832,6 +3892,7 @@ dma_slot_retired(struct urmach_rcu_head *h)
 	r->pa = 0;
 	r->ix = 0;
 	r->npages = 0;
+	r->share = TASK_NULL;		/* no longer anyone's (#610) */
 	publish_barrier();
 	r->retiring = 0;
 }

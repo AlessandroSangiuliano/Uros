@@ -303,6 +303,15 @@ routine device_dma_identity(
  * and device_dma_map_user take the KERNEL address, and a caller that passed
  * this one to a second server would be passing a number that is private to one
  * device's domain.
+ *
+ * ⚠️ A task may hold so many buffers at once and no more (#535).  One more is
+ * refused with KERN_NO_ACCESS, as one for a device it has not claimed is, and
+ * asking again changes nothing until it gives one back.  KERN_NO_SPACE is the
+ * other tasks': their buffers fill the kernel's table, which may be over in a
+ * moment.  A buffer given back counts as its task's for a tick or two more,
+ * until its place can be taken again, and a task that has given back as many
+ * as it may hold is made to wait for that here (#610).  All of it is so of
+ * device_dma_alloc_sg too.
  */
 routine device_dma_alloc(
 		master_port	: mach_port_t;

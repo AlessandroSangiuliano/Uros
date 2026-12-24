@@ -808,6 +808,9 @@ a_claim_takes_its_grants(void)
  *		of a claim that was given a buffer blocks it whatever the claim
  *		did.
  *
+ * [9], [10] and [15] ask for buffers and give them back as fast as the kernel
+ * answers, and what that does to the others is a question of its own, [19].
+ *
  * ⚠️ In most boots the two threads do not meet inside the window, and an arm
  * passes whichever way the kernel does it.  The 610-widen-* patches hold each
  * window open, and what the ablations over them take out is caught here.
@@ -912,9 +915,9 @@ late_thread(void *arg)
 		return NULL;
 	}
 	/*
-	 * Until it is refused for want of the claim.  A table with no slot
-	 * free is not that: each buffer given back rests its slot for a grace
-	 * period (#538), and this gives them back as fast as it takes them.
+	 * Until it is refused for want of the claim.  A table the other tasks
+	 * have filled is not that.  This one's own slots, which rest for a
+	 * grace period once given back (#538), the kernel waits for ([19]).
 	 */
 	while (!l->stop) {
 		l->kr = late_buffer(l);
@@ -1277,6 +1280,68 @@ claimed_again_without_dma(void)
 		arm(15, what, kr_rev == KERN_SUCCESS && kr_again == KERN_SUCCESS
 		    && l.kr == KERN_NO_ACCESS && in == 0);
 	(void) cap_revoke(again.cap_id);
+}
+
+/*
+ * ── [19] What a task gives back is in its share until it is free (#610) ──
+ *
+ * The kernel bounds the slots of the table one task may hold, so that no task
+ * can leave the others none (#535), and a slot given back rests for a grace
+ * period before anyone may take it (#538).  The resting ones were counted in
+ * nobody's share.  A task that gave its buffers back as fast as it asked for
+ * them had the whole table resting, and whoever asked meanwhile was refused:
+ * irq_claim_test's one buffer, beside [9] and [10] above -- or a driver's,
+ * and its device with it.
+ *
+ * So this asks for twice the table, a buffer at a time, and gives each back at
+ * once.  The kernel makes it wait for its own slots, and it is never refused.
+ * Counted in nobody's share, they fill the table and refuse this task too.
+ * Scatter-gather ones, which are the quick ones: a contiguous buffer is looked
+ * for, and by the time it is found the last slot may be free.
+ *
+ * ⚠️ At one processor no slot rests -- there is no other processor to have a
+ * reader on -- and the arm passes with nothing to wait for.
+ */
+static void
+its_own_slots_are_its_own(void)
+{
+	static const char	what[] =
+		"a task that gives back takes no more than its share";
+	unsigned		total = 0, in_use = 0, ignore = 0, asked = 0;
+	struct reclaim_wait	w;
+	kern_return_t		kr;
+
+	kr = device_dma_table(device_port, &total, &in_use, &ignore, &ignore);
+	if (kr != KERN_SUCCESS || total == 0) {
+		printf("dma_reclaim:     the kernel would not say how big the "
+		       "table is (kr=%d)\n", (int)kr);
+		arm(19, what, 0);
+		return;
+	}
+	reclaim_wait_start(&w);
+	while (kr == KERN_SUCCESS && asked < 2 * total) {
+		vm_address_t		kva = 0, uva = 0, *list = NULL;
+		mach_msg_type_number_t	cnt = 0;
+		uint64_t		id = 0;
+
+		kr = device_dma_alloc_sg(device_port, DEVICE_DMA_NO_BDF, 1,
+					 mach_task_self(), &kva, &uva, &list,
+					 &cnt, &id);
+		if (list != NULL)
+			(void) vm_deallocate(mach_task_self(),
+					     (vm_address_t)list,
+					     cnt * sizeof(vm_address_t));
+		if (kr != KERN_SUCCESS)
+			break;
+		asked++;
+		kr = device_dma_free(device_port, DEVICE_DMA_NO_BDF, kva,
+				     REGION_BYTES);
+	}
+	printf("dma_reclaim:     %u buffers asked for one at a time and each "
+	       "given back at once, in %u ms, then kr=%d, in a table of %u "
+	       "slots with %u held before (#610)\n", asked,
+	       reclaim_wait_ms(&w), (int)kr, total, in_use);
+	arm(19, what, kr == KERN_SUCCESS);
 }
 
 static void
@@ -2004,6 +2069,7 @@ main(int argc, char **argv)
 		       "WRONG\n");
 		n_fail += 2;
 	}
+	its_own_slots_are_its_own();			/* #610: [19] */
 
 	judge_six_and_eight();
 
