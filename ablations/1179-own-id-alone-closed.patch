@@ -1,9 +1,8 @@
 Kind: ablation
 Issue: #1179
-Takes out: the ids of its group from what a claim closes -- the function's own numbers are, and the id that its requests carry goes on passing through, so before its first buffer the device reads all of memory
+Takes out: the ids of its group from what a claim closes -- the function's own numbers are, and the id that its requests carry goes on passing through, so before its first buffer the device reads all of memory; it is given no buffer after that, for the entries of the group are not alike
 Run: --iommu amd --bridge pcie --entry 70 600 -smp 1
 Expect: startup: iommu: [0-9]+ group\(s\) of [0-9]+ functions in all, .*: WRONG, a claim of one did not close them all
-Expect: edu_probe@[0-9a-f:.]+: WRONG -- before its first buffer the device was told to read memory at 0x100000, and nothing refused it: [1-9][0-9]* bytes of it came
 
 diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu.c b/uros/src/mach_kernel/x86_64/cpu/iommu.c
 index b4779e01d..7e986b81b 100644
