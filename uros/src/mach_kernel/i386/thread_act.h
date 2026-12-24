@@ -176,8 +176,6 @@ extern unsigned int urmach_state_count(int flavor);
 
 #define USER_REGS(ThrAct)	(&(ThrAct)->mact.pcb->iss)
 
-#define act_machine_state_ptr(ThrAct)	(thread_state_t)USER_REGS(ThrAct)
-
 
 #define	is_user_thread(ThrAct)	\
   	((USER_REGS(ThrAct)->efl & EFL_VM) \

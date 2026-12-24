@@ -167,8 +167,6 @@ typedef struct MachineThrAct {
 #define	USER_REGS(ThrAct)	((ThrAct)->mact.pcb->user)
 #endif	/* MACH_ASSERT */
 
-#define	act_machine_state_ptr(ThrAct)	((thread_state_t) USER_REGS(ThrAct))
-
 /*
  * Came from ring 3?  The saved code segment says so, and it is the segment
  * rather than the address that decides -- a kernel address in rip proves

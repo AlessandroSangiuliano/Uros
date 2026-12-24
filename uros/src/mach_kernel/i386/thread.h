@@ -200,13 +200,6 @@ extern void			db_task_start(void);
 #define	GET_RETURN_PC(addr)	(*((vm_offset_t *)addr - 1))
 
 /*
- * Defining this indicates that MD code will supply an exception()
- * routine, conformant with kern/exception.c (dependency alert!)
- * but which does wonderfully fast, machine-dependent magic.
- */
-#define MACHINE_FAST_EXCEPTION 1
-
-/*
  * MD Macro to fill up global stack state,
  * keeping the MD structure sizes + games private
  */
