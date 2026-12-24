@@ -2856,7 +2856,8 @@ update_priority(
 	}
 	else {
 		thread->cpu_usage += thread->cpu_delta;
-		thread->sched_usage += thread->sched_delta;
+		thread->sched_usage = sched_usage_sum(thread->sched_usage,
+						      thread->sched_delta);
 		shiftp = &wait_shift[ticks];
 		if (shiftp->shift2 > 0) {
 		    thread->cpu_usage =

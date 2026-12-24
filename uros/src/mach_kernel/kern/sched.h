@@ -110,6 +110,8 @@
 #include <mach_rt.h>
 #include <simple_clock.h>
 
+#include <stdint.h>
+
 #include <mach/policy.h>
 #include <kern/kern_types.h>
 #include <kern/queue.h>
@@ -245,6 +247,20 @@ extern unsigned	sched_tick;
 #define SCHED_SHIFT	7
 
 /*
+ *	#1189: usage stops at the most its 32 bits hold.  A thread that has a
+ *	processor to itself comes to 8/3 of a second's worth, 3.4e8 for each
+ *	thread runnable per processor: past 4.29e9 from thirteen on, where the
+ *	sum wrapped and the hog had the priority of a thread that hardly runs.
+ */
+static __inline__ unsigned
+sched_usage_sum(
+	unsigned	usage,
+	uint64_t	more)
+{
+	return more > (uint64_t) (~0U - usage) ? ~0U : usage + (unsigned) more;
+}
+
+/*
  *	thread_timer_delta adds to a thread's usage what it was charged
  *	since the last time, user and system (kern/cpu_time.h).
  */
@@ -255,8 +271,8 @@ MACRO_BEGIN							\
 								\
 	delta = cpu_time_delta(thread);				\
 	(thread)->cpu_delta += delta;				\
-	(thread)->sched_delta += delta * 			\
-			(thread)->processor_set->sched_load;	\
+	(thread)->sched_delta = sched_usage_sum((thread)->sched_delta, \
+		(uint64_t) delta * (thread)->processor_set->sched_load); \
 MACRO_END
 
 #if	SIMPLE_CLOCK
