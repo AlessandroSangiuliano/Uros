@@ -7695,8 +7695,9 @@ static void iommu_selftest(void)
 		kputs(" fault-log cases, ");
 		kputdec(wrong);
 		kputs(" wrong");
-		kputs(ok ? " — a device's refusals only ever go up, and one the"
-			   " log has no room to name is counted as unplaced\r\n"
+		kputs(ok ? " — a device's refusals only ever go up, a group's"
+			   " are one device's, and one the log has no room to"
+			   " name is counted as unplaced\r\n"
 			 : " — WRONG, a driver asking whether it was refused"
 			   " could be told no\r\n");
 	}

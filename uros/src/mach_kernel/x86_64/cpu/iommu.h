@@ -1162,7 +1162,7 @@ int iommu_fault_decode_check(unsigned *ran, unsigned *wrong,
  * #599: the per-device refusal count, asked about itself on a scratch table:
  * a table that is full counts a new device as unplaced rather than taking a
  * named one's slot, and a device refused twice counts two and keeps the last
- * address.
+ * address.  #1179: and so does a group, whichever of its ids was written down.
  */
 int iommu_fault_ledger_check(unsigned *ran, unsigned *wrong);
 
