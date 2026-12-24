@@ -7,9 +7,10 @@ Run: --entry 14 300 -smp 4
 Expect: act_test: \[53\] [0-9]+ tasks of 4 threads faulted together, and the zone of tasks read [0-9]+ before and [0-9]+ after [0-9]+ waits: they are still there
 
 diff --git a/uros/src/mach_kernel/kern/task.c b/uros/src/mach_kernel/kern/task.c
+index 123c8294e..e8ade5a4b 100644
 --- a/uros/src/mach_kernel/kern/task.c
 +++ b/uros/src/mach_kernel/kern/task.c
-@@ -1429,7 +1429,7 @@
+@@ -1503,7 +1503,7 @@ task_wait_locked(
  	register task_t		task)
  {
  	register queue_head_t	*list;
@@ -18,7 +19,7 @@ diff --git a/uros/src/mach_kernel/kern/task.c b/uros/src/mach_kernel/kern/task.c
  	register thread_t	thread, cur_thr;
  
  	cur_thr = current_thread();
-@@ -1465,14 +1465,16 @@
+@@ -1539,14 +1539,16 @@ task_wait_locked(
  				break;
  			}
  			thread = act_lock_thread(thr_act);
@@ -35,9 +36,9 @@ diff --git a/uros/src/mach_kernel/kern/task.c b/uros/src/mach_kernel/kern/task.c
  				task_unlock(task);
 -				act_deallocate(last_thr_act);
  				(void)thread_wait(thread);
- 				{
- 					extern void delay(int);
-@@ -1492,11 +1494,8 @@
+ 				w414_reaper_first(thr_act);
+ 				task_lock(task);
+@@ -1562,11 +1564,8 @@ task_wait_locked(
  	    	if (queue_end(list, (queue_entry_t)thr_act))
  			break;
  	}
@@ -51,13 +52,13 @@ diff --git a/uros/src/mach_kernel/kern/task.c b/uros/src/mach_kernel/kern/task.c
  
  kern_return_t 
 diff --git a/uros/src/mach_kernel/x86_64/sync/mutex.c b/uros/src/mach_kernel/x86_64/sync/mutex.c
+index 519e5ec79..85cd2ecf9 100644
 --- a/uros/src/mach_kernel/x86_64/sync/mutex.c
 +++ b/uros/src/mach_kernel/x86_64/sync/mutex.c
-@@ -140,24 +140,6 @@
- 		MUTEX_TRACE(m, MTR_LOCK_FAST, 0);
+@@ -141,24 +141,6 @@ _mutex_lock(mutex_t *m)
  		return;
  	}
--
+ 
 -#if	MUTEX_OWNER_TRACK
 -	/*
 -	 * 🔴 NOBODY WAKES A THREAD FROM ITS OWN MUTEX (#414).
@@ -75,6 +76,7 @@ diff --git a/uros/src/mach_kernel/x86_64/sync/mutex.c b/uros/src/mach_kernel/x86
 -		      "at %p and holds (#414)", (void *) m->own_thr, (void *) m,
 -		      (void *) m->own_pc);
 -#endif	/* MUTEX_OWNER_TRACK */
- 
+-
  	for (;;) {
  		/*
+ 		 * Announce a waiter, and take the word if it happened to be

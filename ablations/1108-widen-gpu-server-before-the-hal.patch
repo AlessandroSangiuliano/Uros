@@ -1,14 +1,14 @@
 Kind: widen
 Issue: #1108
-Holds open: gpu_server's first look for the HAL before the HAL has checked its name in -- gpu_server is started before the HAL in the default list, so it looks for the name before the HAL is even started, as it did under KVM at four and six processors in 8 boots of the union's merge test (06/12, run 47682576913).  A wait that counts its tries runs out there; a wait on the check-in finds the HAL (#696)
+Holds open: the time from gpu_server's first look for the HAL to the HAL's check-in, until gpu_server has stopped waiting for it -- gpu_server is started before the HAL in the default list, so it looks for the name before the HAL is even started, as it did under KVM at four and six processors in 8 boots of the union's merge test (06/12, run 47682576913), and the HAL holds its check-in until gpu_server has checked in a name of its own, which it does when it goes on without the HAL, or for 50 sleeps of 100 ms.  A wait that counts its tries runs out there; a wait on the check-in finds the HAL (#696).  It was the order of the list alone, and the two hundred yields of 1108-hal-wait-counts-yields had to run out within the HAL's start: under TCG they did not, nor under KVM on GitHub's runners in the weekly sweeps of 13/12 and 20/12 (#1156)
 Premise: gpu_server: the HAL has not checked in yet, so its check-in is waited for
-Note: the HAL is started right after gpu_server with its flags as they are, so it starts bootfb on the display as in the default list; gpu_server's request for the display is answered once the HAL's discovery is over, the HAL entering its message loop only then.
+Note: the HAL is started right after gpu_server with its flags as they are, so it starts bootfb on the display as in the default list; gpu_server's request for the display is answered once the HAL's discovery is over, the HAL entering its message loop only then.  A gpu_server that waits for the check-in never goes on without the HAL, so the fixed tree's boot is the whole hold longer, five seconds and more.  The block server and dma_reclaim_test give the HAL's name up after 100 sleeps of 100 ms, twice the hold; bootstrap starts hal_bar_test, which looks once, when the block server has registered the disk.
 
 diff --git a/uros/src/servers/bootstrap/CMakeLists.txt b/uros/src/servers/bootstrap/CMakeLists.txt
-index 570b679e5..5408a6da4 100644
+index 0b5384176..7401a4afa 100644
 --- a/uros/src/servers/bootstrap/CMakeLists.txt
 +++ b/uros/src/servers/bootstrap/CMakeLists.txt
-@@ -742,7 +742,7 @@ if(NOT UROS_TARGET_ARCH STREQUAL "i386")
+@@ -772,7 +772,7 @@ if(NOT UROS_TARGET_ARCH STREQUAL "i386")
           CONTENT "name_server name_server\ncap_server cap_server\n-D char_server char_server\ninput_test input_test 4 8\n")
    else()
    file(GENERATE OUTPUT ${_CONF}
@@ -17,3 +17,77 @@ index 570b679e5..5408a6da4 100644
    endif()
    endif()
  
+diff --git a/uros/src/servers/gpu_server/main.c b/uros/src/servers/gpu_server/main.c
+index 673dabff1..e5d8ebf19 100644
+--- a/uros/src/servers/gpu_server/main.c
++++ b/uros/src/servers/gpu_server/main.c
+@@ -406,6 +406,21 @@ main(int argc, char **argv)
+ 		const gpu_module_ops_t *modules[2] = { &display_module_ops, NULL };
+ 
+ 		hal_port = wait_for_hal();
++		/* 1108-widen-gpu-server-before-the-hal: a gpu_server that has
++		 * stopped waiting without the HAL says so, by a name of its own,
++		 * and the HAL checks in then */
++		if (hal_port == MACH_PORT_NULL) {
++			mach_port_t	w1108 = MACH_PORT_NULL;
++			mach_port_t	sig = MACH_PORT_NULL;
++
++			if (mach_port_allocate(mach_task_self(),
++				MACH_PORT_RIGHT_RECEIVE, &w1108) == KERN_SUCCESS &&
++			    mach_port_insert_right(mach_task_self(), w1108,
++				w1108, MACH_MSG_TYPE_MAKE_SEND) == KERN_SUCCESS &&
++			    urmach_netname_signature(&sig) == KERN_SUCCESS)
++				(void)netname_check_in(name_server_port,
++					"gpu-waits-no-more-1108", sig, w1108);
++		}
+ 		gpu_core_run_discovery(modules, 1, hal_port);
+ 	}
+ #else
+diff --git a/uros/src/servers/hal_server/hal_server.c b/uros/src/servers/hal_server/hal_server.c
+index 4526eabc6..5b197b0d4 100644
+--- a/uros/src/servers/hal_server/hal_server.c
++++ b/uros/src/servers/hal_server/hal_server.c
+@@ -34,6 +34,7 @@
+ 
+ #include <mach.h>
+ #include <mach/mach_traps.h>
++#include <mach/thread_switch.h>	/* 1108-widen-gpu-server-before-the-hal */
+ #include <mach/bootstrap.h>
+ #include <mach/mach_port.h>
+ #include <mach/message.h>
+@@ -470,6 +471,35 @@ main(int argc, char **argv)
+ 		return 1;
+ 	}
+ 
++	/*
++	 * 1108-widen-gpu-server-before-the-hal: the HAL's name is held until
++	 * gpu_server has stopped waiting for it, or for fifty sleeps of 100 ms:
++	 * a gpu_server that waits for the check-in never stops before it.  The
++	 * block server and dma_reclaim_test give the name up after a hundred
++	 * sleeps as long, so on any host this ends first.
++	 */
++	{
++		mach_port_t	gone = MACH_PORT_NULL;
++		int		tries;
++
++		for (tries = 0; tries < 50; tries++) {
++			if (netname_look_up(name_server_port, "",
++					    "gpu-waits-no-more-1108", &gone) ==
++			    KERN_SUCCESS)
++				break;
++			(void)thread_switch(MACH_PORT_NULL, SWITCH_OPTION_WAIT,
++					    100);
++		}
++		if (tries < 50)
++			printf("hal: #1108 widen: held its name until gpu_server "
++			       "had stopped waiting for it, %d sleeps of 100 ms\n",
++			       tries);
++		else
++			printf("hal: #1108 widen: held its name for 50 sleeps of "
++			       "100 ms, and gpu_server had not stopped waiting "
++			       "for it\n");
++	}
++
+ 	/* Publish in name_server so driver servers can find us. */
+ 	/* #744: signed with a port only this task holds -- mach_task_self()
+ 	 * gave the name server a send right to this task's port. */
