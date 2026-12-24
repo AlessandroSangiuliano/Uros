@@ -1,9 +1,10 @@
 Kind: ablation
 Issue: #610
 Over: 610-widen-regions-on-this-board.patch
-Takes out: the domain a device was left in found again by its next grant -- it is given another each time, and the slots of the table, sixteen, run out
+Takes out: the domain a device was left in found again by its next grant -- it is given another each time, and what it is granted there is looked for in the one it rests in: the end of its claim leaves it in the new one, and a buffer is freed with the grant standing
 Run: --iommu intel --edu --entry 16 600 -smp 4
-Expect: dma_reclaim: [0-9]+ of [0-9]+ arms passed -- WRONG
+Expect: startup: iommu: [0-9a-f:.]+ was closed, given a domain, and released from it: .* -- WRONG, it was not released
+Expect: device: WRONG, a DMA buffer at 0x[0-9a-f]+ is freed while a device's grant of it stands
 
 diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu.c b/uros/src/mach_kernel/x86_64/cpu/iommu.c
 index fe89eeb11..133c661dc 100644
