@@ -392,37 +392,6 @@ load_context(
 }
 
 /*
- * Number of times we needed to swap an activation back in before
- * switching to it.
- */
-int switch_act_swapins = 0;
-
-/*
- * machine_switch_act
- *
- * Machine-dependent details of activation switching.  Called with
- * RPC locks held and preemption disabled.
- */
-void
-machine_switch_act( 
-	thread_t	thread,
-	thread_act_t	old,
-	thread_act_t	new,
-	unsigned	cpu)
-{
-	/*
-	 *	Switch the vm, ast and pcb context. 
-	 *	Save FP registers if in use and set TS (task switch) bit.
-	 */
-	fpu_save_context(thread);
-
-	ast_context(new, cpu);
-
-	PMAP_SWITCH_CONTEXT(old, new, cpu);
-	act_machine_switch_pcb(new);
-}
-
-/*
  * Switch to a new thread.
  * Save the old thread`s kernel state or continuation,
  * and return it.

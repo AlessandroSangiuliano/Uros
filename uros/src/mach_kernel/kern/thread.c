@@ -900,7 +900,6 @@ thread_init(
 	thr_sh_template.cpu_usage = 0;
 	thr_sh_template.sched_usage = 0;
 	/* thr_sh_template.sched_stamp (later) */
-	thr_sh_template.sched_change_stamp = 1;
 
 	thr_sh_template.vm_privilege = FALSE;
 
@@ -2540,11 +2539,6 @@ thread_priority_locked(
 		mp_enable_preemption();
 	    }
 	}
-	/* Timestamp the change so any saved priorities due to priority
-	 * inheritance will be out of date.
-	 */
-	thread->sched_change_stamp++;
-
 	if (set_max)
 	    thread->max_priority = priority;
     }

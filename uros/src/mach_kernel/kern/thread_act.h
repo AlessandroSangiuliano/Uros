@@ -213,17 +213,6 @@ typedef struct thread_activation {
 	 */
 	struct thread_activation *higher, *lower;
 
-	/* Saved policy and priority of shuttle if changed to migrate into
-	 * higher-priority or more real-time task.  Only valid if
-	 * saved_sched_stamp is nonzero and equal to the sched_change_stamp
-	 * in the thread_shuttle.  (Otherwise, the policy or priority has
-	 * been explicitly changed in the meantime, and the saved values
-	 * are invalid.)
-	 */
-	policy_t	saved_policy;
-	integer_t	saved_base_priority;
-	unsigned int	saved_sched_change_stamp;
-
 	/*** Control information ***/
 
 	/* Number of outstanding suspensions on this activation.  */
@@ -325,44 +314,6 @@ typedef struct thread_activation {
 
 #define THR_ACT_NULL ((thread_act_t)0)
 
-#if THREAD_SWAPPER
-/*
- * Encapsulate the actions needed to ensure that next lower act on
- * RPC chain is swapped in.  Used at base spl; assumes rpc_lock()
- * of thread is held; if port is non-null, assumes its ip_lock()
- * is also held.
- */
-#define act_switch_swapcheck(thread, port)			\
-MACRO_BEGIN							\
-	thread_act_t __act__ = thread->top_act;			\
-								\
-	while (__act__->lower) {				\
-		thread_act_t __l__ = __act__->lower;		\
-								\
-		if (__l__->swap_state == TH_SW_IN ||		\
-			__l__->swap_state == TH_SW_UNSWAPPABLE)	\
-			break;					\
-		/*						\
-		 * XXX - Do we need to reference __l__?  	\
-		 */						\
-		if (port)					\
-			ip_unlock(port);			\
-		if (!thread_swapin_blocking(__l__))		\
-			panic("act_switch_swapcheck: !active");	\
-		if (port)					\
-			ip_lock(port);				\
-		if (__act__->lower == __l__)			\
-			break;					\
-	}							\
-MACRO_END
-
-#else	/* !THREAD_SWAPPER */
-
-#define act_switch_swapcheck(thread, port)
-
-#endif	/* !THREAD_SWAPPER */
-
-
 /* Exported to world */
 
 extern kern_return_t	act_create(struct task *, vm_offset_t, vm_size_t,
@@ -460,7 +411,6 @@ extern thread_act_t	thread_lock_act(thread_t);
 extern void		thread_unlock_act(thread_t);
 extern void		act_attach(thread_act_t, thread_t);
 extern void		act_execute_returnhandlers(void);
-extern void		act_detach(thread_act_t);
 extern void		act_free(thread_act_t);
 
 /* machine-dependent functions */

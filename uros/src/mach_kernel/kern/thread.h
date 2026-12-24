@@ -446,10 +446,6 @@ typedef struct thread_shuttle {
 	unsigned int	sched_usage;	/* load-weighted cpu usage [sched] */
 	unsigned int	sched_stamp;	/* last time priority was updated */
 	unsigned int	sleep_stamp;	/* last time in TH_WAIT state */
-	unsigned int	sched_change_stamp;
-					/* last time priority or policy was
-					   explicitly changed (not the same
-					   units as sched_stamp!) */
 	int		unconsumed_quantum;	/* leftover quantum (RR/FIFO) */
 
 	/* VM global variables */

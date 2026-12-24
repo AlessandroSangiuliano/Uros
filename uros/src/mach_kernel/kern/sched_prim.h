@@ -544,15 +544,6 @@ extern void	machine_kernel_stack_init(
 extern void	load_context(
 			thread_t	thread);
 
-extern thread_act_t	switch_act(
-				thread_act_t	act);
-
-extern void	machine_switch_act(
-			thread_t	thread,
-			thread_act_t	old,
-			thread_act_t	new,
-			unsigned	cpu);
-
 /*
  *	These functions are either defined in kern/thread.c
  *	or are defined directly by machine-dependent code.

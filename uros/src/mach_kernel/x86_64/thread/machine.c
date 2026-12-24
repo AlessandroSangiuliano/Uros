@@ -202,11 +202,10 @@ act_machine_switch_pcb(thread_act_t thr_act)
 	 * which is a CPUID (#439) -- and an APIC id besides, where tss[] is
 	 * indexed by number (#663).
 	 *
-	 * This runs on every context switch -- switch_context() and
-	 * machine_switch_act() are its only callers here -- and CPUID is
+	 * This runs on every context switch, and CPUID is
 	 * unconditionally serialising, and under KVM an exit to the hypervisor.
 	 * The processor's own block has held the number since percpu_activate()
-	 * was handed it.  Both callers are scheduler paths, so that block exists.
+	 * was handed it, before the first switch.
 	 *
 	 * 🔑 Found by enumerating the class after taking two of these off the
 	 * shootdown path, rather than by noticing this one: an instruction that
@@ -678,46 +677,6 @@ machine_kernel_stack_init(thread_t thread, void (*continuation)(void))
 		     pcb->ctx.fpu_area, (uint64_t) (uintptr_t) &pcb->user_frame);
 	pcb->ctx.fpu_switch = keep_fpu_switch;
 	(void) continuation;
-}
-
-/*
- * A thread has changed which activation is on top.  The address space may
- * change with it -- an activation can be borrowing another task's map -- so
- * this is where the processor is told, and the new activation's frame and
- * floating-point area become the current ones.
- */
-void
-machine_switch_act(thread_t thread, thread_act_t old, thread_act_t new,
-		   unsigned cpu)
-{
-	(void) old;
-	(void) cpu;
-
-	/*
-	 * 🔴 Only an activation built for THIS thread (#770).
-	 *
-	 * A pcb holds its thread's switch state (ctx.rsp, on that thread's
-	 * stack) and the stack the entries run C on (ctx.entry_stack), both
-	 * decided by context_init() for the thread the activation was created
-	 * with -- the frame belongs to the activation, as on i386, but here the
-	 * stack does too.  So an activation run by another thread would hand
-	 * the processor that other thread's stack, on this switch and on every
-	 * switch after it.  Nothing does it: thread pools are never filled,
-	 * since thread_activation_create() has no MIG routine (#783).  If it
-	 * ever happens it stops here, by name, rather than on someone else's
-	 * stack.
-	 */
-	if (new->mact.pcb != PCB_NULL
-	    && new->mact.pcb->ctx.entry_stack
-	       != (uint64_t) thread->kernel_stack + KERNEL_STACK_SIZE)
-		panic("machine_switch_act: activation %p was built for another "
-		      "thread's stack (%p, not this thread's %p): an activation "
-		      "runs only on the thread it was created with (#770)",
-		      (void *) new, (void *) new->mact.pcb->ctx.entry_stack,
-		      (void *) ((uint64_t) thread->kernel_stack
-				+ KERNEL_STACK_SIZE));
-
-	act_machine_switch_pcb(new);
 }
 
 /*
