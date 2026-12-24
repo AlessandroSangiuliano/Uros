@@ -1,0 +1,29 @@
+Kind: ablation
+Issue: #610
+Takes out: the kind scope_covers() asks and whether the scope's numbers are the device's own -- an I/O APIC's, an HPET's or a namespace's scope, and the first bridge of a route that ends nowhere, cover the function at their numbers again, so an uncovered function is given a domain no engine reads
+Run: --entry 0 300 -smp 1
+Expect: coverage cases on literal tables, [1-9][0-9]* wrong — WRONG
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu.c b/uros/src/mach_kernel/x86_64/cpu/iommu.c
+index 067315e14..e964ec151 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/iommu.c
++++ b/uros/src/mach_kernel/x86_64/cpu/iommu.c
+@@ -2560,7 +2560,7 @@ static int scope_holds(const struct iommu_scope *s, uint16_t segment,
+ {
+ 	uint32_t want, first, last;
+ 
+-	if (s->segment != segment || !s->located)
++	if (s->segment != segment)
+ 		return 0;
+ 	if (s->below_first != 0 && bus >= s->below_first && bus <= s->below_last)
+ 		return 1;
+@@ -2592,8 +2592,7 @@ static int scope_holds(const struct iommu_scope *s, uint16_t segment,
+ static int scope_covers(const struct iommu_scope *s, uint16_t segment,
+ 			uint8_t bus, uint8_t dev, uint8_t func)
+ {
+-	return (s->kind == IOMMU_SCOPE_ENDPOINT || s->kind == IOMMU_SCOPE_BRIDGE)
+-	    && scope_holds(s, segment, bus, dev, func);
++	return scope_holds(s, segment, bus, dev, func);
+ }
+ 
+ /*

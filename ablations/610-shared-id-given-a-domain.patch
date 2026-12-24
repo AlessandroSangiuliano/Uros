@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #610
+Takes out: the look at whose id a function's requests carry when it is given a domain -- one behind a PCI bridge has a domain under its own numbers, and its DMA goes through the bridge's entry
+Run: --iommu intel --entry 16 600 -smp 1 -device pcie-root-port,id=rp1,chassis=9,slot=9 -device pcie-pci-bridge,id=pb1,bus=rp1 -device edu,bus=pb1,addr=3 -device i82801b11-bridge,id=db1 -device edu,bus=db1,addr=4
+Expect: startup: iommu: [0-9]+ function\(s\) share the id their requests carry.*WRONG, one was given a domain or a remapped message
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu.c b/uros/src/mach_kernel/x86_64/cpu/iommu.c
+index 067315e14..666dcf159 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/iommu.c
++++ b/uros/src/mach_kernel/x86_64/cpu/iommu.c
+@@ -4401,7 +4401,8 @@ static struct device_domain *domain_open(uint16_t bdf, int identity)
+ 	 * the identity request and the claim to be confined are refused with
+ 	 * it; said once a device.
+ 	 */
+-	if (!polices_alone(bdf)) {
++	if (iommu_unit_for(0, (uint8_t)(bdf >> 8), (uint8_t)((bdf >> 3) & 0x1F),
++			   (uint8_t)(bdf & 7)) < 0) {
+ 		if (say_once(bdf)) {
+ 			uint16_t as;
+ 

@@ -30,6 +30,7 @@
 #include <cpu/pci_cfg.h>
 #include <cpu/pci_msix.h>
 #include <cpu/pci_msi.h>	/* #977: a message without a table */
+#include <cpu/pci_tree.h>	/* #610: whose id a request carries */
 #include "pci_bar.h"		/* #457: the decode, in the kernel too */	/* #457: a device's own MSI-X table */
 #include <device/device_machdep.h>
 #include <device/pci.h>		/* #457: the capability list */	/* #457: claim a line as a driver does */
@@ -6640,6 +6641,28 @@ static void pci_cfg_selftest(void)
  */
 #define	PCI_CAP_SEEN_MAX	16
 
+/*
+ * #610: the bridges, out of a configuration space written in pci_tree.c: most
+ * boards booted here have a PCI Express port or no bridge at all, and what a
+ * conventional bridge or a PCI Express to PCI one does to an id would be asked
+ * of none.
+ */
+static void pci_tree_selftest(void)
+{
+	unsigned ran = 0, wrong = 0;
+	int ok = pci_tree_check(&ran, &wrong);
+
+	kputs("UrMach x86-64: pci tree: ");
+	kputdec(ran);
+	kputs(" questions of a literal configuration space, ");
+	kputdec(wrong);
+	kputs(" wrong");
+	kputs(ok ? " — the buses behind each bridge, and the id a function's"
+		   " requests carry past it (#610)\r\n"
+		 : " — WRONG, a function whose requests carry another's id would"
+		   " be given a domain its DMA does not go through (#610)\r\n");
+}
+
 static void pci_cap_selftest(void)
 {
 	unsigned	listed = 0;	/* capabilities the devices list  */
@@ -6931,6 +6954,38 @@ static void pci_cap_selftest(void)
  */
 
 /*
+ * A function's bus, device and function, BB:DD.F in hexadecimal, as the lines
+ * of the kernel's own printf name one: these were decimal, and one boot called
+ * a device 0:20.0 and 00:14.0 (#610).
+ */
+static void kputbdf(unsigned bus, unsigned dev, unsigned func)
+{
+	static const char digit[] = "0123456789abcdef";
+	const char name[] = {
+		digit[(bus >> 4) & 0xFu], digit[bus & 0xFu], ':',
+		digit[(dev >> 4) & 0xFu], digit[dev & 0xFu], '.',
+		digit[func & 0xFu], 0
+	};
+
+	kputs(name);
+}
+
+/*
+ * A scope's device after a space, or, of a range, as AMD's tables give one, its
+ * first and its last (#610): it read as its first device alone.
+ */
+static void scope_say(const struct iommu_scope *sc)
+{
+	kputs(" ");
+	kputbdf(sc->bus, sc->dev, sc->func);
+	if (sc->last_bus == sc->bus && sc->last_dev == sc->dev
+	    && sc->last_func == sc->func)
+		return;
+	kputs("-");
+	kputbdf(sc->last_bus, sc->last_dev, sc->last_func);
+}
+
+/*
  * #598: waits sent through each intel queue under -I, one submission each --
  * more than the 256 slots of its ring, so the tail goes round it on the real
  * engine at least once.
@@ -7001,8 +7056,10 @@ static void iommu_selftest(void)
 		if (ok) {
 			kputs(" — each entry stepped by its own length, an ACPI"
 			      "-named device by its UID, no device named"
-			      " that the entries do not name (#681), and each"
-			      " with the pass bits its entry gives (#684)\r\n");
+			      " that the entries do not name (#681), each"
+			      " with the pass bits its entry gives (#684), and"
+			      " with the id an alias entry says it sends as"
+			      " (#610)\r\n");
 		} else {
 			kputs(" — WRONG, the walk misread ");
 			kputs(which ? which : "a block");
@@ -7029,13 +7086,36 @@ static void iommu_selftest(void)
 		if (ok) {
 			kputs(" — a DRHD or RMRR short of its fixed part makes"
 			      " the walk inexact, a DRHD's size is read from its"
-			      " four bits, and each engine keeps its PCI segment"
-			      " (#683)\r\n");
+			      " four bits, each engine keeps its PCI segment"
+			      " (#683), and a scope's path is followed through"
+			      " its bridges to the device (#610)\r\n");
 		} else {
 			kputs(" — WRONG, the walk misread ");
 			kputs(which ? which : "a block");
 			kputs(" (#683)\r\n");
 		}
+	}
+
+	/*
+	 * #610: and AMD's memory definition blocks, which no board here has:
+	 * a region's flags, its segment and "for every device" were all
+	 * dropped, so one no device may reach read as one its devices must.
+	 */
+	{
+		unsigned ran = 0, wrong = 0;
+		int ok = iommu_ivmd_check(&ran, &wrong);
+
+		kputs("UrMach x86-64: ");
+		kputdec(ran);
+		kputs(" literal IVMD blocks read, ");
+		kputdec(wrong);
+		kputs(" wrong");
+		kputs(ok ? " — a region with its segment, its devices or every"
+			   " one, and what they may do there, never included"
+			   " (#610)\r\n"
+			 : " — WRONG, a region no device may reach would be"
+			   " mapped for one, or one it must would not (#610)"
+			   "\r\n");
 	}
 
 	/*
@@ -7131,11 +7211,13 @@ static void iommu_selftest(void)
 		kputs(" iommu page-table walks, ");
 		kputdec(wrong);
 		kputs(" wrong");
-		kputs(ok ? " — both formats built and read back, each damaged"
+		kputs(ok ? " — both formats built and read back, their entries"
+			   " where an engine looks for them (#610), each damaged"
 			   " in every way its own format allows, and amd's"
 			   " level skipping followed once and refused once\r\n"
 			 : " — WRONG, a table this kernel built does not read"
-			   " back the way it was written\r\n");
+			   " back the way it was written, or its entries are"
+			   " not where an engine looks for them\r\n");
 	}
 
 	/* #598's C7, on every board for the same reason. */
@@ -7222,6 +7304,175 @@ static void iommu_selftest(void)
 			   " identity frame is held to the reach (#417, #610)\r\n"
 			 : " — WRONG, a device would be given an address it"
 			   " cannot reach, or one in use (#417)\r\n");
+	}
+
+	/*
+	 * #610: what a revoke takes back, on scratch domains in both formats:
+	 * the scatter-gather grant whose first frame lies just below the
+	 * interrupt range was refused whole, and its pages freed still mapped.
+	 */
+	{
+		unsigned ran = 0, wrong = 0;
+		int ok = iommu_grant_take_back_check(&ran, &wrong);
+
+		kputs("UrMach x86-64: ");
+		kputdec(ran);
+		kputs(" grants taken back from scratch domains, ");
+		kputdec(wrong);
+		kputs(" wrong");
+		kputs(ok ? " — every page of each out of the device's reach and"
+			   " the page beside it still within it, a"
+			   " scatter-gather grant whose first frame lies just"
+			   " below the interrupt range among them (#610)\r\n"
+			 : " — WRONG, a revoke would leave a device reaching"
+			   " pages that are freed next, or take a page it was"
+			   " not given (#610)\r\n");
+	}
+
+	/*
+	 * #610: a grant that fails once it has mapped, which no boot that goes
+	 * well makes a device's own do.
+	 */
+	{
+		unsigned ran = 0, wrong = 0;
+		int ok = iommu_failed_grant_check(&ran, &wrong);
+
+		kputs("UrMach x86-64: ");
+		kputdec(ran);
+		kputs(" grants on scratch domains, their flush or their third"
+		      " page refused, ");
+		kputdec(wrong);
+		kputs(" wrong");
+		kputs(ok ? " — what each had mapped is out of the device's reach"
+			   " and then flushed, and one that could not be taken"
+			   " back stands until a revoke takes it (#610)\r\n"
+			 : " — WRONG, a grant that failed would leave a device"
+			   " reaching pages that are freed next (#610)\r\n");
+	}
+
+	/*
+	 * #610: the domain ids -- pass-through's was the first device
+	 * domain's, and a domain opened after a release took a live one's.
+	 */
+	{
+		unsigned ran = 0, wrong = 0;
+		int ok = iommu_domain_id_check(&ran, &wrong);
+
+		kputs("UrMach x86-64: ");
+		kputdec(ran);
+		kputs(" domain id cases, ");
+		kputdec(wrong);
+		kputs(" wrong");
+		kputs(ok ? " — a new domain's id is never zero, pass-through's"
+			   " or a live one's, and never one its engines cannot"
+			   " hold by their CAP.ND (#610)\r\n"
+			 : " — WRONG, two domains would share an id, and an"
+			   " engine serve one of them the other's cached"
+			   " translations (#610)\r\n");
+	}
+
+	/*
+	 * #610: and the memory firmware reserves for a device, which was
+	 * recorded, printed below, and in no domain.
+	 */
+	{
+		unsigned ran = 0, wrong = 0;
+		int ok = iommu_region_check(&ran, &wrong);
+
+		kputs("UrMach x86-64: ");
+		kputdec(ran);
+		kputs(" reserved-region cases on literal tables, ");
+		kputdec(wrong);
+		kputs(" wrong");
+		kputs(ok ? " — a device's own are mapped one to one in its"
+			   " domain, no address or grant lies over them, a"
+			   " release leaves them, and one a domain cannot hold"
+			   " leaves the device without a domain (#610)\r\n"
+			 : " — WRONG, a device given a domain would lose the"
+			   " memory its firmware runs it in, or reach memory it"
+			   " never may (#610)\r\n");
+	}
+
+	/*
+	 * #610: which engine covers a function -- an I/O APIC's, an HPET's or
+	 * a namespace's scope, or a route's first hop, counted as covering.
+	 */
+	{
+		unsigned ran = 0, wrong = 0;
+		int ok = iommu_coverage_check(&ran, &wrong);
+
+		kputs("UrMach x86-64: ");
+		kputdec(ran);
+		kputs(" coverage cases on literal tables, ");
+		kputdec(wrong);
+		kputs(" wrong");
+		kputs(ok ? " — a function is covered by the scope that names it,"
+			   " a range, a bridge above it or the rest of its"
+			   " segment, and not by an I/O APIC's, an HPET's or a"
+			   " namespace's numbers, nor by a route that ends"
+			   " nowhere (#610)\r\n"
+			 : " — WRONG, a device behind no engine would be given a"
+			   " domain no engine reads, its DMA reaching physical"
+			   " memory at the address it was told (#610)\r\n");
+	}
+
+	/*
+	 * #610: and which ids pass through under -I before anybody claims their
+	 * device: all of a bus's did, and AMD's 65536.
+	 */
+	{
+		unsigned ran = 0, wrong = 0;
+		int ok = iommu_ids_check(&ran, &wrong);
+
+		kputs("UrMach x86-64: ");
+		kputdec(ran);
+		kputs(" questions of which ids pass through, ");
+		kputdec(wrong);
+		kputs(" wrong");
+		kputs(ok ? " — a function's, the one it sends as and one the"
+			   " tables name by itself, and no other (#610)\r\n"
+			 : " — WRONG, a device sending under an id nobody has"
+			   " would go round its domain (#610)\r\n");
+	}
+
+	/*
+	 * #610: and whose id its requests carry, by the IVRS's alias entries
+	 * and past a bridge: such a function was given a domain of its own.
+	 */
+	{
+		unsigned ran = 0, wrong = 0;
+		int ok = iommu_alias_check(&ran, &wrong);
+
+		kputs("UrMach x86-64: ");
+		kputdec(ran);
+		kputs(" questions of whose id a function sends as, ");
+		kputdec(wrong);
+		kputs(" wrong");
+		kputs(ok ? " — another's by an alias entry or past a bridge, and"
+			   " its own where nothing else sends it (#610)\r\n"
+			 : " — WRONG, a function would be given a domain that its"
+			   " own requests do not go through (#610)\r\n");
+	}
+
+	/*
+	 * #610: an attach whose invalidation failed left the new entry in
+	 * place, and its id free for the next domain.
+	 */
+	{
+		unsigned ran = 0, wrong = 0;
+		int ok = iommu_attach_undo_check(&ran, &wrong);
+
+		kputs("UrMach x86-64: ");
+		kputdec(ran);
+		kputs(" attaches whose invalidation fails, on entries of the"
+		      " boot's own, ");
+		kputdec(wrong);
+		kputs(" wrong");
+		kputs(ok ? " — the entry that was there is back and forgotten,"
+			   " and an attach that cannot be sure of it says so"
+			   " (#610)\r\n"
+			 : " — WRONG, a device would be left in a domain nobody"
+			   " records, its id given to the next (#610)\r\n");
 	}
 
 	/* #599: the per-device refusal count, on a scratch table. */
@@ -7460,12 +7711,7 @@ static void iommu_selftest(void)
 				const struct iommu_scope *sc
 					= iommu_scope(u->scope_first + s);
 
-				kputs(" ");
-				kputdec(sc->bus);
-				kputs(":");
-				kputdec(sc->dev);
-				kputs(".");
-				kputdec(sc->func);
+				scope_say(sc);
 				if (sc->kind == IOMMU_SCOPE_IOAPIC)
 					kputs("(ioapic)");
 				else if (sc->kind == IOMMU_SCOPE_HPET)
@@ -7481,13 +7727,32 @@ static void iommu_selftest(void)
 				else if (sc->kind == IOMMU_SCOPE_NAMESPACE)
 					kputs("(acpi)");
 				/*
-				 * A path longer than one hop means the bus
-				 * above is where the ROUTE starts, not where
-				 * the device is.  Said here rather than
-				 * silently, because the two look identical.
+				 * A path longer than one hop was followed to
+				 * the device; where a bridge of it is not
+				 * there, the bus above is where the ROUTE
+				 * starts (#610).  Said, because the two look
+				 * identical.
 				 */
-				if (sc->depth > 1)
+				if (!sc->located)
+					kputs("(a route that ends nowhere)");
+				else if (sc->depth > 1)
 					kputs("(behind bridges)");
+				if (sc->below_first != 0) {
+					kputs("(buses ");
+					kputdec(sc->below_first);
+					kputs("-");
+					kputdec(sc->below_last);
+					kputs(")");
+				}
+				if (sc->aliased) {
+					kputs("(sends as ");
+					kputdec(sc->alias >> 8);
+					kputs(":");
+					kputdec((sc->alias >> 3) & 0x1F);
+					kputs(".");
+					kputdec(sc->alias & 7);
+					kputs(")");
+				}
 				/*
 				 * #684: what its IVRS entry says it may
 				 * assert -- Table 106's INITPass, EIntPass,
@@ -7676,18 +7941,42 @@ static void iommu_selftest(void)
 		const struct iommu_reserved *r = iommu_reserved(i);
 
 		/*
-		 * The regions firmware left devices running in.  Reported one
-		 * by one rather than counted, because stage 2 has to map every
-		 * one of them and a region that was counted and not named is a
-		 * region nobody maps.
+		 * The regions firmware left devices running in, one by one and
+		 * each with whose it is, because each is in the domain any of
+		 * them is given (#610): it said how many devices, and not which.
 		 */
 		kputs("UrMach x86-64:   reserved ");
 		kputhex64(r->base);
 		kputs("..");
 		kputhex64(r->limit);
 		kputs(" for ");
-		kputdec(r->scope_count);
-		kputs(" device(s), which must keep reaching it\r\n");
+		if (r->every) {
+			kputs("every device");
+		} else {
+			kputdec(r->scope_count);
+			kputs(" device(s)");
+			for (unsigned s = 0; s < r->scope_count; s++)
+				scope_say(iommu_scope(r->scope_first + s));
+		}
+
+		/*
+		 * #610: an AMD block can say the opposite of the two others,
+		 * and all three were said to be memory a device must reach.
+		 */
+		if (r->access == 0)
+			kputs(", which must never reach it (#610)");
+		else if (r->access == IOMMU_RESERVED_READ)
+			kputs(", which must keep reading it");
+		else if (r->access == IOMMU_RESERVED_WRITE)
+			kputs(", which must keep writing it");
+		else
+			kputs(", which must keep reaching it");
+		if (iommu_reserved_refusal(i) != 0) {
+			kputs(" -- and ");
+			kputs(iommu_reserved_refusal(i));
+			kputs(": a device it is for is given no domain (#610)");
+		}
+		kputs("\r\n");
 	}
 
 	/*
@@ -8172,10 +8461,23 @@ static void iommu_selftest(void)
 			int on = iommu_enable_translation();	/* #684 */
 
 			kputs("UrMach x86-64:   -I given: translation ");
-			kputs(on ? "IS ON, every device passing through —"
-				   " and the hardware says so\r\n"
+			kputs(on ? "IS ON — and the hardware says so\r\n"
 				 : "COULD NOT BE ENABLED, WRONG — the engine did not"
 				   " confirm it\r\n");
+			if (on) {
+				unsigned unknown;
+
+				kputs("UrMach x86-64:   ");
+				kputdec(iommu_ids_passing(&unknown));
+				kputs(" of 65536 ids pass through, each until its"
+				      " device is claimed, and ");
+				kputdec(unknown);
+				kputs(unknown == 0
+				      ? " of them are sent by nothing known (#610)\r\n"
+				      : " of them are sent by nothing known, WRONG —"
+					" a device that comes to send under one goes"
+					" round its domain (#610)\r\n");
+			}
 
 			/*
 			 * #683: what a predecessor left translating, turned off
@@ -12025,6 +12327,7 @@ void x86_64_boot(uint32_t magic, uint32_t info)
 	timer_selftest();
 	pci_cfg_selftest();
 	pci_cap_selftest();
+	pci_tree_selftest();		/* #610 */
 	/*
 	 * #598: the I/O APIC is masked before -i can turn remapping on, so
 	 * whatever the firmware left routed never reaches an engine that

@@ -1,0 +1,22 @@
+Kind: ablation
+Issue: #610
+Over: 610-widen-slots-rest-longer.patch
+Takes out: the slots at rest from a task's share -- only the regions it holds are counted, as before #610, and a task that gives back as fast as it asks fills the table with its resting slots
+Run: --entry 14 600 -smp 4
+Expect: dma_reclaim: \[19\] a task that gives back takes no more than its share +FAIL
+
+diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
+index 2b07816ec..62dfdde91 100644
+--- a/uros/src/mach_kernel/device/device_master.c
++++ b/uros/src/mach_kernel/device/device_master.c
+@@ -2108,8 +2108,8 @@ dma_share_locked(task_t me)
+ 		}
+ 		if (held >= DEVICE_MAX_REGIONS_PER_TASK)
+ 			return KERN_NO_ACCESS;
+-		if (held + resting < DEVICE_MAX_REGIONS_PER_TASK)
+-			return KERN_SUCCESS;
++		(void) resting;
++		return KERN_SUCCESS;
+ 
+ 		mutex_unlock(&device_table_lock);
+ 		tick_pause();

@@ -1,0 +1,25 @@
+Kind: ablation
+Issue: #610
+Over: 610-widen-claim-gone-by-then.patch
+Takes out: device_msi_register()'s look at the claim under irq_forward_lock -- a message-signalled slot asked for before the claim ended is filled after the end gave its interrupts back, and stays with a task that has no claim
+Run: --iommu intel --entry 16 600 -smp 1
+Premise: 610-widen-claim-gone-by-then: device_msi_register of [0-9a-f:.]+ goes on once its claim is gone
+Expect: irq_claim_test: \[22\] WRONG — the card's message-signalled slot [0-9]+, asked for as its claim ended, was still this task's
+
+diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
+index 3ccc6e6f6..0759b3e7e 100644
+--- a/uros/src/mach_kernel/device/device_master.c
++++ b/uros/src/mach_kernel/device/device_master.c
+@@ -1599,12 +1599,6 @@ ds_master_device_msi_register(
+ 	simple_lock(&irq_forward_lock);
+ 
+ 	/* #610: the claim again, as for a line (ds_master_device_intr_register). */
+-	if (!claim_still_carries((natural_t)((bus << 8) | (dev << 3) | func),
+-				 (unsigned int)CAP_OP_PCI_IRQ)) {
+-		simple_unlock(&irq_forward_lock);
+-		splx(s);
+-		return KERN_NO_ACCESS;
+-	}
+ 
+ 	/*
+ 	 * #590: the machine's answer, as it gives it.  KERN_NOT_SUPPORTED is a

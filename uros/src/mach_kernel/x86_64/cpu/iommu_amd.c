@@ -116,12 +116,60 @@ struct ivmd_header {
 	struct ivrs_block	block;
 	uint16_t		device_id;
 	uint16_t		aux;
-	uint64_t		reserved;
+	uint16_t		segment;	/* types 21h and 22h, #610 */
+	uint8_t			reserved[6];
 	uint64_t		start;
 	uint64_t		length;		/* bytes, not a limit */
 } __attribute__((packed));
 
 _Static_assert(sizeof(struct ivmd_header) == 32, "an IVMD is thirty-two bytes");
+
+/* Table 113's flags. */
+#define	IVMD_FLAG_READ		0x02u	/* IR */
+#define	IVMD_FLAG_WRITE		0x04u	/* IW */
+#define	IVMD_FLAG_EXCLUSION	0x08u	/* and the three others are ignored */
+
+int iommu_amd_ivmd(const uint8_t *p, const uint8_t *end,
+		   struct iommu_ivmd *out)
+{
+	const struct ivmd_header *m = (const void *)p;
+
+	if (p + sizeof(*m) > end || m->block.length < sizeof(*m)
+	    || p + m->block.length > end
+	    || (m->block.type != IVRS_IVMD_ALL && m->block.type != IVRS_IVMD_ONE
+		&& m->block.type != IVRS_IVMD_RANGE))
+		return 0;
+
+	/*
+	 * ⚠️ AMD gives a LENGTH where Intel gives a limit, and <cpu/iommu.h>
+	 * holds a limit.  Converted here rather than by making the description
+	 * hold both, because a field that means two things depending on who
+	 * filled it is a field every reader gets right once.
+	 *
+	 * A zero-length region would make the limit one below the base;
+	 * recorded as base..base instead, so that a region nobody can map is
+	 * still a region somebody can see.
+	 */
+	out->base = m->start;
+	out->limit = m->length ? m->start + m->length - 1 : m->start;
+
+	/*
+	 * #610: "Type 20h: field reserved" of both the DeviceID and the
+	 * segment, since it is for every device.
+	 */
+	out->every = m->block.type == IVRS_IVMD_ALL;
+	out->segment = out->every ? 0 : m->segment;
+	out->first = out->every ? 0 : m->device_id;
+	out->last = out->every ? 0xFFFFu
+		  : m->block.type == IVRS_IVMD_RANGE ? m->aux : m->device_id;
+
+	out->access = 0;
+	if (m->block.flags & (IVMD_FLAG_READ | IVMD_FLAG_EXCLUSION))
+		out->access |= IOMMU_RESERVED_READ;
+	if (m->block.flags & (IVMD_FLAG_WRITE | IVMD_FLAG_EXCLUSION))
+		out->access |= IOMMU_RESERVED_WRITE;
+	return 1;
+}
 
 /*
  * Device entries, Rev 3.11 §5.2.2.1, Table 103.  The top two bits of the type
@@ -548,15 +596,22 @@ void iommu_amd_dte_domain(uint16_t domain, unsigned levels, uint64_t root_pa,
 }
 
 /*
- * Blocked: the device is described, and allowed nothing.
+ * Blocked: the device is described, and allowed nothing -- a table with nothing
+ * in it, and neither permission bit besides, which every walk ANDs in (#610,
+ * iommu_backend.h).  Three levels, which every engine that translates walks:
+ * HATS counts from four.
  *
  * ⚠️ Not the same as an empty entry, and that is the whole point of having
  * this beside the one above.
  */
-void iommu_amd_dte_blocked(uint16_t domain, uint64_t out[4])
+#define	AMD_BLOCKED_LEVELS	3u
+
+void iommu_amd_dte_blocked(uint64_t empty_pa, uint64_t out[4])
 {
-	out[0] = AMD_DTE_V | AMD_DTE_TV | (0ULL << AMD_DTE_MODE_SHIFT);
-	out[1] = domain;
+	out[0] = AMD_DTE_V | AMD_DTE_TV
+	       | ((uint64_t)AMD_BLOCKED_LEVELS << AMD_DTE_MODE_SHIFT)
+	       | (empty_pa & AMD_DTE_ROOT_MASK);
+	out[1] = IOMMU_AMD_DOMAIN_CLOSED;
 	out[2] = 0;
 	out[3] = 0;
 }
@@ -595,10 +650,13 @@ static void amd_devtab_written(volatile uint64_t *dt, unsigned first,
 		iommu_flush_line((const volatile void *)at);
 }
 
+/* #610: the table of a device that reaches nothing: one page, and no entry. */
+static uint64_t	amd_empty_table;
+
 int iommu_amd_build(void)
 {
-	uint64_t table, command, event;
-	volatile uint64_t *dt;
+	uint64_t table, command, event, empty;
+	volatile uint64_t *dt, *none;
 	uint64_t want[AMD_DTE_WORDS];
 	unsigned written = 0;
 
@@ -627,8 +685,18 @@ int iommu_amd_build(void)
 	 */
 	command = boot_frames_alloc(iommu_unit_count() ? iommu_unit_count() : 1);
 	event = boot_frames_alloc(iommu_unit_count() ? iommu_unit_count() : 1);
-	if (command == 0 || event == 0)
+	empty = boot_frames_alloc(1);
+	if (command == 0 || event == 0 || empty == 0)
 		return 0;
+
+	none = (volatile uint64_t *)(uintptr_t)phys_to_direct(empty);
+	for (unsigned i = 0; i < 512; i++)
+		none[i] = 0;
+	for (unsigned i = 0; i < 512; i++)
+		if (none[i] != 0)
+			return 0;
+	iommu_table_frame_written(empty);		/* C7 */
+	amd_empty_table = empty;
 
 	dt = (volatile uint64_t *)(uintptr_t)phys_to_direct(table);
 	iommu_amd_dte_passthrough(IOMMU_DOMAIN_PASSTHROUGH, want);
@@ -658,7 +726,7 @@ int iommu_amd_build(void)
 
 	iommu_record_tables(table, (uint64_t)AMD_DEVICE_TABLE_FRAMES * 4096u,
 			    command, event, written, 0,
-			    AMD_DEVICE_TABLE_FRAMES +
+			    AMD_DEVICE_TABLE_FRAMES + 1u +
 			    2u * (iommu_unit_count() ? iommu_unit_count() : 1));
 	return 1;
 }
@@ -1402,6 +1470,80 @@ static int amd_send(unsigned unit, volatile uint8_t *regs,
 }
 
 /*
+ * #610: an attach's ask of every engine, `arg' pointing at the device's id and
+ * the domain's: the device's entry, then the pages of the domain it names --
+ * an id handed out before may still have translations cached under it, and
+ * the device reads through that id from now on.  Not the old domain's (#681:
+ * this said it was): §2.4.2 asks for those when a device leaves a domain, and
+ * the detach sends them (#611); an attach is reached only for a device with no
+ * domain of its own.  On an attach's way back the same ask drops what may
+ * have been cached under the new id in between.
+ */
+static int amd_forget_device(const void *arg)
+{
+	const uint16_t *ask = arg;		/* the device, the domain */
+	const struct iommu_tables *t = iommu_tables();
+	unsigned forgot = 0;
+
+	for (unsigned i = 0; i < iommu_unit_count(); i++) {
+		const struct iommu_unit *u = iommu_unit(i);
+		const uint64_t cmds[2][2] = {
+			{ AMD_CMD_INVALIDATE_DEVTAB | ask[0], 0 },
+			{ AMD_CMD_INVALIDATE_PAGES | ((uint64_t)ask[1] << 32),
+			  AMD_CMD_PAGES_ALL | AMD_CMD_PAGES_S | AMD_CMD_PAGES_PDE }
+		};
+
+		if (u == 0 || !u->answered || u->register_va == 0
+		    || !amd_send(i, (volatile uint8_t *)(uintptr_t)u->register_va,
+				 t, cmds, 2))
+			return 0;
+		forgot++;
+	}
+	return forgot > 0;
+}
+
+/*
+ * #610: write `want' over a device's DTE and have the engines forget it; when
+ * the write or the forgetting fails, the DTE that was there goes back and is
+ * forgotten in its turn (iommu_amd_attach()'s answers).
+ *
+ * 🔴 THE THREE HIGH WORDS BEFORE THE ONE THAT CARRIES V on the way in, for
+ * the same reason Intel's Present goes last -- and §3.2.2.1 asks for exactly
+ * this: change the entry, then set V, then invalidate.  An engine that read a
+ * half-written entry would find it valid and pointing at a table with a mode
+ * field from the previous entry.  And THAT WORD FIRST on the way back: the
+ * entry an attach replaces translates nothing -- pass-through or blocked --
+ * so with its word 0 back no engine reads the new table, whatever the words
+ * after it still hold, the new domain id among them (word 1).
+ */
+int iommu_amd_entry_install(volatile uint64_t *dt, uint16_t bdf,
+			    const uint64_t want[4],
+			    int (*invalidate)(const void *arg), const void *arg)
+{
+	volatile uint64_t *e = &dt[(uint64_t)bdf * AMD_DTE_WORDS];
+	uint64_t was[AMD_DTE_WORDS];
+
+	for (unsigned k = 0; k < AMD_DTE_WORDS; k++)
+		was[k] = e[k];
+
+	e[1] = want[1];
+	e[2] = want[2];
+	e[3] = want[3];
+	e[0] = want[0];
+	amd_devtab_written(dt, bdf, 1);			/* C7 */
+
+	if (e[0] == want[0] && e[1] == want[1] && invalidate(arg))
+		return IOMMU_ATTACHED;
+
+	e[0] = was[0];
+	e[1] = was[1];
+	e[2] = was[2];
+	e[3] = was[3];
+	amd_devtab_written(dt, bdf, 1);
+	return invalidate(arg) ? IOMMU_ATTACH_UNDONE : IOMMU_ATTACH_STUCK;
+}
+
+/*
  * #611: every cache an engine may hold, invalidated and waited for.
  *
  * INVALIDATE_IOMMU_ALL where the engine has it, EFR IASup -- QEMU's engine and
@@ -1489,7 +1631,7 @@ int iommu_amd_attach(uint16_t bdf, const struct iommu_domain *d)
 	const struct iommu_tables *t = iommu_tables();
 	volatile uint64_t *dt;
 	uint64_t want[AMD_DTE_WORDS];
-	unsigned attached = 0;
+	uint16_t ask[2];		/* #610: the device and its domain */
 
 	if (t == 0 || t->root == 0 || t->command == 0 || d == 0 || d->root == 0)
 		return 0;
@@ -1505,57 +1647,49 @@ int iommu_amd_attach(uint16_t bdf, const struct iommu_domain *d)
 	 */
 	want[2] = dt[bdf * AMD_DTE_WORDS + 2];
 
-	/*
-	 * 🔴 THE THREE HIGH WORDS BEFORE THE ONE THAT CARRIES V, for the same
-	 * reason Intel's Present goes last -- and §3.2.2.1 asks for exactly
-	 * this: change the entry, then set V, then invalidate.  An engine that
-	 * read a half-written entry would find it valid and pointing at a
-	 * table with a mode field from the previous entry.
-	 */
-	dt[bdf * AMD_DTE_WORDS + 1] = want[1];
-	dt[bdf * AMD_DTE_WORDS + 2] = want[2];
-	dt[bdf * AMD_DTE_WORDS + 3] = want[3];
-	dt[bdf * AMD_DTE_WORDS + 0] = want[0];
-	amd_devtab_written(dt, bdf, 1);			/* C7 */
+	ask[0] = bdf;
+	ask[1] = d->id;
+	return iommu_amd_entry_install(dt, bdf, want, amd_forget_device, ask);
+}
 
-	if (dt[bdf * AMD_DTE_WORDS + 0] != want[0]
-	    || dt[bdf * AMD_DTE_WORDS + 1] != want[1])
+/*
+ * #610: the device table entry of every id with no bit in `ids', blocked and
+ * read back; its interrupt half, which -i may have written, stays.
+ */
+int iommu_amd_close_ids(const uint8_t *ids)
+{
+	volatile uint64_t *dt = (volatile uint64_t *)(uintptr_t)
+				phys_to_direct(iommu_tables()->root);
+	uint64_t none[AMD_DTE_WORDS];
+
+	if (amd_empty_table == 0)
 		return 0;
-
-	for (unsigned i = 0; i < iommu_unit_count(); i++) {
-		const struct iommu_unit *u = iommu_unit(i);
-		volatile uint8_t *regs;
-
-		if (u == 0 || !u->answered || u->register_va == 0)
+	iommu_amd_dte_blocked(amd_empty_table, none);
+	for (unsigned id = 0; id < AMD_DEVICE_IDS; id++) {
+		if ((ids[id >> 3] >> (id & 7)) & 1u)
+			continue;
+		dt[id * AMD_DTE_WORDS + 0] = none[0];
+		dt[id * AMD_DTE_WORDS + 1] = none[1];
+		if (dt[id * AMD_DTE_WORDS + 0] != none[0]
+		    || dt[id * AMD_DTE_WORDS + 1] != none[1])
 			return 0;
-
-		regs = (volatile uint8_t *)(uintptr_t)u->register_va;
-
-		/*
-		 * The device table entry first, then the NEW domain's pages:
-		 * an id handed out before may still have translations cached
-		 * under it, and the device reads through that id from now on.
-		 *
-		 * ⚠️ Not the old domain's (#681: this said it was).  §2.4.2
-		 * asks for those when a device leaves a domain -- "When
-		 * removing a device from a domain, software must issue
-		 * INVALIDATE_IOMMU_PAGES for the associated DomainID" -- and
-		 * the detach below sends them (#611); an attach is reached
-		 * here only for a device that has no domain of its own.
-		 */
-		const uint64_t cmds[2][2] = {
-			{ AMD_CMD_INVALIDATE_DEVTAB | bdf, 0 },
-			{ AMD_CMD_INVALIDATE_PAGES | ((uint64_t)d->id << 32),
-			  AMD_CMD_PAGES_ALL | AMD_CMD_PAGES_S | AMD_CMD_PAGES_PDE }
-		};
-
-		if (!amd_send(i, regs, t, cmds, 2))
-			return 0;
-
-		attached++;
 	}
+	amd_devtab_written(dt, 0, AMD_DEVICE_IDS);	/* C7 */
+	return 1;
+}
 
-	return attached > 0;
+/* #610: whether the engine refuses every read and write of this id. */
+int iommu_amd_blocks(uint16_t bdf)
+{
+	const struct iommu_tables *t = iommu_tables();
+	uint64_t entry;
+
+	if (t->root == 0)
+		return 0;
+	entry = ((const volatile uint64_t *)(uintptr_t)phys_to_direct(t->root))
+		[(unsigned)bdf * AMD_DTE_WORDS + 0];
+	return (entry & (AMD_DTE_V | AMD_DTE_TV)) == (AMD_DTE_V | AMD_DTE_TV)
+	       && (entry & (AMD_DTE_IR | AMD_DTE_IW)) == 0;
 }
 
 int iommu_amd_detach(uint16_t bdf)
@@ -1566,20 +1700,19 @@ int iommu_amd_detach(uint16_t bdf)
 	unsigned detached = 0;
 	uint16_t old;
 
-	if (t == 0 || t->root == 0 || t->command == 0)
+	if (t == 0 || t->root == 0 || t->command == 0 || amd_empty_table == 0)
 		return 0;
 
 	dt = (volatile uint64_t *)(uintptr_t)phys_to_direct(t->root);
 
 	/*
-	 * ⚠️ The domain id is the one this device WAS in.  A blocked entry
-	 * translates nothing, so in the entry the field names a domain nobody
-	 * will walk, written from the existing one so the log of what happened
-	 * stays readable -- and it is the id whose pages are invalidated below
-	 * (#611).
+	 * ⚠️ `old' is the domain this device WAS in, whose pages are
+	 * invalidated below (#611).  The blocked entry has an id of its own
+	 * (#610): it carried this one, with a mode and a root that are not that
+	 * domain's.
 	 */
 	old = (uint16_t)(dt[bdf * AMD_DTE_WORDS + 1] & 0xFFFF);
-	iommu_amd_dte_blocked(old, want);
+	iommu_amd_dte_blocked(amd_empty_table, want);
 	want[2] = dt[bdf * AMD_DTE_WORDS + 2];	/* #598: see attach */
 
 	/* Valid last on attach; valid FIRST to go here.  See the VT-d note. */
@@ -2045,37 +2178,21 @@ unsigned iommu_amd_evtlog_drain(const struct iommu_amd_evtlog *v,
 }
 
 /*
- * A scope whose range is a single device: AMD's ordinary case.  `setting' is
- * the entry's DTE setting byte (#684), zero where the entry has none.
+ * A scope of the DeviceIDs `first' to `last'.  `setting' is the entry's DTE
+ * setting byte (#684), zero where the entry has none, and `alias' the DeviceID
+ * an alias entry says they send as (#610), or AMD_NO_ALIAS.  AMD's tables name
+ * a device by the number it answers at, so there is no path to follow.
  */
-static void one_device(uint16_t segment, uint16_t bdf, uint8_t kind,
-		       uint8_t enumeration_id, uint8_t setting,
-		       iommu_amd_scope_fn emit, void *arg)
+#define	AMD_NO_ALIAS	(-1)
+
+static void device_range(uint16_t segment, uint16_t first, uint16_t last,
+			 uint8_t kind, uint8_t enumeration_id, uint8_t setting,
+			 int alias, iommu_amd_scope_fn emit, void *arg)
 {
 	struct iommu_scope s;
 
 	s.kind = kind;
 	s.enumeration_id = enumeration_id;
-	s.segment = segment;
-	s.bus = (uint8_t)(bdf >> 8);
-	s.dev = (uint8_t)((bdf >> 3) & 0x1F);
-	s.func = (uint8_t)(bdf & 0x7);
-	s.last_bus = s.bus;
-	s.last_dev = s.dev;
-	s.last_func = s.func;
-	s.depth = 1;
-	s.setting = setting;
-
-	emit(&s, arg);
-}
-
-static void device_range(uint16_t segment, uint16_t first, uint16_t last,
-			 uint8_t setting, iommu_amd_scope_fn emit, void *arg)
-{
-	struct iommu_scope s;
-
-	s.kind = IOMMU_SCOPE_ENDPOINT;
-	s.enumeration_id = 0;
 	s.segment = segment;
 	s.bus = (uint8_t)(first >> 8);
 	s.dev = (uint8_t)((first >> 3) & 0x1F);
@@ -2084,9 +2201,23 @@ static void device_range(uint16_t segment, uint16_t first, uint16_t last,
 	s.last_dev = (uint8_t)((last >> 3) & 0x1F);
 	s.last_func = (uint8_t)(last & 0x7);
 	s.depth = 1;
+	s.located = 1;
+	s.below_first = 0;
+	s.below_last = 0;
+	s.aliased = alias != AMD_NO_ALIAS;
+	s.alias = s.aliased ? (uint16_t)alias : 0;
 	s.setting = setting;
 
 	emit(&s, arg);
+}
+
+/* The ordinary case: a range that is a single device, sending as itself. */
+static void one_device(uint16_t segment, uint16_t bdf, uint8_t kind,
+		       uint8_t enumeration_id, uint8_t setting,
+		       iommu_amd_scope_fn emit, void *arg)
+{
+	device_range(segment, bdf, bdf, kind, enumeration_id, setting,
+		     AMD_NO_ALIAS, emit, arg);
 }
 
 /* Into the description: what the reading below hands its scopes to. */
@@ -2125,6 +2256,7 @@ int iommu_amd_walk_entries(const uint8_t *p, const uint8_t *end,
 {
 	uint16_t range_first = 0;
 	uint8_t range_setting = 0;	/* #684: the start's, Table 105 */
+	int range_alias = AMD_NO_ALIAS;	/* #610: and its alias, Table 107 */
 	int in_range = 0;
 
 	while (p + 4 <= end) {
@@ -2138,15 +2270,25 @@ int iommu_amd_walk_entries(const uint8_t *p, const uint8_t *end,
 		bdf = (uint16_t)(p[1] | ((uint16_t)p[2] << 8));
 
 		if (type == IVHD_DEV_SELECT
-		    || type == IVHD_DEV_ALIAS_SELECT
 		    || type == IVHD_DEV_EXT_SELECT) {
 			one_device(segment, bdf, IOMMU_SCOPE_ENDPOINT, 0, p[3],
 				   emit, arg);
+		} else if (type == IVHD_DEV_ALIAS_SELECT) {
+			/*
+			 * #610: "device uses DevIDb as source identification
+			 * information" (Table 107), DevIDb at offset 5.  This
+			 * was recorded as the plain select above, so nothing
+			 * knew that the entry its requests use is another's.
+			 */
+			device_range(segment, bdf, bdf, IOMMU_SCOPE_ENDPOINT, 0,
+				     p[3], p[5] | (p[6] << 8), emit, arg);
 		} else if (type == IVHD_DEV_RANGE_START
 			   || type == IVHD_DEV_ALIAS_RANGE
 			   || type == IVHD_DEV_EXT_RANGE) {
 			range_first = bdf;
 			range_setting = p[3];
+			range_alias = type == IVHD_DEV_ALIAS_RANGE
+				    ? p[5] | (p[6] << 8) : AMD_NO_ALIAS;
 			in_range = 1;
 		} else if (type == IVHD_DEV_RANGE_END) {
 			/*
@@ -2157,7 +2299,9 @@ int iommu_amd_walk_entries(const uint8_t *p, const uint8_t *end,
 			 */
 			if (in_range)
 				device_range(segment, range_first, bdf,
-					     range_setting, emit, arg);
+					     IOMMU_SCOPE_ENDPOINT, 0,
+					     range_setting, range_alias, emit,
+					     arg);
 			in_range = 0;
 		} else if (type == IVHD_DEV_SPECIAL) {
 			/*
@@ -2201,7 +2345,9 @@ int iommu_amd_walk_entries(const uint8_t *p, const uint8_t *end,
 			 * what is recorded here is the setting, as a range of
 			 * every DeviceID, and only where there is one to carry.
 			 */
-			device_range(segment, 0x0000, 0xFFFF, p[3], emit, arg);
+			device_range(segment, 0x0000, 0xFFFF,
+				     IOMMU_SCOPE_ENDPOINT, 0, p[3],
+				     AMD_NO_ALIAS, emit, arg);
 		}
 
 		/*
@@ -2422,36 +2568,26 @@ int iommu_amd_read(void)
 				 */
 				confirm_engine((unsigned)index, h);
 			}
-		} else if ((b->type == IVRS_IVMD_ALL || b->type == IVRS_IVMD_ONE
-			    || b->type == IVRS_IVMD_RANGE)
-			   && b->length >= sizeof(struct ivmd_header)) {
-			const struct ivmd_header *m = (const void *)p;
+		} else if (b->type == IVRS_IVMD_ALL || b->type == IVRS_IVMD_ONE
+			   || b->type == IVRS_IVMD_RANGE) {
+			struct iommu_ivmd m;
 
 			/*
-			 * ⚠️ AMD gives a LENGTH where Intel gives a limit, and
-			 * <cpu/iommu.h> holds a limit.  Converted here rather
-			 * than by making the description hold both, because a
-			 * field that means two things depending on who filled
-			 * it is a field every reader gets right once.
-			 *
-			 * A zero-length region would make the limit one below
-			 * the base; recorded as base..base instead, so that a
-			 * region nobody can map is still a region somebody can
-			 * see.
+			 * #610: with its segment, what its flags let a device
+			 * do there, and whether it is for every device -- all
+			 * three were dropped.  One shorter than its thirty-two
+			 * bytes is a structure this walk could not read, and
+			 * makes it inexact, as a short RMRR does (#683).
 			 */
-			uint64_t limit = m->length
-				       ? m->start + m->length - 1 : m->start;
-
-			if (iommu_record_reserved(0, m->start, limit) >= 0
-			    && b->type != IVRS_IVMD_ALL) {
-				if (b->type == IVRS_IVMD_ONE)
-					one_device(0, m->device_id,
-						   IOMMU_SCOPE_ENDPOINT, 0, 0,
-						   record_scope, 0);
-				else
-					device_range(0, m->device_id, m->aux,
-						     0, record_scope, 0);
-			}
+			if (!iommu_amd_ivmd(p, p + b->length, &m))
+				exact = 0;
+			else if (iommu_record_reserved(m.segment, m.base,
+						       m.limit, m.access,
+						       m.every) >= 0
+				 && !m.every)
+				device_range(m.segment, m.first, m.last,
+					     IOMMU_SCOPE_ENDPOINT, 0, 0,
+					     AMD_NO_ALIAS, record_scope, 0);
 		}
 
 		p += b->length;
@@ -2907,9 +3043,11 @@ int iommu_amd_irt_build(int x2apic)
  * prepares before -I turns the engine on, and a call that finds it on
  * refuses.
  *
- * ⚠️ A function behind a bridge may reach the engine under its bridge's
- * DeviceID, which the IVRS's alias entries say and this does not read: its
- * messages would land on the alias's entry.  No board here has one.
+ * ⚠️ A function that sends as another -- an alias entry of the IVRS says so, or
+ * a bridge between it and the engine -- has a table here that no message of its
+ * goes through: they go through the alias's, whose entries are closed or the
+ * alias's own.  So such a function is given no message at all
+ * (iommu_remap_msi(), #610).
  */
 static int	amd_prepared;
 static int	amd_remapping;

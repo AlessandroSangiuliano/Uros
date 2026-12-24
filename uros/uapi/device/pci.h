@@ -89,6 +89,16 @@
 
 #define	PCI_NUM_BAR_SLOTS_BRIDGE	2
 
+/*
+ * A type 1 header's bus numbers, one dword: the bus the bridge is on in the
+ * low byte, then the first bus behind it, its secondary, and the last, its
+ * subordinate.  Firmware writes them; a secondary of zero is a bridge nobody
+ * numbered, and nothing behind it answers (#610).
+ */
+#define	PCI_BUS_NUMBERS		0x18
+#define	PCI_SECONDARY_OF(d)	(((d) >> 8) & 0xFFu)
+#define	PCI_SUBORDINATE_OF(d)	(((d) >> 16) & 0xFFu)
+
 /* ── The command register ─────────────────────────────────────────── */
 #define	PCI_CMD_IO_ENABLE	(1u << 0)
 #define	PCI_CMD_MEM_ENABLE	(1u << 1)
@@ -168,7 +178,20 @@
 #define	PCI_CAP_POINTER		0x34
 
 #define	PCI_CAP_ID_MSI		0x05
+#define	PCI_CAP_ID_EXP		0x10
 #define	PCI_CAP_ID_MSIX		0x11
+
+/*
+ * PCI Express: a function without the capability is a conventional one.  The
+ * half-word after its id and next pointer says in bits 7:4 what the function
+ * is, and what a bridge is decides whose requester id the transactions from
+ * behind it carry (#610).
+ */
+#define	PCI_EXP_TYPE_OF(d)	(((d) >> 20) & 0xFu)	/* its first dword */
+#define	PCI_EXP_TYPE_ROOT_PORT	0x4u
+#define	PCI_EXP_TYPE_UPSTREAM	0x5u	/* a switch's port toward the root */
+#define	PCI_EXP_TYPE_DOWNSTREAM	0x6u	/* and one away from it            */
+#define	PCI_EXP_TYPE_TO_PCI	0x7u	/* PCI Express to PCI or PCI-X     */
 
 /*
  * ── MSI-X ────────────────────────────────────────────────────────────

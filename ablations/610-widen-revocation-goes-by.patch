@@ -1,0 +1,73 @@
+Kind: widen
+Issue: #610
+Holds open: the time between a capability's check and what is made on it -- a claim of 0:0.0 with DMA and MMIO alone, once the device is measured, and a buffer lent to it on a capability with a deadline each go on once that capability's revocation has gone over the grants and the claims; five seconds at most, and each says how it went on
+Run: --iommu intel --entry 16 600 -smp 1
+Premise: 610-widen-revocation-goes-by: a claim of 0:0\.0 goes on once its capability is revoked
+Premise: 610-widen-revocation-goes-by: a buffer lent to 0:0\.0 goes on once its capability is revoked
+Note: dma_reclaim_test's [13] and [14]; the second's revocation is the deadline's own, which leaves no mark in the kernel's table (#974)
+
+diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
+index 42508b57a..287b80685 100644
+--- a/uros/src/mach_kernel/device/device_master.c
++++ b/uros/src/mach_kernel/device/device_master.c
+@@ -124,6 +124,26 @@ static void	dma_slot_retired(struct urmach_rcu_head *h);
+ 
+ /* #610: how a claim ends, beside device_master_cap_revoked(). */
+ static void	claim_wait_locked(natural_t bdf);
++
++/*
++ * 610-widen-revocation-goes-by: wait until the revocation of capability
++ * `cap_id' has gone over the grants and the claims, five seconds at most.
++ */
++static volatile uint64_t	revocation_awaited;
++
++static void
++revocation_goes_by(uint64_t cap_id, const char *what)
++{
++	unsigned int ms;
++
++	revocation_awaited = cap_id;
++	for (ms = 0; ms < 5000 && revocation_awaited == cap_id; ms++)
++		mutex_pause();
++	printf("610-widen-revocation-goes-by: %s goes on %s\n", what,
++	       revocation_awaited == cap_id ? "with its capability still good"
++	       : "once its capability is revoked");
++}
++
+ static int	device_leaves_its_domain_locked(natural_t bdf);
+ 
+ /* ================================================================
+@@ -4967,6 +4987,10 @@ dma_map_foreign_pages(
+ 	kr = cap_check_in_kernel(&cap, RESOURCE_DMA_BUFFER, 0, cap.resource_id);
+ 	if (kr != KERN_SUCCESS)
+ 		return kr;
++	/* 610-widen-revocation-goes-by: 0:0.0's, lent until a deadline. */
++	if (bdf == 0 && cap.expires != 0)
++		revocation_goes_by(cap.cap_id, "a buffer lent to 0:0.0");
++
+ 	rid = cap.resource_id;
+ 	t2 = urmach_tsc();
+ 
+@@ -5517,6 +5541,11 @@ ds_master_device_claim(
+ 	if (bdf != DEVICE_BDF_BUS)
+ 		measure_regions(&fresh, bdf);
+ 
++	/* 610-widen-revocation-goes-by: 0:0.0's, with DMA and MMIO alone. */
++	if (bdf == 0 && ops == (unsigned int)(CAP_OP_PCI_DMA_MAP
++					      | CAP_OP_PCI_MMIO_MAP))
++		revocation_goes_by(cap.cap_id, "a claim of 0:0.0");
++
+ 	task_reference(me);
+ 
+ 	/*
+@@ -5945,6 +5974,10 @@ device_master_cap_revoked(uint64_t cap_id)
+ 
+ 		claim_end_finish(i, bdf, holder);		/* #610 */
+ 	}
++
++	/* 610-widen-revocation-goes-by */
++	if (revocation_awaited == cap_id)
++		revocation_awaited = 0;
+ }
+ 
+ /*

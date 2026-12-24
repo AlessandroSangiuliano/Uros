@@ -1,0 +1,32 @@
+Kind: ablation
+Issue: #610
+Over: 610-widen-claim-gone-by-then.patch
+Takes out: the claim's own answer from the two foreign mappings -- a claim that ended inside the call is answered KERN_INVALID_ADDRESS, as a buffer that is gone, and on that the block server forgets its client's capability for good
+Run: --iommu intel --entry 16 600 -smp 1
+Premise: 610-widen-claim-gone-by-then: a lent page of 00:00\.0 goes on once its claim is gone
+Premise: 610-widen-claim-gone-by-then: a lent buffer of 00:00\.0 goes on once its claim is gone
+Expect: dma_reclaim: \[16\] a lent page asked for as its claim ends +FAIL
+Expect: dma_reclaim: \[17\] a lent buffer asked for whole, the same +FAIL
+
+diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
+index 3ccc6e6f6..1e779e9b8 100644
+--- a/uros/src/mach_kernel/device/device_master.c
++++ b/uros/src/mach_kernel/device/device_master.c
+@@ -5113,7 +5113,7 @@ dma_map_foreign_pages(
+ 	if (r->kva == 0 || r->id != rid)
+ 		kr = KERN_INVALID_ADDRESS;
+ 	else if (!claim_still_carries(bdf, (unsigned int)CAP_OP_PCI_DMA_MAP))
+-		kr = KERN_NO_ACCESS;
++		kr = KERN_INVALID_ADDRESS;
+ 	else
+ 		kr = dma_grant_locked(r, bdf, &cap, reads, writes, &base,
+ 				      &identity, &granted, &u_reads, &u_writes);
+@@ -5280,7 +5280,7 @@ ds_master_device_dma_map_foreign_region(
+ 	if (r->kva == 0 || r->id != rid || r->npages != npages)
+ 		kr = KERN_INVALID_ADDRESS;
+ 	else if (!claim_still_carries(bdf, (unsigned int)CAP_OP_PCI_DMA_MAP))
+-		kr = KERN_NO_ACCESS;		/* #610: as for one page's ask */
++		kr = KERN_INVALID_ADDRESS;	/* #610: as for one page's ask */
+ 	else
+ 		kr = dma_grant_locked(r, bdf, &cap, reads, writes, &b, &id,
+ 				      &granted, &u_reads, &u_writes);

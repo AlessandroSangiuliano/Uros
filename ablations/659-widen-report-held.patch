@@ -5,10 +5,10 @@ Run: --entry 0 600 -smp 4
 Premise: widen 659-widen-report-held: apic id 0x7777 holds a report and lets go in 8 s
 
 diff --git a/uros/src/mach_kernel/x86_64/boot/boot_c.c b/uros/src/mach_kernel/x86_64/boot/boot_c.c
-index 14c7cc95..e1b0e846 100644
+index 4e479499f..2ae592d3a 100644
 --- a/uros/src/mach_kernel/x86_64/boot/boot_c.c
 +++ b/uros/src/mach_kernel/x86_64/boot/boot_c.c
-@@ -10268,6 +10268,57 @@ static void descriptor_tables_init(void)
+@@ -12197,6 +12197,57 @@ static void descriptor_tables_init(void)
  /* ------------------------------------------------------------------ */
  /*  Entry from boot.S (SysV: %edi = multiboot magic, %esi = info ptr).  */
  /* ------------------------------------------------------------------ */
@@ -66,19 +66,19 @@ index 14c7cc95..e1b0e846 100644
  void x86_64_boot(uint32_t magic, uint32_t info)
  {
  	uint32_t	cmdline_len;
-@@ -10374,6 +10425,7 @@ void x86_64_boot(uint32_t magic, uint32_t info)
+@@ -12305,6 +12356,7 @@ void x86_64_boot(uint32_t magic, uint32_t info)
  	spin_budget_selftest();
  	rulers_kept_selftest();
  	timer_selftest();
 +	report_held_widen();
  	pci_cfg_selftest();
  	pci_cap_selftest();
- 	/*
+ 	pci_tree_selftest();		/* #610 */
 diff --git a/uros/src/mach_kernel/x86_64/ddb/cons.c b/uros/src/mach_kernel/x86_64/ddb/cons.c
-index 2146755f..bd067f2d 100644
+index 88607cf26..97cceb325 100644
 --- a/uros/src/mach_kernel/x86_64/ddb/cons.c
 +++ b/uros/src/mach_kernel/x86_64/ddb/cons.c
-@@ -633,6 +633,21 @@ static void cons_report_wait(void)
+@@ -744,6 +744,21 @@ static void cons_report_wait(void)
  	}
  }
  

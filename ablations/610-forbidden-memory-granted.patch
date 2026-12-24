@@ -1,0 +1,33 @@
+Kind: ablation
+Issue: #610
+Takes out: the look at the regions a device may never reach -- an IVMD with neither IR nor IW, "not to be mapped into the peripheral device address space", is granted like any other memory
+Run: --entry 0 300 -smp 1
+Expect: reserved-region cases on literal tables, [1-9][0-9]* wrong — WRONG
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu.c b/uros/src/mach_kernel/x86_64/cpu/iommu.c
+index 067315e14..728f4ca46 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/iommu.c
++++ b/uros/src/mach_kernel/x86_64/cpu/iommu.c
+@@ -4903,9 +4903,7 @@ static int grant_into(struct device_domain *s, uint64_t pa, uint64_t size,
+ {
+ 	uint64_t iova;
+ 
+-	/* #610: memory this device may never reach is granted by nobody. */
+-	if (size == 0 || pa + size < pa
+-	    || region_over(s, pa, pa + size - 1, 1) != 0)
++	if (size == 0 || pa + size < pa)
+ 		return IOMMU_NOT_GRANTED;
+ 	if (!iova_take(s, pa, size, limit, &iova))
+ 		return IOMMU_NOT_GRANTED;
+@@ -4953,11 +4951,6 @@ static int grant_pages_into(struct device_domain *s, const uint64_t *pa,
+ 	uint64_t iova, size = (uint64_t)n * 4096u;
+ 	unsigned mapped;
+ 
+-	/* #610: as in grant_into(), and before any of it is mapped. */
+-	for (unsigned i = 0; i < n; i++)
+-		if (region_over(s, pa[i], pa[i] | 0xFFFULL, 1) != 0)
+-			return IOMMU_NOT_GRANTED;
+-
+ 	/*
+ 	 * 🔴 AN IDENTITY DOMAIN CANNOT TAKE A CONTIGUOUS WINDOW, because its
+ 	 * addresses are the frames' own and those are scattered.  Each page is

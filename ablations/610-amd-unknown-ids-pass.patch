@@ -1,0 +1,23 @@
+Kind: ablation
+Issue: #610
+Takes out: the ids nobody sends blocked under -I, on an AMD engine -- all 65536 pass through, and a device that comes to send under one goes round its domain
+Run: --iommu amd --entry 16 300 -smp 1
+Expect: ids pass through, each until its device is claimed, and [1-9][0-9]* of them are sent by nothing known, WRONG
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu_amd.c b/uros/src/mach_kernel/x86_64/cpu/iommu_amd.c
+index cd900e2d4..e7d5c4876 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/iommu_amd.c
++++ b/uros/src/mach_kernel/x86_64/cpu/iommu_amd.c
+@@ -1646,11 +1646,7 @@ int iommu_amd_close_ids(const uint8_t *ids)
+ 	for (unsigned id = 0; id < AMD_DEVICE_IDS; id++) {
+ 		if ((ids[id >> 3] >> (id & 7)) & 1u)
+ 			continue;
+-		dt[id * AMD_DTE_WORDS + 0] = none[0];
+-		dt[id * AMD_DTE_WORDS + 1] = none[1];
+-		if (dt[id * AMD_DTE_WORDS + 0] != none[0]
+-		    || dt[id * AMD_DTE_WORDS + 1] != none[1])
+-			return 0;
++		(void)none;
+ 	}
+ 	amd_devtab_written(dt, 0, AMD_DEVICE_IDS);	/* C7 */
+ 	return 1;

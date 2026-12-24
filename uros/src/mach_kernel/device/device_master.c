@@ -30,6 +30,7 @@
  */
 
 #include <pci.h>
+#include <mach_assert.h>	/* #610: the development kernel's free check */
 
 #include <mach/kern_return.h>
 #include <mach/mach_types.h>
@@ -120,6 +121,10 @@ static void dma_ix_selftest(void);	/* #537: the page index against the walk */
 static void	claim_slot_retired(struct urmach_rcu_head *h);
 static void	io_slot_retired(struct urmach_rcu_head *h);
 static void	dma_slot_retired(struct urmach_rcu_head *h);
+
+/* #610: how a claim ends, beside device_master_cap_revoked(). */
+static void	claim_wait_locked(natural_t bdf);
+static int	device_leaves_its_domain_locked(natural_t bdf);
 
 /* ================================================================
  * Interrupt forwarding
@@ -647,6 +652,10 @@ static struct device_claim_entry {
 	 * entry is unlinked, cleared by the grace-period callback; a slot is
 	 * taken only when task == TASK_NULL AND this is clear, so a reader
 	 * that matched the old entry finishes reading the old entry.
+	 *
+	 * #610: and an entry with no task and its bdf still in place is a
+	 * claim that is ENDING -- nobody's, so every check of a claim refuses
+	 * it, and nobody else's yet: claim_end_begin_locked().
 	 */
 	struct urmach_rcu_head	rcu;
 	volatile int		retiring;
@@ -856,7 +865,9 @@ device_claimed_by_other(natural_t bdf)
 	n = device_nclaims;
 	for (i = 0; i < n; i++)
 		if (device_claim[i].bdf == bdf) {
-			other = (device_claim[i].task != me);
+			/* #610: one that is ending is nobody's */
+			other = (device_claim[i].task != TASK_NULL
+				 && device_claim[i].task != me);
 			break;
 		}
 	urmach_rcu_read_unlock();
@@ -912,7 +923,7 @@ check_claim_op(natural_t bdf, unsigned int op, const char *what)
 		       claim_ops_name(ops), claim_ops_name(op));
 		return KERN_NO_ACCESS;
 	}
-	if (hit)
+	if (hit && holder != TASK_NULL)		/* #610: not one that is ending */
 		printf("device: %02x:%02x.%u REFUSED to task 0x%lx — "
 		       "it is claimed by task 0x%lx (entry %u of %u)\n",
 		       (unsigned)(bdf >> 8),
@@ -926,6 +937,43 @@ static kern_return_t
 check_claim(natural_t bdf)
 {
 	return check_claim_op(bdf, 0, 0);
+}
+
+/*
+ * #599, #610: is `bdf' still claimed by the calling task, with `op' in the
+ * claim?  Asked under the lock what it lets through is recorded under, so
+ * that the answer holds until that is done: device_table_lock for a grant,
+ * which every writer of the claims takes, and irq_forward_lock for an
+ * interrupt.  The end of a claim takes the holder out of the entry and then
+ * gives back its interrupts under that lock (irq_forward_release_for()), so a
+ * registration that finds the claim here is one the end will find there.
+ *
+ * 🔴 EVERY GRANT ASKS IT, AND GRANTS IN THE SAME HOLD (#610).
+ * check_claim_op() answers at the top of a call that then allocates, and may
+ * sleep, before it grants: a capability revoked in between ended the claim
+ * and released the device's domain, and the grant opened a new one -- the old
+ * holder's buffer mapped in it, at the first address every domain hands out,
+ * for whoever claimed the device next.  Under the lock a grant is either in
+ * the domain that the end of its claim releases, or refused.  And the
+ * operation with the claim: a task that lost a claim carrying DMA can hold
+ * another by now that does not.
+ */
+static int
+claim_still_carries(natural_t bdf, unsigned int op)
+{
+	unsigned int i, n;
+	int carries = 0;
+
+	urmach_rcu_read_lock();
+	n = device_nclaims;
+	for (i = 0; i < n; i++)
+		if (device_claim[i].bdf == bdf) {
+			carries = device_claim[i].task == current_task()
+				  && (device_claim[i].ops & op) != 0;
+			break;
+		}
+	urmach_rcu_read_unlock();
+	return carries;
 }
 
 /*
@@ -1283,13 +1331,19 @@ check_irq_owner(unsigned int irq, natural_t *bdf_out)
 		if (line == 0 || line == 0xFF || line != irq)
 			continue;
 
+		/*
+		 * #610: another task's device may raise the line too, and it
+		 * is this task's all the same.  The first claim that raised it
+		 * was the answer, so a driver was given its own device's line
+		 * or refused it by which of the two had the earlier slot.
+		 */
 		if (device_claim[i].task == me) {
 			mine = 1;
 			ops = device_claim[i].ops;
 			my_bdf = bdf;
-		} else
-			other_bdf = bdf;
-		break;
+			break;
+		}
+		other_bdf = bdf;
 	}
 	urmach_rcu_read_unlock();
 
@@ -1382,6 +1436,17 @@ ds_master_device_intr_register(
 		simple_unlock(&irq_forward_lock);
 		splx(s);
 		return KERN_RESOURCE_SHORTAGE;	/* already registered */
+	}
+	/*
+	 * #610: and the claim again, for a claimed device's line: one that
+	 * ended since check_irq_owner() has given its interrupts back already,
+	 * and this one would have stayed with a task that lost the device.
+	 */
+	if (bdf != DEVICE_DMA_NO_BDF
+	    && !claim_still_carries(bdf, (unsigned int)CAP_OP_PCI_IRQ)) {
+		simple_unlock(&irq_forward_lock);
+		splx(s);
+		return KERN_NO_ACCESS;
 	}
 
 	/*
@@ -1488,6 +1553,14 @@ ds_master_device_msi_register(
 	 */
 	s = splhigh();
 	simple_lock(&irq_forward_lock);
+
+	/* #610: the claim again, as for a line (ds_master_device_intr_register). */
+	if (!claim_still_carries((natural_t)((bus << 8) | (dev << 3) | func),
+				 (unsigned int)CAP_OP_PCI_IRQ)) {
+		simple_unlock(&irq_forward_lock);
+		splx(s);
+		return KERN_NO_ACCESS;
+	}
 
 	/*
 	 * #590: the machine's answer, as it gives it.  KERN_NOT_SUPPORTED is a
@@ -1715,6 +1788,13 @@ ds_master_device_intr_enable(
  * ⚠️ It is a bound per TASK and not per driver.  Every block driver is a
  * module inside one server, so that server asks as a single task for every
  * controller it owns.
+ *
+ * 🔴 AND A SLOT IS IN ITS TASK'S SHARE UNTIL IT CAN BE TAKEN AGAIN (#610).
+ * The bound counted the regions held, and a slot given back rests for a grace
+ * period first (#538): a task that gave its buffers back as fast as it asked
+ * for them had as many slots resting as it liked, the whole table, and what
+ * the bound was written for came back.  dma_reclaim_test's [9] and [10] do
+ * just that, and irq_claim_test, beside them, was told there was no room.
  */
 #define	DEVICE_MAX_DMA_REGIONS		64
 #define	DEVICE_MAX_REGIONS_PER_TASK	16
@@ -1754,6 +1834,15 @@ struct dma_region {
 	 */
 	uint64_t	id;
 	task_t		owner;		/* who allocated it; holds a ref */
+
+	/*
+	 * #610: the task whose share of the table the slot is in: the owner,
+	 * and after the free the one that was, until the slot can be taken
+	 * again (dma_share_locked()).  Compared with a task and never
+	 * followed: it holds no reference, and a task made where a dead one
+	 * was waits, at the most, for the slots that one gave back.
+	 */
+	task_t		share;
 
 	/*
 	 * #599: the device the owner allocated it for, or DEVICE_DMA_NO_BDF.
@@ -1987,6 +2076,47 @@ dma_ix_selftest(void)
 		       DMA_IX_TEST_PAGES, found, DMA_IX_TEST_PAGES, bad, absent);
 }
 
+/*
+ * With device_table_lock held, which it lets go while it waits: whether `me'
+ * may have one more slot of the table.  KERN_NO_ACCESS when it holds as many
+ * regions as it may, which no waiting mends.
+ *
+ * #610: a share full with the slots it has given back is another matter.  They
+ * rest until no reader can be in them (#538), a tick or two, and the task that
+ * gave them back waits for them here rather than take the others' -- or be
+ * refused, holding next to nothing.
+ *
+ * ⚠️ `kva' tells held from resting, and not `retiring': `kva' changes under
+ * the lock, and dma_slot_retired() clears the other two without it.  A slot
+ * that comes back while this counts is counted resting, and looked at again
+ * a tick later; it is never counted as held.
+ */
+static kern_return_t
+dma_share_locked(task_t me)
+{
+	unsigned int	i, held, resting;
+
+	for (;;) {
+		held = resting = 0;
+		for (i = 0; i < DEVICE_MAX_DMA_REGIONS; i++) {
+			if (dma_region[i].share != me)
+				continue;
+			if (dma_region[i].kva != 0)
+				held++;
+			else
+				resting++;
+		}
+		if (held >= DEVICE_MAX_REGIONS_PER_TASK)
+			return KERN_NO_ACCESS;
+		if (held + resting < DEVICE_MAX_REGIONS_PER_TASK)
+			return KERN_SUCCESS;
+
+		mutex_unlock(&device_table_lock);
+		tick_pause();
+		mutex_lock(&device_table_lock);
+	}
+}
+
 static kern_return_t
 dma_region_add(vm_offset_t kva, vm_size_t size, const vm_offset_t *pa,
 	       unsigned int npages, task_t task, vm_offset_t uva,
@@ -1996,8 +2126,9 @@ dma_region_add(vm_offset_t kva, vm_size_t size, const vm_offset_t *pa,
 	vm_offset_t	  *pa_copy;
 	struct dma_page_ix *ix;
 	task_t		   me = current_task();
-	unsigned int	   i, held = 0;
+	unsigned int	   i;
 	uint64_t	   id;
+	kern_return_t	   kr;
 
 	/* Before the lock: kalloc may block, and a mutex is not held across
 	 * anything that can (#538). */
@@ -2018,16 +2149,16 @@ dma_region_add(vm_offset_t kva, vm_size_t size, const vm_offset_t *pa,
 	/*
 	 * A ceiling per task, so a server that leaks buffers cannot take the
 	 * table from every other one -- counted under the lock, because the
-	 * count is what the lock exists to make true.
+	 * count is what the lock exists to make true.  And the lock is let go
+	 * if this has to wait for its own slots, before a free one is looked
+	 * for (#610).
 	 */
-	for (i = 0; i < DEVICE_MAX_DMA_REGIONS; i++)
-		if (dma_region[i].kva != 0 && dma_region[i].owner == me)
-			held++;
-	if (held >= DEVICE_MAX_REGIONS_PER_TASK) {
+	kr = dma_share_locked(me);
+	if (kr != KERN_SUCCESS) {
 		mutex_unlock(&device_table_lock);
 		kfree((vm_offset_t)pa_copy, npages * sizeof(vm_offset_t));
 		kfree((vm_offset_t)ix, npages * sizeof(struct dma_page_ix));
-		return KERN_NO_ACCESS;
+		return kr;
 	}
 
 	for (i = 0; i < DEVICE_MAX_DMA_REGIONS; i++)
@@ -2055,6 +2186,7 @@ dma_region_add(vm_offset_t kva, vm_size_t size, const vm_offset_t *pa,
 	r->uva = uva;
 	r->id = id = dma_region_next_id++;
 	r->owner = me;
+	r->share = me;
 	r->own_bdf = own_bdf;
 	task_reference(me);
 	if (task != TASK_NULL)
@@ -2112,13 +2244,20 @@ dma_region_of(vm_offset_t pa, unsigned int *index)
  * address was ignored here and kmem_free ran on it anyway, so any holder of
  * the master port freed whatever kernel memory it named, and could free a
  * buffer twice.
+ *
+ * #610: `kept', when given, is set when a device may still reach the
+ * region's pages -- a revoke answered DEVICE_MD_DMA_STILL_MAPPED -- and the
+ * caller must then not free them (dma_memory_give_back()).
  */
 static kern_return_t
-dma_region_drop(vm_offset_t kva, task_t owner, vm_size_t size, natural_t bdf)
+dma_region_drop(vm_offset_t kva, task_t owner, vm_size_t size, natural_t bdf,
+		boolean_t *kept)
 {
-	unsigned int i, u;
+	unsigned int i, u, still_mapped = 0;
 	struct dma_region snap;
 
+	if (kept != 0)
+		*kept = FALSE;
 	mutex_lock(&device_table_lock);
 	for (i = 0; i < DEVICE_MAX_DMA_REGIONS; i++) {
 		struct dma_region *r = &dma_region[i];
@@ -2151,14 +2290,23 @@ dma_region_drop(vm_offset_t kva, task_t owner, vm_size_t size, natural_t bdf)
 		r->task = TASK_NULL;
 		r->owner = TASK_NULL;
 		/* pa and npages stay: dma_region_of() reads them after the
-		 * kva test, and the callback is what frees them (#538). */
+		 * kva test, and the callback is what frees them (#538).  And
+		 * share stays: the slot is the owner's while it rests (#610). */
 		r->retiring = 1;
 		mutex_unlock(&device_table_lock);
 
+		/*
+		 * 🔴 #610: and a revoke that could not take its mapping back
+		 * keeps the memory.  Every answer here was discarded and the
+		 * caller freed the pages, so a device that still reached them
+		 * reached whoever was given them next.
+		 */
 		for (u = 0; u < snap.nusers; u++)
-			(void) device_md_dma_revoke(snap.user[u].bdf,
-						    (unsigned long)snap.pa[0],
-						    (unsigned long)snap.size);
+			if (device_md_dma_revoke(snap.user[u].bdf,
+						 (unsigned long)snap.pa[0],
+						 (unsigned long)snap.size)
+			    == DEVICE_MD_DMA_STILL_MAPPED)
+				still_mapped++;
 
 		/*
 		 * #599: and the owner's own grant, from the record.  The free
@@ -2166,10 +2314,14 @@ dma_region_drop(vm_offset_t kva, task_t owner, vm_size_t size, natural_t bdf)
 		 * the first page; two of device_dma_alloc_sg's failure paths
 		 * never revoked it at all.
 		 */
-		if (snap.own_bdf != DEVICE_DMA_NO_BDF && device_md_dma_isolates())
-			(void) device_md_dma_revoke(snap.own_bdf,
-						    (unsigned long)snap.pa[0],
-						    (unsigned long)snap.size);
+		if (snap.own_bdf != DEVICE_DMA_NO_BDF && device_md_dma_isolates()
+		    && device_md_dma_revoke(snap.own_bdf,
+					    (unsigned long)snap.pa[0],
+					    (unsigned long)snap.size)
+		       == DEVICE_MD_DMA_STILL_MAPPED)
+			still_mapped++;
+		if (kept != 0)
+			*kept = still_mapped != 0;
 
 		if (snap.task != TASK_NULL) {
 			/*
@@ -2199,6 +2351,60 @@ dma_region_drop(vm_offset_t kva, task_t owner, vm_size_t size, natural_t bdf)
 	return KERN_INVALID_ADDRESS;
 }
 
+/*
+ * #610: a DMA buffer's memory goes back to the kernel -- unless a device may
+ * still reach it, as dma_region_drop() says through `kept'.  Then it goes back
+ * to nobody, for good, and the console says so: a page a device can still
+ * write is a page nobody else may be given.  Every caller freed it whatever the
+ * revokes had answered.
+ */
+static void
+dma_memory_give_back(vm_map_t map, vm_offset_t kva, vm_size_t size,
+		     boolean_t kept)
+{
+	if (kept) {
+		printf("device: the %lu page%s of a DMA buffer at 0x%lx %s kept "
+		       "and never freed -- a device's mapping of %s could not "
+		       "be taken back (#610)\n",
+		       (unsigned long)(round_page(size) / PAGE_SIZE),
+		       round_page(size) == PAGE_SIZE ? "" : "s",
+		       (unsigned long)kva,
+		       round_page(size) == PAGE_SIZE ? "is" : "are",
+		       round_page(size) == PAGE_SIZE ? "it" : "them");
+		return;
+	}
+#if MACH_ASSERT
+	/*
+	 * And a development kernel looks before it frees: a grant of this
+	 * buffer that still stands -- the record every revoke looks up, by its
+	 * first frame and size -- is a device that may still reach it.  Said,
+	 * WRONG, and the memory freed as asked, so that the run goes on to the
+	 * next question.
+	 */
+	if (device_md_dma_still_granted(
+		(unsigned long)pmap_extract(pmap_kernel(), kva),
+		(unsigned long)round_page(size)))
+		printf("device: WRONG, a DMA buffer at 0x%lx is freed while a "
+		       "device's grant of it stands (#610)\n",
+		       (unsigned long)kva);
+#endif
+	kmem_free(map, kva, size);
+}
+
+/*
+ * #610: the kernel undoing an allocation of its own -- a failure part way, a
+ * dead task's reclaim: the record goes, and the memory too unless a device may
+ * still reach it.
+ */
+static void
+dma_region_undo(vm_offset_t kva, vm_size_t size)
+{
+	boolean_t kept;
+
+	(void) dma_region_drop(kva, TASK_NULL, 0, 0, &kept);
+	dma_memory_give_back(kernel_map, kva, size, kept);
+}
+
 
 /*
  * ── What a DMA buffer's `bdf' says (#432) ────────────────────────────
@@ -2212,8 +2418,8 @@ dma_region_drop(vm_offset_t kva, task_t owner, vm_size_t size, natural_t bdf)
  *
  * 🔴 AND IT IS NOW ACTED ON, ON A MACHINE THAT CAN (#432 stage 3d).  Every
  * page allocated for a named device is put in that device's IOMMU domain, and
- * the first such page is what takes the device off pass-through -- after which
- * it reaches what it has been granted and nothing else in the machine.
+ * the device, closed since its claim (#610), reaches what it has been granted
+ * and nothing else in the machine.
  *
  * 🔴🔴 AND THE ADDRESS RETURNED IS NO LONGER THE PHYSICAL ONE (#432 stage 3e).
  * It is the address the DEVICE must be programmed with: an IOVA, meaningless
@@ -2350,12 +2556,19 @@ ds_master_device_dma_alloc(
 	if (bdf != DEVICE_DMA_NO_BDF && device_md_dma_isolates()) {
 		unsigned long iova = 0;
 
-		if (!device_md_dma_grant(bdf, (unsigned long)pa,
-					 (unsigned long)size, TRUE, TRUE,
-					 (unsigned long)reach, &iova)) {
-			(void) dma_region_drop(kva, TASK_NULL, 0, 0);
-			kmem_free(kernel_map, kva, size);
-			return KERN_FAILURE;
+		/* #610: the claim again, in the hold that grants. */
+		mutex_lock(&device_table_lock);
+		if (!claim_still_carries(bdf, (unsigned int)CAP_OP_PCI_DMA_MAP))
+			kr = KERN_NO_ACCESS;
+		else if (device_md_dma_grant(bdf, (unsigned long)pa,
+				(unsigned long)size, TRUE, TRUE,
+				(unsigned long)claim_dma_reach_locked(bdf),
+				&iova) != DEVICE_MD_DMA_GRANTED)
+			kr = KERN_FAILURE;
+		mutex_unlock(&device_table_lock);
+		if (kr != KERN_SUCCESS) {
+			dma_region_undo(kva, size);
+			return kr;
 		}
 
 		dma = (vm_address_t)iova;
@@ -2375,6 +2588,7 @@ ds_master_device_dma_free(
 	vm_size_t		size)
 {
 	kern_return_t kr;
+	boolean_t kept;
 
 	kr = check_driver_port(master_port);
 	if (kr != KERN_SUCCESS)
@@ -2402,12 +2616,17 @@ ds_master_device_dma_free(
 	 * it was allocated for, once -- the drop says which it is not, and
 	 * nothing is freed then.  This freed whatever it was handed.
 	 */
-	kr = dma_region_drop((vm_offset_t)vaddr, current_task(), size, bdf);
+	kr = dma_region_drop((vm_offset_t)vaddr, current_task(), size, bdf,
+			     &kept);
 	if (kr != KERN_SUCCESS)
 		return kr;
 	dma_regions_freed++;
 
-	kmem_free(kernel_map, (vm_offset_t)vaddr, size);
+	/*
+	 * #610: gone for the driver either way -- its record and its mapping
+	 * are -- but its pages go back only if no device can still reach them.
+	 */
+	dma_memory_give_back(kernel_map, (vm_offset_t)vaddr, size, kept);
 	return KERN_SUCCESS;
 }
 
@@ -2628,11 +2847,10 @@ ds_master_device_dma_alloc_sg(
 	kr = map_pages_into_task(task, 0, (const vm_offset_t *)list, n_pages,
 				 &uva);
 	if (kr != KERN_SUCCESS) {
-		(void) dma_region_drop(kva, TASK_NULL, 0, 0);
+		dma_region_undo(kva, size);
 		(void) vm_map_unwire(ipc_kernel_map, list, list + list_size,
 				     FALSE);
 		kmem_free(ipc_kernel_map, list, list_size);
-		kmem_free(kernel_map, kva, size);
 		task_deallocate(task);
 		return kr;
 	}
@@ -2641,24 +2859,29 @@ ds_master_device_dma_alloc_sg(
 		unsigned long iova = 0;
 		int identity = 0;
 
-		if (!device_md_dma_grant_pages(bdf,
-					       (const unsigned long *)list,
-					       n_pages, TRUE, TRUE,
-					       (unsigned long)reach, &iova,
-					       &identity)) {
+		/* #610: the claim again, in the hold that grants. */
+		mutex_lock(&device_table_lock);
+		if (!claim_still_carries(bdf, (unsigned int)CAP_OP_PCI_DMA_MAP))
+			kr = KERN_NO_ACCESS;
+		else if (device_md_dma_grant_pages(bdf,
+				(const unsigned long *)list, n_pages, TRUE, TRUE,
+				(unsigned long)claim_dma_reach_locked(bdf),
+				&iova, &identity) != DEVICE_MD_DMA_GRANTED)
+			kr = KERN_RESOURCE_SHORTAGE;
+		mutex_unlock(&device_table_lock);
+		if (kr != KERN_SUCCESS) {
 			/*
 			 * dma_region_drop() takes the user mapping down
 			 * itself now that the region records it (#531);
 			 * removing the range here as well would be a second
 			 * removal of a range that may since be somebody's.
 			 */
-			(void) dma_region_drop(kva, TASK_NULL, 0, 0);
+			dma_region_undo(kva, size);
 			(void) vm_map_unwire(ipc_kernel_map, list,
 					     list + list_size, FALSE);
 			kmem_free(ipc_kernel_map, list, list_size);
-			kmem_free(kernel_map, kva, size);
 			task_deallocate(task);
-			return KERN_RESOURCE_SHORTAGE;
+			return kr;
 		}
 
 		/*
@@ -2681,8 +2904,7 @@ ds_master_device_dma_alloc_sg(
 		kmem_free(ipc_kernel_map, list, list_size);
 		/* The region owns the user mapping now, so it takes it down
 		 * along with itself (#531). */
-		(void) dma_region_drop(kva, TASK_NULL, 0, 0);
-		kmem_free(kernel_map, kva, size);
+		dma_region_undo(kva, size);
 		return kr;
 	}
 
@@ -2697,8 +2919,7 @@ ds_master_device_dma_alloc_sg(
 		kmem_free(ipc_kernel_map, list, list_size);
 		/* The region owns the user mapping now, so it takes it down
 		 * along with itself (#531). */
-		(void) dma_region_drop(kva, TASK_NULL, 0, 0);
-		kmem_free(kernel_map, kva, size);
+		dma_region_undo(kva, size);
 		return kr;
 	}
 
@@ -3019,7 +3240,8 @@ ds_master_device_dma_map_user(
  * kernel could not take back is not one it may give.  It is written down under
  * device_table_lock with the claim looked for again, so a revocation that ran
  * between the check and the mapping finds the record, or the record finds the
- * claim gone and the mapping is undone.
+ * claim gone and the mapping is undone.  #610: and MMIO in the claim, since the
+ * one found can be another this task has made meanwhile, that carries none.
  *
  * ⚠️ Taken back by its frames and not by its address (vm_map_remove_frames(),
  * #599): the task may have unmapped the range and mapped something else there.
@@ -3126,19 +3348,14 @@ static kern_return_t
 mmio_mapping_keep(natural_t bdf, task_t task, vm_offset_t uva, vm_size_t size,
 		  vm_offset_t phys)
 {
-	task_t		me = current_task();
-	unsigned	i, n;
+	unsigned	i;
 	kern_return_t	kr = KERN_RESOURCE_SHORTAGE;
 	int		fb = mmio_covers_framebuffer(phys, size);	/* #499 */
 	int		handed = 0;
 
 	mutex_lock(&fb_hand_lock);			/* #1101 */
 	mutex_lock(&device_table_lock);
-	n = device_nclaims;
-	for (i = 0; i < n; i++)
-		if (device_claim[i].bdf == bdf && device_claim[i].task == me)
-			break;
-	if (i == n) {
+	if (!claim_still_carries(bdf, (unsigned int)CAP_OP_PCI_MMIO_MAP)) {
 		kr = KERN_NO_ACCESS;
 	} else {
 		for (i = 0; i < MMIO_MAPPINGS_MAX; i++)
@@ -3171,7 +3388,8 @@ mmio_mapping_keep(natural_t bdf, task_t task, vm_offset_t uva, vm_size_t size,
 		printf("device: a mapping of %02x:%02x.%u is not given: %s "
 		       "(#745)\n", (unsigned)(bdf >> 8),
 		       (unsigned)((bdf >> 3) & 0x1F), (unsigned)(bdf & 7),
-		       kr == KERN_NO_ACCESS ? "its claim ended while it was made"
+		       kr == KERN_NO_ACCESS ? "its claim ended, or gave the "
+		       "registers up, while it was made"
 		       : "the kernel has no room to record it, so it could "
 		       "not be taken back");
 		mmio_mapping_take_back(task, uva, size, phys);
@@ -3674,6 +3892,7 @@ dma_slot_retired(struct urmach_rcu_head *h)
 	r->pa = 0;
 	r->ix = 0;
 	r->npages = 0;
+	r->share = TASK_NULL;		/* no longer anyone's (#610) */
 	publish_barrier();
 	r->retiring = 0;
 }
@@ -4248,7 +4467,7 @@ ds_master_device_dma_faults(
 	if (!device_md_dma_faults(bdf, &a))
 		return KERN_INVALID_ARGUMENT;
 
-	*confined = (natural_t)device_md_dma_confined(bdf);
+	*confined = (natural_t)device_md_dma_reach(bdf);	/* #610 */
 	*count = (natural_t)a.count;
 	*address = (vm_address_t)a.last;
 	*lost = (natural_t)a.lost;
@@ -4308,8 +4527,15 @@ ds_master_device_dma_identity(
 	if (!device_md_dma_isolates())
 		return KERN_SUCCESS;
 
-	if (!device_md_dma_identity(bdf))
-		return KERN_FAILURE;
+	/* #610: the claim again, in the hold that opens the domain. */
+	mutex_lock(&device_table_lock);
+	if (!claim_still_carries(bdf, (unsigned int)CAP_OP_PCI_DMA_MAP))
+		kr = KERN_NO_ACCESS;
+	else if (!device_md_dma_identity(bdf))
+		kr = KERN_FAILURE;
+	mutex_unlock(&device_table_lock);
+	if (kr != KERN_SUCCESS)
+		return kr;
 
 	/*
 	 * #599: the domain confines the device only if its DMA goes through
@@ -4341,7 +4567,7 @@ ds_master_device_dma_identity(
  * lent page does not know the device at all.
  *
  * ⚠️ What was placed before keeps its address: a buffer the device holds is
- * not moved under it.  Said once per change, as the move off pass-through is:
+ * not moved under it.  Said once per change, as a device's first domain is:
  * a device that reaches less than the machine has is a fact about it the boot
  * log should carry.
  */
@@ -4534,21 +4760,6 @@ ds_master_device_dma_owned(
 }
 
 /*
- * #599: is `bdf' claimed by the calling task?  With device_table_lock held,
- * which every claim writer takes, so the answer holds until it is dropped.
- */
-static int
-claim_is_mine_locked(natural_t bdf)
-{
-	unsigned int i;
-
-	for (i = 0; i < device_nclaims; i++)
-		if (device_claim[i].bdf == bdf)
-			return device_claim[i].task == current_task();
-	return 0;
-}
-
-/*
  * ── What one per-page ask costs, and where it goes (#537) ────────────
  *
  * The block server asks for every page of a physical transfer and counts each
@@ -4710,10 +4921,14 @@ dma_grant_locked(struct dma_region *r, natural_t bdf,
 		 int *u_reads, int *u_writes)
 {
 	unsigned int u;
+	kern_return_t kr;
+	int made;
 
 	for (u = 0; u < r->nusers; u++)
 		if (r->user[u].bdf == bdf)
 			break;
+	if (u < r->nusers && !r->user[u].reads && !r->user[u].writes)
+		return KERN_FAILURE;	/* #610: a failed grant, standing */
 	if (u < r->nusers) {
 		*base = (unsigned long)r->user[u].dma;
 		*identity = r->user[u].identity;
@@ -4721,15 +4936,36 @@ dma_grant_locked(struct dma_region *r, natural_t bdf,
 		*u_writes = r->user[u].writes;
 		return KERN_SUCCESS;
 	}
-	if (cap_id_revoked(cap->cap_id))
-		return CAP_ERR_REVOKED;
+	/*
+	 * #610: the whole check and not the revoked mark alone.  A deadline's
+	 * revocation leaves no mark (#974) -- the deadline refuses the token
+	 * by itself -- so a grant could rest on a token that ended between the
+	 * caller's check and here, with its revocation already gone by.
+	 */
+	kr = cap_check_in_kernel(cap, RESOURCE_DMA_BUFFER, 0, cap->resource_id);
+	if (kr != KERN_SUCCESS)
+		return kr;
 	if (r->nusers >= DEVICE_MAX_REGION_USERS)
 		return KERN_RESOURCE_SHORTAGE;
-	if (!device_md_dma_grant_pages(bdf, (const unsigned long *)r->pa,
-				       r->npages, reads, writes,
-				       (unsigned long)claim_dma_reach_locked(bdf),
-				       base, identity))
+	made = device_md_dma_grant_pages(bdf, (const unsigned long *)r->pa,
+					 r->npages, reads, writes,
+					 (unsigned long)claim_dma_reach_locked(bdf),
+					 base, identity);
+	if (made == DEVICE_MD_DMA_NOT_GRANTED)
 		return KERN_FAILURE;
+	if (made == DEVICE_MD_DMA_STILL_MAPPED) {
+		/*
+		 * 🔴 #610: refused, and the device may reach the buffer all the
+		 * same: what the grant had mapped could not be taken back.  So
+		 * the device is written down as having it, in neither
+		 * direction, and what ends a grant ends this one -- the
+		 * capability's revocation, the device leaving its domain, the
+		 * buffer's free, which keeps the pages if it fails too.
+		 */
+		*base = 0;
+		*identity = 0;
+		reads = writes = 0;
+	}
 	r->user[r->nusers].bdf = bdf;
 	r->user[r->nusers].dma = (vm_offset_t)*base;
 	r->user[r->nusers].identity = (unsigned char)*identity;
@@ -4738,6 +4974,8 @@ dma_grant_locked(struct dma_region *r, natural_t bdf,
 	r->user[r->nusers].cap_id = cap->cap_id;
 	publish_barrier();
 	r->nusers++;
+	if (made != DEVICE_MD_DMA_GRANTED)
+		return KERN_FAILURE;
 	*granted = 1;
 	*u_reads = reads;
 	*u_writes = writes;
@@ -4855,14 +5093,19 @@ dma_map_foreign_pages(
 	 * checking that the slot still holds the region found above, by
 	 * identity, and that the device is still this task's: the region may
 	 * have been dropped, and the claim released, in between.
+	 *
+	 * #610: two answers, since they are two facts.  A claim that ended here
+	 * is refused as one that had ended before the call, and not as a buffer
+	 * that is gone: the block server forgets a capability on that.
 	 */
 	mutex_lock(&device_table_lock);
-	if (r->kva == 0 || r->id != rid || !claim_is_mine_locked(bdf)) {
-		mutex_unlock(&device_table_lock);
-		return KERN_INVALID_ADDRESS;
-	}
-	kr = dma_grant_locked(r, bdf, &cap, reads, writes, &base, &identity,
-			      &granted, &u_reads, &u_writes);
+	if (r->kva == 0 || r->id != rid)
+		kr = KERN_INVALID_ADDRESS;
+	else if (!claim_still_carries(bdf, (unsigned int)CAP_OP_PCI_DMA_MAP))
+		kr = KERN_NO_ACCESS;
+	else
+		kr = dma_grant_locked(r, bdf, &cap, reads, writes, &base,
+				      &identity, &granted, &u_reads, &u_writes);
 	if (kr == KERN_SUCCESS &&
 	    ((op == CAP_OP_DMA_DEVICE_READ && !u_reads) ||
 	     (op == CAP_OP_DMA_DEVICE_WRITE && !u_writes)))
@@ -5018,9 +5261,10 @@ ds_master_device_dma_map_foreign_region(
 	}
 
 	mutex_lock(&device_table_lock);
-	if (r->kva == 0 || r->id != rid || r->npages != npages ||
-	    !claim_is_mine_locked(bdf))
+	if (r->kva == 0 || r->id != rid || r->npages != npages)
 		kr = KERN_INVALID_ADDRESS;
+	else if (!claim_still_carries(bdf, (unsigned int)CAP_OP_PCI_DMA_MAP))
+		kr = KERN_NO_ACCESS;		/* #610: as for one page's ask */
 	else
 		kr = dma_grant_locked(r, bdf, &cap, reads, writes, &b, &id,
 				      &granted, &u_reads, &u_writes);
@@ -5154,6 +5398,7 @@ ds_master_device_claim(
 	unsigned int		ops = 0, was;
 	uint32_t		check_type;
 	uint64_t		check_id;
+	int			closed;		/* #610: DEVICE_MD_DMA_* */
 
 	kr = check_driver_port(master_port);
 	if (kr != KERN_SUCCESS)
@@ -5286,8 +5531,12 @@ ds_master_device_claim(
 	 * MMIO and keep running -- and it keeps the token that established it,
 	 * which is what a revocation ends it by: another token presented here
 	 * changes nothing about who may take the device away.
+	 *
+	 * #610: and a device whose last claim is ending is waited for, here
+	 * and at the second look, until what that claim gave is back.
 	 */
 	mutex_lock(&device_table_lock);
+	claim_wait_locked(bdf);
 	for (i = 0; i < device_nclaims; i++)
 		if (device_claim[i].bdf == bdf) {
 			task_t holder = device_claim[i].task;
@@ -5343,6 +5592,7 @@ ds_master_device_claim(
 	 * held across it: a claimer that got in between is found here.
 	 */
 	mutex_lock(&device_table_lock);
+	claim_wait_locked(bdf);				/* #610 */
 	for (i = 0; i < device_nclaims; i++)
 		if (device_claim[i].bdf == bdf) {
 			task_t holder = device_claim[i].task;
@@ -5372,6 +5622,44 @@ ds_master_device_claim(
 			return KERN_NO_ACCESS;
 		}
 
+	/*
+	 * #610: and the capability again, whole, under the lock that a
+	 * revocation walks this table under.  It was checked before the device
+	 * was measured, which takes six BAR probes, and one revoked in between
+	 * left a claim resting on it that nothing would ever take back.  A
+	 * revocation marks the id before it walks, and a deadline's comes
+	 * after the deadline: the claim is here for the walk to end, or
+	 * refused now.
+	 */
+	kr = cap_check_in_kernel(&cap, check_type, 0, check_id);
+	if (kr != KERN_SUCCESS) {
+		mutex_unlock(&device_table_lock);
+		task_deallocate(me);
+		printf("device: %02x:%02x.%u REFUSED to task 0x%lx — its "
+		       "capability ended while the device was measured (kr=%d) "
+		       "(#610)\n", (unsigned)(bdf >> 8),
+		       (unsigned)((bdf >> 3) & 0x1F), (unsigned)(bdf & 7),
+		       (unsigned long)me, (int)kr);
+		return kr;
+	}
+
+	/*
+	 * #610: a claim starts with the device in no domain.  One is left only
+	 * by a claim whose release failed, with what that claim was granted
+	 * still in it: it goes now, or the device is not handed on.
+	 */
+	if (device_md_dma_confined(bdf)
+	    && !device_leaves_its_domain_locked(bdf)) {
+		mutex_unlock(&device_table_lock);
+		task_deallocate(me);
+		printf("device: %02x:%02x.%u REFUSED to task 0x%lx — it is still "
+		       "in the domain of a claim that ended, which could not be "
+		       "released (#610)\n", (unsigned)(bdf >> 8),
+		       (unsigned)((bdf >> 3) & 0x1F), (unsigned)(bdf & 7),
+		       (unsigned long)me);
+		return KERN_FAILURE;
+	}
+
 	/* A released slot is reused before the table grows -- once its
 	 * grace period is over (#538). */
 	for (i = 0; i < device_nclaims; i++)
@@ -5381,6 +5669,24 @@ ds_master_device_claim(
 		mutex_unlock(&device_table_lock);
 		task_deallocate(me);
 		return KERN_RESOURCE_SHORTAGE;
+	}
+
+	/*
+	 * #610: and from the claim on the device reaches nothing but what it is
+	 * granted, and what firmware reserves for it.  It passed through until
+	 * its first grant, and a driver that asked for none had a device that
+	 * reached all of memory.
+	 */
+	closed = bdf == DEVICE_BDF_BUS ? DEVICE_MD_DMA_LEFT_OPEN
+				       : device_md_dma_close(bdf);
+	if (closed == DEVICE_MD_DMA_CLOSE_FAILED) {
+		mutex_unlock(&device_table_lock);
+		task_deallocate(me);
+		printf("device: %02x:%02x.%u REFUSED to task 0x%lx — its DMA "
+		       "could not be closed for certain (#610)\n",
+		       (unsigned)(bdf >> 8), (unsigned)((bdf >> 3) & 0x1F),
+		       (unsigned)(bdf & 7), (unsigned long)me);
+		return KERN_FAILURE;
 	}
 
 	/*
@@ -5415,16 +5721,25 @@ ds_master_device_claim(
 	       (unsigned)(bdf >> 8), (unsigned)((bdf >> 3) & 0x1F),
 	       (unsigned)(bdf & 7), (unsigned long)class_id,
 	       (unsigned long)me, claim_ops_name(ops));
+	if (closed == DEVICE_MD_DMA_LEFT_OPEN && device_md_dma_isolates())
+		printf("device: %02x:%02x.%u is NOT CONFINED — no domain can be "
+		       "given to it, so its DMA reaches whatever address its "
+		       "driver gives it (#610)\n", (unsigned)(bdf >> 8),
+		       (unsigned)((bdf >> 3) & 0x1F), (unsigned)(bdf & 7));
 	return KERN_SUCCESS;
 }
 
 /*
- * #599: forget every foreign grant made for `bdf', whose claim is ending.
- * With device_table_lock held, in the same hold as the claim's unlink, so no
- * region names a device that has no driver.  The IOMMU side goes with the
- * domain, which device_md_dma_release() detaches right after; this is the
+ * #599: forget every foreign grant made for `bdf', whose domain has just been
+ * released.  With device_table_lock held, in the same hold, so no region names
+ * a domain that is gone.  The IOMMU side went with the domain; this is the
  * record.  A restarted driver found stale addresses here, and the user slots
  * leaked until each region was freed.
+ *
+ * #610: after the release and not at the claim's unlink, and only when there
+ * is no domain left: a release that failed leaves the device's grants in a
+ * domain an engine may still read, and each region has to go on naming the
+ * device, so that its free takes the grant back or keeps the pages.
  */
 static unsigned int
 purge_grants_for_locked(natural_t bdf)
@@ -5447,6 +5762,113 @@ purge_grants_for_locked(natural_t bdf)
 		}
 	}
 	return n;
+}
+
+/*
+ * #610: with device_table_lock held, take `bdf' out of the domain it is in, if
+ * it is in one, and forget what was granted into it.  Zero when it is still
+ * in it: the release failed, and what it holds stays recorded.
+ */
+static int
+device_leaves_its_domain_locked(natural_t bdf)
+{
+	(void) device_md_dma_release(bdf);
+	if (device_md_dma_confined(bdf))
+		return 0;
+	(void) purge_grants_for_locked(bdf);
+	return 1;
+}
+
+/*
+ * ── A claim ends when what it gave is back (#610) ────────────────────
+ *
+ * A claim gives its holder interrupts, mappings of the device's registers,
+ * and DMA into a domain, and it ends in two halves around taking them back.
+ *
+ * The first, here, with device_table_lock held: the holder leaves the entry,
+ * so that every check of the claim refuses it from now on -- a grant's, made
+ * in the hold that grants, among them (claim_still_carries()) -- and the bdf
+ * stays.  Answers the holder, whose reference is the caller's now.
+ *
+ * 🔴 THE BDF USED TO GO WITH THE HOLDER, and the device was free while the
+ * interrupts, the mappings and the domain were still being taken from it.  A
+ * task that claimed it in between was granted its first buffer in the domain
+ * of the claim that was ending, the old holder's buffers in it still; and
+ * then the end went on, and took the new claim's mappings and that domain.
+ * While the bdf is here a claim of the device waits (claim_wait_locked()).
+ */
+static task_t
+claim_end_begin_locked(unsigned int i)
+{
+	task_t holder = device_claim[i].task;
+
+	device_claim[i].task = TASK_NULL;
+	publish_barrier();
+	device_claim[i].cap_id = 0;
+	device_claim[i].ops = 0;
+	device_claim[i].retiring = 1;
+	return holder;
+}
+
+/*
+ * The second half, with no lock held and the interrupts and the mappings
+ * back: the device leaves its domain, the holder's reference goes, and the
+ * device may be claimed again.  A domain that could not be released is said,
+ * and tried again by the next claim, which has the device only if it goes.
+ *
+ * #610: and how the device is left is said, where the machine confines any: it
+ * was said to reach nothing by every end of a claim, before its domain had gone
+ * and of a device that no domain can be given to.
+ */
+static void
+claim_end_finish(unsigned int i, natural_t bdf, task_t holder)
+{
+	int out, closed;
+
+	mutex_lock(&device_table_lock);
+	out = device_leaves_its_domain_locked(bdf);
+	closed = device_md_dma_reach(bdf) == DEVICE_DMA_CLOSED;
+	device_claim[i].bdf = DEVICE_DMA_NO_BDF;
+	mutex_unlock(&device_table_lock);
+	thread_wakeup((event_t)&device_claim[i]);
+
+	if (out && bdf != DEVICE_BDF_BUS && device_md_dma_isolates())
+		printf("device: %02x:%02x.%u is left %s (#610)\n",
+		       (unsigned)(bdf >> 8), (unsigned)((bdf >> 3) & 0x1F),
+		       (unsigned)(bdf & 7), closed
+		       ? "closed: it reaches no memory it is not granted"
+		       : "NOT CONFINED, as it was: its DMA reaches whatever "
+			 "address it holds");
+	if (!out)
+		printf("device: %02x:%02x.%u could not be taken out of the "
+		       "domain of the claim that ended -- the next claim tries "
+		       "again before it has the device (#610)\n",
+		       (unsigned)(bdf >> 8), (unsigned)((bdf >> 3) & 0x1F),
+		       (unsigned)(bdf & 7));
+	if (holder != TASK_NULL)
+		task_deallocate(holder);
+	urmach_call_rcu(&device_claim[i].rcu, claim_slot_retired);
+}
+
+/*
+ * With device_table_lock held, which it lets go while it sleeps: until no
+ * claim of `bdf' is ending.  What an end waits for is the kernel's own work,
+ * so the wait is short, and nothing this caller holds is part of it.
+ */
+static void
+claim_wait_locked(natural_t bdf)
+{
+	unsigned int i = 0;
+
+	while (i < device_nclaims)
+		if (device_claim[i].bdf == bdf
+		    && device_claim[i].task == TASK_NULL) {
+			thread_sleep_mutex((event_t)&device_claim[i],
+					   &device_table_lock, FALSE);
+			mutex_lock(&device_table_lock);
+			i = 0;
+		} else
+			i++;
 }
 
 /*
@@ -5483,6 +5905,9 @@ purge_grants_for_locked(natural_t bdf)
  * holds the interrupts of every device it claimed, and one claim's end is not
  * the others'.  A line no claimed device raises rests on no claim and stays.
  * Returns how many were given back.
+ *
+ * #610: every slot is looked at under the lock.  A look before it could pass a
+ * slot that a registration was filling, having found the claim still there.
  */
 static unsigned int
 irq_forward_release_for(task_t holder, natural_t bdf)
@@ -5494,9 +5919,6 @@ irq_forward_release_for(task_t holder, natural_t bdf)
 		task_t	owner;
 		int	msi;
 
-		if (irq_forward_table[i].owner != holder ||
-		    irq_forward_table[i].bdf != bdf)
-			continue;
 		s = splhigh();
 		simple_lock(&irq_forward_lock);
 		if (irq_forward_table[i].owner != holder ||
@@ -5524,7 +5946,7 @@ irq_forward_release_for(task_t holder, natural_t bdf)
 void
 device_master_cap_revoked(uint64_t cap_id)
 {
-	unsigned i, u, torn = 0;
+	unsigned i, u, torn = 0, stuck = 0;
 
 	/*
 	 * #599: first every foreign grant resting on the capability -- a
@@ -5546,9 +5968,22 @@ device_master_cap_revoked(uint64_t cap_id)
 				u++;
 				continue;
 			}
-			(void) device_md_dma_revoke(r->user[u].bdf,
-						    (unsigned long)r->pa[0],
-						    (unsigned long)r->size);
+			/*
+			 * 🔴 #610: a mapping that could not be taken back
+			 * stays recorded.  It was forgotten whatever the
+			 * revoke answered, and the buffer's free then revoked
+			 * every device but this one and freed the pages under
+			 * it; kept, the free tries again, and keeps the pages
+			 * if that fails too.
+			 */
+			if (device_md_dma_revoke(r->user[u].bdf,
+						 (unsigned long)r->pa[0],
+						 (unsigned long)r->size)
+			    == DEVICE_MD_DMA_STILL_MAPPED) {
+				stuck++;
+				u++;
+				continue;
+			}
 			r->user[u] = r->user[r->nusers - 1];
 			r->nusers--;
 			torn++;
@@ -5559,6 +5994,12 @@ device_master_cap_revoked(uint64_t cap_id)
 		printf("device: capability %llu was revoked — %u device "
 		       "mapping%s of a buffer resting on it taken down\n",
 		       (unsigned long long)cap_id, torn, torn == 1 ? "" : "s");
+	if (stuck != 0)
+		printf("device: capability %llu was revoked, and %u device "
+		       "mapping%s of a buffer resting on it could not be taken "
+		       "back -- recorded still, the buffer's free tries again "
+		       "(#610)\n",
+		       (unsigned long long)cap_id, stuck, stuck == 1 ? "" : "s");
 
 	for (i = 0; i < device_nclaims; i++) {
 		natural_t bdf;
@@ -5571,11 +6012,6 @@ device_master_cap_revoked(uint64_t cap_id)
 			continue;
 		}
 		bdf = device_claim[i].bdf;
-		holder = device_claim[i].task;
-		device_claim[i].bdf = DEVICE_DMA_NO_BDF;
-		device_claim[i].task = TASK_NULL;
-		publish_barrier();
-		device_claim[i].retiring = 1;
 		/*
 		 * 🔥 AND THE TOKEN, WHICH WAS LEFT BEHIND -- with an `i--' after
 		 * it that dated from when a release COMPACTED this table by
@@ -5587,14 +6023,11 @@ device_master_cap_revoked(uint64_t cap_id)
 		 * on; the token is cleared so a recycled slot cannot answer to a
 		 * dead capability.
 		 */
-		device_claim[i].cap_id = 0;
-		device_claim[i].ops = 0;
-		(void) purge_grants_for_locked(bdf);		/* #599 */
+		holder = claim_end_begin_locked(i);		/* #610 */
 		mutex_unlock(&device_table_lock);
 
 		printf("device: the capability behind %02x:%02x.%u was revoked "
-		       "— the claim is dropped and the device is left reaching "
-		       "nothing\n",
+		       "— the claim is dropped\n",
 		       (unsigned)(bdf >> 8), (unsigned)((bdf >> 3) & 0x1F),
 		       (unsigned)(bdf & 7));
 
@@ -5612,9 +6045,7 @@ device_master_cap_revoked(uint64_t cap_id)
 		 */
 		(void) mmio_mappings_withdraw(bdf, TASK_NULL);
 
-		(void) device_md_dma_release(bdf);
-		task_deallocate(holder);
-		urmach_call_rcu(&device_claim[i].rcu, claim_slot_retired);
+		claim_end_finish(i, bdf, holder);		/* #610 */
 	}
 }
 
@@ -5788,8 +6219,7 @@ device_master_task_terminating(task_t task)
 		 * this file's reference is one of the ones keeping it so, and
 		 * that is exactly why the hook cannot live on the free path.
 		 */
-		(void) dma_region_drop(kva, TASK_NULL, 0, 0);
-		kmem_free(kernel_map, kva, size);
+		dma_region_undo(kva, size);
 		dma_regions_reclaimed++;
 	}
 
@@ -5815,27 +6245,18 @@ device_master_task_terminating(task_t task)
 			continue;
 		}
 		bdf = device_claim[i].bdf;
-		device_claim[i].bdf = DEVICE_DMA_NO_BDF;
-		device_claim[i].task = TASK_NULL;
-		publish_barrier();
-		device_claim[i].cap_id = 0;
-		device_claim[i].ops = 0;
-		device_claim[i].retiring = 1;
-		(void) purge_grants_for_locked(bdf);		/* #599 */
+		(void) claim_end_begin_locked(i);		/* #610 */
 		mutex_unlock(&device_table_lock);
 
 		printf("device: task 0x%lx died driving %02x:%02x.%u — the "
-		       "claim is dropped and the device is left reaching "
-		       "nothing\n", (unsigned long)task,
+		       "claim is dropped\n", (unsigned long)task,
 		       (unsigned)(bdf >> 8), (unsigned)((bdf >> 3) & 0x1F),
 		       (unsigned)(bdf & 7));
 
 		/* #745: and what its claim mapped in other tasks. */
 		(void) mmio_mappings_withdraw(bdf, task);
 
-		(void) device_md_dma_release(bdf);
-		task_deallocate(task);
-		urmach_call_rcu(&device_claim[i].rcu, claim_slot_retired);
+		claim_end_finish(i, bdf, task);			/* #610 */
 	}
 }
 

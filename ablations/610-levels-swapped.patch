@@ -1,0 +1,21 @@
+Kind: ablation
+Issue: #610
+Takes out: the order of two levels in level_index(), which both builds a device's tables and walks them -- 1 and 2 are swapped, and every entry is put where the wrong bits of its address say and read back by the same ones
+Run: --entry 0 300 -smp 1
+Expect: iommu page-table walks, [1-9][0-9]* wrong — WRONG, a table this kernel built does not read back the way it was written, or its entries are not where an engine looks for them
+Note: check_places() is what sees it.  Over 3a0b1a1f, the tree before it, the same swap read "2065 iommu page-table walks, 0 wrong" and was caught 0 of 1
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu.c b/uros/src/mach_kernel/x86_64/cpu/iommu.c
+index 680d9d9a7..62a8af6e2 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/iommu.c
++++ b/uros/src/mach_kernel/x86_64/cpu/iommu.c
+@@ -2331,6 +2331,9 @@ int iommu_address_bits_ok(unsigned bits)
+  */
+ static unsigned level_index(uint64_t iova, unsigned level)
+ {
++	if (level == 1u || level == 2u)
++		level = 3u - level;
++
+ 	return (unsigned)((iova >> (12u + 9u * (level - 1u))) & 511u);
+ }
+ 

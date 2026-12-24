@@ -70,6 +70,7 @@
 #include <trap/refused_fault_test.h>	/* #750: -j */
 #include <sync/mutex_uaf_test.h>	/* #753: -u */
 #include <cpu/hwp.h>		/* #736 */
+#include <cpu/iommu.h>		/* #610: whose id a function sends as */
 #include <cpu/pmc.h>		/* #804 */
 #include <thread/fpu_stress.h>	/* #408: -F, vector state across preemption */
 #include <thread/state_test.h>	/* #408: the thread state flavour dispatch */
@@ -423,6 +424,119 @@ current_stack_selftest(void)
 	       ? "WRONG, stack_privilege() recorded another" : "PASS");
 }
 
+#if	UROS_DEVELOPMENT
+/*
+ * #610: the functions of this machine whose requests carry an id that is not
+ * their own alone -- behind a conventional PCI bridge, or by the IVRS's alias
+ * entries -- are refused a domain and a remapped message, asked of each.
+ * Nothing is said where there are none, or where nothing is translated.
+ */
+static void
+shared_id_check(void)
+{
+	uint16_t	first = 0, as = 0;
+	unsigned	wrong = 0, n = iommu_shared_id_check(0, &first, &as, &wrong);
+
+	if (n == 0)
+		return;
+	printf("startup: iommu: %u function(s) share the id their requests "
+	       "carry, %02x:%02x.%u the first, sending as %02x:%02x.%u: %s "
+	       "(#610)\n", n, (unsigned) (first >> 8),
+	       (unsigned) ((first >> 3) & 0x1f), (unsigned) (first & 7),
+	       (unsigned) (as >> 8), (unsigned) ((as >> 3) & 0x1f),
+	       (unsigned) (as & 7),
+	       wrong != 0 ? "WRONG, one was given a domain or a remapped "
+			    "message, and its requests go through another's" :
+	       iommu_interrupts_remapped()
+	       ? "each refused a domain and a remapped message"
+	       : "each refused a domain");
+}
+
+/* A fifth of a second: some twelve frames of a screen, read out of memory. */
+static void
+region_wait(void)
+{
+	static int	event;
+
+	assert_wait((event_t) &event, FALSE);
+	thread_set_timeout(hz / 5);
+	thread_block((void (*)(void)) 0);
+	thread_timer_cancel(current_thread());
+}
+
+/*
+ * #610: each device of this machine that a reserved region names is closed as a
+ * claim closes it, moved into a domain as its first grant moves it, and
+ * released from it, and each time its region has to be in its reach whole, and
+ * the engines to refuse the device nothing for a fifth of a second -- a
+ * graphics controller reads the screen out of its region all the while.  It is
+ * left as a driver that has gone leaves it, reaching its reserved memory and
+ * nothing else.  One whose reserved memory no domain can hold has to be left as
+ * it was by the claim and refused a domain.  Nothing is said where no device
+ * has any, or nothing is translated.
+ */
+static void
+reserved_region_check(void)
+{
+	struct iommu_fault_answer	f;
+	enum iommu_region_device	its;
+	unsigned			at = 0;
+	uint16_t			bdf;
+
+	while ((its = iommu_region_device(&at, &bdf)) != IOMMU_REGION_NO_MORE) {
+		unsigned	pages, shut = 0, in = 0, out = 0;
+		uint64_t	was, refused;
+		int		closed, opened, released;
+
+		if (its == IOMMU_REGION_REFUSED) {
+			printf("startup: iommu: %02x:%02x.%u, which firmware "
+			       "reserves memory for that no domain can hold, was "
+			       "%s (#610)\n", (unsigned) (bdf >> 8),
+			       (unsigned) ((bdf >> 3) & 0x1f),
+			       (unsigned) (bdf & 7),
+			       iommu_device_close(bdf) != IOMMU_LEFT_OPEN ?
+			       "closed to it -- WRONG" :
+			       iommu_domain_identity(bdf) ?
+			       "given a domain without it -- WRONG" :
+			       "refused a domain -- PASS");
+			continue;
+		}
+
+		iommu_fault_ask(bdf, &f);
+		was = f.recorded;
+		closed = iommu_device_close(bdf) == IOMMU_CLOSED &&
+			 iommu_device_reach(bdf) == IOMMU_REACHES_NOTHING;
+		(void) iommu_region_pages(bdf, &shut);
+		region_wait();
+		opened = iommu_domain_identity(bdf);
+		pages = iommu_region_pages(bdf, &in);
+		region_wait();
+		released = iommu_domain_release(bdf);
+		(void) iommu_region_pages(bdf, &out);
+		region_wait();
+		iommu_fault_ask(bdf, &f);
+		refused = f.recorded - was;
+
+		printf("startup: iommu: %02x:%02x.%u was closed, given a domain, "
+		       "and released from it: of the %u pages firmware reserves "
+		       "for it %u, %u and then %u were in its reach, and %llu of "
+		       "its requests refused -- %s (#610)\n",
+		       (unsigned) (bdf >> 8), (unsigned) ((bdf >> 3) & 0x1f),
+		       (unsigned) (bdf & 7), pages, shut, in, out,
+		       (unsigned long long) refused,
+		       !closed ? "WRONG, it was not closed" :
+		       !opened ? "WRONG, it was not given one" :
+		       shut != pages ? "WRONG, a claim takes them from it" :
+		       !released ? "WRONG, it was not released" :
+		       pages == 0 || in != pages ?
+		       "WRONG, it lost them on the way in" :
+		       out != pages ? "WRONG, it lost them with its driver" :
+		       refused != 0 ? "WRONG, it reaches for more than its "
+				      "tables say" : "PASS");
+	}
+}
+#endif	/* UROS_DEVELOPMENT: a release kernel tests nothing */
+
 /*
  * 🔴 THE AST MESSAGE IS HELD BY A RAISED LEVEL, AND ACKNOWLEDGED ONCE (#748).
  *
@@ -723,6 +837,22 @@ machine_processors_ready(void)
 		 * keeps the time.
 		 */
 		tick_hold_test();
+
+		/*
+		 * #610: a function whose requests carry an id that is not its
+		 * own alone is refused a domain and a remapped message, on a
+		 * machine that translates and has one.  Here because a domain's
+		 * lock is a mutex, and before bootstrap because no driver holds
+		 * a message's slot yet.
+		 */
+		shared_id_check();
+
+		/*
+		 * #610: and a device that firmware reserves memory for goes on
+		 * reaching it in a domain of its own, and when it is released.
+		 * Here for the same two reasons, no driver having claimed one.
+		 */
+		reserved_region_check();
 #endif	/* UROS_DEVELOPMENT */
 
 		/*

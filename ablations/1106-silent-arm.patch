@@ -2,7 +2,7 @@ Kind: ablation
 Issue: #1106
 Takes out: irq_claim_test [7]'s line for a receive right it could not allocate, and makes the refusal happen -- [7] and [8] are given up with no line of their own, the path #1106 was opened on, and only the summary's WRONG is left to say so
 Run: --entry 14 600 -smp 4
-Premise: irq_claim_test: \[7\] [0-9]+:[0-9]+\.[0-7], which this task owns
+Premise: irq_claim_test: \[7\] (NOT ASKED — )?[0-9]+:[0-9]+\.[0-7], which this task owns
 Expect: irq_claim_test: [0-9]+ of [0-9]+ message-signalled, mapping, operation, revocation and deadline arms passed -- WRONG
 
 diff --git a/uros/src/tests/irq_claim_test/irq_claim_test.c b/uros/src/tests/irq_claim_test/irq_claim_test.c

@@ -1,0 +1,31 @@
+Kind: widen
+Issue: #610
+Holds open: a domain that the end of a claim could not release, with a buffer another task lent mapped in it -- the first domain 0:0.0 is to leave stays, as an engine that refused would leave it
+Run: --iommu intel --entry 16 600 -smp 1
+Premise: dma_reclaim: \[7\] a claim takes its grants — NOT ASKED, the kernel could not take 0:0\.0 out of its domain
+Note: dma_reclaim_test's [7] lends the buffer and ends the claim; the next claim of 0:0.0 releases what this left
+
+diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
+index 42508b57a..90bcfb052 100644
+--- a/uros/src/mach_kernel/device/device_master.c
++++ b/uros/src/mach_kernel/device/device_master.c
+@@ -5681,7 +5681,18 @@ purge_grants_for_locked(natural_t bdf)
+ static int
+ device_leaves_its_domain_locked(natural_t bdf)
+ {
+-	(void) device_md_dma_release(bdf);
++	/*
++	 * 610-widen-release-fails-once: the first domain 0:0.0 is to leave is
++	 * not released, as if the engine had refused.
++	 */
++	static int failed_once;
++
++	if (bdf == 0 && !failed_once && device_md_dma_confined(bdf)) {
++		failed_once = 1;
++		printf("610-widen-release-fails-once: 0:0.0 stays in its "
++		       "domain\n");
++	} else
++		(void) device_md_dma_release(bdf);
+ 	if (device_md_dma_confined(bdf))
+ 		return 0;
+ 	(void) purge_grants_for_locked(bdf);

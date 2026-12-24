@@ -1,14 +1,24 @@
 Kind: ablation
 Issue: #621
-Takes out: the IRQ check -- device_msi_register asks for the claim alone and device_intr_register lets the holder of a device take its line whatever its claim carries, as they did before; irq_claim_test's [15] must say WRONG when a claim narrowed to MMIO still registers the card's interrupt
+Takes out: the IRQ check -- device_msi_register asks for the claim alone and device_intr_register lets the holder of a device take its line whatever its claim carries, as they did before; irq_claim_test's [15] must say WRONG when a claim narrowed to MMIO still registers the card's interrupt; and the operation from the second look, claim_still_carries(), that each call takes as it acts (#610)
 Run: --entry 14 600 -smp 4
 Expect: irq_claim_test: \[15\] WRONG
 
 diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
-index c52574d2..bbb13e0e 100644
+index 133ffafc6..08cb03d5c 100644
 --- a/uros/src/mach_kernel/device/device_master.c
 +++ b/uros/src/mach_kernel/device/device_master.c
-@@ -1130,7 +1130,7 @@ check_irq_owner(unsigned int irq)
+@@ -969,7 +969,8 @@ claim_still_carries(natural_t bdf, unsigned int op)
+ 	for (i = 0; i < n; i++)
+ 		if (device_claim[i].bdf == bdf) {
+ 			carries = device_claim[i].task == current_task()
+-				  && (device_claim[i].ops & op) != 0;
++				  && (op == (unsigned int)CAP_OP_PCI_IRQ
++				      || (device_claim[i].ops & op) != 0);
+ 			break;
+ 		}
+ 	urmach_rcu_read_unlock();
+@@ -1348,7 +1349,7 @@ check_irq_owner(unsigned int irq, natural_t *bdf_out)
  	urmach_rcu_read_unlock();
  
  	/* The caller's device raises it, and the claim has to carry IRQ. */
@@ -17,7 +27,7 @@ index c52574d2..bbb13e0e 100644
  		printf("device_intr_register: irq %u is raised by %u:%u.%u, "
  		       "and task 0x%lx's claim on it carries %s and not IRQ "
  		       "(#621)\n", irq, (unsigned)(my_bdf >> 8),
-@@ -1288,7 +1288,7 @@ ds_master_device_msi_register(
+@@ -1540,7 +1541,7 @@ ds_master_device_msi_register(
  		return kr;
  	}
  	kr = check_claim_op((natural_t)((bus << 8) | (dev << 3) | func),

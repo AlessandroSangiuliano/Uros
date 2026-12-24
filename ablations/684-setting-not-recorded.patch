@@ -6,23 +6,15 @@ Expect: [0-9]+ literal IVHD blocks walked, 2 wrong — WRONG, the walk misread p
 Note: two cases go wrong, pavillion's scopes compared with their settings and the pass bits its entries give; the count tells it from 681-variable-entries-by-top-bits, which names the same block first.  QEMU's IVRS sets no setting, so only the literal blocks can show it
 
 diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu_amd.c b/uros/src/mach_kernel/x86_64/cpu/iommu_amd.c
-index 297d32a58..bf112aca3 100644
+index cd900e2d4..c60da8c85 100644
 --- a/uros/src/mach_kernel/x86_64/cpu/iommu_amd.c
 +++ b/uros/src/mach_kernel/x86_64/cpu/iommu_amd.c
-@@ -2038,7 +2038,7 @@ static void one_device(uint16_t segment, uint16_t bdf, uint8_t kind,
- 	s.last_dev = s.dev;
- 	s.last_func = s.func;
- 	s.depth = 1;
+@@ -2185,7 +2185,8 @@ static void device_range(uint16_t segment, uint16_t first, uint16_t last,
+ 	s.below_last = 0;
+ 	s.aliased = alias != AMD_NO_ALIAS;
+ 	s.alias = s.aliased ? (uint16_t)alias : 0;
 -	s.setting = setting;
-+	s.setting = 0;
- 
- 	emit(&s, arg);
- }
-@@ -2058,7 +2058,7 @@ static void device_range(uint16_t segment, uint16_t first, uint16_t last,
- 	s.last_dev = (uint8_t)((last >> 3) & 0x1F);
- 	s.last_func = (uint8_t)(last & 0x7);
- 	s.depth = 1;
--	s.setting = setting;
++	(void)setting;
 +	s.setting = 0;
  
  	emit(&s, arg);

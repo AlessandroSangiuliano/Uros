@@ -1,0 +1,21 @@
+Kind: ablation
+Issue: #610
+Takes out: the id a function sends as, among those that pass through -- a device behind a PCIe-to-PCI bridge, which sends under a number no function has, is refused all its DMA
+Run: --entry 0 300 -smp 1
+Expect: questions of which ids pass through, [1-9][0-9]* wrong — WRONG
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu.c b/uros/src/mach_kernel/x86_64/cpu/iommu.c
+index 067315e14..681a13220 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/iommu.c
++++ b/uros/src/mach_kernel/x86_64/cpu/iommu.c
+@@ -506,8 +506,8 @@ static unsigned ids_fill(uint8_t *ids, pci_tree_read_fn read, void *arg,
+ 			     & 0xFFFFu) == 0xFFFFu)
+ 				continue;
+ 			id_mark(ids, bdf);
+-			if (shares_id_in(sc, n, above, bdf, &as))
+-				id_mark(ids, as);
++			(void)as;
++			(void)above;
+ 		}
+ 	}
+ 

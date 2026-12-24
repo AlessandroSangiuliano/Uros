@@ -1,0 +1,34 @@
+Kind: ablation
+Issue: #610
+Over: 610-widen-regions-on-this-board.patch
+Takes out: the order of a device's regions and its attach -- they are mapped once the device is in its domain, and it is out of reach of them until they are
+Run: --iommu amd --edu --entry 36 600 -smp 4
+Expect: startup: iommu: [0-9a-f:.]+ was closed, given a domain, and released.*WRONG, it reaches for more than its tables say
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu.c b/uros/src/mach_kernel/x86_64/cpu/iommu.c
+index 609f635a2..5d62d5092 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/iommu.c
++++ b/uros/src/mach_kernel/x86_64/cpu/iommu.c
+@@ -4487,14 +4487,6 @@ static struct device_domain *domain_open(uint16_t bdf, int identity)
+ 
+ 	s->domain.next_iova = IOMMU_IOVA_BASE;
+ 
+-	/*
+-	 * #610: before the attach, so that there is no moment at which the
+-	 * device is in this domain and out of reach of what firmware runs it
+-	 * in.
+-	 */
+-	if (!regions_map(s))
+-		return 0;
+-
+ 	ok = found_vendor == IOMMU_INTEL
+ 	     ? iommu_vtd_attach(bdf, &s->domain)
+ 	     : iommu_amd_attach(bdf, &s->domain);
+@@ -4502,6 +4494,7 @@ static struct device_domain *domain_open(uint16_t bdf, int identity)
+ 	/* 610-widen-regions-on-this-board: what edu was asked ends in here. */
+ 	for (unsigned ms = 0; s->regions != 0 && ms < 300; ms++)
+ 		mutex_pause();
++	(void) regions_map(s);
+ 
+ 	/*
+ 	 * #610: an attach that failed has put the device's entry back, and the

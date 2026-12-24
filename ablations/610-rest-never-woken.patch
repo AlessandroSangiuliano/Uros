@@ -1,0 +1,32 @@
+Kind: ablation
+Issue: #610
+Over: 610-widen-regions-on-this-board.patch
+Takes out: the domain a device was left in found again by its next grant -- it is given another each time, and the slots of the table, sixteen, run out
+Run: --iommu intel --edu --entry 16 600 -smp 4
+Expect: dma_reclaim: [0-9]+ of [0-9]+ arms passed -- WRONG
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu.c b/uros/src/mach_kernel/x86_64/cpu/iommu.c
+index 609f635a2..519e09596 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/iommu.c
++++ b/uros/src/mach_kernel/x86_64/cpu/iommu.c
+@@ -4402,20 +4402,6 @@ static struct device_domain *domain_open(uint16_t bdf, int identity)
+ 	uint16_t id;
+ 	int ok;
+ 
+-	/*
+-	 * #610: one left in its domain with its reserved memory alone is in it
+-	 * still: the domain is a driver's again, and no engine need be told.
+-	 */
+-	for (unsigned i = 0; i < ndevice_domains; i++)
+-		if (!device_domains[i].used && device_domains[i].bdf == bdf) {
+-			s = &device_domains[i];
+-			s->identity = identity;
+-			s->next_low = 0;
+-			s->domain.next_iova = IOMMU_IOVA_BASE;
+-			s->used = 1;
+-			return s;
+-		}
+-
+ 	if (ndevice_domains >= IOMMU_MAX_DEVICE_DOMAINS || domain_levels(0) == 0)
+ 		return 0;
+ 
