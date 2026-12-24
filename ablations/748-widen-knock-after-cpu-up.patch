@@ -5,7 +5,7 @@ Run: --entry 0 600 -smp 4
 Premise: 748-widen: [1-9][0-9]* processors knocked between cpu_up\(\) and their first thread
 
 diff --git a/uros/src/mach_kernel/kern/startup.c b/uros/src/mach_kernel/kern/startup.c
-index e2a70ba4a..705a2de44 100644
+index 36cb05a3c..801ff20e5 100644
 --- a/uros/src/mach_kernel/kern/startup.c
 +++ b/uros/src/mach_kernel/kern/startup.c
 @@ -189,6 +189,7 @@
@@ -16,7 +16,7 @@ index e2a70ba4a..705a2de44 100644
  #include <cpus.h>
  #include <mach_host.h>
  #include <kernel_test.h>
-@@ -652,6 +653,29 @@ cpu_launch_first_thread(
+@@ -651,6 +652,29 @@ cpu_launch_first_thread(
  
  	cpu_up(mycpu);
  
@@ -43,14 +43,14 @@ index e2a70ba4a..705a2de44 100644
 +			__sync_fetch_and_add(&widen_748_knocked, 1);
 +	}
 +
- 	start_timer(&kernel_timer[mycpu]);
- 
  	/*
+ 	 * Block all interrupts for choose_thread.
+ 	 */
 diff --git a/uros/src/mach_kernel/x86_64/cpu/startup.c b/uros/src/mach_kernel/x86_64/cpu/startup.c
-index 8b69dd399..c28bb816b 100644
+index f27b4688f..234753235 100644
 --- a/uros/src/mach_kernel/x86_64/cpu/startup.c
 +++ b/uros/src/mach_kernel/x86_64/cpu/startup.c
-@@ -529,6 +529,8 @@ ast_vector_check(void)
+@@ -530,6 +530,8 @@ ast_vector_check(void)
   * lower it with interrupts off, so that the replay is all that runs, and
   * see that the replay added no acknowledgement.
   */
@@ -59,7 +59,7 @@ index 8b69dd399..c28bb816b 100644
  static void
  replay_ack_check(void)
  {
-@@ -659,6 +661,14 @@ machine_processors_ready(void)
+@@ -660,6 +662,14 @@ machine_processors_ready(void)
  			}
  		}
  

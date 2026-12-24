@@ -1,0 +1,26 @@
+Kind: ablation
+Issue: #788
+Takes out: the time since a running thread took its processor -- OSF's reader left it out as well, "Time accumulated since last timestamp is not included", so a thread that asks what it has run is told nothing of the run it asks in
+Run: --entry 78 200 -smp 4
+Expect: time_test: \[10\] .* -- WRONG, not the time it ran
+Expect: time_test: \[11\] .* -- WRONG, not the half it was in
+Expect: time_test: \[13\] .* -- WRONG, more than the time that passed
+
+diff --git a/uros/src/mach_kernel/x86_64/time/cpu_time.c b/uros/src/mach_kernel/x86_64/time/cpu_time.c
+index 936f4659f..e1de98ed5 100644
+--- a/uros/src/mach_kernel/x86_64/time/cpu_time.c
++++ b/uros/src/mach_kernel/x86_64/time/cpu_time.c
+@@ -33,13 +33,9 @@
+ static uint64_t
+ cpu_time_read(thread_t thread)
+ {
+-	int64_t		now = (int64_t) rdtsc_ordered();
+ 	int64_t		total;
+ 
+-	__asm__ volatile("lfence" ::: "memory");
+ 	total = *(volatile int64_t *) &thread->cpu_time;
+-	if (total < 0)
+-		total += now;
+ 	return total < 0 ? 0 : (uint64_t) total;
+ }
+ 

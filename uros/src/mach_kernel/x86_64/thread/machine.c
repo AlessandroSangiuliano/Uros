@@ -47,6 +47,7 @@
 #include <cpu/desc.h>		/* #422: rsp0 follows the thread */
 #include <cpu/percpu.h>
 #include <kern/cpu_number.h>	/* #663: tss[] by processor number */
+#include <kern/cpu_time.h>		/* #788: cpu_time_switch */
 #include <cpu/regs.h>		/* #422: cpu_apic_id */
 #include <sync/atomic.h>		/* #749: the stacks taken and given back */
 #include <ddb/ksym.h>			/* #771: a continuation that returns, named */
@@ -1380,6 +1381,12 @@ load_context(thread_t thread)
 		thread_t reporter = preempt_test_run();
 
 		if (reporter != THREAD_NULL) {
+			/*
+			 * The first thread is being charged already, by
+			 * cpu_launch_first_thread(), and is not to run now: the
+			 * processor's time is the reporter's from here (#788).
+			 */
+			cpu_time_switch(thread, reporter);
 			thread = reporter;
 			act = thread->top_act;
 			thread_machine_set_current(thread);
@@ -1436,6 +1443,10 @@ thread_machine_set_current(thread_t thread)
  * processor to be removable from the scheduler's sets.  Neither is true
  * here yet, and a version that switched somewhere plausible would leave a
  * processor running an unowned stack.
+ *
+ * Whoever writes it stops the thread's processor time too, before the thread
+ * can run elsewhere (#788): thread_switch_prepare() does that at a switch to
+ * another thread, and this is not one.
  */
 void
 switch_to_shutdown_context(thread_t thread, void (*routine)(processor_t),

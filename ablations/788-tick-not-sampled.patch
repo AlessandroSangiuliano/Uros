@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #788
+Takes out: the tick's asking which half of its time it found the thread in -- no tick has found any thread, and all a program runs is told as ring 3's
+Run: --entry 78 200 -smp 4
+Expect: time_test: \[11\] .* -- WRONG, not the half it was in
+
+diff --git a/uros/src/mach_kernel/kern/mach_clock.c b/uros/src/mach_kernel/kern/mach_clock.c
+index d004d5cb6..b72a85b74 100644
+--- a/uros/src/mach_kernel/kern/mach_clock.c
++++ b/uros/src/mach_kernel/kern/mach_clock.c
+@@ -307,9 +307,6 @@ hertz_tick(
+ 		return;
+ 	}
+ 
+-	/* Which half of its time the tick found the thread in (#788). */
+-	cpu_time_sample(thread, usermode);
+-
+ 	/*
+ 	 * In kernel TEXT, which is narrower than "not in user mode": a sample
+ 	 * taken at interrupt level in a trampoline, or past the end of the

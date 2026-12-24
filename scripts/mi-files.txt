@@ -62,7 +62,6 @@ kern/lock_smoke.c
 kern/mach_clock.c
 kern/mach_factor.c
 kern/machine.c
-kern/norma_bootstrap.c
 kern/posixtime.c
 kern/printf.c
 kern/priority.c

@@ -251,6 +251,7 @@
 #include <mach_prof.h>
 #include <mach_lock_mon.h>
 #include <mach_ldebug.h>
+#include <stat_time.h>
 
 #include <mach/port.h>
 #include <mach/message.h>
@@ -269,7 +270,9 @@
 #include <kern/cpu_data.h>
 #include <kern/time_out.h>
 #include <kern/callout.h>		/* #1025: the wait's timer */
+#if	STAT_TIME
 #include <kern/timer.h>
+#endif	/* STAT_TIME */
 #include <kern/lock.h>
 #include <kern/sched.h>
 #include <kern/waker_track.h>	/* #687: WAKER_TRACK */
@@ -413,6 +416,15 @@ typedef struct thread_shuttle {
 #define	TH_NOT_PREEMPTABLE	1	/* Thread is not preemptable */
 #define	TH_PREEMPTED		2	/* Thread has been preempted */
 
+#if	!STAT_TIME
+	/*
+	 * #788: the processor time it was charged, by the machine's clock, as
+	 * <machine/cpu_time.h> keeps it.  Every switch writes it, so it is by
+	 * the state and the priority, which every switch reads.
+	 */
+	int64_t		cpu_time;
+#endif	/* !STAT_TIME */
+
 #if	ETAP_EVENT_MONITOR
 	int		etap_reason;	/* real reason why we blocked */
 	boolean_t	etap_trace;	/* ETAP trace status */
@@ -498,11 +510,18 @@ typedef struct thread_shuttle {
 	} saved;
 
 	/* Timing data structures */
+#if	STAT_TIME
 	timer_data_t	user_timer;	/* user mode timer */
 	timer_data_t	system_timer;	/* system mode timer */
-	timer_data_t	depressed_timer;/* depressed priority timer */
 	timer_save_data_t user_timer_save;  /* saved user timer value */
 	timer_save_data_t system_timer_save;  /* saved sys timer val. */
+#else	/* STAT_TIME */
+	uint64_t	user_sampled;	/* what the ticks gave to ring 3, and */
+	uint64_t	system_sampled;	/* to the kernel, in counts (#788) */
+	uint64_t	cpu_time_seen;	/* what cpu_time_delta() last saw, us */
+	uint64_t	user_time_told;	/* and what thread_read_times() last */
+	uint64_t	system_time_told;	/* said, us */
+#endif	/* STAT_TIME */
 	unsigned int	cpu_delta;	/* cpu usage since last update */
 	unsigned int	sched_delta;	/* weighted cpu usage since update */
 

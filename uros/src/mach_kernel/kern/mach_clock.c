@@ -170,6 +170,7 @@
 #include <mach/vm_prot.h>
 #include <kern/counters.h>
 #include <kern/cpu_number.h>
+#include <kern/cpu_time.h>		/* #788: cpu_time_sample */
 #include <kern/host.h>
 #include <kern/lock.h>
 #include <kern/mach_param.h>
@@ -305,6 +306,9 @@ hertz_tick(
 		mp_enable_preemption();
 		return;
 	}
+
+	/* Which half of its time the tick found the thread in (#788). */
+	cpu_time_sample(thread, usermode);
 
 	/*
 	 * In kernel TEXT, which is narrower than "not in user mode": a sample

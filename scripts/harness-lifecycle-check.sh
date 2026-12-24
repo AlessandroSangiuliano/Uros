@@ -160,6 +160,9 @@
 #              and its --check, 2, naming both; and it plans an ablation whose
 #              widen alone has the line, and checks two chains given together
 #              each alone; nothing is built or booted
+#   walkreads  the walk of a live kernel, x86_64-walk-threads.py, reads every
+#              field it asks for by name: entry 14, walked once its tests are
+#              under way, has its threads told and no "no member named" (#788)
 #   stayend    a boot that stays up on request ends at its quiet budget once it
 #              has said so (#1117): entry 12 quiet after startup's "staying up
 #              on request (-S)" passes; quiet with no such line, or entry 43
@@ -285,7 +288,7 @@ BUILD=${UROS_BUILD_DIR:-$REPO/uros/build-x86_64}
 LOCK=/tmp/uros-x86_64-run.lock
 ENTRY=6
 KVM=()
-CHECKS=bystander,signals,lockover,refuse,tools,endstop,orphan,killed,unitstop,mtstop,abstop,jobstop,jobfail,jobnokvm,deafqemu,expectcut,runexpect,klogloss,longline,bundleend,noentry,runend,judgeharness,toolsdisk,refstale,fixedexpect,tries,suiteruns,i386judge,slots,slotsstop,onecommand,stayend,bundlepairs,endwrong,flavourlog,i386flavour,keyedpairs,minors,alonecpus,flagtook,judgecounts,notstarted,acceltold,notasked,unaskedarm
+CHECKS=bystander,signals,lockover,refuse,tools,endstop,orphan,killed,unitstop,mtstop,abstop,jobstop,jobfail,jobnokvm,deafqemu,expectcut,runexpect,klogloss,longline,bundleend,noentry,runend,judgeharness,toolsdisk,refstale,fixedexpect,tries,suiteruns,i386judge,slots,slotsstop,onecommand,walkreads,stayend,bundlepairs,endwrong,flavourlog,i386flavour,keyedpairs,minors,alonecpus,flagtook,judgecounts,notstarted,acceltold,notasked,unaskedarm
 ONLY=$CHECKS
 OUT=$HOME/uros-tests/lifecycle/$(date +%Y%m%d-%H%M%S)
 
@@ -1704,6 +1707,45 @@ if wanted runend; then
 		else
 			say "runend oldcut" "end's log without its \"run end:\" and cow_test's lines: exit $crc, $(runend_head "$OUT/runend-oldcut.judge") ($OUT/runend-oldcut.judge)" WRONG
 		fi
+	fi
+fi
+
+# ── walkreads ─────────────────────────────────────────────────────────
+# #788: the walk reads the kernel's structures by their fields' names, and is
+# asked of a boot that stopped, when nothing can be asked again.  A field that
+# goes, or is renamed, leaves gdb's "There is no member named" where the thread
+# was and no other sign: the wait's timer did it (#1025), and then the two
+# clocks of #788, after which a walk told no thread at all.  So a healthy boot
+# is walked here: entry 14's, once act_test has begun, with thirty threads and
+# more, asleep in every way the walk knows how to read.
+if wanted walkreads; then
+	WR=$OUT/walkreads
+	if ! command -v gdb > /dev/null; then
+		say walkreads "there is no gdb here" "NOT ASKED"
+	else
+		ENTRY=14 run_harness walkreads -s
+		for _i in $(seq 1 240); do
+			grep -aq '^act_test: \[1\]' "$WR.log" 2>/dev/null && break
+			kill -0 "$RUN" 2>/dev/null || break
+			sleep 0.5
+		done
+		if ! grep -aq '^act_test: \[1\]' "$WR.log" 2>/dev/null; then
+			say walkreads "the boot never came to act_test's first arm ($WR.out)" "NOT ASKED"
+		else
+			WALK_NM= timeout 120 gdb -batch -x "$REPO/scripts/x86_64-walk-threads.py" \
+				"$BUILD/export/uros/boot/mach_kernel" > "$WR.walk.txt" 2>&1
+			told=$(grep -c '^  act 0x[0-9a-f]* th 0x[0-9a-f]* .* ran=' "$WR.walk.txt")
+			lost=$(grep -c 'no member named' "$WR.walk.txt")
+			if [ "$told" -ge 30 ] && [ "$lost" = 0 ]; then
+				say walkreads "a live kernel walked: $told threads told, every field there" PASS
+			elif [ "$told" = 0 ] && [ "$lost" = 0 ]; then
+				say walkreads "gdb told no thread and missed no field: $(tail -n 1 "$WR.walk.txt" | cut -c1-120) ($WR.walk.txt)" "NOT ASKED"
+			else
+				say walkreads "a live kernel walked: $told threads told, and $lost lines short of a field, the first: $(grep -m1 -o 'unreadable: .*\|There is no member named.*' "$WR.walk.txt" | cut -c1-100) ($WR.walk.txt)" WRONG
+			fi
+		fi
+		kill -s TERM "$RUN" 2>/dev/null
+		wait "$RUN" 2>/dev/null
 	fi
 fi
 

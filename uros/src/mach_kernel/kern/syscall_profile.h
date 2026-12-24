@@ -162,7 +162,8 @@
  * covers eleven separate things: the destination queue's lock, finding and
  * vetting the receiver, the scheduler state change under thread_lock, the
  * sender's own parking, the receiver's dequeue, the message store, two more
- * unlocks, the object release, ast_off, ast_context, timer_switch.
+ * unlocks, the object release, ast_off, ast_context, timer_switch -- which is
+ * cpu_time_switch() since #788.
  *
  * A bucket whose number is too big for its name gets DIVIDED, not explained.
  * #482 learned that three times in one issue, and every time the plausible

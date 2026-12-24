@@ -42,8 +42,9 @@
 # What a thread says: state (W=1 S=2 R=4 U=8 I=0x80), wait_event (a kernel
 # symbol names the queue; a large hash is a futex, and futex_uaddr names the
 # word), ith_state 0x10004001 = a receive in progress on saved.receive.mqueue,
-# continuation, user_timer/system_timer in 10 ms ticks.  One asleep on a mutex
-# has a line of its own with the holder, from own_thr.
+# continuation, and the milliseconds it ran and what the ticks gave of them to
+# ring 3 and to the kernel (#788).  One asleep on a mutex has a line of its own
+# with the holder, from own_thr.
 import gdb, os, bisect
 
 PORT = os.environ.get("WALK_PORT", "1234")
@@ -82,6 +83,25 @@ def ksym(addr):
         return s.split(" in section")[0] if "No symbol" not in s else "%#x" % int(addr)
     except Exception:
         return "?"
+
+
+TSC_HZ = ev("'tsc.c'::tsc_rate")
+
+
+def ran(th):
+    # #788: a thread's account is the TSC's cycles it ran, one word that every
+    # switch writes: the TSC is taken off it when the thread gets a processor
+    # and added when it leaves, so it is negative while it has one, and what it
+    # ran by then is what the ticks found, the two halves together.  These were
+    # user_timer and system_timer, and reading those once they were gone left
+    # every activation unreadable.
+    got = int(th["cpu_time"])
+    user, system = int(th["user_sampled"]), int(th["system_sampled"])
+    ms = (int(TSC_HZ) if TSC_HZ is not None else 0) / 1000 or 1
+    unit = "ms" if ms != 1 else "cycles"
+    return "ran=%d%s user=%d system=%d %s" % (
+        (got if got >= 0 else user + system) / ms, "" if got >= 0 else "+",
+        user / ms, system / ms, unit)
 
 
 def waker(v):
@@ -434,10 +454,10 @@ while q != head and nt < 64:
             except gdb.error:
                 timer = "timer.set=%d" % int(tm["set"])  # before #1025
             print("  act %#x th %#x state=%#x[%s] wait_event=%s ith_state=%#x mq=%#x futex=%#x "
-                  "%s utime=%u stime=%u cont=%s urip=%#x %s ursp=%#x" % (
+                  "%s %s cont=%s urip=%#x %s ursp=%#x" % (
                       a, int(th), st, flags, ksym(th["wait_event"]), int(th["ith_state"]) & 0xffffffff,
                       int(th["saved"]["receive"]["mqueue"]), int(th["futex_uaddr"]), timer,
-                      int(th["user_timer"]["low_bits"]), int(th["system_timer"]["low_bits"]),
+                      ran(th),
                       ksym(th["continuation"]) if int(th["continuation"]) else "0", rip, symb(rip), rsp))
             # What the scheduler chose by (#889): a thread runnable for twenty
             # minutes beside one that ran says nothing until its priority is

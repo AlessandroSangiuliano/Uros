@@ -865,8 +865,6 @@ processor_doshutdown(
 {
 	register int		cpu = processor->slot_num;
 
-	timer_switch(&kernel_timer[cpu]);
-
 	/*
 	 *	Ok, now exit this cpu.
 	 */

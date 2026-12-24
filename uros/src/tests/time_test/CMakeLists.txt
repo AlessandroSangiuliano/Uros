@@ -2,8 +2,9 @@ cmake_minimum_required(VERSION 3.16)
 project(time_test C)
 
 # time_test (#1024): the waits a program asks for, nanosleep() and mach_msg()'s
-# receive timeout, timed by the TSC at the kernel's rate.  musl_test's recipe,
-# because nanosleep() is libposix-uros's; libmach comes with uros_libc.
+# receive timeout, timed by the TSC at the kernel's rate, and the processor time
+# it is charged (#788).  musl_test's recipe, because nanosleep() is
+# libposix-uros's; libmach comes with uros_libc.
 if(NOT UROS_BUILD_MUSL)
   return()
 endif()

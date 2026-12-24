@@ -1188,7 +1188,7 @@ must_report 'fb_test: started' 'fb_test: [0-9]* of [0-9]* arms passed' \
 # #1024: time_test's count ends entry 78's run, time.conf's last line, and no
 # other list has it.
 must_report 'time_test: started' 'time_test: [0-9]* of [0-9]* arms passed' \
-	'It asks the kernel for its TSC rate, then waits a hundred times on each of nanosleep() and mach_msg()'"'"'s receive timeout, of 1, 10 and 15 ms, back to back: some fourteen seconds at a hundred ticks a second, and every wait is bounded by its timeout, so silence is a wait that never ended (#1024).' \
+	'It asks the kernel for its TSC rate, then waits a hundred times on each of nanosleep() and mach_msg()'"'"'s receive timeout, of 1, 10 and 15 ms, back to back: some fourteen seconds at a hundred ticks a second, and every wait is bounded by its timeout, so silence is a wait that never ended (#1024).  Then some five seconds of running and of naps of 16 ms, reading what the kernel charges it (#788).' \
 	time_test
 
 must_report 'driver_port_test: started' 'driver_port_test: [0-9]* of [0-9]* arms passed' \

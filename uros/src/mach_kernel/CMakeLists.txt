@@ -211,6 +211,7 @@ if(UROS_TARGET_ARCH STREQUAL "x86_64")
     ${CMAKE_CURRENT_SOURCE_DIR}/x86_64/syscall/profile_entry_test.c
     ${CMAKE_CURRENT_SOURCE_DIR}/x86_64/syscall/syscall.c
     ${CMAKE_CURRENT_SOURCE_DIR}/x86_64/time/clock_dev.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/x86_64/time/cpu_time.c
     ${CMAKE_CURRENT_SOURCE_DIR}/x86_64/time/delay.c
     ${CMAKE_CURRENT_SOURCE_DIR}/x86_64/time/exact.c
     ${CMAKE_CURRENT_SOURCE_DIR}/x86_64/time/freq_source.c
@@ -338,7 +339,7 @@ if(UROS_TARGET_ARCH STREQUAL "x86_64")
       # -DUROS_MACH_ASSERT.  Repeating it here at the same value overrode
       # nothing and made the switch unsettable from either place.
       NCPUS=64 MACH_DEBUG=1 MACH_KDB=0 MACH_DEBUGGER=1 MACH_HOST=1
-      STAT_TIME TASK_SWAPPER=1 __NO_UNDERSCORES__
+      TASK_SWAPPER=1 __NO_UNDERSCORES__
       # This machine supplies its own usimple_lock (x86_64/sync/lock.c), so
       # kern/lock.c leaves them out.  See the guard there: the rest of that
       # file is the mutex slow path and the read/write locks, which reach
@@ -920,7 +921,6 @@ if(UROS_TARGET_ARCH STREQUAL "x86_64")
     ${CMAKE_CURRENT_SOURCE_DIR}/kern/thread_act.c
     ${CMAKE_CURRENT_SOURCE_DIR}/kern/thread_pool.c
     ${CMAKE_CURRENT_SOURCE_DIR}/kern/thread_swap.c
-    ${CMAKE_CURRENT_SOURCE_DIR}/kern/timer.c
     ${CMAKE_CURRENT_SOURCE_DIR}/kern/version.c
     ${CMAKE_CURRENT_SOURCE_DIR}/kern/zalloc.c
     ${CMAKE_CURRENT_SOURCE_DIR}/vm/memory_object.c
@@ -1070,7 +1070,6 @@ set(KERNEL_DEFINES
     -DMACH_KDB=1
     -DMACH_HOST=1
     -DKERNEL_PRIVATE
-    -DSTAT_TIME
     # Zero, like x86-64, and on this target it is correctness rather than a
     # cost (#560).  The switch carries the FPU state now, so a thread that has
     # trapped into the kernel has its live x87 registers IN the unit -- and

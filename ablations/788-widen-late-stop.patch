@@ -1,0 +1,20 @@
+Kind: widen
+Issue: #788
+Holds open: the moment between a processor's reading its clock and its writing the accounts of the two threads it switches -- some microseconds, as a hypervisor that takes the processor there keeps it, in which a reader on another processor finds an account that has ended still running
+Premise: none -- the spin is at every switch, and time_test's [13] reads a thread that sleeps, and is switched out, some thousand times a second
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu_time.h b/uros/src/mach_kernel/x86_64/cpu_time.h
+index 5b65de5e3..247495b71 100644
+--- a/uros/src/mach_kernel/x86_64/cpu_time.h
++++ b/uros/src/mach_kernel/x86_64/cpu_time.h
+@@ -91,7 +91,10 @@ static __inline__ void
+ cpu_time_switch(thread_t old, thread_t fresh)
+ {
+ 	int64_t		now = (int64_t) rdtsc();
++	unsigned	i;
+ 
++	for (i = 0; i < 200; i++)
++		__builtin_ia32_pause();
+ 	cpu_time_check(old, fresh, now);
+ 	old->cpu_time += now;
+ 	fresh->cpu_time -= now;

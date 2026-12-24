@@ -1,0 +1,23 @@
+Kind: ablation
+Issue: #788
+Takes out: the half in what a tick gives -- what a thread has run since the tick before goes to the kernel, wherever the tick found it, and a second in ring 3 is told as system time
+Run: --entry 78 200 -smp 4
+Expect: time_test: \[11\] .* -- WRONG, not the half it was in
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu_time.h b/uros/src/mach_kernel/x86_64/cpu_time.h
+index 1d4a76f79..33b9c1924 100644
+--- a/uros/src/mach_kernel/x86_64/cpu_time.h
++++ b/uros/src/mach_kernel/x86_64/cpu_time.h
+@@ -130,10 +130,8 @@ cpu_time_sample(thread_t thread, boolean_t usermode)
+ 	cpu_time_check_tick(thread, now);
+ 	since = (uint64_t) (thread->cpu_time + now)
+ 		- (thread->user_sampled + thread->system_sampled);
+-	if (usermode)
+-		thread->user_sampled += since;
+-	else
+-		thread->system_sampled += since;
++	(void) usermode;
++	thread->system_sampled += since;
+ }
+ 
+ #endif	/* _X86_64_CPU_TIME_H_ */
