@@ -450,7 +450,9 @@ typedef struct thread_shuttle {
 					/* last time priority or policy was
 					   explicitly changed (not the same
 					   units as sched_stamp!) */
-	int		unconsumed_quantum;	/* leftover quantum (RR/FIFO) */
+	int		unconsumed_quantum;	/* leftover quantum: RR/FIFO,
+					   and a timesharing thread
+					   that was preempted (#1189) */
 
 	/* VM global variables */
 	boolean_t	vm_privilege;	/* can use reserved memory? */
