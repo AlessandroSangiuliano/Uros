@@ -1,0 +1,62 @@
+Kind: widen
+Issue: #610
+Holds open: the end of 0:0.0's claim, between its holder leaving the entry and its interrupts, its mappings and its domain being taken back -- until another claim of it waits for that end, or for a tenth of a second past another having it; half a second at most, and it says which
+Run: --iommu intel --entry 16 600 -smp 1
+Premise: 610-widen-end-of-a-claim-held: 0:0\.0 had a claim waiting as its claim ended
+Note: dma_reclaim_test's [12] claims 0:0.0 again as soon as its claim is gone; what the fixed tree does with that claim is to make it wait
+
+diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
+index 42508b57a..e6f26394e 100644
+--- a/uros/src/mach_kernel/device/device_master.c
++++ b/uros/src/mach_kernel/device/device_master.c
+@@ -124,6 +124,7 @@ static void	dma_slot_retired(struct urmach_rcu_head *h);
+ 
+ /* #610: how a claim ends, beside device_master_cap_revoked(). */
+ static void	claim_wait_locked(natural_t bdf);
++static volatile unsigned int claim_waiters;	/* 610-widen-end-of-a-claim-held */
+ static int	device_leaves_its_domain_locked(natural_t bdf);
+ 
+ /* ================================================================
+@@ -5760,9 +5761,11 @@ claim_wait_locked(natural_t bdf)
+ 	while (i < device_nclaims)
+ 		if (device_claim[i].bdf == bdf
+ 		    && device_claim[i].task == TASK_NULL) {
++			claim_waiters++;
+ 			thread_sleep_mutex((event_t)&device_claim[i],
+ 					   &device_table_lock, FALSE);
+ 			mutex_lock(&device_table_lock);
++			claim_waiters--;
+ 			i = 0;
+ 		} else
+ 			i++;
+@@ -5929,6 +5932,30 @@ device_master_cap_revoked(uint64_t cap_id)
+ 		       (unsigned)(bdf >> 8), (unsigned)((bdf >> 3) & 0x1F),
+ 		       (unsigned)(bdf & 7));
+ 
++		/*
++		 * 610-widen-end-of-a-claim-held: 0:0.0's claim stays half
++		 * ended until another waits for it, or a tenth of a second
++		 * past another having it; half a second at most.
++		 */
++		if (bdf == 0) {
++			unsigned int ms, j, until = 500;
++			int again = 0;
++
++			for (ms = 0; ms < until && claim_waiters == 0; ms++) {
++				for (j = 0; !again && j < device_nclaims; j++)
++					if (device_claim[j].bdf == bdf &&
++					    device_claim[j].task != TASK_NULL) {
++						again = 1;
++						until = ms + 100;
++					}
++				mutex_pause();
++			}
++			printf("610-widen-end-of-a-claim-held: 0:0.0 %s as its "
++			       "claim ended\n", again ? "was claimed again"
++			       : claim_waiters != 0 ? "had a claim waiting"
++			       : "was claimed by nobody");
++		}
++
+ 		/*
+ 		 * #745: and the device's interrupts, which the holder no longer
+ 		 * has the right to hear -- before the domain, as a dying

@@ -592,6 +592,36 @@ kernel is where that can happen immediately.
 would make the revocation *give* it all of memory: a widening dressed as a
 withdrawal, and one somebody trusted.
 
+🔴 **And closed by the claim, not by the first grant (#610).** Under `-I` a
+device passes through until it is claimed, for the firmware that may be using
+it. The claim blocks its entry, so a device reaches what it is granted from the
+first moment a driver has it. It used to pass through until its first grant, and
+a driver that asked for no buffer had a device that reached all of memory, with
+the address it wrote in the device's own registers. `device_dma_faults()` says
+which it is: unconfined, in a domain, or closed.
+
+🔑 **What firmware reserves for a device stays in its reach (#610).** An RMRR
+or an IVMD names memory that a device is used in whether or not it has a driver
+-- the screen of an integrated graphics, a USB controller's keyboard. It is
+mapped into the domain before the device is attached to it, a claim closes the
+device to everything else, and when the claim ends the device stays in the
+domain with that memory alone.
+
+⚠️ **A device no engine can tell apart is not confined, and it is said
+(#610).** One that no engine covers, one whose requests carry an id that is not
+its own alone, as behind a PCI bridge, and one whose reserved memory no domain
+can hold are given no domain: their grants are refused, since an address in a
+domain their requests do not go through would be a physical address to them, and
+so is a remapped interrupt message. They may still be claimed, and the claim
+says NOT CONFINED.
+
+🔴 **And an id nobody sends reaches nothing (#610).** What confines a device is
+the id its requests carry. A device that comes to send under another, as one
+with SR-IOV does once its driver has turned that on, would go round its domain,
+so under `-I` an id passes through only where a function has it, sends as it, or
+the machine's tables name it by itself. The others are blocked before the
+engines are turned on.
+
 🔴 **Everything the claim made, not only the domain (#745).** A claim
 materialises three things: the domain, the interrupts registered under it and
 the mappings of the device's registers. A revocation used to end the claim and
@@ -1064,6 +1094,13 @@ Stated so nobody reads this document as a description of a finished system.
   bootstrap, the file says only what they ask for: what they get is cut by
   their caller's `delegatable[]` (#743).
 - **Budgets do not exist.** `RESOURCE_BUDGET` is a reserved number.
+- **Devices that share an id share no domain (#1179).** Those behind one PCI
+  bridge are one device to an engine, so they have to be claimed together and
+  share a domain. Until then each is refused one (#610).
+- **Nothing keeps two devices below one PCI Express switch apart (#1181).** A
+  request from one to the other's registers can be routed inside the switch, and
+  no engine sees it. Access Control Services sends it up to the engine; the
+  kernel does not turn that on.
 - **The kernel writes down at most 64 mappings of device memory at once**
   (`MMIO_MAPPINGS_MAX`), and refuses the next one, since a revocation takes
   back only the mappings it can find (#745). A table that grows waits for a
@@ -1114,6 +1151,18 @@ this is where to look, and what to break to confirm it still works.
 | a revocation the kernel refuses is said, and answered to the requester | `cap: the kernel refused the revocation of cap …`; `cap_test [48]` | `ablations/745-probe-kernel-refuses`, a probe |
 | `cap_verify` asks the type as well as the id | `cap_test [49]` | `ablations/745-verify-without-type` |
 | a revoked claim takes back its interrupts and its register mappings | `irq_claim_test [18]`, `[19]`, `[20]` | `ablations/745-irq-kept-on-revoke`, `745-mmio-kept-on-revoke` |
+| a claim that has ended gives nothing, to a call that was already in the kernel either | `dma_reclaim_test [9]` to `[11]`, `[15]` to `[17]`; `irq_claim_test [22]` to `[24]` | `ablations/610-buffer-granted-late`, `610-sg-granted-late`, `610-identity-opened-late`, `610-lent-granted-late`, `610-lent-refused-as-gone`, `610-grant-without-the-operation`, `610-registers-without-the-operation`, `610-msi-registered-late`, `610-line-registered-late`, over `610-widen-claim-gone-by-then`; `610-slots-looked-at-before-the-lock`, over `610-widen-slot-filled-slowly` |
+| a claim starts once the last one is over, with the device in no domain | `dma_reclaim_test [12]` | `ablations/610-bdf-goes-with-the-holder`, over `610-widen-end-of-a-claim-held`; `610-claimed-into-the-last-domain`, over `610-widen-domain-left-by-a-claim` |
+| nothing is made on a capability that ended while it was being made | `dma_reclaim_test [13]`, `[14]` | `ablations/610-claimed-on-a-revoked-capability`, `610-lent-past-the-deadline`, over `610-widen-revocation-goes-by` |
+| a mapping that could not be taken back stays recorded, and its pages are not given to anybody | `dma_reclaim_test [7]`; `device: WRONG, a DMA buffer … is freed while a device's grant of it stands` | `ablations/610-record-gone-before-the-domain`, over `610-widen-release-fails-once`; `610-revocation-forgets-what-it-left`, over `610-widen-lent-mapping-left-once`; `610-buffer-freed-while-granted`, over `610-widen-revoke-left-standing` |
+| a grant that fails leaves nothing mapped, and what could not be undone stays recorded | the boot's `grants on scratch domains, their flush or their third page refused`; `device: WRONG, a DMA buffer … is freed while a device's grant of it stands` | `ablations/610-failed-grant-left-mapped`, `610-failed-grant-not-flushed`, `610-failed-grant-forgotten`; `610-failed-lent-grant-forgotten`, over `610-widen-lent-grant-fails` |
+| a revoke takes back what was granted, wherever its frames lie, from the table the engine walks | the boot's `grants taken back from scratch domains` and `iommu page-table walks` | `ablations/610-sg-revoke-by-first-frame`, `610-levels-swapped` |
+| a domain's id is nobody else's, and one every engine holds | the boot's `domain id cases` | `ablations/610-domain-id-counted-from-slots`, `610-domain-id-past-nd`, `610-nd-read-as-bits` |
+| an attach that fails leaves the device as it was | the boot's `attaches whose invalidation fails` | `ablations/610-vtd-attach-left-in-place`, `610-amd-attach-left-in-place` |
+| a device no engine polices by itself is given no domain and no remapped message | the boot's `coverage cases on literal tables`, `pci tree`, `literal DMAR blocks` and `literal IVHD blocks`; `startup: iommu: … function(s) share the id their requests carry` | `ablations/610-scope-of-any-kind-covers`, `610-behind-a-bridge-uncovered`, `610-bridge-ids-passed-on`, `610-scope-path-not-followed`, `610-ivrs-alias-dropped`, `610-shared-id-given-a-domain`, `610-shared-id-given-a-message` |
+| a claim closes its device, and one that cannot be closed for certain is not given | `dma_reclaim_test [18]`; `edu_probe` | `ablations/610-claim-leaves-its-device-open`, `610-closed-in-word-only`; `610-unclosed-device-handed-on`, over `610-widen-close-fails-once` |
+| a device goes on reaching what firmware reserves for it, claimed or not, and nothing is granted over it | `startup: iommu: … was closed, given a domain, and released from it`; the boot's `reserved-region cases on literal tables` and `literal IVMD blocks` | `ablations/610-closed-without-its-regions`, `610-regions-not-mapped`, `610-regions-mapped-late`, `610-regions-gone-with-the-driver`, `610-rest-never-woken`, `610-refused-regions-given`, over `610-widen-regions-on-this-board`; `610-rest-keeps-its-grants`, `610-rest-not-flushed`, `610-addresses-over-a-region`, `610-forbidden-memory-granted`, `610-region-depth-ignored`, `610-amd-special-addresses-given`, `610-regions-read-and-written`, `610-region-in-ram-mapped`, `610-ivmd-flags-dropped`, `610-ivmd-whose-dropped` |
+| an id nobody sends reaches nothing | the boot's `questions of which ids pass through` and `of 65536 ids pass through` | `ablations/610-vtd-unknown-ids-pass`, `610-amd-unknown-ids-pass`, `610-ids-of-a-range-pass`, `610-id-sent-as-blocked`, `610-ids-in-the-tables-blocked` |
 | a lifetime asked for is kept, and a child's never passes its parent's | `cap_test [50]` | `ablations/747-deadline-unchecked`, `747-deadline-unchecked-rpc`, `747-child-outlives-parent` |
 | every task has an identity of its own, and what it sends carries it | `cap_test [51]` | `ablations/747-identity-inherited`, `747-trailer-says-kernel`, `747-fast-trailer-says-kernel` |
 | a capability is issued to the task that asked for it | `cap_test [52]` | `ablations/747-owner-not-written` |

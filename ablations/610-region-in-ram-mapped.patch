@@ -1,0 +1,19 @@
+Kind: ablation
+Issue: #610
+Takes out: the look at whether a region lies in memory this kernel hands out -- one that firmware misreports is mapped for its device, and whoever is given the page shares it
+Run: --entry 0 300 -smp 1
+Expect: reserved-region cases on literal tables, [1-9][0-9]* wrong — WRONG
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu.c b/uros/src/mach_kernel/x86_64/cpu/iommu.c
+index 067315e14..9845b8b43 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/iommu.c
++++ b/uros/src/mach_kernel/x86_64/cpu/iommu.c
+@@ -4222,8 +4222,6 @@ static const char *regions_refused(const struct device_domain *s, uint64_t top,
+ 			return "which ends before it begins";
+ 		if (r->access == 0)
+ 			continue;
+-		if (r->in_ram)
+-			return "which lies in memory this system hands out";
+ 		if (region_first(r) <= IOMMU_INTERRUPT_RANGE_LIMIT
+ 		    && region_last(r) >= IOMMU_INTERRUPT_RANGE_BASE)
+ 			return "which touches the interrupt range";

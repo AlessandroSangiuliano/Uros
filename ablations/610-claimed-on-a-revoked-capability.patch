@@ -1,0 +1,39 @@
+Kind: ablation
+Issue: #610
+Over: 610-widen-revocation-goes-by.patch
+Takes out: device_claim()'s second check of the capability, under the lock its revocation walks the claims under -- a claim whose capability was revoked while the device was measured is made, and nothing ends it
+Run: --iommu intel --entry 16 600 -smp 1
+Expect: dma_reclaim: \[13\] no claim stands on a capability that was revoked +FAIL
+
+diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
+index 287b80685..0eca3fa33 100644
+--- a/uros/src/mach_kernel/device/device_master.c
++++ b/uros/src/mach_kernel/device/device_master.c
+@@ -5583,27 +5583,6 @@ ds_master_device_claim(
+ 			return KERN_NO_ACCESS;
+ 		}
+ 
+-	/*
+-	 * #610: and the capability again, whole, under the lock that a
+-	 * revocation walks this table under.  It was checked before the device
+-	 * was measured, which takes six BAR probes, and one revoked in between
+-	 * left a claim resting on it that nothing would ever take back.  A
+-	 * revocation marks the id before it walks, and a deadline's comes
+-	 * after the deadline: the claim is here for the walk to end, or
+-	 * refused now.
+-	 */
+-	kr = cap_check_in_kernel(&cap, check_type, 0, check_id);
+-	if (kr != KERN_SUCCESS) {
+-		mutex_unlock(&device_table_lock);
+-		task_deallocate(me);
+-		printf("device: %02x:%02x.%u REFUSED to task 0x%lx — its "
+-		       "capability ended while the device was measured (kr=%d) "
+-		       "(#610)\n", (unsigned)(bdf >> 8),
+-		       (unsigned)((bdf >> 3) & 0x1F), (unsigned)(bdf & 7),
+-		       (unsigned long)me, (int)kr);
+-		return kr;
+-	}
+-
+ 	/*
+ 	 * #610: a claim starts with the device in no domain.  One is left only
+ 	 * by a claim whose release failed, with what that claim was granted

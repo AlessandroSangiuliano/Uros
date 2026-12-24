@@ -1,0 +1,25 @@
+Kind: ablation
+Issue: #610
+Takes out: iommu_amd_entry_install()'s way back -- a DTE whose invalidation failed stays as written and the attach answers that it was not made, as iommu_amd_attach() did: the device is left in a domain nobody records, whose id the next domain opened is given
+Run: --entry 0 300 -smp 1
+Expect: attaches whose invalidation fails, on entries of the boot's own, 2 wrong — WRONG
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu_amd.c b/uros/src/mach_kernel/x86_64/cpu/iommu_amd.c
+index 352916d4e..a550023da 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/iommu_amd.c
++++ b/uros/src/mach_kernel/x86_64/cpu/iommu_amd.c
+@@ -1466,13 +1466,7 @@ int iommu_amd_entry_install(volatile uint64_t *dt, uint16_t bdf,
+ 
+ 	if (e[0] == want[0] && e[1] == want[1] && invalidate(arg))
+ 		return IOMMU_ATTACHED;
+-
+-	e[0] = was[0];
+-	e[1] = was[1];
+-	e[2] = was[2];
+-	e[3] = was[3];
+-	amd_devtab_written(dt, bdf, 1);
+-	return invalidate(arg) ? IOMMU_ATTACH_UNDONE : IOMMU_ATTACH_STUCK;
++	return IOMMU_ATTACH_UNDONE;
+ }
+ 
+ /*

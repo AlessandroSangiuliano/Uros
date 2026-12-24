@@ -11,11 +11,15 @@
 
 #include <stdint.h>
 
+#include <boot/multiboot2.h>	/* is a reserved region RAM? #610 */
 #include <cpu/acpi.h>
 #include <cpu/iommu_backend.h>
 #include <cpu/ioapic.h>		/* no pin routed before -i, #598 */
 #include <cpu/lapic.h>		/* the mode the entries are for, #659 */
+#include <cpu/pci_cfg.h>		/* which of them are there, #610 */
+#include <cpu/pci_tree.h>	/* whose id a request carries, #610 */
 #include <cpu/regs.h>		/* cpu_has_cmpxchg16b, #598 */
+#include <device/pci.h>
 #include <sync/atomic.h>	/* iommu_store_entry16(), #598's C20 */
 #include <kern/kalloc.h>	/* an identity grant's page list, #599 */
 #include <kern/lock.h>		/* iommu_domain_lock, #599 */
@@ -97,7 +101,23 @@ int iommu_record_unit(uint16_t segment, uint64_t base, uint64_t size,
 	return (int)last_index;
 }
 
-int iommu_record_reserved(uint16_t segment, uint64_t base, uint64_t limit)
+/*
+ * #610: a region by its whole pages, outward: a device that reaches part of a
+ * page reaches the page, and one that may not reach part of it may not be given
+ * the page.
+ */
+static uint64_t region_first(const struct iommu_reserved *r)
+{
+	return r->base & ~0xFFFULL;
+}
+
+static uint64_t region_last(const struct iommu_reserved *r)
+{
+	return r->limit | 0xFFFULL;
+}
+
+int iommu_record_reserved(uint16_t segment, uint64_t base, uint64_t limit,
+			  uint8_t access, int every)
 {
 	struct iommu_reserved *r;
 
@@ -109,8 +129,12 @@ int iommu_record_reserved(uint16_t segment, uint64_t base, uint64_t limit)
 
 	r = &reserved[nreserved];
 	r->segment = segment;
+	r->access = access;
+	r->every = every != 0;
 	r->base = base;
 	r->limit = limit;
+	r->in_ram = mb2_ram_touches(mb2_info(), region_first(r),
+				    region_last(r)) != 0;
 	r->scope_first = nscopes;
 	r->scope_count = 0;
 
@@ -243,6 +267,15 @@ enum iommu_vendor iommu_discover(void)
 
 	discovered = 1;
 	mutex_init(&iommu_domain_lock, ETAP_MISC_MASTER);	/* #599 */
+
+	/*
+	 * #610: the bridges, before the tables that name devices by the route
+	 * through them, and here where one processor runs: what comes later
+	 * asks the tree without a lock.  A machine with neither table has no
+	 * engine to ask about, and is not made to pay the reads.
+	 */
+	if (acpi_find_table("DMAR") != 0 || acpi_find_table("IVRS") != 0)
+		(void) pci_tree();
 
 	/*
 	 * ⚠️ The first reader to claim the machine ends it, on the assumption
@@ -406,10 +439,127 @@ int iommu_enable_passthrough(void)
 	return translating;
 }
 
-/* #684: what -I calls, and the one way isolation can be asked for. */
+/*
+ * ── #610: the ids that pass through, and those that nobody sends ──────
+ *
+ * Until its device is claimed an id passes through, and the tables of stage 2a
+ * let every id do so: all 256 of a bus with a function on it, and AMD's 65536.
+ * A device does not send under its own number alone for ever -- a function with
+ * SR-IOV, or with phantom functions, sends under others of its bus once its
+ * driver has turned them on -- and those numbers passed through, past the
+ * domain the device is in.
+ *
+ * 🔑 So an id passes where something known sends it, and nowhere else: a
+ * function that answers in configuration space, the id such a function sends as
+ * (iommu_shares_id()), and what the tables name one by one -- an I/O APIC's, an
+ * HPET's, a device's that is in ACPI alone, an alias.  ⚠️ A range of the tables
+ * is no evidence that each id of it exists, and gives none.
+ */
+static int shares_id_in(const struct iommu_scope *sc, unsigned n,
+			const struct pci_above *above, uint16_t bdf,
+			uint16_t *as);		/* below, by the coverage */
+
+static uint8_t	ids_sent[65536 / 8];
+
+static void id_mark(uint8_t *ids, unsigned id)
+{
+	ids[id >> 3] |= (uint8_t)(1u << (id & 7));
+}
+
+static int id_blocked(uint16_t id)
+{
+	return found_vendor == IOMMU_INTEL ? iommu_vtd_blocks(id)
+					   : iommu_amd_blocks(id);
+}
+
+static uint32_t machine_dword(uint8_t bus, uint8_t dev, uint8_t func,
+			      uint16_t reg, void *arg)
+{
+	(void)arg;
+	return pci_cfg_read(0, bus, dev, func, reg);
+}
+
+/*
+ * A bus is asked for all 256 of its ids where a bridge leads to it or a
+ * function 0 answers on it, whatever a header says of being multi-function.
+ */
+static unsigned ids_fill(uint8_t *ids, pci_tree_read_fn read, void *arg,
+			 const struct pci_above *above,
+			 const struct iommu_scope *sc, unsigned n)
+{
+	unsigned marked = 0;
+
+	for (unsigned i = 0; i < 65536 / 8; i++)
+		ids[i] = 0;
+
+	for (unsigned bus = 0; bus < PCI_TREE_BUSES; bus++) {
+		int here = above[bus].kind != PCI_ABOVE_NONE;
+
+		for (unsigned dev = 0; dev < 32 && !here; dev++)
+			here = (read((uint8_t)bus, (uint8_t)dev, 0,
+				     PCI_VENDOR_ID, arg) & 0xFFFFu) != 0xFFFFu;
+		for (unsigned fn = 0; fn < 256 && here; fn++) {
+			uint16_t bdf = (uint16_t)((bus << 8) | fn), as;
+
+			if ((read((uint8_t)bus, (uint8_t)(fn >> 3),
+				  (uint8_t)(fn & 7), PCI_VENDOR_ID, arg)
+			     & 0xFFFFu) == 0xFFFFu)
+				continue;
+			id_mark(ids, bdf);
+			if (shares_id_in(sc, n, above, bdf, &as))
+				id_mark(ids, as);
+		}
+	}
+
+	for (unsigned i = 0; i < n; i++) {
+		const struct iommu_scope *s = &sc[i];
+
+		if (s->segment != 0 || !s->located)
+			continue;
+		if (s->aliased)
+			id_mark(ids, s->alias);
+		else if (s->bus == s->last_bus && s->dev == s->last_dev
+			 && s->func == s->last_func)
+			id_mark(ids, ((unsigned)s->bus << 8)
+				     | ((unsigned)s->dev << 3) | s->func);
+	}
+
+	for (unsigned id = 0; id < 65536; id++)
+		marked += (ids[id >> 3] >> (id & 7)) & 1u;
+	return marked;
+}
+
+unsigned iommu_ids_passing(unsigned *unknown)
+{
+	unsigned passing = 0;
+
+	*unknown = 0;
+	for (unsigned id = 0; id < 65536; id++) {
+		if (id_blocked((uint16_t)id))
+			continue;
+		passing++;
+		if (((ids_sent[id >> 3] >> (id & 7)) & 1u) == 0)
+			(*unknown)++;
+	}
+	return passing;
+}
+
+/*
+ * #684: what -I calls, and the one way isolation can be asked for.  #610: every
+ * id nobody sends is closed first, with no engine on to have cached its entry;
+ * where one could not be, or does not read back, nothing is turned on.
+ */
 int iommu_enable_translation(void)
 {
 	translation_asked = 1;
+	if (!translating && built.verified && built.root != 0) {
+		(void) ids_fill(ids_sent, machine_dword, 0, pci_tree(), scopes,
+				nscopes);
+		if (!(found_vendor == IOMMU_INTEL
+		      ? iommu_vtd_close_ids(ids_sent)
+		      : iommu_amd_close_ids(ids_sent)))
+			return 0;
+	}
 	return iommu_enable_passthrough();
 }
 
@@ -537,7 +687,7 @@ static int named_source(uint8_t kind, uint8_t id, uint16_t *source)
 
 			if (sc->kind != kind || sc->enumeration_id != id)
 				continue;
-			if (sc->depth != 1)
+			if (!sc->located)
 				return 0;
 			*source = (uint16_t)((sc->bus << 8) | (sc->dev << 3)
 					     | sc->func);
@@ -582,10 +732,22 @@ int iommu_remap_pin(unsigned pin, uint8_t vector, uint32_t apic_id,
 				   active_low, lo, hi);
 }
 
+static int polices_alone(uint16_t bdf);	/* below, beside iommu_unit_for() */
+
 int iommu_remap_msi(unsigned slot, uint16_t bdf, uint8_t vector,
 		    uint32_t apic_id, uint64_t *address, uint32_t *data)
 {
 	if (!iommu_interrupts_remapped())
+		return 0;
+
+	/*
+	 * #610: and only for a function an engine polices by itself.  An
+	 * uncovered one was given an entry and a remappable-format message
+	 * that no engine decodes, and one that sends as another an entry for
+	 * an id its message does not carry; refused, its caller refuses the
+	 * message.
+	 */
+	if (!polices_alone(bdf))
 		return 0;
 
 	if (found_vendor == IOMMU_AMD)
@@ -1343,6 +1505,7 @@ struct ivrs_want {
 	uint16_t	first, last;		/* DeviceIDs, inclusive */
 	uint8_t		enumeration_id;
 	uint8_t		setting;		/* #684: Table 106 */
+	uint16_t	alias;			/* #610: Table 107, or zero */
 };
 
 struct ivrs_case {
@@ -1380,7 +1543,7 @@ static const uint8_t ivrs_pavillion[] = {
 
 static const struct ivrs_want ivrs_pavillion_want[] = {
 	{ IOMMU_SCOPE_ENDPOINT,  0x0008, 0xFFFE, 0 },
-	{ IOMMU_SCOPE_ENDPOINT,  0xFF00, 0xFFFF, 0 },
+	{ IOMMU_SCOPE_ENDPOINT,  0xFF00, 0xFFFF, 0, 0, 0x00A5 },
 	{ IOMMU_SCOPE_HPET,      0x00A0, 0x00A0, 0 },
 	{ IOMMU_SCOPE_IOAPIC,    0x00A0, 0x00A0, 0x0D, 0xD7 },
 	{ IOMMU_SCOPE_IOAPIC,    0x0001, 0x0001, 0x0E, 0 },
@@ -1445,6 +1608,34 @@ static const struct ivrs_want ivrs_special_varieties_want[] = {
 };
 
 /*
+ * #610: the three ways a device sends as another -- a PCI Express to PCI
+ * bridge at 00:04.0, whose bus 1 sends as 01:00.0, and a conventional one at
+ * 00:05.0, whose bus 2 sends as the bridge, both as QEMU 11.1.3 writes them;
+ * and one device, 03:02.0, that sends as 03:00.0.  The range after them has no
+ * alias, and takes none from the ranges before.
+ */
+static const uint8_t ivrs_aliases[] = {
+	0x02, 0x20, 0x00, 0x00,				/* select 00:04.0  */
+	0x43, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x00,	/* from 01:00.0    */
+	0x04, 0xFF, 0x01, 0x00,				/* to 01:1f.7      */
+	0x02, 0x28, 0x00, 0x00,				/* select 00:05.0  */
+	0x43, 0x00, 0x02, 0x00, 0x00, 0x28, 0x00, 0x00,	/* from 02:00.0    */
+	0x04, 0xFF, 0x02, 0x00,				/* to 02:1f.7      */
+	0x42, 0x10, 0x03, 0x00, 0x00, 0x00, 0x03, 0x00,	/* 03:02.0         */
+	0x03, 0x00, 0x04, 0x00,				/* from 04:00.0    */
+	0x04, 0xFF, 0x04, 0x00,				/* to 04:1f.7      */
+};
+
+static const struct ivrs_want ivrs_aliases_want[] = {
+	{ IOMMU_SCOPE_ENDPOINT, 0x0020, 0x0020, 0 },
+	{ IOMMU_SCOPE_ENDPOINT, 0x0100, 0x01FF, 0, 0, 0x0100 },
+	{ IOMMU_SCOPE_ENDPOINT, 0x0028, 0x0028, 0 },
+	{ IOMMU_SCOPE_ENDPOINT, 0x0200, 0x02FF, 0, 0, 0x0028 },
+	{ IOMMU_SCOPE_ENDPOINT, 0x0310, 0x0310, 0, 0, 0x0300 },
+	{ IOMMU_SCOPE_ENDPOINT, 0x0400, 0x04FF, 0 },
+};
+
+/*
  * An F0h entry whose UID runs four bytes past its block, and one whose fixed
  * part does: neither is stepped past the end, neither is recorded, and the
  * walk is inexact.  The select before each still names its device.
@@ -1476,6 +1667,7 @@ static const struct ivrs_case ivrs_cases[] = {
 		  ivrs_unknown_variable, 0, 0, ivrs_unknown_variable_want),
 	IVRS_CASE("special entries of reserved varieties",
 		  ivrs_special_varieties, 0, 1, ivrs_special_varieties_want),
+	IVRS_CASE("alias entries (#610)", ivrs_aliases, 0, 1, ivrs_aliases_want),
 	IVRS_CASE("a UID past its block's end", ivrs_uid_past_end, 4, 0,
 		  ivrs_past_end_want),
 	IVRS_CASE("an ACPI HID entry's fixed part past its block's end",
@@ -1503,8 +1695,10 @@ static void ivrs_collect(const struct iommu_scope *s, void *arg)
 static int ivrs_scope_is(const struct iommu_scope *s, const struct ivrs_want *w)
 {
 	return s->kind == w->kind && s->segment == 0 && s->depth == 1
+	    && s->located
 	    && s->enumeration_id == w->enumeration_id
 	    && s->setting == w->setting
+	    && s->aliased == (w->alias != 0) && s->alias == w->alias
 	    && s->bus == (uint8_t)(w->first >> 8)
 	    && s->dev == (uint8_t)((w->first >> 3) & 0x1F)
 	    && s->func == (uint8_t)(w->first & 0x7)
@@ -1598,6 +1792,12 @@ int iommu_ivrs_check(unsigned *ran, unsigned *wrong, const char **which)
  * its fixed part makes the walk inexact, Size is bits 3:0 with 7:4 reserved
  * (Rev 5.20 §8.3), and each engine keeps the PCI segment its DRHD names.  Every
  * DRHD below has its registers at 0xFED90000.
+ *
+ * #610: and a scope's path is followed to the device it ends at, through the
+ * bridges of dmar_behind() below -- 00:1c.0, to buses 1 to 3, and behind it
+ * 01:00.0, to buses 2 and 3 -- while one through a bridge that is not there is
+ * recorded as its first pair and not located; and a sub-hierarchy covers the
+ * buses behind its bridge (§8.3.1).
  */
 static const uint8_t dmar_one[] = {		/* Size 0, segment 0, all     */
 	0x00, 0x00, 0x10, 0x00, 0x01, 0x00, 0x00, 0x00,
@@ -1626,6 +1826,36 @@ static const uint8_t dmar_endpoint[] = {	/* naming 00:02.0, one hop     */
 	0x01, 0x08, 0x00, 0x00, 0x00, 0x00, 0x02, 0x00,
 };
 
+static const uint8_t dmar_two_hops[] = {	/* an RMRR of 01:03.1's       */
+	0x01, 0x00, 0x22, 0x00, 0x00, 0x00, 0x00, 0x00,
+	0x00, 0x00, 0x0E, 0x00, 0x00, 0x00, 0x00, 0x00,
+	0xFF, 0xFF, 0x0E, 0x00, 0x00, 0x00, 0x00, 0x00,
+	0x01, 0x0A, 0x00, 0x00, 0x00, 0x00, 0x1C, 0x00, 0x03, 0x01,
+};
+static const uint8_t dmar_three_hops[] = {	/* and one of 02:05.0's       */
+	0x01, 0x00, 0x24, 0x00, 0x00, 0x00, 0x00, 0x00,
+	0x00, 0x00, 0x0E, 0x00, 0x00, 0x00, 0x00, 0x00,
+	0xFF, 0xFF, 0x0E, 0x00, 0x00, 0x00, 0x00, 0x00,
+	0x01, 0x0C, 0x00, 0x00, 0x00, 0x00, 0x1C, 0x00, 0x00, 0x00, 0x05, 0x00,
+};
+static const uint8_t dmar_lost_hop[] = {	/* through 00:1b.0, no bridge */
+	0x01, 0x00, 0x22, 0x00, 0x00, 0x00, 0x00, 0x00,
+	0x00, 0x00, 0x0E, 0x00, 0x00, 0x00, 0x00, 0x00,
+	0xFF, 0xFF, 0x0E, 0x00, 0x00, 0x00, 0x00, 0x00,
+	0x01, 0x0A, 0x00, 0x00, 0x00, 0x00, 0x1B, 0x00, 0x03, 0x01,
+};
+static const uint8_t dmar_hierarchy[] = {	/* a DRHD of all below 1c.0   */
+	0x00, 0x00, 0x18, 0x00, 0x00, 0x00, 0x00, 0x00,
+	0x00, 0x00, 0xD9, 0xFE, 0x00, 0x00, 0x00, 0x00,
+	0x02, 0x08, 0x00, 0x00, 0x00, 0x00, 0x1C, 0x00,
+};
+
+/* What the walk makes of a block's one scope, where it has one (#610). */
+struct dmar_scope_want {
+	uint8_t		kind, bus, dev, func;
+	uint8_t		depth, located, below_first, below_last;
+};
+
 struct dmar_case {
 	const char	*what;
 	const uint8_t	*bytes;
@@ -1634,22 +1864,36 @@ struct dmar_case {
 	unsigned	 units, reserved, scopes;
 	uint16_t	 segment;		/* the unit's, where there is one */
 	uint64_t	 size;			/* likewise                        */
+	struct dmar_scope_want scope;
 };
 
-#define	DMAR_CASE(what, bytes, exact, units, reserved, scopes, seg, size) \
+#define	DMAR_CASE(what, bytes, exact, units, reserved, scopes, seg, size, ...) \
 	{ (what), (bytes), sizeof(bytes), (exact), (units), (reserved),	 \
-	  (scopes), (seg), (size) }
+	  (scopes), (seg), (size), { __VA_ARGS__ } }
 
 static const struct dmar_case dmar_cases[] = {
 	DMAR_CASE("a DRHD of Size 0 on segment 0", dmar_one, 1, 1, 0, 0, 0,
-		  4096),
+		  4096, 0),
 	DMAR_CASE("a DRHD whose Size has its reserved bit 4 set",
-		  dmar_size_bit4, 1, 1, 0, 0, 0, 8192),
-	DMAR_CASE("a DRHD twelve bytes long", dmar_short_drhd, 0, 0, 0, 0, 0, 0),
-	DMAR_CASE("an RMRR twenty bytes long", dmar_short_rmrr, 0, 0, 0, 0, 0, 0),
+		  dmar_size_bit4, 1, 1, 0, 0, 0, 8192, 0),
+	DMAR_CASE("a DRHD twelve bytes long", dmar_short_drhd, 0, 0, 0, 0, 0, 0,
+		  0),
+	DMAR_CASE("an RMRR twenty bytes long", dmar_short_rmrr, 0, 0, 0, 0, 0, 0,
+		  0),
 	DMAR_CASE("a DRHD of PCI segment 1", dmar_segment_1, 1, 1, 0, 0, 1,
-		  4096),
-	DMAR_CASE("a DRHD naming 00:02.0", dmar_endpoint, 1, 1, 0, 1, 0, 4096),
+		  4096, 0),
+	DMAR_CASE("a DRHD naming 00:02.0", dmar_endpoint, 1, 1, 0, 1, 0, 4096,
+		  IOMMU_SCOPE_ENDPOINT, 0, 2, 0, 1, 1, 0, 0),
+	DMAR_CASE("an RMRR's device behind one bridge (#610)", dmar_two_hops, 1,
+		  0, 1, 1, 0, 0, IOMMU_SCOPE_ENDPOINT, 1, 3, 1, 2, 1, 0, 0),
+	DMAR_CASE("an RMRR's device behind two bridges (#610)",
+		  dmar_three_hops, 1, 0, 1, 1, 0, 0,
+		  IOMMU_SCOPE_ENDPOINT, 2, 5, 0, 3, 1, 0, 0),
+	DMAR_CASE("a path through a bridge that is not there (#610)",
+		  dmar_lost_hop, 1, 0, 1, 1, 0, 0,
+		  IOMMU_SCOPE_ENDPOINT, 0, 0x1b, 0, 2, 0, 0, 0),
+	DMAR_CASE("a DRHD of a sub-hierarchy (#610)", dmar_hierarchy, 1, 1, 0, 1,
+		  0, 4096, IOMMU_SCOPE_BRIDGE, 0, 0x1c, 0, 1, 1, 1, 3),
 };
 
 struct dmar_seen {
@@ -1690,6 +1934,29 @@ static void dmar_scope(const struct iommu_scope *s, void *arg)
 	seen->scope = *s;
 }
 
+/* The bridges of the literal blocks: 00:1c.0 and 01:00.0, of segment 0. */
+static int dmar_behind(uint16_t segment, uint16_t bdf, uint8_t *first,
+		       uint8_t *last, void *arg)
+{
+	(void) arg;
+	if (segment != 0 || (bdf != 0x00E0u && bdf != 0x0100u))
+		return 0;
+	*first = bdf == 0x00E0u ? 1 : 2;
+	*last = 3;
+	return 1;
+}
+
+static int dmar_scope_is(const struct iommu_scope *s,
+			 const struct dmar_scope_want *w)
+{
+	return s->kind == w->kind && s->bus == w->bus && s->dev == w->dev
+	    && s->func == w->func && s->last_bus == w->bus
+	    && s->last_dev == w->dev && s->last_func == w->func
+	    && s->depth == w->depth && s->located == w->located
+	    && s->below_first == w->below_first
+	    && s->below_last == w->below_last && !s->aliased;
+}
+
 int iommu_dmar_check(unsigned *ran, unsigned *wrong, const char **which)
 {
 	unsigned n = 0, bad = 0;
@@ -1702,7 +1969,7 @@ int iommu_dmar_check(unsigned *ran, unsigned *wrong, const char **which)
 		const struct dmar_case *c = &dmar_cases[i];
 		struct dmar_seen seen = { 0 };
 		const struct iommu_vtd_dmar_walk w = {
-			dmar_unit, dmar_reserved, dmar_scope, &seen
+			dmar_unit, dmar_reserved, dmar_scope, dmar_behind, &seen
 		};
 		int exact, same;
 
@@ -1713,9 +1980,7 @@ int iommu_dmar_check(unsigned *ran, unsigned *wrong, const char **which)
 			same = seen.segment == c->segment
 			    && seen.base == 0xFED90000ULL && seen.size == c->size;
 		if (same && c->scopes != 0)
-			same = seen.scope.kind == IOMMU_SCOPE_ENDPOINT
-			    && seen.scope.bus == 0 && seen.scope.dev == 2
-			    && seen.scope.func == 0 && seen.scope.depth == 1;
+			same = dmar_scope_is(&seen.scope, &c->scope);
 		n++;
 		if (!same) {
 			bad++;
@@ -1729,6 +1994,82 @@ int iommu_dmar_check(unsigned *ran, unsigned *wrong, const char **which)
 	if (wrong)
 		*wrong = bad;
 
+	return bad == 0;
+}
+
+/*
+ * ── #610: IVMD blocks, read out of literal bytes ─────────────────────
+ *
+ * Rev 3.11 Tables 111 to 113.  No machine here has one, QEMU's IVRS among them,
+ * so what a block says of a region -- where, for which DeviceIDs of which
+ * segment, and what they may do there -- is asked of blocks written here.
+ */
+#define	IVMD_BLOCK(type, flags, length, id, aux, seg, start_b2, len_b1)	\
+	{ (type), (flags), (length), 0x00,				\
+	  (id) & 0xFF, (id) >> 8, (aux) & 0xFF, (aux) >> 8,		\
+	  (seg), 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,		\
+	  0x00, 0x00, (start_b2), 0x00, 0x00, 0x00, 0x00, 0x00,		\
+	  0x00, (len_b1), 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 }
+
+static const struct {
+	uint8_t			bytes[32];
+	unsigned		length;		/* of the bytes there are */
+	int			read;
+	struct iommu_ivmd	want;
+} ivmd_cases[] = {
+	/* 00:14.0's, read and written at the same address: unity, IR, IW. */
+	{ IVMD_BLOCK(0x21, 0x07, 0x20, 0x00A0, 0, 0, 0x0E, 0x80), 32, 1,
+	  { 0x0E0000, 0x0E7FFF, 0, 0x00A0, 0x00A0, 0,
+	    IOMMU_RESERVED_READ | IOMMU_RESERVED_WRITE } },
+	/* Read only, by a range of segment 1. */
+	{ IVMD_BLOCK(0x22, 0x03, 0x20, 0x0100, 0x01FF, 1, 0x0E, 0x10), 32, 1,
+	  { 0x0E0000, 0x0E0FFF, 1, 0x0100, 0x01FF, 0, IOMMU_RESERVED_READ } },
+	/* Neither, for every device, whatever its reserved fields hold. */
+	{ IVMD_BLOCK(0x20, 0x00, 0x20, 0x0008, 0x0010, 1, 0x0F, 0x10), 32, 1,
+	  { 0x0F0000, 0x0F0FFF, 0, 0x0000, 0xFFFF, 1, 0 } },
+	/* Written alone, at any address: unity clear. */
+	{ IVMD_BLOCK(0x21, 0x04, 0x20, 0x0010, 0, 0, 0x0E, 0x10), 32, 1,
+	  { 0x0E0000, 0x0E0FFF, 0, 0x0010, 0x0010, 0, IOMMU_RESERVED_WRITE } },
+	/* An exclusion range: IR and IW are ignored, and clear. */
+	{ IVMD_BLOCK(0x21, 0x08, 0x20, 0x0010, 0, 0, 0x0E, 0x10), 32, 1,
+	  { 0x0E0000, 0x0E0FFF, 0, 0x0010, 0x0010, 0,
+	    IOMMU_RESERVED_READ | IOMMU_RESERVED_WRITE } },
+	/* No length: its first address, to be seen. */
+	{ IVMD_BLOCK(0x21, 0x07, 0x20, 0x0010, 0, 0, 0x0E, 0x00), 32, 1,
+	  { 0x0E0000, 0x0E0000, 0, 0x0010, 0x0010, 0,
+	    IOMMU_RESERVED_READ | IOMMU_RESERVED_WRITE } },
+	/* Twenty-eight bytes by its own word; past the table's end; no IVMD. */
+	{ IVMD_BLOCK(0x21, 0x07, 0x1C, 0x00A0, 0, 0, 0x0E, 0x10), 32, 0, { 0 } },
+	{ IVMD_BLOCK(0x21, 0x07, 0x20, 0x00A0, 0, 0, 0x0E, 0x10), 28, 0, { 0 } },
+	{ IVMD_BLOCK(0x23, 0x07, 0x20, 0x00A0, 0, 0, 0x0E, 0x10), 32, 0, { 0 } },
+};
+
+#undef	IVMD_BLOCK
+
+int iommu_ivmd_check(unsigned *ran, unsigned *wrong)
+{
+	unsigned n = 0, bad = 0;
+
+	for (unsigned i = 0; i < sizeof(ivmd_cases) / sizeof(ivmd_cases[0]);
+	     i++) {
+		const struct iommu_ivmd *w = &ivmd_cases[i].want;
+		struct iommu_ivmd got = { 0 };
+		int read = iommu_amd_ivmd(ivmd_cases[i].bytes,
+					  ivmd_cases[i].bytes
+					  + ivmd_cases[i].length, &got);
+
+		n++;
+		if (read != ivmd_cases[i].read
+		    || (read && (got.base != w->base || got.limit != w->limit
+				 || got.segment != w->segment
+				 || got.first != w->first || got.last != w->last
+				 || got.every != w->every
+				 || got.access != w->access)))
+			bad++;
+	}
+
+	*ran = n;
+	*wrong = bad;
 	return bad == 0;
 }
 
@@ -2027,9 +2368,10 @@ static int entries_agree(void)
 	ok &= d[0] == 0x6000000000000003ULL && d[1] == 1 && d[2] == 0
 	   && d[3] == 0;
 
-	/* Blocked is the same entry with the permission bits gone. */
-	iommu_amd_dte_blocked(1, d);
-	ok &= d[0] == 0x0000000000000003ULL && d[1] == 1;
+	/* Blocked: an empty table of three levels, neither permission, and the
+	 * domain id of nothing else (#610). */
+	iommu_amd_dte_blocked(0x123456000ULL, d);
+	ok &= d[0] == 0x0000000123456603ULL && d[1] == 0xFFFE;
 
 	/*
 	 * 🔴 And an AMD entry of all zeros is NOT blocked: V=0 forwards.  The
@@ -2208,14 +2550,21 @@ static int entries_agree(void)
 	return ok;
 }
 
-/* Whether one scope's range contains this device. */
-static int scope_covers(const struct iommu_scope *s, uint16_t segment,
-			uint8_t bus, uint8_t dev, uint8_t func)
+/*
+ * Whether one scope's numbers contain this bus, device and function, whatever
+ * its kind: inside its range, or on a bus behind the bridge it names (#610).  A
+ * scope the PCI tree could not follow to its end holds nothing, since its
+ * numbers are the first bridge's of a route (struct iommu_scope's located).
+ */
+static int scope_holds(const struct iommu_scope *s, uint16_t segment,
+		       uint8_t bus, uint8_t dev, uint8_t func)
 {
 	uint32_t want, first, last;
 
-	if (s->segment != segment)
+	if (s->segment != segment || !s->located)
 		return 0;
+	if (s->below_first != 0 && bus >= s->below_first && bus <= s->below_last)
+		return 1;
 
 	/*
 	 * Compared as one number rather than three, because a range is
@@ -2231,15 +2580,40 @@ static int scope_covers(const struct iommu_scope *s, uint16_t segment,
 	return want >= first && want <= last;
 }
 
-int iommu_unit_for(uint16_t segment, uint8_t bus, uint8_t dev, uint8_t func)
+/*
+ * Whether one scope says its engine polices this device.
+ *
+ * #610: only a PCI function's or a bridge's does.  An I/O APIC's, an HPET's or
+ * a namespace's names something that is not a PCI device -- its bus, device
+ * and function are a requester id the engine remaps interrupts from, not a
+ * function a driver programs.  Each was taken as covering the function at
+ * those numbers, so an engine that named none was said to police it, and a
+ * grant gave it a domain no engine reads.
+ */
+static int scope_covers(const struct iommu_scope *s, uint16_t segment,
+			uint8_t bus, uint8_t dev, uint8_t func)
+{
+	return (s->kind == IOMMU_SCOPE_ENDPOINT || s->kind == IOMMU_SCOPE_BRIDGE)
+	    && scope_holds(s, segment, bus, dev, func);
+}
+
+/*
+ * #610: which of the `n' units in `us' is responsible for a function, their
+ * scopes in `sc' -- the one that names it, or else the one that claims the
+ * rest of its segment, or -1.  iommu_unit_for() asks it of this machine's
+ * tables and the boot of literal ones (iommu_coverage_check()).
+ */
+static int unit_for_in(const struct iommu_unit *us, unsigned n,
+		       const struct iommu_scope *sc, uint16_t segment,
+		       uint8_t bus, uint8_t dev, uint8_t func)
 {
 	int catch_all = -1;
 
-	for (unsigned i = 0; i < nunits; i++) {
-		const struct iommu_unit *u = &units[i];
+	for (unsigned i = 0; i < n; i++) {
+		const struct iommu_unit *u = &us[i];
 
 		for (unsigned s = 0; s < u->scope_count; s++)
-			if (scope_covers(&scopes[u->scope_first + s], segment,
+			if (scope_covers(&sc[u->scope_first + s], segment,
 					 bus, dev, func))
 				return (int)i;
 
@@ -2253,6 +2627,64 @@ int iommu_unit_for(uint16_t segment, uint8_t bus, uint8_t dev, uint8_t func)
 	}
 
 	return catch_all;
+}
+
+int iommu_unit_for(uint16_t segment, uint8_t bus, uint8_t dev, uint8_t func)
+{
+	return unit_for_in(units, nunits, scopes, segment, bus, dev, func);
+}
+
+/*
+ * #610: whether a function's requests carry an id that is not its own alone --
+ * a bridge above it puts another in its place, or the IVRS says it sends as
+ * another, or others send as it.  *as is the id they carry.  An engine finds
+ * the domain by that id, so one given to the function under its own numbers is
+ * one its DMA does not go through.
+ */
+static int shares_id_in(const struct iommu_scope *sc, unsigned n,
+			const struct pci_above *above, uint16_t bdf,
+			uint16_t *as)
+{
+	if (pci_tree_shares_id(above, bdf, as) != PCI_ABOVE_NONE)
+		return 1;
+
+	for (unsigned i = 0; i < n; i++) {
+		const struct iommu_scope *s = &sc[i];
+		int one = s->bus == s->last_bus && s->dev == s->last_dev
+		       && s->func == s->last_func;
+
+		if (!s->aliased || s->segment != 0)
+			continue;
+		if (one && s->alias == ((s->bus << 8) | (s->dev << 3) | s->func))
+			continue;	/* it sends as itself, alone */
+		if (s->alias == bdf
+		    || scope_holds(s, 0, (uint8_t)(bdf >> 8),
+				   (uint8_t)((bdf >> 3) & 0x1F),
+				   (uint8_t)(bdf & 7))) {
+			*as = s->alias;
+			return 1;
+		}
+	}
+	return 0;
+}
+
+int iommu_shares_id(uint16_t bdf, uint16_t *as)
+{
+	return shares_id_in(scopes, nscopes, pci_tree(), bdf, as);
+}
+
+/*
+ * #610: whether an engine polices this function by itself: one covers it, and
+ * what it sends carries its own id and nothing else's does.
+ */
+static int polices_alone(uint16_t bdf)
+{
+	uint16_t as;
+
+	return iommu_unit_for(0, (uint8_t)(bdf >> 8),
+			      (uint8_t)((bdf >> 3) & 0x1F),
+			      (uint8_t)(bdf & 7)) >= 0
+	    && !iommu_shares_id(bdf, &as);
 }
 
 /*
@@ -2544,6 +2976,61 @@ int iommu_domain_map(struct iommu_domain *d, uint64_t iova, uint64_t pa,
 	return 1;
 }
 
+/*
+ * #610: clear what [iova, iova + size) maps, and nothing else.
+ *
+ * 🔴 BY THE ADDRESSES THE DEVICE WAS GIVEN, AND NO FRAME.  Every unmap went
+ * through iommu_domain_map() with no access, which wants a frame and holds it
+ * to the interrupt range -- and the revoke of a scatter-gather grant handed it
+ * the grant's first frame with the grant's whole size, a range nobody mapped:
+ * a buffer whose first frame lay within that size below 0xFEE00000 was
+ * refused, nothing was unmapped, and its pages were freed with every one of
+ * them still mapped.  Taking a mapping away makes nothing reachable, so there
+ * is nothing for that guard to keep out here.
+ *
+ * And no road is built: a level with nothing under it maps nothing there, where
+ * the old unmap allocated tables to clear an entry that never was.  Each entry
+ * cleared goes out of the caches as a mapping's does (#598's C7), and counts
+ * as a page entry written.
+ */
+static int domain_unmap(struct iommu_domain *d, uint64_t iova, uint64_t size)
+{
+	if (d->root == 0 || size == 0 || ((iova | size) & 0xFFFULL) != 0)
+		return 0;
+
+	for (uint64_t off = 0; off < size; off += 4096) {
+		uint64_t here = iova + off;
+		uint64_t table = d->root;
+		unsigned level = d->levels;
+		int none = 0;
+
+		while (level > 1) {
+			volatile uint64_t *entries = table_at(table);
+			struct iommu_pt_step step;
+
+			if (!pt_decode(d->vendor,
+				       entries[level_index(here, level)], level,
+				       &step)) {
+				none = 1;
+				break;
+			}
+			/* A large page over it: nothing here builds one. */
+			if (step.level == 0)
+				return 0;
+			table = step.next;
+			level = step.level;
+		}
+		if (none)
+			continue;
+
+		table_at(table)[level_index(here, 1)] = 0;
+		iommu_table_written(&table_at(table)[level_index(here, 1)]);
+		d->pages++;
+	}
+
+	return 1;
+}
+
 int iommu_domain_walk(const struct iommu_domain *d, uint64_t iova,
 		      uint64_t *pa, int *read, int *write)
 {
@@ -2647,7 +3134,9 @@ int iommu_domain_walk(const struct iommu_domain *d, uint64_t iova,
  * 🔴 A DIFFERENT INDEX AT EVERY LEVEL, AND NONE OF THEM ZERO.  A range starting
  * at zero has every index zero, so a walk with the shift wrong at one level
  * reads entry zero of the right table and answers correctly.  This one puts 5,
- * 4, 3 and 2 at levels 4 down to 1, so a wrong shift lands somewhere empty.
+ * 4, 3 and 2 at levels 4 down to 1, so a wrong shift lands somewhere empty --
+ * where the walk alone has it wrong.  The builder and the walk take theirs from
+ * one function, and what sees that one wrong is check_places() below (#610).
  */
 static uint64_t check_iova(void)
 {
@@ -2839,6 +3328,57 @@ static unsigned check_skipping(struct iommu_domain *d, uint64_t probe,
 	return bad;
 }
 
+/*
+ * #610: and where a page's entries must be, level by level, written out.
+ *
+ * 🔴 WHAT THE TABLES SAY TO AN ENGINE, WHICH HAS NO level_index().  That one
+ * function builds the tables and walks them, so with two of its levels swapped
+ * it put every entry where the wrong bits of the address say, read it back by
+ * the same wrong bits, and agreed with itself on all thousand pages -- while a
+ * device's own walk would have found nothing, or another page.  An engine takes
+ * bits 47:39 of the address at level 4, 38:30 at 3, 29:21 at 2 and 20:12 at 1
+ * (AMD Rev 3.11 Table 15, Intel Rev 5.20 §3.6); these are check_iova()'s pages
+ * on either side of each end of a bottom table, and the last.
+ */
+static const struct {
+	unsigned	page;
+	unsigned	index[PT_CHECK_LEVELS];		/* level 4's first */
+} pt_places[] = {
+	{    0, { 5, 4, 3,   2 } },
+	{  509, { 5, 4, 3, 511 } },
+	{  510, { 5, 4, 4,   0 } },
+	{ 1021, { 5, 4, 4, 511 } },
+	{ 1022, { 5, 4, 5,   0 } },
+	{ 1024, { 5, 4, 5,   2 } },
+};
+
+static unsigned check_places(const struct iommu_domain *d, unsigned *walked)
+{
+	unsigned bad = 0;
+
+	for (unsigned i = 0; i < sizeof(pt_places) / sizeof(pt_places[0]);
+	     i++) {
+		uint64_t at = d->root;
+		int found = 1;
+
+		for (unsigned n = 0; found && n < PT_CHECK_LEVELS; n++) {
+			unsigned level = PT_CHECK_LEVELS - n;
+			struct iommu_pt_step step;
+
+			found = pt_decode(d->vendor,
+					  table_at(at)[pt_places[i].index[n]],
+					  level, &step)
+				&& step.level == level - 1u;
+			if (found)
+				at = step.next;
+		}
+		(*walked)++;
+		if (!found || at != check_pa(pt_places[i].page))
+			bad++;
+	}
+	return bad;
+}
+
 static unsigned check_one_vendor(enum iommu_vendor vendor, unsigned *walked)
 {
 	struct iommu_domain d;
@@ -2868,6 +3408,8 @@ static unsigned check_one_vendor(enum iommu_vendor vendor, unsigned *walked)
 		    || write != check_write(i))
 			bad++;
 	}
+
+	bad += check_places(&d, walked);		/* #610 */
 
 	/*
 	 * 🔴 AND ONE ADDRESS THAT WAS NEVER MAPPED, WHICH MUST NOT ANSWER.
@@ -3330,10 +3872,15 @@ static const struct fault_case fault_cases[] = {
  * grant that cannot be recorded must fail, since the alternative is a device
  * that thinks it was granted memory and an engine that was never told.
  *
- * 🔴 THE DOMAIN ID STARTS AT ONE.  IOMMU_DOMAIN_PASSTHROUGH is zero and is the
- * domain every device is in before this, so handing a real domain the same id
- * would make "which domain refused this" unanswerable in exactly the case the
- * fault log exists for.
+ * 🔴 A DEVICE'S DOMAIN ID IS ITS OWN (#610).  Two ids are never handed out:
+ * zero, which Intel reserves on an engine that reports Caching Mode, and one,
+ * IOMMU_DOMAIN_PASSTHROUGH, the domain every other device is in.  Nor is an id
+ * a live domain carries, nor one an engine cannot hold (CAP.ND): both vendors
+ * tag their caches by domain id, and entries that share one must share one
+ * table (VT-d Rev 5.20 §9.3, DID; AMD 48882 Rev 3.11, DTE[DomainID]).  This
+ * said the id started at one with pass-through at zero, and it gave the first
+ * device domain pass-through's id, and a domain opened after a release the id
+ * of one still live (domain_id_pick()).
  */
 /*
  * One grant, so it can be taken back.
@@ -3377,14 +3924,21 @@ struct device_domain {
 
 	/*
 	 * #417: the low window's cursor -- where the next search starts, so
-	 * that a freed range comes back only once the window has gone round
-	 * -- and whether the window is closed, for good: a failed grant whose
-	 * mapping could not be taken back left a range that may not be
-	 * empty, and only this window would hand it out again.
+	 * that a freed range comes back only once the window has gone round.
 	 */
 	uint64_t		next_low;
-	int			low_closed;
+
+	/*
+	 * #610: the reserved regions that are its device's, a bit for each of
+	 * `reserve', this machine's or a check's own.  With one its device must
+	 * reach, a slot whose `used' is clear is a device resting: its driver
+	 * has gone, and it is in this domain still, the regions alone in it.
+	 */
+	uint32_t			regions;
+	const struct iommu_reserved	*reserve;
 };
+
+_Static_assert(IOMMU_MAX_RESERVED <= 32, "a slot has a bit for each region");
 
 /* The top of the RAM below 4 GiB, exclusive; zero closes the low window. */
 static uint64_t			low_window_top;
@@ -3464,11 +4018,16 @@ int iommu_domain_confined(uint16_t bdf)
 
 unsigned iommu_domain_count(void)
 {
-	return ndevice_domains;
+	unsigned n = 0;
+
+	for (unsigned i = 0; i < ndevice_domains; i++)
+		n += device_domains[i].used != 0;
+	return n;
 }
 
 /*
- * How deep a table this machine's engines will walk.
+ * How deep a table this machine's engines will walk that holds the address
+ * `reach', the highest of the device's reserved memory, or zero.
  *
  * ⚠️ The SHALLOWEST depth every engine supports, not the deepest.  A domain is
  * one table and a device may be behind any engine, so a depth one engine
@@ -3476,14 +4035,10 @@ unsigned iommu_domain_count(void)
  * not a wrong translation, it is an engine that stops working with nothing to
  * read.
  */
-static unsigned domain_levels(void)
+static uint64_t depth_top(unsigned levels);		/* below, by domain_top() */
+
+static unsigned levels_for(uint32_t common, uint64_t reach)
 {
-	uint32_t common = 0xFFFFFFFFu;
-
-	for (unsigned i = 0; i < nunits; i++)
-		if (!unit_translates_nothing(i))	/* #684 */
-			common &= units[i].page_levels;
-
 	/*
 	 * 🔴 FROM THREE AND NOT FROM TWO, because the depth has to reach the
 	 * addresses this kernel hands out.  Each level is nine bits over a
@@ -3494,13 +4049,314 @@ static unsigned domain_levels(void)
 	 *
 	 * ⚠️ Shallowest of the ones that DO reach, not deepest: a level costs a
 	 * frame and a memory access on every walk, and the space beyond 39 bits
-	 * is space nothing here asks for.
+	 * is space nothing here asks for -- but a device whose reserved memory
+	 * lies there (#610).
 	 */
 	for (unsigned l = 3; l <= 5; l++)
-		if (common & (1u << l))
+		if ((common & (1u << l)) && depth_top(l) >= reach)
 			return l;
 
 	return 0;
+}
+
+static unsigned domain_levels(uint64_t reach)
+{
+	uint32_t common = 0xFFFFFFFFu;
+
+	for (unsigned i = 0; i < nunits; i++)
+		if (!unit_translates_nothing(i))	/* #684 */
+			common &= units[i].page_levels;
+
+	return levels_for(common, reach);
+}
+
+/*
+ * #610: the ids every engine holds -- the fewest an Intel engine's CAP.ND says,
+ * over every engine that answered, since a domain's context entry is written in
+ * each; an AMD DTE carries sixteen bits, all of them software's, of which
+ * domain_id_pick() leaves the last two.
+ */
+static unsigned domain_id_limit(void)
+{
+	unsigned limit = 65536u;
+
+	if (found_vendor != IOMMU_INTEL)
+		return limit;
+	for (unsigned i = 0; i < nunits; i++)
+		if (units[i].answered
+		    && iommu_vtd_domain_ids(units[i].vendor_caps[0]) < limit)
+			limit = iommu_vtd_domain_ids(units[i].vendor_caps[0]);
+	return limit;
+}
+
+/*
+ * #610: the id a new domain is given -- the lowest from IOMMU_DOMAIN_FIRST_ID
+ * up that none of the `n' live domains in `slots' carries, none of the
+ * `nretired' in `retired' is, and that is below `limit', or zero when there is
+ * none, which is never an id this hands out.  A retired id is one an attach
+ * could not take back for certain: an engine may still hold an entry naming it
+ * with that attach's table (IOMMU_ATTACH_STUCK).  Nor is the id of the AMD
+ * devices that are blocked handed out, or the one after it, which a fault that
+ * names no domain is said to have.
+ * domain_open() asks it of device_domains[], and the boot of tables of its own
+ * (iommu_domain_id_check()).  It was `ndevice_domains + 1': one, pass-through's,
+ * for the first device domain; and since a release moves the last slot into
+ * the freed one, the next domain opened took the id of one still live.
+ */
+#define	IOMMU_DOMAIN_FIRST_ID	(IOMMU_DOMAIN_PASSTHROUGH + 1u)
+
+static uint16_t domain_id_pick(const struct device_domain *slots, unsigned n,
+			       const uint16_t *retired, unsigned nretired,
+			       unsigned limit)
+{
+	for (unsigned id = IOMMU_DOMAIN_FIRST_ID;
+	     id < limit && id < IOMMU_AMD_DOMAIN_CLOSED; id++) {
+		unsigned i, k;
+
+		for (i = 0; i < n && slots[i].domain.id != id; i++)
+			;
+		for (k = 0; k < nretired && retired[k] != id; k++)
+			;
+		if (i == n && k == nretired)
+			return (uint16_t)id;
+	}
+	return 0;
+}
+
+/* #610: the ids retired so, for good; when full, no domain is opened again. */
+static uint16_t	retired_ids[IOMMU_MAX_DEVICE_DOMAINS];
+static unsigned	nretired_ids;
+
+/*
+ * ── #610: a device's reserved memory, in the domain it is given ──────
+ *
+ * What the tables say a device must go on reaching -- an RMRR, an IVMD with IR
+ * or IW -- is mapped one to one into its domain before it is moved there: "the
+ * second-stage translation structures for the respective devices are expected
+ * to be set up to provide identity mapping for the specified reserved memory
+ * regions" (VT-d Rev 5.20 §3.16).  It was recorded and printed, and mapped by
+ * nothing, so the first grant to a USB controller or an integrated graphics
+ * would have cut it off from the memory its firmware runs it in.
+ *
+ * 🔴 AND A DEVICE WHOSE REGIONS A DOMAIN CANNOT HOLD IS GIVEN NONE, rather than
+ * one without them.  Its grants are refused, and it goes on as firmware left
+ * it: unpoliced, and said to be.
+ */
+
+/* The regions of `rs' that are `bdf''s, a bit for each: its own, and all's. */
+static uint32_t regions_of(const struct iommu_reserved *rs, unsigned n,
+			   const struct iommu_scope *sc, uint16_t bdf)
+{
+	uint32_t mine = 0;
+
+	for (unsigned i = 0; i < n; i++) {
+		int its = rs[i].every;
+
+		for (unsigned k = 0; !its && k < rs[i].scope_count; k++)
+			its = scope_holds(&sc[rs[i].scope_first + k], 0,
+					  (uint8_t)(bdf >> 8),
+					  (uint8_t)((bdf >> 3) & 0x1F),
+					  (uint8_t)(bdf & 7));
+		if (its)
+			mine |= 1u << i;
+	}
+	return mine;
+}
+
+/* Region `i' where it is one of this device's, or zero. */
+static const struct iommu_reserved *region_at(const struct device_domain *s,
+					      unsigned i)
+{
+	return (s->regions & (1u << i)) != 0 ? &s->reserve[i] : 0;
+}
+
+/*
+ * The first of this device's regions that [first, last] touches: one it must
+ * reach, which its domain maps one to one, or with `never' one it must not.
+ */
+static const struct iommu_reserved *region_over(const struct device_domain *s,
+						uint64_t first, uint64_t last,
+						int never)
+{
+	for (unsigned i = 0; i < IOMMU_MAX_RESERVED; i++) {
+		const struct iommu_reserved *r = region_at(s, i);
+
+		if (r != 0 && (r->access == 0) == (never != 0)
+		    && first <= region_last(r) && region_first(r) <= last)
+			return r;
+	}
+	return 0;
+}
+
+/* The highest address this device must reach in its regions, or zero. */
+static uint64_t regions_reach(const struct device_domain *s)
+{
+	uint64_t reach = 0;
+
+	for (unsigned i = 0; i < IOMMU_MAX_RESERVED; i++) {
+		const struct iommu_reserved *r = region_at(s, i);
+
+		if (r != 0 && r->access != 0 && region_last(r) > reach)
+			reach = region_last(r);
+	}
+	return reach;
+}
+
+/*
+ * Why a domain whose addresses end at `top' cannot hold its device's regions,
+ * and in *which the one in the way, or zero.
+ *
+ * ⚠️ Page by page and with no large page, four gibibytes of a region are a
+ * million entries in two thousand frames: more than that is taken for a table
+ * misread before it is taken for a device, since a mapping waits for its frames
+ * with the domains locked.
+ */
+#define	REGION_MOST	(1ULL << 32)
+
+static const char *regions_refused(const struct device_domain *s, uint64_t top,
+				   unsigned *which)
+{
+	for (unsigned i = 0; i < IOMMU_MAX_RESERVED; i++) {
+		const struct iommu_reserved *r = region_at(s, i);
+
+		if (r == 0)
+			continue;
+		*which = i;
+		if (r->limit < r->base)
+			return "which ends before it begins";
+		if (r->access == 0)
+			continue;
+		if (r->in_ram)
+			return "which lies in memory this system hands out";
+		if (region_first(r) <= IOMMU_INTERRUPT_RANGE_LIMIT
+		    && region_last(r) >= IOMMU_INTERRUPT_RANGE_BASE)
+			return "which touches the interrupt range";
+		if (region_last(r) > top)
+			return "which is past what every engine translates";
+		if (region_last(r) - region_first(r) >= REGION_MOST)
+			return "which is larger than a domain maps page by page";
+		if (region_over(s, region_first(r), region_last(r), 1) != 0)
+			return "some of which another region says is never to"
+			       " be mapped";
+	}
+	return 0;
+}
+
+/*
+ * Map this device's regions one to one, each with the access it asks.  Two of
+ * them may share a page, by the pages' rounding if nothing else, and the page
+ * then has what either asks.
+ */
+static int regions_map(struct device_domain *s)
+{
+	for (unsigned i = 0; i < IOMMU_MAX_RESERVED; i++) {
+		const struct iommu_reserved *r = region_at(s, i);
+
+		if (r == 0 || r->access == 0)
+			continue;
+		for (uint64_t at = region_first(r); at < region_last(r);
+		     at += 4096u) {
+			int read = 0, write = 0;
+			uint64_t pa;
+
+			if (!iommu_domain_walk(&s->domain, at, &pa, &read,
+					       &write))
+				read = write = 0;
+			read |= (r->access & IOMMU_RESERVED_READ) != 0;
+			write |= (r->access & IOMMU_RESERVED_WRITE) != 0;
+			if (!iommu_domain_map(&s->domain, at, at, 4096u, read,
+					      write))
+				return 0;
+		}
+	}
+	return 1;
+}
+
+/*
+ * How many pages this device's regions are, one shared by two counted twice,
+ * and in *held how many its domain maps one to one with the access they ask.
+ */
+static unsigned regions_pages(const struct device_domain *s, unsigned *held)
+{
+	unsigned n = 0;
+
+	*held = 0;
+	for (unsigned i = 0; i < IOMMU_MAX_RESERVED; i++) {
+		const struct iommu_reserved *r = region_at(s, i);
+
+		if (r == 0 || r->access == 0)
+			continue;
+		for (uint64_t at = region_first(r); at < region_last(r);
+		     at += 4096u) {
+			int read = 0, write = 0;
+			uint64_t pa = 0;
+
+			n++;
+			if (iommu_domain_walk(&s->domain, at, &pa, &read, &write)
+			    && pa == at
+			    && (read || !(r->access & IOMMU_RESERVED_READ))
+			    && (write || !(r->access & IOMMU_RESERVED_WRITE)))
+				(*held)++;
+		}
+	}
+	return n;
+}
+
+/* Below, by the placement that asks it first. */
+static uint64_t domain_top(const struct device_domain *s, uint64_t limit);
+
+/*
+ * Make `s' the domain of a device with these regions of this machine's, as far
+ * as its depth: the shallowest that holds them, or, where none does, one for
+ * regions_refused() to say so of.  And answer what that says.
+ */
+static const char *regions_given(struct device_domain *s, uint32_t regions,
+				 unsigned *which)
+{
+	s->reserve = reserved;
+	s->regions = regions;
+	s->domain.vendor = found_vendor;
+	s->domain.levels = domain_levels(regions_reach(s));
+	if (s->domain.levels == 0)
+		s->domain.levels = domain_levels(0);
+	return regions_refused(s, domain_top(s, ~0ULL), which);
+}
+
+/* A slot nobody's, for the boot's questions and, under the lock, a claim's. */
+static struct device_domain	region_scratch;
+
+const char *iommu_reserved_refusal(unsigned index)
+{
+	uint32_t regions;
+	unsigned which;
+
+	if (index >= nreserved)
+		return 0;
+
+	/* The region by itself, and those that forbid some of it to anybody. */
+	regions = 1u << index;
+	for (unsigned i = 0; i < nreserved; i++)
+		if (reserved[i].every && reserved[i].access == 0)
+			regions |= 1u << i;
+	return regions_given(&region_scratch, regions, &which);
+}
+
+/*
+ * Whether a refusal of this device's domain is still to be said.  Under
+ * iommu_domain_lock.
+ */
+static int say_once(uint16_t bdf)
+{
+	static uint16_t	said[8];
+	static unsigned	nsaid;
+
+	for (unsigned k = 0; k < nsaid; k++)
+		if (said[k] == bdf)
+			return 0;
+	if (nsaid == 8)
+		return 0;
+	said[nsaid++] = bdf;
+	return 1;
 }
 
 /*
@@ -3517,10 +4373,66 @@ static unsigned domain_levels(void)
 static struct device_domain *domain_open(uint16_t bdf, int identity)
 {
 	struct device_domain *s;
-	unsigned levels = domain_levels();
+	const char *refused;
+	unsigned which = 0;
+	uint16_t id;
 	int ok;
 
-	if (ndevice_domains >= IOMMU_MAX_DEVICE_DOMAINS || levels == 0)
+	/*
+	 * #610: one left in its domain with its reserved memory alone is in it
+	 * still: the domain is a driver's again, and no engine need be told.
+	 */
+	for (unsigned i = 0; i < ndevice_domains; i++)
+		if (!device_domains[i].used && device_domains[i].bdf == bdf) {
+			s = &device_domains[i];
+			s->identity = identity;
+			s->next_low = 0;
+			s->domain.next_iova = IOMMU_IOVA_BASE;
+			s->used = 1;
+			return s;
+		}
+
+	if (ndevice_domains >= IOMMU_MAX_DEVICE_DOMAINS || domain_levels(0) == 0)
+		return 0;
+
+	/*
+	 * 🔴 #610: and only for a device an engine polices by itself.  This
+	 * asked only iommu_can_isolate(), which answers for the machine: a
+	 * device behind no engine was given a domain no engine reads, and one
+	 * whose requests carry a bridge's id a domain they do not go through,
+	 * and either an IOVA its DMA then used as a physical address, with
+	 * iommu_domain_confined() saying yes of it.  Refused here, the grant,
+	 * the identity request and the claim to be confined are refused with
+	 * it; said once a device.
+	 */
+	if (!polices_alone(bdf)) {
+		if (say_once(bdf)) {
+			uint16_t as;
+
+			if (iommu_shares_id(bdf, &as))
+				printf("iommu: %02x:%02x.%u sends as %02x:%02x.%u, "
+				       "an id that is not its own alone, so it is "
+				       "given no domain and its grants are refused "
+				       "(#610)\n", (unsigned)(bdf >> 8),
+				       (unsigned)((bdf >> 3) & 0x1F),
+				       (unsigned)(bdf & 7), (unsigned)(as >> 8),
+				       (unsigned)((as >> 3) & 0x1F),
+				       (unsigned)(as & 7));
+			else
+				printf("iommu: %02x:%02x.%u is covered by no engine, "
+				       "so it is given no domain and its grants are "
+				       "refused (#610)\n", (unsigned)(bdf >> 8),
+				       (unsigned)((bdf >> 3) & 0x1F),
+				       (unsigned)(bdf & 7));
+		}
+		return 0;
+	}
+
+	if (nretired_ids >= IOMMU_MAX_DEVICE_DOMAINS)
+		return 0;
+	id = domain_id_pick(device_domains, ndevice_domains, retired_ids,
+			    nretired_ids, domain_id_limit());
+	if (id == 0)
 		return 0;
 
 	s = &device_domains[ndevice_domains];
@@ -3530,28 +4442,126 @@ static struct device_domain *domain_open(uint16_t bdf, int identity)
 
 	s->ngrants = 0;
 	s->next_low = 0;
-	s->low_closed = 0;
 
-	if (!iommu_domain_create(&s->domain, found_vendor,
-				 (uint16_t)(ndevice_domains + 1u), levels))
+	/* #610: the memory it must go on reaching, which decides the depth. */
+	refused = regions_given(s, regions_of(reserved, nreserved, scopes, bdf),
+				&which);
+	if (refused != 0) {
+		if (say_once(bdf))
+			printf("iommu: %02x:%02x.%u has a reserved region, "
+			       "0x%llx-0x%llx, %s, so it is given no domain and "
+			       "its grants are refused (#610)\n",
+			       (unsigned)(bdf >> 8), (unsigned)((bdf >> 3) & 0x1F),
+			       (unsigned)(bdf & 7),
+			       (unsigned long long)reserved[which].base,
+			       (unsigned long long)reserved[which].limit, refused);
+		return 0;
+	}
+
+	if (!iommu_domain_create(&s->domain, found_vendor, id, s->domain.levels))
 		return 0;
 
 	s->domain.next_iova = IOMMU_IOVA_BASE;
+
+	/*
+	 * #610: before the attach, so that there is no moment at which the
+	 * device is in this domain and out of reach of what firmware runs it
+	 * in.
+	 */
+	if (!regions_map(s))
+		return 0;
 
 	ok = found_vendor == IOMMU_INTEL
 	     ? iommu_vtd_attach(bdf, &s->domain)
 	     : iommu_amd_attach(bdf, &s->domain);
 
-	if (!ok)
+	/*
+	 * #610: an attach that failed has put the device's entry back, and the
+	 * id is named by nothing (IOMMU_ATTACH_UNDONE) -- or could not make
+	 * sure of that, and an engine may hold an entry naming this id with
+	 * this table: the id is retired for good (IOMMU_ATTACH_STUCK).  It was
+	 * left in the entry either way, its slot unrecorded, and the next
+	 * domain opened took it.  The table's frames stay, as a release's do.
+	 */
+	if (ok == IOMMU_ATTACH_STUCK) {
+		retired_ids[nretired_ids++] = id;
+		printf("iommu: %02x:%02x.%u: an attach whose invalidation failed "
+		       "could not be undone for certain, so domain id %u is "
+		       "retired and the device refused a domain (#610)\n",
+		       (unsigned)(bdf >> 8), (unsigned)((bdf >> 3) & 0x1F),
+		       (unsigned)(bdf & 7), (unsigned)id);
 		return 0;
+	}
+	if (ok != IOMMU_ATTACHED)
+		return 0;
+
+	for (unsigned i = 0; i < nreserved; i++)
+		if ((s->regions & (1u << i)) && reserved[i].access != 0)
+			printf("iommu: %02x:%02x.%u goes on reaching its reserved "
+			       "0x%llx-0x%llx in the domain it is given (#610)\n",
+			       (unsigned)(bdf >> 8), (unsigned)((bdf >> 3) & 0x1F),
+			       (unsigned)(bdf & 7),
+			       (unsigned long long)reserved[i].base,
+			       (unsigned long long)reserved[i].limit);
 
 	s->used = 1;
 	ndevice_domains++;
 	return s;
 }
 
+/*
+ * #610: the scratch domain that the checks of a revoke and of a failed grant
+ * run on (iommu_grant_take_back_check(), iommu_failed_grant_check()).  Its
+ * tables are real and no engine holds it, so its flush sends nothing: it
+ * answers what the check says an engine would have, the first `refuse' of
+ * them "no", and keeps how many were asked and how many of the pages in `at'
+ * the device would still have reached at the last.
+ */
+static struct device_domain	take_back_scratch;
+
+static struct {
+	uint64_t	at[4];
+	unsigned	n;
+	unsigned	refuse;
+	unsigned	asked;
+	unsigned	reached;
+} scratch_flush;
+
+/*
+ * Whether the device would reach `iova': a translation that lets it read or
+ * write.  An AMD page entry written with no access stays present (its PR is
+ * always set, iommu_amd_pte()), and the unmap before domain_unmap() left every
+ * entry so; out of reach either way, so reach is what is asked, not presence.
+ */
+static int take_back_reachable(uint64_t iova)
+{
+	uint64_t pa;
+	int read = 0, write = 0;
+
+	return iommu_domain_walk(&take_back_scratch.domain, iova, &pa, &read,
+				 &write)
+	       && (read || write);
+}
+
+static int scratch_flush_answer(void)
+{
+	scratch_flush.asked++;
+	scratch_flush.reached = 0;
+	for (unsigned k = 0; k < scratch_flush.n; k++)
+		if (take_back_reachable(scratch_flush.at[k]))
+			scratch_flush.reached++;
+
+	if (scratch_flush.refuse == 0)
+		return 1;
+	scratch_flush.refuse--;
+	return 0;
+}
+
 static int domain_flush(const struct iommu_domain *d)
 {
+	if (d == &take_back_scratch.domain)
+		return scratch_flush_answer();
+
 	return found_vendor == IOMMU_INTEL ? iommu_vtd_flush(d)
 					   : iommu_amd_flush(d);
 }
@@ -3652,6 +4662,9 @@ static uint64_t domain_top(const struct device_domain *s, uint64_t limit)
 
 	if (top > depth_top(s->domain.levels))
 		top = depth_top(s->domain.levels);
+	/* #610: a table deep enough for them, as a region may ask for. */
+	if (s->domain.vendor == IOMMU_AMD && top >= IOMMU_AMD_SPECIAL_BASE)
+		top = IOMMU_AMD_SPECIAL_BASE - 1;
 	if (!iommu_address_bits_ok(64))
 		for (unsigned i = 0; i < nunits; i++)
 			if (!unit_translates_nothing(i)		/* #684 */
@@ -3675,6 +4688,22 @@ static const struct iommu_granted *grant_over(const struct device_domain *s,
 }
 
 /*
+ * #610: where the reserved region [iova, iova + size) meets ends, or `iova'
+ * where it meets none.  "Software is also responsible for ensuring that any
+ * input addresses used for device accesses to OS-visible memory do not overlap
+ * with the reserved system memory address ranges" (VT-d Rev 5.20 §3.16): a
+ * buffer mapped over one would take it from the device, and its revoke would
+ * leave a hole there.
+ */
+static uint64_t past_regions(const struct device_domain *s, uint64_t iova,
+			     uint64_t size)
+{
+	const struct iommu_reserved *r = region_over(s, iova, iova + size - 1, 0);
+
+	return r != 0 ? region_last(r) + 1 : iova;
+}
+
+/*
  * #417: `size' bytes of the low window, [IOMMU_IOVA_LOW_BASE, top], that no
  * live grant holds -- searched from the cursor up to `top', then from the
  * window's base up to the cursor, so that a freed range comes back only after
@@ -3687,7 +4716,7 @@ static int low_take(struct device_domain *s, uint64_t size, uint64_t top,
 {
 	uint64_t start = s->next_low;
 
-	if (s->low_closed || top < IOMMU_IOVA_LOW_BASE
+	if (top < IOMMU_IOVA_LOW_BASE
 	    || top - IOMMU_IOVA_LOW_BASE < size - 1)
 		return 0;
 	if (start < IOMMU_IOVA_LOW_BASE || start > top)
@@ -3699,13 +4728,16 @@ static int low_take(struct device_domain *s, uint64_t size, uint64_t top,
 		while (c <= top && top - c >= size - 1
 		       && (turn == 0 || c < start)) {
 			const struct iommu_granted *g = grant_over(s, c, size);
+			uint64_t past = past_regions(s, c, size);
 
-			if (g == 0) {
+			if (g == 0 && past == c) {
 				s->next_low = c + size;
 				*out = c;
 				return 1;
 			}
-			c = g->iova + g->size;
+			if (g != 0 && past < g->iova + g->size)
+				past = g->iova + g->size;
+			c = past;
 		}
 	}
 	return 0;
@@ -3717,7 +4749,7 @@ static int low_take(struct device_domain *s, uint64_t size, uint64_t top,
  * not (#417) -- which ends below `low_top', the top of the RAM below 4 GiB,
  * and below the interrupt range whatever that says.  A device whose window
  * above has run out goes on in the low one, as Linux places anywhere below the
- * mask; with the low window closed it is refused.
+ * mask.
  *
  * Running out of the window above is never wrapped: a wrapped bump would hand
  * out an address still mapped to somebody else's buffer, and the device would
@@ -3726,7 +4758,12 @@ static int low_take(struct device_domain *s, uint64_t size, uint64_t top,
 static int iova_place(struct device_domain *s, uint64_t size, uint64_t top,
 		      uint64_t low_top, uint64_t *out)
 {
-	uint64_t iova = s->domain.next_iova;
+	uint64_t iova = s->domain.next_iova, past;
+
+	/* #610: over the device's regions, each once: they only go up. */
+	while (iova + size > iova
+	       && (past = past_regions(s, iova, size)) > iova)
+		iova = past;
 
 	if (iova + size > iova && iova + size - 1 <= top) {
 		s->domain.next_iova = iova + size;
@@ -3768,7 +4805,8 @@ static int iova_take(struct device_domain *s, uint64_t pa, uint64_t size,
 		return 0;
 
 	if (s->identity) {
-		if (pa + size < pa || pa + size - 1 > top)
+		if (pa + size < pa || pa + size - 1 > top
+		    || past_regions(s, pa, size) != pa)		/* #610 */
 			return 0;
 		*out = pa;
 		return 1;
@@ -3799,74 +4837,101 @@ static int identity_unmap(struct device_domain *s, const uint64_t *pages,
 	int	ok = 1;
 
 	for (unsigned i = 0; i < n; i++)
-		if (!iommu_domain_map(&s->domain, pages[i], pages[i], 4096u,
-				      0, 0))
+		if (!domain_unmap(&s->domain, pages[i], 4096u))
 			ok = 0;
 	return ok;
 }
 
 /*
- * #610: a translated grant that failed after it began to map takes back what
- * it may have mapped, and flushes, before it says no -- its caller frees the
- * memory next, and a mapping left behind would reach it.  `pages' is a
- * scatter-gather grant's frames, of which the first `n' may be mapped from
- * `iova' on; null for a contiguous grant, mapped whole or in part from `pa'.
- * This said that an address nobody was told is unreachable, and the next one
- * of a bump is predictable (#610, item 2).
- *
- * When even that fails the range is not known to be empty.  The window above
- * never hands it out again; the low window would, so it closes for good
- * (#417), and the console says so.
+ * #610: what a revoke does to a grant's mapping, before its flush -- taken
+ * back where it was mapped.  An identity grant's frames are each mapped where
+ * they are; a translated grant, contiguous or scatter-gather, is mapped from
+ * its IOVA on, whatever its frames.  The revoke of a scatter-gather grant
+ * handed iommu_domain_map() the grant's first frame and its whole size, which
+ * the interrupt range's guard refused whenever that frame lay within the size
+ * below 0xFEE00000.  Here and not inline so that the boot asks the same code a
+ * revoke runs (iommu_grant_take_back_check()).
  */
-static void grant_undo(struct device_domain *s, uint64_t iova, uint64_t pa,
-		       uint64_t size, const uint64_t *pages, unsigned n)
+static int grant_take_back(struct device_domain *s,
+			   const struct iommu_granted *g)
 {
-	int ok;
+	if (g->pages != 0)
+		return identity_unmap(s, g->pages, (unsigned)(g->size / 4096u));
 
-	if (pages == 0)
-		ok = iommu_domain_map(&s->domain, iova, pa, size, 0, 0);
-	else {
-		ok = 1;
-		for (unsigned i = 0; i < n; i++)
-			if (!iommu_domain_map(&s->domain,
-					      iova + (uint64_t)i * 4096u,
-					      pages[i], 4096u, 0, 0))
-				ok = 0;
-	}
+	return domain_unmap(&s->domain, g->iova, g->size);
+}
+
+/*
+ * #610: a grant that failed after it began to map takes back what it may have
+ * mapped, and flushes, before it says no -- its caller frees the memory next,
+ * and a mapping left behind would reach it.  All of the grant's range, or all
+ * of its frames in an identity domain: where it had not mapped yet there is
+ * nothing to clear.  Taken back as a revoke takes it.  This said that an
+ * address nobody was told is unreachable, and the next one of a bump is
+ * predictable (#610, item 2).
+ *
+ * 🔴 AND WHERE EVEN THAT FAILS THE GRANT STANDS, and is recorded so: its memory
+ * was freed under a device that might still reach it, whatever this had
+ * answered.  Recorded, its range is handed out to nothing else -- the low
+ * window was closed for good instead (#417) -- and the free of the memory finds
+ * it, tries again, and keeps the pages if that fails too.  There is room: the
+ * grant had a record of its own waiting (domain_for_grant()).
+ */
+static int grant_undo(struct device_domain *s, uint64_t pa, uint64_t iova,
+		      uint64_t size, uint64_t *pages)
+{
+	const struct iommu_granted g = { pa, iova, size, pages };
+	int ok = grant_take_back(s, &g);
+
 	if (!domain_flush(&s->domain))
 		ok = 0;
+	if (ok)
+		return IOMMU_NOT_GRANTED;
 
-	if (!ok && iova < IOMMU_IOVA_BASE && !s->low_closed) {
-		s->low_closed = 1;
-		printf("iommu: %02x:%02x.%u: a failed grant at 0x%llx could "
-		       "not be taken back, so its low window is closed and "
-		       "never hands that range out again (#417, #610)\n",
+	grant_record(s, pa, iova, size, pages);
+	if (s->used)			/* a device's, not a check's own */
+		printf("iommu: %02x:%02x.%u: a grant that failed at 0x%llx could "
+		       "not be taken back, so it stands until a revoke takes it "
+		       "(#610)\n",
 		       (unsigned)(s->bdf >> 8), (unsigned)((s->bdf >> 3) & 0x1F),
 		       (unsigned)(s->bdf & 7), (unsigned long long)iova);
-	}
+	return IOMMU_STILL_MAPPED;
+}
+
+/*
+ * A contiguous grant in `s', which has room to record it: a device's domain,
+ * or the scratch one of iommu_failed_grant_check() (#610).
+ */
+static int grant_into(struct device_domain *s, uint64_t pa, uint64_t size,
+		      int read, int write, uint64_t limit, uint64_t *iova_out)
+{
+	uint64_t iova;
+
+	/* #610: memory this device may never reach is granted by nobody. */
+	if (size == 0 || pa + size < pa
+	    || region_over(s, pa, pa + size - 1, 1) != 0)
+		return IOMMU_NOT_GRANTED;
+	if (!iova_take(s, pa, size, limit, &iova))
+		return IOMMU_NOT_GRANTED;
+
+	if (!iommu_domain_map(&s->domain, iova, pa, size, read, write)
+	    || !domain_flush(&s->domain))
+		return grant_undo(s, pa, iova, size, 0);
+
+	grant_record(s, pa, iova, size, 0);
+	*iova_out = iova;
+	return IOMMU_GRANTED;
 }
 
 static int grant_locked(uint16_t bdf, uint64_t pa, uint64_t size, int read,
 			int write, uint64_t limit, uint64_t *iova_out)
 {
 	struct device_domain *s = domain_for_grant(bdf);
-	uint64_t iova;
 
 	if (s == 0 || iova_out == 0)
-		return 0;
+		return IOMMU_NOT_GRANTED;
 
-	if (!iova_take(s, pa, size, limit, &iova))
-		return 0;
-
-	if (!iommu_domain_map(&s->domain, iova, pa, size, read, write)
-	    || !domain_flush(&s->domain)) {
-		grant_undo(s, iova, pa, size, 0, 0);
-		return 0;
-	}
-
-	grant_record(s, pa, iova, size, 0);
-	*iova_out = iova;
-	return 1;
+	return grant_into(s, pa, size, read, write, limit, iova_out);
 }
 
 int iommu_grant(uint16_t bdf, uint64_t pa, uint64_t size, int read, int write,
@@ -3880,16 +4945,22 @@ int iommu_grant(uint16_t bdf, uint64_t pa, uint64_t size, int read, int write,
 	return ok;
 }
 
-static int grant_pages_locked(uint16_t bdf, const uint64_t *pa, unsigned n,
-			      int read, int write, uint64_t limit,
-			      uint64_t *iova_out, int *identity_out)
+/*
+ * A scatter-gather grant in `s', as grant_into() is.  `pages' is room for `n'
+ * frames, which an identity domain's grant keeps while it stands.
+ */
+static int grant_pages_into(struct device_domain *s, const uint64_t *pa,
+			    unsigned n, int read, int write, uint64_t limit,
+			    uint64_t *pages, uint64_t *iova_out,
+			    int *identity_out)
 {
-	struct device_domain *s = domain_for_grant(bdf);
 	uint64_t iova, size = (uint64_t)n * 4096u;
 	unsigned mapped;
 
-	if (s == 0 || pa == 0 || n == 0 || iova_out == 0 || identity_out == 0)
-		return 0;
+	/* #610: as in grant_into(), and before any of it is mapped. */
+	for (unsigned i = 0; i < n; i++)
+		if (region_over(s, pa[i], pa[i] | 0xFFFULL, 1) != 0)
+			return IOMMU_NOT_GRANTED;
 
 	/*
 	 * 🔴 AN IDENTITY DOMAIN CANNOT TAKE A CONTIGUOUS WINDOW, because its
@@ -3905,65 +4976,76 @@ static int grant_pages_locked(uint16_t bdf, const uint64_t *pa, unsigned n,
 	 */
 	if (s->identity) {
 		uint64_t  top = domain_top(s, limit);
-		uint64_t *pages;
 		unsigned  i;
 
 		/*
 		 * #417, #610: each frame is mapped where it is, so each is
-		 * held to the device's reach and the table's depth.
+		 * held to the device's reach and the table's depth, and to
+		 * where none of its reserved memory is.
 		 */
 		for (i = 0; i < n; i++)
 			if ((pa[i] & 0xFFFULL) != 0 || pa[i] > top
-			    || top - pa[i] < 4095u)
-				return 0;
+			    || top - pa[i] < 4095u
+			    || past_regions(s, pa[i], 4096u) != pa[i])
+				return IOMMU_NOT_GRANTED;
 
-		pages = (uint64_t *)kalloc((vm_size_t)n * sizeof(uint64_t));
-		if (pages == 0)
-			return 0;
-
-		for (i = 0; i < n; i++) {
+		for (i = 0; i < n; i++)
 			pages[i] = pa[i];
+		for (i = 0; i < n; i++)
 			if (!iommu_domain_map(&s->domain, pa[i], pa[i], 4096u,
 					      read, write))
 				break;
-		}
 
-		if (i < n || !domain_flush(&s->domain)) {
-			(void) identity_unmap(s, pages, i);
-			(void) domain_flush(&s->domain);
-			kfree((vm_offset_t)pages,
-			      (vm_size_t)n * sizeof(uint64_t));
-			return 0;
-		}
+		if (i < n || !domain_flush(&s->domain))
+			return grant_undo(s, pa[0], pa[0], size, pages);
 
 		grant_record(s, pa[0], pa[0], size, pages);
 		*iova_out = pa[0];
 		*identity_out = 1;
-		return 1;
+		return IOMMU_GRANTED;
 	}
 
 	if (!iova_take(s, pa[0], size, limit, &iova))
-		return 0;
+		return IOMMU_NOT_GRANTED;
 
-	/*
-	 * A failure part way takes back what was mapped (#610): the page that
-	 * failed as well, which may have its road built and not its entry.
-	 */
 	for (mapped = 0; mapped < n; mapped++)
 		if (!iommu_domain_map(&s->domain,
 				      iova + (uint64_t)mapped * 4096u,
 				      pa[mapped], 4096u, read, write))
 			break;
 
-	if (mapped < n || !domain_flush(&s->domain)) {
-		grant_undo(s, iova, 0, 0, pa, mapped < n ? mapped + 1 : n);
-		return 0;
-	}
+	if (mapped < n || !domain_flush(&s->domain))
+		return grant_undo(s, pa[0], iova, size, 0);
 
 	grant_record(s, pa[0], iova, size, 0);
 	*iova_out = iova;
 	*identity_out = 0;
-	return 1;
+	return IOMMU_GRANTED;
+}
+
+static int grant_pages_locked(uint16_t bdf, const uint64_t *pa, unsigned n,
+			      int read, int write, uint64_t limit,
+			      uint64_t *iova_out, int *identity_out)
+{
+	struct device_domain *s = domain_for_grant(bdf);
+	uint64_t *pages = 0;
+	int answer;
+
+	if (s == 0 || pa == 0 || n == 0 || iova_out == 0 || identity_out == 0)
+		return IOMMU_NOT_GRANTED;
+
+	if (s->identity) {
+		pages = (uint64_t *)kalloc((vm_size_t)n * sizeof(uint64_t));
+		if (pages == 0)
+			return IOMMU_NOT_GRANTED;
+	}
+	answer = grant_pages_into(s, pa, n, read, write, limit, pages,
+				  iova_out, identity_out);
+
+	/* A grant that is recorded keeps the list, a standing one's too. */
+	if (answer == IOMMU_NOT_GRANTED && pages != 0)
+		kfree((vm_offset_t)pages, (vm_size_t)n * sizeof(uint64_t));
+	return answer;
 }
 
 int iommu_grant_pages(uint16_t bdf, const uint64_t *pa, unsigned n,
@@ -4006,7 +5088,6 @@ static void iova_scratch_reset(unsigned levels, int identity)
 	iova_scratch.identity = identity;
 	iova_scratch.ngrants = 0;
 	iova_scratch.next_low = 0;
-	iova_scratch.low_closed = 0;
 	iova_scratch.domain.levels = levels;
 	iova_scratch.domain.next_iova = IOMMU_IOVA_BASE;
 }
@@ -4151,6 +5232,97 @@ int iommu_domain_identity(uint16_t bdf)
 	return ok;
 }
 
+/* Forget what was granted into `s', an identity grant's page list with it. */
+static void grants_forget(struct device_domain *s)
+{
+	for (unsigned i = 0; i < s->ngrants; i++)
+		if (s->grants[i].pages != 0 && s != &take_back_scratch)
+			kfree((vm_offset_t)s->grants[i].pages,
+			      (vm_size_t)(s->grants[i].size / 4096u) *
+			      sizeof(uint64_t));
+	s->ngrants = 0;
+}
+
+/*
+ * #610: leave in this domain the memory its device must go on reaching, and
+ * nothing else -- every grant taken back, and flushed once.  Zero, with every
+ * grant still recorded, where one could not be, or the flush was refused.
+ */
+static int domain_rest(struct device_domain *s)
+{
+	int ok = 1;
+
+	for (unsigned i = 0; i < s->ngrants; i++)
+		if (!grant_take_back(s, &s->grants[i]))
+			ok = 0;
+	if (!domain_flush(&s->domain) || !ok)
+		return 0;
+
+	grants_forget(s);
+	s->identity = 0;
+	s->used = 0;
+	return 1;
+}
+
+/*
+ * #610: from here on this device reaches its reserved memory and what it is
+ * granted, and nothing else (<cpu/iommu.h>).
+ */
+enum iommu_closed iommu_device_close(uint16_t bdf)
+{
+	enum iommu_closed ok = IOMMU_LEFT_OPEN;
+	struct device_domain *s = 0;
+	unsigned which;
+
+	if (!iommu_can_isolate())
+		return ok;
+
+	mutex_lock(&iommu_domain_lock);
+	for (unsigned i = 0; i < ndevice_domains && s == 0; i++)
+		if (device_domains[i].bdf == bdf)
+			s = &device_domains[i];
+	if (s != 0) {
+		ok = IOMMU_CLOSED;		/* it is in one already */
+	} else if (polices_alone(bdf)
+		   && regions_given(&region_scratch,
+				    regions_of(reserved, nreserved, scopes,
+					       bdf), &which) == 0) {
+		ok = IOMMU_CLOSE_FAILED;
+		if (regions_reach(&region_scratch) != 0) {
+			s = domain_open(bdf, 0);
+			if (s != 0 && domain_rest(s))
+				ok = IOMMU_CLOSED;
+		} else if (found_vendor == IOMMU_INTEL ? iommu_vtd_detach(bdf)
+						       : iommu_amd_detach(bdf)) {
+			ok = IOMMU_CLOSED;
+		}
+	}
+	domain_unlock();
+	return ok;
+}
+
+/* In one hold: a grant that came between two would be taken for neither. */
+enum iommu_reach iommu_device_reach(uint16_t bdf)
+{
+	enum iommu_reach reach = IOMMU_REACHES_ALL;
+
+	if (!iommu_can_isolate())
+		return reach;
+
+	mutex_lock(&iommu_domain_lock);
+	if (domain_slot(bdf) != 0) {
+		reach = IOMMU_REACHES_GRANTS;
+	} else if (polices_alone(bdf)) {
+		if (id_blocked(bdf))
+			reach = IOMMU_REACHES_NOTHING;
+		for (unsigned i = 0; i < ndevice_domains; i++)
+			if (device_domains[i].bdf == bdf)	/* at rest */
+				reach = IOMMU_REACHES_NOTHING;
+	}
+	mutex_unlock(&iommu_domain_lock);
+	return reach;
+}
+
 static int domain_release_locked(uint16_t bdf)
 {
 	struct device_domain *s = domain_slot(bdf);
@@ -4160,17 +5332,29 @@ static int domain_release_locked(uint16_t bdf)
 	if (s == 0)
 		return 0;
 
+	/*
+	 * 🔴 #610: a device with reserved memory is not blocked.  The screen an
+	 * integrated graphics shows is read out of it, and a USB controller's
+	 * keyboard goes on working in it for firmware, whether or not a driver
+	 * of ours lives.
+	 */
+	if (regions_reach(s) != 0 && domain_rest(s))
+		return 1;
+
 	ok = found_vendor == IOMMU_INTEL ? iommu_vtd_detach(bdf)
 					 : iommu_amd_detach(bdf);
 	if (!ok)
 		return 0;
 
+	if (regions_reach(s) != 0)
+		printf("iommu: %02x:%02x.%u: what its driver was granted could "
+		       "not be taken back by itself, so the device is blocked, "
+		       "and its reserved memory is out of its reach (#610)\n",
+		       (unsigned)(bdf >> 8), (unsigned)((bdf >> 3) & 0x1F),
+		       (unsigned)(bdf & 7));
+
 	/* An identity grant's page list goes with the slot (#599). */
-	for (i = 0; i < s->ngrants; i++)
-		if (s->grants[i].pages != 0)
-			kfree((vm_offset_t)s->grants[i].pages,
-			      (vm_size_t)(s->grants[i].size / 4096u) *
-			      sizeof(uint64_t));
+	grants_forget(s);
 
 	/*
 	 * ⚠️ The slot goes even though the tables stay.  What the slot records
@@ -4198,13 +5382,14 @@ int iommu_domain_release(uint16_t bdf)
 	return ok;
 }
 
-static int revoke_locked(uint16_t bdf, uint64_t pa, uint64_t size)
+/*
+ * Take the grant of [pa, pa + size) back from `s'.  An identity grant's list
+ * of frames is the caller's to free, in *pages, once it is gone.
+ */
+static int revoke_from(struct device_domain *s, uint64_t pa, uint64_t size,
+		       uint64_t **pages)
 {
-	struct device_domain *s = domain_slot(bdf);
 	unsigned i;
-
-	if (s == 0)
-		return 0;
 
 	for (i = 0; i < s->ngrants; i++)
 		if (s->grants[i].pa == pa && s->grants[i].size == size)
@@ -4218,22 +5403,18 @@ static int revoke_locked(uint16_t bdf, uint64_t pa, uint64_t size)
 	 * moment decided by an unrelated free.
 	 */
 	if (i == s->ngrants)
-		return 0;
+		return IOMMU_NOT_GRANTED;
 
-	if (s->grants[i].pages != 0) {
-		if (!identity_unmap(s, s->grants[i].pages,
-				    (unsigned)(size / 4096u)))
-			return 0;
-	} else if (!iommu_domain_map(&s->domain, s->grants[i].iova, pa, size,
-				     0, 0))
-		return 0;
+	/*
+	 * 🔴 #610: and a grant that could not be taken back is not "no", it is
+	 * "still mapped": the device may go on reaching these pages, and the
+	 * caller must not give them to anybody else.  The record stays, so that
+	 * a later revoke tries again.
+	 */
+	if (!grant_take_back(s, &s->grants[i]) || !domain_flush(&s->domain))
+		return IOMMU_STILL_MAPPED;
 
-	if (!domain_flush(&s->domain))
-		return 0;
-
-	if (s->grants[i].pages != 0)
-		kfree((vm_offset_t)s->grants[i].pages,
-		      (vm_size_t)(size / 4096u) * sizeof(uint64_t));
+	*pages = s->grants[i].pages;
 
 	/*
 	 * The record goes.  An address of the window above does not come
@@ -4242,7 +5423,23 @@ static int revoke_locked(uint16_t bdf, uint64_t pa, uint64_t size)
 	 */
 	s->grants[i] = s->grants[s->ngrants - 1];
 	s->ngrants--;
-	return 1;
+	return IOMMU_REVOKED;
+}
+
+static int revoke_locked(uint16_t bdf, uint64_t pa, uint64_t size)
+{
+	struct device_domain *s = domain_slot(bdf);
+	uint64_t *pages = 0;
+	int answer;
+
+	if (s == 0)
+		return IOMMU_NOT_GRANTED;
+
+	answer = revoke_from(s, pa, size, &pages);
+	if (pages != 0)
+		kfree((vm_offset_t)pages,
+		      (vm_size_t)(size / 4096u) * sizeof(uint64_t));
+	return answer;
 }
 
 int iommu_revoke(uint16_t bdf, uint64_t pa, uint64_t size)
@@ -4253,6 +5450,1021 @@ int iommu_revoke(uint16_t bdf, uint64_t pa, uint64_t size)
 	ok = revoke_locked(bdf, pa, size);
 	domain_unlock();
 	return ok;
+}
+
+/*
+ * #610: whether any device's grant of [pa, pa + size) still stands -- the
+ * record a revoke looks up, in every domain.  A free path asks it of memory it
+ * is about to give back: a grant still standing is a device that may still
+ * reach the memory, which then reaches whoever is given it next.
+ */
+int iommu_grant_stands(uint64_t pa, uint64_t size)
+{
+	int stands = 0;
+
+	mutex_lock(&iommu_domain_lock);
+	for (unsigned d = 0; d < ndevice_domains && !stands; d++)
+		for (unsigned i = 0; i < device_domains[d].ngrants; i++)
+			if (device_domains[d].grants[i].pa == pa
+			    && device_domains[d].grants[i].size == size) {
+				stands = 1;
+				break;
+			}
+	domain_unlock();
+	return stands;
+}
+
+/*
+ * #610: what a revoke takes back, asked at every boot and on every board of a
+ * scratch domain in each table format -- the grant_take_back() a revoke runs,
+ * on grants recorded as a grant records them.  The tables are real and no
+ * engine sees them, so nothing is flushed: the flush is the revoke's other
+ * half, which the invalidation-queue cases ask.
+ *
+ * Four grants in each, every page of each out of the device's reach, and the
+ * page beside each still within it, for the take-back is the grant's and no
+ * more:
+ *  - a scatter-gather grant whose first frame lies just below the interrupt
+ *    range, its others above 4 GiB: the revoke refused it whole, and its pages
+ *    were freed with every one of them still mapped;
+ *  - a scatter-gather grant whose first frame lies anywhere else;
+ *  - a contiguous grant, from its IOVA;
+ *  - an identity grant, each frame where it is.
+ */
+#define	TAKE_BACK_BESIDE	0x0000000000700000ULL	/* a neighbour's frame */
+
+/*
+ * A grant of `n' pages, mapped and recorded as a grant maps and records it,
+ * with the page after it mapped too; then taken back.  `pa' is the grant's
+ * frames, or for a contiguous grant its first; `identity' its frames when it
+ * is an identity grant, each mapped where it is.  Wrong unless the take-back
+ * said yes, no page of the grant is within the device's reach, and the
+ * neighbour still is.
+ */
+static unsigned take_back_one(uint64_t iova, const uint64_t *pa, unsigned n,
+			      int contiguous, uint64_t *identity)
+{
+	struct device_domain *s = &take_back_scratch;
+	uint64_t beside = identity != 0 ? identity[n - 1] + 4096u
+					: iova + (uint64_t)n * 4096u;
+	unsigned k;
+	int ok;
+
+	if (s->ngrants >= IOMMU_MAX_GRANTS)
+		return 1;
+
+	for (k = 0; k < n; k++) {
+		uint64_t at = identity != 0 ? identity[k]
+					    : iova + (uint64_t)k * 4096u;
+		uint64_t frame = identity != 0 ? at
+			       : contiguous ? pa[0] + (uint64_t)k * 4096u
+			       : pa[k];
+
+		if (!iommu_domain_map(&s->domain, at, frame, 4096u, 1, 1))
+			return 1;
+	}
+	if (!iommu_domain_map(&s->domain, beside,
+			      identity != 0 ? beside : TAKE_BACK_BESIDE, 4096u,
+			      1, 1))
+		return 1;
+
+	grant_record(s, pa[0], identity != 0 ? pa[0] : iova,
+		     (uint64_t)n * 4096u, identity);
+	ok = grant_take_back(s, &s->grants[s->ngrants - 1]);
+	s->ngrants--;
+
+	for (k = 0; k < n; k++)
+		if (take_back_reachable(identity != 0 ? identity[k]
+						      : iova + (uint64_t)k * 4096u))
+			ok = 0;
+	if (!take_back_reachable(beside))
+		ok = 0;
+
+	return ok ? 0 : 1;
+}
+
+int iommu_grant_take_back_check(unsigned *ran, unsigned *wrong)
+{
+	static const uint64_t below_ir[4] = {
+		0x00000000FEDFF000ULL,	/* one page below 0xFEE00000 */
+		0x0000000100000000ULL, 0x0000000100001000ULL,
+		0x0000000100003000ULL
+	};
+	static const uint64_t plain[3] = {
+		0x0000000000200000ULL, 0x0000000000340000ULL,
+		0x0000000000201000ULL
+	};
+	static const uint64_t contiguous[1] = { 0x0000000000800000ULL };
+	static uint64_t identity[2] = {
+		0x0000000000500000ULL, 0x0000000000601000ULL
+	};
+	static const enum iommu_vendor vendors[2] = { IOMMU_INTEL, IOMMU_AMD };
+	unsigned n = 0, bad = 0;
+
+	for (unsigned v = 0; v < 2; v++) {
+		struct device_domain *s = &take_back_scratch;
+
+		s->identity = 0;
+		s->ngrants = 0;
+		s->next_low = 0;
+		n += 4;
+		if (!iommu_domain_create(&s->domain, vendors[v],
+					 IOMMU_DOMAIN_PASSTHROUGH + 1u, 4)) {
+			bad += 4;
+			continue;
+		}
+		bad += take_back_one(IOMMU_IOVA_BASE, below_ir, 4, 0, 0);
+		bad += take_back_one(IOMMU_IOVA_BASE + 0x10000ULL, plain, 3,
+				     0, 0);
+		bad += take_back_one(IOMMU_IOVA_BASE + 0x20000ULL, contiguous,
+				     3, 1, 0);
+		bad += take_back_one(0, identity, 2, 0, identity);
+	}
+
+	if (ran)
+		*ran = n;
+	if (wrong)
+		*wrong = bad;
+	return bad == 0;
+}
+
+/*
+ * #610: a grant that fails once it has mapped, asked at every boot and on every
+ * board of a scratch domain in each table format, through the grant_into() and
+ * the grant_pages_into() a device's own grant runs.  In a boot that goes well
+ * no grant fails there, so nothing had ever run what takes one back.
+ *
+ * Three pages each, after a grant of one page that must stay within reach.
+ * What fails is the flush, which this domain's is told to (scratch_flush), or
+ * the third frame, in the interrupt range where no frame may be mapped.  Then
+ * every page is out of the device's reach by the last flush asked -- cleared
+ * first, and flushed after -- and nothing is recorded.  Two of the cases have
+ * the undo's own flush refused as well: those stand, recorded, the low window
+ * hands their range to nothing else, and a revoke takes them back.
+ */
+static const struct {
+	uint8_t		identity;	/* the domain is an identity one     */
+	uint8_t		scattered;	/* by frames, or one contiguous range */
+	uint8_t		stopped;	/* its third frame cannot be mapped  */
+	uint8_t		narrow;		/* for a device that reaches 28 bits */
+	uint8_t		refuse;		/* flushes refused, from the first   */
+	int8_t		answer;
+	uint8_t		asked;		/* flushes asked by the answer       */
+	uint8_t		reached;	/* pages in reach at the last        */
+} failed_grants[] = {
+	{ 0, 0, 0, 0, 0, IOMMU_GRANTED,      1, 3 },	/* none refused */
+	{ 1, 1, 0, 0, 0, IOMMU_GRANTED,      1, 3 },
+	{ 0, 0, 0, 0, 1, IOMMU_NOT_GRANTED,  2, 0 },
+	{ 0, 1, 0, 0, 1, IOMMU_NOT_GRANTED,  2, 0 },
+	{ 0, 1, 1, 0, 0, IOMMU_NOT_GRANTED,  1, 0 },
+	{ 1, 0, 0, 0, 1, IOMMU_NOT_GRANTED,  2, 0 },
+	{ 1, 1, 0, 0, 1, IOMMU_NOT_GRANTED,  2, 0 },
+	{ 1, 1, 1, 0, 0, IOMMU_NOT_GRANTED,  1, 0 },
+	{ 0, 1, 0, 1, 2, IOMMU_STILL_MAPPED, 2, 0 },
+	{ 1, 1, 0, 0, 2, IOMMU_STILL_MAPPED, 2, 0 },
+};
+
+#define	FAILED_PAGES	3u
+
+static int failed_grant_one(unsigned which)
+{
+	static uint64_t pages[FAILED_PAGES];
+	const uint64_t frames[FAILED_PAGES] = {
+		0x0000000000200000ULL, 0x0000000000340000ULL,
+		failed_grants[which].stopped ? IOMMU_INTERRUPT_RANGE_BASE
+					     : 0x0000000000201000ULL
+	};
+	const uint64_t range = 0x0000000000800000ULL;
+	const uint64_t size = FAILED_PAGES * 4096u;
+	const uint64_t limit = failed_grants[which].narrow ? (1ULL << 28) - 1
+							   : ~0ULL;
+	const int scattered = failed_grants[which].scattered;
+	struct device_domain *s = &take_back_scratch;
+	uint64_t beside = 0, iova = 0, *kept = 0;
+	int identity = failed_grants[which].identity, answer, ok;
+	unsigned live;
+
+	s->identity = identity;
+	scratch_flush.n = 0;
+	scratch_flush.refuse = 0;
+	if (grant_into(s, TAKE_BACK_BESIDE, 4096u, 1, 1, limit, &beside)
+	    != IOMMU_GRANTED)
+		return 0;
+	live = s->ngrants;
+
+	/* Where its pages will be: next in the window, or at their frames. */
+	for (unsigned k = 0; k < FAILED_PAGES; k++)
+		scratch_flush.at[k] = !identity
+			? beside + (uint64_t)(k + 1u) * 4096u
+			: scattered ? frames[k] : range + (uint64_t)k * 4096u;
+	scratch_flush.n = FAILED_PAGES;
+	scratch_flush.refuse = failed_grants[which].refuse;
+	scratch_flush.asked = 0;
+
+	answer = scattered
+	       ? grant_pages_into(s, frames, FAILED_PAGES, 1, 1, limit, pages,
+				  &iova, &identity)
+	       : grant_into(s, range, size, 1, 1, limit, &iova);
+	ok = answer == failed_grants[which].answer
+	     && scratch_flush.asked == failed_grants[which].asked
+	     && scratch_flush.reached == failed_grants[which].reached
+	     && s->ngrants == live + (answer != IOMMU_NOT_GRANTED);
+
+	/*
+	 * One that stands keeps its range: the low window, searched from its
+	 * base again, goes past it.  And a revoke takes it, or the one made.
+	 */
+	if (failed_grants[which].narrow) {
+		uint64_t next = 0;
+
+		s->next_low = 0;
+		ok = ok && iova_take(s, 0, 4096u, limit, &next)
+		     && next == scratch_flush.at[FAILED_PAGES - 1u] + 4096u;
+	}
+	if (answer != IOMMU_NOT_GRANTED)
+		ok = ok && revoke_from(s, scattered ? frames[0] : range, size,
+				       &kept) == IOMMU_REVOKED
+		     && scratch_flush.reached == 0;
+
+	ok = ok && s->ngrants == live && take_back_reachable(beside);
+	(void) revoke_from(s, TAKE_BACK_BESIDE, 4096u, &kept);
+	return ok;
+}
+
+int iommu_failed_grant_check(unsigned *ran, unsigned *wrong)
+{
+	static const enum iommu_vendor vendors[2] = { IOMMU_INTEL, IOMMU_AMD };
+	const unsigned cases = sizeof(failed_grants) / sizeof(failed_grants[0]);
+	unsigned n = 0, bad = 0;
+
+	for (unsigned v = 0; v < 2; v++) {
+		struct device_domain *s = &take_back_scratch;
+
+		s->ngrants = 0;
+		s->next_low = 0;
+		n += cases;
+		if (!iommu_domain_create(&s->domain, vendors[v],
+					 IOMMU_DOMAIN_PASSTHROUGH + 1u, 4)) {
+			bad += cases;
+			continue;
+		}
+		s->domain.next_iova = IOMMU_IOVA_BASE;
+		for (unsigned i = 0; i < cases; i++)
+			if (!failed_grant_one(i))
+				bad++;
+	}
+
+	if (ran)
+		*ran = n;
+	if (wrong)
+		*wrong = bad;
+	return bad == 0;
+}
+
+/*
+ * #610: a device's reserved memory, asked at every boot and on every board, of
+ * literal tables and of a scratch domain in each table format: no board booted
+ * here but omen has a region, and its devices with one have no driver.
+ *
+ * The regions, and whose: 0 and 1 are 00:14.0's, omen's USB controller's and
+ * one of two pages in the window addresses are handed out from; 2 is for no
+ * device to reach, and for every one; 3 and 4 are in the low window, 3 read by
+ * bus 1 and by what is behind 00:1c.0, 4 written by bus 1 and beginning in the
+ * middle of 3's page; 5 is another segment's, and of a route that ends nowhere.
+ * The others are each what a domain cannot hold.
+ */
+#define	REGION_SCOPE(k, seg, b, d, f, ld, lf, loc, b1, b2) \
+	{ .kind = (k), .segment = (seg), .bus = (b), .dev = (d), .func = (f), \
+	  .last_bus = (b), .last_dev = (ld), .last_func = (lf), .depth = 1, \
+	  .located = (loc), .below_first = (b1), .below_last = (b2) }
+
+static const struct iommu_scope region_scopes[] = {
+	REGION_SCOPE(IOMMU_SCOPE_ENDPOINT, 0, 0, 0x14, 0, 0x14, 0, 1, 0, 0),
+	REGION_SCOPE(IOMMU_SCOPE_ENDPOINT, 0, 1, 0x00, 0, 0x1f, 7, 1, 0, 0),
+	REGION_SCOPE(IOMMU_SCOPE_BRIDGE, 0, 0, 0x1c, 0, 0x1c, 0, 1, 2, 3),
+	REGION_SCOPE(IOMMU_SCOPE_ENDPOINT, 1, 0, 0x02, 0, 0x02, 0, 1, 0, 0),
+	REGION_SCOPE(IOMMU_SCOPE_ENDPOINT, 0, 0, 0x02, 0, 0x02, 0, 0, 0, 0),
+};
+
+#undef	REGION_SCOPE
+
+#define	REGION_RW	(IOMMU_RESERVED_READ | IOMMU_RESERVED_WRITE)
+#define	REGION_LOW	IOMMU_IOVA_LOW_BASE
+#define	REGION_NEVER	0x00000000000F0000ULL
+
+static const struct iommu_reserved region_table[] = {
+	{ 0, REGION_RW, 0, 0, 0x79DCF000ULL, 0x79DEEFFFULL, 0, 1 },
+	{ 0, REGION_RW, 0, 0, IOMMU_IOVA_BASE + 0x1000u,
+	  IOMMU_IOVA_BASE + 0x2FFFu, 0, 1 },
+	{ 0, 0, 1, 0, REGION_NEVER, REGION_NEVER + 0xFFFu, 0, 0 },
+	{ 0, IOMMU_RESERVED_READ, 0, 0, REGION_LOW + 0x2000u,
+	  REGION_LOW + 0x2FFFu, 1, 2 },
+	{ 0, IOMMU_RESERVED_WRITE, 0, 0, REGION_LOW + 0x2800u,
+	  REGION_LOW + 0x37FFu, 1, 1 },
+	{ 1, REGION_RW, 0, 0, 0x00200000ULL, 0x00200FFFULL, 3, 2 },
+	{ 0, REGION_RW, 0, 0, 0x00300000ULL, 0x002FFFFFULL, 0, 0 },
+	{ 0, 0, 0, 0, 0x00300000ULL, 0x002FFFFFULL, 0, 0 },
+	{ 0, REGION_RW, 0, 1, 0x00300000ULL, 0x00300FFFULL, 0, 0 },
+	{ 0, REGION_RW, 0, 0, 0xFEDFF000ULL, 0xFEE00FFFULL, 0, 0 },
+	{ 0, REGION_RW, 0, 0, 0x7FFFFFF000ULL, 0x8000000FFFULL, 0, 0 },
+	{ 0, REGION_RW, 0, 0, REGION_NEVER + 0x800u, REGION_NEVER + 0x17FFu,
+	  0, 0 },
+	{ 0, REGION_RW, 0, 0, 0x100000000ULL, 0x200000FFFULL, 0, 0 },
+};
+
+enum {	/* the last seven, by what is in the way */
+	REGION_BACKWARDS = 6, REGION_NEVER_BACKWARDS, REGION_IN_RAM,
+	REGION_INTERRUPTS, REGION_DEEP, REGION_FORBIDDEN, REGION_VAST
+};
+
+/* Whether a domain that ends at `top' refuses these regions, and by which. */
+static int region_refused(uint32_t regions, uint64_t top, unsigned by)
+{
+	unsigned which = ~0u;
+
+	take_back_scratch.reserve = region_table;
+	take_back_scratch.regions = regions;
+	return regions_refused(&take_back_scratch, top, &which) != 0
+	       && which == by;
+}
+
+/* The scratch domain made a device's, `bdf''s regions mapped in it. */
+static int region_domain(enum iommu_vendor vendor, uint16_t bdf)
+{
+	struct device_domain *s = &take_back_scratch;
+
+	s->identity = 0;
+	s->used = 0;
+	s->ngrants = 0;
+	s->next_low = 0;
+	scratch_flush.n = 0;
+	scratch_flush.refuse = 0;
+	s->reserve = region_table;
+	s->regions = regions_of(region_table, 6, region_scopes, bdf);
+	if (!iommu_domain_create(&s->domain, vendor,
+				 IOMMU_DOMAIN_PASSTHROUGH + 1u, 3))
+		return 0;
+	s->domain.next_iova = IOMMU_IOVA_BASE;
+	return regions_map(s);
+}
+
+/* What the device may do at `at' in the scratch domain, one to one. */
+static unsigned region_access(uint64_t at)
+{
+	uint64_t pa;
+	int read = 0, write = 0;
+
+	if (!iommu_domain_walk(&take_back_scratch.domain, at, &pa, &read, &write)
+	    || (!read && !write))
+		return 0;
+	return (read ? IOMMU_RESERVED_READ : 0u)
+	     | (write ? IOMMU_RESERVED_WRITE : 0u) | (pa == at ? 0u : 0x80u);
+}
+
+int iommu_region_check(unsigned *ran, unsigned *wrong)
+{
+	static const enum iommu_vendor vendors[2] = { IOMMU_INTEL, IOMMU_AMD };
+	static uint64_t pages[3];
+	const uint64_t usb = region_table[0].base;
+	const uint64_t scattered[3] = { 0x00200000ULL, 0x00340000ULL,
+					REGION_NEVER };
+	const uint64_t frame = 0x00500000ULL, narrow = (1ULL << 28) - 1;
+	struct device_domain *s = &take_back_scratch;
+	unsigned r = 0, w = 0, held;
+
+#define	REGION_CASE(cond)	do { r++; if (!(cond)) w++; } while (0)
+
+	/* Whose they are: named, in a range, behind a bridge, everybody's. */
+	REGION_CASE(regions_of(region_table, 6, region_scopes, 0x00A0) == 0x07u);
+	REGION_CASE(regions_of(region_table, 6, region_scopes, 0x0128) == 0x1Cu);
+	REGION_CASE(regions_of(region_table, 6, region_scopes, 0x0310) == 0x0Cu);
+	REGION_CASE(regions_of(region_table, 6, region_scopes, 0x0010) == 0x04u);
+
+	/* The depth is the shallowest that holds them, where there is one. */
+	REGION_CASE(levels_for(0x18u, 0) == 3
+		    && levels_for(0x18u, depth_top(3)) == 3
+		    && levels_for(0x18u, depth_top(3) + 1) == 4
+		    && levels_for(0x08u, depth_top(3) + 1) == 0);
+
+	/* What a domain cannot hold, by what is in the way. */
+	REGION_CASE(!region_refused(0x07u, depth_top(3), 0)
+		    && !region_refused(0x1Cu, depth_top(3), 3));
+	REGION_CASE(region_refused(1u << REGION_BACKWARDS, depth_top(3),
+				   REGION_BACKWARDS));
+	REGION_CASE(region_refused(1u << REGION_NEVER_BACKWARDS, depth_top(3),
+				   REGION_NEVER_BACKWARDS));
+	REGION_CASE(region_refused(1u << REGION_IN_RAM, depth_top(3),
+				   REGION_IN_RAM));
+	REGION_CASE(region_refused(1u << REGION_INTERRUPTS, depth_top(3),
+				   REGION_INTERRUPTS));
+	REGION_CASE(region_refused(1u << REGION_DEEP, depth_top(3), REGION_DEEP)
+		    && !region_refused(1u << REGION_DEEP, depth_top(4),
+				       REGION_DEEP));
+	REGION_CASE(region_refused(1u << REGION_FORBIDDEN | 0x04u, depth_top(3),
+				   REGION_FORBIDDEN)
+		    && !region_refused(1u << REGION_FORBIDDEN, depth_top(3),
+				       REGION_FORBIDDEN));
+	REGION_CASE(region_refused(1u << REGION_VAST, depth_top(4),
+				   REGION_VAST));
+
+	/* AMD's special addresses are in no domain, however deep. */
+	s->domain.vendor = IOMMU_AMD;
+	s->domain.levels = 4;
+	REGION_CASE(domain_top(s, ~0ULL) < IOMMU_AMD_SPECIAL_BASE);
+
+	for (unsigned v = 0; v < 2; v++) {
+		uint64_t a = 0, b = 0, c = 0, *kept = 0;
+		int identity = 0;
+
+		/* 00:14.0's 34 pages, one to one, and none beside them. */
+		REGION_CASE(region_domain(vendors[v], 0x00A0)
+			    && regions_pages(s, &held) == 34 && held == 34
+			    && region_access(usb) == REGION_RW
+			    && region_access(usb - 4096u) == 0
+			    && region_access(region_table[0].limit + 1) == 0
+			    && region_access(IOMMU_IOVA_BASE) == 0
+			    && region_access(IOMMU_IOVA_BASE + 0x3000u) == 0
+			    && region_access(REGION_NEVER) == 0);
+
+		/* Two pages do not fit before region 1, and go past it. */
+		REGION_CASE(grant_into(s, frame, 2 * 4096u, 1, 1, ~0ULL, &a)
+			    == IOMMU_GRANTED && a == IOMMU_IOVA_BASE + 0x3000u);
+
+		/* No page of region 2, by itself or among others. */
+		REGION_CASE(grant_into(s, REGION_NEVER, 4096u, 1, 1, ~0ULL, &b)
+			    == IOMMU_NOT_GRANTED
+			    && grant_pages_into(s, scattered, 3, 1, 1, ~0ULL,
+						pages, &b, &identity)
+			       == IOMMU_NOT_GRANTED
+			    && s->ngrants == 1);
+
+		/*
+		 * Released with the flush refused, the grant is still there;
+		 * then, the grant's first page out of reach when the flush is
+		 * asked, and the region's in it, nothing is but the regions.
+		 */
+		scratch_flush.at[0] = a;
+		scratch_flush.at[1] = usb;
+		scratch_flush.n = 2;
+		scratch_flush.refuse = 1;
+		REGION_CASE(!domain_rest(s) && s->ngrants == 1);
+		scratch_flush.asked = 0;
+		REGION_CASE(domain_rest(s) && scratch_flush.asked == 1
+			    && scratch_flush.reached == 1 && s->ngrants == 0
+			    && region_access(a) == 0
+			    && regions_pages(s, &held) == 34 && held == 34);
+
+		/*
+		 * Bus 1's two regions: the page they share is read and written,
+		 * the next only written; and a device of 28 bits is given the
+		 * two pages below them, then the one above.
+		 */
+		REGION_CASE(region_domain(vendors[v], 0x0128)
+			    && regions_pages(s, &held) == 3 && held == 3
+			    && region_access(REGION_LOW + 0x2000u) == REGION_RW
+			    && region_access(REGION_LOW + 0x3000u)
+			       == IOMMU_RESERVED_WRITE);
+		REGION_CASE(iova_place(s, 2 * 4096u, narrow, 0x20000000ULL, &a)
+			    && a == REGION_LOW
+			    && iova_place(s, 4096u, narrow, 0x20000000ULL, &b)
+			    && b == REGION_LOW + 0x4000u);
+
+		/* An identity domain: beside a region, and not over one. */
+		s->identity = 1;
+		REGION_CASE(grant_into(s, REGION_LOW + 0x3000u, 4096u, 1, 1,
+				       ~0ULL, &c) == IOMMU_NOT_GRANTED
+			    && grant_into(s, REGION_LOW + 0x4000u, 4096u, 1, 1,
+					  ~0ULL, &c) == IOMMU_GRANTED
+			    && c == REGION_LOW + 0x4000u
+			    && revoke_from(s, REGION_LOW + 0x4000u, 4096u,
+					   &kept) == IOMMU_REVOKED
+			    && region_access(REGION_LOW + 0x3000u)
+			       == IOMMU_RESERVED_WRITE);
+	}
+	take_back_scratch.regions = 0;
+
+#undef	REGION_CASE
+
+	*ran = r;
+	*wrong = w;
+	return w == 0;
+}
+
+/*
+ * #610: and this machine's own.  Scope `n' of the reserved regions, counted
+ * over all of them: one, and which function, where it names by itself one that
+ * must reach the region, zero where it does not, and less past the last.
+ */
+static int region_names(unsigned n, uint16_t *bdf)
+{
+	for (unsigned i = 0; i < nreserved; n -= reserved[i++].scope_count) {
+		const struct iommu_scope *s;
+
+		if (n >= reserved[i].scope_count)
+			continue;
+		s = &scopes[reserved[i].scope_first + n];
+		*bdf = (uint16_t)((s->bus << 8) | (s->dev << 3) | s->func);
+		return reserved[i].access != 0 && s->segment == 0 && s->located
+		       && s->kind == IOMMU_SCOPE_ENDPOINT
+		       && s->last_bus == s->bus && s->last_dev == s->dev
+		       && s->last_func == s->func;
+	}
+	return -1;
+}
+
+enum iommu_region_device iommu_region_device(unsigned *at, uint16_t *bdf)
+{
+	int names;
+
+	/* A device asked keeps its slot, and half of them are for drivers. */
+	if (!iommu_can_isolate()
+	    || ndevice_domains >= IOMMU_MAX_DEVICE_DOMAINS / 2)
+		return IOMMU_REGION_NO_MORE;
+
+	while ((names = region_names(*at, bdf)) >= 0) {
+		unsigned n = (*at)++, which;
+		uint16_t before;
+
+		for (unsigned i = 0; names && i < n; i++)
+			if (region_names(i, &before) > 0 && before == *bdf)
+				names = 0;	/* asked already */
+
+		if (names && polices_alone(*bdf)
+		    && pci_cfg_read(0, (uint8_t)(*bdf >> 8),
+				    (uint8_t)((*bdf >> 3) & 0x1F),
+				    (uint8_t)(*bdf & 7), PCI_VENDOR_ID)
+		       != 0xFFFFFFFFu)
+			return regions_given(&region_scratch,
+					     regions_of(reserved, nreserved,
+							scopes, *bdf), &which)
+			       == 0 ? IOMMU_REGION_HELD : IOMMU_REGION_REFUSED;
+	}
+	return IOMMU_REGION_NO_MORE;
+}
+
+unsigned iommu_region_pages(uint16_t bdf, unsigned *held)
+{
+	unsigned n = 0;
+
+	*held = 0;
+	mutex_lock(&iommu_domain_lock);
+	for (unsigned i = 0; i < ndevice_domains; i++)
+		if (device_domains[i].bdf == bdf)
+			n = regions_pages(&device_domains[i], held);
+	domain_unlock();
+	return n;
+}
+
+/*
+ * #610: the ids that pass through, on a literal configuration space and
+ * literal scopes: two functions on bus 0 and a bridge of each kind, a device
+ * behind each, and what the tables name.
+ */
+static uint32_t ids_literal(uint8_t bus, uint8_t dev, uint8_t func,
+			    uint16_t reg, void *arg)
+{
+	/* 00:00.0, 00:1c.0 (to bus 1), 00:1d.3 (to bus 2), 01:03.0, 02:04.1 */
+	static const uint16_t there[] = { 0x0000, 0x00E0, 0x00EB, 0x0118, 0x0221 };
+	uint16_t bdf = (uint16_t)((bus << 8) | (dev << 3) | func);
+
+	(void)reg;
+	(void)arg;
+	for (unsigned i = 0; i < sizeof(there) / sizeof(there[0]); i++)
+		if (there[i] == bdf)
+			return 0x11E81234u;
+	return 0xFFFFFFFFu;
+}
+
+int iommu_ids_check(unsigned *ran, unsigned *wrong)
+{
+	static struct pci_above above[PCI_TREE_BUSES];
+	static uint8_t ids[65536 / 8];
+	static const struct iommu_scope named[] = {
+		{ .kind = IOMMU_SCOPE_IOAPIC, .bus = 0xF0, .dev = 0x1F,
+		  .last_bus = 0xF0, .last_dev = 0x1F, .depth = 1, .located = 1 },
+		{ .kind = IOMMU_SCOPE_ENDPOINT, .bus = 0xFF,
+		  .last_bus = 0xFF, .last_dev = 0x1F, .last_func = 7,
+		  .depth = 1, .located = 1, .aliased = 1, .alias = 0x00A5 },
+		{ .kind = IOMMU_SCOPE_ENDPOINT, .func = 2, .last_bus = 0xFF,
+		  .last_dev = 0x1F, .last_func = 6, .depth = 1, .located = 1 },
+		{ .kind = IOMMU_SCOPE_ENDPOINT, .segment = 1, .dev = 9,
+		  .last_dev = 9, .depth = 1, .located = 1 },
+		{ .kind = IOMMU_SCOPE_ENDPOINT, .dev = 10, .last_dev = 10,
+		  .depth = 2, .located = 0 },
+	};
+	static const struct { uint16_t id; uint8_t passes; } ask[] = {
+		{ 0x0000, 1 }, { 0x00E0, 1 },	/* a function that answers     */
+		{ 0x00EB, 1 },			/* and one with no function 0  */
+		{ 0x0118, 1 }, { 0x0221, 1 },	/* behind a bridge of each kind */
+		{ 0x0200, 1 },			/* what 02:04.1 may send as    */
+		{ 0x0100, 0 },			/* bus 1's send as 00:1c.0     */
+		{ 0x0001, 0 }, { 0x0222, 0 },	/* nobody, beside somebody     */
+		{ 0x0300, 0 },			/* nor on a bus nobody has     */
+		{ 0xF0F8, 1 },			/* an I/O APIC's               */
+		{ 0x00A5, 1 }, { 0xFF28, 0 },	/* an alias, not its range     */
+		{ 0x0010, 0 },			/* in a range, and no function */
+		{ 0x0048, 0 }, { 0x0050, 0 },	/* another segment's, nobody's */
+	};
+	unsigned r = 0, w = 0, marked;
+
+	above[1].kind = PCI_ABOVE_BRIDGE;
+	above[1].bridge = 0x00E0;
+	above[2].kind = PCI_ABOVE_PCIE_TO_PCI;
+	above[2].bridge = 0x00EB;
+
+	marked = ids_fill(ids, ids_literal, 0, above, named,
+			  sizeof(named) / sizeof(named[0]));
+	for (unsigned i = 0; i < sizeof(ask) / sizeof(ask[0]); i++) {
+		r++;
+		if (((ids[ask[i].id >> 3] >> (ask[i].id & 7)) & 1u)
+		    != ask[i].passes)
+			w++;
+	}
+	r++;
+	if (marked != 8)
+		w++;
+
+	*ran = r;
+	*wrong = w;
+	return w == 0;
+}
+
+/*
+ * #610: the domain ids, asked of literal tables at every boot: the ids an
+ * Intel engine holds by its CAP.ND, and the id domain_id_pick() gives a new
+ * domain beside live ones -- the same function domain_open() asks of
+ * device_domains[].  The tables are records only: no domain is built.
+ */
+static struct device_domain	id_scratch[IOMMU_MAX_DEVICE_DOMAINS];
+
+/* The id given beside the live ids `ids', `n' of them, under `limit'. */
+static uint16_t id_scratch_pick(const uint16_t *ids, unsigned n, unsigned limit)
+{
+	for (unsigned i = 0; i < n; i++)
+		id_scratch[i].domain.id = ids[i];
+	return domain_id_pick(id_scratch, n, 0, 0, limit);
+}
+
+int iommu_domain_id_check(unsigned *ran, unsigned *wrong)
+{
+	static const struct {
+		uint64_t	cap;
+		unsigned	ids;
+	} nd[] = {
+		{ 0x0000000000000000ULL, 16 },		/* ND 000b: 4-bit ids */
+		{ 0x00d2008c40660462ULL, 256 },		/* omen's engine 1, 010b */
+		{ 0x80d2008c222f0606ULL, 65536 },	/* QEMU's, 110b */
+		{ 0x0000000000000007ULL, 16 },		/* 111b, reserved: the fewest */
+	};
+	static const uint16_t two_three[2] = { 2, 3 };
+	static const uint16_t after_release[2] = { 4, 3 };	/* 2 released */
+	static const uint16_t gap[2] = { 2, 4 };
+	static const uint16_t sixteen[16] = {
+		3, 2, 5, 4, 7, 6, 9, 8, 11, 10, 13, 12, 15, 14, 17, 16
+	};
+	static const uint16_t retired_three[1] = { 3 };
+	unsigned r = 0, w = 0;
+
+#define	ID_CASE(cond)	do { r++; if (!(cond)) w++; } while (0)
+
+	for (unsigned i = 0; i < sizeof(nd) / sizeof(nd[0]); i++)
+		ID_CASE(iommu_vtd_domain_ids(nd[i].cap) == nd[i].ids);
+
+	/* The first device domain: not 0, not pass-through's 1. */
+	ID_CASE(id_scratch_pick(0, 0, 65536) == 2);
+	/* Beside two live ones, the next. */
+	ID_CASE(id_scratch_pick(two_three, 2, 65536) == 4);
+	/* After a release moved the last slot into the freed one: not 3. */
+	ID_CASE(id_scratch_pick(after_release, 2, 65536) == 2);
+	/* A freed id comes back, below the live ones. */
+	ID_CASE(id_scratch_pick(gap, 2, 65536) == 3);
+	/* An engine of 4-bit ids holding 2 to 15: none left, and none given. */
+	ID_CASE(id_scratch_pick(sixteen, 14, 16) == 0);
+	/* The same fourteen on an engine of 64: the next above them. */
+	ID_CASE(id_scratch_pick(sixteen, 14, 64) == 16);
+	/* Every slot taken, the ids out of order: above them all. */
+	ID_CASE(id_scratch_pick(sixteen, 16, 256) == 18);
+	/* A limit with no room above pass-through: nothing. */
+	ID_CASE(id_scratch_pick(0, 0, 2) == 0);
+	/* Beside a live 2, a retired 3 is not given either (#610, an attach
+	 * that could not be undone for certain). */
+	id_scratch[0].domain.id = 2;
+	ID_CASE(domain_id_pick(id_scratch, 1, retired_three, 1, 65536) == 4);
+
+#undef	ID_CASE
+
+	if (ran)
+		*ran = r;
+	if (wrong)
+		*wrong = w;
+	return w == 0;
+}
+
+/*
+ * #610: which engine covers a function, asked of literal tables at every boot
+ * through unit_for_in(), which iommu_unit_for() asks of this machine's.  Unit
+ * 0 names a function, an I/O APIC, an HPET, a namespace, a route whose first
+ * bridge is not there, a range as AMD's tables give one, a bridge of another
+ * segment, a device two hops away and a bridge with buses 4 to 6 behind it;
+ * the second table adds unit 1, which claims the rest of segment 0.
+ */
+#define	COVER_SCOPE(k, b, d, f, lb, ld, lf, dep, seg, loc, b1, b2) \
+	{ .kind = (k), .segment = (seg), .bus = (b), .dev = (d), .func = (f), \
+	  .last_bus = (lb), .last_dev = (ld), .last_func = (lf), \
+	  .depth = (dep), .located = (loc), .below_first = (b1), \
+	  .below_last = (b2) }
+
+static const struct iommu_scope cover_scopes[] = {
+	COVER_SCOPE(IOMMU_SCOPE_ENDPOINT, 0x00, 0x1f, 0, 0x00, 0x1f, 0, 1, 0,
+		    1, 0, 0),
+	COVER_SCOPE(IOMMU_SCOPE_IOAPIC, 0xf0, 0x1f, 0, 0xf0, 0x1f, 0, 1, 0,
+		    1, 0, 0),
+	COVER_SCOPE(IOMMU_SCOPE_HPET, 0x00, 0x1e, 6, 0x00, 0x1e, 6, 1, 0,
+		    1, 0, 0),
+	COVER_SCOPE(IOMMU_SCOPE_NAMESPACE, 0x00, 0x15, 0, 0x00, 0x15, 0, 1, 0,
+		    1, 0, 0),
+	COVER_SCOPE(IOMMU_SCOPE_ENDPOINT, 0x00, 0x1c, 0, 0x00, 0x1c, 0, 2, 0,
+		    0, 0, 0),
+	COVER_SCOPE(IOMMU_SCOPE_ENDPOINT, 0x01, 0x00, 0, 0x01, 0x1f, 7, 1, 0,
+		    1, 0, 0),
+	COVER_SCOPE(IOMMU_SCOPE_BRIDGE, 0x00, 0x01, 0, 0x00, 0x01, 0, 1, 1,
+		    1, 8, 9),
+	COVER_SCOPE(IOMMU_SCOPE_ENDPOINT, 0x03, 0x02, 1, 0x03, 0x02, 1, 2, 0,
+		    1, 0, 0),
+	COVER_SCOPE(IOMMU_SCOPE_BRIDGE, 0x00, 0x1b, 0, 0x00, 0x1b, 0, 1, 0,
+		    1, 4, 6),
+};
+
+#undef	COVER_SCOPE
+
+static struct iommu_unit	cover_units[2];
+
+int iommu_coverage_check(unsigned *ran, unsigned *wrong)
+{
+	static const struct {
+		unsigned	nunits;
+		uint16_t	segment;
+		uint8_t		bus, dev, func;
+		int		unit;
+	} cases[] = {
+		{ 1, 0, 0x00, 0x1f, 0,  0 },	/* the function it names */
+		{ 1, 0, 0x00, 0x02, 0, -1 },	/* one it does not */
+		{ 1, 0, 0xf0, 0x1f, 0, -1 },	/* the I/O APIC's numbers */
+		{ 1, 0, 0x00, 0x1e, 6, -1 },	/* the HPET's */
+		{ 1, 0, 0x00, 0x15, 0, -1 },	/* the namespace's */
+		{ 1, 0, 0x00, 0x1c, 0, -1 },	/* a route that ends nowhere */
+		{ 1, 0, 0x01, 0x10, 3,  0 },	/* inside the range */
+		{ 1, 0, 0x00, 0x01, 0, -1 },	/* the bridge is segment 1's */
+		{ 1, 0, 0x08, 0x00, 0, -1 },	/* and so are its buses */
+		{ 1, 0, 0x03, 0x02, 1,  0 },	/* a device two hops away */
+		{ 1, 0, 0x03, 0x02, 0, -1 },	/* and not its neighbour */
+		{ 1, 0, 0x00, 0x1b, 0,  0 },	/* the bridge of a hierarchy */
+		{ 1, 0, 0x04, 0x00, 0,  0 },	/* the first bus behind it */
+		{ 1, 0, 0x06, 0x1f, 7,  0 },	/* and the last */
+		{ 1, 0, 0x07, 0x00, 0, -1 },	/* and the one after */
+		{ 2, 0, 0x00, 0x02, 0,  1 },	/* the rest: the catch-all */
+		{ 2, 0, 0x00, 0x1f, 0,  0 },	/* named beats the rest */
+		{ 2, 0, 0xf0, 0x1f, 0,  1 },	/* not named: the rest */
+	};
+	unsigned r = 0, w = 0;
+
+	cover_units[0].segment = 0;
+	cover_units[0].covers_rest = 0;
+	cover_units[0].scope_first = 0;
+	cover_units[0].scope_count = sizeof(cover_scopes) / sizeof(cover_scopes[0]);
+	cover_units[1].segment = 0;
+	cover_units[1].covers_rest = 1;
+	cover_units[1].scope_first = 0;
+	cover_units[1].scope_count = 0;
+
+	for (unsigned i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+		r++;
+		if (unit_for_in(cover_units, cases[i].nunits, cover_scopes,
+				cases[i].segment, cases[i].bus, cases[i].dev,
+				cases[i].func) != cases[i].unit)
+			w++;
+	}
+
+	if (ran)
+		*ran = r;
+	if (wrong)
+		*wrong = w;
+	return w == 0;
+}
+
+/*
+ * #610: whose id a function's requests carry, on literal tables -- the IVRS's
+ * alias entries, a range that sends as its first, a function that sends as
+ * another and one that sends as itself, and a bus behind a PCI Express to PCI
+ * bridge, whose tree pci_tree_check() asks of a configuration space.
+ */
+#define	ALIAS_SCOPE(b, d, f, lb, ld, lf, a) \
+	{ .kind = IOMMU_SCOPE_ENDPOINT, .bus = (b), .dev = (d), .func = (f), \
+	  .last_bus = (lb), .last_dev = (ld), .last_func = (lf), .depth = 1, \
+	  .located = 1, .aliased = 1, .alias = (a) }
+
+static const struct iommu_scope alias_scopes[] = {
+	ALIAS_SCOPE(0x01, 0x00, 0, 0x01, 0x1f, 7, 0x0100),
+	ALIAS_SCOPE(0x03, 0x02, 0, 0x03, 0x02, 0, 0x0300),
+	ALIAS_SCOPE(0x04, 0x00, 0, 0x04, 0x00, 0, 0x0400),
+};
+
+#undef	ALIAS_SCOPE
+
+int iommu_alias_check(unsigned *ran, unsigned *wrong)
+{
+	static const struct {
+		uint16_t	bdf;
+		int		shares;
+		uint16_t	as;
+	} cases[] = {
+		{ 0x0128, 1, 0x0100 },	/* in a range that sends as its first */
+		{ 0x0100, 1, 0x0100 },	/* and that first, others' id too     */
+		{ 0x0310, 1, 0x0300 },	/* one that sends as another          */
+		{ 0x0300, 1, 0x0300 },	/* and that other                     */
+		{ 0x0308, 0, 0x0308 },	/* its neighbour, that does neither   */
+		{ 0x0400, 0, 0x0400 },	/* one that sends as itself           */
+		{ 0x0218, 1, 0x0200 },	/* behind the bridge, in no entry     */
+		{ 0x00e0, 0, 0x00e0 },	/* and that bridge                    */
+	};
+	static struct pci_above	above[PCI_TREE_BUSES];
+	unsigned r = 0, w = 0;
+
+	above[2].kind = PCI_ABOVE_PCIE_TO_PCI;
+	above[2].last = 2;
+	above[2].bridge = 0x00e0;
+
+	for (unsigned i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+		uint16_t as = 0xFFFFu;
+
+		r++;
+		if (shares_id_in(alias_scopes,
+				 sizeof(alias_scopes) / sizeof(alias_scopes[0]),
+				 above, cases[i].bdf, &as) != cases[i].shares
+		    || as != cases[i].as)
+			w++;
+	}
+
+	*ran = r;
+	*wrong = w;
+	return w == 0;
+}
+
+/*
+ * #610: and the refusal, of this machine's own functions that share an id,
+ * where it has one: a request for a domain and, where interrupts are remapped,
+ * one for a message, each refused.  In thread context, since a domain's lock
+ * is a mutex, and before any driver, since `slot' is then nobody's.
+ */
+unsigned iommu_shared_id_check(unsigned slot, uint16_t *first, uint16_t *as,
+			       unsigned *wrong)
+{
+	unsigned n = 0, w = 0, any = 0;
+
+	for (unsigned b = 0; b < PCI_TREE_BUSES; b++)
+		any |= pci_tree()[b].kind == PCI_ABOVE_BRIDGE
+		    || pci_tree()[b].kind == PCI_ABOVE_PCIE_TO_PCI;
+	for (unsigned i = 0; i < nscopes; i++)
+		any |= scopes[i].aliased;
+
+	*wrong = 0;
+	if (!any || !iommu_can_isolate())
+		return 0;
+
+	for (unsigned id = 0; id < 0x10000u; id++) {
+		uint8_t bus = (uint8_t)(id >> 8), dev = (uint8_t)((id >> 3) & 0x1F);
+		uint16_t sends;
+		uint64_t address = 0;
+		uint32_t data = 0;
+
+		/*
+		 * Function 0 first, and the seven others only where it says it
+		 * has more than one: a device that ignores the function number
+		 * answers for all eight.
+		 */
+		if (!iommu_shares_id((uint16_t)id, &sends)
+		    || pci_cfg_read(0, bus, dev, 0, PCI_VENDOR_ID) == 0xFFFFFFFFu
+		    || ((id & 7) != 0
+			&& (!(PCI_HEADER_TYPE_OF(pci_cfg_read(0, bus, dev, 0,
+							      PCI_HDR_DWORD))
+			      & PCI_HEADER_MULTIFUNC)
+			    || pci_cfg_read(0, bus, dev, (uint8_t)(id & 7),
+					    PCI_VENDOR_ID) == 0xFFFFFFFFu)))
+			continue;
+
+		if (n++ == 0) {
+			*first = (uint16_t)id;
+			*as = sends;
+		}
+		if (iommu_domain_identity((uint16_t)id)) {
+			w++;
+			(void) iommu_domain_release((uint16_t)id);
+		}
+		if (iommu_interrupts_remapped()
+		    && iommu_remap_msi(slot, (uint16_t)id, 0x40, 0, &address,
+				       &data))
+			w++;
+	}
+
+	*wrong = w;
+	return n;
+}
+
+/*
+ * #610: an attach whose invalidation fails, asked of each format's install on
+ * an entry of the boot's own, with an invalidation that fails as many times as
+ * it is told: none, the attach is made; once, the entry that was there is back
+ * and forgotten; twice, it is back and the attach says it could not be sure.
+ * No engine reads these entries.
+ */
+static int	undo_fails;		/* how many asks to fail, from now */
+static unsigned	undo_asks;		/* how many were made */
+
+static int undo_forget(const void *arg)
+{
+	(void)arg;
+	undo_asks++;
+	if (undo_fails > 0) {
+		undo_fails--;
+		return 0;
+	}
+	return 1;
+}
+
+static volatile uint64_t undo_ctx[2] __attribute__((aligned(16)));
+static volatile uint64_t undo_dte[4] __attribute__((aligned(32)));
+
+int iommu_attach_undo_check(unsigned *ran, unsigned *wrong)
+{
+	static const uint64_t ctx_was[2] = {
+		0x0000000000300001ULL, 0x0000000000000101ULL
+	};
+	static const uint64_t ctx_want[2] = {
+		0x0000000000412001ULL, 0x0000000000020302ULL
+	};
+	static const uint64_t dte_was[4] = {
+		0x0000000000000003ULL, 0x0000000000000001ULL,
+		0x2000000000500001ULL, 0
+	};
+	static const uint64_t dte_want[4] = {
+		0x6000000000412603ULL, 0x0000000000000002ULL,
+		0x2000000000500001ULL, 0
+	};
+	static const struct {
+		int	fails;
+		int	answer;
+		int	back;		/* the entry that was there is back */
+		unsigned asks;
+	} cases[] = {
+		{ 0, IOMMU_ATTACHED, 0, 1 },
+		{ 1, IOMMU_ATTACH_UNDONE, 1, 2 },
+		{ 2, IOMMU_ATTACH_STUCK, 1, 2 },
+	};
+	unsigned r = 0, w = 0;
+
+	for (unsigned i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+		const uint64_t *ctx_end = cases[i].back ? ctx_was : ctx_want;
+		const uint64_t *dte_end = cases[i].back ? dte_was : dte_want;
+		int got;
+
+		/* VT-d's, where the processor can store sixteen bytes at once. */
+		if (cpu_has_cmpxchg16b()) {
+			undo_ctx[0] = ctx_was[0];
+			undo_ctx[1] = ctx_was[1];
+			undo_fails = cases[i].fails;
+			undo_asks = 0;
+			got = iommu_vtd_entry_install(undo_ctx, ctx_want,
+						      undo_forget, 0);
+			r++;
+			if (got != cases[i].answer || undo_asks != cases[i].asks
+			    || undo_ctx[0] != ctx_end[0]
+			    || undo_ctx[1] != ctx_end[1])
+				w++;
+		}
+
+		/* AMD's DTE, entry 0 of a table of one. */
+		for (unsigned k = 0; k < 4; k++)
+			undo_dte[k] = dte_was[k];
+		undo_fails = cases[i].fails;
+		undo_asks = 0;
+		got = iommu_amd_entry_install(undo_dte, 0, dte_want, undo_forget,
+					      0);
+		r++;
+		if (got != cases[i].answer || undo_asks != cases[i].asks)
+			w++;
+		else
+			for (unsigned k = 0; k < 4; k++)
+				if (undo_dte[k] != dte_end[k]) {
+					w++;
+					break;
+				}
+	}
+
+	if (ran)
+		*ran = r;
+	if (wrong)
+		*wrong = w;
+	return w == 0;
 }
 
 int iommu_fault_decode_check(unsigned *ran, unsigned *wrong,

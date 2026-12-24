@@ -1,0 +1,21 @@
+Kind: ablation
+Issue: #610
+Takes out: whom an IVMD is for -- one for every device, type 20h, reads as for a range, and one of another PCI segment as segment 0's
+Run: --entry 0 300 -smp 1
+Expect: literal IVMD blocks read, [1-9][0-9]* wrong — WRONG
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu_amd.c b/uros/src/mach_kernel/x86_64/cpu/iommu_amd.c
+index cd900e2d4..f48a54eae 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/iommu_amd.c
++++ b/uros/src/mach_kernel/x86_64/cpu/iommu_amd.c
+@@ -157,8 +157,8 @@ int iommu_amd_ivmd(const uint8_t *p, const uint8_t *end,
+ 	 * #610: "Type 20h: field reserved" of both the DeviceID and the
+ 	 * segment, since it is for every device.
+ 	 */
+-	out->every = m->block.type == IVRS_IVMD_ALL;
+-	out->segment = out->every ? 0 : m->segment;
++	out->every = 0;
++	out->segment = 0;
+ 	out->first = out->every ? 0 : m->device_id;
+ 	out->last = out->every ? 0xFFFFu
+ 		  : m->block.type == IVRS_IVMD_RANGE ? m->aux : m->device_id;

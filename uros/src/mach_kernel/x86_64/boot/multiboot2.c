@@ -208,6 +208,27 @@ uint64_t mb2_top_of_ram_below(uint32_t info_pa, uint64_t limit)
 	return b.top;
 }
 
+struct touch_arg {
+	uint64_t	first, last;
+	int		touches;
+};
+
+static void touch_cb(uint64_t addr, uint64_t len, void *arg)
+{
+	struct touch_arg *t = arg;
+
+	if (len != 0 && addr <= t->last && addr + (len - 1) >= t->first)
+		t->touches = 1;
+}
+
+int mb2_ram_touches(uint32_t info_pa, uint64_t first, uint64_t last)
+{
+	struct touch_arg t = { first, last, 0 };
+
+	mb2_for_each_ram(info_pa, touch_cb, &t);
+	return t.touches;
+}
+
 uint64_t mb2_usable_ram(uint32_t info_pa)
 {
 	uint64_t sum = 0;

@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #610
+Takes out: the end of an AMD domain below the special addresses of Rev 3.11 Table 3 -- a table of four levels hands out FD_0000_0000h and up, which no device's DMA reaches memory by
+Run: --entry 0 300 -smp 1
+Expect: reserved-region cases on literal tables, [1-9][0-9]* wrong — WRONG
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu.c b/uros/src/mach_kernel/x86_64/cpu/iommu.c
+index 067315e14..9e411f31b 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/iommu.c
++++ b/uros/src/mach_kernel/x86_64/cpu/iommu.c
+@@ -4658,9 +4658,6 @@ static uint64_t domain_top(const struct device_domain *s, uint64_t limit)
+ 
+ 	if (top > depth_top(s->domain.levels))
+ 		top = depth_top(s->domain.levels);
+-	/* #610: a table deep enough for them, as a region may ask for. */
+-	if (s->domain.vendor == IOMMU_AMD && top >= IOMMU_AMD_SPECIAL_BASE)
+-		top = IOMMU_AMD_SPECIAL_BASE - 1;
+ 	if (!iommu_address_bits_ok(64))
+ 		for (unsigned i = 0; i < nunits; i++)
+ 			if (!unit_translates_nothing(i)		/* #684 */

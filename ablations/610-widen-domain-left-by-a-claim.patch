@@ -1,0 +1,53 @@
+Kind: widen
+Issue: #610
+Holds open: a domain that the end of a claim could not release -- the end of 0:0.0's claim waits 300 ms for another claim to be waiting for it, and with one there leaves the domain as it is, as an engine that refused would
+Run: --iommu intel --entry 16 600 -smp 1
+Premise: device: 00:00\.0 could not be taken out of the domain of the claim that ended
+Note: in every other end of 0:0.0's claim nobody is waiting, and the domain is released; dma_reclaim_test's [12] is the one that claims it again as it ends
+
+diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
+index 315cefe4e..b450f27ac 100644
+--- a/uros/src/mach_kernel/device/device_master.c
++++ b/uros/src/mach_kernel/device/device_master.c
+@@ -124,6 +124,7 @@ static void	dma_slot_retired(struct urmach_rcu_head *h);
+ 
+ /* #610: how a claim ends, beside device_master_cap_revoked(). */
+ static void	claim_wait_locked(natural_t bdf);
++static volatile unsigned int claim_waiters;	/* 610-widen-domain-left-by-a-claim */
+ static int	device_leaves_its_domain_locked(natural_t bdf);
+ 
+ /* ================================================================
+@@ -5758,8 +5759,20 @@ claim_end_finish(unsigned int i, natural_t bdf, task_t holder)
+ {
+ 	int out, closed;
+ 
++	/*
++	 * 610-widen-domain-left-by-a-claim: 0:0.0's claim waits 300 ms for
++	 * another to be waiting for its end, and with one there its domain
++	 * is not released, as if the engine had refused.
++	 */
++	if (bdf == 0) {
++		unsigned int ms;
++
++		for (ms = 0; ms < 300 && claim_waiters == 0; ms++)
++			mutex_pause();
++	}
+ 	mutex_lock(&device_table_lock);
+-	out = device_leaves_its_domain_locked(bdf);
++	out = bdf == 0 && claim_waiters != 0 ? 0
++	      : device_leaves_its_domain_locked(bdf);
+ 	closed = device_md_dma_reach(bdf) == DEVICE_DMA_CLOSED;
+ 	device_claim[i].bdf = DEVICE_DMA_NO_BDF;
+ 	mutex_unlock(&device_table_lock);
+@@ -5796,9 +5809,11 @@ claim_wait_locked(natural_t bdf)
+ 	while (i < device_nclaims)
+ 		if (device_claim[i].bdf == bdf
+ 		    && device_claim[i].task == TASK_NULL) {
++			claim_waiters++;
+ 			thread_sleep_mutex((event_t)&device_claim[i],
+ 					   &device_table_lock, FALSE);
+ 			mutex_lock(&device_table_lock);
++			claim_waiters--;
+ 			i = 0;
+ 		} else
+ 			i++;

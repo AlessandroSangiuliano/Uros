@@ -1,0 +1,70 @@
+Kind: widen
+Issue: #610
+Holds open: the time before a disk's driver takes a line that a network card raises too -- it waits until the card's has been asked for on a second thread of its task, as irq_claim_test's [23] does, two minutes at most, and says so
+Run: --iommu intel --entry 16 600 -smp 1
+Premise: 610-widen-disk-line-waits: the disk's line [0-9]+ is asked for after the network card's
+Note: on qemu's q35 the card at 00:02.0 and the disk at 00:03.0 raise one line, and a line has one handler: with the disk's driver first [23] is NOT ASKED
+
+diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
+index 133ffafc6..22f43bfaa 100644
+--- a/uros/src/mach_kernel/device/device_master.c
++++ b/uros/src/mach_kernel/device/device_master.c
+@@ -1373,6 +1373,17 @@ check_irq_owner(unsigned int irq, natural_t *bdf_out)
+ 	return KERN_NO_ACCESS;
+ }
+ 
++/* 610-widen-disk-line-waits: the network card's line was asked for, and answered. */
++static volatile int late_line_asked;
++
++static void
++late_line_answered(natural_t bdf)
++{
++	if (bdf != DEVICE_DMA_NO_BDF && device_class_of(bdf) == 0x02
++	    && current_task()->thr_act_count > 1)
++		late_line_asked = 1;
++}
++
+ kern_return_t
+ ds_master_device_intr_register(
+ 	ipc_port_t		master_port,
+@@ -1421,6 +1432,24 @@ ds_master_device_intr_register(
+ 	if (notify_port == IP_NULL)
+ 		return KERN_INVALID_ARGUMENT;
+ 
++	/*
++	 * 610-widen-disk-line-waits: a disk's line, until a network card that
++	 * raises it too has been refused it or given it on a second thread of its
++	 * task, two minutes at most.
++	 */
++	if (bdf != DEVICE_DMA_NO_BDF && device_class_of(bdf) == 0x01) {
++		unsigned int d, ms, shared = 0;
++
++		for (d = 0; d < 32; d++)
++			if ((device_md_pci_read(0, d, 0, 0x08) >> 24) == 0x02
++			    && (device_md_pci_read(0, d, 0, 0x3C) & 0xFF) == irq)
++				shared = 1;
++		for (ms = 0; shared && !late_line_asked && ms < 120000; ms++)
++			mutex_pause();
++		if (shared && late_line_asked)
++			printf("610-widen-disk-line-waits: the disk's line %u is "
++			       "asked for after the network card's\n", irq);
++	}
+ 
+ 	/* Spawn the bottom-half kthread on first registration. */
+ 	irq_forward_thread_start();
+@@ -1446,6 +1475,7 @@ ds_master_device_intr_register(
+ 	    && !claim_still_carries(bdf, (unsigned int)CAP_OP_PCI_IRQ)) {
+ 		simple_unlock(&irq_forward_lock);
+ 		splx(s);
++		late_line_answered(bdf);
+ 		return KERN_NO_ACCESS;
+ 	}
+ 
+@@ -1480,6 +1510,7 @@ ds_master_device_intr_register(
+ 
+ 	simple_unlock(&irq_forward_lock);
+ 	splx(s);
++	late_line_answered(bdf);
+ 
+ 	return KERN_SUCCESS;
+ }

@@ -1,0 +1,28 @@
+Kind: ablation
+Issue: #610
+Over: 610-widen-regions-on-this-board.patch
+Takes out: the reserved memory of a device that a claim closes -- it is blocked like any other, and what its firmware runs it in is out of its reach until its first grant
+Run: --iommu amd --edu --entry 36 600 -smp 4
+Expect: startup: iommu: [0-9a-f:.]+ was closed, given a domain, and released.*WRONG, a claim takes them from it
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu.c b/uros/src/mach_kernel/x86_64/cpu/iommu.c
+index 609f635a2..8d5230291 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/iommu.c
++++ b/uros/src/mach_kernel/x86_64/cpu/iommu.c
+@@ -5316,14 +5316,9 @@ enum iommu_closed iommu_device_close(uint16_t bdf)
+ 				    regions_of(reserved, nreserved, scopes,
+ 					       bdf), &which) == 0) {
+ 		ok = IOMMU_CLOSE_FAILED;
+-		if (regions_reach(&region_scratch) != 0) {
+-			s = domain_open(bdf, 0);
+-			if (s != 0 && domain_rest(s))
+-				ok = IOMMU_CLOSED;
+-		} else if (found_vendor == IOMMU_INTEL ? iommu_vtd_detach(bdf)
+-						       : iommu_amd_detach(bdf)) {
++		if (found_vendor == IOMMU_INTEL ? iommu_vtd_detach(bdf)
++						: iommu_amd_detach(bdf))
+ 			ok = IOMMU_CLOSED;
+-		}
+ 	}
+ 	domain_unlock();
+ 	return ok;

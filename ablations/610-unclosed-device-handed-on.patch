@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #610
+Over: 610-widen-close-fails-once.patch
+Takes out: the refusal of a claim whose device could not be closed for certain -- it is given, and what the device reaches is known to nobody
+Run: --iommu intel --entry 16 600 -smp 1
+Expect: 610-widen-close-fails-once: a device that could not be closed was claimed all the same -- WRONG
+
+diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
+index 67932cb82..b010f35e7 100644
+--- a/uros/src/mach_kernel/device/device_master.c
++++ b/uros/src/mach_kernel/device/device_master.c
+@@ -5612,7 +5612,7 @@ ds_master_device_claim(
+ 	 */
+ 	closed = bdf == DEVICE_BDF_BUS ? DEVICE_MD_DMA_LEFT_OPEN
+ 				       : device_md_dma_close(bdf);
+-	if (closed == DEVICE_MD_DMA_CLOSE_FAILED) {
++	if (closed == DEVICE_MD_DMA_CLOSE_FAILED && 0) {
+ 		mutex_unlock(&device_table_lock);
+ 		task_deallocate(me);
+ 		printf("device: %02x:%02x.%u REFUSED to task 0x%lx — its DMA "

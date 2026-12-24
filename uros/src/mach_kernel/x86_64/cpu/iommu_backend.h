@@ -138,9 +138,21 @@ unsigned iommu_amd_detach_commands(uint16_t bdf, uint16_t old,
  * TRANSLATION.  So a table allocated and zeroed is a closed door on one
  * machine and an open one on the other, and the paired `blocked' encoders
  * exist so that neither is ever left to a zeroing.
+ *
+ * 🔴 #610: AND AMD'S BLOCKED ENTRY WALKS A TABLE, `empty_pa', with nothing in
+ * it.  It was the pass-through entry without its permission bits, mode 000b,
+ * which refuses every request as well -- but what an engine logs is what it
+ * meets "when the IOMMU performs a lookup in the page tables for a device" (Rev
+ * 3.11 §2.5.3), and mode 000b has none to look in.  QEMU's engine refused such
+ * a device and logged nothing, so its driver was told that nothing had been
+ * refused.  All of them share that table, and one domain id nobody else has:
+ * "I/O devices that share the same DTE[DomainID] must have identical settings
+ * in the DTE[Mode] and page table root pointer fields" (Table 7).
  */
+#define	IOMMU_AMD_DOMAIN_CLOSED		0xFFFEu
+
 void iommu_amd_dte_passthrough(uint16_t domain, uint64_t out[4]);
-void iommu_amd_dte_blocked(uint16_t domain, uint64_t out[4]);
+void iommu_amd_dte_blocked(uint64_t empty_pa, uint64_t out[4]);
 
 /*
  * ── Building the tables (stage 2a) ───────────────────────────────────
@@ -278,6 +290,14 @@ struct iommu_vtd_dmar_walk {
 	int	(*reserved)(uint16_t segment, uint64_t base, uint64_t limit,
 			    void *arg);
 	void	(*scope)(const struct iommu_scope *s, void *arg);
+	/*
+	 * #610: the buses behind the bridge `bdf' of `segment', first to last,
+	 * or zero where it is none: what a scope's path is followed with, and
+	 * what a sub-hierarchy covers.  iommu_vtd_read() asks the PCI tree, and
+	 * a literal block has a literal answer.
+	 */
+	int	(*behind)(uint16_t segment, uint16_t bdf, uint8_t *first,
+			  uint8_t *last, void *arg);
 	void	*arg;
 };
 
@@ -301,6 +321,28 @@ uint64_t iommu_vtd_register_window(uint64_t size, uint64_t cap, uint64_t ecap);
  * (Rev 5.20 §9.3).  iommu_vtd_widths_check() asks it of literal engines.
  */
 int iommu_vtd_widths_differ(const uint32_t *page_levels, unsigned n);
+
+/*
+ * #610: one IVMD block (Rev 3.11 Tables 111 to 113), read -- the region, what a
+ * device it is for may do there, as struct iommu_reserved says it, and which
+ * devices those are: every one, or the DeviceIDs `first' to `last' of a
+ * segment.  An exclusion range is one the devices reach untranslated and
+ * unchecked (MMIO Offset 0020h), and is read and write here: "IR, IW, and Unity
+ * are ignored when ExclusionRange = 1b".  Zero for a block that is no IVMD, or
+ * is shorter than its thirty-two bytes, or runs past `end'.  Pure, so that
+ * iommu_ivmd_check() asks it of literal blocks: no board here has one.
+ */
+struct iommu_ivmd {
+	uint64_t	base;
+	uint64_t	limit;		/* inclusive; a table gives a length */
+	uint16_t	segment;
+	uint16_t	first, last;
+	uint8_t		every;
+	uint8_t		access;
+};
+
+int iommu_amd_ivmd(const uint8_t *p, const uint8_t *end,
+		   struct iommu_ivmd *out);
 
 /*
  * #598: AMD's half.  Prepare writes every device table entry's interrupt
@@ -477,6 +519,14 @@ void iommu_amd_dte_domain(uint16_t domain, unsigned levels, uint64_t root_pa,
  */
 #define	IOMMU_INTERRUPT_RANGE_BASE	0xFEE00000ULL
 #define	IOMMU_INTERRUPT_RANGE_LIMIT	0xFEEFFFFFULL
+
+/*
+ * #610: where AMD's special addresses begin, to FF_FFFF_FFFFh -- interrupts,
+ * system management, I/O space and configuration (Rev 3.11 Table 3) -- so that
+ * no domain of an AMD engine hands one out.  Out of a three-level table's
+ * reach; a device whose reserved memory asks for a deeper one has them in it.
+ */
+#define	IOMMU_AMD_SPECIAL_BASE		0xFD00000000ULL
 
 /*
  * #598's C7: a table line written, out of the processor's caches when an
@@ -859,6 +909,13 @@ void iommu_vtd_qi_context_global(uint64_t out[2]);	/* type 1, G 01b */
  */
 unsigned iommu_vtd_drains(uint32_t version, uint64_t cap);
 void iommu_vtd_qi_iotlb_global(unsigned drains, uint64_t out[2]); /* type 2, G 01b */
+
+/*
+ * #610: the domain ids an engine holds, from CAP.ND -- 16 for 000b, four times
+ * as many each step to 64K for 110b, and the fewest for the reserved 111b.
+ * Pure, so that the boot asks it of literal engines.
+ */
+unsigned iommu_vtd_domain_ids(uint64_t cap);
 uint64_t iommu_vtd_iotlb_global_register(unsigned drains);
 
 /*
@@ -941,8 +998,18 @@ int iommu_vtd_queue_wait(const struct iommu_vtd_queue *q, uint32_t seq,
  * ── Stage 3d: pointing a live engine at a new table ──────────────────
  *
  * Rewrite the entry the engine reads for `bdf' so that it walks `d', and make
- * the engine forget what it cached about that device.  Answers non-zero when
- * the entry was written and the invalidation completed.
+ * the engine forget what it cached about that device.  Answers IOMMU_ATTACHED
+ * when the entry was written and the invalidation completed;
+ * IOMMU_ATTACH_UNDONE when it did not, and the entry the device had is back
+ * and forgotten in its turn -- the device is as it was, and `d''s id named by
+ * nothing; IOMMU_ATTACH_STUCK when even that could not be made sure of, and
+ * an engine may still hold the entry that names `d''s id, which must then not
+ * be given to another domain.
+ *
+ * 🔴 #610: an attach whose invalidation failed returned "no" with the new
+ * entry left in place, its slot never recorded, so the next domain opened
+ * took its id while an entry, in memory and perhaps in an engine's cache,
+ * named that id with another table.
  *
  * 🔴 THE INVALIDATION IS THE HALF THAT CANNOT BE SEEN TO BE MISSING.  Both
  * engines cache the device's entry and its translations, and both are entitled
@@ -956,8 +1023,28 @@ int iommu_vtd_queue_wait(const struct iommu_vtd_queue *q, uint32_t seq,
  * because those two are only ever right together and an interface that can
  * express one without the other will eventually be used that way.
  */
+#define	IOMMU_ATTACHED		1
+#define	IOMMU_ATTACH_UNDONE	0
+#define	IOMMU_ATTACH_STUCK	(-1)
 int iommu_vtd_attach(uint16_t bdf, const struct iommu_domain *d);
 int iommu_amd_attach(uint16_t bdf, const struct iommu_domain *d);
+
+/*
+ * #610: the half of an attach that can be asked without an engine -- write
+ * `want' over a context entry (VT-d, two words at `slot') or a DTE (AMD, four
+ * words, entry `bdf' of the table at `dt'), call `forget'/`invalidate' with
+ * `arg' to make the engines forget the device, and when that or the write
+ * fails put back what was there and call it again.  The answers are the
+ * attach's above.  The attaches pass the engines' invalidation; the boot
+ * passes one that fails as it is told, on an entry of its own
+ * (iommu_attach_undo_check()).
+ */
+int iommu_vtd_entry_install(volatile uint64_t *slot, const uint64_t want[2],
+			    int (*forget)(const void *arg), const void *arg);
+int iommu_amd_entry_install(volatile uint64_t *dt, uint16_t bdf,
+			    const uint64_t want[4],
+			    int (*invalidate)(const void *arg),
+			    const void *arg);
 
 /*
  * A mapping inside `d' changed; make the engine forget what it translated
@@ -992,6 +1079,17 @@ int iommu_vtd_detach(uint16_t bdf);
 int iommu_amd_detach(uint16_t bdf);
 
 /*
+ * #610: block every id that has no bit in `ids', a bit for each of the 65536,
+ * and read each entry back.  With no engine on, which has nothing to forget:
+ * iommu_enable_translation() asks it before it turns one on.  And whether the
+ * entry the engine reads for this id refuses it every read and write.
+ */
+int iommu_vtd_close_ids(const uint8_t *ids);
+int iommu_amd_close_ids(const uint8_t *ids);
+int iommu_vtd_blocks(uint16_t bdf);
+int iommu_amd_blocks(uint16_t bdf);
+
+/*
  * Start a unit, and get back the index that iommu_record_scope() will attach
  * scopes to.  Answers -1 when there is no room, having set the truncation
  * flag -- and a reader that ignores the -1 will write into a unit that is not
@@ -1001,9 +1099,12 @@ int iommu_record_unit(uint16_t segment, uint64_t base, uint64_t size,
 		      int covers_rest);
 
 /*
- * Start a reserved region.  Same contract as above, and the same -1.
+ * Start a reserved region.  Same contract as above, and the same -1.  What its
+ * devices may do in it, and whether it is for every one of them, are struct
+ * iommu_reserved's (#610).
  */
-int iommu_record_reserved(uint16_t segment, uint64_t base, uint64_t limit);
+int iommu_record_reserved(uint16_t segment, uint64_t base, uint64_t limit,
+			  uint8_t access, int every);
 
 /*
  * Attach one scope to whichever unit or region was recorded last.

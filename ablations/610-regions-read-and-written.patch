@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #610
+Takes out: the access a region asks -- one an IVMD lets a device only read, or only write, is mapped for both
+Run: --entry 0 300 -smp 1
+Expect: reserved-region cases on literal tables, [1-9][0-9]* wrong — WRONG
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu.c b/uros/src/mach_kernel/x86_64/cpu/iommu.c
+index 067315e14..c82b878db 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/iommu.c
++++ b/uros/src/mach_kernel/x86_64/cpu/iommu.c
+@@ -4258,8 +4258,7 @@ static int regions_map(struct device_domain *s)
+ 			if (!iommu_domain_walk(&s->domain, at, &pa, &read,
+ 					       &write))
+ 				read = write = 0;
+-			read |= (r->access & IOMMU_RESERVED_READ) != 0;
+-			write |= (r->access & IOMMU_RESERVED_WRITE) != 0;
++			read = write = 1;
+ 			if (!iommu_domain_map(&s->domain, at, at, 4096u, read,
+ 					      write))
+ 				return 0;

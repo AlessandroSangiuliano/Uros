@@ -1,0 +1,23 @@
+Kind: ablation
+Issue: #610
+Takes out: the ids the tables name, among those that pass through -- a device that is in ACPI alone, with no configuration space, is refused all its DMA
+Run: --entry 0 300 -smp 1
+Expect: questions of which ids pass through, [1-9][0-9]* wrong — WRONG
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu.c b/uros/src/mach_kernel/x86_64/cpu/iommu.c
+index 067315e14..3d160d75e 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/iommu.c
++++ b/uros/src/mach_kernel/x86_64/cpu/iommu.c
+@@ -516,12 +516,6 @@ static unsigned ids_fill(uint8_t *ids, pci_tree_read_fn read, void *arg,
+ 
+ 		if (s->segment != 0 || !s->located)
+ 			continue;
+-		if (s->aliased)
+-			id_mark(ids, s->alias);
+-		else if (s->bus == s->last_bus && s->dev == s->last_dev
+-			 && s->func == s->last_func)
+-			id_mark(ids, ((unsigned)s->bus << 8)
+-				     | ((unsigned)s->dev << 3) | s->func);
+ 	}
+ 
+ 	for (unsigned id = 0; id < 65536; id++)

@@ -1,0 +1,19 @@
+Kind: ablation
+Issue: #610
+Takes out: the flush when a device with reserved memory is left in its domain -- an engine may hold the translations of its last driver's buffers, which are freed
+Run: --entry 0 300 -smp 1
+Expect: reserved-region cases on literal tables, [1-9][0-9]* wrong — WRONG
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu.c b/uros/src/mach_kernel/x86_64/cpu/iommu.c
+index 067315e14..cd4380242 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/iommu.c
++++ b/uros/src/mach_kernel/x86_64/cpu/iommu.c
+@@ -5251,7 +5251,7 @@ static int domain_rest(struct device_domain *s)
+ 	for (unsigned i = 0; i < s->ngrants; i++)
+ 		if (!grant_take_back(s, &s->grants[i]))
+ 			ok = 0;
+-	if (!domain_flush(&s->domain) || !ok)
++	if (!ok)
+ 		return 0;
+ 
+ 	grants_forget(s);

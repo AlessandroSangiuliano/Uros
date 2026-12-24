@@ -1,0 +1,22 @@
+Kind: ablation
+Issue: #610
+Over: 610-widen-slots-rest-longer.patch
+Takes out: the wait for a task's own resting slots -- a share full of them is refused, to a task that holds nothing
+Run: --entry 14 600 -smp 4
+Expect: dma_reclaim: \[19\] a task that gives back takes no more than its share +FAIL
+
+diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
+index 2b07816ec..349bbea14 100644
+--- a/uros/src/mach_kernel/device/device_master.c
++++ b/uros/src/mach_kernel/device/device_master.c
+@@ -2111,9 +2111,7 @@ dma_share_locked(task_t me)
+ 		if (held + resting < DEVICE_MAX_REGIONS_PER_TASK)
+ 			return KERN_SUCCESS;
+ 
+-		mutex_unlock(&device_table_lock);
+-		tick_pause();
+-		mutex_lock(&device_table_lock);
++		return KERN_NO_SPACE;
+ 	}
+ }
+ 

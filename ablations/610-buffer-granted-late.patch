@@ -1,0 +1,23 @@
+Kind: ablation
+Issue: #610
+Over: 610-widen-claim-gone-by-then.patch
+Takes out: device_dma_alloc()'s look at the claim in the hold that grants -- a buffer asked for before the claim ended is granted after, in a new domain of a device nobody holds, as it was when only the top of the call looked
+Run: --iommu intel --entry 16 600 -smp 1
+Premise: 610-widen-claim-gone-by-then: device_dma_alloc of 00:00\.0 goes on once its claim is gone
+Expect: dma_reclaim: \[9\] a buffer asked for as its claim ends +FAIL
+
+diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
+index 3ccc6e6f6..b94b69acf 100644
+--- a/uros/src/mach_kernel/device/device_master.c
++++ b/uros/src/mach_kernel/device/device_master.c
+@@ -2547,9 +2547,7 @@ ds_master_device_dma_alloc(
+ 
+ 		/* #610: the claim again, in the hold that grants. */
+ 		mutex_lock(&device_table_lock);
+-		if (!claim_still_carries(bdf, (unsigned int)CAP_OP_PCI_DMA_MAP))
+-			kr = KERN_NO_ACCESS;
+-		else if (device_md_dma_grant(bdf, (unsigned long)pa,
++		if (device_md_dma_grant(bdf, (unsigned long)pa,
+ 				(unsigned long)size, TRUE, TRUE,
+ 				(unsigned long)claim_dma_reach_locked(bdf),
+ 				&iova) != DEVICE_MD_DMA_GRANTED)

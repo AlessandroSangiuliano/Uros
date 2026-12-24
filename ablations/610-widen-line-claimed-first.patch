@@ -1,0 +1,62 @@
+Kind: widen
+Issue: #610
+Holds open: the order in which two devices that raise one line are claimed -- irq_claim_test's [23] is asked whether or not another task's device had the card's line when [13] looked, and waits for one that raises it to be claimed, thirty seconds at most, and a network card's claim goes into the kernel's table after every other
+Run: --iommu intel --entry 16 600 -smp 1
+Premise: 610-widen-line-claimed-first: another task's device raises line [0-9]+ too
+Note: on qemu's q35 the card at 00:02.0 and the disk at 00:03.0 raise one line; without this the disk's driver has claimed its device by then in some boots and not in others, and into an earlier entry or a later one
+
+diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
+index 133ffafc6..6838400dd 100644
+--- a/uros/src/mach_kernel/device/device_master.c
++++ b/uros/src/mach_kernel/device/device_master.c
+@@ -5604,6 +5604,16 @@ ds_master_device_claim(
+ 	for (i = 0; i < device_nclaims; i++)
+ 		if (device_claim[i].task == TASK_NULL && !device_claim[i].retiring)
+ 			break;
++	/* 610-widen-line-claimed-first: a network card's claim goes after all. */
++	if ((class_id >> 16) == 0x02) {
++		unsigned int k, held = 0;
++
++		for (k = 0; k < device_nclaims; k++)
++			if (device_claim[k].task != TASK_NULL)
++				held = k + 1;
++		for (i = held; i < device_nclaims && device_claim[i].retiring; i++)
++			;
++	}
+ 	if (i == device_nclaims && device_nclaims >= DEVICE_MAX_CLAIMS) {
+ 		mutex_unlock(&device_table_lock);
+ 		task_deallocate(me);
+diff --git a/uros/src/tests/irq_claim_test/irq_claim_test.c b/uros/src/tests/irq_claim_test/irq_claim_test.c
+index b25423ef4..4f14cddc4 100644
+--- a/uros/src/tests/irq_claim_test/irq_claim_test.c
++++ b/uros/src/tests/irq_claim_test/irq_claim_test.c
+@@ -965,6 +965,7 @@ arm_eight_each_operation_its_own(void)
+ 			nic_line = line;		/* #610: for [23] */
+ 			(void) device_intr_unregister(master_device, line);
+ 		}
++		nic_line = line;	/* 610-widen-line-claimed-first */
+ 	}
+ 	if (k1 == KERN_SUCCESS && k2 == KERN_SUCCESS) {
+ 		printf("irq_claim_test: [13] with DMA, MMIO and IRQ in the "
+@@ -1696,6 +1697,21 @@ arm_eleven_an_interrupt_asked_for_as_the_claim_ends(void)
+ 		iq_set_aside++;
+ 		return passed;
+ 	}
++	/*
++	 * 610-widen-line-claimed-first: [23] is asked once another task has
++	 * claimed a device whose line this is too, thirty seconds at most.
++	 */
++	for (int w = 0; nic_line != 0 && w < 300; w++) {
++		if (device_intr_register(master_device, nic_line,
++					 MACH_PORT_NULL,
++					 MACH_MSG_TYPE_COPY_SEND)
++		    == KERN_NO_ACCESS) {
++			printf("610-widen-line-claimed-first: another task's "
++			       "device raises line %u too\n", nic_line);
++			break;
++		}
++		(void) thread_switch(MACH_PORT_NULL, SWITCH_OPTION_WAIT, 100);
++	}
+ 	if (nic_line != 0)
+ 		return passed + late_irq_arm(23, nic_line);
+ 	printf("irq_claim_test: [23] NOT ASKED — the card's line was no control "

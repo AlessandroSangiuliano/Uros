@@ -1,0 +1,51 @@
+Kind: widen
+Issue: #610
+Holds open: a revocation that cannot take a lent buffer's mapping back -- the first one asked for, of a device other than 0:0.0, is left as it is, as an engine that refused would leave it, and then the revocation goes over the grants once more, the engine answering again
+Run: --iommu intel --entry 16 600 -smp 1
+Premise: device: capability [0-9]+ was revoked, and 1 device mapping of a buffer resting on it could not be taken back
+Note: cap_test's [20] is the first to lend a buffer to a disk and revoke it, and frees the buffer after; it counts the disks that may reach it once the revocation is over, and finds none in the fixed tree
+
+diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
+index 42508b57a..03a798f41 100644
+--- a/uros/src/mach_kernel/device/device_master.c
++++ b/uros/src/mach_kernel/device/device_master.c
+@@ -5844,6 +5844,8 @@ void
+ device_master_cap_revoked(uint64_t cap_id)
+ {
+ 	unsigned i, u, torn = 0, stuck = 0;
++	static int left_once;		/* 610-widen-lent-mapping-left-once */
++	int leave = left_once == 0;
+ 
+ 	/*
+ 	 * #599: first every foreign grant resting on the capability -- a
+@@ -5873,7 +5875,13 @@ device_master_cap_revoked(uint64_t cap_id)
+ 			 * it; kept, the free tries again, and keeps the pages
+ 			 * if that fails too.
+ 			 */
+-			if (device_md_dma_revoke(r->user[u].bdf,
++			/*
++			 * 610-widen-lent-mapping-left-once: the first mapping
++			 * to be taken back from a device other than 0:0.0 is
++			 * not, as if the engine had refused.
++			 */
++			if ((leave && r->user[u].bdf != 0 && !left_once++) ||
++			    device_md_dma_revoke(r->user[u].bdf,
+ 						 (unsigned long)r->pa[0],
+ 						 (unsigned long)r->size)
+ 			    == DEVICE_MD_DMA_STILL_MAPPED) {
+@@ -5898,6 +5906,15 @@ device_master_cap_revoked(uint64_t cap_id)
+ 		       "(#610)\n",
+ 		       (unsigned long long)cap_id, stuck, stuck == 1 ? "" : "s");
+ 
++	/*
++	 * 610-widen-lent-mapping-left-once: and the engine answers again,
++	 * so what is still recorded is taken back by going over it once more.
++	 */
++	if (leave && left_once) {
++		device_master_cap_revoked(cap_id);
++		return;
++	}
++
+ 	for (i = 0; i < device_nclaims; i++) {
+ 		natural_t bdf;
+ 		task_t	  holder;

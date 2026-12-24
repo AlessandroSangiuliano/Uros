@@ -1,0 +1,57 @@
+Kind: widen
+Issue: #610
+Holds open: a lent buffer's grant that fails once it has mapped, and whose mapping cannot be taken back -- the flush of the first page lent to 0:0.0 and the flush of what takes it back are both unanswered, as by an engine that stopped, and it answers again after
+Run: --iommu intel --entry 16 600 -smp 1
+Premise: iommu: 00:00\.0: a grant that failed at 0x[0-9a-f]+ could not be taken back, so it stands until a revoke takes it
+Premise: dma_reclaim: \[7\] a claim takes its grants — NOT ASKED, the kernel refused the mapping
+Note: dma_reclaim_test's [7] lends the page, is refused, and frees it with 0:0.0 still in its domain; the free is what takes the mapping back
+
+diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
+index 42508b57a..909787bd2 100644
+--- a/uros/src/mach_kernel/device/device_master.c
++++ b/uros/src/mach_kernel/device/device_master.c
+@@ -4880,6 +4880,14 @@ dma_grant_locked(struct dma_region *r, natural_t bdf,
+ 		return kr;
+ 	if (r->nusers >= DEVICE_MAX_REGION_USERS)
+ 		return KERN_RESOURCE_SHORTAGE;
++	/* 610-widen-lent-grant-fails: the first lent to 0:0.0. */
++	{
++		extern unsigned iommu_widen_refuse;
++		static int once;
++
++		if (bdf == 0 && !once++)
++			iommu_widen_refuse = 2;
++	}
+ 	made = device_md_dma_grant_pages(bdf, (const unsigned long *)r->pa,
+ 					 r->npages, reads, writes,
+ 					 (unsigned long)claim_dma_reach_locked(bdf),
+diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu.c b/uros/src/mach_kernel/x86_64/cpu/iommu.c
+index 680d9d9a7..6d7aafec9 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/iommu.c
++++ b/uros/src/mach_kernel/x86_64/cpu/iommu.c
+@@ -3848,11 +3848,25 @@ static int scratch_flush_answer(void)
+ 	return 0;
+ }
+ 
++/*
++ * 610-widen-lent-grant-fails: the next flushes of 0:0.0's domain that no
++ * engine answers.
++ */
++unsigned iommu_widen_refuse;
++
+ static int domain_flush(const struct iommu_domain *d)
+ {
+ 	if (d == &take_back_scratch.domain)
+ 		return scratch_flush_answer();
+ 
++	if (iommu_widen_refuse != 0)
++		for (unsigned i = 0; i < ndevice_domains; i++)
++			if (d == &device_domains[i].domain
++			    && device_domains[i].bdf == 0) {
++				iommu_widen_refuse--;
++				return 0;
++			}
++
+ 	return found_vendor == IOMMU_INTEL ? iommu_vtd_flush(d)
+ 					   : iommu_amd_flush(d);
+ }

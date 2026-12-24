@@ -1,0 +1,23 @@
+Kind: ablation
+Issue: #610
+Takes out: what an IVMD's flags let its devices do -- one that no device may reach reads as one its devices must
+Run: --entry 0 300 -smp 1
+Expect: literal IVMD blocks read, [1-9][0-9]* wrong — WRONG
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu_amd.c b/uros/src/mach_kernel/x86_64/cpu/iommu_amd.c
+index cd900e2d4..8d219a707 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/iommu_amd.c
++++ b/uros/src/mach_kernel/x86_64/cpu/iommu_amd.c
+@@ -163,11 +163,7 @@ int iommu_amd_ivmd(const uint8_t *p, const uint8_t *end,
+ 	out->last = out->every ? 0xFFFFu
+ 		  : m->block.type == IVRS_IVMD_RANGE ? m->aux : m->device_id;
+ 
+-	out->access = 0;
+-	if (m->block.flags & (IVMD_FLAG_READ | IVMD_FLAG_EXCLUSION))
+-		out->access |= IOMMU_RESERVED_READ;
+-	if (m->block.flags & (IVMD_FLAG_WRITE | IVMD_FLAG_EXCLUSION))
+-		out->access |= IOMMU_RESERVED_WRITE;
++	out->access = IOMMU_RESERVED_READ | IOMMU_RESERVED_WRITE;
+ 	return 1;
+ }
+ 

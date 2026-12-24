@@ -1,0 +1,19 @@
+Kind: ablation
+Issue: #610
+Takes out: the buses behind a sub-hierarchy's bridge -- a device there is covered by no engine, and refused a domain, though its scope is "the bridge and all downstream"
+Run: --entry 0 300 -smp 1
+Expect: coverage cases on literal tables, [1-9][0-9]* wrong — WRONG
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu.c b/uros/src/mach_kernel/x86_64/cpu/iommu.c
+index 067315e14..687d18728 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/iommu.c
++++ b/uros/src/mach_kernel/x86_64/cpu/iommu.c
+@@ -2562,8 +2562,6 @@ static int scope_holds(const struct iommu_scope *s, uint16_t segment,
+ 
+ 	if (s->segment != segment || !s->located)
+ 		return 0;
+-	if (s->below_first != 0 && bus >= s->below_first && bus <= s->below_last)
+-		return 1;
+ 
+ 	/*
+ 	 * Compared as one number rather than three, because a range is
