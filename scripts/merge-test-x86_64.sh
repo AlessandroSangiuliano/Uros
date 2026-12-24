@@ -1052,6 +1052,7 @@ FLAG_LINES="
 59	-o	timer_ref_test: 
 60	-q	pset_test: 
 61	-k	rr_resume_test: 
+61	-k	turn_test: 
 63	-g	passover_test: 
 64	-h	bound_ipi_test: 
 65	-y	depress_ref_test: 
