@@ -1099,13 +1099,15 @@ machine_processors_ready(void)
 
 		/*
 		 * -c: the quiet census walks the threads while other
-		 * processors end them (#657).  -E's reasons, and the victims
-		 * run where the scheduler puts them; returns, so the boot goes
-		 * on.
+		 * processors end them (#657), and what it takes for a stop
+		 * (#805).  -E's reasons, and the victims run where the
+		 * scheduler puts them; returns, so the boot goes on.
 		 */
 #if	UROS_DEVELOPMENT
-		if (boot_flag('c'))
+		if (boot_flag('c')) {
 			census_test();
+			census_quiet_test();		/* #805 */
+		}
 #endif	/* UROS_DEVELOPMENT: a release kernel has no census_test (#1067) */
 
 		/*
@@ -1263,6 +1265,10 @@ machine_processors_ready(void)
 		if (boot_flag('S')) {
 			static int stay_up_event;
 
+#if	UROS_DEVELOPMENT
+			if (boot_flag('b'))	/* #805: this is a stop */
+				census_stop_test();
+#endif	/* UROS_DEVELOPMENT */
 			printf("startup: staying up on request (-S) — the "
 			       "machine idles here; press Ctrl-\\ on the "
 			       "console for the debugger (#428)\n");

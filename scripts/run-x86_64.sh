@@ -986,6 +986,12 @@ must_report 'wakee_test: starting' 'wakee_test: \(PASS\|WRONG\|NOT ASKED\)' \
 	'The wakee is held for two seconds at most and every other wait is bounded, so the verdict is printed either way; a run that stops after the start stopped in the test.'
 must_report 'census_test: starting' 'census_test: \(PASS\|WRONG\|NOT ASKED\)' \
 	'The victims end on their own and the walk is one pass under a lock, so the verdict is printed unless the walk does not come back; a run that stops after the start line has faulted or looped inside the census, on a thread freed under it (#657).'
+must_report 'census_test: \[storm\] starting' 'census_test: \[storm\] \(PASS\|WRONG\|NOT ASKED\)' \
+	'One thread works for a time and another sends calls until a count or two seconds, and the wait for both is bounded; a run that stops after the start line has stopped in a cross-call, or in the census that spoke in the middle of the storm (#805).'
+must_report 'census_test: \[naps\] starting' 'census_test: \[naps\] \(PASS\|WRONG\|NOT ASKED\)' \
+	'Naps of a tick each until six seconds have gone by, verdict printed either way; a run that stops after the start line has lost a timeout, or was restarted under -b by a census that took the naps for a stop (#805).'
+must_report 'census_test: \[hold\] starting' 'census_test: \[hold\] \(PASS\|WRONG\|NOT ASKED\)' \
+	'One sleep of six seconds, verdict printed either way; a run that stops after the start line has lost that timeout, or was restarted under -b by a census that was not held (#805).'
 must_report 'refused_fault_test: starting' 'refused_fault_test: \(PASS\|WRONG\|NOT ASKED\)' \
 	'Each probe stores and fetches a fixed number of times and the verdict is printed either way; a run that stops after the start line has a probe spinning on a protection fault that vm_fault keeps answering success to, retried for ever (#750).'
 must_report 'mutex_uaf_test: starting' 'mutex_uaf_test: \(PASS\|WRONG\|NOT ASKED\)' \

@@ -24,6 +24,33 @@
  * thread, and every one of them must be.  That question needs no second
  * processor and is asked on one as well, each question with its own verdict;
  * the victims' needs another processor to end them, and is not asked there.
+ *
+ * And what the census takes for a machine that has stopped (#805), which is
+ * census_quiet_test()'s.  Three things that are not one, each longer or thicker
+ * than its quiet:
+ *
+ *   [storm] a kernel thread at work on the boot processor for a second more
+ *           than the census's quiet, and then a storm of cross-calls to that
+ *           processor from a thread on another, each of them a pass of its idle
+ *           loop.  The first is not idle time, and the second is passes and no
+ *           time.  The thread that starts the kernel sleeps through both, so
+ *           nothing else says that the machine is at work.  With the passes
+ *           alone, or the thread's time counted with the idle time, the census
+ *           speaks in the storm.
+ *   [naps]  the thread that starts the kernel asleep a tick at a time, for a
+ *           second more than the quiet: the shape of the kernel's own checks,
+ *           which wait and wait again.  It runs between the naps, so the
+ *           machine is at work.
+ *   [hold]  the same thread asleep as long at one stretch, the census held
+ *           (quiet_census_hold(), #1024): it does not run, and nothing but the
+ *           hold says that it waits on purpose.
+ *
+ * What is one is asked by -S's boot, which under -b restarts at the census
+ * (entries 43 and 52): the same thread parked for good, and beside it a kernel
+ * thread that asks again for ever, a mutex_pause() at a time
+ * (census_stop_test()).  A kernel thread's running is no sign of a machine at
+ * work (#599), and what the boot processor waits between its wakeups is idle
+ * time.
  */
 
 #include <stdint.h>
@@ -35,9 +62,12 @@
 #include <kern/sched_prim.h>
 #include <kern/task.h>
 #include <kern/thread.h>
+#include <kern/time_out.h>		/* hz */
 
 #include <cpu/census_test.h>
+#include <cpu/ipi.h>			/* ipi_call_mask() (#805) */
 #include <cpu/quiet_census.h>
+#include <cpu/regs.h>			/* cpu_pause() (#805) */
 #include <sync/atomic.h>
 #include <sync/mutex.h>			/* MUTEX_EVENT() (#1066) */
 #include <time/tsc.h>
@@ -45,6 +75,9 @@
 #define	CENSUS_TEST_VICTIMS	24
 #define	CENSUS_TEST_SLEEPERS	4	/* on census_test_mutex (#1066) */
 #define	CENSUS_TEST_WAIT_S	10
+#define	CENSUS_TEST_LONGER_S	(QUIET_CENSUS_SECS + 1)	/* than its quiet */
+#define	CENSUS_TEST_STORM_S	2	/* and the storm, less */
+#define	CENSUS_TEST_STORM	2000	/* passes: four times what it asks */
 
 static int		census_test_event;	/* the victims sleep on it */
 static volatile uint32_t census_test_waiting;	/* victims asleep, or about to be */
@@ -220,4 +253,232 @@ census_test(void)
 		       "this thread's mutex into it, held by this thread, "
 		       "%u pointers skipped (#1066)\n", watched,
 		       CENSUS_TEST_SLEEPERS, unreadable);
+}
+
+/* ── What it takes for a stop (#805) ─────────────────────────────── */
+
+static int		census_storm_event;	/* the one that calls waits here */
+static int		census_storm_over;	/* and the test's thread here */
+static int		census_hold_event;	/* nobody signals it */
+static volatile int	census_storm_state;	/* 1 worked, 2 stormed */
+static volatile uint32_t census_storm_worked_ms;
+static volatile uint32_t census_storm_ms;
+static volatile uint32_t census_storm_calls;
+static volatile uint32_t census_storm_passes;
+
+static uint32_t
+census_test_ms(uint64_t since)
+{
+	return (uint32_t) ((rdtsc() - since) / (tsc_hz() / 1000));
+}
+
+/* At work on the boot processor, and then a word to the one that calls. */
+static void
+census_test_worker(void)
+{
+	uint64_t	t0;
+
+	thread_bind(current_thread(), master_processor);
+	thread_block((void (*)(void)) 0);
+	t0 = rdtsc();
+	while (rdtsc() - t0 < CENSUS_TEST_LONGER_S * tsc_hz())
+		cpu_pause();
+	census_storm_worked_ms = census_test_ms(t0);
+	__atomic_store_n(&census_storm_state, 1, __ATOMIC_SEQ_CST);
+	thread_wakeup((event_t) &census_storm_event);
+	thread_terminate_self();
+}
+
+static void
+census_test_called(void *arg)
+{
+	(void) arg;
+}
+
+/*
+ * From another processor: once the worker is done, a call after a call to the
+ * boot processor, which has nothing to run, until its idle loop has gone round
+ * CENSUS_TEST_STORM times.
+ */
+static void
+census_test_caller(void)
+{
+	unsigned long	first, now;
+	uint64_t	t0;
+	uint32_t	calls = 0;
+
+	while (__atomic_load_n(&census_storm_state, __ATOMIC_SEQ_CST) == 0) {
+		assert_wait((event_t) &census_storm_event, FALSE);
+		if (__atomic_load_n(&census_storm_state, __ATOMIC_SEQ_CST) != 0)
+			clear_wait(current_thread(), THREAD_AWAKENED, FALSE);
+		thread_block((void (*)(void)) 0);
+	}
+	(void) quiet_census_said(&first);
+	t0 = rdtsc();
+	do {
+		ipi_call_mask(1ULL << master_cpu, census_test_called, 0);
+		calls++;
+		(void) quiet_census_said(&now);
+	} while (now - first < CENSUS_TEST_STORM &&
+		 rdtsc() - t0 < CENSUS_TEST_STORM_S * tsc_hz());
+	census_storm_ms = census_test_ms(t0);
+	census_storm_calls = calls;
+	census_storm_passes = (uint32_t) (now - first);
+	__atomic_store_n(&census_storm_state, 2, __ATOMIC_SEQ_CST);
+	thread_wakeup((event_t) &census_storm_over);
+	thread_terminate_self();
+}
+
+static void
+census_test_storm(void)
+{
+	thread_t	caller, self = current_thread();
+	processor_t	other = PROCESSOR_NULL;
+	unsigned long	passes;
+	int		i;
+
+	for (i = 0; i < NCPUS; i++) {
+		processor_t p = cpu_to_processor(i);
+
+		if (i != master_cpu && p != PROCESSOR_NULL &&
+		    p->state != PROCESSOR_OFF_LINE)
+			other = p;
+	}
+	if (other == PROCESSOR_NULL) {
+		printf("census_test: [storm] NOT ASKED — one processor: no "
+		       "other calls it (#805)\n");
+		return;
+	}
+	printf("census_test: [storm] starting: a thread at work on processor "
+	       "%d for %llu s, and then calls to it until its idle loop has "
+	       "gone round %u times (#805)\n", master_cpu,
+	       CENSUS_TEST_LONGER_S, CENSUS_TEST_STORM);
+	/* The worker first: with no caller it ends by itself. */
+	if (kernel_thread(kernel_task, census_test_worker,
+			  (char *) 0) == THREAD_NULL ||
+	    (caller = kernel_thread(kernel_task, census_test_caller,
+				    (char *) 0)) == THREAD_NULL) {
+		printf("census_test: [storm] NOT ASKED — a thread could not be "
+		       "made (#805)\n");
+		return;
+	}
+	thread_bind(caller, other);	/* where it wakes, the worker done */
+
+	/* One wait for both: this thread is not to run while they last. */
+	assert_wait((event_t) &census_storm_over, FALSE);
+	thread_set_timeout((int) (CENSUS_TEST_LONGER_S + CENSUS_TEST_WAIT_S) * hz);
+	if (__atomic_load_n(&census_storm_state, __ATOMIC_SEQ_CST) == 2)
+		clear_wait(self, THREAD_AWAKENED, FALSE);
+	thread_block((void (*)(void)) 0);
+	thread_timer_cancel(self);
+
+	if (quiet_census_said(&passes))
+		printf("census_test: [storm] WRONG — %u calls to processor %d in "
+		       "%u ms, after a thread had worked on it for %u ms, were "
+		       "taken for a machine that had stopped (#805)\n",
+		       census_storm_calls, master_cpu, census_storm_ms,
+		       census_storm_worked_ms);
+	else if (census_storm_state != 2 ||
+		 census_storm_passes < CENSUS_TEST_STORM)
+		printf("census_test: [storm] NOT ASKED — %u calls in %u ms sent "
+		       "processor %d's idle loop round %u times, not %u "
+		       "(#805)\n", census_storm_calls, census_storm_ms,
+		       master_cpu, census_storm_passes, CENSUS_TEST_STORM);
+	else
+		printf("census_test: [storm] PASS — %u calls to processor %d in "
+		       "%u ms sent its idle loop round %u times, after a thread "
+		       "had worked on it for %u ms: not a stop (#805)\n",
+		       census_storm_calls, master_cpu, census_storm_ms,
+		       census_storm_passes, census_storm_worked_ms);
+}
+
+static void
+census_test_naps(void)
+{
+	unsigned long	passes;
+	uint64_t	t0 = rdtsc();
+	unsigned	naps = 0;
+
+	printf("census_test: [naps] starting: this thread asleep a tick at a "
+	       "time for %llu s (#805)\n", CENSUS_TEST_LONGER_S);
+	while (rdtsc() - t0 < CENSUS_TEST_LONGER_S * tsc_hz()) {
+		tick_pause();
+		naps++;
+	}
+	printf("census_test: [naps] %s — %u naps in %u ms were %s (#805)\n",
+	       quiet_census_said(&passes) ? "WRONG" : "PASS", naps,
+	       census_test_ms(t0), quiet_census_said(&passes) ?
+	       "taken for a machine that had stopped" : "not a stop");
+}
+
+static void
+census_test_hold(void)
+{
+	thread_t	self = current_thread();
+	unsigned long	passes;
+	uint64_t	t0 = rdtsc();
+
+	printf("census_test: [hold] starting: this thread asleep for %llu s at a "
+	       "stretch, the census held (#805)\n", CENSUS_TEST_LONGER_S);
+	quiet_census_hold();
+	assert_wait((event_t) &census_hold_event, FALSE);
+	thread_set_timeout((int) CENSUS_TEST_LONGER_S * hz);
+	thread_block((void (*)(void)) 0);
+	thread_timer_cancel(self);
+	quiet_census_release();
+	printf("census_test: [hold] %s — one sleep of %u ms was %s (#805)\n",
+	       quiet_census_said(&passes) ? "WRONG" : "PASS",
+	       census_test_ms(t0), quiet_census_said(&passes) ?
+	       "taken for a machine that had stopped" : "not a stop");
+}
+
+/* Bound to the processor that counts, which it wakes each millisecond. */
+static void
+census_test_asker(void)
+{
+	thread_bind(current_thread(), master_processor);
+	for (;;)
+		mutex_pause();
+}
+
+/* -b -S, from the thread that is about to park: the census is to speak. */
+void
+census_stop_test(void)
+{
+	if (kernel_thread(kernel_task, census_test_asker,
+			  (char *) 0) == THREAD_NULL)
+		printf("census_test: [stop] NOT ASKED — a thread could not be "
+		       "made (#805)\n");
+	else
+		printf("census_test: [stop] a kernel thread asks again for ever "
+		       "on processor %d, a millisecond at a time, and this one "
+		       "waits for good: the census is to speak (#805)\n",
+		       master_cpu);
+}
+
+void
+census_quiet_test(void)
+{
+	static const struct {
+		const char	*name;
+		void		(*ask)(void);
+	} asked[] = {
+		{ "storm", census_test_storm },
+		{ "naps", census_test_naps },
+		{ "hold", census_test_hold },
+	};
+	unsigned long	passes;
+	unsigned	i;
+
+	for (i = 0; i < sizeof(asked) / sizeof(asked[0]); i++)
+		if (tsc_hz() == 0)
+			printf("census_test: [%s] NOT ASKED — the TSC has no "
+			       "rate, and the census counts passes alone "
+			       "(#805)\n", asked[i].name);
+		else if (quiet_census_said(&passes))
+			printf("census_test: [%s] NOT ASKED — the census has "
+			       "spoken already, and speaks once (#805)\n",
+			       asked[i].name);
+		else
+			(*asked[i].ask)();
 }

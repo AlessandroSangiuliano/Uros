@@ -36,6 +36,12 @@ extern void	quiet_census_pass(int mycpu);
 extern void	quiet_census_startup(thread_t startup);
 
 /*
+ * #805: whether the census has spoken, and the idle passes it has counted since
+ * boot.  For census_test.
+ */
+extern int	quiet_census_said(unsigned long *passes);
+
+/*
  * The census's walk, under the processor set's lock, for a caller that may
  * sleep (#657: -c).  *watched: the sleepers on `watch', a mutex the caller
  * holds, that the walk followed into it and found held by the caller (#1066).

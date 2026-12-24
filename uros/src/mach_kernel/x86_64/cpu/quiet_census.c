@@ -238,6 +238,14 @@ quiet_work(void)
 	quiet_passes = 0;
 }
 
+/* #805: for census_test: the passes so far, and whether the census has spoken. */
+int
+quiet_census_said(unsigned long *passes)
+{
+	*passes = __atomic_load_n(&quiet_all_passes, __ATOMIC_RELAXED);
+	return __atomic_load_n(&quiet_said, __ATOMIC_RELAXED);
+}
+
 /*
  * #1024: a wait the kernel makes on purpose, with every processor idle and no
  * ring 3 yet -- the time baseline's idle window, ten seconds on the metal --
