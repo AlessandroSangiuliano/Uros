@@ -2,7 +2,8 @@ Kind: ablation
 Issue: #1106
 Takes out: irq_claim_test [7]'s line for a receive right it could not allocate, and makes the refusal happen -- [7] and [8] are given up with no line of their own, the path #1106 was opened on, and only the summary's WRONG is left to say so
 Run: --entry 14 600 -smp 4
-Premise: irq_claim_test: \[7\] [0-9]+:[0-9]+\.[0-7], which this task owns
+Premise: irq_claim_test: \[7\] (NOT ASKED .* )?[0-9]+:[0-9]+\.[0-7], which this task owns
+Note: the premise is a card of the test's own, which [7] asks for before the receive right this patch refuses it.  With one on a board whose card has no message-signalled interrupt, QEMU's default 82540EM, the fixed [7] says "NOT ASKED -- 0:3.0, which this task owns, has no message-signalled interrupt to give", and the ablated one gives up before it can: the premise asked for the line of a card that gave one, and the sweep of 20/12 caught this and read it not askable (#1010)
 Expect: irq_claim_test: [0-9]+ of [0-9]+ message-signalled, mapping, operation, revocation and deadline arms passed -- WRONG
 
 diff --git a/uros/src/tests/irq_claim_test/irq_claim_test.c b/uros/src/tests/irq_claim_test/irq_claim_test.c
