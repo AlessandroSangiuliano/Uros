@@ -5,10 +5,10 @@ Run: --entry 0 300
 Expect: fault-drain cases on fabricated engines, [0-9]+ wrong \(bits: [^)]*; failed mask 4096\) — WRONG
 
 diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu_fault.c b/uros/src/mach_kernel/x86_64/cpu/iommu_fault.c
-index 1163cc8b9..c339824b9 100644
+index a03d47f4d..3a2e5b1a5 100644
 --- a/uros/src/mach_kernel/x86_64/cpu/iommu_fault.c
 +++ b/uros/src/mach_kernel/x86_64/cpu/iommu_fault.c
-@@ -160,14 +160,9 @@ void iommu_fault_sink_record(struct iommu_fault_sink *s,
+@@ -173,15 +173,10 @@ void iommu_fault_sink_record(struct iommu_fault_sink *s,
  	assert(!s->live || hw_lock_held(&iommu_fault_lock));
  	l->ring[l->total % IOMMU_FAULT_LOG] = *f;
  	l->total++;
@@ -18,11 +18,13 @@ index 1163cc8b9..c339824b9 100644
 -	 */
 -	if (f->kind != IOMMU_FAULT_COMMAND)
 -		fault_table_note(&l->table,
--				 s->live ? iommu_group_of(f->source) : f->source,
--				 f->address);
+-				 s->groups != 0
+-				 ? iommu_groups_name(s->groups, f->source)
+-				 : f->source, f->address);
 +	fault_table_note(&l->table,
-+			 s->live ? iommu_group_of(f->source) : f->source,
-+			 f->address);
++			 s->groups != 0
++			 ? iommu_groups_name(s->groups, f->source)
++			 : f->source, f->address);
  	s->found++;
  }
  
