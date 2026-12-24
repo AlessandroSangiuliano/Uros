@@ -65,6 +65,7 @@
 #include <time/tsc_agree.h>	/* #318: the counters against the master's */
 #include <time/time_baseline.h>	/* #1024: the time before the change */
 #include <cpu/census_test.h>	/* #657: -c */
+#include <cpu/quiet_census.h>	/* #805: this thread's running is work */
 #include <uros_development.h>	/* #1067: -c is a development kernel's */
 #include <cpu/clock_pins_test.h>	/* #600: the clock's pins are not a line's */
 #include <trap/refused_fault_test.h>	/* #750: -j */
@@ -693,6 +694,13 @@ machine_processors_ready(void)
 	unsigned	want = (unsigned) real_ncpus;
 	unsigned	got;
 
+	/*
+	 * #805: from here to the way out below the kernel's own checks run, on
+	 * this thread, and they wait on purpose: its running is work to the
+	 * quiet census, which nothing else is before there is a ring 3.
+	 */
+	quiet_census_startup(current_thread());
+
 	current_stack_selftest();
 	got = smp_ap_release_to_scheduler();
 
@@ -1283,6 +1291,7 @@ machine_processors_ready(void)
 			       "was the test (#408)\n");
 			halt_all_cpus(FALSE);
 		}
+		quiet_census_startup(THREAD_NULL);	/* #805 */
 		return;
 	}
 
@@ -1304,6 +1313,7 @@ machine_processors_ready(void)
 
 	/* #1061: the backstop, on the processors that did. */
 	backstop_start();
+	quiet_census_startup(THREAD_NULL);		/* #805 */
 }
 
 /*

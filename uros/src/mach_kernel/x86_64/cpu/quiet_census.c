@@ -171,14 +171,61 @@ static unsigned int	quiet_lock_busy;	/* #657: passes put off */
  */
 static uint64_t	quiet_returns;
 
+/*
+ * 🔴 BUT FOR ONE, WHILE THERE IS NO RING 3 YET (#805): the thread that starts
+ * the kernel.  It makes the kernel's own checks, and they wait on purpose with
+ * every processor idle -- callout_test a second, twice, for a timer's lost
+ * interrupt (#1061), the check of the memory firmware reserves a fifth of a
+ * second three times a device (#610), idle_wake_test ten seconds a tick at a
+ * time (#738).  Nothing reset the count between them, and their sum was quiet
+ * enough: under -I -b omen restarted in callout_test, before bootstrap, and
+ * its log ended with "the boot is over" and nothing WRONG.  Holding the census
+ * in each (quiet_census_hold(), #1024) is for each new check to remember, and
+ * two did not.
+ *
+ * So while the checks run, that thread's having run since the last pass is
+ * work: every switch to it changes the time it is charged (#788), however
+ * short its turn.  One that waits for what never comes runs no more, and is
+ * named after the same quiet as any stop -- which is what -S's boot shows.
+ * machine_processors_ready() gives the thread, and takes it back before
+ * bootstrap; it lives as long as the machine, as the pageout daemon.
+ */
+static thread_t	quiet_startup = THREAD_NULL;
+static int64_t	quiet_startup_ran;
+
+/*
+ * 🔴 AND A CENSUS THAT SPOKE BEFORE CHECKS THAT CAME TO THEIR END WAS WRONG.
+ * It is said, because nothing else says it: without -b the boot goes on, the
+ * census's lines are ones the harness passes over, and in 80 boots of #610's
+ * ablations it had spoken, which it does once, before anything could stop.
+ */
+void
+quiet_census_startup(thread_t startup)
+{
+	__atomic_store_n(&quiet_startup, startup, __ATOMIC_RELEASE);
+	if (startup == THREAD_NULL &&
+	    __atomic_load_n(&quiet_said, __ATOMIC_RELAXED))
+		printf("startup: WRONG — the quiet census took the kernel's own "
+		       "checks for a machine that had stopped, and they came to "
+		       "their end: one of them slept %llu s or more at a stretch "
+		       "and did not hold it (#805)\n", QUIET_CENSUS_SECS);
+}
+
 /* Whether anything worked since this was last asked. */
 static int
 quiet_worked(void)
 {
+	thread_t	startup = __atomic_load_n(&quiet_startup,
+						  __ATOMIC_ACQUIRE);
 	uint64_t	returns = percpu_user_returns();
-	int		worked = returns != quiet_returns;
+	int64_t		ran = startup == THREAD_NULL ? quiet_startup_ran :
+			      __atomic_load_n(&startup->cpu_time,
+					      __ATOMIC_RELAXED);
+	int		worked = returns != quiet_returns ||
+				 ran != quiet_startup_ran;
 
 	quiet_returns = returns;
+	quiet_startup_ran = ran;
 	return worked;
 }
 
@@ -198,6 +245,9 @@ quiet_work(void)
  * restarted omen before bootstrap had run.  So such a wait holds the census:
  * while held it counts no pass, and once released it counts from zero, as
  * after work.  A count, for waits that might nest; cpu 0 reads it in its pass.
+ *
+ * For ONE wait longer than the census's quiet: its thread does not run while
+ * it lasts.  Shorter ones, however many, are work already (quiet_worked()).
  */
 static volatile int	quiet_held;
 
