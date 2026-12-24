@@ -13,6 +13,9 @@ each, then Esc, and compares input_test's last line with what it sent.
     ninja -C uros/build-x86_64-ps2
     scripts/ps2-input-x86_64.py --build uros/build-x86_64-ps2 --kvm
 
+Another build is refused, by the next line, which scripts/ablate.sh reads too:
+Needs: -DOSFMK_BUILD_CHAR_SERVER=ON -DUROS_BUNDLE_PS2=ON
+
 By default each round sends a move and then a key, so that a key comes while
 the mouse's bytes are in the controller's one output buffer: qemu loads the
 keyboard's byte before the mouse's (hw/input/pckbd.c, kbd_update_irq), and
@@ -161,6 +164,8 @@ def main():
     kernel = os.path.join(build, "export/uros/boot/mach_kernel")
     if not os.path.exists(kernel):
         print(f"ps2-input-x86_64: no kernel at {kernel}", file=sys.stderr)
+        return 2
+    if not run_lock.built_as_needed(build, __doc__, "ps2-input-x86_64"):	# #988
         return 2
     if a.rounds < 1:
         print("ps2-input-x86_64: --rounds is at least 1", file=sys.stderr)

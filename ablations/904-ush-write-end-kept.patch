@@ -1,6 +1,8 @@
 Kind: ablation
 Issue: #904
 Takes out: the shell's close of its copy of each pipe's write end -- ush keeps it, so that the reader of "/musl_test pipe-out | /musl_test pipe-count" waits at end of file for a writer that never writes, and its line never comes
+Option: -DOSFMK_BUILD_CHAR_SERVER=ON
+Option: -DUROS_BUNDLE_USH=ON
 Script: scripts/ush-x86_64.py
 Expect: ush-x86_64: '/musl_test pipe-out \| /musl_test pipe-count' never said
 

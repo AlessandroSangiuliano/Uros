@@ -203,3 +203,34 @@ def make_disk(repo, env, who):
           f"{made.returncode}" + (f": {last}" if last else ", saying nothing"),
           file=sys.stderr)
     return False
+
+
+def built_as_needed(build, doc, who):
+    """#988: whether `build' was configured with what DOC's Needs: line asks for;
+    if not, what it lacks said on stderr as WHO's.
+
+    A tool that types at a bundle only another build has -- ush's, input_test's
+    -- booted the default one when it was given the build of the preset, and
+    waited 300 s for a prompt nothing was to print.  It said the boot never
+    reached it, exit 2, which ablate.sh and a sweep read as a boot that could
+    not be made: twelve ablations in the sweep of 20/12.  The line is in the
+    tool's docstring, where a reader finds it, and ablate.sh reads it too and
+    refuses a patch that runs the tool without the Option: lines for it.
+    A build with no CMakeCache.txt cannot be asked, and is booted as it is."""
+    on = ("1", "ON", "YES", "TRUE", "Y")	# CMake's words for an option set
+    needs = next(l for l in doc.splitlines() if l.startswith("Needs: ")).split()[1:]
+    cache = {}
+    try:
+        with open(os.path.join(build, "CMakeCache.txt"), encoding="utf-8") as f:
+            for line in f:			# NAME:TYPE=VALUE
+                name, _, value = line.rstrip("\n").partition("=")
+                cache[name.partition(":")[0]] = value
+    except FileNotFoundError:
+        return True
+    lacks = [o for o in needs			# each is -DNAME=ON
+             if cache.get(o[2:-len("=ON")], "").upper() not in on]
+    if lacks:
+        print(f"{who}: {build} was configured without {' '.join(lacks)}, "
+              "which this script needs: its bundle would not start what is "
+              "typed at", file=sys.stderr)
+    return not lacks

@@ -251,6 +251,23 @@
 #              beside it not askable; an ablated boot alone NOT ASKED is no
 #              miss; and a Premise: that names the check the ablation stands on
 #              passes a fixed boot that shows it, another check NOT ASKED
+#   hostkind   a patch whose Run: gives a guest its HLT and MWAIT, qemu's
+#              -overcommit cpu-pm=on, is refused on a host that is a guest
+#              itself, by its Host: physical, and planned on one that is not
+#              (#1184): each such patch of ablations/, by ablate.sh --plan, over
+#              two files in /proc/cpuinfo's place; nothing is booted
+#   needsbuild ush-x86_64.py and ps2-input-x86_64.py refuse a build without the
+#              bundle each types at, 2, saying what it lacks (#988), and
+#              ablate.sh refuses a patch that runs one without the Option:
+#              lines its Needs: line asks for, by --check and at its plan, and
+#              takes it with them; nothing is booted
+#   handrun    an ablation whose Run: line is written for a person, as the i386
+#              ones' are, is refused at ablate.sh's plan, 2, with the line said,
+#              and planned when it is given run-x86_64.sh's arguments after --
+#              (#975); nothing is booted
+#   sweepjobs  campaign.yml's Plan step, taken from it as it is, gives a sweep
+#              the jobs its patches ask for when it was dispatched with fewer,
+#              and leaves it more than they ask for (#975); nothing is booted
 #
 # Each line ends PASS or WRONG; a check that could not be posed says NOT
 # ASKED.  The boots are entry 6's, which ends as soon as ring 3 has answered --
@@ -288,7 +305,7 @@ BUILD=${UROS_BUILD_DIR:-$REPO/uros/build-x86_64}
 LOCK=/tmp/uros-x86_64-run.lock
 ENTRY=6
 KVM=()
-CHECKS=bystander,signals,lockover,refuse,tools,endstop,orphan,killed,unitstop,mtstop,abstop,jobstop,jobfail,jobnokvm,deafqemu,expectcut,runexpect,klogloss,longline,bundleend,noentry,runend,judgeharness,toolsdisk,refstale,fixedexpect,tries,suiteruns,i386judge,slots,slotsstop,onecommand,walkreads,stayend,bundlepairs,endwrong,flavourlog,i386flavour,keyedpairs,minors,alonecpus,flagtook,judgecounts,notstarted,acceltold,notasked,unaskedarm
+CHECKS=bystander,signals,lockover,refuse,tools,endstop,orphan,killed,unitstop,mtstop,abstop,jobstop,jobfail,jobnokvm,deafqemu,expectcut,runexpect,klogloss,longline,bundleend,noentry,runend,judgeharness,toolsdisk,refstale,fixedexpect,tries,suiteruns,i386judge,slots,slotsstop,onecommand,walkreads,stayend,bundlepairs,endwrong,flavourlog,i386flavour,keyedpairs,minors,alonecpus,flagtook,judgecounts,notstarted,acceltold,notasked,unaskedarm,hostkind,needsbuild,handrun,sweepjobs
 ONLY=$CHECKS
 OUT=$HOME/uros-tests/lifecycle/$(date +%Y%m%d-%H%M%S)
 
@@ -335,6 +352,15 @@ say() {		# CHECK, what was seen, verdict
 wanted() {
 	case ",$ONLY," in *",$1,"*) return 0 ;; esac
 	return 1
+}
+
+# #988: a stand-in for a build with, or without, the bundles the session tools
+# type at: a link to the real build's export, and a cache that has the options
+# at VALUE.
+bundle_build() {	# DIR ON|OFF
+	mkdir -p "$1"
+	ln -sfn "$(realpath "$BUILD")/export" "$1/export"
+	printf "%s:BOOL=$2\n" OSFMK_BUILD_CHAR_SERVER UROS_BUNDLE_USH UROS_BUNDLE_PS2 > "$1/CMakeCache.txt"
 }
 
 # The qemu-system children of a process, from /proc, as run-conditions.sh
@@ -1884,7 +1910,13 @@ if wanted toolsdisk; then
 	TD=$OUT/toolsdisk
 	mkdir -p "$TD"
 	for t in ush-x86_64.py ps2-input-x86_64.py char-roundtrip.py ddb-chora.py rip-sample.py uart-stall.py; do
-		UROS_GRUB_I386_PC="$TD/no-grub" python3 "$REPO/scripts/$t" --build "$BUILD" > "$TD/$t.out" 2>&1
+		tb=$BUILD
+		case $t in
+		ush-x86_64.py|ps2-input-x86_64.py)	# #988: they refuse one without their bundle first
+			tb=$TD/$t.build
+			bundle_build "$tb" ON ;;
+		esac
+		UROS_GRUB_I386_PC="$TD/no-grub" python3 "$REPO/scripts/$t" --build "$tb" > "$TD/$t.out" 2>&1
 		trc=$?
 		if [ $trc = 2 ] && grep -q 'make-disk-x86_64.sh could not make the disk' "$TD/$t.out"; then
 			say "toolsdisk $t" "a disk make-disk-x86_64.sh could not make: exit 2, the tool saying so" PASS
@@ -3569,6 +3601,178 @@ if wanted unaskedarm; then
 	else
 		say "unaskedarm job" "the line ci/job.sh's sweep looks for, \"${line:-none}\", is not in the two runs that were not asked alone ($UA)" WRONG
 	fi
+fi
+
+# ── hostkind ──────────────────────────────────────────────────────────
+# #1184: KVM on GitHub's Intel runners, which are guests themselves, stopped at
+# every boot given -overcommit cpu-pm=on, 5 of 5, and on 20/12 ran no guest
+# after one, so that a sweep read eight ablations NOT CAUGHT by boots that
+# printed nothing and never asked forty.  Host: physical keeps such a patch off
+# a host whose processors say `hypervisor'.  Every patch whose Run: has the
+# option is planned over two files in /proc/cpuinfo's place, one of a guest's
+# processor and one of a physical one's, Intel's both, since
+# 738-wake-without-the-store asks for Intel's as well: refused, 2, naming its
+# Host:, over the first, and planned, 0, over the second -- a refusal alone
+# would be another line's.  A patch that gives the option without the line is
+# WRONG here, before a sweep boots it.
+if wanted hostkind; then
+	HK=$OUT/hostkind
+	mkdir -p "$HK"
+	printf 'vendor_id\t: GenuineIntel\nflags\t\t: fpu vme sse2 vmx monitor hypervisor lahf_lm\n' > "$HK/guest"
+	printf 'vendor_id\t: GenuineIntel\nflags\t\t: fpu vme sse2 vmx monitor lahf_lm\n' > "$HK/physical"
+	hk_patches=$(grep -l '^Run:.*cpu-pm=on' "$REPO"/ablations/*.patch)
+	[ -n "$hk_patches" ] || say hostkind "no patch of ablations/ gives a guest its HLT and MWAIT" "NOT ASKED"
+	for p in $hk_patches; do
+		n=$(basename "$p" .patch)
+		for h in guest physical; do
+			UROS_ABLATE_CPUINFO="$HK/$h" UROS_ABLATE_REF_BUILD="$BUILD" \
+				"$REPO/scripts/ablate.sh" --plan --accel kvm "$p" > "$HK/$n-$h.out" 2>&1
+			echo $? > "$HK/$n-$h.rc"
+		done
+		grc=$(cat "$HK/$n-guest.rc") prc=$(cat "$HK/$n-physical.rc")
+		if [ "$prc" != 0 ]; then
+			say "hostkind $n" "on a physical host it was not planned either: exit $prc, $(tail -n 1 "$HK/$n-physical.out") ($HK), so a refusal on a guest would say nothing" "NOT ASKED"
+		elif [ "$grc" = 2 ] && grep -q 'is asked on a host that is physical (its Host:), and this one is not' "$HK/$n-guest.out"; then
+			say "hostkind $n" "refused, 2, on a host that is a guest itself, naming its Host:, and planned on one that is not" PASS
+		else
+			say "hostkind $n" "on a host that is a guest itself: exit $grc, $(grep -m1 -E '^ablate: (plan|.*Host:)' "$HK/$n-guest.out" | cut -c1-150) ($HK/$n-guest.out)" WRONG
+		fi
+	done
+fi
+
+# ── needsbuild ────────────────────────────────────────────────────────
+# #988: ush-x86_64.py and ps2-input-x86_64.py type at a bundle that only a build
+# configured for it starts, and the patches that run them said so in a Note at
+# the most: the sweep of 20/12 gave twelve the preset's build, and each waited
+# 300 s for a prompt nothing was to print and was said not to have run.  What a
+# script needs is in a Needs: line of its own now, which it asks its build and
+# ablate.sh asks the patch:
+#   SCRIPT      over a stand-in whose cache has the options off: refused, 2,
+#               naming its bundle's.  UROS_GRUB_I386_PC names no GRUB, so that
+#               one which did not refuse would end at its disk, and boot
+#               nothing;
+#   check       a probe that runs ush-x86_64.py and has no Option: line: refused
+#               by ablate.sh --check, 2, naming the option;
+#   plan        and at its plan;
+#   options     the same probe with the two lines: planned, 0, since a refusal
+#               alone could be another line's.
+if wanted needsbuild; then
+	NB=$OUT/needsbuild
+	mkdir -p "$NB"
+	bundle_build "$NB/build" OFF
+	for t in ush-x86_64.py:UROS_BUNDLE_USH ps2-input-x86_64.py:UROS_BUNDLE_PS2; do
+		o=${t#*:} t=${t%%:*}
+		UROS_GRUB_I386_PC="$NB/no-grub" python3 "$REPO/scripts/$t" --build "$NB/build" > "$NB/$t.out" 2>&1
+		nrc=$?
+		if [ $nrc = 2 ] && grep -q "was configured without .*-D$o=ON" "$NB/$t.out"; then
+			say "needsbuild $t" "a build without its bundle: refused, 2, naming $o" PASS
+		else
+			say "needsbuild $t" "a build without its bundle: exit $nrc, $(tail -n 1 "$NB/$t.out" | cut -c1-150) ($NB/$t.out)" WRONG
+		fi
+	done
+	cp "$REPO/ablations/README.md" "$NB/readme.new"
+	echo "needsbuild probe" >> "$NB/readme.new"
+	for k in without with; do
+		{
+			printf '%s\n' 'Kind: ablation' 'Issue: #988' \
+				"Takes out: nothing -- harness-lifecycle-check.sh's probe for needsbuild, which runs ush-x86_64.py $k the options it needs"
+			[ $k = without ] || printf 'Option: %s\n' -DOSFMK_BUILD_CHAR_SERVER=ON -DUROS_BUNDLE_USH=ON
+			printf '%s\n' 'Script: scripts/ush-x86_64.py' 'Expect: never' ''
+			diff -u --label a/ablations/README.md --label b/ablations/README.md \
+				"$REPO/ablations/README.md" "$NB/readme.new" |
+				sed '1i diff --git a/ablations/README.md b/ablations/README.md'
+		} > "$NB/$k.patch"
+	done
+	nb_said='scripts/ush-x86_64.py, as the (fixed|ablated) arm has it over [0-9a-f]*, needs a build with -DOSFMK_BUILD_CHAR_SERVER=ON \(its Needs: line\), and no Option: line'
+	for k in check plan; do
+		"$REPO/scripts/ablate.sh" --$k "$NB/without.patch" > "$NB/$k.out" 2>&1
+		nrc=$?
+		if [ $nrc = 2 ] && grep -E -q "$nb_said" "$NB/$k.out"; then
+			say "needsbuild $k" "a patch that runs ush-x86_64.py with no Option: line: refused by --$k, 2, naming the option" PASS
+		else
+			say "needsbuild $k" "a patch that runs ush-x86_64.py with no Option: line: --$k's exit $nrc, $(tail -n 1 "$NB/$k.out" | cut -c1-150) ($NB/$k.out)" WRONG
+		fi
+	done
+	"$REPO/scripts/ablate.sh" --plan "$NB/with.patch" > "$NB/options.out" 2>&1
+	nrc=$?
+	if [ $nrc = 0 ]; then
+		say "needsbuild options" "the same patch with the two Option: lines: planned, 0" PASS
+	else
+		say "needsbuild options" "the same patch with the two Option: lines: exit $nrc, $(tail -n 1 "$NB/options.out" | cut -c1-150) ($NB/options.out)" WRONG
+	fi
+fi
+
+# ── handrun ───────────────────────────────────────────────────────────
+# #975: 21 ablations are run by hand, with i386's harness, and their Run: line
+# says how to whoever does: "i386 -- scripts/suite-i386.sh -r bundle-kvm-4".
+# ablate.sh gave the line to run-x86_64.sh once both arms were built, and
+# "'i386' is not a number" came back from it, a run not made, 3, in seven or
+# eight of the eight jobs of each sweep of every patch.  ci/job.sh leaves them
+# out of such a sweep, which merge-test-x86_64.sh -P asks; that ablate.sh
+# refuses one is asked here, of the first of them, and beside it that the
+# arguments given after -- are taken in the line's place: the refusal is the
+# line's and not the patch's.
+if wanted handrun; then
+	HR=$OUT/handrun
+	mkdir -p "$HR"
+	hr_patch=""
+	for p in "$REPO"/ablations/*.patch; do
+		grep -q '^Run:[[:space:]]*[^-[:space:]]' "$p" && grep -qx 'Kind: ablation' "$p" && { hr_patch=$p; break; }
+	done
+	if [ -z "$hr_patch" ]; then
+		say handrun "no ablation has a Run: line written for a person" "NOT ASKED"
+	else
+		n=$(basename "$hr_patch" .patch)
+		"$REPO/scripts/ablate.sh" --plan "$hr_patch" > "$HR/line.out" 2>&1
+		hrc=$?
+		"$REPO/scripts/ablate.sh" --plan "$hr_patch" -- --entry 14 > "$HR/given.out" 2>&1
+		grc=$?
+		if [ $hrc = 2 ] && grep -q 'the Run: line is written for a person, not for run-x86_64.sh (#975): "i386' "$HR/line.out"; then
+			say "handrun line" "$n, whose Run: line is a person's: refused at its plan, 2, the line said" PASS
+		else
+			say "handrun line" "$n, whose Run: line is a person's: exit $hrc, $(tail -n 1 "$HR/line.out" | cut -c1-150) ($HR/line.out)" WRONG
+		fi
+		if [ $grc = 0 ]; then
+			say "handrun given" "$n given --entry 14 after --: planned, 0" PASS
+		else
+			say "handrun given" "$n given --entry 14 after --: exit $grc, $(tail -n 1 "$HR/given.out" | cut -c1-150) ($HR/given.out)" WRONG
+		fi
+	fi
+fi
+
+# ── sweepjobs ─────────────────────────────────────────────────────────
+# #975: a sweep dispatched with eight jobs outgrew them: with 107 patches a job
+# on 06/12 one was cut by its limit, with 114 on 13/12 three.  job.sh's plan
+# says how many jobs the patches ask for, and campaign.yml's Plan step reads it:
+# the step's own shell is taken from the workflow here, and run as GitHub runs
+# it, bash -e, over a sweep of two patches:
+#   raised  dispatched with one job, at one patch a job: two, the matrix [1,2];
+#   kept    dispatched with two, at two patches a job, which ask for one: two.
+if wanted sweepjobs; then
+	SJ=$OUT/sweepjobs
+	mkdir -p "$SJ"
+	awk '/^      - name: Plan$/ { step = 1 }
+	     step && /^        run: \|$/ { body = 1; next }
+	     body && !/^          / && !/^$/ { exit }
+	     body { print substr($0, 11) }' "$REPO/.github/workflows/campaign.yml" > "$SJ/plan.sh"
+	for k in raised:1:1 kept:2:2; do
+		per=${k##*:} jobs=${k%:*}
+		jobs=${jobs#*:} k=${k%%:*}
+		: > "$SJ/$k.output"
+		(cd "$REPO" && env JOBS="$jobs" UROS_SWEEP_PER_JOB="$per" EVENT=workflow_dispatch NIGHTLY=false \
+			ROUNDS= ENTRIES= SMP= MODE= ABLATE= BOOTS= MINUTES= \
+			SWEEP="765-char-test-uncounted 769-merge-test-names-a-rotted-patch" \
+			GITHUB_OUTPUT="$SJ/$k.output" GITHUB_STEP_SUMMARY="$SJ/$k.summary" \
+			UROS_ABLATE_REF_BUILD="$BUILD" bash -e "$SJ/plan.sh") > "$SJ/$k.out" 2>&1
+		jrc=$?
+		if [ $jrc = 0 ] && grep -qx 'jobs=2' "$SJ/$k.output" && grep -qx 'matrix=\[1,2\]' "$SJ/$k.output"; then
+			say "sweepjobs $k" "two patches at $per a job at the most, dispatched with $jobs: two jobs" PASS
+		elif [ $jrc = 0 ] && [ -s "$SJ/plan.sh" ]; then
+			say "sweepjobs $k" "two patches at $per a job at the most, dispatched with $jobs: $(grep -m1 '^matrix=' "$SJ/$k.output" || echo 'no matrix') ($SJ/$k.out)" WRONG
+		else
+			say "sweepjobs $k" "the Plan step could not be run: exit $jrc, $(tail -n 1 "$SJ/$k.out" | cut -c1-150) ($SJ/$k.out)" "NOT ASKED"
+		fi
+	done
 fi
 
 echo "lifecycle: $pass PASS, $wrong WRONG, $unasked NOT ASKED -- $OUT"

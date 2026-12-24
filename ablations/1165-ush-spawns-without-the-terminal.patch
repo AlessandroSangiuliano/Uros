@@ -2,6 +2,8 @@ Kind: ablation
 Issue: #1165
 Takes out: ush's tcsetpgrp action for a foreground job's first command -- the spawned child runs with the shell's group in the terminal's foreground until the shell gives it the terminal, as a spawn without posix_spawn_file_actions_addtcsetpgrp_np() leaves it, and fg-probe finds a group not its own there
 Over: 1165-widen-shell-gives-terminal-late.patch
+Option: -DOSFMK_BUILD_CHAR_SERVER=ON
+Option: -DUROS_BUNDLE_USH=ON
 Script: scripts/ush-x86_64.py
 Expect: ush-x86_64: '/musl_test fg-probe' never said
 
