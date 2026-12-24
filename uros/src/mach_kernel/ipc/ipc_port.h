@@ -176,9 +176,7 @@
 #include <ipc/ipc_table.h>
 #include <ipc/ipc_thread.h>
 #include <ipc/ipc_types.h>
-#include <kern/thread_pool.h>
 #include <ipc/ipc_entry.h>
-#include <kern/rpc_common.h>
 #include <kern/rcu.h>		/* #940: struct urmach_rcu_head */
 
 /*
@@ -202,11 +200,8 @@ typedef unsigned int ipc_port_flags_t;
 
 struct ipc_port {
 
-	/*
-	 * Initial sub-structure in common with ipc_pset and rpc_port
-	 * First element is an ipc_object
-	 */
-	struct rpc_common_data port_comm;
+	/* In common with ipc_pset, and first: see ipc/ipc_object.h */
+	struct ipc_common port_comm;
 
 	union {
 		struct ipc_space *receiver;
@@ -277,14 +272,12 @@ struct ipc_port {
 };
 
 
-#define ip_object		port_comm.rcd_comm.icd_object
+#define ip_object		port_comm.ic_object
 #define ip_references		ip_object.io_references
 #define ip_bits			ip_object.io_bits
-#define ip_kobject		port_comm.rcd_comm.icd_kobject
-#define ip_subsystem		port_comm.rcd_comm.icd_subsystem
-#define ip_receiver_name	port_comm.rcd_comm.icd_receiver_name
-
-#define ip_thread_pool		port_comm.rcd_thread_pool
+#define ip_kobject		port_comm.ic_kobject
+#define ip_subsystem		port_comm.ic_subsystem
+#define ip_receiver_name	port_comm.ic_receiver_name
 
 #define	ip_receiver		data.receiver
 #define	ip_destination		data.destination

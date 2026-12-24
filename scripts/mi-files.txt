@@ -83,7 +83,6 @@ kern/task.c
 kern/task_swap.c
 kern/thread.c
 kern/thread_act.c
-kern/thread_pool.c
 kern/thread_swap.c
 kern/timer.c
 kern/version.c

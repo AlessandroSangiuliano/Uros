@@ -103,43 +103,48 @@
 #include <kern/etap_macros.h>
 #include <kern/waker_track.h>
 #include <machine/thread_act.h>
-#include <kern/thread_pool.h>
 
-/* Here is a description of the states an thread_activation may be in.
+#if	MACH_ASSERT
+/*
+ * Debugging support - "watchacts", a patchable selective trigger
+ */
+extern unsigned int watchacts;	/* debug printf trigger */
+#define WA_SCHED	0x001	/* kern/sched_prim.c	*/
+#define WA_THR		0x002	/* kern/thread.c	*/
+#define WA_ACT_LNK	0x004	/* kern/thread_act.c act mgmt	*/
+#define WA_ACT_HDLR	0x008	/* kern/thread_act.c act hldrs	*/
+#define WA_TASK		0x010	/* kern/task.c		*/
+#define WA_BOOT		0x020	/* bootstrap,startup.c	*/
+#define WA_PCB		0x040	/* machine/pcb.c	*/
+#define WA_PORT		0x080	/* ports + port sets	*/
+#define WA_EXIT		0x100	/* exit path		*/
+#define WA_SWITCH	0x200	/* context switch (!!)	*/
+#define WA_STATE	0x400	/* get/set state  (!!)	*/
+#define WA_ALL		(~0)
+#endif	/* MACH_ASSERT */
+
+/* Here is a description of the states a thread_activation may be in.
  *
  * An activation always has a valid task pointer, and it is always constant.
  * The activation is only linked onto the task's activation list until
  * the activation is terminated.
  *
- * An activation is in use or not, depending on whether its thread
- * pointer is nonzero.  If it is not in use, it is just sitting idly
- * waiting to be used by a thread.  The thread holds a reference on
- * the activation while using it.
- *
- * An activation lives on an thread_pool if its pool_port pointer is nonzero.
- * When in use, it can still live on an thread_pool, but it is not actually
- * linked onto the thread_pool's list of available activations.  In this case,
- * the act will return to its thread_pool as soon as it becomes unused.
+ * An activation is one thread's, and the thread runs on no other (#1072):
+ * thread_create_in() puts the two together, and the thread holds a
+ * reference on the activation until the reaper takes it from it.  Only an
+ * activation whose thread is not made yet, or could not be, has none.
  *
  * An activation is active until thread_terminate is called on it;
  * then it is inactive, waiting for all references to be dropped.
- * Future control operations on the terminated activation will fail,
- * with the exception that act_yank still works if the activation is
- * still on an RPC chain.  A terminated activation always has null
- * thread and pool_port pointers.
+ * Future control operations on the terminated activation will fail.
  *
  * An activation is suspended when suspend_count > 0.
- * A suspended activation can live on an thread_pool, but it is not
- * actually linked onto the thread_pool while suspended.
  *
  * Locking note:  access to data relevant to scheduling state (user_stop_count,
- * suspend_count, handlers, special_handler) is controlled by the combination
- * of locks acquired by act_lock_thread().  That is, not only must act_lock()
- * be held, but RPC through the activation must be frozen (so that the
- * thread pointer doesn't change).  If a shuttle is associated with the
- * activation, then its thread_lock() must also be acquired to change these
- * data.  Regardless of whether a shuttle is present, the data must be
- * altered at splsched().
+ * suspend_count, handlers, special_handler) is controlled by the two locks
+ * act_lock_thread() acquires, the activation's and its thread's rpc_lock().
+ * To change these data the thread's thread_lock() must be held as well, and
+ * splsched(), whether there is a thread or not.
  */
 
 typedef struct ReturnHandler {
@@ -180,28 +185,13 @@ typedef struct thread_activation {
 	struct task	*task;
 	vm_map_t	map;		/* cached current map */
 
-	/*** thread_pool-related stuff ***/
-	/* Port containing the thread_pool this activation normally lives
-	 * on, zero if none.  The port (really the thread_pool) holds a
-	 * reference to the activation as long as this is nonzero (even when
-	 * the activation isn't actually on the thread_pool's list).
-	 */
-	struct ipc_port	*pool_port;
-
-	/* Link on the thread_pool's list of activations.
-	 * The activation is only actually on the thread_pool's list
-	 * (and hence this is valid) when not in use (thread == 0) and
-	 * not suspended (suspend_count == 0).
-	 */
-	struct thread_activation *thread_pool_next;
-
 	/* User stack location and size for initialization on migrating RPCs */
 	vm_offset_t	user_stack;
 	vm_size_t	user_stack_size;
 
 	/*** Thread linkage ***/
-	/* Shuttle using this activation, zero if not in use.  The shuttle
-	 * holds a reference on the activation while this is nonzero.
+	/* The thread this activation is of, zero before it has one.  The
+	 * thread holds a reference on the activation.
 	 */
 	struct thread_shuttle	*thread;
 
@@ -398,8 +388,6 @@ extern void		thread_hold(thread_act_t);
 extern void		act_init(void);
 extern kern_return_t	act_create_kernel(task_t, vm_offset_t, vm_size_t,
 					  thread_act_t *);
-extern kern_return_t	act_set_thread_pool(thread_act_t, ipc_port_t);
-extern kern_return_t	act_locked_act_set_thread_pool(thread_act_t, ipc_port_t);
 extern kern_return_t	thread_get_special_port(thread_act_t, int,
 					ipc_port_t *);
 extern kern_return_t	thread_set_special_port(thread_act_t, int,

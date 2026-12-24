@@ -1040,7 +1040,7 @@ thread_terminate_self(void)
 		}
 
 		/*
-		 * Make act inactive iff it was born as a base activation.
+		 * Make the activation inactive.
 		 *
 		 * #414: with the locks act_disable_task_locked() says it wants.
 		 * It drops a reference, and with none held that was a plain
@@ -1048,7 +1048,7 @@ thread_terminate_self(void)
 		 * activation under them.
 		 */
 		(void) act_lock_thread(thr_act);
-		if( thr_act->active && (thr_act->pool_port == IP_NULL))
+		if( thr_act->active )
 			act_disable_task_locked( thr_act );
 		act_unlock_thread(thr_act);
 		task_unlock( task );
@@ -1089,7 +1089,7 @@ thread_terminate_self(void)
 /*
  * Create a new thread in the specified activation (i.e. "populate" the
  * activation).  The activation can be either user or kernel, but it must
- * be brand-new: no thread, no pool_port, nobody else knows about it.
+ * be brand-new: no thread, nobody else knows about it.
  * Doesn't start the thread running; use thread_setrun to start it.
  */
 kern_return_t
@@ -1176,7 +1176,6 @@ thread_create_in(thread_act_t thr_act, void (*start_pos)(void),
 
 	/* Attach the thread to the activation.  */
 	assert(!thr_act->thread);
-	assert(!thr_act->pool_port);
 	/* Synchronize with act_lock_thread() et al. */
 	act_lock(thr_act);
 	act_locked_act_reference(thr_act);	/* Thread holds a ref to the thr_act */
@@ -1273,11 +1272,10 @@ thread_create_in(thread_act_t thr_act, void (*start_pos)(void),
 		 * in #934's A/Bs on OMEGA.
 		 *
 		 * This leaves the activation exactly as the early failure
-		 * (thread_machine_create()) does: no thread.  act_detach() is
-		 * not used -- it assumes a thread_pool this fresh activation
-		 * has not got, and asserts.  So the two links act_attach() set
-		 * are cleared by hand, and the reference the thread took on the
-		 * activation (act_locked_act_reference()) is given back.
+		 * (thread_machine_create()) does: no thread.  The two links
+		 * act_attach() set are cleared, and the reference the thread
+		 * took on the activation (act_locked_act_reference()) is given
+		 * back.
 		 */
 		act_lock(thr_act);
 		new_thread->top_act = THR_ACT_NULL;
@@ -1307,7 +1305,7 @@ thread_create_in(thread_act_t thr_act, void (*start_pos)(void),
 	 * with no thread yet.  Here the thread is attached and the task is
 	 * still active (checked just above, under this same task lock), so
 	 * every activation reachable through the list has a thread -- the
-	 * property those walks assume for activations with no pool_port.
+	 * property those walks assume.
 	 */
 	mutex_lock(&parent_task->act_list_lock);
 	thr_act->thr_acts.next = parent_task->thr_acts.next;
@@ -2046,7 +2044,6 @@ reaper_thread(void)
 	for (;;) {
 		register thread_t	thread;
 		thread_act_t		thr_act;
-		struct ipc_port		*pool_port;
 		spl_t			s;
 
 		s = splsched();
@@ -2077,13 +2074,10 @@ reaper_thread(void)
 					);
 #endif	/* MACH_ASSERT */
 
-			act_locked_act_reference(thr_act);
-			pool_port = thr_act->pool_port;
-
 			/*
 			 * 🔴 THE SHUTTLE LETS GO OF ITS ACTIVATION HERE (#749).
 			 *
-			 * The second act_deallocate() below drops "the reference
+			 * The act_deallocate() below drops "the reference
 			 * held by the thread": the shuttle's, on its activation.
 			 * The shuttle's pointer goes with it.  Left set, top_act
 			 * outlived the activation whenever someone else held the
@@ -2094,22 +2088,14 @@ reaper_thread(void)
 			 * which that thread met as #749's panic at its next switch;
 			 * processor_set_things() and the swapper walk shuttles and
 			 * follow the same pointer.  Unlinked under the two locks
-			 * thread_lock_act() took, as act_detach() unlinks one.
+			 * thread_lock_act() took, and those let go by name:
+			 * thread_unlock_act() finds the activation through the
+			 * pointer that is gone.
 			 */
 			thread->top_act = thr_act->lower;
 
-			/*
-			 * Replace `act_unlock_thread()' with individual
-			 * calls.  (`act_detach()' can change fields used
-			 * to determine which locks are held, confusing
-			 * `act_unlock_thread()'.)
-			 */
 			rpc_unlock(thread);
-			if (pool_port != IP_NULL) ip_unlock(pool_port);
 			act_unlock(thr_act);
-
-			/* Remove the reference held by a rooted thread */
-			if (pool_port == IP_NULL) act_deallocate(thr_act);
 
 			/* Remove the reference held by the thread: */
 			act_deallocate(thr_act);

@@ -25,8 +25,7 @@
 
 #if	UROS_DEVELOPMENT
 /*
- * A thread has one activation, its own, with nothing above or below it and in
- * no pool.
+ * A thread has one activation, its own, with nothing above or below it.
  *
  * OSF's migrating RPC ran a client's shuttle on a server's activation, pushed
  * on the shuttle's chain and taken from a port's pool.  Nothing does since
@@ -38,7 +37,7 @@
  * which reads the activation: a null one is said too, and is not a page fault
  * at a small address.
  *
- * Development kernels alone: five loads and five compares at a switch.
+ * Development kernels alone: four loads and four compares at a switch.
  */
 extern void	thread_activation_wrong(thread_t thread, const char *field)
 			__attribute__((__cold__));
@@ -56,8 +55,6 @@ thread_activation_check(thread_t thread)
 		thread_activation_wrong(thread, "lower");
 	if (act->higher != THR_ACT_NULL)
 		thread_activation_wrong(thread, "higher");
-	if (act->pool_port != 0)
-		thread_activation_wrong(thread, "pool_port");
 }
 #else	/* UROS_DEVELOPMENT */
 #define	thread_activation_check(thread)	((void) 0)

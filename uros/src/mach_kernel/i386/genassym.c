@@ -129,7 +129,6 @@
 #include <kern/task.h>
 #include <kern/lock.h>
 #include <kern/thread_act.h>
-#include <kern/thread_pool.h>
 #include <ipc/ipc_space.h>
 #include <ipc/ipc_port.h>
 #include <ipc/ipc_pset.h>

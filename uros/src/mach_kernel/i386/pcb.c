@@ -1162,12 +1162,6 @@ void act_machine_init(void)
 
 	/* Good to verify this once */
 	assert( THREAD_MACHINE_STATE_MAX <= THREAD_STATE_MAX );
-
-	/*
-	 * If we start using kernel activations,
-	 * would normally create kernel_thread_pool here,
-	 * populating it from the act_zone
-	 */
 }
 
 kern_return_t
@@ -1281,13 +1275,6 @@ dump_act(thread_act_t thr_act)
 	       thr_act, thr_act->ref_count,
 	       thr_act->thread, thr_act->thread ? thr_act->thread->ref_count:0,
 	       thr_act->task,   thr_act->task   ? thr_act->task->ref_count : 0);
-
-	if (thr_act->pool_port) {
-	    thread_pool_t actpp = &thr_act->pool_port->ip_thread_pool;
-	    printf("\tpool(acts_p=%p, waiting=%d) pool_next %p\n",
-		actpp->thr_acts, actpp->waiting, thr_act->thread_pool_next);
-	}else
-	    printf("\tno thread_pool\n");
 
 	printf("\tsusp=%d user_stop=%d active=%x ast=%x\n",
 		       thr_act->suspend_count, thr_act->user_stop_count,

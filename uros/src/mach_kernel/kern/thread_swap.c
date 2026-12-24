@@ -336,127 +336,6 @@ void thread_swapin(
 }
 
 /*
- *	thread_swapin_blocking: [exported]
- *
- *	Mimic thread_swapin(), but block if swapin of our target thread
- *	has already been initiated, and call thread_doswapin() directly
- *	(instead of via swapin thread) if we initiate it ourself.
- *
- *	Locking: if thr_act is on an RPC chain, the rpc_lock() for the
- *	attached shuttle is held; otherwise both the act_lock() for
- *	thr_act plus the ip_lock() for its thread_pool port are held.
- *	NB:  if thr_act is attached to a thread, thread_lock() controls
- *	access to thr_act's swap_state.
- */
-boolean_t thread_swapin_blocking(
-	thread_act_t	thr_act)
-{
-	spl_t		s = 0;
-	thread_t	thread, othread;
-
-#define lock_swap_state(thr_act)		\
-MACRO_BEGIN					\
-	if (thr_act->thread) {			\
-		s = splsched();			\
-		thread_lock(thr_act->thread);	\
-	}					\
-MACRO_END
-
-#define unlock_swap_state(thr_act)		\
-MACRO_BEGIN					\
-	if (thr_act->thread) {			\
-		thread_unlock(thr_act->thread);	\
-		splx(s);			\
-	}					\
-MACRO_END
-
-	for (thread = thr_act->thread; ; ) {
-		lock_swap_state(thr_act);
-		switch (thr_act->swap_state & TH_SW_STATE) {
-		case TH_SW_OUT:
-			/*
-			 * Swapped all the way out -- start it back in.
-			 */
-			thr_act->swap_state = TH_SW_COMING_IN;
-			unlock_swap_state(thr_act);
-			if (thread)
-				rpc_unlock(thread);
-			else {
-				ip_unlock(thr_act->pool_port);
-				act_unlock(thr_act);
-			}
-			thread_doswapin(thr_act);
-		relock:
-			othread = thread;
-			thread = act_lock_thread(thr_act);
-			/*
-			 * We may resume with a shuttle attached
-			 * after blocking with no shuttle attached,
-			 * but should never move between shuttles.
-			 */
-			if (othread && thread != othread)
-				panic("thread_swapin_blocking: act moved");
-			if (othread) {
-				/*
-				 * XXX - don't care about this ip_lock (taken
-				 * by act_lock_thread() if pool_port non-null)
-				 */
-				if (thr_act->pool_port)
-				    	ip_unlock(thr_act->pool_port);
-				act_unlock(thr_act);
-			}
-			else if (thread) {
-				/*
-				 * XXX - don't care about this rpc_lock (taken
-				 * by act_lock_thread() if thread non-null)
-				 */
-				rpc_unlock(thr_act->thread);
-			}
-			break;
-
-		case TH_SW_GOING_OUT:
-			/*
-			 * Not out yet -- have to wait till it is, then queue
-			 * it for swapin.
-			 */
-			thr_act->swap_state = TH_SW_WANT_IN;
-
-			/* fall-through */
-
-		case TH_SW_WANT_IN:
-		case TH_SW_COMING_IN:
-			/*
-			 * On its way back -- wait for it to get here.
-			 */
-			assert_wait((event_t)&thr_act->swap_state, FALSE);
-			unlock_swap_state(thr_act);
-			if (thread)
-				rpc_unlock(thread);
-			else {
-				ip_unlock(thr_act->pool_port);
-				act_unlock(thr_act);
-			}
-			thread_block((void (*)(void))0);
-			goto relock;
-			break;
-
-		default:
-			/*
-			 * Swapped in or not swappable -- finally!
-			 */
-			unlock_swap_state(thr_act);
-			return (TRUE);
-		}
-		if (!thr_act->active)
-			break;	/* out of loop -- don'tcha love C? */
-	}
-	return (FALSE);
-}
-
-#undef	lock_swap_state
-#undef	unlock_swap_state
-
-/*
  *	thread_doswapin: [exported]
  *
  *	Swapin the specified thread, if it should be runnable, then put
@@ -812,8 +691,6 @@ void swapout_threads(
 	}
 }
 
-boolean_t thread_swapout_empty_acts = FALSE;
-
 void swapout_scan(void); /* forward */
 
 /*
@@ -885,22 +762,8 @@ restart:
 					    !thr_act->active) {
 						swap_it = FALSE;
 					}
-				} else {
-					if (! thread_swapout_empty_acts) {
-						splx(s);
-						act_unlock_thread(thr_act);
-						thr_act = (thread_act_t)
-							queue_next(&thr_act->thr_acts);
-						continue;
-					}
-					if (thr_act->swap_state == TH_SW_IN &&
-					    thr_act->active &&
-					    thr_act->thread_pool_next) {
-						swap_it = TRUE;
-					} else {
-						swap_it = FALSE;
-					}
-				}
+				} else
+					swap_it = FALSE;
 				if (swap_it) {
 					thr_act->swap_state = TH_SW_GOING_OUT;
 					if (thread != THREAD_NULL) {

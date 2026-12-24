@@ -109,7 +109,6 @@
 #include <mach/vm_prot.h>
 #include <kern/task.h>
 #include <kern/thread_act.h>
-#include <kern/thread_pool.h>
 #include <mach/mach_server.h>
 #include <mach/mach_port_server.h>
 #include <vm/vm_map.h>
@@ -1737,17 +1736,17 @@ thread_activation_create(task_t task, mach_port_t name,
 			 thread_act_t *new_act)
 {
 	/*
-	 * 🔴 REFUSED, ON EVERY TARGET (#783).  An empty activation is the
-	 * waiting room of a migrating RPC, and traps 35 and 36, the RPC
-	 * itself, are not_implemented: nothing could ever come to one.  What
-	 * it could do was be any task's to make -- the routine is in
-	 * mach_port.defs, and libmach has its stub -- and an activation with
-	 * no thread behind it is read through by thread_policy() and by any
-	 * call written since OSF without the empty case in mind, while the
-	 * user_stack it was given was asked of by an assert: a zero stopped
-	 * the machine.  So none is made.  The pools and act_set_thread_pool()
-	 * stay where they are, unreachable from ring 3, with the rest of the
-	 * machinery.
+	 * 🔴 REFUSED, ON EVERY TARGET (#783).  An empty activation was the
+	 * waiting room of OSF's migrating RPC, whose traps, 35 and 36, are
+	 * not_implemented and whose machinery is gone (#1053): nothing could
+	 * ever come to one.  What it could do was be any task's to make --
+	 * the routine is in mach_port.defs, and libmach has its stub -- and
+	 * an activation with no thread behind it was read through by
+	 * thread_policy() and by any call written since OSF without the empty
+	 * case in mind, while the user_stack it was given was asked of by an
+	 * assert: a zero stopped the machine.  The routine stays, to say so:
+	 * a program that calls it is refused by name, and its place in the
+	 * .defs keeps the numbers of those after it.
 	 */
 	(void) task;
 	(void) name;

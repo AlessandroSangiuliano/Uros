@@ -918,7 +918,6 @@ if(UROS_TARGET_ARCH STREQUAL "x86_64")
     ${CMAKE_CURRENT_SOURCE_DIR}/kern/task_swap.c
     ${CMAKE_CURRENT_SOURCE_DIR}/kern/thread.c
     ${CMAKE_CURRENT_SOURCE_DIR}/kern/thread_act.c
-    ${CMAKE_CURRENT_SOURCE_DIR}/kern/thread_pool.c
     ${CMAKE_CURRENT_SOURCE_DIR}/kern/thread_swap.c
     ${CMAKE_CURRENT_SOURCE_DIR}/kern/version.c
     ${CMAKE_CURRENT_SOURCE_DIR}/kern/zalloc.c
@@ -1444,7 +1443,6 @@ set(KERN_SOURCES
     kern/task_swap.c
     kern/thread.c
     kern/thread_act.c
-    kern/thread_pool.c
     kern/timer.c
     kern/posixtime.c
     kern/thread_swap.c

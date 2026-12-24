@@ -1810,14 +1810,7 @@ task_info(
 
 		    thread = act_lock_thread(thr_act);
 
-		    /* Skip empty threads and threads that have migrated
-		     * into this task:
-		     */
-		    if (thr_act->pool_port) {
-			act_unlock_thread(thr_act);
-			continue;
-		    }
-		    assert(thread);	/* Must have thread, if no thread_pool*/
+		    assert(thread);	/* listed with its thread (#935) */
 		    s = splsched();
 		    thread_lock(thread);
 
@@ -2032,7 +2025,6 @@ task_assign(
 
 	/*
 	 *	Iterate down the thread list reassigning all the threads.
-	 *	("Base" threads only, please; psets belong to them)
 	 *	New threads pick up task's new processor set automatically.
 	 *	Do current thread last because new pset may be empty.
 	 */
@@ -2045,10 +2037,6 @@ task_assign(
 		i++, thr_act = (thread_act_t)queue_next(&thr_act->thr_acts)) {
 
 		    thread = act_lock_thread(thr_act);
-		    if (thr_act->pool_port) {
-			act_unlock_thread(thr_act);
-			continue;
-		    }
 		    if (!(task->active)) {
 			ret = KERN_FAILURE;
 			act_unlock_thread(thr_act);

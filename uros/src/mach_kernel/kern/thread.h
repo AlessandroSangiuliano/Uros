@@ -279,7 +279,6 @@
 #include <vm/vm_map.h>		/* for vm_map_version_t */
 #include <machine/thread.h>
 #include <mach/thread_status.h>
-#include <kern/thread_pool.h>
 #include <kern/thread_act.h>
 #include <ipc/ipc_kmsg.h>
 
