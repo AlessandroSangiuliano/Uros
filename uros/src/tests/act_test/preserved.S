@@ -98,3 +98,19 @@ arm26_trap_with_patterns:
 	popq	%rbp
 	popq	%rbx
 	ret				/* %eax: the call's answer */
+
+/*
+ * void
+ * a60_fault(vm_offset_t where, unsigned long *rsp)
+ *
+ * Arm sixty (#892): load from `where', which nobody mapped, with the stack
+ * pointer written at `rsp' just before.  A handler shown the thread's state has
+ * to find rip at a60_load and rsp at what was written.
+ */
+	.globl	a60_fault
+	.globl	a60_load
+a60_fault:
+	movq	%rsp, (%rsi)
+a60_load:
+	movq	(%rdi), %rax
+	ret
