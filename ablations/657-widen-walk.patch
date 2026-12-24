@@ -5,19 +5,19 @@ Run: --entry 35 600 -smp 4
 Premise: none -- its hold is on the path every time the test drives it, and nothing a boot does can skip it: the test's own lines, which the harness asks for, say the path was driven
 
 diff --git a/uros/src/mach_kernel/x86_64/cpu/census_test.c b/uros/src/mach_kernel/x86_64/cpu/census_test.c
-index d41289c1a..6f253564c 100644
+index 0b6075ad6..3a7ab9251 100644
 --- a/uros/src/mach_kernel/x86_64/cpu/census_test.c
 +++ b/uros/src/mach_kernel/x86_64/cpu/census_test.c
-@@ -46,6 +46,8 @@
- #define	CENSUS_TEST_SLEEPERS	4	/* on census_test_mutex (#1066) */
- #define	CENSUS_TEST_WAIT_S	10
+@@ -78,6 +78,8 @@
+ #define	CENSUS_TEST_STORM_S	2	/* and the storm, less */
+ #define	CENSUS_TEST_STORM	2000	/* passes: four times what it asks */
  
 +extern boolean_t	zfree_clear;	/* kern/zalloc.c, MACH_ASSERT */
 +
  static int		census_test_event;	/* the victims sleep on it */
  static volatile uint32_t census_test_waiting;	/* victims asleep, or about to be */
  static volatile uint32_t census_test_ending;	/* victims woken and ending */
-@@ -164,6 +166,13 @@ census_test(void)
+@@ -196,6 +198,13 @@ census_test(void)
  		return;
  	}
  
@@ -31,7 +31,7 @@ index d41289c1a..6f253564c 100644
  	if (ending)
  		printf("census_test: starting: %u threads asleep, woken now while "
  		       "processor %d walks the census, and %u asleep on a mutex "
-@@ -176,6 +185,7 @@ census_test(void)
+@@ -208,6 +217,7 @@ census_test(void)
  	if (ending)
  		thread_wakeup((event_t) &census_test_event);
  	n = quiet_census_walk(&had, &unreadable, &census_test_mutex, &watched);
@@ -40,10 +40,10 @@ index d41289c1a..6f253564c 100644
  	census_test_release();
  
 diff --git a/uros/src/mach_kernel/x86_64/cpu/quiet_census.c b/uros/src/mach_kernel/x86_64/cpu/quiet_census.c
-index 1debdc5d7..69fe2e4da 100644
+index 298769263..251c04f0d 100644
 --- a/uros/src/mach_kernel/x86_64/cpu/quiet_census.c
 +++ b/uros/src/mach_kernel/x86_64/cpu/quiet_census.c
-@@ -268,6 +268,8 @@ census_state(int state)
+@@ -387,6 +387,8 @@ census_state(int state)
   */
  static unsigned int	census_unreadable;	/* pointers skipped, since boot */
  
@@ -52,7 +52,7 @@ index 1debdc5d7..69fe2e4da 100644
  static boolean_t
  census_readable(const void *p, size_t len)
  {
-@@ -412,6 +414,13 @@ census_threads(void)
+@@ -531,6 +533,13 @@ census_threads(void)
  		thread_act_t	ta;
  		event_t		ev;
  
