@@ -8428,7 +8428,7 @@ static void iommu_selftest(void)
 		}
 		if (g->more)
 			kputs("UrMach x86-64:   and more than there is room for:"
-			      " NO DOMAIN is given to what shares an id"
+			      " what shares an id is given no domain"
 			      " (#1179)\r\n");
 	}
 
