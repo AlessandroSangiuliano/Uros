@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #1087
+Over: 1087-widen-root-after-45.patch
+Takes out: musl_test's [45] asking whether /musl_test is there before it forks two children to exec it
+Run: --entry 14 900 -smp 4
+Expect: musl_test: \[45\] WRONG -- a writer exec'd with the pipe on its stdout ended 127, and a reader exec'd with it on its stdin ended 127 \(the exec FAILED\)
+
+diff --git a/uros/src/tests/musl_test/musl_test.c b/uros/src/tests/musl_test/musl_test.c
+index a47470cec..57f76e704 100644
+--- a/uros/src/tests/musl_test/musl_test.c
++++ b/uros/src/tests/musl_test/musl_test.c
+@@ -2644,8 +2644,6 @@ arm_pipe_exec(void)
+ 	pid_t	pid[2];
+ 	int	fds[2], status[2], killed, others, i, ws, rs;
+ 
+-	if (!program_is_there(45, "/musl_test"))	/* #1087 */
+-		return;
+ 	if (pipe(fds) != 0) {
+ 		verdict(45, 0, "pipe failed, errno %d", errno);
+ 		return;
