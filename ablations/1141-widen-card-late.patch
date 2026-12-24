@@ -1,6 +1,6 @@
 Kind: widen
 Issue: #1141
-Holds open: the time between a ring of the network card and its interrupt -- level_held_back() sets the card's ITR to 5 ms and rings it once more before each hold, so the card, 82540EM or 82574L, raises the line for the ring at SPLHI 5 ms after the one before it: later than the 2 ms of the hold, as a busy host's QEMU was in the giros and merge tests of #1141
+Holds open: the time between a ring of the network card and its interrupt -- level_held_back() sets the card's ITR to 5 ms and rings it once more before each hold, so the harness's 82540EM raises the line for the ring at SPLHI 5 ms after the one before it: later than the 2 ms of the hold, as a busy host's QEMU was in the giros and merge tests of #1141
 Run: --entry 0 600 -smp 1
 Premise: held back at SPLHI for 2000 us: it came ([2-9][0-9]{3}|[0-9]{5,}) us after the ring
 

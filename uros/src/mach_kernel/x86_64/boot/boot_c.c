@@ -9809,14 +9809,14 @@ static void level_irq(int irq)
  * Answers 1 if every count was what it must be.
  *
  * 🔴 THE HOLD IS COUNTED FROM THE LINE'S ARRIVAL, NOT FROM THE RING (#1141).
- * Both cards space their interrupts out (their ITR register).  QEMU's models
- * keep at least 128 us between two, and one asked for sooner is raised by a
- * timer in the emulator's main loop, which on a busy host runs when the host
- * gets to it.  The ring here follows LEVEL_RINGS others at once, so most boots
- * wait for that timer; where it was later than 2 ms after the ring, nothing
- * had been held back, and the replay was called WRONG for it.  So the level is
- * kept up until the line has come, for LEVEL_REACH_US at most, and for
- * LEVEL_HOLD_US more.  Of a line that came later than that nothing was asked;
+ * Both cards space their interrupts out (their ITR register), and QEMU's
+ * models put off one asked for within 128 us of another to a timer of the
+ * emulator's main loop, which on a busy host runs when the host gets to it.
+ * The ring here follows LEVEL_RINGS others at once, so an 82540EM waits for
+ * that timer on nearly every boot; where it was later than 2 ms after the
+ * ring, nothing had been held back, and the replay was called WRONG for it.
+ * So the level is kept up until the line has come, for LEVEL_REACH_US at most,
+ * and for LEVEL_HOLD_US more.  Of a line later than that nothing was asked;
  * one that does not come at level zero either is silent, which is WRONG.
  */
 #define	LEVEL_HOLD_US		2000u
