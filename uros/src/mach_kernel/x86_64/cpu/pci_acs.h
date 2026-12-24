@@ -19,11 +19,13 @@
  *	until software turns it on (PCI-SIG, ECN of 11 October 2006 to the PCI
  *	Express Base Specification, §6.11 and §7.16: "the ECN" below).
  *
- *	What stays in the root complex needs none: an engine there translates
- *	first and only then looks at whose address it is (VT-d Rev 5.20 §3.17),
- *	and each of its own devices may be given a domain by itself (§3.12.4).
- *	On AMD the IOMMU takes every request that comes from below it (48882
- *	Rev 3.11 §2.1).
+ *	What goes through the root complex needs none: an engine there translates
+ *	first and only then looks at whose address it is (VT-d Rev 5.20 §3.17;
+ *	48882 Rev 3.11 §2.1, of AMD's: it takes what comes from below it).  Its
+ *	own devices are functions beside each other like any, and there the two
+ *	differ: Intel's says that each may be given a domain by itself (§3.12.4),
+ *	and AMD's says nothing of what one asks of another.  So behind an engine
+ *	that is not Intel's those of one device are asked, as anywhere.
  */
 
 #ifndef	_X86_64_CPU_PCI_ACS_H_
@@ -53,6 +55,16 @@ struct pci_acs_count {
 	unsigned	joined;		/* buses with a set on them, below    */
 };
 
+/*
+ * Which functions nothing keeps apart.  Of a bus: zero, or a number that every
+ * bus of one such set has.  Of a bus that the root complex starts from, whose
+ * number is zero: a bit for each device whose functions are a set of its own.
+ */
+struct pci_acs_sets {
+	uint8_t		bus[PCI_TREE_BUSES];
+	uint32_t	device[PCI_TREE_BUSES];
+};
+
 struct pci_acs pci_acs_of(pci_tree_read_fn read, void *arg, uint16_t bdf);
 
 /*
@@ -60,17 +72,17 @@ struct pci_acs pci_acs_of(pci_tree_read_fn read, void *arg, uint16_t bdf);
  * and turn off the two that would let a request go straight across all the
  * same; what else is on stays.  Each is read back.
  *
- * And write into `joined' which buses hold functions that nothing keeps apart:
- * zero for a bus whose functions are kept from one another and from the rest,
- * or else a number that every bus of one such set has.  The buses that a root
- * complex starts from are zero.
+ * And write into `sets' which functions nothing keeps apart.  `root_apart' says
+ * that the engine keeps those of the root complex's own devices from each other,
+ * as its manual says of Intel's.
  */
 void pci_acs_turn_on(pci_tree_read_fn read, pci_acs_write_fn write, void *arg,
 		     const struct pci_above above[PCI_TREE_BUSES],
-		     uint8_t joined[PCI_TREE_BUSES], struct pci_acs_count *n);
+		     int root_apart, struct pci_acs_sets *sets,
+		     struct pci_acs_count *n);
 
 /* The same of this machine, once translation is on. */
-void pci_acs_enable(struct pci_acs_count *n);
+void pci_acs_enable(int root_apart, struct pci_acs_count *n);
 
 /*
  * Of this machine: whether a request of one of two functions to the other's
@@ -79,8 +91,13 @@ void pci_acs_enable(struct pci_acs_count *n);
  */
 int pci_acs_apart(uint16_t a, uint16_t b);
 
-/* Of this machine: the set the functions of `bus' are in, or zero. */
-unsigned pci_acs_set(uint8_t bus);
+/*
+ * Of this machine: the set that the function `bdf' is in, or zero.  Those of
+ * buses have the number of the first, and those of one device of the root
+ * complex PCI_ACS_ONE_DEVICE on, by its place.
+ */
+#define	PCI_ACS_ONE_DEVICE	0x100u
+unsigned pci_acs_set(uint16_t bdf);
 
 /*
  * Of this machine: whether what is below the port `bdf' may send under an id

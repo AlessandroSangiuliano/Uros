@@ -656,9 +656,13 @@ elsewhere, or whoever drives a device for a virtual machine, has none: it is
 beside nobody, and nobody comes beside it. A machine that wants the isolation
 more than drivers that fail alone takes the bit out of those lines.
 
-The devices of the root complex itself need none of this: an engine there
+What goes through the root complex needs none of this: an engine there
 translates a request before it looks at whose address it is (VT-d Rev 5.20
-§3.17), and each may be given a domain by itself (§3.12.4).
+§3.17). The functions of one of its own devices are another matter. Intel's
+manual says that each may be given a domain by itself (§3.12.4). AMD's says
+nothing of what one asks of another (48882 Rev 3.11), so behind an engine that
+is not Intel's they are asked like the functions of any device, and where they
+have nothing to turn on they have one holder.
 
 **And a buffer's address is never one that a port keeps to itself (#1181).** A
 root port sends up what is outside its windows, and what is inside them is for a
@@ -1223,6 +1227,7 @@ this is where to look, and what to break to confirm it still works.
 | an attach that fails leaves the device as it was | the boot's `attaches whose invalidation fails` | `ablations/610-vtd-attach-left-in-place`, `610-amd-attach-left-in-place` |
 | a request between devices goes up to the engine | the boot's `pci access control`, `pci_apart_test [2]`, `[3]` | `ablations/1181-nothing-turned-on`, `1181-forwarding-left-off`, `1181-egress-left-on`, `1181-control-where-the-ecn-has-it`, `1181-control-taken-at-its-word` |
 | devices that nothing keeps apart have one holder | `pci_apart_test [2]`, `[3]`, `[7]` | `ablations/1181-beside-another-tasks`, `1181-master-left-on` |
+| nor are the functions of one device of the root complex, where the engine's manual does not say so | the boot's `pci access control`, and its list on a board with AMD's engine | `ablations/1181-root-device-taken-at-its-word` |
 | or two, where both capabilities let them | `pci_apart_test [2]`, `[3]`, `[4]` | `ablations/1181-asker-let-is-enough`, `1181-holder-let-is-enough`, `1181-beside-never-let` |
 | the HAL lets the drivers it starts | entry 70 with `--edu-pair` | `ablations/1181-hal-lets-none`, `1181-policy-lets-none` |
 | no buffer has an address a port does not send up | the boot's `pci tree` and `IOVA placement cases`, entry 70 with `--edu-pair` | `ablations/1181-addresses-behind-a-port`, `1181-window-not-gone-round`, `1181-window-read-as-32-bits` |

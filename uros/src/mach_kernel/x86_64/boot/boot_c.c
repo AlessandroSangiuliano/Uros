@@ -7034,6 +7034,36 @@ static int pci_acs_listed(unsigned f)
 		& PCI_HEADER_MULTIFUNC) != 0;
 }
 
+/* #1181: the functions of `set' from `f' on, where it has two or more: its
+ * bridges are left out, for nobody claims one. */
+static void pci_acs_say_set(unsigned set, unsigned f)
+{
+	uint16_t first = 0;
+	unsigned members = 0;
+
+	for (; f < 0x10000u; f++) {
+		if (pci_acs_set((uint16_t)f) != set) {
+			f |= 7u;
+			continue;
+		}
+		if (!pci_acs_listed(f))
+			continue;
+		if (++members == 1) {
+			first = (uint16_t)f;
+			continue;
+		}
+		if (members == 2) {
+			kputs("UrMach x86-64:   these may reach each other's"
+			      " registers, and no engine sees it: ");
+			kputbdf(first >> 8, (first >> 3) & 0x1Fu, first & 7u);
+		}
+		kputs(" ");
+		kputbdf(f >> 8, (f >> 3) & 0x1Fu, f & 7u);
+	}
+	if (members > 1)
+		kputs(" (#1181)\r\n");
+}
+
 /*
  * #1181: and on this machine, now that an engine translates.  What could not be
  * kept apart is named, and so is each port behind which a device may send under
@@ -7044,7 +7074,7 @@ static void pci_acs_turned_on(void)
 	struct pci_acs_count n;
 	const struct pci_above *above = pci_tree();
 
-	pci_acs_enable(&n);
+	pci_acs_enable(iommu_vendor() == IOMMU_INTEL, &n);
 	kputs("UrMach x86-64:   requests between devices: access control turned on"
 	      " in ");
 	kputdec(n.have - n.refused);
@@ -7056,33 +7086,13 @@ static void pci_acs_turned_on(void)
 	kputdec(n.unvalidated);
 	kputs(" of which pass on any id (#1181)\r\n");
 
-	/* Each set of two or more, its bridges left out: nobody claims one. */
-	for (unsigned set = 1; set < PCI_TREE_BUSES; set++) {
-		uint16_t first = 0;
-		unsigned members = 0;
+	/* A bus's set has its first bus's number, and a device's its own. */
+	for (unsigned f = 0; f < 0x10000u; f += 8) {
+		unsigned set = pci_acs_set((uint16_t)f);
 
-		for (unsigned f = set << 8; f < 0x10000u; f++) {
-			if (pci_acs_set((uint8_t)(f >> 8)) != set) {
-				f |= 0xFFu;
-				continue;
-			}
-			if (!pci_acs_listed(f))
-				continue;
-			if (++members == 1) {
-				first = (uint16_t)f;
-				continue;
-			}
-			if (members == 2) {
-				kputs("UrMach x86-64:   these reach each other's"
-				      " registers and no engine sees it: ");
-				kputbdf(first >> 8, (first >> 3) & 0x1Fu,
-					first & 7u);
-			}
-			kputs(" ");
-			kputbdf(f >> 8, (f >> 3) & 0x1Fu, f & 7u);
-		}
-		if (members > 1)
-			kputs(" (#1181)\r\n");
+		if (set == PCI_ACS_ONE_DEVICE + (f >> 3) || set << 8 == f)
+			if (set != 0)
+				pci_acs_say_set(set, f);
 	}
 	for (unsigned bus = 1; bus < PCI_TREE_BUSES; bus++) {
 		uint16_t port = above[bus].bridge;

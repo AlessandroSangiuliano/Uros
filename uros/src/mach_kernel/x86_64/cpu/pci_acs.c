@@ -208,19 +208,21 @@ redirects(const struct pci_acs *a)
 }
 
 /*
- * The device a port's link ends at, whose functions are all of its bus: whether
- * each is kept from the others.  One alone has nothing beside it.  Of several,
- * one with the capability and no redirect in it reaches no other -- those that
- * do "must" have it (the ECN, §6.11.1.2) -- and one without it does not say.
+ * One device, whose functions are the `many' from `first' on: whether each is
+ * kept from the others.  The one a port's link ends at has all the numbers of
+ * its bus, and one of the root complex's eight.  One alone has nothing beside
+ * it.  Of several, one with the capability and no redirect in it reaches no
+ * other -- those that do "must" have it (the ECN, §6.11.1.2) -- and one without
+ * it does not say.
  */
 static int
 functions_apart(pci_tree_read_fn read, void *arg, const struct pci_above *above,
-		uint8_t bus)
+		uint16_t first, unsigned many)
 {
 	unsigned there = 0, loose = 0;
 
-	for (unsigned f = 0; f < 256; f++) {
-		uint16_t bdf = (uint16_t)((bus << 8) | f);
+	for (unsigned f = 0; f < many; f++) {
+		uint16_t bdf = (uint16_t)(first + f);
 		struct pci_acs a;
 
 		if (!is_there(read, arg, bdf))
@@ -229,10 +231,37 @@ functions_apart(pci_tree_read_fn read, void *arg, const struct pci_above *above,
 		a = pci_acs_of(read, arg, bdf);
 		if (a.at == 0
 		    || ((a.offers & PCI_ACS_REDIRECT)
-			&& !(redirects(&a) && goes_up(read, arg, above, bus))))
+			&& !(redirects(&a)
+			     && goes_up(read, arg, above, ACS_BUS(bdf)))))
 			loose++;
 	}
 	return there < 2 || loose == 0;
+}
+
+/*
+ * The root complex's own devices on `bus', a bit for each that has functions
+ * nothing keeps apart.
+ *
+ * ⚠️ A device of one function may answer to all eight numbers (PCI Local Bus
+ * Specification 3.0, 3.2.2.3.4), and is one: function 0 says whether there are
+ * others.
+ */
+static uint32_t
+root_devices(pci_tree_read_fn read, void *arg, const struct pci_above *above,
+	     uint8_t bus)
+{
+	uint32_t one = 0;
+
+	for (unsigned d = 0; d < 32; d++) {
+		uint16_t first = (uint16_t)((bus << 8) | (d << 3));
+
+		if (is_there(read, arg, first)
+		    && (PCI_HEADER_TYPE_OF(rd(read, arg, first, PCI_HDR_DWORD))
+			& PCI_HEADER_MULTIFUNC)
+		    && !functions_apart(read, arg, above, first, 8))
+			one |= 1u << d;
+	}
+	return one;
 }
 
 /*
@@ -260,10 +289,11 @@ switch_apart(pci_tree_read_fn read, void *arg, const struct pci_above *above,
 }
 
 static void
-join(const struct pci_above *above, uint8_t *joined, unsigned bus, uint8_t name)
+join(const struct pci_above *above, struct pci_acs_sets *sets, unsigned bus,
+     uint8_t name)
 {
 	for (unsigned b = bus; b <= above[bus].last; b++)
-		joined[b] = name;
+		sets->bus[b] = name;
 }
 
 /*
@@ -281,7 +311,7 @@ join(const struct pci_above *above, uint8_t *joined, unsigned bus, uint8_t name)
  */
 static void
 root_ports(pci_tree_read_fn read, void *arg, const struct pci_above *above,
-	   uint8_t *joined, int loose)
+	   struct pci_acs_sets *sets, int loose)
 {
 	uint8_t first = 0;
 
@@ -306,17 +336,18 @@ root_ports(pci_tree_read_fn read, void *arg, const struct pci_above *above,
 				silent++;
 		}
 		if (loose)
-			join(above, joined, b, first);
+			join(above, sets, b, first);
 		else if (beside > 1 && silent != 0)
-			join(above, joined, b, name);
+			join(above, sets, b, name);
 	}
 }
 
 void
 pci_acs_turn_on(pci_tree_read_fn read, pci_acs_write_fn write, void *arg,
-		const struct pci_above above[PCI_TREE_BUSES],
-		uint8_t joined[PCI_TREE_BUSES], struct pci_acs_count *n)
+		const struct pci_above above[PCI_TREE_BUSES], int root_apart,
+		struct pci_acs_sets *sets, struct pci_acs_count *n)
 {
+	uint8_t used[PCI_TREE_BUSES] = { 0 };	/* a function was found there */
 	int loose = 0;
 
 	*n = (struct pci_acs_count){ 0 };
@@ -333,6 +364,7 @@ pci_acs_turn_on(pci_tree_read_fn read, pci_acs_write_fn write, void *arg,
 				f |= 7u;
 			continue;
 		}
+		used[f >> 8] = 1;
 		a = pci_acs_of(read, arg, (uint16_t)f);
 		if (a.at == 0)
 			continue;
@@ -349,8 +381,12 @@ pci_acs_turn_on(pci_tree_read_fn read, pci_acs_write_fn write, void *arg,
 	 * From the last bus back: what is behind a bridge has the higher
 	 * number, so a set is written over those inside it.
 	 */
-	for (unsigned b = 0; b < PCI_TREE_BUSES; b++)
-		joined[b] = 0;
+	for (unsigned b = 0; b < PCI_TREE_BUSES; b++) {
+		sets->bus[b] = 0;
+		sets->device[b] = !root_apart && used[b]
+				  && above[b].kind == PCI_ABOVE_NONE
+				  ? root_devices(read, arg, above, (uint8_t)b) : 0;
+	}
 	for (unsigned b = PCI_TREE_BUSES - 1; b > 0; b--) {
 		uint16_t port = above[b].bridge;
 		int apart = 1;
@@ -360,16 +396,17 @@ pci_acs_turn_on(pci_tree_read_fn read, pci_acs_write_fn write, void *arg,
 		if (above[b].kind != PCI_ABOVE_PORT)
 			apart = 0;	/* a conventional bus: one wire for all */
 		else if (is_downstream(read, arg, port))
-			apart = functions_apart(read, arg, above, (uint8_t)b);
+			apart = functions_apart(read, arg, above,
+						(uint16_t)(b << 8), 256);
 		else
 			apart = switch_apart(read, arg, above, (uint8_t)b);
 		if (!apart)
-			join(above, joined, b, (uint8_t)b);
+			join(above, sets, b, (uint8_t)b);
 	}
-	root_ports(read, arg, above, joined, loose);
+	root_ports(read, arg, above, sets, loose);
 
 	for (unsigned b = 1; b < PCI_TREE_BUSES; b++) {
-		if (joined[b] != 0)
+		if (sets->bus[b] != 0)
 			n->joined++;
 		if (above[b].kind != PCI_ABOVE_PORT
 		    || !is_downstream(read, arg, above[b].bridge))
@@ -382,7 +419,7 @@ pci_acs_turn_on(pci_tree_read_fn read, pci_acs_write_fn write, void *arg,
 
 /* ── This machine's ───────────────────────────────────────────────── */
 
-static uint8_t	machine_joined[PCI_TREE_BUSES];
+static struct pci_acs_sets	machine_sets;
 
 static uint32_t
 machine_read(uint8_t bus, uint8_t dev, uint8_t func, uint16_t reg, void *arg)
@@ -400,28 +437,39 @@ machine_write(uint8_t bus, uint8_t dev, uint8_t func, uint16_t reg,
 }
 
 void
-pci_acs_enable(struct pci_acs_count *n)
+pci_acs_enable(int root_apart, struct pci_acs_count *n)
 {
-	pci_acs_turn_on(machine_read, machine_write, 0, pci_tree(),
-			machine_joined, n);
+	pci_acs_turn_on(machine_read, machine_write, 0, pci_tree(), root_apart,
+			&machine_sets, n);
+}
+
+static unsigned
+set_in(const struct pci_acs_sets *sets, uint16_t bdf)
+{
+	if (sets->bus[ACS_BUS(bdf)] != 0)
+		return sets->bus[ACS_BUS(bdf)];
+	return (sets->device[ACS_BUS(bdf)] >> ACS_DEV(bdf)) & 1u
+	       ? PCI_ACS_ONE_DEVICE + (bdf >> 3) : 0;
 }
 
 static int
-apart_in(const uint8_t *joined, uint16_t a, uint16_t b)
+apart_in(const struct pci_acs_sets *sets, uint16_t a, uint16_t b)
 {
-	return joined[a >> 8] == 0 || joined[a >> 8] != joined[b >> 8];
+	unsigned set = set_in(sets, a);
+
+	return set == 0 || set != set_in(sets, b);
 }
 
 int
 pci_acs_apart(uint16_t a, uint16_t b)
 {
-	return apart_in(machine_joined, a, b);
+	return apart_in(&machine_sets, a, b);
 }
 
 unsigned
-pci_acs_set(uint8_t bus)
+pci_acs_set(uint16_t bdf)
 {
-	return machine_joined[bus];
+	return set_in(&machine_sets, bdf);
 }
 
 int
@@ -446,6 +494,12 @@ pci_acs_passes_any_id(uint16_t bdf)
  *		1d.0	a root port, to buses 18 and 19
  *		1e.0	a root port whose list never ends, to bus 20
  *		1f.0	a root port, to buses 21 to 23
+ *		10.0	two functions of the root complex, neither with the
+ *		10.3	capability, on conventional PCI
+ *		11.0	two that have the redirect
+ *		11.1
+ *		12.0	one that answers to the number of another as well
+ *		12.5
  *	bus 1	00.0	two functions that have the redirect
  *		00.1
  *	bus 2	00.0	two functions, the second without the capability
@@ -495,6 +549,12 @@ struct space {
 	{ fn, PCI_CAP_POINTER, 0x40, 0 },				\
 	{ fn, 0x40, ((uint32_t)(((exp) << 4) | 2u) << 16) | PCI_CAP_ID_EXP, 0 }
 #define	SPACE_END(fn)	SPACE_HEAD(fn, 0x12341AF4u, 0, 0)
+#define	SPACE_OF_MORE(fn)						\
+	SPACE_HEAD(fn, 0x12341AF4u, PCI_HEADER_MULTIFUNC, 9)
+/* On conventional PCI: no list, and `more' says that it is one of several. */
+#define	SPACE_PLAIN(fn, more)						\
+	{ fn, PCI_VENDOR_ID, 0x12341AF4u, 0 },				\
+	{ fn, PCI_HDR_DWORD, (uint32_t)(more) << 16, 0 }
 #define	SPACE_PORT(fn, id, exp, sec, sub)				\
 	SPACE_HEAD(fn, id, PCI_HEADER_TYPE_BRIDGE, exp),		\
 	{ fn, PCI_BUS_NUMBERS,						\
@@ -536,6 +596,14 @@ static struct space_dword space_one[] = {
 	SPACE_CAP(SPACE_FN(0, 30, 0), 0x100, 0x0001, 0x100),
 	SPACE_PORT(SPACE_FN(0, 31, 0), SPACE_ID, PCI_EXP_TYPE_ROOT_PORT, 21, 23),
 	SPACE_ACS(SPACE_FN(0, 31, 0), 0x100, SPACE_FULL, 0, SPACE_FULL),
+	SPACE_PLAIN(SPACE_FN(0, 16, 0), PCI_HEADER_MULTIFUNC),
+	SPACE_PLAIN(SPACE_FN(0, 16, 3), PCI_HEADER_MULTIFUNC),
+	SPACE_OF_MORE(SPACE_FN(0, 17, 0)),
+	SPACE_ACS(SPACE_FN(0, 17, 0), 0x100, 0x0C, 0, 0x0C),
+	SPACE_OF_MORE(SPACE_FN(0, 17, 1)),
+	SPACE_ACS(SPACE_FN(0, 17, 1), 0x100, 0x0C, 0, 0x0C),
+	SPACE_PLAIN(SPACE_FN(0, 18, 0), 0),
+	SPACE_PLAIN(SPACE_FN(0, 18, 5), 0),
 
 	SPACE_END(SPACE_FN(1, 0, 0)),
 	SPACE_ACS(SPACE_FN(1, 0, 0), 0x100, 0x0C, 0, 0x0C),
@@ -672,13 +740,24 @@ pci_acs_check(unsigned *ran, unsigned *wrong)
 	};
 	struct space one = { space_one, sizeof(space_one) / sizeof(space_one[0]) };
 	struct space two = { space_two, sizeof(space_two) / sizeof(space_two[0]) };
+	static const struct {
+		uint16_t	a, b;
+		int		intel, other;	/* apart, by the engine */
+	} inside[] = {
+		{ SPACE_FN(0, 16, 0), SPACE_FN(0, 16, 3), 1, 0 },
+		{ SPACE_FN(0, 16, 3), SPACE_FN(0, 16, 3), 1, 0 },
+		{ SPACE_FN(0, 17, 0), SPACE_FN(0, 17, 1), 1, 1 },
+		{ SPACE_FN(0, 18, 0), SPACE_FN(0, 18, 5), 1, 1 },
+		{ SPACE_FN(0, 16, 0), SPACE_FN(0, 17, 0), 1, 1 },
+		{ SPACE_FN(0, 16, 0), SPACE_FN(16, 0, 0), 1, 1 },
+	};
 	static struct pci_above above[PCI_TREE_BUSES];
-	static uint8_t joined[PCI_TREE_BUSES];
+	static struct pci_acs_sets sets;
 	struct pci_acs_count n;
 	unsigned asked = 0, bad = 0;
 
 	pci_tree_walk(space_read, &one, above);
-	pci_acs_turn_on(space_read, space_write, &one, above, joined, &n);
+	pci_acs_turn_on(space_read, space_write, &one, above, 1, &sets, &n);
 
 	for (unsigned i = 0; i < sizeof(set) / sizeof(set[0]); i++) {
 		struct pci_acs a = pci_acs_of(space_read, &one, set[i].bdf);
@@ -689,24 +768,37 @@ pci_acs_check(unsigned *ran, unsigned *wrong)
 	}
 	for (unsigned i = 0; i < sizeof(pairs) / sizeof(pairs[0]); i++) {
 		asked++;
-		if (apart_in(joined, pairs[i].a, pairs[i].b) != pairs[i].apart)
+		if (apart_in(&sets, pairs[i].a, pairs[i].b) != pairs[i].apart)
 			bad++;
 	}
 	/*
-	 * Nineteen functions have it and each took it; of eighteen ports, 02.0,
-	 * 1c.0, 1c.1, 1e.0 and 0d:01.0 check no id.
+	 * Twenty-one functions have it and each took it; of eighteen ports,
+	 * 02.0, 1c.0, 1c.1, 1e.0 and 0d:01.0 check no id.
 	 */
 	asked += 3;
-	bad += n.have != 19;
+	bad += n.have != 21;
 	bad += n.refused != 0;
 	bad += n.ports != 18 || n.unvalidated != 5;
 
+	/* The root complex's own, and again where the engine does not say. */
+	for (unsigned i = 0; i < sizeof(inside) / sizeof(inside[0]); i++) {
+		asked++;
+		if (apart_in(&sets, inside[i].a, inside[i].b) != inside[i].intel)
+			bad++;
+	}
+	pci_acs_turn_on(space_read, space_write, &one, above, 0, &sets, &n);
+	for (unsigned i = 0; i < sizeof(inside) / sizeof(inside[0]); i++) {
+		asked++;
+		if (apart_in(&sets, inside[i].a, inside[i].b) != inside[i].other)
+			bad++;
+	}
+
 	pci_tree_walk(space_read, &two, above);
-	pci_acs_turn_on(space_read, space_write, &two, above, joined, &n);
+	pci_acs_turn_on(space_read, space_write, &two, above, 1, &sets, &n);
 	asked += 3;
 	bad += n.have != 3 || n.refused != 2;
-	bad += apart_in(joined, SPACE_FN(1, 0, 0), SPACE_FN(2, 0, 0)) != 0;
-	bad += apart_in(joined, SPACE_FN(2, 0, 0), SPACE_FN(3, 0, 0)) != 0;
+	bad += apart_in(&sets, SPACE_FN(1, 0, 0), SPACE_FN(2, 0, 0)) != 0;
+	bad += apart_in(&sets, SPACE_FN(2, 0, 0), SPACE_FN(3, 0, 0)) != 0;
 
 	*ran = asked;
 	*wrong = bad;
