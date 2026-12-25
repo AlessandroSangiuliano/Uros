@@ -75,6 +75,8 @@ Each run takes place in a worktree under `$UROS_ABLATE_DIR` (default `~/uros-tes
 
 `--ab` alternates each boot of the ablated tree with one of the fixed tree, which has the widen patches but not the ablation. The ablated arm must be CAUGHT and the fixed arm must pass.
 
+An ablated boot is stopped at the first line an `Expect:` matches, and is CAUGHT there: that line is the whole of its verdict. A boot its defect leaves waiting used to run on to the limit of silence of its `Run:` line, ten minutes and more. Its line in `ablate.csv` has `stopped at its line` in place of the harness's exit status, and no clock or power source, which the harness writes as a run ends. The fixed tree's boots run to their end, and so does an ablated boot that nothing catches. So does a caught boot of a `Screen:`, `Script:` or `Measure:` patch, or of a run with a patch that changes `scripts/`, since the stop goes through the arm's own `run-x86_64.sh`. `--whole` lets every ablated boot run to its end, to read what else the ablation breaks (#980).
+
 ## Making one
 
 Commit the fix first. Then:
