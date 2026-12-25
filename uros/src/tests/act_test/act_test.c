@@ -4712,9 +4712,9 @@ arm_fifty_eight_task_name(void)
  * zero user_stack was asked of by an assert.  The kernel refuses now, with
  * KERN_NOT_SUPPORTED, before it looks at what it is given, and both calls
  * here must be told that: the first offers what OSF wanted, a receive right
- * and a stack, the second a zero stack.  If the first makes one all the same
- * -- the ablation that puts the old body back -- thread_policy() is asked of
- * it, and must refuse an activation with no thread rather than read it.
+ * and a stack, the second a zero stack.  Since #1073 an activation is a part of
+ * its thread and none is made without: a call that makes something all the
+ * same has made a thread, and what thread_policy() answers of it says so.
  * Returns 1 when refused, 0 when not, -1 when it could not be asked.
  */
 static int
@@ -4741,8 +4741,8 @@ arm_twenty_no_empty_activation(void)
 		krp = thread_policy(act, POLICY_TIMESHARE, (integer_t *) &ts,
 				    POLICY_TIMESHARE_BASE_COUNT, FALSE);
 		printf("act_test: [20] thread_activation_create() made an "
-		       "activation with no thread, and thread_policy() on it "
-		       "answered 0x%x — WRONG, it makes none (#783)\n", krp);
+		       "activation, and thread_policy() on it answered 0x%x — "
+		       "WRONG, it makes none (#783)\n", krp);
 		(void) mach_port_deallocate(mach_task_self(), act);
 	}
 	kr0 = thread_activation_create(mach_task_self(), port, 0, 0, &act);

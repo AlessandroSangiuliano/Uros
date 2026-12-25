@@ -1717,9 +1717,10 @@ thread_activation_create(task_t task, mach_port_t name,
 	 * an activation with no thread behind it was read through by
 	 * thread_policy() and by any call written since OSF without the empty
 	 * case in mind, while the user_stack it was given was asked of by an
-	 * assert: a zero stopped the machine.  The routine stays, to say so:
-	 * a program that calls it is refused by name, and its place in the
-	 * .defs keeps the numbers of those after it.
+	 * assert: a zero stopped the machine.  Since #1073 an activation is a
+	 * part of its thread, and there is no making one without.  The routine
+	 * stays, to say so: a program that calls it is refused by name, and
+	 * its place in the .defs keeps the numbers of those after it.
 	 */
 	(void) task;
 	(void) name;
