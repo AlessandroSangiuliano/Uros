@@ -316,6 +316,21 @@ extern void		pset_add_processor(
 				processor_set_t	pset,
 				processor_t	processor);
 
+#if	MACH_HOST
+/*
+ * Lock the set something leaves and the one it goes to, in the order of their
+ * addresses, and return the one it goes to: the default set if `to' is being
+ * destroyed.  They may be one, locked once.
+ */
+extern processor_set_t	pset_lock_two(
+				processor_set_t	from,
+				processor_set_t	to);
+
+extern void		pset_unlock_two(
+				processor_set_t	from,
+				processor_set_t	to);
+#endif	/* MACH_HOST */
+
 extern void		pset_remove_task(
 				processor_set_t	pset,
 				task_t		task);

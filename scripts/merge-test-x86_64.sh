@@ -1071,6 +1071,8 @@ FLAG_LINES="
 47	x2APIC mode left on by GRUB	UrMach x86-64: local apic in x2APIC mode, kept as the firmware left it
 59	-o	timer_ref_test: 
 60	-q	pset_test: 
+60	-q	kthread_test: 
+60	-q	assign_test: 
 61	-k	rr_resume_test: 
 61	-k	turn_test: 
 63	-g	passover_test: 

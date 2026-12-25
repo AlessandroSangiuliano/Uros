@@ -54,6 +54,7 @@
 #include <time/timer_ref_test.h>	/* #787: -o */
 #include <cpu/pset_test.h>	/* #787: -q */
 #include <cpu/doassign_test.h>	/* #787: -z */
+#include <cpu/assign_test.h>	/* #1073: -q */
 #include <thread/kthread_test.h>	/* #1073: -q */
 #include <time/rr_resume_test.h>	/* #787: -k */
 #include <time/turn_test.h>		/* #1189: -k */
@@ -1137,6 +1138,7 @@ machine_processors_ready(void)
 		if (boot_flag('q')) {
 			pset_test();
 			kthread_test();
+			assign_test();
 		}
 
 		/*

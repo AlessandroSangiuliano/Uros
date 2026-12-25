@@ -805,7 +805,7 @@ extern void		thread_freeze(
 				thread_t	th);
 
 /* Assign thread to a processor set */
-extern void		thread_doassign(
+extern kern_return_t	thread_doassign(
 				thread_t		thread,
 				processor_set_t		new_pset,
 				boolean_t		release_freeze);

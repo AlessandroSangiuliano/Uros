@@ -1193,6 +1193,15 @@ thread_create_in(thread_act_t thr_act, void (*start_pos)(void),
 	ipc_thread_init(new_thread);
 	thread_start(new_thread, start_pos);
 
+#if	MACH_HOST
+	/*
+	 * The task stays in its set until the thread is in it too and on the
+	 * task's list, where task_assign() finds what to move (#1073).  The set
+	 * was read with nothing held: it could be freed before it was locked,
+	 * or the task be moved, and the thread was left in the one it had left.
+	 */
+	task_freeze(parent_task);
+#endif	/* MACH_HOST */
 	pset = parent_task->processor_set;
 	if (!pset->active) {
 		pset = &default_pset;
@@ -1258,6 +1267,9 @@ thread_create_in(thread_act_t thr_act, void (*start_pos)(void),
 #endif	/* HW_FOOTPRINT */
 	
 	if (!parent_task->active) {
+#if	MACH_HOST
+		task_unfreeze_locked(parent_task);
+#endif	/* MACH_HOST */
 		task_unlock(parent_task);
 		pset_unlock(pset);
 		/*
@@ -1345,6 +1357,9 @@ thread_create_in(thread_act_t thr_act, void (*start_pos)(void),
 		thread_start_running(thr_act, new_thread);
 	}
 
+#if	MACH_HOST
+	task_unfreeze_locked(parent_task);
+#endif	/* MACH_HOST */
 	task_unlock(parent_task);
 	pset_unlock(pset);
 
@@ -2157,19 +2172,23 @@ thread_assign(
 	processor_set_t	new_pset)
 {
 	thread_t	thread;
+	kern_return_t	kr;
 
 	if (thr_act == THR_ACT_NULL || new_pset == PROCESSOR_SET_NULL)
 		return(KERN_INVALID_ARGUMENT);
 	thread = act_lock_thread(thr_act);
-	if (thread == THREAD_NULL) {
+	if (thread == THREAD_NULL || !thr_act->active) {
 		act_unlock_thread(thr_act);
-		return(KERN_INVALID_ARGUMENT);
+		return(thread == THREAD_NULL ? KERN_INVALID_ARGUMENT :
+					       KERN_TERMINATED);
 	}
+	thread_reference(thread);
+	act_unlock_thread(thr_act);
 
 	thread_freeze(thread);
-	thread_doassign(thread, new_pset, TRUE);
-	act_unlock_thread(thr_act);
-	return(KERN_SUCCESS);
+	kr = thread_doassign(thread, new_pset, TRUE);
+	thread_deallocate(thread);
+	return(kr);
 }
 
 /*
@@ -2226,116 +2245,40 @@ thread_unfreeze(
 }
 
 /*
- *	thread_doassign:
+ *	thread_move:
  *
- *	Actually do thread assignment.  thread_will_assign must have been
- *	called on the thread.  release_freeze argument indicates whether
- *	to release freeze on thread.
- *
- *	Called with "appropriate" thread-related locks held on thread (see
- *	act_lock_thread()).  Returns with thread unlocked.
+ *	Move a thread that is stopped, and frozen, to another set, and return
+ *	how many of its holds are to be given back.  Threads in an empty set
+ *	are held.  Therefore:
+ *		If old pset was empty release its hold.
+ *		Release thread_doassign()'s hold unless new pset is empty.
  */
-
-void
-thread_doassign(
-	register thread_t		thread,
-	register processor_set_t	new_pset,
-	boolean_t			release_freeze)
+static int
+thread_move(
+	thread_t	thread,
+	processor_set_t	new_pset)
 {
-	register boolean_t		old_empty, new_empty;
-	register processor_set_t	pset;
-	boolean_t			recompute_pri = FALSE;
-	int				max_priority;
-	spl_t				s;
-	thread_act_t			thr_act = thread->top_act;
-	
-	/*
-	 *	Check for silly no-op.
-	 */
-	pset = thread->processor_set;
+	processor_set_t	pset = thread->processor_set;
+	boolean_t	recompute_pri = FALSE;
+	int		max_priority, holds;
+	spl_t		s;
+
+	new_pset = pset_lock_two(pset, new_pset);
 	if (pset == new_pset) {
-		if (release_freeze)
-			thread_unfreeze(thread);
-		return;
-	}
-	/*
-	 *	Suspend the thread and stop it if it's not the current thread.
-	 */
-	thread_hold(thr_act);
-	act_locked_act_reference(thr_act);
-	act_unlock_thread(thr_act);
-	if (thread != current_thread()) {
-		if (thread_stop_wait(thread) == FALSE ){
-			(void)act_lock_thread(thr_act);
-			thread_release(thr_act);
-			act_locked_act_deallocate(thr_act);
-			act_unlock_thread(thr_act);
-			if (release_freeze )
-				thread_unfreeze(thread);
-			return;
-		}
-	}
-	/*
-	 *	Had to release thread-related locks before acquiring pset
-	 *	locks.
-	 */
-
-	/*
-	 *	Lock both psets now, use ordering to avoid deadlocks.
-	 *	Retry if new_pset is inactive — reassigning to default_pset
-	 *	requires re-acquiring both pset locks in order.
-	 */
-	for (;;) {
-	    /*
-	     * #787: the retry's default set is the set a thread of the
-	     * default set is already in.  Nothing to move then, and the
-	     * branch below would lock the one mutex twice and hold it for
-	     * good, and with it every thread and task creation.  Undone as
-	     * the stop's failure is, above, with the stop itself.
-	     */
-	    if (pset == new_pset) {
-		if (thread != current_thread())
-		    thread_unstop(thread);
-		(void)act_lock_thread(thr_act);
-		thread_release(thr_act);
-		act_locked_act_deallocate(thr_act);
-		act_unlock_thread(thr_act);
-		if (release_freeze)
-		    thread_unfreeze(thread);
-		return;
-	    }
-	    if (pset < new_pset) {
-		pset_lock(pset);
-		pset_lock(new_pset);
-	    } else {
-		pset_lock(new_pset);
-		pset_lock(pset);
-	    }
-
-	    if (new_pset->active)
-		break;
-
-	    pset_unlock(pset);
-	    pset_unlock(new_pset);
-	    new_pset = &default_pset;
+		pset_unlock_two(pset, new_pset);
+		return(1);
 	}
 
 	/*
-	 *	Grab the thread lock and move the thread.
-	 *	Then drop the lock on the old pset and the thread's
-	 *	reference to it.
+	 *	The activation's lock too: under it a thread's set stays what
+	 *	it is, for thread_set_policy() and whoever else looks at what
+	 *	the set allows before it changes the thread (#1073).
 	 */
-
+	(void) thread_lock_act(thread);
 	s = splsched();
 	thread_lock(thread);
 
 	thread_change_psets(thread, pset, new_pset);
-
-	old_empty = pset->empty;
-	new_empty = new_pset->empty;
-
-	pset_unlock(pset);
-	pset_deallocate(pset);
 
         /*
 	 *	Reset policy and priorities if needed. 
@@ -2373,42 +2316,88 @@ thread_doassign(
                         thread->depress_priority = thread->max_priority;
 	}
 
-	pset_unlock(new_pset);
-
 	if (recompute_pri)
 		compute_priority(thread, TRUE);
 
-	if (release_freeze) {
-		boolean_t need_wakeup = FALSE;
-		thread->may_assign = TRUE;
-		if (thread->assign_active) {
-			thread->assign_active = FALSE;
-			need_wakeup = TRUE;
-		}
-		thread_unlock(thread);
-		splx(s);
-		if (need_wakeup)
-			thread_wakeup((event_t)&thread->assign_active);
-	} else {
-		thread_unlock(thread);
-		splx(s);
-	}
-	if (thread != current_thread())
-		thread_unstop(thread);
-	/*
-	 *	Figure out hold status of thread.  Threads assigned to empty
-	 *	psets must be held.  Therefore:
-	 *		If old pset was empty release its hold.
-	 *		Release our hold from above unless new pset is empty.
-	 */
+	thread_unlock(thread);
+	splx(s);
+	thread_unlock_act(thread);
 
-	(void)act_lock_thread(thr_act);
-	if (old_empty)
-		thread_release(thr_act);
-	if (!new_empty)
-		thread_release(thr_act);
-	act_locked_act_deallocate(thr_act);
-	act_unlock_thread(thr_act);
+	holds = (pset->empty ? 1 : 0) + (new_pset->empty ? 0 : 1);
+	pset_unlock_two(pset, new_pset);
+	pset_deallocate(pset);
+	return(holds);
+}
+
+/*
+ *	thread_doassign:
+ *
+ *	Actually do thread assignment.  The caller has frozen the thread's
+ *	assignment (thread_freeze()), and holds a reference to it;
+ *	release_freeze argument indicates whether to release freeze on thread.
+ *
+ *	🔴 NOTHING IS LOCKED ON THE WAY IN OR OUT (#1073).  This sleeps until
+ *	the thread has stopped and for the sets' locks, which come before every
+ *	lock of the thread's.  It was entered with the activation locked, and
+ *	came back so when there was nothing to move and not when there was: one
+ *	caller let go of the locks twice, the others not at all.
+ *
+ *	A thread that has ended is still in its set, until its last reference
+ *	goes, and is moved like the others.  It has no activation to hold; and
+ *	the reference taken here may be the last to that of one that ends now.
+ *
+ *	Returns KERN_ABORTED if the caller's wait was interrupted, with the
+ *	thread where it was.
+ */
+
+kern_return_t
+thread_doassign(
+	register thread_t		thread,
+	register processor_set_t	new_pset,
+	boolean_t			release_freeze)
+{
+	thread_act_t			thr_act;
+	kern_return_t			kr = KERN_SUCCESS;
+	int				holds = 1;
+	spl_t				s;
+	
+	/*
+	 *	Check for silly no-op.
+	 */
+	if (thread->processor_set == new_pset) {
+		if (release_freeze)
+			thread_unfreeze(thread);
+		return(KERN_SUCCESS);
+	}
+
+	/*
+	 *	Suspend the thread and stop it if it's not the current thread.
+	 */
+	thr_act = thread_lock_act(thread);
+	if (thr_act != THR_ACT_NULL) {
+		thread_hold(thr_act);
+		act_locked_act_reference(thr_act);
+	}
+	thread_unlock_act(thread);
+
+	if (thread == current_thread())
+		holds = thread_move(thread, new_pset);
+	else if (thread_stop_wait(thread)) {
+		holds = thread_move(thread, new_pset);
+		thread_unstop(thread);
+	} else
+		kr = KERN_ABORTED;
+
+	if (release_freeze)
+		thread_unfreeze(thread);
+
+	if (thr_act != THR_ACT_NULL) {
+		(void) act_lock_thread(thr_act);
+		while (holds-- > 0)
+			thread_release(thr_act);
+		act_unlock_thread(thr_act);
+		act_deallocate(thr_act);
+	}
 
 	/*
 	 *	If current_thread is assigned, context switch to force
@@ -2422,6 +2411,7 @@ thread_doassign(
 		mp_enable_preemption();
 		splx(s);
 	}
+	return(kr);
 }
 
 #else	/* MACH_HOST */
@@ -2470,9 +2460,19 @@ thread_get_assignment(
 		act_unlock_thread(thr_act);
 		return(KERN_INVALID_ARGUMENT);
 	}
-	*pset = thread->processor_set;
+	thread_reference(thread);
 	act_unlock_thread(thr_act);
+
+#if	MACH_HOST
+	/* A thread that leaves its set may take its last reference (#1073) */
+	thread_freeze(thread);
+#endif	/* MACH_HOST */
+	*pset = thread->processor_set;
 	pset_reference(*pset);
+#if	MACH_HOST
+	thread_unfreeze(thread);
+#endif	/* MACH_HOST */
+	thread_deallocate(thread);
 	return(KERN_SUCCESS);
 }
 
