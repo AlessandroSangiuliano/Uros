@@ -5168,6 +5168,8 @@ arm_sixty_three_interrupted_stop_is_told(void)
 	(void) pthread_join(asker, NULL);
 	arm63.stop = 1;
 	(void) pthread_join(target, NULL);
+	(void) mach_port_deallocate(mach_task_self(), arm63.asker);
+	(void) mach_port_deallocate(mach_task_self(), arm63.target);
 	printf("act_test: [63] %u aborts in %ld ms of a thread that asked for "
 	       "another's state and set it: KERN_ABORTED from %u of %u "
 	       "thread_get_state()s and %u of %u thread_set_state()s%s "
@@ -5285,6 +5287,7 @@ arm_sixty_four_ender_aborted_and_stopped(void)
 	}
 	(void) pthread_join(ender, NULL);
 	(void) pthread_join(asker, NULL);
+	(void) mach_port_deallocate(mach_task_self(), arm64.ender);
 	if (arm64.asked == 0 || arm64.not_ok != 0) {
 		printf("act_test: [64] a thread that ends tasks was asked for "
 		       "its state %u times, and %u answers were not "
@@ -5396,6 +5399,7 @@ arm_sixty_five_a_stop_keeps_a_depression(void)
 		return 0;
 	}
 	(void) pthread_join(t, NULL);
+	(void) mach_port_deallocate(me, arm65.thread);
 	(void) mach_port_destroy(me, arm65.port);
 	if (kr != KERN_SUCCESS || before != 1 || after != 1) {
 		printf("act_test: [65] a thread that had depressed its priority "
@@ -5408,6 +5412,137 @@ arm_sixty_five_a_stop_keeps_a_depression(void)
 	printf("act_test: [65] a thread that had depressed its priority was "
 	       "asked for its state in a receive, and was depressed still when "
 	       "it had come back from it (#1192)\n");
+	return 1;
+}
+
+/*
+ * ── Arm sixty-six: a thread that is aborted makes its threads all the same
+ * (#1192) ──
+ *
+ * pthread_create() reads the state of the thread it has made and sets it, and
+ * that thread can be still on its way to where it waits to be resumed.  Aborted
+ * as it waits for it, the one that makes it is told KERN_ABORTED since #1192,
+ * and the library asks again.  Here a thread is aborted over and over as it
+ * makes others, which stay until it has done, so that each is a new one of the
+ * kernel's.  musl_test [72] asks the same of musl's.
+ *
+ * At one processor every new thread is asked about before it has run: what runs
+ * as the maker waits is the thread that aborts it, and not the new one, whose
+ * priority is the worse.  At more the new one is there in a few microseconds,
+ * and an abort falls within them by chance.  The time between two aborts goes
+ * from none to a few times those: with none the maker would wait for its own
+ * lock, which each abort takes, and come to its question too late.
+ */
+#define	ARM66_THREADS	100
+#define	ARM66_PRIORITY	28	/* the new threads' */
+#define	ARM66_STEPS	32	/* times between two aborts, each longer */
+#define	ARM66_SPIN	250	/* by so many turns of a loop */
+#define	ARM66_NAP	1024	/* aborts between two naps, which let all run */
+#define	ARM66_NAPS	1000	/* the patience, counted and not timed (#1009) */
+
+static struct {
+	volatile mach_port_t	maker;
+	volatile int		start, made, error, done, go;
+	pthread_t		t[ARM66_THREADS];
+}	arm66;
+
+static void *
+arm_sixty_six_made(void *arg)
+{
+	while (!arm66.go)
+		(void) nap(10);
+	return arg;
+}
+
+static void *
+arm_sixty_six_maker(void *arg)
+{
+	int	i, r;
+
+	arm66.maker = mach_thread_self();
+	while (!arm66.start)
+		(void) nap(1);
+	for (i = 0; i < ARM66_THREADS; i++) {
+		r = pthread_create(&arm66.t[i], NULL, arm_sixty_six_made, NULL);
+		if (r != 0) {
+			arm66.error = r;
+			break;
+		}
+		arm66.made++;
+	}
+	arm66.done = 1;
+	return arg;
+}
+
+static int
+arm_sixty_six_aborted_as_it_makes_threads(void)
+{
+	policy_timeshare_base_data_t	base, was;
+	mach_msg_type_number_t		n = POLICY_TIMESHARE_BASE_COUNT;
+	pthread_t			maker;
+	struct act_window		w;
+	unsigned			aborts = 0, round;
+	volatile unsigned		spin;
+	kern_return_t			kr, krb;
+	int				i;
+
+	memset((void *) &arm66, 0, sizeof(arm66));
+	kr = task_info(mach_task_self(), TASK_SCHED_TIMESHARE_INFO,
+		       (task_info_t) &was, &n);
+	if (kr != KERN_SUCCESS ||
+	    pthread_create(&maker, NULL, arm_sixty_six_maker, NULL) != 0) {
+		printf("act_test: [66] the thread to abort was not made "
+		       "(task_info() 0x%x) — WRONG\n", kr);
+		return 0;
+	}
+	act_window_start(&w, 1);
+	while (arm66.maker == MACH_PORT_NULL &&
+	       !act_window_spent(&w, RING_BACK_MS))
+		(void) act_window_nap(&w);
+	base.base_priority = ARM66_PRIORITY;	/* of those made from now on */
+	kr = task_policy(mach_task_self(), POLICY_TIMESHARE, (integer_t *) &base,
+			 POLICY_TIMESHARE_BASE_COUNT, FALSE, FALSE);
+	arm66.start = 1;
+	act_window_start(&w, 1);
+	for (round = 1; !arm66.done && !act_window_spent(&w, ARM66_NAPS);
+	     round++) {
+		if (thread_abort(arm66.maker) == KERN_SUCCESS)
+			aborts++;
+		if (round % ARM66_NAP == 0)
+			(void) act_window_nap(&w);
+		for (spin = round % ARM66_STEPS * ARM66_SPIN; spin > 0; spin--)
+			continue;
+		/* To the maker, for one that has the only processor. */
+		(void) thread_switch(round % 8 == 0 ? arm66.maker :
+				     MACH_PORT_NULL, SWITCH_OPTION_NONE, 0);
+	}
+	krb = task_policy(mach_task_self(), POLICY_TIMESHARE, (integer_t *) &was,
+			  POLICY_TIMESHARE_BASE_COUNT, FALSE, FALSE);
+	arm66.go = 1;
+	if (!arm66.done) {
+		printf("act_test: [66] a thread aborted %u times had made %d of "
+		       "%d threads after %ld ms — WRONG (#1192)\n", aborts,
+		       arm66.made, ARM66_THREADS, act_window_ms(&w));
+		return 0;
+	}
+	(void) pthread_join(maker, NULL);
+	for (i = 0; i < arm66.made; i++)
+		(void) pthread_join(arm66.t[i], NULL);
+	(void) mach_port_deallocate(mach_task_self(), arm66.maker);
+	if (arm66.made != ARM66_THREADS) {
+		printf("act_test: [66] a thread aborted %u times made %d "
+		       "threads, and pthread_create() said %d of the next — "
+		       "WRONG (#1192)\n", aborts, arm66.made, arm66.error);
+		return 0;
+	}
+	if (kr != KERN_SUCCESS || krb != KERN_SUCCESS) {
+		printf("act_test: [66] task_policy() answered 0x%x and 0x%x — "
+		       "WRONG\n", kr, krb);
+		return 0;
+	}
+	printf("act_test: [66] a thread aborted %u times in %ld ms as it made "
+	       "%d threads made them all (#1192)\n", aborts,
+	       act_window_ms(&w), arm66.made);
 	return 1;
 }
 
@@ -12413,6 +12548,8 @@ main(int argc, char **argv)
 	passed += timed(64, arm_sixty_four_ender_aborted_and_stopped);
 	arms++;		/* arm sixty-five, #1192 */
 	passed += timed(65, arm_sixty_five_a_stop_keeps_a_depression);
+	arms++;		/* arm sixty-six, #1192 */
+	passed += timed(66, arm_sixty_six_aborted_as_it_makes_threads);
 
 	/*
 	 * Before arm six, and after everything above has printed: on a healthy
