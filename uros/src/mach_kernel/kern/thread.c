@@ -1128,7 +1128,6 @@ thread_create_in(task_t parent_task, void (*start_pos)(void), boolean_t start,
 
 	*new_thread = thr_sh_template;
 	thread_lock_init(new_thread);
-	rpc_lock_init(new_thread);
 	wake_lock_init(new_thread);
 	new_thread->sleep_stamp = sched_tick;
 	thread_timeout_setup(new_thread);
@@ -1830,7 +1829,7 @@ thread_free(
 }
 
 /*
- * Called with act_lock_thread()'s locks held.
+ * Called with act_lock_thread()'s lock held.
  */
 kern_return_t
 Thread_info(
@@ -2407,7 +2406,7 @@ thread_priority(
  *	thread_priority_locked:
  *
  *	Kernel-internal work function for thread_priority().  Called
- *	with act_lock_thread()'s locks held.
+ *	with act_lock_thread()'s lock held.
  */
 kern_return_t
 thread_priority_locked(
@@ -2527,7 +2526,7 @@ thread_max_priority(
  *
  *	Work function for thread_max_priority.
  *
- *	Called with act_lock_thread()'s locks held.
+ *	Called with act_lock_thread()'s lock held.
  */
 kern_return_t
 thread_max_priority_locked(

@@ -260,15 +260,13 @@ void thread_swapper_init(void)
 /*
  *	thread_swapin: [exported]
  *
- *	Place the specified thread in the list of threads to swapin.  If
- *	thr_act is associated with a thread, the thread is locked; if not,
- *	the thr_act itself (i.e., its act_lock()) is locked.  Since
- *	swapper_lock() must be taken at splsched(), we go to splsched()
- *	ourself to cover the latter case.  The make_unswappable argument
- *	is used to ask swapin_thread to make thread unswappable.
+ *	Place the specified thread in the list of threads to swapin.  Its
+ *	thread_lock(), which covers swap_state, is held.  The
+ *	make_unswappable argument is used to ask swapin_thread to make
+ *	thread unswappable.
  *
- *	Scheduler code calls this with thread->top_act, and no activation's
- *	lock: one that is swapped out has not halted.
+ *	Scheduler code calls this with thread->top_act, and no act_lock():
+ *	one that is swapped out has not halted.
  */
 
 void thread_swapin(

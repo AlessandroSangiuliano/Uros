@@ -240,16 +240,13 @@ as_ended(thread_t t, long ours)
 	return TRUE;
 }
 
-/* Has every call that came back let go of the locks of `t', which waits? */
+/* Has every call that came back let go of the lock of `t', which waits? */
 static boolean_t
 as_unlocked(thread_t t)
 {
 	if (!act_lock_try(t->top_act))
 		return FALSE;
 	act_unlock(t->top_act);
-	if (!rpc_lock_try(t))
-		return FALSE;
-	rpc_unlock(t);
 	return TRUE;
 }
 

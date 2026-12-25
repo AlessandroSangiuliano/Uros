@@ -333,8 +333,6 @@ typedef struct thread_shuttle {
 	/* Self-preservation */
 	decl_simple_lock_data(,lock)	/* scheduling lock (thread_lock()) */
 	decl_simple_lock_data(,w_lock)  /* covers wake_active (wake_lock())*/
-	decl_mutex_data(,rpc_lock)	/* half of act_lock_thread()'s two,
-					   and ith_rpc_reply's (rpc_lock()) */
 	long		ref_count;	/* the references to me, atomic: see
 					   thread_reference() (#787, #1073) */
         
@@ -754,21 +752,21 @@ extern kern_return_t	thread_max_priority(
 				processor_set_t	pset,
 				int		max_priority);
 
-/* Reset thread's max priority while holding act_lock_thread()'s locks */
+/* Reset thread's max priority while holding act_lock_thread()'s lock */
 extern kern_return_t	thread_max_priority_locked(
 				thread_t	thread,
 				processor_set_t	pset,
 				int		max_priority);
 
 /* Change a thread's policy, base priority kept, while holding
-   act_lock_thread()'s locks: it takes the thread's lock alone (#787) */
+   act_lock_thread()'s lock: it takes the thread's lock alone (#787) */
 extern kern_return_t	thread_policy_common(
 				thread_t	thread,
 				int		policy,
 				int		data,
 				processor_set_t	pset);
 
-/* Set a thread's priority while holding act_lock_thread()'s locks */
+/* Set a thread's priority while holding act_lock_thread()'s lock */
 extern kern_return_t	thread_priority_locked(
 				thread_t	thread,
 				int		priority,
@@ -870,10 +868,40 @@ extern void		consider_thread_collect(void);
 	}							\
 }
 
-#define rpc_lock_init(th)	mutex_init(&(th)->rpc_lock, ETAP_THREAD_RPC)
-#define rpc_lock(th)		mutex_lock(&(th)->rpc_lock)
-#define rpc_lock_try(th)	mutex_try(&(th)->rpc_lock)
-#define rpc_unlock(th)		mutex_unlock(&(th)->rpc_lock)
+/*
+ * A thread has one mutex, its activation's (act_lock()).  These take it by the
+ * activation or by the thread, with nothing of the thread's locked, and answer
+ * with the other of the two.
+ *
+ * It was two, one in each object (#1073): the second was tried, and when
+ * somebody had it the first was let go of and the caller slept a while and
+ * began again.
+ */
+static __inline__ thread_t
+act_lock_thread(thread_act_t thr_act)
+{
+	act_lock(thr_act);
+	return(thr_act->thread);
+}
+
+static __inline__ void
+act_unlock_thread(thread_act_t thr_act)
+{
+	act_unlock(thr_act);
+}
+
+static __inline__ thread_act_t
+thread_lock_act(thread_t thread)
+{
+	act_lock(thread->top_act);
+	return(thread->top_act);
+}
+
+static __inline__ void
+thread_unlock_act(thread_t thread)
+{
+	act_unlock(thread->top_act);
+}
 
 /*
  * Lock to cover wake_active only; like thread_lock(), is taken

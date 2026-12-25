@@ -645,8 +645,7 @@ thread_depress_abort(
 /*
  * Actually abort depressed priority of thread.
  *
- * Called with all thread-related locks for thread held (see
- * act_lock_thread()).
+ * Called with the thread's act_lock() held.
  */
 kern_return_t
 thread_depress_abort_fast(

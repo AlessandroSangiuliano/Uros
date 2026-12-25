@@ -986,7 +986,6 @@ unsigned int c_mmot_cold_033 = 0;
 unsigned int c_mmot_bad_rcvr = 0;
 unsigned int c_mmot_rcvr_swapped = 0;
 unsigned int c_mmot_rcvr_locked = 0;
-unsigned int c_mmot_rcvr_tswapped = 0;
 unsigned int c_mmot_rcvr_freed = 0;
 unsigned int c_mmot_g_slow_copyout6 = 0;
 unsigned int c_mmot_g_slow_copyout5 = 0;
@@ -1066,7 +1065,6 @@ db_mmot_show_counters(void)
 	xx(c_mmot_bad_rcvr);
 	xx(c_mmot_rcvr_swapped);
 	xx(c_mmot_rcvr_locked);
-	xx(c_mmot_rcvr_tswapped);
 	xx(c_mmot_rcvr_freed);
 	xx(c_mmot_g_slow_copyout6);
 	xx(c_mmot_g_slow_copyout5);
@@ -2128,64 +2126,21 @@ urmach_msg_overwrite_trap_call(
 
 #if	THREAD_SWAPPER
 		/*
-		 * Receiver looks okay -- is it swapped in?
+		 * Receiver looks okay -- is it swapped in?  That is asked
+		 * below, with its thread_lock(); and whoever swaps a thread
+		 * out, or its task, has the thread's mutex as well
+		 * (swapout_scan(), task_swapout()), so with that ours it stays
+		 * as it is found until the switch.  Its task may be marked for
+		 * swapout after, but that's life.
+		 *
+		 * Tried, and not waited for, since the queues are locked: it
+		 * was the second of two, and the first was waited for (#1073).
 		 */
-		rpc_lock(receiver);
 		rcv_act = receiver->top_act;
-		if (rcv_act->swap_state != TH_SW_IN &&
-			rcv_act->swap_state != TH_SW_UNSWAPPABLE) {
-			rpc_unlock(receiver);
-			HOT(c_mmot_rcvr_swapped++);
-			goto fall_off;
-		}
-
-		/*
-		 * Make sure receiver stays swapped in (if we can).
-		 */
-		if (!act_lock_try(rcv_act)) {	/* out of order! */
-			rpc_unlock(receiver);
+		if (!act_lock_try(rcv_act)) {
 			HOT(c_mmot_rcvr_locked++);
 			goto fall_off;
 		}
-		
-		/*
-		 * Check for task swapping in progress affecting
-		 * receiver.  Since rcv_act is attached to a shuttle,
-		 * its swap_state is covered by shuttle's thread_lock()
-		 * (sigh).
-		 */
-		s = splsched();
-		thread_lock(receiver);
-		/*
-		 * Re-check swap_state now that we hold thread_lock().
-		 */
-		if ((rcv_act->swap_state != TH_SW_IN &&
-			rcv_act->swap_state != TH_SW_UNSWAPPABLE) ||
-		 	rcv_act->ast & AST_SWAPOUT) {
-			thread_unlock(receiver);
-			splx(s);
-			act_unlock(rcv_act);
-			rpc_unlock(receiver);
-			HOT(c_mmot_rcvr_tswapped++);
-			goto fall_off;
-		}
-
-		/*
-		 * We don't need to make receiver unswappable here -- holding
-		 * act_lock() of rcv_act is sufficient to prevent either thread
-		 * or task swapping from changing its state (see swapout_scan(),
-		 * task_swapout()).  Don't release lock till receiver's state
-		 * is consistent.  Its task may then be marked for swapout,
-		 * but that's life.
-		 */
-
-		thread_unlock(receiver);
-		splx(s);
-
-		rpc_unlock(receiver);
-		/*
-		 * NB:  act_lock(rcv_act) still held
-		 */
 #endif	/* THREAD_SWAPPER */
 
 		/*
@@ -2207,14 +2162,24 @@ urmach_msg_overwrite_trap_call(
 		 * already left TH_WAIT (timed out / aborted / running), fall off to
 		 * the slow path -- exactly what the slow path does at ipc_mqueue.c.
 		 *
-		 * Lock order imq(dest_mqueue) -> thread(receiver) matches the
-		 * THREAD_SWAPPER block above; thread_lock is dropped again right
-		 * here, before any io_lock, so the simple-lock nesting is unchanged.
-		 * The post-commit block below relies on this claim and no longer
-		 * re-locks the receiver.
+		 * Lock order imq(dest_mqueue) -> thread(receiver); thread_lock is
+		 * dropped again right here, before any io_lock, so the simple-lock
+		 * nesting is unchanged.  The post-commit block below relies on this
+		 * claim and no longer re-locks the receiver.
 		 */
 		s = splsched();
 		thread_lock(receiver);
+#if	THREAD_SWAPPER
+		if ((rcv_act->swap_state != TH_SW_IN &&
+		     rcv_act->swap_state != TH_SW_UNSWAPPABLE) ||
+		    (rcv_act->ast & AST_SWAPOUT) != 0) {
+			thread_unlock(receiver);
+			splx(s);
+			act_unlock(rcv_act);
+			HOT(c_mmot_rcvr_swapped++);
+			goto fall_off;
+		}
+#endif	/* THREAD_SWAPPER */
 		if ((receiver->state & TH_SCHED_STATE) != TH_WAIT) {
 			thread_unlock(receiver);
 			splx(s);
@@ -2222,7 +2187,7 @@ urmach_msg_overwrite_trap_call(
 			/*
 			 * #383: this bail-out runs AFTER the act_lock_try()
 			 * above took the receiver's act lock, so it must
-			 * release it like the swap-state recheck bail does.
+			 * release it like the swap-state bail just above does.
 			 * Losing it here leaks the receiver's act lock with
 			 * the sender alive and gone: the next task_terminate
 			 * of the receiver's task then sleeps forever on the

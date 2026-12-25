@@ -548,9 +548,8 @@ pcb_collect(
 /*
  *	act_machine_set_state:
  *
- *	Set the status of the specified thread.  Called with "appropriate"
- *	thread-related locks held (see act_lock_thread()), so
- *	thr_act->thread is guaranteed not to change.
+ *	Set the status of the specified thread.  Called with its act_lock()
+ *	held.
  */
 
 kern_return_t

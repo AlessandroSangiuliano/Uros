@@ -142,10 +142,10 @@ extern unsigned int watchacts;	/* debug printf trigger */
  * An activation is suspended when suspend_count > 0.
  *
  * Locking note:  access to data relevant to scheduling state (user_stop_count,
- * suspend_count, handlers, special_handler) is controlled by the two locks
- * act_lock_thread() acquires, the activation's and its thread's rpc_lock().
- * To change these data the thread's thread_lock() must be held as well, and
- * splsched(), whether there is a thread or not.
+ * suspend_count, handlers, special_handler) is controlled by the activation's
+ * mutex, `lock' below, which is the thread's only one (#1073) and covers the
+ * activation's ports as well.  To change these data the thread's thread_lock()
+ * must be held too, and splsched().
  */
 
 typedef struct ReturnHandler {
@@ -336,11 +336,7 @@ extern kern_return_t	thread_get_special_port(thread_act_t, int,
 					ipc_port_t *);
 extern kern_return_t	thread_set_special_port(thread_act_t, int,
 					ipc_port_t);
-extern thread_t		act_lock_thread(thread_act_t);
-extern void		act_unlock_thread(thread_act_t);
 extern void		install_special_handler(thread_act_t);
-extern thread_act_t	thread_lock_act(thread_t);
-extern void		thread_unlock_act(thread_t);
 extern void		act_execute_returnhandlers(void);
 extern void		act_setup(thread_act_t, struct task *);
 extern void		act_teardown(thread_act_t);

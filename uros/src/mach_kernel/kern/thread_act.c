@@ -312,7 +312,7 @@ thread_terminate(
  *	This is a recursive-style suspension of the thread, a count of
  *	suspends is maintained.
  *
- *	Called with act_lock_thread()'s locks held.  Returns same way.
+ *	Called with act_lock_thread()'s lock held.  Returns same way.
  */
 void
 thread_hold(
@@ -331,7 +331,7 @@ thread_hold(
  * Decrement internal suspension count for thr_act, setting thread
  * runnable when count falls to zero.
  *
- * Called with act_lock_thread()'s locks held.
+ * Called with act_lock_thread()'s lock held.
  */
 void
 thread_release(
@@ -432,7 +432,7 @@ thread_resume(
 }
 
 /*
- * Already locked: act_lock_thread()'s locks.  A thread runs on one
+ * Already locked: act_lock_thread()'s lock.  A thread runs on one
  * activation, its own (#1072), so the thread of an activation that is aborted
  * is one that runs on it.
  */
@@ -1060,75 +1060,11 @@ thread_activation_wrong(
 #endif	/* UROS_DEVELOPMENT */
 
 /*
- * Lock an activation and its thread's rpc_lock().  Called with nothing
- * locked.  The two orders meet here -- an activation first, a thread first
- * in thread_lock_act() -- so the second lock is tried and, taken, the first
- * is let go.
- *
- * Returns the thread.
- */
-thread_t
-act_lock_thread(
-	thread_act_t thr_act)
-{
-	while (1) {
-		act_lock(thr_act);
-		if (rpc_lock_try(thr_act->thread))
-			break;
-		act_unlock(thr_act);
-		mutex_pause();
-	}
-	return (thr_act->thread);
-}
-
-/*
- * Undo an act_lock_thread() call.  Returns with nothing locked.
- */
-void
-act_unlock_thread(thread_act_t	thr_act)
-{
-	rpc_unlock(thr_act->thread);
-	act_unlock(thr_act);
-}
-
-/*
- * act_lock_thread() given the thread instead of its activation.  Called with
- * nothing locked; returns the activation, with both locks held.
- */
-thread_act_t
-thread_lock_act(
-	thread_t	thread)
-{
-	thread_act_t	thr_act;
-
-	while (1) {
-		rpc_lock(thread);
-		thr_act = thread->top_act;
-		if (act_lock_try(thr_act))
-			break;
-		rpc_unlock(thread);
-		mutex_pause();
-	}
-	return (thr_act);
-}
-
-/*
- * Undo a thread_lock_act() call.
- */
-void
-thread_unlock_act(
-	thread_t	thread)
-{
-	act_unlock(thread->top_act);
-	rpc_unlock(thread);
-}
-
-/*
  * install_special_handler
  *	Install the special returnhandler that handles suspension and
  *	termination, if it hasn't been installed already.
  *
- * Already locked: act_lock_thread()'s locks, but not the
+ * Already locked: act_lock_thread()'s lock, but not the
  * scheduling lock (thread_lock()) of the associated thread.
  */
 void
@@ -1164,7 +1100,7 @@ install_special_handler(
  * install_special_handler_locked
  *	Do the work of installing the special_handler.
  *
- * Already locked: act_lock_thread()'s locks, plus the
+ * Already locked: act_lock_thread()'s lock, plus the
  * scheduling lock (thread_lock()) of the associated thread.
  */
 void
@@ -1374,8 +1310,7 @@ special_handler(
  * sends there arrives -- and until #925 nothing was sent, so it ran on until
  * that processor's tick.
  *
- * Called with thr_act's act_lock() and "appropriate" thread-related
- * locks held.  (See act_lock_thread().)  Returns same way.
+ * Called with thr_act's act_lock() held.  Returns same way.
  */
 void
 nudge(thread_act_t	thr_act)
@@ -1422,7 +1357,7 @@ act_user_to_kernel(
 }
 
 /*
- * Already locked: thr_act->task, and act_lock_thread()'s locks
+ * Already locked: thr_act->task, and act_lock_thread()'s lock
  *
  * Detach an activation from its task, and prepare it to terminate
  * itself.
@@ -1514,8 +1449,7 @@ void set_state_handler(ReturnHandler *rh, thread_act_t thr_act);
  * get_set_state(thr_act ...)
  *
  * General code to install g/set_state handler.
- * Called with thr_act's act_lock() and "appropriate"
- * thread-related locks held.  (See act_lock_thread().)
+ * Called with thr_act's act_lock() held, which it lets go of.
  */
 kern_return_t
 get_set_state(thread_act_t thr_act, int flavor, thread_state_t state, int *pcount,
@@ -1662,10 +1596,7 @@ act_get_state(thread_act_t thr_act, int flavor, thread_state_t state,
     if (thr_act == THR_ACT_NULL || thr_act == current_act())
 	    return(KERN_INVALID_ARGUMENT);
 
-    if (act_lock_thread(thr_act) == THREAD_NULL) {
-	    act_unlock(thr_act);
-	    return(KERN_INVALID_ARGUMENT);
-    }
+    (void) act_lock_thread(thr_act);
     return(act_get_state_locked(thr_act, flavor, state, pcount));
 }
 
