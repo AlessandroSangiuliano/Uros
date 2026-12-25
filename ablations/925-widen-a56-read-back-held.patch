@@ -1,15 +1,23 @@
 Kind: widen
 Issue: #925
-Holds open: the time between thread_switch()'s answer and act_test [56]'s victim reading its depression back, 300 ms by the clock after the first call that answered KERN_SUCCESS, past the depression's 100 ms -- what entry 55's -t did at one processor in the merge test of a869dac2 (OMEGA, 13/11), the processor held after a KERN_SUCCESS that left the victim depressed.  The fixed tree finds the depression gone after its whole time and asks it again
+Holds open: the time between thread_switch()'s answer and act_test [56]'s victim reading its depression back, 300 ms by the clock after the first call that answered KERN_SUCCESS, past the depression's 100 ms -- what entry 55's -t did at one processor in the merge test of a869dac2 (OMEGA, 13/11), the processor held after a KERN_SUCCESS that left the victim depressed.  The bound of the rounds' time is raised by the 15 s it holds, which are this task's own.  The fixed tree finds the depression gone after its whole time and asks it again
 Run: --entry 14 300 -smp 1
 Premise: act_test: \[56\] at one processor .*; [1-9][0-9]* depressions ran out and were asked again
 Note: 13/12, the union of #1025 at 2fcfa315 on OMEGA: held after the first call whatever it answered, the hold read NOT CAUGHT in both boots of 925-a56-read-back-gone-is-wrong under TCG, caught in both under KVM -- at one processor under TCG the depressions, which end at their deadline since #1025, ran out while the victim waited 2 and 18 times in the 50 rounds, and a first call that answered KERN_ABORTED spent the hold on a depression already ended and asked again.  Held after the first KERN_SUCCESS, the hold meets a depression still in force
 
 diff --git a/uros/src/tests/act_test/act_test.c b/uros/src/tests/act_test/act_test.c
-index 100c5f94d..d64978e1d 100644
 --- a/uros/src/tests/act_test/act_test.c
 +++ b/uros/src/tests/act_test/act_test.c
-@@ -3976,6 +3976,17 @@ a56_victim(void *arg)
+@@ -3767,7 +3767,7 @@ arm_fifty_five_created_while_suspended(void)
+ #define	A56_NAP_MS	1	/* two ticks until #1025, a millisecond since */
+ #define	A56_DEPRESS_MS	100	/* longer than any nap: see a56_victim() */
+ #define	A56_DEPRESS_TRIES 10	/* depressions run out in a row: a56_victim() */
+-#define	A56_ALONE_MAX_MS 8000	/* the rounds at one processor: see the end */
++#define	A56_ALONE_MAX_MS (8000 + 50 * 300) /* and what the widen holds */
+ #define	ARM56_NOT_ASKED	(-1)	/* others held the processor: see the end */
+ 
+ static volatile int		a56_spinning;
+@@ -3988,6 +3988,17 @@ a56_victim(void *arg)
  			a56_depressed = thread_switch(MACH_PORT_NULL,
  						      SWITCH_OPTION_IDLE,
  						      A56_DEPRESS_MS);

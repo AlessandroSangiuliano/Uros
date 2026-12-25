@@ -5,10 +5,9 @@ Run: --entry 14 300 -smp 1
 Expect: act_test: \[56\] round [0-9]+: at one processor the victim read itself not depressed in its loop
 
 diff --git a/uros/src/tests/act_test/act_test.c b/uros/src/tests/act_test/act_test.c
-index 4b04322f..d548afdc 100644
 --- a/uros/src/tests/act_test/act_test.c
 +++ b/uros/src/tests/act_test/act_test.c
-@@ -3501,7 +3501,7 @@ a56_victim(void *arg)
+@@ -3986,7 +3986,7 @@ a56_victim(void *arg)
  			int	clocked = getclock(TIMEOFDAY, &s[0]) == 0;
  
  			a56_depressed = thread_switch(MACH_PORT_NULL,

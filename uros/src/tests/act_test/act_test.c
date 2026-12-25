@@ -3767,7 +3767,7 @@ arm_fifty_five_created_while_suspended(void)
 #define	A56_NAP_MS	1	/* two ticks until #1025, a millisecond since */
 #define	A56_DEPRESS_MS	100	/* longer than any nap: see a56_victim() */
 #define	A56_DEPRESS_TRIES 10	/* depressions run out in a row: a56_victim() */
-#define	A56_ALONE_MAX_MS 30000	/* the rounds at one processor: see the end */
+#define	A56_ALONE_MAX_MS 8000	/* the rounds at one processor: see the end */
 #define	ARM56_NOT_ASKED	(-1)	/* others held the processor: see the end */
 
 static volatile int		a56_spinning;
@@ -3798,10 +3798,10 @@ a56_ms_between(const struct timespec *a, const struct timespec *b)
 /*
  * #1022: what the processors did and what this task's threads took, read
  * before the rounds and after, so that at one processor the time others held
- * it is known.  Both counts are the tick's: a processor's state is counted at
- * each tick (cpustat reads the same), and so is the thread then running.  The
- * sums are taken modulo 2^32, as the counters wrap, and only their
- * differences are used.
+ * it is known.  A processor's state is counted at each tick (cpustat reads the
+ * same); what this task's threads ran is the TSC's since #788, and was the
+ * tick's before.  The sums are taken modulo 2^32, as the counters wrap, and
+ * only their differences are used.
  */
 struct a56_load {
 	natural_t	busy;		/* ticks in user, nice and system */
@@ -4229,11 +4229,17 @@ arm_fifty_six_abort_reaches_user_mode(void)
 	 * threads spinning for each other, each round waited for a quantum,
 	 * and the rounds took 56.8 to 71.0 s where they take 4.0 (victus,
 	 * 12/11) -- a cost no line said, until a campaign ran out of its time
-	 * on it.  The bound is seven times what they take, and what they take
-	 * is ticks, the nap's and the waits', more than processor time: a
-	 * change to the preemption rule meets this line first.  The victim's
-	 * depression is judged in every round above, so this one is about
-	 * what the scheduler makes of it.
+	 * on it.  What they take is ticks, the nap's and the waits', more than
+	 * processor time: a change to the preemption rule meets this line
+	 * first.  The victim's depression is judged in every round above, so
+	 * this one is about what the scheduler makes of it.
+	 *
+	 * The bound was 30 s, seven times what they take, until #1189: a thread
+	 * that is preempted goes on with what is left of its quantum, where it
+	 * was given a whole one each time, and the same two spins take 12 to
+	 * 24 s.  It stands now between that and the 5.2 s the rounds took at the
+	 * most, besides the time others held, in the 4470 boots of GitHub's
+	 * runners where others held no more than half (24/12).
 	 *
 	 * 🔴 AND ONLY OF IT: THE TIME OTHERS HELD THE PROCESSOR IS TAKEN OUT
 	 * (#1022).
@@ -4249,8 +4255,10 @@ arm_fifty_six_abort_reaches_user_mode(void)
 	 * (a56_load_read()), the time others held the processor is said, and
 	 * the bound judges the rest.  When others held more than half of the
 	 * rounds, the rest is too little to tell what the scheduler made of the
-	 * victim, and the arm is not asked.  A reading refused leaves the
-	 * rounds judged whole, as before.
+	 * victim, and the arm is not asked: that is looked at first, since what
+	 * is left there, up to 21.1 s of 69.2, is the reading's error as much as
+	 * the rounds'.  A reading refused leaves the rounds judged whole, as
+	 * before.
 	 */
 	if (cpus <= 1) {
 		if (loaded && a56_load_read(&after) == 0) {
@@ -4283,6 +4291,13 @@ arm_fifty_six_abort_reaches_user_mode(void)
 		       "processor held (#925)\n",
 		       depressed, A56_ROUNDS, ran_out, held);
 	}
+	if (cpus <= 1 && others > took / 2) {
+		printf("act_test: [56] NOT ASKED — at one processor others held "
+		       "it %ld ms of the rounds' %ld, more than half: what is "
+		       "left cannot tell whether the end of the main thread's "
+		       "nap preempts the victim at once (#1022)\n", others, took);
+		return ARM56_NOT_ASKED;
+	}
 	if (cpus <= 1 && took - others > A56_ALONE_MAX_MS) {
 		printf("act_test: [56] the rounds took %ld ms at one processor, "
 		       "more than %d ms besides the %ld ms others held it: the "
@@ -4290,13 +4305,6 @@ arm_fifty_six_abort_reaches_user_mode(void)
 		       "once — WRONG (#925, #785)\n",
 		       took, A56_ALONE_MAX_MS, others);
 		return 0;
-	}
-	if (cpus <= 1 && others > took / 2) {
-		printf("act_test: [56] NOT ASKED — at one processor others held "
-		       "it %ld ms of the rounds' %ld, more than half: what is "
-		       "left cannot tell whether the end of the main thread's "
-		       "nap preempts the victim at once (#1022)\n", others, took);
-		return ARM56_NOT_ASKED;
 	}
 	printf("act_test: [56] an abort of a thread spinning in user mode was "
 	       "spent before it waited: in %d rounds both of two %d ms futex "

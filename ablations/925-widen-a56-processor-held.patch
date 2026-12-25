@@ -1,14 +1,22 @@
 Kind: widen
 Issue: #925
-Holds open: the processor, at one processor, by the clock: 3 s in the first round, so that its depression runs out more than ten times in a row and the round is held, and 300 ms in each of the others -- act_test [56]'s victim makes a thread that spins that long just before it asks for its depression, so that thread_switch() finds it ready and blocks, and the victim, at the lowest priority, runs again only once its 100 ms depression has run out, about twice a round, where the merge test of 116a782d met it in 2 boots of 44 at -smp 1 under TCG.  On a good tree each is asked again, the first round goes on undepressed, and [56] passes and counts both on its line
+Holds open: the processor, at one processor, by the clock: 3 s in the first round, so that its depression runs out more than ten times in a row and the round is held, and 300 ms in each of the others -- act_test [56]'s victim makes a thread that spins that long just before it asks for its depression, so that thread_switch() finds it ready and blocks, and the victim, at the lowest priority, runs again only once its 100 ms depression has run out, about twice a round, where the merge test of 116a782d met it in 2 boots of 44 at -smp 1 under TCG.  The bound of the rounds' time is raised by the 17.7 s it holds, which are this task's own.  On a good tree each is asked again, the first round goes on undepressed, and [56] passes and counts both on its line
 Run: --entry 14 300 -smp 1
 Premise: act_test: \[56\] at one processor .*; [1-9][0-9]* depressions ran out and were asked again, and [1-9][0-9]* rounds ran undepressed, the processor held
 
 diff --git a/uros/src/tests/act_test/act_test.c b/uros/src/tests/act_test/act_test.c
-index 529c26c48..1c2e2dc65 100644
 --- a/uros/src/tests/act_test/act_test.c
 +++ b/uros/src/tests/act_test/act_test.c
-@@ -3889,12 +3889,31 @@ a56_tsc_ms(unsigned long long count, long gap, unsigned long long tsc)
+@@ -3767,7 +3767,7 @@ arm_fifty_five_created_while_suspended(void)
+ #define	A56_NAP_MS	1	/* two ticks until #1025, a millisecond since */
+ #define	A56_DEPRESS_MS	100	/* longer than any nap: see a56_victim() */
+ #define	A56_DEPRESS_TRIES 10	/* depressions run out in a row: a56_victim() */
+-#define	A56_ALONE_MAX_MS 8000	/* the rounds at one processor: see the end */
++#define	A56_ALONE_MAX_MS (8000 + 3000 + 49 * 300) /* and what the widen holds */
+ #define	ARM56_NOT_ASKED	(-1)	/* others held the processor: see the end */
+ 
+ static volatile int		a56_spinning;
+@@ -3912,12 +3912,31 @@ a56_tsc_ms(unsigned long long count, long gap, unsigned long long tsc)
  	return (long) (count * (unsigned long long) gap / tsc / 1000);
  }
  
@@ -40,7 +48,7 @@ index 529c26c48..1c2e2dc65 100644
  
  	(void) arg;
  	a56_self = mach_thread_self();
-@@ -3924,6 +3943,8 @@ a56_victim(void *arg)
+@@ -3947,6 +3966,8 @@ a56_victim(void *arg)
  		mach_msg_type_number_t		n = POLICY_TIMESHARE_INFO_COUNT;
  		struct timespec			s[2];
  
@@ -49,7 +57,7 @@ index 529c26c48..1c2e2dc65 100644
  		/*
  		 * 🔴 A DEPRESSION THAT RAN OUT WHILE THIS THREAD WAITED TO RUN
  		 * IS ASKED AGAIN; ONE THAT ENDED BEFORE ITS TIME IS WRONG (#925).
-@@ -4003,6 +4024,8 @@ a56_victim(void *arg)
+@@ -4026,6 +4047,8 @@ a56_victim(void *arg)
  		c[i + 1] = a56_rdtsc();
  		a56_tsc[i] = c[i + 1] - c[i];
  	}

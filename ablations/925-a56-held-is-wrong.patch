@@ -6,10 +6,9 @@ Run: --entry 14 300 -smp 1
 Expect: act_test: \[56\] round [0-9]+: at one processor the victim's depression ran out [0-9]+ time\(s\) in a row before it ran again
 
 diff --git a/uros/src/tests/act_test/act_test.c b/uros/src/tests/act_test/act_test.c
-index c0af2417..7d17ff8b 100644
 --- a/uros/src/tests/act_test/act_test.c
 +++ b/uros/src/tests/act_test/act_test.c
-@@ -3639,9 +3639,7 @@ arm_fifty_six_abort_reaches_user_mode(void)
+@@ -4140,9 +4140,7 @@ arm_fifty_six_abort_reaches_user_mode(void)
  		 * the processor taken by others, and the round went on with the
  		 * victim at its own priority (see a56_victim()).
  		 */
