@@ -2784,6 +2784,59 @@ nap_ms(long ms)
 }
 
 /*
+ * #1166: a child of an arm goes on when its parent has looked, and not after
+ * a time.  The parent writes a byte, and the child naps until it reads it.
+ * [37]'s and [46]'s children stopped themselves again 200 ms after they were
+ * continued: a stop takes the place of a continue that nobody has waited for
+ * yet, as it does on Linux, so a parent that was not back by then waited for
+ * that continue for good.  [35]'s and [48]'s were to be found running, and
+ * had a time to be.  At one processor a parent has no time of its own: the
+ * others' turns come first, and the host's.
+ *
+ * A child that is never told gives up after UNTOLD_MS of naps, so that an arm
+ * whose parent is held by the defect it asks about ends, and says so.
+ * `fd' is the read end of a pipe made with O_NONBLOCK.
+ */
+#define UNTOLD_MS	10000	/* the naps of a child that is never told */
+#define UNTOLD		9	/* and what it ends with */
+
+static int
+told(int fd)
+{
+	struct mt_window w;
+	char		b;
+
+	mt_window_start(&w, 10);
+	while (read(fd, &b, 1) != 1) {
+		if (mt_window_spent(&w, UNTOLD_MS))
+			return 0;
+		mt_window_pause(&w);
+	}
+	return 1;
+}
+
+static void
+tell(int fd)
+{
+	(void)write(fd, "x", 1);
+}
+
+/* A child that waits to be killed, in short naps, and exits UNTOLD if nothing
+ * has ended it in as many of them, so that an arm whose kill went nowhere
+ * still ends well within its bound. */
+static void wait_to_be_killed(void) __attribute__((noreturn));
+static void
+wait_to_be_killed(void)
+{
+	struct mt_window w;
+
+	mt_window_start(&w, 100);
+	while (!mt_window_spent(&w, UNTOLD_MS))
+		mt_window_pause(&w);
+	_exit(UNTOLD);
+}
+
+/*
  * Runs `fn' in a child and gives it `secs': its exit status, -1 if it was
  * still there and was killed or did not exit, -2 if no child could be made.
  * The watch is waitpid() with WNOHANG and a pid, which [35] asks first.
@@ -2816,12 +2869,76 @@ run_bounded(int (*fn)(void), int secs)
 }
 
 /*
+ * #1166: run_bounded() for an arm that waits for a child's stops, which says
+ * where it was when a wait never ends.  The runner writes a digit with step()
+ * as each of its waits answers, and its child a letter as it goes to do each
+ * thing, on a pipe of the arm's; both are in `did', in that order, however
+ * the run ended.
+ */
+struct stop_story {
+	const char	*wait[8];	/* what the runner waits for, in order */
+	const char	*child[4];	/* what `a' to `d' say the child went to do */
+};
+
+static int	step_pipe[2] = { -1, -1 };
+
+static void
+step(char c)
+{
+	(void)write(step_pipe[1], &c, 1);
+}
+
+static int
+run_stepped(int (*fn)(void), int secs, char *did, size_t size)
+{
+	ssize_t	n;
+	int	r;
+
+	(void)pipe2(step_pipe, O_NONBLOCK);
+	r = run_bounded(fn, secs);
+	n = read(step_pipe[0], did, size - 1);
+	did[n > 0 ? n : 0] = '\0';
+	(void)close(step_pipe[0]);
+	(void)close(step_pipe[1]);
+	step_pipe[0] = step_pipe[1] = -1;
+	return r;
+}
+
+/* The wait the runner had not come back from. */
+static const char *
+story_wait(const struct stop_story *s, const char *did)
+{
+	unsigned	n = 0;
+
+	for (; *did != '\0'; did++)
+		if (*did >= '1' && *did <= '8')
+			n++;
+	return n < 8 && s->wait[n] != NULL ? s->wait[n] : "nothing more";
+}
+
+/* What its child had last gone to do. */
+static const char *
+story_child(const struct stop_story *s, const char *did)
+{
+	const char	*what = "begin";
+
+	for (; *did != '\0'; did++)
+		if (*did >= 'a' && *did <= 'd')
+			what = s->child[*did - 'a'];
+	return what;
+}
+
+/*
  * ── [35] WNOHANG with a pid (#934) ─────────────────────────────────────────
  *
  * It was not honoured: the call blocked until the child ended, which held
- * the watch of [33] and [34] on a child that never did.  A child that sleeps
- * 300 ms and exits 7 must be answered 0 while it runs, at once, its status
- * once it has ended, and ECHILD after that.
+ * the watch of [33] and [34] on a child that never did.  A child that exits 7
+ * once it is told must be answered 0 while it runs, at once, its status once
+ * it has ended, and ECHILD after that.
+ *
+ * #1166: told once the first answer is in.  It exited 300 ms after it began:
+ * over 936's widen, which holds its parent for 200 of them on the way out of
+ * the fork, it had ended before it was first asked for (25/12).
  */
 static void
 arm_wait_nohang(void)
@@ -2829,21 +2946,30 @@ arm_wait_nohang(void)
 	struct timespec	t0, t1;
 	struct mt_window w;
 	pid_t		pid, first, got, after;
-	int		st = 0, e_after;
+	int		p[2], st = 0, e_after;
 	long		first_ms;
 
+	if (pipe2(p, O_NONBLOCK) != 0) {
+		verdict(35, 0, "pipe2() refused, errno %d", errno);
+		return;
+	}
 	pid = fork();
 	if (pid < 0) {
-		fork_refused(35, errno);
+		int	e = errno;	/* the fork's, before the cleanup */
+
+		(void)close(p[0]);
+		(void)close(p[1]);
+		fork_refused(35, e);
 		return;
 	}
 	if (pid == 0) {
-		nap_ms(300);
+		(void)told(p[0]);
 		_exit(7);
 	}
 	(void)clock_gettime(CLOCK_MONOTONIC, &t0);
 	first = waitpid(pid, &st, WNOHANG);
 	(void)clock_gettime(CLOCK_MONOTONIC, &t1);
+	tell(p[1]);
 	first_ms = (t1.tv_sec - t0.tv_sec) * 1000 +
 		   (t1.tv_nsec - t0.tv_nsec) / 1000000;
 	got = first;
@@ -2858,6 +2984,8 @@ arm_wait_nohang(void)
 	}
 	after = waitpid(pid, NULL, WNOHANG);
 	e_after = errno;
+	(void)close(p[0]);
+	(void)close(p[1]);
 	verdict(35, first == 0 && got == pid && WIFEXITED(st) &&
 		WEXITSTATUS(st) == 7 && after == -1 && e_after == ECHILD,
 		"a running child's first WNOHANG answered %d in %ld ms, a later "
@@ -2957,6 +3085,9 @@ arm_wait_groups(void)
  * its own stops itself with raise(SIGTSTP) and then with SIGSTOP, and is
  * stopped once more by killpg(), each waited for and each continued; each
  * stop must be reported once, with its signal, and each continue.
+ *
+ * #1166: the child stops itself again once it is told that its continue was
+ * reported, and the line at the bound names the wait that did not end.
  */
 #define WS_TSTP		1	/* SIGTSTP's stop not reported as SIGTSTP */
 #define WS_ONCE		2	/* a stop reported a second time */
@@ -2964,40 +3095,64 @@ arm_wait_groups(void)
 #define WS_STOP		8	/* SIGSTOP's stop not reported as SIGSTOP */
 #define WS_GROUP	16	/* killpg()'s stop not reported, or not continued */
 #define WS_KILL		32	/* the end by SIGKILL not reported as one */
+#define WS_PIPE		128	/* pipe2() refused; 64 and 68 are a fork's */
+
+static const struct stop_story	ws_story = {
+	{ "SIGTSTP's stop", "that stop again", "SIGTSTP's continue",
+	  "SIGSTOP's stop", "SIGSTOP's continue", "killpg()'s stop",
+	  "killpg()'s continue", "SIGKILL's end" },
+	{ "raise SIGTSTP", "wait to be told", "stop itself",
+	  "wait to be killed" },
+};
 
 static int
 wait_stops_run(void)
 {
 	pid_t	c, r1, r2, r3, r4, r5, r6, r7, r8;
 	int	s1 = 0, s2 = 0, s3 = 0, s4 = 0, s5 = 0, s6 = 0, s7 = 0;
-	int	s8 = 0, wrong = 0;
+	int	s8 = 0, p[2], wrong = 0;
 
+	if (pipe2(p, O_NONBLOCK) != 0)
+		return WS_PIPE;
 	c = fork();
 	if (c < 0)
 		return fork_refused_status();
 	if (c == 0) {
 		(void)setpgid(0, 0);
 		nap_ms(200);
+		step('a');
 		(void)raise(SIGTSTP);		/* stopped by its default action */
-		nap_ms(200);
+		step('b');
+		if (!told(p[0]))
+			_exit(UNTOLD);
+		step('c');
 		(void)kill(getpid(), SIGSTOP);
-		for (;;)
-			nap_ms(100);
+		step('d');
+		wait_to_be_killed();
 	}
 	(void)setpgid(c, c);
 	r1 = waitpid(c, &s1, WUNTRACED);	/* waited for before it came */
+	step('1');
 	r2 = waitpid(c, &s2, WUNTRACED | WNOHANG);
+	step('2');
 	(void)kill(c, SIGCONT);
 	r3 = waitpid(c, &s3, WCONTINUED);
+	step('3');
+	tell(p[1]);				/* #1166: it may stop again */
 	r4 = waitpid(c, &s4, WUNTRACED);	/* its own SIGSTOP */
+	step('4');
 	(void)kill(c, SIGCONT);
 	r5 = waitpid(c, &s5, WCONTINUED);
+	step('5');
 	(void)killpg(c, SIGSTOP);
 	r6 = waitpid(c, &s6, WUNTRACED);
+	step('6');
 	(void)kill(c, SIGCONT);			/* resumes what killpg() stopped */
 	r7 = waitpid(c, &s7, WCONTINUED);
+	step('7');
 	(void)kill(c, SIGKILL);
 	r8 = waitpid(c, &s8, 0);
+	step('8');
 	if (r1 != c || !WIFSTOPPED(s1) || WSTOPSIG(s1) != SIGTSTP)
 		wrong |= WS_TSTP;
 	if (r2 != 0)
@@ -3022,19 +3177,27 @@ wait_stops_run(void)
 static void
 arm_wait_stops(void)
 {
-	int	r = run_bounded(wait_stops_run, 60);
+	char	did[32];
+	int	r = run_stepped(wait_stops_run, 60, did, sizeof did);
 
 	if (bounded_fork_refused(37, r))
 		return;
+	if (r < 0) {
+		verdict(37, 0, "a child stopped by SIGTSTP, by SIGSTOP and by "
+			"killpg(): the wait for %s did not end in 60 s, and the "
+			"child had last gone to %s", story_wait(&ws_story, did),
+			story_child(&ws_story, did));
+		return;
+	}
 	verdict(37, r == 0, "a child stopped by SIGTSTP, by SIGSTOP and by "
 		"killpg(), each continued, then killed, answered %d%s%s%s%s%s%s",
 		/* not judged here (#839) */
-		r, r < 0 ? ": the waits did not end in 60 s" : "",
-		r > 0 && (r & WS_TSTP) ? "; SIGTSTP's stop NOT reported as one"
-		: "", r > 0 && (r & WS_ONCE) ? "; a stop reported TWICE" : "",
-		r > 0 && (r & WS_CONT) ? "; a continue NOT reported" : "",
-		r > 0 && (r & WS_STOP) ? "; SIGSTOP's stop NOT reported" : "",
-		r > 0 && (r & (WS_GROUP | WS_KILL))
+		r, (r & WS_PIPE) ? "; pipe2() refused" : "",
+		(r & WS_TSTP) ? "; SIGTSTP's stop NOT reported as one"
+		: "", (r & WS_ONCE) ? "; a stop reported TWICE" : "",
+		(r & WS_CONT) ? "; a continue NOT reported" : "",
+		(r & WS_STOP) ? "; SIGSTOP's stop NOT reported" : "",
+		(r & (WS_GROUP | WS_KILL))
 		? "; killpg()'s stop or the kill NOT reported" : "");
 }
 
@@ -3424,21 +3587,6 @@ arm_wait_codes(void)
 		: "the death read as SIGINT's");
 }
 
-/* A child that waits to be killed, in short naps, and exits 9 if nothing
- * has ended it in 10 s, so that an arm whose kill went nowhere still ends
- * well within its bound. */
-static void wait_to_be_killed(void) __attribute__((noreturn));
-static void
-wait_to_be_killed(void)
-{
-	struct mt_window w;
-
-	mt_window_start(&w, 100);		/* #1009: 10 s by the clock */
-	while (!mt_window_over(&w, 10000))
-		mt_window_pause(&w);
-	_exit(9);
-}
-
 /*
  * ── [46] SIGTTIN and SIGTTOU at SIG_DFL (#934) ───────────────────────────
  *
@@ -3447,38 +3595,62 @@ wait_to_be_killed(void)
  * wrote it under TOSTOP, went on.  A child in a group of its own raises
  * SIGTTIN and then SIGTTOU; each must stop it and be reported under
  * WUNTRACED with its signal, and each continue under WCONTINUED.
+ *
+ * #1166: SIGTTOU once it is told that the first continue was reported, as in
+ * [37].
  */
 #define WT_TTIN		1	/* SIGTTIN's stop not reported as SIGTTIN */
 #define WT_TTOU		2	/* SIGTTOU's stop not reported as SIGTTOU */
 #define WT_CONT		4	/* a continue not reported */
 #define WT_KILL		8	/* the end by SIGKILL not reported as one */
+#define WT_PIPE		128	/* pipe2() refused; 64 and 68 are a fork's */
+
+static const struct stop_story	wt_story = {
+	{ "SIGTTIN's stop", "SIGTTIN's continue", "SIGTTOU's stop",
+	  "SIGTTOU's continue", "SIGKILL's end" },
+	{ "raise SIGTTIN", "wait to be told", "raise SIGTTOU",
+	  "wait to be killed" },
+};
 
 static int
 wait_tty_stops_run(void)
 {
 	pid_t	c, r1, r2, r3, r4, r5;
-	int	s1 = 0, s2 = 0, s3 = 0, s4 = 0, s5 = 0, wrong = 0;
+	int	s1 = 0, s2 = 0, s3 = 0, s4 = 0, s5 = 0, p[2], wrong = 0;
 
+	if (pipe2(p, O_NONBLOCK) != 0)
+		return WT_PIPE;
 	c = fork();
 	if (c < 0)
 		return fork_refused_status();
 	if (c == 0) {
 		(void)setpgid(0, 0);
 		nap_ms(200);
+		step('a');
 		(void)raise(SIGTTIN);		/* stopped by its default action */
-		nap_ms(200);
+		step('b');
+		if (!told(p[0]))
+			_exit(UNTOLD);
+		step('c');
 		(void)raise(SIGTTOU);
+		step('d');
 		wait_to_be_killed();
 	}
 	(void)setpgid(c, c);
 	r1 = waitpid(c, &s1, WUNTRACED);
+	step('1');
 	(void)kill(c, SIGCONT);
 	r2 = waitpid(c, &s2, WCONTINUED);
+	step('2');
+	tell(p[1]);				/* #1166: it may stop again */
 	r3 = waitpid(c, &s3, WUNTRACED);
+	step('3');
 	(void)kill(c, SIGCONT);
 	r4 = waitpid(c, &s4, WCONTINUED);
+	step('4');
 	(void)kill(c, SIGKILL);
 	r5 = waitpid(c, &s5, 0);
+	step('5');
 	if (r1 != c || !WIFSTOPPED(s1) || WSTOPSIG(s1) != SIGTTIN)
 		wrong |= WT_TTIN;
 	if (r3 != c || !WIFSTOPPED(s3) || WSTOPSIG(s3) != SIGTTOU)
@@ -3497,18 +3669,26 @@ wait_tty_stops_run(void)
 static void
 arm_wait_tty_stops(void)
 {
-	int	r = run_bounded(wait_tty_stops_run, 60);
+	char	did[32];
+	int	r = run_stepped(wait_tty_stops_run, 60, did, sizeof did);
 
 	if (bounded_fork_refused(46, r))
 		return;
+	if (r < 0) {
+		verdict(46, 0, "a child stopped by SIGTTIN and by SIGTTOU: the "
+			"wait for %s did not end in 60 s, and the child had last "
+			"gone to %s", story_wait(&wt_story, did),
+			story_child(&wt_story, did));
+		return;
+	}
 	verdict(46, r == 0, "a child stopped by SIGTTIN and by SIGTTOU, each "
 		"continued, then killed, answered %d%s%s%s%s%s", r,
 		/* not judged here (#839) */
-		r < 0 ? ": the waits did not end in 60 s" : "",
-		r > 0 && (r & WT_TTIN) ? "; SIGTTIN's stop NOT reported as one" : "",
-		r > 0 && (r & WT_TTOU) ? "; SIGTTOU's stop NOT reported as one" : "",
-		r > 0 && (r & WT_CONT) ? "; a continue NOT reported" : "",
-		r > 0 && (r & WT_KILL) ? "; the kill NOT reported as SIGKILL's" : "");
+		(r & WT_PIPE) ? "; pipe2() refused" : "",
+		(r & WT_TTIN) ? "; SIGTTIN's stop NOT reported as one" : "",
+		(r & WT_TTOU) ? "; SIGTTOU's stop NOT reported as one" : "",
+		(r & WT_CONT) ? "; a continue NOT reported" : "",
+		(r & WT_KILL) ? "; the kill NOT reported as SIGKILL's" : "");
 }
 
 /*
@@ -3656,43 +3836,51 @@ arm_kill_groups(void)
  * ── [48] WNOHANG for a group, and for this group (#934) ──────────────────
  *
  * [36] waits for a group, for this group and for any child blocking, and
- * asks WNOHANG only once no child is left.  Here two children make a group
- * and end after 1.5 s and 3 s, with 21 and 22, and a third stays in this
- * group and ends after 2.25 s, with 23.  While they run, waitpid(-group,
- * WNOHANG) and waitpid(0, WNOHANG) must answer 0; polled, the group's must
- * give its two, in that order, and never the third, then ECHILD; this
- * group's must give the third, then ECHILD.
+ * asks WNOHANG only once no child is left.  Here two children make a group,
+ * which end with 21 and 22, and a third stays in this group and ends with 23.
+ * While they run, waitpid(-group, WNOHANG) and waitpid(0, WNOHANG) must
+ * answer 0; polled, the group's must give its two, in that order, and never
+ * the third, then ECHILD; this group's must give the third, then ECHILD.
+ *
+ * #1166: each ends when it is told to: the first of the group once both have
+ * answered 0, this group's once the first was given, and the second once
+ * this group's was.  They ended 1.5 s, 2.25 s and 3 s after they began.
  */
 #define WN_RUNNING	1	/* a WNOHANG with children running did not answer 0 */
 #define WN_GROUP	2	/* the group's did not give its two, or gave another */
 #define WN_OURS		4	/* this group's did not give the third */
 #define WN_ECHILD	8	/* with none left, the answer was not ECHILD */
+#define WN_PIPE		128	/* pipe2() refused; 64 and 68 are a fork's */
 
 static int
 wait_group_nohang_run(void)
 {
 	pid_t	a, b, c, r, r0g, r0o, g1 = 0, g2 = 0, o1 = 0, gend, oend;
 	int	s, s1 = 0, s2 = 0, s3 = 0, e_g, e_o, wrong = 0;
+	int	pa[2], pb[2], pc[2];
 	struct mt_window w;
 
+	if (pipe2(pa, O_NONBLOCK) != 0 || pipe2(pb, O_NONBLOCK) != 0 ||
+	    pipe2(pc, O_NONBLOCK) != 0)
+		return WN_PIPE;
 	a = fork();
 	if (a < 0)
 		return fork_refused_status();
 	if (a == 0) {
 		(void)setpgid(0, 0);
-		nap_ms(1500);
+		(void)told(pa[0]);
 		_exit(21);
 	}
 	(void)setpgid(a, a);
 	b = fork();
 	if (b == 0) {
 		(void)setpgid(0, a);
-		nap_ms(3000);
+		(void)told(pb[0]);
 		_exit(22);
 	}
 	c = fork();
 	if (c == 0) {
-		nap_ms(2250);
+		(void)told(pc[0]);
 		_exit(23);
 	}
 	if (b < 0 || c < 0)
@@ -3700,6 +3888,7 @@ wait_group_nohang_run(void)
 	(void)setpgid(b, a);			/* as a shell does */
 	r0g = waitpid(-a, NULL, WNOHANG);
 	r0o = waitpid(0, NULL, WNOHANG);
+	tell(pa[1]);
 	mt_window_start(&w, 10);		/* #1009: 10 s by the clock */
 	while ((g2 == 0 || o1 == 0) && !mt_window_over(&w, 10000)) {
 		if (g2 == 0) {
@@ -3710,6 +3899,7 @@ wait_group_nohang_run(void)
 			if (r > 0 && g1 == 0) {
 				g1 = r;
 				s1 = s;
+				tell(pc[1]);
 			} else if (r > 0) {
 				g2 = r;
 				s2 = s;
@@ -3723,6 +3913,7 @@ wait_group_nohang_run(void)
 			if (r > 0) {
 				o1 = r;
 				s3 = s;
+				tell(pb[1]);
 			}
 		}
 		mt_window_pause(&w);
@@ -3759,7 +3950,8 @@ arm_wait_group_nohang(void)
 	verdict(48, r == 0, "WNOHANG for a group and for this group, asked while "
 		"their children ended, answered %d: %s, %s, %s, %s", r,
 		/* not judged here (#839) */
-		r < 0 ? "they did not end in 30 s" : (r & WN_RUNNING)
+		r < 0 ? "they did not end in 30 s" : (r & WN_PIPE)
+		? "pipe2() refused" : (r & WN_RUNNING)
 		? "a WNOHANG with children running did NOT answer 0"
 		: "0 while they ran",
 		r < 0 ? "-" : (r & WN_GROUP) ? "the group's did NOT give its two alone"
