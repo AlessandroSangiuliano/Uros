@@ -55,8 +55,8 @@
 #include <sys/stat.h>                   /* fstat/struct stat — (#262) */
 #include <string.h>                     /* memcmp/strlen — (#262) */
 #include <uros/libposix.h>
-#include <servers/netname.h>            /* netname_look_up{,_mount} (#582) */
-#include <libvfs.h>                     /* vfs_stat (#582) */
+#include <servers/netname_wait.h>       /* netname_wait_for (#582, #1153) */
+#include <libvfs.h>                     /* vfs_wait_root (#582, #1153) */
 
 /*
  * Phase 4 (#252) smoke: SIGUSR1 handler.  File scope so taking its
@@ -249,60 +249,39 @@ hello_posix_exec_fd_smoke(void)
  * boots logged on one machine from 2 October, "/" was not there yet: the
  * four failed with ENOENT, on one processor as on four, and nothing said so.
  *
- * "/" must be SERVED, not merely registered: ext_server registers its mount
- * before its message loop runs, and only the loop answers.  An answered
- * vfs_stat("/") is the loop running, as xfile_test asks it.
+ * "/" must be SERVED, not merely registered, which is what vfs_wait_root()
+ * waits for.
  *
- * 0 when both are there.  -1 when either is still missing after
- * HELLO_WAIT_STEPS tenths of a second, or "/" does not answer, having said
- * which: the tests are NOT ASKED either way, and a "/" that does not answer
- * is WRONG besides.
+ * 0 when both are there.  -1 when exec_server's name does not come in
+ * HELLO_WAIT_MS, or "/" is not there in as much again, or "/" does not answer,
+ * having said which: the tests are NOT ASKED either way, and a "/" that does
+ * not answer is WRONG besides.
  */
-#define HELLO_WAIT_STEPS	1200u
+#define HELLO_WAIT_MS		120000u
 
 static int
 hello_wait_for_exec(void)
 {
-    char host[80] = "";
-    char serv[80] = "exec_server";
-    netname_name_t matched;
-    mach_port_t port;
-    vfs_stat_t st;
-    unsigned int step;
-    int exec_up = 0, root_up = 0, rc;
+    mach_port_t port = MACH_PORT_NULL;
+    int exec_up, root;
 
-    for (step = 0; step < HELLO_WAIT_STEPS; step++) {
-        if (!exec_up) {
-            port = MACH_PORT_NULL;
-            if (netname_look_up(name_server_port, host, serv, &port)
-                    == NETNAME_SUCCESS && port != MACH_PORT_NULL) {
-                (void)mach_port_deallocate(mach_task_self(), port);
-                exec_up = 1;
-            }
-        }
-        if (!root_up) {
-            port = MACH_PORT_NULL;
-            matched[0] = '\0';
-            if (netname_look_up_mount(name_server_port, "/", &port, matched)
-                    == NETNAME_SUCCESS && port != MACH_PORT_NULL) {
-                (void)mach_port_deallocate(mach_task_self(), port);
-                root_up = 1;
-            }
-        }
-        if (exec_up && root_up)
-            break;
-        (void)syscall_thread_switch(MACH_PORT_NULL, SWITCH_OPTION_WAIT, 100);
-    }
-    if (!exec_up || !root_up) {
+    exec_up = netname_wait_for(name_server_port, "exec_server", HELLO_WAIT_MS,
+                               &port) == KERN_SUCCESS;
+    if (exec_up)
+        (void)mach_port_deallocate(mach_task_self(), port);
+    /* Without exec_server the time has gone by: "/" is asked, not waited for. */
+    root = vfs_wait_root(exec_up ? HELLO_WAIT_MS : 0);
+    if (!exec_up || root == VFS_ROOT_ABSENT) {
         printf("(hello_server): exec tests: NOT ASKED — %s after %u s\n",
-               !exec_up && !root_up ? "no exec_server and no \"/\""
+               !exec_up && root == VFS_ROOT_ABSENT
+               ? "no exec_server and no \"/\""
                : !exec_up ? "no exec_server" : "no \"/\" mount",
-               HELLO_WAIT_STEPS / 10);
+               HELLO_WAIT_MS / 1000);
         return -1;
     }
-    if ((rc = vfs_stat("/", &st)) != 0) {
+    if (root != 0) {
         printf("(hello_server): WRONG — \"/\" is registered and a stat of it "
-               "failed (%d): ext_server answers nothing\n", rc);
+               "failed (%d): ext_server answers nothing\n", root);
         printf("(hello_server): exec tests: NOT ASKED — \"/\" does not "
                "answer\n");
         return -1;

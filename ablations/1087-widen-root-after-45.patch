@@ -1,0 +1,80 @@
+Kind: widen
+Issue: #1087
+Holds open: a system with no "/" until musl_test is past its [45] -- ext_server checks "/" in when musl_test says it is, by a name it checks in.  It is what [45] met on make-baremetal's default bundle, which has no disk, and in a boot of the merge test under TCG at one processor (entry 55, job 5 of run 51550601007), where "/" came 51 lines after it
+Run: --entry 14 900 -smp 4
+Premise: musl_test: \[45\] NOT ASKED -- no disk mounted on this boot
+Note: the arms of musl_test before [45] that read the disk are NOT ASKED in the fixed arm, and [9] waits its 15 s first; cap_test's [42] and [44] wait 30 s for "/", and are asked or NOT ASKED by when it comes
+
+diff --git a/uros/src/servers/ext_server/ext_server.c b/uros/src/servers/ext_server/ext_server.c
+index f69a5f3a1..3431fd417 100644
+--- a/uros/src/servers/ext_server/ext_server.c
++++ b/uros/src/servers/ext_server/ext_server.c
+@@ -52,6 +52,7 @@
+ #include <string.h>
+ #include <servers/netname.h>
+ #include <servers/netname_defs.h>
++#include <servers/netname_wait.h>	/* the widen */
+ 
+ #include <pthread.h>
+ #include <ext2fs/ext2fs.h>
+@@ -2428,6 +2429,17 @@ mount_partition(struct mount_context *mnt, const char *driver_name,
+ 			printf("ext2: cap_request(mount %s) failed (%d)\n",
+ 			       mount_path, kr);
+ 		} else {
++			if (strcmp(mount_path, "/") == 0) {
++				/* the widen: held until musl_test is past [45] */
++				mach_port_t cue = MACH_PORT_NULL;
++
++				kr = netname_wait_for(name_server_port,
++						      "widen-1087-past-45",
++						      300000, &cue);
++				printf("ext2: [widen] \"/\" held back until "
++				       "musl_test was past its [45]: 0x%x "
++				       "(#1087)\n", kr);
++			}
+ 			memcpy(mtok_blob, &mtok, sizeof(mtok));
+ 			kr = netname_check_in_mount(name_server_port,
+ 						    (char *)mount_path,
+diff --git a/uros/src/tests/musl_test/musl_test.c b/uros/src/tests/musl_test/musl_test.c
+index a720b0552..a47470cec 100644
+--- a/uros/src/tests/musl_test/musl_test.c
++++ b/uros/src/tests/musl_test/musl_test.c
+@@ -2613,6 +2613,30 @@ as_fg_probe(void)
+ 	return 1;
+ }
+ 
++/* The widen: a name ext_server waits for, to know [45] is over.  This program
++ * is built with musl's headers alone, so the calls are declared here. */
++extern unsigned int	name_server_port, mach_task_self_;
++extern int	mach_port_allocate(unsigned int, unsigned int, unsigned int *);
++extern int	urmach_netname_signature(unsigned int *);
++extern int	netname_check_in(unsigned int, const char *, unsigned int,
++				 unsigned int);
++
++static void
++widen_past_45(void)
++{
++	unsigned int	p = 0, sig = 0;
++	int		kr;
++
++	kr = mach_port_allocate(mach_task_self_, 1 /* a receive right */, &p);
++	if (kr == 0)
++		kr = urmach_netname_signature(&sig);
++	if (kr == 0)
++		kr = netname_check_in(name_server_port, "widen-1087-past-45",
++				      sig, p);
++	printf("musl_test: [widen] past [45], and \"/\" may be mounted (%d)\n",
++	       kr);
++}
++
+ static void
+ arm_pipe_exec(void)
+ {
+@@ -5985,6 +6009,7 @@ main(int argc, char **argv)
+ 	arm_pipe_epipe();
+ 	arm_pipe_holder_killed();
+ 	arm_pipe_exec();
++	widen_past_45();
+ 	arm_pipe_stream();
+ 	/* #934: the wait, every form of it. */
+ 	arm_wait_nohang();

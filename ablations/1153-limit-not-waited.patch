@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #1153
+Takes out: the time netname_wait_for() and netname_wait_mount_for() wait -- they ask, take what is there, and give up at once, as with a limit of 0
+Run: --entry 14 900 -smp 4
+Expect: netname_test: \[11\] WRONG — a wait of 100 ms for "netname_test_absent", which nobody checks in: 0x10004003 \(run out is 0x10004003\) after [0-9]{1,2} ms, port 0x0; one of 0 ms for "cap_server": 0x0,
+Note: whoever waits for a name or for "/" with a limit gives up too in this tree -- chora_test, xfile_test, cap_test's [42] -- and says so in its own words
+
+diff --git a/uros/src/lib/libnetname/netname_wait.c b/uros/src/lib/libnetname/netname_wait.c
+index 301a780f1..fa5cf1519 100644
+--- a/uros/src/lib/libnetname/netname_wait.c
++++ b/uros/src/lib/libnetname/netname_wait.c
+@@ -63,7 +63,7 @@ wait_on(mach_port_t server, const char *key,
+ 	kr = (*ask)(server, key, recv);
+ 	if (kr == KERN_SUCCESS)
+ 		kr = mach_msg(&m.head, MACH_RCV_MSG | timed, 0, sizeof(m), recv,
+-			      limit_ms, MACH_PORT_NULL);
++			      0, MACH_PORT_NULL);
+ 	if (kr == KERN_SUCCESS) {
+ 		/* Only the name server holds a right to `recv', and once. */
+ 		if (m.head.msgh_id == id &&

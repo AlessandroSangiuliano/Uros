@@ -1,0 +1,84 @@
+Kind: widen
+Issue: #1153
+Holds open: the time between exec_server's check-in and "/"'s -- ext_server checks "/" in once cap_test has come to its [42] and its [44] is over, or 10 s after [42] was come to, which the fixed arms, waiting for "/", let go by.  It is the order three boots of the merge test met under TCG, two at four processors and one at one, where the block device server had cap_test's own arms to answer first.  The fixed [42] must load /hello_exec all the same, "/" coming within its 30 s
+Run: --entry 14 900 -smp 4
+Premise: ext2: \[widen\] "/" held back once cap_test came to its \[42\]: its \[44\] was not over in 10 s
+Premise: cap_test: \[42\] /hello_exec, which asks for block devices READ\|WRITE and DMA buffers, exec'd with a caller's port
+Note: two names cap_test checks in say where it is; no time is waited for in the ablated arm, whose [42] and [44] do not wait for "/"
+
+diff --git a/uros/src/servers/ext_server/ext_server.c b/uros/src/servers/ext_server/ext_server.c
+index f69a5f3a1..c7ca3384c 100644
+--- a/uros/src/servers/ext_server/ext_server.c
++++ b/uros/src/servers/ext_server/ext_server.c
+@@ -52,6 +52,7 @@
+ #include <string.h>
+ #include <servers/netname.h>
+ #include <servers/netname_defs.h>
++#include <servers/netname_wait.h>	/* the widen */
+ 
+ #include <pthread.h>
+ #include <ext2fs/ext2fs.h>
+@@ -2428,6 +2429,23 @@ mount_partition(struct mount_context *mnt, const char *driver_name,
+ 			printf("ext2: cap_request(mount %s) failed (%d)\n",
+ 			       mount_path, kr);
+ 		} else {
++			if (strcmp(mount_path, "/") == 0) {
++				/* the widen: held until cap_test comes to its
++				 * [42], and then until its [44] is over, 10 s
++				 * at most */
++				mach_port_t cue = MACH_PORT_NULL;
++
++				(void)netname_wait_for(name_server_port,
++						       "widen-1153-at-42",
++						       300000, &cue);
++				kr = netname_wait_for(name_server_port,
++						      "widen-1153-past-44",
++						      10000, &cue);
++				printf("ext2: [widen] \"/\" held back once "
++				       "cap_test came to its [42]: its [44] was "
++				       "%s (#1153)\n", kr == KERN_SUCCESS
++				       ? "over before it" : "not over in 10 s");
++			}
+ 			memcpy(mtok_blob, &mtok, sizeof(mtok));
+ 			kr = netname_check_in_mount(name_server_port,
+ 						    (char *)mount_path,
+diff --git a/uros/src/tests/cap_test/cap_test.c b/uros/src/tests/cap_test/cap_test.c
+index e68da24f5..cbd903733 100644
+--- a/uros/src/tests/cap_test/cap_test.c
++++ b/uros/src/tests/cap_test/cap_test.c
+@@ -3508,6 +3508,22 @@ root_is_mounted(unsigned int limit_ms)
+     return 1;
+ }
+ 
++/* The widen: a name ext_server waits for, to know where this task is. */
++static void
++widen_say(const char *name)
++{
++    mach_port_t p = MACH_PORT_NULL, sig = MACH_PORT_NULL;
++    kern_return_t kr;
++
++    kr = mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE, &p);
++    if (kr == KERN_SUCCESS)
++        kr = urmach_netname_signature(&sig);
++    if (kr == KERN_SUCCESS)
++        kr = netname_check_in(name_server_port, (char *)name, sig, p);
++    if (kr != KERN_SUCCESS)
++        printf("cap_test: [widen] %s was not checked in (%d)\n", name, kr);
++}
++
+ /*
+  * Test [42]: a program this task execs gets what its file asks for, cut to
+  * what its caller may hand on, and both slots come back when it ends (#743).
+@@ -8730,10 +8746,12 @@ main(int argc, char **argv)
+                "where the count of a handle's holders is this task's (#713)\n");
+ 
+     /* #743: last, because exec_server starts well after this task. */
++    widen_say("widen-1153-at-42");
+     if (!an_execd_program_gets_what_its_caller_may_hand_on())
+         pass = 0;
+     if (!exec_server_holds_nothing_of_a_spawn(host_port))
+         pass = 0;		/* #926 */
++    widen_say("widen-1153-past-44");
+     if (!proc_server_holds_only_a_reduced_port(host_port))
+         pass = 0;		/* #927 */
+     if (!cap_server_keeps_identities(host_port, device_port))

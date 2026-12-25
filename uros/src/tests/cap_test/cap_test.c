@@ -66,6 +66,7 @@
 #include "proc_types.h"		/* #927: PROC_OK, PROC_ERR_FULL_TASK */
 #include <mach/task_rights.h>	/* #927 */
 #include <servers/netname_defs.h>	/* #744: [33]'s refusals */
+#include <servers/netname_wait.h>	/* #1153: [42]'s and [44]'s waits */
 #include "service.h"			/* #744: [34]'s service_checkin */
 #include "sha256.h"     /* Issue #180: SHA-NI dispatch query + KAT */
 
@@ -3483,6 +3484,30 @@ only_cap_server_gives_the_provisioning_port(void)
     return 0;
 }
 
+#define CT_EXEC_WAIT_MS 30000u  /* [42]: exec_server's name, and then "/" */
+
+/*
+ * #1153: whether "/" is mounted, waited for at most `limit_ms' milliseconds.
+ * exec_server reads the programs [42] and [44] load from there, and with
+ * nothing mounted it answers that they are not found: bootstrap starts this
+ * task well before ext_server and waits for neither, and on a slow machine the
+ * two arms came first, and said WRONG of it.
+ *
+ * Mounted is enough here.  exec_server's open of the program waits, as a stat
+ * of "/" would, for ext_server's message loop to run and answer it.
+ */
+static int
+root_is_mounted(unsigned int limit_ms)
+{
+    mach_port_t port = MACH_PORT_NULL;
+
+    if (netname_wait_mount_for(name_server_port, "/", limit_ms, &port)
+        != KERN_SUCCESS)
+        return 0;
+    (void)mach_port_deallocate(mach_task_self(), port);
+    return 1;
+}
+
 /*
  * Test [42]: a program this task execs gets what its file asks for, cut to
  * what its caller may hand on, and both slots come back when it ends (#743).
@@ -3500,7 +3525,8 @@ only_cap_server_gives_the_provisioning_port(void)
  * exec_server would hold its slot for good.
  *
  * It runs last: bootstrap.conf starts exec_server well after this task, and
- * its name is waited for, in time.  NOT ASKED only when it never comes.
+ * ext_server after that.  exec_server's name and then "/" are waited for, in
+ * 30 s for both, and it is NOT ASKED when either does not come (#1153).
  *
  * ⚠️ A count and not a name, so another task taking a slot meanwhile would
  * read as one kept.  Today no other task derives one, and bootstrap makes
@@ -3525,24 +3551,28 @@ an_execd_program_gets_what_its_caller_may_hand_on(void)
     natural_t     before = 0, after = 0, size = 0;
     struct slots  s = { 0 };
     struct ct_window w;
-    long          waits, waited;
+    long          waits, waited, rooted;
     int           rc = -1, ok;
     kern_return_t kr, rd = -1, wr = -1, dma = -1;
 
-    /* #1009: the name's 30 s by the clock; the slots' patience counted. */
+    /* #1009: the 30 s by the clock; the slots' patience, below, counted. */
     ct_window_start(&w, 100);
-    for (;;) {
-        waited = ct_window_ms(&w);
-        if (netname_look_up(name_server_port, "", (char *)"exec_server",
-                            &exec_port) == KERN_SUCCESS)
-            break;
-        if (waited >= 30000) {
-            printf("cap_test: [42] exec_server's name did not come in 30 s "
-                   "— NOT ASKED (#743)\n");
-            return 1;
-        }
-        ct_window_wait(&w);
+    if (netname_wait_for(name_server_port, "exec_server", CT_EXEC_WAIT_MS,
+                         &exec_port) != KERN_SUCCESS) {
+        printf("cap_test: [42] exec_server's name did not come in %u s "
+               "— NOT ASKED (#743)\n", CT_EXEC_WAIT_MS / 1000);
+        return 1;
     }
+    waited = ct_window_ms(&w);
+    if (!root_is_mounted(waited < CT_EXEC_WAIT_MS
+                         ? CT_EXEC_WAIT_MS - (unsigned)waited : 0)) {
+        printf("cap_test: [42] exec_server's name came after %ld ms, and "
+               "\"/\", where /hello_exec is, not in the rest of the %u s — "
+               "NOT ASKED (#1153)\n", waited, CT_EXEC_WAIT_MS / 1000);
+        (void)mach_port_deallocate(mach_task_self(), exec_port);
+        return 1;
+    }
+    rooted = ct_window_ms(&w) - waited;
     /* The census is read before the caller's port is derived. */
     if (plen == 0 || slots_now(mach_cap_port, &s) != KERN_SUCCESS ||
         cap_derive_child(mach_cap_port, mach_task_self(), pblob, plen,
@@ -3611,9 +3641,9 @@ an_execd_program_gets_what_its_caller_may_hand_on(void)
                "may hand on block devices READ: its port granted READ and "
                "refused WRITE and DMA buffers (#743)\n");
         printf("cap_test: [42] once both ports were given back the slots "
-               "were back to %u of %u after %ld ms; "
-               "exec_server's name came after %ld ms (#743)\n",
-               (unsigned)after, (unsigned)size, waits, waited);
+               "were back to %u of %u after %ld ms; exec_server's name came "
+               "after %ld ms, and \"/\" after %ld more (#743, #1153)\n",
+               (unsigned)after, (unsigned)size, waits, waited, rooted);
     }
     if (rd != KERN_SUCCESS || wr != CAP_ERR_NOT_IN_MANIFEST ||
         dma != CAP_ERR_NOT_IN_MANIFEST)
@@ -3750,7 +3780,8 @@ the_task_receiving_on(mach_port_t host_priv, mach_port_t port,
  * takes exec_server's (the_task_receiving_on()) and copies out each of its
  * send rights in turn (rights_to()).  The program is loaded with no per-task
  * cap port, which keeps [42]'s slots out of it, and ended before it runs.
- * It runs after [42], which has waited for exec_server's name.
+ * It runs after [42], which has waited for exec_server's name and for "/", so
+ * it asks for both without waiting, and is NOT ASKED without either.
  */
 static int
 exec_server_holds_nothing_of_a_spawn(mach_port_t host_priv)
@@ -3767,6 +3798,12 @@ exec_server_holds_nothing_of_a_spawn(mach_port_t host_priv)
                         &exec_port) != KERN_SUCCESS) {
         printf("cap_test: [44] exec_server's name is not registered — NOT "
                "ASKED (#926)\n");
+        return 1;
+    }
+    if (!root_is_mounted(0)) {
+        printf("cap_test: [44] \"/\", where /hello_exec is, is not mounted — "
+               "NOT ASKED (#1153)\n");
+        (void)mach_port_deallocate(me, exec_port);
         return 1;
     }
     kr = the_task_receiving_on(host_priv, exec_port, &exec_task);

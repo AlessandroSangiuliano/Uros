@@ -5,14 +5,14 @@ Run: i386 -- scripts/suite-i386.sh -r bundle-kvm-1
 Expect: \(hello_server\): WRONG — (__uros_spawn|#269's child)
 
 diff --git a/uros/src/servers/hello_server/hello_server.c b/uros/src/servers/hello_server/hello_server.c
-index 96e26381..95a602be 100644
+index 1154cc444..cd52f4117 100644
 --- a/uros/src/servers/hello_server/hello_server.c
 +++ b/uros/src/servers/hello_server/hello_server.c
-@@ -253,6 +253,7 @@ hello_posix_exec_fd_smoke(void)
- static int
- hello_wait_for_exec(void)
- {
+@@ -265,6 +265,7 @@ hello_wait_for_exec(void)
+     mach_port_t port = MACH_PORT_NULL;
+     int exec_up, root;
+ 
 +    return 0;
-     char host[80] = "";
-     char serv[80] = "exec_server";
-     netname_name_t matched;
+     exec_up = netname_wait_for(name_server_port, "exec_server", HELLO_WAIT_MS,
+                                &port) == KERN_SUCCESS;
+     if (exec_up)

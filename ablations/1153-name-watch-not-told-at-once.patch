@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #1153
+Takes out: netname_notify() telling a watcher at once of a name that is there already, for "cap_server" alone: the watcher is kept for a check-in that never comes, and a wait of 0 ms, which is how a name is asked for without waiting, finds nothing.  964-mount-watch-not-told-at-once is the same of a mount
+Run: --entry 14 900 -smp 4
+Expect: netname_test: \[11\] WRONG — a wait of 100 ms for "netname_test_absent", which nobody checks in: 0x10004003 \(run out is 0x10004003\) after [0-9]+ ms, port 0x0; one of 0 ms for "cap_server": 0x10004003, port 0x0
+Note: for the one name, because nothing else waits for it with a notification: with every name's notice gone gpu_server, the HAL and the tests that wait for the HAL never go on, and the boot does not end
+
+diff --git a/uros/src/servers/name_server/nprocs.c b/uros/src/servers/name_server/nprocs.c
+index 9c1807369..22915ac9a 100644
+--- a/uros/src/servers/name_server/nprocs.c
++++ b/uros/src/servers/name_server/nprocs.c
+@@ -1467,7 +1467,7 @@ do_netname_notify(mach_port_t server, netname_name_in_t key,
+ 	       program, key, notify);
+ 
+     /* If the service is already registered, notify immediately */
+-    if (netname_find(key, &this, &prev)) {
++    if (netname_find(key, &this, &prev) && strcmp(key, "cap_server") != 0) {
+ 	mach_port_t service = this->name;
+ 
+ 	*prev = this->next;
