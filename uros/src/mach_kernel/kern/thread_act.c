@@ -536,9 +536,9 @@ thread_abort_safely(
 	}
 
 	/*
-	 * This is the head of the chain.  Stop it and check to see if
-	 * it's in a condition which can be interrupted and restarted and,
-	 * if so, clear the wait.
+	 * Stop it, and see if it is in a wait that can be interrupted and
+	 * restarted: if so, clear the wait.  Where it is can only be read
+	 * once it is stopped.
 	 */
 	thread_hold(thr_act);
 	act_unlock_thread(thr_act);
