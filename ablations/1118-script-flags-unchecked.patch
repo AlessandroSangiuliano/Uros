@@ -9,10 +9,9 @@ Premise: lifecycle: acceltold unnamed: a Script: naming neither flag: refused at
 Note: acceltold boots nothing, so either accelerator reads the same.  In the ablated arm "acceltold unnamed", "acceltold unnamedcheck", "acceltold dropped" and "acceltold ablatedonly" say WRONG, the probes' plans and check ending with 0, and the other three pass.
 
 diff --git a/scripts/ablate.sh b/scripts/ablate.sh
-index 819569e93..7a1d6e0d4 100755
 --- a/scripts/ablate.sh
 +++ b/scripts/ablate.sh
-@@ -409,11 +409,7 @@ if [ $CHECK = 1 ]; then
+@@ -491,11 +491,7 @@
  		VISITING=()
  		with_bases "$p"
  		one_command
@@ -23,9 +22,9 @@ index 819569e93..7a1d6e0d4 100755
 -		fi
 +		check_applies "${EXPANDED[@]}" || bad=1
  	done
- 	# #769: the answer, one line, each name once.  A widen is asked on its
- 	# own and again under every patch over it, and an ablation whose hunks
-@@ -556,8 +552,6 @@ if [ $AB = 1 ]; then
+ 	exit $((bad * 2))
+ fi
+@@ -646,8 +642,6 @@
  else
  	ARMS=(ablated)
  fi

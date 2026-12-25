@@ -8,18 +8,13 @@ Expect: merge-test: ablations: the sweep of every patch does not plan, ablate\.s
 Note: -P boots nothing: it asks whether every patch applies and whether the sweep of every patch plans.  One accelerator says all of it.
 
 diff --git a/scripts/ci/job.sh b/scripts/ci/job.sh
-index 00c357810..b4abab65c 100755
 --- a/scripts/ci/job.sh
 +++ b/scripts/ci/job.sh
-@@ -345,10 +345,7 @@ if [ -n "$SWEEP" ]; then
- 				HOSTED+=("$(basename "$p" .patch)")
- 				continue
- 			fi
--			if grep -q '^Run:[[:space:]]*[^-[:space:]]' <<< "$hdr" && ! grep -qE '^(Script|Screen):' <<< "$hdr"; then
--				BYHAND+=("$(basename "$p" .patch)")
--				continue
--			fi
-+			# 975-sweep-takes-the-hand-run: one whose Run: line is a person's too
- 			NAMES+=("$(basename "$p" .patch)")
- 		done
+@@ -367,7 +367,6 @@
+ 			/^Expect:/ { expect = 1 }
+ 			/^Machine:/ { machine = 1 }
+ 			/^Host:/ { host = 1 }
+-			/^Run:[[:space:]]*[^-[:space:]]/ { person = 1 }
+ 			/^(Script|Screen):/ { script = 1 }
+ 			END { said() }' "$REPO"/ablations/*.patch)
  	else
