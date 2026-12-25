@@ -1,0 +1,46 @@
+Kind: ablation
+Issue: #1073
+Takes out: the freeze thread_create_in() has the task under, from reading its set to listing the thread -- a task moved in between has left the set the thread is put in, and nobody moves the thread after it.
+Accel: tcg,kvm
+Run: --entry 60 300 -smp 4
+Expect: assign_test: WRONG .* \[6\] a thread made in a task as it was moved is not in the task's set
+
+diff --git a/uros/src/mach_kernel/kern/thread.c b/uros/src/mach_kernel/kern/thread.c
+--- a/uros/src/mach_kernel/kern/thread.c
++++ b/uros/src/mach_kernel/kern/thread.c
+@@ -1193,15 +1193,6 @@
+ 	ipc_thread_init(new_thread);
+ 	thread_start(new_thread, start_pos);
+ 
+-#if	MACH_HOST
+-	/*
+-	 * The task stays in its set until the thread is in it too and on the
+-	 * task's list, where task_assign() finds what to move (#1073).  The set
+-	 * was read with nothing held: it could be freed before it was locked,
+-	 * or the task be moved, and the thread was left in the one it had left.
+-	 */
+-	task_freeze(parent_task);
+-#endif	/* MACH_HOST */
+ 	pset = parent_task->processor_set;
+ 	if (!pset->active) {
+ 		pset = &default_pset;
+@@ -1267,9 +1258,6 @@
+ #endif	/* HW_FOOTPRINT */
+ 	
+ 	if (!parent_task->active) {
+-#if	MACH_HOST
+-		task_unfreeze_locked(parent_task);
+-#endif	/* MACH_HOST */
+ 		task_unlock(parent_task);
+ 		pset_unlock(pset);
+ 		/*
+@@ -1357,9 +1345,6 @@
+ 		thread_start_running(thr_act, new_thread);
+ 	}
+ 
+-#if	MACH_HOST
+-	task_unfreeze_locked(parent_task);
+-#endif	/* MACH_HOST */
+ 	task_unlock(parent_task);
+ 	pset_unlock(pset);
+ 

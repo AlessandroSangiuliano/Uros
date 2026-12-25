@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #1073
+Takes out: the order in which processor_set_destroy() lets go of the set and freezes a thread of its -- it freezes the thread first, and sleeps, with the set locked, for whoever froze it to send it elsewhere, who needs the set.
+Accel: tcg,kvm
+Run: --entry 60 300 -smp 4
+Expect: assign_test: WRONG .* \[7\] a set is destroyed and a thread of its is sent to another: one of the two did not come back
+
+diff --git a/uros/src/mach_kernel/kern/processor.c b/uros/src/mach_kernel/kern/processor.c
+--- a/uros/src/mach_kernel/kern/processor.c
++++ b/uros/src/mach_kernel/kern/processor.c
+@@ -1046,8 +1046,8 @@
+ 		thread_t	thread = (thread_t) queue_first(list);
+ 
+ 		thread_reference(thread);
++		thread_freeze(thread);
+ 		pset_unlock(pset);
+-		thread_freeze(thread);
+ 		if (thread->processor_set == pset)
+ 			(void) thread_doassign(thread, &default_pset, TRUE);
+ 		else

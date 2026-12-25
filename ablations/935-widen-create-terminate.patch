@@ -5,19 +5,18 @@ Run: --entry 14 300 -smp 4
 Premise: none -- its hold is on the path every time the test drives it, and nothing a boot does can skip it: the test's own lines, which the harness asks for, say the path was driven
 
 diff --git a/uros/src/mach_kernel/kern/thread.c b/uros/src/mach_kernel/kern/thread.c
-index 1d05e9f1..0a4d1583 100644
 --- a/uros/src/mach_kernel/kern/thread.c
 +++ b/uros/src/mach_kernel/kern/thread.c
-@@ -1217,6 +1217,12 @@ thread_create_in(thread_act_t thr_act, void (*start_pos)(void),
+@@ -1192,6 +1192,12 @@
+ 	machine_kernel_stack_init(new_thread, (void (*)(void))thread_continue);
  	ipc_thread_init(new_thread);
  	thread_start(new_thread, start_pos);
- 
++
 +	{
 +		extern void delay(int);
 +
 +		delay(2000);	/* 935-widen-create-terminate: let task_terminate() clear active first */
 +	}
-+
- 	pset = parent_task->processor_set;
- 	if (!pset->active) {
- 		pset = &default_pset;
+ 
+ #if	MACH_HOST
+ 	/*

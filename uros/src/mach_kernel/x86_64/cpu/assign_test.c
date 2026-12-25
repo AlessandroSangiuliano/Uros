@@ -212,6 +212,19 @@ as_ended(thread_t t)
 	return TRUE;
 }
 
+/* Has every call that came back let go of the locks of `t', which waits? */
+static boolean_t
+as_unlocked(thread_t t)
+{
+	if (!act_lock_try(t->top_act))
+		return FALSE;
+	act_unlock(t->top_act);
+	if (!rpc_lock_try(t))
+		return FALSE;
+	rpc_unlock(t);
+	return TRUE;
+}
+
 /* The threads in as_waits() end, wherever a processor runs them. */
 static void
 as_let_end(void)
@@ -315,7 +328,8 @@ as_moved_task(void)
 	processor_set_t	set = as_set();
 	task_t		task = as_task();
 	thread_t	a, b, ends;
-	boolean_t	act_free, rpc_free;
+	const char	*left = "a thread sent to the set it is in has a lock "
+				"left held by a call that came back";
 
 	/* The last one made is the first of the task's to be moved. */
 	as_end = as_seen = 0;
@@ -340,26 +354,24 @@ as_moved_task(void)
 			 "it was moved" : (const char *) 0);
 	thread_deallocate(ends);
 
-	if (!as_call(&as_one, as_moves_task, task, THR_ACT_NULL, set) ||
-	    !as_call(&as_one, as_moves_thread, TASK_NULL, a->top_act, set))
-		return as_say(4, "a task or a thread sent to the set it is in "
-				 "did not come back");
-	act_free = act_lock_try(a->top_act);
-	if (act_free)
-		act_unlock(a->top_act);
-	rpc_free = rpc_lock_try(a);
-	if (rpc_free)
-		rpc_unlock(a);
-	if (!as_say(4, !act_free || !rpc_free ?
-		       "a thread sent to the set it is in has a lock left held "
-		       "by a call that came back" : (const char *) 0))
-		return FALSE;		/* nobody lets go of it */
+	/* What is left held, nobody lets go of: nothing more is asked. */
+	if (!as_call(&as_one, as_moves_task, task, THR_ACT_NULL, set))
+		return as_say(4, "a task sent to the set it is in did not come "
+				 "back");
+	if (!as_unlocked(a) || !as_unlocked(b))
+		return as_say(4, left);
+	if (!as_call(&as_one, as_moves_thread, TASK_NULL, a->top_act, set))
+		return as_say(4, "a thread sent to the set it is in did not "
+				 "come back");
+	if (!as_unlocked(a))
+		return as_say(4, left);
 
 	(void) processor_set_destroy(set);
 	as_let_end();
-	if (!as_ended(a) || !as_ended(b))
-		return as_say(4, "the threads of a task sent to a set do not run "
-				 "once the set is destroyed");
+	if (!as_say(4, !as_ended(a) || !as_ended(b) ?
+		       "the threads of a task sent to a set do not run once the "
+		       "set is destroyed" : (const char *) 0))
+		return FALSE;
 	thread_deallocate(a);
 	thread_deallocate(b);
 	pset_deallocate(set);

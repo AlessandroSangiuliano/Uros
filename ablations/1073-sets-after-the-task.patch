@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #1073
+Takes out: the order in which task_move() locks the sets and the task -- it locks the task first, as task_assign() did, and sleeps for a set whose lock another holds as it sleeps for the task: processor_set_destroy(), here, which references each task of the set it is destroying.
+Accel: tcg,kvm
+Run: --entry 60 300 -smp 4
+Expect: assign_test: WRONG .* \[8\] a set is destroyed and a task of its is sent to another: one of the two did not come back
+
+diff --git a/uros/src/mach_kernel/kern/task.c b/uros/src/mach_kernel/kern/task.c
+--- a/uros/src/mach_kernel/kern/task.c
++++ b/uros/src/mach_kernel/kern/task.c
+@@ -1935,8 +1935,8 @@
+ 	 *	locked them after it, and the two could sleep on each other for
+ 	 *	good (#1073).
+ 	 */
++	task_lock(task);
+ 	new_pset = pset_lock_two(pset, new_pset);
+-	task_lock(task);
+ 
+         /*
+          *      Reset policy and priorities if needed.

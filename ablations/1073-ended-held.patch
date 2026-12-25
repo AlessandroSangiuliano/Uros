@@ -1,0 +1,23 @@
+Kind: ablation
+Issue: #1073
+Takes out: thread_doassign()'s look at whether the thread still has its activation -- a set is destroyed with a thread in it that has ended, and the hold every thread is given before it is moved goes through a null pointer.
+Accel: tcg,kvm
+Run: --entry 60 300 -smp 4
+Expect: <processor_set_destroy\+0x[0-9a-f]+>
+
+diff --git a/uros/src/mach_kernel/kern/thread.c b/uros/src/mach_kernel/kern/thread.c
+--- a/uros/src/mach_kernel/kern/thread.c
++++ b/uros/src/mach_kernel/kern/thread.c
+@@ -2374,10 +2374,8 @@
+ 	 *	Suspend the thread and stop it if it's not the current thread.
+ 	 */
+ 	thr_act = thread_lock_act(thread);
+-	if (thr_act != THR_ACT_NULL) {
+-		thread_hold(thr_act);
+-		act_locked_act_reference(thr_act);
+-	}
++	thread_hold(thr_act);
++	act_locked_act_reference(thr_act);
+ 	thread_unlock_act(thread);
+ 
+ 	if (thread == current_thread())

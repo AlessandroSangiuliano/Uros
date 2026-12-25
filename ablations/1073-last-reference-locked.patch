@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #1073
+Takes out: the drop, with the activation unlocked, of the reference thread_doassign() took to it -- it is dropped under the lock again, where a reference may not be the last: that of a thread that ended as it was stopped is, once the reaper has let go of its own.
+Accel: tcg,kvm
+Run: --entry 60 300 -smp 4
+Expect: a_l_act_deallocate: would free act
+
+diff --git a/uros/src/mach_kernel/kern/thread.c b/uros/src/mach_kernel/kern/thread.c
+--- a/uros/src/mach_kernel/kern/thread.c
++++ b/uros/src/mach_kernel/kern/thread.c
+@@ -2395,8 +2395,8 @@
+ 		(void) act_lock_thread(thr_act);
+ 		while (holds-- > 0)
+ 			thread_release(thr_act);
++		act_locked_act_deallocate(thr_act);
+ 		act_unlock_thread(thr_act);
+-		act_deallocate(thr_act);
+ 	}
+ 
+ 	/*

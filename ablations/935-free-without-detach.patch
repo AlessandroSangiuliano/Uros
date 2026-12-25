@@ -7,11 +7,10 @@ Expect: <thread_unstop\+0x
 Expect: <thread_setrun\+0x
 
 diff --git a/uros/src/mach_kernel/kern/thread.c b/uros/src/mach_kernel/kern/thread.c
-index 978be0785..e80de276a 100644
 --- a/uros/src/mach_kernel/kern/thread.c
 +++ b/uros/src/mach_kernel/kern/thread.c
-@@ -1266,29 +1266,6 @@ thread_create_in(thread_act_t thr_act, void (*start_pos)(void),
- 	if (!parent_task->active) {
+@@ -1278,29 +1278,6 @@
+ #endif	/* MACH_HOST */
  		task_unlock(parent_task);
  		pset_unlock(pset);
 -		/*
