@@ -384,22 +384,24 @@ typedef struct pmap	*pmap_t;
 
 extern pmap_t	kernel_pmap;			/* The kernel's map */
 
-/* 
- * Optimization avoiding some TLB flushes when switching to
- * kernel-loaded threads.  This is effective only for i386:
- * Since user task, kernel task and kernel loaded tasks share the
- * same virtual space (with appropriate protections), any pmap
- * allows mapping kernel and kernel loaded tasks. 
+/*
+ * The pmap whose page directory each processor has in CR3: its thread's, the
+ * kernel's for a thread of the kernel.
  *
- * The idea is to avoid switching to another pmap unnecessarily when
- * switching to a kernel-loaded task, or when switching to the kernel
- * itself.
+ * A switch to a thread of the kernel used to leave the last task's directory
+ * in CR3, to save the TLB flush: every pmap maps the kernel.  But nothing kept
+ * that directory for the processor.  When the task died pmap_destroy() gave the
+ * page back, and an idle processor went on with it until its next flush, which
+ * loads CR3 again: if the page was another's by then, nothing of the kernel was
+ * mapped, not even the IDT, and the machine reset without a word (#651, #947).
  *
- * We store the pmap we are really using (from which we fetched the
- * dirbase value) in real_pmap[cpu_number()].
+ * A thread has a reference on its map until the reaper frees it, which is after
+ * its processor has left it, and whoever borrows a map with vm_map_switch() has
+ * one meanwhile.  So the directory in CR3 is never one that has been freed, and
+ * pmap_destroy() checks it.
  *
  * Invariant:
- * current_pmap() == real_pmap[cpu_number()] || current_pmap() == kernel_pmap.
+ * current_pmap() == real_pmap[cpu_number()].
  */
 
 extern pmap_t	real_pmap[NCPUS];
@@ -407,13 +409,8 @@ extern pmap_t	real_pmap[NCPUS];
 #if	i386
 #include <i386/proc_reg.h>
 /*
- * If switching to the kernel pmap, don't incur the TLB cost of switching
- * to its page tables, since all maps include the kernel map as a subset.
- * Simply record that this CPU is logically on the kernel pmap (see
- * pmap_destroy).
- * 
- * Similarly, if switching to a pmap (other than kernel_pmap) that is already
- * in use, don't do anything to the hardware, to avoid a TLB flush.
+ * If switching to a pmap that is already in use, don't do anything to the
+ * hardware, to avoid a TLB flush.
  */
 
 #if	NCPUS > 1
@@ -433,14 +430,14 @@ extern pmap_t	real_pmap[NCPUS];
 		*ppmap = pmap;						\
 		PMAP_CPU_SET(pmap, my_cpu);				\
 		set_cr3(pdirbase);					\
-	} else if (pmap != kernel_pmap && pmap != *ppmap ) {		\
+	} else if (pmap != *ppmap) {					\
 		if (*ppmap != kernel_pmap)				\
 			PMAP_CPU_CLR(*ppmap, my_cpu);			\
 		*ppmap = pmap;						\
 		PMAP_CPU_SET(pmap, my_cpu);				\
 		set_cr3(pdirbase);					\
 	}								\
-	assert(pmap == *ppmap || pmap == kernel_pmap);			\
+	assert(pmap == *ppmap);						\
 }
 #endif	/* i386 */
 

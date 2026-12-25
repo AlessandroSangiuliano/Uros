@@ -1743,32 +1743,11 @@ void pmap_destroy(
 	SPLVM(s);
 	simple_lock(&p->lock);
 	c = --p->ref_count;
-	if (c == 0) {
-		register int my_cpu;
-
-		mp_disable_preemption();
-		my_cpu = cpu_number();
-
-		/*
-		 * If some cpu is not using the physical pmap pointer that it
-		 * is supposed to be (see set_dirbase), we might be using the
-		 * pmap that is being destroyed! Make sure we are
-		 * physically on the right pmap:
-		 */
-#if NCPUS > 1
-		/* force pmap/cr3 update */
-		PMAP_UPDATE_TLBS(p,
-			VM_MIN_ADDRESS,
-			VM_MAX_KERNEL_ADDRESS);
-#endif /* NCPUS > 1 */
-
-		if (real_pmap[my_cpu] == p) {
-			PMAP_CPU_CLR(p, my_cpu);
-			real_pmap[my_cpu] = kernel_pmap;
-			set_cr3(kernel_pmap->pdirbase);
-		}
-		mp_enable_preemption();
-	}
+	/*
+	 * No processor has it in CR3: whoever ran a thread of the task has
+	 * switched to another since, and loaded that one's (set_dirbase()).
+	 */
+	assert(c != 0 || p->cpus_using == 0);
 	simple_unlock(&p->lock);
 	SPLX(s);
 
@@ -3794,19 +3773,17 @@ void signal_cpus(
 		 * kernel-map teardown.  It was ~100% of the SMP shootdown tax and
 		 * the bulk of the slow boot (idle AP, IPI + ack-spin per IPC).
 		 *
-		 * Deferring kernel_pmap to an idle CPU is safe: the kernel page
-		 * directory is never freed, so the idle CPU's CR3 stays valid and
+		 * Deferring it is safe: an idle CPU has the kernel's own page
+		 * directory in CR3 (set_dirbase(), #651), which is never freed, so
 		 * only some leaf TLB entries go stale -- harmless until it touches
 		 * that VA, which the idle loop never does, and it flushes on wakeup.
-		 * We must STILL interrupt an idle CPU whose CR3 points at THIS
-		 * *user* pmap (real_pmap == pmap && pmap != kernel_pmap): a user
-		 * page directory can be torn down under it, so it has to reload CR3
-		 * now.  (Safe under #311: device IRQs go to the BSP only, so an idle
-		 * AP runs no driver ISR that could touch the freed kernel VA before
-		 * its wakeup flush -- revisit when #312 adds IRQ affinity.)
+		 * A user pmap's update never comes here for an idle CPU: it is in no
+		 * user pmap's cpus_using.  (Safe under #311: device IRQs go to the
+		 * BSP only, so an idle AP runs no driver ISR that could touch the
+		 * freed kernel VA before its wakeup flush -- revisit when #312 adds
+		 * IRQ affinity.)
 		 */
-		if (((cpus_idle & (1 << which_cpu)) == 0) ||
-			(pmap != kernel_pmap && real_pmap[which_cpu] == pmap)) {
+		if ((cpus_idle & (1 << which_cpu)) == 0) {
 			interrupt_processor(which_cpu);
 		}
 		/* else: idle + deferrable -- the update is already queued in
