@@ -1,7 +1,7 @@
 Kind: ablation
 Issue: #1073
 Over: 1073-widen-kthread-start.patch
-Takes out: the order kernel_thread_start() has -- the thread is put on its run queue, the creator's reference is dropped, and the activation is resumed after, as kernel_thread() did: held in between by the widen, the creator resumes the thread that has the memory by then.
+Takes out: the order kernel_thread_start() has -- the thread is put on its run queue, the creator's reference is dropped, and the thread is resumed after, as kernel_thread() did: held in between by the widen, the creator resumes the one that has the memory by then.
 Accel: tcg,kvm
 Run: --entry 60 300 -smp 1
 Expect: kthread_test: WRONG .* a thread made and not started has 0 stops
@@ -9,20 +9,20 @@ Expect: kthread_test: WRONG .* a thread made and not started has 0 stops
 diff --git a/uros/src/mach_kernel/kern/thread.c b/uros/src/mach_kernel/kern/thread.c
 --- a/uros/src/mach_kernel/kern/thread.c
 +++ b/uros/src/mach_kernel/kern/thread.c
-@@ -1656,8 +1656,6 @@
- 	thread_act_t	thr_act = thread->top_act;
+@@ -1630,8 +1630,6 @@ kernel_thread_start(
+ {
  	spl_t		s;
  
--	(void) thread_resume(thr_act);
+-	(void) thread_resume(thread->top_act);
 -
  	s = splsched();
  	thread_lock(thread);
  	if (priority != KERNEL_THREAD_TASK_PRI) {
-@@ -1680,6 +1678,7 @@
- 		kthread_probe(thr_act);
+@@ -1654,6 +1652,7 @@ kernel_thread_start(
+ 		kthread_probe(thread->top_act);
  	}
  #endif
-+	(void) thread_resume(thr_act);
++	(void) thread_resume(thread->top_act);
  }
  
  /*

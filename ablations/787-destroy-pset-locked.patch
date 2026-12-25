@@ -9,10 +9,10 @@ Expect: <processor_set_destroy\+0x[0-9a-f]+>
 diff --git a/uros/src/mach_kernel/kern/processor.c b/uros/src/mach_kernel/kern/processor.c
 --- a/uros/src/mach_kernel/kern/processor.c
 +++ b/uros/src/mach_kernel/kern/processor.c
-@@ -1046,7 +1046,6 @@
- 		thread_t	thread = (thread_t) queue_first(list);
- 
- 		thread_reference(thread);
+@@ -1055,7 +1055,6 @@ processor_set_destroy(
+ 			thread = (thread_t) queue_next(&thread->pset_threads);
+ 			continue;
+ 		}
 -		pset_unlock(pset);
  		thread_freeze(thread);
  		if (thread->processor_set == pset)

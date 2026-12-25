@@ -1,32 +1,71 @@
 Kind: widen
 Issue: #414
-Holds open: the moment between the reaper's unlinking a shuttle's top_act and its dropping the thread's reference on the activation -- 2 ms for each of act_test [53]'s threads, stopped at the address the arm makes them fault at, 0x5300000, whose task is no longer active, task_terminate() having begun, so that a task_terminate() walking the task's list meets an activation in that state whenever one is still listed.  On a good kernel none is.  Every other shuttle goes through as it would without the widen (#1149): held for every one, under KVM the bundle's ended threads piled up behind the reaper, at most 500 a second, and act_test [9], which counts every task's threads, said WRONG in the fixed tree
+Holds open: the moment in task_terminate() between the task's threads having stopped and the walk that terminates those still on its list -- until the reaper has nothing left to free, asleep a millisecond at a time, up to a second by the clock.  The threads that ended by themselves as the task was being terminated, as act_test [53]'s do, are freed by then, and none of them is on the list on a good kernel.  Until #1073 it held the reaper, 2 ms for each of [53]'s threads, between taking the activation from its thread and freeing it
 Run: --entry 14 300 -smp 4
-Premise: none -- its hold is on the path each time one of [53]'s threads is reaped with its task being terminated, which act_test [53] drives in each of its 32 rounds, and nothing a boot does can skip it: the test's own lines, which the harness asks for, say the path was driven
-Note: held for every thread the reaper destroyed, 2 ms each, the reaper fell some 5.5 s behind whenever pthread_test, alongside act_test, created and terminated its 2000 threads in about 10 ms -- 2700 to 3000 in its queue; once #1025's deadlines ended act_test's timed waits when asked, act_test came to [53] with 950 to 1031 threads still queued ahead of its own in 7 boots of 8, the tasks' walks were over before the reaper reached any of [53]'s, and 414-dying-act-left-listed was caught in none of 4 boots, where with the waits a tick longer the queue was empty by [53] and it was caught in 4 of 4.  The same queue held the threads act_test [9] counts, and the fixed tree failed [9] whenever the 2000 fell in its window.  So the hold is kept to the arm's threads, as 979-reaper-late's delay is, and, as #1149 keeps it, to those whose task is being terminated: in [53] one thread terminates the task and the others find it so and end themselves, and those are the ones the walk can meet
+Premise: #414 widen: the reaper had nothing left to free
 
+diff --git a/uros/src/mach_kernel/kern/task.c b/uros/src/mach_kernel/kern/task.c
+--- a/uros/src/mach_kernel/kern/task.c
++++ b/uros/src/mach_kernel/kern/task.c
+@@ -1097,6 +1097,26 @@ task_terminate(
+ 	 */
+ 	ipc_task_disable(task);
+ 	task_wait_locked(task);
++	{
++		/* 414-widen-reaper: what ended by itself is freed, and then
++		 * the list is walked. */
++		extern uint64_t		timebase_mono_ns(void);
++		extern boolean_t	w414_reaper_idle(void);
++		static int		said;
++		uint64_t		t0 = timebase_mono_ns();
++
++		task_unlock(task);
++		while (!w414_reaper_idle() &&
++		       timebase_mono_ns() - t0 < 1000000000ULL)
++			mutex_pause();
++		if (!said && w414_reaper_idle()) {
++			said = 1;
++			printf("#414 widen: the reaper had nothing left to free "
++			       "%u us after a task's threads stopped\n",
++			       (unsigned) ((timebase_mono_ns() - t0) / 1000));
++		}
++		task_lock(task);
++	}
+ 
+ 	/*
+ 	 *	Terminate each thread in the task.  Depending on the
 diff --git a/uros/src/mach_kernel/kern/thread.c b/uros/src/mach_kernel/kern/thread.c
-index 5feb4c8a0..e53d93832 100644
 --- a/uros/src/mach_kernel/kern/thread.c
 +++ b/uros/src/mach_kernel/kern/thread.c
-@@ -2096,6 +2096,20 @@ reaper_thread(void)
- 
- 			rpc_unlock(thread);
- 			act_unlock(thr_act);
-+#ifdef __x86_64__
-+			/*
-+			 * 414-widen-reaper: 2 ms for each of act_test [53]'s threads,
-+			 * stopped at 0x5300000, whose task is being terminated, and
-+			 * for no other (#1025, #1149).
-+			 */
-+			if (thr_act->task != TASK_NULL && !thr_act->task->active &&
-+			    thr_act->mact.pcb != 0 && thr_act->mact.pcb->user != 0 &&
-+			    thr_act->mact.pcb->user->rip == 0x5300000) {
-+				extern void delay(int);
+@@ -2031,6 +2031,15 @@ Thread_info(
+  *	The reaper thread will disappear in the next revision of thread
+  *	control when it's function will be moved into thread_dispatch.
+  */
++/* 414-widen-reaper: has the reaper freed every thread that ended? */
++static volatile int	w414_reaping;
 +
-+				delay(2000);
-+			}
-+#endif
++boolean_t
++w414_reaper_idle(void)
++{
++	return(!w414_reaping && queue_empty(&reaper_queue));
++}
++
+ void
+ reaper_thread(void)
+ {
+@@ -2043,6 +2052,7 @@ reaper_thread(void)
  
- 			/* Remove the reference held by the thread: */
- 			act_deallocate(thr_act);
+ 		while ((thread = (thread_t) dequeue_head(&reaper_queue))
+ 							!= THREAD_NULL) {
++			w414_reaping = 1;
+ 			simple_unlock(&reaper_lock);
+ 			splx(s);
+ 
+@@ -2065,6 +2075,7 @@ reaper_thread(void)
+ 
+ 			s = splsched();
+ 			simple_lock(&reaper_lock);
++			w414_reaping = 0;
+ 		}
+ 
+ 		assert_wait((event_t) &reaper_queue, FALSE);

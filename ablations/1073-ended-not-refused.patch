@@ -8,12 +8,14 @@ Expect: assign_test: WRONG .* \[1\] thread_assign\(\) did not refuse a thread th
 diff --git a/uros/src/mach_kernel/kern/thread.c b/uros/src/mach_kernel/kern/thread.c
 --- a/uros/src/mach_kernel/kern/thread.c
 +++ b/uros/src/mach_kernel/kern/thread.c
-@@ -2177,7 +2177,7 @@
+@@ -2095,10 +2095,6 @@ thread_assign(
  	if (thr_act == THR_ACT_NULL || new_pset == PROCESSOR_SET_NULL)
  		return(KERN_INVALID_ARGUMENT);
  	thread = act_lock_thread(thr_act);
--	if (thread == THREAD_NULL || !thr_act->active) {
-+	if (thread == THREAD_NULL) {
- 		act_unlock_thread(thr_act);
- 		return(thread == THREAD_NULL ? KERN_INVALID_ARGUMENT :
- 					       KERN_TERMINATED);
+-	if (!thr_act->active) {
+-		act_unlock_thread(thr_act);
+-		return(KERN_TERMINATED);
+-	}
+ 	act_unlock_thread(thr_act);
+ 
+ 	thread_freeze(thread);

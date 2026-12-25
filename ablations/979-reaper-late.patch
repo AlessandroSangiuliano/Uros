@@ -7,21 +7,25 @@ Note: a delay for every thread the reaper destroys put it behind for the whole b
 Premise: none -- what its catch stands on, a reaper later than [53]'s 5 s by the clock, is the ablated boot's own time; the fixed boot's [53], which act_test's count includes, says the tasks went within it
 
 diff --git a/uros/src/mach_kernel/kern/thread.c b/uros/src/mach_kernel/kern/thread.c
-index 5feb4c8a0..2f35d92da 100644
 --- a/uros/src/mach_kernel/kern/thread.c
 +++ b/uros/src/mach_kernel/kern/thread.c
-@@ -2096,6 +2096,14 @@ reaper_thread(void)
- 
- 			rpc_unlock(thread);
- 			act_unlock(thr_act);
+@@ -2061,6 +2061,19 @@ reaper_thread(void)
+ 			 * The thread's own reference: with its maker's given
+ 			 * back and nobody looking at it, the last.
+ 			 */
 +#ifdef __x86_64__
 +			/* 979-reaper-late: act_test [53]'s threads, stopped at 0x5300000, take 100 ms each */
-+			if (thr_act->mact.pcb != 0 && thr_act->mact.pcb->user != 0 &&
-+			    thr_act->mact.pcb->user->rip == 0x5300000) {
-+				extern void delay(int);
-+				delay(100000);
++			{
++				pcb_t	pcb = thread->top_act->mact.pcb;
++
++				if (pcb != 0 && pcb->user != 0 &&
++				    pcb->user->rip == 0x5300000) {
++					extern void delay(int);
++
++					delay(100000);
++				}
 +			}
 +#endif
+ 			thread_deallocate(thread);
  
- 			/* Remove the reference held by the thread: */
- 			act_deallocate(thr_act);
+ 			s = splsched();

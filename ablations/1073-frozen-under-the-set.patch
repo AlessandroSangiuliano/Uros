@@ -8,13 +8,13 @@ Expect: assign_test: WRONG .* \[7\] a set is destroyed and a thread of its is se
 diff --git a/uros/src/mach_kernel/kern/processor.c b/uros/src/mach_kernel/kern/processor.c
 --- a/uros/src/mach_kernel/kern/processor.c
 +++ b/uros/src/mach_kernel/kern/processor.c
-@@ -1046,8 +1046,8 @@
- 		thread_t	thread = (thread_t) queue_first(list);
- 
- 		thread_reference(thread);
-+		thread_freeze(thread);
- 		pset_unlock(pset);
--		thread_freeze(thread);
+@@ -1055,8 +1055,8 @@ processor_set_destroy(
+ 			thread = (thread_t) queue_next(&thread->pset_threads);
+ 			continue;
+ 		}
+-		pset_unlock(pset);
+ 		thread_freeze(thread);
++		pset_unlock(pset);
  		if (thread->processor_set == pset)
  			(void) thread_doassign(thread, &default_pset, TRUE);
  		else

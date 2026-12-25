@@ -1,24 +1,22 @@
 Kind: widen
 Issue: #414
-Holds open: the moment after task_wait_locked()'s wait for a thread that died, until the reaper has given up that activation's references and the one taken here is the last there is -- asleep a millisecond at a time, up to a second by the clock.  It was delay(2000), whatever the reaper did, and 414-reference-under-the-lock-mid-loop was caught 11 times of 18 under TCG on OMEGA, 18 of 18 under KVM.  Counted there on 24/12, the reaper was done by then in 69 waits of 81 in eight boots of the fixed tree under TCG; but one ablated boot had 8 such waits and another 4 with no catch: 2 ms on, the loop had no other activation to go to, and the reference went after it, where the fix has it too.  The reaper is done in 20 to 40 us, and the wait ends with it (#1156)
+Holds open: the moment after task_wait_locked()'s wait for a thread that died, until the reaper has given up that thread's own reference and the one taken here is the last there is -- asleep a millisecond at a time, up to a second by the clock.  It was delay(2000), whatever the reaper did, and 414-reference-under-the-lock-mid-loop was caught 11 times of 18 under TCG on OMEGA, 18 of 18 under KVM.  Counted there on 24/12, the reaper was done by then in 69 waits of 81 in eight boots of the fixed tree under TCG; but one ablated boot had 8 such waits and another 4 with no catch: 2 ms on, the loop had no other activation to go to, and the reference went after it, where the fix has it too.  The reaper is done in 20 to 40 us, and the wait ends with it (#1156)
 Run: --entry 14 300 -smp 4
-Premise: #414 widen: the reaper gave up an activation's references first
+Premise: #414 widen: the reaper gave up a thread's own reference first
 
 diff --git a/uros/src/mach_kernel/kern/task.c b/uros/src/mach_kernel/kern/task.c
-index 382b478ae..123c8294e 100644
 --- a/uros/src/mach_kernel/kern/task.c
 +++ b/uros/src/mach_kernel/kern/task.c
-@@ -1447,6 +1447,40 @@ task_suspend(
- 	return (KERN_SUCCESS);
+@@ -1414,6 +1414,40 @@ task_suspend(
  }
  
-+/*
-+ * 414-widen-reaper-first: the wait for a thread that died is over, and its
-+ * activation's reference taken in task_wait_locked() is not given back until
-+ * the reaper has given up its own, so that it is the last there is.  Asleep a
-+ * millisecond at a time, which leaves the reaper this processor, and up to a
-+ * second by the clock: a reaper that is still not done then may never be, and
-+ * nothing is held again.
+ /*
++ * 414-widen-reaper-first: the wait for a thread that died is over, and the
++ * reference to it taken in task_wait_locked() is not given back until the
++ * reaper has given up the thread's own, so that it is the last there is.
++ * Asleep a millisecond at a time, which leaves the reaper this processor, and
++ * up to a second by the clock: a reaper that is still not done then may never
++ * be, and nothing is held again.
 + */
 +static void
 +w414_reaper_first(
@@ -26,30 +24,31 @@ index 382b478ae..123c8294e 100644
 +{
 +	extern uint64_t	timebase_mono_ns(void);
 +	static int	first, late;
++	volatile long	*refs = &act->thread->ref_count;
 +	uint64_t	t0 = timebase_mono_ns();
 +
 +	if (act->active || late)
 +		return;
-+	while (act->ref_count > 1 && timebase_mono_ns() - t0 < 1000000000ULL)
++	while (*refs > 1 && timebase_mono_ns() - t0 < 1000000000ULL)
 +		mutex_pause();
-+	if (act->ref_count > 1) {
++	if (*refs > 1) {
 +		late = 1;
-+		printf("#414 widen: a second after its thread stopped, an "
-+		       "activation has %d references beside this one: the reaper "
-+		       "was not first, and nothing is held again\n",
-+		       act->ref_count - 1);
++		printf("#414 widen: a second after it stopped, a thread has %ld "
++		       "references beside this one: the reaper was not first, "
++		       "and nothing is held again\n", *refs - 1);
 +	} else if (!first) {
 +		first = 1;
-+		printf("#414 widen: the reaper gave up an activation's "
-+		       "references first, %u us after its thread stopped\n",
++		printf("#414 widen: the reaper gave up a thread's own reference "
++		       "first, %u us after the thread stopped\n",
 +		       (unsigned) ((timebase_mono_ns() - t0) / 1000));
 +	}
 +}
 +
- /*
++/*
   * Wait for all threads in task to stop.  Called with task locked, and returns
   * so; the lock is let go of and taken again on the way.
-@@ -1514,6 +1548,7 @@ task_wait_locked(
+  *
+@@ -1479,6 +1513,7 @@ task_wait_locked(
  				task_unlock(task);
  				act_deallocate(last_thr_act);
  				(void)thread_wait(thread);

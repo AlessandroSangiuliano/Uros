@@ -1,16 +1,15 @@
 Kind: ablation
 Issue: #414
 Over: 414-widen-reaper-first.patch
-Takes out: the drop of the reference with the task unlocked, in the loop: it goes back where it was, on the way to the next activation with that activation locked too, where the last reference takes task_lock() again from act_free(), and the mutex says so
+Takes out: the drop of the reference with the task unlocked, in the loop: it goes back where it was, on the way to the next activation with that activation locked too, where the last reference takes task_lock() again as the thread is freed, and the mutex says so
 Accel: tcg,kvm
 Run: --entry 14 300 -smp 4
 Expect: mutex_lock: thread 0x[0-9a-f]+ asks for mutex 0x[0-9a-f]+, which it took at 0x[0-9a-f]+ and holds
 
 diff --git a/uros/src/mach_kernel/kern/task.c b/uros/src/mach_kernel/kern/task.c
-index 123c8294e..4763587c8 100644
 --- a/uros/src/mach_kernel/kern/task.c
 +++ b/uros/src/mach_kernel/kern/task.c
-@@ -1503,7 +1503,7 @@ task_wait_locked(
+@@ -1468,7 +1468,7 @@ task_wait_locked(
  	register task_t		task)
  {
  	register queue_head_t	*list;
@@ -19,7 +18,7 @@ index 123c8294e..4763587c8 100644
  	register thread_t	thread, cur_thr;
  
  	cur_thr = current_thread();
-@@ -1539,14 +1539,16 @@ task_wait_locked(
+@@ -1504,14 +1504,16 @@ task_wait_locked(
  				break;
  			}
  			thread = act_lock_thread(thr_act);
@@ -31,7 +30,7 @@ index 123c8294e..4763587c8 100644
  				thr_act == thread->top_act && thread != cur_thr) {
 -				last_thr_act = refd_thr_act;
  				refd_thr_act = thr_act;
- 				act_locked_act_reference(thr_act);
+ 				act_reference(thr_act);
  				act_unlock_thread(thr_act);
  				task_unlock(task);
 -				act_deallocate(last_thr_act);

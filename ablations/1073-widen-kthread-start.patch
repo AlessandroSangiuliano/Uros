@@ -1,21 +1,21 @@
 Kind: widen
 Issue: #1073
-Holds open: the end of kernel_thread_start(), where the creator's reference to the thread it has started is gone -- kthread_probe(), whose call site this adds, holds kthread_test's creator there until the thread has ended and another, made and not started, has the memory its activation was in. The kernel uses nothing of the thread's after it, and the test passes.
+Holds open: the end of kernel_thread_start(), where the creator's reference to the thread it has started is gone -- kthread_probe(), whose call site this adds, holds kthread_test's creator there until the thread has ended and another, made and not started, has its memory. The kernel uses nothing of the thread's after it, and the test passes.
 Run: --entry 60 300 -smp 1
 Premise: kthread_test: (PASS|WRONG)
 
 diff --git a/uros/src/mach_kernel/kern/thread.c b/uros/src/mach_kernel/kern/thread.c
 --- a/uros/src/mach_kernel/kern/thread.c
 +++ b/uros/src/mach_kernel/kern/thread.c
-@@ -1673,6 +1673,13 @@
+@@ -1647,6 +1647,13 @@ kernel_thread_start(
  	splx(s);
  
- 	act_deallocate(thr_act);
+ 	thread_deallocate(thread);
 +#ifdef	__x86_64__
 +	{
 +		extern void kthread_probe(thread_act_t);	/* 1073-widen-kthread-start */
 +
-+		kthread_probe(thr_act);
++		kthread_probe(thread->top_act);
 +	}
 +#endif
  }

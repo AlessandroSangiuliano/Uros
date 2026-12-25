@@ -5,10 +5,9 @@ Run: --entry 67 300 -smp 4
 Expect: wakee_test: WRONG .* a wakeup of another thread took the hand-off
 
 diff --git a/uros/src/mach_kernel/kern/sched_prim.c b/uros/src/mach_kernel/kern/sched_prim.c
-index cac857e7..98304389 100644
 --- a/uros/src/mach_kernel/kern/sched_prim.c
 +++ b/uros/src/mach_kernel/kern/sched_prim.c
-@@ -3070,8 +3070,8 @@ thread_setrun(
+@@ -3287,8 +3287,8 @@ thread_setrun(
  
  		/* #370: self is THREAD_NULL on an early-AP that has not yet
  		 * installed its current thread; nothing to hand off then. */
@@ -18,4 +17,4 @@ index cac857e7..98304389 100644
 +			self->handoff_hint = FALSE;
  			if (
  #if	MACH_HOST
- 			    pset == current_processor()->processor_set &&
+ 			    pset == current_processor()->processor_set
