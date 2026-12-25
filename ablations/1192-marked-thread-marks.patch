@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #1192
+Takes out: thread_stop()'s look at the mark of the thread that calls it -- a thread that has been asked to stop marks the one it stops all the same, as it did, and two that ask for each other's state, or three in a ring, stay off the run queues for good, and so does whatever comes to end them.
+Accel: tcg,kvm
+Run: --entry 14 600 -smp 4
+Expect: act_test: \[61\] [23] threads that asked for each other's state had not all come back [0-9]+ ms after they were told to stop
+Expect: act_test: \[62\] round [0-9]+: .* WRONG \(#1192\)
+
+diff --git a/uros/src/mach_kernel/kern/sched_prim.c b/uros/src/mach_kernel/kern/sched_prim.c
+--- a/uros/src/mach_kernel/kern/sched_prim.c
++++ b/uros/src/mach_kernel/kern/sched_prim.c
+@@ -1196,7 +1196,7 @@ thread_stop( thread_t thread )
+ 
+ 	wake_lock_two(self, thread);
+ 
+-	while ((self->state | thread->state) & TH_SUSP) {
++	while (thread->state & TH_SUSP) {
+ 		if (self->state & TH_SUSP)
+ 			assert_wait((event_t)&self->state, FALSE);
+ 		else {

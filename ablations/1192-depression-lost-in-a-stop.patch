@@ -1,0 +1,46 @@
+Kind: ablation
+Issue: #1192
+Takes out: special_handler()'s giving a depression back to a thread that was let go before it got there -- only one that has slept there has it back, as it was, and a thread asked for its state while it is in a call goes on at its full priority for the rest of its depression.
+Accel: tcg,kvm
+Run: --entry 14 600 -smp 4
+Expect: act_test: \[65\] a thread that had depressed its priority was depressed in its receive, and was not once it had been asked for its state there
+
+diff --git a/uros/src/mach_kernel/kern/thread_act.c b/uros/src/mach_kernel/kern/thread_act.c
+--- a/uros/src/mach_kernel/kern/thread_act.c
++++ b/uros/src/mach_kernel/kern/thread_act.c
+@@ -1269,25 +1269,17 @@ special_handler(
+ 		 */
+ 		if (cur_act->suspend_count)
+ 			install_special_handler(cur_act);
+-	}
+-
+-	/*
+-	 * Not suspended, or no longer: the depression that
+-	 * install_special_handler() put aside, for us to get here soon, is
+-	 * restored.  Also if we were let go before we got here, and had no need
+-	 * to sleep (#1192): a thread stopped in a call, for its state to be
+-	 * read, went on at its full priority for the rest of its depression.
+-	 */
+-	if (cur_act->suspend_count == 0) {
+-		s = splsched();
+-		thread_lock(thread);
+-		if (thread->depress_priority == -2) {
+-			thread->depress_priority = thread->priority;
+-			thread->priority = DEPRESSPRI;
+-			thread->sched_pri = DEPRESSPRI;
++		else {
++			s = splsched();
++			thread_lock(thread);
++			if (thread->depress_priority == -2) {
++				thread->depress_priority = thread->priority;
++				thread->priority = DEPRESSPRI;
++				thread->sched_pri = DEPRESSPRI;
++			}
++			thread_unlock(thread);
++			splx(s);
+ 		}
+-		thread_unlock(thread);
+-		splx(s);
+ 	}
+ 
+ 	act_unlock_thread(cur_act);

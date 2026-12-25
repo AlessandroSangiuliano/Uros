@@ -1,0 +1,19 @@
+Kind: ablation
+Issue: #1192
+Takes out: the uninterruptible wait of a marked thread for its own mark to go -- it can be interrupted, as the wait for another's mark can: a thread that was aborted before, all of whose such waits end at once, comes back for ever from task_terminate(), which tries again, and never leaves the processor that the one which marked it waits for it to leave.
+Accel: tcg,kvm
+Run: --entry 14 600 -smp 4
+Expect: act_test: \[64\] a thread that ends tasks and the one that aborts it and asks for its state had not come back [0-9]+ ms after they were told to stop
+
+diff --git a/uros/src/mach_kernel/kern/sched_prim.c b/uros/src/mach_kernel/kern/sched_prim.c
+--- a/uros/src/mach_kernel/kern/sched_prim.c
++++ b/uros/src/mach_kernel/kern/sched_prim.c
+@@ -1198,7 +1198,7 @@ thread_stop( thread_t thread )
+ 
+ 	while ((self->state | thread->state) & TH_SUSP) {
+ 		if (self->state & TH_SUSP)
+-			assert_wait((event_t)&self->state, FALSE);
++			assert_wait((event_t)&self->state, TRUE);
+ 		else {
+ 			thread->wake_active = TRUE;
+ 			assert_wait((event_t)&thread->wake_active, TRUE);
