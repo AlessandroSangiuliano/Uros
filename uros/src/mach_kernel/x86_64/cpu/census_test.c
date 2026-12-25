@@ -257,6 +257,7 @@ census_test(void)
 
 /* ── What it takes for a stop (#805) ─────────────────────────────── */
 
+static thread_t		census_storm_asker;	/* the test's thread */
 static int		census_storm_event;	/* the one that calls waits here */
 static int		census_storm_over;	/* and the test's thread here */
 static int		census_hold_event;	/* nobody signals it */
@@ -272,14 +273,33 @@ census_test_ms(uint64_t since)
 	return (uint32_t) ((rdtsc() - since) / (tsc_hz() / 1000));
 }
 
-/* At work on the boot processor, and then a word to the one that calls. */
+/*
+ * At work on the boot processor, and then a word to the one that calls.
+ *
+ * 🔑 The work begins once the census has gone round with the test's thread
+ * asleep.  That thread's last run is work to the census, whose quiet counts
+ * from the first pass that sees it.  Were that the first pass after this work,
+ * the work would lie before all that is counted, and a census that took it for
+ * idle time would pass: so it did, 4 times of 4, with
+ * ablations/805-busy-time-is-idle-time.patch.  Two passes, as the first may
+ * have been under way, and have looked already, when the thread fell asleep.
+ */
 static void
 census_test_worker(void)
 {
+	unsigned long	asleep, now;
 	uint64_t	t0;
 
 	thread_bind(current_thread(), master_processor);
 	thread_block((void (*)(void)) 0);
+	while ((census_storm_asker->state & (TH_RUN | TH_WAIT)) != TH_WAIT)
+		tick_pause();
+	(void) quiet_census_said(&asleep);
+	do {
+		tick_pause();
+		(void) quiet_census_said(&now);
+	} while (now - asleep < 2);
+
 	t0 = rdtsc();
 	while (rdtsc() - t0 < CENSUS_TEST_LONGER_S * tsc_hz())
 		cpu_pause();
@@ -353,6 +373,7 @@ census_test_storm(void)
 	       "%d for %llu s, and then calls to it until its idle loop has "
 	       "gone round %u times (#805)\n", master_cpu,
 	       CENSUS_TEST_LONGER_S, CENSUS_TEST_STORM);
+	census_storm_asker = self;
 	/* The worker first: with no caller it ends by itself. */
 	if (kernel_thread(kernel_task, census_test_worker,
 			  (char *) 0) == THREAD_NULL ||
