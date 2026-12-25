@@ -9807,8 +9807,20 @@ static void level_irq(int irq)
  * the line arrives if the replay gave the pin back -- or must not arrive,
  * when the handler kept the line masked, until device_md_irq_unmask().
  * Answers 1 if every count was what it must be.
+ *
+ * 🔴 THE HOLD IS COUNTED FROM THE LINE'S ARRIVAL, NOT FROM THE RING (#1141).
+ * Both cards space their interrupts out (their ITR register), and QEMU's
+ * models put off one asked for within 128 us of another to a timer of the
+ * emulator's main loop, which on a busy host runs when the host gets to it.
+ * The ring here follows LEVEL_RINGS others at once, so an 82540EM waits for
+ * that timer on nearly every boot; where it was later than 2 ms after the
+ * ring, nothing had been held back, and the replay was called WRONG for it.
+ * So the level is kept up until the line has come, for LEVEL_REACH_US at most,
+ * and for LEVEL_HOLD_US more.  Of a line later than that nothing was asked;
+ * one that does not come at level zero either is silent, which is WRONG.
  */
 #define	LEVEL_HOLD_US		2000u
+#define	LEVEL_REACH_US		1000000u
 #define	LEVEL_WAIT_SPINS	2000000u
 
 static int level_ring_and_wait(volatile uint32_t *regs)
@@ -9824,28 +9836,38 @@ static int level_ring_and_wait(volatile uint32_t *regs)
 
 static int level_held_back(volatile uint32_t *regs, uint8_t line, int keeps)
 {
-	uint64_t	hits0, held, in_hold, at_replay, t0, span;
+	uint64_t	hits0, held, in_hold, at_replay, t0, came, reach, span;
 	uint32_t	def0;
 	spl_t		old;
-	int		after, unmasked = -1, ok;
+	int		reached, after, unmasked = -1, ok;
 
 	level_keeps_masked = keeps;
 	hits0 = level_hits;
 	def0 = urmach_device_md_irq_deferrals(line);
+	reach = tsc_hz() / (1000000u / LEVEL_REACH_US);
 	span = tsc_hz() / (1000000u / LEVEL_HOLD_US);
 
 	old = splhigh();
 	regs[NIC_ICS / 4] = NIC_ICR_LSC;
 	t0 = rdtsc();
-	while (rdtsc() - t0 < span)
+	do {
 		cpu_pause();
-	held = urmach_device_md_irq_deferrals(line) - def0;
+		reached = urmach_device_md_irq_deferrals(line) != def0
+			  || level_hits != hits0;
+		came = rdtsc();
+	} while (!reached && came - t0 < reach);
+	if (reached)
+		while (rdtsc() - came < span)
+			cpu_pause();
+	else
+		level_keeps_masked = 0;		/* what comes now is let by */
 	in_hold = level_hits - hits0;
 	splx(old);
 	at_replay = level_hits - hits0 - in_hold;
+	held = urmach_device_md_irq_deferrals(line) - def0;
 
 	after = level_ring_and_wait(regs);
-	if (keeps) {
+	if (keeps && reached) {
 		/* silent while the handler's mask holds, then let through */
 		uint64_t before = level_hits;
 
@@ -9862,11 +9884,32 @@ static int level_held_back(volatile uint32_t *regs, uint8_t line, int keeps)
 	     && (keeps ? (!after && unmasked == 1) : after);
 
 	kputs(keeps ? "UrMach x86-64: a level-triggered line held back at SPLHI,"
-		      " its handler keeping it masked as the forwarder does, for "
-		    : "UrMach x86-64: a level-triggered line held back at SPLHI"
-		      " for ");
+		      " its handler keeping it masked as the forwarder does"
+		    : "UrMach x86-64: a level-triggered line held back at SPLHI");
+	if (!reached) {
+		/*
+		 * A replay for which no deferral was counted is no late card:
+		 * the line came, and its deferral was not told to its owner.
+		 */
+		if (at_replay > held)
+			kputs(": WRONG: the replay ran the handler for a"
+			      " deferral that nothing counted (#857)\r\n");
+		else if (after) {
+			kputs(": NOT ASKED -- the card's interrupt had not come ");
+			kputdec(LEVEL_REACH_US);
+			kputs(" us after the ring, and came at level zero"
+			      " (#1141)\r\n");
+		} else
+			kputs(": WRONG: the card's interrupt came neither there"
+			      " nor at level zero, the line is silent"
+			      " (#1141)\r\n");
+		return 0;
+	}
+	kputs(keeps ? ", for " : " for ");
 	kputdec(LEVEL_HOLD_US);
-	kputs(" us: deferred ");
+	kputs(" us: it came ");
+	kputdec((came - t0) * 1000000u / tsc_hz());
+	kputs(" us after the ring, deferred ");
 	kputdec(held);
 	kputs(" time(s), the handler ran ");
 	kputdec(in_hold);
@@ -9885,6 +9928,8 @@ static int level_held_back(volatile uint32_t *regs, uint8_t line, int keeps)
 	else if (held > 2)
 		kputs(" -- WRONG: acknowledged with its pin open, it came back"
 		      " at once (#857)\r\n");
+	else if (in_hold != 0)
+		kputs(" -- WRONG: the handler ran at SPLHI (#857)\r\n");
 	else
 		kputs(" -- WRONG: the replay did not leave the pin as the"
 		      " handler did (#857)\r\n");

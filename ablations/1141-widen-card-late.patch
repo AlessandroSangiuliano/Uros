@@ -1,0 +1,28 @@
+Kind: widen
+Issue: #1141
+Holds open: the time between a ring of the network card and its interrupt -- level_held_back() sets the card's ITR to 5 ms and rings it once more before each hold, so the harness's 82540EM raises the line for the ring at SPLHI 5 ms after the one before it: later than the 2 ms of the hold, as a busy host's QEMU was in the giros and merge tests of #1141
+Run: --entry 0 600 -smp 1
+Premise: held back at SPLHI for 2000 us: it came ([2-9][0-9]{3}|[0-9]{5,}) us after the ring
+
+diff --git a/uros/src/mach_kernel/x86_64/boot/boot_c.c b/uros/src/mach_kernel/x86_64/boot/boot_c.c
+index 3f5981370..ce94c4c4c 100644
+--- a/uros/src/mach_kernel/x86_64/boot/boot_c.c
++++ b/uros/src/mach_kernel/x86_64/boot/boot_c.c
+@@ -9841,6 +9841,9 @@ static int level_held_back(volatile uint32_t *regs, uint8_t line, int keeps)
+ 	spl_t		old;
+ 	int		reached, after, unmasked = -1, ok;
+ 
++	/* ITR, 5 ms in units of 256 ns, and a ring for the 5 ms to run from */
++	regs[0x00C4u / 4] = 5000000u / 256u;
++	(void) level_ring_and_wait(regs);
+ 	level_keeps_masked = keeps;
+ 	hits0 = level_hits;
+ 	def0 = urmach_device_md_irq_deferrals(line);
+@@ -9879,6 +9882,7 @@ static int level_held_back(volatile uint32_t *regs, uint8_t line, int keeps)
+ 		unmasked = level_hits != before;
+ 	}
+ 	level_keeps_masked = 0;
++	regs[0x00C4u / 4] = 0;
+ 
+ 	ok = (held == 1 || held == 2) && in_hold == 0 && at_replay == 1
+ 	     && (keeps ? (!after && unmasked == 1) : after);

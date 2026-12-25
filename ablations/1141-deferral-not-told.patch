@@ -1,0 +1,19 @@
+Kind: ablation
+Issue: #1141
+Takes out: trap_dispatch()'s call of urmach_device_md_irq_deferred() -- a line held back by the level is acknowledged with its pin open, as before #857, and with no deferral counted either, so ioapic_level_selftest's wait for the line runs out though the line came.  The replay runs the handler once, and that is what tells it from a card that was late (#1141)
+Run: --entry 0 600 -smp 1
+Expect: held back at SPLHI: WRONG: the replay ran the handler for a deferral that nothing counted
+
+diff --git a/uros/src/mach_kernel/x86_64/trap/trap.c b/uros/src/mach_kernel/x86_64/trap/trap.c
+index d36f14004..20c17c781 100644
+--- a/uros/src/mach_kernel/x86_64/trap/trap.c
++++ b/uros/src/mach_kernel/x86_64/trap/trap.c
+@@ -2102,8 +2102,6 @@ void trap_dispatch(struct trap_frame *frame)
+ 			 * the deferral would become a silence.
+ 			 */
+ 			if (spl_defer(frame->vector)) {
+-				/* #857: the lines' machine layer, told first */
+-				urmach_device_md_irq_deferred(frame->vector);
+ 				lapic_eoi();
+ 				return;
+ 			}

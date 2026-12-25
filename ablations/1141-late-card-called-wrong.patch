@@ -1,0 +1,37 @@
+Kind: ablation
+Issue: #1141
+Over: 1141-widen-card-past-the-limit.patch
+Takes out: the judge's word for a hold nothing reached -- level_held_back() gives it to the counts, which are none, and says of a card later than its limit that the replay did not leave the pin as the handler did
+Run: --entry 0 600 -smp 1
+Expect: held back at SPLHI for 2000 us: it came [0-9]+ us after the ring, deferred 0 time\(s\), the handler ran 0 time\(s\) in the hold and 0 at the replay, and rung again it arrived -- WRONG
+
+diff --git a/uros/src/mach_kernel/x86_64/boot/boot_c.c b/uros/src/mach_kernel/x86_64/boot/boot_c.c
+index 5062e77bd..f956fca08 100644
+--- a/uros/src/mach_kernel/x86_64/boot/boot_c.c
++++ b/uros/src/mach_kernel/x86_64/boot/boot_c.c
+@@ -9890,25 +9890,6 @@ static int level_held_back(volatile uint32_t *regs, uint8_t line, int keeps)
+ 	kputs(keeps ? "UrMach x86-64: a level-triggered line held back at SPLHI,"
+ 		      " its handler keeping it masked as the forwarder does"
+ 		    : "UrMach x86-64: a level-triggered line held back at SPLHI");
+-	if (!reached) {
+-		/*
+-		 * A replay for which no deferral was counted is no late card:
+-		 * the line came, and its deferral was not told to its owner.
+-		 */
+-		if (at_replay > held)
+-			kputs(": WRONG: the replay ran the handler for a"
+-			      " deferral that nothing counted (#857)\r\n");
+-		else if (after) {
+-			kputs(": NOT ASKED -- the card's interrupt had not come ");
+-			kputdec(LEVEL_REACH_US);
+-			kputs(" us after the ring, and came at level zero"
+-			      " (#1141)\r\n");
+-		} else
+-			kputs(": WRONG: the card's interrupt came neither there"
+-			      " nor at level zero, the line is silent"
+-			      " (#1141)\r\n");
+-		return 0;
+-	}
+ 	kputs(keeps ? ", for " : " for ");
+ 	kputdec(LEVEL_HOLD_US);
+ 	kputs(" us: it came ");

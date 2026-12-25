@@ -1,0 +1,37 @@
+Kind: widen
+Issue: #1141
+Holds open: the same time, past what level_held_back() waits for -- the card's ITR at 5 ms and a ring before each hold, as 1141-widen-card-late has them, and LEVEL_REACH_US cut from a second to 1 ms, since ITR goes no further than 16.7 ms.  The hold ends with nothing held back, and the ring at level zero is answered
+Run: --entry 0 600 -smp 1
+Premise: held back at SPLHI: NOT ASKED -- the card.s interrupt had not come 1000 us after the ring
+
+diff --git a/uros/src/mach_kernel/x86_64/boot/boot_c.c b/uros/src/mach_kernel/x86_64/boot/boot_c.c
+index 3f5981370..5062e77bd 100644
+--- a/uros/src/mach_kernel/x86_64/boot/boot_c.c
++++ b/uros/src/mach_kernel/x86_64/boot/boot_c.c
+@@ -9820,7 +9820,7 @@ static void level_irq(int irq)
+  * one that does not come at level zero either is silent, which is WRONG.
+  */
+ #define	LEVEL_HOLD_US		2000u
+-#define	LEVEL_REACH_US		1000000u
++#define	LEVEL_REACH_US		1000u
+ #define	LEVEL_WAIT_SPINS	2000000u
+ 
+ static int level_ring_and_wait(volatile uint32_t *regs)
+@@ -9841,6 +9841,9 @@ static int level_held_back(volatile uint32_t *regs, uint8_t line, int keeps)
+ 	spl_t		old;
+ 	int		reached, after, unmasked = -1, ok;
+ 
++	/* ITR, 5 ms in units of 256 ns, and a ring for the 5 ms to run from */
++	regs[0x00C4u / 4] = 5000000u / 256u;
++	(void) level_ring_and_wait(regs);
+ 	level_keeps_masked = keeps;
+ 	hits0 = level_hits;
+ 	def0 = urmach_device_md_irq_deferrals(line);
+@@ -9879,6 +9882,7 @@ static int level_held_back(volatile uint32_t *regs, uint8_t line, int keeps)
+ 		unmasked = level_hits != before;
+ 	}
+ 	level_keeps_masked = 0;
++	regs[0x00C4u / 4] = 0;
+ 
+ 	ok = (held == 1 || held == 2) && in_hold == 0 && at_replay == 1
+ 	     && (keeps ? (!after && unmasked == 1) : after);
