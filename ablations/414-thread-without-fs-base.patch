@@ -8,15 +8,14 @@ Expect: exception_no_server: terminating task 0x[0-9a-f]+ . exception 1, code\[0
 Note: Under TCG libposix-uros's signal thread reads address 0 before the task's exception ports are set (signals.c starts the thread first), and the kernel ends hello_world, musl_test and fork_cap_test before main: the second Expect, 414-no-auxv's, is that line (the sweep of 06/12; #985).
 
 diff --git a/uros/src/lib/libposix-uros/posix_clone.c b/uros/src/lib/libposix-uros/posix_clone.c
-index ab999238..159df986 100644
 --- a/uros/src/lib/libposix-uros/posix_clone.c
 +++ b/uros/src/lib/libposix-uros/posix_clone.c
-@@ -227,7 +227,7 @@ __uros_clone(int (*fn)(void *),
+@@ -234,7 +234,7 @@ __uros_clone(int (*fn)(void *),
      state.rdi     = (uintptr_t)fn;
      state.rsi     = (uintptr_t)arg;
      state.rcx     = ctid_addr;
 -    state.fs_base = tls_base;
 +    state.fs_base = tls_base & 0;
  
-     kr = thread_set_state(new_thread, x86_64_THREAD_STATE,
-                           (thread_state_t)&state,
+     do
+         kr = thread_set_state(new_thread, x86_64_THREAD_STATE,
