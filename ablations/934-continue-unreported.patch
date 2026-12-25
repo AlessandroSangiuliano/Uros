@@ -1,8 +1,8 @@
 Kind: ablation
 Issue: #934
-Takes out: the report of a continue -- a SIGCONT resumes the child and leaves nothing for WCONTINUED: musl_test's [37] must see its wait for the first continue not return in its 60 s
+Takes out: the report of a continue -- a SIGCONT resumes the child and leaves nothing for WCONTINUED: musl_test's [37] must see its wait for the first continue answered with the end of its child, which was never told to go on
 Run: --entry 14 600 -smp 4
-Expect: musl_test: \[37\] WRONG -- .*the waits did not end in 60 s
+Expect: musl_test: \[37\] WRONG -- .*a continue NOT reported
 
 diff --git a/uros/src/servers/proc_server/proc_main.c b/uros/src/servers/proc_server/proc_main.c
 index 321b3d9c..ec80d068 100644

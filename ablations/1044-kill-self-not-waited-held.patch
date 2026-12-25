@@ -1,9 +1,8 @@
 Kind: ablation
 Issue: #1044
 Over: 1044-widen-signal-held.patch
-Takes out: sig_wait_delivered()'s wait, over the widen that holds the signal thread 300 ms -- [37]'s child goes on past its raise(SIGTSTP), sends itself SIGSTOP 200 ms later and stops for it first, as at one processor under TCG on GitHub's runners; [53] and [54] say WRONG beside it
+Takes out: sig_wait_delivered()'s wait, over the widen that holds the signal thread 300 ms -- raise() is back before its handler has run and before its stop, as at one processor under TCG on GitHub's runners, where [37]'s child sent itself SIGSTOP meanwhile and stopped for it first: [53] and [54] say WRONG.  [37] did too until #1166, when its child began to wait for its first continue to be reported
 Run: --entry 14 600 -smp 1
-Expect: musl_test: \[37\] WRONG -- .*SIGTSTP's stop NOT reported as one
 Expect: musl_test: \[53\] WRONG -- .* raise\(\) returned before its handler had run
 Expect: musl_test: \[54\] WRONG -- .* raise\(\) returned before the stop
 

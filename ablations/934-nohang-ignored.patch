@@ -1,6 +1,6 @@
 Kind: ablation
 Issue: #934
-Takes out: WNOHANG with a pid -- the wait blocks until the child ends, as it did: musl_test's [35] must see its first WNOHANG answer the child's pid, after the child's 300 ms
+Takes out: WNOHANG with a pid -- the wait blocks until the child ends, as it did: musl_test's [35] must see its first WNOHANG answer the child's pid, once the child, which is told nothing meanwhile, has given up
 Run: --entry 14 600 -smp 4
 Expect: musl_test: \[35\] WRONG -- a running child's first WNOHANG answered [1-9]
 

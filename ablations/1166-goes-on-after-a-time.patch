@@ -1,0 +1,28 @@
+Kind: ablation
+Issue: #1166
+Over: 1166-widen-parent-late.patch
+Takes out: the byte that a child waits for -- told() comes back after 200 ms, whether the parent has looked or not, as [37]'s and [46]'s children did: [37]'s wait for the first continue must never end, its child stopped again by then, and the line at the bound must name it; [46]'s says the same of its own, and [35] and [48] find ended a child they were to find running
+Run: --entry 14 600 -smp 1
+Expect: musl_test: \[37\] WRONG -- .*the wait for SIGTSTP's continue did not end in 60 s, and the child had last gone to stop itself
+
+diff --git a/uros/src/tests/musl_test/musl_test.c b/uros/src/tests/musl_test/musl_test.c
+--- a/uros/src/tests/musl_test/musl_test.c
++++ b/uros/src/tests/musl_test/musl_test.c
+@@ -2803,15 +2803,8 @@ nap_ms(long ms)
+ static int
+ told(int fd)
+ {
+-	struct mt_window w;
+-	char		b;
+-
+-	mt_window_start(&w, 10);
+-	while (read(fd, &b, 1) != 1) {
+-		if (mt_window_spent(&w, UNTOLD_MS))
+-			return 0;
+-		mt_window_pause(&w);
+-	}
++	(void)fd;
++	nap_ms(200);		/* 1166 ablation: after a time, told or not */
+ 	return 1;
+ }
+ 
