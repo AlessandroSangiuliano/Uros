@@ -307,15 +307,11 @@ mach_msg_rpc_from_kernel(
 
 	ikm_set_dest(kmsg, dest);		/* #442 */
 
-	rpc_lock(self);
-
+	/* This thread's alone, from its first call here to its end (#1073). */
 	reply = self->ith_rpc_reply;
 	if (reply == IP_NULL) {
-		rpc_unlock(self);
 		reply = ipc_port_alloc_reply();
-		rpc_lock(self);
-		if ((reply == IP_NULL) ||
-		    (self->ith_rpc_reply != IP_NULL))
+		if (reply == IP_NULL)
 			panic("mach_msg_rpc_from_kernel");
 		self->ith_rpc_reply = reply;
 	}
@@ -326,7 +322,6 @@ mach_msg_rpc_from_kernel(
 		MACH_MSGH_BITS(0, MACH_MSG_TYPE_MAKE_SEND_ONCE);
 
 	ipc_port_reference(reply);
-	rpc_unlock(self);
 
 	ipc_kmsg_copyin_from_kernel(kmsg, ports, nports);
 
@@ -404,31 +399,6 @@ mach_msg_rpc_from_kernel(
 	ipc_kmsg_copyout_to_kernel(kmsg, ipc_space_reply);
 	ipc_kmsg_put_to_kernel(msg, kmsg, kmsg->ikm_header.msgh_size);
 	return MACH_MSG_SUCCESS;
-}
-
-/*
- *	Routine:	mach_msg_abort_rpc
- *	Purpose:
- *		Destroy the thread's ith_rpc_reply port.
- *		This will interrupt a mach_msg_rpc_from_kernel
- *		with a MACH_RCV_PORT_DIED return code.
- *	Conditions:
- *		Called with act_lock_thread()'s locks held.
- */
-
-void
-mach_msg_abort_rpc(
-	ipc_thread_t	thread)
-{
-	ipc_port_t reply = IP_NULL;
-
-	if (thread->top_act->ith_self != IP_NULL) {
-		reply = thread->ith_rpc_reply;
-		thread->ith_rpc_reply = IP_NULL;
-	}
-
-	if (reply != IP_NULL)
-		ipc_port_dealloc_reply(reply);
 }
 
 /*

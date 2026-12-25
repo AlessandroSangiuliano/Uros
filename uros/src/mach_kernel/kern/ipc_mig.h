@@ -46,10 +46,6 @@ extern mach_msg_return_t mach_msg_rpc_from_kernel(
 	ipc_port_t		*ports,
 	mach_msg_type_number_t	nports);
 
-/* Destroy the thread's ith_rpc_reply port */
-extern void mach_msg_abort_rpc(
-	ipc_thread_t	thread);
-
 /* In kernel version of mach_msg_overwrite_trap */
 extern mach_msg_return_t mach_msg_overwrite(
 	mach_msg_header_t	*msg,
