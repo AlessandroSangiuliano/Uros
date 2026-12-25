@@ -55,6 +55,7 @@
 #include <cpu/pset_test.h>	/* #787: -q */
 #include <cpu/doassign_test.h>	/* #787: -z */
 #include <time/rr_resume_test.h>	/* #787: -k */
+#include <time/turn_test.h>		/* #1189: -k */
 #include <time/dispatch_test.h>	/* #787: -d */
 #include <time/passover_test.h>	/* #787: -g */
 #include <time/bound_ipi_test.h>	/* #787: -h */
@@ -1145,11 +1146,15 @@ machine_processors_ready(void)
 
 		/*
 		 * -k: a round-robin thread preempted by a wakeup resumes before
-		 * its peer (#787).  One processor only, NOT ASKED on more;
-		 * returns, so the boot goes on.
+		 * its peer (#787), one processor only, NOT ASKED on more; and
+		 * a timesharing thread has its turn, and its priority brought
+		 * up to date, whoever keeps the processor (#1189).  Both
+		 * return, so the boot goes on.
 		 */
-		if (boot_flag('k'))
+		if (boot_flag('k')) {
 			rr_resume_test();
+			turn_test();
+		}
 
 		/*
 		 * -d: a second wakeup on a dispatching processor does not take

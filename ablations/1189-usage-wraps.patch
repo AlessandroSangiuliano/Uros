@@ -1,0 +1,18 @@
+Kind: ablation
+Issue: #1189
+Takes out: the most a thread's usage can say -- the sum wraps at 32 bits, and a thread that has a processor to itself with thirteen or more runnable there comes back to a good priority
+Run: --entry 61 300 -smp 1
+Expect: turn_test: \[4\] a thread alone on a processor, .* -- WRONG
+
+diff --git a/uros/src/mach_kernel/kern/sched.h b/uros/src/mach_kernel/kern/sched.h
+--- a/uros/src/mach_kernel/kern/sched.h
++++ b/uros/src/mach_kernel/kern/sched.h
+@@ -257,7 +257,7 @@
+ 	unsigned	usage,
+ 	uint64_t	more)
+ {
+-	return more > (uint64_t) (~0U - usage) ? ~0U : usage + (unsigned) more;
++	return usage + (unsigned) more;
+ }
+ 
+ /*

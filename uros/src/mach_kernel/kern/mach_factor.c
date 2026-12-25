@@ -149,7 +149,14 @@ compute_mach_factor(void)
 	register long		average_now;
 	register long		load_now;
 
-	mutex_lock(&all_psets_lock);
+	/*
+	 *	#1189: tried, not waited for, and the sets' locks below too.  This
+	 *	runs in the thread that brings the stuck threads' priorities up to
+	 *	date, and who holds one of these may be stuck itself.  A set whose
+	 *	lock is busy keeps its averages until the next second.
+	 */
+	if (!mutex_try(&all_psets_lock))
+		return;
 	pset = (processor_set_t) queue_first(&all_psets);
 	while (!queue_end(&all_psets, (queue_entry_t)pset)) {
 
@@ -157,7 +164,10 @@ compute_mach_factor(void)
 	     *	If no processors, this pset is in suspended animation.
 	     *	No load calculations are performed.
 	     */
-	    pset_lock(pset);
+	    if (!pset_lock_try(pset)) {
+		pset = (processor_set_t) queue_next(&pset->all_psets);
+		continue;
+	    }
 	    if((ncpus = pset->processor_count) > 0) {
 
 		/*

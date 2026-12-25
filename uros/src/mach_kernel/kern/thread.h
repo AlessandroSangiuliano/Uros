@@ -443,7 +443,9 @@ typedef struct thread_shuttle {
 	unsigned int	sched_usage;	/* load-weighted cpu usage [sched] */
 	unsigned int	sched_stamp;	/* last time priority was updated */
 	unsigned int	sleep_stamp;	/* last time in TH_WAIT state */
-	int		unconsumed_quantum;	/* leftover quantum (RR/FIFO) */
+	int		unconsumed_quantum;	/* leftover quantum: RR/FIFO,
+					   and a timesharing thread
+					   that was preempted (#1189) */
 
 	/* VM global variables */
 	boolean_t	vm_privilege;	/* can use reserved memory? */

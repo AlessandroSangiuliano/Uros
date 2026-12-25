@@ -233,6 +233,10 @@
 #              after it WRONG; and char with char_test's 3 of 3, [2] alone
 #              NOT ASKED, as it should be, with [3] NOT ASKED and 2 of 2 WRONG,
 #              and with 2 of 3 WRONG
+#   gaveup     -t's own panic, after two minutes of holds, is a boot that had
+#              not ended by then (#1189): by -J, entries 53's and 55's judges
+#              pass the panic -t asks inside the kernel and say WRONG of that
+#              one, with taskpanic_load's task alive and with it ended
 #   notstarted the merge test's not_started(), taken from it as it is (#1118):
 #              run-x86_64.sh's 2 and ush-x86_64.py's refusal are runs not made,
 #              and ush-x86_64.py's boot that never reached its prompt is not
@@ -305,7 +309,7 @@ BUILD=${UROS_BUILD_DIR:-$REPO/uros/build-x86_64}
 LOCK=/tmp/uros-x86_64-run.lock
 ENTRY=6
 KVM=()
-CHECKS=bystander,signals,lockover,refuse,tools,endstop,orphan,killed,unitstop,mtstop,abstop,jobstop,jobfail,jobnokvm,deafqemu,expectcut,runexpect,klogloss,longline,bundleend,noentry,runend,judgeharness,toolsdisk,refstale,fixedexpect,tries,suiteruns,i386judge,slots,slotsstop,onecommand,walkreads,stayend,bundlepairs,endwrong,flavourlog,i386flavour,keyedpairs,minors,alonecpus,flagtook,judgecounts,notstarted,acceltold,notasked,unaskedarm,hostkind,needsbuild,handrun,sweepjobs
+CHECKS=bystander,signals,lockover,refuse,tools,endstop,orphan,killed,unitstop,mtstop,abstop,jobstop,jobfail,jobnokvm,deafqemu,expectcut,runexpect,klogloss,longline,bundleend,noentry,runend,judgeharness,toolsdisk,refstale,fixedexpect,tries,suiteruns,i386judge,slots,slotsstop,onecommand,walkreads,stayend,bundlepairs,endwrong,flavourlog,i386flavour,keyedpairs,minors,alonecpus,flagtook,judgecounts,gaveup,notstarted,acceltold,notasked,unaskedarm,hostkind,needsbuild,handrun,sweepjobs
 ONLY=$CHECKS
 OUT=$HOME/uros-tests/lifecycle/$(date +%Y%m%d-%H%M%S)
 
@@ -3297,6 +3301,68 @@ if wanted judgecounts; then
 	jc charok char 14 4 0 'as it should be (char_test: 3 of 3 arms passed)'
 	jc char3 char 14 4 1 'WRONG (char_test did not ask [3]: char_test: 2 of 2 arms passed)'
 	jc charcount char 14 4 1 'WRONG (char_test: 2 of 3 arms passed, an arm it asked did not pass)'
+fi
+
+# ── gaveup ────────────────────────────────────────────────────────────
+# #1189: with no other processor inside the kernel for two minutes -t panics by
+# itself, and the judges of entries 53 and 55 took that panic for the one they
+# wait for, the debugger's report under it being as good as the other's.  So a
+# boot at one processor that taskpanic_load's spinner had for good passed, 32
+# times on Actions by their lengths.  By -J over the lines of two boots of
+# entry 55 on 24/12: one that -t stopped inside the kernel, and one that
+# stalled, whose load said its end and whose task never came to it -- and the
+# same with bootstrap's line that it had.
+if wanted gaveup; then
+	GU=$OUT/gaveup
+	mkdir -p "$GU"
+	printf '%s\n' "  FAILED: the machine had panicked (#624):" > "$GU/failed.out"
+	held="its first hold; the panic waits for another processor inside the kernel on a task's thread (#688)"
+	report() {	# CPU THREAD: the head of the debugger's report, as far as the processor at its prompt
+		printf '%s\n' "ddb: panic" "ddb: the backtrace, as \`t' prints it (#750)" \
+			"  0xffffffff801b6885 <panic+0x0000000000000175>" \
+			"  0xffffffff801629fe <clock_event_tick+0x000000000000017e>" \
+			"ddb: the processors, as \`p' prints them" \
+			"  cpu $1  at the prompt" "  thread $2  state R......."
+	}
+	{ echo "startup: 2 processors in the scheduler"; echo "clock_event: -t holds cpu 1 in a task's code, $held"; \
+	  echo "panic(cpu 0): task_panic: asked for with -t, on a task's thread inside the kernel, with cpu 1 held in a task's code until the stop (#688)"; \
+	  report 0 0xffffc0000147b8a0; \
+	  printf '%s\n' "  cpu 1  parked at 0xffffffff8016306a <clock_event_tick+0x00000000000007ea>" \
+		"  thread 0xffffc000014b0b80  state R......." "ddb: cpu 1, as \`P 1' prints it" \
+		"  rip    0xffffffff8016306a <clock_event_tick+0x00000000000007ea>" \
+		"  rbp    0xffffc0001fa2ff70  r8     0x00000006d727927d  r9     0x000000000004a62c" \
+		"  cs     0x0000000000000008  ss     0x0000000000000000" \
+		"  0xffffffff801795f6 <trap_dispatch+0x00000000000000c6>" "ddb> "; } > "$GU/asked.log"
+	stalled() {	# [LINE]: the boot that gave up, LINE after the load's own end
+		echo "startup: 1 processors in the scheduler"
+		echo "clock_event: -t holds cpu 0 in a task's code, $held"
+		echo "taskpanic_load: 30 s of load and -t did not ask (#705)"
+		echo "taskpanic_load: no load"
+		[ $# = 0 ] || echo "$1"
+		echo "panic(cpu 0): task_panic: asked for with -t, in a task's code on cpu 0, and no other processor came inside the kernel on a task's thread while one was held: the stop's way is not asked (#688)"
+		report 0 0xffffc000014c85d0
+		echo "ddb> "
+	}
+	stalled > "$GU/stalled.log"
+	stalled "bootstrap: '/dev/boot_device/mach_servers/taskpanic_load' task terminated" > "$GU/late.log"
+	gave="-t gave up, the boot not at its end after two minutes of holds"
+	for k in taskpanic:53 ddbreport:55; do
+		for c in "asked:0:as it should be" \
+			 "stalled:1:WRONG ($gave, nor taskpanic_load's task, whose load is 30 seconds)" \
+			 "late:1:WRONG ($gave, and taskpanic_load's task had ended)"; do
+			n=${c%%:*}
+			rest=${c#*:}
+			"$REPO/scripts/merge-test-x86_64.sh" -J "${k%:*}" "$GU/failed.out" "$GU/$n.log" "${k#*:}" kvm 1 \
+				> "$GU/${k%:*}-$n.judge" 2>&1
+			rc=$?
+			said=$(tail -n 1 "$GU/${k%:*}-$n.judge")
+			if [ "$rc" = "${rest%%:*}" ] && [ "${said#*-- }" = "${rest#*:}" ]; then
+				say "gaveup ${k%:*} $n" "$said" PASS
+			else
+				say "gaveup ${k%:*} $n" "exit $rc, \"$said\", where exit ${rest%%:*} and \"${rest#*:}\" are asked" WRONG
+			fi
+		done
+	done
 fi
 
 # ── notstarted ────────────────────────────────────────────────────────

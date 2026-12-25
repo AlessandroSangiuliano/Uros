@@ -278,8 +278,9 @@ thread_quantum_update(
 				    (thread->policy == POLICY_TIMESHARE) &&
 				    (thread->depress_priority < 0)) {
 					thread_timer_delta(thread);
-					thread->sched_usage +=
-					    thread->sched_delta;
+					thread->sched_usage = sched_usage_sum(
+					    thread->sched_usage,
+					    thread->sched_delta);
 					thread->sched_delta = 0;
 					compute_my_priority(thread);
 				}
@@ -318,8 +319,9 @@ thread_quantum_update(
 				(thread->depress_priority < 0)) {
 				    thread_timer_delta(thread);
 				    if (thread->sched_delta >= USAGE_THRESHOLD) {
-					thread->sched_usage +=
-					    thread->sched_delta;
+					thread->sched_usage = sched_usage_sum(
+					    thread->sched_usage,
+					    thread->sched_delta);
 					thread->sched_delta = 0;
 					compute_my_priority(thread);
 				    }
