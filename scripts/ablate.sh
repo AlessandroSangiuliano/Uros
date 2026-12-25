@@ -96,10 +96,11 @@
 #   --keep       keep the worktrees and their builds afterwards
 #   --check      only say whether each patch still applies to REV, over its
 #                bases, each on its own
-#   --check-all  --check of every patch of this tree's ablations/, and a last
-#                line saying whether all of them still apply, or naming the
-#                ones that do not: the one answer ci/job.sh and
-#                merge-test-x86_64.sh both ask for (#769)
+#   --check-all  --check of every patch of this tree's ablations/, a part of
+#                them on each processor (#1191), and a last line saying
+#                whether all of them still apply, or naming the ones that do
+#                not: the one answer ci/job.sh and merge-test-x86_64.sh both
+#                ask for (#769)
 #   --plan       say what the same command without --plan would build and
 #                boot, and refuse what it would refuse, building nothing
 #   --make       print the reverse of COMMIT's changes to the PATHs, under a
@@ -225,6 +226,53 @@ if [ -n "$BEFORE" ]; then
 	[ "$BREV" != "$REV" ] || die 2 "--before $BEFORE is the tree under test itself: nothing to tell apart"
 fi
 
+# #1191: every patch is asked on every processor at once.  Each is asked on
+# its own, over its bases, so nothing is said by the order they are asked in:
+# a --check of this script for each processor, of every Nth patch, and one
+# answer from theirs, the lines sorted, so that they are the same on any number
+# of processors.  One after another, the 1356 of 24/12 took a minute of a
+# GitHub runner each time, three times a job.  A part's standard error has a
+# line of this script's for each patch that no longer applies, and one more only
+# when it refused a patch and stopped there: that is no answer on the ones after
+# it.
+if [ $ALL = 1 ]; then
+	mkdir -p "$DIR"
+	parts=$(mktemp -d "$DIR/.check-all.XXXXXX") || die 3 "no scratch directory in $DIR"
+	trap 'kill $(jobs -p) 2>/dev/null || true; wait || true; rm -rf "$parts"' EXIT
+	trap 'exit 130' INT
+	trap 'exit 143' TERM
+	trap 'exit 129' HUP
+	n=$(nproc)
+	pids=()
+	for ((i = 0; i < n && i < ${#PATCHES[@]}; i++)); do
+		mine=()
+		for ((j = i; j < ${#PATCHES[@]}; j += n)); do
+			mine+=("${PATCHES[j]}")
+		done
+		"$SELF" --check --base "$REV" "${mine[@]}" > "$parts/$i.out" 2> "$parts/$i.err" &
+		pids+=($!)
+	done
+	bad=0
+	for pid in "${pids[@]}"; do
+		wait "$pid" || bad=1
+	done
+	LC_ALL=C sort "$parts"/*.out
+	cat "$parts"/*.err >&2
+	if [ $bad = 0 ]; then
+		echo "ablate: all ${#PATCHES[@]} patches of ablations/ still apply to $SHORT"
+		exit 0
+	fi
+	! cat "$parts"/*.err | grep '^ablate: ' | grep -qv ' NO LONGER APPLIES to ' || exit 2
+	# #769: the answer, one line, each name once.  A widen is asked on its own
+	# and again under every patch over it, and an ablation whose hunks need its
+	# widen's lines fails with it and is named beside it, as ci/job.sh named
+	# them.
+	rotted=$(sed -n 's/^ablate: \(.*\) NO LONGER APPLIES to .*/\1/p' "$parts"/*.err | sort -u)
+	[ -n "$rotted" ] || die 3 "a part of --check-all ended without an answer"
+	echo "ablate: $(wc -l <<< "$rotted") of the ${#PATCHES[@]} patches of ablations/ no longer apply to $SHORT -- regenerate them: $(paste -sd' ' <<< "$rotted")"
+	exit 2
+fi
+
 # A patch, after the bases its Over: lines name (theirs first), each once.  A
 # base the command line did not name is said: the run is not then the patches
 # given alone.
@@ -347,7 +395,6 @@ mkdir -p "$DIR"
 # Whether the patches apply to REV, in order, each on top of the ones before:
 # checked on a scratch index, so nothing is checked out.  A patch that no
 # longer applies has rotted, and is the moment to look at the test again.
-ROTTED_NAMES=()
 check_applies() {
 	local idx="$DIR/.index.$$" err="$DIR/.apply.$$" p bad=0
 
@@ -359,7 +406,6 @@ check_applies() {
 		else
 			echo "ablate: $(basename "$p") NO LONGER APPLIES to $SHORT -- regenerate it, and check that the test still catches the defect" >&2
 			sed 's/^/    /' "$err" >&2
-			ROTTED_NAMES+=("$(basename "$p")")
 			bad=1
 		fi
 	done
@@ -452,18 +498,6 @@ if [ $CHECK = 1 ]; then
 			bad=1
 		fi
 	done
-	# #769: the answer, one line, each name once.  A widen is asked on its
-	# own and again under every patch over it, and an ablation whose hunks
-	# need its widen's lines fails with it and is named beside it, as
-	# ci/job.sh named them.
-	if [ $ALL = 1 ]; then
-		if [ $bad = 0 ]; then
-			echo "ablate: all ${#PATCHES[@]} patches of ablations/ still apply to $SHORT"
-		else
-			rotted=$(printf '%s\n' "${ROTTED_NAMES[@]}" | sort -u)
-			echo "ablate: $(wc -l <<< "$rotted") of the ${#PATCHES[@]} patches of ablations/ no longer apply to $SHORT -- regenerate them: $(paste -sd' ' <<< "$rotted")"
-		fi
-	fi
 	exit $((bad * 2))
 fi
 

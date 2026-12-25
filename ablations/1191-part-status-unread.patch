@@ -1,0 +1,22 @@
+Kind: ablation
+Issue: #1191
+Takes out: the reading of how each part of --check-all ended: a part that named a patch that no longer applies counts as one that found none
+Script: scripts/harness-lifecycle-check.sh
+Script: --only
+Script: checkall
+Accel: tcg
+Expect: ^lifecycle: checkall rotted: two that do not among them: exit 0, .*all 8 patches of ablations/ still apply .* -- WRONG$
+Note: the check asks a few patches of its own and boots nothing, so one accelerator asks it whole.
+
+diff --git a/scripts/ablate.sh b/scripts/ablate.sh
+--- a/scripts/ablate.sh
++++ b/scripts/ablate.sh
+@@ -254,7 +254,7 @@
+ 	done
+ 	bad=0
+ 	for pid in "${pids[@]}"; do
+-		wait "$pid" || bad=1
++		wait "$pid" || true
+ 	done
+ 	LC_ALL=C sort "$parts"/*.out
+ 	cat "$parts"/*.err >&2

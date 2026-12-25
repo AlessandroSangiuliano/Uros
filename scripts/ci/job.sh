@@ -340,24 +340,36 @@ if [ -n "$SWEEP" ]; then
 	[ "$SJ" -le "$SN" ] || die 2 "--share $SHARE: there is no job $SJ of $SN"
 	NAMES=()
 	if [ "$SWEEP" = all ]; then
-		for p in "$REPO"/ablations/*.patch; do
-			hdr=$(sed -n '/^diff --git /q;p' "$p")
-			grep -qx 'Kind:[[:space:]]*ablation' <<< "$hdr" || continue
-			grep -q '^Expect:' <<< "$hdr" || continue
-			if grep -q '^Machine:' <<< "$hdr"; then
-				METAL+=("$(basename "$p" .patch)")
-				continue
-			fi
-			if grep -q '^Host:' <<< "$hdr"; then
-				HOSTED+=("$(basename "$p" .patch)")
-				continue
-			fi
-			if grep -q '^Run:[[:space:]]*[^-[:space:]]' <<< "$hdr" && ! grep -qE '^(Script|Screen):' <<< "$hdr"; then
-				BYHAND+=("$(basename "$p" .patch)")
-				continue
-			fi
-			NAMES+=("$(basename "$p" .patch)")
-		done
+		# Every header read by one awk: a sed and five greps a patch took nine
+		# of the seconds of the plan of 24/12 on victus (#1191).
+		while read -r what n; do
+			case $what in
+			metal)	METAL+=("$n") ;;
+			hosted)	HOSTED+=("$n") ;;
+			byhand)	BYHAND+=("$n") ;;
+			asked)	NAMES+=("$n") ;;
+			esac
+		done < <(LC_ALL=C awk '
+			function said() {
+				if (kind && expect)
+					print machine ? "metal" : host ? "hosted" : person && !script ? "byhand" : "asked", name
+			}
+			FNR == 1 {
+				said()
+				name = FILENAME
+				sub(/.*\//, "", name)
+				sub(/\.patch$/, "", name)
+				body = kind = expect = machine = host = person = script = 0
+			}
+			/^diff --git / { body = 1 }
+			body { next }
+			/^Kind:[[:space:]]*ablation$/ { kind = 1 }
+			/^Expect:/ { expect = 1 }
+			/^Machine:/ { machine = 1 }
+			/^Host:/ { host = 1 }
+			/^Run:[[:space:]]*[^-[:space:]]/ { person = 1 }
+			/^(Script|Screen):/ { script = 1 }
+			END { said() }' "$REPO"/ablations/*.patch)
 	else
 		read -r -a NAMES <<< "$(tr ',\n\t' '   ' <<< "$SWEEP")"
 	fi
@@ -548,20 +560,48 @@ sweep_accel() {	# patch
 if [ -n "$SWEEP" ]; then
 	scratch=$(mktemp -d) || die 3 "cannot create a scratch directory"
 	refused=0
+	# #1191: a part of them on each processor, each plan, its status and what
+	# is said of it in files named for the patch's place, read below in the
+	# sweep's order.  One after another, the 1129 of 24/12 took two minutes of
+	# a GitHub runner, at each merge test's start.  A signal ends the parts
+	# with this script.
+	trap 'kill $(jobs -p) 2>/dev/null; wait; rm -rf "$scratch"' EXIT
+	trap 'exit 143' TERM
+	trap 'exit 130' INT
+	for ((w = 0; w < NPROC; w++)); do
+		(
+			plan=
+			trap '[ -z "$plan" ] || kill "$plan" 2>/dev/null; wait; exit 143' TERM
+			for ((k = w; k < ${#SWEPT[@]}; k += NPROC)); do
+				p=${SWEPT[k]}
+				acc=$(sweep_accel "$p")
+				UROS_ABLATE_DIR=$scratch "$REPO/scripts/ablate.sh" --plan --boots 1 \
+					--accel "$acc" "$p" > "$scratch/$k.plan" 2>&1 &
+				plan=$!
+				wait "$plan"
+				echo $? > "$scratch/$k.rc"
+				n=$(plan_boots "$(cat "$scratch/$k.plan")")
+				echo "$n" > "$scratch/$k.boots"
+				[ -z "$n" ] || echo "${p##*/}: $(sed -n 's/^ablate: plan: \(.*\) is given: /\1 /p' "$scratch/$k.plan"), $(boots_said $n) boot(s) under $acc" > "$scratch/$k.said"
+			done
+		) &
+	done
+	wait
+	at=0
 	for p in "${SWEPT[@]}"; do
-		pl=$(UROS_ABLATE_DIR=$scratch "$REPO/scripts/ablate.sh" --plan --boots 1 \
-			--accel "$(sweep_accel "$p")" "$p" 2>&1)
-		rc=$?
-		if [ $rc != 0 ]; then
-			sed "s|^|${p##*/}: |" <<< "$pl" >&2
-			if [ $rc != 2 ]; then
+		f=$scratch/$at
+		at=$((at + 1))
+		read -r rc < "$f.rc"
+		if [ "$rc" != 0 ]; then
+			sed "s|^|${p##*/}: |" "$f.plan" >&2
+			if [ "$rc" != 2 ]; then
 				rm -rf "$scratch"
 				die 3 "ablate.sh could not plan ${p##*/} (status $rc)"
 			fi
 			refused=$((refused + 1))
 			continue
 		fi
-		k=$(plan_boots "$pl")
+		read -r k < "$f.boots"
 		if [ -z "$k" ]; then
 			rm -rf "$scratch"
 			die 3 "ablate.sh's plan of ${p##*/} does not say how many boots it makes"
@@ -570,9 +610,10 @@ if [ -n "$SWEEP" ]; then
 		read -r kleast kmost <<< "$k"
 		SW_LEAST=$((SW_LEAST + kleast))
 		SW_WANT=$((SW_WANT + kmost))
-		SW_PLAN+=("${p##*/}: $(sed -n 's/^ablate: plan: \(.*\) is given: /\1 /p' <<< "$pl"), $(boots_said $k) boot(s) under $(sweep_accel "$p")")
+		SW_PLAN+=("$(< "$f.said")")
 	done
 	rm -rf "$scratch"
+	trap - EXIT TERM INT
 	[ $refused = 0 ] || die 2 "ablate.sh refuses $refused of the ${#SWEPT[@]} patches of this sweep"
 fi
 
