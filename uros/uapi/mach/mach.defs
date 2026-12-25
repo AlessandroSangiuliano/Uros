@@ -330,9 +330,11 @@ routine thread_terminate(
  * Backward compatible old-style thread routines.
  * These have different semantics than the new activation versions.
  *
- *	Return the selected state information for the target
- *	thread.  If the thread is currently executing, the results
- *	may be stale.  [Flavor THREAD_STATE_FLAVOR_LIST provides a
+ *	Return the selected state information for the target thread,
+ *	which is stopped while it is read and then let go.  KERN_ABORTED
+ *	when the calling thread was aborted (thread_abort()) before the
+ *	target had stopped: nothing was read, and the call can be made
+ *	again (#1192).  [Flavor THREAD_STATE_FLAVOR_LIST provides a
  *	list of valid flavors for the target thr_act.]
  */
 routine thread_get_state(
@@ -341,9 +343,9 @@ routine thread_get_state(
 	out	old_state	: thread_state_t, CountInOut);
 
 /*
- *	Set the selected state information for the target thread.
- *	If the thread is currently executing, the state change
- *	may be ill-defined.
+ *	Set the selected state information for the target thread,
+ *	which is stopped while it is changed and then let go.
+ *	KERN_ABORTED as for thread_get_state(), with nothing changed.
  */
 routine	thread_set_state(
 		target_act	: thread_act_t;

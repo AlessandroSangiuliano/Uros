@@ -51,13 +51,20 @@ _pthread_setup(pthread_t thread,
 	 * Read what the kernel built for a fresh thread before changing it:
 	 * the selectors and rflags belong to the kernel, and a zeroed frame
 	 * would hand ring 3 a null code segment.
+	 *
+	 * Again as long as the answer is KERN_ABORTED, here and below: this
+	 * thread was aborted (thread_abort()) while it waited for the new one
+	 * to come to where it waits to be resumed.  It will, and
+	 * pthread_create() does not fail for that (#1192).
 	 */
-	count = x86_64_THREAD_STATE_COUNT;
-	MACH_CALL(thread_get_state(thread->kernel_thread,
-				   x86_64_THREAD_STATE,
-				   (thread_state_t) &state,
-				   &count),
-		  r);
+	do {
+		count = x86_64_THREAD_STATE_COUNT;
+		MACH_CALL(thread_get_state(thread->kernel_thread,
+					   x86_64_THREAD_STATE,
+					   (thread_state_t) &state,
+					   &count),
+			  r);
+	} while (r == KERN_ABORTED);
 	/*
 	 * 🔴 CHECKED, WHICH IT WAS NOT (#569).  MACH_CALL is `(ret) = (expr)'
 	 * and nothing more, so the answer was stored in a variable nobody read
@@ -76,11 +83,13 @@ _pthread_setup(pthread_t thread,
 	ts->rsp = (unsigned long) sp;
 	ts->rbp = 0;				/* outermost frame */
 
-	MACH_CALL(thread_set_state(thread->kernel_thread,
-				   x86_64_THREAD_STATE,
-				   (thread_state_t) &state,
-				   x86_64_THREAD_STATE_COUNT),
-		  r);
+	do {
+		MACH_CALL(thread_set_state(thread->kernel_thread,
+					   x86_64_THREAD_STATE,
+					   (thread_state_t) &state,
+					   x86_64_THREAD_STATE_COUNT),
+			  r);
+	} while (r == KERN_ABORTED);
 	/*
 	 * 🔑 AND THIS IS THE ONE THAT MATTERED.  If the state does not take,
 	 * rip is not `routine' and rsp is not the stack allocated for it: the

@@ -44,14 +44,17 @@ _pthread_setup(pthread_t thread,
 	int *sp = (int *) vsp;
 
 	/*
-	 * Set up i386 registers & function call.
+	 * Set up i386 registers & function call.  Again as long as the answer
+	 * is KERN_ABORTED, as the x86-64 twin says (#1192).
 	 */
-	count = i386_THREAD_STATE_COUNT;
-	MACH_CALL(thread_get_state(thread->kernel_thread,
-				   i386_THREAD_STATE,
-				   (thread_state_t) &state,
-				   &count),
-		  r);
+	do {
+		count = i386_THREAD_STATE_COUNT;
+		MACH_CALL(thread_get_state(thread->kernel_thread,
+					   i386_THREAD_STATE,
+					   (thread_state_t) &state,
+					   &count),
+			  r);
+	} while (r == KERN_ABORTED);
 	/* Checked, which it was not; see the x86-64 twin (#569). */
 	if (r != KERN_SUCCESS)
 		return r;
@@ -61,10 +64,12 @@ _pthread_setup(pthread_t thread,
 	*--sp = 0;		/* fake return address */
 	ts->uesp = (int) sp;	/* set stack pointer */
 	ts->ebp = 0;		/* clear frame pointer */
-	MACH_CALL(thread_set_state(thread->kernel_thread,
-				   i386_THREAD_STATE,
-				   (thread_state_t) &state,
-				   i386_THREAD_STATE_COUNT),
-		  r);
+	do {
+		MACH_CALL(thread_set_state(thread->kernel_thread,
+					   i386_THREAD_STATE,
+					   (thread_state_t) &state,
+					   i386_THREAD_STATE_COUNT),
+			  r);
+	} while (r == KERN_ABORTED);
 	return r;
 }
