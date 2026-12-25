@@ -7,10 +7,9 @@ Expect: act_test: \[48\] hint against the lock order stopped
 Premise: act_test: \[48\] [1-9][0-9]* hints against
 
 diff --git a/uros/src/mach_kernel/kern/syscall_subr.c b/uros/src/mach_kernel/kern/syscall_subr.c
-index b6ce4c1e..cfcb4044 100644
 --- a/uros/src/mach_kernel/kern/syscall_subr.c
 +++ b/uros/src/mach_kernel/kern/syscall_subr.c
-@@ -323,12 +323,13 @@ syscall_thread_switch(
+@@ -323,12 +323,15 @@ syscall_thread_switch(
  	     * asks whether the port is a live thread's, and leaves nothing
  	     * locked and a reference on the activation.
  	     */
@@ -23,7 +22,9 @@ index b6ce4c1e..cfcb4044 100644
 +	    if (ip_active(port) && (ip_kotype(port) == IKOT_ACT)) {
 +		    thr_act = (thread_act_t) port->ip_kobject;
  		    delay(2000);
++		    act_lock(thr_act);
 +		    act_reference(thr_act);
++		    act_unlock(thr_act);
 +	    }
 +	    ip_unlock(port);
  
