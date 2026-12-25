@@ -3070,6 +3070,35 @@ ru_us(const struct timespec *a, const struct timespec *b)
 	       (long long)(b->tv_nsec - a->tv_nsec) / 1000LL;
 }
 
+static volatile unsigned long	ru_spun;	/* what a spinning child counts */
+
+/*
+ * [38]'s and [49]'s child: spins until it has been on the processor for
+ * RU_RUN_US by its own reading of the clock, or RU_WALL_US of the wall have
+ * gone.  Returns how long it was on it, and gives the wall's time in `*wall'.
+ */
+static long long
+ru_spin(long long *wall)
+{
+	struct timespec	t0, pv, t;
+	long long	on = 0, gap;
+	int		i;
+
+	(void)clock_gettime(CLOCK_MONOTONIC, &t0);
+	pv = t0;
+	do {
+		for (i = 0; i < 100000; i++)
+			ru_spun++;
+		(void)clock_gettime(CLOCK_MONOTONIC, &t);
+		gap = ru_us(&pv, &t);
+		if (gap <= RU_GAP_US)
+			on += gap;
+		pv = t;
+		*wall = ru_us(&t0, &t);
+	} while (on < RU_RUN_US && *wall < RU_WALL_US);
+	return on;
+}
+
 static int
 wait_rusage_run(void)
 {
@@ -3083,28 +3112,13 @@ wait_rusage_run(void)
 	if (c < 0)
 		return fork_refused_status();
 	if (c == 0) {
-		struct timespec		t0, pv, t;
-		volatile unsigned long	n = 0;
-		long long		on = 0, gap;
-		int			i;
+		long long	wall, on = ru_spin(&wall);
 
-		(void)clock_gettime(CLOCK_MONOTONIC, &t0);
-		pv = t0;
-		do {
-			for (i = 0; i < 100000; i++)
-				n++;
-			(void)clock_gettime(CLOCK_MONOTONIC, &t);
-			gap = ru_us(&pv, &t);
-			if (gap <= RU_GAP_US)
-				on += gap;
-			pv = t;
-		} while (on < RU_RUN_US && ru_us(&t0, &t) < RU_WALL_US);
 		printf("musl_test (rusage): the child was on the processor %lld "
 		       "ms by its own clock, in %lld ms of the wall\n",
-		       on / 1000, ru_us(&t0, &t) / 1000);
+		       on / 1000, wall / 1000);
 		(void)fflush(stdout);	/* _exit() flushes nothing */
-		/* 0: it counted, as it must have, and long enough */
-		_exit(n == 0 ? 1 : on < RU_RUN_US ? RU_NOT_ON : 0);
+		_exit(on < RU_RUN_US ? RU_NOT_ON : 0);
 	}
 	r = wait4(c, &st, 0, &ru);
 	user_ms = ru.ru_utime.tv_sec * 1000 + ru.ru_utime.tv_usec / 1000;
@@ -3761,38 +3775,57 @@ arm_wait_group_nohang(void)
  *
  * A task ended from outside cannot be asked its time once it has gone, so
  * proc_server reads it before it ends a task for a signal.  A child spins
- * until it is killed; after 600 ms the parent sends SIGKILL, and wait4()
- * must say it died of SIGKILL and give it some of that time, at least 50 ms.
+ * until it is killed; the parent sends SIGKILL, and wait4() must say it died
+ * of SIGKILL and give it its time.
+ *
+ * #1190: killed once it has been ON THE PROCESSOR 500 ms by its own clock, as
+ * [38]'s is, which it says through a pipe and spins on; and asked for half of
+ * that.  It was killed after 600 ms of the wall and asked for 50 ms.  At one
+ * processor under KVM, in entry 55, whose load keeps three threads running and
+ * whose -t holds the processor in the tick for 0.3 s at a time (#688), and
+ * beside act_test's [52] and [53], it had 46 ms of the 600.
  */
+#define KR_NOT_ON	4		/* it said it was not on it so long */
+#define KR_UNHEARD	8		/* it did not say, or no pipe to say it by */
+
 static int
 wait_killed_rusage_run(void)
 {
 	struct rusage	ru;
 	pid_t		c, r;
-	int		st = 0;
+	int		st = 0, told[2];
 	long		user_ms, sys_ms;
+	long long	on = 0, wall = 0;
 
 	memset(&ru, 0, sizeof ru);
+	if (pipe(told) != 0)
+		return KR_UNHEARD;
 	c = fork();
 	if (c < 0)
 		return fork_refused_status();
 	if (c == 0) {
-		volatile unsigned long	n = 0;
-
+		on = ru_spin(&wall);
+		if (write(told[1], &on, sizeof on) != sizeof on)
+			_exit(2);
 		for (;;)
-			if (++n == 0)
-				_exit(1);	/* after 2^64 counts: not before SIGKILL */
+			ru_spun++;		/* until SIGKILL */
 	}
-	nap_ms(600);
+	(void)close(told[1]);		/* a child that ends unheard is an EOF */
+	if (read(told[0], &on, sizeof on) != sizeof on)
+		on = -1;
 	(void)kill(c, SIGKILL);
 	r = wait4(c, &st, 0, &ru);
 	user_ms = ru.ru_utime.tv_sec * 1000 + ru.ru_utime.tv_usec / 1000;
 	sys_ms = ru.ru_stime.tv_sec * 1000 + ru.ru_stime.tv_usec / 1000;
-	printf("musl_test (killed rusage): a child that spun until SIGKILL ended "
-	       "%d status %#x, and wait4() gave %ld ms of user time and %ld ms of "
-	       "system time\n", (int)r, (unsigned)st, user_ms, sys_ms);
+	printf("musl_test (killed rusage): a child that spun until SIGKILL, on "
+	       "the processor %lld ms by its own clock when it was sent, ended %d "
+	       "status %#x, and wait4() gave %ld ms of user time and %ld ms of "
+	       "system time\n", on / 1000, (int)r, (unsigned)st, user_ms, sys_ms);
+	if (on >= 0 && on < RU_RUN_US)
+		return KR_NOT_ON;
 	return (r == c && WIFSIGNALED(st) && WTERMSIG(st) == SIGKILL ? 0 : 1) |
-	       (user_ms + sys_ms >= 50 && user_ms + sys_ms < 60000 ? 0 : 2);
+	       (user_ms + sys_ms >= RU_RUN_US / 2000 &&
+		user_ms + sys_ms < 60000 ? 0 : 2) | (on < 0 ? KR_UNHEARD : 0);
 }
 
 static void
@@ -3802,12 +3835,18 @@ arm_wait_killed_rusage(void)
 
 	if (bounded_fork_refused(49, r))
 		return;
-	verdict(49, r == 0, "wait4() of a child killed by SIGKILL after 600 ms "
-		"of spinning answered %d: %s, %s", r,
+	if (r == KR_NOT_ON) {
+		not_asked(49, "the child was not on the processor 500 ms in 20 s "
+			  "of the wall");
+		return;
+	}
+	verdict(49, r == 0, "wait4() of a child killed by SIGKILL after 500 ms "
+		"on the processor answered %d: %s, %s%s", r,
 		/* not judged here (#839) */
 		r < 0 ? "it did not end in 30 s" : (r & 1)
 		? "its death NOT read as SIGKILL's" : "its death read as SIGKILL's",
-		r < 0 ? "-" : (r & 2) ? "its time NOT there" : "its time there");
+		r < 0 ? "-" : (r & 2) ? "its time NOT there" : "its time there",
+		r >= 0 && (r & KR_UNHEARD) ? ", and it was NOT heard from" : "");
 }
 
 /*

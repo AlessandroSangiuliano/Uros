@@ -5,12 +5,11 @@ Run: --entry 14 600 -smp 4
 Premise: musl_test \(rusage\) widen: the child stopped 10 ms in, for 1 s
 
 diff --git a/uros/src/tests/musl_test/musl_test.c b/uros/src/tests/musl_test/musl_test.c
-index 65ef0d484..9db169c3a 100644
 --- a/uros/src/tests/musl_test/musl_test.c
 +++ b/uros/src/tests/musl_test/musl_test.c
-@@ -3069,6 +3069,19 @@ wait_rusage_run(void)
- 		/* 0: it counted, as it must have, and long enough */
- 		_exit(n == 0 ? 1 : on < RU_RUN_US ? RU_NOT_ON : 0);
+@@ -3118,6 +3118,19 @@ wait_rusage_run(void)
+ 		(void)fflush(stdout);	/* _exit() flushes nothing */
+ 		_exit(on < RU_RUN_US ? RU_NOT_ON : 0);
  	}
 +	{
 +		/* 1025-widen-38-child-stopped: off the processor 1 s */

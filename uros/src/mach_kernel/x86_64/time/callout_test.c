@@ -59,7 +59,8 @@
  *     callout_when()'s clamp, and stay -- without the clamp it wraps to a
  *     deadline already past and runs at once.  So must a thread that asks
  *     urmach_wait_until() for as long, through its own clamp: still waiting
- *     after CT_X_MS, and KERN_ABORTED when woken.  Asked on every timebase.
+ *     CT_X_MS after it was seen in its wait, and KERN_ABORTED when woken.
+ *     Asked on every timebase.
  *
  * [7] A timer that lost its interrupt is found by the backstop's message, on
  *     a processor that never waits (#1061).  This thread, bound to a
@@ -127,6 +128,7 @@
 #define	CT_PHASED	16		/* [4], [5]: sleeps begun at spread phases */
 #define	CT_PHASED_NS	10000000ULL	/* each one's 10 ms */
 #define	CT_X_MS		50		/* [6]: how long never is looked at */
+#define	CT_X_BEGIN	1000		/* [6]: ticks its thread has to begin */
 #define	CT_X_FAR	(UINT64_MAX - 1000)	/* [6]: from now, past 64 bits */
 #define	CT_LOST_SECS	3		/* [7]: how long the spin waits */
 #define	CT_LOST_TRIES	8		/* [7]: ticks to make the loss at */
@@ -439,7 +441,7 @@ ct_extremes(int *ok)
 {
 	uint64_t	put, past_us = 0;
 	int		never_ran, far_ran, never_kept, far_kept, waited;
-	int		stop_never, stop_far, woke, ok_q, ok_w;
+	int		stop_never, stop_far, woke, ok_q, ok_w, begun;
 	unsigned	i;
 	natural_t	t0;
 
@@ -456,6 +458,21 @@ ct_extremes(int *ok)
 		*ok = 0;
 		return;
 	}
+	/*
+	 * #1190: until the thread is in its wait, or back from it.  It had the
+	 * CT_X_MS below to begin in too, and on a runner whose host had just
+	 * kept a processor 45 ms it had not run by their end, and was said to
+	 * have returned.
+	 */
+	t0 = timeout_ticks;
+	while (!(begun = ct_xw_done || (ct_xw_self != THREAD_NULL &&
+				callout_pending(&ct_xw_self->timer))) &&
+	       timeout_ticks - t0 < CT_X_BEGIN) {
+		assert_wait((event_t) &ct_sleep_event, FALSE);
+		thread_set_timeout_ns(1000000);
+		thread_block((void (*)(void)) 0);
+	}
+
 	put = machine_callout_now();
 	(void) callout_reset_on(&ct_x[0], UINT64_MAX, 0, ct_x_fire,
 				(void *) 0, -1, C_ABSOLUTE | C_DIRECT_EXEC);
@@ -477,7 +494,7 @@ ct_extremes(int *ok)
 	far_kept = callout_pending(&ct_x[2]) != 0;
 	stop_never = callout_stop(&ct_x[0]);
 	stop_far = callout_stop(&ct_x[2]);
-	waited = !ct_xw_done && ct_xw_self != THREAD_NULL;
+	waited = begun && !ct_xw_done;
 
 	/* The thread woken as an abort would: KERN_ABORTED, not a timeout. */
 	woke = 0;
@@ -509,7 +526,8 @@ ct_extremes(int *ok)
 	       ok_q ? "" : " -- WRONG");
 	printf("callout_test: [6] and a thread that asked urmach_wait_until() "
 	       "as long %s after %d ms, answering 0x%x when woken%s (#722)\n",
-	       waited ? "was waiting" : "had returned", CT_X_MS,
+	       waited ? "was waiting" : begun ? "had returned" :
+	       "had not begun", CT_X_MS,
 	       (unsigned) ct_xw_kr, ok_w ? "" : " -- WRONG");
 }
 
