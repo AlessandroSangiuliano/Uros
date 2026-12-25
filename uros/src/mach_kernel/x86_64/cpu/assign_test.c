@@ -29,6 +29,11 @@
  * asked, since what it holds is held for good.  [5] to [8] line two calls up on
  * the lock of a set: this thread holds it until it has seen both asleep.
  *
+ * It may spin for good as well, with interrupts masked, and its processor is
+ * lost with the timers of the waits that began there.  So this thread stays on
+ * the master processor, which counts the ticks, and the calls are made on
+ * another, where there is one.
+ *
  * A set made here has no processor.  What sleeps there stays asleep, so the
  * threads put in one wait for an event, or are bound to a processor.
  */
@@ -68,6 +73,7 @@ struct as_call {
 };
 
 static struct as_call	as_one, as_two;
+static processor_t	as_elsewhere;	/* where the calls are made */
 static volatile int	as_end;		/* what as_waits() sleeps on */
 static volatile int	as_seen;	/* as_ends_when_stopped() saw its stop */
 static int		as_passed, as_wrong;
@@ -150,7 +156,7 @@ as_ready(struct as_call *c, void (*make)(struct as_call *), task_t task,
 	c->act = act;
 	c->set = set;
 	c->by = as_thread(kernel_task, as_caller, c, BASEPRI_SYSTEM,
-			  PROCESSOR_NULL);
+			  as_elsewhere);
 }
 
 static boolean_t
@@ -503,15 +509,11 @@ as_destroyed_and_moved(int arm, boolean_t a_task)
 	return TRUE;
 }
 
-void
-assign_test(void)
+/* The arms in turn, up to the first call that does not come back. */
+static void
+as_arms(void)
 {
 	processor_set_t	set;
-
-	printf("assign_test: starting: threads and tasks change processor set "
-	       "while threads end and begin, and each call must come back "
-	       "(#1073)\n");
-	as_passed = as_wrong = 0;
 
 	if (!as_ended_thread() || !as_moved_task())
 		return;
@@ -530,4 +532,29 @@ assign_test(void)
 		       "one that ends and one that is made as its set changes "
 		       "or goes, and every call came back (#1073)\n",
 		       as_passed, AS_ARMS);
+}
+
+void
+assign_test(void)
+{
+	thread_t	self = current_thread();
+	processor_t	p;
+	int		i;
+
+	printf("assign_test: starting: threads and tasks change processor set "
+	       "while threads end and begin, and each call must come back "
+	       "(#1073)\n");
+	as_passed = as_wrong = 0;
+	as_elsewhere = PROCESSOR_NULL;
+	for (i = 0; i < NCPUS && as_elsewhere == PROCESSOR_NULL; i++) {
+		p = cpu_to_processor(i);
+		if (p != PROCESSOR_NULL && p != master_processor &&
+		    p->state != PROCESSOR_OFF_LINE)
+			as_elsewhere = p;
+	}
+
+	thread_bind(self, master_processor);
+	thread_block((void (*)(void)) 0);	/* runs next where it is bound */
+	as_arms();
+	thread_bind(self, PROCESSOR_NULL);
 }

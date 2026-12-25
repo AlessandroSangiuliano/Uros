@@ -1,9 +1,9 @@
 Kind: ablation
 Issue: #1073
-Takes out: task_assign()'s list of the threads it moves -- it walks the task's own list, unlocked while each is moved, and goes on from the link of a thread that ended as it was stopped, which its end cleared.
+Takes out: task_assign()'s list of the threads it moves -- it walks the task's own list, unlocked while each is moved, and goes on from the link of a thread that ended as it was stopped, which its end cleared: the next thread is the one at address 0, whose lock, in the page of the BIOS's vectors, nobody lets go of, and the processor spins there with interrupts masked.
 Accel: tcg,kvm
 Run: --entry 60 300 -smp 4
-Expect: <task_assign\+0x[0-9a-f]+>
+Expect: assign_test: WRONG .* \[3\] task_assign\(\) did not come back|<task_assign\+0x[0-9a-f]+>
 
 diff --git a/uros/src/mach_kernel/kern/task.c b/uros/src/mach_kernel/kern/task.c
 --- a/uros/src/mach_kernel/kern/task.c
