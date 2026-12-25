@@ -22,10 +22,13 @@
 #     so another processor's writer does not land inside one; an interrupt on
 #     the holder's own processor that prints takes the path without the lock
 #     and can, at any length, which no bound on a line keeps out (#599).  The
-#     prefixes are those of the kernel's own lines, each in
-#     mach_kernel/x86_64/ (boot/boot_c.c, syscall/syscall.c, ddb/cons_cost.c,
-#     cpu/quiet_census.c, time/hpet_event.c, pmap/collect_bench.c,
-#     trap/wait_preempt_test.c);
+#     prefixes are those of the kernel's own lines, in mach_kernel/x86_64/
+#     (boot/boot_c.c, syscall/syscall.c, ddb/cons_cost.c, cpu/quiet_census.c,
+#     time/hpet_event.c, pmap/collect_bench.c, trap/wait_preempt_test.c, and
+#     cpu/hwp.c, whose two are the metal's: a guest here has neither HWP nor
+#     APERF and MPERF) and in kern/syscall_profile.c, the header of a dump of
+#     the trap phase profile, which only a kernel built with the profile
+#     prints: not named, it failed every boot of such a kernel (#1154);
 #   - pthread_test's 300 characters through mach_print, which the kernel cuts
 #     at 255 and marks, there to cross the bound on purpose (#763);
 #   - char_test [4]'s writes of 4096 bytes to the tty, there to go past
@@ -41,6 +44,9 @@ BEGIN {
 	named[n++] = "^clock_event: "
 	named[n++] = "^pmap_bench: "
 	named[n++] = "^wait_preempt: "
+	named[n++] = "^hwp: on in "
+	named[n++] = "^clock: at bring-up, "
+	named[n++] = "^syscall_profile trap "
 	named[n++] = "^pthread_test: 300 characters through mach_print "
 	named[n++] = "^char_test: \\[4\\] write [0-9]+ of [0-9]+, [0-9]+ bytes, past uart\\.so's transmit ring"
 }

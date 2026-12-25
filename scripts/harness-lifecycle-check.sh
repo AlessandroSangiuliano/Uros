@@ -86,8 +86,10 @@
 #   longline   run-x86_64.sh's verdict, by --judge, over a log of its own boot
 #              with a line put in longer than the 256 bytes within which a
 #              task's line reaches the wire whole (#802): a task's, and the
-#              run FAILED with the line named TOO LONG; the kernel's, and the
-#              run passes, printf() holding printf_lock for a whole call
+#              run FAILED with the line named TOO LONG; the kernel's, those of
+#              the metal and of a kernel with the trap phase profile among
+#              them (#1154), and the run passes, printf() holding printf_lock
+#              for a whole call
 #   bundleend  a kernel self-test's summary ends only a boot whose last thing
 #              it is (#1065): a stand-in in front of the real qemu on PATH
 #              prints state_test's summary of a failure, then the bundle's
@@ -1522,8 +1524,12 @@ fi
 #   task    a task's line of more than 256 bytes in the middle: FAILED, exit
 #           1, the line named TOO LONG (#802) -- found by what it says, the
 #           rejoined log's numbers being the verdict's;
-#   kernel  a line of the kernel's own, as long: passed, exit 0, printf()
+#   kernel  lines of the kernel's own, as long: passed, exit 0, printf()
 #           holding printf_lock for a whole call (scripts/long-lines.awk).
+#           One that every boot prints, and the three that no boot of the
+#           default kernel on a virtual machine does: the header of a dump of
+#           the trap phase profile, which failed every boot of a kernel built
+#           with it (#1154), and the metal's two about HWP.
 if wanted longline; then
 	tries=0 failed_why=""
 	while [ $tries -lt 3 ]; do
@@ -1543,9 +1549,11 @@ if wanted longline; then
 		mid=$(( $(wc -l < "$OUT/longline.log") / 2 ))
 		pad=$(printf '%0300d' 0 | tr 0 x)
 		task="cap_test: [99] a line put in by harness-lifecycle-check.sh, past the console's 256 bytes: $pad"
-		kern="UrMach x86-64: a line put in by harness-lifecycle-check.sh as the kernel's, past 256 bytes: $pad"
+		for kern in "UrMach x86-64: " "syscall_profile trap " "hwp: on in " "clock: at bring-up, "; do
+			echo "${kern}a line put in by harness-lifecycle-check.sh as the kernel's, past 256 bytes: $pad"
+		done > "$OUT/longline-kernel.lines"
 		awk -v n="$mid" -v l="$task" 'NR == n { print l } { print }' "$OUT/longline.log" > "$OUT/longline-task.log"
-		awk -v n="$mid" -v l="$kern" 'NR == n { print l } { print }' "$OUT/longline.log" > "$OUT/longline-kernel.log"
+		sed "$((mid - 1))r $OUT/longline-kernel.lines" "$OUT/longline.log" > "$OUT/longline-kernel.log"
 		"$REPO/scripts/run-x86_64.sh" --judge "$OUT/longline-task.log" > "$OUT/longline-task.judge" 2>&1
 		trc=$?
 		"$REPO/scripts/run-x86_64.sh" --judge "$OUT/longline-kernel.log" > "$OUT/longline-kernel.judge" 2>&1
@@ -1556,9 +1564,10 @@ if wanted longline; then
 			say "longline task" "a task's line of more than 256 bytes put in at line $mid: exit $trc, $(grep -m1 -E '^  (passed|NOT SEEN WHOLE|FAILED)' "$OUT/longline-task.judge" || echo 'no verdict'), not named TOO LONG ($OUT/longline-task.judge)" WRONG
 		fi
 		if [ $krc = 0 ] && grep -q '^  passed: reached the end, nothing unexplained' "$OUT/longline-kernel.judge"; then
-			say "longline kernel" "a line of the kernel's as long put in at line $mid: passed, exit 0" PASS
+			say "longline kernel" "four lines of the kernel's as long put in at line $mid: passed, exit 0" PASS
 		else
-			say "longline kernel" "a line of the kernel's as long put in at line $mid: exit $krc, $(grep -m1 -E '^  (passed|NOT SEEN WHOLE|FAILED)' "$OUT/longline-kernel.judge" || echo 'no verdict') ($OUT/longline-kernel.judge)" WRONG
+			why=$(sed -n -E "s/^ *TOO LONG \\(#802\\): line [0-9]+: [0-9]+ bytes: (.*)a line put in by .*/\"\\1\"/p" "$OUT/longline-kernel.judge" | tr '\n' ' ')
+			say "longline kernel" "four lines of the kernel's as long put in at line $mid: exit $krc, $(grep -m1 -E '^  (passed|NOT SEEN WHOLE|FAILED)' "$OUT/longline-kernel.judge" || echo 'no verdict'), named TOO LONG: ${why:-none }($OUT/longline-kernel.judge)" WRONG
 		fi
 	fi
 fi
