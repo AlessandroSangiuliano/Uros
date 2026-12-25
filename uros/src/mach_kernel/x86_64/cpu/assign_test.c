@@ -22,12 +22,20 @@
  *	 and the thread is in its task's set;
  *   [7] a set is destroyed while a thread of its, and [8] while a task of its,
  *	 is sent to another: both calls come back, and the thread or the task
- *	 is where it was sent.
+ *	 is where it was sent;
+ *   [9] a set in which a thread has ended goes once nobody has it: the thread
+ *	 has given back its reference to it;
+ *  [10] a set is asked for its threads, and [11] destroyed, when the last
+ *	 reference to one of them has gone and the thread is still on the set's
+ *	 list: it is passed by, and the set goes after it;
+ *  [12] a thread that is refused, since its task has ended, leaves nothing: the
+ *	 task has the references it had.
  *
  * A call that may sleep for good is made by a thread of its own, and waited for
  * AS_WAIT ticks at most; after one that does not come back nothing more is
- * asked, since what it holds is held for good.  [5] to [8] line two calls up on
- * the lock of a set: this thread holds it until it has seen both asleep.
+ * asked, since what it holds is held for good.  [5] to [8], [10] and [11] line
+ * two calls up on the lock of a set: this thread holds it until it has seen both
+ * asleep.
  *
  * It may spin for good as well, with interrupts masked, and its processor is
  * lost with the timers of the waits that began there.  So this thread stays on
@@ -58,7 +66,7 @@
 #include <cpu/regs.h>			/* cpu_pause */
 #include <sync/mutex.h>			/* MUTEX_EVENT */
 
-#define	AS_ARMS		8
+#define	AS_ARMS		12
 #define	AS_WAIT		500		/* ticks: five seconds */
 
 /* A call made by a thread of its own: it may never come back. */
@@ -70,6 +78,7 @@ struct as_call {
 	task_t			task;
 	thread_act_t		act;
 	processor_set_t		set;
+	mach_msg_type_number_t	listed;
 };
 
 static struct as_call	as_one, as_two;
@@ -89,6 +98,18 @@ as_moves_task(struct as_call *c)	{ c->kr = task_assign(c->task, c->set, TRUE); }
 
 static void
 as_destroys(struct as_call *c)		{ c->kr = processor_set_destroy(c->set); }
+
+static void
+as_lets_go(struct as_call *c)		{ act_deallocate(c->act); }
+
+/* What is listed here nobody frees: there is to be nothing. */
+static void
+as_lists(struct as_call *c)
+{
+	thread_array_t	list;
+
+	c->kr = processor_set_threads(c->set, &list, &c->listed);
+}
 
 static void
 as_caller(void)
@@ -151,6 +172,7 @@ as_ready(struct as_call *c, void (*make)(struct as_call *), task_t task,
 {
 	c->make = make;
 	c->go = c->back = 0;
+	c->listed = 0;
 	c->kr = KERN_FAILURE;
 	c->task = task;
 	c->act = act;
@@ -509,6 +531,114 @@ as_destroyed_and_moved(int arm, boolean_t a_task)
 	return TRUE;
 }
 
+/* A thread that has ended in `set', the last reference to it ours. */
+static thread_t
+as_ended_in(processor_set_t set)
+{
+	thread_t	t;
+
+	as_end = 0;
+	t = as_thread(kernel_task, as_waits, (void *) 0, BASEPRI_SYSTEM,
+		      master_processor);
+	(void) thread_assign(t->top_act, set);
+	as_let_end();
+	return as_ended(t, 1) && t->processor_set == set ? t : THREAD_NULL;
+}
+
+/* [9]: a set in which a thread has ended. */
+static void
+as_left_by_its_thread(void)
+{
+	int		sets = all_psets_count;
+	processor_set_t	set = as_set();
+	thread_t	t = as_ended_in(set);
+
+	if (t == THREAD_NULL) {
+		as_not_asked(9, "a thread told to end in a set did not");
+		return;
+	}
+	thread_deallocate(t);
+	(void) processor_set_destroy(set);
+	pset_deallocate(set);
+	(void) as_say(9, all_psets_count != sets ?
+			 "a set that was destroyed, and that nobody has, is "
+			 "still there: a thread had ended in it" :
+			 (const char *) 0);
+}
+
+/*
+ * [10] and [11]: the last reference to a thread that has ended goes, and
+ * `walk' is on the thread's set before the thread is off its list.
+ */
+static boolean_t
+as_walked_and_gone(int arm, void (*walk)(struct as_call *))
+{
+	int		sets = all_psets_count;
+	processor_set_t	set = as_set();
+	event_t		lock = MUTEX_EVENT(&set->lock);
+	thread_t	t = as_ended_in(set);
+	boolean_t	lined_up, back;
+
+	if (t == THREAD_NULL) {
+		as_not_asked(arm, "a thread told to end in a set did not");
+		return TRUE;
+	}
+	as_ready(&as_one, walk, TASK_NULL, THR_ACT_NULL, set);
+	as_ready(&as_two, as_lets_go, TASK_NULL, t->top_act,
+		 PROCESSOR_SET_NULL);
+
+	/* While the set is locked here, `t' is on its list and not freed. */
+	pset_lock(set);
+	as_one.go = 1;
+	lined_up = as_asleep(&as_one, lock, lock);
+	as_two.go = 1;
+	lined_up = as_asleep(&as_two, lock, lock) && t->ref_count == 0 &&
+		   lined_up;
+	pset_unlock(set);
+
+	back = as_back(&as_one);
+	if (!as_back(&as_two) || !back)
+		return as_say(arm, "the last reference to a thread goes as its "
+				   "set is walked: one of the two did not come "
+				   "back");
+	if (walk != as_destroys)
+		(void) processor_set_destroy(set);
+	pset_deallocate(set);
+	if (!lined_up)
+		as_not_asked(arm, "the two calls were not seen asleep on the "
+				  "set's lock");
+	else
+		(void) as_say(arm, as_one.kr != KERN_SUCCESS ?
+			"a set could not be walked as the last reference to a "
+			"thread of its went" : as_one.listed != 0 ?
+			"a set gave out a thread whose last reference had "
+			"gone" : all_psets_count != sets ?
+			"a set that was destroyed as its last thread went is "
+			"still there" : (const char *) 0);
+	return TRUE;
+}
+
+/* [12]: a thread refused by a task that has ended. */
+static void
+as_refused(void)
+{
+	task_t		task = as_task();
+	thread_act_t	act;
+	kern_return_t	kr;
+	int		refs;
+
+	(void) task_terminate(task);
+	refs = task->ref_count;
+	kr = thread_create(task, &act);
+	(void) as_say(12, kr == KERN_SUCCESS ?
+			  "a thread was made in a task that has ended" :
+			  task->ref_count != refs ?
+			  "a thread that was refused, since its task has ended, "
+			  "still has a reference to the task" :
+			  (const char *) 0);
+	task_deallocate(task);
+}
+
 /* The arms in turn, up to the first call that does not come back. */
 static void
 as_arms(void)
@@ -526,12 +656,17 @@ as_arms(void)
 	if (!as_destroyed_and_moved(7, FALSE) ||
 	    !as_destroyed_and_moved(8, TRUE))
 		return;
+	as_left_by_its_thread();
+	if (!as_walked_and_gone(10, as_lists) ||
+	    !as_walked_and_gone(11, as_destroys))
+		return;
+	as_refused();
 
 	if (as_wrong == 0)
 		printf("assign_test: PASS — %d of %d: a thread that has ended, "
 		       "one that ends and one that is made as its set changes "
-		       "or goes, and every call came back (#1073)\n",
-		       as_passed, AS_ARMS);
+		       "or goes, every call came back, and nothing was left "
+		       "behind (#1073)\n", as_passed, AS_ARMS);
 }
 
 void
