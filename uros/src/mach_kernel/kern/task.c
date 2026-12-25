@@ -1054,13 +1054,13 @@ task_terminate(
 		/*
 		 *	Check if current thread_act or task is being terminated.
 		 *
-		 *	#380: do NOT act_lock_thread(cur_thr_act) here.  Taking the
-		 *	current thread's activation and rpc locks while already holding
-		 *	BOTH task locks nests the two under the victim's
-		 *	task lock; against the concurrent teardown of the victim's own
-		 *	threads this deadlocks intermittently -- act_lock_thread()
-		 *	spins forever in mutex_pause() (the SMP task_terminate hang hit
-		 *	by proc's SIGKILL and by the reboot sweep, #379).  We only need
+		 *	#380: do NOT act_lock_thread(cur_thr_act) here.  With BOTH
+		 *	task locks held it would nest the current thread's lock under
+		 *	the victim's task lock; against the concurrent teardown of the
+		 *	victim's own threads that deadlocked intermittently, when a
+		 *	thread had two locks and this tried for the second for ever
+		 *	(the SMP task_terminate hang hit by proc's SIGKILL and by the
+		 *	reboot sweep, #379).  We only need
 		 *	to bail if our own task/thread is itself being torn down:
 		 *	cur_task->active is stable under the task_lock(cur_task) we
 		 *	already hold, and the current thread is by definition running,
