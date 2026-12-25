@@ -462,7 +462,7 @@ pcb_init( register thread_act_t thr_act )
 
 	/*
 	 *	We can't let random values leak out to the user.
-	 * (however, act_create() zeroed the entire thr_act, mact, pcb)
+	 * (however, thread_create_in() zeroed the entire thr_act, mact, pcb)
 	 * bzero((char *) pcb, sizeof *pcb);
 	 */
 	simple_lock_init(&pcb->lock, ETAP_MISC_PCB);
@@ -1184,21 +1184,6 @@ act_machine_create(task_t task, thread_act_t thr_act)
 	return KERN_SUCCESS;
 }
 
-kern_return_t
-act_create_kernel(task_t task, thread_act_t *out_act)
-{
-	int rc;
-
-#if	MACH_ASSERT
-	if (watchacts & WA_PCB)
-		printf("act_create_kernel(task=%p,&thr_act=%p)\n",
-				task, out_act);
-#endif	/* MACH_ASSERT */
-
-	rc = act_create(task, out_act);
-	return rc;
-}
-
 void
 act_machine_destroy(thread_act_t thr_act)
 {
@@ -1270,8 +1255,8 @@ dump_act(thread_act_t thr_act)
 	if (!thr_act)
 		return(0);
 
-	printf("thr_act(%p)(%d): thread=%p(%ld) task=%p(%d)\n",
-	       thr_act, thr_act->ref_count,
+	printf("thr_act(%p): thread=%p(%ld) task=%p(%d)\n",
+	       thr_act,
 	       thr_act->thread, thr_act->thread ? thr_act->thread->ref_count:0,
 	       thr_act->task,   thr_act->task   ? thr_act->task->ref_count : 0);
 

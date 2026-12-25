@@ -337,7 +337,7 @@ mach_msg_rpc_from_kernel(
 
 		ip_lock(reply);
 		if ( !ip_active(reply)
-		    || (self->top_act && !self->top_act->active)) {
+		    || !self->top_act->active) {
 			ip_unlock(reply);
 			ipc_port_release(reply);
 			return MACH_RCV_PORT_DIED;
@@ -362,7 +362,7 @@ mach_msg_rpc_from_kernel(
 		       (mr == MACH_RCV_PORT_DIED));
 
 
-		if (self->top_act && self->top_act->handlers) {
+		if (self->top_act->handlers) {
 			ipc_port_release(reply);
 			act_execute_returnhandlers();
 			ipc_port_reference(reply);
@@ -686,22 +686,14 @@ port_name_to_act(
 	mach_port_t	name)
 {
 	register ipc_port_t port;
-	boolean_t r;
-	thread_act_t thr_act;
 
-	r = FALSE;
-	thr_act = THR_ACT_NULL;
-	while (!r) {
-		fast_send_right_lookup(name, port, goto abort);
-		/* port is locked */
+	fast_send_right_lookup(name, port, goto abort);
+	/* port is locked */
 
-		r = ref_act_port_locked(port, &thr_act);
-		/* port unlocked */
-	}
-
-	return thr_act;
+	return ref_act_port_locked(port);
 
     abort: {
+	thread_act_t thr_act;
 	ipc_port_t kern_port;
 	kern_return_t kr;
 

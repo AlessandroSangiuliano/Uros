@@ -333,8 +333,8 @@ census_readable(const void *p, size_t len)
  * read a mutex at ~0 - 1 and faulted, processor 0 halted (run 46988552595,
  * entry 49 under TCG at four processors, the boot still at work).
  *
- * So a pointer the census follows out of a thread, an activation, a page or
- * an object is loaded once, into a local, and that local is both asked about
+ * So a pointer the census follows out of a thread, a page or an
+ * object is loaded once, into a local, and that local is both asked about
  * and followed.  The load goes through atomic_load64(): a plain load is one
  * read to the processor, and the volatile is what keeps the compiler from
  * reading the field again where the source reads the local.
@@ -351,16 +351,14 @@ census_stack(thread_t th)
 	pmap_t		 kernel = pmap_kernel();
 	uint64_t	 low = (uint64_t) CENSUS_LOAD(th->kernel_stack);
 	uint64_t	 high = low + KERNEL_STACK_SIZE;
-	thread_act_t	 ta = CENSUS_LOAD(th->top_act);
 	uint64_t	 sp, rbp;
 	const uint64_t	*saved;
 	unsigned	 depth;
 
-	if ((th->state & TH_RUN) != 0 || th->continuation != 0 ||
-	    ta == THR_ACT_NULL || low == 0 || !census_readable(ta, sizeof *ta))
+	if ((th->state & TH_RUN) != 0 || th->continuation != 0 || low == 0)
 		return;
 
-	sp = ta->mact.xxx_pcb.ctx.rsp;
+	sp = th->top_act->mact.xxx_pcb.ctx.rsp;
 	if (sp < low || sp + (CTX_RETURN + 1) * 8 > high ||
 	    pmap_extract(kernel, sp) == 0 ||
 	    pmap_extract(kernel, sp + CTX_RETURN * 8) == 0) {
@@ -449,7 +447,8 @@ census_threads(void)
 	 */
 	queue_iterate(&default_pset.threads, th, thread_t, pset_threads) {
 		int		walk = 0;
-		thread_act_t	ta;
+		thread_act_t	ta = th->top_act;
+		pcb_t		pcb = CENSUS_LOAD(ta->mact.pcb);
 		event_t		ev;
 
 		census_add("quiet_census:   th=%p state=%#x", th, th->state);
@@ -460,17 +459,8 @@ census_threads(void)
 		 * WHOM, which is the question when the count and the effect
 		 * disagree.
 		 */
-		ta = CENSUS_LOAD(th->top_act);
-		if (ta != THR_ACT_NULL && !census_readable(ta, sizeof *ta)) {
-			census_add(" top_act=%p not readable", (void *) ta);
-			ta = THR_ACT_NULL;
-		}
-		if (ta != THR_ACT_NULL) {
-			pcb_t	pcb = CENSUS_LOAD(ta->mact.pcb);
-
-			if (pcb != PCB_NULL && census_readable(pcb, sizeof *pcb))
-				census_add(" fpu=%d", pcb->ctx.fpu_switch);
-		}
+		if (pcb != PCB_NULL && census_readable(pcb, sizeof *pcb))
+			census_add(" fpu=%d", pcb->ctx.fpu_switch);
 		/*
 		 * The wait event once, for this line and both blocks below that
 		 * follow it (#1066).  WAKING_EVENT is a thread that
@@ -639,7 +629,7 @@ census_threads(void)
 		 * them would produce a confident wrong answer; resolve it
 		 * outside, against the program's binary.
 		 */
-		if (ta != THR_ACT_NULL) {
+		{
 			task_t		   tk = CENSUS_LOAD(ta->task);
 			struct trap_frame *user = CENSUS_LOAD(ta->mact.xxx_pcb.user);
 
@@ -648,20 +638,15 @@ census_threads(void)
 				census_add(" user-rip=%p", (void *) user->rip);
 			/*
 			 * 🔑 A HALTED THREAD STILL ON THIS LIST IS ONE NOBODY
-			 * FREED, AND WHO HOLDS IT IS IN ITS COUNTS (#660).
+			 * FREED, AND ITS COUNT SAYS SO (#660).
 			 *
-			 * thread_terminate_self() leaves one reference on the
-			 * thread for the reaper, and the reaper drops the
-			 * activation's two; a thread leaves the list only when
-			 * the last of those goes.  The task's own state says
-			 * whether it was still alive when the thread ended:
-			 * an activation is unhooked from its task there only
-			 * while the task is active.
+			 * The reaper gives back the thread's own reference, and
+			 * the thread leaves the list when the last goes
+			 * (thread_reference()): what is left is somebody's.
 			 */
 			if ((th->state & TH_HALTED) != 0) {
-				census_add(" thr_ref=%ld act_ref=%d act_active=%d",
-					   th->ref_count, ta->ref_count,
-					   ta->active);
+				census_add(" thr_ref=%ld act_active=%d",
+					   th->ref_count, ta->active);
 				if (tk != TASK_NULL &&
 				    census_readable(tk, sizeof *tk))
 					census_add(" [task active=%d ref=%d"
@@ -795,46 +780,36 @@ quiet_stacks_so_far(int periodic)
 }
 
 /*
- * 🔴 NO FLOATING-POINT AREA OUTLIVES ITS ACTIVATION (#749).
+ * 🔴 NO FLOATING-POINT AREA OUTLIVES ITS THREAD (#749).
  *
- * The area is the pcb's, and the pcb is the activation's:
- * thread_machine_create() gives one to each activation it builds a thread on,
- * and act_machine_destroy() frees it with the activation.  So the areas held
- * can never be more than the activations that exist.  Before that, the
- * shuttle's teardown freed the area through top_act, and when the shuttle
- * outlived its activation it freed a live activation's area instead and left
- * its own one held for good.
+ * The area is the pcb's, and the pcb is in the thread: thread_machine_create()
+ * gives each thread one, and act_machine_destroy() frees it as the thread goes.
+ * So the areas held can never be more than the threads that exist.
  *
- * ⚠️ Beside the activation zone's count, read under the zone's lock, as the
- * stacks are beside the shuttles': an activation is counted by zalloc() before
- * thread_machine_create() gives it an area, and uncounted by zfree() after
- * act_machine_destroy() has freed it, so while the lock is held no creation or
- * destruction can put an area outside the count.  The activation zone has no
- * per-processor magazine (#330) either.  With each report as the machine goes
+ * ⚠️ Beside the threads' zone's count, read under the zone's lock, as the
+ * stacks are and for the same reason.  With each report as the machine goes
  * idle, for the reason quiet_stacks_so_far() gives.
  */
-extern struct zone	*thr_act_zone;	/* kern/thread_act.c */
-
 static void
 quiet_fpu_areas_so_far(int periodic)
 {
 	uint64_t	taken, given_back, held;
-	int		activations;
+	int		threads;
 
-	simple_lock(&thr_act_zone->lock);
-	activations = thr_act_zone->count;
+	simple_lock(&thread_shuttle_zone->lock);
+	threads = thread_shuttle_zone->count;
 	thread_machine_fpu_area_counts(&taken, &given_back);
-	simple_unlock(&thr_act_zone->lock);
+	simple_unlock(&thread_shuttle_zone->lock);
 	held = taken - given_back;
 
-	printf_log_only_if(periodic && held <= (uint64_t) activations,
+	printf_log_only_if(periodic && held <= (uint64_t) threads,
 	       "quiet_census: floating-point areas taken %llu, given back %llu, "
-	       "so %llu held, by %d activations%s (#749)\n",
+	       "so %llu held, by %d threads%s (#749)\n",
 	       (unsigned long long) taken, (unsigned long long) given_back,
-	       (unsigned long long) held, activations,
-	       held > (uint64_t) activations ?
-	       " -- WRONG, a floating-point area outlived its activation" :
-	       " -- no floating-point area outlived its activation");
+	       (unsigned long long) held, threads,
+	       held > (uint64_t) threads ?
+	       " -- WRONG, a floating-point area outlived its thread" :
+	       " -- no floating-point area outlived its thread");
 }
 
 /*

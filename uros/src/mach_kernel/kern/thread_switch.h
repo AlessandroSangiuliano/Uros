@@ -25,31 +25,26 @@
 
 #if	UROS_DEVELOPMENT
 /*
- * A thread has one activation, its own.
+ * What a processor is about to run is a thread, and whole.
  *
- * OSF's migrating RPC ran a client's shuttle on a server's activation, taken
- * from a port's pool and pushed on the shuttle's chain.  #1053 took all of it
- * out, and an activation runs only on the stack of the shuttle it was made with
- * (#770), so every reader of top_act and of act->thread takes the two for one
- * thread, and #1071 makes the two objects one.  What both rely on is asked here,
- * of every thread a processor is about to run, and one that is otherwise is said
- * by name.  Asked before ast_context(), which reads the activation: a null one
- * is said too, and is not a page fault at a small address.
+ * The activation is inside its thread and points back to it, from the thread's
+ * making to its end (#1073): thread_free() clears the pointer with the rest of
+ * the activation, and memory that was never a thread's does not have it.  So
+ * one compare says of every thread that is switched to that it is one and has
+ * not been freed.  Asked before ast_context(), which reads the activation.
+ * It was asked of two objects, each of which could be the other's no more
+ * (#1072).
  *
- * Development kernels alone: two loads and two compares at a switch.
+ * Development kernels alone: a load and a compare at a switch.
  */
-extern void	thread_activation_wrong(thread_t thread, const char *field)
+extern void	thread_activation_wrong(thread_t thread)
 			__attribute__((__cold__));
 
 static __inline__ void
 thread_activation_check(thread_t thread)
 {
-	thread_act_t	act = thread->top_act;
-
-	if (act == THR_ACT_NULL)
-		thread_activation_wrong(thread, "top_act");
-	if (act->thread != thread)
-		thread_activation_wrong(thread, "thread");
+	if (thread->top_act->thread != thread)
+		thread_activation_wrong(thread);
 }
 #else	/* UROS_DEVELOPMENT */
 #define	thread_activation_check(thread)	((void) 0)

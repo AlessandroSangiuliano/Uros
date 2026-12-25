@@ -932,14 +932,10 @@ db_show_shuttle(
 			     DB_STGY_PROC, kernel_task);
 	}
 	db_printf("\n");
-	if (shuttle->top_act == THR_ACT_NULL)
-	    db_printf("  no activation\n");
-	else {
-	    thr_act = shuttle->top_act;
-	    db_printf("  activation: $task%d.%d(%p)\n",
-		      db_lookup_task(thr_act->task), db_lookup_act(thr_act),
-		      thr_act);
-	}
+	thr_act = shuttle->top_act;
+	db_printf("  activation: $task%d.%d(%p)\n",
+		  db_lookup_task(thr_act->task), db_lookup_act(thr_act),
+		  thr_act);
 }
 
 #define	db_pset_kmsg_count(port) \

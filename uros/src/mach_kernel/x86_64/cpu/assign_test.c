@@ -204,13 +204,13 @@ as_asleep(struct as_call *c, event_t e1, event_t e2)
 	return FALSE;
 }
 
-/* Wait until `t' has ended, and the reaper has let go of it. */
+/* Wait until `t' has ended, and the references left are the `ours' we have. */
 static boolean_t
-as_ended(thread_t t)
+as_ended(thread_t t, long ours)
 {
 	natural_t	t0 = timeout_ticks;
 
-	while (*(thread_act_t volatile *) &t->top_act != THR_ACT_NULL) {
+	while (*(volatile long *) &t->ref_count != ours) {
 		if (timeout_ticks - t0 >= AS_WAIT)
 			return FALSE;
 		mutex_pause();
@@ -298,7 +298,7 @@ as_ended_thread(void)
 		return as_say(1, "thread_assign() of a thread that waits did "
 				 "not come back");
 	as_let_end();
-	if (!as_ended(t)) {
+	if (!as_ended(t, 2)) {
 		as_not_asked(1, "a thread told to end did not");
 		as_not_asked(2, "as [1]");
 		return TRUE;
@@ -374,7 +374,7 @@ as_moved_task(void)
 
 	(void) processor_set_destroy(set);
 	as_let_end();
-	if (!as_say(4, !as_ended(a) || !as_ended(b) ?
+	if (!as_say(4, !as_ended(a, 1) || !as_ended(b, 1) ?
 		       "the threads of a task sent to a set do not run once the "
 		       "set is destroyed" : (const char *) 0))
 		return FALSE;

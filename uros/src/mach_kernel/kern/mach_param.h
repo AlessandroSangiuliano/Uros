@@ -90,8 +90,6 @@
 #define TASK_MAX	1024		/* Max number of tasks */
 #define TASK_CHUNK	64		/* Allocation chunk */
 
-#define	ACT_MAX		1024		/* Max number of acts */
-#define ACT_CHUNK	64		/* Allocation chunk */
 
 #define PORT_MAX	((TASK_MAX * 3 + THREAD_MAX)	/* kernel */ \
 				+ (THREAD_MAX * 2)	/* user */ \

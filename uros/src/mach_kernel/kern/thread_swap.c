@@ -267,9 +267,8 @@ void thread_swapper_init(void)
  *	ourself to cover the latter case.  The make_unswappable argument
  *	is used to ask swapin_thread to make thread unswappable.
  *
- *	Scheduler code calls this with thread->top_act, and reads it with no
- *	activation's lock: a thread keeps its activation until the reaper takes
- *	it off, and one that is swapped out has not halted.
+ *	Scheduler code calls this with thread->top_act, and no activation's
+ *	lock: one that is swapped out has not halted.
  */
 
 void thread_swapin(
@@ -603,13 +602,12 @@ void swapout_scan(void)
 	register int		s;
 	register thread_t	thread, prev_thread;
 	processor_set_t		pset, prev_pset;
-	thread_act_t		thr_act, prev_act;
+	thread_act_t		thr_act;
 	task_t			task, prev_task;
 
 	zone_gc();
 
 	prev_thread = THREAD_NULL;
-	prev_act = THR_ACT_NULL;
 	prev_task = TASK_NULL;
 	prev_pset = PROCESSOR_SET_NULL;
 	/*
@@ -658,17 +656,10 @@ restart:
 					swap_it = FALSE;
 				if (swap_it) {
 					thr_act->swap_state = TH_SW_GOING_OUT;
-					if (thread != THREAD_NULL) {
-						if (thread->top_act ==
-							thr_act) {
-							thread->state |=
-								TH_SWAPPED_OUT;
-						}
-						thread_ref_take(thread);
-						thread_unlock(thread);
-					}
-					act_locked_act_reference(thr_act);
+					thread->state |= TH_SWAPPED_OUT;
+					thread_unlock(thread);
 					(void) splx(s);
+					thread_reference(thread);
 					act_unlock_thread(thr_act);
 					task->ref_count++;
 					task_unlock(task);
@@ -681,9 +672,6 @@ restart:
 					if (prev_thread != THREAD_NULL) {
 						thread_deallocate(prev_thread);
 					}
-					if (prev_act != THR_ACT_NULL) {
-						act_deallocate(prev_act);
-					}
 					if (prev_task != TASK_NULL) {
 						task_deallocate(prev_task);
 					}
@@ -691,7 +679,6 @@ restart:
 						pset_deallocate(prev_pset);
 
 					prev_thread = thread;
-					prev_act = thr_act;
 					prev_task = task;
 					prev_pset = pset;
 					mutex_lock(&all_psets_lock);
@@ -738,9 +725,6 @@ restart:
 
 	if (prev_thread != THREAD_NULL) {
 		thread_deallocate(prev_thread);
-	}
-	if (prev_act != THR_ACT_NULL) {
-		act_deallocate(prev_act);
 	}
 	if (prev_task != TASK_NULL) {
 		task_deallocate(prev_task);

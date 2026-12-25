@@ -628,10 +628,14 @@ processor_doaction(
 
 		/*
 		 * loop through freezing the processor set assignment
-		 * and reference counting the threads;
+		 * and reference counting the threads, but for those whose
+		 * last reference has gone (thread_reference());
 		 */
 		while (!queue_end(&pset->threads, (queue_entry_t) thread)) {
-		    thread_reference(thread);
+		    if (!thread_ref_try(thread)) {
+			thread = (thread_t) queue_next(&thread->pset_threads);
+			continue;
+		    }
 		    pset_unlock(pset);
 
 		    /*

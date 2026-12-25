@@ -217,7 +217,7 @@ Entry(Switch_context)
 	movl	%ecx,CX(EXT(active_stacks),%edx) /* set current stack */
 	movl	%ebx,CX(EXT(kernel_stack),%edx)	/* set stack top */
 
-	movl	TH_TOP_ACT(%esi),%esi		/* get new_thread->top_act */
+	leal	TH_TOP_ACT(%esi),%esi		/* get new_thread->top_act */
 	cmpl	$0,ACT_KLOADED(%esi)		/* check kernel-loaded flag */
 	je	0f
 	movl	%esi,CX(EXT(active_kloaded),%edx)

@@ -219,8 +219,8 @@ act_user_frame(void)
 		panic("act_user_frame: no thread on this processor");
 
 	act = thread->top_act;
-	if (act == THR_ACT_NULL || act->mact.pcb == PCB_NULL)
-		panic("act_user_frame: thread %p has no activation", thread);
+	if (act->mact.pcb == PCB_NULL)
+		panic("act_user_frame: thread %p has no pcb", thread);
 
 	if (act->mact.pcb->user == (struct trap_frame *) 0)
 		panic("act_user_frame: thread %p has never been to user mode",

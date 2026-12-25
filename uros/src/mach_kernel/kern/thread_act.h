@@ -129,10 +129,11 @@ extern unsigned int watchacts;	/* debug printf trigger */
  * The activation is only linked onto the task's activation list until
  * the activation is terminated.
  *
- * An activation is one thread's, and the thread runs on no other (#1072):
- * thread_create_in() puts the two together, and the thread holds a
- * reference on the activation until the reaper takes it from it.  Only an
- * activation whose thread is not made yet, or could not be, has none.
+ * An activation is a part of its thread: it is inside it (struct
+ * thread_shuttle's top_act), made with it by thread_create_in() and freed
+ * with it, and a reference to the one is a reference to the other (#1073).
+ * It was an object of its own, with a count, a lock and a zone of its own,
+ * so that a thread could leave it for another.
  *
  * An activation is active until thread_terminate is called on it;
  * then it is inactive, waiting for all references to be dropped.
@@ -176,8 +177,6 @@ typedef struct thread_activation {
 
 	/*** Consistency ***/
 	decl_mutex_data(,lock)
-	decl_simple_lock_data(,sched_lock)
-	int		ref_count;
 
 	/* Reference to the task this activation is in.
 	 * Constant for the life of the activation
@@ -186,8 +185,8 @@ typedef struct thread_activation {
 	vm_map_t	map;		/* cached current map */
 
 	/*** Thread linkage ***/
-	/* The thread this activation is of, zero before it has one.  The
-	 * thread holds a reference on the activation.
+	/* The thread this activation is a part of: written as the thread is
+	 * made, and the same until it is freed.
 	 */
 	struct thread_shuttle	*thread;
 
@@ -290,7 +289,6 @@ typedef struct thread_activation {
 
 /* Exported to world */
 
-extern kern_return_t	act_create(struct task *, thread_act_t *);
 extern kern_return_t	act_get_state(thread_act_t, int, thread_state_t,
 				mach_msg_type_number_t *);
 extern kern_return_t	act_set_state(thread_act_t, int, thread_state_t,
@@ -312,64 +310,28 @@ extern void		thread_hold(thread_act_t);
 #define	act_lock_try(thr_act)	mutex_try(&(thr_act)->lock)
 #define	act_unlock(thr_act)	mutex_unlock(&(thr_act)->lock)
 
-/* Sanity check the ref count.  If it is 0, we may be doubly zfreeing.
- * If it is larger than max int, it has been corrupted, probably by being
- * modified into an address (this is architecture dependent, but it's
- * safe to assume there cannot really be max int references).
+/*
+ * A reference to an activation is one to its thread, whose count is the only
+ * one (kern/thread.c, "A thread's references").  MIG's stubs hand both a null
+ * activation, for a port that names none.
  */
-#define ACT_MAX_REFERENCES					\
-	(unsigned)(~0 ^ (1 << (sizeof(int)*BYTE_SIZE - 1)))
+extern void		thread_reference(struct thread_shuttle *);
+extern void		thread_deallocate(struct thread_shuttle *);
 
-#define		act_reference(thr_act)				\
-		MACRO_BEGIN					\
-		    if (thr_act) {				\
-			act_lock(thr_act);			\
-			assert((thr_act)->ref_count < ACT_MAX_REFERENCES); \
-			if ((thr_act)->ref_count <= 0) \
-				panic("act_reference: already freed"); \
-			(thr_act)->ref_count++;			\
-			act_unlock(thr_act);			\
-		    }						\
-		MACRO_END
+static __inline__ void
+act_reference(thread_act_t thr_act)
+{
+	if (thr_act != THR_ACT_NULL)
+		thread_reference(thr_act->thread);
+}
 
-#define		act_locked_act_reference(thr_act)		\
-		MACRO_BEGIN					\
-		    if (thr_act) {				\
-			assert((thr_act)->ref_count < ACT_MAX_REFERENCES); \
-			if ((thr_act)->ref_count <= 0) \
-				panic("a_l_act_reference: already freed"); \
-			(thr_act)->ref_count++;			\
-		    }						\
-		MACRO_END
+static __inline__ void
+act_deallocate(thread_act_t thr_act)
+{
+	if (thr_act != THR_ACT_NULL)
+		thread_deallocate(thr_act->thread);
+}
 
-#define		act_deallocate(thr_act)				\
-		MACRO_BEGIN					\
-		    if (thr_act) {				\
-			int new_value;				\
-			act_lock(thr_act);			\
-			assert((thr_act)->ref_count > 0 &&	\
-			    (thr_act)->ref_count <= ACT_MAX_REFERENCES); \
-			new_value = --(thr_act)->ref_count;	\
-			if (new_value == 0){ act_free(thr_act); } \
-			else act_unlock(thr_act);			\
-		    }						\
-		MACRO_END
-
-#define		act_locked_act_deallocate(thr_act)		\
-		MACRO_BEGIN					\
-		    if (thr_act) {				\
-			int new_value;				\
-			assert((thr_act)->ref_count > 0 &&	\
-			    (thr_act)->ref_count <= ACT_MAX_REFERENCES); \
-			new_value = --(thr_act)->ref_count;	\
-			if (new_value == 0) { 			\
-			    panic("a_l_act_deallocate: would free act"); \
-			}					\
-		    }						\
-		MACRO_END
-
-extern void		act_init(void);
-extern kern_return_t	act_create_kernel(task_t, thread_act_t *);
 extern kern_return_t	thread_get_special_port(thread_act_t, int,
 					ipc_port_t *);
 extern kern_return_t	thread_set_special_port(thread_act_t, int,
@@ -380,7 +342,8 @@ extern void		install_special_handler(thread_act_t);
 extern thread_act_t	thread_lock_act(thread_t);
 extern void		thread_unlock_act(thread_t);
 extern void		act_execute_returnhandlers(void);
-extern void		act_free(thread_act_t);
+extern void		act_setup(thread_act_t, struct task *);
+extern void		act_teardown(thread_act_t);
 
 /* machine-dependent functions */
 extern void		act_machine_init(void);

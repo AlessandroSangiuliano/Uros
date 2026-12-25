@@ -1041,11 +1041,20 @@ processor_set_destroy(
 	}
 
 	if (pset->thread_count > 0) {
-	    list = &pset->threads;
-	    while (!queue_empty(list)) {
-		thread_t	thread = (thread_t) queue_first(list);
+	    thread_t	thread;
 
-		thread_reference(thread);
+	    list = &pset->threads;
+	    thread = (thread_t) queue_first(list);
+	    while (!queue_end(list, (queue_entry_t) thread)) {
+		/*
+		 *	One whose last reference has gone is on its way out of
+		 *	the set by itself, and the set stays until it is
+		 *	(thread_free()).
+		 */
+		if (!thread_ref_try(thread)) {
+			thread = (thread_t) queue_next(&thread->pset_threads);
+			continue;
+		}
 		pset_unlock(pset);
 		thread_freeze(thread);
 		if (thread->processor_set == pset)
@@ -1054,6 +1063,7 @@ processor_set_destroy(
 			thread_unfreeze(thread);
 		thread_deallocate(thread);
 		pset_lock(pset);
+		thread = (thread_t) queue_first(list);
 	    }
 	}
 	
@@ -1540,21 +1550,15 @@ processor_set_things(
 	    case THING_THREAD: {
 		thread_act_t *thr_acts = (thread_act_t *) addr;
 		thread_t thread;
-		thread_act_t thr_act;
 	    	queue_head_t *list;
 
 		list = &pset->threads;
 	    	thread = (thread_t) queue_first(list);
 		i = 0;
 	    	while (i < actual && !queue_end(list, (queue_entry_t)thread)) {
-		  	thr_act = thread_lock_act(thread);
-			if (thr_act && thr_act->ref_count > 0) {
-				/* take ref for convert_act_to_port */
-				act_locked_act_reference(thr_act);
-				thr_acts[i] = thr_act;
-				i++;
-			}
-			thread_unlock_act(thread);
+			/* take ref for convert_act_to_port */
+			if (thread_ref_try(thread))
+				thr_acts[i++] = thread->top_act;
 			thread = (thread_t) queue_next(&thread->pset_threads);
 		}
 		if (i < actual) {
@@ -1595,12 +1599,6 @@ processor_set_things(
 				    }
 
 				    case THING_THREAD: {
-					/*
-					 * #787: activations, each with the
-					 * reference act_locked_act_reference()
-					 * took above; thread_deallocate() dropped
-					 * a thread's reference on them instead.
-					 */
 					thread_act_t *thr_acts =
 					    (thread_act_t *) addr;
 
