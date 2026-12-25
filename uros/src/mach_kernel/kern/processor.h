@@ -212,6 +212,12 @@ extern struct processor	processor_array[NCPUS];
 extern queue_head_t		all_psets;
 extern int			all_psets_count;
 decl_mutex_data(extern,		all_psets_lock)
+/*
+ *	#1189: whoever changes the chain holds this too, and whoever cannot sleep
+ *	walks it under this alone: do_thread_scan().  At splsched, outside every
+ *	run queue's lock.
+ */
+decl_simple_lock_data(extern,	all_psets_list_lock)
 
 /*
  *	XXX need a pointer to the master processor structure

@@ -6,10 +6,9 @@ Run: --entry 14 300 -smp 1
 Expect: act_test: \[56\] round [0-9]+: at one processor the victim's depression ran out [0-9]+ time
 
 diff --git a/uros/src/tests/act_test/act_test.c b/uros/src/tests/act_test/act_test.c
-index c0af2417..565db033 100644
 --- a/uros/src/tests/act_test/act_test.c
 +++ b/uros/src/tests/act_test/act_test.c
-@@ -3540,8 +3540,7 @@ a56_victim(void *arg)
+@@ -4027,8 +4027,7 @@ a56_victim(void *arg)
  			if (!a56_depression_ran_out())
  				break;
  			a56_ran_out++;

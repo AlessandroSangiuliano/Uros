@@ -5,13 +5,12 @@ Run: --entry 14 900 -smp 4
 Expect: a processor is switching to thread 0x[0-9a-f]+, which has no activation: its top_act is null -- .*\(#1072\)
 
 diff --git a/uros/src/mach_kernel/kern/sched_prim.c b/uros/src/mach_kernel/kern/sched_prim.c
-index 4c8ee0c38..cda43cf0c 100644
 --- a/uros/src/mach_kernel/kern/sched_prim.c
 +++ b/uros/src/mach_kernel/kern/sched_prim.c
-@@ -2630,6 +2630,9 @@ thread_dispatch(
- 		 *	Waiting
- 		 */
+@@ -2652,6 +2652,9 @@
  		thread->state &= ~TH_RUN;
+ 		if (thread->policy == POLICY_TIMESHARE)
+ 			thread->unconsumed_quantum = 0;		/* #1189 */
 +		if (thread->top_act != THR_ACT_NULL &&
 +		    thread->top_act->task == kernel_task)
 +			thread->top_act = THR_ACT_NULL;

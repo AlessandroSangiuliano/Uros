@@ -32,6 +32,12 @@
  * anything else is asked.  Read off the undo counter, a defect that drops the
  * bet without undoing it read as a wakee that had run first, NOT ASKED, in
  * every boot of 777-wakee-left-behind.
+ *
+ * #1189: and the high thread says where the wakee waited, first thing.  Until
+ * then the wakee was held if it had not run in two seconds; now a thread that
+ * waits on a processor's queue is found there by the scan of the stuck ones
+ * (do_thread_scan()) within two ticks of sched_tick, and a wakee left behind
+ * went elsewhere after 1.86 s, which is as good as being left, and passed.
  */
 
 #include <stdint.h>
@@ -41,8 +47,10 @@
 #include <kern/lock.h>			/* mutex_pause */
 #include <kern/misc_protos.h>
 #include <kern/processor.h>
+#include <kern/queue.h>
 #include <kern/sched.h>
 #include <kern/sched_prim.h>
+#include <kern/spl.h>
 #include <kern/task.h>
 #include <kern/thread.h>
 
@@ -69,6 +77,8 @@ static volatile int	wakee_test_wakee_ran;
 static volatile int	wakee_test_other_ran;
 static volatile int	wakee_test_high_done;
 static volatile int	wakee_test_high_held;	/* the two seconds ran out */
+static thread_t		wakee_test_named;	/* the wakee, never followed */
+static volatile int	wakee_test_left_here;	/* #1189: it was still queued */
 static volatile uint64_t wakee_test_high_ticks;
 
 static void
@@ -93,6 +103,37 @@ wakee_test_other(void)
 	thread_terminate_self();
 }
 
+/*
+ * Is the wakee on this processor's own run queue?  Looked for by name, as
+ * thread_handoff_undo() does and for its reason: a wakee that ran may have ended,
+ * and one found there is alive.
+ */
+static boolean_t
+wakee_test_queued_here(void)
+{
+	run_queue_t	rq;
+	queue_t		q;
+	queue_entry_t	e;
+	boolean_t	found = FALSE;
+	int		pri;
+	spl_t		s;
+
+	s = splsched();
+	mp_disable_preemption();
+	rq = &current_processor()->runq;
+	simple_lock(&rq->lock);
+	for (pri = rq->low; pri <= MINPRI && !found; pri++) {
+		q = rq->runq + pri;
+		for (e = queue_first(q); !queue_end(q, e); e = queue_next(e))
+			if ((thread_t) e == wakee_test_named)
+				found = TRUE;
+	}
+	simple_unlock(&rq->lock);
+	mp_enable_preemption();
+	splx(s);
+	return found;
+}
+
 static void
 wakee_test_high(void)
 {
@@ -104,6 +145,7 @@ wakee_test_high(void)
 	assert_wait((event_t) &wakee_test_high_event, FALSE);
 	thread_block((void (*)(void)) 0);
 
+	wakee_test_left_here = wakee_test_queued_here();
 	t0 = rdtsc();
 	while (!wakee_test_wakee_ran &&
 	       rdtsc() - t0 < hz * WAKEE_TEST_HELD_S)
@@ -184,6 +226,8 @@ wakee_test(void)
 		return;
 	}
 
+	wakee_test_named = wakee;
+
 	/* #954: above the wakee and the other thread, below the high one. */
 	was_pri = self->priority;
 	thread_set_own_priority(WAKEE_TEST_WAKER);
@@ -253,12 +297,20 @@ wakee_test(void)
 		       "the other %d, the high one %d (#777)\n",
 		       wakee_test_wakee_ran, wakee_test_other_ran,
 		       wakee_test_high_done);
+	else if (wakee_test_left_here)
+		/* #1189: whoever took it out of there, and however late. */
+		printf("wakee_test: WRONG — the wakee waited behind a thread "
+		       "of higher priority on processor %d, on a queue no other "
+		       "processor reads, where that thread found it as it took "
+		       "the processor; it ran on processor %d after %llu TSC "
+		       "ticks (#777, #1189)\n", me, wakee_test_wakee_on,
+		       (unsigned long long) wakee_test_high_ticks);
 	else if (wakee_test_high_held)
 		/* #1015: held is held, whatever the bet or the counter say. */
-		printf("wakee_test: WRONG — the wakee waited behind a thread "
-		       "of higher priority on processor %d for all of %u s, on a "
-		       "queue no other processor reads (#777)\n", me,
-		       WAKEE_TEST_HELD_S);
+		printf("wakee_test: WRONG — the wakee did not run in the %u s "
+		       "a thread of higher priority held processor %d, and was "
+		       "not on that processor's queue as it began (#777)\n",
+		       WAKEE_TEST_HELD_S, me);
 	else if (!bet_open && ran_first)
 		/*
 		 * #954: the bet was won before this thread left, the wakee

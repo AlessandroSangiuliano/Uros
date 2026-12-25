@@ -1,0 +1,24 @@
+Kind: ablation
+Issue: #1189
+Takes out: -t's own panic told from the one its judges wait for -- taskpanic and ddbreport pass a boot in which -t gave up after two minutes of holds, one whose load kept the only processor for good among them, as before
+Script: scripts/harness-lifecycle-check.sh
+Script: --only
+Script: gaveup
+Accel: tcg
+Expect: lifecycle: gaveup taskpanic stalled: exit 0, .* -- WRONG
+Expect: lifecycle: gaveup ddbreport stalled: exit 0, .* -- WRONG
+Premise: lifecycle: gaveup ddbreport stalled: merge-test: -J ddbreport -- WRONG \(-t gave up, .*\) -- PASS
+Note: gaveup boots nothing: merge-test-x86_64.sh -J judges logs the check writes, so one accelerator is enough.  The run of the fixed arm says "lifecycle: 6 PASS, 0 WRONG, 0 NOT ASKED"; in the ablated arm the four lines of stalled and late say WRONG.
+
+diff --git a/scripts/merge-test-x86_64.sh b/scripts/merge-test-x86_64.sh
+--- a/scripts/merge-test-x86_64.sh
++++ b/scripts/merge-test-x86_64.sh
+@@ -943,7 +943,7 @@
+ # minutes or more; one that ends takes 74 seconds at the most.  bootstrap says
+ # when the load's task ended, the note's second half.  Sets NOTE when -t gave up.
+ taskpanic_gave_up() {	# full-log
+-	grep -aq 'task_panic: asked for with -t, in a task.s code on cpu [0-9]*, and no other processor came inside the kernel' "$1" || return 1
++	return 1	# 1189-gave-up-is-the-panic
+ 	NOTE="-t gave up, the boot not at its end after two minutes of holds"
+ 	if grep -aq "taskpanic_load' task terminated" "$1"; then
+ 		NOTE+=", and taskpanic_load's task had ended"

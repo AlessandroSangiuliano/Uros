@@ -1,0 +1,21 @@
+Kind: ablation
+Issue: #1189
+Takes out: the try of each set's lock in compute_mach_factor() -- the mutex on which sched_thread was found asleep on 24/12, its holder waiting for a thread that only sched_thread's ageing could bring back
+Run: --entry 61 300 -smp 1
+Expect: turn_test: \[2\] a beat of sched_thread's sleeps on a mutex, the default set's lock held .* -- WRONG
+
+diff --git a/uros/src/mach_kernel/kern/mach_factor.c b/uros/src/mach_kernel/kern/mach_factor.c
+--- a/uros/src/mach_kernel/kern/mach_factor.c
++++ b/uros/src/mach_kernel/kern/mach_factor.c
+@@ -164,10 +164,7 @@
+ 	     *	If no processors, this pset is in suspended animation.
+ 	     *	No load calculations are performed.
+ 	     */
+-	    if (!pset_lock_try(pset)) {
+-		pset = (processor_set_t) queue_next(&pset->all_psets);
+-		continue;
+-	    }
++	    pset_lock(pset);
+ 	    if((ncpus = pset->processor_count) > 0) {
+ 
+ 		/*

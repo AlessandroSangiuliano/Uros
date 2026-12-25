@@ -274,11 +274,13 @@ LOST=0 UNSEEN=0 LOST_WHERE=""
 #             it does not -- with pcid_test's [1], [2] and [3] lines (#412)
 #   taskpanic -t panics inside a system call while another processor is held
 #             in a task's code, and no processor reports a trap of its own
-#             after it; NOT ASKED when no second processor came (#688)
+#             after it (#688); WRONG when -t gave up, two minutes of holds
+#             and no second processor, as the boot had not ended (#1189)
 #   ddbreport -t's panic with the debugger armed: before its first prompt the
 #             debugger said the backtrace and every processor
 #             (scripts/ddb-report-check.sh, #750); NOT ASKED when -t never
-#             asked, so the prompt never opened
+#             asked, so the prompt never opened, and WRONG when -t gave up
+#             (#1189)
 #   halted    the harness's verdict, and the console's final copy whole after
 #             the machine stops (scripts/final-copy-check.sh, #702)
 #   refusedfault  -j: a fault from ring 0 on a task's present page that SMAP or
@@ -932,6 +934,24 @@ taskpanic_held() {	# full-log
 	fi
 }
 
+# #1189: -t's own panic, the one after two minutes of holds in which no other
+# processor came inside the kernel (#1019), is a boot that had not ended by
+# then.  Both judges below took it for the panic they wait for, and it hid a
+# stall: taskpanic_load's spinner had the only processor for good, and what
+# waited behind it, its own task's end among them, never ran.  Of the 2712 boots
+# of entries 53 and 55 at one processor on Actions up to 16/12, 32 lasted three
+# minutes or more; one that ends takes 74 seconds at the most.  bootstrap says
+# when the load's task ended, the note's second half.  Sets NOTE when -t gave up.
+taskpanic_gave_up() {	# full-log
+	grep -aq 'task_panic: asked for with -t, in a task.s code on cpu [0-9]*, and no other processor came inside the kernel' "$1" || return 1
+	NOTE="-t gave up, the boot not at its end after two minutes of holds"
+	if grep -aq "taskpanic_load' task terminated" "$1"; then
+		NOTE+=", and taskpanic_load's task had ended"
+	else
+		NOTE+=", nor taskpanic_load's task, whose load is 30 seconds"
+	fi
+}
+
 # #1018: the harness's verdict on a boot that reached its end with nothing
 # unexplained: "passed", or "NOT SEEN WHOLE" where the kernel's log lost bytes
 # on the way to the wire.  Every judge that asks for the one takes the other.
@@ -1052,6 +1072,7 @@ FLAG_LINES="
 59	-o	timer_ref_test: 
 60	-q	pset_test: 
 61	-k	rr_resume_test: 
+61	-k	turn_test: 
 63	-g	passover_test: 
 64	-h	bound_ipi_test: 
 65	-y	depress_ref_test: 
@@ -1399,8 +1420,8 @@ judge() {	# entry verdict log-of-the-harness full-log accelerator -smp
 	# the task's pages or to nothing: each processor inside a task
 	# reported a page fault on top of #687's two panics.  Not anchored to
 	# the line's start: those reports came out interleaved.  A boot in
-	# which no second processor came says so, and the stop's way was not
-	# asked.
+	# which no second processor came until -t gave up is one that had not
+	# ended after two minutes, and WRONG (#1189).
 	#
 	# #705: and a boot in which -t did not ask at all, which was five of
 	# sixteen on OMEGA under TCG before taskpanic_load made both events
@@ -1418,8 +1439,9 @@ judge() {	# entry verdict log-of-the-harness full-log accelerator -smp
 	# io_claim_race [3] WRONG (#602), and this note said it did not.
 	taskpanic) if grep -aq 'panic(cpu [0-9]*): task_panic: asked for with -t' "$f"; then
 			! grep -aqE 'UrMach x86-64: trap |no handler' "$f" &&
+			! taskpanic_gave_up "$f" &&
 			{ grep -aq "held in a task's code until the stop" "$f" ||
-			  NOTE="NOT ASKED: no second processor came, so the stop met no task's space"; }
+			  NOTE="NOT ASKED: -t's panic does not say that a processor was held, so whether the stop met a task's space is not known"; }
 		elif grep -aqE 'UrMach x86-64: trap |no handler' "$f"; then
 			NOTE="no -t panic, and a trap; $(taskpanic_held "$f")"
 			false
@@ -1437,7 +1459,7 @@ judge() {	# entry verdict log-of-the-harness full-log accelerator -smp
 	ddbreport) if grep -aq 'panic(cpu [0-9]*): task_panic: asked for with -t' "$f"; then
 			out=$("$HERE/scripts/ddb-report-check.sh" "$f" clock_event_tick)
 			case $out in
-			"ddb-report-check: PASS"*) ;;
+			"ddb-report-check: PASS"*) ! taskpanic_gave_up "$f" ;;
 			*)	NOTE=$out
 				false ;;
 			esac

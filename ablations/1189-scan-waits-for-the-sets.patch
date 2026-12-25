@@ -1,0 +1,25 @@
+Kind: ablation
+Issue: #1189
+Takes out: the simple lock do_thread_scan() reads the list of the sets under -- it takes all_psets_lock again, a mutex, and whoever holds it may be the thread stuck
+Run: --entry 61 300 -smp 1
+Expect: turn_test: \[2\] a beat of sched_thread's sleeps on a mutex, all_psets_lock held .* -- WRONG
+
+diff --git a/uros/src/mach_kernel/kern/sched_prim.c b/uros/src/mach_kernel/kern/sched_prim.c
+--- a/uros/src/mach_kernel/kern/sched_prim.c
++++ b/uros/src/mach_kernel/kern/sched_prim.c
+@@ -4456,11 +4456,13 @@
+ 
+ 	queue_init(&stuck);
+ 
++	mutex_lock(&all_psets_lock);
+ 	s = splsched();
+-	simple_lock(&all_psets_list_lock);
+ 	queue_iterate(&all_psets, pset, processor_set_t, all_psets)
+ 		do_runq_scan(&pset->runq, &stuck);
+-	simple_unlock(&all_psets_list_lock);
++	splx(s);
++	mutex_unlock(&all_psets_lock);
++	s = splsched();
+ #if	NCPUS > 1
+ 	for (i = 0; i < NCPUS; i++)
+ 		if (cpu_to_processor(i)->runq.count > 0)
