@@ -454,7 +454,7 @@ ENTRIES="
 68 chora --testdev_--iommu_intel_--edu 1
 70 chora --testdev_--edu_--iommu_intel
 70 chora --testdev_--edu_--iommu_amd
-70 beside --edu-pair_--iommu_intel
+70 beside --iommu_intel_--edu-pair
 "
 
 # Not run, and why -- said on every run so the list cannot shrink in silence.
