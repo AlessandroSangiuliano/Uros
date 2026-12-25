@@ -1269,21 +1269,25 @@ special_handler(
 		 */
 		if (cur_act->suspend_count)
 			install_special_handler(cur_act);
-		else {
-			s = splsched();
-			thread_lock(thread);
-			if (thread->depress_priority == -2) {
-				/* We were temporarily undepressed by
-				 * install_special_handler; restore priority
-				 * depression.
-				 */
-				thread->depress_priority = thread->priority;
-				thread->priority = DEPRESSPRI;
-				thread->sched_pri = DEPRESSPRI;
-			}
-			thread_unlock(thread);
-			splx(s);
+	}
+
+	/*
+	 * Not suspended, or no longer: the depression that
+	 * install_special_handler() put aside, for us to get here soon, is
+	 * restored.  Also if we were let go before we got here, and had no need
+	 * to sleep (#1192): a thread stopped in a call, for its state to be
+	 * read, went on at its full priority for the rest of its depression.
+	 */
+	if (cur_act->suspend_count == 0) {
+		s = splsched();
+		thread_lock(thread);
+		if (thread->depress_priority == -2) {
+			thread->depress_priority = thread->priority;
+			thread->priority = DEPRESSPRI;
+			thread->sched_pri = DEPRESSPRI;
 		}
+		thread_unlock(thread);
+		splx(s);
 	}
 
 	act_unlock_thread(cur_act);
