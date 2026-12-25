@@ -1,0 +1,41 @@
+Kind: ablation
+Issue: #1141
+Over: 1141-widen-card-late.patch
+Takes out: the wait for the line before the hold's 2 ms -- level_held_back() counts them from the ring, as before #1141.  The card's interrupt comes 5 ms after it, over the widen, so nothing is held back, and the arm calls WRONG a replay that had nothing to replay: the line of #1141, but for the time the card took
+Run: --entry 0 600 -smp 1
+Expect: held back at SPLHI for 2000 us: it came 0 us after the ring, deferred 0 time\(s\), the handler ran 0 time\(s\) in the hold and 0 at the replay, and rung again it arrived -- WRONG
+
+diff --git a/uros/src/mach_kernel/x86_64/boot/boot_c.c b/uros/src/mach_kernel/x86_64/boot/boot_c.c
+index ce94c4c4c..e451fa474 100644
+--- a/uros/src/mach_kernel/x86_64/boot/boot_c.c
++++ b/uros/src/mach_kernel/x86_64/boot/boot_c.c
+@@ -9836,7 +9836,7 @@ static int level_ring_and_wait(volatile uint32_t *regs)
+ 
+ static int level_held_back(volatile uint32_t *regs, uint8_t line, int keeps)
+ {
+-	uint64_t	hits0, held, in_hold, at_replay, t0, came, reach, span;
++	uint64_t	hits0, held, in_hold, at_replay, t0, came, span;
+ 	uint32_t	def0;
+ 	spl_t		old;
+ 	int		reached, after, unmasked = -1, ok;
+@@ -9847,18 +9847,13 @@ static int level_held_back(volatile uint32_t *regs, uint8_t line, int keeps)
+ 	level_keeps_masked = keeps;
+ 	hits0 = level_hits;
+ 	def0 = urmach_device_md_irq_deferrals(line);
+-	reach = tsc_hz() / (1000000u / LEVEL_REACH_US);
+ 	span = tsc_hz() / (1000000u / LEVEL_HOLD_US);
+ 
+ 	old = splhigh();
+ 	regs[NIC_ICS / 4] = NIC_ICR_LSC;
+ 	t0 = rdtsc();
+-	do {
+-		cpu_pause();
+-		reached = urmach_device_md_irq_deferrals(line) != def0
+-			  || level_hits != hits0;
+-		came = rdtsc();
+-	} while (!reached && came - t0 < reach);
++	came = t0;
++	reached = 1;
+ 	if (reached)
+ 		while (rdtsc() - came < span)
+ 			cpu_pause();
