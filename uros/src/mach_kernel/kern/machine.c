@@ -548,6 +548,11 @@ thread_stop_freeze( thread_t thread, processor_set_t pset )
 
 	thread_stop(thread);
 
+	/*
+	 * ⚠️ #891: a thread that waits in thread_stop() for its own mark to go
+	 * does so uninterruptibly (#1192), and is as stopped as it will be:
+	 * this would wait for it for ever.
+	 */
 	s = splsched();
 	wake_lock(thread);
         while( thread->state & (TH_RUN|TH_UNINT) ) {

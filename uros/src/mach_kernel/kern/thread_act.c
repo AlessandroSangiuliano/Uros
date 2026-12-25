@@ -748,10 +748,10 @@ thread_set_special_port(
 }
 
 /*
- *  thread state should always be accessible by locking the thread
- *  and copying it.  The activation messes things up so for right
- *  now if it's not the top of the chain, use a special handler to
- *  get the information when the shuttle returns to the activation.
+ *  A thread's state is read while the thread is stopped.  If the caller is
+ *  aborted before it is, KERN_ABORTED: the state read then was that of a thread
+ *  which could be running, told as good, and the stop let go of was somebody
+ *  else's or nobody's (#1192).
  */
 kern_return_t
 thread_get_state(
@@ -761,7 +761,8 @@ thread_get_state(
 	mach_msg_type_number_t	*state_count)	/*IN/OUT*/
 {
 	kern_return_t		ret;
-	thread_t		thread, nthread;
+	thread_t		thread;
+	boolean_t		stopped;
 
 	if (thr_act == THR_ACT_NULL || thr_act == current_act())
 		return (KERN_INVALID_ARGUMENT);
@@ -773,21 +774,15 @@ thread_get_state(
 	}
 
 	thread_hold(thr_act);
-	while (1) {
-	    	if (!thread || thr_act != thread->top_act)
-			break;
-		act_unlock_thread(thr_act);
-		(void)thread_stop_wait(thread);
-		nthread = act_lock_thread(thr_act);
-		if (nthread == thread)
-			break;
-		thread_unstop(thread);
-		thread = nthread;
-	}
-	ret = act_machine_get_state(thr_act, flavor,
+	act_unlock_thread(thr_act);
+	stopped = thread_stop_wait(thread);
+	(void) act_lock_thread(thr_act);
+	if (stopped) {
+		ret = act_machine_get_state(thr_act, flavor,
 					state, state_count);
-	if (thread && thr_act == thread->top_act)
-	    thread_unstop(thread);
+		thread_unstop(thread);
+	} else
+		ret = KERN_ABORTED;
 	thread_release(thr_act);
 	act_unlock_thread(thr_act);
 
@@ -806,15 +801,15 @@ thread_set_state(
 	mach_msg_type_number_t	state_count)
 {
 	kern_return_t		ret;
-	thread_t		thread, nthread;
+	thread_t		thread;
+	boolean_t		stopped;
 
 	if (thr_act == THR_ACT_NULL || thr_act == current_act())
 		return (KERN_INVALID_ARGUMENT);
 	/*
 	 * We have no kernel activations, so Utah's MO fails for signals etc.
 	 *
-	 * If we're blocked in the kernel, use non-blocking method, else
-	 * pass locked thr_act+thread in to "normal" act_[gs]et_state().
+	 * Stopped, and KERN_ABORTED if it was not, as thread_get_state().
 	 */
 
 	thread = act_lock_thread(thr_act);
@@ -824,21 +819,15 @@ thread_set_state(
 	}
 
 	thread_hold(thr_act);
-	while (1) {
-	    	if (!thread || thr_act != thread->top_act)
-			break;
-		act_unlock_thread(thr_act);
-		(void)thread_stop_wait(thread);
-		nthread = act_lock_thread(thr_act);
-		if (nthread == thread)
-			break;
-		thread_unstop(thread);
-		thread = nthread;
-	}
-	ret = act_machine_set_state(thr_act, flavor,
+	act_unlock_thread(thr_act);
+	stopped = thread_stop_wait(thread);
+	(void) act_lock_thread(thr_act);
+	if (stopped) {
+		ret = act_machine_set_state(thr_act, flavor,
 					state, state_count);
-	if (thread && thr_act == thread->top_act)
-	    thread_unstop(thread);
+		thread_unstop(thread);
+	} else
+		ret = KERN_ABORTED;
 	thread_release(thr_act);
 	act_unlock_thread(thr_act);
 
