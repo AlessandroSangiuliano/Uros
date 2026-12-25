@@ -71,6 +71,8 @@
  * this target uses them.  Worth revisiting when i386 goes.
  */
 
+#include <uros_development.h>		/* UROS_DEVELOPMENT, or it reads as 0 */
+
 #include <kern/lock.h>
 #include <kern/sched_prim.h>
 #include <kern/thread.h>		/* #753: clear_wait() takes the thread lock */
@@ -228,6 +230,20 @@ mutex_unlock(mutex_t *m)
 {
 	uint8_t	was;
 
+#if	UROS_DEVELOPMENT && MUTEX_OWNER_TRACK
+	/*
+	 * Only its holder lets go of a mutex (#1073).  Anybody else's release
+	 * lets a third thread in beside the holder, or is a second one, which
+	 * does nothing at all until somebody has taken it in between:
+	 * thread_assign() let go of two mutexes twice for as long as it has
+	 * been here.  Asked where the release is, since nothing shows it after.
+	 */
+	if (m->own_thr != (vm_offset_t) current_thread())
+		panic("mutex_unlock: thread %p lets go of mutex %p, whose "
+		      "holder is %p, since %p (#1073)",
+		      (void *) current_thread(), (void *) m,
+		      (void *) m->own_thr, (void *) m->own_pc);
+#endif
 	MUTEX_NOTE_RELEASED(m);
 
 	/*
