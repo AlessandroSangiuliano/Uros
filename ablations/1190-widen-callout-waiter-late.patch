@@ -1,0 +1,22 @@
+Kind: widen
+Issue: #1190
+Holds open: the start of callout_test [6]'s thread -- 200 ms before it asks urmach_wait_until(), as a host that keeps its processor makes it late.  On a good tree the test waits until it is in its wait, and then looks at it for its 50 ms
+Run: --entry 14 600 -smp 4
+Premise: callout_test: \[6\] widen: its thread held 200 ms before it asks
+
+diff --git a/uros/src/mach_kernel/x86_64/time/callout_test.c b/uros/src/mach_kernel/x86_64/time/callout_test.c
+--- a/uros/src/mach_kernel/x86_64/time/callout_test.c
++++ b/uros/src/mach_kernel/x86_64/time/callout_test.c
+@@ -429,6 +429,12 @@
+ static void
+ ct_x_waiter(void)
+ {
++	static int	late;
++
++	assert_wait((event_t) &late, FALSE);
++	thread_set_timeout_ns(200000000ULL);
++	thread_block((void (*)(void)) 0);
++	printf("callout_test: [6] widen: its thread held 200 ms before it asks (#1190)\n");
+ 	ct_xw_self = current_thread();
+ 	ct_xw_kr = urmach_wait_until(CT_X_FAR, 0, TIME_RELATIVE);
+ 	ct_xw_done = 1;

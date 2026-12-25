@@ -1,0 +1,19 @@
+Kind: ablation
+Issue: #1190
+Over: 1190-widen-callout-waiter-late.patch
+Takes out: callout_test [6]'s wait for its thread to be in its wait -- the thread has the arm's 50 ms to begin in, as before, and held 200 ms by the widen it has not begun by their end
+Run: --entry 14 600 -smp 4
+Expect: callout_test: \[6\] and a thread that asked .* had not begun after 50 ms.* -- WRONG
+
+diff --git a/uros/src/mach_kernel/x86_64/time/callout_test.c b/uros/src/mach_kernel/x86_64/time/callout_test.c
+--- a/uros/src/mach_kernel/x86_64/time/callout_test.c
++++ b/uros/src/mach_kernel/x86_64/time/callout_test.c
+@@ -473,7 +473,7 @@
+ 	t0 = timeout_ticks;
+ 	while (!(begun = ct_xw_done || (ct_xw_self != THREAD_NULL &&
+ 				callout_pending(&ct_xw_self->timer))) &&
+-	       timeout_ticks - t0 < CT_X_BEGIN) {
++	       0) {
+ 		assert_wait((event_t) &ct_sleep_event, FALSE);
+ 		thread_set_timeout_ns(1000000);
+ 		thread_block((void (*)(void)) 0);
