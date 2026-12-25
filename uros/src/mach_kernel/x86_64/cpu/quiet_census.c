@@ -447,8 +447,8 @@ census_threads(void)
 	 */
 	queue_iterate(&default_pset.threads, th, thread_t, pset_threads) {
 		int		walk = 0;
-		thread_act_t	ta = th->top_act;
-		pcb_t		pcb = CENSUS_LOAD(ta->mact.pcb);
+		thread_act_t	ta = th->top_act;	/* a part of `th' */
+		pcb_t		pcb;
 		event_t		ev;
 
 		census_add("quiet_census:   th=%p state=%#x", th, th->state);
@@ -459,6 +459,7 @@ census_threads(void)
 		 * WHOM, which is the question when the count and the effect
 		 * disagree.
 		 */
+		pcb = CENSUS_LOAD(ta->mact.pcb);
 		if (pcb != PCB_NULL && census_readable(pcb, sizeof *pcb))
 			census_add(" fpu=%d", pcb->ctx.fpu_switch);
 		/*
