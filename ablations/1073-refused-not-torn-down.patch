@@ -1,0 +1,23 @@
+Kind: ablation
+Issue: #1073
+Takes out: the end of a thread that thread_create_in() refuses since its task has ended -- its memory goes back to the zone and nothing else does: the reference on the task, the one on the task's map and the port that act_setup() took stay for good, as when the activation was made by act_create() and undone by thread_terminate().
+Accel: tcg,kvm
+Run: --entry 60 300 -smp 4
+Expect: assign_test: WRONG .* \[12\] a thread that was refused, since its task has ended, still has a reference to the task
+
+diff --git a/uros/src/mach_kernel/kern/thread.c b/uros/src/mach_kernel/kern/thread.c
+--- a/uros/src/mach_kernel/kern/thread.c
++++ b/uros/src/mach_kernel/kern/thread.c
+@@ -1229,11 +1229,11 @@
+ 		task_unfreeze_locked(parent_task);
+ #endif	/* MACH_HOST */
+ 		task_unlock(parent_task);
+ 		pset_unlock(pset);
+ 		thr_act->active = 0;
+-		thread_free(new_thread);
++		zfree(thread_shuttle_zone, (vm_offset_t) new_thread);
+ 		return(KERN_FAILURE);
+ 	}
+ 
+ 	/* Inherit scheduling policy and attributes from parent task */
+ 	new_thread->priority = parent_task->priority;

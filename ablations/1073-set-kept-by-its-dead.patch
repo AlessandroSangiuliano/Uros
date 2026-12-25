@@ -1,0 +1,23 @@
+Kind: ablation
+Issue: #1073
+Takes out: the set by name in thread_free() -- the reference a freed thread had on its processor set is given back through thread->processor_set, as thread_deallocate() did, which pset_remove_thread() has cleared just before: it goes to nothing, and a set in which one thread has ended is never freed.
+Accel: tcg,kvm
+Run: --entry 60 300 -smp 4
+Expect: assign_test: WRONG .* \[9\] a set that was destroyed, and that nobody has, is still there
+
+diff --git a/uros/src/mach_kernel/kern/thread.c b/uros/src/mach_kernel/kern/thread.c
+--- a/uros/src/mach_kernel/kern/thread.c
++++ b/uros/src/mach_kernel/kern/thread.c
+@@ -1815,11 +1815,11 @@
+ 	 */
+ 	if (pset != PROCESSOR_SET_NULL) {
+ 		pset_lock(pset);
+ 		pset_remove_thread(pset, thread);
+ 		pset_unlock(pset);
+-		pset_deallocate(pset);
++		pset_deallocate(thread->processor_set);
+ 	}
+ 
+ 	/* what its activation has: registers, ports, task */
+ 	act_teardown(thread->top_act);
+ 
