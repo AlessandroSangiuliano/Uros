@@ -85,7 +85,6 @@
 #include <ipc/ipc_space.h>
 #include <ipc/ipc_port.h>
 #include <ipc/ipc_print.h>
-#include <kern/thread_pool.h>
 
 /*
  * Forward declarations
@@ -127,7 +126,6 @@ ipc_pset_alloc(
 
 	pset->ips_local_name = name;
 	ipc_mqueue_init(&pset->ips_messages);
-	thread_pool_init(&pset->ips_thread_pool);
 
 	*namep = name;
 	*psetp = pset;
@@ -167,7 +165,6 @@ ipc_pset_alloc_name(
 
 	pset->ips_local_name = name;
 	ipc_mqueue_init(&pset->ips_messages);
-	thread_pool_init(&pset->ips_thread_pool);
 
 	*psetp = pset;
 	return KERN_SUCCESS;
@@ -358,8 +355,6 @@ ipc_pset_destroy(
 	imq_lock(&pset->ips_messages);
 	ipc_mqueue_changed(&pset->ips_messages, MACH_RCV_PORT_DIED);
 	imq_unlock(&pset->ips_messages);
-
-	/* XXXX Perhaps ought to verify ips_thread_pool is empty */
 
 	ips_release(pset);	/* consume the ref our caller gave us */
 	ips_check_unlock(pset);

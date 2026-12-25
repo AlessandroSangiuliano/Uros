@@ -187,9 +187,7 @@ struct i386_saved_state_from_kernel {
 };
 
 /*
- * The format in which thread state is saved by Mach on this machine.  This
- * state flavor is most efficient for exception RPC's to kernel-loaded
- * servers, because copying can be avoided:
+ * The format in which thread state is saved by Mach on this machine.
  */
 struct i386_saved_state {
 	unsigned int	gs;
@@ -220,11 +218,11 @@ struct i386_saved_state {
 	} v86_segs;
 #define i386_SAVED_ARGV_COUNT	7
 	unsigned int	argv_status;	/* Boolean flag indicating whether or
-					 * not Mach copied in the args */
+					 * not Mach copied in the args: it does
+					 * not, and this reads FALSE.  It did for
+					 * a server loaded in the kernel, whose
+					 * path in exception() is gone (#892). */
 	unsigned int	argv[i386_SAVED_ARGV_COUNT];
-					/* The return address, and the first several
-					 * function call args from the stack, for
-					 * efficient syscall exceptions */
 };
 #define i386_SAVED_STATE_COUNT	(sizeof (struct i386_saved_state)/sizeof(unsigned int))
 #define i386_REGS_SEGS_STATE_COUNT	i386_SAVED_STATE_COUNT

@@ -24,8 +24,8 @@
  *   real-time IPC	 ipc_object_is_rt(), a real-time attribute on a port,
  *			 and out-of-line data taken from preallocated buffers
  *			 rather than the general allocator (ipc/ipc_init.c).
- *			 IP_RT(port) in kern/rpc.c is that attribute reaching
- *			 every allocation on the RPC path.
+ *			 IP_RT(port) in ipc/ipc_kmsg.c is that attribute
+ *			 reaching what a message allocates.
  *
  * It is a real axis and not a bundle with something else: conf/AT386/FAST+RT
  * differs from conf/AT386/FAST by the single line `options MACH_RT'.

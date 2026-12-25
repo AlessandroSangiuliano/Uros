@@ -114,7 +114,6 @@
 
 #include <ipc/ipc_kmsg.h>
 #include <ipc/ipc_port.h>
-#include <mach/ipc_common.h>	/* for ipc_kobject_t */
 
 #ifndef	_KERN_IPC_KOBJECT_H_
 #define _KERN_IPC_KOBJECT_H_

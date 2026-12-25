@@ -390,11 +390,9 @@ skip;
 skip;
 
 /*
- *	Create a new thread_activation for migrating RPC,
- *	in the port's thread_pool.
- *
- *	Only valid for receive rights.
- *	Creates an thread_pool for the port if it doesn't already have one.
+ *	Refused with KERN_NOT_SUPPORTED.  It made an activation with no thread,
+ *	for a client of OSF's migrating RPC to run on, and that RPC is gone
+ *	(#783, #1053).
  */
 routine thread_activation_create(
 		task		: task_t;

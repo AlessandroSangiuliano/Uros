@@ -479,14 +479,13 @@ catch_exception_raise(mach_port_t exception_port, mach_port_t thread,
 	/*
 	 * Make the address good, then answer, which is what a handler is FOR.
 	 *
-	 * ⚠️ Not thread_terminate(), and the difference is a kernel panic.
+	 * ⚠️ Not thread_terminate(), which was a kernel panic once.
 	 * Terminating a thread that is stopped inside exception_raise() runs
-	 * the activation return handlers, and x86-64's act_machine_return() is
-	 * still the stub #453 left: `this machine has no RPC activation chain
-	 * to return through'.  Found by this test doing exactly that, on four
-	 * processors; see the issue it opened.
+	 * the activation return handlers, and x86-64 had only a stub to end
+	 * them in.  Found by this test doing exactly that, on four processors
+	 * (#475); act_test's first arm does it now.
 	 *
-	 * Repairing and resuming is also the better demonstration.  Answering
+	 * Repairing and resuming is the better demonstration.  Answering
 	 * KERN_SUCCESS sends the thread back to the instruction that faulted,
 	 * so a run that prints the line below has shown the whole round trip --
 	 * fault, message, handler, reply, resume -- which is what a pager or a

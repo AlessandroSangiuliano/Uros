@@ -100,8 +100,6 @@ extern boolean_t BeDebug;	/* enters in the debug mode */
 extern boolean_t UseMsgRPC;
 extern boolean_t GenSymTab;
 extern boolean_t UseEventLogger;
-extern boolean_t UseRPCTrap;
-extern boolean_t TestRPCTrap;
 
 extern boolean_t IsKernelUser;
 extern boolean_t IsKernelServer;

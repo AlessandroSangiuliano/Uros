@@ -900,7 +900,6 @@ thread_init(
 	thr_sh_template.cpu_usage = 0;
 	thr_sh_template.sched_usage = 0;
 	/* thr_sh_template.sched_stamp (later) */
-	thr_sh_template.sched_change_stamp = 1;
 
 	thr_sh_template.vm_privilege = FALSE;
 
@@ -964,7 +963,7 @@ thread_terminate_self(void)
 {
 	spl_t		s;
 	thread_t	thread;
-	thread_act_t	thr_act, prev_act;
+	thread_act_t	thr_act;
 	task_t		task;
 	etap_data_t	probe_data;
 
@@ -975,11 +974,6 @@ thread_terminate_self(void)
 			    current_thread(), current_thread()->ref_count);
 #endif	/* MACH_ASSERT */
 
-	/*	
-	 *	Check for rpc chain. If so, switch to the previous 
-	 *	activation, set error code, switch stacks and jump
- 	 *	to mach_rpc_return_error.
-	 */
 	thread = current_thread();
 
 	thr_act = thread->top_act;
@@ -992,36 +986,6 @@ thread_terminate_self(void)
 			thread,
 			&probe_data,
 			ETAP_DATA_ENTRY*3);
-
-	thread = act_lock_thread(thr_act);
-#if	MACHINE_RPC_GLUE
-	if (thr_act->lower) {
-		act_unlock(thr_act);
-		act_switch_swapcheck(thread, (ipc_port_t)0);
-		act_lock(thr_act);	/* hierarchy violation XXX */
-		(void) switch_act(THR_ACT_NULL);
-		assert(thr_act->ref_count == 1);	/* XXX */
-		/* act_deallocate(thr_act);		   XXX */
-		prev_act = thread->top_act;
-		MACH_RPC_RET(prev_act) = KERN_RPC_SERVER_TERMINATED;
-		machine_kernel_stack_init(thread,
-			(void (*)(void)) mach_rpc_return_error);
-		Load_context(thread);
-		/* NOTREACHED */
-	}
-#else	/* MACHINE_RPC_GLUE */
-	/*
-	 * An activation chain is built only by the short-circuited RPC path,
-	 * so on a machine without it there is nothing here to unwind (#453).
-	 *
-	 * Asserted rather than assumed.  Deleting the branch on the strength
-	 * of an argument is how a machine ends up quietly not unwinding a
-	 * chain it did turn out to build; this way the argument is checked
-	 * every time a thread terminates, and stops being an argument.
-	 */
-	assert(thr_act->lower == THR_ACT_NULL);
-#endif	/* MACHINE_RPC_GLUE */
-	act_unlock_thread(thr_act);
 
 	s = splsched();
 	thread_lock(thread);
@@ -1076,7 +1040,7 @@ thread_terminate_self(void)
 		}
 
 		/*
-		 * Make act inactive iff it was born as a base activation.
+		 * Make the activation inactive.
 		 *
 		 * #414: with the locks act_disable_task_locked() says it wants.
 		 * It drops a reference, and with none held that was a plain
@@ -1084,7 +1048,7 @@ thread_terminate_self(void)
 		 * activation under them.
 		 */
 		(void) act_lock_thread(thr_act);
-		if( thr_act->active && (thr_act->pool_port == IP_NULL))
+		if( thr_act->active )
 			act_disable_task_locked( thr_act );
 		act_unlock_thread(thr_act);
 		task_unlock( task );
@@ -1125,7 +1089,7 @@ thread_terminate_self(void)
 /*
  * Create a new thread in the specified activation (i.e. "populate" the
  * activation).  The activation can be either user or kernel, but it must
- * be brand-new: no thread, no pool_port, nobody else knows about it.
+ * be brand-new: no thread, nobody else knows about it.
  * Doesn't start the thread running; use thread_setrun to start it.
  */
 kern_return_t
@@ -1212,11 +1176,11 @@ thread_create_in(thread_act_t thr_act, void (*start_pos)(void),
 
 	/* Attach the thread to the activation.  */
 	assert(!thr_act->thread);
-	assert(!thr_act->pool_port);
 	/* Synchronize with act_lock_thread() et al. */
 	act_lock(thr_act);
 	act_locked_act_reference(thr_act);	/* Thread holds a ref to the thr_act */
-	act_attach(thr_act, new_thread, 0);
+	thr_act->thread = new_thread;
+	new_thread->top_act = thr_act;
 	act_unlock(thr_act);
 
 	/*
@@ -1299,7 +1263,7 @@ thread_create_in(thread_act_t thr_act, void (*start_pos)(void),
 		/*
 		 * 🔴 UNDO THE ATTACH BEFORE FREEING THE THREAD (#935).
 		 *
-		 * act_attach() above put new_thread in thr_act->thread, and the
+		 * The attach above put new_thread in thr_act->thread, and the
 		 * two thread_deallocate() below free it (its template ref_count
 		 * is 2).  Without this, thr_act->thread is left pointing at
 		 * freed memory, and every caller answers the failure with
@@ -1309,11 +1273,10 @@ thread_create_in(thread_act_t thr_act, void (*start_pos)(void),
 		 * in #934's A/Bs on OMEGA.
 		 *
 		 * This leaves the activation exactly as the early failure
-		 * (thread_machine_create()) does: no thread.  act_detach() is
-		 * not used -- it assumes a thread_pool this fresh activation
-		 * has not got, and asserts.  So the two links act_attach() set
-		 * are cleared by hand, and the reference the thread took on the
-		 * activation (act_locked_act_reference()) is given back.
+		 * (thread_machine_create()) does: no thread.  The two links
+		 * the attach set are cleared, and the reference the thread
+		 * took on the activation (act_locked_act_reference()) is given
+		 * back.
 		 */
 		act_lock(thr_act);
 		new_thread->top_act = THR_ACT_NULL;
@@ -1343,7 +1306,7 @@ thread_create_in(thread_act_t thr_act, void (*start_pos)(void),
 	 * with no thread yet.  Here the thread is attached and the task is
 	 * still active (checked just above, under this same task lock), so
 	 * every activation reachable through the list has a thread -- the
-	 * property those walks assume for activations with no pool_port.
+	 * property those walks assume.
 	 */
 	mutex_lock(&parent_task->act_list_lock);
 	thr_act->thr_acts.next = parent_task->thr_acts.next;
@@ -1455,7 +1418,7 @@ thread_create_unstarted(task_t task, thread_act_t *new_act,
 	int rc;
 	extern void thread_bootstrap_return(void);
 
-	if ((rc = act_create(task, 0, 0, &thr_act)) != KERN_SUCCESS)
+	if ((rc = act_create(task, &thr_act)) != KERN_SUCCESS)
 		return(rc);
 
 	if ((rc = thread_create_in(thr_act, thread_bootstrap_return, &thread,
@@ -1493,7 +1456,7 @@ thread_create(task_t task, thread_act_t *new_act)
 		printf("thread_create(task=%p,&thr_act=%p)\n",task, new_act);
 #endif	/* MACH_ASSERT */
 
-	if ((rc = act_create(task, 0, 0, &thr_act)) != KERN_SUCCESS) {
+	if ((rc = act_create(task, &thr_act)) != KERN_SUCCESS) {
 		return(rc);
 	}
 
@@ -1537,8 +1500,7 @@ thread_create_at(task_t parent_task, thread_t *child_thread,
 				parent_task,child_thread,start_pos);
 #endif	/* MACH_ASSERT */
 
-	if ((rc = act_create_kernel(parent_task, (vm_offset_t) 0, 
-				    (vm_size_t) 0, &thr_act)) != KERN_SUCCESS)
+	if ((rc = act_create_kernel(parent_task, &thr_act)) != KERN_SUCCESS)
 		return rc;
 	if ((rc = thread_create_in(thr_act, start_pos, child_thread, FALSE))
 							!= KERN_SUCCESS) {
@@ -1872,9 +1834,7 @@ thread_reference(
 }
 
 /*
- * Called with "appropriate" thread-related locks held on
- * thread and its top_act for synchrony with RPC (see
- * act_lock_thread()).
+ * Called with act_lock_thread()'s locks held.
  */
 kern_return_t
 Thread_info(
@@ -2082,7 +2042,6 @@ reaper_thread(void)
 	for (;;) {
 		register thread_t	thread;
 		thread_act_t		thr_act;
-		struct ipc_port		*pool_port;
 		spl_t			s;
 
 		s = splsched();
@@ -2113,13 +2072,10 @@ reaper_thread(void)
 					);
 #endif	/* MACH_ASSERT */
 
-			act_locked_act_reference(thr_act);
-			pool_port = thr_act->pool_port;
-
 			/*
 			 * 🔴 THE SHUTTLE LETS GO OF ITS ACTIVATION HERE (#749).
 			 *
-			 * The second act_deallocate() below drops "the reference
+			 * The act_deallocate() below drops "the reference
 			 * held by the thread": the shuttle's, on its activation.
 			 * The shuttle's pointer goes with it.  Left set, top_act
 			 * outlived the activation whenever someone else held the
@@ -2130,22 +2086,14 @@ reaper_thread(void)
 			 * which that thread met as #749's panic at its next switch;
 			 * processor_set_things() and the swapper walk shuttles and
 			 * follow the same pointer.  Unlinked under the two locks
-			 * thread_lock_act() took, as act_detach() unlinks one.
+			 * thread_lock_act() took, and those let go by name:
+			 * thread_unlock_act() finds the activation through the
+			 * pointer that is gone.
 			 */
-			thread->top_act = thr_act->lower;
+			thread->top_act = THR_ACT_NULL;
 
-			/*
-			 * Replace `act_unlock_thread()' with individual
-			 * calls.  (`act_detach()' can change fields used
-			 * to determine which locks are held, confusing
-			 * `act_unlock_thread()'.)
-			 */
 			rpc_unlock(thread);
-			if (pool_port != IP_NULL) ip_unlock(pool_port);
 			act_unlock(thr_act);
-
-			/* Remove the reference held by a rooted thread */
-			if (pool_port == IP_NULL) act_deallocate(thr_act);
 
 			/* Remove the reference held by the thread: */
 			act_deallocate(thr_act);
@@ -2527,8 +2475,7 @@ thread_priority(
  *	thread_priority_locked:
  *
  *	Kernel-internal work function for thread_priority().  Called
- *	with thread "properly locked" to ensure synchrony with RPC
- *	(see act_lock_thread()).
+ *	with act_lock_thread()'s locks held.
  */
 kern_return_t
 thread_priority_locked(
@@ -2575,11 +2522,6 @@ thread_priority_locked(
 		mp_enable_preemption();
 	    }
 	}
-	/* Timestamp the change so any saved priorities due to priority
-	 * inheritance will be out of date.
-	 */
-	thread->sched_change_stamp++;
-
 	if (set_max)
 	    thread->max_priority = priority;
     }
@@ -2653,8 +2595,7 @@ thread_max_priority(
  *
  *	Work function for thread_max_priority.
  *
- *	Called with all RPC-related locks held for thread (see
- *	act_lock_thread()).
+ *	Called with act_lock_thread()'s locks held.
  */
 kern_return_t
 thread_max_priority_locked(

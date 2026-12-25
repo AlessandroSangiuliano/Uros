@@ -7,12 +7,12 @@ Note: a delay for every thread the reaper destroys put it behind for the whole b
 Premise: none -- what its catch stands on, a reaper later than [53]'s 5 s by the clock, is the ablated boot's own time; the fixed boot's [53], which act_test's count includes, says the tasks went within it
 
 diff --git a/uros/src/mach_kernel/kern/thread.c b/uros/src/mach_kernel/kern/thread.c
-index cadf1c0e..11aab44a 100644
+index 5feb4c8a0..2f35d92da 100644
 --- a/uros/src/mach_kernel/kern/thread.c
 +++ b/uros/src/mach_kernel/kern/thread.c
-@@ -2079,6 +2079,14 @@ reaper_thread(void)
+@@ -2096,6 +2096,14 @@ reaper_thread(void)
+ 
  			rpc_unlock(thread);
- 			if (pool_port != IP_NULL) ip_unlock(pool_port);
  			act_unlock(thr_act);
 +#ifdef __x86_64__
 +			/* 979-reaper-late: act_test [53]'s threads, stopped at 0x5300000, take 100 ms each */
@@ -23,5 +23,5 @@ index cadf1c0e..11aab44a 100644
 +			}
 +#endif
  
- 			/* Remove the reference held by a rooted thread */
- 			if (pool_port == IP_NULL) act_deallocate(thr_act);
+ 			/* Remove the reference held by the thread: */
+ 			act_deallocate(thr_act);

@@ -329,17 +329,9 @@
 		/* Semaphore has been destroyed and is no longer available.
 		 */
 
-#define KERN_RPC_SERVER_TERMINATED	43
-		/* Return from RPC indicating the target server was 
-		 * terminated before it successfully replied 
-		 */
-
-#define KERN_RPC_TERMINATE_ORPHAN	44
-		/* Terminate an orphaned activation.
-		 */
-
-#define KERN_RPC_CONTINUE_ORPHAN	45
-		/* Allow an orphaned activation to continue executing.
+		/* 43 to 45 were KERN_RPC_SERVER_TERMINATED,
+		 * KERN_RPC_TERMINATE_ORPHAN and KERN_RPC_CONTINUE_ORPHAN,
+		 * of OSF's migrating RPC (#1053).
 		 */
 
 #define	KERN_NO_THREAD			46

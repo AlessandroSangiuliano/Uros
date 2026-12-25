@@ -6,17 +6,17 @@ Run: --entry 14 600 -smp 4
 Expect: act_free: activation 0x[0-9a-f]+ is freed while shuttle 0x[0-9a-f]+ still names it as its top_act \(#749\)
 
 diff --git a/uros/src/mach_kernel/kern/thread.c b/uros/src/mach_kernel/kern/thread.c
-index e14d740a..d3bfe176 100644
+index c5d67f9ae..67d1efeea 100644
 --- a/uros/src/mach_kernel/kern/thread.c
 +++ b/uros/src/mach_kernel/kern/thread.c
-@@ -1955,24 +1955,6 @@ reaper_thread(void)
- 			act_locked_act_reference(thr_act);
- 			pool_port = thr_act->pool_port;
+@@ -2113,26 +2113,6 @@ reaper_thread(void)
+ 					);
+ #endif	/* MACH_ASSERT */
  
 -			/*
 -			 * 🔴 THE SHUTTLE LETS GO OF ITS ACTIVATION HERE (#749).
 -			 *
--			 * The second act_deallocate() below drops "the reference
+-			 * The act_deallocate() below drops "the reference
 -			 * held by the thread": the shuttle's, on its activation.
 -			 * The shuttle's pointer goes with it.  Left set, top_act
 -			 * outlived the activation whenever someone else held the
@@ -27,10 +27,12 @@ index e14d740a..d3bfe176 100644
 -			 * which that thread met as #749's panic at its next switch;
 -			 * processor_set_things() and the swapper walk shuttles and
 -			 * follow the same pointer.  Unlinked under the two locks
--			 * thread_lock_act() took, as act_detach() unlinks one.
+-			 * thread_lock_act() took, and those let go by name:
+-			 * thread_unlock_act() finds the activation through the
+-			 * pointer that is gone.
 -			 */
--			thread->top_act = thr_act->lower;
+-			thread->top_act = THR_ACT_NULL;
 -
- 			/*
- 			 * Replace `act_unlock_thread()' with individual
- 			 * calls.  (`act_detach()' can change fields used
+ 			rpc_unlock(thread);
+ 			act_unlock(thr_act);
+ 

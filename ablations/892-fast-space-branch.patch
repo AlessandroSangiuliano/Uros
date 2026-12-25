@@ -1,0 +1,71 @@
+Kind: ablation
+Issue: #892
+Takes out: the one way of showing a handler a thread's state -- exception() and exception_try_task() send the saved trap frame as it lies to a port with a subsystem, as they did until 62a166399 for a receiver they took for a server in the kernel's own address space, here with that guard reading true
+Accel: tcg,kvm
+Run: --entry 14 1200 -smp 4
+Expect: act_test: \[60\] the thread's port was shown flavor 1, [0-9]+ words, rip 0x[0-9a-f]+ and rsp 0x[0-9a-f]+, where the thread faulted at .*\(#892\)
+
+diff --git a/uros/src/mach_kernel/kern/exception.c b/uros/src/mach_kernel/kern/exception.c
+index 8268dc2e3..25224dffe 100644
+--- a/uros/src/mach_kernel/kern/exception.c
++++ b/uros/src/mach_kernel/kern/exception.c
+@@ -386,6 +386,29 @@ exception(
+ 		natural_t state[ THREAD_MACHINE_STATE_MAX ];
+ 
+ 		c_thr_exc_raise_state++;
++#ifdef	__x86_64__
++		/*
++		 * 892: the way for a server in the kernel's own address space,
++		 * for every port with a subsystem: the saved frame as it lies.
++		 */
++		if (flavor == MACHINE_THREAD_STATE &&
++		    exc_port->ip_subsystem != 0) {
++			thread_state_t	statep =
++				(thread_state_t) a_self->mact.pcb->user;
++
++			state_cnt = MACHINE_THREAD_STATE_COUNT;
++			kr = exception_raise_state(exc_port, exception,
++						   code, codeCnt, &flavor,
++						   statep, state_cnt,
++						   statep, &state_cnt);
++			if (kr == KERN_SUCCESS || kr == MACH_RCV_PORT_DIED) {
++				thread_exception_return();
++				/*NOTREACHED*/
++				return;
++			}
++			break;
++		}
++#endif	/* __x86_64__ */
+ 		kr = urmach_exception_get_state(a_self, exc_port, flavor, state,
+ 							&state_cnt);
+ 		if (kr == KERN_SUCCESS) {
+@@ -562,6 +585,29 @@ exception_try_task(
+ 		natural_t state[ THREAD_MACHINE_STATE_MAX ];
+ 
+ 		c_tsk_exc_raise_state++;
++#ifdef	__x86_64__
++		/*
++		 * 892: the way for a server in the kernel's own address space,
++		 * for every port with a subsystem: the saved frame as it lies.
++		 */
++		if (flavor == MACHINE_THREAD_STATE &&
++		    exc_port->ip_subsystem != 0) {
++			thread_state_t	statep =
++				(thread_state_t) a_self->mact.pcb->user;
++
++			state_cnt = MACHINE_THREAD_STATE_COUNT;
++			kr = exception_raise_state(exc_port, exception,
++						   code, codeCnt, &flavor,
++						   statep, state_cnt,
++						   statep, &state_cnt);
++			if (kr == KERN_SUCCESS || kr == MACH_RCV_PORT_DIED) {
++				thread_exception_return();
++				/*NOTREACHED*/
++				return;
++			}
++			break;
++		}
++#endif	/* __x86_64__ */
+ 		kr = urmach_exception_get_state(a_self, exc_port, flavor, state,
+ 							&state_cnt);
+ 		if (kr == KERN_SUCCESS) {

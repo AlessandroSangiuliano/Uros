@@ -6,14 +6,15 @@ Run: --entry 14 300 -smp 4
 Expect: Assertion failed: file .*kern/thread_act\.c|thr_act->lock\.own_thr == \(vm_offset_t\) current_thread\(\)
 
 diff --git a/uros/src/mach_kernel/kern/thread.c b/uros/src/mach_kernel/kern/thread.c
+index 5feb4c8a0..c36fb3e07 100644
 --- a/uros/src/mach_kernel/kern/thread.c
 +++ b/uros/src/mach_kernel/kern/thread.c
-@@ -1076,10 +1076,8 @@
+@@ -1047,10 +1047,8 @@ thread_terminate_self(void)
  		 * decrement beside task_terminate(), which references this
  		 * activation under them.
  		 */
 -		(void) act_lock_thread(thr_act);
- 		if( thr_act->active && (thr_act->pool_port == IP_NULL))
+ 		if( thr_act->active )
  			act_disable_task_locked( thr_act );
 -		act_unlock_thread(thr_act);
  		task_unlock( task );

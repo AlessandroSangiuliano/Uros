@@ -417,10 +417,6 @@ typedef struct argument
     /* whether argument is by reference, on user and server side */
     boolean_t	argByReferenceUser;
     boolean_t	argByReferenceServer;
-
-    boolean_t	argTempOnStack;	/* A temporary for the short-circuiting
-				 * code when -maxonstack is used.
-				 */
 } argument_t;
 
 /*
@@ -494,10 +490,6 @@ typedef struct routine
     u_int	rtCountPortsOut;    /* how many in-line Ports are rcv'd */
     u_int	rtCountOolPortsOut; /* how many out_of-line Ports are rcv'd */
     u_int	rtCountOolOut; 	    /* how many bytes out_of-line are rcv'd */
-
-    u_int	rtTempBytesOnStack; /* A temporary for the short-circuiting
-				     * code when -maxonstack is used.
-				     */
 
 } routine_t;
 

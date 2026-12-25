@@ -43,7 +43,7 @@ index cd56af8d..8fba81a6 100644
 +	       WIDEN_687_HOLD_US);
 +	delay(WIDEN_687_HOLD_US);
 +	if (parked->wait_event ==
-+	    (event_t) &((rpc_common_t) port)->rcd_io_lock_data &&
++	    (event_t) &((ipc_common_t) port)->ic_lock &&
 +	    parked->ith_state == MACH_RCV_IN_PROGRESS)
 +		printf("#687 widen: thread %p is asleep on port %p's lock, "
 +		       "parked on it with its receive in progress\n", parked,

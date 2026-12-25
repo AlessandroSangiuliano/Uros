@@ -68,7 +68,6 @@ kern/priority.c
 kern/processor.c
 kern/queue.c
 kern/rcu.c
-kern/rpc.c
 kern/sched_prim.c
 kern/sha256.c
 kern/sscanf.c
@@ -84,7 +83,6 @@ kern/task.c
 kern/task_swap.c
 kern/thread.c
 kern/thread_act.c
-kern/thread_pool.c
 kern/thread_swap.c
 kern/timer.c
 kern/version.c

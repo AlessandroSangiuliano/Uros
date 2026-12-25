@@ -148,7 +148,6 @@
 #include <mach/kern_return.h>
 #include <mach/thread_status.h>
 #include <mach/vm_param.h>
-#include <mach/rpc.h>
 
 #include <kern/counters.h>
 #include <kern/mach_param.h>
@@ -390,37 +389,6 @@ load_context(
 {
 	act_machine_switch_pcb(new->top_act);
 	Load_context(new);
-}
-
-/*
- * Number of times we needed to swap an activation back in before
- * switching to it.
- */
-int switch_act_swapins = 0;
-
-/*
- * machine_switch_act
- *
- * Machine-dependent details of activation switching.  Called with
- * RPC locks held and preemption disabled.
- */
-void
-machine_switch_act( 
-	thread_t	thread,
-	thread_act_t	old,
-	thread_act_t	new,
-	unsigned	cpu)
-{
-	/*
-	 *	Switch the vm, ast and pcb context. 
-	 *	Save FP registers if in use and set TS (task switch) bit.
-	 */
-	fpu_save_context(thread);
-
-	ast_context(new, cpu);
-
-	PMAP_SWITCH_CONTEXT(old, new, cpu);
-	act_machine_switch_pcb(new);
 }
 
 /*
@@ -1194,12 +1162,6 @@ void act_machine_init(void)
 
 	/* Good to verify this once */
 	assert( THREAD_MACHINE_STATE_MAX <= THREAD_STATE_MAX );
-
-	/*
-	 * If we start using kernel activations,
-	 * would normally create kernel_thread_pool here,
-	 * populating it from the act_zone
-	 */
 }
 
 kern_return_t
@@ -1223,18 +1185,17 @@ act_machine_create(task_t task, thread_act_t thr_act)
 }
 
 kern_return_t
-act_create_kernel(task_t task, vm_offset_t stack, vm_size_t stack_size, 
-		  thread_act_t *out_act)
+act_create_kernel(task_t task, thread_act_t *out_act)
 {
 	int rc;
 
 #if	MACH_ASSERT
 	if (watchacts & WA_PCB)
-		printf("act_create_kernel(task=%p,stk=%x,&thr_act=%p)\n",
-				task, stack, out_act);
+		printf("act_create_kernel(task=%p,&thr_act=%p)\n",
+				task, out_act);
 #endif	/* MACH_ASSERT */
 
-	rc = act_create(task, stack, stack_size, out_act);
+	rc = act_create(task, out_act);
 	return rc;
 }
 
@@ -1249,99 +1210,6 @@ act_machine_destroy(thread_act_t thr_act)
 
 	pcb_terminate(thr_act);
 }
-
-void
-act_machine_return(int code)
-{
-	thread_act_t	thr_act = current_act();
-	thread_act_t	cur_act;
-	thread_t	cur_thread = current_thread();
-	vm_offset_t	pcb_stack;
-	unsigned int	uesp, ueip;
-	struct ipc_port	*iplock;
-
-#if	MACH_ASSERT
-	/*
-	* We don't go through the locking dance here needed to
-	* acquire thr_act->thread safely.
-	*/
-
-	if (watchacts & WA_EXIT)
-		printf("act_machine_return(0x%x) cur_act=%p(%d) thr=%p(%ld)\n",
-			code, thr_act, thr_act->ref_count,
-			thr_act->thread, thr_act->thread
-					? thr_act->thread->ref_count : 0);
-#endif	/* MACH_ASSERT */
-
-	/*
-	 * This code is called with nothing locked.
-	 * It also returns with nothing locked, if it returns.
-	 *
-	 * This routine terminates the current thread activation.
-	 * If this is the only activation associated with its
-	 * thread shuttle, then the entire thread (shuttle plus
-	 * activation) is terminated.
-	 */
-	assert( code == KERN_TERMINATED );
-	assert( thr_act );
-
-	act_lock_thread(thr_act);
-	iplock = thr_act->pool_port;	/* remember for unlock call */
-
-	/* if this is the only activation attached to the shuttle... */
-	if ( (thr_act->thread->top_act == thr_act)
-		&& (thr_act->lower == THR_ACT_NULL) ) {
-	    /* terminate the entire thread (shuttle plus activation) */
-	    act_unlock_thread(thr_act);
-	    thread_terminate_self();
-	    /*NOTREACHED*/
-	    panic("act_machine_return: TALKING ZOMBIE! (1)");
-	}
-	else {
-	    /* terminate only this activation */
-	    if ( thr_act->thread->top_act != thr_act ) {
-		/*
-		 * this is not the top activation;
-		 * if possible, we should clone the shuttle so that
-		 * both the root RPC-chain and the soon-to-be-orphaned
-		 * RPC-chain have shuttles
-		 */
-		act_unlock_thread(thr_act);
-		panic("act_machine_return: ORPHAN CASE NOT YET IMPLEMENTED");
-	    }
-
-	    /* if there is a previous activation on the RPC chain... */
-	    if ( thr_act->lower != THR_ACT_NULL ) {
-		/* send it an appropriate return code */
-		thr_act->lower->alerts |= SERVER_TERMINATED;
-		install_special_handler(thr_act->lower);
-	    }
-
-	    /* Return to previous act with error code */
-	    act_locked_act_reference(thr_act);	/* keep it around */
-	    act_switch_swapcheck(cur_thread, (ipc_port_t)0);
-	    (void) switch_act(THR_ACT_NULL);
-	    /* assert(thr_act->ref_count == 0); */		/* XXX */
-	    cur_act = cur_thread->top_act;
-	    MACH_RPC_RET(cur_act) = KERN_RPC_SERVER_TERMINATED;	    
-	    machine_kernel_stack_init(cur_thread, 
-			(void (*)(void)) mach_rpc_return_error);
-	    /*
-	     * The following unlocks must be done separately since fields 
-	     * used by `act_unlock_thread()' have been cleared, meaning
-	     * that it would not release all of the appropriate locks.
-	     */
-	    rpc_unlock(cur_thread);
-	    if (iplock) ip_unlock(iplock);	/* must be done separately */
-	    act_unlock(thr_act);
-	    act_deallocate(thr_act);		/* free it */
-	    Load_context(cur_thread);
-	    /*NOTREACHED*/
-
-            panic("act_machine_return: TALKING ZOMBIE! (2)");
-	}
-}
-
 
 /*
  * Perform machine-dependent per-thread initializations
@@ -1407,20 +1275,10 @@ dump_act(thread_act_t thr_act)
 	       thr_act->thread, thr_act->thread ? thr_act->thread->ref_count:0,
 	       thr_act->task,   thr_act->task   ? thr_act->task->ref_count : 0);
 
-	if (thr_act->pool_port) {
-	    thread_pool_t actpp = &thr_act->pool_port->ip_thread_pool;
-	    printf("\tpool(acts_p=%p, waiting=%d) pool_next %p\n",
-		actpp->thr_acts, actpp->waiting, thr_act->thread_pool_next);
-	}else
-	    printf("\tno thread_pool\n");
-
-	printf("\talerts=%x mask=%x susp=%d user_stop=%d active=%x ast=%x\n",
-		       thr_act->alerts, thr_act->alert_mask,
+	printf("\tsusp=%d user_stop=%d active=%x ast=%x\n",
 		       thr_act->suspend_count, thr_act->user_stop_count,
 		       thr_act->active, thr_act->ast);
-	printf("\thi=%p lo=%p\n", thr_act->higher, thr_act->lower);
-	printf("\tpcb=%p, ustk=%x\n",
-		       thr_act->mact.pcb, thr_act->user_stack);
+	printf("\tpcb=%p\n", thr_act->mact.pcb);
 
 	if (thr_act->thread && thr_act->thread->kernel_stack) {
 	    vm_offset_t stack = thr_act->thread->kernel_stack;

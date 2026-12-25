@@ -82,7 +82,7 @@
  * No machine dependent types for the 80386
  */
 
-#define	EXC_TYPES_COUNT	10	/* incl. illegal exception 0 */
+#define	EXC_TYPES_COUNT	9	/* incl. illegal exception 0 */
 
 /*
  *	Codes and subcodes for 80386 exceptions.
