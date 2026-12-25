@@ -2191,13 +2191,20 @@ task_policy(
         policy_timeshare_limit_data_t ts_limit;
         kern_return_t ret = KERN_SUCCESS;
 	int new_max;			/* set_limit's (#786) */
+	boolean_t enabled;
 
 
-	if (task == TASK_NULL || (pset = task->processor_set) ==
-            PROCESSOR_SET_NULL)
+	if (task == TASK_NULL)
 		return(KERN_INVALID_ARGUMENT);
+	if (invalid_policy(policy))
+		return(KERN_INVALID_POLICY);
 
-	if (invalid_policy(policy) || (pset->policies & policy) == 0)
+	/* pset may be freed once the task leaves it: named after, not read */
+	task_lock(task);
+	pset = task->processor_set;
+	enabled = (pset->policies & policy) != 0;
+	task_unlock(task);
+	if (!enabled)
 		return(KERN_INVALID_POLICY);
 
 	if (set_limit) {
@@ -2356,10 +2363,13 @@ task_set_policy(
 
 	if (task == TASK_NULL || pset == PROCESSOR_SET_NULL)
 		return(KERN_INVALID_ARGUMENT);
-	if (pset != task->processor_set)
-		return(KERN_FAILURE);
 
+	/* Locked, the task stays in its set until the policy is its (#1073) */
 	task_lock(task);
+	if (pset != task->processor_set) {
+		task_unlock(task);
+		return(KERN_FAILURE);
+	}
 
 	switch (policy) {
 	case POLICY_RR:
