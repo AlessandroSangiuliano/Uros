@@ -145,6 +145,12 @@
 #              line (#980): it is, and is not with --whole, nor over a patch
 #              that changes scripts/, which the stop goes through; nothing is
 #              built or booted
+#   checkall   ablate.sh --check-all, which asks a part of the patches on each
+#              processor, answers for every one of them (#1191): over a tree
+#              with a few patches of the check's own, those that apply are all
+#              said to, two that do not are both named in its last line, and
+#              one it refuses ends it with 2 and no such line; nothing is built
+#              or booted
 #   suiteruns  suite-i386.sh asks every -r's runs (#1046): its --plan, which
 #              boots nothing, given one -r per name, plans the two runs one
 #              -r with both names plans, in the same order
@@ -322,7 +328,7 @@ BUILD=${UROS_BUILD_DIR:-$REPO/uros/build-x86_64}
 LOCK=/tmp/uros-x86_64-run.lock
 ENTRY=6
 KVM=()
-CHECKS=bystander,signals,lockover,refuse,tools,endstop,orphan,killed,unitstop,mtstop,abstop,jobstop,jobfail,jobnokvm,deafqemu,expectcut,runexpect,klogloss,longline,bundleend,noentry,runend,judgeharness,toolsdisk,refstale,fixedexpect,tries,atline,atlineplan,suiteruns,i386judge,slots,slotsstop,onecommand,walkreads,stayend,bundlepairs,endwrong,flavourlog,i386flavour,keyedpairs,minors,alonecpus,flagtook,judgecounts,gaveup,notstarted,acceltold,notasked,unaskedarm,hostkind,needsbuild,handrun,sweepjobs
+CHECKS=bystander,signals,lockover,refuse,tools,endstop,orphan,killed,unitstop,mtstop,abstop,jobstop,jobfail,jobnokvm,deafqemu,expectcut,runexpect,klogloss,longline,bundleend,noentry,runend,judgeharness,toolsdisk,refstale,fixedexpect,tries,atline,atlineplan,checkall,suiteruns,i386judge,slots,slotsstop,onecommand,walkreads,stayend,bundlepairs,endwrong,flavourlog,i386flavour,keyedpairs,minors,alonecpus,flagtook,judgecounts,gaveup,notstarted,acceltold,notasked,unaskedarm,hostkind,needsbuild,handrun,sweepjobs
 ONLY=$CHECKS
 OUT=$HOME/uros-tests/lifecycle/$(date +%Y%m%d-%H%M%S)
 
@@ -2255,6 +2261,69 @@ if wanted atlineplan; then
 	else
 		say atlineplan "of atline's probe, of it with --whole and of one that changes scripts/, the plans say \"$plans\", where \"$want\" is asked ($AP/*.plan)" WRONG
 	fi
+fi
+
+# ── checkall ──────────────────────────────────────────────────────────
+# #1191: --check-all asks a part of the patches on each processor and makes
+# one answer of theirs, so a part whose answer were lost would pass for patches
+# that apply.  Asked over a worktree with this tree's scripts/ and, for its
+# ablations/, patches made here, whose places put them in parts of their own
+# where there are processors enough:
+#   good     six that apply: 0, each said to apply, and "all 6 patches";
+#   rotted   with two that do not among them, the second and the seventh: 2, the
+#            six said to apply, and both named in the last line;
+#   refused  with one that has no Kind: as well, which ablate.sh refuses: 2,
+#            the refusal said, and no last line, nothing being known of the
+#            patches after it in its part.
+if wanted checkall; then
+	CK=$OUT/checkall
+	rm -rf "$CK"
+	mkdir -p "$CK"
+	git -C "$REPO" worktree add -q --detach --no-checkout "$CK/tree" HEAD
+	cp -a "$REPO/scripts" "$CK/tree/scripts"
+	mkdir "$CK/tree/ablations"
+	ck_patch() {	# NAME KIND-LINE: a patch that adds a file
+		printf '%s\n' "$2" 'Issue: #1191' "Takes out: nothing -- harness-lifecycle-check.sh's, for checkall" \
+			'Run: --entry 6 120' 'Expect: ^never$' '' "diff --git a/$1 b/$1" 'new file mode 100644' '--- /dev/null' \
+			"+++ b/$1" '@@ -0,0 +1 @@' "+$1" > "$CK/tree/ablations/$1.patch"
+	}
+	ck_rot() {	# NAME: one whose lines are nowhere in the file it changes
+		printf '%s\n' 'Kind: ablation' 'Issue: #1191' "Takes out: nothing -- harness-lifecycle-check.sh's, for checkall" \
+			'Run: --entry 6 120' 'Expect: ^never$' '' 'diff --git a/scripts/ablate.sh b/scripts/ablate.sh' \
+			'--- a/scripts/ablate.sh' '+++ b/scripts/ablate.sh' '@@ -1 +1 @@' "-no line of it, $1" '+another' \
+			> "$CK/tree/ablations/$1.patch"
+	}
+	ck_ask() {	# NAME: --check-all over the patches there now, its status in CRC
+		UROS_ABLATE_DIR="$CK/dir" "$CK/tree/scripts/ablate.sh" --check-all > "$CK/$1.out" 2>&1
+		CRC=$?
+		CSAID=$(grep -c '^ablate: ck-[a-z]*\.patch applies to ' "$CK/$1.out")
+		CLAST=$(sed -n 's/^ablate: \(.* patches of ablations\/ .*\)$/\1/p' "$CK/$1.out" | sed "s/ to [0-9a-f]* -- / to it -- /; s/ to [0-9a-f]*$/ to it/")
+	}
+	ck_say() {	# NAME WHAT STATUS SAID LAST
+		if [ $CRC = "$3" ] && [ "$CSAID" = "$4" ] && [ "$CLAST" = "$5" ]; then
+			say "checkall $1" "$2: exit $CRC, $CSAID said to apply, \"${CLAST:-no last line}\"" PASS
+		else
+			say "checkall $1" "$2: exit $CRC, $CSAID said to apply, \"${CLAST:-no last line}\", where exit $3, $4 and \"${5:-no last line}\" are asked ($CK/$1.out)" WRONG
+		fi
+	}
+	mkdir -p "$CK/dir"
+	for k in a c d e f h; do ck_patch "ck-$k" 'Kind: ablation'; done
+	ck_ask good
+	ck_say good "six patches that apply" 0 6 "all 6 patches of ablations/ still apply to it"
+	ck_rot ck-b
+	ck_rot ck-g
+	ck_ask rotted
+	ck_say rotted "two that do not among them" 2 6 \
+		"2 of the 8 patches of ablations/ no longer apply to it -- regenerate them: ck-b.patch ck-g.patch"
+	ck_patch ck-i 'Kind: neither'
+	ck_ask refused
+	if [ $CRC = 2 ] && [ -z "$CLAST" ] && grep -q "^ablate: .*/ck-i\.patch: its header has no 'Kind: ablation' or 'Kind: widen' line$" "$CK/refused.out"; then
+		say "checkall refused" "one with no Kind: as well: refused, 2, saying it, and no last line" PASS
+	else
+		say "checkall refused" "one with no Kind: as well: exit $CRC, \"${CLAST:-no last line}\", where 2, the refusal and no last line are asked ($CK/refused.out)" WRONG
+	fi
+	git -C "$REPO" worktree remove --force "$CK/tree" 2>/dev/null
+	git -C "$REPO" worktree prune 2>/dev/null
 fi
 
 # ── suiteruns ──────────────────────────────────────────────────────────

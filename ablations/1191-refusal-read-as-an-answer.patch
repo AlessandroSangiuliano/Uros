@@ -1,0 +1,21 @@
+Kind: ablation
+Issue: #1191
+Takes out: what tells a part of --check-all that refused a patch, and asked none after it, from one that asked all of its own: the last line counts the patches that no longer apply as if every one had been asked
+Script: scripts/harness-lifecycle-check.sh
+Script: --only
+Script: checkall
+Accel: tcg
+Expect: ^lifecycle: checkall refused: one with no Kind: as well: exit 2, "2 of the 9 patches .* -- WRONG$
+Note: the check asks a few patches of its own and boots nothing, so one accelerator asks it whole.
+
+diff --git a/scripts/ablate.sh b/scripts/ablate.sh
+--- a/scripts/ablate.sh
++++ b/scripts/ablate.sh
+@@ -262,7 +262,6 @@
+ 		echo "ablate: all ${#PATCHES[@]} patches of ablations/ still apply to $SHORT"
+ 		exit 0
+ 	fi
+-	! cat "$parts"/*.err | grep '^ablate: ' | grep -qv ' NO LONGER APPLIES to ' || exit 2
+ 	# #769: the answer, one line, each name once.  A widen is asked on its own
+ 	# and again under every patch over it, and an ablation whose hunks need its
+ 	# widen's lines fails with it and is named beside it, as ci/job.sh named

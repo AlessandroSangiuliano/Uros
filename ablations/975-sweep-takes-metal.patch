@@ -8,18 +8,13 @@ Expect: merge-test: ablations: the sweep of every patch does not plan, ablate\.s
 Note: -P boots nothing: it asks whether every patch applies and whether the sweep of every patch plans.  One accelerator says all of it.
 
 diff --git a/scripts/ci/job.sh b/scripts/ci/job.sh
-index 590baeda8..f07b25ef2 100755
 --- a/scripts/ci/job.sh
 +++ b/scripts/ci/job.sh
-@@ -321,10 +321,7 @@ if [ -n "$SWEEP" ]; then
- 			hdr=$(sed -n '/^diff --git /q;p' "$p")
- 			grep -qx 'Kind:[[:space:]]*ablation' <<< "$hdr" || continue
- 			grep -q '^Expect:' <<< "$hdr" || continue
--			if grep -q '^Machine:' <<< "$hdr"; then
--				METAL+=("$(basename "$p" .patch)")
--				continue
--			fi
-+			# 975-sweep-takes-metal: a patch judged on a machine's metal too
- 			if grep -q '^Host:' <<< "$hdr"; then
- 				HOSTED+=("$(basename "$p" .patch)")
- 				continue
+@@ -365,7 +365,6 @@
+ 			body { next }
+ 			/^Kind:[[:space:]]*ablation$/ { kind = 1 }
+ 			/^Expect:/ { expect = 1 }
+-			/^Machine:/ { machine = 1 }
+ 			/^Host:/ { host = 1 }
+ 			/^Run:[[:space:]]*[^-[:space:]]/ { person = 1 }
+ 			/^(Script|Screen):/ { script = 1 }
