@@ -2620,6 +2620,8 @@ arm_pipe_exec(void)
 	pid_t	pid[2];
 	int	fds[2], status[2], killed, others, i, ws, rs;
 
+	if (!program_is_there(45, "/musl_test"))	/* #1087 */
+		return;
 	if (pipe(fds) != 0) {
 		verdict(45, 0, "pipe failed, errno %d", errno);
 		return;

@@ -47,6 +47,7 @@
 #include <mach/mig_errors.h>      /* MIG_SERVER_DIED */
 #include <servers/netname.h>
 #include <servers/netname_defs.h>
+#include <servers/netname_wait.h>       /* vfs_wait_root() (#1153) */
 #include <pthread.h>
 #include <string.h>
 #include <stdlib.h>
@@ -706,6 +707,20 @@ vfs_stat(const char *path, vfs_stat_t *out)
         pthread_mutex_unlock(&vfs_lock);
     }
     return kr;
+}
+
+int
+vfs_wait_root(unsigned int limit_ms)
+{
+    mach_port_t port = MACH_PORT_NULL;
+    vfs_stat_t st;
+
+    if (netname_wait_mount_for(name_server_port, "/", limit_ms, &port)
+        != KERN_SUCCESS)
+        return VFS_ROOT_ABSENT;
+    /* The port is vfs_stat()'s to look up, and to keep in the mount cache. */
+    (void)mach_port_deallocate(mach_task_self(), port);
+    return vfs_stat("/", &st);
 }
 
 int

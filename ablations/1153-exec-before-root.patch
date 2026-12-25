@@ -1,0 +1,25 @@
+Kind: ablation
+Issue: #1153
+Over: 1153-widen-root-late.patch
+Takes out: cap_test asking for "/" before [42] and [44] load a program from it -- root_is_mounted() says yes without looking, as both arms took it before #1153
+Run: --entry 14 900 -smp 4
+Expect: cap_test: \[42\] WRONG — /hello_exec did not load: kr 0, result -1
+Expect: cap_test: \[44\] WRONG — /hello_exec did not load: kr 0, result -1
+
+diff --git a/uros/src/tests/cap_test/cap_test.c b/uros/src/tests/cap_test/cap_test.c
+index cbd903733..899d8814d 100644
+--- a/uros/src/tests/cap_test/cap_test.c
++++ b/uros/src/tests/cap_test/cap_test.c
+@@ -3499,12 +3499,6 @@ only_cap_server_gives_the_provisioning_port(void)
+ static int
+ root_is_mounted(unsigned int limit_ms)
+ {
+-    mach_port_t port = MACH_PORT_NULL;
+-
+-    if (netname_wait_mount_for(name_server_port, "/", limit_ms, &port)
+-        != KERN_SUCCESS)
+-        return 0;
+-    (void)mach_port_deallocate(mach_task_self(), port);
+     return 1;
+ }
+ 

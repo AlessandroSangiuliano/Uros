@@ -74,8 +74,8 @@
 #define XF_READ_CHUNK	5000u
 #define XF_MIX		0x9E3779B97F4A7C15ull
 
-/* How long ext_server may take to register its root, in 100 ms steps. */
-#define XF_WAIT_STEPS	1200u
+/* How long ext_server may take to register its root. */
+#define XF_WAIT_MS	120000u
 
 static const unsigned char xf_magic[8] = {
 	'U', 'R', 'O', 'S', 'X', 'F', 'T', '1'
@@ -140,43 +140,21 @@ xf_header(unsigned char *hdr, const char *writer)
  * ⚠️ It registers its mounts one at a time and only then enters its message
  * loop, so a lookup made between the first registration and the second would
  * find "/" and report /mnt/disk2 absent while it was on its way.  A longer
- * sleep would narrow that window; this closes it.  An RPC to the root mount is
- * answered by the loop, and the loop starts after the last mount is
- * registered -- so once vfs_stat("/") has returned, the set of mounts is the
- * one this boot will have.
+ * sleep would narrow that window; vfs_wait_root() closes it.
  */
 static int
 xf_wait_for_ext_server(void)
 {
-	netname_name_t	matched;
-	mach_port_t	port;
-	vfs_stat_t	st;
-	kern_return_t	kr;
-	unsigned int	step;
+	int	root = vfs_wait_root(XF_WAIT_MS);
 
-	for (step = 0; step < XF_WAIT_STEPS; step++) {
-		port = MACH_PORT_NULL;
-		matched[0] = '\0';
-		kr = netname_look_up_mount(name_server_port, "/", &port,
-					   matched);
-		if (kr == KERN_SUCCESS && port != MACH_PORT_NULL) {
-			(void)mach_port_deallocate(mach_task_self(), port);
-			break;
-		}
-		thread_switch(MACH_PORT_NULL, SWITCH_OPTION_WAIT, 100);
-	}
-	if (step == XF_WAIT_STEPS) {
+	if (root == VFS_ROOT_ABSENT)
 		printf("%s: WRONG — no \"/\" mount in the name server after "
 		       "%u s: ext_server never registered its root\n", tag,
-		       XF_WAIT_STEPS / 10);
-		return -1;
-	}
-	if (vfs_stat("/", &st) != 0) {
+		       XF_WAIT_MS / 1000);
+	else if (root != 0)
 		printf("%s: WRONG — \"/\" is registered and a stat of it "
-		       "failed: ext_server answers nothing\n", tag);
-		return -1;
-	}
-	return 0;
+		       "failed (%d): ext_server answers nothing\n", tag, root);
+	return root == 0 ? 0 : -1;
 }
 
 /*

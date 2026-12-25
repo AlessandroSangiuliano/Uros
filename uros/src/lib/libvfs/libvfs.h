@@ -99,6 +99,25 @@ int             vfs_stat(const char *path, vfs_stat_t *out);
 int             vfs_fstat(vfs_fd_t fd, vfs_stat_t *out);
 
 /*
+ * #1153: wait until "/" is served, for a program that starts before the
+ * filesystem and has something to do on it: at most `limit_ms' milliseconds
+ * for the mount, 0 to ask without waiting.
+ *
+ * SERVED, and not merely mounted.  ext_server checks its mounts in one after
+ * the other and only then runs its message loop, which is what answers: once a
+ * stat of "/" has come back the loop runs, and the mounts are the ones this
+ * boot will have (#498, #582).
+ *
+ * 0 when "/" is served; VFS_ROOT_ABSENT when nothing was mounted there in that
+ * time; otherwise the stat's reason, as vfs_stat() gives it.
+ *
+ * The limit is the mount's: the stat waits for a server that has checked in,
+ * as every call to it does.
+ */
+#define VFS_ROOT_ABSENT (-1)            /* no reason of vfs_stat()'s is */
+int             vfs_wait_root(unsigned int limit_ms);
+
+/*
  * #964: the entries of the directory open on `fd' -- vfs_open() of a
  * directory -- from *cookie on, 0 the first time: up to `max' of them into
  * `out'.  How many came, with *cookie set to where the next call goes on

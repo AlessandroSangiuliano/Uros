@@ -112,6 +112,7 @@
 #include <mach_init.h>			/* name_server_port */
 #include <servers/netname.h>
 #include <servers/netname_defs.h>	/* NETNAME_SUCCESS, netname_name_t */
+#include <servers/netname_wait.h>	/* netname_wait_mount_for() (#1153) */
 #include <libvfs.h>			/* the disk's pools, #964 */
 #include <mach/module_pool.h>		/* module_name_t */
 #include <libcap.h>			/* mach_cap_port */
@@ -462,35 +463,17 @@ start_chora(mach_port_t image_port, natural_t bdf, const char *class,
 	return KERN_SUCCESS;
 }
 
-/*
- * #964: whether "/" is mounted within CT_ROOT_WAIT_MS, on the name server's
- * word: netname_notify_mount(), and its one message, waited for with a bound.
- */
+/* #964: whether "/" is mounted within CT_ROOT_WAIT_MS. */
 static int
-root_served(void)
+root_mounted(void)
 {
-	netname_notify_msg_t	m;
-	mach_port_t		recv = MACH_PORT_NULL;
-	kern_return_t		kr;
-	int			ok = 0;
+	mach_port_t	port = MACH_PORT_NULL;
 
-	kr = mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE,
-				&recv);
-	if (kr == KERN_SUCCESS)
-		kr = netname_notify_mount(name_server_port, "/", recv);
-	if (kr == KERN_SUCCESS) {
-		memset(&m, 0, sizeof m);
-		kr = mach_msg(&m.head, MACH_RCV_MSG | MACH_RCV_TIMEOUT, 0,
-			      sizeof m, recv, CT_ROOT_WAIT_MS, MACH_PORT_NULL);
-		if (kr == KERN_SUCCESS) {
-			ok = (m.head.msgh_id == NETNAME_NOTIFY_MOUNT_MSID);
-			mach_msg_destroy(&m.head);
-		}
-	}
-	if (MACH_PORT_VALID(recv))
-		(void)mach_port_mod_refs(mach_task_self(), recv,
-					 MACH_PORT_RIGHT_RECEIVE, -1);
-	return ok;
+	if (netname_wait_mount_for(name_server_port, "/", CT_ROOT_WAIT_MS,
+				   &port) != KERN_SUCCESS)
+		return 0;
+	(void)mach_port_deallocate(mach_task_self(), port);
+	return 1;
 }
 
 /* #964: a file of the disk, whole, in memory of its own. */
@@ -613,7 +596,7 @@ run_the_arms(void)
 	card_found = 1;
 
 	/* [2]: the card's module is on the disk, read once "/" is served */
-	if (!root_served()) {
+	if (!root_mounted()) {
 		verdict(2, 0, "no \"/\" in %u s, and the card's module is on "
 			"the disk, which the HAL reads once \"/\" is served",
 			CT_ROOT_WAIT_MS / 1000);
