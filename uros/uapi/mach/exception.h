@@ -118,7 +118,8 @@
 
 #define EXC_MACH_SYSCALL	8	/* Mach system calls. */
 
-#define EXC_RPC_ALERT		9	/* RPC alert */
+		/* 9 was EXC_RPC_ALERT, for a thread of OSF's migrating RPC
+		 * whose client or server had been terminated (#1053). */
 
 /*
  *	Machine-independent exception behaviors
@@ -151,7 +152,6 @@
 #define EXC_MASK_BREAKPOINT		(1 << EXC_BREAKPOINT)
 #define EXC_MASK_SYSCALL		(1 << EXC_SYSCALL)
 #define EXC_MASK_MACH_SYSCALL		(1 << EXC_MACH_SYSCALL)
-#define EXC_MASK_RPC_ALERT		(1 << EXC_RPC_ALERT)
 
 #define EXC_MASK_ALL	(EXC_MASK_BAD_ACCESS |			\
 			 EXC_MASK_BAD_INSTRUCTION |		\
@@ -161,7 +161,6 @@
 			 EXC_MASK_BREAKPOINT |			\
 			 EXC_MASK_SYSCALL |			\
 			 EXC_MASK_MACH_SYSCALL |		\
-			 EXC_MASK_RPC_ALERT |			\
 			 EXC_MASK_MACHINE)
 
 

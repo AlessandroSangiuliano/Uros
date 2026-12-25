@@ -98,10 +98,38 @@
 #include <kern/lock.h>
 #include <kern/macro_help.h>
 #include <kern/zalloc.h>
+#include <mach/port.h>
 #include <ipc/ipc_types.h>
-#include <mach/ipc_common.h>	/* for ipc_object data defs */
+
+typedef natural_t ipc_object_refs_t;
+typedef natural_t ipc_object_bits_t;
+typedef natural_t ipc_object_type_t;
+
+typedef vm_offset_t ipc_kobject_t;	/* see kern/ipc_kobject.h */
+
+struct ipc_object {
+	ipc_object_refs_t io_references;
+	ipc_object_bits_t io_bits;
+};
 
 typedef struct ipc_object *ipc_object_t;
+
+/*
+ * What a port and a port set begin with.
+ *
+ * Code that holds one of the two and does not care which holds an
+ * ipc_object_t, and the pointers are cast back and forth: so the ipc_object
+ * is first here, and this is first in struct ipc_port and struct ipc_pset.
+ * The lock is here and not in the ipc_object, and io_lock() finds it by the
+ * same cast.
+ */
+typedef struct ipc_common {
+	struct ipc_object	ic_object;
+	ipc_kobject_t		ic_kobject;
+	struct rpc_subsystem	*ic_subsystem;
+	mach_port_t		ic_receiver_name;
+	decl_mutex_data(,	ic_lock)
+} *ipc_common_t;
 
 #define	IO_NULL			((ipc_object_t) 0)
 #define	IO_DEAD			((ipc_object_t) -1)
@@ -189,21 +217,14 @@ extern void	io_free(
 			unsigned int	otype,
 			ipc_object_t	object);
 
-/*
- * Here we depend on the ipc_object being first within the ipc_common_data,
- * which is first within the rpc_common_data, which in turn must be first
- * within any kernel data structure needing to lock an ipc_object
- * (ipc_port and ipc_pset).
- */
-
 #define io_lock_init(io) \
-	mutex_init(&((rpc_common_t)(io))->rcd_io_lock_data, ETAP_IPC_RPC)
+	mutex_init(&((ipc_common_t)(io))->ic_lock, ETAP_IPC_RPC)
 #define	io_lock(io) \
-	mutex_lock(&((rpc_common_t)(io))->rcd_io_lock_data)
+	mutex_lock(&((ipc_common_t)(io))->ic_lock)
 #define	io_lock_try(io) \
-	mutex_try(&((rpc_common_t)(io))->rcd_io_lock_data)
+	mutex_try(&((ipc_common_t)(io))->ic_lock)
 #define	io_unlock(io) \
-	mutex_unlock(&((rpc_common_t)(io))->rcd_io_lock_data)
+	mutex_unlock(&((ipc_common_t)(io))->ic_lock)
 
 
 #if	NCPUS > 1

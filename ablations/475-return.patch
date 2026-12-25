@@ -1,19 +1,19 @@
 Kind: ablation
 Issue: #475
-Takes out: act_machine_return() as a real return -- it panics again, so thread_terminate() of a thread stopped inside exception_raise() stops the machine
+Takes out: a terminated thread's end in special_handler() -- thread_terminate_self() is not called there, as when act_machine_return(), which called it until #1053, was a panic on x86-64 (#453), and thread_terminate() of a thread stopped inside exception_raise() stops the machine
 Run: --entry 14 600 -smp 4
-Expect: this machine has no RPC activation chain
+Expect: special_handler: a thread came back from its own end \(#475\)
 
-diff --git a/uros/src/mach_kernel/x86_64/thread/machine.c b/uros/src/mach_kernel/x86_64/thread/machine.c
-index f975f0ed..82c5b0ce 100644
---- a/uros/src/mach_kernel/x86_64/thread/machine.c
-+++ b/uros/src/mach_kernel/x86_64/thread/machine.c
-@@ -759,6 +759,8 @@ pcb_user_to_kernel(thread_act_t thr_act)
- void
- act_machine_return(kern_return_t code)
- {
-+	panic("act_machine_return(0x%x): this machine has no RPC "
-+	      "activation chain to return through (#453)", code);
+diff --git a/uros/src/mach_kernel/kern/thread_act.c b/uros/src/mach_kernel/kern/thread_act.c
+index c2c843046..7eb2e83e6 100644
+--- a/uros/src/mach_kernel/kern/thread_act.c
++++ b/uros/src/mach_kernel/kern/thread_act.c
+@@ -1387,8 +1387,6 @@ special_handler(
+ 	if (!cur_act->active) {
+ 		splx(s);
+ 		act_unlock_thread(cur_act);
+-		thread_terminate_self();
+-		/*NOTREACHED*/
+ 		panic("special_handler: a thread came back from its own end (#475)");
+ 	}
  
- 	/*
- 	 * The one caller passes KERN_TERMINATED and the name says why: an

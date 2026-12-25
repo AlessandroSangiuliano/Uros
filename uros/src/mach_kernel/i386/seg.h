@@ -175,7 +175,8 @@ struct fake_descriptor {
  * User descriptors for MACH - 32-bit flat address space
  */
 #define	USER_SCALL	0x07		/* system call gate */
-#define	USER_RPC	0x0f		/* mach rpc call gate */
+					/* 0x0f was USER_RPC, the call gate of
+					   OSF's migrating RPC (#1053) */
 #define	USER_CS		0x17		/* user code segment */
 #define	USER_DS		0x1f		/* user data segment */
 

@@ -135,7 +135,6 @@
 #include <cpus.h>
 #include <task_swapper.h>
 #include <mach/kern_return.h>
-#include <mach/alert.h>
 #include <kern/etap_macros.h>
 #include <kern/mach_param.h>
 #include <kern/zalloc.h>
@@ -144,7 +143,6 @@
 #include <kern/task.h>
 #include <kern/task_swap.h>
 #include <kern/thread_act.h>
-#include <kern/thread_pool.h>
 #include <kern/thread_switch.h>		/* #1072 */
 #include <kern/misc_protos.h>
 #include <kern/assert.h>
@@ -174,16 +172,10 @@ unsigned int	watchacts =	  0 /* WA_ALL */
 int act_free_swapin = 0;
 extern boolean_t thread_swap_unwire_stack;
 
-#if	THREAD_SWAP_UNWIRE_USER_STACK
-extern boolean_t thread_swap_unwire_user_stack;
-#else	/* THREAD_SWAP_UNWIRE_USER_STACK */
-#define thread_swap_unwire_user_stack	FALSE
-#endif	/* THREAD_SWAP_UNWIRE_USER_STACK */
-
 /*
  * Forward declarations for functions local to this file.
  */
-kern_return_t	act_abort( thread_act_t, int);
+kern_return_t	act_abort( thread_act_t );
 void		special_handler(ReturnHandler *, thread_act_t);
 void		nudge(thread_act_t);
 kern_return_t	act_set_state_locked(thread_act_t, int,
@@ -197,7 +189,6 @@ void		act_clr_apc(thread_act_t);
 void		act_user_to_kernel(thread_act_t);
 void		act_ulock_release_all(thread_act_t thr_act);
 
-kern_return_t	terminate_empty_act(thread_act_t);
 void		install_special_handler_locked(thread_act_t);
 
 zone_t		thr_act_zone;	/* x86-64's census reads its count (#749) */
@@ -216,7 +207,6 @@ thread_terminate(
 {
 	thread_t	thread;
 	task_t		task;
-	struct ipc_port	*iplock;
 	kern_return_t	ret = KERN_INVALID_ARGUMENT;
 #if	NCPUS > 1
 	boolean_t	held;
@@ -298,35 +288,17 @@ thread_terminate(
 	 */
 	ipc_thr_act_disable_act_locked(thr_act);
 
-	/*
-	 * Check for terminating an empty thread_act -- detach it from
-	 * its task, then deallocate its remaining refs here.
-	 */
-	if (thr_act->thread == THREAD_NULL) {
-		iplock = thr_act->pool_port;	/* remember for unlock call */
-		ret = terminate_empty_act( thr_act );
+	act_disable_task_locked(thr_act);
 
-		/*
-		 * Release locks individually. (`act_unlock_thread()'
-		 * will not work since `pool_port' field has changed.)
-		 *
-		 * 🔴 ONLY IF THERE IS ONE (#935).  act_lock_thread() locks the
-		 * pool_port when the activation has one, and a threadless
-		 * activation that never had a pool_port -- the one a failed
-		 * thread_create_in() now hands here -- has none, so this would
-		 * ip_unlock() a NULL port.  The AGRESSIVE_ABORT path above
-		 * guards it the same way.
-		 */
-		if (iplock != IP_NULL)
-			ip_unlock(iplock);
-		act_unlock(thr_act);
-	}
-	else {
-		assert(thr_act->active);
-		act_disable_task_locked(thr_act);
-		ret = act_abort(thr_act,FALSE);
-		act_unlock_thread(thr_act);
-	}
+	/*
+	 * There is no thread to abort when thread_create_in() failed late:
+	 * its caller gives the activation back here (#935).
+	 */
+	if (thr_act->thread == THREAD_NULL)
+		ret = KERN_SUCCESS;
+	else
+		ret = act_abort(thr_act);
+	act_unlock_thread(thr_act);
 
 	task_unlock(task);
 	} /* if (!thr_act->active) else */
@@ -343,39 +315,13 @@ thread_terminate(
 }
 
 /*
- * Called with empty thread activation and its pool port locked.
- * Activation is currently "active."
- * Task containing activation is also locked.
- * Returns the same way.
- */
-kern_return_t
-terminate_empty_act( thread_act_t thr_act ) {
-	/*
-	 * remove the activation from the pool port
-	 * (this prevents it from being used)
-	 */
-	if (thr_act->pool_port) {
-		act_locked_act_set_thread_pool(thr_act, IP_NULL);
-	}
-
-	/*
-	 * disassociate the thread from the task
-	 */
-	assert(thr_act->active);
-	act_disable_task_locked( thr_act );
-
-	return KERN_SUCCESS;
-}
-
-/*
  *	thread_hold:
  *
  *	Suspend execution of the specified thread.
  *	This is a recursive-style suspension of the thread, a count of
  *	suspends is maintained.
  *
- *	Called with thr_act locked "appropriately" for synchrony with
- *	RPC (see act_lock_thread()).  Returns same way.
+ *	Called with act_lock_thread()'s locks held.  Returns same way.
  */
 void
 thread_hold(
@@ -394,8 +340,7 @@ thread_hold(
  * Decrement internal suspension count for thr_act, setting thread
  * runnable when count falls to zero.
  *
- * Called with thr_act locked "appropriately" for synchrony
- * with RPC (see act_lock_thread()).
+ * Called with act_lock_thread()'s locks held.
  */
 void
 thread_release(
@@ -496,18 +441,17 @@ thread_resume(
 }
 
 /*
- * Already locked: all RPC-related locks for thr_act (see
- * act_lock_thread()).
+ * Already locked: act_lock_thread()'s locks.  A thread runs on one
+ * activation, its own (#1072), so the thread of an activation that is aborted
+ * is one that runs on it.
  */
 kern_return_t
-act_abort( thread_act_t thr_act, int chain_break )
+act_abort( thread_act_t thr_act )
 {
 	spl_t			spl;
-	thread_t		thread;
-	struct ipc_port		*iplock = thr_act->pool_port;
-	thread_act_t		orphan;
-	kern_return_t		kr;
 	etap_data_t		probe_data;
+
+	assert(thr_act->thread->top_act == thr_act);
 
 	/*
 	 * mark the activation for abort,
@@ -528,112 +472,18 @@ act_abort( thread_act_t thr_act, int chain_break )
 	thread_lock( thr_act->thread );
 
 	/*
-	 *  If the target thread activation is not the head... 
+	 * The thread has to be marked for abort and ripped out of any wait.
 	 */
-	if ( thr_act->thread->top_act != thr_act ) {
-#ifdef AGRESSIVE_ABORT
-		/* release state buffer for target's outstanding invocation */
-		if (unwind_invoke_state(thr_act) != KERN_SUCCESS) {
-			panic("unwind_invoke_state failure");
-		}
-
-		/* release state buffer for target's incoming invocation */
-		if (thr_act->lower != THR_ACT_NULL) {
-			if (unwind_invoke_state(thr_act->lower)
-			    != KERN_SUCCESS) {
-				panic("unwind_invoke_state failure");
-			}
-		}
-
-		/* unlink target thread activation from shuttle chain */
-		if ( thr_act->lower == THR_ACT_NULL ) {
-			/*
-			 * This is the root thread activation of the chain.
-			 * Unlink the root thread act from the bottom of
-			 * the chain.
-			 */
-			thr_act->higher->lower = THR_ACT_NULL;
-		} else {
-			/*
-			 * This thread act is in the middle of the chain.
-			 * Unlink the thread act from the middle of the chain.
-			 */
-			thr_act->higher->lower = thr_act->lower;
-			thr_act->lower->higher = thr_act->higher;
-
-			/* set the terminated bit for RPC return processing */
-			thr_act->lower->alerts |= SERVER_TERMINATED;
-		}
-
-		orphan = thr_act->higher;
-
-		/* remove the activation from its thread pool */
-		/* (note: this is okay for "rooted threads," too) */
-		act_locked_act_set_thread_pool(thr_act, IP_NULL);
-
-		/* (just to be thorough) release the IP lock */
-		if (iplock != IP_NULL) ip_unlock(iplock);
-
-		/* release one more reference for a rooted thread */
-		if (iplock == IP_NULL) act_locked_act_deallocate(thr_act);
-
-		/* Presumably, the only reference to this activation is
-		 * now held by the caller of this routine. */
-		assert(thr_act->ref_count == 1);
-#else /*AGRESSIVE_ABORT*/
-		/* If there is a lower activation in the RPC chain... */
-		if (thr_act->lower != THR_ACT_NULL) {
-			/* ...indicate the server activation was terminated */
-			thr_act->lower->alerts |= SERVER_TERMINATED;
-		}
-		/* Mark (and process) any orphaned activations */
-		orphan = thr_act->higher;
-#endif /*AGRESSIVE_ABORT*/
-
-		/* indicate client of orphaned chain has been terminated */
-		orphan->alerts |= CLIENT_TERMINATED;
-
-		/* 
-		 * Chase the chain, setting alert bits and installing
-		 * special handlers for each thread act.
-		 */
-		do {
-			orphan->alerts |= ORPHANED;
-			install_special_handler_locked(orphan);
-			orphan = orphan->higher;
-		} while (orphan != THR_ACT_NULL);
-
-		/*
-		 * Get attention of head of RPC chain.
-		 */
-		thread_unlock(thr_act->thread);
-		nudge(thr_act->thread->top_act);
-		splx(spl);
-		return (KERN_SUCCESS);
-	}
+	thr_act->thread->state |= TH_ABORT;
+	thread_unlock(thr_act->thread);
+	install_special_handler(thr_act);
+	nudge( thr_act );
 
 	/*
-	 * If the target thread is the end of the chain, the thread
-	 * has to be marked for abort and rip it out of any wait.
+	 * if it's waiting, clear it.
 	 */
-	if (thr_act->thread->top_act == thr_act) {
-	    thr_act->thread->state |= TH_ABORT;
-	    thread_unlock(thr_act->thread);
-	    install_special_handler(thr_act);
-	    nudge( thr_act );
-
-	    /*
-	     * if it's waiting, clear it.
-	     */
-	    if( thr_act->thread->state & TH_WAIT ){
+	if( thr_act->thread->state & TH_WAIT )
 		clear_wait(thr_act->thread, THREAD_INTERRUPTED, TRUE);
-		splx(spl);
-		return KERN_SUCCESS;
-	    }
-	}
-	else {
-		thread_unlock(thr_act->thread);
-	}
 	splx(spl);
 	return KERN_SUCCESS;
 }
@@ -662,7 +512,7 @@ thread_abort(
 		return KERN_NO_THREAD;
 	}
 
-	ret = act_abort( thr_act, FALSE );
+	ret = act_abort( thr_act );
 	act_unlock_thread( thr_act );
 	return ret;
 }
@@ -1079,8 +929,7 @@ act_init(void)
  * act_create	- Create a new activation in a specific task.
  */
 kern_return_t
-act_create(task_t task, vm_offset_t user_stack, vm_size_t stack_size,
-	   thread_act_t *new_act)
+act_create(task_t task, thread_act_t *new_act)
 {
 	thread_act_t thr_act;
 	int rc;
@@ -1102,8 +951,8 @@ act_create(task_t task, vm_offset_t user_stack, vm_size_t stack_size,
 
 #if	MACH_ASSERT
 	if (watchacts & WA_ACT_LNK)
-		printf("act_create(task=%p,stk=%lx,thr_act@%p=%p)\n",
-			task, (unsigned long) user_stack, new_act, thr_act);
+		printf("act_create(task=%p,thr_act@%p=%p)\n",
+			task, new_act, thr_act);
 #endif	/* MACH_ASSERT */
 
 	/* Start by zeroing everything; then init non-zero items only */
@@ -1117,15 +966,10 @@ act_create(task_t task, vm_offset_t user_stack, vm_size_t stack_size,
 	thr_act->task = task;
 	task_reference(task);
 	thr_act->active = 1;
-	thr_act->user_stack = user_stack;
-	thr_act->user_stack_size = stack_size;
 #if	THREAD_SWAPPER
 	thr_act->swap_state = TH_SW_IN;
 #if	MACH_ASSERT
 	thr_act->kernel_stack_swapped_in = TRUE;
-#if	THREAD_SWAP_UNWIRE_USER_STACK
-	thr_act->user_stack_swapped_in = TRUE;
-#endif	/* THREAD_SWAP_UNWIRE_USER_STACK */
 #endif	/* MACH_ASSERT */
 #endif	/* THREAD_SWAPPER */
 
@@ -1152,18 +996,8 @@ act_create(task_t task, vm_offset_t user_stack, vm_size_t stack_size,
 	 * If thr_act created in kernel-loaded task, alter its saved
 	 * state to so indicate
 	 */
-	if (task->kernel_loaded) {
+	if (task->kernel_loaded)
 		act_user_to_kernel(thr_act);
-		/*
-		 * If a user_stack was given, assume this is not a "base"
-		 * activation -- assert that it's fully kernel-loaded
-		 * already.
-		 */
-		if (user_stack) {
-			thr_act->kernel_loading = FALSE;
-			thr_act->kernel_loaded = TRUE;
-		}
-	}
 
 	/*
 	 * 🔴 NOT ON THE TASK'S LIST YET (#935).  The chaining moved to
@@ -1172,7 +1006,7 @@ act_create(task_t task, vm_offset_t user_stack, vm_size_t stack_size,
 	 * is discoverable through task->thr_acts only when it is whole.
 	 * Before, act_create() listed it here, with no thread; task_info(
 	 * TASK_THREAD_TIMES_INFO) and task_assign() walk that list and assert
-	 * a thread on every activation without a pool_port, and one caught a
+	 * a thread on every activation, and one caught a
 	 * half-built activation between here and the attach.  thr_acts.next is
 	 * NULL (bzero above), which act_disable_task_locked() reads as "not
 	 * listed", so an activation freed before it is listed unwinds
@@ -1199,10 +1033,8 @@ act_create(task_t task, vm_offset_t user_stack, vm_size_t stack_size,
 /*
  * act_free	- called when an thr_act's ref_count drops to zero.
  *
- * This can only happen when thread is zero (not in use),
- * thread_pool is zero (not attached to any thread_pool),
- * and active is false (terminated).  Called with act locked,
- * so that its shuttle pointer can be zeroed atomically.
+ * This can only happen when active is false (terminated).  Called
+ * with act locked, so that its shuttle pointer can be zeroed atomically.
  */
 #if	MACH_ASSERT
 int	dangerous_bzero = 1;	/* paranoia & safety */
@@ -1216,11 +1048,10 @@ act_free(thread_act_t thr_act)
 
 #if	MACH_ASSERT
 	if (watchacts & WA_EXIT)
-		printf("act_free(%p(%d)) thr=%p tsk=%p(%d) pport=%p%sactive\n",
+		printf("act_free(%p(%d)) thr=%p tsk=%p(%d)%sactive\n",
 			thr_act, thr_act->ref_count, thr_act->thread,
 			thr_act->task,
 			thr_act->task ? thr_act->task->ref_count : 0,
-			thr_act->pool_port,
 			thr_act->active ? " " : " !");
 #endif	/* MACH_ASSERT */
 
@@ -1255,7 +1086,6 @@ act_free(thread_act_t thr_act)
 #endif	/* THREAD_SWAPPER */
 
 	assert(!thr_act->active);
-	assert(!thr_act->pool_port);
 
 	act_machine_destroy(thr_act);
 	ipc_thr_act_disable(thr_act);
@@ -1290,145 +1120,10 @@ act_free(thread_act_t thr_act)
 	zfree(thr_act_zone, (vm_offset_t)thr_act);
 }
 
-/*
- * switch_act
- *
- * If a new activation is given, switch to it. If not,
- * switch to the lower activation (pop). Returns the old
- * activation. This is for RPC support.
- */
-thread_act_t
-switch_act( 
-	thread_act_t act)
-{
-	thread_t	thread;
-	thread_act_t	old, new;
-	unsigned	cpu;
-	processor_t	myprocessor;
-	
-	spl_t           s;
-
-	disable_preemption();
-
-	cpu = cpu_number();
-	thread  = current_thread();
-
-	/*
-	 *	Find the old and new activation for switch.
-	 */
-	old = thread->top_act;
-
-	if (act) {
-		task_t		new_task;
-
-		new = act;
-                new->thread = thread;
-		/* If we're switching into a task that has a higher priority
-		   or a more real-time scheduling policy than us, temporarily
-		   assume its priority and policy.  Save the old values in
-		   the old activation, with a stamp so we don't attempt to
-		   restore them if the thread's priority has been explicitly
-		   altered in the meantime.  */
-		new_task = new->task;
-		if (new_task->policy > thread->policy
-		    || new_task->priority < thread->priority) {
-		    if (!mutex_try(&new_task->lock)) {
-			act_unlock_thread(new);
-        		enable_preemption();
-			task_lock(new_task);
-			act_lock_thread(new);
-			disable_preemption();
-			cpu = cpu_number();
-		    }
-		    if (new_task->policy > thread->policy
-			|| new_task->priority < thread->priority) {
-			old->saved_policy = thread->policy;
-			old->saved_base_priority = thread->priority;
-			old->saved_sched_change_stamp =
-			    thread->sched_change_stamp;
-			thread->policy = new_task->policy;
-			thread->priority = new_task->priority;
-			compute_priority(thread, FALSE);
-
-			/* Do we still deserve the CPU ? */
-			myprocessor = current_processor();
-			if (csw_needed(thread, myprocessor)) {
-				ast_on(cpu_number(),
-				       (myprocessor->first_quantum ?
-					AST_BLOCK :
-					AST_QUANTUM));
-			}
-		    }
-		    task_unlock(new_task);
-		}
-	}
-	else {
-		new = old->lower;
-		/* If we assumed the priority of the task we had switched
-		   into, put back the previous values.  */
-		if (new->saved_sched_change_stamp ==
-			thread->sched_change_stamp) {
-		    int priority;
-
-		    new->saved_sched_change_stamp = 0;
-		    thread->policy = new->saved_policy;
-		    priority = new->saved_base_priority;
-		    if (priority < thread->max_priority)
-			priority = thread->max_priority;
-		    if (thread->depress_priority < 0)
-			thread->priority = priority;
-		    else
-			thread->depress_priority = priority;
-		    compute_priority(thread, TRUE);
-		    /* Note that we deliberately do not reschedule here,
-		       even though the loss of priority may mean that we
-		       are no longer the (or a) highest-priority thread.
-		       Tests showed that we incurred a significant penalty
-		       under heavy load by rescheduling.  */
-
-		    /* Do we still deserve the CPU ? */
-		    myprocessor = current_processor();
-		    if (csw_needed(thread, myprocessor)) {
-			    ast_on(cpu_number(),
-				   (myprocessor->first_quantum ?
-				    AST_BLOCK :
-				    AST_QUANTUM));
-		    }
-		}
-	}
-
-	assert(new != THR_ACT_NULL);
-#if     THREAD_SWAPPER
-	assert(new->swap_state != TH_SW_OUT &&
-	       new->swap_state != TH_SW_COMING_IN);
-#endif	/* THREAD_SWAPPER */
-
-	/*
-	 *	Switch the vm, ast and pcb context. 
-	 */
-        assert(cpu_data[cpu].active_thread == thread);
-	active_kloaded[cpu] = (new->kernel_loaded) ? new : 0;
-
-	machine_switch_act(thread, old, new, cpu);
-
-	/*
-	 *	Push or pop an activation on the chain.
-	 */
-	if (act) 
-		act_attach(new, thread, 0);
-	else 
-		act_detach(old);
-
-        enable_preemption();
-
-	return(old);
-}
-
 #if	UROS_DEVELOPMENT
 /*
- * What thread_activation_check() (kern/thread_switch.h) found, said with all it
- * read: which of the five is wrong says what was done to the thread, and the
- * other four say what was not (#1072).
+ * What thread_activation_check() (kern/thread_switch.h) found, said with what it
+ * read (#1072).
  */
 void
 thread_activation_wrong(
@@ -1443,139 +1138,28 @@ thread_activation_wrong(
 		      "active %d (#1072)", thread, field, thread->state,
 		      (long) thread->ref_count, thread->active);
 	panic("a processor is switching to thread %p, whose activation %p is not "
-	      "its own alone: %s -- the activation's thread %p, lower %p, higher "
-	      "%p, pool_port %p; the thread's state 0x%x (#1072)",
-	      thread, act, field, act->thread, act->lower, act->higher,
-	      act->pool_port, thread->state);
+	      "its own: %s -- the activation's thread %p; the thread's state 0x%x "
+	      "(#1072)", thread, act, field, act->thread, thread->state);
 }
 #endif	/* UROS_DEVELOPMENT */
 
 /*
- * act_attach	- Attach an thr_act to the top of a thread ("push the stack").
+ * Lock an activation and its thread's rpc_lock().  Called with nothing
+ * locked.  The two orders meet here -- an activation first, a thread first
+ * in thread_lock_act() -- so the second lock is tried and, taken, the first
+ * is let go.
  *
- * The thread_shuttle must be either the current one or a brand-new one.
- * Assumes the thr_act is active but not in use, also, that if it is
- * attached to an thread_pool (i.e. the thread_pool pointer is nonzero),
- * the thr_act has already been taken off the thread_pool's list.
- *
- * Already locked: thr_act plus "appropriate" thread-related locks
- * (see act_lock_thread()).
- */
-void 
-act_attach(
-	thread_act_t	thr_act,
-	thread_t	thread,
-	unsigned	init_alert_mask)
-{
-        thread_act_t    lower;
-
-#if	MACH_ASSERT
-	assert(thread == current_thread() || thread->top_act == THR_ACT_NULL);
-	if (watchacts & WA_ACT_LNK)
-		printf("act_attach(thr_act %p(%d) thread %p(%ld) mask %d)\n",
-		       thr_act, thr_act->ref_count, thread, thread->ref_count,
-		       init_alert_mask);
-#endif	/* MACH_ASSERT */
-
-	/* 
-	 *	Chain the thr_act onto the thread's thr_act stack.  
-	 *	Set mask and auto-propagate alerts from below.
-	 */
-	thr_act->thread = thread;
-	thr_act->higher = THR_ACT_NULL;  /*safety*/
-	thr_act->alerts = 0;
-	thr_act->alert_mask = init_alert_mask;
-	lower = thr_act->lower = thread->top_act;
-
-        if (lower != THR_ACT_NULL) {
-                lower->higher = thr_act;
-                thr_act->alerts = (lower->alerts & init_alert_mask);
-        }
-
-	thread->top_act = thr_act;
-}
-
-/*
- * 	act_detach	
- *
- *	Remove the current thr_act from the top of the current thread, i.e.
- *	"pop the stack". Assumes already locked: thr_act plus "appropriate"
- * 	thread-related locks (see act_lock_thread).
- */
-void 
-act_detach(
-	thread_act_t	cur_act)
-{
-	thread_t	cur_thread = cur_act->thread;
-
-#if	MACH_ASSERT
-	if (watchacts & (WA_EXIT|WA_ACT_LNK))
-		printf("act_detach: thr_act %p(%d), thrd %p(%ld) task=%p(%d)\n",
-		       cur_act, cur_act->ref_count,
-		       cur_thread, cur_thread->ref_count,
-		       cur_act->task,
-		       cur_act->task ? cur_act->task->ref_count : 0);
-#endif	/* MACH_ASSERT */
-
-	/* Unlink the thr_act from the thread's thr_act stack */
-	cur_thread->top_act = cur_act->lower;
-	cur_act->thread = 0;
-
-	thread_pool_put_act(cur_act);
-
-	/*
-	 * 🔥 Unconditional (#485).  These were inside `#if MACH_ASSERT\', and
-	 * `higher\'/`lower\' are the activation stack's own links, read from 55
-	 * places that are not.  Clearing them only when assertions are built
-	 * means a build without them leaves stale pointers in a live
-	 * structure -- a behaviour difference between two kernels, not a check
-	 * that stops being made.
-	 */
-	cur_act->lower = cur_act->higher = THR_ACT_NULL;
-	if (cur_thread->top_act)
-		cur_thread->top_act->higher = THR_ACT_NULL;
-
-	return;
-}
-
-
-/*
- * Synchronize a thread operation with RPC.  Called with nothing
- * locked.   Returns with thr_act locked, plus one of four
- * combinations of other locks held:
- *	none - for new activation not yet associated with thread_pool
- *		or shuttle
- *	rpc_lock(thr_act->thread) only - for base activation (one
- *		without pool_port)
- *	ip_lock(thr_act->pool_port) only - for empty activation (one
- *		with no associated shuttle)
- *	both locks - for "active" activation (has shuttle, lives
- *		on thread_pool)
- * If thr_act has an associated shuttle, this function returns
- * its address.  Otherwise it returns zero.
+ * Returns the thread, or zero for an activation that has none: a brand-new
+ * one, or one whose thread_create_in() failed.
  */
 thread_t
 act_lock_thread(
 	thread_act_t thr_act)
 {
-	ipc_port_t pport;
-
-	/*
-	 * Allow the shuttle cloning code (q.v., when it
-	 * exists :-}) to obtain ip_lock()'s while holding
-	 * an rpc_lock().
-	 */
 	while (1) {
 		act_lock(thr_act);
-		pport = thr_act->pool_port;
-		if (!pport || ip_lock_try(pport)) {
-			if (!thr_act->thread)
-				break;
-			if (rpc_lock_try(thr_act->thread))
-				break;
-			if (pport)
-				ip_unlock(pport);
-		}
+		if (!thr_act->thread || rpc_lock_try(thr_act->thread))
+			break;
 		act_unlock(thr_act);
 		mutex_pause();
 	}
@@ -1583,24 +1167,20 @@ act_lock_thread(
 }
 
 /*
- * Unsynchronize with RPC (i.e., undo an act_lock_thread() call).
- * Called with thr_act locked, plus thread locks held that are
- * "correct" for thr_act's state.  Returns with nothing locked.
+ * Undo an act_lock_thread() call.  Returns with nothing locked.
  */
 void
 act_unlock_thread(thread_act_t	thr_act)
 {
 	if (thr_act->thread)
 		rpc_unlock(thr_act->thread);
-	if (thr_act->pool_port)
-		ip_unlock(thr_act->pool_port);
 	act_unlock(thr_act);
 }
 
 /*
- * Synchronize with RPC given a pointer to a shuttle (instead of an
- * activation).  Called with nothing locked; returns with all
- * "appropriate" thread-related locks held (see act_lock_thread()).
+ * act_lock_thread() given the thread instead of its activation.  Called with
+ * nothing locked; returns the activation, or zero for a thread the reaper has
+ * taken it from (#749), with both locks held.
  */
 thread_act_t
 thread_lock_act(
@@ -1611,41 +1191,23 @@ thread_lock_act(
 	while (1) {
 		rpc_lock(thread);
 		thr_act = thread->top_act;
-		if (!thr_act)
+		if (!thr_act || act_lock_try(thr_act))
 			break;
-		if (!act_lock_try(thr_act)) {
-			rpc_unlock(thread);
-			mutex_pause();
-			continue;
-		}
-		if (thr_act->pool_port &&
-			!ip_lock_try(thr_act->pool_port)) {
-			rpc_unlock(thread);
-			act_unlock(thr_act);
-			mutex_pause();
-			continue;
-		}
-		break;
+		rpc_unlock(thread);
+		mutex_pause();
 	}
 	return (thr_act);
 }
 
 /*
- * Unsynchronize with RPC starting from a pointer to a shuttle.
- * Called with RPC-related locks held that are appropriate to
- * shuttle's state; any activation is also locked.
+ * Undo a thread_lock_act() call.
  */
 void
 thread_unlock_act(
 	thread_t	thread)
 {
-	thread_act_t 	thr_act;
-
-	if (thr_act = thread->top_act) {
-		if (thr_act->pool_port)
-			ip_unlock(thr_act->pool_port);
-		act_unlock(thr_act);
-	}
+	if (thread->top_act)
+		act_unlock(thread->top_act);
 	rpc_unlock(thread);
 }
 
@@ -1654,7 +1216,7 @@ thread_unlock_act(
  *	Install the special returnhandler that handles suspension and
  *	termination, if it hasn't been installed already.
  *
- * Already locked: RPC-related locks for thr_act, but not
+ * Already locked: act_lock_thread()'s locks, but not the
  * scheduling lock (thread_lock()) of the associated thread.
  */
 void
@@ -1690,7 +1252,7 @@ install_special_handler(
  * install_special_handler_locked
  *	Do the work of installing the special_handler.
  *
- * Already locked: RPC-related locks for thr_act, plus the
+ * Already locked: act_lock_thread()'s locks, plus the
  * scheduling lock (thread_lock()) of the associated thread.
  */
 void
@@ -1727,158 +1289,6 @@ install_special_handler_locked(
 }
 
 /*
- * act_set_thread_pool	- Assign an activation to a specific thread_pool.
- * Fails if the activation is already assigned to another pool.
- * If thread_pool == 0, we remove the thr_act from its thread_pool.
- *
- * Called the port containing thread_pool already locked.
- * Returns the same way.
- */
-kern_return_t act_set_thread_pool(
-	thread_act_t	thr_act,
-	ipc_port_t	pool_port)
-{
-	thread_pool_t	thread_pool = NULL;
-
-#if	MACH_ASSERT
-	if (watchacts & WA_ACT_LNK)
-		printf("act_set_thread_pool: %p(%d) -> %p\n",
-			thr_act, thr_act->ref_count, thread_pool);
-#endif	/* MACH_ASSERT */
-
-	if (pool_port == 0) {
-		thread_act_t *lact;
-
-		if (thr_act->pool_port == 0)
-			return KERN_SUCCESS;
-		thread_pool = &thr_act->pool_port->ip_thread_pool;
-
-		for (lact = &thread_pool->thr_acts; *lact;
-					lact = &((*lact)->thread_pool_next)) {
-			if (thr_act == *lact) {
-				*lact = thr_act->thread_pool_next;
-				break;
-			}
-		}
-		act_lock(thr_act);
-		thr_act->pool_port = 0;
-		thr_act->thread_pool_next = 0;
-		act_unlock(thr_act);
-		act_deallocate(thr_act);
-		return KERN_SUCCESS;
-	}
-	if (thr_act->pool_port != pool_port) {
-		thread_pool = &pool_port->ip_thread_pool;
-		if (thr_act->pool_port != 0) {
-#if	MACH_ASSERT
-			if (watchacts & WA_ACT_LNK)
-			    printf("act_set_thread_pool found %p!\n",
-							thr_act->pool_port);
-#endif	/* MACH_ASSERT */
-			return(KERN_FAILURE);
-		}
-		act_lock(thr_act);
-		thr_act->pool_port = pool_port;
-
-		/* The pool gets a ref to the activation -- have
-		 * to inline operation because thr_act is already
-		 * locked.
-		 */
-		act_locked_act_reference(thr_act);
-
-		/* If it is available,
-		 * add it to the thread_pool's available-activation list.
-		 */
-		if ((thr_act->thread == 0) && (thr_act->suspend_count == 0)) {
-			thr_act->thread_pool_next = thread_pool->thr_acts;
-			pool_port->ip_thread_pool.thr_acts = thr_act;
-			if (thread_pool->waiting)
-				thread_pool_wakeup(thread_pool);
-		}
-		act_unlock(thr_act);
-	}
-
-	return KERN_SUCCESS;
-}
-
-/*
- * act_locked_act_set_thread_pool- Assign activation to a specific thread_pool.
- * Fails if the activation is already assigned to another pool.
- * If thread_pool == 0, we remove the thr_act from its thread_pool.
- *
- * Called the port containing thread_pool already locked.
- * Also called with the thread activation locked.
- * Returns the same way.
- *
- * This routine is the same as `act_set_thread_pool()' except that it does
- * not call `act_deallocate(),' which unconditionally tries to obtain the
- * thread activation lock.
- */
-kern_return_t act_locked_act_set_thread_pool(
-	thread_act_t	thr_act,
-	ipc_port_t	pool_port)
-{
-	thread_pool_t	thread_pool = NULL;
-
-#if	MACH_ASSERT
-	if (watchacts & WA_ACT_LNK)
-		printf("act_set_thread_pool: %p(%d) -> %p\n",
-			thr_act, thr_act->ref_count, thread_pool);
-#endif	/* MACH_ASSERT */
-
-	if (pool_port == 0) {
-		thread_act_t *lact;
-
-		if (thr_act->pool_port == 0)
-			return KERN_SUCCESS;
-		thread_pool = &thr_act->pool_port->ip_thread_pool;
-
-		for (lact = &thread_pool->thr_acts; *lact;
-					lact = &((*lact)->thread_pool_next)) {
-			if (thr_act == *lact) {
-				*lact = thr_act->thread_pool_next;
-				break;
-			}
-		}
-
-		thr_act->pool_port = 0;
-		thr_act->thread_pool_next = 0;
-		act_locked_act_deallocate(thr_act);
-		return KERN_SUCCESS;
-	}
-	if (thr_act->pool_port != pool_port) {
-		thread_pool = &pool_port->ip_thread_pool;
-		if (thr_act->pool_port != 0) {
-#if	MACH_ASSERT
-			if (watchacts & WA_ACT_LNK)
-			    printf("act_set_thread_pool found %p!\n",
-							thr_act->pool_port);
-#endif	/* MACH_ASSERT */
-			return(KERN_FAILURE);
-		}
-		thr_act->pool_port = pool_port;
-
-		/* The pool gets a ref to the activation -- have
-		 * to inline operation because thr_act is already
-		 * locked.
-		 */
-		act_locked_act_reference(thr_act);
-
-		/* If it is available,
-		 * add it to the thread_pool's available-activation list.
-		 */
-		if ((thr_act->thread == 0) && (thr_act->suspend_count == 0)) {
-			thr_act->thread_pool_next = thread_pool->thr_acts;
-			pool_port->ip_thread_pool.thr_acts = thr_act;
-			if (thread_pool->waiting)
-				thread_pool_wakeup(thread_pool);
-		}
-	}
-
-	return KERN_SUCCESS;
-}
-
-/*
  * Activation control support routines internal to this file:
  */
 
@@ -1887,8 +1297,6 @@ kern_return_t act_locked_act_set_thread_pool(
  *
  * This is called by system-dependent code when it detects that
  * thr_act->handlers is non-null while returning into user mode.
- * Activations linked onto an thread_pool always have null thr_act->handlers,
- * so RPC entry paths need not check it.
  */
 void act_execute_returnhandlers(
 	void)
@@ -1954,13 +1362,7 @@ special_handler(
 	thread_act_t	cur_act)
 {
 	spl_t		s;
-	thread_t	lthread;
 	thread_t	thread = act_lock_thread(cur_act);
-	unsigned	alert_bits;
-	exception_data_type_t
-			codes[EXCEPTION_CODE_MAX];
-	kern_return_t	kr;
-	kern_return_t	exc_kr;
 
 	assert(thread != THREAD_NULL);
 #if	MACH_ASSERT
@@ -1972,95 +1374,26 @@ special_handler(
 	s = splsched();
 
 	/*
-	 * If someone has killed this invocation,
-	 * invoke the return path with a terminated exception.
+	 * If someone has terminated this activation, its thread ends here.
+	 *
+	 * Every blocking crossing arrives here: exception_raise() waiting for
+	 * a debugger's reply, a user thread asleep in mach_msg, a device
+	 * read.  All of them are reachable from ring 3 by a task holding a
+	 * thread port, so this is what a user program can ask for on purpose
+	 * (#475).
 	 */
 	if (!cur_act->active) {
 		splx(s);
 		act_unlock_thread(cur_act);
-		act_machine_return(KERN_TERMINATED);
+		thread_terminate_self();
+		/*NOTREACHED*/
+		panic("special_handler: a thread came back from its own end (#475)");
 	}
 
 	thread_lock(thread);
 	thread->state &= ~TH_ABORT;	/* clear any aborts */
 	thread_unlock(thread);
 	splx(s);
-
-	/* strip server terminated bit */
-	alert_bits = cur_act->alerts & (~SERVER_TERMINATED);
-
-	/* clear server terminated bit */
-	cur_act->alerts &= ~SERVER_TERMINATED;
-
-	if ( alert_bits ) {
-		/*
-		 * currently necessary to coordinate with the exception 
-		 * code -fdr
-		 */
-		act_unlock_thread(cur_act);
-
-		/* upcall exception/alert port */
-		codes[0] = alert_bits;
-
-		/*
-		 * Exception makes a lot of assumptions. If there is no
-		 * exception handler or the exception reply is broken, the 
-		 * thread will be terminated and exception will not return. If
-		 * we decide we don't like that behavior, we need to check
-		 * for the existence of an exception port before we call 
-		 * exception.
-		 */
-		exc_kr = alert_exception( EXC_RPC_ALERT, codes, 1 );
-
-		/* clear the orphaned indication */
-		cur_act->alerts &= ~ORPHANED;
-
-		/* if this orphaned activation should be terminated... */
-		if (exc_kr == KERN_RPC_TERMINATE_ORPHAN) {
-			/*
-			 * ... terminate the activation
-			 *
-			 * This is done in two steps.  First, the activation is
-			 * disabled (prepared for termination); second, the
-			 * `special_handler()' is executed again -- this time
-			 * to terminate the activation.
-			 * (`act_disable_task_locked()' arranges for the
-			 * additional execution of the `special_handler().')
-			 */
-
-#if	THREAD_SWAPPER
-			thread_swap_disable(cur_act);
-#endif	/* THREAD_SWAPPER */
-
-			/* acquire appropriate locks */
-			task_lock(cur_act->task);
-			act_lock_thread(cur_act);
-
-			/* detach the activation from its task */
-			kr = act_disable_task_locked(cur_act);
-			assert( kr == KERN_SUCCESS );
-
-			/* release locks */
-			task_unlock(cur_act->task);
-		}
-		else {
-			/* acquire activation lock again (released below) */
-			act_lock_thread(cur_act);
-			s = splsched();
-			thread_lock(thread);
-			if (thread->depress_priority == -2) {
-				/* We were temporarily undepressed by
-				 * install_special_handler; restore priority
-				 * depression.
-				 */
-				thread->depress_priority = thread->priority;
-				thread->priority = DEPRESSPRI;
-				thread->sched_pri = DEPRESSPRI;
-			}
-			thread_unlock(thread);
-			splx(s);
-		}
-	}
 
 	/*
 	 * If we're suspended, go to sleep and wait for someone to wake us up.
@@ -2141,7 +1474,8 @@ nudge(thread_act_t	thr_act)
 #endif	/* MACH_ASSERT */
 
 	/*
-	 * Don't need to do anything at all if this thr_act isn't the topmost.
+	 * Nothing to wake with no thread behind it yet, or once the reaper has
+	 * taken the activation off its thread (#749).
 	 */
 	if (thr_act->thread && thr_act->thread->top_act == thr_act) {
 		/*
@@ -2182,7 +1516,7 @@ act_user_to_kernel(
 }
 
 /*
- * Already locked: thr_act->task, RPC-related locks for thr_act
+ * Already locked: thr_act->task, and act_lock_thread()'s locks
  *
  * Detach an activation from its task, and prepare it to terminate
  * itself.
@@ -2201,13 +1535,10 @@ act_disable_task_locked(
 
 #if	MACH_ASSERT
 	if (watchacts & WA_EXIT) {
-		printf("act_%p: act_disable_tl(thr_act=%p(%d))%sactive task=%p(%d)",
+		printf("act_%p: act_disable_tl(thr_act=%p(%d))%sactive task=%p(%d)\n",
 			       current_act(), thr_act, thr_act->ref_count,
 			       (thr_act->active ? " " : " !"),
 			       thr_act->task, thr_act->task? thr_act->task->ref_count : 0);
-		if (thr_act->pool_port)
-			printf(", pool_port %p", thr_act->pool_port);
-		printf("\n");
 		(void) dump_act(thr_act);
 	}
 #endif	/* MACH_ASSERT */
@@ -2228,8 +1559,7 @@ act_disable_task_locked(
 		 * Thread is supposed to be unswappable by now...
 		 */
 		assert(thr_act->swap_state == TH_SW_UNSWAPPABLE ||
-		       !(thread_swap_unwire_stack ||
-			 thread_swap_unwire_user_stack));
+		       !thread_swap_unwire_stack);
 #endif	/* THREAD_SWAPPER */
 		task->res_act_count--;
 		mutex_unlock(&task->act_list_lock);
@@ -2266,45 +1596,6 @@ act_disable_task_locked(
 	}
 
 	return(KERN_SUCCESS);
-}
-
-/*
- * act_alert	- Register an alert from this activation.
- *
- * Each set bit is propagated upward from (but not including) this activation,
- * until the top of the chain is reached or the bit is masked.
- */
-kern_return_t
-act_alert(thread_act_t thr_act, unsigned alerts)
-{
-	thread_t thread = act_lock_thread(thr_act);
-
-#if	MACH_ASSERT
-	if (watchacts & WA_ACT_LNK)
-		printf("act_alert %p: %x\n", thr_act, alerts);
-#endif	/* MACH_ASSERT */
-
-	if (thread) {
-		thread_act_t act_up = thr_act;
-		while ((alerts) && (act_up != thread->top_act)) {
-			act_up = act_up->higher;
-			alerts &= act_up->alert_mask;
-			act_up->alerts |= alerts;
-		}
-		/*
-		 * XXXX If we reach the top, and it is blocked in glue
-		 * code, do something to kick it.  XXXX
-		 */
-	}
-	act_unlock_thread(thr_act);
-
-	return KERN_SUCCESS;
-}
-
-kern_return_t act_alert_mask(thread_act_t thr_act, unsigned alert_mask)
-{
-	panic("act_alert_mask NOT YET IMPLEMENTED\n");
-	return KERN_SUCCESS;
 }
 
 typedef struct GetSetState {

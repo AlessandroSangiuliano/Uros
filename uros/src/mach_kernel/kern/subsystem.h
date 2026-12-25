@@ -50,8 +50,10 @@
 #define subsystem_lock_try(subsys)	simple_lock_try(&(subsys)->lock)
 
 /*
- *	A subsystem describes a set of server routines that can be invoked by
- *	mach_rpc() on the ports that are registered with the subsystem.
+ *	A subsystem describes a set of server routines, those that OSF's
+ *	migrating RPC could call on the ports registered with it.  That RPC is
+ *	gone (#1053), and nothing calls a routine by the description now: a
+ *	port takes a reference to its subsystem and gives it back.
  *	See struct rpc_subsystem in mach/rpc.h, for more details.
  */
 struct subsystem {

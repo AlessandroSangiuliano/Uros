@@ -346,7 +346,6 @@
 #include <mach/task_info.h>
 #include <mach/task_special_ports.h>
 #include <mach/mach_types.h>
-#include <mach/machine/rpc.h>
 #include <ipc/ipc_space.h>
 #include <ipc/ipc_entry.h>
 #include <kern/mach_param.h>
@@ -421,27 +420,6 @@ task_identity_new(void)
 	t.val[1] = (unsigned int)(id >> 32);
 	return t;
 }
-
-/*
- * Define glue vector used by short-circuited RPC, and a pointer
- * to it.
- *
- * Only on a machine that has the short-circuited path at all (#453).  The
- * glue is what lets a collocated server -- one linked into the kernel's own
- * address space -- be entered by a stack switch instead of a message, and a
- * machine without an RPC trap has nothing to enter that way.
- */
-#if	MACHINE_RPC_GLUE
-static struct rpc_glue_vector _rpc_glue_vector_data = {
-	machine_rpc_simple,	/* migrate shuttle to server */
-	klcopyin,		/* short-circuit server copyin */
-	klcopyout,		/* short-circuit server copyout */
-	klcopyinstr,		/* short-circuit server klcopyinstr */
-	klthread_switch,	/* short-circuit user thread_switch */
-	klthread_depress_abort,	/* short-circuit user thread_depress_abort */
-};
-rpc_glue_vector_t _rpc_glue_vector = &_rpc_glue_vector_data;
-#endif	/* MACHINE_RPC_GLUE */
 
 /* Forwards */
 
@@ -567,7 +545,6 @@ kernel_task_create(
 #else	/* __x86_64__ */
 	kern_return_t		retval;
 	task_t			new_task;
-	task_user_data_data_t	user_data;
 	vm_map_t		old_map;
 
 	/*
@@ -620,20 +597,6 @@ kernel_task_create(
 			return (retval);
 		}
 		vm_map_deallocate(old_map);
-#if	MACHINE_RPC_GLUE
-		user_data.user_data = (void *)_rpc_glue_vector;
-		(void)task_set_info(new_task,
-				    TASK_USER_DATA,
-				    (task_info_t)&user_data,
-				    TASK_USER_DATA_COUNT);
-#endif	/* MACHINE_RPC_GLUE */
-		/*
-		 * Nothing is published where there is no glue, and that is the
-		 * case libmach already handles: mach_init() reads TASK_USER_DATA
-		 * and, finding it unset, points _rpc_glue_vector at its own slot.
-		 * The fallback is not new code -- it is the path taken today by
-		 * any task the kernel did not reach in time.
-		 */
 		*child_task = new_task;
 	}
 
@@ -1090,8 +1053,8 @@ task_terminate(
 		 *	Check if current thread_act or task is being terminated.
 		 *
 		 *	#380: do NOT act_lock_thread(cur_thr_act) here.  Taking the
-		 *	current RPC thread's activation/rpc lock while already holding
-		 *	BOTH task locks nests the act-lock chain under the victim's
+		 *	current thread's activation and rpc locks while already holding
+		 *	BOTH task locks nests the two under the victim's
 		 *	task lock; against the concurrent teardown of the victim's own
 		 *	threads this deadlocks intermittently -- act_lock_thread()
 		 *	spins forever in mutex_pause() (the SMP task_terminate hang hit
@@ -1847,14 +1810,7 @@ task_info(
 
 		    thread = act_lock_thread(thr_act);
 
-		    /* Skip empty threads and threads that have migrated
-		     * into this task:
-		     */
-		    if (thr_act->pool_port) {
-			act_unlock_thread(thr_act);
-			continue;
-		    }
-		    assert(thread);	/* Must have thread, if no thread_pool*/
+		    assert(thread);	/* listed with its thread (#935) */
 		    s = splsched();
 		    thread_lock(thread);
 
@@ -2069,7 +2025,6 @@ task_assign(
 
 	/*
 	 *	Iterate down the thread list reassigning all the threads.
-	 *	("Base" threads only, please; psets belong to them)
 	 *	New threads pick up task's new processor set automatically.
 	 *	Do current thread last because new pset may be empty.
 	 */
@@ -2082,10 +2037,6 @@ task_assign(
 		i++, thr_act = (thread_act_t)queue_next(&thr_act->thr_acts)) {
 
 		    thread = act_lock_thread(thr_act);
-		    if (thr_act->pool_port) {
-			act_unlock_thread(thr_act);
-			continue;
-		    }
 		    if (!(task->active)) {
 			ret = KERN_FAILURE;
 			act_unlock_thread(thr_act);

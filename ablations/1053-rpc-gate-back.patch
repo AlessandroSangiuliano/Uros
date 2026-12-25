@@ -1,0 +1,24 @@
+Kind: ablation
+Issue: #1053
+Takes out: the empty slot in the i386 LDT where OSF's migrating RPC had its call gate, 0x0f -- a gate any task can call is there again, the system calls' own, the RPC's code being gone
+Run: i386 -- scripts/suite-i386.sh -r bundle-kvm-1
+Expect: the call gates: 0x07, the system calls', there; 0x0f, that RPC's, there
+
+diff --git a/uros/src/mach_kernel/i386/ldt.c b/uros/src/mach_kernel/i386/ldt.c
+index 3963b8252..83a1028e5 100644
+--- a/uros/src/mach_kernel/i386/ldt.c
++++ b/uros/src/mach_kernel/i386/ldt.c
+@@ -84,8 +84,11 @@ struct fake_descriptor	ldt[LDTSZ] = {
+ 	  0,				/* no parameters */
+ 	  ACC_P|ACC_PL_U|ACC_CALL_GATE
+ 	},				/* call gate for system calls */
+-/*00F*/	{ 0, 0, 0, 0 },			/* not present: was the call gate of
+-					   OSF's migrating RPC (#1053) */
++/*00F*/	{ (unsigned int)&syscall,
++	  KERNEL_CS,
++	  0,				/* no parameters */
++	  ACC_P|ACC_PL_U|ACC_CALL_GATE
++	},				/* 1053: a gate where that RPC's was */
+ /*017*/	{ 0,
+ 	  (VM_MAX_ADDRESS-VM_MIN_ADDRESS-1)>>12,
+ 	  SZ_32|SZ_G,

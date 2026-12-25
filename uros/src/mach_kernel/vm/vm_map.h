@@ -1064,26 +1064,5 @@ extern vm_object_t	vm_submap_object;
 #define	VM_MAP_REMOVE_INTERRUPTIBLE  	0x2
 #define	VM_MAP_REMOVE_WAIT_FOR_KWIRE  	0x4
 
-#define	vm_map_ref_fast(map)				\
-	MACRO_BEGIN					\
-	mutex_lock(&map->s_lock);			\
-	map->ref_count++;				\
-	vm_map_res_reference(map);			\
-	mutex_unlock(&map->s_lock);			\
-	MACRO_END
-
-#define	vm_map_dealloc_fast(map)			\
-	MACRO_BEGIN					\
-	register int c;					\
-							\
-	mutex_lock(&map->s_lock);			\
-	c = --map->ref_count;				\
-	if (c > 0)					\
-		vm_map_res_deallocate(map);		\
-	mutex_unlock(&map->s_lock);			\
-	if (c == 0)					\
-		vm_map_destroy(map);			\
-	MACRO_END
-
 #endif	/* _VM_VM_MAP_H_ */
 

@@ -103,43 +103,48 @@
 #include <kern/etap_macros.h>
 #include <kern/waker_track.h>
 #include <machine/thread_act.h>
-#include <kern/thread_pool.h>
 
-/* Here is a description of the states an thread_activation may be in.
+#if	MACH_ASSERT
+/*
+ * Debugging support - "watchacts", a patchable selective trigger
+ */
+extern unsigned int watchacts;	/* debug printf trigger */
+#define WA_SCHED	0x001	/* kern/sched_prim.c	*/
+#define WA_THR		0x002	/* kern/thread.c	*/
+#define WA_ACT_LNK	0x004	/* kern/thread_act.c act mgmt	*/
+#define WA_ACT_HDLR	0x008	/* kern/thread_act.c act hldrs	*/
+#define WA_TASK		0x010	/* kern/task.c		*/
+#define WA_BOOT		0x020	/* bootstrap,startup.c	*/
+#define WA_PCB		0x040	/* machine/pcb.c	*/
+#define WA_PORT		0x080	/* ports + port sets	*/
+#define WA_EXIT		0x100	/* exit path		*/
+#define WA_SWITCH	0x200	/* context switch (!!)	*/
+#define WA_STATE	0x400	/* get/set state  (!!)	*/
+#define WA_ALL		(~0)
+#endif	/* MACH_ASSERT */
+
+/* Here is a description of the states a thread_activation may be in.
  *
  * An activation always has a valid task pointer, and it is always constant.
  * The activation is only linked onto the task's activation list until
  * the activation is terminated.
  *
- * An activation is in use or not, depending on whether its thread
- * pointer is nonzero.  If it is not in use, it is just sitting idly
- * waiting to be used by a thread.  The thread holds a reference on
- * the activation while using it.
- *
- * An activation lives on an thread_pool if its pool_port pointer is nonzero.
- * When in use, it can still live on an thread_pool, but it is not actually
- * linked onto the thread_pool's list of available activations.  In this case,
- * the act will return to its thread_pool as soon as it becomes unused.
+ * An activation is one thread's, and the thread runs on no other (#1072):
+ * thread_create_in() puts the two together, and the thread holds a
+ * reference on the activation until the reaper takes it from it.  Only an
+ * activation whose thread is not made yet, or could not be, has none.
  *
  * An activation is active until thread_terminate is called on it;
  * then it is inactive, waiting for all references to be dropped.
- * Future control operations on the terminated activation will fail,
- * with the exception that act_yank still works if the activation is
- * still on an RPC chain.  A terminated activation always has null
- * thread and pool_port pointers.
+ * Future control operations on the terminated activation will fail.
  *
  * An activation is suspended when suspend_count > 0.
- * A suspended activation can live on an thread_pool, but it is not
- * actually linked onto the thread_pool while suspended.
  *
  * Locking note:  access to data relevant to scheduling state (user_stop_count,
- * suspend_count, handlers, special_handler) is controlled by the combination
- * of locks acquired by act_lock_thread().  That is, not only must act_lock()
- * be held, but RPC through the activation must be frozen (so that the
- * thread pointer doesn't change).  If a shuttle is associated with the
- * activation, then its thread_lock() must also be acquired to change these
- * data.  Regardless of whether a shuttle is present, the data must be
- * altered at splsched().
+ * suspend_count, handlers, special_handler) is controlled by the two locks
+ * act_lock_thread() acquires, the activation's and its thread's rpc_lock().
+ * To change these data the thread's thread_lock() must be held as well, and
+ * splsched(), whether there is a thread or not.
  */
 
 typedef struct ReturnHandler {
@@ -180,84 +185,11 @@ typedef struct thread_activation {
 	struct task	*task;
 	vm_map_t	map;		/* cached current map */
 
-	/*** thread_pool-related stuff ***/
-	/* Port containing the thread_pool this activation normally lives
-	 * on, zero if none.  The port (really the thread_pool) holds a
-	 * reference to the activation as long as this is nonzero (even when
-	 * the activation isn't actually on the thread_pool's list).
-	 */
-	struct ipc_port	*pool_port;
-
-	/* Link on the thread_pool's list of activations.
-	 * The activation is only actually on the thread_pool's list
-	 * (and hence this is valid) when not in use (thread == 0) and
-	 * not suspended (suspend_count == 0).
-	 */
-	struct thread_activation *thread_pool_next;
-
-	/* User stack location and size for initialization on migrating RPCs */
-	vm_offset_t	user_stack;
-	vm_size_t	user_stack_size;
-
-	/* RPC state */
-        union {
-                struct {
-                        rpc_subsystem_t         r_subsystem;
-                        mach_rpc_id_t           r_routine_num;
-                        mach_rpc_signature_t    r_sig_ptr;
-                        mach_rpc_size_t         r_sig_size;
-                        vm_offset_t             r_new_argv;
-                        vm_offset_t            *r_arg_buf;
-                        vm_offset_t             r_arg_buf_data[RPC_KBUF_SIZE];
-                        rpc_copy_state_t        r_state;
-                        rpc_copy_state_data_t   r_state_data[RPC_DESC_COUNT];
-                        unsigned int            r_port_flags;
-                } regular;
-                struct {
-                        ipc_port_t              r_port;
-                        ipc_port_t              r_exc_port;
-			int			r_exc_flavor;
-			mach_msg_type_number_t	r_ostate_cnt;
-			exception_data_type_t	r_code[EXCEPTION_CODE_MAX];
-#if                     ETAP_EVENT_MONITOR
-                        exception_type_t        r_exception;
-#endif
-                } exception;
-        } rpc_state;
-
 	/*** Thread linkage ***/
-	/* Shuttle using this activation, zero if not in use.  The shuttle
-	 * holds a reference on the activation while this is nonzero.
+	/* The thread this activation is of, zero before it has one.  The
+	 * thread holds a reference on the activation.
 	 */
 	struct thread_shuttle	*thread;
-
-	/* The rest in this section is only valid when thread is nonzero.  */
-
-	/* Next higher and next lower activation on the thread's activation
-	 * stack.  For a topmost activation or the null_act, higher is
-	 * undefined.  The bottommost activation is always the null_act.
-	 */
-	struct thread_activation *higher, *lower;
-
-	/* Alert bits pending at this activation; some of them may have
-	 * propagated from lower activations.
-	 */
-	unsigned	alerts;
-
-	/* Mask of alert bits to be allowed to pass through from lower levels.
-	 */
-	unsigned	alert_mask;
-
-	/* Saved policy and priority of shuttle if changed to migrate into
-	 * higher-priority or more real-time task.  Only valid if
-	 * saved_sched_stamp is nonzero and equal to the sched_change_stamp
-	 * in the thread_shuttle.  (Otherwise, the policy or priority has
-	 * been explicitly changed in the meantime, and the saved values
-	 * are invalid.)
-	 */
-	policy_t	saved_policy;
-	integer_t	saved_base_priority;
-	unsigned int	saved_sched_change_stamp;
 
 	/*** Control information ***/
 
@@ -306,10 +238,6 @@ typedef struct thread_activation {
 #if	MACH_ASSERT
 	boolean_t	kernel_stack_swapped_in;
 					/* debug for thread swapping */
-#if	THREAD_SWAP_UNWIRE_USER_STACK
-	boolean_t	user_stack_swapped_in;
-					/* debug for thread swapping */
-#endif	/* THREAD_SWAP_UNWIRE_USER_STACK */
 #endif	/* MACH_ASSERT */
 #endif	/* THREAD_SWAPPER */
 
@@ -360,73 +288,9 @@ typedef struct thread_activation {
 
 #define THR_ACT_NULL ((thread_act_t)0)
 
-/* RPC state fields */
-#define r_subsystem     rpc_state.regular.r_subsystem
-#define r_routine_num   rpc_state.regular.r_routine_num
-#define r_sig_ptr       rpc_state.regular.r_sig_ptr
-#define r_sig_size      rpc_state.regular.r_sig_size
-#define r_new_argv      rpc_state.regular.r_new_argv
-#define r_arg_buf       rpc_state.regular.r_arg_buf
-#define r_arg_buf_data  rpc_state.regular.r_arg_buf_data
-#define r_state         rpc_state.regular.r_state
-#define r_state_data    rpc_state.regular.r_state_data
-#define r_port_flags    rpc_state.regular.r_port_flags
-#define r_port          rpc_state.exception.r_port
-#define r_exc_port      rpc_state.exception.r_exc_port
-#define r_exc_flavor	rpc_state.exception.r_exc_flavor
-#define r_ostate_cnt	rpc_state.exception.r_ostate_cnt
-#define r_code          rpc_state.exception.r_code
-#define r_exception     rpc_state.exception.r_exception
-
-/* Alert bits */
-#define SERVER_TERMINATED	0x01
-#define ORPHANED		0x02
-#define CLIENT_TERMINATED	0x04
-
-#if THREAD_SWAPPER
-/*
- * Encapsulate the actions needed to ensure that next lower act on
- * RPC chain is swapped in.  Used at base spl; assumes rpc_lock()
- * of thread is held; if port is non-null, assumes its ip_lock()
- * is also held.
- */
-#define act_switch_swapcheck(thread, port)			\
-MACRO_BEGIN							\
-	thread_act_t __act__ = thread->top_act;			\
-								\
-	while (__act__->lower) {				\
-		thread_act_t __l__ = __act__->lower;		\
-								\
-		if (__l__->swap_state == TH_SW_IN ||		\
-			__l__->swap_state == TH_SW_UNSWAPPABLE)	\
-			break;					\
-		/*						\
-		 * XXX - Do we need to reference __l__?  	\
-		 */						\
-		if (port)					\
-			ip_unlock(port);			\
-		if (!thread_swapin_blocking(__l__))		\
-			panic("act_switch_swapcheck: !active");	\
-		if (port)					\
-			ip_lock(port);				\
-		if (__act__->lower == __l__)			\
-			break;					\
-	}							\
-MACRO_END
-
-#else	/* !THREAD_SWAPPER */
-
-#define act_switch_swapcheck(thread, port)
-
-#endif	/* !THREAD_SWAPPER */
-
-
 /* Exported to world */
 
-extern kern_return_t	act_alert(thread_act_t, unsigned);
-extern kern_return_t	act_alert_mask(thread_act_t, unsigned );
-extern kern_return_t	act_create(struct task *, vm_offset_t, vm_size_t,
-				   thread_act_t *);
+extern kern_return_t	act_create(struct task *, thread_act_t *);
 extern kern_return_t	act_get_state(thread_act_t, int, thread_state_t,
 				mach_msg_type_number_t *);
 extern kern_return_t	act_set_state(thread_act_t, int, thread_state_t,
@@ -505,10 +369,7 @@ extern void		thread_hold(thread_act_t);
 		MACRO_END
 
 extern void		act_init(void);
-extern kern_return_t	act_create_kernel(task_t, vm_offset_t, vm_size_t,
-					  thread_act_t *);
-extern kern_return_t	act_set_thread_pool(thread_act_t, ipc_port_t);
-extern kern_return_t	act_locked_act_set_thread_pool(thread_act_t, ipc_port_t);
+extern kern_return_t	act_create_kernel(task_t, thread_act_t *);
 extern kern_return_t	thread_get_special_port(thread_act_t, int,
 					ipc_port_t *);
 extern kern_return_t	thread_set_special_port(thread_act_t, int,
@@ -518,13 +379,10 @@ extern void		act_unlock_thread(thread_act_t);
 extern void		install_special_handler(thread_act_t);
 extern thread_act_t	thread_lock_act(thread_t);
 extern void		thread_unlock_act(thread_t);
-extern void		act_attach(thread_act_t, thread_t, unsigned);
 extern void		act_execute_returnhandlers(void);
-extern void		act_detach(thread_act_t);
 extern void		act_free(thread_act_t);
 
 /* machine-dependent functions */
-extern void		act_machine_return(kern_return_t);
 extern void		act_machine_init(void);
 extern kern_return_t	act_machine_create(struct task *, thread_act_t);
 extern void		act_machine_destroy(thread_act_t);

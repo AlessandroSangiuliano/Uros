@@ -77,7 +77,6 @@
 #include <mach/i386/vm_param.h>
 
 extern int	syscall(void);
-extern int	mach_rpc(void);
 
 struct fake_descriptor	ldt[LDTSZ] = {
 /*007*/	{ (unsigned int)&syscall,
@@ -85,11 +84,8 @@ struct fake_descriptor	ldt[LDTSZ] = {
 	  0,				/* no parameters */
 	  ACC_P|ACC_PL_U|ACC_CALL_GATE
 	},				/* call gate for system calls */
-/*00F*/	{ (unsigned int)&mach_rpc,
-          KERNEL_CS,
-          0,                            /* no parameters */
-          ACC_P|ACC_PL_U|ACC_CALL_GATE
-        },				/* call gate for mach rpc */
+/*00F*/	{ 0, 0, 0, 0 },			/* not present: was the call gate of
+					   OSF's migrating RPC (#1053) */
 /*017*/	{ 0,
 	  (VM_MAX_ADDRESS-VM_MIN_ADDRESS-1)>>12,
 	  SZ_32|SZ_G,

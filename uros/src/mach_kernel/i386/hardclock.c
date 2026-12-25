@@ -291,13 +291,9 @@ hardclock(
 
 	if (ret_addr == return_to_iret) {
 		/*
-		 * A kernel-loaded task executing within itself will look like
-		 * "kernel mode", here.  This is correct with syscalls
-		 * implemented using migrating threads, because it means that  
-		 * the time spent in the server by a client thread will be
-		 * treated as "system" time for the client thread (and nothing
-		 * for the server).  This conforms to the CPU reporting for an
-		 * integrated kernel.
+		 * A kernel-loaded task executing within itself looks like
+		 * "kernel mode" here: its time is its own threads' system
+		 * time.
 		 */
 		usermode = (regs->efl & EFL_VM) || ((regs->cs & 0x03) != 0);
 		pc = (unsigned)regs->eip;

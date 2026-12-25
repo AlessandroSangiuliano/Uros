@@ -156,27 +156,6 @@
 #define kernel_trap(trap_name,trap_number,number_args)			\
 	MACH_TRAP_STUB trap_name, (SYSCALL_MACH_BASE - (trap_number)), number_args
 
-/*
- * ⚠️ rpc_trap EMITS NOTHING, and that is the point.
- *
- * i386 reaches these two through a SECOND call gate — RPC_SVC, vector 0xf —
- * for the collocated-server RPC path.  There is no second gate here, and the
- * kernel does not pretend otherwise: kern/syscall_sw.c guards entries 35 and
- * 36 with `#ifdef i386' and fills them with not_implemented everywhere else.
- *
- * So a stub would be a function that assembles, links, and asks the kernel
- * for a trap the kernel has said it does not have — which is exactly the
- * shape of a plausible-looking stub that answers wrongly.  Emitting nothing
- * makes a caller fail at LINK time with an undefined symbol naming the trap
- * it wanted, which is a better sentence than any run-time error code.
- *
- * Nothing in the tree calls them today (checked against a grep that finds the
- * kernel's own references, so it could have found a caller).  The day the
- * collocated RPC path is wanted on this architecture, it is a design question
- * about SYSCALL and not a macro to fill in here.
- */
-#define rpc_trap(trap_name,trap_number,number_args)	/* no such gate here */
-
 #endif	/* __ASSEMBLER__ */
 
 #endif	/* _MACH_X86_64_SYSCALL_SW_H_ */

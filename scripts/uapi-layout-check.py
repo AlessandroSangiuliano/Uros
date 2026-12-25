@@ -97,15 +97,11 @@ ACCEPTED = {
     "routine_descriptor":
         "two function pointers and a pointer to an argument array, generated "
         "by MIG into the user's own address space",
-    "mach_rpc_signature":
-        "a routine_descriptor and its argument descriptors -- see above",
     "rpc_subsystem":
         "MIG generates one per subsystem IN THE USER'S ADDRESS SPACE and says "
         "so in the struct: `vm_address_t base_addr; /* Address of this struct "
         "in user */'.  The kernel copies it in and rewrites the pointers "
         "against that address, so it cannot be width-stable and must not be",
-    "rpc_copy_state":
-        "holds `vm_offset_t alloc_addr', the address to free",
 
     # MIG info flavours: kernel to user, marshalled as an array of natural_t
     # whose length travels with it -- and every one of those _COUNT macros is

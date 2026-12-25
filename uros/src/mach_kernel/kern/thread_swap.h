@@ -70,8 +70,6 @@ extern void	swapout_thread(void);
 extern void	thread_doswapin(thread_act_t thr_act);
 extern void	thread_swapin(thread_act_t thr_act,
 			      boolean_t make_unswappable);
-extern boolean_t
-		thread_swapin_blocking(thread_act_t thr_act);
 extern void	thread_swapout(thread_act_t thr_act);
 extern void	swapout_threads(boolean_t now);
 

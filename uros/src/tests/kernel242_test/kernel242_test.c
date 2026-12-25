@@ -575,7 +575,9 @@ test_user_ldt(void)
 
     BEGIN_TEST("i386_set_ldt (user_ldt.c Retry loop)");
 
-    /* A single zero descriptor at selector 1.  i386_set_ldt accepts a
+    /* A single zero descriptor at selector 1, which is slot 0, the system
+     * calls' gate 0x07: this thread has none from here on, and makes its
+     * system calls by SYSENTER.  i386_set_ldt accepts a
      * descriptor with access == 0 ("valid empty descriptor") and will
      * allocate an LDT on this PCB if there isn't one yet — that is
      * exactly the path we replaced the Retry: goto with. */
@@ -1202,12 +1204,13 @@ test_activation_create_refused(void)
 /* =========================================================================
  * kern/syscall_sw.c  traps 35 and 36 -- OSF's thread-migration RPC (#783).
  *
- * Nothing in the system calls them and nothing could make them work: they
- * need activations waiting in a port's thread pool, and nothing fills one.
+ * Nothing in the system called them and nothing could make them work: they
+ * needed activations waiting in a port's thread pool, and nothing filled one.
  * Any task could call them all the same.  36, the return half of an RPC,
  * asserted that the caller was in one -- a panic, from any thread, in one
  * trap -- and 35 kept the send right it copied in on every call it refused.
- * Both are not_implemented now, as they always were on x86-64.
+ * Both are not_implemented now, as they always were on x86-64, and the call
+ * gate they had to themselves, selector 0x0f, is gone (#1053).
  *
  * Called raw, with the sequence <mach/i386/syscall_sw.h>'s kernel_trap()
  * emits: no library has a stub for either, which is part of the point.
@@ -1236,6 +1239,44 @@ __asm__(
     "    addl $(9f - 2b), %edx\n"
     "    .byte 0x0f, 0x34\n"        /* sysenter */
     "9:  ret\n");
+
+/*
+ * Is there a descriptor behind this selector that ring 3 may use?  LAR asks
+ * the processor: it sets ZF for one whose access rights it can read, a call
+ * gate's among them, and clears it for an empty slot.
+ */
+static int
+k242_selector_there(unsigned int selector)
+{
+    unsigned int rights;
+    unsigned char there;
+
+    __asm__ volatile("lar %2,%0; setz %1"
+                     : "=r" (rights), "=q" (there) : "r" (selector) : "cc");
+    return there;
+}
+
+/*
+ * Asked before test_user_ldt(), which gives this thread an LDT of its own and
+ * puts an empty descriptor in its first slot: from there on 0x07 is no gate
+ * for this thread, and the question could not be answered.
+ */
+static void
+test_rpc_gate_gone(void)
+{
+    int syscall_gate, rpc_gate;
+
+    BEGIN_TEST("the thread-migration RPC's call gate (#1053)");
+
+    syscall_gate = k242_selector_there(0x07);
+    rpc_gate = k242_selector_there(0x0f);
+    printf("  the call gates: 0x07, the system calls', %s; 0x0f, that RPC's, "
+           "%s\n", syscall_gate ? "there" : "not there",
+           rpc_gate ? "there" : "not there");
+    EXPECT(syscall_gate, "0x07 is a gate, so the question can be answered");
+    EXPECT(!rpc_gate, "0x0f is no gate (#1053)");
+    PASS();
+}
 
 static void
 test_rpc_traps_refused(void)
@@ -1296,6 +1337,7 @@ main(int argc, char **argv)
     test_vm_msync();
     test_pager_busy();
     test_default_pager_objects();
+    test_rpc_gate_gone();	/* before test_user_ldt(), said there */
     test_user_ldt();
     test_io_port_list();
     test_evc_wait();

@@ -5,10 +5,18 @@ Run: --entry 14 1200 -smp 4
 Premise: #709 widen: thread_get_state\(\) holds a stopped receiver [0-9]+ ms
 
 diff --git a/uros/src/mach_kernel/kern/thread_act.c b/uros/src/mach_kernel/kern/thread_act.c
-index 998331ab..779a7b05 100644
 --- a/uros/src/mach_kernel/kern/thread_act.c
 +++ b/uros/src/mach_kernel/kern/thread_act.c
-@@ -896,6 +896,35 @@ thread_set_special_port(
+@@ -753,24 +753,53 @@
+ 
+ 	if (IP_VALID(old))
+ 		ipc_port_release_send(old);
+ 	return KERN_SUCCESS;
+ }
+ 
+ /*
+  *  thread state should always be accessible by locking the thread
+  *  and copying it.  The activation messes things up so for right
   *  now if it's not the top of the chain, use a special handler to
   *  get the information when the shuttle returns to the activation.
   */
@@ -44,7 +52,25 @@ index 998331ab..779a7b05 100644
  kern_return_t
  thread_get_state(
  	register thread_act_t	thr_act,
-@@ -921,6 +950,7 @@ thread_get_state(
+ 	int			flavor,
+ 	thread_state_t		state,	/* pointer to OUT array */
+ 	mach_msg_type_number_t	*state_count)	/*IN/OUT*/
+ {
+ 	kern_return_t		ret;
+ 	thread_t		thread, nthread;
+ 
+ 	if (thr_act == THR_ACT_NULL || thr_act == current_act())
+ 		return (KERN_INVALID_ARGUMENT);
+@@ -778,24 +807,25 @@
+ 	thread = act_lock_thread(thr_act);
+ 	if (!thr_act->active) {
+ 		act_unlock_thread(thr_act);
+ 		return(KERN_TERMINATED);
+ 	}
+ 
+ 	thread_hold(thr_act);
+ 	while (1) {
+ 	    	if (!thread || thr_act != thread->top_act)
  			break;
  		act_unlock_thread(thr_act);
  		(void)thread_stop_wait(thread);
@@ -52,3 +78,12 @@ index 998331ab..779a7b05 100644
  		nthread = act_lock_thread(thr_act);
  		if (nthread == thread)
  			break;
+ 		thread_unstop(thread);
+ 		thread = nthread;
+ 	}
+ 	ret = act_machine_get_state(thr_act, flavor,
+ 					state, state_count);
+ 	if (thread && thr_act == thread->top_act)
+ 	    thread_unstop(thread);
+ 	thread_release(thr_act);
+ 	act_unlock_thread(thr_act);

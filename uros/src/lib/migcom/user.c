@@ -2210,98 +2210,6 @@ WriteRPCRoutineArgDescriptor(FILE *file, register routine_t *rt)
 
 
 static void
-WriteRPCSignature(FILE *file, register routine_t *rt)
-{
-    int arg_count = 0;
-    int descr_count = 0;
-
-    fprintf(file, "    kern_return_t rtn;\n");
-    descr_count = rtCountArgDescriptors(rt->rtArgs, &arg_count);
-    fprintf(file, "    static struct\n    {\n");
-    fprintf(file, "        struct routine_descriptor rd;\n");
-    fprintf(file, "        struct routine_arg_descriptor rad[%d];\n", descr_count);
-    fprintf(file, "    } sig =\n    {\n");
-    WriteRPCRoutineDescriptor(file, rt, arg_count, descr_count,
-			      "0", "0", "sig.rad");
-    fprintf(file, ",\n");
-    fprintf(file, "        {\n");
-    WriteRPCRoutineArgDescriptor(file, rt);
-    fprintf(file, "\n        }\n");
-    fprintf(file, "\n    };\n\n");
-}
-
-static void
-WriteRPCCall(FILE *file, register routine_t *rt)
-{
-    register argument_t *arg;
-    register int i;
-
-    i = 0;
-    for (arg = rt->rtArgs; arg != argNULL; arg = arg->argNext)
-    {
-	if (akIdent(arg->argKind) == akeRequestPort)
-	{
-	    fprintf(file, "    rtn = (MACH_RPC(&sig, sizeof(sig), %d, %s,\n",
-		    rt->rtNumber + SubsystemBase, arg->argVarName);
-	    fprintf(file, "                   (%s", arg->argVarName);
-	}
-	else if (akCheck(arg->argKind, akbServerArg))
-	{
-	    if (i && (i++ % 6 == 0))
-		fprintf(file, ",\n                    ");
-	    else
-		fprintf(file, ", ");
-	    fprintf(file, "%s", arg->argVarName);
-	}
-    }
-    fprintf(file, ")));\n");
-    fprintf(file, "\n");
-    fprintf(file, "    if (rtn != KERN_NO_ACCESS) return rtn;\n\n");
-    fprintf(file, "/* The following message rpc code is generated for the network case */\n\n");
-}
-
-static int
-CheckRPCCall(register routine_t *rt)
-{
-    register argument_t *arg;
-
-    for (arg = rt->rtArgs; arg != argNULL; arg = arg->argNext)
-    {
-	if (akCheck(arg->argKind, akbUserArg) &&
-	    ((arg->argType->itOutName == -1) || (arg->argType->itInName == -1)))
-	{
-	    return FALSE;
-	}
-	if (arg->argFlags & flMaybeDealloc)
-	{
-	    return FALSE;
-	}
-    }
-    return TRUE;
-}
-
-static void
-WriteRPCRoutine(FILE *file, register routine_t *rt)
-{
-    if (CheckRPCCall(rt))
-    {
-	WriteRPCSignature(file, rt);
-	WriteRPCCall(file, rt);
-    }
-}
-
-/********************** End UserRPCTrap Routines*************************/
-
-
-
- 
-
-
-
-
-
-
-static void
 WriteStubDecl(FILE *file, register routine_t *rt)
 {
     fprintf(file, "\n");
@@ -2458,10 +2366,6 @@ WriteRoutine(FILE *file, register routine_t *rt)
 
     WriteStubDecl(file, rt);
 
-    /* Use the RPC trap for user-user and user-kernel RPC */
-    if (UseRPCTrap)
-	WriteRPCRoutine(file, rt);
-
     /* #543: try the kernel trap before paying for a message */
     WriteTrapFastPath(file, rt);
 
@@ -2576,32 +2480,6 @@ WriteCheckTrailerHead(file, rt, TRUE);
     fprintf(file, "}\n");
 }
 
-static void
-WriteRPCClientFunctions(FILE *file, statement_t *stats)
-{
-    register statement_t *stat;
-    char *fname;
-
-    fprintf(file, "#ifdef AUTOTEST\n");
-    for (stat = stats; stat != stNULL; stat = stat->stNext)
-	if (stat->stKind == skRoutine)
-	{
-	    fname = stat->stRoutine->rtName;
-	    fprintf(file, "extern void client_%s(mach_port_t, int, char **);\n", fname);
-	}
-    fprintf(file, "function_table_entry %s_client_functions[] =\n", SubsystemName);
-    fprintf(file, "{\n");
-    for (stat = stats; stat != stNULL; stat = stat->stNext)
-        if (stat->stKind == skRoutine)
-	{
-	    fname = stat->stRoutine->rtName;
-	    fprintf(file, "    { \"%s\", client_%s },\n", fname, fname);
-	}
-    fprintf(file, "    { (char *) 0, (function_ptr_t) 0 }\n");
-    fprintf(file, "};\n");
-    fprintf(file, "#endif /* AUTOTEST */\n");
-}
-
 /*************************************************************
  *  Writes out the xxxUser.c file. Called by mig.c
  *************************************************************/
@@ -2611,8 +2489,6 @@ WriteUser(FILE *file, statement_t *stats)
     register statement_t *stat;
 
     WriteProlog(file);
-    if (TestRPCTrap)
-	WriteRPCClientFunctions(file, stats);
     for (stat = stats; stat != stNULL; stat = stat->stNext)
 	switch (stat->stKind)
 	{

@@ -249,14 +249,10 @@ parseArgs(int argc, char *argv[])
 		    if (!TargetSelect(argv[0]))
 			fatal("unknown target '%s' (known: %s)",
 			      argv[0], TargetNames());
-		    break;
 		}
-		TestRPCTrap = TRUE;
-		UseRPCTrap = TRUE;
-                break;
-              case 'T':
-                UseRPCTrap = FALSE;
-                break;
+		else
+		    fatal("unknown flag: '%s'", argv[0]);
+		break;
 	      case 'i':
 		if (streql(argv[0], "-iheader"))
 		{

@@ -10,15 +10,11 @@
  * where i386 keeps saved state on a kernel stack, and only i386 code looks.
  * Counted rather than assumed, and the count is what kept this header short.
  *
- * What the MI tree actually reaches for here is one macro.  Two more it
+ * What the MI tree actually reaches for here is one macro.  One more it
  * asks about and can do without:
  *
  *   MACHINE_STACK_STASH   kern/thread.h supplies its own under #ifndef, and
  *                         the generic one is right for this machine.
- *   MACHINE_FAST_EXCEPTION  tested with #ifdef.  i386 has a fast exception
- *                         path; x86-64 does not yet, and claiming one would
- *                         send kern/exception.c down 350 lines of code with
- *                         nothing behind them.  Left undefined on purpose.
  *
  * The process control block lives in <machine/thread_act.h>, as it does on
  * i386 -- the MI tree reaches it through thr_act->mact.pcb.

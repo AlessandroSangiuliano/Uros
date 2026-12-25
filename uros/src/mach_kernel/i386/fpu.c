@@ -1039,8 +1039,8 @@ fp_save(
  */
 
 /*
- * Save the outgoing thread's FPU state.  Called from switch_context() and
- * machine_switch_act(), before the map and the pcb change.
+ * Save the outgoing thread's FPU state.  Called from switch_context(), before
+ * the map and the pcb change.
  *
  * 🔴 This does NOT arm CR0.TS, and that absence is the point of #560: the
  * registers must not be left holding this thread's data while another one

@@ -9,9 +9,9 @@
  * stopped in the middle of a kernel call -- which is not an edge case but the
  * normal working of a debugger, a personality server, or a pthread
  * cancellation.  Every one of those crossings ends in special_handler(), and
- * on this machine special_handler() had never been reached: the panic in
- * act_machine_return() was found by #467's test doing the obvious thing in its
- * exception handler.
+ * on this machine special_handler() had never been reached: the panic it ended
+ * in, in x86-64's act_machine_return(), was found by #467's test doing the
+ * obvious thing in its exception handler.
  *
  * ⚠️ So this is a denial of service before it is a gap.  Nothing here is
  * privileged; a program does this to its own threads.
@@ -310,11 +310,19 @@ static volatile int		arm_eighteen_exception, arm_eighteen_code;
 
 static volatile int		arm_thirty_two_armed;
 static volatile int		arm_forty_seven_armed;
+static volatile int		arm_sixty_armed;
 static volatile int		arm_forty_seven_task_seen;
 static volatile mach_port_t	arm_thirty_two_thread;
 static volatile int		arm_thirty_two_task_seen;
 static volatile int		arm_thirty_two_named_the_victim = -2;
 static volatile int		arm_thirty_two_exception;
+
+/* What catch_exception_raise_state() was shown, for arm sixty to judge. */
+static struct {
+	int				flavor;
+	mach_msg_type_number_t		count;
+	struct x86_64_thread_state	state;
+} arm_sixty_shown;
 
 /*
  * What exc_server calls when the message arrives.  MIG demands this name and
@@ -445,8 +453,17 @@ catch_exception_raise_state(mach_port_t exception_port, int exception,
 			    mach_msg_type_number_t *new_stateCnt)
 {
 	(void) exception_port; (void) exception; (void) code; (void) codeCnt;
-	(void) flavor; (void) old_state; (void) old_stateCnt;
 	(void) new_state; (void) new_stateCnt;
+	if (arm_sixty_armed) {
+		unsigned	i;
+
+		arm_sixty_shown.flavor = *flavor;
+		arm_sixty_shown.count = old_stateCnt;
+		for (i = 0; i < old_stateCnt
+			    && i < x86_64_THREAD_STATE_COUNT; i++)
+			((natural_t *) &arm_sixty_shown.state)[i] =
+			    ((natural_t *) old_state)[i];
+	}
 	return KERN_FAILURE;
 }
 
@@ -626,10 +643,10 @@ arm_one_terminate_in_exception(void)
  *
  * Same machinery, different ending.  thread_abort() installs the special
  * handler on an activation that is still ACTIVE, so special_handler() does not
- * reach act_machine_return() at all -- it clears TH_ABORT and returns, and the
- * interrupted call comes back to ring 3 with MACH_RCV_INTERRUPTED.
+ * end the thread -- it clears TH_ABORT and returns, and the interrupted call
+ * comes back to ring 3 with MACH_RCV_INTERRUPTED.
  *
- * Worth its own arm because that return is the half act_machine_return() does
+ * Worth its own arm because that return is the half ending the thread does
  * not cover: the thread has to get out of the kernel through the return path
  * and be alive on the other side.  A machine that only ever killed the thread
  * it interrupted would pass arm one and fail this.
@@ -9858,6 +9875,174 @@ arm_forty_seven_failed_state_gives_back(void)
 }
 
 /*
+ * Arm sixty (#892): a handler that asks for a thread's state is shown that
+ * state, whatever its port is made of.
+ *
+ * Until #1053 the kernel had two ways of raising an exception with a state.  To
+ * a port with a subsystem whose receiver it took for a server in its own address
+ * space it sent the thread's saved trap frame as it lay, where an
+ * x86_64_THREAD_STATE was asked for, and it would have had the answer written
+ * into that frame.  Any task can give a port a subsystem; all that was left was
+ * the look at the receiver, a union read after the port's lock was gone.
+ *
+ * Here a thread faults with two such ports behind it, its own and its task's,
+ * both registered for EXCEPTION_STATE.  Each has to be shown rip and rsp as the
+ * thread had them at the load that faulted, a60_load in preserved.S.  Its own
+ * answers with a failure, so that nothing of the answer reaches the thread and
+ * the task's is asked, which has the thread ended before it answers the same.
+ */
+#define	A60_STATE_ID	2402	/* exception_raise_state, exc.defs */
+
+extern void	a60_fault(vm_offset_t where, unsigned long *rsp);
+extern char	a60_load[];
+
+static mach_port_t		a60_port;
+static mach_port_t		a60_thread;
+static volatile kern_return_t	a60_set_kr = -1;
+static unsigned long		a60_rsp;
+
+static void *
+a60_victim(void *arg)
+{
+	(void) arg;
+	a60_thread = mach_thread_self();
+	a60_set_kr = thread_set_exception_ports(a60_thread,
+						EXC_MASK_BAD_ACCESS, a60_port,
+						EXCEPTION_STATE,
+						x86_64_THREAD_STATE);
+	if (a60_set_kr == KERN_SUCCESS)
+		a60_fault(A32_PROBE, &a60_rsp);
+	return NULL;
+}
+
+/* A port on the subsystem, with a send right to register. */
+static mach_port_t
+a60_port_on(mach_port_t subsys)
+{
+	mach_port_t	port = MACH_PORT_NULL;
+	kern_return_t	kr;
+
+	kr = mach_port_allocate_subsystem(mach_task_self(), subsys, &port);
+	if (kr == KERN_SUCCESS)
+		kr = mach_port_insert_right(mach_task_self(), port, port,
+					    MACH_MSG_TYPE_MAKE_SEND);
+	if (kr != KERN_SUCCESS)
+		printf("act_test: [60] a port on the subsystem answered 0x%x — "
+		       "WRONG\n", kr);
+	return kr == KERN_SUCCESS ? port : MACH_PORT_NULL;
+}
+
+/* One of the two ports is asked: is it shown the state the thread had? */
+static int
+a60_shown_the_state(mach_port_t port, const char *whose, int last)
+{
+	union {
+		mach_msg_header_t	h;
+		unsigned char		bytes[1024];
+	} req, ans;
+	const struct x86_64_thread_state *s = &arm_sixty_shown.state;
+	mach_msg_return_t	mr;
+
+	mr = mach_msg(&req.h, MACH_RCV_MSG | MACH_RCV_TIMEOUT, 0, sizeof req,
+		      port, 5000, MACH_PORT_NULL);
+	if (mr != MACH_MSG_SUCCESS || req.h.msgh_id != A60_STATE_ID) {
+		printf("act_test: [60] the %s's port got 0x%x, id %d, not "
+		       "exception_raise_state (the set answered 0x%x) — WRONG "
+		       "(#892)\n", whose, (int) mr,
+		       mr == MACH_MSG_SUCCESS ? req.h.msgh_id : -1,
+		       (int) a60_set_kr);
+		return 0;
+	}
+	arm_sixty_shown.count = 0;
+	(void) exc_server(&req.h, &ans.h);
+	if (last)
+		(void) thread_terminate(a60_thread);
+	(void) mach_msg(&ans.h, MACH_SEND_MSG | MACH_SEND_TIMEOUT,
+			ans.h.msgh_size, 0, MACH_PORT_NULL, 0, MACH_PORT_NULL);
+
+	if (arm_sixty_shown.flavor != x86_64_THREAD_STATE
+	    || arm_sixty_shown.count != x86_64_THREAD_STATE_COUNT
+	    || s->rip != (unsigned long) a60_load || s->rsp != a60_rsp) {
+		printf("act_test: [60] the %s's port was shown flavor %d, %u "
+		       "words, rip 0x%lx and rsp 0x%lx, where the thread "
+		       "faulted at 0x%lx with 0x%lx — WRONG (#892)\n", whose,
+		       arm_sixty_shown.flavor, arm_sixty_shown.count,
+		       (unsigned long) s->rip, (unsigned long) s->rsp,
+		       (unsigned long) a60_load, a60_rsp);
+		return 0;
+	}
+	return 1;
+}
+
+static int
+arm_sixty_handler_shown_the_state(void)
+{
+	struct rpc_subsystem	desc;
+	mach_port_t		subsys = MACH_PORT_NULL, tport = MACH_PORT_NULL;
+	kern_return_t		kr;
+	pthread_t		victim;
+	unsigned		i;
+	int			ok = 1;
+
+	for (i = 0; i < sizeof desc; i++)
+		((volatile char *) &desc)[i] = 0;
+	desc.base_addr = (vm_address_t) &desc;
+	kr = mach_subsystem_create(mach_task_self(), (user_subsystem_t) &desc,
+				   (mach_msg_type_number_t) sizeof desc,
+				   &subsys);
+	if (kr != KERN_SUCCESS) {
+		printf("act_test: [60] mach_subsystem_create answered 0x%x — "
+		       "WRONG\n", kr);
+		return 0;
+	}
+	a60_port = a60_port_on(subsys);
+	if (a60_port != MACH_PORT_NULL)
+		tport = a60_port_on(subsys);
+	if (tport == MACH_PORT_NULL)
+		ok = 0;
+	if (ok) {
+		kr = task_set_exception_ports(mach_task_self(),
+					      EXC_MASK_BAD_ACCESS, tport,
+					      EXCEPTION_STATE,
+					      x86_64_THREAD_STATE);
+		if (kr != KERN_SUCCESS) {
+			printf("act_test: [60] task_set_exception_ports "
+			       "answered 0x%x — WRONG\n", kr);
+			ok = 0;
+		}
+	}
+	arm_sixty_armed = 1;
+	if (ok && pthread_create(&victim, NULL, a60_victim, NULL) != 0) {
+		printf("act_test: [60] pthread_create failed — WRONG\n");
+		ok = 0;
+	}
+
+	if (ok) {
+		ok = a60_shown_the_state(a60_port, "thread", 0);
+		ok = a60_shown_the_state(tport, "task", 1) && ok;
+	}
+
+	arm_sixty_armed = 0;
+	(void) task_set_exception_ports(mach_task_self(), EXC_MASK_BAD_ACCESS,
+					MACH_PORT_NULL, EXCEPTION_DEFAULT,
+					THREAD_STATE_NONE);
+	if (a60_thread != MACH_PORT_NULL)
+		(void) mach_port_deallocate(mach_task_self(), a60_thread);
+	if (a60_port != MACH_PORT_NULL)
+		(void) mach_port_destroy(mach_task_self(), a60_port);
+	if (tport != MACH_PORT_NULL)
+		(void) mach_port_destroy(mach_task_self(), tport);
+	(void) mach_port_deallocate(mach_task_self(), subsys);
+
+	if (ok)
+		printf("act_test: [60] a thread's port and its task's, both on "
+		       "a subsystem, were shown where it faulted, rip 0x%lx and "
+		       "rsp 0x%lx — OK (#892)\n", (unsigned long) a60_load,
+		       a60_rsp);
+	return ok;
+}
+
+/*
  * Arm fifty (#851): the holes in two structures any task can ask for about
  * itself.  They are filled field by field, and the holes used to bring back what
  * was on the kernel's stack.  The buffer starts as anything but zero, so a zero
@@ -11471,6 +11656,8 @@ main(int argc, char **argv)
 		arms--;
 	else
 		passed += r;
+	arms++;		/* arm sixty, #892 */
+	passed += timed(60, arm_sixty_handler_shown_the_state);
 	arms++;		/* arm fifty, #851 */
 	passed += timed(50, arm_fifty_holes_come_back_zero);
 	arms++;		/* arm forty-eight, #889 */

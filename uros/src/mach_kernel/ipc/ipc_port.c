@@ -196,7 +196,6 @@
 #include <kern/ipc_sched.h>
 #include <kern/ipc_kobject.h>
 #include <kern/ipc_subsystem.h>
-#include <kern/thread_pool.h>
 #include <kern/misc_protos.h>
 #include <ipc/ipc_entry.h>
 #include <ipc/ipc_space.h>
@@ -668,8 +667,6 @@ ipc_port_init(
 	port->ip_msgcount = 0;
 	port->ip_qlimit = MACH_PORT_QLIMIT_DEFAULT;
 
-	thread_pool_init(&port->ip_thread_pool);
-
 	port->ip_subsystem = RPC_SUBSYSTEM_NULL;
 	
 	port->ip_flags = 0;
@@ -827,7 +824,6 @@ ipc_port_destroy(
 	ipc_kmsg_t kmsg;
 	ipc_thread_t sender;
 	ipc_port_request_t dnrequests;
-	thread_pool_t thread_pool;
 	subsystem_t subsystem = SUBSYSTEM_NULL;
 
 	assert(ip_active(port));
@@ -908,10 +904,6 @@ ipc_port_destroy(
 
 	subsystem_deallocate(subsystem);
 
-	/* wakeup any threads waiting on this pool port for an activation */
-	if ((thread_pool = &port->ip_thread_pool) != THREAD_POOL_NULL)
-		thread_pool_wakeup(thread_pool);
-
 	/* throw away no-senders request */
 
 	nsrequest = port->ip_nsrequest;
@@ -946,8 +938,6 @@ ipc_port_destroy(
 
 	if (ip_kotype(port) != IKOT_NONE)
 		ipc_kobject_destroy(port);
-
-	/* XXXX Perhaps should verify that ip_thread_pool is empty! */
 
 	ipc_port_release(port); /* consume caller's ref */
 }
@@ -1557,8 +1547,6 @@ static void ipc_entry_print(struct ipc_entry *iep, char *tag)
  *	Purpose:
  *		Pretty-print a port for kdb.
  */
-int	ipc_port_print_long = 0;	/* set for more detail */
-
 void
 ipc_port_print(
 	ipc_port_t	port,
@@ -1583,11 +1571,6 @@ ipc_port_print(
 	indent += 2;
 
 	ipc_object_print(&port->ip_object);
-
-	if (ipc_port_print_long) {
-		iprintf("pool=0x%x", port->ip_thread_pool);
-		printf("\n");
-	}
 
 	if (!ip_active(port)) {
 		iprintf("timestamp=0x%x", port->ip_timestamp);

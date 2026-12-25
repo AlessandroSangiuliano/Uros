@@ -92,29 +92,23 @@
 #include <kern/ipc_kobject.h>
 #include <ipc/ipc_object.h>
 #include <ipc/ipc_mqueue.h>
-#include <kern/thread_pool.h>
-#include <kern/rpc_common.h>
 
 #include <mach_kdb.h>
 
 typedef struct ipc_pset {
 
-	/*
-	 * Initial sub-structure in common with ipc_port and rpc_port.
-	 * First element of pset_comm is an ipc_object.
-	 */
-	struct rpc_common_data	pset_comm;
+	/* In common with ipc_port, and first: see ipc/ipc_object.h */
+	struct ipc_common	pset_comm;
 
 	mach_port_t		ips_local_name;
 	struct ipc_mqueue	ips_messages;
 } *ipc_pset_t;
 
-#define ips_object		pset_comm.rcd_comm.icd_object
+#define ips_object		pset_comm.ic_object
 #define	ips_references		ips_object.io_references
-#define ips_kobject		pset_comm.rcd_comm.icd_kobject
-#define ips_subsystem		pset_comm.rcd_comm.icd_subsystem
-#define ips_receiver_name	pset_comm.rcd_comm.icd_receiver_name
-#define ips_thread_pool		pset_comm.rcd_thread_pool
+#define ips_kobject		pset_comm.ic_kobject
+#define ips_subsystem		pset_comm.ic_subsystem
+#define ips_receiver_name	pset_comm.ic_receiver_name
 
 #define	IPS_NULL		((ipc_pset_t) IO_NULL)
 

@@ -279,25 +279,21 @@
 #include <vm/vm_map.h>		/* for vm_map_version_t */
 #include <machine/thread.h>
 #include <mach/thread_status.h>
-#include <kern/thread_pool.h>
 #include <kern/thread_act.h>
 #include <ipc/ipc_kmsg.h>
 
 
 /*
- * Logically, a thread of control consists of two parts:
- *	a thread_shuttle, which may migrate during an RPC, and
- *	a thread_activation, which remains attached to a task.
- * The thread_shuttle is the larger portion of the two-part thread,
- * and contains scheduling info, messaging support, accounting info,
- * and links to the thread_activation within which the shuttle is
- * currently operating.
+ * A thread of control is two objects, made together and one to one (#1072):
+ *	the thread_shuttle, which the scheduler runs: scheduling info,
+ *	messaging support, accounting info and the kernel stack; and
+ *	the thread_activation (kern/thread_act.h), which its task lists: the
+ *	registers, the ports, the suspensions and the return handlers.
+ * top_act and the activation's `thread' lead from one to the other.
  *
- * It might make sense to have the thread_shuttle be a proper sub-structure
- * of the thread, with the thread containing links to both the shuttle and
- * activation.  In order to reduce the scope and complexity of source
- * changes and the overhead of maintaining these linkages, we have subsumed
- * the shuttle into the thread, calling it a thread_shuttle.
+ * They were two so that a shuttle could run on another task's activation
+ * during an RPC, as OSF's migrating RPC did.  That is gone (#1053), and #1071
+ * makes the two one.
  *
  * User accesses to threads always come in via the user's thread port,
  * which gets translated to a pointer to the target thread_activation.
@@ -336,7 +332,8 @@ typedef struct thread_shuttle {
 	/* Self-preservation */
 	decl_simple_lock_data(,lock)	/* scheduling lock (thread_lock()) */
 	decl_simple_lock_data(,w_lock)  /* covers wake_active (wake_lock())*/
-	decl_mutex_data(,rpc_lock)	/* RPC lock (rpc_lock()) */
+	decl_mutex_data(,rpc_lock)	/* half of act_lock_thread()'s two,
+					   and ith_rpc_reply's (rpc_lock()) */
 	long		ref_count;	/* number of references to me:
 					   thread_ref_take/drop() (#787) */
         
@@ -446,10 +443,6 @@ typedef struct thread_shuttle {
 	unsigned int	sched_usage;	/* load-weighted cpu usage [sched] */
 	unsigned int	sched_stamp;	/* last time priority was updated */
 	unsigned int	sleep_stamp;	/* last time in TH_WAIT state */
-	unsigned int	sched_change_stamp;
-					/* last time priority or policy was
-					   explicitly changed (not the same
-					   units as sched_stamp!) */
 	int		unconsumed_quantum;	/* leftover quantum (RR/FIFO) */
 
 	/* VM global variables */
@@ -762,21 +755,21 @@ extern kern_return_t	thread_max_priority(
 				processor_set_t	pset,
 				int		max_priority);
 
-/* Reset thread's max priority while holding RPC locks */
+/* Reset thread's max priority while holding act_lock_thread()'s locks */
 extern kern_return_t	thread_max_priority_locked(
 				thread_t	thread,
 				processor_set_t	pset,
 				int		max_priority);
 
-/* Change a thread's policy, base priority kept, while holding RPC locks:
-   it takes the thread's lock alone (#787) */
+/* Change a thread's policy, base priority kept, while holding
+   act_lock_thread()'s locks: it takes the thread's lock alone (#787) */
 extern kern_return_t	thread_policy_common(
 				thread_t	thread,
 				int		policy,
 				int		data,
 				processor_set_t	pset);
 
-/* Set a thread's priority while holding RPC locks */
+/* Set a thread's priority while holding act_lock_thread()'s locks */
 extern kern_return_t	thread_priority_locked(
 				thread_t	thread,
 				int		priority,

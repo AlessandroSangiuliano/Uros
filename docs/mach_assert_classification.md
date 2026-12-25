@@ -125,6 +125,7 @@ Two, now unconditional, because they were not checks at all:
   `MACH_ASSERT || ZONE_DEBUG`, and 113 unguarded places read that field.
 - `act_machine_switch_act` cleared `->lower` and `->higher` — the activation
   stack's own links, read from 55 unguarded places — only under `MACH_ASSERT`.
+  (The function and the links went with OSF's migrating RPC, #1053.)
 
 ## The two kernels
 

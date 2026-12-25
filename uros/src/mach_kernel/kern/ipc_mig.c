@@ -413,8 +413,7 @@ mach_msg_rpc_from_kernel(
  *		This will interrupt a mach_msg_rpc_from_kernel
  *		with a MACH_RCV_PORT_DIED return code.
  *	Conditions:
- *		Called with all RPC-related locks held for
- *		thread (see act_lock_thread()).
+ *		Called with act_lock_thread()'s locks held.
  */
 
 void
