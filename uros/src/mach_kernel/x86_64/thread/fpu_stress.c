@@ -153,8 +153,6 @@ fpu_stress_run_body(int me)
 
 	for (i = 0; i < FPU_STRESS_THREADS; i++) {
 		thread_t	th;
-		thread_act_t	act;
-		spl_t		s;
 
 		if (thread_create_at(kernel_task, &th, fpu_stress_thread)
 		    != KERN_SUCCESS)
@@ -181,26 +179,13 @@ fpu_stress_run_body(int me)
 		 */
 		context_needs_vector_state(&th->top_act->mact.pcb->ctx);
 
-		s = splsched();
-		thread_lock(th);
-		act = th->top_act;
-		th->max_priority = BASEPRI_SYSTEM;
-		th->priority = BASEPRI_SYSTEM;
-		th->sched_pri = BASEPRI_SYSTEM;
 		/*
 		 * Bound BEFORE it can run.  kernel_thread() would have made it
 		 * runnable first and any idle processor could have taken it --
 		 * which is how the #461 test came to measure three processors
 		 * while claiming to measure one.
 		 */
-		thread_bind_locked(th, target);
-		th->state |= TH_RUN;
-		thread_setrun(th, TRUE, TAIL_Q);
-		thread_unlock(th);
-		splx(s);
-
-		act_deallocate(act);
-		thread_resume(act);
+		kernel_thread_start(th, BASEPRI_SYSTEM, target);
 	}
 
 	/*

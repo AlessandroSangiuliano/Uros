@@ -190,11 +190,9 @@ static void
 msi_function_race_test_body(int me)
 {
 	thread_t	th;
-	thread_act_t	act;
 	processor_t	target = PROCESSOR_NULL;
 	unsigned int	claimed = 0;
 	uint64_t	spins, lost, overlap;
-	spl_t		s;
 
 	if (!race_find()) {
 		printf("msi_race: NOT ASKED — no function on bus 0 has an MSI-X "
@@ -238,22 +236,9 @@ msi_function_race_test_body(int me)
 		race_give_back(claimed);
 		return;
 	}
-	act = th->top_act;
-	thread_swappable(act, FALSE);
+	thread_swappable(th->top_act, FALSE);
 
-	s = splsched();
-	thread_lock(th);
-	th->max_priority = BASEPRI_SYSTEM;
-	th->priority = BASEPRI_SYSTEM;
-	th->sched_pri = BASEPRI_SYSTEM;
-	thread_bind_locked(th, target);
-	th->state |= TH_RUN;
-	thread_setrun(th, TRUE, TAIL_Q);
-	thread_unlock(th);
-	splx(s);
-
-	act_deallocate(act);
-	thread_resume(act);
+	kernel_thread_start(th, BASEPRI_SYSTEM, target);
 
 	printf("msi_race: racing entries 1 and 2 of %02x:%02x.%u from "
 	       "processors %d and %d, %u attaches and detaches each, the "

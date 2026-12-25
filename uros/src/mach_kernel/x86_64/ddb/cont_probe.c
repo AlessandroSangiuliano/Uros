@@ -88,9 +88,7 @@ void
 cont_probe_start(void)
 {
 	thread_t	th;
-	thread_act_t	act;
 	uint64_t	t0, second;
-	spl_t		s;
 
 	/*
 	 * 🔑 NOT ASKED, not WRONG (#563).  An uncalibrated TSC is a property of
@@ -113,21 +111,9 @@ cont_probe_start(void)
 		return;
 	}
 
-	act = th->top_act;
-	thread_swappable(act, FALSE);
+	thread_swappable(th->top_act, FALSE);
 
-	s = splsched();
-	thread_lock(th);
-	th->max_priority = BASEPRI_SYSTEM;
-	th->priority = BASEPRI_SYSTEM;
-	th->sched_pri = BASEPRI_SYSTEM;
-	th->state |= TH_RUN;
-	thread_setrun(th, TRUE, TAIL_Q);
-	thread_unlock(th);
-	splx(s);
-
-	act_deallocate(act);
-	thread_resume(act);
+	kernel_thread_start(th, BASEPRI_SYSTEM, PROCESSOR_NULL);
 
 	t0 = rdtsc();
 	while (!cont_probe_blocked && rdtsc() - t0 < second * 10)
@@ -200,7 +186,6 @@ void
 cont_return_start(void)
 {
 	thread_t	th;
-	thread_act_t	act;
 	int		parked = 0;
 	spl_t		s;
 
@@ -211,18 +196,9 @@ cont_return_start(void)
 		return;
 	}
 
-	act = th->top_act;
-	thread_swappable(act, FALSE);
+	thread_swappable(th->top_act, FALSE);
 
-	s = splsched();
-	thread_lock(th);
-	th->state |= TH_RUN;
-	thread_setrun(th, TRUE, TAIL_Q);
-	thread_unlock(th);
-	splx(s);
-
-	act_deallocate(act);
-	thread_resume(act);
+	kernel_thread_start(th, KERNEL_THREAD_TASK_PRI, PROCESSOR_NULL);
 
 	/*
 	 * Parked: TH_WAIT and nothing else, on its own event -- the state

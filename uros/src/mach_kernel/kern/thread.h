@@ -786,6 +786,13 @@ extern thread_t		kernel_thread(
 				void	(*start)(void),
 				void	*arg);
 
+/* Start a thread thread_create_at() made; it may have ended on return (#1073) */
+extern void		kernel_thread_start(
+				thread_t	thread,
+				int		priority,
+				processor_t	processor);
+#define	KERNEL_THREAD_TASK_PRI	(-1)	/* what its task gave it */
+
 /* Reaps threads waiting to be destroyed */
 extern void		reaper_thread(void);
 

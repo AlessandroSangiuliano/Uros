@@ -173,10 +173,8 @@ static void
 kernel_ast_test_body(int me)
 {
 	thread_t	th;
-	thread_act_t	act;
 	processor_t	target = PROCESSOR_NULL;
 	uint64_t	t0, second;
-	spl_t		s;
 
 	/*
 	 * 🔑 NOT ASKED, not WRONG (#563).  An uncalibrated TSC is a property of
@@ -227,22 +225,9 @@ kernel_ast_test_body(int me)
 		return;
 	}
 
-	act = th->top_act;
-	thread_swappable(act, FALSE);
+	thread_swappable(th->top_act, FALSE);
 
-	s = splsched();
-	thread_lock(th);
-	th->max_priority = BASEPRI_SYSTEM;
-	th->priority = BASEPRI_SYSTEM;
-	th->sched_pri = BASEPRI_SYSTEM;
-	thread_bind_locked(th, target);
-	th->state |= TH_RUN;
-	thread_setrun(th, TRUE, TAIL_Q);
-	thread_unlock(th);
-	splx(s);
-
-	act_deallocate(act);
-	thread_resume(act);
+	kernel_thread_start(th, BASEPRI_SYSTEM, target);
 
 	printf("ast_test: arming AST_APC inside the assert_wait window on "
 	       "processor %d, %d times — an unfixed kernel cannot finish the "

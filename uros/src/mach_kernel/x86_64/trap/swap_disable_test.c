@@ -139,15 +139,7 @@ sd_start(task_t task, struct sd_waiter *w)
 	w->th = th;
 	w->act = th->top_act;
 
-	s = splsched();
-	thread_lock(th);
-	th->state |= TH_RUN;
-	thread_setrun(th, TRUE, TAIL_Q);
-	thread_unlock(th);
-	splx(s);
-
-	act_deallocate(w->act);
-	thread_resume(w->act);
+	kernel_thread_start(th, KERNEL_THREAD_TASK_PRI, PROCESSOR_NULL);
 
 	for (int i = 0; i < 10 * hz; i++) {
 		int	parked;

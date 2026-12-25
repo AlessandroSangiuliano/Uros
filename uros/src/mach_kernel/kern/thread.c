@@ -1632,17 +1632,62 @@ thread_create_running(
 
 
 /*
+ *	kernel_thread_start:
+ *
+ *	Let a thread that thread_create_at() made run, and give back the
+ *	reference its creator was handed with it.  It runs at `priority', or at
+ *	its task's if that is KERNEL_THREAD_TASK_PRI, and on `processor' alone,
+ *	or on any if that is PROCESSOR_NULL.  A thread_bind() after this would
+ *	come after the race it is meant to prevent (#461).
+ *
+ *	🔴 THE STOP IT WAS MADE WITH IS UNDONE BEFORE IT CAN RUN (#1073).  Once
+ *	it is on a run queue it can run to its end, and the reaper frees what
+ *	the last reference lets go of.  kernel_thread(), and twenty tests that
+ *	copied it, dropped the creator's reference and resumed the activation
+ *	after: memory freed by then, or given to a thread its own creator had
+ *	not started yet.  Here the reference is what is dropped last.
+ */
+void
+kernel_thread_start(
+	thread_t	thread,
+	int		priority,
+	processor_t	processor)
+{
+	thread_act_t	thr_act = thread->top_act;
+	spl_t		s;
+
+	(void) thread_resume(thr_act);
+
+	s = splsched();
+	thread_lock(thread);
+	if (priority != KERNEL_THREAD_TASK_PRI) {
+		thread->max_priority = priority;
+		thread->priority = priority;
+		thread->sched_pri = priority;
+	}
+	if (processor != PROCESSOR_NULL)
+		thread_bind_locked(thread, processor);
+	thread->state |= TH_RUN;
+	thread_setrun(thread, TRUE, TAIL_Q);
+	thread_unlock(thread);
+	splx(s);
+
+	act_deallocate(thr_act);
+}
+
+/*
  *	kernel_thread:
  *
  *	Create and start running a kernel thread in the specified task.
+ *
+ *	What is returned names the thread for as long as it cannot have ended:
+ *	no reference comes with it.
  */
 thread_t
 kernel_thread(task_t task, void (*start)(void), void *arg)
 {
 	kern_return_t	kr;
 	thread_t	thread;
-	spl_t		s;
-	thread_act_t	thr_act;
 
 #if	MACH_ASSERT
 	if (watchacts & WA_THR)
@@ -1662,26 +1707,12 @@ kernel_thread(task_t task, void (*start)(void), void *arg)
 
 	thread_swappable(thread->top_act, FALSE);
 
-	s = splsched();
-	thread_lock(thread);
-
-	thr_act = thread->top_act;
 	thread->ith_other = arg;
 #if	MACH_LDEBUG
 	thread->kthread = TRUE;
 #endif	/* MACH_LDEBUG */
 
-	thread->max_priority = BASEPRI_SYSTEM;
-	thread->priority = BASEPRI_SYSTEM;
-	thread->sched_pri = BASEPRI_SYSTEM;
-
-	thread->state |= TH_RUN;
-	thread_setrun(thread, TRUE, TAIL_Q);
-	thread_unlock(thread);
-	splx(s);
-
-	act_deallocate(thr_act);
-	thread_resume(thr_act);
+	kernel_thread_start(thread, BASEPRI_SYSTEM, PROCESSOR_NULL);
 
 	return(thread);
 }
