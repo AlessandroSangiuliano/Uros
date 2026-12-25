@@ -1,0 +1,23 @@
+Kind: ablation
+Issue: #980
+Takes out: the rule that a line still being written is left for the next look: the boot is stopped at half a line, which matched, and would not have once whole
+Script: scripts/harness-lifecycle-check.sh
+Script: --only
+Script: atline
+Accel: tcg
+Expect: ^lifecycle: atline stop: a boot was stopped at half a line, still being written, .* -- WRONG$
+Note: the check boots stand-ins for qemu, so one accelerator asks it whole.
+
+diff --git a/scripts/ablate.sh b/scripts/ablate.sh
+--- a/scripts/ablate.sh
++++ b/scripts/ablate.sh
+@@ -1040,8 +1040,7 @@
+ 			last=$size
+ 			for f in "$@"; do
+ 				[ -s "$f" ] || continue
+-				n=$(wc -l < "$f")
+-				"$REPO/scripts/ablate-match.sh" <(head -n "$n" "$f") "$RUNDIR/expect" || continue
++				"$REPO/scripts/ablate-match.sh" "$f" "$RUNDIR/expect" || continue
+ 				kill -TERM "$pid" 2>/dev/null
+ 				return 0
+ 			done

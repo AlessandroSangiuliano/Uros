@@ -8,10 +8,9 @@ Expect: lifecycle: abstop: .* -- WRONG
 Note: run under each accelerator ablate.sh is given, which passes --kvm to harness-lifecycle-check.sh under KVM; abstop runs ablate.sh -- this arm's -- on a probe patch of its own
 
 diff --git a/scripts/ablate.sh b/scripts/ablate.sh
-index 8116e8fed..c830b13d6 100755
 --- a/scripts/ablate.sh
 +++ b/scripts/ablate.sh
-@@ -665,7 +665,7 @@ CHILD=""
+@@ -847,7 +847,7 @@
  STOP=""
  trap cleanup EXIT
  trap 'stopped_by INT' INT
@@ -20,7 +19,7 @@ index 8116e8fed..c830b13d6 100755
  trap 'stopped_by HUP' HUP
  # A long step, run as a job waited for: its status, or that of its stop.  A
  # SIGTERM during the wait ends it at once, with 143 whatever the job did, and
-@@ -678,7 +678,6 @@ waited() {
+@@ -860,7 +860,6 @@
  	local rc=0
  	env --default-signal=INT,QUIT "$@" <&0 &
  	CHILD=$!
@@ -28,11 +27,11 @@ index 8116e8fed..c830b13d6 100755
  	wait "$CHILD" || rc=$?
  	if [ -n "$STOP" ] && [ $rc -gt 128 ]; then
  		rc=0
-@@ -835,7 +834,6 @@ launch_arm() {	# ARM INDEX
+@@ -1020,7 +1019,6 @@
  	ARM_CHILD[$arm]=$!
  	ARM_LOG[$arm]=$log
  	CHILD="${CHILD:+$CHILD }$!"
 -	[ -z "$STOP" ] || kill -TERM "$!" 2>/dev/null
  	return 0
  }
- MADE=0
+ # #980: waits for an ablated boot until it ends, or until a line of its files
