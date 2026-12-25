@@ -1,0 +1,27 @@
+Kind: ablation
+Issue: #1154
+Takes out: three of the kernel's names from long-lines.awk -- the header of a dump of the trap phase profile, 362 to 388 bytes, is a line TOO LONG again, and every boot of a kernel built with the profile FAILED, 757-no-block's fixed tree among them; and so are the two lines of cpu/hwp.c that the metal prints
+Script: scripts/harness-lifecycle-check.sh
+Script: --only
+Script: longline
+Accel: tcg
+Expect: lifecycle: longline kernel: .*: exit 1, .*named TOO LONG: "syscall_profile trap " "hwp: on in " "clock: at bring-up, " .* -- WRONG
+Premise: lifecycle: longline kernel: .*: passed, exit 0 -- PASS
+Note: the check boots entry 6 once, for a log to put the lines in, and the rest is run-x86_64.sh --judge over it, so one accelerator is enough.  The kernel of the default build prints none of the three on a virtual machine: what the names are for is seen in 757-no-block, whose fixed tree is a kernel with the profile.
+
+diff --git a/scripts/long-lines.awk b/scripts/long-lines.awk
+--- a/scripts/long-lines.awk
++++ b/scripts/long-lines.awk
+@@ -44,9 +44,9 @@
+ 	named[n++] = "^clock_event: "
+ 	named[n++] = "^pmap_bench: "
+ 	named[n++] = "^wait_preempt: "
+-	named[n++] = "^hwp: on in "
+-	named[n++] = "^clock: at bring-up, "
+-	named[n++] = "^syscall_profile trap "
++	# ABLATION (#1154): "^hwp: on in " not named
++	# ABLATION (#1154): "^clock: at bring-up, " not named
++	# ABLATION (#1154): "^syscall_profile trap " not named
+ 	named[n++] = "^pthread_test: 300 characters through mach_print "
+ 	named[n++] = "^char_test: \\[4\\] write [0-9]+ of [0-9]+, [0-9]+ bytes, past uart\\.so's transmit ring"
+ }
