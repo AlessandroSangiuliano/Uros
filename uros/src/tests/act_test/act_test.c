@@ -46,6 +46,7 @@
  * it: the last line is as much of the test as the arms are.
  */
 
+#include <stddef.h>
 #include <mach.h>
 #include <mach/mach_traps.h>
 #include <mach/message.h>
@@ -4699,6 +4700,714 @@ arm_fifty_eight_task_name(void)
 	printf("act_test: [58] and 31 characters and a name without its "
 	       "terminator were taken whole, and an empty name took it away "
 	       "(\"%s\" now) (#963)\n", got);
+	return 1;
+}
+
+/*
+ * ── Arms sixty-one to sixty-four: threads that stop each other (#1192) ──
+ *
+ * thread_get_state(), thread_set_state(), thread_abort_safely() and
+ * thread_terminate() stop their target first: they mark it, and wait until it
+ * has left its processor.  A marked thread whose wait ends stays off the run
+ * queues until it is let go, so two threads that had marked each other stayed
+ * there for good, and so did three in a ring, and whatever came to end them.
+ * Now a thread that is marked marks nobody before its own mark is gone.
+ *
+ * [61]	two threads, and then three in a ring, ask for each other's state until
+ *	each has had its answers, or for a time, and all of them come back.
+ * [62]	one of two such threads is terminated as they ask, and then their task.
+ * [63]	a thread that is aborted while its target is being stopped is told so,
+ *	KERN_ABORTED, by thread_get_state() and by thread_set_state().  They
+ *	went on with a thread that could be running, and let go of a stop they
+ *	did not have.
+ * [64]	a thread that ends tasks is aborted, and asked for its state at once,
+ *	over and over, and both go on.  task_terminate() tries again when a
+ *	thread's stop is interrupted, and an aborted thread's waits all are: a
+ *	marked one that waited for its own mark in such a wait would never
+ *	leave the processor, which is what the one that marked it waits for.
+ *
+ * The threads of [61] and [62] are a child's, which has this task's memory and
+ * shares a page with it, and they call traps only, as [14]'s do.  On a kernel
+ * with the defect they stay as they are, with whatever tried to end them, and
+ * this program goes on to its other arms.
+ */
+#define	RING_MOST	3
+#define	RING_NAP_MS	2
+#define	RING_BACK_MS	10000	/* the most a thread may take to come back */
+#define	RING_GET_STATE_ID 2017	/* thread_get_state()'s msgh_id in mach.defs,
+				   as the generated mach_user.c sends it */
+#define	RING_FRAME	4096	/* more than ring_asker() and what it calls take
+				   of a stack */
+#define	RING_PRIORITY	28	/* the base: a user program's is 12, and usage
+				   makes no thread's worse than 29 */
+
+struct ring_thread {
+	volatile mach_port_t	port;	/* the child's name for it */
+	volatile uint64_t	frame;	/* its rsp is a little under this */
+	volatile unsigned	asked;	/* answers it has had */
+	volatile unsigned	not_ok;	/* those that were not KERN_SUCCESS */
+	volatile int		last;	/* the last of these */
+	volatile unsigned	astray;	/* states that were not the next one's */
+	volatile int		done;
+};
+
+static struct ring_page {
+	volatile int		of;	/* threads in the ring */
+	volatile int		stop;	/* ask no more */
+	struct ring_thread	th[RING_MOST];
+}	*ring;				/* the page shared with the child */
+
+union ring_msg {
+	struct {
+		mach_msg_header_t	head;
+		NDR_record_t		ndr;
+		thread_state_flavor_t	flavor;
+		mach_msg_type_number_t	count;
+	}	in;
+	struct {
+		mach_msg_header_t	head;
+		NDR_record_t		ndr;
+		kern_return_t		ret;
+		mach_msg_type_number_t	count;
+		struct x86_64_thread_state state;
+	}	out;
+	char	room[1024];		/* and the trailer */
+};
+_Static_assert(offsetof(union ring_msg, out.state) ==
+	       offsetof(union ring_msg, out.count) +
+	       sizeof(mach_msg_type_number_t), "the reply has a hole");
+
+/* The state of `thread' asked for by hand, the reply received on `reply'. */
+static int
+ring_ask(mach_port_t thread, mach_port_t reply, union ring_msg *m)
+{
+	mach_msg_return_t	mr;
+
+	m->in.head.msgh_bits = MACH_MSGH_BITS(MACH_MSG_TYPE_COPY_SEND,
+					      MACH_MSG_TYPE_MAKE_SEND_ONCE);
+	m->in.head.msgh_size = sizeof(m->in);
+	m->in.head.msgh_remote_port = thread;
+	m->in.head.msgh_local_port = reply;
+	m->in.head.msgh_id = RING_GET_STATE_ID;
+	m->in.ndr = NDR_record;
+	m->in.flavor = x86_64_THREAD_STATE;
+	m->in.count = x86_64_THREAD_STATE_COUNT;
+	mr = mach_msg_overwrite_trap(&m->in.head, MACH_SEND_MSG | MACH_RCV_MSG,
+				     sizeof(m->in), sizeof(*m), reply,
+				     MACH_MSG_TIMEOUT_NONE, MACH_PORT_NULL,
+				     (mach_msg_header_t *) 0, 0);
+	return mr != MACH_MSG_SUCCESS ? mr : m->out.ret;
+}
+
+/*
+ * A thread of the child, at `place' in the ring: asks for the next one's, once
+ * at least.  At one processor it can be stopped again and again by the one that
+ * asks for its own, and be told to stop asking before it has begun.  It does not
+ * step aside as [14]'s threads do: a stop gives a depressed thread its priority
+ * back until it is on its way to ring 3, and these are stopped all the time.
+ */
+static void
+ring_asker(mach_port_t place)
+{
+	struct ring_thread	*me = &ring->th[place];
+	struct ring_thread	*next = &ring->th[(place + 1) % ring->of];
+	mach_port_t		reply = mach_reply_port();
+	union ring_msg		m;
+	int			r;
+
+	me->frame = (uint64_t) (uintptr_t) __builtin_frame_address(0);
+	me->port = mach_thread_self();
+	while (next->port == MACH_PORT_NULL)
+		(void) thread_switch(MACH_PORT_NULL, SWITCH_OPTION_NONE, 0);
+	do {
+		r = ring_ask(next->port, reply, &m);
+		if (r != KERN_SUCCESS) {
+			me->last = r;
+			me->not_ok++;
+		} else if (next->frame - m.out.state.rsp >= RING_FRAME)
+			me->astray++;
+		me->asked++;
+	} while (!ring->stop);
+	me->done = 1;
+	for (;;)
+		(void) thread_switch(MACH_PORT_NULL, SWITCH_OPTION_WAIT, 1000);
+}
+
+/*
+ * A child with `of' threads in a ring, at a worse priority than this program's:
+ * at one processor it would have the processor back only at the end of their
+ * quanta, and [62] took 7 to 11 s there (victus, 25/12).
+ */
+static kern_return_t
+ring_start(int of, mach_port_t *childp)
+{
+	policy_timeshare_base_data_t	base = { RING_PRIORITY };
+	mach_port_t	me = mach_task_self();
+	vm_address_t	page = (vm_address_t) ring;
+	kern_return_t	kr;
+	int		i;
+
+	*childp = MACH_PORT_NULL;
+	if (ring == NULL) {
+		kr = vm_allocate(me, &page, vm_page_size, TRUE);
+		if (kr == KERN_SUCCESS)
+			kr = vm_inherit(me, page, vm_page_size,
+					VM_INHERIT_SHARE);
+		if (kr != KERN_SUCCESS)
+			return kr;
+		ring = (struct ring_page *) page;
+	}
+	memset((void *) ring, 0, sizeof(*ring));
+	ring->of = of;
+	kr = task_create(me, NULL, 0, TRUE, childp);
+	if (kr == KERN_SUCCESS)
+		kr = task_policy(*childp, POLICY_TIMESHARE, (integer_t *) &base,
+				 POLICY_TIMESHARE_BASE_COUNT, FALSE, FALSE);
+	for (i = 0; kr == KERN_SUCCESS && i < of; i++)
+		kr = arm_fifty_seven_start(*childp, ring_asker,
+					   (mach_port_t) i);
+	return kr;
+}
+
+/* The answers they have had, "12 and 34" or "12, 34 and 56". */
+static const char *
+ring_counts(void)
+{
+	static char	text[64];
+
+	if (ring->of == 2)
+		(void) snprintf(text, sizeof text, "%u and %u",
+				ring->th[0].asked, ring->th[1].asked);
+	else
+		(void) snprintf(text, sizeof text, "%u, %u and %u",
+				ring->th[0].asked, ring->th[1].asked,
+				ring->th[2].asked);
+	return text;
+}
+
+/*
+ * Waits until they have had `answers' in all, or with none until all have come
+ * back.  In all, and not each: at one processor the one that asks has its
+ * target stopped again before it has run, until its quantum ends, and the
+ * other's first answers came after up to a second (victus, 25/12).
+ */
+static int
+ring_wait(unsigned answers, long *ms)
+{
+	struct act_window	w;
+	unsigned		had;
+	int			i, back, spent;
+
+	act_window_start(&w, RING_NAP_MS);
+	for (;;) {
+		spent = act_window_spent(&w, RING_BACK_MS);
+		had = back = 0;
+		for (i = 0; i < ring->of; i++) {
+			had += ring->th[i].asked;
+			back += ring->th[i].done;
+		}
+		*ms = act_window_ms(&w);
+		if (answers > 0 ? had >= answers : back == ring->of)
+			return 1;
+		if (spent)
+			return 0;
+		(void) act_window_nap(&w);
+	}
+}
+
+#define	ARM61_ANSWERS	500	/* each has had, */
+#define	ARM61_MOST_MS	500	/* or this has gone by */
+
+static int
+arm_sixty_one_ring(int of)
+{
+	mach_port_t		me = mach_task_self();
+	mach_port_t		child;
+	struct act_window	w;
+	kern_return_t		kr;
+	long			ran, ms = 0;
+	int			i, few;
+
+	kr = ring_start(of, &child);
+	if (kr != KERN_SUCCESS) {
+		printf("act_test: [61] a child with %d threads that ask for "
+		       "each other's state could not be started (%d) — WRONG\n",
+		       of, kr);
+		if (child != MACH_PORT_NULL) {
+			(void) task_terminate(child);
+			(void) mach_port_deallocate(me, child);
+		}
+		return 0;
+	}
+	act_window_start(&w, 1);
+	do {
+		(void) act_window_nap(&w);
+		for (i = few = 0; i < of; i++)
+			few += ring->th[i].asked < ARM61_ANSWERS;
+		ran = act_window_ms(&w);
+	} while (few > 0 && ran < ARM61_MOST_MS);
+	ring->stop = 1;
+	if (!ring_wait(0, &ms)) {
+		printf("act_test: [61] %d threads that asked for each other's "
+		       "state had not all come back %ld ms after they were "
+		       "told to stop: %s answers — WRONG (#1192)\n",
+		       of, ms, ring_counts());
+		/* Left as they are: what ends a thread stops it first. */
+		(void) mach_port_deallocate(me, child);
+		return 0;
+	}
+	(void) task_terminate(child);
+	(void) mach_port_deallocate(me, child);
+	for (i = 0; i < of; i++)
+		if (ring->th[i].not_ok != 0) {
+			printf("act_test: [61] thread %d of %d had %u answers, "
+			       "%u of them not KERN_SUCCESS (the last 0x%x) — "
+			       "WRONG\n", i, of, ring->th[i].asked,
+			       ring->th[i].not_ok, ring->th[i].last);
+			return 0;
+		} else if (ring->th[i].astray != 0) {
+			printf("act_test: [61] %u of the %u states thread %d "
+			       "of %d was told had a stack pointer that is not "
+			       "in the stack of the thread it asked for — "
+			       "WRONG\n", ring->th[i].astray, ring->th[i].asked,
+			       i, of);
+			return 0;
+		}
+	printf("act_test: [61] %d threads asked for each other's state for "
+	       "%ld ms, %s answers, and all came back within %ld ms "
+	       "(#1192)\n", of, ran, ring_counts(), ms);
+	return 1;
+}
+
+static int
+arm_sixty_one_threads_stop_each_other(void)
+{
+	return arm_sixty_one_ring(2) && arm_sixty_one_ring(3);
+}
+
+#define	ARM62_ROUNDS	20
+#define	ARM62_ANSWERS	10	/* they have had in all, before the end */
+
+static struct {
+	mach_port_t		thread, task;
+	volatile kern_return_t	thread_kr, task_kr;
+	volatile int		back;	/* the calls that have come back */
+}	arm62;
+
+static void *
+arm_sixty_two_ender(void *arg)
+{
+	(void) arg;
+	arm62.thread_kr = thread_terminate(arm62.thread);
+	arm62.back = 1;
+	arm62.task_kr = task_terminate(arm62.task);
+	arm62.back = 2;
+	return NULL;
+}
+
+static int
+arm_sixty_two_ended_as_they_stop_each_other(void)
+{
+	mach_port_t		me = mach_task_self();
+	mach_port_t		child;
+	thread_act_port_array_t	list;
+	mach_msg_type_number_t	n;
+	struct act_window	w;
+	pthread_t		ender;
+	kern_return_t		kr;
+	long			ms;
+	int			round, i;
+
+	for (round = 0; round < ARM62_ROUNDS; round++) {
+		kr = ring_start(2, &child);
+		if (kr == KERN_SUCCESS && !ring_wait(ARM62_ANSWERS, &ms)) {
+			printf("act_test: [62] round %d: two threads that ask "
+			       "for each other's state had %s answers after "
+			       "%ld ms — WRONG (#1192)\n", round,
+			       ring_counts(), ms);
+			(void) mach_port_deallocate(me, child);
+			return 0;
+		}
+		if (kr == KERN_SUCCESS)
+			kr = task_threads(child, &list, &n);
+		if (kr != KERN_SUCCESS || n != 2) {
+			printf("act_test: [62] round %d: a child with two "
+			       "threads could not be started and listed (%d) — "
+			       "WRONG\n", round, kr);
+			return 0;
+		}
+		arm62.thread = list[round & 1];
+		arm62.task = child;
+		arm62.back = 0;
+		if (pthread_create(&ender, NULL, arm_sixty_two_ender, NULL)
+		    != 0) {
+			printf("act_test: [62] pthread_create failed — "
+			       "WRONG\n");
+			return 0;
+		}
+		act_window_start(&w, 1);
+		while (arm62.back < 2 && !act_window_spent(&w, RING_BACK_MS))
+			(void) act_window_nap(&w);
+		if (arm62.back < 2) {
+			printf("act_test: [62] round %d: %s for each other's "
+			       "state had not come back after %ld ms — WRONG "
+			       "(#1192)\n", round,
+			       arm62.back == 0 ? "thread_terminate() of one of "
+					       "two threads that ask"
+					       : "task_terminate() of a task "
+					       "whose two threads ask",
+			       act_window_ms(&w));
+			return 0;
+		}
+		(void) pthread_join(ender, NULL);
+		for (i = 0; i < 2; i++)
+			(void) mach_port_deallocate(me, list[i]);
+		(void) vm_deallocate(me, (vm_address_t) list,
+				     n * sizeof(list[0]));
+		(void) mach_port_deallocate(me, child);
+		if (arm62.thread_kr != KERN_SUCCESS ||
+		    arm62.task_kr != KERN_SUCCESS) {
+			printf("act_test: [62] round %d: ending the thread "
+			       "answered %d, and its task %d — WRONG\n", round,
+			       arm62.thread_kr, arm62.task_kr);
+			return 0;
+		}
+	}
+	printf("act_test: [62] %d times one of two threads that asked for each "
+	       "other's state was terminated, and then their task, and both "
+	       "calls came back (#1192)\n", ARM62_ROUNDS);
+	return 1;
+}
+
+#define	ARM63_MOST_MS	10000
+
+static struct {
+	volatile mach_port_t	target, asker;
+	volatile unsigned long	spins;
+	volatile unsigned	gets, sets, get_aborted, set_aborted;
+	volatile int		ask, stop;
+}	arm63;
+
+/* In ring 3 for good, so that stopping it takes somebody a wait. */
+static void *
+arm_sixty_three_target(void *arg)
+{
+	(void) arg;
+	arm63.target = mach_thread_self();
+	while (!arm63.stop)
+		arm63.spins++;
+	return NULL;
+}
+
+static void *
+arm_sixty_three_asker(void *arg)
+{
+	struct x86_64_thread_state	state;
+	mach_msg_type_number_t		count;
+	kern_return_t			kr;
+
+	(void) arg;
+	arm63.asker = mach_thread_self();
+	while (arm63.ask) {
+		count = x86_64_THREAD_STATE_COUNT;
+		kr = thread_get_state(arm63.target, x86_64_THREAD_STATE,
+				      (thread_state_t) &state, &count);
+		arm63.gets++;
+		if (kr == KERN_ABORTED)
+			arm63.get_aborted++;
+		if (kr != KERN_SUCCESS)
+			continue;
+		/* Its own state of a moment ago, in the same loop. */
+		kr = thread_set_state(arm63.target, x86_64_THREAD_STATE,
+				      (thread_state_t) &state, count);
+		arm63.sets++;
+		if (kr == KERN_ABORTED)
+			arm63.set_aborted++;
+	}
+	return NULL;
+}
+
+static int
+arm_sixty_three_interrupted_stop_is_told(void)
+{
+	pthread_t		target, asker;
+	struct act_window	w;
+	unsigned		aborts = 0;
+	long			ms;
+	int			told;
+
+	memset((void *) &arm63, 0, sizeof(arm63));
+	arm63.ask = 1;
+	if (pthread_create(&target, NULL, arm_sixty_three_target, NULL) != 0) {
+		printf("act_test: [63] pthread_create failed — WRONG\n");
+		return 0;
+	}
+	/* Its state is set back only once it is in its loop. */
+	act_window_start(&w, 1);
+	while (arm63.spins == 0 && !act_window_spent(&w, RING_BACK_MS))
+		(void) act_window_nap(&w);
+	if (arm63.spins == 0 ||
+	    pthread_create(&asker, NULL, arm_sixty_three_asker, NULL) != 0) {
+		printf("act_test: [63] the threads could not be started — "
+		       "WRONG\n");
+		arm63.stop = 1;
+		return 0;
+	}
+	act_window_start(&w, 1);
+	for (;;) {
+		told = arm63.get_aborted > 0 && arm63.set_aborted > 0;
+		if (told || act_window_spent(&w, ARM63_MOST_MS))
+			break;
+		if (arm63.asker != MACH_PORT_NULL &&
+		    thread_abort(arm63.asker) == KERN_SUCCESS)
+			aborts++;
+		(void) act_window_nap(&w);
+	}
+	ms = act_window_ms(&w);
+	arm63.ask = 0;
+	(void) pthread_join(asker, NULL);
+	arm63.stop = 1;
+	(void) pthread_join(target, NULL);
+	printf("act_test: [63] %u aborts in %ld ms of a thread that asked for "
+	       "another's state and set it: KERN_ABORTED from %u of %u "
+	       "thread_get_state()s and %u of %u thread_set_state()s%s "
+	       "(#1192)\n", aborts, ms, arm63.get_aborted, arm63.gets,
+	       arm63.set_aborted, arm63.sets, told ? "" : " — WRONG");
+	return told;
+}
+
+#define	ARM64_ENDED	50	/* tasks, */
+#define	ARM64_ASKED	50	/* and answers, */
+#define	ARM64_MOST_MS	1000	/* or this has gone by */
+#define	ARM64_THREADS	3
+
+static struct {
+	volatile mach_port_t	ender;
+	volatile unsigned	ended, asked, not_ok;
+	volatile int		last, stop, back;
+}	arm64;
+
+static void
+arm_sixty_four_spinner(void)
+{
+	arm_fourteen_step_aside();
+	for (;;)
+		__asm__ volatile("pause");
+}
+
+static void *
+arm_sixty_four_ender(void *arg)
+{
+	mach_port_t	me = mach_task_self(), child;
+	int		i;
+
+	(void) arg;
+	arm64.ender = mach_thread_self();
+	while (!arm64.stop) {
+		if (task_create(me, NULL, 0, TRUE, &child) != KERN_SUCCESS)
+			continue;
+		/* One that an abort kept from starting is ended all the same. */
+		for (i = 0; i < ARM64_THREADS; i++)
+			(void) arm_fourteen_start(child,
+						  arm_sixty_four_spinner);
+		while (task_terminate(child) == MACH_SEND_INTERRUPTED)
+			;
+		(void) mach_port_deallocate(me, child);
+		arm64.ended++;
+	}
+	__sync_fetch_and_add(&arm64.back, 1);
+	return NULL;
+}
+
+static void *
+arm_sixty_four_asker(void *arg)
+{
+	struct x86_64_thread_state	state;
+	mach_msg_type_number_t		count;
+	kern_return_t			kr;
+
+	(void) arg;
+	while (!arm64.stop) {
+		count = x86_64_THREAD_STATE_COUNT;
+		(void) thread_abort(arm64.ender);
+		kr = thread_get_state(arm64.ender, x86_64_THREAD_STATE,
+				      (thread_state_t) &state, &count);
+		/* Not told to stop yet, the other thread is there to answer. */
+		if (kr != KERN_SUCCESS && !arm64.stop) {
+			arm64.last = kr;
+			arm64.not_ok++;
+		}
+		arm64.asked++;
+		(void) thread_switch(MACH_PORT_NULL, SWITCH_OPTION_WAIT, 1);
+	}
+	__sync_fetch_and_add(&arm64.back, 1);
+	return NULL;
+}
+
+static int
+arm_sixty_four_ender_aborted_and_stopped(void)
+{
+	pthread_t		ender, asker;
+	struct act_window	w;
+	long			ms;
+
+	memset((void *) &arm64, 0, sizeof(arm64));
+	if (pthread_create(&ender, NULL, arm_sixty_four_ender, NULL) != 0) {
+		printf("act_test: [64] pthread_create failed — WRONG\n");
+		return 0;
+	}
+	act_window_start(&w, 1);
+	while (arm64.ended == 0 && !act_window_spent(&w, RING_BACK_MS))
+		(void) act_window_nap(&w);
+	if (arm64.ended == 0 ||
+	    pthread_create(&asker, NULL, arm_sixty_four_asker, NULL) != 0) {
+		printf("act_test: [64] the threads could not be started — "
+		       "WRONG\n");
+		arm64.stop = 1;
+		return 0;
+	}
+	act_window_start(&w, RING_NAP_MS);
+	while ((arm64.ended < ARM64_ENDED || arm64.asked < ARM64_ASKED) &&
+	       !act_window_over(&w, ARM64_MOST_MS))
+		(void) act_window_nap(&w);
+	arm64.stop = 1;
+	act_window_start(&w, RING_NAP_MS);
+	while (arm64.back < 2 && !act_window_spent(&w, RING_BACK_MS))
+		(void) act_window_nap(&w);
+	ms = act_window_ms(&w);
+	if (arm64.back < 2) {
+		printf("act_test: [64] a thread that ends tasks and the one "
+		       "that aborts it and asks for its state had not come "
+		       "back %ld ms after they were told to stop: %u tasks "
+		       "ended, %u answers — WRONG (#1192)\n", ms, arm64.ended,
+		       arm64.asked);
+		return 0;
+	}
+	(void) pthread_join(ender, NULL);
+	(void) pthread_join(asker, NULL);
+	if (arm64.asked == 0 || arm64.not_ok != 0) {
+		printf("act_test: [64] a thread that ends tasks was asked for "
+		       "its state %u times, and %u answers were not "
+		       "KERN_SUCCESS (the last %d) — WRONG\n", arm64.asked,
+		       arm64.not_ok, arm64.last);
+		return 0;
+	}
+	printf("act_test: [64] a thread ended %u tasks of %d threads as it was "
+	       "aborted and asked for its state %u times, and both came back "
+	       "within %ld ms (#1192)\n", arm64.ended, ARM64_THREADS,
+	       arm64.asked, ms);
+	return 1;
+}
+
+/*
+ * ── Arm sixty-five: a stop leaves a thread's depression as it was (#1192) ──
+ *
+ * A thread that depresses its priority, with thread_switch(), runs last until
+ * the time it gave is over.  Whoever stops it gives it its priority back for a
+ * moment, so that it gets soon to where it stops, and the depression was
+ * restored there if the thread had slept.  One that was stopped in a call, for
+ * its state to be read, and let go while still in it, did not: it went on at its
+ * full priority.  Here one is asked for its state in a receive, and is depressed
+ * still when it has come back from it.
+ */
+#define	ARM65_DEPRESS_MS	60000	/* longer than the arm */
+
+static int	arm_thread_waiting(volatile mach_port_t *thread);
+
+static struct {
+	mach_port_t		port;
+	volatile mach_port_t	thread;
+	volatile int		back, stop;
+}	arm65;
+
+static void *
+arm_sixty_five_receiver(void *arg)
+{
+	struct {
+		mach_msg_header_t	head;
+		char			room[128];
+	}	m;
+
+	(void) arg;
+	(void) thread_switch(MACH_PORT_NULL, SWITCH_OPTION_IDLE,
+			     ARM65_DEPRESS_MS);
+	arm65.thread = mach_thread_self();
+	(void) mach_msg(&m.head, MACH_RCV_MSG, 0, sizeof m, arm65.port,
+			MACH_MSG_TIMEOUT_NONE, MACH_PORT_NULL);
+	arm65.back = 1;
+	while (!arm65.stop)
+		__asm__ volatile("pause");
+	return NULL;
+}
+
+/* 1 depressed, 0 not, -1 when it cannot be asked. */
+static int
+arm_sixty_five_depressed(void)
+{
+	struct policy_timeshare_info	info;
+	mach_msg_type_number_t		n = POLICY_TIMESHARE_INFO_COUNT;
+
+	if (thread_info(arm65.thread, THREAD_SCHED_TIMESHARE_INFO,
+			(thread_info_t) &info, &n) != KERN_SUCCESS)
+		return -1;
+	return info.depressed != 0;
+}
+
+static int
+arm_sixty_five_a_stop_keeps_a_depression(void)
+{
+	mach_port_t			me = mach_task_self();
+	struct x86_64_thread_state	state;
+	mach_msg_type_number_t		n = x86_64_THREAD_STATE_COUNT;
+	mach_msg_header_t		m;
+	struct act_window		w;
+	pthread_t			t;
+	kern_return_t			kr;
+	int				before, after;
+
+	memset((void *) &arm65, 0, sizeof(arm65));
+	if (arm_ten_port(&arm65.port, 1) != KERN_SUCCESS ||
+	    pthread_create(&t, NULL, arm_sixty_five_receiver, NULL) != 0) {
+		printf("act_test: [65] no port or no thread — WRONG\n");
+		return 0;
+	}
+	if (!arm_thread_waiting(&arm65.thread)) {
+		printf("act_test: [65] the thread did not come to its receive "
+		       "— WRONG\n");
+		return 0;
+	}
+	before = arm_sixty_five_depressed();
+	kr = thread_get_state(arm65.thread, x86_64_THREAD_STATE,
+			      (thread_state_t) &state, &n);
+	memset(&m, 0, sizeof m);
+	m.msgh_bits = MACH_MSGH_BITS(MACH_MSG_TYPE_COPY_SEND, 0);
+	m.msgh_size = sizeof m;
+	m.msgh_remote_port = arm65.port;
+	(void) mach_msg(&m, MACH_SEND_MSG, sizeof m, 0, MACH_PORT_NULL,
+			MACH_MSG_TIMEOUT_NONE, MACH_PORT_NULL);
+	act_window_start(&w, RING_NAP_MS);
+	while (!arm65.back && !act_window_spent(&w, RING_BACK_MS))
+		(void) act_window_nap(&w);
+	after = arm65.back ? arm_sixty_five_depressed() : -1;
+	arm65.stop = 1;
+	if (!arm65.back) {
+		printf("act_test: [65] the thread did not come back from its "
+		       "receive — WRONG\n");
+		return 0;
+	}
+	(void) pthread_join(t, NULL);
+	(void) mach_port_destroy(me, arm65.port);
+	if (kr != KERN_SUCCESS || before != 1 || after != 1) {
+		printf("act_test: [65] a thread that had depressed its priority "
+		       "was%s depressed in its receive, and was%s once it had "
+		       "been asked for its state there (%d) and had come back "
+		       "— WRONG (#1192)\n", before == 1 ? "" : " not",
+		       after == 1 ? "" : " not", kr);
+		return 0;
+	}
+	printf("act_test: [65] a thread that had depressed its priority was "
+	       "asked for its state in a receive, and was depressed still when "
+	       "it had come back from it (#1192)\n");
 	return 1;
 }
 
@@ -11465,7 +12174,7 @@ arm_fifty_nine_threads_fault_at_their_own_ports(void)
  * processor, and only a campaign that ran out of its time showed it (#925).
  * An arm whose clock could not be read says so, instead of a time.
  */
-#define	ARMS_MAX	64
+#define	ARMS_MAX	96
 #define	ARMS_A_LINE	10
 
 static long	arm_ms[ARMS_MAX];
@@ -11694,6 +12403,16 @@ main(int argc, char **argv)
 	passed += timed(54, arm_fifty_four_create_on_a_dying_task);
 	arms++;		/* arm fifty-eight, #963 */
 	passed += timed(58, arm_fifty_eight_task_name);
+	arms++;		/* arm sixty-one, #1192 */
+	passed += timed(61, arm_sixty_one_threads_stop_each_other);
+	arms++;		/* arm sixty-two, #1192 */
+	passed += timed(62, arm_sixty_two_ended_as_they_stop_each_other);
+	arms++;		/* arm sixty-three, #1192 */
+	passed += timed(63, arm_sixty_three_interrupted_stop_is_told);
+	arms++;		/* arm sixty-four, #1192 */
+	passed += timed(64, arm_sixty_four_ender_aborted_and_stopped);
+	arms++;		/* arm sixty-five, #1192 */
+	passed += timed(65, arm_sixty_five_a_stop_keeps_a_depression);
 
 	/*
 	 * Before arm six, and after everything above has printed: on a healthy
