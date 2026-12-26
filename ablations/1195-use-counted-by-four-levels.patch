@@ -1,0 +1,23 @@
+Kind: ablation
+Issue: #1195
+Takes out: the count of what a thread has used at every tick -- it goes into its priority when its quantum ends, at a second's end, or when it makes four levels, as before, and two threads that give the processor to each other keep one a level below them waiting for four levels' use each
+Run: --entry 61 300 -smp 1
+Expect: turn_test: \[5\] V, a level worse than two threads that give each other the processor, ran when they had used .* -- WRONG
+
+diff --git a/uros/src/mach_kernel/kern/priority.c b/uros/src/mach_kernel/kern/priority.c
+--- a/uros/src/mach_kernel/kern/priority.c
++++ b/uros/src/mach_kernel/kern/priority.c
+@@ -269,10 +269,13 @@ thread_quantum_update(
+ 			else if (thread->policy == POLICY_TIMESHARE &&
+ 				 thread->depress_priority < 0) {
+ 				thread_timer_delta(thread);
++				if (myprocessor->quantum <= 0 ||
++				    thread->sched_delta >= 1U << (PRI_SHIFT + 2 + SCHED_SHIFT)) {
+ 				thread->sched_usage = sched_usage_sum(
+ 				    thread->sched_usage, thread->sched_delta);
+ 				thread->sched_delta = 0;
+ 				compute_my_priority(thread);
++				}
+ 			}
+ 			thread_unlock(thread);
+ 		}
