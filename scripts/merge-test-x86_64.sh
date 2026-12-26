@@ -361,6 +361,9 @@ LOST=0 UNSEEN=0 LOST_WHERE=""
 # engines_as_asked()).
 # Entries 82 and 83, the second with iommu=off, end claims with their device's
 # DMA under way in each of the three.
+# Entry 68 once on a q35 board with no engine: the drivers that the HAL starts
+# have their devices there by its line of policy, whose permission for a device
+# that nothing confines is asked for nowhere an engine isolates.
 ENTRIES="
 0 pcidd
 1 harness
@@ -494,6 +497,7 @@ ENTRIES="
 83 dmastop --edu_--iommu_amd
 68 chora --testdev_--iommu_intel_--edu
 68 chora --testdev_--iommu_intel_--edu 1
+68 chora --testdev_--edu_-machine_q35
 70 chora --testdev_--edu_--iommu_intel
 70 chora --testdev_--edu_--iommu_amd
 70 beside --iommu_intel_--edu-pair
