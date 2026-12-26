@@ -1406,8 +1406,8 @@ judge() {	# entry verdict log-of-the-harness full-log accelerator -smp
 	# #619: [4] and [5] are asked where nothing isolates the device, and the
 	# others on every board.  Those this row is for have to have been asked:
 	# a NOT ASKED passes the harness.  #1196: [9] and [11] among them, a
-	# page that was lent and freed, and it is nobody's while the device writes
-	# in it, or the device is kept from it.
+	# page that was lent and freed, and it is nobody's while the device
+	# writes in it, or the device is kept from it.
 	dmastop) harness_ended "$h" &&
 		grep -aqE 'dma_stop_test: ([0-9]+) of \1 arms passed' "$f" &&
 		grep -aqE "dma_stop_test: \[9\] a page lent to the device, freed by its owner .*(nobody's until this task had said that the device was done with it, and then this task's|: 0 bytes of what it wrote there changed)" "$f" &&

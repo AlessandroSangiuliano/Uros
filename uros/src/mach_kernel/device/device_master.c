@@ -2544,8 +2544,8 @@ dma_region_of(vm_offset_t pa, unsigned int *index)
  *
  * #1196: and the memory goes with the record, so whoever unlinks the one is who
  * gives the other back.  Each caller freed it after this, and two that dropped
- * one region -- its owner, and the task it was mapped for as it died -- freed it
- * twice.  It does not go back while a device may reach it: for good where an
+ * one region -- its owner, and the task it was mapped for as it died -- freed
+ * it twice.  It does not go back while a device may reach it: for good where an
  * engine would not let go of it (#610), and where no engine polices a device it
  * was lent to, until that one's driver is done with it (dma_region_going()).
  */
@@ -2804,8 +2804,8 @@ lent_ring(ipc_port_t notify)
 
 /*
  * The free is done with its own part of `r': what engines hold is taken back,
- * or `stuck' for good, and the owner's mapping is down.  An answer may have come
- * before this, while the free held the region (`going_hold').
+ * or `stuck' for good, and the owner's mapping is down.  An answer may have
+ * come before this, while the free held the region (`going_hold').
  */
 static void
 dma_region_going(struct dma_region *r, int stuck)
@@ -3206,8 +3206,8 @@ ds_master_device_dma_free(
 	 * nothing is freed then.  This freed whatever it was handed.
 	 *
 	 * #610: the buffer is gone for its owner either way -- its record and
-	 * its mapping are -- but its pages go back only when no device can reach
-	 * them any more, which may be later (#1196).
+	 * its mapping are -- but its pages go back only when no device can
+	 * reach them any more, which may be later (#1196).
 	 */
 	kr = dma_region_drop((vm_offset_t)vaddr, current_task(), size, bdf);
 	if (kr != KERN_SUCCESS)

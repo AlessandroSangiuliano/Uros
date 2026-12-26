@@ -46,21 +46,21 @@
  *   [8] its owner frees it with a transfer under way into it, and this task has
  *       given no port to be asked at: the page is nobody's until the claim is
  *       over;
- *   [9] with a port given, this task is asked, once the page is freed, and it is
- *       nobody's until this task has said that the device is done with it, which
- *       its owner cannot say for it;
+ *   [9] with a port given, this task is asked, once the page is freed, and
+ *       it is nobody's until this task has said that the device is done with
+ *       it, which its owner cannot say for it;
  *  [10] nor when its owner has withdrawn the capability before it frees it;
- *  [11] pages that wait count in their owner's share of the kernel's table, so one
- *       that lets go of many is refused another, at once, until this task has
- *       answered for them, each by its name;
+ *  [11] pages that wait count in their owner's share of the kernel's table,
+ *       so one that lets go of many is refused another, at once, until this
+ *       task has answered for them, each by its name;
  *  [12] a port given when a page waits already is rung at once;
  *  [13] and a page is nobody's until then when its owner dies, too.
  *
- * But for [11] this task looks for the page among those the kernel gives out, while
- * the device writes in it and again when it may be had, and it has to be had
- * then: what is never found shows nothing by not being found.  Where an engine
- * isolates the device the page may be had at once, the device being kept from
- * it, and what this task writes there stays.
+ * But for [11] this task looks for the page among those the kernel gives out,
+ * while the device writes in it and again when it may be had, and it has to be
+ * had then: what is never found shows nothing by not being found.  Where an
+ * engine isolates the device the page may be had at once, the device being kept
+ * from it, and what this task writes there stays.
  *
  * ⚠️ TOO LATE IS NO ANSWER.  A claim that ended after the 100 ms had nothing left
  * to stop, and what had arrived by then was the driver's to write.  So each is
@@ -123,7 +123,7 @@
 #define HUNT_PAGES		64	/* at a time, and */
 #define HUNT_TIMES		8	/* so many, before they go back */
 #define COVER_PAGES		4
-#define COMES_BACK_MS		1000	/* a page nobody is waited for any more */
+#define COMES_BACK_MS		1000	/* a page that nobody is waited for */
 #define MORE_THAN_A_SHARE	40	/* of the 64 slots the table has */
 
 /* What a page holds, by whose it is: no two alike in more than a few bytes. */
@@ -1022,9 +1022,9 @@ struct went {
 
 /*
  * Once: a lender's page lent to the device, a transfer into it begun, and `end'
- * said to the lender.  The page is looked for until the device writes; and then,
- * not found, when it may be had: this task's answer given at `bell', `given' to
- * the kernel when that says, or the claim let go of.
+ * said to the lender.  The page is looked for until the device writes; and
+ * then, not found, when it may be had: this task's answer given at `bell',
+ * `given' to the kernel when that says, or the claim let go of.
  */
 static struct went
 lend_and_let_go(uint32_t end, natural_t confined, mach_port_t bell, int given)
@@ -1091,11 +1091,11 @@ lend_and_let_go(uint32_t end, natural_t confined, mach_port_t bell, int given)
 }
 
 /*
- * [8] to [10], [12] and [13].  Begun again with another page when it was known too late that this
- * one had been let go, or it was had too late, for the device's 100 ms; and when
- * it was not had at all, which happens to one that the kernel takes for itself --
- * three times over it does not, and where nobody isolates the device that is
- * WRONG.
+ * [8] to [10], [12] and [13].  Begun again with another page when it was known
+ * too late that this one had been let go, or it was had too late, for the
+ * device's 100 ms; and when it was not had at all, which happens to one that
+ * the kernel takes for itself -- three times over it does not, and where nobody
+ * isolates the device that is WRONG.
  */
 static void
 lent_page_goes(int arm_n, uint32_t end, natural_t confined, mach_port_t bell,

@@ -1130,8 +1130,8 @@ routine device_framebuffer(
  *
  * All three are bound to the caller's claim, with KERN_NO_ACCESS for a device
  * that is not its own, and may be called on the driver's port (#964).
- * device_dma_lent_done() answers KERN_INVALID_ADDRESS for a buffer that does not
- * wait for this device.
+ * device_dma_lent_done() answers KERN_INVALID_ADDRESS for a buffer that does
+ * not wait for this device.
  *
  * ⚠️ IN THE TAIL OF THIS FILE: MIG numbers a subsystem's routines by position.
  */

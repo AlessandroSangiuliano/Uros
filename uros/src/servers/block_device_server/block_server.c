@@ -880,9 +880,10 @@ cap_revoke_notify(mach_port_t notify_port, uint64_t cap_id)
  * ── A client's buffer that is going (#1196) ──────────────────────────
  *
  * A client frees a buffer that it lent this server, or dies.  Where no engine
- * stands between the controller and memory, the kernel keeps the buffer's memory
- * until this server says that the controller is done with it; what a driver owes
- * there is in <device/device_master.defs>, at device_dma_lent_notify.
+ * stands between the controller and memory, the kernel keeps the buffer's
+ * memory until this server says that the controller is done with it; what a
+ * driver owes there is in <device/device_master.defs>, at
+ * device_dma_lent_notify.
  *
  * 🔑 ONE THREAD SERVES EVERY MESSAGE, and a physical transfer begins and ends
  * within the request that wants it: while another message is served, no address
