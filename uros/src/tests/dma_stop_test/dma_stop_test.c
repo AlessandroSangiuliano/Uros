@@ -56,6 +56,11 @@
  *  [12] a port given when a page waits already is rung at once;
  *  [13] and a page is nobody's until then when its owner dies, too.
  *
+ * And of how far a device reaches (#417):
+ *
+ *  [14] a list of pages asked for a device that was said to reach less than
+ *       the machine has lies below that, every page of it.
+ *
  * But for [11] this task looks for the page among those the kernel gives out,
  * while the device writes in it and again when it may be had, and it has to be
  * had then: what is never found shows nothing by not being found.  Where an
@@ -125,6 +130,7 @@
 #define COVER_PAGES		4
 #define COMES_BACK_MS		1000	/* a page that nobody is waited for */
 #define MORE_THAN_A_SHARE	40	/* of the 64 slots the table has */
+#define LIST_PAGES		8	/* [14]'s, a list no longer than a run is likely */
 
 /* What a page holds, by whose it is: no two alike in more than a few bytes. */
 enum { DEVICES = 0x5A, MINE = 0xC3, AGAIN = 0x17 };
@@ -1338,6 +1344,61 @@ nothing_kept(int had)
 		       held, has, had);
 }
 
+/*
+ * [14].  The pages that the kernel gives out next are the ones it was given back
+ * last, so where a list lies is this arm's to choose.  Of two runs, each the
+ * lowest there was, the lower goes back first and the other after it, and the
+ * device is said to reach the end of the lower.  A list taken from what is free
+ * next has the other's pages, past it.
+ */
+static void
+list_within_its_reach(void)
+{
+	vm_address_t	at[2] = { 0, 0 };
+	uint64_t	reach = 0, to[LIST_PAGES];
+	struct uros_cap	tok;
+	struct buffer	run[2], b;
+	natural_t	was;
+	kern_return_t	kr = KERN_SUCCESS;
+	unsigned int	i, past = 0;
+
+	memset(run, 0, sizeof(run));
+	for (i = 0; i < 2 && kr == KERN_SUCCESS; i++) {
+		run[i].bdf = DEVICE_DMA_NO_BDF;
+		run[i].size = LIST_PAGES * PAGE;
+		kr = device_dma_alloc(master, run[i].bdf, run[i].size,
+				      &run[i].kva, &at[i], &run[i].region);
+		held += kr == KERN_SUCCESS;
+	}
+	for (i = 0; i < 2; i++)
+		(void) give_back(&run[i]);
+	if (kr != KERN_SUCCESS || at[0] >= at[1]) {
+		arm(0);
+		printf("dma_stop_test: [14] two runs of %u pages, each the lowest "
+		       "there was, at 0x%lx and 0x%lx: 0x%x -- WRONG\n",
+		       LIST_PAGES, (unsigned long)at[0], (unsigned long)at[1],
+		       kr);
+		return;
+	}
+	reach = (uint64_t)at[0] + LIST_PAGES * PAGE - 1;
+
+	kr = take_the_edu(&tok, &was);
+	if (kr == KERN_SUCCESS)
+		kr = device_dma_reach(master, edu, (vm_address_t)reach);
+	if (kr == KERN_SUCCESS)
+		kr = pages_for(edu, LIST_PAGES, &b, to);
+	for (i = 0; i < LIST_PAGES && kr == KERN_SUCCESS; i++)
+		past += to[i] + PAGE - 1 > reach;
+	arm(kr == KERN_SUCCESS && past == 0);
+	printf("dma_stop_test: [14] a list of %u pages for a device that reaches "
+	       "0x%llx: 0x%x, and %u of them lie past it%s\n", LIST_PAGES,
+	       (unsigned long long)reach, kr, past,
+	       kr == KERN_SUCCESS && past == 0 ? "" : " -- WRONG");
+	if (kr == KERN_SUCCESS)
+		(void) give_back(&b);
+	(void) cap_revoke(tok.cap_id);
+}
+
 static int
 check(void)
 {
@@ -1371,6 +1432,7 @@ check(void)
 		had_again(confined, &last);
 		asked_without_trust(confined, &last);
 		lent_pages(confined);
+		list_within_its_reach();
 		nothing_kept(had);
 	}
 	printf("dma_stop_test: %d of %d arms passed%s\n", passed, asked,
