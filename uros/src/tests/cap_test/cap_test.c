@@ -3508,6 +3508,10 @@ root_is_mounted(unsigned int limit_ms)
     return 1;
 }
 
+static int rights_to(mach_port_t task, mach_port_t mine, mach_port_type_t need);
+static kern_return_t the_task_receiving_on(mach_port_t host_priv,
+                                           mach_port_t port, mach_port_t *out);
+
 /*
  * Test [42]: a program this task execs gets what its file asks for, cut to
  * what its caller may hand on, and both slots come back when it ends (#743).
@@ -3521,8 +3525,14 @@ root_is_mounted(unsigned int limit_ms)
  * TASK_CAP_PORT must grant block devices READ and refuse WRITE and DMA
  * buffers with CAP_ERR_NOT_IN_MANIFEST.  It is ended before it runs, the
  * caller's port is given back, and the slots cap_slots reports must come back
- * to their count before, within two seconds: a copy of either port kept by
- * exec_server would hold its slot for good.
+ * to their count before, within two seconds: a copy of the caller's port kept
+ * by exec_server would hold its slot for good.
+ *
+ * A copy of the program's port would hold nothing: the slot comes back and the
+ * port goes with the program, whoever has a right to it (#983), and exec_server
+ * would be left with a dead name for every program it has started.  So its
+ * rights to that port are looked at while the program is there, as [44] looks
+ * at its rights to a task (#1020).
  *
  * It runs last: bootstrap.conf starts exec_server well after this task, and
  * ext_server after that.  exec_server's name and then "/" are waited for, in
@@ -3533,7 +3543,7 @@ root_is_mounted(unsigned int limit_ms)
  * its own before any test starts.
  */
 static int
-an_execd_program_gets_what_its_caller_may_hand_on(void)
+an_execd_program_gets_what_its_caller_may_hand_on(mach_port_t host_priv)
 {
     static char   argv_blob[] = "hello_exec\0";
     static char   envp_blob[] = "\0";
@@ -3547,12 +3557,12 @@ an_execd_program_gets_what_its_caller_may_hand_on(void)
                                        caller, 1);
     mach_port_t   exec_port = MACH_PORT_NULL, parent = MACH_PORT_NULL;
     mach_port_t   task = MACH_PORT_NULL, thread = MACH_PORT_NULL;
-    mach_port_t   port = MACH_PORT_NULL;
+    mach_port_t   port = MACH_PORT_NULL, exec_task = MACH_PORT_NULL;
     natural_t     before = 0, after = 0, size = 0;
     struct slots  s = { 0 };
     struct ct_window w;
     long          waits, waited, rooted;
-    int           rc = -1, ok;
+    int           rc = -1, kept = -1, ok;
     kern_return_t kr, rd = -1, wr = -1, dma = -1;
 
     /* #1009: the 30 s by the clock; the slots' patience, below, counted. */
@@ -3593,7 +3603,6 @@ an_execd_program_gets_what_its_caller_may_hand_on(void)
                        (pointer_t)argv_blob, sizeof(argv_blob),
                        (pointer_t)envp_blob, sizeof(envp_blob),
                        &thread, &rc);
-    (void)mach_port_deallocate(mach_task_self(), exec_port);
     (void)mach_port_deallocate(mach_task_self(), parent);
     if (kr != KERN_SUCCESS || rc != EXEC_OK) {
         printf("cap_test: [42] WRONG — /hello_exec did not load: kr %d, "
@@ -3602,6 +3611,7 @@ an_execd_program_gets_what_its_caller_may_hand_on(void)
             (void)task_terminate(task);
             (void)mach_port_deallocate(mach_task_self(), task);
         }
+        (void)mach_port_deallocate(mach_task_self(), exec_port);
         return 0;
     }
 
@@ -3610,8 +3620,14 @@ an_execd_program_gets_what_its_caller_may_hand_on(void)
         rd  = acquire_on(port, RESOURCE_BLK_DEVICE, 0x743, CAP_OP_BLK_READ);
         wr  = acquire_on(port, RESOURCE_BLK_DEVICE, 0x743, CAP_OP_BLK_WRITE);
         dma = acquire_on(port, RESOURCE_DMA_BUFFER, 0x743, 0x1);
+        if (the_task_receiving_on(host_priv, exec_port, &exec_task)
+            == KERN_SUCCESS) {
+            kept = rights_to(exec_task, port, MACH_PORT_TYPE_SEND);
+            (void)mach_port_deallocate(mach_task_self(), exec_task);
+        }
         (void)mach_port_deallocate(mach_task_self(), port);
     }
+    (void)mach_port_deallocate(mach_task_self(), exec_port);
     (void)task_terminate(task);
     (void)mach_port_deallocate(mach_task_self(), task);
     (void)mach_port_deallocate(mach_task_self(), thread);
@@ -3629,7 +3645,7 @@ an_execd_program_gets_what_its_caller_may_hand_on(void)
     }
 
     ok = rd == KERN_SUCCESS && wr == CAP_ERR_NOT_IN_MANIFEST &&
-         dma == CAP_ERR_NOT_IN_MANIFEST && after <= before;
+         dma == CAP_ERR_NOT_IN_MANIFEST && kept == 0 && after <= before;
     /*
      * Each line within the console's 256 bytes (#802), and a failure says
      * which half failed: the line that said both was 260 bytes, and its
@@ -3651,6 +3667,13 @@ an_execd_program_gets_what_its_caller_may_hand_on(void)
                "port: block devices READ %d (want 0), WRITE %d and DMA "
                "buffers %d (want CAP_ERR_NOT_IN_MANIFEST %d) (#743)\n",
                (int)rd, (int)wr, (int)dma, CAP_ERR_NOT_IN_MANIFEST);
+    if (kept > 0)
+        printf("cap_test: [42] WRONG — once exec_load had answered, "
+               "exec_server held %d send right(s) to the program's port "
+               "(want 0) (#743, #1020)\n", kept);
+    if (kept < 0)
+        printf("cap_test: [42] WRONG — exec_server's rights to the program's "
+               "port could not be looked at (#1020)\n");
     if (after > before)
         printf("cap_test: [42] WRONG — the slots were %u before the exec "
                "and %u after both ports were given back and %ld ms "
@@ -8969,7 +8992,7 @@ main(int argc, char **argv)
                "where the count of a handle's holders is this task's (#713)\n");
 
     /* #743: last, because exec_server starts well after this task. */
-    if (!an_execd_program_gets_what_its_caller_may_hand_on())
+    if (!an_execd_program_gets_what_its_caller_may_hand_on(host_port))
         pass = 0;
     if (!exec_server_holds_nothing_of_a_spawn(host_port))
         pass = 0;		/* #926 */
