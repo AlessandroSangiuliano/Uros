@@ -3,6 +3,8 @@ Issue: #1196
 Takes out: that a capability's revocation leaves a device which no engine polices on the buffer's list -- it is taken off, though nothing was taken back from it, and the free that follows asks nobody
 Run: --edu --entry 82 200 -smp 4
 Expect: dma_stop_test: \[10\] a page lent to the device, withdrawn and freed by its owner .* 4096 bytes of what it wrote there changed -- WRONG, it was given out with the device at work in it
+Expect: UrMach x86-64: trap (general protection|page fault|invalid opcode) \(vector 0x[0-9a-f]+
+Note: the page goes to whoever asks next, and that may be the kernel before the test, as 619-given-back-as-the-claim-ends says: then the machine dies of what the device writes in it.
 
 diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
 index 90ee2428b..daeff9c76 100644
