@@ -1,0 +1,38 @@
+Kind: widen
+Issue: #619
+Holds open: a read that the device had under way when its bus mastering went off, for 100 ms -- its answer never late under QEMU, whose devices never set Transactions Pending, and edu is no PCI Express device
+Run: --edu --entry 82 200 -smp 4
+Premise: dma_stop_test: \[6\] claimed once more
+Note: dma_stop_test's [2] finds its end 100 ms late and says NOT ASKED
+
+diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
+index b086eb4d2..4350d0e31 100644
+--- a/uros/src/mach_kernel/device/device_master.c
++++ b/uros/src/mach_kernel/device/device_master.c
+@@ -1164,12 +1164,18 @@ cfg_express_cap(natural_t bdf)
+ 	return 0;
+ }
+ 
++extern uint64_t	tsc_hz(void);
++static uint64_t	widen_619_answered;	/* ablations/619-widen-read-unanswered.patch */
++
+ /* Whether a read of the device's has no answer yet, as far as it can say. */
+ static int
+ device_reads_pending(natural_t bdf)
+ {
+ 	unsigned int express = cfg_express_cap(bdf);
+ 
++	/* ablations/619-widen-read-unanswered.patch */
++	if (urmach_tsc() < widen_619_answered)
++		return 1;
+ 	return express != 0
+ 	    && ((cfg_dword(bdf, express + PCI_EXP_DEVICE_CONTROL) >> 16)
+ 		& PCI_EXP_STATUS_PENDING) != 0;
+@@ -1233,6 +1239,7 @@ device_stop(natural_t bdf)
+ 	if (cmd & PCI_CMD_BUS_MASTER)
+ 		return 0;
+ 
++	widen_619_answered = urmach_tsc() + tsc_hz() / 10;
+ 	for (waited = 0; device_reads_pending(bdf); waited++) {
+ 		if (waited == DEVICE_STOP_MS)
+ 			return 0;

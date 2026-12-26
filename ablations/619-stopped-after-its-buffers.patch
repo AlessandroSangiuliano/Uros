@@ -6,10 +6,10 @@ Run: --edu --entry 82 200 -smp 4
 Expect: dma_stop_test: \[4\] its driver dead with a page of its own under way, at 0x[0-9a-f]+, and the page this task's after [0-9]+ ms: 4096 bytes of what it wrote there changed -- WRONG
 
 diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
-index ed5d5d2d5..ede9c4329 100644
+index 9ce977494..c18590bf5 100644
 --- a/uros/src/mach_kernel/device/device_master.c
 +++ b/uros/src/mach_kernel/device/device_master.c
-@@ -6621,7 +6621,7 @@ device_master_task_terminating(task_t task)
+@@ -6643,7 +6643,7 @@ device_master_task_terminating(task_t task)
  		bdf = device_claim[i].bdf;
  		mutex_unlock(&device_table_lock);
  

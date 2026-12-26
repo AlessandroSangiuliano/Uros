@@ -1,0 +1,23 @@
+Kind: ablation
+Issue: #619
+Over: 619-widen-read-unanswered.patch
+Takes out: a wait that the death of its thread does not end -- the read under way is waited for with tick_pause(), which returns at once to a thread that has been told to end, and a dead driver's device is taken for one that cannot be stopped
+Run: --edu --entry 82 200 -smp 4
+Expect: device: [0-9a-f]{2}:[0-9a-f]{2}\.[0-7] could not be stopped: its command register keeps the bit, or a read of its has no answer after half a second
+
+diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
+index 4350d0e31..6a945862e 100644
+--- a/uros/src/mach_kernel/device/device_master.c
++++ b/uros/src/mach_kernel/device/device_master.c
+@@ -1241,9 +1241,9 @@ device_stop(natural_t bdf)
+ 
+ 	widen_619_answered = urmach_tsc() + tsc_hz() / 10;
+ 	for (waited = 0; device_reads_pending(bdf); waited++) {
+-		if (waited == DEVICE_STOP_MS)
++		if (waited == DEVICE_STOP_MS / 10)
+ 			return 0;
+-		device_rest();
++		tick_pause();
+ 	}
+ 	return 1;
+ }

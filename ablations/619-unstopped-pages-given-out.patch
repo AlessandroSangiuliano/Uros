@@ -6,10 +6,10 @@ Run: --edu --entry 82 200 -smp 4
 Expect: dma_stop_test: \[4\] its driver dead with a page of its own under way, at 0x[0-9a-f]+, and the page this task's after [0-9]+ ms: 4096 bytes of what it wrote there changed -- WRONG
 
 diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
-index e052669f4..214b11989 100644
+index 66d0a01b1..89c7263ef 100644
 --- a/uros/src/mach_kernel/device/device_master.c
 +++ b/uros/src/mach_kernel/device/device_master.c
-@@ -2572,7 +2572,7 @@ dma_region_drop(vm_offset_t kva, task_t owner, vm_size_t size, natural_t bdf,
+@@ -2594,7 +2594,7 @@ dma_region_drop(vm_offset_t kva, task_t owner, vm_size_t size, natural_t bdf,
  		       == DEVICE_MD_DMA_STILL_MAPPED)
  			still_mapped++;
  		if (kept != 0)

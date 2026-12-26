@@ -5,10 +5,10 @@ Run: --edu --entry 82 200 -smp 4
 Premise: widen 619: a dead driver's buffers have gone back and its claims stand for 300 ms more
 
 diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
-index 9e97cecf2..ed5d5d2d5 100644
+index b086eb4d2..9ce977494 100644
 --- a/uros/src/mach_kernel/device/device_master.c
 +++ b/uros/src/mach_kernel/device/device_master.c
-@@ -6682,6 +6682,18 @@ device_master_task_terminating(task_t task)
+@@ -6704,6 +6704,18 @@ device_master_task_terminating(task_t task)
  	 */
  	mmio_mappings_task_died(task);
  
@@ -19,8 +19,8 @@ index 9e97cecf2..ed5d5d2d5 100644
 +
 +			printf("widen 619: a dead driver's buffers have gone back "
 +			       "and its claims stand for 300 ms more\n");
-+			for (ticks = 0; ticks < 30; ticks++)
-+				tick_pause();
++			for (ticks = 0; ticks < 300; ticks++)
++				device_rest();
 +			break;
 +		}
 +
