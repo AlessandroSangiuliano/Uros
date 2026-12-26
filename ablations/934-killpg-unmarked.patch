@@ -5,18 +5,17 @@ Run: --entry 14 600 -smp 4
 Expect: musl_test: \[37\] WRONG -- .*the wait for killpg\(\)'s stop did not end in 60 s
 
 diff --git a/uros/src/servers/proc_server/proc_main.c b/uros/src/servers/proc_server/proc_main.c
-index 321b3d9c..dab6523a 100644
 --- a/uros/src/servers/proc_server/proc_main.c
 +++ b/uros/src/servers/proc_server/proc_main.c
-@@ -1484,9 +1484,8 @@ proc_S_killpg(
-              * kill(pid, SIGCONT), which resumes what is marked, left a group
-              * stopped here as it was.
-              */
--            case PROC_SIGSTOP:
--                kr = stop_task(uncatch[i].pid, signo) == PROC_OK
--                     ? KERN_SUCCESS : KERN_FAILURE;
-+            case PROC_SIGSTOP:          /* 934-killpg-unmarked */
-+                kr = task_suspend(uncatch[i].port);
-                 break;
-             case PROC_SIGCONT: {
-                 struct pid_entry *ce;
+@@ -1723,8 +1723,9 @@ proc_S_killpg(
+          * kill(pid, SIGCONT), which resumes what is marked, left a group
+          * stopped here as it was.
+          */
+-        case PROC_SIGSTOP:
+-            rc = stop_task(member[i].pid, signo);
++        case PROC_SIGSTOP:              /* 934-killpg-unmarked */
++            rc = task_suspend(member[i].task) == KERN_SUCCESS ? PROC_OK
++                                                              : PROC_ERR_KERNEL;
+             break;
+         case PROC_SIGCONT: {
+             struct pid_entry *e;

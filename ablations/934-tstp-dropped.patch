@@ -1,19 +1,19 @@
 Kind: ablation
 Issue: #934
-Takes out: a stop signal's default action -- the signal thread drops SIGTSTP, SIGTTIN and SIGTTOU, as it did: musl_test's [37] must see its wait for raise(SIGTSTP)'s stop answered with the end of its child, which did not stop and was never told to go on
+Takes out: a stop signal's default action -- proc_server drops SIGTSTP, SIGTTIN and SIGTTOU as a program takes them, as its signal thread did: musl_test's [37] must see its wait for raise(SIGTSTP)'s stop answered with the end of its child, which did not stop and was never told to go on
 Run: --entry 14 600 -smp 4
 Expect: musl_test: \[37\] WRONG -- .*SIGTSTP's stop NOT reported as one
 
-diff --git a/uros/src/lib/libposix-uros/signals.c b/uros/src/lib/libposix-uros/signals.c
-index 30144e11d..0b73b77b3 100644
---- a/uros/src/lib/libposix-uros/signals.c
-+++ b/uros/src/lib/libposix-uros/signals.c
-@@ -187,7 +187,7 @@ sig_take(const proc_signal_msg_t *m)
-              * reply comes when a SIGCONT resumes it.  The signal was
-              * dropped here, so a program of musl went on through ^Z.
-              */
--            __uros_stop_self(signo);
-+            (void)signo;            /* 934-tstp-dropped */
-             break;
-         default:        /* PROC_SIG_DFL_IGN */
-             break;
+diff --git a/uros/src/servers/proc_server/proc_main.c b/uros/src/servers/proc_server/proc_main.c
+--- a/uros/src/servers/proc_server/proc_main.c
++++ b/uros/src/servers/proc_server/proc_main.c
+@@ -1401,8 +1401,7 @@ proc_S_take_signal(
+                 record_signal_end_locked(e, s);
+                 *result = PROC_SIGNAL_ENDS;
+                 break;
+-            case PROC_SIG_DFL_STOP:
+-                stop = s;
++            case PROC_SIG_DFL_STOP:     /* 934-tstp-dropped */
+                 break;
+             default:        /* PROC_SIG_DFL_IGN */
+                 break;

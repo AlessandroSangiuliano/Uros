@@ -1,0 +1,48 @@
+Kind: ablation
+Issue: #953
+Takes out: proc_server's use of proc_sig_default() for a program that takes its own signals -- the default action is taken from a list of its own again, libposix-uros's as it was, which leaves out SIGSTKFLT, SIGXCPU, SIGXFSZ, SIGVTALRM, SIGPROF, SIGIO, SIGPWR and SIGSYS and drops each: musl_test's [50] must see the eight leave their children to go on.  It was 953-library-own-table until #1172, when the default action of such a program's signals went from its signal thread to proc_server
+Run: --entry 14 600 -smp 4
+Expect: musl_test: \[50\] WRONG -- .*of the eight, one or more did NOT end its child by that signal
+
+diff --git a/uros/src/servers/proc_server/proc_main.c b/uros/src/servers/proc_server/proc_main.c
+--- a/uros/src/servers/proc_server/proc_main.c
++++ b/uros/src/servers/proc_server/proc_main.c
+@@ -1343,6 +1343,18 @@ proc_S_set_signal_port(
+     return KERN_SUCCESS;
+ }
+ 
++/* 953-taker-own-list: a signo with no entry is dropped, as 'I' drops it. */
++static const char own_default[PROC_NSIG] = {
++    [PROC_SIGHUP]  = 'T', [PROC_SIGINT]  = 'T', [PROC_SIGQUIT] = 'T',
++    [PROC_SIGILL]  = 'T', [PROC_SIGTRAP] = 'T', [PROC_SIGABRT] = 'T',
++    [PROC_SIGBUS]  = 'T', [PROC_SIGFPE]  = 'T', [PROC_SIGKILL] = 'T',
++    [PROC_SIGUSR1] = 'T', [PROC_SIGSEGV] = 'T', [PROC_SIGUSR2] = 'T',
++    [PROC_SIGPIPE] = 'T', [PROC_SIGALRM] = 'T', [PROC_SIGTERM] = 'T',
++    [PROC_SIGCHLD] = 'I', [PROC_SIGCONT] = 'I',
++    [PROC_SIGSTOP] = 'S', [PROC_SIGTSTP] = 'S',
++    [PROC_SIGTTIN] = 'S', [PROC_SIGTTOU] = 'S',
++};
++
+ /*
+  * proc.defs: the next signal pending for `pid' that some thread of its program
+  * has unblocked.  One that is not caught is acted on here, and the next one
+@@ -1396,15 +1408,15 @@ proc_S_take_signal(
+             if (s == PROC_SIGCHLD)
+                 *child = e->sig_child;
+         } else if (!(ignored & PROC_SIGBIT(s))) {
+-            switch (proc_sig_default(s)) {
+-            case PROC_SIG_DFL_TERM:
++            switch (own_default[s]) {
++            case 'T':
+                 record_signal_end_locked(e, s);
+                 *result = PROC_SIGNAL_ENDS;
+                 break;
+-            case PROC_SIG_DFL_STOP:
++            case 'S':
+                 stop = s;
+                 break;
+-            default:        /* PROC_SIG_DFL_IGN */
++            default:        /* 'I', or no entry: dropped */
+                 break;
+             }
+         }

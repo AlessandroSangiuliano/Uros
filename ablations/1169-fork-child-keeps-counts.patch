@@ -5,16 +5,17 @@ Run: --entry 14 300
 Expect: musl_test: \[68\] WRONG -- .*its handler RAN
 
 diff --git a/uros/src/lib/libposix-uros/signals.c b/uros/src/lib/libposix-uros/signals.c
-index fc2d943a9..5cc3523ac 100644
 --- a/uros/src/lib/libposix-uros/signals.c
 +++ b/uros/src/lib/libposix-uros/signals.c
-@@ -827,12 +827,8 @@ sig_block_all_here(void)
+@@ -1018,14 +1018,10 @@ sig_block_all_here(void)
  void
  __uros_sig_fork_child(void)
  {
 -    unsigned mine = ~(unsigned)__uros_thread_sigmask()[0] & SIG_SENT;
 -
-     __atomic_store_n(&__sig_pending, 0, __ATOMIC_SEQ_CST);
+     __atomic_store_n(&__sig_thread_up, 0, __ATOMIC_SEQ_CST);
+     (void)pthread_mutex_init(&__sig_take_lock, NULL);
+     __sig_taken = 0;
 -    for (int s = 1; s < PROC_NSIG; s++)
 -        __atomic_store_n(&__sig_unblocked_by[s], (int)((mine >> (s - 1)) & 1),
 -                         __ATOMIC_SEQ_CST);

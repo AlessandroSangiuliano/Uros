@@ -5,7 +5,6 @@ Run: --entry 14 900 -smp 4
 Premise: exec: \[widen\] /musl_test waitgone: the old image holds on 2 s past its hand-off
 
 diff --git a/uros/src/lib/libposix-uros/posix_exec.c b/uros/src/lib/libposix-uros/posix_exec.c
-index 77c58b0cc..56ac8b8a5 100644
 --- a/uros/src/lib/libposix-uros/posix_exec.c
 +++ b/uros/src/lib/libposix-uros/posix_exec.c
 @@ -44,6 +44,9 @@
@@ -18,10 +17,10 @@ index 77c58b0cc..56ac8b8a5 100644
  
  /* posix_exec_fds.c: serialise the surviving fd set into 'blob'. */
  extern int __uros_serialize_fds(struct uros_fd_handoff *blob);
-@@ -483,11 +486,24 @@ __uros_execve(const char *path, char *const argv[], char *const envp[])
+@@ -538,6 +541,17 @@ __uros_execve(const char *path, char *const argv[], char *const envp[])
+     h.flags   = UROS_SPAWN_HAS_MASK;
      h.sigmask = mask;
      h.ignored = ignored;
-     h.pending = __uros_sig_pending_set();
 +    /*
 +     * 1051-widen: musl_test's [40] (argv[1] "waitgone") -- the old image
 +     * outlives the hand-off by 2 s, as a slow teardown would keep it, so
@@ -36,18 +35,19 @@ index 77c58b0cc..56ac8b8a5 100644
      int r = __uros_spawn_ext(path, argv, envp, NULL, NULL, NULL,
                               1 /* replace_self: hand our pid to the new task */,
                               NULL, &h, sizeof h, 0, 0, 0);
-     if (r != 0)
+@@ -546,6 +560,8 @@ __uros_execve(const char *path, char *const argv[], char *const envp[])
+             __uros_sig_exec_failed();
          return r;
+     }
 +    if (hold)
 +        (void)syscall_thread_switch(MACH_PORT_NULL, SWITCH_OPTION_WAIT, 2000);
      /* New task is alive — politely vanish.  task_terminate doesn't
       * return; the for(;;) is just to satisfy non-void return type. */
      (void)task_terminate(mach_task_self());
 diff --git a/uros/src/tests/musl_test/musl_test.c b/uros/src/tests/musl_test/musl_test.c
-index 736c73699..82c80f9d6 100644
 --- a/uros/src/tests/musl_test/musl_test.c
 +++ b/uros/src/tests/musl_test/musl_test.c
-@@ -3244,11 +3244,18 @@ static pid_t	wgone_child;
+@@ -3566,11 +3566,18 @@ static pid_t	wgone_child;
  static void *
  wgone_waiter(void *arg)
  {
