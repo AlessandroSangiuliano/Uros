@@ -254,6 +254,12 @@ LOST=0 UNSEEN=0 LOST_WHERE=""
 #             (--bridge edus): the HAL's driver of each drives it, the second is
 #             given beside the first, and both have their buffers in one domain,
 #             the addresses of a domain given to each in turn (#1179)
+#   dmastop   the harness's verdict, with an edu device (--edu): dma_stop_test's
+#             claims ended with the device's transfer under way, revoked and by
+#             their driver's death, and nothing arrived after that -- what
+#             "harness" would pass a test that found no edu.  Three arms more are
+#             asked where nothing isolates the device; which were not, an end seen
+#             too late for the device's 100 ms, is the note (#619)
 #   msix      the harness's verdict, with the 82574L in place of the default
 #             board's card (--e1000e): irq_claim_test's message-signalled
 #             arms took a slot of 16 and up on the card it owns, gave it
@@ -351,6 +357,8 @@ LOST=0 UNSEEN=0 LOST_WHERE=""
 # is entries 16 and 37; and the engines left off by iommu=off are entry 81.
 # Which of them a boot is in is asked of every one (run-x86_64.sh,
 # engines_as_asked()).
+# Entries 82 and 83, the second with iommu=off, end claims with their device's
+# DMA under way in each of the three.
 ENTRIES="
 0 pcidd
 1 harness
@@ -476,6 +484,12 @@ ENTRIES="
 79 tbtick - 1
 80 tbhpet32
 80 tbhpet32 - 1
+82 dmastop --edu
+82 dmastop --edu_--iommu_intel
+82 dmastop --edu_--iommu_amd
+83 dmastop --edu
+83 dmastop --edu_--iommu_intel
+83 dmastop --edu_--iommu_amd
 68 chora --testdev_--iommu_intel_--edu
 68 chora --testdev_--iommu_intel_--edu 1
 70 chora --testdev_--edu_--iommu_intel
@@ -1369,6 +1383,15 @@ judge() {	# entry verdict log-of-the-harness full-log accelerator -smp
 		[ "$(grep -aoE 'edu_probe@[0-9a-f]{2}:0[12]\.0: edu_probe drives the device' "$f" | sort -u | wc -l)" = 2 ] &&
 		grep -aqE 'device: [0-9a-f]{2}:0[12]\.0 is given beside 1 device\(s\) of other tasks .* \(edu_probe@' "$f" &&
 		[ "$(grep -aoE 'iommu: [0-9a-f]{2}:0[12]\.0 is now in the one domain of its group, and sees its first buffer at 0x10000[01]000 ' "$f" | grep -oE '0x[0-9a-f]+' | sort -u | wc -l)" = 2 ] ;;
+	# #619: [1], [2], [3] and [6] are asked on every board, and [4] and [5]
+	# where nothing isolates the device.  The two this row is for have to
+	# have been asked: a NOT ASKED passes the harness.
+	dmastop) harness_ended "$h" &&
+		grep -aqE 'dma_stop_test: ([1-6]) of \1 arms passed' "$f" &&
+		grep -aqE "dma_stop_test: \[2\] its driver's capability revoked with a page under way, in [0-9]+ ms \(0x0\): 0 bytes came after that" "$f" &&
+		grep -aqE 'dma_stop_test: \[3\] its driver dead with a page under way into a buffer lent to it, in [0-9]+ ms: 0 bytes came after that' "$f" &&
+		{ unasked=$(grep -aoE 'dma_stop_test: \[[0-9]\] NOT ASKED' "$f" | grep -oE '\[[0-9]\]' | tr '\n' ' ')
+		  [ -z "$unasked" ] || NOTE="NOT ASKED: $unasked"; } ;;
 	# #590: irq_claim_test's message-signalled arms on a card that has a
 	# message to give -- a slot the kernel chose, 16 and up, given back,
 	# and rung by the card.  A NOT ASKED passes the harness and asks

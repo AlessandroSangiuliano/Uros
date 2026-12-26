@@ -297,7 +297,7 @@ PANIC_RE='panic\(cpu|cpu [0-9]+ backtrace \(addr2line'
 # as one that answers it, so each arm that can decline names `NOT ASKED' beside
 # its own PASS — and NOT as a bare alternative, which would let the FIRST test
 # to decline, hundreds of lines early, be read as the end of the boot.
-DONE_RE='boot_probe: the 64-bit boot image is running|No bootstrap code loaded with the kernel|no handler|cow_test: [0-9]+ of [0-9]+ arms passed|chora_test: [0-9]+ of [0-9]+ arms passed|fb_test: [0-9]+ of [0-9]+ arms passed|time_test: [0-9]+ of [0-9]+ arms passed|display_test: [0-9]+ of [0-9]+ arms passed|gpu_test: [0-9]+ of [0-9]+ arms passed|gpustat: ended|=== Benchmark complete ===|Assertion failed|panic\(cpu'
+DONE_RE='boot_probe: the 64-bit boot image is running|No bootstrap code loaded with the kernel|no handler|cow_test: [0-9]+ of [0-9]+ arms passed|chora_test: [0-9]+ of [0-9]+ arms passed|fb_test: [0-9]+ of [0-9]+ arms passed|time_test: [0-9]+ of [0-9]+ arms passed|dma_stop_test: [0-9]+ of [0-9]+ arms passed|display_test: [0-9]+ of [0-9]+ arms passed|gpu_test: [0-9]+ of [0-9]+ arms passed|gpustat: ended|=== Benchmark complete ===|Assertion failed|panic\(cpu'
 
 # 🔴 A KERNEL SELF-TEST'S SUMMARY ENDS ONLY A BOOT WHOSE LAST THING IT IS
 # (#1065).
@@ -1277,6 +1277,10 @@ must_report 'pci_group_test: started' 'pci_group_test: [0-9]* of [0-9]* arms pas
 must_report 'UrMach x86-64:   translation IS ON' 'requests between devices: access control turned on in [0-9]* of [0-9]* function' \
 	'Translation was turned on and the boot never said that requests between devices are sent up to the engine: the walk of the ports stopped, or was not made (#1181).' \
 	'access control between devices'
+
+must_report 'dma_stop_test: started' 'dma_stop_test: [0-9]* of [0-9]* arms passed' \
+	'It asks the HAL for QEMU'"'"'s edu (--edu), and where there is not one it says so at once; with it, it waits for the names of its drivers, for the answer of each and for its death, and at most five seconds for each transfer, so silence is a stop inside the HAL, cap_server or the kernel'"'"'s end of a claim (#619).' \
+	'dma_stop_test'
 
 must_report 'fb_test: started' 'fb_test: [0-9]* of [0-9]* arms passed' \
 	'It asks the HAL for the display device, claims it, asks the kernel for the framebuffer and maps it, fills the screen, prints eight lines, waits 300 ms and reads every pixel back, unmaps it and maps it again; it waits for nothing but the HAL'"'"'s name, so silence is a stop inside the HAL, cap_server or the kernel'"'"'s device master and console (#499).  Without a display device, or with gpu_server registered, it says NOT ASKED and counts 0 of 0.'
@@ -3027,6 +3031,7 @@ expected_reports() {
 		'pci_function_test: started' 'pci_function_test: [0-9]* of [0-9]* arms passed' \
 		'pci_group_test: started' 'pci_group_test: [0-9]* of [0-9]* arms passed' \
 		'fb_test: started' 'fb_test: [0-9]* of [0-9]* arms passed' \
+		'dma_stop_test: started' 'dma_stop_test: [0-9]* of [0-9]* arms passed' \
 		'driver_port_test: started' 'driver_port_test: [0-9]* of [0-9]* arms passed' \
 		'driver_port_test: child: started' 'driver_port_test: child: [0-9]* of [0-9]* arms passed' \
 		'io_claim_race: started' 'io_claim_race: [0-9]* of [0-9]* arms passed' \
