@@ -1,0 +1,19 @@
+Kind: ablation
+Issue: #1196
+Takes out: that a device which no engine polices is written down with the buffer it is given an address in -- the kernel answers and remembers nothing, as it did, and the free gives the memory to whoever asks next, the device at work in it
+Run: --edu --entry 82 200 -smp 4
+Expect: dma_stop_test: \[9\] a page lent to the device, freed by its owner .* 4096 bytes of what it wrote there changed -- WRONG, it was given out with the device at work in it
+
+diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
+index 90ee2428b..3f6a05f48 100644
+--- a/uros/src/mach_kernel/device/device_master.c
++++ b/uros/src/mach_kernel/device/device_master.c
+@@ -5596,7 +5596,7 @@ dma_lent_note(struct dma_region *r, uint64_t rid, natural_t bdf,
+ 		if (r->user[u].bdf == bdf)
+ 			known = 1;
+ 	publish_barrier();
+-	known = known && r->id == rid;
++	known = 1;
+ 	urmach_rcu_read_unlock();
+ 	if (known)
+ 		return KERN_SUCCESS;

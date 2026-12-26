@@ -1,0 +1,21 @@
+Kind: ablation
+Issue: #1196
+Over: 1196-widen-lent-not-stopped.patch
+Takes out: the buffers lent to a device that could not be stopped from those whose memory goes back to nobody -- the ones allocated for it are kept, and one of another task's is given out when that one frees it, the device writing in it for good
+Run: --edu --entry 82 200 -smp 4
+Expect: dma_stop_test: \[3\] freed after that, the page is given out again
+
+diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
+index c365086d6..e9d862116 100644
+--- a/uros/src/mach_kernel/device/device_master.c
++++ b/uros/src/mach_kernel/device/device_master.c
+@@ -6560,8 +6560,7 @@ regions_keep_locked(natural_t bdf)
+ 		if (r->own_bdf == bdf)
+ 			r->reached = 1;
+ 		for (u = 0; u < r->nusers; u++)
+-			if (r->user[u].bdf == bdf)
+-				r->reached = 1;
++			;
+ 	}
+ }
+ 

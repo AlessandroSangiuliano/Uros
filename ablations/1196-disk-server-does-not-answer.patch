@@ -1,0 +1,18 @@
+Kind: ablation
+Issue: #1196
+Takes out: the block server's answer for a client's buffer that is going -- the message comes, and is let go by, and each page that a client lent the disk stays with nobody
+Run: --entry 14 600 -smp 4
+Expect: cap_test: \[66\] WRONG .* no more is given to this task
+
+diff --git a/uros/src/servers/block_device_server/block_server.c b/uros/src/servers/block_device_server/block_server.c
+index 7d03919e2..9409c4983 100644
+--- a/uros/src/servers/block_device_server/block_server.c
++++ b/uros/src/servers/block_device_server/block_server.c
+@@ -934,7 +934,6 @@ static boolean_t
+ blk_demux_one(mach_msg_header_t *in, mach_msg_header_t *out)
+ {
+ 	if (in->msgh_id == DEVICE_DMA_LENT_MSGH_ID) {		/* #1196 */
+-		blk_lent_answer();
+ 		((mig_reply_error_t *)out)->RetCode = MIG_NO_REPLY;
+ 		((mig_reply_error_t *)out)->Head.msgh_size =
+ 			sizeof(mig_reply_error_t);
