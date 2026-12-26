@@ -32,7 +32,7 @@
 #define	KT_TRIES	32		/* threads made to find N's memory */
 
 static volatile thread_t	kt_creator;	/* whom the probe holds */
-static thread_act_t		kt_n_act;	/* the address N's was at */
+static thread_t		kt_n_act;	/* the address N's was at */
 static volatile int		kt_go;
 
 /* How far the creator is. */
@@ -43,11 +43,11 @@ static volatile int		kt_phase;
 
 /* Hold the creator until the test has given the memory to another thread. */
 void
-kthread_probe(thread_act_t act)
+kthread_probe(thread_t thread)
 {
 	natural_t	t0 = timeout_ticks;
 
-	if (current_thread() != kt_creator || act != kt_n_act)
+	if (current_thread() != kt_creator || thread != kt_n_act)
 		return;
 	kt_phase = KT_HELD;
 	while (!kt_go && timeout_ticks - t0 < 2 * KT_WAIT)
@@ -132,10 +132,10 @@ kthread_test(void)
 	(void) kt_reach(KT_DONE);
 
 	if (v != THREAD_NULL) {
-		(void) act_lock_thread(v);
+		thread_mutex_lock(v);
 		stops = v->user_stop_count;
 		holds = v->suspend_count;
-		act_unlock_thread(v);
+		thread_mutex_unlock(v);
 	}
 
 	if (kt_phase != KT_DONE)

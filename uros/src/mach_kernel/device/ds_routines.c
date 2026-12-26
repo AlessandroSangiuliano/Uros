@@ -1208,7 +1208,7 @@ ds_device_read_common(
 	} else {
 	    ior->io_data	= 0;		/* driver must allocate data */
         }
-	ior->io_map		= current_act()->map;
+	ior->io_map		= current_thread()->map;
 	ior->io_count		= bytes_wanted;
 	ior->io_alloc_size	= 0;		/* no data allocated yet */
 	ior->io_residual	= 0;
@@ -1844,7 +1844,6 @@ ds_device_map(
 	boolean_t		unmap)	/* ? */
 {
 #ifdef	lint
-	unmap = unmap;
 #endif	/* lint */
 	if (protection & ~VM_PROT_ALL)
 		return (KERN_INVALID_ARGUMENT);
@@ -2119,7 +2118,7 @@ io_done_thread(void)
 	current_thread()->vm_privilege = TRUE;
 	vm_page_free_reserve(5);	/* XXX */
 	stack_privilege(current_thread());
-	thread_swappable(current_act(), FALSE);
+	thread_swappable(current_thread(), FALSE);
 
 	/*
 	 * Set thread priority and scheduling policy.
@@ -2467,7 +2466,7 @@ ds_io_done_queue_wait(
 			if (queue->port == IP_NULL)
 				return(KERN_TERMINATED);
 
-			if (current_act()->handlers) {
+			if (current_thread()->handlers) {
 			  	act_execute_returnhandlers();
 			}
 

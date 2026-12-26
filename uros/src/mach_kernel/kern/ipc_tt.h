@@ -137,7 +137,7 @@ extern boolean_t retrieve_task_self_live(
 
 /* Return a send right for the thread's user-visible self port */
 extern ipc_port_t retrieve_act_self_fast(
-	thread_act_t);
+	thread_t);
 
 /* Convert from a port to a task */
 extern task_t convert_port_to_task(
@@ -174,10 +174,10 @@ extern vm_map_t convert_port_to_map(
 	ipc_port_t	port);
 
 /* Convert from a port to a thread */
-extern thread_act_t convert_port_to_act(
+extern thread_t convert_port_to_thread(
 	ipc_port_t);
 
-extern thread_act_t ref_act_port_locked(
+extern thread_t ref_act_port_locked(
 	ipc_port_t port);
 
 /* Convert from a task to a port */
@@ -185,7 +185,7 @@ extern ipc_port_t convert_task_to_port(
 	task_t		task);
 
 /* Convert from a thread to a port */
-extern ipc_port_t convert_act_to_port( thread_act_t );
+extern ipc_port_t convert_thread_to_port( thread_t );
 
 /* Deallocate a space ref produced by convert_port_to_space */
 extern void space_deallocate(
@@ -195,13 +195,13 @@ extern void space_deallocate(
 extern mach_port_t mach_reply_port(void);
 
 /* Initialize a thread_act's ipc mechanism */
-extern void ipc_thr_act_init(task_t, thread_act_t);
+extern void ipc_thr_act_init(task_t, thread_t);
 
 /* Disable IPC access to a thread_act */
-extern void ipc_thr_act_disable(thread_act_t);
-extern void ipc_thr_act_disable_act_locked(thread_act_t);
+extern void ipc_thr_act_disable(thread_t);
+extern void ipc_thr_act_disable_act_locked(thread_t);
 
 /* Clean up and destroy a thread_act's IPC state */
-extern void ipc_thr_act_terminate(thread_act_t);
+extern void ipc_thr_act_terminate(thread_t);
 
 #endif	/* _KERN_IPC_TT_H_ */

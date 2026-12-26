@@ -4331,7 +4331,7 @@ idle_thread(void)
 	spl_t			s;
 
 	stack_privilege(self);
-	thread_swappable(current_act(), FALSE);
+	thread_swappable(current_thread(), FALSE);
 
 	s = splsched();
 	self->priority = IDLEPRI;
@@ -4369,7 +4369,7 @@ void
 sched_thread(void)
 {
     sched_thread_id = current_thread();
-    thread_swappable(current_act(), FALSE);
+    thread_swappable(current_thread(), FALSE);
 
     /*
      * #486: arm the simple-lock census here rather than in the boot path.  By

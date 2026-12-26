@@ -190,7 +190,6 @@ ast_taken(
 	register processor_t	mypr;
 	register ast_t		reasons;
 	register int		mycpu;
-	thread_act_t		act = self;
 
 	/*
 	 *	Interrupts are still disabled.
@@ -321,7 +320,7 @@ ast_check(void)
 	 * cpu_launch_first_thread() gives it a thread, so for a few lines a
 	 * running processor has none.  An AST interrupt there -- on x86-64 the
 	 * scheduler gate's knock, which cpu_up()'s splx() lets through -- came
-	 * down the RUNNING arm below to current_act(), dereferenced the null
+	 * down the RUNNING arm below to current_thread(), dereferenced the null
 	 * activation and stopped the machine.  With no thread there is no
 	 * activation whose ASTs to propagate and no thread to switch away from:
 	 * the first one is about to be loaded, and the check is answered by
@@ -387,7 +386,7 @@ ast_check(void)
 		 *	four boots of the preemption test in four, one worker
 		 *	running and the other two never scheduled.
 		 */
-		ast_propagate(current_act(), mycpu);
+		ast_propagate(current_thread(), mycpu);
 		if (need_ast[mycpu] & AST_PREEMPT)
 			break;
 

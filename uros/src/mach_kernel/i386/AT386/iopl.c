@@ -395,7 +395,7 @@ iopl_emulate(
 	iopb_tss_t	iopb;
 	unsigned int	width;
 
-	iopb = current_act()->mact.pcb->ims.io_tss;
+	iopb = current_thread()->mact.pcb->ims.io_tss;
 	if (iopb == 0)
 	    return FALSE;		/* no IO mapped */
 

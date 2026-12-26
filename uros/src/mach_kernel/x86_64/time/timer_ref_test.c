@@ -68,7 +68,7 @@
 #define	TIMER_REF_TEST_WAIT	200	/* ticks: two seconds at 100 Hz */
 #define	TIMER_REF_TEST_EARLY	4	/* rounds freed as soon as the reaper is done */
 
-extern struct zone	*thread_shuttle_zone;
+extern struct zone	*thread_zone;
 
 static volatile int	timer_ref_test_armed;	/* about to block, this round */
 static volatile int	timer_ref_test_woke;	/* back from its block */
@@ -271,7 +271,7 @@ timer_ref_test(void)
 			timer_ref_test_x = -1;
 	}
 
-	zone_before = thread_shuttle_zone->count;
+	zone_before = thread_zone->count;
 	printf("timer_ref_test: starting: %u sleepers park with a two-tick "
 	       "timeout, and processor %d holds each one's lock until the "
 	       "master's tick has fired the timer, then cancels it and wakes "
@@ -347,7 +347,7 @@ timer_ref_test(void)
 		if (left == 1)
 			destroyed++;	/* the deallocation was its last */
 	}
-	zone_after = thread_shuttle_zone->count;
+	zone_after = thread_zone->count;
 	thread_bind(self, PROCESSOR_NULL);
 
 	/* #1025: what the drain was asked, on a line of its own (#802). */

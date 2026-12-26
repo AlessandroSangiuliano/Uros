@@ -13,6 +13,6 @@
 void kthread_test(void);
 
 /* Called from kernel_thread_start() by the widen's call site only (#1073). */
-void kthread_probe(thread_act_t act);
+void kthread_probe(thread_t thread);
 
 #endif	/* _X86_64_THREAD_KTHREAD_TEST_H_ */

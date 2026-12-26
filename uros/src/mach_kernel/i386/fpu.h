@@ -199,7 +199,7 @@ extern void	enable_fpe(struct i386_fpsave_state *ifps);
 extern void		fpu_save_context(
 					thread_t			thread);
 extern void		fpu_load_context(
-					thread_act_t			thr_act);
+					thread_t			thread);
 
 #endif	/* no FPE */
 
@@ -213,10 +213,10 @@ extern void		fpu_module_init(void);
 extern void		fp_free(
 				struct i386_fpsave_state	* fps);
 extern kern_return_t	fpu_set_state(
-				thread_act_t			thr_act,
+				thread_t			thread,
 				struct i386_float_state		* st);
 extern kern_return_t	fpu_get_state(
-				thread_act_t			thr_act,
+				thread_t			thread,
 				struct i386_float_state		* st);
 extern void		fpnoextflt(void);
 extern void		fpextovrflt(void);
@@ -225,7 +225,7 @@ extern void		fpsseflt(void);
 extern void		fp_state_alloc(void);
 extern void		fp_state_alloc_pcb(
 					pcb_t				pcb);
-extern void		fpflush(thread_act_t);
+extern void		fpflush(thread_t);
 
 /*
  * #309 acceptance: this CPU came up with CR4.OSFXSR (and OSXSAVE where the

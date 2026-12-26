@@ -48,28 +48,28 @@
 
 #define ulock_ownership_set(ul, th)				\
 	MACRO_BEGIN						\
-	thread_act_t _th_act;					\
-	_th_act = (th);				\
-	act_lock(_th_act);					\
-	enqueue (&_th_act->held_ulocks, (queue_entry_t) (ul));  \
-	act_unlock(_th_act);					\
-	(ul)->owner = _th_act;					\
+	thread_t _thread;					\
+	_thread = (th);						\
+	thread_mutex_lock(_thread);				\
+	enqueue (&_thread->held_ulocks, (queue_entry_t) (ul));  \
+	thread_mutex_unlock(_thread);				\
+	(ul)->owner = _thread;					\
 	MACRO_END
 
 #define ulock_ownership_clear(ul)				\
 	MACRO_BEGIN						\
-	thread_act_t _th_act;					\
-	_th_act = (ul)->owner;					\
-	act_lock(_th_act);					\
-	remqueue(&_th_act->held_ulocks, (queue_entry_t) (ul));  \
-	act_unlock(_th_act);					\
-	(ul)->owner = THR_ACT_NULL;				\
+	thread_t _thread;					\
+	_thread = (ul)->owner;					\
+	thread_mutex_lock(_thread);				\
+	remqueue(&_thread->held_ulocks, (queue_entry_t) (ul));  \
+	thread_mutex_unlock(_thread);				\
+	(ul)->owner = THREAD_NULL;				\
 	MACRO_END
 
 #define ulock_ownership_clear_inactive(ul)			   \
 	MACRO_BEGIN						   \
 	remqueue(&(ul)->owner->held_ulocks, (queue_entry_t) (ul)); \
-	(ul)->owner = THR_ACT_NULL;				   \
+	(ul)->owner = THREAD_NULL;				   \
 	MACRO_END
 
 /*
@@ -153,7 +153,7 @@ lock_set_create (
 		ulock = (ulock_t) &lock_set->ulock_list[x];
 		ulock_lock_init(ulock);
 		ulock->lock_set  = lock_set;
-		ulock->owner	 = THR_ACT_NULL;
+		ulock->owner	 = THREAD_NULL;
 		ulock->stable	 = TRUE;
 		ulock->state	 = ULOCK_FREE;
 		ulock->ho_thread = THREAD_NULL;
@@ -394,7 +394,7 @@ lock_release (lock_set_t lock_set, int lock_id)
 
 	ulock = (ulock_t) &lock_set->ulock_list[lock_id];
 
-	return (lock_release_internal(ulock, current_act()));
+	return (lock_release_internal(ulock, current_thread()));
 }
 
 kern_return_t
@@ -429,7 +429,7 @@ lock_try (lock_set_t lock_set, int lock_id)
 	if (ulock->state == ULOCK_HELD) {
 		lock_set_unlock(lock_set);
 
-		if (ulock->owner == current_act()) {
+		if (ulock->owner == current_thread()) {
 			ulock_unlock(ulock);
 			return KERN_LOCK_OWNED_SELF;
 		}
@@ -479,7 +479,7 @@ lock_make_stable (lock_set_t lock_set, int lock_id)
 	ulock_lock(ulock);
 	lock_set_unlock(lock_set);
 
-	if (ulock->owner != current_act()) {
+	if (ulock->owner != current_thread()) {
 		ulock_unlock(ulock);
 		return KERN_INVALID_RIGHT;
 	}
@@ -500,7 +500,7 @@ lock_make_stable (lock_set_t lock_set, int lock_id)
  *	  KERN_LOCK_UNSTABLE status, until the lock is made stable again.
  */
 kern_return_t
-lock_make_unstable (ulock_t ulock, thread_act_t thr_act)
+lock_make_unstable (ulock_t ulock, thread_t thread)
 {
 	lock_set_t	lock_set;
 
@@ -515,7 +515,7 @@ lock_make_unstable (ulock_t ulock, thread_act_t thr_act)
 	ulock_lock(ulock);
 	lock_set_unlock(lock_set);
 
-	if (ulock->owner != thr_act) {
+	if (ulock->owner != thread) {
 		ulock_unlock(ulock);
 		return KERN_INVALID_RIGHT;
 	}
@@ -534,7 +534,7 @@ lock_make_unstable (ulock_t ulock, thread_act_t thr_act)
  *
  */
 kern_return_t
-lock_release_internal (ulock_t ulock, thread_act_t thr_act)
+lock_release_internal (ulock_t ulock, thread_t thread)
 {
 	lock_set_t	lock_set;
 	thread_t	acq_thread;	/* acquisition thread */
@@ -552,7 +552,7 @@ lock_release_internal (ulock_t ulock, thread_act_t thr_act)
 
 	ulock_lock(ulock);
 
-	if (ulock->owner != thr_act) {
+	if (ulock->owner != thread) {
 		ulock_unlock(ulock);
 		lock_set_unlock(lock_set);
 		return KERN_INVALID_RIGHT;
@@ -587,7 +587,7 @@ lock_release_internal (ulock_t ulock, thread_act_t thr_act)
 		 *  from the current thread to the acquisition thread.
 		 */
 
-		if (thr_act->active)
+		if (thread->active)
 			ulock_ownership_clear(ulock);
 		else
 			ulock_ownership_clear_inactive(ulock);		      
@@ -621,7 +621,7 @@ lock_release_internal (ulock_t ulock, thread_act_t thr_act)
 	 *  Disown ulock
 	 */
 
-	if (thr_act->active)
+	if (thread->active)
 		ulock_ownership_clear(ulock);
 	else
 		ulock_ownership_clear_inactive(ulock);		      
@@ -660,7 +660,7 @@ lock_handoff (lock_set_t lock_set, int lock_id)
 	ulock = (ulock_t) &lock_set->ulock_list[lock_id];
 	ulock_lock(ulock);
 
-	if (ulock->owner != current_act()) {
+	if (ulock->owner != current_thread()) {
 		ulock_unlock(ulock);
 		lock_set_unlock(lock_set);
 		return KERN_INVALID_RIGHT;

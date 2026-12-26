@@ -178,7 +178,7 @@ void	callout_cpu_init_all(void);
 void	callout_start_softclocks(void);
 
 /* #461: `cpu''s softclock thread once it has reached its loop, null before. */
-struct thread_shuttle;
-struct thread_shuttle	*callout_softclock_thread(int cpu);
+struct thread;
+struct thread	*callout_softclock_thread(int cpu);
 
 #endif	/* _KERN_CALLOUT_H_ */

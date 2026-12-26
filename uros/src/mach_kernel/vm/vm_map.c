@@ -4397,7 +4397,7 @@ vm_map_copyout_kernel_buffer(
 	boolean_t	overwrite)
 {
 	kern_return_t kr = KERN_SUCCESS;
-	thread_act_t thr_act = current_act();
+	thread_t thread = current_thread();
 
 	if (!overwrite) {
 
@@ -4423,7 +4423,7 @@ vm_map_copyout_kernel_buffer(
 	/*
 	 * Copyout the data from the kernel buffer to the target map.
 	 */	
-	if (thr_act->map == map) {
+	if (thread->map == map) {
 	
 		/*
 		 * If the target map is the current map, just do
@@ -8222,8 +8222,8 @@ vm_map_switch(
 	vm_map_t	map)
 {
 	int		mycpu;
-	thread_act_t	thr_act = current_act();
-	vm_map_t	oldmap = thr_act->map;
+	thread_t	thread = current_thread();
+	vm_map_t	oldmap = thread->map;
 
 	mp_disable_preemption();
 	mycpu = cpu_number();
@@ -8231,7 +8231,7 @@ vm_map_switch(
 	/*
 	 *	Deactivate the current map and activate the requested map
 	 */
-	PMAP_SWITCH_USER(thr_act, map, mycpu);
+	PMAP_SWITCH_USER(thread, map, mycpu);
 
 	mp_enable_preemption();
 	return(oldmap);

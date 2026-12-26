@@ -122,12 +122,12 @@
 #include <kern/task.h>
 #include <mach/vm_param.h>
 
-#define db_act_to_task(thr_act)	((thr_act)? thr_act->task: TASK_NULL)
+#define db_act_to_task(thread)	((thread)? thread->task: TASK_NULL)
 
 char		db_examine_format[TOK_STRING_SIZE] = "x";
 int		db_examine_count = 1;
 db_addr_t	db_examine_prev_addr = 0;
-thread_act_t	db_examine_act = THR_ACT_NULL;
+thread_t	db_examine_act = THREAD_NULL;
 
 extern int	db_max_width;
 
@@ -155,7 +155,7 @@ db_examine_cmd(
 	db_expr_t	count,
 	char *		modif)
 {
-	thread_act_t	thr_act;
+	thread_t	thread;
 	extern char	db_last_modifier[];
 
 	if (modif[0] != '\0')
@@ -166,18 +166,18 @@ db_examine_cmd(
 	db_examine_count = count;
 	if (db_option(modif, 't')) {
 	    if (modif == db_last_modifier)
-		thr_act = db_examine_act;
-	    else if (!db_get_next_act(&thr_act, 0))
+		thread = db_examine_act;
+	    else if (!db_get_next_act(&thread, 0))
 		return;
 	} else
 	  if (db_option(modif,'u'))
-	    thr_act = current_act();
+	    thread = current_thread();
 	  else
-	    thr_act = THR_ACT_NULL;
+	    thread = THREAD_NULL;
 
-	db_examine_act = thr_act;
+	db_examine_act = thread;
 	db_examine((db_addr_t) addr, db_examine_format, count, 
-					db_act_to_task(thr_act));
+					db_act_to_task(thread));
 }
 
 void
@@ -645,7 +645,7 @@ db_search_cmd(void)
 	db_expr_t	value;
 	db_expr_t	mask;
 	db_addr_t	count;
-	thread_act_t	thr_act;
+	thread_t	thread;
 	boolean_t	thread_flag = FALSE;
 	register char	*p;
 
@@ -709,12 +709,12 @@ db_search_cmd(void)
 	    count = -1;		/* effectively forever */
 	}
 	if (thread_flag) {
-	    if (!db_get_next_act(&thr_act, 0))
+	    if (!db_get_next_act(&thread, 0))
 		return;
 	} else
-	    thr_act = THR_ACT_NULL;
+	    thread = THREAD_NULL;
 
-	db_search(addr, size, value, mask, count, db_act_to_task(thr_act));
+	db_search(addr, size, value, mask, count, db_act_to_task(thread));
 }
 
 void

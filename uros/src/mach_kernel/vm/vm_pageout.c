@@ -2069,7 +2069,7 @@ vm_pageout(void)
         thread->vm_privilege = TRUE;
 	vm_page_free_reserve(5);	/* XXX */
         stack_privilege(thread);
-	thread_swappable(current_act(), FALSE);
+	thread_swappable(current_thread(), FALSE);
 
 	/*
 	 * Set thread scheduling priority and policy.

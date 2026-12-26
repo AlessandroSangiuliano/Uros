@@ -550,7 +550,6 @@ struct db_command db_show_cmds[] = {
 	{ "watches",	(db_func) db_listwatch_cmd, 	0,	0 },
 	{ "task",	db_show_one_task,	0,	0 },
 	{ "act",	db_show_one_act,	0,	0 },
-	{ "shuttle",	db_show_shuttle,	0,	0 },
 	{ "thread",	db_show_one_thread,	0,	0 },
 	{ "vmtask",	db_show_one_task_vm,	0,	0 },
 	{ "macro",	(db_func) db_show_macro,	CS_OWN, 0 },

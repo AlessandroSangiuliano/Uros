@@ -559,7 +559,7 @@ softclock_thread(void)
 	self->vm_privilege = TRUE;
 	vm_page_free_reserve(5);	/* XXX, as timeout_thread() */
 	stack_privilege(self);
-	thread_swappable(current_act(), FALSE);
+	thread_swappable(current_thread(), FALSE);
 	fifo_base.base_priority = BASEPRI_KERNEL + 1;
 	fifo_limit.max_priority = BASEPRI_KERNEL + 1;
 	ret = thread_set_policy(self, self->processor_set, POLICY_FIFO,
@@ -617,7 +617,7 @@ callout_start_softclocks(void)
  * census of idle processors names it beside a processor that never went idle,
  * since each one runs its own before its first idle (#1025).
  */
-struct thread_shuttle *
+struct thread *
 callout_softclock_thread(int cpu)
 {
 	return cpu >= 0 && cpu < NCPUS ? CC_CPU(cpu)->cc_thread : THREAD_NULL;

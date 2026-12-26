@@ -175,21 +175,21 @@ extern boolean_t thread_swap_unwire_stack;
 /*
  * Forward declarations for functions local to this file.
  */
-kern_return_t	act_abort( thread_act_t );
-void		special_handler(ReturnHandler *, thread_act_t);
-void		nudge(thread_act_t);
-kern_return_t	act_set_state_locked(thread_act_t, int,
+kern_return_t	act_abort( thread_t );
+void		special_handler(ReturnHandler *, thread_t);
+void		nudge(thread_t);
+kern_return_t	act_set_state_locked(thread_t, int,
 					thread_state_t,
 					mach_msg_type_number_t);
-kern_return_t	act_get_state_locked(thread_act_t, int,
+kern_return_t	act_get_state_locked(thread_t, int,
 					thread_state_t,
 					mach_msg_type_number_t *);
-void		act_set_apc(thread_act_t);
-void		act_clr_apc(thread_act_t);
-void		act_user_to_kernel(thread_act_t);
-void		act_ulock_release_all(thread_act_t thr_act);
+void		act_set_apc(thread_t);
+void		act_clr_apc(thread_t);
+void		act_user_to_kernel(thread_t);
+void		act_ulock_release_all(thread_t thread);
 
-void		install_special_handler_locked(thread_act_t);
+void		install_special_handler_locked(thread_t);
 
 /*
  * Thread interfaces accessed via a thread_activation:
@@ -201,40 +201,39 @@ void		install_special_handler_locked(thread_act_t);
  */
 kern_return_t
 thread_terminate(
-	register thread_act_t	thr_act)
+	register thread_t	thread)
 {
-	thread_t	thread;
 	task_t		task;
 	kern_return_t	ret = KERN_INVALID_ARGUMENT;
 #if	NCPUS > 1
 	boolean_t	held;
 #endif	/* NCPUS > 1 */
 
-	if (thr_act == THR_ACT_NULL)
+	if (thread == THREAD_NULL)
 		return(ret);
 
 #if	THREAD_SWAPPER
-	thread_swap_disable(thr_act);
+	thread_swap_disable(thread);
 #endif	/* THREAD_SWAPPER */
 
-	thread = act_lock_thread(thr_act);
+	thread_mutex_lock(thread);
 
 #if	NCPUS > 1
 	/* 
 	 * Make sure this thread enters the kernel
 	 */
-	if (thread != THREAD_NULL && thread != current_thread()) {
-		thread_hold(thr_act);
-		act_unlock_thread(thr_act);
+	if (thread != current_thread()) {
+		thread_hold(thread);
+		thread_mutex_unlock(thread);
 		if (!thread_stop_wait(thread)) {
 			ret = KERN_ABORTED;
-			(void)act_lock_thread(thr_act);
-			thread_release(thr_act);
-			act_unlock_thread(thr_act);
+			thread_mutex_lock(thread);
+			thread_release(thread);
+			thread_mutex_unlock(thread);
 			return (ret);
 		}
 		held = TRUE;
-		(void)act_lock_thread(thr_act);
+		thread_mutex_lock(thread);
 	} else {
 		held = FALSE;
 	}
@@ -245,16 +244,16 @@ thread_terminate(
 	 * Use mutex_try to respect lock ordering.
 	 */
 
-	task = thr_act->task;
+	task = thread->task;
 	if (!mutex_try(&task->lock)) {
-		act_unlock_thread(thr_act);
+		thread_mutex_unlock(thread);
 		task_lock(task);
-		thread = act_lock_thread(thr_act);
+		thread_mutex_lock(thread);
 	}
 		
 
-	if (!thr_act->active) {
-		act_unlock_thread(thr_act);
+	if (!thread->active) {
+		thread_mutex_unlock(thread);
 		task_unlock(task);
 		ret = KERN_TERMINATED;
 	} else {
@@ -272,24 +271,24 @@ thread_terminate(
 	 *	just drops the wake, mirroring the kernel-side futex queue
 	 *	losing a wake on a vanished waiter address.
 	 */
-	if (thr_act->cleartid_addr != 0 &&
+	if (thread->cleartid_addr != 0 &&
 	    current_task() == task) {
 		unsigned int zero = 0;
 		(void) copyout((char *)&zero,
-		               (char *)thr_act->cleartid_addr,
+		               (char *)thread->cleartid_addr,
 		               sizeof(zero));
-		thr_act->cleartid_addr = 0;
+		thread->cleartid_addr = 0;
 	}
 
 	/*
 	 *	Break IPC control over the thread.
 	 */
-	ipc_thr_act_disable_act_locked(thr_act);
+	ipc_thr_act_disable_act_locked(thread);
 
-	act_disable_task_locked(thr_act);
+	act_disable_task_locked(thread);
 
-	ret = act_abort(thr_act);
-	act_unlock_thread(thr_act);
+	ret = act_abort(thread);
+	thread_mutex_unlock(thread);
 
 	task_unlock(task);
 	} /* if (!thr_act->active) else */
@@ -297,9 +296,9 @@ thread_terminate(
 #if	NCPUS > 1
 	if (held) {
 		thread_unstop(thread);
-		(void)act_lock_thread(thr_act);
-		thread_release(thr_act);
-		act_unlock_thread(thr_act);
+		thread_mutex_lock(thread);
+		thread_release(thread);
+		thread_mutex_unlock(thread);
 	}
 #endif	/* NCPUS > 1 */
 	return(ret);
@@ -312,18 +311,18 @@ thread_terminate(
  *	This is a recursive-style suspension of the thread, a count of
  *	suspends is maintained.
  *
- *	Called with act_lock_thread()'s lock held.  Returns same way.
+ *	Called with thread_mutex_lock()'s lock held.  Returns same way.
  */
 void
 thread_hold(
-	register thread_act_t	thr_act)
+	register thread_t	thread)
 {
-	if (thr_act->suspend_count++ == 0) {
-		install_special_handler(thr_act);
+	if (thread->suspend_count++ == 0) {
+		install_special_handler(thread);
 #if	WAKER_TRACK
-		thr_act->hold_from = __builtin_return_address(0);	/* #925 */
+		thread->hold_from = __builtin_return_address(0);	/* #925 */
 #endif
-		nudge(thr_act);
+		nudge(thread);
 	}
 }
 
@@ -331,34 +330,32 @@ thread_hold(
  * Decrement internal suspension count for thr_act, setting thread
  * runnable when count falls to zero.
  *
- * Called with act_lock_thread()'s lock held.
+ * Called with thread_mutex_lock()'s lock held.
  */
 void
 thread_release(
-	register thread_act_t	thr_act)
+	register thread_t	thread)
 {
-	if( thr_act->suspend_count &&
-		(--thr_act->suspend_count == 0) )
-		nudge( thr_act );
+	if( thread->suspend_count &&
+		(--thread->suspend_count == 0) )
+		nudge( thread );
 }
 
 kern_return_t
 thread_suspend(
-	register thread_act_t	thr_act)
+	register thread_t	thread)
 {
-	thread_t		thread;
-
-	if (thr_act == THR_ACT_NULL) {
+	if (thread == THREAD_NULL) {
 		return(KERN_INVALID_ARGUMENT);
 	}
-	thread = act_lock_thread(thr_act);
-	if (!thr_act->active) {
-		act_unlock_thread(thr_act);
+	thread_mutex_lock(thread);
+	if (!thread->active) {
+		thread_mutex_unlock(thread);
 		return(KERN_TERMINATED);
 	}
-	if (thr_act->user_stop_count++ == 0 &&
-		thr_act->suspend_count++ == 0 ) {
-		install_special_handler(thr_act);
+	if (thread->user_stop_count++ == 0 &&
+		thread->suspend_count++ == 0 ) {
+		install_special_handler(thread);
 		/*
 		 * #603: the faults it has resolved so far, noted once the stop
 		 * is SET -- install_special_handler() has put AST_APC on the
@@ -374,52 +371,50 @@ thread_suspend(
 		 * thread stops at its next fault.  What the set-then-note order
 		 * can miss is the fault in progress when the set lands.
 		 */
-		thr_act->stop_asked_at = thr_act->user_faults;
-		thr_act->stop_asked = TRUE;
+		thread->stop_asked_at = thread->user_faults;
+		thread->stop_asked = TRUE;
 #if	WAKER_TRACK
-		thr_act->stop_asked_by = current_thread();	/* #925 */
-		thr_act->stop_asked_tick = sched_tick;
+		thread->stop_asked_by = current_thread();	/* #925 */
+		thread->stop_asked_tick = sched_tick;
 #endif
-		if (thread &&
-			thr_act == thread && thread != current_thread()) {
-			nudge(thr_act);
-			act_unlock_thread(thr_act);
+		if (thread != current_thread()) {
+			nudge(thread);
+			thread_mutex_unlock(thread);
 			(void)thread_wait(thread);
 		}
 		else {
 			/*
 			 * No need to wait for target thread
 			 */
-			act_unlock_thread(thr_act);
+			thread_mutex_unlock(thread);
 		}
 	}
 	else {
 		/*
 		 * Thread is already suspended
 		 */
-		act_unlock_thread(thr_act);
+		thread_mutex_unlock(thread);
 	}
 	return(KERN_SUCCESS);
 }
 
 kern_return_t
 thread_resume(
-	register thread_act_t	thr_act)
+	register thread_t	thread)
 {
 	register kern_return_t	ret;
 	spl_t			s;
-	thread_t		thread;
 
-	if (thr_act == THR_ACT_NULL)
+	if (thread == THREAD_NULL)
 		return(KERN_INVALID_ARGUMENT);
-	thread = act_lock_thread(thr_act);
+	thread_mutex_lock(thread);
 	ret = KERN_SUCCESS;
 
-	if (thr_act->active) {
-		if (thr_act->user_stop_count > 0) {
-		    	if( --thr_act->user_stop_count == 0 ) {
-				--thr_act->suspend_count;
-				nudge( thr_act );
+	if (thread->active) {
+		if (thread->user_stop_count > 0) {
+		    	if( --thread->user_stop_count == 0 ) {
+				--thread->suspend_count;
+				nudge( thread );
 			}
 		}
 		else
@@ -427,32 +422,30 @@ thread_resume(
 	}
 	else
 		ret = KERN_TERMINATED;
-	act_unlock_thread( thr_act );
+	thread_mutex_unlock( thread );
 	return ret;
 }
 
 /*
- * Already locked: act_lock_thread()'s lock.  A thread runs on one
+ * Already locked: thread_mutex_lock()'s lock.  A thread runs on one
  * activation, its own (#1072), so the thread of an activation that is aborted
  * is one that runs on it.
  */
 kern_return_t
-act_abort( thread_act_t thr_act )
+act_abort( thread_t thread )
 {
 	spl_t			spl;
 	etap_data_t		probe_data;
 
-	assert(thr_act == thr_act);
-
 	/*
-	 * mark the activation for abort,
+	 * mark the thread for abort,
 	 * update the suspend count,
 	 * always install the special handler
 	 */
-	install_special_handler(thr_act);
+	install_special_handler(thread);
 
-	ETAP_DATA_LOAD(probe_data[0], thr_act);
-	ETAP_DATA_LOAD(probe_data[1], thr_act);
+	ETAP_DATA_LOAD(probe_data[0], thread);
+	ETAP_DATA_LOAD(probe_data[1], thread);
 	ETAP_PROBE_DATA(ETAP_P_ACT_ABORT,
 			0,
 			current_thread(),
@@ -460,79 +453,62 @@ act_abort( thread_act_t thr_act )
 			ETAP_DATA_ENTRY*2);
 
 	spl = splsched();
-	thread_lock( thr_act );
+	thread_lock( thread );
 
 	/*
 	 * The thread has to be marked for abort and ripped out of any wait.
 	 */
-	thr_act->state |= TH_ABORT;
-	thread_unlock(thr_act);
-	install_special_handler(thr_act);
-	nudge( thr_act );
+	thread->state |= TH_ABORT;
+	thread_unlock(thread);
+	install_special_handler(thread);
+	nudge( thread );
 
 	/*
 	 * if it's waiting, clear it.
 	 */
-	if( thr_act->state & TH_WAIT )
-		clear_wait(thr_act, THREAD_INTERRUPTED, TRUE);
+	if( thread->state & TH_WAIT )
+		clear_wait(thread, THREAD_INTERRUPTED, TRUE);
 	splx(spl);
 	return KERN_SUCCESS;
 }
 	
 kern_return_t
 thread_abort(
-	register thread_act_t	thr_act)
+	register thread_t	thread)
 {
 	int		ret;
-	thread_t		thread;
 
-	if (thr_act == THR_ACT_NULL || thr_act == current_act())
+	if (thread == THREAD_NULL || thread == current_thread())
 		return (KERN_INVALID_ARGUMENT);
 	/*
 	 *	Lock the target thread and the current thread now,
 	 *	in case thread_halt() ends up being called below.
 	 */
-	thread = act_lock_thread(thr_act);
-	if (!thr_act->active) {
-		act_unlock_thread(thr_act);
+	thread_mutex_lock(thread);
+	if (!thread->active) {
+		thread_mutex_unlock(thread);
 		return(KERN_TERMINATED);
 	}
 
-	if( thread == THREAD_NULL ) {
-		act_unlock_thread(thr_act);
-		return KERN_NO_THREAD;
-	}
-
-	ret = act_abort( thr_act );
-	act_unlock_thread( thr_act );
+	ret = act_abort( thread );
+	thread_mutex_unlock( thread );
 	return ret;
 }
 
 kern_return_t
 thread_abort_safely(
-	register thread_act_t	thr_act)
+	register thread_t	thread)
 {
 	boolean_t		r;
-	thread_t		cur_thr = current_thread();
-	thread_t		thread, othread;
-	thread_act_t		cur_thr_act = current_act();
 	spl_t			spl;
 
-	if (thr_act == THR_ACT_NULL || thr_act == current_act())
+	if (thread == THREAD_NULL || thread == current_thread())
 		return(KERN_INVALID_ARGUMENT);
 
-	othread = act_lock_thread(thr_act);
-	if (othread == THREAD_NULL) {
-		act_unlock_thread(thr_act);
-		return(KERN_INVALID_ARGUMENT);
-	}
-	if (!thr_act->active) {
-		act_unlock_thread(thr_act);
+	thread_mutex_lock(thread);
+	if (!thread->active) {
+		thread_mutex_unlock(thread);
 		return(KERN_TERMINATED);
-	}
-	if (othread != thr_act) {
-		act_unlock_thread(thr_act);
-		return(KERN_FAILURE);
 	}
 
 	/*
@@ -540,21 +516,15 @@ thread_abort_safely(
 	 * restarted: if so, clear the wait.  Where it is can only be read
 	 * once it is stopped.
 	 */
-	thread_hold(thr_act);
-	act_unlock_thread(thr_act);
-	r = thread_stop_wait(othread);
-	if ((thread = act_lock_thread(thr_act)) != othread || !r) {
-		thread_release(thr_act);
-		act_unlock_thread(thr_act);
-		if (r) {
-			thread_unstop(othread);
-			return (KERN_FAILURE);
-		}
-		else
-		    return(KERN_ABORTED);
+	thread_hold(thread);
+	thread_mutex_unlock(thread);
+	r = thread_stop_wait(thread);
+	thread_mutex_lock(thread);
+	if (!r) {
+		thread_release(thread);
+		thread_mutex_unlock(thread);
+		return(KERN_ABORTED);
 	}
-
-	assert(thread == thr_act);
 
 	spl = splsched();
 	thread_lock(thread);
@@ -581,8 +551,8 @@ thread_abort_safely(
 			splx(spl);
 			clear_wait(thread, THREAD_INTERRUPTED, TRUE);
 			thread_unstop(thread);
-			thread_release(thr_act);
-			act_unlock_thread(thr_act);
+			thread_release(thread);
+			thread_mutex_unlock(thread);
 			return KERN_SUCCESS;
 		    default:
 			    /* break; */ ;
@@ -594,8 +564,8 @@ thread_abort_safely(
 	thread_unlock(thread);
 	splx(spl);
 	thread_unstop(thread);
-	thread_release(thr_act);
-	act_unlock_thread(thr_act);
+	thread_release(thread);
+	thread_mutex_unlock(thread);
 	return KERN_FAILURE;
 }
 
@@ -608,28 +578,22 @@ thread_abort_safely(
 
 kern_return_t
 thread_info(
-	thread_act_t		thr_act,
+	thread_t		thread,
 	thread_flavor_t		flavor,
 	thread_info_t		thread_info_out,
 	mach_msg_type_number_t	*thread_info_count)
 {
-	thread_t		thread;
 	kern_return_t	kr;
 
-	if (thr_act == THR_ACT_NULL)
+	if (thread == THREAD_NULL)
 		return (KERN_INVALID_ARGUMENT);
-	thread = act_lock_thread(thr_act);
-	if (!thr_act->active) {
-		act_unlock_thread(thr_act);
+	thread_mutex_lock(thread);
+	if (!thread->active) {
+		thread_mutex_unlock(thread);
 		return(KERN_TERMINATED);
 	}
-	if (thread == THREAD_NULL) {
-		act_unlock_thread(thr_act);
-		return (KERN_NO_THREAD);
-	}
-	kr = Thread_info(thread, thr_act,
-		flavor, thread_info_out, thread_info_count);
-	act_unlock_thread(thr_act);
+	kr = Thread_info(thread, flavor, thread_info_out, thread_info_count);
+	thread_mutex_unlock(thread);
 	return (kr);
 }
 
@@ -649,40 +613,39 @@ thread_info(
 
 kern_return_t
 thread_get_special_port(
-	thread_act_t	thr_act,
+	thread_t	thread,
 	int		which,
 	ipc_port_t	*portp)
 {
 	ipc_port_t	*whichp;
 	ipc_port_t	port;
-	thread_t	thread;
 
 #if	MACH_ASSERT
 	if (watchacts & WA_PORT)
 	    printf("thread_get_special_port(thr_act=%p, which=%x port@%p=%p\n",
-		thr_act, which, portp, (portp ? *portp : 0));
+		thread, which, portp, (portp ? *portp : 0));
 #endif	/* MACH_ASSERT */
 
-	if (!thr_act)
+	if (!thread)
 		return KERN_INVALID_ARGUMENT;
- 	thread = act_lock_thread(thr_act);
+ 	thread_mutex_lock(thread);
 	switch (which) {
 		case THREAD_KERNEL_PORT:
-			whichp = &thr_act->ith_sself;
+			whichp = &thread->ith_sself;
 			break;
 
 		default:
-			act_unlock_thread(thr_act);
+			thread_mutex_unlock(thread);
 			return KERN_INVALID_ARGUMENT;
 	}
 
-	if (!thr_act->active) {
-		act_unlock_thread(thr_act);
+	if (!thread->active) {
+		thread_mutex_unlock(thread);
 		return KERN_FAILURE;
 	}
 
 	port = ipc_port_copy_send(*whichp);
-	act_unlock_thread(thr_act);
+	thread_mutex_unlock(thread);
 
 	*portp = port;
 	return KERN_SUCCESS;
@@ -705,42 +668,41 @@ thread_get_special_port(
 
 kern_return_t
 thread_set_special_port(
-	thread_act_t	thr_act,
+	thread_t	thread,
 	int		which,
 	ipc_port_t	port)
 {
 	ipc_port_t	*whichp;
 	ipc_port_t	old;
-	thread_t	thread;
 
 #if	MACH_ASSERT
 	if (watchacts & WA_PORT)
 		printf("thread_set_special_port(thr_act=%p,which=%x,port=%p\n",
-			thr_act, which, port);
+			thread, which, port);
 #endif	/* MACH_ASSERT */
 
-	if (thr_act == 0)
+	if (thread == 0)
 		return KERN_INVALID_ARGUMENT;
 
-	thread = act_lock_thread(thr_act);
+	thread_mutex_lock(thread);
 	switch (which) {
 		case THREAD_KERNEL_PORT:
-			whichp = &thr_act->ith_self;
+			whichp = &thread->ith_self;
 			break;
 
 		default:
-			act_unlock_thread(thr_act);
+			thread_mutex_unlock(thread);
 			return KERN_INVALID_ARGUMENT;
 	}
 
-	if (!thr_act->active) {
-		act_unlock_thread(thr_act);
+	if (!thread->active) {
+		thread_mutex_unlock(thread);
 		return KERN_FAILURE;
 	}
 
 	old = *whichp;
 	*whichp = port;
-	act_unlock_thread(thr_act);
+	thread_mutex_unlock(thread);
 
 	if (IP_VALID(old))
 		ipc_port_release_send(old);
@@ -755,36 +717,35 @@ thread_set_special_port(
  */
 kern_return_t
 thread_get_state(
-	register thread_act_t	thr_act,
+	register thread_t	thread,
 	int			flavor,
 	thread_state_t		state,	/* pointer to OUT array */
 	mach_msg_type_number_t	*state_count)	/*IN/OUT*/
 {
 	kern_return_t		ret;
-	thread_t		thread;
 	boolean_t		stopped;
 
-	if (thr_act == THR_ACT_NULL || thr_act == current_act())
+	if (thread == THREAD_NULL || thread == current_thread())
 		return (KERN_INVALID_ARGUMENT);
 
-	thread = act_lock_thread(thr_act);
-	if (!thr_act->active) {
-		act_unlock_thread(thr_act);
+	thread_mutex_lock(thread);
+	if (!thread->active) {
+		thread_mutex_unlock(thread);
 		return(KERN_TERMINATED);
 	}
 
-	thread_hold(thr_act);
-	act_unlock_thread(thr_act);
+	thread_hold(thread);
+	thread_mutex_unlock(thread);
 	stopped = thread_stop_wait(thread);
-	(void) act_lock_thread(thr_act);
+	thread_mutex_lock(thread);
 	if (stopped) {
-		ret = act_machine_get_state(thr_act, flavor,
+		ret = act_machine_get_state(thread, flavor,
 					state, state_count);
 		thread_unstop(thread);
 	} else
 		ret = KERN_ABORTED;
-	thread_release(thr_act);
-	act_unlock_thread(thr_act);
+	thread_release(thread);
+	thread_mutex_unlock(thread);
 
 	return(ret);
 }
@@ -795,16 +756,15 @@ thread_get_state(
  */
 kern_return_t
 thread_set_state(
-	register thread_act_t	thr_act,
+	register thread_t	thread,
 	int			flavor,
 	thread_state_t		state,
 	mach_msg_type_number_t	state_count)
 {
 	kern_return_t		ret;
-	thread_t		thread;
 	boolean_t		stopped;
 
-	if (thr_act == THR_ACT_NULL || thr_act == current_act())
+	if (thread == THREAD_NULL || thread == current_thread())
 		return (KERN_INVALID_ARGUMENT);
 	/*
 	 * We have no kernel activations, so Utah's MO fails for signals etc.
@@ -812,24 +772,24 @@ thread_set_state(
 	 * Stopped, and KERN_ABORTED if it was not, as thread_get_state().
 	 */
 
-	thread = act_lock_thread(thr_act);
-	if (!thr_act->active) {
-		act_unlock_thread(thr_act);
+	thread_mutex_lock(thread);
+	if (!thread->active) {
+		thread_mutex_unlock(thread);
 		return(KERN_TERMINATED);
 	}
 
-	thread_hold(thr_act);
-	act_unlock_thread(thr_act);
+	thread_hold(thread);
+	thread_mutex_unlock(thread);
 	stopped = thread_stop_wait(thread);
-	(void) act_lock_thread(thr_act);
+	thread_mutex_lock(thread);
 	if (stopped) {
-		ret = act_machine_set_state(thr_act, flavor,
+		ret = act_machine_set_state(thread, flavor,
 					state, state_count);
 		thread_unstop(thread);
 	} else
 		ret = KERN_ABORTED;
-	thread_release(thr_act);
-	act_unlock_thread(thr_act);
+	thread_release(thread);
+	thread_mutex_unlock(thread);
 
 	return(ret);
 }
@@ -847,19 +807,16 @@ thread_set_state(
  */
 kern_return_t
 thread_setstatus(
-	thread_act_t		thr_act,
+	thread_t		thread,
 	int			flavor,
 	thread_state_t		tstate,
 	mach_msg_type_number_t	count)
 {
 	kern_return_t		kr;
-	thread_t		thread;
 
-	thread = act_lock_thread(thr_act);
-	assert(thread);
-	assert(thread == thr_act);
-	kr = act_machine_set_state(thr_act, flavor, tstate, count);
-	act_unlock_thread(thr_act);
+	thread_mutex_lock(thread);
+	kr = act_machine_set_state(thread, flavor, tstate, count);
+	thread_mutex_unlock(thread);
 	return(kr);
 }
 
@@ -870,19 +827,16 @@ thread_setstatus(
  */
 kern_return_t
 thread_getstatus(
-	thread_act_t		thr_act,
+	thread_t		thread,
 	int			flavor,
 	thread_state_t		tstate,
 	mach_msg_type_number_t	*count)
 {
 	kern_return_t		kr;
-	thread_t		thread;
 
-	thread = act_lock_thread(thr_act);
-	assert(thread);
-	assert(thread == thr_act);
-	kr = act_machine_get_state(thr_act, flavor, tstate, count);
-	act_unlock_thread(thr_act);
+	thread_mutex_lock(thread);
+	kr = act_machine_get_state(thread, flavor, tstate, count);
+	thread_mutex_unlock(thread);
 	return(kr);
 }
 
@@ -898,55 +852,55 @@ thread_getstatus(
  * nobody else knows of either.  act_teardown() gives back what this takes.
  */
 void
-act_setup(thread_act_t thr_act, task_t task)
+act_setup(thread_t thread, task_t task)
 {
 	vm_map_t map;
 
 #if	MACH_ASSERT
 	if (watchacts & WA_ACT_LNK)
-		printf("act_setup(thr_act=%p,task=%p)\n", thr_act, task);
+		printf("act_setup(thr_act=%p,task=%p)\n", thread, task);
 #endif	/* MACH_ASSERT */
 
-	act_lock_init(thr_act);
+	thread_mutex_init(thread);
 
 	/* Latch onto the task.  */
-	thr_act->task = task;
+	thread->task = task;
 	task_reference(task);
-	thr_act->active = 1;
+	thread->active = 1;
 #if	UROS_DEVELOPMENT
-	thr_act->itself = thr_act;	/* thread_switch_check() */
+	thread->itself = thread;	/* thread_switch_check() */
 #endif	/* UROS_DEVELOPMENT */
 #if	THREAD_SWAPPER
-	thr_act->swap_state = TH_SW_IN;
+	thread->swap_state = TH_SW_IN;
 #if	MACH_ASSERT
-	thr_act->kernel_stack_swapped_in = TRUE;
+	thread->kernel_stack_swapped_in = TRUE;
 #endif	/* MACH_ASSERT */
 #endif	/* THREAD_SWAPPER */
 
 	/* special_handler will always be last on the returnhandlers list.  */
-	thr_act->special_handler.handler = special_handler;
+	thread->special_handler.handler = special_handler;
 
 #if	MACH_PROF
-	thr_act->act_profiled = FALSE;
-	thr_act->act_profiled_own = FALSE;
-	thr_act->profil_buffer = NULLPROFDATA;
+	thread->act_profiled = FALSE;
+	thread->act_profiled_own = FALSE;
+	thread->profil_buffer = NULLPROFDATA;
 #endif
 
 	/* Initialize the held_ulocks queue as empty */
-	queue_init(&thr_act->held_ulocks);
+	queue_init(&thread->held_ulocks);
 
 	/* Inherit the profiling status of the parent task */
-	act_prof_init(thr_act, task);
+	act_prof_init(thread, task);
 
-	ipc_thr_act_init(task, thr_act);
-	act_machine_create(task, thr_act);
+	ipc_thr_act_init(task, thread);
+	act_machine_create(task, thread);
 
 	/*
 	 * If thr_act created in kernel-loaded task, alter its saved
 	 * state to so indicate
 	 */
 	if (task->kernel_loaded)
-		act_user_to_kernel(thr_act);
+		act_user_to_kernel(thread);
 
 	/*
 	 * 🔴 NOT ON THE TASK'S LIST YET (#935).  thread_create_in() puts it
@@ -956,7 +910,7 @@ act_setup(thread_act_t thr_act, task_t task)
 	 */
 
 	/* Cache the task's map and take a reference to it */
-	thr_act->map = task->map;
+	thread->map = task->map;
 
 	/* Inline vm_map_reference cause we don't want to increment res_count */
 	map = task->map;
@@ -981,37 +935,37 @@ int	dangerous_bzero = 1;	/* paranoia & safety */
 #endif
 
 void
-act_teardown(thread_act_t thr_act)
+act_teardown(thread_t thread)
 {
 	vm_map_t	map;
 
 #if	MACH_ASSERT
 	if (watchacts & WA_EXIT)
 		printf("act_teardown(%p) thr=%p tsk=%p(%d)%sactive\n",
-			thr_act, thr_act, thr_act->task,
-			thr_act->task ? thr_act->task->ref_count : 0,
-			thr_act->active ? " " : " !");
+			thread, thread, thread->task,
+			thread->task ? thread->task->ref_count : 0,
+			thread->active ? " " : " !");
 #endif	/* MACH_ASSERT */
 
 #if	THREAD_SWAPPER
-	thread_swap_disable(thr_act);
-	assert(thr_act->kernel_stack_swapped_in);
+	thread_swap_disable(thread);
+	assert(thread->kernel_stack_swapped_in);
 #endif	/* THREAD_SWAPPER */
 
-	assert(!thr_act->active);
+	assert(!thread->active);
 
-	act_machine_destroy(thr_act);
-	ipc_thr_act_disable(thr_act);
-	ipc_thr_act_terminate(thr_act);
+	act_machine_destroy(thread);
+	ipc_thr_act_disable(thread);
+	ipc_thr_act_terminate(thread);
 
-	act_prof_deallocate(thr_act);
+	act_prof_deallocate(thread);
 
 	/*
 	 * Drop the cached map reference.
 	 * Inline version of vm_map_deallocate() because we
 	 * don't want to decrement the map's residence count here.
 	 */
-	map = thr_act->map;
+	map = thread->map;
 	mutex_lock(&map->s_lock);
 #if	TASK_SWAPPER
 	assert(map->res_count >= 0);
@@ -1023,7 +977,7 @@ act_teardown(thread_act_t thr_act)
 	mutex_unlock(&map->s_lock);
 
 	/* Drop the task reference.  */
-	task_deallocate(thr_act->task);
+	task_deallocate(thread->task);
 
 #if	MACH_ASSERT
 	/*
@@ -1032,11 +986,11 @@ act_teardown(thread_act_t thr_act)
 	 * kernel stack to give back.
 	 */
 	if (dangerous_bzero)
-		bzero((char *) &thr_act->thr_acts,
-		      (char *) (thr_act + 1) - (char *) &thr_act->thr_acts);
+		bzero((char *) &thread->task_threads,
+		      (char *) (thread + 1) - (char *) &thread->task_threads);
 #endif	/* MACH_ASSERT */
 #if	UROS_DEVELOPMENT
-	thr_act->itself = THREAD_NULL;	/* no thread any more: thread_switch_check() */
+	thread->itself = THREAD_NULL;	/* no thread any more: thread_switch_check() */
 #endif	/* UROS_DEVELOPMENT */
 }
 
@@ -1061,35 +1015,32 @@ thread_switch_wrong(
  *	Install the special returnhandler that handles suspension and
  *	termination, if it hasn't been installed already.
  *
- * Already locked: act_lock_thread()'s lock, but not the
+ * Already locked: thread_mutex_lock()'s lock, but not the
  * scheduling lock (thread_lock()) of the associated thread.
  */
 void
 install_special_handler(
-	thread_act_t	thr_act)
+	thread_t	thread)
 {
 	spl_t		spl;
-	thread_t	thread = thr_act;
 
 #if	MACH_ASSERT
 	if (watchacts & WA_ACT_HDLR)
-	    printf("act_%p: install_special_hdlr(%p)\n",current_act(),thr_act);
+	    printf("act_%p: install_special_hdlr(%p)\n",current_thread(),thread);
 #endif	/* MACH_ASSERT */
 
 	spl = splsched();
-	if (thread)
-		thread_lock(thread);
+	thread_lock(thread);
 #if	WAKER_TRACK
 	/* #925: thread_hold() writes its own caller after this. */
-	thr_act->apc_from = __builtin_return_address(0);
-	thr_act->hold_from = 0;
-	thr_act->apc_by = current_thread();
-	thr_act->apc_tick = sched_tick;
+	thread->apc_from = __builtin_return_address(0);
+	thread->hold_from = 0;
+	thread->apc_by = current_thread();
+	thread->apc_tick = sched_tick;
 #endif
-	install_special_handler_locked(thr_act);
-	act_set_apc(thr_act);
-	if (thread)
-		thread_unlock(thread);
+	install_special_handler_locked(thread);
+	act_set_apc(thread);
+	thread_unlock(thread);
 	splx(spl);
 }
 
@@ -1097,40 +1048,37 @@ install_special_handler(
  * install_special_handler_locked
  *	Do the work of installing the special_handler.
  *
- * Already locked: act_lock_thread()'s lock, plus the
+ * Already locked: thread_mutex_lock()'s lock, plus the
  * scheduling lock (thread_lock()) of the associated thread.
  */
 void
 install_special_handler_locked(
-	thread_act_t	thr_act)
+	thread_t	thread)
 {
 	ReturnHandler	**rh;
-	thread_t	thread = thr_act;
 
 	/* The work handler must always be the last ReturnHandler on the list,
 	   because it can do tricky things like detach the thr_act.  */
-	for (rh = &thr_act->handlers; *rh; rh = &(*rh)->next)
+	for (rh = &thread->handlers; *rh; rh = &(*rh)->next)
 		/* */ ;
-	if (rh != &thr_act->special_handler.next) {
-		*rh = &thr_act->special_handler;
+	if (rh != &thread->special_handler.next) {
+		*rh = &thread->special_handler;
 	}
-	if (thread && thr_act == thread) {
-		/*
-		 * Temporarily undepress, so target has
-		 * a chance to do locking required to
-		 * block itself in special_handler().
+	/*
+	 * Temporarily undepress, so target has
+	 * a chance to do locking required to
+	 * block itself in special_handler().
+	 */
+	if (thread->depress_priority >= 0) {
+		thread->priority = thread->depress_priority;
+		/* Use special value -2 to indicate need
+		 * to redepress priority in special_handler
+		 * as thread blocks
 		 */
-		if (thread->depress_priority >= 0) {
-			thread->priority = thread->depress_priority;
-			/* Use special value -2 to indicate need
-			 * to redepress priority in special_handler
-			 * as thread blocks
-			 */
-			thread->depress_priority = -2;
-			compute_priority(thread, FALSE);
-		}	
+		thread->depress_priority = -2;
+		compute_priority(thread, FALSE);
 	}
-	act_set_apc(thr_act);
+	act_set_apc(thread);
 }
 
 /*
@@ -1147,45 +1095,44 @@ void act_execute_returnhandlers(
 	void)
 {
 	spl_t		s;
-	thread_t	thread;
-	thread_act_t	thr_act = current_act();
+	thread_t	thread = current_thread();
 
 #if	MACH_ASSERT
 	if (watchacts & WA_ACT_HDLR)
-		printf("execute_rtn_hdlrs: thr_act=%p\n", thr_act);
+		printf("execute_rtn_hdlrs: thr_act=%p\n", thread);
 #endif	/* MACH_ASSERT */
 
 	s = splsched();
-	act_clr_apc(thr_act);
+	act_clr_apc(thread);
 	spllo();
 	while (1) {
 		ReturnHandler *rh;
 
 		/* Grab the next returnhandler */
-		thread = act_lock_thread(thr_act);
+		thread_mutex_lock(thread);
 		(void)splsched();
 		thread_lock(thread);
-		rh = thr_act->handlers;
+		rh = thread->handlers;
 		if (!rh) {
 			thread_unlock(thread);
 			splx(s);
-			act_unlock_thread(thr_act);
+			thread_mutex_unlock(thread);
 			return;
 		}
-		thr_act->handlers = rh->next;
+		thread->handlers = rh->next;
 		thread_unlock(thread);
 		spllo();
-		act_unlock_thread(thr_act);
+		thread_mutex_unlock(thread);
 
 #if	MACH_ASSERT
 		if (watchacts & WA_ACT_HDLR)
-		    printf( (rh == &thr_act->special_handler) ?
+		    printf( (rh == &thread->special_handler) ?
 			"\tspecial_handler\n" : "\thandler=%p\n",
 				    rh->handler);
 #endif	/* MACH_ASSERT */
 
 		/* Execute it */
-		(*rh->handler)(rh, thr_act);
+		(*rh->handler)(rh, thread);
 	}
 }
 
@@ -1204,15 +1151,14 @@ void act_execute_returnhandlers(
 void
 special_handler(
 	ReturnHandler	*rh,
-	thread_act_t	cur_act)
+	thread_t	thread)
 {
 	spl_t		s;
-	thread_t	thread = act_lock_thread(cur_act);
 
-	assert(thread != THREAD_NULL);
+	thread_mutex_lock(thread);
 #if	MACH_ASSERT
 	if (watchacts & WA_ACT_HDLR)
-	    printf("\t\tspecial_handler(thr_act=%p(%ld))\n", cur_act,
+	    printf("\t\tspecial_handler(thr_act=%p(%ld))\n", thread,
 				thread->ref_count);
 #endif	/* MACH_ASSERT */
 
@@ -1227,9 +1173,9 @@ special_handler(
 	 * thread port, so this is what a user program can ask for on purpose
 	 * (#475).
 	 */
-	if (!cur_act->active) {
+	if (!thread->active) {
 		splx(s);
-		act_unlock_thread(cur_act);
+		thread_mutex_unlock(thread);
 		thread_terminate_self();
 		/*NOTREACHED*/
 		panic("special_handler: a thread came back from its own end (#475)");
@@ -1243,7 +1189,7 @@ special_handler(
 	/*
 	 * If we're suspended, go to sleep and wait for someone to wake us up.
 	 */
-	if (cur_act->suspend_count) {
+	if (thread->suspend_count) {
 		/*
 		 * 🔑 #603: how long the STOP took, counted in page faults from
 		 * ring 3 since thread_suspend() asked for it.  A thread that
@@ -1253,30 +1199,30 @@ special_handler(
 		 * -- the time before the asking -- is the asker's, not the
 		 * stop's, and this line keeps the two apart.
 		 */
-		if (cur_act->stop_asked) {
-			unsigned int	late = cur_act->user_faults -
-					       cur_act->stop_asked_at;
+		if (thread->stop_asked) {
+			unsigned int	late = thread->user_faults -
+					       thread->stop_asked_at;
 
-			cur_act->stop_asked = FALSE;
+			thread->stop_asked = FALSE;
 			if (late > SUSPEND_LATE_FAULTS)
 				printf("thread_suspend: activation %p resolved "
 				       "%u page faults from ring 3 between the "
 				       "stop being asked and the stop -- WRONG "
-				       "(#603)\n", cur_act, late);
+				       "(#603)\n", thread, late);
 		}
-		if( cur_act->handlers == NULL ) {
-			assert_wait((event_t)&cur_act->suspend_count, TRUE);
-			act_unlock_thread(cur_act);
+		if( thread->handlers == NULL ) {
+			assert_wait((event_t)&thread->suspend_count, TRUE);
+			thread_mutex_unlock(thread);
 			thread_block((void (*)(void)) SAFE_SUSPENDED);
-			act_lock_thread(cur_act);
+			thread_mutex_lock(thread);
 		}
 
 		/*
 		 * If we're still (or again) suspended, go to sleep again
 		 * after executing any new handlers that may have appeared.
 		 */
-		if (cur_act->suspend_count)
-			install_special_handler(cur_act);
+		if (thread->suspend_count)
+			install_special_handler(thread);
 	}
 
 	/*
@@ -1286,7 +1232,7 @@ special_handler(
 	 * to sleep (#1192): a thread stopped in a call, for its state to be
 	 * read, went on at its full priority for the rest of its depression.
 	 */
-	if (cur_act->suspend_count == 0) {
+	if (thread->suspend_count == 0) {
 		s = splsched();
 		thread_lock(thread);
 		if (thread->depress_priority == -2) {
@@ -1298,7 +1244,7 @@ special_handler(
 		splx(s);
 	}
 
-	act_unlock_thread(cur_act);
+	thread_mutex_unlock(thread);
 }
 
 /*
@@ -1311,21 +1257,21 @@ special_handler(
  * sends there arrives -- and until #925 nothing was sent, so it ran on until
  * that processor's tick.
  *
- * Called with thr_act's act_lock() held.  Returns same way.
+ * Called with thr_act's thread_mutex_lock() held.  Returns same way.
  */
 void
-nudge(thread_act_t	thr_act)
+nudge(thread_t	thread)
 {
 #if	MACH_ASSERT
 	if (watchacts & WA_ACT_HDLR)
-	    printf("\tact_%p: nudge(%p)\n", current_act(), thr_act);
+	    printf("\tact_%p: nudge(%p)\n", current_thread(), thread);
 #endif	/* MACH_ASSERT */
 
 	/*
 	 * If it's suspended, wake it up.
 	 * This should nudge it even on another CPU.
 	 */
-	thread_wakeup((event_t)&thr_act->suspend_count);
+	thread_wakeup((event_t)&thread->suspend_count);
 
 	/*
 	 * #361: the wakeup above only reaches a shuttle that is
@@ -1342,8 +1288,8 @@ nudge(thread_act_t	thr_act)
 	 * dance when the thread is parked.  Hold-side nudges keep
 	 * count > 0 and are unaffected.
 	 */
-	if (thr_act->suspend_count == 0)
-		thread_unstop(thr_act);
+	if (thread->suspend_count == 0)
+		thread_unstop(thread);
 }
 
 /*
@@ -1351,79 +1297,78 @@ nudge(thread_act_t	thr_act)
  */
 void
 act_user_to_kernel(
-	thread_act_t	thr_act)
+	thread_t	thread)
 {
-	pcb_user_to_kernel(thr_act);
-	thr_act->kernel_loading = TRUE;
+	pcb_user_to_kernel(thread);
+	thread->kernel_loading = TRUE;
 }
 
 /*
- * Already locked: thr_act->task, and act_lock_thread()'s lock
+ * Already locked: thr_act->task, and thread_mutex_lock()'s lock
  *
  * Detach an activation from its task, and prepare it to terminate
  * itself.
  */
 kern_return_t
 act_disable_task_locked(
-	thread_act_t	thr_act)
+	thread_t	thread)
 {
-	thread_t	thread = thr_act;
-	task_t		task = thr_act->task;
+	task_t		task = thread->task;
 
 #if	MUTEX_OWNER_TRACK
 	/* #414: the comment above was a promise, and one caller did not keep it */
-	assert(thr_act->mutex.own_thr == (vm_offset_t) current_thread());
+	assert(thread->mutex.own_thr == (vm_offset_t) current_thread());
 #endif	/* MUTEX_OWNER_TRACK */
 
 #if	MACH_ASSERT
 	if (watchacts & WA_EXIT) {
 		printf("act_%p: act_disable_tl(thr_act=%p(%ld))%sactive task=%p(%d)\n",
-			       current_act(), thr_act, thread->ref_count,
-			       (thr_act->active ? " " : " !"),
-			       thr_act->task, thr_act->task? thr_act->task->ref_count : 0);
-		(void) dump_act(thr_act);
+			       current_thread(), thread, thread->ref_count,
+			       (thread->active ? " " : " !"),
+			       thread->task, thread->task? thread->task->ref_count : 0);
+		(void) dump_act(thread);
 	}
 #endif	/* MACH_ASSERT */
-	if (thr_act->thr_acts.next) {
+	if (thread->task_threads.next) {
 		/* Unlink the thr_act from the task's thr_act list,
 		 * so it doesn't appear in calls to task_threads and such.
 		 * The thr_act still keeps its ref on the task, however.
 		 */
-		mutex_lock(&task->act_list_lock);
-		queue_remove(&task->thr_acts, thr_act, thread_act_t, thr_acts);
-		thr_act->thr_acts.next = 0;
+		mutex_lock(&task->thread_list_lock);
+		queue_remove(&task->threads, thread, thread_t, task_threads);
+		thread->task_threads.next = 0;
 
-		task->thr_act_count--;
+		task->thread_count--;
 
 #if	THREAD_SWAPPER
 		/*
 		 * Thread is supposed to be unswappable by now...
 		 */
-		assert(thr_act->swap_state == TH_SW_UNSWAPPABLE ||
+		assert(thread->swap_state == TH_SW_UNSWAPPABLE ||
 		       !thread_swap_unwire_stack);
 #endif	/* THREAD_SWAPPER */
-		task->res_act_count--;
-		mutex_unlock(&task->act_list_lock);
+		task->res_thread_count--;
+		mutex_unlock(&task->thread_list_lock);
 
 		/* This will allow no more control ops on this thr_act. */
-		thr_act->active = 0;
+		thread->active = 0;
 
 		/* Clean-up any ulocks that are still owned by the thread
 		 * activation (acquired but not released or handed-off).
 		 */
-		act_ulock_release_all(thr_act);
+		act_ulock_release_all(thread);
 
 		/* When the special_handler gets executed,
 		 * it will see the terminated condition and exit
 		 * immediately.
 		 */
-		install_special_handler(thr_act);
+		install_special_handler(thread);
 
 		/* If the target happens to be suspended,
 		 * give it a nudge so it can exit.
 		 */
-		if (thr_act->suspend_count)
-			nudge(thr_act);
+		if (thread->suspend_count)
+			nudge(thread);
 	}
 
 	return(KERN_SUCCESS);
@@ -1439,21 +1384,21 @@ typedef struct GetSetState {
 
 /* Local Forward decls */
 kern_return_t get_set_state(
-			thread_act_t thr_act, int flavor,
+			thread_t thread, int flavor,
 			thread_state_t state, int *pcount,
-			void (*handler)(ReturnHandler *rh, thread_act_t thr_act));
-void get_state_handler(ReturnHandler *rh, thread_act_t thr_act);
-void set_state_handler(ReturnHandler *rh, thread_act_t thr_act);
+			void (*handler)(ReturnHandler *rh, thread_t thread));
+void get_state_handler(ReturnHandler *rh, thread_t thread);
+void set_state_handler(ReturnHandler *rh, thread_t thread);
 
 /*
  * get_set_state(thr_act ...)
  *
  * General code to install g/set_state handler.
- * Called with thr_act's act_lock() held, which it lets go of.
+ * Called with thr_act's thread_mutex_lock() held, which it lets go of.
  */
 kern_return_t
-get_set_state(thread_act_t thr_act, int flavor, thread_state_t state, int *pcount,
-			void (*handler)(ReturnHandler *rh, thread_act_t thr_act))
+get_set_state(thread_t thread, int flavor, thread_state_t state, int *pcount,
+			void (*handler)(ReturnHandler *rh, thread_t thread))
 {
 	GetSetState gss;
 	spl_t s;
@@ -1466,24 +1411,23 @@ get_set_state(thread_act_t thr_act, int flavor, thread_state_t state, int *pcoun
 	gss.result = KERN_ABORTED;	/* iff wait below is interrupted */
 
 	/* Add it to the thr_act's return handler list */
-	gss.rh.next = thr_act->handlers;
-	thr_act->handlers = &gss.rh;
+	gss.rh.next = thread->handlers;
+	thread->handlers = &gss.rh;
 
 	/*
 	 * Under the thread's lock, as act_set_apc() is called everywhere else:
 	 * it is what makes the processor that function reads the right one.
 	 */
-	assert(thr_act);	/* Callers must ensure these */
 	s = splsched();
-	thread_lock(thr_act);
-	act_set_apc(thr_act);
-	thread_unlock(thr_act);
+	thread_lock(thread);
+	act_set_apc(thread);
+	thread_unlock(thread);
 	splx(s);
 
 #if	MACH_ASSERT
 	if (watchacts & WA_ACT_HDLR) {
 	    printf("act_%p: get_set_state(thr_act=%p flv=%x state=%p ptr@%p=%x)",
-		    current_act(), thr_act, flavor, state,
+		    current_thread(), thread, flavor, state,
 		    pcount, (pcount ? *pcount : 0));
 	    printf((handler == get_state_handler ? "get_state_hdlr\n" :
 		    (handler == set_state_handler ? "set_state_hdlr\n" :
@@ -1491,113 +1435,113 @@ get_set_state(thread_act_t thr_act, int flavor, thread_state_t state, int *pcoun
 	}
 #endif	/* MACH_ASSERT */
 
-	assert(thr_act != current_act());
+	assert(thread != current_thread());
 	for (;;) {
-		nudge(thr_act);
+		nudge(thread);
 		/*
 		 * Wait must be interruptible to avoid deadlock (e.g.) with
 		 * task_suspend() when caller and target of get_set_state()
 		 * are in same task.
 		 */
 		assert_wait((event_t)&gss, TRUE);
-		act_unlock_thread(thr_act);
+		thread_mutex_unlock(thread);
 		thread_block((void(*)(void))0);	/* block self */
 		if (gss.result != KERN_ABORTED)
 			break;
-		if (current_act()->handlers)
+		if (current_thread()->handlers)
 			act_execute_returnhandlers();
-		act_lock_thread(thr_act);
+		thread_mutex_lock(thread);
 	}
 
 #if	MACH_ASSERT
 	if (watchacts & WA_ACT_HDLR)
 	    printf("act_%p: get_set_state returns %x\n",
-			    current_act(), gss.result);
+			    current_thread(), gss.result);
 #endif	/* MACH_ASSERT */
 
 	return gss.result;
 }
 
 void
-set_state_handler(ReturnHandler *rh, thread_act_t thr_act)
+set_state_handler(ReturnHandler *rh, thread_t thread)
 {
 	GetSetState *gss = (GetSetState*)rh;
 
 #if	MACH_ASSERT
 	if (watchacts & WA_ACT_HDLR)
 		printf("act_%p: set_state_handler(rh=%p,thr_act=%p)\n",
-			current_act(), rh, thr_act);
+			current_thread(), rh, thread);
 #endif	/* MACH_ASSERT */
 
-	gss->result = act_machine_set_state(thr_act, gss->flavor,
+	gss->result = act_machine_set_state(thread, gss->flavor,
 						gss->state, *gss->pcount);
 	thread_wakeup((event_t)gss);
 }
 
 void
-get_state_handler(ReturnHandler *rh, thread_act_t thr_act)
+get_state_handler(ReturnHandler *rh, thread_t thread)
 {
 	GetSetState *gss = (GetSetState*)rh;
 
 #if	MACH_ASSERT
 	if (watchacts & WA_ACT_HDLR)
 		printf("act_%p: get_state_handler(rh=%p,thr_act=%p)\n",
-			current_act(), rh, thr_act);
+			current_thread(), rh, thread);
 #endif	/* MACH_ASSERT */
 
-	gss->result = act_machine_get_state(thr_act, gss->flavor,
+	gss->result = act_machine_get_state(thread, gss->flavor,
 			gss->state, 
 			(mach_msg_type_number_t *) gss->pcount);
 	thread_wakeup((event_t)gss);
 }
 
 kern_return_t
-act_get_state_locked(thread_act_t thr_act, int flavor, thread_state_t state,
+act_get_state_locked(thread_t thread, int flavor, thread_state_t state,
 					mach_msg_type_number_t *pcount)
 {
 #if	MACH_ASSERT
     if (watchacts & WA_ACT_HDLR)
 	printf("act_%p: act_get_state_L(thr_act=%p,flav=%x,st=%p,pcnt@%p=%x)\n",
-		current_act(), thr_act, flavor, state, pcount,
+		current_thread(), thread, flavor, state, pcount,
 		(pcount? *pcount : 0));
 #endif	/* MACH_ASSERT */
 
-    return(get_set_state(thr_act, flavor, state, (int*)pcount, get_state_handler));
+    return(get_set_state(thread, flavor, state, (int*)pcount, get_state_handler));
 }
 
 kern_return_t
-act_set_state_locked(thread_act_t thr_act, int flavor, thread_state_t state,
+act_set_state_locked(thread_t thread, int flavor, thread_state_t state,
 					mach_msg_type_number_t count)
 {
 #if	MACH_ASSERT
     if (watchacts & WA_ACT_HDLR)
 	printf("act_%p: act_set_state_L(thr_act=%p,flav=%x,st=%p,pcnt@%x=%x)\n",
-		current_act(), thr_act, flavor, state, count, count);
+		current_thread(), thread, flavor, state, count, count);
 #endif	/* MACH_ASSERT */
 
-    return(get_set_state(thr_act, flavor, state, (int*)&count, set_state_handler));
+    return(get_set_state(thread, flavor, state, (int*)&count, set_state_handler));
 }
 
 kern_return_t
-act_set_state(thread_act_t thr_act, int flavor, thread_state_t state,
+act_set_state(thread_t thread, int flavor, thread_state_t state,
 					mach_msg_type_number_t count)
 {
-    if (thr_act == THR_ACT_NULL || thr_act == current_act())
+    if (thread == THREAD_NULL || thread == current_thread())
 	    return(KERN_INVALID_ARGUMENT);
 
-    (void) act_lock_thread(thr_act);
-    return(act_set_state_locked(thr_act, flavor, state, count));
+    thread_mutex_lock(thread);
+    return(act_set_state_locked(thread, flavor, state, count));
 }
 
 kern_return_t
-act_get_state(thread_act_t thr_act, int flavor, thread_state_t state,
+act_get_state(thread_t thread, int flavor, thread_state_t state,
 					mach_msg_type_number_t *pcount)
 {
-    if (thr_act == THR_ACT_NULL || thr_act == current_act())
+    if (thread == THREAD_NULL || thread == current_thread())
 	    return(KERN_INVALID_ARGUMENT);
 
-    (void) act_lock_thread(thr_act);
-    return(act_get_state_locked(thr_act, flavor, state, pcount));
+    thread_mutex_lock(thread);
+    return(act_get_state_locked(thread, flavor, state, pcount));
 }
 
 /*
@@ -1620,28 +1564,26 @@ act_get_state(thread_act_t thr_act, int flavor, thread_state_t state,
  * right processor: thread_invoke() writes it under that lock before
  * ast_context() reads the activation's bits, so a switch-in either comes after
  * this and reads the bit, or came before and is the processor asked.  Only the
- * top activation, because ast_check() copies current_act()'s bits and no
+ * top activation, because ast_check() copies current_thread()'s bits and no
  * other's.  Not this processor: a thread that last ran here and is not its
  * caller is on a run queue, and its switch-in reads the bit.
  */
 void
-act_set_apc(thread_act_t thr_act)
+act_set_apc(thread_t thread)
 {
 #if	NCPUS > 1
-	thread_t	thread = thr_act;
 	processor_t	processor;
 #endif	/* NCPUS > 1 */
 
-	thread_ast_set(thr_act, AST_APC);
-	if (thr_act == current_act()) {
+	thread_ast_set(thread, AST_APC);
+	if (thread == current_thread()) {
 		mp_disable_preemption();
-		ast_propagate(thr_act, cpu_number());
+		ast_propagate(thread, cpu_number());
 		mp_enable_preemption();
 		return;
 	}
 #if	NCPUS > 1
-	if (thread == THREAD_NULL || thread != thr_act ||
-	    !(thread->state & TH_RUN))
+	if (!(thread->state & TH_RUN))
 		return;
 	processor = thread->last_processor;
 	if (processor != PROCESSOR_NULL && processor != current_processor())
@@ -1650,19 +1592,19 @@ act_set_apc(thread_act_t thr_act)
 }
 
 void
-act_clr_apc(thread_act_t thr_act)
+act_clr_apc(thread_t thread)
 {
-	thread_ast_clear(thr_act, AST_APC);
+	thread_ast_clear(thread, AST_APC);
 }
 
 void
-act_ulock_release_all(thread_act_t thr_act)
+act_ulock_release_all(thread_t thread)
 {
 	ulock_t	ulock;
 
-	while (!queue_empty(&thr_act->held_ulocks)) {
-		ulock = (ulock_t) queue_first(&thr_act->held_ulocks);
-		(void) lock_make_unstable(ulock, thr_act);
-		(void) lock_release_internal(ulock, thr_act);
+	while (!queue_empty(&thread->held_ulocks)) {
+		ulock = (ulock_t) queue_first(&thread->held_ulocks);
+		(void) lock_make_unstable(ulock, thread);
+		(void) lock_release_internal(ulock, thread);
 	}
 }

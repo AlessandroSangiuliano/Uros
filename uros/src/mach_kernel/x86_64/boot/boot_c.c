@@ -1677,7 +1677,7 @@ static void user_pmap_selftest(void)
 	 * machine died in recursive page faults before it could report
 	 * anything.  Which is a finding rather than a nuisance, and it is
 	 * recorded on #467: here, before setup_main, the fault path asks
-	 * vm_fault() with whatever map current_act() offers, and for a low
+	 * vm_fault() with whatever map current_thread() offers, and for a low
 	 * address that answer is evidently not `no'.  It is a different
 	 * question from this one, so it gets a different issue instead of
 	 * being smuggled into this test.

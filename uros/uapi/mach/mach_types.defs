@@ -218,7 +218,7 @@ type thread_t = mach_port_t ctype: mach_port_t
 
 type thread_act_t = mach_port_t ctype: mach_port_t
 #if	KERNEL_SERVER
-		intran: thread_act_t convert_port_to_act(mach_port_t) outtran: mach_port_t convert_act_to_port(thread_act_t) destructor: act_deallocate(thread_act_t) ;
+		intran: thread_act_t convert_port_to_thread(mach_port_t) outtran: mach_port_t convert_thread_to_port(thread_act_t) destructor: thread_deallocate(thread_act_t) ;
 #else
 		;
 #endif	/* KERNEL_SERVER */

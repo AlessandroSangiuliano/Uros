@@ -88,7 +88,7 @@ hq_waiter(void)
 	thread_block((void (*)(void)) 0);
 
 	hq_state = current_thread()->state;
-	hq_swap = current_act()->swap_state;
+	hq_swap = current_thread()->swap_state;
 	hq_ran = 1;
 	if (!hq_quiet)
 		thread_wakeup((event_t) &hq_driver);
@@ -197,7 +197,6 @@ hq_swapped_arm(void)
 {
 	task_t		task;
 	thread_t	th;
-	thread_act_t	act;
 	boolean_t	handed;
 	int		old, out;
 	spl_t		s;
@@ -214,7 +213,6 @@ hq_swapped_arm(void)
 		       "swapper is to take (#607)\n");
 		return;
 	}
-	act = th;
 
 	if (!hq_parked(th)) {
 		printf("handoff: WRONG — the waiter never parked on its word in "
@@ -237,7 +235,7 @@ hq_swapped_arm(void)
 	s = splsched();
 	thread_lock(th);
 	out = (th->state & TH_SWAPPED_OUT) != 0
-	      && (act->swap_state & TH_SW_STATE) == TH_SW_OUT;
+	      && (th->swap_state & TH_SW_STATE) == TH_SW_OUT;
 	thread_unlock(th);
 	splx(s);
 
@@ -250,7 +248,7 @@ hq_swapped_arm(void)
 		printf("handoff: NOT ASKED — the swapper's scan did not take the "
 		       "waiter (state 0x%x, swap state %s), so nothing was asked "
 		       "of the hand-off (#607)\n",
-		       th->state, swap_state_name(act->swap_state));
+		       th->state, swap_state_name(th->swap_state));
 		return;
 	}
 

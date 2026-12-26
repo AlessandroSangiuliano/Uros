@@ -5,9 +5,9 @@
  * -q: a processor set's thread-changing calls come back (#787, section 9).
  *
  * processor_set_policy_disable() and processor_set_limit(), asked to change
- * the threads of a set, hold each thread's activation lock (thread_lock_act())
+ * the threads of a set, hold each thread's activation lock (thread_mutex_lock())
  * and called thread_policy() or thread_max_priority(), which take that mutex
- * again (act_lock_thread()).  The x86-64 mutex has no owner check, so the
+ * again (thread_mutex_lock()).  The x86-64 mutex has no owner check, so the
  * caller slept for good holding the activation's lock and the set's lock, and
  * with the set's lock every thread and task creation.  It is reachable without
  * privileges on a set of the task's own.
@@ -144,7 +144,6 @@ pset_test(void)
 {
 	processor_set_t			name;
 	thread_t			worker, driver;
-	thread_act_t			worker_act;
 	policy_fifo_base_data_t		fifo_base;
 	policy_fifo_limit_data_t	fifo_limit;
 	kern_return_t			kr;
@@ -199,15 +198,14 @@ pset_test(void)
 	}
 
 	/* Into the set, then FIFO there: now it is what the two calls walk. */
-	worker_act = worker;
-	kr = thread_assign(worker_act, pset_test_set);
+	kr = thread_assign(worker, pset_test_set);
 	if (kr != KERN_SUCCESS) {
 		printf("pset_test: NOT ASKED — thread_assign to the set "
 		       "returned 0x%x (#787)\n", kr);
 	} else {
 		fifo_base.base_priority = BASEPRI_USER;
 		fifo_limit.max_priority = BASEPRI_USER;
-		kr = thread_set_policy(worker_act, pset_test_set, POLICY_FIFO,
+		kr = thread_set_policy(worker, pset_test_set, POLICY_FIFO,
 				       (policy_base_t) &fifo_base,
 				       POLICY_FIFO_BASE_COUNT,
 				       (policy_limit_t) &fifo_limit,

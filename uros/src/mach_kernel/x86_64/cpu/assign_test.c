@@ -76,7 +76,7 @@ struct as_call {
 	volatile int		go, back;
 	kern_return_t		kr;
 	task_t			task;
-	thread_act_t		act;
+	thread_t		thread;
 	processor_set_t		set;
 	mach_msg_type_number_t	listed;
 };
@@ -88,10 +88,10 @@ static volatile int	as_seen;	/* as_ends_when_stopped() saw its stop */
 static int		as_passed, as_wrong;
 
 static void
-as_makes(struct as_call *c)		{ c->kr = thread_create(c->task, &c->act); }
+as_makes(struct as_call *c)		{ c->kr = thread_create(c->task, &c->thread); }
 
 static void
-as_moves_thread(struct as_call *c)	{ c->kr = thread_assign(c->act, c->set); }
+as_moves_thread(struct as_call *c)	{ c->kr = thread_assign(c->thread, c->set); }
 
 static void
 as_moves_task(struct as_call *c)	{ c->kr = task_assign(c->task, c->set, TRUE); }
@@ -100,7 +100,7 @@ static void
 as_destroys(struct as_call *c)		{ c->kr = processor_set_destroy(c->set); }
 
 static void
-as_lets_go(struct as_call *c)		{ act_deallocate(c->act); }
+as_lets_go(struct as_call *c)		{ thread_deallocate(c->thread); }
 
 /* What is listed here nobody frees: there is to be nothing. */
 static void
@@ -168,14 +168,14 @@ as_thread(task_t task, void (*body)(void), void *arg, int pri, processor_t on)
 /* `c' is about to be made: it waits for c->go. */
 static void
 as_ready(struct as_call *c, void (*make)(struct as_call *), task_t task,
-	 thread_act_t act, processor_set_t set)
+	 thread_t thread, processor_set_t set)
 {
 	c->make = make;
 	c->go = c->back = 0;
 	c->listed = 0;
 	c->kr = KERN_FAILURE;
 	c->task = task;
-	c->act = act;
+	c->thread = thread;
 	c->set = set;
 	c->by = as_thread(kernel_task, as_caller, c, BASEPRI_SYSTEM,
 			  as_elsewhere);
@@ -198,9 +198,9 @@ as_back(struct as_call *c)
 /* Make the call, and wait for it to come back. */
 static boolean_t
 as_call(struct as_call *c, void (*make)(struct as_call *), task_t task,
-	thread_act_t act, processor_set_t set)
+	thread_t thread, processor_set_t set)
 {
-	as_ready(c, make, task, act, set);
+	as_ready(c, make, task, thread, set);
 	c->go = 1;
 	return as_back(c);
 }
@@ -244,9 +244,9 @@ as_ended(thread_t t, long ours)
 static boolean_t
 as_unlocked(thread_t t)
 {
-	if (!act_lock_try(t))
+	if (!thread_mutex_try(t))
 		return FALSE;
-	act_unlock(t);
+	thread_mutex_unlock(t);
 	return TRUE;
 }
 
@@ -304,16 +304,14 @@ static boolean_t
 as_ended_thread(void)
 {
 	processor_set_t	set = as_set();
-	thread_act_t	act;
 	thread_t	t;
 
 	/* Bound, it runs to its end whatever its set has. */
 	as_end = 0;
 	t = as_thread(kernel_task, as_waits, (void *) 0, BASEPRI_SYSTEM,
 		      master_processor);
-	act = t;
-	act_reference(act);
-	if (!as_call(&as_one, as_moves_thread, TASK_NULL, act, set))
+	thread_reference(t);
+	if (!as_call(&as_one, as_moves_thread, TASK_NULL, t, set))
 		return as_say(1, "thread_assign() of a thread that waits did "
 				 "not come back");
 	as_let_end();
@@ -323,7 +321,7 @@ as_ended_thread(void)
 		return TRUE;
 	}
 
-	if (!as_call(&as_one, as_moves_thread, TASK_NULL, act, &default_pset))
+	if (!as_call(&as_one, as_moves_thread, TASK_NULL, t, &default_pset))
 		return as_say(1, "thread_assign() of a thread that has ended "
 				 "did not come back");
 	(void) as_say(1, as_one.kr != KERN_TERMINATED ?
@@ -331,9 +329,9 @@ as_ended_thread(void)
 			 "ended" : t->processor_set != set ?
 			 "thread_assign() refused a thread that has ended, and "
 			 "moved it" : (const char *) 0);
-	act_deallocate(act);
+	thread_deallocate(t);
 
-	if (!as_call(&as_one, as_destroys, TASK_NULL, THR_ACT_NULL, set))
+	if (!as_call(&as_one, as_destroys, TASK_NULL, THREAD_NULL, set))
 		return as_say(2, "processor_set_destroy() of a set with a "
 				 "thread that has ended did not come back");
 	(void) as_say(2, as_one.kr != KERN_SUCCESS ?
@@ -364,7 +362,7 @@ as_moved_task(void)
 		      PROCESSOR_NULL);
 	ends = as_thread(task, as_ends_when_stopped, (void *) 0, BASEPRI_USER,
 			 PROCESSOR_NULL);
-	if (!as_call(&as_one, as_moves_task, task, THR_ACT_NULL, set))
+	if (!as_call(&as_one, as_moves_task, task, THREAD_NULL, set))
 		return as_say(3, "task_assign() did not come back: a thread of "
 				 "the task's ended as it was moved");
 	if (!as_seen)
@@ -380,7 +378,7 @@ as_moved_task(void)
 	thread_deallocate(ends);
 
 	/* What is left held, nobody lets go of: nothing more is asked. */
-	if (!as_call(&as_one, as_moves_task, task, THR_ACT_NULL, set))
+	if (!as_call(&as_one, as_moves_task, task, THREAD_NULL, set))
 		return as_say(4, "a task sent to the set it is in did not come "
 				 "back");
 	if (!as_unlocked(a) || !as_unlocked(b))
@@ -424,8 +422,8 @@ as_made_and_moved(int arm, processor_set_t set, boolean_t maker_first)
 	boolean_t	lined_up, back;
 
 	(void) task_assign(task, from, FALSE);
-	as_ready(maker, as_makes, task, THR_ACT_NULL, PROCESSOR_SET_NULL);
-	as_ready(mover, as_moves_task, task, THR_ACT_NULL, to);
+	as_ready(maker, as_makes, task, THREAD_NULL, PROCESSOR_SET_NULL);
+	as_ready(mover, as_moves_task, task, THREAD_NULL, to);
 
 	pset_lock(from);
 	first->go = 1;
@@ -446,7 +444,7 @@ as_made_and_moved(int arm, processor_set_t set, boolean_t maker_first)
 		return as_say(arm, "a thread could not be made in a task, or "
 				   "the task not moved, with the two at once");
 
-	is = maker->act->processor_set;
+	is = maker->thread->processor_set;
 	if (!lined_up)
 		as_not_asked(arm, "the two calls were not seen asleep on the "
 				  "set's lock");
@@ -458,8 +456,8 @@ as_made_and_moved(int arm, processor_set_t set, boolean_t maker_first)
 			"task's set" : (const char *) 0);
 
 	(void) task_assign(task, &default_pset, TRUE);
-	(void) thread_terminate(maker->act);
-	act_deallocate(maker->act);
+	(void) thread_terminate(maker->thread);
+	thread_deallocate(maker->thread);
 	(void) task_terminate(task);
 	task_deallocate(task);
 	return TRUE;
@@ -486,9 +484,9 @@ as_destroyed_and_moved(int arm, boolean_t a_task)
 			      PROCESSOR_NULL);
 		(void) thread_assign(t, set);
 	}
-	as_ready(&as_one, as_destroys, TASK_NULL, THR_ACT_NULL, set);
+	as_ready(&as_one, as_destroys, TASK_NULL, THREAD_NULL, set);
 	as_ready(&as_two, a_task ? as_moves_task : as_moves_thread, task,
-		 a_task ? THR_ACT_NULL : t, other);
+		 a_task ? THREAD_NULL : t, other);
 
 	pset_lock(set);
 	as_one.go = 1;
@@ -580,7 +578,7 @@ as_walked_and_gone(int arm, void (*walk)(struct as_call *))
 		as_not_asked(arm, "a thread told to end in a set did not");
 		return TRUE;
 	}
-	as_ready(&as_one, walk, TASK_NULL, THR_ACT_NULL, set);
+	as_ready(&as_one, walk, TASK_NULL, THREAD_NULL, set);
 	as_ready(&as_two, as_lets_go, TASK_NULL, t,
 		 PROCESSOR_SET_NULL);
 
@@ -620,13 +618,13 @@ static void
 as_refused(void)
 {
 	task_t		task = as_task();
-	thread_act_t	act;
+	thread_t	thread;
 	kern_return_t	kr;
 	int		refs;
 
 	(void) task_terminate(task);
 	refs = task->ref_count;
-	kr = thread_create(task, &act);
+	kr = thread_create(task, &thread);
 	(void) as_say(12, kr == KERN_SUCCESS ?
 			  "a thread was made in a task that has ended" :
 			  task->ref_count != refs ?

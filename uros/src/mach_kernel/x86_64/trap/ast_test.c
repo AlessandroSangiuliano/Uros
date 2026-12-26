@@ -39,7 +39,7 @@
  *
  *   Without the fix, that return takes AST_ALL.  ast_taken() reaches
  *   act_execute_returnhandlers() -- which it tries BEFORE anything else and
- *   returns straight after -- and that takes act_lock_thread(), a mutex, on a
+ *   returns straight after -- and that takes thread_mutex_lock(), a mutex, on a
  *   thread whose wait_event is set.  mutex_lock_assert_safe() says no, and the
  *   machine panics.  If assertions were off it would be worse: the mutex would
  *   block the thread and the wakeup it is holding a wait for would be lost.
@@ -112,8 +112,8 @@ ast_probe_body(void)
 		 */
 		s = splsched();
 		assert_wait((event_t) &ast_probe_event, TRUE);
-		thread_ast_set(current_act(), AST_APC);
-		ast_propagate(current_act(), cpu_number());
+		thread_ast_set(current_thread(), AST_APC);
+		ast_propagate(current_thread(), cpu_number());
 		splx(s);
 
 		ast_probe_armed++;
@@ -141,7 +141,7 @@ ast_probe_body(void)
 			       current_thread()->wait_event == (event_t) 0
 			       ? "NOTHING — WRONG, the wait was cleared and this "
 				 "test proves nothing (#463)" : "its whole length",
-			       (unsigned) current_act()->ast,
+			       (unsigned) current_thread()->ast,
 			       (unsigned) need_ast[cpu_number()],
 			       current_thread()->wait_event);
 

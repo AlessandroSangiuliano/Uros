@@ -497,7 +497,7 @@ action_thread(void)
 	register processor_t	processor;
 	spl_t			s;
 
-	thread_swappable(current_act(), FALSE);
+	thread_swappable(current_thread(), FALSE);
 
 	while (TRUE) {
 		s = splsched();
@@ -536,15 +536,14 @@ action_thread(void)
 int
 thread_stop_freeze( thread_t thread, processor_set_t pset )
 {
-	thread_act_t	thr_act;
 	spl_t	s;
 
 	/*
 	 * hold it, and wait for it to stop.
 	 */
-	thr_act = thread_lock_act(thread);
-	thread_hold(thr_act);
-	act_unlock_thread(thr_act);
+	thread_mutex_lock(thread);
+	thread_hold(thread);
+	thread_mutex_unlock(thread);
 
 	thread_stop(thread);
 
@@ -606,7 +605,6 @@ processor_doaction(
 	register processor_set_t	new_pset;
 	register thread_t		thread;
 	register thread_t		prev_thread = THREAD_NULL;
-	thread_act_t			thr_act;
 	boolean_t			have_pset_ref = FALSE;
 #endif	/* MACH_HOST */
 
@@ -802,9 +800,9 @@ processor_doaction(
 		 */
 		thread = (thread_t) queue_first(&new_pset->threads);
 		while (!queue_end(&new_pset->threads,(queue_entry_t)thread)) {
-		    thr_act = thread_lock_act(thread);
+		    thread_mutex_lock(thread);
 		    thread_release(thread);
-		    act_unlock_thread(thr_act);
+		    thread_mutex_unlock(thread);
 		    thread = (thread_t) queue_next(&thread->pset_threads);
 		}
 		new_pset->empty = FALSE;
@@ -882,7 +880,7 @@ processor_doshutdown(
 #if	MACHINE_CURRENT_THREAD
 	machine_set_current_thread(THREAD_NULL);	/* what current_thread() reads (#646) */
 #endif
-	active_kloaded[cpu] = THR_ACT_NULL;
+	active_kloaded[cpu] = THREAD_NULL;
 	cpu_down(cpu);
 	thread_wakeup((event_t)processor);
 	halt_cpu();

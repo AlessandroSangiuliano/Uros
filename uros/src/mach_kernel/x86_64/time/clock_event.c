@@ -57,7 +57,7 @@ extern uint64_t			urmach_monotonic_ns(void);
 #include <mach/machine/vm_types.h>	/* vm_offset_t */
 #include <cpu/regs.h>			/* cpu_pause */
 #include <vm/pmap.h>			/* #688: pmap_kernel(), for -t */
-#include <kern/thread.h>		/* #688: current_act(), for -t */
+#include <kern/thread.h>		/* #688: current_thread(), for -t */
 #include <kern/task.h>			/* #688: kernel_task, for -t */
 #include <kern/ast.h>			/* #459 TEMP */
 #include <kern/callout.h>		/* #1025: each processor's queue */
@@ -1424,8 +1424,8 @@ clock_event_tick(struct trap_frame *frame)
 		pc = (vm_offset_t) frame->rip;
 		/* -t (#688), on a real frame: a replayed one does not know
 		 * where its tick landed. */
-		if (task_panic_armed && current_act() != THR_ACT_NULL &&
-		    current_act()->task != kernel_task &&
+		if (task_panic_armed && current_thread() != THREAD_NULL &&
+		    current_thread()->task != kernel_task &&
 		    percpu()->loaded_pmap != pmap_kernel()) {
 			int	b = task_panic_state;
 			uint64_t now = rdtsc_ordered();

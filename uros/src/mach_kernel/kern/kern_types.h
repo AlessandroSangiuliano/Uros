@@ -34,8 +34,8 @@
  */
 
 /* Thread and task types */
-typedef struct thread_shuttle		*thread_t;
-typedef thread_t			thread_act_t;	/* its name in MIG's stubs */
+typedef struct thread		*thread_t;
+typedef thread_t			thread_act_t;	/* the interface's name for it, for MIG's stubs */
 typedef	mach_port_t			*thread_array_t;
 typedef	mach_port_t			*thread_port_array_t;
 typedef mach_port_t			thread_act_port_t;

@@ -15,7 +15,7 @@
 #include <ddb/ksym.h>
 #include <kern/cpu_data.h>	/* cpu_data[].active_thread */
 #include <kern/cpu_number.h>
-#include <kern/thread.h>	/* struct thread_shuttle */
+#include <kern/thread.h>	/* struct thread */
 #include <kern/processor.h>	/* default_pset */
 #include <kern/zalloc.h>	/* first_zone */
 #include <kern/queue.h>
@@ -1075,7 +1075,7 @@ static void ddb_release_others(void)
  * thread with `H' on a run queue, or running, is one that should not exist
  * any more, and it is the question #749's panics asked.
  */
-static void put_state(const struct thread_shuttle *t)
+static void put_state(const struct thread *t)
 {
 	char	col[9];
 	int	state = t->state;
@@ -1096,14 +1096,14 @@ static void put_state(const struct thread_shuttle *t)
 
 static void describe_thread(uint64_t addr)
 {
-	const struct thread_shuttle *t;
+	const struct thread *t;
 
 	if (!readable(addr, sizeof *t)) {
 		cons_puts("  no thread readable there\r\n");
 		return;
 	}
 
-	t = (const struct thread_shuttle *)(uintptr_t) addr;
+	t = (const struct thread *)(uintptr_t) addr;
 
 	cons_puts("  thread ");
 	cons_puthex64(addr);
@@ -1255,7 +1255,7 @@ static void describe_thread(uint64_t addr)
  *
  * -- the head and every `next' carry the ELEMENT pointer, and the chaining
  * goes through the element's field.  Reading them as intrusive links and
- * subtracting offsetof(thread_shuttle, pset_threads) landed 0x20 below a real
+ * subtracting offsetof(struct thread, pset_threads) landed 0x20 below a real
  * thread, read `state' and `wait_event' from the wrong place, and wandered
  * off into another queue inside default_pset itself.  The output looked like
  * a thread list -- addresses, flag names, wait events -- and was noise.  It
@@ -1285,7 +1285,7 @@ static void list_threads(void)
 	cons_puts(" threads in the default set\r\n");
 
 	while (e != head) {
-		const struct thread_shuttle *t;
+		const struct thread *t;
 		uint64_t addr = (uint64_t)(uintptr_t) e;
 
 		if (n++ >= DDB_THREADS_MAX) {
@@ -1303,7 +1303,7 @@ static void list_threads(void)
 			return;
 		}
 
-		t = (const struct thread_shuttle *)(uintptr_t) addr;
+		t = (const struct thread *)(uintptr_t) addr;
 
 		cons_puts("  ");
 		cons_puthex64(addr);
@@ -1480,12 +1480,12 @@ static void list_tasks(void)
 
 		t = (const struct task *)(uintptr_t) e;
 
-		ahead = (const queue_entry_t) &t->thr_acts;
-		for (a = (queue_entry_t) t->thr_acts.next;
+		ahead = (const queue_entry_t) &t->threads;
+		for (a = (queue_entry_t) t->threads.next;
 		     a != ahead && acts < DDB_THREADS_MAX;
-		     a = (queue_entry_t) ((const struct thread_shuttle *)
-					  (uintptr_t) a)->thr_acts.next) {
-			const struct thread_shuttle *act;
+		     a = (queue_entry_t) ((const struct thread *)
+					  (uintptr_t) a)->task_threads.next) {
+			const struct thread *act;
 
 			if (!readable((uint64_t)(uintptr_t) a, sizeof *act))
 				break;
@@ -1503,7 +1503,7 @@ static void list_tasks(void)
 			 * and its own crt0 has none, and prints unnamed rather
 			 * than wrong.
 			 */
-			act = (const struct thread_shuttle *)(uintptr_t) a;
+			act = (const struct thread *)(uintptr_t) a;
 			if (name == 0 && act->name[0] != '\0')
 				name = act->name;
 		}

@@ -413,7 +413,7 @@ ipc_thread_terminate(
  */
 
 void
-ipc_thr_act_init(task_t task, thread_act_t thr_act)
+ipc_thr_act_init(task_t task, thread_t thread)
 {
 	ipc_port_t kport; int i;
 
@@ -421,68 +421,68 @@ ipc_thr_act_init(task_t task, thread_act_t thr_act)
 	if (kport == IP_NULL)
 		panic("ipc_thr_act_init");
 
-	thr_act->ith_self = kport;
-	thr_act->ith_sself = ipc_port_make_send(kport);
+	thread->ith_self = kport;
+	thread->ith_sself = ipc_port_make_send(kport);
 
 	for (i = FIRST_EXCEPTION; i < EXC_TYPES_COUNT; i++)
-		thr_act->exc_actions[i].port = IP_NULL;
+		thread->exc_actions[i].port = IP_NULL;
 
-	thr_act->exc_actions[EXC_MACH_SYSCALL].port =
+	thread->exc_actions[EXC_MACH_SYSCALL].port =
 					ipc_port_make_send(realhost.host_self);
 
-	ipc_kobject_set(kport, (ipc_kobject_t) thr_act, IKOT_ACT);
+	ipc_kobject_set(kport, (ipc_kobject_t) thread, IKOT_ACT);
 }
 
 void
-ipc_thr_act_disable(thread_act_t thr_act)
+ipc_thr_act_disable(thread_t thread)
 {
 	int i;
 	ipc_port_t kport;
 
-	act_lock(thr_act);
-	kport = thr_act->ith_self;
+	thread_mutex_lock(thread);
+	kport = thread->ith_self;
 
 	if (kport != IP_NULL)
 		ipc_kobject_set(kport, IKO_NULL, IKOT_NONE);
-	act_unlock(thr_act);
+	thread_mutex_unlock(thread);
 }
 
 void
-ipc_thr_act_disable_act_locked(thread_act_t thr_act)
+ipc_thr_act_disable_act_locked(thread_t thread)
 {
 	int i;
 	ipc_port_t kport;
 
-	kport = thr_act->ith_self;
+	kport = thread->ith_self;
 
 	if (kport != IP_NULL)
 		ipc_kobject_set(kport, IKO_NULL, IKOT_NONE);
 }
 
 void
-ipc_thr_act_terminate(thread_act_t thr_act)
+ipc_thr_act_terminate(thread_t thread)
 {
 	ipc_port_t kport; int i;
 
-	act_lock(thr_act);
-	kport = thr_act->ith_self;
+	thread_mutex_lock(thread);
+	kport = thread->ith_self;
 
 	if (kport == IP_NULL) {
 		/* the thread is already terminated (can this happen?) */
-		act_unlock(thr_act);
+		thread_mutex_unlock(thread);
 		return;
 	}
 
-	thr_act->ith_self = IP_NULL;
-	act_unlock(thr_act);
+	thread->ith_self = IP_NULL;
+	thread_mutex_unlock(thread);
 
 	/* release the naked send rights */
 
-	if (IP_VALID(thr_act->ith_sself))
-		ipc_port_release_send(thr_act->ith_sself);
+	if (IP_VALID(thread->ith_sself))
+		ipc_port_release_send(thread->ith_sself);
 	for (i = FIRST_EXCEPTION; i < EXC_TYPES_COUNT; i++) {
-	    if (IP_VALID(thr_act->exc_actions[i].port))
-		ipc_port_release_send(thr_act->exc_actions[i].port);
+	    if (IP_VALID(thread->exc_actions[i].port))
+		ipc_port_release_send(thread->exc_actions[i].port);
         }
 
 	/* destroy the kernel port */
@@ -582,15 +582,15 @@ retrieve_task_self_fast(
  */
 
 ipc_port_t
-retrieve_act_self_fast(thread_act_t thr_act)
+retrieve_act_self_fast(thread_t thread)
 {
 	register ipc_port_t port;
 
-	assert(thr_act == current_act());
-	act_lock(thr_act);
-	assert(thr_act->ith_self != IP_NULL);
+	assert(thread == current_thread());
+	thread_mutex_lock(thread);
+	assert(thread->ith_self != IP_NULL);
 
-	if ((port = thr_act->ith_sself) == thr_act->ith_self) {
+	if ((port = thread->ith_sself) == thread->ith_self) {
 		/* no interposing */
 
 		ip_lock(port);
@@ -600,7 +600,7 @@ retrieve_act_self_fast(thread_act_t thr_act)
 		ip_unlock(port);
 	} else
 		port = ipc_port_copy_send(port);
-	act_unlock(thr_act);
+	thread_mutex_unlock(thread);
 
 	return port;
 }
@@ -640,11 +640,11 @@ mach_task_self(void)
 mach_port_t
 mach_thread_self(void)
 {
-	thread_act_t  thr_act  = current_act();
-	task_t task = thr_act->task;
+	thread_t  thread  = current_thread();
+	task_t task = thread->task;
 	ipc_port_t sright;
 
-	sright = retrieve_act_self_fast(thr_act);
+	sright = retrieve_act_self_fast(thread);
 	return ipc_port_copyout_send(sright, task->itk_space);
 }
 
@@ -1420,7 +1420,7 @@ convert_port_to_map(
 }
 
 /*
- *	Routine:	convert_port_to_act
+ *	Routine:	convert_port_to_thread
  *	Purpose:
  *		Convert from a port to a thr_act.
  *		Doesn't consume the port ref; produces an thr_act ref,
@@ -1429,11 +1429,11 @@ convert_port_to_map(
  *		Nothing locked.
  */
 
-thread_act_t
-convert_port_to_act( ipc_port_t port )
+thread_t
+convert_port_to_thread( ipc_port_t port )
 {
 	if (!IP_VALID(port))
-		return (THR_ACT_NULL);
+		return (THREAD_NULL);
 
 	ip_lock(port);
 	return (ref_act_port_locked(port));
@@ -1454,19 +1454,19 @@ convert_port_to_act( ipc_port_t port )
  *	when somebody had it the port was let go of and the caller slept and
  *	asked again.
  */
-thread_act_t
+thread_t
 ref_act_port_locked( ipc_port_t port )
 {
-	thread_act_t thr_act = THR_ACT_NULL;
+	thread_t thread = THREAD_NULL;
 
 	if (ip_active(port) &&
 		(ip_kotype(port) == IKOT_ACT)) {
-		thr_act = (thread_act_t) port->ip_kobject;
-		assert(thr_act != THR_ACT_NULL);
-		act_reference(thr_act);
+		thread = (thread_t) port->ip_kobject;
+		assert(thread != THREAD_NULL);
+		thread_reference(thread);
 	}
 	ip_unlock(port);
-	return (thr_act);
+	return (thread);
 }
 
 /*
@@ -1497,7 +1497,7 @@ convert_task_to_port(
 }
 
 /*
- *	Routine:	convert_act_to_port
+ *	Routine:	convert_thread_to_port
  *	Purpose:
  *		Convert from a thr_act to a port.
  *		Consumes an thr_act ref; produces a naked send right
@@ -1507,18 +1507,18 @@ convert_task_to_port(
  */
 
 ipc_port_t
-convert_act_to_port(thread_act_t thr_act)
+convert_thread_to_port(thread_t thread)
 {
 	ipc_port_t port;
 
-	act_lock(thr_act);
-	if (thr_act->ith_self != IP_NULL)
-		port = ipc_port_make_send(thr_act->ith_self);
+	thread_mutex_lock(thread);
+	if (thread->ith_self != IP_NULL)
+		port = ipc_port_make_send(thread->ith_self);
 	else
 		port = IP_NULL;
-	act_unlock(thr_act);
+	thread_mutex_unlock(thread);
 
-	act_deallocate(thr_act);
+	thread_deallocate(thread);
 	return port;
 }
 
@@ -1592,7 +1592,7 @@ urmach_exception_action_valid(
 
 kern_return_t
 thread_set_exception_ports(
-	thread_act_t		 	thr_act,
+	thread_t		 	thread,
 	exception_mask_t		exception_mask,
 	ipc_port_t			new_port,
 	exception_behavior_t		new_behavior,
@@ -1601,7 +1601,7 @@ thread_set_exception_ports(
 	register int	i;
 	ipc_port_t	old_port[EXC_TYPES_COUNT];
 
-	if (!thr_act)
+	if (!thread)
 		return KERN_INVALID_ARGUMENT;
 
 	if (exception_mask & ~EXC_MASK_ALL)
@@ -1610,26 +1610,26 @@ thread_set_exception_ports(
 	if (!urmach_exception_action_valid(new_port, new_behavior, new_flavor))
 		return KERN_INVALID_ARGUMENT;
 
-	act_lock(thr_act);
-	if (!thr_act->active) {
-		act_unlock(thr_act);
+	thread_mutex_lock(thread);
+	if (!thread->active) {
+		thread_mutex_unlock(thread);
 		return KERN_FAILURE;
 	}
 
 	for (i = FIRST_EXCEPTION; i < EXC_TYPES_COUNT; i++) {
 		if (exception_mask & (1 << i)) {
-			old_port[i] = thr_act->exc_actions[i].port;
-			thr_act->exc_actions[i].port =
+			old_port[i] = thread->exc_actions[i].port;
+			thread->exc_actions[i].port =
 				ipc_port_copy_send(new_port);
-			thr_act->exc_actions[i].behavior = new_behavior;
-			thr_act->exc_actions[i].flavor = new_flavor;
+			thread->exc_actions[i].behavior = new_behavior;
+			thread->exc_actions[i].flavor = new_flavor;
 		} else
 			old_port[i] = IP_NULL;
 	}/* for */
 	/*
 	 * Consume send rights without any lock held.
 	 */
-	act_unlock(thr_act);
+	thread_mutex_unlock(thread);
 	for (i = FIRST_EXCEPTION; i < EXC_TYPES_COUNT; i++)
 		if (IP_VALID(old_port[i]))
 			ipc_port_release_send(old_port[i]);
@@ -1720,7 +1720,7 @@ task_set_exception_ports(
 
 kern_return_t
 thread_swap_exception_ports(
-	thread_act_t			thr_act,
+	thread_t			thread,
 	exception_mask_t		exception_mask,
 	ipc_port_t			new_port,
 	exception_behavior_t		new_behavior,
@@ -1736,7 +1736,7 @@ thread_swap_exception_ports(
 			count;
 	ipc_port_t	old_port[EXC_TYPES_COUNT];
 
-	if (!thr_act)
+	if (!thread)
 		return KERN_INVALID_ARGUMENT;
 
 	if (exception_mask & ~EXC_MASK_ALL) {
@@ -1746,9 +1746,9 @@ thread_swap_exception_ports(
 	if (!urmach_exception_action_valid(new_port, new_behavior, new_flavor))
 		return KERN_INVALID_ARGUMENT;
 
-	act_lock(thr_act);
-	if (!thr_act->active) {
-		act_unlock(thr_act);
+	thread_mutex_lock(thread);
+	if (!thread->active) {
+		thread_mutex_unlock(thread);
 		return KERN_FAILURE;
 	}
 
@@ -1761,9 +1761,9 @@ thread_swap_exception_ports(
  *				search for an identical entry, if found
  *				set corresponding mask for this exception.
  */
-				if (thr_act->exc_actions[i].port == ports[j] &&
-				  thr_act->exc_actions[i].behavior ==behaviors[j]
-				  && thr_act->exc_actions[i].flavor ==flavors[j])
+				if (thread->exc_actions[i].port == ports[j] &&
+				  thread->exc_actions[i].behavior ==behaviors[j]
+				  && thread->exc_actions[i].flavor ==flavors[j])
 				{
 					masks[j] |= (1 << i);
 					break;
@@ -1772,18 +1772,18 @@ thread_swap_exception_ports(
 			if (j == count) {
 				masks[j] = (1 << i);
 				ports[j] =
-				ipc_port_copy_send(thr_act->exc_actions[i].port);
+				ipc_port_copy_send(thread->exc_actions[i].port);
 
-				behaviors[j] = thr_act->exc_actions[i].behavior;
-				flavors[j] = thr_act->exc_actions[i].flavor;
+				behaviors[j] = thread->exc_actions[i].behavior;
+				flavors[j] = thread->exc_actions[i].flavor;
 				count++;
 			}
 
-			old_port[i] = thr_act->exc_actions[i].port;
-			thr_act->exc_actions[i].port =
+			old_port[i] = thread->exc_actions[i].port;
+			thread->exc_actions[i].port =
 				ipc_port_copy_send(new_port);
-			thr_act->exc_actions[i].behavior = new_behavior;
-			thr_act->exc_actions[i].flavor = new_flavor;
+			thread->exc_actions[i].behavior = new_behavior;
+			thread->exc_actions[i].flavor = new_flavor;
 			if (count > *CountCnt) {
 				break;
 			}
@@ -1794,7 +1794,7 @@ thread_swap_exception_ports(
 	/*
 	 * Consume send rights without any lock held.
 	 */
-	act_unlock(thr_act);
+	thread_mutex_unlock(thread);
 	for (i = FIRST_EXCEPTION; i < EXC_TYPES_COUNT; i++)
 		if (IP_VALID(old_port[i]))
 			ipc_port_release_send(old_port[i]);
@@ -1911,7 +1911,7 @@ task_swap_exception_ports(
 
 kern_return_t
 thread_get_exception_ports(
-	thread_act_t			thr_act,
+	thread_t			thread,
 	exception_mask_t                exception_mask,
 	exception_mask_array_t		masks,
 	mach_msg_type_number_t		* CountCnt,
@@ -1923,16 +1923,16 @@ thread_get_exception_ports(
 			j,
 			count;
 
-	if (!thr_act)
+	if (!thread)
 		return KERN_INVALID_ARGUMENT;
 
 	if (exception_mask & ~EXC_MASK_ALL) {
 		return KERN_INVALID_ARGUMENT;
 	}
 
-	act_lock(thr_act);
-	if (!thr_act->active) {
-		act_unlock(thr_act);
+	thread_mutex_lock(thread);
+	if (!thread->active) {
+		thread_mutex_unlock(thread);
 		return KERN_FAILURE;
 	}
 
@@ -1945,9 +1945,9 @@ thread_get_exception_ports(
  *				search for an identical entry, if found
  *				set corresponding mask for this exception.
  */
-				if (thr_act->exc_actions[i].port == ports[j] &&
-				  thr_act->exc_actions[i].behavior ==behaviors[j]
-				  && thr_act->exc_actions[i].flavor == flavors[j])
+				if (thread->exc_actions[i].port == ports[j] &&
+				  thread->exc_actions[i].behavior ==behaviors[j]
+				  && thread->exc_actions[i].flavor == flavors[j])
 				{
 					masks[j] |= (1 << i);
 					break;
@@ -1956,9 +1956,9 @@ thread_get_exception_ports(
 			if (j == count) {
 				masks[j] = (1 << i);
 				ports[j] =
-				ipc_port_copy_send(thr_act->exc_actions[i].port);
-				behaviors[j] = thr_act->exc_actions[i].behavior;
-				flavors[j] = thr_act->exc_actions[i].flavor;
+				ipc_port_copy_send(thread->exc_actions[i].port);
+				behaviors[j] = thread->exc_actions[i].behavior;
+				flavors[j] = thread->exc_actions[i].flavor;
 				count++;
 				if (count >= *CountCnt) {
 					break;
@@ -1967,7 +1967,7 @@ thread_get_exception_ports(
 		}
 	}/* for */
 
-	act_unlock(thr_act);
+	thread_mutex_unlock(thread);
 
 	*CountCnt = count;
 	return KERN_SUCCESS;

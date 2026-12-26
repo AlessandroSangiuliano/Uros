@@ -278,7 +278,6 @@ hertz_tick(
 	vm_offset_t	pc)
 {
 	extern char		etext;
-	thread_act_t		thr_act;
 	boolean_t		inkernel;
 	register int		my_cpu;
 	register thread_t	thread = current_thread();
@@ -442,12 +441,10 @@ hertz_tick(
 /*
  * Do profile/trace stuff. Function profile located in profile.c
  */
-	thr_act = thread;
-	thr_act = thread;
-	if (thr_act->act_profiled &&
+	if (thread->act_profiled &&
 	    processor_ptr[my_cpu]->state != PROCESSOR_VIDLE &&
 	    thread->sched_pri != DEPRESSPRI) {
-		if (inkernel && thr_act->map != kernel_map) {
+		if (inkernel && thread->map != kernel_map) {
 			/* 
 			 * Non-kernel thread running in kernel
 			 * Register user pc (mach_msg, vm_allocate ...)
@@ -455,8 +452,8 @@ hertz_tick(
 		  	if (profile_kernel_services)
 				DCIprofile(my_cpu,
 					   (natural_t)thread,
-					   user_sp(thr_act), user_pc(thr_act),
-					   thr_act->profil_buffer);
+					   user_sp(thread), user_pc(thread),
+					   thread->profil_buffer);
 		} else {
 			/*
 			 * User thread and user mode or
@@ -465,14 +462,14 @@ hertz_tick(
 			 */
 			DCIprofile(my_cpu,
 				(natural_t)thread,
-				user_sp(thr_act), pc,
-				thr_act->profil_buffer);
+				user_sp(thread), pc,
+				thread->profil_buffer);
 		}
 	}
 	if (kernel_task->task_profiled &&
 	    processor_ptr[my_cpu]->state != PROCESSOR_VIDLE &&
 	    thread->sched_pri != DEPRESSPRI) {
-		if (inkernel && thr_act->map != kernel_map) {
+		if (inkernel && thread->map != kernel_map) {
 		  	/*
 			 * User thread not profiled in kernel mode,
 			 * kernel task profiled, register kernel pc
@@ -480,23 +477,22 @@ hertz_tick(
 			 */
 			DCIprofile(my_cpu,
 				(natural_t)thread,
-				user_sp(thr_act), pc,
+				user_sp(thread), pc,
 				kernel_task->profil_buffer);
 		}
 	}
 #else
-	thr_act = thread;
-	if (thr_act->act_profiled &&
+	if (thread->act_profiled &&
 	    processor_ptr[my_cpu]->state != PROCESSOR_VIDLE &&
 	    thread->sched_pri != DEPRESSPRI) {
-		if (inkernel && thr_act->map != kernel_map) {
+		if (inkernel && thread->map != kernel_map) {
 			/* 
 			 * Non-kernel thread running in kernel
 			 * Register user pc (mach_msg, vm_allocate ...)
 			 */
 		  	if (profile_kernel_services)
-		  		profile(user_pc(thr_act),
-					thr_act->profil_buffer);
+		  		profile(user_pc(thread),
+					thread->profil_buffer);
 		} else
 			/*
 			 * User thread and user mode or
@@ -504,12 +500,12 @@ hertz_tick(
 			 * kernel thread and kernel mode
 			 * register interrupted pc
 			 */
-			profile(pc, thr_act->profil_buffer);
+			profile(pc, thread->profil_buffer);
 	}
 	if (kernel_task->task_profiled &&
 	    processor_ptr[my_cpu]->state != PROCESSOR_VIDLE &&
 	    thread->sched_pri != DEPRESSPRI) {
-		if (inkernel && thr_act->map != kernel_map)
+		if (inkernel && thread->map != kernel_map)
 		  	/*
 			 * User thread not profiled in kernel mode,
 			 * kernel task profiled, register kernel pc

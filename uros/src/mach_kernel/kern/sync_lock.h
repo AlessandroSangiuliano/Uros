@@ -43,7 +43,7 @@ typedef struct ulock {
 	decl_mutex_data(,lock) 	     /* ulock lock			    */
 
 	struct lock_set *lock_set;   /* the retaining lock set		    */	
-	thread_act_t	owner;	     /* thread activation that owns the lock*/
+	thread_t	owner;	     /* thread activation that owns the lock*/
 	boolean_t	stable;	     /* stable state		            */	
 	int		state;	     /* current lock state		    */
 	thread_t	ho_thread;   /* handoff thread			    */
@@ -126,10 +126,10 @@ extern	kern_return_t	lock_make_stable	(lock_set_t lock_set,
 						 int lock_id);	       
 
 extern  kern_return_t	lock_make_unstable	(ulock_t ulock,
-						 thread_act_t thr_act);
+						 thread_t thread);
 
 extern	kern_return_t	lock_release_internal	(ulock_t ulock,
-						 thread_act_t thr_act);
+						 thread_t thread);
 
 extern	kern_return_t	lock_handoff		(lock_set_t lock_set,
 						 int lock_id);

@@ -286,7 +286,7 @@
 
 /*
  * A thread is one object (#1071): what the scheduler runs it by, its messages
- * and its times; and then, from `thr_acts' on, what is reached by its task and
+ * and its times; and then, from `task_threads' on, what is reached by its task and
  * by its ports, which are the registers, the suspensions, the return handlers
  * and the ports themselves.  act_setup() makes the second part as the thread is
  * made, and act_teardown() gives it back as it is freed (kern/thread_act.c).
@@ -302,10 +302,10 @@
  * on the activation of another task during an RPC, as OSF's migrating RPC did.
  * That is gone (#1053); the two have been one object since #1073, and have had
  * one name since #1074.  The user's interface keeps the other name, by which a
- * thread_act_t is a thread's port, and in the kernel MIG's stubs have it for a
+ * thread_t is a thread's port, and in the kernel MIG's stubs have it for a
  * thread_t.
  *
- * Locking: a thread has one mutex (act_lock()), which covers its ports, its
+ * Locking: a thread has one mutex (thread_mutex_lock()), which covers its ports, its
  * suspensions and its return handlers, and what the scheduler reads is under
  * thread_lock(), at splsched().  user_stop_count, suspend_count, handlers and
  * special_handler are read under either, and written under both.
@@ -314,7 +314,7 @@
 #define	NO_EVENT	((event_t)0)
 #define	WAKING_EVENT	((event_t)~0)
 
-typedef struct thread_shuttle {
+struct thread {
 	queue_chain_t	links;		/* current run queue links */
 	run_queue_t	runq;		/* run queue p is on SEE BELOW */
 	int		whichq;		/* which queue level p is on */
@@ -449,7 +449,7 @@ typedef struct thread_shuttle {
 	vm_offset_t	recover;	/* page fault recovery (copyin/out) */
 
 	/* IPC data structures */
-	struct thread_shuttle *ith_next, *ith_prev;
+	struct thread *ith_next, *ith_prev;
 #if	WAKER_TRACK
 	/*
 	 * #687: how many times this thread has been put on an IPC thread
@@ -538,10 +538,10 @@ typedef struct thread_shuttle {
 					 * (#777: where mach_msg knows it) --
 					 * thread_setrun should run its wakee
 					 * on THIS cpu, not a remote idle one */
-	struct thread_shuttle *handoff_target; /* #777: the one thread the hint
+	struct thread *handoff_target; /* #777: the one thread the hint
 					 * is for, named by whoever wakes it;
 					 * a name only, compared and not followed */
-	struct thread_shuttle *handoff_wakee; /* #777: the thread its last hint
+	struct thread *handoff_wakee; /* #777: the thread its last hint
 					 * queued on this cpu, until it blocks;
 					 * a name only, looked for on the run
 					 * queue and never followed otherwise */
@@ -635,7 +635,7 @@ typedef struct thread_shuttle {
 	 * From here to the end is what act_setup() makes and act_teardown()
 	 * gives back.
 	 */
-	queue_chain_t	thr_acts;
+	queue_chain_t	task_threads;
 
 	/*
 	 * Whether it is in the midst of resuming or has already been resumed
@@ -647,7 +647,7 @@ typedef struct thread_shuttle {
 
 	struct MachineThrAct	mact;	/* machine-dependent state */
 
-	decl_mutex_data(,mutex)		/* act_lock(): see above */
+	decl_mutex_data(,mutex)		/* thread_mutex_lock(): see above */
 
 	struct task	*task;		/* its task, from its making to its
 					   end: a reference */
@@ -658,7 +658,7 @@ typedef struct thread_shuttle {
 	 * Itself, from its making until it is freed: what a processor is about
 	 * to run is asked for it (thread_switch_check(), <kern/thread_switch.h>).
 	 */
-	struct thread_shuttle	*itself;
+	struct thread	*itself;
 #endif	/* UROS_DEVELOPMENT */
 
 	/* Number of outstanding suspensions */
@@ -750,13 +750,10 @@ typedef struct thread_shuttle {
 	struct prof_data *profil_buffer;/* prof struct if either is so */
 #endif	/* MACH_PROF */
 
-} Thread_Shuttle;
-
+};
 
 /* typedef of thread_t is in kern/kern_types.h */
-typedef struct thread_shuttle	*thread_shuttle_t;
 #define THREAD_NULL		((thread_t) 0)
-#define THREAD_SHUTTLE_NULL	((thread_shuttle_t)0)
 
 #define	ith_wait_result		wait_result
 
@@ -799,7 +796,7 @@ typedef struct thread_shuttle	*thread_shuttle_t;
  */
 #define SAFE_POINT_SENTINEL_MAX		7
 
-extern thread_act_t active_kloaded[NCPUS];	/* "" kernel-loaded acts */
+extern thread_t active_kloaded[NCPUS];	/* active kernel-loaded threads */
 extern vm_offset_t active_stacks[NCPUS];	/* active kernel stacks */
 extern vm_offset_t kernel_stack[NCPUS];
 
@@ -825,9 +822,11 @@ MACRO_END
 extern void		thread_init(void);
 
 /*
- * The references to a thread, and to its activation, which is a part of it:
- * kern/thread.c says who has them.  The count is a long because that is what
- * the atomics work on, as for ipc_space (#453).
+ * The references to a thread: kern/thread.c says who has them.  The count is a
+ * long because that is what the atomics work on, as for ipc_space (#453).
+ *
+ * Taking one and giving it back both accept a null thread: MIG's stubs hand
+ * them one, for a port that names none.
  */
 
 /* Take a reference beside one there is, or under a lock that keeps one */
@@ -847,31 +846,31 @@ extern void		thread_set_own_priority(
 				int		priority);
 /* Reset thread's priority */
 extern kern_return_t thread_priority(
-				thread_act_t	thr_act,
+				thread_t	thread,
 				int		priority,
 				boolean_t	set_max);
 
 /* Reset thread's max priority */
 extern kern_return_t	thread_max_priority(
-				thread_act_t	thr_act,
+				thread_t	thread,
 				processor_set_t	pset,
 				int		max_priority);
 
-/* Reset thread's max priority while holding act_lock_thread()'s lock */
+/* Reset thread's max priority while holding thread_mutex_lock()'s lock */
 extern kern_return_t	thread_max_priority_locked(
 				thread_t	thread,
 				processor_set_t	pset,
 				int		max_priority);
 
 /* Change a thread's policy, base priority kept, while holding
-   act_lock_thread()'s lock: it takes the thread's lock alone (#787) */
+   thread_mutex_lock()'s lock: it takes the thread's lock alone (#787) */
 extern kern_return_t	thread_policy_common(
 				thread_t	thread,
 				int		policy,
 				int		data,
 				processor_set_t	pset);
 
-/* Set a thread's priority while holding act_lock_thread()'s lock */
+/* Set a thread's priority while holding thread_mutex_lock()'s lock */
 extern kern_return_t	thread_priority_locked(
 				thread_t	thread,
 				int		priority,
@@ -974,39 +973,18 @@ extern void		consider_thread_collect(void);
 }
 
 /*
- * A thread has one mutex, its activation's (act_lock()).  These take it by the
- * activation or by the thread, with nothing of the thread's locked, and answer
- * with the other of the two.
+ * A thread's mutex, for what its ports, its suspensions and its return handlers
+ * are read and changed under (struct thread, "Locking").  Taken with nothing of
+ * the thread's locked: before wake_lock() and thread_lock().
  *
- * It was two, one in each object (#1073): the second was tried, and when
- * somebody had it the first was let go of and the caller slept a while and
- * began again.
+ * There were two, the shuttle's and the activation's, which one function took
+ * together: it tried for the second, and when somebody had it let go of the
+ * first, slept a while and began again (#1073).
  */
-static __inline__ thread_t
-act_lock_thread(thread_act_t thr_act)
-{
-	act_lock(thr_act);
-	return(thr_act);
-}
-
-static __inline__ void
-act_unlock_thread(thread_act_t thr_act)
-{
-	act_unlock(thr_act);
-}
-
-static __inline__ thread_act_t
-thread_lock_act(thread_t thread)
-{
-	act_lock(thread);
-	return(thread);
-}
-
-static __inline__ void
-thread_unlock_act(thread_t thread)
-{
-	act_unlock(thread);
-}
+#define	thread_mutex_init(th)	mutex_init(&(th)->mutex, ETAP_THREAD_ACT)
+#define	thread_mutex_lock(th)	mutex_lock(&(th)->mutex)
+#define	thread_mutex_try(th)	mutex_try(&(th)->mutex)
+#define	thread_mutex_unlock(th)	mutex_unlock(&(th)->mutex)
 
 /*
  * Lock to cover wake_active only; like thread_lock(), is taken
@@ -1017,10 +995,6 @@ thread_unlock_act(thread_t thread)
 #define wake_lock_init(th)	simple_lock_init(&(th)->w_lock,ETAP_THREAD_WAKE)
 #define wake_lock(th)		simple_lock(&(th)->w_lock)
 #define wake_unlock(th)		simple_unlock(&(th)->w_lock)
-
-#define current_act()						\
-	(current_thread() ? current_thread() : THR_ACT_NULL)
-#define current_act_fast()	(current_thread())
 
 /*
  * The kernel stack the current thread runs on, which is its own.
@@ -1039,26 +1013,26 @@ current_stack(void)
 }
 
 /* These should be safe if only called in running task context */
-#define	current_task()		(current_act_fast()->task)
-#define	current_map()		(current_act_fast()->map)
+#define	current_task()		(current_thread()->task)
+#define	current_map()		(current_thread()->map)
 #define	current_space()		(current_task()->itk_space)
 
 extern void		pcb_module_init(void);
 extern void		pcb_init(
-				thread_act_t		thr_act);
+				thread_t		thread);
 extern void		pcb_terminate(
-				thread_act_t		thr_act);
+				thread_t		thread);
 extern void		pcb_collect(
-				thread_act_t		thr_act);
+				thread_t		thread);
 extern void		pcb_user_to_kernel(
-				thread_act_t		thr_act);
+				thread_t		thread);
 extern kern_return_t	thread_setstatus(
-				thread_act_t		thr_act,
+				thread_t		thread,
 				int			flavor,
 				thread_state_t		tstate,
 				mach_msg_type_number_t	count);
 extern kern_return_t	thread_getstatus(
-				thread_act_t		thr_act,
+				thread_t		thread,
 				int			flavor,
 				thread_state_t		tstate,
 				mach_msg_type_number_t	*count);
@@ -1068,7 +1042,6 @@ extern void		thread_user_to_kernel(
 /* This routine now used only internally */
 extern kern_return_t	Thread_info(
 				thread_t		thread,
-				thread_act_t		thr_act,
 				thread_flavor_t		flavor,
 				thread_info_t		thread_info_out,
 				mach_msg_type_number_t	*thread_info_count);
@@ -1079,7 +1052,7 @@ extern kern_return_t	thread_create_running_port(
 				int			flavor,
 				thread_state_t		new_state,
 				mach_msg_type_number_t	new_state_count,
-				thread_act_t		*child_act,
+				thread_t		*child_thread,
 				struct ipc_port		**child_port);
 /*
  * Create a thread and let it run as two steps (#422).
@@ -1091,11 +1064,9 @@ extern kern_return_t	thread_create_running_port(
  */
 extern kern_return_t	thread_create_unstarted(
 				task_t		task,
-				thread_act_t	*new_act,
 				thread_t	*new_thread);
 
 extern void		thread_start_created(
-				thread_act_t	thr_act,
 				thread_t	thread);
 
 extern kern_return_t	thread_create_at(
@@ -1110,7 +1081,6 @@ extern void thread_machine_set_current(
 				thread_t		thread );
 extern kern_return_t	thread_machine_create(
 				thread_t thread,
-				thread_act_t thr_act,
 				void (*start_pos)(void));
 extern void		thread_set_syscall_return(
 				thread_t		thread,
@@ -1118,6 +1088,6 @@ extern void		thread_set_syscall_return(
 extern void		thread_machine_destroy(
 				thread_t thread );
 extern void		thread_machine_flush(
-				thread_act_t thr_act);
+				thread_t thread);
 
 #endif	/* _KERN_THREAD_H_ */

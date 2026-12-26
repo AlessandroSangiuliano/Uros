@@ -174,11 +174,11 @@
  */
 
 char *db_act_stat(
-	register thread_act_t	thr_act,
+	register thread_t	thread,
 	char	 		*status);
 
 char *db_act_swap_stat(
-	register thread_act_t	thr_act,
+	register thread_t	thread,
 	char			*status);
 
 void db_print_task(
@@ -196,12 +196,12 @@ void db_print_one_entry(
 	boolean_t	is_pset);
 
 int db_port_iterate(
-	thread_act_t	thr_act,
+	thread_t	thread,
 	boolean_t	is_pset,
 	boolean_t	do_output);
 
 ipc_port_t db_lookup_port(
-	thread_act_t	thr_act,
+	thread_t	thread,
 	int		id);
 
 static void db_print_port_id(
@@ -211,7 +211,7 @@ static void db_print_port_id(
 	int		n);
 
 void db_print_act(
-	thread_act_t 	thr_act,
+	thread_t 	thread,
 	int		act_id,
 	int	 	flag);
 
@@ -245,16 +245,16 @@ db_show_regs(
 	task_t		task = TASK_NULL;
 
 	aux_param.modif = modif;
-	aux_param.thr_act = THR_ACT_NULL;
+	aux_param.thread = THREAD_NULL;
 	if (db_option(modif, 't')) {
 	    if (have_addr) {
-		if (!db_check_act_address_valid((thread_act_t)addr))
+		if (!db_check_act_address_valid((thread_t)addr))
 		    return;
-		aux_param.thr_act = (thread_act_t)addr;
+		aux_param.thread = (thread_t)addr;
 	    } else
-	        aux_param.thr_act = db_default_act;
-	    if (aux_param.thr_act != THR_ACT_NULL)
-		task = aux_param.thr_act->task;
+	        aux_param.thread = db_default_act;
+	    if (aux_param.thread != THREAD_NULL)
+		task = aux_param.thread->task;
 	}
 	for (regp = db_regs; regp < db_eregs; regp++) {
 	    if (regp->max_level > 1) {
@@ -295,17 +295,17 @@ db_show_regs(
 #endif	/* DB_TASK_NAME */
 
 #ifndef	db_act_fp_used
-#define db_act_fp_used(thr_act)	FALSE
+#define db_act_fp_used(thread)	FALSE
 #endif
 
 char *
 db_act_stat(
-	register thread_act_t	thr_act,
+	register thread_t	thread,
 	char	 		*status)
 {
 	register char *p = status;
 	
-	if (!thr_act->active) {
+	if (!thread->active) {
 		*p++ = 'D',
 		*p++ = 'y',
 		*p++ = 'i',
@@ -313,24 +313,15 @@ db_act_stat(
 		*p++ = 'g';
 		*p++ = ' ';
 		*p++ = ' ';
-	} else if (!thr_act) {
-		*p++ = 'E',
-		*p++ = 'm',
-		*p++ = 'p',
-		*p++ = 't',
-		*p++ = 'y';
-		*p++ = ' ';
-		*p++ = ' ';
 	} else {
-		thread_t athread = thr_act;
 
-		*p++ = (athread->state & TH_RUN)  ? 'R' : '.';
-		*p++ = (athread->state & TH_WAIT) ? 'W' : '.';
-		*p++ = (athread->state & TH_SUSP) ? 'S' : '.';
-		*p++ = (athread->state & TH_SWAPPED_OUT) ? 'O' : '.';
-		*p++ = (athread->state & TH_UNINT) ? 'N' : '.';
-		*p++ = db_act_fp_used(thr_act) ? 'F' : '.';
-		*p++ = athread->continuation ? 'C' : '.';
+		*p++ = (thread->state & TH_RUN)  ? 'R' : '.';
+		*p++ = (thread->state & TH_WAIT) ? 'W' : '.';
+		*p++ = (thread->state & TH_SUSP) ? 'S' : '.';
+		*p++ = (thread->state & TH_SWAPPED_OUT) ? 'O' : '.';
+		*p++ = (thread->state & TH_UNINT) ? 'N' : '.';
+		*p++ = db_act_fp_used(thread) ? 'F' : '.';
+		*p++ = thread->continuation ? 'C' : '.';
 	}
 	*p++ = 0;
 	return(status);
@@ -338,13 +329,13 @@ db_act_stat(
 
 char *
 db_act_swap_stat(
-	register thread_act_t	thr_act,
+	register thread_t	thread,
 	char			*status)
 {
 	register char *p = status;
 
 #if	THREAD_SWAPPER
-	switch (thr_act->swap_state & TH_SW_STATE) {
+	switch (thread->swap_state & TH_SW_STATE) {
 	    case TH_SW_UNSWAPPABLE:
 		*p++ = 'U';
 		break;
@@ -367,7 +358,7 @@ db_act_swap_stat(
 		*p++ = '?';
 		break;
 	}
-	*p++ = (thr_act->swap_state & TH_SW_TASK_SWAPPING) ? 'T' : '.';
+	*p++ = (thread->swap_state & TH_SW_TASK_SWAPPING) ? 'T' : '.';
 #endif	/* THREAD_SWAPPER */
 	*p++ = 0;
 
@@ -378,56 +369,50 @@ char	*policy_list[] = { "TS", "RR", "??", "FF" };
 
 void
 db_print_act(
-	thread_act_t 	thr_act,
+	thread_t 	thread,
 	int		act_id,
 	int		flag)
 {
-	thread_t athread;
 	char status[9];
 	char swap_status[3];
 	char *indent = "";
 	int	 policy;
 
-	if (!thr_act) {
+	if (!thread) {
 	    db_printf("db_print_act(NULL)!\n");
 	    return;
 	}
-
-	athread = thr_act;
 
 	if (flag & OPTION_LONG) {
 		if (flag & OPTION_INDENT)
 		    indent = "    ";
 		if (flag & OPTION_THREAD_TITLE) {
-		    db_printf("%s ID:   ACT     STAT   SW STACK    SHUTTLE", indent);
+		    db_printf("%s ID:   THREAD  STAT   SW STACK   ", indent);
 		    db_printf("  SUS  PRI  WAIT_FUNC\n");
 		}
-		policy = (athread ? athread->policy : 2);
-		db_printf("%s%3d%c %0*X %s %s %0*X %0*X %3d %3d/%s ",
+		policy = thread->policy;
+		db_printf("%s%3d%c %0*X %s %s %0*X %3d %3d/%s ",
 		    indent, act_id,
-		    (thr_act == current_act())? '#': ':',
-		    2*sizeof(vm_offset_t), thr_act,
-		    db_act_stat(thr_act, status),
-		    db_act_swap_stat(thr_act, swap_status),
-		    2*sizeof(vm_offset_t), (athread ?athread->kernel_stack:0),
-		    2*sizeof(vm_offset_t), athread,
-		    thr_act->suspend_count,
-		    (athread ? athread->sched_pri : 666), /* XXX */
+		    (thread == current_thread())? '#': ':',
+		    2*sizeof(vm_offset_t), thread,
+		    db_act_stat(thread, status),
+		    db_act_swap_stat(thread, swap_status),
+		    2*sizeof(vm_offset_t), thread->kernel_stack,
+		    thread->suspend_count,
+		    thread->sched_pri,
 		    policy_list[policy-1]);
-		if (athread) {
-		    if (athread->state & TH_WAIT) {
-			db_task_printsym((db_addr_t)athread->wait_event,
-						DB_STGY_ANY, kernel_task);
-			if (athread->continuation) {
-			    db_printf(" C=");
-			    db_task_printsym(
-				(db_addr_t)athread->continuation,
-				DB_STGY_PROC, kernel_task);
-			}
+		if (thread->state & TH_WAIT) {
+		    db_task_printsym((db_addr_t)thread->wait_event,
+					DB_STGY_ANY, kernel_task);
+		    if (thread->continuation) {
+			db_printf(" C=");
+			db_task_printsym(
+			    (db_addr_t)thread->continuation,
+			    DB_STGY_PROC, kernel_task);
 		    }
-		    if (athread->name[0] != '\0')
-			db_printf(" [%s]", athread->name);
 		}
+		if (thread->name[0] != '\0')
+		    db_printf(" [%s]", thread->name);
 		db_printf("\n");
 	} else {
 		if (act_id % 3 == 0) {
@@ -436,9 +421,9 @@ db_print_act(
 		} else
 		    db_printf(" ");
 		db_printf("%3d%c(%0*X,%s)", act_id, 
-		    (thr_act == current_act())? '#': ':',
-		    2*sizeof(vm_offset_t), thr_act,
-		    db_act_stat(thr_act, status));
+		    (thread == current_thread())? '#': ':',
+		    2*sizeof(vm_offset_t), thread,
+		    db_act_stat(thread, status));
 	}
 }
 
@@ -448,7 +433,7 @@ db_print_task(
 	int	task_id,
 	int	flag)
 {
-	thread_act_t thr_act;
+	thread_t thread;
 	int act_id;
 	char sstate;
 
@@ -457,7 +442,7 @@ db_print_task(
 		db_printf(" ID: TASK     MAP      THD RES SUS PR SW %s", 
 			  DB_TASK_NAME_TITLE);
 		if ((flag & OPTION_LONG) == 0)
-		    db_printf("  ACTS");
+		    db_printf("  THREADS");
 		db_printf("\n");
 	    }
 #if	TASK_SWAPPER
@@ -487,44 +472,44 @@ db_print_task(
 	    db_printf("%3d: %0*X %0*X %3d %3d %3d %2d %c  ",
 			    task_id, 2*sizeof(vm_offset_t), task,
 			    2*sizeof(vm_offset_t), task->map,
-			    task->thr_act_count, task->res_act_count,
+			    task->thread_count, task->res_thread_count,
 			    task->suspend_count, task->priority, sstate);
 	    DB_TASK_NAME(task);
 	    if (flag & OPTION_LONG) {
 		if (flag & OPTION_TASK_TITLE)
 		    flag |= OPTION_THREAD_TITLE;
 		db_printf("\n");
-	    } else if (task->thr_act_count <= 1)
+	    } else if (task->thread_count <= 1)
 		flag &= ~OPTION_INDENT;
 	    act_id = 0;
-	    queue_iterate(&task->thr_acts, thr_act, thread_act_t, thr_acts) {
-		db_print_act(thr_act, act_id, flag);
+	    queue_iterate(&task->threads, thread, thread_t, task_threads) {
+		db_print_act(thread, act_id, flag);
 		flag &= ~OPTION_THREAD_TITLE;
 		act_id++;
 	    }
 	} else {
 	    if (flag & OPTION_LONG) {
 		if (flag & OPTION_TASK_TITLE) {
-		    db_printf("    TASK        ACT\n");
-		    if (task->thr_act_count > 1)
+		    db_printf("    TASK        THREAD\n");
+		    if (task->thread_count > 1)
 			flag |= OPTION_THREAD_TITLE;
 		}
 	    }
 	    db_printf("%3d (%0*X): ", task_id, 2*sizeof(vm_offset_t), task);
-	    if (task->thr_act_count == 0) {
-		db_printf("no activations\n");
+	    if (task->thread_count == 0) {
+		db_printf("no threads\n");
 	    } else {
-		if (task->thr_act_count > 1) {
-		    db_printf("%d activations:", task->thr_act_count);
+		if (task->thread_count > 1) {
+		    db_printf("%d threads:", task->thread_count);
 		    flag |= OPTION_INDENT;
 		    if (flag & OPTION_LONG)
 			db_printf("\n");
 		} else if (!(flag & OPTION_THREAD_TITLE))
 		    flag &= ~OPTION_INDENT;
 		act_id = 0;
-		queue_iterate(&task->thr_acts, thr_act,
-			      thread_act_t, thr_acts) {
-		    db_print_act(thr_act, act_id++, flag);
+		queue_iterate(&task->threads, thread,
+			      thread_t, task_threads) {
+		    db_print_act(thread, act_id++, flag);
 		    flag &= ~OPTION_THREAD_TITLE;
 		}
 	    }
@@ -538,13 +523,13 @@ db_print_space(
 	int	flag)
 {
 	ipc_space_t space;
-	thread_act_t act = (thread_act_t)queue_first(&task->thr_acts);
+	thread_t thread = (thread_t)queue_first(&task->threads);
 	int count;
 
 	count = 0;
 	space = task->itk_space;
-	if (act)
-		count = db_port_iterate(act, FALSE, FALSE);
+	if (thread)
+		count = db_port_iterate(thread, FALSE, FALSE);
 	db_printf("%3d: %08x %08x %08x %sactive   %d\n",
 		  task_id, task, space, task->map,
 		  space->is_active? "":"!", count);
@@ -592,13 +577,13 @@ db_show_one_task_vm(
 	db_expr_t	count,
 	char		*modif)
 {
-	thread_act_t	thread;
+	thread_t	thread;
 	task_t		task;
 	int		task_id;
 
 	if (have_addr == FALSE) {
-		if ((thread = db_default_act) == THR_ACT_NULL) {
-			if ((thread = current_act()) == THR_ACT_NULL) {
+		if ((thread = db_default_act) == THREAD_NULL) {
+			if ((thread = current_thread()) == THREAD_NULL) {
 				db_printf("no activation.\n");
 				return;
 			}
@@ -755,8 +740,8 @@ db_task_from_space(
 }
 
 /*
- * This routine will take either a shuttle or act as an argument
- * and try to do something sensible
+ * Where a thread resumes, if that is a continuation, and what `show act' says
+ * of it.
  */
 void
 db_show_one_thread(
@@ -767,8 +752,7 @@ db_show_one_thread(
 {
 	int		flag;
 	int		act_id;
-	thread_act_t		thr_act;
-	thread_shuttle_t	shuttle = (thread_shuttle_t)0;
+	thread_t	thread;
 
 	flag = OPTION_THREAD_TITLE;
 	if (db_option(modif, 'u'))
@@ -777,39 +761,32 @@ db_show_one_thread(
 	    flag |= OPTION_LONG;
 
 	if (!have_addr)
-	    thr_act = current_act();
+	    thread = current_thread();
 	else
-	    thr_act = (thread_act_t) addr;
-	if (thr_act == THR_ACT_NULL) {
-	    db_error("No thr_act\n");
+	    thread = (thread_t) addr;
+	if (thread == THREAD_NULL) {
+	    db_error("No thread\n");
 	    /*NOTREACHED*/
 	}
 
-	if ((act_id = db_lookup_act(thr_act)) < 0) {
-	    /* Doesn't look like an act, try it as shuttle */
-	    shuttle = (thread_shuttle_t)thr_act;
-	    thr_act = shuttle;
-	    if ((act_id = db_lookup_act(thr_act)) < 0) {
-		db_printf("bad act/shuttle address %#x\n", addr);
-		db_error(0);
-		/*NOTREACHED*/
-	    }
-	} else	/* Looks like an act, grab its shuttle, if any */
-	    shuttle = thr_act;
-
-	/* First show shuttle chain info, if any */
-	if (shuttle) {
-		db_show_shuttle((db_expr_t)shuttle, TRUE,
-						(db_expr_t)0, (char *)0);
+	if ((act_id = db_lookup_act(thread)) < 0) {
+	    db_printf("bad thread address %#x\n", addr);
+	    db_error(0);
+	    /*NOTREACHED*/
 	}
 
-	/* Then show top activation info	*/
+	if (thread->continuation) {
+	    db_printf("continuation=");
+	    db_task_printsym((db_addr_t)thread->continuation,
+			     DB_STGY_PROC, kernel_task);
+	    db_printf("\n");
+	}
 	db_printf("task %d(%0*X): ",
-		      db_lookup_task(thr_act->task),
-		      2*sizeof(vm_offset_t), thr_act->task);
+		      db_lookup_task(thread->task),
+		      2*sizeof(vm_offset_t), thread->task);
 	if (flag & OPTION_LONG)
 		db_printf("\n");
-	db_print_act(thr_act, act_id, flag);
+	db_print_act(thread, act_id, flag);
 
 }
 
@@ -822,47 +799,47 @@ db_show_one_act(
 {
 	int		flag;
 	int		act_id;
-	thread_act_t	thr_act;
+	thread_t	thread;
 
 	flag = OPTION_THREAD_TITLE;
 	if (db_option(modif, 'l'))
 	    flag |= OPTION_LONG;
 
 	if (!have_addr) {
-	    thr_act = current_act();
+	    thread = current_thread();
 	} else
-	    thr_act = (thread_act_t) addr;
-	if (thr_act == THR_ACT_NULL) {
-	    db_error("No thr_act\n");
+	    thread = (thread_t) addr;
+	if (thread == THREAD_NULL) {
+	    db_error("No thread\n");
 	    /*NOTREACHED*/
 	}
 
-	if ((act_id = db_lookup_act(thr_act)) < 0) {
-	    db_printf("bad thr_act address %#x\n", addr);
+	if ((act_id = db_lookup_act(thread)) < 0) {
+	    db_printf("bad thread address %#x\n", addr);
 	    db_error(0);
 	    /*NOTREACHED*/
 	}
 
-	db_printf("task %d(%0*Xx): thr_act    %d",
-		      db_lookup_task(thr_act->task),
-		      2*sizeof(vm_offset_t), thr_act->task, act_id);
+	db_printf("task %d(%0*Xx): thread    %d",
+		      db_lookup_task(thread->task),
+		      2*sizeof(vm_offset_t), thread->task, act_id);
 
-	if (db_option(modif, 'i') &&  thr_act &&
-	    (thr_act->state & TH_WAIT)) {
+	if (db_option(modif, 'i') &&
+	    (thread->state & TH_WAIT)) {
 
-	    if (thr_act->kernel_stack == 0)
+	    if (thread->kernel_stack == 0)
 		db_printf("\nWait State: option 0x%x",
-		    thr_act->ith_option);
-	    if (thr_act->continuation) {
+		    thread->ith_option);
+	    if (thread->continuation) {
 		db_printf("\ncontinuation=");
 		db_task_printsym(
-		    (db_addr_t)thr_act->continuation,
-		    DB_STGY_PROC, thr_act->task);
+		    (db_addr_t)thread->continuation,
+		    DB_STGY_PROC, thread->task);
 	    }
 	}
 	if (flag & OPTION_LONG)
 		db_printf("\n");
-	db_print_act(thr_act, act_id, flag);
+	db_print_act(thread, act_id, flag);
 }
 
 void
@@ -898,44 +875,6 @@ db_show_one_task(
 	}
 
 	db_print_task(task, task_id, flag);
-}
-
-void
-db_show_shuttle(
-	db_expr_t	addr,
-	boolean_t	have_addr,
-	db_expr_t	count,
-	char *		modif)
-{
-	thread_shuttle_t	shuttle;
-	thread_act_t		thr_act;
-
-	if (have_addr)
-	    shuttle = (thread_shuttle_t) addr;
-	else {
-	    thr_act = current_act();
-	    if (thr_act == THR_ACT_NULL) {
-		db_error("No thr_act\n");
-		/*NOTREACHED*/
-	    }
-	    shuttle = thr_act;
-	}
-	if (shuttle == THREAD_NULL) {
-	    db_error("No shuttle associated with current thr_act\n");
-	    /*NOTREACHED*/
-	}
-
-	db_printf("shuttle %x:", shuttle);
-	if (shuttle->continuation) {
-	    db_printf("  continuation=");
-	    db_task_printsym((db_addr_t)shuttle->continuation,
-			     DB_STGY_PROC, kernel_task);
-	}
-	db_printf("\n");
-	thr_act = shuttle;
-	db_printf("  activation: $task%d.%d(%p)\n",
-		  db_lookup_task(thr_act->task), db_lookup_act(thr_act),
-		  thr_act);
 }
 
 #define	db_pset_kmsg_count(port) \
@@ -1025,7 +964,7 @@ db_port_iterate_radix(
 
 int
 db_port_iterate(
-	thread_act_t	thr_act,
+	thread_t	thread,
 	boolean_t	is_pset,
 	boolean_t	do_output)
 {
@@ -1036,7 +975,7 @@ db_port_iterate(
 	ipc_space_t space;
 
 	count = 0;
-	space = thr_act->task->itk_space;
+	space = thread->task->itk_space;
 	entry = space->is_table;
 	size = space->is_table_size;
 	db_reset_print_entry();
@@ -1062,15 +1001,15 @@ db_port_iterate(
 
 ipc_port_t
 db_lookup_port(
-	thread_act_t	thr_act,
+	thread_t	thread,
 	int		id)
 {
 	register ipc_space_t space;
 	register ipc_entry_t entry;
 
-	if (thr_act == THR_ACT_NULL)
+	if (thread == THREAD_NULL)
 	    return(0);
-	space = thr_act->task->itk_space;
+	space = thread->task->itk_space;
 	if (id < 0 || id >= space->is_table_size)
 	    return(0);
 	entry = &space->is_table[id];
@@ -1100,22 +1039,22 @@ db_show_port_id(
 	db_expr_t	count,
 	char *		modif)
 {
-	thread_act_t thr_act;
+	thread_t thread;
 
 	if (!have_addr) {
-	    thr_act = current_act();
-	    if (thr_act == THR_ACT_NULL) {
+	    thread = current_thread();
+	    if (thread == THREAD_NULL) {
 		db_error("No thr_act\n");
 		/*NOTREACHED*/
 	    }
 	} else
-	    thr_act = (thread_act_t) addr;
-	if (db_lookup_act(thr_act) < 0) {
+	    thread = (thread_t) addr;
+	if (db_lookup_act(thread) < 0) {
 	    db_printf("Bad thr_act address 0x%x\n", addr);
 	    db_error(0);
 	    /*NOTREACHED*/
 	}
-	if (db_port_iterate(thr_act, db_option(modif,'s'), TRUE))
+	if (db_port_iterate(thread, db_option(modif,'s'), TRUE))
 	    db_printf("\n");
 }
 
@@ -1183,7 +1122,6 @@ db_show_one_runq(
 {
 	int i, task_id, thr_act_id;
 	queue_t q;
-	thread_act_t thr_act;
 	thread_t thread;
 	task_t task;
 
@@ -1192,10 +1130,9 @@ db_show_one_runq(
 	    if (!queue_empty(q)) {
 		db_printf("%3d:", i);
 		queue_iterate(q, thread, thread_t, links) {
-		    thr_act = thread;
-		    task = thr_act->task;
+		    task = thread->task;
 		    task_id = db_lookup_task(task);
-		    thr_act_id = db_lookup_task_act(task, thr_act);
+		    thr_act_id = db_lookup_task_act(task, thread);
 		    db_printf(" %d.%d", task_id, thr_act_id);
 		}
 		db_printf("\n");

@@ -193,7 +193,7 @@ static unsigned int		ifps_size;	/* one element of ifps_zone */
  * fp_act said whose state the registers held, and existed only because the
  * restore was lazy: they could belong to a thread that was not running.  The
  * switch now leaves the current thread's state in them and nobody else's, so
- * the question has one answer -- current_act() (#560).
+ * the question has one answer -- current_thread() (#560).
  *
  * fp_intr_act[NCPUS] said which thread a floating-point error had been raised
  * for while the AST carrying it had not been taken yet.  It existed only
@@ -222,7 +222,7 @@ static unsigned int		ifps_size;	/* one element of ifps_zone */
 
 extern void		fpinit(void);
 extern void		fp_save(
-				thread_act_t	thr_act);
+				thread_t	thread);
 
 /*
  * Look for FPU and initialize it.
@@ -482,8 +482,8 @@ ASSERT_IPL(SPL0);
 	 * same answer on both -- the registers hold the current thread's
 	 * state and nobody else's.
 	 */
-	if (current_act() != THR_ACT_NULL &&
-	    current_act()->mact.pcb->ims.ifps == fps) {
+	if (current_thread() != THREAD_NULL &&
+	    current_thread()->mact.pcb->ims.ifps == fps) {
 		fwait();		/* wait for a possible interrupt */
 		clear_fpu();
 	}
@@ -498,7 +498,7 @@ ASSERT_IPL(SPL0);
  */
 kern_return_t
 fpu_set_state(
-	thread_act_t		thr_act,
+	thread_t		thread,
 	struct i386_float_state	*state)
 {
 	register pcb_t	pcb;
@@ -509,15 +509,15 @@ ASSERT_IPL(SPL0);
 	if (fp_kind == FP_NO)
 	    return KERN_FAILURE;
 
-	assert(thr_act != THR_ACT_NULL);
-	pcb = thr_act->mact.pcb;
+	assert(thread != THREAD_NULL);
+	pcb = thread->mact.pcb;
 
 	/*
 	 * If this thread`s state is in the FPU, discard it; we are replacing
-	 * the entire FPU state.  (Asked of current_act() rather than of a
+	 * the entire FPU state.  (Asked of current_thread() rather than of a
 	 * lazy owner -- see fp_free.)
 	 */
-	if (thr_act == current_act()) {
+	if (thread == current_thread()) {
 	    fwait();			/* wait for possible interrupt */
 	    clear_fpu();		/* no state in FPU */
 	}
@@ -646,8 +646,8 @@ ASSERT_IPL(SPL0);
 	     * trap that clear_fpu()'s CR0.TS would have caused, and there is
 	     * no such trap any more (#560).
 	     */
-	    if (thr_act == current_act())
-		fpu_load_context(thr_act);
+	    if (thread == current_thread())
+		fpu_load_context(thread);
 	}
 
 	return KERN_SUCCESS;
@@ -661,7 +661,7 @@ ASSERT_IPL(SPL0);
  */
 kern_return_t
 fpu_get_state(
-	thread_act_t				thr_act,
+	thread_t				thread,
 	register struct i386_float_state	*state)
 {
 	register pcb_t	pcb;
@@ -671,8 +671,8 @@ ASSERT_IPL(SPL0);
 	if (fp_kind == FP_NO)
 	    return KERN_FAILURE;
 
-	assert(thr_act != THR_ACT_NULL);
-	pcb = thr_act->mact.pcb;
+	assert(thread != THREAD_NULL);
+	pcb = thread->mact.pcb;
 
 	simple_lock(&pcb->lock);
 	ifps = pcb->ims.ifps;
@@ -687,8 +687,8 @@ ASSERT_IPL(SPL0);
 
 	/* Make sure we`ve got the latest fp state info */
 	/* If the live fpu state belongs to our target */
-	if (thr_act == current_act()) {
-	    fp_save(thr_act);
+	if (thread == current_thread()) {
+	    fp_save(thread);
 	    /*
 	     * 🔴 The registers are NOT emptied here, and that is a change.
 	     * clear_fpu() used to arm CR0.TS, which cost nothing because the
@@ -852,7 +852,7 @@ ASSERT_IPL(SPL0);
 void
 fpextovrflt(void)
 {
-	register thread_act_t	thr_act = current_act();
+	register thread_t	thread = current_thread();
 	register pcb_t		pcb;
 	register struct i386_fpsave_state *ifps;
 
@@ -868,7 +868,7 @@ fpextovrflt(void)
 	 * This is a non-recoverable error.
 	 * Invalidate the thread`s FPU state.
 	 */
-	pcb = thr_act->mact.pcb;
+	pcb = thread->mact.pcb;
 	simple_lock(&pcb->lock);
 	ifps = pcb->ims.ifps;
 	pcb->ims.ifps = 0;
@@ -928,7 +928,7 @@ fpextovrflt(void)
 void
 fpexterrflt(void)
 {
-	register thread_act_t	thr_act = current_act();
+	register thread_t	thread = current_thread();
 	unsigned short		status;
 
 ASSERT_IPL(SPL0);
@@ -941,7 +941,7 @@ ASSERT_IPL(SPL0);
 	status = fnstsw();
 	fnclex();
 
-	fp_save(thr_act);
+	fp_save(thread);
 
 	i386_exception(EXC_ARITHMETIC, EXC_I386_EXTERRFLT, status);
 	/*NOTREACHED*/
@@ -975,7 +975,7 @@ ASSERT_IPL(SPL0);
 void
 fpsseflt(void)
 {
-	register thread_act_t	thr_act = current_act();
+	register thread_t	thread = current_thread();
 
 ASSERT_IPL(SPL0);
 	/*
@@ -983,11 +983,11 @@ ASSERT_IPL(SPL0);
 	 * reported has to come from a save made here rather than from whatever
 	 * the last switch happened to leave in memory.
 	 */
-	fp_save(thr_act);
+	fp_save(thread);
 
 	i386_exception(EXC_ARITHMETIC,
 		       EXC_I386_SSEFLT,
-		       thr_act->mact.pcb->ims.ifps->fx_save_state.fx_MXCSR);
+		       thread->mact.pcb->ims.ifps->fx_save_state.fx_MXCSR);
 	/*NOTREACHED*/
 }
 
@@ -1002,9 +1002,9 @@ ASSERT_IPL(SPL0);
 
 void
 fp_save(
-	thread_act_t	thr_act)
+	thread_t	thread)
 {
-	register pcb_t pcb = thr_act->mact.pcb;
+	register pcb_t pcb = thread->mact.pcb;
 	register struct i386_fpsave_state *ifps = pcb->ims.ifps;
 
 	if (ifps != 0 && !ifps->fp_valid) {
@@ -1074,11 +1074,11 @@ fpu_save_context(
  */
 void
 fpu_load_context(
-	thread_act_t	thr_act)
+	thread_t	thread)
 {
 	register struct i386_fpsave_state *ifps;
 
-	ifps = thr_act->mact.pcb->ims.ifps;
+	ifps = thread->mact.pcb->ims.ifps;
 	if (ifps == 0)
 	    /*
 	     * This thread has no state of its own, and the registers at this
@@ -1184,12 +1184,12 @@ fp_state_alloc_pcb(
 void
 fp_state_alloc(void)
 {
-	fp_state_alloc_pcb(current_act()->mact.pcb);
+	fp_state_alloc_pcb(current_thread()->mact.pcb);
 }
 
 
 /*
- * fpflush(thread_act_t)
+ * fpflush(thread_t)
  *	Flush the current act's state, if needed
  *	(used by thread_terminate_self to ensure fp faults
  *	aren't satisfied by overly general trap code in the
@@ -1201,7 +1201,7 @@ fp_state_alloc(void)
  * missing is how the property stayed missing (#560).
  */
 void
-fpflush(thread_act_t thr_act)
+fpflush(thread_t thread)
 {
 	/*
 	 * The registers hold the current thread's state, so they hold this
@@ -1209,7 +1209,7 @@ fpflush(thread_act_t thr_act)
 	 * floating-point fault raised after this point cannot be answered
 	 * with a dying thread's data.
 	 */
-	if (thr_act == current_act()) {
+	if (thread == current_thread()) {
 	    fwait();
 	    clear_fpu();
 	}

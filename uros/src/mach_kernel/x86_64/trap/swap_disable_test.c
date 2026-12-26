@@ -56,7 +56,6 @@
 /* A waiter, as the swapper takes one: asleep interruptibly on its word. */
 struct sd_waiter {
 	thread_t	th;
-	thread_act_t	act;
 	int		word;		/* what it sleeps on */
 	volatile int	woken;		/* times it ran after a wake */
 };
@@ -105,9 +104,9 @@ sd_park(void)
  * hold open.  Nothing, without it.
  */
 static void
-sd_window(thread_act_t act)
+sd_window(thread_t thread)
 {
-	(void) act;
+	(void) thread;
 }
 
 static int
@@ -118,7 +117,7 @@ sd_swap_state(struct sd_waiter *w, int *thread_state)
 
 	s = splsched();
 	thread_lock(w->th);
-	swap = w->act->swap_state;
+	swap = w->th->swap_state;
 	if (thread_state)
 		*thread_state = w->th->state;
 	thread_unlock(w->th);
@@ -137,7 +136,6 @@ sd_start(task_t task, struct sd_waiter *w)
 	if (thread_create_at(task, &th, sd_waiter) != KERN_SUCCESS)
 		return 0;
 	w->th = th;
-	w->act = th;
 
 	kernel_thread_start(th, KERNEL_THREAD_TASK_PRI, PROCESSOR_NULL);
 
@@ -244,14 +242,14 @@ sd_coming_in_arm(task_t task)
 		return;
 	}
 
-	sd_window(w->act);
+	sd_window(w->th);
 	waits = thread_swap_disable_waits;
 	ins = thread_swapins;
 	woken = w->woken;
 	thread_wakeup((event_t) &w->word);	/* out: queued for the swapin thread */
 	swap = sd_swap_state(w, NULL);
-	thread_swap_disable(w->act);
-	sd_window(THR_ACT_NULL);
+	thread_swap_disable(w->th);
+	sd_window(THREAD_NULL);
 
 	if (thread_swap_disable_waits == waits) {
 		printf("swap_disable: [1] NOT ASKED — the swapin thread was done "
@@ -276,10 +274,10 @@ sd_going_out_asker(void)
 	while (!sd_go)
 		mutex_pause();
 	for (int i = 0; i < 10 * hz; i++) {
-		swap = w->act->swap_state;
+		swap = w->th->swap_state;
 		if ((swap & TH_SW_STATE) == TH_SW_GOING_OUT) {
 			sd_met = swap;
-			thread_swap_disable(w->act);
+			thread_swap_disable(w->th);
 			break;
 		}
 		if ((swap & TH_SW_STATE) == TH_SW_OUT)
@@ -310,14 +308,14 @@ sd_going_out_arm(task_t task)
 	sd_done = 0;
 	(void) kernel_thread(kernel_task, sd_going_out_asker, (void *) 0);
 
-	sd_window(w->act);
+	sd_window(w->th);
 	waits = thread_swap_disable_waits;
 	ins = thread_swapins;
 	sd_go = 1;
 	sd_scan(w);
 	for (int i = 0; !sd_done && i < 10 * hz; i++)
 		tick_pause();
-	sd_window(THR_ACT_NULL);
+	sd_window(THREAD_NULL);
 
 	if (!sd_done) {
 		printf("swap_disable: [2] WRONG — the second thread was not done "
@@ -383,15 +381,15 @@ sd_out_woken_arm(task_t task)
 	sd_done = 0;
 	(void) kernel_thread(kernel_task, sd_out_waker, (void *) 0);
 
-	sd_window(w->act);
+	sd_window(w->th);
 	waits = thread_swap_disable_waits;
 	ins = thread_swapins;
 	woken = w->woken;
 	sd_go = 1;
-	thread_swap_disable(w->act);
+	thread_swap_disable(w->th);
 	for (int i = 0; !sd_done && i < 10 * hz; i++)
 		tick_pause();
-	sd_window(THR_ACT_NULL);
+	sd_window(THREAD_NULL);
 
 	if (!sd_done) {
 		printf("swap_disable: [3] WRONG — the second thread never woke the "

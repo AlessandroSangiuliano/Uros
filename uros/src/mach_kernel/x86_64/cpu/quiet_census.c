@@ -447,7 +447,6 @@ census_threads(void)
 	 */
 	queue_iterate(&default_pset.threads, th, thread_t, pset_threads) {
 		int		walk = 0;
-		thread_act_t	ta = th;	/* a part of `th' */
 		pcb_t		pcb;
 		event_t		ev;
 
@@ -459,7 +458,7 @@ census_threads(void)
 		 * WHOM, which is the question when the count and the effect
 		 * disagree.
 		 */
-		pcb = CENSUS_LOAD(ta->mact.pcb);
+		pcb = CENSUS_LOAD(th->mact.pcb);
 		if (pcb != PCB_NULL && census_readable(pcb, sizeof *pcb))
 			census_add(" fpu=%d", pcb->ctx.fpu_switch);
 		/*
@@ -631,10 +630,10 @@ census_threads(void)
 		 * outside, against the program's binary.
 		 */
 		{
-			task_t		   tk = CENSUS_LOAD(ta->task);
-			struct trap_frame *user = CENSUS_LOAD(ta->mact.xxx_pcb.user);
+			task_t		   tk = CENSUS_LOAD(th->task);
+			struct trap_frame *user = CENSUS_LOAD(th->mact.xxx_pcb.user);
 
-			census_add(" task=%p susp=%d", tk, ta->suspend_count);
+			census_add(" task=%p susp=%d", tk, th->suspend_count);
 			if (user != 0 && census_readable(user, sizeof *user))
 				census_add(" user-rip=%p", (void *) user->rip);
 			/*
@@ -647,14 +646,14 @@ census_threads(void)
 			 */
 			if ((th->state & TH_HALTED) != 0) {
 				census_add(" thr_ref=%ld act_active=%d",
-					   th->ref_count, ta->active);
+					   th->ref_count, th->active);
 				if (tk != TASK_NULL &&
 				    census_readable(tk, sizeof *tk))
 					census_add(" [task active=%d ref=%d"
 						   " acts=%d]",
 						   (int) tk->active,
 						   tk->ref_count,
-						   tk->thr_act_count);
+						   tk->thread_count);
 			}
 		}
 		if (th->name[0] != '\0')
@@ -686,19 +685,19 @@ census_threads(void)
 		int i;
 
 		for (i = 0; i < NCPUS; i++) {
-			thread_t act;
+			thread_t active;
 
 			if (!machine_slot[i].is_cpu || !machine_slot[i].running)
 				continue;
 
-			act = CENSUS_LOAD(cpu_data[i].active_thread);
-			census_add("quiet_census: cpu %d active=%p", i, act);
-			if (act != THREAD_NULL &&
-			    census_readable(act, sizeof *act)) {
-				census_add(" state=%#x", act->state);
-				census_state(act->state);
-				if (act->name[0] != '\0')
-					census_add(" name=\"%s\"", act->name);
+			active = CENSUS_LOAD(cpu_data[i].active_thread);
+			census_add("quiet_census: cpu %d active=%p", i, active);
+			if (active != THREAD_NULL &&
+			    census_readable(active, sizeof *active)) {
+				census_add(" state=%#x", active->state);
+				census_state(active->state);
+				if (active->name[0] != '\0')
+					census_add(" name=\"%s\"", active->name);
 			}
 			census_said();
 		}
@@ -755,7 +754,7 @@ quiet_census_walk(int *had, unsigned int *unreadable, const mutex_t *watch,
  * With each report as the machine goes idle, because the harness ends an
  * ordinary run before the census below is reached.
  */
-extern struct zone	*thread_shuttle_zone;	/* kern/thread.c */
+extern struct zone	*thread_zone;	/* kern/thread.c */
 
 static void
 quiet_stacks_so_far(int periodic)
@@ -763,10 +762,10 @@ quiet_stacks_so_far(int periodic)
 	uint64_t	taken, given_back, held;
 	int		shuttles;
 
-	simple_lock(&thread_shuttle_zone->lock);
-	shuttles = thread_shuttle_zone->count;
+	simple_lock(&thread_zone->lock);
+	shuttles = thread_zone->count;
 	thread_machine_stack_counts(&taken, &given_back);
-	simple_unlock(&thread_shuttle_zone->lock);
+	simple_unlock(&thread_zone->lock);
 	held = taken - given_back;
 
 	printf_log_only_if(periodic && held <= (uint64_t) shuttles,
@@ -797,10 +796,10 @@ quiet_fpu_areas_so_far(int periodic)
 	uint64_t	taken, given_back, held;
 	int		threads;
 
-	simple_lock(&thread_shuttle_zone->lock);
-	threads = thread_shuttle_zone->count;
+	simple_lock(&thread_zone->lock);
+	threads = thread_zone->count;
 	thread_machine_fpu_area_counts(&taken, &given_back);
-	simple_unlock(&thread_shuttle_zone->lock);
+	simple_unlock(&thread_zone->lock);
 	held = taken - given_back;
 
 	printf_log_only_if(periodic && held <= (uint64_t) threads,

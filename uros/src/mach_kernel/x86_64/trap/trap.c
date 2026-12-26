@@ -14,7 +14,7 @@
 #include <cpu/lapic.h>
 #include <cpu/smp.h>		/* #663: the processor's number */
 #include <kern/ast.h>		/* #459: need_ast, ast_taken */
-#include <kern/thread.h>		/* #467: current_act */
+#include <kern/thread.h>		/* #467: current_thread */
 #include <kern/thread_act.h>
 #include <vm/vm_fault.h>		/* #467: hand a fault to the MI kernel */
 #include <kern/fault_profile.h>	/* #482: open and close the sample     */
@@ -1153,7 +1153,7 @@ void trap_dispatch_paranoid(struct trap_frame *frame, uint64_t gs_on_entry,
  *   AST_APC is a RETURN-TO-USER hook, and kern/thread_act.c says so in as
  *   many words: nudge() exists to "ensure that the activation will execute
  *   its returnhandlers before it next executes any of its USER-level code".
- *   Its handler, act_execute_returnhandlers(), takes act_lock_thread() -- a
+ *   Its handler, act_execute_returnhandlers(), takes thread_mutex_lock() -- a
  *   mutex -- and special_handler() ends by parking the thread in
  *   assert_wait()/thread_block() when it is suspended.  Neither is safe in
  *   the middle of kernel work.
@@ -1187,7 +1187,7 @@ trap_take_ast(struct trap_frame *frame)
 {
 	unsigned	 cpu = cpu_number();
 	ast_t		 take;
-	thread_act_t	 act;
+	thread_t	 thread;
 
 	/*
 	 * 🔴 AND THE ACTIVATION'S OWN, ON THE WAY BACK TO RING 3 (#603).
@@ -1205,8 +1205,8 @@ trap_take_ast(struct trap_frame *frame)
 	 * one, whatever the interrupt does.  Ring 3 only: ring 0 runs no
 	 * return handlers.
 	 */
-	if ((frame->cs & 3) == USER_RPL && (act = current_act()) != THR_ACT_NULL)
-		ast_propagate(act, cpu);
+	if ((frame->cs & 3) == USER_RPL && (thread = current_thread()) != THREAD_NULL)
+		ast_propagate(thread, cpu);
 
 	if (need_ast[cpu] == AST_NONE) {
 		/*
@@ -1449,12 +1449,12 @@ return_ast_check(int read_on)
 	int		now = cpu_number();
 	ast_t		left = need_ast[now] & AST_ALL;
 #if	UROS_DEVELOPMENT
-	thread_act_t	act = current_act();
+	thread_t	thread = current_thread();
 
-	if (act != THR_ACT_NULL && act->suspend_count > 0 &&
+	if (thread != THREAD_NULL && thread->suspend_count > 0 &&
 	    atomic_add32(&return_stop_left, 1) == 0) {
 		return_stop_thread = (void *) current_thread();
-		return_stop_count = act->suspend_count;
+		return_stop_count = thread->suspend_count;
 		return_stop_on = now;
 	}
 #endif	/* UROS_DEVELOPMENT */
@@ -1506,7 +1506,7 @@ void
 thread_return_ast(void)
 {
 	int		cpu;
-	thread_act_t	act;
+	thread_t	thread;
 
 	for (;;) {
 		interrupts_disable();
@@ -1532,8 +1532,8 @@ thread_return_ast(void)
 		 * AST_HALT or AST_TERMINATE there, so the copy cannot keep the
 		 * loop turning; AST_SWAPOUT is left as it was.
 		 */
-		if ((act = current_act()) != THR_ACT_NULL)
-			ast_on(cpu, act->ast & AST_PER_THREAD);
+		if ((thread = current_thread()) != THREAD_NULL)
+			ast_on(cpu, thread->ast & AST_PER_THREAD);
 		if ((need_ast[cpu] & AST_ALL) == 0)
 			break;
 		interrupts_enable();
@@ -2236,8 +2236,8 @@ void trap_dispatch(struct trap_frame *frame)
 		 * fault it in, and only report a failure when the fault itself
 		 * says no.
 		 */
-		thread_act_t	act = current_act();
-		vm_map_t	map = (act != THR_ACT_NULL) ? act->map : VM_MAP_NULL;
+		thread_t	thread = current_thread();
+		vm_map_t	map = (thread != THREAD_NULL) ? thread->map : VM_MAP_NULL;
 		vm_prot_t	prot = (frame->error & PF_WRITE)
 				     ? (VM_PROT_READ | VM_PROT_WRITE)
 				     : VM_PROT_READ;
@@ -2378,7 +2378,7 @@ void trap_dispatch(struct trap_frame *frame)
 	 */
 	if (frame->vector == T_PAGE_FAULT) {
 		uint64_t	addr = read_cr2();
-		thread_act_t	act = current_act();
+		thread_t	thread = current_thread();
 		vm_map_t	map;
 		vm_prot_t	prot;
 
@@ -2389,7 +2389,7 @@ void trap_dispatch(struct trap_frame *frame)
 		} else if (va_is_kernel(addr))
 			map = kernel_map;
 		else
-			map = (act != THR_ACT_NULL) ? act->map : VM_MAP_NULL;
+			map = (thread != THREAD_NULL) ? thread->map : VM_MAP_NULL;
 
 		prot = (frame->error & PF_WRITE)
 		     ? (VM_PROT_READ | VM_PROT_WRITE) : VM_PROT_READ;
@@ -2434,7 +2434,7 @@ void trap_dispatch(struct trap_frame *frame)
 				 * question, asked with IF known to be on.
 				 */
 				if ((frame->cs & 3) == USER_RPL)
-					act->user_faults++;	/* #603 */
+					thread->user_faults++;	/* #603 */
 				if ((frame->cs & 3) == USER_RPL)
 					trap_take_ast(frame);
 				return;	/* the instruction runs again */
@@ -2454,7 +2454,7 @@ void trap_dispatch(struct trap_frame *frame)
 	 * resolved and the instruction runs again -- and raising first would
 	 * turn every first touch of every page into a message.
 	 */
-	if ((frame->cs & 3) == USER_RPL && current_act() != THR_ACT_NULL) {
+	if ((frame->cs & 3) == USER_RPL && current_thread() != THREAD_NULL) {
 		int	exc, code, subcode;
 
 		if (frame->vector == T_PAGE_FAULT) {

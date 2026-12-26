@@ -236,10 +236,10 @@ typedef struct task {
 #endif	/* TASK_SWAPPER */
 
 	/* Active activations in this task */
-	int		thr_act_count;
-	queue_head_t	thr_acts;	/* list of thread_activations */
-	int		res_act_count;
-	mutex_t		act_list_lock;	/* XXX act_list lock */
+	int		thread_count;
+	queue_head_t	threads;	/* list of thread_activations */
+	int		res_thread_count;
+	mutex_t		thread_list_lock;	/* XXX act_list lock */
 
 	processor_set_t	processor_set;	/* processor set for new threads */
 #if	MACH_HOST

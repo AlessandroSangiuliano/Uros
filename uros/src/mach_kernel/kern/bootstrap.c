@@ -1161,7 +1161,7 @@ user_bootstrap(void)
 	/*
 	 * set the bootstrap task thread state.
 	 */
-	thread_setstatus(current_act(),
+	thread_setstatus(current_thread(),
 			 boot_thread_state_flavor,
 			 boot_thread_state,
 			 boot_thread_state_count);
@@ -1294,7 +1294,7 @@ user_bootstrap_old(void)
 	/*
 	 * set the bootstrap task thread state.
 	 */
-	thread_setstatus(current_act(),
+	thread_setstatus(current_thread(),
 			 boot_thread_state_flavor,
 			 boot_thread_state,
 			 boot_thread_state_count);
@@ -1733,7 +1733,7 @@ bootstrap_create_old(void)
 {
 	ipc_port_t	master_bootstrap_port;
 	task_t		bootstrap_task;
-	thread_act_t	bootstrap_thr_act;
+	thread_t	bootstrap_thread;
 	kern_return_t	kr;
 	ipc_port_t	root_device_port;
 
@@ -1758,7 +1758,7 @@ bootstrap_create_old(void)
 #endif
 
 	task_create_local(TASK_NULL, FALSE, FALSE, &bootstrap_task);
-	thread_create(bootstrap_task, &bootstrap_thr_act);
+	thread_create(bootstrap_task, &bootstrap_thread);
 
 	task_set_special_port(bootstrap_task,
 			      TASK_BOOTSTRAP_PORT,
@@ -1767,8 +1767,8 @@ bootstrap_create_old(void)
 	/*
 	 * Start the bootstrap thread.
 	 */
-	thread_start(bootstrap_thr_act, user_bootstrap);
-	kr = thread_resume(bootstrap_thr_act);
+	thread_start(bootstrap_thread, user_bootstrap);
+	kr = thread_resume(bootstrap_thread);
 	assert( kr == KERN_SUCCESS );
 }
 #endif
@@ -1948,7 +1948,6 @@ int
 boot_script_exec_cmd (vm_offset_t start, vm_size_t size, task_t task, char *path, int argc,
 		      char **argv, char *strings, int stringlen)
 {
-  thread_act_t thread_act;
   thread_t thread;
   ipc_port_t master_bootstrap_port;
   int err;
@@ -1985,7 +1984,7 @@ boot_script_exec_cmd (vm_offset_t start, vm_size_t size, task_t task, char *path
        * four processors.  Split, so that everything this thread has to read is
        * in place before anything can read it.
        */
-      err = thread_create_unstarted((task_t)task, &thread_act, &thread);
+      err = thread_create_unstarted((task_t)task, &thread);
       assert(err == 0);
 
       task_set_special_port(task,
@@ -1994,13 +1993,13 @@ boot_script_exec_cmd (vm_offset_t start, vm_size_t size, task_t task, char *path
       printf("boot_script_exec_cmd: set BOOTSTRAP_PORT master=%p task=%p\n",
              master_bootstrap_port, task);
       
-      thread_act->saved.other = (char *) &info;
-      thread_start(thread_act, user_bootstrap);
+      thread->saved.other = (char *) &info;
+      thread_start(thread, user_bootstrap);
 
       /* Configured; now it may run. */
-      thread_start_created(thread_act, thread);
+      thread_start_created(thread);
 
-      err = thread_resume(thread_act);
+      err = thread_resume(thread);
       assert(err == 0);
 
       /*

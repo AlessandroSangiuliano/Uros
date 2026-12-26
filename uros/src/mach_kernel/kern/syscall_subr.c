@@ -311,25 +311,24 @@ syscall_thread_switch(
     if ((thread_name != 0) &&
 	(ipc_port_translate_send(cur_thread->task->itk_space,
 				 thread_name, &port) == KERN_SUCCESS)) {
-	    register thread_act_t thr_act;
+	    register thread_t thread;
 
 	    /*
 	     *	Get corresponding thread.
 	     *
-	     * #889: the port comes locked, and the order is act_lock(), then
+	     * #889: the port comes locked, and the order is thread_mutex_lock(), then
 	     * ip_lock().  A thread that held the port here while it waited for
 	     * the activation, and one going the other way, in mach_thread_self()
-	     * or thread_terminate(), slept for ever.  convert_port_to_act()
+	     * or thread_terminate(), slept for ever.  convert_port_to_thread()
 	     * asks whether the port is a live thread's, and leaves nothing
 	     * locked and a reference on the activation.
 	     */
 	    ip_reference(port);
 	    ip_unlock(port);
-	    thr_act = convert_port_to_act(port);
+	    thread = convert_port_to_thread(port);
 	    ipc_port_release(port);
 
-	    if (thr_act != THR_ACT_NULL) {
-			register thread_t thread;
+	    if (thread != THREAD_NULL) {
 			register int s;
 
 			/*
@@ -337,79 +336,76 @@ syscall_thread_switch(
 			 *	pull it off its run queue.  If it
 			 *	doesn't come, then it's not eligible.
 			 */
-			thread = act_lock_thread(thr_act);
-			if (thread) {
-				s = splsched();
-				thread_lock(thread);
+			thread_mutex_lock(thread);
+			s = splsched();
+			thread_lock(thread);
+			/*
+			 * #787: and not bound, asked before rem_runq(),
+			 * which takes a thread off any queue -- another
+			 * processor's local one included -- for
+			 * thread_run() to run it wherever this thread is
+			 * by then.  Not even one bound to this processor:
+			 * this thread can be moved between the splx()
+			 * below and thread_run(), and nothing holds it
+			 * here.  The class of #615; a bound hint gets the
+			 * plain block below instead.
+			 */
+			if ((thread->processor_set == cur_thread->processor_set) &&
+				(thread->bound_processor == PROCESSOR_NULL) &&
+				(rem_runq(thread) != RUN_QUEUE_NULL)) {
 				/*
-				 * #787: and not bound, asked before rem_runq(),
-				 * which takes a thread off any queue -- another
-				 * processor's local one included -- for
-				 * thread_run() to run it wherever this thread is
-				 * by then.  Not even one bound to this processor:
-				 * this thread can be moved between the splx()
-				 * below and thread_run(), and nothing holds it
-				 * here.  The class of #615; a bound hint gets the
-				 * plain block below instead.
+				 *	Hah, got it!!
 				 */
-				if (thread &&
-					(thread->processor_set == cur_thread->processor_set) &&
-					(thread->bound_processor == PROCESSOR_NULL) &&
-					(rem_runq(thread) != RUN_QUEUE_NULL)) {
-					/*
-					 *	Hah, got it!!
-					 */
-					thread_unlock(thread);
-					splx(s);
-					act_unlock_thread(thr_act);
-					/*
-					 * Not the last, which could sleep with
-					 * a thread off every queue: this one
-					 * has its own until it has ended.
-					 */
-					act_deallocate(thr_act);
-					/* XXX thread might disappear on us now? */
-					if ( (thread->policy == POLICY_FIFO) ||
-						 (thread->policy == POLICY_RR) ) {
-						mp_disable_preemption();
-						myprocessor = current_processor();
-						myprocessor->quantum = thread->unconsumed_quantum;
-						myprocessor->first_quantum = TRUE;
-						mp_enable_preemption();
-					}
-					counter(c_thread_switch_handoff++);
-					if (option == SWITCH_OPTION_WAIT)
-						thread_will_wait_with_timeout(
-							cur_thread, option_time);
-					/*
-					 * 🔴 AST_QUANTUM, so that this thread goes
-					 * to the TAIL of its run queue, as the
-					 * thread_block_reason() below puts it when
-					 * there is no hint (#889).  It gave the rest
-					 * of its quantum away; with reason 0,
-					 * thread_dispatch() took it for a thread
-					 * preempted by a better one and put it at the
-					 * HEAD.  At one processor a thread that hands
-					 * off to a spinner in a loop was then always
-					 * the next to run when the spinner's quantum
-					 * ended, and every other thread at its
-					 * priority waited for ever: act_test [48],
-					 * whose killer never came back to end the
-					 * spinner, stopped a boot of entry 37 at
-					 * -smp 1 under TCG for 20 minutes.
-					 */
-					thread_run((void(*)(void))SAFE_THR_DEPRESS,
-						   thread, AST_QUANTUM);
-
-					did_handoff = 1;
-				} else {
 				thread_unlock(thread);
 				splx(s);
+				thread_mutex_unlock(thread);
+				/*
+				 * Not the last, which could sleep with
+				 * a thread off every queue: this one
+				 * has its own until it has ended.
+				 */
+				thread_deallocate(thread);
+				/* XXX thread might disappear on us now? */
+				if ( (thread->policy == POLICY_FIFO) ||
+					 (thread->policy == POLICY_RR) ) {
+					mp_disable_preemption();
+					myprocessor = current_processor();
+					myprocessor->quantum = thread->unconsumed_quantum;
+					myprocessor->first_quantum = TRUE;
+					mp_enable_preemption();
 				}
+				counter(c_thread_switch_handoff++);
+				if (option == SWITCH_OPTION_WAIT)
+					thread_will_wait_with_timeout(
+						cur_thread, option_time);
+				/*
+				 * 🔴 AST_QUANTUM, so that this thread goes
+				 * to the TAIL of its run queue, as the
+				 * thread_block_reason() below puts it when
+				 * there is no hint (#889).  It gave the rest
+				 * of its quantum away; with reason 0,
+				 * thread_dispatch() took it for a thread
+				 * preempted by a better one and put it at the
+				 * HEAD.  At one processor a thread that hands
+				 * off to a spinner in a loop was then always
+				 * the next to run when the spinner's quantum
+				 * ended, and every other thread at its
+				 * priority waited for ever: act_test [48],
+				 * whose killer never came back to end the
+				 * spinner, stopped a boot of entry 37 at
+				 * -smp 1 under TCG for 20 minutes.
+				 */
+				thread_run((void(*)(void))SAFE_THR_DEPRESS,
+					   thread, AST_QUANTUM);
+
+				did_handoff = 1;
+			} else {
+				thread_unlock(thread);
+				splx(s);
 			}
 			if (!did_handoff) {
-				act_unlock_thread(thr_act);
-				act_deallocate(thr_act);
+				thread_mutex_unlock(thread);
+				thread_deallocate(thread);
 			}
 	    }
     }
@@ -617,35 +613,29 @@ thread_depress_timeout(
  */
 kern_return_t
 thread_depress_abort(
-	register thread_act_t	thr_act)
+	register thread_t	thread)
 {
     kern_return_t		kr;
-    thread_t			thread;
 
-    if (thr_act == THR_ACT_NULL)
+    if (thread == THREAD_NULL)
 	return(KERN_INVALID_ARGUMENT);
-    thread = act_lock_thread(thr_act);
+    thread_mutex_lock(thread);
 
     /* if activation is terminating, this operation is not meaningful */
-    if (!thr_act->active) {
-	act_unlock_thread(thr_act);
+    if (!thread->active) {
+	thread_mutex_unlock(thread);
 	return(KERN_TERMINATED);
     }
 
-    if (thread == THREAD_NULL) {
-	act_unlock_thread(thr_act);
-	return(KERN_INVALID_ARGUMENT);
-    }
-
     kr = thread_depress_abort_fast(thread);
-    act_unlock_thread(thr_act);
+    thread_mutex_unlock(thread);
     return(kr);
 }
 
 /*
  * Actually abort depressed priority of thread.
  *
- * Called with the thread's act_lock() held.
+ * Called with the thread's thread_mutex_lock() held.
  */
 kern_return_t
 thread_depress_abort_fast(

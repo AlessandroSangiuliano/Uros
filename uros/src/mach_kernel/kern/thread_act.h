@@ -126,76 +126,47 @@ extern unsigned int watchacts;	/* debug printf trigger */
 typedef struct ReturnHandler {
 	struct ReturnHandler *next;
 	void (*handler)(struct ReturnHandler *rh,
-				struct thread_shuttle *thr_act);
+				struct thread *thread);
 } ReturnHandler;
-
-#define THR_ACT_NULL ((thread_act_t)0)
 
 /* Exported to world */
 
-extern kern_return_t	act_get_state(thread_act_t, int, thread_state_t,
+extern kern_return_t	act_get_state(thread_t, int, thread_state_t,
 				mach_msg_type_number_t *);
-extern kern_return_t	act_set_state(thread_act_t, int, thread_state_t,
+extern kern_return_t	act_set_state(thread_t, int, thread_state_t,
 				mach_msg_type_number_t);
-extern kern_return_t	act_disable_task_locked(thread_act_t);
-extern kern_return_t	thread_abort(thread_act_t);
-extern kern_return_t	thread_abort_safely(thread_act_t);
-extern void		thread_release(thread_act_t);
-extern kern_return_t	thread_resume(thread_act_t);
-extern kern_return_t	thread_suspend(thread_act_t);
-extern kern_return_t	thread_terminate(thread_act_t);
+extern kern_return_t	act_disable_task_locked(thread_t);
+extern kern_return_t	thread_abort(thread_t);
+extern kern_return_t	thread_abort_safely(thread_t);
+extern void		thread_release(thread_t);
+extern kern_return_t	thread_resume(thread_t);
+extern kern_return_t	thread_suspend(thread_t);
+extern kern_return_t	thread_terminate(thread_t);
 
 /* Following are exported only to mach_host code */
-extern kern_return_t	thread_dowait(thread_act_t, boolean_t);
-extern void		thread_hold(thread_act_t);
+extern kern_return_t	thread_dowait(thread_t, boolean_t);
+extern void		thread_hold(thread_t);
 
-#define	act_lock_init(thr_act)	mutex_init(&(thr_act)->mutex, ETAP_THREAD_ACT)
-#define	act_lock(thr_act)	mutex_lock(&(thr_act)->mutex)
-#define	act_lock_try(thr_act)	mutex_try(&(thr_act)->mutex)
-#define	act_unlock(thr_act)	mutex_unlock(&(thr_act)->mutex)
-
-/*
- * A reference to an activation is one to its thread, whose count is the only
- * one (kern/thread.c, "A thread's references").  MIG's stubs hand both a null
- * activation, for a port that names none.
- */
-extern void		thread_reference(struct thread_shuttle *);
-extern void		thread_deallocate(struct thread_shuttle *);
-
-static __inline__ void
-act_reference(thread_act_t thr_act)
-{
-	if (thr_act != THR_ACT_NULL)
-		thread_reference(thr_act);
-}
-
-static __inline__ void
-act_deallocate(thread_act_t thr_act)
-{
-	if (thr_act != THR_ACT_NULL)
-		thread_deallocate(thr_act);
-}
-
-extern kern_return_t	thread_get_special_port(thread_act_t, int,
+extern kern_return_t	thread_get_special_port(thread_t, int,
 					ipc_port_t *);
-extern kern_return_t	thread_set_special_port(thread_act_t, int,
+extern kern_return_t	thread_set_special_port(thread_t, int,
 					ipc_port_t);
-extern void		install_special_handler(thread_act_t);
+extern void		install_special_handler(thread_t);
 extern void		act_execute_returnhandlers(void);
-extern void		act_setup(thread_act_t, struct task *);
-extern void		act_teardown(thread_act_t);
+extern void		act_setup(thread_t, struct task *);
+extern void		act_teardown(thread_t);
 
 /* machine-dependent functions */
 extern void		act_machine_init(void);
-extern kern_return_t	act_machine_create(struct task *, thread_act_t);
-extern void		act_machine_destroy(thread_act_t);
-extern kern_return_t	act_machine_set_state(thread_act_t,
+extern kern_return_t	act_machine_create(struct task *, thread_t);
+extern void		act_machine_destroy(thread_t);
+extern kern_return_t	act_machine_set_state(thread_t,
 					thread_flavor_t, thread_state_t,
 					mach_msg_type_number_t );
-extern kern_return_t	act_machine_get_state(thread_act_t,
+extern kern_return_t	act_machine_get_state(thread_t,
 					thread_flavor_t, thread_state_t,
 					mach_msg_type_number_t *);
-extern void		act_machine_switch_pcb(thread_act_t);
-extern int		dump_act(thread_act_t);	/* debugging */
+extern void		act_machine_switch_pcb(thread_t);
+extern int		dump_act(thread_t);	/* debugging */
 
 #endif /* _KERN_THREAD_ACT_H_ */

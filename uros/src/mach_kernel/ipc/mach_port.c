@@ -1706,7 +1706,7 @@ mach_port_set_attributes(
 kern_return_t
 thread_activation_create(task_t task, mach_port_t name,
                          vm_offset_t user_stack, vm_size_t stack_size, 
-			 thread_act_t *new_act)
+			 thread_t *new_thread)
 {
 	/*
 	 * 🔴 REFUSED, ON EVERY TARGET (#783).  An empty activation was the
@@ -1726,7 +1726,7 @@ thread_activation_create(task_t task, mach_port_t name,
 	(void) name;
 	(void) user_stack;
 	(void) stack_size;
-	(void) new_act;
+	(void) new_thread;
 	return KERN_NOT_SUPPORTED;
 }
 
