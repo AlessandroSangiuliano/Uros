@@ -191,8 +191,6 @@ void		processor_doaction(
 void		processor_doshutdown(
 			processor_t	processor);
 
-void		action_thread_continue(void);
-
 int		thread_stop_freeze( thread_t, processor_set_t ); 
 
 /*

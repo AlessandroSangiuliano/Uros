@@ -295,7 +295,7 @@ mach_trap_t	mach_trap_table[] = {
 	MACH_TRAP(mach_print, 1),		/* 14 */
 	MACH_TRAP(mach_null, 0),		/* 15 */
 	MACH_TRAP(mach_thread_set_name, 1),	/* 16 */
-	MACH_TRAP_STACK(evc_wait, 1),		/* 17 */
+	MACH_TRAP(evc_wait, 1),		/* 17 */
 	MACH_TRAP(kern_invalid, 0),		/* 18 */
 	MACH_TRAP(kern_invalid, 0),		/* 19 */
 	MACH_TRAP(kern_invalid, 0),		/* 20 obs. msg_send_trap */
@@ -310,15 +310,14 @@ mach_trap_t	mach_trap_table[] = {
 	MACH_TRAP(mach_host_self, 0),		/* 29 */
 	MACH_TRAP(syscall_vm_read_overwrite, 5),	/* 30 */
 	MACH_TRAP(syscall_vm_write, 4),			/* 31 */
-	MACH_TRAP_STACK(mach_msg_overwrite_trap, 9),	/* 32 */
+	MACH_TRAP(mach_msg_overwrite_trap, 9),	/* 32 */
 	/*
 	 * ⚠️ 33 was reserved for task_by_pid and is taken (#469).  Reserved
 	 * since 1990 for a call that never arrived, and a trap number is not
 	 * a thing to leave empty out of politeness to a plan nobody is
-	 * carrying out.  MACH_TRAP_STACK because it is an entry into
-	 * mach_msg_overwrite_trap, which may discard its kernel stack.
+	 * carrying out.
 	 */
-	MACH_TRAP_STACK(urmach_msg, 6),	/* 33 */
+	MACH_TRAP(urmach_msg, 6),	/* 33 */
 	MACH_TRAP(kern_invalid, 0),		/* 34 rsvd for pid_by_task */
 	/*
 	 * 🔴 35 and 36 were OSF's thread-migration RPC, mach_rpc_trap and
@@ -382,11 +381,11 @@ mach_trap_t	mach_trap_table[] = {
 	MACH_TRAP(null_port, 0),		/* 56 */
 	MACH_TRAP(not_implemented, 0),		/* 57 */
 	MACH_TRAP(not_implemented, 0),		/* 58 */
- 	MACH_TRAP_STACK(swtch_pri, 1),		/* 59 */
+ 	MACH_TRAP(swtch_pri, 1),		/* 59 */
 
-	MACH_TRAP_STACK(swtch, 0),		/* 60 */
-	MACH_TRAP_STACK(syscall_thread_switch, 3),	/* 61 */
-	MACH_TRAP_STACK(clock_sleep_trap, 5),	/* 62 */
+	MACH_TRAP(swtch, 0),		/* 60 */
+	MACH_TRAP(syscall_thread_switch, 3),	/* 61 */
+	MACH_TRAP(clock_sleep_trap, 5),	/* 62 */
 	MACH_TRAP(syscall_task_create, 5),		/* 63 */
 	MACH_TRAP(syscall_vm_map, 11),			/* 64 */
 	MACH_TRAP(syscall_vm_allocate, 4),		/* 65 */

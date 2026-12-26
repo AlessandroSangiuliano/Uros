@@ -133,7 +133,6 @@ extern void		log_thread_action (char *, long, long, long);
 #endif
 
 extern void		io_done_queue_add(io_done_queue_t queue, io_req_t ior);
-extern void		io_done_thread_continue(void);
 extern void		ds_no_senders(
 				ipc_port_t	dev_port);
 

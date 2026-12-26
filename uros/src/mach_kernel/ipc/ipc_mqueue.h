@@ -110,8 +110,6 @@ typedef struct ipc_mqueue {
 #define	imq_unlock(mq)		mutex_unlock(&(mq)->imq_lock_data)
 #define	imq_lock_addr(mq)	(mutex_lock_addr((mq)->imq_lock_data))
 
-#define	IMQ_NULL_CONTINUE	((void (*)(void)) 0)
-
 /*
  * Exported interfaces
  */

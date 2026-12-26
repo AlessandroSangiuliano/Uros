@@ -1736,9 +1736,8 @@ arm_seven_suspend_in_page_faults(void)
  * ----------------------------------------------------------------
  *
  * The same promise, broken the other way.  A thread that only spins leaves the
- * processor at a tick, from ring 3, blocked inside ast_taken() -- whose
- * SAFE_EXCEPTION_RETURN is a sentinel and not a continuation, so the thread
- * resumes right there.  A thread_suspend() issued while it was off the
+ * processor at a tick, from ring 3, blocked inside ast_taken(), and resumes
+ * right there.  A thread_suspend() issued while it was off the
  * processor is set on its processor when it comes back, and x86-64 took ASTs
  * once on that return where i386 loops back into the check: the thread spun
  * on to the next tick.

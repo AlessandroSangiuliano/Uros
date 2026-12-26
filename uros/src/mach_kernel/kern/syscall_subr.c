@@ -435,8 +435,7 @@ syscall_thread_switch(
      * that was the only thing left to wake it.  The thread keeps running,
      * marked asleep, until the first AST after that: i386_astintr ->
      * ast_taken -> thread_block_reason then parks it for good, with
-     * wait_event == NO_EVENT and no continuation, so nothing can ever wake
-     * it again.
+     * wait_event == NO_EVENT, so nothing can ever wake it again.
      *
      * That is the late wedge of #460.  It struck at a different test every
      * time because the park happens wherever the next AST lands, not where

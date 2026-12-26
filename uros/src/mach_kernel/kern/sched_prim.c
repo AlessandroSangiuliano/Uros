@@ -380,7 +380,6 @@ int		run_queue_enqueue(
 			boolean_t	tail);
 
 void		idle_thread_continue(void);
-void		sched_thread_continue(void);
 void		do_thread_scan(void);
 static void	do_runq_scan(
 			run_queue_t	runq,

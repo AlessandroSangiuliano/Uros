@@ -295,8 +295,6 @@ extern kern_return_t vm_fault_wire_fast(
 				vm_offset_t	va,
 				vm_map_entry_t	entry);
 
-extern void vm_fault_continue(void);
-
 extern void vm_fault_copy_cleanup(
 				vm_page_t	page,
 				vm_page_t	top_page);

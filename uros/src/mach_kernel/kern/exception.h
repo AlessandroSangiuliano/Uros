@@ -35,15 +35,6 @@ extern void exception(
 	exception_data_t	code,
 	mach_msg_type_number_t	codeCnt);
 
-/* Continue after blocking for an exception */
-extern void exception_raise_continue(void);
-
-/* Special-purpose fast continuation for exceptions */
-extern void exception_raise_continue_fast(
-	ipc_port_t		reply_port,
-	ipc_kmsg_t		kmsg,
-	mach_msg_type_number_t	codeCnt	);
-
 /*
  * These must be implemented in machine dependent code
  */

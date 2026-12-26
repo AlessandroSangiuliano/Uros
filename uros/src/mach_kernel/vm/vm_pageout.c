@@ -385,7 +385,6 @@
 /*
  * Forward declarations for internal routines.
  */
-extern void vm_pageout_continue(void);
 extern void vm_pageout_scan(void);
 extern void vm_pageout_throttle(vm_page_t m);
 extern vm_page_t vm_pageout_cluster_page(
@@ -1647,10 +1646,6 @@ vm_pageout_scan(void)
 			thread_will_wait_with_timeout(current_thread(), msecs);
 			counter(c_vm_pageout_scan_block++);
 
-			/*
-			 *	Unfortunately, we don't have call_continuation
-			 *	so we can't rely on tail-recursion.
-			 */
 			thread_block();
 			thread_timer_cancel(current_thread());
 			vm_pageout_scan_continue();

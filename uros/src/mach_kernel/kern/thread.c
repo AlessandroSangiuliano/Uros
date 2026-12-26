@@ -1355,8 +1355,8 @@ thread_create_in(task_t parent_task, void (*start_pos)(void), boolean_t start,
  * function is given as the thread is made now, and nothing changes it (#1078);
  * what it is to read out of `saved' is still put there in between.
  *
- * The synchronisation this needs was written and then commented out: there is
- * a `thread_dowait()' block sitting disabled in thread_create() below, whose
+ * The synchronisation this needs was written and then commented out: in the
+ * sources this kernel comes from, thread_create() had a disabled block whose
  * whole job was to wait for the new thread to park before returning.
  *
  * Rather than re-enable a wait on every thread creation in the system, the

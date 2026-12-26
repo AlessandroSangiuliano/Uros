@@ -92,7 +92,6 @@ int	CheckTime(
 		tvalspec_t	*clock_time);
 
 void	alarm_thread(void);
-void	alarm_thread_continue(void);
 
 /*
  *	Macros to lock/unlock clock system.
