@@ -1017,6 +1017,8 @@ ds_device_write_batch(mach_port_t device, mach_port_t reply,
  *    more, on either target, and the exception is gone.
  */
 
+static unsigned int	blk_caps_weed(struct blk_handle *h);
+
 kern_return_t
 ds_device_register_dma(mach_port_t device, mach_port_t reply,
 		       mach_msg_type_name_t reply_poly,
@@ -1062,6 +1064,8 @@ ds_device_register_dma(mach_port_t device, mach_port_t reply,
 		if (h->dma_cap[i].cap_id == t.cap_id)
 			break;
 	if (i == h->n_dma_caps) {
+		if (h->n_dma_caps == BLK_HANDLE_DMA_CAPS)
+			i = blk_caps_weed(h);		/* #1196 */
 		if (h->n_dma_caps == BLK_HANDLE_DMA_CAPS)
 			return KERN_NO_SPACE;
 		h->n_dma_caps++;
@@ -1263,6 +1267,64 @@ blk_refusal_is_final(kern_return_t kr)
 	       kr == CAP_ERR_RESOURCE_MISMATCH || kr == KERN_INVALID_ADDRESS;
 }
 
+/* The capabilities of `h' that `drop' names let go of, the others in the order
+ * they were. */
+static void
+blk_caps_drop(struct blk_handle *h, const int *drop)
+{
+	unsigned int	i, kept, n = h->n_dma_caps;
+
+	for (i = 0, kept = 0; i < n; i++) {
+		if (drop[i]) {
+			printf("blk: %s: capability %llu forgotten — the kernel "
+			       "says it is revoked, not genuine, not a buffer's, "
+			       "or its buffer is gone\n", h->part->name,
+			       (unsigned long long)h->dma_cap[i].cap_id);
+			blk_xlate_free(&h->dma_xlate[i]);	/* #537 */
+			h->dropped++;
+			continue;
+		}
+		h->dma_xlate[kept] = h->dma_xlate[i];
+		h->dma_cap[kept++] = h->dma_cap[i];
+	}
+	for (i = kept; i < n; i++) {
+		memset(&h->dma_cap[i], 0, sizeof(h->dma_cap[i]));
+		memset(&h->dma_xlate[i], 0, sizeof(h->dma_xlate[i]));
+	}
+	h->n_dma_caps = kept;
+	h->dma_last = 0;
+}
+
+/*
+ * #1196: a full handle lets go of the capabilities whose buffer is gone, before
+ * it refuses another.  Where the controller is isolated the kernel is asked
+ * nothing for a transfer (#537), so nothing told this server that a client had
+ * freed a buffer, and four that had were a handle's places, for good.  It is
+ * asked for the page at address 0 now, which no buffer has: of a buffer that is
+ * there it says KERN_NO_ACCESS, and of one that is not, or a capability that is
+ * no longer one, what blk_refusal_is_final() knows.  How many are left.
+ */
+static unsigned int
+blk_caps_weed(struct blk_handle *h)
+{
+	struct blk_controller *ctrl = h->part->ctrl;
+	natural_t	bdf = (natural_t)((ctrl->pci_bus << 8) |
+					  (ctrl->pci_slot << 3) |
+					  ctrl->pci_func);
+	int		drop[BLK_HANDLE_DMA_CAPS] = { 0 };
+	vm_address_t	none;
+	unsigned int	i;
+
+	for (i = 0; i < h->n_dma_caps; i++)
+		drop[i] = blk_refusal_is_final(
+			device_dma_map_foreign_op(master_device, bdf, 0,
+						  CAP_OP_DMA_DEVICE_READ,
+						  (char *)&h->dma_cap[i],
+						  sizeof(h->dma_cap[i]), &none));
+	blk_caps_drop(h, drop);
+	return h->n_dma_caps;
+}
+
 /*
  * The address this handle's controller reaches page `pa' at, for a transfer
  * in direction `op' (the device reads the page: CAP_OP_DMA_DEVICE_READ; it
@@ -1283,7 +1345,7 @@ blk_dma_for(struct blk_handle *h, vm_address_t pa, natural_t op,
 	kern_return_t	kr, result = KERN_NO_ACCESS;
 	int		drop[BLK_HANDLE_DMA_CAPS] = { 0 };
 	uint64_t	answered = 0;
-	unsigned int	j, i, n = h->n_dma_caps, kept;
+	unsigned int	j, i, n = h->n_dma_caps;
 
 	h->dma_asked = 0;
 	for (j = 0; j < n; j++) {
@@ -1309,27 +1371,9 @@ blk_dma_for(struct blk_handle *h, vm_address_t pa, natural_t op,
 		}
 	}
 
-	/* Forget the dead ones, keeping the order; find the one that answered. */
-	for (i = 0, kept = 0; i < n; i++) {
-		if (drop[i]) {
-			printf("blk: %s: capability %llu forgotten — the kernel "
-			       "says it is revoked, not genuine, not a buffer's, "
-			       "or its buffer is gone\n", h->part->name,
-			       (unsigned long long)h->dma_cap[i].cap_id);
-			blk_xlate_free(&h->dma_xlate[i]);	/* #537 */
-			h->dropped++;
-			continue;
-		}
-		h->dma_xlate[kept] = h->dma_xlate[i];
-		h->dma_cap[kept++] = h->dma_cap[i];
-	}
-	for (i = kept; i < n; i++) {
-		memset(&h->dma_cap[i], 0, sizeof(h->dma_cap[i]));
-		memset(&h->dma_xlate[i], 0, sizeof(h->dma_xlate[i]));
-	}
-	h->n_dma_caps = kept;
-	h->dma_last = 0;
-	for (i = 0; i < kept; i++)
+	/* Forget the dead ones; find the one that answered. */
+	blk_caps_drop(h, drop);
+	for (i = 0; i < h->n_dma_caps; i++)
 		if (result == KERN_SUCCESS && h->dma_cap[i].cap_id == answered)
 			h->dma_last = i;
 
