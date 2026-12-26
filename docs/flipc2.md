@@ -288,7 +288,7 @@ cannot raise.
 
 | Communication Pattern | Use | Why |
 |----------------------|-----|-----|
-| Single RPC (request + reply) | **Mach IPC** | Direct Thread Switch + continuations make single-roundtrip ~30% faster |
+| Single RPC (request + reply) | **Mach IPC** | One trap on each side, send and receive together, and the sender runs the receiver it wakes (Direct Thread Switch) |
 | Streaming / pipeline | **FLIPC v2** | 19x–150x faster (no kernel traps) |
 | Batching (N ops per frame) | **FLIPC v2** | 60 commands in 0.38 µs vs ~84 µs with Mach |
 | Fire-and-forget notifications | **FLIPC v2** | No reply overhead, no port lookup |

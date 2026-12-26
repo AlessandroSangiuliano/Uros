@@ -767,7 +767,7 @@ resumed in `mach_msg_receive_continue()`. `ipc_mqueue_receive()` passes the
 continuation to `thread_block()`, which invokes it only if the scheduler discards the
 kernel stack — that never happens here. The marks stay there (they are right for the
 case that takes it) but the honest description is "an arm that exists and is not
-taken here".
+taken here". (x86-64 took it from #771, and #1078 took the arm away.)
 
 
 ### And the slow path at four processors costs 3× that at one — the hot path does not

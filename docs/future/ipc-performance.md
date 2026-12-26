@@ -22,87 +22,56 @@ Every round trip involves 2 SYSENTER/SYSEXIT, 2 kmsg allocations, 2 bcopy,
 
 ---
 
-## 1. Continuations — Analysis of the state in the codebase
+## 1. Continuations
 
-### The infrastructure already exists
+**Re-enabled, honoured, and removed.** OSF Mach came with almost all of them
+and with the last step turned off: `thread_block_reason()` kept the
+continuation as a flag and passed zero to the switch. IPC's receive was given a
+real one by #53, on i386, and x86-64's switch honoured it from #771. Since #1078
+no thread has one, on either target: a thread that sleeps keeps its frames and
+wakes up in them, as Linux's and FreeBSD's do.
 
-OSF Mach has an almost complete continuations support, but it is **disabled**:
+### What they were for
 
-- `thread_t.continuation` (kern/thread.h:387) — field for the function pointer
-- `thread_block(continuation)` (kern/sched_prim.c:1632) — accepts a continuation
-- `Switch_context` (i386/cswitch.S:180) — saves the continuation in the thread and
-  supports the resume through `Thread_continue` (cswitch.S:220)
-- `call_continuation` (i386/locore.S:1186) — direct jump to the continuation
-- `ipc_mqueue_receive` (ipc/ipc_mqueue.c:958) — accepts a continuation parameter
+In Draves, Bershad, Rashid and Dean, "Using continuations to implement thread
+management and communication in operating systems" (SOSP 1991), two things:
 
-### How it is neutralized
+- a thread that sleeps gives its kernel stack away, so that a thousand of them
+  use a few;
+- a sender gives its own stack to the receiver it wakes, and neither saves nor
+  restores a frame.
 
-In `thread_block_reason()` (kern/sched_prim.c:1520-1528):
+This section used to estimate 30-50% less latency for a synchronous RPC. Nobody
+had measured it, and here neither of the two happened: a thread keeps its stack
+from its creation to its end, and the stack hand-off was written for x86-64,
+measured on omen's metal and not taken (#772): with 80860 hand-offs a boot a
+null RPC took 2.39 us, where it had taken 2.37. The frames that it saves are in
+the first cache of a processor of today.
 
-```c
-thread->at_safe_point = (int) continuation;   /* saves it as a flag */
-/* ... */
-continuation = (void (*)(void)) 0;            /* ZEROED */
-```
+### What they cost
 
-The continuation is used only as a tag for the "safe point" mechanism
-(safe abort/halt during IPC). Then it is forced to zero. As a consequence
-`thread_invoke` always passes 0 to `switch_context`:
+- **Time.** When #771 honoured them, an inter-task round trip on omen's metal
+  went from 1980 to 2030 ns: 31 of the 50 in the switch, 40-47 cycles for every
+  receive that sleeps, and the rest on the way back to ring 3, where a call that
+  had slept went through its thread's frame. #777 gave 30-47 ns back by saving
+  nothing of a thread that gives its frames up. What was left of it is in
+  `docs/bench/micro-optimizations.md` (#1078).
+- **Two ways to resume**, a fresh frame at the top of the stack and the frames
+  that were saved, with the check that the switch and the thread agreed on
+  which; and two ways out to ring 3 for a system call, by the way it came and
+  through the thread's frame, of which the second has to give back by hand what
+  the first gets from the compiler.
+- **A receive in two halves**, the one that goes to sleep and the one that is
+  called on waking, with what the first knew handed over in the thread's fields.
+- **A thread asleep with no frames**: neither the debugger nor the census could
+  say where it was.
 
-```c
-old_thread = switch_context(old_thread, 0, new_thread);  /* continuation = 0, ALWAYS */
-```
+### What a stack is worth, if there are ever a million threads
 
-In `cswitch.S`, when the continuation is 0, the kernel does the full save
-of the callee-saved registers and of the stack pointer — as if continuations
-did not exist.
-
-Moreover, the value passed by IPC is `SAFE_EXTERNAL_RECEIVE` (= -3), not
-a real function pointer — it is a sentinel for thread_act.c, not an
-executable continuation.
-
-### Why it was disabled
-
-Probable cause: OSF Mach's thread-activation model (thread_shuttle +
-thread_activation split) is more complex than CMU Mach 3.0's. The safe-point
-mechanism checks whether a thread can be interrupted during a receive.
-Implementing real continuations required correctly separating the state
-between shuttle and activation — work that was not completed. That part of the
-cause is gone: a thread is one object again (#1073, #1074).
-
-### What it takes to re-enable them
-
-1. **Do not zero the continuation** in `thread_block_reason` — propagate it
-   all the way to `thread_invoke` → `switch_context` → `Switch_context`
-
-2. **Write `ipc_mqueue_receive_continue()`** — a real function that:
-   - Re-acquires `imq_lock(mqueue)`
-   - Does `reset_timeout_check` if needed
-   - Reads `self->wait_result` and `self->ith_state`
-   - Completes the receive (copyout, seqno, etc.)
-   - Returns to userspace via `return_from_trap`
-
-3. **Pass a real continuation** (not -3) from `mach_msg.c` and `ipc_mig.c`
-
-4. **Handle abort/interrupt** — if a thread with a continuation receives
-   TH_ABORT, the kernel must call the continuation with an error, not do a
-   stack unwind (there is no stack)
-
-### Risks and drawbacks
-
-| Risk | Detail |
-|------|--------|
-| **Debugging** | A thread blocked with a continuation has no kernel stack; backtrace is impossible in DDB and kgdb. db_trace must be extended to show `thread->continuation` |
-| **Timer** | `reset_timeout_check(&self->timer)` after `thread_block` (ipc_mqueue.c:1019) must be replicated in the continuation |
-| **Safe-point interaction** | The at_safe_point mechanism uses the continuation as a flag. Re-enabling it requires separating the two uses |
-| **Subtle regressions** | The post-block code in `ipc_mqueue_receive` (lines 1018-1029) handles wait_result and lock re-acquire; all of it must be replicated without bugs in the continuation |
-| **Test coverage** | Extensive IPC regression tests are needed before and after — the current ipc_bench does not cover timeout, abort, port death |
-
-### Impact estimate
-
-With continuations active on the synchronous IPC path, the switch does not save/restore
-kernel registers and does not keep the stack allocated. Conservative estimate: 30-50%
-reduction of IPC round-trip latency.
+A kernel stack is 16 KiB on x86-64 and most of a sleeping thread's is never
+written. Giving that memory back does not need continuations: an unused page of
+a stack can be one that is not there until it is touched, or be taken back from
+a thread that has slept for long.
 
 ---
 
@@ -314,16 +283,12 @@ This check is the natural hook for the direct switch.
 | # | Optimization | Impact | Complexity | Dependencies |
 |---|---------------|---------|-------------|------------|
 | 1 | kmsg pool | high | low | none |
-| 2 | Continuations (re-enable) | very high | medium-high | safe-point analysis |
-| 3 | Direct thread switch | high | medium | benefits from continuations |
+| 2 | Continuations (removed by #1078, see section 1) | a loss | medium-high | none |
+| 3 | Direct thread switch | high | medium | none |
 | 4 | Port lookup cache (removed by #868, see section 4) | none measured | medium | none |
 | 5 | Zero-copy OOL | medium | high | stable vm_map_copy |
 
-**Suggested sequence**: kmsg pool → continuations → direct switch.
-
-The continuations exist in the code but must be re-enabled with care: the
-safe-point mechanism must be separated, the IPC continuation must be written, and the
-debugging tools (DDB, kgdb) must be extended. It is not work from scratch.
+**Suggested sequence**: kmsg pool → direct switch.
 
 ## Post-optimization target estimate
 
@@ -331,7 +296,7 @@ debugging tools (DDB, kgdb) must be extended. It is not work from scratch.
 |----------------|---------------|
 | Current (baseline) | ~500k |
 | + kmsg pool | ~600k |
-| + continuations | ~1.2M |
+| + continuations (removed by #1078: they made it slower) | ~1.2M |
 | + direct switch | ~2M |
 | + port cache (removed by #868: no gain measured) | ~2.2M |
 
@@ -345,4 +310,5 @@ predictors might give better results.
 - Bershad, B. et al. — "Lightweight Remote Procedure Call" (SOSP 1989)
 - Liedtke, J. — "On Micro-Kernel Construction" (SOSP 1995)
 - OSF Mach: `ipc/ipc_mqueue.c`, `kern/sched_prim.c`, `kern/mach_msg.c`
-- Mach 4 (Utah): continuations implementation in `kern/thread.h`
+- Draves, R., Bershad, B., Rashid, R., Dean, R. — "Using Continuations to
+  Implement Thread Management and Communication in Operating Systems" (SOSP 1991)
