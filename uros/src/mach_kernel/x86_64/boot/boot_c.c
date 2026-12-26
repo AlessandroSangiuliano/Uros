@@ -821,7 +821,7 @@ static void pmap_selftest(void)
  * primitives: enter it read/write and confirm extract finds the frame and a
  * write lands; reprotect read-only and confirm the write bit clears; remove
  * it and confirm extract now finds nothing.  This is the shape the MI side
- * will call.  And ask it to map over the direct map's large leaf, which it
+ * will call.  And ask it to map over a large leaf of the direct map, which it
  * must refuse (#807).
  */
 static void pmap_verbs_selftest(void)
@@ -832,7 +832,7 @@ static void pmap_verbs_selftest(void)
 	volatile uint32_t *page = (volatile uint32_t *)(uintptr_t)va;
 	pt_entry_t *e;
 	uint64_t got;
-	uint64_t size = 0, big = 0;
+	uint64_t leaf, size = 0, big = 0;
 	int rc;
 
 	rc = pmap_enter(k, va, frame, VM_PROT_READ | VM_PROT_WRITE, 0);
@@ -856,33 +856,41 @@ static void pmap_verbs_selftest(void)
 	kputs(got == 0 ? ", gone\r\n" : ", STILL MAPPED — WRONG\r\n");
 
 	/*
-	 * 🔴 And never over a large page (#807).  DIRECT_MAP_BASE is mapped by a
-	 * large leaf, but not necessarily of direct_map_page_size: by now it is
-	 * 2 MiB, because split_selftest() split the leaf over its witness, which
-	 * lies in the first GiB.  So the size is read first, and pmap_enter() must
-	 * refuse the leaf in both of its branches and leave one of that size.  On
-	 * a kernel that takes the leaf away, neither branch comes back to say so:
-	 * pmap_forget() drops the kernel pmap's resident count for a leaf it never
-	 * counted, the count is zero at this point of the boot, and the machine
-	 * stops there naming the address -- measured, in
-	 * ablations/807-pmap-enter-takes-the-leaf.  And with no large leaf there,
-	 * nothing is asked: the unmapping branch would take a real mapping away.
+	 * 🔴 And never over a large page (#807).  The first large leaf of the
+	 * direct map is asked about, which need not be the one at its base:
+	 * split_selftest() has split the leaf over its witness, a 1 GiB one into
+	 * 2 MiB ones, or, on a processor without 1 GiB pages, a 2 MiB one into
+	 * 4 KiB ones, and that is the base's where the witness lies in the first
+	 * 2 MiB (#942).  Its size is read first, and pmap_enter() must refuse it
+	 * in both of its branches and leave one of that size.  On a kernel that
+	 * takes the leaf away, neither branch comes back to say so: pmap_forget()
+	 * drops the kernel pmap's resident count for a leaf it never counted, the
+	 * count is zero at this point of the boot, and the machine stops there
+	 * naming the address -- measured, in
+	 * ablations/807-pmap-enter-takes-the-leaf.  And with no large leaf in the
+	 * direct map nothing is asked: the unmapping branch would take a real
+	 * mapping away.
 	 */
-	e = pmap_walk(k->root_pa, DIRECT_MAP_BASE, &big);
-	if (e == PT_ENTRY_NULL || big <= PAGE_SIZE_4K) {
-		kputs("UrMach x86-64: no large leaf at the direct map's base to "
-		      "ask pmap_enter() about, WRONG\r\n");
+	for (leaf = DIRECT_MAP_BASE;
+	     leaf < DIRECT_MAP_BASE + direct_map_covered; leaf += PAGE_SIZE_2M) {
+		e = pmap_walk(k->root_pa, leaf, &big);
+		if (e != PT_ENTRY_NULL && big > PAGE_SIZE_4K)
+			break;
+	}
+	if (leaf >= DIRECT_MAP_BASE + direct_map_covered) {
+		kputs("UrMach x86-64: the direct map has no large leaf to ask "
+		      "pmap_enter() about -- NOT ASKED (#942)\r\n");
 	} else {
-		rc = pmap_enter(k, DIRECT_MAP_BASE, frame, VM_PROT_NONE, 0);
-		kputs("UrMach x86-64: pmap_enter NONE over the ");
+		rc = pmap_enter(k, leaf, frame, VM_PROT_NONE, 0);
+		kputs("UrMach x86-64: pmap_enter NONE over the direct map's ");
 		kputdec(big / 1024);
-		kputs(" KiB leaf at the direct map's base -> ");
-		kputs(rc == PMAP_MAP_BLOCKED ? "refused\r\n"
-					     : "not refused, WRONG\r\n");
+		kputs(" KiB leaf at ");
+		kputhex64(leaf);
+		kputs(rc == PMAP_MAP_BLOCKED ? " -> refused\r\n"
+					     : " -> not refused, WRONG\r\n");
 
-		rc = pmap_enter(k, DIRECT_MAP_BASE, frame,
-				VM_PROT_READ | VM_PROT_WRITE, 0);
-		e = pmap_walk(k->root_pa, DIRECT_MAP_BASE, &size);
+		rc = pmap_enter(k, leaf, frame, VM_PROT_READ | VM_PROT_WRITE, 0);
+		e = pmap_walk(k->root_pa, leaf, &size);
 		kputs("UrMach x86-64: pmap_enter RW over it -> ");
 		kputs(rc == PMAP_MAP_BLOCKED ? "refused" : "not refused");
 		kputs(", the leaf there now ");
