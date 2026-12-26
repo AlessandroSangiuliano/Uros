@@ -10,7 +10,7 @@ Expect: act_test: \[62\] round [0-9]+: .* WRONG \(#1192\)
 diff --git a/uros/src/mach_kernel/kern/sched_prim.c b/uros/src/mach_kernel/kern/sched_prim.c
 --- a/uros/src/mach_kernel/kern/sched_prim.c
 +++ b/uros/src/mach_kernel/kern/sched_prim.c
-@@ -1196,7 +1196,7 @@ thread_stop( thread_t thread )
+@@ -1202,7 +1202,7 @@ thread_stop( thread_t thread )
  
  	wake_lock_two(self, thread);
  

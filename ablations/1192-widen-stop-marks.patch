@@ -1,17 +1,61 @@
 Kind: widen
 Issue: #1192
-Holds open: the 20 us between thread_stop()'s look at the marks of the two threads, its own and its target's, and the mark it sets -- with the wake locks of both held, so that on a good tree neither mark can come between.
+Holds open: what lies between thread_stop()'s look at the marks of the two threads, its own and its target's, and the mark it sets, until some processor is there to stop this thread in its turn, 500 naps of 1 us at most -- with the wake locks of both held, so that on a good tree neither mark can come between.  It held 20 us before, and one boot of two under KVM on a machine's slower cores went by without two threads meeting: one that has just been let go takes longer than that to run again
 Run: --entry 14 600 -smp 4
 Premise: none -- its hold is on the path of every stop, and act_test's own lines say that threads were stopped
 
 diff --git a/uros/src/mach_kernel/kern/sched_prim.c b/uros/src/mach_kernel/kern/sched_prim.c
 --- a/uros/src/mach_kernel/kern/sched_prim.c
 +++ b/uros/src/mach_kernel/kern/sched_prim.c
-@@ -1211,6 +1211,7 @@ thread_stop( thread_t thread )
+@@ -1129,6 +1129,9 @@ assert_wait_first(
+ 	__assert_wait(event, interruptible, TRUE);
+ }
+ 
++/* 1192-widen-stop-marks: whom each processor is in thread_stop() for */
++static thread_t volatile	stops[NCPUS];
++
+ /*
+  * The wake locks of two threads, the one at the lower address first.
+  */
+@@ -1138,6 +1141,7 @@ wake_lock_two(
+ 	thread_t	b)
+ {
+ 	assert(a != b);
++	stops[cpu_number()] = b;	/* 1192-widen-stop-marks */
+ 	wake_lock(a < b ? a : b);
+ 	wake_lock(a < b ? b : a);
+ }
+@@ -1147,6 +1151,7 @@ wake_unlock_two(
+ 	thread_t	a,
+ 	thread_t	b)
+ {
++	stops[cpu_number()] = THREAD_NULL;	/* 1192-widen-stop-marks */
+ 	wake_unlock(a);
+ 	wake_unlock(b);
+ }
+@@ -1193,6 +1198,7 @@ thread_stop( thread_t thread )
+ {
+ 	thread_t	self = current_thread();
+ 	spl_t		s = splsched();
++	int		cpu, naps;
+ 
+ 	wake_lock_two(self, thread);
+ 
+@@ -1211,6 +1217,17 @@ thread_stop( thread_t thread )
  		s = splsched();
  		wake_lock_two(self, thread);
  	}
-+	delay(20);	/* 1192-widen-stop-marks: both looked at, none set yet */
++	/*
++	 * 1192-widen-stop-marks: both looked at, none marked yet.  Go on when
++	 * some processor is here to stop this thread in its turn.
++	 */
++	for (naps = 0; naps < 500; naps++) {
++		for (cpu = 0; cpu < NCPUS && stops[cpu] != self; cpu++)
++			continue;
++		if (cpu < NCPUS)
++			break;
++		delay(1);
++	}
  	thread_lock(thread);
  	thread->state |= TH_SUSP;
  	thread_unlock(thread);
