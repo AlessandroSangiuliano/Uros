@@ -312,13 +312,26 @@ thread_terminate(
  *	suspends is maintained.
  *
  *	Called with thread_mutex_lock()'s lock held.  Returns same way.
+ *
+ * 🔴 THE AST FIRST, AND THEN THE COUNT (#1203).
+ *
+ * The kernel preempts between the two.  They came the other way round, and a
+ * thread that had the processor there, asked to stop by its count and told by
+ * nothing, went back to ring 3 until whoever was asking had it again: at one
+ * processor return_ast_check() said WRONG of it, as of a stop that was lost.
+ * One that finds its AST there goes into special_handler(), and waits for the
+ * mutex that is held here before it reads the count.
  */
 void
 thread_hold(
 	register thread_t	thread)
 {
-	if (thread->suspend_count++ == 0) {
+	boolean_t	first = thread->suspend_count == 0;
+
+	if (first)
 		install_special_handler(thread);
+	thread->suspend_count++;
+	if (first) {
 #if	WAKER_TRACK
 		thread->hold_from = __builtin_return_address(0);	/* #925 */
 #endif
@@ -345,6 +358,8 @@ kern_return_t
 thread_suspend(
 	register thread_t	thread)
 {
+	boolean_t	first;
+
 	if (thread == THREAD_NULL) {
 		return(KERN_INVALID_ARGUMENT);
 	}
@@ -353,9 +368,12 @@ thread_suspend(
 		thread_mutex_unlock(thread);
 		return(KERN_TERMINATED);
 	}
-	if (thread->user_stop_count++ == 0 &&
-		thread->suspend_count++ == 0 ) {
-		install_special_handler(thread);
+	first = thread->user_stop_count == 0 && thread->suspend_count == 0;
+	if (first)
+		install_special_handler(thread);	/* as thread_hold() */
+	if (thread->user_stop_count++ == 0)
+		thread->suspend_count++;
+	if (first) {
 		/*
 		 * #603: the faults it has resolved so far, noted once the stop
 		 * is SET -- install_special_handler() has put AST_APC on the

@@ -1430,7 +1430,8 @@ static int			return_ast_read_on, return_ast_left_on;
  * back to ring 3 and runs.  act_test [8] counted a spinner turning for a tick
  * inside thread_suspend() once in about 85,000 boots at one processor, and
  * #617's line was not in that boot's log.  At one processor nothing can raise
- * the count under this check, interrupts being off; at more, another
+ * the count under this check, interrupts being off, and whoever raised it
+ * before had set the AST first (#1203); at more, another
  * processor's thread_suspend() can, with its interrupt still to come, and the
  * count is said apart.  A development kernel's, the guard of the class; a
  * release kernel has none (#1067).
