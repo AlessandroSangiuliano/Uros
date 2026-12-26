@@ -1,0 +1,52 @@
+Kind: widen
+Issue: #1123
+Holds open: the time in which "/"'s FLIPC endpoint has no place for one client more -- a thread of mount_test's takes what places there are just before [35] connects, and gives them back 500 ms after; a child of musl_test's that reads a file has the last one for some 10 ms
+Premise: mount_test: \[35\] "/"'s FLIPC endpoint had no place for one more, [1-9][0-9]* times 10 ms apart, and then answered 0
+
+diff --git a/uros/src/tests/mount_test/mount_test.c b/uros/src/tests/mount_test/mount_test.c
+--- a/uros/src/tests/mount_test/mount_test.c
++++ b/uros/src/tests/mount_test/mount_test.c
+@@ -1288,6 +1288,28 @@ mt715_alive(mach_port_t root)
+ 	return fs_stat(root, MT715_FILE, &st) == KERN_SUCCESS;
+ }
+ 
++/* The endpoint's free places, taken, and given back 500 ms after. */
++static mach_port_t	widen_ep;
++static volatile int	widen_full;
++
++static void *
++widen_take_places(void *arg)
++{
++	flipc2_channel_t	fwd[4], rev[4];
++	int			n = 0;
++
++	(void)arg;
++	while (n < 4 &&
++	       flipc2_endpoint_connect_port(widen_ep, MT715_CHANNEL, MT715_RING,
++					    &fwd[n], &rev[n]) == FLIPC2_SUCCESS)
++		n++;
++	widen_full = 1;
++	thread_switch(MACH_PORT_NULL, SWITCH_OPTION_WAIT, 500);
++	while (n-- > 0)
++		(void)flipc2_endpoint_disconnect(fwd[n], rev[n]);
++	return NULL;
++}
++
+ static void
+ mt_flipc_bounds_arms(mach_port_t root, int have_root)
+ {
+@@ -1344,6 +1366,14 @@ mt_flipc_bounds_arms(mach_port_t root, i
+ 		 * the places by now, and a child of musl_test's that reads a
+ 		 * file has the fourth until it ends: it is waited for (#1123).
+ 		 */
++		pthread_t holder;
++
++		widen_ep = ep;
++		if (pthread_create(&holder, NULL, widen_take_places, NULL) == 0) {
++			(void)pthread_detach(holder);
++			while (!widen_full)
++				thread_switch(MACH_PORT_NULL, SWITCH_OPTION_WAIT, 10);
++		}
+ 		for (full = 0; full < MT715_PLACE; full++) {
+ 			con = flipc2_endpoint_connect_port(ep, MT715_CHANNEL,
+ 							   MT715_RING, &fwd,
