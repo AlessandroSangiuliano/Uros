@@ -5592,6 +5592,52 @@ a_revoked_translation_is_refused(mach_port_t device_port, mach_port_t part_port,
 }
 
 /*
+ * [66] A page that the disk read into comes back when it is freed (#1196).
+ * Where no engine stands between the controller and memory, the kernel keeps a
+ * freed page that was lent to the disk until the block server has said that the
+ * controller is done with it, and meanwhile it counts among those its owner may
+ * have.  So more pages than a task may have at once are lent, read into and
+ * freed, one after another: a block server that does not answer leaves this
+ * task without one part of the way.  Where an engine does stand there each
+ * comes back by itself, and none is refused either.
+ */
+#define CT66_PAGES	24		/* a task may have 16 */
+
+static int
+pages_lent_to_the_disk_come_back(mach_port_t device_port, mach_port_t part_port,
+                                 const char *name)
+{
+    mach_port_t    h = b2_open(part_port, name);
+    struct b2_page r;
+    kern_return_t  kr = h == MACH_PORT_NULL ? KERN_FAILURE : KERN_SUCCESS;
+    unsigned       magic, n;
+    int            intact, given = 1;
+
+    for (n = 0; kr == KERN_SUCCESS && given && n < CT66_PAGES; n++) {
+        given = b2_alloc(device_port, &r);
+        if (!given)
+            break;
+        kr = b2_hand(h, r.region, RESOURCE_DMA_BUFFER);
+        if (kr == KERN_SUCCESS)
+            kr = b2_read(h, &r, &magic, &intact);
+        b2_free(device_port, &r);
+    }
+    b2_close(h);
+    if (kr != KERN_SUCCESS || !given) {
+        printf("cap_test: [66] WRONG — %s: after %u pages lent to it, read into "
+               "and freed, %s (kr=%d) (#1196)\n", name, n, !given
+               ? "no more is given to this task: the block server has not said "
+                 "that the disk is done with them" : "one was not read into",
+               (int)kr);
+        return 0;
+    }
+    printf("cap_test: [66] %s: %u pages lent to it, read into and freed one "
+           "after another, and none refused to this task, which may have 16 at "
+           "once (#1196)\n", name, n);
+    return 1;
+}
+
+/*
  * ── [27] A handle moves data only the way it was opened (#614) ─────────────
  *
  * A read-only block capability opens D_READ, and the same capability is
@@ -8699,6 +8745,8 @@ main(int argc, char **argv)
             if (tport != MACH_PORT_NULL && tport != p)
                 (void)mach_port_deallocate(mach_task_self(), tport);
         }
+        if (!pages_lent_to_the_disk_come_back(device_port, p, candidates[i]))
+            pass = 0;			/* #1196 */
         /* #537 step 3: on the controller behind the IOMMU, whichever is first. */
         if (strcmp(candidates[i], "ahci0a") == 0 &&
             !a_revoked_translation_is_refused(device_port, p, candidates[i]))
