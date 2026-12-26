@@ -45,26 +45,6 @@ uint64_t percpu_user_returns(void)
 	return n;
 }
 
-/*
- * #771: the census's three counts of returns through a thread's frame, summed
- * the way percpu_user_returns() sums its own.
- */
-void percpu_frame_returns(uint64_t *sysrets, uint64_t *iretqs,
-			  uint64_t *syscalls)
-{
-	*sysrets = *iretqs = *syscalls = 0;
-	for (int i = 0; i < NCPUS; i++) {
-		struct percpu *p;
-
-		if (!machine_slot[i].is_cpu || !machine_slot[i].running)
-			continue;
-		p = (struct percpu *)(uintptr_t)percpu_va((uint32_t) i);
-		*sysrets += p->frame_sysrets;
-		*iretqs += p->frame_iretqs;
-		*syscalls += p->frame_syscalls;
-	}
-}
-
 void percpu_alloc(uint32_t cpu_id)
 {
 	uint64_t va = percpu_va(cpu_id);
@@ -337,20 +317,6 @@ syscall_profile_return_cycles(uint64_t *cycles, uint64_t *count)
 	disable_preemption();
 	*cycles = percpu()->syscall_ret_cycles;
 	*count  = percpu()->syscall_ret_count;
-	enable_preemption();
-}
-
-/*
- * And what the way out through the frame has cost it, for the system calls
- * that slept (#777): the other half of the returns since #771, read the same
- * way.
- */
-void
-syscall_profile_frame_return_cycles(uint64_t *cycles, uint64_t *count)
-{
-	disable_preemption();
-	*cycles = percpu()->frame_ret_cycles;
-	*count  = percpu()->frame_ret_count;
 	enable_preemption();
 }
 #endif	/* SYSCALL_PROFILE */

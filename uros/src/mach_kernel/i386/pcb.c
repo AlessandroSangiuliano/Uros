@@ -1011,18 +1011,6 @@ act_machine_get_state(
 }
 
 /*
- * Alter the thread`s state so that a following thread_exception_return
- * will make the thread return 'retval' from a syscall.
- */
-void
-thread_set_syscall_return(
-	thread_t	thread,
-	kern_return_t	retval)
-{
-	thread->mact.pcb->iss.eax = retval;
-}
-
-/*
  * Initialize the machine-dependent state for a new thread.
  */
 kern_return_t

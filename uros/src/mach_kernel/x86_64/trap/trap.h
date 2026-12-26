@@ -193,12 +193,8 @@ _Static_assert(TF_R13    == __builtin_offsetof(struct trap_frame, r13),
 	       "TF_R13 and struct trap_frame disagree");
 _Static_assert(TF_R12    == __builtin_offsetof(struct trap_frame, r12),
 	       "TF_R12 and struct trap_frame disagree");
-_Static_assert(TF_R11    == __builtin_offsetof(struct trap_frame, r11),
-	       "TF_R11 and struct trap_frame disagree");
 _Static_assert(TF_RBP    == __builtin_offsetof(struct trap_frame, rbp),
 	       "TF_RBP and struct trap_frame disagree");
-_Static_assert(TF_RCX    == __builtin_offsetof(struct trap_frame, rcx),
-	       "TF_RCX and struct trap_frame disagree");
 _Static_assert(TF_RBX    == __builtin_offsetof(struct trap_frame, rbx),
 	       "TF_RBX and struct trap_frame disagree");
 _Static_assert(TF_VECTOR == __builtin_offsetof(struct trap_frame, vector),
@@ -213,8 +209,6 @@ _Static_assert(TF_RSP    == __builtin_offsetof(struct trap_frame, rsp),
 	       "TF_RSP and struct trap_frame disagree");
 _Static_assert(TF_SS     == __builtin_offsetof(struct trap_frame, ss),
 	       "TF_SS and struct trap_frame disagree");
-_Static_assert(TF_VECTOR_SLEPT > 255,
-	       "TF_VECTOR_SLEPT is a vector a gate could push (#771)");
 
 /*
  * Interrupt stack table slots, numbered as the gate field is: 1 to 7, with

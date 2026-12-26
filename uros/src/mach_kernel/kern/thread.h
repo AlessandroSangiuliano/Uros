@@ -1058,9 +1058,6 @@ extern void thread_machine_set_current(
 extern kern_return_t	thread_machine_create(	/* with its first frame */
 				thread_t thread,
 				void (*start_pos)(void));
-extern void		thread_set_syscall_return(
-				thread_t		thread,
-				kern_return_t		retval);
 extern void		thread_machine_destroy(
 				thread_t thread );
 extern void		thread_machine_flush(

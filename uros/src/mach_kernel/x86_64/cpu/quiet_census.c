@@ -868,36 +868,6 @@ quiet_fpu_areas_so_far(int periodic)
 static void quiet_handoff_so_far(int periodic);
 
 /*
- * #771: which way the returns through a thread's frame went (cpu/percpu.h).
- *
- * A system call that slept with a continuation leaves through its frame, and
- * by SYSRET unless something has moved it there or set TF: the syscall entry
- * keeps rcx and r11 for exactly the test the tail makes.  So calls having
- * left that way with none by SYSRET means one of the two halves is gone --
- * the stores or the test -- and nothing else would say it: iretq hands back
- * the same registers, and only a measurement sees the difference, which is
- * how this was found.  Both counts are made at the instruction that leaves,
- * so a call still on its way is in neither.  With each report as the machine
- * goes idle, for the reason quiet_stacks_so_far() gives.
- */
-static void
-quiet_frame_returns_so_far(int periodic)
-{
-	uint64_t	sysrets, iretqs, syscalls;
-
-	percpu_frame_returns(&sysrets, &iretqs, &syscalls);
-	printf_log_only_if(periodic && !(syscalls != 0 && sysrets == 0),
-	       "quiet_census: returns to ring 3 through a thread's frame: %llu "
-	       "by SYSRET, %llu by iretq; %llu were system calls that slept%s "
-	       "(#771)\n",
-	       (unsigned long long) sysrets, (unsigned long long) iretqs,
-	       (unsigned long long) syscalls,
-	       syscalls == 0 ? " -- none yet" :
-	       sysrets == 0 ? " -- WRONG, none of them left by SYSRET" :
-	       " -- SYSRET taken");
-}
-
-/*
  * #738: what the wakeups of idle processors found since boot, by what the
  * waker's exchange read in the target's word -- halted, and knocked with an
  * IPI; polling or in MWAIT, and woken by the store alone; not yet waiting; or
@@ -1165,7 +1135,6 @@ quiet_census_pass(int mycpu)
 		quiet_stacks_so_far(1);
 		quiet_deepest_stack_so_far(1);
 		quiet_fpu_areas_so_far(1);
-		quiet_frame_returns_so_far(1);
 		quiet_handoff_so_far(1);
 		quiet_idle_wakes_so_far(1);
 		quiet_deferrals_so_far(1);
@@ -1210,7 +1179,6 @@ quiet_census_pass(int mycpu)
 	quiet_stacks_so_far(0);
 	quiet_deepest_stack_so_far(0);
 	quiet_fpu_areas_so_far(0);
-	quiet_frame_returns_so_far(0);
 
 	/*
 	 * #615: whether the scheduler ever queued a bound thread on a run queue

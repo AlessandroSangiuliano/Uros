@@ -619,9 +619,8 @@ isr_table:
  *     sixteen-aligned -- the opposite of what a C function is compiled for.
  *     kernel_stack is the stack's top, aligned.
  *
- * %rbp is cleared with it, as i386's call_continuation clears %ebp: it still
- * named a frame in the region just discarded, and a backtrace taken below
- * here would have walked into it.
+ * %rbp is cleared with it: it still named a frame in the region just
+ * discarded, and a backtrace taken below here would have walked into it.
  *
  * An exception has been handled and the thread should carry on where it was.
  *
@@ -688,140 +687,20 @@ restart_mach_syscall:
  * puts %rsp: anything else is a tail that kept the stack it was called on,
  * said here the first time (tail_off_its_stack) rather than once the stack
  * has grown into memory nothing guards (#780).
+ *
+ * By iretq, always.  What comes here has an exception behind it or has never
+ * run; a system call goes back the way it came, one that slept too (#1078).
+ * From #771 to #1078 a receive that had slept came back here, and this tail had
+ * a SYSRET of its own for it, with the checks that made that one safe.
  */
-/*
- * 🔴 THE WAY OUT OF A CALL THAT SLEPT, TIMED AS THE OTHER WAY OUT IS (#777).
- *
- * syscall/entry.S times its SYSRET tail from just after thread_return_ast()
- * to just before the registers are cleared, into the processor's block, and
- * the profile prints that as the trap's return.  Since #771 a receive that
- * blocked leaves through here instead, and nothing timed it: on omen's metal
- * the return counted 16 of every 32 traps, the ones that did not block, and
- * "31 against 31" said nothing about the path #771 had changed.
- *
- * So the same span here, into a sum and count of its own: from this tail's
- * top -- one jmp after thread_return_ast() in each of the three callers -- to
- * the RESTORE_REGS of either way, for the frames thread_set_syscall_return()
- * marked as calls that slept.  Both ends are taken with interrupts off, as
- * thread_return_ast() leaves them (trap.c), and act_user_return_frame() in
- * between does not block: it returns, or gives the thread a #GP and never
- * comes back here, leaving a mark nobody reads.
- *
- * ⚠️ Not the same instructions at either end: past both timers this way
- * loads fifteen registers where the SYSRET one clears six, and counts two
- * more things.  A few cycles, outside both, and swapgs and sysretq or iretq
- * outside both as well.
- */
-	.macro	FRAME_RETURN_MARK
-#if	SYSCALL_PROFILE
-	lfence
-	rdtsc
-	shlq	$32, %rdx
-	orq	%rdx, %rax
-	movq	%rax, %gs:PERCPU_FRAME_RET_MARK
-#endif
-	.endm
-
-	/* %rsp at the frame; %rax and %rdx free: RESTORE_REGS is next. */
-	.macro	FRAME_RETURN_TIMED
-#if	SYSCALL_PROFILE
-	cmpq	$TF_VECTOR_SLEPT, TF_VECTOR(%rsp)
-	jne	1f
-	lfence
-	rdtsc
-	shlq	$32, %rdx
-	orq	%rdx, %rax
-	subq	%gs:PERCPU_FRAME_RET_MARK, %rax
-	addq	%rax, %gs:PERCPU_FRAME_RET_CYC
-	incq	%gs:PERCPU_FRAME_RET_CNT
-1:
-#endif
-	.endm
-
 thread_user_frame_return:
-	FRAME_RETURN_MARK			/* #777: the way out began */
 	cmpq	%gs:PERCPU_KERNEL_STACK, %rsp	/* where each tail puts it (#780) */
 	jne	tail_off_its_stack
 	callq	act_user_return_frame	/* %rax = the frame, iretq-able (#780) */
 	cli
 	movq	%rax, %rsp
-
-	/*
-	 * 🔥 BY SYSRET WHEN IT WOULD LEAVE RING 3 EXACTLY AS IRETQ WOULD (#771).
-	 *
-	 * Since #771 this is how every system call that slept leaves -- a
-	 * receive that blocked resumes in its continuation and ends here, not
-	 * in syscall/entry.S's SYSRET -- and iretq is the slow way to ring 3.
-	 * SYSRET loads cs and ss from STAR, rip from rcx and rflags from r11,
-	 * less RF.  So it returns through this frame as iretq would when:
-	 *
-	 *   - cs and ss are the two STAR names: act_user_frame() has panicked
-	 *     on any others, and cpu/desc.c asserts they are SYSRET's pair;
-	 *   - rcx and r11 already hold rip and rflags, as the syscall entry
-	 *     leaves them: SYSRET would otherwise overwrite two registers the
-	 *     frame says something else about;
-	 *   - neither RF nor TF is set: SYSRET drops the one and takes the
-	 *     single-step trap on the other one instruction early;
-	 *   - rip is canonical, asked again HERE, with interrupts off: on Intel
-	 *     a SYSRET to a non-canonical rip faults in ring 0 on the user's
-	 *     stack (CVE-2012-0217), so the check that makes it safe is the
-	 *     one next to it, not act_user_return_frame()'s a call earlier --
-	 *     which runs with interrupts off as well, as thread_return_ast()
-	 *     leaves them (trap.c), and is simply not the instruction that
-	 *     would fault.
-	 *
-	 * Anything else is an iretq, as before.  The registers are read here
-	 * for the decision only: RESTORE_REGS loads all fifteen either way.
-	 *
-	 * Measured on omen under KVM, release kernels, median of fifteen boots
-	 * each: a null RPC to a receiver that had blocked took 1.863 us with
-	 * every such return an iretq and 1.700 with this; 1.669 before #771,
-	 * when it went back through SYSRET at the end of the C chain.  The
-	 * census says which way they went (quiet_frame_returns_so_far()).
-	 */
-	movq	TF_RIP(%rsp), %rdx
-	cmpq	TF_RCX(%rsp), %rdx
-	jne	.Lframe_iretq
-	movq	%rdx, %rcx
-	shlq	$16, %rcx
-	sarq	$16, %rcx
-	cmpq	%rdx, %rcx
-	jne	.Lframe_iretq
-	movq	TF_RFLAGS(%rsp), %rdx
-	cmpq	TF_R11(%rsp), %rdx
-	jne	.Lframe_iretq
-	testl	$TF_RFLAGS_IRETQ_ONLY, %edx
-	jnz	.Lframe_iretq
-	FRAME_RETURN_TIMED			/* #777 */
 	RESTORE_REGS
-	/*
-	 * #771: a system call that slept, by the mark thread_set_syscall_return()
-	 * left in the vector slot -- where RESTORE_REGS leaves %rsp -- counted
-	 * here with the way it left, so that no census can hold one count and
-	 * not the other; and taken off, so that the next return through this
-	 * frame is counted for what it is.
-	 */
-	cmpq	$TF_VECTOR_SLEPT, (%rsp)
-	jne	.Lframe_sysret_counted
-	movq	$0, (%rsp)
-	incq	%gs:PERCPU_FRAME_SYSCALLS
-.Lframe_sysret_counted:
-	movq	(TF_RSP - TF_VECTOR)(%rsp), %rsp	/* the thread's own stack */
 	incq	%gs:PERCPU_USER_RETURNS	/* #599: work, for the quiet census */
-	incq	%gs:PERCPU_FRAME_SYSRETS	/* and which way, for the same */
-	swapgs
-	sysretq
-
-.Lframe_iretq:
-	FRAME_RETURN_TIMED			/* #777 */
-	RESTORE_REGS
-	cmpq	$TF_VECTOR_SLEPT, (%rsp)	/* #771: as on the SYSRET way */
-	jne	.Lframe_iretq_counted
-	movq	$0, (%rsp)
-	incq	%gs:PERCPU_FRAME_SYSCALLS
-.Lframe_iretq_counted:
-	incq	%gs:PERCPU_USER_RETURNS	/* #599: work, for the quiet census */
-	incq	%gs:PERCPU_FRAME_IRETQS	/* #771: and which way */
 	swapgs
 	addq	$16, %rsp		/* drop the vector and error code */
 	iretq

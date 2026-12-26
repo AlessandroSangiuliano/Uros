@@ -8,9 +8,9 @@ Expect: start-return-check: WRONG
 diff --git a/uros/src/mach_kernel/x86_64/thread/machine.c b/uros/src/mach_kernel/x86_64/thread/machine.c
 --- a/uros/src/mach_kernel/x86_64/thread/machine.c
 +++ b/uros/src/mach_kernel/x86_64/thread/machine.c
-@@ -342,19 +342,8 @@ thread_begin_trampoline(void *unused)
- 	continuation = current_thread()->continuation;
- 	thread_continue(THREAD_NULL);
+@@ -324,19 +324,8 @@ thread_begin_trampoline(void *start)
+ 	 */
+ 	thread_begin(THREAD_NULL, (void (*)(void)) start);
  
 -	/*
 -	 * 🔴 A FIRST FUNCTION THAT RETURNS IS NAMED HERE (#771).
@@ -20,10 +20,10 @@ diff --git a/uros/src/mach_kernel/x86_64/thread/machine.c b/uros/src/mach_kernel
 -	 * that "a thread function" returned, so the one that did is named
 -	 * first.
 -	 */
--	name = ksym_lookup((uint64_t) (uintptr_t) continuation, &offset);
+-	name = ksym_lookup((uint64_t) (uintptr_t) start, &offset);
 -	panic("thread %p: its first function, %p <%s+0x%lx>, returned, and "
 -	      "there is nothing under it to return to (#771)",
--	      current_thread(), (void *) continuation,
+-	      current_thread(), start,
 -	      name != 0 ? name : "no symbol", (unsigned long) offset);
 +	(void) name;
 +	(void) offset;

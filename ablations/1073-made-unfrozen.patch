@@ -9,8 +9,8 @@ diff --git a/uros/src/mach_kernel/kern/thread.c b/uros/src/mach_kernel/kern/thre
 --- a/uros/src/mach_kernel/kern/thread.c
 +++ b/uros/src/mach_kernel/kern/thread.c
 @@ -1185,15 +1185,6 @@ thread_create_in(task_t parent_task, void (*start_pos)(void), boolean_t start,
+ 
  	ipc_thread_init(new_thread);
- 	thread_start(new_thread, start_pos);
  
 -#if	MACH_HOST
 -	/*

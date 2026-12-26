@@ -6307,15 +6307,14 @@ arm_twenty_two_processor_ports_are_privileged(void)
 
 /*
  * Arm five's other half.  <syscall/syscall.h> says rbx, rbp and r12-r15 come
- * back from a trap as they went in, and a trap that returns the way it came,
- * through SYSRET, keeps them for nothing: the kernel's compiled C has kept
- * them.  A receive that SLEEPS returns another way once continuations run
- * (#771): it gives up the frames it was called through and comes back through
- * the frame the entry wrote, so the six are there only if the entry put them
- * there.  Until #771 nothing came back that way and the entry never wrote
- * them -- and #771's first version woke every server that slept in a receive
- * with the rbp, r14 and r15 of that server's last trap, or the zeros its
- * frame began with.
+ * back from a trap as they went in: the kernel's compiled C has kept them.  And
+ * while the thread is in the trap, whoever stops it and reads it finds them in
+ * the frame the entry wrote, if the entry put them there.  Until #771 it did
+ * not, and thread_get_state() of a server asleep in its receive, which is where
+ * a server is, answered with the rbp, r14 and r15 of that server's last trap,
+ * or the zeros its frame began with.  From #771 to #1078 the receive itself
+ * came back through that frame, and #771's first version woke every server
+ * with those.
  *
  * So the call is made the way a program makes it, through libmach's stub,
  * with a pattern in each of the six (preserved.S: C cannot hold a value in a
@@ -6324,18 +6323,18 @@ arm_twenty_two_processor_ports_are_privileged(void)
  * receiver WAITING -- which it reports after thread_dispatch() has cleared
  * TH_RUN, so the receiver has blocked and been switched away from.  That says
  * it sleeps, not where; the first call below is what makes it the receive.
- * Without the entry's six stores this arm read rbp back as a user stack
- * address, the last trap's, on the first TCG boot it was asked.  The stub
+ * Before it sends, the thread reads the receiver's registers.  The stub
  * keeps rbx, r12 and r13 itself, around the three arguments it carries in
- * them: on this trap, rbp, r14 and r15 are the kernel's to keep.
+ * them: on this trap, rbp, r14 and r15 are the kernel's to keep, and the three
+ * that whoever reads the thread has to find.
  *
- * ⚠️ A receive that did not sleep asked nothing -- it came back through
- * SYSRET whatever the entry writes -- so a sender that never saw the receiver
+ * ⚠️ A receive that did not sleep asked nothing of either, so a sender that
+ * never saw the receiver
  * waiting makes this arm NOT ASKED, not passed.  The first call, with a zero
  * timeout, is not the question either: it brings the helper's pages in before
  * the receiver can be seen WAITING, since a thread asleep in a page fault on
- * its way into the receive reports the same.  It is checked all the same, as
- * SYSRET's half of the one promise.
+ * its way into the receive reports the same.  It is checked all the same: the
+ * promise is one for a call that sleeps and for one that does not.
  */
 extern mach_msg_return_t		arm26_trap_with_patterns(
 					    const unsigned long long *args,
@@ -6347,6 +6346,8 @@ static volatile mach_port_t	arm_26_receiver;
 static volatile int		arm_26_ready;
 static volatile int		arm_26_saw_waiting;
 static volatile kern_return_t	arm_26_send_kr = -1;
+static volatile kern_return_t	arm_26_read_kr = -1;
+static struct x86_64_thread_state	arm_26_asleep;
 
 static void *
 arm_26_sender(void *arg)
@@ -6374,6 +6375,15 @@ arm_26_sender(void *arg)
 			break;
 		}
 		(void) act_window_nap(&w);
+	}
+
+	if (arm_26_saw_waiting) {
+		mach_msg_type_number_t	n = x86_64_THREAD_STATE_COUNT;
+
+		arm_26_read_kr = thread_get_state(arm_26_receiver,
+						  x86_64_THREAD_STATE,
+						  (thread_state_t)
+						  &arm_26_asleep, &n);
 	}
 
 	/*
@@ -6453,9 +6463,9 @@ arm_twenty_six_a_receive_that_slept_keeps_six(void)
 	}
 	lost = arm_26_lost(got, &bad);
 	if (lost != 0) {
-		printf("act_test: [26] %s came back through SYSRET holding 0x%llx, "
-		       "not the pattern it went in with, and the contract "
-		       "preserves it — WRONG\n", lost, bad);
+		printf("act_test: [26] %s came back from a receive that did not "
+		       "wait holding 0x%llx, not the pattern it went in with, "
+		       "and the contract preserves it — WRONG\n", lost, bad);
 		return arm_26_done(0);
 	}
 
@@ -6481,8 +6491,8 @@ arm_twenty_six_a_receive_that_slept_keeps_six(void)
 	}
 	if (!arm_26_saw_waiting) {
 		printf("act_test: [26] NOT ASKED — the sender never saw the "
-		       "receiver WAITING, so the receive may not have slept and "
-		       "came back through SYSRET (#771)\n");
+		       "receiver WAITING, so the receive may not have slept, and "
+		       "nobody read it asleep (#771)\n");
 		return arm_26_done(-1);
 	}
 	lost = arm_26_lost(got, &bad);
@@ -6493,9 +6503,25 @@ arm_twenty_six_a_receive_that_slept_keeps_six(void)
 		return arm_26_done(0);
 	}
 
+	/* The three that the stub leaves alone, as they were read in its sleep. */
+	if (arm_26_read_kr != KERN_SUCCESS ||
+	    arm_26_asleep.rbp != arm26_patterns[1] ||
+	    arm_26_asleep.r14 != arm26_patterns[4] ||
+	    arm_26_asleep.r15 != arm26_patterns[5]) {
+		printf("act_test: [26] thread_get_state() of the thread asleep in "
+		       "the receive answered %d, rbp 0x%llx, r14 0x%llx and r15 "
+		       "0x%llx, not the patterns they held (#771, #1078) — "
+		       "WRONG\n", arm_26_read_kr,
+		       (unsigned long long) arm_26_asleep.rbp,
+		       (unsigned long long) arm_26_asleep.r14,
+		       (unsigned long long) arm_26_asleep.r15);
+		return arm_26_done(0);
+	}
+
 	printf("act_test: [26] a receive the kernel reported WAITING came back "
-	       "with rbx, rbp and r12-r15 as they went in: rbp 0x%llx, r14 "
-	       "0x%llx, r15 0x%llx, read back (#771)\n", got[1], got[4], got[5]);
+	       "with rbx, rbp and r12-r15 as they went in, and thread_get_state() "
+	       "read them there while it slept: rbp 0x%llx, r14 0x%llx, r15 "
+	       "0x%llx (#771)\n", got[1], got[4], got[5]);
 	return arm_26_done(1);
 }
 

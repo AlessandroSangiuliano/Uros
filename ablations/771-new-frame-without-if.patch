@@ -1,6 +1,6 @@
 Kind: ablation
 Issue: #771
-Takes out: IF from CTX_RFLAGS_INITIAL, the flags a thread that has never run and a thread reset to its continuation are switched to -- what #455 put there, and what the trampoline's sti used to make good after the dispatch without saying so; the trampoline now asserts interrupts on as it arrives, and must name the thread that came without them
+Takes out: IF from CTX_RFLAGS_INITIAL, the flags a thread that has never run is switched to -- what #455 put there, and what the trampoline's sti used to make good after the dispatch without saying so; the trampoline now asserts interrupts on as it arrives, and must name the thread that came without them
 Accel: tcg,kvm
 Run: --entry 14 1200 -smp 1
 Expect: thread 0x[0-9a-f]+ arrived in the trampoline with interrupts off: the switch did not set IF

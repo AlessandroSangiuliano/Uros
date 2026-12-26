@@ -38,12 +38,6 @@
 #define PERCPU_INTR_SAVED_IF	172
 #define PERCPU_USER_RETURNS	176
 #define PERCPU_KERNEL_STACK	184
-#define PERCPU_FRAME_SYSRETS	192
-#define PERCPU_FRAME_IRETQS	200
-#define PERCPU_FRAME_SYSCALLS	208
-#define PERCPU_FRAME_RET_CYC	216
-#define PERCPU_FRAME_RET_CNT	224
-#define PERCPU_FRAME_RET_MARK	232
 
 #ifndef __ASSEMBLER__
 
@@ -326,40 +320,6 @@ struct percpu {
 	uint64_t kernel_stack;
 
 	/*
-	 * #771: how the returns through a thread's frame left -- by SYSRET or by
-	 * iretq, counted in thread_user_frame_return (trap/entry.S) -- and how
-	 * many system calls left that way, having slept with a continuation,
-	 * counted there too by the mark thread_set_syscall_return() leaves in
-	 * the frame (<trap/frame.h>).  The census says all three, and says
-	 * WRONG when calls left through their frame and none of them by SYSRET:
-	 * the syscall entry's two stores and the tail's test are the two halves
-	 * of one choice, and losing either costs a blocked RPC a tenth of its
-	 * time while failing nothing.  Asserted, for the assembly that counts
-	 * them; after kernel_stack, so that no offset it knew moves.
-	 */
-	uint64_t frame_sysrets;
-	uint64_t frame_iretqs;
-	uint64_t frame_syscalls;
-
-	/*
-	 * #777: what the way out through the frame has cost this processor, as
-	 * syscall_ret_cycles above says for the way out by the syscall entry's
-	 * SYSRET -- summed and counted in thread_user_frame_return
-	 * (trap/entry.S), for the system calls that slept only, from its top
-	 * to the RESTORE_REGS of either way.  Since #771 every call that
-	 * blocked in its continuation leaves through there, and with nothing
-	 * timing it the profile's return covered the calls that did not block:
-	 * on omen half of them, which read as a return that had not changed.
-	 * The mark is this path's own scratch, safe as the other one is: written
-	 * after thread_return_ast(), read with interrupts still off.  Asserted,
-	 * for the assembly; after frame_syscalls, so that no offset it knew
-	 * moves.
-	 */
-	uint64_t frame_ret_cycles;
-	uint64_t frame_ret_count;
-	uint64_t frame_ret_mark;	/* scratch: the way out began */
-
-	/*
 	 * #526: the last raise of this processor's level from zero -- where it
 	 * was asked for, and on which thread.  A level left raised never comes
 	 * back to zero, so after such a leak no later raise from zero overwrites
@@ -448,18 +408,6 @@ _Static_assert(__builtin_offsetof(struct percpu, user_returns)
 	       == PERCPU_USER_RETURNS, "percpu user_returns moved");
 _Static_assert(__builtin_offsetof(struct percpu, kernel_stack)
 	       == PERCPU_KERNEL_STACK, "percpu kernel_stack moved");
-_Static_assert(__builtin_offsetof(struct percpu, frame_sysrets)
-	       == PERCPU_FRAME_SYSRETS, "percpu frame_sysrets moved");
-_Static_assert(__builtin_offsetof(struct percpu, frame_iretqs)
-	       == PERCPU_FRAME_IRETQS, "percpu frame_iretqs moved");
-_Static_assert(__builtin_offsetof(struct percpu, frame_syscalls)
-	       == PERCPU_FRAME_SYSCALLS, "percpu frame_syscalls moved");
-_Static_assert(__builtin_offsetof(struct percpu, frame_ret_cycles)
-	       == PERCPU_FRAME_RET_CYC, "percpu frame_ret_cycles moved");
-_Static_assert(__builtin_offsetof(struct percpu, frame_ret_count)
-	       == PERCPU_FRAME_RET_CNT, "percpu frame_ret_count moved");
-_Static_assert(__builtin_offsetof(struct percpu, frame_ret_mark)
-	       == PERCPU_FRAME_RET_MARK, "percpu frame_ret_mark moved");
 
 /*
  * Two halves, and the split is not tidiness.
@@ -494,10 +442,6 @@ struct percpu *percpu_boot_block(void);
 
 /* #476, #599: returns to ring 3 since boot, all processors; see percpu.c */
 uint64_t percpu_user_returns(void);
-
-/* #771: the three counts of returns through a frame, all processors */
-void percpu_frame_returns(uint64_t *sysrets, uint64_t *iretqs,
-			  uint64_t *syscalls);
 
 /*
  * 🔴 IS THE THREAD THAT ASKS PINNED TO THIS PROCESSOR? (#626)

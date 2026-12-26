@@ -586,43 +586,6 @@ thread_machine_flush(thread_t thread)
 		fpu_area_init(thread->mact.pcb->ctx.fpu_area);
 }
 
-/*
- * The value a returning system call leaves for its caller.
- *
- * rax, because that is where the System V return register is and because
- * the syscall path restores the frame wholesale on the way out -- there is
- * no second copy of the register file to keep in step.
- */
-void
-thread_set_syscall_return(thread_t thread, kern_return_t retval)
-{
-	assert(thread != THREAD_NULL);
-	assert(thread->mact.pcb != PCB_NULL);
-	assert(thread->mact.pcb->user != (struct trap_frame *) 0);
-
-	thread->mact.pcb->user->rax = (uint64_t) retval;
-	/*
-	 * #771: and the mark the frame return counts this call by, at the
-	 * instruction that leaves, where it counts the way it left.  Counted
-	 * here instead, the call was one the census could catch between the two:
-	 * run 41255283097, entry 27, said "1 were system calls that slept --
-	 * WRONG, none of them left by SYSRET" with that call still on its way to
-	 * its SYSRET, and every census after it found the two counts equal.
-	 */
-	thread->mact.pcb->user->vector = TF_VECTOR_SLEPT;
-	/*
-	 * #411/#392: the other way out of a Mach trap.
-	 *
-	 * A blocking receive leaves through the continuation and never unwinds
-	 * urmach_msg's frame, so the sample it opened would stay open and the
-	 * next trap on this thread would be counted as dropped.  Closing it
-	 * here is what makes the breakdown describe the receive as well as the
-	 * hand-off.
-	 */
-	SP_LEAVE();
-
-}
-
 kern_return_t
 act_machine_get_state(thread_t thread, thread_flavor_t flavor,
 		      thread_state_t state, mach_msg_type_number_t *count)
