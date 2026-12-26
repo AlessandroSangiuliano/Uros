@@ -1,0 +1,18 @@
+Kind: ablation
+Issue: #1204
+Takes out: a close-on-exec pipe's end from what a posix_spawn() hands its child for a dup2() -- only a file is, as it was: musl_test's [83] must have its first child, whose stdout is one, end with 127 before its main()
+Run: --entry 14 600 -smp 4
+Expect: musl_test: \[83\] WRONG -- .*ended with 127 before its main\(\)
+
+diff --git a/uros/src/lib/libposix-uros/posix_exec_fds.c b/uros/src/lib/libposix-uros/posix_exec_fds.c
+--- a/uros/src/lib/libposix-uros/posix_exec_fds.c
++++ b/uros/src/lib/libposix-uros/posix_exec_fds.c
+@@ -217,7 +217,7 @@ __uros_serialize_fds_lent(struct uros_fd_handoff *blob, const int *src,
+                 continue;
+             blob->recs[out].share = UROS_FD_HANDOFF_LENT;
+         } else if (__uros_pfd_cloexec_pipe(src[i], &p, &end, &nonblock,
+-                                           &desc)) {
++                                           &desc) && 0) { /* 1204-pipe-end-left-out */
+             if (!second_name(blob, of, out, DESC_OF_PIPE(desc), src[i]))
+                 pipe_record(blob, of, out, p, end, nonblock, desc, src[i]);
+         } else {
