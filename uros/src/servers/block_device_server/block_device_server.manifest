@@ -23,20 +23,26 @@
 
 name block_device_server
 
-# RESOURCE_PCI_DEVICE (5), class 0x010601 -- SATA AHCI -- DMA|MMIO|IRQ (0x7).
+# RESOURCE_PCI_DEVICE (5), class 0x010601 -- SATA AHCI -- DMA|MMIO|IRQ|BESIDE
+# (0xf).
 #
 # The ich9-ahci controller and its two disks.  block_server.c asks for exactly
 # this with `cap_request(RESOURCE_PCI_DEVICE, class_rev >> 8, ...)', so the
 # number here is the one the hardware reports and not a name chosen twice.
-required 5 0x010601 0x7
+#
+# 🔑 BESIDE (0x8), as the HAL gives the drivers it starts (#1181): some machines
+# have the disk's controller in one chip with the graphics and the USB, and
+# nothing keeps those apart.  Without it whichever is claimed first is the only
+# one that is driven.
+required 5 0x010601 0xf
 
-# RESOURCE_PCI_DEVICE (5), class 0x010000 -- SCSI mass storage -- DMA|MMIO|IRQ.
+# RESOURCE_PCI_DEVICE (5), class 0x010000 -- SCSI mass storage -- the same.
 #
 # ⚠️ This is virtio-blk, which reports itself as SCSI rather than as anything
 # virtio-shaped.  It is the BOOT disk: refusing it here would take the whole
 # boot with it, which is the loudest possible way to find out that a class
 # number was wrong.
-required 5 0x010000 0x7
+required 5 0x010000 0xf
 
 # RESOURCE_DMA_BUFFER (10), any buffer, device READ|WRITE (0x3).
 #

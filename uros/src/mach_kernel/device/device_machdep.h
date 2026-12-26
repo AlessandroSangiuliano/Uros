@@ -391,6 +391,18 @@ extern void		device_md_msi_unregister(unsigned int slot);
 extern int		device_md_dma_isolates(void);
 
 /*
+ * #1181: whether a request of either of two devices for the other's registers
+ * comes to where it is policed.  Zero for two that a switch lets reach each
+ * other by itself, or the device they are both functions of: a domain confines
+ * what each does to memory, and says nothing of that.  And zero of a device
+ * and itself when there may be such a one beside it.
+ *
+ * Non-zero where nothing isolates, i386 always: no device is kept from
+ * anything there, and nothing says that it is.
+ */
+extern int		device_md_dma_apart(unsigned int a, unsigned int b);
+
+/*
  * Make `size' bytes of physical memory at `pa' reachable by the device at
  * `bdf', and by nothing else new.  Answers DEVICE_MD_DMA_GRANTED when it is
  * done; DEVICE_MD_DMA_NOT_GRANTED when it is not, with nothing of it left

@@ -1,0 +1,19 @@
+Kind: ablation
+Issue: #1181
+Takes out: the upper halves of a bridge's second window -- one that firmware put above 4 GiB is read as one below it, and nothing keeps a buffer's address out of it
+Run: --entry 0 300 -smp 1
+Expect: UrMach x86-64: pci tree: [0-9]+ questions of a literal configuration space, [1-9][0-9]* wrong
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/pci_tree.c b/uros/src/mach_kernel/x86_64/cpu/pci_tree.c
+index 03e470d4f..3918a1fb7 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/pci_tree.c
++++ b/uros/src/mach_kernel/x86_64/cpu/pci_tree.c
+@@ -156,7 +156,7 @@ pci_tree_window(pci_tree_read_fn read, void *arg, uint16_t bridge,
+ 
+ 	*first = PCI_WINDOW_BASE_OF(w);
+ 	*last = PCI_WINDOW_LIMIT_OF(w);
+-	if (prefetched && PCI_WINDOW_IS_64(w)) {
++	if (0 && prefetched && PCI_WINDOW_IS_64(w)) {
+ 		*first |= (uint64_t)read(bus, dev, func,
+ 					 PCI_BRIDGE_PREFETCHED_BASE_HI, arg) << 32;
+ 		*last |= (uint64_t)read(bus, dev, func,

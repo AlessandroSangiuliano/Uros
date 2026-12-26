@@ -423,9 +423,9 @@ vga_attach(void *priv)
 		struct uros_cap tok;
 
 		memset(&tok, 0, sizeof(tok));
-		kr = cap_request(RESOURCE_PCI_DEVICE,
-				 (uint64_t)(p->class_rev >> 8),
-				 CAP_OP_PCI_MMIO_MAP, 0, &tok);
+		kr = cap_request_to_drive(RESOURCE_PCI_DEVICE,
+					  (uint64_t)(p->class_rev >> 8),
+					  CAP_OP_PCI_MMIO_MAP, &tok);
 		if (kr != KERN_SUCCESS) {
 			printf("vga: cap_server would not issue a capability "
 			       "for class 0x%06x (kr=%d)\n",

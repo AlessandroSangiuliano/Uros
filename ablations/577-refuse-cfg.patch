@@ -5,10 +5,10 @@ Run: --entry 14 1200 -smp 1
 Expect: pci_scan: 00:05\.0 is LEFT WITH ITS DECODING OFF: the command register could not be put back
 
 diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
-index 78d03057..5606337d 100644
+index 25896f0d1..3a9f82167 100644
 --- a/uros/src/mach_kernel/device/device_master.c
 +++ b/uros/src/mach_kernel/device/device_master.c
-@@ -790,6 +790,54 @@ check_cfg_access(natural_t bdf)
+@@ -1136,6 +1136,54 @@ cfg_register_open(natural_t bdf, unsigned int reg, unsigned int rights)
  
  /* ---- PCI configuration space ---- */
  
@@ -63,7 +63,7 @@ index 78d03057..5606337d 100644
  kern_return_t
  ds_master_device_pci_config_read(
  	ipc_port_t		master_port,
-@@ -812,6 +860,9 @@ ds_master_device_pci_config_read(
+@@ -1158,6 +1206,9 @@ ds_master_device_pci_config_read(
  	kr = check_cfg_access((natural_t)((bus << 8) | (slot << 3) | func));
  	if (kr != KERN_SUCCESS)
  		return kr;
@@ -73,13 +73,13 @@ index 78d03057..5606337d 100644
  
  	*data = device_md_pci_read(bus, slot, func, reg);
  	return KERN_SUCCESS;
-@@ -842,6 +893,9 @@ ds_master_device_pci_config_write(
- 	kr = check_cfg_access((natural_t)((bus << 8) | (slot << 3) | func));
+@@ -1192,6 +1243,9 @@ ds_master_device_pci_config_write(
+ 	kr = check_cfg_access(bdf);
  	if (kr != KERN_SUCCESS)
  		return kr;
 +	if (ablate_577_refuse((natural_t)((bus << 8) | (slot << 3) | func),
 +			      1, reg))
 +		return KERN_NO_ACCESS;
  
- 	device_md_pci_write(bus, slot, func, reg, data);
- 	return KERN_SUCCESS;
+ 	/*
+ 	 * #1181: and asked again in the hold that writes, as a grant asks

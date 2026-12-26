@@ -1,0 +1,21 @@
+Kind: ablation
+Issue: #1181
+Over: 1181-widen-one-function-for-eight.patch
+Takes out: the claim's look at what function 0 says of its device -- a device of one function that answers to other numbers is claimed under each, by as many tasks
+Run: --iommu intel --switch --entry 16 600 -smp 1
+Expect: pci_apart_test: \[9\] .* -- WRONG, one device is claimed twice
+
+diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
+index 15d02a2ae..3b85418c4 100644
+--- a/uros/src/mach_kernel/device/device_master.c
++++ b/uros/src/mach_kernel/device/device_master.c
+@@ -5598,7 +5598,8 @@ ds_master_device_claim(
+ 						(unsigned)((bdf >> 3) & 0x1F),
+ 						(unsigned)(bdf & 7), 0x08);
+ 
+-		if (class_word == 0xFFFFFFFFu || !cfg_function_is_there(bdf))
++		(void)cfg_function_is_there;
++		if (class_word == 0xFFFFFFFFu)
+ 			return KERN_INVALID_ARGUMENT;	/* nothing is there */
+ 
+ 		class_id = (uint64_t)(class_word >> 8);

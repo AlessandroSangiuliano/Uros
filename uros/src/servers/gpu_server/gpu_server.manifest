@@ -13,13 +13,14 @@
 
 name gpu_server
 
-# RESOURCE_PCI_DEVICE (5), class 0x030000 -- VGA-compatible display -- MMIO.
+# RESOURCE_PCI_DEVICE (5), class 0x030000 -- VGA-compatible display --
+# MMIO|BESIDE (0xa), the second as block_device_server's manifest says (#1181).
 #
 # 🔑 MMIO alone, and no DMA and no IRQ, because that is all this server does:
 # it maps a window and writes characters into it.  A manifest that declared
 # the full 0x7 out of symmetry with block_device_server would be granting
 # authority nobody asked for, which is the habit this file exists to break.
-required 5 0x030000 0x2
+required 5 0x030000 0xa
 
 # RESOURCE_REVOKE_NOTICES (11), any, CAP_OP_REVOKE_SUBSCRIBE (0x1) -- #744.
 #

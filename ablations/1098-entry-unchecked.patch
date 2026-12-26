@@ -34,10 +34,10 @@ index 022ab71dd..92e8dc2c0 100755
  
  {
 diff --git a/scripts/run-x86_64.sh b/scripts/run-x86_64.sh
-index 0237ce574..a234c3c63 100755
+index f2f99a4fa..3a8c65044 100755
 --- a/scripts/run-x86_64.sh
 +++ b/scripts/run-x86_64.sh
-@@ -1444,25 +1444,7 @@ while :; do
+@@ -2016,25 +2016,7 @@ while :; do
  	esac
  done
  
@@ -62,5 +62,5 @@ index 0237ce574..a234c3c63 100755
 -fi
 +# 1098-entry-unchecked
  
- # ── The seconds are a BACKSTOP, not the instrument (#408) ──────────────────
- #
+ # #1181: QEMU's AMD engine writes a refused device down by its device and function
+ # alone -- amdvi_page_fault() is given as->devfn (hw/i386/amd_iommu.c, 11.1.3) --

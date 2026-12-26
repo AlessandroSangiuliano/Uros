@@ -1,0 +1,9 @@
+# Copyright (c) 2026 Alessandro Sangiuliano (Slex) <alex22_7@hotmail.com>
+# SPDX-License-Identifier: MIT
+#
+# pci_apart_test (#1181): a capability for any one PCI function, whose address
+# the test learns from the HAL.  RESOURCE_PCI_FUNCTION is 12; the operations are
+# DMA, MMIO and IRQ, 0x7, and 0x8 is leave to hold a device beside another task's
+# that nothing keeps apart from it, which the test asks for with and without.
+name pci_apart_test
+required 12 any 0xf

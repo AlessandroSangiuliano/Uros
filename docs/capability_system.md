@@ -192,6 +192,10 @@ tokens carry and the token that established it. A driver can give MMIO up once
 its registers are mapped; it cannot get anything back, and revoking the first
 token still ends the claim.
 
+A fourth bit goes with the three, and is no operation: `CAP_OP_PCI_BESIDE` lets
+the device be held beside another task's that no hardware keeps apart from it
+(§6.3).
+
 ---
 
 ## 4. The policy: manifests
@@ -621,6 +625,58 @@ with SR-IOV does once its driver has turned that on, would go round its domain,
 so under `-I` an id passes through only where a function has it, sends as it, or
 the machine's tables name it by itself. The others are blocked before the
 engines are turned on.
+
+🔴 **A domain is not what keeps a device from another's registers (#1181).** An
+engine confines the requests that reach it. A PCI Express switch sends a request
+for an address behind one of its ports straight there, and the functions of one
+device may reach each other inside it. So under `-I` the kernel turns on Access
+Control Services in every port and function that has them, once translation is
+on: requests between devices, and completions, are sent up to the engine, ports
+below pass on what was turned up under them, and a port refuses an id that is not
+from below it. Two controls of the same register that would let a request go
+across all the same are turned off. Each is read back, and the boot says what it
+found.
+
+Where the hardware has nothing to turn on, those devices have **one holder**: a
+claim is refused while another task holds one that nothing keeps apart from it,
+since the driver of one could drive the other. Each still has a domain of its
+own. When a claim of one ends, its bus mastering is turned off as well, because
+its domain does not stop what it sends its neighbours.
+
+🔑 **Or two, where the policy lets both (`CAP_OP_PCI_BESIDE`, #1181).** One holder
+is one task for all the drivers of those devices, and one that dies takes the
+others with it. In a laptop that has its graphics, USB, audio and disks in one
+chip, that is all of them. The system's own drivers are trusted with each
+other's devices, so their capabilities carry a permission beside the operations,
+and a claim is given next to another task's when **both** have it: each driver
+is exposed to the other. The kernel names the pair as it gives the claim. The
+permission is in the HAL's `delegatable` line, for the drivers it starts, and in
+the manifests of the servers that claim a device themselves. A driver from
+elsewhere, or whoever drives a device for a virtual machine, has none: it is
+beside nobody, and nobody comes beside it. A machine that wants the isolation
+more than drivers that fail alone takes the bit out of those lines.
+
+What goes through the root complex needs none of this: an engine there
+translates a request before it looks at whose address it is (VT-d Rev 5.20
+§3.17). The functions of one of its own devices are another matter. Intel's
+manual says that each may be given a domain by itself (§3.12.4). AMD's says
+nothing of what one asks of another (48882 Rev 3.11), so behind an engine that
+is not Intel's they are asked like the functions of any device, and where they
+have nothing to turn on they have one holder.
+
+**And a buffer's address is never one that a port keeps to itself (#1181).** A
+root port sends up what is outside its windows, and what is inside them is for a
+device behind it. Addresses in a domain are the kernel's to choose, and they
+begin at 4 GiB, where firmware may put a card with much memory. A transfer to
+such an address would go to that card's registers, or nowhere, and no engine
+would translate it. So under `-I` the boot reads each root port's windows, says
+those above 4 GiB, and no domain hands out an address in one. Below 4 GiB
+addresses end with the machine's memory, under the windows.
+
+A claim cannot undo it. Through one a task writes its device's command register
+and no other register of configuration space. No task claims a bridge, nor an
+IOMMU where one is a function, as on AMD. And a device of one function, which may
+answer to all eight function numbers, is claimed as function 0 alone.
 
 🔴 **Everything the claim made, not only the domain (#745).** A claim
 materialises three things: the domain, the interrupts registered under it and
@@ -1097,10 +1153,20 @@ Stated so nobody reads this document as a description of a finished system.
 - **Devices that share an id share no domain (#1179).** Those behind one PCI
   bridge are one device to an engine, so they have to be claimed together and
   share a domain. Until then each is refused one (#610).
-- **Nothing keeps two devices below one PCI Express switch apart (#1181).** A
-  request from one to the other's registers can be routed inside the switch, and
-  no engine sees it. Access Control Services sends it up to the engine; the
-  kernel does not turn that on.
+- **Some hardware cannot be kept apart (#1181).** Where a switch, or a device of
+  several functions, has no Access Control Services, one device reaches another's
+  registers and no engine sees it. The system's own drivers hold such devices in
+  a task each all the same (§6.3): one that goes wrong can drive another's
+  device. The boot names those devices, and the claim names the pair.
+- **A device behind a port that does not check ids can send under another's**, and
+  an engine looks its requests up in the other's domain. A driver cannot make an
+  ordinary device do that. The boot names each such port, and nothing else is
+  done (#1181).
+- **A switch's own registers are not kept from what is below it (#1181).** What
+  is turned on is what the first text of Access Control Services has (PCI-SIG,
+  ECN of 11 October 2006), and it is about requests from one device to another.
+  Later versions of PCI Express add controls for the memory of the ports
+  themselves; the kernel leaves them as firmware did.
 - **The kernel writes down at most 64 mappings of device memory at once**
   (`MMIO_MAPPINGS_MAX`), and refuses the next one, since a revocation takes
   back only the mappings it can find (#745). A table that grows waits for a
@@ -1159,6 +1225,15 @@ this is where to look, and what to break to confirm it still works.
 | a revoke takes back what was granted, wherever its frames lie, from the table the engine walks | the boot's `grants taken back from scratch domains` and `iommu page-table walks` | `ablations/610-sg-revoke-by-first-frame`, `610-levels-swapped` |
 | a domain's id is nobody else's, and one every engine holds | the boot's `domain id cases` | `ablations/610-domain-id-counted-from-slots`, `610-domain-id-past-nd`, `610-nd-read-as-bits` |
 | an attach that fails leaves the device as it was | the boot's `attaches whose invalidation fails` | `ablations/610-vtd-attach-left-in-place`, `610-amd-attach-left-in-place` |
+| a request between devices goes up to the engine | the boot's `pci access control`, `pci_apart_test [2]`, `[3]` | `ablations/1181-nothing-turned-on`, `1181-forwarding-left-off`, `1181-egress-left-on`, `1181-control-where-the-ecn-has-it`, `1181-control-taken-at-its-word` |
+| devices that nothing keeps apart have one holder | `pci_apart_test [2]`, `[3]`, `[7]` | `ablations/1181-beside-another-tasks`, `1181-master-left-on` |
+| nor are the functions of one device of the root complex, where the engine's manual does not say so | the boot's `pci access control`, and its list on a board with AMD's engine | `ablations/1181-root-device-taken-at-its-word` |
+| or two, where both capabilities let them | `pci_apart_test [2]`, `[3]`, `[4]` | `ablations/1181-asker-let-is-enough`, `1181-holder-let-is-enough`, `1181-beside-never-let` |
+| the HAL lets the drivers it starts | entry 70 with `--edu-pair` | `ablations/1181-hal-lets-none`, `1181-policy-lets-none` |
+| no buffer has an address a port does not send up | the boot's `pci tree` and `IOVA placement cases`, entry 70 with `--edu-pair` | `ablations/1181-addresses-behind-a-port`, `1181-window-not-gone-round`, `1181-window-read-as-32-bits` |
+| a claim writes the command register alone | `pci_apart_test [5]`, `[8]` | `ablations/1181-any-register-written`, `1181-written-after-the-claim` |
+| a bridge is nobody's, nor is an IOMMU | `pci_apart_test [6]` | `ablations/1181-bridge-claimed`, `1181-iommu-claimed` |
+| one device is claimed once, whatever numbers it answers to | `pci_apart_test [9]` | `ablations/1181-one-function-claimed-as-two` |
 | a device no engine polices by itself is given no domain and no remapped message | the boot's `coverage cases on literal tables`, `pci tree`, `literal DMAR blocks` and `literal IVHD blocks`; `startup: iommu: … function(s) share the id their requests carry` | `ablations/610-scope-of-any-kind-covers`, `610-behind-a-bridge-uncovered`, `610-bridge-ids-passed-on`, `610-scope-path-not-followed`, `610-ivrs-alias-dropped`, `610-shared-id-given-a-domain`, `610-shared-id-given-a-message` |
 | a claim closes its device, and one that cannot be closed for certain is not given | `dma_reclaim_test [18]`; `edu_probe` | `ablations/610-claim-leaves-its-device-open`, `610-closed-in-word-only`; `610-unclosed-device-handed-on`, over `610-widen-close-fails-once` |
 | a device goes on reaching what firmware reserves for it, claimed or not, and nothing is granted over it | `startup: iommu: … was closed, given a domain, and released from it`; the boot's `reserved-region cases on literal tables` and `literal IVMD blocks` | `ablations/610-closed-without-its-regions`, `610-regions-not-mapped`, `610-regions-mapped-late`, `610-regions-gone-with-the-driver`, `610-rest-never-woken`, `610-refused-regions-given`, over `610-widen-regions-on-this-board`; `610-rest-keeps-its-grants`, `610-rest-not-flushed`, `610-addresses-over-a-region`, `610-forbidden-memory-granted`, `610-region-depth-ignored`, `610-amd-special-addresses-given`, `610-regions-read-and-written`, `610-region-in-ram-mapped`, `610-ivmd-flags-dropped`, `610-ivmd-whose-dropped` |

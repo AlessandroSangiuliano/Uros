@@ -150,6 +150,20 @@ cap_request(uint32_t resource_type,
 }
 
 kern_return_t
+cap_request_to_drive(uint32_t resource_type,
+                     uint64_t resource_id,
+                     uint64_t ops,
+                     struct uros_cap *out)
+{
+    kern_return_t kr = cap_request(resource_type, resource_id,
+                                   ops | CAP_OP_PCI_BESIDE, 0, out);
+
+    if (kr == CAP_ERR_NOT_IN_MANIFEST)
+        kr = cap_request(resource_type, resource_id, ops, 0, out);
+    return kr;
+}
+
+kern_return_t
 __attribute__((weak)) cap_derive(const struct uros_cap *parent,
            uint64_t reduced_ops,
            uint32_t lifetime_ms,

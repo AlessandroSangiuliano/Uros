@@ -1,0 +1,21 @@
+Kind: ablation
+Issue: #1181
+Takes out: the look at the windows where an address is chosen -- one that begins before a window and reaches into it is given, and so is one inside
+Run: --entry 0 300 -smp 1
+Expect: UrMach x86-64: [0-9]+ IOVA placement cases, [1-9][0-9]* wrong
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu.c b/uros/src/mach_kernel/x86_64/cpu/iommu.c
+index a4c013651..855118acd 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/iommu.c
++++ b/uros/src/mach_kernel/x86_64/cpu/iommu.c
+@@ -4739,10 +4739,6 @@ static uint64_t past_regions(const struct device_domain *s, uint64_t iova,
+ 
+ 	if (r != 0)
+ 		return region_last(r) + 1;
+-	for (unsigned i = 0; i < s->nwindows; i++)
+-		if (iova <= s->windows[i].last
+-		    && s->windows[i].first <= iova + size - 1)
+-			return s->windows[i].last + 1;
+ 	return iova;
+ }
+ 

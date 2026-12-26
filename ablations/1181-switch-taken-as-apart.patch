@@ -1,0 +1,23 @@
+Kind: ablation
+Issue: #1181
+Takes out: the look at a switch's ports -- the devices behind two that have no access control are said to be kept apart, and go to two tasks
+Run: --iommu intel --switch --entry 16 600 -smp 1
+Expect: UrMach x86-64: pci access control: [0-9]+ questions of two literal configuration spaces, [1-9][0-9]* wrong — WRONG
+Expect: pci_apart_test: \[2\] .* -- WRONG
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/pci_acs.c b/uros/src/mach_kernel/x86_64/cpu/pci_acs.c
+index e8ec6e06a..f6734fb5d 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/pci_acs.c
++++ b/uros/src/mach_kernel/x86_64/cpu/pci_acs.c
+@@ -252,8 +252,9 @@ switch_apart(pci_tree_read_fn read, void *arg, const struct pci_above *above,
+ 		if (!is_there(read, arg, bdf))
+ 			continue;
+ 		a = pci_acs_of(read, arg, bdf);
+-		if (type_of(read, arg, bdf) != PCI_EXP_TYPE_DOWNSTREAM
+-		    || !redirects(&a) || !goes_up(read, arg, above, bus))
++		(void)a;
++		(void)above;
++		if (type_of(read, arg, bdf) != PCI_EXP_TYPE_DOWNSTREAM)
+ 			return 0;
+ 	}
+ 	return 1;

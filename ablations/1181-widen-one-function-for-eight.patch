@@ -1,0 +1,52 @@
+Kind: widen
+Issue: #1181
+Holds open: a device of one function that answers to all eight function numbers, as the PCI Local Bus Specification lets it -- one that is behind a bridge does, to the claims and to what they read, and each such answer says so
+Run: --iommu intel --switch --entry 16 600 -smp 1
+Premise: 1181-widen-one-function-for-eight: 06:00\.0 answers as 06:00\.1
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/device_machdep.c b/uros/src/mach_kernel/x86_64/cpu/device_machdep.c
+index db2cd3cdc..e057c4d59 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/device_machdep.c
++++ b/uros/src/mach_kernel/x86_64/cpu/device_machdep.c
+@@ -43,14 +43,33 @@
+ #include <sync/atomic.h>	/* #538: atomic_add32 / atomic_swap32 */
+ #include <sync/lock.h>		/* #598: a function's slots, one lock */
+ #include <kern/misc_protos.h>	/* printf */
++#include <device/pci.h>
+ #include <trap/trap.h>	/* the vector table, and the replay path */
+ 
+ extern void	Debugger(const char *message);
+ 
++/* 1181-widen-one-function-for-eight */
++static unsigned int
++one_for_eight(unsigned int bus, unsigned int slot, unsigned int func)
++{
++	uint32_t head;
++
++	if (func == 0 || bus == 0)
++		return func;
++	head = pci_cfg_read(0, (uint8_t)bus, (uint8_t)slot, 0, PCI_HDR_DWORD);
++	if (head == 0xFFFFFFFFu
++	    || PCI_HEADER_TYPE_OF(head) != PCI_HEADER_TYPE_NORMAL)
++		return func;
++	printf("1181-widen-one-function-for-eight: %02x:%02x.0 answers as "
++	       "%02x:%02x.%u\n", bus, slot, bus, slot, func);
++	return 0;
++}
++
+ unsigned int
+ device_md_pci_read(unsigned int bus, unsigned int slot, unsigned int func,
+ 		   unsigned int reg)
+ {
++	func = one_for_eight(bus, slot, func);
+ 	return pci_cfg_read(0, (uint8_t)bus, (uint8_t)slot, (uint8_t)func,
+ 			    (uint16_t)reg);
+ }
+@@ -59,6 +78,7 @@ void
+ device_md_pci_write(unsigned int bus, unsigned int slot, unsigned int func,
+ 		    unsigned int reg, unsigned int value)
+ {
++	func = one_for_eight(bus, slot, func);
+ 	pci_cfg_write(0, (uint8_t)bus, (uint8_t)slot, (uint8_t)func,
+ 		      (uint16_t)reg, (uint32_t)value);
+ }

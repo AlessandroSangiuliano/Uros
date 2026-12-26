@@ -1302,11 +1302,32 @@ unsigned iommu_queue_exercise(unsigned unit, unsigned n);
 void iommu_set_low_window(uint64_t top);
 
 /*
+ * #1181: and no address that is behind a bridge.
+ *
+ * 🔴 A BRIDGE SENDS UP WHAT IS OUTSIDE ITS WINDOWS.  "Accesses from the device
+ * that are outside the ranges specified will be forwarded to the backbone"
+ * (332691 §12.1.8), and one inside them is for what is behind the bridge: it
+ * goes to a device's registers, or nowhere, and no engine translates it.  An
+ * IOVA is a number of this kernel's, and nothing kept it from being such an
+ * address.  The low window ends below the PCI windows under 4 GiB; the one from
+ * IOMMU_IOVA_BASE goes up through those firmware puts above, as it does for a
+ * card with more memory than fits below, and as it never hands an address out
+ * twice it comes to them: a port's at 0x6000000000 is 380 GiB up.
+ *
+ * The boot says each root port's here, before a domain is opened: what is
+ * behind a bridge further down is in its root port's too.  With no room for one
+ * more the last is made to cover it, and more is kept from being handed out.
+ */
+#define	IOMMU_MAX_WINDOWS	16
+void iommu_avoid_window(uint64_t first, uint64_t last);
+
+/*
  * #417: the IOVA placement on scratch domains, no engine needed -- the window
  * above for a device that reaches it, the low one for a device that does not,
  * a freed address back only after the low window has gone round and never a
- * live one, the table's depth as a bound (#610) and an identity domain held to
- * the device's reach.  Non-zero when every case is right.
+ * live one, the table's depth as a bound (#610), an identity domain held to the
+ * device's reach, and a bridge's windows gone round (#1181).  Non-zero when every
+ * case is right.
  */
 int iommu_iova_check(unsigned *ran, unsigned *wrong);
 

@@ -6,10 +6,10 @@ Premise: 610-widen-end-of-a-claim-held: 0:0\.0 had a claim waiting as its claim 
 Note: dma_reclaim_test's [12] claims 0:0.0 again as soon as its claim is gone; what the fixed tree does with that claim is to make it wait
 
 diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
-index 42508b57a..e6f26394e 100644
+index 25896f0d1..d81151c0d 100644
 --- a/uros/src/mach_kernel/device/device_master.c
 +++ b/uros/src/mach_kernel/device/device_master.c
-@@ -124,6 +124,7 @@ static void	dma_slot_retired(struct urmach_rcu_head *h);
+@@ -125,6 +125,7 @@ static void	dma_slot_retired(struct urmach_rcu_head *h);
  
  /* #610: how a claim ends, beside device_master_cap_revoked(). */
  static void	claim_wait_locked(natural_t bdf);
@@ -17,10 +17,10 @@ index 42508b57a..e6f26394e 100644
  static int	device_leaves_its_domain_locked(natural_t bdf);
  
  /* ================================================================
-@@ -5760,9 +5761,11 @@ claim_wait_locked(natural_t bdf)
- 	while (i < device_nclaims)
- 		if (device_claim[i].bdf == bdf
- 		    && device_claim[i].task == TASK_NULL) {
+@@ -5977,9 +5978,11 @@ claim_wait_locked(natural_t bdf)
+ 		if (device_claim[i].task == TASK_NULL
+ 		    && (device_claim[i].bdf == bdf
+ 			|| !device_md_dma_apart(device_claim[i].bdf, bdf))) {
 +			claim_waiters++;
  			thread_sleep_mutex((event_t)&device_claim[i],
  					   &device_table_lock, FALSE);
@@ -29,7 +29,7 @@ index 42508b57a..e6f26394e 100644
  			i = 0;
  		} else
  			i++;
-@@ -5929,6 +5932,30 @@ device_master_cap_revoked(uint64_t cap_id)
+@@ -6145,6 +6148,30 @@ device_master_cap_revoked(uint64_t cap_id)
  		       (unsigned)(bdf >> 8), (unsigned)((bdf >> 3) & 0x1F),
  		       (unsigned)(bdf & 7));
  

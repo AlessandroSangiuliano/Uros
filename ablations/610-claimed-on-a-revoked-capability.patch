@@ -6,12 +6,12 @@ Run: --iommu intel --entry 16 600 -smp 1
 Expect: dma_reclaim: \[13\] no claim stands on a capability that was revoked +FAIL
 
 diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
-index 287b80685..0eca3fa33 100644
+index a010e47ae..70d12f6f0 100644
 --- a/uros/src/mach_kernel/device/device_master.c
 +++ b/uros/src/mach_kernel/device/device_master.c
-@@ -5583,27 +5583,6 @@ ds_master_device_claim(
- 			return KERN_NO_ACCESS;
- 		}
+@@ -5755,27 +5755,6 @@ ds_master_device_claim(
+ 		return KERN_NO_ACCESS;
+ 	}
  
 -	/*
 -	 * #610: and the capability again, whole, under the lock that a

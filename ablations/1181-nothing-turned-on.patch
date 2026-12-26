@@ -1,0 +1,28 @@
+Kind: ablation
+Issue: #1181
+Takes out: the write that turns access control on -- each control register stays as firmware left it, a request between devices goes across, and the devices are said not to be kept apart
+Run: --entry 0 300 -smp 1
+Expect: UrMach x86-64: pci access control: [0-9]+ questions of two literal configuration spaces, [1-9][0-9]* wrong — WRONG
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/pci_acs.c b/uros/src/mach_kernel/x86_64/cpu/pci_acs.c
+index e8ec6e06a..a6d5387f0 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/pci_acs.c
++++ b/uros/src/mach_kernel/x86_64/cpu/pci_acs.c
+@@ -134,7 +134,7 @@ static int
+ takes(pci_tree_read_fn read, pci_acs_write_fn write, void *arg, uint16_t bdf,
+       uint16_t reg, uint32_t value)
+ {
+-	write(ACS_BUS(bdf), ACS_DEV(bdf), ACS_FUNC(bdf), reg, value, arg);
++	(void)write;
+ 	return rd(read, arg, bdf, reg) == value;
+ }
+ 
+@@ -153,8 +153,6 @@ turn_on(pci_tree_read_fn read, pci_acs_write_fn write, void *arg, uint16_t bdf,
+ 	uint32_t regs = rd(read, arg, bdf, a->at + PCI_ACS_REGS), was;
+ 	uint32_t control = ((regs >> 16) & ~ACS_ACROSS) | want;
+ 
+-	write(ACS_BUS(bdf), ACS_DEV(bdf), ACS_FUNC(bdf), a->at + PCI_ACS_REGS,
+-	      (control << 16) | (regs & 0xFFFFu), arg);
+ 	control = rd(read, arg, bdf, a->at + PCI_ACS_REGS) >> 16;
+ 	if ((control & want) == want)
+ 		return (control & ACS_ACROSS) == 0;

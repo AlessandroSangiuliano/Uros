@@ -5,10 +5,10 @@ Run: --entry 14 600 -smp 4
 Expect: cap_test: \[15\] WRONG — #511 reopened
 
 diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
-index 6e55e1e5..234166aa 100644
+index 25896f0d1..959fdc517 100644
 --- a/uros/src/mach_kernel/device/device_master.c
 +++ b/uros/src/mach_kernel/device/device_master.c
-@@ -777,7 +777,13 @@ check_cfg_access(natural_t bdf)
+@@ -1052,7 +1052,13 @@ check_cfg_access(natural_t bdf)
  
  	if (bus)
  		return KERN_SUCCESS;
@@ -22,4 +22,4 @@ index 6e55e1e5..234166aa 100644
 +	return KERN_SUCCESS;
  }
  
- /* ---- PCI configuration space ---- */
+ /*

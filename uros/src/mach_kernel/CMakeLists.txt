@@ -175,6 +175,7 @@ if(UROS_TARGET_ARCH STREQUAL "x86_64")
     # Which bridge each bus is behind, and the requester id that crosses it
     # (#610).
     ${CMAKE_CURRENT_SOURCE_DIR}/x86_64/cpu/pci_tree.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/x86_64/cpu/pci_acs.c
     # What polices DMA, if anything: one vendor-neutral description and one
     # reader per vendor, so the second is a backend and not a rewrite (#432).
     ${CMAKE_CURRENT_SOURCE_DIR}/x86_64/cpu/iommu.c

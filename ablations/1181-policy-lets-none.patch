@@ -1,0 +1,16 @@
+Kind: ablation
+Issue: #1181
+Takes out: the permission, from the HAL's line of policy -- what the HAL asks for its drivers is cut to the line, and of two devices that nothing keeps apart one has its driver
+Run: --iommu intel --edu-pair --entry 70 600 -smp 4
+Expect: edu_probe@[0-9a-f]{2}:[0-9a-f]{2}\.[01]: the claim on .* was refused
+
+diff --git a/uros/src/servers/hal_server/hal_server.manifest b/uros/src/servers/hal_server/hal_server.manifest
+index 13168bc0c..8743ad919 100644
+--- a/uros/src/servers/hal_server/hal_server.manifest
++++ b/uros/src/servers/hal_server/hal_server.manifest
+@@ -38,4 +38,4 @@ required 5 any 0x7
+ # with each other's devices, so that each can have a task of its own.  ⚠️ With
+ # 0x7 here they are not trusted so, and such devices have one driver between
+ # them: the first, and the rest are refused.
+-delegatable 12 any 0xf
++delegatable 12 any 0x7

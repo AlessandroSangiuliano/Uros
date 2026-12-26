@@ -772,7 +772,7 @@ if(NOT UROS_TARGET_ARCH STREQUAL "i386")
          CONTENT "name_server name_server\ncap_server cap_server\n-D char_server char_server\ninput_test input_test 4 8\n")
   else()
   file(GENERATE OUTPUT ${_CONF}
-       CONTENT "name_server name_server\n-w netname_test netname_test\nboot_ports_test boot_ports_test none\n-D boot_ports_test boot_ports_test device\n-H -D boot_ports_test boot_ports_test both\n-D irq_claim_test irq_claim_test\ncap_server cap_server\npthread_test pthread_test\nmsg_server_test msg_server_test\n-H -D cap_test cap_test\ndl_test dl_test\nfault_test fault_test\nfperr_test fperr_test x87\nfperr_test fperr_test sse\n-H act_test act_test\n-H cow_test cow_test\nexec_server exec_server\n-D hal_server hal_server --leave 0x020000 --leave 0x01 --leave 0x00ff${_HAL_DISPLAY_LEAVE}\n${_GPU_SERVER_LINE}-D pci_function_test pci_function_test\n-D driver_port_test driver_port_test\n-D irq_claim_test irq_claim_test msi\n-D dma_reclaim_test dma_reclaim_test holder\n-D dma_reclaim_test dma_reclaim_test check\n-D block_device_server block_device_server\n-D hal_bar_test hal_bar_test\n-D io_claim_race io_claim_race a\n-D io_claim_race io_claim_race b\n-D ext_server ext_server\nxfile_test xfile_test read /mnt/disk2/from_i386.dat\n-H xfile_test xfile_test write /mnt/disk2/from_x86_64.dat\nmount_test mount_test\nmount_test mount_test die\n-H proc_server proc_server\npipe_server pipe_server\nsig_test sig_test\nnotify_forge_test notify_forge_test\n${_MUSL_LINE}-H taskpanic_load taskpanic_load\n${_CHAR_LINE}${_IPC_BENCH_LINE}")
+       CONTENT "name_server name_server\n-w netname_test netname_test\nboot_ports_test boot_ports_test none\n-D boot_ports_test boot_ports_test device\n-H -D boot_ports_test boot_ports_test both\n-D irq_claim_test irq_claim_test\ncap_server cap_server\npthread_test pthread_test\nmsg_server_test msg_server_test\n-H -D cap_test cap_test\ndl_test dl_test\nfault_test fault_test\nfperr_test fperr_test x87\nfperr_test fperr_test sse\n-H act_test act_test\n-H cow_test cow_test\nexec_server exec_server\n-D hal_server hal_server --leave 0x020000 --leave 0x01 --leave 0x00ff${_HAL_DISPLAY_LEAVE}\n${_GPU_SERVER_LINE}-D pci_function_test pci_function_test\n-D pci_apart_test pci_apart_test holder\n-D pci_apart_test pci_apart_test check\n-D driver_port_test driver_port_test\n-D irq_claim_test irq_claim_test msi\n-D dma_reclaim_test dma_reclaim_test holder\n-D dma_reclaim_test dma_reclaim_test check\n-D block_device_server block_device_server\n-D hal_bar_test hal_bar_test\n-D io_claim_race io_claim_race a\n-D io_claim_race io_claim_race b\n-D ext_server ext_server\nxfile_test xfile_test read /mnt/disk2/from_i386.dat\n-H xfile_test xfile_test write /mnt/disk2/from_x86_64.dat\nmount_test mount_test\nmount_test mount_test die\n-H proc_server proc_server\npipe_server pipe_server\nsig_test sig_test\nnotify_forge_test notify_forge_test\n${_MUSL_LINE}-H taskpanic_load taskpanic_load\n${_CHAR_LINE}${_IPC_BENCH_LINE}")
   endif()
   endif()
 
@@ -832,6 +832,9 @@ if(NOT UROS_TARGET_ARCH STREQUAL "i386")
   # #982: pci_function_test may ask for any one function, and hand one on.
   set(_PCIFN_CMF
     "${CMAKE_BINARY_DIR}/export/${EXPORT_PLATFORM}/${UROS_TARGET_ARCH}/user/manifests/pci_function_test.cmf")
+  # #1181: pci_apart_test may ask for any one function.
+  set(_PCIAPART_CMF
+    "${CMAKE_BINARY_DIR}/export/${EXPORT_PLATFORM}/${UROS_TARGET_ARCH}/user/manifests/pci_apart_test.cmf")
   # #499: fb_test may claim one function, the display device, and map it.
   set(_FB_TEST_CMF
     "${CMAKE_BINARY_DIR}/export/${EXPORT_PLATFORM}/${UROS_TARGET_ARCH}/user/manifests/fb_test.cmf")
@@ -900,6 +903,7 @@ if(NOT UROS_TARGET_ARCH STREQUAL "i386")
             proc_server.cmf:${_PROC_CMF}
             chora_test.cmf:${_CHORA_TEST_CMF}
             pci_function_test.cmf:${_PCIFN_CMF}
+            pci_apart_test.cmf:${_PCIAPART_CMF}
             fb_test.cmf:${_FB_TEST_CMF}
             display_test.cmf:${_DISPLAY_TEST_CMF}
             name_server:${_SBIN}/name_server
@@ -929,6 +933,8 @@ if(NOT UROS_TARGET_ARCH STREQUAL "i386")
             hal_server:${_SBIN}/hal_server
             # #982: after the HAL, whose device list it reads.
             pci_function_test:${_SBIN}/pci_function_test
+            # #1181: one entry for its two lines, as dma_reclaim_test.
+            pci_apart_test:${_SBIN}/pci_apart_test
             # #499: after the HAL too, whose device list names the display.
             fb_test:${_SBIN}/fb_test
             # #964: the driver's port, asked with the master port; after
@@ -1046,6 +1052,7 @@ if(NOT UROS_TARGET_ARCH STREQUAL "i386")
             exec_server_bin proc_server_bin pipe_server_bin sig_test_bin
             notify_forge_test_bin
             pci_function_test_bin
+            pci_apart_test_bin
             fb_test_bin
             driver_port_test_bin
             ${_IPC_BENCH_DEP}

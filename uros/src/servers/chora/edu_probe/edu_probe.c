@@ -204,6 +204,26 @@ edu_dma(struct driver *d, uint64_t src, uint64_t dst, uint32_t cmd)
 }
 
 /*
+ * #1181: how often what the kernel could not say is asked again.
+ *
+ * An engine keeps so many refusals until they are read, QEMU's Intel one a
+ * single one, and any device's take the place: with another edu beside this
+ * one, reading what it was not given in the same moment, one of the two
+ * refusals went uncounted, and the kernel says that it may have.  The wait
+ * grows, and by more for the one of the two that is function 1, so that they
+ * come apart.
+ */
+#define EDU_ASKS	16
+
+static void
+edu_wait_to_ask(const struct driver *d, int asked)
+{
+	if (asked != 0)
+		(void)thread_switch(MACH_PORT_NULL, SWITCH_OPTION_WAIT,
+				    asked * (10 + 7 * (int)d->func));
+}
+
+/*
  * What the kernel says of the device's DMA between two readings, as the end
  * of a line: `said' is for the ones that carry numbers.
  */
@@ -237,7 +257,7 @@ edu_refusals(const struct driver_dma_faults *before,
  * it.  Every byte must read as it was written, and where the machine confines
  * the device the kernel must have refused none of its DMA: read once the
  * buffer is granted, when the device has its domain, and once both halves are
- * done.
+ * done.  Where it cannot say, the trip is made again (#1181).
  */
 static int
 edu_round_trip(struct driver *d, const char *within)
@@ -248,6 +268,7 @@ edu_round_trip(struct driver *d, const char *within)
 	volatile uint8_t		*p;
 	kern_return_t			kr;
 	unsigned int			i, wrong = 0, first = 0;
+	int				asked;
 	char				said[96];
 
 	kr = driver_dma_alloc(d, EDU_BUF_BYTES, &buf);
@@ -256,35 +277,41 @@ edu_round_trip(struct driver *d, const char *within)
 			   EDU_BUF_BYTES, within, kr);
 		return -1;
 	}
-	if (driver_dma_faults(d, &before) != KERN_SUCCESS) {
-		driver_log(d, "WRONG -- no reading of the device's refused DMA "
-			   "to compare with");
-		driver_dma_free(d, &buf);
-		return -1;
-	}
 	p = (volatile uint8_t *)buf.va;
 
-	for (i = 0; i < EDU_BUF_BYTES; i++)
-		p[i] = edu_pattern(i);
-	if (edu_dma(d, buf.device_addr, EDU_BUF, 0) != 0)
-		return -1;
+	for (asked = 0, verdict = DRIVER_DMA_UNKNOWN;
+	     asked < EDU_ASKS && verdict == DRIVER_DMA_UNKNOWN && wrong == 0;
+	     asked++) {
+		edu_wait_to_ask(d, asked);
+		if (driver_dma_faults(d, &before) != KERN_SUCCESS) {
+			driver_log(d, "WRONG -- no reading of the device's "
+				   "refused DMA to compare with");
+			driver_dma_free(d, &buf);
+			return -1;
+		}
 
-	for (i = 0; i < EDU_BUF_BYTES; i++)
-		p[i] = 0;
-	if (edu_dma(d, EDU_BUF, buf.device_addr, EDU_DMA_TO_RAM) != 0)
-		return -1;
+		for (i = 0; i < EDU_BUF_BYTES; i++)
+			p[i] = edu_pattern(i);
+		if (edu_dma(d, buf.device_addr, EDU_BUF, 0) != 0)
+			return -1;
 
-	if (driver_dma_faults(d, &after) != KERN_SUCCESS) {
-		driver_log(d, "WRONG -- no reading of the device's refused DMA "
-			   "after the round trip");
-		driver_dma_free(d, &buf);
-		return -1;
+		for (i = 0; i < EDU_BUF_BYTES; i++)
+			p[i] = 0;
+		if (edu_dma(d, EDU_BUF, buf.device_addr, EDU_DMA_TO_RAM) != 0)
+			return -1;
+
+		if (driver_dma_faults(d, &after) != KERN_SUCCESS) {
+			driver_log(d, "WRONG -- no reading of the device's "
+				   "refused DMA after the round trip");
+			driver_dma_free(d, &buf);
+			return -1;
+		}
+		verdict = driver_dma_verdict(&before, &after);
+
+		for (i = 0; i < EDU_BUF_BYTES; i++)
+			if (p[i] != edu_pattern(i) && wrong++ == 0)
+				first = i;
 	}
-	verdict = driver_dma_verdict(&before, &after);
-
-	for (i = 0; i < EDU_BUF_BYTES; i++)
-		if (p[i] != edu_pattern(i) && wrong++ == 0)
-			first = i;
 	if (wrong != 0) {
 		driver_log(d, "WRONG -- a DMA round trip of %u bytes through the "
 			   "device's buffer%s, at device address 0x%llx: %u "
@@ -324,14 +351,20 @@ static int
 edu_reads_what_it_has_not(struct driver *d, enum driver_dma_verdict *verdict)
 {
 	struct driver_dma_faults	before, after;
+	int				asked;
 
-	if (driver_dma_faults(d, &before) != KERN_SUCCESS)
-		return -1;
-	if (edu_dma(d, EDU_NOT_GIVEN, EDU_BUF, 0) != 0)
-		return -1;
-	if (driver_dma_faults(d, &after) != KERN_SUCCESS)
-		return -1;
-	*verdict = driver_dma_verdict(&before, &after);
+	*verdict = DRIVER_DMA_UNKNOWN;
+	for (asked = 0; asked < EDU_ASKS && *verdict == DRIVER_DMA_UNKNOWN;
+	     asked++) {
+		edu_wait_to_ask(d, asked);
+		if (driver_dma_faults(d, &before) != KERN_SUCCESS)
+			return -1;
+		if (edu_dma(d, EDU_NOT_GIVEN, EDU_BUF, 0) != 0)
+			return -1;
+		if (driver_dma_faults(d, &after) != KERN_SUCCESS)
+			return -1;
+		*verdict = driver_dma_verdict(&before, &after);
+	}
 	return 0;
 }
 

@@ -90,6 +90,17 @@ routine device_pci_config_read(
 /*
  * PCI configuration space write.
  * Writes a 32-bit value to the specified BDF + register.
+ *
+ * #1181: the command register (0x04), by the task that has claimed the device
+ * or the bus; and the header's BARs, by the one that has claimed the bus, which
+ * measures each device it finds.  Any other register answers KERN_NO_ACCESS and
+ * is not written: the rest of a device's configuration space is where the kernel
+ * has put it and what keeps it from the others, a function reset and a power
+ * state among it, which undo that without naming it.  A driver that comes to
+ * need one asks for a routine that does what it needs done.
+ *
+ * And the claim is looked at again as the register is written: one that ended
+ * while the call was in the kernel writes nothing.
  */
 routine device_pci_config_write(
 		master_port	: mach_port_t;
@@ -582,8 +593,35 @@ skip;	/* was device_dma_map_foreign */
  * and starts with the device in no domain: what the last holder was granted is
  * nothing of the new one's.
  *
+ * 🔑 DEVICES THAT NOTHING KEEPS APART HAVE ONE HOLDER (#1181).  A domain is what
+ * a device reaches of memory.  Another device's registers it may reach without
+ * any engine seeing it: through a switch that sends the request across, or
+ * inside the device both are functions of.  Under -I the kernel has such
+ * requests sent up to the engine wherever the hardware can, and names at boot
+ * the devices it cannot do it for.  Those are claimed by one task: while it
+ * holds one, a claim of another by a second task is refused.  When a claim of
+ * one ends, its bus mastering is turned off, and the next holder turns it on.
+ *
+ * 🔑 UNLESS BOTH ARE LET (#1181): the capability the first is held by and the one
+ * shown for the second both carry CAP_OP_PCI_BESIDE.  Each driver is exposed to
+ * the other, so one of the two is not enough.  It is the policy's word that it
+ * trusts them with each other's device, as it does the system's own drivers,
+ * and then each can have a task of its own.  It is asked as the second is
+ * claimed, and the kernel says whom it is beside; a holder that gives it up
+ * later, by a claim without it, keeps out who comes after that.
+ *
+ * 🔑 AND A BRIDGE HAS NONE (#1181), under -I or not: its registers are the bus
+ * numbers and the windows of all that is behind it.  Nor has an IOMMU, where one
+ * is a PCI function: it polices the rest.
+ *
+ * ⚠️ A function other than 0 is there only where function 0 says that there are
+ * others (#1181).  A device of one function may answer to all eight numbers, and
+ * a claim of another of them is KERN_INVALID_ARGUMENT, as where nothing is.
+ *
  * What device_claim answers besides KERN_SUCCESS: KERN_NO_ACCESS when another
- * task holds the device, or the token covers none of its operations; the
+ * task holds the device, or one that nothing keeps apart from it and the two
+ * are not both let, when it is a bridge or an IOMMU, or when the token covers
+ * none of its operations; the
  * token's own error, a CAP_ERR_* code, when it was revoked or came to its
  * deadline while the device was being measured (#610); KERN_FAILURE when the
  * device is still in the domain of its last claim, which the engine would not

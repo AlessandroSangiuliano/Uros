@@ -1,0 +1,19 @@
+Kind: ablation
+Issue: #1181
+Takes out: the look at whether the holder of the device beside may be beside another's -- it is enough that the one who asks may, and a driver nobody trusted with it has a neighbour
+Run: --iommu intel --switch --entry 16 600 -smp 1
+Expect: pci_apart_test: \[2\] .* -- WRONG, not both are
+
+diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
+index 15d02a2ae..92584569d 100644
+--- a/uros/src/mach_kernel/device/device_master.c
++++ b/uros/src/mach_kernel/device/device_master.c
+@@ -5498,7 +5498,7 @@ claim_beside_refused(natural_t bdf, task_t me, unsigned int ops)
+ 	unsigned int	i;
+ 
+ 	for (i = claim_beside_locked(bdf, me, 0);
+-	     i < device_nclaims && (ops & device_claim[i].ops & CLAIM_BESIDE);
++	     i < device_nclaims && (ops & CLAIM_BESIDE);
+ 	     i = claim_beside_locked(bdf, me, i + 1))
+ 		;
+ 	if (i == device_nclaims)

@@ -1,0 +1,24 @@
+Kind: ablation
+Issue: #1181
+Takes out: the question of what one function of a root complex's device reaches of another, where the engine's manual does not say -- each is taken to be kept from the others, as behind an engine of Intel's
+Run: --entry 0 300 -smp 1
+Expect: UrMach x86-64: pci access control: [0-9]+ questions of two literal configuration spaces, [1-9][0-9]* wrong — WRONG
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/pci_acs.c b/uros/src/mach_kernel/x86_64/cpu/pci_acs.c
+index f6700ff03..bf3ec2162 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/pci_acs.c
++++ b/uros/src/mach_kernel/x86_64/cpu/pci_acs.c
+@@ -383,9 +383,10 @@ pci_acs_turn_on(pci_tree_read_fn read, pci_acs_write_fn write, void *arg,
+ 	 */
+ 	for (unsigned b = 0; b < PCI_TREE_BUSES; b++) {
+ 		sets->bus[b] = 0;
+-		sets->device[b] = !root_apart && used[b]
+-				  && above[b].kind == PCI_ABOVE_NONE
+-				  ? root_devices(read, arg, above, (uint8_t)b) : 0;
++		sets->device[b] = 0;
++		(void)root_apart;
++		(void)used;
++		(void)root_devices;
+ 	}
+ 	for (unsigned b = PCI_TREE_BUSES - 1; b > 0; b--) {
+ 		uint16_t port = above[b].bridge;

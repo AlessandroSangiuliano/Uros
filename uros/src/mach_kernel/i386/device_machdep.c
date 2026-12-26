@@ -629,6 +629,14 @@ device_md_dma_reach(unsigned int bdf)
 }
 
 int
+device_md_dma_apart(unsigned int a, unsigned int b)
+{
+	(void)a;
+	(void)b;
+	return 1;
+}
+
+int
 device_md_dma_identity(unsigned int bdf)
 {
 	(void)bdf;
