@@ -1792,7 +1792,7 @@ if wanted walkreads; then
 		else
 			WALK_NM= timeout 120 gdb -batch -x "$REPO/scripts/x86_64-walk-threads.py" \
 				"$BUILD/export/uros/boot/mach_kernel" > "$WR.walk.txt" 2>&1
-			told=$(grep -c '^  act 0x[0-9a-f]* th 0x[0-9a-f]* .* ran=' "$WR.walk.txt")
+			told=$(grep -c '^  th 0x[0-9a-f]* .* ran=' "$WR.walk.txt")
 			lost=$(grep -c 'no member named' "$WR.walk.txt")
 			if [ "$told" -ge 30 ] && [ "$lost" = 0 ]; then
 				say walkreads "a live kernel walked: $told threads told, every field there" PASS

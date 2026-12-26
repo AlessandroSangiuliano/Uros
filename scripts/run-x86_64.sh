@@ -993,7 +993,7 @@ must_report 'mutex_uaf_test: starting' 'mutex_uaf_test: \(PASS\|WRONG\|NOT ASKED
 must_report 'timer_ref_test: starting' 'timer_ref_test: \(PASS\|WRONG\|NOT ASKED\)' \
 	'Every wait is bounded by the clock'"'"'s ticks and the verdict is printed either way; a run that stops after the start line has stopped in a wait for a sleeper, its timer or the reaper that the ticks did not end (#787).'
 must_report 'pset_test: starting' 'pset_test: \(PASS\|WRONG\|NOT ASKED\)' \
-	'Each of the two set calls is bounded by the clock'"'"'s ticks and the verdict is printed either way; a run that stops after the start line has a call asleep on the activation lock it holds, and the set'"'"'s lock with it (#787).'
+	'Each of the two set calls is bounded by the clock'"'"'s ticks and the verdict is printed either way; a run that stops after the start line has a call asleep on the thread mutex it holds, and the set'"'"'s lock with it (#787).'
 must_report 'kthread_test: starting' 'kthread_test: \(PASS\|WRONG\|NOT ASKED\)' \
 	'Every wait is bounded by the clock'"'"'s ticks and the verdict is printed either way; a run that stops after the start line has a thread made in the memory of one that ended faulting as the first one'"'"'s creator resumes it (#1073).'
 must_report 'assign_test: starting' 'assign_test: \(PASS\|WRONG\|NOT ASKED\)' \

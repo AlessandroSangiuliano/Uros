@@ -67,7 +67,8 @@ Probable cause: OSF Mach's thread-activation model (thread_shuttle +
 thread_activation split) is more complex than CMU Mach 3.0's. The safe-point
 mechanism checks whether a thread can be interrupted during a receive.
 Implementing real continuations required correctly separating the state
-between shuttle and activation — work that was not completed.
+between shuttle and activation — work that was not completed. That part of the
+cause is gone: a thread is one object again (#1073, #1074).
 
 ### What it takes to re-enable them
 
@@ -92,7 +93,6 @@ between shuttle and activation — work that was not completed.
 | Risk | Detail |
 |------|--------|
 | **Debugging** | A thread blocked with a continuation has no kernel stack; backtrace is impossible in DDB and kgdb. db_trace must be extended to show `thread->continuation` |
-| **Activation model** | Every activation has its own PCB; the thread_shuttle migrates between activations. The continuation must be saved/restored correctly during migrations |
 | **Timer** | `reset_timeout_check(&self->timer)` after `thread_block` (ipc_mqueue.c:1019) must be replicated in the continuation |
 | **Safe-point interaction** | The at_safe_point mechanism uses the continuation as a flag. Re-enabling it requires separating the two uses |
 | **Subtle regressions** | The post-block code in `ipc_mqueue_receive` (lines 1018-1029) handles wait_result and lock re-acquire; all of it must be replicated without bugs in the continuation |
@@ -323,8 +323,7 @@ This check is the natural hook for the direct switch.
 
 The continuations exist in the code but must be re-enabled with care: the
 safe-point mechanism must be separated, the IPC continuation must be written, and the
-debugging tools (DDB, kgdb) must be extended. It is not work from scratch but
-it requires attention to the details of the activation-shuttle model.
+debugging tools (DDB, kgdb) must be extended. It is not work from scratch.
 
 ## Post-optimization target estimate
 

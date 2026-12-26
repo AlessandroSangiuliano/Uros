@@ -731,7 +731,7 @@ routine processor_set_info(
 
 
 /*
- * activation stuff - XXXX probably doesn't belong here
+ * thread state stuff - XXXX probably doesn't belong here
  */
 skip;	/* collision avoidance */
 skip;
@@ -746,7 +746,7 @@ skip;
 
 /*
  *	Return the selected state information for the target
- *	thr_act.  If the thr_act is currently executing, the results
+ *	thread.  If the thread is currently executing, the results
  *	may be stale.  [Flavor THREAD_STATE_FLAVOR_LIST provides a
  *	list of valid flavors for the target thread.]
  */

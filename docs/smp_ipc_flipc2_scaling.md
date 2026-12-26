@@ -1006,7 +1006,7 @@ and 1760-2030.  It is an EPP 0x80 boot, so it is outside the comparison above.
 nothing to do there.  `inter` changes address space at every switch.  `intra`
 was read here as staying in one, and its traps that never leave the processor
 do -- but its blocked round trip does not: a thread that blocks with nothing
-else to run gives its processor to the idle thread, whose activation's map is
+else to run gives its processor to the idle thread, whose map is
 `kernel_map`, and `switch_context()` (`x86_64/thread/machine.c:980`) writes
 CR3 for it, and again on the way back.
 

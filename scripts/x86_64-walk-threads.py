@@ -24,7 +24,7 @@
 #    the BIOS IVT.
 #
 # 2. Read the frame an entry from ring 3 WRITES, not one a pointer names.
-#    act->mact.pcb->user once named the last interrupt's frame: two threads
+#    thread->mact.pcb->user once named the last interrupt's frame: two threads
 #    blocked in mach_msg and a futex both showed a rip inside a function
 #    neither had called.  The frame the entries write is where the switch
 #    points kernel_rsp, pcb->ctx.user_frame: since #770 that is the frame in
@@ -94,7 +94,7 @@ def ran(th):
     # and added when it leaves, so it is negative while it has one, and what it
     # ran by then is what the ticks found, the two halves together.  These were
     # user_timer and system_timer, and reading those once they were gone left
-    # every activation unreadable.
+    # every thread unreadable.
     got = int(th["cpu_time"])
     user, system = int(th["user_sampled"]), int(th["system_sampled"])
     ms = (int(TSC_HZ) if TSC_HZ is not None else 0) / 1000 or 1
@@ -289,15 +289,15 @@ print("=== pset runq count=%s low=%s depress=%s; cpu0 runq count=%s low=%s; "
 # What else decides whether a tick takes the processor from the thread on it
 # (#889): ast_check() asks csw_needed() only while the processor is RUNNING or
 # VIDLE, a processor DISPATCHING holds its next thread in next_thread and on no
-# queue, and the active thread's activation carries the ASTs that a tick
-# propagates -- a suspension among them.
-print("=== cpu0 next_thread=%s pset idle_count=%s; active: state=%s act.ast=%s "
+# queue, and the active thread carries the ASTs that a tick propagates -- a
+# suspension among them.
+print("=== cpu0 next_thread=%s pset idle_count=%s; active: state=%s ast=%s "
       "suspend=%s stops=%s handoff_target=%s handoff_wakee=%s" % (
           ev("processor_array[0].next_thread"), ev("default_pset.idle_count"),
           ev("cpu_data[0].active_thread->state"),
-          ev("cpu_data[0].active_thread->top_act->ast"),
-          ev("cpu_data[0].active_thread->top_act->suspend_count"),
-          ev("cpu_data[0].active_thread->top_act->user_stop_count"),
+          ev("cpu_data[0].active_thread->ast"),
+          ev("cpu_data[0].active_thread->suspend_count"),
+          ev("cpu_data[0].active_thread->user_stop_count"),
           ev("cpu_data[0].active_thread->handoff_target"),
           ev("cpu_data[0].active_thread->handoff_wakee")))
 # #1025: every processor, and the idle queue in its order.  A processor the
@@ -418,24 +418,23 @@ for rq in ("default_pset.runq", "processor_array[0].runq"):
         if order:
             print("=== %s[%d]: %s" % (rq, pri, " ".join(order)))
 tt = gdb.lookup_type("struct task").pointer()
-at = gdb.lookup_type("struct thread_activation").pointer()
+tht = gdb.lookup_type("struct thread").pointer()
 head = int(ev("&default_pset.tasks"))
 q = int(ev("default_pset.tasks.next"))
 nt = 0
 chosen = []
 while q != head and nt < 64:
     t = gdb.Value(q).cast(tt)
-    print("task %#x acts=%d active=%d map=%#x" % (q, int(t["thr_act_count"]), int(t["active"]), int(t["map"])))
-    ahead = int(ev("&((struct task *)%d)->thr_acts" % q))
-    a = int(t["thr_acts"]["next"])
+    print("task %#x threads=%d active=%d map=%#x" % (q, int(t["thread_count"]), int(t["active"]), int(t["map"])))
+    ahead = int(ev("&((struct task *)%d)->threads" % q))
+    a = int(t["threads"]["next"])
     na = 0
     while a != ahead and na < 64:
-        A = gdb.Value(a).cast(at)
-        th = A["thread"]
+        th = gdb.Value(a).cast(tht)
         try:
             st = int(th["state"])
             flags = "".join(k for k, b in (("W", 1), ("S", 2), ("R", 4), ("U", 8), ("I", 0x80)) if st & b)
-            ctx = A["mact"]["pcb"]["ctx"]
+            ctx = th["mact"]["pcb"]["ctx"]
             kst = int(ctx["kernel_stack_top"]) & ~15
             try:
                 fr = int(ctx["user_frame"])          # #770: in the pcb
@@ -446,16 +445,16 @@ while q != head and nt < 64:
             # #1025: the wait's timer is a callout, pending while on its
             # queue (CALLOUT_PENDING, 0x0004 in kern/callout.h) and due at
             # c_time on the queues' clock.  It was a timer_elt with a `set',
-            # and reading that left every activation unreadable.
+            # and reading that left every thread unreadable.
             tm = th["timer"]
             try:
                 timer = "timer.pending=%d due=%u" % (
                     (int(tm["c_iflags"]) & 0x0004) != 0, int(tm["c_time"]))
             except gdb.error:
                 timer = "timer.set=%d" % int(tm["set"])  # before #1025
-            print("  act %#x th %#x state=%#x[%s] wait_event=%s ith_state=%#x mq=%#x futex=%#x "
+            print("  th %#x state=%#x[%s] wait_event=%s ith_state=%#x mq=%#x futex=%#x "
                   "%s %s cont=%s urip=%#x %s ursp=%#x" % (
-                      a, int(th), st, flags, ksym(th["wait_event"]), int(th["ith_state"]) & 0xffffffff,
+                      a, st, flags, ksym(th["wait_event"]), int(th["ith_state"]) & 0xffffffff,
                       int(th["saved"]["receive"]["mqueue"]), int(th["futex_uaddr"]), timer,
                       ran(th),
                       ksym(th["continuation"]) if int(th["continuation"]) else "0", rip, symb(rip), rsp))
@@ -471,13 +470,13 @@ while q != head and nt < 64:
             # target's suspension to be taken.  Its own try, so that a field
             # this kernel lacks costs this line and not the thread's.
             try:
-                print("      act.ast=%#x suspend=%d stops=%d stop_asked=%d wake_active=%d "
+                print("      ast=%#x suspend=%d stops=%d stop_asked=%d wake_active=%d "
                       "handoff_target=%#x handoff_wakee=%#x" % (
-                          int(A["ast"]), int(A["suspend_count"]), int(A["user_stop_count"]),
-                          int(A["stop_asked"]), int(th["wake_active"]),
+                          int(th["ast"]), int(th["suspend_count"]), int(th["user_stop_count"]),
+                          int(th["stop_asked"]), int(th["wake_active"]),
                           int(th["handoff_target"]), int(th["handoff_wakee"])))
             except gdb.error as x:
-                print("      act.ast etc. unreadable: %s" % x)
+                print("      ast etc. unreadable: %s" % x)
             # Who last ended one of its waits, the IPC park it is in and the
             # one it was last taken off at (#687's record): a receiver taken
             # off its port's list at the park it still sleeps in was handed
@@ -496,10 +495,10 @@ while q != head and nt < 64:
             try:
                 print("      apc_from=%s hold_from=%s apc_by=%#x apc_tick=%u "
                       "stop_asked_by=%#x stop_asked_tick=%u" % (
-                          ksym(A["apc_from"]) if int(A["apc_from"]) else "0",
-                          ksym(A["hold_from"]) if int(A["hold_from"]) else "0",
-                          int(A["apc_by"]), int(A["apc_tick"]),
-                          int(A["stop_asked_by"]), int(A["stop_asked_tick"])))
+                          ksym(th["apc_from"]) if int(th["apc_from"]) else "0",
+                          ksym(th["hold_from"]) if int(th["hold_from"]) else "0",
+                          int(th["apc_by"]), int(th["apc_tick"]),
+                          int(th["stop_asked_by"]), int(th["stop_asked_tick"])))
             except gdb.error as x:
                 print("      special handler record unreadable: %s" % x)
             # Only ipc_kmsg_destroy() puts messages on ith_messages, the ones
@@ -544,8 +543,8 @@ while q != head and nt < 64:
             if q == TASK:
                 chosen.append(rsp)
         except Exception as x:
-            print("  act %#x unreadable: %s" % (a, x))
-        a = int(A["thr_acts"]["next"])
+            print("  th %#x unreadable: %s" % (a, x))
+        a = int(th["task_threads"]["next"])
         na += 1
     q = int(t["pset_tasks"]["next"])
     nt += 1
