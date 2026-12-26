@@ -8754,6 +8754,23 @@ arm_thirty_nine_tsc(void)
 	return __builtin_ia32_rdtsc();
 }
 
+/*
+ * How many of them go to a millisecond, as the kernel measured it (#1123); of a
+ * kernel that does not say, a million, which is a slow machine's.
+ */
+static unsigned long long
+arm_tsc_a_ms(mach_port_t host)
+{
+	host_time_info_data_t	ti;
+	mach_msg_type_number_t	n = HOST_TIME_INFO_COUNT;
+	unsigned long long	hz = 0;
+
+	if (host_info(host, HOST_TIME_INFO, (host_info_t) &ti, &n) ==
+	    KERN_SUCCESS && n >= HOST_TIME_INFO_COUNT)
+		hz = (unsigned long long) ti.tsc_hz_high << 32 | ti.tsc_hz_low;
+	return hz >= 1000 ? hz / 1000 : 1000000ULL;
+}
+
 static int
 arm_thirty_nine_counts(mach_port_t host, unsigned *reach, unsigned *rcv,
 		       unsigned *ret)
@@ -9229,12 +9246,12 @@ arm_thirty_nine_asked(mach_port_t host)
 	}
 	if (reach == 0) {
 		printf("act_test: [39] no hand-off on this kernel — NOT ASKED\n");
-		return 1;
+		return -1;
 	}
 	if (arm_direct_switch(host)) {
 		printf("act_test: [39] a direct switch takes the wakeup, with no "
 		       "bet to lose — NOT ASKED\n");
-		return 1;
+		return -1;
 	}
 	arm_thirty_nine_port = arm_own_port(39);
 	if (arm_thirty_nine_port == MACH_PORT_NULL)
@@ -9289,22 +9306,27 @@ arm_thirty_nine_lost_bet_undone(void)
  * undo sits in mach_msg(), so two ways past it are asked here:
  *
  *  - no call at all: a send alone with MACH_SEND_HANDOFF, then user code.  Only
- *    a tick looks.  This thread computes until the woken thread has run, and
- *    the verdict is the kernel's count of bets undone at a tick;
+ *    a tick looks, and by the first the woken thread is out from behind this
+ *    one.  This thread computes until it has run, above every other of the
+ *    boot's.  One bet undone at a tick, by the kernel's count, settles it, and
+ *    so do three that are pending still after three ticks' time of it (#1123);
  *  - a combined call, whose hot path switches to its own receiver past
  *    thread_invoke(), and must settle the hand-off before it does.  The server
  *    reads the count while it serves, with the caller not back yet, so that
  *    the undo at the caller's return cannot stand in for it.
  *
- * Neither is timed, so neither depends on the host.  Not asked where the
- * hand-off is off, or where -N's direct switch takes the wakeup (arm 39).
+ * What is timed is this thread's own computing, without the time that went by
+ * while it had no processor, so neither depends on the host.  Not asked where
+ * the hand-off is off, or where -N's direct switch takes the wakeup (arm 39).
  */
 #define	A40_WAKE	4000
 #define	A40_RPC		4001
 #define	A40_REPLY	4002
 #define	A40_TRIES	20
 #define	A40_WARM	20
-#define	A40_SPIN	1000000000ULL	/* TSC ticks: tens of kernel ticks */
+#define	A40_ABOVE	5	/* priorities; a server has 3 */
+#define	A40_LATE_MS	30	/* three ticks: the first was to look */
+#define	A40_LATE	3	/* a host can hold one tick back */
 
 static mach_port_t	arm_forty_port;		/* the woken thread's */
 static mach_port_t	arm_forty_service;	/* the server's */
@@ -9410,16 +9432,94 @@ arm_forty_ran(unsigned before)
 }
 
 /*
- * Each of these stops at the first bet settled as it should be: this thread can
- * lose its processor to the wakee first, on a tick or to a higher priority,
- * and a bet won has nothing to undo.  So a kernel is wrong only where no try
- * of twenty says otherwise.  1 settled, 0 wrong.
+ * This thread computes until the woken one has run, for `limit' TSC ticks at
+ * the most, and says how many it did.  Two reads of the TSC further apart than
+ * `gap' have something else between them -- an interrupt, another thread's
+ * turn, a host that stopped this machine -- and that is not this thread's.
+ */
+static unsigned long long
+arm_forty_compute(unsigned before, unsigned long long gap,
+		  unsigned long long limit)
+{
+	unsigned long long	now, last = arm_thirty_nine_tsc(), mine = 0;
+
+	while (arm_forty_got == before && mine < limit) {
+		now = arm_thirty_nine_tsc();
+		if (now - last < gap)
+			mine += now - last;
+		last = now;
+	}
+	return mine;
+}
+
+/* The processor set's control port: a better priority is its to give (#786). */
+static mach_port_t
+arm_forty_set(mach_port_t host)
+{
+	mach_port_t	got[5] = { MACH_PORT_NULL };	/* and the rest */
+	mach_port_t	name = MACH_PORT_NULL, set = MACH_PORT_NULL;
+	unsigned	i;
+
+	if (bootstrap_ports(bootstrap_port, &got[0], &got[1], &got[2], &got[3],
+			    &got[4]) != KERN_SUCCESS ||
+	    processor_set_default(host, &name) != KERN_SUCCESS ||
+	    host_processor_set_priv(got[0], name, &set) != KERN_SUCCESS)
+		set = MACH_PORT_NULL;
+	if (name != MACH_PORT_NULL)
+		(void) mach_port_deallocate(mach_task_self(), name);
+	for (i = 0; i < 5; i++)
+		if (got[i] != MACH_PORT_NULL)
+			(void) mach_port_deallocate(mach_task_self(), got[i]);
+	return set;
+}
+
+/* This thread's priority and the best it may ask for, both moved by `by'. */
+static kern_return_t
+arm_forty_shift(mach_port_t set, int by)
+{
+	struct policy_timeshare_info	is;
+	policy_timeshare_base_data_t	base;
+	policy_timeshare_limit_data_t	limit;
+	mach_msg_type_number_t		n = POLICY_TIMESHARE_INFO_COUNT;
+	mach_port_t			self = mach_thread_self();
+	kern_return_t			kr;
+
+	kr = thread_info(self, THREAD_SCHED_TIMESHARE_INFO, (thread_info_t) &is,
+			 &n);
+	if (kr == KERN_SUCCESS) {
+		base.base_priority = is.base_priority + by;
+		limit.max_priority = is.max_priority + by;
+		kr = thread_set_policy(self, set, POLICY_TIMESHARE,
+				       (integer_t *) &base,
+				       POLICY_TIMESHARE_BASE_COUNT,
+				       (integer_t *) &limit,
+				       POLICY_TIMESHARE_LIMIT_COUNT);
+	}
+	(void) mach_port_deallocate(mach_task_self(), self);
+	return kr;
+}
+
+/*
+ * It stops at the first bet that a tick undid.  1 when one did, or when none
+ * was there for a tick to find, 0 where the kernel is wrong.
+ *
+ * #1123: IT CALLED THE KERNEL WRONG WHERE NO TRY OF TWENTY WAS UNDONE BY A
+ * TICK, and a bet won has nothing to undo and is counted nowhere: the processor
+ * goes straight to the woken thread.  With one processor another timer could do
+ * that a moment before every tick, once this thread had computed itself below,
+ * and all twenty were won: a merge test said WRONG so of a kernel that had done
+ * right.  What the tick is for is that the woken thread does not wait behind
+ * this one, and that is what is asked now, above every other thread of the
+ * boot's: they took the processor from it at nearly every send on a busy
+ * machine, and settled the bet before a tick could look.
  */
 static int
 arm_forty_no_call(mach_port_t host)
 {
 	unsigned		try, i, before, r0, t0, l0, r1, t1, l1, left = 0;
-	unsigned long long	start, took;
+	unsigned		late = 0;
+	unsigned long long	start, took, mine, most = 0;
+	unsigned long long	ms = arm_tsc_a_ms(host);
 
 	for (try = 0; try < A40_TRIES; try++) {
 		for (i = 0; i < try % 4; i++)	/* as arm 39 */
@@ -9435,44 +9535,76 @@ arm_forty_no_call(mach_port_t host)
 		start = arm_thirty_nine_tsc();
 		(void) arm_thirty_nine_send(arm_forty_port, MACH_SEND_HANDOFF,
 					    A40_WAKE);
-		while (arm_forty_got == before &&
-		       arm_thirty_nine_tsc() - start < A40_SPIN)
-			;
+		mine = arm_forty_compute(before, ms / 10, A40_LATE_MS * ms);
 		took = arm_thirty_nine_tsc() - start;
+		/*
+		 * Before this thread waits, which settles the bet in its way.
+		 * This call does too, as it begins: a bet pending still is a
+		 * promise broken, and what the call brings back counts it.
+		 */
+		if (!arm_forty_counts(host, &r1, &t1, &l1))
+			return 0;
 		if (!arm_forty_ran(before)) {
 			printf("act_test: [40] the thread woken by a send alone "
 			       "never ran — WRONG\n");
 			return 0;
 		}
-		if (!arm_forty_counts(host, &r1, &t1, &l1))
-			return 0;
 		if (t1 != t0) {
 			printf("act_test: [40] a tick undid the bet of a send "
 			       "alone, try %u; the thread ran %llu TSC ticks "
-			       "after it\n", try + 1, took);
+			       "after it, behind %llu.%llu ms of this one's "
+			       "computing\n", try + 1, took, mine / ms,
+			       mine * 10 / ms % 10);
 			arm_forty_tick_asked = 1;
 			return 1;
 		}
+		if (r1 != r0 && mine >= A40_LATE_MS * ms)
+			late++;
+		if (late == A40_LATE) {
+			printf("act_test: [40] a send alone, then only user "
+			       "code, by try %u %u times over: the woken "
+			       "thread waited behind %u ms of this one's "
+			       "computing, and no tick undid the bet — "
+			       "WRONG\n", try + 1, late, A40_LATE_MS);
+			return 0;
+		}
 		if (l1 != l0)
 			left++;
+		else if (mine > most)
+			most = mine;
 	}
 	/*
 	 * A thread that leaves its processor settles the bet in the switch,
-	 * before any tick can look.  With two processors and a disk at work
-	 * beside this arm it can do that every time: 26 and 21 undone that way
-	 * and none at a tick in the two boots of 1262 that said WRONG here, on
-	 * a kernel that had done right.  So the kernel is wrong only where the
-	 * bets stayed for a tick to find, and this one's tries mostly did not.
+	 * before any tick can look: undone when it leaves for another thread,
+	 * and won when for the woken one.
 	 */
-	if (left >= A40_TRIES / 2) {
-		printf("act_test: [40] %u sends alone, and in %u of them this "
-		       "thread left for another before a tick looked — NOT "
-		       "ASKED\n", A40_TRIES, left);
-		return 1;
+	printf("act_test: [40] %u sends alone, and in %u of them this thread "
+	       "left for another before a tick looked, in %u for the woken "
+	       "one, which waited behind %llu.%llu ms of its computing at the "
+	       "most — NOT ASKED\n", A40_TRIES, left, A40_TRIES - left,
+	       most / ms, most * 10 / ms % 10);
+	return 1;
+}
+
+static int
+arm_forty_no_call_above(mach_port_t host)
+{
+	mach_port_t	set = arm_forty_set(host);
+	kern_return_t	kr = KERN_FAILURE;
+	int		ok = 0;
+
+	if (set != MACH_PORT_NULL)
+		kr = arm_forty_shift(set, -A40_ABOVE);
+	if (kr == KERN_SUCCESS) {
+		ok = arm_forty_no_call(host);
+		kr = arm_forty_shift(set, A40_ABOVE);
 	}
-	printf("act_test: [40] %u sends alone, then only user code, and no tick "
-	       "undid one — WRONG\n", A40_TRIES);
-	return 0;
+	if (kr != KERN_SUCCESS)
+		printf("act_test: [40] this thread could not be put above the "
+		       "others, or back among them: 0x%x — WRONG\n", kr);
+	if (set != MACH_PORT_NULL)
+		(void) mach_port_deallocate(mach_task_self(), set);
+	return ok && kr == KERN_SUCCESS;
 }
 
 static int
@@ -9538,12 +9670,12 @@ arm_forty_asked(mach_port_t host)
 	}
 	if (reach == 0) {
 		printf("act_test: [40] no hand-off on this kernel — NOT ASKED\n");
-		return 1;
+		return -1;
 	}
 	if (arm_direct_switch(host)) {
 		printf("act_test: [40] a direct switch takes the wakeup, with no "
 		       "bet to lose — NOT ASKED\n");
-		return 1;
+		return -1;
 	}
 	arm_forty_host = host;
 	arm_forty_thread = MACH_PORT_NULL;
@@ -9558,7 +9690,7 @@ arm_forty_asked(mach_port_t host)
 		printf("act_test: [40] pthread_create failed — WRONG\n");
 		return 0;
 	}
-	ok = arm_forty_no_call(host) && arm_forty_combined(host, reply);
+	ok = arm_forty_no_call_above(host) && arm_forty_combined(host, reply);
 	(void) arm_thirty_nine_send(arm_forty_port, 0, A40_REPLY);
 	(void) arm_thirty_nine_send(arm_forty_service, 0, A40_REPLY);
 	(void) pthread_join(receiver, NULL);
@@ -12482,9 +12614,17 @@ main(int argc, char **argv)
 	arms++;		/* arm thirty-eight, #813 */
 	passed += timed(38, arm_thirty_eight_task_wire_unprivileged);
 	arms++;		/* arm thirty-nine, #777 */
-	passed += timed(39, arm_thirty_nine_lost_bet_undone);
+	r = timed(39, arm_thirty_nine_lost_bet_undone);
+	if (r < 0)
+		arms--;
+	else
+		passed += r;
 	arms++;		/* arm forty, #777 */
-	passed += timed(40, arm_forty_nothing_after_the_hand_off);
+	r = timed(40, arm_forty_nothing_after_the_hand_off);
+	if (r < 0)
+		arms--;
+	else
+		passed += r;
 	arms++;		/* arm forty-one, #867 */
 	passed += timed(41, arm_forty_one_body_disposition);
 	arms++;		/* arm forty-two, #870 */
