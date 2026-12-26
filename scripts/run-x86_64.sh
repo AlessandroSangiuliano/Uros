@@ -11,8 +11,8 @@
 #   run-x86_64.sh
 #   run-x86_64.sh 30 -smp 4
 #   run-x86_64.sh 20 -cpu max -m 2G
-#   run-x86_64.sh --iommu intel --entry 16 200      translation ON
-#   run-x86_64.sh --iommu intel --entry 14 200      the same board, translation off
+#   run-x86_64.sh --iommu intel --entry 14 200      its engine isolating devices
+#   run-x86_64.sh --iommu intel --entry 81 200      the same board, iommu=off
 #
 # Exit status: 0 the run passed · 1 the KERNEL failed · 2 this script refused
 # to start (another run is in flight, a command line it cannot use, a build that
@@ -1211,8 +1211,8 @@ must_report 'pci_group_test: started' 'pci_group_test: [0-9]* of [0-9]* arms pas
 	'It asks the HAL for an edu and an xHCI controller behind one bridge (--bridge), and where there are none it says so at once; with them it waits for the HAL'"'"'s name, for its other task'"'"'s, its answer and, once told to end, its death, and at most ten seconds for each transfer of the device, so silence is a stop inside the HAL, cap_server or the kernel'"'"'s claims and domains (#1179).' \
 	'pci_group_test'
 
-# #1181: under -I, what keeps devices apart is turned on once translation is.
-must_report 'I given: translation IS ON' 'requests between devices: access control turned on in [0-9]* of [0-9]* function' \
+# #1181: what keeps devices apart is turned on once translation is.
+must_report 'UrMach x86-64:   translation IS ON' 'requests between devices: access control turned on in [0-9]* of [0-9]* function' \
 	'Translation was turned on and the boot never said that requests between devices are sent up to the engine: the walk of the ports stopped, or was not made (#1181).' \
 	'access control between devices'
 
@@ -1844,18 +1844,18 @@ fi
 #
 # ── --iommu intel|amd: put remapping hardware on the board (#432) ──────────
 #
-# 🔴 IT PUTS THE ENGINE THERE AND DOES NOT TURN TRANSLATION ON.  That is `-I'
-# on the kernel command line, which is menu entry 16 -- and keeping the two
-# separate is the whole point, because #432 asks for the cost of translation
+# 🔴 IT PUTS THE ENGINE THERE, AND THE KERNEL TURNS IT ON (#619) unless iommu= on
+# its command line says otherwise, as menu entry 81's does -- and keeping the
+# two separate is the whole point, because #432 asks for the cost of translation
 # to be measured rather than assumed and a measurement needs two runs that
 # differ in ONE thing.
 #
-#	./scripts/run-x86_64.sh --iommu intel --entry 14 200   translation off
-#	./scripts/run-x86_64.sh --iommu intel --entry 16 200   translation on
+#	./scripts/run-x86_64.sh --iommu intel --entry 81 200   the engine left
+#	off ./scripts/run-x86_64.sh --iommu intel --entry 14 200   the engine on
 #
 # Same board, same devices, same emulated hardware doing the same work per
 # DMA; the only difference is whether the kernel programmed the engine.
-# Comparing entry 16 against a run with NO vIOMMU device would measure the
+# Comparing entry 14 against a run with NO vIOMMU device would measure the
 # emulator's device model as well, and report the sum as the IOMMU's cost.
 #
 # 🔴🔴 AND `amd-iommu' DOES NOT REMAP DMA UNLESS ASKED.  Its `dma-remap'
@@ -1929,8 +1929,9 @@ while :; do
 		# #598: an HPET whose comparators can send an FSB message, the
 		# route -H takes wherever one can.  QEMU's can only with
 		# hpet.msi=on, so without this no run here took that route, or
-		# passed it over under -i.  An option and not a pass-through,
-		# so that the merge test, which gives options, can ask for it.
+		# passed it over with interrupts remapped.  An option and not a
+		# pass-through, so that the merge test, which gives options, can
+		# ask for it.
 		case "${2:-}" in
 		fsb)	HPET_ARGS="-global hpet.msi=on" ;;
 		*)	echo "usage: $0 [--iommu intel|amd] [--hpet fsb] [--entry <n>] [seconds] [qemu args]" >&2
@@ -1945,10 +1946,10 @@ while :; do
 		# ask for a message without a table, which its boot test does.
 		# An option, as --hpet is, so that the merge test can ask.
 		# #978: its DMA reaches all 64 bits, where its default is 28:
-		# under -I the address a device is given is an IOVA, from
-		# 4 GiB up, and edu_probe's round trip gives it one.  edu has
-		# no register that says its mask, so edu_probe's EDU_DMA_REACH
-		# is this line's word.
+		# where DMA is isolated the address a device is given is an
+		# IOVA, from 4 GiB up, and edu_probe's round trip gives it one.
+		# edu has no register that says its mask, so edu_probe's
+		# EDU_DMA_REACH is this line's word.
 		EDU_ARGS="-device edu,dma_mask=0xffffffffffffffff"
 		shift ;;
 	--testdev)
@@ -2531,8 +2532,8 @@ esac
 
 # 🔑 Said out loud for the same reason the accelerator is (#477): a run whose
 # board is not on the screen is a result somebody will later have to guess the
-# conditions of.  "none" is an answer -- entry 16 on a board with no engine
-# builds tables and enables nothing, which is a real thing to want and a
+# conditions of.  "none" is an answer -- on a board with no engine nothing is
+# isolated, whatever the command line, which is a real thing to want and a
 # terrible thing to mistake for translation being on.
 echo "=== iommu on the board: $IOMMU_NAME ==="
 echo "=== memory: ${MEM_ARGS:-from the command line} ==="

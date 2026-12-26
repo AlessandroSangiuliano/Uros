@@ -440,7 +440,7 @@ void iommu_amd_decode(uint64_t efr, uint64_t control, int hat_disabled,
 	 * 0030h[HATS] is not meaningful" (Rev 3.11 Table 98) -- and remaps
 	 * interrupts as any engine does.  QEMU's dma-translation=off makes
 	 * exactly that engine, HATS 11b and HATDis in its IVHD, and this read
-	 * HATS 11b alone as a refusal of everything, remapping included: -i
+	 * HATS 11b alone as a refusal of everything, remapping included: that
 	 * then refused the one thing the engine was built to do.  "For hardware
 	 * implementations of the IOMMU, this bit must be 0b."
 	 */
@@ -1700,7 +1700,7 @@ int iommu_amd_attach(const uint16_t *ids, unsigned n,
 
 /*
  * #610: the device table entry of every id with no bit in `ids', blocked and
- * read back; its interrupt half, which -i may have written, stays.
+ * read back; its interrupt half, which remapping may have written, stays.
  */
 int iommu_amd_close_ids(const uint8_t *ids)
 {
@@ -2883,8 +2883,9 @@ int iommu_amd_dte_interrupts_decode(const uint64_t dte[4], uint64_t *table_pa,
  * built for x2APIC ids -- amd_x2apic -- whose entries are the 128-bit ones
  * (Figure 19), sixteen bytes each; the same 256 entries, indexed the same way.
  *
- * 🔴 Nothing points at them until -i: only then is a device table entry's
- * interrupt half written, and an INVALIDATE_INTERRUPT_TABLE ever sent.
+ * 🔴 Nothing points at them until remapping is prepared: only then is a device
+ * table entry's interrupt half written, and an INVALIDATE_INTERRUPT_TABLE ever
+ * sent.
  */
 #define	AMD_IRT_ENTRIES		256u
 #define	AMD_IRT_TABLES		256u
@@ -3075,8 +3076,8 @@ int iommu_amd_irt_build(int x2apic)
  * (<cpu/iommu_backend.h>).
  *
  * ⚠️ An engine already on may have cached entries, which would need
- * forgetting one DeviceID at a time; the boot never needs that, because -i
- * prepares before -I turns the engine on, and a call that finds it on
+ * forgetting one DeviceID at a time; the boot never needs that, because it
+ * prepares before translation turns the engine on, and a call that finds it on
  * refuses.
  *
  * #1179: and one table for all the functions of a group, which each id of it
@@ -3090,7 +3091,7 @@ static int	amd_prepare_wrote;	/* #677: entries written, maybe failed */
 
 /*
  * #659: whether the engine is to read the 128-bit entries with 32-bit ids:
- * the tables were built so, and -i prepared them -- an engine -I turns on
+ * the tables were built so, and prepared -- an engine translation turns on
  * with nothing prepared remaps nothing, and keeps the reset format.
  */
 static int amd_ir_x2apic(void)
@@ -3110,8 +3111,8 @@ static int amd_prepare_fail(const struct iommu_interrupt_tables *t)
  * named twice -- pavillion's 00:14.0 by its HPET's entry, setting 0, and its
  * I/O APIC's, D7h -- and an entry does not take away what another gives.
  * Every bit was written clear before, the I/O APIC's NMI, INIT, ExtInt and
- * LINT among them, so under -i an NMI from the FCH was target-aborted.
- * Segment 0 alone: that is the one device table there is.
+ * LINT among them, so with interrupts remapped an NMI from the FCH was
+ * target-aborted. Segment 0 alone: that is the one device table there is.
  */
 uint64_t iommu_amd_pass_for(const struct iommu_scope *s, unsigned n,
 			    uint16_t id)
@@ -3219,15 +3220,15 @@ int iommu_amd_ir_prepare(void)
 }
 
 /*
- * #677: the prepare undone, where -i was refused after it.  Every entry's
- * interrupt half goes back to what the build wrote, the passthrough's, IV
- * clear: an entry left saying "remap through this table", pointing at a table
- * with no entry for anything, refuses every interrupt of its device once the
- * engine is on -- and under QEMU at once, whose amdvi_int_remap_msi() asks the
- * entry's IV and not IommuEn.  Rev 3.11 §2.2.2.2 asks for INVALIDATE_DEVTAB_
- * ENTRY after such a change where IV was 1: an engine on is told to forget
- * everything; one off reads nothing, and the next enable invalidates every
- * cache (#611).  Answers whether the undoing held.
+ * #677: the prepare undone, where remapping was refused after it.  Every
+ * entry's interrupt half goes back to what the build wrote, the passthrough's,
+ * IV clear: an entry left saying "remap through this table", pointing at a
+ * table with no entry for anything, refuses every interrupt of its device once
+ * the engine is on -- and under QEMU at once, whose amdvi_int_remap_msi() asks
+ * the entry's IV and not IommuEn.  Rev 3.11 §2.2.2.2 asks for
+ * INVALIDATE_DEVTAB_ ENTRY after such a change where IV was 1: an engine on is
+ * told to forget everything; one off reads nothing, and the next enable
+ * invalidates every cache (#611).  Answers whether the undoing held.
  */
 int iommu_amd_ir_unprepare(void)
 {
@@ -3263,13 +3264,13 @@ int iommu_amd_ir_unprepare(void)
 }
 
 /*
- * #677: a boot without -i, and without -I, whose every pin and slot is sent in
+ * #677: a boot that turns no engine on, whose every pin and slot is sent in
  * the old format: an engine a predecessor left on -- IommuEn set, its device
  * table whatever that predecessor wrote -- would go on remapping them through
  * tables nobody here knows, so it is turned off, IommuEn, CmdBufEn and
- * EventLogEn together, and counted.  What #659 does for Intel.  Under -I the
- * engine is this kernel's, its entries' interrupt halves passing through, and
- * nothing is looked at.
+ * EventLogEn together, and counted.  What #659 does for Intel.  With
+ * translation on the engine is this kernel's, its entries' interrupt halves
+ * passing through, and nothing is looked at.
  */
 static unsigned	amd_ir_found_on;
 

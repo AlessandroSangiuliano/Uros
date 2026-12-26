@@ -3496,7 +3496,7 @@ if wanted flagtook; then
 	printf '%s\n' 'UrMach x86-64: the debugger is armed (-r): a fault or a Debugger() call stops at its prompt instead of halting (#428)' > "$FT/1on.log"
 	printf '%s\n' 'UrMach x86-64: entering setup_main (#458)' > "$FT/1off.log"
 	printf '%s\n' 'clock_event: lapic-oneshot available, skipped by -H' \
-		'UrMach x86-64:   -i given: interrupt remapping IS ON — every pin and message-signalled slot through an entry this kernel wrote' \
+		'UrMach x86-64: interrupt remapping IS ON — every pin and message-signalled slot through an entry this kernel wrote' \
 		'clock_event: burn-in hpet — 100 ticks in 1 s, expected 100 (0 per mille)' > "$FT/45on.log"
 	grep -v 'burn-in' "$FT/45on.log" > "$FT/45off.log"
 	printf '%s\n' "$FIRST_HALF" > "$FT/14.log"

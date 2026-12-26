@@ -371,16 +371,16 @@ int iommu_x2apic_discouraged(void);
 
 /*
  * #683: whether the firmware asks system software not to enable DMA remapping
- * -- the DMAR's DMA_REMAP_OPT_OUT, bit 3 of its flags (VT-d 5.20 §8.1).  -I
- * honours it and leaves translation off.  0 on AMD, whose IVRS has no such
+ * -- the DMAR's DMA_REMAP_OPT_OUT, bit 3 of its flags (VT-d 5.20 §8.1).  It is
+ * honoured, and translation left off.  0 on AMD, whose IVRS has no such
  * request.
  */
 int iommu_dma_remapping_discouraged(void);
 
 /*
- * #683: why -I is declined, as a phrase the boot says, or 0 -- that opt-out,
- * an Intel engine of a PCI segment other than 0, which the one root table
- * this kernel builds, from segment 0, does not describe, or Intel engines
+ * #683: why translation is declined, as a phrase the boot says, or 0 -- that
+ * opt-out, an Intel engine of a PCI segment other than 0, which the one root
+ * table this kernel builds, from segment 0, does not describe, or Intel engines
  * whose largest address widths differ, which that one table cannot give each
  * its own pass-through width (#1173 would give each engine a table).
  */
@@ -508,8 +508,9 @@ int iommu_vtd_window_check(unsigned *ran, unsigned *wrong, const char **which);
 
 /*
  * #683: and whether sets of literal engines' largest address widths differ,
- * which declines -I -- every machine booted so far has had engines of one
- * width.  Every board; `which', if not zero, names the first set judged wrong.
+ * which declines translation -- every machine booted so far has had engines of
+ * one width.  Every board; `which', if not zero, names the first set judged
+ * wrong.
  */
 int iommu_vtd_widths_check(unsigned *ran, unsigned *wrong, const char **which);
 
@@ -543,7 +544,7 @@ int iommu_amd_command_check(unsigned *ran, unsigned *wrong);
 /*
  * #611: a slot of an AMD unit's command ring, its first quadword -- the opcode
  * in 63:60 -- or zero where there is no ring.  The boot reads slot 0 after
- * -I, the command the enable sent.
+ * the enable, the command it sent.
  */
 uint64_t iommu_amd_ring_slot(unsigned unit, unsigned slot);
 
@@ -708,7 +709,7 @@ int iommu_can_remap_x2apic(void);
  *
  * The question every source asks before it is programmed: an I/O APIC pin in
  * ioapic_route(), a device's MSI-X entry in device_md_msi_register().  While
- * nothing is remapped -- every boot without -i, and every machine whose
+ * nothing is remapped -- a boot told not to (iommu=), and every machine whose
  * engines cannot -- the answer is no, the source writes today's words, and
  * nothing here writes anything.
  *
@@ -785,10 +786,33 @@ int iommu_ioapic_source(uint8_t id, uint16_t *source);
 int iommu_hpet_source(uint8_t number, uint16_t *source);
 
 /*
- * ── #598 phase 4: remapping turned on, behind `-i' ────────────────────
+ * ── What a boot asks of the engines: iommu= (#619) ───────────────────
  *
- * 🔴 THE FIRST STEP OF #598 THAT CAN STOP AN INTERRUPT, so it is asked for,
- * as translation is with `-I': a default boot remaps nothing.
+ * Both halves of remapping are on wherever the hardware has them, as PCID is
+ * (#412): one binary, decided at boot, and said.  A word on the command line
+ * takes one of them back, or both:
+ *
+ *	iommu=on		both, as with no word
+ *	iommu=dma		DMA alone; interrupts as if no engine remapped
+ *	iommu=interrupts	interrupts alone; devices reach all of memory
+ *	iommu=off		neither, and the engines are left off
+ *
+ * ⚠️ Another value takes nothing back, and is said: a word misspelled must not
+ * be what leaves every device open.
+ *
+ * They were asked for, with -I and -i, while the engines were new to this
+ * kernel and a machine that did not survive them had to boot to say why.  What
+ * is left of that is iommu=off.
+ */
+int iommu_dma_wanted(void);
+int iommu_interrupts_wanted(void);
+int iommu_word_unknown(void);
+
+/*
+ * ── #598 phase 4: remapping turned on ────────────────────────────────
+ *
+ * 🔴 THE FIRST STEP OF #598 THAT CAN STOP AN INTERRUPT.  Asked for with `-i'
+ * until #619, and done now unless iommu= says otherwise.
  *
  * Where the platform and every engine say they can, and only all of them:
  * the DMAR's flag set, every engine reporting remapping and a queue, an
@@ -806,11 +830,11 @@ int iommu_hpet_source(uint8_t number, uint16_t *source);
 unsigned iommu_enable_interrupt_remapping(const char **why, int *asked);
 
 /*
- * The part that must come before translation is turned on, called first when
- * -i is given.  On AMD it writes every device table entry's interrupt half,
- * which an engine already on may have cached; on Intel there is nothing to
- * do before.  Answers zero when that could not be done, and then remapping
- * is not turned on.
+ * The part that must come before translation is turned on, called first where
+ * interrupts are to be remapped.  On AMD it writes every device table entry's
+ * interrupt half, which an engine already on may have cached; on Intel there is
+ * nothing to do before.  Answers zero when that could not be done, and then
+ * remapping is not turned on.
  */
 int iommu_prepare_interrupt_remapping(void);
 
@@ -820,28 +844,30 @@ int iommu_unit_cfis(unsigned unit);	/* #684: 1, 0, or -1 on AMD */
 
 /*
  * #659: how many engines were remapping already -- left on by whoever ran
- * before, and turned off: under -i before this kernel's table was given,
- * since EIME may not change under a running engine, and without -i because
+ * before, and turned off: before this kernel's table was given, since EIME may
+ * not change under a running engine, and in a boot that remaps nothing because
  * every message is then in the old format, which such an engine may refuse
  * (iommu_turn_off_inherited_remapping()).  Intel's: AMD's engines are all
- * turned off before -i programs them, remapping or not, and one left running
- * in a boot without -i is #677's.
+ * turned off before remapping programs them, remapping or not, and one left
+ * running in a boot that programs none is #677's.
  */
 unsigned iommu_remapping_found_on(void);
 
 /*
- * #659: the boot without -i -- every engine found remapping turned off, and
- * how many remap now, read from their own status for the boot to say.
+ * #659: the boot that remaps no interrupt (iommu=dma, iommu=off) -- every
+ * engine found remapping turned off, and how many remap now, read from their
+ * own status for the boot to say.
  */
 void iommu_turn_off_inherited_remapping(void);
 unsigned iommu_engines_remapping(void);
 
 /*
  * #683: the same for translation, Intel's -- how many engines a predecessor
- * left translating, turned off (under -I before the root table was set, since
+ * left translating, turned off (before the root table was set, since
  * a root table set under a running engine must give the old one's results,
- * VT-d 5.20 §6.6); the boot without -I turning every such engine off; and how
- * many translate now, from their own status.  0 on AMD (iommu.c says why).
+ * VT-d 5.20 §6.6); the boot that translates nothing turning every such engine
+ * off; and how many translate now, from their own status.  0 on AMD (iommu.c
+ * says why).
  */
 unsigned iommu_translation_found_on(void);
 void iommu_turn_off_inherited_translation(void);
@@ -870,14 +896,15 @@ void iommu_take_over(struct iommu_takeover *out);
  * ── Stage 2b: point the engines at those tables and let them run ─────
  *
  * 🔴 THE FIRST THING IN #432 THAT CAN STOP A MACHINE, and therefore the first
- * that is asked for rather than assumed: it happens only when `-I' is on the
- * boot command line -- or on AMD when -i is, because that vendor remaps only
- * with its engine on, every device passing through.  Isolation is -I's alone
- * (#684): -I calls iommu_enable_translation(), and iommu_can_isolate() asks
- * that it did.  A default boot builds the tables and enables nothing, so a
- * machine that cannot survive this can still be booted to find out why.
+ * that was asked for rather than assumed, with `-I' until #619.  It is done now
+ * unless iommu= says otherwise -- and on AMD where interrupts alone are to be
+ * remapped too, because that vendor remaps only with its engine on, every
+ * device passing through.  Isolation is not that (#684):
+ * iommu_enable_translation() is what asks for it, and iommu_can_isolate() asks
+ * that it was called.  A machine that cannot survive this can still be booted,
+ * with iommu=off, to find out why.
  *
- * 🔑 And the flag is what makes the cost measurable at all.  #432 asks for the
+ * 🔑 And the word is what makes the cost measurable at all.  #432 asks for the
  * performance cost to be measured rather than assumed, and measuring it means
  * the same kernel, the same image and the same boot, run twice.  A build-time
  * switch would have given two kernels and a comparison between them.
@@ -889,7 +916,7 @@ void iommu_take_over(struct iommu_takeover *out);
 int iommu_enable_passthrough(void);
 
 /*
- * #684: the same, asked for by -I: the one call after which a device may be
+ * #684: the same, for isolation: the one call after which a device may be
  * confined.  enable_amd() turns the engine on with iommu_enable_passthrough()
  * and asks for nothing.
  *
@@ -1676,12 +1703,12 @@ void iommu_fault_reporter_start(void);
  * #598: drain the engines and print what they recorded, now, in the caller's
  * context -- for a boot about to stop before the reporter's thread can exist
  * or run.  The burn-in's "the timer armed and never fired" was one: under -H
- * -i the tick that never came is first an HPET message an engine refused, and
- * its reason (22h, 26h, an IO_PAGE_FAULT) stayed in the engine's registers.
- * Answers how many lines it printed, as the reporter counts them; zero where
- * no engine translates or remaps, or none recorded anything -- and zero, with
- * nothing printed, once iommu_fault_reporter_start() has run: the reporter is
- * then the one printer, whose cursors are its own.
+ * remapping the tick that never came is first an HPET message an engine
+ * refused, and its reason (22h, 26h, an IO_PAGE_FAULT) stayed in the engine's
+ * registers. Answers how many lines it printed, as the reporter counts them;
+ * zero where no engine translates or remaps, or none recorded anything -- and
+ * zero, with nothing printed, once iommu_fault_reporter_start() has run: the
+ * reporter is then the one printer, whose cursors are its own.
  */
 unsigned iommu_fault_report_now(void);
 
@@ -1731,18 +1758,22 @@ int iommu_amd_devtab_snooped(unsigned unit);
 int iommu_amd_devtab_uncached(void);
 
 /*
- * Whether a domain could be given to a device at all on this machine.
+ * Why no device is confined on this machine, as the end of a sentence the boot
+ * says, or 0 where a claimed device is (#619).
  *
- * ⚠️ Asked rather than assumed, because there are six separate ways for the
- * answer to be no and each of them is a real machine: no engine at all, an
- * engine that did not answer, a description that was truncated, translation
- * not turned on, translation on but not asked for -- AMD's -i turns the engine
- * on, and that confines nothing (#684) -- and on Intel a processor without
- * cmpxchg16b, which a present context entry is changed with (#598's C20).  A
- * grant that failed for one of
- * those is not a bug in the caller, and a caller that cannot tell them apart
- * will report it as one.
+ * ⚠️ Asked rather than assumed, because there are many separate ways for the
+ * answer to be no and each of them is a real machine: no engine at all, one
+ * that did not answer or did not turn on, a description that was truncated, a
+ * firmware that asks for none, a boot told to (iommu=) -- interrupts alone on
+ * AMD turn the engine on, and that confines nothing (#684) -- and on Intel a
+ * processor without cmpxchg16b, which a present context entry is changed with
+ * (#598's C20).  A grant that failed for one of those is not a bug in the
+ * caller, and a caller that cannot tell them apart will report it as one.
+ *
+ * 🔑 The answer and its reason are one function, so the line the boot says and
+ * what the DMA path does cannot come to disagree.
  */
+const char *iommu_open_why(void);
 int iommu_can_isolate(void);
 
 #endif	/* _X86_64_CPU_IOMMU_H_ */

@@ -327,9 +327,9 @@ LOST=0 UNSEEN=0 LOST_WHERE=""
 #             which chora.conf runs first -- and edu_probe's chora, on
 #             QEMU's educational device (--edu): its interrupt taken by
 #             message, the device driven, and a DMA round trip through it at
-#             the address libdriver gave -- an IOVA from 4 GiB up where -I
-#             turned translation on, as entry 70 must, and a physical one
-#             below 4 GiB where it did not, then again within the 28 bits
+#             the address libdriver gave -- an IOVA from 4 GiB up where the
+#             kernel isolates DMA, as entry 70 must, and a physical one
+#             below 4 GiB where it does not, then again within the 28 bits
 #             its reach is declared as, through the low IOVA window or memory
 #             below 256 MiB, and a buffer within 20 bits refused; chora_test's
 #             and modload_test's counts and the address read are the note
@@ -338,12 +338,12 @@ LOST=0 UNSEEN=0 LOST_WHERE=""
 # two processors, APIC ids 0 and 64, in a MADT of 128 entries (#663).
 # Entries 46 and 47 run in x2APIC mode: turned on by the kernel (-2), and left on
 # by GRUB before the kernel, as a firmware that hands over in it does (#659).
-# Entry 48 adds -i with engines that take x2APIC ids (--iommu intel-eim, amd-xt),
+# Entry 48 adds engines that take x2APIC ids (--iommu intel-eim, amd-xt),
 # and 37 runs on processors 0 and 256, x2APIC mode left on by SeaBIOS, so that
 # the interrupts aimed at 256 need all 32 bits; under KVM the harness asks
-# those engines for the split irqchip.  Entry 49 is 47's mode with -i: GRUB
-# leaves x2APIC mode on, the kernel keeps it, and the same two engines remap
-# it through entries for 32-bit ids (#755).
+# those engines for the split irqchip.  Entry 49 is 47's mode with those
+# engines: GRUB leaves x2APIC mode on, the kernel keeps it, and the same two
+# engines remap it through entries for 32-bit ids (#755).
 ENTRIES="
 0 pcidd
 1 harness
@@ -1071,7 +1071,7 @@ FLAG_LINES="
 8	-A	ast_test: (arming AST_APC|NOT ASKED|WRONG — could not create the probe)
 9	-M	pmap_bench: 
 15	-r	UrMach x86-64: the debugger is armed \(-r\)
-16	-I	UrMach x86-64:   (-I given|-I declined|-I not run|translation left OFF — -I)
+16	iommu=dma	UrMach x86-64: interrupt remapping is off — iommu= asked for it
 17	-W	wait_preempt: (arming AST_BLOCK|NOT ASKED|WRONG — could not create the probe)
 20	-C	clock_event: burn-in [a-z-]+ — [0-9]+ ticks in
 20	-H	clock_event: [a-z-]+ (available|unavailable), skipped by -H
@@ -1089,14 +1089,13 @@ FLAG_LINES="
 33	-K	sprintf_test: 
 34	-V	clear_wait_test: 
 35	-c	census_test: 
-36	-I	UrMach x86-64:   (-I given|-I declined|-I not run|translation left OFF — -I)
-36	-i	UrMach x86-64:   -i given: interrupt remapping 
-37	-i	UrMach x86-64:   -i given: interrupt remapping 
+36	iommu=on	UrMach x86-64: dma isolation IS ON
+37	iommu=interrupts	UrMach x86-64: dma isolation is off — iommu=interrupts asked for it
 38	-H	clock_event: [a-z-]+ (available|unavailable), skipped by -H
-38	-i	UrMach x86-64:   -i given: interrupt remapping 
+38	iommu=interrupts	UrMach x86-64: dma isolation is off — iommu=interrupts asked for it
 45	-C	clock_event: burn-in [a-z-]+ — [0-9]+ ticks in
 45	-H	clock_event: [a-z-]+ (available|unavailable), skipped by -H
-45	-i	UrMach x86-64:   -i given: interrupt remapping 
+45	iommu=interrupts	UrMach x86-64: dma isolation is off — iommu=interrupts asked for it
 46	-2	UrMach x86-64: local apic in x2APIC mode, turned on by -2 
 47	x2APIC mode left on by GRUB	UrMach x86-64: local apic in x2APIC mode, kept as the firmware left it
 59	-o	timer_ref_test: 
@@ -1157,14 +1156,14 @@ alone_ok() {	# -smp log-of-the-harness full-log the-test's-words-on-one-processo
 }
 
 # #978: edu_probe's DMA round trip, and the kind of address it went through,
-# echoed for the note.  Where the kernel says -I turned translation on the
+# echoed for the note.  Where the kernel says that it isolates DMA the
 # address is an IOVA, from 4 GiB up (IOMMU_IOVA_BASE), nine hex digits or
 # more; where it did not, it is physical, below 4 GiB on the harness's
-# 512 MiB.  Entry 70 boots with -I and must say so: a round trip there at a
-# physical address is the -I gone from its line, and not a pass.  The line's
-# end is the kernel's count of the device's refused DMA: none of it refused
-# where it translates, which confines edu, and nothing confining it where it
-# does not -- so the IOVA and the confinement are read apart.
+# 512 MiB.  Entry 70 boots with an engine and must say so: a round trip there at
+# a physical address is isolation gone from its boot, and not a pass.  The
+# line's end is the kernel's count of the device's refused DMA: none of it
+# refused where it translates, which confines edu, and nothing confining it
+# where it does not -- so the IOVA and the confinement are read apart.
 # #417: then edu's reach declared as its default 28 bits, which the kernel
 # says, and the round trip again within them: from the low IOVA window,
 # 1 MiB to 28 bits, where it translates; physical memory below 256 MiB
@@ -1176,7 +1175,7 @@ alone_ok() {	# -smp log-of-the-harness full-log the-test's-words-on-one-processo
 chora_dma() {	# entry full-log
 	local p='edu_probe@[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]: ' kind='0x[0-9a-f]{1,8}'
 	local low='0x[0-9a-f]{1,7}' refused='on a device nothing confines' rt='a DMA round trip of 4096 bytes through the device.s buffer'
-	if grep -aq -- '-I given: translation IS ON' "$2"; then
+	if grep -aq 'UrMach x86-64: dma isolation IS ON' "$2"; then
 		kind='0x[1-9a-f][0-9a-f]{8,}'
 		low='0x(1[0-9a-f]{5}|[1-9a-f][0-9a-f]{6})'
 		refused='and the kernel refused none of it'

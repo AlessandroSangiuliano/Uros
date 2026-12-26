@@ -637,7 +637,7 @@ int iommu_fault_takeover_check(unsigned *ran, unsigned *wrong)
  *
  * 🔴 #598: OR REMAPS.  An engine remapping interrupts refuses messages with no
  * DMA domain anywhere, so "is anything translating" was the wrong question
- * the day -i could be given without -I.
+ * the day interrupts could be remapped with nothing translated.
  */
 static int engines_refuse(void)
 {

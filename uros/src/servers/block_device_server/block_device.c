@@ -2236,7 +2236,7 @@ static void blk_read_bench_one(struct blk_partition *part);
  * virtio-blk does its DMA outside the emulated IOMMU, and AHCI is an ordinary
  * bus master that goes through it.  So one boot produces both a treated and an
  * untreated measurement of the same kernel on the same machine at the same
- * clock: if the AHCI figures move between `-I' and no `-I' and the virtio
+ * clock: if the AHCI figures move between iommu=off and no word and the virtio
  * figure does not, the difference is translation.  If both move, it is the
  * boot.  A benchmark with no control cannot tell those apart, and the second
  * is what a governor, a thermal limit or a busy host produces.

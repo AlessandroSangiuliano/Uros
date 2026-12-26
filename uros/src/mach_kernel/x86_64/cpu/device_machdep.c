@@ -555,8 +555,8 @@ device_md_irq_trampoline(struct trap_frame *frame)
  * 255 is the broadcast.  Where they cannot, the boot processor, said once: a
  * free line refused because of where the asking thread ran was
  * irq_claim_test's [1] WRONG on a processor numbered 256 (QEMU's
- * sockets=2,cores=256, x2APIC left on by the firmware, no -i).  Zero when
- * neither fits.
+ * sockets=2,cores=256, x2APIC left on by the firmware, nothing remapped).  Zero
+ * when neither fits.
  */
 static int	irq_target_said;
 

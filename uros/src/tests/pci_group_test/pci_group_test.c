@@ -40,7 +40,7 @@
  *   [8] and once E's claim has ended, with X held by this task, E's old buffer is
  *       out of reach, and X's new one is not: asked through a new claim of E.
  *
- * All of it where the kernel isolates devices (-I).
+ * All of it where the kernel isolates devices.
  */
 
 #include <mach.h>
@@ -560,7 +560,7 @@ check(void)
 	    && confined == DEVICE_DMA_UNCONFINED) {
 		(void) end_the_holder(holder);
 		printf("pci_group_test: NOT ASKED -- %s and %s are behind one "
-		       "bridge, and nothing isolates devices here (-I)\n", a, b);
+		       "bridge, and nothing isolates devices here\n", a, b);
 		printf("pci_group_test: 0 of 0 arms passed\n");
 		return 0;
 	}

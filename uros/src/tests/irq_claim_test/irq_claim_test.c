@@ -682,7 +682,7 @@ arm_six_a_mapping_ends_with_its_region(void)
  * pointed at it, the port looked at once and found quiet -- then LSC
  * unmasked and set, and the slot's notification must come.
  *
- * 🔑 With interrupts remapped (-i) the message goes through the entry the
+ * 🔑 With interrupts remapped the message goes through the entry the
  * kernel wrote for this slot, which names this card as its only source: an
  * entry missing, or naming another function, is refused, and this is the
  * arm that notices.
