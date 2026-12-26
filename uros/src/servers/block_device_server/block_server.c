@@ -633,6 +633,16 @@ pci_probe_module(const struct block_driver_ops *ops,
 	ctrl->pci_func = func;
 	ctrl->irq_port = irq;
 
+	/* #1196: and where this controller's clients' buffers are asked about. */
+	kr = device_dma_lent_notify(master_device,
+				    (natural_t)((bus << 8) | (slot << 3) | func),
+				    irq, MACH_MSG_TYPE_MAKE_SEND);
+	if (kr != KERN_SUCCESS)
+		printf("blk: %s at PCI %u:%u.%u: device_dma_lent_notify "
+		       "refused (kr=%d), so a client's buffer that is freed "
+		       "stays with nobody until this controller is given back "
+		       "(#1196)\n", ops->name, bus, slot, func, (int)kr);
+
 	nd = ops->get_disks(priv, ctrl->disks, MAX_DISKS_PER_CTRL);
 	if (nd < 0)
 		nd = 0;
@@ -866,9 +876,73 @@ cap_revoke_notify(mach_port_t notify_port, uint64_t cap_id)
 	return KERN_SUCCESS;
 }
 
+/*
+ * ── A client's buffer that is going (#1196) ──────────────────────────
+ *
+ * A client frees a buffer that it lent this server, or dies.  Where no engine
+ * stands between the controller and memory, the kernel keeps the buffer's memory
+ * until this server says that the controller is done with it; what a driver owes
+ * there is in <device/device_master.defs>, at device_dma_lent_notify.
+ *
+ * 🔑 ONE THREAD SERVES EVERY MESSAGE, and a physical transfer begins and ends
+ * within the request that wants it: while another message is served, no address
+ * of a client's has been asked for and not used, and none is in a controller's
+ * hands -- but for a request that the module gave up on, which the controller
+ * may be at work on still.  That is asked of it (ops->busy), and the answer
+ * waits for it: every message that comes is an occasion to look again.
+ */
+static int	lent_waiting;	/* a controller was busy when it was looked at */
+
+static void
+blk_lent_answer(void)
+{
+	static int	said;
+	int		i, waiting = 0;
+
+	for (i = 0; i < n_controllers; i++) {
+		struct blk_controller	*ctrl = &controllers[i];
+		natural_t		bdf = (natural_t)((ctrl->pci_bus << 8) |
+							  (ctrl->pci_slot << 3) |
+							  ctrl->pci_func);
+		cap_u64_t		region = 0;
+
+		/* The kernel first: a controller given back is not read. */
+		while (device_dma_lent_going(master_device, bdf, region,
+					     &region) == KERN_SUCCESS
+		       && region != 0) {
+			if (ctrl->ops->busy == NULL
+			    || ctrl->ops->busy(ctrl->priv)) {
+				waiting = 1;
+				if (said++ == 0)
+					printf("blk: %s at PCI %u:%u.%u has a "
+					       "request in its hands that was "
+					       "given up on: buffer %llu, which "
+					       "its owner freed, waits for it "
+					       "(#1196)\n", ctrl->ops->name,
+					       ctrl->pci_bus, ctrl->pci_slot,
+					       ctrl->pci_func,
+					       (unsigned long long)region);
+				break;
+			}
+			(void) device_dma_lent_done(master_device, bdf, region);
+		}
+	}
+	lent_waiting = waiting;
+}
+
 static boolean_t
 blk_demux_one(mach_msg_header_t *in, mach_msg_header_t *out)
 {
+	if (in->msgh_id == DEVICE_DMA_LENT_MSGH_ID) {		/* #1196 */
+		blk_lent_answer();
+		((mig_reply_error_t *)out)->RetCode = MIG_NO_REPLY;
+		((mig_reply_error_t *)out)->Head.msgh_size =
+			sizeof(mig_reply_error_t);
+		return TRUE;
+	}
+	if (lent_waiting)
+		blk_lent_answer();
+
 	/*
 	 * No-senders notifications are SEND_ONCE messages with a
 	 * recognisable msgh_id; check before MIG dispatchers since

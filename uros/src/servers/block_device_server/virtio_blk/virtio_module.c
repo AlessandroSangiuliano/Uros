@@ -1067,6 +1067,19 @@ virtio_mod_irq_handler(void *priv)
  * Module ops vtable
  * ================================================================ */
 
+/*
+ * #1196: a request made available and not given back.  The used ring moves when
+ * the device is done with the oldest, its data written before that.
+ */
+static int
+virtio_mod_busy(void *priv)
+{
+	const struct virtio_state *st = priv;
+
+	return ((volatile struct vring_avail *)st->vq_avail)->idx
+	    != ((volatile struct vring_used *)st->vq_used)->idx;
+}
+
 const struct block_driver_ops virtio_blk_module_ops = {
 	.name			= "virtio_blk",
 	.match			= virtio_match,
@@ -1078,4 +1091,5 @@ const struct block_driver_ops virtio_blk_module_ops = {
 	.read_sectors_phys	= virtio_mod_read_phys,
 	.write_sectors_phys	= virtio_mod_write_phys,
 	.write_batch		= NULL,
+	.busy			= virtio_mod_busy,
 };

@@ -180,6 +180,15 @@ struct block_driver_ops {
 			    uint32_t *lbas, unsigned int *sizes,
 			    unsigned int n,
 			    vm_offset_t buf, unsigned int buf_size);
+
+	/*
+	 * #1196: whether the device has a request in its hands still, read off
+	 * the device or what it writes.  Asked between two requests, when it
+	 * has one only if the module gave up on it, after an error or a wait
+	 * too long: then it may be moving bytes yet, whatever the caller was
+	 * told.  NULL for a module that cannot tell, which is taken for yes.
+	 */
+	int  (*busy)(void *priv);
 };
 
 /* ================================================================

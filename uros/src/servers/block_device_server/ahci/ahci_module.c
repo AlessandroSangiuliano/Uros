@@ -1963,6 +1963,25 @@ ahci_mod_write_batch(void *priv, int disk,
  * Module ops vtable
  * ================================================================ */
 
+/*
+ * #1196: a command issued and not ended, on any port: its bit is in PxCI, or in
+ * PxSACT for a queued one, until the HBA clears it.  The HBA clears none after
+ * an error, and a port is not started again here (#730), so one that has
+ * failed says yes from then on.
+ */
+static int
+ahci_mod_busy(void *priv)
+{
+	struct ahci_state *st = priv;
+	int i;
+
+	for (i = 0; i < st->n_ports; i++)
+		if (port_read(st, st->ports[i].hba_port, PORT_CI) != 0
+		    || port_read(st, st->ports[i].hba_port, PORT_SACT) != 0)
+			return 1;
+	return 0;
+}
+
 const struct block_driver_ops ahci_module_ops = {
 	.name			= "ahci",
 	.match			= ahci_match,
@@ -1974,4 +1993,5 @@ const struct block_driver_ops ahci_module_ops = {
 	.read_sectors_phys	= ahci_mod_read_phys,
 	.write_sectors_phys	= ahci_mod_write_phys,
 	.write_batch		= ahci_mod_write_batch,
+	.busy			= ahci_mod_busy,
 };
