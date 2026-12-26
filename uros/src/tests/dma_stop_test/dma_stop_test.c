@@ -100,6 +100,7 @@
 #define TRIES			10	/* of [2], whose driver lives */
 #define HUNT_PAGES		64	/* at a time, and */
 #define HUNT_TIMES		8	/* so many, before they go back */
+#define COVER_PAGES		4
 
 /* What a page holds, by whose it is: no two alike in more than a few bytes. */
 enum { DEVICES = 0x5A, MINE = 0xC3, AGAIN = 0x17 };
@@ -612,10 +613,36 @@ died_lent_under_way(void)
 }
 
 /*
+ * What came back last is given out first, and the first page the kernel takes to
+ * answer pages_for() is not one of those asked for: it writes their addresses
+ * there.  A page that had just come back went there, came back when the list was
+ * let go of, and went there again, and was found only when other pages had been
+ * laid on top of it, 20 to 80 ms later.  So a few of this task's own are laid
+ * there first: taken in one order and let go of in the same, which leaves the
+ * one that was on top the deepest.
+ */
+static void
+cover(void)
+{
+	vm_address_t	at[COVER_PAGES];
+	unsigned int	i;
+
+	for (i = 0; i < COVER_PAGES; i++) {
+		at[i] = 0;
+		if (vm_allocate(mach_task_self(), &at[i], PAGE, TRUE)
+		    == KERN_SUCCESS)
+			*(volatile uint8_t *)at[i] = 1;
+	}
+	for (i = 0; i < COVER_PAGES; i++)
+		if (at[i] != 0)
+			(void) vm_deallocate(mach_task_self(), at[i], PAGE);
+}
+
+/*
  * The page at `page', looked for among those the kernel gives out, until `until':
- * where it is mapped here, or null.  What came back last is given out first, and
- * a dead driver's own memory comes back after its buffers, a few hundred pages on
- * top of them: so what does not have it is held while more is asked for.
+ * where it is mapped here, or null.  A dead driver's own memory comes back after
+ * its buffers, a few hundred pages on top of them: so what does not have it is
+ * held while more is asked for.
  */
 static volatile uint8_t *
 hunt(uint64_t page, int64_t until)
@@ -627,6 +654,7 @@ hunt(uint64_t page, int64_t until)
 
 	while (found == NULL && now_ms() < until) {
 		for (n = 0; found == NULL && n < HUNT_TIMES; n++) {
+			cover();
 			if (pages_for(DEVICE_DMA_NO_BDF, HUNT_PAGES, &b[n], at)
 			    != KERN_SUCCESS)
 				break;
