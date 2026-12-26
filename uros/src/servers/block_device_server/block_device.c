@@ -336,6 +336,11 @@ blk_handle_destroy(struct blk_handle *h, const char *how)
 	       h->n_dma_caps + h->dropped,
 	       h->n_dma_caps + h->dropped == 1 ? "y" : "ies",
 	       h->refusals, h->refusals == 1 ? "" : "s");
+	if (h->carried_pages != 0)
+		printf("blk: %s: in all, %llu pages carried by the kernel, past "
+		       "what the controller reaches (#417)\n",
+		       h->part ? h->part->name : "(unknown)",
+		       (unsigned long long)h->carried_pages);
 
 	if (h->phys_req != 0)
 		blk_phys_said(h, "in all,");
@@ -1333,10 +1338,14 @@ blk_caps_weed(struct blk_handle *h)
  * kernel refuses for good (revoked, not genuine, not a buffer's, the buffer
  * gone) is forgotten; one that does not cover this page or this direction is
  * kept.  Any other answer ends the search and is returned.
+ *
+ * #417: with `dma' NULL the kernel is not asked for an address: it copies
+ * `bytes' between the page and `buf', this server's, for a controller that does
+ * not reach the page.  The capabilities are tried the same way.
  */
 static kern_return_t
-blk_dma_for(struct blk_handle *h, vm_address_t pa, natural_t op,
-	    vm_address_t *dma)
+blk_ask_for(struct blk_handle *h, vm_address_t pa, natural_t op,
+	    vm_address_t *dma, vm_offset_t buf, unsigned int bytes)
 {
 	struct blk_controller *ctrl = h->part->ctrl;
 	natural_t	bdf = (natural_t)((ctrl->pci_bus << 8) |
@@ -1351,9 +1360,13 @@ blk_dma_for(struct blk_handle *h, vm_address_t pa, natural_t op,
 	for (j = 0; j < n; j++) {
 		i = (h->dma_last + j) % n;
 		h->dma_asked++;
-		kr = device_dma_map_foreign_op(master_device, bdf, pa, op,
-					       (char *)&h->dma_cap[i],
-					       sizeof(h->dma_cap[i]), dma);
+		kr = dma != NULL
+		     ? device_dma_map_foreign_op(master_device, bdf, pa, op,
+						 (char *)&h->dma_cap[i],
+						 sizeof(h->dma_cap[i]), dma)
+		     : device_dma_copy_lent(master_device, bdf, pa, op,
+					    (char *)&h->dma_cap[i],
+					    sizeof(h->dma_cap[i]), buf, bytes);
 		if (kr == KERN_SUCCESS) {
 			answered = h->dma_cap[i].cap_id;
 			result = KERN_SUCCESS;
@@ -1378,6 +1391,13 @@ blk_dma_for(struct blk_handle *h, vm_address_t pa, natural_t op,
 			h->dma_last = i;
 
 	return result;
+}
+
+static kern_return_t
+blk_dma_for(struct blk_handle *h, vm_address_t pa, natural_t op,
+	    vm_address_t *dma)
+{
+	return blk_ask_for(h, pa, op, dma, 0, 0);
 }
 
 /*
@@ -1698,6 +1718,99 @@ blk_refused(struct blk_handle *h, vm_address_t pa, natural_t op,
 		       h->n_dma_caps, h->refusals);
 }
 
+/*
+ * #417: `total' bytes between the pages of `pa' and `buf', which is this
+ * server's.  With `buf' 0 the kernel is asked of every page and copies nothing.
+ */
+static kern_return_t
+blk_carry(struct blk_handle *h, const vm_address_t *pa, unsigned int n,
+	  natural_t op, vm_offset_t buf, unsigned int total,
+	  unsigned int *refused)
+{
+	unsigned int	k, bytes;
+	kern_return_t	kr;
+
+	for (k = 0; k < n; k++) {
+		bytes = total - k * 4096u;
+		if (bytes > 4096u)
+			bytes = 4096u;
+		kr = blk_ask_for(h, pa[k], op, NULL, buf + k * 4096u,
+				 buf != 0 ? bytes : 0);
+		if (kr != KERN_SUCCESS) {
+			*refused = k;
+			return kr;
+		}
+	}
+	return KERN_SUCCESS;
+}
+
+/*
+ * #417: a request whose pages the controller does not reach, where nothing
+ * translates.  The controller has a transfer into memory of its module's, which
+ * it does reach, and the kernel carries the bytes: what a client asked for
+ * comes to the same.  Every page is asked about before the disk is, so a
+ * refusal still comes before anything is sent.
+ */
+static kern_return_t
+blk_phys_carried(struct blk_handle *h, uint32_t lba, unsigned int total,
+		 natural_t op, const vm_address_t *pa, unsigned int n,
+		 unsigned int *refused)
+{
+	struct blk_partition	*part = h->part;
+	struct blk_controller	*ctrl = part->ctrl;
+	const int		reads = op == CAP_OP_DMA_DEVICE_WRITE;
+	unsigned int		most, off, bytes, got;
+	vm_offset_t		buf = 0, some;
+	kern_return_t		kr;
+
+	if (reads ? ctrl->ops->read_sectors == NULL
+		  : ctrl->ops->write_sectors == NULL)
+		return KERN_RESOURCE_SHORTAGE;
+	most = ctrl->disks[part->disk_index].max_transfer_bytes;
+	if (most == 0 || most > total)
+		most = total;
+
+	if (vm_allocate(mach_task_self(), &buf, total, TRUE) != KERN_SUCCESS)
+		return D_NO_MEMORY;
+	kr = blk_carry(h, pa, n, op, reads ? 0 : buf, total, refused);
+	for (off = 0; off < total && kr == KERN_SUCCESS; off += bytes) {
+		bytes = total - off > most ? most : total - off;
+		if (!reads) {
+			if (ctrl->ops->write_sectors(ctrl->priv,
+						     part->disk_index,
+						     lba + off / SECTOR_SIZE,
+						     bytes / SECTOR_SIZE,
+						     buf + off, bytes) < 0)
+				kr = D_IO_ERROR;
+			continue;
+		}
+		some = 0;
+		got = 0;
+		if (ctrl->ops->read_sectors(ctrl->priv, part->disk_index,
+					    lba + off / SECTOR_SIZE,
+					    bytes / SECTOR_SIZE, &some, &got) < 0
+		    || got < bytes)
+			kr = D_IO_ERROR;
+		else
+			memcpy((void *)(buf + off), (const void *)some, bytes);
+		if (some != 0)
+			(void) vm_deallocate(mach_task_self(), some, got);
+	}
+	if (reads && kr == KERN_SUCCESS)
+		kr = blk_carry(h, pa, n, op, buf, total, refused);
+	(void) vm_deallocate(mach_task_self(), buf, total);
+
+	if (kr == KERN_SUCCESS) {
+		h->carried_pages += n;
+		if (h->carried_pages == n)
+			printf("blk: %s: a page lent for a transfer lies past what "
+			       "%s reaches, and nothing translates: the kernel "
+			       "carries it to and from this server's memory "
+			       "(#417)\n", part->name, ctrl->ops->name);
+	}
+	return kr;
+}
+
 kern_return_t
 ds_device_read_phys(mach_port_t device, mach_port_t reply,
 		    mach_msg_type_name_t reply_poly,
@@ -1755,6 +1868,17 @@ ds_device_read_phys(mach_port_t device, mach_port_t reply,
 
 		kr = blk_dma_for_pages(h, phys_addrs, phys_addrsCnt,
 				       CAP_OP_DMA_DEVICE_WRITE, dma, &i, &used);
+		if (kr == KERN_RESOURCE_SHORTAGE) {	/* #417 */
+			kr = blk_phys_carried(h, part->start_lba + recnum, total,
+					      CAP_OP_DMA_DEVICE_WRITE,
+					      phys_addrs, phys_addrsCnt, &i);
+			if (kr == KERN_SUCCESS) {
+				*bytes_read = bytes_wanted;
+				return KERN_SUCCESS;
+			}
+			if (kr == D_IO_ERROR || kr == D_NO_MEMORY)
+				return kr;
+		}
 		if (kr != KERN_SUCCESS) {
 			blk_refused(h, phys_addrs[i], CAP_OP_DMA_DEVICE_WRITE,
 				    kr);
@@ -1837,6 +1961,17 @@ ds_device_write_phys(mach_port_t device, mach_port_t reply,
 
 		kr = blk_dma_for_pages(h, phys_addrs, phys_addrsCnt,
 				       CAP_OP_DMA_DEVICE_READ, dma, &i, &used);
+		if (kr == KERN_RESOURCE_SHORTAGE) {	/* #417 */
+			kr = blk_phys_carried(h, part->start_lba + recnum, total,
+					      CAP_OP_DMA_DEVICE_READ,
+					      phys_addrs, phys_addrsCnt, &i);
+			if (kr == KERN_SUCCESS) {
+				*bytes_written = bytes_to_write;
+				return KERN_SUCCESS;
+			}
+			if (kr == D_IO_ERROR || kr == D_NO_MEMORY)
+				return kr;
+		}
 		if (kr != KERN_SUCCESS) {
 			blk_refused(h, phys_addrs[i], CAP_OP_DMA_DEVICE_READ,
 				    kr);
