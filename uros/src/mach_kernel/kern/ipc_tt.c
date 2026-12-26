@@ -430,7 +430,7 @@ ipc_thr_act_init(task_t task, thread_t thread)
 	thread->exc_actions[EXC_MACH_SYSCALL].port =
 					ipc_port_make_send(realhost.host_self);
 
-	ipc_kobject_set(kport, (ipc_kobject_t) thread, IKOT_ACT);
+	ipc_kobject_set(kport, (ipc_kobject_t) thread, IKOT_THREAD);
 }
 
 void
@@ -1460,7 +1460,7 @@ ref_act_port_locked( ipc_port_t port )
 	thread_t thread = THREAD_NULL;
 
 	if (ip_active(port) &&
-		(ip_kotype(port) == IKOT_ACT)) {
+		(ip_kotype(port) == IKOT_THREAD)) {
 		thread = (thread_t) port->ip_kobject;
 		assert(thread != THREAD_NULL);
 		thread_reference(thread);

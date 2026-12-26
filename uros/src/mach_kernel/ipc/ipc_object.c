@@ -1070,7 +1070,7 @@ char *ikot_print_array[IKOT_MAX_TYPE] = {
 	"(HOST_SECURITY)    ",
 	"(LEDGER)           ",
 	"(MASTER_DEVICE)    ",
-	"(ACTIVATION)       ",	/* 20 */
+	"(UNUSED)           ",	/* 20 */
 	"(SUBSYSTEM)        ",
 	"(IO_DONE_QUEUE)    ",
 	"(SEMAPHORE)        ",
