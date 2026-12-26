@@ -1,7 +1,7 @@
 Kind: ablation
 Issue: #417
-Takes out: the physical limit of a contiguous allocation: vm_page_find_contiguous() takes the lowest run wherever it lies.  On entry 68, where nothing translates, edu's buffer within its declared 20 bits is given memory above them, and libdriver must say the kernel placed it past the reach it was told.
-Run: --iommu intel --edu --entry 68 600 -smp 4
+Takes out: the physical limit of a contiguous allocation: vm_page_find_contiguous() takes the lowest run wherever it lies.  On entry 68 without an engine, where nothing translates, edu's buffer within its declared 20 bits is given memory above them, and libdriver must say the kernel placed it past the reach it was told.
+Run: --q35 --edu --entry 68 600 -smp 4
 Expect: edu_probe@[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]: the kernel placed a DMA buffer at device address 0x[0-9a-f]+, past the 0xfffff it was told the device reaches
 
 diff --git a/uros/src/mach_kernel/vm/vm_resident.c b/uros/src/mach_kernel/vm/vm_resident.c
