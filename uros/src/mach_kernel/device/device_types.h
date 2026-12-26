@@ -246,6 +246,14 @@ typedef int		dev_status_data_t[DEV_STATUS_MAX];
 					 * claim over */
 
 /*
+ * #1196: the message a driver is sent at the port it gave with
+ * device_dma_lent_notify(), a header and no more: a buffer that was lent to its
+ * device is going, and waits for the driver to have done with it.  Which one,
+ * and how many there are, device_dma_lent_going() says.
+ */
+#define	DEVICE_DMA_LENT_MSGH_ID		2995
+
+/*
  * THE BUS ITSELF, as something that can be claimed (#511).
  *
  * 🔴 Configuration space used to answer anyone holding the master device
