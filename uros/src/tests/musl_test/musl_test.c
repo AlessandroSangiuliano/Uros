@@ -5774,6 +5774,438 @@ arm_exec_signals(void)
 }
 
 /*
+ * ── [73] A signal sent to a process in its execve reaches its new image
+ *    (#1200) ──
+ *
+ * POSIX has an exec keep the signals pending, and the call read them as it
+ * began.  One that came after that, as the new image was loaded and until the
+ * process's pid named it, stayed with the old image: kill() had said that it was
+ * sent, and nobody took it.  A process blocks a dozen signals and execs this
+ * program, and another sends them to it meanwhile, 20 ms apart; each that kill()
+ * says is sent goes down a pipe after.  The image finds there which they were,
+ * and each must be pending.
+ */
+#define EL_IN		20	/* the pipe's read end, in the image */
+#define EL_SETUP	32	/* the pipe or the mask refused */
+#define EL_EXEC		33	/* the execve() came back */
+#define EL_NONE		34	/* none was sent */
+#define EL_READ		35	/* the image could not read which were sent */
+
+static const unsigned char	el_signals[] = {
+	SIGHUP, SIGINT, SIGQUIT, SIGUSR1, SIGUSR2, SIGALRM, SIGTERM, SIGXCPU,
+	SIGXFSZ, SIGVTALRM, SIGPROF, SIGIO,
+};
+
+static void
+el_mask(sigset_t *s)
+{
+	sigemptyset(s);
+	for (unsigned i = 0; i < sizeof el_signals; i++)
+		sigaddset(s, el_signals[i]);
+}
+
+static void
+el_sender(pid_t to, int out)
+{
+	for (unsigned i = 0; i < sizeof el_signals; i++) {
+		if (kill(to, el_signals[i]) != 0 ||
+		    write(out, &el_signals[i], 1) != 1)
+			break;
+		nap_ms(20);
+	}
+}
+
+static int
+exec_late_run(void)
+{
+	pid_t		self = getpid(), sender;
+	sigset_t	s;
+	char		*argv[3], *envp[1];
+	int		p[2];
+
+	el_mask(&s);
+	/* The write end goes with this image, and the reader comes to its end
+	 * once the sender has ended. */
+	if (pipe2(p, O_CLOEXEC) != 0 || dup2(p[0], EL_IN) != EL_IN ||
+	    sigprocmask(SIG_BLOCK, &s, NULL) != 0)
+		return EL_SETUP;
+	sender = fork();
+	if (sender < 0)
+		return fork_refused_status();
+	if (sender == 0) {
+		el_sender(self, p[1]);
+		_exit(0);
+	}
+	argv[0] = (char *)"/musl_test";
+	argv[1] = (char *)"exec-late";
+	argv[2] = NULL;
+	envp[0] = NULL;
+	(void)execve(argv[0], argv, envp);
+	return EL_EXEC;
+}
+
+/* [73]'s image: how many of the signals sent to it are not pending. */
+static int
+as_exec_late_child(void)
+{
+	unsigned char	sent[sizeof el_signals];
+	sigset_t	p;
+	ssize_t		n = 0, got;
+	int		lost = 0;
+
+	while ((size_t)n < sizeof sent &&
+	       (got = read(EL_IN, sent + n, sizeof sent - (size_t)n)) != 0) {
+		if (got < 0)
+			return EL_READ;
+		n += got;
+	}
+	(void)waitpid(-1, NULL, 0);		/* the sender */
+	if (sigpending(&p) != 0)
+		return EL_READ;
+	if (n == 0)
+		return EL_NONE;
+	for (ssize_t i = 0; i < n; i++)
+		if (!sigismember(&p, sent[i]))
+			lost++;
+	return lost;
+}
+
+static void
+arm_exec_late(void)
+{
+	int	r;
+
+	if (!program_is_there(73, "/musl_test"))
+		return;
+	r = run_bounded(exec_late_run, 30);
+	if (bounded_fork_refused(73, r))
+		return;
+	verdict(73, r == 0, "a process sent signals that it blocks as it exec'd "
+		"answered %d%s%s%s%s", r,
+		/* not judged here (#839) */
+		r == 0 ? ": each that kill() said was sent is pending in its "
+		"new image" : "",
+		r < 0 ? ": it did not end in 30 s" : "",
+		r > 0 && r <= (int)sizeof el_signals
+		? ": so many of them are LOST" : "",
+		r > (int)sizeof el_signals ? ": it could NOT be asked" : "");
+}
+
+/*
+ * ── [74] A signal sent to a child as fork() returns finds what its parent
+ *    left it (#1201) ──
+ *
+ * POSIX has a fork child keep its parent's dispositions and mask, from its
+ * first instruction.  proc_server sends a signal on to the port that the
+ * child's libposix-uros makes as it starts, and took the signal's default
+ * action while there was none: a child that ignores a signal, catches it or
+ * blocks it was ended by one that came right after the fork.  The runner
+ * ignores SIGUSR2, catches SIGUSR1 and blocks SIGALRM, and sends each to a
+ * child of its own as soon as it has the pid; the child is told then, and
+ * answers what came of it.  Ten times over, for a child may have its port by
+ * then.  And it sends SIGTERM, at its default, to a child of _Fork()'s, which
+ * has no signal thread and will not have one: it must end, for _Fork() blocks
+ * every signal as it makes the child, and gives the mask back.
+ */
+#define FE_KILLED	100	/* and the signal: the child was ended by it */
+#define FE_CAUGHT	1	/* its handler did not run in the child */
+#define FE_PENDING	2	/* it is not pending in the child */
+#define FE_OUTLIVED	3	/* _Fork()'s child went on after a SIGTERM */
+#define FE_SETUP	4	/* a call refused */
+#define FE_TIMES	10
+
+static volatile sig_atomic_t	fe_ran;
+
+static void
+fe_handler(int signo)
+{
+	(void)signo;
+	fe_ran = 1;
+}
+
+/* What `signo', sent to a child as fork() returns, comes to: 0, or an FE_*. */
+static int
+fe_one(int signo)
+{
+	struct mt_window	w;
+	sigset_t		p;
+	pid_t			c;
+	int			go[2], st = 0;
+	char			b = 'g';
+
+	if (pipe(go) != 0)
+		return FE_SETUP;
+	c = fork();
+	if (c < 0)
+		return fork_refused_status();
+	if (c == 0) {
+		if (read(go[0], &b, 1) != 1)
+			_exit(FE_SETUP);
+		if (signo == SIGUSR1) {
+			mt_window_start(&w, 10);
+			while (!fe_ran && !mt_window_spent(&w, 5000))
+				mt_window_pause(&w);
+			_exit(fe_ran ? 0 : FE_CAUGHT);
+		}
+		if (signo == SIGALRM)
+			_exit(sigpending(&p) == 0 && sigismember(&p, signo)
+			      ? 0 : FE_PENDING);
+		_exit(0);
+	}
+	(void)kill(c, signo);
+	(void)write(go[1], &b, 1);
+	if (waitpid(c, &st, 0) != c)
+		return FE_SETUP;
+	(void)close(go[0]);
+	(void)close(go[1]);
+	return WIFSIGNALED(st) ? FE_KILLED + WTERMSIG(st) : WEXITSTATUS(st);
+}
+
+/* A SIGTERM to a child of _Fork()'s: 0 if it ended it, or an FE_*. */
+static int
+fe_bare(void)
+{
+	struct mt_window	w;
+	pid_t			c = _Fork(), got = 0;
+	int			st = 0;
+
+	if (c < 0)
+		return fork_refused_status();
+	mt_window_start(&w, 10);
+	if (c == 0)
+		for (;;)
+			mt_window_pause(&w);
+	(void)kill(c, SIGTERM);
+	while (got == 0 && !mt_window_spent(&w, 5000)) {
+		got = waitpid(c, &st, WNOHANG);
+		if (got == 0)
+			mt_window_pause(&w);
+	}
+	if (got == 0) {
+		(void)kill(c, SIGKILL);
+		(void)waitpid(c, &st, 0);
+		return FE_OUTLIVED;
+	}
+	return got == c && WIFSIGNALED(st) && WTERMSIG(st) == SIGTERM ? 0 :
+	       FE_SETUP;
+}
+
+static int
+fork_early_run(void)
+{
+	struct sigaction	sa;
+	sigset_t		s;
+	int			r = 0;
+
+	memset(&sa, 0, sizeof sa);
+	sa.sa_handler = fe_handler;
+	sigemptyset(&s);
+	sigaddset(&s, SIGALRM);
+	if (sigaction(SIGUSR1, &sa, NULL) != 0 ||
+	    signal(SIGUSR2, SIG_IGN) == SIG_ERR ||
+	    sigprocmask(SIG_BLOCK, &s, NULL) != 0)
+		return FE_SETUP;
+	for (int i = 0; r == 0 && i < FE_TIMES; i++)
+		if ((r = fe_one(SIGUSR2)) == 0 && (r = fe_one(SIGUSR1)) == 0)
+			r = fe_one(SIGALRM);
+	return r != 0 ? r : fe_bare();
+}
+
+/* What [74] and [75] say of an answer that is not 0. */
+static const char *
+fe_says(int r)
+{
+	switch (r) {
+	case 0:				return "";
+	case FE_KILLED + SIGUSR1:	return ": SIGUSR1, caught, KILLED it";
+	case FE_KILLED + SIGUSR2:	return ": SIGUSR2, ignored, KILLED it";
+	case FE_KILLED + SIGALRM:	return ": SIGALRM, blocked, KILLED it";
+	case FE_CAUGHT:			return ": SIGUSR1's handler did NOT run";
+	case FE_PENDING:		return ": SIGALRM, blocked, is LOST";
+	case FE_OUTLIVED:		return ": SIGTERM did NOT end _Fork()'s";
+	}
+	return r < 0 ? ": it did not end in 30 s" : ": it could NOT be asked";
+}
+
+static void
+arm_fork_early(void)
+{
+	int	r = run_bounded(fork_early_run, 30);
+
+	if (bounded_fork_refused(74, r))
+		return;
+	verdict(74, r == 0, "%d children, each sent a signal as fork() returned, "
+		"answered %d%s%s", 3 * FE_TIMES + 1, r,
+		r == 0 ? ": one ignored did nothing, one caught ran its "
+		"handler, one blocked waited, and one at its default ended "
+		"_Fork()'s" : "", fe_says(r));
+}
+
+/*
+ * ── [75] And a signal sent as a new image starts finds what its exec left it
+ *    (#1201) ──
+ *
+ * The same between an exec's hand-off of the pid and the port of the new
+ * image, which keeps the signals ignored and the mask.  A child ignores SIGUSR2
+ * and blocks SIGALRM, says so and execs this program, and its parent sends it
+ * both over and over until the image says that it runs, and tells it so.  The
+ * image looks then, and not before: on a busy host the parent may have sent
+ * none yet as it runs, and the exec is asked for again until it had.
+ */
+#define EE_OUT		21	/* what they say goes here, the child and its image */
+#define EE_IN		22	/* the parent's word to the image comes here */
+#define EE_TRIES	10
+
+/*
+ * #1172: proc_server sent each signal as a message on its process's port, on
+ * its one thread and with no timeout, and waited there for good once the port
+ * of one that takes none was full: stopped, or in its execve().  No fork, kill
+ * or wait of the system had an answer then, run_bounded()'s among them, and no
+ * arm said a word.  So [75] and [76], which send that many, have a thread that
+ * says it, and asks proc_server nothing.
+ */
+static int		sw_arm;
+static volatile int	sw_over;
+
+static void *
+sw_thread(void *arg)
+{
+	struct mt_window	w;
+
+	(void)arg;
+	mt_window_start(&w, 50);
+	while (!sw_over && !mt_window_over(&w, 25000))
+		mt_window_pause(&w);
+	if (!sw_over) {
+		printf("musl_test: [%d] WRONG -- 25 s after its first signal "
+		       "was sent proc_server has yet to answer: it waits for "
+		       "room on a port (#1172)\n", sw_arm);
+		fflush(stdout);
+	}
+	return NULL;
+}
+
+static int
+server_watched(int arm)
+{
+	pthread_t	th;
+
+	sw_arm = arm;
+	return pthread_create(&th, NULL, sw_thread, NULL) == 0;
+}
+
+/*
+ * Send `c' SIGUSR2 and SIGALRM over and over until its image says on `from' that
+ * it runs, and tell it on `to' that it has been sent both.  What became of it, 0
+ * or an FE_*; *early is set if they were sent before it ran.
+ */
+static int
+ee_send(pid_t c, int from, int to, int *early)
+{
+	int	st = 0, runs;
+	char	b = 's';
+
+	do {
+		(void)kill(c, SIGUSR2);
+		(void)kill(c, SIGALRM);
+		runs = read(from, &b, 1) == 1;
+		if (!runs)
+			*early = 1;
+	} while (!runs && waitpid(c, &st, WNOHANG) == 0);
+	if (runs && (write(to, &b, 1) != 1 || waitpid(c, &st, 0) != c))
+		return FE_SETUP;
+	return WIFSIGNALED(st) ? FE_KILLED + WTERMSIG(st) : WEXITSTATUS(st);
+}
+
+static int
+exec_early_one(int *early)
+{
+	sigset_t	s;
+	pid_t		c;
+	int		p[2], go[2], st = 0, r = FE_SETUP;
+	char		b, *argv[3], *envp[1];
+
+	if (pipe2(p, O_NONBLOCK) != 0 || pipe2(go, O_NONBLOCK) != 0)
+		return FE_SETUP;
+	c = fork();
+	if (c < 0)
+		return fork_refused_status();
+	if (c == 0) {
+		sigemptyset(&s);
+		sigaddset(&s, SIGALRM);
+		if (dup2(p[1], EE_OUT) != EE_OUT || dup2(go[0], EE_IN) != EE_IN ||
+		    signal(SIGUSR2, SIG_IGN) == SIG_ERR ||
+		    sigprocmask(SIG_BLOCK, &s, NULL) != 0 ||
+		    write(EE_OUT, "x", 1) != 1)
+			_exit(FE_SETUP);
+		argv[0] = (char *)"/musl_test";
+		argv[1] = (char *)"exec-early";
+		argv[2] = NULL;
+		envp[0] = NULL;
+		(void)execve(argv[0], argv, envp);
+		_exit(FE_SETUP);
+	}
+	/* A byte before the exec, and one from the image's main(). */
+	while (read(p[0], &b, 1) != 1 && waitpid(c, &st, WNOHANG) == 0)
+		;
+	if (st == 0)
+		r = ee_send(c, p[0], go[1], early);
+	(void)close(p[0]);
+	(void)close(p[1]);
+	(void)close(go[0]);
+	(void)close(go[1]);
+	return r;
+}
+
+static int
+exec_early_run(void)
+{
+	int	r = 0, early = 0;
+
+	if (!server_watched(75))
+		return FE_SETUP;
+	for (int i = 0; r == 0 && !early && i < EE_TRIES; i++)
+		r = exec_early_one(&early);
+	sw_over = 1;
+	return r;
+}
+
+/* [75]'s image, and [77]'s: SIGALRM, which it has been sent, is pending. */
+static int
+as_exec_early_child(void)
+{
+	struct mt_window	w;
+	sigset_t		p;
+	char			b;
+
+	if (write(EE_OUT, "x", 1) != 1)
+		return FE_SETUP;
+	mt_window_start(&w, 1);
+	while (read(EE_IN, &b, 1) != 1) {
+		if (mt_window_spent(&w, 10000))
+			return FE_SETUP;
+		mt_window_pause(&w);
+	}
+	return sigpending(&p) == 0 && sigismember(&p, SIGALRM) ? 0 : FE_PENDING;
+}
+
+static void
+arm_exec_early(void)
+{
+	int	r;
+
+	if (!program_is_there(75, "/musl_test"))
+		return;
+	r = run_bounded(exec_early_run, 30);
+	if (bounded_fork_refused(75, r))
+		return;
+	verdict(75, r == 0, "a process sent two signals over and over as it "
+		"exec'd answered %d%s%s", r, r == 0 ? ": the one ignored did "
+		"nothing, and the one blocked is pending in its new image" : "",
+		fe_says(r));
+}
+
+/*
  * ── [65] Each thread its own signal mask (#1169) ──
  *
  * POSIX gives each thread a signal mask of its own: a thread starts with the
@@ -6068,25 +6500,26 @@ arm_blocked_pending(void)
  * must have run when its sigprocmask() returns; the main thread sends it
  * again, and it must run; the thread blocks it, the main thread sends it, and
  * it must wait, shown by sigpending(); the thread unblocks it, and it must
- * have run.  Last the thread blocks it, another process sends it, and the
- * thread unblocks it 50 ms after it was asked for, while the signal thread
- * may still be deciding, and it must run within two seconds.  It comes from
- * another process, which queues nothing behind it: the mark a kill() of the
- * caller's own process queues (#1044) has the pending signals looked at
- * again, and would deliver one a thread's unblocking had missed.
+ * have run.  Last the thread blocks it, another process sends it and says so
+ * down a pipe once its kill() has returned, and the thread unblocks it then:
+ * it must have run as its sigprocmask() returns, though the signal thread may
+ * have yet to hear of it.  It comes from another process, which queues nothing
+ * behind it: a kill() of the caller's own process comes back once the signal
+ * thread has been through what there is (#1044).
  */
 #define PT_EARLY	1	/* SIGUSR1 ran while every thread blocked it */
 #define PT_NEWBORN	2	/* a thread being made took it, its maker blocking it */
 #define PT_LATE		4	/* its unblocking returned before it had run */
 #define PT_HELD		8	/* it did not run, a thread having it unblocked */
 #define PT_UNSEEN	16	/* sigpending() did not show it while it waited */
-#define PT_LOST		32	/* unblocked as it was being sent, it never ran */
+#define PT_LOST		32	/* unblocked once sent by another, it never ran */
 #define PT_SETUP	128	/* a sigaction(), pthread_sigmask(), the thread or a wait refused */
 
 static volatile sig_atomic_t	pt_usr1, pt_usr2;
 static pthread_mutex_t		pt_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t		pt_cond = PTHREAD_COND_INITIALIZER;
 static int			pt_step;
+static int			pt_sent;	/* a byte once it is sent */
 
 static void
 pt_handler(int signo)
@@ -6129,6 +6562,7 @@ pt_thread(void *arg)
 {
 	sigset_t	s1;
 	int		wrong = 0;
+	char		b;
 
 	(void)arg;
 	sigemptyset(&s1);
@@ -6151,12 +6585,11 @@ pt_thread(void *arg)
 	if (pthread_sigmask(SIG_BLOCK, &s1, NULL) != 0)
 		wrong |= PT_SETUP;
 	pt_reach(6);
-	pt_wait_for(7);
-	nap_ms(50);
-	if (pthread_sigmask(SIG_UNBLOCK, &s1, NULL) != 0)
+	if (read(pt_sent, &b, 1) != 1 ||
+	    pthread_sigmask(SIG_UNBLOCK, &s1, NULL) != 0)
 		wrong |= PT_SETUP;
-	else if (!pt_ran_by(4, 2000))
-		wrong |= PT_LOST;
+	else if (pt_usr1 != 4)
+		wrong |= pt_ran_by(4, 2000) ? PT_LATE : PT_LOST;
 	return (void *)(uintptr_t)wrong;
 }
 
@@ -6168,25 +6601,27 @@ process_signal_run(void)
 	pthread_t		th;
 	void			*back = NULL;
 	pid_t			sender, self = getpid();
-	int			wrong = 0, go[2];
+	int			wrong = 0, go[2], sent[2];
 	char			b;
 
 	/*
 	 * The other process, which sends SIGUSR1 once it reads a byte -- to the
 	 * pid it was given: getppid() is not served, and answers -1 (#1171).
 	 */
-	if (pipe(go) != 0)
+	if (pipe(go) != 0 || pipe(sent) != 0)
 		return PT_SETUP;
 	sender = fork();
 	if (sender < 0)
 		return fork_refused_status();
 	if (sender == 0) {
 		(void)close(go[1]);
-		if (read(go[0], &b, 1) == 1)
-			(void)kill(self, SIGUSR1);
+		if (read(go[0], &b, 1) == 1 && kill(self, SIGUSR1) == 0)
+			(void)write(sent[1], &b, 1);
 		_exit(0);
 	}
 	(void)close(go[0]);
+	(void)close(sent[1]);
+	pt_sent = sent[0];
 
 	memset(&sa, 0, sizeof sa);
 	sa.sa_handler = pt_handler;
@@ -6219,7 +6654,6 @@ process_signal_run(void)
 		wrong |= PT_UNSEEN;
 	pt_reach(5);
 	pt_wait_for(6);
-	pt_reach(7);
 	if (write(go[1], "x", 1) != 1)
 		wrong |= PT_SETUP;
 	if (pthread_join(th, &back) != 0 || waitpid(sender, NULL, 0) != sender)
@@ -6239,7 +6673,7 @@ arm_process_signal(void)
 		/* not judged here (#839) */
 		r == 0 ? ": it waited while each blocked it, a thread being made "
 		"too, and ran when one had it unblocked, before an unblocking "
-		"returned, and once unblocked as it was sent" : "",
+		"returned, one that another process had sent as well" : "",
 		r < 0 ? ": it did not end in 30 s" : "",
 		r > 0 && (r & PT_EARLY) ? "; RAN while each blocked it" : "",
 		r > 0 && (r & PT_NEWBORN) ? "; a thread being made TOOK it" : "",
@@ -6364,6 +6798,546 @@ arm_fork_child_count(void)
 		r > 0 && (r & FC_SETUP) ? "; a call FAILED" : "");
 }
 
+/*
+ * ── [76] A stopped process sent more signals than a port holds (#1172) ─────
+ *
+ * A port holds 10 messages (MACH_PORT_QLIMIT_DEFAULT), and what made room on a
+ * stopped process's was the SIGCONT that proc_server no longer served.  A child
+ * catches the dozen of [73] and SIGCONT, and is stopped.  It is
+ * sent each of the dozen, twice over, and SIGTSTP, which it leaves at its
+ * default; a process is forked and waited for; and it is continued.  It must
+ * run its handler once for each of the dozen and once for SIGCONT, and not
+ * stop again, for a SIGCONT discards the stops that wait.
+ */
+#define SO_MISSED	1	/* a signal that it was sent did not run */
+#define SO_TWICE	2	/* one ran more than once */
+#define SO_CONT		4	/* SIGCONT's handler did not run */
+#define SO_AGAIN	8	/* it stopped again */
+#define SO_OTHER	16	/* the other process was not made, or waited for */
+#define SO_SETUP	32	/* a call refused */
+
+static volatile sig_atomic_t	so_ran[32];
+
+static void
+so_handler(int signo)
+{
+	if (signo > 0 && signo < 32)
+		so_ran[signo]++;
+}
+
+/* How many of the dozen, and SIGCONT, have yet to run. */
+static int
+so_missing(void)
+{
+	int	n = so_ran[SIGCONT] == 0;
+
+	for (unsigned i = 0; i < sizeof el_signals; i++)
+		n += so_ran[el_signals[i]] == 0;
+	return n;
+}
+
+static int
+so_child(int ready)
+{
+	struct sigaction	sa;
+	struct mt_window	w;
+	int			r = 0;
+
+	memset(&sa, 0, sizeof sa);
+	sa.sa_handler = so_handler;
+	for (unsigned i = 0; i < sizeof el_signals; i++)
+		if (sigaction(el_signals[i], &sa, NULL) != 0)
+			return SO_SETUP;
+	if (sigaction(SIGCONT, &sa, NULL) != 0 || write(ready, "r", 1) != 1)
+		return SO_SETUP;
+	mt_window_start(&w, 10);
+	while (so_missing() != 0 && !mt_window_over(&w, 10000))
+		mt_window_pause(&w);
+	mt_window_pause(&w);	/* a second one of any would run by now */
+	if (so_ran[SIGCONT] == 0)
+		r |= SO_CONT;
+	for (unsigned i = 0; i < sizeof el_signals; i++)
+		r |= so_ran[el_signals[i]] == 0 ? SO_MISSED :
+		     so_ran[el_signals[i]] > 1 ? SO_TWICE : 0;
+	return r | (so_ran[SIGCONT] > 1 ? SO_TWICE : 0);
+}
+
+static int
+stopped_full_run(void)
+{
+	pid_t		c, other;
+	int		ready[2], st = 0, r = 0;
+	char		b;
+
+	if (pipe(ready) != 0)
+		return SO_SETUP;
+	c = fork();
+	if (c < 0)
+		return fork_refused_status();
+	if (c == 0)
+		_exit(so_child(ready[1]));
+	if (read(ready[0], &b, 1) != 1 || kill(c, SIGSTOP) != 0 ||
+	    waitpid(c, &st, WUNTRACED) != c || !WIFSTOPPED(st) ||
+	    !server_watched(76))
+		r = SO_SETUP;
+	for (int twice = 0; r == 0 && twice < 2; twice++)
+		for (unsigned i = 0; i < sizeof el_signals; i++)
+			if (kill(c, el_signals[i]) != 0)
+				r = SO_SETUP;
+	if (r == 0 && kill(c, SIGTSTP) != 0)
+		r = SO_SETUP;
+	if (r == 0) {
+		other = fork();
+		if (other == 0)
+			_exit(23);
+		if (other < 0 || waitpid(other, &st, 0) != other ||
+		    !WIFEXITED(st) || WEXITSTATUS(st) != 23)
+			r |= SO_OTHER;
+	}
+	if (kill(c, SIGCONT) != 0)
+		r |= SO_SETUP;
+	sw_over = 1;
+	if (waitpid(c, &st, WUNTRACED) != c)
+		return r | SO_SETUP;
+	if (WIFSTOPPED(st)) {
+		(void)kill(c, SIGKILL);
+		(void)waitpid(c, &st, 0);
+		return r | SO_AGAIN;
+	}
+	return r | (WIFEXITED(st) ? WEXITSTATUS(st) : SO_SETUP);
+}
+
+static void
+arm_stopped_full(void)
+{
+	int	r = run_bounded(stopped_full_run, 60);
+
+	if (bounded_fork_refused(76, r))
+		return;
+	verdict(76, r == 0, "a stopped process sent %d signals, each twice, "
+		"answered %d%s%s%s%s%s%s%s%s", (int)sizeof el_signals, r,
+		/* not judged here (#839) */
+		r == 0 ? ": another was forked and waited for, and each ran "
+		"once as it was continued" : "",
+		r < 0 ? ": it did not end in 60 s" : "",
+		r > 0 && (r & SO_MISSED) ? "; one did NOT run" : "",
+		r > 0 && (r & SO_TWICE) ? "; one ran TWICE" : "",
+		r > 0 && (r & SO_CONT) ? "; SIGCONT's handler did NOT run" : "",
+		r > 0 && (r & SO_AGAIN) ? "; it STOPPED again" : "",
+		r > 0 && (r & SO_OTHER) ? "; the other was NOT reaped" : "",
+		r > 0 && (r & SO_SETUP) ? "; a call FAILED" : "");
+}
+
+/*
+ * ── [77] A signal sent to a program as posix_spawn() returns (#1201) ───────
+ *
+ * The program starts with what its caller ignores ignored, but for
+ * POSIX_SPAWN_SETSIGDEF's, and with the caller's mask or
+ * POSIX_SPAWN_SETSIGMASK's, and a signal that comes before its first
+ * instruction finds it so.  The runner ignores SIGUSR1 and SIGUSR2.  It spawns
+ * this program with SIGALRM blocked and sends it SIGUSR2 and SIGALRM until it
+ * says that it runs, [75]'s image, as [75] does; and once more with SIGUSR1 back
+ * at its default, sent as the call returns: that must end it.
+ */
+#define SE_OUTLIVED	5	/* a signal at its default did not end it */
+
+static int
+spawn_early_run(void)
+{
+	posix_spawnattr_t		at;
+	posix_spawn_file_actions_t	fa;
+	sigset_t			s;
+	pid_t				c;
+	int				p[2], go[2], st = 0, r = 0, early = 0;
+	char				*argv[3], *envp[1];
+
+	argv[0] = (char *)"/musl_test";
+	argv[1] = (char *)"exec-early";
+	argv[2] = NULL;
+	envp[0] = NULL;
+	sigemptyset(&s);
+	sigaddset(&s, SIGALRM);
+	if (pipe2(p, O_NONBLOCK) != 0 || pipe2(go, O_NONBLOCK) != 0 ||
+	    signal(SIGUSR1, SIG_IGN) == SIG_ERR ||
+	    signal(SIGUSR2, SIG_IGN) == SIG_ERR ||
+	    posix_spawnattr_init(&at) != 0 ||
+	    posix_spawnattr_setsigmask(&at, &s) != 0 ||
+	    posix_spawnattr_setflags(&at, POSIX_SPAWN_SETSIGMASK) != 0 ||
+	    posix_spawn_file_actions_init(&fa) != 0 ||
+	    posix_spawn_file_actions_adddup2(&fa, p[1], EE_OUT) != 0 ||
+	    posix_spawn_file_actions_adddup2(&fa, go[0], EE_IN) != 0)
+		return FE_SETUP;
+	for (int i = 0; r == 0 && !early && i < EE_TRIES; i++) {
+		if (posix_spawn(&c, argv[0], &fa, &at, argv, envp) != 0)
+			return FE_SETUP;
+		r = ee_send(c, p[0], go[1], &early);
+	}
+	if (r != 0)
+		return r;
+
+	argv[1] = (char *)"spawn-wait";
+	sigemptyset(&s);
+	sigaddset(&s, SIGUSR1);
+	if (posix_spawnattr_setsigdefault(&at, &s) != 0 ||
+	    posix_spawnattr_setflags(&at, POSIX_SPAWN_SETSIGDEF) != 0 ||
+	    posix_spawn(&c, argv[0], NULL, &at, argv, envp) != 0)
+		return FE_SETUP;
+	if (kill(c, SIGUSR1) != 0 || waitpid(c, &st, 0) != c)
+		return FE_SETUP;
+	return WIFSIGNALED(st) && WTERMSIG(st) == SIGUSR1 ? 0 : SE_OUTLIVED;
+}
+
+/* [77]'s second image: it waits for the signal that ends it. */
+static int
+as_spawn_wait_child(void)
+{
+	struct mt_window	w;
+
+	mt_window_start(&w, 100);
+	while (!mt_window_over(&w, 10000))
+		mt_window_pause(&w);
+	return SE_OUTLIVED;
+}
+
+static void
+arm_spawn_early(void)
+{
+	int	r;
+
+	if (!program_is_there(77, "/musl_test"))
+		return;
+	r = run_bounded(spawn_early_run, 40);
+	if (bounded_fork_refused(77, r))
+		return;
+	verdict(77, r == 0, "a program sent signals as posix_spawn() returned "
+		"answered %d%s%s", r, r == 0 ? ": one ignored did nothing, one "
+		"blocked waited, and one at its default ended it" :
+		r == SE_OUTLIVED ? ": SIGUSR1, at its default, did NOT end it" :
+		"", r == SE_OUTLIVED ? "" : fe_says(r));
+}
+
+/*
+ * ── [78] A child that ends as its parent's new image starts (#1201) ────────
+ *
+ * It leaves its parent a SIGCHLD, which waits if the parent blocks it.
+ * proc_server sent one only to a process that had a signal port, and a new
+ * image has none until it has started.  A process blocks SIGCHLD, has a child
+ * that reads a pipe until its end, and execs this program: the pipe's other
+ * end, close-on-exec, goes with the old image, once the pid is the new one's.
+ */
+#define CE_LOST		1	/* no SIGCHLD is pending for the image */
+#define CE_WAIT		2	/* the image's wait did not have the child */
+#define CE_SETUP	4	/* a call refused */
+
+static int
+exec_child_end_run(void)
+{
+	sigset_t	s;
+	pid_t		c;
+	int		p[2];
+	char		b, *argv[3], *envp[1];
+
+	sigemptyset(&s);
+	sigaddset(&s, SIGCHLD);
+	if (pipe2(p, O_CLOEXEC) != 0 || sigprocmask(SIG_BLOCK, &s, NULL) != 0)
+		return CE_SETUP;
+	c = fork();
+	if (c < 0)
+		return fork_refused_status();
+	if (c == 0) {
+		(void)close(p[1]);
+		_exit(read(p[0], &b, 1) == 0 ? 7 : 8);
+	}
+	argv[0] = (char *)"/musl_test";
+	argv[1] = (char *)"exec-child-end";
+	argv[2] = NULL;
+	envp[0] = NULL;
+	(void)execve(argv[0], argv, envp);
+	return CE_SETUP;
+}
+
+/* [78]'s image: it waits for the child, and looks for its SIGCHLD. */
+static int
+as_exec_child_end(void)
+{
+	struct mt_window	w;
+	sigset_t		p;
+	int			st = 0;
+
+	if (waitpid(-1, &st, 0) < 0 || !WIFEXITED(st) || WEXITSTATUS(st) != 7)
+		return CE_WAIT;
+	mt_window_start(&w, 10);
+	while (!mt_window_spent(&w, 1000)) {
+		if (sigpending(&p) != 0)
+			return CE_SETUP;
+		if (sigismember(&p, SIGCHLD))
+			return 0;
+		mt_window_pause(&w);
+	}
+	return CE_LOST;
+}
+
+static void
+arm_exec_child_end(void)
+{
+	int	r;
+
+	if (!program_is_there(78, "/musl_test"))
+		return;
+	r = run_bounded(exec_child_end_run, 30);
+	if (bounded_fork_refused(78, r))
+		return;
+	verdict(78, r == 0, "a process that blocks SIGCHLD, whose child ended as "
+		"its new image started, answered %d%s%s%s%s%s", r,
+		/* not judged here (#839) */
+		r == 0 ? ": the image has it pending" : "",
+		r < 0 ? ": it did not end in 30 s" : "",
+		r > 0 && (r & CE_LOST) ? ": it is LOST" : "",
+		r > 0 && (r & CE_WAIT) ? ": its wait did NOT have the child"
+		: "",
+		r > 0 && (r & CE_SETUP) ? ": a call FAILED" : "");
+}
+
+/*
+ * ── [79] A signal that waits behind a stop (#1172) ─────────────────────────
+ *
+ * A child blocks SIGTSTP, at its default, and SIGXFSZ, which it catches, sends
+ * itself both and unblocks them in one call.  SIGTSTP is the lower number, and
+ * stops it; once it is continued the handler must run, and before that call
+ * returns, with no signal sent to it after the stop.
+ */
+#define BS_EARLY	1	/* the handler ran while SIGXFSZ was blocked */
+#define BS_LATE		2	/* it had not run as sigprocmask() returned */
+#define BS_NO_STOP	4	/* the child did not stop */
+#define BS_SETUP	8	/* a call refused */
+
+static volatile sig_atomic_t	bs_ran;
+
+static void
+bs_handler(int signo)
+{
+	(void)signo;
+	bs_ran = 1;
+}
+
+static int
+bs_child(void)
+{
+	sigset_t	s;
+
+	sigemptyset(&s);
+	sigaddset(&s, SIGTSTP);
+	sigaddset(&s, SIGXFSZ);
+	if (signal(SIGXFSZ, bs_handler) == SIG_ERR ||
+	    sigprocmask(SIG_BLOCK, &s, NULL) != 0 ||
+	    kill(getpid(), SIGXFSZ) != 0 || kill(getpid(), SIGTSTP) != 0)
+		return BS_SETUP;
+	if (bs_ran)
+		return BS_EARLY;
+	if (sigprocmask(SIG_UNBLOCK, &s, NULL) != 0)
+		return BS_SETUP;
+	return bs_ran ? 0 : BS_LATE;
+}
+
+static int
+behind_stop_run(void)
+{
+	pid_t	c = fork();
+	int	st = 0, r = 0;
+
+	if (c < 0)
+		return fork_refused_status();
+	if (c == 0)
+		_exit(bs_child());
+	if (waitpid(c, &st, WUNTRACED) != c)
+		return BS_SETUP;
+	if (WIFSTOPPED(st)) {
+		if (WSTOPSIG(st) != SIGTSTP)
+			r = BS_NO_STOP;
+		if (kill(c, SIGCONT) != 0 || waitpid(c, &st, 0) != c)
+			return BS_SETUP;
+	} else {
+		r = BS_NO_STOP;
+	}
+	return r | (WIFEXITED(st) ? WEXITSTATUS(st) : BS_SETUP);
+}
+
+static void
+arm_behind_stop(void)
+{
+	int	r = run_bounded(behind_stop_run, 30);
+
+	if (bounded_fork_refused(79, r))
+		return;
+	verdict(79, r == 0, "a child that unblocked a stop and a signal that it "
+		"catches, both pending, answered %d%s%s%s%s%s%s", r,
+		/* not judged here (#839) */
+		r == 0 ? ": it stopped, and once continued its handler had run "
+		"as the call returned" : "",
+		r < 0 ? ": it did not end in 30 s" : "",
+		r > 0 && (r & BS_EARLY) ? "; the handler ran BLOCKED" : "",
+		r > 0 && (r & BS_LATE) ? "; the handler had NOT run" : "",
+		r > 0 && (r & BS_NO_STOP) ? "; it did NOT stop" : "",
+		r > 0 && (r & BS_SETUP) ? "; a call FAILED" : "");
+}
+
+/*
+ * ── [80] A handler changed for another as its signal comes (#1172) ─────────
+ *
+ * A signal that is caught before a sigaction() and after it is caught at any
+ * moment of it.  A child changes SIGUSR1 from one handler to the other and
+ * back while its parent sends it, until it has run them 200 times: the default
+ * action, which a slot emptied before it was filled gave it for a moment, ends
+ * it.
+ */
+#define HC_ENOUGH	200
+
+static volatile sig_atomic_t	hc_ran;
+
+static void
+hc_one(int signo)
+{
+	(void)signo;
+	hc_ran++;
+}
+
+static void
+hc_other(int signo)
+{
+	(void)signo;
+	hc_ran++;
+}
+
+static int
+handler_change_run(void)
+{
+	struct sigaction	one, other;
+	int			ready[2], st = 0;
+	pid_t			c;
+	char			b;
+
+	memset(&one, 0, sizeof one);
+	memset(&other, 0, sizeof other);
+	one.sa_handler = hc_one;
+	other.sa_handler = hc_other;
+	if (pipe(ready) != 0)
+		return FE_SETUP;
+	c = fork();
+	if (c < 0)
+		return fork_refused_status();
+	if (c == 0) {
+		if (sigaction(SIGUSR1, &one, NULL) != 0 ||
+		    write(ready[1], "r", 1) != 1)
+			_exit(FE_SETUP);
+		while (hc_ran < HC_ENOUGH)
+			if (sigaction(SIGUSR1, &other, NULL) != 0 ||
+			    sigaction(SIGUSR1, &one, NULL) != 0)
+				_exit(FE_SETUP);
+		_exit(0);
+	}
+	if (read(ready[0], &b, 1) != 1)
+		return FE_SETUP;
+	while (waitpid(c, &st, WNOHANG) == 0)
+		(void)kill(c, SIGUSR1);
+	return WIFSIGNALED(st) ? FE_KILLED + WTERMSIG(st) : WEXITSTATUS(st);
+}
+
+static void
+arm_handler_change(void)
+{
+	int	r = run_bounded(handler_change_run, 60);
+
+	if (bounded_fork_refused(80, r))
+		return;
+	verdict(80, r == 0, "a child that changed one handler of SIGUSR1 for "
+		"another as it was sent it answered %d%s%s", r,
+		r == 0 ? ": one of the two ran each time" :
+		r < 0 ? ": it did not end in 60 s" : "",
+		r == FE_KILLED + SIGUSR1 ? ": it was ENDED by it" : "");
+}
+
+/*
+ * ── [81] A signal unblocked as another one comes (#1172) ───────────────────
+ *
+ * A pending signal that a thread unblocks is delivered before its call returns
+ * (POSIX), whoever finds it.  The signal thread, at another signal's message,
+ * can find it unblocked and take it before that thread has asked for it, which
+ * then finds nothing pending.  A child blocks SIGUSR1, sends it to itself,
+ * unblocks it and looks if its handler, which naps before it counts itself, has
+ * ended, over and over; its parent sends it SIGUSR2 all the while.
+ */
+#define US_LATE		1	/* the handler had not ended by then */
+#define US_SETUP	2	/* a call refused */
+#define US_TIMES	100
+
+static volatile sig_atomic_t	us_ran;
+
+static void
+us_handler(int signo)
+{
+	struct timespec	ts = { 0, 1000 * 1000 };
+
+	if (signo == SIGUSR1) {
+		(void)nanosleep(&ts, NULL);
+		us_ran++;
+	}
+}
+
+static int
+us_child(void)
+{
+	sigset_t	s;
+
+	sigemptyset(&s);
+	sigaddset(&s, SIGUSR1);
+	for (int i = 0; i < US_TIMES; i++) {
+		if (sigprocmask(SIG_BLOCK, &s, NULL) != 0 ||
+		    kill(getpid(), SIGUSR1) != 0 ||
+		    sigprocmask(SIG_UNBLOCK, &s, NULL) != 0)
+			return US_SETUP;
+		if (us_ran != i + 1)
+			return US_LATE;
+	}
+	return 0;
+}
+
+static int
+unblock_beside_run(void)
+{
+	pid_t	c;
+	int	st = 0;
+
+	if (signal(SIGUSR1, us_handler) == SIG_ERR ||
+	    signal(SIGUSR2, us_handler) == SIG_ERR)
+		return US_SETUP;
+	c = fork();
+	if (c < 0)
+		return fork_refused_status();
+	if (c == 0)
+		_exit(us_child());
+	while (waitpid(c, &st, WNOHANG) == 0)
+		(void)kill(c, SIGUSR2);
+	return WIFEXITED(st) ? WEXITSTATUS(st) : US_SETUP;
+}
+
+static void
+arm_unblock_beside(void)
+{
+	int	r = run_bounded(unblock_beside_run, 60);
+
+	if (bounded_fork_refused(81, r))
+		return;
+	verdict(81, r == 0, "a child that unblocked a signal %d times as another "
+		"came answered %d%s%s%s%s", US_TIMES, r,
+		/* not judged here (#839) */
+		r == 0 ? ": its handler had ended each time as the call returned"
+		: "",
+		r < 0 ? ": it did not end in 60 s" : "",
+		r > 0 && (r & US_LATE) ? ": its handler had NOT ended once as "
+		"the call returned" : "",
+		r > 0 && (r & US_SETUP) ? ": a call FAILED" : "");
+}
+
 int
 main(int argc, char **argv)
 {
@@ -6389,6 +7363,18 @@ main(int argc, char **argv)
 	/* #1169, [64]: an image exec'd with signals caught, ignored, blocked. */
 	if (argc > 1 && strcmp(argv[1], "exec-signals") == 0)
 		return as_exec_signals_child();
+	/* #1200, [73]: an image sent signals as it was loaded. */
+	if (argc > 1 && strcmp(argv[1], "exec-late") == 0)
+		return as_exec_late_child();
+	/* #1201, [75]: an image sent signals as it started. */
+	if (argc > 1 && strcmp(argv[1], "exec-early") == 0)
+		return as_exec_early_child();
+	/* #1201, [77]: a program spawned to be ended by a signal. */
+	if (argc > 1 && strcmp(argv[1], "spawn-wait") == 0)
+		return as_spawn_wait_child();
+	/* #1201, [78]: an image whose child ended as it started. */
+	if (argc > 1 && strcmp(argv[1], "exec-child-end") == 0)
+		return as_exec_child_end();
 	if (argc > 1 && strcmp(argv[1], "dup") == 0)
 		return as_dup_child();
 	if (argc > 3 && strcmp(argv[1], "waitgone") == 0)
@@ -6476,6 +7462,14 @@ main(int argc, char **argv)
 	arm_raise_stop();
 	arm_fork_signals();
 	arm_exec_signals();
+	arm_exec_late();
+	arm_fork_early();
+	arm_exec_early();
+	arm_stopped_full();
+	arm_exec_child_end();
+	arm_behind_stop();
+	arm_handler_change();
+	arm_unblock_beside();
 	arm_thread_masks();
 	/* #1169: a blocked signal waits, for the process and in each thread. */
 	arm_blocked_pending();
@@ -6494,6 +7488,7 @@ main(int argc, char **argv)
 	arm_spawn_pipe();
 	arm_spawn_unhonoured();
 	arm_spawn_enoexec();
+	arm_spawn_early();
 	/* #1192: pthread_create(), in a thread that others abort. */
 	arm_aborted_maker();
 
