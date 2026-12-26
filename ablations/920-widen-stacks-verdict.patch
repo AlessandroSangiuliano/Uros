@@ -11,14 +11,14 @@ Premise: none -- a condition it puts in place on every boot it runs in, not a wi
 Note: the machine is stopped on the verdict itself, not on the census line's start -- stopped there, the console had not yet drawn the rest of the line, and with gpu_server in entry 14's bundle, a busier boot, 920-verdict-log-only's fixed arm read "quiet_census: kernel stacks taken 67, given ba" under KVM on victus (06/12).  A stop, not a wait: the census's first report comes about a hundred lines before bootfb takes the screen, and read 0.3 s later the screen was bootfb's, cleared (#1108). Built without gpu_server (#1108), and so is 920-verdict-log-only over it: with gpu_server in the default bundle, bootfb takes the screen from the console about when the census first reports; without it, and with fb_test in fb.conf alone, the console keeps the screen the whole boot.
 
 diff --git a/uros/src/mach_kernel/x86_64/cpu/quiet_census.c b/uros/src/mach_kernel/x86_64/cpu/quiet_census.c
-index e42bce2a..c798e959 100644
+index 907d2db89..a0613a7e1 100644
 --- a/uros/src/mach_kernel/x86_64/cpu/quiet_census.c
 +++ b/uros/src/mach_kernel/x86_64/cpu/quiet_census.c
-@@ -682,6 +682,7 @@ quiet_stacks_so_far(int periodic)
+@@ -767,6 +767,7 @@ quiet_stacks_so_far(int periodic)
  	thread_machine_stack_counts(&taken, &given_back);
- 	simple_unlock(&thread_shuttle_zone->lock);
+ 	simple_unlock(&thread_zone->lock);
  	held = taken - given_back;
-+	held = (uint64_t) shuttles + 1;	/* the widen: a verdict to draw */
++	held = (uint64_t) threads + 1;	/* the widen: a verdict to draw */
  
- 	printf_log_only_if(periodic && held <= (uint64_t) shuttles,
+ 	printf_log_only_if(periodic && held <= (uint64_t) threads,
  	       "quiet_census: kernel stacks taken %llu, given back %llu, so "

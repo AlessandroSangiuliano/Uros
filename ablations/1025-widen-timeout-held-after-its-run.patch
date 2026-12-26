@@ -5,10 +5,10 @@ Run: --entry 59 600 -smp 4
 Premise: #1025 widen: thread_timeout\(\) held 200 ms past its unlock for [1-4] of the first 4 sleepers
 
 diff --git a/uros/src/mach_kernel/kern/sched_prim.c b/uros/src/mach_kernel/kern/sched_prim.c
-index 1c1270b22..399fcd24b 100644
+index 02bb1ba5d..2107ce38b 100644
 --- a/uros/src/mach_kernel/kern/sched_prim.c
 +++ b/uros/src/mach_kernel/kern/sched_prim.c
-@@ -558,6 +558,23 @@ thread_timeout(
+@@ -561,6 +561,23 @@ thread_timeout(
  		clear_wait_locked(thread, THREAD_TIMED_OUT, FALSE);
  	}
  	thread_unlock(thread);
@@ -33,7 +33,7 @@ index 1c1270b22..399fcd24b 100644
  }
  
 diff --git a/uros/src/mach_kernel/x86_64/time/timer_ref_test.c b/uros/src/mach_kernel/x86_64/time/timer_ref_test.c
-index e0f601b49..f26f9bc3b 100644
+index 4a1e3ca23..80e09e70a 100644
 --- a/uros/src/mach_kernel/x86_64/time/timer_ref_test.c
 +++ b/uros/src/mach_kernel/x86_64/time/timer_ref_test.c
 @@ -83,6 +83,10 @@ static volatile int	timer_ref_test_x = -1;	/* where the first ones park */
@@ -57,7 +57,7 @@ index e0f601b49..f26f9bc3b 100644
  	thread_will_wait_with_timeout(self, TIMER_REF_TEST_MS);
  	timer_ref_test_armed = 1;
 @@ -350,6 +356,9 @@ timer_ref_test(void)
- 	zone_after = thread_shuttle_zone->count;
+ 	zone_after = thread_zone->count;
  	thread_bind(self, PROCESSOR_NULL);
  
 +	printf("#1025 widen: thread_timeout() held 200 ms past its unlock "

@@ -6,10 +6,22 @@ Run: --entry 14 1200 -smp 4
 Expect: PMAP_ENTER: 0xffff800000000000 lies under a large page
 Note: Judged under QEMU (TCG and KVM), fault_test's arm six, on victus 02/11/2026 at 22198036: the ablated tree caught 4 of 4 and the fixed tree passed 4 of 4, every ablated boot stopped by PMAP_ENTER naming 0xffff800000000000 when vm_fault() asked for a page there.  Judged again on the union of the critical fixes, 72778d46, on victus 02/11/2026: caught 4 of 4, and the fixed tree passed 4 of 4.
 
+diff --git a/uros/src/mach_kernel/vm/vm_kern.c b/uros/src/mach_kernel/vm/vm_kern.c
+--- a/uros/src/mach_kernel/vm/vm_kern.c
++++ b/uros/src/mach_kernel/vm/vm_kern.c
+@@ -908,7 +908,7 @@ kmem_init(
+ 				    &addr, start - VM_MIN_KERNEL_ADDRESS,
+ 				    (vm_offset_t) 0, TRUE,
+ 				    VM_OBJECT_NULL, (vm_offset_t) 0, FALSE,
+-				    VM_PROT_NONE, VM_PROT_NONE,
++				    VM_PROT_DEFAULT, VM_PROT_ALL,
+ 				    VM_INHERIT_DEFAULT);
+ 	}
+ 
 diff --git a/uros/src/mach_kernel/x86_64/trap/trap.c b/uros/src/mach_kernel/x86_64/trap/trap.c
 --- a/uros/src/mach_kernel/x86_64/trap/trap.c
 +++ b/uros/src/mach_kernel/x86_64/trap/trap.c
-@@ -2279,10 +2279,7 @@
+@@ -2383,10 +2383,7 @@ void trap_dispatch(struct trap_frame *frame)
  		vm_prot_t	prot;
  
  		fault_addr = addr;
@@ -20,16 +32,4 @@ diff --git a/uros/src/mach_kernel/x86_64/trap/trap.c b/uros/src/mach_kernel/x86_
 +		if (va_is_kernel(addr))
  			map = kernel_map;
  		else
- 			map = (act != THR_ACT_NULL) ? act->map : VM_MAP_NULL;
-diff --git a/uros/src/mach_kernel/vm/vm_kern.c b/uros/src/mach_kernel/vm/vm_kern.c
---- a/uros/src/mach_kernel/vm/vm_kern.c
-+++ b/uros/src/mach_kernel/vm/vm_kern.c
-@@ -885,7 +885,7 @@
- 				    &addr, start - VM_MIN_KERNEL_ADDRESS,
- 				    (vm_offset_t) 0, TRUE,
- 				    VM_OBJECT_NULL, (vm_offset_t) 0, FALSE,
--				    VM_PROT_NONE, VM_PROT_NONE,
-+				    VM_PROT_DEFAULT, VM_PROT_ALL,
- 				    VM_INHERIT_DEFAULT);
- 	}
- 
+ 			map = (thread != THREAD_NULL) ? thread->map : VM_MAP_NULL;

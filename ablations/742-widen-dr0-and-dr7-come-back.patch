@@ -4,10 +4,10 @@ Holds open: what a runner's copy of the debug registers did at 99338ea9 -- DR0 o
 Run: --entry 14 1200 -smp 1
 Premise: 742-widen: dr0 on syscall_entry and dr7 armed again on the boot processor, at each of its ticks
 diff --git a/uros/src/mach_kernel/x86_64/time/clock_event.c b/uros/src/mach_kernel/x86_64/time/clock_event.c
-index ab1b4b44a..18556e7cf 100644
+index f93fd27ea..a2f44a3f8 100644
 --- a/uros/src/mach_kernel/x86_64/time/clock_event.c
 +++ b/uros/src/mach_kernel/x86_64/time/clock_event.c
-@@ -135,6 +135,8 @@ static int		task_panic_armed;
+@@ -136,6 +136,8 @@ static int		task_panic_armed;
  static volatile int	task_panic_state = TASK_PANIC_NOBODY;
  static uint64_t		task_panic_first;	/* the first hold's TSC */
  static volatile uint64_t task_panic_rest;	/* no hold before this TSC */
@@ -16,7 +16,7 @@ index ab1b4b44a..18556e7cf 100644
  static uint8_t		event_vector;
  
  /* ------------------------------------------------------ tsc-deadline ---- */
-@@ -1257,6 +1259,13 @@ clock_event_drain_reports(void)
+@@ -1264,6 +1266,13 @@ clock_event_drain_reports(void)
  {
  	unsigned	cpu;
  
@@ -30,7 +30,7 @@ index ab1b4b44a..18556e7cf 100644
  	/*
  	 * ⚠️ Thread context only.  This prints, and printing is exactly what the
  	 * handler may not do -- calling this from an interrupt would put the
-@@ -1375,6 +1384,17 @@ clock_event_tick(struct trap_frame *frame)
+@@ -1385,6 +1394,17 @@ clock_event_tick(struct trap_frame *frame)
  	boolean_t	usermode;
  	vm_offset_t	pc;
  
@@ -38,7 +38,7 @@ index ab1b4b44a..18556e7cf 100644
 +	 * processor at each of its ticks once a thread runs, after #440's
 +	 * window test, as a runner's copy of them came back; said in thread
 +	 * context, by clock_event_drain_reports(). */
-+	if (cpu == (unsigned) master_cpu && current_act() != THR_ACT_NULL) {
++	if (cpu == (unsigned) master_cpu && current_thread() != THREAD_NULL) {
 +		write_dr0((uint64_t)(uintptr_t)syscall_entry);
 +		write_dr7(DR7_EXEC_DR0);
 +		if (widen_742 == 0)

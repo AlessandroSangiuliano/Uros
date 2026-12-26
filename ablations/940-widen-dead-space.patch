@@ -46,10 +46,10 @@ index 9404b901e..ee0eba9e7 100644
  
  	/* #331: clean every sparse overflow right and free the radix. */
 diff --git a/uros/src/mach_kernel/ipc/mach_msg.c b/uros/src/mach_kernel/ipc/mach_msg.c
-index fa17b83b8..5edf8ed7f 100644
+index c921ae201..7225cc41c 100644
 --- a/uros/src/mach_kernel/ipc/mach_msg.c
 +++ b/uros/src/mach_kernel/ipc/mach_msg.c
-@@ -1600,6 +1600,7 @@ urmach_msg_overwrite_trap_call(
+@@ -1598,6 +1598,7 @@ urmach_msg_overwrite_trap_call(
  		    {
  			register mach_port_t reply_name =
  				hdr->msgh_local_port;
@@ -57,7 +57,7 @@ index fa17b83b8..5edf8ed7f 100644
  
  			if (reply_name != rcv_name) {
  				HOT(c_mmot_g_slow_copyin3++);
-@@ -1611,6 +1612,92 @@ urmach_msg_overwrite_trap_call(
+@@ -1609,6 +1610,92 @@ urmach_msg_overwrite_trap_call(
  			index = MACH_PORT_INDEX(reply_name);
  			gen = MACH_PORT_GEN(reply_name);
  
@@ -96,7 +96,7 @@ index fa17b83b8..5edf8ed7f 100644
 +				while (space->is_active &&
 +				       timebase_mono_ns() - w940_t0 <
 +						1000000000ULL)
-+					if (current_act()->active)
++					if (current_thread()->active)
 +						mutex_pause();
 +					else
 +						delay(100);
@@ -150,7 +150,7 @@ index fa17b83b8..5edf8ed7f 100644
  			/*
  			 * #331 step 2 part 3b: try resolving both names WITHOUT
  			 * the space lock.  On success both ports are locked and
-@@ -1630,6 +1717,28 @@ urmach_msg_overwrite_trap_call(
+@@ -1628,6 +1715,28 @@ urmach_msg_overwrite_trap_call(
  			}
  		    }
  
@@ -180,7 +180,7 @@ index fa17b83b8..5edf8ed7f 100644
  
  			size = space->is_table_size;
 diff --git a/uros/src/mach_kernel/kern/zalloc.c b/uros/src/mach_kernel/kern/zalloc.c
-index c44ac078a..7bf84801b 100644
+index 13e42f854..874f781f7 100644
 --- a/uros/src/mach_kernel/kern/zalloc.c
 +++ b/uros/src/mach_kernel/kern/zalloc.c
 @@ -710,8 +710,8 @@ zone_enable_hot_magazines(void)

@@ -1,0 +1,18 @@
+Kind: ablation
+Issue: #1072
+Takes out: a receiver's having its own address -- mach_msg()'s direct switch leaves the sender's there, and the switch it makes itself, without thread_invoke(), has to say it.  Until #1074 it was the receiver's activation that named the sender's thread, as OSF's migrating RPC ran a server's activation on its client's shuttle: 1072-activation-of-another-thread
+Run: --entry 14 900 -smp 4
+Expect: a processor is switching to 0x[0-9a-f]+, which is no thread, or one that was freed: it says that it is 0x[0-9a-f]+ -- .*\(#1073\)
+Note: 1073-freed-thread-run is caught in thread_invoke(); this one in the direct switch, urmach_msg_overwrite_trap in the panic's backtrace
+
+diff --git a/uros/src/mach_kernel/ipc/mach_msg.c b/uros/src/mach_kernel/ipc/mach_msg.c
+--- a/uros/src/mach_kernel/ipc/mach_msg.c
++++ b/uros/src/mach_kernel/ipc/mach_msg.c
+@@ -2403,6 +2403,7 @@ urmach_msg_overwrite_trap_call(
+ 			 * Inlined: thread_invoke(self, receiver, 0);
+ 			 */
+ 			{   thread_t old_thread;
++			    receiver->itself = self;
+ 			    thread_switch_prepare(self, receiver);
+ 			    disable_preemption();
+ 

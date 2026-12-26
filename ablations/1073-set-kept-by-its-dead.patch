@@ -8,7 +8,7 @@ Expect: assign_test: WRONG .* \[9\] a set that was destroyed, and that nobody ha
 diff --git a/uros/src/mach_kernel/kern/thread.c b/uros/src/mach_kernel/kern/thread.c
 --- a/uros/src/mach_kernel/kern/thread.c
 +++ b/uros/src/mach_kernel/kern/thread.c
-@@ -1815,11 +1815,11 @@
+@@ -1783,11 +1783,11 @@ thread_free(
  	 */
  	if (pset != PROCESSOR_SET_NULL) {
  		pset_lock(pset);
@@ -18,6 +18,6 @@ diff --git a/uros/src/mach_kernel/kern/thread.c b/uros/src/mach_kernel/kern/thre
 +		pset_deallocate(thread->processor_set);
  	}
  
- 	/* what its activation has: registers, ports, task */
- 	act_teardown(thread->top_act);
+ 	/* what act_setup() took, and since: registers, ports, task */
+ 	act_teardown(thread);
  

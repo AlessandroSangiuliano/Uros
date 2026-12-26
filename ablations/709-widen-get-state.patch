@@ -7,15 +7,15 @@ Premise: #709 widen: thread_get_state\(\) holds a stopped receiver [0-9]+ ms
 diff --git a/uros/src/mach_kernel/kern/thread_act.c b/uros/src/mach_kernel/kern/thread_act.c
 --- a/uros/src/mach_kernel/kern/thread_act.c
 +++ b/uros/src/mach_kernel/kern/thread_act.c
-@@ -753,6 +753,35 @@ thread_set_special_port(
+@@ -713,6 +713,34 @@ thread_set_special_port(
   *  which could be running, told as good, and the stop let go of was somebody
   *  else's or nobody's (#1192).
   */
 +/*
 + * #709 widen: thread_get_state() holds a stopped receiver 100 ms before it
-+ * takes the activation's lock again, for a receiver that asked for a receive
++ * takes the thread's mutex again, for a receiver that asked for a receive
 + * of WIDEN_709_SIZE, act_test [13]'s, and at most WIDEN_709_BUDGET times.
-+ * act_test sends that receiver a message inside the hold.  Outside the lock,
++ * act_test sends that receiver a message inside the hold.  Outside the mutex,
 + * so that a receiver a delivery restarts is not held up on it; each hold says
 + * so on the console.
 + */
@@ -30,8 +30,7 @@ diff --git a/uros/src/mach_kernel/kern/thread_act.c b/uros/src/mach_kernel/kern/
 +{
 +	int	ms;
 +
-+	if (thread == THREAD_NULL || thread->ith_msize != WIDEN_709_SIZE ||
-+	    widen_709_left <= 0)
++	if (thread->ith_msize != WIDEN_709_SIZE || widen_709_left <= 0)
 +		return;
 +	widen_709_left--;
 +	printf("#709 widen: thread_get_state() holds a stopped receiver %d ms\n",
@@ -42,12 +41,12 @@ diff --git a/uros/src/mach_kernel/kern/thread_act.c b/uros/src/mach_kernel/kern/
 +
  kern_return_t
  thread_get_state(
- 	register thread_act_t	thr_act,
-@@ -776,6 +805,7 @@ thread_get_state(
- 	thread_hold(thr_act);
- 	act_unlock_thread(thr_act);
+ 	register thread_t	thread,
+@@ -735,6 +763,7 @@ thread_get_state(
+ 	thread_hold(thread);
+ 	thread_mutex_unlock(thread);
  	stopped = thread_stop_wait(thread);
 +	widen_709_hold(thread);
- 	(void) act_lock_thread(thr_act);
+ 	thread_mutex_lock(thread);
  	if (stopped) {
- 		ret = act_machine_get_state(thr_act, flavor,
+ 		ret = act_machine_get_state(thread, flavor,

@@ -5,10 +5,10 @@ Run: --entry 14 1200 -smp 4
 Premise: none -- its window opens at every thread's first return to ring 3, which every boot makes; a preemption landing in it is what the ablated boot meets, and the fixed tree, with interrupts off across it, can show none
 
 diff --git a/uros/src/mach_kernel/x86_64/trap/trap.c b/uros/src/mach_kernel/x86_64/trap/trap.c
-index 58ffa9b52..52880435a 100644
+index 52e39063b..7ce998783 100644
 --- a/uros/src/mach_kernel/x86_64/trap/trap.c
 +++ b/uros/src/mach_kernel/x86_64/trap/trap.c
-@@ -1484,6 +1484,40 @@ thread_return_ast_report(void)
+@@ -1502,6 +1502,39 @@ thread_return_ast_report(void)
  	       return_ast_read_on);
  }
  
@@ -31,13 +31,12 @@ index 58ffa9b52..52880435a 100644
 +
 +	/*
 +	 * ⚠️ The boot's own syscall self-test comes through here before there
-+	 * is a thread (a NULL activation was the first thing this option ever
-+	 * did, w1, 04/10).
++	 * is a thread (a null one was the first thing this option ever did,
++	 * w1, 04/10).
 +	 */
-+	if (th == THREAD_NULL || th->top_act == THR_ACT_NULL ||
-+	    th->top_act->mact.pcb == PCB_NULL)
++	if (th == THREAD_NULL || th->mact.pcb == PCB_NULL)
 +		return;
-+	f = th->top_act->mact.pcb->user;
++	f = th->mact.pcb->user;
 +	if (f == (const struct trap_frame *) 0 || f->rip != 0 || f->rsp != 0)
 +		return;
 +	span = tsc_hz() / 1000000 * WIDEN_617_US;
@@ -49,10 +48,10 @@ index 58ffa9b52..52880435a 100644
  void
  thread_return_ast(void)
  {
-@@ -1516,6 +1550,7 @@ thread_return_ast(void)
+@@ -1534,6 +1567,7 @@ thread_return_ast(void)
  		 */
- 		if ((act = current_act()) != THR_ACT_NULL)
- 			ast_on(cpu, act->ast & AST_PER_THREAD);
+ 		if ((thread = current_thread()) != THREAD_NULL)
+ 			ast_on(cpu, thread->ast & AST_PER_THREAD);
 +		return_ast_widen();
  		if ((need_ast[cpu] & AST_ALL) == 0)
  			break;

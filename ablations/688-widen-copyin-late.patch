@@ -5,10 +5,10 @@ Run: --entry 14 1200 -smp 4
 Premise: #688 widen: a question was held until its space had died
 
 diff --git a/uros/src/mach_kernel/ipc/mach_msg.c b/uros/src/mach_kernel/ipc/mach_msg.c
-index fa17b83b8..28b1c22e4 100644
+index c921ae201..7343bdb0d 100644
 --- a/uros/src/mach_kernel/ipc/mach_msg.c
 +++ b/uros/src/mach_kernel/ipc/mach_msg.c
-@@ -1379,6 +1379,59 @@ urmach_msg(
+@@ -1377,6 +1377,59 @@ urmach_msg(
  	return mr;
  }
  
@@ -49,7 +49,7 @@ index fa17b83b8..28b1c22e4 100644
 +
 +	t0 = timebase_mono_ns();
 +	while (space->is_active && timebase_mono_ns() - t0 < 1000000000ULL)
-+		if (current_act()->active)
++		if (current_thread()->active)
 +			mutex_pause();
 +		else
 +			delay(100);
@@ -68,7 +68,7 @@ index fa17b83b8..28b1c22e4 100644
  /*
   *	Routine:	mach_msg_overwrite_trap [mach trap]
   *	Purpose:
-@@ -1611,6 +1664,8 @@ urmach_msg_overwrite_trap_call(
+@@ -1609,6 +1662,8 @@ urmach_msg_overwrite_trap_call(
  			index = MACH_PORT_INDEX(reply_name);
  			gen = MACH_PORT_GEN(reply_name);
  

@@ -5,13 +5,13 @@ Run: --entry 14 600 -smp 4
 Expect: special_handler: a thread came back from its own end \(#475\)
 
 diff --git a/uros/src/mach_kernel/kern/thread_act.c b/uros/src/mach_kernel/kern/thread_act.c
-index c2c843046..7eb2e83e6 100644
+index 92a4fe922..824ba2f5e 100644
 --- a/uros/src/mach_kernel/kern/thread_act.c
 +++ b/uros/src/mach_kernel/kern/thread_act.c
-@@ -1387,8 +1387,6 @@ special_handler(
- 	if (!cur_act->active) {
+@@ -1173,8 +1173,6 @@ special_handler(
+ 	if (!thread->active) {
  		splx(s);
- 		act_unlock_thread(cur_act);
+ 		thread_mutex_unlock(thread);
 -		thread_terminate_self();
 -		/*NOTREACHED*/
  		panic("special_handler: a thread came back from its own end (#475)");

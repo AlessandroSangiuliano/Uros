@@ -9,11 +9,11 @@ Expect: musl_test: \[12\] WRONG -- child [0-9]+ left status 0x9|musl_test: \[21\
 diff --git a/uros/src/mach_kernel/x86_64/thread/machine.c b/uros/src/mach_kernel/x86_64/thread/machine.c
 --- a/uros/src/mach_kernel/x86_64/thread/machine.c
 +++ b/uros/src/mach_kernel/x86_64/thread/machine.c
-@@ -880,12 +880,6 @@
+@@ -825,12 +825,6 @@ act_machine_set_state(thread_t thread, thread_flavor_t flavor,
  		 * its suspension it goes back to ring 3 with no further switch.
  		 * One forked child in a hundred read %fs:0 at address 0.
  		 */
--		if (thr_act == current_act()) {
+-		if (thread == current_thread()) {
 -			spl_t	s = splsched();
 -
 -			fs_base_load(pcb);

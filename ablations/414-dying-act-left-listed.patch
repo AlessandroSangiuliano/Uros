@@ -4,7 +4,7 @@ Over: 414-widen-reaper.patch
 Takes out: the test that a dying thread leaves its task's list whatever state the task is in -- one that ends as its task is being terminated stays listed and active, and the reaper frees it so: act_teardown() finds it active, and the walks of its task's list find a thread with no reference left, or memory that is no thread any more
 Accel: tcg,kvm
 Run: --entry 14 300 -smp 4
-Expect: Assertion failed: file "[^"]*kern/thread_act\.c", line [0-9]+: !thr_act->active
+Expect: Assertion failed: file "[^"]*kern/thread_act\.c", line [0-9]+: !thread->active
 Expect: thread_reference: thread 0x[0-9a-f]+ had no reference left \(#1073\)
 
 diff --git a/uros/src/mach_kernel/kern/thread.c b/uros/src/mach_kernel/kern/thread.c

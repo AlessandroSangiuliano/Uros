@@ -8,23 +8,23 @@ Expect: act_test: \[55\] round [0-9]+: a thread made while its task was being su
 diff --git a/uros/src/mach_kernel/kern/thread.c b/uros/src/mach_kernel/kern/thread.c
 --- a/uros/src/mach_kernel/kern/thread.c
 +++ b/uros/src/mach_kernel/kern/thread.c
-@@ -1173,7 +1173,8 @@ thread_create_in(task_t parent_task, voi
- 	 * activation was listed: the thread ran in a suspended task.
+@@ -1156,7 +1156,8 @@ thread_create_in(task_t parent_task, void (*start_pos)(void), boolean_t start,
+ 	 * thread was listed: it ran in a suspended task.
  	 */
- 	thr_act->user_stop_count = 1;
--	thread_hold(thr_act);
+ 	new_thread->user_stop_count = 1;
+-	thread_hold(new_thread);
 +	for (sc = parent_task->suspend_count + 1; sc; --sc)	/* 935-holds-read-unlocked */
-+		thread_hold(thr_act);
++		thread_hold(new_thread);
  
  #if	MACH_ASSERT
  	if (watchacts & WA_THR)
-@@ -1303,9 +1304,6 @@ thread_create_in(task_t parent_task, voi
- 	 * the count or finds the activation listed, and each resume finds it
+@@ -1284,9 +1285,6 @@ thread_create_in(task_t parent_task, void (*start_pos)(void), boolean_t start,
+ 	 * the count or finds the thread listed, and each resume finds it
  	 * listed.  Still unlisted, it can't be known to anyone, as above.
  	 */
 -	for (sc = parent_task->suspend_count; sc; --sc)
--		thread_hold(thr_act);
+-		thread_hold(new_thread);
 -
  	/*
  	 * 🔴 CHAIN IT ONTO THE TASK NOW, WHOLE (#935).  A task_info(
- 	 * TASK_THREAD_TIMES_INFO) that walked thr_acts asserted on an
+ 	 * TASK_THREAD_TIMES_INFO) that walked the list asserted on a thread

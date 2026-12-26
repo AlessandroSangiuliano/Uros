@@ -8,24 +8,23 @@ Expect: assign_test: WRONG .* \[3\] task_assign\(\) did not come back|<task_assi
 diff --git a/uros/src/mach_kernel/kern/task.c b/uros/src/mach_kernel/kern/task.c
 --- a/uros/src/mach_kernel/kern/task.c
 +++ b/uros/src/mach_kernel/kern/task.c
-@@ -1994,7 +1994,7 @@
+@@ -1987,7 +1987,7 @@ task_assign(
+ 	kern_return_t			ret = KERN_SUCCESS, kr;
  	thread_t			thread, *threads = (thread_t *) 0;
- 	thread_act_t			thr_act;
  	boolean_t			self = FALSE;	/* our own is there */
 -	int				i, n = 0, room = 0;
 +	int				i = 0, room = 0;
  
  	if (task == TASK_NULL || new_pset == PROCESSOR_SET_NULL) {
  		return(KERN_INVALID_ARGUMENT);
-@@ -2027,31 +2027,26 @@
+@@ -2020,30 +2020,25 @@ task_assign(
  
  	if (room > 0) {
  		task_lock(task);
--		queue_iterate(&task->thr_acts, thr_act, thread_act_t, thr_acts) {
-+		for (thr_act = (thread_act_t) queue_first(&task->thr_acts);
-+		     i < task->thr_act_count;
-+		     i++, thr_act = (thread_act_t) queue_next(&thr_act->thr_acts)) {
- 			thread = thr_act->thread;
+-		queue_iterate(&task->threads, thread, thread_t, task_threads) {
++		for (thread = (thread_t) queue_first(&task->threads);
++		     i < task->thread_count;
++		     i++, thread = (thread_t) queue_next(&thread->task_threads)) {
  			if (thread == current_thread()) {
  				self = TRUE;
  				continue;

@@ -5,14 +5,14 @@ Run: --entry 78 200 -smp 4
 Expect: (a processor switches from thread 0x[0-9a-f]+ to thread 0x[0-9a-f]+, and the thread that leaves was not being charged|a tick finds thread 0x[0-9a-f]+ running, and it is not being charged): .*\(#788\)
 
 diff --git a/uros/src/mach_kernel/kern/startup.c b/uros/src/mach_kernel/kern/startup.c
-index 36cb05a3c..00462c545 100644
+index e015eb80f..ca461aaaf 100644
 --- a/uros/src/mach_kernel/kern/startup.c
 +++ b/uros/src/mach_kernel/kern/startup.c
-@@ -669,7 +669,6 @@ cpu_launch_first_thread(
+@@ -667,7 +667,6 @@ cpu_launch_first_thread(
  	thread_lock(th);
  	th->state &= ~TH_UNINT;
  	thread_unlock(th);
 -	cpu_time_start(th);
  
- 	PMAP_ACTIVATE_USER(th->top_act, mycpu);
+ 	PMAP_ACTIVATE_USER(th, mycpu);
  

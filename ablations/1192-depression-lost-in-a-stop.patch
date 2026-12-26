@@ -8,10 +8,10 @@ Expect: act_test: \[65\] a thread that had depressed its priority was depressed 
 diff --git a/uros/src/mach_kernel/kern/thread_act.c b/uros/src/mach_kernel/kern/thread_act.c
 --- a/uros/src/mach_kernel/kern/thread_act.c
 +++ b/uros/src/mach_kernel/kern/thread_act.c
-@@ -1269,25 +1269,17 @@ special_handler(
+@@ -1220,25 +1220,17 @@ special_handler(
  		 */
- 		if (cur_act->suspend_count)
- 			install_special_handler(cur_act);
+ 		if (thread->suspend_count)
+ 			install_special_handler(thread);
 -	}
 -
 -	/*
@@ -21,7 +21,7 @@ diff --git a/uros/src/mach_kernel/kern/thread_act.c b/uros/src/mach_kernel/kern/
 -	 * to sleep (#1192): a thread stopped in a call, for its state to be
 -	 * read, went on at its full priority for the rest of its depression.
 -	 */
--	if (cur_act->suspend_count == 0) {
+-	if (thread->suspend_count == 0) {
 -		s = splsched();
 -		thread_lock(thread);
 -		if (thread->depress_priority == -2) {
@@ -43,4 +43,4 @@ diff --git a/uros/src/mach_kernel/kern/thread_act.c b/uros/src/mach_kernel/kern/
 -		splx(s);
  	}
  
- 	act_unlock_thread(cur_act);
+ 	thread_mutex_unlock(thread);

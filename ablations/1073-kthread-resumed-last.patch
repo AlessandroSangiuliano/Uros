@@ -9,20 +9,20 @@ Expect: kthread_test: WRONG .* a thread made and not started has 0 stops
 diff --git a/uros/src/mach_kernel/kern/thread.c b/uros/src/mach_kernel/kern/thread.c
 --- a/uros/src/mach_kernel/kern/thread.c
 +++ b/uros/src/mach_kernel/kern/thread.c
-@@ -1630,8 +1630,6 @@ kernel_thread_start(
+@@ -1601,8 +1601,6 @@ kernel_thread_start(
  {
  	spl_t		s;
  
--	(void) thread_resume(thread->top_act);
+-	(void) thread_resume(thread);
 -
  	s = splsched();
  	thread_lock(thread);
  	if (priority != KERNEL_THREAD_TASK_PRI) {
-@@ -1654,6 +1652,7 @@ kernel_thread_start(
- 		kthread_probe(thread->top_act);
+@@ -1625,6 +1623,7 @@ kernel_thread_start(
+ 		kthread_probe(thread);
  	}
  #endif
-+	(void) thread_resume(thread->top_act);
++	(void) thread_resume(thread);
  }
  
  /*

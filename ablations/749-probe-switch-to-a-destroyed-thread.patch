@@ -1,10 +1,10 @@
 Kind: ablation
 Issue: #749
-Takes out: nothing -- a probe: a fresh kernel thread's context loses its floating-point area, as act_machine_destroy() leaves an activation's, and the thread is put on a run queue, so that switch_context() meets what #749's panics met and must name the thread
+Takes out: nothing -- a probe: a fresh kernel thread's context loses its floating-point area, as act_machine_destroy() leaves a thread's, and the thread is put on a run queue, so that switch_context() meets what #749's panics met and must name the thread
 Run: --entry 0 300 -smp 4
-Expect: switch_context: thread 0x[0-9a-f]+, activation 0x[0-9a-f]+, has no floating-point area: state 0x[0-9a-f]+, ref_count [0-9]+, active [0-9]+; the activation's active [0-9]+, thread 0x[0-9a-f]+ \(#749\)
+Expect: switch_context: thread 0x[0-9a-f]+ has no floating-point area: state 0x[0-9a-f]+, ref_count [0-9]+, active [0-9]+ \(#749\)
 diff --git a/uros/src/mach_kernel/x86_64/cpu/startup.c b/uros/src/mach_kernel/x86_64/cpu/startup.c
-index c378d2e70..3405af420 100644
+index 6a8ec513f..f188882a8 100644
 --- a/uros/src/mach_kernel/x86_64/cpu/startup.c
 +++ b/uros/src/mach_kernel/x86_64/cpu/startup.c
 @@ -41,6 +41,9 @@
@@ -17,7 +17,7 @@ index c378d2e70..3405af420 100644
  #include <time/preempt_test.h>	/* #461: -P on an application processor */
  #include <time/rcu_tick_test.h>	/* #649: -U */
  #include <cpu/sprintf_test.h>	/* #655: -K */
-@@ -442,6 +445,42 @@ current_stack_selftest(void)
+@@ -559,6 +562,40 @@ reserved_region_check(void)
   * no state at all and panicked, once ast_check() lost its answer for a
   * processor with no thread.
   */
@@ -37,30 +37,28 @@ index c378d2e70..3405af420 100644
 +probe749_switch_to_destroyed(void)
 +{
 +	thread_t	th;
-+	thread_act_t	act;
 +	spl_t		s;
 +
 +	if (thread_create_at(kernel_task, &th, probe749_body) != KERN_SUCCESS)
 +		panic("749 probe: the thread was not made");
-+	thread_swappable(th->top_act, FALSE);
++	thread_swappable(th, FALSE);
 +	s = splsched();
 +	thread_lock(th);
-+	act = th->top_act;
-+	printf("749 probe: thread %p, activation %p: its floating-point area "
-+	       "taken away, and the thread put on a run queue\n", th, act);
-+	act->mact.pcb->ctx.fpu_area = 0;
++	printf("749 probe: thread %p: its floating-point area taken away, and "
++	       "the thread put on a run queue\n", th);
++	th->mact.pcb->ctx.fpu_area = 0;
 +	th->state |= TH_RUN;
 +	thread_setrun(th, TRUE, TAIL_Q);
 +	thread_unlock(th);
 +	splx(s);
-+	act_deallocate(act);
-+	thread_resume(act);
++	thread_deallocate(th);
++	thread_resume(th);
 +}
 +
  static void
  ast_vector_check(void)
  {
-@@ -666,6 +705,7 @@ machine_processors_ready(void)
+@@ -783,6 +820,7 @@ machine_processors_ready(void)
  		/* With the clock running, in thread context (#748). */
  		ast_vector_check();
  		replay_ack_check();

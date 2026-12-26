@@ -5,15 +5,15 @@ Run: --entry 14 300 -smp 1
 Expect: act_test: \[56\] round [0-9]+: thread_switch\(\) with SWITCH_OPTION_IDLE answered KERN_ABORTED after [0-9]+ ms, before
 
 diff --git a/uros/src/mach_kernel/kern/syscall_subr.c b/uros/src/mach_kernel/kern/syscall_subr.c
-index bf14eccb..495ff3a6 100644
+index 4a03abbbd..054cbb163 100644
 --- a/uros/src/mach_kernel/kern/syscall_subr.c
 +++ b/uros/src/mach_kernel/kern/syscall_subr.c
-@@ -473,6 +473,8 @@ syscall_thread_switch(
+@@ -469,6 +469,8 @@ syscall_thread_switch(
      /*
       *  Restore depressed priority unless we just did a SWITCH_OPTION_IDLE.
       */
 +    if (option == SWITCH_OPTION_IDLE)
-+	(void) thread_depress_abort(cur_thread->top_act);
++	(void) thread_depress_abort(cur_thread);
      if (cur_thread->depress_priority != -1) {
  	if (option != SWITCH_OPTION_IDLE)
- 	    (void) thread_depress_abort(cur_thread->top_act);
+ 	    (void) thread_depress_abort(cur_thread);

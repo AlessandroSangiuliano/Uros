@@ -7,7 +7,7 @@ Expect: mutex_lock_assert_safe: thread .* another thread \(#646\)
 Expect: <mutex_lock_assert_safe\+0x
 
 diff --git a/uros/src/mach_kernel/kern/cpu_data.h b/uros/src/mach_kernel/kern/cpu_data.h
-index 0bcfe7b1..51985588 100644
+index 3b90b74a4..4b7be150d 100644
 --- a/uros/src/mach_kernel/kern/cpu_data.h
 +++ b/uros/src/mach_kernel/kern/cpu_data.h
 @@ -154,9 +154,10 @@ static __inline__ void 		mp_enable_preemption_no_check(void);
@@ -15,10 +15,10 @@ index 0bcfe7b1..51985588 100644
   */
  #if	MACHINE_CURRENT_THREAD
 +#define	CURRENT_THREAD_TWO_LOADS	1	/* what 624-widen.patch holds apart */
- static __inline__ struct thread_shuttle  *current_thread(void)
+ static __inline__ struct thread  *current_thread(void)
  {
 -	return (machine_current_thread());
 +	return (cpu_data[cpu_number_hint()].active_thread);
  }
  #else	/* MACHINE_CURRENT_THREAD */
- static __inline__ struct thread_shuttle  *current_thread(void)
+ static __inline__ struct thread  *current_thread(void)

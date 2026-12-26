@@ -9,10 +9,10 @@ Expect: act_test: \[7\] in [0-9]+ of [0-9]+ rounds the thread touched pages afte
 diff --git a/uros/src/mach_kernel/kern/thread_act.c b/uros/src/mach_kernel/kern/thread_act.c
 --- a/uros/src/mach_kernel/kern/thread_act.c
 +++ b/uros/src/mach_kernel/kern/thread_act.c
-@@ -421,7 +421,6 @@
- 			thr_act == thread->top_act && thread != current_thread()) {
- 			nudge(thr_act);
- 			act_unlock_thread(thr_act);
+@@ -380,7 +380,6 @@ thread_suspend(
+ 		if (thread != current_thread()) {
+ 			nudge(thread);
+ 			thread_mutex_unlock(thread);
 -			(void)thread_wait(thread);
  		}
  		else {

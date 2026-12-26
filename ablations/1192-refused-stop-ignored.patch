@@ -8,55 +8,55 @@ Expect: act_test: \[63\] [0-9]+ aborts .* KERN_ABORTED from 0 of [0-9]+ thread_g
 diff --git a/uros/src/mach_kernel/kern/thread_act.c b/uros/src/mach_kernel/kern/thread_act.c
 --- a/uros/src/mach_kernel/kern/thread_act.c
 +++ b/uros/src/mach_kernel/kern/thread_act.c
-@@ -762,7 +762,6 @@ thread_get_state(
+@@ -721,7 +721,6 @@ thread_get_state(
+ 	mach_msg_type_number_t	*state_count)	/*IN/OUT*/
  {
  	kern_return_t		ret;
- 	thread_t		thread;
 -	boolean_t		stopped;
  
- 	if (thr_act == THR_ACT_NULL || thr_act == current_act())
+ 	if (thread == THREAD_NULL || thread == current_thread())
  		return (KERN_INVALID_ARGUMENT);
-@@ -775,14 +774,11 @@ thread_get_state(
+@@ -734,14 +733,11 @@ thread_get_state(
  
- 	thread_hold(thr_act);
- 	act_unlock_thread(thr_act);
+ 	thread_hold(thread);
+ 	thread_mutex_unlock(thread);
 -	stopped = thread_stop_wait(thread);
 +	(void) thread_stop_wait(thread);
- 	(void) act_lock_thread(thr_act);
+ 	thread_mutex_lock(thread);
 -	if (stopped) {
--		ret = act_machine_get_state(thr_act, flavor,
-+	ret = act_machine_get_state(thr_act, flavor,
+-		ret = act_machine_get_state(thread, flavor,
++	ret = act_machine_get_state(thread, flavor,
  					state, state_count);
 -		thread_unstop(thread);
 -	} else
 -		ret = KERN_ABORTED;
 +	thread_unstop(thread);
- 	thread_release(thr_act);
- 	act_unlock_thread(thr_act);
+ 	thread_release(thread);
+ 	thread_mutex_unlock(thread);
  
-@@ -802,7 +798,6 @@ thread_set_state(
+@@ -760,7 +756,6 @@ thread_set_state(
+ 	mach_msg_type_number_t	state_count)
  {
  	kern_return_t		ret;
- 	thread_t		thread;
 -	boolean_t		stopped;
  
- 	if (thr_act == THR_ACT_NULL || thr_act == current_act())
+ 	if (thread == THREAD_NULL || thread == current_thread())
  		return (KERN_INVALID_ARGUMENT);
-@@ -820,14 +815,11 @@ thread_set_state(
+@@ -776,14 +771,11 @@ thread_set_state(
  
- 	thread_hold(thr_act);
- 	act_unlock_thread(thr_act);
+ 	thread_hold(thread);
+ 	thread_mutex_unlock(thread);
 -	stopped = thread_stop_wait(thread);
 +	(void) thread_stop_wait(thread);
- 	(void) act_lock_thread(thr_act);
+ 	thread_mutex_lock(thread);
 -	if (stopped) {
--		ret = act_machine_set_state(thr_act, flavor,
-+	ret = act_machine_set_state(thr_act, flavor,
+-		ret = act_machine_set_state(thread, flavor,
++	ret = act_machine_set_state(thread, flavor,
  					state, state_count);
 -		thread_unstop(thread);
 -	} else
 -		ret = KERN_ABORTED;
 +	thread_unstop(thread);
- 	thread_release(thr_act);
- 	act_unlock_thread(thr_act);
+ 	thread_release(thread);
+ 	thread_mutex_unlock(thread);
  

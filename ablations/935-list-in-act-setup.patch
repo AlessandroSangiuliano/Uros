@@ -8,35 +8,33 @@ Expect: <task_terminate\+0x[0-9a-f]+>
 diff --git a/uros/src/mach_kernel/kern/thread.c b/uros/src/mach_kernel/kern/thread.c
 --- a/uros/src/mach_kernel/kern/thread.c
 +++ b/uros/src/mach_kernel/kern/thread.c
-@@ -1307,22 +1307,6 @@ thread_create_in(task_t parent_task, voi
- 		thread_hold(thr_act);
+@@ -1287,20 +1287,6 @@ thread_create_in(task_t parent_task, void (*start_pos)(void), boolean_t start,
+ 	for (sc = parent_task->suspend_count; sc; --sc)
+ 		thread_hold(new_thread);
  
- 	/*
--	 * 🔴 CHAIN IT ONTO THE TASK NOW, WHOLE (#935).  A task_info(
--	 * TASK_THREAD_TIMES_INFO) that walked thr_acts asserted on an
--	 * activation listed before its thread was made.  Here there is nothing
--	 * left to set up, and the task is still active (checked above, under
--	 * this same task lock).
--	 */
--	mutex_lock(&parent_task->act_list_lock);
--	thr_act->thr_acts.next = parent_task->thr_acts.next;
--	thr_act->thr_acts.prev = &parent_task->thr_acts;
--	parent_task->thr_acts.next->prev = &thr_act->thr_acts;
--	parent_task->thr_acts.next = &thr_act->thr_acts;
--	parent_task->thr_act_count++;
--	parent_task->res_act_count++;
--	mutex_unlock(&parent_task->act_list_lock);
--
 -	/*
+-	 * 🔴 CHAIN IT ONTO THE TASK NOW, WHOLE (#935).  A task_info(
+-	 * TASK_THREAD_TIMES_INFO) that walked the list asserted on a thread
+-	 * that was on it before it was whole.  Here there is nothing left to
+-	 * set up, and the task is still active (checked above, under this same
+-	 * task lock).
+-	 */
+-	mutex_lock(&parent_task->thread_list_lock);
+-	queue_enter_first(&parent_task->threads, new_thread, thread_t,
+-			  task_threads);
+-	parent_task->thread_count++;
+-	parent_task->res_thread_count++;
+-	mutex_unlock(&parent_task->thread_list_lock);
+-
+ 	/*
  	 * 🔴 AND START IT BEFORE THE LOCKS GO, if the caller wants it running
  	 * (#935).  Listed, the thread can be reached: task_terminate() walks
- 	 * the list, task_threads() hands out its port.  thread_create() used
 diff --git a/uros/src/mach_kernel/kern/thread_act.c b/uros/src/mach_kernel/kern/thread_act.c
 --- a/uros/src/mach_kernel/kern/thread_act.c
 +++ b/uros/src/mach_kernel/kern/thread_act.c
-@@ -956,12 +956,17 @@ act_setup(thread_act_t thr_act, task_t t
+@@ -899,12 +899,14 @@ act_setup(thread_t thread, task_t task)
  	if (task->kernel_loaded)
- 		act_user_to_kernel(thr_act);
+ 		act_user_to_kernel(thread);
  
 -	/*
 -	 * 🔴 NOT ON THE TASK'S LIST YET (#935).  thread_create_in() puts it
@@ -46,15 +44,12 @@ diff --git a/uros/src/mach_kernel/kern/thread_act.c b/uros/src/mach_kernel/kern/
 -	 */
 +	/* 935-list-in-act-setup: on the task's list now */
 +	task_lock(task);
-+	mutex_lock(&task->act_list_lock);
-+	thr_act->thr_acts.next = task->thr_acts.next;
-+	thr_act->thr_acts.prev = &task->thr_acts;
-+	task->thr_acts.next->prev = &thr_act->thr_acts;
-+	task->thr_acts.next = &thr_act->thr_acts;
-+	task->thr_act_count++;
-+	task->res_act_count++;
-+	mutex_unlock(&task->act_list_lock);
++	mutex_lock(&task->thread_list_lock);
++	queue_enter_first(&task->threads, thread, thread_t, task_threads);
++	task->thread_count++;
++	task->res_thread_count++;
++	mutex_unlock(&task->thread_list_lock);
 +	task_unlock(task);
  
  	/* Cache the task's map and take a reference to it */
- 	thr_act->map = task->map;
+ 	thread->map = task->map;

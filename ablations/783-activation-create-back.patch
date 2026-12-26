@@ -1,6 +1,6 @@
 Kind: ablation
 Issue: #783
-Takes out: thread_activation_create()'s refusal -- any task makes a thread with it, whose activation the call answers with, and act_test's arm twenty, which offers a stack and then none, has to say so.  Until #1073 what it made was OSF's activation with no thread behind it, which there is no making now that the one is a part of the other; and 783-policy-reads-first, in which thread_policy() read through such a one, has gone with it
+Takes out: thread_activation_create()'s refusal -- any task makes a thread with it, which the call answers with, and act_test's arm twenty, which offers a stack and then none, has to say so.  Until #1073 what it made was OSF's activation with no thread behind it, which there is no making now that the two are one; and 783-policy-reads-first, in which thread_policy() read through such a one, has gone with it
 Accel: tcg,kvm
 Run: --entry 14 1200 -smp 4
 Expect: act_test: \[20\] thread_activation_create\(\) made an activation, and thread_policy\(\) on it answered 0x0
@@ -8,18 +8,18 @@ Expect: act_test: \[20\] thread_activation_create\(\) made an activation, and th
 diff --git a/uros/src/mach_kernel/ipc/mach_port.c b/uros/src/mach_kernel/ipc/mach_port.c
 --- a/uros/src/mach_kernel/ipc/mach_port.c
 +++ b/uros/src/mach_kernel/ipc/mach_port.c
-@@ -1722,11 +1722,11 @@ thread_activation_create(task_t task, ma
- 	 * stays, to say so: a program that calls it is refused by name, and
- 	 * its place in the .defs keeps the numbers of those after it.
+@@ -1722,11 +1722,11 @@ thread_activation_create(task_t task, mach_port_t name,
+ 	 * say so: a program that calls it is refused by name, and its place
+ 	 * in the .defs keeps the numbers of those after it.
  	 */
 -	(void) task;
-+	extern kern_return_t	thread_create(task_t task, thread_act_t *act);
++	extern kern_return_t	thread_create(task_t task, thread_t *thread);
 +
  	(void) name;
  	(void) user_stack;
  	(void) stack_size;
--	(void) new_act;
+-	(void) new_thread;
 -	return KERN_NOT_SUPPORTED;
-+	return thread_create(task, new_act);	/* 783-activation-create-back */
++	return thread_create(task, new_thread);	/* 783-activation-create-back */
  }
  

@@ -2,7 +2,7 @@ Kind: ablation
 Issue: #603
 Takes out: the loop on the way back to ring 3 -- a return takes ASTs once, not until none is pending, so one raised while the thread was off the processor is never looked at; the return is still counted by return_ast_check() and stamped by SP_LEFT(), as every way back to ring 3 is in the tree, so that the instruments stay in and only the loop goes
 Run: --entry 14 1200 -smp 1
-Expect: trap: [0-9]+ return\(s\) to ring 3 of an activation asked to stop -- WRONG
+Expect: trap: [0-9]+ return\(s\) to ring 3 of a thread asked to stop -- WRONG
 Note: caught by the development kernel's count of returns to ring 3 asked to stop since #1069's second round, act_test [8] no longer judging the turns inside thread_suspend(), which a suspender asleep before the stop also gives; made again then, the call to thread_return_ast() it took out having become the instruments' place as well
 
 diff --git a/uros/src/mach_kernel/x86_64/trap/trap.c b/uros/src/mach_kernel/x86_64/trap/trap.c

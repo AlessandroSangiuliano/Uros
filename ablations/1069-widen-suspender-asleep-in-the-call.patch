@@ -6,16 +6,16 @@ Premise: #1069 widen: thread_suspend\(\) naps [0-9]+ ms before it asks thread 0x
 Premise: act_test: \[8\] a spinner asked to stop while it was off its processor never turned again once thread_suspend answered: 10 rounds at one processor \(#603\); in the call, [1-9][0-9]* with at most [1-9][0-9]* turns
 
 diff --git a/uros/src/mach_kernel/kern/thread_act.c b/uros/src/mach_kernel/kern/thread_act.c
-index 76d882094..726889354 100644
+index 92a4fe922..dbff58927 100644
 --- a/uros/src/mach_kernel/kern/thread_act.c
 +++ b/uros/src/mach_kernel/kern/thread_act.c
-@@ -405,6 +405,38 @@ thread_release(
- 		nudge( thr_act );
+@@ -341,6 +341,36 @@ thread_release(
+ 		nudge( thread );
  }
  
 +/*
 + * #1069 widen: thread_suspend() naps WIDEN_1069_NAPS milliseconds before it
-+ * asks for the stop, as act_lock_thread() naps for a lock another holds and as
++ * asks for the stop, as thread_mutex_lock() naps for a lock another holds and as
 + * the message waits for a space lock cap_test's sweep holds asleep -- at one
 + * processor, for a thread of the caller's own task that is ready to run and
 + * not yet asked to stop: act_test [8]'s spinner, and [7]'s page toucher.  The
@@ -28,14 +28,12 @@ index 76d882094..726889354 100644
 +static int	widen_1069_holds;
 +
 +static void
-+widen_1069_nap(thread_act_t thr_act)
++widen_1069_nap(thread_t thread)
 +{
-+	thread_t	thread = thr_act->thread;
 +	int		i;
 +
-+	if (machine_info.avail_cpus != 1 || thr_act->task != current_task() ||
-+	    thr_act->user_stop_count != 0 || thread == THREAD_NULL ||
-+	    thread == current_thread() ||
++	if (machine_info.avail_cpus != 1 || thread->task != current_task() ||
++	    thread->user_stop_count != 0 || thread == current_thread() ||
 +	    (thread->state & (TH_RUN | TH_WAIT)) != TH_RUN)
 +		return;
 +	if (widen_1069_holds++ < WIDEN_1069_SAID)
@@ -47,12 +45,12 @@ index 76d882094..726889354 100644
 +
  kern_return_t
  thread_suspend(
- 	register thread_act_t	thr_act)
-@@ -414,6 +446,7 @@ thread_suspend(
- 	if (thr_act == THR_ACT_NULL) {
+ 	register thread_t	thread)
+@@ -348,6 +378,7 @@ thread_suspend(
+ 	if (thread == THREAD_NULL) {
  		return(KERN_INVALID_ARGUMENT);
  	}
-+	widen_1069_nap(thr_act);
- 	thread = act_lock_thread(thr_act);
- 	if (!thr_act->active) {
- 		act_unlock_thread(thr_act);
++	widen_1069_nap(thread);
+ 	thread_mutex_lock(thread);
+ 	if (!thread->active) {
+ 		thread_mutex_unlock(thread);

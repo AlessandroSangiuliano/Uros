@@ -7,10 +7,10 @@ Expect: act_test: \[13\] the receiver took a message while thread_get_state\(\) 
 Premise: act_test: \[13\] a message delivered to a receiver thread_get_state\(\) held stopped waited in the kernel
 
 diff --git a/uros/src/mach_kernel/kern/sched_prim.c b/uros/src/mach_kernel/kern/sched_prim.c
-index c3d2bd53d..6f273b1c4 100644
+index 02bb1ba5d..d8b022d0a 100644
 --- a/uros/src/mach_kernel/kern/sched_prim.c
 +++ b/uros/src/mach_kernel/kern/sched_prim.c
-@@ -617,10 +617,6 @@ thread_timeout_setup(
+@@ -703,10 +703,6 @@ thread_timeout_setup(
  	callout_init(&thread->depress_timer);
  }
  
@@ -21,7 +21,7 @@ index c3d2bd53d..6f273b1c4 100644
  /*
   *	Routine:	thread_go
   *	Purpose:
-@@ -676,15 +672,18 @@ thread_go(thread_t thread)
+@@ -762,15 +758,18 @@ thread_go(thread_t thread)
  			      thread->ith_dq_seq, thread->ith_park_seq);
  		}
  #endif	/* WAKER_TRACK */
@@ -39,7 +39,7 @@ index c3d2bd53d..6f273b1c4 100644
 +			thread->state |= TH_RUN;
 +#if	THREAD_SWAPPER
 +			if (thread->state & TH_SWAPPED_OUT)
-+				thread_swapin(thread->top_act, FALSE);
++				thread_swapin(thread, FALSE);
 +			else
 +#endif	/* THREAD_SWAPPER */
 +				thread_setrun(thread, TRUE, TAIL_Q);
