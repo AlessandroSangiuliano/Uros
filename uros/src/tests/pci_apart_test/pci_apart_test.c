@@ -75,7 +75,7 @@
 #define HOLDER_NAME		"pci_apart_holder"
 #define GO_MSG_ID		1181
 #define OPS			(CAP_OP_PCI_DMA_MAP | CAP_OP_PCI_MMIO_MAP | \
-				 CAP_OP_PCI_IRQ)
+				 CAP_OP_PCI_IRQ | CAP_OP_PCI_UNCONFINED)
 #define LET			(OPS | CAP_OP_PCI_BESIDE)
 #define MAX_KERNELS		16
 

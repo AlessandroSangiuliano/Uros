@@ -614,7 +614,7 @@ claim_the_bridge(void)
 
 	kr = cap_request(RESOURCE_PCI_DEVICE, BRIDGE_CLASS,
 			 CAP_OP_PCI_DMA_MAP | CAP_OP_PCI_MMIO_MAP
-			 | CAP_OP_PCI_IRQ, 0, &tok);
+			 | CAP_OP_PCI_IRQ | CAP_OP_PCI_UNCONFINED, 0, &tok);
 	if (kr != KERN_SUCCESS) {
 		printf("dma_reclaim: WRONG — cap_server would not issue a "
 		       "capability for class 0x%06lx (kr=%d)\n",
@@ -1058,7 +1058,8 @@ claimed_again_as_it_ends(vm_address_t first)
 	if (!claim_the_bridge()
 	    || cap_request(RESOURCE_PCI_DEVICE, BRIDGE_CLASS,
 			   CAP_OP_PCI_DMA_MAP | CAP_OP_PCI_MMIO_MAP
-			   | CAP_OP_PCI_IRQ, 0, &l.tok) != KERN_SUCCESS) {
+			   | CAP_OP_PCI_IRQ | CAP_OP_PCI_UNCONFINED, 0,
+			   &l.tok) != KERN_SUCCESS) {
 		arm(12, what, 0);
 		return;
 	}
@@ -1093,7 +1094,8 @@ claimed_with_what_is_revoked(void)
 	l.kr_claim = KERN_FAILURE;
 	/* Two operations and not three: a widen knows this claim by that. */
 	kr = cap_request(RESOURCE_PCI_DEVICE, BRIDGE_CLASS,
-			 CAP_OP_PCI_DMA_MAP | CAP_OP_PCI_MMIO_MAP, 0, &l.tok);
+			 CAP_OP_PCI_DMA_MAP | CAP_OP_PCI_MMIO_MAP
+			 | CAP_OP_PCI_UNCONFINED, 0, &l.tok);
 	if (kr != KERN_SUCCESS) {
 		printf("dma_reclaim:     no capability to revoke (kr=%d)\n",
 		       (int)kr);
@@ -1258,7 +1260,8 @@ claimed_again_without_dma(void)
 	l.how = LATE_BUFFER;
 	if (!claim_the_bridge()
 	    || cap_request(RESOURCE_PCI_DEVICE, BRIDGE_CLASS,
-			   CAP_OP_PCI_MMIO_MAP, 0, &again) != KERN_SUCCESS
+			   CAP_OP_PCI_MMIO_MAP | CAP_OP_PCI_UNCONFINED, 0,
+			   &again) != KERN_SUCCESS
 	    || !late_starts(&l, &th)) {
 		arm(15, what, 0);
 		return;

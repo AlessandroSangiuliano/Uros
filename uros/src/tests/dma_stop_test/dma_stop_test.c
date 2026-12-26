@@ -36,7 +36,10 @@
  *       claim ends on one processor and its buffers go back on another: the same
  *       is asked of its page;
  *   [6] and whoever claims the device next has its transfer.  Where no engine
- *       isolates, the device was found stopped.
+ *       isolates, the device was found stopped;
+ *   [7] a capability that does not trust its driver with a device which nothing
+ *       confines (CAP_OP_PCI_UNCONFINED) has it where an engine isolates it,
+ *       and nowhere else.
  *
  * ⚠️ TOO LATE IS NO ANSWER.  A claim that ended after the 100 ms had nothing left
  * to stop, and what had arrived by then was the driver's to write.  So each is
@@ -79,7 +82,8 @@
 #define DRIVER_NAME		"dma_stop_driver_%d"
 #define ORDER_MSG_ID		619
 #define TOLD_MSG_ID		620
-#define OPS			(CAP_OP_PCI_DMA_MAP | CAP_OP_PCI_MMIO_MAP)
+#define UNTRUSTED		(CAP_OP_PCI_DMA_MAP | CAP_OP_PCI_MMIO_MAP)
+#define OPS			(UNTRUSTED | CAP_OP_PCI_UNCONFINED)
 
 /* edu's registers (docs/specs/edu.rst in QEMU 11.1.3), and its own buffer. */
 #define EDU_DMA_SRC		0x80u
@@ -700,18 +704,17 @@ died_with_its_own(int arm_n, uint32_t what)
 	       came == 0 ? "" : " -- WRONG, the device writes in another's memory");
 }
 
-/* [6] */
+/* [6], and the capability it was claimed with. */
 static void
-had_again(natural_t confined)
+had_again(natural_t confined, struct uros_cap *tok)
 {
 	struct buffer	b, into;
-	struct uros_cap	tok;
 	natural_t	was = 0;
 	kern_return_t	kr;
 	unsigned int	came = 0;
 	int		stopped;
 
-	kr = take_the_edu(&tok, &was);
+	kr = take_the_edu(tok, &was);
 	if (kr == KERN_SUCCESS)
 		kr = load(&b);
 	if (kr == KERN_SUCCESS)
@@ -731,10 +734,38 @@ had_again(natural_t confined)
 	       && (stopped || confined != DEVICE_DMA_UNCONFINED) ? "" : " -- WRONG");
 }
 
+/* [7]: [6]'s claim is let go of first. */
+static void
+asked_without_trust(natural_t confined, const struct uros_cap *last)
+{
+	struct uros_cap	tok;
+	kern_return_t	kr, want;
+
+	want = confined == DEVICE_DMA_UNCONFINED ? KERN_NO_ACCESS : KERN_SUCCESS;
+	kr = cap_revoke(last->cap_id);
+	if (kr == KERN_SUCCESS)
+		kr = cap_request(RESOURCE_PCI_FUNCTION, edu, UNTRUSTED, 0, &tok);
+	if (kr == KERN_SUCCESS) {
+		kr = device_claim(master, edu, (char *)&tok, sizeof(tok));
+		arm(kr == want);
+		printf("dma_stop_test: [7] asked for with a capability that does "
+		       "not trust it with what nothing confines: %s, 0x%x, and %s "
+		       "here%s\n", kr == KERN_SUCCESS ? "given" : "refused", kr,
+		       confined == DEVICE_DMA_UNCONFINED ? "nothing confines it"
+		       : "an engine confines it", kr == want ? "" : " -- WRONG");
+		(void) cap_revoke(tok.cap_id);
+		return;
+	}
+	arm(0);
+	printf("dma_stop_test: [7] the last claim was not let go of, or no "
+	       "capability was given: 0x%x -- WRONG\n", kr);
+}
+
 static int
 check(void)
 {
 	natural_t	confined = DEVICE_DMA_UNCONFINED;
+	struct uros_cap	last;
 
 	if (!find_the_edu()) {
 		printf("dma_stop_test: NOT ASKED -- it asks about QEMU's edu, and "
@@ -754,7 +785,8 @@ check(void)
 			died_with_its_own(4, INTO_ITS_OWN);
 			died_with_its_own(5, AS_IT_IS_REVOKED);
 		}
-		had_again(confined);
+		had_again(confined, &last);
+		asked_without_trust(confined, &last);
 	}
 	printf("dma_stop_test: %d of %d arms passed%s\n", passed, asked,
 	       passed == asked ? "" : " -- WRONG");
@@ -775,7 +807,7 @@ main(int argc, char **argv)
 	    || master == MACH_PORT_NULL) {
 		printf("dma_stop_test: no master device port -- WRONG\n");
 		if (!drives)
-			printf("dma_stop_test: 0 of 6 arms passed -- WRONG\n");
+			printf("dma_stop_test: 0 of 7 arms passed -- WRONG\n");
 		return 0;
 	}
 	return drives ? drive(argv[2][0] - '0') : check();

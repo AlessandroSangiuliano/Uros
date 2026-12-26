@@ -7,11 +7,13 @@
 # 🔑 What it MAY HAND ON is the whole of that.  A chora it starts asks for a
 # capability for its one function (#964), and exec_load() cuts that to this
 # line (#743): any function, since a manifest names no address (#982), with
-# DMA, registers and the interrupt.  So the second chora on the card is
-# refused by the claim the first holds, not by a capability it lacks.
+# DMA, registers and the interrupt, and with leave to have it where nothing
+# confines it (0x10, #619), as on a board without an IOMMU.  So the second chora
+# on the card is refused by the claim the first holds, not by a capability it
+# lacks.
 
 name chora_test
-delegatable 12 any 0x7
+delegatable 12 any 0x17
 
 # RESOURCE_DRIVER_ADMIN (13), stop, start and update (0x7), for the network
 # class and for edu's (#964): [11] to [16] ask the HAL to stop and start the

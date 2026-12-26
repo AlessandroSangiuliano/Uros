@@ -72,7 +72,7 @@
 #define EDU_VENDOR_DEVICE	0x11E81234u
 #define ARMS			7
 #define OPS			(CAP_OP_PCI_DMA_MAP | CAP_OP_PCI_MMIO_MAP | \
-				 CAP_OP_PCI_IRQ)
+				 CAP_OP_PCI_IRQ | CAP_OP_PCI_UNCONFINED)
 
 static int		passed;
 static mach_port_t	pf_master = MACH_PORT_NULL;

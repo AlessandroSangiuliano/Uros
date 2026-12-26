@@ -74,7 +74,7 @@
 #define ASK_MSG_ID		1179		/* where X's buffer is */
 #define GO_MSG_ID		1180		/* and that is all */
 #define OPS			(CAP_OP_PCI_DMA_MAP | CAP_OP_PCI_MMIO_MAP | \
-				 CAP_OP_PCI_IRQ)
+				 CAP_OP_PCI_IRQ | CAP_OP_PCI_UNCONFINED)
 #define LET			(OPS | CAP_OP_PCI_BESIDE)
 #define ARMS			8
 

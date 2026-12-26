@@ -468,7 +468,7 @@ own_the_network_card(natural_t *bdf_out)
 	memset(&tok, 0, sizeof(tok));
 	kr = cap_request(RESOURCE_PCI_DEVICE, (uint64_t)nic_class,
 			 CAP_OP_PCI_DMA_MAP | CAP_OP_PCI_MMIO_MAP
-			 | CAP_OP_PCI_IRQ, 0, &tok);
+			 | CAP_OP_PCI_IRQ | CAP_OP_PCI_UNCONFINED, 0, &tok);
 	if (kr != KERN_SUCCESS) {
 		printf("irq_claim_test: WRONG — cap_server would not issue a "
 		       "capability for class 0x%06x (kr=%d)\n",
@@ -1182,7 +1182,8 @@ arm_nine_a_revocation_takes_back_what_the_claim_made(void)
 	memset(&tok, 0, sizeof(tok));
 	k_claim = cap_request(RESOURCE_PCI_DEVICE, (uint64_t)nic_class,
 			      CAP_OP_PCI_DMA_MAP | CAP_OP_PCI_MMIO_MAP
-			      | CAP_OP_PCI_IRQ, 0, &tok);
+			      | CAP_OP_PCI_IRQ | CAP_OP_PCI_UNCONFINED, 0,
+			      &tok);
 	if (k_claim == KERN_SUCCESS)
 		k_claim = device_claim(master_device, nic_bdf, (char *)&tok,
 				       sizeof(tok));
@@ -1391,7 +1392,8 @@ arm_ten_a_deadline_takes_back_what_the_claim_made(void)
 	memset(&tok, 0, sizeof(tok));
 	k_tok = cap_request(RESOURCE_PCI_DEVICE, (uint64_t)nic_class,
 			    CAP_OP_PCI_DMA_MAP | CAP_OP_PCI_MMIO_MAP
-			    | CAP_OP_PCI_IRQ, IQ_DEADLINE_MS, &tok);
+			    | CAP_OP_PCI_IRQ | CAP_OP_PCI_UNCONFINED,
+			    IQ_DEADLINE_MS, &tok);
 	if (k_tok == KERN_SUCCESS)
 		k_claim = device_claim(master_device, nic_bdf, (char *)&tok,
 				       sizeof(tok));
@@ -1619,7 +1621,8 @@ late_irq_arm(int n, unsigned int line)
 	memset(&tok, 0, sizeof(tok));
 	k_claim = cap_request(RESOURCE_PCI_DEVICE, (uint64_t)nic_class,
 			      CAP_OP_PCI_DMA_MAP | CAP_OP_PCI_MMIO_MAP
-			      | CAP_OP_PCI_IRQ, 0, &tok);
+			      | CAP_OP_PCI_IRQ | CAP_OP_PCI_UNCONFINED, 0,
+			      &tok);
 	if (k_claim == KERN_SUCCESS)
 		k_claim = device_claim(master_device, nic_bdf, (char *)&tok,
 				       sizeof(tok));
@@ -1756,11 +1759,12 @@ arm_twelve_registers_asked_for_as_the_claim_changes(void)
 	memset(&again, 0, sizeof(again));
 	k_claim = cap_request(RESOURCE_PCI_DEVICE, (uint64_t)nic_class,
 			      CAP_OP_PCI_DMA_MAP | CAP_OP_PCI_MMIO_MAP
-			      | CAP_OP_PCI_IRQ, 0, &tok);
+			      | CAP_OP_PCI_IRQ | CAP_OP_PCI_UNCONFINED, 0,
+			      &tok);
 	if (k_claim == KERN_SUCCESS)
 		k_claim = cap_request(RESOURCE_PCI_DEVICE, (uint64_t)nic_class,
-				      CAP_OP_PCI_DMA_MAP | CAP_OP_PCI_IRQ, 0,
-				      &again);
+				      CAP_OP_PCI_DMA_MAP | CAP_OP_PCI_IRQ
+				      | CAP_OP_PCI_UNCONFINED, 0, &again);
 	if (k_claim == KERN_SUCCESS)
 		k_claim = device_claim(master_device, nic_bdf, (char *)&tok,
 				       sizeof(tok));

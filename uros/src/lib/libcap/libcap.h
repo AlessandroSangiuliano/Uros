@@ -65,10 +65,12 @@ kern_return_t cap_request(uint32_t resource_type,
 
 /*
  * cap_request_to_drive() — a capability to claim a device with, for a driver of
- * the system's own: `ops' and, where this task's manifest gives it, leave to
+ * the system's own: `ops' and, where this task's manifest gives them, leave to
  * hold the device beside another task's that nothing keeps apart from it
- * (CAP_OP_PCI_BESIDE, #1181).  Where the manifest does not, `ops' alone, and the
- * kernel refuses the claim while such a device is another task's.
+ * (CAP_OP_PCI_BESIDE, #1181) and to have it where nothing confines it
+ * (CAP_OP_PCI_UNCONFINED, #619).  Where the manifest gives neither, `ops'
+ * alone, and the kernel refuses the claim while such a device is another
+ * task's, and on a machine without an IOMMU always.
  */
 kern_return_t cap_request_to_drive(uint32_t resource_type,
                                    uint64_t resource_id,

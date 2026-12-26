@@ -812,6 +812,18 @@ static uint16_t message_source(const struct pci_above *above, uint16_t bdf,
 	return *buses ? (uint16_t)((as & 0xFF00u) | above[as >> 8].last) : as;
 }
 
+/*
+ * #619: whether this function's messages meet no engine: none covers it, and it
+ * is told to send them in the old format, which the local APICs take as they do
+ * on a machine without one.  A function that an engine covers under an id that
+ * is not known is not one of them.
+ */
+static int messages_unseen(uint16_t bdf)
+{
+	return iommu_unit_for(0, (uint8_t)(bdf >> 8), (uint8_t)((bdf >> 3) & 0x1F),
+			      (uint8_t)(bdf & 7)) < 0;
+}
+
 int iommu_remap_msi(unsigned slot, uint16_t bdf, uint8_t vector,
 		    uint32_t apic_id, uint64_t *address, uint32_t *data)
 {
@@ -827,9 +839,13 @@ int iommu_remap_msi(unsigned slot, uint16_t bdf, uint8_t vector,
 	 * one was given an entry and a remappable-format message that no engine
 	 * decodes, and one that sends as another an entry for an id its message
 	 * does not carry; refused, its caller refuses the message.
+	 *
+	 * #619: but the uncovered one's driver, where its capability trusts it
+	 * with the device, has its messages in the old format, which names a
+	 * processor by eight bits.
 	 */
 	if (policed(&bdf, &ids) == 0)
-		return 0;
+		return messages_unseen(bdf) && apic_id <= 0xFFu;
 
 	if (found_vendor == IOMMU_AMD)
 		return iommu_amd_remap_entry(bdf, vector, apic_id);
@@ -861,7 +877,7 @@ int iommu_remap_hpet(uint8_t number, unsigned comparator, uint8_t vector,
  */
 int iommu_msi_entry_live(unsigned slot, uint16_t bdf, uint8_t vector)
 {
-	if (!iommu_interrupts_remapped())
+	if (!iommu_interrupts_remapped() || messages_unseen(bdf))
 		return 0;
 	if (found_vendor == IOMMU_AMD)
 		return iommu_amd_entry_live(bdf, vector);
@@ -870,7 +886,7 @@ int iommu_msi_entry_live(unsigned slot, uint16_t bdf, uint8_t vector)
 
 int iommu_forget_msi(unsigned slot, uint16_t bdf, uint8_t vector)
 {
-	if (!iommu_interrupts_remapped())
+	if (!iommu_interrupts_remapped() || messages_unseen(bdf))
 		return 1;
 
 	if (found_vendor == IOMMU_AMD)

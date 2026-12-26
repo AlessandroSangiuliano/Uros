@@ -3,7 +3,8 @@
 # chora drives the one function it is started on, and asks for a capability
 # for that function (#982, #964), with the three operations a driver needs:
 # DMA, its registers and its interrupt; and with leave to hold it beside
-# another task's that nothing keeps apart from it (0x8, #1181).
+# another task's that nothing keeps apart from it (0x8, #1181), and to have it
+# where nothing confines it, as on a machine without an IOMMU (0x10, #619).
 #
 # 🔑 This file counts only for a chora started with exec_load(), which cuts
 # what it asks for to the parent's `delegatable' lines (#743): a manifest
@@ -13,6 +14,6 @@
 # its own.  This file grants nothing by itself.
 
 name chora
-required 12 any 0xf
+required 12 any 0x1f
 
 # No `delegatable' lines: a chora starts nothing.

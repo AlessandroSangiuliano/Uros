@@ -197,9 +197,12 @@ Holding the port is not enough to reach a device:
 - Where an IOMMU translates (x86-64, unless `iommu=` on the boot's command line
   says otherwise, #619), a device is closed by its
   claim: from then on it reaches the buffers it is given, the memory firmware
-  reserves for it, and nothing else (#610). A device that no engine can confine
-  is claimed as well, its buffers are refused, and the kernel says that it is
-  NOT CONFINED. `device_dma_faults()` answers which of the three it is.
+  reserves for it, and nothing else (#610). `device_dma_faults()` answers whether
+  it is closed, in a domain or not confined.
+- A device that nothing confines, as any on a machine without an IOMMU, is claimed
+  only with a capability that carries `CAP_OP_PCI_UNCONFINED` (#619): its driver
+  reaches all of memory through it. Its buffers are given at their physical
+  addresses. The drivers of the system have it.
 - Devices that an engine cannot tell apart, as those behind one PCI bridge, have
   one domain: each reaches the buffers given to any of them, and they have one
   holder, or two whose capabilities both allow it (#1179).

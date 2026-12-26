@@ -192,7 +192,9 @@ tokens carry and the token that established it. A driver can give MMIO up once
 its registers are mapped; it cannot get anything back, and revoking the first
 token still ends the claim.
 
-A fourth bit goes with the three, and is no operation: `CAP_OP_PCI_BESIDE` lets
+Two bits more go with the three, and are no operations. `CAP_OP_PCI_UNCONFINED`
+lets the claim have a device that nothing confines, as any is on a machine without an
+IOMMU (#619, §6.3). `CAP_OP_PCI_BESIDE` lets
 the device be held beside another task's that no hardware keeps apart from it
 (§6.3).
 
@@ -616,9 +618,16 @@ and waits for the reads it has under way. For a driver that dies this comes befo
 any of its buffers goes back. The pages of a device that could not be stopped go
 back to nobody. Whoever claims the device next turns its bus mastering on.
 
-⚠️ That is the device, and not the address. A driver there still knows where its
-buffers are, and one that is alive can aim its device at any memory. What isolates
-is an engine.
+🔴 **So a device that nothing confines goes to a driver the policy trusts
+(`CAP_OP_PCI_UNCONFINED`, #619).** Its driver writes the addresses into the device
+itself, and while it lives it can aim the device at any memory: what isolates is an
+engine. Refusing it buffers stops nobody, since an address is as good without one.
+So the claim of such a device asks for a permission in the capability, and is
+refused without it, whatever the operations. The system's own drivers have it, in
+the HAL's `delegatable` line and in the manifests of the servers that claim a device
+themselves, and so they run on every machine as before. A driver from elsewhere has
+none: it is given its device where an engine isolates it, and nowhere else, until
+whoever writes the policy says otherwise.
 
 🔴 **Blocked, not pass-through.** Restoring the entry the device started in
 would make the revocation *give* it all of memory: a widening dressed as a
@@ -640,10 +649,12 @@ device to everything else, and when the claim ends the device stays in the
 domain with that memory alone.
 
 ⚠️ **A device that no engine can confine is given no domain, and it is said
-(#610).** One that no engine covers, and one whose reserved memory no domain can
-hold: their grants are refused, since an address in a domain their requests do
-not go through would be a physical address to them, and so is a remapped
-interrupt message. They may still be claimed, and the claim says NOT CONFINED.
+(#610, #619).** One that no engine covers, and one whose reserved memory no domain
+can hold. A driver with the permission above has such a device as it would on a
+machine without an engine, beside others that are isolated: its buffers are at their
+physical addresses, the claim says NOT CONFINED, and its end stops the device. Where
+no engine covers it, it sends its interrupt messages in the old format, since none
+would decode the other. Until #619 its buffers were refused instead, to any driver.
 
 🔴 **Devices that share an id are confined together (#1179).** An engine tells
 devices apart by the id a request carries. A conventional PCI bridge sends
@@ -1292,6 +1303,8 @@ this is where to look, and what to break to confirm it still works.
 | a domain's id is nobody else's, and one every engine holds | the boot's `domain id cases` | `ablations/610-domain-id-counted-from-slots`, `610-domain-id-past-nd`, `610-nd-read-as-bits` |
 | an attach that fails leaves the device as it was | the boot's `attaches whose invalidation fails` | `ablations/610-vtd-attach-left-in-place`, `610-amd-attach-left-in-place` |
 | devices are isolated without being asked, unless `iommu=` says otherwise, and a boot says which | what `run-x86_64.sh` asks of every boot; the boot's `command lines read for iommu=` | `ablations/619-isolation-only-if-asked`, `619-remapping-only-if-asked`, `619-off-word-unheard`, `619-misspelled-word-is-off`, `619-state-said-from-the-word` |
+| a device that nothing confines is claimed only on a capability that trusts its driver with that, and one that an engine isolates on any | `dma_stop_test [7]`; the HAL's drivers on a board without an engine, entry 68 | `ablations/619-unconfined-to-anyone`, `619-trust-asked-of-all`, `619-hal-trusts-none` |
+| and has its buffers and its messages where others are isolated | `dma_stop_test [1]`; the boot's `plain MSI` | `ablations/619-unconfined-given-no-buffer`, `619-unconfined-given-no-message`, over `619-widen-edu-uncovered` |
 | a device that nothing polices is stopped by the end of its claim, before its buffers go to anybody | `dma_stop_test [2]` to `[6]` | `ablations/619-goes-on-without-its-claim`; `619-stopped-after-its-buffers`, over `619-widen-claims-end-late`; `619-given-back-as-the-claim-ends`, over `619-widen-stopped-late`; `619-unstopped-pages-given-out`, over `619-widen-bus-master-sticks`; `619-dying-thread-does-not-wait`, over `619-widen-read-unanswered` |
 | a request between devices goes up to the engine | the boot's `pci access control`, `pci_apart_test [2]`, `[3]` | `ablations/1181-nothing-turned-on`, `1181-forwarding-left-off`, `1181-egress-left-on`, `1181-control-where-the-ecn-has-it`, `1181-control-taken-at-its-word` |
 | devices that nothing keeps apart have one holder | `pci_apart_test [2]`, `[3]`, `[7]` | `ablations/1181-beside-another-tasks`, `1181-master-left-on` |

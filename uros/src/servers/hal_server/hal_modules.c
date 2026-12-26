@@ -386,9 +386,12 @@ chora_launch(struct chora_record *r)
 	 * of its own: with one task for all such devices, one driver that dies
 	 * would take the others with it.  The line of the HAL's manifest cuts
 	 * this, as it cuts the rest.
+	 *
+	 * #619: and leave to have it where nothing confines it, without which
+	 * no driver would start on a machine that has no IOMMU.
 	 */
 	want.ops = CAP_OP_PCI_DMA_MAP | CAP_OP_PCI_MMIO_MAP | CAP_OP_PCI_IRQ
-		   | CAP_OP_PCI_BESIDE;
+		   | CAP_OP_PCI_BESIDE | CAP_OP_PCI_UNCONFINED;
 	blen = cap_manifest_build("chora", &want, 1, NULL, 0, blob,
 				  sizeof blob);
 	if (blen == 0) {

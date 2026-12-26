@@ -580,10 +580,11 @@ skip;	/* was device_dma_map_foreign */
  * 🔑 A CLAIM ENDS when the token that established it is revoked, by hand or by
  * its deadline, and when its task dies -- and what it gave ends with it: the
  * device's interrupts, the mappings of its registers, and its DMA, the domain
- * and every buffer mapped in it, lent ones too.  A buffer's memory stays its
- * owner's: device_dma_free asks for a claim of the device the buffer was
- * allocated for, so it is given back under the owner's next claim of it, or
- * when the owner dies.
+ * and every buffer mapped in it, lent ones too -- or, where nothing confines
+ * the device, the device's own, its bus mastering turned off (#619).  A
+ * buffer's memory stays its owner's: device_dma_free asks for a claim of the
+ * device the buffer was allocated for, so it is given back under the owner's
+ * next claim of it, or when the owner dies.
  *
  * #610: nothing is given by a claim that has ended, to a call that was already
  * in the kernel either.  dma_alloc, dma_alloc_sg, dma_identity, the
@@ -621,6 +622,17 @@ skip;	/* was device_dma_map_foreign */
  * claimed, and the kernel says whom it is beside; a holder that gives it up
  * later, by a claim without it, keeps out who comes after that.
  *
+ * 🔴 A DEVICE THAT NOTHING CONFINES GOES TO WHOM THE POLICY TRUSTS WITH THE
+ * MACHINE (#619).  Without an IOMMU, or with its engines left off, that is
+ * every device; with one, the device that no engine covers, or whose reserved
+ * memory no domain can hold.  Its driver reaches all of memory through it, by
+ * addresses the kernel does not see, so its token has to carry
+ * CAP_OP_PCI_UNCONFINED or the claim is refused, whatever operations it asks
+ * for.  With it the device works as any does on a machine without an engine:
+ * its buffers are given at their physical addresses, and its messages in the
+ * old format.  On a machine that isolates the others, the kernel says that this
+ * one is NOT CONFINED.
+ *
  * 🔑 AND A BRIDGE HAS NONE (#1181), on any machine: its registers are the bus
  * numbers and the windows of all that is behind it.  Nor has an IOMMU, where one
  * is a PCI function: it polices the rest.
@@ -631,8 +643,9 @@ skip;	/* was device_dma_map_foreign */
  *
  * What device_claim answers besides KERN_SUCCESS: KERN_NO_ACCESS when another
  * task holds the device, or one that nothing keeps apart from it and the two
- * are not both let, when it is a bridge or an IOMMU, or when the token covers
- * none of its operations; the
+ * are not both let, when it is a bridge or an IOMMU, when nothing confines it
+ * and the token does not trust its driver with that (#619), or when the token
+ * covers none of its operations; the
  * token's own error, a CAP_ERR_* code, when it was revoked or came to its
  * deadline while the device was being measured (#610); KERN_FAILURE when the
  * device is still in the domain of its last claim, which the engine would not

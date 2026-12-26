@@ -4,7 +4,8 @@
 # pci_function_test (#982): a capability for any one PCI function, as the HAL
 # will hold it, and the right to hand one on, written with `any': the address
 # is the test's to name at run time, never this file's.  RESOURCE_PCI_FUNCTION
-# is 12; the operations are DMA, MMIO and IRQ, 0x7.
+# is 12; the operations are DMA, MMIO and IRQ, 0x7, and leave to have a function
+# that nothing confines, 0x10, as on a board without an IOMMU (#619).
 name pci_function_test
-required 12 any 0x7
-delegatable 12 any 0x7
+required 12 any 0x17
+delegatable 12 any 0x17
