@@ -627,6 +627,13 @@ memory_object_data_supply(
 				original_length,
 				result,
 				error_offset);
+		/*
+		 * #1199: the reply has said what came of the supply, and used
+		 * its right to say it.  An error from here on would have the
+		 * caller give back the right again, and the data, which it
+		 * does when a supply is refused.
+		 */
+		result = KERN_SUCCESS;
 	}
 	else
 		vm_object_unlock(object);
@@ -1562,6 +1569,7 @@ memory_object_change_attributes(
 	memory_object_copy_strategy_t	copy_strategy;
         boolean_t       		silent_overwrite;
 	boolean_t			advisory_pageout;
+	ipc_port_t			control;
 
 	if (object == VM_OBJECT_NULL)
 		return(KERN_INVALID_ARGUMENT);
@@ -1696,7 +1704,17 @@ memory_object_change_attributes(
 	 *
 	 * XXX	may_cache may become a tri-valued variable to handle
 	 * XXX	uncache if not in use.
+	 *
+	 * #1199: so the object can be gone when the reply is made, and its
+	 * control port is what says whether it is.  The reply read both of
+	 * the object after the reference to it was given back.
 	 */
+	vm_object_lock(object);
+	control = object->pager_request;
+	if (IP_VALID(control))
+		ipc_port_reference(control);
+	vm_object_unlock(object);
+
 	result = memory_object_set_attributes_common(object,
 						     may_cache,
 						     copy_strategy,
@@ -1705,13 +1723,25 @@ memory_object_change_attributes(
 						     silent_overwrite,
 						     advisory_pageout);
 
-        if (IP_VALID(reply_to)) {
-                /* consumes our naked send-once/send right for reply_to */
-                (void) memory_object_change_completed(reply_to, reply_to_type,
-		       object->alive ?
-		      		 object->pager_request : PAGER_REQUEST_NULL,
-		       flavor);
+	/*
+	 * #1199: refused, nothing has changed and nothing is said to be
+	 * completed, and the reply's right is the caller's to give back, as
+	 * for the refusals above.  The reply went all the same and used the
+	 * right, and the caller gave it back a second time.
+	 */
+	if (result == KERN_SUCCESS && IP_VALID(reply_to)) {
+		object = vm_object_lookup(control);
+
+		/* consumes our naked send-once/send right for reply_to */
+		(void) memory_object_change_completed(reply_to, reply_to_type,
+				object != VM_OBJECT_NULL ?
+					control : PAGER_REQUEST_NULL,
+				flavor);
+		if (object != VM_OBJECT_NULL)
+			vm_object_deallocate(object);
 	}
+	if (IP_VALID(control))
+		ipc_port_release(control);
 
 	return(result);
 }

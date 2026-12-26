@@ -864,6 +864,10 @@ simpleroutine memory_object_destroy(
  *	and not cleaning the data -- see memory_object_lock_request.  The
  *	reply_to port is for a compeletion message; it will be
  *	memory_object_supply_completed.]
+ *
+ *	What came of a supply that asks for that message is in the message,
+ *	an error too, and then the call itself succeeds.  A call that fails
+ *	has used nothing it was given, and sends no message (#1199).
  */
 
 simpleroutine memory_object_data_supply(

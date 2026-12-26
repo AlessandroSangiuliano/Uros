@@ -5713,7 +5713,21 @@ vm_map_copyin_page_list_cont(
 			cont_args->src_addr, cont_args->src_len,
 			cont_args->options, copy_result, TRUE);
 
-		if (src_destroy &&
+		/*
+		 *	#1199: with an error there is no copy, and *copy_result
+		 *	was looked at all the same, whatever was in it.  Nobody
+		 *	comes after this one to destroy what is left of the
+		 *	source either, so it goes here, as on an abort.
+		 */
+		if (result != KERN_SUCCESS) {
+			*copy_result = VM_MAP_COPY_NULL;
+			if (src_destroy)
+				(void) vm_map_remove(cont_args->map,
+				    cont_args->destroy_addr,
+				    cont_args->destroy_addr +
+							cont_args->destroy_len,
+				    VM_MAP_NO_FLAGS);
+		} else if (src_destroy &&
 		    (cont_args->options & VM_MAP_COPYIN_OPT_STEAL_PAGES) &&
 		    vm_map_copy_has_cont(*copy_result)) {
 			    vm_map_copyin_args_t	new_args;

@@ -3588,7 +3588,10 @@ syscall_memory_object_data_supply(
 					   reply_to, MACH_MSG_TYPE_MOVE_SEND);
 
 	if (result != KERN_SUCCESS) {
+		/* #1199: refused, and neither the data nor the right used */
 		vm_map_copy_discard(copy);
+		if (IP_VALID(reply_to))
+			ipc_port_release_send(reply_to);
 	} else {
 		if (dataDealloc) {
 			(void) vm_deallocate(current_map(), data, data_cnt);
