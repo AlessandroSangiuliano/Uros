@@ -315,7 +315,7 @@ check_high_device(int n)
 	mach_msg_type_number_t		bytes = 0;
 	unsigned int			n_bars = 0;
 	kern_return_t			kr;
-	int				i;
+	int				i, high_free = 0;
 	unsigned int			b;
 
 	/*
@@ -341,6 +341,11 @@ check_high_device(int n)
 	 * it.  A mapping that is never touched costs the device nothing, so the
 	 * arms about reaching a high address still run on whatever is up there;
 	 * only the pattern needs somewhere it is allowed to go.
+	 *
+	 * ⚠️ But since #511 the registers of a device that another task holds
+	 * map for nobody else, so a device that nobody drives comes first.  On a
+	 * board of 6 GiB the one high region was the disk's, and [9] called its
+	 * refusal WRONG (#417).
 	 */
 	for (i = 0; i < n; i++)
 		for (b = 0; b < before[i].n_bars; b++) {
@@ -349,20 +354,21 @@ check_high_device(int n)
 			if (before[i].bars[b].base <= 0xFFFFFFFFull)
 				continue;
 
-			if (high == NULL) {
-				dev = &before[i];
-				high = &before[i].bars[b];
-			}
-
-			if (PCI_CLASS_OF(before[i].class_rev)
-			    != PCI_CLASS_MEMORY)
-				continue;
-
 			if (hal_get_device_state(hal_port, before[i].bus,
 						 before[i].slot, before[i].func,
 						 &state) != KERN_SUCCESS)
-				continue;
-			if (state != HAL_DEV_UNCLAIMED)
+				state = HAL_DEV_BOUND;
+
+			if (high == NULL ||
+			    (!high_free && state == HAL_DEV_UNCLAIMED)) {
+				dev = &before[i];
+				high = &before[i].bars[b];
+				high_free = state == HAL_DEV_UNCLAIMED;
+			}
+
+			if (state != HAL_DEV_UNCLAIMED ||
+			    PCI_CLASS_OF(before[i].class_rev)
+			    != PCI_CLASS_MEMORY)
 				continue;
 
 			if (writable == NULL) {
@@ -463,6 +469,13 @@ check_high_device(int n)
 		printf("hal_bar: this target's addresses are %u bits — the "
 		       "mapping arms belong to the 64-bit one\n",
 		       (unsigned)(sizeof(vm_address_t) * 8));
+		return 1;
+	}
+
+	if (!high_free) {
+		printf("hal_bar: [9] to [12] NOT ASKED -- every region above four "
+		       "gigabytes is a device's that another task drives, and "
+		       "maps for that task alone (#511)\n");
 		return 1;
 	}
 
