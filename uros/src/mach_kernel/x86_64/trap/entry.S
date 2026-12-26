@@ -572,8 +572,7 @@ isr_table:
  *
  * The machine-independent kernel has four ways of leaving the kernel that
  * are not "return from the trap that got us here", and all four end in the
- * same place: restore the thread's saved user frame and iretq -- or SYSRET,
- * when the frame shows it would do the same (#771).
+ * same place: restore the thread's saved user frame and iretq.
  *
  * The difference from trap_common's tail above is where the frame comes
  * from.  There, it is on the stack because the processor and SAVE_REGS put
@@ -686,9 +685,9 @@ restart_mach_syscall:
  *
  * And it is entered at the top of the kernel stack, where each of the three
  * puts %rsp, and where a system call has it on its way out: anything else is a
- * tail that kept the stack it was called on,
- * said here the first time (tail_off_its_stack) rather than once the stack
- * has grown into memory nothing guards (#780).
+ * tail that kept the stack it was called on, said here the first time
+ * (tail_off_its_stack) rather than once the stack has grown into memory nothing
+ * guards (#780).
  *
  * By iretq, always, and with every register from the frame.  What comes here
  * has an exception behind it, or has never run, or was given its registers by

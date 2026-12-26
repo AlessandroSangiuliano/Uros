@@ -270,12 +270,11 @@ syscall_entry:
 	 * the swapgs, the three moves of %rsp, the load of the caller's stack
 	 * pointer for the frame, and the frame's thirteen writes above -- five
 	 * since #770, the six callee-saved registers since #771, and since #1198
-	 * rax and the word that says whose the frame is.  The
-	 * reading needs a stack to save two registers on, and the frame's
-	 * stack is not one any more -- the frame is the thread's and C runs on
-	 * kernel_stack -- so the phase begins once that stack is in %rsp, and
-	 * the reader is owed the fact that it does.  Before #770 the five
-	 * writes were inside it.
+	 * rax and the word that says whose the frame is.  The reading needs a
+	 * stack to save two registers on, and the frame's stack is not one any
+	 * more -- the frame is the thread's and C runs on kernel_stack -- so the
+	 * phase begins once that stack is in %rsp, and the reader is owed the
+	 * fact that it does.  Before #770 the five writes were inside it.
 	 *
 	 * rdtsc lands in edx:eax, both of which are live (%rax is the trap
 	 * number), so they are saved.  The pushes go below the top of
