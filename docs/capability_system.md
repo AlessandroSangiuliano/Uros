@@ -634,6 +634,18 @@ driver that gave no port to be asked at. Withdrawing the buffer's capability
 changes none of this, for the device knows what it was told. What a driver owes is
 in `<device/device_master.defs>`, at `device_dma_lent_notify`.
 
+🔑 **A lent page past what the device reaches is carried by the kernel (#417).** A
+driver says how far its device's addresses go (`device_dma_reach`), and what the
+kernel gives the device lies below that: an IOVA where an engine translates, memory
+where nothing does. A page that another task lent lies where it lies, and past the
+reach it is refused to the device, which would cut the address and write elsewhere.
+The driver then has the transfer done into memory of its own, and the kernel copies
+between the two (`device_dma_copy_lent`), on the same capability, for the direction
+it allows. A driver gains nothing by it, since its device could have moved the same
+bytes; and a revocation, or the buffer's free, ends it at once, for the kernel asks
+and copies in one hold. The block server does so by itself, and its clients do not
+know.
+
 🔴 **So a device that nothing confines goes to a driver the policy trusts
 (`CAP_OP_PCI_UNCONFINED`, #619).** Its driver writes the addresses into the device
 itself, and while it lives it can aim the device at any memory: what isolates is an
@@ -1323,6 +1335,7 @@ this is where to look, and what to break to confirm it still works.
 | and has its buffers and its messages where others are isolated | `dma_stop_test [1]`; the boot's `plain MSI` | `ablations/619-unconfined-given-no-buffer`, `619-unconfined-given-no-message`, over `619-widen-edu-uncovered` |
 | a device that nothing polices is stopped by the end of its claim, before its buffers go to anybody | `dma_stop_test [2]` to `[6]` | `ablations/619-goes-on-without-its-claim`; `619-stopped-after-its-buffers`, over `619-widen-claims-end-late`; `619-given-back-as-the-claim-ends`, over `619-widen-stopped-late`; `619-unstopped-pages-given-out`, over `619-widen-bus-master-sticks`; `619-dying-thread-does-not-wait`, over `619-widen-read-unanswered` |
 | a buffer lent to a device that nothing polices is nobody's, once freed, until that device's driver is done with it, or has no claim | `dma_stop_test [3]`, `[8]` to `[13]` | `ablations/1196-lent-not-written-down`, `1196-free-does-not-wait`, `1196-driver-not-told`, `1196-port-given-late-not-rung`, `1196-anyone-answers`, `1196-answer-gives-nothing-back`, `1196-revocation-forgets-the-device`, `1196-claims-end-forgets-who-waits`, `1196-claims-end-looks-for-none`, `1196-waiting-in-no-share`; `1196-unstopped-keeps-only-its-own`, over `1196-widen-lent-not-stopped` |
+| a device is given nothing past its reach, and a lent page that lies there is carried for it, as far as the capability allows and no longer than it stands | `dma_stop_test [14]`, `[15]` | `ablations/417-list-taken-anywhere`, `417-copy-asks-no-direction`, `417-copy-asks-no-capability`; `417-ahci-reach-undeclared`, over `417-widen-ahci-without-s64a`; `417-page-past-reach-not-carried`, `417-carried-read-stays-here`, over `417-widen-lent-past-the-disks-reach` |
 | and the block server answers for its controllers | `cap_test [66]` | `ablations/1196-disk-server-does-not-answer`, `1196-full-handle-keeps-the-gone` |
 | a request between devices goes up to the engine | the boot's `pci access control`, `pci_apart_test [2]`, `[3]` | `ablations/1181-nothing-turned-on`, `1181-forwarding-left-off`, `1181-egress-left-on`, `1181-control-where-the-ecn-has-it`, `1181-control-taken-at-its-word` |
 | devices that nothing keeps apart have one holder | `pci_apart_test [2]`, `[3]`, `[7]` | `ablations/1181-beside-another-tasks`, `1181-master-left-on` |
