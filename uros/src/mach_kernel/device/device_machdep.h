@@ -397,6 +397,9 @@ extern int		device_md_dma_isolates(void);
  * what each does to memory, and says nothing of that.  And zero of a device
  * and itself when there may be such a one beside it.
  *
+ * #1179: and zero for two whose requests carry one id, as behind a PCI bridge:
+ * they have one domain, and each reaches in it what the other was granted.
+ *
  * Non-zero where nothing isolates, i386 always: no device is kept from
  * anything there, and nothing says that it is.
  */
@@ -532,7 +535,8 @@ extern int		device_md_dma_faults(unsigned int bdf,
  *
  * 🔑 Not the same question as device_md_dma_isolates(), and the difference is
  * the one that matters: that one says the MACHINE could confine a device, this
- * one says THIS device has a domain.
+ * one says THIS device has a domain -- its driver's, and not one that another
+ * driver has for a device sharing its id (#1179).
  */
 extern int		device_md_dma_confined(unsigned int bdf);
 
@@ -549,6 +553,9 @@ extern int		device_md_dma_confined(unsigned int bdf);
  *
  * device_md_dma_reach() is what it reaches now, <device/device_types.h>'s
  * DEVICE_DMA_UNCONFINED, DEVICE_DMA_IN_DOMAIN or DEVICE_DMA_CLOSED.
+ *
+ * #1179: a device that shares its id is closed with all that share it, and what
+ * it reaches is what any of them does.
  */
 #define DEVICE_MD_DMA_CLOSE_FAILED	0
 #define DEVICE_MD_DMA_CLOSED		1
@@ -571,6 +578,9 @@ extern int		device_md_dma_identity(unsigned int bdf);
  * 🔴 NOTHING, and not what it started with.  The caller is a revocation, and a
  * revocation that put the device back on pass-through would have widened its
  * reach rather than withdrawn it.
+ *
+ * #1179: but what others that share its id are granted, while one of them has a
+ * driver: what this device was granted goes, and the domain stays.
  */
 extern int		device_md_dma_release(unsigned int bdf);
 

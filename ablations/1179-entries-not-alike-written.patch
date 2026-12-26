@@ -1,0 +1,33 @@
+Kind: ablation
+Issue: #1179
+Takes out: the look at whether the entries of a group are alike before one is written -- the id of another device is attached with them, and lost to that one
+Run: --entry 0 300 -smp 1
+Expect: UrMach x86-64: [0-9]+ attaches whose invalidation fails, on entries of the boot's own, [1-9][0-9]* wrong — WRONG
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu_amd.c b/uros/src/mach_kernel/x86_64/cpu/iommu_amd.c
+index 9113c4c77..3c23eaec1 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/iommu_amd.c
++++ b/uros/src/mach_kernel/x86_64/cpu/iommu_amd.c
+@@ -1575,8 +1575,7 @@ int iommu_amd_entries_install(volatile uint64_t *dt, const uint16_t *ids,
+ 		was[k] = e[k];
+ 	for (unsigned i = 1; i < n; i++) {
+ 		e = &dt[(uint64_t)ids[i] * AMD_DTE_WORDS];
+-		if (e[0] != was[0] || e[1] != was[1] || e[3] != was[3])
+-			return IOMMU_ATTACH_UNDONE;
++		(void)e;
+ 	}
+ 
+ 	for (wrote = 0; wrote < n && ok; wrote++) {
+diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c b/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c
+index 2ceafef1c..c7e1380cf 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c
++++ b/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c
+@@ -1113,7 +1113,7 @@ int iommu_vtd_entries_install(iommu_vtd_entry_fn at, const uint16_t *ids,
+ 	was[1] = slot[1];
+ 	for (unsigned k = 1; k < n; k++) {
+ 		slot = at(ids[k]);
+-		if (slot == 0 || slot[0] != was[0] || slot[1] != was[1])
++		if (slot == 0)
+ 			return IOMMU_ATTACH_UNDONE;
+ 	}
+ 

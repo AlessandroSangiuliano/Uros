@@ -119,12 +119,16 @@ struct iommu_amd_cmdring {
 int iommu_amd_command_restart(const struct iommu_amd_cmdring *v);
 
 /*
- * #611: the commands an AMD detach sends for `bdf' leaving domain `old': its
- * device table entry, then the domain's pages (Rev 3.11 §2.4.2) -- the second
- * is what this lacked.  Answers how many.  Pure, for iommu_decode_check().
+ * #611: the commands an AMD detach sends for a device leaving domain `domain':
+ * its device table entry, then the domain's pages (Rev 3.11 §2.4.2) -- the
+ * second is what this lacked.  #1179: the entry of each of its `n' ids; and an
+ * attach sends the same, of the domain it goes to.  From `*at' on, which it
+ * moves on, as many as there is `room' for, and answers how many: none once
+ * the domain's pages have been asked for.  Pure, for iommu_decode_check().
  */
-unsigned iommu_amd_detach_commands(uint16_t bdf, uint16_t old,
-				   uint64_t out[2][2]);
+unsigned iommu_amd_forget_commands(const uint16_t *ids, unsigned n,
+				   uint16_t domain, unsigned *at,
+				   uint64_t (*out)[2], unsigned room);
 
 /*
  * ── The entries stage 2 will write ───────────────────────────────────
@@ -223,8 +227,9 @@ int iommu_vtd_remapping(void);
 int iommu_vtd_remap_pin(unsigned pin, uint16_t source, uint8_t vector,
 			uint32_t apic_id, int level, int active_low,
 			uint32_t *lo, uint32_t *hi);
-int iommu_vtd_remap_msi(unsigned slot, uint16_t source, uint8_t vector,
-			uint32_t apic_id, uint64_t *address, uint32_t *data);
+int iommu_vtd_remap_msi(unsigned slot, uint16_t source, int buses,
+			uint8_t vector, uint32_t apic_id, uint64_t *address,
+			uint32_t *data);
 int iommu_vtd_remap_hpet(unsigned comparator, uint16_t source, uint8_t vector,
 			 uint32_t apic_id, uint32_t *address, uint32_t *data);
 int iommu_vtd_hpet_words(unsigned comparator, uint16_t source, uint8_t vector,
@@ -349,6 +354,8 @@ int iommu_amd_ivmd(const uint8_t *p, const uint8_t *end,
  * half with the engine off; enable answers how many engines remap once one
  * is on.  An entry is written into the table of the DeviceID given -- the
  * I/O APIC's, or a function's -- at the vector's index, and forgotten there.
+ * #1179: the functions of a group have one table, which the entry of every id
+ * of it names; a message finds it whichever it carries.
  */
 int iommu_amd_ir_prepare(void);
 unsigned iommu_amd_ir_enable(void);
@@ -690,6 +697,9 @@ struct iommu_irte {
 	uint32_t	destination;	/* an APIC id */
 	int		level;		/* level-triggered; Intel's TM      */
 	uint16_t	source;		/* the requester accepted; Intel's SID */
+	int		buses;		/* #1179: any requester of the buses
+					   from source's high byte to its low
+					   one; Intel's SVT                 */
 };
 
 /*
@@ -702,6 +712,12 @@ struct iommu_irte {
  * that, an entry is usable by any device that writes its handle (§5.1.2.2), and
  * remapping would hand out vectors without isolating anybody.  AMD needs no
  * such field, because the table itself belongs to one device.
+ *
+ * #1179: or, with `buses', SVT 10b, the buses of a PCI Express to PCI bridge:
+ * what is behind one sends its interrupts under its own id or under one the
+ * bridge puts in place, and "interrupt-remapping hardware does not isolate
+ * interrupts from individual devices behind such bridges" (§5.1.1).  Refused
+ * where the first of the two is past the last.
  *
  * ⚠️ AMD's basic entry has no trigger mode, so `level' is not written there:
  * the trigger travels with the message, not in the entry.
@@ -997,7 +1013,8 @@ int iommu_vtd_queue_wait(const struct iommu_vtd_queue *q, uint32_t seq,
 /*
  * ── Stage 3d: pointing a live engine at a new table ──────────────────
  *
- * Rewrite the entry the engine reads for `bdf' so that it walks `d', and make
+ * Rewrite the entry the engine reads for each of the `n' ids that a device
+ * sends under (#1179: one, or all its group's) so that it walks `d', and make
  * the engine forget what it cached about that device.  Answers IOMMU_ATTACHED
  * when the entry was written and the invalidation completed;
  * IOMMU_ATTACH_UNDONE when it did not, and the entry the device had is back
@@ -1026,25 +1043,34 @@ int iommu_vtd_queue_wait(const struct iommu_vtd_queue *q, uint32_t seq,
 #define	IOMMU_ATTACHED		1
 #define	IOMMU_ATTACH_UNDONE	0
 #define	IOMMU_ATTACH_STUCK	(-1)
-int iommu_vtd_attach(uint16_t bdf, const struct iommu_domain *d);
-int iommu_amd_attach(uint16_t bdf, const struct iommu_domain *d);
+int iommu_vtd_attach(const uint16_t *ids, unsigned n,
+		     const struct iommu_domain *d);
+int iommu_amd_attach(const uint16_t *ids, unsigned n,
+		     const struct iommu_domain *d);
 
 /*
  * #610: the half of an attach that can be asked without an engine -- write
- * `want' over a context entry (VT-d, two words at `slot') or a DTE (AMD, four
- * words, entry `bdf' of the table at `dt'), call `forget'/`invalidate' with
+ * `want' over a context entry (VT-d, two words, where `at' says) or a DTE (AMD,
+ * four words, of the table at `dt'), call `forget'/`invalidate' with
  * `arg' to make the engines forget the device, and when that or the write
  * fails put back what was there and call it again.  The answers are the
  * attach's above.  The attaches pass the engines' invalidation; the boot
- * passes one that fails as it is told, on an entry of its own
+ * passes one that fails as it is told, on entries of its own
  * (iommu_attach_undo_check()).
+ *
+ * #1179: over the entry of each of `n' ids, which have to be alike before it,
+ * and are after it, whatever it answers.  An AMD entry's interrupt half is not
+ * its to write, and may differ.
  */
-int iommu_vtd_entry_install(volatile uint64_t *slot, const uint64_t want[2],
-			    int (*forget)(const void *arg), const void *arg);
-int iommu_amd_entry_install(volatile uint64_t *dt, uint16_t bdf,
-			    const uint64_t want[4],
-			    int (*invalidate)(const void *arg),
-			    const void *arg);
+typedef volatile uint64_t *(*iommu_vtd_entry_fn)(uint16_t id);
+
+int iommu_vtd_entries_install(iommu_vtd_entry_fn at, const uint16_t *ids,
+			      unsigned n, const uint64_t want[2],
+			      int (*forget)(const void *arg), const void *arg);
+int iommu_amd_entries_install(volatile uint64_t *dt, const uint16_t *ids,
+			      unsigned n, const uint64_t want[4],
+			      int (*invalidate)(const void *arg),
+			      const void *arg);
 
 /*
  * A mapping inside `d' changed; make the engine forget what it translated
@@ -1061,7 +1087,8 @@ int iommu_vtd_flush(const struct iommu_domain *d);
 int iommu_amd_flush(const struct iommu_domain *d);
 
 /*
- * Take a device out of its domain and leave it reaching NOTHING.
+ * Take a device out of its domain and leave it reaching NOTHING, under any of
+ * the `n' ids it sends with.
  *
  * 🔴 BLOCKED AND NOT PASS-THROUGH, which is the whole content of the call.  A
  * device whose driver's capability was revoked has just lost its authority; if
@@ -1075,8 +1102,8 @@ int iommu_amd_flush(const struct iommu_domain *d);
  * what the invalidation here establishes and what a later reuse would have to
  * establish again.  Frames are cheaper than that argument.
  */
-int iommu_vtd_detach(uint16_t bdf);
-int iommu_amd_detach(uint16_t bdf);
+int iommu_vtd_detach(const uint16_t *ids, unsigned n);
+int iommu_amd_detach(const uint16_t *ids, unsigned n);
 
 /*
  * #610: block every id that has no bit in `ids', a bit for each of the 65536,
@@ -1088,6 +1115,10 @@ int iommu_vtd_close_ids(const uint8_t *ids);
 int iommu_amd_close_ids(const uint8_t *ids);
 int iommu_vtd_blocks(uint16_t bdf);
 int iommu_amd_blocks(uint16_t bdf);
+
+/* #1179: whether that entry has the id's requests walk the table of `d'. */
+int iommu_vtd_walks(uint16_t id, const struct iommu_domain *d);
+int iommu_amd_walks(uint16_t id, const struct iommu_domain *d);
 
 /*
  * Start a unit, and get back the index that iommu_record_scope() will attach

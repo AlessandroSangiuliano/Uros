@@ -1,0 +1,19 @@
+Kind: ablation
+Issue: #1179
+Takes out: the look for the domain that another of its group is in -- a second is opened for the second device, every id of the group goes to it, and the first's buffers are out of its reach
+Run: --iommu intel --bridge pci --entry 36 600 -smp 1
+Expect: startup: iommu: [0-9]+ group\(s\) of [0-9]+ functions in all, .*: WRONG, the second does not share the domain of the first
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu.c b/uros/src/mach_kernel/x86_64/cpu/iommu.c
+index bbab56538..42911c754 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/iommu.c
++++ b/uros/src/mach_kernel/x86_64/cpu/iommu.c
+@@ -4533,7 +4533,7 @@ static struct device_domain *domain_open(uint16_t bdf, int identity)
+ 	 * addresses is refused where the others are given others: a page of
+ 	 * theirs may be where one of its is.
+ 	 */
+-	if (s != 0) {
++	if (s != 0 && s->nusers == 0) {
+ 		if (s->nusers == IOMMU_MAX_USERS
+ 		    || (s->nusers != 0 && identity && !s->identity))
+ 			return 0;

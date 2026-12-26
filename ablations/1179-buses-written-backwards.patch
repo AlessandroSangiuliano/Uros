@@ -1,0 +1,19 @@
+Kind: ablation
+Issue: #1179
+Takes out: the order of the two buses in an entry that takes a message by them -- the last is where the first goes, and an entry for two buses takes a message from neither (Rev 5.20 §9.9)
+Run: --entry 0 300 -smp 1
+Expect: interrupt remapping words encoded and decoded, [1-9][0-9]* wrong
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu.c b/uros/src/mach_kernel/x86_64/cpu/iommu.c
+index bbab56538..4f892dd69 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/iommu.c
++++ b/uros/src/mach_kernel/x86_64/cpu/iommu.c
+@@ -741,7 +741,7 @@ static uint16_t message_source(const struct pci_above *above, uint16_t bdf,
+ 	uint16_t as;
+ 
+ 	*buses = pci_tree_shares_id(above, bdf, &as) == PCI_ABOVE_PCIE_TO_PCI;
+-	return *buses ? (uint16_t)((as & 0xFF00u) | above[as >> 8].last) : as;
++	return *buses ? (uint16_t)((above[as >> 8].last << 8) | (as >> 8)) : as;
+ }
+ 
+ int iommu_remap_msi(unsigned slot, uint16_t bdf, uint8_t vector,

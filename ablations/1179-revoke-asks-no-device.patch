@@ -1,0 +1,19 @@
+Kind: ablation
+Issue: #1179
+Takes out: whose a grant is, from what a revoke looks for -- one device's free of a buffer lent to two takes back the other's mapping of it, and leaves its own
+Run: --entry 0 300 -smp 1
+Expect: UrMach x86-64: [0-9]+ questions of two devices in one scratch domain, [1-9][0-9]* wrong — WRONG
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu.c b/uros/src/mach_kernel/x86_64/cpu/iommu.c
+index bbab56538..718b07fef 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/iommu.c
++++ b/uros/src/mach_kernel/x86_64/cpu/iommu.c
+@@ -5663,7 +5663,7 @@ static int revoke_from(struct device_domain *s, uint16_t bdf, uint64_t pa,
+ 	unsigned i;
+ 
+ 	for (i = 0; i < s->ngrants; i++)
+-		if (s->grants[i].bdf == bdf && s->grants[i].pa == pa
++		if (s->grants[i].pa == pa
+ 		    && s->grants[i].size == size)
+ 			break;
+ 

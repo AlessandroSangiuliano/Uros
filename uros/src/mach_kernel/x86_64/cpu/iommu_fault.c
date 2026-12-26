@@ -5,12 +5,14 @@
  * The log of DMA refusals (#432 stage 3d), and each device's count of them
  * (#599): drained out of the engines by the vendor code, kept here, printed
  * from here.  It reaches the unit table only through iommu_vendor(),
- * iommu_unit_count(), iommu_translating() and iommu_interrupts_remapped().
+ * iommu_unit_count(), iommu_translating() and iommu_interrupts_remapped(), and
+ * the groups of devices through iommu_groups(), which the boot has read.
  */
 
 #include <stdint.h>
 
 #include <cpu/iommu_backend.h>
+#include <cpu/iommu_group.h>
 #include <kern/assert.h>
 #include <kern/misc_protos.h>	/* printf, bzero */
 #include <kern/sched_prim.h>	/* the reporter's sleep, #599 */
@@ -140,12 +142,25 @@ fault_table_find(const struct fault_table *t, uint16_t bdf)
 }
 
 /*
+ * #1179: the refusals of the one device that `bdf' is of, whichever of its ids
+ * the engine wrote down: they are counted by the group's name.
+ */
+static const struct fault_device *
+fault_of_group(const struct fault_table *t, const struct iommu_groups *g,
+	       uint16_t bdf)
+{
+	return fault_table_find(t, iommu_groups_name(g, bdf));
+}
+
+/*
  * #599: the vendor drains reach the log only through a sink, and a live sink
  * exists only inside drain_all_locked(), after the lock is taken.  The type
  * is complete only in this file.
  */
 struct iommu_fault_sink {
 	struct fault_ledger	*l;
+	const struct iommu_groups *groups;	/* #1179: the ids that are one
+						   device; null, none are */
 	int			 live;
 	unsigned		 found;
 };
@@ -163,7 +178,10 @@ void iommu_fault_sink_record(struct iommu_fault_sink *s,
 	 * was charged to 00:00.0, which had done nothing.
 	 */
 	if (f->kind != IOMMU_FAULT_COMMAND)
-		fault_table_note(&l->table, f->source, f->address);
+		fault_table_note(&l->table,
+				 s->groups != 0
+				 ? iommu_groups_name(s->groups, f->source)
+				 : f->source, f->address);
 	s->found++;
 }
 
@@ -197,10 +215,26 @@ void iommu_fault_sink_lost(struct iommu_fault_sink *s, unsigned unit,
  * #599: the table asked about itself, at every boot, on a scratch copy: 33
  * devices refused once each -- 32 named, the 33rd unplaced and not found --
  * and one refused twice, which counts 2 and keeps the second address.
+ *
+ * #1179: and a group refused twice, once under the id its bridge puts and once
+ * under a function's own, asked about by a third function of it: 2, and the
+ * second address.  A device of no group, refused after them, counts its own.
  */
 int iommu_fault_ledger_check(unsigned *ran, unsigned *wrong)
 {
+	static const struct iommu_groups one = {
+		.id = { 0x200, 0x208, 0x210 },
+		.group = { 0x200, 0x200, 0x200 },
+		.n = 3,
+	};
+	static const struct iommu_fault refused[] = {
+		{ .source = 0x200, .kind = IOMMU_FAULT_PAGE, .address = 0xA000 },
+		{ .source = 0x208, .kind = IOMMU_FAULT_PAGE, .address = 0xB000 },
+		{ .source = 0x218, .kind = IOMMU_FAULT_PAGE, .address = 0xC000 },
+	};
 	static struct fault_table t;	/* scratch; too big for the stack */
+	static struct fault_ledger l;
+	struct iommu_fault_sink s = { &l, &one, 0, 0 };
 	const struct fault_device *d;
 	unsigned i, named = 0;
 
@@ -234,6 +268,18 @@ int iommu_fault_ledger_check(unsigned *ran, unsigned *wrong)
 		(*wrong)++;
 	(*ran)++;
 	if (d == 0 || d->last_address != 0xC000)
+		(*wrong)++;
+
+	bzero((char *)&l, sizeof(l));
+	for (i = 0; i < sizeof(refused) / sizeof(refused[0]); i++)
+		iommu_fault_sink_record(&s, &refused[i]);
+	d = fault_of_group(&l.table, &one, 0x210);
+	(*ran)++;
+	if (d == 0 || d->recorded != 2 || d->last_address != 0xB000)
+		(*wrong)++;
+	d = fault_of_group(&l.table, &one, 0x218);
+	(*ran)++;
+	if (d == 0 || d->recorded != 1 || d->last_address != 0xC000)
 		(*wrong)++;
 
 	return *wrong == 0;
@@ -287,7 +333,7 @@ static void fake_amd_raw(unsigned off, uint64_t lo, uint64_t hi)
 static unsigned fake_amd_drain(struct fake_amd *r, uint64_t *lost)
 {
 	struct iommu_amd_evtlog v;
-	struct iommu_fault_sink s = { &fake_ledger, 0, 0 };
+	struct iommu_fault_sink s = { &fake_ledger, 0, 0, 0 };
 	uint64_t before = fake_ledger.episodes;
 
 	v.head = &r->head;
@@ -307,7 +353,7 @@ static unsigned fake_amd_drain(struct fake_amd *r, uint64_t *lost)
 static unsigned fake_vtd_drain(uint32_t fsts, uint32_t *w1c, uint64_t *lost)
 {
 	struct iommu_vtd_records v;
-	struct iommu_fault_sink s = { &fake_ledger, 0, 0 };
+	struct iommu_fault_sink s = { &fake_ledger, 0, 0, 0 };
 	uint64_t before = fake_ledger.episodes;
 	uint32_t f = fsts;
 
@@ -600,7 +646,7 @@ static int engines_refuse(void)
 
 static unsigned drain_all_locked(void)
 {
-	struct iommu_fault_sink s = { &ledger, 1, 0 };
+	struct iommu_fault_sink s = { &ledger, iommu_groups(), 1, 0 };
 
 	if (!engines_refuse())
 		return 0;
@@ -675,6 +721,18 @@ static const char *fault_kind_name(uint8_t kind)
 _Static_assert((IOMMU_FAULT_LOG & (IOMMU_FAULT_LOG - 1)) == 0,
 	       "IOMMU_FAULT_LOG must be a power of two");
 
+/*
+ * #1179: what is said of a sender that others may be: the id is a bridge's, or
+ * nobody's, and the kernel names the group where it is read.
+ */
+static const char *fault_sender(uint16_t source)
+{
+	const uint16_t *ids;
+
+	return iommu_groups_ids(iommu_groups(), &source, &ids) == 1 ? ""
+	       : ", sent by one of a group";
+}
+
 static unsigned fault_report_print(void)
 {
 	static uint64_t reported;
@@ -738,34 +796,37 @@ static unsigned fault_report_print(void)
 			       (unsigned)f->reason);
 		else if (f->kind != IOMMU_FAULT_INTERRUPT)
 			printf("iommu: %02x:%02x.%u was REFUSED a %s at "
-			       "0x%lx — %s (reason 0x%02x)\n",
+			       "0x%lx — %s (reason 0x%02x)%s\n",
 			       (unsigned)(f->source >> 8),
 			       (unsigned)((f->source >> 3) & 0x1F),
 			       (unsigned)(f->source & 7),
 			       f->write ? "write" : "transfer",
 			       (unsigned long)f->address,
-			       fault_kind_name(f->kind), (unsigned)f->reason);
+			       fault_kind_name(f->kind), (unsigned)f->reason,
+			       fault_sender(f->source));
 		else if (f->index != IOMMU_FAULT_NO_INDEX)
 			printf("iommu: %02x:%02x.%u was REFUSED an interrupt "
-			       "through entry %u (reason 0x%02x)\n",
+			       "through entry %u (reason 0x%02x)%s\n",
 			       (unsigned)(f->source >> 8),
 			       (unsigned)((f->source >> 3) & 0x1F),
 			       (unsigned)(f->source & 7),
-			       (unsigned)f->index, (unsigned)f->reason);
+			       (unsigned)f->index, (unsigned)f->reason,
+			       fault_sender(f->source));
 		else if (f->address != 0)
 			printf("iommu: %02x:%02x.%u was REFUSED an interrupt "
-			       "written to 0x%lx (reason 0x%02x)\n",
+			       "written to 0x%lx (reason 0x%02x)%s\n",
 			       (unsigned)(f->source >> 8),
 			       (unsigned)((f->source >> 3) & 0x1F),
 			       (unsigned)(f->source & 7),
-			       (unsigned long)f->address, (unsigned)f->reason);
+			       (unsigned long)f->address, (unsigned)f->reason,
+			       fault_sender(f->source));
 		else
 			printf("iommu: %02x:%02x.%u was REFUSED an interrupt "
-			       "before any entry was read (reason 0x%02x)\n",
+			       "before any entry was read (reason 0x%02x)%s\n",
 			       (unsigned)(f->source >> 8),
 			       (unsigned)((f->source >> 3) & 0x1F),
 			       (unsigned)(f->source & 7),
-			       (unsigned)f->reason);
+			       (unsigned)f->reason, fault_sender(f->source));
 		printed++;
 	}
 	if (lost != 0)
@@ -826,15 +887,18 @@ void iommu_fault_ask(uint16_t bdf, struct iommu_fault_answer *a)
 	 * noisier device could push it out while the count stayed); and how
 	 * many of them this drain found, which is what a driver's refusal
 	 * looks like when nothing else read the engines in time.
+	 *
+	 * #1179: counted by the group, where the engine cannot say whose they
+	 * were, and so answered of any device in it.
 	 */
 	const struct fault_device *d;
 	uint64_t before;
 
 	hw_lock_lock(&iommu_fault_lock);
-	d = fault_table_find(&ledger.table, bdf);
+	d = fault_of_group(&ledger.table, iommu_groups(), bdf);
 	before = d != 0 ? d->recorded : 0;
 	(void) drain_all_locked();
-	d = fault_table_find(&ledger.table, bdf);
+	d = fault_of_group(&ledger.table, iommu_groups(), bdf);
 	a->recorded = d != 0 ? d->recorded : 0;
 	a->last_address = d != 0 ? d->last_address : 0;
 	a->undrained = a->recorded - before;

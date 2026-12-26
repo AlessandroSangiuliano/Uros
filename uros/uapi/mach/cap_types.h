@@ -182,7 +182,9 @@ typedef enum {
  * And a permission beside them, which is no operation on the device (#1181).
  *
  * 🔑 SOME DEVICES NOTHING KEEPS APART: the functions of one card, or what is
- * behind one switch, may write each other's registers with no IOMMU seeing it.
+ * behind one switch, may write each other's registers with no IOMMU seeing it;
+ * and what is behind one PCI bridge has one domain, where each reaches the
+ * other's buffers and can raise its interrupts (#1179).
  * Whoever drives one could drive the other, and so they go to one task -- unless
  * the capabilities of both carry this bit, the one shown for a device and the
  * one its neighbour is held by.  Each driver is exposed to the other, so the

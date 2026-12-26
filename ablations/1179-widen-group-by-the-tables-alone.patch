@@ -1,0 +1,22 @@
+Kind: widen
+Issue: #1179
+Holds open: two devices that no engine can tell apart where the bridges do not show it, as an alias entry of the IVRS may say -- what is behind a bridge that is no PCI Express port is kept apart, as far as the walk of the bridges says, and only their one id is there to say that it is not
+Run: --iommu amd --bridge pcie --entry 36 600 -smp 1
+Premise: pci_group_test: \[1\] E, .* was refused without leave to be beside another's
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/device_machdep.c b/uros/src/mach_kernel/x86_64/cpu/device_machdep.c
+index 24d8ef9cb..4287533b7 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/device_machdep.c
++++ b/uros/src/mach_kernel/x86_64/cpu/device_machdep.c
+@@ -1335,7 +1335,10 @@ int
+ device_md_dma_apart(unsigned int a, unsigned int b)
+ {
+ 	return a > 0xFFFFu || b > 0xFFFFu
+-	    || (pci_acs_apart((uint16_t)a, (uint16_t)b)
++	    /* 1179-widen-group-by-the-tables-alone */
++	    || ((pci_acs_apart((uint16_t)a, (uint16_t)b)
++		 || pci_tree()[a >> 8].kind == PCI_ABOVE_BRIDGE
++		 || pci_tree()[a >> 8].kind == PCI_ABOVE_PCIE_TO_PCI)
+ 		&& !one_domain((uint16_t)a, (uint16_t)b));
+ }
+ 

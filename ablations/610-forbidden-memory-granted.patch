@@ -5,22 +5,22 @@ Run: --entry 0 300 -smp 1
 Expect: reserved-region cases on literal tables, [1-9][0-9]* wrong — WRONG
 
 diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu.c b/uros/src/mach_kernel/x86_64/cpu/iommu.c
-index 067315e14..728f4ca46 100644
+index 38816f579..ad321e78b 100644
 --- a/uros/src/mach_kernel/x86_64/cpu/iommu.c
 +++ b/uros/src/mach_kernel/x86_64/cpu/iommu.c
-@@ -4903,9 +4903,7 @@ static int grant_into(struct device_domain *s, uint64_t pa, uint64_t size,
- {
- 	uint64_t iova;
+@@ -5103,9 +5103,7 @@ static int grant_into(struct device_domain *s, uint16_t bdf, uint64_t pa,
+ 				   0 };
+ 	int ok = 1;
  
 -	/* #610: memory this device may never reach is granted by nobody. */
 -	if (size == 0 || pa + size < pa
 -	    || region_over(s, pa, pa + size - 1, 1) != 0)
 +	if (size == 0 || pa + size < pa)
  		return IOMMU_NOT_GRANTED;
- 	if (!iova_take(s, pa, size, limit, &iova))
+ 	if (!iova_take(s, pa, size, limit, &g.iova))
  		return IOMMU_NOT_GRANTED;
-@@ -4953,11 +4951,6 @@ static int grant_pages_into(struct device_domain *s, const uint64_t *pa,
- 	uint64_t iova, size = (uint64_t)n * 4096u;
+@@ -5157,11 +5155,6 @@ static int grant_pages_into(struct device_domain *s, uint16_t bdf,
+ 				   access_of(read, write), 0 };
  	unsigned mapped;
  
 -	/* #610: as in grant_into(), and before any of it is mapped. */

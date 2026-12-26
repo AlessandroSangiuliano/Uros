@@ -1,0 +1,21 @@
+Kind: ablation
+Issue: #1179
+Takes out: the group from the question about a refusal -- a driver is told of those written down as its own device's, which behind a bridge are none
+Run: --iommu intel --bridge pcie --entry 70 600 -smp 1
+Expect: UrMach x86-64: [0-9]+ fault-log cases, [1-9][0-9]* wrong — WRONG
+Expect: edu_probe@[0-9a-f:.]+: before its first buffer .* but the kernel knows of no refusal of this device's
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu_fault.c b/uros/src/mach_kernel/x86_64/cpu/iommu_fault.c
+index a03d47f4d..7475fac80 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/iommu_fault.c
++++ b/uros/src/mach_kernel/x86_64/cpu/iommu_fault.c
+@@ -149,7 +149,8 @@ static const struct fault_device *
+ fault_of_group(const struct fault_table *t, const struct iommu_groups *g,
+ 	       uint16_t bdf)
+ {
+-	return fault_table_find(t, iommu_groups_name(g, bdf));
++	(void)g;
++	return fault_table_find(t, bdf);
+ }
+ 
+ /*

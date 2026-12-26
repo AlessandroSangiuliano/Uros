@@ -717,6 +717,7 @@ static int vtd_queue_running(unsigned unit);
 static int vtd_forget(unsigned unit, volatile uint8_t *regs, unsigned iro,
 		      int contexts);
 static int vtd_forget_every(const void *arg);	/* #610 */
+static volatile uint64_t *vtd_context_of(uint16_t id);
 
 int iommu_vtd_enable(void)
 {
@@ -1026,36 +1027,42 @@ int iommu_vtd_pt_skip(uint64_t next_table_pa, unsigned next_level,
  * wrong in a way that produces a correct-looking machine.  The moment attach
  * is on a path that runs often, this is the thing to sharpen.
  */
-int iommu_vtd_attach(uint16_t bdf, const struct iommu_domain *d)
+int iommu_vtd_attach(const uint16_t *ids, unsigned n,
+		     const struct iommu_domain *d)
 {
-	const struct iommu_tables *t = iommu_tables();
-	unsigned bus = (unsigned)(bdf >> 8);
-	unsigned devfn = (unsigned)(bdf & 0xFF);
-	volatile uint64_t *root, *ctx;
-	uint64_t ctx_pa, entry[VTD_ENTRY_WORDS];
+	uint64_t entry[VTD_ENTRY_WORDS];
 
-	if (t == 0 || t->root == 0 || d == 0 || d->root == 0)
-		return 0;
-
-	root = (volatile uint64_t *)(uintptr_t)phys_to_direct(t->root);
-
-	/*
-	 * ⚠️ A bus stage 2 found nothing on has no context table, and a device
-	 * that turned up afterwards cannot be attached rather than being
-	 * attached into a table that is not there.  Reported by answering no:
-	 * the caller is granting memory, and a grant that silently did not
-	 * take effect is the failure this whole issue exists to remove.
-	 */
-	if ((root[bus * VTD_ENTRY_WORDS + 0] & VTD_ROOT_PRESENT) == 0)
-		return 0;
-
-	ctx_pa = root[bus * VTD_ENTRY_WORDS + 0] & VTD_CTX_SSPTPTR_MASK;
-	ctx = (volatile uint64_t *)(uintptr_t)phys_to_direct(ctx_pa);
+	if (iommu_tables()->root == 0 || d == 0 || d->root == 0)
+		return IOMMU_ATTACH_UNDONE;
 
 	iommu_vtd_context_domain(d->id, d->levels, d->root, entry);
+	return iommu_vtd_entries_install(vtd_context_of, ids, n, entry,
+					 vtd_forget_every, 0);
+}
 
-	return iommu_vtd_entry_install(&ctx[devfn * VTD_ENTRY_WORDS], entry,
-				       vtd_forget_every, 0);
+/*
+ * The context entry an engine reads for an id, or zero.
+ *
+ * ⚠️ A bus stage 2 found nothing on has no context table, and a device that
+ * turned up afterwards cannot be attached rather than being attached into a
+ * table that is not there.  Reported by answering no: the caller is granting
+ * memory, and a grant that silently did not take effect is the failure this
+ * whole issue exists to remove.
+ */
+static volatile uint64_t *vtd_context_of(uint16_t id)
+{
+	const struct iommu_tables *t = iommu_tables();
+	uint64_t at;
+
+	if (t->root == 0)
+		return 0;
+	at = ((volatile uint64_t *)(uintptr_t)phys_to_direct(t->root))
+		[(unsigned)(id >> 8) * VTD_ENTRY_WORDS + 0];
+	if ((at & VTD_ROOT_PRESENT) == 0)
+		return 0;
+	return (volatile uint64_t *)(uintptr_t)
+	       phys_to_direct(at & VTD_CTX_SSPTPTR_MASK)
+	       + (unsigned)(id & 0xFF) * VTD_ENTRY_WORDS;
 }
 
 /* #610: every engine forgets every device's context and translations. */
@@ -1086,24 +1093,50 @@ static int vtd_forget_every(const void *arg)
  * present pass-through entry carrying this domain's id and address width --
  * the entry nobody wrote, which the order was meant to avoid and only moved
  * (C20).  The way back is one store too, for the same reason.
+ *
+ * #1179: and of every id that the device sends under, which `at' finds the
+ * entry of.  They were all alike, or they are not one device's and none is
+ * written; and one that fails takes all of them back.
  */
-int iommu_vtd_entry_install(volatile uint64_t *slot, const uint64_t want[2],
-			    int (*forget)(const void *arg), const void *arg)
+int iommu_vtd_entries_install(iommu_vtd_entry_fn at, const uint16_t *ids,
+			      unsigned n, const uint64_t want[2],
+			      int (*forget)(const void *arg), const void *arg)
 {
+	volatile uint64_t *slot = n != 0 ? at(ids[0]) : 0;
 	uint64_t was[2];
+	unsigned wrote;
+	int ok = 1;
 
+	if (slot == 0)
+		return IOMMU_ATTACH_UNDONE;
 	was[0] = slot[0];
 	was[1] = slot[1];
-	if (!iommu_store_entry16(slot, want))
-		return IOMMU_ATTACH_UNDONE;		/* nothing was written */
-	iommu_table_written(slot);			/* C7 */
+	for (unsigned k = 1; k < n; k++) {
+		slot = at(ids[k]);
+		if (slot == 0 || slot[0] != was[0] || slot[1] != was[1])
+			return IOMMU_ATTACH_UNDONE;
+	}
 
-	if (slot[0] == want[0] && slot[1] == want[1] && forget(arg))
+	for (wrote = 0; wrote < n && ok; wrote++) {
+		slot = at(ids[wrote]);
+		if (!iommu_store_entry16(slot, want)) {
+			ok = 0;
+			break;
+		}
+		iommu_table_written(slot);		/* C7 */
+		ok = slot[0] == want[0] && slot[1] == want[1];
+	}
+	if (wrote == 0)
+		return IOMMU_ATTACH_UNDONE;		/* nothing was written */
+	if (ok && forget(arg))
 		return IOMMU_ATTACHED;
 
-	if (!iommu_store_entry16(slot, was))
-		return IOMMU_ATTACH_STUCK;
-	iommu_table_written(slot);
+	for (unsigned k = 0; k < wrote; k++) {
+		slot = at(ids[k]);
+		if (!iommu_store_entry16(slot, was))
+			return IOMMU_ATTACH_STUCK;
+		iommu_table_written(slot);
+	}
 	return forget(arg) ? IOMMU_ATTACH_UNDONE : IOMMU_ATTACH_STUCK;
 }
 
@@ -1142,70 +1175,47 @@ int iommu_vtd_close_ids(const uint8_t *ids)
 	return 1;
 }
 
-/* #610: whether the engine reads this id's requests as nobody's. */
+/*
+ * #610: whether the engine reads this id's requests as nobody's.  A bus with no
+ * table is blocked whole, and was from the start.
+ */
 int iommu_vtd_blocks(uint16_t bdf)
 {
-	const struct iommu_tables *t = iommu_tables();
-	const volatile uint64_t *root, *ctx;
-	uint64_t at;
+	const volatile uint64_t *slot = vtd_context_of(bdf);
 
-	if (t->root == 0)
-		return 0;
-	root = (const volatile uint64_t *)(uintptr_t)phys_to_direct(t->root);
-	at = root[(unsigned)(bdf >> 8) * VTD_ENTRY_WORDS + 0];
-	if ((at & VTD_ROOT_PRESENT) == 0)
-		return 1;
-	ctx = (const volatile uint64_t *)(uintptr_t)
-	      phys_to_direct(at & VTD_CTX_SSPTPTR_MASK);
-	return (ctx[(unsigned)(bdf & 0xFF) * VTD_ENTRY_WORDS + 0]
-		& VTD_CTX_PRESENT) == 0;
+	return iommu_tables()->root != 0
+	    && (slot == 0 || (slot[0] & VTD_CTX_PRESENT) == 0);
 }
 
-int iommu_vtd_detach(uint16_t bdf)
+int iommu_vtd_walks(uint16_t id, const struct iommu_domain *d)
 {
-	const struct iommu_tables *t = iommu_tables();
-	unsigned bus = (unsigned)(bdf >> 8);
-	unsigned devfn = (unsigned)(bdf & 0xFF);
-	volatile uint64_t *root, *ctx;
-	uint64_t ctx_pa, entry[VTD_ENTRY_WORDS];
-	unsigned detached = 0;
+	const volatile uint64_t *slot = vtd_context_of(id);
 
-	if (t == 0 || t->root == 0)
+	return slot != 0 && (slot[0] & VTD_CTX_PRESENT) != 0
+	    && ((slot[0] >> VTD_CTX_TT_SHIFT) & 3u) == VTD_CTX_TT_SECOND_STAGE
+	    && (slot[0] & VTD_CTX_SSPTPTR_MASK) == d->root
+	    && ((slot[1] >> VTD_CTX_DID_SHIFT) & 0xFFFFu) == d->id;
+}
+
+int iommu_vtd_detach(const uint16_t *ids, unsigned n)
+{
+	uint64_t entry[VTD_ENTRY_WORDS];
+
+	if (iommu_tables()->root == 0)
 		return 0;
-
-	/* #610: a bus with no table is blocked whole, and was from the start. */
-	root = (volatile uint64_t *)(uintptr_t)phys_to_direct(t->root);
-	if ((root[bus * VTD_ENTRY_WORDS + 0] & VTD_ROOT_PRESENT) == 0)
-		return 1;
-
-	ctx_pa = root[bus * VTD_ENTRY_WORDS + 0] & VTD_CTX_SSPTPTR_MASK;
-	ctx = (volatile uint64_t *)(uintptr_t)phys_to_direct(ctx_pa);
 
 	iommu_vtd_context_blocked(entry);
+	for (unsigned k = 0; k < n; k++) {
+		volatile uint64_t *slot = vtd_context_of(ids[k]);
 
-	/* One store, as in attach (C20), and out of the caches (C7). */
-	if (!iommu_store_entry16(&ctx[devfn * VTD_ENTRY_WORDS], entry))
-		return 0;
-	iommu_table_written(&ctx[devfn * VTD_ENTRY_WORDS]);
-
-	for (unsigned i = 0; i < iommu_unit_count(); i++) {
-		const struct iommu_unit *u = iommu_unit(i);
-		volatile uint8_t *regs;
-		unsigned iro;
-
-		if (u == 0 || !u->answered || u->register_va == 0)
+		if (slot == 0)
+			continue;		/* blocked with its bus */
+		/* One store, as in attach (C20), and out of the caches (C7). */
+		if (!iommu_store_entry16(slot, entry))
 			return 0;
-
-		regs = (volatile uint8_t *)(uintptr_t)u->register_va;
-		iro = VTD_ECAP_IRO(u->vendor_caps[1]);
-
-		if (!vtd_forget(i, regs, iro, 1))
-			return 0;
-
-		detached++;
+		iommu_table_written(slot);
 	}
-
-	return detached > 0;
+	return vtd_forget_every(0);
 }
 
 /*
@@ -1840,6 +1850,7 @@ int iommu_vtd_read(void)
  *	79:64	SID	the source accepted
  *	81:80	SQ	which bits of SID count
  *	83:82	SVT	01b: verify the requester against SID and SQ
+ *			10b: its bus, from SID's high byte to its low one
  *
  * Bits 14:12, 31:24 and 127:84 are reserved, and an entry with any of them set
  * is refused with fault 24h when it is used.
@@ -1863,6 +1874,7 @@ int iommu_vtd_read(void)
 #define	VTD_IRTE_XAPIC_RSVD	((0xFFFFULL << 48) | (0xFFULL << 32))
 
 #define	VTD_IRTE_SVT_REQUESTER	(1ULL << 18)	/* bits 83:82 = 01b */
+#define	VTD_IRTE_SVT_BUSES	(2ULL << 18)	/* 10b, #1179 */
 #define	VTD_IRTE_SVT_MASK	(3ULL << 18)
 #define	VTD_IRTE_SQ_MASK	(3ULL << 16)	/* 00b: all 16 bits    */
 #define	VTD_IRTE_RSVD_HI	(~0ULL << 20)	/* bits 127:84         */
@@ -1880,6 +1892,8 @@ int iommu_vtd_irte(const struct iommu_irte *e, int x2apic, uint64_t out[2])
 	 */
 	if (!x2apic && e->destination > LAPIC_XAPIC_ID_MAX)
 		return 0;
+	if (e->buses && (e->source >> 8) > (e->source & 0xFF))
+		return 0;
 
 	lo = VTD_IRTE_P | VTD_IRTE_VECTOR(e->vector);
 	if (e->level)
@@ -1888,7 +1902,8 @@ int iommu_vtd_irte(const struct iommu_irte *e, int x2apic, uint64_t out[2])
 		     : (uint64_t)e->destination << VTD_IRTE_XAPIC_SHIFT;
 
 	out[0] = lo;
-	out[1] = VTD_IRTE_SVT_REQUESTER | e->source;
+	out[1] = (e->buses ? VTD_IRTE_SVT_BUSES : VTD_IRTE_SVT_REQUESTER)
+		 | e->source;
 	return 1;
 }
 
@@ -1917,7 +1932,8 @@ int iommu_vtd_irte_decode(const uint64_t in[2], int x2apic,
 	if (lo & (VTD_IRTE_IM | VTD_IRTE_FPD | VTD_IRTE_DM | VTD_IRTE_RH
 		  | VTD_IRTE_DLM_MASK))
 		return -1;
-	if ((hi & VTD_IRTE_SVT_MASK) != VTD_IRTE_SVT_REQUESTER
+	if (((hi & VTD_IRTE_SVT_MASK) != VTD_IRTE_SVT_REQUESTER
+	     && (hi & VTD_IRTE_SVT_MASK) != VTD_IRTE_SVT_BUSES)
 	    || (hi & VTD_IRTE_SQ_MASK) != 0)
 		return -1;
 
@@ -1926,7 +1942,8 @@ int iommu_vtd_irte_decode(const uint64_t in[2], int x2apic,
 				  : (uint32_t)((lo >> 40) & 0xFF);
 	out->level = (lo & VTD_IRTE_TM) != 0;
 	out->source = (uint16_t)(hi & 0xFFFF);
-	return 1;
+	out->buses = (hi & VTD_IRTE_SVT_MASK) == VTD_IRTE_SVT_BUSES;
+	return !out->buses || (out->source >> 8) <= (out->source & 0xFF) ? 1 : -1;
 }
 
 /*
@@ -2672,7 +2689,7 @@ int iommu_vtd_remap_pin(unsigned pin, uint16_t source, uint8_t vector,
 			uint32_t apic_id, int level, int active_low,
 			uint32_t *lo, uint32_t *hi)
 {
-	struct iommu_irte e = { vector, apic_id, level, source };
+	struct iommu_irte e = { vector, apic_id, level, source, 0 };
 	uint32_t index;
 	uint64_t w[2];
 
@@ -2684,11 +2701,13 @@ int iommu_vtd_remap_pin(unsigned pin, uint16_t source, uint8_t vector,
 				    lo, hi);
 }
 
-/* A slot's entry names the function given it, and is always edge (MSI). */
-int iommu_vtd_remap_msi(unsigned slot, uint16_t source, uint8_t vector,
-			uint32_t apic_id, uint64_t *address, uint32_t *data)
+/* A slot's entry names what the messages of the function given it carry, and is
+ * always edge (MSI). */
+int iommu_vtd_remap_msi(unsigned slot, uint16_t source, int buses,
+			uint8_t vector, uint32_t apic_id, uint64_t *address,
+			uint32_t *data)
 {
-	struct iommu_irte e = { vector, apic_id, 0, source };
+	struct iommu_irte e = { vector, apic_id, 0, source, buses };
 	uint32_t index, a, dw;
 	uint64_t w[2];
 
@@ -2722,7 +2741,7 @@ int iommu_vtd_hpet_words(unsigned comparator, uint16_t source, uint8_t vector,
 			 uint32_t apic_id, int x2apic, uint32_t *index,
 			 uint64_t irte[2], uint32_t *address, uint32_t *data)
 {
-	struct iommu_irte e = { vector, apic_id, 0, source };
+	struct iommu_irte e = { vector, apic_id, 0, source, 0 };
 
 	return iommu_vtd_irt_index(IOMMU_VTD_IRT_HPET, comparator, index)
 	       && iommu_vtd_irte(&e, x2apic, irte)
