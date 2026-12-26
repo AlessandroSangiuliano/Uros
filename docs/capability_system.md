@@ -592,12 +592,40 @@ a page table the device walks without consulting anything. Revoking the token
 changes nothing there — the withdrawal has to reach the *mapping*, and the
 kernel is where that can happen immediately.
 
+🔑 **Isolated wherever the hardware can, and said (#619).** On x86-64 the kernel
+turns its engines on by itself, for DMA and for interrupts, and leaves them off
+where the machine has none, where its firmware asks for that, or where the
+command line does: `iommu=off`, or `iommu=dma` and `iommu=interrupts` for one of
+the two halves. Every boot ends that part with two lines, whether a claimed device
+is confined and whether its messages are remapped, and why not. So a machine is
+in one of three states, and what a revocation has to do differs:
+
+| | a claimed device reaches | the end of its claim |
+|---|---|---|
+| no engine, and i386 always | the physical addresses its driver gives it | stops the device |
+| an engine left off | the same | stops the device |
+| an engine that isolates | the buffers it was granted | takes it out of its domain |
+
+🔴 **Where nothing polices a device, the end of its claim stops it (#619).** There is
+no domain to take it out of there, and a device goes on by itself with what it had
+been told: a disk whose driver died in the middle of a read went on writing into
+pages that the kernel had given to somebody else. So the kernel turns off its bus
+mastering, a bit of the device's configuration space which its driver can no
+longer write, reads it back, which brings home what the device had already sent,
+and waits for the reads it has under way. For a driver that dies this comes before
+any of its buffers goes back. The pages of a device that could not be stopped go
+back to nobody. Whoever claims the device next turns its bus mastering on.
+
+⚠️ That is the device, and not the address. A driver there still knows where its
+buffers are, and one that is alive can aim its device at any memory. What isolates
+is an engine.
+
 🔴 **Blocked, not pass-through.** Restoring the entry the device started in
 would make the revocation *give* it all of memory: a widening dressed as a
 withdrawal, and one somebody trusted.
 
-🔴 **And closed by the claim, not by the first grant (#610).** Under `-I` a
-device passes through until it is claimed, for the firmware that may be using
+🔴 **And closed by the claim, not by the first grant (#610).** With an engine that
+isolates, a device passes through until it is claimed, for the firmware that may be using
 it. The claim blocks its entry, so a device reaches what it is granted from the
 first moment a driver has it. It used to pass through until its first grant, and
 a driver that asked for no buffer had a device that reached all of memory, with
@@ -647,14 +675,14 @@ the domain it is still in holds the other's buffers.
 🔴 **And an id nobody sends reaches nothing (#610).** What confines a device is
 the id its requests carry. A device that comes to send under another, as one
 with SR-IOV does once its driver has turned that on, would go round its domain,
-so under `-I` an id passes through only where a function has it, sends as it, or
+so once it isolates an id passes through only where a function has it, sends as it, or
 the machine's tables name it by itself. The others are blocked before the
 engines are turned on.
 
 🔴 **A domain is not what keeps a device from another's registers (#1181).** An
 engine confines the requests that reach it. A PCI Express switch sends a request
 for an address behind one of its ports straight there, and the functions of one
-device may reach each other inside it. So under `-I` the kernel turns on Access
+device may reach each other inside it. So where it isolates the kernel turns on Access
 Control Services in every port and function that has them, once translation is
 on: requests between devices, and completions, are sent up to the engine, ports
 below pass on what was turned up under them, and a port refuses an id that is not
@@ -696,7 +724,7 @@ root port sends up what is outside its windows, and what is inside them is for a
 device behind it. Addresses in a domain are the kernel's to choose, and they
 begin at 4 GiB, where firmware may put a card with much memory. A transfer to
 such an address would go to that card's registers, or nowhere, and no engine
-would translate it. So under `-I` the boot reads each root port's windows, says
+would translate it. So where it isolates the boot reads each root port's windows, says
 those above 4 GiB, and no domain hands out an address in one. Below 4 GiB
 addresses end with the machine's memory, under the windows.
 
@@ -1263,6 +1291,8 @@ this is where to look, and what to break to confirm it still works.
 | a revoke takes back what was granted, wherever its frames lie, from the table the engine walks | the boot's `grants taken back from scratch domains` and `iommu page-table walks` | `ablations/610-sg-revoke-by-first-frame`, `610-levels-swapped` |
 | a domain's id is nobody else's, and one every engine holds | the boot's `domain id cases` | `ablations/610-domain-id-counted-from-slots`, `610-domain-id-past-nd`, `610-nd-read-as-bits` |
 | an attach that fails leaves the device as it was | the boot's `attaches whose invalidation fails` | `ablations/610-vtd-attach-left-in-place`, `610-amd-attach-left-in-place` |
+| devices are isolated without being asked, unless `iommu=` says otherwise, and a boot says which | what `run-x86_64.sh` asks of every boot; the boot's `command lines read for iommu=` | `ablations/619-isolation-only-if-asked`, `619-remapping-only-if-asked`, `619-off-word-unheard`, `619-misspelled-word-is-off`, `619-state-said-from-the-word` |
+| a device that nothing polices is stopped by the end of its claim, before its buffers go to anybody | `dma_stop_test [2]` to `[6]` | `ablations/619-goes-on-without-its-claim`; `619-stopped-after-its-buffers`, over `619-widen-claims-end-late`; `619-given-back-as-the-claim-ends`, over `619-widen-stopped-late`; `619-unstopped-pages-given-out`, over `619-widen-bus-master-sticks`; `619-dying-thread-does-not-wait`, over `619-widen-read-unanswered` |
 | a request between devices goes up to the engine | the boot's `pci access control`, `pci_apart_test [2]`, `[3]` | `ablations/1181-nothing-turned-on`, `1181-forwarding-left-off`, `1181-egress-left-on`, `1181-control-where-the-ecn-has-it`, `1181-control-taken-at-its-word` |
 | devices that nothing keeps apart have one holder | `pci_apart_test [2]`, `[3]`, `[7]` | `ablations/1181-beside-another-tasks`, `1181-master-left-on` |
 | nor are the functions of one device of the root complex, where the engine's manual does not say so | the boot's `pci access control`, and its list on a board with AMD's engine | `ablations/1181-root-device-taken-at-its-word` |
