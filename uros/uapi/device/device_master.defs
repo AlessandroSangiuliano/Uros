@@ -1153,3 +1153,38 @@ routine device_dma_lent_done(
 	in	bdf		: natural_t;
 	in	region		: dma_region_id_t
 	);
+
+/*
+ * ── A lent page that your device does not reach (#417) ───────────────
+ *
+ * Where nothing translates, a page lent to a device lies where it lies, and
+ * device_dma_map_foreign_op answers KERN_RESOURCE_SHORTAGE for one that is past
+ * the device's reach (device_dma_reach).  The device's driver has the transfer
+ * done into memory of its own that the device reaches, and the kernel carries
+ * the bytes between that and the lent page, on the same capability: `op' is what
+ * the device would have done to the page, CAP_OP_DMA_DEVICE_WRITE to have
+ * `bytes' at `buffer' copied into it, CAP_OP_DMA_DEVICE_READ to have them copied
+ * out of it.  `buffer' is in the caller's memory, any of it.
+ *
+ * It gives a driver nothing that it had not: with that capability its device
+ * could move the same bytes to a buffer of its own.  So what is asked is what
+ * device_dma_map_foreign_op asks, with its answers, and all of it in the hold
+ * that copies: once a revocation has been answered, or the buffer freed, nothing
+ * of the page is read or written.
+ *
+ * One page at a time, and within it: KERN_INVALID_ARGUMENT for more, and for a
+ * `buffer' that is not the caller's to read or write.  With no bytes everything
+ * is asked and nothing copied, for a driver that wants to know of every page
+ * before it sends its device off.
+ *
+ * ⚠️ IN THE TAIL OF THIS FILE: MIG numbers a subsystem's routines by position.
+ */
+routine device_dma_copy_lent(
+		master_port	: mach_port_t;
+	in	bdf		: natural_t;
+	in	paddr		: vm_address_t;
+	in	op		: natural_t;
+	in	token		: cap_token_t;
+	in	buffer		: vm_address_t;
+	in	bytes		: vm_size_t
+	);
