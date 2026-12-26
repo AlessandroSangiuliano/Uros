@@ -41,6 +41,22 @@
  *       confines (CAP_OP_PCI_UNCONFINED) has it where an engine isolates it,
  *       and nowhere else.
  *
+ * And of a page that another task lent, the device being this task's (#1196):
+ *
+ *   [8] its owner frees it with a transfer under way into it, and this task has
+ *       given no port to be asked at: the page is nobody's until the claim is
+ *       over;
+ *   [9] with a port given, this task is asked, once the page is freed, and it is
+ *       nobody's until this task has said that the device is done with it;
+ *  [10] nor when its owner has withdrawn the capability before it frees it;
+ *  [11] nor when its owner dies.
+ *
+ * In each this task looks for the page among those the kernel gives out, while
+ * the device writes in it and again when it may be had, and it has to be had
+ * then: what is never found shows nothing by not being found.  Where an engine
+ * isolates the device the page may be had at once, the device being kept from
+ * it, and what this task writes there stays.
+ *
  * ⚠️ TOO LATE IS NO ANSWER.  A claim that ended after the 100 ms had nothing left
  * to stop, and what had arrived by then was the driver's to write.  So each is
  * timed, from before the device is told to when the kernel says that it is over
@@ -80,6 +96,7 @@
 #define EDU_VENDOR_DEVICE	0x11E81234u
 #define DRIVERS_AN_ARM		3		/* stop.conf's, 1 to 9 */
 #define DRIVER_NAME		"dma_stop_driver_%d"
+#define LENDER_NAME		"dma_stop_lender_%d"
 #define ORDER_MSG_ID		619
 #define TOLD_MSG_ID		620
 #define UNTRUSTED		(CAP_OP_PCI_DMA_MAP | CAP_OP_PCI_MMIO_MAP)
@@ -101,6 +118,7 @@
 #define HUNT_PAGES		64	/* at a time, and */
 #define HUNT_TIMES		8	/* so many, before they go back */
 #define COVER_PAGES		4
+#define COMES_BACK_MS		1000	/* a page nobody is waited for any more */
 
 /* What a page holds, by whose it is: no two alike in more than a few bytes. */
 enum { DEVICES = 0x5A, MINE = 0xC3, AGAIN = 0x17 };
@@ -109,6 +127,9 @@ enum { DEVICES = 0x5A, MINE = 0xC3, AGAIN = 0x17 };
  * write the lent page, or the capability it claims the device with. */
 enum { INTO_A_LENT_PAGE = 1, INTO_ITS_OWN = 2, AS_IT_IS_REVOKED = 3 };
 #define DIES_AFTER_MS		30	/* the last: the revocation has begun */
+
+/* And what a lender is: to lend a page of its own, and what is to become of it. */
+enum { LEND = 4, FREE = 5, WITHDRAW_AND_FREE = 6, DIE = 7 };
 
 struct order {
 	mach_msg_header_t	head;
@@ -125,11 +146,14 @@ struct told {
 	uint32_t		step;	/* which, where kr is not zero */
 	uint64_t		own;	/* its own page, for the device */
 	int64_t			began;	/* before the device was told, in ms */
+	uint64_t		region;	/* a lender's: the page it lends, `own', */
+	struct uros_cap		tok;	/* and leave to have a device write it */
 	char			trailer[64];
 };
 
 static mach_port_t		master;
 static int			next_driver = 1;
+static int			next_lender = 1;
 static unsigned int		edu;
 static volatile uint64_t	*regs;
 static int			asked, passed;
@@ -324,12 +348,105 @@ load(struct buffer *b)
 	return finish() ? KERN_SUCCESS : KERN_OPERATION_TIMED_OUT;
 }
 
+/* The port that orders come to, under `name'. */
+static mach_port_t
+be_found_as(const char *name)
+{
+	mach_port_t	mine = MACH_PORT_NULL, sig = MACH_PORT_NULL;
+
+	if (mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE, &mine)
+	    != KERN_SUCCESS
+	    || urmach_netname_signature(&sig) != KERN_SUCCESS
+	    || netname_check_in(name_server_port, (char *)name, sig, mine)
+	       != NETNAME_SUCCESS) {
+		printf("dma_stop_test: %s cannot be found by its name -- WRONG\n",
+		       name);
+		return MACH_PORT_NULL;
+	}
+	return mine;
+}
+
+static int
+next_order(mach_port_t mine, struct order *o)
+{
+	memset(o, 0, sizeof(*o));
+	return mach_msg(&o->head, MACH_RCV_MSG, 0, sizeof(*o), mine,
+			MACH_MSG_TIMEOUT_NONE, MACH_PORT_NULL)
+	       == MACH_MSG_SUCCESS && o->head.msgh_id == ORDER_MSG_ID;
+}
+
+static void
+tell(const struct order *o, struct told *t)
+{
+	t->head.msgh_bits = MACH_MSGH_BITS(
+			MACH_MSGH_BITS_REMOTE(o->head.msgh_bits), 0);
+	t->head.msgh_size = offsetof(struct told, trailer);
+	t->head.msgh_remote_port = o->head.msgh_remote_port;
+	t->head.msgh_id = TOLD_MSG_ID;
+	(void) mach_msg(&t->head, MACH_SEND_MSG, t->head.msgh_size, 0,
+			MACH_PORT_NULL, MACH_MSG_TIMEOUT_NONE, MACH_PORT_NULL);
+}
+
+/* ---- a task that lends a page ---- */
+
+/* It lends to whoever receives on the port an answer goes to. */
+static int
+lend(int number)
+{
+	mach_port_t	mine;
+	struct buffer	b = { NULL, 0, 0, 0 };
+	struct uros_cap	cap;
+	struct order	o;
+	struct told	t;
+	char		name[32];
+
+	snprintf(name, sizeof(name), LENDER_NAME, number);
+	mine = be_found_as(name);
+	while (mine != MACH_PORT_NULL && next_order(mine, &o)) {
+		memset(&t, 0, sizeof(t));
+		t.step = 1;
+		switch (o.what) {
+		case LEND:
+			t.kr = pages_for(DEVICE_DMA_NO_BDF, 1, &b, NULL);
+			if (t.kr != KERN_SUCCESS)
+				break;
+			fill(b.va, MINE);
+			t.own = b.at;
+			t.region = b.region;
+			t.step = 2;
+			t.kr = cap_request(RESOURCE_DMA_BUFFER, b.region,
+					   CAP_OP_DMA_DEVICE_READ
+					   | CAP_OP_DMA_DEVICE_WRITE, 0, &cap);
+			if (t.kr == KERN_SUCCESS)
+				t.kr = cap_derive_for(&cap,
+						      CAP_OP_DMA_DEVICE_WRITE, 0,
+						      o.head.msgh_remote_port,
+						      &t.tok);
+			break;
+		case WITHDRAW_AND_FREE:
+			t.kr = cap_revoke(cap.cap_id);
+			if (t.kr != KERN_SUCCESS)
+				break;
+			t.step = 2;
+			/* fall through */
+		case FREE:
+			t.kr = device_dma_free(master, DEVICE_DMA_NO_BDF, b.kva,
+					       PAGE);
+			break;
+		default:
+			(void) task_terminate(mach_task_self());
+		}
+		tell(&o, &t);
+	}
+	return 0;
+}
+
 /* ---- a driver that dies ---- */
 
 static int
 drive(int number)
 {
-	mach_port_t	mine = MACH_PORT_NULL, sig = MACH_PORT_NULL;
+	mach_port_t	mine;
 	struct buffer	own = { NULL, 0, 0, 0 };
 	struct uros_cap	tok;
 	struct order	o;
@@ -342,19 +459,8 @@ drive(int number)
 	if (!find_the_edu())
 		return 0;	/* and the one that asks says so */
 	snprintf(name, sizeof(name), DRIVER_NAME, number);
-	if (mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE, &mine)
-	    != KERN_SUCCESS
-	    || urmach_netname_signature(&sig) != KERN_SUCCESS
-	    || netname_check_in(name_server_port, name, sig, mine)
-	       != NETNAME_SUCCESS) {
-		printf("dma_stop_test: driver %d has no name to be found by -- "
-		       "WRONG\n", number);
-		return 0;
-	}
-	memset(&o, 0, sizeof(o));
-	if (mach_msg(&o.head, MACH_RCV_MSG, 0, sizeof(o), mine,
-		     MACH_MSG_TIMEOUT_NONE, MACH_PORT_NULL) != MACH_MSG_SUCCESS
-	    || o.head.msgh_id != ORDER_MSG_ID)
+	mine = be_found_as(name);
+	if (mine == MACH_PORT_NULL || !next_order(mine, &o))
 		return 0;
 
 	memset(&t, 0, sizeof(t));
@@ -373,18 +479,12 @@ drive(int number)
 					       (char *)&o.tok, sizeof(o.tok),
 					       &target);
 	}
-	t.head.msgh_bits = MACH_MSGH_BITS(
-			MACH_MSGH_BITS_REMOTE(o.head.msgh_bits), 0);
-	t.head.msgh_size = offsetof(struct told, trailer);
-	t.head.msgh_remote_port = o.head.msgh_remote_port;
-	t.head.msgh_id = TOLD_MSG_ID;
 	t.kr = kr;
 	t.own = own.at;
 	t.began = now_ms();
 	if (kr == KERN_SUCCESS)
 		start(EDU_BUF, target, EDU_DMA_TO_RAM);
-	(void) mach_msg(&t.head, MACH_SEND_MSG, t.head.msgh_size, 0,
-			MACH_PORT_NULL, MACH_MSG_TIMEOUT_NONE, MACH_PORT_NULL);
+	tell(&o, &t);
 	if (o.what == AS_IT_IS_REVOKED)
 		rest(DIES_AFTER_MS);
 	(void) task_terminate(mach_task_self());
@@ -400,14 +500,14 @@ arm(int ok)
 	passed += ok != 0;
 }
 
-/* The next driver, and a port that hears of its death. */
+/* The next driver, or lender, and a port that hears of its death. */
 static mach_port_t
-find_a_driver(mach_port_t *death)
+find_the_next(const char *of_that_name, int *next, mach_port_t *death)
 {
 	mach_port_t	it = MACH_PORT_NULL, previous = MACH_PORT_NULL;
 	char		name[32];
 
-	snprintf(name, sizeof(name), DRIVER_NAME, next_driver++);
+	snprintf(name, sizeof(name), of_that_name, (*next)++);
 	if (netname_wait(name_server_port, name, &it) != KERN_SUCCESS
 	    || mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE,
 				  death) != KERN_SUCCESS
@@ -422,13 +522,40 @@ find_a_driver(mach_port_t *death)
 	return it;
 }
 
+/* An order sent, and the answer to it.  What a lender is told to lend it lends
+ * to the port the answer comes to, so that one is given a right to keep. */
+static int
+send_order(mach_port_t to, struct order *o, struct told *t)
+{
+	mach_port_t	reply = mach_reply_port();
+	kern_return_t	kr;
+
+	o->head.msgh_bits = MACH_MSGH_BITS(MACH_MSG_TYPE_COPY_SEND,
+					   MACH_MSG_TYPE_MAKE_SEND);
+	o->head.msgh_size = offsetof(struct order, trailer);
+	o->head.msgh_remote_port = to;
+	o->head.msgh_local_port = reply;
+	o->head.msgh_id = ORDER_MSG_ID;
+	memset(t, 0, sizeof(*t));
+	kr = mach_msg(&o->head, MACH_SEND_MSG, o->head.msgh_size, 0,
+		      MACH_PORT_NULL, MACH_MSG_TIMEOUT_NONE, MACH_PORT_NULL);
+	if (kr == MACH_MSG_SUCCESS && o->what != DIE)
+		kr = mach_msg(&t->head, MACH_RCV_MSG, 0, sizeof(*t), reply,
+			      MACH_MSG_TIMEOUT_NONE, MACH_PORT_NULL);
+	(void) mach_port_mod_refs(mach_task_self(), reply,
+				  MACH_PORT_RIGHT_RECEIVE, -1);
+	if (o->what == DIE)
+		return kr == MACH_MSG_SUCCESS;
+	return kr == MACH_MSG_SUCCESS && t->head.msgh_id == TOLD_MSG_ID
+	    && t->kr == KERN_SUCCESS;
+}
+
 /* An order to a driver, and what it says it has done of it.  `mine' is the
  * capability that what it is handed was derived from. */
 static int
 order(mach_port_t driver, uint32_t what, const struct buffer *lent,
       struct uros_cap *mine, struct told *t)
 {
-	mach_port_t	reply = mach_reply_port();
 	struct order	o;
 	kern_return_t	kr = KERN_SUCCESS;
 
@@ -450,21 +577,7 @@ order(mach_port_t driver, uint32_t what, const struct buffer *lent,
 	if (kr != KERN_SUCCESS)
 		return 0;
 	o.what = what;
-	o.head.msgh_bits = MACH_MSGH_BITS(MACH_MSG_TYPE_COPY_SEND,
-					  MACH_MSG_TYPE_MAKE_SEND_ONCE);
-	o.head.msgh_size = offsetof(struct order, trailer);
-	o.head.msgh_remote_port = driver;
-	o.head.msgh_local_port = reply;
-	o.head.msgh_id = ORDER_MSG_ID;
-	kr = mach_msg(&o.head, MACH_SEND_MSG, o.head.msgh_size, 0,
-		      MACH_PORT_NULL, MACH_MSG_TIMEOUT_NONE, MACH_PORT_NULL);
-	if (kr == MACH_MSG_SUCCESS)
-		kr = mach_msg(&t->head, MACH_RCV_MSG, 0, sizeof(*t), reply,
-			      MACH_MSG_TIMEOUT_NONE, MACH_PORT_NULL);
-	(void) mach_port_mod_refs(mach_task_self(), reply,
-				  MACH_PORT_RIGHT_RECEIVE, -1);
-	return kr == MACH_MSG_SUCCESS && t->head.msgh_id == TOLD_MSG_ID
-	    && t->kr == KERN_SUCCESS;
+	return send_order(driver, &o, t);
 }
 
 /* The driver's end, which the kernel tells once it has ended the driver's claims:
@@ -559,7 +672,7 @@ static int
 began(mach_port_t *death, uint32_t what, const struct buffer *lent,
       struct uros_cap *mine, struct told *t)
 {
-	mach_port_t	driver = find_a_driver(death);
+	mach_port_t	driver = find_the_next(DRIVER_NAME, &next_driver, death);
 
 	return driver != MACH_PORT_NULL && order(driver, what, lent, mine, t);
 }
@@ -789,6 +902,225 @@ asked_without_trust(natural_t confined, const struct uros_cap *last)
 	       "capability was given: 0x%x -- WRONG\n", kr);
 }
 
+/* ---- a page that was lent, and goes ---- */
+
+/* The device this task's, loaded; and, but for [8], where it is to be asked. */
+static kern_return_t
+take_it_loaded(struct uros_cap *tok, struct buffer *b, mach_port_t bell)
+{
+	natural_t	was = 0;
+	kern_return_t	kr = take_the_edu(tok, &was);
+
+	if (kr == KERN_SUCCESS)
+		kr = load(b);
+	if (kr == KERN_SUCCESS && bell != MACH_PORT_NULL)
+		kr = device_dma_lent_notify(master, edu, bell,
+					    MACH_MSG_TYPE_MAKE_SEND);
+	return kr;
+}
+
+/* And let go of: its own page first, which nobody may free after. */
+static void
+let_go_of_it(struct uros_cap *tok, struct buffer *b)
+{
+	(void) device_dma_free(master, edu, b->kva, PAGE);
+	(void) cap_revoke(tok->cap_id);
+}
+
+/* Whether a message has come to `bell' that says to ask, within `ms'. */
+static int
+rung(mach_port_t bell, int ms)
+{
+	struct {
+		mach_msg_header_t	head;
+		char			trailer[64];
+	} m;
+
+	memset(&m, 0, sizeof(m));
+	return mach_msg(&m.head, MACH_RCV_MSG | MACH_RCV_TIMEOUT, 0, sizeof(m),
+			bell, ms, MACH_PORT_NULL) == MACH_MSG_SUCCESS
+	    && m.head.msgh_id == DEVICE_DMA_LENT_MSGH_ID;
+}
+
+/*
+ * What this task owes as the device's driver, the transfer over: it is asked,
+ * the page is the one that waits, and it says that it is done with it, which is
+ * said once.  What did not go so, or null.
+ */
+static const char *
+answer_for(uint64_t region, mach_port_t bell)
+{
+	cap_u64_t	waits = 0;
+
+	if (!rung(bell, 1000))
+		return "nobody asked this task about it";
+	if (device_dma_lent_going(master, edu, 0, &waits) != KERN_SUCCESS
+	    || waits != region)
+		return "it is not the buffer that is said to wait";
+	if (device_dma_lent_done(master, edu, region) != KERN_SUCCESS)
+		return "the answer was refused";
+	if (device_dma_lent_done(master, edu, region) != KERN_INVALID_ADDRESS)
+		return "it was answered for twice";
+	if (device_dma_lent_going(master, edu, 0, &waits) != KERN_SUCCESS
+	    || waits != 0)
+		return "it waits still, answered for";
+	return NULL;
+}
+
+/* What became of a page that was lent, once its owner had let it go. */
+struct went {
+	int64_t			over;	/* after how long that was known, */
+	int64_t			had;	/* and it was this task's */
+	volatile uint8_t	*early;	/* while the device was at work, */
+	volatile uint8_t	*late;	/* or when it was done */
+	unsigned int		came;	/* of what was written there, changed */
+	const char		*amiss;
+	kern_return_t		kr;	/* it was not begun */
+};
+
+/*
+ * Once: a lender's page lent to the device, a transfer into it begun, and `end'
+ * said to the lender.  The page is looked for until the device writes; and then,
+ * not found, when it may be had: this task's answer given at `bell', or the
+ * claim let go of where there is none.
+ */
+static struct went
+lend_and_let_go(uint32_t end, natural_t confined, mach_port_t bell)
+{
+	static mach_port_t	lender, death;
+	struct went		w = { -1, -1, NULL, NULL, 0, NULL, KERN_FAILURE };
+	struct uros_cap		tok;
+	struct buffer		b;
+	struct order		o;
+	struct told		page, t;
+	vm_address_t		target = 0;
+	int64_t			began;
+	int			waits = confined == DEVICE_DMA_UNCONFINED;
+
+	while (bell != MACH_PORT_NULL && rung(bell, 0))
+		;		/* of a page before this one */
+	if (lender == MACH_PORT_NULL)
+		lender = find_the_next(LENDER_NAME, &next_lender, &death);
+	memset(&o, 0, sizeof(o));
+	o.what = LEND;
+	if (lender == MACH_PORT_NULL || !send_order(lender, &o, &page))
+		return w;
+	w.kr = take_it_loaded(&tok, &b, bell);
+	if (w.kr == KERN_SUCCESS)
+		w.kr = device_dma_map_foreign_op(master, edu, page.own,
+						 CAP_OP_DMA_DEVICE_WRITE,
+						 (char *)&page.tok,
+						 sizeof(page.tok), &target);
+	if (w.kr != KERN_SUCCESS)
+		return w;
+	began = now_ms();
+	start(EDU_BUF, target, EDU_DMA_TO_RAM);
+	o.what = end;
+	if (!send_order(lender, &o, &t)) {
+		w.kr = t.kr != KERN_SUCCESS ? t.kr : KERN_FAILURE;
+		return w;
+	}
+	w.over = (end == DIE ? hear_of_the_death(death) : now_ms()) - began;
+	if (end == DIE)
+		lender = MACH_PORT_NULL;
+	w.early = hunt(page.own, began + IN_TIME_MS);
+	if (w.early != NULL)
+		fill(w.early, AGAIN);
+	w.had = now_ms() - began;
+	rest_until(began + LONG_AFTER_MS);
+	(void) finish();
+	if (w.early != NULL)
+		w.came = not_by(w.early, AGAIN);
+	else if (waits && bell != MACH_PORT_NULL)
+		w.amiss = answer_for(page.region, bell);
+	/* The answer brings it back, with the claim still held. */
+	if (w.early == NULL && waits && bell != MACH_PORT_NULL && w.amiss == NULL)
+		w.late = hunt(page.own, now_ms() + COMES_BACK_MS);
+	let_go_of_it(&tok, &b);
+	if (w.early == NULL && waits && w.late == NULL && w.amiss == NULL) {
+		w.late = hunt(page.own, now_ms() + COMES_BACK_MS);
+		if (w.late != NULL && bell != MACH_PORT_NULL)
+			w.amiss = "that did not bring it back, the claim's end "
+				  "did";
+	}
+	return w;
+}
+
+/*
+ * [8] to [11].  Begun again with another page when it was known too late that this
+ * one had been let go, or it was had too late, for the device's 100 ms; and when
+ * it was not had at all, which happens to one that the kernel takes for itself --
+ * three times over it does not, and where nobody isolates the device that is
+ * WRONG.
+ */
+static void
+lent_page_goes(int arm_n, uint32_t end, natural_t confined, mach_port_t bell)
+{
+	struct went	w;
+	const char	*how = end == DIE ? "its owner dead"
+			     : end == FREE ? "freed by its owner"
+			     : "withdrawn and freed by its owner";
+	int		waits = confined == DEVICE_DMA_UNCONFINED;
+	int		n, ok, in_time = 0, seen = 0;
+
+	for (n = 0; n < DRIVERS_AN_ARM && !seen; n++) {
+		w = lend_and_let_go(end, confined, bell);
+		if (w.kr != KERN_SUCCESS) {
+			arm(0);
+			printf("dma_stop_test: [%d] no page was lent to the device "
+			       "and let go of: 0x%x -- WRONG\n", arm_n, w.kr);
+			return;
+		}
+		in_time = w.over >= 0 && w.over < IN_TIME_MS;
+		seen = in_time && (w.early != NULL ? w.had < IN_TIME_MS
+				   : w.late != NULL || w.amiss != NULL);
+	}
+	if (!seen && !(in_time && waits && w.early == NULL)) {
+		printf("dma_stop_test: [%d] NOT ASKED -- %s, of %d pages lent to the "
+		       "device none could be looked for within the %d ms it leaves: "
+		       "the last was let go after %lld\n", arm_n, how, n,
+		       IN_TIME_MS, (long long)w.over);
+		return;
+	}
+	if (w.early != NULL) {
+		ok = !waits && w.came == 0;
+		arm(ok);
+		printf("dma_stop_test: [%d] a page lent to the device, %s with a "
+		       "page under way into it, this task's after %lld ms: %u "
+		       "bytes of what it wrote there changed%s\n", arm_n, how,
+		       (long long)w.had, w.came, ok ? "" : " -- WRONG, it was "
+		       "given out with the device at work in it");
+		return;
+	}
+	ok = w.late != NULL && w.amiss == NULL;
+	arm(ok);
+	printf("dma_stop_test: [%d] a page lent to the device, %s in %lld ms with a "
+	       "page under way into it, nobody's until %s, and then this "
+	       "task's%s%s\n", arm_n, how, (long long)w.over,
+	       bell == MACH_PORT_NULL ? "the claim was over"
+	       : "this task had said that the device was done with it",
+	       ok ? "" : " -- WRONG, ", w.amiss != NULL ? w.amiss
+	       : w.late == NULL ? "it never came back, nor did two before it"
+	       : "");
+}
+
+static void
+lent_pages(natural_t confined)
+{
+	mach_port_t	bell = MACH_PORT_NULL;
+
+	if (mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE, &bell)
+	    != KERN_SUCCESS) {
+		arm(0);
+		printf("dma_stop_test: [9] no port to be asked at -- WRONG\n");
+		return;
+	}
+	lent_page_goes(8, FREE, confined, MACH_PORT_NULL);
+	lent_page_goes(9, FREE, confined, bell);
+	lent_page_goes(10, WITHDRAW_AND_FREE, confined, bell);
+	lent_page_goes(11, DIE, confined, bell);
+}
+
 static int
 check(void)
 {
@@ -815,6 +1147,7 @@ check(void)
 		}
 		had_again(confined, &last);
 		asked_without_trust(confined, &last);
+		lent_pages(confined);
 	}
 	printf("dma_stop_test: %d of %d arms passed%s\n", passed, asked,
 	       passed == asked ? "" : " -- WRONG");
@@ -827,16 +1160,18 @@ main(int argc, char **argv)
 	mach_port_t	hostp = MACH_PORT_NULL, wired = MACH_PORT_NULL;
 	mach_port_t	paged = MACH_PORT_NULL, security = MACH_PORT_NULL;
 	int		drives = argc > 2 && strcmp(argv[1], "driver") == 0;
+	int		lends = argc > 2 && strcmp(argv[1], "lender") == 0;
 
-	if (!drives)
+	if (!drives && !lends)
 		printf("dma_stop_test: started\n");
 	if (bootstrap_ports(bootstrap_port, &hostp, &master, &wired, &paged,
 			    &security) != KERN_SUCCESS
 	    || master == MACH_PORT_NULL) {
 		printf("dma_stop_test: no master device port -- WRONG\n");
-		if (!drives)
-			printf("dma_stop_test: 0 of 7 arms passed -- WRONG\n");
+		if (!drives && !lends)
+			printf("dma_stop_test: 0 of 11 arms passed -- WRONG\n");
 		return 0;
 	}
-	return drives ? drive(argv[2][0] - '0') : check();
+	return drives ? drive(argv[2][0] - '0')
+	     : lends ? lend(argv[2][0] - '0') : check();
 }
