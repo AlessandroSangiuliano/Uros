@@ -654,6 +654,12 @@ arm_one_terminate_in_exception(void)
  * not cover: the thread has to get out of the kernel through the return path
  * and be alive on the other side.  A machine that only ever killed the thread
  * it interrupted would pass arm one and fail this.
+ *
+ * The way back that this arm and the next ask is the system call's own, in
+ * syscall/entry.S, of a call that slept: it takes the thread's ASTs, and with
+ * them the abort and the stop.  From #771 to #1078 a receive that had slept went
+ * back by thread_exception_return(), and neither arm said anything of the other.
+ * Of a call that did not sleep it is arm seventy-one that asks (#1017).
  */
 static mach_port_t		arm_two_port;
 static volatile mach_port_t	arm_two_thread;
@@ -13376,6 +13382,117 @@ say_arm_times(void)
 	       "could not be read (#941)\n", total, unread);
 }
 
+/*
+ * ── Arm seventy-one: a thread that stops itself goes no further (#1017) ──
+ *
+ * thread_suspend() of the thread that calls it does not sleep: it counts the
+ * stop, leaves the thread an AST to take, and has its answer.  What stops the
+ * thread is its way back to ring 3, and by one that takes no AST it is in its
+ * program again, with nobody having resumed it, until an interrupt finds it
+ * there.  Arms two and three ask the same way back of a call that slept.
+ *
+ * The thread writes its turn before the call and after it.  Whoever resumes it
+ * looks first, and with the stop counted the second is still of the turn before.
+ * The count goes up inside the call and comes down here alone, after the look,
+ * so either of the two can be late by any time at any point.
+ */
+#define	ARM71_TURNS	20
+#define	ARM71_NAPS	2000
+
+static struct {
+	volatile mach_port_t	port;
+	volatile int		before;
+	volatile int		after;
+	volatile kern_return_t	kr;
+} arm71;
+
+static void *
+arm71_stops_itself(void *arg)
+{
+	kern_return_t	kr;
+	int		turn;
+
+	(void) arg;
+	arm71.port = mach_thread_self();
+	for (turn = 1; turn <= ARM71_TURNS; turn++) {
+		arm71.before = turn;
+		kr = thread_suspend(arm71.port);
+		arm71.after = turn;
+		if (kr != KERN_SUCCESS) {
+			arm71.kr = kr;
+			break;
+		}
+	}
+	return NULL;
+}
+
+/* How many stops the thread has counted once it is at `turn', or -1. */
+static int
+arm71_stopped(int turn)
+{
+	struct thread_basic_info	info;
+	mach_msg_type_number_t		n;
+	int				naps;
+
+	for (naps = 0; naps < ARM71_NAPS; naps++) {
+		n = THREAD_BASIC_INFO_COUNT;
+		if (arm71.before >= turn
+		    && thread_info(arm71.port, THREAD_BASIC_INFO,
+				   (thread_info_t) &info, &n) == KERN_SUCCESS
+		    && info.suspend_count > 0)
+			return info.suspend_count;
+		if (arm71.kr != KERN_SUCCESS)
+			return -1;
+		nap(1);
+	}
+	return -1;
+}
+
+static int
+arm_seventy_one_stops_itself(void)
+{
+	pthread_t	t;
+	int		turn, stops, naps, ok = 1;
+
+	if (pthread_create(&t, NULL, arm71_stops_itself, NULL) != 0) {
+		printf("act_test: [71] pthread_create failed — WRONG\n");
+		return 0;
+	}
+	for (turn = 1; ok && turn <= ARM71_TURNS; turn++) {
+		stops = arm71_stopped(turn);
+		if (stops < 0) {
+			printf("act_test: [71] turn %d of %d: a thread that "
+			       "suspends itself was not found suspended in %d "
+			       "naps, or was refused (0x%x) — WRONG\n", turn,
+			       ARM71_TURNS, ARM71_NAPS, arm71.kr);
+			ok = 0;
+		} else if (arm71.after >= turn || stops != 1) {
+			printf("act_test: [71] turn %d of %d: a thread that "
+			       "suspended itself was past the call, at turn %d, "
+			       "with %d stops counted and nobody having resumed "
+			       "it — WRONG (#1017)\n", turn, ARM71_TURNS,
+			       arm71.after, stops);
+			ok = 0;
+		} else
+			(void) thread_resume(arm71.port);
+	}
+	/* One that failed may have more stops counted, and more to count. */
+	for (naps = 0; !ok && naps < ARM71_NAPS
+	     && arm71.after < ARM71_TURNS && arm71.kr == KERN_SUCCESS; naps++) {
+		(void) thread_resume(arm71.port);
+		nap(1);
+	}
+	while (!ok && thread_resume(arm71.port) == KERN_SUCCESS)
+		continue;
+	(void) pthread_join(t, NULL);
+	(void) mach_port_deallocate(mach_task_self(), arm71.port);
+	if (ok)
+		printf("act_test: [71] a thread that suspended itself, %d times, "
+		       "was not past the call before it was resumed (#1017)\n",
+		       ARM71_TURNS);
+	return ok;
+}
+
 int
 main(int argc, char **argv)
 {
@@ -13398,6 +13515,8 @@ main(int argc, char **argv)
 	passed += arm_one_passed;
 	passed += timed(2, arm_two_abort_in_mach_msg);
 	passed += timed(3, arm_three_suspend_in_mach_msg);
+	arms++;		/* arm seventy-one, #1017: beside the two above */
+	passed += timed(71, arm_seventy_one_stops_itself);
 	passed += timed(4, arm_four_state_of_a_thread_in_a_trap);
 	passed += timed(5, arm_five_registers_a_trap_leaves);
 	passed += timed(7, arm_seven_suspend_in_page_faults);
