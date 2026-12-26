@@ -5,16 +5,15 @@ Run: --iommu intel --switch --entry 16 600 -smp 1
 Expect: pci_apart_test: \[7\] .* -- WRONG, still mastering the bus with no holder
 
 diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
-index 209622dee..7d00eff72 100644
+index 9e97cecf2..49557719d 100644
 --- a/uros/src/mach_kernel/device/device_master.c
 +++ b/uros/src/mach_kernel/device/device_master.c
-@@ -6038,8 +6038,7 @@ claim_end_finish(unsigned int i, natural_t bdf, task_t holder)
- 	 * #1179: nor what it sends into the domain itself, where another that
- 	 * shares its id has a driver still: that one's buffers stay in it.
+@@ -6230,7 +6230,7 @@ claim_end_finish(unsigned int i, natural_t bdf, task_t holder)
+ 	 * on with what it had been told: a disk asked for a megabyte wrote it,
+ 	 * whoever had been given the memory since.
  	 */
--	if (!device_md_dma_apart(bdf, bdf))
--		cfg_bus_master_off(bdf);
-+	(void)cfg_bus_master_off;
+-	if (device_unpoliced(bdf) || !device_md_dma_apart(bdf, bdf))
++	if (device_unpoliced(bdf))
+ 		stopped = device_stop(bdf);
  
  	mutex_lock(&device_table_lock);
- 	out = device_leaves_its_domain_locked(bdf);

@@ -1,9 +1,9 @@
 Kind: ablation
 Issue: #677
-Takes out: the boot without -i turning off an AMD engine it finds on -- each one is counted and left on, its device table a predecessor's
-Run: --iommu amd --entry 0 300 -smp 1
+Takes out: the boot that turns none on turning off an AMD engine it finds on -- each one is counted and left on, its device table a predecessor's
+Run: --iommu amd --entry 83 300 -smp 1
 Over: 677-widen-amd-left-on.patch
-Expect: no -i: interrupt remapping still ON in [0-9]+ engine\(s\) — WRONG
+Expect: no interrupt is remapped: the engines' remapping still ON in [0-9]+ engine\(s\) — WRONG
 
 diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu_amd.c b/uros/src/mach_kernel/x86_64/cpu/iommu_amd.c
 index 7bd64e06d..1390ff78b 100644

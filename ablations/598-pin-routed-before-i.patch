@@ -1,21 +1,21 @@
 Kind: ablation
 Issue: #598
-Takes out: the boot's order -- the I/O APIC's last pin is given a vector before -i, still masked, as a pin routed too early would be
+Takes out: the boot's order -- the I/O APIC's last pin is given a vector before remapping, still masked, as a pin routed too early would be
 Run: --iommu intel --entry 36 600 -smp 1
 Accel: tcg
 Note: under TCG only, until #1133.  Under KVM the plain intel-iommu keeps the host's full irqchip and remaps nothing (run-x86_64.sh, #659): the boot says "interrupt remapping: firmware says no" and builds no remapping table, so what this takes out is never reached and both arms pass there -- caught under TCG and not under KVM in every giro that asked both
-Expect: interrupt remapping COULD NOT BE TURNED ON — WRONG, a pin was routed before -i
+Expect: interrupt remapping COULD NOT BE TURNED ON — WRONG, a pin was routed before remapping
 
 diff --git a/uros/src/mach_kernel/x86_64/boot/boot_c.c b/uros/src/mach_kernel/x86_64/boot/boot_c.c
-index b68768cbe..183b46ba1 100644
+index 4dae4a133..645cffbc4 100644
 --- a/uros/src/mach_kernel/x86_64/boot/boot_c.c
 +++ b/uros/src/mach_kernel/x86_64/boot/boot_c.c
-@@ -8110,6 +8110,8 @@ static void iommu_selftest(void)
+@@ -8978,6 +8978,8 @@ static void iommu_selftest(void)
  			}
  		}
  
 +		ioapic_set_vector(ioapic_first_gsi() + ioapic_pin_count() - 1,
 +				  0x30);
  		/*
- 		 * #598 phase 4: interrupt remapping, only if asked, and after
- 		 * translation, so that a queue -I started is the one it uses.
+ 		 * #598 phase 4: interrupt remapping, after translation, so that
+ 		 * a queue translation started is the one it uses.

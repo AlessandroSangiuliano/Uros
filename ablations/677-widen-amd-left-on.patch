@@ -1,6 +1,6 @@
 Kind: widen
 Issue: #677
-Holds open: an AMD engine a predecessor left on -- each engine is pointed at this kernel's device table and turned on just before the boot without -i looks, as a firmware that ran one would leave it
+Holds open: an AMD engine a predecessor left on -- each engine is pointed at this kernel's device table and turned on just before a boot that turns none on looks, as a firmware that ran one would leave it
 Run: --iommu amd --entry 0 300 -smp 1
 Premise: 677-widen: engine [0-9]+ turned on as a predecessor would leave it
 

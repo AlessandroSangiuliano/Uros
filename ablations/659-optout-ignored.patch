@@ -6,14 +6,15 @@ Over: 659-dmar-opts-out.patch
 Expect: local apic in x2APIC mode, turned on by -2
 
 diff --git a/uros/src/mach_kernel/x86_64/cpu/lapic.c b/uros/src/mach_kernel/x86_64/cpu/lapic.c
+index eaf97c35b..e4cd73cc2 100644
 --- a/uros/src/mach_kernel/x86_64/cpu/lapic.c
 +++ b/uros/src/mach_kernel/x86_64/cpu/lapic.c
-@@ -200,8 +200,6 @@
+@@ -213,8 +213,6 @@ void lapic_plan_mode(void)
  	cpuid(1, &a, &b, &c, &d);
  	if (!(c & (1U << 21)))
  		lapic_mode_reached = LAPIC_MODE_X2APIC_ABSENT;
 -	else if (iommu_x2apic_discouraged())
 -		lapic_mode_reached = LAPIC_MODE_X2APIC_OPTED_OUT;
  	else if (!(c & (1U << 31))
- 		 && !(boot_flag('i') && iommu_can_remap_x2apic()))
+ 		 && !(iommu_interrupts_wanted() && iommu_can_remap_x2apic()))
  		lapic_mode_reached = LAPIC_MODE_X2APIC_NOT_ON_METAL;

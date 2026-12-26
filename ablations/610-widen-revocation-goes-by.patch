@@ -7,10 +7,10 @@ Premise: 610-widen-revocation-goes-by: a buffer lent to 0:0\.0 goes on once its 
 Note: dma_reclaim_test's [13] and [14]; the second's revocation is the deadline's own, which leaves no mark in the kernel's table (#974)
 
 diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
-index 42508b57a..287b80685 100644
+index 9e97cecf2..a5372bec2 100644
 --- a/uros/src/mach_kernel/device/device_master.c
 +++ b/uros/src/mach_kernel/device/device_master.c
-@@ -124,6 +124,26 @@ static void	dma_slot_retired(struct urmach_rcu_head *h);
+@@ -125,6 +125,26 @@ static void	dma_slot_retired(struct urmach_rcu_head *h);
  
  /* #610: how a claim ends, beside device_master_cap_revoked(). */
  static void	claim_wait_locked(natural_t bdf);
@@ -34,10 +34,10 @@ index 42508b57a..287b80685 100644
 +	       : "once its capability is revoked");
 +}
 +
- static int	device_leaves_its_domain_locked(natural_t bdf);
- 
- /* ================================================================
-@@ -4967,6 +4987,10 @@ dma_map_foreign_pages(
+ static int	device_unpoliced(natural_t bdf);
+ static int	device_stop(natural_t bdf);
+ static void	regions_keep_locked(natural_t bdf);
+@@ -5280,6 +5300,10 @@ dma_map_foreign_pages(
  	kr = cap_check_in_kernel(&cap, RESOURCE_DMA_BUFFER, 0, cap.resource_id);
  	if (kr != KERN_SUCCESS)
  		return kr;
@@ -48,7 +48,7 @@ index 42508b57a..287b80685 100644
  	rid = cap.resource_id;
  	t2 = urmach_tsc();
  
-@@ -5517,6 +5541,11 @@ ds_master_device_claim(
+@@ -5938,6 +5962,11 @@ ds_master_device_claim(
  	if (bdf != DEVICE_BDF_BUS)
  		measure_regions(&fresh, bdf);
  
@@ -60,7 +60,7 @@ index 42508b57a..287b80685 100644
  	task_reference(me);
  
  	/*
-@@ -5945,6 +5974,10 @@ device_master_cap_revoked(uint64_t cap_id)
+@@ -6473,6 +6502,10 @@ device_master_cap_revoked(uint64_t cap_id)
  
  		claim_end_finish(i, bdf, holder);		/* #610 */
  	}

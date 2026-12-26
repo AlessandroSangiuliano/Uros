@@ -1,6 +1,6 @@
 Kind: widen
 Issue: #659
-Holds open: an engine a firmware left remapping -- this kernel's own -i sequence turns remapping on in every Intel engine just before the boot without -i looks, and its bookkeeping is reset, as if someone else had -- so that the boot without -i finds IRES set, which QEMU never leaves
+Holds open: an engine a firmware left remapping -- this kernel's own sequence turns remapping on in every Intel engine just before a boot that is not to remap looks, and its bookkeeping is reset, as if someone else had -- so that the boot without -i finds IRES set, which QEMU never leaves
 Run: --iommu intel-eim --entry 0 300 -smp 1
 Premise: none -- a condition it puts in place on every boot it runs in, not a window that a boot may or may not meet
 

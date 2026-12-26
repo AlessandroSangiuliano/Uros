@@ -1,19 +1,19 @@
 Kind: ablation
 Issue: #684
-Takes out: isolation asked for -- iommu_can_isolate() asks translating alone again, as before 0e3b4589, so an AMD boot whose -i turned the engine on confines every device at its driver's first DMA allocation, though -I was not given
+Takes out: isolation asked for -- iommu_open_why() asks translating alone again, as before 0e3b4589, so an AMD boot whose engine is on to remap interrupts alone confines every device at its driver's first DMA allocation, though iommu= took that back
 Run: --iommu amd-xt --entry 37 300
-Expect: a device could be confined to what it is granted: yes — WRONG, isolation is -I's and -I was not given \(#684\)
+Expect: UrMach x86-64: dma isolation IS ON, WRONG — iommu= took it back \(#684\)
 
 diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu.c b/uros/src/mach_kernel/x86_64/cpu/iommu.c
-index 70ff67184..364d9c547 100644
+index 362bcaf96..38eae812d 100644
 --- a/uros/src/mach_kernel/x86_64/cpu/iommu.c
 +++ b/uros/src/mach_kernel/x86_64/cpu/iommu.c
-@@ -2977,7 +2977,7 @@ int iommu_can_isolate(void)
- 	 * engine on with every device passing through, and that is not a
- 	 * request to confine anything.
+@@ -4155,7 +4155,7 @@ const char *iommu_open_why(void)
+ 	 * interrupts turns the engine on with every device passing through,
+ 	 * and that is not a request to confine anything.
  	 */
--	if (!translating || !translation_asked)
-+	if (!translating)
- 		return 0;
- 
- 	/*
+-	if (!translating || !translation_asked) {
++	if (!translating) {
+ 		if (!iommu_dma_wanted())
+ 			return iommu_interrupts_wanted()
+ 			       ? "iommu=interrupts asked for it"

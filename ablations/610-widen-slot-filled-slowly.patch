@@ -6,19 +6,19 @@ Premise: irq_claim_test: \[22\] the card's message-signalled slot, asked for as 
 Note: irq_claim_test's [22] revokes the claim's capability once its second thread is blocked in its call, which here is the wait before the lock
 
 diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
-index 4bd5be5ce..2d2e10f54 100644
+index 9e97cecf2..95ec62dd0 100644
 --- a/uros/src/mach_kernel/device/device_master.c
 +++ b/uros/src/mach_kernel/device/device_master.c
-@@ -124,6 +124,8 @@ static void	dma_slot_retired(struct urmach_rcu_head *h);
+@@ -125,6 +125,8 @@ static void	dma_slot_retired(struct urmach_rcu_head *h);
  
  /* #610: how a claim ends, beside device_master_cap_revoked(). */
  static void	claim_wait_locked(natural_t bdf);
 +/* 610-widen-slot-filled-slowly */
 +static volatile int claim_end_waits, slot_being_filled;
- static int	device_leaves_its_domain_locked(natural_t bdf);
- 
- /* ================================================================
-@@ -1514,6 +1516,7 @@ ds_master_device_msi_register(
+ static int	device_unpoliced(natural_t bdf);
+ static int	device_stop(natural_t bdf);
+ static void	regions_keep_locked(natural_t bdf);
+@@ -1738,6 +1740,7 @@ ds_master_device_msi_register(
  	kern_return_t	kr;
  	spl_t		s;
  	unsigned int	slot = 0;
@@ -26,7 +26,7 @@ index 4bd5be5ce..2d2e10f54 100644
  
  	kr = check_driver_port(master_port);
  	if (kr != KERN_SUCCESS)
-@@ -1546,6 +1549,20 @@ ds_master_device_msi_register(
+@@ -1770,6 +1773,20 @@ ds_master_device_msi_register(
  
  	irq_forward_thread_start();
  
@@ -47,7 +47,7 @@ index 4bd5be5ce..2d2e10f54 100644
  	/*
  	 * Under irq_forward_lock from the allocation on (#599): the machine's
  	 * slot counter (x86-64's msi_next) is a read and an increment, and two
-@@ -1562,6 +1579,24 @@ ds_master_device_msi_register(
+@@ -1786,6 +1803,24 @@ ds_master_device_msi_register(
  		return KERN_NO_ACCESS;
  	}
  
@@ -72,7 +72,7 @@ index 4bd5be5ce..2d2e10f54 100644
  	/*
  	 * #590: the machine's answer, as it gives it.  KERN_NOT_SUPPORTED is a
  	 * device with no message-signalled interrupt and nothing else, the one
-@@ -6012,6 +6047,23 @@ device_master_cap_revoked(uint64_t cap_id)
+@@ -6438,6 +6473,23 @@ device_master_cap_revoked(uint64_t cap_id)
  			continue;
  		}
  		bdf = device_claim[i].bdf;

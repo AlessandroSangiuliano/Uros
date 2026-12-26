@@ -1,10 +1,10 @@
 Kind: ablation
 Issue: #683
 Over: 683-widen-dma-remap-opt-out.patch
-Takes out: honouring the DMAR's DMA_REMAP_OPT_OUT under -I -- iommu_translation_declined() no longer names it, so -I turns translation on whatever the firmware asks, as before 04959813
+Takes out: honouring the DMAR's DMA_REMAP_OPT_OUT -- iommu_translation_declined() no longer names it, so translation is turned on whatever the firmware asks, as before 04959813
 Run: --iommu intel --entry 16 300 -smp 1
-Expect: -I given: translation IS ON
-Note: the ablated boot passes its harness -- translation on is no failure in itself -- and what tells it is this line, which the fixed arm, declining -I, never prints
+Expect: UrMach x86-64:   translation IS ON
+Note: the ablated boot passes its harness -- translation on is no failure in itself -- and what tells it is this line, which the fixed arm, declining translation, never prints
 
 diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu.c b/uros/src/mach_kernel/x86_64/cpu/iommu.c
 index a28549bca..4d6cf7114 100644

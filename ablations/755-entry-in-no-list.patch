@@ -8,11 +8,11 @@ Expect: merge-test: lists: entry [0-9]+ is in grub.cfg and in neither list .*a p
 Note: -L boots nothing, so one accelerator says all of it. The Expect names the entry by its title, not its number: an entry appended to grub.cfg after this one moves the number, not the title -- and stops the patch applying, which is when to look at it again.
 
 diff --git a/uros/src/mach_kernel/x86_64/boot/grub.cfg b/uros/src/mach_kernel/x86_64/boot/grub.cfg
-index 0d30fbbfe..eff3fc9e5 100644
+index 313e00131..35ad61cd0 100644
 --- a/uros/src/mach_kernel/x86_64/boot/grub.cfg
 +++ b/uros/src/mach_kernel/x86_64/boot/grub.cfg
-@@ -1092,3 +1092,12 @@ menuentry "UrMach x86-64 (timebase=hpet32: the clocks read from the HPET as a 32
- 	module2 /boot/boot_probe boot_probe
+@@ -1129,3 +1129,12 @@ menuentry "UrMach x86-64 (bootstrap -f stop.conf, iommu=off: a claim ends with i
+ 	module2 /boot/bootstrap.bundle bootstrap.bundle
  	boot
  }
 +
