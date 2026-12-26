@@ -2,7 +2,7 @@ Kind: ablation
 Issue: #934
 Takes out: the report of a stop -- a stopped child is never unreported, so WUNTRACED waits on: musl_test's [37] must see its first wait, for raise(SIGTSTP)'s stop, not return in its 60 s
 Run: --entry 14 600 -smp 4
-Expect: musl_test: \[37\] WRONG -- .*the waits did not end in 60 s
+Expect: musl_test: \[37\] WRONG -- .*the wait for SIGTSTP's stop did not end in 60 s
 
 diff --git a/uros/src/servers/proc_server/proc_main.c b/uros/src/servers/proc_server/proc_main.c
 index 321b3d9c..63601419 100644

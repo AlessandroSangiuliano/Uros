@@ -1,0 +1,58 @@
+Kind: widen
+Issue: #1166
+Holds open: the parent of a child that goes on without it -- back 300 ms late to wait for the first continue of [37]'s child and of [46]'s, and 400 ms late to ask [35]'s and [48]'s with WNOHANG, as behind the turns of others at one processor, or when the host has taken it.  A child that stops itself again meanwhile takes the place of the continue, which its parent then waits for for good, and one that ends is not there running: the line of #1166, once in the 6688 boots of a merge test (18/12), and [46]'s on 29/11.  On a good tree the child waits to be told
+Run: --entry 14 600 -smp 1
+Premise: widen-1166: held the parent of \[37\]'s child 300 ms
+
+diff --git a/uros/src/tests/musl_test/musl_test.c b/uros/src/tests/musl_test/musl_test.c
+--- a/uros/src/tests/musl_test/musl_test.c
++++ b/uros/src/tests/musl_test/musl_test.c
+@@ -2821,6 +2821,16 @@ tell(int fd)
+ 	(void)write(fd, "x", 1);
+ }
+ 
++/* 1166 widen: the parent of an arm's child, back late, as behind another
++ * thread's turn or when the host has taken the processor. */
++static void
++parent_late(int arm, int ms)
++{
++	nap_ms(ms);
++	printf("widen-1166: held the parent of [%d]'s child %d ms\n", arm, ms);
++	(void)fflush(stdout);
++}
++
+ /* A child that waits to be killed, in short naps, and exits UNTOLD if nothing
+  * has ended it in as many of them, so that an arm whose kill went nowhere
+  * still ends well within its bound. */
+@@ -2966,6 +2976,7 @@ arm_wait_nohang(void)
+ 		(void)told(p[0]);
+ 		_exit(7);
+ 	}
++	parent_late(35, 400);			/* 1166 widen */
+ 	(void)clock_gettime(CLOCK_MONOTONIC, &t0);
+ 	first = waitpid(pid, &st, WNOHANG);
+ 	(void)clock_gettime(CLOCK_MONOTONIC, &t1);
+@@ -3136,6 +3147,7 @@ wait_stops_run(void)
+ 	r2 = waitpid(c, &s2, WUNTRACED | WNOHANG);
+ 	step('2');
+ 	(void)kill(c, SIGCONT);
++	parent_late(37, 300);			/* 1166 widen */
+ 	r3 = waitpid(c, &s3, WCONTINUED);
+ 	step('3');
+ 	tell(p[1]);				/* #1166: it may stop again */
+@@ -3640,6 +3652,7 @@ wait_tty_stops_run(void)
+ 	r1 = waitpid(c, &s1, WUNTRACED);
+ 	step('1');
+ 	(void)kill(c, SIGCONT);
++	parent_late(46, 300);			/* 1166 widen */
+ 	r2 = waitpid(c, &s2, WCONTINUED);
+ 	step('2');
+ 	tell(p[1]);				/* #1166: it may stop again */
+@@ -3886,6 +3899,7 @@ wait_group_nohang_run(void)
+ 	if (b < 0 || c < 0)
+ 		return fork_refused_status();
+ 	(void)setpgid(b, a);			/* as a shell does */
++	parent_late(48, 400);			/* 1166 widen */
+ 	r0g = waitpid(-a, NULL, WNOHANG);
+ 	r0o = waitpid(0, NULL, WNOHANG);
+ 	tell(pa[1]);

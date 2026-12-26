@@ -2,7 +2,7 @@ Kind: ablation
 Issue: #934
 Takes out: killpg()'s marked stop -- the group's tasks are suspended bare, as they were: musl_test's [37] must see its wait for killpg()'s stop not return in its 60 s
 Run: --entry 14 600 -smp 4
-Expect: musl_test: \[37\] WRONG -- .*the waits did not end in 60 s
+Expect: musl_test: \[37\] WRONG -- .*the wait for killpg\(\)'s stop did not end in 60 s
 
 diff --git a/uros/src/servers/proc_server/proc_main.c b/uros/src/servers/proc_server/proc_main.c
 index 321b3d9c..dab6523a 100644

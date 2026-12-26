@@ -10,20 +10,20 @@ Expect: act_test: \[62\] round [0-9]+: .* WRONG \(#1192\)
 diff --git a/uros/src/mach_kernel/kern/sched_prim.c b/uros/src/mach_kernel/kern/sched_prim.c
 --- a/uros/src/mach_kernel/kern/sched_prim.c
 +++ b/uros/src/mach_kernel/kern/sched_prim.c
-@@ -1138,8 +1138,7 @@ wake_lock_two(
- 	thread_t	b)
+@@ -1142,8 +1142,7 @@ wake_lock_two(
  {
  	assert(a != b);
+ 	stops[cpu_number()] = b;	/* 1192-widen-stop-marks */
 -	wake_lock(a < b ? a : b);
 -	wake_lock(a < b ? b : a);
 +	wake_lock(b);
  }
  
  static void
-@@ -1147,7 +1146,6 @@ wake_unlock_two(
- 	thread_t	a,
+@@ -1152,7 +1151,6 @@ wake_unlock_two(
  	thread_t	b)
  {
+ 	stops[cpu_number()] = THREAD_NULL;	/* 1192-widen-stop-marks */
 -	wake_unlock(a);
  	wake_unlock(b);
  }

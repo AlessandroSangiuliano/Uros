@@ -1,8 +1,8 @@
 Kind: ablation
 Issue: #934
-Takes out: kill() of a process group -- kill(-group) goes to proc_kill() as a pid, and reaches nobody: musl_test's [37] must see its wait for killpg()'s stop not return in its 60 s
+Takes out: kill() of a process group -- kill(-group) goes to proc_kill() as a pid, and reaches nobody: musl_test's [37] must see its wait for killpg()'s stop answered with the end of its child, which nothing stopped or killed
 Run: --entry 14 600 -smp 4
-Expect: musl_test: \[37\] WRONG -- .*the waits did not end in 60 s
+Expect: musl_test: \[37\] WRONG -- .*killpg\(\)'s stop or the kill NOT reported
 
 diff --git a/uros/src/lib/libposix-uros/handlers.c b/uros/src/lib/libposix-uros/handlers.c
 index 0ce88e43..50976319 100644

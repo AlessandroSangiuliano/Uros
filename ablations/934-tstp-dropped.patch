@@ -1,8 +1,8 @@
 Kind: ablation
 Issue: #934
-Takes out: a stop signal's default action -- the signal thread drops SIGTSTP, SIGTTIN and SIGTTOU, as it did: musl_test's [37] must see its wait for raise(SIGTSTP)'s stop not return in its 60 s
+Takes out: a stop signal's default action -- the signal thread drops SIGTSTP, SIGTTIN and SIGTTOU, as it did: musl_test's [37] must see its wait for raise(SIGTSTP)'s stop answered with the end of its child, which did not stop and was never told to go on
 Run: --entry 14 600 -smp 4
-Expect: musl_test: \[37\] WRONG -- .*the waits did not end in 60 s
+Expect: musl_test: \[37\] WRONG -- .*SIGTSTP's stop NOT reported as one
 
 diff --git a/uros/src/lib/libposix-uros/signals.c b/uros/src/lib/libposix-uros/signals.c
 index 30144e11d..0b73b77b3 100644

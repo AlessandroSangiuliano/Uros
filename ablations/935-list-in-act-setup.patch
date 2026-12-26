@@ -1,9 +1,9 @@
 Kind: ablation
 Issue: #935
 Over: 935-widen-create-listed.patch
-Takes out: the move -- act_setup() lists the thread on its task before the thread is whole, as act_create() did, and thread_create_in() does not; the widen holds it so for 2 ms, in which act_test [54]'s task_terminate() finds it and sets it going, with no processor set yet
+Takes out: the move -- act_setup() lists the thread on its task before the thread is whole, as act_create() did, and thread_create_in() does not; the widen holds it so for 2 ms, in which act_test [54]'s task_terminate() finds it and sets it going, with no processor set yet, or finds it freed, its maker refused: either way the kernel stops under task_terminate()
 Run: --entry 14 300 -smp 4
-Expect: <thread_unstop\+0x[0-9a-f]+>
+Expect: <task_terminate\+0x[0-9a-f]+>
 
 diff --git a/uros/src/mach_kernel/kern/thread.c b/uros/src/mach_kernel/kern/thread.c
 --- a/uros/src/mach_kernel/kern/thread.c
