@@ -1,6 +1,6 @@
 Kind: widen
 Issue: #1192
-Holds open: what lies between thread_stop()'s look at the marks of the two threads, its own and its target's, and the mark it sets, until some processor is there to stop this thread in its turn, 500 naps of 1 us at most -- with the wake locks of both held, so that on a good tree neither mark can come between.  It held 20 us before, and one boot of two under KVM on a machine's slower cores went by without two threads meeting: one that has just been let go takes longer than that to run again
+Holds open: what lies between thread_stop()'s look at the marks of the two threads, its own and its target's, and the mark it sets, until some processor is there to stop this thread in its turn, 500 naps of 1 us at most, and 5 us more -- with the wake locks of both held, so that on a good tree neither mark can come between.  It held 20 us before, and one boot of two under KVM on a machine's slower cores went by without two threads meeting: one that has just been let go takes longer than that to run again
 Run: --entry 14 600 -smp 4
 Premise: none -- its hold is on the path of every stop, and act_test's own lines say that threads were stopped
 
@@ -41,13 +41,15 @@ diff --git a/uros/src/mach_kernel/kern/sched_prim.c b/uros/src/mach_kernel/kern/
  
  	wake_lock_two(self, thread);
  
-@@ -1211,6 +1217,17 @@ thread_stop( thread_t thread )
+@@ -1211,6 +1217,20 @@ thread_stop( thread_t thread )
  		s = splsched();
  		wake_lock_two(self, thread);
  	}
 +	/*
 +	 * 1192-widen-stop-marks: both looked at, none marked yet.  Go on when
-+	 * some processor is here to stop this thread in its turn.
++	 * some processor is here to stop this thread in its turn, and a little
++	 * after: if it has no lock of this one's to wait for, it has looked by
++	 * then too, and marks as this one does.
 +	 */
 +	for (naps = 0; naps < 500; naps++) {
 +		for (cpu = 0; cpu < NCPUS && stops[cpu] != self; cpu++)
@@ -56,6 +58,7 @@ diff --git a/uros/src/mach_kernel/kern/sched_prim.c b/uros/src/mach_kernel/kern/
 +			break;
 +		delay(1);
 +	}
++	delay(5);
  	thread_lock(thread);
  	thread->state |= TH_SUSP;
  	thread_unlock(thread);
