@@ -1,0 +1,18 @@
+Kind: ablation
+Issue: #1199
+Takes out: the trap's giving back the right to a supply's reply when the supply is refused for its arguments -- the port has a sender for good
+Run: --entry 14 600 -smp 4
+Expect: act_test: \[70\] a page with a lock that is none, by trap, .* WRONG \(#1199\)
+
+diff --git a/uros/src/mach_kernel/kern/ipc_mig.c b/uros/src/mach_kernel/kern/ipc_mig.c
+--- a/uros/src/mach_kernel/kern/ipc_mig.c
++++ b/uros/src/mach_kernel/kern/ipc_mig.c
+@@ -3590,8 +3590,6 @@ syscall_memory_object_data_supply(
+ 	if (result != KERN_SUCCESS) {
+ 		/* #1199: refused, and neither the data nor the right used */
+ 		vm_map_copy_discard(copy);
+-		if (IP_VALID(reply_to))
+-			ipc_port_release_send(reply_to);
+ 	} else {
+ 		if (dataDealloc) {
+ 			(void) vm_deallocate(current_map(), data, data_cnt);

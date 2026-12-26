@@ -1,0 +1,27 @@
+Kind: ablation
+Issue: #1199
+Over: 1199-widen-server-ends-unasked.patch
+Takes out: bootstrap's going on when a server's first thread will not resume -- its task has ended, and the boot stops for it
+Run: --entry 14 600 -smp 4
+Expect: thread_resume 0x[0-9a-f]+
+
+diff --git a/uros/src/servers/bootstrap/bootstrap.c b/uros/src/servers/bootstrap/bootstrap.c
+--- a/uros/src/servers/bootstrap/bootstrap.c
++++ b/uros/src/servers/bootstrap/bootstrap.c
+@@ -1577,14 +1577,8 @@ main(int argc, char **argv)
+ 	     * Start up the thread
+ 	     */
+ 	    kr = thread_resume(user_thread);
+-	    if (kr != KERN_SUCCESS) {
+-		/* Its death notice comes, and ends the wait below (#1199). */
+-		BOOTSTRAP_IO_LOCK();
+-		printf("%s: '%s' not started (0x%x): ended\n",
+-		       program_name, sp->server_name, kr);
+-		BOOTSTRAP_IO_UNLOCK();
+-		(void) task_terminate(sp->task_port);
+-	    }
++	    if (kr != KERN_SUCCESS)
++		panic("thread_resume 0x%x", kr);
+ 
+ 	    /*
+ 	     * If we are supposed to wait for this server to start up, wait

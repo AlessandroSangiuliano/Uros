@@ -1,0 +1,18 @@
+Kind: ablation
+Issue: #1199
+Takes out: memory_object_data_supply()'s success once its reply has gone -- the reply has used its right, and the caller, told of an error, gives it back again
+Run: --entry 14 600 -smp 4
+Expect: act_test: \[70\] the same page again, by trap, .* WRONG \(#1199\)
+Expect: Assertion .*ip_srights > 0
+
+diff --git a/uros/src/mach_kernel/vm/memory_object.c b/uros/src/mach_kernel/vm/memory_object.c
+--- a/uros/src/mach_kernel/vm/memory_object.c
++++ b/uros/src/mach_kernel/vm/memory_object.c
+@@ -633,7 +633,6 @@ memory_object_data_supply(
+ 		 * caller give back the right again, and the data, which it
+ 		 * does when a supply is refused.
+ 		 */
+-		result = KERN_SUCCESS;
+ 	}
+ 	else
+ 		vm_object_unlock(object);

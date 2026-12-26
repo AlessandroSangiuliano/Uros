@@ -1,0 +1,19 @@
+Kind: ablation
+Issue: #1199
+Takes out: vm_map_copyin_page_list_cont()'s look at its result before it looks at the copy -- there is none when the pages are not all there, and it is VM_MAP_COPY_NULL here, where it was whatever the caller had, so that the boot ends the same way each time
+Run: --entry 14 600 -smp 4
+Expect: UrMach x86-64: trap page fault \(vector
+
+diff --git a/uros/src/mach_kernel/vm/vm_map.c b/uros/src/mach_kernel/vm/vm_map.c
+--- a/uros/src/mach_kernel/vm/vm_map.c
++++ b/uros/src/mach_kernel/vm/vm_map.c
+@@ -5727,7 +5727,8 @@ vm_map_copyin_page_list_cont(
+ 				    cont_args->destroy_addr +
+ 							cont_args->destroy_len,
+ 				    VM_MAP_NO_FLAGS);
+-		} else if (src_destroy &&
++		}
++		if (src_destroy &&
+ 		    (cont_args->options & VM_MAP_COPYIN_OPT_STEAL_PAGES) &&
+ 		    vm_map_copy_has_cont(*copy_result)) {
+ 			    vm_map_copyin_args_t	new_args;

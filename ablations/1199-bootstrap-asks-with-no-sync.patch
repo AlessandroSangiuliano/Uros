@@ -1,0 +1,19 @@
+Kind: ablation
+Issue: #1199
+Over: 1199-widen-server-ends-unasked.patch
+Takes out: the sync of bootstrap's request for a server's death -- the kernel refuses it for a server that has ended by then, and bootstrap stops the boot for it
+Run: --entry 14 600 -smp 4
+Expect: request_notification [0-9]+
+
+diff --git a/uros/src/servers/bootstrap/bootstrap.c b/uros/src/servers/bootstrap/bootstrap.c
+--- a/uros/src/servers/bootstrap/bootstrap.c
++++ b/uros/src/servers/bootstrap/bootstrap.c
+@@ -1566,7 +1566,7 @@ main(int argc, char **argv)
+ 	    kr = mach_port_request_notification(bootstrap_self,
+ 						sp->task_port,
+ 						MACH_NOTIFY_DEAD_NAME,
+-						TRUE,
++						0,
+ 						bootstrap_notification_port,
+ 						MACH_MSG_TYPE_MAKE_SEND_ONCE,
+ 						&prev_port);

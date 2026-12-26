@@ -1,0 +1,25 @@
+Kind: widen
+Issue: #1199
+Holds open: the way by which a server has ended when bootstrap asks for its death -- bootstrap ends the task of taskpanic_load, which entry 14 needs nothing of, before it asks
+Run: --entry 14 600 -smp 4
+Premise: bootstrap: '.*taskpanic_load' not started \(0x[0-9a-f]+\): ended
+
+diff --git a/uros/src/servers/bootstrap/bootstrap.c b/uros/src/servers/bootstrap/bootstrap.c
+--- a/uros/src/servers/bootstrap/bootstrap.c
++++ b/uros/src/servers/bootstrap/bootstrap.c
+@@ -1548,6 +1548,15 @@ main(int argc, char **argv)
+ 	    BOOTSTRAP_IO_UNLOCK();
+ #endif	    
+ 
++	    /* 1199-widen-server-ends-unasked: this one, before it runs. */
++	    if (strcmp(sp->symtab_name, "taskpanic_load") == 0) {
++		BOOTSTRAP_IO_LOCK();
++		printf("%s: 1199-widen: '%s' ended before its death is asked "
++		       "for\n", program_name, sp->server_name);
++		BOOTSTRAP_IO_UNLOCK();
++		(void) task_terminate(sp->task_port);
++	    }
++
+ 	    /*
+ 	     *  TODO: implement automatic service restart on MACH_NOTIFY_DEAD_NAME.
+ 	     *

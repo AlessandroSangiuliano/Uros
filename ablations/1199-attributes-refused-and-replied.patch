@@ -1,0 +1,19 @@
+Kind: ablation
+Issue: #1199
+Takes out: memory_object_change_attributes()'s silence when the attributes are refused -- it says that they were changed, which uses the reply's right, and the caller, told of the error, gives it back again
+Run: --entry 14 600 -smp 4
+Expect: act_test: \[70\] attributes nobody has, by trap, .* WRONG \(#1199\)
+Expect: Assertion .*ip_srights > 0
+
+diff --git a/uros/src/mach_kernel/vm/memory_object.c b/uros/src/mach_kernel/vm/memory_object.c
+--- a/uros/src/mach_kernel/vm/memory_object.c
++++ b/uros/src/mach_kernel/vm/memory_object.c
+@@ -1729,7 +1729,7 @@ memory_object_change_attributes(
+ 	 * for the refusals above.  The reply went all the same and used the
+ 	 * right, and the caller gave it back a second time.
+ 	 */
+-	if (result == KERN_SUCCESS && IP_VALID(reply_to)) {
++	if (IP_VALID(reply_to)) {
+ 		object = vm_object_lookup(control);
+ 
+ 		/* consumes our naked send-once/send right for reply_to */

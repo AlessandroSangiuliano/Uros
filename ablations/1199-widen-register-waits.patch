@@ -1,0 +1,37 @@
+Kind: widen
+Issue: #1199
+Holds open: the moment between proc_server's receipt of a registration and its request for the task's death -- cap_test [66]'s child named cap_test_66_held is registered only once its port is dead, for as long as ten seconds of naps, and the test ends it when it sees proc_server hold the right
+Run: --entry 14 600 -smp 4
+Premise: proc: 1199-widen: pid [0-9]+ was registered with a port that is dead by now
+
+diff --git a/uros/src/servers/proc_server/proc_main.c b/uros/src/servers/proc_server/proc_main.c
+--- a/uros/src/servers/proc_server/proc_main.c
++++ b/uros/src/servers/proc_server/proc_main.c
+@@ -27,6 +27,7 @@
+ #include <mach/mach_port.h>
+ #include <mach/message.h>
+ #include <mach/notify.h>
++#include <mach/thread_switch.h>
+ #include <mach/mach_interface.h>
+ #include <mach/task_info.h>
+ #include <mach/host_reboot.h>
+@@ -634,6 +635,19 @@ proc_S_register(
+     e->cmdline[sizeof(e->cmdline) - 1] = '\0';
+     pthread_mutex_unlock(&pid_lock);
+ 
++    /* 1199-widen-register-waits: cap_test's [66] ends this one meanwhile. */
++    if (strcmp(cmdline, "cap_test_66_held") == 0) {
++        mach_port_type_t type = 0;
++
++        for (i = 0; i < 1000 &&
++             mach_port_type(mach_task_self(), task_port, &type) ==
++             KERN_SUCCESS && !(type & MACH_PORT_TYPE_DEAD_NAME); i++)
++            (void)thread_switch(MACH_PORT_NULL, SWITCH_OPTION_WAIT, 10);
++        printf("proc: 1199-widen: pid %u was registered with a port that is "
++               "%s by now\n", pid,
++               type & MACH_PORT_TYPE_DEAD_NAME ? "dead" : "alive");
++    }
++
+     /* Told when the task is destroyed, which marks the pid a zombie and
+      * fires its notifications. */
+     watch_task(pid, task_port);
