@@ -1,6 +1,7 @@
 Kind: ablation
 Issue: #1192
-Takes out: thread_stop()'s look at the mark of the thread that calls it -- a thread that has been asked to stop marks the one it stops all the same, as it did, and two that ask for each other's state, or three in a ring, stay off the run queues for good, and so does whatever comes to end them.
+Over: 1192-widen-stop-marks.patch
+Takes out: thread_stop()'s look at the mark of the thread that calls it -- a thread that has been asked to stop marks the one it stops all the same, as it did, and two that ask for each other's state, or three in a ring, stay off the run queues for good, and so does whatever comes to end them.  Over the widen, whose hold has the other thread come for the same two wake locks meanwhile: without it two threads marked each other by their fourth answer on one machine under KVM, and on the slower cores of another not in 500 of them
 Accel: tcg,kvm
 Run: --entry 14 600 -smp 4
 Expect: act_test: \[61\] [23] threads that asked for each other's state had not all come back [0-9]+ ms after they were told to stop

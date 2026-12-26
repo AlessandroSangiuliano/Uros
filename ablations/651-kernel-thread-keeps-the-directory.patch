@@ -1,0 +1,26 @@
+Kind: ablation
+Issue: #651
+Takes out: what #651 changed in set_dirbase() -- a switch to a thread of the kernel leaves the last task's page directory in CR3 again, so a task that ends finds its directory still loaded on the processor its last thread ran on.  pmap_destroy() asks that of every pmap whose last reference goes, and stops the boot at the first, in its first seconds.  A release kernel does not ask: it goes on, and resets without a word when the page is another's and the processor flushes.
+Run: i386 -- scripts/suite-i386.sh -r bundle-kvm-4, from a worktree with the patch and a build of its own; scripts/ablate.sh cannot judge it
+Expect: Assertion failed: file "[^"]*/intel/pmap\.c", line [0-9]+: c != 0 \|\| p->cpus_using == 0
+
+diff --git a/uros/src/mach_kernel/intel/pmap.h b/uros/src/mach_kernel/intel/pmap.h
+--- a/uros/src/mach_kernel/intel/pmap.h
++++ b/uros/src/mach_kernel/intel/pmap.h
+@@ -430,14 +430,14 @@ extern pmap_t	real_pmap[NCPUS];
+ 		*ppmap = pmap;						\
+ 		PMAP_CPU_SET(pmap, my_cpu);				\
+ 		set_cr3(pdirbase);					\
+-	} else if (pmap != *ppmap) {					\
++	} else if (pmap != kernel_pmap && pmap != *ppmap) { /* 651-ablation */ \
+ 		if (*ppmap != kernel_pmap)				\
+ 			PMAP_CPU_CLR(*ppmap, my_cpu);			\
+ 		*ppmap = pmap;						\
+ 		PMAP_CPU_SET(pmap, my_cpu);				\
+ 		set_cr3(pdirbase);					\
+ 	}								\
+-	assert(pmap == *ppmap);						\
++	assert(pmap == *ppmap || pmap == kernel_pmap);			\
+ }
+ #endif	/* i386 */
+ 
