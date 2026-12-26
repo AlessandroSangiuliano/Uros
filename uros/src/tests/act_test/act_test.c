@@ -6328,12 +6328,12 @@ arm_twenty_two_processor_ports_are_privileged(void)
  * that whoever reads the thread has to find.
  *
  * ⚠️ A receive that did not sleep asked nothing of either, so a sender that
- * never saw the receiver
- * waiting makes this arm NOT ASKED, not passed.  The first call, with a zero
- * timeout, is not the question either: it brings the helper's pages in before
- * the receiver can be seen WAITING, since a thread asleep in a page fault on
- * its way into the receive reports the same.  It is checked all the same: the
- * promise is one for a call that sleeps and for one that does not.
+ * never saw the receiver waiting makes this arm NOT ASKED, not passed.  The
+ * first call, with a zero timeout, is not the question either: it brings the
+ * helper's pages in before the receiver can be seen WAITING, since a thread
+ * asleep in a page fault on its way into the receive reports the same.  It is
+ * checked all the same: the promise is one for a call that sleeps and for one
+ * that does not.
  */
 extern mach_msg_return_t		arm26_trap_with_patterns(
 					    const unsigned long long *args,

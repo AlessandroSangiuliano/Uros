@@ -5682,9 +5682,6 @@ vm_map_copyin_object(
  *	(abort arg to this routine is TRUE).  To avoid deadlocks, the
  *	pages are discarded from the initial page list before invoking
  *	the continuation.
- *
- *	NOTE: This is not the same sort of continuation used by
- *	the scheduler.
  */
 
 kern_return_t

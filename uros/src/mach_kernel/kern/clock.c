@@ -754,9 +754,8 @@ alarm_thread(void)
 	/*
 	 * Run actual alarm_thread() code
 	 *
-	 * Alarm servicing thread continuation routine. Used to service
-	 * the alarm done list and deliver messages to ports for expired
-	 * clock_alarm() calls.
+	 * It services the alarm done list and delivers messages to
+	 * ports for expired clock_alarm() calls.
 	 */
     {
 	register alarm_t	alrm;
