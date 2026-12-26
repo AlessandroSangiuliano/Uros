@@ -292,13 +292,6 @@ db_i386_reg_value(
 			 (int *)(STACK_IKS(thread->kernel_stack)));
 		if (dp == 0)
 		    dp = &null_reg;
-	      } else if (thread->continuation) {
-		/* only EIP is valid (returns continuation) */
-		if (vp->valuep == (int *) &ddb_regs.eip) {
-		    dp = (int *)(&thread->continuation);
-		} else {
-		    dp = &null_reg;
-		}
 	      }
 	    }
 	}
@@ -603,10 +596,7 @@ db_stack_trace_cmd(
 		    return;
 		}
 		if (th->kernel_stack == 0) {
-		    db_printf("Continuation ");
-		    db_task_printsym((db_expr_t)th->continuation,
-							DB_STGY_PROC, task);
-		    db_printf("\n");
+		    db_printf("thread has no kernel stack\n");
 		    db_printf(">>>>> userspace state at syscall entry <<<<<\n");
 		    db_printf("  eip=0x%x ebp=0x%x\n",
 			      th->mact.pcb->iss.eip,

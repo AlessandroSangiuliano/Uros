@@ -337,10 +337,10 @@ const char *ksym_lookup(uint64_t addr, uint64_t *offset)
  * address up directly names that one, or, if alignment padding sits between,
  * names nothing and falls back to whatever came before.
  *
- * That is not a corner case here.  A continuation is exactly this shape —
- * `idle_thread' ends with `call idle_thread_continue' and the call does not
- * come back — so the frame that gets misnamed is the one every blocked thread
- * in the system has.
+ * That is not a corner case here.  A function whose last call does not come
+ * back is exactly this shape — `idle_thread' ends with `call
+ * idle_thread_continue' — and so is one that ends in panic(), which is the
+ * frame a report most needs named.
  *
  * The instruction is what is looked up, therefore, and the address is what is
  * printed: `ret - 1' is inside the call whatever its length, so it lands in

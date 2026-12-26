@@ -119,19 +119,11 @@ struct context {
 	 * the frame sat at the top of the kernel stack and C ran below it, so
 	 * the frame's base was also where the stack began; a context built with
 	 * no frame of its own still lays itself out that way (context_init()).
-	 * A thread's frame belongs in its pcb, where a stack given to another
-	 * thread does not carry it along -- which is what continuations need.
+	 * A thread's frame is in its pcb, where i386 has always kept it, and
+	 * its stack holds the kernel's frames and nothing else.
 	 */
 	uint64_t user_frame;		/* the frame's base: kernel_rsp     */
 	uint64_t entry_stack;		/* where C runs after an entry     */
-
-	/*
-	 * #777: where a thread that blocked with a continuation starts again,
-	 * at the top of entry_stack -- written when it switches away, with rsp
-	 * 0 for "no frames saved".  That pair is the whole of its switch state,
-	 * as i386's saved Thread_continue and stack top are (cswitch.S).
-	 */
-	void	(*fresh_entry)(void *);
 };
 
 /*
@@ -142,8 +134,7 @@ struct context {
  * switched out — seven saved words and a return address — because that is
  * the shape the switch pops.  A thread that has never run and one that was
  * interrupted must be indistinguishable to it, or a rare way to resume would
- * hide among the common one.  The other way, for a thread that blocked with
- * a continuation, has no frame at all: the switch jumps to its restart (#777).
+ * hide among the common one.
  *
  * `stack_top` is the high end; stacks grow down.
  *
@@ -155,6 +146,22 @@ struct context {
 void context_init(struct context *ctx, uint64_t stack_top,
 		  void (*entry)(void *), void *arg, void *fpu_area,
 		  uint64_t user_frame);
+
+/*
+ * Whether a context that is not running has never run: it would resume from the
+ * frame context_init() wrote, which says what it is to begin in and has no
+ * frame under it (#1078).  Its rsp has to be readable.
+ */
+int context_never_ran(const struct context *ctx);
+
+/*
+ * The `arg' that context_init() gave a context: for a thread the function it
+ * began in, which for a thread of the kernel, with no program and no name, is
+ * what says which one it is (#1078).  It is kept in the word at the top of the
+ * context's stack, and stays there for as long as the context never goes out
+ * to ring 3: an entry from there runs C from that word down.
+ */
+uint64_t context_first_argument(const struct context *ctx);
 
 /*
  * Say that this thread will execute vector instructions, so the switch must
@@ -245,39 +252,16 @@ void context_become_current(struct context *ctx, uint64_t stack_top,
 void context_switch(struct context *old, struct context *fresh);
 
 /*
- * A switch away from a thread that blocked with a continuation (#771): its
- * live frames are abandoned rather than saved, and it starts again at the top
- * of its kernel stack, in `entry' (the trampoline that ends in
- * thread_continue), keeping its floating-point area and user frame.  Since
- * #777 nothing of it is written but that: no registers, no frame (see
- * context_switch_to() in context.S).
- */
-void context_switch_continuation(struct context *old, struct context *fresh,
-				 void (*entry)(void *));
-
-/*
- * Whether a switched-out context will resume fresh at the top of its stack
- * rather than in the frames it saved (#771) -- the half of "how this thread
- * resumes" that its continuation field must agree with.  Fresh is either of
- * two shapes: the frame context_init() forges for a thread that has never
- * run, or, since #777, no frame at all for one that blocked with a
- * continuation.
- */
-int context_resumes_fresh(const struct context *ctx);
-
-/*
- * The raw form, in assembly, with both halves of a switch made optional
- * (#777): save at *old_rsp unless it is 0, resume from fresh_rsp unless it is
- * 0, and otherwise start at the top of fresh_stack in fresh_entry(0).
+ * The raw form, in assembly: leave the caller's registers on its stack and the
+ * stack pointer in *old_rsp, and take the registers that are at fresh_rsp.
  *
  * context_switch() is this plus the bookkeeping that must accompany it —
  * chiefly telling this processor which stack an entry from ring 3 should
  * land on now.  Nothing outside thread/ should need the raw form, and
- * context_switch_body() is its one caller: one call site is what keeps the
- * return after a switch predicted (context.S).
+ * context_switch() is its one caller: one call site is what keeps the return
+ * after a switch predicted (context.S).
  */
-void context_switch_to(uint64_t *old_rsp, uint64_t fresh_rsp,
-		       uint64_t fresh_stack, void (*fresh_entry)(void *));
+void context_switch_to(uint64_t *old_rsp, uint64_t fresh_rsp);
 
 #endif	/* __ASSEMBLER__ */
 

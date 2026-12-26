@@ -282,9 +282,7 @@ census_state(int state)
  * beside it answers, or something further up this thread's stack still holds
  * the lock, and only the stack can say what.
  *
- * Only threads that kept their stack: a continuation means the stack was
- * given up when the thread blocked (see the debugger's `thread' command,
- * which reads the same frame through the same CTX_ indices).
+ * The debugger's `T' reads the same frame through the same CTX_ indices.
  *
  * Every read stays inside the thread's own kernel stack and is asked of the
  * kernel pmap first, as x86_64_backtrace() does.  ⚠️ The machine has been
@@ -356,7 +354,7 @@ census_stack(thread_t th)
 	const uint64_t	*saved;
 	unsigned	 depth;
 
-	if ((th->state & TH_RUN) != 0 || th->continuation != 0 || low == 0)
+	if ((th->state & TH_RUN) != 0 || low == 0)
 		return;
 
 	sp = th->mact.xxx_pcb.ctx.rsp;
@@ -367,6 +365,8 @@ census_stack(thread_t th)
 		       "inside its own stack, not walked\n", th, (void *) sp);
 		return;
 	}
+	if (context_never_ran(&th->mact.xxx_pcb.ctx))
+		return;			/* no frames, and nothing it holds */
 	saved = (const uint64_t *) sp;
 	rbp = saved[CTX_RBP];
 

@@ -1727,52 +1727,6 @@ bootstrap_create(void)
        by the boot modules and the boot loader's descriptors and such.  */
 }
 
-#if 0
-void
-bootstrap_create_old(void)
-{
-	ipc_port_t	master_bootstrap_port;
-	task_t		bootstrap_task;
-	thread_t	bootstrap_thread;
-	kern_return_t	kr;
-	ipc_port_t	root_device_port;
-
-
-	/*
-	 * Allocate the master bootstrap port;
-	 */
-	master_bootstrap_port = ipc_port_alloc_kernel();
-	if (master_bootstrap_port == IP_NULL)
-		panic("can't allocate master bootstrap port");
-
-	/*
-	 * Create the bootstrap task.
-	 */
-	if (boot_size == 0) {
-		printf("Not starting bootstrap task.\n");
-		return;
-	}
-
-#if	SYS_REBOOT_COMPAT
-	do_bootstrap_compat();
-#endif
-
-	task_create_local(TASK_NULL, FALSE, FALSE, &bootstrap_task);
-	thread_create(bootstrap_task, &bootstrap_thread);
-
-	task_set_special_port(bootstrap_task,
-			      TASK_BOOTSTRAP_PORT,
-			      ipc_port_make_send(master_bootstrap_port));
-
-	/*
-	 * Start the bootstrap thread.
-	 */
-	thread_start(bootstrap_thread, user_bootstrap);
-	kr = thread_resume(bootstrap_thread);
-	assert( kr == KERN_SUCCESS );
-}
-#endif
-
 #if	DEBUG
 void
 load_info_print(void)
@@ -1974,17 +1928,17 @@ boot_script_exec_cmd (vm_offset_t start, vm_size_t size, task_t task, char *path
       /*
        * ⚠️ Created but NOT started (#422).
        *
-       * thread_create() makes the thread runnable before it returns and leaves
-       * this function to say what it should run -- which is two statements
-       * below, and on a machine with idle processors that is two statements too
-       * late.  An idle processor takes the thread off the queue and runs the
-       * placeholder continuation, into a thread with no user frame.
+       * thread_create() makes the thread runnable before it returns, and what
+       * this one reads on its way up is put in it below, which on a machine
+       * with idle processors is too late: one of them takes the thread off the
+       * queue and runs it.
        *
-       * Measured: correct on every uniprocessor boot, wrong on every boot with
-       * four processors.  Split, so that everything this thread has to read is
-       * in place before anything can read it.
+       * Measured, when the function it runs was among the things said below:
+       * correct on every uniprocessor boot, wrong on every boot with four
+       * processors.  Split, so that everything this thread has to read is in
+       * place before anything can read it.
        */
-      err = thread_create_unstarted((task_t)task, &thread);
+      err = thread_create_at((task_t)task, &thread, user_bootstrap);
       assert(err == 0);
 
       task_set_special_port(task,
@@ -1994,7 +1948,6 @@ boot_script_exec_cmd (vm_offset_t start, vm_size_t size, task_t task, char *path
              master_bootstrap_port, task);
       
       thread->saved.other = (char *) &info;
-      thread_start(thread, user_bootstrap);
 
       /* Configured; now it may run. */
       thread_start_created(thread);

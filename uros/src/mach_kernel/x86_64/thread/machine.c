@@ -50,7 +50,7 @@
 #include <kern/cpu_time.h>		/* #788: cpu_time_switch */
 #include <cpu/regs.h>		/* #422: cpu_apic_id */
 #include <sync/atomic.h>		/* #749: the stacks taken and given back */
-#include <ddb/ksym.h>			/* #771: a continuation that returns, named */
+#include <ddb/ksym.h>			/* #771: a first function that returns, named */
 
 /*
  * Module init.  The machine-independent tree calls both, before any thread is
@@ -263,34 +263,20 @@ urmach_thread_set_fs_base(
 }
 
 /*
- * Prepare a thread that has never run so that switching to it arrives at
- * `start_pos'.
+ * Where a thread that has never run begins, with the function it was made to
+ * begin in as its argument.
  *
- * The kernel stack is already attached by the machine-independent side; all
- * that is left is to write it to look exactly like a thread that was
- * switched out, which is what context_init() does and why a never-run thread
- * and an interrupted one are indistinguishable to the switch.
- */
-/*
- * Where a thread that has never run begins -- and, since #771, where a thread
- * switched to with a continuation begins again, at the top of its stack: since
- * #777 by context_switch_to()'s jump, with no frame built for it (context.S).
- *
- * context_init() can only place a function and one argument, and the argument
- * a new thread needs -- which thread it took the processor from -- is not
- * known when its context is built.  It is known at the switch, and
+ * The other thing it needs -- which thread it took the processor from -- is
+ * not known when its context is built.  It is known at the switch, and
  * switch_context() leaves it in this processor's prev_thread, so it is read
  * here rather than carried.
  */
 static void
-thread_begin_trampoline(void *unused)
+thread_begin_trampoline(void *start)
 {
 	thread_t	prev = (thread_t) percpu()->prev_thread;
-	void		(*continuation)(void);
 	const char	*name;
 	uint64_t	offset = 0;
-
-	(void) unused;
 
 	/*
 	 * ⚠️ INTERRUPTS ARE ALREADY ON HERE: asserted, no longer turned on (#771).
@@ -302,12 +288,10 @@ thread_begin_trampoline(void *unused)
 	 * of the thread: the switch pops RFLAGS with the rest, and the frame a
 	 * new thread starts from carries CTX_RFLAGS_INITIAL, IF set.  From then
 	 * on every thread arrived here with interrupts on, before the dispatch,
-	 * and the sti had nothing left to do; since #771 so does every thread
-	 * resumed in its continuation, once per receive that slept -- since
-	 * #777 with no frame, the start loading the same constant (context.S's
-	 * context_switch_to()).  The dispatch runs with interrupts on, as it
-	 * does after every other switch: a thread resumed in place returns into
-	 * thread_invoke() with the flag it blocked with and dispatches there.
+	 * and the sti had nothing left to do.  The dispatch runs with interrupts
+	 * on, as it does after every other switch: a thread that comes back
+	 * returns into thread_invoke() with the flag it blocked with and
+	 * dispatches there.
 	 *
 	 * What IF clear here would mean now is a frame built without it, and
 	 * that is said where it shows -- first, on arrival, before the dispatch
@@ -319,8 +303,7 @@ thread_begin_trampoline(void *unused)
 	if (!interrupts_enabled())
 		panic("thread %p arrived in the trampoline with interrupts off: the "
 		      "switch did not set IF, which CTX_RFLAGS_INITIAL carries for "
-		      "a thread that has never run and for one resumed in its "
-		      "continuation (#455, #771, #777)",
+		      "a thread that has never run (#455, #771)",
 		      current_thread());
 #endif	/* MACH_ASSERT */
 
@@ -337,10 +320,9 @@ thread_begin_trampoline(void *unused)
 	 * because the dispatch is already done: enable_preemption() -- which
 	 * thread_invoke() disabled on the way in and which a new thread never
 	 * reaches the way out of -- then spllo(), then this thread's own
-	 * function through self->continuation.
+	 * function.
 	 */
-	continuation = current_thread()->continuation;
-	thread_continue(THREAD_NULL);
+	thread_begin(THREAD_NULL, (void (*)(void)) start);
 
 	/*
 	 * 🔴 A FIRST FUNCTION THAT RETURNS IS NAMED HERE (#771).
@@ -350,10 +332,10 @@ thread_begin_trampoline(void *unused)
 	 * that "a thread function" returned, so the one that did is named
 	 * first.
 	 */
-	name = ksym_lookup((uint64_t) (uintptr_t) continuation, &offset);
+	name = ksym_lookup((uint64_t) (uintptr_t) start, &offset);
 	panic("thread %p: its first function, %p <%s+0x%lx>, returned, and "
 	      "there is nothing under it to return to (#771)",
-	      current_thread(), (void *) continuation,
+	      current_thread(), start,
 	      name != 0 ? name : "no symbol", (unsigned long) offset);
 }
 
@@ -365,6 +347,13 @@ thread_begin_trampoline(void *unused)
 static volatile uint64_t	machine_stacks_taken;
 static volatile uint64_t	machine_stacks_given_back;
 
+/*
+ * Give a new thread its kernel stack and its floating-point area, and write the
+ * stack to look exactly like that of a thread that was switched out, so that
+ * the first switch to it arrives at `start_pos': context_init() does that, and
+ * is why a thread that has never run and one that was interrupted are the same
+ * to the switch.
+ */
 kern_return_t
 thread_machine_create(thread_t thread, void (*start_pos)(void))
 {
@@ -395,38 +384,6 @@ thread_machine_create(thread_t thread, void (*start_pos)(void))
 	if (thread->kernel_stack == 0)
 		return KERN_RESOURCE_SHORTAGE;
 	atomic_inc64(&machine_stacks_taken);
-
-	/*
-	 * The entry point is the MI trampoline, not the thread's own function
-	 * (#459).
-	 *
-	 * kern/sched_prim.c says why, in thread_continue() itself: "the first
-	 * time a newly-created thread executes, it magically appears here, and
-	 * never executes the enable_preemption() call in thread_invoke()".
-	 * Three things are owed to a thread that has never run, and every one
-	 * of them is done by code the resumed path runs and the new path skips:
-	 *
-	 *   thread_dispatch(old)   the thread we took the processor FROM is
-	 *                          still holding it in its own accounting.
-	 *   enable_preemption()    thread_invoke() disabled it on the way in
-	 *                          and re-enables on the way out, and a new
-	 *                          thread never reaches that way out.
-	 *   spllo()                the level, and with it the interrupt flag.
-	 *                          Without it the first thread preempted into
-	 *                          runs forever with interrupts off: no tick
-	 *                          arrives, no quantum expires, and the
-	 *                          processor is never taken back.
-	 *
-	 * ⚠️ Measured, and fixing the last one alone is not enough: an STI at
-	 * the top of the trampoline lets the tick in BEFORE the switch has
-	 * finished letting go, and the machine stops on the first one.  The
-	 * three belong together and in this order, which is what
-	 * thread_continue() already does.
-	 *
-	 * The thread's own function is reached from there through
-	 * self->continuation, which thread_start() set to this same start_pos.
-	 */
-	(void) start_pos;
 
 	/*
 	 * ⚠️ The floating-point area is checked, and it was not (#408).
@@ -478,9 +435,39 @@ thread_machine_create(thread_t thread, void (*start_pos)(void))
 		      "where the processor pushes (#770)",
 		      (void *) (&pcb->user_frame + 1));
 
+	/*
+	 * The entry point is the MI trampoline, not the thread's own function
+	 * (#459).
+	 *
+	 * kern/sched_prim.c says why, in thread_begin() itself: "the first
+	 * time a newly-created thread executes, it magically appears here, and
+	 * never executes the enable_preemption() call in thread_invoke()".
+	 * Three things are owed to a thread that has never run, and every one
+	 * of them is done by code the resumed path runs and the new path skips:
+	 *
+	 *   thread_dispatch(old)   the thread we took the processor FROM is
+	 *                          still holding it in its own accounting.
+	 *   enable_preemption()    thread_invoke() disabled it on the way in
+	 *                          and re-enables on the way out, and a new
+	 *                          thread never reaches that way out.
+	 *   spllo()                the level, and with it the interrupt flag.
+	 *                          Without it the first thread preempted into
+	 *                          runs forever with interrupts off: no tick
+	 *                          arrives, no quantum expires, and the
+	 *                          processor is never taken back.
+	 *
+	 * ⚠️ Measured, and fixing the last one alone is not enough: an STI at
+	 * the top of the trampoline lets the tick in BEFORE the switch has
+	 * finished letting go, and the machine stops on the first one.  The
+	 * three belong together and in this order, which is what
+	 * thread_begin() already does.
+	 *
+	 * The thread's own function is reached from there: it is the argument
+	 * that the frame carries.
+	 */
 	context_init(&pcb->ctx,
 		     (uint64_t) thread->kernel_stack + KERNEL_STACK_SIZE,
-		     thread_begin_trampoline, (void *) 0,
+		     thread_begin_trampoline, (void *) start_pos,
 		     fpu_area, (uint64_t) (uintptr_t) &pcb->user_frame);
 
 	/*
@@ -597,70 +584,6 @@ thread_machine_flush(thread_t thread)
 {
 	if (thread != THREAD_NULL && thread->mact.pcb != PCB_NULL)
 		fpu_area_init(thread->mact.pcb->ctx.fpu_area);
-}
-
-/*
- * Point a kernel stack at `continuation' -- the thread will resume there
- * rather than where it was interrupted.
- *
- * For a thread with nothing on its stack to come back to, which is one being
- * started (thread_create_in(), kern/thread.c).  A thread that
- * blocks with a continuation does not come through here: the switch saves
- * nothing for it and jumps to its restart (context_switch_continuation(),
- * #771, #777), and what is on its stack is left as it was.
- */
-void
-machine_kernel_stack_init(thread_t thread, void (*continuation)(void))
-{
-	pcb_t		pcb;
-
-	assert(thread != THREAD_NULL);
-	pcb = thread->mact.pcb;
-	assert(pcb != PCB_NULL);
-
-	/*
-	 * Through the trampoline, exactly as thread_machine_create does (#459).
-	 *
-	 * This is the OTHER way a thread comes to start on a fresh stack.
-	 * Naming the continuation as the entry point sends it
-	 * straight into its own code, skipping thread_dispatch(), the balanced
-	 * enable_preemption(), spllo() -- and the STI, so it resumes with
-	 * interrupts disabled and is never interrupted again.
-	 *
-	 * Measured before this was fixed: a thread preempted into ran with
-	 * IF=0 and spl=0 -- the software level correctly lowered, the hardware
-	 * flag never restored -- and the clock delivered exactly two ticks for
-	 * the life of the machine.
-	 *
-	 * ⚠️ The continuation is NOT lost by not being named here: thread_start()
-	 * put it in self->continuation, and thread_continue() -- which the
-	 * trampoline ends in -- is what calls it.  That is where a continuation
-	 * is supposed to be invoked from, and going directly is what bypassed
-	 * everything owed to a thread arriving on a fresh stack.
-	 */
-	/*
-	 * 🔴 AND THE VECTOR-STATE DECISION SURVIVES THIS (#561).
-	 *
-	 * The context already exists here, and the call below gives it back
-	 * its own area, pcb->ctx.fpu_area, which context_init() zeroes for a
-	 * thread that has nothing in it yet.  The flag is another matter: it
-	 * says what this THREAD needs, not what the stack it starts on needs,
-	 * and it was decided before this runs, so it is kept across.
-	 *
-	 * ❌ Without this the exemption was granted at creation and thrown away
-	 * here, and the counters said so: 14 contexts exempted, 8.8 MILLION
-	 * switches, and not one save or restore skipped.  context_init() sets
-	 * the safe default, which is correct for a context being built and
-	 * wrong for one built already.
-	 */
-	int	keep_fpu_switch = pcb->ctx.fpu_switch;
-
-	context_init(&pcb->ctx,
-		     (uint64_t) thread->kernel_stack + KERNEL_STACK_SIZE,
-		     thread_begin_trampoline, (void *) 0,
-		     pcb->ctx.fpu_area, (uint64_t) (uintptr_t) &pcb->user_frame);
-	pcb->ctx.fpu_switch = keep_fpu_switch;
-	(void) continuation;
 }
 
 /*
@@ -1002,20 +925,9 @@ void fpu_area_free(void *area)
  * switched *to us*, which is not known when this call is made and may be a
  * thread that does not exist yet.  Returning `old' would be right only for
  * the very first switch of each thread and wrong every time after.
- *
- * 🔴 `continuation' is honoured now (#771).  A non-null one means the
- * outgoing thread blocked declaring it does not need its kernel stack kept:
- * it resumes at the top of its stack, in thread_continue, and the frames it is
- * running in now are abandoned.  It used to be `(void)'d, and the thread
- * resumed by returning through those frames, on the stack it blocked on -- so
- * the continuation was never run and no stack could ever be given up, which
- * #772 (stack hand-off) needed.  Its floating-point area is kept, since it
- * still holds the live user state (its save is below, before the switch);
- * since #777 nothing else of the thread is written -- no registers, no frame
- * -- as i386's Switch_context writes nothing for one (cswitch.S).
  */
 thread_t
-switch_context(thread_t old, void (*continuation)(void), thread_t new)
+switch_context(thread_t old, thread_t new)
 {
 	assert(old != THREAD_NULL && old->mact.pcb != PCB_NULL);
 	assert(new != THREAD_NULL && new->mact.pcb != PCB_NULL);
@@ -1050,31 +962,6 @@ switch_context(thread_t old, void (*continuation)(void), thread_t new)
 		      (new->state & TH_HALTED) ? " (halted: the reaper's)" : "",
 		      new->ref_count, new->active);
 	}
-
-	/*
-	 * 🔴 THE TWO HALVES OF HOW IT RESUMES AGREE (#771).
-	 *
-	 * Its continuation field says whether it resumes in a continuation, its
-	 * context says where: a fresh frame at the top of its stack, or the
-	 * frames it saved.  Below, on the way out, this function writes both;
-	 * the debugger, the census and the IPC direct switch read the field
-	 * alone.  A thread parked by the mach_msg hot path's direct switch
-	 * used to keep a stale field over saved frames, and this is where that
-	 * shows -- on the way back in -- rather than in what a reader of the
-	 * field concludes.  Development kernels only: two loads and a compare
-	 * on every switch.
-	 */
-#if	MACH_ASSERT
-	if ((new->continuation != 0)
-	    != context_resumes_fresh(&new->mact.pcb->ctx))
-		panic("switch_context: thread %p resumes %s, and its continuation "
-		      "field says %p -- saved sp %p, entry stack %p (#771)",
-		      new, context_resumes_fresh(&new->mact.pcb->ctx)
-		      ? "in a fresh frame" : "in frames it saved",
-		      (void *) new->continuation,
-		      (void *) new->mact.pcb->ctx.rsp,
-		      (void *) new->mact.pcb->ctx.entry_stack);
-#endif	/* MACH_ASSERT */
 
 	/*
 	 * The address space, if it is changing.  A thread may be borrowing
@@ -1118,35 +1005,7 @@ switch_context(thread_t old, void (*continuation)(void), thread_t new)
 	 */
 	percpu()->prev_thread = (void *) old;
 
-	/*
-	 * 🔴 WHAT THE OUTGOING THREAD WILL RESUME ON, RECORDED IN IT (#771).
-	 *
-	 * Its continuation or none, written on every switch, because this is
-	 * the one place that decides it -- and whoever looks at a blocked
-	 * thread reads the field to know whether it has frames worth walking:
-	 * the debugger, the census, the IPC direct switch.  i386's
-	 * Switch_context has always written it (cswitch.S).  Left to the
-	 * callers it was right after thread_block() and stale after the
-	 * mach_msg hot path's direct switch, which passes 0 and sets nothing:
-	 * a parked server then read as resuming in mach_msg_receive_continue
-	 * while it held live frames.
-	 */
-	old->continuation = continuation;
-
-	if (continuation != 0) {
-		/*
-		 * The outgoing thread needs none of the frames it blocked in:
-		 * switch away abandoning them, with nothing saved, and it
-		 * starts again at the top of its stack (#771, #777).  It keeps
-		 * the stack itself -- giving that up was #772's.
-		 * thread_begin_trampoline ends in thread_continue(), which runs
-		 * the continuation.
-		 */
-		context_switch_continuation(&old->mact.pcb->ctx,
-					    &new->mact.pcb->ctx,
-					    thread_begin_trampoline);
-	} else
-		context_switch(&old->mact.pcb->ctx, &new->mact.pcb->ctx);
+	context_switch(&old->mact.pcb->ctx, &new->mact.pcb->ctx);
 
 	return (thread_t) percpu()->prev_thread;
 }

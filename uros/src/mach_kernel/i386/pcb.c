@@ -207,9 +207,8 @@ urmach_state_count(int flavor)
 void act_machine_throughcall(thread_t thread);
 extern thread_t		Switch_context(
 				thread_t		old,
-				void			(*cont)(void),
 				thread_t		new);
-extern void		Thread_continue(void);
+extern void		Thread_begin(void);
 extern void		Load_context(
 				thread_t		thread);
 
@@ -222,52 +221,6 @@ void
 consider_machine_collect(void)
 {
 }
-
-/*
- *	machine_kernel_stack_init:
- *
- *	Initialize a kernel stack which has already been
- *	attached to its thread.
- */
-
-void
-machine_kernel_stack_init(
-	thread_t	thread,
-	void		(*continuation)(void))
-{
-	vm_offset_t	stack;
-
-	assert(thread);
-	stack = thread->kernel_stack;
-	assert(stack);
-
-#if	MACH_ASSERT
-	if (watchacts & WA_PCB) {
-		printf("machine_kernel_stack_init(thr=%p,stk=%x,cont=%p)\n",
-				thread,stack,continuation);
-		printf("\tstack_iks=%p, stack_iel=%p\n",
-			STACK_IKS(stack), STACK_IEL(stack));
-	}
-#endif	/* MACH_ASSERT */
-
-	/*
-	 *	We want to run continuation, giving it as an argument
-	 *	the return value from Load_context/Switch_context.
-	 *	Thread_continue takes care of the mismatch between
-	 *	the argument-passing/return-value conventions.
-	 *	This function will not return normally,
-	 *	so we don`t have to worry about a return address.
-	 */
-	STACK_IKS(stack)->k_eip = (int) Thread_continue;
-	STACK_IKS(stack)->k_ebx = (int) continuation;
-	STACK_IKS(stack)->k_esp = (int) STACK_IEL(stack);
-
-	/*
-	 *	Point top of kernel stack to user`s registers.
-	 */
-	STACK_IEL(stack)->saved_state = &thread->mact.pcb->iss;
-}
-
 
 #if	NCPUS > 1
 #define	curr_gdt(mycpu)		(mp_gdt[mycpu])
@@ -392,13 +345,11 @@ load_context(
 
 /*
  * Switch to a new thread.
- * Save the old thread`s kernel state or continuation,
- * and return it.
+ * Save the old thread`s kernel state, and return it.
  */
 thread_t
 switch_context(
 	thread_t		old,
-	void			(*continuation)(void),
 	thread_t		new)
 {
 #if MACH_RT
@@ -415,8 +366,7 @@ switch_context(
 
 #if	MACH_ASSERT
 	if (watchacts & WA_SWITCH)
-		printf("\tswitch_context(old=%p con=%p new=%p)\n",
-					    old, continuation, new);
+		printf("\tswitch_context(old=%p new=%p)\n", old, new);
 #endif	/* MACH_ASSERT */
 
 	/*
@@ -433,7 +383,7 @@ switch_context(
 	 *	Load the rest of the user state for the new thread
 	 */
 	act_machine_switch_pcb(new);
-	return(Switch_context(old, continuation, new));
+	return(Switch_context(old, new));
 }
 
 void
@@ -1079,6 +1029,7 @@ kern_return_t
 thread_machine_create(thread_t thread, void (*start_pos)(void))
 {
         MachineThrAct_t mact = &thread->mact;
+	vm_offset_t	stack;
 
 #if	MACH_ASSERT
 	if (watchacts & WA_PCB)
@@ -1093,11 +1044,24 @@ thread_machine_create(thread_t thread, void (*start_pos)(void))
          */
         thread->kernel_stack = (int)stack_alloc();
         assert(thread->kernel_stack != 0);
+	stack = thread->kernel_stack;
+
+	/*
+	 *	The first switch to the thread comes out in Thread_begin, with
+	 *	the thread it took the processor from in %eax and start_pos in
+	 *	%ebx, at the top of the stack.  Neither returns, so there is
+	 *	no return address to worry about; and a trace of the thread
+	 *	stops at %ebp 0.
+	 */
+	STACK_IKS(stack)->k_eip = (int) Thread_begin;
+	STACK_IKS(stack)->k_ebx = (int) start_pos;
+	STACK_IKS(stack)->k_ebp = 0;
+	STACK_IKS(stack)->k_esp = (int) STACK_IEL(stack);
 
         /*
          *      Point top of kernel stack to user`s registers.
          */
-        STACK_IEL(thread->kernel_stack)->saved_state = &mact->pcb->iss;
+        STACK_IEL(stack)->saved_state = &mact->pcb->iss;
 
 	/*
 	 * Utah code fiddles with pcb here - (we don't need to)

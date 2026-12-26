@@ -378,9 +378,13 @@ extern void		thread_invoke(
 				thread_t	new_thread,
 				int		reason);
 
-/* Called when current thread is given new stack */
-extern void		thread_continue(
-				thread_t	old_thread);
+/*
+ * Where a thread that has never run begins, on its own stack: it lets go of the
+ * thread it took the processor from, and calls `start'.
+ */
+extern void		thread_begin(
+				thread_t	old_thread,
+				void		(*start)(void));
 
 /*
  * Give the processor to another thread, and come back when this one runs
@@ -540,13 +544,7 @@ extern void	thread_exception_return(void);
 
 extern thread_t	switch_context(
 			thread_t	old_thread,
-			void		(*continuation)(void),
 			thread_t	new_thread);
-
-/* Attach stack to thread */
-extern void	machine_kernel_stack_init(
-			thread_t	thread,
-			void		(*continuation)(void));
 
 extern void	load_context(
 			thread_t	thread);

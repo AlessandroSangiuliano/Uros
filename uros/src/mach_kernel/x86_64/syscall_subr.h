@@ -4,9 +4,9 @@
  *
  * <machine/syscall_subr.h> for x86-64 (#450).
  *
- * kern/syscall_subr.c includes this for machine-specific continuation
- * helpers.  Nothing here yet; #411 owns the syscall path and is where
- * anything this file needs will come from.
+ * kern/syscall_subr.c includes this for what a machine adds to it.  Nothing
+ * here yet; #411 owns the syscall path and is where anything this file needs
+ * will come from.
  */
 
 #ifndef _X86_64_SYSCALL_SUBR_H_

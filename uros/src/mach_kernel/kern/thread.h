@@ -425,10 +425,6 @@ struct thread {
 #endif	/* ETAP_EVENT_MONITOR */
 
 
-	/* Stack handoff information */
-	void		(*continuation)(/* start here next time runnable */
-				void);
-
 	/* Scheduling information */
 	int		priority;	/* thread's priority */
 	int		max_priority;	/* maximum priority */
@@ -862,9 +858,6 @@ extern kern_return_t	thread_priority_locked(
 				int		priority,
 				boolean_t	set_max);
 
-/* Start a thread at specified routine */
-#define thread_start(thread, start) (thread)->continuation = (start)
-
 /* Create Kernel mode thread */
 extern thread_t		kernel_thread(
 				task_t	task,
@@ -1041,31 +1034,28 @@ extern kern_return_t	thread_create_running_port(
 				thread_t		*child_thread,
 				struct ipc_port		**child_port);
 /*
- * Create a thread and let it run as two steps (#422).
+ * Make a thread that begins in `start_pos', and let it run, as two steps
+ * (#422).
  *
  * thread_create() does both and returns a thread that may ALREADY be running
- * on another processor -- so a caller with something to configure first (a
- * continuation of its own, something for the thread to read out of `saved')
- * has no window in which to do it.  These two give it one.
+ * on another processor, so a caller with something for the thread to read out
+ * of `saved' has no window in which to put it there.  These two give it one.
  */
-extern kern_return_t	thread_create_unstarted(
-				task_t		task,
-				thread_t	*new_thread);
-
-extern void		thread_start_created(
-				thread_t	thread);
-
 extern kern_return_t	thread_create_at(
 				task_t			parent_task,
 				thread_t		*child_thread,
 				void			(*start_pos)(void));
+
+extern void		thread_start_created(
+				thread_t	thread);
+
 extern void		thread_terminate_self(void);
 
 /* Machine-dependent routines */
 extern void thread_machine_init(void);
 extern void thread_machine_set_current(
 				thread_t		thread );
-extern kern_return_t	thread_machine_create(
+extern kern_return_t	thread_machine_create(	/* with its first frame */
 				thread_t thread,
 				void (*start_pos)(void));
 extern void		thread_set_syscall_return(

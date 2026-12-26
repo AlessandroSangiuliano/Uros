@@ -760,20 +760,22 @@ machine_processors_ready(void)
 				    p->state == PROCESSOR_IDLE)
 					continue;
 				t = cpu_data[c].active_thread;
-				if (t != THREAD_NULL && t->continuation != 0)
-					fn = ksym_lookup((uint64_t) (uintptr_t)
-							 t->continuation, &off);
+				if (t != THREAD_NULL && t->task == kernel_task &&
+				    pmap_extract(pmap_kernel(), t->mact.pcb->
+						 ctx.entry_stack - 8) != 0)
+					fn = ksym_lookup(context_first_argument(
+							 &t->mact.pcb->ctx),
+							 &off);
 				printf("startup: processor %u not idle: state %d, "
 				       "next_thread %p, thread %p (idle thread %p, "
 				       "softclock %p), state 0x%x, priority %d, "
-				       "continuation %s+0x%llx (#461)\n", c,
+				       "began in %s (#461)\n", c,
 				       p->state, (void *) p->next_thread,
 				       (void *) t, (void *) p->idle_thread,
 				       (void *) callout_softclock_thread((int) c),
 				       t != THREAD_NULL ? (unsigned) t->state : 0,
 				       t != THREAD_NULL ? t->sched_pri : 0,
-				       fn != 0 ? fn : "none",
-				       (unsigned long long) off);
+				       fn != 0 ? fn : "ring 3, or unknown");
 			}
 		}
 
@@ -1254,11 +1256,7 @@ machine_processors_ready(void)
 		 * asserted, and it is worth having on its own: an operator who
 		 * wants to look at a live kernel has had no way to keep one.
 		 *
-		 * ⚠️ Parked with a plain assert_wait and no continuation, on
-		 * purpose.  A continuation would throw this stack away, and
-		 * the stack is precisely what an operator breaking in wants to
-		 * see -- the thread would be reported by its resume point,
-		 * correctly, and uselessly.
+		 * Its stack stays as it is, for whoever breaks in to walk.
 		 */
 		if (boot_flag('S')) {
 			static int stay_up_event;

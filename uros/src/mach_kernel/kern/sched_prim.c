@@ -2035,9 +2035,7 @@ thread_select(
 
 /*
  *	Stop running the current thread and start running the new thread.
- *	If continuation is non-zero, and the current thread is blocked,
- *	then it will resume by executing continuation on a new stack.
- *	Returns TRUE if the hand-off succeeds.
+ *	It returns when the current thread runs again.
  *	The reason parameter == AST_QUANTUM if the thread blocked
  *	because its quantum expired.
  *	Assumes splsched.
@@ -2121,8 +2119,7 @@ thread_invoke(
 	    vm_offset_t stack = new_thread->kernel_stack;
 	    printf("thread_invoke(old=%p,new=%p) \n",
 			old_thread, new_thread);
-	    printf("\tcurrent_thr=%p continuation = %p\n",
-			current_thread(), new_thread->continuation);
+	    printf("\tcurrent_thr=%p\n", current_thread());
 	}
 #endif	/* MACH_ASSERT */
 
@@ -2151,16 +2148,15 @@ thread_invoke(
 	SP_BLOCKED(old_thread, new_thread, SP_BODY);
 
 	disable_preemption();
-	old_thread = switch_context(old_thread, (void (*)(void)) 0, new_thread);
+	old_thread = switch_context(old_thread, new_thread);
 
-	/* #411: back on a processor — one of the two ways (see SP_BACK). */
+	/* #411: back on a processor — one of the two ways, the other being
+	 * mach_msg()'s own switch (#392). */
 	SP_BACK();
 
 	/*
 	 *	We're back.  Now old_thread is the thread that resumed
 	 *	us, and we have to dispatch it.
-	 *	(Only reached when continuation was NULL — otherwise
-	 *	 the thread resumes via Thread_continue/thread_continue.)
 	 */
 #if	MACH_RT
 	if (old_thread->preempt == TH_NOT_PREEMPTABLE) {
@@ -2189,35 +2185,32 @@ thread_invoke(
 }
 
 /*
- *	thread_continue:
+ *	thread_begin:
  *
- *	Called when the launching a new thread, at splsched();
+ *	Called when launching a new thread, at splsched(): the switch to a
+ *	thread that has never run comes out in the machine's trampoline, on
+ *	that thread's own stack, and the trampoline calls this with the
+ *	function the thread was made to begin in.
  */
 void
-thread_continue(
-	register thread_t old_thread)
+thread_begin(
+	register thread_t old_thread,
+	void		(*start)(void))
 {
 	register thread_t self = current_thread();
-	register void (*continuation)(void) = self->continuation;
-
-	/*
-	 * #411: the OTHER way back, and the one that matters most here — a
-	 * server thread parked in mach_msg has a continuation, so it never
-	 * returns from switch_context() and would otherwise have its whole
-	 * sleep charged to whatever phase was open.
-	 */
-	SP_BACK();
 
 	/*
 	 *	We must dispatch the old thread and then
-	 *	call the current thread's continuation.
+	 *	call the current thread's own function.
 	 *	There might not be an old thread, if we are
 	 *	the first thread to run on this processor.
+	 *
+	 *	Nothing to charge to the profile of #411: a thread that has
+	 *	never run is in no trap, so it has no sample open.
 	 */
 
 	if (old_thread != THREAD_NULL)
 		thread_dispatch(old_thread);
-	SP_SWITCHED();			/* #392, as in thread_invoke() */
 	self->at_safe_point = NOT_AT_SAFE_POINT;
 
 	/*
@@ -2233,12 +2226,12 @@ thread_continue(
 
 #if	MACH_ASSERT
 	if (watchacts & WA_SCHED) {
-		printf("thread_continue(old=%p) thr_self=%p, continuation=%p\n",
-			old_thread, self, continuation);
+		printf("thread_begin(old=%p) thr_self=%p, start=%p\n",
+			old_thread, self, start);
 	}
 #endif	/* MACH_ASSERT */
 
-	(*continuation)();
+	(*start)();
 	/*NOTREACHED*/
 }
 
@@ -2368,10 +2361,8 @@ db_show_thread_log(void)
  *	to sleep and now.  In this case, it goes back on a
  *	run queue.
  *
- *	If a continuation is specified, then thread_block will
- *	attempt to discard the thread's kernel stack.  When the
- *	thread resumes, it will execute the continuation function
- *	on a new kernel stack.
+ *	A thread that sleeps keeps its kernel stack and the frames
+ *	on it, and returns from here when it runs again.
  */
 
 counter(mach_counter_t  c_thread_block_calls = 0;)
@@ -2643,9 +2634,6 @@ thread_dispatch(
 
 	wake_lock(thread);
 	thread_lock(thread);
-
-	/* thread->continuation may be non-zero if the thread blocked
-	 * with a real continuation (it will resume via Thread_continue) */
 
 	switch (thread->state & (TH_RUN|TH_WAIT|TH_UNINT|TH_IDLE)) {
 	    case TH_RUN			    | TH_UNINT:
@@ -4284,9 +4272,9 @@ idle_thread_continue(void)
 	    } /* end for(;;) retry */
 
 		/*
-		 * #526: back from a thread_run() or thread_block() without a
-		 * continuation, at the level of whoever handed this processor
-		 * back.  Zero, for the reason given at the wait above: `s' was
+		 * #526: back from a thread_run() or thread_block(), at the
+		 * level of whoever handed this processor back.  Zero, for the
+		 * reason given at the wait above: `s' was
 		 * sampled before the hand-off, and a raised value carried across
 		 * it was put back afterwards.
 		 */

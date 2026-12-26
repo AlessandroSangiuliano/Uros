@@ -25,10 +25,13 @@ extern void context_thread_start(void);
  * deliberate zero where context_thread_start()'s return address would be,
  * so that a backtrace stops at the thread's own beginning rather than
  * walking into whatever the stack held in a previous life.  The tenth is
- * alignment: the ABI wants the stack sixteen-byte aligned at a call, and
- * the thread's first call is the one context_thread_start() makes.
+ * there for alignment: the ABI wants the stack sixteen-byte aligned at a call,
+ * and the thread's first call is the one context_thread_start() makes.  It
+ * holds the argument, which nothing the thread runs in the kernel writes over
+ * (context_first_argument()).
  */
 #define CTX_CALLER	8	/* the zero that ends a backtrace */
+#define CTX_ARGUMENT	9	/* the argument, for whoever asks  */
 #define CTX_WORDS	10
 
 /*
@@ -140,10 +143,9 @@ void context_init(struct context *ctx, uint64_t stack_top,
 	frame[CTX_RFLAGS] = CTX_RFLAGS_INITIAL;
 	frame[CTX_RETURN] = (uint64_t)(uintptr_t)context_thread_start;
 	frame[CTX_CALLER] = 0;
-	frame[CTX_CALLER + 1] = 0;
+	frame[CTX_ARGUMENT] = (uint64_t)(uintptr_t)arg;
 
 	ctx->rsp = rsp;
-	ctx->fresh_entry = 0;		/* the forged frame says where (#777) */
 	ctx->kernel_stack_top = stack_top;
 	ctx->fpu_area = fpu_area;
 
@@ -156,22 +158,26 @@ void context_init(struct context *ctx, uint64_t stack_top,
 	fpu_area_init(fpu_area);
 }
 
+int context_never_ran(const struct context *ctx)
+{
+	const uint64_t *frame = (const uint64_t *)(uintptr_t)ctx->rsp;
+
+	return frame[CTX_RETURN] == (uint64_t)(uintptr_t)context_thread_start;
+}
+
+uint64_t context_first_argument(const struct context *ctx)
+{
+	const uint64_t *frame = (const uint64_t *)(uintptr_t)
+		(ctx->entry_stack - CTX_WORDS * 8);
+
+	return frame[CTX_ARGUMENT];
+}
+
 /*
- * The body of a switch, with where the outgoing thread's resume point is
- * saved left to the caller (#771).
- *
- * Every switch tells the processor where the incoming thread's frame and
- * entry stack are, moves the vector state for whoever declared it, and hands
- * the processor over with context_switch_to().  What differs is the first
- * argument to that call: an ordinary switch saves the live stack pointer into
- * `old->rsp', so the outgoing thread resumes exactly where it is now; a
- * switch away from a thread that blocked with a continuation passes 0 and
- * saves nothing, because the frames it is running in now are given up (#777).
- * The incoming thread's rsp says the same of it: 0 is a start at the top of
- * its stack, in its fresh_entry.
+ * Tell the processor where the incoming thread's frame and entry stack are,
+ * move the vector state for whoever declared it, and hand the processor over.
  */
-static void context_switch_body(struct context *old, struct context *fresh,
-				uint64_t *save_rsp)
+void context_switch(struct context *old, struct context *fresh)
 {
 	/*
 	 * Tell this processor where an entry from ring 3 lands now.
@@ -252,48 +258,5 @@ static void context_switch_body(struct context *old, struct context *fresh,
 	if (fresh->fpu_switch)
 		fpu_restore(fresh->fpu_area);
 
-	context_switch_to(save_rsp, fresh->rsp, fresh->entry_stack,
-			  fresh->fresh_entry);
-}
-
-/* An ordinary switch: the outgoing thread resumes where it is now. */
-void context_switch(struct context *old, struct context *fresh)
-{
-	context_switch_body(old, fresh, &old->rsp);
-}
-
-/*
- * Whether `ctx' resumes fresh at the top of its stack rather than in frames it
- * saved by switching away (#771): a thread that has never run, from the frame
- * context_init() forged at entry_stack less the frame, or one that blocked
- * with a continuation, which since #777 has no frame at all and an rsp of 0.
- */
-int context_resumes_fresh(const struct context *ctx)
-{
-	return ctx->rsp == 0 || ctx->rsp == ctx->entry_stack - CTX_WORDS * 8;
-}
-
-/*
- * A switch away from a thread that blocked with a continuation (#771).
- *
- * It needs none of the frames it blocked in, and since #777 nothing of them
- * is kept: no registers are saved and no frame is written to come back
- * through -- rsp 0 says so, and the next switch to it starts it at the top of
- * entry_stack in `entry' (thread_begin_trampoline, then thread_continue(),
- * then its continuation), by a jump (context_switch_to(), context.S).  Its
- * floating-point state is still saved, in the body, because the user
- * registers are live and that is where they are kept; ctx->fpu_area,
- * ctx->fpu_switch, ctx->user_frame and ctx->entry_stack stay as they were.
- *
- * Until #777 this saved the registers into a scratch it threw away and wrote
- * a frame at the top of the stack for a `ret' to resume from: on omen's metal
- * that was 40-47 TSC cycles more in the switch of every receive that blocked
- * than before #771.
- */
-void context_switch_continuation(struct context *old, struct context *fresh,
-				 void (*entry)(void *))
-{
-	old->fresh_entry = entry;
-	old->rsp = 0;
-	context_switch_body(old, fresh, (uint64_t *) 0);
+	context_switch_to(&old->rsp, fresh->rsp);
 }

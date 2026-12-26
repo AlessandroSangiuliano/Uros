@@ -68,8 +68,8 @@ typedef struct pcb {
 	 *
 	 * From #474 it lived at the top of the thread's kernel stack, which
 	 * made the stack the user's state's only home: a thread could not
-	 * block without its stack, nor give the stack to another thread --
-	 * which is what continuations and the stack hand-off are.  Here, the
+	 * block without its stack, nor give the stack to another thread, as
+	 * the continuations of #771 were to let it do.  Here, the
 	 * stack holds kernel frames and nothing else.
 	 *
 	 * The processor writes it in place: the switch points the TSS's rsp0

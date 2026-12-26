@@ -161,7 +161,7 @@ struct trap_frame {
  *
  * 🔥 Which means kernel code on that stack must start BELOW it, and it did
  * not.  context_init() started a new thread at the very top, so the trampoline,
- * thread_continue and everything they call ran through the bytes reserved for
+ * thread_begin() and everything they call ran through the bytes reserved for
  * the frame -- and the frame, once thread_set_state had written it, ran through
  * their return addresses.  The first thread bootstrap created returned to
  * address zero out of ast_taken(), which is a page fault in the kernel four

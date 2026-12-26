@@ -2194,11 +2194,11 @@ urmach_msg_overwrite_trap_call(
 			    disable_preemption();
 
 			    /*
-			     * #392: THE THIRD WAY A THREAD LEAVES AND COMES
-			     * BACK, and the reason the two in sched_prim.c are
+			     * #392: THE OTHER WAY A THREAD LEAVES AND COMES
+			     * BACK, and the reason the one in sched_prim.c is
 			     * not enough.  This path calls switch_context()
 			     * itself -- that is what makes it a hand-off -- so
-			     * neither thread_invoke() nor thread_continue() is
+			     * thread_invoke() is not
 			     * on the way out or on the way in.  Without these
 			     * three lines the sender's whole sleep, which is
 			     * the SERVER's execution time, is charged to
@@ -2212,7 +2212,7 @@ urmach_msg_overwrite_trap_call(
 			     */
 			    SP_BLOCKED(self, receiver, SP_DELIVER);
 
-			    old_thread = switch_context(self, 0, receiver);
+			    old_thread = switch_context(self, receiver);
 			    assert(old_thread != self);
 
 			    SP_BACK();		/* the sleep ends at the stamp */

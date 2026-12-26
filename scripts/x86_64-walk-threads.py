@@ -42,9 +42,9 @@
 # What a thread says: state (W=1 S=2 R=4 U=8 I=0x80), wait_event (a kernel
 # symbol names the queue; a large hash is a futex, and futex_uaddr names the
 # word), ith_state 0x10004001 = a receive in progress on saved.receive.mqueue,
-# continuation, and the milliseconds it ran and what the ticks gave of them to
-# ring 3 and to the kernel (#788).  One asleep on a mutex has a line of its own
-# with the holder, from own_thr.
+# the function a thread of the kernel began in, and the milliseconds it ran and
+# what the ticks gave of them to ring 3 and to the kernel (#788).  One asleep on
+# a mutex has a line of its own with the holder, from own_thr.
 import gdb, os, bisect
 
 PORT = os.environ.get("WALK_PORT", "1234")
@@ -434,12 +434,17 @@ while q != head and nt < 64:
                     (int(tm["c_iflags"]) & 0x0004) != 0, int(tm["c_time"]))
             except gdb.error:
                 timer = "timer.set=%d" % int(tm["set"])  # before #1025
+            # #1078: at the top of the stack of a thread that never goes out to
+            # ring 3 (context_first_argument()).
+            began = "ring3"
+            if q == int(ev("kernel_task")):
+                began = ksym(ev("*(unsigned long *)%d" % (int(ctx["entry_stack"]) - 8)))
             print("  th %#x state=%#x[%s] wait_event=%s ith_state=%#x mq=%#x futex=%#x "
-                  "%s %s cont=%s urip=%#x %s ursp=%#x" % (
+                  "%s %s began=%s urip=%#x %s ursp=%#x" % (
                       a, st, flags, ksym(th["wait_event"]), int(th["ith_state"]) & 0xffffffff,
                       int(th["saved"]["receive"]["mqueue"]), int(th["futex_uaddr"]), timer,
                       ran(th),
-                      ksym(th["continuation"]) if int(th["continuation"]) else "0", rip, symb(rip), rsp))
+                      began, rip, symb(rip), rsp))
             # What the scheduler chose by (#889): a thread runnable for twenty
             # minutes beside one that ran says nothing until its priority is
             # read next to the other's.

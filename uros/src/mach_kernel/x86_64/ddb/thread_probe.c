@@ -52,8 +52,10 @@ thread_probe_parked(thread_t th, event_t event)
  * the order in which context.S pushes: put out of step, the walk does not come
  * back empty, it comes back well formed and about somewhere the thread has
  * never been.  So one is made to sleep under two functions with names of their
- * own, and the prompt is opened: `T' on it has to name both, the inner first.
- * scripts/ddb-sleeper.sh asks.
+ * own, and the prompt is opened: `T' on it has to name both, the inner first,
+ * and `l' the function it began in.  And another is made and never let go,
+ * which has a frame that nobody ran and nothing under it to walk: `T' on it has
+ * to say so, and what it is to begin in.  scripts/ddb-sleeper.sh asks.
  *
  * ⚠️ Until #1078 this built the other kind, a thread asleep with a
  * continuation: it kept no frame, and what was asked was that the debugger
@@ -87,13 +89,21 @@ sleeper_body(void)
 		sleeper_calls();
 }
 
+static void
+sleeper_never(void)
+{
+	panic("sleeper: a thread that was never let go runs (#1078)");
+}
+
 void
 sleeper_start(void)
 {
-	thread_t	th;
+	thread_t	th, unstarted;
 
-	if (thread_create_at(kernel_task, &th, sleeper_body) != KERN_SUCCESS) {
-		printf("sleeper: WRONG — could not create the thread (#428)\n");
+	if (thread_create_at(kernel_task, &th, sleeper_body) != KERN_SUCCESS ||
+	    thread_create_at(kernel_task, &unstarted, sleeper_never)
+	    != KERN_SUCCESS) {
+		printf("sleeper: WRONG — could not create the threads (#428)\n");
 		return;
 	}
 
@@ -111,8 +121,11 @@ sleeper_start(void)
 	printf("sleeper: thread %p sleeps in sleeper_waits(), called by "
 	       "sleeper_calls(): `T' on it has to name both (#428, #1078)\n",
 	       th);
+	printf("sleeper: thread %p was made and not let go: `T' on it has to say "
+	       "that it never ran, and name sleeper_never() (#1078)\n",
+	       unstarted);
 
-	Debugger("a thread is asleep");
+	Debugger("one thread is asleep, and one has never run");
 }
 
 /*

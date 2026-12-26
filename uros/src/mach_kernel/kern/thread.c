@@ -637,8 +637,6 @@ extern void             Load_context(
 #else	/* MACHINE_STACK */
 /*
  *	We allocate stacks from generic kernel VM.
- *	Machine-dependent code must define:
- *		machine_kernel_stack_init
  *
  *	The stack_free_list can only be accessed at splsched,
  *	because stack_alloc_try/thread_invoke operate at splsched.
@@ -893,7 +891,6 @@ thread_init(
 	thread_template.wake_active = FALSE;
 	/*thread_template.state = TH_SUSP;*/
 	thread_template.state = 0;
-	thread_template.continuation = (void (*)(void))thread_bootstrap_return;
 	/* thread_template.task_threads, and all that follows it: act_setup() */
 
 /*	thread_template.priority (later) */
@@ -1171,7 +1168,8 @@ thread_create_in(task_t parent_task, void (*start_pos)(void), boolean_t start,
 	simple_lock_init(&new_thread->lock, ETAP_THREAD_NEW);
 
 	/*
-	 * Initialize system-dependent part.
+	 * Initialize system-dependent part: its stack, and on it the frame that
+	 * the first switch to it comes back through, into start_pos.
 	 */
 	rc = thread_machine_create(new_thread, start_pos);
 	if (rc != KERN_SUCCESS) {
@@ -1185,9 +1183,7 @@ thread_create_in(task_t parent_task, void (*start_pos)(void), boolean_t start,
 	 */
 	new_thread->sched_stamp = sched_tick;
 
-	machine_kernel_stack_init(new_thread, (void (*)(void))thread_continue);
 	ipc_thread_init(new_thread);
-	thread_start(new_thread, start_pos);
 
 #if	MACH_HOST
 	/*
@@ -1317,9 +1313,9 @@ thread_create_in(task_t parent_task, void (*start_pos)(void), boolean_t start,
 	 *
 	 * Asked for unstarted, the thread is listed and waits for its caller
 	 * to start it.  The callers that ask make it where no user task can
-	 * reach it in between: thread_create_unstarted() in the bootstrap's
-	 * first task, before any port to it is out; thread_create_at() in the
-	 * kernel task, or in a task a kernel test has made for itself.
+	 * reach it in between: in the bootstrap's first task, before any port
+	 * to it is out, in the kernel task, or in a task a kernel test has made
+	 * for itself.
 	 */
 	if (start) {
 		if (parent_task->kernel_loaded)
@@ -1341,21 +1337,23 @@ thread_create_in(task_t parent_task, void (*start_pos)(void), boolean_t start,
  * ── Why creating and starting are two calls (#422) ────────────────────
  *
  * thread_create() below makes the thread RUNNABLE before it returns, with the
- * comment "it will immediately suspend itself", and leaves its caller to
- * replace the placeholder continuation thread_create_in() gave it and to fill
+ * comment "it will immediately suspend itself", and leaves its caller to fill
  * in whatever the thread is supposed to read on its way up.
  *
  * 🔥 That is safe exactly while nothing else can pick the thread up in
  * between, and on a machine with idle processors nothing else is exactly what
  * does happen.  thread_setrun() puts it on a queue, an idle processor is told,
- * and it starts running the PLACEHOLDER -- while the creator is still two
- * statements away from saying what it should have run.
+ * and it starts running while the creator is still two statements away from
+ * having filled it in.
  *
- * Measured rather than argued: the bootstrap task starts correctly on every
- * uniprocessor boot and on none with four processors.  What it runs instead is
- * thread_bootstrap_return, straight into a thread with no user frame, and the
- * machine stops on a message about thread state -- three layers from a
- * continuation that was set two microseconds too late.
+ * Measured rather than argued: the bootstrap task started correctly on every
+ * uniprocessor boot and on none with four processors.  The function it was to
+ * run was one of the things said in between, so what it ran was the one it had
+ * been made with, thread_bootstrap_return, straight into a thread with no user
+ * frame, and the machine stopped on a message about thread state -- three
+ * layers from a function named two microseconds too late.  A thread's first
+ * function is given as the thread is made now, and nothing changes it (#1078);
+ * what it is to read out of `saved' is still put there in between.
  *
  * The synchronisation this needs was written and then commented out: there is
  * a `thread_dowait()' block sitting disabled in thread_create() below, whose
@@ -1386,33 +1384,7 @@ thread_start_running(thread_t thread)
 	splx(s);
 }
 
-/*
- * Create a thread in `task' and DO NOT let it run yet.
- *
- * For a caller that has to configure the thread first -- a continuation of its
- * own, something for it to read out of `saved' -- because after
- * thread_start_running() below it may already be executing on another
- * processor.  Pair the two.
- */
-kern_return_t
-thread_create_unstarted(task_t task, thread_t *new_thread)
-{
-	thread_t thread;
-	kern_return_t rc;
-	extern void thread_bootstrap_return(void);
-
-	rc = thread_create_in(task, thread_bootstrap_return, FALSE, &thread);
-	if (rc != KERN_SUCCESS)
-		return(rc);
-
-	if (task->kernel_loaded)
-		thread_user_to_kernel(thread);
-
-	*new_thread = thread;
-	return(KERN_SUCCESS);
-}
-
-/* And the other half: let a thread created above onto a run queue. */
+/* Let a thread that thread_create_at() made onto a run queue. */
 void
 thread_start_created(thread_t thread)
 {
@@ -1445,9 +1417,11 @@ thread_create(task_t task, thread_t *new_thread)
 }
 
 /*
- *	Create a kernel thread in the specified task,
- *	but don't start it running.
- *	Caller must thread_setrun the thread to start it.
+ *	Create a thread in the specified task that begins in start_pos,
+ *	and DO NOT let it run yet: whatever it is to read on its way up has
+ *	to be in it before thread_start_created() lets it, or
+ *	kernel_thread_start() for a thread of the kernel, since after that it
+ *	may already be running on another processor.
  */
 kern_return_t
 thread_create_at(task_t parent_task, thread_t *child_thread,

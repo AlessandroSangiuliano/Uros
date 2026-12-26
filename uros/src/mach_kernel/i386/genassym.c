@@ -189,7 +189,6 @@ main(
 	DECLARE("MUTEX_TAG",		MUTEX_TAG);
 #endif	/* MACH_LDEBUG */
 	DECLARE("TH_RECOVER",		offsetof(thread_t, recover));
-	DECLARE("TH_CONTINUATION",	offsetof(thread_t, continuation));
 	DECLARE("TH_KERNEL_STACK",	offsetof(thread_t, kernel_stack));
 
 	DECLARE("TASK_EMUL", 		offsetof(task_t, eml_dispatch));
