@@ -898,6 +898,68 @@ must_report() {
 	exit 1
 }
 
+# 🔴 #619: A BOOT SAYS WHETHER ITS DEVICES ARE CONFINED, AND IT IS WHAT ITS BOARD
+# AND ITS COMMAND LINE MAKE IT.
+#
+# Isolation is the default, and a boot that lost it passes every test there is:
+# the drivers work as well without it.  The kernel ends its IOMMU part with two
+# lines, one of interrupts and one of DMA, and they are asked here of the run's
+# own conditions: the engine --iommu put on the board, and iommu= on the entry's
+# line of this tree's grub.cfg.  A board with an engine may still say OFF, for a
+# reason of its firmware's or of the engine's that the kernel names -- of DMA
+# the three that decline translation, which QEMU's engines never give; of
+# interrupts any, since under KVM most cannot remap them -- and what may not be
+# is an OFF nobody asked for, or an ON of a boot told not to.  Not asked of a
+# log without conditions, as the bare metal's, nor of an engine the caller put
+# on the board by hand.
+entry_iommu_word() {	# entry
+	awk -v want="$1" '
+		/^menuentry/ { n++ }
+		n - 1 == want && $1 == "multiboot2" {
+			for (i = 2; i <= NF; i++)
+				if ($i ~ /^iommu=/) { print substr($i, 7); exit }
+		}' "$REPO/uros/src/mach_kernel/x86_64/boot/grub.cfg"
+}
+engines_as_asked() {
+	_board=$(sed -n 's/^  iommu:        \([a-z0-9-]*\)$/\1/p' "$LOG" | tail -n 1)
+	[ -n "$_board" ] || return 0
+	grep -aq 'iommu words decoded and encoded' "$LOG" || return 0
+	! grep -a '^  command:      ' "$LOG" | grep -q -- '-device [a-z]*-iommu' || return 0
+	_entry=$(sed -n 's/^  entry:        \([0-9][0-9]*\)$/\1/p' "$LOG" | tail -n 1)
+	_word=$(entry_iommu_word "${_entry:-0}")
+	_dma='IS ON — |is off — (the firmware asking|an engine of a pci segment|engines whose largest)'
+	_irq='IS ON — |is off — '
+	_irq_never='asked for it|no engine remaps here'
+	case $_board in
+	none)		_dma='is off — this machine has no remapping hardware'
+			_irq='is off — no engine remaps here'; _irq_never='' ;;
+	amd-xt-notrans)	_dma='is off — an engine translates nothing' ;;
+	esac
+	case $_board:$_word in
+	none:*)		;;
+	*:off)		_dma='is off — iommu=off asked for it'
+			_irq='is off — iommu= asked for it'; _irq_never='' ;;
+	*:interrupts)	_dma='is off — iommu=interrupts asked for it' ;;
+	*:dma)		_irq='is off — iommu= asked for it'; _irq_never='' ;;
+	esac
+	engine_state_said "dma isolation" "$_dma" ""
+	engine_state_said "interrupt remapping" "$_irq" "$_irq_never"
+}
+engine_state_said() {	# what, the EREs it is to be said by, and one of them never
+	_said=$(grep -a "UrMach x86-64: $1 " "$LOG" | tail -n 1)
+	if printf '%s\n' "$_said" | grep -qE "UrMach x86-64: $1 ($2)" &&
+	   { [ -z "$3" ] || ! printf '%s\n' "$_said" | grep -qE "$3"; }; then
+		echo "  $1: as the board and the command line make it (#619)"
+		return 0
+	fi
+	echo "  FAILED: $1 is not what this board and this command line make it (#619)."
+	echo "          The board's engine: $_board; iommu= on entry ${_entry:-0}'s line: ${_word:-not there}."
+	echo "          The kernel said: $(printf '%s' "${_said:-nothing of it}" | cut -c1-200)"
+	missing_line_context
+	echo "  log: ${RAWLOG:-$LOG}"
+	exit 1
+}
+
 # #1117: must_report of a pair asked of each instance apart --
 # must_report_keyed MODE START END KEY WHY NAME, MODE and KEY as keyed_unended
 # reads them, WHY and NAME as must_report's.
@@ -1708,6 +1770,8 @@ if grep -aq '=== gpu_server (skeleton' "$LOG" &&
 	echo "  log: ${RAWLOG:-$LOG}"
 	exit 1
 fi
+
+engines_as_asked
 
 if [ "$NBAD" -gt 0 ]; then
 	echo "  FAILED: $NBAD unexplained:"

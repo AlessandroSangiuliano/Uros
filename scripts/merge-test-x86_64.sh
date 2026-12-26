@@ -344,6 +344,13 @@ LOST=0 UNSEEN=0 LOST_WHERE=""
 # those engines for the split irqchip.  Entry 49 is 47's mode with those
 # engines: GRUB leaves x2APIC mode on, the kernel keeps it, and the same two
 # engines remap it through entries for 32-bit ids (#755).
+#
+# #619: what isolates a device, in its three states.  A board with no engine is
+# every row without --iommu; the engines on, which is what a boot that says
+# nothing does, are entry 14 with --iommu intel and amd, and each half by itself
+# is entries 16 and 37; and the engines left off by iommu=off are entry 81.
+# Which of them a boot is in is asked of every one (run-x86_64.sh,
+# engines_as_asked()).
 ENTRIES="
 0 pcidd
 1 harness
@@ -362,6 +369,10 @@ ENTRIES="
 14 pcifn --edu2
 14 msix --e1000e
 14 nopit --no-pit
+14 harness --iommu_intel
+14 harness --iommu_amd
+81 harness --iommu_intel
+81 harness --iommu_amd
 15 harness
 16 harness --iommu_amd
 16 harness --iommu_intel
@@ -1107,6 +1118,7 @@ FLAG_LINES="
 63	-g	passover_test: 
 64	-h	bound_ipi_test: 
 65	-y	depress_ref_test: 
+81	iommu=off	UrMach x86-64: dma isolation is off — iommu=off asked for it
 "
 flag_took() {	# entry full-log
 	local k fl re unsaid=""
