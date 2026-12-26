@@ -1,8 +1,9 @@
 Kind: ablation
 Issue: #610
 Takes out: the block written when a claim closes a device -- the claim is told it is closed, and its entry passes through still
-Run: --iommu amd --edu --entry 70 600 -smp 4
-Expect: edu_probe@[0-9a-f:.]+: WRONG -- before its first buffer the device was told to read memory at 0x100000, and nothing refused it
+Run: --iommu amd --edu --entry 82 200 -smp 4
+Expect: dma_stop_test: \[7\] asked for with a capability that does not trust it with what nothing confines: given, 0x0, and nothing confines it here -- WRONG
+Note: edu_probe asked it until #619.  The kernel reads now, from the device's entry, whether anything confines it, and says that nothing does; the claim is what it was told a word about, and who may not have such a device has it.
 
 diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu.c b/uros/src/mach_kernel/x86_64/cpu/iommu.c
 index 38816f579..cac1db60d 100644

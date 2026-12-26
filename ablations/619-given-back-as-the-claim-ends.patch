@@ -4,6 +4,8 @@ Over: 619-widen-stopped-late.patch
 Takes out: the wait for the end of a claim that is under way, in the giving back of a buffer of its device -- a driver that dies as its capability is being revoked has no claim to stop the device by, and its page goes to another task with the device still writing it
 Run: --edu --entry 82 200 -smp 4
 Expect: dma_stop_test: \[5\] its driver dead, its capability being revoked, with a page of its own under way, at 0x[0-9a-f]+, and the page this task's after [0-9]+ ms: 4096 bytes of what it wrote there changed -- WRONG
+Expect: UrMach x86-64: trap (general protection|page fault|invalid opcode) \(vector 0x[0-9a-f]+
+Note: the page goes to whoever asks next, and that may be the kernel before the test: then the device writes in the kernel's own memory, and the machine dies of it before the arm can speak. It did in two boots of the run that judged these, a message queue's pointer in one and a page table's entry in the other holding the device's bytes.
 
 diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
 index 13bfdb665..683e09a07 100644
