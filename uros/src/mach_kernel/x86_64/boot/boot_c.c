@@ -7622,6 +7622,27 @@ static void iommu_selftest(void)
 	}
 
 	/*
+	 * #619: and what iommu= on a command line takes back, on lines written
+	 * in iommu.c: one word each, the first that is there, and nothing for a
+	 * word that is none of the four.
+	 */
+	{
+		unsigned ran = 0, wrong = 0;
+		int ok = iommu_words_check(&ran, &wrong);
+
+		kputs("UrMach x86-64: ");
+		kputdec(ran);
+		kputs(" command lines read for iommu=, ");
+		kputdec(wrong);
+		kputs(" wrong");
+		kputs(ok ? " — off takes both halves back, dma and interrupts"
+			   " leave their own, and a word misspelled takes"
+			   " nothing (#619)\r\n"
+			 : " — WRONG, a boot would leave its devices open, or"
+			   " close them, against its command line (#619)\r\n");
+	}
+
+	/*
 	 * #610: which engine covers a function -- an I/O APIC's, an HPET's or
 	 * a namespace's scope, or a route's first hop, counted as covering.
 	 */

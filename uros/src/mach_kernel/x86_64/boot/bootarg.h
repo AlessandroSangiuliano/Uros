@@ -42,4 +42,7 @@ int	boot_value(const char *name, uint64_t *out);
  */
 int	boot_word(const char *name, const char *word);
 
+/* The same of a line that is not this boot's (#619): what a test asks. */
+int	boot_word_in(const char *line, const char *name, const char *word);
+
 #endif	/* _X86_64_BOOT_BOOTARG_H_ */

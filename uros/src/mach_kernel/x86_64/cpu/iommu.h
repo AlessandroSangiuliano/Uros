@@ -808,6 +808,9 @@ int iommu_dma_wanted(void);
 int iommu_interrupts_wanted(void);
 int iommu_word_unknown(void);
 
+/* That, on literal command lines.  Non-zero when each is read right. */
+int iommu_words_check(unsigned *ran, unsigned *wrong);
+
 /*
  * ── #598 phase 4: remapping turned on ────────────────────────────────
  *

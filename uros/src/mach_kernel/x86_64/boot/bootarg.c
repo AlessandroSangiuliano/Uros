@@ -95,13 +95,12 @@ boot_number(const char *p, uint64_t *out)
  * parse, or does not fit in 64 bits, is -1 and not 0: it is a different answer
  * from no value at all, and the caller has to be able to say which it got.
  *
- * boot_find() is where the first such word's value starts, or null.
+ * boot_find() is where the first such word's value starts in the line `p', or
+ * null.
  */
 static const char *
-boot_find(const char *name)
+boot_find(const char *p, const char *name)
 {
-	const char	*p = mb2_cmdline();
-
 	if (p == (const char *) 0)
 		return (const char *) 0;
 
@@ -129,7 +128,7 @@ boot_find(const char *name)
 int
 boot_value(const char *name, uint64_t *out)
 {
-	const char	*v = boot_find(name);
+	const char	*v = boot_find(mb2_cmdline(), name);
 
 	return v == (const char *) 0 ? 0 : boot_number(v, out);
 }
@@ -143,7 +142,13 @@ boot_value(const char *name, uint64_t *out)
 int
 boot_word(const char *name, const char *word)
 {
-	const char	*v = boot_find(name);
+	return boot_word_in(mb2_cmdline(), name, word);
+}
+
+int
+boot_word_in(const char *line, const char *name, const char *word)
+{
+	const char	*v = boot_find(line, name);
 
 	if (v == (const char *) 0)
 		return 0;

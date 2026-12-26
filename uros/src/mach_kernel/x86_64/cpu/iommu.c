@@ -16,6 +16,7 @@
 #include <cpu/iommu_backend.h>
 #include <cpu/iommu_group.h>	/* what is one device to an engine, #1179 */
 #include <boot/bootarg.h>	/* iommu=, #619 */
+#include <boot/multiboot2.h>	/* mb2_cmdline() */
 #include <cpu/ioapic.h>		/* no pin routed before remapping, #598 */
 #include <cpu/lapic.h>		/* the mode the entries are for, #659 */
 #include <cpu/pci_cfg.h>		/* which of them are there, #610 */
@@ -427,25 +428,66 @@ static int translation_asked;
  * #619: what the command line takes back (<cpu/iommu.h>).  Read where it is
  * asked, like every word of it (<boot/bootarg.h>).
  */
-static int iommu_word(const char *word)
+#define	TAKES_DMA		1u
+#define	TAKES_INTERRUPTS	2u
+#define	TAKES_UNKNOWN		4u	/* nothing, and it is said */
+
+static unsigned iommu_taken_back(const char *line)
 {
-	return boot_word("iommu", word) == 1;
+	if (boot_word_in(line, "iommu", "off") == 1)
+		return TAKES_DMA | TAKES_INTERRUPTS;
+	if (boot_word_in(line, "iommu", "interrupts") == 1)
+		return TAKES_DMA;
+	if (boot_word_in(line, "iommu", "dma") == 1)
+		return TAKES_INTERRUPTS;
+	return boot_word_in(line, "iommu", "on") == -1 ? TAKES_UNKNOWN : 0;
 }
 
 int iommu_dma_wanted(void)
 {
-	return !iommu_word("off") && !iommu_word("interrupts");
+	return (iommu_taken_back(mb2_cmdline()) & TAKES_DMA) == 0;
 }
 
 int iommu_interrupts_wanted(void)
 {
-	return !iommu_word("off") && !iommu_word("dma");
+	return (iommu_taken_back(mb2_cmdline()) & TAKES_INTERRUPTS) == 0;
 }
 
 int iommu_word_unknown(void)
 {
-	return boot_word("iommu", "on") == -1 && !iommu_word("dma")
-	    && !iommu_word("interrupts") && !iommu_word("off");
+	return (iommu_taken_back(mb2_cmdline()) & TAKES_UNKNOWN) != 0;
+}
+
+int iommu_words_check(unsigned *ran, unsigned *wrong)
+{
+	static const struct {
+		const char	*line;
+		unsigned	takes;
+	} asked[] = {
+		{ "",				0 },
+		{ "-b ramoops=0x1f000000",	0 },
+		{ "iommu=on",			0 },
+		{ "iommu=dma",			TAKES_INTERRUPTS },
+		{ "iommu=interrupts",		TAKES_DMA },
+		{ "iommu=off",			TAKES_DMA | TAKES_INTERRUPTS },
+		{ "-H iommu=off -C",		TAKES_DMA | TAKES_INTERRUPTS },
+		{ "iommu=dma iommu=off",	TAKES_INTERRUPTS },
+		{ "iommu=",			TAKES_UNKNOWN },
+		{ "iommu=of",			TAKES_UNKNOWN },
+		{ "iommu=offf",			TAKES_UNKNOWN },
+		{ "iommu=OFF",			TAKES_UNKNOWN },
+		{ "iommu=dma,interrupts",	TAKES_UNKNOWN },
+		{ "xiommu=off",			0 },
+		{ "iommu",			0 },
+	};
+
+	*ran = *wrong = 0;
+	for (unsigned i = 0; i < sizeof asked / sizeof asked[0]; i++) {
+		(*ran)++;
+		if (iommu_taken_back(asked[i].line) != asked[i].takes)
+			(*wrong)++;
+	}
+	return *wrong == 0;
 }
 
 void iommu_record_registers(unsigned index, uint64_t va)
@@ -4114,10 +4156,10 @@ const char *iommu_open_why(void)
 	 * and that is not a request to confine anything.
 	 */
 	if (!translating || !translation_asked) {
-		if (iommu_word("off"))
-			return "iommu=off asked for it";
 		if (!iommu_dma_wanted())
-			return "iommu=interrupts asked for it";
+			return iommu_interrupts_wanted()
+			       ? "iommu=interrupts asked for it"
+			       : "iommu=off asked for it";
 		if (iommu_translation_declined() != 0)
 			return iommu_translation_declined();
 		if (!built.verified)
