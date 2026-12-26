@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #417
+Over: 417-widen-ahci-without-s64a.patch
+Takes out: the run below its reach that a device's scatter-gather list is taken from where nothing translates -- on a machine with memory past 4 GiB the list has a page there, and the HBA keeps the one page of its probe
+Run: --entry 14 600 -smp 4 -m 6G
+Expect: device_dma_alloc_sg: [0-9a-f:.]+'s page [0-9]+ lies at 0x[0-9a-f]+, past the 0xffffffff its DMA reaches -- refused
+
+diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
+index e2ace2bf3..5a08d558a 100644
+--- a/uros/src/mach_kernel/device/device_master.c
++++ b/uros/src/mach_kernel/device/device_master.c
+@@ -3327,7 +3327,7 @@ ds_master_device_dma_alloc_sg(
+ 	 * reach: a run is a list too, and the lowest there is.
+ 	 */
+ 	reach = claim_dma_reach(bdf);
+-	if (reach == ~(vm_address_t)0
++	if (1 || reach == ~(vm_address_t)0
+ 	    || (device_policed(bdf) && device_md_dma_translates(bdf)))
+ 		kr = kmem_alloc_wired(kernel_map, &kva, size);
+ 	else
