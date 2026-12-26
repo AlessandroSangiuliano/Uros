@@ -5,9 +5,9 @@
  * <machine/thread_act.h> for x86-64 (#408).
  *
  * The process control block: everything a thread needs to be put down and
- * picked up again, and the one machine-dependent member the MI activation
- * carries.  kern/thread_act.h expands MachineThrAct inside struct thread_act
- * and the tree reaches the block as thr_act->mact.pcb.
+ * picked up again, and the one machine-dependent member the MI thread
+ * carries.  kern/thread.h has a MachineThrAct inside struct thread, and the
+ * tree reaches the block as thread->mact.pcb.
  *
  * ── What is in it, and what i386 has that this does not ──────────────
  *
@@ -115,8 +115,8 @@ typedef struct pcb {
 
 /*
  * The storage and the pointer both, as on i386: the block lives in the
- * activation, and `pcb` points at it.  The indirection is what the MI tree
- * uses, and keeping it means code that says thr_act->mact.pcb reads the same
+ * thread, and `pcb` points at it.  The indirection is what the MI tree
+ * uses, and keeping it means code that says thread->mact.pcb reads the same
  * on either machine.
  */
 typedef struct MachineThrAct {
@@ -127,7 +127,7 @@ typedef struct MachineThrAct {
 /*
  * ── Reaching a thread's user registers (#453) ─────────────────────────
  *
- * The machine-independent tree asks four questions of an activation, and
+ * The machine-independent tree asks four questions of a thread, and
  * they all resolve to the frame trap entry left behind.
  *
  * ⚠️ USER_REGS() answers a pointer that is NULL for a thread that never goes

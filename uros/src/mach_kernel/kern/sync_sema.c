@@ -316,7 +316,7 @@ semaphore_signal_all (semaphore_t semaphore)
 /*
  *	Routine:	semaphore_signal_thread
  *
- *	If the specified thread_act is blocked on the semaphore, it is
+ *	If the specified thread is blocked on the semaphore, it is
  *	woken up and the semaphore count is incremented by one.  Otherwise
  *	the caller gets KERN_NOT_WAITING and the semaphore is unchanged.
  */

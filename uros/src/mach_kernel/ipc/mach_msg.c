@@ -2182,9 +2182,9 @@ urmach_msg_overwrite_trap_call(
 #if	THREAD_SWAPPER
 			/*
 			 * #383: this bail-out runs AFTER the thread_mutex_try()
-			 * above took the receiver's act lock, so it must
+			 * above took the receiver's mutex, so it must
 			 * release it like the swap-state bail just above does.
-			 * Losing it here leaks the receiver's act lock with
+			 * Losing it here leaks the receiver's mutex with
 			 * the sender alive and gone: the next task_terminate
 			 * of the receiver's task then sleeps forever on the
 			 * orphaned mutex inside task_hold_locked() while

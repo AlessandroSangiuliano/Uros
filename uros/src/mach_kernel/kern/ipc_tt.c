@@ -407,7 +407,7 @@ ipc_thread_terminate(
 /*
  *	Routine:	ipc_thr_act_init
  *	Purpose:
- *		Initialize an thr_act's IPC state.
+ *		Initialize a thread's IPC state.
  *	Conditions:
  *		Nothing locked.
  */
@@ -1422,8 +1422,8 @@ convert_port_to_map(
 /*
  *	Routine:	convert_port_to_thread
  *	Purpose:
- *		Convert from a port to a thr_act.
- *		Doesn't consume the port ref; produces an thr_act ref,
+ *		Convert from a port to a thread.
+ *		Doesn't consume the port ref; produces a thread ref,
  *		which may be null.
  *	Conditions:
  *		Nothing locked.
@@ -1442,14 +1442,14 @@ convert_port_to_thread( ipc_port_t port )
 /*
  *	Routine:	ref_act_port_locked
  *	Purpose:
- *		The thr_act a port names, with a ref; or null.
+ *		The thread a port names, with a ref; or null.
  *	Conditions:
  *		Port locked; it comes back unlocked.
  *
  *	🔑 Under the port's lock alone (#1073).  A thread takes itself out of
  *	its port, under that lock (ipc_thr_act_disable()), before the reaper
  *	gives back its own reference: the one a port names has it still, and
- *	the count is atomic.  It was the activation's lock that covered the
+ *	the count is atomic.  It was the thread's mutex that covered the
  *	count, which is taken before a port's and not after: tried here, and
  *	when somebody had it the port was let go of and the caller slept and
  *	asked again.
@@ -1499,8 +1499,8 @@ convert_task_to_port(
 /*
  *	Routine:	convert_thread_to_port
  *	Purpose:
- *		Convert from a thr_act to a port.
- *		Consumes an thr_act ref; produces a naked send right
+ *		Convert from a thread to a port.
+ *		Consumes a thread ref; produces a naked send right
  *		which may be invalid.
  *	Conditions:
  *		Nothing locked.

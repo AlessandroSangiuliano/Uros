@@ -2,7 +2,7 @@
  * Copyright (c) 2026 Alessandro Sangiuliano (Slex) <alex22_7@hotmail.com>
  * SPDX-License-Identifier: MIT
  *
- * #642: thread_swap_disable() on an activation the thread swapper is moving.
+ * #642: thread_swap_disable() on a thread the thread swapper is moving.
  * See the .c for the three arms and what each one asks.
  */
 

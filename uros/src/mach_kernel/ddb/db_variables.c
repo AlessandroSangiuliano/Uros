@@ -126,7 +126,7 @@ struct db_variable db_vars[] = {
 	{ "radix",	&db_radix,		FCN_NULL },
 	{ "tabstops",	&db_tab_stop_width,	FCN_NULL },
 	{ "lines",	&db_max_line,		FCN_NULL },
-	{ "thr_act",	0,			db_set_default_act	},
+	{ "thread",	0,			db_set_default_act	},
 	{ "task",	0,			db_get_task_act,
 	  1,		2,			-1,	-1		},
 	{ "work",	&db_work[0],		FCN_NULL,

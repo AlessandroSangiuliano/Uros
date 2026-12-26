@@ -2,8 +2,8 @@
  * Copyright (c) 2026 Alessandro Sangiuliano (Slex) <alex22_7@hotmail.com>
  * SPDX-License-Identifier: MIT
  *
- * The thread and activation surface the machine-independent kernel calls
- * (#453, on #408's ground).
+ * The thread surface the machine-independent kernel calls (#453, on #408's
+ * ground).
  *
  * None of the mechanism is here.  x86_64/thread/ already has the switch
  * (context.c), the floating-point state (fpu.c) and the conversions between
@@ -18,10 +18,10 @@
  *
  * ── Where the pcb lives ───────────────────────────────────────────────
  *
- * In the activation, with a pointer beside it, as on i386: `mact.xxx_pcb'
- * is the storage and `mact.pcb' points at it.  The indirection buys nothing
- * on either machine and is kept because the machine-independent tree writes
- * thr_act->mact.pcb and would otherwise need a per-machine spelling.
+ * In the thread, with a pointer beside it, as on i386: `mact.xxx_pcb' is the
+ * storage and `mact.pcb' points at it.  The indirection buys nothing on either
+ * machine and is kept because the machine-independent tree writes
+ * thread->mact.pcb and would otherwise need a per-machine spelling.
  */
 
 #include <string.h>
@@ -53,11 +53,10 @@
 #include <ddb/ksym.h>			/* #771: a continuation that returns, named */
 
 /*
- * Module init.  Both halves exist because the machine-independent tree calls
- * them at different moments -- act_machine_init() before any activation and
- * thread_machine_init() before any thread -- and on this machine there is
- * one thing to do, which is to let the floating-point code work out what the
- * processor supports before anything asks it to save state.
+ * Module init.  The machine-independent tree calls both, before any thread is
+ * made, and on this machine there is one thing to do, which is to let the
+ * floating-point code work out what the processor supports before anything
+ * asks it to save state.
  */
 void
 act_machine_init(void)
@@ -92,7 +91,7 @@ act_machine_create(struct task *task, thread_t thread)
 }
 
 /*
- * The floating-point areas thread_machine_create() has given activations and
+ * The floating-point areas thread_machine_create() has given threads and
  * act_machine_destroy() has freed with them, for the census (#749), as the
  * kernel stacks are counted below.
  */
@@ -107,12 +106,11 @@ act_machine_destroy(thread_t thread)
 	/*
 	 * 🔴 THE FLOATING-POINT AREA GOES WITH THE PCB THAT HOLDS IT (#749).
 	 *
-	 * It was freed by thread_machine_destroy(), when a thread and its
-	 * activation were two objects, through the one's pointer to the other;
-	 * and when the thread outlived its activation, that pointer named
-	 * whatever the zone had made of the memory, and a live thread lost its
-	 * area.  They are freed together now (#1073), and this is still the
-	 * teardown of what holds it.
+	 * It was freed by thread_machine_destroy(), when the pcb was in an
+	 * object of its own that could go before its thread: the thread's
+	 * pointer to it then named whatever the zone had made of the memory,
+	 * and a live thread lost its area.  The pcb is in the thread since
+	 * #1073, and this is still the teardown of what holds the area.
 	 */
 	if (pcb != PCB_NULL && pcb->ctx.fpu_area != (void *) 0) {
 		fpu_area_free(pcb->ctx.fpu_area);
@@ -138,7 +136,7 @@ fs_base_load(pcb_t pcb)
 }
 
 /*
- * Make this activation's state the one the processor will use.
+ * Make this thread's state the one the processor will use.
  *
  * Two things, and neither is the register file: the registers are switched
  * by context_switch() on the way through.  What is left is where an entry
@@ -386,7 +384,7 @@ thread_machine_create(thread_t thread, void (*start_pos)(void))
 	 * ⚠️ This used to test `thread->kernel_stack == 0' and answer
 	 * KERN_RESOURCE_SHORTAGE, on the reading that the stack arrives with
 	 * the thread.  It does not: kern/thread.c's thread_create_in() calls
-	 * this before anything has given the shuttle a stack, so the test was
+	 * this before anything has given the thread a stack, so the test was
 	 * true on the very first kernel thread and the boot stopped there --
 	 * with a resource shortage on a machine with 116 MiB free, which is
 	 * the kind of answer that sends you looking in the wrong place.
@@ -497,16 +495,11 @@ thread_machine_create(thread_t thread, void (*start_pos)(void))
 	 * compiles with -mgeneral-regs-only, and the binary is checked to
 	 * contain no vector instruction outside the files allowed one.
 	 *
-	 * ⚠️ Asked of the ACTIVATION's task and not of the shuttle's: in this
-	 * kernel a thread has no task at all -- the activation owns
-	 * that relation, which is what kern/exception.c asks when it needs the
-	 * same answer.
-	 *
-	 * ⚠️ And of the task rather than of the activation's map.  An
-	 * activation may borrow another task's map -- switch_context() says so
-	 * -- and borrowing an address space changes where copyin() looks, not
-	 * who executes.  The question here is whether ring 3 is ever reached,
-	 * and that is the task's property.
+	 * ⚠️ Asked of the thread's task and not of its map.  A thread may
+	 * borrow another task's map, to copy into it (vm_map_switch()), and
+	 * borrowing an address space changes where copyin() looks, not who
+	 * executes.  The question here is whether ring 3 is ever reached, and
+	 * that is the task's property.
 	 *
 	 * A kernel thread that does want vector registers asks:
 	 * context_needs_vector_state(), which fpu_stress.c calls because it
@@ -520,7 +513,7 @@ thread_machine_create(thread_t thread, void (*start_pos)(void))
 	 * frame's address (#422, #770).
 	 *
 	 * i386 does this in pcb_init(): the frame is embedded in the pcb there,
-	 * so a thread has one from the moment it has an activation.  A thread
+	 * so a thread has one from the moment it has a pcb.  A thread
 	 * on this machine had none until something wrote one, and
 	 * thread_get_state() on a thread that has never run answered
 	 * KERN_INVALID_ARGUMENT -- which the loader does not check, on either
@@ -565,9 +558,9 @@ thread_machine_destroy(thread_t thread)
 	 * stack_free() asks, and the machine-independent side calls this only
 	 * once the thread is off its processor for good.
 	 *
-	 * The stack is the shuttle's, and the only thing this frees.  Counted
-	 * before the shuttle goes back to its zone, which is what lets the
-	 * census hold the two side by side.
+	 * The stack is the only thing this frees.  Counted before the thread
+	 * goes back to its zone, which is what lets the census hold the two
+	 * side by side.
 	 */
 	if (thread->kernel_stack != 0) {
 		s = splsched();
@@ -578,8 +571,8 @@ thread_machine_destroy(thread_t thread)
 	}
 
 	/*
-	 * And nothing of the activation's: the floating-point area is the
-	 * pcb's, and act_machine_destroy() has freed it (#749).
+	 * And not the floating-point area, which is the pcb's:
+	 * act_machine_destroy() has freed it (#749).
 	 */
 }
 
@@ -598,7 +591,7 @@ thread_machine_fpu_area_counts(uint64_t *taken, uint64_t *given_back)
 }
 
 /*
- * Throw away whatever floating-point state this activation has, without
+ * Throw away whatever floating-point state this thread has, without
  * saving it.  Called when the state is about to be replaced wholesale, so
  * writing it out first would be work whose result is immediately discarded.
  */
@@ -868,9 +861,9 @@ act_machine_set_state(thread_t thread, thread_flavor_t flavor,
 /*
  * Nothing accumulates that a sweep could return.
  *
- * i386's is empty too, and here the reason is one step stronger: the only
- * per-activation machine resource is the floating-point area, and it is
- * released in thread_machine_destroy() rather than left for a collector.
+ * i386's is empty too, and here the reason is one step stronger: what a thread
+ * has of the machine's is a kernel stack and a floating-point area, and both
+ * are given back as it is destroyed rather than left for a collector.
  * An empty function with a reason is worth more than no function, because
  * the machine-independent side calls this and would otherwise not link.
  */
@@ -885,12 +878,12 @@ dump_act(thread_t thread)
 	pcb_t	pcb;
 
 	if (thread == THREAD_NULL) {
-		printf("dump_act: THR_ACT_NULL\n");
+		printf("dump_act: THREAD_NULL\n");
 		return 0;
 	}
 
 	pcb = thread->mact.pcb;
-	printf("act %p: task %p pcb %p\n", thread, thread->task, pcb);
+	printf("thread %p: task %p pcb %p\n", thread, thread->task, pcb);
 
 	if (pcb == PCB_NULL)
 		return 0;
@@ -918,10 +911,10 @@ dump_act(thread_t thread)
  *
  * It exists for tasks created by kernel_task_create() -- servers linked into
  * the kernel's own address space.  x86-64 has no collocation (#453), so there
- * is no such task to convert an activation for.
+ * is no such task to convert a thread for.
  *
  * It panics rather than doing nothing.  A silent no-op here would let a
- * caller believe an activation had been converted and continue with one that
+ * caller believe a thread had been converted and continue with one that
  * had not, which is the failure this project refuses on purpose: the
  * plausible return.  If collocation ever arrives, it arrives with this.
  */
@@ -1037,8 +1030,8 @@ switch_context(thread_t old, void (*continuation)(void), thread_t new)
 	 * context_switch() refuses an incoming context with no floating-point
 	 * area, and that is all it can say: it is handed two contexts, not the
 	 * threads.  Two places write that null: act_machine_destroy(), which
-	 * frees the area with its activation, and act_machine_create(), which
-	 * zeroes a new activation's pcb before thread_machine_create() gives it
+	 * frees the area as its thread goes, and act_machine_create(), which
+	 * zeroes a new thread's pcb before thread_machine_create() gives it
 	 * one.  Neither is a thread that can run.
 	 *
 	 * ⚠️ This said "a thread already destroyed", and #749 was read that way
@@ -1047,21 +1040,18 @@ switch_context(thread_t old, void (*continuation)(void), thread_t new)
 	 * area.  So the panic says what it sees and supposes nothing.
 	 *
 	 * Here the thread is in hand.  Its last waker first: WAKER_TRACK keeps
-	 * it in the thread.  Then what the thread and its activation were.
-	 * Before the address space below, which reads the activation's map.
+	 * it in the thread.  Then what the thread was.  Before the address
+	 * space below, which reads the thread's map.
 	 */
 	if (new->mact.pcb->ctx.fpu_area == 0) {
 #if	WAKER_TRACK
 		waker_say(new);
 #endif	/* WAKER_TRACK */
-		panic("switch_context: thread %p, activation %p, has no "
-		      "floating-point area: "
-		      "state 0x%x%s, ref_count %ld, active %d; the activation's "
-		      "active %d, thread %p (#749)",
-		      new, new, new->state,
+		panic("switch_context: thread %p has no floating-point area: "
+		      "state 0x%x%s, ref_count %ld, active %d (#749)",
+		      new, new->state,
 		      (new->state & TH_HALTED) ? " (halted: the reaper's)" : "",
-		      new->ref_count, new->active,
-		      new->active, new);
+		      new->ref_count, new->active);
 	}
 
 	/*
@@ -1090,9 +1080,9 @@ switch_context(thread_t old, void (*continuation)(void), thread_t new)
 #endif	/* MACH_ASSERT */
 
 	/*
-	 * The address space, if it is changing.  An activation may be
-	 * borrowing another task's map, so this is asked of the activations
-	 * and not of the tasks.
+	 * The address space, if it is changing.  A thread may be borrowing
+	 * another task's map (vm_map_switch()), so this is asked of the threads
+	 * and not of their tasks.
 	 */
 	if (old->map != new->map)
 		PMAP_SWITCH_USER(new, new->map, cpu_number());

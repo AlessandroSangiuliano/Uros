@@ -1151,7 +1151,7 @@ void trap_dispatch_paranoid(struct trap_frame *frame, uint64_t gs_on_entry,
  *   says so -- which is the test below.
  *
  *   AST_APC is a RETURN-TO-USER hook, and kern/thread_act.c says so in as
- *   many words: nudge() exists to "ensure that the activation will execute
+ *   many words: nudge() exists to "ensure that the thread will execute
  *   its returnhandlers before it next executes any of its USER-level code".
  *   Its handler, act_execute_returnhandlers(), takes thread_mutex_lock() -- a
  *   mutex -- and special_handler() ends by parking the thread in
@@ -1190,10 +1190,10 @@ trap_take_ast(struct trap_frame *frame)
 	thread_t	 thread;
 
 	/*
-	 * 🔴 AND THE ACTIVATION'S OWN, ON THE WAY BACK TO RING 3 (#603).
+	 * 🔴 AND THE THREAD'S OWN, ON THE WAY BACK TO RING 3 (#603).
 	 *
-	 * act_set_apc() writes a stop into the activation, and copies it into
-	 * need_ast[] only on its caller's own processor.  For an activation
+	 * act_set_apc() writes a stop into the thread, and copies it into
+	 * need_ast[] only on its caller's own processor.  For a thread
 	 * running on another one, the copy waits for that processor's AST
 	 * interrupt, whose handler runs ast_check() -- act_set_apc() sends it
 	 * since #925, thread_wait() before that -- or for its tick.  Under
@@ -1201,7 +1201,7 @@ trap_take_ast(struct trap_frame *frame)
 	 * arm seven touched up to 1645 pages inside thread_suspend(), against
 	 * at most 50 on the other runners: the copy came hundreds of faults
 	 * late there.  A thread that lives in faults is in this kernel at every
-	 * page, so it looks at its own activation here and stops at the next
+	 * page, so it looks at its own work here and stops at the next
 	 * one, whatever the interrupt does.  Ring 3 only: ring 0 runs no
 	 * return handlers.
 	 */
@@ -1356,7 +1356,7 @@ trap_take_ast(struct trap_frame *frame)
  * thread.
  *
  * thread_create() makes a new thread runnable with AST_APC pending and its
- * activation's suspend_count at one, and the comment beside it says it "will
+ * suspend_count at one, and the comment beside it says it "will
  * immediately suspend itself".  The suspending is done BY the AST: the handler
  * sees suspend_count and blocks the thread, and it is that block which holds
  * the thread still until its creator has called thread_set_state and
@@ -1422,10 +1422,10 @@ static int			return_ast_read_on, return_ast_left_on;
 
 #if	UROS_DEVELOPMENT
 /*
- * 🔴 AND NO ACTIVATION ASKED TO STOP GOES BACK TO RING 3 (#1069).
+ * 🔴 AND NO THREAD ASKED TO STOP GOES BACK TO RING 3 (#1069).
  *
  * #617's count looks at the processor's word, and a stop lives first in the
- * activation: thread_suspend() puts AST_APC there (install_special_handler()),
+ * thread: thread_suspend() puts AST_APC there (install_special_handler()),
  * and need_ast[] gets it only when something copies it across.  A copy that
  * never came leaves need_ast[] clear, the loop below has nothing to take and
  * #617 nothing to count -- and a thread whose suspend_count says stop goes
@@ -1476,13 +1476,13 @@ thread_return_ast_report(void)
 	if (return_stop_left != 0 && !return_stop_said) {
 		return_stop_said = 1;
 		if (machine_info.avail_cpus <= 1)
-			printf("trap: %u return(s) to ring 3 of an activation "
+			printf("trap: %u return(s) to ring 3 of a thread "
 			       "asked to stop -- WRONG; the first, thread %p, "
 			       "suspend_count %d, processor %d (#1069)\n",
 			       (unsigned) return_stop_left, return_stop_thread,
 			       return_stop_count, return_stop_on);
 		else
-			printf("trap: %u return(s) to ring 3 of an activation "
+			printf("trap: %u return(s) to ring 3 of a thread "
 			       "asked to stop, at %d processors, not judged: "
 			       "another's stop can land under the check; the "
 			       "first, thread %p, suspend_count %d, processor %d "
@@ -1512,10 +1512,10 @@ thread_return_ast(void)
 		interrupts_disable();
 		cpu = cpu_number();
 		/*
-		 * 🔴 THE ACTIVATION'S OWN WORK AT EVERY TURN, NOT ONLY AT A
+		 * 🔴 THE THREAD'S OWN WORK AT EVERY TURN, NOT ONLY AT A
 		 * SWITCH-IN (#1069).
 		 *
-		 * A thread's stop is written into its activation, and this
+		 * A stop is written into the thread it is for, and this
 		 * processor's word gets it when something copies it across: a
 		 * switch-in (ast_context()), act_set_apc() on its own processor,
 		 * ast_check() on an AST interrupt, and trap_take_ast() on a trap's
@@ -1524,10 +1524,10 @@ thread_return_ast(void)
 		 * the processor's word: a copy its switch-in did not make was a
 		 * stop never taken.  act_test [8] once counted a spinner turning
 		 * for a tick inside thread_suspend() with no line of #617's.  So
-		 * the loop reads the activation's work itself, every turn,
+		 * the loop reads the thread's work itself, every turn,
 		 * whichever way the thread came back, as FreeBSD's doreti reads
 		 * td_ast and Linux reads the thread's flags (#1070).
-		 * AST_PER_THREAD only: AST_APC is cleared from the activation as
+		 * AST_PER_THREAD only: AST_APC is cleared from the thread as
 		 * it is taken (act_execute_returnhandlers()) and nothing sets
 		 * AST_HALT or AST_TERMINATE there, so the copy cannot keep the
 		 * loop turning; AST_SWAPOUT is left as it was.

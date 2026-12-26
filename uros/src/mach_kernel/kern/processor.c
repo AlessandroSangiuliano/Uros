@@ -1438,11 +1438,10 @@ processor_set_policy_disable(
 		register queue_head_t		*list;
 
 		/*
-		 * #787: under thread_mutex_lock(), the work of a policy change
-		 * and nothing that takes the activation's lock again.
-		 * thread_policy() did, thread_mutex_lock() on the mutex held
-		 * here, and the caller slept for good holding it and the
-		 * set's lock.  thread_policy_common() takes the thread's lock
+		 * #787: under the thread's mutex, the work of a policy change
+		 * and nothing that takes that mutex again.  thread_policy()
+		 * did, and the caller slept for good holding it and the
+		 * set's lock.  thread_policy_common() takes thread_lock()
 		 * alone, and keeps the base priority -- thread_policy() was
 		 * asked for a base of 0, the highest, which it refuses above
 		 * the thread's limit, so no thread would have been moved.
@@ -1876,8 +1875,8 @@ processor_set_limit(
             	while (!queue_end(list, (queue_entry_t) thread)) {
 			/*
 			 * #787: the _locked variant, as
-			 * processor_set_max_priority() has -- the activation's
-			 * lock is held here, and thread_max_priority() took it
+			 * processor_set_max_priority() has -- the thread's
+			 * mutex is held here, and thread_max_priority() took it
 			 * again and slept for good.
 			 */
 			thread_mutex_lock(thread);

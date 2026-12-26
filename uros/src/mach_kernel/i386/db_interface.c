@@ -1096,7 +1096,7 @@ lock_kdb(void)
 		/*
 		 * #344: recursive kdb entry on the SAME cpu (a fault taken while
 		 * already inside the debugger -- e.g. DDB dereferences a corrupt
-		 * activation/task while reporting a panic).  We already hold
+		 * thread/task while reporting a panic).  We already hold
 		 * kdb_lock, so db_simple_lock_try() below would fail forever and
 		 * spin here at IF=0 -- a silent hard wedge (caught by the NMI
 		 * watchdog: lock_kdb <- kdb_enter <- kdb_trap <- kdb_trap).  Break

@@ -101,7 +101,7 @@ struct db_var_aux_param {
 	short		level;			/* number of levels */
 	short		hidden_level;		/* hidden level */
 	short		suffix[DB_VAR_LEVEL];	/* suffix */
-	thread_t	thread;		/* target thr_act */
+	thread_t	thread;		/* target thread */
 };
 
 typedef struct db_var_aux_param	*db_var_aux_param_t;

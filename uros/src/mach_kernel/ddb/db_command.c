@@ -527,11 +527,10 @@ struct db_command db_show_all_cmds[] = {
 #if	USLOCK_DEBUG
 	{ "slocks",	(db_func) db_show_all_slocks,		0,	0 },
 #endif	/* USLOCK_DEBUG */
+	{ "threads",	db_show_all_acts,			0,	0 },
 	{ "acts",	db_show_all_acts,			0,	0 },
 	{ "spaces",	db_show_all_spaces, 			0,	0 },
 	{ "tasks",	db_show_all_acts,			0,	0 },
-	/* temporary alias for sanity preservation */
-	{ "threads",	db_show_all_acts,			0,	0 },
 	{ "zones",	db_show_all_zones,			0,	0 },
 	{ "vmtask",	db_show_all_task_vm,			0,	0 },
 	{ (char *)0 }

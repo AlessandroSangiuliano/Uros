@@ -2,7 +2,7 @@
  * Copyright (c) 2026 Alessandro Sangiuliano (Slex) <alex22_7@hotmail.com>
  * SPDX-License-Identifier: MIT
  *
- * thread_swap_disable() on an activation the thread swapper is moving (#642).
+ * thread_swap_disable() on a thread the thread swapper is moving (#642).
  *
  * thread_terminate() makes its target unswappable before anything else, so
  * that the stacks are wired when they are freed.  A target found swapped in is
@@ -19,13 +19,13 @@
  *   [3] out, and woken by a second thread while the swap-in runs: the wakeup
  *       queues it for the swapin thread as well.
  *
- * Each arm checks what thread_swap_disable() promises: the activation comes
+ * Each arm checks what thread_swap_disable() promises: the thread comes
  * back unswappable and swapped in, swapped in once, and a waiter that was woken
  * runs.  A second swap-in ends the boot in thread_doswapin()'s assertion: that
  * is how ablations/642-direct-swapin.patch shows.
  *
  * 🔑 NOT ASKED (#563) when an arm did not meet its state: thread_swap_disable()
- * found the activation already in, or the wakeup of [3] came after the swap-in.
+ * found the thread already in, or the wakeup of [3] came after the swap-in.
  * The windows are short.  Without ablations/642-widen-swap.patch, which holds
  * thread_doswapin() and thread_swapout() open for the arm's waiter, [2] and [3]
  * meet their state only now and then.
@@ -100,7 +100,7 @@ sd_park(void)
 }
 
 /*
- * Where ablations/642-widen-swap.patch tells the swapper which activation to
+ * Where ablations/642-widen-swap.patch tells the swapper which thread to
  * hold open.  Nothing, without it.
  */
 static void
@@ -184,7 +184,7 @@ sd_is_out(struct sd_waiter *w)
 
 /*
  * What thread_swap_disable() promises, asked once it has returned: the
- * activation unswappable and swapped in, swapped in once since `ins' was read,
+ * thread unswappable and swapped in, swapped in once since `ins' was read,
  * and -- unless `woken' is -1 -- the waiter run since it was woken.
  *
  * ⚠️ thread_swapins counts every thread's swap-ins.  At -Q's point in the boot
@@ -409,7 +409,7 @@ swap_disable_test(void)
 {
 	task_t	task;
 
-	printf("swap_disable: thread_swap_disable() on an activation the thread "
+	printf("swap_disable: thread_swap_disable() on a thread the thread "
 	       "swapper is moving: coming in, going out, out and woken (#642)\n");
 	if (task_create_local(kernel_task, FALSE, FALSE, &task) != KERN_SUCCESS) {
 		printf("swap_disable: WRONG — could not create a task for the "

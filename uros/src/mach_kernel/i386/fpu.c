@@ -1190,7 +1190,7 @@ fp_state_alloc(void)
 
 /*
  * fpflush(thread_t)
- *	Flush the current act's state, if needed
+ *	Flush the current thread's state, if needed
  *	(used by thread_terminate_self to ensure fp faults
  *	aren't satisfied by overly general trap code in the
  *	context of the reaper thread)

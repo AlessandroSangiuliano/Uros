@@ -584,7 +584,7 @@ db_show_one_task_vm(
 	if (have_addr == FALSE) {
 		if ((thread = db_default_act) == THREAD_NULL) {
 			if ((thread = current_thread()) == THREAD_NULL) {
-				db_printf("no activation.\n");
+				db_printf("no thread.\n");
 				return;
 			}
 		}
@@ -1044,13 +1044,13 @@ db_show_port_id(
 	if (!have_addr) {
 	    thread = current_thread();
 	    if (thread == THREAD_NULL) {
-		db_error("No thr_act\n");
+		db_error("No thread\n");
 		/*NOTREACHED*/
 	    }
 	} else
 	    thread = (thread_t) addr;
 	if (db_lookup_act(thread) < 0) {
-	    db_printf("Bad thr_act address 0x%x\n", addr);
+	    db_printf("Bad thread address 0x%x\n", addr);
 	    db_error(0);
 	    /*NOTREACHED*/
 	}
@@ -1120,20 +1120,20 @@ void
 db_show_one_runq(
 	run_queue_t	runq)
 {
-	int i, task_id, thr_act_id;
+	int i, task_id, thread_id;
 	queue_t q;
 	thread_t thread;
 	task_t task;
 
-	printf("PRI  TASK.ACTIVATION\n");
+	printf("PRI  TASK.THREAD\n");
 	for (i = runq->low, q = runq->runq + i; i < NRQS; i++, q++) {
 	    if (!queue_empty(q)) {
 		db_printf("%3d:", i);
 		queue_iterate(q, thread, thread_t, links) {
 		    task = thread->task;
 		    task_id = db_lookup_task(task);
-		    thr_act_id = db_lookup_task_act(task, thread);
-		    db_printf(" %d.%d", task_id, thr_act_id);
+		    thread_id = db_lookup_task_act(task, thread);
+		    db_printf(" %d.%d", task_id, thread_id);
 		}
 		db_printf("\n");
 	    }

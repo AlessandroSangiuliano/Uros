@@ -1570,7 +1570,7 @@ syscall_thread_create_running(
 	/*
 	 * 🔴 THE RIGHT WAS MADE BEFORE THE THREAD RAN (#936): the thread may
 	 * have run to its end by now, and the right is then a dead name for the
-	 * caller, never a refusal.  thr_act is a reference of our own, for the
+	 * caller, never a refusal.  `thread' has a reference of ours, for the
 	 * refusal below: by then the thread may have ended and taken every
 	 * other reference with it, and thread_terminate() would run on freed
 	 * memory -- the panic("thread_swapin") of a campaign boot (#919).  It
@@ -1957,7 +1957,7 @@ syscall_thread_create(
 	if (result == KERN_SUCCESS) {
 		/* Ours, for the refusals: convert_thread_to_port() consumes the
 		 * creator's reference, as in syscall_thread_create_running(),
-		 * and a task that dies frees the activation under them. */
+		 * and a task that dies frees the thread under them. */
 		thread_reference(c);
 		port = (ipc_port_t) convert_thread_to_port(c);
 		if (port == IP_NULL) {
@@ -2017,7 +2017,7 @@ syscall_thread_terminate(
  *		on __thread_list_lock without leaving a user-space race
  *		window (see issue #257).
  *	Conditions:
- *		Always sets cleartid for the current activation; ignored
+ *		Always sets cleartid for the current thread; ignored
  *		input addresses just disable the mechanism (pass 0).
  *		No copyout happens here — only the address is recorded.
  */

@@ -344,7 +344,7 @@ db_force_delete_breakpoint(
 	if (bkpt->task)
 	   db_printf(" in task %X", bkpt->task);
 	if (task_thd)
-	   db_printf(" for %s %X", (is_task)? "task": "thr_act", task_thd);
+	   db_printf(" for %s %X", (is_task)? "task": "thread", task_thd);
 	db_printf("\n");
 	db_delete_thread_breakpoint(bkpt, task_thd);
 }
@@ -661,7 +661,7 @@ db_list_breakpoints(void)
 	    return;
 	}
 
-	db_printf(" No  Space    Task.Act    Cnt  Address(Cond)\n");
+	db_printf(" No  Space    Task.Thd    Cnt  Address(Cond)\n");
 	for (bkpt = db_breakpoint_list;
 	     bkpt != 0;
 	     bkpt = bkpt->link)
@@ -811,7 +811,7 @@ db_delete_cmd(void)
 	if (thd_bpt || task_bpt) {
 	    for (n = 0; db_get_next_act(&thread, n); n++) {
 		if (thread == THREAD_NULL)
-		    db_error("No active thr_act\n");
+		    db_error("No active thread\n");
 		if (task_bpt) {
 		    if (thread->task == TASK_NULL)
 			db_error("No task\n");
@@ -864,7 +864,7 @@ db_breakpoint_cmd(
 	if (db_option(modif, 't') || task_bpt) {
 	    for (n = 0; db_get_next_act(&thread, n); n++) {
 		if (thread == THREAD_NULL)
-		    db_error("No active thr_act\n");
+		    db_error("No active thread\n");
 		if (task_bpt && thread->task == TASK_NULL)
 		    db_error("No task\n");
 		if (db_access_level <= DB_ACCESS_CURRENT && user_space

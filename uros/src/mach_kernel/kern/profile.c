@@ -409,7 +409,7 @@ thread_sample(
     if (reply != MACH_PORT_NULL) {
 	if (thread->act_profiled) 	/* yuck! */
 		return KERN_INVALID_ARGUMENT;
-	/* Start profiling this activation, do the initialization. */
+	/* Start profiling this thread, do the initialization. */
 	pbuf = pbuf_alloc();
 	if ((thread->profil_buffer = pbuf) == NULLPROFDATA) {
 	    printf("thread_sample: cannot allocate pbuf\n");

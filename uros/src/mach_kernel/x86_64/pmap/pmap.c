@@ -861,9 +861,9 @@ void pmap_activate(pmap_t pmap)
 		 *
 		 * ⚠️ It was nearly reported as the cost of #554's block-and-wake
 		 * round trip, and it is NOT: switch_context() calls
-		 * PMAP_SWITCH_USER only when the activations' maps DIFFER, so
+		 * PMAP_SWITCH_USER only when the threads' maps DIFFER, so
 		 * two threads of one task never arrive here at all.  What
-		 * reaches this branch is an activation borrowing a map that
+		 * reaches this branch is a thread borrowing a map that
 		 * resolves to the pmap already loaded, which is rare.  The fix
 		 * is worth making because a comment contradicting its code is a
 		 * trap for the next reader; it is not worth a performance claim,

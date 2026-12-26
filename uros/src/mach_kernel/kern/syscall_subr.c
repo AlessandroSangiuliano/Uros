@@ -293,8 +293,8 @@ syscall_thread_switch(
 	case SWITCH_OPTION_WAIT:
 	    /*
 	     * #599: declared below, once the hint is dealt with.  The hint
-	     * path takes the space's lock, the port's mutex and the
-	     * activation's lock, any of which can sleep, and a thread that
+	     * path takes the space's lock, the port's mutex and the other
+	     * thread's, any of which can sleep, and a thread that
 	     * sleeps with its own wait declared loses it to the lock's wakeup
 	     * -- and, with the preemption level that declaration now raises,
 	     * raises it a second time and gives it back once.
@@ -306,7 +306,7 @@ syscall_thread_switch(
     }
     
     /*
-     *	Check and use thr_act hint if appropriate.
+     *	Check and use the thread's hint if appropriate.
      */
     if ((thread_name != 0) &&
 	(ipc_port_translate_send(cur_thread->task->itk_space,
@@ -316,12 +316,12 @@ syscall_thread_switch(
 	    /*
 	     *	Get corresponding thread.
 	     *
-	     * #889: the port comes locked, and the order is thread_mutex_lock(), then
-	     * ip_lock().  A thread that held the port here while it waited for
-	     * the activation, and one going the other way, in mach_thread_self()
-	     * or thread_terminate(), slept for ever.  convert_port_to_thread()
-	     * asks whether the port is a live thread's, and leaves nothing
-	     * locked and a reference on the activation.
+	     * #889: the port comes locked, and the order is a thread's mutex,
+	     * then a port's.  A thread that held the port here while it waited
+	     * for the other's mutex, and one going the other way, in
+	     * mach_thread_self() or thread_terminate(), slept for ever.
+	     * convert_port_to_thread() asks whether the port is a live
+	     * thread's, and leaves nothing locked and a reference on it.
 	     */
 	    ip_reference(port);
 	    ip_unlock(port);
@@ -621,7 +621,7 @@ thread_depress_abort(
 	return(KERN_INVALID_ARGUMENT);
     thread_mutex_lock(thread);
 
-    /* if activation is terminating, this operation is not meaningful */
+    /* if the thread is terminating, this operation is not meaningful */
     if (!thread->active) {
 	thread_mutex_unlock(thread);
 	return(KERN_TERMINATED);
@@ -799,7 +799,7 @@ mach_print(const char *s)
  *	mach_thread_set_name
  *
  *	Copy a NUL-terminated name (max 16 bytes including NUL) from
- *	user space into the current thread's shuttle.  Visible in DDB.
+ *	user space into the current thread.  Visible in DDB.
  */
 kern_return_t
 mach_thread_set_name(const char *name)

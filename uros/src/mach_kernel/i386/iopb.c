@@ -417,16 +417,6 @@ i386_io_port_add(
 	io_use_t	iu, old_iu;
 	io_reg_t	reserved;
 
-	/*
-	 * #448: an act, because that is what arrives.  mach_i386.defs declares
-	 * this argument thread_t, so migcom translates the port with
-	 * convert_port_to_thread and the generated stub hands us one; taking it as
-	 * a thread_t and reaching for ->top_act read a pointer out of a field
-	 * that is not one, and the kernel faulted at cr2=0xec.  Nothing ever
-	 * noticed because nothing ever called this through MIG -- the only
-	 * in-tree caller is io_emulate.c, from inside the kernel, which passed
-	 * a real thread and therefore matched the wrong declaration.
-	 */
 	if (thread == THREAD_NULL
 	 || device == DEVICE_NULL)
 	    return KERN_INVALID_ARGUMENT;

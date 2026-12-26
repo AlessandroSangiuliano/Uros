@@ -17,7 +17,7 @@
  *                         the generic one is right for this machine.
  *
  * The process control block lives in <machine/thread_act.h>, as it does on
- * i386 -- the MI tree reaches it through thr_act->mact.pcb.
+ * i386 -- the MI tree reaches it through thread->mact.pcb.
  */
 
 #ifndef _X86_64_THREAD_H_

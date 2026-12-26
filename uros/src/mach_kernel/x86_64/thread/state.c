@@ -80,7 +80,7 @@ void thread_state_from_frame(const struct trap_frame *frame,
  *
  * 🔥 On i386 this has always existed and is why the loader works there.  Its
  * pcb carries the user frame INSIDE it, and pcb_init() fills the selectors in
- * at activation creation under a comment that says exactly what it is for:
+ * as the thread is made under a comment that says exactly what it is for:
  * "Guarantee that the bootstrapped thread will be in user mode."  So on that
  * machine a thread that has never run still HAS registers, and
  * thread_get_state() on it answers.

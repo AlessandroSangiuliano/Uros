@@ -457,7 +457,7 @@ ipc_mqueue_send(
 		 * still queued becomes a time bomb — when the port later
 		 * drains, the flow-control wakeup thread_go()s this thread
 		 * long after it has moved on (typically re-blocked in
-		 * mach_msg receive, possibly as a recycled shuttle), firing
+		 * mach_msg receive, or its memory another thread's), firing
 		 * the receive continuation with ith_state == MACH_MSG_SUCCESS
 		 * (== 0) and no kmsg: NULL deref at mach_msg_receive_continue.
 		 * The timed-out path had the same latent leak (and could

@@ -84,7 +84,8 @@
  *
  *      File:   thread_act.h
  *
- *      thread activation definitions
+ *      thread control: how a thread is stopped, resumed and ended, and its
+ *      return handlers
  */
 #ifndef	_KERN_THREAD_ACT_H_
 #define _KERN_THREAD_ACT_H_
@@ -111,8 +112,8 @@
 extern unsigned int watchacts;	/* debug printf trigger */
 #define WA_SCHED	0x001	/* kern/sched_prim.c	*/
 #define WA_THR		0x002	/* kern/thread.c	*/
-#define WA_ACT_LNK	0x004	/* kern/thread_act.c act mgmt	*/
-#define WA_ACT_HDLR	0x008	/* kern/thread_act.c act hldrs	*/
+#define WA_ACT_LNK	0x004	/* kern/thread_act.c setup	*/
+#define WA_ACT_HDLR	0x008	/* kern/thread_act.c rtn hdlrs	*/
 #define WA_TASK		0x010	/* kern/task.c		*/
 #define WA_BOOT		0x020	/* bootstrap,startup.c	*/
 #define WA_PCB		0x040	/* machine/pcb.c	*/

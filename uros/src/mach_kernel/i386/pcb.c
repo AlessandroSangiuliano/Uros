@@ -227,7 +227,7 @@ consider_machine_collect(void)
  *	machine_kernel_stack_init:
  *
  *	Initialize a kernel stack which has already been
- *	attached to its thread_activation.
+ *	attached to its thread.
  */
 
 void
@@ -421,7 +421,7 @@ switch_context(
 
 	/*
 	 *	Switch address maps if need be, even if not switching tasks.
-	 *	(A server activation may be "borrowing" a client map.)
+	 *	(A thread may be borrowing another task's: vm_map_switch().)
 	 */
     {
 	int	mycpu = cpu_number();
@@ -458,7 +458,7 @@ pcb_init( register thread_t thread )
 
 	/*
 	 *	We can't let random values leak out to the user.
-	 * (however, thread_create_in() zeroed the entire thr_act, mact, pcb)
+	 * (however, thread_create_in() zeroed the entire thread, mact, pcb)
 	 * bzero((char *) pcb, sizeof *pcb);
 	 */
 	simple_lock_init(&pcb->lock, ETAP_MISC_PCB);
@@ -560,7 +560,7 @@ act_machine_set_state(
 
 #if	MACH_ASSERT
 	if (watchacts & WA_STATE)
-	    printf("act_%p act_m_set_state(thr_act=%p,flav=%x,st=%p,cnt=%x)\n",
+	    printf("thread %p act_m_set_state(thread=%p,flav=%x,st=%p,cnt=%x)\n",
 		    current_thread(), thread, flavor, tstate, count);
 #endif	/* MACH_ASSERT */
 
@@ -853,7 +853,7 @@ act_machine_get_state(
 {
 #if	MACH_ASSERT
 	if (watchacts & WA_STATE)
-	    printf("act_%p act_m_get_state(thr_act=%p,flav=%x,st=%p,cnt@%p=%x)\n",
+	    printf("thread %p act_m_get_state(thread=%p,flav=%x,st=%p,cnt@%p=%x)\n",
 		current_thread(), thread, flavor, tstate,
 		count, (count ? *count : 0));
 #endif	/* MACH_ASSERT */
@@ -1089,7 +1089,7 @@ thread_machine_create(thread_t thread, void (*start_pos)(void))
         assert(thread != NULL);
 
         /*
-         *      Allocate a kernel stack per shuttle
+         *      Allocate a kernel stack per thread
          */
         thread->kernel_stack = (int)stack_alloc();
         assert(thread->kernel_stack != 0);
@@ -1121,7 +1121,7 @@ thread_machine_destroy( thread_t thread )
 }
 
 /*
- * This is used to set the current thr_act/thread
+ * This is used to set the current thread
  * when starting up a new processor
  */
 void
@@ -1139,10 +1139,6 @@ thread_machine_set_current( thread_t thread )
 	mp_enable_preemption();
 }
 
-
-/*
- * Pool of kernel activations.
- */
 
 void act_machine_init(void)
 {
@@ -1166,7 +1162,7 @@ act_machine_create(task_t task, thread_t thread)
 
 #if	MACH_ASSERT
 	if (watchacts & WA_PCB)
-		printf("act_machine_create(task=%p,thr_act=%p) pcb=%p\n",
+		printf("act_machine_create(task=%p,thread=%p) pcb=%p\n",
 			task,thread, &mact->xxx_pcb);
 #endif	/* MACH_ASSERT */
 
@@ -1200,7 +1196,7 @@ thread_machine_init(void)
 }
 
 /*
- * Some routines for debugging activation code
+ * Some routines for debugging thread code
  */
 static void	dump_handlers(thread_t);
 static void	dump_regs(thread_t);

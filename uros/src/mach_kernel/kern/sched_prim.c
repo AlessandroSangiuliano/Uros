@@ -996,8 +996,8 @@ __assert_wait(
 	 * preempts in kernel mode an AST there finds a thread that has already
 	 * declared a wait: thread_block_reason() puts it to sleep holding the
 	 * lock, and every later taker waits for ever.  Caught twice in the
-	 * debugger, both times two threads on one activation -- one asleep on
-	 * its lock, the other suspended inside special_handler().
+	 * debugger, both times two threads over the mutex of one of them -- one
+	 * asleep on it, its owner suspended inside special_handler().
 	 *
 	 * 🔑 Raised HERE and not at the 67 callers.  Every existing
 	 * assert_wait/unlock/block sequence becomes safe without being touched,
@@ -1161,7 +1161,7 @@ wake_unlock_two(
  *
  * 	Return FALSE if interrupted.
  *
- * NOTE: thread_hold/thread_suspend should be called on the activation
+ * NOTE: thread_hold/thread_suspend should be called on the thread
  *	before calling thread_stop.  TH_SUSP is only recognized when
  *	a thread blocks and only prevents clear_wait/thread_wakeup
  *	from restarting an interruptible wait.  The wake_active flag is

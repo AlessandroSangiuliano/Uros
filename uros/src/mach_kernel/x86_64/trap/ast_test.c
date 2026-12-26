@@ -21,14 +21,14 @@
  * ── The state being constructed, and why it is the honest one ─────────
  *
  * thread_hold() does two things to a thread it wants to stop:
- * install_special_handler() puts a handler on the activation and act_set_apc()
+ * install_special_handler() puts a handler on the thread and act_set_apc()
  * raises AST_APC.  If the target is at that moment between assert_wait() and
  * thread_block() -- a window every blocking path in the kernel passes through
  * -- then it has an interruptible wait outstanding AND an APC pending, and it
  * is still running.
  *
  * That is the whole of the bug's precondition, and it is reached here in two
- * lines: assert_wait(), then AST_APC raised on the running activation.  Not a
+ * lines: assert_wait(), then AST_APC raised on the running thread.  Not a
  * simulation of the race -- the same fields, in the same state, with the same
  * thing about to happen to them.
  *
@@ -104,7 +104,7 @@ ast_probe_body(void)
 		 * have left it in.
 		 *
 		 * ast_propagate() and not thread_ast_set() alone: the bit lives
-		 * on the activation, and the trap return reads need_ast[] for
+		 * on the thread, and the trap return reads need_ast[] for
 		 * this processor.  <kern/ast.h> says so at the definition --
 		 * "if thread is the current thread, thread_ast_set should be
 		 * followed by ast_propagate()" -- and without it this test
@@ -127,7 +127,7 @@ ast_probe_body(void)
 		 * driver below used to call thread_wakeup() in a tight loop, so
 		 * the wait was cleared within microseconds of being asserted
 		 * and the AST arrived at a thread with nothing outstanding:
-		 * act->ast=0, need_ast=0, wait_event=0 at the end of the window
+		 * its ast=0, need_ast=0, wait_event=0 at the end of the window
 		 * -- the APC had been taken and there had been nothing left for
 		 * it to violate.  The handshake is what makes the window real.
 		 */
@@ -136,7 +136,7 @@ ast_probe_body(void)
 			cpu_pause();
 
 		if (ast_probe_rounds == 0)
-			printf("ast_test: the window held for %s: act->ast=0x%x "
+			printf("ast_test: the window held for %s: its ast=0x%x "
 			       "need_ast=0x%x wait_event=%p\n",
 			       current_thread()->wait_event == (event_t) 0
 			       ? "NOTHING — WRONG, the wait was cleared and this "

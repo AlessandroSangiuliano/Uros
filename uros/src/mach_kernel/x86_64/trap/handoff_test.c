@@ -68,7 +68,7 @@ static int		hq_never;	/* nobody signals this         */
 
 static volatile int	hq_ran;		/* the waiter ran after a wake */
 static volatile int	hq_state;	/* its thread state when it did */
-static volatile int	hq_swap;	/* its activation's swap state */
+static volatile int	hq_swap;	/* its swap state */
 static volatile int	hq_quiet;	/* it does not wake the driver */
 
 /*
@@ -371,7 +371,7 @@ hq_stopped_arm(void)
  * hand-off declining as it must, and the fixed tree failed 3 boots of 3.
  *
  * ⚠️ THE BIT IS SET HERE BY HAND, as act_abort() sets it on a thread it finds
- * not waiting.  thread_abort() refuses the current activation, and from
+ * not waiting.  thread_abort() refuses the current thread, and from
  * another thread it would also install a special handler on this one, which a
  * kernel thread never returns to user mode to run.  It is cleared after, as
  * special_handler() clears it on the way to user mode.

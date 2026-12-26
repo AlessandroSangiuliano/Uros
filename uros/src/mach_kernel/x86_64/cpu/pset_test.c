@@ -5,12 +5,11 @@
  * -q: a processor set's thread-changing calls come back (#787, section 9).
  *
  * processor_set_policy_disable() and processor_set_limit(), asked to change
- * the threads of a set, hold each thread's activation lock (thread_mutex_lock())
- * and called thread_policy() or thread_max_priority(), which take that mutex
- * again (thread_mutex_lock()).  The x86-64 mutex has no owner check, so the
- * caller slept for good holding the activation's lock and the set's lock, and
- * with the set's lock every thread and task creation.  It is reachable without
- * privileges on a set of the task's own.
+ * the threads of a set, hold each thread's mutex and called thread_policy() or
+ * thread_max_priority(), which take it again.  The x86-64 mutex has no owner
+ * check, so the caller slept for good holding the thread's mutex and the set's
+ * lock, and with the set's lock every thread and task creation.  It is
+ * reachable without privileges on a set of the task's own.
  *
  * Here the test makes a set of its own, enables FIFO on it, and puts a worker
  * in it under FIFO.  A driver thread then calls processor_set_limit() and
@@ -250,7 +249,7 @@ pset_test(void)
 	if (stuck != NULL)
 		printf("pset_test: WRONG — %s did not come back in %u ticks: "
 		       "it is asleep on a lock it already holds (the "
-		       "activation's, or the set's for destroy) (#787)\n", stuck,
+		       "thread's, or the set's for destroy) (#787)\n", stuck,
 		       PSET_TEST_WAIT);
 	else if (!asked)
 		; /* a NOT ASKED was already printed above */

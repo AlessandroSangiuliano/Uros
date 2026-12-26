@@ -700,9 +700,8 @@ sp_stale(thread_t t, uint64_t entry)
 /*
  * The hooks, and the only two calls #392 has to add anywhere else.
  *
- * ⚠️ current_thread() and not the activation.  A sample follows the shuttle
- * through the block and the hand-off, which is precisely the thing the
- * activation does not do.
+ * The sample is in the thread, and so follows it through the block and the
+ * hand-off.
  */
 void
 syscall_profile_enter(int trap_number)

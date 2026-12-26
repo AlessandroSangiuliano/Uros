@@ -239,9 +239,9 @@ urmach_exception_get_state(
  *
  *		🔴 A THREAD CAN STILL BE ON ITS WAY THEN.  task_terminate()
  *		shuts the task's IPC down once its loop has terminated every
- *		activation, and thread_terminate() needs a thread only off its
+ *		thread, and thread_terminate() needs a thread only off its
  *		processor: one waiting anywhere between its fault and the
- *		task's ports -- on the activation's lock in exception(), on
+ *		task's ports -- on its own mutex in exception(), on
  *		itk_lock itself -- is taken off the task's list where it waits
  *		and let go on, a mutex's wait not being one act_abort() ends.
  *		By the time it reaches the task's ports they are released, and

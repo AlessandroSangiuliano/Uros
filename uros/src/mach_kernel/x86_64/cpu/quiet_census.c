@@ -40,7 +40,7 @@
 #include <kern/lock.h>
 #include <mach/vm_param.h>	/* VM_MIN_KERNEL_ADDRESS (#657) */
 #include <kern/mutex_track.h>
-#include <kern/zalloc.h>	/* #749: the shuttle zone, its lock and its count */
+#include <kern/zalloc.h>	/* #749: the threads' zone, its lock and count */
 #include <vm/vm_page.h>
 #include <vm/vm_object.h>
 #include <pmap/pmap.h>
@@ -298,10 +298,10 @@ census_state(int state)
  *
  * The census holds the processor set's lock while it walks, which keeps every
  * thread on the list from being freed.  It does not keep what a thread points
- * to: an activation is detached and freed by its own path, and a mutex or a
- * page a sleeper names can go once the sleep ends.  So every pointer the
- * census follows out of a thread is asked first whether it is a kernel
- * address with a page behind it, as the stack walk below asks of each frame.
+ * to: a mutex or a page a sleeper names can go once the sleep ends.  So every
+ * pointer the census follows out of a thread is asked first whether it is a
+ * kernel address with a page behind it, as the stack walk below asks of each
+ * frame.
  * What that answers is "no fault"; whether the bytes are still the object's
  * it cannot answer, and a line read through a stale pointer is a wrong line,
  * which the census already says of its stacks.
@@ -645,12 +645,12 @@ census_threads(void)
 			 * (thread_reference()): what is left is somebody's.
 			 */
 			if ((th->state & TH_HALTED) != 0) {
-				census_add(" thr_ref=%ld act_active=%d",
+				census_add(" ref=%ld active=%d",
 					   th->ref_count, th->active);
 				if (tk != TASK_NULL &&
 				    census_readable(tk, sizeof *tk))
 					census_add(" [task active=%d ref=%d"
-						   " acts=%d]",
+						   " threads=%d]",
 						   (int) tk->active,
 						   tk->ref_count,
 						   tk->thread_count);
@@ -736,20 +736,20 @@ quiet_census_walk(int *had, unsigned int *unreadable, const mutex_t *watch,
 /*
  * 🔴 NO KERNEL STACK OUTLIVES ITS THREAD (#749).
  *
- * Every stack x86-64 takes is a thread shuttle's, so the stacks held can never
- * be more than the shuttles that exist.  On omen at 29bd5e94, before
+ * Every stack x86-64 takes is a thread's, so the stacks held can never be more
+ * than the threads that exist.  On omen at 29bd5e94, before
  * thread_machine_destroy() gave them back, entry 15 ended with 3095 held for
  * 39 threads alive.
  *
- * ⚠️ Set beside the shuttle zone's count, read under the zone's own lock, and
- * not beside the threads alive: the processor set lets a thread go a moment
- * before it is destroyed, and that moment would read as a stack too many.  A
- * shuttle is counted by zalloc() before thread_machine_create() takes its
- * stack, and uncounted by zfree() after thread_machine_destroy() gives it
- * back, both under that lock, so while it is held no creation or destruction
- * can put a stack outside the count.  The lock is zalloc.c's, taken here
- * through the struct that holds it (kern/zalloc.h); the shuttle zone has no
- * per-processor magazine (#330) to count elements outside it.
+ * ⚠️ Set beside the count of the threads' zone, read under the zone's own lock,
+ * and not beside the processor set's: the set lets a thread go a moment before
+ * it is destroyed, and that moment would read as a stack too many.  A thread is
+ * counted by zalloc() before thread_machine_create() takes its stack, and
+ * uncounted by zfree() after thread_machine_destroy() gives it back, both under
+ * that lock, so while it is held no creation or destruction can put a stack
+ * outside the count.  The lock is zalloc.c's, taken here through the struct
+ * that holds it (kern/zalloc.h); the threads' zone has no per-processor
+ * magazine (#330) to count elements outside it.
  *
  * With each report as the machine goes idle, because the harness ends an
  * ordinary run before the census below is reached.
@@ -760,21 +760,21 @@ static void
 quiet_stacks_so_far(int periodic)
 {
 	uint64_t	taken, given_back, held;
-	int		shuttles;
+	int		threads;
 
 	simple_lock(&thread_zone->lock);
-	shuttles = thread_zone->count;
+	threads = thread_zone->count;
 	thread_machine_stack_counts(&taken, &given_back);
 	simple_unlock(&thread_zone->lock);
 	held = taken - given_back;
 
-	printf_log_only_if(periodic && held <= (uint64_t) shuttles,
+	printf_log_only_if(periodic && held <= (uint64_t) threads,
 	       "quiet_census: kernel stacks taken %llu, given back %llu, so "
-	       "%llu held, by %d thread shuttles and %d threads alive%s "
+	       "%llu held, by %d threads, %d of them in the default set%s "
 	       "(#749)\n",
 	       (unsigned long long) taken, (unsigned long long) given_back,
-	       (unsigned long long) held, shuttles, default_pset.thread_count,
-	       held > (uint64_t) shuttles ?
+	       (unsigned long long) held, threads, default_pset.thread_count,
+	       held > (uint64_t) threads ?
 	       " -- WRONG, a kernel stack outlived its thread" :
 	       " -- no kernel stack outlived its thread");
 }
@@ -1136,7 +1136,7 @@ quiet_census_pass(int mycpu)
 	 *
 	 * thread_deallocate() takes a thread off default_pset.threads under this
 	 * lock and frees it after; the walk below took no lock, and on the
-	 * campaign it read a thread freed under it -- an activation pointer of
+	 * campaign it read a thread freed under it -- a pointer in it of
 	 * 0xf000ff53f000ff53, the real-mode vector table's bytes, and a general
 	 * protection fault in the census of a boot that had nothing wrong in it
 	 * (run 37601446776, entry 22, forty threads dying after act_test).  The

@@ -90,7 +90,7 @@
 		((task) == TASK_NULL || (task) == db_current_space())
 
 extern task_t		db_default_task;	/* default target task */
-extern thread_t	db_default_act;		/* default target thr_act */
+extern thread_t	db_default_act;		/* default target thread */
 
 
 /* Prototypes for functions exported by this module.

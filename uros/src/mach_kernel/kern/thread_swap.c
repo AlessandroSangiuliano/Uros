@@ -265,8 +265,7 @@ void thread_swapper_init(void)
  *	make_unswappable argument is used to ask swapin_thread to make
  *	thread unswappable.
  *
- *	Scheduler code calls this with thread->top_act, and no thread_mutex_lock():
- *	one that is swapped out has not halted.
+ *	Scheduler code calls this without the thread's mutex.
  */
 
 void thread_swapin(
@@ -447,9 +446,9 @@ void thread_swapout(
 
 	/*
 	 *	Unwire the kernel stack.
-	 * 	No need to lock the act before acquiring thread to
-	 * 	get its kernel_stack address, since the thread is blocked
-	 *	somewhere and can't restart without being swapped back in.
+	 * 	No need to lock the thread to get its kernel_stack address,
+	 * 	since it is blocked somewhere and can't restart without
+	 *	being swapped back in.
 	 */
 
 	if (thread_swap_unwire_stack) {
@@ -598,7 +597,7 @@ void swapout_scan(void)
 	prev_task = TASK_NULL;
 	prev_pset = PROCESSOR_SET_NULL;
 	/*
-	 * Ugh.  If an activation is terminated while being swapped
+	 * Ugh.  If a thread is terminated while being swapped
 	 * out, we can no longer count on consistency of the lists
 	 * we're traversing, so we have to start over.
 	 *
@@ -670,7 +669,7 @@ restart:
 					task_lock(task);
 					thread_mutex_lock(thread);
 					/*
-					 * See if current act was terminated; if so,
+					 * See if the thread was terminated; if so,
 					 * can't continue with current traversal --
 					 * we don't have a valid "next" pointer, and
 					 * there's no certain way to acquire one.
@@ -814,10 +813,10 @@ void thread_swappable(
 }
 
 /*
- * Calls of thread_swap_disable() that found the activation out, or on its way
- * in or out, and waited for the swapper to bring it in (#642): what -Q reads to
- * know that it asked.  Counted under the activation's lock but not atomically,
- * so a figure, not a census.
+ * Calls of thread_swap_disable() that found the thread out, or on its way in or
+ * out, and waited for the swapper to bring it in (#642): what -Q reads to know
+ * that it asked.  Counted under the thread's mutex but not atomically, so a
+ * figure, not a census.
  */
 unsigned int thread_swap_disable_waits;
 
@@ -837,7 +836,7 @@ thread_swap_disable(
 	thread_lock(thread);
 	if (thread_swap_unwire_stack) {
 		/*
-		 * Make the activation unswappable or it might get swapped
+		 * Make the thread unswappable or it might get swapped
 		 * before we complete its termination.
 		 *
 		 * Swapped in, it is made so on the spot.  In any other state
@@ -848,7 +847,7 @@ thread_swap_disable(
 		 * asked of the swapper the way thread_swappable() asks it --
 		 * thread_swapin() with the flag, which does the right thing in
 		 * every state -- and waited for, until whoever swaps the
-		 * activation in has made it unswappable.
+		 * thread in has made it unswappable.
 		 */
 		while (thread->swap_state != TH_SW_UNSWAPPABLE) {
 			if (thread->swap_state == TH_SW_IN ||

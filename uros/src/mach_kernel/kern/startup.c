@@ -425,7 +425,6 @@ start_kernel_threads(void)
 		thread_lock(th);
 		thread_bind_locked(th, processor);
 		processor->idle_thread = th;
-		/*(void) thread_resume(th->top_act);*/
 		th->state |= TH_RUN;
 		thread_setrun( th, TRUE, TAIL_Q);
 		thread_unlock( th );

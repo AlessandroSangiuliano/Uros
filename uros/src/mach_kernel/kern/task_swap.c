@@ -1413,7 +1413,7 @@ swapout_ast(void)
 		 * the task swapping mechanism.
 		 */
 		thread->swap_state |= TH_SW_TASK_SWAPPING;
-		/* assert(act->suspend_count == 0); XXX ? */
+		/* assert(thread->suspend_count == 0); XXX ? */
 		thread_unlock(thread);
 		if (thread->suspend_count++ == 0)	/* inline thread_hold */
 			install_special_handler(thread);

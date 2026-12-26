@@ -467,7 +467,7 @@
  *	Author:	Avadis Tevanian, Jr., Michael Wayne Young, David Golub
  *	Date:	1986
  *
- *	Thread/thread management primitives implementation.
+ *	Thread management primitives implementation.
  */
 /*
  * Copyright (c) 1993 The University of Utah and
@@ -547,7 +547,7 @@
  */
 vm_offset_t	active_stacks[NCPUS];	/* per-cpu active stacks	*/
 vm_offset_t	kernel_stack[NCPUS];	/* top of active stacks		*/
-thread_t	active_kloaded[NCPUS];	/*  + act if kernel loaded	*/
+thread_t	active_kloaded[NCPUS];	/*  + thread if kernel loaded	*/
 
 struct zone *thread_zone;
 
@@ -662,7 +662,7 @@ unsigned int stack_alloc_max = 0;	/* debugging */
 /*
  *	stack_alloc:
  *
- *	Allocate a kernel stack for an activation.
+ *	Allocate a kernel stack for a thread.
  *	May block.
  */
 vm_offset_t
@@ -890,7 +890,7 @@ thread_init(
 	/*thread_template.state = TH_SUSP;*/
 	thread_template.state = 0;
 	thread_template.continuation = (void (*)(void))thread_bootstrap_return;
-	/* thread_template.thr_acts, and all that follows it: act_setup() */
+	/* thread_template.task_threads, and all that follows it: act_setup() */
 
 /*	thread_template.priority (later) */
 	thread_template.max_priority = BASEPRI_USER;
@@ -969,8 +969,7 @@ thread_terminate_self(void)
 
 #if	MACH_ASSERT
 	if (watchacts & WA_EXIT)
-		printf("thread_terminate_self() thr_act=%p thr=%p(%ld)\n",
-			    current_thread(),
+		printf("thread_terminate_self() thread=%p(%ld)\n",
 			    current_thread(), current_thread()->ref_count);
 #endif	/* MACH_ASSERT */
 
@@ -994,13 +993,13 @@ thread_terminate_self(void)
 
 	/*
 	 * 🔴 NOT ONLY IN A LIVE TASK (#414).  This asked task->active first,
-	 * so a thread dying in a task already being terminated left its
-	 * activation on the task's list, active, with its shuttle on the way
-	 * to the reaper.  task_terminate() walks that list, and two threads of
-	 * a task that faulted together were enough: one terminated the task,
-	 * the other came here, and the first found an activation whose thread
-	 * had ended.  Inactive and off the list before the reaper can see it,
-	 * thread_terminate() answers KERN_TERMINATED.
+	 * so a thread dying in a task already being terminated stayed on the
+	 * task's list, active, on its way to the reaper.  task_terminate()
+	 * walks that list, and two threads of a task that faulted together
+	 * were enough: one terminated the task, the other came here, and the
+	 * first found a thread that had ended.  Inactive and off the list
+	 * before the reaper can see it, thread_terminate() answers
+	 * KERN_TERMINATED.
 	 *
 	 * The thread holds a reference to the task, so it cannot be deleted
 	 * out from under it.
@@ -1029,7 +1028,7 @@ thread_terminate_self(void)
 		}
 
 		/*
-		 * Make the activation inactive.
+		 * Make the thread inactive.
 		 *
 		 * #414: with the locks act_disable_task_locked() says it wants,
 		 * which task_terminate() has as it asks whether it is active.
@@ -1072,18 +1071,18 @@ thread_terminate_self(void)
 
 
 /*
- * Make a thread in a task, its activation with it, to begin at `start_pos'.
- * It runs before this returns only if `start' says so.
+ * Make a thread in a task, to begin at `start_pos'.  It runs before this
+ * returns only if `start' says so.
  *
  * What it answers with has two references, its own and its maker's, which goes
  * to the caller (thread_reference(), below).  A thread refused here goes back
  * whole, and was seen by nobody.
  *
- * 🔴 ONE FUNCTION MAKES ALL OF IT (#1073).  An activation was made by
- * act_create() and its thread by this, so each caller had a refusal to undo
- * by terminating an activation that no thread was ever put in: that left it
- * the reference it had for being active, and with it a port, and one each on
- * the task and its map, which were then never freed.
+ * 🔴 ONE FUNCTION MAKES ALL OF IT (#1073).  There were two, each for a part of
+ * the thread, so each caller had the second's refusal to undo, by terminating
+ * what the first had made: that left it the reference it had for being active,
+ * and with it a port, and one each on the task and its map, which were then
+ * never freed.
  */
 static kern_return_t
 thread_create_in(task_t parent_task, void (*start_pos)(void), boolean_t start,
@@ -1148,13 +1147,13 @@ thread_create_in(task_t parent_task, void (*start_pos)(void), boolean_t start,
 		      sizeof new_thread->name);
 
 	/*
-	 * No need to lock thr_act, since it can't be known to anyone yet.
+	 * No need to lock the thread, since it can't be known to anyone yet.
 	 * This is the user stop the creator hands back with the thread; the
 	 * task's own holds go on below, under the task lock that also puts
-	 * the activation on the task's list (#935).  task_suspend() and
+	 * the thread on the task's list (#935).  task_suspend() and
 	 * task_resume() count and walk the list under that lock, so a count
 	 * read here, without it, missed a suspend that landed before the
-	 * activation was listed: the thread ran in a suspended task.
+	 * thread was listed: it ran in a suspended task.
 	 */
 	new_thread->user_stop_count = 1;
 	thread_hold(new_thread);
@@ -1275,8 +1274,8 @@ thread_create_in(task_t parent_task, void (*start_pos)(void), boolean_t start,
 	/*
 	 * The task's holds, one per task_suspend() in force, read under the
 	 * task lock that task_suspend() and task_resume() take to count and
-	 * to walk the list this activation joins next: every suspend is in
-	 * the count or finds the activation listed, and each resume finds it
+	 * to walk the list this thread joins next: every suspend is in
+	 * the count or finds the thread listed, and each resume finds it
 	 * listed.  Still unlisted, it can't be known to anyone, as above.
 	 */
 	for (sc = parent_task->suspend_count; sc; --sc)
@@ -1284,10 +1283,10 @@ thread_create_in(task_t parent_task, void (*start_pos)(void), boolean_t start,
 
 	/*
 	 * 🔴 CHAIN IT ONTO THE TASK NOW, WHOLE (#935).  A task_info(
-	 * TASK_THREAD_TIMES_INFO) that walked thr_acts asserted on an
-	 * activation listed before its thread was made.  Here there is nothing
-	 * left to set up, and the task is still active (checked above, under
-	 * this same task lock).
+	 * TASK_THREAD_TIMES_INFO) that walked the list asserted on a thread
+	 * that was on it before it was whole.  Here there is nothing left to
+	 * set up, and the task is still active (checked above, under this same
+	 * task lock).
 	 */
 	mutex_lock(&parent_task->thread_list_lock);
 	queue_enter_first(&parent_task->threads, new_thread, thread_t,
@@ -1306,10 +1305,10 @@ thread_create_in(task_t parent_task, void (*start_pos)(void), boolean_t start,
 	 * and thread_unstop() took exactly TH_SUSP for a stopped runnable
 	 * thread and put it on a run queue.  thread_create() then put it on
 	 * one again -- twice on a queue (thread_setrun()'s runq assertion),
-	 * on two processors at once, or back on a queue after it had
-	 * terminated and given up its activation (switch_context()'s new_act
-	 * assertion): act_test [54], in the campaigns of 0a30077e and
-	 * 36617991.  Started here, it is runnable before anyone can find it,
+	 * on two processors at once, or back on a queue after it had ended
+	 * (an assertion of switch_context()'s): act_test [54], in the
+	 * campaigns of 0a30077e and 36617991.  Started here, it is runnable
+	 * before anyone can find it,
 	 * and every thread_stop() meets a thread that has been started.
 	 *
 	 * Asked for unstarted, the thread is listed and waits for its caller
@@ -1425,7 +1424,7 @@ thread_create(task_t task, thread_t *new_thread)
 
 #if	MACH_ASSERT
 	if (watchacts & WA_THR)
-		printf("thread_create(task=%p,&thr_act=%p)\n",task, new_thread);
+		printf("thread_create(task=%p,&thread=%p)\n",task, new_thread);
 #endif	/* MACH_ASSERT */
 
 	/*
@@ -1435,12 +1434,6 @@ thread_create(task_t task, thread_t *new_thread)
 	rc = thread_create_in(task, thread_bootstrap_return, TRUE, &thread);
 	if (rc != KERN_SUCCESS)
 		return(rc);
-
-	/*****
-	thread_mutex_lock(thr_act);
-	thread_dowait( thr_act, FALSE);
-	thread_mutex_unlock(thr_act);
-	*****/
 
 	/* With its maker's reference */
 	*new_thread = thread;
@@ -1493,7 +1486,7 @@ thread_user_to_kernel(
  * ends after, the right is a dead name in its creator's space, as it would
  * be had the thread ended a moment after the call returned.
  *
- * On success *child_act holds a reference for the caller, who drops it with
+ * On success *child_thread holds a reference for the caller, who drops it with
  * thread_deallocate() -- the trap keeps it for its own refusals (#919) -- and
  * *child_port a naked send right.  On a refusal neither is set.
  */
@@ -1562,8 +1555,8 @@ thread_create_running_port(
  * thread_create_running: the routine of mach.defs.  It answers with the right
  * thread_create_running_port() made before the thread ran, which is why its
  * out argument there is an untranslated port: as a thread_act_t, MIG would
- * convert the activation to its port after this returned, when the thread
- * may have ended and taken the port with it (#936).
+ * convert the thread to its port after this returned, when it may have ended
+ * and taken the port with it (#936).
  */
 kern_return_t
 thread_create_running(
@@ -1596,7 +1589,7 @@ thread_create_running(
  *	🔴 THE STOP IT WAS MADE WITH IS UNDONE BEFORE IT CAN RUN (#1073).  Once
  *	it is on a run queue it can run to its end, and the reaper frees what
  *	the last reference lets go of.  kernel_thread(), and twenty tests that
- *	copied it, dropped the creator's reference and resumed the activation
+ *	copied it, dropped the creator's reference and resumed the thread
  *	after: memory freed by then, or given to a thread its own creator had
  *	not started yet.  Here the reference is what is dropped last.
  */
@@ -1672,8 +1665,7 @@ kernel_thread(task_t task, void (*start)(void), void *arg)
 /*
  * ── A thread's references (#1073) ─────────────────────────────────────────
  *
- * A thread and its activation are one object with one count, atomic, and it is
- * made with two references:
+ * A thread has one count of them, atomic, and is made with two:
  *
  *	its own, which the reaper gives back once the thread is off its
  *	processor for good; and
@@ -1685,10 +1677,9 @@ kernel_thread(task_t task, void (*start)(void), void *arg)
  * names -- a thread is off the one and out of the other before the reaper
  * hears of it.
  *
- * There were five, over two counts: the activation's for being active, its
- * maker's and its shuttle's, and the shuttle's for being alive and its maker's
- * again.  Each path that ended a thread had to know which of them were its own
- * to give back (#660, #749, #919, #935).
+ * There were five, over two counts, when a thread was two objects, and each
+ * path that ended one had to know which of them were its own to give back
+ * (#660, #749, #919, #935).
  *
  * 🔴 ZERO IS FINAL.  A processor set's list has no reference to its threads,
  * and has them until they are taken off it, which is after the count has come
@@ -1797,7 +1788,7 @@ thread_free(
 		pset_deallocate(pset);
 	}
 
-	/* what its activation has: registers, ports, task */
+	/* what act_setup() took, and since: registers, ports, task */
 	act_teardown(thread);
 
 	/* frees kernel stack & other MD resources */
@@ -2157,7 +2148,7 @@ thread_move(
 	}
 
 	/*
-	 *	The activation's lock too: under it a thread's set stays what
+	 *	The thread's mutex too: under it a thread's set stays what
 	 *	it is, for thread_set_policy() and whoever else looks at what
 	 *	the set allows before it changes the thread (#1073).
 	 */
@@ -2225,7 +2216,7 @@ thread_move(
  *
  *	🔴 NOTHING IS LOCKED ON THE WAY IN OR OUT (#1073).  This sleeps until
  *	the thread has stopped and for the sets' locks, which come before every
- *	lock of the thread's.  It was entered with the activation locked, and
+ *	lock of the thread's.  It was entered with the thread's mutex held, and
  *	came back so when there was nothing to move and not when there was: one
  *	caller let go of the locks twice, the others not at all.
  *

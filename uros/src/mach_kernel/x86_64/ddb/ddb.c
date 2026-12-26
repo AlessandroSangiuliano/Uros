@@ -1062,7 +1062,7 @@ static void ddb_release_others(void)
  * cost nothing to match and everything to diverge from.
  *
  * ⚠️ Two differences, and both are stated rather than silent.  The sixth
- * column there is `F', whether the activation has a floating-point state,
+ * column there is `F', whether the thread has a floating-point state,
  * which is asked through db_act_fp_used() and has no answer here yet -- so
  * this prints `I' for the idle thread in a column of its own instead of
  * claiming an answer it has not got.  And `C' means the field is set, which
@@ -1407,11 +1407,11 @@ static void disassemble(uint64_t addr)
  * So these are not tested by printing something.  They are tested by CROSS-
  * CHECKING TWO INDEPENDENT VIEWS of the same fact:
  *
- *   the zone named "threads" knows how many shuttles are allocated, because
- *   zalloc counts them;
+ *   the zone named "threads" knows how many are allocated, because zalloc
+ *   counts them;
  *   the processor set's list knows how many threads it holds, because the
  *   scheduler links them;
- *   and every task's own activation list knows how many it owns.
+ *   and every task's own list of threads knows how many it owns.
  *
  * Three counters, maintained by three subsystems that do not consult each
  * other.  They have to agree, and a walk that is wrong breaks the agreement
@@ -1446,9 +1446,9 @@ static void list_zones(void)
 }
 
 /*
- * Every task, and how many activations each one owns.
+ * Every task, and how many threads each one owns.
  *
- * ⚠️ The activation list is walked the way the kernel links it, which after
+ * ⚠️ Its list of threads is walked the way the kernel links it, which after
  * this issue's mistake is worth saying once more: queue_enter() stores the
  * ELEMENT, so there is no offset arithmetic here and any that appeared would
  * be the bug coming back.
@@ -1458,7 +1458,7 @@ static void list_tasks(void)
 	const queue_head_t	*q = &default_pset.tasks;
 	const queue_entry_t	head = (const queue_entry_t) q;
 	queue_entry_t		e = (queue_entry_t) q->next;
-	unsigned		n = 0, acts_total = 0;
+	unsigned		n = 0, total = 0;
 
 	cons_puts("  ");
 	cons_putdec((uint64_t) default_pset.task_count);
@@ -1468,7 +1468,7 @@ static void list_tasks(void)
 		const struct task	*t;
 		queue_entry_t		ahead;
 		queue_entry_t		a;
-		unsigned		acts = 0;
+		unsigned		owned = 0;
 		const char		*name = 0;
 
 		if (n++ >= DDB_THREADS_MAX
@@ -1482,14 +1482,14 @@ static void list_tasks(void)
 
 		ahead = (const queue_entry_t) &t->threads;
 		for (a = (queue_entry_t) t->threads.next;
-		     a != ahead && acts < DDB_THREADS_MAX;
+		     a != ahead && owned < DDB_THREADS_MAX;
 		     a = (queue_entry_t) ((const struct thread *)
 					  (uintptr_t) a)->task_threads.next) {
-			const struct thread *act;
+			const struct thread *th;
 
-			if (!readable((uint64_t)(uintptr_t) a, sizeof *act))
+			if (!readable((uint64_t)(uintptr_t) a, sizeof *th))
 				break;
-			acts++;
+			owned++;
 
 			/*
 			 * Which program is this task?  Its own name says so
@@ -1503,17 +1503,17 @@ static void list_tasks(void)
 			 * and its own crt0 has none, and prints unnamed rather
 			 * than wrong.
 			 */
-			act = (const struct thread *)(uintptr_t) a;
-			if (name == 0 && act->name[0] != '\0')
-				name = act->name;
+			th = (const struct thread *)(uintptr_t) a;
+			if (name == 0 && th->name[0] != '\0')
+				name = th->name;
 		}
-		acts_total += acts;
+		total += owned;
 
 		cons_puts("  ");
 		cons_puthex64((uint64_t)(uintptr_t) t);
 		cons_puts("  ");
-		cons_putdec((uint64_t) acts);
-		cons_puts(" activations");
+		cons_putdec((uint64_t) owned);
+		cons_puts(" threads");
 		if (t->name[0] != '\0') {
 			unsigned	i;
 
@@ -1540,8 +1540,8 @@ static void list_tasks(void)
 	}
 
 	cons_puts("  ");
-	cons_putdec((uint64_t) acts_total);
-	cons_puts(" activations in total\r\n");
+	cons_putdec((uint64_t) total);
+	cons_puts(" threads in all the tasks\r\n");
 }
 
 static void show_processors(void)

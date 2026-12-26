@@ -15,7 +15,7 @@
  * not, and kern/thread_act.c checks NEITHER of those things before calling
  * them:
  *
- *	ret = act_machine_get_state(thr_act, flavor, state, state_count);
+ *	ret = act_machine_get_state(thread, flavor, state, state_count);
  *
  * is the whole of it.  The flavour arrives from whoever holds a port to the
  * thread, the count arrives with it, and this machine is the only thing
@@ -39,7 +39,7 @@
  * table is checked against the dispatch here, flavour by flavour, and the
  * buffer against the table at compile time in state.c.
  *
- * ── Why a fabricated activation ───────────────────────────────────────
+ * ── Why a fabricated thread ───────────────────────────────────────────
  *
  * Everything below drives act_machine_[gs]et_state() directly rather than
  * thread_get_state(), and the difference is worth stating rather than
@@ -53,8 +53,8 @@
  * that has never run.  The other half is #408's remaining question and is
  * asked separately.
  *
- * The activation is fabricated and not borrowed: act_machine_[gs]et_state()
- * read exactly one field of it, thr_act->mact.pcb, so a zeroed thread_act
+ * The thread is fabricated and not borrowed: act_machine_[gs]et_state()
+ * read exactly one field of it, thread->mact.pcb, so a zeroed struct thread
  * with act_machine_create() run over it is not a stand-in for the real thing
  * — it is the whole of what they see.  Borrowing a live thread would mean
  * writing a user frame pointer into a thread that has none, which is a lie
@@ -215,7 +215,7 @@ regs_equal(const struct x86_64_thread_state *a,
 }
 
 /*
- * ── A: an activation with no user frame ───────────────────────────────
+ * ── A: a thread with no user frame ────────────────────────────────────
  *
  * Which is every thread this kernel has today.  The answer has to be a
  * refusal and not a zeroed state: a thread that has never been to ring 3 has
@@ -518,7 +518,7 @@ test_table_agrees(void)
  * ── G: the floating-point image, through the dispatch ─────────────────
  *
  * The conversion itself is checked at boot.  What is checked here is that the
- * flavour reaches it: a save area that belongs to the activation rather than
+ * flavour reaches it: a save area that belongs to the thread rather than
  * to the caller, and a count that is the flavour's.
  *
  * 🔴 Written first and read second (#786).  This put its pattern straight
@@ -537,7 +537,7 @@ test_float_state(void)
 
 	area = probe_act.mact.pcb->ctx.fpu_area;
 	if (area == (void *) 0) {
-		printf("state_test: WRONG — the probe activation has no "
+		printf("state_test: WRONG — the probe thread has no "
 		       "floating-point area, so the flavour was not tested "
 		       "(#408)\n");
 		bad++;
@@ -546,7 +546,7 @@ test_float_state(void)
 
 	/*
 	 * Something recognisable, past the control words and MXCSR the init
-	 * wrote -- a legal image -- into the activation's area.
+	 * wrote -- a legal image -- into the thread's area.
 	 */
 	buf_fill();
 	fs = (struct x86_64_float_state *) buf;
@@ -566,7 +566,7 @@ test_float_state(void)
 		if (area[i] != (uint8_t) (i * 7 + 3))
 			same = 0;
 	claim(same, "the floating-point image written is not the one in the "
-		    "activation's save area");
+		    "thread's save area");
 
 	/* And out again. */
 	buf_fill();
@@ -601,14 +601,14 @@ thread_state_dispatch_test(void)
 
 	if (act_machine_create(kernel_task, &probe_act) != KERN_SUCCESS) {
 		printf("state_test: WRONG — could not build a probe "
-		       "activation, so nothing was tested (#408)\n");
+		       "thread, so nothing was tested (#408)\n");
 		return;
 	}
 
 	/*
 	 * A save area of its own.  act_machine_create() does not allocate one
-	 * — thread_machine_create() does, and that needs a shuttle and a
-	 * kernel stack this probe has no use for.
+	 * — thread_machine_create() does, and that takes a kernel stack this
+	 * probe has no use for.
 	 */
 	probe_act.mact.pcb->ctx.fpu_area = fpu_area_alloc();
 
@@ -621,7 +621,7 @@ thread_state_dispatch_test(void)
 	test_float_state();
 
 	/*
-	 * ⚠️ Cleared before anything else can see this activation.  It points
+	 * ⚠️ Cleared before anything else can see this thread.  It points
 	 * at a static frame that is about to stop meaning anything, and a
 	 * dangling pcb->user is the one field on this machine that says "this
 	 * thread has been to ring 3".
@@ -646,7 +646,7 @@ thread_state_dispatch_test(void)
  * Everything above drives act_machine_[gs]et_state() directly.  #408's
  * done-when names thread_get_state() and thread_set_state(), which are the
  * machine-independent functions on top, and they do three things this machine
- * never sees: they refuse the calling activation, they hold the target, and
+ * never sees: they refuse the calling thread, they hold the target, and
  * they wait for it to block interruptibly before asking anything.
  *
  * ⚠️ Why this needs a whole boot of its own.  The target must be a thread

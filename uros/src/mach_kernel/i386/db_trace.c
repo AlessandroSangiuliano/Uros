@@ -634,7 +634,7 @@ db_stack_trace_cmd(
 			} else {
 			    /*
 			     * The kernel stack has probably been
-			     * paged out (swapped out activation).
+			     * paged out (swapped out thread).
 			     */
 			    db_recover = prev;
 			    if (r == 2)	/* 'q' from db_more() */

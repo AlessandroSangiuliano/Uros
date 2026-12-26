@@ -194,14 +194,14 @@ extern void space_deallocate(
 /* Allocate a reply port */
 extern mach_port_t mach_reply_port(void);
 
-/* Initialize a thread_act's ipc mechanism */
+/* Initialize a thread's ipc mechanism */
 extern void ipc_thr_act_init(task_t, thread_t);
 
-/* Disable IPC access to a thread_act */
+/* Disable IPC access to a thread */
 extern void ipc_thr_act_disable(thread_t);
 extern void ipc_thr_act_disable_act_locked(thread_t);
 
-/* Clean up and destroy a thread_act's IPC state */
+/* Clean up and destroy a thread's IPC state */
 extern void ipc_thr_act_terminate(thread_t);
 
 #endif	/* _KERN_IPC_TT_H_ */

@@ -6,12 +6,12 @@
  *
  * From the moment kernel_thread_start() puts a thread on a run queue the thread
  * can run to its end, before its creator's next instruction.  The creator used
- * to drop its reference there and resume the activation after: memory freed by
+ * to drop its reference there and resume the thread after: memory freed by
  * then, or another thread's, whose own creator had not started it yet.
  *
  * kthread_probe() holds the creator where the reference has just gone.  N, the
  * thread it started, ends at once, and this thread makes others, not started,
- * until one of them, V, has the memory that was N's activation.  The creator is
+ * until one of them, V, has the memory that was N's.  The creator is
  * let go, and V must still have the stop it was made with.  The probe's call is
  * not in the kernel: a widen adds it, and without it the test says NOT ASKED.
  */
@@ -32,7 +32,7 @@
 #define	KT_TRIES	32		/* threads made to find N's memory */
 
 static volatile thread_t	kt_creator;	/* whom the probe holds */
-static thread_t		kt_n_act;	/* the address N's was at */
+static thread_t		kt_n;		/* the address N was at */
 static volatile int		kt_go;
 
 /* How far the creator is. */
@@ -47,7 +47,7 @@ kthread_probe(thread_t thread)
 {
 	natural_t	t0 = timeout_ticks;
 
-	if (current_thread() != kt_creator || thread != kt_n_act)
+	if (current_thread() != kt_creator || thread != kt_n)
 		return;
 	kt_phase = KT_HELD;
 	while (!kt_go && timeout_ticks - t0 < 2 * KT_WAIT)
@@ -68,7 +68,7 @@ kt_creator_body(void)
 	kt_creator = current_thread();
 	if (thread_create_at(kernel_task, &n, kt_ends) == KERN_SUCCESS) {
 		thread_swappable(n, FALSE);
-		kt_n_act = n;
+		kt_n = n;
 		kt_phase = KT_MADE;
 		kernel_thread_start(n, BASEPRI_SYSTEM, PROCESSOR_NULL);
 	}
@@ -115,13 +115,13 @@ kthread_test(void)
 		return;
 	}
 
-	/* N's activation goes to whoever asks next, once the reaper frees it. */
+	/* N's memory goes to whoever asks next, once the reaper frees it. */
 	while (n < KT_TRIES && v == THREAD_NULL) {
 		if (thread_create_at(kernel_task, &made[n], kt_ends)
 		    != KERN_SUCCESS)
 			break;
 		thread_swappable(made[n], FALSE);
-		if (made[n] == kt_n_act)
+		if (made[n] == kt_n)
 			v = made[n];
 		n++;
 		if (v == THREAD_NULL)

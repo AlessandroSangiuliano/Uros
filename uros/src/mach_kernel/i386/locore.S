@@ -798,12 +798,13 @@ Entry(t_page_fault)
  * then restores and irets.  Short and non-recursive (HW blocks NMI until iret).
  *
  * #344: a user-mode NMI makes the CPU load ktss.esp0, which points into the
- * interrupted thread's INLINE-pcb saved-state area (act+0x58), NOT a real kernel
- * stack -- alltraps switches to thread->kernel_stack but we must not (the AST/
- * preemption path corrupts the NMI latch).  So we build the saved-state on the
- * esp0 area, then switch to this CPU's dedicated NMI stack for the C handler,
- * which would otherwise underflow the saved-state and scribble over the
- * activation.  Per-CPU slot (CPU_NUMBER index) so concurrent NMIs never share.
+ * interrupted thread's INLINE-pcb saved-state area (mact.pcb), NOT a real
+ * kernel stack -- alltraps switches to thread->kernel_stack but we must not
+ * (the AST/preemption path corrupts the NMI latch).  So we build the
+ * saved-state on the esp0 area, then switch to this CPU's dedicated NMI stack
+ * for the C handler, which would otherwise underflow the saved-state and
+ * scribble over the thread.  Per-CPU slot (CPU_NUMBER index) so concurrent
+ * NMIs never share.
  */
 Entry(t_nmi)
 	pushl	$0			/* no error code: push a fake one */

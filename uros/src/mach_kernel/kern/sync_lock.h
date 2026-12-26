@@ -43,7 +43,7 @@ typedef struct ulock {
 	decl_mutex_data(,lock) 	     /* ulock lock			    */
 
 	struct lock_set *lock_set;   /* the retaining lock set		    */	
-	thread_t	owner;	     /* thread activation that owns the lock*/
+	thread_t	owner;	     /* thread that owns the lock	    */
 	boolean_t	stable;	     /* stable state		            */	
 	int		state;	     /* current lock state		    */
 	thread_t	ho_thread;   /* handoff thread			    */

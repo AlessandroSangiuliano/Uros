@@ -235,11 +235,11 @@ typedef struct task {
 	queue_chain_t	swapped_tasks;	/* list of non-resident tasks */
 #endif	/* TASK_SWAPPER */
 
-	/* Active activations in this task */
+	/* Active threads in this task */
 	int		thread_count;
-	queue_head_t	threads;	/* list of thread_activations */
+	queue_head_t	threads;	/* their list */
 	int		res_thread_count;
-	mutex_t		thread_list_lock;	/* XXX act_list lock */
+	mutex_t		thread_list_lock;	/* the list's and the counts' */
 
 	processor_set_t	processor_set;	/* processor set for new threads */
 #if	MACH_HOST

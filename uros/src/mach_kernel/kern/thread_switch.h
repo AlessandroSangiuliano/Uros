@@ -32,9 +32,7 @@
  * thread's does not have it.  So one compare says it of every thread that is
  * switched to.  Asked before ast_context(), which reads the thread.
  *
- * Development kernels alone: a load and a compare at a switch.  It was asked
- * first of the shuttle and the activation, which had each to be the other's
- * (#1072).
+ * Development kernels alone: a load and a compare at a switch.
  */
 extern void	thread_switch_wrong(thread_t thread)
 			__attribute__((__cold__));

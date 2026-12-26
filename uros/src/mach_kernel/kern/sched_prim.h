@@ -549,10 +549,10 @@ extern void	load_context(
  *	or are defined directly by machine-dependent code.
  */
 
-/* Allocate an activation stack */
+/* Allocate a kernel stack */
 extern vm_offset_t stack_alloc(void);
 
-/* Free an activation stack */
+/* Free a kernel stack */
 extern void	stack_free(
 			vm_offset_t	stack);
 

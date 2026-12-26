@@ -80,7 +80,7 @@
 #define DB_MAX_PSETS	0x10000		/* max # of processor sets */
 
 task_t		db_default_task;	/* default target task */
-thread_t	db_default_act;		/* default target thr_act */
+thread_t	db_default_act;		/* default target thread */
 
 
 
@@ -139,13 +139,13 @@ db_lookup_task_act(
 	    return(-1);
 	queue_iterate(&task->threads, thread, thread_t, task_threads) {
 	    /*
-	     * #344: a corrupt thr_acts list (e.g. a task scribbled with user
+	     * #344: a corrupt list of threads (e.g. a task scribbled with user
 	     * values that's being terminated) must not fault the implicit
 	     * queue_next() deref below.  DDB calls this from db_init_default_act
 	     * while reporting a panic; a fault here re-enters kdb_trap and
 	     * recurses the debugger to death, eating the interrupt stack (the
 	     * NMI watchdog caught it: db_lookup_act <- db_task_trap <- kdb_trap
-	     * looping).  Bail if thr_act isn't a pointer-aligned kernel VA.
+	     * looping).  Bail if one isn't at a pointer-aligned kernel VA.
 	     */
 	    if ((vm_offset_t)thread < VM_MIN_KERNEL_ADDRESS ||
 		((vm_offset_t)thread & (sizeof(vm_offset_t) - 1)))
@@ -159,7 +159,7 @@ db_lookup_task_act(
 }
 
 /*
- * search thr_act queue of every valid task, and return the queue position
+ * search the thread queue of every valid task, and return the queue position
  * as the thread id.
  */
 int
@@ -234,7 +234,7 @@ db_lookup_task_id(register int task_id)
 }
 
 /*
- * convert (task_id, act_id) pair to thr_act address
+ * convert (task_id, act_id) pair to thread address
  */
 static thread_t
 db_lookup_act_id(
@@ -373,7 +373,7 @@ db_get_task_act(
 	    return(0);
 	}
 	if ((thread = db_lookup_act_id(task, ap->suffix[1])) == THREAD_NULL){
-	    db_printf("no such thr_act($task%d.%d)\n", 
+	    db_printf("no such thread($task%d.%d)\n", 
 					ap->suffix[0], ap->suffix[1]);
 	    db_error(0);
 	    /* NOTREACHED */

@@ -262,7 +262,7 @@ thread_terminate(
 	 *	urmach: kernel half of Linux CLONE_CHILD_CLEARTID — if the
 	 *	thread registered a cleartid address (libposix-uros sets it
 	 *	per pthread, via urmach_thread_set_cleartid), zero it now
-	 *	while we still own the activation and its task's vm_map is
+	 *	while the thread is still active and its task's vm_map is
 	 *	live.  Restricted to self-termination: copyout uses
 	 *	current_thread()->task, so terminating a peer in the same
 	 *	task is fine but cross-task kill is not — matching Linux,
@@ -291,7 +291,7 @@ thread_terminate(
 	thread_mutex_unlock(thread);
 
 	task_unlock(task);
-	} /* if (!thr_act->active) else */
+	} /* if (!thread->active) else */
 
 #if	NCPUS > 1
 	if (held) {
@@ -327,8 +327,8 @@ thread_hold(
 }
 
 /*
- * Decrement internal suspension count for thr_act, setting thread
- * runnable when count falls to zero.
+ * Decrement a thread's internal suspension count, and set it runnable
+ * when the count falls to zero.
  *
  * Called with thread_mutex_lock()'s lock held.
  */
@@ -359,8 +359,8 @@ thread_suspend(
 		/*
 		 * #603: the faults it has resolved so far, noted once the stop
 		 * is SET -- install_special_handler() has put AST_APC on the
-		 * activation, which its next return to ring 3 propagates -- and
-		 * under the activation's lock, which special_handler() takes
+		 * thread, which its next return to ring 3 propagates -- and
+		 * under the thread's mutex, which special_handler() takes
 		 * before it reads the note, so the stop cannot be judged
 		 * against a note not yet written.
 		 *
@@ -427,9 +427,7 @@ thread_resume(
 }
 
 /*
- * Already locked: thread_mutex_lock()'s lock.  A thread runs on one
- * activation, its own (#1072), so the thread of an activation that is aborted
- * is one that runs on it.
+ * Already locked: thread_mutex_lock()'s lock.
  */
 kern_return_t
 act_abort( thread_t thread )
@@ -622,7 +620,7 @@ thread_get_special_port(
 
 #if	MACH_ASSERT
 	if (watchacts & WA_PORT)
-	    printf("thread_get_special_port(thr_act=%p, which=%x port@%p=%p\n",
+	    printf("thread_get_special_port(thread=%p, which=%x port@%p=%p\n",
 		thread, which, portp, (portp ? *portp : 0));
 #endif	/* MACH_ASSERT */
 
@@ -677,7 +675,7 @@ thread_set_special_port(
 
 #if	MACH_ASSERT
 	if (watchacts & WA_PORT)
-		printf("thread_set_special_port(thr_act=%p,which=%x,port=%p\n",
+		printf("thread_set_special_port(thread=%p,which=%x,port=%p\n",
 			thread, which, port);
 #endif	/* MACH_ASSERT */
 
@@ -767,8 +765,6 @@ thread_set_state(
 	if (thread == THREAD_NULL || thread == current_thread())
 		return (KERN_INVALID_ARGUMENT);
 	/*
-	 * We have no kernel activations, so Utah's MO fails for signals etc.
-	 *
 	 * Stopped, and KERN_ABORTED if it was not, as thread_get_state().
 	 */
 
@@ -841,15 +837,16 @@ thread_getstatus(
 }
 
 /*
- * Kernel-internal thread_activation interfaces used outside this file:
+ * Kernel-internal thread interfaces used outside this file:
  */
 
 /*
- * act_setup	- Set up the activation of a thread being made in a task
+ * act_setup	- Set up what a thread being made in a task has of its task's,
+ *		  its ports and its return handlers
  *
- * thread_create_in()'s: the activation is zero, as the thread's template is,
- * but for its thread; the thread's own part, and its locks, are set up; and
- * nobody else knows of either.  act_teardown() gives back what this takes.
+ * thread_create_in()'s: all of that is zero, as it is in the thread's template;
+ * what the scheduler runs the thread by, with its locks, is set up; and nobody
+ * else knows of the thread.  act_teardown() gives back what this takes.
  */
 void
 act_setup(thread_t thread, task_t task)
@@ -858,7 +855,7 @@ act_setup(thread_t thread, task_t task)
 
 #if	MACH_ASSERT
 	if (watchacts & WA_ACT_LNK)
-		printf("act_setup(thr_act=%p,task=%p)\n", thread, task);
+		printf("act_setup(thread=%p,task=%p)\n", thread, task);
 #endif	/* MACH_ASSERT */
 
 	thread_mutex_init(thread);
@@ -896,7 +893,7 @@ act_setup(thread_t thread, task_t task)
 	act_machine_create(task, thread);
 
 	/*
-	 * If thr_act created in kernel-loaded task, alter its saved
+	 * If the thread is made in a kernel-loaded task, alter its saved
 	 * state to so indicate
 	 */
 	if (task->kernel_loaded)
@@ -924,8 +921,8 @@ act_setup(thread_t thread, task_t task)
 }
 
 /*
- * act_teardown	- Give back what act_setup() took, and what the activation
- *		  took since
+ * act_teardown	- Give back what act_setup() took, and what the thread has
+ *		  taken since
  *
  * thread_free()'s, once nobody has a reference to the thread, with nothing
  * locked: the last reference to the task may be this one's.
@@ -1016,7 +1013,7 @@ thread_switch_wrong(
  *	termination, if it hasn't been installed already.
  *
  * Already locked: thread_mutex_lock()'s lock, but not the
- * scheduling lock (thread_lock()) of the associated thread.
+ * thread's scheduling lock (thread_lock()).
  */
 void
 install_special_handler(
@@ -1049,7 +1046,7 @@ install_special_handler(
  *	Do the work of installing the special_handler.
  *
  * Already locked: thread_mutex_lock()'s lock, plus the
- * scheduling lock (thread_lock()) of the associated thread.
+ * thread's scheduling lock (thread_lock()).
  */
 void
 install_special_handler_locked(
@@ -1058,7 +1055,7 @@ install_special_handler_locked(
 	ReturnHandler	**rh;
 
 	/* The work handler must always be the last ReturnHandler on the list,
-	   because it can do tricky things like detach the thr_act.  */
+	   because it can do tricky things like end the thread.  */
 	for (rh = &thread->handlers; *rh; rh = &(*rh)->next)
 		/* */ ;
 	if (rh != &thread->special_handler.next) {
@@ -1082,14 +1079,14 @@ install_special_handler_locked(
 }
 
 /*
- * Activation control support routines internal to this file:
+ * Thread control support routines internal to this file:
  */
 
 /*
  * act_execute_returnhandlers()	- does just what the name says
  *
  * This is called by system-dependent code when it detects that
- * thr_act->handlers is non-null while returning into user mode.
+ * thread->handlers is non-null while returning into user mode.
  */
 void act_execute_returnhandlers(
 	void)
@@ -1099,7 +1096,7 @@ void act_execute_returnhandlers(
 
 #if	MACH_ASSERT
 	if (watchacts & WA_ACT_HDLR)
-		printf("execute_rtn_hdlrs: thr_act=%p\n", thread);
+		printf("execute_rtn_hdlrs: thread=%p\n", thread);
 #endif	/* MACH_ASSERT */
 
 	s = splsched();
@@ -1158,14 +1155,14 @@ special_handler(
 	thread_mutex_lock(thread);
 #if	MACH_ASSERT
 	if (watchacts & WA_ACT_HDLR)
-	    printf("\t\tspecial_handler(thr_act=%p(%ld))\n", thread,
+	    printf("\t\tspecial_handler(thread=%p(%ld))\n", thread,
 				thread->ref_count);
 #endif	/* MACH_ASSERT */
 
 	s = splsched();
 
 	/*
-	 * If someone has terminated this activation, its thread ends here.
+	 * If someone has terminated this thread, it ends here.
 	 *
 	 * Every blocking crossing arrives here: exception_raise() waiting for
 	 * a debugger's reply, a user thread asleep in mach_msg, a device
@@ -1205,7 +1202,7 @@ special_handler(
 
 			thread->stop_asked = FALSE;
 			if (late > SUSPEND_LATE_FAULTS)
-				printf("thread_suspend: activation %p resolved "
+				printf("thread_suspend: thread %p resolved "
 				       "%u page faults from ring 3 between the "
 				       "stop being asked and the stop -- WRONG "
 				       "(#603)\n", thread, late);
@@ -1248,8 +1245,8 @@ special_handler(
 }
 
 /*
- * Try to nudge a thr_act into executing its returnhandler chain.
- * Ensures that the activation will execute its returnhandlers
+ * Try to nudge a thread into executing its returnhandler chain.
+ * Ensures that the thread will execute its returnhandlers
  * before it next executes any of its user-level code.
  *
  * ⚠️ "Next" counts from when its processor hears of it (#925).  A thread in
@@ -1257,14 +1254,14 @@ special_handler(
  * sends there arrives -- and until #925 nothing was sent, so it ran on until
  * that processor's tick.
  *
- * Called with thr_act's thread_mutex_lock() held.  Returns same way.
+ * Called with the thread's mutex held.  Returns same way.
  */
 void
 nudge(thread_t	thread)
 {
 #if	MACH_ASSERT
 	if (watchacts & WA_ACT_HDLR)
-	    printf("\tact_%p: nudge(%p)\n", current_thread(), thread);
+	    printf("\tthread %p: nudge(%p)\n", current_thread(), thread);
 #endif	/* MACH_ASSERT */
 
 	/*
@@ -1274,15 +1271,15 @@ nudge(thread_t	thread)
 	thread_wakeup((event_t)&thread->suspend_count);
 
 	/*
-	 * #361: the wakeup above only reaches a shuttle that is
+	 * #361: the wakeup above only reaches a thread that is
 	 * already parked in TH_WAIT on &suspend_count.  An embryo
-	 * that gets resumed BEFORE it ever ran its park (shuttle in
+	 * that gets resumed BEFORE it ever ran its park (still in
 	 * pure TH_SUSP, never executed a user instruction) is deaf
 	 * to it, and nothing ever retries: bootstrap's main thread,
 	 * ush and a dozen kernel threads were lost this way on every
 	 * boot (12/1002 resumes measured).  On the release side
 	 * (count just hit zero) run the thread_unstop() path too:
-	 * for a stopped-but-never-parked shuttle it clears TH_SUSP
+	 * for a stopped-but-never-parked thread it clears TH_SUSP
 	 * and setruns it -- the missing start; it is a no-op when
 	 * TH_SUSP is clear and does the normal release/wake_active
 	 * dance when the thread is parked.  Hold-side nudges keep
@@ -1293,7 +1290,7 @@ nudge(thread_t	thread)
 }
 
 /*
- * Update activation that belongs to a task created via kernel_task_create().
+ * Update a thread that belongs to a task created via kernel_task_create().
  */
 void
 act_user_to_kernel(
@@ -1304,9 +1301,9 @@ act_user_to_kernel(
 }
 
 /*
- * Already locked: thr_act->task, and thread_mutex_lock()'s lock
+ * Already locked: thread->task, and thread_mutex_lock()'s lock
  *
- * Detach an activation from its task, and prepare it to terminate
+ * Take a thread off its task's list, and prepare it to terminate
  * itself.
  */
 kern_return_t
@@ -1322,7 +1319,7 @@ act_disable_task_locked(
 
 #if	MACH_ASSERT
 	if (watchacts & WA_EXIT) {
-		printf("act_%p: act_disable_tl(thr_act=%p(%ld))%sactive task=%p(%d)\n",
+		printf("thread %p: act_disable_tl(thread=%p(%ld))%sactive task=%p(%d)\n",
 			       current_thread(), thread, thread->ref_count,
 			       (thread->active ? " " : " !"),
 			       thread->task, thread->task? thread->task->ref_count : 0);
@@ -1330,9 +1327,9 @@ act_disable_task_locked(
 	}
 #endif	/* MACH_ASSERT */
 	if (thread->task_threads.next) {
-		/* Unlink the thr_act from the task's thr_act list,
+		/* Unlink the thread from the task's list of threads,
 		 * so it doesn't appear in calls to task_threads and such.
-		 * The thr_act still keeps its ref on the task, however.
+		 * The thread still keeps its ref on the task, however.
 		 */
 		mutex_lock(&task->thread_list_lock);
 		queue_remove(&task->threads, thread, thread_t, task_threads);
@@ -1350,11 +1347,11 @@ act_disable_task_locked(
 		task->res_thread_count--;
 		mutex_unlock(&task->thread_list_lock);
 
-		/* This will allow no more control ops on this thr_act. */
+		/* This will allow no more control ops on this thread. */
 		thread->active = 0;
 
 		/* Clean-up any ulocks that are still owned by the thread
-		 * activation (acquired but not released or handed-off).
+		 * (acquired but not released or handed-off).
 		 */
 		act_ulock_release_all(thread);
 
@@ -1391,10 +1388,10 @@ void get_state_handler(ReturnHandler *rh, thread_t thread);
 void set_state_handler(ReturnHandler *rh, thread_t thread);
 
 /*
- * get_set_state(thr_act ...)
+ * get_set_state(thread ...)
  *
  * General code to install g/set_state handler.
- * Called with thr_act's thread_mutex_lock() held, which it lets go of.
+ * Called with the thread's mutex held, which it lets go of.
  */
 kern_return_t
 get_set_state(thread_t thread, int flavor, thread_state_t state, int *pcount,
@@ -1410,7 +1407,7 @@ get_set_state(thread_t thread, int flavor, thread_state_t state, int *pcount,
 	gss.pcount = pcount;
 	gss.result = KERN_ABORTED;	/* iff wait below is interrupted */
 
-	/* Add it to the thr_act's return handler list */
+	/* Add it to the thread's return handler list */
 	gss.rh.next = thread->handlers;
 	thread->handlers = &gss.rh;
 
@@ -1426,7 +1423,7 @@ get_set_state(thread_t thread, int flavor, thread_state_t state, int *pcount,
 
 #if	MACH_ASSERT
 	if (watchacts & WA_ACT_HDLR) {
-	    printf("act_%p: get_set_state(thr_act=%p flv=%x state=%p ptr@%p=%x)",
+	    printf("thread %p: get_set_state(thread=%p flv=%x state=%p ptr@%p=%x)",
 		    current_thread(), thread, flavor, state,
 		    pcount, (pcount ? *pcount : 0));
 	    printf((handler == get_state_handler ? "get_state_hdlr\n" :
@@ -1455,7 +1452,7 @@ get_set_state(thread_t thread, int flavor, thread_state_t state, int *pcount,
 
 #if	MACH_ASSERT
 	if (watchacts & WA_ACT_HDLR)
-	    printf("act_%p: get_set_state returns %x\n",
+	    printf("thread %p: get_set_state returns %x\n",
 			    current_thread(), gss.result);
 #endif	/* MACH_ASSERT */
 
@@ -1469,7 +1466,7 @@ set_state_handler(ReturnHandler *rh, thread_t thread)
 
 #if	MACH_ASSERT
 	if (watchacts & WA_ACT_HDLR)
-		printf("act_%p: set_state_handler(rh=%p,thr_act=%p)\n",
+		printf("thread %p: set_state_handler(rh=%p,thread=%p)\n",
 			current_thread(), rh, thread);
 #endif	/* MACH_ASSERT */
 
@@ -1485,7 +1482,7 @@ get_state_handler(ReturnHandler *rh, thread_t thread)
 
 #if	MACH_ASSERT
 	if (watchacts & WA_ACT_HDLR)
-		printf("act_%p: get_state_handler(rh=%p,thr_act=%p)\n",
+		printf("thread %p: get_state_handler(rh=%p,thread=%p)\n",
 			current_thread(), rh, thread);
 #endif	/* MACH_ASSERT */
 
@@ -1501,7 +1498,7 @@ act_get_state_locked(thread_t thread, int flavor, thread_state_t state,
 {
 #if	MACH_ASSERT
     if (watchacts & WA_ACT_HDLR)
-	printf("act_%p: act_get_state_L(thr_act=%p,flav=%x,st=%p,pcnt@%p=%x)\n",
+	printf("thread %p: act_get_state_L(thread=%p,flav=%x,st=%p,pcnt@%p=%x)\n",
 		current_thread(), thread, flavor, state, pcount,
 		(pcount? *pcount : 0));
 #endif	/* MACH_ASSERT */
@@ -1515,7 +1512,7 @@ act_set_state_locked(thread_t thread, int flavor, thread_state_t state,
 {
 #if	MACH_ASSERT
     if (watchacts & WA_ACT_HDLR)
-	printf("act_%p: act_set_state_L(thr_act=%p,flav=%x,st=%p,pcnt@%x=%x)\n",
+	printf("thread %p: act_set_state_L(thread=%p,flav=%x,st=%p,pcnt@%x=%x)\n",
 		current_thread(), thread, flavor, state, count, count);
 #endif	/* MACH_ASSERT */
 
@@ -1550,10 +1547,10 @@ act_get_state(thread_t thread, int flavor, thread_state_t state,
  *
  * 🔴 AND THE SETTING REACHES THE PROCESSOR THE THREAD RUNS ON (#925).
  *
- * The bit goes into the activation, and a return to user mode reads its own
+ * The bit goes into the thread, and a return to user mode reads its own
  * processor's need_ast[], so the bit means nothing to a running thread until
- * something copies it across: ast_propagate() below for the caller's own
- * activation, ast_check() on the processor of any other.  Nothing asked that
+ * something copies it across: ast_propagate() below for the caller itself,
+ * ast_check() on the processor of any other.  Nothing asked that
  * processor, so only its tick did, every 10 ms.  A thread running in user mode
  * there ran on with the stop pending, and an abort was answered by its next
  * wait, whenever that came, ending at once with KERN_SUCCESS: act_test [56],
@@ -1562,11 +1559,10 @@ act_get_state(thread_t thread, int flavor, thread_state_t state,
  *
  * ⚠️ With the thread's lock held, which is what makes last_processor the
  * right processor: thread_invoke() writes it under that lock before
- * ast_context() reads the activation's bits, so a switch-in either comes after
- * this and reads the bit, or came before and is the processor asked.  Only the
- * top activation, because ast_check() copies current_thread()'s bits and no
- * other's.  Not this processor: a thread that last ran here and is not its
- * caller is on a run queue, and its switch-in reads the bit.
+ * ast_context() reads the thread's bits, so a switch-in either comes after
+ * this and reads the bit, or came before and is the processor asked.  Not this
+ * processor: a thread that last ran here and is not its caller is on a run
+ * queue, and its switch-in reads the bit.
  */
 void
 act_set_apc(thread_t thread)

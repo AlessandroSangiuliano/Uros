@@ -301,8 +301,8 @@
  * It was two objects, a shuttle and an activation, so that a shuttle could run
  * on the activation of another task during an RPC, as OSF's migrating RPC did.
  * That is gone (#1053); the two have been one object since #1073, and have had
- * one name since #1074.  The user's interface keeps the other name, by which a
- * thread_t is a thread's port, and in the kernel MIG's stubs have it for a
+ * one name since #1074.  The user's interface keeps the other: there a
+ * thread_act_t is a thread's port, and MIG's stubs in the kernel have it for a
  * thread_t.
  *
  * Locking: a thread has one mutex (thread_mutex_lock()), which covers its ports, its
@@ -326,7 +326,7 @@ struct thread {
  */
 
 	/* Thread bookkeeping */
-	queue_chain_t	pset_threads;	/* list of all shuttles in proc set */
+	queue_chain_t	pset_threads;	/* on its processor set's list */
 
 	/* Self-preservation */
 	decl_simple_lock_data(,lock)	/* scheduling lock (thread_lock()) */
@@ -977,9 +977,9 @@ extern void		consider_thread_collect(void);
  * are read and changed under (struct thread, "Locking").  Taken with nothing of
  * the thread's locked: before wake_lock() and thread_lock().
  *
- * There were two, the shuttle's and the activation's, which one function took
- * together: it tried for the second, and when somebody had it let go of the
- * first, slept a while and began again (#1073).
+ * There were two when a thread was two objects, and one function took both: it
+ * tried for the second, and when somebody had it let go of the first, slept a
+ * while and began again (#1073).
  */
 #define	thread_mutex_init(th)	mutex_init(&(th)->mutex, ETAP_THREAD_ACT)
 #define	thread_mutex_lock(th)	mutex_lock(&(th)->mutex)

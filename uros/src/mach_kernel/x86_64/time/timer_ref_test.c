@@ -370,7 +370,7 @@ timer_ref_test(void)
 		       "while their fired timer was pending kept a reference "
 		       "after the reaper, the count %ld where the test's own is "
 		       "1: the timer's, never released, and the thread never "
-		       "destroyed; %u of %u threads destroyed, the shuttle zone "
+		       "destroyed; %u of %u threads destroyed, the threads' zone "
 		       "%d above where it began (#787)\n", kept, met,
 		       kept_count, destroyed, n, zone_after - zone_before);
 	else if (control_off != 0 || other != 0)
@@ -388,6 +388,6 @@ timer_ref_test(void)
 		       "while their fired timer was pending, %u had theirs "
 		       "handled first; every count came back to the test's 1 "
 		       "reference, and %u of %u threads were destroyed, the "
-		       "shuttle zone %d from where it began (#787)\n", met, n,
+		       "threads' zone %d from where it began (#787)\n", met, n,
 		       before, destroyed, n, zone_after - zone_before);
 }

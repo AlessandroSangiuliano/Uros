@@ -307,7 +307,7 @@ i386_set_ldt(
 	    /*
 	     * Have new LDT.  If there was a an old ldt, copy descriptors
 	     * from old to new.  Otherwise copy the default ldt — for any
-	     * target activation, not just current_thread().  Skipping this
+	     * target thread, not just current_thread().  Skipping this
 	     * for non-current targets (pthread spawn calling i386_set_ldt
 	     * on a freshly-created suspended thread, #258) leaves entries
 	     * 0..first_desc-1 as kalloc'd garbage; when the kernel then

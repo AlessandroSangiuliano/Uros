@@ -320,11 +320,10 @@ ast_check(void)
 	 * cpu_launch_first_thread() gives it a thread, so for a few lines a
 	 * running processor has none.  An AST interrupt there -- on x86-64 the
 	 * scheduler gate's knock, which cpu_up()'s splx() lets through -- came
-	 * down the RUNNING arm below to current_thread(), dereferenced the null
-	 * activation and stopped the machine.  With no thread there is no
-	 * activation whose ASTs to propagate and no thread to switch away from:
-	 * the first one is about to be loaded, and the check is answered by
-	 * doing nothing.
+	 * down the RUNNING arm below to current_thread(), dereferenced a null
+	 * pointer and stopped the machine.  With no thread there is none whose
+	 * ASTs to propagate and none to switch away from: the first one is
+	 * about to be loaded, and the check is answered by doing nothing.
 	 */
 	if (thread == THREAD_NULL)
 		return;

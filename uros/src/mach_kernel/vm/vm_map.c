@@ -8214,7 +8214,7 @@ vm_remap_range_allocate(
 /*
  *	vm_map_switch:
  *
- *	Set the address map for the current thr_act to the specified map
+ *	Set the address map for the current thread to the specified map
  */
 
 vm_map_t

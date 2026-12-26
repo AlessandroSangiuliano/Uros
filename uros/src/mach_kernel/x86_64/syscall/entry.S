@@ -480,7 +480,7 @@ syscall_entry:
 	 * kernel breaks.  AST_APC is how kern/thread_act.c stops a thread:
 	 * thread_terminate, thread_abort and thread_suspend all end in
 	 * install_special_handler() and nudge(), and nudge()'s own comment says
-	 * it "ensures that the activation will execute its returnhandlers
+	 * it "ensures that the thread will execute its returnhandlers
 	 * before it next executes any of its USER-level code."  A thread that
 	 * leaves through here executed its user-level code with the handler
 	 * still installed, so:
