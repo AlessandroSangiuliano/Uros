@@ -2970,35 +2970,56 @@ run_bounded(int (*fn)(void), int secs)
  * #1166: run_bounded() for an arm that waits for a child's stops, which says
  * where it was when a wait never ends.  The runner writes a digit with step()
  * as each of its waits answers, and its child a letter as it goes to do each
- * thing, on a pipe of the arm's; both are in `did', in that order, however
- * the run ended.
+ * thing, each on a pipe of its own; both are in `did', the runner's first,
+ * however the run ended.
+ *
+ * A pipe for each, because a child stopped in the middle of its write() has
+ * the pipe's writers' lock until it is continued (posix_pipe.c), and it is
+ * the runner that continues it.  With one pipe for both the runner waited for
+ * that lock for good, once in the 2832 boots of a campaign (26/12), in the
+ * step() after the wait that the line named.
  */
 struct stop_story {
 	const char	*wait[8];	/* what the runner waits for, in order */
 	const char	*child[4];	/* what `a' to `d' say the child went to do */
 };
 
-static int	step_pipe[2] = { -1, -1 };
+static int	runner_steps[2] = { -1, -1 };
+static int	child_steps[2] = { -1, -1 };
 
 static void
 step(char c)
 {
-	(void)write(step_pipe[1], &c, 1);
+	(void)write(c >= 'a' ? child_steps[1] : runner_steps[1], &c, 1);
+}
+
+/* What was written on `p' goes after the `n' characters of `did', and `p' is
+ * closed.  Returns how many characters `did' has now. */
+static size_t
+steps_told(int p[2], char *did, size_t n, size_t size)
+{
+	ssize_t	r = read(p[0], did + n, size - 1 - n);
+
+	if (r > 0)
+		n += (size_t)r;
+	did[n] = '\0';
+	(void)close(p[0]);
+	(void)close(p[1]);
+	p[0] = p[1] = -1;
+	return n;
 }
 
 static int
 run_stepped(int (*fn)(void), int secs, char *did, size_t size)
 {
-	ssize_t	n;
+	size_t	n;
 	int	r;
 
-	(void)pipe2(step_pipe, O_NONBLOCK);
+	(void)pipe2(runner_steps, O_NONBLOCK);
+	(void)pipe2(child_steps, O_NONBLOCK);
 	r = run_bounded(fn, secs);
-	n = read(step_pipe[0], did, size - 1);
-	did[n > 0 ? n : 0] = '\0';
-	(void)close(step_pipe[0]);
-	(void)close(step_pipe[1]);
-	step_pipe[0] = step_pipe[1] = -1;
+	n = steps_told(runner_steps, did, 0, size);
+	(void)steps_told(child_steps, did, n, size);
 	return r;
 }
 
