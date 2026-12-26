@@ -1,0 +1,60 @@
+Kind: widen
+Issue: #1166
+Holds open: the stop of [37]'s child in the middle of its write() -- the child writes the last letter of its story 100 ms late, and keeps the pipe's writers' lock for 600 ms once it is in, and the runner comes back 300 ms late from the digit before its killpg(), which stops the child there.  A stopped process keeps that lock until it is continued, and whoever writes on the pipe next waits for it: once in the 2832 boots of a campaign (26/12) it was the runner, which is who continues the child.  On a good tree the runner writes its story on a pipe of its own
+Run: --entry 14 600 -smp 1
+Premise: none -- nothing outside the library sees the lock, and the arm of 1166-one-pipe-for-both hangs only if the stop came while it was held
+
+diff --git a/uros/src/lib/libposix-uros/posix_pipe.c b/uros/src/lib/libposix-uros/posix_pipe.c
+--- a/uros/src/lib/libposix-uros/posix_pipe.c
++++ b/uros/src/lib/libposix-uros/posix_pipe.c
+@@ -43,6 +43,8 @@
+ #include <string.h>
+ 
+ #include <mach_init.h>          /* mach_task_self, name_server_port */
++#include <mach/mach_syscalls.h>	/* 1166-widen-stopped-in-a-write */
++#include <mach/thread_switch.h>
+ #include <mach/vm_inherit.h>
+ #include <servers/netname.h>    /* netname_look_up: pipe_server's port */
+ #include "mach.h"               /* MIG: vm_inherit */
+@@ -306,6 +308,13 @@ iov_total(const struct uros_pipe_iov *iov, int iovcnt, size_t *out)
+ /*  The two ends                                                       */
+ /* ------------------------------------------------------------------ */
+ 
++/* 1166-widen-stopped-in-a-write: `ms' of sleep. */
++static void
++widen_1166(unsigned ms)
++{
++	(void)syscall_thread_switch(MACH_PORT_NULL, SWITCH_OPTION_WAIT, ms);
++}
++
+ long
+ __uros_pipe_write(struct uros_pipe *p, const struct uros_pipe_iov *iov,
+ 		  int iovcnt, int nonblock)
+@@ -316,11 +325,15 @@ __uros_pipe_write(struct uros_pipe *p, const struct uros_pipe_iov *iov,
+ 	size_t			total, done = 0, koff = 0;
+ 	int			k = 0;
+ 	long			stopped = 0;	/* why it stopped short */
++	char			said;		/* 1166-widen-stopped-in-a-write */
+ 
+ 	if (iov_total(iov, iovcnt, &total) != 0)
+ 		return -EINVAL;
+ 	if (total == 0)
+ 		return 0;
++	said = total == 1 && iovcnt == 1 ? *(const char *)iov[0].base : 0;
++	if (said == 'd')
++		widen_1166(100);
+ 
+ 	pipe_lock(&sh->wlock);
+ 	/* Another task's writer moved cons_head on since this handle looked. */
+@@ -387,7 +400,11 @@ __uros_pipe_write(struct uros_pipe *p, const struct uros_pipe_iov *iov,
+ 		data_made(sh);
+ 		done += chunk;
+ 	}
++	if (said == 'd')
++		widen_1166(600);	/* what it wrote is in, and the lock its own */
+ 	pipe_unlock(&sh->wlock);
++	if (said == '5')
++		widen_1166(300);
+ 	/* What went in, if anything did: a write is short, not failed. */
+ 	return done ? (long)done : stopped;
+ }
