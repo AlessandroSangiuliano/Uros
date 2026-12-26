@@ -1164,7 +1164,33 @@ cfg_express_cap(natural_t bdf)
 	return 0;
 }
 
-#define	DEVICE_STOP_TICKS	50	/* half a second, for a read's answer */
+/* Whether a read of the device's has no answer yet, as far as it can say. */
+static int
+device_reads_pending(natural_t bdf)
+{
+	unsigned int express = cfg_express_cap(bdf);
+
+	return express != 0
+	    && ((cfg_dword(bdf, express + PCI_EXP_DEVICE_CONTROL) >> 16)
+		& PCI_EXP_STATUS_PENDING) != 0;
+}
+
+/*
+ * A millisecond slept.  🔴 NOT mutex_pause() NOR tick_pause(): the thread may be
+ * a dying driver's, whose waits end at once unless nothing may interrupt them,
+ * and fifty of a tick each had gone by in no time.
+ */
+static void
+device_rest(void)
+{
+	static int	nobody;			/* wakes it */
+
+	assert_wait((event_t)&nobody, FALSE);
+	thread_set_timeout_ns(1000000);
+	thread_block((void (*)(void)) 0);
+}
+
+#define	DEVICE_STOP_MS	500	/* for a read's answer */
 
 /*
  * ── A device goes to memory no more (#1181, #619) ────────────────────
@@ -1194,7 +1220,7 @@ cfg_express_cap(natural_t bdf)
 static int
 device_stop(natural_t bdf)
 {
-	unsigned int	cmd = cfg_dword(bdf, PCI_COMMAND), express, waited;
+	unsigned int	cmd = cfg_dword(bdf, PCI_COMMAND), waited;
 
 	if (cmd == ~0u)
 		return 1;
@@ -1207,16 +1233,12 @@ device_stop(natural_t bdf)
 	if (cmd & PCI_CMD_BUS_MASTER)
 		return 0;
 
-	express = cfg_express_cap(bdf);
-	if (express == 0)
-		return 1;
-	for (waited = 0; waited < DEVICE_STOP_TICKS; waited++) {
-		if (!((cfg_dword(bdf, express + PCI_EXP_DEVICE_CONTROL) >> 16)
-		      & PCI_EXP_STATUS_PENDING))
-			return 1;
-		tick_pause();
+	for (waited = 0; device_reads_pending(bdf); waited++) {
+		if (waited == DEVICE_STOP_MS)
+			return 0;
+		device_rest();
 	}
-	return 0;
+	return 1;
 }
 
 /*
