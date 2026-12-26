@@ -44,6 +44,28 @@ void thread_state_from_frame(const struct trap_frame *frame,
 	state->ss = frame->ss;
 
 	/*
+	 * 🔴 A THREAD IN A SYSTEM CALL HAS NOT GOT THE OTHER EIGHT (#1198).
+	 *
+	 * The call destroys them (<syscall/syscall.h>) and its entry does not
+	 * save them, so what the frame has in their places is what the thread's
+	 * last trap left there: registers of some earlier moment, which were
+	 * answered as this one's.  What the thread goes back with is known: SYSRET
+	 * leaves rcx with rip and r11 with rflags, and the way out zeroes the six
+	 * (CLEAR_CLOBBERED, syscall/entry.S).  So that is the answer, and a state
+	 * that is read and written back unchanged is one the thread would have had.
+	 */
+	if (frame->vector == TF_CALL) {
+		state->rcx = frame->rip;
+		state->r11 = frame->rflags;
+		state->rdi = 0;
+		state->rsi = 0;
+		state->rdx = 0;
+		state->r8  = 0;
+		state->r9  = 0;
+		state->r10 = 0;
+	}
+
+	/*
 	 * The bases are the CALLER's to supply, because the frame has nowhere
 	 * to keep them -- they are MSRs, and nothing pushes them.
 	 *
@@ -116,6 +138,7 @@ void thread_frame_init(struct trap_frame *frame)
 	frame->cs     = USER_CS_RPL3;
 	frame->ss     = USER_DS_RPL3;
 	frame->rflags = RFLAGS_ALWAYS_ONE | RFLAGS_IF;
+	frame->vector = TF_WHOLE;	/* and not T_DIVIDE_ERROR's zero (#1198) */
 }
 
 int thread_state_bases_ok(const struct x86_64_thread_state *state)
@@ -175,6 +198,16 @@ int thread_state_to_frame(const struct x86_64_thread_state *state,
 		      | RFLAGS_ALWAYS_ONE | RFLAGS_IF;
 
 	/*
+	 * 🔴 AND A THREAD IN A SYSTEM CALL IS TO TAKE ALL OF THEM (#1198).  Its
+	 * way out is SYSRET, which would load three and throw the others away,
+	 * after this had answered that they were applied.  A frame that a trap
+	 * wrote keeps its vector: it goes back by IRETQ whatever is here, and the
+	 * vector is why the thread stopped (exception_state_from_frame()).
+	 */
+	if (frame->vector == TF_CALL)
+		frame->vector = TF_WHOLE;
+
+	/*
 	 * ⚠️ fs_base and gs_base are checked above and go no further here,
 	 * because they are not in a frame.  The caller stores them in the pcb,
 	 * and act_machine_switch_pcb() loads the FS base (#414): this check is
@@ -214,17 +247,34 @@ int float_state_to_area(const struct x86_64_float_state *state, void *area)
 }
 
 void exception_state_from_frame(const struct trap_frame *frame,
+				uint64_t fault_addr,
 				struct x86_64_exception_state *state)
 {
+	/*
+	 * No trap brought the thread here: it is in a system call, or has not run
+	 * yet.  The words of the last one are still in the frame, and are not an
+	 * answer (#1198).
+	 */
+	if (frame->vector >= IDT_VECTORS) {
+		state->trapno = x86_64_TRAP_NONE;
+		state->err = 0;
+		state->faultvaddr = 0;
+		return;
+	}
+
 	state->trapno = frame->vector;
 	state->err = frame->error;
 
 	/*
-	 * Only a page fault has one, and CR2 holds whatever the last one was
-	 * — so reporting it for any other vector would be reporting an
-	 * unrelated address with every appearance of relevance.
+	 * Only a page fault has one.
+	 *
+	 * 🔥 And it is the CALLER's to supply, as the segment bases are above
+	 * (#1198).  This read CR2, which is the processor's: the address of the
+	 * last fault that processor took, of anybody.  The thread asked about is
+	 * stopped, and whoever asks has run since, on this processor or on
+	 * another, so the address was another thread's more often than not.
 	 */
-	state->faultvaddr = frame->vector == T_PAGE_FAULT ? read_cr2() : 0;
+	state->faultvaddr = frame->vector == T_PAGE_FAULT ? fault_addr : 0;
 }
 
 /*

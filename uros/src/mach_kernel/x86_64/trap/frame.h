@@ -28,11 +28,29 @@
 #define	TF_R12		24
 #define	TF_RBP		64
 #define	TF_RBX		104
+#define	TF_RAX		112	/* #1198: a call's number, and then its answer */
 #define	TF_VECTOR	120	/* #650: where #DB's stub copies its seven words to */
 #define	TF_RIP		136
 #define	TF_CS		144
 #define	TF_RFLAGS	152
 #define	TF_RSP		160
 #define	TF_SS		168
+
+/*
+ * What the vector's word holds when no trap wrote the frame: numbers that no
+ * vector has, there being 256 of them (#1198).  Whoever reads the frame, and
+ * the way back to ring 3, know by it what the frame has in it.
+ *
+ *   TF_CALL	a system call's entry wrote it: rip, rflags, rsp, rax and the
+ *		six that the contract preserves are the thread's, and the rest is
+ *		left from an earlier trap.  The way back is SYSRET, which takes
+ *		from here the first three.
+ *   TF_WHOLE	all of it is the thread's, to be loaded: thread_set_state() of a
+ *		thread in a call writes this over the other, and the way back is
+ *		IRETQ, with every register from here.  A thread that has not run
+ *		yet begins with it.
+ */
+#define	TF_CALL		256
+#define	TF_WHOLE	257
 
 #endif	/* _X86_64_TRAP_FRAME_H_ */

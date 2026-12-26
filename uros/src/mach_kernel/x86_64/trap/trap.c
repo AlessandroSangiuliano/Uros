@@ -2381,6 +2381,13 @@ void trap_dispatch(struct trap_frame *frame)
 		vm_prot_t	prot;
 
 		fault_addr = addr;
+		/*
+		 * For whoever asks why the thread stopped (#1198): the register
+		 * is this processor's, and holds the next fault's address by the
+		 * time anybody can ask.
+		 */
+		if ((frame->cs & 3) == USER_RPL && thread != THREAD_NULL)
+			thread->mact.pcb->fault_addr = addr;
 		if (va_is_kernel(addr) && (frame->cs & 3) == USER_RPL) {
 			map = VM_MAP_NULL;
 			fault_kr = KERN_INVALID_ADDRESS;

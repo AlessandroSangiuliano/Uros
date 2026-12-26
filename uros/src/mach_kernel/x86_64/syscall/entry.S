@@ -231,6 +231,21 @@ syscall_entry:
 	movq	%rbx, TF_RBX(%rsp)
 
 	/*
+	 * 🔴 AND THAT IT IS A CALL'S (#1198).  The frame says what it has in it
+	 * (<trap/frame.h>): thread_get_state() answers for what is written here
+	 * and not for what the thread's last trap left beside it, and
+	 * thread_set_state(), which writes the whole of it, says so in this word,
+	 * for the way out to load the whole of it.  With no such word a thread
+	 * given its registers while it was in a call took three of them, the ones
+	 * SYSRET takes from here, and whoever gave them was told KERN_SUCCESS.
+	 *
+	 * rax is the call's number until the call has an answer, and then that:
+	 * see .Lreturn.
+	 */
+	movq	%rax, TF_RAX(%rsp)
+	movq	$TF_CALL, TF_VECTOR(%rsp)
+
+	/*
 	 * And off the frame, onto the thread's stack, before anything is pushed
 	 * (#770).  The frame is the thread's -- pcb->user names it, and a reader
 	 * may read it while the thread sleeps in here -- and C runs on
@@ -251,10 +266,11 @@ syscall_entry:
 	 * weigh the two message copies against, and a floor measured from its
 	 * own far end reads as zero and flatters every conclusion drawn from it.
 	 *
-	 * ⚠️ SIXTEEN INSTRUCTIONS ARE OUTSIDE IT, named rather than glossed:
+	 * ⚠️ EIGHTEEN INSTRUCTIONS ARE OUTSIDE IT, named rather than glossed:
 	 * the swapgs, the three moves of %rsp, the load of the caller's stack
-	 * pointer for the frame, and the frame's eleven writes above -- five
-	 * since #770, and since #771 the six callee-saved registers.  The
+	 * pointer for the frame, and the frame's thirteen writes above -- five
+	 * since #770, the six callee-saved registers since #771, and since #1198
+	 * rax and the word that says whose the frame is.  The
 	 * reading needs a stack to save two registers on, and the frame's
 	 * stack is not one any more -- the frame is the thread's and C runs on
 	 * kernel_stack -- so the phase begins once that stack is in %rsp, and
@@ -296,7 +312,7 @@ syscall_entry:
 
 
 	/*
-	 * ⚠️ The other nine general-purpose registers are NOT written, and
+	 * ⚠️ The other eight general-purpose registers are NOT written, and
 	 * that is the contract rather than an omission: <syscall/syscall.h>
 	 * declares them destroyed, and storing them on every call in the system
 	 * to preserve values the caller has already written off would be the
@@ -304,7 +320,9 @@ syscall_entry:
 	 *
 	 * What is left in them is the frame's PREVIOUS contents -- what
 	 * thread_frame_init() zeroed, what thread_set_state() wrote, or the
-	 * ring-3 registers the thread's last trap saved.  Never kernel stack:
+	 * ring-3 registers the thread's last trap saved -- and nobody is told
+	 * them: thread_state_from_frame() answers what the call gives back in
+	 * their place (#1198).  Never kernel stack:
 	 * these bytes stopped being working stack the moment kernel_rsp moved
 	 * below them, which is the whole of this fix -- and since #770 C does
 	 * not even run beside them, but on kernel_stack.
@@ -497,16 +515,17 @@ syscall_entry:
 	 * check: ast_t is an int TODAY.  If this ever measures, it becomes an
 	 * inline guard with a number behind it, not before.
 	 *
-	 * ⚠️ %rax is the trap's answer and thread_return_ast() is entitled to
-	 * destroy it.  Sixteen bytes rather than eight so the stack stays
-	 * aligned for the call, which is the same arithmetic the entry path's
-	 * fourth push exists for.
+	 * 🔑 %rax is the call's answer, and it goes where the thread's rax is
+	 * before the thread can be stopped (#1198).  thread_return_ast() is
+	 * entitled to destroy the register, and is where a thread that somebody
+	 * suspended sleeps: there thread_get_state() finds what the call answered,
+	 * MACH_RCV_INTERRUPTED after a thread_abort(), and thread_set_state() can
+	 * put another in its place.  It was kept on the stack, where neither saw
+	 * it.
 	 */
-	subq	$16, %rsp
-	movq	%rax, (%rsp)
+	movq	%gs:PERCPU_KERNEL_RSP, %rdx	/* the thread's: whatever processor */
+	movq	%rax, TF_RAX(%rdx)
 	callq	thread_return_ast
-	movq	(%rsp), %rax
-	addq	$16, %rsp
 
 	/*
 	 * Read back out of the frame the entry filled (#474), rather than
@@ -542,6 +561,18 @@ syscall_entry:
 	SYSCALL_PROFILE_MARK PERCPU_SYSCALL_RET_MARK
 
 	movq	%gs:PERCPU_KERNEL_RSP, %rdx	/* the frame (#770) */
+
+	/*
+	 * 🔴 SYSRET ONLY FOR A FRAME THAT IS STILL THE CALL'S (#1198).  It takes
+	 * rip, rflags and rsp from the frame, and the rest are what the C above
+	 * kept and what CLEAR_CLOBBERED zeroes: a thread that was given its
+	 * registers while it was in the call goes back by the tail that loads
+	 * them all.  Interrupts are off since thread_return_ast(), so nobody
+	 * stops the thread, to give it any, after this look.
+	 */
+	cmpq	$TF_CALL, TF_VECTOR(%rdx)
+	jne	.Lreturn_whole
+	movq	TF_RAX(%rdx), %rax	/* the answer */
 	movq	TF_RFLAGS(%rdx), %r11	/* flags */
 	movq	TF_RIP(%rdx), %rcx	/* resume address */
 
@@ -561,11 +592,15 @@ syscall_entry:
 	 *
 	 * r10 is scratch: the contract already declares it destroyed.
 	 *
-	 * ⚠️ This comment used to call it "a branch never taken", which was
-	 * true in a way it did not mean: nothing had ever executed it.
-	 * act_test's sixth arm does now, and ablations/411-canonical.patch is
-	 * how the next person confirms the arm is still watching this and not
-	 * something the emulator does for free.
+	 * ⚠️ Nothing takes this branch on a kernel that is right, and it is kept
+	 * for one that is not.  rip here is what SYSCALL put in rcx, and the last
+	 * page below the hole is nobody's to map (act_test [19]); one that
+	 * thread_set_state() wrote goes out by .Lreturn_whole above, where
+	 * trap_user_return_check() asks the same (#1198).  But a way to write rip
+	 * that did not say so in the frame would have nothing else between it and
+	 * a fault in ring 0 on the caller's stack.  So it is asked with that way
+	 * open: ablations/1198-widen-noncanonical-by-sysret.patch brings act_test
+	 * [6]'s address here, and 411-canonical, over it, takes the check out.
 	 */
 	movq	%rcx, %r10
 	shlq	$16, %r10
@@ -685,6 +720,14 @@ syscall_entry:
 	jmp	.Lreturn
 
 /*
+ * A thread that was given its registers while it was in the call (#1198): the
+ * way back that loads them all.  %rsp is the top of kernel_stack and interrupts
+ * are off, as each of the three tails in trap/entry.S arrives there.
+ */
+.Lreturn_whole:
+	jmp	thread_user_frame_return
+
+/*
  * The return SYSRET cannot make.
  *
  * It was an IRETQ, built by hand from the frame the entry saved -- several
@@ -705,9 +748,10 @@ syscall_entry:
 	 * is what makes it a crash instead of CVE-2012-0217.
 	 *
 	 * But nothing then handled that fault.  A #GP at kernel privilege with
-	 * no handler halts the machine -- and getting here costs an
+	 * no handler halts the machine -- and getting here cost an
 	 * unprivileged task one thread_set_state on a thread of its own, which
-	 * is a right any task has and a debugger uses all day.
+	 * is a right any task has and a debugger uses all day.  (Since #1198
+	 * that thread leaves by .Lreturn_whole, and is told there.)
 	 *
 	 * 🔑 So the return is not made.  The address is known bad before the
 	 * instruction that would refuse it, the thread is the one that asked,

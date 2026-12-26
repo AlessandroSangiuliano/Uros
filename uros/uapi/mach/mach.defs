@@ -336,6 +336,15 @@ routine thread_terminate(
  *	target had stopped: nothing was read, and the call can be made
  *	again (#1192).  [Flavor THREAD_STATE_FLAVOR_LIST provides a
  *	list of valid flavors for the target thread.]
+ *
+ *	A thread that is in a system call has the registers it will go
+ *	back to its program with, as far as they are known: what the call
+ *	preserves, the program counter and the stack, and what the call
+ *	leaves in the registers that it destroys, never what an earlier
+ *	trap had saved of them.  The register for the call's answer has
+ *	the call's number until there is an answer: once the thread has
+ *	been suspended (thread_suspend()) and its call interrupted
+ *	(thread_abort()), the answer is there (#1198).
  */
 routine thread_get_state(
 		target_act	: thread_act_t;
@@ -346,6 +355,10 @@ routine thread_get_state(
  *	Set the selected state information for the target thread,
  *	which is stopped while it is changed and then let go.
  *	KERN_ABORTED as for thread_get_state(), with nothing changed.
+ *
+ *	A thread that is in a system call goes back to its program with
+ *	all of the registers it is given, but for the one with the call's
+ *	answer, if the call has still to give it (#1198).
  */
 routine	thread_set_state(
 		target_act	: thread_act_t;

@@ -597,6 +597,7 @@ isr_table:
 
 	.globl	thread_exception_return
 	.globl	thread_bootstrap_return
+	.globl	thread_user_frame_return	/* syscall/entry.S's, too (#1198) */
 	.globl	restart_mach_syscall
 
 /*
@@ -669,7 +670,7 @@ restart_mach_syscall:
 	jmp	thread_user_frame_return
 
 /*
- * The tail all three share: this thread's frame, and ring 3.
+ * The tail that all of them share: this thread's frame, and ring 3.
  *
  * ⚠️ Interrupts off BEFORE %rsp goes to the frame (#770), for trap_common's
  * reason: the frame is in the thread's pcb, and an interrupt taken with %rsp
@@ -684,14 +685,17 @@ restart_mach_syscall:
  * from either ring.
  *
  * And it is entered at the top of the kernel stack, where each of the three
- * puts %rsp: anything else is a tail that kept the stack it was called on,
+ * puts %rsp, and where a system call has it on its way out: anything else is a
+ * tail that kept the stack it was called on,
  * said here the first time (tail_off_its_stack) rather than once the stack
  * has grown into memory nothing guards (#780).
  *
- * By iretq, always.  What comes here has an exception behind it or has never
- * run; a system call goes back the way it came, one that slept too (#1078).
- * From #771 to #1078 a receive that had slept came back here, and this tail had
- * a SYSRET of its own for it, with the checks that made that one safe.
+ * By iretq, always, and with every register from the frame.  What comes here
+ * has an exception behind it, or has never run, or was given its registers by
+ * thread_set_state() while it was in a system call (#1198).  Any other call goes
+ * back the way it came, one that slept too (#1078).  From #771 to #1078 a receive
+ * that had slept came back here, and this tail had a SYSRET of its own for it,
+ * with the checks that made that one safe.
  */
 thread_user_frame_return:
 	cmpq	%gs:PERCPU_KERNEL_STACK, %rsp	/* where each tail puts it (#780) */
