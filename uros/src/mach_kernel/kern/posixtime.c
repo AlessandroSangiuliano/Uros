@@ -317,7 +317,7 @@ utime_set(time_value_t new_time)
 	mp_disable_preemption();
 	if (current_processor() != master_processor) {
 		mp_enable_preemption();
-		thread_block((void (*)(void)) 0);
+		thread_block();
 	} else {
 		mp_enable_preemption();
 	}
@@ -381,7 +381,7 @@ host_adjust_time(
 	mp_disable_preemption();
 	if (current_processor() != master_processor) {
 		mp_enable_preemption();
-		thread_block((void (*)(void)) 0);
+		thread_block();
 	} else {
 		mp_enable_preemption();
 	}

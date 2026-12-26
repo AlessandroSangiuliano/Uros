@@ -415,7 +415,7 @@ semaphore_wait_common (semaphore_t semaphore, tvalspec_t *wait_time)
 		ETAP_SET_REASON(thread, BLOCKED_ON_SEMAPHORE);
 		if (wait_time != 0)
 			thread_set_timeout_ns(ns_to_wait);
-		thread_block((void (*)(void)) SAFE_MISCELLANEOUS);
+		thread_block_at(SAFE_MISCELLANEOUS);
 
 		/*
 		 * Whether the wait was completed is read under the semaphore's
@@ -728,7 +728,7 @@ static void
 futex_recheck_drain(void)
 {
 	if (current_thread()->wait_event != NO_EVENT)
-		thread_block((void (*)(void)) 0);
+		thread_block();
 }
 
 /*
@@ -861,7 +861,7 @@ futex_wait(unsigned int *uaddr, unsigned int val, unsigned int timeout_ms,
 	 * is about to give up the processor.
 	 */
 	self->futex_uaddr = (vm_offset_t) uaddr;
-	thread_block((void (*)(void)) 0);
+	thread_block();
 	self->futex_uaddr = 0;
 
 	if (self->wait_result == THREAD_TIMED_OUT)
@@ -987,7 +987,7 @@ futex_wake_wait(unsigned int *wake_uaddr, unsigned int *wait_uaddr,
 		 */
 		SP_HANDOFF();
 	else
-		thread_block((void (*)(void)) 0);
+		thread_block();
 	self->futex_uaddr = 0;
 	/*
 	 * 🔥 THE COLUMN THIS ISSUE IS ABOUT.  Everything between the mark above
@@ -1127,7 +1127,7 @@ futex_waitv(struct urmach_futexv *uwaiters, unsigned int nr,
 
 	if (ns != 0)
 		thread_set_timeout_ns(ns);
-	thread_block((void (*)(void)) 0);
+	thread_block();
 
 	woken = futexv_unregister(slot);
 	if (woken_out != (unsigned int *) 0 && woken >= 0) {

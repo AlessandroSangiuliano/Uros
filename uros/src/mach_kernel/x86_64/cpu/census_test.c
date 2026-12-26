@@ -56,7 +56,7 @@ census_test_victim(void)
 {
 	assert_wait((event_t) &census_test_event, FALSE);
 	(void) atomic_add32(&census_test_waiting, 1);
-	thread_block((void (*)(void)) 0);
+	thread_block();
 	(void) atomic_add32(&census_test_ending, 1);
 	thread_terminate_self();
 }

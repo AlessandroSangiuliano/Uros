@@ -80,7 +80,7 @@ sd_waiter(void)
 		s = splsched();
 		assert_wait((event_t) &w->word, TRUE);
 		splx(s);
-		thread_block((void (*)(void)) 0);
+		thread_block();
 		w->woken++;
 	}
 }
@@ -95,7 +95,7 @@ sd_park(void)
 		s = splsched();
 		assert_wait((event_t) &sd_never, FALSE);
 		splx(s);
-		thread_block((void (*)(void)) 0);
+		thread_block();
 	}
 }
 

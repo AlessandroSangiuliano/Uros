@@ -429,7 +429,7 @@ ipc_mqueue_send(
 
 	 	ip_unlock(port);
 		counter(c_ipc_mqueue_send_block++);
-		thread_block((void (*)(void)) 0);
+		thread_block();
 
                 /* Save proper wait_result in case we block */
                 save_wait_result = self->wait_result;
@@ -750,7 +750,7 @@ ipc_mqueue_deliver(
 	enable_preemption();
 	if (direct) {
 		counter(c_ipc_mqueue_deliver_direct++);
-		thread_run((void (*)(void)) 0, receiver, 0);
+		thread_run(NOT_AT_SAFE_POINT, receiver, 0);
 		/* Sender resumes here when rescheduled */
 		splx(s);
 	}
@@ -961,7 +961,7 @@ ipc_mqueue_receive(
 			counter(c_ipc_mqueue_receive_block_user++);
 		else
 			counter(c_ipc_mqueue_receive_block_kernel++);
-		thread_block((void (*)(void)) (long) safe_point);
+		thread_block_at(safe_point);
 		if (option & MACH_RCV_TIMEOUT)
 			thread_timer_cancel(self);
 

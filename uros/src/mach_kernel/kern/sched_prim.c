@@ -686,7 +686,7 @@ urmach_wait_until(
 	thread_timer_set(self, deadline, precision, C_ABSOLUTE);
 	thread_unlock(self);
 	splx(s);
-	thread_block((void (*)(void)) 0);
+	thread_block();
 	thread_timer_cancel(self);
 	return (self->wait_result == THREAD_TIMED_OUT ? KERN_SUCCESS
 						     : KERN_ABORTED);
@@ -1205,7 +1205,7 @@ thread_stop( thread_t thread )
 		}
 		wake_unlock_two(self, thread);
 		splx(s);
-		thread_block( (void (*)(void)) 0 );
+		thread_block();
 		if( self->wait_result != THREAD_AWAKENED )
 			return FALSE;
 		s = splsched();
@@ -1283,7 +1283,7 @@ thread_wait( thread_t thread )
 		assert_wait((event_t)&thread->wake_active, TRUE);
 		wake_unlock(thread);
 		splx(s);
-		thread_block( (void (*)(void)) 0 );
+		thread_block();
 		if( current_thread()->wait_result != THREAD_AWAKENED )
 			return FALSE;
 		s = splsched();
@@ -1764,19 +1764,6 @@ thread_handoff_to_parked_waiter(
 	assert_wait_preempt_release(self);
 	mp_enable_preemption();
 #endif
-	/*
-	 * 🔴 AND WHAT self RESUMES ON: NOTHING, IT RESUMES HERE (#771).
-	 *
-	 * thread_invoke() hands switch_context() the outgoing thread's own
-	 * continuation field, so each caller says first what it is:
-	 * thread_block_reason() and thread_run() set it from their argument.
-	 * This one did not, and self arrived with whatever its last block had
-	 * left there -- after a receive, mach_msg_receive_continue.  While the
-	 * x86-64 switch threw the argument away that cost nothing; honoured, it
-	 * would restart self in a receive that had already finished, at the top
-	 * of its stack instead of here -- -Q's fourth arm builds exactly that.
-	 */
-	self->continuation = (void (*)(void)) 0;
 	thread_invoke(self, victim, 0);
 
 	splx(s);
@@ -2164,8 +2151,7 @@ thread_invoke(
 	SP_BLOCKED(old_thread, new_thread, SP_BODY);
 
 	disable_preemption();
-	old_thread = switch_context(old_thread, old_thread->continuation,
-				    new_thread);
+	old_thread = switch_context(old_thread, (void (*)(void)) 0, new_thread);
 
 	/* #411: back on a processor — one of the two ways (see SP_BACK). */
 	SP_BACK();
@@ -2399,7 +2385,7 @@ counter(mach_counter_t  c_thread_block_fast_idle_rejected = 0;)
 
 void
 thread_block_reason(
-	void	(*continuation)(void),
+	int	safe_point,
 	int	reason)
 {
 	register thread_t thread = current_thread();
@@ -2440,24 +2426,7 @@ thread_block_reason(
 	myprocessor = current_processor();
 
 	thread_lock(thread);
-	/*
-	 * Distinguish safe-point sentinels from real continuations.
-	 * Sentinels (SAFE_*) are small negative values, so as addresses
-	 * they sit in the last SAFE_POINT_SENTINEL_MAX bytes of the
-	 * address space, where no function can be: store in
-	 * at_safe_point, zero the continuation (it's not a real function
-	 * pointer).  Real continuations are valid kernel addresses: the
-	 * caller must pre-set at_safe_point before calling
-	 * thread_block().  NULL means no continuation and no safe-point.
-	 */
-	if ((vm_offset_t)continuation >= (vm_offset_t)-SAFE_POINT_SENTINEL_MAX) {
-		/* Sentinel: use for at_safe_point, zero continuation */
-		thread->at_safe_point = (int)(long) continuation;
-		continuation = (void (*)(void)) 0;
-	} else if (continuation == (void (*)(void)) 0) {
-		thread->at_safe_point = NOT_AT_SAFE_POINT;
-	}
-	/* else: real continuation — at_safe_point pre-set by caller */
+	thread->at_safe_point = safe_point;
 
 	aborted = (thread->state & TH_ABORT);
 	if( aborted )
@@ -2505,9 +2474,7 @@ thread_block_reason(
 	 *	because there are still good reasons to wind up in the
 	 *	real idle thread.
 	 */
-	/* FAST_IDLE is incompatible with continuations (stack is discarded) */
-	if (continuation == (void (*)(void)) 0 &&
-	    new_thread->priority >= DEPRESSPRI &&
+	if (new_thread->priority >= DEPRESSPRI &&
 	    thread->priority < DEPRESSPRI &&
 	    fast_idle_enabled &&
 	    fast_idle_allowed) {
@@ -2566,7 +2533,6 @@ thread_block_reason(
 
 	mp_enable_preemption();
 
-	thread->continuation = continuation;
 	thread_invoke(thread, new_thread, reason);
 
 	splx(s);
@@ -2580,10 +2546,21 @@ thread_block_reason(
  *	do the right thing if the thread's quantum expired.
  */
 void
-thread_block(
-	void	(*continuation)(void))
+thread_block(void)
 {
-	thread_block_reason(continuation, 0);
+	thread_block_reason(NOT_AT_SAFE_POINT, 0);
+}
+
+/*
+ *	thread_block_at:
+ *
+ *	thread_block() at a safe point.
+ */
+void
+thread_block_at(
+	int	safe_point)
+{
+	thread_block_reason(safe_point, 0);
 }
 
 /*
@@ -2595,7 +2572,7 @@ thread_block(
  */
 void
 thread_run(
-	void			(*continuation)(void),
+	int			safe_point,
 	register thread_t	new_thread,
 	int			reason)		/* #889: as thread_invoke()'s */
 {
@@ -2604,8 +2581,8 @@ thread_run(
 
 #if	MACH_ASSERT
 	if (watchacts & WA_SWITCH)
-		printf("thread_run(cont=%p,thr=%p) self=%p\n",
-			continuation, new_thread, thread);
+		printf("thread_run(safe_point=%d,thr=%p) self=%p\n",
+			safe_point, new_thread, thread);
 #endif	/* MACH_ASSERT */
 
 	s = splsched();
@@ -2626,15 +2603,8 @@ thread_run(
 	mp_enable_preemption();
 #endif
 	thread_lock(thread);
-	/* Apply same sentinel detection as thread_block_reason */
-	if ((vm_offset_t)continuation >= (vm_offset_t)-SAFE_POINT_SENTINEL_MAX) {
-		thread->at_safe_point = (int)(long) continuation;
-		continuation = (void (*)(void)) 0;
-	} else if (continuation == (void (*)(void)) 0) {
-		thread->at_safe_point = NOT_AT_SAFE_POINT;
-	}
+	thread->at_safe_point = safe_point;
 	thread_unlock(thread);
-	thread->continuation = continuation;
 	thread_invoke(thread, new_thread, reason);
 	splx(s);
 
@@ -4208,7 +4178,7 @@ idle_thread_continue(void)
 			counter(c_idle_thread_handoff++);
 	
 			ETAP_SET_REASON(idle_self, BLOCKED_ON_IDLE_DONE);
-			thread_run((void(*)(void))0, new_thread, 0);
+			thread_run(NOT_AT_SAFE_POINT, new_thread, 0);
 		}
 #if	FAST_IDLE
 		else if (state == PROCESSOR_RUNNING) {
@@ -4268,7 +4238,7 @@ idle_thread_continue(void)
 #endif	/* FAST_IDLE */
 
 			ETAP_SET_REASON(idle_self, BLOCKED_ON_IDLE_DONE);
-			thread_block((void(*)(void))0);
+			thread_block();
 		}
 		else if ((state == PROCESSOR_ASSIGN) ||
 			 (state == PROCESSOR_SHUTDOWN)) {
@@ -4303,7 +4273,7 @@ idle_thread_continue(void)
 			counter(c_idle_thread_block++);
 
 			ETAP_SET_REASON(idle_self, BLOCKED_ON_IDLE_DONE);
-			thread_block((void(*)(void))0);
+			thread_block();
 		}
 		else {
 			printf(" Bad processor state %d (Cpu %d)\n",
@@ -4351,7 +4321,7 @@ idle_thread(void)
 	splx(s);
 
 	counter(c_idle_thread_block++);
-	thread_block((void(*)(void))0);
+	thread_block();
 	idle_thread_continue();
 	/*NOTREACHED*/
 
@@ -4393,7 +4363,7 @@ sched_thread(void)
 
     assert_wait((event_t) 0, FALSE);
     counter(c_sched_thread_block++);
-    thread_block((void(*)(void))0);
+    thread_block();
 
     while (TRUE) {
 	(void) compute_mach_factor();
@@ -4440,7 +4410,7 @@ sched_thread(void)
 
 	assert_wait((event_t) 0, FALSE);
 	counter(c_sched_thread_block++);
-	thread_block((void(*)(void))0);
+	thread_block();
     }
     /*NOTREACHED*/
 }

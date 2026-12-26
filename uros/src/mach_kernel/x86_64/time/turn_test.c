@@ -110,7 +110,7 @@ turn_park(int me)
 {
 	assert_wait((event_t) &turn_event[me], FALSE);
 	turn_parked[me] = 1;
-	thread_block((void (*)(void)) 0);
+	thread_block();
 }
 
 /* Bound where the test runs its threads, at the priority given, and parked. */
@@ -118,7 +118,7 @@ static void
 turn_sit(int me, int pri)
 {
 	thread_bind(current_thread(), turn_on);
-	thread_block((void (*)(void)) 0);	/* runs next where it is bound */
+	thread_block();	/* runs next where it is bound */
 	thread_set_own_priority(pri);
 	turn_park(me);
 }
@@ -163,7 +163,7 @@ turn_w(void)
 	turn_sit(TURN_W, BASEPRI_SYSTEM);
 	while (!turn_stop) {
 		thread_will_wait_with_timeout(current_thread(), TURN_W_MS);
-		thread_block((void (*)(void)) 0);
+		thread_block();
 		turn_w_woke++;
 	}
 	turn_leave(TURN_W);
@@ -510,7 +510,7 @@ turn_pair(int i)
 	while (!turn_stop) {
 		for (t0 = rdtsc(); rdtsc() - t0 < turn; )
 			cpu_pause();
-		thread_block_reason((void (*)(void)) 0, AST_QUANTUM);
+		thread_block_reason(NOT_AT_SAFE_POINT, AST_QUANTUM);
 	}
 	turn_leave(TURN_P + i);
 }

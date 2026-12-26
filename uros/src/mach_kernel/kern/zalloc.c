@@ -1029,7 +1029,7 @@ zalloc(
 			unlock_zone(zone);
 			if (zone->spl_routine)
 				splx(s);
-			thread_block((void (*)(void)) 0);
+			thread_block();
 			if (zone->spl_routine)
 				s = (*zone->spl_routine)();
 			lock_zone(zone);

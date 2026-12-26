@@ -75,7 +75,7 @@ refused_fault_probe(void)
 	int	(*fetch)(void) = (int (*)(void)) (uintptr_t) rf_code_va;
 
 	thread_bind(current_thread(), cpu_to_processor(rf_cpu));
-	thread_block((void (*)(void)) 0);	/* runs next where it is bound */
+	thread_block();	/* runs next where it is bound */
 	while (!rf_go)
 		cpu_pause();
 

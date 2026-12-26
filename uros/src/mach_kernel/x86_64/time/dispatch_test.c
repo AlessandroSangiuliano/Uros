@@ -152,7 +152,7 @@ dispatch_test_sleeper(int me)
 	dispatch_test_thread[me] = current_thread();
 	if (dispatch_test_bind) {
 		thread_bind(current_thread(), master_processor);
-		thread_block((void (*)(void)) 0);	/* runs next on the master */
+		thread_block();	/* runs next on the master */
 	}
 	if (me == DISPATCH_L)
 		thread_set_own_priority(DISPATCH_TEST_L_PRI);
@@ -161,7 +161,7 @@ dispatch_test_sleeper(int me)
 			       &dispatch_test_event : &dispatch_test_own[me]),
 		    FALSE);
 	dispatch_test_parked[me] = 1;
-	thread_block((void (*)(void)) 0);
+	thread_block();
 
 	dispatch_test_ran[me] = ++dispatch_test_seq;
 	thread_terminate_self();
@@ -336,7 +336,7 @@ dispatch_test(void)
 	/* Off the master, so that it idles while H and L wait. */
 	if (other >= 0) {
 		thread_bind(self, cpu_to_processor(other));
-		thread_block((void (*)(void)) 0);
+		thread_block();
 	}
 
 	printf("dispatch_test: starting: H at %d and L at %d, woken by the "

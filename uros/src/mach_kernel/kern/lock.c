@@ -1705,7 +1705,7 @@ mutex_pause(void)
 {
 	thread_will_wait_with_timeout (current_thread(), 1);
 	ETAP_SET_REASON(current_thread(), BLOCKED_ON_MUTEX_LOCK);
-	thread_block (0);
+	thread_block();
 }
 
 /*
@@ -1720,7 +1720,7 @@ void
 tick_pause(void)
 {
 	thread_will_wait_with_timeout (current_thread(), 1000 / hz);
-	thread_block (0);
+	thread_block();
 }
 
 #if	MACH_KDB

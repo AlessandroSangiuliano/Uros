@@ -9,7 +9,7 @@
  *
  *	assert_wait(event, interruptible);
  *	mutex_unlock(lock);
- *	thread_block((void (*)(void)) 0);
+ *	thread_block();
  *
  * <kern/sched_prim.h> ships that as a macro, thread_sleep_mutex(), and 67
  * places in this kernel write it out by hand.  Between the first statement and
@@ -189,7 +189,7 @@ wp_probe_body(void)
 
 		/* The idiom, completed: release, then block. */
 		mutex_unlock(&wp_lock);
-		thread_block((void (*)(void)) 0);
+		thread_block();
 
 		wp_rounds++;
 	}

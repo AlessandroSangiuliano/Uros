@@ -513,6 +513,6 @@ urmach_rcu_drain_thread(void)
 			clear_wait(self, THREAD_AWAKENED, FALSE);
 			continue;
 		}
-		thread_block((void (*)(void)) 0);
+		thread_block();
 	}
 }

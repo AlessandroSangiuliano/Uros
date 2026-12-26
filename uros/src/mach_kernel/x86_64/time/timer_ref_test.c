@@ -92,11 +92,11 @@ static void
 timer_ref_test_spinner(void)
 {
 	thread_bind(current_thread(), cpu_to_processor(timer_ref_test_x));
-	thread_block((void (*)(void)) 0);	/* runs next where it is bound */
+	thread_block();	/* runs next where it is bound */
 	thread_set_own_priority(LPRI);
 	timer_ref_test_busy = 1;
 	while (!timer_ref_test_busy_stop)
-		thread_block((void (*)(void)) 0);	/* gives way, stays runnable */
+		thread_block();	/* gives way, stays runnable */
 	timer_ref_test_busy = 0;
 	thread_terminate_self();
 }
@@ -109,14 +109,14 @@ timer_ref_test_sleeper(void)
 
 	if (i < TIMER_REF_TEST_EARLY && timer_ref_test_x >= 0) {
 		thread_bind(self, cpu_to_processor(timer_ref_test_x));
-		thread_block((void (*)(void)) 0);	/* parks on X */
+		thread_block();	/* parks on X */
 	}
 	thread_reference(self);			/* the test's */
 	timer_ref_test_threads[i] = self;
 
 	thread_will_wait_with_timeout(self, TIMER_REF_TEST_MS);
 	timer_ref_test_armed = 1;
-	thread_block((void (*)(void)) 0);
+	thread_block();
 
 	thread_timer_cancel(self);	/* as a receiver does, back */
 	timer_ref_test_results[i] = self->wait_result;
@@ -251,7 +251,7 @@ timer_ref_test(void)
 	}
 
 	thread_bind(self, cpu_to_processor(r));
-	thread_block((void (*)(void)) 0);	/* runs next where it is bound */
+	thread_block();	/* runs next where it is bound */
 	if (cpu_number() != r) {
 		printf("timer_ref_test: NOT ASKED — bound to processor %d, it "
 		       "runs on %d (#787)\n", r, cpu_number());

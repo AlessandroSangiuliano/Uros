@@ -78,7 +78,7 @@ static void
 ta_other(void)
 {
 	thread_bind(current_thread(), cpu_to_processor(ta_cpu));
-	thread_block((void (*)(void)) 0);	/* runs next where it is bound */
+	thread_block();	/* runs next where it is bound */
 	ta_started = 1;
 	while (!ta_go)
 		cpu_pause();
@@ -117,7 +117,7 @@ tsc_agree_check(void)
 	}
 	hw_lock_init(&ta_lock);
 	thread_bind(current_thread(), master_processor);
-	thread_block((void (*)(void)) 0);
+	thread_block();
 
 	for (cpu = 0; cpu < NCPUS; cpu++) {
 		if (!machine_slot[cpu].is_cpu || !machine_slot[cpu].running ||

@@ -1202,15 +1202,6 @@ LEXT(thread_bootstrap_return)
 	movl	-3-IKS_SIZE(%ecx),%esp		/* switch back to PCB stack */
 	jmp	EXT(return_from_trap)
 
-Entry(call_continuation)
-	movl	S_ARG0,%eax			/* get continuation */
-	movl	%esp,%ecx			/* get kernel stack */
-	or	$(KERNEL_STACK_SIZE-1),%ecx
-	addl	$(-3-IKS_SIZE),%ecx
-	movl	%ecx,%esp			/* pop the stack */
-	xorl	%ebp,%ebp			/* zero frame pointer */
-	jmp	*%eax				/* goto continuation */
-
 #if 0
 #define LOG_INTERRUPT(info,msg)			\
         pushal				;	\

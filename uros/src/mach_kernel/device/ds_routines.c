@@ -172,7 +172,7 @@ device_inc_ioip(
 		device->iop_wait = TRUE;
 		assert_wait((event_t)&device->iop_wait, FALSE);
 		device_iop_unlock(device);
-		thread_block(0);
+		thread_block();
 		device_iop_lock(device);
 	}
 	device->io_in_progress++;
@@ -2162,7 +2162,7 @@ io_done_thread(void)
 	    io_done_queue_unlock(queue);
 	    splx(s);
 	    counter(c_io_done_thread_block++);
-	    thread_block((void (*)(void)) 0);
+	    thread_block();
     }
     /*NOTREACHED*/
 }
@@ -2231,7 +2231,7 @@ iowait(
     while ((ior->io_op&IO_DONE)==0) {
 	assert_wait((event_t)ior, FALSE);
 	ior_unlock(ior);
-	thread_block((void (*)(void)) 0);
+	thread_block();
         ior_lock(ior);
     }
     ior_unlock(ior);
@@ -2373,7 +2373,7 @@ ds_io_done_queue_terminate(
 			assert_wait((event_t) queue, TRUE);
 			io_done_queue_unlock(queue);	
 			splx(s);
-			thread_block((void (*)(void)) 0);
+			thread_block();
 		}
 		else {
 			assert(queue->ref_count == 1);
@@ -2457,7 +2457,7 @@ ds_io_done_queue_wait(
 			assert_wait((event_t) queue, TRUE);
 			io_done_queue_unlock(queue);	
 			splx(s);
-			thread_block((void (*)(void)) SAFE_MISCELLANEOUS);
+			thread_block_at(SAFE_MISCELLANEOUS);
 
 			/*
 	 	 	 * Check that the queue still exists.  The wakeup

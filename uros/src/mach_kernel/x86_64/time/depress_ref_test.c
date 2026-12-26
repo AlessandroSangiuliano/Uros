@@ -65,7 +65,7 @@ depress_ref_worker_fn(void)
 			break;
 		}
 		depress_ref_parked = 1;
-		thread_block((void (*)(void)) 0);
+		thread_block();
 	}
 	depress_ref_gone = 1;
 	thread_terminate_self();

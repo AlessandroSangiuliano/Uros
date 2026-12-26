@@ -7,7 +7,7 @@ Expect: act_test: \[13\] the receiver took a message while thread_get_state\(\) 
 Premise: act_test: \[13\] a message delivered to a receiver thread_get_state\(\) held stopped waited in the kernel
 
 diff --git a/uros/src/mach_kernel/kern/sched_prim.c b/uros/src/mach_kernel/kern/sched_prim.c
-index 02bb1ba5d..d8b022d0a 100644
+index 5fb9d0d00..234c6bff0 100644
 --- a/uros/src/mach_kernel/kern/sched_prim.c
 +++ b/uros/src/mach_kernel/kern/sched_prim.c
 @@ -703,10 +703,6 @@ thread_timeout_setup(

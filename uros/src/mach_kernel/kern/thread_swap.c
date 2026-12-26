@@ -365,7 +365,7 @@ void thread_doswapin(
 				printf("vm_map_wire returned 0x%x\n", kr);
 				panic("thread_doswapin");
 			}
-			thread_block((void (*)(void)) 0);
+			thread_block();
 		}
 		vm_map_simplify(kernel_map, addr);
 	}
@@ -549,7 +549,7 @@ void swapin_thread(void)
 		assert_wait((event_t) &swapin_queue, FALSE);
 		swapper_unlock();
 		splx(s);
-		thread_block((void (*)(void)) 0);
+		thread_block();
 	}
 }
 
@@ -573,7 +573,7 @@ void swapout_threads(
 	    (now || (sched_tick > (last_swap_tick + max_swap_rate)))) {
 		last_swap_tick = sched_tick;
 		thread_wakeup((event_t) &last_swap_tick); /* poke swapper */
-		thread_block((void (*)(void)) 0);/* let it run if it wants to */
+		thread_block();/* let it run if it wants to */
 	}
 }
 
@@ -732,7 +732,7 @@ void swapout_thread(void)
 		swapout_scan();
 
 		assert_wait((event_t)&last_swap_tick, FALSE);
-		thread_block((void (*) (void)) 0);
+		thread_block();
 	}
 }
 
@@ -785,7 +785,7 @@ void thread_swappable(
 				splx(s);
 			}
 			thread_mutex_unlock(thread);
-			thread_block((void (*)(void))0);
+			thread_block();
 			thread_mutex_lock(thread);
 			if (thread) {
 				s = splsched();
@@ -864,7 +864,7 @@ thread_swap_disable(
 			thread_unlock(thread);
 			splx(s);
 			thread_mutex_unlock(thread);
-			thread_block((void (*)(void)) 0);
+			thread_block();
 			thread_mutex_lock(thread);
 			s = splsched();
 			thread_lock(thread);

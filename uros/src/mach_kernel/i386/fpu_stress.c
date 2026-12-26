@@ -188,7 +188,7 @@ fpu_stress_thread(void)
 	 */
 	for (;;) {
 		assert_wait((event_t) &fpu_damage[me], FALSE);
-		thread_block((void (*)(void)) 0);
+		thread_block();
 	}
 }
 
@@ -202,7 +202,7 @@ fpu_stress_sleep(int ticks)
 {
 	assert_wait((event_t) &fpu_stress_sleep, FALSE);
 	thread_set_timeout(ticks);
-	thread_block((void (*)(void)) 0);
+	thread_block();
 }
 
 void

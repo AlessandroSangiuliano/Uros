@@ -83,7 +83,7 @@ static void tsc_refine(void)
 	ruler_point(&k->r, subject_tsc, &a);
 	assert_wait((event_t) &refine_wakeup, FALSE);
 	thread_set_timeout(hz);
-	thread_block((void (*)(void)) 0);
+	thread_block();
 	thread_timer_cancel(current_thread());
 	ruler_point(&k->r, subject_tsc, &b);
 
@@ -208,7 +208,7 @@ static void tsc_time_thread(void)
 {
 #if	NCPUS > 1
 	thread_bind(current_thread(), master_processor);
-	thread_block((void (*)(void)) 0);	/* runs next where it is bound */
+	thread_block();	/* runs next where it is bound */
 #endif
 	tsc_refine();
 	tsc_watch();

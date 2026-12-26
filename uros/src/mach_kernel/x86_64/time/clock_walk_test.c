@@ -209,7 +209,7 @@ cw_reader(void)
 
 	cw_cpu_next = -1;
 	thread_bind(current_thread(), cpu_to_processor(cpu));
-	thread_block((void (*)(void)) 0);	/* runs next where it is bound */
+	thread_block();	/* runs next where it is bound */
 	cw_loop(cpu);
 	thread_bind(current_thread(), PROCESSOR_NULL);
 	thread_terminate_self();
@@ -295,7 +295,7 @@ clock_walk_test(void)
 	 * reader on every other processor.
 	 */
 	thread_bind(current_thread(), master_processor);
-	thread_block((void (*)(void)) 0);
+	thread_block();
 	readers = 0;
 	for (cpu = 0; cpu < NCPUS; cpu++) {
 		if (!machine_slot[cpu].is_cpu || !machine_slot[cpu].running ||

@@ -1810,7 +1810,7 @@ vm_map_enter(
 						     map->min_offset)) {
 						assert_wait((event_t)map,TRUE);
 						vm_map_unlock(map);
-						thread_block((void (*)(void))0);
+						thread_block();
 						goto StartAgain;
 					}
 				}
@@ -4602,7 +4602,7 @@ vm_map_copyout(
 				if (size <= (dst_map->max_offset - dst_map->min_offset)) {
 					assert_wait((event_t) dst_map, TRUE);
 					vm_map_unlock(dst_map);
-					thread_block((void (*)(void))0);
+					thread_block();
 					goto StartAgain;
 				}
 			}
@@ -4910,7 +4910,7 @@ StartAgain:
 					     dst_map->min_offset)) {
 					assert_wait((event_t) dst_map, TRUE);
 					vm_map_unlock(dst_map);
-					thread_block((void (*)(void))0);
+					thread_block();
 					goto StartAgain;
 				}
 			}
@@ -8131,7 +8131,7 @@ vm_remap_range_allocate(
 				 map->min_offset)) {
 			assert_wait((event_t) map, TRUE);
 			vm_map_unlock(map);
-			thread_block((void (*)(void))0);
+			thread_block();
 			vm_map_lock(map);
 			goto StartAgain;
 		    }

@@ -504,7 +504,7 @@ memory_object_data_supply(
 			if (m->busy) {
 				PAGE_ASSERT_WAIT(m, FALSE);
 				vm_object_unlock(object);
-				thread_block((void (*)(void))0);
+				thread_block();
 				vm_object_lock(object);
 				retry_lookup_pending = 1;
 				continue;	/* re-enter while loop */
@@ -1263,7 +1263,7 @@ memory_object_update(
 
 			PAGE_ASSERT_WAIT(m, FALSE);
 			vm_object_unlock(object);
-			thread_block((void (*)(void))0);
+			thread_block();
 			vm_object_lock(object);
 			continue;
 

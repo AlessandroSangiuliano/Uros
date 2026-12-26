@@ -1867,7 +1867,7 @@ vm_page_wait( void )
 		}
 		mutex_unlock(&vm_page_queue_free_lock);
 		counter(c_vm_page_wait_block++);
-		thread_block((void (*)(void))0);
+		thread_block();
 	} else
 		mutex_unlock(&vm_page_queue_free_lock);
 }

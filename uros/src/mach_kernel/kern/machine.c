@@ -427,7 +427,7 @@ processor_assign(
 		assert_wait((event_t)processor, TRUE);
 		processor_unlock(processor);
 		splx(s);
-		thread_block((void (*)(void)) 0);
+		thread_block();
 		s = splsched();
 		processor_lock(processor);
 	}
@@ -519,7 +519,7 @@ action_thread(void)
 		simple_unlock(&action_lock);
 		splx(s);
 		counter(c_action_thread_block++);
-		thread_block((void (*)(void)) 0);
+		thread_block();
 	}
 }
 
@@ -559,7 +559,7 @@ thread_stop_freeze( thread_t thread, processor_set_t pset )
                 assert_wait((event_t)&thread->wake_active, FALSE);
                 wake_unlock(thread);
                 splx(s);
-                thread_block( (void (*)(void)) 0 );
+                thread_block();
                 (void) splsched();
                 wake_lock(thread);
         }
@@ -613,7 +613,7 @@ processor_doaction(
 	 */
 	this_thread = current_thread();
 	thread_bind(this_thread, processor);
-	thread_block((void (*)(void)) 0);
+	thread_block();
 
 	pset = processor->processor_set;
 #if	MACH_HOST
@@ -824,7 +824,7 @@ processor_doaction(
 		thread_deallocate(prev_thread);
 	    thread_bind(this_thread, PROCESSOR_NULL);
 
-	    thread_block((void (*)(void)) 0);
+	    thread_block();
 	    return;
 	    } /* end for(;;) Restart_pset */
 	    if (!do_shutdown)

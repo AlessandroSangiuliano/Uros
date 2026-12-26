@@ -1050,7 +1050,7 @@ extern vm_object_t	vm_submap_object;
         MACRO_BEGIN                                     \
         assert_wait((event_t)&(map)->hdr, interruptible);	\
         vm_map_unlock(map);                             \
-	thread_block((void (*)(void))0);		\
+	thread_block();		\
         MACRO_END
 
 #define vm_map_entry_wakeup(map)        thread_wakeup((event_t)(&(map)->hdr))

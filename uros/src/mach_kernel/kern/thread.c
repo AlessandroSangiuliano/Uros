@@ -1068,7 +1068,7 @@ thread_terminate_self(void)
 	assert_wait( NO_EVENT, FALSE);
 	thread_wakeup((event_t)&reaper_queue);
 	ETAP_SET_REASON(thread, BLOCKED_ON_TERMINATION);
-	thread_block((void (*)(void)) 0);
+	thread_block();
 	panic("the zombie walks!");
 	/*NOTREACHED*/
 }
@@ -2041,7 +2041,7 @@ reaper_thread(void)
 		simple_unlock(&reaper_lock);
 		splx(s);
 		counter(c_reaper_thread_block++);
-		thread_block((void (*)(void)) 0);
+		thread_block();
 	}
 }
 

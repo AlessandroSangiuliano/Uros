@@ -591,7 +591,7 @@ clock_sleep(
 		if (lock)
 			simple_unlock(lock);
 		/* should we force spl(0) at this point? */
-		thread_block((void (*)(void)) 0);
+		thread_block();
 		/* we should return here at ipl0 */
 
 		/*
@@ -790,7 +790,7 @@ alarm_thread(void)
 	    }
 	    assert_wait((event_t)&alrmdone, FALSE);
 	    UNLOCK_CLOCK(s);
-	    thread_block((void (*)(void)) 0);
+	    thread_block();
 	}
     }
 }

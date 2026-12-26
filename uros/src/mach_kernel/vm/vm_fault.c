@@ -682,7 +682,7 @@ vm_fault_page(
 					(integer_t)object, offset,
 					(integer_t)m, 0, 0);
 				counter(c_vm_fault_page_block_busy_kernel++);
-				thread_block((void (*)(void))0);
+				thread_block();
 
 				wait_result = thread->wait_result;
 				vm_object_lock(object);
@@ -855,7 +855,7 @@ vm_fault_page(
 				if (m != VM_PAGE_NULL && m->cleaning) {
 					PAGE_ASSERT_WAIT(m, interruptible);
 					vm_object_unlock(object);
-					thread_block((void (*)(void)) 0);
+					thread_block();
 					vm_object_deallocate(object);
 					goto backoff;
 				} else {
@@ -896,7 +896,7 @@ vm_fault_page(
 								VM_OBJECT_EVENT_PAGER_READY,
 								interruptible);
 							vm_object_unlock(object);
-							thread_block((void (*)(void))0);
+							thread_block();
 							vm_object_deallocate(object);
 							goto backoff;
 						} else {
@@ -950,7 +950,7 @@ vm_fault_page(
 				    !((access_required & m->unlock_request) != access_required)) {
 					PAGE_ASSERT_WAIT(m, interruptible);
 					vm_object_unlock(object);
-					thread_block((void (*)(void)) 0);
+					thread_block();
 					vm_object_deallocate(object);
 					goto backoff;
 				} else {
@@ -1030,7 +1030,7 @@ vm_fault_page(
 							      VM_OBJECT_EVENT_PAGER_READY,
 							      interruptible);
 					vm_object_unlock(object);
-					thread_block((void (*)(void))0);
+					thread_block();
 					vm_object_deallocate(object);
 					goto backoff;
 				} else {
@@ -1077,7 +1077,7 @@ vm_fault_page(
 					vm_object_absent_assert_wait(object,
 								     interruptible);
 					vm_object_unlock(object);
-					thread_block((void (*)(void))0);
+					thread_block();
 					vm_object_deallocate(object);
 					goto backoff;
 				} else {
@@ -1711,7 +1711,7 @@ no_clustering:
 				    copy_m->busy) {
 					PAGE_ASSERT_WAIT(copy_m, interruptible);
 					vm_object_unlock(copy_object);
-					thread_block((void (*)(void))0);
+					thread_block();
 					vm_object_deallocate(copy_object);
 					goto backoff;
 				} else {
@@ -1899,7 +1899,7 @@ no_clustering:
 	vm_fault_cleanup(object, first_m);
 
 	counter(c_vm_fault_page_block_backoff_kernel++);
-	thread_block((void (*)(void))0);
+	thread_block();
 #endif
 
     backoff:
@@ -3490,7 +3490,7 @@ vm_fault_page_overwrite(
 						VM_OBJECT_EVENT_PAGER_READY,
 						interruptible);
 					vm_object_unlock(dst_object);
-					thread_block((void (*)(void))0);
+					thread_block();
 					if (thread->wait_result !=
 					    THREAD_AWAKENED) {
 						DISCARD_PAGE;
@@ -3532,7 +3532,7 @@ vm_fault_page_overwrite(
 
 		PAGE_ASSERT_WAIT(dst_page, interruptible);
 		vm_object_unlock(dst_object);
-		thread_block((void (*)(void))0);
+		thread_block();
 		if (thread->wait_result != THREAD_AWAKENED) {
 			DISCARD_PAGE;
 			return(VM_FAULT_INTERRUPTED);

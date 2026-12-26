@@ -46,7 +46,7 @@ static void
 clear_wait_test_waker(void)
 {
 	thread_bind(current_thread(), cpu_to_processor(clear_wait_test_cpu));
-	thread_block((void (*)(void)) 0);	/* runs next where it is bound */
+	thread_block();	/* runs next where it is bound */
 	clear_wait_test_bound = 1;
 	while (!clear_wait_test_go)
 		cpu_pause();

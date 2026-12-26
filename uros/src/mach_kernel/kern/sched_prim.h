@@ -136,7 +136,6 @@
 #define THREAD_RESTART		3		/* restart operation entirely */
 
 typedef	void	*event_t;			/* wait event */
-typedef	void	(*continuation_t)(void);	/* continuation */
 typedef void (*unlock_fcn_t)(void * lock);
 
 /*
@@ -383,14 +382,26 @@ extern void		thread_invoke(
 extern void		thread_continue(
 				thread_t	old_thread);
 
-/* Block current thread, indicating reason (Block or Quantum expiration) */
-extern void		thread_block_reason(
-				void	(*continuation)(void),
-				int	reason);
+/*
+ * Give the processor to another thread, and come back when this one runs
+ * again: once its wait has ended, if it declared one.
+ */
+extern void		thread_block(void);
 
-/* Block current thread (Block reason) */
-extern void		thread_block(
-				void	(*continuation)(void));
+/*
+ * The same at a safe point, SAFE_* of <kern/thread.h>: a wait that
+ * thread_abort_safely() may end, as whoever waits begins again.
+ */
+extern void		thread_block_at(
+				int		safe_point);
+
+/*
+ * The same, saying what the thread is put back on a run queue for if it can
+ * still run: thread_invoke()'s reason, below.
+ */
+extern void		thread_block_reason(
+				int		safe_point,
+				int		reason);
 
 /*
  * Switch directly to a particular thread.  `reason' is what the current
@@ -399,7 +410,7 @@ extern void		thread_block(
  * stepping aside, to the head (#889).
  */
 extern void		thread_run(
-				void	(*continuation)(void),
+				int		safe_point,
 				thread_t	new_thread,
 				int		reason);
 
@@ -412,10 +423,6 @@ extern void		thread_setrun(
 				thread_t	th,
 				boolean_t	may_preempt,
 				boolean_t	tail);
-
-/* Invoke continuation */
-extern void		call_continuation(
-				void		(*continuation)(void));
 
 /* Compute effective priority of the specified thread */
 extern void		compute_priority(
@@ -486,7 +493,7 @@ extern void		sched_thread(void);
 	MACRO_BEGIN							\
 	assert_wait(event, interruptible);	/* assert event */	\
 	mutex_unlock(lock);			/* release the lock */	\
-	thread_block((void (*)(void)) 0);	/* block ourselves */	\
+	thread_block();	/* block ourselves */	\
 	MACRO_END
 
 /*
@@ -502,7 +509,7 @@ extern void		sched_thread(void);
 	MACRO_BEGIN							\
 	assert_wait(event, interruptible);	/* assert event */	\
 	simple_unlock(lock);			/* release the lock */	\
-	thread_block((void (*)(void)) 0);	/* block ourselves */	\
+	thread_block();	/* block ourselves */	\
 	MACRO_END
 
 /*
@@ -518,7 +525,7 @@ extern void		sched_thread(void);
 	MACRO_BEGIN							\
 	assert_wait(event, interruptible);	/* assert event */	\
 	interlock_unlock(lock);			/* release the lock */	\
-	thread_block((void (*)(void)) 0);	/* block ourselves */	\
+	thread_block();	/* block ourselves */	\
 	MACRO_END
 
 /*

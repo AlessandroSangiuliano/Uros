@@ -306,7 +306,7 @@ irq_forward_thread(void)
 			}
 			if (empty) {
 				splx(s);
-				thread_block((void(*)(void))0);
+				thread_block();
 			} else {
 				clear_wait(current_thread(),
 					   THREAD_AWAKENED, FALSE);

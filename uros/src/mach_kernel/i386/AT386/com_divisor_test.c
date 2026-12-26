@@ -71,7 +71,7 @@ cdt_sleep(int ticks)
 {
 	assert_wait((event_t) &cdt_sleep, FALSE);
 	thread_set_timeout(ticks);
-	thread_block((void (*)(void)) 0);
+	thread_block();
 }
 
 static void
@@ -79,7 +79,7 @@ cdt_park(void)
 {
 	for (;;) {
 		assert_wait((event_t) &cdt_park, FALSE);
-		thread_block((void (*)(void)) 0);
+		thread_block();
 	}
 }
 

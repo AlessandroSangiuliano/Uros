@@ -343,21 +343,18 @@ thread_begin_trampoline(void *unused)
 	thread_continue(THREAD_NULL);
 
 	/*
-	 * 🔴 A CONTINUATION THAT RETURNS IS NAMED HERE (#771).
+	 * 🔴 A FIRST FUNCTION THAT RETURNS IS NAMED HERE (#771).
 	 *
-	 * thread_continue() calls it and does not expect it back: since #771 a
-	 * continuation begins on a fresh frame with nothing under it but this
-	 * trampoline.  Falling out of here would reach context_thread_start's
-	 * own panic, which can say only that "a thread function" returned, so
-	 * the one that did is named first -- read before the call, since the
-	 * field afterwards holds whatever the continuation last blocked with.
-	 * A thread's start function begins the same way, and is named the same.
+	 * There is nothing under it but this trampoline, and falling out of
+	 * here would reach context_thread_start's own panic, which can say only
+	 * that "a thread function" returned, so the one that did is named
+	 * first.
 	 */
 	name = ksym_lookup((uint64_t) (uintptr_t) continuation, &offset);
-	panic("thread %p: its continuation %p <%s+0x%lx> returned, and nothing "
-	      "is under a continuation to return to (#771)", current_thread(),
-	      (void *) continuation, name != 0 ? name : "no symbol",
-	      (unsigned long) offset);
+	panic("thread %p: its first function, %p <%s+0x%lx>, returned, and "
+	      "there is nothing under it to return to (#771)",
+	      current_thread(), (void *) continuation,
+	      name != 0 ? name : "no symbol", (unsigned long) offset);
 }
 
 /*

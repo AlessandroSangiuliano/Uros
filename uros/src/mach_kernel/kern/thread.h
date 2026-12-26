@@ -772,33 +772,15 @@ struct thread {
 #define ith_other		saved.other
 
 /*
- * thread_t->at_safe_point values
+ * thread_t->at_safe_point values: what a thread that blocks says of its wait
+ * (thread_block_at()), and thread_abort_safely() reads.
  */
 #define NOT_AT_SAFE_POINT		 0
-#define SAFE_EXCEPTION_RETURN		-1
-#define SAFE_BOOTSTRAP_RETURN		-2
 #define SAFE_EXTERNAL_RECEIVE		-3
 #define SAFE_THR_DEPRESS		-4
 #define SAFE_SUSPENDED			-5
 #define SAFE_MISCELLANEOUS		-6
 #define SAFE_INTERNAL_RECEIVE		-7
-
-/*
- * The most negative sentinel above.
- *
- * thread_block() is handed either a real continuation -- a function pointer --
- * or one of these sentinels smuggled through the same argument, and has to
- * tell them apart.  It does so by address: a sentinel sits in the last
- * SAFE_POINT_SENTINEL_MAX addresses of the address space, where no function
- * can be.
- *
- * ⚠️ Update this when a sentinel is added.  It used to be spelled out at the
- * test site as the literal 0xFFFFFFF9 -- which is (unsigned int)-7, correct
- * only for a 32-bit machine and only for as long as the list ended at -7.
- * Two facts that had to agree, written down in two places, in two forms, one
- * of which did not mention the other (#453).
- */
-#define SAFE_POINT_SENTINEL_MAX		7
 
 extern thread_t active_kloaded[NCPUS];	/* active kernel-loaded threads */
 extern vm_offset_t active_stacks[NCPUS];	/* active kernel stacks */

@@ -6,10 +6,10 @@ Run: --entry 52 600 -smp 4
 Expect: reset: -b: [0-9]+\.[0-9]+ seconds since the quiet census by the TSC, where reset_hold= asks 70 -- WRONG \(#595\)
 
 diff --git a/uros/src/mach_kernel/x86_64/cpu/reset.c b/uros/src/mach_kernel/x86_64/cpu/reset.c
-index 60c5939ee..4c07a453b 100644
+index 8dc27352e..a5df5bcb7 100644
 --- a/uros/src/mach_kernel/x86_64/cpu/reset.c
 +++ b/uros/src/mach_kernel/x86_64/cpu/reset.c
-@@ -257,18 +257,10 @@ static void reset_deadline_thread(void)
+@@ -258,18 +258,10 @@ static void reset_deadline_thread(void)
  		       "seconds late, and the census %s\n", reset_census_seen
  		       ? "came before it" : "has not come yet");
  	}
@@ -21,12 +21,12 @@ index 60c5939ee..4c07a453b 100644
  	assert_wait((event_t) &reset_deadline_event, FALSE);
 -	if (!reset_census_seen) {
 -		thread_set_timeout((int)(reset_after * hz));
--		thread_block((void (*)(void)) 0);
+-		thread_block();
 -		thread_timer_cancel(current_thread());
 -	} else
 -		clear_wait(current_thread(), THREAD_AWAKENED, FALSE);
 +	thread_set_timeout((int)(reset_after * hz));
-+	thread_block((void (*)(void)) 0);
++	thread_block();
 +	thread_timer_cancel(current_thread());
  
  	if (reset_census_seen) {

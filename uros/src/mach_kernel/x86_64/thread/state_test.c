@@ -673,7 +673,7 @@ victim_body(void)
 
 	for (;;) {
 		assert_wait((event_t) &victim_event, TRUE);
-		thread_block((void (*)(void)) 0);
+		thread_block();
 	}
 }
 

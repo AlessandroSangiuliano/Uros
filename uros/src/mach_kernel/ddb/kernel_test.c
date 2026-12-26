@@ -347,7 +347,7 @@ initialize:
 			}
 		}
 		assert_wait((event_t)&kern_test_enable, FALSE);
-		thread_block((void (*)(void)) 0);
+		thread_block();
 	}
 }
 
@@ -392,7 +392,7 @@ kernel_test_thread(void)
 	 */
 	if (!boot_node) {
 		assert_wait((event_t)&kern_test_enable, FALSE);
-		thread_block((void (*)(void)) 0);
+		thread_block();
 	}
 	kernel_test_continue();
 }

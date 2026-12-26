@@ -101,7 +101,7 @@ rcu_tick_reader(void)
 	int		k, cpu;
 
 	thread_bind(current_thread(), cpu_to_processor(rcu_tick_cpu));
-	thread_block((void (*)(void)) 0);	/* runs next where it is bound */
+	thread_block();	/* runs next where it is bound */
 	rcu_tick_bound = 1;
 
 	for (k = 1; k <= RCU_TICK_ROUNDS; k++) {

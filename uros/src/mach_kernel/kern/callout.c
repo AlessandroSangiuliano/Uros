@@ -576,7 +576,7 @@ softclock_thread(void)
 	mp_disable_preemption();
 	if (cpu_number() != cpu) {
 		mp_enable_preemption();
-		thread_block((void (*)(void)) 0);
+		thread_block();
 	} else
 		mp_enable_preemption();
 #endif	/* NCPUS > 1 */
@@ -590,7 +590,7 @@ softclock_thread(void)
 			assert_wait((event_t) &cc->cc_expireq, FALSE);
 			CC_UNLOCK(cc);
 			splx(s);
-			thread_block((void (*)(void)) 0);
+			thread_block();
 			s = splsched();
 			CC_LOCK(cc);
 		}
@@ -845,7 +845,7 @@ _callout_stop_safe(struct callout *c, int flags)
 		assert_wait((event_t) &cc_exec_waiting(cc, direct), FALSE);
 		CC_UNLOCK(cc);
 		splx(s);
-		thread_block((void (*)(void)) 0);
+		thread_block();
 		s = splsched();
 	}
 

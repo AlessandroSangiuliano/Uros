@@ -8,7 +8,7 @@ Expect: callout_test: \[6\] and a thread that asked .* had not begun after 50 ms
 diff --git a/uros/src/mach_kernel/x86_64/time/callout_test.c b/uros/src/mach_kernel/x86_64/time/callout_test.c
 --- a/uros/src/mach_kernel/x86_64/time/callout_test.c
 +++ b/uros/src/mach_kernel/x86_64/time/callout_test.c
-@@ -473,7 +473,7 @@
+@@ -473,7 +473,7 @@ ct_extremes(int *ok)
  	t0 = timeout_ticks;
  	while (!(begun = ct_xw_done || (ct_xw_self != THREAD_NULL &&
  				callout_pending(&ct_xw_self->timer))) &&
@@ -16,4 +16,4 @@ diff --git a/uros/src/mach_kernel/x86_64/time/callout_test.c b/uros/src/mach_ker
 +	       0) {
  		assert_wait((event_t) &ct_sleep_event, FALSE);
  		thread_set_timeout_ns(1000000);
- 		thread_block((void (*)(void)) 0);
+ 		thread_block();

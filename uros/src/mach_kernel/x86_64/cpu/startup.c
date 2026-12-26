@@ -77,7 +77,7 @@
 #include <cpu/pmc.h>		/* #804 */
 #include <thread/fpu_stress.h>	/* #408: -F, vector state across preemption */
 #include <thread/state_test.h>	/* #408: the thread state flavour dispatch */
-#include <ddb/cont_probe.h>	/* #428: -L, a thread with a continuation */
+#include <ddb/thread_probe.h>	/* #428: -L, a thread asleep; #771: -l */
 #include <ddb/cons_cost.h>	/* #551: what one line on the console costs */
 #include <ddb/ddb.h>		/* #428: -B, Debugger() from ordinary context */
 #include <trap/ast_test.h>	/* #463: -A, what a ring-0 return may take */
@@ -391,7 +391,7 @@ static void pageout_probe(void)
 
 		assert_wait((event_t) &pageout_probe_event, FALSE);
 		thread_set_timeout(hz);
-		thread_block((void (*)(void)) 0);
+		thread_block();
 		thread_timer_cancel(current_thread());
 	}
 }
@@ -463,7 +463,7 @@ region_wait(void)
 
 	assert_wait((event_t) &event, FALSE);
 	thread_set_timeout(hz / 5);
-	thread_block((void (*)(void)) 0);
+	thread_block();
 	thread_timer_cancel(current_thread());
 }
 
@@ -1218,25 +1218,23 @@ machine_processors_ready(void)
 #endif
 
 		/*
-		 * -L: a thread blocked with a continuation, and the prompt
-		 * opened on it (#428).
+		 * -L: a thread asleep, and the prompt opened on it (#428).
 		 *
 		 * Here because it needs the scheduler to actually take the
-		 * thread off its processor, which is what resets the stack and
-		 * makes the debugger's refusal meaningful.
+		 * thread off its processor, which is what saves the frames that
+		 * the debugger has to walk.
 		 */
 		if (boot_flag('L'))
-			cont_probe_start();
+			sleeper_start();
 
 		/*
-		 * -l: a continuation that returns, and the machine stopped
-		 * naming it (#771).  Beside -L for the same reason: the thread
-		 * has to be taken off its processor for its resume point to be
-		 * the continuation.  Does not return when it works -- the panic
-		 * is the test, and the merge test reads it (kind contret).
+		 * -l: a thread whose first function returns, and the machine
+		 * stopped naming it (#771).  Does not return when it works --
+		 * the panic is the test, and the merge test reads it (kind
+		 * startret).
 		 */
 		if (boot_flag('l'))
-			cont_return_start();
+			start_return_start();
 
 		/*
 		 * -S: stay up (#428).
@@ -1274,7 +1272,7 @@ machine_processors_ready(void)
 
 				assert_wait((event_t) &stay_up_event, TRUE);
 				splx(s);
-				thread_block((void (*)(void)) 0);
+				thread_block();
 			}
 		}
 

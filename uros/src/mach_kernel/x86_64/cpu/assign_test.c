@@ -128,7 +128,7 @@ as_waits(void)
 {
 	assert_wait((event_t) &as_end, FALSE);
 	while (!as_end) {
-		thread_block((void (*)(void)) 0);
+		thread_block();
 		assert_wait((event_t) &as_end, FALSE);
 	}
 	clear_wait(current_thread(), THREAD_AWAKENED, FALSE);
@@ -684,7 +684,7 @@ assign_test(void)
 	}
 
 	thread_bind(self, master_processor);
-	thread_block((void (*)(void)) 0);	/* runs next where it is bound */
+	thread_block();	/* runs next where it is bound */
 	as_arms();
 	thread_bind(self, PROCESSOR_NULL);
 }

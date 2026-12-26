@@ -484,7 +484,7 @@ preempt_test_run_remote(void)
 	int		me;
 
 	thread_bind(current_thread(), master_processor);
-	thread_block((void (*)(void)) 0);	/* runs next where it is bound */
+	thread_block();	/* runs next where it is bound */
 	me = cpu_number();			/* bound: it stays */
 	if (me != master_cpu)
 		printf("preempt_test: WRONG — the driver was bound to the boot "

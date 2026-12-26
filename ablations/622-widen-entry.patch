@@ -5,10 +5,10 @@ Run: --entry 54 600 -smp 4
 Premise: profile_entry: [0-9]+ spinners on [0-9]+ processors for [0-9]+ ms: [1-9][0-9]* profiled traps were taken off their processor between the entry and the dispatch
 
 diff --git a/uros/src/mach_kernel/CMakeLists.txt b/uros/src/mach_kernel/CMakeLists.txt
-index 3ba585a3..6e987947 100644
+index 8148fc40c..c986cb174 100644
 --- a/uros/src/mach_kernel/CMakeLists.txt
 +++ b/uros/src/mach_kernel/CMakeLists.txt
-@@ -333,7 +333,7 @@ if(UROS_TARGET_ARCH STREQUAL "x86_64")
+@@ -363,7 +363,7 @@ if(UROS_TARGET_ARCH STREQUAL "x86_64")
        list(APPEND KERNEL_DEFINES_BARE CONTEXT_FPU_COUNT=1)
        message(STATUS "#561 vector-state exemption counters: ON (x86_64)")
    endif()
@@ -18,10 +18,10 @@ index 3ba585a3..6e987947 100644
             SYSCALL_PROFILE_TRAP=${UROS_SYSCALL_PROFILE_TRAP})
        message(STATUS "#411 trap phase profile: ON, following trap "
 diff --git a/uros/src/mach_kernel/ipc/mach_msg.c b/uros/src/mach_kernel/ipc/mach_msg.c
-index a297e486..8f03caaf 100644
+index ae023f3d0..f1965ebde 100644
 --- a/uros/src/mach_kernel/ipc/mach_msg.c
 +++ b/uros/src/mach_kernel/ipc/mach_msg.c
-@@ -1034,6 +1034,13 @@ urmach_msg(
+@@ -1139,6 +1139,13 @@ urmach_msg(
  	 * floor -- the stub, the frame, the dispatch -- which is the thing the
  	 * two copies have to be weighed against.
  	 */
@@ -30,16 +30,16 @@ index a297e486..8f03caaf 100644
 +
 +		if ((++widen_n & 3) == 0 &&
 +		    current_thread()->handoff_wakee == THREAD_NULL)
-+			thread_block((void (*)(void)) 0);	/* the window, crossed */
++			thread_block();	/* the window, crossed */
 +	}
  	SP_ENTER(33);		/* urmach_msg, kern/syscall_sw.c */
  
  	mr = mach_msg_overwrite_trap(msg, option, send_size, rcv_size,
 diff --git a/uros/src/mach_kernel/kern/syscall_profile.h b/uros/src/mach_kernel/kern/syscall_profile.h
-index a6ab024b..6dd71147 100644
+index 32c9e5b06..c53540a09 100644
 --- a/uros/src/mach_kernel/kern/syscall_profile.h
 +++ b/uros/src/mach_kernel/kern/syscall_profile.h
-@@ -313,7 +313,7 @@
+@@ -314,7 +314,7 @@
   * A cap on how many times a thread prints.  A boot makes tens of thousands of
   * traps; an instrument that fills the log is one nobody reads.
   */
