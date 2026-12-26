@@ -1130,6 +1130,28 @@ assert_wait_first(
 }
 
 /*
+ * The wake locks of two threads, the one at the lower address first.
+ */
+static void
+wake_lock_two(
+	thread_t	a,
+	thread_t	b)
+{
+	assert(a != b);
+	wake_lock(a < b ? a : b);
+	wake_lock(a < b ? b : a);
+}
+
+static void
+wake_unlock_two(
+	thread_t	a,
+	thread_t	b)
+{
+	wake_unlock(a);
+	wake_unlock(b);
+}
+
+/*
  * thread_[un]stop(thread)
  *	Once a thread has blocked interruptibly (via assert_wait) prevent 
  *	it from running until thread_unstop.
@@ -1144,29 +1166,56 @@ assert_wait_first(
  *	a thread blocks and only prevents clear_wait/thread_wakeup
  *	from restarting an interruptible wait.  The wake_active flag is
  *	used to indicate that someone is waiting on the thread.
+ *
+ * 🔴 WHO HAS BEEN ASKED TO STOP STOPS NOBODY (#1192).
+ *
+ * A stopped thread woken from an interruptible wait stays off the run queues
+ * until whoever stopped it lets it go.  Two threads that had each marked the
+ * other, and then waited for it, stayed there for good, and so did three in a
+ * ring.  So a thread marks another only while it is not marked itself, and
+ * looks and marks under the wake locks of both: of two, one comes second,
+ * finds the mark on itself and sleeps here, where the other finds it off its
+ * processor, does what it came for and lets it go.  In a chain of stops each
+ * thread was marked after it had marked the next one, and a ring would need
+ * that of all of its threads.
+ *
+ * It waits for its own mark to go on an event of its own, since
+ * thread_dispatch() wakes wake_active's as it leaves its processor, and
+ * uninterruptibly.  An abort would gain it nothing: marked, it does not run
+ * before it is let go, whatever ends its wait.  And one that was aborted
+ * before it came here, whose interruptible waits all end at once, would come
+ * back for ever from the callers that try again (task_terminate(),
+ * processor_set_destroy()) and never leave the processor that its stopper
+ * waits for it to leave.
  */
 boolean_t
 thread_stop( thread_t thread )
 {
-	spl_t s = splsched();
-	wake_lock(thread);
+	thread_t	self = current_thread();
+	spl_t		s = splsched();
 
-	while( thread->state & TH_SUSP) {
-		thread->wake_active = TRUE;
-		assert_wait((event_t)&thread->wake_active, TRUE);
-		wake_unlock(thread);
+	wake_lock_two(self, thread);
+
+	while ((self->state | thread->state) & TH_SUSP) {
+		if (self->state & TH_SUSP)
+			assert_wait((event_t)&self->state, FALSE);
+		else {
+			thread->wake_active = TRUE;
+			assert_wait((event_t)&thread->wake_active, TRUE);
+		}
+		wake_unlock_two(self, thread);
 		splx(s);
 		thread_block( (void (*)(void)) 0 );
-		if( current_thread()->wait_result != THREAD_AWAKENED )
+		if( self->wait_result != THREAD_AWAKENED )
 			return FALSE;
 		s = splsched();
-		wake_lock(thread);
+		wake_lock_two(self, thread);
 	}
 	thread_lock(thread);
 	thread->state |= TH_SUSP;
 	thread_unlock(thread);
 
-	wake_unlock(thread);
+	wake_unlock_two(self, thread);
 	splx(s);
 	return TRUE;
 }
@@ -1178,32 +1227,40 @@ thread_stop( thread_t thread )
 void
 thread_unstop( thread_t thread )
 {
-	spl_t s = splsched();
+	boolean_t	stopped, waited_for = FALSE;
+	spl_t		s = splsched();
+
 	wake_lock(thread);
 	thread_lock(thread);
 
-	if ((thread->state & (TH_RUN|TH_WAIT|TH_SUSP/*|TH_UNINT*/)) == TH_SUSP){
-		thread->state = (thread->state & ~TH_SUSP) | TH_RUN;
-#if	THREAD_SWAPPER
-		if (thread->state & TH_SWAPPED_OUT)
-			thread_swapin(thread->top_act, FALSE);
-		else
-#endif	/* THREAD_SWAPPER */
-			thread_setrun(thread, TRUE, TAIL_Q);
-	} else if ( thread->state & TH_SUSP ) {
+	stopped = (thread->state & TH_SUSP) != 0;
+	if (stopped) {
 		thread->state &= ~TH_SUSP;
-		if( thread->wake_active ) {
-			thread->wake_active = FALSE;
-			thread_unlock(thread);
-			wake_unlock(thread);
-			splx(s);
-			thread_wakeup((event_t)&thread->wake_active);
-			return;
+		if ((thread->state & (TH_RUN|TH_WAIT)) == 0) {
+			thread->state |= TH_RUN;
+#if	THREAD_SWAPPER
+			if (thread->state & TH_SWAPPED_OUT)
+				thread_swapin(thread->top_act, FALSE);
+			else
+#endif	/* THREAD_SWAPPER */
+				thread_setrun(thread, TRUE, TAIL_Q);
 		}
+		waited_for = thread->wake_active;
+		thread->wake_active = FALSE;
 	}
 	thread_unlock(thread);
 	wake_unlock(thread);
 	splx(s);
+
+	/*
+	 * Itself, if it is in thread_stop() and waits for its mark to go; and
+	 * whoever waits there to mark it in turn, who was told only when it
+	 * next left its processor if its own wait had ended by now (#1192).
+	 */
+	if (stopped)
+		thread_wakeup((event_t)&thread->state);
+	if (waited_for)
+		thread_wakeup((event_t)&thread->wake_active);
 }
 
 /*

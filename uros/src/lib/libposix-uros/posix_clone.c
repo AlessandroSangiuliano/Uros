@@ -222,6 +222,11 @@ __uros_clone(int (*fn)(void *),
     /*
      * 2 and 3 are one step here: the FS base is a field of the state, so the
      * new thread has its TLS from its first instruction (#414).
+     *
+     * Again as long as the answer is KERN_ABORTED, here and below: this thread
+     * was aborted (thread_abort()) while it waited for the new one to come to
+     * where it waits to be resumed.  It will, and pthread_create() does not
+     * fail for that (#1192).
      */
     struct x86_64_thread_state state = {0};
     state.rip     = (uintptr_t)__uros_clone_trampoline;
@@ -231,9 +236,11 @@ __uros_clone(int (*fn)(void *),
     state.rcx     = ctid_addr;
     state.fs_base = tls_base;
 
-    kr = thread_set_state(new_thread, x86_64_THREAD_STATE,
-                          (thread_state_t)&state,
-                          x86_64_THREAD_STATE_COUNT);
+    do
+        kr = thread_set_state(new_thread, x86_64_THREAD_STATE,
+                              (thread_state_t)&state,
+                              x86_64_THREAD_STATE_COUNT);
+    while (kr == KERN_ABORTED);
 #else
     /*
      * 2. Install per-thread TLS BEFORE thread_resume.  This is the
@@ -267,9 +274,11 @@ __uros_clone(int (*fn)(void *),
      * selector.  REGS_SEGS_STATE honours state.gs after validating
      * cs/ss have user privilege.
      */
-    kr = thread_set_state(new_thread, i386_REGS_SEGS_STATE,
-                          (thread_state_t)&state,
-                          i386_THREAD_STATE_COUNT);
+    do
+        kr = thread_set_state(new_thread, i386_REGS_SEGS_STATE,
+                              (thread_state_t)&state,
+                              i386_THREAD_STATE_COUNT);
+    while (kr == KERN_ABORTED);
 #endif
     if (kr != KERN_SUCCESS) {
         TRACE("thread_set_state failed");

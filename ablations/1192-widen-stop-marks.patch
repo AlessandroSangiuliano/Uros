@@ -1,0 +1,17 @@
+Kind: widen
+Issue: #1192
+Holds open: the 20 us between thread_stop()'s look at the marks of the two threads, its own and its target's, and the mark it sets -- with the wake locks of both held, so that on a good tree neither mark can come between.
+Run: --entry 14 600 -smp 4
+Premise: none -- its hold is on the path of every stop, and act_test's own lines say that threads were stopped
+
+diff --git a/uros/src/mach_kernel/kern/sched_prim.c b/uros/src/mach_kernel/kern/sched_prim.c
+--- a/uros/src/mach_kernel/kern/sched_prim.c
++++ b/uros/src/mach_kernel/kern/sched_prim.c
+@@ -1211,6 +1211,7 @@ thread_stop( thread_t thread )
+ 		s = splsched();
+ 		wake_lock_two(self, thread);
+ 	}
++	delay(20);	/* 1192-widen-stop-marks: both looked at, none set yet */
+ 	thread_lock(thread);
+ 	thread->state |= TH_SUSP;
+ 	thread_unlock(thread);

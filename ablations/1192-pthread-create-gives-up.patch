@@ -1,0 +1,28 @@
+Kind: ablation
+Issue: #1192
+Takes out: the second try of _pthread_setup(), on x86-64, at a thread's state when the first was interrupted -- a thread that is aborted (thread_abort()) as it waits for the thread it has made to come to where it waits to be resumed is told KERN_ABORTED by thread_get_state() or thread_set_state(), and its pthread_create() fails.  libpthreads' alone: 1192-clone-gives-up is musl's.
+Accel: tcg,kvm
+Run: --entry 14 600 -smp 1
+Expect: act_test: \[66\] a thread aborted [0-9]+ times made [0-9]+ threads, and pthread_create\(\) said [0-9]+ of the next
+
+diff --git a/uros/src/lib/libpthreads/x86_64/x86_64_thread.c b/uros/src/lib/libpthreads/x86_64/x86_64_thread.c
+--- a/uros/src/lib/libpthreads/x86_64/x86_64_thread.c
++++ b/uros/src/lib/libpthreads/x86_64/x86_64_thread.c
+@@ -64,7 +64,7 @@ _pthread_setup(pthread_t thread,
+ 					   (thread_state_t) &state,
+ 					   &count),
+ 			  r);
+-	} while (r == KERN_ABORTED);
++	} while (0);
+ 	/*
+ 	 * 🔴 CHECKED, WHICH IT WAS NOT (#569).  MACH_CALL is `(ret) = (expr)'
+ 	 * and nothing more, so the answer was stored in a variable nobody read
+@@ -89,7 +89,7 @@ _pthread_setup(pthread_t thread,
+ 					   (thread_state_t) &state,
+ 					   x86_64_THREAD_STATE_COUNT),
+ 			  r);
+-	} while (r == KERN_ABORTED);
++	} while (0);
+ 	/*
+ 	 * 🔑 AND THIS IS THE ONE THAT MATTERED.  If the state does not take,
+ 	 * rip is not `routine' and rsp is not the stack allocated for it: the

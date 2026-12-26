@@ -1,0 +1,62 @@
+Kind: ablation
+Issue: #1192
+Takes out: thread_get_state()'s and thread_set_state()'s look at what their stop answered -- interrupted before their target had stopped, they go on with a thread that could be running, tell its state as good, and let go of a stop they do not have.
+Accel: tcg,kvm
+Run: --entry 14 600 -smp 4
+Expect: act_test: \[63\] [0-9]+ aborts .* KERN_ABORTED from 0 of [0-9]+ thread_get_state\(\)s and 0 of [0-9]+ thread_set_state\(\)s .* WRONG
+
+diff --git a/uros/src/mach_kernel/kern/thread_act.c b/uros/src/mach_kernel/kern/thread_act.c
+--- a/uros/src/mach_kernel/kern/thread_act.c
++++ b/uros/src/mach_kernel/kern/thread_act.c
+@@ -762,7 +762,6 @@ thread_get_state(
+ {
+ 	kern_return_t		ret;
+ 	thread_t		thread;
+-	boolean_t		stopped;
+ 
+ 	if (thr_act == THR_ACT_NULL || thr_act == current_act())
+ 		return (KERN_INVALID_ARGUMENT);
+@@ -775,14 +774,11 @@ thread_get_state(
+ 
+ 	thread_hold(thr_act);
+ 	act_unlock_thread(thr_act);
+-	stopped = thread_stop_wait(thread);
++	(void) thread_stop_wait(thread);
+ 	(void) act_lock_thread(thr_act);
+-	if (stopped) {
+-		ret = act_machine_get_state(thr_act, flavor,
++	ret = act_machine_get_state(thr_act, flavor,
+ 					state, state_count);
+-		thread_unstop(thread);
+-	} else
+-		ret = KERN_ABORTED;
++	thread_unstop(thread);
+ 	thread_release(thr_act);
+ 	act_unlock_thread(thr_act);
+ 
+@@ -802,7 +798,6 @@ thread_set_state(
+ {
+ 	kern_return_t		ret;
+ 	thread_t		thread;
+-	boolean_t		stopped;
+ 
+ 	if (thr_act == THR_ACT_NULL || thr_act == current_act())
+ 		return (KERN_INVALID_ARGUMENT);
+@@ -820,14 +815,11 @@ thread_set_state(
+ 
+ 	thread_hold(thr_act);
+ 	act_unlock_thread(thr_act);
+-	stopped = thread_stop_wait(thread);
++	(void) thread_stop_wait(thread);
+ 	(void) act_lock_thread(thr_act);
+-	if (stopped) {
+-		ret = act_machine_set_state(thr_act, flavor,
++	ret = act_machine_set_state(thr_act, flavor,
+ 					state, state_count);
+-		thread_unstop(thread);
+-	} else
+-		ret = KERN_ABORTED;
++	thread_unstop(thread);
+ 	thread_release(thr_act);
+ 	act_unlock_thread(thr_act);
+ 

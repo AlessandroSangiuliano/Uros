@@ -5074,6 +5074,124 @@ arm_spawn_enoexec(void)
 }
 
 /*
+ * ── a thread that is aborted makes its threads all the same (#1192) ──
+ *
+ * pthread_create() sets the state of the thread it has made, which can be
+ * still on its way to where it waits to be resumed.  Aborted as it waits for
+ * it, the one that makes it is told KERN_ABORTED since #1192, and asks again.
+ * Here a thread is aborted over and over as it makes others, which stay until
+ * it has done.  act_test [66] asks the same of libpthreads', and says why the
+ * new threads' priority is the worse, and why the time between two aborts is
+ * not always the same, nor none.
+ *
+ * The calls are libmach's, whose headers are not a musl program's.
+ */
+extern unsigned	mach_thread_self(void);
+extern int	thread_abort(unsigned thread);
+extern int	mach_port_deallocate(unsigned task, unsigned name);
+extern int	syscall_thread_switch(unsigned thread, int option, unsigned ms);
+extern unsigned	mach_task_self(void);
+extern int	task_info(unsigned task, int flavor, int *info, unsigned *count);
+extern int	task_policy(unsigned task, int policy, int *base, unsigned count,
+			    int set_limit, int change);
+
+#define AM_TIMESHARE_BASE	10	/* TASK_SCHED_TIMESHARE_INFO */
+#define AM_TIMESHARE		1	/* POLICY_TIMESHARE */
+
+#define AM_THREADS	64
+#define AM_STEPS	32	/* times between two aborts, each longer */
+#define AM_SPIN		250	/* by so many turns of a loop */
+#define AM_NAP		1024	/* aborts between two naps, which let all run */
+#define AM_NAPS		1000	/* the patience, counted and not timed (#1009) */
+#define AM_PRIORITY	28	/* the new threads' */
+
+static volatile unsigned	am_maker;
+static volatile int		am_start, am_made, am_error, am_done, am_go;
+static pthread_t		am_thread[AM_THREADS];
+
+static void *
+am_waits(void *arg)
+{
+	while (!am_go)
+		nap_ms(10);
+	return arg;
+}
+
+static void *
+am_makes(void *arg)
+{
+	int	r;
+
+	am_maker = mach_thread_self();
+	while (!am_start)
+		nap_ms(1);
+	while (am_made < AM_THREADS) {
+		r = pthread_create(&am_thread[am_made], NULL, am_waits, NULL);
+		if (r != 0) {
+			am_error = r;
+			break;
+		}
+		am_made++;
+	}
+	am_done = 1;
+	return arg;
+}
+
+static void
+arm_aborted_maker(void)
+{
+	pthread_t	maker;
+	unsigned	aborts = 0, naps = 0, round, n = 1;
+	volatile unsigned spin;
+	int		i, rc, kr, was = 0, worse = AM_PRIORITY;
+
+	kr = task_info(mach_task_self(), AM_TIMESHARE_BASE, &was, &n);
+	rc = pthread_create(&maker, NULL, am_makes, NULL);
+	if (kr != 0 || rc != 0) {
+		verdict(72, 0, "task_info() said 0x%x, pthread_create %d", kr,
+			rc);
+		return;
+	}
+	for (; am_maker == 0 && naps < AM_NAPS; naps++)
+		nap_ms(1);
+	/* Of the threads made from now on. */
+	kr = task_policy(mach_task_self(), AM_TIMESHARE, &worse, 1, 0, 0);
+	am_start = 1;
+	for (round = 1; !am_done && naps < AM_NAPS; round++) {
+		if (thread_abort(am_maker) == 0)
+			aborts++;
+		if (round % AM_NAP == 0) {
+			nap_ms(1);
+			naps++;
+		}
+		for (spin = round % AM_STEPS * AM_SPIN; spin > 0; spin--)
+			continue;
+		(void)syscall_thread_switch(round % 8 == 0 ? am_maker : 0, 0, 0);
+	}
+	rc = task_policy(mach_task_self(), AM_TIMESHARE, &was, 1, 0, 0);
+	am_go = 1;
+	if (!am_done) {
+		verdict(72, 0, "a thread aborted %u times had made %d of %d "
+			"threads and was still at it", aborts, am_made,
+			AM_THREADS);
+		return;
+	}
+	(void)pthread_join(maker, NULL);
+	for (i = 0; i < am_made; i++)
+		(void)pthread_join(am_thread[i], NULL);
+	(void)mach_port_deallocate(mach_task_self(), am_maker);
+	if (am_made != AM_THREADS)
+		verdict(72, 0, "a thread aborted %u times made %d threads, and "
+			"pthread_create() said %d of the next", aborts, am_made,
+			am_error);
+	else if (kr != 0 || rc != 0)
+		verdict(72, 0, "task_policy() said 0x%x and 0x%x", kr, rc);
+	else
+		verdict(72, 1, "a thread aborted %u times as it made %d threads "
+			"made them all", aborts, am_made);
+}
+
+/*
  * The program [57]-[61], [69] and [70] spawn: "spawn-child" and the arm,
  * looking at what it was handed and exiting with a bit for each thing wrong,
  * 0 for none.
@@ -6064,6 +6182,8 @@ main(int argc, char **argv)
 	arm_spawn_pipe();
 	arm_spawn_unhonoured();
 	arm_spawn_enoexec();
+	/* #1192: pthread_create(), in a thread that others abort. */
+	arm_aborted_maker();
 
 	printf("musl_test: %d of %d arms passed%s\n", arms_passed, arms_run,
 	       arms_passed == arms_run ? "" : " -- WRONG");

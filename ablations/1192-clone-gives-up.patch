@@ -1,0 +1,19 @@
+Kind: ablation
+Issue: #1192
+Takes out: the second try of __uros_clone(), on x86-64, at the state of the thread it has made when the first was interrupted -- a thread that is aborted (thread_abort()) as it waits for that one to come to where it waits to be resumed is told KERN_ABORTED by thread_set_state(), and musl's pthread_create() answers EAGAIN.
+Accel: tcg,kvm
+Run: --entry 14 600 -smp 1
+Expect: musl_test: \[72\] WRONG -- a thread aborted [0-9]+ times made [0-9]+ threads, and pthread_create\(\) said [0-9]+ of the next
+
+diff --git a/uros/src/lib/libposix-uros/posix_clone.c b/uros/src/lib/libposix-uros/posix_clone.c
+--- a/uros/src/lib/libposix-uros/posix_clone.c
++++ b/uros/src/lib/libposix-uros/posix_clone.c
+@@ -240,7 +240,7 @@ __uros_clone(int (*fn)(void *),
+         kr = thread_set_state(new_thread, x86_64_THREAD_STATE,
+                               (thread_state_t)&state,
+                               x86_64_THREAD_STATE_COUNT);
+-    while (kr == KERN_ABORTED);
++    while (0);
+ #else
+     /*
+      * 2. Install per-thread TLS BEFORE thread_resume.  This is the
