@@ -1,0 +1,19 @@
+Kind: ablation
+Issue: #1202
+Over: 1202-widen-line-comes-late.patch
+Takes out: the room for all that the log can have -- boot_ports_test [5] keeps the first 16 KB of what it reads again, and its line comes after them: it must say that it is not there
+Run: --entry 14 600 -smp 1
+Expect: boot_ports_test: \[5\] WRONG .* and the line is not in it \(none\)
+
+diff --git a/uros/src/tests/boot_ports_test/boot_ports_test.c b/uros/src/tests/boot_ports_test/boot_ports_test.c
+--- a/uros/src/tests/boot_ports_test/boot_ports_test.c
++++ b/uros/src/tests/boot_ports_test/boot_ports_test.c
+@@ -155,7 +155,7 @@ a6_soil(void)
+  * this test's lines, and not its own.
+  */
+ static klog_data_t	klog_buf;
+-static char		klog_since[33 * KLOG_DATA_MAX];
++static char		klog_since[4 * KLOG_DATA_MAX];	/* 1202-reads-16-kb */
+ 
+ static natural_t
+ klog_end(mach_port_t host)
