@@ -442,6 +442,7 @@ test_call_frame(void)
 	frame_fabricate(0x5400000000000000ULL);
 	probe_act.mact.pcb->user = &probe_frame;
 	probe_frame.vector = TF_CALL;
+	probe_frame.rip = USER_BASE_PROBE + 0x9ab;	/* SYSCALL gave it one */
 
 	buf_fill();
 	count = x86_64_THREAD_STATE_COUNT;
