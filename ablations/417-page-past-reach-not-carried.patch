@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #417
+Over: 417-widen-lent-past-the-disks-reach.patch
+Takes out: the disk server's way round for a page that its controller does not reach -- the client is refused, as it was, and nothing on such a disk is read
+Run: --entry 14 600 -smp 4
+Expect: blk: ahci[0-9][a-z]: a physical read of 0x[0-9a-f]+ refused before any DMA — the kernel was asked with [0-9]+ capabilit(y|ies) and answered kr=6;
+
+diff --git a/uros/src/servers/block_device_server/block_device.c b/uros/src/servers/block_device_server/block_device.c
+index b2650da2a..c4b190a34 100644
+--- a/uros/src/servers/block_device_server/block_device.c
++++ b/uros/src/servers/block_device_server/block_device.c
+@@ -1868,7 +1868,7 @@ ds_device_read_phys(mach_port_t device, mach_port_t reply,
+ 
+ 		kr = blk_dma_for_pages(h, phys_addrs, phys_addrsCnt,
+ 				       CAP_OP_DMA_DEVICE_WRITE, dma, &i, &used);
+-		if (kr == KERN_RESOURCE_SHORTAGE) {	/* #417 */
++		if (0 && kr == KERN_RESOURCE_SHORTAGE) {
+ 			kr = blk_phys_carried(h, part->start_lba + recnum, total,
+ 					      CAP_OP_DMA_DEVICE_WRITE,
+ 					      phys_addrs, phys_addrsCnt, &i);

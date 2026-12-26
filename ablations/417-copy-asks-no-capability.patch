@@ -1,0 +1,19 @@
+Kind: ablation
+Issue: #417
+Takes out: the check of the capability in the hold that copies a lent page -- one that its owner has withdrawn carries bytes still
+Run: --edu --entry 82 200 -smp 4
+Expect: dma_stop_test: \[15\] into it, its capability revoked: 0x0, not 0x[0-9a-f]+, and [0-9]+ bytes are not what they should be -- WRONG
+
+diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
+index 635bb09a0..85b1a4a0d 100644
+--- a/uros/src/mach_kernel/device/device_master.c
++++ b/uros/src/mach_kernel/device/device_master.c
+@@ -5839,7 +5839,7 @@ ds_master_device_dma_copy_lent(
+ 	}
+ 
+ 	mutex_lock(&device_table_lock);
+-	kr = cap_check_in_kernel(&cap, RESOURCE_DMA_BUFFER, 0, cap.resource_id);
++	kr = KERN_SUCCESS;
+ 	if (kr == KERN_SUCCESS
+ 	    && !claim_still_carries(bdf, (unsigned int)CAP_OP_PCI_DMA_MAP))
+ 		kr = KERN_NO_ACCESS;

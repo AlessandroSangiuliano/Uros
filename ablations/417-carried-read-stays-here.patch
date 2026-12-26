@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #417
+Over: 417-widen-lent-past-the-disks-reach.patch
+Takes out: the copy of what the disk read into the client's pages -- the read is answered with success, and the pages hold what they held
+Run: --entry 14 600 -smp 4
+Expect: cap_test: \[14\] WRONG — ahci[0-9][a-z] refused a request its pages DO cover: kr=0, 4096 bytes, \+1080 holds 0x0 rather than 0xef53
+
+diff --git a/uros/src/servers/block_device_server/block_device.c b/uros/src/servers/block_device_server/block_device.c
+index b2650da2a..5da70383c 100644
+--- a/uros/src/servers/block_device_server/block_device.c
++++ b/uros/src/servers/block_device_server/block_device.c
+@@ -1796,8 +1796,6 @@ blk_phys_carried(struct blk_handle *h, uint32_t lba, unsigned int total,
+ 		if (some != 0)
+ 			(void) vm_deallocate(mach_task_self(), some, got);
+ 	}
+-	if (reads && kr == KERN_SUCCESS)
+-		kr = blk_carry(h, pa, n, op, buf, total, refused);
+ 	(void) vm_deallocate(mach_task_self(), buf, total);
+ 
+ 	if (kr == KERN_SUCCESS) {

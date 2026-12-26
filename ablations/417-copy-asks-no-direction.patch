@@ -1,0 +1,19 @@
+Kind: ablation
+Issue: #417
+Takes out: the direction asked of the capability before a lent page is copied -- a driver that may have its device read the page writes in it
+Run: --edu --entry 82 200 -smp 4
+Expect: dma_stop_test: \[15\] into it, allowed to read it alone: 0x0, not 0x2, and [0-9]+ bytes are not what they should be -- WRONG
+
+diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
+index 635bb09a0..4db2a6d4b 100644
+--- a/uros/src/mach_kernel/device/device_master.c
++++ b/uros/src/mach_kernel/device/device_master.c
+@@ -5857,8 +5857,6 @@ ds_master_device_dma_copy_lent(
+ 		page = dma_region_page(r, paddr - in);
+ 		if (page == r->npages)
+ 			kr = KERN_NO_ACCESS;
+-		else if ((cap.allowed_ops & (uint64_t)op) == 0)
+-			kr = KERN_PROTECTION_FAILURE;
+ 		else if (op == CAP_OP_DMA_DEVICE_WRITE)
+ 			memcpy((char *)r->kva + page * PAGE_SIZE + in,
+ 			       (const char *)tmp, bytes);
