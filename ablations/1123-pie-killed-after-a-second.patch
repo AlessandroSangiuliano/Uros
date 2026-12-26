@@ -1,0 +1,21 @@
+Kind: ablation
+Issue: #1123
+Over: 1123-widen-programs-slow.patch
+Takes out: the wait of musl_test [52] for /hello_pie to end by itself -- it is killed a second after its start, whatever it has said by then, as before
+Run: --entry 14 900 -smp 1
+Expect: FAILED: 'hello_pie: started' appeared and 'hello_pie: .* pointers relocated' never did
+
+diff --git a/uros/src/tests/musl_test/musl_test.c b/uros/src/tests/musl_test/musl_test.c
+--- a/uros/src/tests/musl_test/musl_test.c
++++ b/uros/src/tests/musl_test/musl_test.c
+@@ -975,7 +975,9 @@ arm_program_no_libc(int arm, const char
+ 		fork_refused(arm, errno);
+ 		return;
+ 	}
+-	ended = ended_by_itself(pid, &status);
++	(void)sleep(1);
++	(void)kill(pid, SIGKILL);
++	ended = waitpid(pid, &status, 0) == pid;
+ 	verdict(arm, ended && WIFSIGNALED(status), "%s %s, status %#x", path,
+ 		ended ? "ended by itself" : "had not ended in 30 s",
+ 		(unsigned)status);

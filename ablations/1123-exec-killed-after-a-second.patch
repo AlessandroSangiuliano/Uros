@@ -1,0 +1,21 @@
+Kind: ablation
+Issue: #1123
+Over: 1123-widen-programs-slow.patch
+Takes out: the wait of musl_test [15] for /hello_exec to end by itself -- it is killed a second after its start, whatever it has said by then, as before
+Run: --entry 14 900 -smp 1
+Expect: FAILED: 'hello_exec: hello from exec_server' appeared and 'hello_exec: AUXV AT_PAGESZ .*' never did
+
+diff --git a/uros/src/tests/musl_test/musl_test.c b/uros/src/tests/musl_test/musl_test.c
+--- a/uros/src/tests/musl_test/musl_test.c
++++ b/uros/src/tests/musl_test/musl_test.c
+@@ -996,7 +996,9 @@ arm_hello_exec(void)
+ 		fork_refused(15, errno);
+ 		return;
+ 	}
+-	ended = ended_by_itself(pid, &status);
++	(void)sleep(1);
++	(void)kill(pid, SIGKILL);
++	ended = waitpid(pid, &status, 0) == pid;
+ 
+ 	pid = start_program(path, "wait");
+ 	if (pid < 0) {
