@@ -1413,6 +1413,7 @@ judge() {	# entry verdict log-of-the-harness full-log accelerator -smp
 		grep -aqE "dma_stop_test: \[9\] a page lent to the device, freed by its owner .*(nobody's until this task had said that the device was done with it, and then this task's|: 0 bytes of what it wrote there changed)" "$f" &&
 		grep -aqE 'dma_stop_test: \[11\] [0-9]+ pages lent to the device and let go of, ' "$f" &&
 		grep -aqE 'dma_stop_test: \[14\] a list of [0-9]+ pages for a device that reaches 0x[0-9a-f]+: 0x0, and 0 of them lie past it' "$f" &&
+		grep -aqE 'dma_stop_test: \[15\] a page lent to a device that reaches 0x[0-9a-f]+, past it: carried for the device both ways, and ([0-9]+) of \1 asks answered as they should be$' "$f" &&
 		grep -aqE "dma_stop_test: \[2\] its driver's capability revoked with a page under way, in [0-9]+ ms \(0x0\): 0 bytes came after that" "$f" &&
 		grep -aqE 'dma_stop_test: \[3\] its driver dead with a page under way into a buffer lent to it, in [0-9]+ ms: 0 bytes came after that' "$f" &&
 		{ unasked=$(grep -aoE 'dma_stop_test: \[[0-9]+\] NOT ASKED' "$f" | grep -oE '\[[0-9]+\]' | tr '\n' ' ')

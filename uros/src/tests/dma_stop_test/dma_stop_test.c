@@ -59,7 +59,11 @@
  * And of how far a device reaches (#417):
  *
  *  [14] a list of pages asked for a device that was said to reach less than
- *       the machine has lies below that, every page of it.
+ *       the machine has lies below that, every page of it;
+ *  [15] a page lent to it that lies past that is refused it, and the kernel
+ *       carries its bytes to and from this task's memory instead: as far as the
+ *       capability allows, within the page, and no more once the capability is
+ *       revoked or the page freed.
  *
  * But for [11] this task looks for the page among those the kernel gives out,
  * while the device writes in it and again when it may be had, and it has to be
@@ -1399,6 +1403,109 @@ list_within_its_reach(void)
 	(void) cap_revoke(tok.cap_id);
 }
 
+/*
+ * [15].  Each ask of the kernel with the answer it should have, and after each
+ * the page as it should be: `holds' is whose bytes.
+ */
+struct carried {
+	const char	*what;
+	kern_return_t	kr, want;
+	unsigned int	changed;
+};
+
+static void
+carried_for_it(natural_t confined)
+{
+	static uint8_t		mine[PAGE];
+	struct carried		c[10];
+	struct uros_cap		tok, both, reads;
+	struct buffer		b;
+	vm_address_t		to = 0;
+	natural_t		was;
+	kern_return_t		kr;
+	unsigned int		n = 0, i, wrong = 0;
+
+#define ASK(what_, op_, tok_, pa_, buf_, bytes_, want_, holds_)		\
+	(c[n].what = (what_), c[n].want = (want_),			\
+	 c[n].kr = device_dma_copy_lent(master, edu, (pa_), (op_),	\
+					(char *)(tok_), sizeof(*(tok_)),	\
+					(vm_address_t)(buf_), (bytes_)),	\
+	 c[n].changed = not_by(b.va, (holds_)), n++)
+
+	kr = pages_for(DEVICE_DMA_NO_BDF, 1, &b, NULL);
+	if (kr == KERN_SUCCESS)
+		kr = cap_request(RESOURCE_DMA_BUFFER, b.region,
+				 CAP_OP_DMA_DEVICE_READ
+				 | CAP_OP_DMA_DEVICE_WRITE, 0, &both);
+	if (kr == KERN_SUCCESS)
+		kr = cap_request(RESOURCE_DMA_BUFFER, b.region,
+				 CAP_OP_DMA_DEVICE_READ, 0, &reads);
+	if (kr == KERN_SUCCESS)
+		kr = take_the_edu(&tok, &was);
+	if (kr == KERN_SUCCESS)
+		kr = device_dma_reach(master, edu, (vm_address_t)b.at - 1);
+	if (kr != KERN_SUCCESS) {
+		arm(0);
+		printf("dma_stop_test: [15] no page to lend, or no device to lend "
+		       "it to: 0x%x -- WRONG\n", kr);
+		return;
+	}
+
+	fill(b.va, AGAIN);
+	fill(mine, MINE);
+	/* What an engine translates has an address below the reach all the same. */
+	c[n].what = "the page asked for as it lies";
+	c[n].want = confined == DEVICE_DMA_UNCONFINED ? KERN_RESOURCE_SHORTAGE
+						      : KERN_SUCCESS;
+	c[n].kr = device_dma_map_foreign_op(master, edu, b.at,
+					    CAP_OP_DMA_DEVICE_WRITE,
+					    (char *)&both, sizeof(both), &to);
+	c[n++].changed = 0;
+	ASK("into it", CAP_OP_DMA_DEVICE_WRITE, &both, b.at, mine, PAGE,
+	    KERN_SUCCESS, MINE);
+	fill(b.va, AGAIN);
+	ASK("into it, allowed to read it alone", CAP_OP_DMA_DEVICE_WRITE, &reads,
+	    b.at, mine, PAGE, KERN_PROTECTION_FAILURE, AGAIN);
+	ASK("nothing, asked of a page past its end", CAP_OP_DMA_DEVICE_WRITE,
+	    &both, b.at + PAGE, mine, 0, KERN_NO_ACCESS, AGAIN);
+	ASK("into it, over its end", CAP_OP_DMA_DEVICE_WRITE, &both, b.at + 8,
+	    mine, PAGE, KERN_INVALID_ARGUMENT, AGAIN);
+	ASK("into it, from memory that this task has not",
+	    CAP_OP_DMA_DEVICE_WRITE, &both, b.at, 8, PAGE,
+	    KERN_INVALID_ARGUMENT, AGAIN);
+	ASK("out of it", CAP_OP_DMA_DEVICE_READ, &both, b.at, mine, PAGE,
+	    KERN_SUCCESS, AGAIN);
+	c[n - 1].changed += not_by(mine, AGAIN);
+	fill(mine, MINE);
+	(void) cap_revoke(both.cap_id);
+	ASK("into it, its capability revoked", CAP_OP_DMA_DEVICE_WRITE, &both,
+	    b.at, mine, PAGE, CAP_ERR_REVOKED, AGAIN);
+	kr = give_back(&b);
+	c[n].what = "out of it, freed";
+	c[n].want = KERN_INVALID_ADDRESS;
+	c[n].kr = device_dma_copy_lent(master, edu, b.at, CAP_OP_DMA_DEVICE_READ,
+				       (char *)&reads, sizeof(reads),
+				       (vm_address_t)mine, PAGE);
+	c[n++].changed = not_by(mine, MINE);
+#undef ASK
+
+	for (i = 0; i < n; i++)
+		if (c[i].kr != c[i].want || c[i].changed != 0) {
+			printf("dma_stop_test: [15] %s: 0x%x, not 0x%x, and %u "
+			       "bytes are not what they should be -- WRONG\n",
+			       c[i].what, c[i].kr, c[i].want, c[i].changed);
+			wrong++;
+		}
+	arm(wrong == 0);
+	printf("dma_stop_test: [15] a page lent to a device that reaches 0x%llx, "
+	       "past it: carried for the device both ways, and %u of %u asks "
+	       "answered as they should be%s\n",
+	       (unsigned long long)b.at - 1, n - wrong, n,
+	       wrong == 0 ? "" : " -- WRONG");
+	(void) cap_revoke(reads.cap_id);
+	(void) cap_revoke(tok.cap_id);
+}
+
 static int
 check(void)
 {
@@ -1433,6 +1540,7 @@ check(void)
 		asked_without_trust(confined, &last);
 		lent_pages(confined);
 		list_within_its_reach();
+		carried_for_it(confined);
 		nothing_kept(had);
 	}
 	printf("dma_stop_test: %d of %d arms passed%s\n", passed, asked,
