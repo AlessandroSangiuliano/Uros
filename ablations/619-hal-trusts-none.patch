@@ -1,7 +1,7 @@
 Kind: ablation
 Issue: #619
 Takes out: the permission, from the HAL's line of policy -- what the HAL asks for its drivers is cut to the line, and on a machine without an engine none has its device
-Run: --testdev --edu --entry 68 400 -smp 4
+Run: --testdev --edu --entry 68 400 -smp 4 -machine q35
 Expect: edu_probe@[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]: the claim on .* was refused
 
 diff --git a/uros/src/servers/hal_server/hal_server.manifest b/uros/src/servers/hal_server/hal_server.manifest
