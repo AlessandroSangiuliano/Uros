@@ -7900,20 +7900,36 @@ a_futex_waits_as_long_as_told(void)
  * and woke them after dropping it, so a wake could land on the next owner of
  * a slot whose owner had left on its timeout meanwhile: a wait on a word
  * nobody changed answered KERN_SUCCESS -- [30]'s WRONG, once in a campaign.
- * Here one thread takes a slot and leaves it on its timeout over and over, a
- * second wakes its word without changing it, and this thread waits
- * FX_ROUNDS times on a word nobody touches: every wait must time out.  On one
- * processor the three cannot meet in that window, and the arm asks nothing
- * it can fail; ablations/924-widen-late-wake.patch holds each wake 20 ms
- * after its slot is chosen, where only the lock decides whether it can still
- * reach a new owner.
+ * Here one thread takes a slot and leaves it, a second wakes its word without
+ * changing it, over and over, and this thread waits FX_ROUNDS times on a word
+ * nobody touches: every wait must time out.  On one processor the three cannot
+ * meet in that window, and the arm asks nothing it can fail;
+ * ablations/924-widen-late-wake.patch holds each wake 20 ms after its slot is
+ * chosen, where only the lock decides whether it can still reach a new owner.
+ *
+ * The two waits go by turns (#1029), one with the other out of the table, so
+ * that the slot's next owner is this thread: the lowest that is free is given,
+ * and it is the one just left.  Each waited on its own before, and since #1025,
+ * when a wait of 1 ms began to last 1 ms, the slot's next owner was its last one
+ * again, 24 of 25 times: the late wake was for the thread it found, and the arm
+ * saw the defect in 6 boots of 16 under KVM.  This thread's wait is longer than
+ * the 20 ms the widen holds a wake for.  A turn that is late loses that round.
  */
-#define FX_ROUNDS	60
-#define FX_WAIT_MS	15
+#define FX_ROUNDS	20
+#define FX_WAIT_MS	50
+
+enum { FX_OWNER, FX_QUIET };			/* whose turn it is */
 
 static unsigned int		fx_owner_word, fx_quiet_word;
-static volatile int		fx_stop;
+static volatile int		fx_stop, fx_turn;
 static volatile unsigned int	fx_owner_waits, fx_wakes;
+
+static void
+fx_until_turn(int who)
+{
+    while (fx_turn != who && !fx_stop)
+        (void)thread_switch(MACH_PORT_NULL, SWITCH_OPTION_WAIT, 1);
+}
 
 static void *
 fx_owner(void *arg)
@@ -7924,10 +7940,14 @@ fx_owner(void *arg)
     (void)arg;
     v.uaddr = &fx_owner_word;
     v.val = 0;
-    while (!fx_stop) {
-        /* #1009: the shortest wait, then gone: two ticks since 963ca2cc */
+    for (;;) {
+        fx_until_turn(FX_OWNER);
+        if (fx_stop)
+            break;
+        /* The shortest wait, then gone: 1 ms since #1025. */
         (void)urmach_futex_waitv(&v, 1, 1, &woken);
         fx_owner_waits++;
+        fx_turn = FX_QUIET;
     }
     return NULL;
 }
@@ -7958,6 +7978,7 @@ a_waitv_takes_no_late_wake(void)
     fx_owner_word = 0;
     fx_quiet_word = 0;
     fx_stop = 0;
+    fx_turn = FX_OWNER;
     fx_owner_waits = fx_wakes = 0;
     if (pthread_create(&owner, NULL, fx_owner, NULL) != 0) {
         printf("cap_test: [37] pthread_create FAIL\n");
@@ -7973,6 +7994,8 @@ a_waitv_takes_no_late_wake(void)
     v.uaddr = &fx_quiet_word;
     v.val = 0;
     for (i = 0; i < FX_ROUNDS; i++) {
+        fx_turn = FX_OWNER;
+        fx_until_turn(FX_QUIET);
         kr = urmach_futex_waitv(&v, 1, FX_WAIT_MS, &woken);
         if (kr == KERN_SUCCESS)
             success++;
