@@ -40,6 +40,7 @@ serverstripprefix	proc_;
 import "proc_types.h";
 
 type proc_pid_t       = unsigned    ctype: proc_pid_t;
+type proc_sigset_t    = unsigned32  ctype: proc_sigset_t;     /* #1172 */
 type proc_cmdline_t   = c_string[*:128];
 type proc_entry_t     = struct[36] of unsigned32;     /* 144 bytes */
 type proc_entry_array = pointer_t   ctype: proc_entry_array;
@@ -97,32 +98,36 @@ routine proc_list(
 	out	result		: int);
 
 /*
- * Register a signal_port for a pid (#238 / v0.2.0).  The caller passes
- * a send right; proc_server stores it and uses it on every subsequent
- * proc_kill for that pid (catchable signals) and on SIGCHLD delivery
- * to the parent.  Re-calling replaces the previous port (old send right
- * is deallocated server-side).  v0.2.0 keeps one signal_port per pid;
- * a future pthread_sigmask might want per-thread, but that policy
- * lives in libposix-uros.
+ * A program takes its own signals from here on (#238 / v0.2.0): each waits in
+ * proc_server until the program asks for it with proc_take_signal(), and a
+ * proc_signal_msg_t on signal_port, by the send-once right given here, says
+ * that one has come -- at once, if one was waiting: those that the image
+ * before this one left (proc_exec_handoff()).
+ *
+ * The message is one, and the right is a send-once right, for a message to
+ * one is queued whatever its port holds: proc_server sent each signal as a
+ * message of its own, and waited for room on a port that was full (#1172).
+ *
+ * With MACH_PORT_NULL the program takes none: each that waits, and each that
+ * comes, has its default action, as for one that never asked.
  */
 routine proc_set_signal_port(
 		proc_port	: mach_port_t;
 	in	pid		: proc_pid_t;
-	in	signal_port	: mach_port_t;
+	in	signal_port	: mach_port_make_send_once_t;
 	out	result		: int);
 
 /*
  * Send a signal to a pid (#238 / v0.2.0).
  *   SIGKILL  → task_terminate(target.task_port)         (uncatchable)
  *   SIGSTOP  → task_suspend(target.task_port)           (uncatchable)
- *   SIGCONT  → task_resume(target.task_port)
- *   any other valid signo → mach_msg(proc_signal_msg_t) on
- *                           target.signal_port (PROC_ERR_NO_SIGPORT
- *                           if none registered).
+ *   SIGCONT  → task_resume(target.task_port), and then as any other
+ *   any other valid signo → pending for the target until its program takes
+ *                           it (proc_take_signal()), or, for one that takes
+ *                           none or not yet, its default action.
  *
- * sender_pid is wire-filled server-side with PROC_PID_NONE — v0.2.0
- * doesn't yet authenticate the caller; libposix-uros will pass
- * getpid() once it learns its own pid.  (Reserved for v0.3.0.)
+ * A signal that is pending already is not made pending twice.  Nobody asks
+ * who the caller is.
  */
 routine proc_kill(
 		proc_port	: mach_port_t;
@@ -146,9 +151,7 @@ routine proc_kill(
  *                            == pgrp (excluding zombies).  Returns
  *                            PROC_OK if at least one pid received
  *                            it; n_sent is the count, useful for
- *                            tests.  signo follows proc_kill rules
- *                            (catchable → mach_msg, uncatchable →
- *                            task op).
+ *                            tests.  signo follows proc_kill rules.
  */
 routine proc_setsid(
 		proc_port	: mach_port_t;
@@ -289,6 +292,11 @@ routine proc_shutdown(
  *   old_pid   — the caller's current pid (the one to preserve)
  *   new_task  — the freshly-spawned task that should become old_pid
  *   cmdline   — new command name for /proc
+ *
+ * The signals pending for the process wait for its new image to take its own
+ * (#1200).  A process that has ended, or has been told to, has no image to
+ * give its pid to: PROC_ERR_NOT_FOUND, and new_task is ended.  A stopped one is
+ * stopped in its new image.
  */
 routine proc_exec_handoff(
 		proc_port	: mach_port_t;
@@ -349,8 +357,9 @@ routine proc_wait(
 /*
  * proc_stop(pid, signo) -- stop pid as the default action of a stop signal
  * does (#934).  A program's own signal thread asks this for SIGTSTP,
- * SIGTTIN or SIGTTOU left at SIG_DFL; proc_server suspends the task, once,
- * and records the stop for its parent's WUNTRACED, with signo for WSTOPSIG.
+ * SIGTTIN or SIGTTOU that it took to run its handler, and found at SIG_DFL
+ * by then (proc_take_signal()); proc_server suspends the task, once, and
+ * records the stop for its parent's WUNTRACED, with signo for WSTOPSIG.
  * The caller's thread is suspended with its task, and has the reply when
  * the task is continued.
  */
@@ -358,4 +367,46 @@ routine proc_stop(
 		proc_port	: mach_port_t;
 	in	pid		: proc_pid_t;
 	in	signo		: int;
+	out	result		: int);
+
+/*
+ * proc_take_signal() -- a program's signal thread takes the next signal that
+ * is pending for its process (#1172), the lowest number first.
+ *
+ *   ready     — the signals that some thread of the program has unblocked:
+ *               another stays pending
+ *   caught    — the signals that have a handler
+ *   ignored   — the signals at SIG_IGN
+ *   bell      — a send-once right for the next proc_signal_msg_t, once the
+ *               one before it was used; MACH_PORT_NULL while it was not
+ *
+ *   signo     — a signal in `caught', no longer pending, whose handler the
+ *               caller runs; 0 for none
+ *   child     — with SIGCHLD, the child whose end it says: the first, if
+ *               several ended before it was taken
+ *   pending   — the signals that are pending still
+ *   result    — PROC_OK; PROC_SIGNAL_ENDS; PROC_ERR_NOT_FOUND
+ *
+ * proc_server acts itself on a ready one that is not caught: it drops one that
+ * is ignored, it stops the process for one whose default action that is -- the
+ * caller has its answer when the process is continued -- and for one whose
+ * default action ends the process it records the end, PROC_SIGNAL_ENDS, and
+ * the caller ends its task.  So a signal leaves proc_server as it is acted on,
+ * and an execve(), which stops the signal thread wherever that is, finds here
+ * each that the old image did not act on (#1200).
+ *
+ * With nothing ready it answers what is pending, and with `ready' and
+ * `ignored' both one signal it drops that one, which is what sigpending() and
+ * a sigaction() to SIG_IGN ask.
+ */
+routine proc_take_signal(
+		proc_port	: mach_port_t;
+	in	pid		: proc_pid_t;
+	in	ready		: proc_sigset_t;
+	in	caught		: proc_sigset_t;
+	in	ignored		: proc_sigset_t;
+	in	bell		: mach_port_make_send_once_t;
+	out	signo		: int;
+	out	child		: proc_pid_t;
+	out	pending		: proc_sigset_t;
 	out	result		: int);

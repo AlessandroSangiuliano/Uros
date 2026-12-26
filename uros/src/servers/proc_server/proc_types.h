@@ -118,8 +118,10 @@ typedef struct proc_exit_msg {
 /*
  * Signal numbers — Linux/i386 layout for ease of porting libc later; musl
  * uses the same numbers on i386 and x86-64.  proc_server carries out
- * SIGKILL, SIGSTOP and SIGCONT itself, and the default action of any other
- * for a task that registered no signal port, from proc_sig_default() below.
+ * SIGKILL, SIGSTOP and the continue of SIGCONT itself, and the default action
+ * of any other, from proc_sig_default() below: when it comes, for a task that
+ * registered no signal port, and when the program asks for it, for one that
+ * did (proc_take_signal(), #1172).
  */
 #define PROC_SIGHUP           1
 #define PROC_SIGINT           2
@@ -190,21 +192,24 @@ proc_sig_default(int signo)
     }
 }
 
+/*
+ * A set of signals, bit n - 1 for signal n (#1172): the ones pending for a
+ * process, which proc_server keeps, and the ones that its program blocks,
+ * catches or ignores, which the program says.
+ */
+typedef uint32_t             proc_sigset_t;
+#define PROC_SIGBIT(signo)   ((proc_sigset_t)1 << ((signo) - 1))
+
 #define PROC_SIGNAL_MSGID    3298
 
 /*
- * Wire message proc_server sends on a target's signal_port for
- * catchable signals.  libposix-uros's handler thread receives this
- * and dispatches to sa_handler with sa_mask applied.
- *
- *   signo       — PROC_SIG* number
- *   sender_pid  — pid that issued proc_kill, or the dead child's pid
- *                 for SIGCHLD (so the parent can waitpid that pid)
+ * What proc_server sends on the send-once right that a program gave it with
+ * proc_set_signal_port() or proc_take_signal(): a signal waits.  It does not
+ * say which: the program asks, and is told of every one that has come by then
+ * (#1172).
  */
 typedef struct proc_signal_msg {
     mach_msg_header_t   head;
-    int32_t             signo;
-    proc_pid_t          sender_pid;
     mach_msg_trailer_t  trailer;
 } proc_signal_msg_t;
 
@@ -266,6 +271,10 @@ typedef struct proc_rusage {
  * proc_wait_msg_t.  The other results are PROC_OK (reported now),
  * PROC_ERR_NOT_FOUND (WNOHANG, nothing yet) and PROC_ERR_NO_CHILD. */
 #define PROC_WAIT_QUEUED      1
+
+/* proc_take_signal() recorded the process as ended by a signal, whose default
+ * action that is: its task is its own to end (#1172). */
+#define PROC_SIGNAL_ENDS      2
 
 /* The report proc_wait() sends to a kept notify right.  status is the wait
  * status in Linux's encoding, which musl's W* macros read.  Below the

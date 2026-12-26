@@ -110,10 +110,24 @@ struct pid_entry {
     /* Single subscriber for v0.1.0; v0.x.0 widens to a list. */
     mach_port_t     exit_notify;     /* send-once right, MACH_PORT_NULL if none */
 
-    /* Signal port (v0.2.0 / #238) — send right held by proc_server;
-     * catchable signals are delivered here, and SIGCHLD goes to the
-     * parent's slot when this pid dies. */
-    mach_port_t     signal_port;
+    /*
+     * #1172, #1200: the signals sent to the process that nobody has
+     * acted on yet, one bit each (PROC_SIGBIT()): a second of one that is
+     * here is the first, as POSIX has it of a standard signal.  They wait
+     * here until the program takes them (proc_S_take_signal()), and not in
+     * messages on a port of the process's, which had to have room for them,
+     * and which an execve() left behind with those that were on it.
+     *
+     * A program takes its own, all of them, once it has said so
+     * (proc_S_set_signal_port()): sig_served.  Until then a signal has its
+     * default action as it comes.  sig_bell, a send-once right of the
+     * program's, is told of the next signal, and is then gone until the
+     * program gives another.
+     */
+    proc_sigset_t   sig_pending;
+    uint8_t         sig_served;
+    mach_port_t     sig_bell;
+    proc_pid_t      sig_child;       /* whose end the pending SIGCHLD says */
 
     /* Cached resource accounting (v0.4.0 / #240) — refreshed on
      * proc_getrusage() and on /proc/N/stat reads.  Zombies keep the
@@ -273,21 +287,19 @@ wait_status_locked(const struct pid_entry *e, enum wait_report r)
 /*
  * The report reached its waiter: an exit is reaped (the #378 reap), and a
  * stop or a continue is reported -- unless the wait asked PROC_WAIT_NOWAIT,
- * which leaves the child to be waited for again.  The rights a reaped entry
- * held come back in *sigport and *notify, for the caller to give back with
- * the lock dropped.  Caller holds pid_lock.
+ * which leaves the child to be waited for again.  The right a reaped entry
+ * held comes back in *notify, for the caller to give back with the lock
+ * dropped.  Caller holds pid_lock.
  */
 static void
 wait_consume_locked(struct pid_entry *e, enum wait_report r, int options,
-                    mach_port_t *sigport, mach_port_t *notify)
+                    mach_port_t *notify)
 {
-    *sigport = MACH_PORT_NULL;
     *notify = MACH_PORT_NULL;
     if (options & PROC_WAIT_NOWAIT)
         return;
     switch (r) {
     case REPORT_EXIT:
-        *sigport = e->signal_port;
         *notify = e->exit_notify;
         memset(e, 0, sizeof(*e));
         break;
@@ -344,7 +356,7 @@ wait_poke(proc_pid_t pid)
         enum wait_report r = REPORT_NONE;
         proc_pid_t parent, pgrp = 0;
         proc_rusage_t usage;
-        mach_port_t notify, sigport, old_notify;
+        mach_port_t notify, old_notify;
         int32_t status;
         int options, i;
 
@@ -383,13 +395,10 @@ wait_poke(proc_pid_t pid)
 
         pthread_mutex_lock(&pid_lock);
         e = find_by_pid_locked(pid);
-        sigport = MACH_PORT_NULL;
         old_notify = MACH_PORT_NULL;
         if (e != NULL)
-            wait_consume_locked(e, r, options, &sigport, &old_notify);
+            wait_consume_locked(e, r, options, &old_notify);
         pthread_mutex_unlock(&pid_lock);
-        if (sigport != MACH_PORT_NULL)
-            (void)mach_port_deallocate(mach_task_self(), sigport);
         if (old_notify != MACH_PORT_NULL)
             (void)mach_port_deallocate(mach_task_self(), old_notify);
         if (!(options & PROC_WAIT_NOWAIT))
@@ -449,6 +458,7 @@ stop_task(proc_pid_t pid, int signo)
     e = find_by_pid_locked(pid);
     if (e != NULL && e->task_port == task) {
         e->stopped = 1;
+        e->sig_pending &= ~PROC_SIGBIT(PROC_SIGCONT);
         e->stop_signal = (uint8_t)signo;
         e->stop_unreported = 1;
         e->cont_unreported = 0;
@@ -458,15 +468,21 @@ stop_task(proc_pid_t pid, int signo)
     return PROC_OK;
 }
 
+/* The stop signals that a process may catch or block. */
+#define SIGS_STOP   (PROC_SIGBIT(PROC_SIGTSTP) | PROC_SIGBIT(PROC_SIGTTIN) | \
+                     PROC_SIGBIT(PROC_SIGTTOU))
+
 /* `e' is being resumed by SIGCONT: no longer stopped, and if it was, its
  * continue is unreported, for its parent's WCONTINUED.  Returns whether it
- * was stopped.  Caller holds pid_lock, and resumes the task and calls
- * wait_poke() with it dropped. */
+ * was stopped.  A stop signal that waits for it goes: the process would stop
+ * again on one sent before its continue.  Caller holds pid_lock, and resumes
+ * the task and calls wait_poke() with it dropped. */
 static int
 mark_continued_locked(struct pid_entry *e)
 {
     if (!e->stopped)
         return 0;
+    e->sig_pending &= ~SIGS_STOP;
     e->stopped = 0;
     e->stop_unreported = 0;
     e->cont_unreported = 1;
@@ -502,6 +518,7 @@ is_a_full_task_port(mach_port_t port)
 }
 
 static void process_ended(proc_pid_t ended);
+static void settle_signals(proc_pid_t pid);
 
 /*
  * Ask the kernel to say when `task', the process `pid's, dies.  One that died
@@ -627,7 +644,9 @@ proc_S_register(
     e->exit_code  = 0;
     e->exit_declared = 0;
     e->exit_notify = MACH_PORT_NULL;
-    e->signal_port = MACH_PORT_NULL;
+    e->sig_pending = 0;
+    e->sig_served  = 0;
+    e->sig_bell    = MACH_PORT_NULL;
     memset(&e->last_rusage, 0, sizeof(e->last_rusage));
     e->stat_handle_in_use = 0;
     (void)strncpy(e->cmdline, cmdline, sizeof(e->cmdline) - 1);
@@ -670,7 +689,7 @@ proc_S_exec_handoff(
 {
     struct pid_entry *e;
     mach_port_t old_port = MACH_PORT_NULL;
-    mach_port_t old_sigport = MACH_PORT_NULL;
+    mach_port_t old_bell = MACH_PORT_NULL;
     int stopped;
 
     (void)server_port;
@@ -709,23 +728,20 @@ proc_S_exec_handoff(
     e->state      = PROC_STATE_RUNNING;
     /*
      * POSIX: execve resets every caught signal to its default disposition,
-     * because the handlers live in the image being replaced.  Concretely the
-     * port registered here belongs to the pre-exec image (typically the
-     * forked child, still running the parent's image when libposix
-     * registered it), and its receive right dies with that image.  Leaving
-     * it named here means the next kill(2) posts into a dead end and has to
-     * discover the breakage the hard way; dropping it now makes the very
-     * next signal take the default disposition directly (#398).
+     * because the handlers live in the image being replaced, and keeps the
+     * signals pending.  The old image, whose port the bell rings on, takes no
+     * more of them (#398): each that it did not act on is here still, for the
+     * new one (#1200).
      */
-    old_sigport    = e->signal_port;
-    e->signal_port = MACH_PORT_NULL;
+    old_bell       = e->sig_bell;
+    e->sig_bell    = MACH_PORT_NULL;
+    e->sig_served  = 0;
     (void)strncpy(e->cmdline, cmdline, sizeof(e->cmdline) - 1);
     e->cmdline[sizeof(e->cmdline) - 1] = '\0';
     pthread_mutex_unlock(&pid_lock);
 
-    /* Same policy as proc_set_signal_port when a port is replaced. */
-    if (old_sigport != MACH_PORT_NULL)
-        (void)mach_port_deallocate(mach_task_self(), old_sigport);
+    if (old_bell != MACH_PORT_NULL)
+        (void)mach_port_deallocate(mach_task_self(), old_bell);
 
     /*
      * #1051: the waits standing for this pid are the old image's, for the
@@ -777,7 +793,6 @@ proc_S_subscribe_exit(
     struct pid_entry *e;
     int fire_now = 0;
     int32_t code = 0;
-    mach_port_t reaped_sigport = MACH_PORT_NULL;
 
     (void)server_port;
 
@@ -796,12 +811,10 @@ proc_S_subscribe_exit(
         /*
          * #378: the caller is reaping this zombie now, so release its
          * pid-table slot — otherwise the fixed-size table (PROC_MAX_TASKS)
-         * leaks one entry per process ever run.  task_port was already
-         * dropped when the dead-name notification deallocated it; only
-         * signal_port may still hold a (now dead-name) send right, freed
-         * below the lock.  memset clears in_use so the allocator reuses it.
+         * leaks one entry per process ever run.  The rights it held went as
+         * the process ended (process_ended()).  memset clears in_use so the
+         * allocator reuses it.
          */
-        reaped_sigport = e->signal_port;
         memset(e, 0, sizeof(*e));
     } else {
         /* Replace any previous waiter (v0.1.0 single-slot). */
@@ -824,9 +837,6 @@ proc_S_subscribe_exit(
         e->exit_notify = notify;
     }
     pthread_mutex_unlock(&pid_lock);
-
-    if (reaped_sigport != MACH_PORT_NULL)
-        (void)mach_port_deallocate(mach_task_self(), reaped_sigport);
 
     if (fire_now)
         fire_exit_notify(notify, pid, code);
@@ -863,7 +873,7 @@ proc_S_reap_zombie(
     pthread_mutex_lock(&pid_lock);
     for (i = 0; i < PROC_MAX_TASKS; i++) {
         struct pid_entry *e = &pid_table[i];
-        mach_port_t reaped_sigport, reaped_notify;
+        mach_port_t reaped_notify;
 
         if (!e->in_use || e->ppid != parent_pid)
             continue;
@@ -873,17 +883,12 @@ proc_S_reap_zombie(
 
         *pid_out       = e->pid;
         *exit_code_out = e->exit_code;
-        /* #378-style reap: task_port was already dropped by the
-         * dead-name notification; only signal_port (and a stale
-         * exit_notify, defensively) may still hold rights — freed
-         * below the lock. */
-        reaped_sigport = e->signal_port;
+        /* #378-style reap: its rights went as the process ended, all but a
+         * stale exit_notify, defensively — freed below the lock. */
         reaped_notify  = e->exit_notify;
         memset(e, 0, sizeof(*e));
         pthread_mutex_unlock(&pid_lock);
 
-        if (reaped_sigport != MACH_PORT_NULL)
-            (void)mach_port_deallocate(mach_task_self(), reaped_sigport);
         if (reaped_notify != MACH_PORT_NULL)
             (void)mach_port_deallocate(mach_task_self(), reaped_notify);
         *result = PROC_OK;
@@ -920,7 +925,7 @@ proc_S_wait(
                      PROC_WAIT_CONTINUED;
     struct pid_entry *p, *e, *found = NULL;
     enum wait_report r = REPORT_NONE;
-    mach_port_t sigport = MACH_PORT_NULL, old_notify = MACH_PORT_NULL;
+    mach_port_t old_notify = MACH_PORT_NULL;
     proc_pid_t pgrp = 0;
     int children = 0, i;
 
@@ -949,7 +954,7 @@ proc_S_wait(
             *pid_out = found->pid;
             *status_out = wait_status_locked(found, r);
             *usage_out = found->last_rusage;
-            wait_consume_locked(found, r, options, &sigport, &old_notify);
+            wait_consume_locked(found, r, options, &old_notify);
             *result = PROC_OK;
         } else if (children == 0) {
             *result = PROC_ERR_NO_CHILD;
@@ -977,8 +982,6 @@ proc_S_wait(
 
     if (notify != MACH_PORT_NULL)
         (void)mach_port_deallocate(mach_task_self(), notify);
-    if (sigport != MACH_PORT_NULL)
-        (void)mach_port_deallocate(mach_task_self(), sigport);
     if (old_notify != MACH_PORT_NULL)
         (void)mach_port_deallocate(mach_task_self(), old_notify);
     return KERN_SUCCESS;
@@ -1063,28 +1066,27 @@ proc_S_list(
 /* ------------------------------------------------------------------ */
 
 /*
- * Send proc_signal_msg_t to a signal_port.  COPY_SEND so the server
- * keeps the right for subsequent kills.  Returns the mach_msg kr —
- * caller decides whether to clear the slot on dead-name errors.
+ * Tell a program, by the send-once right that it gave, that a signal waits for
+ * it.  A message to such a right is queued whatever its port holds, so this
+ * never waits (#1172).  A signal was a message of its own on the port, by a
+ * send right: once the port was full this server's one thread waited for room
+ * on it, and every fork, kill and wait in the system with it, for a process
+ * that was stopped and could take nothing.
  */
 static kern_return_t
-send_signal_msg(mach_port_t sigport, int signo, proc_pid_t sender)
+send_bell(mach_port_t bell)
 {
     proc_signal_msg_t msg;
 
     memset(&msg, 0, sizeof(msg));
-    msg.head.msgh_bits        = MACH_MSGH_BITS(MACH_MSG_TYPE_COPY_SEND, 0);
+    msg.head.msgh_bits        = MACH_MSGH_BITS(MACH_MSG_TYPE_MOVE_SEND_ONCE, 0);
     msg.head.msgh_size        = sizeof(msg) - sizeof(mach_msg_trailer_t);
-    msg.head.msgh_remote_port = sigport;
+    msg.head.msgh_remote_port = bell;
     msg.head.msgh_local_port  = MACH_PORT_NULL;
     msg.head.msgh_id          = PROC_SIGNAL_MSGID;
-    msg.signo                 = signo;
-    msg.sender_pid            = sender;
 
-    return mach_msg(&msg.head, MACH_SEND_MSG,
-                    sizeof(msg) - sizeof(mach_msg_trailer_t),
-                    0, MACH_PORT_NULL,
-                    MACH_MSG_TIMEOUT_NONE, MACH_PORT_NULL);
+    return mach_msg(&msg.head, MACH_SEND_MSG | MACH_SEND_TIMEOUT,
+                    msg.head.msgh_size, 0, MACH_PORT_NULL, 0, MACH_PORT_NULL);
 }
 
 static int
@@ -1093,18 +1095,30 @@ signo_valid(int signo)
     return signo > 0 && signo < PROC_NSIG;
 }
 
+/* Signal `signo' ends the process of `e': the first end recorded stands.
+ * Caller holds pid_lock. */
+static void
+record_signal_end_locked(struct pid_entry *e, int signo)
+{
+    if (e->exit_declared)
+        return;
+    e->exit_code = 128 + signo;
+    e->end_signal = (uint8_t)signo;         /* #934: a death, not an exit */
+    e->exit_declared = 1;
+}
+
 /*
  * Terminate `task' because signal `signo' ended it, and say so where waitpid
  * will read it (#580).
  *
  * 🔴 THE ONLY PLACE proc_server ENDS A TASK FOR A SIGNAL.  An exit_code of
  * 128 + N is libposix's "killed by signal N" (encode_status, posix_wait.c).
- * For a signal the task handles itself, the task writes it on its way out
- * (signals.c: exit_group(128 + signo)).  For SIGKILL, and for a default
- * action carried out here because the task registered no handler, the task
- * writes nothing -- it is being terminated, not exiting -- and every caller
- * of task_terminate() below used to leave the code at 0.  waitpid then said
- * "exited normally with 0" about a process that was killed.
+ * For SIGKILL, and for a default action carried out here because the program
+ * takes no signals of its own, the task writes nothing -- it is being
+ * terminated, not exiting -- and every caller of task_terminate() below used
+ * to leave the code at 0.  waitpid then said "exited normally with 0" about a
+ * process that was killed.  A program that takes its own ends its own task,
+ * and the signal is recorded as it takes it (proc_S_take_signal(), #1172).
  *
  * ⚠️ The first terminal event wins, as on Linux: a process that already
  * declared its code is exiting, and a kill that lands during its exit does
@@ -1117,11 +1131,8 @@ terminate_for_signal(proc_pid_t pid, int signo, mach_port_t task)
 
     pthread_mutex_lock(&pid_lock);
     e = find_by_pid_locked(pid);
-    if (e != NULL && e->task_port == task && !e->exit_declared) {
-        e->exit_code = 128 + signo;
-        e->end_signal = (uint8_t)signo;     /* #934: a death, not an exit */
-        e->exit_declared = 1;
-    }
+    if (e != NULL && e->task_port == task)
+        record_signal_end_locked(e, signo);
     pthread_mutex_unlock(&pid_lock);
     /* #934: its usage while it can still be asked, for wait4()'s rusage. */
     refresh_rusage_for_pid(pid);
@@ -1130,11 +1141,10 @@ terminate_for_signal(proc_pid_t pid, int signo, mach_port_t task)
 
 /*
  * Carry out a signal's default disposition on the target's task port, for
- * a pid that has no usable signal_port (no libposix signal thread).  POSIX
+ * a pid whose program takes no signals of its own, or not yet.  POSIX
  * still has the default action take effect, and proc_server takes it here,
- * as it does for the uncatchable SIGKILL and SIGSTOP (#398).  SIGKILL,
- * SIGSTOP and SIGCONT never come here: they are handled before the
- * signal_port lookup.  Returns the PROC_* result code.
+ * as it does for the uncatchable SIGKILL and SIGSTOP (#398), which never come
+ * here.  Returns the PROC_* result code.
  *
  * #953: the default is proc_sig_default()'s, libposix-uros's answer for a
  * program that has a signal thread too.  The list that was here ended the
@@ -1161,6 +1171,113 @@ apply_default_disposition(proc_pid_t pid, int signo, mach_port_t task)
     }
 }
 
+/*
+ * The signals pending for a process whose program takes none have their default
+ * action, the lowest number first, until one ends the process.
+ */
+static void
+settle_signals(proc_pid_t pid)
+{
+    for (;;) {
+        struct pid_entry *e;
+        proc_sigset_t due = 0;
+        mach_port_t task = MACH_PORT_NULL;
+        int signo = 0;
+
+        pthread_mutex_lock(&pid_lock);
+        e = find_by_pid_locked(pid);
+        if (e != NULL && e->state != PROC_STATE_ZOMBIE && !e->sig_served &&
+            !e->exit_declared)
+            due = e->sig_pending;
+        if (due != 0) {
+            signo = __builtin_ctz(due) + 1;
+            e->sig_pending &= ~PROC_SIGBIT(signo);
+            task = e->task_port;
+        }
+        pthread_mutex_unlock(&pid_lock);
+        if (signo == 0)
+            return;
+        (void)apply_default_disposition(pid, signo, task);
+    }
+}
+
+/*
+ * Tell `pid's program, which `task' runs, of a signal by `bell', which left
+ * its entry.  A program whose port is gone takes no signals any more, and
+ * proc_server acts on them from here on (#398).  A bell that the kernel had no
+ * memory to ring now is good for the next signal, which will find this one
+ * waiting too.  An image that has taken the pid since has a bell of its own.
+ */
+static void
+ring_for(proc_pid_t pid, mach_port_t task, mach_port_t bell)
+{
+    kern_return_t kr = send_bell(bell);
+    struct pid_entry *e;
+    int gone = 0;
+
+    if (kr == MACH_MSG_SUCCESS)
+        return;
+    pthread_mutex_lock(&pid_lock);
+    e = find_by_pid_locked(pid);
+    if (e != NULL && e->task_port != task)
+        e = NULL;
+    if (e != NULL && kr == MACH_SEND_INVALID_DEST) {
+        e->sig_served = 0;
+        gone = 1;
+    } else if (e != NULL && e->sig_bell == MACH_PORT_NULL) {
+        e->sig_bell = bell;
+        bell = MACH_PORT_NULL;
+    }
+    pthread_mutex_unlock(&pid_lock);
+    if (bell != MACH_PORT_NULL)
+        (void)mach_port_deallocate(mach_task_self(), bell);
+    if (gone)
+        settle_signals(pid);
+}
+
+/*
+ * Signal `signo', one that a process may catch, is sent to `pid'; for a
+ * SIGCHLD, `child' is the one that ended.  It waits for the process's program
+ * if that takes its own signals; if not, it has its default action here.
+ * Returns PROC_OK or a PROC_ERR_*.
+ */
+static int
+signal_process(proc_pid_t pid, int signo, proc_pid_t child)
+{
+    const proc_sigset_t bit = PROC_SIGBIT(signo);
+    mach_port_t task, bell = MACH_PORT_NULL;
+    struct pid_entry *e;
+
+    pthread_mutex_lock(&pid_lock);
+    e = find_by_pid_locked(pid);
+    if (e == NULL || e->state == PROC_STATE_ZOMBIE) {
+        pthread_mutex_unlock(&pid_lock);
+        return PROC_ERR_NOT_FOUND;
+    }
+    task = e->task_port;
+    /* POSIX: a stop signal and a SIGCONT each discard the other. */
+    if (bit & SIGS_STOP)
+        e->sig_pending &= ~PROC_SIGBIT(PROC_SIGCONT);
+    else if (signo == PROC_SIGCONT)
+        e->sig_pending &= ~SIGS_STOP;
+    if (!e->sig_served) {
+        pthread_mutex_unlock(&pid_lock);
+        return apply_default_disposition(pid, signo, task);
+    }
+    if (!(e->sig_pending & bit)) {
+        e->sig_pending |= bit;
+        if (signo == PROC_SIGCHLD)
+            e->sig_child = child;
+        bell = e->sig_bell;
+        e->sig_bell = MACH_PORT_NULL;
+    }
+    pthread_mutex_unlock(&pid_lock);
+    if (bell != MACH_PORT_NULL)
+        ring_for(pid, task, bell);
+    return PROC_OK;
+}
+
+/* proc.defs: from here on the program takes its own signals, or none. */
 kern_return_t
 proc_S_set_signal_port(
     mach_port_t                 server_port,
@@ -1169,27 +1286,118 @@ proc_S_set_signal_port(
     int                         *result)
 {
     struct pid_entry *e;
-    mach_port_t old = MACH_PORT_NULL;
+    mach_port_t task, old = MACH_PORT_NULL;
+    int served = MACH_PORT_VALID(signal_port);
 
     (void)server_port;
 
     pthread_mutex_lock(&pid_lock);
     e = find_by_pid_locked(pid);
-    if (!e) {
+    if (e == NULL || e->state == PROC_STATE_ZOMBIE) {
         pthread_mutex_unlock(&pid_lock);
-        if (signal_port != MACH_PORT_NULL)
+        if (served)
             (void)mach_port_deallocate(mach_task_self(), signal_port);
         *result = PROC_ERR_NOT_FOUND;
         return KERN_SUCCESS;
     }
-    old = e->signal_port;
-    e->signal_port = signal_port;
+    task = e->task_port;
+    old = e->sig_bell;
+    e->sig_bell = MACH_PORT_NULL;
+    e->sig_served = served;
+    if (served && e->sig_pending == 0) {
+        e->sig_bell = signal_port;
+        signal_port = MACH_PORT_NULL;
+    }
     pthread_mutex_unlock(&pid_lock);
 
     if (old != MACH_PORT_NULL)
         (void)mach_port_deallocate(mach_task_self(), old);
+    if (!served)
+        settle_signals(pid);
+    else if (signal_port != MACH_PORT_NULL)
+        ring_for(pid, task, signal_port);
 
     *result = PROC_OK;
+    return KERN_SUCCESS;
+}
+
+/*
+ * proc.defs: the next signal pending for `pid' that some thread of its program
+ * has unblocked.  One that is not caught is acted on here, and the next one
+ * looked for, until one is the program's to run a handler for, or stops the
+ * process, or ends it.
+ */
+kern_return_t
+proc_S_take_signal(
+    mach_port_t                 server_port,
+    proc_pid_t                  pid,
+    proc_sigset_t               ready,
+    proc_sigset_t               caught,
+    proc_sigset_t               ignored,
+    mach_port_t                 bell,
+    int                         *signo,
+    proc_pid_t                  *child,
+    proc_sigset_t               *pending,
+    int                         *result)
+{
+    struct pid_entry *e;
+    mach_port_t old = MACH_PORT_NULL;
+    proc_sigset_t now;
+    int stop = 0;
+
+    (void)server_port;
+    *signo   = 0;
+    *child   = PROC_PID_NONE;
+    *pending = 0;
+
+    pthread_mutex_lock(&pid_lock);
+    e = find_by_pid_locked(pid);
+    if (e == NULL || e->state == PROC_STATE_ZOMBIE) {
+        pthread_mutex_unlock(&pid_lock);
+        if (MACH_PORT_VALID(bell))
+            (void)mach_port_deallocate(mach_task_self(), bell);
+        *result = PROC_ERR_NOT_FOUND;
+        return KERN_SUCCESS;
+    }
+    if (MACH_PORT_VALID(bell)) {
+        old = e->sig_bell;
+        e->sig_bell = bell;
+    }
+    *result = PROC_OK;
+    while (*signo == 0 && stop == 0 && *result == PROC_OK &&
+           (now = e->sig_pending & ready) != 0) {
+        int s = __builtin_ctz(now) + 1;
+
+        e->sig_pending &= ~PROC_SIGBIT(s);
+        if (caught & PROC_SIGBIT(s)) {
+            *signo = s;
+            if (s == PROC_SIGCHLD)
+                *child = e->sig_child;
+        } else if (!(ignored & PROC_SIGBIT(s))) {
+            switch (proc_sig_default(s)) {
+            case PROC_SIG_DFL_TERM:
+                record_signal_end_locked(e, s);
+                *result = PROC_SIGNAL_ENDS;
+                break;
+            case PROC_SIG_DFL_STOP:
+                stop = s;
+                break;
+            default:        /* PROC_SIG_DFL_IGN */
+                break;
+            }
+        }
+    }
+    *pending = e->sig_pending;
+    pthread_mutex_unlock(&pid_lock);
+
+    if (old != MACH_PORT_NULL)
+        (void)mach_port_deallocate(mach_task_self(), old);
+    if (*result == PROC_SIGNAL_ENDS)    /* #934: while it can be asked */
+        refresh_rusage_for_pid(pid);
+    /* The caller's thread stops with its task, and has this answer when the
+     * task is continued. */
+    if (stop != 0)
+        (void)stop_task(pid, stop);
     return KERN_SUCCESS;
 }
 
@@ -1202,7 +1410,6 @@ proc_S_kill(
 {
     struct pid_entry *e;
     mach_port_t task = MACH_PORT_NULL;
-    mach_port_t sigport = MACH_PORT_NULL;
     kern_return_t kr;
 
     (void)server_port;
@@ -1233,8 +1440,9 @@ proc_S_kill(
      * SIGCONT is special: durably continue the whole stopped process
      * group (#247), not just wake the one target.  Snapshot the tasks
      * proc_server itself suspended (stopped flag) under the lock, clear
-     * the flag, then task_resume outside the lock.  SIGCONT to a group
-     * with nothing stopped is a successful no-op (POSIX).
+     * the flag, then task_resume outside the lock.  And the target, which
+     * goes on whatever it does with the signal, has it as any other: a
+     * handler of its own runs, and it is ignored by default.
      */
     if (signo == PROC_SIGCONT) {
         mach_port_t cont_tasks[PROC_MAX_TASKS];
@@ -1258,21 +1466,12 @@ proc_S_kill(
             (void)task_resume(cont_tasks[j]);
             wait_poke(cont_pids[j]);    /* #934: for a WCONTINUED */
         }
-        *result = PROC_OK;
+        *result = signal_process(pid, signo, PROC_PID_NONE);
         return KERN_SUCCESS;
     }
 
-    /* Uncatchable signals act on the task port; catchable ones go to
-     * the signal_port via mach_msg.  Snapshot the rights under the
-     * lock, release the lock before issuing the kernel/mach call.  The
-     * task port is snapshotted unconditionally: a catchable signal to a
-     * target with no signal_port falls back to its default disposition,
-     * which also acts on the task (#398). */
     task = e->task_port;
-    if (!(signo == PROC_SIGKILL || signo == PROC_SIGSTOP))
-        sigport = e->signal_port;
     pthread_mutex_unlock(&pid_lock);
-
 
     switch (signo) {
     case PROC_SIGKILL:
@@ -1284,44 +1483,9 @@ proc_S_kill(
         *result = stop_task(pid, signo);
         return KERN_SUCCESS;
     default:
-        break;
-    }
-
-    if (sigport == MACH_PORT_NULL) {
-        /* No handler thread registered: honour the signal's default
-         * disposition on the task port instead of dropping it (#398). */
-        *result = apply_default_disposition(pid, signo, task);
+        *result = signal_process(pid, signo, PROC_PID_NONE);
         return KERN_SUCCESS;
     }
-
-    kr = send_signal_msg(sigport, signo, PROC_PID_NONE);
-    if (kr != KERN_SUCCESS) {
-        /* Signal port is dead or gone — clear the slot so future kills
-         * skip it.  Re-lock and clear only if no one swapped it in. */
-        pthread_mutex_lock(&pid_lock);
-        e = find_by_pid_locked(pid);
-        if (e && e->signal_port == sigport) {
-            e->signal_port = MACH_PORT_NULL;
-            pthread_mutex_unlock(&pid_lock);
-            (void)mach_port_deallocate(mach_task_self(), sigport);
-        } else {
-            pthread_mutex_unlock(&pid_lock);
-        }
-        /*
-         * The registered port is stale — typically a pid that forked (the
-         * child's libposix registered a handler port) and then execve'd, so
-         * the receive right died with the replaced image.  Clearing the slot
-         * alone made the signal vanish and wasted this kill: the caller saw
-         * success and the target kept running, and only a *second* kill —
-         * which then found the slot empty — took effect (#398).  Fall through
-         * to the default disposition now, so one kill is enough.
-         */
-        *result = apply_default_disposition(pid, signo, task);
-        return KERN_SUCCESS;
-    }
-
-    *result = PROC_OK;
-    return KERN_SUCCESS;
 }
 
 /* ------------------------------------------------------------------ */
@@ -1476,14 +1640,9 @@ proc_S_getpgid(
 }
 
 /*
- * killpg: deliver signo to every running pid in pgrp.  We can't hold
- * pid_lock across task_terminate / mach_msg, so we snapshot the
- * matching ports into a local array under the lock, then dispatch
- * outside.  For catchable signals we use signal_port (COPY_SEND); pids
- * with no usable signal_port — never registered, or stale after the
- * registering image was replaced by execve — take the signal's default
- * disposition instead of being dropped (#398).  n_sent counts how many
- * dispatches actually fired.
+ * Send signo to every process of a group, as proc_kill() sends it to one: one
+ * that has ended has no more to be told.  The members are listed under the
+ * lock, and each is sent its signal with the lock dropped.
  */
 kern_return_t
 proc_S_killpg(
@@ -1493,20 +1652,11 @@ proc_S_killpg(
     unsigned                    *n_sent,
     int                         *result)
 {
-    /* Snapshot: per-match port + classification of the dispatch.
-     * We size the array to PROC_MAX_TASKS so it always fits. */
-    struct killpg_target {
-        mach_port_t port;       /* task_port for uncatchable, signal_port otherwise */
-        mach_port_t task;       /* task port — default-disposition fallback (#398) */
-        proc_pid_t  pid;        /* for cleanup-on-error of signal_port */
-    };
-    struct killpg_target uncatch[PROC_MAX_TASKS];
-    struct killpg_target catchable[PROC_MAX_TASKS];
-    struct killpg_target dfl[PROC_MAX_TASKS];       /* catchable, no signal_port -> default action (#398) */
-    unsigned n_uncatch = 0, n_catch = 0, n_dfl = 0;
-    unsigned i;
-    unsigned sent = 0;
-    int is_uncatch;
+    struct {
+        mach_port_t task;
+        proc_pid_t  pid;
+    } member[PROC_MAX_TASKS];
+    unsigned n = 0, sent = 0, i;
 
     (void)server_port;
     *n_sent = 0;
@@ -1524,107 +1674,58 @@ proc_S_killpg(
         pthread_mutex_unlock(&pid_lock);
         return KERN_SUCCESS;
     }
-    is_uncatch = (signo == PROC_SIGKILL || signo == PROC_SIGSTOP ||
-                  signo == PROC_SIGCONT);
 
     pthread_mutex_lock(&pid_lock);
     for (i = 0; i < PROC_MAX_TASKS; i++) {
         if (!pid_table[i].in_use) continue;
         if (pid_table[i].state == PROC_STATE_ZOMBIE) continue;
         if (pid_table[i].pgrp_id != pgrp) continue;
-        if (is_uncatch) {
-            uncatch[n_uncatch].port = pid_table[i].task_port;
-            uncatch[n_uncatch].pid  = pid_table[i].pid;
-            n_uncatch++;
-        } else if (pid_table[i].signal_port != MACH_PORT_NULL) {
-            catchable[n_catch].port = pid_table[i].signal_port;
-            catchable[n_catch].task = pid_table[i].task_port;
-            catchable[n_catch].pid  = pid_table[i].pid;
-            n_catch++;
-        } else {
-            /* Catchable signal, but this member registered no handler:
-             * its default disposition acts on the task port (#398). */
-            dfl[n_dfl].port = pid_table[i].task_port;
-            dfl[n_dfl].pid  = pid_table[i].pid;
-            n_dfl++;
-        }
+        member[n].task = pid_table[i].task_port;
+        member[n].pid  = pid_table[i].pid;
+        n++;
     }
     pthread_mutex_unlock(&pid_lock);
 
-    if (is_uncatch) {
-        for (i = 0; i < n_uncatch; i++) {
-            kern_return_t kr;
-            switch (signo) {
-            case PROC_SIGKILL: kr = terminate_for_signal(uncatch[i].pid, signo,
-                                                         uncatch[i].port); break;
-            /*
-             * #934: as proc_kill() does, which a group's members took no part
-             * in: a stop marked, once, and reported, and a continue only for
-             * what is marked stopped.  It suspended and resumed bare, so a
-             * kill(pid, SIGCONT), which resumes what is marked, left a group
-             * stopped here as it was.
-             */
-            case PROC_SIGSTOP:
-                kr = stop_task(uncatch[i].pid, signo) == PROC_OK
-                     ? KERN_SUCCESS : KERN_FAILURE;
-                break;
-            case PROC_SIGCONT: {
-                struct pid_entry *ce;
-                int was;
+    for (i = 0; i < n; i++) {
+        int rc;
 
-                pthread_mutex_lock(&pid_lock);
-                ce = find_by_pid_locked(uncatch[i].pid);
-                was = ce != NULL && ce->task_port == uncatch[i].port &&
-                      mark_continued_locked(ce);
-                pthread_mutex_unlock(&pid_lock);
-                kr = KERN_SUCCESS;
-                if (was) {
-                    kr = task_resume(uncatch[i].port);
-                    wait_poke(uncatch[i].pid);
-                }
-                break;
-            }
-            default:           kr = KERN_INVALID_ARGUMENT;           break;
-            }
-            if (kr == KERN_SUCCESS) sent++;
-        }
-    } else {
-        for (i = 0; i < n_catch; i++) {
-            kern_return_t kr = send_signal_msg(catchable[i].port, signo,
-                                               PROC_PID_NONE);
-            if (kr == KERN_SUCCESS) {
-                sent++;
-            } else {
-                /* Clear dead signal_port slot, same policy as proc_kill. */
-                struct pid_entry *e;
-                pthread_mutex_lock(&pid_lock);
-                e = find_by_pid_locked(catchable[i].pid);
-                if (e && e->signal_port == catchable[i].port) {
-                    e->signal_port = MACH_PORT_NULL;
-                    pthread_mutex_unlock(&pid_lock);
-                    (void)mach_port_deallocate(mach_task_self(),
-                                               catchable[i].port);
-                } else {
-                    pthread_mutex_unlock(&pid_lock);
-                }
-                /* Stale port (the registering image was execve'd away):
-                 * fall back to the default disposition so this delivery
-                 * isn't wasted — same rule as proc_kill (#398). */
-                if (apply_default_disposition(catchable[i].pid, signo,
-                                              catchable[i].task) == PROC_OK)
-                    sent++;
-            }
-        }
+        switch (signo) {
+        case PROC_SIGKILL:
+            rc = terminate_for_signal(member[i].pid, signo, member[i].task)
+                 == KERN_SUCCESS ? PROC_OK : PROC_ERR_KERNEL;
+            break;
+        /*
+         * #934: as proc_kill() does, which a group's members took no part
+         * in: a stop marked, once, and reported, and a continue only for
+         * what is marked stopped.  It suspended and resumed bare, so a
+         * kill(pid, SIGCONT), which resumes what is marked, left a group
+         * stopped here as it was.
+         */
+        case PROC_SIGSTOP:
+            rc = stop_task(member[i].pid, signo);
+            break;
+        case PROC_SIGCONT: {
+            struct pid_entry *e;
+            int was;
 
-        /* Members that registered no handler: apply the signal's default
-         * disposition on the task port, same as proc_kill (#398).  Without
-         * this a ^C/^Z to a pgrp containing a handler-less job (e.g. a bare
-         * spinner) would silently skip it. */
-        for (i = 0; i < n_dfl; i++) {
-            if (apply_default_disposition(dfl[i].pid, signo,
-                                          dfl[i].port) == PROC_OK)
-                sent++;
+            pthread_mutex_lock(&pid_lock);
+            e = find_by_pid_locked(member[i].pid);
+            was = e != NULL && e->task_port == member[i].task &&
+                  mark_continued_locked(e);
+            pthread_mutex_unlock(&pid_lock);
+            if (was) {
+                (void)task_resume(member[i].task);
+                wait_poke(member[i].pid);
+            }
+            rc = signal_process(member[i].pid, signo, PROC_PID_NONE);
+            break;
         }
+        default:
+            rc = signal_process(member[i].pid, signo, PROC_PID_NONE);
+            break;
+        }
+        if (rc == PROC_OK)
+            sent++;
     }
 
     *n_sent = sent;
@@ -1818,28 +1919,24 @@ proc_S_tcgetpgrp(
 /*
  * #284 phase 1 — SIGTERM sweep.  Send PROC_SIGTERM to every userland
  * app, give them a short grace window to flush and exit, then SIGKILL
- * (task_terminate) anything still alive.  We target only pids that own
- * a signal_port: those are the userland apps (ush and its children).
+ * (task_terminate) anything still alive.  We target only pids that take
+ * their own signals: those are the userland apps (ush and its children).
  * The core servers — ext_server, name_server, block_device, char — set
- * no signal_port, so the sweep never touches them, which is exactly what
+ * no signal port, so the sweep never touches them, which is exactly what
  * we want: ext_server must stay alive for the fs sync in phase 2.
  */
 static void
 proc_drain_sigterm_sweep(void)
 {
-    struct { mach_port_t sigport; proc_pid_t pid; } term[PROC_MAX_TASKS];
+    proc_pid_t term[PROC_MAX_TASKS];
     unsigned n_term = 0, n_kill = 0, i;
     int k;
 
     pthread_mutex_lock(&pid_lock);
     for (k = 0; k < PROC_MAX_TASKS; k++) {
         struct pid_entry *e = &pid_table[k];
-        if (e->in_use && e->state != PROC_STATE_ZOMBIE &&
-            e->signal_port != MACH_PORT_NULL) {
-            term[n_term].sigport = e->signal_port;
-            term[n_term].pid     = e->pid;
-            n_term++;
-        }
+        if (e->in_use && e->state != PROC_STATE_ZOMBIE && e->sig_served)
+            term[n_term++] = e->pid;
     }
     pthread_mutex_unlock(&pid_lock);
 
@@ -1848,7 +1945,7 @@ proc_drain_sigterm_sweep(void)
 
     printf("proc: shutdown — SIGTERM to %u task(s)\n", n_term);
     for (i = 0; i < n_term; i++)
-        (void)send_signal_msg(term[i].sigport, PROC_SIGTERM, PROC_PID_NONE);
+        (void)signal_process(term[i], PROC_SIGTERM, PROC_PID_NONE);
 
     usleep(PROC_DRAIN_GRACE_US);
 
@@ -1859,7 +1956,7 @@ proc_drain_sigterm_sweep(void)
      * whole shutdown before the fs sync + host_reboot below (the log then
      * stops dead at this line).  We don't need to force-kill them: the
      * host_reboot in phase 3 resets the machine and wipes them, and the fs
-     * sync (phase 2) needs only the fs servers — which own no signal_port
+     * sync (phase 2) needs only the fs servers — which own no signal port
      * and are never in this sweep.  A survivor that ignored SIGTERM loses
      * its unflushed buffers whether we kill it or reset it, so integrity is
      * unchanged.  Leaving them alone keeps shutdown bounded — the original
@@ -1867,7 +1964,7 @@ proc_drain_sigterm_sweep(void)
      */
     pthread_mutex_lock(&pid_lock);
     for (i = 0; i < n_term; i++) {
-        struct pid_entry *e = find_by_pid_locked(term[i].pid);
+        struct pid_entry *e = find_by_pid_locked(term[i]);
         if (e && e->state != PROC_STATE_ZOMBIE)
             n_kill++;
     }
@@ -2494,11 +2591,10 @@ vfs_flipc_endpoint(mach_port_t fp, mach_port_t *endpoint, int *result)
 static void
 process_ended(proc_pid_t ended)
 {
-    struct pid_entry *e, *parent;
+    struct pid_entry *e;
     mach_port_t subscriber = MACH_PORT_NULL;
-    mach_port_t parent_sigport = MACH_PORT_NULL;
     mach_port_t ctty = MACH_PORT_NULL;
-    mach_port_t dead_sigport = MACH_PORT_NULL;
+    mach_port_t bell = MACH_PORT_NULL;
     mach_port_t task = MACH_PORT_NULL;
     proc_pid_t pid = 0;
     proc_pid_t ppid = 0;
@@ -2532,6 +2628,11 @@ process_ended(proc_pid_t ended)
         pid           = e->pid;
         ppid          = e->ppid;
         code          = e->exit_code;
+        /* It takes no more signals: its bell, a dead name now, goes. */
+        bell          = e->sig_bell;
+        e->sig_bell   = MACH_PORT_NULL;
+        e->sig_served = 0;
+        e->sig_pending = 0;
         /* If a session leader dies, release its controlling tty so the
          * send right isn't leaked (#247). */
         if (e->ctty_port != MACH_PORT_NULL) {
@@ -2542,14 +2643,6 @@ process_ended(proc_pid_t ended)
         /* #1058: nor an end, which was said here with pid_lock held, every
          * request for the table waiting on the console.  proc_list() and
          * /proc/N/stat say a zombie, and waitpid() its code. */
-        /* SIGCHLD wiring (v0.2.0 / #238): if the parent has a signal
-         * port registered, snapshot it under the lock — the COPY_SEND
-         * happens later, after we drop the lock. */
-        if (ppid != PROC_PID_NONE) {
-            parent = find_by_pid_locked(ppid);
-            if (parent && parent->signal_port != MACH_PORT_NULL)
-                parent_sigport = parent->signal_port;
-        }
         /*
          * #378: a waiter already blocked on this pid reaps it the moment
          * we fire_exit_notify below, so release its pid-table slot now —
@@ -2557,20 +2650,18 @@ process_ended(proc_pid_t ended)
          * no waiter we keep the zombie for a later waitpid, which reaps and
          * frees it through proc_S_subscribe_exit's already-zombie path.
          * (Unwaited zombies — background jobs, orphans — still linger until
-         * a reaper exists; tracked separately.)  signal_port is freed below
-         * the lock; everything else is already snapshotted or cleared.
+         * a reaper exists; tracked separately.)  Everything it held is
+         * already snapshotted or cleared.
          */
-        if (subscriber != MACH_PORT_NULL) {
-            dead_sigport = e->signal_port;
+        if (subscriber != MACH_PORT_NULL)
             memset(e, 0, sizeof(*e));
-        }
     }
     pthread_mutex_unlock(&pid_lock);
 
     if (MACH_PORT_VALID(task))
         (void)mach_port_deallocate(mach_task_self(), task);
-    if (dead_sigport != MACH_PORT_NULL)
-        (void)mach_port_deallocate(mach_task_self(), dead_sigport);
+    if (bell != MACH_PORT_NULL)
+        (void)mach_port_deallocate(mach_task_self(), bell);
 
     /* Release a dead session leader's controlling-tty send right, and tell
      * the tty owner first so it frees the VT (leader → sid == pid). */
@@ -2589,11 +2680,9 @@ process_ended(proc_pid_t ended)
     if (pid != 0)
         wait_drop_parent(pid);
 
-    /* Deliver SIGCHLD to parent.  sender_pid carries the dead child's
-     * pid so the parent can waitpid() it.  Best-effort — if the port
-     * is dead, proc_kill will clean it up the next time it's used. */
-    if (parent_sigport != MACH_PORT_NULL)
-        (void)send_signal_msg(parent_sigport, PROC_SIGCHLD, pid);
+    /* Its parent's SIGCHLD, as any signal. */
+    if (ppid != PROC_PID_NONE)
+        (void)signal_process(ppid, PROC_SIGCHLD, pid);
 }
 
 kern_return_t

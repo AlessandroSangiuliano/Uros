@@ -49,7 +49,6 @@
 extern int __uros_serialize_fds(struct uros_fd_handoff *blob);
 extern int __uros_waitpid(int pid, int *status, int options);
 extern void __uros_sig_snapshot(uint64_t *mask, uint64_t *ignored);  /* #1169 */
-extern uint64_t __uros_sig_pending_set(void);                       /* #1169 */
 extern int __uros_pipe_spawn_token(unsigned int child, unsigned int child_pid,
                                    unsigned int port, unsigned int name,
                                    int write_end);                  /* #1165 */
@@ -503,12 +502,13 @@ __uros_execve(const char *path, char *const argv[], char *const envp[])
 {
     /*
      * #1169: and the signal state an exec keeps -- the calling thread's mask,
-     * each signal ignored, ignored still, and the signals pending; a caught
-     * one goes back to its default, where the new image starts.  The spawn's
-     * half of the handoff page carries them, with no actions
-     * (uros_fd_handoff.h), and the image takes them before its main() as a
-     * posix_spawn()'s child does.  It started from the defaults, every signal
-     * at SIG_DFL, nothing blocked and nothing pending.
+     * and each signal ignored, ignored still; a caught one goes back to its
+     * default, where the new image starts.  The spawn's half of the handoff
+     * page carries them, with no actions (uros_fd_handoff.h), and the image
+     * takes them before its main() as a posix_spawn()'s child does.  It
+     * started from the defaults, every signal at SIG_DFL and nothing blocked.
+     * The signals pending are not among them: they are the pid's, and wait
+     * for the new image where they waited for this one, in proc_server (#1200).
      */
     struct uros_spawn_handoff h;
     uint64_t mask, ignored;
@@ -519,7 +519,6 @@ __uros_execve(const char *path, char *const argv[], char *const envp[])
     h.flags   = UROS_SPAWN_HAS_MASK;
     h.sigmask = mask;
     h.ignored = ignored;
-    h.pending = __uros_sig_pending_set();
     int r = __uros_spawn_ext(path, argv, envp, NULL, NULL, NULL,
                              1 /* replace_self: hand our pid to the new task */,
                              NULL, &h, sizeof h, 0, 0, 0);
