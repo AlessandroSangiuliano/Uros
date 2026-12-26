@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #805
+Takes out: the time the census asks for beside the passes -- five hundred passes of the boot processor's idle loop are quiet enough, as before, and a storm of cross-calls makes them in a fraction of a second
+Run: --entry 35 600 -smp 4
+Expect: census_test: \[storm\] WRONG — 
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/quiet_census.c b/uros/src/mach_kernel/x86_64/cpu/quiet_census.c
+index d684ea382..8e80f5320 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/quiet_census.c
++++ b/uros/src/mach_kernel/x86_64/cpu/quiet_census.c
+@@ -1239,8 +1239,7 @@ quiet_census_pass(int mycpu)
+ 	}
+ 
+ 	/* #805: with no rate for the TSC there is no time to ask for. */
+-	if (quiet_passes < QUIET_PASSES ||
+-	    idle - quiet_since < QUIET_CENSUS_SECS * tsc_hz())
++	if (quiet_passes < QUIET_PASSES)
+ 		return;
+ 
+ 	/*

@@ -58,23 +58,36 @@
 #include <trap/trap.h>		/* #857: a line's deferrals */
 #include <time/clock_event.h>	/* #1061: the timer interrupts lost */
 #include <time/backstop.h>	/* #1061: and the backstop */
+#include <time/tsc.h>		/* #805: rdtsc(), tsc_hz() */
 #include <time/line.h>		/* #1161: a line built without the set's lock */
 
 /*
- * How long "quiet" is.
+ * How long "quiet" is: QUIET_CENSUS_SECS in which the boot processor had
+ * nothing to run, and QUIET_PASSES passes of its idle loop (#805).
  *
- * Counted in passes through the idle loop rather than in seconds, because the
- * idle loop is where this runs and a clock it does not own is a second thing
- * that has to be right.  A halted processor wakes on every timer tick, so once
- * the machine is genuinely idle these arrive at about the tick rate -- a few
- * thousand of them is seconds, which is what is wanted, and the exact number
- * does not matter as long as it is far longer than any pause a working boot
- * takes.
+ * 🔴 IT WAS THE PASSES ALONE, AND THEY ARE NOT A CLOCK.  They were taken to
+ * come at the tick's rate, and a pass is a wake: every cross-call to an idle
+ * processor is one, so a thread that freed memory a page at a time, a
+ * cross-call each, made five hundred of them in a fraction of a second, and
+ * under -b the census stopped omen in the middle of it, six boots of six
+ * (#804).  Nor are the tick's own one each: they are two, a poll and a wait
+ * (#738), and the five seconds five hundred stood for were two and a half.
  *
- * ⚠️ Reset by work (quiet_work(): a return to ring 3 on any processor since
- * the last pass -- #599), so the count starts again.  Without that reset this would eventually fire on a healthy
- * system that simply had a slow patch, and a census of a system that is about
- * to carry on is a false report.
+ * So it is time, and the time is what that processor's idle thread is charged,
+ * by the TSC, at every switch (#788): from its first pass to the end of its last
+ * wait, and nothing of what any other thread ran.  ⚠️ Adding it up here, from
+ * one pass to the next, loses the wait that a wakeup ends, since no pass comes
+ * after it: beside a kernel thread that asked again for ever, a mutex_pause()
+ * at a time, five seconds took fifty-one to add up.
+ *
+ * ⚠️ The passes stay beside it because a clock can jump and a count cannot: a
+ * virtual machine stopped by hand and let go on finds its TSC that much further
+ * on at its next pass, and one pass is no stretch of quiet.  Where the TSC has
+ * no rate the passes are alone, as they were.
+ *
+ * ⚠️ Both begin again at work (quiet_worked()).  Without that this would
+ * eventually fire on a healthy system that simply had a slow patch, and a
+ * census of a system that is about to carry on is a false report.
  */
 /*
  * ⚠️ Counted on the BOOT PROCESSOR ONLY, and that is a correction rather than
@@ -89,11 +102,7 @@
  * could print at all.
  *
  * One processor removes both faults at once and needs no atomic: there is no
- * second writer to lose to.  What it costs is the time base -- cpu 0 alone
- * wakes at the tick rate, so a pass is about ten milliseconds once the machine
- * has settled, and this many of them is about thirty seconds of quiet.  Far
- * longer than any pause a working boot takes, which is the only property the
- * number needs.
+ * second writer to lose to.
  */
 #define	QUIET_PASSES	500
 
@@ -119,6 +128,7 @@ static int census_streq(const char *a, const char *b)
 }
 
 static unsigned long	quiet_passes;
+static uint64_t		quiet_since;	/* #805: the idle time at the last work */
 static unsigned long	quiet_all_passes;		/* #599: never reset */
 static unsigned long	quiet_next_report = QUIET_PASSES / 5;
 static unsigned long	quiet_resets;
@@ -161,6 +171,64 @@ static unsigned int	quiet_lock_busy;	/* #657: passes put off */
  */
 static uint64_t	quiet_returns;
 
+/*
+ * 🔴 BUT FOR ONE, WHILE THERE IS NO RING 3 YET (#805): the thread that starts
+ * the kernel.  It makes the kernel's own checks, and they wait on purpose with
+ * every processor idle -- callout_test a second, twice, for a timer's lost
+ * interrupt (#1061), the check of the memory firmware reserves a fifth of a
+ * second three times a device (#610), idle_wake_test ten seconds a tick at a
+ * time (#738).  Nothing reset the count between them, and their sum was quiet
+ * enough: under -I -b omen restarted in callout_test, before bootstrap, and
+ * its log ended with "the boot is over" and nothing WRONG.  Holding the census
+ * in each (quiet_census_hold(), #1024) is for each new check to remember, and
+ * two did not.
+ *
+ * So while the checks run, that thread's having run since the last pass is
+ * work: every switch to it changes the time it is charged (#788), however
+ * short its turn.  One that waits for what never comes runs no more, and is
+ * named after the same quiet as any stop -- which is what -S's boot shows.
+ * machine_processors_ready() gives the thread, and takes it back before
+ * bootstrap; it lives as long as the machine, as the pageout daemon.
+ */
+static thread_t	quiet_startup = THREAD_NULL;
+static int64_t	quiet_startup_ran;
+
+/*
+ * 🔴 AND A CENSUS THAT SPOKE BEFORE CHECKS THAT CAME TO THEIR END WAS WRONG.
+ * It is said, because nothing else says it: without -b the boot goes on, the
+ * census's lines are ones the harness passes over, and in 80 boots of #610's
+ * ablations it had spoken, which it does once, before anything could stop.
+ */
+void
+quiet_census_startup(thread_t startup)
+{
+	__atomic_store_n(&quiet_startup, startup, __ATOMIC_RELEASE);
+	if (startup == THREAD_NULL &&
+	    __atomic_load_n(&quiet_said, __ATOMIC_RELAXED))
+		printf("startup: WRONG — the quiet census took the kernel's own "
+		       "checks for a machine that had stopped, and they came to "
+		       "their end: one of them slept %llu s or more at a stretch "
+		       "and did not hold it (#805)\n", QUIET_CENSUS_SECS);
+}
+
+/* Whether anything worked since this was last asked. */
+static int
+quiet_worked(void)
+{
+	thread_t	startup = __atomic_load_n(&quiet_startup,
+						  __ATOMIC_ACQUIRE);
+	uint64_t	returns = percpu_user_returns();
+	int64_t		ran = startup == THREAD_NULL ? quiet_startup_ran :
+			      __atomic_load_n(&startup->cpu_time,
+					      __ATOMIC_RELAXED);
+	int		worked = returns != quiet_returns ||
+				 ran != quiet_startup_ran;
+
+	quiet_returns = returns;
+	quiet_startup_ran = ran;
+	return worked;
+}
+
 static void
 quiet_work(void)
 {
@@ -170,6 +238,14 @@ quiet_work(void)
 	quiet_passes = 0;
 }
 
+/* #805: for census_test: the passes so far, and whether the census has spoken. */
+int
+quiet_census_said(unsigned long *passes)
+{
+	*passes = __atomic_load_n(&quiet_all_passes, __ATOMIC_RELAXED);
+	return __atomic_load_n(&quiet_said, __ATOMIC_RELAXED);
+}
+
 /*
  * #1024: a wait the kernel makes on purpose, with every processor idle and no
  * ring 3 yet -- the time baseline's idle window, ten seconds on the metal --
@@ -177,6 +253,9 @@ quiet_work(void)
  * restarted omen before bootstrap had run.  So such a wait holds the census:
  * while held it counts no pass, and once released it counts from zero, as
  * after work.  A count, for waits that might nest; cpu 0 reads it in its pass.
+ *
+ * For ONE wait longer than the census's quiet: its thread does not run while
+ * it lasts.  Shorter ones, however many, are work already (quiet_worked()).
  */
 static volatile int	quiet_held;
 
@@ -287,7 +366,7 @@ census_state(int state)
  *
  * Every read stays inside the thread's own kernel stack and is asked of the
  * kernel pmap first, as x86_64_backtrace() does.  ⚠️ The machine has been
- * idle for QUIET_PASSES when this runs, but another processor can still wake
+ * idle that long when this runs, but another processor can still wake
  * a sleeper during the walk.  That gives a wrong chain, never a fault -- so a
  * chain is evidence when it agrees with the from= on the line above it.
  */
@@ -1059,6 +1138,8 @@ census_release_asked(void)
 void
 quiet_census_pass(int mycpu)
 {
+	uint64_t	idle;
+
 	if (mycpu != QUIET_CPU)
 		return;
 #if	!UROS_DEVELOPMENT
@@ -1067,18 +1148,22 @@ quiet_census_pass(int mycpu)
 #endif
 	if (quiet_said)
 		return;
+
+	/*
+	 * #805: how long this processor has had nothing to run, in all: what
+	 * its idle thread, which runs this, has been charged so far (#788).
+	 */
+	idle = (uint64_t) (current_thread()->cpu_time + (int64_t) rdtsc());
+
 	if (__atomic_load_n(&quiet_held, __ATOMIC_SEQ_CST) != 0) {
 		quiet_passes = 0;	/* #1024: a wait on purpose */
+		quiet_since = idle;
 		return;
 	}
 
-	{
-		uint64_t	r = percpu_user_returns();
-
-		if (r != quiet_returns) {
-			quiet_returns = r;
-			quiet_work();
-		}
+	if (quiet_worked()) {
+		quiet_work();
+		quiet_since = idle;
 	}
 
 	/*
@@ -1129,7 +1214,9 @@ quiet_census_pass(int mycpu)
 		quiet_backstop_so_far(1);
 	}
 
-	if (quiet_passes < QUIET_PASSES)
+	/* #805: with no rate for the TSC there is no time to ask for. */
+	if (quiet_passes < QUIET_PASSES ||
+	    idle - quiet_since < QUIET_CENSUS_SECS * tsc_hz())
 		return;
 
 	/*
@@ -1157,9 +1244,11 @@ quiet_census_pass(int mycpu)
 	 */
 	cons_ring_so_far("quiet_census: ", 0);
 
-	printf("quiet_census (#476): the machine has been idle for %lu idle "
-	       "passes; %d tasks and %d threads, walked under the processor "
-	       "set's lock, found busy %u times (#657)\n",
+	printf("quiet_census (#476): the machine has been idle for %llu ms, %lu "
+	       "idle passes; %d tasks and %d threads, walked under the "
+	       "processor set's lock, found busy %u times (#657)\n",
+	       (unsigned long long) (tsc_hz() == 0 ? 0 :
+				     (idle - quiet_since) / (tsc_hz() / 1000)),
 	       quiet_passes, default_pset.task_count, default_pset.thread_count,
 	       quiet_lock_busy);
 

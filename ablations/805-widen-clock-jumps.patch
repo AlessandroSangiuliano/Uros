@@ -1,0 +1,57 @@
+Kind: widen
+Issue: #805
+Holds open: a TSC that goes on by a minute between two passes, as a virtual machine's does when it is stopped by hand and let go on -- once, half way through census_test's naps, between two passes with nothing run between them.  On the fixed tree one pass is no stretch of quiet, and the next nap's end is work
+Run: --entry 35 600 -smp 1
+Premise: quiet_census: \[widen\] the TSC is a minute further on from this pass
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/census_test.c b/uros/src/mach_kernel/x86_64/cpu/census_test.c
+index 46a5c171f..9c6c80c29 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/census_test.c
++++ b/uros/src/mach_kernel/x86_64/cpu/census_test.c
+@@ -402,8 +402,11 @@ census_test_naps(void)
+ 	printf("census_test: [naps] starting: this thread asleep a tick at a "
+ 	       "time for %llu s (#805)\n", CENSUS_TEST_LONGER_S);
+ 	while (rdtsc() - t0 < CENSUS_TEST_LONGER_S * tsc_hz()) {
++		extern int quiet_widen_jump;	/* 805-widen-clock-jumps */
++
+ 		tick_pause();
+-		naps++;
++		if (++naps == 200)
++			__atomic_store_n(&quiet_widen_jump, 1, __ATOMIC_SEQ_CST);
+ 	}
+ 	printf("census_test: [naps] %s — %u naps in %u ms were %s (#805)\n",
+ 	       quiet_census_said(&passes) ? "WRONG" : "PASS", naps,
+diff --git a/uros/src/mach_kernel/x86_64/cpu/quiet_census.c b/uros/src/mach_kernel/x86_64/cpu/quiet_census.c
+index d684ea382..9cfbba79c 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/quiet_census.c
++++ b/uros/src/mach_kernel/x86_64/cpu/quiet_census.c
+@@ -129,6 +129,7 @@ static int census_streq(const char *a, const char *b)
+ 
+ static unsigned long	quiet_passes;
+ static uint64_t		quiet_since;	/* #805: the idle time at the last work */
++int			quiet_widen_jump;	/* 805-widen-clock-jumps */
+ static unsigned long	quiet_all_passes;		/* #599: never reset */
+ static unsigned long	quiet_next_report = QUIET_PASSES / 5;
+ static unsigned long	quiet_resets;
+@@ -1178,6 +1179,8 @@ quiet_census_pass(int mycpu)
+ 	 * its idle thread, which runs this, has been charged so far (#788).
+ 	 */
+ 	idle = (uint64_t) (current_thread()->cpu_time + (int64_t) rdtsc());
++	if (quiet_widen_jump == 2)	/* 805-widen-clock-jumps */
++		idle += 60 * tsc_hz();
+ 
+ 	if (__atomic_load_n(&quiet_held, __ATOMIC_SEQ_CST) != 0) {
+ 		quiet_passes = 0;	/* #1024: a wait on purpose */
+@@ -1188,6 +1191,12 @@ quiet_census_pass(int mycpu)
+ 	if (quiet_worked()) {
+ 		quiet_work();
+ 		quiet_since = idle;
++	} else if (__atomic_load_n(&quiet_widen_jump, __ATOMIC_SEQ_CST) == 1) {
++		/* 805-widen-clock-jumps: asked for by census_test, in its naps */
++		__atomic_store_n(&quiet_widen_jump, 2, __ATOMIC_SEQ_CST);
++		idle += 60 * tsc_hz();
++		printf("quiet_census: [widen] the TSC is a minute further on from "
++		       "this pass (#805)\n");
+ 	}
+ 
+ 	/*

@@ -1,0 +1,21 @@
+Kind: ablation
+Issue: #805
+Over: 805-widen-clock-jumps.patch
+Takes out: the passes the census asks for beside the time -- a TSC that jumps is a minute of quiet at the pass after the jump
+Run: --entry 35 600 -smp 1
+Expect: census_test: \[naps\] WRONG — 
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/quiet_census.c b/uros/src/mach_kernel/x86_64/cpu/quiet_census.c
+index 9cfbba79c..0b756ef78 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/quiet_census.c
++++ b/uros/src/mach_kernel/x86_64/cpu/quiet_census.c
+@@ -1248,8 +1248,7 @@ quiet_census_pass(int mycpu)
+ 	}
+ 
+ 	/* #805: with no rate for the TSC there is no time to ask for. */
+-	if (quiet_passes < QUIET_PASSES ||
+-	    idle - quiet_since < QUIET_CENSUS_SECS * tsc_hz())
++	if (idle - quiet_since < QUIET_CENSUS_SECS * tsc_hz())
+ 		return;
+ 
+ 	/*

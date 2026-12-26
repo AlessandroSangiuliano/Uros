@@ -472,7 +472,7 @@ start_kernel_threads(void)
 	 * switch-path counters were taken off the hot path (three increments
 	 * per switch, for ever, to learn something learned once), and
 	 * quiet_census only reports when the machine goes quiet for five
-	 * hundred passes, which a busy one never does.
+	 * seconds, which a busy one never does.
 	 *
 	 * ⚠️ A ZERO HERE IS A DEFECT AND NOT A CONFIGURATION.  It means every
 	 * context asked for its vector state to be carried, which is what the
