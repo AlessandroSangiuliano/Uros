@@ -57,6 +57,10 @@ type proc_rusage_t    = struct[10] of unsigned32      /* 40 bytes  */
  *
  *   new_pid    — server-assigned pid (>= PROC_PID_INIT + 1 today)
  *   result     — PROC_OK or PROC_ERR_*
+ *
+ * A task that has ended by then is registered as one: its pid is a zombie
+ * from the start, ended by SIGKILL, for its parent to wait for (#1199).
+ * With no task, MACH_PORT_NULL, the result is PROC_ERR_INVAL.
  */
 routine proc_register(
 		proc_port	: mach_port_t;
