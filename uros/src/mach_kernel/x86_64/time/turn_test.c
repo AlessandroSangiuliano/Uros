@@ -30,11 +30,20 @@
  *     ages it, and must stop at the most they hold.  It wrapped, and G had the
  *     priority of a thread that hardly runs.  The load is written for the
  *     time of the arm, the set's lock held so that nobody works it out again.
+ * [5] THE LEVEL.  P and Q give the processor to each other over and over, and
+ *     V, a level of priority worse, is ready: it must run when each of them has
+ *     used a level, and is no better than it any more.  What a thread uses came
+ *     into its priority when its quantum ended, and one that gives way has a
+ *     whole one each time; at a second's end; or when it made four levels: V
+ *     waited for eight, in all.  A round in which a second ends is asked again,
+ *     and the load is written as in [4] (#1195).
  *
  * The threads are bound to one processor: with several the turn between two
  * threads on it is asked, and on one it is this thread's too, which sleeps.
  */
 
+#include <kern/ast.h>			/* AST_QUANTUM */
+#include <kern/cpu_time.h>		/* thread_read_times */
 #include <kern/ipc_sched.h>		/* thread_will_wait_with_timeout */
 #include <kern/lock.h>			/* mutex_pause */
 #include <kern/misc_protos.h>
@@ -54,6 +63,14 @@
 #define	TURN_AGE	5		/* seconds [3]'s thread has waited */
 #define	TURN_LOAD	20		/* threads runnable per processor, [4] */
 #define	TURN_G_TICKS	250		/* [4]: two seconds' ends at least */
+#define	TURN_P_LOAD	4		/* threads runnable per processor, [5] */
+#define	TURN_P_US	100		/* P and Q give way this often */
+#define	TURN_LATE	4		/* levels in all, where two are due */
+#define	TURN_ROUNDS	4		/* and one round in time is enough */
+
+/* [5]: a level of priority, in microseconds of use at that load. */
+#define	TURN_LEVEL_US	((1U << (PRI_SHIFT + SCHED_SHIFT)) / \
+			 (TURN_P_LOAD * SCHED_SCALE))
 
 #define	TURN_H	0
 #define	TURN_V	1
@@ -61,7 +78,9 @@
 #define	TURN_K	3
 #define	TURN_B	4
 #define	TURN_G	5
-#define	TURN_N	6
+#define	TURN_P	6
+#define	TURN_Q	7
+#define	TURN_N	8
 
 extern void		do_thread_scan(void);
 extern int		run_queue_enqueue(run_queue_t, thread_t, boolean_t);
@@ -81,6 +100,9 @@ static volatile int	turn_b_begun, turn_b_done;
 static volatile int	turn_g_done, turn_g_best;	/* the best priority G had */
 static volatile unsigned turn_g_most;		/* and the most its usage was */
 static thread_t		turn_v_thread, turn_b_thread;
+static thread_t		turn_pair_thread[2];	/* P and Q */
+static volatile uint64_t turn_used[2];		/* us of each, as V waited */
+static volatile unsigned turn_v_tick;		/* sched_tick when V ran */
 static int		turn_wrong, turn_unasked;
 
 static void
@@ -452,6 +474,155 @@ turn_usage(void)
 		       "(#1189)\n", TURN_LOAD, LPRI, turn_g_most);
 }
 
+/* [5]: the processor time a thread has had, in microseconds. */
+static uint64_t
+turn_time(thread_t thread)
+{
+	time_value_t	user, system;
+	spl_t		s = splsched();
+
+	thread_lock(thread);
+	thread_read_times(thread, &user, &system);
+	thread_unlock(thread);
+	splx(s);
+	return (uint64_t) (user.seconds + system.seconds) * 1000000 +
+	       user.microseconds + system.microseconds;
+}
+
+/* [5]: P and Q, which start with no use and give way to each other. */
+static void
+turn_pair(int i)
+{
+	thread_t	self = current_thread();
+	uint64_t	t0, turn = tsc_hz() / 1000000 * TURN_P_US;
+	spl_t		s;
+
+	turn_pair_thread[i] = self;
+	turn_sit(TURN_P + i, BASEPRI_USER);
+	turn_used[i] = turn_time(self);
+	s = splsched();
+	thread_lock(self);
+	thread_timer_delta(self);
+	self->sched_usage = self->sched_delta = 0;
+	compute_my_priority(self);
+	thread_unlock(self);
+	splx(s);
+	while (!turn_stop) {
+		for (t0 = rdtsc(); rdtsc() - t0 < turn; )
+			cpu_pause();
+		thread_block_reason((void (*)(void)) 0, AST_QUANTUM);
+	}
+	turn_leave(TURN_P + i);
+}
+
+static void
+turn_p(void)
+{
+	turn_pair(0);
+}
+
+static void
+turn_q(void)
+{
+	turn_pair(1);
+}
+
+/* [5]: V, a level worse than they are. */
+static void
+turn_worse(void)
+{
+	int	i;
+
+	turn_sit(TURN_V, BASEPRI_USER + 1);
+	for (i = 0; i < 2; i++)
+		turn_used[i] = turn_time(turn_pair_thread[i]) - turn_used[i];
+	turn_v_tick = sched_tick;
+	turn_v_ran = rdtsc();
+	turn_leave(TURN_V);
+}
+
+static void
+turn_level(void)
+{
+	uint64_t	t0, used[2] = { 0, 0 }, hz = tsc_hz();
+	unsigned	tick, ms = 0;
+	natural_t	from;
+	long		load;
+	boolean_t	ran, late = FALSE, in_time = FALSE;
+	int		round;
+	spl_t		s;
+
+	for (round = 0; round < TURN_ROUNDS && !in_time; round++) {
+		turn_stop = 0;
+		turn_v_ran = turn_used[0] = turn_used[1] = 0;
+		if (hz == 0 || !turn_make(TURN_P, turn_p) ||
+		    !turn_make(TURN_Q, turn_q) ||
+		    !turn_make(TURN_V, turn_worse)) {
+			turn_not_asked(5, hz == 0 ?
+				       "no TSC rate to time a turn by" :
+				       "P, Q and V did not all park");
+			return;
+		}
+		pset_lock(&default_pset);
+		load = default_pset.sched_load;
+		default_pset.sched_load = TURN_P_LOAD * SCHED_SCALE;
+		tick = sched_tick;		/* begin where a second does */
+		for (from = timeout_ticks; sched_tick == tick &&
+		     timeout_ticks - from < TURN_WAIT; )
+			mutex_pause();
+		s = splsched();			/* ready all three, then run */
+		tick = sched_tick;
+		turn_go(TURN_P);
+		turn_go(TURN_Q);
+		turn_go(TURN_V);
+		t0 = rdtsc();
+		splx(s);
+		ran = turn_wait(&turn_gone[TURN_V], TURN_WAIT);
+		turn_stop = 1;
+		default_pset.sched_load = load;
+		pset_unlock(&default_pset);
+		(void) turn_wait(&turn_gone[TURN_P], TURN_WAIT);
+		(void) turn_wait(&turn_gone[TURN_Q], TURN_WAIT);
+		(void) turn_wait(&turn_gone[TURN_V], TURN_WAIT);
+		if (!ran) {
+			turn_wrong++;
+			printf("turn_test: [5] V, a level worse than two "
+			       "threads that give each other the processor, did "
+			       "not run in ten seconds -- WRONG (#1195)\n");
+			return;
+		}
+		in_time = turn_used[0] + turn_used[1] <
+			  TURN_LATE * TURN_LEVEL_US;
+		if (in_time && (turn_v_tick != tick ||
+				turn_used[0] < TURN_LEVEL_US ||
+				turn_used[1] < TURN_LEVEL_US)) {
+			in_time = FALSE;	/* and not by their use */
+			continue;
+		}
+		if (in_time || !late ||
+		    turn_used[0] + turn_used[1] < used[0] + used[1]) {
+			used[0] = turn_used[0];
+			used[1] = turn_used[1];
+			ms = (unsigned) ((turn_v_ran - t0) * 1000 / hz);
+		}
+		late = !in_time;
+	}
+	if (!in_time && !late) {
+		turn_not_asked(5, "a second ended in every round");
+		return;
+	}
+	used[0] = used[0] * 100 / TURN_LEVEL_US;
+	used[1] = used[1] * 100 / TURN_LEVEL_US;
+	if (late)
+		turn_wrong++;
+	printf("turn_test: [5] V, a level worse than two threads that give each "
+	       "other the processor, ran when they had used %u.%02u and %u.%02u "
+	       "levels, %u ms after it was ready%s (#1195)\n",
+	       (unsigned) used[0] / 100, (unsigned) used[0] % 100,
+	       (unsigned) used[1] / 100, (unsigned) used[1] % 100, ms,
+	       late ? ", where one each is due -- WRONG" : "");
+}
+
 void
 turn_test(void)
 {
@@ -473,6 +644,7 @@ turn_test(void)
 	turn_beat(1);
 	turn_scan();
 	turn_usage();
+	turn_level();
 	printf("turn_test: %s (#1189)\n", turn_wrong ? "WRONG" :
 	       turn_unasked ? "NOT ASKED, an arm or more" : "PASS");
 }
