@@ -1,0 +1,42 @@
+Kind: ablation
+Issue: #805
+Takes out: the wait that a wakeup ends -- the idle time is added up from one pass of the idle loop to the next while no other thread has run in between, as the first form of the fix did, and a wait that ends with a thread to run has no pass after it.  Beside a kernel thread that asks again for ever, a mutex_pause() at a time, five seconds take fifty-one to add up under TCG and more under KVM (24/12, pavillion), and -S's boot is restarted by -b's deadline, 40 s here where the entry has 300, and not by the census
+Run: --entry 43 400 -smp 1
+Expect: reset: -b: 40 seconds since the scheduler started and the boot has not ended; restarting the machine
+
+diff --git a/uros/src/mach_kernel/x86_64/boot/grub.cfg b/uros/src/mach_kernel/x86_64/boot/grub.cfg
+index 216f4d27c..5e3969c11 100644
+--- a/uros/src/mach_kernel/x86_64/boot/grub.cfg
++++ b/uros/src/mach_kernel/x86_64/boot/grub.cfg
+@@ -641,7 +641,7 @@ menuentry "UrMach x86-64 (-b: the machine restarts on its deadline)" {
+ # kernel's own word that the boot is over, or has stopped making progress --
+ # and the machine restarts after it.  APPENDED.
+ menuentry "UrMach x86-64 (-b: the machine restarts after the quiet census)" {
+-	multiboot2 /boot/mach_kernel -b -S ramoops=0x1f000000
++	multiboot2 /boot/mach_kernel -b -S reset_after=40 ramoops=0x1f000000
+ 	module2 /boot/boot_probe boot_probe
+ 	boot
+ }
+diff --git a/uros/src/mach_kernel/x86_64/cpu/quiet_census.c b/uros/src/mach_kernel/x86_64/cpu/quiet_census.c
+index d684ea382..1bcb221ee 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/quiet_census.c
++++ b/uros/src/mach_kernel/x86_64/cpu/quiet_census.c
+@@ -1177,7 +1177,17 @@ quiet_census_pass(int mycpu)
+ 	 * #805: how long this processor has had nothing to run, in all: what
+ 	 * its idle thread, which runs this, has been charged so far (#788).
+ 	 */
+-	idle = (uint64_t) (current_thread()->cpu_time + (int64_t) rdtsc());
++	{
++		static int64_t	charged;	/* changes when it is switched out */
++		static uint64_t	sum, last;
++		uint64_t	now = rdtsc();
++
++		if (current_thread()->cpu_time == charged)
++			sum += now - last;
++		charged = current_thread()->cpu_time;
++		last = now;
++		idle = sum;
++	}
+ 
+ 	if (__atomic_load_n(&quiet_held, __ATOMIC_SEQ_CST) != 0) {
+ 		quiet_passes = 0;	/* #1024: a wait on purpose */

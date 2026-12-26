@@ -8,10 +8,10 @@ Note: its Option: makes each arm's build a release one, whatever the reference: 
 Expect: census-release: 35: .* -- WRONG
 
 diff --git a/uros/src/mach_kernel/CMakeLists.txt b/uros/src/mach_kernel/CMakeLists.txt
-index 4b10d7f65..949c034d5 100644
+index 08fd56043..13ab661c1 100644
 --- a/uros/src/mach_kernel/CMakeLists.txt
 +++ b/uros/src/mach_kernel/CMakeLists.txt
-@@ -801,10 +801,8 @@ if(UROS_TARGET_ARCH STREQUAL "x86_64")
+@@ -813,10 +813,8 @@ if(UROS_TARGET_ARCH STREQUAL "x86_64")
    # are a development build's (#1000, #1005): a release kernel has no -c, and
    # nothing of the test.  UROS_DEVELOPMENT, kernel-config.cmake's, says the
    # same to startup.c, which calls it.
@@ -25,16 +25,18 @@ index 4b10d7f65..949c034d5 100644
      ${CMAKE_CURRENT_SOURCE_DIR}/x86_64/thread/machine.c
      ${CMAKE_CURRENT_SOURCE_DIR}/x86_64/sync/mutex.c
 diff --git a/uros/src/mach_kernel/x86_64/cpu/startup.c b/uros/src/mach_kernel/x86_64/cpu/startup.c
-index 4e8db6e63..738955cfb 100644
+index f3fa0f385..892e62f86 100644
 --- a/uros/src/mach_kernel/x86_64/cpu/startup.c
 +++ b/uros/src/mach_kernel/x86_64/cpu/startup.c
-@@ -854,10 +854,8 @@ machine_processors_ready(void)
- 		 * run where the scheduler puts them; returns, so the boot goes
- 		 * on.
+@@ -1103,12 +1103,10 @@ machine_processors_ready(void)
+ 		 * (#805).  -E's reasons, and the victims run where the
+ 		 * scheduler puts them; returns, so the boot goes on.
  		 */
 -#if	UROS_DEVELOPMENT
- 		if (boot_flag('c'))
+ 		if (boot_flag('c')) {
  			census_test();
+ 			census_quiet_test();		/* #805 */
+ 		}
 -#endif	/* UROS_DEVELOPMENT: a release kernel has no census_test (#1067) */
  
  		/*

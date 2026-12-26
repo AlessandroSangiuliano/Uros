@@ -9,6 +9,7 @@
 #ifndef _KERN_QUIET_CENSUS_H_
 #define _KERN_QUIET_CENSUS_H_
 
+#include <kern/kern_types.h>	/* thread_t */
 #include <kern/lock.h>		/* mutex_t, for quiet_census_walk() (#1066) */
 
 /*
@@ -23,6 +24,23 @@
  * always looks like.
  */
 extern void	quiet_census_pass(int mycpu);
+
+/* How long the boot processor is idle, with nothing at work, before it speaks. */
+#define	QUIET_CENSUS_SECS	5ULL
+
+/*
+ * #805: the thread whose running is work while there is no ring 3 yet, the one
+ * that makes the kernel's own checks; THREAD_NULL when it has made them, and
+ * then a census that has spoken already is said to have been WRONG.
+ */
+extern void	quiet_census_startup(thread_t startup);
+
+/*
+ * #805: whether the census has spoken, and the idle passes it has counted since
+ * boot.  For census_test.
+ */
+extern int	quiet_census_said(unsigned long *passes);
+
 /*
  * The census's walk, under the processor set's lock, for a caller that may
  * sleep (#657: -c).  *watched: the sleepers on `watch', a mutex the caller
@@ -34,7 +52,7 @@ extern int	quiet_census_walk(int *had, unsigned int *unreadable,
 /*
  * #1024: a wait the kernel makes on purpose, every processor idle, is not a
  * stopped machine: between hold and release the census counts no pass, and
- * after it counts from zero.
+ * after it counts from zero.  For one wait of more than QUIET_CENSUS_SECS.
  */
 extern void	quiet_census_hold(void);
 extern void	quiet_census_release(void);

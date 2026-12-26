@@ -6,19 +6,19 @@ Premise: quiet_census: \[widen\] the walk's line held [0-9]+ ms, until cpu 0's r
 Note: the hold is waited out by the TSC on the walk's processor, with the processor set's lock held, so cpu 0's full census, which only tries that lock, is put off while it lasts; a report that never comes in 2 s is said NOT ASKED, and the fixed boot then lacks its premise
 
 diff --git a/uros/src/mach_kernel/x86_64/cpu/quiet_census.c b/uros/src/mach_kernel/x86_64/cpu/quiet_census.c
-index a75e9bf67..faed7fda2 100644
+index 298769263..012acfcbb 100644
 --- a/uros/src/mach_kernel/x86_64/cpu/quiet_census.c
 +++ b/uros/src/mach_kernel/x86_64/cpu/quiet_census.c
-@@ -59,6 +59,8 @@
- #include <time/clock_event.h>	/* #1061: the timer interrupts lost */
+@@ -60,6 +60,8 @@
  #include <time/backstop.h>	/* #1061: and the backstop */
+ #include <time/tsc.h>		/* #805: rdtsc(), tsc_hz() */
  #include <time/line.h>		/* #1161: a line built without the set's lock */
 +#include <time/tsc.h>		/* 1161-widen-walk-held-in-a-line */
 +#include <cpu/regs.h>		/* 1161-widen-walk-held-in-a-line: cpu_pause */
  
  /*
-  * How long "quiet" is.
-@@ -415,6 +417,66 @@ census_stack(thread_t th)
+  * How long "quiet" is: QUIET_CENSUS_SECS in which the boot processor had
+@@ -494,6 +496,66 @@ census_stack(thread_t th)
  static const mutex_t	*census_watch;
  static unsigned int	 census_watched;
  
@@ -85,7 +85,7 @@ index a75e9bf67..faed7fda2 100644
  /*
   * The census's walk: every thread of the processor set, a line each, then who
   * is on each processor.  Answers how many threads it listed.
-@@ -453,6 +515,10 @@ census_threads(void)
+@@ -532,6 +594,10 @@ census_threads(void)
  		event_t		ev;
  
  		census_add("quiet_census:   th=%p state=%#x", th, th->state);
@@ -96,11 +96,11 @@ index a75e9bf67..faed7fda2 100644
  		census_state(th->state);
  		/*
  		 * #561: does this thread's vector state travel with it?  A
-@@ -1151,6 +1217,7 @@ quiet_census_pass(int mycpu)
+@@ -1236,6 +1302,7 @@ quiet_census_pass(int mycpu)
  		quiet_deferrals_so_far(1);
  		quiet_timer_losses_so_far(1);
  		quiet_backstop_so_far(1);
 +		census_widen_reports++;	/* 1161-widen-walk-held-in-a-line */
  	}
  
- 	if (quiet_passes < QUIET_PASSES)
+ 	/* #805: with no rate for the TSC there is no time to ask for. */

@@ -68,6 +68,7 @@
 #include <time/tsc_agree.h>	/* #318: the counters against the master's */
 #include <time/time_baseline.h>	/* #1024: the time before the change */
 #include <cpu/census_test.h>	/* #657: -c */
+#include <cpu/quiet_census.h>	/* #805: this thread's running is work */
 #include <uros_development.h>	/* #1067: -c is a development kernel's */
 #include <cpu/clock_pins_test.h>	/* #600: the clock's pins are not a line's */
 #include <trap/refused_fault_test.h>	/* #750: -j */
@@ -709,6 +710,13 @@ machine_processors_ready(void)
 	unsigned	want = (unsigned) real_ncpus;
 	unsigned	got;
 
+	/*
+	 * #805: from here to the way out below the kernel's own checks run, on
+	 * this thread, and they wait on purpose: its running is work to the
+	 * quiet census, which nothing else is before there is a ring 3.
+	 */
+	quiet_census_startup(current_thread());
+
 	current_stack_selftest();
 	got = smp_ap_release_to_scheduler();
 
@@ -1107,13 +1115,15 @@ machine_processors_ready(void)
 
 		/*
 		 * -c: the quiet census walks the threads while other
-		 * processors end them (#657).  -E's reasons, and the victims
-		 * run where the scheduler puts them; returns, so the boot goes
-		 * on.
+		 * processors end them (#657), and what it takes for a stop
+		 * (#805).  -E's reasons, and the victims run where the
+		 * scheduler puts them; returns, so the boot goes on.
 		 */
 #if	UROS_DEVELOPMENT
-		if (boot_flag('c'))
+		if (boot_flag('c')) {
 			census_test();
+			census_quiet_test();		/* #805 */
+		}
 #endif	/* UROS_DEVELOPMENT: a release kernel has no census_test (#1067) */
 
 		/*
@@ -1278,6 +1288,10 @@ machine_processors_ready(void)
 		if (boot_flag('S')) {
 			static int stay_up_event;
 
+#if	UROS_DEVELOPMENT
+			if (boot_flag('b'))	/* #805: this is a stop */
+				census_stop_test();
+#endif	/* UROS_DEVELOPMENT */
 			printf("startup: staying up on request (-S) — the "
 			       "machine idles here; press Ctrl-\\ on the "
 			       "console for the debugger (#428)\n");
@@ -1306,6 +1320,7 @@ machine_processors_ready(void)
 			       "was the test (#408)\n");
 			halt_all_cpus(FALSE);
 		}
+		quiet_census_startup(THREAD_NULL);	/* #805 */
 		return;
 	}
 
@@ -1327,6 +1342,7 @@ machine_processors_ready(void)
 
 	/* #1061: the backstop, on the processors that did. */
 	backstop_start();
+	quiet_census_startup(THREAD_NULL);		/* #805 */
 }
 
 /*

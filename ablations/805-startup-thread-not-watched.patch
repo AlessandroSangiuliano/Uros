@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #805
+Takes out: the running of the thread that starts the kernel as work, before there is a ring 3 -- its checks wait and wait again, and their sum is a machine that has stopped: what restarted omen in callout_test, before bootstrap, under -I -b
+Run: --entry 35 600 -smp 1
+Expect: census_test: \[naps\] WRONG — 
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/quiet_census.c b/uros/src/mach_kernel/x86_64/cpu/quiet_census.c
+index d684ea382..0b1b25d4e 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/quiet_census.c
++++ b/uros/src/mach_kernel/x86_64/cpu/quiet_census.c
+@@ -221,8 +221,7 @@ quiet_worked(void)
+ 	int64_t		ran = startup == THREAD_NULL ? quiet_startup_ran :
+ 			      __atomic_load_n(&startup->cpu_time,
+ 					      __ATOMIC_RELAXED);
+-	int		worked = returns != quiet_returns ||
+-				 ran != quiet_startup_ran;
++	int		worked = returns != quiet_returns;
+ 
+ 	quiet_returns = returns;
+ 	quiet_startup_ran = ran;
