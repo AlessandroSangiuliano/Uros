@@ -1,8 +1,8 @@
 Kind: ablation
 Issue: #748
 Over: 748-widen-knock-after-cpu-up.patch
-Takes out: ast_check()'s return for a processor with no thread yet -- over the widen, each knocked processor goes down the RUNNING arm with a null thread, reads its fields out of low memory, which is mapped there (#640), finds a switch to make, and on its way out of the interrupt spins for good on the null thread's lock: processor 0's next cross-call is never answered
-Run: --entry 0 600 -smp 4
+Takes out: ast_check()'s return for a processor with no thread yet -- over the widen, each knocked processor goes down the RUNNING arm with a null thread, reads its fields out of low memory, which is mapped there (#640), finds a switch to make, and on its way out of the interrupt spins for good on the null thread's lock: processor 0's next cross-call is never answered, which it says after 400 million pauses, six minutes and more of silence under TCG
+Run: --entry 0 1800 -smp 4
 Expect: ipi: [1-3] of 3 processors never answered a cross-call
 
 diff --git a/uros/src/mach_kernel/kern/ast.c b/uros/src/mach_kernel/kern/ast.c
