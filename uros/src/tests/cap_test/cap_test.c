@@ -3952,7 +3952,7 @@ proc_server_holds_only_a_reduced_port(mach_port_t host_priv)
     if (kr == KERN_SUCCESS)
         kr = urmach_task_rights_port(child, URMACH_TASK_RIGHTS_PROCESS, &pp);
     if (kr == KERN_SUCCESS)
-        kr = proc_register(proc, PROC_PID_NONE, pp, (char *)"cap_test_45",
+        kr = proc_register(proc, PROC_PID_NONE, pp, (char *)"cap_test_45", 0, 0,
                            &pid, &rc);
     if (kr != KERN_SUCCESS || rc != PROC_OK || pid == 0) {
         printf("cap_test: [45] WRONG — a child registered by its reduced "
@@ -4003,7 +4003,7 @@ proc_server_holds_only_a_reduced_port(mach_port_t host_priv)
                                          &amp);
     kr_odd = urmach_task_rights_port(child, 0x80000000U, &odd);
 
-    (void)proc_register(proc, PROC_PID_NONE, child, (char *)"cap_test_45f",
+    (void)proc_register(proc, PROC_PID_NONE, child, (char *)"cap_test_45f", 0, 0,
                         &fpid, &frc);
     if (MACH_PORT_VALID(proc_task))
         full_after = rights_to(proc_task, child, MACH_PORT_TYPE_SEND);
@@ -4139,8 +4139,8 @@ ct66_register(void *v)
 {
     struct ct66_call *c = v;
 
-    c->kr = proc_register(c->proc, PROC_PID_NONE, c->port, c->name, &c->pid,
-                          &c->rc);
+    c->kr = proc_register(c->proc, PROC_PID_NONE, c->port, c->name, 0, 0,
+                          &c->pid, &c->rc);
     return NULL;
 }
 
@@ -4223,8 +4223,8 @@ ct67_handoff(mach_port_t proc, proc_pid_t pid, const struct ct67_child *c)
     static char name[] = "cap_test_67";
     int         rc = -1;
 
-    return proc_exec_handoff(proc, pid, c->port, name, &rc) == KERN_SUCCESS
-           ? rc : -1;
+    return proc_exec_handoff(proc, pid, c->port, name, 0, 0, &rc)
+           == KERN_SUCCESS ? rc : -1;
 }
 
 /* How many times `c' is suspended, or -1 when it has ended. */

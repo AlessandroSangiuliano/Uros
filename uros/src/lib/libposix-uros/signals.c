@@ -495,8 +495,9 @@ spawn_handler_thread(void)
 /*
  * From here on this program takes its own signals: proc_server has a send-once
  * right for its port, and there is a thread that receives on it.  What waited
- * for it is pending from now, before its first line runs: what the image before
- * this one left (#1200).  Answers 0, or -1 if there is no port or no thread.
+ * for it is pending from now, before its first line runs: the ones that it was
+ * exec'd or spawned with blocked, or that came to a fork child as it started
+ * (#1200, #1201).  Answers 0, or -1 if there is no port or no thread.
  */
 static int
 take_signals_here(void)
@@ -561,7 +562,7 @@ __uros_signals_init(void)
          * And the mask and the signals to ignore that an exec or a
          * posix_spawn() left this image, before it takes a signal: it took
          * them once it had its port, and one that came between found a
-         * program that blocked and ignored nothing.
+         * program that blocked and ignored nothing (#1201).
          */
         extern void __uros_absorb_signal_state(void);
         __uros_absorb_signal_state();
@@ -580,8 +581,11 @@ __uros_signals_init(void)
         rc = PROC_ERR_INVAL;
         /* #927: by this task's reduced port, never its task port. */
         if (__uros_process_port(mach_task_self(), &me) == KERN_SUCCESS) {
+            /* Nothing waits for one that is nobody's child: it starts with
+             * every signal at its default.  One that was exec'd or spawned
+             * has a pid, and what its maker said stands. */
             (void)proc_register(__uros_proc_port, PROC_PID_NONE,
-                                me, cmd_name, &__uros_my_pid, &rc);
+                                me, cmd_name, 0, 0, &__uros_my_pid, &rc);
             (void)mach_port_deallocate(mach_task_self(), me);
         }
         if (rc != PROC_OK)
@@ -830,6 +834,25 @@ __uros_sig_snapshot(uint64_t *mask, uint64_t *ignored)
             ig |= 1ULL << (s - 1);
     *mask    = m;
     *ignored = ig;
+}
+
+/*
+ * #1201: what a fork child does with a signal, for proc_server, which keeps
+ * the ones sent to it until it takes its own: it catches and blocks what its
+ * parent does, and ignores what that ignores.  `mask' is the one its thread
+ * has as _Fork() returns there, the caller's (src/process/_Fork.c), or NULL
+ * for the mask that this thread has now.
+ */
+void
+__uros_sig_fork_sets(const void *mask, unsigned *held, unsigned *ignored)
+{
+    proc_sigset_t caught, ign, blocked;
+
+    memcpy(&blocked, mask != NULL ? mask : (const void *)__uros_thread_sigmask(),
+           sizeof blocked);
+    sig_actions_now(&caught, &ign);
+    *held    = blocked | caught;
+    *ignored = ign;
 }
 
 int __uros_sigprocmask(int how, const void *set_, void *old_,

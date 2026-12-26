@@ -111,7 +111,7 @@ struct pid_entry {
     mach_port_t     exit_notify;     /* send-once right, MACH_PORT_NULL if none */
 
     /*
-     * #1172, #1200: the signals sent to the process that nobody has
+     * #1172, #1200, #1201: the signals sent to the process that nobody has
      * acted on yet, one bit each (PROC_SIGBIT()): a second of one that is
      * here is the first, as POSIX has it of a standard signal.  They wait
      * here until the program takes them (proc_S_take_signal()), and not in
@@ -119,12 +119,16 @@ struct pid_entry {
      * and which an execve() left behind with those that were on it.
      *
      * A program takes its own, all of them, once it has said so
-     * (proc_S_set_signal_port()): sig_served.  Until then a signal has its
-     * default action as it comes.  sig_bell, a send-once right of the
+     * (proc_S_set_signal_port()): sig_served.  Until then, as a new process
+     * or a new image, a signal waits for it only if it is in sig_held, the
+     * ones it blocks or catches; one in sig_ignored is dropped, and any other
+     * has its default action as it comes.  sig_bell, a send-once right of the
      * program's, is told of the next signal, and is then gone until the
      * program gives another.
      */
     proc_sigset_t   sig_pending;
+    proc_sigset_t   sig_held;
+    proc_sigset_t   sig_ignored;
     uint8_t         sig_served;
     mach_port_t     sig_bell;
     proc_pid_t      sig_child;       /* whose end the pending SIGCHLD says */
@@ -558,6 +562,8 @@ proc_S_register(
     proc_pid_t                  parent_pid,
     mach_port_t                 task_port,
     proc_cmdline_t              cmdline,
+    proc_sigset_t               held,
+    proc_sigset_t               ignored,
     proc_pid_t                  *new_pid,
     int                         *result)
 {
@@ -592,7 +598,8 @@ proc_S_register(
      * lookup fails and stdout silently falls back to the mach_print
      * console, racing the shell's own output).  Mach coalesces send
      * rights to the same port, so the self-register's task_port name
-     * matches the stored one. */
+     * matches the stored one.  What waits for it is its maker's word too, or
+     * the exec's (#1201): the image knows of no signal yet. */
     for (i = 0; i < PROC_MAX_TASKS; i++) {
         if (pid_table[i].in_use && pid_table[i].task_port == task_port) {
             proc_pid_t existing = pid_table[i].pid;
@@ -645,6 +652,8 @@ proc_S_register(
     e->exit_declared = 0;
     e->exit_notify = MACH_PORT_NULL;
     e->sig_pending = 0;
+    e->sig_held    = held;
+    e->sig_ignored = ignored;
     e->sig_served  = 0;
     e->sig_bell    = MACH_PORT_NULL;
     memset(&e->last_rusage, 0, sizeof(e->last_rusage));
@@ -685,6 +694,8 @@ proc_S_exec_handoff(
     proc_pid_t                  old_pid,
     mach_port_t                 new_task,
     proc_cmdline_t              cmdline,
+    proc_sigset_t               held,
+    proc_sigset_t               ignored,
     int                         *result)
 {
     struct pid_entry *e;
@@ -729,13 +740,17 @@ proc_S_exec_handoff(
     /*
      * POSIX: execve resets every caught signal to its default disposition,
      * because the handlers live in the image being replaced, and keeps the
-     * signals pending.  The old image, whose port the bell rings on, takes no
-     * more of them (#398): each that it did not act on is here still, for the
-     * new one (#1200).
+     * ones ignored, the calling thread's mask and the signals pending.  The
+     * old image, whose port the bell rings on, takes no more of them (#398):
+     * each that it did not act on is here still, and waits for the new one if
+     * that starts with it blocked (#1200).  Any other is acted on below, as
+     * the new image, which has yet to run, would act on it.
      */
     old_bell       = e->sig_bell;
     e->sig_bell    = MACH_PORT_NULL;
     e->sig_served  = 0;
+    e->sig_held    = held;
+    e->sig_ignored = ignored;
     (void)strncpy(e->cmdline, cmdline, sizeof(e->cmdline) - 1);
     e->cmdline[sizeof(e->cmdline) - 1] = '\0';
     pthread_mutex_unlock(&pid_lock);
@@ -773,6 +788,8 @@ proc_S_exec_handoff(
      * dead-name notification, when it fires, won't match any entry. */
     if (old_port != MACH_PORT_NULL && old_port != new_task)
         (void)mach_port_deallocate(mach_task_self(), old_port);
+
+    settle_signals(old_pid);
 
     /*
      * #1058: nor a hand-off.  proc_list() says the pid's new cmdline; the
@@ -1172,8 +1189,9 @@ apply_default_disposition(proc_pid_t pid, int signo, mach_port_t task)
 }
 
 /*
- * The signals pending for a process whose program takes none have their default
- * action, the lowest number first, until one ends the process.
+ * The signals pending for a process whose program takes none, or not yet, that
+ * do not wait for it: each is dropped or has its default action, the lowest
+ * number first, until one ends the process (#1200).
  */
 static void
 settle_signals(proc_pid_t pid)
@@ -1182,22 +1200,24 @@ settle_signals(proc_pid_t pid)
         struct pid_entry *e;
         proc_sigset_t due = 0;
         mach_port_t task = MACH_PORT_NULL;
-        int signo = 0;
+        int signo = 0, ignored = 0;
 
         pthread_mutex_lock(&pid_lock);
         e = find_by_pid_locked(pid);
         if (e != NULL && e->state != PROC_STATE_ZOMBIE && !e->sig_served &&
             !e->exit_declared)
-            due = e->sig_pending;
+            due = e->sig_pending & ~e->sig_held;
         if (due != 0) {
             signo = __builtin_ctz(due) + 1;
             e->sig_pending &= ~PROC_SIGBIT(signo);
+            ignored = (e->sig_ignored & PROC_SIGBIT(signo)) != 0;
             task = e->task_port;
         }
         pthread_mutex_unlock(&pid_lock);
         if (signo == 0)
             return;
-        (void)apply_default_disposition(pid, signo, task);
+        if (!ignored)
+            (void)apply_default_disposition(pid, signo, task);
     }
 }
 
@@ -1223,6 +1243,7 @@ ring_for(proc_pid_t pid, mach_port_t task, mach_port_t bell)
         e = NULL;
     if (e != NULL && kr == MACH_SEND_INVALID_DEST) {
         e->sig_served = 0;
+        e->sig_held = 0;
         gone = 1;
     } else if (e != NULL && e->sig_bell == MACH_PORT_NULL) {
         e->sig_bell = bell;
@@ -1238,8 +1259,9 @@ ring_for(proc_pid_t pid, mach_port_t task, mach_port_t bell)
 /*
  * Signal `signo', one that a process may catch, is sent to `pid'; for a
  * SIGCHLD, `child' is the one that ended.  It waits for the process's program
- * if that takes its own signals; if not, it has its default action here.
- * Returns PROC_OK or a PROC_ERR_*.
+ * if that takes its own signals, or if it is one that waits until it does
+ * (sig_held); if not, it is dropped, or has its default action here.  Returns
+ * PROC_OK or a PROC_ERR_*.
  */
 static int
 signal_process(proc_pid_t pid, int signo, proc_pid_t child)
@@ -1247,6 +1269,7 @@ signal_process(proc_pid_t pid, int signo, proc_pid_t child)
     const proc_sigset_t bit = PROC_SIGBIT(signo);
     mach_port_t task, bell = MACH_PORT_NULL;
     struct pid_entry *e;
+    int ignored;
 
     pthread_mutex_lock(&pid_lock);
     e = find_by_pid_locked(pid);
@@ -1260,9 +1283,10 @@ signal_process(proc_pid_t pid, int signo, proc_pid_t child)
         e->sig_pending &= ~PROC_SIGBIT(PROC_SIGCONT);
     else if (signo == PROC_SIGCONT)
         e->sig_pending &= ~SIGS_STOP;
-    if (!e->sig_served) {
+    if (!e->sig_served && !(e->sig_held & bit)) {
+        ignored = (e->sig_ignored & bit) != 0;
         pthread_mutex_unlock(&pid_lock);
-        return apply_default_disposition(pid, signo, task);
+        return ignored ? PROC_OK : apply_default_disposition(pid, signo, task);
     }
     if (!(e->sig_pending & bit)) {
         e->sig_pending |= bit;
@@ -1304,6 +1328,8 @@ proc_S_set_signal_port(
     old = e->sig_bell;
     e->sig_bell = MACH_PORT_NULL;
     e->sig_served = served;
+    if (!served)
+        e->sig_held = 0;
     if (served && e->sig_pending == 0) {
         e->sig_bell = signal_port;
         signal_port = MACH_PORT_NULL;
@@ -2680,7 +2706,8 @@ process_ended(proc_pid_t ended)
     if (pid != 0)
         wait_drop_parent(pid);
 
-    /* Its parent's SIGCHLD, as any signal. */
+    /* Its parent's SIGCHLD, as any signal: one that blocks it has it
+     * pending, in its execve() too, when it has no port (#1201). */
     if (ppid != PROC_PID_NONE)
         (void)signal_process(ppid, PROC_SIGCHLD, pid);
 }

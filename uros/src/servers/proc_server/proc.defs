@@ -62,12 +62,22 @@ type proc_rusage_t    = struct[10] of unsigned32      /* 40 bytes  */
  * A task that has ended by then is registered as one: its pid is a zombie
  * from the start, ended by SIGKILL, for its parent to wait for (#1199).
  * With no task, MACH_PORT_NULL, the result is PROC_ERR_INVAL.
+ *
+ *   held       — the signals that the program will block or catch once it
+ *                runs, which wait until it takes its own
+ *                (proc_set_signal_port())
+ *   ignored    — the ones that it will have at SIG_IGN, dropped until then
+ *
+ * Any other signal has its default action as it comes until the program takes
+ * its own, and so do all of them for one that never does (#1201).
  */
 routine proc_register(
 		proc_port	: mach_port_t;
 	in	parent_pid	: proc_pid_t;
 	in	task_port	: mach_port_t;
 	in	cmdline		: proc_cmdline_t;
+	in	held		: proc_sigset_t;
+	in	ignored		: proc_sigset_t;
 	out	new_pid		: proc_pid_t;
 	out	result		: int);
 
@@ -101,15 +111,16 @@ routine proc_list(
  * A program takes its own signals from here on (#238 / v0.2.0): each waits in
  * proc_server until the program asks for it with proc_take_signal(), and a
  * proc_signal_msg_t on signal_port, by the send-once right given here, says
- * that one has come -- at once, if one was waiting: those that the image
- * before this one left (proc_exec_handoff()).
+ * that one has come -- at once, if one was waiting, as proc_register() or
+ * proc_exec_handoff() had it.
  *
  * The message is one, and the right is a send-once right, for a message to
  * one is queued whatever its port holds: proc_server sent each signal as a
  * message of its own, and waited for room on a port that was full (#1172).
  *
  * With MACH_PORT_NULL the program takes none: each that waits, and each that
- * comes, has its default action, as for one that never asked.
+ * comes, has its default action, unless proc_register() or
+ * proc_exec_handoff() said that it is ignored.
  */
 routine proc_set_signal_port(
 		proc_port	: mach_port_t;
@@ -124,7 +135,7 @@ routine proc_set_signal_port(
  *   SIGCONT  → task_resume(target.task_port), and then as any other
  *   any other valid signo → pending for the target until its program takes
  *                           it (proc_take_signal()), or, for one that takes
- *                           none or not yet, its default action.
+ *                           none or not yet, as proc_register() says.
  *
  * A signal that is pending already is not made pending twice.  Nobody asks
  * who the caller is.
@@ -292,10 +303,14 @@ routine proc_shutdown(
  *   old_pid   — the caller's current pid (the one to preserve)
  *   new_task  — the freshly-spawned task that should become old_pid
  *   cmdline   — new command name for /proc
+ *   held      — the signals that the calling thread blocks, which the new
+ *               image starts with blocked: they wait until it takes its own,
+ *               the ones that are pending as this is asked too (#1200)
+ *   ignored   — the ones at SIG_IGN, which stay at it: dropped until then
  *
- * The signals pending for the process wait for its new image to take its own
- * (#1200).  A process that has ended, or has been told to, has no image to
- * give its pid to: PROC_ERR_NOT_FOUND, and new_task is ended.  A stopped one is
+ * Any other signal has its default action, as in a new image, which catches
+ * none.  A process that has ended, or has been told to, has no image to give
+ * its pid to: PROC_ERR_NOT_FOUND, and new_task is ended.  A stopped one is
  * stopped in its new image.
  */
 routine proc_exec_handoff(
@@ -303,6 +318,8 @@ routine proc_exec_handoff(
 	in	old_pid		: proc_pid_t;
 	in	new_task	: mach_port_t;
 	in	cmdline		: proc_cmdline_t;
+	in	held		: proc_sigset_t;
+	in	ignored		: proc_sigset_t;
 	out	result		: int);
 
 /*

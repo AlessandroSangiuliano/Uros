@@ -251,7 +251,7 @@ spawn_half(const unsigned char *page)
 /*
  * The signal mask and the signals to ignore that this image starts with, taken
  * (#1165, #1169).  __uros_signals_init() calls this before the program has its
- * signal port: a signal that waited for it is acted on as they say (#1200).
+ * signal port: a signal that waited for it is acted on as they say (#1201).
  */
 void
 __uros_absorb_signal_state(void)

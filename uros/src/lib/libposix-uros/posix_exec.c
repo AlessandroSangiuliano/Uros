@@ -213,6 +213,21 @@ __uros_spawn_ext(const char *path,
     mach_port_t new_thread = MACH_PORT_NULL;
 
     /*
+     * What the new image starts with blocked and ignored, for proc_server,
+     * which has a signal that comes before it takes its own wait for it, or
+     * drops it, as they say (#1200, #1201).
+     */
+    proc_sigset_t held = 0, ignored = 0;
+
+    if (spawn_bytes >= sizeof(struct uros_spawn_handoff)) {
+        const struct uros_spawn_handoff *h = spawn;
+
+        if (h->flags & UROS_SPAWN_HAS_MASK)
+            held = (proc_sigset_t)h->sigmask;
+        ignored = (proc_sigset_t)h->ignored;
+    }
+
+    /*
      * #1165: the pipe ends a spawned child is handed, as their records name
      * them, for tokens of its own once it has a pid.
      */
@@ -409,11 +424,11 @@ __uros_spawn_ext(const char *path,
              * Hand off our pid to new_task instead of minting a new one. */
             if (MACH_PORT_VALID(proc_task))
                 (void)proc_exec_handoff(__uros_proc_port, __uros_my_pid,
-                                        proc_task, cmd, &prc);
+                                        proc_task, cmd, held, ignored, &prc);
             new_pid = __uros_my_pid;
         } else if (MACH_PORT_VALID(proc_task)) {
             (void)proc_register(__uros_proc_port, __uros_my_pid,
-                                proc_task, cmd, &new_pid, &prc);
+                                proc_task, cmd, held, ignored, &new_pid, &prc);
         }
         if (MACH_PORT_VALID(proc_task))
             (void)mach_port_deallocate(mach_task_self(), proc_task);
@@ -508,7 +523,8 @@ __uros_execve(const char *path, char *const argv[], char *const envp[])
      * takes them before its main() as a posix_spawn()'s child does.  It
      * started from the defaults, every signal at SIG_DFL and nothing blocked.
      * The signals pending are not among them: they are the pid's, and wait
-     * for the new image where they waited for this one, in proc_server (#1200).
+     * for the new image where they waited for this one, in proc_server, with
+     * those that come until it takes them (#1200).
      */
     struct uros_spawn_handoff h;
     uint64_t mask, ignored;

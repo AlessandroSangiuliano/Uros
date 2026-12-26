@@ -117,7 +117,8 @@ register_task(proc_pid_t parent, mach_port_t task, char *cmd,
     mach_port_t   p = process_port(task);
     kern_return_t kr;
 
-    kr = proc_register(proc_port, parent, p, cmd, pid, rc);
+    /* Nothing waits for a bare task: each signal has its default action. */
+    kr = proc_register(proc_port, parent, p, cmd, 0, 0, pid, rc);
     if (MACH_PORT_VALID(p))
         (void)mach_port_deallocate(mach_task_self(), p);
     return kr;
@@ -691,10 +692,10 @@ test_killpg_catchable(void)
                                  MACH_MSG_TYPE_MAKE_SEND);
 
     kr = proc_register(proc_port, my_pid, fake_taskA, (char *)"kpgA",
-                       &pidA, &rc);
+                       0, 0, &pidA, &rc);
     EXPECT_KR(kr, KERN_SUCCESS, "register A");
     kr = proc_register(proc_port, my_pid, fake_taskB, (char *)"kpgB",
-                       &pidB, &rc);
+                       0, 0, &pidB, &rc);
     EXPECT_KR(kr, KERN_SUCCESS, "register B");
 
     /* Per-child signal ports + put them in a port_set so we can
