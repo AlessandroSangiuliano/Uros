@@ -5,16 +5,16 @@ Run: --iommu intel --edu --entry 68 600 -smp 4
 Expect: @[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]: WRONG -- a capability for function [0-9a-f]{2}:[0-9a-f]{2}\.[0-7], which is not its own
 
 diff --git a/uros/src/servers/hal_server/hal_modules.c b/uros/src/servers/hal_server/hal_modules.c
-index 70316da0..29cc5870 100644
+index a278d82a8..34cfb2e8a 100644
 --- a/uros/src/servers/hal_server/hal_modules.c
 +++ b/uros/src/servers/hal_server/hal_modules.c
-@@ -217,8 +217,7 @@ chora_start(const struct hal_device_info *dev, const char *pool,
+@@ -377,8 +377,7 @@ chora_launch(struct chora_record *r)
  
  	memset(&want, 0, sizeof want);
  	want.type = RESOURCE_PCI_FUNCTION;
 -	want.resource_id = (uint64_t)(dev->bus << 8 | dev->slot << 3 |
 -				      dev->func);
 +	want.resource_id = CAP_MANIFEST_ANY_ID;
- 	want.ops = CAP_OP_PCI_DMA_MAP | CAP_OP_PCI_MMIO_MAP | CAP_OP_PCI_IRQ;
- 	blen = cap_manifest_build("chora", &want, 1, NULL, 0, blob,
- 				  sizeof blob);
+ 	/*
+ 	 * #1181: and leave to hold it beside another task's that nothing keeps
+ 	 * apart from it.  What the HAL starts is the system's own, a module of

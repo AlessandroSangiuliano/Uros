@@ -26,9 +26,16 @@ name hal_server
 # as well as reading it -- twelve reads and six writes in pci_scan.c.
 required 5 any 0x7
 
-# RESOURCE_PCI_FUNCTION (12), ANY function, DMA|MMIO|IRQ (0x7), to hand on
-# (#964): the HAL starts a chora for each device a module declares, and writes
-# into the chora's manifest, at run time, the one function's address (#982).
-# exec_server cuts that manifest to this line.  `any' because no manifest
-# names an address.
-delegatable 12 any 0x7
+# RESOURCE_PCI_FUNCTION (12), ANY function, DMA|MMIO|IRQ|BESIDE (0xf), to hand
+# on (#964): the HAL starts a chora for each device a module declares, and
+# writes into the chora's manifest, at run time, the one function's address
+# (#982).  exec_server cuts that manifest to this line.  `any' because no
+# manifest names an address.
+#
+# 🔑 BESIDE (0x8) lets such a driver hold its device while another holds one that
+# nothing keeps apart from it (#1181): the functions of one card, say, which may
+# write each other's registers with no IOMMU seeing it.  It trusts the drivers
+# with each other's devices, so that each can have a task of its own.  ⚠️ With
+# 0x7 here they are not trusted so, and such devices have one driver between
+# them: the first, and the rest are refused.
+delegatable 12 any 0xf

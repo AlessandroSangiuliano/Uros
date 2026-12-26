@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #1181
+Takes out: the claim's look at what it is asked for -- a bridge is given like any device, and with it the windows and the numbers of all that is behind it
+Run: --iommu intel --switch --entry 16 600 -smp 1
+Expect: pci_apart_test: \[6\] .* -- WRONG, what is behind one is its holder's
+
+diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
+index 15d02a2ae..c0f87ed84 100644
+--- a/uros/src/mach_kernel/device/device_master.c
++++ b/uros/src/mach_kernel/device/device_master.c
+@@ -5611,8 +5611,7 @@ ds_master_device_claim(
+ 		 * used for any purpose other than" that (48882 Rev 3.11 §3.1),
+ 		 * and it polices the others.
+ 		 */
+-		if (cfg_header_type(bdf) != PCI_HEADER_TYPE_NORMAL
+-		    || (PCI_CLASS_OF(class_word) == PCI_CLASS_SYSTEM
++		if ((PCI_CLASS_OF(class_word) == PCI_CLASS_SYSTEM
+ 			&& PCI_SUBCLASS_OF(class_word) == PCI_SUBCLASS_IOMMU)) {
+ 			printf("device: %02x:%02x.%u REFUSED to task 0x%lx — it "
+ 			       "is %s, and the kernel's (#1181)\n",

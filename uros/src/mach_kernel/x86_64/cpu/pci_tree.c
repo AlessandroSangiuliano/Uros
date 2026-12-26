@@ -17,23 +17,20 @@
 /* As pci_cfg_find_cap() bounds the same walk, for the same reason. */
 #define	TREE_CAP_HOPS		48u
 
-#define	TREE_NOT_EXPRESS	0xFFu
-
 /*
- * The device type a function's PCI Express capability gives, or
- * TREE_NOT_EXPRESS.  A capability list that does not end is one this cannot
- * read, and its bridge is taken for a conventional one: the kind that shares
- * an id, which costs a device its domain and never confines one that is not.
+ * A capability list that does not end is one this cannot read, and its bridge
+ * is taken for a conventional one: the kind that shares an id, which costs a
+ * device its domain and never confines one that is not.
  */
-static unsigned
-express_type(pci_tree_read_fn read, void *arg, uint8_t bus, uint8_t dev,
-	     uint8_t func)
+unsigned
+pci_tree_express_type(pci_tree_read_fn read, void *arg, uint8_t bus,
+		      uint8_t dev, uint8_t func)
 {
 	uint32_t status = read(bus, dev, func, PCI_COMMAND, arg) >> 16;
 	unsigned at, hops;
 
 	if (!(status & PCI_STATUS_CAP_LIST))
-		return TREE_NOT_EXPRESS;
+		return PCI_TREE_NOT_EXPRESS;
 
 	at = read(bus, dev, func, PCI_CAP_POINTER, arg) & 0xFCu;
 	for (hops = 0; hops < TREE_CAP_HOPS && at >= 0x40u; hops++) {
@@ -43,7 +40,7 @@ express_type(pci_tree_read_fn read, void *arg, uint8_t bus, uint8_t dev,
 			return PCI_EXP_TYPE_OF(cap);
 		at = (cap >> 8) & 0xFCu;
 	}
-	return TREE_NOT_EXPRESS;
+	return PCI_TREE_NOT_EXPRESS;
 }
 
 /* One function, written down above the bus behind it where it is a bridge. */
@@ -71,7 +68,7 @@ note_bridge(pci_tree_read_fn read, void *arg, uint8_t bus, uint8_t dev,
 	if (behind <= bus || above[behind].kind != PCI_ABOVE_NONE)
 		return;
 
-	switch (express_type(read, arg, bus, dev, func)) {
+	switch (pci_tree_express_type(read, arg, bus, dev, func)) {
 	case PCI_EXP_TYPE_ROOT_PORT:
 	case PCI_EXP_TYPE_UPSTREAM:
 	case PCI_EXP_TYPE_DOWNSTREAM:
@@ -130,6 +127,12 @@ pci_tree(void)
 }
 
 int
+pci_window(uint16_t bridge, int prefetched, uint64_t *first, uint64_t *last)
+{
+	return pci_tree_window(machine_read, 0, bridge, prefetched, first, last);
+}
+
+int
 pci_tree_behind(const struct pci_above above[PCI_TREE_BUSES], uint16_t bdf,
 		uint8_t *first, uint8_t *last)
 {
@@ -140,6 +143,26 @@ pci_tree_behind(const struct pci_above above[PCI_TREE_BUSES], uint16_t bdf,
 			return 1;
 		}
 	return 0;
+}
+
+int
+pci_tree_window(pci_tree_read_fn read, void *arg, uint16_t bridge,
+		int prefetched, uint64_t *first, uint64_t *last)
+{
+	uint8_t bus = (uint8_t)(bridge >> 8);
+	uint8_t dev = (uint8_t)((bridge >> 3) & 0x1F), func = (uint8_t)(bridge & 7);
+	uint32_t w = read(bus, dev, func, prefetched ? PCI_BRIDGE_PREFETCHED
+						     : PCI_BRIDGE_MEMORY, arg);
+
+	*first = PCI_WINDOW_BASE_OF(w);
+	*last = PCI_WINDOW_LIMIT_OF(w);
+	if (prefetched && PCI_WINDOW_IS_64(w)) {
+		*first |= (uint64_t)read(bus, dev, func,
+					 PCI_BRIDGE_PREFETCHED_BASE_HI, arg) << 32;
+		*last |= (uint64_t)read(bus, dev, func,
+					PCI_BRIDGE_PREFETCHED_LIMIT_HI, arg) << 32;
+	}
+	return *first <= *last;
 }
 
 enum pci_above_kind
@@ -179,12 +202,15 @@ pci_tree_shares_id(const struct pci_above above[PCI_TREE_BUSES], uint16_t bdf,
  * ── The check: a configuration space written down here ───────────────
  *
  *	bus 0	00.0	the host bridge
- *		01.0	a root port, to bus 1
+ *		01.0	a root port, to bus 1; its two windows, the second
+ *			above 4 GiB
  *		02.0	a root port, to buses 2 to 7; its PCI Express
- *			capability is the second of its list
+ *			capability is the second of its list; its windows
+ *			closed, the second by its upper halves
  *		02.1	a bridge nobody numbered
  *		1e.0	a conventional bridge, to bus 8; a capability list, and
- *			no PCI Express in it
+ *			no PCI Express in it; its second window has 32 bits,
+ *			and what is past it is not the window's
  *		1f.0	a conventional bridge, to bus 9; its list never ends
  *	bus 1	00.0	an endpoint
  *	bus 2	00.0	a switch's upstream port, to buses 3 to 7
@@ -221,11 +247,19 @@ struct tree_dword {
 	TREE_LISTS(b, d, f, 0x54),					\
 	TREE_CAP(b, d, f, 0x54, PCI_CAP_ID_EXP, 0, ((type) << 4) | 2u)
 
+#define	TREE_WINDOWS(b, d, f, mem, pref, base_hi, limit_hi)		\
+	{ TREE_FN(b, d, f), PCI_BRIDGE_MEMORY, (mem) },			\
+	{ TREE_FN(b, d, f), PCI_BRIDGE_PREFETCHED, (pref) },		\
+	{ TREE_FN(b, d, f), PCI_BRIDGE_PREFETCHED_BASE_HI, (base_hi) },	\
+	{ TREE_FN(b, d, f), PCI_BRIDGE_PREFETCHED_LIMIT_HI, (limit_hi) }
+
 static const struct tree_dword tree_space[] = {
 	TREE_ID(0, 0x00, 0),
 	TREE_BRIDGE(0, 0x01, 0, 1, 1),
 	TREE_EXPRESS(0, 0x01, 0, PCI_EXP_TYPE_ROOT_PORT),
+	TREE_WINDOWS(0, 0x01, 0, 0xFE9FFE60u, 0xFFF10001u, 0x60u, 0x61u),
 	TREE_BRIDGE(0, 0x02, 0, 2, 7),
+	TREE_WINDOWS(0, 0x02, 0, 0x0000FFF0u, 0x20012001u, 0x61u, 0x60u),
 	TREE_LISTS(0, 0x02, 0, 0x40),
 	TREE_CAP(0, 0x02, 0, 0x40, PCI_CAP_ID_MSI, 0x60, 0),
 	TREE_CAP(0, 0x02, 0, 0x60, PCI_CAP_ID_EXP, 0,
@@ -235,6 +269,7 @@ static const struct tree_dword tree_space[] = {
 	TREE_BRIDGE(0, 0x1e, 0, 8, 8),
 	TREE_LISTS(0, 0x1e, 0, 0x50),
 	TREE_CAP(0, 0x1e, 0, 0x50, 0x0D, 0, 0),		/* a subsystem id */
+	TREE_WINDOWS(0, 0x1e, 0, 0x0000FFF0u, 0xD1F0C000u, 0x60u, 0x61u),
 	TREE_BRIDGE(0, 0x1f, 0, 9, 9),
 	TREE_LISTS(0, 0x1f, 0, 0x50),
 	TREE_CAP(0, 0x1f, 0, 0x50, 0x0D, 0x50, 0),	/* itself, for ever */
@@ -300,6 +335,17 @@ pci_tree_check(unsigned *ran, unsigned *wrong)
 		{ TREE_FN(0, 0x02, 1), 0, 0, 0 },	/* nobody numbered it */
 		{ TREE_FN(1, 0x00, 0), 0, 0, 0 },	/* no bridge */
 	};
+	static const struct {
+		uint16_t	bridge;
+		int		prefetched, open;
+		uint64_t	first, last;
+	} windows[] = {
+		{ TREE_FN(0, 0x01, 0), 0, 1, 0xFE600000ULL, 0xFE9FFFFFULL },
+		{ TREE_FN(0, 0x01, 0), 1, 1, 0x6000000000ULL, 0x61FFFFFFFFULL },
+		{ TREE_FN(0, 0x02, 0), 0, 0, 0xFFF00000ULL, 0xFFFFFULL },
+		{ TREE_FN(0, 0x02, 0), 1, 0, 0x6120000000ULL, 0x60200FFFFFULL },
+		{ TREE_FN(0, 0x1e, 0), 1, 1, 0xC0000000ULL, 0xD1FFFFFFULL },
+	};
 	static struct pci_above	above[PCI_TREE_BUSES];
 	unsigned n = 0, bad = 0;
 
@@ -320,6 +366,16 @@ pci_tree_check(unsigned *ran, unsigned *wrong)
 		if (pci_tree_behind(above, spans[i].bdf, &first, &last)
 		    != spans[i].is
 		    || first != spans[i].first || last != spans[i].last)
+			bad++;
+	}
+	for (unsigned i = 0; i < sizeof(windows) / sizeof(windows[0]); i++) {
+		uint64_t first = 0, last = 0;
+
+		n++;
+		if (pci_tree_window(literal_read, 0, windows[i].bridge,
+				    windows[i].prefetched, &first, &last)
+		    != windows[i].open
+		    || first != windows[i].first || last != windows[i].last)
 			bad++;
 	}
 

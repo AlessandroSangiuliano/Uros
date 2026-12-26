@@ -50,6 +50,14 @@ typedef uint32_t (*pci_tree_read_fn)(uint8_t bus, uint8_t dev, uint8_t func,
 				     uint16_t reg, void *arg);
 
 /*
+ * What a function's PCI Express capability says it is, a PCI_EXP_TYPE_*, or
+ * PCI_TREE_NOT_EXPRESS where it has none.
+ */
+#define	PCI_TREE_NOT_EXPRESS	0xFFu
+unsigned pci_tree_express_type(pci_tree_read_fn read, void *arg, uint8_t bus,
+			       uint8_t dev, uint8_t func);
+
+/*
  * Read the bridges out of configuration space, all 256 buses of it, into what
  * is above each bus.  Function 0 of every device is asked for, and the other
  * seven where it answers: some 8200 reads, once a boot, on a machine with an
@@ -72,6 +80,17 @@ int pci_tree_behind(const struct pci_above above[PCI_TREE_BUSES], uint16_t bdf,
 		    uint8_t *first, uint8_t *last);
 
 /*
+ * One of a bridge's two windows of memory, the one for what may be prefetched
+ * or the other: its first address and its last.  Zero when it is closed.
+ */
+int pci_tree_window(pci_tree_read_fn read, void *arg, uint16_t bridge,
+		    int prefetched, uint64_t *first, uint64_t *last);
+
+/* The same of a bridge of this machine's. */
+int pci_window(uint16_t bridge, int prefetched, uint64_t *first,
+	       uint64_t *last);
+
+/*
  * Whether `bdf' shares its requester id: PCI_ABOVE_NONE when what it sends
  * carries its own numbers and nothing else's does, or else the kind of the
  * bridge that makes it not so, and in *as the id its transactions may carry.
@@ -81,10 +100,10 @@ enum pci_above_kind pci_tree_shares_id(const struct pci_above above[PCI_TREE_BUS
 				       uint16_t bdf, uint16_t *as);
 
 /*
- * The walk and the two answers, on a literal configuration space: ports, a
- * switch, a PCI Express to PCI bridge with a conventional one behind it, a
- * conventional one on the root bus, one nobody numbered.  Non-zero when every
- * case is right.
+ * The walk, the two answers and the windows, on a literal configuration space:
+ * ports, a switch, a PCI Express to PCI bridge with a conventional one behind
+ * it, a conventional one on the root bus, one nobody numbered.  Non-zero when
+ * every case is right.
  */
 int pci_tree_check(unsigned *ran, unsigned *wrong);
 

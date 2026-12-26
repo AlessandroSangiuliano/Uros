@@ -10,10 +10,10 @@ Script: 1
 Expect: FAILED: a disk controller this run put on the board never attached \(#591\)
 
 diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
-index 6e55e1e5..004cb85a 100644
+index 25896f0d1..4ff876afd 100644
 --- a/uros/src/mach_kernel/device/device_master.c
 +++ b/uros/src/mach_kernel/device/device_master.c
-@@ -782,6 +782,42 @@ check_cfg_access(natural_t bdf)
+@@ -1136,6 +1136,42 @@ cfg_register_open(natural_t bdf, unsigned int reg, unsigned int rights)
  
  /* ---- PCI configuration space ---- */
  
@@ -56,13 +56,13 @@ index 6e55e1e5..004cb85a 100644
  kern_return_t
  ds_master_device_pci_config_read(
  	ipc_port_t		master_port,
-@@ -834,6 +870,9 @@ ds_master_device_pci_config_write(
- 	kr = check_cfg_access((natural_t)((bus << 8) | (slot << 3) | func));
+@@ -1192,6 +1228,9 @@ ds_master_device_pci_config_write(
+ 	kr = check_cfg_access(bdf);
  	if (kr != KERN_SUCCESS)
  		return kr;
 +	if (ablate_591_refuse((natural_t)((bus << 8) | (slot << 3) | func),
 +			      1, reg))
 +		return KERN_NO_ACCESS;
  
- 	device_md_pci_write(bus, slot, func, reg, data);
- 	return KERN_SUCCESS;
+ 	/*
+ 	 * #1181: and asked again in the hold that writes, as a grant asks

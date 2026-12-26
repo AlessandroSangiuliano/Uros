@@ -1,0 +1,23 @@
+Kind: ablation
+Issue: #1181
+Takes out: the look at a function on a switch's inner bus that is not one of its ports -- it is passed over, and what is below the ports beside it is said to be kept apart from it
+Run: --entry 0 300 -smp 1
+Expect: UrMach x86-64: pci access control: [0-9]+ questions of two literal configuration spaces, [1-9][0-9]* wrong — WRONG
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/pci_acs.c b/uros/src/mach_kernel/x86_64/cpu/pci_acs.c
+index e8ec6e06a..3ed1153d2 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/pci_acs.c
++++ b/uros/src/mach_kernel/x86_64/cpu/pci_acs.c
+@@ -251,9 +251,10 @@ switch_apart(pci_tree_read_fn read, void *arg, const struct pci_above *above,
+ 
+ 		if (!is_there(read, arg, bdf))
+ 			continue;
++		if (type_of(read, arg, bdf) != PCI_EXP_TYPE_DOWNSTREAM)
++			continue;
+ 		a = pci_acs_of(read, arg, bdf);
+-		if (type_of(read, arg, bdf) != PCI_EXP_TYPE_DOWNSTREAM
+-		    || !redirects(&a) || !goes_up(read, arg, above, bus))
++		if (!redirects(&a) || !goes_up(read, arg, above, bus))
+ 			return 0;
+ 	}
+ 	return 1;

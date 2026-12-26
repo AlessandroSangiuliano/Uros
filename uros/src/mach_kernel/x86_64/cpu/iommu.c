@@ -3914,6 +3914,11 @@ struct iommu_granted {
 
 #define	IOMMU_MAX_GRANTS	16
 
+/* #1181: what a bridge does not send up, first address to last. */
+struct iommu_window {
+	uint64_t		first, last;
+};
+
 struct device_domain {
 	uint16_t		bdf;
 	int			used;
@@ -3936,6 +3941,11 @@ struct device_domain {
 	 */
 	uint32_t			regions;
 	const struct iommu_reserved	*reserve;
+
+	/* #1181: the bridges' windows its addresses go round, this machine's
+	 * or a check's own. */
+	const struct iommu_window	*windows;
+	unsigned			nwindows;
 };
 
 _Static_assert(IOMMU_MAX_RESERVED <= 32, "a slot has a bit for each region");
@@ -3946,6 +3956,31 @@ static uint64_t			low_window_top;
 void iommu_set_low_window(uint64_t top)
 {
 	low_window_top = top;
+}
+
+static struct iommu_window	machine_windows[IOMMU_MAX_WINDOWS];
+static unsigned			nmachine_windows;
+
+void iommu_avoid_window(uint64_t first, uint64_t last)
+{
+	struct iommu_window *w;
+
+	/* The deepest table there is has five levels, 57 bits of address. */
+	if (last >= 1ULL << 57)
+		last = (1ULL << 57) - 1;
+	if (first > last || last < IOMMU_IOVA_BASE)
+		return;
+	if (nmachine_windows < IOMMU_MAX_WINDOWS) {
+		w = &machine_windows[nmachine_windows++];
+		w->first = first;
+		w->last = last;
+		return;
+	}
+	w = &machine_windows[IOMMU_MAX_WINDOWS - 1];
+	if (first < w->first)
+		w->first = first;
+	if (last > w->last)
+		w->last = last;
 }
 
 static struct device_domain	device_domains[IOMMU_MAX_DEVICE_DOMAINS];
@@ -4442,6 +4477,8 @@ static struct device_domain *domain_open(uint16_t bdf, int identity)
 
 	s->ngrants = 0;
 	s->next_low = 0;
+	s->windows = machine_windows;			/* #1181 */
+	s->nwindows = nmachine_windows;
 
 	/* #610: the memory it must go on reaching, which decides the depth. */
 	refused = regions_given(s, regions_of(reserved, nreserved, scopes, bdf),
@@ -4693,14 +4730,20 @@ static const struct iommu_granted *grant_over(const struct device_domain *s,
  * input addresses used for device accesses to OS-visible memory do not overlap
  * with the reserved system memory address ranges" (VT-d Rev 5.20 §3.16): a
  * buffer mapped over one would take it from the device, and its revoke would
- * leave a hole there.
+ * leave a hole there.  #1181: or a bridge's window, which it would not leave.
  */
 static uint64_t past_regions(const struct device_domain *s, uint64_t iova,
 			     uint64_t size)
 {
 	const struct iommu_reserved *r = region_over(s, iova, iova + size - 1, 0);
 
-	return r != 0 ? region_last(r) + 1 : iova;
+	if (r != 0)
+		return region_last(r) + 1;
+	for (unsigned i = 0; i < s->nwindows; i++)
+		if (iova <= s->windows[i].last
+		    && s->windows[i].first <= iova + size - 1)
+			return s->windows[i].last + 1;
+	return iova;
 }
 
 /*
@@ -5088,6 +5131,7 @@ static void iova_scratch_reset(unsigned levels, int identity)
 	iova_scratch.identity = identity;
 	iova_scratch.ngrants = 0;
 	iova_scratch.next_low = 0;
+	iova_scratch.nwindows = 0;
 	iova_scratch.domain.levels = levels;
 	iova_scratch.domain.next_iova = IOMMU_IOVA_BASE;
 }
@@ -5123,6 +5167,10 @@ int iommu_iova_check(unsigned *ran, unsigned *wrong)
 	const uint64_t	RAM = 0x20000000ULL;	/* 512 MiB below 4 GiB */
 	const uint64_t	W28 = (1ULL << 28) - 1;
 	const uint64_t	TOP4 = IOMMU_IOVA_LOW_BASE + 4 * 4096u - 1;
+	static const struct iommu_window ahead[] = {
+		{ IOMMU_IOVA_BASE + 0x300000u, IOMMU_IOVA_BASE + 0x3FFFFFu },
+		{ IOMMU_IOVA_BASE + 0x100000u, IOMMU_IOVA_BASE + 0x2FFFFFu },
+	}, all_of_it[] = { { IOMMU_IOVA_BASE, (1ULL << 39) - 1 } };
 	unsigned	r = 0, w = 0, i;
 	uint64_t	a, b, got[4];
 	int		in_order;
@@ -5179,6 +5227,24 @@ int iommu_iova_check(unsigned *ran, unsigned *wrong)
 	iova_scratch_reset(3, 0);
 	iova_scratch.next_low = IOMMU_INTERRUPT_RANGE_BASE - P;
 	IOVA_CASE(iova_scratch_take(2 * P, 0xFFFFFFFFULL, 0xFFFFFFFFULL) == LOW);
+
+	/* #1181: up to a bridge's window, then past it and the next, which
+	 * begins where it ends; past both, what would only begin before them;
+	 * and in the low window, with one that has all of this. */
+	iova_scratch_reset(3, 0);
+	iova_scratch.windows = ahead;
+	iova_scratch.nwindows = 2;
+	a = iova_scratch_take(0x100000u, depth_top(3), RAM);
+	b = iova_scratch_take(P, depth_top(3), RAM);
+	IOVA_CASE(a == IOMMU_IOVA_BASE && b == IOMMU_IOVA_BASE + 0x400000u);
+	iova_scratch_reset(3, 0);
+	iova_scratch.nwindows = 2;
+	IOVA_CASE(iova_scratch_take(0x100000u + P, depth_top(3), RAM)
+		  == IOMMU_IOVA_BASE + 0x400000u);
+	iova_scratch_reset(3, 0);
+	iova_scratch.windows = all_of_it;
+	iova_scratch.nwindows = 1;
+	IOVA_CASE(iova_scratch_take(P, depth_top(3), RAM) == LOW);
 
 	/* An identity domain: the frame's own address, within the reach. */
 	iova_scratch_reset(3, 1);

@@ -30,6 +30,7 @@
 #include <cpu/iommu.h>	/* #432: what polices DMA, if anything */
 #include <cpu/ioapic.h>
 #include <cpu/lapic.h>	/* lapic_eoi, and which processor to route to */
+#include <cpu/pci_acs.h>	/* #1181 */
 #include <cpu/pci_cfg.h>
 #include <cpu/pci_msix.h>	/* #457: a device's own table */
 #include <cpu/pci_msi.h>	/* #977: a message without a table */
@@ -1309,6 +1310,13 @@ int
 device_md_dma_isolates(void)
 {
 	return iommu_can_isolate();
+}
+
+int
+device_md_dma_apart(unsigned int a, unsigned int b)
+{
+	return a > 0xFFFFu || b > 0xFFFFu
+	    || pci_acs_apart((uint16_t)a, (uint16_t)b);
 }
 
 int

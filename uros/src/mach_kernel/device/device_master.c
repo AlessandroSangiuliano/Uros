@@ -61,6 +61,7 @@
  * contract, and each machine answers it in its own device_machdep.c.
  */
 #include <device/device_machdep.h>
+#include <device/pci.h>		/* #1181: the registers of a header */
 #include <machine/spl.h>
 
 #include <kern/sched_prim.h>
@@ -624,7 +625,8 @@ static struct device_claim_entry {
 	uint64_t	cap_id;		/* the token that established it */
 
 	/*
-	 * The device operations that token carries, CAP_OP_PCI_* (#621), each
+	 * The device operations that token carries, CAP_OP_PCI_* (#621), and
+	 * whether it may be beside another task's (CLAIM_BESIDE, #1181), each
 	 * checked by the kernel when the claim was made; a later claim by the
 	 * same task can only take some away.  Written under the mutex, read
 	 * in the read sections like the rest; a word, so a reader sees the
@@ -669,6 +671,10 @@ static unsigned device_nclaims;
  */
 _Static_assert(CAP_OP_PCI_DMA_MAP == 1 && CAP_OP_PCI_MMIO_MAP == 2
 	       && CAP_OP_PCI_IRQ == 4, "claim_ops_name() indexes by these bits");
+
+/* #1181: kept with them, and no operation: whether the claim may be beside
+ * another task's of a device that nothing keeps apart from this one. */
+#define	CLAIM_BESIDE	((unsigned int)CAP_OP_PCI_BESIDE)
 
 static const char *
 claim_ops_name(unsigned int ops)
@@ -715,7 +721,6 @@ claim_ops_name(unsigned int ops)
  */
 #define	VGA_LEGACY_BASE		0xA0000u
 #define	VGA_LEGACY_END		0xC0000u
-#define	PCI_CLASS_DISPLAY	0x03u
 
 static natural_t
 device_class_of(natural_t bdf)
@@ -1055,6 +1060,110 @@ check_cfg_access(natural_t bdf)
 	return check_claim(bdf);
 }
 
+/*
+ * ── What a task writes of configuration space (#1181) ────────────────
+ *
+ * 🔴 EVERY REGISTER OF THE DEVICE IT HELD, until now, and among them those that
+ * keep the device where the kernel put it.  Access control is turned on in
+ * registers of the device's own; a function reset, or a power state, clears
+ * them without naming them; a BAR moved over another device's takes its
+ * driver's accesses; and a bridge's hold the numbers and the windows of all
+ * that is behind it.  A claim gives a device, and not where it stands.
+ *
+ * So a holder writes the command register, which is what the drivers here
+ * write, and the scan, which holds the bus, the BARs it measures as well.  A
+ * driver that comes to need another register asks the kernel for what it does.
+ */
+#define	CFG_HOLDER	1u	/* it holds the device */
+#define	CFG_SCANNER	2u	/* it holds the bus    */
+
+/* With device_table_lock held: which of the two the calling task is. */
+static unsigned int
+cfg_rights_locked(natural_t bdf)
+{
+	unsigned int i, rights = 0;
+
+	for (i = 0; i < device_nclaims; i++) {
+		if (device_claim[i].task != current_task())
+			continue;
+		if (device_claim[i].bdf == bdf)
+			rights |= CFG_HOLDER;
+		if (device_claim[i].bdf == DEVICE_BDF_BUS)
+			rights |= CFG_SCANNER;
+	}
+	return rights;
+}
+
+/* A function's header byte, all ones where there is no function. */
+static unsigned int
+cfg_header(natural_t bdf)
+{
+	return PCI_HEADER_TYPE_OF(device_md_pci_read((unsigned)(bdf >> 8),
+						     (unsigned)((bdf >> 3) & 0x1F),
+						     (unsigned)(bdf & 7),
+						     PCI_HDR_DWORD));
+}
+
+/* The kind of header it has: PCI_HEADER_TYPE_NORMAL, or a bridge's. */
+static unsigned int
+cfg_header_type(natural_t bdf)
+{
+	return cfg_header(bdf) & PCI_HEADER_TYPE_MASK;
+}
+
+/*
+ * Whether `bdf' is a function, by what function 0 of its device says.
+ *
+ * 🔴 A DEVICE OF ONE FUNCTION "may optionally respond to all function numbers as
+ * the same function" (PCI Local Bus Specification 3.0, 3.2.2.3.4), so a number
+ * that answers may be another's device, claimed once more under it.  Function 0
+ * says whether there are others, and a device with others always has it (ibid.).
+ */
+static int
+cfg_function_is_there(natural_t bdf)
+{
+	unsigned int first;
+
+	if ((bdf & 7) == 0)
+		return 1;
+	first = cfg_header(bdf & ~(natural_t)7);
+	return first != 0xFFu && (first & PCI_HEADER_MULTIFUNC) != 0;
+}
+
+/* The status half is written zero, which leaves what the device reports. */
+static void
+cfg_bus_master_off(natural_t bdf)
+{
+	unsigned int	bus = (unsigned)(bdf >> 8);
+	unsigned int	slot = (unsigned)((bdf >> 3) & 0x1F);
+	unsigned int	func = (unsigned)(bdf & 7);
+	unsigned int	cmd = device_md_pci_read(bus, slot, func, PCI_COMMAND);
+
+	device_md_pci_write(bus, slot, func, PCI_COMMAND,
+			    cmd & 0xFFFFu & ~PCI_CMD_BUS_MASTER);
+}
+
+static int
+cfg_register_open(natural_t bdf, unsigned int reg, unsigned int rights)
+{
+	unsigned int slots = 0;
+
+	if (reg == PCI_COMMAND)
+		return 1;
+	if (!(rights & CFG_SCANNER))
+		return 0;
+
+	switch (cfg_header_type(bdf)) {
+	case PCI_HEADER_TYPE_NORMAL:
+		slots = PCI_NUM_BAR_SLOTS;
+		break;
+	case PCI_HEADER_TYPE_BRIDGE:
+		slots = PCI_NUM_BAR_SLOTS_BRIDGE;
+		break;
+	}
+	return reg >= PCI_BAR0 && reg < PCI_BAR(slots);
+}
+
 /* ---- PCI configuration space ---- */
 
 kern_return_t
@@ -1098,6 +1207,9 @@ ds_master_device_pci_config_write(
 {
 #if NPCI > 0
 	kern_return_t kr;
+	natural_t bdf;
+	unsigned int rights;
+	int open;
 
 	kr = check_driver_port(master_port);
 	if (kr != KERN_SUCCESS)
@@ -1106,12 +1218,31 @@ ds_master_device_pci_config_write(
 	if (bus > 255 || slot > 31 || func > 7 || (reg & 3))
 		return KERN_INVALID_ARGUMENT;
 
-	kr = check_cfg_access((natural_t)((bus << 8) | (slot << 3) | func));
+	bdf = (natural_t)((bus << 8) | (slot << 3) | func);
+	kr = check_cfg_access(bdf);
 	if (kr != KERN_SUCCESS)
 		return kr;
 
-	device_md_pci_write(bus, slot, func, reg, data);
-	return KERN_SUCCESS;
+	/*
+	 * #1181: and asked again in the hold that writes, as a grant asks
+	 * (#610): a claim that ended after the look above would have had its
+	 * device's command register written by a task that no longer has it.
+	 */
+	mutex_lock(&device_table_lock);
+	rights = cfg_rights_locked(bdf);
+	open = rights != 0 && cfg_register_open(bdf, reg, rights);
+	if (open)
+		device_md_pci_write(bus, slot, func, reg, data);
+	mutex_unlock(&device_table_lock);
+	if (open)
+		return KERN_SUCCESS;
+
+	if (rights != 0)
+		printf("device: register 0x%x of %02x:%02x.%u REFUSED to task "
+		       "0x%lx — a task writes its device's command register, "
+		       "and the scan the BARs (#1181)\n", reg, bus, slot, func,
+		       (unsigned long)current_task());
+	return KERN_NO_ACCESS;
 #else
 	return KERN_FAILURE;
 #endif
@@ -1208,8 +1339,14 @@ measure_regions(struct device_claim_entry *e, natural_t bdf)
 		return;
 	}
 
-	cmd = device_md_pci_read(bus, slot, func, 0x04);
-	device_md_pci_write(bus, slot, func, 0x04, cmd & ~0x3u);
+	/*
+	 * #1181: the command half alone.  The other is the status register,
+	 * whose bits a one clears, and written back as read it lost every error
+	 * the device had pending.
+	 */
+	cmd = device_md_pci_read(bus, slot, func, PCI_COMMAND) & 0xFFFFu;
+	device_md_pci_write(bus, slot, func, PCI_COMMAND,
+			    cmd & ~(PCI_CMD_IO_ENABLE | PCI_CMD_MEM_ENABLE));
 
 	for (b = 0; b < nslots && n < DEVICE_MAX_REGIONS; b++) {
 		unsigned int	reg = 0x10 + b * 4;
@@ -1263,7 +1400,7 @@ measure_regions(struct device_claim_entry *e, natural_t bdf)
 			b++;
 	}
 
-	device_md_pci_write(bus, slot, func, 0x04, cmd);
+	device_md_pci_write(bus, slot, func, PCI_COMMAND, cmd);
 	e->nregions = n;
 
 	printf("device: %u:%u.%u handed over with %u region(s) measured\n",
@@ -5365,12 +5502,85 @@ ds_master_device_dma_region_users(
 static void
 claim_narrowed_say(natural_t bdf, task_t me, unsigned int was, unsigned int now)
 {
-	if (was == now)
+	if (was & ~now & CLAIM_BESIDE)
+		printf("device: %02x:%02x.%u — task 0x%lx narrowed its claim: it is "
+		       "no longer to be beside another task's (#1181)\n",
+		       (unsigned)(bdf >> 8), (unsigned)((bdf >> 3) & 0x1F),
+		       (unsigned)(bdf & 7), (unsigned long)me);
+	if (((was ^ now) & ~CLAIM_BESIDE) == 0)
 		return;
 	printf("device: %02x:%02x.%u — task 0x%lx narrowed its claim from %s "
 	       "to %s (#621)\n", (unsigned)(bdf >> 8),
 	       (unsigned)((bdf >> 3) & 0x1F), (unsigned)(bdf & 7),
 	       (unsigned long)me, claim_ops_name(was), claim_ops_name(now));
+}
+
+/*
+ * ── Two devices that nothing keeps apart have one holder (#1181) ──────
+ *
+ * 🔴 A DEVICE IN A DOMAIN OF ITS OWN CAN STILL WRITE ANOTHER'S REGISTERS, where
+ * a switch, or the device both are functions of, sends the request across by
+ * itself: no engine sees it.  Its driver gives the addresses, so the driver of
+ * one would drive the other, which is another task's.  The boot names the
+ * devices it is so of (device_md_dma_apart()), and they go to one task.
+ *
+ * 🔑 OR TO TWO THAT ARE BOTH LET, by CAP_OP_PCI_BESIDE in the capability of
+ * each: the policy's word that it trusts the one with the other's device, as it
+ * does the system's own drivers.  One of the two is not enough, since each is
+ * exposed to the other.  It is asked when the second is claimed, and said.
+ */
+
+/* With device_table_lock held: the first claim, from `i' on, that is another
+ * task's and of a device nothing keeps apart from `bdf'; or device_nclaims. */
+static unsigned int
+claim_beside_locked(natural_t bdf, task_t me, unsigned int i)
+{
+	while (i < device_nclaims
+	       && (device_claim[i].task == TASK_NULL
+		   || device_claim[i].task == me
+		   || device_md_dma_apart(device_claim[i].bdf, bdf)))
+		i++;
+	return i;
+}
+
+/*
+ * With device_table_lock held.  Non-zero when another task holds a device that
+ * nothing keeps apart from `bdf', and `ops' or its claim does not let the two be
+ * beside each other: it is said, and the lock is let go.
+ */
+static int
+claim_beside_refused(natural_t bdf, task_t me, unsigned int ops)
+{
+	char		me_name[URMACH_TASK_NAME_MAX];
+	char		holder_name[URMACH_TASK_NAME_MAX];
+	const char	*lets;
+	task_t		holder;
+	natural_t	beside;
+	unsigned int	i;
+
+	for (i = claim_beside_locked(bdf, me, 0);
+	     i < device_nclaims && (ops & device_claim[i].ops & CLAIM_BESIDE);
+	     i = claim_beside_locked(bdf, me, i + 1))
+		;
+	if (i == device_nclaims)
+		return 0;
+
+	holder = device_claim[i].task;
+	beside = device_claim[i].bdf;
+	lets = (ops & CLAIM_BESIDE) ? "only this task's"
+	     : (device_claim[i].ops & CLAIM_BESIDE) ? "only the holder's"
+	     : "neither";
+	task_name_for_message(holder, holder_name);
+	mutex_unlock(&device_table_lock);
+	task_name_for_message(me, me_name);
+	printf("device: %02x:%02x.%u REFUSED to task 0x%lx (%s) — nothing keeps "
+	       "it apart from %02x:%02x.%u, which task 0x%lx (%s) holds, and %s "
+	       "capability lets it be beside another task's (#1181)\n",
+	       (unsigned)(bdf >> 8), (unsigned)((bdf >> 3) & 0x1F),
+	       (unsigned)(bdf & 7), (unsigned long)me, me_name,
+	       (unsigned)(beside >> 8), (unsigned)((beside >> 3) & 0x1F),
+	       (unsigned)(beside & 7), (unsigned long)holder, holder_name, lets);
+	return 1;
 }
 
 /*
@@ -5399,6 +5609,10 @@ ds_master_device_claim(
 	uint32_t		check_type;
 	uint64_t		check_id;
 	int			closed;		/* #610: DEVICE_MD_DMA_* */
+	unsigned int		nbeside = 0;	/* #1181 */
+	natural_t		beside = 0;
+	task_t			beside_task = TASK_NULL;	/* a number to say */
+	char			beside_name[URMACH_TASK_NAME_MAX];
 
 	kr = check_driver_port(master_port);
 	if (kr != KERN_SUCCESS)
@@ -5445,10 +5659,31 @@ ds_master_device_claim(
 						(unsigned)((bdf >> 3) & 0x1F),
 						(unsigned)(bdf & 7), 0x08);
 
-		if (class_word == 0xFFFFFFFFu)
+		if (class_word == 0xFFFFFFFFu || !cfg_function_is_there(bdf))
 			return KERN_INVALID_ARGUMENT;	/* nothing is there */
 
 		class_id = (uint64_t)(class_word >> 8);
+
+		/*
+		 * #1181: a bridge is nobody's.  Its registers are where what is
+		 * behind it stands, and whether that is kept apart: its holder
+		 * would have every device there, with no claim of any.  Nor is an
+		 * IOMMU, which some machines have as a function: it "cannot be
+		 * used for any purpose other than" that (48882 Rev 3.11 §3.1),
+		 * and it polices the others.
+		 */
+		if (cfg_header_type(bdf) != PCI_HEADER_TYPE_NORMAL
+		    || (PCI_CLASS_OF(class_word) == PCI_CLASS_SYSTEM
+			&& PCI_SUBCLASS_OF(class_word) == PCI_SUBCLASS_IOMMU)) {
+			printf("device: %02x:%02x.%u REFUSED to task 0x%lx — it "
+			       "is %s, and the kernel's (#1181)\n",
+			       (unsigned)(bdf >> 8),
+			       (unsigned)((bdf >> 3) & 0x1F),
+			       (unsigned)(bdf & 7), (unsigned long)me,
+			       cfg_header_type(bdf) != PCI_HEADER_TYPE_NORMAL
+			       ? "a bridge" : "an IOMMU");
+			return KERN_NO_ACCESS;
+		}
 	}
 
 	/*
@@ -5520,6 +5755,10 @@ ds_master_device_claim(
 		       (unsigned long)class_id, (int)kr);
 		return KERN_NO_ACCESS;
 	}
+	/* #1181: no operation, and so asked of a token that has one. */
+	if (cap_check_in_kernel(&cap, check_type, (uint32_t)CAP_OP_PCI_BESIDE,
+				check_id) == KERN_SUCCESS)
+		ops |= CLAIM_BESIDE;
 
 	/*
 	 * First look, under the lock: a device somebody else holds is refused
@@ -5567,6 +5806,8 @@ ds_master_device_claim(
 			       device_nclaims);
 			return KERN_NO_ACCESS;
 		}
+	if (claim_beside_refused(bdf, me, ops))			/* #1181 */
+		return KERN_NO_ACCESS;
 	mutex_unlock(&device_table_lock);
 
 	/*
@@ -5621,6 +5862,10 @@ ds_master_device_claim(
 			       (unsigned long)holder, holder_name);
 			return KERN_NO_ACCESS;
 		}
+	if (claim_beside_refused(bdf, me, ops)) {		/* #1181 */
+		task_deallocate(me);
+		return KERN_NO_ACCESS;
+	}
 
 	/*
 	 * #610: and the capability again, whole, under the lock that a
@@ -5707,6 +5952,14 @@ ds_master_device_claim(
 		publish_barrier();
 		device_nclaims++;
 	}
+	/* #1181: beside whom, while the claims that say it are held. */
+	for (b = claim_beside_locked(bdf, me, 0); b < device_nclaims;
+	     b = claim_beside_locked(bdf, me, b + 1))
+		if (nbeside++ == 0) {
+			beside = device_claim[b].bdf;
+			beside_task = device_claim[b].task;
+			task_name_for_message(beside_task, beside_name);
+		}
 	mutex_unlock(&device_table_lock);
 
 	if (bdf == DEVICE_BDF_BUS) {
@@ -5721,6 +5974,15 @@ ds_master_device_claim(
 	       (unsigned)(bdf >> 8), (unsigned)((bdf >> 3) & 0x1F),
 	       (unsigned)(bdf & 7), (unsigned long)class_id,
 	       (unsigned long)me, claim_ops_name(ops));
+	if (nbeside != 0)
+		printf("device: %02x:%02x.%u is given beside %u device(s) of "
+		       "other tasks that nothing keeps apart from it, the first "
+		       "%02x:%02x.%u of task 0x%lx (%s): their capabilities "
+		       "allow it (#1181)\n",
+		       (unsigned)(bdf >> 8), (unsigned)((bdf >> 3) & 0x1F),
+		       (unsigned)(bdf & 7), nbeside, (unsigned)(beside >> 8),
+		       (unsigned)((beside >> 3) & 0x1F), (unsigned)(beside & 7),
+		       (unsigned long)beside_task, beside_name);
 	if (closed == DEVICE_MD_DMA_LEFT_OPEN && device_md_dma_isolates())
 		printf("device: %02x:%02x.%u is NOT CONFINED — no domain can be "
 		       "given to it, so its DMA reaches whatever address its "
@@ -5825,6 +6087,14 @@ claim_end_finish(unsigned int i, natural_t bdf, task_t holder)
 {
 	int out, closed;
 
+	/*
+	 * #1181: a domain does not stop what a device sends to one that nothing
+	 * keeps apart from it, and the next to claim that one may be another
+	 * task.  So it sends nothing: whoever claims it next turns that on.
+	 */
+	if (!device_md_dma_apart(bdf, bdf))
+		cfg_bus_master_off(bdf);
+
 	mutex_lock(&device_table_lock);
 	out = device_leaves_its_domain_locked(bdf);
 	closed = device_md_dma_reach(bdf) == DEVICE_DMA_CLOSED;
@@ -5852,8 +6122,9 @@ claim_end_finish(unsigned int i, natural_t bdf, task_t holder)
 
 /*
  * With device_table_lock held, which it lets go while it sleeps: until no
- * claim of `bdf' is ending.  What an end waits for is the kernel's own work,
- * so the wait is short, and nothing this caller holds is part of it.
+ * claim of `bdf' is ending, nor of a device that nothing keeps apart from it
+ * (#1181).  What an end waits for is the kernel's own work, so the wait is
+ * short, and nothing this caller holds is part of it.
  */
 static void
 claim_wait_locked(natural_t bdf)
@@ -5861,8 +6132,9 @@ claim_wait_locked(natural_t bdf)
 	unsigned int i = 0;
 
 	while (i < device_nclaims)
-		if (device_claim[i].bdf == bdf
-		    && device_claim[i].task == TASK_NULL) {
+		if (device_claim[i].task == TASK_NULL
+		    && (device_claim[i].bdf == bdf
+			|| !device_md_dma_apart(device_claim[i].bdf, bdf))) {
 			thread_sleep_mutex((event_t)&device_claim[i],
 					   &device_table_lock, FALSE);
 			mutex_lock(&device_table_lock);

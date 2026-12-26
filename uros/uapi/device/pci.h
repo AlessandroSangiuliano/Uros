@@ -34,6 +34,14 @@
 #define	_DEVICE_PCI_H_
 
 /*
+ * How much configuration space a function has: 256 bytes, all that the two
+ * ports can name, and 4096 where it is reached as memory, which PCI Express
+ * keeps its extended capabilities in (#1181).
+ */
+#define	PCI_CFG_BYTES		0x100u
+#define	PCI_CFG_BYTES_EXPRESS	0x1000u
+
+/*
  * ── Configuration-space offsets ──────────────────────────────────────
  *
  * Type 0 header (an ordinary device; a bridge is type 1 and differs from
@@ -99,6 +107,21 @@
 #define	PCI_SECONDARY_OF(d)	(((d) >> 8) & 0xFFu)
 #define	PCI_SUBORDINATE_OF(d)	(((d) >> 16) & 0xFFu)
 
+/*
+ * And its two windows of memory: what it sends down, and so does not send up
+ * when it comes from below (#1181).  One dword each, whole megabytes: the base in
+ * the low half and the limit in the high one, bits 31:20 of the address in bits
+ * 15:4.  The second is for what may be prefetched, and where its low four bits
+ * say so it has 64, with the upper halves in the two dwords after it.
+ */
+#define	PCI_BRIDGE_MEMORY		0x20
+#define	PCI_BRIDGE_PREFETCHED		0x24
+#define	PCI_BRIDGE_PREFETCHED_BASE_HI	0x28
+#define	PCI_BRIDGE_PREFETCHED_LIMIT_HI	0x2C
+#define	PCI_WINDOW_BASE_OF(d)		(((d) & 0xFFF0u) << 16)
+#define	PCI_WINDOW_LIMIT_OF(d)		(((d) & 0xFFF00000u) | 0xFFFFFu)
+#define	PCI_WINDOW_IS_64(d)		(((d) & 0xFu) == 1u)
+
 /* ── The command register ─────────────────────────────────────────── */
 #define	PCI_CMD_IO_ENABLE	(1u << 0)
 #define	PCI_CMD_MEM_ENABLE	(1u << 1)
@@ -145,6 +168,8 @@
 
 #define	PCI_CLASS_STORAGE	0x01
 #define	PCI_CLASS_DISPLAY	0x03
+#define	PCI_CLASS_SYSTEM	0x08	/* a system peripheral, by base class */
+#define	PCI_SUBCLASS_IOMMU	0x06	/* and the one that polices DMA       */
 
 /*
  * 🔑 A device that says it IS memory.  Class 5 subclass 0 is a RAM controller,
@@ -192,6 +217,32 @@
 #define	PCI_EXP_TYPE_UPSTREAM	0x5u	/* a switch's port toward the root */
 #define	PCI_EXP_TYPE_DOWNSTREAM	0x6u	/* and one away from it            */
 #define	PCI_EXP_TYPE_TO_PCI	0x7u	/* PCI Express to PCI or PCI-X     */
+
+/*
+ * PCI Express's own list of capabilities, from 0x100 up, past what the two
+ * ports reach (#1181).  One dword heads each: the id in bits 15:0, a version in
+ * 19:16 and the next one's offset in 31:20, zero in the last.
+ */
+#define	PCI_EXT_CAP_FIRST	0x100u
+#define	PCI_EXT_CAP_ID_OF(d)	((d) & 0xFFFFu)
+#define	PCI_EXT_CAP_NEXT_OF(d)	(((d) >> 20) & 0xFFCu)
+
+/*
+ * Access Control Services: what a port or a function does with a request that
+ * is for one beside it (#1181).  The dword after the head has what it can do in
+ * its low half, and what it is set to do, the same bits, in its high one
+ * (PCI-SIG, ECN of 11 October 2006, 7.16.2 and 7.16.3).
+ */
+#define	PCI_EXT_CAP_ID_ACS	0x000Du
+#define	PCI_ACS_REGS		0x04	/* that dword, from the capability  */
+#define	PCI_ACS_SOURCE		0x01u	/* V: an id not from below: refused */
+#define	PCI_ACS_TRANSLATED	0x02u	/* B: "already translated": refused */
+#define	PCI_ACS_REDIRECT	0x04u	/* R: a request for a peer goes up  */
+#define	PCI_ACS_COMPLETION	0x08u	/* C: and a completion              */
+#define	PCI_ACS_FORWARD		0x10u	/* U: and what was turned up below  */
+#define	PCI_ACS_EGRESS		0x20u	/* E: a vector says which go across */
+#define	PCI_ACS_DIRECT		0x40u	/* T: one "already translated" does */
+#define	PCI_ACS_MASK		0x7Fu
 
 /*
  * ── MSI-X ────────────────────────────────────────────────────────────

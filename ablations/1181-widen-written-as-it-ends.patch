@@ -1,0 +1,30 @@
+Kind: widen
+Issue: #1181
+Holds open: the time between a configuration write's look at its claim and the write -- one that turns bus mastering on, asked by a task with two threads, goes on once the claim has ended, five seconds at most, and says so
+Run: --iommu intel --switch --entry 16 600 -smp 1
+Premise: 1181-widen-written-as-it-ends: the command register of [0-9a-f:.]+ is written on once its claim is gone
+
+diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
+index 15d02a2ae..089690df8 100644
+--- a/uros/src/mach_kernel/device/device_master.c
++++ b/uros/src/mach_kernel/device/device_master.c
+@@ -1228,6 +1228,19 @@ ds_master_device_pci_config_write(
+ 	 * (#610): a claim that ended after the look above would have had its
+ 	 * device's command register written by a task that no longer has it.
+ 	 */
++	/* 1181-widen-written-as-it-ends */
++	if (reg == PCI_COMMAND && (data & PCI_CMD_BUS_MASTER)
++	    && current_task()->thr_act_count > 1) {
++		unsigned int ms;
++
++		for (ms = 0; ms < 5000 && claim_still_carries(bdf, ~0u); ms++)
++			mutex_pause();
++		if (!claim_still_carries(bdf, ~0u))
++			printf("1181-widen-written-as-it-ends: the command "
++			       "register of %02x:%02x.%u is written on once "
++			       "its claim is gone\n", bus, slot, func);
++	}
++
+ 	mutex_lock(&device_table_lock);
+ 	rights = cfg_rights_locked(bdf);
+ 	open = rights != 0 && cfg_register_open(bdf, reg, rights);

@@ -1,0 +1,19 @@
+Kind: ablation
+Issue: #1181
+Takes out: the look for the control register a dword further on, where some of Intel's root ports have it -- it is written where the ECN puts it, where theirs takes nothing (332692-015, erratum 23; 335194-006, erratum 22), and nothing below them is kept apart
+Run: --entry 0 300 -smp 1
+Expect: UrMach x86-64: pci access control: [0-9]+ questions of two literal configuration spaces, [1-9][0-9]* wrong — WRONG
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/pci_acs.c b/uros/src/mach_kernel/x86_64/cpu/pci_acs.c
+index e8ec6e06a..f446c82a8 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/pci_acs.c
++++ b/uros/src/mach_kernel/x86_64/cpu/pci_acs.c
+@@ -77,7 +77,7 @@ type_of(pci_tree_read_fn read, void *arg, uint16_t bdf)
+ static int
+ may_be_late(pci_tree_read_fn read, void *arg, uint16_t bdf, uint16_t offers)
+ {
+-	return !(offers & PCI_ACS_EGRESS)
++	return 0 && !(offers & PCI_ACS_EGRESS)
+ 	    && (rd(read, arg, bdf, PCI_VENDOR_ID) & 0xFFFFu) == 0x8086u
+ 	    && type_of(read, arg, bdf) == PCI_EXP_TYPE_ROOT_PORT;
+ }

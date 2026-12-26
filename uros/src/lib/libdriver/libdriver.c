@@ -222,9 +222,9 @@ driver_open(struct driver *d, const char *module, natural_t bdf)
 	 * exec_server, for a parent that started chora with exec_load().  A
 	 * class capability would let a driver claim any device of its class.
 	 */
-	kr = cap_request(RESOURCE_PCI_FUNCTION, (uint64_t)d->bdf,
-			 CAP_OP_PCI_DMA_MAP | CAP_OP_PCI_MMIO_MAP
-			 | CAP_OP_PCI_IRQ, 0, &d->token);
+	kr = cap_request_to_drive(RESOURCE_PCI_FUNCTION, (uint64_t)d->bdf,
+				  CAP_OP_PCI_DMA_MAP | CAP_OP_PCI_MMIO_MAP
+				  | CAP_OP_PCI_IRQ, &d->token);
 	if (kr != KERN_SUCCESS) {
 		driver_log(d, "no capability for function %02x:%02x.%x: "
 			   "cap_request 0x%x", d->bus, d->slot, d->func, kr);

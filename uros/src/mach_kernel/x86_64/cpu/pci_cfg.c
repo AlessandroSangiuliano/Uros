@@ -103,6 +103,19 @@ pci_cfg_is_ecam(void)
 }
 
 /*
+ * 🔴 A REGISTER PAST THESE IS NOT THERE, and each mechanism answered for one
+ * as if it were (#1181).  The port pair has eight bits for a register, so 0x100
+ * was register 0, a vendor and a device id, which reads as an extended
+ * capability's header.  ECAM keeps the function's number in the bits above the
+ * register's twelve, so 0x1000 was a register of the function beside it (#854).
+ */
+uint16_t
+pci_cfg_bytes(void)
+{
+	return pci_cfg_is_ecam() ? PCI_CFG_BYTES_EXPRESS : PCI_CFG_BYTES;
+}
+
+/*
  * ⚠️ The bus range is discovered by asking for one bus at a time rather than
  * read out of the MCFG entry.  acpi_ecam_base() folds the bus offset into
  * what it returns, which is the right shape for a caller that wants one bus
@@ -180,6 +193,9 @@ uint32_t
 pci_cfg_read(uint16_t segment, uint8_t bus, uint8_t dev, uint8_t func,
 	     uint16_t reg)
 {
+	if (reg >= pci_cfg_bytes())		/* #1181 */
+		return 0xFFFFFFFFu;
+
 	if (ecam_va != 0) {
 		volatile uint32_t *p = ecam_at(segment, bus, dev, func, reg);
 
@@ -227,6 +243,13 @@ void
 pci_cfg_write(uint16_t segment, uint8_t bus, uint8_t dev, uint8_t func,
 	      uint16_t reg, uint32_t value)
 {
+	if (reg >= pci_cfg_bytes()) {		/* #1181 */
+		printf("pci: write to %04x:%02x:%02x.%u reg 0x%x is past the "
+		       "%u bytes this machine reaches — dropped\n",
+		       segment, bus, dev, func, reg, pci_cfg_bytes());
+		return;
+	}
+
 	if (ecam_va != 0) {
 		volatile uint32_t *p = ecam_at(segment, bus, dev, func, reg);
 

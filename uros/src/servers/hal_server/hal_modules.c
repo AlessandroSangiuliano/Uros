@@ -379,7 +379,16 @@ chora_launch(struct chora_record *r)
 	want.type = RESOURCE_PCI_FUNCTION;
 	want.resource_id = (uint64_t)(dev->bus << 8 | dev->slot << 3 |
 				      dev->func);
-	want.ops = CAP_OP_PCI_DMA_MAP | CAP_OP_PCI_MMIO_MAP | CAP_OP_PCI_IRQ;
+	/*
+	 * #1181: and leave to hold it beside another task's that nothing keeps
+	 * apart from it.  What the HAL starts is the system's own, a module of
+	 * its pool or an update from whoever may give one, and each has a task
+	 * of its own: with one task for all such devices, one driver that dies
+	 * would take the others with it.  The line of the HAL's manifest cuts
+	 * this, as it cuts the rest.
+	 */
+	want.ops = CAP_OP_PCI_DMA_MAP | CAP_OP_PCI_MMIO_MAP | CAP_OP_PCI_IRQ
+		   | CAP_OP_PCI_BESIDE;
 	blen = cap_manifest_build("chora", &want, 1, NULL, 0, blob,
 				  sizeof blob);
 	if (blen == 0) {

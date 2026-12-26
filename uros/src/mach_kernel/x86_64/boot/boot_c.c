@@ -31,6 +31,7 @@
 #include <cpu/pci_msix.h>
 #include <cpu/pci_msi.h>	/* #977: a message without a table */
 #include <cpu/pci_tree.h>	/* #610: whose id a request carries */
+#include <cpu/pci_acs.h>	/* #1181: and which reach an engine */
 #include "pci_bar.h"		/* #457: the decode, in the kernel too */	/* #457: a device's own MSI-X table */
 #include <device/device_machdep.h>
 #include <device/pci.h>		/* #457: the capability list */	/* #457: claim a line as a driver does */
@@ -6618,6 +6619,30 @@ static void pci_cfg_selftest(void)
 			      : " of 2 — WRONG, a write would clear the"
 				" device's pending errors\r\n");
 	}
+
+	/*
+	 * #1181: the first register past what this machine reaches, of every
+	 * function bus 0 has room for: nothing answers for it.  The function's
+	 * own register 0 did through the two ports, and through ECAM the
+	 * function's beside it, which on a Q35 is asked at 00:1f.2.
+	 */
+	{
+		uint16_t past = pci_cfg_bytes();
+		unsigned answered = 0;
+
+		for (unsigned fn = 0; fn < 256; fn++)
+			if (pci_cfg_read(0, 0, (uint8_t)(fn >> 3),
+					 (uint8_t)(fn & 7), past) != 0xFFFFFFFFu)
+				answered++;
+		kputs("UrMach x86-64: register ");
+		kputhex64(past);
+		kputs(", past what it reaches, answered for by ");
+		kputdec(answered);
+		kputs(answered == 0
+		      ? " of bus 0's 256 functions — it is nobody's (#1181)\r\n"
+		      : " of bus 0's 256 functions — WRONG, another register is"
+			" read and written in its place (#1181)\r\n");
+	}
 }
 
 /*
@@ -6657,10 +6682,33 @@ static void pci_tree_selftest(void)
 	kputs(" questions of a literal configuration space, ");
 	kputdec(wrong);
 	kputs(" wrong");
-	kputs(ok ? " — the buses behind each bridge, and the id a function's"
-		   " requests carry past it (#610)\r\n"
+	kputs(ok ? " — the buses behind each bridge, the id a function's"
+		   " requests carry past it (#610), and the windows it does not"
+		   " send up (#1181)\r\n"
 		 : " — WRONG, a function whose requests carry another's id would"
-		   " be given a domain its DMA does not go through (#610)\r\n");
+		   " be given a domain its DMA does not go through (#610), or a"
+		   " buffer an address its bridge does not send up (#1181)\r\n");
+}
+
+/*
+ * #1181: requests between devices turned up towards the root complex, on two
+ * literal configuration spaces: no board QEMU has offers a port without it, or
+ * a device of several functions with it.
+ */
+static void pci_acs_selftest(void)
+{
+	unsigned ran = 0, wrong = 0;
+	int ok = pci_acs_check(&ran, &wrong);
+
+	kputs("UrMach x86-64: pci access control: ");
+	kputdec(ran);
+	kputs(" questions of two literal configuration spaces, ");
+	kputdec(wrong);
+	kputs(" wrong");
+	kputs(ok ? " — what is turned on, read back, and which devices nothing"
+		   " keeps apart (#1181)\r\n"
+		 : " — WRONG, devices that reach each other round the engine would"
+		   " be said to be kept apart (#1181)\r\n");
 }
 
 static void pci_cap_selftest(void)
@@ -6968,6 +7016,128 @@ static void kputbdf(unsigned bus, unsigned dev, unsigned func)
 	};
 
 	kputs(name);
+}
+
+/* #1181: a function for the list below: there, no bridge, and not function 0
+ * once more under another number, which a device of one function may answer to. */
+static int pci_acs_listed(unsigned f)
+{
+	uint8_t bus = (uint8_t)(f >> 8), dev = (uint8_t)((f >> 3) & 0x1F);
+	uint32_t head = pci_cfg_read(0, bus, dev, (uint8_t)(f & 7), PCI_HDR_DWORD);
+
+	if (head == 0xFFFFFFFFu
+	    || (PCI_HEADER_TYPE_OF(head) & PCI_HEADER_TYPE_MASK)
+	       != PCI_HEADER_TYPE_NORMAL)
+		return 0;
+	return (f & 7u) == 0
+	    || (PCI_HEADER_TYPE_OF(pci_cfg_read(0, bus, dev, 0, PCI_HDR_DWORD))
+		& PCI_HEADER_MULTIFUNC) != 0;
+}
+
+/* #1181: the functions of `set' from `f' on, where it has two or more: its
+ * bridges are left out, for nobody claims one. */
+static void pci_acs_say_set(unsigned set, unsigned f)
+{
+	uint16_t first = 0;
+	unsigned members = 0;
+
+	for (; f < 0x10000u; f++) {
+		if (pci_acs_set((uint16_t)f) != set) {
+			f |= 7u;
+			continue;
+		}
+		if (!pci_acs_listed(f))
+			continue;
+		if (++members == 1) {
+			first = (uint16_t)f;
+			continue;
+		}
+		if (members == 2) {
+			kputs("UrMach x86-64:   these may reach each other's"
+			      " registers, and no engine sees it: ");
+			kputbdf(first >> 8, (first >> 3) & 0x1Fu, first & 7u);
+		}
+		kputs(" ");
+		kputbdf(f >> 8, (f >> 3) & 0x1Fu, f & 7u);
+	}
+	if (members > 1)
+		kputs(" (#1181)\r\n");
+}
+
+/*
+ * #1181: and on this machine, now that an engine translates.  What could not be
+ * kept apart is named, and so is each port behind which a device may send under
+ * an id that is not its own.
+ */
+static void pci_acs_turned_on(void)
+{
+	struct pci_acs_count n;
+	const struct pci_above *above = pci_tree();
+
+	pci_acs_enable(iommu_vendor() == IOMMU_INTEL, &n);
+	kputs("UrMach x86-64:   requests between devices: access control turned on"
+	      " in ");
+	kputdec(n.have - n.refused);
+	kputs(" of ");
+	kputdec(n.have);
+	kputs(" function(s) that have it, as read back; ");
+	kputdec(n.ports);
+	kputs(" port(s), ");
+	kputdec(n.unvalidated);
+	kputs(" of which pass on any id (#1181)\r\n");
+
+	/* A bus's set has its first bus's number, and a device's its own. */
+	for (unsigned f = 0; f < 0x10000u; f += 8) {
+		unsigned set = pci_acs_set((uint16_t)f);
+
+		if (set == PCI_ACS_ONE_DEVICE + (f >> 3) || set << 8 == f)
+			if (set != 0)
+				pci_acs_say_set(set, f);
+	}
+	for (unsigned bus = 1; bus < PCI_TREE_BUSES; bus++) {
+		uint16_t port = above[bus].bridge;
+
+		if (above[bus].kind != PCI_ABOVE_PORT
+		    || !pci_acs_passes_any_id(port))
+			continue;
+		kputs("UrMach x86-64:   a device behind ");
+		kputbdf(port >> 8, (port >> 3) & 0x1Fu, port & 7u);
+		kputs(" may send under another's id: the port does not check"
+		      " (#1181)\r\n");
+	}
+}
+
+/*
+ * #1181: and no buffer is given an address that is behind a root port, which
+ * would not send it up to the engine.  Below 4 GiB none is, and what firmware
+ * put above is said.
+ */
+static void pci_windows_avoided(void)
+{
+	const struct pci_above *above = pci_tree();
+
+	for (unsigned bus = 1; bus < PCI_TREE_BUSES; bus++) {
+		uint16_t port = above[bus].bridge;
+
+		if (above[bus].kind == PCI_ABOVE_NONE
+		    || above[port >> 8].kind != PCI_ABOVE_NONE)
+			continue;	/* its root port's cover it */
+		for (int prefetched = 0; prefetched < 2; prefetched++) {
+			uint64_t first, last;
+
+			if (!pci_window(port, prefetched, &first, &last)
+			    || last < IOMMU_IOVA_BASE)
+				continue;
+			iommu_avoid_window(first, last);
+			kputs("UrMach x86-64:   no buffer is given an address from ");
+			kputhex64(first);
+			kputs(" to ");
+			kputhex64(last);
+			kputs(", which ");
+			kputbdf(port >> 8, (port >> 3) & 0x1Fu, port & 7u);
+			kputs(" would not send up (#1181)\r\n");
+		}
+	}
 }
 
 /*
@@ -7300,10 +7470,12 @@ static void iommu_selftest(void)
 		kputs(ok ? " — a reach short of 4 GiB is placed from 1 MiB,"
 			   " where a freed address comes back only after the"
 			   " window has gone round and never over a live one;"
-			   " the table's depth bounds the window, and an"
-			   " identity frame is held to the reach (#417, #610)\r\n"
+			   " the table's depth bounds the window, an"
+			   " identity frame is held to the reach (#417, #610),"
+			   " and a bridge's windows are gone round (#1181)\r\n"
 			 : " — WRONG, a device would be given an address it"
-			   " cannot reach, or one in use (#417)\r\n");
+			   " cannot reach, or one in use (#417), or one its"
+			   " bridge does not send up (#1181)\r\n");
 	}
 
 	/*
@@ -8477,6 +8649,8 @@ static void iommu_selftest(void)
 				      : " of them are sent by nothing known, WRONG —"
 					" a device that comes to send under one goes"
 					" round its domain (#610)\r\n");
+				pci_acs_turned_on();		/* #1181 */
+				pci_windows_avoided();
 			}
 
 			/*
@@ -12373,6 +12547,7 @@ void x86_64_boot(uint32_t magic, uint32_t info)
 	pci_cfg_selftest();
 	pci_cap_selftest();
 	pci_tree_selftest();		/* #610 */
+	pci_acs_selftest();		/* #1181 */
 	/*
 	 * #598: the I/O APIC is masked before -i can turn remapping on, so
 	 * whatever the firmware left routed never reaches an engine that

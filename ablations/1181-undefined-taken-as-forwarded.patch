@@ -1,0 +1,22 @@
+Kind: ablation
+Issue: #1181
+Takes out: the look at the ports above for forwarding -- what a switch turned up is taken to reach the engine through a port whose handling of it is undefined
+Run: --entry 0 300 -smp 1
+Expect: UrMach x86-64: pci access control: [0-9]+ questions of two literal configuration spaces, [1-9][0-9]* wrong — WRONG
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/pci_acs.c b/uros/src/mach_kernel/x86_64/cpu/pci_acs.c
+index e8ec6e06a..1a03af5fa 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/pci_acs.c
++++ b/uros/src/mach_kernel/x86_64/cpu/pci_acs.c
+@@ -193,9 +193,8 @@ goes_up(pci_tree_read_fn read, void *arg, const struct pci_above *above,
+ 	while (above[bus].kind != PCI_ABOVE_NONE) {
+ 		uint16_t port = above[bus].bridge;
+ 
+-		if (is_downstream(read, arg, port)
+-		    && !(pci_acs_of(read, arg, port).on & PCI_ACS_FORWARD))
+-			return 0;
++		(void)read;
++		(void)arg;
+ 		bus = ACS_BUS(port);
+ 	}
+ 	return 1;
