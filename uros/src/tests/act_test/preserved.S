@@ -17,6 +17,8 @@
  * words rather than a second copy of them.
  */
 
+#include <machine/syscall/syscall.h>	/* SYSCALL_MACH_BASE, for arm 67 */
+
 	.section .rodata
 	.align	8
 	.globl	arm26_patterns
@@ -114,3 +116,89 @@ a60_fault:
 a60_load:
 	movq	(%rdi), %rax
 	ret
+
+/*
+ * void
+ * a67_call(void)
+ *
+ * Arm sixty-seven (#1198): mach_msg_overwrite_trap() by a bare SYSCALL, and
+ * every register as the thread has it when it is back, in the order of struct
+ * x86_64_thread_state.  Between the two nothing is touched, and nothing is
+ * assumed: whoever gives the thread its registers while it is in the call may
+ * give it any, %rsp too, so that ours is kept in memory and not in one of them.
+ *
+ * Before the call it stores to a67_page, with a pattern in each of the eight
+ * registers that a call destroys and its entry does not save.  Where the page
+ * has not been touched that is a trap, and leaves the eight in the thread's
+ * frame, for a reader that would answer them as the call's.
+ */
+	.globl	a67_call
+	.globl	a67_back
+a67_call:
+	pushq	%rbx
+	pushq	%rbp
+	pushq	%r12
+	pushq	%r13
+	pushq	%r14
+	pushq	%r15
+	movq	%rsp, a67_rsp(%rip)
+
+	movq	a67_page(%rip), %rax
+	movabsq	$0x67f0c1c1c1c1c1c1, %rcx
+	movabsq	$0x67f0d1d1d1d1d1d1, %rdx
+	movabsq	$0x67f0d2d2d2d2d2d2, %rdi
+	movabsq	$0x67f0515151515151, %rsi
+	movabsq	$0x67f0080808080808, %r8
+	movabsq	$0x67f0090909090909, %r9
+	movabsq	$0x67f0101010101010, %r10
+	movabsq	$0x67f0111111111111, %r11
+	movb	$1, (%rax)
+
+	movq	a67_args+0(%rip), %rdi	/* msg       */
+	movq	a67_args+8(%rip), %rsi	/* option    */
+	movq	a67_args+16(%rip), %rdx	/* send_size */
+	movq	a67_args+24(%rip), %r10	/* rcv_size  */
+	movq	a67_args+32(%rip), %r8	/* rcv_name  */
+	movq	a67_args+40(%rip), %r9	/* timeout   */
+	movq	a67_args+48(%rip), %rbx	/* notify    */
+	movq	a67_args+56(%rip), %r12	/* rcv_msg   */
+	movq	a67_args+64(%rip), %r13	/* rcv_limit */
+	movq	arm26_patterns+8(%rip), %rbp
+	movq	arm26_patterns+32(%rip), %r14
+	movq	arm26_patterns+40(%rip), %r15
+	movl	$(SYSCALL_MACH_BASE + 32), %eax	/* -32 in <mach/syscall_sw.h> */
+	syscall
+a67_back:
+	movq	%rax, a67_got+0(%rip)
+	movq	%rbx, a67_got+8(%rip)
+	movq	%rcx, a67_got+16(%rip)
+	movq	%rdx, a67_got+24(%rip)
+	movq	%rdi, a67_got+32(%rip)
+	movq	%rsi, a67_got+40(%rip)
+	movq	%rbp, a67_got+48(%rip)
+	movq	%rsp, a67_got+56(%rip)
+	movq	%r8, a67_got+64(%rip)
+	movq	%r9, a67_got+72(%rip)
+	movq	%r10, a67_got+80(%rip)
+	movq	%r11, a67_got+88(%rip)
+	movq	%r12, a67_got+96(%rip)
+	movq	%r13, a67_got+104(%rip)
+	movq	%r14, a67_got+112(%rip)
+	movq	%r15, a67_got+120(%rip)
+
+	movq	a67_rsp(%rip), %rsp
+	popq	%r15
+	popq	%r14
+	popq	%r13
+	popq	%r12
+	popq	%rbp
+	popq	%rbx
+	ret
+
+	.bss
+	.align	8
+	.globl	a67_args, a67_got, a67_page, a67_rsp
+a67_args:	.skip	72	/* mach_msg_overwrite_trap()'s nine, in order */
+a67_got:	.skip	128	/* rax to r15 */
+a67_page:	.skip	8
+a67_rsp:	.skip	8

@@ -54,6 +54,7 @@
 #include <mach/task_special_ports.h>
 #include <mach/vm_prot.h>
 #include <mach/thread_status.h>	/* #474: x86_64_THREAD_STATE */
+#include <machine/syscall/syscall.h>	/* #1198: SYSCALL_MACH_BASE */
 
 /*
  * ⚠️ mach_host.h and not mach.h: task_set_exception_ports is generated from
@@ -10919,6 +10920,439 @@ arm_sixty_handler_shown_the_state(void)
 }
 
 /*
+ * ── Arm sixty-seven: a thread in a system call has the registers that it is
+ * given, and is read as having those that it has (#1198) ──
+ *
+ * thread_set_state() of a thread asleep in a receive answered KERN_SUCCESS, and
+ * thread_get_state() read the registers back: and the thread came out of its
+ * call with three of them, rip, rflags and rsp, which are all that SYSRET takes
+ * from its frame.  And of those the call destroys, thread_get_state() answered
+ * what the thread's last trap had left there.
+ *
+ * So a thread makes the same call four times, by a SYSCALL of its own
+ * (preserved.S), and has every register looked at when it is back:
+ *
+ *   1. it sleeps in it, is given fifteen registers and its %rsp, and then the
+ *	message: it comes back with all of them but rax, the call's answer;
+ *   2. it sleeps in it, is suspended and aborted, and is given them on its way
+ *	out, where rax has the answer and can be given too, as Mach's manual has
+ *	a signal delivered (suspend, abort, set the state, resume);
+ *   3. it sleeps in it and nobody gives it any, and
+ *   4. it does not sleep: the call destroys what the contract says, clears it,
+ *	and preserves the rest, and the calls before have left nothing behind.
+ */
+#define	A67_CALLS	4
+#define	A67_NUMBER	(SYSCALL_MACH_BASE + 32)	/* a67_call()'s own */
+
+extern void			a67_call(void);
+extern char			a67_back[];
+extern volatile unsigned long	a67_args[9];
+extern volatile unsigned long	a67_got[16];
+extern volatile unsigned long	a67_page, a67_rsp;
+
+static struct {
+	mach_port_t		port;
+	volatile mach_port_t	thread;
+	volatile int		call;		/* the one it is in */
+	volatile int		back;		/* how many it is back from */
+	vm_offset_t		pages;
+	struct roomy_msg	msg;
+	unsigned long		got[A67_CALLS][16];
+}	a67;
+
+/* struct x86_64_thread_state's first sixteen, as a67_got[] has them. */
+static const char *const a67_name[16] = {
+	"rax", "rbx", "rcx", "rdx", "rdi", "rsi", "rbp", "rsp",
+	"r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15"
+};
+#define	A67_RAX		0
+#define	A67_RSP		7
+
+static void *
+a67_caller(void *arg)
+{
+	int	i, j;
+
+	a67.thread = mach_thread_self();
+	for (i = 0; i < A67_CALLS; i++) {
+		a67_args[0] = (unsigned long) &a67.msg.h;
+		a67_args[1] = i == A67_CALLS - 1
+		    ? MACH_RCV_MSG | MACH_RCV_TIMEOUT : MACH_RCV_MSG;
+		a67_args[3] = sizeof a67.msg;
+		a67_args[4] = a67.port;
+		/* rbx and r13 are read with options only; r12 is where to. */
+		a67_args[6] = arm26_patterns[0];
+		a67_args[7] = (unsigned long) &a67.msg.h;
+		a67_args[8] = arm26_patterns[3];
+		a67_page = a67.pages + i * vm_page_size;	/* a new one */
+		a67.call = i + 1;
+		a67_call();
+		for (j = 0; j < 16; j++)
+			a67.got[i][j] = a67_got[j];
+		a67.back = i + 1;
+	}
+	return arg;
+}
+
+/* The caller asleep in its call number `call', as it is read there. */
+static int
+a67_asleep(int call, struct x86_64_thread_state *s)
+{
+	mach_msg_type_number_t	n;
+	struct act_window	w;
+
+	act_window_start(&w, 1);
+	for (;;) {
+		n = x86_64_THREAD_STATE_COUNT;
+		if (a67.call == call && arm_thread_waiting(&a67.thread) &&
+		    thread_get_state(a67.thread, x86_64_THREAD_STATE,
+				     (thread_state_t) s, &n) == KERN_SUCCESS &&
+		    s->rip == (unsigned long) a67_back)
+			return 1;
+		if (act_window_over(&w, ARM_WAITING_MS)) {
+			printf("act_test: [67] the thread did not go to sleep "
+			       "in its call %d — WRONG\n", call);
+			return 0;
+		}
+		act_window_wait(&w);
+	}
+}
+
+/* One of the sixteen against what it should be; how many are not, so far. */
+static int
+a67_same(const char *when, int reg, unsigned long is, unsigned long should)
+{
+	if (is == should)
+		return 0;
+	printf("act_test: [67] %s, %s is 0x%lx and not 0x%lx — WRONG (#1198)\n",
+	       when, a67_name[reg], is, should);
+	return 1;
+}
+
+/*
+ * What a call leaves in the sixteen, for one that nobody has given any: `rax'
+ * is for whoever asks to say, the call's number or its answer.
+ */
+static int
+a67_as_the_contract(const char *when, const unsigned long *r, unsigned long rax,
+		    unsigned long rflags)
+{
+	const unsigned long	should[16] = {
+		rax, a67_args[6], (unsigned long) a67_back, 0,
+		0, 0, arm26_patterns[1], a67_rsp,
+		0, 0, 0, rflags,
+		a67_args[7], a67_args[8], arm26_patterns[4], arm26_patterns[5]
+	};
+	int	j, bad = 0;
+
+	for (j = 0; j < 16; j++)
+		bad += a67_same(when, j, r[j], should[j]);
+	return bad;
+}
+
+/*
+ * The caller is given sixteen registers that nobody has, and read again: they
+ * are there.  Its rip, its flags and its bases are left as they were.
+ */
+static int
+a67_give(const char *when, struct x86_64_thread_state *s, unsigned long mark)
+{
+	struct x86_64_thread_state	is;
+	unsigned long			*r = (unsigned long *) s;
+	mach_msg_type_number_t		n = x86_64_THREAD_STATE_COUNT;
+	kern_return_t			kr, krg;
+	int				j, bad = 0;
+
+	for (j = 0; j < 16; j++)
+		if (j != A67_RSP)
+			r[j] = mark + (j + 1) * 0x010101010101UL;
+	r[A67_RSP] -= 512;
+	kr = thread_set_state(a67.thread, x86_64_THREAD_STATE,
+			      (thread_state_t) s, x86_64_THREAD_STATE_COUNT);
+	krg = thread_get_state(a67.thread, x86_64_THREAD_STATE,
+			       (thread_state_t) &is, &n);
+	if (kr != KERN_SUCCESS || krg != KERN_SUCCESS) {
+		printf("act_test: [67] %s, thread_set_state() answered 0x%x "
+		       "and thread_get_state() 0x%x — WRONG\n", when, kr, krg);
+		return 1;
+	}
+	for (j = 0; j < 16; j++)
+		bad += a67_same(when, j, ((unsigned long *) &is)[j], r[j]);
+	return bad;
+}
+
+/* It has come back from `calls' of them, given its time. */
+static int
+a67_came_back(int calls)
+{
+	struct act_window	w;
+
+	act_window_start(&w, RING_NAP_MS);
+	while (a67.back < calls && !act_window_spent(&w, RING_BACK_MS))
+		(void) act_window_nap(&w);
+	if (a67.back < calls)
+		printf("act_test: [67] the thread did not come back from its "
+		       "call %d — WRONG\n", calls);
+	return a67.back >= calls;
+}
+
+static void
+a67_send(void)
+{
+	mach_msg_header_t	m;
+
+	memset(&m, 0, sizeof m);
+	m.msgh_bits = MACH_MSGH_BITS(MACH_MSG_TYPE_COPY_SEND, 0);
+	m.msgh_size = sizeof m;
+	m.msgh_remote_port = a67.port;
+	(void) mach_msg(&m, MACH_SEND_MSG, sizeof m, 0, MACH_PORT_NULL,
+			MACH_MSG_TIMEOUT_NONE, MACH_PORT_NULL);
+}
+
+static int
+arm_sixty_seven_registers_given_in_a_call(void)
+{
+	struct x86_64_thread_state	asleep, given[2];
+	struct x86_64_exception_state	why;
+	const unsigned long		*r;
+	mach_msg_type_number_t		n;
+	struct act_window		w;
+	pthread_t			t;
+	kern_return_t			kr;
+	int				j, bad = 0;
+
+	memset((void *) &a67, 0, sizeof a67);
+	kr = vm_allocate(mach_task_self(), &a67.pages,
+			 A67_CALLS * vm_page_size, TRUE);
+	if (kr != KERN_SUCCESS || arm_ten_port(&a67.port, 1) != KERN_SUCCESS ||
+	    pthread_create(&t, NULL, a67_caller, NULL) != 0) {
+		printf("act_test: [67] no pages, port or thread — WRONG\n");
+		return 0;
+	}
+
+	/* 1. Asleep in the call, and then the message. */
+	if (!a67_asleep(1, &asleep))
+		return 0;
+	bad += a67_as_the_contract("read asleep in a call",
+				   (unsigned long *) &asleep, A67_NUMBER,
+				   asleep.rflags);
+	n = x86_64_EXCEPTION_STATE_COUNT;
+	kr = thread_get_state(a67.thread, x86_64_EXCEPTION_STATE,
+			      (thread_state_t) &why, &n);
+	if (kr != KERN_SUCCESS || why.trapno != x86_64_TRAP_NONE ||
+	    why.err != 0 || why.faultvaddr != 0) {
+		printf("act_test: [67] asleep in a call, thread_get_state() "
+		       "answered 0x%x, that trap %lu brought it there, with "
+		       "error 0x%lx at 0x%lx — WRONG (#1198)\n", kr,
+		       (unsigned long) why.trapno, (unsigned long) why.err,
+		       (unsigned long) why.faultvaddr);
+		bad++;
+	}
+	given[0] = asleep;
+	bad += a67_give("given asleep in a call", &given[0],
+			0x6701000000000000UL);
+	a67_send();
+	if (!a67_came_back(1))
+		return 0;
+	given[0].rax = MACH_MSG_SUCCESS;	/* the call's to say */
+	r = (const unsigned long *) &given[0];
+	for (j = 0; j < 16; j++)
+		bad += a67_same("back from the call it was given them in", j,
+				a67.got[0][j], r[j]);
+
+	/* 2. On its way out, with the call's answer. */
+	if (!a67_asleep(2, &asleep))
+		return 0;
+	bad += a67_as_the_contract("read asleep in the call after",
+				   (unsigned long *) &asleep, A67_NUMBER,
+				   asleep.rflags);
+	(void) thread_suspend(a67.thread);
+	(void) thread_abort(a67.thread);
+	act_window_start(&w, RING_NAP_MS);
+	do {	/* until it is on its way out, where the answer is */
+		(void) act_window_nap(&w);
+		n = x86_64_THREAD_STATE_COUNT;
+		kr = thread_get_state(a67.thread, x86_64_THREAD_STATE,
+				      (thread_state_t) &asleep, &n);
+	} while (kr == KERN_SUCCESS && asleep.rax == A67_NUMBER &&
+		 !act_window_spent(&w, RING_BACK_MS));
+	bad += a67_as_the_contract("read on its way out of an aborted call",
+				   (unsigned long *) &asleep,
+				   MACH_RCV_INTERRUPTED, asleep.rflags);
+	given[1] = asleep;
+	bad += a67_give("given on its way out of a call", &given[1],
+			0x6702000000000000UL);
+	(void) thread_resume(a67.thread);
+	if (!a67_came_back(2))
+		return 0;
+	r = (const unsigned long *) &given[1];
+	for (j = 0; j < 16; j++)
+		bad += a67_same("back from the call it was given them on its "
+				"way out of", j, a67.got[1][j], r[j]);
+
+	/* 3. and 4. Left alone: as every call is. */
+	if (!a67_asleep(3, &asleep))
+		return 0;
+	a67_send();
+	if (!a67_came_back(A67_CALLS))
+		return 0;
+	bad += a67_as_the_contract("back from a call that slept, and was left "
+				   "alone", a67.got[2], MACH_MSG_SUCCESS,
+				   asleep.rflags);
+	bad += a67_as_the_contract("back from a call that did not sleep",
+				   a67.got[3], MACH_RCV_TIMED_OUT,
+				   a67.got[3][11]);
+
+	(void) pthread_join(t, NULL);
+	(void) mach_port_deallocate(mach_task_self(), a67.thread);
+	(void) mach_port_destroy(mach_task_self(), a67.port);
+	(void) vm_deallocate(mach_task_self(), a67.pages,
+			     A67_CALLS * vm_page_size);
+	if (bad != 0)
+		return 0;
+	printf("act_test: [67] a thread given its registers asleep in a call, "
+	       "and on its way out of one, came back with them (r15 0x%lx, and "
+	       "0x%lx with rax 0x%lx), and in a call is read as having what it "
+	       "comes back with (#1198)\n", a67.got[0][15], a67.got[1][15],
+	       a67.got[1][A67_RAX]);
+	return 1;
+}
+
+/*
+ * ── Arm sixty-eight: the address of a fault is the thread's own (#1198) ──
+ *
+ * x86_64_EXCEPTION_STATE is the one place with room for the whole address of a
+ * page fault: the codes of an exception carry 32 bits.  The kernel read it from
+ * CR2 when it was asked, which is the processor's, and has the last fault that
+ * processor took, of anybody.  Here a thread faults above 4 GiB and waits for
+ * its handler, which asks why it stopped over and over, with a fault of its own
+ * before each time, and with a thread for each processor that does nothing but
+ * fault.
+ */
+#define	A68_WHERE	(A32_PROBE + 0x12345678UL)	/* nobody's */
+#define	A68_ROUNDS	32
+#define	A68_NOISE	8	/* threads, at the most */
+#define	A68_PAGES	64	/* a turn of theirs */
+
+static struct {
+	mach_port_t		port;
+	volatile mach_port_t	thread;
+	volatile kern_return_t	set_kr;
+	volatile int		stop;
+	volatile unsigned	faults;
+}	a68;
+
+static void *
+a68_victim(void *arg)
+{
+	a68.thread = mach_thread_self();
+	a68.set_kr = thread_set_exception_ports(a68.thread, EXC_MASK_BAD_ACCESS,
+						a68.port, EXCEPTION_DEFAULT,
+						THREAD_STATE_NONE);
+	if (a68.set_kr == KERN_SUCCESS)
+		(void) *(volatile unsigned long *) A68_WHERE;
+	return arg;
+}
+
+/* Touch `pages' pages that nobody has; how many it touched. */
+static unsigned
+a68_fault(unsigned pages)
+{
+	vm_offset_t	where;
+	unsigned	i;
+
+	if (vm_allocate(mach_task_self(), &where, pages * vm_page_size, TRUE)
+	    != KERN_SUCCESS)
+		return 0;
+	for (i = 0; i < pages; i++)
+		*(volatile char *) (where + i * vm_page_size) = 1;
+	(void) vm_deallocate(mach_task_self(), where, pages * vm_page_size);
+	return pages;
+}
+
+static void *
+a68_noise(void *arg)
+{
+	while (!a68.stop)
+		(void) __sync_fetch_and_add(&a68.faults, a68_fault(A68_PAGES));
+	return arg;
+}
+
+static int
+arm_sixty_eight_the_address_of_its_own_fault(void)
+{
+	union {
+		mach_msg_header_t	h;
+		unsigned char		bytes[1024];
+	}	req;
+	struct x86_64_exception_state	why;
+	mach_msg_type_number_t		n;
+	pthread_t			victim, noise[A68_NOISE];
+	unsigned			cpus = processors(), made = 0, i;
+	unsigned			own = 0, wrong = 0;
+	unsigned long			other = 0;
+	mach_msg_return_t		mr;
+	kern_return_t			kr, bad_kr = KERN_SUCCESS;
+
+	memset((void *) &a68, 0, sizeof a68);
+	a68.set_kr = -1;
+	if (arm_ten_port(&a68.port, 1) != KERN_SUCCESS ||
+	    pthread_create(&victim, NULL, a68_victim, NULL) != 0) {
+		printf("act_test: [68] no port or no thread — WRONG\n");
+		return 0;
+	}
+	mr = mach_msg(&req.h, MACH_RCV_MSG | MACH_RCV_TIMEOUT, 0, sizeof req,
+		      a68.port, ARM_WAITING_MS, MACH_PORT_NULL);
+	if (mr != MACH_MSG_SUCCESS) {
+		printf("act_test: [68] the thread's fault did not come to its "
+		       "handler: 0x%x (the set answered 0x%x) — WRONG\n", mr,
+		       a68.set_kr);
+		return 0;
+	}
+	while (made < cpus && made < A68_NOISE &&
+	       pthread_create(&noise[made], NULL, a68_noise, NULL) == 0)
+		made++;
+	for (i = 0; i < A68_ROUNDS; i++) {
+		(void) nap(1);		/* the others', at one processor */
+		own += a68_fault(1);
+		n = x86_64_EXCEPTION_STATE_COUNT;
+		kr = thread_get_state(a68.thread, x86_64_EXCEPTION_STATE,
+				      (thread_state_t) &why, &n);
+		if (kr != KERN_SUCCESS)
+			bad_kr = kr;
+		else if (why.trapno != 14 || why.faultvaddr != A68_WHERE) {
+			other = why.faultvaddr;
+			wrong++;
+		}
+	}
+	a68.stop = 1;
+	for (i = 0; i < made; i++)
+		(void) pthread_join(noise[i], NULL);
+
+	/* It is not let go on: the address is still nobody's. */
+	(void) thread_terminate(a68.thread);
+	(void) mach_port_deallocate(mach_task_self(), a68.thread);
+	mach_msg_destroy(&req.h);
+	(void) mach_port_destroy(mach_task_self(), a68.port);
+
+	if (wrong != 0 || bad_kr != KERN_SUCCESS || own != A68_ROUNDS ||
+	    made == 0) {
+		printf("act_test: [68] a thread that faulted at 0x%lx was "
+		       "asked why %u times, after %u faults of the asker's "
+		       "and %u of %u other threads': %u answers were of "
+		       "another fault, the last at 0x%lx (0x%x) — WRONG "
+		       "(#1198)\n", (unsigned long) A68_WHERE, A68_ROUNDS,
+		       own, a68.faults, made, wrong, other, bad_kr);
+		return 0;
+	}
+	printf("act_test: [68] a thread that faulted at 0x%lx was asked why %u "
+	       "times, after %u faults of the asker's and %u of %u other "
+	       "threads', and answered with it each time (#1198)\n",
+	       (unsigned long) A68_WHERE, A68_ROUNDS, own, a68.faults, made);
+	return 1;
+}
+
+/*
  * Arm fifty (#851): the holes in two structures any task can ask for about
  * itself.  They are filled field by field, and the holes used to bring back what
  * was on the kernel's stack.  The buffer starts as anything but zero, so a zero
@@ -12574,6 +13008,10 @@ main(int argc, char **argv)
 	passed += timed(65, arm_sixty_five_a_stop_keeps_a_depression);
 	arms++;		/* arm sixty-six, #1192 */
 	passed += timed(66, arm_sixty_six_aborted_as_it_makes_threads);
+	arms++;		/* arm sixty-seven, #1198 */
+	passed += timed(67, arm_sixty_seven_registers_given_in_a_call);
+	arms++;		/* arm sixty-eight, #1198 */
+	passed += timed(68, arm_sixty_eight_the_address_of_its_own_fault);
 
 	/*
 	 * Before arm six, and after everything above has printed: on a healthy
