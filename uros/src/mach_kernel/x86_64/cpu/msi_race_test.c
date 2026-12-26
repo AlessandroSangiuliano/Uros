@@ -236,7 +236,7 @@ msi_function_race_test_body(int me)
 		race_give_back(claimed);
 		return;
 	}
-	thread_swappable(th->top_act, FALSE);
+	thread_swappable(th, FALSE);
 
 	kernel_thread_start(th, BASEPRI_SYSTEM, target);
 

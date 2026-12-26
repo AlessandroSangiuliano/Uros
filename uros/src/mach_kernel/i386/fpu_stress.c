@@ -223,7 +223,7 @@ fpu_stress_run(void)
 		    != KERN_SUCCESS)
 			panic("fpu_stress: could not create a test thread");
 
-		thread_swappable(th->top_act, FALSE);
+		thread_swappable(th, FALSE);
 
 		/*
 		 * Bound BEFORE it can run.  Made runnable first, any idle

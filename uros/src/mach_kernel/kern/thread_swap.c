@@ -339,7 +339,7 @@ void thread_doswapin(
 	 *	Wire down the kernel stack.
 	 */
 
-	if (thread_swap_unwire_stack && (thread = thr_act->thread)) {
+	if (thread_swap_unwire_stack && (thread = thr_act)) {
 		assert(KERNEL_STACK_SIZE % page_size == 0);
 		addr = thread->kernel_stack;
 		/*
@@ -405,7 +405,7 @@ void thread_doswapin(
 	thread_swapins++;
 
 	if (thread != THREAD_NULL) {
-		if (thread->top_act == thr_act) {
+		if (thread == thr_act) {
 			thread->state &= ~TH_SWAPPED_OUT;
 			if (thread->state & TH_RUN)
 				thread_setrun(thread, TRUE, TAIL_Q); /* XXX or HEAD_Q */
@@ -460,7 +460,7 @@ void thread_swapout(
 	 *	somewhere and can't restart without being swapped back in.
 	 */
 
-	if (thread_swap_unwire_stack && (thread = thr_act->thread)) {
+	if (thread_swap_unwire_stack && (thread = thr_act)) {
 		assert(KERNEL_STACK_SIZE % page_size == 0);
 		addr = thread->kernel_stack;
 #if	THREAD_SW_DEBUG

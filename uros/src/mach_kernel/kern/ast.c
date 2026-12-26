@@ -190,7 +190,7 @@ ast_taken(
 	register processor_t	mypr;
 	register ast_t		reasons;
 	register int		mycpu;
-	thread_act_t		act = self->top_act;
+	thread_act_t		act = self;
 
 	/*
 	 *	Interrupts are still disabled.

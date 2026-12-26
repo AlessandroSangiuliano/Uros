@@ -25,29 +25,28 @@
 
 #if	UROS_DEVELOPMENT
 /*
- * What a processor is about to run is a thread, and whole.
+ * What a processor is about to run is a thread, and has not been freed.
  *
- * The activation is inside its thread and points back to it, from the thread's
- * making to its end (#1073): thread_free() clears the pointer with the rest of
- * the activation, and memory that was never a thread's does not have it.  So
- * one compare says of every thread that is switched to that it is one and has
- * not been freed.  Asked before ast_context(), which reads the activation.
- * It was asked of two objects, each of which could be the other's no more
+ * A thread keeps its own address from its making to its end (`itself'):
+ * act_teardown() clears it as the thread is freed, and memory that was never a
+ * thread's does not have it.  So one compare says it of every thread that is
+ * switched to.  Asked before ast_context(), which reads the thread.
+ *
+ * Development kernels alone: a load and a compare at a switch.  It was asked
+ * first of the shuttle and the activation, which had each to be the other's
  * (#1072).
- *
- * Development kernels alone: a load and a compare at a switch.
  */
-extern void	thread_activation_wrong(thread_t thread)
+extern void	thread_switch_wrong(thread_t thread)
 			__attribute__((__cold__));
 
 static __inline__ void
-thread_activation_check(thread_t thread)
+thread_switch_check(thread_t thread)
 {
-	if (thread->top_act->thread != thread)
-		thread_activation_wrong(thread);
+	if (thread->itself != thread)
+		thread_switch_wrong(thread);
 }
 #else	/* UROS_DEVELOPMENT */
-#define	thread_activation_check(thread)	((void) 0)
+#define	thread_switch_check(thread)	((void) 0)
 #endif	/* UROS_DEVELOPMENT */
 
 /*
@@ -58,10 +57,10 @@ thread_activation_check(thread_t thread)
 static __inline__ void
 thread_switch_prepare(thread_t old_thread, thread_t new_thread)
 {
-	thread_activation_check(new_thread);
+	thread_switch_check(new_thread);
 
 	mp_disable_preemption();
-	ast_context(new_thread->top_act, cpu_number());
+	ast_context(new_thread, cpu_number());
 	mp_enable_preemption();
 	cpu_time_switch(old_thread, new_thread);
 }

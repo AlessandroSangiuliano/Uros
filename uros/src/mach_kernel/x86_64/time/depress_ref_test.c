@@ -145,7 +145,7 @@ depress_ref_test(void)
 	c1 = depress_ref_count(w);
 
 	/* Abort: no longer pending. */
-	(void) thread_depress_abort(w->top_act);
+	(void) thread_depress_abort(w);
 	p2 = callout_pending(&w->depress_timer) != 0;
 	c2 = depress_ref_count(w);
 

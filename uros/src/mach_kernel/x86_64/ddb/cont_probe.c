@@ -111,7 +111,7 @@ cont_probe_start(void)
 		return;
 	}
 
-	thread_swappable(th->top_act, FALSE);
+	thread_swappable(th, FALSE);
 
 	kernel_thread_start(th, BASEPRI_SYSTEM, PROCESSOR_NULL);
 
@@ -196,7 +196,7 @@ cont_return_start(void)
 		return;
 	}
 
-	thread_swappable(th->top_act, FALSE);
+	thread_swappable(th, FALSE);
 
 	kernel_thread_start(th, KERNEL_THREAD_TASK_PRI, PROCESSOR_NULL);
 

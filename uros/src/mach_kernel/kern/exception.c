@@ -333,7 +333,7 @@ exception(
 	mach_msg_type_number_t  codeCnt)
 {
 	ipc_thread_t		self = current_thread();
-	thread_act_t		a_self = self->top_act;
+	thread_act_t		a_self = self;
 	ipc_port_t		exc_port;
 	ipc_port_t		task_port;
 	struct exception_action *excp = &a_self->exc_actions[exception];
@@ -496,7 +496,7 @@ exception_try_task(
 	mach_msg_type_number_t  codeCnt)
 {
 	thread_act_t	a_self = current_act();
-	ipc_thread_t 	self = a_self->thread;
+	ipc_thread_t 	self = a_self;
 	register task_t task = a_self->task;
 	register 	ipc_port_t exc_port;
 	ipc_port_t	task_port;
@@ -669,7 +669,7 @@ exception_no_server(
 	}
 
 
-	if (self->top_act->task == kernel_task)
+	if (self->task == kernel_task)
 		panic("kernel task terminating\n");
 
 #if	MACH_KDB
@@ -715,29 +715,29 @@ exception_no_server(
 	{
 		char name[URMACH_TASK_NAME_MAX];
 
-		if (task_name_for_message(self->top_act->task, name))
+		if (task_name_for_message(self->task, name))
 			printf("exception_no_server: task %p is \"%s\"\n",
-			       (void *)self->top_act->task, name);
+			       (void *)self->task, name);
 	}
 	switch (codeCnt) {
 	case 0:
 		printf("exception_no_server: terminating task %p — exception "
-		       "%d\n", (void *)self->top_act->task, (int)exception);
+		       "%d\n", (void *)self->task, (int)exception);
 		break;
 	case 1:
 		printf("exception_no_server: terminating task %p — exception "
-		       "%d, code[0]=0x%lx\n", (void *)self->top_act->task,
+		       "%d, code[0]=0x%lx\n", (void *)self->task,
 		       (int)exception, (unsigned long)code[0]);
 		break;
 	default:
 		printf("exception_no_server: terminating task %p — exception "
 		       "%d, code[0]=0x%lx code[1]=0x%lx%s\n",
-		       (void *)self->top_act->task, (int)exception,
+		       (void *)self->task, (int)exception,
 		       (unsigned long)code[0], (unsigned long)code[1],
 		       codeCnt > 2 ? " (and more)" : "");
 		break;
 	}
-	(void) task_terminate(self->top_act->task);
+	(void) task_terminate(self->task);
 	thread_terminate_self();
 	/*NOTREACHED*/
 	panic("exception_no_server: returning!");

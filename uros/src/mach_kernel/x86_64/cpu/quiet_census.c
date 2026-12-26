@@ -358,7 +358,7 @@ census_stack(thread_t th)
 	if ((th->state & TH_RUN) != 0 || th->continuation != 0 || low == 0)
 		return;
 
-	sp = th->top_act->mact.xxx_pcb.ctx.rsp;
+	sp = th->mact.xxx_pcb.ctx.rsp;
 	if (sp < low || sp + (CTX_RETURN + 1) * 8 > high ||
 	    pmap_extract(kernel, sp) == 0 ||
 	    pmap_extract(kernel, sp + CTX_RETURN * 8) == 0) {
@@ -447,7 +447,7 @@ census_threads(void)
 	 */
 	queue_iterate(&default_pset.threads, th, thread_t, pset_threads) {
 		int		walk = 0;
-		thread_act_t	ta = th->top_act;	/* a part of `th' */
+		thread_act_t	ta = th;	/* a part of `th' */
 		pcb_t		pcb;
 		event_t		ev;
 

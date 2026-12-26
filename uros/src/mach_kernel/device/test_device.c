@@ -57,7 +57,7 @@ testdev_generate_packets(void)
 	kern_return_t			kr;
 
 	self = current_act();
-	status = (test_device_status_t *) self->thread->ith_other;
+	status = (test_device_status_t *) self->ith_other;
 
 	/*
 	 * Set caller's priority higher than the net thread,
@@ -66,7 +66,7 @@ testdev_generate_packets(void)
 	caller = (thread_act_t) status->reply_thread;
 	fifo_base.base_priority = BASEPRI_KERNEL+1;
 	fifo_limit.max_priority = BASEPRI_KERNEL+1;
-	kr = thread_set_policy(caller, caller->thread->processor_set, POLICY_FIFO,
+	kr = thread_set_policy(caller, caller->processor_set, POLICY_FIFO,
 			       (policy_base_t) &fifo_base,
 			       POLICY_FIFO_BASE_COUNT,
 			       (policy_limit_t) &fifo_limit,
@@ -81,7 +81,7 @@ testdev_generate_packets(void)
 	 */
 	fifo_base.base_priority = BASEPRI_KERNEL+3;
 	fifo_limit.max_priority = BASEPRI_KERNEL+3;
-	kr = thread_set_policy(self, self->thread->processor_set, POLICY_FIFO,
+	kr = thread_set_policy(self, self->processor_set, POLICY_FIFO,
 			       (policy_base_t) &fifo_base,
 			       POLICY_FIFO_BASE_COUNT,
 			       (policy_limit_t) &fifo_limit,
@@ -134,7 +134,7 @@ testdev_generate_replies(void)
 	kern_return_t		kr;
 
 	self = current_act();
-	status = (test_device_status_t *) self->thread->ith_other;
+	status = (test_device_status_t *) self->ith_other;
 
 	if (status->reply_type == DEVICE_TEST_FILTERED_PACKET) {
 		testdev_generate_packets();

@@ -1240,7 +1240,7 @@ thread_unstop( thread_t thread )
 			thread->state |= TH_RUN;
 #if	THREAD_SWAPPER
 			if (thread->state & TH_SWAPPED_OUT)
-				thread_swapin(thread->top_act, FALSE);
+				thread_swapin(thread, FALSE);
 			else
 #endif	/* THREAD_SWAPPER */
 				thread_setrun(thread, TRUE, TAIL_Q);
@@ -1348,7 +1348,7 @@ wake_dequeued(
 			thread->at_safe_point = NOT_AT_SAFE_POINT;
 #if	THREAD_SWAPPER
 		if (thread->state & TH_SWAPPED_OUT)
-			thread_swapin(thread->top_act, FALSE);
+			thread_swapin(thread, FALSE);
 		else
 #endif	/* THREAD_SWAPPER */
 			thread_setrun(thread, TRUE, TAIL_Q);
@@ -3353,8 +3353,8 @@ thread_setrun(
 			    TRUE
 #endif	/* MACH_HOST */
 			    ) {
-				boolean_t	same = self->top_act->task ==
-						       th->top_act->task;
+				boolean_t	same = self->task ==
+						       th->task;
 
 				if (same ||
 				    sched_rpc_handoff == SCHED_RPC_HANDOFF_ANY_TASK) {

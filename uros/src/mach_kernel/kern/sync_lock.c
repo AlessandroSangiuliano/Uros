@@ -49,7 +49,7 @@
 #define ulock_ownership_set(ul, th)				\
 	MACRO_BEGIN						\
 	thread_act_t _th_act;					\
-	_th_act = (th)->top_act;				\
+	_th_act = (th);				\
 	act_lock(_th_act);					\
 	enqueue (&_th_act->held_ulocks, (queue_entry_t) (ul));  \
 	act_unlock(_th_act);					\
@@ -805,7 +805,7 @@ lock_handoff_accept (lock_set_t lock_set, int lock_id)
 		 *  Only one accepting thread is allowed.
 		 */
 
-		if (ulock->owner != ho_thread->top_act) {
+		if (ulock->owner != ho_thread) {
 			ulock_unlock(ulock);
 			lock_set_unlock(lock_set);
 			return KERN_ALREADY_WAITING;

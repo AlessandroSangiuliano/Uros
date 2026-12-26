@@ -623,7 +623,7 @@ thread_machine_flush(thread_act_t thr_act)
 void
 machine_kernel_stack_init(thread_t thread, void (*continuation)(void))
 {
-	thread_act_t	thr_act = thread->top_act;
+	thread_act_t	thr_act = thread;
 	pcb_t		pcb;
 
 	assert(thr_act != THR_ACT_NULL);
@@ -685,7 +685,7 @@ machine_kernel_stack_init(thread_t thread, void (*continuation)(void))
 void
 thread_set_syscall_return(thread_t thread, kern_return_t retval)
 {
-	thread_act_t	thr_act = thread->top_act;
+	thread_act_t	thr_act = thread;
 
 	assert(thr_act != THR_ACT_NULL);
 	assert(thr_act->mact.pcb != PCB_NULL);
@@ -1031,8 +1031,8 @@ void fpu_area_free(void *area)
 thread_t
 switch_context(thread_t old, void (*continuation)(void), thread_t new)
 {
-	thread_act_t	old_act = old->top_act;
-	thread_act_t	new_act = new->top_act;
+	thread_act_t	old_act = old;
+	thread_act_t	new_act = new;
 
 	assert(old_act != THR_ACT_NULL && old_act->mact.pcb != PCB_NULL);
 	assert(new_act != THR_ACT_NULL && new_act->mact.pcb != PCB_NULL);
@@ -1068,7 +1068,7 @@ switch_context(thread_t old, void (*continuation)(void), thread_t new)
 		      new, new_act, new->state,
 		      (new->state & TH_HALTED) ? " (halted: the reaper's)" : "",
 		      new->ref_count, new->active,
-		      new_act->active, new_act->thread);
+		      new_act->active, new_act);
 	}
 
 	/*
@@ -1182,7 +1182,7 @@ switch_context(thread_t old, void (*continuation)(void), thread_t new)
 void
 load_context(thread_t thread)
 {
-	thread_act_t	act = thread->top_act;
+	thread_act_t	act = thread;
 	/*
 	 * ⚠️ Zeroed, and that is not tidiness.  context_switch() reads
 	 * old->fpu_area to decide whether there is outgoing state to save,
@@ -1270,7 +1270,7 @@ load_context(thread_t thread)
 			 */
 			cpu_time_switch(thread, reporter);
 			thread = reporter;
-			act = thread->top_act;
+			act = thread;
 			thread_machine_set_current(thread);
 			act_machine_switch_pcb(act);
 		}

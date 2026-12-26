@@ -308,7 +308,7 @@ shoot_thread(void (*fn)(void), processor_t where)
 	if (thread_create_at(kernel_task, &th, fn) != KERN_SUCCESS)
 		return THREAD_NULL;
 
-	thread_swappable(th->top_act, FALSE);
+	thread_swappable(th, FALSE);
 
 	kernel_thread_start(th, BASEPRI_USER, where);
 

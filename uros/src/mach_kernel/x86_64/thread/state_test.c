@@ -120,7 +120,7 @@
  */
 #define SENTINEL(i)		((natural_t) (0xBAD00000u + (i)))
 
-static struct thread_activation	probe_act;
+static struct thread_shuttle	probe_act;
 static struct trap_frame	probe_frame;
 static struct trap_frame	frame_before;
 static natural_t		buf[THREAD_STATE_MAX];
@@ -768,7 +768,7 @@ thread_state_entry_test_body(int me)
 		return;
 	}
 
-	act = victim_thread->top_act;
+	act = victim_thread;
 	thread_swappable(act, FALSE);
 
 	kernel_thread_start(victim_thread, BASEPRI_SYSTEM, target);

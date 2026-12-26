@@ -2483,7 +2483,7 @@ int pmap_enter(
 	int ptl; /* #338: pmap_enter_lock token */
 
 	XPR(0x80000000, "%x/%x: pmap_enter %x/%x/%x\n",
-		current_thread()->top_act,
+		current_thread(),
 		current_thread(),
 		pmap, v, pa);
 

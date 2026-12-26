@@ -116,7 +116,7 @@ pe_thread(void)
 	if (thread_create_at(kernel_task, &th, pe_spinner) != KERN_SUCCESS)
 		return THREAD_NULL;
 
-	thread_swappable(th->top_act, FALSE);
+	thread_swappable(th, FALSE);
 
 	kernel_thread_start(th, BASEPRI_USER, PROCESSOR_NULL);
 

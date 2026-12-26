@@ -2134,7 +2134,7 @@ io_done_thread(void)
 		fifo_base.base_priority = iodone_thread_fixpri;
 		fifo_limit.max_priority = iodone_thread_fixpri;
 	}
-	ret = thread_set_policy(thread->top_act, pset, POLICY_FIFO, 
+	ret = thread_set_policy(thread, pset, POLICY_FIFO, 
 				base, POLICY_FIFO_BASE_COUNT,
 				limit, POLICY_FIFO_LIMIT_COUNT);
 	if (ret != KERN_SUCCESS)

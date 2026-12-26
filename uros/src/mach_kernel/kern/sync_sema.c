@@ -254,7 +254,7 @@ semaphore_signal_common (semaphore_t semaphore, thread_act_t thread_act,
 					thread = NULL;
 					break;
 				}
-				if (thread == thread_act->thread)
+				if (thread == thread_act)
 					break;
 				thread = (thread_t)
 					 queue_next(&thread->wait_link);

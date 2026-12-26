@@ -752,8 +752,8 @@ task_swapin(task_t task, boolean_t make_unswappable)
 				 * so clear flags and dequeue it first.
 				 */
 				thr_act->swap_state &= ~TH_SW_TASK_SWAPPING;
-				assert(thr_act->thread == THREAD_NULL || 
-				       !(thr_act->thread->state &
+				assert(thr_act == THREAD_NULL || 
+				       !(thr_act->state &
 					 TH_SWAPPED_OUT));
 				queue_remove(&swapout_thread_q, thr_act,
 					     thread_act_t, swap_queue);

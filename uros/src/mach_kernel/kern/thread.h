@@ -252,6 +252,7 @@
 #include <mach_lock_mon.h>
 #include <mach_ldebug.h>
 #include <stat_time.h>
+#include <uros_development.h>	/* UROS_DEVELOPMENT, or it reads as 0 */
 
 #include <mach/port.h>
 #include <mach/message.h>
@@ -284,39 +285,36 @@
 
 
 /*
- * A thread of control is one object, in two parts (#1073):
- *	the thread_shuttle, which the scheduler runs: scheduling info,
- *	messaging support, accounting info and the kernel stack; and, inside it,
- *	the thread_activation (kern/thread_act.h), which its task lists: the
- *	registers, the ports, the suspensions and the return handlers.
- * top_act and the activation's `thread' lead from one to the other, and are
- * the same for as long as the thread is there.
+ * A thread is one object (#1071): what the scheduler runs it by, its messages
+ * and its times; and then, from `thr_acts' on, what is reached by its task and
+ * by its ports, which are the registers, the suspensions, the return handlers
+ * and the ports themselves.  act_setup() makes the second part as the thread is
+ * made, and act_teardown() gives it back as it is freed (kern/thread_act.c).
  *
- * They were two objects so that a shuttle could run on another task's
- * activation during an RPC, as OSF's migrating RPC did.  That is gone (#1053),
- * and #1071 makes the two one: the names of the two parts go next (#1074).
+ * It has a task, the same one from its making to its end, and is on that task's
+ * list until it is terminated.  It is active until then too, whether another
+ * thread terminates it or it ends by itself: from there on control operations
+ * on it fail, and it is freed when the last reference to it is given back
+ * (kern/thread.c, "A thread's references").  It is suspended for as long as
+ * suspend_count is not 0.
  *
- * User accesses to threads always come in via the user's thread port,
- * which gets translated to a pointer to the target thread_activation.
- * Kernel accesses intended to effect the entire thread, typically use
- * a pointer to the thread_shuttle (current_thread()) as the target of
- * their operations.  This makes sense given that we have subsumed the
- * shuttle into the thread_shuttle, eliminating one set of linkages.
- * Operations effecting only the shuttle may use a thread_shuttle_t
- * to indicate this.
+ * It was two objects, a shuttle and an activation, so that a shuttle could run
+ * on the activation of another task during an RPC, as OSF's migrating RPC did.
+ * That is gone (#1053); the two have been one object since #1073, and have had
+ * one name since #1074.  The user's interface keeps the other name, by which a
+ * thread_act_t is a thread's port, and in the kernel MIG's stubs have it for a
+ * thread_t.
  *
- * The current_act() macro returns a pointer to the current thread_act, while
- * the current_thread() macro returns a pointer to the currently active
- * thread_shuttle (representing the thread in its entirety).
+ * Locking: a thread has one mutex (act_lock()), which covers its ports, its
+ * suspensions and its return handlers, and what the scheduler reads is under
+ * thread_lock(), at splsched().  user_stop_count, suspend_count, handlers and
+ * special_handler are read under either, and written under both.
  */
 
 #define	NO_EVENT	((event_t)0)
 #define	WAKING_EVENT	((event_t)~0)
 
 typedef struct thread_shuttle {
-	/*
-	 * Beginning of thread_shuttle proper
-	 */
 	queue_chain_t	links;		/* current run queue links */
 	run_queue_t	runq;		/* run queue p is on SEE BELOW */
 	int		whichq;		/* which queue level p is on */
@@ -523,9 +521,6 @@ typedef struct thread_shuttle {
 	struct callout	timer;		/* its wait's deadline (#1025) */
 	struct callout	depress_timer;	/* its depression's end (#1025) */
 
-	/* Ast/Halt data structures */
-	boolean_t	active;		/* how alive is the thread */
-
 	/* Processor data structures */
 	processor_set_t	processor_set;	/* assigned processor set */
 #if	NCPUS > 1
@@ -619,19 +614,15 @@ typedef struct thread_shuttle {
 	boolean_t	wait_preempt;
 #endif	/* MACHINE_PREEMPTION_LEVEL */
 
-	/*
-	 * End of thread_shuttle proper
-	 */
-
 #if	SYSCALL_PROFILE
 	/*
 	 * Where this thread's Mach trap is spending its cycles (#411, for
 	 * #392).
 	 *
-	 * ⚠️ On the SHUTTLE and not on the activation, and not on the
-	 * processor.  A sample has to survive the two things this path does
-	 * that the copy-on-write path never does: block, and hand off to
-	 * another thread.  The shuttle is what goes through both.
+	 * ⚠️ On the thread and not on the processor.  A sample has to survive
+	 * the two things this path does that the copy-on-write path never
+	 * does: block, and hand off to another thread.  The thread is what goes
+	 * through both.
 	 *
 	 * Zero-sized in every shipping build -- the field is not compiled
 	 * unless the profile is.
@@ -640,10 +631,124 @@ typedef struct thread_shuttle {
 #endif	/* SYSCALL_PROFILE */
 
 	/*
-	 * Its activation, which is a part of it (#1073).  An array of one, so
-	 * that `thread->top_act' is the pointer it was, and nothing can set it.
+	 * Its link in its task's list, which it is on until it is terminated.
+	 * From here to the end is what act_setup() makes and act_teardown()
+	 * gives back.
 	 */
-	struct thread_activation	top_act[1];
+	queue_chain_t	thr_acts;
+
+	/*
+	 * Whether it is in the midst of resuming or has already been resumed
+	 * in a kernel-loaded task -- these flags are basically for quick
+	 * access to this information.
+	 */
+	boolean_t	kernel_loaded;	/* running in kernel-loaded task */
+	boolean_t	kernel_loading;	/* about to run kernel-loaded */
+
+	struct MachineThrAct	mact;	/* machine-dependent state */
+
+	decl_mutex_data(,mutex)		/* act_lock(): see above */
+
+	struct task	*task;		/* its task, from its making to its
+					   end: a reference */
+	vm_map_t	map;		/* and that task's map: another */
+
+#if	UROS_DEVELOPMENT
+	/*
+	 * Itself, from its making until it is freed: what a processor is about
+	 * to run is asked for it (thread_switch_check(), <kern/thread_switch.h>).
+	 */
+	struct thread_shuttle	*itself;
+#endif	/* UROS_DEVELOPMENT */
+
+	/* Number of outstanding suspensions */
+	int		suspend_count;
+
+	/* User-visible scheduling state */
+	int		user_stop_count;	/* outstanding stops */
+
+	/*
+	 * #603: page faults from ring 3 this thread had resolved, and that
+	 * count when thread_suspend() last set its stop.  The stop path says
+	 * how many it took between the asking and the stopping, which is the
+	 * stop's own latency: a count taken from user space also holds the time
+	 * before the asking, when the thread is entitled to run.
+	 */
+	unsigned int	user_faults;
+	unsigned int	stop_asked_at;
+	boolean_t	stop_asked;
+
+#if	WAKER_TRACK
+	/*
+	 * #925: who last put the special handler on this thread, and who
+	 * last asked it to stop.  apc_from is install_special_handler()'s
+	 * caller, hold_from thread_hold()'s when the handler came that way,
+	 * apc_by and stop_asked_by the thread that called, and the ticks are
+	 * sched_tick then.  An AST_APC or a stop_asked found on a thread that
+	 * nothing in its own task meant to stop says here where it came from.
+	 * Nothing reads these but scripts/x86_64-walk-threads.py.
+	 */
+	void		*apc_from;
+	void		*hold_from;
+	thread_t	apc_by;
+	unsigned int	apc_tick;
+	thread_t	stop_asked_by;
+	unsigned int	stop_asked_tick;
+#endif	/* WAKER_TRACK */
+
+	/* ast is needed - see ast.h */
+	int		ast;
+
+#if	THREAD_SWAPPER
+	/* task swapper */
+      	int		swap_state;	/* swap state (or unswappable flag)*/
+	queue_chain_t	swap_queue;	/* links on swap queues */
+#if	MACH_ASSERT
+	boolean_t	kernel_stack_swapped_in;
+					/* debug for thread swapping */
+#endif	/* MACH_ASSERT */
+#endif	/* THREAD_SWAPPER */
+
+	/* This is normally true, but is set to false when the
+	 * thread is terminated.
+	 */
+	int		active;
+
+	/* Chain of return handlers to be called before the thread is
+	 * allowed to return to user mode
+	 */
+	ReturnHandler	*handlers;
+
+	/* A special ReturnHandler attached to the above chain to
+	 * handle suspension and such
+	 */
+	ReturnHandler	special_handler;
+
+	/* Special ports attached to this thread */
+	struct ipc_port *ith_self;	/* not a right, doesn't hold ref */
+	struct ipc_port *ith_sself;	/* a send right */
+	struct exception_action exc_actions[EXC_TYPES_COUNT];
+
+	/* A list of ulocks (a lock set element) currently held by the thread
+	 */
+	queue_head_t	held_ulocks;
+
+	/*
+	 * User-space address to zero atomically when this thread
+	 * terminates — the kernel half of Linux CLONE_CHILD_CLEARTID, used
+	 * by libposix-uros pthread support to wake a joiner waiting on
+	 * __thread_list_lock without leaving a race window.  Set via
+	 * urmach_thread_set_cleartid (trap 50); 0 means "no cleartid".
+	 */
+	vm_offset_t	cleartid_addr;
+
+#if	MACH_PROF
+	/* Profiling data structures */
+	boolean_t	act_profiled;	/* is it being profiled? */
+	boolean_t	act_profiled_own;
+					/* is it being profiled on its own? */
+	struct prof_data *profil_buffer;/* prof struct if either is so */
+#endif	/* MACH_PROF */
 
 } Thread_Shuttle;
 
@@ -834,8 +939,8 @@ extern void		consider_thread_collect(void);
 #define thread_unlock(th)	simple_unlock(&(th)->lock)
 
 #define thread_should_halt(thread)	\
-	(!(thread)->top_act->active || \
-	(thread)->top_act->ast & (AST_HALT|AST_TERMINATE))
+	(!(thread)->active || \
+	(thread)->ast & (AST_HALT|AST_TERMINATE))
 
 /*
  * We consider a thread not preemptable if it is marked as either
@@ -881,7 +986,7 @@ static __inline__ thread_t
 act_lock_thread(thread_act_t thr_act)
 {
 	act_lock(thr_act);
-	return(thr_act->thread);
+	return(thr_act);
 }
 
 static __inline__ void
@@ -893,14 +998,14 @@ act_unlock_thread(thread_act_t thr_act)
 static __inline__ thread_act_t
 thread_lock_act(thread_t thread)
 {
-	act_lock(thread->top_act);
-	return(thread->top_act);
+	act_lock(thread);
+	return(thread);
 }
 
 static __inline__ void
 thread_unlock_act(thread_t thread)
 {
-	act_unlock(thread->top_act);
+	act_unlock(thread);
 }
 
 /*
@@ -914,8 +1019,8 @@ thread_unlock_act(thread_t thread)
 #define wake_unlock(th)		simple_unlock(&(th)->w_lock)
 
 #define current_act()						\
-	(current_thread() ? current_thread()->top_act : THR_ACT_NULL)
-#define current_act_fast()	(current_thread()->top_act)
+	(current_thread() ? current_thread() : THR_ACT_NULL)
+#define current_act_fast()	(current_thread())
 
 /*
  * The kernel stack the current thread runs on, which is its own.

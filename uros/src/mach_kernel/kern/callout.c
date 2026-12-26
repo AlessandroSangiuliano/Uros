@@ -562,7 +562,7 @@ softclock_thread(void)
 	thread_swappable(current_act(), FALSE);
 	fifo_base.base_priority = BASEPRI_KERNEL + 1;
 	fifo_limit.max_priority = BASEPRI_KERNEL + 1;
-	ret = thread_set_policy(self->top_act, self->processor_set, POLICY_FIFO,
+	ret = thread_set_policy(self, self->processor_set, POLICY_FIFO,
 				(policy_base_t) &fifo_base,
 				POLICY_FIFO_BASE_COUNT,
 				(policy_limit_t) &fifo_limit,

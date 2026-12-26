@@ -2136,7 +2136,7 @@ urmach_msg_overwrite_trap_call(
 		 * Tried, and not waited for, since the queues are locked: it
 		 * was the second of two, and the first was waited for (#1073).
 		 */
-		rcv_act = receiver->top_act;
+		rcv_act = receiver;
 		if (!act_lock_try(rcv_act)) {
 			HOT(c_mmot_rcvr_locked++);
 			goto fall_off;

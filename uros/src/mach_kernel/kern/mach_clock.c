@@ -442,8 +442,8 @@ hertz_tick(
 /*
  * Do profile/trace stuff. Function profile located in profile.c
  */
-	thr_act = thread->top_act;
-	thr_act = thread->top_act;
+	thr_act = thread;
+	thr_act = thread;
 	if (thr_act->act_profiled &&
 	    processor_ptr[my_cpu]->state != PROCESSOR_VIDLE &&
 	    thread->sched_pri != DEPRESSPRI) {
@@ -485,7 +485,7 @@ hertz_tick(
 		}
 	}
 #else
-	thr_act = thread->top_act;
+	thr_act = thread;
 	if (thr_act->act_profiled &&
 	    processor_ptr[my_cpu]->state != PROCESSOR_VIDLE &&
 	    thread->sched_pri != DEPRESSPRI) {

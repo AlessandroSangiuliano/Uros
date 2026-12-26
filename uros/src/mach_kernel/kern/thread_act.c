@@ -381,7 +381,7 @@ thread_suspend(
 		thr_act->stop_asked_tick = sched_tick;
 #endif
 		if (thread &&
-			thr_act == thread->top_act && thread != current_thread()) {
+			thr_act == thread && thread != current_thread()) {
 			nudge(thr_act);
 			act_unlock_thread(thr_act);
 			(void)thread_wait(thread);
@@ -442,7 +442,7 @@ act_abort( thread_act_t thr_act )
 	spl_t			spl;
 	etap_data_t		probe_data;
 
-	assert(thr_act->thread->top_act == thr_act);
+	assert(thr_act == thr_act);
 
 	/*
 	 * mark the activation for abort,
@@ -452,7 +452,7 @@ act_abort( thread_act_t thr_act )
 	install_special_handler(thr_act);
 
 	ETAP_DATA_LOAD(probe_data[0], thr_act);
-	ETAP_DATA_LOAD(probe_data[1], thr_act->thread);
+	ETAP_DATA_LOAD(probe_data[1], thr_act);
 	ETAP_PROBE_DATA(ETAP_P_ACT_ABORT,
 			0,
 			current_thread(),
@@ -460,21 +460,21 @@ act_abort( thread_act_t thr_act )
 			ETAP_DATA_ENTRY*2);
 
 	spl = splsched();
-	thread_lock( thr_act->thread );
+	thread_lock( thr_act );
 
 	/*
 	 * The thread has to be marked for abort and ripped out of any wait.
 	 */
-	thr_act->thread->state |= TH_ABORT;
-	thread_unlock(thr_act->thread);
+	thr_act->state |= TH_ABORT;
+	thread_unlock(thr_act);
 	install_special_handler(thr_act);
 	nudge( thr_act );
 
 	/*
 	 * if it's waiting, clear it.
 	 */
-	if( thr_act->thread->state & TH_WAIT )
-		clear_wait(thr_act->thread, THREAD_INTERRUPTED, TRUE);
+	if( thr_act->state & TH_WAIT )
+		clear_wait(thr_act, THREAD_INTERRUPTED, TRUE);
 	splx(spl);
 	return KERN_SUCCESS;
 }
@@ -530,7 +530,7 @@ thread_abort_safely(
 		act_unlock_thread(thr_act);
 		return(KERN_TERMINATED);
 	}
-	if (othread->top_act != thr_act) {
+	if (othread != thr_act) {
 		act_unlock_thread(thr_act);
 		return(KERN_FAILURE);
 	}
@@ -554,7 +554,7 @@ thread_abort_safely(
 		    return(KERN_ABORTED);
 	}
 
-	assert(thread == thr_act->thread);
+	assert(thread == thr_act);
 
 	spl = splsched();
 	thread_lock(thread);
@@ -857,7 +857,7 @@ thread_setstatus(
 
 	thread = act_lock_thread(thr_act);
 	assert(thread);
-	assert(thread->top_act == thr_act);
+	assert(thread == thr_act);
 	kr = act_machine_set_state(thr_act, flavor, tstate, count);
 	act_unlock_thread(thr_act);
 	return(kr);
@@ -880,7 +880,7 @@ thread_getstatus(
 
 	thread = act_lock_thread(thr_act);
 	assert(thread);
-	assert(thread->top_act == thr_act);
+	assert(thread == thr_act);
 	kr = act_machine_get_state(thr_act, flavor, tstate, count);
 	act_unlock_thread(thr_act);
 	return(kr);
@@ -913,6 +913,9 @@ act_setup(thread_act_t thr_act, task_t task)
 	thr_act->task = task;
 	task_reference(task);
 	thr_act->active = 1;
+#if	UROS_DEVELOPMENT
+	thr_act->itself = thr_act;	/* thread_switch_check() */
+#endif	/* UROS_DEVELOPMENT */
 #if	THREAD_SWAPPER
 	thr_act->swap_state = TH_SW_IN;
 #if	MACH_ASSERT
@@ -985,7 +988,7 @@ act_teardown(thread_act_t thr_act)
 #if	MACH_ASSERT
 	if (watchacts & WA_EXIT)
 		printf("act_teardown(%p) thr=%p tsk=%p(%d)%sactive\n",
-			thr_act, thr_act->thread, thr_act->task,
+			thr_act, thr_act, thr_act->task,
 			thr_act->task ? thr_act->task->ref_count : 0,
 			thr_act->active ? " " : " !");
 #endif	/* MACH_ASSERT */
@@ -1023,28 +1026,33 @@ act_teardown(thread_act_t thr_act)
 	task_deallocate(thr_act->task);
 
 #if	MACH_ASSERT
-	if (dangerous_bzero)	/* dangerous if we're still using it! */
-		bzero((char *)thr_act, sizeof(*thr_act));
+	/*
+	 * dangerous if we're still using it!  What the scheduler had of it
+	 * stays: thread_switch_wrong() says it, and thread_free() has the
+	 * kernel stack to give back.
+	 */
+	if (dangerous_bzero)
+		bzero((char *) &thr_act->thr_acts,
+		      (char *) (thr_act + 1) - (char *) &thr_act->thr_acts);
 #endif	/* MACH_ASSERT */
-
-	/* No thread any more, for thread_activation_check() */
-	thr_act->thread = THREAD_NULL;
+#if	UROS_DEVELOPMENT
+	thr_act->itself = THREAD_NULL;	/* no thread any more: thread_switch_check() */
+#endif	/* UROS_DEVELOPMENT */
 }
 
 #if	UROS_DEVELOPMENT
 /*
- * What thread_activation_check() (kern/thread_switch.h) found, said with what it
+ * What thread_switch_check() (kern/thread_switch.h) found, said with what it
  * read (#1072).
  */
 void
-thread_activation_wrong(
+thread_switch_wrong(
 	thread_t	thread)
 {
 	panic("a processor is switching to %p, which is no thread, or one that "
-	      "was freed: its activation's thread is %p -- state 0x%x, "
-	      "ref_count %ld, active %d (#1073)", thread,
-	      thread->top_act->thread, thread->state, thread->ref_count,
-	      thread->active);
+	      "was freed: it says that it is %p -- state 0x%x, ref_count %ld, "
+	      "active %d (#1073)", thread, thread->itself, thread->state,
+	      thread->ref_count, thread->active);
 }
 #endif	/* UROS_DEVELOPMENT */
 
@@ -1061,7 +1069,7 @@ install_special_handler(
 	thread_act_t	thr_act)
 {
 	spl_t		spl;
-	thread_t	thread = thr_act->thread;
+	thread_t	thread = thr_act;
 
 #if	MACH_ASSERT
 	if (watchacts & WA_ACT_HDLR)
@@ -1097,7 +1105,7 @@ install_special_handler_locked(
 	thread_act_t	thr_act)
 {
 	ReturnHandler	**rh;
-	thread_t	thread = thr_act->thread;
+	thread_t	thread = thr_act;
 
 	/* The work handler must always be the last ReturnHandler on the list,
 	   because it can do tricky things like detach the thr_act.  */
@@ -1106,7 +1114,7 @@ install_special_handler_locked(
 	if (rh != &thr_act->special_handler.next) {
 		*rh = &thr_act->special_handler;
 	}
-	if (thread && thr_act == thread->top_act) {
+	if (thread && thr_act == thread) {
 		/*
 		 * Temporarily undepress, so target has
 		 * a chance to do locking required to
@@ -1335,7 +1343,7 @@ nudge(thread_act_t	thr_act)
 	 * count > 0 and are unaffected.
 	 */
 	if (thr_act->suspend_count == 0)
-		thread_unstop(thr_act->thread);
+		thread_unstop(thr_act);
 }
 
 /*
@@ -1359,12 +1367,12 @@ kern_return_t
 act_disable_task_locked(
 	thread_act_t	thr_act)
 {
-	thread_t	thread = thr_act->thread;
+	thread_t	thread = thr_act;
 	task_t		task = thr_act->task;
 
 #if	MUTEX_OWNER_TRACK
 	/* #414: the comment above was a promise, and one caller did not keep it */
-	assert(thr_act->lock.own_thr == (vm_offset_t) current_thread());
+	assert(thr_act->mutex.own_thr == (vm_offset_t) current_thread());
 #endif	/* MUTEX_OWNER_TRACK */
 
 #if	MACH_ASSERT
@@ -1382,8 +1390,7 @@ act_disable_task_locked(
 		 * The thr_act still keeps its ref on the task, however.
 		 */
 		mutex_lock(&task->act_list_lock);
-		thr_act->thr_acts.next->prev = thr_act->thr_acts.prev;
-		thr_act->thr_acts.prev->next = thr_act->thr_acts.next;
+		queue_remove(&task->thr_acts, thr_act, thread_act_t, thr_acts);
 		thr_act->thr_acts.next = 0;
 
 		task->thr_act_count--;
@@ -1466,11 +1473,11 @@ get_set_state(thread_act_t thr_act, int flavor, thread_state_t state, int *pcoun
 	 * Under the thread's lock, as act_set_apc() is called everywhere else:
 	 * it is what makes the processor that function reads the right one.
 	 */
-	assert(thr_act->thread);	/* Callers must ensure these */
+	assert(thr_act);	/* Callers must ensure these */
 	s = splsched();
-	thread_lock(thr_act->thread);
+	thread_lock(thr_act);
 	act_set_apc(thr_act);
-	thread_unlock(thr_act->thread);
+	thread_unlock(thr_act);
 	splx(s);
 
 #if	MACH_ASSERT
@@ -1621,7 +1628,7 @@ void
 act_set_apc(thread_act_t thr_act)
 {
 #if	NCPUS > 1
-	thread_t	thread = thr_act->thread;
+	thread_t	thread = thr_act;
 	processor_t	processor;
 #endif	/* NCPUS > 1 */
 
@@ -1633,7 +1640,7 @@ act_set_apc(thread_act_t thr_act)
 		return;
 	}
 #if	NCPUS > 1
-	if (thread == THREAD_NULL || thread->top_act != thr_act ||
+	if (thread == THREAD_NULL || thread != thr_act ||
 	    !(thread->state & TH_RUN))
 		return;
 	processor = thread->last_processor;

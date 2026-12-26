@@ -117,7 +117,7 @@ hq_start(task_t task, int swappable)
 		return THREAD_NULL;
 
 	if (!swappable)
-		thread_swappable(th->top_act, FALSE);
+		thread_swappable(th, FALSE);
 
 	kernel_thread_start(th, KERNEL_THREAD_TASK_PRI, PROCESSOR_NULL);
 	return th;
@@ -214,7 +214,7 @@ hq_swapped_arm(void)
 		       "swapper is to take (#607)\n");
 		return;
 	}
-	act = th->top_act;
+	act = th;
 
 	if (!hq_parked(th)) {
 		printf("handoff: WRONG — the waiter never parked on its word in "

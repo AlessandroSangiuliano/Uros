@@ -137,7 +137,7 @@ sd_start(task_t task, struct sd_waiter *w)
 	if (thread_create_at(task, &th, sd_waiter) != KERN_SUCCESS)
 		return 0;
 	w->th = th;
-	w->act = th->top_act;
+	w->act = th;
 
 	kernel_thread_start(th, KERNEL_THREAD_TASK_PRI, PROCESSOR_NULL);
 

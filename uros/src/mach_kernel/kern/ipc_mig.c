@@ -290,7 +290,7 @@ mach_msg_rpc_from_kernel(
 	mach_msg_type_number_t	nports)
 {
 	ipc_thread_t self = current_thread();
-	thread_act_t a_self = self->top_act;
+	thread_act_t a_self = self;
 	ipc_port_t reply;
 	ipc_kmsg_t kmsg;
 	mach_port_seqno_t seqno;
@@ -332,7 +332,7 @@ mach_msg_rpc_from_kernel(
 
 		ip_lock(reply);
 		if ( !ip_active(reply)
-		    || !self->top_act->active) {
+		    || !self->active) {
 			ip_unlock(reply);
 			ipc_port_release(reply);
 			return MACH_RCV_PORT_DIED;
@@ -357,7 +357,7 @@ mach_msg_rpc_from_kernel(
 		       (mr == MACH_RCV_PORT_DIED));
 
 
-		if (self->top_act->handlers) {
+		if (self->handlers) {
 			ipc_port_release(reply);
 			act_execute_returnhandlers();
 			ipc_port_reference(reply);

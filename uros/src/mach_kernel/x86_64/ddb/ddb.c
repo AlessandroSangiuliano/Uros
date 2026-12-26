@@ -1184,7 +1184,7 @@ static void describe_thread(uint64_t addr)
 	 * register plausibly does, so the check refuses instead of inventing.
 	 */
 	if ((t->state & TH_RUN) == 0 && t->continuation == 0) {
-		uint64_t	sp = t->top_act->mact.xxx_pcb.ctx.rsp;
+		uint64_t	sp = t->mact.xxx_pcb.ctx.rsp;
 		uint64_t	low = (uint64_t)(uintptr_t) t->kernel_stack;
 		uint64_t	high = low + KERNEL_STACK_SIZE;
 		const uint64_t	*saved;
@@ -1231,12 +1231,12 @@ static void describe_thread(uint64_t addr)
 		 * them would produce a confident wrong name.  Resolve it
 		 * outside, against the program's own binary.
 		 */
-		if (t->top_act->mact.xxx_pcb.user != 0
+		if (t->mact.xxx_pcb.user != 0
 		    && readable((uint64_t)(uintptr_t)
-				t->top_act->mact.xxx_pcb.user,
+				t->mact.xxx_pcb.user,
 				sizeof(struct trap_frame))) {
 			cons_puts("    ring 3 was at ");
-			cons_puthex64(t->top_act->mact.xxx_pcb.user->rip);
+			cons_puthex64(t->mact.xxx_pcb.user->rip);
 			cons_puts("  (a USER address — resolve it against "
 				  "the program, not the kernel)\r\n");
 		}
@@ -1483,12 +1483,11 @@ static void list_tasks(void)
 		ahead = (const queue_entry_t) &t->thr_acts;
 		for (a = (queue_entry_t) t->thr_acts.next;
 		     a != ahead && acts < DDB_THREADS_MAX;
-		     a = (queue_entry_t) ((const struct thread_activation *)
+		     a = (queue_entry_t) ((const struct thread_shuttle *)
 					  (uintptr_t) a)->thr_acts.next) {
-			const struct thread_activation *act;
+			const struct thread_shuttle *act;
 
-			if (!readable((uint64_t)(uintptr_t) a,
-				      sizeof(struct thread_activation)))
+			if (!readable((uint64_t)(uintptr_t) a, sizeof *act))
 				break;
 			acts++;
 
@@ -1504,12 +1503,9 @@ static void list_tasks(void)
 			 * and its own crt0 has none, and prints unnamed rather
 			 * than wrong.
 			 */
-			act = (const struct thread_activation *)(uintptr_t) a;
-			if (name == 0 && act->thread != 0
-			    && readable((uint64_t)(uintptr_t) act->thread,
-					sizeof(struct thread_shuttle))
-			    && act->thread->name[0] != '\0')
-				name = act->thread->name;
+			act = (const struct thread_shuttle *)(uintptr_t) a;
+			if (name == 0 && act->name[0] != '\0')
+				name = act->name;
 		}
 		acts_total += acts;
 

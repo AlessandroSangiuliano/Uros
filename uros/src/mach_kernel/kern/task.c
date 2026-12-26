@@ -967,7 +967,7 @@ task_terminate(
 
 	list = &task->thr_acts;
 	cur_task = current_task();
-	cur_thr_act = current_thread()->top_act;
+	cur_thr_act = current_thread();
 
 #if	TASK_SWAPPER
 	/*
@@ -1471,7 +1471,7 @@ task_wait_locked(
 			}
 			thread = act_lock_thread(thr_act);
 			if (thread &&
-				thr_act == thread->top_act && thread != cur_thr) {
+				thr_act == thread && thread != cur_thr) {
 				last_thr_act = refd_thr_act;
 				refd_thr_act = thr_act;
 				act_reference(thr_act);
@@ -2027,7 +2027,7 @@ task_assign(
 	if (room > 0) {
 		task_lock(task);
 		queue_iterate(&task->thr_acts, thr_act, thread_act_t, thr_acts) {
-			thread = thr_act->thread;
+			thread = thr_act;
 			if (thread == current_thread()) {
 				self = TRUE;
 				continue;

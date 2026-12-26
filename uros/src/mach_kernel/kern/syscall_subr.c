@@ -239,7 +239,7 @@ swtch_pri(
 	thread_block((void (*)(void))0);
 
 	if (thread->depress_priority != -1)
-		(void) thread_depress_abort(thread->top_act);
+		(void) thread_depress_abort(thread);
 	mp_disable_preemption();
 	myprocessor = current_processor();
 	retval = (
@@ -309,7 +309,7 @@ syscall_thread_switch(
      *	Check and use thr_act hint if appropriate.
      */
     if ((thread_name != 0) &&
-	(ipc_port_translate_send(cur_thread->top_act->task->itk_space,
+	(ipc_port_translate_send(cur_thread->task->itk_space,
 				 thread_name, &port) == KERN_SUCCESS)) {
 	    register thread_act_t thr_act;
 
@@ -475,7 +475,7 @@ syscall_thread_switch(
      */
     if (cur_thread->depress_priority != -1) {
 	if (option != SWITCH_OPTION_IDLE)
-	    (void) thread_depress_abort(cur_thread->top_act);
+	    (void) thread_depress_abort(cur_thread);
     } else {
 	if (option == SWITCH_OPTION_IDLE)
 	    return(KERN_ABORTED);

@@ -1767,7 +1767,7 @@ bootstrap_create_old(void)
 	/*
 	 * Start the bootstrap thread.
 	 */
-	thread_start(bootstrap_thr_act->thread, user_bootstrap);
+	thread_start(bootstrap_thr_act, user_bootstrap);
 	kr = thread_resume(bootstrap_thr_act);
 	assert( kr == KERN_SUCCESS );
 }
@@ -1994,8 +1994,8 @@ boot_script_exec_cmd (vm_offset_t start, vm_size_t size, task_t task, char *path
       printf("boot_script_exec_cmd: set BOOTSTRAP_PORT master=%p task=%p\n",
              master_bootstrap_port, task);
       
-      thread_act->thread->saved.other = (char *) &info;
-      thread_start(thread_act->thread, user_bootstrap);
+      thread_act->saved.other = (char *) &info;
+      thread_start(thread_act, user_bootstrap);
 
       /* Configured; now it may run. */
       thread_start_created(thread_act, thread);

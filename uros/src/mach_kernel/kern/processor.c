@@ -1558,7 +1558,7 @@ processor_set_things(
 	    	while (i < actual && !queue_end(list, (queue_entry_t)thread)) {
 			/* take ref for convert_act_to_port */
 			if (thread_ref_try(thread))
-				thr_acts[i++] = thread->top_act;
+				thr_acts[i++] = thread;
 			thread = (thread_t) queue_next(&thread->pset_threads);
 		}
 		if (i < actual) {

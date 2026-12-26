@@ -72,7 +72,7 @@ cpu_time_in_user(thread_t thread, uint64_t total)
 	unsigned	drop;
 
 	if (sampled == 0)
-		return thread->top_act->task == kernel_task ? 0 : total;
+		return thread->task == kernel_task ? 0 : total;
 	if (sampled >> 32) {
 		drop = 32 - __builtin_clzll(sampled);
 		user >>= drop;

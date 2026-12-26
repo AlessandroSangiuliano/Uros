@@ -67,8 +67,8 @@ kt_creator_body(void)
 
 	kt_creator = current_thread();
 	if (thread_create_at(kernel_task, &n, kt_ends) == KERN_SUCCESS) {
-		thread_swappable(n->top_act, FALSE);
-		kt_n_act = n->top_act;
+		thread_swappable(n, FALSE);
+		kt_n_act = n;
 		kt_phase = KT_MADE;
 		kernel_thread_start(n, BASEPRI_SYSTEM, PROCESSOR_NULL);
 	}
@@ -120,8 +120,8 @@ kthread_test(void)
 		if (thread_create_at(kernel_task, &made[n], kt_ends)
 		    != KERN_SUCCESS)
 			break;
-		thread_swappable(made[n]->top_act, FALSE);
-		if (made[n]->top_act == kt_n_act)
+		thread_swappable(made[n], FALSE);
+		if (made[n] == kt_n_act)
 			v = made[n];
 		n++;
 		if (v == THREAD_NULL)
@@ -132,10 +132,10 @@ kthread_test(void)
 	(void) kt_reach(KT_DONE);
 
 	if (v != THREAD_NULL) {
-		(void) act_lock_thread(v->top_act);
-		stops = v->top_act->user_stop_count;
-		holds = v->top_act->suspend_count;
-		act_unlock_thread(v->top_act);
+		(void) act_lock_thread(v);
+		stops = v->user_stop_count;
+		holds = v->suspend_count;
+		act_unlock_thread(v);
 	}
 
 	if (kt_phase != KT_DONE)

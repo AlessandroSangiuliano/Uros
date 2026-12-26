@@ -218,7 +218,7 @@ evc_signal(
 		thread->state = (state &~ TH_WAIT) | TH_RUN;
 #if	THREAD_SWAPPER
 		if (state & TH_SWAPPED_OUT)
-			thread_swapin(thread->top_act, FALSE);
+			thread_swapin(thread, FALSE);
 		else
 #endif	/* THREAD_SWAPPER */
 			thread_setrun(thread, TRUE, HEAD_Q);

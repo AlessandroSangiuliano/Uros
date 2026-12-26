@@ -803,7 +803,7 @@ processor_doaction(
 		thread = (thread_t) queue_first(&new_pset->threads);
 		while (!queue_end(&new_pset->threads,(queue_entry_t)thread)) {
 		    thr_act = thread_lock_act(thread);
-		    thread_release(thread->top_act);
+		    thread_release(thread);
 		    act_unlock_thread(thr_act);
 		    thread = (thread_t) queue_next(&thread->pset_threads);
 		}

@@ -218,7 +218,7 @@ act_user_frame(void)
 	if (thread == THREAD_NULL)
 		panic("act_user_frame: no thread on this processor");
 
-	act = thread->top_act;
+	act = thread;
 	if (act->mact.pcb == PCB_NULL)
 		panic("act_user_frame: thread %p has no pcb", thread);
 

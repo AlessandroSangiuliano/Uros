@@ -117,7 +117,7 @@ rr_resume_make_rr(thread_t th)
 	base.base_priority = rr_pri;
 	base.quantum = RR_RESUME_QUANTUM_MS;
 	limit.max_priority = rr_pri;
-	return thread_set_policy(th->top_act, th->processor_set, POLICY_RR,
+	return thread_set_policy(th, th->processor_set, POLICY_RR,
 				 (policy_base_t) &base, POLICY_RR_BASE_COUNT,
 				 (policy_limit_t) &limit, POLICY_RR_LIMIT_COUNT);
 }

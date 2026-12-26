@@ -199,7 +199,7 @@ pset_test(void)
 	}
 
 	/* Into the set, then FIFO there: now it is what the two calls walk. */
-	worker_act = worker->top_act;
+	worker_act = worker;
 	kr = thread_assign(worker_act, pset_test_set);
 	if (kr != KERN_SUCCESS) {
 		printf("pset_test: NOT ASKED — thread_assign to the set "

@@ -1052,7 +1052,7 @@ fpu_save_context(
 {
 	register struct i386_fpsave_state *ifps;
 
-	ifps = thread->top_act->mact.pcb->ims.ifps;
+	ifps = thread->mact.pcb->ims.ifps;
 	if (ifps == 0 || ifps->fp_valid)
 	    return;
 

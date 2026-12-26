@@ -195,7 +195,7 @@ emulate_io(
 	 * thread, matched this call, and mismatched every call arriving
 	 * through the interface.
 	 */
-	if (i386_io_port_add(thread->top_act, iopl_device)
+	if (i386_io_port_add(thread, iopl_device)
 	    != KERN_SUCCESS)
 		return EM_IO_ERROR;
 
@@ -203,7 +203,7 @@ emulate_io(
 	 * Make the thread use its IO_TSS to get the IO permissions;
 	 * it may not have had one before this.
 	 */
-	act_machine_switch_pcb(thread->top_act);
+	act_machine_switch_pcb(thread);
 
 	return EM_IO_RETRY;
 }

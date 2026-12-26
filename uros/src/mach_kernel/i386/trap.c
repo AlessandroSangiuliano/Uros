@@ -666,7 +666,7 @@ user_trap(
 	vm_prot_t	prot;
 	kern_return_t	result;
 	register thread_act_t thr_act = current_act();
-	thread_t thread = (thr_act ? thr_act->thread : THREAD_NULL);
+	thread_t thread = (thr_act ? thr_act : THREAD_NULL);
 	boolean_t	kernel_act = thr_act->kernel_loaded;
 	etap_data_t	probe_data;
 
@@ -881,7 +881,7 @@ v86_assist(
 	thread_t				thread,
 	register struct i386_saved_state	*regs)
 {
-	register struct v86_assist_state *v86 = &thread->top_act->mact.pcb->ims.v86s;
+	register struct v86_assist_state *v86 = &thread->mact.pcb->ims.v86s;
 
 /*
  * Build an 8086 address.  Use only when off is known to be 16 bits.

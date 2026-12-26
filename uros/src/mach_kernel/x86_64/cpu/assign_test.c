@@ -158,7 +158,7 @@ as_thread(task_t task, void (*body)(void), void *arg, int pri, processor_t on)
 
 	if (thread_create_at(task, &t, body) != KERN_SUCCESS)
 		panic("assign_test: no thread");	/* as kernel_thread() */
-	thread_swappable(t->top_act, FALSE);
+	thread_swappable(t, FALSE);
 	t->ith_other = arg;
 	thread_reference(t);
 	kernel_thread_start(t, pri, on);
@@ -244,9 +244,9 @@ as_ended(thread_t t, long ours)
 static boolean_t
 as_unlocked(thread_t t)
 {
-	if (!act_lock_try(t->top_act))
+	if (!act_lock_try(t))
 		return FALSE;
-	act_unlock(t->top_act);
+	act_unlock(t);
 	return TRUE;
 }
 
@@ -311,7 +311,7 @@ as_ended_thread(void)
 	as_end = 0;
 	t = as_thread(kernel_task, as_waits, (void *) 0, BASEPRI_SYSTEM,
 		      master_processor);
-	act = t->top_act;
+	act = t;
 	act_reference(act);
 	if (!as_call(&as_one, as_moves_thread, TASK_NULL, act, set))
 		return as_say(1, "thread_assign() of a thread that waits did "
@@ -385,7 +385,7 @@ as_moved_task(void)
 				 "back");
 	if (!as_unlocked(a) || !as_unlocked(b))
 		return as_say(4, left);
-	if (!as_call(&as_one, as_moves_thread, TASK_NULL, a->top_act, set))
+	if (!as_call(&as_one, as_moves_thread, TASK_NULL, a, set))
 		return as_say(4, "a thread sent to the set it is in did not "
 				 "come back");
 	if (!as_unlocked(a))
@@ -446,7 +446,7 @@ as_made_and_moved(int arm, processor_set_t set, boolean_t maker_first)
 		return as_say(arm, "a thread could not be made in a task, or "
 				   "the task not moved, with the two at once");
 
-	is = maker->act->thread->processor_set;
+	is = maker->act->processor_set;
 	if (!lined_up)
 		as_not_asked(arm, "the two calls were not seen asleep on the "
 				  "set's lock");
@@ -484,11 +484,11 @@ as_destroyed_and_moved(int arm, boolean_t a_task)
 	else {
 		t = as_thread(task, as_waits, (void *) 0, BASEPRI_SYSTEM,
 			      PROCESSOR_NULL);
-		(void) thread_assign(t->top_act, set);
+		(void) thread_assign(t, set);
 	}
 	as_ready(&as_one, as_destroys, TASK_NULL, THR_ACT_NULL, set);
 	as_ready(&as_two, a_task ? as_moves_task : as_moves_thread, task,
-		 a_task ? THR_ACT_NULL : t->top_act, other);
+		 a_task ? THR_ACT_NULL : t, other);
 
 	pset_lock(set);
 	as_one.go = 1;
@@ -537,7 +537,7 @@ as_ended_in(processor_set_t set)
 	as_end = 0;
 	t = as_thread(kernel_task, as_waits, (void *) 0, BASEPRI_SYSTEM,
 		      master_processor);
-	(void) thread_assign(t->top_act, set);
+	(void) thread_assign(t, set);
 	as_let_end();
 	return as_ended(t, 1) && t->processor_set == set ? t : THREAD_NULL;
 }
@@ -581,7 +581,7 @@ as_walked_and_gone(int arm, void (*walk)(struct as_call *))
 		return TRUE;
 	}
 	as_ready(&as_one, walk, TASK_NULL, THR_ACT_NULL, set);
-	as_ready(&as_two, as_lets_go, TASK_NULL, t->top_act,
+	as_ready(&as_two, as_lets_go, TASK_NULL, t,
 		 PROCESSOR_SET_NULL);
 
 	/* While the set is locked here, `t' is on its list and not freed. */

@@ -313,7 +313,7 @@ db_act_stat(
 		*p++ = 'g';
 		*p++ = ' ';
 		*p++ = ' ';
-	} else if (!thr_act->thread) {
+	} else if (!thr_act) {
 		*p++ = 'E',
 		*p++ = 'm',
 		*p++ = 'p',
@@ -322,7 +322,7 @@ db_act_stat(
 		*p++ = ' ';
 		*p++ = ' ';
 	} else {
-		thread_t athread = thr_act->thread;
+		thread_t athread = thr_act;
 
 		*p++ = (athread->state & TH_RUN)  ? 'R' : '.';
 		*p++ = (athread->state & TH_WAIT) ? 'W' : '.';
@@ -393,7 +393,7 @@ db_print_act(
 	    return;
 	}
 
-	athread = thr_act->thread;
+	athread = thr_act;
 
 	if (flag & OPTION_LONG) {
 		if (flag & OPTION_INDENT)
@@ -788,14 +788,14 @@ db_show_one_thread(
 	if ((act_id = db_lookup_act(thr_act)) < 0) {
 	    /* Doesn't look like an act, try it as shuttle */
 	    shuttle = (thread_shuttle_t)thr_act;
-	    thr_act = shuttle->top_act;
+	    thr_act = shuttle;
 	    if ((act_id = db_lookup_act(thr_act)) < 0) {
 		db_printf("bad act/shuttle address %#x\n", addr);
 		db_error(0);
 		/*NOTREACHED*/
 	    }
 	} else	/* Looks like an act, grab its shuttle, if any */
-	    shuttle = thr_act->thread;
+	    shuttle = thr_act;
 
 	/* First show shuttle chain info, if any */
 	if (shuttle) {
@@ -847,16 +847,16 @@ db_show_one_act(
 		      db_lookup_task(thr_act->task),
 		      2*sizeof(vm_offset_t), thr_act->task, act_id);
 
-	if (db_option(modif, 'i') &&  thr_act->thread &&
-	    (thr_act->thread->state & TH_WAIT)) {
+	if (db_option(modif, 'i') &&  thr_act &&
+	    (thr_act->state & TH_WAIT)) {
 
-	    if (thr_act->thread->kernel_stack == 0)
+	    if (thr_act->kernel_stack == 0)
 		db_printf("\nWait State: option 0x%x",
-		    thr_act->thread->ith_option);
-	    if (thr_act->thread->continuation) {
+		    thr_act->ith_option);
+	    if (thr_act->continuation) {
 		db_printf("\ncontinuation=");
 		db_task_printsym(
-		    (db_addr_t)thr_act->thread->continuation,
+		    (db_addr_t)thr_act->continuation,
 		    DB_STGY_PROC, thr_act->task);
 	    }
 	}
@@ -918,7 +918,7 @@ db_show_shuttle(
 		db_error("No thr_act\n");
 		/*NOTREACHED*/
 	    }
-	    shuttle = thr_act->thread;
+	    shuttle = thr_act;
 	}
 	if (shuttle == THREAD_NULL) {
 	    db_error("No shuttle associated with current thr_act\n");
@@ -932,7 +932,7 @@ db_show_shuttle(
 			     DB_STGY_PROC, kernel_task);
 	}
 	db_printf("\n");
-	thr_act = shuttle->top_act;
+	thr_act = shuttle;
 	db_printf("  activation: $task%d.%d(%p)\n",
 		  db_lookup_task(thr_act->task), db_lookup_act(thr_act),
 		  thr_act);
@@ -1192,7 +1192,7 @@ db_show_one_runq(
 	    if (!queue_empty(q)) {
 		db_printf("%3d:", i);
 		queue_iterate(q, thread, thread_t, links) {
-		    thr_act = thread->top_act;
+		    thr_act = thread;
 		    task = thr_act->task;
 		    task_id = db_lookup_task(task);
 		    thr_act_id = db_lookup_task_act(task, thr_act);

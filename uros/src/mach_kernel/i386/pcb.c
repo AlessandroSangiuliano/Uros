@@ -235,7 +235,7 @@ machine_kernel_stack_init(
 	thread_t	thread,
 	void		(*continuation)(void))
 {
-	thread_act_t	thr_act = thread->top_act;
+	thread_act_t	thr_act = thread;
 	vm_offset_t	stack;
 
 	assert(thr_act);
@@ -290,10 +290,10 @@ act_machine_switch_pcb( thread_act_t new_act )
 	register iopb_tss_t	tss = pcb->ims.io_tss;
 	vm_offset_t		pcb_stack_top;
 
-        assert(new_act->thread != NULL);
-        assert(new_act->thread->kernel_stack != 0);
+        assert(new_act != NULL);
+        assert(new_act->kernel_stack != 0);
 
-        STACK_IEL(new_act->thread->kernel_stack)->saved_state =
+        STACK_IEL(new_act->kernel_stack)->saved_state =
                 &new_act->mact.pcb->iss;
 
 	/*
@@ -387,7 +387,7 @@ void
 load_context(
 	thread_t		new)
 {
-	act_machine_switch_pcb(new->top_act);
+	act_machine_switch_pcb(new);
 	Load_context(new);
 }
 
@@ -402,12 +402,12 @@ switch_context(
 	void			(*continuation)(void),
 	thread_t		new)
 {
-	register thread_act_t	old_act = old->top_act,
-				new_act = new->top_act;
+	register thread_act_t	old_act = old,
+				new_act = new;
 
 #if MACH_RT
         assert(old_act->kernel_loaded ||
-               active_stacks[cpu_number()] == old_act->thread->kernel_stack);
+               active_stacks[cpu_number()] == old_act->kernel_stack);
         assert (get_preemption_level() == 1);
 #endif
 	check_simple_locks();
@@ -1073,7 +1073,7 @@ thread_set_syscall_return(
 	thread_t	thread,
 	kern_return_t	retval)
 {
-	thread->top_act->mact.pcb->iss.eax = retval;
+	thread->mact.pcb->iss.eax = retval;
 }
 
 /*
@@ -1139,7 +1139,7 @@ thread_machine_set_current( thread_t thread )
 
         cpu_data[my_cpu].active_thread = thread;
 	active_kloaded[my_cpu] =
-		thread->top_act->kernel_loaded ? thread->top_act : THR_ACT_NULL;
+		thread->kernel_loaded ? thread : THR_ACT_NULL;
 
 	mp_enable_preemption();
 }
@@ -1256,7 +1256,7 @@ dump_act(thread_act_t thr_act)
 
 	printf("thr_act(%p): thread=%p(%ld) task=%p(%d)\n",
 	       thr_act,
-	       thr_act->thread, thr_act->thread ? thr_act->thread->ref_count:0,
+	       thr_act, thr_act ? thr_act->ref_count:0,
 	       thr_act->task,   thr_act->task   ? thr_act->task->ref_count : 0);
 
 	printf("\tsusp=%d user_stop=%d active=%x ast=%x\n",
@@ -1264,8 +1264,8 @@ dump_act(thread_act_t thr_act)
 		       thr_act->active, thr_act->ast);
 	printf("\tpcb=%p\n", thr_act->mact.pcb);
 
-	if (thr_act->thread && thr_act->thread->kernel_stack) {
-	    vm_offset_t stack = thr_act->thread->kernel_stack;
+	if (thr_act && thr_act->kernel_stack) {
+	    vm_offset_t stack = thr_act->kernel_stack;
 
 	    printf("\tk_stk %x  eip %x ebx %x esp %x iss %p\n",
 		stack, STACK_IKS(stack)->k_eip, STACK_IKS(stack)->k_ebx,

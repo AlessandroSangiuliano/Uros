@@ -151,8 +151,8 @@ extern  char intstack[];
 
 #define	INKERNELSTACK(va, th)					\
 	(th == THR_ACT_NULL ||				\
-	 (((vm_offset_t)(va)) >= th->thread->kernel_stack &&	\
-	  (((vm_offset_t)(va)) < th->thread->kernel_stack +	\
+	 (((vm_offset_t)(va)) >= th->kernel_stack &&	\
+	  (((vm_offset_t)(va)) < th->kernel_stack +	\
 	                         KERNEL_STACK_SIZE)) ||		\
          ININTSTACK(va))
 
@@ -275,30 +275,30 @@ db_i386_reg_value(
 	    if (thr_act == THR_ACT_NULL || thr_act == current_act()) {
 		dp = vp->valuep;
 	    } else {
-	      if (thr_act->thread &&
-			thr_act->thread->kernel_stack) {
+	      if (thr_act &&
+			thr_act->kernel_stack) {
 		int cpu;
 
 		for (cpu = 0; cpu < NCPUS; cpu++) {
 		    if (machine_slot[cpu].running == TRUE &&
-			cpu_data[cpu].active_thread == thr_act->thread && saved_state[cpu]) {
+			cpu_data[cpu].active_thread == thr_act && saved_state[cpu]) {
 			dp = (int *) (((int)saved_state[cpu]) +
 				      (((int) vp->valuep) -
 				       (int) &ddb_regs));
 			break;
 		    }
 		}
-		if (dp == 0 && thr_act && thr_act->thread)
+		if (dp == 0 && thr_act && thr_act)
 		    dp = db_lookup_i386_kreg(vp->name,
-			 (int *)(STACK_IKS(thr_act->thread->kernel_stack)));
+			 (int *)(STACK_IKS(thr_act->kernel_stack)));
 		if (dp == 0)
 		    dp = &null_reg;
-	      } else if (thr_act->thread &&
-			 thr_act->thread->kernel_stack == 0 &&
-			 thr_act->thread->continuation) {
+	      } else if (thr_act &&
+			 thr_act->kernel_stack == 0 &&
+			 thr_act->continuation) {
 		/* only EIP is valid (returns continuation) */
 		if (vp->valuep == (int *) &ddb_regs.eip) {
-		    dp = (int *)(&thr_act->thread->continuation);
+		    dp = (int *)(&thr_act->continuation);
 		} else {
 		    dp = &null_reg;
 		}
@@ -311,7 +311,7 @@ db_i386_reg_value(
 	    if (!db_option(ap->modif, 'u')) {
 		for (cpu = 0; cpu < NCPUS; cpu++) {
 		    if (machine_slot[cpu].running == TRUE &&
-		    	cpu_data[cpu].active_thread == thr_act->thread && saved_state[cpu]) {
+		    	cpu_data[cpu].active_thread == thr_act && saved_state[cpu]) {
 		    	    dp = (int *) (((int)saved_state[cpu]) +
 					  (((int) vp->valuep) -
 					   (int) &ddb_regs));
@@ -605,7 +605,7 @@ db_stack_trace_cmd(
 		    db_printf("thread has no pcb\n");
 		    return;
 		}
-		if (!th->thread) {
+		if (!th) {
 		    register struct i386_saved_state *iss =
 						&th->mact.pcb->iss;
 
@@ -617,9 +617,9 @@ db_stack_trace_cmd(
 		    goto thread_done;
 #endif
 		}
-		else if (th->thread->kernel_stack == 0) {
+		else if (th->kernel_stack == 0) {
 		    db_printf("Continuation ");
-		    db_task_printsym((db_expr_t)th->thread->continuation,
+		    db_task_printsym((db_expr_t)th->continuation,
 							DB_STGY_PROC, task);
 		    db_printf("\n");
 		    db_printf(">>>>> userspace state at syscall entry <<<<<\n");
@@ -632,7 +632,7 @@ db_stack_trace_cmd(
 
 		    for (cpu = 0; cpu < NCPUS; cpu++) {
 			if (machine_slot[cpu].running == TRUE &&
-			    cpu_data[cpu].active_thread == th->thread &&
+			    cpu_data[cpu].active_thread == th &&
 			    saved_state[cpu]) {
 			    break;
 			}
@@ -641,7 +641,7 @@ db_stack_trace_cmd(
 			register struct i386_kernel_state *iks;
 			int r;
 
-			iks = STACK_IKS(th->thread->kernel_stack);
+			iks = STACK_IKS(th->kernel_stack);
 			prev = db_recover;
 			if ((r = _setjmp(db_recover = &db_jmp_buf)) == 0) {
 			    frame = (struct i386_frame *) (iks->k_ebp);

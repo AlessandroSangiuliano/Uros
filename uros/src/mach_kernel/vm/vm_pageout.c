@@ -2079,7 +2079,7 @@ vm_pageout(void)
         limit = (policy_limit_t) &fifo_limit;
         fifo_base.base_priority = BASEPRI_SYSTEM;
         fifo_limit.max_priority = BASEPRI_SYSTEM;
-        ret = thread_set_policy(thread->top_act, pset, POLICY_FIFO, 
+        ret = thread_set_policy(thread, pset, POLICY_FIFO, 
 				base, POLICY_TIMESHARE_BASE_COUNT, 
 				limit, POLICY_TIMESHARE_LIMIT_COUNT);
         if (ret != KERN_SUCCESS)

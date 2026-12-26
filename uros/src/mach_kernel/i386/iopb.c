@@ -733,7 +733,7 @@ iopb_check_mapping(
 	io_port_t	io_port;
 	io_use_t	iu;
 
-	pcb = thread->top_act->mact.pcb;
+	pcb = thread->mact.pcb;
 
 	simple_lock(&iopb_lock);
 
