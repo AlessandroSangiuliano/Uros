@@ -671,6 +671,7 @@ proc_S_exec_handoff(
     struct pid_entry *e;
     mach_port_t old_port = MACH_PORT_NULL;
     mach_port_t old_sigport = MACH_PORT_NULL;
+    int stopped;
 
     (void)server_port;
 
@@ -686,13 +687,23 @@ proc_S_exec_handoff(
 
     pthread_mutex_lock(&pid_lock);
     e = find_by_pid_locked(old_pid);
-    if (!e) {
+    /*
+     * #1200: the process may have ended since its execve asked, or been told
+     * to: the kill was here first.  Nobody is left to start the new image,
+     * which would have the pid as a process that never runs and never ends,
+     * its parent waiting, when kill() has said that it is done.  It ends with
+     * its process.  A program that has no pid asks for one too, and goes on
+     * without.
+     */
+    if (e == NULL || e->state == PROC_STATE_ZOMBIE || e->exit_declared) {
         pthread_mutex_unlock(&pid_lock);
-        if (new_task != MACH_PORT_NULL)
-            (void)mach_port_deallocate(mach_task_self(), new_task);
+        if (old_pid != PROC_PID_NONE)
+            (void)task_terminate(new_task);
+        (void)mach_port_deallocate(mach_task_self(), new_task);
         *result = PROC_ERR_NOT_FOUND;
         return KERN_SUCCESS;
     }
+    stopped       = e->stopped;
     old_port      = e->task_port;
     e->task_port  = MACH_PORT_VALID(new_task) ? new_task : MACH_PORT_NULL;
     e->state      = PROC_STATE_RUNNING;
@@ -730,6 +741,17 @@ proc_S_exec_handoff(
 
     /* Watch the new task for death so waitpid still reaps old_pid. */
     watch_task(old_pid, new_task);
+
+    /*
+     * #1200: a stop that was here first has the old task suspended, and it is
+     * the pid that is stopped: its continue resumes the task that the pid
+     * names by then, the new one.  So that takes the stop over, before the old
+     * one, which is to start it, goes on.
+     */
+    if (stopped) {
+        (void)task_suspend(new_task);
+        (void)task_resume(old_port);
+    }
 
     /* Drop our ref to the old (about-to-suicide) task port.  Its pending
      * dead-name notification, when it fires, won't match any entry. */
