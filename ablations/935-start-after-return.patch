@@ -8,6 +8,7 @@ Expect: a processor is switching to 0x[0-9a-f]+, which is no thread, or one that
 Expect: panic\(cpu [0-9]+\): the zombie walks!
 Expect: mutex_lock_assert_safe: thread 0x[0-9a-f]+ takes a mutex with wait_event 0x[0-9a-f]+, a wait it has not left
 Expect: faulting address 0x0{13}[0-9a-f]{3}
+Expect: UrMach x86-64: no handler — halted
 
 diff --git a/uros/src/mach_kernel/kern/thread.c b/uros/src/mach_kernel/kern/thread.c
 --- a/uros/src/mach_kernel/kern/thread.c
