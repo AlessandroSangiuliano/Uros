@@ -6,10 +6,10 @@ Premise: 610-widen-close-fails-once: the first claim of 0:0.0 finds no engine to
 Premise: 610-widen-close-fails-once: a device that could not be closed was refused to its claimant
 
 diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu.c b/uros/src/mach_kernel/x86_64/cpu/iommu.c
-index 067315e14..da6fd8dd1 100644
+index 38816f579..6fc3c0537 100644
 --- a/uros/src/mach_kernel/x86_64/cpu/iommu.c
 +++ b/uros/src/mach_kernel/x86_64/cpu/iommu.c
-@@ -5266,6 +5266,14 @@ static int domain_rest(struct device_domain *s)
+@@ -5522,6 +5522,14 @@ static int domain_rest(struct device_domain *s)
   */
  enum iommu_closed iommu_device_close(uint16_t bdf)
  {
@@ -22,8 +22,8 @@ index 067315e14..da6fd8dd1 100644
 +	}
 +
  	enum iommu_closed ok = IOMMU_LEFT_OPEN;
- 	struct device_domain *s = 0;
- 	unsigned which;
+ 	struct device_domain *s;
+ 	const uint16_t *ids;
 diff --git a/uros/src/tests/dma_reclaim_test/dma_reclaim_test.c b/uros/src/tests/dma_reclaim_test/dma_reclaim_test.c
 index 6306019ea..605b80e02 100644
 --- a/uros/src/tests/dma_reclaim_test/dma_reclaim_test.c

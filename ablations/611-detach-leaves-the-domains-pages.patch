@@ -5,15 +5,15 @@ Run: --entry 0 300
 Expect: iommu words decoded and encoded, [0-9]+ wrong — WRONG, the kernel disagrees with the specifications: a detach's commands \(#611\)
 
 diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu_amd.c b/uros/src/mach_kernel/x86_64/cpu/iommu_amd.c
-index ed692b196..c4f88a22d 100644
+index 9113c4c77..c5d43a3e8 100644
 --- a/uros/src/mach_kernel/x86_64/cpu/iommu_amd.c
 +++ b/uros/src/mach_kernel/x86_64/cpu/iommu_amd.c
-@@ -1588,7 +1588,7 @@ unsigned iommu_amd_detach_commands(uint16_t bdf, uint16_t old,
- 	out[0][1] = 0;
- 	out[1][0] = AMD_CMD_INVALIDATE_PAGES | ((uint64_t)old << 32);
- 	out[1][1] = AMD_CMD_PAGES_ALL | AMD_CMD_PAGES_S | AMD_CMD_PAGES_PDE;
--	return 2;
-+	return 1;
- }
+@@ -1486,7 +1486,7 @@ unsigned iommu_amd_forget_commands(const uint16_t *ids, unsigned n,
+ {
+ 	unsigned k = 0;
  
- /*
+-	for (; k < room && *at <= n; k++, (*at)++) {
++	for (; k < room && *at < n; k++, (*at)++) {
+ 		if (*at < n) {
+ 			out[k][0] = AMD_CMD_INVALIDATE_DEVTAB | ids[*at];
+ 			out[k][1] = 0;

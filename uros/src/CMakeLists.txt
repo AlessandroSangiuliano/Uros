@@ -599,6 +599,7 @@ endif()
 if(OSFMK_BUILD_KERNEL AND NOT UROS_USERLAND_ARCH_OK)
   add_subdirectory(tests/pci_function_test)
   add_subdirectory(tests/pci_apart_test)
+  add_subdirectory(tests/pci_group_test)
 endif()
 
 # The framebuffer the loader lit, as the kernel publishes it, and the console

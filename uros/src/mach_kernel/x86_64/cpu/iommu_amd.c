@@ -31,6 +31,7 @@
 
 #include <cpu/acpi.h>
 #include <cpu/iommu_backend.h>
+#include <cpu/iommu_group.h>	/* a group has one interrupt table, #1179 */
 #include <cpu/lapic.h>		/* LAPIC_XAPIC_ID_MAX, #659 */
 #include <cpu/pci_cfg.h>
 #include <cpu/regs.h>		/* cpu_pause */
@@ -1469,34 +1470,66 @@ static int amd_send(unsigned unit, volatile uint8_t *regs,
 	return ok;
 }
 
+/* How many commands go to the 256-slot ring at a time, with their wait. */
+#define	AMD_INVALIDATE_BATCH	64u
+
+/* #1179: a device by every id it sends under, and a domain. */
+struct amd_device {
+	const uint16_t	*ids;
+	unsigned	n;
+	uint16_t	domain;
+};
+
+unsigned iommu_amd_forget_commands(const uint16_t *ids, unsigned n,
+				   uint16_t domain, unsigned *at,
+				   uint64_t (*out)[2], unsigned room)
+{
+	unsigned k = 0;
+
+	for (; k < room && *at <= n; k++, (*at)++) {
+		if (*at < n) {
+			out[k][0] = AMD_CMD_INVALIDATE_DEVTAB | ids[*at];
+			out[k][1] = 0;
+		} else {
+			out[k][0] = AMD_CMD_INVALIDATE_PAGES
+				  | ((uint64_t)domain << 32);
+			out[k][1] = AMD_CMD_PAGES_ALL | AMD_CMD_PAGES_S
+				  | AMD_CMD_PAGES_PDE;
+		}
+	}
+	return k;
+}
+
 /*
- * #610: an attach's ask of every engine, `arg' pointing at the device's id and
- * the domain's: the device's entry, then the pages of the domain it names --
- * an id handed out before may still have translations cached under it, and
- * the device reads through that id from now on.  Not the old domain's (#681:
- * this said it was): §2.4.2 asks for those when a device leaves a domain, and
- * the detach sends them (#611); an attach is reached only for a device with no
- * domain of its own.  On an attach's way back the same ask drops what may
- * have been cached under the new id in between.
+ * #610: an attach's ask of every engine: the device's entry, then the pages of
+ * the domain it goes to -- an id handed out before may still have translations
+ * cached under it, and the device reads through that id from now on.  Not the
+ * old domain's (#681: this said it was): §2.4.2 asks for those when a device
+ * leaves a domain, and the detach sends them (#611); an attach is reached only
+ * for a device with no domain of its own.  On an attach's way back the same ask
+ * drops what may have been cached under the new id in between.
  */
 static int amd_forget_device(const void *arg)
 {
-	const uint16_t *ask = arg;		/* the device, the domain */
+	const struct amd_device *d = arg;
 	const struct iommu_tables *t = iommu_tables();
+	uint64_t cmds[AMD_INVALIDATE_BATCH][2];
 	unsigned forgot = 0;
 
 	for (unsigned i = 0; i < iommu_unit_count(); i++) {
 		const struct iommu_unit *u = iommu_unit(i);
-		const uint64_t cmds[2][2] = {
-			{ AMD_CMD_INVALIDATE_DEVTAB | ask[0], 0 },
-			{ AMD_CMD_INVALIDATE_PAGES | ((uint64_t)ask[1] << 32),
-			  AMD_CMD_PAGES_ALL | AMD_CMD_PAGES_S | AMD_CMD_PAGES_PDE }
-		};
+		unsigned at = 0, k;
 
-		if (u == 0 || !u->answered || u->register_va == 0
-		    || !amd_send(i, (volatile uint8_t *)(uintptr_t)u->register_va,
-				 t, cmds, 2))
+		if (u == 0 || !u->answered || u->register_va == 0)
 			return 0;
+		while ((k = iommu_amd_forget_commands(d->ids, d->n, d->domain,
+						      &at, cmds,
+						      AMD_INVALIDATE_BATCH))
+		       != 0)
+			if (!amd_send(i, (volatile uint8_t *)(uintptr_t)
+				      u->register_va, t,
+				      (const uint64_t (*)[2])cmds, k))
+				return 0;
 		forgot++;
 	}
 	return forgot > 0;
@@ -1515,31 +1548,55 @@ static int amd_forget_device(const void *arg)
  * entry an attach replaces translates nothing -- pass-through or blocked --
  * so with its word 0 back no engine reads the new table, whatever the words
  * after it still hold, the new domain id among them (word 1).
+ *
+ * #598: and the interrupt half, word 2, stays as it is.  The encoder writes
+ * that word as zero -- IV clear, "passed through unmapped" -- and it is not the
+ * encoder's to decide: once interrupts are remapped, an attach that wrote it
+ * would quietly stop remapping this device's interrupts.
+ *
+ * #1179: and of every id that the device sends under.  They were all alike, but
+ * for that half, or they are not one device's and none is written; and one that
+ * fails takes all of them back.
  */
-int iommu_amd_entry_install(volatile uint64_t *dt, uint16_t bdf,
-			    const uint64_t want[4],
-			    int (*invalidate)(const void *arg), const void *arg)
+int iommu_amd_entries_install(volatile uint64_t *dt, const uint16_t *ids,
+			      unsigned n, const uint64_t want[4],
+			      int (*invalidate)(const void *arg),
+			      const void *arg)
 {
-	volatile uint64_t *e = &dt[(uint64_t)bdf * AMD_DTE_WORDS];
+	volatile uint64_t *e;
 	uint64_t was[AMD_DTE_WORDS];
+	unsigned wrote;
+	int ok = 1;
 
+	if (n == 0)
+		return IOMMU_ATTACH_UNDONE;
+	e = &dt[(uint64_t)ids[0] * AMD_DTE_WORDS];
 	for (unsigned k = 0; k < AMD_DTE_WORDS; k++)
 		was[k] = e[k];
+	for (unsigned i = 1; i < n; i++) {
+		e = &dt[(uint64_t)ids[i] * AMD_DTE_WORDS];
+		if (e[0] != was[0] || e[1] != was[1] || e[3] != was[3])
+			return IOMMU_ATTACH_UNDONE;
+	}
 
-	e[1] = want[1];
-	e[2] = want[2];
-	e[3] = want[3];
-	e[0] = want[0];
-	amd_devtab_written(dt, bdf, 1);			/* C7 */
-
-	if (e[0] == want[0] && e[1] == want[1] && invalidate(arg))
+	for (wrote = 0; wrote < n && ok; wrote++) {
+		e = &dt[(uint64_t)ids[wrote] * AMD_DTE_WORDS];
+		e[1] = want[1];
+		e[3] = want[3];
+		e[0] = want[0];
+		amd_devtab_written(dt, ids[wrote], 1);		/* C7 */
+		ok = e[0] == want[0] && e[1] == want[1];
+	}
+	if (ok && invalidate(arg))
 		return IOMMU_ATTACHED;
 
-	e[0] = was[0];
-	e[1] = was[1];
-	e[2] = was[2];
-	e[3] = was[3];
-	amd_devtab_written(dt, bdf, 1);
+	for (unsigned i = 0; i < wrote; i++) {
+		e = &dt[(uint64_t)ids[i] * AMD_DTE_WORDS];
+		e[0] = was[0];
+		e[1] = was[1];
+		e[3] = was[3];
+		amd_devtab_written(dt, ids[i], 1);
+	}
 	return invalidate(arg) ? IOMMU_ATTACH_UNDONE : IOMMU_ATTACH_STUCK;
 }
 
@@ -1553,8 +1610,6 @@ int iommu_amd_entry_install(volatile uint64_t *dt, uint16_t bdf,
  * That is the price of an engine that offers no shorter way, paid once, at
  * enable; no machine here pays it.
  */
-#define	AMD_INVALIDATE_BATCH	64u
-
 static int amd_invalidate_all(unsigned unit, volatile uint8_t *regs,
 			      const struct iommu_tables *t)
 {
@@ -1626,30 +1681,21 @@ static int amd_invalidate_all(unsigned unit, volatile uint8_t *regs,
  * follows Rev 3.11 and is therefore unconfirmed in those two fields until it
  * runs on the machine this file's feature register was read off.
  */
-int iommu_amd_attach(uint16_t bdf, const struct iommu_domain *d)
+int iommu_amd_attach(const uint16_t *ids, unsigned n,
+		     const struct iommu_domain *d)
 {
 	const struct iommu_tables *t = iommu_tables();
-	volatile uint64_t *dt;
 	uint64_t want[AMD_DTE_WORDS];
-	uint16_t ask[2];		/* #610: the device and its domain */
+	struct amd_device ask = { ids, n, 0 };
 
-	if (t == 0 || t->root == 0 || t->command == 0 || d == 0 || d->root == 0)
-		return 0;
+	if (t->root == 0 || t->command == 0 || d == 0 || d->root == 0)
+		return IOMMU_ATTACH_UNDONE;
 
-	dt = (volatile uint64_t *)(uintptr_t)phys_to_direct(t->root);
 	iommu_amd_dte_domain(d->id, d->levels, d->root, want);
-
-	/*
-	 * #598: and the interrupt half as it is.  The encoder writes that word
-	 * as zero -- IV clear, "passed through unmapped" -- and it is not the
-	 * encoder's to decide: once interrupts are remapped, an attach that
-	 * wrote it would quietly stop remapping this device's interrupts.
-	 */
-	want[2] = dt[bdf * AMD_DTE_WORDS + 2];
-
-	ask[0] = bdf;
-	ask[1] = d->id;
-	return iommu_amd_entry_install(dt, bdf, want, amd_forget_device, ask);
+	ask.domain = d->id;
+	return iommu_amd_entries_install((volatile uint64_t *)(uintptr_t)
+					 phys_to_direct(t->root), ids, n, want,
+					 amd_forget_device, &ask);
 }
 
 /*
@@ -1692,76 +1738,61 @@ int iommu_amd_blocks(uint16_t bdf)
 	       && (entry & (AMD_DTE_IR | AMD_DTE_IW)) == 0;
 }
 
-int iommu_amd_detach(uint16_t bdf)
+int iommu_amd_walks(uint16_t id, const struct iommu_domain *d)
+{
+	const struct iommu_tables *t = iommu_tables();
+	const volatile uint64_t *e;
+
+	if (t->root == 0)
+		return 0;
+	e = (const volatile uint64_t *)(uintptr_t)phys_to_direct(t->root)
+	    + (unsigned)id * AMD_DTE_WORDS;
+	return (e[0] & (AMD_DTE_V | AMD_DTE_TV)) == (AMD_DTE_V | AMD_DTE_TV)
+	    && (e[0] & AMD_DTE_ROOT_MASK) == d->root
+	    && (e[1] & 0xFFFFu) == d->id;
+}
+
+int iommu_amd_detach(const uint16_t *ids, unsigned n)
 {
 	const struct iommu_tables *t = iommu_tables();
 	volatile uint64_t *dt;
 	uint64_t want[AMD_DTE_WORDS];
-	unsigned detached = 0;
-	uint16_t old;
+	struct amd_device left = { ids, n, 0 };
 
-	if (t == 0 || t->root == 0 || t->command == 0 || amd_empty_table == 0)
+	if (t->root == 0 || t->command == 0 || amd_empty_table == 0 || n == 0)
 		return 0;
 
 	dt = (volatile uint64_t *)(uintptr_t)phys_to_direct(t->root);
 
 	/*
-	 * ⚠️ `old' is the domain this device WAS in, whose pages are
-	 * invalidated below (#611).  The blocked entry has an id of its own
+	 * ⚠️ The domain this device WAS in, under any of its ids, whose pages
+	 * are invalidated below (#611).  The blocked entry has an id of its own
 	 * (#610): it carried this one, with a mode and a root that are not that
 	 * domain's.
 	 */
-	old = (uint16_t)(dt[bdf * AMD_DTE_WORDS + 1] & 0xFFFF);
+	left.domain = (uint16_t)(dt[ids[0] * AMD_DTE_WORDS + 1] & 0xFFFF);
 	iommu_amd_dte_blocked(amd_empty_table, want);
-	want[2] = dt[bdf * AMD_DTE_WORDS + 2];	/* #598: see attach */
 
-	/* Valid last on attach; valid FIRST to go here.  See the VT-d note. */
-	dt[bdf * AMD_DTE_WORDS + 0] = want[0];
-	dt[bdf * AMD_DTE_WORDS + 1] = want[1];
-	dt[bdf * AMD_DTE_WORDS + 2] = want[2];
-	dt[bdf * AMD_DTE_WORDS + 3] = want[3];
-	amd_devtab_written(dt, bdf, 1);			/* C7 */
-
-	for (unsigned i = 0; i < iommu_unit_count(); i++) {
-		const struct iommu_unit *u = iommu_unit(i);
-		volatile uint8_t *regs;
-
-		if (u == 0 || !u->answered || u->register_va == 0)
-			return 0;
-
-		regs = (volatile uint8_t *)(uintptr_t)u->register_va;
-
-		/*
-		 * #611: the entry, then the pages of the domain the device
-		 * left, before the wait -- Rev 3.11 §2.4.2: "When removing a
-		 * device from a domain, software must issue
-		 * INVALIDATE_IOMMU_PAGES for the associated DomainID."  This
-		 * sent the first alone, so the domain's translations outlived
-		 * the detach; and QEMU's engine looks its IOTLB up by device
-		 * before it reads the device's entry (amdvi_do_translate(), in
-		 * 11.1), so there a translation the device made before stays
-		 * its to use until that domain's pages go.
-		 */
-		uint64_t cmds[2][2];
-		unsigned n = iommu_amd_detach_commands(bdf, old, cmds);
-
-		if (!amd_send(i, regs, t, (const uint64_t (*)[2])cmds, n))
-			return 0;
-
-		detached++;
+	/* Valid last on attach; valid FIRST to go here.  See the VT-d note.
+	 * And the interrupt half stays (#598), as it does there. */
+	for (unsigned i = 0; i < n; i++) {
+		dt[ids[i] * AMD_DTE_WORDS + 0] = want[0];
+		dt[ids[i] * AMD_DTE_WORDS + 1] = want[1];
+		dt[ids[i] * AMD_DTE_WORDS + 3] = want[3];
+		amd_devtab_written(dt, ids[i], 1);		/* C7 */
 	}
 
-	return detached > 0;
-}
-
-unsigned iommu_amd_detach_commands(uint16_t bdf, uint16_t old,
-				   uint64_t out[2][2])
-{
-	out[0][0] = AMD_CMD_INVALIDATE_DEVTAB | bdf;
-	out[0][1] = 0;
-	out[1][0] = AMD_CMD_INVALIDATE_PAGES | ((uint64_t)old << 32);
-	out[1][1] = AMD_CMD_PAGES_ALL | AMD_CMD_PAGES_S | AMD_CMD_PAGES_PDE;
-	return 2;
+	/*
+	 * #611: the entry, then the pages of the domain the device left, before
+	 * the wait -- Rev 3.11 §2.4.2: "When removing a device from a domain,
+	 * software must issue INVALIDATE_IOMMU_PAGES for the associated
+	 * DomainID."  This sent the first alone, so the domain's translations
+	 * outlived the detach; and QEMU's engine looks its IOTLB up by device
+	 * before it reads the device's entry (amdvi_do_translate(), in 11.1), so
+	 * there a translation the device made before stays its to use until that
+	 * domain's pages go.
+	 */
+	return amd_forget_device(&left);
 }
 
 /*
@@ -2658,6 +2689,7 @@ int iommu_amd_irte_decode(uint32_t in, struct iommu_irte *out)
 	out->destination = (in >> 8) & 0xFF;
 	out->level = 0;
 	out->source = 0;
+	out->buses = 0;
 	return 1;
 }
 
@@ -2723,6 +2755,7 @@ int iommu_amd_irte_ga_decode(const uint64_t in[2], int x2apic,
 			 | (uint32_t)((in[1] >> 56) << 24);
 	out->level = 0;
 	out->source = 0;
+	out->buses = 0;
 	return 1;
 }
 
@@ -2866,7 +2899,8 @@ static unsigned amd_irte_bytes(void)
 }
 
 static struct {
-	uint16_t	device;		/* the DeviceID its messages carry   */
+	uint16_t	device;		/* the DeviceID its messages carry, or
+					   its group's name (#1179) */
 	uint8_t		kinds;		/* 1 << IOMMU_SCOPE_*, for each kind
 					   of source sending them */
 	uint64_t	table;
@@ -2916,11 +2950,13 @@ static uint64_t amd_irt_table(struct iommu_interrupt_tables *t)
 	return pa;
 }
 
-/* Which table belongs to `device', or -1. */
+/* Which table belongs to `device', which is its group's, or -1. */
 static int amd_irt_find(uint16_t device)
 {
+	uint16_t name = iommu_group_of(device);
+
 	for (unsigned k = 0; k < amd_irt_count; k++)
-		if (amd_irt[k].device == device)
+		if (amd_irt[k].device == name)
 			return (int)k;
 	return -1;
 }
@@ -2947,7 +2983,7 @@ static int amd_irt_add(uint16_t device, uint8_t kind,
 	if (pa == 0)
 		return 0;
 
-	amd_irt[amd_irt_count].device = device;
+	amd_irt[amd_irt_count].device = iommu_group_of(device);
 	amd_irt[amd_irt_count].kinds = (uint8_t)(1u << kind);
 	amd_irt[amd_irt_count].table = pa;
 	amd_irt_count++;
@@ -3043,11 +3079,10 @@ int iommu_amd_irt_build(int x2apic)
  * prepares before -I turns the engine on, and a call that finds it on
  * refuses.
  *
- * ⚠️ A function that sends as another -- an alias entry of the IVRS says so, or
- * a bridge between it and the engine -- has a table here that no message of its
- * goes through: they go through the alias's, whose entries are closed or the
- * alias's own.  So such a function is given no message at all
- * (iommu_remap_msi(), #610).
+ * #1179: and one table for all the functions of a group, which each id of it
+ * points at.  A message is looked up in the table of the id it carries, that of
+ * a bridge or of no function at all where an alias entry of the IVRS or a
+ * bridge says so; and no two slots have one vector, so none is another's there.
  */
 static int	amd_prepared;
 static int	amd_remapping;
@@ -3153,6 +3188,13 @@ int iommu_amd_ir_prepare(void)
 			return amd_prepare_fail(&t);
 		dt[amd_irt[k].device * AMD_DTE_WORDS + 2] = dte[2]
 			| amd_pass_of(amd_irt[k].device);
+	}
+	for (unsigned i = 0; i < iommu_groups()->n; i++) {	/* #1179 */
+		uint16_t id = iommu_groups()->id[i];
+		int k = amd_irt_find(id);
+
+		if (k >= 0 && iommu_amd_dte_interrupts(amd_irt[k].table, 8, dte))
+			dt[id * AMD_DTE_WORDS + 2] = dte[2] | amd_pass_of(id);
 	}
 	amd_devtab_written(dt, 0, AMD_DEVICE_IDS);	/* C7 */
 
@@ -3299,19 +3341,21 @@ int iommu_amd_remapping(void)
 }
 
 /*
- * One entry of `device''s table, then every engine told to forget that
- * device's interrupts.  One 32-bit store is the whole basic entry -- `e[0]''s
- * low half -- and one 16-byte store the whole 128-bit one (#659,
- * iommu_store_entry16()); the engine's interrupt table walks are always
- * coherent (§2.2.5), so nothing is flushed.
+ * One entry of `device''s table, then every engine told to forget the
+ * interrupts of every id that sends through it.  One 32-bit store is the whole
+ * basic entry -- `e[0]''s low half -- and one 16-byte store the whole 128-bit
+ * one (#659, iommu_store_entry16()); the engine's interrupt table walks are
+ * always coherent (§2.2.5), so nothing is flushed.
  */
 static int amd_irt_write(uint16_t device, uint8_t vector, const uint64_t e[2])
 {
 	const struct iommu_tables *t = iommu_tables();
+	const uint16_t *ids;
+	unsigned n = iommu_groups_ids(iommu_groups(), &device, &ids);
 	uint64_t base;
 	int k = amd_irt_find(device);
 
-	if (k < 0)
+	if (k < 0 || n == 0)
 		return 0;
 
 	base = phys_to_direct(amd_irt[k].table);
@@ -3323,14 +3367,22 @@ static int amd_irt_write(uint16_t device, uint8_t vector, const uint64_t e[2])
 
 	for (unsigned i = 0; i < iommu_unit_count(); i++) {
 		const struct iommu_unit *u = iommu_unit(i);
-		const uint64_t cmds[1][2] = {
-			{ AMD_CMD_INVALIDATE_INTR | device, 0 }
-		};
+		uint64_t cmds[AMD_INVALIDATE_BATCH][2];
 
-		if (u->register_va == 0
-		    || !amd_send(i, (volatile uint8_t *)(uintptr_t)u->register_va,
-				 t, cmds, 1))
+		if (u->register_va == 0)
 			return 0;
+		for (unsigned at = 0; at < n; ) {
+			unsigned c;
+
+			for (c = 0; c < AMD_INVALIDATE_BATCH && at < n; c++, at++) {
+				cmds[c][0] = AMD_CMD_INVALIDATE_INTR | ids[at];
+				cmds[c][1] = 0;
+			}
+			if (!amd_send(i, (volatile uint8_t *)(uintptr_t)
+				      u->register_va, t,
+				      (const uint64_t (*)[2])cmds, c))
+				return 0;
+		}
 	}
 	return 1;
 }
@@ -3356,7 +3408,7 @@ int iommu_amd_entry_live(uint16_t device, uint8_t vector)
 
 int iommu_amd_remap_entry(uint16_t device, uint8_t vector, uint32_t apic_id)
 {
-	struct iommu_irte e = { vector, apic_id, 0, 0 };
+	struct iommu_irte e = { vector, apic_id, 0, 0, 0 };
 	uint64_t w[2] = { 0, 0 };
 	uint32_t basic;
 

@@ -1,0 +1,19 @@
+Kind: ablation
+Issue: #1179
+Takes out: the memory that firmware reserves for the others of a group -- its domain holds the first one's, and another is cut off from what firmware runs it in
+Run: --entry 0 300 -smp 1
+Expect: reserved-region cases on literal tables, [1-9][0-9]* wrong — WRONG
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu.c b/uros/src/mach_kernel/x86_64/cpu/iommu.c
+index bbab56538..659e0b42e 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/iommu.c
++++ b/uros/src/mach_kernel/x86_64/cpu/iommu.c
+@@ -4303,7 +4303,7 @@ static uint32_t regions_of_all(const struct iommu_reserved *rs, unsigned n,
+ {
+ 	uint32_t all = 0;
+ 
+-	for (unsigned i = 0; i < many; i++)
++	for (unsigned i = 0; i < many && i < 1; i++)
+ 		all |= regions_of(rs, n, sc, ids[i]);
+ 	return all;
+ }

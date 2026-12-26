@@ -1,0 +1,21 @@
+Kind: ablation
+Issue: #1179
+Takes out: the group from the count of a refusal -- it is counted for the id that the engine wrote down, and a driver that asks is told only of those written under its group's name
+Run: --entry 0 300 -smp 1
+Expect: UrMach x86-64: [0-9]+ fault-log cases, [1-9][0-9]* wrong — WRONG
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu_fault.c b/uros/src/mach_kernel/x86_64/cpu/iommu_fault.c
+index a03d47f4d..6e55ec7b2 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/iommu_fault.c
++++ b/uros/src/mach_kernel/x86_64/cpu/iommu_fault.c
+@@ -179,9 +179,7 @@ void iommu_fault_sink_record(struct iommu_fault_sink *s,
+ 	 */
+ 	if (f->kind != IOMMU_FAULT_COMMAND)
+ 		fault_table_note(&l->table,
+-				 s->groups != 0
+-				 ? iommu_groups_name(s->groups, f->source)
+-				 : f->source, f->address);
++				 f->source, f->address);
+ 	s->found++;
+ }
+ 

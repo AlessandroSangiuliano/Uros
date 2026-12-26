@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #1179
+Takes out: the grants of a device that leaves a domain another has a driver in -- its buffers stay within the reach of the other, and their pages go to whoever is given them next
+Run: --iommu intel --bridge pci --entry 36 600 -smp 1
+Expect: startup: iommu: [0-9]+ group\(s\) of [0-9]+ functions in all, .*: WRONG, the first let go, and its page is still theirs
+Expect: pci_group_test: \[8\] .* -- WRONG
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu.c b/uros/src/mach_kernel/x86_64/cpu/iommu.c
+index bbab56538..8d73f7495 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/iommu.c
++++ b/uros/src/mach_kernel/x86_64/cpu/iommu.c
+@@ -5595,8 +5595,6 @@ static int domain_release_locked(uint16_t bdf)
+ 	 * this device's still, and all that ends is what this one was granted.
+ 	 */
+ 	if (s->nusers > 1) {
+-		if (!grants_take_back(s, bdf, 0))
+-			return 0;
+ 		for (i = 0; s->user[i] != bdf; i++)
+ 			;
+ 		s->user[i] = s->user[--s->nusers];

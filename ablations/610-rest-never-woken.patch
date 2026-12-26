@@ -1,32 +1,21 @@
 Kind: ablation
 Issue: #610
 Over: 610-widen-regions-on-this-board.patch
-Takes out: the domain a device was left in found again by its next grant -- it is given another each time, and the slots of the table, sixteen, run out
+Takes out: the domain a device was left in found again by its next grant -- it is given another each time, and what it is granted there is looked for in the one it rests in: the end of its claim leaves it in the new one, and a buffer is freed with the grant standing
 Run: --iommu intel --edu --entry 16 600 -smp 4
-Expect: dma_reclaim: [0-9]+ of [0-9]+ arms passed -- WRONG
+Expect: startup: iommu: [0-9a-f:.]+ was closed, given a domain, and released from it: .* -- WRONG, it was not released
+Expect: device: WRONG, a DMA buffer at 0x[0-9a-f]+ is freed while a device's grant of it stands
 
 diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu.c b/uros/src/mach_kernel/x86_64/cpu/iommu.c
-index 609f635a2..519e09596 100644
+index fe89eeb11..133c661dc 100644
 --- a/uros/src/mach_kernel/x86_64/cpu/iommu.c
 +++ b/uros/src/mach_kernel/x86_64/cpu/iommu.c
-@@ -4402,20 +4402,6 @@ static struct device_domain *domain_open(uint16_t bdf, int identity)
- 	uint16_t id;
- 	int ok;
- 
--	/*
--	 * #610: one left in its domain with its reserved memory alone is in it
--	 * still: the domain is a driver's again, and no engine need be told.
--	 */
--	for (unsigned i = 0; i < ndevice_domains; i++)
--		if (!device_domains[i].used && device_domains[i].bdf == bdf) {
--			s = &device_domains[i];
--			s->identity = identity;
--			s->next_low = 0;
--			s->domain.next_iova = IOMMU_IOVA_BASE;
--			s->used = 1;
--			return s;
--		}
--
- 	if (ndevice_domains >= IOMMU_MAX_DEVICE_DOMAINS || domain_levels(0) == 0)
- 		return 0;
- 
+@@ -4559,7 +4559,7 @@ static struct device_domain *domain_open(uint16_t bdf, int identity)
+ 	 * addresses is refused where the others are given others: a page of
+ 	 * theirs may be where one of its is.
+ 	 */
+-	if (s != 0) {
++	if (s != 0 && s->nusers != 0) {
+ 		if (s->nusers == IOMMU_MAX_USERS
+ 		    || (s->nusers != 0 && identity && !s->identity))
+ 			return 0;

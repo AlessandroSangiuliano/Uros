@@ -5524,6 +5524,9 @@ claim_narrowed_say(natural_t bdf, task_t me, unsigned int was, unsigned int now)
  * one would drive the other, which is another task's.  The boot names the
  * devices it is so of (device_md_dma_apart()), and they go to one task.
  *
+ * #1179: and so do those that no engine can tell apart, behind one PCI bridge:
+ * one domain is for all of them, and each reaches what any was granted.
+ *
  * 🔑 OR TO TWO THAT ARE BOTH LET, by CAP_OP_PCI_BESIDE in the capability of
  * each: the policy's word that it trusts the one with the other's device, as it
  * does the system's own drivers.  One of the two is not enough, since each is
@@ -6085,19 +6088,23 @@ claim_end_begin_locked(unsigned int i)
 static void
 claim_end_finish(unsigned int i, natural_t bdf, task_t holder)
 {
-	int out, closed;
+	unsigned int	reach;
+	int		out;
 
 	/*
 	 * #1181: a domain does not stop what a device sends to one that nothing
 	 * keeps apart from it, and the next to claim that one may be another
 	 * task.  So it sends nothing: whoever claims it next turns that on.
+	 *
+	 * #1179: nor what it sends into the domain itself, where another that
+	 * shares its id has a driver still: that one's buffers stay in it.
 	 */
 	if (!device_md_dma_apart(bdf, bdf))
 		cfg_bus_master_off(bdf);
 
 	mutex_lock(&device_table_lock);
 	out = device_leaves_its_domain_locked(bdf);
-	closed = device_md_dma_reach(bdf) == DEVICE_DMA_CLOSED;
+	reach = device_md_dma_reach(bdf);
 	device_claim[i].bdf = DEVICE_DMA_NO_BDF;
 	mutex_unlock(&device_table_lock);
 	thread_wakeup((event_t)&device_claim[i]);
@@ -6105,8 +6112,11 @@ claim_end_finish(unsigned int i, natural_t bdf, task_t holder)
 	if (out && bdf != DEVICE_BDF_BUS && device_md_dma_isolates())
 		printf("device: %02x:%02x.%u is left %s (#610)\n",
 		       (unsigned)(bdf >> 8), (unsigned)((bdf >> 3) & 0x1F),
-		       (unsigned)(bdf & 7), closed
+		       (unsigned)(bdf & 7), reach == DEVICE_DMA_CLOSED
 		       ? "closed: it reaches no memory it is not granted"
+		       : reach == DEVICE_DMA_IN_DOMAIN
+		       ? "in the domain of one that shares its id, and masters the "
+			 "bus no more"
 		       : "NOT CONFINED, as it was: its DMA reaches whatever "
 			 "address it holds");
 	if (!out)

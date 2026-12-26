@@ -5,14 +5,15 @@ Run: --entry 0 300 -smp 1
 Expect: interrupt remapping words encoded and decoded, [1-9][0-9]* wrong
 
 diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c b/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c
+index 2ceafef1c..d5a4a05dd 100644
 --- a/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c
 +++ b/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c
-@@ -2234,7 +2234,7 @@
+@@ -2741,7 +2741,7 @@ int iommu_vtd_hpet_words(unsigned comparator, uint16_t source, uint8_t vector,
  			 uint32_t apic_id, int x2apic, uint32_t *index,
  			 uint64_t irte[2], uint32_t *address, uint32_t *data)
  {
--	struct iommu_irte e = { vector, apic_id, 0, source };
-+	struct iommu_irte e = { apic_id, vector, 0, source };
+-	struct iommu_irte e = { vector, apic_id, 0, source, 0 };
++	struct iommu_irte e = { apic_id, vector, 0, source, 0 };
  
  	return iommu_vtd_irt_index(IOMMU_VTD_IRT_HPET, comparator, index)
  	       && iommu_vtd_irte(&e, x2apic, irte)

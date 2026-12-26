@@ -514,6 +514,10 @@ routine device_ddb_break(
  * when it reaches nothing but what firmware reserves for it.  A claimed device
  * reached all of memory until its first grant (#610).
  *
+ * #1179: devices whose requests carry one id, as those behind a PCI bridge do,
+ * are one device to the engine.  The three are then of all of them, and so is
+ * `count': a refusal between two calls may have been another's.
+ *
  * `count' is since boot and does not wrap with the kernel's log; `address' is
  * the last one recorded and is meaningless when the count is zero.
  */
@@ -602,11 +606,17 @@ skip;	/* was device_dma_map_foreign */
  * holds one, a claim of another by a second task is refused.  When a claim of
  * one ends, its bus mastering is turned off, and the next holder turns it on.
  *
+ * So are those that no engine can tell apart, since their requests carry one id
+ * (#1179): what is behind a PCI bridge, conventional or from PCI Express.  They
+ * have one domain, and each reaches in it what any of them was granted.  What a
+ * task gives back, or its claim's end takes back, is what its own device had.
+ *
  * 🔑 UNLESS BOTH ARE LET (#1181): the capability the first is held by and the one
  * shown for the second both carry CAP_OP_PCI_BESIDE.  Each driver is exposed to
  * the other, so one of the two is not enough.  It is the policy's word that it
- * trusts them with each other's device, as it does the system's own drivers,
- * and then each can have a task of its own.  It is asked as the second is
+ * trusts them with each other's device, and with its buffers where they have one
+ * domain, as it does the system's own drivers, and then each can have a task of
+ * its own.  It is asked as the second is
  * claimed, and the kernel says whom it is beside; a holder that gives it up
  * later, by a claim without it, keeps out who comes after that.
  *

@@ -37,6 +37,7 @@
 #include <device/pci.h>		/* #457: the capability list */	/* #457: claim a line as a driver does */
 #include <cpu/desc.h>
 #include <cpu/iommu.h>		/* #432: what polices DMA, if anything */
+#include <cpu/iommu_group.h>	/* #1179: and what it cannot tell apart */
 #include <cpu/ioapic.h>
 #include <ddb/cons.h>
 #include <ddb/fbcons.h>
@@ -7627,6 +7628,43 @@ static void iommu_selftest(void)
 	}
 
 	/*
+	 * #1179: and which are then one device to an engine, and share a domain:
+	 * one left out would have requests that do not go through it.
+	 */
+	{
+		unsigned ran = 0, wrong = 0;
+		int ok = iommu_groups_check(&ran, &wrong);
+
+		kputs("UrMach x86-64: ");
+		kputdec(ran);
+		kputs(" questions of what is one device to an engine, ");
+		kputdec(wrong);
+		kputs(" wrong");
+		kputs(ok ? " — all whose requests may carry an id in common, by the"
+			   " bridges above them and by an alias entry (#1179)\r\n"
+			 : " — WRONG, a function would be left out of the domain"
+			   " that its own requests go through (#1179)\r\n");
+	}
+
+	/*
+	 * #1179: and two of them in that domain, each with its own grants.
+	 */
+	{
+		unsigned ran = 0, wrong = 0;
+		int ok = iommu_shared_domain_check(&ran, &wrong);
+
+		kputs("UrMach x86-64: ");
+		kputdec(ran);
+		kputs(" questions of two devices in one scratch domain, ");
+		kputdec(wrong);
+		kputs(" wrong");
+		kputs(ok ? " — what one was granted goes with it, and the other's"
+			   " stays (#1179)\r\n"
+			 : " — WRONG, a device would lose a buffer it was granted,"
+			   " or one would stay behind its driver (#1179)\r\n");
+	}
+
+	/*
 	 * #610: an attach whose invalidation failed left the new entry in
 	 * place, and its id free for the next domain.
 	 */
@@ -7657,8 +7695,9 @@ static void iommu_selftest(void)
 		kputs(" fault-log cases, ");
 		kputdec(wrong);
 		kputs(" wrong");
-		kputs(ok ? " — a device's refusals only ever go up, and one the"
-			   " log has no room to name is counted as unplaced\r\n"
+		kputs(ok ? " — a device's refusals only ever go up, a group's"
+			   " are one device's, and one the log has no room to"
+			   " name is counted as unplaced\r\n"
 			 : " — WRONG, a driver asking whether it was refused"
 			   " could be told no\r\n");
 	}
@@ -8371,6 +8410,26 @@ static void iommu_selftest(void)
 		kputdec(on_bus);
 		kputs(" devices on bus 0 have an engine responsible for them");
 		kputs(uncovered ? " — the rest are unpoliced\r\n" : "\r\n");
+	}
+
+	/* #1179: and what no engine can tell apart, by its ids. */
+	{
+		const struct iommu_groups *g = iommu_groups();
+
+		for (unsigned i = 0; i < g->n; i++) {
+			if (i == 0 || g->group[i] != g->group[i - 1])
+				kputs("UrMach x86-64:   one device to an engine:");
+			kputs(" ");
+			kputbdf(g->id[i] >> 8, (g->id[i] >> 3) & 0x1Fu,
+				g->id[i] & 7u);
+			if (i + 1 == g->n || g->group[i + 1] != g->group[i])
+				kputs(" — ids that one function may send under, so"
+				      " they have one domain (#1179)\r\n");
+		}
+		if (g->more)
+			kputs("UrMach x86-64:   and more than there is room for:"
+			      " what shares an id is given no domain"
+			      " (#1179)\r\n");
 	}
 
 	/*

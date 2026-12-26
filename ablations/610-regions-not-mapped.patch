@@ -6,10 +6,10 @@ Run: --iommu intel --edu --entry 16 600 -smp 1
 Expect: startup: iommu: [0-9a-f:.]+ was closed, given a domain, and released.*WRONG, a claim takes them from it
 
 diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu.c b/uros/src/mach_kernel/x86_64/cpu/iommu.c
-index 609f635a2..87584641e 100644
+index fe89eeb11..dfdc4780b 100644
 --- a/uros/src/mach_kernel/x86_64/cpu/iommu.c
 +++ b/uros/src/mach_kernel/x86_64/cpu/iommu.c
-@@ -4487,14 +4487,6 @@ static struct device_domain *domain_open(uint16_t bdf, int identity)
+@@ -4635,14 +4635,6 @@ static struct device_domain *domain_open(uint16_t bdf, int identity)
  
  	s->domain.next_iova = IOMMU_IOVA_BASE;
  
@@ -22,5 +22,5 @@ index 609f635a2..87584641e 100644
 -		return 0;
 -
  	ok = found_vendor == IOMMU_INTEL
- 	     ? iommu_vtd_attach(bdf, &s->domain)
- 	     : iommu_amd_attach(bdf, &s->domain);
+ 	     ? iommu_vtd_attach(ids, n, &s->domain)
+ 	     : iommu_amd_attach(ids, n, &s->domain);

@@ -44,7 +44,8 @@
  * So: the device's first region mapped; the interrupt asked of libdriver,
  * which must be a message; 977h raised; up to a second for the handler; the
  * device told to read memory of the machine's before it has been given any,
- * which has to be refused where the machine confines it (#610); the
+ * which has to be refused where the machine confines it (#610), and nothing of
+ * it be in the device's buffer once it has one to show that in (#1179); the
  * round trip at the device's whole reach; the device's reach declared as
  * edu's default 28 bits, and the round trip again, through an address the
  * kernel must place below them (#417); then the reach declared as 20 bits,
@@ -252,15 +253,31 @@ edu_refusals(const struct driver_dma_faults *before,
 }
 
 /*
+ * #1179: whether what was refused in between was another edu's, one behind the
+ * same bridge: an engine cannot tell the two apart, and counts for both.  Told by
+ * the address, which none but edu_reads_what_it_has_not() asks for.
+ */
+static int
+edu_anothers(enum driver_dma_verdict verdict,
+	     const struct driver_dma_faults *after)
+{
+	return verdict == DRIVER_DMA_REFUSED && after->address == EDU_NOT_GIVEN;
+}
+
+/*
  * The round trip: the pattern into the device's buffer from one of
  * driver_dma_alloc()'s, that buffer zeroed, and the device's copy back into
  * it.  Every byte must read as it was written, and where the machine confines
  * the device the kernel must have refused none of its DMA: read once the
  * buffer is granted, when the device has its domain, and once both halves are
- * done.  Where it cannot say, the trip is made again (#1181).
+ * done.  Where it cannot say, or says it of another edu, the trip is made again
+ * (#1181, #1179).
+ *
+ * With `came', first how many bytes that are not zero the device's buffer has
+ * already, copied out into the memory it was just given (#1179).
  */
 static int
-edu_round_trip(struct driver *d, const char *within)
+edu_round_trip(struct driver *d, const char *within, unsigned int *came)
 {
 	struct driver_dma		buf;
 	struct driver_dma_faults	before, after;
@@ -279,8 +296,16 @@ edu_round_trip(struct driver *d, const char *within)
 	}
 	p = (volatile uint8_t *)buf.va;
 
+	if (came != NULL) {
+		if (edu_dma(d, EDU_BUF, buf.device_addr, EDU_DMA_TO_RAM) != 0)
+			return -1;
+		for (i = 0, *came = 0; i < EDU_BUF_BYTES; i++)
+			*came += p[i] != 0;
+	}
+
 	for (asked = 0, verdict = DRIVER_DMA_UNKNOWN;
-	     asked < EDU_ASKS && verdict == DRIVER_DMA_UNKNOWN && wrong == 0;
+	     asked < EDU_ASKS && (verdict == DRIVER_DMA_UNKNOWN ||
+				  edu_anothers(verdict, &after)) && wrong == 0;
 	     asked++) {
 		edu_wait_to_ask(d, asked);
 		if (driver_dma_faults(d, &before) != KERN_SUCCESS) {
@@ -368,8 +393,16 @@ edu_reads_what_it_has_not(struct driver *d, enum driver_dma_verdict *verdict)
 	return 0;
 }
 
+/*
+ * What came of it is asked of the device as well as of the kernel (#1179): its
+ * buffer, zero until then, holds what it read.  Behind a PCI Express to PCI
+ * bridge QEMU's AMD engine writes a refusal down as another device's, by its
+ * device and function alone (hw/i386/amd_iommu.c, 11.1.3): there the kernel knows
+ * of none, and the buffer says it.
+ */
 static int
-edu_was_closed(struct driver *d, enum driver_dma_verdict verdict)
+edu_was_closed(struct driver *d, enum driver_dma_verdict verdict,
+	       unsigned int came)
 {
 	struct driver_dma_faults	now;
 
@@ -380,14 +413,21 @@ edu_was_closed(struct driver *d, enum driver_dma_verdict verdict)
 			   "nothing confines the device here (#610)");
 		return 0;
 	}
-	if (verdict != DRIVER_DMA_REFUSED) {
+	if (came != 0) {
 		driver_log(d, "WRONG -- before its first buffer the device was "
-			   "told to read memory at 0x%x, and %s (#610)",
-			   EDU_NOT_GIVEN,
-			   verdict == DRIVER_DMA_UNKNOWN
-			   ? "the kernel cannot say that it refused it"
-			   : "nothing refused it");
+			   "told to read memory at 0x%x, and %s: %u bytes of it "
+			   "came (#610)", EDU_NOT_GIVEN,
+			   verdict == DRIVER_DMA_REFUSED
+			   ? "the kernel says that it refused it"
+			   : "nothing refused it", came);
 		return -1;
+	}
+	if (verdict != DRIVER_DMA_REFUSED) {
+		driver_log(d, "before its first buffer the device was told to "
+			   "read memory at 0x%x, and nothing of it came, but the "
+			   "kernel knows of no refusal of this device's (#1179)",
+			   EDU_NOT_GIVEN);
+		return 0;
 	}
 	driver_log(d, "before its first buffer the device was told to read "
 		   "memory at 0x%x, and was refused it (#610)", EDU_NOT_GIVEN);
@@ -416,7 +456,7 @@ edu_reaches(struct driver *d)
 			   "bits, was not taken");
 		return -1;
 	}
-	if (edu_round_trip(d, " within edu's default 28 bits") != 0)
+	if (edu_round_trip(d, " within edu's default 28 bits", NULL) != 0)
 		return -1;
 
 	if (driver_dma_reach(d, EDU_DMA_REACH_NONE) != KERN_SUCCESS) {
@@ -465,6 +505,7 @@ edu_attach(struct driver *d)
 	struct timespec	t0;
 	long		took = 0;
 	enum driver_dma_verdict	early;
+	unsigned int	came = 0;
 
 	kr = driver_map_region(d, 0, &va, &size);
 	if (kr != KERN_SUCCESS) {
@@ -508,9 +549,9 @@ edu_attach(struct driver *d)
 
 	if (edu_reads_what_it_has_not(d, &early) != 0)
 		return -1;
-	if (edu_round_trip(d, "") != 0)
+	if (edu_round_trip(d, "", &came) != 0)
 		return -1;
-	if (edu_was_closed(d, early) != 0)
+	if (edu_was_closed(d, early, came) != 0)
 		return -1;
 	return edu_reaches(d);
 }

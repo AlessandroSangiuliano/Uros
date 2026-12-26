@@ -1,0 +1,32 @@
+Kind: ablation
+Issue: #1179
+Takes out: the way back of every id but the first, where an attach fails -- the others go on naming a domain that nobody has
+Run: --entry 0 300 -smp 1
+Expect: UrMach x86-64: [0-9]+ attaches whose invalidation fails, on entries of the boot's own, [1-9][0-9]* wrong — WRONG
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu_amd.c b/uros/src/mach_kernel/x86_64/cpu/iommu_amd.c
+index 9113c4c77..7a8778967 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/iommu_amd.c
++++ b/uros/src/mach_kernel/x86_64/cpu/iommu_amd.c
+@@ -1590,7 +1590,7 @@ int iommu_amd_entries_install(volatile uint64_t *dt, const uint16_t *ids,
+ 	if (ok && invalidate(arg))
+ 		return IOMMU_ATTACHED;
+ 
+-	for (unsigned i = 0; i < wrote; i++) {
++	for (unsigned i = 0; i < 1; i++) {
+ 		e = &dt[(uint64_t)ids[i] * AMD_DTE_WORDS];
+ 		e[0] = was[0];
+ 		e[1] = was[1];
+diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c b/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c
+index 2ceafef1c..fe0d6125e 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c
++++ b/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c
+@@ -1131,7 +1131,7 @@ int iommu_vtd_entries_install(iommu_vtd_entry_fn at, const uint16_t *ids,
+ 	if (ok && forget(arg))
+ 		return IOMMU_ATTACHED;
+ 
+-	for (unsigned k = 0; k < wrote; k++) {
++	for (unsigned k = 0; k < 1; k++) {
+ 		slot = at(ids[k]);
+ 		if (!iommu_store_entry16(slot, was))
+ 			return IOMMU_ATTACH_STUCK;

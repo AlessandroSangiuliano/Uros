@@ -73,6 +73,14 @@ void pci_tree_walk(pci_tree_read_fn read, void *arg,
 const struct pci_above *pci_tree(void);
 
 /*
+ * Whether there may be a function on this bus: a bridge leads to it, or a
+ * function 0 answers there.  Then all 256 of its numbers are to be asked, and
+ * not those alone that a header says a device has.
+ */
+int pci_tree_answers(pci_tree_read_fn read, void *arg,
+		     const struct pci_above above[PCI_TREE_BUSES], uint8_t bus);
+
+/*
  * The buses behind the bridge `bdf', first to last.  Zero when nothing is
  * behind it, or it is no bridge.
  */
@@ -106,5 +114,9 @@ enum pci_above_kind pci_tree_shares_id(const struct pci_above above[PCI_TREE_BUS
  * every case is right.
  */
 int pci_tree_check(unsigned *ran, unsigned *wrong);
+
+/* That space's reader, and its bridges in `above', for a check of what is made
+ * of a tree (#1179). */
+pci_tree_read_fn pci_tree_literal(struct pci_above above[PCI_TREE_BUSES]);
 
 #endif	/* _X86_64_CPU_PCI_TREE_H_ */

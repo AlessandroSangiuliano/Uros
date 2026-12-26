@@ -7,10 +7,10 @@ Premise: startup: iommu: [0-9a-f:.]+, which firmware reserves memory for that no
 Note: 00:00.0 is the device dma_reclaim_test claims, so its arms run on one that stays in its domain when a claim ends
 
 diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu.c b/uros/src/mach_kernel/x86_64/cpu/iommu.c
-index 067315e14..609f635a2 100644
+index 38816f579..fe89eeb11 100644
 --- a/uros/src/mach_kernel/x86_64/cpu/iommu.c
 +++ b/uros/src/mach_kernel/x86_64/cpu/iommu.c
-@@ -318,6 +318,34 @@ enum iommu_vendor iommu_discover(void)
+@@ -329,6 +329,34 @@ enum iommu_vendor iommu_discover(void)
  		iommu_record_vendor(IOMMU_NONE);
  	}
  
@@ -42,12 +42,12 @@ index 067315e14..609f635a2 100644
 +		}
 +	}
 +
- 	return found_vendor;
- }
- 
-@@ -4471,6 +4499,10 @@ static struct device_domain *domain_open(uint16_t bdf, int identity)
- 	     ? iommu_vtd_attach(bdf, &s->domain)
- 	     : iommu_amd_attach(bdf, &s->domain);
+ 	/* #1179: once the tables have said what sends as what. */
+ 	if (found_vendor != IOMMU_NONE)
+ 		iommu_groups_build(&groups, machine_dword, 0, pci_tree(),
+@@ -4619,6 +4647,10 @@ static struct device_domain *domain_open(uint16_t bdf, int identity)
+ 	     ? iommu_vtd_attach(ids, n, &s->domain)
+ 	     : iommu_amd_attach(ids, n, &s->domain);
  
 +	/* 610-widen-regions-on-this-board: what edu was asked ends in here. */
 +	for (unsigned ms = 0; s->regions != 0 && ms < 300; ms++)
@@ -57,19 +57,19 @@ index 067315e14..609f635a2 100644
  	 * #610: an attach that failed has put the device's entry back, and the
  	 * id is named by nothing (IOMMU_ATTACH_UNDONE) -- or could not make
 diff --git a/uros/src/mach_kernel/x86_64/cpu/startup.c b/uros/src/mach_kernel/x86_64/cpu/startup.c
-index 46c8b2982..edf2bfe71 100644
+index 76bb7f0e8..a0b08def1 100644
 --- a/uros/src/mach_kernel/x86_64/cpu/startup.c
 +++ b/uros/src/mach_kernel/x86_64/cpu/startup.c
-@@ -71,6 +71,8 @@
- #include <sync/mutex_uaf_test.h>	/* #753: -u */
- #include <cpu/hwp.h>		/* #736 */
- #include <cpu/iommu.h>		/* #610: whose id a function sends as */
+@@ -73,6 +73,8 @@
+ #include <cpu/iommu.h>		/* #610: a device's reserved memory */
+ #include <cpu/iommu_group.h>	/* #1179: what is one device to an engine */
+ #include <vm/vm_kern.h>		/* #1179: two pages to ask it with */
 +#include <cpu/pci_cfg.h>	/* 610-widen-regions-on-this-board */
 +#include <device/pci.h>
  #include <cpu/pmc.h>		/* #804 */
  #include <thread/fpu_stress.h>	/* #408: -F, vector state across preemption */
  #include <thread/state_test.h>	/* #408: the thread state flavour dispatch */
-@@ -464,6 +466,38 @@ region_wait(void)
+@@ -477,6 +479,38 @@ region_wait(void)
  	thread_timer_cancel(current_thread());
  }
  
@@ -108,7 +108,7 @@ index 46c8b2982..edf2bfe71 100644
  /*
   * #610: each device of this machine that a reserved region names is closed as a
   * claim closes it, moved into a domain as its first grant moves it, and
-@@ -504,6 +538,7 @@ reserved_region_check(void)
+@@ -517,6 +551,7 @@ reserved_region_check(void)
  
  		iommu_fault_ask(bdf, &f);
  		was = f.recorded;
@@ -116,7 +116,7 @@ index 46c8b2982..edf2bfe71 100644
  		closed = iommu_device_close(bdf) == IOMMU_CLOSED &&
  			 iommu_device_reach(bdf) == IOMMU_REACHES_NOTHING;
  		(void) iommu_region_pages(bdf, &shut);
-@@ -512,6 +547,7 @@ reserved_region_check(void)
+@@ -525,6 +560,7 @@ reserved_region_check(void)
  		pages = iommu_region_pages(bdf, &in);
  		region_wait();
  		released = iommu_domain_release(bdf);
@@ -124,7 +124,7 @@ index 46c8b2982..edf2bfe71 100644
  		(void) iommu_region_pages(bdf, &out);
  		region_wait();
  		iommu_fault_ask(bdf, &f);
-@@ -533,6 +569,19 @@ reserved_region_check(void)
+@@ -546,6 +582,19 @@ reserved_region_check(void)
  		       out != pages ? "WRONG, it lost them with its driver" :
  		       refused != 0 ? "WRONG, it reaches for more than its "
  				      "tables say" : "PASS");

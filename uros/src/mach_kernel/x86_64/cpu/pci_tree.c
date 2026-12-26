@@ -127,6 +127,18 @@ pci_tree(void)
 }
 
 int
+pci_tree_answers(pci_tree_read_fn read, void *arg,
+		 const struct pci_above above[PCI_TREE_BUSES], uint8_t bus)
+{
+	int here = above[bus].kind != PCI_ABOVE_NONE;
+
+	for (unsigned dev = 0; dev < 32 && !here; dev++)
+		here = (read(bus, (uint8_t)dev, 0, PCI_VENDOR_ID, arg) & 0xFFFFu)
+		       != 0xFFFFu;
+	return here;
+}
+
+int
 pci_window(uint16_t bridge, int prefetched, uint64_t *first, uint64_t *last)
 {
 	return pci_tree_window(machine_read, 0, bridge, prefetched, first, last);
@@ -306,6 +318,13 @@ literal_read(uint8_t bus, uint8_t dev, uint8_t func, uint16_t reg, void *arg)
 	return answer;
 }
 
+pci_tree_read_fn
+pci_tree_literal(struct pci_above above[PCI_TREE_BUSES])
+{
+	pci_tree_walk(literal_read, 0, above);
+	return literal_read;
+}
+
 int
 pci_tree_check(unsigned *ran, unsigned *wrong)
 {
@@ -349,7 +368,7 @@ pci_tree_check(unsigned *ran, unsigned *wrong)
 	static struct pci_above	above[PCI_TREE_BUSES];
 	unsigned n = 0, bad = 0;
 
-	pci_tree_walk(literal_read, 0, above);
+	(void) pci_tree_literal(above);
 
 	for (unsigned i = 0; i < sizeof(ids) / sizeof(ids[0]); i++) {
 		uint16_t as = 0xFFFFu;

@@ -73,7 +73,9 @@
 #include <trap/refused_fault_test.h>	/* #750: -j */
 #include <sync/mutex_uaf_test.h>	/* #753: -u */
 #include <cpu/hwp.h>		/* #736 */
-#include <cpu/iommu.h>		/* #610: whose id a function sends as */
+#include <cpu/iommu.h>		/* #610: a device's reserved memory */
+#include <cpu/iommu_group.h>	/* #1179: what is one device to an engine */
+#include <vm/vm_kern.h>		/* #1179: two pages to ask it with */
 #include <cpu/pmc.h>		/* #804 */
 #include <thread/fpu_stress.h>	/* #408: -F, vector state across preemption */
 #include <thread/state_test.h>	/* #408: the thread state flavour dispatch */
@@ -429,30 +431,41 @@ current_stack_selftest(void)
 
 #if	UROS_DEVELOPMENT
 /*
- * #610: the functions of this machine whose requests carry an id that is not
- * their own alone -- behind a conventional PCI bridge, or by the IVRS's alias
- * entries -- are refused a domain and a remapped message, asked of each.
+ * #1179: the functions of this machine that are one device to an engine, asked
+ * for what their claims and their drivers ask, a page of this check's granted to
+ * two of each group.  They are left as drivers that have gone leave them.
  * Nothing is said where there are none, or where nothing is translated.
  */
 static void
-shared_id_check(void)
+group_check(void)
 {
-	uint16_t	first = 0, as = 0;
-	unsigned	wrong = 0, n = iommu_shared_id_check(0, &first, &as, &wrong);
+	vm_offset_t	page = 0;
+	uint64_t	pa[2];
+	unsigned	tried = 0, functions = 0;
+	uint16_t	first = 0;
+	const char	*wrong;
 
-	if (n == 0)
+	if (iommu_groups()->n == 0 || !iommu_can_isolate())
 		return;
-	printf("startup: iommu: %u function(s) share the id their requests "
-	       "carry, %02x:%02x.%u the first, sending as %02x:%02x.%u: %s "
-	       "(#610)\n", n, (unsigned) (first >> 8),
-	       (unsigned) ((first >> 3) & 0x1f), (unsigned) (first & 7),
-	       (unsigned) (as >> 8), (unsigned) ((as >> 3) & 0x1f),
-	       (unsigned) (as & 7),
-	       wrong != 0 ? "WRONG, one was given a domain or a remapped "
-			    "message, and its requests go through another's" :
-	       iommu_interrupts_remapped()
-	       ? "each refused a domain and a remapped message"
-	       : "each refused a domain");
+	if (kmem_alloc(kernel_map, &page, 2 * PAGE_SIZE) != KERN_SUCCESS) {
+		printf("startup: iommu: no two pages to ask the groups with -- "
+		       "WRONG (#1179)\n");
+		return;
+	}
+	pa[0] = pmap_extract(pmap_kernel(), page);
+	pa[1] = pmap_extract(pmap_kernel(), page + PAGE_SIZE);
+	wrong = iommu_groups_tried(0, pa, &tried, &functions, &first);
+	if (tried != 0)
+		printf("startup: iommu: %u group(s) of %u functions in all, "
+		       "%02x:%02x.%u%s: %s%s (#1179)\n", tried, functions,
+		       (unsigned) (first >> 8), (unsigned) ((first >> 3) & 0x1f),
+		       (unsigned) (first & 7),
+		       wrong != 0 ? "'s" : "'s the first",
+		       wrong != 0 ? "WRONG, " : "each group was closed as one, "
+		       "given one domain, and let go of -- PASS",
+		       wrong != 0 ? wrong : "");
+	if (wrong == 0)			/* or an engine may reach it still */
+		kmem_free(kernel_map, page, 2 * PAGE_SIZE);
 }
 
 /* A fifth of a second: some twelve frames of a screen, read out of memory. */
@@ -842,13 +855,13 @@ machine_processors_ready(void)
 		tick_hold_test();
 
 		/*
-		 * #610: a function whose requests carry an id that is not its
-		 * own alone is refused a domain and a remapped message, on a
-		 * machine that translates and has one.  Here because a domain's
-		 * lock is a mutex, and before bootstrap because no driver holds
-		 * a message's slot yet.
+		 * #1179: the functions whose requests carry an id in common are
+		 * closed as one, given one domain and let go of, on a machine
+		 * that translates and has some.  Here because a domain's lock is
+		 * a mutex, and before bootstrap because no driver holds one of
+		 * them, or a message's slot, yet.
 		 */
-		shared_id_check();
+		group_check();
 
 		/*
 		 * #610: and a device that firmware reserves memory for goes on

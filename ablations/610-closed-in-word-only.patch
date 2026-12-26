@@ -5,15 +5,14 @@ Run: --iommu amd --edu --entry 70 600 -smp 4
 Expect: edu_probe@[0-9a-f:.]+: WRONG -- before its first buffer the device was told to read memory at 0x100000, and nothing refused it
 
 diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu.c b/uros/src/mach_kernel/x86_64/cpu/iommu.c
-index 067315e14..1a88f82ef 100644
+index 38816f579..cac1db60d 100644
 --- a/uros/src/mach_kernel/x86_64/cpu/iommu.c
 +++ b/uros/src/mach_kernel/x86_64/cpu/iommu.c
-@@ -5288,8 +5288,7 @@ enum iommu_closed iommu_device_close(uint16_t bdf)
+@@ -5543,7 +5543,7 @@ enum iommu_closed iommu_device_close(uint16_t bdf)
  			s = domain_open(bdf, 0);
  			if (s != 0 && domain_rest(s))
  				ok = IOMMU_CLOSED;
--		} else if (found_vendor == IOMMU_INTEL ? iommu_vtd_detach(bdf)
--						       : iommu_amd_detach(bdf)) {
+-		} else if (engines_detach(ids, n)) {
 +		} else {
  			ok = IOMMU_CLOSED;
  		}

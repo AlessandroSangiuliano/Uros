@@ -1,0 +1,29 @@
+Kind: ablation
+Issue: #1179
+Takes out: the climb past the first bridge that puts an id in place -- one behind another leaves out the id that the further one gives
+Run: --entry 0 300 -smp 1
+Expect: UrMach x86-64: [0-9]+ questions of what is one device to an engine, [1-9][0-9]* wrong — WRONG
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu_group.c b/uros/src/mach_kernel/x86_64/cpu/iommu_group.c
+index 5a94a6b2f..fb78be987 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/iommu_group.c
++++ b/uros/src/mach_kernel/x86_64/cpu/iommu_group.c
+@@ -84,11 +84,13 @@ link_what_it_sends(struct iommu_groups *g, const struct pci_above *above,
+ 		   const struct iommu_scope *sc, unsigned n, uint16_t id)
+ {
+ 	for (unsigned bus = id >> 8; above[bus].kind != PCI_ABOVE_NONE;
+-	     bus = above[bus].bridge >> 8)
+-		if (above[bus].kind == PCI_ABOVE_BRIDGE)
+-			link(g, id, above[bus].bridge);
+-		else if (above[bus].kind == PCI_ABOVE_PCIE_TO_PCI)
+-			link(g, id, (uint16_t)(bus << 8));
++	     bus = above[bus].bridge >> 8) {
++		if (above[bus].kind == PCI_ABOVE_PORT)
++			continue;
++		link(g, id, above[bus].kind == PCI_ABOVE_BRIDGE
++			    ? above[bus].bridge : (uint16_t)(bus << 8));
++		break;
++	}
+ 
+ 	for (unsigned i = 0; i < n; i++)
+ 		if (renames(&sc[i], id))

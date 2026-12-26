@@ -581,13 +581,13 @@ int iommu_unit_for(uint16_t segment, uint8_t bus, uint8_t dev, uint8_t func);
  * function of the bus behind it (<cpu/pci_tree.h>), and the IVRS names others
  * (iommu_scope.aliased).
  *
- * 🔴 SUCH A FUNCTION IS GIVEN NO DOMAIN AND NO REMAPPED MESSAGE, and its grants
- * are refused, as an uncovered one's are.  An engine finds a domain by the id a
- * request carries: under the function's own numbers its DMA went on passing
- * through, to the physical address its IOVA happened to be, and
- * iommu_domain_confined() said yes of it.  All that share an id can only be
- * put in one domain together (VT-d Rev 5.20 §3.12.1), which this kernel's
- * domains, one device each, cannot say.
+ * 🔴 AN ENGINE FINDS A DOMAIN BY THE ID A REQUEST CARRIES.  Under the function's
+ * own numbers alone its DMA would go on passing through, to the physical
+ * address its IOVA happened to be, with iommu_domain_confined() saying yes of
+ * it.  So all that share an id are one device to the calls below (#1179,
+ * <cpu/iommu_group.h>): one domain, that every id of them is given, and one
+ * remapped message's sender.  And where what shares it is not all known, a
+ * function is given no domain and no message, as an uncovered one is.
  */
 int iommu_shares_id(uint16_t bdf, uint16_t *as);
 
@@ -733,7 +733,9 @@ int iommu_interrupts_remapped(void);
  *
  * On Intel the entry also names who may use it (#598 point 2): the I/O APIC's
  * source-id from the DMAR for a pin, the function's bus/device/function for
- * a slot.  Answers zero, having written no source's words, when the source
+ * a slot -- or what is put in its place by a bridge above it, and then anything
+ * behind that bridge may use it (#1179).  Answers zero, having written no
+ * source's words, when the source
  * has no entry -- a pin past the map, an id wider than the entries carry
  * (eight bits, unless they were built for x2APIC ids: iommu_remaps_x2apic(),
  * #659), an I/O APIC no table names.
@@ -1160,7 +1162,7 @@ int iommu_fault_decode_check(unsigned *ran, unsigned *wrong,
  * #599: the per-device refusal count, asked about itself on a scratch table:
  * a table that is full counts a new device as unplaced rather than taking a
  * named one's slot, and a device refused twice counts two and keeps the last
- * address.
+ * address.  #1179: and so does a group, whichever of its ids was written down.
  */
 int iommu_fault_ledger_check(unsigned *ran, unsigned *wrong);
 
@@ -1247,6 +1249,13 @@ unsigned iommu_queue_exercise(unsigned unit, unsigned n);
  * it.  There is no attach call in this header, because an interface that lets a
  * caller attach and grant in two steps is an interface that will be half-done
  * somewhere.
+ *
+ * 🔴 #1179: AND FUNCTIONS THAT SHARE AN ID HAVE ONE DOMAIN, since no engine can
+ * tell them apart (<cpu/iommu_group.h>).  Each is named by its own numbers
+ * still, and what it was granted is written down as its own: a revoke takes
+ * that back, and the end of its claim all of it, and what the others were
+ * granted stays.  ⚠️ But each reaches what any of them was granted, so who may
+ * hold them is a question for the caller (device_md_dma_apart()).
  *
  * 🔴 #610: AND A CLAIM IS WHAT MOVES IT OFF PASS-THROUGH, iommu_device_close(),
  * and not the grant, which was: a driver that asked for no buffer had a device
@@ -1384,20 +1393,33 @@ int iommu_coverage_check(unsigned *ran, unsigned *wrong);
 int iommu_alias_check(unsigned *ran, unsigned *wrong);
 
 /*
- * #610: and this machine's own functions that share an id, each asked for a
- * domain and for a remapped message through `slot', which nothing may be using
- * yet, and refused both.  Answers how many there are, the first in *first and
- * the id it sends as in *as, and how many of the requests were granted.  None
- * where nothing is translated.  From a thread.
+ * #1179: two devices of a group in one domain, on a scratch one in each table
+ * format, no engine needed: what one was granted is taken back and what the
+ * other was stays, a buffer lent to both among it, by a revoke, by the end of
+ * one's claim, and where the flush is refused; and in an identity domain, where
+ * a page of both has one entry, with what each was let do.  Non-zero when every
+ * case is right.
  */
-unsigned iommu_shared_id_check(unsigned slot, uint16_t *first, uint16_t *as,
-			       unsigned *wrong);
+int iommu_shared_domain_check(unsigned *ran, unsigned *wrong);
 
 /*
- * #610: an attach whose invalidation fails, on an entry of the boot's own in
- * each format -- made when nothing fails, the entry that was there back and
- * forgotten when the invalidation fails once, back and said unsure when it
- * fails twice.  Non-zero when every case is right.
+ * #1179: and this machine's own groups, where it translates: each asked for what
+ * the claims and the drivers of two of its functions ask, a page of `pa' granted
+ * to each, and for a message through `slot', which nothing may be using yet.
+ * Answers what went wrong, or zero, with *first the name of the group it was of;
+ * and how many groups were tried, of how many functions in all, *first then the
+ * first one's.  From a thread, before any driver.
+ */
+const char *iommu_groups_tried(unsigned slot, const uint64_t pa[2],
+			       unsigned *tried, unsigned *functions,
+			       uint16_t *first);
+
+/*
+ * #610: an attach whose invalidation fails, on entries of the boot's own in
+ * each format -- made when nothing fails, what was there back and forgotten
+ * when the invalidation fails once, back and said unsure when it fails twice.
+ * #1179: of a device of three ids, whose entries are alike each time; and where
+ * they were not alike before, none written.  Non-zero when every case is right.
  */
 int iommu_attach_undo_check(unsigned *ran, unsigned *wrong);
 
@@ -1491,8 +1513,8 @@ int iommu_domain_identity(uint16_t bdf);
  * #610: this device has been claimed: from here on it reaches its reserved
  * memory and what it is granted, and nothing else.
  *
- * LEFT_OPEN where nothing here polices it by itself: translation was not asked
- * for, no engine covers it, it sends an id that is not its own alone, or no
+ * LEFT_OPEN where nothing here polices it: translation was not asked for, no
+ * engine covers an id it sends under, what shares one is not all known, or no
  * domain can hold its reserved memory.  It reaches whatever address it is
  * given, as it did, and its grants are refused (iommu_domain_confined()).
  * CLOSE_FAILED where it should be closed and is not for certain -- an engine did
@@ -1503,6 +1525,9 @@ int iommu_domain_identity(uint16_t bdf);
  * given; its GRANTS, in the domain of a driver's; or NOTHING but its reserved
  * memory -- claimed and granted nothing yet, or its last claim over -- which is
  * read in the entry its engine reads, and not in a record.
+ *
+ * #1179: of a function that shares its id, both are of all that do: a claim of
+ * one closes them, and one reaches what any of them was granted.
  */
 enum iommu_closed {
 	IOMMU_CLOSE_FAILED,
@@ -1526,6 +1551,10 @@ enum iommu_reach iommu_device_reach(uint16_t bdf);
  * flushed, and its next grant finds it there.  Where a grant could not be taken
  * back it is blocked like any other, its reserved memory with the rest, and
  * that is said.
+ *
+ * #1179: and where a driver has another that shares its id, that one's domain
+ * stays, with what it was granted, and this one's grants alone go.  ⚠️ It
+ * reaches those of the other then: who lets it go keeps it from sending.
  *
  * 🔴 BLOCKED AND NOT PASS-THROUGH.  The caller is a revocation: something has
  * just decided this driver may no longer drive this device.  Restoring the
@@ -1583,7 +1612,8 @@ int iommu_revoke(uint16_t bdf, uint64_t pa, uint64_t size);
 int iommu_grant_stands(uint64_t pa, uint64_t size);
 
 /*
- * Whether a device is in a domain of a driver's.
+ * Whether a device is in a domain of its driver's: one that shares its id with
+ * another may have none while that has (#1179).
  *
  * 🔑 "No" IS the answer for most devices, and it does not say what the device
  * reaches: one nobody has claimed passes through, and one claimed and granted
@@ -1609,7 +1639,7 @@ unsigned iommu_domain_count(void);
  * #610: the reserved memory of this machine's own devices, for the check a
  * development kernel makes of it.  iommu_region_device() answers with each
  * function that a region it must reach names by itself, one a call from *at =
- * 0 on, where it is there and is policed alone, and with whether a domain can
+ * 0 on, where it is there and an engine polices it, and with whether a domain can
  * hold its regions -- until half the domains there can be are taken, since one
  * asked keeps its own, and then with no more.  iommu_region_pages()
  * answers how many pages its regions are, and in *held how many of them the
@@ -1668,6 +1698,9 @@ unsigned iommu_fault_report_now(void);
  * `undrained' is how many of `recorded' this call had to drain -- refusals
  * nothing had read out of the engines by the time the driver asked.  It never
  * prints.
+ *
+ * #1179: of a device that shares its id, the refusals of all that do: whose one
+ * was, no engine says.
  */
 struct iommu_fault_answer {
 	uint64_t	recorded;

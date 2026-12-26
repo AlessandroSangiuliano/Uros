@@ -5,17 +5,16 @@ Run: --entry 0 300 -smp 1
 Expect: questions of which ids pass through, [1-9][0-9]* wrong — WRONG
 
 diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu.c b/uros/src/mach_kernel/x86_64/cpu/iommu.c
-index 067315e14..681a13220 100644
+index 38816f579..f08e86978 100644
 --- a/uros/src/mach_kernel/x86_64/cpu/iommu.c
 +++ b/uros/src/mach_kernel/x86_64/cpu/iommu.c
-@@ -506,8 +506,8 @@ static unsigned ids_fill(uint8_t *ids, pci_tree_read_fn read, void *arg,
- 			     & 0xFFFFu) == 0xFFFFu)
- 				continue;
- 			id_mark(ids, bdf);
--			if (shares_id_in(sc, n, above, bdf, &as))
--				id_mark(ids, as);
-+			(void)as;
-+			(void)above;
- 		}
+@@ -502,8 +502,7 @@ static unsigned ids_fill(uint8_t *ids, pci_tree_read_fn read, void *arg,
+ 			     & 0xFFFFu) != 0xFFFFu)
+ 				id_mark(ids, (bus << 8) | fn);
  	}
+-	for (unsigned i = 0; i < g->n; i++)
+-		id_mark(ids, g->id[i]);
++	(void)g;
  
+ 	for (unsigned i = 0; i < n; i++) {
+ 		const struct iommu_scope *s = &sc[i];

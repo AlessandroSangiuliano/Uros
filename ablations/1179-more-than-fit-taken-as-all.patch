@@ -1,0 +1,19 @@
+Kind: ablation
+Issue: #1179
+Takes out: the refusal of a group that is not all known -- where there are more ids than there is room for, those written down are given a domain, and one left out is a way round it
+Run: --entry 0 300 -smp 1
+Expect: UrMach x86-64: [0-9]+ questions of what is one device to an engine, [1-9][0-9]* wrong — WRONG
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu_group.c b/uros/src/mach_kernel/x86_64/cpu/iommu_group.c
+index 5a94a6b2f..d8b2f8292 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/iommu_group.c
++++ b/uros/src/mach_kernel/x86_64/cpu/iommu_group.c
+@@ -182,7 +182,7 @@ iommu_groups_ids(const struct iommu_groups *g, const uint16_t *id,
+ 	while (first + n < g->n && g->group[first + n] == g->group[at])
+ 		n++;
+ 	*ids = &g->id[first];
+-	return g->more ? 0 : n;
++	return n;
+ }
+ 
+ /*

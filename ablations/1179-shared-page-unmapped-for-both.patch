@@ -1,0 +1,21 @@
+Kind: ablation
+Issue: #1179
+Takes out: the look at what the grants that stand let a device do with a page, in a domain of physical addresses -- a page of two devices has one entry there, and goes with the first that lets go
+Run: --entry 0 300 -smp 1
+Expect: UrMach x86-64: [0-9]+ questions of two devices in one scratch domain, [1-9][0-9]* wrong — WRONG
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu.c b/uros/src/mach_kernel/x86_64/cpu/iommu.c
+index bbab56538..82ff64dd0 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/iommu.c
++++ b/uros/src/mach_kernel/x86_64/cpu/iommu.c
+@@ -5014,7 +5014,9 @@ static unsigned identity_access(const struct device_domain *s, uint64_t pa)
+ /* A page of an identity domain as those grants have it, and `more'. */
+ static int identity_set(struct device_domain *s, uint64_t pa, unsigned more)
+ {
+-	unsigned access = identity_access(s, pa) | more;
++	unsigned access = more;
++
++	(void)identity_access;
+ 
+ 	if (access == 0)
+ 		return domain_unmap(&s->domain, pa, 4096u);

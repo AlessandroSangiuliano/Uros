@@ -197,9 +197,11 @@ Holding the port is not enough to reach a device:
 - Where an IOMMU translates (x86-64 with `-I`), a device is closed by its
   claim: from then on it reaches the buffers it is given, the memory firmware
   reserves for it, and nothing else (#610). A device that no engine can confine
-  by itself is claimed as well, its buffers are refused, and the kernel says
-  that it is NOT CONFINED. `device_dma_faults()` answers which of the three it
-  is.
+  is claimed as well, its buffers are refused, and the kernel says that it is
+  NOT CONFINED. `device_dma_faults()` answers which of the three it is.
+- Devices that an engine cannot tell apart, as those behind one PCI bridge, have
+  one domain: each reaches the buffers given to any of them, and they have one
+  holder, or two whose capabilities both allow it (#1179).
 - A claim ends when the capability it rests on is revoked, by hand or by its
   deadline, and when its task dies. Its interrupts, the mappings of its
   registers (#745) and its DMA domain, with every buffer in it, end with it.

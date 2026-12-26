@@ -5,15 +5,16 @@ Run: --entry 0 300 -smp 1
 Expect: grants taken back from scratch domains, 2 wrong — WRONG
 
 diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu.c b/uros/src/mach_kernel/x86_64/cpu/iommu.c
-index 680d9d9a7..3afed8146 100644
+index 38816f579..8e919ec40 100644
 --- a/uros/src/mach_kernel/x86_64/cpu/iommu.c
 +++ b/uros/src/mach_kernel/x86_64/cpu/iommu.c
-@@ -4121,7 +4121,7 @@ static int grant_take_back(struct device_domain *s,
- 	if (g->pages != 0)
- 		return identity_unmap(s, g->pages, (unsigned)(g->size / 4096u));
+@@ -5041,7 +5041,8 @@ static int grant_take_back(struct device_domain *s,
+ 	int ok = 1;
  
--	return domain_unmap(&s->domain, g->iova, g->size);
-+	return iommu_domain_map(&s->domain, g->iova, g->pa, g->size, 0, 0);
- }
+ 	if (!s->identity && g->pages == 0)
+-		return domain_unmap(&s->domain, g->iova, g->size);
++		return iommu_domain_map(&s->domain, g->iova, g->pa, g->size, 0,
++					0);
  
- /*
+ 	for (uint64_t k = 0; k < g->size / 4096u; k++)
+ 		if (!identity_set(s, grant_page(g, k), 0))

@@ -5,12 +5,12 @@ Run: --entry 0 300 -smp 1
 Expect: grants on scratch domains, their flush or their third page refused, [1-9][0-9]* wrong — WRONG, a grant that failed would leave a device reaching pages that are freed next
 
 diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu.c b/uros/src/mach_kernel/x86_64/cpu/iommu.c
-index 680d9d9a7..bfb664963 100644
+index 38816f579..79e60d313 100644
 --- a/uros/src/mach_kernel/x86_64/cpu/iommu.c
 +++ b/uros/src/mach_kernel/x86_64/cpu/iommu.c
-@@ -4146,8 +4146,6 @@ static int grant_undo(struct device_domain *s, uint64_t pa, uint64_t iova,
- 	const struct iommu_granted g = { pa, iova, size, pages };
- 	int ok = grant_take_back(s, &g);
+@@ -5069,8 +5069,6 @@ static int grant_undo(struct device_domain *s, const struct iommu_granted *g)
+ {
+ 	int ok = grant_take_back(s, g);
  
 -	if (!domain_flush(&s->domain))
 -		ok = 0;
