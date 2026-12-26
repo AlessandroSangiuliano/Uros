@@ -240,7 +240,7 @@ lookup_proc_server(mach_port_t *out)
 /* A signal's handler, as it stands (__uros_sigaction()). */
 static void (*sig_handler(int signo))(int)
 {
-    return __sig_actions[signo].sa_handler;
+    return __atomic_load_n(&__sig_actions[signo].sa_handler, __ATOMIC_SEQ_CST);
 }
 
 /*
@@ -766,10 +766,14 @@ __uros_sigaction(int signo, const void *act_, void *old_)
     if (act) {
         void (*h)(int) = act->handler;
 
-        memset(slot, 0, sizeof *slot);
-        slot->sa_handler = h;
-        slot->sa_flags   = (int)act->flags;
+        /*
+         * The handler last, and in one store: the signal thread reads it at
+         * any moment.  The whole slot was cleared first, and a signal that a
+         * program caught before and after found it at SIG_DFL between.
+         */
+        slot->sa_flags = (int)act->flags;
         memcpy(&slot->sa_mask, act->mask, sizeof act->mask);
+        __atomic_store_n(&slot->sa_handler, h, __ATOMIC_SEQ_CST);
         /*
          * #1169: a pending signal set to SIG_IGN, or to SIG_DFL when its
          * default is to ignore it, is dropped, blocked or not (POSIX's
