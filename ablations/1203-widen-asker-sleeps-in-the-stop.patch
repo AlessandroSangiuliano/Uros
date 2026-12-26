@@ -1,0 +1,93 @@
+Kind: widen
+Issue: #1203
+Holds open: the moment between the AST that a stop sets and the count that it raises, in thread_hold() and in thread_suspend() -- whoever asks naps there with the thread's mutex held until the thread that it stops has run, if that one could run: twenty times in thread_hold(), for the threads of act_test [61]'s, and forty in thread_suspend(), for act_test [7] and [8]
+Run: --entry 14 600 -smp 1
+Premise: thread_hold: \[widen\] a thread ran while the one that was stopping it slept
+Premise: thread_suspend: \[widen\] a thread ran while the one that was stopping it slept
+
+diff --git a/uros/src/mach_kernel/kern/thread_act.c b/uros/src/mach_kernel/kern/thread_act.c
+--- a/uros/src/mach_kernel/kern/thread_act.c
++++ b/uros/src/mach_kernel/kern/thread_act.c
+@@ -304,6 +304,58 @@ thread_terminate(
+ 	return(ret);
+ }
+ 
++/*
++ * 1203-widen: whoever stops a thread naps between the AST and the count until
++ * that thread has run, 10 ms a time and a hundred at most, if it could run at
++ * all -- twenty times of thread_hold()'s for a thread of act_test [61]'s, which
++ * have priority 28, and forty of thread_suspend()'s, whose targets that run are
++ * act_test [7]'s and [8]'s.
++ */
++static void
++w1203_between(
++	thread_t	target,
++	const char	*where,
++	int		*left)
++{
++	static const char	*said[2];
++	thread_t		self = current_thread();
++	time_value_t		was[2], now[2];
++	boolean_t		could, ran = FALSE;
++	spl_t			s;
++	int			n;
++
++	if (self == THREAD_NULL || target == self || *left <= 0)
++		return;
++	s = splsched();
++	thread_lock(target);
++	could = (target->state & (TH_RUN | TH_WAIT)) == TH_RUN;
++	thread_read_times(target, &was[0], &was[1]);
++	thread_unlock(target);
++	splx(s);
++	if (!could)
++		return;
++	--*left;
++	for (n = 0; n < 100 && !ran; n++) {
++		assert_wait((event_t) left, FALSE);
++		thread_set_timeout(hz / 100);
++		thread_block();
++		s = splsched();
++		thread_lock(target);
++		thread_read_times(target, &now[0], &now[1]);
++		thread_unlock(target);
++		splx(s);
++		ran = now[0].seconds != was[0].seconds ||
++		      now[0].microseconds != was[0].microseconds ||
++		      now[1].seconds != was[1].seconds ||
++		      now[1].microseconds != was[1].microseconds;
++	}
++	if (!ran || said[0] == where || said[1] == where)
++		return;
++	said[said[0] != 0] = where;
++	printf("%s: [widen] a thread ran while the one that was stopping it "
++	       "slept between the AST and the count (#1203)\n", where);
++}
++
+ /*
+  *	thread_hold:
+  *
+@@ -330,6 +382,11 @@ thread_hold(
+ 
+ 	if (first)
+ 		install_special_handler(thread);
++	if (first && current_thread()->priority == 28) {
++		static int	left = 20;	/* 1203-widen */
++
++		w1203_between(thread, "thread_hold", &left);
++	}
+ 	thread->suspend_count++;
+ 	if (first) {
+ #if	WAKER_TRACK
+@@ -371,6 +428,11 @@ thread_suspend(
+ 	first = thread->user_stop_count == 0 && thread->suspend_count == 0;
+ 	if (first)
+ 		install_special_handler(thread);	/* as thread_hold() */
++	if (first) {
++		static int	left = 40;	/* 1203-widen */
++
++		w1203_between(thread, "thread_suspend", &left);
++	}
+ 	if (thread->user_stop_count++ == 0)
+ 		thread->suspend_count++;
+ 	if (first) {
