@@ -1,0 +1,19 @@
+Kind: ablation
+Issue: #619
+Takes out: the machine's answer from the line that says whether devices are confined -- it says what the command line asks for, and a board with no engine is said to isolate
+Run: --entry 0 200 -smp 1
+Expect: FAILED: dma isolation is not what this board and this command line make it
+
+diff --git a/uros/src/mach_kernel/x86_64/boot/boot_c.c b/uros/src/mach_kernel/x86_64/boot/boot_c.c
+index 4dae4a133..b2dc5a616 100644
+--- a/uros/src/mach_kernel/x86_64/boot/boot_c.c
++++ b/uros/src/mach_kernel/x86_64/boot/boot_c.c
+@@ -7175,7 +7175,7 @@ static void scope_say(const struct iommu_scope *sc)
+  */
+ static void iommu_state_said(unsigned remapping, int asked, const char *why)
+ {
+-	const char *open = iommu_open_why();
++	const char *open = iommu_dma_wanted() ? 0 : iommu_open_why();
+ 
+ 	if (iommu_word_unknown())
+ 		kputs("UrMach x86-64: iommu= was given a word that is none of on,"

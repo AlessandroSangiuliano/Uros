@@ -1,0 +1,19 @@
+Kind: ablation
+Issue: #619
+Takes out: the stop at the end of a claim -- a device that no engine polices goes on with what it had been told, its driver's capability revoked, as before #619
+Run: --edu --entry 82 200 -smp 4
+Expect: dma_stop_test: \[2\] its driver's capability revoked with a page under way, in [0-9]+ ms \(0x0\): 4096 bytes came after that -- WRONG
+
+diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
+index 9e97cecf2..680ab3e5e 100644
+--- a/uros/src/mach_kernel/device/device_master.c
++++ b/uros/src/mach_kernel/device/device_master.c
+@@ -6230,7 +6230,7 @@ claim_end_finish(unsigned int i, natural_t bdf, task_t holder)
+ 	 * on with what it had been told: a disk asked for a megabyte wrote it,
+ 	 * whoever had been given the memory since.
+ 	 */
+-	if (device_unpoliced(bdf) || !device_md_dma_apart(bdf, bdf))
++	if (!device_md_dma_apart(bdf, bdf))
+ 		stopped = device_stop(bdf);
+ 
+ 	mutex_lock(&device_table_lock);

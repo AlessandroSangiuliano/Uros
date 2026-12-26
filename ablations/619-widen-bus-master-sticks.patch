@@ -1,0 +1,54 @@
+Kind: widen
+Issue: #619
+Holds open: nothing, but makes a device that cannot be stopped, as one whose bus mastering its maker wired on: the device of a driver that dies, unless a buffer was lent to it since the last one died -- which leaves out dma_stop_test's [3], whose page is the test's own
+Run: --edu --entry 82 200 -smp 4
+Premise: device: [0-9a-f]{2}:[0-9a-f]{2}\.[0-7] could not be stopped: its command register keeps the bit
+
+diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
+index 9e97cecf2..e052669f4 100644
+--- a/uros/src/mach_kernel/device/device_master.c
++++ b/uros/src/mach_kernel/device/device_master.c
+@@ -1191,11 +1191,16 @@ cfg_express_cap(natural_t bdf)
+  * whose maker wired it so, or a read has no answer still.  One that answers all
+  * ones is not there to do anything.  With no lock held: it may sleep.
+  */
++static int	widen_619_lent;		/* ablations/619-widen-bus-master-sticks.patch */
++static int	widen_619_sticks;
++
+ static int
+ device_stop(natural_t bdf)
+ {
+ 	unsigned int	cmd = cfg_dword(bdf, PCI_COMMAND), express, waited;
+ 
++	if (widen_619_sticks)
++		return 0;
+ 	if (cmd == ~0u)
+ 		return 1;
+ 	device_md_pci_write((unsigned)(bdf >> 8), (unsigned)((bdf >> 3) & 0x1F),
+@@ -5330,6 +5335,7 @@ dma_map_foreign_pages(
+ 				return KERN_RESOURCE_SHORTAGE;
+ 		for (k = 0; k < n; k++)
+ 			dma_addr[k] = paddr[k];
++		widen_619_lent = 1;
+ 		dma_ask_account(t0, t1, t2, t3, 0, n);
+ 		return KERN_SUCCESS;
+ 	}
+@@ -6621,6 +6627,10 @@ device_master_task_terminating(task_t task)
+ 		bdf = device_claim[i].bdf;
+ 		mutex_unlock(&device_table_lock);
+ 
++		if (mine && device_unpoliced(bdf)) {
++			widen_619_sticks = !widen_619_lent;
++			widen_619_lent = 0;
++		}
+ 		if (mine && device_unpoliced(bdf) && !device_stop(bdf)) {
+ 			mutex_lock(&device_table_lock);
+ 			regions_keep_locked(bdf);
+@@ -6710,6 +6720,7 @@ device_master_task_terminating(task_t task)
+ 		(void) mmio_mappings_withdraw(bdf, task);
+ 
+ 		claim_end_finish(i, bdf, task);			/* #610 */
++		widen_619_sticks = 0;
+ 	}
+ }
+ 

@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #619
+Takes out: isolation as what a boot does by itself -- devices are confined only where iommu= says on or dma, as they were only where -I did
+Run: --iommu intel --entry 0 200 -smp 1
+Expect: FAILED: dma isolation is not what this board and this command line make it
+Note: the boot itself passes: the drivers work as well without isolation, which is why run-x86_64.sh asks every boot
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu.c b/uros/src/mach_kernel/x86_64/cpu/iommu.c
+index 362bcaf96..a07a5540e 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/iommu.c
++++ b/uros/src/mach_kernel/x86_64/cpu/iommu.c
+@@ -445,7 +445,7 @@ static unsigned iommu_taken_back(const char *line)
+ 
+ int iommu_dma_wanted(void)
+ {
+-	return (iommu_taken_back(mb2_cmdline()) & TAKES_DMA) == 0;
++	return boot_word("iommu", "on") == 1 || boot_word("iommu", "dma") == 1;
+ }
+ 
+ int iommu_interrupts_wanted(void)

@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #619
+Over: 619-widen-claims-end-late.patch
+Takes out: the stop before a dead driver's buffers go back -- where no engine polices its device that is left to the end of the claim, after them, and the device writes in pages that are another task's by then
+Run: --edu --entry 82 200 -smp 4
+Expect: dma_stop_test: \[4\] its driver dead with a page of its own under way, at 0x[0-9a-f]+, and the page this task's after [0-9]+ ms: 4096 bytes of what it wrote there changed -- WRONG
+
+diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
+index ed5d5d2d5..ede9c4329 100644
+--- a/uros/src/mach_kernel/device/device_master.c
++++ b/uros/src/mach_kernel/device/device_master.c
+@@ -6621,7 +6621,7 @@ device_master_task_terminating(task_t task)
+ 		bdf = device_claim[i].bdf;
+ 		mutex_unlock(&device_table_lock);
+ 
+-		if (mine && device_unpoliced(bdf) && !device_stop(bdf)) {
++		if (0 && mine && device_unpoliced(bdf) && !device_stop(bdf)) {
+ 			mutex_lock(&device_table_lock);
+ 			regions_keep_locked(bdf);
+ 			mutex_unlock(&device_table_lock);

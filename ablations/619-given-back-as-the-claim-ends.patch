@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #619
+Over: 619-widen-stopped-late.patch
+Takes out: the wait for the end of a claim that is under way, in the giving back of a buffer of its device -- a driver that dies as its capability is being revoked has no claim to stop the device by, and its page goes to another task with the device still writing it
+Run: --edu --entry 82 200 -smp 4
+Expect: dma_stop_test: \[5\] its driver dead, its capability being revoked, with a page of its own under way, at 0x[0-9a-f]+, and the page this task's after [0-9]+ ms: 4096 bytes of what it wrote there changed -- WRONG
+
+diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
+index 952f085ea..ff9c767ea 100644
+--- a/uros/src/mach_kernel/device/device_master.c
++++ b/uros/src/mach_kernel/device/device_master.c
+@@ -2500,7 +2500,7 @@ dma_region_drop(vm_offset_t kva, task_t owner, vm_size_t size, natural_t bdf,
+ 	 */
+ 	for (i = 0; i < DEVICE_MAX_DMA_REGIONS; i++)
+ 		if (dma_region[i].kva == kva) {
+-			if (device_unpoliced(dma_region[i].own_bdf))
++			if (0 && device_unpoliced(dma_region[i].own_bdf))
+ 				claim_wait_locked(dma_region[i].own_bdf);
+ 			break;
+ 		}
