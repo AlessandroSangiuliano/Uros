@@ -5,7 +5,6 @@ Run: --entry 35 600 -smp 4
 Premise: none -- its hold is on the path every time the test drives it, and nothing a boot does can skip it: the test's own lines, which the harness asks for, say the path was driven
 
 diff --git a/uros/src/mach_kernel/x86_64/cpu/census_test.c b/uros/src/mach_kernel/x86_64/cpu/census_test.c
-index d41289c1a..6f253564c 100644
 --- a/uros/src/mach_kernel/x86_64/cpu/census_test.c
 +++ b/uros/src/mach_kernel/x86_64/cpu/census_test.c
 @@ -46,6 +46,8 @@
@@ -40,10 +39,9 @@ index d41289c1a..6f253564c 100644
  	census_test_release();
  
 diff --git a/uros/src/mach_kernel/x86_64/cpu/quiet_census.c b/uros/src/mach_kernel/x86_64/cpu/quiet_census.c
-index 1debdc5d7..69fe2e4da 100644
 --- a/uros/src/mach_kernel/x86_64/cpu/quiet_census.c
 +++ b/uros/src/mach_kernel/x86_64/cpu/quiet_census.c
-@@ -268,6 +268,8 @@ census_state(int state)
+@@ -308,6 +308,8 @@ census_state(int state)
   */
  static unsigned int	census_unreadable;	/* pointers skipped, since boot */
  
@@ -52,8 +50,8 @@ index 1debdc5d7..69fe2e4da 100644
  static boolean_t
  census_readable(const void *p, size_t len)
  {
-@@ -412,6 +414,13 @@ census_threads(void)
- 		thread_act_t	ta;
+@@ -451,6 +453,13 @@ census_threads(void)
+ 		pcb_t		pcb;
  		event_t		ev;
  
 +		/*

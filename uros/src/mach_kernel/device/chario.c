@@ -798,7 +798,6 @@ ttydrain(
 			thread_sleep_simple_lock((event_t) &iorq,
 						 simple_lock_addr(tp->t_lock), TRUE);
 			if ((self = current_thread())->wait_result == THREAD_INTERRUPTED &&
-			    self->top_act &&
 			    self->top_act->handlers) {
 				act_execute_returnhandlers();
 			}

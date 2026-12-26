@@ -568,6 +568,43 @@ pset_add_processor(
 	quantum_set(pset);
 }
 
+#if	MACH_HOST
+processor_set_t
+pset_lock_two(
+	processor_set_t	from,
+	processor_set_t	to)
+{
+	for (;;) {
+		if (from < to)
+			pset_lock(from);
+		pset_lock(to);
+		if (from > to)
+			pset_lock(from);
+
+		if (to->active)
+			return to;
+
+		/*
+		 * #787: the default set may be the one it is leaving, whose
+		 * mutex, locked twice, would be held for good, and with it
+		 * every thread and task creation.
+		 */
+		pset_unlock_two(from, to);
+		to = &default_pset;
+	}
+}
+
+void
+pset_unlock_two(
+	processor_set_t	from,
+	processor_set_t	to)
+{
+	pset_unlock(to);
+	if (from != to)
+		pset_unlock(from);
+}
+#endif	/* MACH_HOST */
+
 /*
  *	pset_remove_task() removes a task from a processor_set.
  *	Caller must hold locks on pset and task.  Pset reference count
@@ -981,55 +1018,52 @@ processor_set_destroy(
 
 
 	/*
-	 *	Now reassign everything in this set to the default set.
+	 *	Now reassign everything in this set to the default set.  Nothing
+	 *	is locked while a task or a thread is frozen and moved: whoever
+	 *	is moving it already needs this set's lock to finish (#787
+	 *	section 12, #1073), and may have moved it by then.
 	 */
 
 	if (pset->task_count > 0) {
 	    list = &pset->tasks;
 	    while (!queue_empty(list)) {
-		elem = queue_first(list);
-		task_reference((task_t) elem);
+		task_t		task = (task_t) queue_first(list);
+
+		task_reference(task);
 		pset_unlock(pset);
-		task_assign((task_t) elem, &default_pset, FALSE);
-		task_deallocate((task_t) elem);
+		task_freeze(task);
+		if (task->processor_set == pset)
+			(void) task_move(task, &default_pset);
+		task_unfreeze(task);
+		task_deallocate(task);
 		pset_lock(pset);
 	    }
 	}
 
 	if (pset->thread_count > 0) {
-	    list = &pset->threads;
-	    while (!queue_empty(list)) {
-		thread_t	thread;
-		thread_act_t	thr_act;
+	    thread_t	thread;
 
-		elem = queue_first(list);
-		thread = (thread_t)elem;
+	    list = &pset->threads;
+	    thread = (thread_t) queue_first(list);
+	    while (!queue_end(list, (queue_entry_t) thread)) {
 		/*
-		 * Get top activation of thread safely.
+		 *	One whose last reference has gone is on its way out of
+		 *	the set by itself, and the set stays until it is
+		 *	(thread_free()).
 		 */
-		thr_act = thread_lock_act(thread);
-		/*
-		 * Inline thread_assign() here to avoid silly double
-		 * locking.
-		 */
-		thread_freeze(thread);
-		/*
-		 * #787 section 12: let go of the set's lock before
-		 * thread_doassign(), which takes it itself -- the set being
-		 * destroyed is the thread's own, so without this it locked the
-		 * set's mutex a second time and slept for good holding it, the
-		 * self-deadlock of #486 and section 9.  The task loop above
-		 * drops the lock before task_assign() for the same reason; this
-		 * loop did not, which the "double locking" comment got backwards.
-		 * thread_doassign() is entered with the activation locked, as it
-		 * expects, and gives every thread lock back before it returns.
-		 */
+		if (!thread_ref_try(thread)) {
+			thread = (thread_t) queue_next(&thread->pset_threads);
+			continue;
+		}
 		pset_unlock(pset);
-		thread_doassign(thread, &default_pset, TRUE);
-		/*
-		 * All thread-related locks released at this point.
-		 */
+		thread_freeze(thread);
+		if (thread->processor_set == pset)
+			(void) thread_doassign(thread, &default_pset, TRUE);
+		else
+			thread_unfreeze(thread);
+		thread_deallocate(thread);
 		pset_lock(pset);
+		thread = (thread_t) queue_first(list);
 	    }
 	}
 	
@@ -1516,21 +1550,15 @@ processor_set_things(
 	    case THING_THREAD: {
 		thread_act_t *thr_acts = (thread_act_t *) addr;
 		thread_t thread;
-		thread_act_t thr_act;
 	    	queue_head_t *list;
 
 		list = &pset->threads;
 	    	thread = (thread_t) queue_first(list);
 		i = 0;
 	    	while (i < actual && !queue_end(list, (queue_entry_t)thread)) {
-		  	thr_act = thread_lock_act(thread);
-			if (thr_act && thr_act->ref_count > 0) {
-				/* take ref for convert_act_to_port */
-				act_locked_act_reference(thr_act);
-				thr_acts[i] = thr_act;
-				i++;
-			}
-			thread_unlock_act(thread);
+			/* take ref for convert_act_to_port */
+			if (thread_ref_try(thread))
+				thr_acts[i++] = thread->top_act;
 			thread = (thread_t) queue_next(&thread->pset_threads);
 		}
 		if (i < actual) {
@@ -1571,12 +1599,6 @@ processor_set_things(
 				    }
 
 				    case THING_THREAD: {
-					/*
-					 * #787: activations, each with the
-					 * reference act_locked_act_reference()
-					 * took above; thread_deallocate() dropped
-					 * a thread's reference on them instead.
-					 */
 					thread_act_t *thr_acts =
 					    (thread_act_t *) addr;
 

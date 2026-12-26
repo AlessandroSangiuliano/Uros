@@ -158,42 +158,23 @@ preempt_turns_all(void)
  * weaker claim, it is a different one.  Two counters advancing means the
  * processor changed hands only if there was one processor to change.
  *
- * (The historical code knew: kern/thread.c binds inside kernel_thread() under
+ * (The historical code knew: kern/thread.c bound inside kernel_thread() under
  * PARAGON860, for exactly this reason.)
  *
- * Everything else here mirrors kernel_thread() deliberately, including the
- * order of act_deallocate() and thread_resume(): this is that function with
- * one call inserted, not a second way of making a kernel thread.
+ * kernel_thread_start() binds it under the lock that puts it on a queue, and
+ * is what kernel_thread() starts its own with (#1073).
  */
 static thread_t
 preempt_thread_bound(void (*fn)(void), processor_t target)
 {
 	thread_t	th;
-	thread_act_t	act;
-	spl_t		s;
 
 	if (thread_create_at(kernel_task, &th, fn) != KERN_SUCCESS)
 		return THREAD_NULL;
 
 	thread_swappable(th->top_act, FALSE);
 
-	s = splsched();
-	thread_lock(th);
-
-	act = th->top_act;
-	th->max_priority = BASEPRI_SYSTEM;
-	th->priority = BASEPRI_SYSTEM;
-	th->sched_pri = BASEPRI_SYSTEM;
-
-	thread_bind_locked(th, target);
-
-	th->state |= TH_RUN;
-	thread_setrun(th, TRUE, TAIL_Q);
-	thread_unlock(th);
-	splx(s);
-
-	act_deallocate(act);
-	thread_resume(act);
+	kernel_thread_start(th, BASEPRI_SYSTEM, target);
 
 	return th;
 }

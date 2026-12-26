@@ -994,6 +994,10 @@ must_report 'timer_ref_test: starting' 'timer_ref_test: \(PASS\|WRONG\|NOT ASKED
 	'Every wait is bounded by the clock'"'"'s ticks and the verdict is printed either way; a run that stops after the start line has stopped in a wait for a sleeper, its timer or the reaper that the ticks did not end (#787).'
 must_report 'pset_test: starting' 'pset_test: \(PASS\|WRONG\|NOT ASKED\)' \
 	'Each of the two set calls is bounded by the clock'"'"'s ticks and the verdict is printed either way; a run that stops after the start line has a call asleep on the activation lock it holds, and the set'"'"'s lock with it (#787).'
+must_report 'kthread_test: starting' 'kthread_test: \(PASS\|WRONG\|NOT ASKED\)' \
+	'Every wait is bounded by the clock'"'"'s ticks and the verdict is printed either way; a run that stops after the start line has a thread made in the memory of one that ended faulting as the first one'"'"'s creator resumes it (#1073).'
+must_report 'assign_test: starting' 'assign_test: \(PASS\|WRONG\|NOT ASKED\)' \
+	'Each call is made by a thread of its own and waited for five seconds at most, so the verdict is printed either way; a run that stops after the start line has faulted on a thread that ended, or on the link of one, as its set changed (#1073).'
 must_report 'rr_resume_test: starting' 'rr_resume_test: \(PASS\|WRONG\|NOT ASKED\)' \
 	'Every wait is bounded by the clock'"'"'s ticks and the threads stop on a flag this one sets, so the verdict is printed either way; a run that stops after the start line has two round-robin threads that never let this one run again (#787).'
 must_report 'turn_test: starting' 'turn_test: \(PASS\|WRONG\|NOT ASKED\)' \

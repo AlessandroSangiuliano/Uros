@@ -553,8 +553,8 @@ arm_one_terminate_in_exception(void)
 	 *      before the call returns.  A question from here on converts the
 	 *      name to no activation, and thread_suspend(THR_ACT_NULL) answers
 	 *      KERN_INVALID_ARGUMENT (thread_act.c:404).
-	 *   2. the activation is freed and its port destroyed with it
-	 *      (act_free, thread_act.c:1205 -> ipc_tt.c:425), by whichever
+	 *   2. the thread is freed and its port destroyed with it
+	 *      (thread_free(), act_teardown(), ipc_thr_act_terminate()), by whichever
 	 *      thread drops the last reference to it.  Normally that is the
 	 *      reaper, once the killed thread has run its own end -- which may
 	 *      be before or after thread_terminate returns to user mode.  But
@@ -3240,7 +3240,7 @@ arm_fourteen_terminate_inside_traps(void)
  * ── Arm fifty-four: create threads in a task as it is terminated (#935) ──
  *
  * thread_create() on another task runs thread_create_in() against THAT task,
- * which checks its active flag last, after it has attached the new thread to
+ * which checked its active flag last, after it had attached the new thread to
  * the activation.  A task_terminate() that wins the race clears the flag, the
  * create fails, and two things broke: the activation was left pointing at the
  * thread it then freed, so the caller's thread_terminate() wrote through freed
@@ -3303,9 +3303,9 @@ arm54_creator(void *arg)
 
 		/*
 		 * KERN_FAILURE comes from one place only: thread_create_in()
-		 * finding the task inactive after it had attached the thread,
-		 * the late failure (#935).  act_create() refuses a task
-		 * already gone with KERN_INVALID_ARGUMENT.
+		 * finding the task inactive with the thread already made, the
+		 * late failure (#935).  A task already gone is none by the time
+		 * it gets there, and refused with KERN_INVALID_ARGUMENT.
 		 */
 		if (kr == KERN_FAILURE)
 			arm54_late++;
@@ -4712,9 +4712,9 @@ arm_fifty_eight_task_name(void)
  * zero user_stack was asked of by an assert.  The kernel refuses now, with
  * KERN_NOT_SUPPORTED, before it looks at what it is given, and both calls
  * here must be told that: the first offers what OSF wanted, a receive right
- * and a stack, the second a zero stack.  If the first makes one all the same
- * -- the ablation that puts the old body back -- thread_policy() is asked of
- * it, and must refuse an activation with no thread rather than read it.
+ * and a stack, the second a zero stack.  Since #1073 an activation is a part of
+ * its thread and none is made without: a call that makes something all the
+ * same has made a thread, and what thread_policy() answers of it says so.
  * Returns 1 when refused, 0 when not, -1 when it could not be asked.
  */
 static int
@@ -4741,8 +4741,8 @@ arm_twenty_no_empty_activation(void)
 		krp = thread_policy(act, POLICY_TIMESHARE, (integer_t *) &ts,
 				    POLICY_TIMESHARE_BASE_COUNT, FALSE);
 		printf("act_test: [20] thread_activation_create() made an "
-		       "activation with no thread, and thread_policy() on it "
-		       "answered 0x%x — WRONG, it makes none (#783)\n", krp);
+		       "activation, and thread_policy() on it answered 0x%x — "
+		       "WRONG, it makes none (#783)\n", krp);
 		(void) mach_port_deallocate(mach_task_self(), act);
 	}
 	kr0 = thread_activation_create(mach_task_self(), port, 0, 0, &act);

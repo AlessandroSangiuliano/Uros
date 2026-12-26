@@ -6,11 +6,10 @@ Run: --entry 65 300 -smp 1
 Expect: depress_ref_test: WRONG .* freed with its depression's callout
 
 diff --git a/uros/src/mach_kernel/kern/thread.c b/uros/src/mach_kernel/kern/thread.c
-index a44e8bc13..b51181731 100644
 --- a/uros/src/mach_kernel/kern/thread.c
 +++ b/uros/src/mach_kernel/kern/thread.c
-@@ -1771,7 +1771,6 @@ thread_deallocate(
- 	 * where a wait may block, as pset_lock() just after does.
+@@ -1793,7 +1793,6 @@ thread_free(
+ 	 * thread.  With nothing locked, for that run takes the thread's lock.
  	 */
  	(void) callout_drain(&thread->timer);
 -	(void) callout_drain(&thread->depress_timer);

@@ -155,12 +155,10 @@ static void
 ioapic_window_race_test_body(int me)
 {
 	thread_t	th;
-	thread_act_t	act;
 	processor_t	target = PROCESSOR_NULL;
 	uint32_t	first = ioapic_first_gsi();
 	unsigned	found = 0;
 	uint64_t	spins, wrong, theirs, overlap;
-	spl_t		s;
 
 	/* The two highest pins nobody has routed. */
 	for (unsigned i = ioapic_pin_count(); i > 0 && found < 2; i--) {
@@ -194,22 +192,9 @@ ioapic_window_race_test_body(int me)
 		       "thread (#599)\n");
 		return;
 	}
-	act = th->top_act;
-	thread_swappable(act, FALSE);
+	thread_swappable(th->top_act, FALSE);
 
-	s = splsched();
-	thread_lock(th);
-	th->max_priority = BASEPRI_SYSTEM;
-	th->priority = BASEPRI_SYSTEM;
-	th->sched_pri = BASEPRI_SYSTEM;
-	thread_bind_locked(th, target);
-	th->state |= TH_RUN;
-	thread_setrun(th, TRUE, TAIL_Q);
-	thread_unlock(th);
-	splx(s);
-
-	act_deallocate(act);
-	thread_resume(act);
+	kernel_thread_start(th, BASEPRI_SYSTEM, target);
 
 	printf("ioapic_race: racing pins %u and %u from processors %d and %d, "
 	       "%u read-modify-writes of each pin's vector, each read back "

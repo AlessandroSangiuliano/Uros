@@ -1,0 +1,24 @@
+Kind: ablation
+Issue: #1073
+Takes out: thread_doassign()'s promise to come back with nothing locked -- it looks whether the thread is where it is sent already under the activation's locks, as it did, and comes back with them if so: the next to ask for them sleeps for good.
+Accel: tcg,kvm
+Run: --entry 60 300 -smp 4
+Expect: assign_test: WRONG .* \[4\] a thread sent to the set it is in has a lock left held
+
+diff --git a/uros/src/mach_kernel/kern/thread.c b/uros/src/mach_kernel/kern/thread.c
+--- a/uros/src/mach_kernel/kern/thread.c
++++ b/uros/src/mach_kernel/kern/thread.c
+@@ -2364,11 +2364,13 @@
+ 	/*
+ 	 *	Check for silly no-op.
+ 	 */
++	(void) thread_lock_act(thread);
+ 	if (thread->processor_set == new_pset) {
+ 		if (release_freeze)
+ 			thread_unfreeze(thread);
+ 		return(KERN_SUCCESS);
+ 	}
++	thread_unlock_act(thread);
+ 
+ 	/*
+ 	 *	Suspend the thread and stop it if it's not the current thread.

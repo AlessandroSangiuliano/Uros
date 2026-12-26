@@ -284,16 +284,17 @@
 
 
 /*
- * A thread of control is two objects, made together and one to one (#1072):
+ * A thread of control is one object, in two parts (#1073):
  *	the thread_shuttle, which the scheduler runs: scheduling info,
- *	messaging support, accounting info and the kernel stack; and
+ *	messaging support, accounting info and the kernel stack; and, inside it,
  *	the thread_activation (kern/thread_act.h), which its task lists: the
  *	registers, the ports, the suspensions and the return handlers.
- * top_act and the activation's `thread' lead from one to the other.
+ * top_act and the activation's `thread' lead from one to the other, and are
+ * the same for as long as the thread is there.
  *
- * They were two so that a shuttle could run on another task's activation
- * during an RPC, as OSF's migrating RPC did.  That is gone (#1053), and #1071
- * makes the two one.
+ * They were two objects so that a shuttle could run on another task's
+ * activation during an RPC, as OSF's migrating RPC did.  That is gone (#1053),
+ * and #1071 makes the two one: the names of the two parts go next (#1074).
  *
  * User accesses to threads always come in via the user's thread port,
  * which gets translated to a pointer to the target thread_activation.
@@ -332,10 +333,8 @@ typedef struct thread_shuttle {
 	/* Self-preservation */
 	decl_simple_lock_data(,lock)	/* scheduling lock (thread_lock()) */
 	decl_simple_lock_data(,w_lock)  /* covers wake_active (wake_lock())*/
-	decl_mutex_data(,rpc_lock)	/* half of act_lock_thread()'s two,
-					   and ith_rpc_reply's (rpc_lock()) */
-	long		ref_count;	/* number of references to me:
-					   thread_ref_take/drop() (#787) */
+	long		ref_count;	/* the references to me, atomic: see
+					   thread_reference() (#787, #1073) */
         
         vm_offset_t     kernel_stack;   /* its own, from creation to
                                            destruction (#648) */
@@ -624,11 +623,6 @@ typedef struct thread_shuttle {
 	 * End of thread_shuttle proper
 	 */
 
-	/*
-	 * Migration and thread_activation linkage information
-	 */
-	struct thread_activation *top_act; /* "current" thr_act */
-
 #if	SYSCALL_PROFILE
 	/*
 	 * Where this thread's Mach trap is spending its cycles (#411, for
@@ -644,6 +638,12 @@ typedef struct thread_shuttle {
 	 */
 	struct syscall_profile_thread	syscall_profile;
 #endif	/* SYSCALL_PROFILE */
+
+	/*
+	 * Its activation, which is a part of it (#1073).  An array of one, so
+	 * that `thread->top_act' is the pointer it was, and nothing can set it.
+	 */
+	struct thread_activation	top_act[1];
 
 } Thread_Shuttle;
 
@@ -720,25 +720,20 @@ MACRO_END
 extern void		thread_init(void);
 
 /*
- * The two ways a thread's reference count changes (#787): an atomic
- * increment, and an atomic decrement that answers with the count it leaves.
- * reset_timeout() and untimeout() dropped a timer's reference for callers
- * that held the thread's lock and for callers that did not, so the lock could
- * not make the count whole: their decrement, beside an increment under the
- * lock, lost one of the two.  No timer holds one since #1025.  The lock still orders what the count is read with,
- * thread_deallocate()'s last reference and the processor set's.  The field
- * is a long because that is what atomic_incl() works on, as for ipc_space
- * (#453); on x86-64 it fills the hole before kernel_stack, and on i386 a
- * long is an int, so no field moves.
+ * The references to a thread, and to its activation, which is a part of it:
+ * kern/thread.c says who has them.  The count is a long because that is what
+ * the atomics work on, as for ipc_space (#453).
  */
-#define	thread_ref_take(th)	atomic_incl(&(th)->ref_count, 1)
-#define	thread_ref_drop(th)	atomic_add_fetchl(&(th)->ref_count, -1)
 
-/* Take reference on thread (make sure it doesn't go away) */
+/* Take a reference beside one there is, or under a lock that keeps one */
 extern void		thread_reference(
 				thread_t	th);
 
-/* Release reference on thread */
+/* Take one, unless there is none left: for who walks a set's threads */
+extern boolean_t	thread_ref_try(
+				thread_t	th);
+
+/* Give a reference back: it may be the last, and nothing is to be locked */
 extern void		thread_deallocate(
 				thread_t	th);
 
@@ -757,21 +752,21 @@ extern kern_return_t	thread_max_priority(
 				processor_set_t	pset,
 				int		max_priority);
 
-/* Reset thread's max priority while holding act_lock_thread()'s locks */
+/* Reset thread's max priority while holding act_lock_thread()'s lock */
 extern kern_return_t	thread_max_priority_locked(
 				thread_t	thread,
 				processor_set_t	pset,
 				int		max_priority);
 
 /* Change a thread's policy, base priority kept, while holding
-   act_lock_thread()'s locks: it takes the thread's lock alone (#787) */
+   act_lock_thread()'s lock: it takes the thread's lock alone (#787) */
 extern kern_return_t	thread_policy_common(
 				thread_t	thread,
 				int		policy,
 				int		data,
 				processor_set_t	pset);
 
-/* Set a thread's priority while holding act_lock_thread()'s locks */
+/* Set a thread's priority while holding act_lock_thread()'s lock */
 extern kern_return_t	thread_priority_locked(
 				thread_t	thread,
 				int		priority,
@@ -786,6 +781,13 @@ extern thread_t		kernel_thread(
 				void	(*start)(void),
 				void	*arg);
 
+/* Start a thread thread_create_at() made; it may have ended on return (#1073) */
+extern void		kernel_thread_start(
+				thread_t	thread,
+				int		priority,
+				processor_t	processor);
+#define	KERNEL_THREAD_TASK_PRI	(-1)	/* what its task gave it */
+
 /* Reaps threads waiting to be destroyed */
 extern void		reaper_thread(void);
 
@@ -798,7 +800,7 @@ extern void		thread_freeze(
 				thread_t	th);
 
 /* Assign thread to a processor set */
-extern void		thread_doassign(
+extern kern_return_t	thread_doassign(
 				thread_t		thread,
 				processor_set_t		new_pset,
 				boolean_t		release_freeze);
@@ -832,8 +834,7 @@ extern void		consider_thread_collect(void);
 #define thread_unlock(th)	simple_unlock(&(th)->lock)
 
 #define thread_should_halt(thread)	\
-	(!(thread)->top_act || \
-	!(thread)->top_act->active || \
+	(!(thread)->top_act->active || \
 	(thread)->top_act->ast & (AST_HALT|AST_TERMINATE))
 
 /*
@@ -867,10 +868,40 @@ extern void		consider_thread_collect(void);
 	}							\
 }
 
-#define rpc_lock_init(th)	mutex_init(&(th)->rpc_lock, ETAP_THREAD_RPC)
-#define rpc_lock(th)		mutex_lock(&(th)->rpc_lock)
-#define rpc_lock_try(th)	mutex_try(&(th)->rpc_lock)
-#define rpc_unlock(th)		mutex_unlock(&(th)->rpc_lock)
+/*
+ * A thread has one mutex, its activation's (act_lock()).  These take it by the
+ * activation or by the thread, with nothing of the thread's locked, and answer
+ * with the other of the two.
+ *
+ * It was two, one in each object (#1073): the second was tried, and when
+ * somebody had it the first was let go of and the caller slept a while and
+ * began again.
+ */
+static __inline__ thread_t
+act_lock_thread(thread_act_t thr_act)
+{
+	act_lock(thr_act);
+	return(thr_act->thread);
+}
+
+static __inline__ void
+act_unlock_thread(thread_act_t thr_act)
+{
+	act_unlock(thr_act);
+}
+
+static __inline__ thread_act_t
+thread_lock_act(thread_t thread)
+{
+	act_lock(thread->top_act);
+	return(thread->top_act);
+}
+
+static __inline__ void
+thread_unlock_act(thread_t thread)
+{
+	act_unlock(thread->top_act);
+}
 
 /*
  * Lock to cover wake_active only; like thread_lock(), is taken
@@ -936,13 +967,6 @@ extern kern_return_t	Thread_info(
 				thread_flavor_t		flavor,
 				thread_info_t		thread_info_out,
 				mach_msg_type_number_t	*thread_info_count);
-
-extern kern_return_t	act_create_running(
-				task_t			parent_task,
-				int                     flavor,
-				thread_state_t          new_state,
-				unsigned int            new_state_count,
-				thread_act_t			*child_act);
 
 /* The right to the new thread's port, made before it runs (#936). */
 extern kern_return_t	thread_create_running_port(

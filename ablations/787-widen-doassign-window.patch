@@ -1,16 +1,15 @@
 Kind: widen
 Issue: #787
-Holds open: the window in thread_doassign(), after the thread is stopped and before the lock loop, where no set is locked -- doassign_probe(), whose call site this adds, signals doassign_test and waits there, so the test can destroy the set in exactly that window and make the lock loop retry with the default set. The fixed thread_doassign() returns when the retry's set is the one the thread is already in, so the assignment comes back and the test passes. Run at four processors: the driver spins in the probe while the test runs.
+Holds open: the window in thread_move(), which thread_doassign() calls once the thread is stopped, before it locks the two sets, where no set is locked -- doassign_probe(), whose call site this adds, signals doassign_test and waits there, so the test can destroy the set in exactly that window and make pset_lock_two() retry with the default set. The fixed pset_lock_two() locks the two once when they are the same, so the assignment comes back and the test passes. Run at four processors: the driver spins in the probe while the test runs.
 Run: --entry 66 300 -smp 4
 Premise: none -- its hold is on the path every time the test drives it, and nothing a boot does can skip it: the test's own lines, which the harness asks for, say the path was driven
 
 diff --git a/uros/src/mach_kernel/kern/thread.c b/uros/src/mach_kernel/kern/thread.c
-index d3bfe176..52682c27 100644
 --- a/uros/src/mach_kernel/kern/thread.c
 +++ b/uros/src/mach_kernel/kern/thread.c
-@@ -2122,6 +2122,13 @@ thread_doassign(
- 	 *	locks.
- 	 */
+@@ -2263,6 +2263,13 @@
+ 	int		max_priority, holds;
+ 	spl_t		s;
  
 +#ifdef	__x86_64__
 +	{
@@ -19,6 +18,6 @@ index d3bfe176..52682c27 100644
 +		doassign_probe(thread);
 +	}
 +#endif
- 	/*
- 	 *	Lock both psets now, use ordering to avoid deadlocks.
- 	 *	Retry if new_pset is inactive — reassigning to default_pset
+ 	new_pset = pset_lock_two(pset, new_pset);
+ 	if (pset == new_pset) {
+ 		pset_unlock_two(pset, new_pset);

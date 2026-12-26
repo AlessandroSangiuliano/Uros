@@ -1,17 +1,16 @@
 Kind: ablation
 Issue: #414
-Takes out: the locks thread_terminate_self() takes around act_disable_task_locked(), whose reference went with a plain decrement beside task_terminate(); the assert at the top of it reads the owner
+Takes out: the lock thread_terminate_self() takes around act_disable_task_locked(), under which task_terminate() asks whether the activation is active; the assert at the top of it reads the owner
 Accel: tcg,kvm
 Run: --entry 14 300 -smp 4
 Expect: Assertion failed: file .*kern/thread_act\.c|thr_act->lock\.own_thr == \(vm_offset_t\) current_thread\(\)
 
 diff --git a/uros/src/mach_kernel/kern/thread.c b/uros/src/mach_kernel/kern/thread.c
-index 5feb4c8a0..c36fb3e07 100644
 --- a/uros/src/mach_kernel/kern/thread.c
 +++ b/uros/src/mach_kernel/kern/thread.c
 @@ -1047,10 +1047,8 @@ thread_terminate_self(void)
- 		 * decrement beside task_terminate(), which references this
- 		 * activation under them.
+ 		 * #414: with the locks act_disable_task_locked() says it wants,
+ 		 * which task_terminate() has as it asks whether it is active.
  		 */
 -		(void) act_lock_thread(thr_act);
  		if( thr_act->active )

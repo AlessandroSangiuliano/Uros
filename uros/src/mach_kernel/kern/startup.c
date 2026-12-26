@@ -329,7 +329,6 @@ setup_main(void)
 	task_swapper_init();
 #endif	/* TASK_SWAPPER */
 	task_init();
-	act_init();
 	thread_init();
 	subsystem_init();
 	lock_smoke_test();		/* #303 acceptance -- kern/lock_smoke.c */

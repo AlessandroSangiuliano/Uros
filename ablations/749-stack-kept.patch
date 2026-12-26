@@ -5,10 +5,9 @@ Run: --entry 15 1200 -smp 4
 Expect: quiet_census: kernel stacks taken [0-9]+, given back 0, so [0-9]+ held, by [0-9]+ thread shuttles and [0-9]+ threads alive -- WRONG, a kernel stack outlived its thread \(#749\)
 
 diff --git a/uros/src/mach_kernel/x86_64/thread/machine.c b/uros/src/mach_kernel/x86_64/thread/machine.c
-index de2d29ab..89c44266 100644
 --- a/uros/src/mach_kernel/x86_64/thread/machine.c
 +++ b/uros/src/mach_kernel/x86_64/thread/machine.c
-@@ -488,32 +488,6 @@ thread_machine_create(thread_t thread, thread_act_t thr_act,
+@@ -552,32 +552,6 @@ thread_machine_create(thread_t thread, t
  void
  thread_machine_destroy(thread_t thread)
  {
@@ -39,5 +38,5 @@ index de2d29ab..89c44266 100644
 -	}
 -
  	/*
- 	 * And nothing of the activation's (#749).  The floating-point area is
- 	 * the pcb's, and act_machine_destroy() frees it with its activation:
+ 	 * And nothing of the activation's: the floating-point area is the
+ 	 * pcb's, and act_machine_destroy() has freed it (#749).

@@ -105,16 +105,14 @@ act_machine_destroy(thread_act_t thr_act)
 	pcb_t	pcb = thr_act->mact.pcb;
 
 	/*
-	 * 🔴 THE FLOATING-POINT AREA GOES WITH ITS ACTIVATION (#749).
+	 * 🔴 THE FLOATING-POINT AREA GOES WITH THE PCB THAT HOLDS IT (#749).
 	 *
-	 * The area lives in the pcb, and the pcb is the activation's.  It was
-	 * freed by thread_machine_destroy(), the shuttle's teardown, through
-	 * the shuttle's top_act -- which names the activation only until the
-	 * reaper drops it.  When the shuttle's last reference came after
-	 * that, top_act named whatever the activation zone had made of the
-	 * memory, and a live thread lost its area: #749's panic, at that
-	 * thread's next switch.  Freed here, by the teardown of what holds
-	 * it, the area cannot be reached through anything that does not.
+	 * It was freed by thread_machine_destroy(), when a thread and its
+	 * activation were two objects, through the one's pointer to the other;
+	 * and when the thread outlived its activation, that pointer named
+	 * whatever the zone had made of the memory, and a live thread lost its
+	 * area.  They are freed together now (#1073), and this is still the
+	 * teardown of what holds it.
 	 */
 	if (pcb != PCB_NULL && pcb->ctx.fpu_area != (void *) 0) {
 		fpu_area_free(pcb->ctx.fpu_area);
@@ -473,13 +471,13 @@ thread_machine_create(thread_t thread, thread_act_t thr_act,
 	 * trusted to the zone's carving.
 	 *
 	 * That carving is what makes it hold today, and nothing states it: the
-	 * pcb is inside the activation (offset 32), the activation zone cuts
-	 * page-aligned chunks into elements of sizeof (struct thread_activation)
-	 * -- 1008 bytes, a multiple of sixteen because this member is aligned --
-	 * and zinit() rounds an element only to eight.  An allocator that
-	 * handed out eight-aligned space instead, a zone made non-collectable
-	 * (zget_space()) or one with an eight-byte debug header, would fail here
-	 * on the first thread whose activation landed on the other eight.
+	 * pcb is inside the thread, at a multiple of sixteen because it is
+	 * aligned, the threads' zone cuts page-aligned chunks into elements of
+	 * sizeof (struct thread_shuttle), a multiple of sixteen for the same
+	 * reason, and zinit() rounds an element only to eight.  An allocator
+	 * that handed out eight-aligned space instead, a zone made
+	 * non-collectable (zget_space()) or one with an eight-byte debug header,
+	 * would fail here on the first thread that landed on the other eight.
 	 */
 	if (((uintptr_t) (&pcb->user_frame + 1)) & 15)
 		panic("thread: the pcb's frame ends at %p, not on sixteen bytes, "
@@ -581,10 +579,8 @@ thread_machine_destroy(thread_t thread)
 	}
 
 	/*
-	 * And nothing of the activation's (#749).  The floating-point area is
-	 * the pcb's, and act_machine_destroy() frees it with its activation:
-	 * reached from here, through top_act, it was freed under a live
-	 * thread whenever the shuttle outlived its activation.
+	 * And nothing of the activation's: the floating-point area is the
+	 * pcb's, and act_machine_destroy() has freed it (#749).
 	 */
 }
 
@@ -942,28 +938,6 @@ pcb_user_to_kernel(thread_act_t thr_act)
 }
 
 /*
- * An activation for a thread of the KERNEL's own making.
- *
- * ⚠️ The name misleads, and it misled me.  "kernel" here qualifies the thread
- * being created, not the "kernel-loaded" (collocated) task facility that
- * pcb_user_to_kernel above belongs to.  Every kernel
- * thread comes through here: kern/thread.c's thread_create_at() calls it
- * unconditionally, which is the first thing the boot proved when this
- * panicked on the startup thread (#458).
- *
- * So it is what i386's is -- a forwarder to the machine-independent
- * act_create() -- and there is no machine-dependent work in it on either
- * machine.  The hook exists because a machine COULD need to do something
- * here; this one does not, and the ones above genuinely refuse a facility
- * we have decided against.  Two different things that share a word.
- */
-kern_return_t
-act_create_kernel(task_t task, thread_act_t *out_act)
-{
-	return act_create(task, out_act);
-}
-
-/*
  * Somewhere for a thread's floating-point state to live (#453).
  *
  * Here and not in fpu.c because it is the machine-independent thread
@@ -1076,10 +1050,8 @@ switch_context(thread_t old, void (*continuation)(void), thread_t new)
 	 *
 	 * ⚠️ This said "a thread already destroyed", and #749 was read that way
 	 * for seven occurrences while the counts printed beside it said the
-	 * thread was alive.  It was: a thread that had ended left its shuttle
-	 * outliving its activation, and the shuttle's teardown freed the area
-	 * through a top_act the activation zone had meanwhile given to this
-	 * one.  So the panic says what it sees and supposes nothing.
+	 * thread was alive.  It was: the end of another thread had freed its
+	 * area.  So the panic says what it sees and supposes nothing.
 	 *
 	 * Here the thread is in hand.  Its last waker first: WAKER_TRACK keeps
 	 * it in the thread.  Then what the thread and its activation were.
@@ -1092,10 +1064,10 @@ switch_context(thread_t old, void (*continuation)(void), thread_t new)
 		panic("switch_context: thread %p, activation %p, has no "
 		      "floating-point area: "
 		      "state 0x%x%s, ref_count %ld, active %d; the activation's "
-		      "ref_count %d, active %d, thread %p (#749)",
+		      "active %d, thread %p (#749)",
 		      new, new_act, new->state,
 		      (new->state & TH_HALTED) ? " (halted: the reaper's)" : "",
-		      new->ref_count, new->active, new_act->ref_count,
+		      new->ref_count, new->active,
 		      new_act->active, new_act->thread);
 	}
 

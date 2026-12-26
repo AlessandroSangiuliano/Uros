@@ -1,0 +1,25 @@
+Kind: ablation
+Issue: #1073
+Takes out: thread_ref_try() in processor_set_things() -- a set's list has no reference to its threads, and a thread is on it until after its last has gone: asked for its threads just then, the set takes one more reference to a thread that somebody is freeing. thread_reference() stops there, since a count that was at zero does not come back.
+Accel: tcg,kvm
+Run: --entry 60 300 -smp 4
+Expect: thread_reference: thread .* had no reference left
+
+diff --git a/uros/src/mach_kernel/kern/processor.c b/uros/src/mach_kernel/kern/processor.c
+--- a/uros/src/mach_kernel/kern/processor.c
++++ b/uros/src/mach_kernel/kern/processor.c
+@@ -1555,12 +1555,12 @@
+ 		list = &pset->threads;
+ 	    	thread = (thread_t) queue_first(list);
+ 		i = 0;
+ 	    	while (i < actual && !queue_end(list, (queue_entry_t)thread)) {
+ 			/* take ref for convert_act_to_port */
+-			if (thread_ref_try(thread))
+-				thr_acts[i++] = thread->top_act;
++			thread_reference(thread);
++			thr_acts[i++] = thread->top_act;
+ 			thread = (thread_t) queue_next(&thread->pset_threads);
+ 		}
+ 		if (i < actual) {
+ 		  	actual = i;
+ 			/* One pointer per task or thread, not one name (#415): both

@@ -1432,45 +1432,41 @@ convert_port_to_map(
 thread_act_t
 convert_port_to_act( ipc_port_t port )
 {
-	boolean_t r;
-	thread_act_t thr_act = 0;
+	if (!IP_VALID(port))
+		return (THR_ACT_NULL);
 
-	r = FALSE;
-	while (!r && IP_VALID(port)) {
-		ip_lock(port);
-		r = ref_act_port_locked(port, &thr_act);
-		/* port unlocked */
-	}
-	return (thr_act);
+	ip_lock(port);
+	return (ref_act_port_locked(port));
 }
 
-boolean_t
-ref_act_port_locked( ipc_port_t port, thread_act_t *pthr_act )
+/*
+ *	Routine:	ref_act_port_locked
+ *	Purpose:
+ *		The thr_act a port names, with a ref; or null.
+ *	Conditions:
+ *		Port locked; it comes back unlocked.
+ *
+ *	🔑 Under the port's lock alone (#1073).  A thread takes itself out of
+ *	its port, under that lock (ipc_thr_act_disable()), before the reaper
+ *	gives back its own reference: the one a port names has it still, and
+ *	the count is atomic.  It was the activation's lock that covered the
+ *	count, which is taken before a port's and not after: tried here, and
+ *	when somebody had it the port was let go of and the caller slept and
+ *	asked again.
+ */
+thread_act_t
+ref_act_port_locked( ipc_port_t port )
 {
-	thread_act_t thr_act;
+	thread_act_t thr_act = THR_ACT_NULL;
 
-	thr_act = 0;
 	if (ip_active(port) &&
 		(ip_kotype(port) == IKOT_ACT)) {
 		thr_act = (thread_act_t) port->ip_kobject;
 		assert(thr_act != THR_ACT_NULL);
-
-		/*
-		 * Normal lock ordering is act_lock(), then ip_lock().
-		 * Allow out-of-order locking here, using
-		 * act_reference_act_locked() to accomodate it.
-		 */
-		if (!act_lock_try(thr_act)) {
-			ip_unlock(port);
-			mutex_pause();
-			return (FALSE);
-		}
-		act_locked_act_reference(thr_act);
-		act_unlock(thr_act);
+		act_reference(thr_act);
 	}
-	*pthr_act = thr_act;
 	ip_unlock(port);
-	return (TRUE);
+	return (thr_act);
 }
 
 /*

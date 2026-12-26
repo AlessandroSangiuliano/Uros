@@ -1,21 +1,21 @@
 Kind: ablation
 Issue: #414
 Over: 414-widen-reaper.patch
-Takes out: the test that a dying thread's activation leaves its task whatever state the task is in -- it stays listed and active while the reaper lets go of top_act, task_terminate() finds it, act_abort() takes it for one in the middle of a chain, and the kernel writes through a null higher
+Takes out: the test that a dying thread leaves its task's list whatever state the task is in -- one that ends as its task is being terminated stays listed and active, and the reaper frees it so: act_teardown() finds it active, and the walks of its task's list find a thread with no reference left, or memory that is no thread any more
 Accel: tcg,kvm
 Run: --entry 14 300 -smp 4
-Expect: <thread_terminate\+0x[0-9a-f]+>
+Expect: Assertion failed: file "[^"]*kern/thread_act\.c", line [0-9]+: !thr_act->active
+Expect: thread_reference: thread 0x[0-9a-f]+ had no reference left \(#1073\)
 
 diff --git a/uros/src/mach_kernel/kern/thread.c b/uros/src/mach_kernel/kern/thread.c
-index 9a080aa74..d384f8fac 100644
 --- a/uros/src/mach_kernel/kern/thread.c
 +++ b/uros/src/mach_kernel/kern/thread.c
-@@ -1052,7 +1052,7 @@ thread_terminate_self(void)
+@@ -1018,7 +1018,7 @@ thread_terminate_self(void)
  	 * The thread holds a reference to the task, so it cannot be deleted
  	 * out from under it.
  	 */
 -	if (task != TASK_NULL) {
-+	if( task && task->active) {
++	if (task != TASK_NULL && task->active) {
  		time_value_t user_time, system_time;
  
  		s = splsched();

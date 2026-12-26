@@ -713,25 +713,11 @@ static int
 cap_probe_start(processor_t p)
 {
     thread_t th;
-    thread_act_t act;
-    spl_t s;
 
     if (thread_create_at(kernel_task, &th, cap_probe_body) != KERN_SUCCESS)
         return 0;
-    act = th->top_act;
-    thread_swappable(act, FALSE);
-    s = splsched();
-    thread_lock(th);
-    th->max_priority = BASEPRI_SYSTEM;
-    th->priority = BASEPRI_SYSTEM;
-    th->sched_pri = BASEPRI_SYSTEM;
-    thread_bind_locked(th, p);
-    th->state |= TH_RUN;
-    thread_setrun(th, TRUE, TAIL_Q);
-    thread_unlock(th);
-    splx(s);
-    act_deallocate(act);
-    thread_resume(act);
+    thread_swappable(th->top_act, FALSE);
+    kernel_thread_start(th, BASEPRI_SYSTEM, p);
     return 1;
 }
 

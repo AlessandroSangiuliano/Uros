@@ -42,7 +42,7 @@ extern void	machine_init(void);
  * working kernel around it (#453).
  *
  * machine_init() above runs early, when nothing else exists.  This one runs
- * after task_init(), act_init(), thread_init() and subsystem_init(), so the
+ * after task_init(), thread_init() and subsystem_init(), so the
  * machine may do here what it could not do there: take a lock, print, fail an
  * assertion, or trip a fault it can survive.  Everything a machine wants to
  * check about itself, and every late initialisation that needs the kernel to

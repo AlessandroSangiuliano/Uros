@@ -54,6 +54,8 @@
 #include <time/timer_ref_test.h>	/* #787: -o */
 #include <cpu/pset_test.h>	/* #787: -q */
 #include <cpu/doassign_test.h>	/* #787: -z */
+#include <cpu/assign_test.h>	/* #1073: -q */
+#include <thread/kthread_test.h>	/* #1073: -q */
 #include <time/rr_resume_test.h>	/* #787: -k */
 #include <time/turn_test.h>		/* #1189: -k */
 #include <time/dispatch_test.h>	/* #787: -d */
@@ -1133,8 +1135,11 @@ machine_processors_ready(void)
 		 * -E's reasons: the driver and worker run where the scheduler
 		 * puts them; returns, so the boot goes on.
 		 */
-		if (boot_flag('q'))
+		if (boot_flag('q')) {
 			pset_test();
+			kthread_test();
+			assign_test();
+		}
 
 		/*
 		 * -z: thread_doassign()'s retry does not lock the default set's

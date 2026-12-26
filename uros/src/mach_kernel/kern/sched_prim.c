@@ -3291,10 +3291,11 @@ thread_setrun(
 			self->handoff_target = THREAD_NULL;
 			if (
 #if	MACH_HOST
-			    pset == current_processor()->processor_set &&
+			    pset == current_processor()->processor_set
+#else	/* MACH_HOST */
+			    TRUE
 #endif	/* MACH_HOST */
-			    self->top_act != THR_ACT_NULL &&
-			    th->top_act != THR_ACT_NULL) {
+			    ) {
 				boolean_t	same = self->top_act->task ==
 						       th->top_act->task;
 

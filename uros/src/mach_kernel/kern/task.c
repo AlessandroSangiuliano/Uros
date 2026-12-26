@@ -499,16 +499,23 @@ task_freeze(
 }
 
 void
-task_unfreeze(
+task_unfreeze_locked(
 	task_t task)
 {
-	task_lock(task);
 	assert(task->may_assign == FALSE);
 	task->may_assign = TRUE;
 	if (task->assign_active == TRUE) {
 		task->assign_active = FALSE;
 		thread_wakeup((event_t)&task->assign_active);
 	}
+}
+
+void
+task_unfreeze(
+	task_t task)
+{
+	task_lock(task);
+	task_unfreeze_locked(task);
 	task_unlock(task);
 
 	return;
@@ -849,12 +856,7 @@ task_free( register task_t	task )
 		 * dropped our reference.
 		 */
 #if	MACH_HOST
-		assert(task->may_assign == FALSE);
-		task->may_assign = TRUE;
-		if (task->assign_active == TRUE) {
-			task->assign_active = FALSE;
-			thread_wakeup((event_t)&task->assign_active);
-		}
+		task_unfreeze_locked(task);
 #endif	/* MACH_HOST */
 		task_unlock(task);
 		pset_unlock(pset);
@@ -1052,13 +1054,13 @@ task_terminate(
 		/*
 		 *	Check if current thread_act or task is being terminated.
 		 *
-		 *	#380: do NOT act_lock_thread(cur_thr_act) here.  Taking the
-		 *	current thread's activation and rpc locks while already holding
-		 *	BOTH task locks nests the two under the victim's
-		 *	task lock; against the concurrent teardown of the victim's own
-		 *	threads this deadlocks intermittently -- act_lock_thread()
-		 *	spins forever in mutex_pause() (the SMP task_terminate hang hit
-		 *	by proc's SIGKILL and by the reboot sweep, #379).  We only need
+		 *	#380: do NOT act_lock_thread(cur_thr_act) here.  With BOTH
+		 *	task locks held it would nest the current thread's lock under
+		 *	the victim's task lock; against the concurrent teardown of the
+		 *	victim's own threads that deadlocked intermittently, when a
+		 *	thread had two locks and this tried for the second for ever
+		 *	(the SMP task_terminate hang hit by proc's SIGKILL and by the
+		 *	reboot sweep, #379).  We only need
 		 *	to bail if our own task/thread is itself being torn down:
 		 *	cur_task->active is stable under the task_lock(cur_task) we
 		 *	already hold, and the current thread is by definition running,
@@ -1418,15 +1420,14 @@ task_suspend(
  * 🔴 THE REFERENCE TAKEN HERE GOES WITH THE TASK UNLOCKED (#414).
  *
  * It keeps an activation for as long as this waits for it, and it can be the
- * last there is: a thread that dies meanwhile takes its activation off the list
- * and gives up the reference for being active, and the reaper, woken by the
- * same switch that wakes this thread, gives up the two of a rooted activation
- * with a shuttle.  If the reaper is first, act_deallocate() goes on to
- * act_free(), and that to task_deallocate(), which takes the lock this thread
- * has.  It slept on its own mutex for ever, and the reaper slept behind it in
- * the task's next task_deallocate(), so that no thread of any task was freed
- * again in that boot, and nothing said so.  task_terminate() comes here, and
- * task_suspend() too.
+ * last there is: a thread that dies meanwhile takes its activation off the
+ * list, and the reaper, woken by the same switch that wakes this thread, gives
+ * up the thread's own.  If the reaper is first, act_deallocate() goes on to
+ * free the thread, and that to task_deallocate(), which takes the lock this
+ * thread has.  It slept on its own mutex for ever, and the reaper slept behind
+ * it in the task's next task_deallocate(), so that no thread of any task was
+ * freed again in that boot, and nothing said so.  task_terminate() comes here,
+ * and task_suspend() too.
  */
 void
 task_wait_locked(
@@ -1473,7 +1474,7 @@ task_wait_locked(
 				thr_act == thread->top_act && thread != cur_thr) {
 				last_thr_act = refd_thr_act;
 				refd_thr_act = thr_act;
-				act_locked_act_reference(thr_act);
+				act_reference(thr_act);
 				act_unlock_thread(thr_act);
 				task_unlock(task);
 				act_deallocate(last_thr_act);
@@ -1920,56 +1921,21 @@ task_info(
 
 #if	MACH_HOST
 
-/*
- *	task_assign:
- *
- *	Change the assigned processor set for the task
- */
-kern_return_t
-task_assign(
+processor_set_t
+task_move(
 	task_t				task,
-	processor_set_t			new_pset,
-	boolean_t			assign_threads)
+	processor_set_t			new_pset)
 {
-	kern_return_t			ret = KERN_SUCCESS;
-	register thread_t		thread, prev_thread;
-	register queue_head_t		*list;
-	register processor_set_t	pset;
+	register processor_set_t	pset = task->processor_set;
 	int				max_priority;
 
-	if (task == TASK_NULL || new_pset == PROCESSOR_SET_NULL) {
-		return(KERN_INVALID_ARGUMENT);
-	}
-
+	/*
+	 *	The sets before the task, as where a thread is made: this
+	 *	locked them after it, and the two could sleep on each other for
+	 *	good (#1073).
+	 */
+	new_pset = pset_lock_two(pset, new_pset);
 	task_lock(task);
-
-	/*
-	 *	If may_assign is false, task is already being assigned,
-	 *	wait for that to finish.
-	 */
-	while (task->may_assign == FALSE) {
-		task->assign_active = TRUE;
-		assert_wait((event_t)&task->assign_active, TRUE);
-		task_unlock(task);
-		thread_block((void (*)(void)) 0);
-		task_lock(task);
-	}
-
-	/*
-	 *	Do assignment.  If new pset is dead, redirect to default.
-	 */
-	pset = task->processor_set;
-	pset_lock(pset);
-	pset_remove_task(pset,task);
-	pset_unlock(pset);
-	pset_deallocate(pset);
-
-	pset_lock(new_pset);
-	if (!new_pset->active) {
-	    pset_unlock(new_pset);
-	    new_pset = &default_pset;
-	    pset_lock(new_pset);
-	}
 
         /*
          *      Reset policy and priorities if needed.
@@ -2000,95 +1966,100 @@ task_assign(
 
         task->max_priority = max_priority;
 
-	pset_add_task(new_pset,task);
-	pset_unlock(new_pset);
-
-	if (assign_threads == FALSE) {
-		task_unlock(task);
-		return(KERN_SUCCESS);
+	if (pset != new_pset) {
+		pset_remove_task(pset, task);
+		pset_add_task(new_pset, task);
 	}
 
-	/*
-	 *	Now freeze this assignment while we get the threads
-	 *	to catch up to it.
-	 */
-	task->may_assign = FALSE;
-
-	/*
-	 *	If current thread is in task, freeze its assignment.
-	 */
-	if (current_act()->task == task) {
-		task_unlock(task);
-		thread_freeze(current_thread());
-		task_lock(task);
-	}
-
-	/*
-	 *	Iterate down the thread list reassigning all the threads.
-	 *	New threads pick up task's new processor set automatically.
-	 *	Do current thread last because new pset may be empty.
-	 */
-	{   thread_act_t	thr_act;
-	    int i;
-
-	    prev_thread = THREAD_NULL;
-	    for (i = 0, thr_act = (thread_act_t) queue_first(&task->thr_acts);
-		i < task->thr_act_count;
-		i++, thr_act = (thread_act_t)queue_next(&thr_act->thr_acts)) {
-
-		    thread = act_lock_thread(thr_act);
-		    if (!(task->active)) {
-			ret = KERN_FAILURE;
-			act_unlock_thread(thr_act);
-			break;
-		    }
-		    assert(thread);
-		    if (thread == current_thread())
-			act_unlock_thread(thr_act);
-		    else {
-			thread_reference(thread);
-			task_unlock(task);
-			if (prev_thread != THREAD_NULL)
-			    thread_deallocate(prev_thread); /* may block */
-			assert(thread->top_act);
-			assert(thread->top_act->thread == thread);
-			/*
-			 * Inline thread_assign() here to avoid silly double
-			 * conversion.
-			 */
-			thread_freeze(thread);
-			thread_doassign(thread, new_pset, TRUE);
-			/*
-			 * All thread-related locks released at this point.
-			 */
-			prev_thread = thread;
-			task_lock(task);
-		    }
-	    }
-	    assert(queue_end(&task->thr_acts, (queue_entry_t)thr_act));
-	}
-
-	/*
-	 *	Done, wakeup anyone waiting for us.
-	 */
-	task->may_assign = TRUE;
-	if (task->assign_active) {
-		task->assign_active = FALSE;
-		thread_wakeup((event_t)&task->assign_active);
-	}
 	task_unlock(task);
-	if (prev_thread != THREAD_NULL)
-		thread_deallocate(prev_thread);		/* may block */
+	pset_unlock_two(pset, new_pset);
+	if (pset != new_pset)
+		pset_deallocate(pset);
+	return(new_pset);
+}
+
+/*
+ *	task_assign:
+ *
+ *	Change the assigned processor set for the task
+ */
+kern_return_t
+task_assign(
+	task_t				task,
+	processor_set_t			new_pset,
+	boolean_t			assign_threads)
+{
+	kern_return_t			ret = KERN_SUCCESS, kr;
+	thread_t			thread, *threads = (thread_t *) 0;
+	thread_act_t			thr_act;
+	boolean_t			self = FALSE;	/* our own is there */
+	int				i, n = 0, room = 0;
+
+	if (task == TASK_NULL || new_pset == PROCESSOR_SET_NULL) {
+		return(KERN_INVALID_ARGUMENT);
+	}
 
 	/*
-	 *	Finish assignment of current thread.
+	 *	Until it is unfrozen the task stays in the set we put it in, and
+	 *	no thread is made in it (thread_create_in()): those it has now
+	 *	are all there are to move.  They are listed here, each with a
+	 *	reference, for they may end meanwhile (#1073): the walk that
+	 *	moved them one by one, with the task unlocked for each, followed
+	 *	the link of one that had ended.
 	 */
-	if (current_act()->task == task) {
-		thread = act_lock_thread(current_act());
-		thread_doassign(thread, new_pset, TRUE);
-		/*
-		 * All thread-related locks released at this point.
-		 */
+	task_freeze(task);
+
+	if (assign_threads) {
+		task_lock(task);
+		room = task->thr_act_count;
+		task_unlock(task);
+	}
+	if (room > 0) {
+		threads = (thread_t *) kalloc(room * sizeof *threads);
+		if (threads == (thread_t *) 0) {
+			task_unfreeze(task);
+			return(KERN_RESOURCE_SHORTAGE);
+		}
+	}
+
+	new_pset = task_move(task, new_pset);
+
+	if (room > 0) {
+		task_lock(task);
+		queue_iterate(&task->thr_acts, thr_act, thread_act_t, thr_acts) {
+			thread = thr_act->thread;
+			if (thread == current_thread()) {
+				self = TRUE;
+				continue;
+			}
+			assert(n < room);
+			thread_reference(thread);
+			threads[n++] = thread;
+		}
+		task_unlock(task);
+	}
+
+	/*
+	 *	Do current thread last because new pset may be empty.  Its
+	 *	assignment is frozen while the task's still is, so that no other
+	 *	assignment of the task comes between the two.
+	 */
+	for (i = 0; i < n; i++) {
+		thread_freeze(threads[i]);
+		kr = thread_doassign(threads[i], new_pset, TRUE);
+		if (kr != KERN_SUCCESS)
+			ret = kr;
+		thread_deallocate(threads[i]);		/* may block */
+	}
+	if (room > 0)
+		kfree((vm_offset_t) threads, room * sizeof *threads);
+	if (self)
+		thread_freeze(current_thread());
+	task_unfreeze(task);
+	if (self) {
+		kr = thread_doassign(current_thread(), new_pset, TRUE);
+		if (kr != KERN_SUCCESS)
+			ret = kr;
 	}
 
 	return(ret);
@@ -2139,8 +2110,15 @@ task_get_assignment(
 	if (!task->active)
 		return(KERN_FAILURE);
 
+#if	MACH_HOST
+	/* A task that leaves its set may take its last reference (#1073) */
+	task_freeze(task);
+#endif	/* MACH_HOST */
 	*pset = task->processor_set;
 	pset_reference(*pset);
+#if	MACH_HOST
+	task_unfreeze(task);
+#endif	/* MACH_HOST */
 	return(KERN_SUCCESS);
 }
 
@@ -2212,13 +2190,20 @@ task_policy(
         policy_timeshare_limit_data_t ts_limit;
         kern_return_t ret = KERN_SUCCESS;
 	int new_max;			/* set_limit's (#786) */
+	boolean_t enabled;
 
 
-	if (task == TASK_NULL || (pset = task->processor_set) ==
-            PROCESSOR_SET_NULL)
+	if (task == TASK_NULL)
 		return(KERN_INVALID_ARGUMENT);
+	if (invalid_policy(policy))
+		return(KERN_INVALID_POLICY);
 
-	if (invalid_policy(policy) || (pset->policies & policy) == 0)
+	/* pset may be freed once the task leaves it: named after, not read */
+	task_lock(task);
+	pset = task->processor_set;
+	enabled = (pset->policies & policy) != 0;
+	task_unlock(task);
+	if (!enabled)
 		return(KERN_INVALID_POLICY);
 
 	if (set_limit) {
@@ -2377,10 +2362,13 @@ task_set_policy(
 
 	if (task == TASK_NULL || pset == PROCESSOR_SET_NULL)
 		return(KERN_INVALID_ARGUMENT);
-	if (pset != task->processor_set)
-		return(KERN_FAILURE);
 
+	/* Locked, the task stays in its set until the policy is its (#1073) */
 	task_lock(task);
+	if (pset != task->processor_set) {
+		task_unlock(task);
+		return(KERN_FAILURE);
+	}
 
 	switch (policy) {
 	case POLICY_RR:

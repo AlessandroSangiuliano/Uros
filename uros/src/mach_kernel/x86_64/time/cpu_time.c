@@ -66,15 +66,13 @@ cpu_time_usec(uint64_t counts, uint64_t hz)
 static uint64_t
 cpu_time_in_user(thread_t thread, uint64_t total)
 {
-	thread_act_t	act = thread->top_act;	/* none at the reaper (#749) */
 	uint64_t	user = *(volatile uint64_t *) &thread->user_sampled;
 	uint64_t	sampled = user
 			+ *(volatile uint64_t *) &thread->system_sampled;
 	unsigned	drop;
 
 	if (sampled == 0)
-		return act != THR_ACT_NULL && act->task == kernel_task
-		       ? 0 : total;
+		return thread->top_act->task == kernel_task ? 0 : total;
 	if (sampled >> 32) {
 		drop = 32 - __builtin_clzll(sampled);
 		user >>= drop;

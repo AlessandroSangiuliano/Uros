@@ -1684,8 +1684,7 @@ vm_page_release(
 		       mem->object, (unsigned long) mem->offset,
 		       (int) mem->wire_count,
 		       current_thread(),
-		       current_thread()->top_act != THR_ACT_NULL ?
-			   (void *) current_thread()->top_act->task : (void *) 0,
+		       (void *) current_thread()->top_act->task,
 		       /*
 			* ⚠️ Said here rather than left to the reader.  The
 			* releaser being the kernel's own teardown thread and
@@ -1695,8 +1694,7 @@ vm_page_release(
 			* ANOTHER boot -- an inference across two runs, which
 			* is how a plausible wrong answer gets written down.
 			*/
-		       (current_thread()->top_act != THR_ACT_NULL &&
-			current_thread()->top_act->task == kernel_task) ?
+		       current_thread()->top_act->task == kernel_task ?
 			   " (the KERNEL's)" : "");
 		pmap_page_report_mappings(mem->phys_addr);
 		panic("vm_page_release: page 0x%lx still mapped (#385)",

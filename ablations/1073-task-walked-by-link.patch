@@ -1,0 +1,61 @@
+Kind: ablation
+Issue: #1073
+Takes out: task_assign()'s list of the threads it moves -- it walks the task's own list, unlocked while each is moved, and goes on from the link of a thread that ended as it was stopped, which its end cleared: the next thread is the one at address 0, whose lock, in the page of the BIOS's vectors, nobody lets go of, and the processor spins there with interrupts masked.
+Accel: tcg,kvm
+Run: --entry 60 300 -smp 4
+Expect: assign_test: WRONG .* \[3\] task_assign\(\) did not come back|<task_assign\+0x[0-9a-f]+>
+
+diff --git a/uros/src/mach_kernel/kern/task.c b/uros/src/mach_kernel/kern/task.c
+--- a/uros/src/mach_kernel/kern/task.c
++++ b/uros/src/mach_kernel/kern/task.c
+@@ -1994,7 +1994,7 @@
+ 	thread_t			thread, *threads = (thread_t *) 0;
+ 	thread_act_t			thr_act;
+ 	boolean_t			self = FALSE;	/* our own is there */
+-	int				i, n = 0, room = 0;
++	int				i = 0, room = 0;
+ 
+ 	if (task == TASK_NULL || new_pset == PROCESSOR_SET_NULL) {
+ 		return(KERN_INVALID_ARGUMENT);
+@@ -2027,31 +2027,26 @@
+ 
+ 	if (room > 0) {
+ 		task_lock(task);
+-		queue_iterate(&task->thr_acts, thr_act, thread_act_t, thr_acts) {
++		for (thr_act = (thread_act_t) queue_first(&task->thr_acts);
++		     i < task->thr_act_count;
++		     i++, thr_act = (thread_act_t) queue_next(&thr_act->thr_acts)) {
+ 			thread = thr_act->thread;
+ 			if (thread == current_thread()) {
+ 				self = TRUE;
+ 				continue;
+ 			}
+-			assert(n < room);
+ 			thread_reference(thread);
+-			threads[n++] = thread;
++			task_unlock(task);
++			thread_freeze(thread);
++			kr = thread_doassign(thread, new_pset, TRUE);
++			if (kr != KERN_SUCCESS)
++				ret = kr;
++			task_lock(task);
++			thread_deallocate(thread);
+ 		}
+ 		task_unlock(task);
+ 	}
+ 
+-	/*
+-	 *	Do current thread last because new pset may be empty.  Its
+-	 *	assignment is frozen while the task's still is, so that no other
+-	 *	assignment of the task comes between the two.
+-	 */
+-	for (i = 0; i < n; i++) {
+-		thread_freeze(threads[i]);
+-		kr = thread_doassign(threads[i], new_pset, TRUE);
+-		if (kr != KERN_SUCCESS)
+-			ret = kr;
+-		thread_deallocate(threads[i]);		/* may block */
+-	}
+ 	if (room > 0)
+ 		kfree((vm_offset_t) threads, room * sizeof *threads);
+ 	if (self)

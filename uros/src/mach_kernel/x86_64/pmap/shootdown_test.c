@@ -304,31 +304,13 @@ static thread_t
 shoot_thread(void (*fn)(void), processor_t where)
 {
 	thread_t	th;
-	thread_act_t	act;
-	spl_t		s;
 
 	if (thread_create_at(kernel_task, &th, fn) != KERN_SUCCESS)
 		return THREAD_NULL;
 
 	thread_swappable(th->top_act, FALSE);
 
-	s = splsched();
-	thread_lock(th);
-
-	act = th->top_act;
-	th->max_priority = BASEPRI_USER;
-	th->priority = BASEPRI_USER;
-	th->sched_pri = BASEPRI_USER;
-	if (where != PROCESSOR_NULL)
-		thread_bind_locked(th, where);
-
-	th->state |= TH_RUN;
-	thread_setrun(th, TRUE, TAIL_Q);
-	thread_unlock(th);
-	splx(s);
-
-	act_deallocate(act);
-	thread_resume(act);
+	kernel_thread_start(th, BASEPRI_USER, where);
 
 	return th;
 }

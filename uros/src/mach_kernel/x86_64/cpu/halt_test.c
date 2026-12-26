@@ -97,10 +97,8 @@ static void
 double_panic_test_body(int me)
 {
 	thread_t	th;
-	thread_act_t	act;
 	processor_t	target = PROCESSOR_NULL;
 	uint64_t	spins;
-	spl_t		s;
 
 	/* A processor that is not this one, as wait_preempt_test chooses. */
 	for (int i = 0; i < NCPUS; i++) {
@@ -132,22 +130,9 @@ double_panic_test_body(int me)
 		       "panicker's thread (#599)\n");
 		return;
 	}
-	act = th->top_act;
-	thread_swappable(act, FALSE);
+	thread_swappable(th->top_act, FALSE);
 
-	s = splsched();
-	thread_lock(th);
-	th->max_priority = BASEPRI_SYSTEM;
-	th->priority = BASEPRI_SYSTEM;
-	th->sched_pri = BASEPRI_SYSTEM;
-	thread_bind_locked(th, target);
-	th->state |= TH_RUN;
-	thread_setrun(th, TRUE, TAIL_Q);
-	thread_unlock(th);
-	splx(s);
-
-	act_deallocate(act);
-	thread_resume(act);
+	kernel_thread_start(th, BASEPRI_SYSTEM, target);
 
 	for (spins = 0; spins < CPU_SPIN_BUDGET && dp_state == DP_WAITING;
 	     spins++)

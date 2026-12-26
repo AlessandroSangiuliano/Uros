@@ -5,12 +5,11 @@ Run: --entry 14 300 -smp 4
 Premise: none -- its hold is on the path every time the test drives it, and nothing a boot does can skip it: the test's own lines, which the harness asks for, say the path was driven
 
 diff --git a/uros/src/mach_kernel/kern/thread.c b/uros/src/mach_kernel/kern/thread.c
-index f02c3ed6..340ba2e7 100644
 --- a/uros/src/mach_kernel/kern/thread.c
 +++ b/uros/src/mach_kernel/kern/thread.c
-@@ -1503,6 +1503,12 @@ thread_create(task_t task, thread_act_t *new_act)
+@@ -1458,6 +1458,12 @@ thread_create(task_t task, thread_act_t
+ 	if (rc != KERN_SUCCESS)
  		return(rc);
- 	}
  
 +	{
 +		extern void delay(int);

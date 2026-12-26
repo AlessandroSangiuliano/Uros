@@ -1,0 +1,21 @@
+Kind: ablation
+Issue: #1073
+Takes out: thread_assign()'s one release of the thread's lock -- it lets go of it again once the thread is moved, as it did when thread_doassign() had already. Nobody has taken it in between here, and nothing shows it but a development kernel's mutex_unlock(), which asks that who lets go of a mutex holds it.
+Accel: tcg,kvm
+Run: --entry 60 300 -smp 4
+Expect: mutex_unlock: thread .* lets go of mutex
+
+diff --git a/uros/src/mach_kernel/kern/thread.c b/uros/src/mach_kernel/kern/thread.c
+--- a/uros/src/mach_kernel/kern/thread.c
++++ b/uros/src/mach_kernel/kern/thread.c
+@@ -2102,7 +2102,9 @@ thread_assign(
+ 	act_unlock_thread(thr_act);
+ 
+ 	thread_freeze(thread);
+-	return(thread_doassign(thread, new_pset, TRUE));
++	(void) thread_doassign(thread, new_pset, TRUE);
++	act_unlock_thread(thr_act);
++	return(KERN_SUCCESS);
+ }
+ 
+ /*

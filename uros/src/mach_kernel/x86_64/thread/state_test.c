@@ -721,7 +721,6 @@ thread_state_entry_test_body(int me)
 	processor_t			target;
 	thread_act_t			act;
 	uint64_t			t0, limit;
-	spl_t				s;
 	int				entry_checks = 0, entry_bad = 0;
 
 	checks = 0;
@@ -772,19 +771,7 @@ thread_state_entry_test_body(int me)
 	act = victim_thread->top_act;
 	thread_swappable(act, FALSE);
 
-	s = splsched();
-	thread_lock(victim_thread);
-	victim_thread->max_priority = BASEPRI_SYSTEM;
-	victim_thread->priority = BASEPRI_SYSTEM;
-	victim_thread->sched_pri = BASEPRI_SYSTEM;
-	thread_bind_locked(victim_thread, target);
-	victim_thread->state |= TH_RUN;
-	thread_setrun(victim_thread, TRUE, TAIL_Q);
-	thread_unlock(victim_thread);
-	splx(s);
-
-	act_deallocate(act);
-	thread_resume(act);
+	kernel_thread_start(victim_thread, BASEPRI_SYSTEM, target);
 
 	/*
 	 * Parked, and TH_RUN clear — the second is the real condition and the

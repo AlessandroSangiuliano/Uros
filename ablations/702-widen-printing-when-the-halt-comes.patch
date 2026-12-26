@@ -5,7 +5,6 @@ Run: --entry 24 600 -smp 4
 Premise: #702 widen: processor [0-9]+ prints while the two panic, and is held inside a line once the message is out
 
 diff --git a/uros/src/mach_kernel/kern/debug.c b/uros/src/mach_kernel/kern/debug.c
-index 8af3ac74..e2c9a421 100644
 --- a/uros/src/mach_kernel/kern/debug.c
 +++ b/uros/src/mach_kernel/kern/debug.c
 @@ -208,6 +208,7 @@ const char		*panicstr;
@@ -29,7 +28,6 @@ index 8af3ac74..e2c9a421 100644
  	Debugger("panic");
  
 diff --git a/uros/src/mach_kernel/kern/printf.c b/uros/src/mach_kernel/kern/printf.c
-index 15e89de2..bc866b95 100644
 --- a/uros/src/mach_kernel/kern/printf.c
 +++ b/uros/src/mach_kernel/kern/printf.c
 @@ -1000,11 +1000,36 @@ printf_nested(void)
@@ -70,7 +68,6 @@ index 15e89de2..bc866b95 100644
  
  /*
 diff --git a/uros/src/mach_kernel/x86_64/cpu/halt_test.c b/uros/src/mach_kernel/x86_64/cpu/halt_test.c
-index 321d60f2..43916a66 100644
 --- a/uros/src/mach_kernel/x86_64/cpu/halt_test.c
 +++ b/uros/src/mach_kernel/x86_64/cpu/halt_test.c
 @@ -79,6 +79,22 @@ dp_probe_body(void)
@@ -96,7 +93,7 @@ index 321d60f2..43916a66 100644
  /*
   * The driver stays on the processor it chose from (#646).  It read
   * cpu_number() bare, on an unbound thread, and then counted on running
-@@ -167,6 +183,48 @@ double_panic_test_body(int me)
+@@ -152,6 +168,35 @@ double_panic_test_body(int me)
  		return;
  	}
  
@@ -114,21 +111,8 @@ index 321d60f2..43916a66 100644
 +		if (third != PROCESSOR_NULL &&
 +		    thread_create_at(kernel_task, &cth, dp_chatter_body) ==
 +		    KERN_SUCCESS) {
-+			thread_act_t cact = cth->top_act;
-+
-+			thread_swappable(cact, FALSE);
-+			s = splsched();
-+			thread_lock(cth);
-+			cth->max_priority = BASEPRI_SYSTEM;
-+			cth->priority = BASEPRI_SYSTEM;
-+			cth->sched_pri = BASEPRI_SYSTEM;
-+			thread_bind_locked(cth, third);
-+			cth->state |= TH_RUN;
-+			thread_setrun(cth, TRUE, TAIL_Q);
-+			thread_unlock(cth);
-+			splx(s);
-+			act_deallocate(cact);
-+			thread_resume(cact);
++			thread_swappable(cth->top_act, FALSE);
++			kernel_thread_start(cth, BASEPRI_SYSTEM, third);
 +			for (spins = 0; spins < CPU_SPIN_BUDGET &&
 +			     !dp_chatter_running; spins++)
 +				cpu_pause();
@@ -146,10 +130,9 @@ index 321d60f2..43916a66 100644
  	       "both with interrupts on; the log must keep one whole panic "
  	       "message, the console's final copy whole after it, and one whole "
 diff --git a/uros/src/mach_kernel/x86_64/ddb/cons.c b/uros/src/mach_kernel/x86_64/ddb/cons.c
-index 2146755f..d41a47a4 100644
 --- a/uros/src/mach_kernel/x86_64/ddb/cons.c
 +++ b/uros/src/mach_kernel/x86_64/ddb/cons.c
-@@ -604,6 +604,15 @@ void cons_report_end(void)
+@@ -715,6 +715,15 @@ void cons_report_end(void)
  	cons_report_owner = CONS_REPORT_NOBODY;
  }
  

@@ -112,25 +112,14 @@ static thread_t
 hq_start(task_t task, int swappable)
 {
 	thread_t	th;
-	thread_act_t	act;
-	spl_t		s;
 
 	if (thread_create_at(task, &th, hq_waiter) != KERN_SUCCESS)
 		return THREAD_NULL;
 
-	act = th->top_act;
 	if (!swappable)
-		thread_swappable(act, FALSE);
+		thread_swappable(th->top_act, FALSE);
 
-	s = splsched();
-	thread_lock(th);
-	th->state |= TH_RUN;
-	thread_setrun(th, TRUE, TAIL_Q);
-	thread_unlock(th);
-	splx(s);
-
-	act_deallocate(act);
-	thread_resume(act);
+	kernel_thread_start(th, KERNEL_THREAD_TASK_PRI, PROCESSOR_NULL);
 	return th;
 }
 

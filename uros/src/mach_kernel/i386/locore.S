@@ -945,7 +945,7 @@ spl_to_user_said:
 	jnz	EXT(return_xfer_stack)
 	movl	$CPD_ACTIVE_THREAD,%ebx
 	movl	%gs:(%ebx),%ebx			/* get active thread */
-	movl	TH_TOP_ACT(%ebx),%ebx		/* get thread->top_act */
+	leal	TH_TOP_ACT(%ebx),%ebx		/* get thread->top_act */
 	cmpl	$0,ACT_KLOADING(%ebx)		/* check if kernel-loading */
 	jnz	EXT(return_kernel_loading)
 
@@ -1051,7 +1051,7 @@ LEXT(return_kernel_loading)
 	movl	CX(EXT(kernel_stack),%eax),%esp
 	movl	$CPD_ACTIVE_THREAD,%ebx
 	movl	%gs:(%ebx),%ebx			/* get active thread */
-	movl	TH_TOP_ACT(%ebx),%ebx		/* get thread->top_act */
+	leal	TH_TOP_ACT(%ebx),%ebx		/* get thread->top_act */
 	movl	%ebx,%edx			/* save for later */
 	movl	$0,ACT_KLOADING(%edx)		/* clear kernel-loading bit */
 	FRAME_PCB_TO_STACK(%ebx)
@@ -1826,7 +1826,7 @@ syscall_entry_3:
 	movl	$CPD_ACTIVE_THREAD,%edx
 	movl	%gs:(%edx),%edx			/* get active thread */
 					/* point to current thread */
-	movl	TH_TOP_ACT(%edx),%edx	/* get thread->top_act */
+	leal	TH_TOP_ACT(%edx),%edx	/* get thread->top_act */
 	movl	ACT_TASK(%edx),%edx	/* point to task */
 	movl	TASK_EMUL(%edx),%edx	/* get emulation vector */
 	orl	%edx,%edx		/* if none, */
@@ -1864,7 +1864,7 @@ syscall_native:
 	movl	$CPD_ACTIVE_THREAD,%edx
 	movl	%gs:(%edx),%edx			/* get active thread */
 					/* point to current thread */
-	movl	TH_TOP_ACT(%edx),%edx	/* get thread->top_act */
+	leal	TH_TOP_ACT(%edx),%edx	/* get thread->top_act */
 	movl	ACT_TASK(%edx),%edx	/* point to task */
 	movl	TASK_EMUL(%edx),%edx	/* get emulation vector */
 	orl	%edx,%edx		/* if it exists, */
@@ -1876,7 +1876,7 @@ mach_syscall_native:
 	movl	$CPD_ACTIVE_THREAD,%edx
 	movl	%gs:(%edx),%edx		/* get active thread */
 
-	movl	TH_TOP_ACT(%edx),%edx	/* get thread->top_act */
+	leal	TH_TOP_ACT(%edx),%edx	/* get thread->top_act */
 	movl	ACT_MACH_EXC_PORT(%edx),%edx
 	movl	$EXT(realhost),%ecx
 	movl	HOST_NAME(%ecx),%ecx
@@ -1891,7 +1891,7 @@ try_task:
 	movl	$CPD_ACTIVE_THREAD,%edx
 	movl	%gs:(%edx),%edx		/* get active thread */
 
-	movl	TH_TOP_ACT(%edx),%edx	/* get thread->top_act */
+	leal	TH_TOP_ACT(%edx),%edx	/* get thread->top_act */
 	movl	ACT_TASK(%edx),%edx	/* point to task */
 	movl	TASK_MACH_EXC_PORT(%edx),%edx
 	movl	$EXT(realhost),%ecx
@@ -2013,7 +2013,7 @@ mach_call_range:
 	movl	$CPD_ACTIVE_THREAD,%edx
 	movl	%gs:(%edx),%edx		/* get active thread */
 
-	movl	TH_TOP_ACT(%edx),%edx	/* get thread->top_act */
+	leal	TH_TOP_ACT(%edx),%edx	/* get thread->top_act */
 	movl	ACT_TASK(%edx),%edx	/* point to task */
 	movl	TASK_EMUL(%edx),%edx	/* get emulation vector */
 	orl	%edx,%edx		/* if emulator, */
@@ -2140,7 +2140,7 @@ ENTRY(copyin)
 
 	movl	$CPD_ACTIVE_THREAD,%ecx
 	movl	%gs:(%ecx),%ecx			/* get active thread */
-	movl	TH_TOP_ACT(%ecx),%ecx		/* get thread->top_act */
+	leal	TH_TOP_ACT(%ecx),%ecx		/* get thread->top_act */
 	movl	ACT_MAP(%ecx),%ecx		/* get act->map */
 	movl	MAP_PMAP(%ecx),%ecx		/* get map->pmap */
 	cmpl	kernel_pmap, %ecx
@@ -2197,7 +2197,7 @@ Entry(copyinstr)
 
 	movl	$CPD_ACTIVE_THREAD,%ecx
 	movl	%gs:(%ecx),%ecx			/* get active thread */
-	movl	TH_TOP_ACT(%ecx),%ecx		/* get thread->top_act */
+	leal	TH_TOP_ACT(%ecx),%ecx		/* get thread->top_act */
 	movl	ACT_MAP(%ecx),%ecx		/* get act->map */
 	movl	MAP_PMAP(%ecx),%ecx		/* get map->pmap */
 	cmpl	kernel_pmap, %ecx
@@ -2273,7 +2273,7 @@ ENTRY(copyout)
 
 	movl	$CPD_ACTIVE_THREAD,%ecx
 	movl	%gs:(%ecx),%ecx			/* get active thread */
-	movl	TH_TOP_ACT(%ecx),%ecx		/* get thread->top_act */
+	leal	TH_TOP_ACT(%ecx),%ecx		/* get thread->top_act */
 	movl	ACT_MAP(%ecx),%ecx		/* get act->map */
 	movl	MAP_PMAP(%ecx),%ecx		/* get map->pmap */
 	cmpl	kernel_pmap, %ecx

@@ -1,0 +1,18 @@
+Kind: ablation
+Issue: #1073
+Takes out: a waiting thread's being one -- a kernel thread that blocks loses the pointer its activation has to it, which thread_free() clears as the thread goes, and the switch back to it has to say that it is no thread, or one that was freed, before ast_context() reads its activation.  Until #1073 it was the thread's own pointer to its activation that was taken away, 1072-no-activation, which the reaper cleared and nothing can now.
+Run: --entry 14 900 -smp 4
+Expect: a processor is switching to 0x[0-9a-f]+, which is no thread, or one that was freed: its activation's thread is 0x0+ -- .*\(#1073\)
+
+diff --git a/uros/src/mach_kernel/kern/sched_prim.c b/uros/src/mach_kernel/kern/sched_prim.c
+--- a/uros/src/mach_kernel/kern/sched_prim.c
++++ b/uros/src/mach_kernel/kern/sched_prim.c
+@@ -2652,6 +2652,8 @@ thread_dispatch(
+ 		thread->state &= ~TH_RUN;
+ 		if (thread->policy == POLICY_TIMESHARE)
+ 			thread->unconsumed_quantum = 0;		/* #1189 */
++		if (thread->top_act->task == kernel_task)
++			thread->top_act->thread = THREAD_NULL;
+ 		if (thread->wake_active) {
+ 		    thread->wake_active = FALSE;
+ 			thread_unlock(thread);

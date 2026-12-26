@@ -177,8 +177,8 @@ extern vm_map_t convert_port_to_map(
 extern thread_act_t convert_port_to_act(
 	ipc_port_t);
 
-extern boolean_t ref_act_port_locked(
-	ipc_port_t port, thread_act_t *pthr_act);
+extern thread_act_t ref_act_port_locked(
+	ipc_port_t port);
 
 /* Convert from a task to a port */
 extern ipc_port_t convert_task_to_port(

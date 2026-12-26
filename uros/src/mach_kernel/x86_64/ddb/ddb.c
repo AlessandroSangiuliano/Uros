@@ -1183,8 +1183,7 @@ static void describe_thread(uint64_t addr)
 	 * must lie inside that thread's OWN kernel stack, which no unrelated
 	 * register plausibly does, so the check refuses instead of inventing.
 	 */
-	if ((t->state & TH_RUN) == 0 && t->continuation == 0
-	    && t->top_act != THR_ACT_NULL) {
+	if ((t->state & TH_RUN) == 0 && t->continuation == 0) {
 		uint64_t	sp = t->top_act->mact.xxx_pcb.ctx.rsp;
 		uint64_t	low = (uint64_t)(uintptr_t) t->kernel_stack;
 		uint64_t	high = low + KERNEL_STACK_SIZE;

@@ -361,13 +361,13 @@ syscall_thread_switch(
 					 */
 					thread_unlock(thread);
 					splx(s);
-					/*
-					 * With the lock held, so as not to sleep
-					 * on it with a thread off every queue.
-					 * Not the last: a thread holds its own.
-					 */
-					act_locked_act_deallocate(thr_act);
 					act_unlock_thread(thr_act);
+					/*
+					 * Not the last, which could sleep with
+					 * a thread off every queue: this one
+					 * has its own until it has ended.
+					 */
+					act_deallocate(thr_act);
 					/* XXX thread might disappear on us now? */
 					if ( (thread->policy == POLICY_FIFO) ||
 						 (thread->policy == POLICY_RR) ) {
@@ -645,8 +645,7 @@ thread_depress_abort(
 /*
  * Actually abort depressed priority of thread.
  *
- * Called with all thread-related locks for thread held (see
- * act_lock_thread()).
+ * Called with the thread's act_lock() held.
  */
 kern_return_t
 thread_depress_abort_fast(

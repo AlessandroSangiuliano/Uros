@@ -1,0 +1,60 @@
+Kind: ablation
+Issue: #935
+Over: 935-widen-create-listed.patch
+Takes out: the move -- act_setup() lists the thread on its task before the thread is whole, as act_create() did, and thread_create_in() does not; the widen holds it so for 2 ms, in which act_test [54]'s task_terminate() finds it and sets it going, with no processor set yet
+Run: --entry 14 300 -smp 4
+Expect: <thread_unstop\+0x[0-9a-f]+>
+
+diff --git a/uros/src/mach_kernel/kern/thread.c b/uros/src/mach_kernel/kern/thread.c
+--- a/uros/src/mach_kernel/kern/thread.c
++++ b/uros/src/mach_kernel/kern/thread.c
+@@ -1307,22 +1307,6 @@ thread_create_in(task_t parent_task, voi
+ 		thread_hold(thr_act);
+ 
+ 	/*
+-	 * 🔴 CHAIN IT ONTO THE TASK NOW, WHOLE (#935).  A task_info(
+-	 * TASK_THREAD_TIMES_INFO) that walked thr_acts asserted on an
+-	 * activation listed before its thread was made.  Here there is nothing
+-	 * left to set up, and the task is still active (checked above, under
+-	 * this same task lock).
+-	 */
+-	mutex_lock(&parent_task->act_list_lock);
+-	thr_act->thr_acts.next = parent_task->thr_acts.next;
+-	thr_act->thr_acts.prev = &parent_task->thr_acts;
+-	parent_task->thr_acts.next->prev = &thr_act->thr_acts;
+-	parent_task->thr_acts.next = &thr_act->thr_acts;
+-	parent_task->thr_act_count++;
+-	parent_task->res_act_count++;
+-	mutex_unlock(&parent_task->act_list_lock);
+-
+-	/*
+ 	 * 🔴 AND START IT BEFORE THE LOCKS GO, if the caller wants it running
+ 	 * (#935).  Listed, the thread can be reached: task_terminate() walks
+ 	 * the list, task_threads() hands out its port.  thread_create() used
+diff --git a/uros/src/mach_kernel/kern/thread_act.c b/uros/src/mach_kernel/kern/thread_act.c
+--- a/uros/src/mach_kernel/kern/thread_act.c
++++ b/uros/src/mach_kernel/kern/thread_act.c
+@@ -956,12 +956,17 @@ act_setup(thread_act_t thr_act, task_t t
+ 	if (task->kernel_loaded)
+ 		act_user_to_kernel(thr_act);
+ 
+-	/*
+-	 * 🔴 NOT ON THE TASK'S LIST YET (#935).  thread_create_in() puts it
+-	 * there under the task's lock, once the thread is whole and the task
+-	 * is seen to be still active: task_info(TASK_THREAD_TIMES_INFO) and
+-	 * task_assign() walk that list and follow what they find.
+-	 */
++	/* 935-list-in-act-setup: on the task's list now */
++	task_lock(task);
++	mutex_lock(&task->act_list_lock);
++	thr_act->thr_acts.next = task->thr_acts.next;
++	thr_act->thr_acts.prev = &task->thr_acts;
++	task->thr_acts.next->prev = &thr_act->thr_acts;
++	task->thr_acts.next = &thr_act->thr_acts;
++	task->thr_act_count++;
++	task->res_act_count++;
++	mutex_unlock(&task->act_list_lock);
++	task_unlock(task);
+ 
+ 	/* Cache the task's map and take a reference to it */
+ 	thr_act->map = task->map;

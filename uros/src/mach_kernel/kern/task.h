@@ -365,6 +365,18 @@ extern kern_return_t	task_max_priority(
 extern void		task_freeze(
 				task_t		task);
 
+/* The same, with the task locked */
+extern void		task_unfreeze_locked(
+				task_t	task);
+
+/*
+ * Move a frozen task, and none of its threads, to another set: the default one
+ * if `new_pset' is being destroyed.  Returns the set it is in after.
+ */
+extern processor_set_t	task_move(
+				task_t		task,
+				processor_set_t	new_pset);
+
 extern void		task_unfreeze(
 				task_t		task);
 #endif	/* MACH_HOST */

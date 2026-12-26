@@ -1,0 +1,21 @@
+Kind: ablation
+Issue: #1073
+Takes out: thread_assign()'s refusal of a thread that has ended -- the thread, still in its set for a reference somebody holds, is moved to another, and the call that asked for it succeeds.
+Accel: tcg,kvm
+Run: --entry 60 300 -smp 4
+Expect: assign_test: WRONG .* \[1\] thread_assign\(\) did not refuse a thread that has ended
+
+diff --git a/uros/src/mach_kernel/kern/thread.c b/uros/src/mach_kernel/kern/thread.c
+--- a/uros/src/mach_kernel/kern/thread.c
++++ b/uros/src/mach_kernel/kern/thread.c
+@@ -2095,10 +2095,6 @@ thread_assign(
+ 	if (thr_act == THR_ACT_NULL || new_pset == PROCESSOR_SET_NULL)
+ 		return(KERN_INVALID_ARGUMENT);
+ 	thread = act_lock_thread(thr_act);
+-	if (!thr_act->active) {
+-		act_unlock_thread(thr_act);
+-		return(KERN_TERMINATED);
+-	}
+ 	act_unlock_thread(thr_act);
+ 
+ 	thread_freeze(thread);
