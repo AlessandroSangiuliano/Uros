@@ -5,10 +5,10 @@ Run: --entry 14 1200 -smp 1
 Premise: none -- its hold is on the path every time the test drives it, and nothing a boot does can skip it: the test's own lines, which the harness asks for, say the path was driven
 
 diff --git a/uros/src/mach_kernel/x86_64/cpu/quiet_census.c b/uros/src/mach_kernel/x86_64/cpu/quiet_census.c
-index 907d2db89..85a491b4b 100644
+index 52803003f..91587af21 100644
 --- a/uros/src/mach_kernel/x86_64/cpu/quiet_census.c
 +++ b/uros/src/mach_kernel/x86_64/cpu/quiet_census.c
-@@ -125,6 +125,8 @@ static unsigned long	quiet_resets;
+@@ -126,6 +126,8 @@ static unsigned long	quiet_resets;
  static unsigned long	quiet_peak;
  static int		quiet_said;
  static unsigned int	quiet_lock_busy;	/* #657: passes put off */
@@ -17,16 +17,16 @@ index 907d2db89..85a491b4b 100644
  
  /*
   * #476, #599: what counts as work.  It used to be the idle loop handing
-@@ -1121,6 +1123,7 @@ quiet_census_pass(int mycpu)
- 		quiet_stacks_so_far(1);
+@@ -1166,6 +1168,7 @@ quiet_census_pass(int mycpu)
+ 		quiet_deepest_stack_so_far(1);
  		quiet_fpu_areas_so_far(1);
  		quiet_frame_returns_so_far(1);
 +		quiet_census_reports++;	/* 771-widen-slept-call-in-flight */
  		quiet_handoff_so_far(1);
  		quiet_idle_wakes_so_far(1);
  		quiet_deferrals_so_far(1);
-@@ -1165,6 +1168,7 @@ quiet_census_pass(int mycpu)
- 	quiet_stacks_so_far(0);
+@@ -1211,6 +1214,7 @@ quiet_census_pass(int mycpu)
+ 	quiet_deepest_stack_so_far(0);
  	quiet_fpu_areas_so_far(0);
  	quiet_frame_returns_so_far(0);
 +	quiet_census_reports++;	/* 771-widen-slept-call-in-flight */

@@ -50,6 +50,7 @@
 #include <sync/atomic.h>	/* #1066: atomic_load64(), one load */
 #include <boot/bootarg.h>	/* #373: -b */
 #include <uros_development.h>	/* #1067: census=1 in a release kernel */
+#include <stack_usage.h>	/* #1078: the deepest kernel stack */
 #include <cpu/reset.h>		/* #595: reset_census_over() */
 #include <cpu/quiet_census.h>
 #include <cpu/percpu.h>	/* #599: returns to ring 3, all processors */
@@ -780,6 +781,49 @@ quiet_stacks_so_far(int periodic)
 }
 
 /*
+ * How much of its kernel stack the thread that went deepest has used so far
+ * (#1078), of the 16 KiB that each has: nothing guards the memory below, and a
+ * stack that is used to its end has gone on into it (#780).  The interrupts
+ * that a thread takes in the kernel are in the number, as they are on its
+ * stack.  Of development kernels, which mark their stacks (STACK_USAGE).
+ *
+ * The threads are walked under their processor set's lock, which the idle
+ * thread must not sleep for: with a periodic report it is tried, and when it
+ * is busy the line says so, and has no number.  The census below holds it.
+ * With each report as the machine goes idle, for the reason
+ * quiet_stacks_so_far() gives.
+ */
+#if	STACK_USAGE
+static void
+quiet_deepest_stack_so_far(int periodic)
+{
+	vm_size_t	used, user;
+	unsigned int	stacks;
+
+	if (periodic && !pset_lock_try(&default_pset)) {
+		printf_log_only("quiet_census: the deepest kernel stack so far: "
+		       "not looked for, the processor set's lock was busy "
+		       "(#1078)\n");
+		return;
+	}
+	used = stack_deepest(&default_pset, &user, &stacks);
+	if (periodic)
+		pset_unlock(&default_pset);
+
+	printf_log_only_if(periodic && used <= stack_max_use,
+	       "quiet_census: the deepest kernel stack so far: %lu bytes of %u, "
+	       "and %lu without the kernel task's threads, in %u stacks%s "
+	       "(#1078)\n",
+	       (unsigned long) used, (unsigned int) KERNEL_STACK_SIZE,
+	       (unsigned long) user, stacks,
+	       used > stack_max_use ?
+	       " -- WRONG, it was used to its end" : "");
+}
+#else	/* STACK_USAGE */
+#define	quiet_deepest_stack_so_far(periodic)
+#endif	/* STACK_USAGE */
+
+/*
  * 🔴 NO FLOATING-POINT AREA OUTLIVES ITS THREAD (#749).
  *
  * The area is the pcb's, and the pcb is in the thread: thread_machine_create()
@@ -1119,6 +1163,7 @@ quiet_census_pass(int mycpu)
 		       quiet_peak, quiet_resets, quiet_all_passes);
 		cons_ring_so_far("quiet_census: ", 1);
 		quiet_stacks_so_far(1);
+		quiet_deepest_stack_so_far(1);
 		quiet_fpu_areas_so_far(1);
 		quiet_frame_returns_so_far(1);
 		quiet_handoff_so_far(1);
@@ -1163,6 +1208,7 @@ quiet_census_pass(int mycpu)
 	       quiet_lock_busy);
 
 	quiet_stacks_so_far(0);
+	quiet_deepest_stack_so_far(0);
 	quiet_fpu_areas_so_far(0);
 	quiet_frame_returns_so_far(0);
 

@@ -590,6 +590,10 @@ boolean_t		stack_check_usage = FALSE;
 #endif	/* STACK_USAGE */
 decl_simple_lock_data(,stack_usage_lock)
 vm_size_t		stack_max_usage = 0;
+#if	STACK_USAGE
+static vm_size_t	stack_max_user_usage;	/* the same, but for the
+						   kernel task's threads */
+#endif	/* STACK_USAGE */
 vm_size_t		stack_max_use = KERNEL_STACK_SIZE - 64;
 #endif	/* MACH_DEBUG */
 
@@ -3043,12 +3047,68 @@ stack_finalize(
 	    simple_lock(&stack_usage_lock);
 	    if (used > stack_max_usage)
 		stack_max_usage = used;
+	    if (used > stack_max_user_usage)
+		stack_max_user_usage = used;
 	    simple_unlock(&stack_usage_lock);
 	    if (used > stack_max_use) {
-		printf("stack usage = %x\n", used);
+		printf("stack usage = %lx\n", (unsigned long) used);
 		panic("stack overflow");
 	    }
 	}
+}
+
+/*
+ *	stack_deepest:
+ *
+ *	The most of its kernel stack that any thread has used since boot, in
+ *	bytes; in *userp the same without the kernel task's threads, as the one
+ *	that starts the machine goes deeper than any system call does, and
+ *	would hide them; and in *stacksp how many stacks were looked at now
+ *	(#1078).
+ *
+ *	A stack is marked when it comes from the map, and not when it goes from
+ *	one thread to the next, so what a thread that has ended wrote is still
+ *	in it.  The stacks are those of the set's threads and those on the free
+ *	list, which nobody can say the last thread of, so that they are in both
+ *	numbers; of one given back to the map stack_finalize() has kept what it
+ *	was, as this does.  The caller holds the processor set's lock, and with
+ *	it no thread of the list gives its stack back.
+ */
+vm_size_t
+stack_deepest(
+	processor_set_t	pset,
+	vm_size_t	*userp,
+	unsigned int	*stacksp)
+{
+	unsigned int	stacks;
+	vm_size_t	deepest, user = 0;
+	thread_t	thread;
+
+	stack_statistics(&stacks, &user);
+	deepest = user;
+	queue_iterate(&pset->threads, thread, thread_t, pset_threads) {
+		vm_size_t	used;
+
+		if (thread->kernel_stack == 0)
+			continue;
+		stacks++;
+		used = stack_usage(thread->kernel_stack);
+		if (used > deepest)
+			deepest = used;
+		if (used > user && thread->task != kernel_task)
+			user = used;
+	}
+	*stacksp = stacks;
+
+	simple_lock(&stack_usage_lock);
+	if (deepest > stack_max_usage)
+		stack_max_usage = deepest;
+	if (user > stack_max_user_usage)
+		stack_max_user_usage = user;
+	deepest = stack_max_usage;
+	*userp = stack_max_user_usage;
+	simple_unlock(&stack_usage_lock);
+	return deepest;
 }
 
 #endif	/*STACK_USAGE*/
