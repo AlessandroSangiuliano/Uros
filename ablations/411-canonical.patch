@@ -1,17 +1,18 @@
 Kind: ablation
 Issue: #411
-Takes out: the canonical-address check before SYSRET -- on an Intel processor a non-canonical return address faults in ring 0 on a ring-3 stack; an AMD one faults in ring 3 and shows nothing, hence the -cpu
+Over: 1198-widen-noncanonical-by-sysret.patch
+Takes out: the canonical-address check before SYSRET -- on an Intel processor a non-canonical return address faults in ring 0 on a ring-3 stack; an AMD one faults in ring 3 and shows nothing, hence the -cpu.  Over a widen that brings one there: since #1198 a thread that thread_set_state() gave its registers in a call goes back by IRETQ, whose own check it meets, and this one stands behind it
 Run: --entry 14 600 -smp 4 -cpu Skylake-Client
 Expect: instruction: sysret
 Expect: act_test: \[6\] .*WRONG
 
 diff --git a/uros/src/mach_kernel/x86_64/syscall/entry.S b/uros/src/mach_kernel/x86_64/syscall/entry.S
-index 5f329be2..069d3edc 100644
+index 6ecf46f51..fad95d9a7 100644
 --- a/uros/src/mach_kernel/x86_64/syscall/entry.S
 +++ b/uros/src/mach_kernel/x86_64/syscall/entry.S
-@@ -487,11 +487,6 @@ syscall_entry:
- 	 * how the next person confirms the arm is still watching this and not
- 	 * something the emulator does for free.
+@@ -602,11 +602,6 @@ syscall_entry:
+ 	 * open: ablations/1198-widen-noncanonical-by-sysret.patch brings act_test
+ 	 * [6]'s address here, and 411-canonical, over it, takes the check out.
  	 */
 -	movq	%rcx, %r10
 -	shlq	$16, %r10

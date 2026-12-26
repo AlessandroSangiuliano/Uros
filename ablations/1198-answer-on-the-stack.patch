@@ -1,0 +1,33 @@
+Kind: ablation
+Issue: #1198
+Takes out: the call's answer in the thread's frame while the thread can be stopped on its way out -- it waits on the stack, and thread_get_state() of a thread that was suspended and aborted answers the call's number for its rax, and what thread_set_state() puts there, asleep in a call too, goes over the answer
+Accel: tcg,kvm
+Run: --entry 14 600 -smp 1
+Expect: act_test: \[67\] read on its way out of an aborted call, rax is 0x120 and not 0x10004005 .* WRONG
+Expect: act_test: \[67\] back from the call it was given them in, rax is .* WRONG
+
+diff --git a/uros/src/mach_kernel/x86_64/syscall/entry.S b/uros/src/mach_kernel/x86_64/syscall/entry.S
+--- a/uros/src/mach_kernel/x86_64/syscall/entry.S
++++ b/uros/src/mach_kernel/x86_64/syscall/entry.S
+@@ -523,9 +523,11 @@ syscall_entry:
+ 	 * put another in its place.  It was kept on the stack, where neither saw
+ 	 * it.
+ 	 */
+-	movq	%gs:PERCPU_KERNEL_RSP, %rdx	/* the thread's: whatever processor */
+-	movq	%rax, TF_RAX(%rdx)
++	subq	$16, %rsp
++	movq	%rax, (%rsp)
+ 	callq	thread_return_ast
++	movq	(%rsp), %rax
++	addq	$16, %rsp
+ 
+ 	/*
+ 	 * Read back out of the frame the entry filled (#474), rather than
+@@ -572,7 +574,6 @@ syscall_entry:
+ 	 */
+ 	cmpq	$TF_CALL, TF_VECTOR(%rdx)
+ 	jne	.Lreturn_whole
+-	movq	TF_RAX(%rdx), %rax	/* the answer */
+ 	movq	TF_RFLAGS(%rdx), %r11	/* flags */
+ 	movq	TF_RIP(%rdx), %rcx	/* resume address */
+ 

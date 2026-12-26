@@ -1,0 +1,19 @@
+Kind: ablation
+Issue: #1198
+Takes out: the word by which the entry of a system call says that the frame is a call's -- it keeps the vector of the thread's last trap, thread_get_state() answers that trap's registers for the eight that the call destroys, and that trap for why the thread stopped, and every call goes back by IRETQ with them
+Accel: tcg,kvm
+Run: --entry 14 600 -smp 1
+Expect: act_test: \[67\] read asleep in a call, r(cx|dx|di|si|8|9|1[01]) is 0x[0-9a-f]+ and not .* WRONG
+Expect: act_test: \[67\] asleep in a call, thread_get_state\(\) answered 0x0, that trap [0-9]+ brought it there
+
+diff --git a/uros/src/mach_kernel/x86_64/syscall/entry.S b/uros/src/mach_kernel/x86_64/syscall/entry.S
+--- a/uros/src/mach_kernel/x86_64/syscall/entry.S
++++ b/uros/src/mach_kernel/x86_64/syscall/entry.S
+@@ -243,7 +243,6 @@ syscall_entry:
+ 	 * see .Lreturn.
+ 	 */
+ 	movq	%rax, TF_RAX(%rsp)
+-	movq	$TF_CALL, TF_VECTOR(%rsp)
+ 
+ 	/*
+ 	 * And off the frame, onto the thread's stack, before anything is pushed

@@ -8,18 +8,13 @@ Expect: msg_server_test: the server loop returned -- WRONG
 Expect: exception: a thread of task 0x[0-9a-f]+ took exception [0-9]+ after the task's IPC was shut down
 
 diff --git a/uros/src/mach_kernel/x86_64/syscall/entry.S b/uros/src/mach_kernel/x86_64/syscall/entry.S
-index 7de9410e8..439fbb984 100644
 --- a/uros/src/mach_kernel/x86_64/syscall/entry.S
 +++ b/uros/src/mach_kernel/x86_64/syscall/entry.S
-@@ -520,11 +520,6 @@ syscall_entry:
- 	 * aligned for the call, which is the same arithmetic the entry path's
- 	 * fourth push exists for.
+@@ -525,7 +525,6 @@ syscall_entry:
  	 */
--	subq	$16, %rsp
--	movq	%rax, (%rsp)
+ 	movq	%gs:PERCPU_KERNEL_RSP, %rdx	/* the thread's: whatever processor */
+ 	movq	%rax, TF_RAX(%rdx)
 -	callq	thread_return_ast
--	movq	(%rsp), %rax
--	addq	$16, %rsp
  
  	/*
  	 * Read back out of the frame the entry filled (#474), rather than

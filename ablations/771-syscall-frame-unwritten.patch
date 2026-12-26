@@ -21,4 +21,4 @@ diff --git a/uros/src/mach_kernel/x86_64/syscall/entry.S b/uros/src/mach_kernel/
 -	movq	%rbx, TF_RBX(%rsp)
  
  	/*
- 	 * And off the frame, onto the thread's stack, before anything is pushed
+ 	 * 🔴 AND THAT IT IS A CALL'S (#1198).  The frame says what it has in it
