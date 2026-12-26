@@ -10,15 +10,14 @@ Expect: fbcons-readback: 1 of 1 expected texts are NOT ON THE SCREEN:
 Premise: gpu_test: and this one too, written after the display's driver was killed and started again
 
 diff --git a/uros/src/servers/gpu_server/modules/display.c b/uros/src/servers/gpu_server/modules/display.c
-index 1a2efd6c1..c74e10521 100644
 --- a/uros/src/servers/gpu_server/modules/display.c
 +++ b/uros/src/servers/gpu_server/modules/display.c
-@@ -461,7 +461,7 @@ open_session(struct display_priv *p)
- 	}
+@@ -496,7 +496,7 @@ open_session(struct display_priv *p)
  
- 	/* #970: word when the driver dies, so that a new one is drawn on. */
+ 	/* #970: word when the driver dies, so that a new one is drawn on;
+ 	 * at once, if it is dead by now (#1199). */
 -	if (MACH_PORT_VALID(gpu_notify_port)) {
 +	if (MACH_PORT_VALID(gpu_notify_port) && 0) {	/* 970-death-not-asked */
  		kr = mach_port_request_notification(mach_task_self(),
  						    p->session,
- 						    MACH_NOTIFY_DEAD_NAME, 0,
+ 						    MACH_NOTIFY_DEAD_NAME,

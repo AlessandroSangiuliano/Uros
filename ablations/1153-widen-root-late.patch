@@ -7,7 +7,6 @@ Premise: cap_test: \[42\] /hello_exec, which asks for block devices READ\|WRITE 
 Note: two names cap_test checks in say where it is; no time is waited for in the ablated arm, whose [42] and [44] do not wait for "/"
 
 diff --git a/uros/src/servers/ext_server/ext_server.c b/uros/src/servers/ext_server/ext_server.c
-index f69a5f3a1..c7ca3384c 100644
 --- a/uros/src/servers/ext_server/ext_server.c
 +++ b/uros/src/servers/ext_server/ext_server.c
 @@ -52,6 +52,7 @@
@@ -18,7 +17,7 @@ index f69a5f3a1..c7ca3384c 100644
  
  #include <pthread.h>
  #include <ext2fs/ext2fs.h>
-@@ -2428,6 +2429,23 @@ mount_partition(struct mount_context *mnt, const char *driver_name,
+@@ -2428,6 +2429,23 @@ mount_partition(struct mount_context *mn
  			printf("ext2: cap_request(mount %s) failed (%d)\n",
  			       mount_path, kr);
  		} else {
@@ -43,7 +42,6 @@ index f69a5f3a1..c7ca3384c 100644
  			kr = netname_check_in_mount(name_server_port,
  						    (char *)mount_path,
 diff --git a/uros/src/tests/cap_test/cap_test.c b/uros/src/tests/cap_test/cap_test.c
-index e68da24f5..cbd903733 100644
 --- a/uros/src/tests/cap_test/cap_test.c
 +++ b/uros/src/tests/cap_test/cap_test.c
 @@ -3508,6 +3508,22 @@ root_is_mounted(unsigned int limit_ms)
@@ -69,7 +67,7 @@ index e68da24f5..cbd903733 100644
  /*
   * Test [42]: a program this task execs gets what its file asks for, cut to
   * what its caller may hand on, and both slots come back when it ends (#743).
-@@ -8730,10 +8746,12 @@ main(int argc, char **argv)
+@@ -8946,10 +8962,12 @@ main(int argc, char **argv)
                 "where the count of a handle's holders is this task's (#713)\n");
  
      /* #743: last, because exec_server starts well after this task. */
@@ -81,4 +79,4 @@ index e68da24f5..cbd903733 100644
 +    widen_say("widen-1153-past-44");
      if (!proc_server_holds_only_a_reduced_port(host_port))
          pass = 0;		/* #927 */
-     if (!cap_server_keeps_identities(host_port, device_port))
+     if (!proc_server_knows_a_child_that_has_ended(host_port))
