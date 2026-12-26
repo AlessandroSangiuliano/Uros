@@ -739,7 +739,11 @@ int iommu_interrupts_remapped(void);
  * source's words, when the source
  * has no entry -- a pin past the map, an id wider than the entries carry
  * (eight bits, unless they were built for x2APIC ids: iommu_remaps_x2apic(),
- * #659), an I/O APIC no table names.
+ * #659), an I/O APIC no table names, a function whose ids are not all known.
+ *
+ * #619: and answers one with the words as they were, in the old format, for a
+ * function that no engine covers: none of its messages meets an engine, and a
+ * driver trusted with it has them as on a machine without one.
  */
 int iommu_remap_pin(unsigned pin, uint8_t vector, uint32_t apic_id,
 		    int level, int active_low, uint32_t *lo, uint32_t *hi);

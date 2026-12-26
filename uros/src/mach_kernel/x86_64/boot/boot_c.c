@@ -12645,7 +12645,7 @@ void x86_64_boot(uint32_t magic, uint32_t info)
 	 * #598: the I/O APIC is masked before remapping can be turned on, so
 	 * whatever the firmware left routed never reaches an engine that
 	 * remaps, and turning it on can read every pin and find none routed
-	 * yet. ioapic_selftest() says what was found.
+	 * yet.  ioapic_selftest() says what was found.
 	 */
 	(void) ioapic_init();
 

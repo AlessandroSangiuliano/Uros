@@ -2721,12 +2721,14 @@ dma_region_undo(vm_offset_t kva, vm_size_t size)
  * not of protocol: the parameter is "the address to program", and it always
  * was, it just used to have only one possible value.
  *
- * ⚠️ A machine with no remapping hardware, or booted with iommu=off, answers no
- * to device_md_dma_isolates() and nothing below happens -- an AMD machine
- * booted with iommu=interrupts too, whose engine is on for them alone, which
- * until #684 answered yes.  That is i386 always, and x86-64 where the hardware
- * is missing or its firmware keeps it to itself; isolation is on everywhere
- * else (#619).
+ * ⚠️ None of it happens for a device that no engine polices (device_policed()):
+ * every one, on a machine with no remapping hardware or booted with iommu=off --
+ * or with iommu=interrupts, on AMD too, whose engine is then on for messages
+ * alone and which until #684 answered that it isolated.  That is i386 always,
+ * and x86-64 where the hardware is missing or its firmware keeps it to itself.
+ * On every other machine it is the one that no engine covers, or whose reserved
+ * memory no domain can hold, and only a driver that the policy trusts with the
+ * whole of memory has it (#619).
  *
  * 🔴 DEVICE_DMA_NO_BDF IS A HOLE, AND IT IS NOW A VISIBLE ONE.  ext_server
  * allocates pages that the BLOCK SERVER's disk will read, and names no device
