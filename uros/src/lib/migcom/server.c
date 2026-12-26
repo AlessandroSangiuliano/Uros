@@ -1767,6 +1767,21 @@ WriteKPD_oolport(FILE *file, register argument_t *arg)
 }
 
 /*
+ * Whether the server is told which right came with a port.  It is told of a
+ * type that leaves the choice to it too (mach_port_poly_t, polymorphic|...).
+ * A type that names the right the server has, as mach_port_send_t does, leaves
+ * the client the way to give it -- made, copied or moved -- and there is a
+ * poly argument for that, the client's alone.  Such a right went by unchecked,
+ * and the server took any for the one its type names (#1199).
+ */
+static boolean_t
+ServerIsToldTheRight(register argument_t *arg)
+{
+    return arg->argPoly != argNULL &&
+	   akCheck(arg->argPoly->argKind, akbServerArg);
+}
+
+/*
  * argKPD_TypeCheck discipline for Port types.
  */
 static void
@@ -1787,7 +1802,7 @@ WriteTCheckKPD_port(FILE *file, register argument_t *arg)
 
     fprintf(file, "\t%sif (%stype != MACH_MSG_PORT_DESCRIPTOR",
 	tab, string);
-    if (arg->argPoly == argNULL && !it->itVarArray)
+    if (!ServerIsToldTheRight(arg) && !it->itVarArray)
 	/* we can't check disposition when poly or VarArray,
 	   (because some of the entries could be empty) */
 	fprintf(file, " ||\n\t%s    %sdisposition != %s",
@@ -1911,7 +1926,7 @@ WriteTCheckKPD_oolport(FILE *file, register argument_t *arg)
         /* if VarArray we may use no-op; if itElement->itVarArray size might change */
         fprintf(file, " ||\n\t%s    %scount != %d", tab, string,
             howmany);
-    if (arg->argPoly == argNULL)
+    if (!ServerIsToldTheRight(arg))
         fprintf(file, " ||\n\t%s    %sdisposition != %s", tab, string,
             howstr);
     fprintf(file, ")\n");

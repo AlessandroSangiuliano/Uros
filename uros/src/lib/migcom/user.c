@@ -1582,6 +1582,17 @@ WriteRetCodeCheck(FILE *file, routine_t *rt)
 }
 
 /*
+ * Whether the client is told which right came with a port of a reply: the
+ * server's side has the reason to ask (#1199).
+ */
+static boolean_t
+ClientIsToldTheRight(register argument_t *arg)
+{
+    return arg->argPoly != argNULL &&
+	   akCheck(arg->argPoly->argKind, akbUserArg);
+}
+
+/*
  * argKPD_TypeCheck discipline for Port types.
  */
 static void
@@ -1601,7 +1612,7 @@ WriteTCheckKPD_port(FILE *file, register argument_t *arg)
 	(void)sprintf(string, "Out%dP->%s.", arg->argReplyPos, arg->argMsgField);
     fprintf(file, "\t%sif (%stype != MACH_MSG_PORT_DESCRIPTOR",
 	tab, string);
-    if (arg->argPoly == argNULL && !it->itVarArray)
+    if (!ClientIsToldTheRight(arg) && !it->itVarArray)
 	/* we can't check disposition when poly or VarArray,
 	   (because some of the entries could be empty) */
 	fprintf(file, " ||\n\t%s    %sdisposition != %s",
@@ -1680,7 +1691,7 @@ WriteTCheckKPD_oolport(FILE *file, register argument_t *arg)
     if (test)
         /* if VarArray we may use no-op; if itElement->itVarArray size might change */
         fprintf(file, " ||\n\t%s    %scount != %d", tab, string, howmany);
-    if (arg->argPoly == argNULL)
+    if (!ClientIsToldTheRight(arg))
         fprintf(file, " ||\n\t%s    %sdisposition != %s", tab, string,
             howstr);
     fprintf(file, ")\n");
