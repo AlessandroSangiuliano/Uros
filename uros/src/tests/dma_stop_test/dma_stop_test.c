@@ -49,9 +49,12 @@
  *   [9] with a port given, this task is asked, once the page is freed, and it is
  *       nobody's until this task has said that the device is done with it;
  *  [10] nor when its owner has withdrawn the capability before it frees it;
- *  [11] nor when its owner dies.
+ *  [11] pages that wait count in their owner's share of the kernel's table, so one
+ *       that lets go of many is refused another, at once, until this task has
+ *       answered for them, each by its name;
+ *  [12] and a page is nobody's until then when its owner dies, too.
  *
- * In each this task looks for the page among those the kernel gives out, while
+ * But for [11] this task looks for the page among those the kernel gives out, while
  * the device writes in it and again when it may be had, and it has to be had
  * then: what is never found shows nothing by not being found.  Where an engine
  * isolates the device the page may be had at once, the device being kept from
@@ -119,6 +122,7 @@
 #define HUNT_TIMES		8	/* so many, before they go back */
 #define COVER_PAGES		4
 #define COMES_BACK_MS		1000	/* a page nobody is waited for any more */
+#define MORE_THAN_A_SHARE	40	/* of the 64 slots the table has */
 
 /* What a page holds, by whose it is: no two alike in more than a few bytes. */
 enum { DEVICES = 0x5A, MINE = 0xC3, AGAIN = 0x17 };
@@ -967,6 +971,23 @@ answer_for(uint64_t region, mach_port_t bell)
 	return NULL;
 }
 
+/* The lender, which is one until it dies. */
+static mach_port_t	lender, lenders_death;
+
+static int
+tell_the_lender(uint32_t what, struct told *t)
+{
+	struct order	o;
+
+	memset(t, 0, sizeof(*t));
+	if (lender == MACH_PORT_NULL)
+		lender = find_the_next(LENDER_NAME, &next_lender,
+				       &lenders_death);
+	memset(&o, 0, sizeof(o));
+	o.what = what;
+	return lender != MACH_PORT_NULL && send_order(lender, &o, t);
+}
+
 /* What became of a page that was lent, once its owner had let it go. */
 struct went {
 	int64_t			over;	/* after how long that was known, */
@@ -987,11 +1008,9 @@ struct went {
 static struct went
 lend_and_let_go(uint32_t end, natural_t confined, mach_port_t bell)
 {
-	static mach_port_t	lender, death;
 	struct went		w = { -1, -1, NULL, NULL, 0, NULL, KERN_FAILURE };
 	struct uros_cap		tok;
 	struct buffer		b;
-	struct order		o;
 	struct told		page, t;
 	vm_address_t		target = 0;
 	int64_t			began;
@@ -999,11 +1018,7 @@ lend_and_let_go(uint32_t end, natural_t confined, mach_port_t bell)
 
 	while (bell != MACH_PORT_NULL && rung(bell, 0))
 		;		/* of a page before this one */
-	if (lender == MACH_PORT_NULL)
-		lender = find_the_next(LENDER_NAME, &next_lender, &death);
-	memset(&o, 0, sizeof(o));
-	o.what = LEND;
-	if (lender == MACH_PORT_NULL || !send_order(lender, &o, &page))
+	if (!tell_the_lender(LEND, &page))
 		return w;
 	w.kr = take_it_loaded(&tok, &b, bell);
 	if (w.kr == KERN_SUCCESS)
@@ -1015,12 +1030,12 @@ lend_and_let_go(uint32_t end, natural_t confined, mach_port_t bell)
 		return w;
 	began = now_ms();
 	start(EDU_BUF, target, EDU_DMA_TO_RAM);
-	o.what = end;
-	if (!send_order(lender, &o, &t)) {
+	if (!tell_the_lender(end, &t)) {
 		w.kr = t.kr != KERN_SUCCESS ? t.kr : KERN_FAILURE;
 		return w;
 	}
-	w.over = (end == DIE ? hear_of_the_death(death) : now_ms()) - began;
+	w.over = (end == DIE ? hear_of_the_death(lenders_death) : now_ms())
+		 - began;
 	if (end == DIE)
 		lender = MACH_PORT_NULL;
 	w.early = hunt(page.own, began + IN_TIME_MS);
@@ -1047,7 +1062,7 @@ lend_and_let_go(uint32_t end, natural_t confined, mach_port_t bell)
 }
 
 /*
- * [8] to [11].  Begun again with another page when it was known too late that this
+ * [8] to [10], and [12].  Begun again with another page when it was known too late that this
  * one had been let go, or it was had too late, for the device's 100 ms; and when
  * it was not had at all, which happens to one that the kernel takes for itself --
  * three times over it does not, and where nobody isolates the device that is
@@ -1104,6 +1119,63 @@ lent_page_goes(int arm_n, uint32_t end, natural_t confined, mach_port_t bell)
 	       : "");
 }
 
+/*
+ * [11]: pages lent to the device and let go of one after another, none answered
+ * for, and nothing moved into any.  Where an engine isolates the device none of
+ * them waits, and their owner is refused none.
+ */
+static void
+a_share_that_waits(natural_t confined, mach_port_t bell)
+{
+	struct uros_cap	tok;
+	struct buffer	b;
+	struct told	page, t;
+	vm_address_t	target = 0;
+	cap_u64_t	last = 0, next = 0;
+	unsigned int	n, waited = 0, in_order = 1;
+	kern_return_t	kr, refused;
+	int		again, ok;
+
+	kr = take_it_loaded(&tok, &b, bell);
+	for (n = 0; kr == KERN_SUCCESS && n < MORE_THAN_A_SHARE; n++) {
+		if (!tell_the_lender(LEND, &page))
+			break;
+		kr = device_dma_map_foreign_op(master, edu, page.own,
+					       CAP_OP_DMA_DEVICE_WRITE,
+					       (char *)&page.tok,
+					       sizeof(page.tok), &target);
+		if (!tell_the_lender(FREE, &t) && kr == KERN_SUCCESS)
+			kr = t.kr;
+	}
+	if (kr != KERN_SUCCESS) {
+		arm(0);
+		printf("dma_stop_test: [11] the device was not had, or a page not "
+		       "lent to it: 0x%x -- WRONG\n", kr);
+		return;
+	}
+	refused = n < MORE_THAN_A_SHARE ? (kern_return_t)page.kr : KERN_SUCCESS;
+	while (device_dma_lent_going(master, edu, last, &next) == KERN_SUCCESS
+	       && next != 0) {
+		in_order &= next > last;
+		last = next;
+		waited += device_dma_lent_done(master, edu, next)
+			  == KERN_SUCCESS;
+	}
+	again = tell_the_lender(LEND, &page) && tell_the_lender(FREE, &t);
+	let_go_of_it(&tok, &b);
+	ok = again && in_order
+	     && (confined == DEVICE_DMA_UNCONFINED
+		 ? refused == KERN_NO_ACCESS && waited == n && n != 0
+		 : refused == KERN_SUCCESS && waited == 0);
+	arm(ok);
+	printf("dma_stop_test: [11] %u pages lent to the device and let go of, and "
+	       "their owner %s another (0x%x); %u of them waited for this task, "
+	       "each named after the last%s, and once it had answered their owner "
+	       "%s one%s\n", n, refused != KERN_SUCCESS ? "refused" : "given",
+	       refused, waited, in_order ? "" : " but one", again ? "had"
+	       : "was refused", ok ? "" : " -- WRONG");
+}
+
 static void
 lent_pages(natural_t confined)
 {
@@ -1118,7 +1190,8 @@ lent_pages(natural_t confined)
 	lent_page_goes(8, FREE, confined, MACH_PORT_NULL);
 	lent_page_goes(9, FREE, confined, bell);
 	lent_page_goes(10, WITHDRAW_AND_FREE, confined, bell);
-	lent_page_goes(11, DIE, confined, bell);
+	a_share_that_waits(confined, bell);
+	lent_page_goes(12, DIE, confined, bell);
 }
 
 static int
@@ -1169,7 +1242,7 @@ main(int argc, char **argv)
 	    || master == MACH_PORT_NULL) {
 		printf("dma_stop_test: no master device port -- WRONG\n");
 		if (!drives && !lends)
-			printf("dma_stop_test: 0 of 11 arms passed -- WRONG\n");
+			printf("dma_stop_test: 0 of 12 arms passed -- WRONG\n");
 		return 0;
 	}
 	return drives ? drive(argv[2][0] - '0')

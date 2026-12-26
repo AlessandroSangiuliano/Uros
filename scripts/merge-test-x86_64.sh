@@ -261,7 +261,9 @@ LOST=0 UNSEEN=0 LOST_WHERE=""
 #             asked where nothing isolates the device; which were not, an end seen
 #             too late for the device's 100 ms, is the note.  And a driver that
 #             the policy does not trust with a device nothing confines had it
-#             where an engine isolates it and nowhere else (#619)
+#             where an engine isolates it and nowhere else (#619).  And a page
+#             that another task lent the device was nobody's, freed, while the
+#             device wrote in it, or the device was kept from it (#1196)
 #   msix      the harness's verdict, with the 82574L in place of the default
 #             board's card (--e1000e): irq_claim_test's message-signalled
 #             arms took a slot of 16 and up on the card it owns, gave it
@@ -1401,14 +1403,18 @@ judge() {	# entry verdict log-of-the-harness full-log accelerator -smp
 		[ "$(grep -aoE 'edu_probe@[0-9a-f]{2}:0[12]\.0: edu_probe drives the device' "$f" | sort -u | wc -l)" = 2 ] &&
 		grep -aqE 'device: [0-9a-f]{2}:0[12]\.0 is given beside 1 device\(s\) of other tasks .* \(edu_probe@' "$f" &&
 		[ "$(grep -aoE 'iommu: [0-9a-f]{2}:0[12]\.0 is now in the one domain of its group, and sees its first buffer at 0x10000[01]000 ' "$f" | grep -oE '0x[0-9a-f]+' | sort -u | wc -l)" = 2 ] ;;
-	# #619: [1], [2], [3], [6] and [7] are asked on every board, and [4] and
-	# [5] where nothing isolates the device.  The two this row is for have
-	# to have been asked: a NOT ASKED passes the harness.
+	# #619: [4] and [5] are asked where nothing isolates the device, and the
+	# others on every board.  Those this row is for have to have been asked:
+	# a NOT ASKED passes the harness.  #1196: [9] and [11] among them, a
+	# page that was lent and freed, and it is nobody's while the device writes
+	# in it, or the device is kept from it.
 	dmastop) harness_ended "$h" &&
-		grep -aqE 'dma_stop_test: ([1-7]) of \1 arms passed' "$f" &&
+		grep -aqE 'dma_stop_test: ([0-9]+) of \1 arms passed' "$f" &&
+		grep -aqE "dma_stop_test: \[9\] a page lent to the device, freed by its owner .*(nobody's until this task had said that the device was done with it, and then this task's|: 0 bytes of what it wrote there changed)" "$f" &&
+		grep -aqE 'dma_stop_test: \[11\] [0-9]+ pages lent to the device and let go of, ' "$f" &&
 		grep -aqE "dma_stop_test: \[2\] its driver's capability revoked with a page under way, in [0-9]+ ms \(0x0\): 0 bytes came after that" "$f" &&
 		grep -aqE 'dma_stop_test: \[3\] its driver dead with a page under way into a buffer lent to it, in [0-9]+ ms: 0 bytes came after that' "$f" &&
-		{ unasked=$(grep -aoE 'dma_stop_test: \[[0-9]\] NOT ASKED' "$f" | grep -oE '\[[0-9]\]' | tr '\n' ' ')
+		{ unasked=$(grep -aoE 'dma_stop_test: \[[0-9]+\] NOT ASKED' "$f" | grep -oE '\[[0-9]+\]' | tr '\n' ' ')
 		  [ -z "$unasked" ] || NOTE="NOT ASKED: $unasked"; } ;;
 	# #590: irq_claim_test's message-signalled arms on a card that has a
 	# message to give -- a slot the kernel chose, 16 and up, given back,
