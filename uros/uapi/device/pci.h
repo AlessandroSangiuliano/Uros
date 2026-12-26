@@ -217,6 +217,8 @@
 #define	PCI_EXP_TYPE_UPSTREAM	0x5u	/* a switch's port toward the root */
 #define	PCI_EXP_TYPE_DOWNSTREAM	0x6u	/* and one away from it            */
 #define	PCI_EXP_TYPE_TO_PCI	0x7u	/* PCI Express to PCI or PCI-X     */
+#define	PCI_EXP_DEVICE_CONTROL	0x08	/* and Device Status above it      */
+#define	PCI_EXP_STATUS_PENDING	0x20u	/* a read of its has no answer yet */
 
 /*
  * PCI Express's own list of capabilities, from 0x100 up, past what the two
