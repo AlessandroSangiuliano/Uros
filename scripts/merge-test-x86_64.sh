@@ -1345,7 +1345,7 @@ judge() {	# entry verdict log-of-the-harness full-log accelerator -smp
 	msirace) { harness_ended "$h" && grep -aq 'msi_race: PASS' "$f"; } ||
 		alone_ok "$n" "$h" "$f" 'msi_race: NOT ASKED — alone' ;;
 	# #977: the boot's plain-MSI test of QEMU's edu device (--edu), on the
-	# default board and on entry 37, whose -i remaps interrupts where the
+	# default board and on entry 37, which remaps interrupts where the
 	# engine can: under TCG, so that the message is the remapped one, and
 	# not under KVM, where QEMU's intel-iommu remaps nothing without
 	# intremap=on.  The harness reads its WRONG lines; these are the four

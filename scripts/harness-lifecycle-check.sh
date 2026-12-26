@@ -259,6 +259,14 @@
 #   notstarted the merge test's not_started(), taken from it as it is (#1118):
 #              run-x86_64.sh's 2 and ush-x86_64.py's refusal are runs not made,
 #              and ush-x86_64.py's boot that never reached its prompt is not
+#   enginestate  the verdict asks each boot whether its devices are confined and
+#              its interrupts remapped (#619): by --judge, over logs of a few
+#              lines whose conditions name an engine and an entry, it passes a
+#              state that they make, one the firmware's own reason explains and
+#              a log without conditions, and FAILS an isolation that is off with
+#              nobody asking, a remapping that says somebody asked and nobody
+#              did, an iommu=off unheard, an on where there is no engine, and a
+#              boot that says neither
 #   acceltold  a Script: is told its arm's accelerator, --kvm or --tcg (#1118):
 #              the merge test takes each, alone and beside -a, and refuses an
 #              arm said one way and an -a the other, and both flags; ablate.sh's
@@ -328,7 +336,7 @@ BUILD=${UROS_BUILD_DIR:-$REPO/uros/build-x86_64}
 LOCK=/tmp/uros-x86_64-run.lock
 ENTRY=6
 KVM=()
-CHECKS=bystander,signals,lockover,refuse,tools,endstop,orphan,killed,unitstop,mtstop,abstop,jobstop,jobfail,jobnokvm,deafqemu,expectcut,runexpect,klogloss,longline,bundleend,noentry,runend,judgeharness,toolsdisk,refstale,fixedexpect,tries,atline,atlineplan,checkall,suiteruns,i386judge,slots,slotsstop,onecommand,walkreads,stayend,bundlepairs,endwrong,flavourlog,i386flavour,keyedpairs,minors,alonecpus,flagtook,judgecounts,gaveup,notstarted,acceltold,notasked,unaskedarm,hostkind,needsbuild,handrun,sweepjobs
+CHECKS=bystander,signals,lockover,refuse,tools,endstop,orphan,killed,unitstop,mtstop,abstop,jobstop,jobfail,jobnokvm,deafqemu,expectcut,runexpect,klogloss,longline,bundleend,noentry,runend,judgeharness,toolsdisk,refstale,fixedexpect,tries,atline,atlineplan,checkall,suiteruns,i386judge,slots,slotsstop,onecommand,walkreads,stayend,bundlepairs,endwrong,flavourlog,i386flavour,keyedpairs,minors,alonecpus,flagtook,enginestate,judgecounts,gaveup,notstarted,acceltold,notasked,unaskedarm,hostkind,needsbuild,handrun,sweepjobs
 ONLY=$CHECKS
 OUT=$HOME/uros-tests/lifecycle/$(date +%Y%m%d-%H%M%S)
 
@@ -3482,7 +3490,7 @@ fi
 #   7on 7off     state_test's second half under -G started, and only its
 #                first half, which every boot says;
 #   1on 1off     the debugger armed by -r, and not said;
-#   45on 45off   -H, -i and -C each said, and the burn-in not;
+#   45on 45off   -H, iommu=interrupts and -C each said, and the burn-in not;
 #   14           entry 14, which exists for no flag: as it should be.
 if wanted flagtook; then
 	FT=$OUT/flagtook
@@ -3496,7 +3504,7 @@ if wanted flagtook; then
 	printf '%s\n' 'UrMach x86-64: the debugger is armed (-r): a fault or a Debugger() call stops at its prompt instead of halting (#428)' > "$FT/1on.log"
 	printf '%s\n' 'UrMach x86-64: entering setup_main (#458)' > "$FT/1off.log"
 	printf '%s\n' 'clock_event: lapic-oneshot available, skipped by -H' \
-		'UrMach x86-64: interrupt remapping IS ON — every pin and message-signalled slot through an entry this kernel wrote' \
+		'UrMach x86-64: dma isolation is off — iommu=interrupts asked for it: a driver can reach ALL of physical memory through its device (#619)' \
 		'clock_event: burn-in hpet — 100 ticks in 1 s, expected 100 (0 per mille)' > "$FT/45on.log"
 	grep -v 'burn-in' "$FT/45on.log" > "$FT/45off.log"
 	printf '%s\n' "$FIRST_HALF" > "$FT/14.log"
@@ -3514,6 +3522,73 @@ if wanted flagtook; then
 			say "flagtook $n" "entry $e: $said" PASS
 		else
 			say "flagtook $n" "entry $e: exit $rc, \"$said\", where exit $want_rc and \"$want\" are asked ($FT/$n.judge)" WRONG
+		fi
+	done
+fi
+
+# ── enginestate ───────────────────────────────────────────────────────
+# #619: isolation is the default, and a boot that lost it passes every test, so
+# run-x86_64.sh's verdict asks the two lines the kernel ends its IOMMU part with
+# what the run's conditions and grub.cfg make them.  By --judge, over a log of a
+# few lines that passes without them:
+#   on         an engine, entry 14, both on: passed;
+#   off        an engine, entry 81, iommu=off, both off as it asks: passed;
+#   none       no engine, entry 14, both off for that: passed;
+#   declined   an engine, DMA off for the firmware's own reason: passed;
+#   metal      no conditions, and nothing said of either: passed;
+#   lost       an engine, entry 14, DMA off, which nobody asked: FAILED;
+#   blamed     an engine, entry 14, a remapping off that says iommu= asked for
+#              it, and nothing did: FAILED;
+#   deaf       an engine, entry 81, both on: FAILED;
+#   conjured   no engine, DMA on: FAILED;
+#   unsaid     an engine, entry 14, neither line: FAILED.
+if wanted enginestate; then
+	ES=$OUT/enginestate
+	mkdir -p "$ES"
+	es_on='IS ON — every pin and message-signalled slot through an entry this kernel wrote'
+	es_asked='is off — iommu= asked for it'
+	es_dma='IS ON — a claimed device reaches what its driver is granted, and nothing else (#619)'
+	es_tail=': a driver can reach ALL of physical memory through its device (#619)'
+	es_log() {	# NAME BOARD ENTRY REMAPPING ISOLATION, each empty for no line
+		{
+			echo 'UrMach x86-64: reached 32-bit multiboot entry'
+			echo 'UrMach x86-64: 42 iommu words decoded and encoded, 0 wrong'
+			echo 'UrMach x86-64: 9 iommu fault records decoded, 0 wrong'
+			echo 'UrMach x86-64: 9 fault-drain cases on fabricated engines, 0 wrong'
+			echo 'UrMach x86-64: 9 fault-log cases, 0 wrong'
+			[ -z "$4" ] || echo "UrMach x86-64: interrupt remapping $4"
+			[ -z "$5" ] || echo "UrMach x86-64: dma isolation $5"
+			echo 'UrMach x86-64: entering setup_main'
+			echo 'startup: first thread'
+			echo 'state_test: NOT ASKED — no calibrated TSC on this machine, so the waits below cannot be bounded (#408, #318)'
+			echo 'cow_test: started'
+			echo 'cow_test: 3 of 3 arms passed'
+			[ -z "$2" ] || echo "  iommu:        $2"
+			echo "  entry:        $3"
+			echo '  run end:      its end line'
+		} > "$ES/$1.log"
+	}
+	es_log on intel 14 "$es_on" "$es_dma"
+	es_log off intel 81 "$es_asked" "is off — iommu=off asked for it$es_tail"
+	es_log none none 14 'is off — no engine remaps here (#619)' "is off — this machine has no remapping hardware, or its firmware does not say so$es_tail"
+	es_log declined intel 14 "$es_on" "is off — the firmware asking for no dma remapping$es_tail"
+	es_log metal '' 14 '' ''
+	es_log lost intel 14 "$es_on" "is off — an engine did not turn on$es_tail"
+	es_log blamed intel 14 "$es_asked" "$es_dma"
+	es_log deaf intel 81 "$es_on" "$es_dma"
+	es_log conjured none 14 'is off — no engine remaps here (#619)' "$es_dma"
+	es_log unsaid intel 14 '' ''
+	for c in on:0: off:0: none:0: declined:0: metal:0: 'lost:1:dma isolation' 'blamed:1:interrupt remapping' 'deaf:1:dma isolation' 'conjured:1:dma isolation' 'unsaid:1:dma isolation'; do
+		IFS=: read -r n want_rc what <<< "$c"
+		"$REPO/scripts/run-x86_64.sh" --judge "$ES/$n.log" > "$ES/$n.judge" 2>&1
+		rc=$?
+		want="  passed: reached the end, nothing unexplained"
+		[ "$want_rc" = 0 ] ||
+			want="  FAILED: $what is not what this board and this command line make it (#619)."
+		if [ $rc = "$want_rc" ] && grep -qxF -- "$want" "$ES/$n.judge"; then
+			say "enginestate $n" "exit $rc,${want#* }" PASS
+		else
+			say "enginestate $n" "exit $rc, \"$(grep -m1 -E '^  (passed|FAILED|NOT SEEN WHOLE)' "$ES/$n.judge")\", where exit $want_rc and \"$want\" are asked ($ES/$n.judge)" WRONG
 		fi
 	done
 fi
