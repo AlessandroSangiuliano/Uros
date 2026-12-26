@@ -5,10 +5,10 @@ Run: --entry 14 600 -smp 4
 Premise: #700 widen: .* [0-9]+ us, thread 0x[0-9a-f]+ being terminated
 
 diff --git a/uros/src/mach_kernel/ipc/ipc_mqueue.c b/uros/src/mach_kernel/ipc/ipc_mqueue.c
-index da8125e6e..23c296103 100644
+index e4fe9f58a..ebfc2c6f4 100644
 --- a/uros/src/mach_kernel/ipc/ipc_mqueue.c
 +++ b/uros/src/mach_kernel/ipc/ipc_mqueue.c
-@@ -566,6 +566,31 @@ int	ipc_dts_smp __attribute__((section(".data"))) = 0;
+@@ -563,6 +563,31 @@ int	ipc_dts_smp __attribute__((section(".data"))) = 0;
   */
  unsigned int	ipc_dts_declined_swapped;
  
@@ -40,7 +40,7 @@ index da8125e6e..23c296103 100644
  mach_msg_return_t
  ipc_mqueue_deliver(
  	register ipc_port_t	port,
-@@ -725,6 +750,8 @@ ipc_mqueue_deliver(
+@@ -719,6 +744,8 @@ ipc_mqueue_deliver(
  		if (!direct)
  			splx(s);
  	}
@@ -49,8 +49,8 @@ index da8125e6e..23c296103 100644
  	if (!direct) {
  #if	NCPUS > 1
  		/*
-@@ -980,6 +1007,8 @@ ipc_mqueue_receive(
- 		thread_block(continuation);
+@@ -964,6 +991,8 @@ ipc_mqueue_receive(
+ 		thread_block((void (*)(void)) (long) safe_point);
  		if (option & MACH_RCV_TIMEOUT)
  			thread_timer_cancel(self);
 +		widen_700(self, WIDEN_700_RECEIVER_US,

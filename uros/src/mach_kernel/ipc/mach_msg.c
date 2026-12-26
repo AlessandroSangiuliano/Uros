@@ -183,7 +183,6 @@
 #if	SYSCALL_PROFILE
 unsigned int	c_route_msg_send = 0;
 unsigned int	c_route_msg_receive = 0;
-unsigned int	c_route_msg_continue = 0;
 #define	SP_ROUTE(c)	((c)++)
 #else
 #define	SP_ROUTE(c)	MACRO_BEGIN MACRO_END
@@ -599,9 +598,14 @@ mach_msg_receive(
 	self->ith_option = option;
 	self->ith_scatter_list = slist;
 	self->ith_scatter_list_size = slist_size;
-	self->ith_msg = (void *) msg;
+#if	WAKER_TRACK
+	/*
+	 * For the walk (#940): what it receives from, and that no jump of the
+	 * hot path brought it here.
+	 */
 	self->ith_object = (void *) object;
-	self->ith_notify = notify;
+	self->ith_slow_why = (const char *) 0;
+#endif	/* WAKER_TRACK */
 
 	/*
 	 * #808: the trailer bits go with the timeout.  The queue measures the
@@ -612,8 +616,7 @@ mach_msg_receive(
 	 */
 	mr = ipc_mqueue_receive(mqueue,
 				option & (MACH_RCV_TIMEOUT | MACH_RCV_TRAILER_MASK),
-				rcv_size, timeout, FALSE,
-				mach_msg_receive_continue,
+				rcv_size, timeout, SAFE_EXTERNAL_RECEIVE,
 				&kmsg, &seqno);
 	/*
 	 * #559: what is left of the receive once the sleep has been taken out.
@@ -690,224 +693,6 @@ mach_msg_receive(
 	FREE_SCATTER_LIST(slist, slist_size, slist_rt);
 
 	return mr;
-}
-
-
-/*
- *	Routine:	mach_msg_receive_continue
- *	Purpose:
- *		Continuation for mach_msg_receive after blocking
- *		in ipc_mqueue_receive.  Replicates the post-block
- *		processing from both ipc_mqueue_receive and
- *		mach_msg_receive, then returns directly to userspace.
- *	Conditions:
- *		Called via Thread_continue -> thread_continue with
- *		the kernel stack reset.  Cannot return normally.
- */
-/*
- * #871: a blocked receive that ends with no message.  The reference
- * ipc_mqueue_copyin() took and the scatter list belong to the wait, and a
- * receive that blocked does not come back to mach_msg_receive() to have them
- * given back.  Does not return.
- */
-static void
-urmach_msg_receive_failed(
-	ipc_thread_t		self,
-	ipc_object_t		object,
-	mach_msg_return_t	mr)
-{
-	mach_msg_body_t *slist = self->ith_scatter_list;
-	mach_msg_size_t slist_size = self->ith_scatter_list_size;
-#if	MACH_RT
-	boolean_t slist_rt = ipc_object_is_rt(object);
-#endif	/* MACH_RT */
-
-	ipc_object_release(object);
-	FREE_SCATTER_LIST(slist, slist_size, slist_rt);
-	thread_set_syscall_return(self, mr);
-	thread_exception_return();
-	/*NOTREACHED*/
-}
-
-void
-mach_msg_receive_continue(void)
-{
-	ipc_thread_t self = current_thread();
-	ipc_mqueue_t mqueue = (ipc_mqueue_t) self->ith_mqueue;
-	mach_msg_option_t option = self->ith_option;
-	mach_msg_size_t max_size = self->ith_msize;
-	mach_msg_header_t *msg = (mach_msg_header_t *) self->ith_msg;
-	ipc_object_t object = (ipc_object_t) self->ith_object;
-	mach_port_t notify = self->ith_notify;
-	ipc_kmsg_t kmsg;
-	mach_port_seqno_t seqno = 0;
-	ipc_port_t port = IP_NULL;
-	mach_msg_return_t mr;
-	kern_return_t save_wait_result;
-	ipc_space_t space;
-	vm_map_t map;
-	mach_msg_format_0_trailer_t *trailer;
-	mach_msg_body_t *slist;
-	mach_msg_size_t slist_size;
-#if	MACH_RT
-	boolean_t slist_rt;
-#endif	/* MACH_RT */
-
-	/* === Post-block from ipc_mqueue_receive === */
-
-	if (option & MACH_RCV_TIMEOUT)
-		thread_timer_cancel(self);
-
-	save_wait_result = self->wait_result;
-	imq_lock(mqueue);
-
-	if (self->ith_state == MACH_MSG_SUCCESS) {
-		/* pick up the message that was handed to us */
-		kmsg = self->ith_kmsg;
-		seqno = self->ith_seqno;
-		port = kmsg->ikm_dest;
-		goto finish_receive;
-	}
-
-	switch (self->ith_state) {
-	    case MACH_RCV_PORT_DIED:
-	    case MACH_RCV_PORT_CHANGED:
-		imq_unlock(mqueue);
-		urmach_msg_receive_failed(self, object, self->ith_state);
-		/*NOTREACHED*/
-
-	    case MACH_RCV_IN_PROGRESS:
-	    case MACH_RCV_IN_PROGRESS_TIMED:
-#if	WAKER_TRACK
-		/* #687: before the rmqueue copies the park count, as below */
-		if (save_wait_result != THREAD_INTERRUPTED &&
-		    save_wait_result != THREAD_TIMED_OUT)
-			waker_say(self);
-#endif
-		ipc_thread_rmqueue(&mqueue->imq_threads, self);
-
-		switch (save_wait_result) {
-		    case THREAD_INTERRUPTED:
-			imq_unlock(mqueue);
-			urmach_msg_receive_failed(self, object,
-						  MACH_RCV_INTERRUPTED);
-			/*NOTREACHED*/
-
-		    case THREAD_TIMED_OUT:
-			/*
-			 * Timeout: check queue once more (a message
-			 * may have arrived during the timeout window).
-			 */
-			{
-			    ipc_kmsg_queue_t kmsgs = &mqueue->imq_messages;
-			    kmsg = ipc_kmsg_queue_first(kmsgs);
-			    if (kmsg != IKM_NULL) {
-				ipc_kmsg_rmqueue_first_macro(kmsgs, kmsg);
-				port = kmsg->ikm_dest;	/* #442 */
-				seqno = port->ip_seqno++;
-				goto finish_receive;
-			    }
-			}
-			imq_unlock(mqueue);
-			urmach_msg_receive_failed(self, object,
-						  MACH_RCV_TIMED_OUT);
-			/*NOTREACHED*/
-
-		    case THREAD_RESTART:
-		    default:
-			panic("mach_msg_receive_continue: bad wait_result");
-		}
-		break;
-
-	    default:
-		panic("mach_msg_receive_continue: bad ith_state");
-	}
-
-finish_receive:
-	imq_unlock(mqueue);
-
-	mr = ipc_mqueue_finish_receive(&kmsg, port, option, max_size);
-
-	/* === Post-call from mach_msg_receive === */
-
-	ipc_object_release(object);
-
-	if (mr != MACH_MSG_SUCCESS) {
-		if (mr == MACH_RCV_TOO_LARGE || mr == MACH_RCV_SCATTER_SMALL
-		    ) {
-			space = current_space();
-			if (msg_receive_error(kmsg, msg, option, seqno, space, max_size)
-			    == MACH_RCV_INVALID_DATA)
-				mr = MACH_RCV_INVALID_DATA;
-		}
-		goto done;
-	}
-
-	trailer = (mach_msg_format_0_trailer_t *)
-		((vm_offset_t)&kmsg->ikm_header +
-		 round_msg(kmsg->ikm_header.msgh_size));
-	if (option & MACH_RCV_TRAILER_MASK) {
-		trailer->msgh_seqno = seqno;
-		trailer->msgh_trailer_size = REQUESTED_TRAILER_SIZE(option);
-	}
-
-	space = current_space();
-	map = current_map();
-
-	SP_ROUTE(c_route_msg_continue);		/* #559 */
-
-	if (option & MACH_RCV_NOTIFY) {
-		if (notify == MACH_PORT_NULL)
-			mr = MACH_RCV_INVALID_NOTIFY;
-		else
-			mr = ipc_kmsg_copyout(kmsg, space, map, notify,
-					      self->ith_scatter_list);
-	} else {
-		mr = ipc_kmsg_copyout(kmsg, space, map, MACH_PORT_NULL,
-				      self->ith_scatter_list);
-	}
-
-	/*
-	 * #559: THE OTHER ARM, and it is the one every blocking receive takes.
-	 * A receive that slept does not return through mach_msg_receive() at
-	 * all -- it reappears here, with the kernel stack reset, and goes
-	 * straight to user mode.  Marking only the first arm would print a zero
-	 * for the copyout and the put of exactly the traps this issue is about.
-	 */
-	SP_MARK(SP_COPYOUT);
-
-	if (mr != MACH_MSG_SUCCESS) {
-		if ((mr &~ MACH_MSG_MASK) == MACH_RCV_BODY_ERROR
-		    ) {
-			if (ipc_kmsg_put(msg, kmsg,
-			    kmsg->ikm_header.msgh_size +
-			    trailer->msgh_trailer_size)
-					== MACH_RCV_INVALID_DATA)
-				mr = MACH_RCV_INVALID_DATA;
-		} else {
-			if (msg_receive_error(kmsg, msg, option, seqno, space, max_size)
-						== MACH_RCV_INVALID_DATA)
-				mr = MACH_RCV_INVALID_DATA;
-		}
-		goto done;
-	}
-
-	mr = ipc_kmsg_put(msg, kmsg,
-		kmsg->ikm_header.msgh_size + trailer->msgh_trailer_size);
-
-	SP_MARK(SP_PUT);		/* #559: 🔥 the receive-side copy */
-
-done:
-	slist = self->ith_scatter_list;
-	slist_size = self->ith_scatter_list_size;
-#if	MACH_RT
-	slist_rt = ipc_object_is_rt(object);
-#endif	/* MACH_RT */
-	FREE_SCATTER_LIST(slist, slist_size, slist_rt);
-
-	thread_set_syscall_return(self, mr);
-	thread_exception_return();
-	/*NOTREACHED*/
 }
 
 
@@ -1330,16 +1115,11 @@ urmach_msg_lockfree_resolve_in_section(
  *
  *	⚠️ AN ENTRY, NOT AN IMPLEMENTATION, and that distinction is the whole
  *	design.  The body below is some seventeen hundred lines with a fast
- *	path, continuations and interruption handling; a second copy of it
+ *	path, sleeps and interruption handling; a second copy of it
  *	would be a second place for the option handling to drift.  Whatever
  *	the reason was for fusing mach_msg_trap into the overwrite form —
  *	nothing in the source records one — keeping a single implementation
  *	is the part worth preserving, and it costs nothing to preserve.
- *
- *	⚠️ The continuation path does not return through here, and does not
- *	need to: a blocking receive leaves through thread_syscall_return(),
- *	which goes to user mode directly.  This frame is simply never
- *	unwound in that case, exactly as the caller's would not have been.
  */
 
 mach_msg_return_t
@@ -1366,12 +1146,10 @@ urmach_msg(
 				     MACH_PORT_NULL, MACH_MSG_NULL, 0);
 
 	/*
-	 * ⚠️ NOT reached by a blocking receive, which leaves through the
-	 * continuation and never unwinds this frame -- the comment above says
-	 * so, and it is the reason thread_set_syscall_return() closes the
-	 * sample too.  Anything that still escapes both is counted as dropped
-	 * and printed, so the instrument reports its own coverage rather than
-	 * quietly describing a subset.
+	 * Every call comes back here, a receive that slept too (#1078).
+	 * Anything that still gets away is counted as dropped and printed, so
+	 * the instrument reports its own coverage rather than quietly
+	 * describing a subset.
 	 */
 	SP_LEAVE();
 	return mr;
@@ -2263,6 +2041,15 @@ urmach_msg_overwrite_trap_call(
 		self->ith_option = option;
 		self->ith_scatter_list = MACH_MSG_BODY_NULL;
 		self->ith_scatter_list_size = scatter_list_size;
+#if	WAKER_TRACK
+		/*
+		 * For the walk (#940): this park too says what it receives
+		 * from, and that it came by the hand-off (#1078).
+		 */
+		self->ith_mqueue = (void *) rcv_mqueue;
+		self->ith_object = (void *) rcv_object;
+		self->ith_slow_why = (const char *) 0;
+#endif	/* WAKER_TRACK */
 
 		/*
 		 * #317 lost-wakeup fix (window A): mark the sender TH_WAIT NOW,
@@ -3214,15 +3001,13 @@ urmach_msg_overwrite_trap_call(
 		 * 🔴 AND THE OBJECT, BESIDE THE QUEUE ipc_mqueue_receive()
 		 * RECORDS (#940).
 		 *
-		 * Called with the sentinel below, ipc_mqueue_receive() writes
-		 * the queue it parks on, and only mach_msg_receive() wrote the
-		 * object.  A thread parked here was walked with the queue of
-		 * this park and the object of an earlier one, and act_test
-		 * [54]'s helper, waiting for good for a reply, could not be
-		 * told the port it waited on.  The two halves of one record.
-		 * A record for the walk, under the switch of the other records
-		 * of IPC waits (<kern/waker_track.h>): one store on a path that
-		 * is about to block, and i386's .text as it was.
+		 * ipc_mqueue_receive() writes the queue it parks on, and only
+		 * mach_msg_receive() wrote the object.  A thread parked here
+		 * was walked with the queue of this park and the object of an
+		 * earlier one, and act_test [54]'s helper, waiting for good for
+		 * a reply, could not be told the port it waited on.  The two
+		 * halves of one record, for the walk alone, under the switch of
+		 * the other records of IPC waits (<kern/waker_track.h>).
 		 */
 #if	WAKER_TRACK
 		self->ith_object = (void *) rcv_object;
@@ -3232,8 +3017,7 @@ urmach_msg_overwrite_trap_call(
 					MACH_MSG_OPTION_NONE,
 					MACH_MSG_SIZE_MAX,
 					MACH_MSG_TIMEOUT_NONE,
-					FALSE,
-					(void(*)(void))SAFE_EXTERNAL_RECEIVE,
+					SAFE_EXTERNAL_RECEIVE,
 					&temp_kmsg, &temp_seqno);
 		/* rcv_mqueue is unlocked */
 		ipc_object_release(rcv_object);
@@ -3373,7 +3157,7 @@ urmach_msg_overwrite_trap_call(
  * The trap: the call above, then #777's last undo point.
  *
  * A return through here is a return to user space, and a receive that blocked
- * does not come this way -- it leaves through its continuation.  So a hand-off
+ * settled its hand-off as it left the processor (thread_invoke()).  So one
  * still pending here was bet on a block that did not happen in this call: its
  * woken thread is undone, unless this was MACH_SEND_HANDOFF's send alone,
  * whose block is promised for the next call and which passes once.

@@ -99,7 +99,6 @@ extern unsigned int	c_mach_msg_trap_switch_fast;
  */
 extern unsigned int	c_route_msg_send;
 extern unsigned int	c_route_msg_receive;
-extern unsigned int	c_route_msg_continue;
 
 /*
  * 🔥 AND THE SAME QUESTION ASKED OF THE INSTRUMENT ITSELF.
@@ -582,10 +581,9 @@ syscall_profile_dump(struct syscall_profile_thread *p)
 	       frame_mean, (unsigned int) frame_n,
 	       c_mmot_combined_S_R, c_mach_msg_trap_switch_fast);
 	printf("syscall_profile   routes kernel-wide: %u combined (%u handed "
-	       "off), %u send-only, %u receive-only (%u of them resumed in the "
-	       "continuation)\n",
+	       "off), %u send-only, %u receive-only\n",
 	       c_mmot_combined_S_R, c_mach_msg_trap_switch_fast,
-	       c_route_msg_send, c_route_msg_receive, c_route_msg_continue);
+	       c_route_msg_send, c_route_msg_receive);
 
 	/*
 	 * 🔴 EVERY COLUMN BELOW CARRIES ONE TIMESTAMP PAIR, AND THE PAIR DOES

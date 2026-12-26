@@ -5,7 +5,7 @@ Takes out: 04a28bb7 -- the hot path believes a MACH_MSG_SUCCESS it reads without
 Run: --entry 14 600 -smp 4
 Expect: mmot_hotpath: bad wait result 0 \(ith_state 10004001\)
 Expect: #687 widen: thread 0x[0-9a-f]+ has taken its message and is in a later wait
-Expect: mach_msg_receive_continue: bad wait_result
+Expect: ipc_mqueue_receive: bad wait_result
 Expect: the zombie walks
 Expect: thread_go: thread 0x[0-9a-f]+ was taken off an IPC queue at its park [0-9]+ and is in park [0-9]+
 

@@ -122,7 +122,7 @@ def ring(first, nxt, limit=16):
     return out
 
 
-SAFE_EXTERNAL_RECEIVE = -3     # <kern/thread.h>: a sentinel thread_block() keeps
+SAFE_INTERNAL_RECEIVE = -7     # <kern/thread.h>
 
 
 def receive_port(th):
@@ -132,37 +132,17 @@ def receive_port(th):
     # thread is one of them.  A message it never took is either queued with
     # the receiver missing from the list, or was refused at the limit.
     #
-    # For a thread asleep in mach_msg_receive_continue: that park writes the
-    # queue and the object it waits on (ipc_mqueue_receive() and
-    # mach_msg_receive()).  A receive that ended leaves both behind, naming
-    # memory that may since be another port's -- nap()'s port, freed, came
-    # back as arm 39's -- so a record is read only for a park that wrote it.
-    #
-    # 🔴 AND FOR THE HOT PATH'S SLOW RECEIVE, WHICH WRITES BOTH (#940).
-    # This said the hot path wrote neither, and an RPC that waited for good
-    # for its reply was walked as "a path that records no queue".  Two parks
-    # sleep there with no continuation and at_safe_point SAFE_EXTERNAL_RECEIVE
-    # (a sentinel continuation, which thread_block_reason() keeps there; a
-    # later park with none puts NOT_AT_SAFE_POINT back):
-    #   - the slow receive, in ipc_mqueue_receive(), which writes the queue,
-    #     and since #940 urmach_msg_overwrite_trap_call() writes the object;
-    #   - the hot path's own park before the hand-off, which writes neither.
-    # So the record is believed only when the thread is on the recorded
-    # queue's list -- a thread is on one at a time -- and the object only when
-    # its own queue is that one, which the check below already asks.
+    # Every park writes both, the queue and the object it was asked on:
+    # ipc_mqueue_receive() with its callers, and the hot path's own park before
+    # its hand-off (#1078).  A receive that ended leaves them behind, naming
+    # memory that may since be another port's -- nap()'s port, freed, came back
+    # as arm 39's -- so they are read for a thread asleep in one, and for no
+    # other.
     st = int(th["ith_state"]) & 0xffffffff
     if st not in (0x10004001, 0x10004011):              # MACH_RCV_IN_PROGRESS[_TIMED]
         return
     if not (int(th["state"]) & 1) or int(th["wait_event"]):
         return                                          # not parked on an IPC queue
-    try:
-        hot = int(th["continuation"]) == 0 and \
-            int(th["at_safe_point"]) == SAFE_EXTERNAL_RECEIVE
-    except gdb.error:
-        hot = False
-    if not hot and "mach_msg_receive_continue" not in ksym(th["continuation"]):
-        print("      receive parked by a path that records no queue")
-        return
     mq = int(th["saved"]["receive"]["mqueue"])
     obj = int(th["saved"]["receive"]["object"])
     try:
@@ -181,14 +161,16 @@ def receive_port(th):
                 for r in ring(int(MQ["imq_threads"]["ithq_base"]),
                               lambda r: int(gdb.Value(r).cast(th.type)["ith_next"]))]
         lists = "messages=[%s] receivers=[%s] (* this thread)" % (" ".join(msgs), " ".join(rcvs))
-        if hot:
-            # Absent from the list it is recorded on, a thread is not parked
-            # there: the record is an earlier park's, left by the hot path's
-            # own park, which writes none.
-            if not any(r.endswith("*") for r in rcvs):
-                print("      receive with no continuation at SAFE_EXTERNAL_RECEIVE: the hot path's own "
-                      "park, which records no queue (the queue left behind, %#x, does not list it)" % mq)
-                return
+        # Taken off the list and still asleep: whoever took it has not woken it
+        # yet, or never will.
+        if not any(r.endswith("*") for r in rcvs):
+            print("      asleep in a receive from queue %#x, whose list it is not on:" % mq)
+        if int(th["at_safe_point"]) == SAFE_INTERNAL_RECEIVE:
+            print("      an RPC the kernel made for itself, which nothing ends but its reply:")
+        # The jump of the hot path that took it to its slow receive (#940), or
+        # none: another receive, or the hot path's own park.
+        slow = int(th["ith_slow_why"]) != 0
+        if slow:
             print("      the hot path's slow receive, queue and object recorded (#940):")
         bits = int(gdb.Value(obj).cast(gdb.lookup_type("struct ipc_object").pointer())["io_bits"])
         bits &= 0xffffffff
@@ -217,11 +199,11 @@ def receive_port(th):
         # port of its last send-once notification, which a request destroyed
         # there owes this port.  act_test [54]'s helper waited for good on a
         # reply port with nothing on it, and nothing said why.
-        if hot:
-            why, son = th["ith_slow_why"], int(th["ith_sonce_port"])
+        if slow:
+            son = int(th["ith_sonce_port"])
             print("      came by: %s, msgh_id %d; sent to a dead port %u time(s), the last "
                   "msgh_id %d; its last send-once notification went to %s" % (
-                      why.string() if int(why) else "nothing recorded",
+                      th["ith_slow_why"].string(),
                       int(th["ith_slow_id"]), int(th["ith_sent_dead"]) & 0xffffffff,
                       int(th["ith_sent_dead_id"]),
                       ("this port" if son == obj else "%#x" % son) if son else "no port"))

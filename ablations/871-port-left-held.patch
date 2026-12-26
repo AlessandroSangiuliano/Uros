@@ -1,18 +1,19 @@
 Kind: ablation
 Issue: #871
-Takes out: the release in urmach_msg_receive_failed() -- a blocked receive that ends with no message keeps its reference on the port, and the port stays allocated for good
+Takes out: mach_msg_receive()'s release of the port or set of a receive that ends with no message -- it keeps its reference, and the port stays allocated for good
 Run: --entry 14 600 -smp 4
 Expect: act_test: \[43\] [0-9]+ receive\(s\) (timed out|ended by their port's death) grew ipc ports by [0-9]+
 
 diff --git a/uros/src/mach_kernel/ipc/mach_msg.c b/uros/src/mach_kernel/ipc/mach_msg.c
-index 1dca7e84..74377ed9 100644
 --- a/uros/src/mach_kernel/ipc/mach_msg.c
 +++ b/uros/src/mach_kernel/ipc/mach_msg.c
-@@ -721,7 +721,6 @@ urmach_msg_receive_failed(
- 	boolean_t slist_rt = ipc_object_is_rt(object);
- #endif	/* MACH_RT */
+@@ -628,7 +628,8 @@ mach_msg_receive(
  
+ 
+ 	/* mqueue is unlocked */
 -	ipc_object_release(object);
- 	FREE_SCATTER_LIST(slist, slist_size, slist_rt);
- 	thread_set_syscall_return(self, mr);
- 	thread_exception_return();
++	if (mr == MACH_MSG_SUCCESS)
++		ipc_object_release(object);
+ #if	NCPUS > 1
+ 	/*
+ 	 * #777: back from the receive with a hand-off still pending, so it found
