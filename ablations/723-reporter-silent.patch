@@ -8,10 +8,9 @@ Expect: preempt_test: WRONG .* never reported in ten seconds of the (HPET|PM tim
 Note: the fixed arm takes only widens, so it boots the tree as it is, with its TSC, and passes. Before #723 the same probe ran the boot to the harness's budget with nothing said: the wait had no bound without a TSC rate.
 
 diff --git a/uros/src/mach_kernel/x86_64/time/preempt_test.c b/uros/src/mach_kernel/x86_64/time/preempt_test.c
-index 4e57366b..90391f6c 100644
 --- a/uros/src/mach_kernel/x86_64/time/preempt_test.c
 +++ b/uros/src/mach_kernel/x86_64/time/preempt_test.c
-@@ -311,6 +311,9 @@ preempt_reporter(void)
+@@ -294,6 +294,9 @@ preempt_reporter(void)
  	uint64_t	t0, deadline;
  	unsigned long	a, b, turns0, ticks0, turns, ticks, promised;
  
@@ -19,5 +18,5 @@ index 4e57366b..90391f6c 100644
 +		cpu_pause();
 +
  	/*
- 	 * A second, measured against the TSC.  Long enough for about ten
+ 	 * Two seconds, measured against the TSC.  Long enough for about twenty
  	 * hand-overs at 100 Hz, one a quantum (#723), so a single unlucky

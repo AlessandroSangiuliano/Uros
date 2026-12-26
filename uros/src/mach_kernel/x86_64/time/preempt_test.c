@@ -120,6 +120,8 @@ static volatile int		preempt_probes;
  * Each thread counts only its own arrivals, so no count has two writers; and
  * the three only ever run one at a time.
  */
+#define	PREEMPT_WINDOW	2	/* seconds the hand-overs are counted for */
+
 #define	PREEMPT_A	0
 #define	PREEMPT_B	1
 #define	PREEMPT_R	2
@@ -293,15 +295,21 @@ preempt_reporter(void)
 	unsigned long	a, b, turns0, ticks0, turns, ticks, promised;
 
 	/*
-	 * A second, measured against the TSC.  Long enough for about ten
+	 * Two seconds, measured against the TSC.  Long enough for about twenty
 	 * hand-overs at 100 Hz, one a quantum (#723), so a single unlucky
 	 * handover cannot be mistaken for the mechanism working.
+	 *
+	 * It was one second until #1195.  A thread that computes is a level
+	 * worse than its peers after some 26 ticks since then, and gives way
+	 * however much of its quantum is left: a quantum four times too long
+	 * gave 3 hand-overs a second where it had given 2, and in a second that
+	 * had only 74 ticks 3 passed for half of the 7 promised.
 	 */
 	preempt_slot_r = current_processor()->slot_num;
 	printf("preempt_test: reporter running on processor %d\n",
 	       preempt_slot_r);
 	t0 = rdtsc();
-	deadline = tsc_hz();
+	deadline = PREEMPT_WINDOW * tsc_hz();
 	if (deadline == 0) {
 		/*
 		 * #586: a run that cannot be timed is NOT ASKED (#563), in the
@@ -374,9 +382,10 @@ preempt_reporter(void)
 	 * quantum stretched, not a promise broken.  From half the promise to
 	 * twice it, and two more for where the window cuts a quantum.  A
 	 * hand-over at every tick, or one every fourth quantum, is well outside.
+	 * Half of an odd promise is not rounded down: 3 of 7 is less (#1195).
 	 */
 	promised = min_quantum > 0 ? ticks / (unsigned long) min_quantum : 0;
-	if (turns < promised / 2 || turns > 2 * promised + 2)
+	if (2 * turns < promised || turns > 2 * promised + 2)
 		printf("preempt_test: WRONG — processor %d changed hands %lu "
 		       "times in %lu ticks, where a quantum of %d ticks "
 		       "promises about %lu (#723)\n", preempt_slot_r, turns,
@@ -432,7 +441,7 @@ preempt_test_run(void)
 	 *
 	 * In place of, and not alongside, because the first thread goes
 	 * straight to bootstrap_create() and panics there within a few
-	 * milliseconds (#422).  A test needing a second of wall clock cannot
+	 * milliseconds (#422).  A test needing two seconds of wall clock cannot
 	 * win that race, and the two workers would be measured over a window
 	 * that ends before it starts.
 	 */
@@ -597,7 +606,7 @@ preempt_test_run_remote_body(int me)
 	 */
 
 	/*
-	 * Ten seconds of this processor's TSC, against a test that needs one.
+	 * Ten seconds of this processor's TSC, against a test that needs two.
 	 * Bounded because the failure this exists to catch is silence, and
 	 * waiting forever for a verdict turns a failed test into a hung boot --
 	 * which says strictly less.
