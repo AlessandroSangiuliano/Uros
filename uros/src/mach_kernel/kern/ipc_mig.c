@@ -3288,7 +3288,13 @@ syscall_mach_port_request_notification(
 	if (space == IS_NULL)
 		return MACH_SEND_INTERRUPTED;
 
-	if (!MACH_MSG_TYPE_PORT_ANY(notify_type)) {
+	/*
+	 * #1199: a send-once right and no other, as the message has it
+	 * (mach_port_send_once_t in mach_port.defs): what is kept for the
+	 * notice is used up as one, whatever it was taken as.
+	 */
+	if (notify_type != MACH_MSG_TYPE_MOVE_SEND_ONCE &&
+	    notify_type != MACH_MSG_TYPE_MAKE_SEND_ONCE) {
 		is_release(space);
 		return KERN_INVALID_VALUE;
 	}
@@ -3323,7 +3329,13 @@ syscall_mach_port_request_notification(
 			result = KERN_INVALID_ADDRESS;
 		}
 	} else if (IP_VALID(notify_port)) {
-		ipc_port_release_send(notify_port);
+		/*
+		 * #1199: the right that was taken goes as the message's does
+		 * when the request is refused, and its port is told.  It was
+		 * given back as a send right, which it never was.
+		 */
+		ipc_object_destroy((ipc_object_t) notify_port,
+				   MACH_MSG_TYPE_PORT_SEND_ONCE);
 	}
 
 	is_release(space);
