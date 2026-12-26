@@ -481,7 +481,7 @@ catch_exception_raise(mach_port_t exception_port, mach_port_t thread,
 	 *
 	 * ⚠️ Not thread_terminate(), which was a kernel panic once.
 	 * Terminating a thread that is stopped inside exception_raise() runs
-	 * the activation return handlers, and x86-64 had only a stub to end
+	 * the thread's return handlers, and x86-64 had only a stub to end
 	 * them in.  Found by this test doing exactly that, on four processors
 	 * (#475); act_test's first arm does it now.
 	 *

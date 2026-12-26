@@ -418,7 +418,7 @@ catch_exception_raise(mach_port_t exception_port, mach_port_t thread,
 	 * Because "thread_terminate answered KERN_SUCCESS" is the kernel
 	 * agreeing with itself, and #475 was precisely about a path where the
 	 * answer and the state came apart.  thread_suspend() on a live
-	 * activation returns KERN_SUCCESS and on a killed one something else,
+	 * thread returns KERN_SUCCESS and on a killed one something else,
 	 * so the two outcomes are different VALUES rather than the presence or
 	 * absence of one -- which is the only shape of observation that can
 	 * tell the kill from a kill that did nothing.  Which something else,
@@ -543,33 +543,33 @@ arm_one_terminate_in_exception(void)
 	 *
 	 * 🔴 THE PROPERTY, not the answers seen so far (#507): the kill took
 	 * effect, so the name that answered KERN_SUCCESS to thread_terminate a
-	 * moment ago no longer reaches a live activation.  Which answer says so
+	 * moment ago no longer reaches a live thread.  Which answer says so
 	 * depends only on how far the teardown the kill started has got when
-	 * the question is asked, and the kernel's order is (K = mach_kernel/):
+	 * the question is asked, and the kernel's order is:
 	 *
-	 *   1. inside thread_terminate, in THIS thread: the port stops naming
-	 *      the activation (K/kern/thread_act.c:298 -> kern/ipc_tt.c:395,
-	 *      kobject IKOT_NONE), and only then is the activation marked
-	 *      inactive (thread_act.c:317).  Both under the act lock, both done
-	 *      before the call returns.  A question from here on converts the
-	 *      name to no activation, and thread_suspend(THR_ACT_NULL) answers
-	 *      KERN_INVALID_ARGUMENT (thread_act.c:404).
+	 *   1. inside thread_terminate(), in THIS thread: the port stops naming
+	 *      the thread (ipc_thr_act_disable_act_locked(), kobject IKOT_NONE),
+	 *      and only then is the thread marked inactive
+	 *      (act_disable_task_locked()).  Both under the thread's mutex, both
+	 *      done before the call returns.  A question from here on converts
+	 *      the name to no thread, and thread_suspend(THREAD_NULL) answers
+	 *      KERN_INVALID_ARGUMENT.
 	 *   2. the thread is freed and its port destroyed with it
 	 *      (thread_free(), act_teardown(), ipc_thr_act_terminate()), by whichever
 	 *      thread drops the last reference to it.  Normally that is the
 	 *      reaper, once the killed thread has run its own end -- which may
 	 *      be before or after thread_terminate returns to user mode.  But
 	 *      THIS thread holds a reference through the kill
-	 *      (kern/ipc_mig.c:1931, dropped at :1936): if it is off the
-	 *      processor between the kill and :1936 while the other two finish,
-	 *      the free is its own.  On one processor only an interrupt can put
-	 *      it there, because x86-64 preempts in the kernel only on an
+	 *      (syscall_thread_terminate(), which drops it last): if it is off
+	 *      the processor before that while the other two finish, the free
+	 *      is its own.  On one processor only an interrupt can put it
+	 *      there, because x86-64 preempts in the kernel only on an
 	 *      interrupt's return; a preemption on the way out of the trap
-	 *      comes after :1936 and leaves the free to the reaper.  On several
-	 *      processors it can also block on the act lock.  Either way the
+	 *      comes after that and leaves the free to the reaper.  On several
+	 *      processors it can also block on the thread's mutex.  Either way the
 	 *      name is dead, and the send is refused at copyin:
 	 *      MACH_SEND_INVALID_DEST (ipc/ipc_kmsg.c:1576).  One event, not two
-	 *      -- there is no moment when the activation is gone and the port
+	 *      -- there is no moment when the thread is gone and the port
 	 *      still alive.
 	 *   2'. the port dying between copyin and the kernel's dispatch drops the
 	 *      request on a dead port, and the stub answers MIG_SERVER_DIED.
@@ -582,11 +582,11 @@ arm_one_terminate_in_exception(void)
 	 * runs here and in none of the 202 on two or four, and once in five in
 	 * the issue's first campaign (TCG, one processor).
 	 *
-	 * ⚠️ KERN_TERMINATED is what an INACTIVE activation answers
-	 * (thread_act.c:409), and this used to be the first of the two answers
+	 * ⚠️ KERN_TERMINATED is what an INACTIVE thread answers
+	 * (thread_suspend()), and this used to be the first of the two answers
 	 * the arm accepted.  Step 1 makes it unreachable for a question asked
 	 * after thread_terminate returns: by then the name reaches no
-	 * activation, active or not.  So it is refused below as a CHANGE OF
+	 * thread, active or not.  So it is refused below as a CHANGE OF
 	 * ORDER -- the kill still took effect, but the sequence written here is
 	 * no longer the kernel's, and this is where that has to be noticed.
 	 *
@@ -595,12 +595,12 @@ arm_one_terminate_in_exception(void)
 	 */
 	switch (arm_one_after_kr) {
 	case KERN_INVALID_ARGUMENT:
-		after = "KERN_INVALID_ARGUMENT: the port no longer names an "
-			"activation";
+		after = "KERN_INVALID_ARGUMENT: the port no longer names a "
+			"thread";
 		break;
 	case MACH_SEND_INVALID_DEST:
 		after = "MACH_SEND_INVALID_DEST: the port itself is dead, the "
-			"activation freed";
+			"thread freed";
 		break;
 	case MIG_SERVER_DIED:
 		after = "MIG_SERVER_DIED: the port died while the question was "
@@ -612,7 +612,7 @@ arm_one_terminate_in_exception(void)
 		printf("act_test: [1] the same name answered KERN_TERMINATED "
 		       "after the kill: the kill took effect, but this test's "
 		       "written order says no question asked after the kill can "
-		       "reach an inactive activation — the order changed — "
+		       "reach an inactive thread — the order changed — "
 		       "WRONG\n");
 		return 0;
 	default:
@@ -643,8 +643,8 @@ arm_one_terminate_in_exception(void)
  * ── Arm two: abort a thread asleep in mach_msg ────────────────────────
  *
  * Same machinery, different ending.  thread_abort() installs the special
- * handler on an activation that is still ACTIVE, so special_handler() does not
- * end the thread -- it clears TH_ABORT and returns, and the interrupted call
+ * handler on a thread that is still ACTIVE, so special_handler() does not
+ * end it -- it clears TH_ABORT and returns, and the interrupted call
  * comes back to ring 3 with MACH_RCV_INTERRUPTED.
  *
  * Worth its own arm because that return is the half ending the thread does
@@ -809,8 +809,8 @@ arm_two_abort_in_mach_msg(void)
 /*
  * ── Arm three: suspend one, then let it go ────────────────────────────
  *
- * The third route through special_handler(): the activation is active and not
- * aborted, but its suspend_count is up, so the handler parks the thread on
+ * The third route through special_handler(): the thread is active and not
+ * aborted, but its suspend_count is up, so the handler parks it on
  * &suspend_count and does not return until somebody resumes it.
  *
  * What makes this arm a measurement rather than a formality is the message
@@ -1873,10 +1873,10 @@ arm_eight_suspend_a_spinner(void)
  *
  * thread_create_running() makes the thread first and sets its state second, so
  * a flavor that does not exist is refused by a thread that already exists, and
- * the kernel ends it before it answers.  Until #660 that end left the
- * activation the reference thread_create() had given its creator: the thread,
- * its activation and its task all outlived the task, 200 of them in every
- * boot, one for each refused call in pthread_test's sweep.
+ * the kernel ends it before it answers.  Until #660 that end left the thread
+ * the reference thread_create() had given its creator: the thread outlived its
+ * task's end, and kept the task, 200 of them in every boot, one for each
+ * refused call in pthread_test's sweep.
  *
  * A thread leaves the processor set's count only when its last reference goes,
  * which is where the leak was.  So the count is read, ARM9_CALLS refused calls
@@ -3241,14 +3241,13 @@ arm_fourteen_terminate_inside_traps(void)
  * ── Arm fifty-four: create threads in a task as it is terminated (#935) ──
  *
  * thread_create() on another task runs thread_create_in() against THAT task,
- * which checked its active flag last, after it had attached the new thread to
- * the activation.  A task_terminate() that wins the race clears the flag, the
- * create fails, and two things broke: the activation was left pointing at the
- * thread it then freed, so the caller's thread_terminate() wrote through freed
- * memory; and, for the window between act_create() listing the activation and
- * the attach, task_info(TASK_THREAD_TIMES_INFO) walked the task's threads and
- * asserted a thread on one that had none yet.  Both took a kernel down in
- * #934's A/Bs on OMEGA.
+ * which checked its active flag last.  A task_terminate() that wins the race
+ * clears the flag, the create fails, and two things broke, a thread being two
+ * objects then: one was left pointing at the other, which was freed, so the
+ * caller's thread_terminate() wrote through freed memory; and while the first
+ * was on the task's list and the second not yet made, task_info(
+ * TASK_THREAD_TIMES_INFO) walked the list and asserted on it.  Both took a
+ * kernel down in #934's A/Bs on OMEGA.
  *
  * So: a child task, one thread of this task making and unmaking threads in
  * it, another reading its thread times, and then this thread terminating it.
@@ -3319,7 +3318,7 @@ arm54_creator(void *arg)
 	return NULL;
 }
 
-/* Read the child's thread times, which walks its activation list. */
+/* Read the child's thread times, which walks its list of threads. */
 static void *
 arm54_poller(void *arg)
 {
@@ -3533,7 +3532,7 @@ arm_fifty_four_create_on_a_dying_task(void)
  *
  * A new thread carries one hold for its user stop and one for each
  * task_suspend() in force on its task.  thread_create_in() read the task's
- * count at its top, with no lock, and listed the activation on the task much
+ * count at its top, with no lock, and listed the thread on the task much
  * later, under the task lock that task_suspend() and task_resume() count and
  * walk under.  A suspend that landed in between held every thread of the task
  * but the new one, which then ran in a suspended task once its user stop was
@@ -3721,7 +3720,7 @@ arm_fifty_five_created_while_suspended(void)
  * thread_abort() of a thread that is not waiting sets TH_ABORT, and every wait
  * the thread blocks in while the bit is set ends at once.  special_handler()
  * clears it, run through AST_APC on the way back to user mode.  For a thread
- * running in user mode on another processor that AST is only in its activation
+ * running in user mode on another processor that AST is only in the thread
  * until the processor copies it into need_ast[], which only its tick did, every
  * 10 ms, until act_set_apc() sent it the interrupt that does it (#925).
  *
@@ -3736,7 +3735,7 @@ arm_fifty_five_created_while_suspended(void)
  *   - The second must time out whatever the first did.  A first wait ended by
  *     the abort is still a switch away and back -- thread_select() keeps the
  *     running thread only at exactly TH_RUN, which TH_ABORT is not -- and the
- *     switch-in copies the activation's ASTs.  A bit that outlived that would
+ *     switch-in copies the thread's ASTs.  A bit that outlived that would
  *     end every wait after the abort.
  *
  * Before the interrupt, with the go given at once: at four processors the
@@ -3767,7 +3766,7 @@ arm_fifty_five_created_while_suspended(void)
  * 🔴 NO SYSTEM CALL FROM THE VICTIM'S SPIN TO THE END OF ITS SECOND WAIT, NOT
  * EVEN THE CLOCK'S (#986).
  *
- * Since #1069 the way back to ring 3 reads the activation's own work at every
+ * Since #1069 the way back to ring 3 reads the thread's own work at every
  * turn, so any system call the victim makes between its spin and its first
  * wait takes the abort on its return, interrupt or no interrupt.  It read the
  * clock there, to time its waits -- getclock() is clock_get_time(), a message
@@ -5556,8 +5555,8 @@ arm_sixty_six_aborted_as_it_makes_threads(void)
  * zero user_stack was asked of by an assert.  The kernel refuses now, with
  * KERN_NOT_SUPPORTED, before it looks at what it is given, and both calls
  * here must be told that: the first offers what OSF wanted, a receive right
- * and a stack, the second a zero stack.  Since #1073 an activation is a part of
- * its thread and none is made without: a call that makes something all the
+ * and a stack, the second a zero stack.  A thread is one object since #1073,
+ * and there is no making a part of it: a call that makes something all the
  * same has made a thread, and what thread_policy() answers of it says so.
  * Returns 1 when refused, 0 when not, -1 when it could not be asked.
  */
@@ -10977,7 +10976,7 @@ arm_fifty_holes_come_back_zero(void)
 
 /*
  * Arm forty-eight (#889): thread_switch() with a hint, against the two paths
- * that take a thread's activation and then its port.  One thread asks for its
+ * that take a thread's mutex and then its port's.  One thread asks for its
  * own port in a loop, and is the hint.  Then another thread makes thread after
  * thread and ends each, and each is the hint while it lives.  Both orders of
  * those two locks together sleep for ever, so what is asked is only that all of
@@ -10988,7 +10987,7 @@ arm_fifty_holes_come_back_zero(void)
  * Every thread is made before anything starts, because this one could not make
  * another once it has stopped.  The stop does not stay with the two: libpthreads
  * calls task_threads() every two seconds for a thread waiting to be joined, that
- * takes the task's lock and then each activation's, and it sleeps behind them
+ * takes the task's lock and then each thread's, and it sleeps behind them
  * holding the first.  thread_create() then asks for that lock for ever, in
  * ref_task_port_locked().
  *
@@ -11922,7 +11921,7 @@ arm_fifty_two_fs_base_goes_with_the_thread(void)
  * Each death is a line of exception_no_server(), which the harness takes for a
  * failure at any other address.  One terminates the task and the
  * others find it being terminated and end themselves, and the first must not
- * trip over an activation on its way out: that stopped the kernel, from a task
+ * trip over a thread on its way out: that stopped the kernel, from a task
  * with no privilege.
  *
  * 🔴 A PORT THAT STOPS ANSWERING IS NOT A TASK THAT HAS GONE.  task_terminate()
