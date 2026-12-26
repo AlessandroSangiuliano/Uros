@@ -7,7 +7,7 @@
 # ISO on -cdrom, with a separate data disk beside it; it is now the disk
 # itself, which is the whole of what QEMU is handed (#520).
 #
-# Usage: run-x86_64.sh [--iommu intel|amd|intel-eim|amd-xt|amd-xt-notrans] [--hpet fsb] [--entry N] [--kvm|--tcg] [--socket1-cpu] [--no-pit] [seconds] [qemu args...]
+# Usage: run-x86_64.sh [--iommu intel|amd|intel-eim|amd-xt|amd-xt-notrans] [--hpet fsb] [--entry N] [--kvm|--tcg] [--socket1-cpu] [--no-pit] [--q35] [seconds] [qemu args...]
 #   run-x86_64.sh
 #   run-x86_64.sh 30 -smp 4
 #   run-x86_64.sh 20 -cpu max -m 2G
@@ -1954,8 +1954,9 @@ TESTDEV_ARGS=""
 SWITCH_ARGS=""
 BRIDGE_ARGS=""
 NIC_ARGS=""
-PIT_ARGS=""
+BOARD_ARGS=""
 NO_PIT=0
+Q35=0
 SOCKET1_CPU=0
 
 # Kept before the loop below eats them, so the conditions block can say how the
@@ -2046,6 +2047,13 @@ while :; do
 		# not wait, where ten of them said WRONG of empty counts.  An
 		# option, as --e1000e is, so that the merge test can ask.
 		NO_PIT=1
+		shift ;;
+	--q35)
+		# #619: the board that --iommu brings, with no engine on it: its
+		# devices, and nothing that confines them.  An option, as
+		# --no-pit is, so that the merge test can ask: a -machine goes
+		# after the seconds, and its rows' flags go before --entry.
+		Q35=1
 		shift ;;
 	--edu2)
 		# #982: two of them, the same class twice, for
@@ -2572,6 +2580,13 @@ if [ "$NO_PIT" = 1 ]; then
 		exit 2 ;;
 	esac
 fi
+if [ "$Q35" = 1 ]; then
+	case " $* " in
+	*" -machine "*|*" -M "*)
+		echo "run-x86_64: --q35 and a -machine of the caller's: one of the two -- refused (#619)" >&2
+		exit 2 ;;
+	esac
+fi
 if [ -n "$IOMMU_ARGS" ]; then
 	BOARD="q35"
 	case "$IOMMU_NAME:$ACCEL" in
@@ -2583,10 +2598,12 @@ if [ -n "$IOMMU_ARGS" ]; then
 	*" -machine "*|*" -M "*)	: ;;
 	*)				IOMMU_ARGS="-machine $BOARD $IOMMU_ARGS" ;;
 	esac
-elif [ "$NO_PIT" = 1 ]; then
-	# #679: the default board, which no -machine names otherwise.
-	BOARD="pc,pit=off"
-	PIT_ARGS="-machine $BOARD"
+elif [ "$NO_PIT" = 1 ] || [ "$Q35" = 1 ]; then
+	# #679: the default board, which no -machine names otherwise, or #619's.
+	BOARD="pc"
+	[ "$Q35" = 1 ] && BOARD="q35"
+	[ "$NO_PIT" = 1 ] && BOARD="$BOARD,pit=off"
+	BOARD_ARGS="-machine $BOARD"
 fi
 
 # Which board, said apart from the engine on it (#591).  The run's conditions
@@ -2779,7 +2796,7 @@ PIN=""
 # APICs of an earlier run under the same name would be read as this one's.
 rm -f "$LOG.walk.txt" "$LOG.lapic.txt"
 # shellcheck disable=SC2086
-$PIN qemu-system-x86_64 $CPU_ARGS $MEM_ARGS $DISK_ARGS $IOMMU_ARGS $PIT_ARGS $HPET_ARGS $EDU_ARGS $TESTDEV_ARGS $SWITCH_ARGS $BRIDGE_ARGS $NIC_ARGS $KVM_ARGS $SOCKET1_ARGS "$@" \
+$PIN qemu-system-x86_64 $CPU_ARGS $MEM_ARGS $DISK_ARGS $IOMMU_ARGS $BOARD_ARGS $HPET_ARGS $EDU_ARGS $TESTDEV_ARGS $SWITCH_ARGS $BRIDGE_ARGS $NIC_ARGS $KVM_ARGS $SOCKET1_ARGS "$@" \
 	-qmp "unix:$QMP_SOCK,server=on,wait=off" \
 	-nographic -serial mon:stdio -no-reboot > "$LOG" 2> "$QERR" &
 QPID=$!

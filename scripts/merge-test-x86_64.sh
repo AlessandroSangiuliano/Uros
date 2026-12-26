@@ -497,7 +497,7 @@ ENTRIES="
 83 dmastop --edu_--iommu_amd
 68 chora --testdev_--iommu_intel_--edu
 68 chora --testdev_--iommu_intel_--edu 1
-68 chora --testdev_--edu_-machine_q35
+68 chora --testdev_--edu_--q35
 70 chora --testdev_--edu_--iommu_intel
 70 chora --testdev_--edu_--iommu_amd
 70 beside --iommu_intel_--edu-pair
@@ -586,7 +586,7 @@ plan_boots() {	# smp entries
 # an entry's number is where it sits in grub.cfg.
 GRUB_CFG=$HERE/uros/src/mach_kernel/x86_64/boot/grub.cfg
 lists_cover() {
-	local n e title run skip bad=0
+	local n e o opt title run skip known bad=0
 	n=$(grep -c '^menuentry ' "$GRUB_CFG")
 	if [ "$n" -eq 0 ]; then
 		echo "merge-test: lists: no menuentry read out of $GRUB_CFG" >&2
@@ -626,6 +626,18 @@ lists_cover() {
 		[[ $e =~ ^[0-9]+$ && $opt == *['()']* ]] || continue
 		echo "merge-test: lists: entry $e's options $opt have a parenthesis, and its verdict lines show them between parentheses, which ci/job.sh reads only up to the first ')' (#957)" >&2
 		bad=1
+	done <<< "$ENTRIES"
+	# #619: and each of a line's options is run-x86_64.sh's own.  One of qemu's
+	# goes after the seconds, and a line's go before --entry, where the harness
+	# takes it for them and does not start: a row on q35 was run by nothing.
+	known=$(sed -nE 's/^\t(--[a-z0-9-]+)\)$/\1/p' "$HERE/scripts/run-x86_64.sh")
+	while read -r e _ opt _; do
+		[[ $e =~ ^[0-9]+$ && $opt == -?* ]] || continue
+		for o in ${opt//_/ }; do
+			[[ $o != -* ]] || grep -qxF -- "$o" <<< "$known" && continue
+			echo "merge-test: lists: entry $e's option $o is not one of run-x86_64.sh's, which would not start with it before --entry (#619)" >&2
+			bad=1
+		done
 	done <<< "$ENTRIES"
 	[ $bad = 0 ] &&
 		echo "merge-test: lists: each of grub.cfg's $n entries is run or said not run: $(wc -w <<< "$run") run, $(wc -w <<< "$skip") not"
