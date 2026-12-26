@@ -851,9 +851,22 @@ arm_file_map(void)
  * ── [14], [15], [16] Another program, through exec_server ───────────────
  *
  * A static C program and a dynamic one, each of which returns from main, and
- * hello_exec, which has nothing under it and waits to be killed.  The status
- * waitpid reads back is the whole of what the parent can see here: what each
- * of them printed on its way is the harness's to read.
+ * hello_exec, which has nothing under it.  The status waitpid reads back is
+ * the whole of what the parent can see here: what each of them printed on its
+ * way is the harness's to read.
+ *
+ * hello_exec is run twice (#1123).  Told to end, it says all it says and ends
+ * itself, and that is waited for, however late the program comes to a
+ * processor.  Told to wait, it says nothing and waits, and is killed once
+ * /proc/N/stat has its name.  [15] and [52] gave their program a second from
+ * its start and killed it, whatever it had done by then: one that had not run
+ * at all passed, and one that had said its first line and not its last failed
+ * its boot, where every arm of every test had passed.
+ *
+ * With no library a program cannot say how it ends, and proc_server gives
+ * SIGKILL's status to one that was killed, that ended itself or that faulted.
+ * So where these arms say that it ended by itself, run-x86_64.sh asks for its
+ * last line.
  */
 /*
  * No disk is a boot this arm has nothing to say about.  A disk with the file
@@ -873,14 +886,15 @@ program_is_there(int arm, const char *path)
 }
 
 static pid_t
-start_program(const char *path)
+start_program(const char *path, const char *told)
 {
-	char	*argv[2];
+	char	*argv[3];
 	char	*envp[1];
 	pid_t	pid;
 
 	argv[0] = (char *)path;
-	argv[1] = NULL;
+	argv[1] = (char *)told;		/* or NULL, and it is told nothing */
+	argv[2] = NULL;
 	envp[0] = NULL;
 	pid = fork();
 	if (pid == 0) {
@@ -898,7 +912,7 @@ arm_program(int arm, const char *path)
 
 	if (!program_is_there(arm, path))
 		return;
-	pid = start_program(path);
+	pid = start_program(path, NULL);
 	if (pid < 0) {
 		fork_refused(arm, errno);
 		return;
@@ -908,25 +922,109 @@ arm_program(int arm, const char *path)
 		"%s ended with status %#x", path, (unsigned)status);
 }
 
-static void
-arm_parked_program(int arm, const char *path)
+#define PROGRAM_MS	30000	/* what a program is given, by the clock */
+
+/* 1 when a child has ended by itself, 0 if it had not in PROGRAM_MS. */
+static int
+ended_by_itself(pid_t pid, int *status)
 {
-	pid_t	pid, got;
-	int	status = 0;
+	struct mt_window w;
+
+	mt_window_start(&w, 10);
+	while (waitpid(pid, status, WNOHANG) != pid) {
+		if (mt_window_over(&w, PROGRAM_MS)) {
+			(void)kill(pid, SIGKILL);
+			(void)waitpid(pid, status, 0);
+			return 0;
+		}
+		mt_window_pause(&w);
+	}
+	return 1;
+}
+
+/* 1 when /proc/N/stat says that a child is `name' now, and has not ended. */
+static int
+has_become(pid_t pid, const char *name)
+{
+	char	path[32], want[64], buf[256];
+	int	fd;
+	ssize_t	n;
+
+	snprintf(path, sizeof path, "/proc/%d/stat", (int)pid);
+	snprintf(want, sizeof want, "%d (%s) R", (int)pid, name);
+	fd = open(path, O_RDONLY);
+	if (fd < 0)
+		return 0;
+	n = read(fd, buf, sizeof buf - 1);
+	(void)close(fd);
+	buf[n > 0 ? n : 0] = '\0';
+	return strncmp(buf, want, strlen(want)) == 0;
+}
+
+/* A program with no library, that says all it says and ends itself. */
+static void
+arm_program_no_libc(int arm, const char *path)
+{
+	pid_t	pid;
+	int	status = 0, ended;
 
 	if (!program_is_there(arm, path))
 		return;
-	pid = start_program(path);
+	pid = start_program(path, NULL);
 	if (pid < 0) {
 		fork_refused(arm, errno);
 		return;
 	}
-	(void)sleep(1);
-	(void)kill(pid, SIGKILL);
-	got = waitpid(pid, &status, 0);
-	verdict(arm, got == pid && WIFSIGNALED(status)
-		&& WTERMSIG(status) == SIGKILL, "%s was killed, status %#x",
-		path, (unsigned)status);
+	ended = ended_by_itself(pid, &status);
+	verdict(arm, ended && WIFSIGNALED(status), "%s %s, status %#x", path,
+		ended ? "ended by itself" : "had not ended in 30 s",
+		(unsigned)status);
+}
+
+static void
+arm_hello_exec(void)
+{
+	const char	*path = "/hello_exec";
+	struct mt_window w;
+	pid_t	pid, got = -1;
+	int	status = 0, killed = 0, ended, there, ms;
+
+	if (!program_is_there(15, path))
+		return;
+	pid = start_program(path, "end");
+	if (pid < 0) {
+		fork_refused(15, errno);
+		return;
+	}
+	ended = ended_by_itself(pid, &status);
+
+	pid = start_program(path, "wait");
+	if (pid < 0) {
+		fork_refused(15, errno);
+		return;
+	}
+	mt_window_start(&w, 10);
+	for (;;) {
+		there = waitpid(pid, &killed, WNOHANG) != 0 ? -1 :
+			has_become(pid, "hello_exec");
+		if (there != 0 || mt_window_over(&w, PROGRAM_MS))
+			break;
+		mt_window_pause(&w);
+	}
+	ms = (int)mt_window_ms(&w);
+	if (there >= 0) {
+		pause_a_little();	/* it is mostly asleep by then */
+		(void)kill(pid, SIGKILL);
+		got = waitpid(pid, &killed, 0);
+	}
+	verdict(15, ended && WIFSIGNALED(status) && there == 1 && got == pid
+		&& WIFSIGNALED(killed) && WTERMSIG(killed) == SIGKILL,
+		"%s %s, status %#x; told to wait, it %s %d ms after its "
+		"fork%s, status %#x", path,
+		ended ? "ended by itself" : "had not ended in 30 s",
+		(unsigned)status, there > 0 ? "was there" :
+		there == 0 ? "was not there" : "had ended", ms,
+		there < 0 ? "" : " and was killed", (unsigned)killed);
 }
 
 /*
@@ -4208,9 +4306,10 @@ arm_other_machine(void)
  * ── [52] A position-independent program that names no dynamic linker (#963)
  *
  * exec_server relocates it.  /hello_pie checks four of its own pointers and
- * says what it read on lines of its own, which run-x86_64.sh holds it to; here
- * it is started and killed as hello_exec is in [15], and a child that ended
- * by itself before it was killed -- refused, or a fault -- is a WRONG.
+ * says what it read on lines of its own, which run-x86_64.sh holds it to, and
+ * ends itself, as hello_exec does in [15].  An exec that was refused leaves an
+ * exit status, and is a WRONG; a program that faulted leaves the status of one
+ * that ended itself, and it is run-x86_64.sh that misses its last line.
  */
 
 /*
@@ -6295,7 +6394,7 @@ main(int argc, char **argv)
 	arm_fork();
 	arm_file_map();
 	arm_program(14, "/hello_world");
-	arm_parked_program(15, "/hello_exec");
+	arm_hello_exec();
 	arm_program(16, "/hello_dyn_world");
 	arm_fault();
 	arm_fault_with_no_libc();
@@ -6350,7 +6449,7 @@ main(int argc, char **argv)
 	arm_default_actions();
 	/* #963: what exec_server will not run, and what it relocates. */
 	arm_other_machine();
-	arm_parked_program(52, "/hello_pie");
+	arm_program_no_libc(52, "/hello_pie");
 	/* #1044: a signal a process sends itself, delivered before kill() returns. */
 	arm_raise_handler();
 	arm_raise_stop();

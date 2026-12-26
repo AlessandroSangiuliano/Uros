@@ -1065,6 +1065,15 @@ must_report 'hello_exec: hello from exec_server' 'hello_exec: AUXV AT_PAGESZ (ta
 	'exec_server started it and the initial stack did not say what a page is, in words of this target: a layout of the wrong width reads the tag from one place and the value from another (#421).' \
 	hello_exec
 
+# #1123: the parent of a program with no library sees that it ended, and not
+# what it had done: proc_server has one status for one that was killed, that
+# ended itself and that faulted.  So where musl_test says that such a program
+# ended by itself, the program's last line must be there; one that never came
+# to run was passed, and nothing said so.
+must_report 'musl_test: \[15\] /hello_exec ended by itself' 'hello_exec: AUXV end' \
+	'musl_test told /hello_exec to say all it says and to end, and it ended with its last line not said: it faulted, or was ended by somebody else (#1123).' \
+	'musl_test [15]'
+
 must_report 'bootfb_test: started' 'bootfb_test: [0-9]* of [0-9]* arms passed' \
 	'It asks the HAL which driver it started for the display device, every tenth of a second for ten seconds, and waits for nothing else but the HAL'"'"'s name, so silence is a stop inside the HAL or its answers (#970).  Without a display device it says NOT ASKED and counts 0 of 0.'
 
@@ -1204,6 +1213,9 @@ must_report 'driver_port_test: child: started' 'driver_port_test: child: [0-9]* 
 
 must_report 'hello_pie: started' 'hello_pie: [0-9]* of [0-9]* pointers relocated' \
 	'exec_server started it and it did not get as far as counting its own pointers.  It prints with nothing but its code and one trap, and takes no address out of its data to do it, so a stop here is not an image left unrelocated -- that it says, as WRONG -- but a task that stopped before its first line or between two (#963).'
+must_report 'musl_test: \[52\] /hello_pie ended by itself' 'hello_pie: [0-9]* of [0-9]* pointers relocated' \
+	'musl_test waited for /hello_pie to end, which it does once it has said all it says, and it ended with its last line not said: it faulted, or was ended by somebody else (#1123).' \
+	'musl_test [52]'
 
 must_report 'musl_test: started' 'musl_test: [0-9]* of [0-9]* arms passed' \
 	'A static C program with musl under it, asking for threads, memory, signals and files through the system calls of this target (#414).  It started and did not reach its last line, which is a stop inside the personality or a thread that never came back.'
