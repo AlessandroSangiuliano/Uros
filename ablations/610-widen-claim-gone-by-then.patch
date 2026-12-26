@@ -6,10 +6,10 @@ Premise: none -- it holds nine calls open, and each ablation over it names the o
 Note: dma_reclaim_test's [9] to [12] and [15] to [17] and irq_claim_test's [22] to [24] revoke the claim's capability while a second thread is inside such a call; an ablation over this takes out the look the call takes under the lock it acts under
 
 diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
-index 4bd5be5ce..e2b8c8ee2 100644
+index 6db61a376..c690d28b5 100644
 --- a/uros/src/mach_kernel/device/device_master.c
 +++ b/uros/src/mach_kernel/device/device_master.c
-@@ -976,6 +976,41 @@ claim_still_carries(natural_t bdf, unsigned int op)
+@@ -985,6 +985,41 @@ claim_still_carries(natural_t bdf, unsigned int op)
  	return carries;
  }
  
@@ -51,7 +51,7 @@ index 4bd5be5ce..e2b8c8ee2 100644
  /*
   * #417: how far `bdf''s DMA reaches, as its claimant declared -- everything
   * when it declared nothing, or nobody holds it.  The first in a read section,
-@@ -1425,6 +1460,14 @@ ds_master_device_intr_register(
+@@ -1685,6 +1720,14 @@ ds_master_device_intr_register(
  	/* Spawn the bottom-half kthread on first registration. */
  	irq_forward_thread_start();
  
@@ -66,7 +66,7 @@ index 4bd5be5ce..e2b8c8ee2 100644
  	s = splhigh();
  	simple_lock(&irq_forward_lock);
  	/*
-@@ -1546,6 +1589,13 @@ ds_master_device_msi_register(
+@@ -1806,6 +1849,13 @@ ds_master_device_msi_register(
  
  	irq_forward_thread_start();
  
@@ -80,8 +80,8 @@ index 4bd5be5ce..e2b8c8ee2 100644
  	/*
  	 * Under irq_forward_lock from the allocation on (#599): the machine's
  	 * slot counter (x86-64's msi_next) is a read and an increment, and two
-@@ -2556,6 +2606,11 @@ ds_master_device_dma_alloc(
- 	if (bdf != DEVICE_DMA_NO_BDF && device_md_dma_isolates()) {
+@@ -2838,6 +2888,11 @@ ds_master_device_dma_alloc(
+ 	if (device_policed(bdf)) {
  		unsigned long iova = 0;
  
 +		/* 610-widen-claim-gone-by-then: not the first of a domain. */
@@ -92,7 +92,7 @@ index 4bd5be5ce..e2b8c8ee2 100644
  		/* #610: the claim again, in the hold that grants. */
  		mutex_lock(&device_table_lock);
  		if (!claim_still_carries(bdf, (unsigned int)CAP_OP_PCI_DMA_MAP))
-@@ -2859,6 +2914,11 @@ ds_master_device_dma_alloc_sg(
+@@ -3141,6 +3196,11 @@ ds_master_device_dma_alloc_sg(
  		unsigned long iova = 0;
  		int identity = 0;
  
@@ -104,7 +104,7 @@ index 4bd5be5ce..e2b8c8ee2 100644
  		/* #610: the claim again, in the hold that grants. */
  		mutex_lock(&device_table_lock);
  		if (!claim_still_carries(bdf, (unsigned int)CAP_OP_PCI_DMA_MAP))
-@@ -3353,6 +3413,14 @@ mmio_mapping_keep(natural_t bdf, task_t task, vm_offset_t uva, vm_size_t size,
+@@ -3635,6 +3695,14 @@ mmio_mapping_keep(natural_t bdf, task_t task, vm_offset_t uva, vm_size_t size,
  	int		fb = mmio_covers_framebuffer(phys, size);	/* #499 */
  	int		handed = 0;
  
@@ -119,8 +119,8 @@ index 4bd5be5ce..e2b8c8ee2 100644
  	mutex_lock(&fb_hand_lock);			/* #1101 */
  	mutex_lock(&device_table_lock);
  	if (!claim_still_carries(bdf, (unsigned int)CAP_OP_PCI_MMIO_MAP)) {
-@@ -4527,6 +4595,11 @@ ds_master_device_dma_identity(
- 	if (!device_md_dma_isolates())
+@@ -4810,6 +4878,11 @@ ds_master_device_dma_identity(
+ 	if (!device_policed(bdf))
  		return KERN_SUCCESS;
  
 +	/* 610-widen-claim-gone-by-then */
@@ -131,7 +131,7 @@ index 4bd5be5ce..e2b8c8ee2 100644
  	/* #610: the claim again, in the hold that opens the domain. */
  	mutex_lock(&device_table_lock);
  	if (!claim_still_carries(bdf, (unsigned int)CAP_OP_PCI_DMA_MAP))
-@@ -5098,6 +5171,11 @@ dma_map_foreign_pages(
+@@ -5381,6 +5454,11 @@ dma_map_foreign_pages(
  	 * is refused as one that had ended before the call, and not as a buffer
  	 * that is gone: the block server forgets a capability on that.
  	 */
@@ -143,7 +143,7 @@ index 4bd5be5ce..e2b8c8ee2 100644
  	mutex_lock(&device_table_lock);
  	if (r->kva == 0 || r->id != rid)
  		kr = KERN_INVALID_ADDRESS;
-@@ -5260,6 +5338,11 @@ ds_master_device_dma_map_foreign_region(
+@@ -5543,6 +5621,11 @@ ds_master_device_dma_map_foreign_region(
  		return kr;
  	}
  

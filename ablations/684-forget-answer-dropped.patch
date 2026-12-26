@@ -7,11 +7,11 @@ Expect: device_md_msi_unregister: WRONG -- slot [0-9]+'s remapping entry is stil
 Note: the fixed arm fails as well, by construction -- it says the entry could not be forgotten (#1139's shape) -- and does not print this Expect, which needs the forget's answer and the table to disagree
 
 diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu.c b/uros/src/mach_kernel/x86_64/cpu/iommu.c
-index 97662c5df..5a66ec22a 100644
+index f0efc8b26..d3b4dc19c 100644
 --- a/uros/src/mach_kernel/x86_64/cpu/iommu.c
 +++ b/uros/src/mach_kernel/x86_64/cpu/iommu.c
-@@ -611,8 +611,10 @@ int iommu_forget_msi(unsigned slot, uint16_t bdf, uint8_t vector)
- 	if (!iommu_interrupts_remapped())
+@@ -889,8 +889,10 @@ int iommu_forget_msi(unsigned slot, uint16_t bdf, uint8_t vector)
+ 	if (!iommu_interrupts_remapped() || messages_unseen(bdf))
  		return 1;
  
 -	if (found_vendor == IOMMU_AMD)

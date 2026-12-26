@@ -1,0 +1,21 @@
+Kind: ablation
+Issue: #619
+Over: 619-widen-edu-uncovered.patch
+Takes out: the old format for the messages of a device that no engine covers, where interrupts are remapped -- it is refused a message, as #610 left it, though none of its messages meets an engine
+Run: --iommu intel-eim --edu --entry 0 200 -smp 1
+Expect: plain MSI: the edu device at 00:[0-9a-f]+\.0 was given no slot by device_md_msi_register\(\) — WRONG
+Premise: plain MSI: the edu device at 00:[0-9a-f]+\.0 was given slot
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu.c b/uros/src/mach_kernel/x86_64/cpu/iommu.c
+index 8794cc57e..01c5fc2dd 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/iommu.c
++++ b/uros/src/mach_kernel/x86_64/cpu/iommu.c
+@@ -845,7 +845,7 @@ int iommu_remap_msi(unsigned slot, uint16_t bdf, uint8_t vector,
+ 	 * processor by eight bits.
+ 	 */
+ 	if (policed(&bdf, &ids) == 0)
+-		return messages_unseen(bdf) && apic_id <= 0xFFu;
++		return 0;
+ 
+ 	if (found_vendor == IOMMU_AMD)
+ 		return iommu_amd_remap_entry(bdf, vector, apic_id);

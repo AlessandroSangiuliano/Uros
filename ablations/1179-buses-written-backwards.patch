@@ -5,10 +5,10 @@ Run: --entry 0 300 -smp 1
 Expect: interrupt remapping words encoded and decoded, [1-9][0-9]* wrong
 
 diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu.c b/uros/src/mach_kernel/x86_64/cpu/iommu.c
-index bbab56538..4f892dd69 100644
+index f0efc8b26..055f27c69 100644
 --- a/uros/src/mach_kernel/x86_64/cpu/iommu.c
 +++ b/uros/src/mach_kernel/x86_64/cpu/iommu.c
-@@ -741,7 +741,7 @@ static uint16_t message_source(const struct pci_above *above, uint16_t bdf,
+@@ -809,7 +809,7 @@ static uint16_t message_source(const struct pci_above *above, uint16_t bdf,
  	uint16_t as;
  
  	*buses = pci_tree_shares_id(above, bdf, &as) == PCI_ABOVE_PCIE_TO_PCI;
@@ -16,4 +16,4 @@ index bbab56538..4f892dd69 100644
 +	return *buses ? (uint16_t)((above[as >> 8].last << 8) | (as >> 8)) : as;
  }
  
- int iommu_remap_msi(unsigned slot, uint16_t bdf, uint8_t vector,
+ /*

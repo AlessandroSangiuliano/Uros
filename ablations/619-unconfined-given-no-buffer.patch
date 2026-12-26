@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #619
+Over: 619-widen-edu-uncovered.patch
+Takes out: that whether a buffer is granted is asked of the device -- it is asked of the machine again, and a device that no engine covers is refused its buffers where the others are isolated, as #610 left it, though its driver is trusted with it
+Run: --iommu intel --edu --entry 82 200 -smp 4
+Expect: dma_stop_test: \[1\] the device was not had, or could not be loaded: 0x[0-9a-f]+ -- WRONG
+
+diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
+index 6db61a376..ed3f0ed9b 100644
+--- a/uros/src/mach_kernel/device/device_master.c
++++ b/uros/src/mach_kernel/device/device_master.c
+@@ -1263,7 +1263,7 @@ static int
+ device_policed(natural_t bdf)
+ {
+ 	return bdf != DEVICE_BDF_BUS && bdf != DEVICE_DMA_NO_BDF
+-	    && device_md_dma_reach(bdf) != DEVICE_DMA_UNCONFINED;
++	    && device_md_dma_isolates();
+ }
+ 
+ static int

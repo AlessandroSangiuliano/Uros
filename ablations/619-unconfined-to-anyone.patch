@@ -1,0 +1,19 @@
+Kind: ablation
+Issue: #619
+Takes out: the permission that a device which nothing confines is claimed on -- any driver has one, and all of memory by it, as before #619
+Run: --edu --entry 82 200 -smp 4
+Expect: dma_stop_test: \[7\] asked for with a capability that does not trust it with what nothing confines: given, 0x0, and nothing confines it here -- WRONG
+
+diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
+index 6db61a376..79ad636b9 100644
+--- a/uros/src/mach_kernel/device/device_master.c
++++ b/uros/src/mach_kernel/device/device_master.c
+@@ -6097,7 +6097,7 @@ ds_master_device_claim(
+ 	 * was refused only its buffers, and an honest one was stopped by that
+ 	 * and no other.
+ 	 */
+-	if (closed == DEVICE_MD_DMA_LEFT_OPEN && bdf != DEVICE_BDF_BUS
++	if (0 && closed == DEVICE_MD_DMA_LEFT_OPEN && bdf != DEVICE_BDF_BUS
+ 	    && !trusted) {
+ 		char me_name[URMACH_TASK_NAME_MAX];
+ 

@@ -1,0 +1,21 @@
+Kind: widen
+Issue: #619
+Holds open: nothing, but makes a device that no engine covers, on a machine that isolates the others -- QEMU's edu, whose table entry the kernel then leaves alone, so that its requests pass through the engine as those of a device outside it would go past.  Of the devices QEMU gives its engines cover each
+Run: --iommu intel --edu --entry 82 200 -smp 4
+Premise: device: [0-9a-f]{2}:[0-9a-f]{2}\.[0-7] is NOT CONFINED
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu.c b/uros/src/mach_kernel/x86_64/cpu/iommu.c
+index f0efc8b26..8794cc57e 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/iommu.c
++++ b/uros/src/mach_kernel/x86_64/cpu/iommu.c
+@@ -2747,6 +2747,10 @@ static int unit_for_in(const struct iommu_unit *us, unsigned n,
+ 
+ int iommu_unit_for(uint16_t segment, uint8_t bus, uint8_t dev, uint8_t func)
+ {
++	/* ablations/619-widen-edu-uncovered.patch */
++	if (segment == 0 && bus == 0
++	    && pci_cfg_read(0, bus, dev, func, 0) == 0x11E81234u)
++		return -1;
+ 	return unit_for_in(units, nunits, scopes, segment, bus, dev, func);
+ }
+ 
