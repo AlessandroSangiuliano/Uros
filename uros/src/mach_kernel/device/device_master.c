@@ -3321,8 +3321,18 @@ ds_master_device_dma_alloc_sg(
 	 * Allocate wired kernel pages.  kmem_alloc_wired gives us
 	 * contiguous kernel VA but physical pages are allocated
 	 * individually — no contiguity requirement.
+	 *
+	 * #417: but from anywhere.  A device that reaches less, and that will
+	 * be given the frames' own addresses, has them from one run below its
+	 * reach: a run is a list too, and the lowest there is.
 	 */
-	kr = kmem_alloc_wired(kernel_map, &kva, size);
+	reach = claim_dma_reach(bdf);
+	if (reach == ~(vm_address_t)0
+	    || (device_policed(bdf) && device_md_dma_translates(bdf)))
+		kr = kmem_alloc_wired(kernel_map, &kva, size);
+	else
+		kr = kmem_alloc_contig_below(kernel_map, &kva, size, PAGE_MASK,
+					     0, (vm_offset_t)reach);
 	if (kr != KERN_SUCCESS) {
 		(void) vm_map_unwire(ipc_kernel_map, list, list + list_size,
 				     FALSE);
@@ -3346,11 +3356,11 @@ ds_master_device_dma_alloc_sg(
 
 	/*
 	 * #417: where nothing will be granted, these frames are the addresses
-	 * the device is given, so each must lie within its reach -- and taken
-	 * one by one, anywhere, one may not.  Refused and said, rather than
-	 * handed to a device that would cut its address.  A grant below holds
-	 * them to the reach itself: an IOVA placed under it, or an identity
-	 * frame refused beyond it.
+	 * the device is given, so each must lie within its reach -- and one
+	 * may not, where the reach was declared since they were taken.  Refused
+	 * and said, rather than handed to a device that would cut its address.
+	 * A grant below holds them to the reach itself: an IOVA placed under
+	 * it, or an identity frame refused beyond it.
 	 */
 	reach = claim_dma_reach(bdf);
 	if (!device_policed(bdf))
