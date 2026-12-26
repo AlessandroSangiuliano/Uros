@@ -158,8 +158,9 @@ static mach_port_t       __sig_port          = MACH_PORT_NULL;
 
 /*
  * The signal that the signal thread has taken from proc_server and not finished
- * with, or 0, for a thread that has just unblocked it (sig_unblocked()).  The
- * lock is held as proc_server is asked, never as a handler runs.
+ * with, or 0, for a thread that has just unblocked it (sig_unblocked()) and for
+ * one that execs (__uros_sig_exec_begin()).  The lock is held as proc_server is
+ * asked, never as a handler runs.
  */
 static pthread_mutex_t   __sig_take_lock     = PTHREAD_MUTEX_INITIALIZER;
 static int               __sig_taken;
@@ -1073,6 +1074,40 @@ sig_wait_delivered(int look)
     while (__sig_thread_up && (int)(__sig_mark_done - mark) < 0)
         pthread_cond_wait(&__sig_done_cond, &__sig_done_lock);
     pthread_mutex_unlock(&__sig_done_lock);
+}
+
+/*
+ * #1200: the calling thread execs.  From here on no signal is taken for this
+ * image, and the handler of the last one that was has returned: one that comes
+ * meanwhile waits in proc_server, for the new image, or for this one if the
+ * execve() fails.  The exec stops the signal thread wherever that is, and
+ * stopped with a signal in its hands it took it along: its handler never ran,
+ * or not to its end, and the new image knew nothing of it.  Answers whether the
+ * signals are held, for __uros_sig_exec_failed().
+ *
+ * A handler that execs is on the signal thread, which takes none meanwhile; and
+ * a program without one has none to stop.
+ */
+int
+__uros_sig_exec_begin(void)
+{
+    if (!__atomic_load_n(&__sig_thread_up, __ATOMIC_SEQ_CST) ||
+        pthread_equal(pthread_self(), __sig_thread))
+        return 0;
+    pthread_mutex_lock(&__sig_take_lock);
+    while (__sig_taken != 0) {
+        pthread_mutex_unlock(&__sig_take_lock);
+        sig_wait_delivered(0);
+        pthread_mutex_lock(&__sig_take_lock);
+    }
+    return 1;
+}
+
+/* The execve() failed: what has come since is this image's to take. */
+void
+__uros_sig_exec_failed(void)
+{
+    pthread_mutex_unlock(&__sig_take_lock);
 }
 
 /*

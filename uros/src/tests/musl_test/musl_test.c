@@ -6206,6 +6206,171 @@ arm_exec_early(void)
 }
 
 /*
+ * ── [82] A signal caught, and sent about an execve (#1200) ──
+ *
+ * It is the old image's, and its handler runs to its end, or it is the new
+ * one's, where it is at its default.  The exec stopped the thread that takes the
+ * signals wherever that was: it had taken one and had yet to run its handler, or
+ * was in it, and the signal went with it: neither image had it.  A child catches
+ * SIGUSR1 with a handler that says when it begins and, a millisecond later, when
+ * it ends, and execs this program, which says that it runs.  It is sent the
+ * signal once: before it is let go to its exec, or after, the exec's length by
+ * tenths.
+ */
+#define XC_TIMES	10
+#define XC_NONE		-1	/* sent none */
+#define XC_BEFORE	-2	/* sent it before its exec */
+#define XC_CUT		6	/* the handler began, and did not end */
+#define XC_LOST		7	/* it did not begin, and the image outlived it */
+#define XC_TWICE	8	/* it ran, and the signal ended the image too */
+
+static void
+xc_handler(int signo)
+{
+	(void)signo;
+	(void)write(EE_OUT, "b", 1);
+	nap_ms(1);
+	(void)write(EE_OUT, "e", 1);
+}
+
+/* What the child says on `fd', bits 1, 2, 4 and 8 of *seen for "beri", until it
+ * says `what' or has ended, for `ms' in naps of `step'.  0 if it said it. */
+static int
+xc_read(int fd, pid_t c, char what, int step, int ms, int *seen, int *st)
+{
+	static const char	said[] = "beri";
+	struct mt_window	w;
+	const char		*k;
+	char			b;
+	int			over;
+
+	mt_window_start(&w, step);
+	do {
+		over = *st != 0 || waitpid(c, st, WNOHANG) != 0;
+		while (read(fd, &b, 1) == 1) {
+			if (b != 0 && (k = strchr(said, b)) != NULL)
+				*seen |= 1 << (k - said);
+			if (b == what)
+				return 0;
+		}
+		if (!over)
+			mt_window_pause(&w);
+	} while (!over && !mt_window_spent(&w, ms));
+	return 1;
+}
+
+/* One exec, sent SIGUSR1 `late' ms after it is let go, or XC_BEFORE that, or
+ * XC_NONE: 0 or an XC_*.  *ms is how long it took. */
+static int
+exec_caught_one(long late, long *ms)
+{
+	struct mt_window	w;
+	pid_t			c;
+	int			p[2], go[2], st = 0, seen = 0, r = 0;
+	char			b = 'g', *argv[3], *envp[1];
+
+	if (pipe2(p, O_NONBLOCK) != 0 || pipe2(go, O_CLOEXEC) != 0)
+		return FE_SETUP;
+	c = fork();
+	if (c < 0)
+		return fork_refused_status();
+	if (c == 0) {
+		argv[0] = (char *)"/musl_test";
+		argv[1] = (char *)"exec-caught";
+		argv[2] = NULL;
+		envp[0] = NULL;
+		if (dup2(p[1], EE_OUT) == EE_OUT &&
+		    signal(SIGUSR1, xc_handler) != SIG_ERR &&
+		    write(EE_OUT, "r", 1) == 1 && read(go[0], &b, 1) == 1)
+			(void)execve(argv[0], argv, envp);
+		_exit(FE_SETUP);
+	}
+	if (xc_read(p[0], c, 'r', 1, 10000, &seen, &st) != 0 ||
+	    (late == XC_BEFORE && kill(c, SIGUSR1) != 0) ||
+	    write(go[1], &b, 1) != 1)
+		r = FE_SETUP;
+	mt_window_start(&w, 1);
+	if (r == 0 && late >= 0) {
+		if (late > 0)
+			nap_ms(late);
+		if (kill(c, SIGUSR1) != 0)
+			r = FE_SETUP;
+	}
+	if (r == 0) {
+		/* The image's first line, or its end; and with no word of a
+		 * handler by then, the end that the signal is to it. */
+		(void)xc_read(p[0], c, 'i', 1, 10000, &seen, &st);
+		*ms = (long)mt_window_ms(&w);
+		if (late != XC_NONE && !(seen & 1))
+			(void)xc_read(p[0], c, 0, 10, 5000, &seen, &st);
+		if ((seen & 3) == 1)
+			r = XC_CUT;
+		else if (seen & 1)
+			r = st != 0 ? XC_TWICE : 0;
+		else if (st == 0)
+			r = late != XC_NONE ? XC_LOST : 0;
+		else if (late == XC_NONE || !WIFSIGNALED(st) ||
+			 WTERMSIG(st) != SIGUSR1)
+			r = FE_SETUP;
+	}
+	if (st == 0) {
+		(void)kill(c, SIGKILL);
+		(void)waitpid(c, &st, 0);
+	}
+	(void)close(p[0]);
+	(void)close(p[1]);
+	(void)close(go[0]);
+	(void)close(go[1]);
+	return r;
+}
+
+static int
+exec_caught_run(void)
+{
+	long	took = 0, ms = 0;
+	int	r = exec_caught_one(XC_NONE, &took);
+
+	for (int i = 0; r == 0 && i < XC_TIMES; i++) {
+		r = exec_caught_one(XC_BEFORE, &ms);
+		if (r == 0)
+			r = exec_caught_one(took * i / XC_TIMES, &ms);
+	}
+	return r;
+}
+
+static int	as_spawn_wait_child(void);
+
+/* [82]'s image: it says that it runs, and waits for what ends it. */
+static int
+as_exec_caught_child(void)
+{
+	if (write(EE_OUT, "i", 1) != 1)
+		return FE_SETUP;
+	return as_spawn_wait_child();
+}
+
+static void
+arm_exec_caught(void)
+{
+	int	r;
+
+	if (!program_is_there(82, "/musl_test"))
+		return;
+	r = run_bounded(exec_caught_run, 60);
+	if (bounded_fork_refused(82, r))
+		return;
+	verdict(82, r == 0, "a process sent a signal that it catches about its "
+		"exec, %d times, answered %d%s", 2 * XC_TIMES, r,
+		r == 0 ? ": its handler ran to its end, or it ended the new "
+		"image" :
+		r == XC_CUT ? ": its handler began, and was CUT short" :
+		r == XC_LOST ? ": no handler ran and the new image outlived "
+		"it: it is LOST" :
+		r == XC_TWICE ? ": both images had it, TWICE" :
+		r < 0 ? ": it did not end in 60 s" : ": it could NOT be asked");
+}
+
+/*
  * ── [65] Each thread its own signal mask (#1169) ──
  *
  * POSIX gives each thread a signal mask of its own: a thread starts with the
@@ -7369,6 +7534,9 @@ main(int argc, char **argv)
 	/* #1201, [75]: an image sent signals as it started. */
 	if (argc > 1 && strcmp(argv[1], "exec-early") == 0)
 		return as_exec_early_child();
+	/* #1200, [82]: an image sent a signal that the old one caught. */
+	if (argc > 1 && strcmp(argv[1], "exec-caught") == 0)
+		return as_exec_caught_child();
 	/* #1201, [77]: a program spawned to be ended by a signal. */
 	if (argc > 1 && strcmp(argv[1], "spawn-wait") == 0)
 		return as_spawn_wait_child();
@@ -7465,6 +7633,7 @@ main(int argc, char **argv)
 	arm_exec_late();
 	arm_fork_early();
 	arm_exec_early();
+	arm_exec_caught();
 	arm_stopped_full();
 	arm_exec_child_end();
 	arm_behind_stop();

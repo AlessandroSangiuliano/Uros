@@ -49,6 +49,8 @@
 extern int __uros_serialize_fds(struct uros_fd_handoff *blob);
 extern int __uros_waitpid(int pid, int *status, int options);
 extern void __uros_sig_snapshot(uint64_t *mask, uint64_t *ignored);  /* #1169 */
+extern int  __uros_sig_exec_begin(void);                            /* #1200 */
+extern void __uros_sig_exec_failed(void);                           /* #1200 */
 extern int __uros_pipe_spawn_token(unsigned int child, unsigned int child_pid,
                                    unsigned int port, unsigned int name,
                                    int write_end);                  /* #1165 */
@@ -528,6 +530,7 @@ __uros_execve(const char *path, char *const argv[], char *const envp[])
      */
     struct uros_spawn_handoff h;
     uint64_t mask, ignored;
+    int signals_held = __uros_sig_exec_begin();
 
     __uros_sig_snapshot(&mask, &ignored);
     memset(&h, 0, sizeof h);
@@ -538,8 +541,11 @@ __uros_execve(const char *path, char *const argv[], char *const envp[])
     int r = __uros_spawn_ext(path, argv, envp, NULL, NULL, NULL,
                              1 /* replace_self: hand our pid to the new task */,
                              NULL, &h, sizeof h, 0, 0, 0);
-    if (r != 0)
+    if (r != 0) {
+        if (signals_held)
+            __uros_sig_exec_failed();
         return r;
+    }
     /* New task is alive — politely vanish.  task_terminate doesn't
      * return; the for(;;) is just to satisfy non-void return type. */
     (void)task_terminate(mach_task_self());
