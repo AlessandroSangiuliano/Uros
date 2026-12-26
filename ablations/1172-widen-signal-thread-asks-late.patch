@@ -1,0 +1,34 @@
+Kind: widen
+Issue: #1172
+Holds open: the time between proc_server's message and the signal thread's asking for what has come -- 400 ms, the first ten times in a process, so that a thread can unblock a signal that another process has sent before the signal thread has heard of it: musl_test [67]'s last one
+Run: --entry 14 600 -smp 4
+Premise: signals: \[widen\] the signal thread asks what has come 400 ms after its message
+Premise: musl_test: \[67\] a signal sent to a process of two threads answered 0
+
+diff --git a/uros/src/lib/libposix-uros/signals.c b/uros/src/lib/libposix-uros/signals.c
+--- a/uros/src/lib/libposix-uros/signals.c
++++ b/uros/src/lib/libposix-uros/signals.c
+@@ -52,6 +52,7 @@
+ #include <stddef.h>
+ #include <stdint.h>
+ #include <string.h>
++#include <stdio.h>      /* 1172-widen */
+ #include <sys/syscall.h>
+ 
+ #include <mach.h>
+@@ -416,6 +417,15 @@ __uros_sig_loop(void)
+                 sig_take_all(0);
+             sig_mark_passed(buf.m.mark.mark);
+         } else if (buf.m.head.msgh_id == PROC_SIGNAL_MSGID) {
++            static int late;            /* 1172-widen: the first ten times */
++
++            if (late < 10) {
++                if (late++ == 0)
++                    printf("signals: [widen] the signal thread asks what has "
++                           "come 400 ms after its message (#1172)\n");
++                (void)syscall_thread_switch(MACH_PORT_NULL, SWITCH_OPTION_WAIT,
++                                            400);
++            }
+             sig_take_all(1);
+         }
+     }

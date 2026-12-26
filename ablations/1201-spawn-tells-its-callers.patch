@@ -1,0 +1,24 @@
+Kind: ablation
+Issue: #1201
+Takes out: a posix_spawn()'s own word for the signals that its child starts with -- proc_server is told what the caller ignores and blocks, POSIX_SPAWN_SETSIGDEF and POSIX_SPAWN_SETSIGMASK or not: musl_test's [77] must have the SIGALRM that its program is to start with blocked end it, or, if none came that early, a SIGUSR1 that is back at its default dropped
+Run: --entry 14 600 -smp 4
+Expect: musl_test: \[77\] WRONG -- .*SIGALRM, blocked, KILLED it
+Expect: musl_test: \[77\] WRONG -- .*SIGUSR1, at its default, did NOT end it
+
+diff --git a/uros/src/lib/libposix-uros/posix_exec.c b/uros/src/lib/libposix-uros/posix_exec.c
+--- a/uros/src/lib/libposix-uros/posix_exec.c
++++ b/uros/src/lib/libposix-uros/posix_exec.c
+@@ -427,6 +427,13 @@ __uros_spawn_ext(const char *path,
+                                         proc_task, cmd, held, ignored, &prc);
+             new_pid = __uros_my_pid;
+         } else if (MACH_PORT_VALID(proc_task)) {
++            /* 1201-spawn-tells-its-callers */
++            extern void __uros_sig_snapshot(uint64_t *mask, uint64_t *ign);
++            uint64_t mine = 0, none = 0;
++
++            __uros_sig_snapshot(&mine, &none);
++            held    = (proc_sigset_t)mine;
++            ignored = (proc_sigset_t)none;
+             (void)proc_register(__uros_proc_port, __uros_my_pid,
+                                 proc_task, cmd, held, ignored, &new_pid, &prc);
+         }

@@ -1,0 +1,18 @@
+Kind: ablation
+Issue: #1172
+Takes out: the signal thread's look for more after a stop -- it goes back to its port when proc_server gives it no signal to run a handler for, though one that waited behind the stop is ready: musl_test's [79] must find its handler not run
+Run: --entry 14 600 -smp 4
+Expect: musl_test: \[79\] WRONG -- .*the handler had NOT run
+
+diff --git a/uros/src/lib/libposix-uros/signals.c b/uros/src/lib/libposix-uros/signals.c
+--- a/uros/src/lib/libposix-uros/signals.c
++++ b/uros/src/lib/libposix-uros/signals.c
+@@ -370,7 +370,7 @@ sig_take_all(int rung)
+             __sig_taken = 0;
+             pthread_mutex_unlock(&__sig_take_lock);
+         }
+-    } while ((pending & ready) != 0);           /* a stop came first, too */
++    } while (signo != 0 && (pending & ready) != 0); /* 1172-taking-ends-at-a-stop */
+ }
+ 
+ /* #1044: a mark has come through: every message queued before it is done. */

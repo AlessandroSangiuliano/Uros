@@ -1,0 +1,29 @@
+Kind: ablation
+Issue: #1172
+Takes out: the discard of the stops that wait by a SIGCONT -- a SIGTSTP sent to a stopped process stops it again as it is continued: musl_test's [76] must see it
+Run: --entry 14 600 -smp 4
+Expect: musl_test: \[76\] WRONG -- .*it STOPPED again
+
+diff --git a/uros/src/servers/proc_server/proc_main.c b/uros/src/servers/proc_server/proc_main.c
+--- a/uros/src/servers/proc_server/proc_main.c
++++ b/uros/src/servers/proc_server/proc_main.c
+@@ -486,8 +486,7 @@ mark_continued_locked(struct pid_entry *e)
+ {
+     if (!e->stopped)
+         return 0;
+-    e->sig_pending &= ~SIGS_STOP;
+-    e->stopped = 0;
++    e->stopped = 0;                     /* 1172-cont-keeps-the-stops */
+     e->stop_unreported = 0;
+     e->cont_unreported = 1;
+     return 1;
+@@ -1281,8 +1280,7 @@ signal_process(proc_pid_t pid, int signo, proc_pid_t child)
+     /* POSIX: a stop signal and a SIGCONT each discard the other. */
+     if (bit & SIGS_STOP)
+         e->sig_pending &= ~PROC_SIGBIT(PROC_SIGCONT);
+-    else if (signo == PROC_SIGCONT)
+-        e->sig_pending &= ~SIGS_STOP;
++    /* 1172-cont-keeps-the-stops */
+     if (!e->sig_served && !(e->sig_held & bit)) {
+         ignored = (e->sig_ignored & bit) != 0;
+         pthread_mutex_unlock(&pid_lock);

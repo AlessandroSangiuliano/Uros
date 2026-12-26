@@ -1,0 +1,17 @@
+Kind: ablation
+Issue: #1172
+Takes out: the one store of a signal's handler -- __uros_sigaction() empties the slot and then fills it, as it did, and a signal caught before the call and after it finds its default action between: musl_test's [80] must have its child ended by it
+Run: --entry 14 600 -smp 4
+Expect: musl_test: \[80\] WRONG -- .*it was ENDED by it
+
+diff --git a/uros/src/lib/libposix-uros/signals.c b/uros/src/lib/libposix-uros/signals.c
+--- a/uros/src/lib/libposix-uros/signals.c
++++ b/uros/src/lib/libposix-uros/signals.c
+@@ -771,6 +771,7 @@ __uros_sigaction(int signo, const void *act_, void *old_)
+          * any moment.  The whole slot was cleared first, and a signal that a
+          * program caught before and after found it at SIG_DFL between.
+          */
++        memset(slot, 0, sizeof *slot);  /* 1172-action-emptied-first */
+         slot->sa_flags = (int)act->flags;
+         memcpy(&slot->sa_mask, act->mask, sizeof act->mask);
+         __atomic_store_n(&slot->sa_handler, h, __ATOMIC_SEQ_CST);

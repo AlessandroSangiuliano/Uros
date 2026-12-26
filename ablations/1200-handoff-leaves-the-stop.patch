@@ -1,0 +1,21 @@
+Kind: ablation
+Issue: #1200
+Takes out: the stop taken over by the new image -- the old task keeps it, and with it the one that is to start the new one: cap_test's [67] must find it stopped after its continue
+Run: --entry 14 600 -smp 4
+Expect: cap_test: \[67\] WRONG — stopped
+
+diff --git a/uros/src/servers/proc_server/proc_main.c b/uros/src/servers/proc_server/proc_main.c
+--- a/uros/src/servers/proc_server/proc_main.c
++++ b/uros/src/servers/proc_server/proc_main.c
+@@ -779,10 +779,7 @@ proc_S_exec_handoff(
+      * names by then, the new one.  So that takes the stop over, before the old
+      * one, which is to start it, goes on.
+      */
+-    if (stopped) {
+-        (void)task_suspend(new_task);
+-        (void)task_resume(old_port);
+-    }
++    (void)stopped;                      /* 1200-handoff-leaves-the-stop */
+ 
+     /* Drop our ref to the old (about-to-suicide) task port.  Its pending
+      * dead-name notification, when it fires, won't match any entry. */

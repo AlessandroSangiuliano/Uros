@@ -1,0 +1,71 @@
+Kind: ablation
+Issue: #1172
+Over: 1200-widen-exec-stopped.patch
+Takes out: the bell that never waits, for a process in its execve() -- a message for each signal by a send right, with no timeout, as 1172-signal-waits-for-room has it: the threads of the old image are stopped, and musl_test's [75], which sends to it over and over, must have no answer, and its watcher says so
+Run: --entry 14 600 -smp 4
+Expect: musl_test: \[75\] WRONG -- 25 s after its first signal was sent proc_server has yet to answer
+
+diff --git a/uros/src/servers/proc_server/proc.defs b/uros/src/servers/proc_server/proc.defs
+--- a/uros/src/servers/proc_server/proc.defs
++++ b/uros/src/servers/proc_server/proc.defs
+@@ -125,7 +125,7 @@ routine proc_list(
+ routine proc_set_signal_port(
+ 		proc_port	: mach_port_t;
+ 	in	pid		: proc_pid_t;
+-	in	signal_port	: mach_port_make_send_once_t;
++	in	signal_port	: mach_port_make_send_t;
+ 	out	result		: int);
+ 
+ /*
+@@ -422,7 +422,7 @@ routine proc_take_signal(
+ 	in	ready		: proc_sigset_t;
+ 	in	caught		: proc_sigset_t;
+ 	in	ignored		: proc_sigset_t;
+-	in	bell		: mach_port_make_send_once_t;
++	in	bell		: mach_port_make_send_t;
+ 	out	signo		: int;
+ 	out	child		: proc_pid_t;
+ 	out	pending		: proc_sigset_t;
+diff --git a/uros/src/servers/proc_server/proc_main.c b/uros/src/servers/proc_server/proc_main.c
+--- a/uros/src/servers/proc_server/proc_main.c
++++ b/uros/src/servers/proc_server/proc_main.c
+@@ -1096,14 +1096,14 @@ send_bell(mach_port_t bell)
+     proc_signal_msg_t msg;
+ 
+     memset(&msg, 0, sizeof(msg));
+-    msg.head.msgh_bits        = MACH_MSGH_BITS(MACH_MSG_TYPE_MOVE_SEND_ONCE, 0);
++    msg.head.msgh_bits        = MACH_MSGH_BITS(MACH_MSG_TYPE_COPY_SEND, 0);
+     msg.head.msgh_size        = sizeof(msg) - sizeof(mach_msg_trailer_t);
+     msg.head.msgh_remote_port = bell;
+     msg.head.msgh_local_port  = MACH_PORT_NULL;
+     msg.head.msgh_id          = PROC_SIGNAL_MSGID;
+ 
+-    return mach_msg(&msg.head, MACH_SEND_MSG | MACH_SEND_TIMEOUT,
+-                    msg.head.msgh_size, 0, MACH_PORT_NULL, 0, MACH_PORT_NULL);
++    return mach_msg(&msg.head, MACH_SEND_MSG, msg.head.msgh_size, 0,
++                    MACH_PORT_NULL, MACH_MSG_TIMEOUT_NONE, MACH_PORT_NULL);
+ }
+ 
+ static int
+@@ -1285,16 +1285,13 @@ signal_process(proc_pid_t pid, int signo, proc_pid_t child)
+         pthread_mutex_unlock(&pid_lock);
+         return ignored ? PROC_OK : apply_default_disposition(pid, signo, task);
+     }
+-    if (!(e->sig_pending & bit)) {
+-        e->sig_pending |= bit;
+-        if (signo == PROC_SIGCHLD)
+-            e->sig_child = child;
+-        bell = e->sig_bell;
+-        e->sig_bell = MACH_PORT_NULL;
+-    }
++    e->sig_pending |= bit;
++    if (signo == PROC_SIGCHLD)
++        e->sig_child = child;
++    bell = e->sig_bell;         /* a send right, which stays: one message a signal */
+     pthread_mutex_unlock(&pid_lock);
+     if (bell != MACH_PORT_NULL)
+-        ring_for(pid, task, bell);
++        (void)send_bell(bell);
+     return PROC_OK;
+ }
+ 

@@ -1,0 +1,68 @@
+Kind: widen
+Issue: #1200
+Holds open: the moment of an execve() between the stop of its other threads, the signal thread among them, and its hand-off of the pid -- the execs of musl_test's [73] and [75] stay there until one signal more is pending for the process, and five naps of 10 ms more, or for 100 naps
+Run: --entry 14 600 -smp 4
+Premise: exec: \[widen\] exec-late, its threads stopped, held [0-9]+ naps: a signal more is pending
+Premise: exec: \[widen\] exec-early, its threads stopped, held [0-9]+ naps
+
+diff --git a/uros/src/lib/libposix-uros/posix_exec.c b/uros/src/lib/libposix-uros/posix_exec.c
+--- a/uros/src/lib/libposix-uros/posix_exec.c
++++ b/uros/src/lib/libposix-uros/posix_exec.c
+@@ -44,6 +44,9 @@
+ #include "proc_types.h"
+ #include "uros_fd_handoff.h"
+ #include "internal.h"       /* #927: __uros_process_port */
++#include <stdio.h>			/* 1200-widen */
++#include <mach/thread_switch.h>	/* 1200-widen */
++#include <mach/mach_syscalls.h>	/* 1200-widen */
+ 
+ /* posix_exec_fds.c: serialise the surviving fd set into 'blob'. */
+ extern int __uros_serialize_fds(struct uros_fd_handoff *blob);
+@@ -146,6 +149,35 @@ stop_other_threads(void)
+     (void)mach_port_deallocate(mach_task_self(), self);
+ }
+ 
++/*
++ * 1200-widen-exec-stopped: an exec of musl_test's [73] or [75] stays between
++ * the stop of its threads and its hand-off until one signal more is pending for
++ * it, and five naps after, or for 100 naps.
++ */
++static void
++w_hold_stopped(char *const argv[])
++{
++    proc_sigset_t was = 0, now = 0;
++    proc_pid_t    child = 0;
++    int           none = 0, rc = 0, i, more = 0;
++
++    if (argv == NULL || argv[0] == NULL || argv[1] == NULL ||
++        (strcmp(argv[1], "exec-late") != 0 &&
++         strcmp(argv[1], "exec-early") != 0))
++        return;
++    for (i = 0; i < 100 && more < 5; i++) {
++        (void)proc_take_signal(__uros_proc_port, __uros_my_pid, 0, 0, 0,
++                               MACH_PORT_NULL, &none, &child, &now, &rc);
++        if (i == 0)
++            was = now;
++        if (now != was)
++            more++;
++        (void)syscall_thread_switch(MACH_PORT_NULL, SWITCH_OPTION_WAIT, 10);
++    }
++    printf("exec: [widen] %s, its threads stopped, held %d naps: %s (#1200)\n",
++           argv[1], i, more ? "a signal more is pending" : "none came");
++}
++
+ /* ------------------------------------------------------------------ */
+ /* Public: spawn (used by execve below + by Phase 5 smoke directly)    */
+ /* ------------------------------------------------------------------ */
+@@ -389,8 +421,10 @@ __uros_spawn_ext(const char *path,
+ 
+     /* #1051: the old image's other threads stop before its pid is handed
+      * off, as an execve ends them. */
+-    if (replace_self)
++    if (replace_self) {
+         stop_other_threads();
++        w_hold_stopped(argv);           /* 1200-widen */
++    }
+ 
+     /* Register the new task with proc_server BEFORE resuming it (#287).
+      * The fresh image's libposix init self-registers with its own task
