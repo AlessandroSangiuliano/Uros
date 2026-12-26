@@ -1442,6 +1442,49 @@ static void			*return_stop_thread;
 static int			 return_stop_count, return_stop_on;
 #endif	/* UROS_DEVELOPMENT */
 
+#if	UROS_DEVELOPMENT
+/*
+ * 🔴 AND NO WAY BACK TO RING 3 FORGETS TO ASK (#1017).
+ *
+ * thread_return_ast() takes the two counts above at its own end, so a way back
+ * that does not call it is one that nobody counts.  475-ast takes the call out
+ * of the system call's, and no test saw it for six weeks: the threads they
+ * asked with had begun to go back by another way (#771).  So each way back asks
+ * this at its own end, by what one that forgot leaves behind: this processor's
+ * word, with something in it.
+ *
+ * Interrupts are off since thread_return_ast(), and only the processor itself
+ * writes its word (<kern/ast.h>), so after a way back that asked there is
+ * nothing in it.  One that did not may have come here with them on, and they go
+ * off for the look: the tails turn them off a few instructions later.
+ */
+static volatile uint32_t	return_unasked;
+static volatile uint32_t	return_unasked_said;
+static void			*return_unasked_thread;
+static uint32_t			return_unasked_bits;
+static int			return_unasked_on, return_unasked_by;
+
+void
+trap_left_unasked(int by)
+{
+	thread_t	thread = current_thread();
+	ast_t		left;
+	int		cpu;
+
+	interrupts_disable();
+	cpu = cpu_number();
+	left = need_ast[cpu] & AST_ALL;
+	if (left == AST_NONE || thread == THREAD_NULL)
+		return;
+	if (atomic_add32(&return_unasked, 1) == 0) {
+		return_unasked_thread = (void *) thread;
+		return_unasked_bits = (uint32_t) left;
+		return_unasked_on = cpu;
+		return_unasked_by = by;
+	}
+}
+#endif	/* UROS_DEVELOPMENT */
+
 static void
 return_ast_check(int read_on)
 {
@@ -1488,6 +1531,15 @@ thread_return_ast_report(void)
 			       "(#1069)\n", (unsigned) return_stop_left,
 			       machine_info.avail_cpus, return_stop_thread,
 			       return_stop_count, return_stop_on);
+	}
+	if (return_unasked != 0 && !return_unasked_said) {
+		return_unasked_said = 1;
+		printf("trap: %u return(s) to ring 3 with an AST still pending "
+		       "-- WRONG; the first by %s, thread %p, processor %d, "
+		       "AST 0x%x (#1017)\n", (unsigned) return_unasked,
+		       return_unasked_by == BACK_BY_SYSRET ? "SYSRET" : "IRETQ",
+		       return_unasked_thread, return_unasked_on,
+		       (unsigned) return_unasked_bits);
 	}
 #endif	/* UROS_DEVELOPMENT */
 	if (return_ast_left == 0 || return_ast_said)
@@ -1813,6 +1865,9 @@ user_return_noncanonical(void)
 void
 trap_user_return_check(const struct trap_frame *frame)
 {
+#if	UROS_DEVELOPMENT
+	trap_left_unasked(BACK_BY_IRETQ);
+#endif	/* UROS_DEVELOPMENT */
 	if (va_is_canonical(frame->rip))
 		return;
 	/*

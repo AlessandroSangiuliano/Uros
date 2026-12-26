@@ -16,6 +16,7 @@
 #include <cpu/percpu.h>
 #include <syscall/syscall.h>
 #include <trap/frame.h>	/* #474: where the saved user frame's fields are */
+#include <uros_development.h>	/* #1017 */
 
 	.section .text
 	.code64
@@ -525,6 +526,12 @@ syscall_entry:
 	movq	%gs:PERCPU_KERNEL_RSP, %rdx	/* the thread's: whatever processor */
 	movq	%rax, TF_RAX(%rdx)
 	callq	thread_return_ast
+
+#if	UROS_DEVELOPMENT
+	/* And whether it was asked, which the function cannot say (#1017). */
+	movl	$BACK_BY_SYSRET, %edi
+	callq	trap_left_unasked
+#endif	/* UROS_DEVELOPMENT */
 
 	/*
 	 * Read back out of the frame the entry filled (#474), rather than

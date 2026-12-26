@@ -53,4 +53,8 @@
 #define	TF_CALL		256
 #define	TF_WHOLE	257
 
+/* The instruction a way back to ring 3 ends in, for trap_left_unasked() (#1017). */
+#define	BACK_BY_SYSRET	0
+#define	BACK_BY_IRETQ	1
+
 #endif	/* _X86_64_TRAP_FRAME_H_ */
