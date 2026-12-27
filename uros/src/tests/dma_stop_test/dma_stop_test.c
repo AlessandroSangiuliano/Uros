@@ -782,6 +782,7 @@ died_lent_under_way(void)
 		fill(lent.va, MINE);
 		if (!began(&death, INTO_A_LENT_PAGE, &lent, &mine, &t)) {
 			could_not_begin(3, &t);
+			(void) give_back(&lent);
 			return;
 		}
 		over = hear_of_the_death(death) - t.began;
@@ -792,6 +793,7 @@ died_lent_under_way(void)
 		printf("dma_stop_test: [3] NOT ASKED -- no driver was seen dead "
 		       "within the %d ms the device leaves, the last after %lld\n",
 		       IN_TIME_MS, (long long)over);
+		(void) give_back(&lent);
 		return;
 	}
 	arm(came == 0);
