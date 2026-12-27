@@ -1386,8 +1386,16 @@ ds_master_device_pci_config_write(
 	 * #1181: and asked again in the hold that writes, as a grant asks
 	 * (#610): a claim that ended after the look above would have had its
 	 * device's command register written by a task that no longer has it.
+	 *
+	 * #1210: nor by one that has ended, whose claim stands until its
+	 * buffers are back.  Its device is stopped before that (#619), and
+	 * would have gone on, in pages that were nobody's by then.
 	 */
 	mutex_lock(&device_table_lock);
+	if (task_has_ended(current_task())) {
+		mutex_unlock(&device_table_lock);
+		return KERN_TERMINATED;
+	}
 	rights = cfg_rights_locked(bdf);
 	open = rights != 0 && cfg_register_open(bdf, reg, rights);
 	if (open)
@@ -7400,8 +7408,9 @@ device_master_task_terminating(task_t task)
 	 * leaves the device's domain before its pages are freed.  Without one
 	 * there is no domain for it to leave, and a disk whose driver had died
 	 * in the middle of a read went on writing into pages that were somebody
-	 * else's by then.  The claims are still this task's here, and none of
-	 * its threads is left to turn the bus mastering on again.
+	 * else's by then.  The claims are still this task's here, and a call of
+	 * its that goes on after this does not turn the bus mastering on again:
+	 * it finds that the task has ended (#1210).
 	 */
 	for (i = 0; i < device_nclaims; i++) {
 		natural_t	bdf;
