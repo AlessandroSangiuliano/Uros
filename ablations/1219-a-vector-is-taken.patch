@@ -1,0 +1,25 @@
+Kind: ablation
+Issue: #1219
+Takes out: the refusal of a vector to emulate system calls with: who gives one is told that it was taken, as before, though there is no code any more to put it anywhere
+Run: --entry 14 600 -smp 4
+Expect: act_test: \[78\] a vector to emulate system calls was given \(0x0, 0x0\) and asked for .* WRONG
+
+diff --git a/uros/src/mach_kernel/kern/syscall_emulation.c b/uros/src/mach_kernel/kern/syscall_emulation.c
+--- a/uros/src/mach_kernel/kern/syscall_emulation.c
++++ b/uros/src/mach_kernel/kern/syscall_emulation.c
+@@ -169,7 +169,7 @@ task_set_emulation_vector(
+ 	(void) vector_start;
+ 	(void) emulation_vector;
+ 	(void) emulation_vector_count;
+-	return KERN_NOT_SUPPORTED;
++	return KERN_SUCCESS;
+ }
+ 
+ kern_return_t
+@@ -195,5 +195,5 @@ task_set_emulation(
+ 	(void) task;
+ 	(void) routine_entry_pt;
+ 	(void) routine_number;
+-	return KERN_NOT_SUPPORTED;
++	return KERN_SUCCESS;
+ }
