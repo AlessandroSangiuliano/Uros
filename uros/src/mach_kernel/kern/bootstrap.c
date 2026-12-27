@@ -1919,7 +1919,6 @@ boot_script_exec_cmd (vm_offset_t start, vm_size_t size, task_t task, char *path
   if (task != NULL)
     {
         simple_lock_init (&info.lock, ETAP_NO_TRACE);
-        simple_lock(&info.lock);
 
       master_bootstrap_port = ipc_port_alloc_kernel();
       if (master_bootstrap_port == IP_NULL)
@@ -1970,13 +1969,12 @@ boot_script_exec_cmd (vm_offset_t start, vm_size_t size, task_t task, char *path
        * wakeup.  A loop that is correct only while its condition is already
        * true is a loop nobody is testing.
        *
-       * ⚠️ No acquisition before the loop: the lock has been held since
-       * simple_lock() above, before the thread was created, which is what
-       * makes the wait race-free.  Taking it again here is a self-deadlock on
-       * a simple lock, and was written and removed inside a minute -- the
-       * `held from far away' shape is easy to miss when the loop reads as
-       * self-contained.
+       * #1212: and it is taken here.  It was held from before the thread
+       * was created, over calls that sleep, which a simple lock's holder may
+       * not do.  Looking at `done' under it is all that the wait asks for:
+       * the waker sets it and wakes under the same lock.
        */
+      simple_lock(&info.lock);
       while (! info.done)
 	{
 	  thread_sleep_simple_lock((event_t) &info, simple_lock_addr(info.lock), FALSE);
