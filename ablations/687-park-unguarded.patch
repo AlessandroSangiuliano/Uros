@@ -8,15 +8,25 @@ Expect: mmot_hotpath: bad wait result 0 \(ith_state 10004001\)
 Expect: waker: thread 0x[0-9a-f]+, .*last woken by mutex_unlock_wakeup\+0x
 
 diff --git a/uros/src/mach_kernel/kern/lock.c b/uros/src/mach_kernel/kern/lock.c
-index 55921885..fd2b724b 100644
+index b5e7cb172..6961c4afb 100644
 --- a/uros/src/mach_kernel/kern/lock.c
 +++ b/uros/src/mach_kernel/kern/lock.c
-@@ -2171,7 +2171,7 @@ mutex_lock_assert_safe(void)
+@@ -2201,17 +2201,8 @@ mutex_lock_assert_safe(void)
  		return;
  	event = self->wait_event;
  	state = self->state;
--	if (!WAIT_DECLARED(event, state))
+-	if (!WAIT_DECLARED(event, state)) {
+-#ifdef	__x86_64__
+-		if (percpu_preempt_level() != 0 || !interrupts_enabled())
+-			panic("mutex_lock_assert_safe: thread %p asks for a "
+-			      "mutex, which it may sleep on, at preemption "
+-			      "level %u with interrupts %s (#1212)", self,
+-			      percpu_preempt_level(),
+-			      interrupts_enabled() ? "on" : "off");
+-#endif	/* __x86_64__ */
 +	if (event == NO_EVENT)
  		return;
+-	}
  	again = current_thread();
  	panic("mutex_lock_assert_safe: thread %p takes a mutex with wait_event "
+ 	      "%p, %s, state 0x%x, wait_result %d; current_thread() read again "
