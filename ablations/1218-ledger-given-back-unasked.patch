@@ -1,0 +1,22 @@
+Kind: ablation
+Issue: #1218
+Takes out: the question, at a task's end, whether there is a right where its ledgers are: one is given back whatever is there, as it was
+Run: --entry 14 600 -smp 4
+Expect: Assertion failed: file "src/mach_kernel/ipc/ipc_port\.c", line [0-9]+: IP_VALID\(port\)
+
+diff --git a/uros/src/mach_kernel/kern/ipc_tt.c b/uros/src/mach_kernel/kern/ipc_tt.c
+--- a/uros/src/mach_kernel/kern/ipc_tt.c
++++ b/uros/src/mach_kernel/kern/ipc_tt.c
+@@ -364,10 +364,8 @@ ipc_task_terminate(
+ 		ipc_port_release_send(task->itk_bootstrap);
+ 	if (IP_VALID(task->itk_cap))		/* #216 v2.1 */
+ 		ipc_port_release_send(task->itk_cap);
+-	if (IP_VALID(task->wired_ledger_port))
+-		ipc_port_release_send(task->wired_ledger_port);
+-	if (IP_VALID(task->paged_ledger_port))
+-		ipc_port_release_send(task->paged_ledger_port);
++	ipc_port_release_send(task->wired_ledger_port);
++	ipc_port_release_send(task->paged_ledger_port);
+ 
+ 	for (i = 0; i < TASK_PORT_REGISTER_MAX; i++)
+ 		if (IP_VALID(task->itk_registered[i]))

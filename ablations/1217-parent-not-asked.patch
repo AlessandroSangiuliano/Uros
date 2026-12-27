@@ -8,8 +8,8 @@ Expect: Assertion failed: file "src/mach_kernel/kern/ipc_tt\.c", line [0-9]+: pa
 diff --git a/uros/src/mach_kernel/kern/ipc_tt.c b/uros/src/mach_kernel/kern/ipc_tt.c
 --- a/uros/src/mach_kernel/kern/ipc_tt.c
 +++ b/uros/src/mach_kernel/kern/ipc_tt.c
-@@ -234,10 +234,7 @@ ipc_task_init(
- 			task->itk_registered[i] = IP_NULL;
+@@ -237,10 +237,7 @@ ipc_task_init(
+ 		task->paged_ledger_port = ledger_copy(root_paged_ledger);
  	} else {
  		itk_lock(parent);
 -		if (parent->itk_self == IP_NULL) {

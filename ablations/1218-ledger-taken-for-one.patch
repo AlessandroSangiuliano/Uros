@@ -1,0 +1,24 @@
+Kind: ablation
+Issue: #1218
+Takes out: that a task's ledgers are copied as the rights that they are: a task that is made takes the ledger behind each of its parent's, as it did, and there is none behind what a program can have put there
+Run: --entry 14 600 -smp 4
+Expect: Assertion failed: file "src/mach_kernel/kern/ledger\.c", line [0-9]+: ledger
+
+diff --git a/uros/src/mach_kernel/kern/ipc_tt.c b/uros/src/mach_kernel/kern/ipc_tt.c
+--- a/uros/src/mach_kernel/kern/ipc_tt.c
++++ b/uros/src/mach_kernel/kern/ipc_tt.c
+@@ -241,10 +241,10 @@ ipc_task_init(
+ 		 *	can have put there, so not always a ledger's, nor a
+ 		 *	port's (#1218).
+ 		 */
+-		task->wired_ledger_port =
+-			ipc_port_copy_send(parent->wired_ledger_port);
+-		task->paged_ledger_port =
+-			ipc_port_copy_send(parent->paged_ledger_port);
++		task->wired_ledger_port = ledger_copy(
++			convert_port_to_ledger(parent->wired_ledger_port));
++		task->paged_ledger_port = ledger_copy(
++			convert_port_to_ledger(parent->paged_ledger_port));
+ 
+ 		itk_unlock(parent);
+ 	}

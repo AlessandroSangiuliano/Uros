@@ -6,12 +6,12 @@ Run: --entry 14 600 -smp 4
 Expect: cap_test: \[51\] WRONG
 
 diff --git a/uros/src/mach_kernel/kern/task.c b/uros/src/mach_kernel/kern/task.c
-index a10d28d5..2057f2f9 100644
+index 0b17b050a..e20fec766 100644
 --- a/uros/src/mach_kernel/kern/task.c
 +++ b/uros/src/mach_kernel/kern/task.c
-@@ -797,7 +797,8 @@ task_create_local(
-                 new_task->wired_ledger_port = ledger_copy(root_wired_ledger);
-                 new_task->paged_ledger_port = ledger_copy(root_paged_ledger);
+@@ -912,7 +912,8 @@ task_create_local(
+                 new_task->sched_data = 0;
+                 new_task->policy = POLICY_TIMESHARE;
  	}
 -	new_task->sec_token = task_identity_new();	/* #747: its own */
 +	new_task->sec_token = parent_task != TASK_NULL ? parent_task->sec_token
