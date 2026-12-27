@@ -1,0 +1,59 @@
+Kind: widen
+Issue: #1205
+Holds open: the time between the making of a task by task_create() and its place on its maker's list, until the maker has been ended and its list is empty, or for 200 naps -- for a maker that has made 24 and started none, as act_test [72]'s have when they are ended
+Run: --entry 14 600 -smp 4
+Premise: task_create: \[widen\] a task that had made [0-9]+ and started none made another in [0-9]+ naps: it was ended meanwhile
+
+diff --git a/uros/src/mach_kernel/kern/task.c b/uros/src/mach_kernel/kern/task.c
+--- a/uros/src/mach_kernel/kern/task.c
++++ b/uros/src/mach_kernel/kern/task.c
+@@ -658,6 +658,40 @@ kernel_task_create(
+ #endif	/* __x86_64__ */
+ }
+ 
++/*
++ * 1205-widen-made-late: a task that has made 24 and started none makes the
++ * next one slowly: before that one is on its list, it waits until it is no
++ * longer active and its list is empty, or for 200 naps.  One that has waited
++ * them all does so once: pthread_test makes 200 on purpose.
++ */
++static void
++w_made_late(void)
++{
++	task_t	maker = current_task();
++	task_t	made;
++	int	n = 0, naps;
++	static unsigned	goes_on;	/* the last that waited them all */
++
++	simple_lock(&task_unstarted_lock);
++	queue_iterate(&maker->unstarted, made, task_t, maker_tasks)
++		n++;
++	simple_unlock(&task_unstarted_lock);
++	if (n < 24 || maker->sec_token.val[0] == goes_on)
++		return;
++	for (naps = 0; naps < 200; naps++) {
++		if (!maker->active && queue_empty(&maker->unstarted))
++			break;
++		assert_wait((event_t) 0, FALSE);
++		thread_set_timeout(hz / 100);
++		thread_block();
++	}
++	if (naps == 200)
++		goes_on = maker->sec_token.val[0];
++	printf("task_create: [widen] a task that had made %d and started none "
++	       "made another in %d naps: %s (#1205)\n", n, naps,
++	       naps < 200 ? "it was ended meanwhile" : "it is there");
++}
++
+ kern_return_t
+ task_create(
+ 	task_t			parent_task,
+@@ -677,6 +711,8 @@ task_create(
+ 		return(KERN_INVALID_ARGUMENT);
+ 
+ 	sts = task_create_local(parent_task, inherit_memory, FALSE, child_task);
++	if (sts == KERN_SUCCESS)
++		w_made_late();		/* 1205-widen-made-late */
+ 	if (sts == KERN_SUCCESS && !task_made_by(*child_task, current_task())) {
+ 		/* The caller is being ended: nobody is there to be told of it. */
+ 		task_end_unstarted(*child_task);

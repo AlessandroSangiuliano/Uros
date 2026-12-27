@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #1205
+Over: 1205-widen-made-late.patch
+Takes out: the refusal of a task that is made for a maker that has been ended -- it goes on a list that nobody will read again, and stays: the maker must be found freed with a task on its list, or act_test's [72] count the tasks
+Run: --entry 14 600 -smp 4
+Expect: Assertion failed: file "[^"]*kern/task\.c", line [0-9]+: task->maker == TASK_NULL && queue_empty
+Expect: act_test: \[72\] 24 tasks were ended as they made others, [0-9]+ in all, and there are [0-9]+ tasks where there were
+
+diff --git a/uros/src/mach_kernel/kern/task.c b/uros/src/mach_kernel/kern/task.c
+--- a/uros/src/mach_kernel/kern/task.c
++++ b/uros/src/mach_kernel/kern/task.c
+@@ -738,7 +738,7 @@ task_made_by(
+ 
+ 	task_reference(task);			/* the list's */
+ 	simple_lock(&task_unstarted_lock);
+-	made = maker->active;
++	made = TRUE;		/* 1205-made-for-an-ended-task */
+ 	if (made) {
+ 		task->maker = maker;
+ 		queue_enter(&maker->unstarted, task, task_t, maker_tasks);

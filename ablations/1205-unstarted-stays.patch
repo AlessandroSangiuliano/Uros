@@ -1,0 +1,28 @@
+Kind: ablation
+Issue: #1205
+Takes out: the end of what a task had made and nobody had started, with it -- no task is on a list of its maker's, as before: act_test's [72] must find them there, by both ends of a maker, and musl_test's [85] the tasks, and the processes that never ran, of those killed as they made another
+Run: --entry 14 600 -smp 4
+Expect: act_test: \[72\] the maker was ended, and of the tasks it had made one with no thread is still there
+Expect: act_test: \[72\] the maker ended itself, and of the tasks it had made one with no thread is still there
+Expect: act_test: \[72\] 24 tasks were ended as they made others, [0-9]+ in all, and there are [0-9]+ tasks where there were
+Expect: musl_test: \[85\] WRONG -- 36 processes killed as they made another left [1-9][0-9]* that never ended;.* those they made are there STILL
+
+diff --git a/uros/src/mach_kernel/kern/task.c b/uros/src/mach_kernel/kern/task.c
+--- a/uros/src/mach_kernel/kern/task.c
++++ b/uros/src/mach_kernel/kern/task.c
+@@ -703,13 +703,12 @@ task_made_by(
+ 	task_reference(task);			/* the list's */
+ 	simple_lock(&task_unstarted_lock);
+ 	made = maker->active;
+-	if (made) {
++	if (made && 0) {	/* 1205-unstarted-stays */
+ 		task->maker = maker;
+ 		queue_enter(&maker->unstarted, task, task_t, maker_tasks);
+ 	}
+ 	simple_unlock(&task_unstarted_lock);
+-	if (!made)
+-		task_deallocate(task);
++	task_deallocate(task);	/* 1205-unstarted-stays */
+ 	return made;
+ }
+ 

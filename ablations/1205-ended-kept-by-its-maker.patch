@@ -1,0 +1,18 @@
+Kind: ablation
+Issue: #1205
+Takes out: an ended task's leave of its maker's list -- the list keeps it, and its memory, until the maker ends: act_test's [72] must find those that it had made itself and ended
+Run: --entry 14 600 -smp 4
+Expect: act_test: \[72\] this program made and ended 24 tasks that nobody had started, and there are [0-9]+ where there were
+
+diff --git a/uros/src/mach_kernel/kern/task.c b/uros/src/mach_kernel/kern/task.c
+--- a/uros/src/mach_kernel/kern/task.c
++++ b/uros/src/mach_kernel/kern/task.c
+@@ -1260,7 +1260,7 @@ task_end_locked(
+ 	 *	aborted in the loop, and after that no wait of its lasts.
+ 	 */
+ 	task_unlock(task);
+-	task_deallocate(task_leave_maker(task));
++	/* 1205-ended-kept-by-its-maker */
+ 	task_end_made_by(task);
+ 	task_lock(task);
+ 
