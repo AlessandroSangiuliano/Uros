@@ -39,9 +39,22 @@
 #define TABLE_BYTES		(128u + AHCI_PAGES * sizeof(struct ahci_prdt))
 _Static_assert(TABLE_BYTES % 128 == 0, "a command table begins on 128 bytes");
 
-/* The command list is 1 KiB, and the received FISes follow it, on 256 bytes. */
+/*
+ * A port's memory: the command list, 1 KiB; the received FISes, on 256 bytes; what
+ * the disk says that it is; and its command tables.  It begins on 1 KiB, as the
+ * list has to.  A buffer holds as many ports as fit in the 64 pages that the kernel
+ * gives at once.
+ */
 #define FISES_AT		1024u
-#define LISTS_BYTES		(FISES_AT + sizeof(struct ahci_recv_fis))
+#define IDENTITY_AT		(FISES_AT + sizeof(struct ahci_recv_fis))
+#define IDENTITY_BYTES		512u
+#define TABLES_AT		(IDENTITY_AT + IDENTITY_BYTES)
+#define PORT_BYTES		((TABLES_AT + AHCI_MAX_SLOTS * TABLE_BYTES + 1023u) \
+				 & ~1023u)
+#define PORTS_A_BUFFER		((unsigned int)(64u * AHCI_PAGE / PORT_BYTES))
+_Static_assert(TABLES_AT % 128 == 0, "a command table begins on 128 bytes");
+_Static_assert(AHCI_BUFFERS * (64u * AHCI_PAGE / PORT_BYTES) >= AHCI_MAX_PORTS,
+	       "every port has its memory");
 
 /* What a port raises: a command over, by each of the ways there are, or not
  * carried out.  A FIS that only sets a transfer up raises nothing. */
@@ -179,7 +192,7 @@ ahci_rang(struct driver *d, void *arg)
 {
 	struct ahci_hba	*h = arg;
 	uint32_t	ports = *hba_reg(h, AHCI_IS), is;
-	unsigned int	i, n = __atomic_load_n(&h->n, __ATOMIC_ACQUIRE);
+	unsigned int	i, n = h->n;		/* as many since it is taken */
 
 	(void)d;
 	for (i = 0; i < n; i++)
@@ -226,8 +239,8 @@ ahci_command(struct ahci_port *p, struct ata_fis_h2d *fis, const uint64_t *pages
 	if (p->queued)
 		fis->sector_count = (uint8_t)(slot << 3);
 
-	at = p->tables.device_addr + (unsigned int)slot * TABLE_BYTES;
-	tbl = (struct ahci_cmd_table *)((uintptr_t)p->tables.va
+	at = p->memory_at + TABLES_AT + (unsigned int)slot * TABLE_BYTES;
+	tbl = (struct ahci_cmd_table *)(p->memory + TABLES_AT
 					+ (unsigned int)slot * TABLE_BYTES);
 	memset(tbl, 0, TABLE_BYTES);
 	memcpy(tbl->cfis, fis, sizeof *fis);
@@ -240,7 +253,7 @@ ahci_command(struct ahci_port *p, struct ata_fis_h2d *fis, const uint64_t *pages
 		left -= n;
 	}
 
-	hdr = (struct ahci_cmd_hdr *)(uintptr_t)p->lists.va + slot;
+	hdr = (struct ahci_cmd_hdr *)p->memory + slot;
 	memset(hdr, 0, sizeof *hdr);
 	hdr->opts = (uint16_t)(CMD_HDR_CFL(sizeof *fis / 4)
 			       | (write ? CMD_HDR_W : 0));
@@ -324,32 +337,25 @@ static int
 port_identify(struct ahci_port *p)
 {
 	struct ahci_hba		*h = p->hba;
-	struct driver_dma	buf;
 	struct ata_fis_h2d	fis;
-	uint16_t		id[256];
-	uint64_t		at;
+	uint16_t		id[IDENTITY_BYTES / 2];
+	uint64_t		at = p->memory_at + IDENTITY_AT;
 	kern_return_t		kr;
 	unsigned int		i;
 
-	if (driver_dma_alloc(h->d, AHCI_PAGE, &buf) != KERN_SUCCESS)
-		return 0;
 	memset(&fis, 0, sizeof fis);
 	fis.fis_type = FIS_TYPE_H2D;
 	fis.flags = FIS_H2D_FLAG_CMD;
 	fis.command = ATA_CMD_IDENTIFY;
-	at = buf.device_addr;
-	kr = ahci_command(p, &fis, &at, sizeof id, 0, IDENTIFY_MS);
+	kr = ahci_command(p, &fis, &at, IDENTITY_BYTES, 0, IDENTIFY_MS);
 	if (kr != KERN_SUCCESS) {
 		driver_log(h->d, "port %u: the disk was asked what it is, and "
 			   "answered 0x%x (PxIS 0x%08x, PxTFD 0x%08x)", p->number,
 			   kr, p->error.is, p->error.tfd);
-		if (kr != KERN_OPERATION_TIMED_OUT)
-			driver_dma_free(h->d, &buf);
 		return 0;
 	}
-	for (i = 0; i < 256; i++)
-		id[i] = ((volatile uint16_t *)buf.va)[i];
-	driver_dma_free(h->d, &buf);
+	for (i = 0; i < IDENTITY_BYTES / 2; i++)
+		id[i] = ((volatile uint16_t *)(p->memory + IDENTITY_AT))[i];
 
 	ata_string(p->serial, id + 10, 10);
 	ata_string(p->model, id + 27, 20);
@@ -402,49 +408,48 @@ port_stop(struct ahci_port *p)
 }
 
 /*
- * A port, from the reset to its disk identified; 1 with a disk.  The link first,
- * asked for where the HBA leaves the spinning up to software (CAP.SSS, #921); then
- * the port's memory, the device waited for, and what it says it is; and only then
- * ST, which is not to be set before (§10.1.2).
+ * Whether a device is on the port and its link is up.  The link is asked for where
+ * the HBA leaves the spinning up to software (CAP.SSS, #921).
  */
 static int
-port_open(struct ahci_hba *h, unsigned int number)
+port_linked(struct ahci_port *p)
 {
-	struct ahci_port	*p = &h->port[h->n];
-	uint32_t		sig;
+	struct ahci_hba	*h = p->hba;
 
-	memset(p, 0, sizeof *p);
-	p->hba = h;
-	p->number = number;
 	if (h->cap & CAP_SSS)
 		*port_reg(p, PORT_CMD) |= PORT_CMD_SUD;
-	/* Any of the two low bits: a device was seen. */
 	if (!comes_to(port_reg(p, PORT_SSTS), 0x1, 0x1, SEEN_MS))
 		return 0;
-	if (!comes_to(port_reg(p, PORT_SSTS), SSTS_DET_MASK, SSTS_DET_PRESENT,
-		      LINK_MS)) {
-		driver_log(h->d, "port %u: a device, and no link with it in %u ms "
-			   "(PxSSTS 0x%08x)", number, LINK_MS,
-			   *port_reg(p, PORT_SSTS));
-		return 0;
-	}
+	if (comes_to(port_reg(p, PORT_SSTS), SSTS_DET_MASK, SSTS_DET_PRESENT,
+		     LINK_MS))
+		return 1;
+	driver_log(h->d, "port %u: a device, and no link with it in %u ms (PxSSTS "
+		   "0x%08x)", p->number, LINK_MS, *port_reg(p, PORT_SSTS));
+	return 0;
+}
+
+/*
+ * A port with its memory, brought up; 1 with a disk.  The device is waited for,
+ * then asked what it is by its signature, and only then is ST set, which is not to
+ * be before (§10.1.2).  Nothing is asked for here, so that nothing is left where
+ * it goes no further: the memory is the controller's.
+ */
+static int
+port_start(struct ahci_port *p)
+{
+	struct ahci_hba	*h = p->hba;
+	uint64_t	fises = p->memory_at + FISES_AT;
+	uint32_t	sig;
+
 	if (!port_stop(p)) {
 		driver_log(h->d, "port %u would not stop (PxCMD 0x%08x): left as "
-			   "it is", number, *port_reg(p, PORT_CMD));
+			   "it is", p->number, *port_reg(p, PORT_CMD));
 		return 0;
 	}
-	if (driver_dma_alloc(h->d, LISTS_BYTES, &p->lists) != KERN_SUCCESS)
-		return 0;
-	if (driver_dma_alloc(h->d, h->slots * TABLE_BYTES, &p->tables)
-	    != KERN_SUCCESS) {
-		driver_dma_free(h->d, &p->lists);
-		return 0;
-	}
-	*port_reg(p, PORT_CLB) = (uint32_t)p->lists.device_addr;
-	*port_reg(p, PORT_CLBU) = (uint32_t)(p->lists.device_addr >> 32);
-	*port_reg(p, PORT_FB) = (uint32_t)(p->lists.device_addr + FISES_AT);
-	*port_reg(p, PORT_FBU) =
-		(uint32_t)((p->lists.device_addr + FISES_AT) >> 32);
+	*port_reg(p, PORT_CLB) = (uint32_t)p->memory_at;
+	*port_reg(p, PORT_CLBU) = (uint32_t)(p->memory_at >> 32);
+	*port_reg(p, PORT_FB) = (uint32_t)fises;
+	*port_reg(p, PORT_FBU) = (uint32_t)(fises >> 32);
 	*port_reg(p, PORT_CMD) |= PORT_CMD_FRE;
 	*port_reg(p, PORT_SERR) = ~0u;
 	*port_reg(p, PORT_IS) = ~0u;
@@ -452,55 +457,89 @@ port_open(struct ahci_hba *h, unsigned int number)
 	if (!comes_to(port_reg(p, PORT_TFD), PORT_TFD_STS_BSY | PORT_TFD_STS_DRQ,
 		      0, READY_MS)) {
 		driver_log(h->d, "port %u: the device was not ready in %u ms "
-			   "(PxTFD 0x%08x)", number, READY_MS,
+			   "(PxTFD 0x%08x)", p->number, READY_MS,
 			   *port_reg(p, PORT_TFD));
-	} else if ((sig = *port_reg(p, PORT_SIG)) != AHCI_SIG_ATA) {
+		return 0;
+	}
+	sig = *port_reg(p, PORT_SIG);
+	if (sig != AHCI_SIG_ATA) {
 		driver_log(h->d, "port %u: no ATA disk, its signature is 0x%08x",
-			   number, sig);
-	} else if (driver_commands_init(&p->commands, h->d, &port_commands, p,
-					h->slots) == KERN_SUCCESS) {
-		/* The handler looks at it from here on. */
-		__atomic_store_n(&h->n, h->n + 1, __ATOMIC_RELEASE);
-		*port_reg(p, PORT_IE) = PORT_RAISES;
-		*port_reg(p, PORT_CMD) |= PORT_CMD_ST;
-		return port_identify(p);
+			   p->number, sig);
+		return 0;
 	}
-	/* What the device was told of goes back once it has let go of it. */
-	if (port_stop(p)) {
-		driver_dma_free(h->d, &p->tables);
-		driver_dma_free(h->d, &p->lists);
-	}
-	return 0;
+	*port_reg(p, PORT_IE) = PORT_RAISES;
+	*port_reg(p, PORT_CMD) |= PORT_CMD_ST;
+	return port_identify(p);
 }
 
 /* ---- the controller ---- */
 
-int
-ahci_open(struct ahci_hba *h, struct driver *d)
+static int
+hba_reset(struct ahci_hba *h)
 {
-	volatile void	*va = NULL;
-	uint32_t	cmd = 0, pi;
-	kern_return_t	kr = KERN_FAILURE;
-	unsigned int	i;
-	int		region, disks = 0;
+	*hba_reg(h, AHCI_GHC) |= GHC_AE;
+	*hba_reg(h, AHCI_GHC) |= GHC_HR;
+	return comes_to(hba_reg(h, AHCI_GHC), GHC_HR, 0, RESET_MS);
+}
 
-	memset(h, 0, sizeof *h);
-	h->d = d;
+/* The memory of the first `n' ports, and which part is whose. */
+static int
+ports_memory(struct ahci_hba *h, unsigned int n)
+{
+	unsigned int	i, b, in;
+
+	for (b = 0; b * PORTS_A_BUFFER < n; b++) {
+		in = n - b * PORTS_A_BUFFER;
+		if (in > PORTS_A_BUFFER)
+			in = PORTS_A_BUFFER;
+		if (driver_dma_alloc(h->d, in * PORT_BYTES, &h->memory[b])
+		    != KERN_SUCCESS)
+			return 0;
+	}
+	for (i = 0; i < n; i++) {
+		b = i / PORTS_A_BUFFER;
+		in = i % PORTS_A_BUFFER * PORT_BYTES;
+		h->port[i].memory = (uint8_t *)(uintptr_t)h->memory[b].va + in;
+		h->port[i].memory_at = h->memory[b].device_addr + in;
+	}
+	return 1;
+}
+
+/*
+ * ahci_open() but for what a refusal owes: every way out of here that is not a
+ * number of disks leaves what was asked for to ahci_close(), which gives it back
+ * from wherever this had got to.
+ */
+static int
+bring_up(struct ahci_hba *h)
+{
+	struct driver	*d = h->d;
+	volatile void	*va = NULL;
+	uint32_t	pi;
+	kern_return_t	kr = KERN_FAILURE;
+	unsigned int	i, n = 0;
+	int		region, disks = 0;
 
 	/* The registers are BAR 5 (§2.1.11), the last region of the controller's:
 	 * the ones before it are I/O ports, and no map of those is given. */
 	for (region = 5; region >= 0 && kr != KERN_SUCCESS; region--)
 		kr = driver_map_region(d, (unsigned int)region, &va, &h->size);
-	if (kr != KERN_SUCCESS || h->size < AHCI_PORT_BASE + AHCI_PORT_SIZE) {
-		driver_log(d, "no registers to map: 0x%x, %lu bytes", kr,
-			   (unsigned long)h->size);
+	if (kr != KERN_SUCCESS) {
+		driver_log(d, "no registers to map: 0x%x", kr);
 		return -1;
 	}
 	h->regs = (volatile uint8_t *)va;
-	if (driver_config_read(d, PCI_COMMAND, &cmd) != KERN_SUCCESS ||
-	    driver_config_write(d, PCI_COMMAND, (cmd & 0xFFFFu)
-				| PCI_CMD_MEM_ENABLE | PCI_CMD_BUS_MASTER)
-	    != KERN_SUCCESS) {
+	if (h->size < AHCI_PORT_BASE + AHCI_PORT_SIZE) {
+		driver_log(d, "its registers are %lu bytes, too few for a port",
+			   (unsigned long)h->size);
+		return -1;
+	}
+	h->commanded = driver_config_read(d, PCI_COMMAND, &h->command)
+		       == KERN_SUCCESS &&
+		       driver_config_write(d, PCI_COMMAND, (h->command & 0xFFFFu)
+					   | PCI_CMD_MEM_ENABLE
+					   | PCI_CMD_BUS_MASTER) == KERN_SUCCESS;
+	if (!h->commanded) {
 		driver_log(d, "its command register would not be written");
 		return -1;
 	}
@@ -515,8 +554,7 @@ ahci_open(struct ahci_hba *h, struct driver *d)
 			(void)comes_to(hba_reg(h, AHCI_BOHC), BOHC_BOS, 0,
 				       HANDOFF_BUSY_MS);
 	}
-	*hba_reg(h, AHCI_GHC) |= GHC_HR;
-	if (!comes_to(hba_reg(h, AHCI_GHC), GHC_HR, 0, RESET_MS)) {
+	if (!hba_reset(h)) {
 		driver_log(d, "it did not come out of its reset in %u ms", RESET_MS);
 		return -1;
 	}
@@ -531,6 +569,26 @@ ahci_open(struct ahci_hba *h, struct driver *d)
 	    driver_dma_reach(d, AHCI_REACH_32) != KERN_SUCCESS)
 		return -1;
 
+	/* Which ports have a device, and then memory for as many. */
+	for (i = 0; i < AHCI_MAX_PORTS; i++) {
+		if (!(pi & (1u << i)) ||
+		    AHCI_PORT_BASE + (i + 1) * AHCI_PORT_SIZE > h->size)
+			continue;
+		h->port[n].hba = h;
+		h->port[n].number = i;
+		n += port_linked(&h->port[n]) != 0;
+	}
+	if (!ports_memory(h, n)) {
+		driver_log(d, "no memory for the commands of %u ports", n);
+		return -1;
+	}
+	for (i = 0; i < n; i++) {
+		if (driver_commands_init(&h->port[i].commands, d, &port_commands,
+					 &h->port[i], h->slots) != KERN_SUCCESS)
+			return -1;
+		h->n = i + 1;
+	}
+
 	*hba_reg(h, AHCI_IS) = ~0u;
 	kr = driver_interrupt(d, ahci_rang, h);
 	if (kr != KERN_SUCCESS) {
@@ -543,10 +601,50 @@ ahci_open(struct ahci_hba *h, struct driver *d)
 		   "interrupt %s", *hba_reg(h, AHCI_VS) >> 16,
 		   (*hba_reg(h, AHCI_VS) >> 8) & 0xFF, h->slots, pi,
 		   d->irq_message ? "a message" : "a line");
-
-	for (i = 0; i < AHCI_MAX_PORTS; i++)
-		if ((pi & (1u << i)) &&
-		    AHCI_PORT_BASE + (i + 1) * AHCI_PORT_SIZE <= h->size)
-			disks += port_open(h, i);
+	for (i = 0; i < n; i++)
+		disks += port_start(&h->port[i]);
 	return disks;
+}
+
+int
+ahci_open(struct ahci_hba *h, struct driver *d)
+{
+	int	disks;
+
+	memset(h, 0, sizeof *h);
+	h->d = d;
+	disks = bring_up(h);
+	if (disks < 0)
+		ahci_close(h);
+	return disks;
+}
+
+/*
+ * The reset first: the controller then raises nothing and has nothing of ours to
+ * read or write (§10.4.3), which has to be so before the memory goes back.  One
+ * that does not come out of it keeps the memory.
+ */
+void
+ahci_close(struct ahci_hba *h)
+{
+	unsigned int	i;
+	int		at_rest = 1;
+
+	if (h->commanded)
+		at_rest = hba_reset(h);
+	driver_interrupt_end(h->d);
+	for (i = 0; i < h->n; i++)
+		driver_commands_end(&h->port[i].commands);
+	h->n = 0;
+	for (i = 0; i < AHCI_BUFFERS; i++)
+		if (at_rest)
+			driver_dma_free(h->d, &h->memory[i]);
+		else
+			driver_dma_leave(h->d, &h->memory[i]);
+	if (h->commanded)
+		(void)driver_config_write(h->d, PCI_COMMAND, h->command & 0xFFFFu);
+	h->commanded = 0;
+	if (h->regs != NULL)
+		(void)driver_unmap_region(h->d, h->regs, h->size);
+	h->regs = NULL;
 }

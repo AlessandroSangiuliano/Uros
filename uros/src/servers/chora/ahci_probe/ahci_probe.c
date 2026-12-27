@@ -13,6 +13,9 @@
  * left alone: every controller of the machine's that nobody else drives may be
  * given to this module, the one with somebody's files on it among them.
  *
+ *   both	the controller opened with the first thing it asks for refused, then
+ *		the second, until it opens whole, and closed: nothing that it had
+ *		is left with it, on any of the ways out;
  *   fast	eight threads write and read back, 32 commands of up to 64 KiB
  *		each and each way, as many at a time as the disk holds: every
  *		byte is the one that was written, and the disk was asked no more
@@ -28,7 +31,7 @@
  *		is up, by the clock.
  *
  * ⚠️ A test module: what it was asked to see and did not is a WRONG.  Its count of
- * those four is the last line of a boot of disks.conf.
+ * those five is the last line of a boot of disks.conf.
  */
 
 #include "ahci_ports.h"
@@ -80,6 +83,59 @@ ran_us(void)
 	return kr != KERN_SUCCESS ? -1
 	       : (long)(i.user_time.seconds + i.system_time.seconds) * 1000000
 		 + i.user_time.microseconds + i.system_time.microseconds;
+}
+
+static struct ahci_port *
+with_serial(const char *serial)
+{
+	unsigned int	i;
+
+	for (i = 0; i < hba.n; i++)
+		if (hba.port[i].sectors != 0 &&
+		    strcmp(hba.port[i].serial, serial) == 0)
+			return &hba.port[i];
+	return NULL;
+}
+
+/* ---- the ways out of opening the controller ---- */
+
+static unsigned int
+holds(const struct driver *d)
+{
+	return d->held.regions + d->held.buffers + d->held.interrupts;
+}
+
+/*
+ * The tests that find a driver right all go by the one way in, and what is not
+ * given back is not given back on the ways out: so each of them is taken.  With
+ * the controller closed as this begins and as it ends.
+ */
+static int
+gives_back(struct driver *d)
+{
+	unsigned int	k, had = 0, kept = 0, not_opened = 0;
+	int		disks = -1, whole = 0, ok;
+
+	for (k = 1; k < 32 && !whole; k++) {
+		(void)driver_refuse(d, k);
+		disks = ahci_open(&hba, d);
+		whole = driver_refuse(d, 0) != 0;	/* not come to the k-th */
+		had = holds(d);
+		if (disks < 0) {
+			not_opened++;
+			kept += had;
+		} else {
+			ahci_close(&hba);	/* it did without, or had it all */
+			kept += holds(d);
+		}
+	}
+	/* The registers, the interrupt and the ports' memory, at the least. */
+	ok = whole && disks > 0 && not_opened >= 3 && had >= 3 && kept == 0;
+	driver_log(d, "%sthe controller opened %u times, each time with the next "
+		   "thing it asks for refused: %u times it was not, and the last it "
+		   "had all %u of them; %u were kept (#914)", ok ? "" : "WRONG -- ",
+		   k - 1, not_opened, had, kept);
+	return ok;
 }
 
 /* ---- eight threads on the fast disk ---- */
@@ -271,26 +327,19 @@ slow(struct driver *d, struct ahci_port *p, const uint64_t *page)
 	return ok && kr == KERN_SUCCESS;
 }
 
-static struct ahci_port *
-with_serial(const char *serial)
-{
-	unsigned int	i;
-
-	for (i = 0; i < hba.n; i++)
-		if (hba.port[i].sectors != 0 &&
-		    strcmp(hba.port[i].serial, serial) == 0)
-			return &hba.port[i];
-	return NULL;
-}
-
 static int
 ahci_probe_attach(struct driver *d)
 {
 	struct ahci_port	*fast, *drowsy;
 	struct driver_dma	buf;
 	uint64_t		pages[2];
-	int			disks = ahci_open(&hba, d), right;
+	int			disks = ahci_open(&hba, d), right = 0;
 
+	if (disks > 0 && with_serial(FAST_SERIAL) != NULL) {
+		ahci_close(&hba);
+		right = gives_back(d);
+		disks = ahci_open(&hba, d);
+	}
 	if (disks < 0) {
 		driver_log(d, "WRONG -- the controller was not opened (#914)");
 		return -1;
@@ -308,18 +357,26 @@ ahci_probe_attach(struct driver *d)
 	    driver_dma_alloc(d, 2 * AHCI_PAGE, &buf) != KERN_SUCCESS) {
 		driver_log(d, "WRONG -- one of the probe's two disks, or memory for "
 			   "it, is missing (#914)");
+		ahci_close(&hba);
 		return -1;
 	}
 	pages[0] = buf.device_addr;
 	pages[1] = buf.device_addr + AHCI_PAGE;
-	right = many(d, fast) + held_back(d, fast, pages) + refused(d, fast, pages);
-	/* The slow one's page is the disk's for good after a read that is late,
-	 * and so the buffer is kept. */
-	right += slow(d, drowsy, pages);
+	right += many(d, fast) + held_back(d, fast, pages)
+		 + refused(d, fast, pages) + slow(d, drowsy, pages);
+	/* The slow disk was given up on in the middle of a read: its page may be
+	 * written until the controller is reset, and is given back after that. */
+	ahci_close(&hba);
+	driver_dma_free(d, &buf);
+	if (holds(d) != 0) {
+		driver_log(d, "WRONG -- closed, and %u things of its are kept "
+			   "(#914)", holds(d));
+		right = 0;
+	}
 	/* The run's last line, and the module stays: refused, the HAL would start
 	 * it again and again. */
-	driver_log(d, "%d of 4 questions of its disks passed%s", right,
-		   right == 4 ? "" : " -- WRONG");
+	driver_log(d, "%d of 5 questions of its disks passed%s", right,
+		   right == 5 ? "" : " -- WRONG");
 	return 0;
 }
 
