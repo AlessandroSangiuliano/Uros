@@ -337,8 +337,9 @@ driver_unmap_region(const struct driver *d, volatile void *va, vm_size_t size)
 
 /*
  * One message per interrupt, a bare header (device_master.c), and after the
- * handler the slot unmasked: a no-op for a message-signalled slot, the line
- * given back for a level-triggered one, whose device the handler has quieted.
+ * handler the line given back, whose device the handler has quieted.  A
+ * message-signalled slot is masked by nobody, and the kernel is not called for
+ * it: that was a call for each interrupt, which did nothing.
  */
 static void *
 interrupt_thread(void *arg)
@@ -359,7 +360,8 @@ interrupt_thread(void *arg)
 			return NULL;
 		}
 		d->irq_handler(d, d->irq_arg);
-		(void)device_intr_enable(d->master_device, d->irq_slot);
+		if (!d->irq_message)
+			(void)device_intr_enable(d->master_device, d->irq_slot);
 	}
 }
 

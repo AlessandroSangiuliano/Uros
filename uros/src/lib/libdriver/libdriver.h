@@ -118,9 +118,9 @@ kern_return_t	driver_framebuffer(const struct driver *d,
  * Deliver the device's interrupt to `handler', on a thread of its own: a
  * message where the device has one -- entry 0 of its MSI-X table, or its plain
  * MSI where it has no table (#977) -- and its INTx line otherwise.
- * After each call of the handler the slot is unmasked, so the handler must
- * have quieted the device by then -- a level-triggered line still asserted
- * would ring again at once.  d->irq_message says whether it got a message,
+ * After each call of the handler a line is unmasked, so the handler must have
+ * quieted the device by then -- a level-triggered line still asserted would ring
+ * again at once.  d->irq_message says whether it got a message,
  * and a module that routes the device's causes to an entry needs to know.
  * Which kind of message is the kernel's to choose (device_master.defs).
  */
