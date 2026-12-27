@@ -421,6 +421,7 @@ thread_resume(
 	register thread_t	thread)
 {
 	register kern_return_t	ret;
+	task_t			started = TASK_NULL;
 	spl_t			s;
 
 	if (thread == THREAD_NULL)
@@ -430,6 +431,12 @@ thread_resume(
 
 	if (thread->active) {
 		if (thread->user_stop_count > 0) {
+			/*
+			 * #1205: the first thread of its task to be let go, and
+			 * before it is: the task ends with its maker no more.
+			 */
+			if (thread->user_stop_count == 1)
+				started = task_leave_maker(thread->task);
 		    	if( --thread->user_stop_count == 0 ) {
 				--thread->suspend_count;
 				nudge( thread );
@@ -441,6 +448,8 @@ thread_resume(
 	else
 		ret = KERN_TERMINATED;
 	thread_mutex_unlock( thread );
+	/* Here, as a task's lock comes before its threads' mutexes. */
+	task_deallocate(started);
 	return ret;
 }
 

@@ -196,6 +196,10 @@ routine task_wire(
  *	Create a new task with an empty set of IPC rights,
  *	and having an address space constructed from the
  *	target task (or empty, if inherit_memory is FALSE).
+ *
+ *	Until a thread of it is let go, by thread_resume() or
+ *	thread_create_running(), the new task ends with the task
+ *	that calls this.  After that it is on its own (#1205).
  */
 /* was skip; old port_deallocate */
 routine task_create(
