@@ -1,7 +1,7 @@
 Kind: ablation
 Issue: #914
 Takes out: the sleep of whoever gave a command -- the device is asked again and again until it is done with it, as the disk drivers do, and a processor is held for as long as that takes
-Run: --testdev --edu --entry 68 300 -smp 4
+Run: --iommu intel --testdev --edu --entry 68 300 -smp 4
 Expect: edu_probe@[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]: WRONG -- a command whose interrupt was held back: .* the device asked [0-9]+ times, and done with it \(#914\)
 Note: the command ends all the same, and sooner than its deadline, since nobody waits for the interrupt: it is how often the device was asked that says it, in the hundreds and more.
 

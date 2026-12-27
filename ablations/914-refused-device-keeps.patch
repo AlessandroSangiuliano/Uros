@@ -1,7 +1,7 @@
 Kind: ablation
 Issue: #914
 Takes out: the giving back of a region that a module had mapped, as it refuses its device -- chora_probe and bootfb did so, and the kernel took it back with the task, unsaid
-Run: --testdev --edu --entry 68 300 -smp 4
+Run: --iommu intel --testdev --edu --entry 68 300 -smp 4
 Expect: crash_probe@[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]: WRONG -- crash_probe refuses the device and keeps what it asked for: 1 regions, 0 DMA buffers, 0 interrupts \(#914\)
 
 diff --git a/uros/src/servers/chora/crash_probe/crash_probe.c b/uros/src/servers/chora/crash_probe/crash_probe.c

@@ -1,7 +1,7 @@
 Kind: widen
 Issue: #914
 Holds open: the time between a command marked as given and the device told of it, 2 ms, for one command in sixteen of a queue of more than two
-Run: --testdev --edu --entry 68 300 -smp 4
+Run: --iommu intel --testdev --edu --entry 68 300 -smp 4
 Premise: edu_probe@[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]: [0-9]+ threads gave [0-9]+ commands .*: 0 had another answer than their own, 0 were told 
 
 diff --git a/uros/src/lib/libdriver/commands.c b/uros/src/lib/libdriver/commands.c

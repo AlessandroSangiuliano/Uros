@@ -1,7 +1,7 @@
 Kind: ablation
 Issue: #914
 Takes out: the slot kept from everybody after a command that the device was not done with -- it is given to the next one, whose command is written over the first while the device may be carrying that out
-Run: --testdev --edu --entry 68 300 -smp 4
+Run: --iommu intel --testdev --edu --entry 68 300 -smp 4
 Expect: edu_probe@[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]: WRONG -- a command that never ends: .* its slot, 0, given to nobody again, the next had 0 
 
 diff --git a/uros/src/lib/libdriver/commands.c b/uros/src/lib/libdriver/commands.c
