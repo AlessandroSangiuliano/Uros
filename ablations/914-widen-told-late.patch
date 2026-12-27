@@ -1,0 +1,28 @@
+Kind: widen
+Issue: #914
+Holds open: the time between a command marked as given and the device told of it, 2 ms, for one command in sixteen of a queue of more than two
+Run: --testdev --edu --entry 68 300 -smp 4
+Premise: edu_probe@[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]: [0-9]+ threads gave [0-9]+ commands .*: 0 had another answer than their own, 0 were told 
+
+diff --git a/uros/src/lib/libdriver/commands.c b/uros/src/lib/libdriver/commands.c
+index ac38324f8..f81cce5c8 100644
+--- a/uros/src/lib/libdriver/commands.c
++++ b/uros/src/lib/libdriver/commands.c
+@@ -22,6 +22,7 @@
+ #include "libdriver.h"
+ 
+ #include <mach.h>
++#include <mach/thread_switch.h>
+ #include <mach/urmach_futex.h>
+ #include <string.h>
+ #include <sys/timers.h>			/* getclock() */
+@@ -81,6 +82,9 @@ driver_command_give(struct driver_commands *q, unsigned int slot)
+ 	__atomic_store_n(&q->state[slot], GIVEN, __ATOMIC_RELAXED);
+ 	q->given |= SLOT(slot);
+ 	q->count.given++;
++	/* ablations/914-widen-told-late.patch */
++	if (q->n > 2 && q->count.given % 16 == 0)
++		(void)thread_switch(MACH_PORT_NULL, SWITCH_OPTION_WAIT, 2);
+ 	q->ops->give(q->arg, slot);
+ 	pthread_mutex_unlock(&q->lock);
+ }

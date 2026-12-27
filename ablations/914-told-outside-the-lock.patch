@@ -1,0 +1,24 @@
+Kind: ablation
+Issue: #914
+Over: 914-widen-told-late.patch
+Takes out: the lock around the giving of a command -- it is marked as given, and the device told of it after: a look in between, for another's interrupt, finds that it is not running, and its giver is woken with an answer that is not there yet
+Run: --testdev --edu --entry 68 300 -smp 4
+Expect: edu_probe@[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]: WRONG -- [0-9]+ threads gave [0-9]+ commands .*: [1-9][0-9]* had another answer than their own, 
+
+diff --git a/uros/src/lib/libdriver/commands.c b/uros/src/lib/libdriver/commands.c
+index f81cce5c8..f9eca4217 100644
+--- a/uros/src/lib/libdriver/commands.c
++++ b/uros/src/lib/libdriver/commands.c
+@@ -82,11 +82,11 @@ driver_command_give(struct driver_commands *q, unsigned int slot)
+ 	__atomic_store_n(&q->state[slot], GIVEN, __ATOMIC_RELAXED);
+ 	q->given |= SLOT(slot);
+ 	q->count.given++;
++	pthread_mutex_unlock(&q->lock);	/* ablations/914-told-outside-the-lock.patch */
+ 	/* ablations/914-widen-told-late.patch */
+ 	if (q->n > 2 && q->count.given % 16 == 0)
+ 		(void)thread_switch(MACH_PORT_NULL, SWITCH_OPTION_WAIT, 2);
+ 	q->ops->give(q->arg, slot);
+-	pthread_mutex_unlock(&q->lock);
+ }
+ 
+ /* With the lock held: the device asked, and what it is done with, a bit each. */

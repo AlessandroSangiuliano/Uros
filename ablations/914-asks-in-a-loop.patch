@@ -1,0 +1,22 @@
+Kind: ablation
+Issue: #914
+Takes out: the sleep of whoever gave a command -- the device is asked again and again until it is done with it, as the disk drivers do, and a processor is held for as long as that takes
+Run: --testdev --edu --entry 68 300 -smp 4
+Expect: edu_probe@[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]: WRONG -- a command whose interrupt was held back: .* the device asked [0-9]+ times, and done with it \(#914\)
+Note: the command ends all the same, and sooner than its deadline, since nobody waits for the interrupt: it is how often the device was asked that says it, in the hundreds and more.
+
+diff --git a/uros/src/lib/libdriver/commands.c b/uros/src/lib/libdriver/commands.c
+index ac38324f8..fb224ea44 100644
+--- a/uros/src/lib/libdriver/commands.c
++++ b/uros/src/lib/libdriver/commands.c
+@@ -149,6 +149,10 @@ slept_out(struct driver_commands *q, unsigned int slot, unsigned int ms)
+ 	while (gone < (int64_t)ms) {
+ 		if (__atomic_load_n(&q->state[slot], __ATOMIC_ACQUIRE) != GIVEN)
+ 			return 0;
++		/* ablations/914-asks-in-a-loop.patch */
++		driver_commands_look(q);
++		if ((gone = gone_ms(&t0)) < (int64_t)ms)
++			continue;
+ 		/*
+ 		 * The kernel says when the whole of it has passed.  Any other
+ 		 * return is a wake, for this command or for the one before it
