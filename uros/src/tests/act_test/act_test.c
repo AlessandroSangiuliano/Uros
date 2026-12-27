@@ -79,6 +79,7 @@
 #include <mach/mig_errors.h>	/* #1199: MIG_TYPE_ERROR */
 
 #include <mach/sync.h>		/* #1211: arm seventy-three */
+#include <mach/sync_policy.h>	/* #1210: arm seventy-five's semaphores */
 #include <stdio.h>
 #include <pthread.h>
 #include <sys/timers.h>	/* #925: getclock(), the bound of arm 39's joins */
@@ -14397,6 +14398,165 @@ arm_seventy_four_neither_is_made(void)
 }
 
 /*
+ * ── Arm seventy-five: no semaphore, no lock set and no subsystem is made for a
+ *    task that has ended (#1210) ──
+ *
+ * Each belongs to the task that whoever makes it names, and goes when that task
+ * ends: the end destroys, once, what is on the task's lists.  And one could be
+ * put there after that, by a call that had found the task before it ended.  It
+ * was never destroyed: it worked for whoever had been given it, and kept its
+ * memory once nobody had.  A subsystem was refused to such a task, and then
+ * taken off the task's list, where it had not been put.
+ *
+ * So this program makes them one after the other for a task that has no thread,
+ * while a second thread ends the task.  The one that was being made as the end
+ * came is refused; or it was made, and is gone with the task, so that nobody
+ * can use it.  The end says that it begins before it does, and is joined before
+ * the question: then it is over.
+ *
+ * One subsystem for each task, since what is made of them stays for good
+ * (kern/subsystem.h): at once in every other round, and else as the end begins.
+ *
+ * ⚠️ In most boots the two do not meet, and the arm passes whichever way the
+ * kernel does it.  1210-widen-a-semaphore-made-as-its-task-ends holds the
+ * making, for a task of the name given here.
+ */
+#define	A75_ROUNDS	8		/* tasks for each kind */
+#define	A75_NAME	"ended as it asks"
+
+enum a75_kind { A75_SEMAPHORE, A75_LOCK_SET, A75_SUBSYSTEM, A75_KINDS };
+
+static const char *const	a75_what[A75_KINDS] = {
+	"a semaphore", "a lock set", "a subsystem"
+};
+
+struct a75_end {
+	mach_port_t	task;
+	int		ms;		/* until it is ended */
+	volatile int	begins;
+};
+
+static void *
+a75_ender(void *arg)
+{
+	struct a75_end	*e = arg;
+
+	nap(e->ms);
+	e->begins = 1;
+	(void) task_terminate(e->task);
+	return NULL;
+}
+
+/* One of a kind is made for `task'; and given up, where it can be, both ways. */
+static kern_return_t
+a75_make(int kind, mach_port_t task, mach_port_t *port)
+{
+	static struct rpc_subsystem	desc;	/* of no routine */
+
+	*port = MACH_PORT_NULL;
+	if (kind == A75_SEMAPHORE)
+		return semaphore_create(task, port, SYNC_POLICY_FIFO, 0);
+	if (kind == A75_LOCK_SET)
+		return lock_set_create(task, port, 1, SYNC_POLICY_FIFO);
+	desc.base_addr = (vm_address_t) &desc;
+	return mach_subsystem_create(task, (user_subsystem_t) &desc,
+				     (mach_msg_type_number_t) sizeof desc,
+				     port);
+}
+
+static void
+a75_give_up(int kind, mach_port_t task, mach_port_t port)
+{
+	if (kind == A75_SEMAPHORE)
+		(void) semaphore_destroy(task, port);
+	else
+		(void) lock_set_destroy(task, port);
+	(void) mach_port_deallocate(mach_task_self(), port);
+}
+
+/* Does it do what it is for? */
+static kern_return_t
+a75_use(int kind, mach_port_t port)
+{
+	return kind == A75_SEMAPHORE ? semaphore_signal(port)
+				     : lock_try(port, 0);
+}
+
+/* One task, and what is made for it until it ends.  Zero when the last was
+ * judged wrong, which is said here. */
+static int
+a75_one(int kind, int round, unsigned *gone, unsigned *refused)
+{
+	struct a75_end	e = { MACH_PORT_NULL, 1 + round % 4, 0 };
+	mach_port_t	port = MACH_PORT_NULL;
+	kern_return_t	kr, use;
+	pthread_t	th;
+
+	kr = task_create(mach_task_self(), NULL, 0, FALSE, &e.task);
+	if (kr == KERN_SUCCESS)
+		kr = urmach_task_set_name(e.task, (char *) A75_NAME,
+					  sizeof A75_NAME);
+	if (kr != KERN_SUCCESS || pthread_create(&th, NULL, a75_ender, &e)) {
+		printf("act_test: [75] no task to end, or no thread to end it "
+		       "with (0x%x) — WRONG\n", kr);
+		return 0;
+	}
+	while (kind == A75_SUBSYSTEM && round % 2 != 0 && !e.begins)
+		;
+	while ((kr = a75_make(kind, e.task, &port)) == KERN_SUCCESS
+	       && !e.begins && kind != A75_SUBSYSTEM)
+		a75_give_up(kind, e.task, port);
+	(void) pthread_join(th, NULL);
+	(void) mach_port_deallocate(mach_task_self(), e.task);
+
+	if (kr != KERN_SUCCESS) {
+		(*refused)++;
+		/* It had ended, or its port was no task's, or a dead name. */
+		if (kr == KERN_TERMINATED || kr == KERN_INVALID_ARGUMENT
+		    || kr == MACH_SEND_INVALID_DEST
+		    || (kr == KERN_INVALID_TASK && kind == A75_SUBSYSTEM))
+			return 1;
+		printf("act_test: [75] %s was refused to a task that was "
+		       "ending with 0x%x — WRONG (#1210)\n", a75_what[kind],
+		       kr);
+		return 0;
+	}
+	if (kind == A75_SUBSYSTEM) {
+		(void) mach_port_deallocate(mach_task_self(), port);
+		return 1;
+	}
+	(*gone)++;
+	use = a75_use(kind, port);
+	(void) mach_port_deallocate(mach_task_self(), port);
+	if (use != KERN_SUCCESS)
+		return 1;
+	printf("act_test: [75] %s made for a task as it ended works still, "
+	       "with the task gone — WRONG (#1210)\n", a75_what[kind]);
+	return 0;
+}
+
+static int
+arm_seventy_five_made_as_its_task_ends(void)
+{
+	unsigned	gone = 0, refused = 0;
+	int		kind, round, ok = 1;
+
+	for (kind = 0; kind < A75_KINDS; kind++)
+		for (round = 0; round < A75_ROUNDS; round++)
+			if (!a75_one(kind, round, &gone, &refused)) {
+				ok = 0;
+				break;
+			}
+	if (ok)
+		printf("act_test: [75] semaphores, lock sets and subsystems "
+		       "were made for %d tasks as they ended: the last was "
+		       "refused to %u, and %u semaphores and lock sets went "
+		       "with their task (#1210)\n", A75_KINDS * A75_ROUNDS,
+		       refused, gone);
+	return ok;
+}
+
+/*
  * ── Arm seventy-six: what ends is not asked for the rights that it has given
  *    back (#1217) ──
  *
@@ -14907,6 +15067,8 @@ main(int argc, char **argv)
 	passed += timed(73, arm_seventy_three_names_another_port);
 	arms++;		/* arm seventy-four, #1212 */
 	passed += timed(74, arm_seventy_four_neither_is_made);
+	arms++;		/* arm seventy-five, #1210 */
+	passed += timed(75, arm_seventy_five_made_as_its_task_ends);
 	arms++;		/* arm seventy-six, #1217 */
 	passed += timed(76, arm_seventy_six_rights_given_back);
 
