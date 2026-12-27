@@ -361,7 +361,6 @@
 #include <kern/processor.h>
 #include <kern/sched_prim.h>	/* for thread_wakeup */
 #include <kern/ipc_tt.h>
-#include <kern/ledger.h>
 #include <kern/host.h>
 #include <vm/vm_kern.h>		/* for kernel_map, ipc_kernel_map */
 #include <kern/profile.h>
@@ -469,11 +468,6 @@ void		task_free(
 			task_t		task );
 void		task_synchronizer_destroy_all(
 			task_t		task);
-
-kern_return_t	task_set_ledger(
-			task_t		task,
-			ledger_t	wired,
-			ledger_t	paged);
 
 void
 task_init(void)
@@ -667,14 +661,20 @@ task_create(
 	task_t			*child_task)		/* OUT */
 {
         kern_return_t sts;
-#ifdef	lint
-	ledger_ports++;
-	num_ledger_ports++;
-#endif	/* lint */
-	
-        
+
 	if (parent_task == TASK_NULL)
 		return(KERN_INVALID_ARGUMENT);
+
+	/*
+	 * No ledgers are taken (#1218): the task has those of the one that it
+	 * is made from.  This took whatever it was given and did not look at
+	 * it, so that the rights, and the memory that they had come in, were
+	 * nobody's once it had answered that all was well.  Refused, they go
+	 * back with the request.
+	 */
+	(void) ledger_ports;
+	if (num_ledger_ports != 0)
+		return(KERN_NOT_SUPPORTED);
 
 	sts = task_create_local(parent_task, inherit_memory, FALSE, child_task);
 	if (sts == KERN_SUCCESS && !task_made_by(*child_task, current_task())) {
@@ -904,10 +904,6 @@ task_create_local(
 		new_task->max_priority = parent_task->max_priority;
 		new_task->sched_data = parent_task->sched_data;
 		new_task->policy = parent_task->policy;
-                new_task->wired_ledger_port = ledger_copy(
-			convert_port_to_ledger(parent_task->wired_ledger_port));
-                new_task->paged_ledger_port = ledger_copy(
-			convert_port_to_ledger(parent_task->paged_ledger_port));
 	}
 	else {
 		pset = &default_pset;
@@ -915,8 +911,6 @@ task_create_local(
                 new_task->max_priority = BASEPRI_USER;
                 new_task->sched_data = 0;
                 new_task->policy = POLICY_TIMESHARE;
-                new_task->wired_ledger_port = ledger_copy(root_wired_ledger);
-                new_task->paged_ledger_port = ledger_copy(root_paged_ledger);
 	}
 	new_task->sec_token = task_identity_new();	/* #747: its own */
 	new_task->itk_space->is_identity = urmach_identity_of(new_task->sec_token);
@@ -1010,8 +1004,6 @@ task_free( register task_t	task )
 		pset_unlock(pset);
 		return;
 	}
-	ipc_port_release_send(task->wired_ledger_port);
-	ipc_port_release_send(task->paged_ledger_port);
 	pset_remove_task(pset,task);
 	task_unlock(task);
 	pset_unlock(pset);
@@ -1727,32 +1719,6 @@ task_set_security_token(
 	(void)host_security;
 	(void)sec_token;
 	return(KERN_NO_ACCESS);
-}
-
-/*
- * Utility routine to set a ledger
- */
-kern_return_t
-task_set_ledger(
-        task_t		task,
-        ledger_t	wired,
-        ledger_t	paged)
-{
-	if (task == TASK_NULL)
-		return(KERN_INVALID_ARGUMENT);
-
-        task_lock(task);
-        if (wired) {
-                ipc_port_release_send(task->wired_ledger_port);
-                task->wired_ledger_port = ledger_copy(wired);
-        }                
-        if (paged) {
-                ipc_port_release_send(task->paged_ledger_port);
-                task->paged_ledger_port = ledger_copy(paged);
-        }                
-        task_unlock(task);
-
-        return(KERN_SUCCESS);
 }
 
 kern_return_t
