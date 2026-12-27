@@ -57,9 +57,19 @@
 #define CRASH_OPS_(m)	m##_chora_ops
 #define CRASH_OPS(m)	CRASH_OPS_(m)
 
+/*
+ * It refuses its device at every start, and so it has something to give back
+ * (#914): chora says WRONG of a module that refuses a device and keeps what it
+ * asked for with it, and is asked so nine times a boot.
+ */
 static int
 crash_attach(struct driver *d)
 {
+	volatile void	*va = NULL;
+	vm_size_t	size = 0;
+
+	if (driver_map_region(d, 0, &va, &size) == KERN_SUCCESS)
+		(void)driver_unmap_region(d, va, size);
 	printf("%s: %s dies at its start, as it is made to%s (#964)\n",
 	       d->name, CRASH_NAME(CRASH_MODULE), CRASH_FROM);
 	return -1;

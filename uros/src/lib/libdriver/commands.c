@@ -48,6 +48,19 @@ driver_commands_init(struct driver_commands *q, struct driver *d,
 }
 
 void
+driver_commands_end(struct driver_commands *q)
+{
+	if (q->n == 0)
+		return;
+	if (q->given != 0)
+		driver_log(q->d, "WRONG -- the queue of its commands ends with "
+			   "some that the device has still, 0x%llx",
+			   (unsigned long long)q->given);
+	(void)pthread_mutex_destroy(&q->lock);
+	q->n = 0;
+}
+
+void
 driver_commands_depth(struct driver_commands *q, unsigned int n)
 {
 	pthread_mutex_lock(&q->lock);

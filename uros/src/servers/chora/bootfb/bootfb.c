@@ -147,6 +147,9 @@ bootfb_attach(struct driver *d)
 		driver_log(d, "region %u, which holds the framebuffer, was not "
 			   "mapped whole: 0x%x, %lu bytes", geo.region, kr,
 			   (unsigned long)size);
+		/* The console has stepped back for as long as it is mapped. */
+		if (kr == KERN_SUCCESS)
+			(void)driver_unmap_region(d, va, size);
 		return -1;
 	}
 	fb = (volatile uint8_t *)va + geo.offset;

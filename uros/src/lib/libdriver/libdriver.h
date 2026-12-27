@@ -50,6 +50,18 @@
 #define DRIVER_MODULE_NAME_MAX	(URMACH_TASK_NAME_MAX - sizeof "@BB:DD.F")
 
 /*
+ * What the module has had of the calls below and has not given back (#914).  A
+ * module that refuses its device gives back all of it, on whichever way out it
+ * takes: chora asks, and says WRONG of one that did not.  Nothing would show it
+ * otherwise, the kernel taking back what a task had as it dies.
+ */
+struct driver_held {
+	unsigned int	regions;	/* driver_map_region() */
+	unsigned int	buffers;	/* driver_dma_alloc() */
+	unsigned int	interrupts;	/* driver_interrupt() */
+};
+
+/*
  * The device a chora drives.  Filled by driver_open(), read by the module;
  * the interrupt half is driver_interrupt()'s.
  */
@@ -69,6 +81,11 @@ struct driver {
 	int		irq_message;		/* 1: a message; 0: the INTx line */
 	void	      (*irq_handler)(struct driver *, void *);
 	void	       *irq_arg;
+	pthread_t	irq_thread;
+	int		irq_ends;		/* driver_interrupt_end() was called */
+
+	struct driver_held	held;
+	unsigned int	refuse;			/* driver_refuse()'s, or 0 */
 
 	/* #970: the ports chora's control thread serves; NULL until it does */
 	mach_port_t	serve_set;
@@ -98,9 +115,9 @@ kern_return_t	driver_config_write(const struct driver *d, unsigned int reg,
  * and how wide; an I/O region is refused, since it is not memory.  *va is the
  * region's first byte.  driver_unmap_region() takes back what this gave.
  */
-kern_return_t	driver_map_region(const struct driver *d, unsigned int index,
+kern_return_t	driver_map_region(struct driver *d, unsigned int index,
 				  volatile void **va, vm_size_t *size);
-kern_return_t	driver_unmap_region(const struct driver *d, volatile void *va,
+kern_return_t	driver_unmap_region(struct driver *d, volatile void *va,
 				    vm_size_t size);
 
 /*
@@ -127,6 +144,13 @@ kern_return_t	driver_framebuffer(const struct driver *d,
 kern_return_t	driver_interrupt(struct driver *d,
 				 void (*handler)(struct driver *, void *),
 				 void *arg);
+
+/*
+ * Give it back: none is delivered after this, and the handler is not running
+ * when it returns, nor will be.  Not for the handler to call.  Nothing where
+ * there was none.
+ */
+void		driver_interrupt_end(struct driver *d);
 
 /*
  * #914: the commands that a device was given and is not done with.
@@ -193,6 +217,9 @@ struct driver_commands {
 kern_return_t	driver_commands_init(struct driver_commands *q, struct driver *d,
 				     const struct driver_commands_ops *ops,
 				     void *arg, unsigned int n);
+
+/* The end of them, once nobody gives one and nothing looks at them any more. */
+void		driver_commands_end(struct driver_commands *q);
 
 /*
  * It holds `n' from now on, no more than it was said to: a disk says how many it
@@ -267,6 +294,23 @@ kern_return_t	driver_dma_alloc(struct driver *d, vm_size_t size,
  * said, since the buffer then stays allocated.
  */
 void		driver_dma_free(struct driver *d, struct driver_dma *dma);
+
+/*
+ * Or leave it to the device, which may write in it still: after a command that
+ * never ended, or a device that would not stop.  It is mapped and allocated until
+ * the task ends and the claim with it, when the kernel stops the device first; and
+ * it is no longer something that the module forgot.
+ */
+void		driver_dma_leave(struct driver *d, struct driver_dma *dma);
+
+/*
+ * For a test of a module's ways out (#914): the `n'-th thing it asks for from now
+ * on, a region, a buffer or the interrupt, is refused, as if there were none left;
+ * 0 for no refusal.  Answers how far away the one set before still was, 0 when it
+ * was made: so a test refuses the first, then the second, until what it calls
+ * comes to its end without reaching the one refused.
+ */
+unsigned int	driver_refuse(struct driver *d, unsigned int n);
 
 /*
  * What the kernel knows of the device's refused DMA (#599): a reading, which

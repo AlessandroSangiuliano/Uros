@@ -269,6 +269,42 @@ driver_open(struct driver *d, const char *module, natural_t bdf)
 }
 
 /* ------------------------------------------------------------------ */
+/*  What a module has had, and the refusals of a test (#914)            */
+/* ------------------------------------------------------------------ */
+
+unsigned int
+driver_refuse(struct driver *d, unsigned int n)
+{
+	return __atomic_exchange_n(&d->refuse, n, __ATOMIC_ACQ_REL);
+}
+
+/* Whether what is being asked for is what a test has refused. */
+static int
+refused(struct driver *d)
+{
+	unsigned int	n = __atomic_load_n(&d->refuse, __ATOMIC_ACQUIRE);
+
+	while (n != 0)
+		if (__atomic_compare_exchange_n(&d->refuse, &n, n - 1, 0,
+						__ATOMIC_ACQ_REL,
+						__ATOMIC_ACQUIRE))
+			return n == 1;
+	return 0;
+}
+
+static void
+had(unsigned int *count)
+{
+	(void)__atomic_fetch_add(count, 1, __ATOMIC_RELAXED);
+}
+
+static void
+gave_back(unsigned int *count)
+{
+	(void)__atomic_fetch_sub(count, 1, __ATOMIC_RELAXED);
+}
+
+/* ------------------------------------------------------------------ */
 /*  Configuration space and regions                                     */
 /* ------------------------------------------------------------------ */
 
@@ -293,17 +329,20 @@ driver_config_write(const struct driver *d, unsigned int reg, uint32_t value)
 }
 
 kern_return_t
-driver_map_region(const struct driver *d, unsigned int index,
-		  volatile void **va, vm_size_t *size)
+driver_map_region(struct driver *d, unsigned int index, volatile void **va,
+		  vm_size_t *size)
 {
 	vm_address_t	uva = 0;
 	vm_size_t	rsize = 0;
 	kern_return_t	kr;
 
+	if (refused(d))
+		return KERN_RESOURCE_SHORTAGE;
 	kr = device_region_map(d->master_device, d->bdf, index,
 			       mach_task_self(), &uva, &rsize);
 	if (kr != KERN_SUCCESS)
 		return kr;
+	had(&d->held.regions);
 	*va = (volatile void *)uva;
 	*size = rsize;
 	return KERN_SUCCESS;
@@ -321,14 +360,18 @@ driver_framebuffer(const struct driver *d, struct device_framebuffer *fb)
  * mapped is the whole pages around them, and that is what goes back.
  */
 kern_return_t
-driver_unmap_region(const struct driver *d, volatile void *va, vm_size_t size)
+driver_unmap_region(struct driver *d, volatile void *va, vm_size_t size)
 {
 	vm_address_t	start = (vm_address_t)va & ~(vm_address_t)(DRIVER_PAGE - 1);
 	vm_address_t	end = ((vm_address_t)va + size + DRIVER_PAGE - 1)
 			      & ~(vm_address_t)(DRIVER_PAGE - 1);
+	kern_return_t	kr;
 
-	return device_mmio_unmap(d->master_device, start, end - start,
-				 mach_task_self());
+	kr = device_mmio_unmap(d->master_device, start, end - start,
+			       mach_task_self());
+	if (kr == KERN_SUCCESS)
+		gave_back(&d->held.regions);
+	return kr;
 }
 
 /* ------------------------------------------------------------------ */
@@ -354,6 +397,8 @@ interrupt_thread(void *arg)
 	for (;;) {
 		kr = mach_msg(&msg.h, MACH_RCV_MSG, 0, sizeof msg, d->irq_port,
 			      MACH_MSG_TIMEOUT_NONE, MACH_PORT_NULL);
+		if (__atomic_load_n(&d->irq_ends, __ATOMIC_ACQUIRE))
+			return NULL;	/* the port went, or is about to */
 		if (kr != MACH_MSG_SUCCESS) {
 			driver_log(d, "the interrupt port answered 0x%x, and "
 				   "its thread stops", kr);
@@ -369,7 +414,6 @@ kern_return_t
 driver_interrupt(struct driver *d, void (*handler)(struct driver *, void *),
 		 void *arg)
 {
-	pthread_t	th;
 	uint32_t	cfg = 0;
 	natural_t	slot = 0;
 	kern_return_t	kr, msix;
@@ -377,6 +421,8 @@ driver_interrupt(struct driver *d, void (*handler)(struct driver *, void *),
 
 	if (MACH_PORT_VALID(d->irq_port))
 		return KERN_INVALID_ARGUMENT;	/* one interrupt per driver */
+	if (refused(d))
+		return KERN_RESOURCE_SHORTAGE;
 
 	kr = mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE,
 				&d->irq_port);
@@ -420,7 +466,8 @@ driver_interrupt(struct driver *d, void (*handler)(struct driver *, void *),
 
 	d->irq_handler = handler;
 	d->irq_arg = arg;
-	rc = pthread_create(&th, NULL, interrupt_thread, d);
+	d->irq_ends = 0;
+	rc = pthread_create(&d->irq_thread, NULL, interrupt_thread, d);
 	if (rc != 0) {
 		driver_log(d, "no thread for the interrupt: %d", rc);
 		(void)device_intr_unregister(d->master_device, d->irq_slot);
@@ -429,8 +476,26 @@ driver_interrupt(struct driver *d, void (*handler)(struct driver *, void *),
 		d->irq_port = MACH_PORT_NULL;
 		return KERN_RESOURCE_SHORTAGE;
 	}
-	(void)pthread_detach(th);
+	had(&d->held.interrupts);
 	return KERN_SUCCESS;
+}
+
+/*
+ * The kernel first, so that no more are sent; then the port, which ends the
+ * receive that the thread is in, or the next one if it is in the handler.
+ */
+void
+driver_interrupt_end(struct driver *d)
+{
+	if (!MACH_PORT_VALID(d->irq_port))
+		return;
+	(void)device_intr_unregister(d->master_device, d->irq_slot);
+	__atomic_store_n(&d->irq_ends, 1, __ATOMIC_RELEASE);
+	(void)mach_port_mod_refs(mach_task_self(), d->irq_port,
+				 MACH_PORT_RIGHT_RECEIVE, -1);
+	(void)pthread_join(d->irq_thread, NULL);
+	d->irq_port = MACH_PORT_NULL;
+	gave_back(&d->held.interrupts);
 }
 
 kern_return_t
@@ -456,6 +521,8 @@ driver_dma_alloc(struct driver *d, vm_size_t size, struct driver_dma *out)
 	kern_return_t	kr;
 
 	memset(out, 0, sizeof *out);
+	if (refused(d))
+		return KERN_RESOURCE_SHORTAGE;
 	kr = device_dma_alloc(d->master_device, d->bdf, size, &kva, &dma,
 			      &region);
 	if (kr != KERN_SUCCESS) {
@@ -485,6 +552,7 @@ driver_dma_alloc(struct driver *d, vm_size_t size, struct driver_dma *out)
 	out->size = size;
 	out->device_addr = (uint64_t)dma;
 	out->kva = kva;
+	had(&d->held.buffers);
 	return KERN_SUCCESS;
 }
 
@@ -505,6 +573,17 @@ driver_dma_free(struct driver *d, struct driver_dma *dma)
 		driver_log(d, "the DMA buffer at device address 0x%lx was not "
 			   "given back, and stays allocated: 0x%x",
 			   (unsigned long)dma->device_addr, kr);
+	else
+		gave_back(&d->held.buffers);
+	memset(dma, 0, sizeof *dma);
+}
+
+void
+driver_dma_leave(struct driver *d, struct driver_dma *dma)
+{
+	if (dma->kva == 0)
+		return;
+	gave_back(&d->held.buffers);
 	memset(dma, 0, sizeof *dma);
 }
 

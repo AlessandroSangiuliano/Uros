@@ -146,6 +146,7 @@ probe_over(const struct timespec *t0, int *clocked, int waits, int ms,
 
 static volatile uint32_t	*regs;
 static volatile uint64_t	*regs64;	/* the same, by eight bytes */
+static vm_size_t		regs_size;
 static volatile int		rang;
 static volatile uint32_t	rang_status;
 
@@ -203,8 +204,8 @@ edu_pattern(unsigned int i)
 /*
  * One transfer of the device's whole buffer, and the interrupt that says it
  * is done: 0, or -1 with a line.  ⚠️ On -1 the device may be moving the bytes
- * still, and the caller keeps the buffer rather than give back memory a
- * device may yet write.
+ * still, and the caller leaves it the buffer (driver_dma_leave()) rather than give
+ * back memory that a device may yet write.
  */
 static int
 edu_dma(struct driver *d, uint64_t src, uint64_t dst, uint32_t cmd)
@@ -330,8 +331,10 @@ edu_round_trip(struct driver *d, const char *within, unsigned int *came)
 	p = (volatile uint8_t *)buf.va;
 
 	if (came != NULL) {
-		if (edu_dma(d, EDU_BUF, buf.device_addr, EDU_DMA_TO_RAM) != 0)
+		if (edu_dma(d, EDU_BUF, buf.device_addr, EDU_DMA_TO_RAM) != 0) {
+			driver_dma_leave(d, &buf);
 			return -1;
+		}
 		for (i = 0, *came = 0; i < EDU_BUF_BYTES; i++)
 			*came += p[i] != 0;
 	}
@@ -350,13 +353,17 @@ edu_round_trip(struct driver *d, const char *within, unsigned int *came)
 
 		for (i = 0; i < EDU_BUF_BYTES; i++)
 			p[i] = edu_pattern(i);
-		if (edu_dma(d, buf.device_addr, EDU_BUF, 0) != 0)
+		if (edu_dma(d, buf.device_addr, EDU_BUF, 0) != 0) {
+			driver_dma_leave(d, &buf);
 			return -1;
+		}
 
 		for (i = 0; i < EDU_BUF_BYTES; i++)
 			p[i] = 0;
-		if (edu_dma(d, EDU_BUF, buf.device_addr, EDU_DMA_TO_RAM) != 0)
+		if (edu_dma(d, EDU_BUF, buf.device_addr, EDU_DMA_TO_RAM) != 0) {
+			driver_dma_leave(d, &buf);
 			return -1;
+		}
 
 		if (driver_dma_faults(d, &after) != KERN_SUCCESS) {
 			driver_log(d, "WRONG -- no reading of the device's "
@@ -560,11 +567,17 @@ edu_held_back(struct driver *d)
 	long				took;
 	int				slot, ok;
 
-	if (driver_dma_alloc(d, EDU_BUF_BYTES, &buf) != KERN_SUCCESS ||
-	    getclock(TIMEOFDAY, &t0) != 0 ||
-	    (slot = driver_command_begin(&moves)) < 0) {
-		driver_log(d, "WRONG -- no memory, no clock or no command to hold "
-			   "an interrupt back with (#914)");
+	if (getclock(TIMEOFDAY, &t0) != 0 ||
+	    driver_dma_alloc(d, EDU_BUF_BYTES, &buf) != KERN_SUCCESS) {
+		driver_log(d, "WRONG -- no clock, or no memory, to hold an interrupt "
+			   "back with (#914)");
+		return -1;
+	}
+	slot = driver_command_begin(&moves);
+	if (slot < 0) {
+		driver_log(d, "WRONG -- no command to hold an interrupt back with "
+			   "(#914)");
+		driver_dma_free(d, &buf);
 		return -1;
 	}
 	move.src = EDU_BUF;
@@ -577,6 +590,8 @@ edu_held_back(struct driver *d)
 	looks = moves.count.looks - was.looks;
 	if (kr != KERN_OPERATION_TIMED_OUT)
 		driver_dma_free(d, &buf);
+	else
+		driver_dma_leave(d, &buf);
 
 	ok = kr == KERN_SUCCESS && looks == 1 && took >= HELD_BACK_MS &&
 	     moves.count.at_deadline == was.at_deadline + 1;
@@ -804,7 +819,7 @@ edu_commands(struct driver *d)
 #define EDU_OPS(m)	EDU_OPS_(m)
 
 static int
-edu_attach(struct driver *d)
+edu_answers(struct driver *d)
 {
 	volatile void	*va = NULL;
 	vm_size_t	size = 0;
@@ -823,6 +838,7 @@ edu_attach(struct driver *d)
 	}
 	regs = (volatile uint32_t *)va;
 	regs64 = (volatile uint64_t *)va;
+	regs_size = size;
 	driver_log(d, "mapped region 0, %lu bytes at 0x%lx", (unsigned long)size,
 		   (unsigned long)(vm_address_t)va);
 
@@ -868,6 +884,20 @@ edu_attach(struct driver *d)
 	/* Once is enough: the others below are here to take its place. */
 	return strcmp(EDU_NAME(EDU_MODULE), "edu_probe") == 0 ? edu_commands(d)
 							      : 0;
+}
+
+/* And on whichever way out, a device that is refused is given back whole (#914). */
+static int
+edu_attach(struct driver *d)
+{
+	if (edu_answers(d) == 0)
+		return 0;
+	driver_interrupt_end(d);
+	driver_commands_end(&moves);
+	if (regs != NULL)
+		(void)driver_unmap_region(d, regs, regs_size);
+	regs = NULL;
+	return -1;
 }
 
 /* edu, vendor 1234h and device 11e8h, and nothing else (#964). */
