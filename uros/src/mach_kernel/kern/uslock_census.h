@@ -26,8 +26,8 @@
  *
  *   - ast_check() takes no simple lock at all.  It raises spl, reads
  *     need_ast[] and csw_needed(), and returns.  The MP_AST branch is safe.
- *   - hertz_tick() -> thread_quantum_update() takes thread->lock in three
- *     places, and all three are simple_lock_try() since #317 -- which is the
+ *   - hertz_tick() -> thread_quantum_update() takes thread->lock in two
+ *     places, and both are simple_lock_try() since #317 -- which is the
  *     same hazard, found and closed once already, on the other lock.
  *   - It also takes pset->quantum_adj_lock (kern/priority.c) with a BLOCKING
  *     simple_lock(), outside any spl raise, and that lock has exactly one

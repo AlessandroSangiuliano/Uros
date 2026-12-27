@@ -109,21 +109,6 @@
 
 
 /*
- *	USAGE_THRESHOLD is the amount by which usage must change to
- *	cause a priority shift that moves a thread between run queues.
- */
-
-#ifdef	PRI_SHIFT_2
-#if	PRI_SHIFT_2 > 0
-#define	USAGE_THRESHOLD (((1 << PRI_SHIFT) + (1 << PRI_SHIFT_2)) << (2 + SCHED_SHIFT))
-#else	/* PRI_SHIFT_2 > 0 */
-#define	USAGE_THRESHOLD (((1 << PRI_SHIFT) - (1 << -(PRI_SHIFT_2))) << (2 + SCHED_SHIFT))
-#endif	/* PRI_SHIFT_2 > 0 */
-#else	/* PRI_SHIFT_2 */
-#define USAGE_THRESHOLD	(1 << (PRI_SHIFT + 2 + SCHED_SHIFT))
-#endif	/* PRI_SHIFT_2 */
-
-/*
  *	thread_quantum_update:
  *
  *	Recalculate the quantum and priority for a thread.
@@ -267,31 +252,36 @@ thread_quantum_update(
 			uslock_census_qadj_leave();	/* #486 */
 		}
 #endif	/* NCPUS > 1 */
-		if (myprocessor->quantum <= 0) {
-			s = splsched();
-			if (simple_lock_try(&thread->lock)) {	/* #317: no spin */
-			    if (thread->sched_stamp != sched_tick) {
+		/*
+		 *	What the thread has used goes into its priority at
+		 *	every tick (#1195).  It waited for the end of the
+		 *	quantum, for a second's end, or until it made four
+		 *	levels of priority; and a thread that gives the
+		 *	processor away has a whole quantum each time, so two
+		 *	that gave it to each other were better than one a level
+		 *	below them for four levels' worth each.  There is a run
+		 *	queue for every level.
+		 */
+		s = splsched();
+		if (simple_lock_try(&thread->lock)) {	/* #317: no spin */
+			if (thread->sched_stamp != sched_tick)
 				update_priority(thread);
-			    }
-			    else {
-				if (
-				    (thread->policy == POLICY_TIMESHARE) &&
-				    (thread->depress_priority < 0)) {
-					thread_timer_delta(thread);
-					thread->sched_usage = sched_usage_sum(
-					    thread->sched_usage,
-					    thread->sched_delta);
-					thread->sched_delta = 0;
-					compute_my_priority(thread);
-				}
-			    }
-			    thread_unlock(thread);
+			else if (thread->policy == POLICY_TIMESHARE &&
+				 thread->depress_priority < 0) {
+				thread_timer_delta(thread);
+				thread->sched_usage = sched_usage_sum(
+				    thread->sched_usage, thread->sched_delta);
+				thread->sched_delta = 0;
+				compute_my_priority(thread);
 			}
-			splx(s);
+			thread_unlock(thread);
+		}
+		splx(s);
 
-			/*
-			 *	This quantum is up, give this thread another.
-			 */
+		/*
+		 *	This quantum is up, give this thread another.
+		 */
+		if (myprocessor->quantum <= 0) {
 			myprocessor->first_quantum = FALSE;
 			if (thread->policy == POLICY_TIMESHARE) {
 				myprocessor->quantum += quantum;
@@ -303,33 +293,6 @@ thread_quantum_update(
 				 */
 				myprocessor->quantum += thread->sched_data;
 			}
-		}
-		/*
-		 *	Recompute priority if appropriate.
-		 */
-		else {
-		    s = splsched();
-		    if (simple_lock_try(&thread->lock)) {	/* #317: no spin */
-			if (thread->sched_stamp != sched_tick) {
-			    update_priority(thread);
-			}
-			else {
-			    if (
-				(thread->policy == POLICY_TIMESHARE) &&
-				(thread->depress_priority < 0)) {
-				    thread_timer_delta(thread);
-				    if (thread->sched_delta >= USAGE_THRESHOLD) {
-					thread->sched_usage = sched_usage_sum(
-					    thread->sched_usage,
-					    thread->sched_delta);
-					thread->sched_delta = 0;
-					compute_my_priority(thread);
-				    }
-			    }
-			}
-			thread_unlock(thread);
-		    }
-		    splx(s);
 		}
 		/*
 		 * Check for and schedule ast if needed.
