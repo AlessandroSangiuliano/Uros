@@ -1,0 +1,19 @@
+Kind: ablation
+Issue: #1211
+Takes out: io_done_queue_terminate() seeing that it was given none -- it reads through it, as it did, where act_test [73] names a port of another kind
+Run: --entry 14 600 -smp 4
+Expect: faulting address 0x0000000000000[0-9a-f]{3}
+
+diff --git a/uros/src/mach_kernel/device/ds_routines.c b/uros/src/mach_kernel/device/ds_routines.c
+--- a/uros/src/mach_kernel/device/ds_routines.c
++++ b/uros/src/mach_kernel/device/ds_routines.c
+@@ -2317,9 +2317,6 @@ ds_io_done_queue_terminate(
+ 	spl_t		s;
+ 	io_req_t	ior;
+ 
+-	if (queue == IO_DONE_QUEUE_NULL)		/* #1211 */
+-		return(KERN_INVALID_ARGUMENT);
+-
+ 	/*
+ 	 * Remove port-to-queue mapping, preventing any additional
+ 	 * asynchronous requests on this queue.

@@ -1,0 +1,19 @@
+Kind: ablation
+Issue: #1211
+Takes out: processor_get_assignment() seeing that it was given none -- it reads through it, as it did, where act_test [73] names a port of another kind
+Run: --entry 14 600 -smp 4
+Expect: faulting address 0x0000000000000[0-9a-f]{3}
+
+diff --git a/uros/src/mach_kernel/kern/processor.c b/uros/src/mach_kernel/kern/processor.c
+--- a/uros/src/mach_kernel/kern/processor.c
++++ b/uros/src/mach_kernel/kern/processor.c
+@@ -1126,9 +1126,6 @@ processor_get_assignment(
+ 	processor_set_t	ps;
+ 	spl_t		s;
+ 
+-	if (processor == PROCESSOR_NULL)		/* #1211 */
+-		return(KERN_INVALID_ARGUMENT);
+-
+ 	/*
+ 	 * 🔴 Read under the processor's lock, and the set kept alive while it
+ 	 * is referenced (#786).  This read both fields with no lock, and a

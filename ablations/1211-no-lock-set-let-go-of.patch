@@ -1,0 +1,19 @@
+Kind: ablation
+Issue: #1211
+Takes out: lock_set_dereference() seeing that there is none -- MIG's stub lets go of what a port of another kind gave it, as it did, and the kernel writes near address 0 where act_test [73] calls
+Run: --entry 14 600 -smp 4
+Expect: faulting address 0x0000000000000[0-9a-f]{3}
+
+diff --git a/uros/src/mach_kernel/kern/sync_lock.c b/uros/src/mach_kernel/kern/sync_lock.c
+--- a/uros/src/mach_kernel/kern/sync_lock.c
++++ b/uros/src/mach_kernel/kern/sync_lock.c
+@@ -923,9 +923,6 @@ lock_set_dereference(lock_set_t lock_set)
+ 	int 	size;
+ 
+ 	/* #1211: as semaphore_dereference(). */
+-	if (lock_set == LOCK_SET_NULL)
+-		return;
+-
+ 	lock_set_lock(lock_set);
+ 	ref_count = --(lock_set->ref_count);
+ 	lock_set_unlock(lock_set);
