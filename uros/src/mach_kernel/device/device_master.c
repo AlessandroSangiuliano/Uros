@@ -476,6 +476,31 @@ check_driver_port(ipc_port_t port)
 	return KERN_SUCCESS;
 }
 
+/*
+ * ── Nothing is recorded for a task that has ended (#1210) ─────────────
+ *
+ * 🔴 A CALL CAN OUTLIVE ITS TASK.  What a task holds here is given back once,
+ * as it ends (device_master_task_terminating()), when its threads have left
+ * their processors -- and one that sleeps inside a call has left its own.  It
+ * wakes up later and goes on with the call, and what the call recorded then
+ * stayed for good: a device, a line or a range of ports that no driver could
+ * have any more, a buffer's memory, and the task itself, by the reference that
+ * a record holds.
+ *
+ * 🔑 So whoever is about to record something for a task asks this first, UNDER
+ * THE LOCK THAT IT RECORDS UNDER, and refuses with KERN_TERMINATED.  The task
+ * has stopped being active before its things are looked for, and every table is
+ * looked through under its lock: what was recorded before is found there, and
+ * what would come after is refused here.  Of the task that the record is for,
+ * which is not always the one that calls: a buffer or a device's registers can
+ * be mapped into another.
+ */
+static int
+task_has_ended(task_t task)
+{
+	return !task->active;
+}
+
 static boolean_t
 port_is_driver(ipc_port_t port)
 {
@@ -1719,6 +1744,12 @@ ds_master_device_intr_register(
 		task_deallocate(me);
 		return KERN_RESOURCE_SHORTAGE;	/* already registered */
 	}
+	if (task_has_ended(me)) {			/* #1210 */
+		simple_unlock(&irq_forward_lock);
+		splx(s);
+		task_deallocate(me);
+		return KERN_TERMINATED;
+	}
 	/*
 	 * #610: and the claim again, for a claimed device's line: one that
 	 * ended since check_irq_owner() has given its interrupts back already,
@@ -1837,6 +1868,13 @@ ds_master_device_msi_register(
 	task_reference(me);
 	s = splhigh();
 	simple_lock(&irq_forward_lock);
+
+	if (task_has_ended(me)) {			/* #1210 */
+		simple_unlock(&irq_forward_lock);
+		splx(s);
+		task_deallocate(me);
+		return KERN_TERMINATED;
+	}
 
 	/* #610: the claim again, as for a line (ds_master_device_intr_register). */
 	if (!claim_still_carries((natural_t)((bus << 8) | (dev << 3) | func),
@@ -2460,9 +2498,11 @@ dma_region_add(vm_offset_t kva, vm_size_t size, const vm_offset_t *pa,
 	 * table from every other one -- counted under the lock, because the
 	 * count is what the lock exists to make true.  And the lock is let go
 	 * if this has to wait for its own slots, before a free one is looked
-	 * for (#610).
+	 * for (#610) -- and before the task is asked about (#1210).
 	 */
 	kr = dma_share_locked(me);
+	if (kr == KERN_SUCCESS && task_has_ended(me))
+		kr = KERN_TERMINATED;
 	if (kr != KERN_SUCCESS) {
 		mutex_unlock(&device_table_lock);
 		kfree((vm_offset_t)pa_copy, npages * sizeof(vm_offset_t));
@@ -3631,6 +3671,10 @@ map_pages_into_task(task_t		task,
 			       (unsigned long)rsize);
 			return KERN_INVALID_ARGUMENT;
 		}
+		if (task_has_ended(task)) {		/* #1210 */
+			mutex_unlock(&device_table_lock);
+			return KERN_TERMINATED;
+		}
 		task_reference(task);
 		region->task = task;
 		region->uva = 0;
@@ -3953,8 +3997,8 @@ mmio_mapping_take_back(task_t task, vm_offset_t uva, vm_size_t size,
 
 /*
  * Write down a mapping just made of claimed device `bdf' in `task', for the
- * caller's claim.  If the claim is gone or the table is full, the mapping is
- * taken back and the answer says why.
+ * caller's claim.  If the claim is gone, the table is full or `task' has ended
+ * (#1210), the mapping is taken back and the answer says why.
  */
 static kern_return_t
 mmio_mapping_keep(natural_t bdf, task_t task, vm_offset_t uva, vm_size_t size,
@@ -3969,6 +4013,8 @@ mmio_mapping_keep(natural_t bdf, task_t task, vm_offset_t uva, vm_size_t size,
 	mutex_lock(&device_table_lock);
 	if (!claim_still_carries(bdf, (unsigned int)CAP_OP_PCI_MMIO_MAP)) {
 		kr = KERN_NO_ACCESS;
+	} else if (task_has_ended(task)) {		/* #1210 */
+		kr = KERN_TERMINATED;
 	} else {
 		for (i = 0; i < MMIO_MAPPINGS_MAX; i++)
 			if (mmio_mapping[i].bdf == DEVICE_DMA_NO_BDF)
@@ -4002,6 +4048,8 @@ mmio_mapping_keep(natural_t bdf, task_t task, vm_offset_t uva, vm_size_t size,
 		       (unsigned)((bdf >> 3) & 0x1F), (unsigned)(bdf & 7),
 		       kr == KERN_NO_ACCESS ? "its claim ended, or gave the "
 		       "registers up, while it was made"
+		       : kr == KERN_TERMINATED ? "the task it was made in has "
+		       "ended"
 		       : "the kernel has no room to record it, so it could "
 		       "not be taken back");
 		mmio_mapping_take_back(task, uva, size, phys);
@@ -4975,6 +5023,10 @@ ds_master_device_io_port_claim(
 	if (free_slot == IO_CLAIM_MAX) {
 		mutex_unlock(&device_table_lock);
 		return KERN_RESOURCE_SHORTAGE;
+	}
+	if (task_has_ended(me)) {			/* #1210 */
+		mutex_unlock(&device_table_lock);
+		return KERN_TERMINATED;
 	}
 
 	/* The range, then the barrier, then the owner every lookup tests. */
@@ -6541,6 +6593,18 @@ ds_master_device_claim(
 	}
 
 	/*
+	 * #1210: and the task, which may have ended while this slept: for the
+	 * claim before it to end, above all, as a driver does that is started
+	 * again.  Before the device is touched, since it can be another's from
+	 * the moment this lets the lock go.
+	 */
+	if (task_has_ended(me)) {
+		mutex_unlock(&device_table_lock);
+		task_deallocate(me);
+		return KERN_TERMINATED;
+	}
+
+	/*
 	 * #610: and the capability again, whole, under the lock that a
 	 * revocation walks this table under.  It was checked before the device
 	 * was measured, which takes six BAR probes, and one revoked in between
@@ -7110,6 +7174,13 @@ device_master_cap_revoked(uint64_t cap_id)
  * reason iommu_domain_release() gives: a teardown that put the device back
  * where it started would have widened its reach at the moment its driver died.
  * A new driver that claims it builds a fresh domain.
+ *
+ * #1210: once for each task, when it is not active any more: what a call that
+ * is still under way would record for it after this is refused where it would
+ * be recorded (task_has_ended()).  A call can be, on another processor and at
+ * the same time as this: a thread that slept in one when its task ended goes
+ * on with it, and one that was ended by itself before that is on none of the
+ * task's lists, so that nobody waited for it to get out.
  */
 void
 device_master_task_terminating(task_t task)
@@ -7174,18 +7245,18 @@ device_master_task_terminating(task_t task)
 	 * ⚠️ Before the buffers, because a device whose driver is gone should
 	 * stop being able to raise an interrupt before its memory is taken
 	 * out from under it.
+	 *
+	 * #1210: every slot is looked at under the lock, as at the end of a
+	 * claim (#610): a look before it passed one that a registration, which
+	 * had found the task active, was filling.
 	 */
 	for (i = 0; i < IRQ_FORWARD_MAX; i++) {
 		spl_t	s;
 		task_t	owner;
 
-		if (irq_forward_table[i].owner != task)
-			continue;
-
 		s = splhigh();
 		simple_lock(&irq_forward_lock);
 		if (irq_forward_table[i].owner != task) {
-			/* given back on another processor since the look above */
 			simple_unlock(&irq_forward_lock);
 			splx(s);
 			continue;

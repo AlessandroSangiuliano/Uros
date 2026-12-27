@@ -1305,10 +1305,14 @@ task_end_locked(
 	 *	cannot reach zero until this call has run: a hook in task_free()
 	 *	would be waiting for an event only the hook itself can cause.
 	 *
-	 *	🔑 And here rather than earlier: the threads are gone, so nothing
-	 *	of this task can be inside a device RPC while its claims are being
-	 *	dropped, and its vm_map is still alive for the buffer mappings to
-	 *	be taken down through.
+	 *	🔑 And here rather than earlier: none of the task's threads is on
+	 *	a processor any more, and its vm_map is still alive for the
+	 *	buffer mappings to be taken down through.  #1210: one can be
+	 *	asleep inside a device RPC, though, and go on with it when it
+	 *	wakes up, after all this -- or another task be inside one that
+	 *	names this.  What such a call would write down for a task that
+	 *	is not active any more is refused (task_has_ended(),
+	 *	device/device_master.c).
 	 *
 	 *	🔑 ABOVE ipc_task_terminate(), AND THAT ORDER IS OBSERVABLE.  The
 	 *	task port becomes a dead name in there, so every dead-name
