@@ -1,0 +1,72 @@
+Kind: widen
+Issue: #1217
+Holds open: the time between the giving back of its rights by a thread that ends its own task and its being no longer active, until a call on its exception ports has looked at them or for 200 naps; and that call waits as long for the rights to go -- for a thread of another task than the caller's that has a port for its breakpoints, as act_test [76] alone asks of
+Run: --entry 14 600 -smp 4
+Premise: ipc_tt: \[widen\] the exception ports of another task's thread were asked for, and in [0-9]+ naps it had given its rights back
+
+diff --git a/uros/src/mach_kernel/kern/ipc_tt.c b/uros/src/mach_kernel/kern/ipc_tt.c
+--- a/uros/src/mach_kernel/kern/ipc_tt.c
++++ b/uros/src/mach_kernel/kern/ipc_tt.c
+@@ -1600,10 +1600,42 @@ urmach_exception_action_valid(
+  *		The thread's mutex is held.
+  */
+ 
++/*
++ * 1217-widen-thread-gone: a call on the exception ports of another task's
++ * thread that has one, as act_test [76] alone makes some, looks at them once
++ * the thread has given its rights back, or after 200 naps; and the thread,
++ * which is ending its task, goes no further until the call has looked.
++ */
++int	w_calls;
++
++static void
++w_rights_gone(
++	thread_t	thread)
++{
++	int	naps;
++
++	if (thread->task == current_task() || thread->task == kernel_task
++	    || !IP_VALID(thread->exc_actions[EXC_BREAKPOINT].port))
++		return;
++	w_calls++;
++	thread_mutex_unlock(thread);
++	for (naps = 0; naps < 200 && thread->ith_self != IP_NULL; naps++) {
++		assert_wait((event_t) 0, FALSE);
++		thread_set_timeout(hz / 100);
++		thread_block();
++	}
++	printf("ipc_tt: [widen] the exception ports of another task's thread "
++	       "were asked for, and in %d naps it %s (#1217)\n", naps,
++	       naps < 200 ? "had given its rights back" : "did not end");
++	thread_mutex_lock(thread);
++	w_calls--;
++}
++
+ static boolean_t
+ thread_has_its_rights(
+ 	thread_t	thread)
+ {
++	w_rights_gone(thread);
+ 	return thread->active && thread->ith_self != IP_NULL;
+ }
+ 
+diff --git a/uros/src/mach_kernel/kern/task.c b/uros/src/mach_kernel/kern/task.c
+--- a/uros/src/mach_kernel/kern/task.c
++++ b/uros/src/mach_kernel/kern/task.c
+@@ -1180,6 +1180,16 @@ task_terminate(
+ 		 */
+ 		ipc_thr_act_disable(cur_thread);
+ 		ipc_thr_act_terminate(cur_thread);
++		{			/* 1217-widen-thread-gone */
++			extern int	w_calls;
++			int		naps;
++
++			for (naps = 0; naps < 200 && w_calls != 0; naps++) {
++				assert_wait((event_t) 0, FALSE);
++				thread_set_timeout(hz / 100);
++				thread_block();
++			}
++		}
+ 	}
+ 	else {
+ 		/*

@@ -1,0 +1,22 @@
+Kind: ablation
+Issue: #1217
+Over: 1217-widen-parent-gone.patch
+Takes out: the question whether the parent of a new task has its rights still: they are copied whatever has become of it, behind the assertion that was there
+Run: --entry 14 600 -smp 4
+Expect: Assertion failed: file "src/mach_kernel/kern/ipc_tt\.c", line [0-9]+: parent->itk_self != IP_NULL
+
+diff --git a/uros/src/mach_kernel/kern/ipc_tt.c b/uros/src/mach_kernel/kern/ipc_tt.c
+--- a/uros/src/mach_kernel/kern/ipc_tt.c
++++ b/uros/src/mach_kernel/kern/ipc_tt.c
+@@ -234,10 +234,7 @@ ipc_task_init(
+ 			task->itk_registered[i] = IP_NULL;
+ 	} else {
+ 		itk_lock(parent);
+-		if (parent->itk_self == IP_NULL) {
+-			itk_unlock(parent);
+-			return FALSE;
+-		}
++		assert(parent->itk_self != IP_NULL);
+ 
+ 		/* inherit registered ports */
+ 
