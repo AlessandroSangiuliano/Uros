@@ -166,13 +166,23 @@ static unsigned int		edu;
 static volatile uint64_t	*regs;
 static int			asked, passed;
 
-/* A page of this task's that the device is given. */
+/* Pages of this task's, for the device or to be looked at. */
 struct buffer {
 	volatile uint8_t	*va;
 	uint64_t		at;	/* for the device */
 	uint64_t		region;
-	vm_address_t		kva;
+	vm_address_t		kva;	/* zero: none, or given back */
+	vm_size_t		size;
+	natural_t		bdf;	/* whose they were asked for */
 };
+
+/*
+ * How many of those this task has.  The kernel takes back what a task had as it
+ * dies, and so nobody sees what was forgotten until there is no more to have: a
+ * task may have sixteen, and an arm asked again and again left one each time.  It
+ * is asked at the end, and of the names of ports too (nothing_kept()).
+ */
+static int			held;
 
 /* ---- the clock, the pages and the device ---- */
 
@@ -224,6 +234,23 @@ not_by(const volatile uint8_t *page, unsigned char who)
 	return n;
 }
 
+/* Given back once, however often it is asked: what is gone has no address. */
+static kern_return_t
+give_back(struct buffer *b)
+{
+	kern_return_t	kr = KERN_SUCCESS;
+
+	if (b->kva != 0) {
+		kr = device_dma_free(master, b->bdf, b->kva, b->size);
+		held -= kr == KERN_SUCCESS;
+	}
+	if (kr == KERN_SUCCESS) {
+		b->kva = 0;
+		b->va = NULL;
+	}
+	return kr;
+}
+
 /* `pages' pages for `bdf', mapped here, `b' the first and `at' where each is. */
 static kern_return_t
 pages_for(unsigned int bdf, unsigned int pages, struct buffer *b, uint64_t *at)
@@ -235,10 +262,15 @@ pages_for(unsigned int bdf, unsigned int pages, struct buffer *b, uint64_t *at)
 
 	kr = device_dma_alloc_sg(master, bdf, pages, mach_task_self(), &kva,
 				 &uva, &list, &cnt, &b->region);
-	if (kr == KERN_SUCCESS && cnt != pages)
-		kr = KERN_FAILURE;
-	b->kva = kva;
+	held += kr == KERN_SUCCESS;
+	b->kva = kr == KERN_SUCCESS ? kva : 0;
+	b->size = pages * PAGE;
+	b->bdf = bdf;
 	b->va = (volatile uint8_t *)uva;
+	if (kr == KERN_SUCCESS && cnt != pages) {
+		(void) give_back(b);
+		kr = KERN_FAILURE;
+	}
 	b->at = kr == KERN_SUCCESS ? list[0] : 0;
 	for (i = 0; at != NULL && kr == KERN_SUCCESS && i < pages; i++)
 		at[i] = list[i];
@@ -283,6 +315,16 @@ command(natural_t *cmd)
 				      edu & 7, PCI_COMMAND, cmd);
 }
 
+/*
+ * Pages of the device's that this task had when its claim ended.  Only who holds
+ * the device may give one back, so the next claim does.  A task has sixteen
+ * buffers at the most: on a slow machine [2] is asked ten times over, a page each,
+ * and with what the arms after it kept there were none left for the last ones,
+ * which said WRONG of a kernel that had done nothing.
+ */
+static struct buffer	left[2];
+static unsigned int	nleft;
+
 /* Claim the device, which has to be nobody's, and have its registers mapped and
  * its bus mastering on.  `was' is what its command register read before that. */
 static kern_return_t
@@ -294,6 +336,8 @@ take_it_with(const struct uros_cap *tok, natural_t *was)
 	kern_return_t	kr;
 
 	kr = device_claim(master, edu, (char *)tok, sizeof(*tok));
+	while (kr == KERN_SUCCESS && nleft > 0)
+		(void) give_back(&left[--nleft]);
 	if (kr == KERN_SUCCESS)
 		kr = command(&cmd);
 	*was = cmd & 0xFFFFu;
@@ -440,8 +484,7 @@ lend(int number)
 			t.step = 2;
 			/* fall through */
 		case FREE:
-			t.kr = device_dma_free(master, DEVICE_DMA_NO_BDF, b.kva,
-					       PAGE);
+			t.kr = give_back(&b);
 			t.meddled = device_dma_lent_done(master, edu, b.region);
 			break;
 		default:
@@ -601,15 +644,22 @@ hear_of_the_death(mach_port_t death)
 		char				trailer[64];
 	} dn;
 	kern_return_t	kr;
+	int64_t		at;
 
 	memset(&dn, 0, sizeof(dn));
 	kr = mach_msg(&dn.n.not_header, MACH_RCV_MSG, 0, sizeof(dn), death,
 		      MACH_MSG_TIMEOUT_NONE, MACH_PORT_NULL);
+	at = now_ms();
 	(void) mach_port_mod_refs(mach_task_self(), death,
 				  MACH_PORT_RIGHT_RECEIVE, -1);
-	return kr == KERN_SUCCESS
-	    && dn.n.not_header.msgh_id == MACH_NOTIFY_DEAD_NAME
-	    && urmach_notification_from_kernel(&dn.n.not_header) ? now_ms() : -1;
+	if (kr != KERN_SUCCESS || dn.n.not_header.msgh_id != MACH_NOTIFY_DEAD_NAME
+	    || !urmach_notification_from_kernel(&dn.n.not_header))
+		return -1;
+	/* What is left of the port it was sent orders at: the right that
+	 * find_the_next() got, dead, and one more that came with the message. */
+	(void) mach_port_mod_refs(mach_task_self(), dn.n.not_port,
+				  MACH_PORT_RIGHT_DEAD_NAME, -2);
+	return at;
 }
 
 /* [1] and [2], with the device this task's. */
@@ -639,6 +689,7 @@ revoked_under_way(natural_t *confined)
 		       "loaded: 0x%x -- WRONG\n", kr);
 		return 0;
 	}
+	left[nleft++] = b;
 	fill(into.va, MINE);
 	start(EDU_BUF, into.at, EDU_DMA_TO_RAM);
 	(void) finish();
@@ -655,6 +706,7 @@ revoked_under_way(natural_t *confined)
 		over = now_ms() - began;
 		rest_until(began + LONG_AFTER_MS);
 		came = not_by(into.va, MINE);
+		left[nleft++] = into;
 		if (kr != KERN_SUCCESS || over < IN_TIME_MS || tries == TRIES)
 			break;
 		/* The device has to be had again, and loaded: it was reset by
@@ -697,6 +749,7 @@ could_not_begin(int n, const struct told *t)
 }
 
 static volatile uint8_t *hunt(uint64_t page, int64_t until);
+static void let_it_go(void);
 
 /* [3] */
 static void
@@ -738,10 +791,11 @@ died_lent_under_way(void)
 	       came == 0 ? "" : " -- WRONG, the device outlived its driver");
 	/* Said and not judged: it does not where the device could not be stopped,
 	 * and that is the kernel's to say (#1196). */
-	(void) device_dma_free(master, DEVICE_DMA_NO_BDF, lent.kva, PAGE);
+	(void) give_back(&lent);
 	printf("dma_stop_test: [3] freed after that, the page %s\n",
 	       hunt(lent.at, now_ms() + COMES_BACK_MS) != NULL
 	       ? "is given out again" : "is given out to nobody");
+	let_it_go();
 }
 
 /*
@@ -772,6 +826,16 @@ cover(void)
 			(void) vm_deallocate(mach_task_self(), at[i], PAGE);
 }
 
+/* The pages that the last one looked for came with, which an arm lets go of when
+ * it has nothing more to see there. */
+static struct buffer	caught;
+
+static void
+let_it_go(void)
+{
+	(void) give_back(&caught);
+}
+
 /*
  * The page at `page', looked for among those the kernel gives out, until `until':
  * where it is mapped here, or null.  A dead driver's own memory comes back after
@@ -798,9 +862,10 @@ hunt(uint64_t page, int64_t until)
 		}
 		/* The one that has it is the last that was given. */
 		for (k = 0; k < (found != NULL ? n - 1 : n); k++)
-			(void) device_dma_free(master, DEVICE_DMA_NO_BDF,
-					       b[k].kva, HUNT_PAGES * PAGE);
-		if (found == NULL)
+			(void) give_back(&b[k]);
+		if (found != NULL)
+			caught = b[n - 1];
+		else
 			rest(1);
 	}
 	return found;
@@ -831,6 +896,7 @@ died_with_its_own(int arm_n, uint32_t what)
 	int		n;
 
 	for (n = 0; n < DRIVERS_AN_ARM && page == NULL; n++) {
+		let_it_go();
 		if (!began(&death, what, NULL, &mine, &t)
 		    || (what == AS_IT_IS_REVOKED
 			&& pthread_create(&other, NULL, revoke_it, &mine.cap_id)
@@ -857,6 +923,7 @@ died_with_its_own(int arm_n, uint32_t what)
 		return;
 	}
 	came = not_by(page, MINE);
+	let_it_go();
 	arm(came == 0);
 	printf("dma_stop_test: [%d] its driver dead%s with a page of its own under "
 	       "way, at 0x%llx, and the page this task's after %lld ms: %u bytes of "
@@ -886,6 +953,8 @@ had_again(natural_t confined, struct uros_cap *tok)
 		start(EDU_BUF, into.at, EDU_DMA_TO_RAM);
 		(void) finish();
 		came = PAGE - not_by(into.va, DEVICES);
+		left[nleft++] = b;
+		left[nleft++] = into;
 	}
 	stopped = !(was & PCI_CMD_BUS_MASTER);
 	arm(kr == KERN_SUCCESS && came == PAGE
@@ -948,7 +1017,7 @@ take_it_loaded(struct uros_cap *tok, struct buffer *b, mach_port_t bell)
 static void
 let_go_of_it(struct uros_cap *tok, struct buffer *b)
 {
-	(void) device_dma_free(master, edu, b->kva, PAGE);
+	(void) give_back(b);
 	(void) cap_revoke(tok->cap_id);
 }
 
@@ -1037,6 +1106,7 @@ lend_and_let_go(uint32_t end, natural_t confined, mach_port_t bell, int given)
 	int64_t			began;
 	int			waits = confined == DEVICE_DMA_UNCONFINED;
 
+	let_it_go();
 	while (rung(bell, 0))
 		;		/* of a page before this one */
 	if (!tell_the_lender(LEND, &page))
@@ -1225,6 +1295,47 @@ lent_pages(natural_t confined)
 	a_share_that_waits(confined, bell);
 	lent_page_goes(12, FREE, confined, bell, WHEN_IT_WAITS);
 	lent_page_goes(13, DIE, confined, bell, AT_FIRST);
+	let_it_go();
+	(void) mach_port_mod_refs(mach_task_self(), bell,
+				  MACH_PORT_RIGHT_RECEIVE, -1);
+}
+
+/* How many names of ports this task has. */
+static int
+names(void)
+{
+	mach_port_array_t	name = NULL;
+	mach_port_type_array_t	type = NULL;
+	mach_msg_type_number_t	n = 0, nt = 0;
+
+	if (mach_port_names(mach_task_self(), &name, &n, &type, &nt)
+	    != KERN_SUCCESS)
+		return -1;
+	(void) vm_deallocate(mach_task_self(), (vm_address_t)name,
+			     n * sizeof(*name));
+	(void) vm_deallocate(mach_task_self(), (vm_address_t)type,
+			     nt * sizeof(*type));
+	return (int)n;
+}
+
+static void *
+nothing(void *arg)
+{
+	return arg;
+}
+
+/* What this task asked for goes back before it ends, and not with it: `had' is
+ * how many names it had after [2], when it had met every server that it calls and
+ * had made a thread, whose port the library keeps for the next one. */
+static void
+nothing_kept(int had)
+{
+	int	has = names();
+
+	if (held != 0 || had < 0 || has != had)
+		printf("dma_stop_test: %d buffers of its own are left at its end, "
+		       "and %d names of ports where it had %d -- WRONG\n",
+		       held, has, had);
 }
 
 static int
@@ -1232,6 +1343,8 @@ check(void)
 {
 	natural_t	confined = DEVICE_DMA_UNCONFINED;
 	struct uros_cap	last;
+	pthread_t	other;
+	int		had;
 
 	if (!find_the_edu()) {
 		printf("dma_stop_test: NOT ASKED -- it asks about QEMU's edu, and "
@@ -1243,6 +1356,9 @@ check(void)
 	       (edu >> 3) & 0x1F, edu & 7);
 	cover();
 	if (revoked_under_way(&confined)) {
+		if (pthread_create(&other, NULL, nothing, NULL) == 0)
+			(void) pthread_join(other, NULL);
+		had = names();
 		died_lent_under_way();
 		if (confined != DEVICE_DMA_UNCONFINED)
 			printf("dma_stop_test: [4] and [5] NOT ASKED -- an engine "
@@ -1255,6 +1371,7 @@ check(void)
 		had_again(confined, &last);
 		asked_without_trust(confined, &last);
 		lent_pages(confined);
+		nothing_kept(had);
 	}
 	printf("dma_stop_test: %d of %d arms passed%s\n", passed, asked,
 	       passed == asked ? "" : " -- WRONG");
