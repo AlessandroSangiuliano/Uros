@@ -71,7 +71,8 @@ static mach_port_t      port_set;         /* covers all three above */
 struct pid_entry {
     int             in_use;
     proc_pid_t      pid;
-    proc_pid_t      ppid;
+    proc_pid_t      ppid;            /* one that has not ended, or
+                                        PROC_PID_INIT or _NONE (#1171) */
     proc_pid_t      pgrp_id;         /* POSIX process group (v0.3.0) */
     proc_pid_t      sid;             /* POSIX session id    (v0.3.0) */
 
@@ -629,7 +630,6 @@ proc_S_register(
     pid = next_pid++;
     e->in_use     = 1;
     e->pid        = pid;
-    e->ppid       = parent_pid;
     /* POSIX fork inherits pgrp + session from parent (v0.3.0).  If
      * the parent isn't tracked (parent_pid == 0 or unknown), the new
      * pid is a self-leader: pgrp = sid = pid. */
@@ -643,7 +643,14 @@ proc_S_register(
             e->pgrp_id = pid;
             e->sid     = pid;
         }
+        /* #1171: killed as it asked for this, a parent can have ended by now,
+         * and it had its children adopted then. */
+        if (parent_pid != PROC_PID_NONE &&
+            (parent_entry == NULL ||
+             parent_entry->state == PROC_STATE_ZOMBIE))
+            parent_pid = PROC_PID_INIT;
     }
+    e->ppid       = parent_pid;
     /* Tasks that have died all have the one name here, MACH_PORT_DEAD, which
      * is none of theirs: kept, it gave the next of them this pid (#1199). */
     e->task_port  = MACH_PORT_VALID(task_port) ? task_port : MACH_PORT_NULL;
@@ -2630,6 +2637,30 @@ vfs_flipc_endpoint(mach_port_t fp, mach_port_t *endpoint, int *result)
 /* ------------------------------------------------------------------ */
 
 /*
+ * #1171: `gone' has ended, and nobody but it could wait for its children.  From
+ * here on PROC_PID_INIT has them, which is this server: it frees one that has
+ * ended already, and each other as it ends.  They kept the pid of their parent,
+ * and an entry each for good once they had ended: the table filled with those,
+ * and fork() was refused to everybody.  Caller holds pid_lock.
+ */
+static void
+adopt_children_locked(proc_pid_t gone)
+{
+    int i;
+
+    for (i = 0; i < PROC_MAX_TASKS; i++) {
+        struct pid_entry *e = &pid_table[i];
+
+        if (!e->in_use || e->ppid != gone)
+            continue;
+        if (e->state == PROC_STATE_ZOMBIE)
+            memset(e, 0, sizeof(*e));   /* its rights went as it ended */
+        else
+            e->ppid = PROC_PID_INIT;
+    }
+}
+
+/*
  * The task of the process `ended' has ended: the pid is a zombie from here on,
  * or free if somebody waited for it, and whoever is to know is told.  Called
  * when the kernel says the task died, and by watch_task() for one that had
@@ -2690,17 +2721,17 @@ process_ended(proc_pid_t ended)
         /* #1058: nor an end, which was said here with pid_lock held, every
          * request for the table waiting on the console.  proc_list() and
          * /proc/N/stat say a zombie, and waitpid() its code. */
+        adopt_children_locked(pid);
         /*
          * #378: a waiter already blocked on this pid reaps it the moment
          * we fire_exit_notify below, so release its pid-table slot now —
          * otherwise the fixed-size table leaks one entry per process.  With
          * no waiter we keep the zombie for a later waitpid, which reaps and
          * frees it through proc_S_subscribe_exit's already-zombie path.
-         * (Unwaited zombies — background jobs, orphans — still linger until
-         * a reaper exists; tracked separately.)  Everything it held is
-         * already snapshotted or cleared.
+         * One that no process waits for is not kept (#1171).  Everything it
+         * held is already snapshotted or cleared.
          */
-        if (subscriber != MACH_PORT_NULL)
+        if (subscriber != MACH_PORT_NULL || ppid == PROC_PID_INIT)
             memset(e, 0, sizeof(*e));
     }
     pthread_mutex_unlock(&pid_lock);
@@ -2729,7 +2760,7 @@ process_ended(proc_pid_t ended)
 
     /* Its parent's SIGCHLD, as any signal: one that blocks it has it
      * pending, in its execve() too, when it has no port (#1201). */
-    if (ppid != PROC_PID_NONE)
+    if (ppid != PROC_PID_NONE && ppid != PROC_PID_INIT)
         (void)signal_process(ppid, PROC_SIGCHLD, pid);
 }
 
