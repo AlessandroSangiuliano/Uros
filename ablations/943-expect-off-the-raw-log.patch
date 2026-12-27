@@ -8,14 +8,14 @@ Expect: lifecycle: expectcut: .* -- WRONG
 Note: nothing is booted: expectcut writes a log with a cut line and asks ablate-match.sh of it, so either accelerator reads the same; the run of the fixed arm says PASS
 
 diff --git a/scripts/ablate-match.sh b/scripts/ablate-match.sh
-index 06da561f..404bc668 100755
 --- a/scripts/ablate-match.sh
 +++ b/scripts/ablate-match.sh
-@@ -32,5 +32,5 @@ if [ ! -r "$1" ] || [ ! -r "$2" ]; then
- 	echo "ablate-match: cannot read $1 or $2" >&2
- 	exit 2
+@@ -41,6 +41,6 @@ if [ ! -r "$1" ] || [ ! -r "$2" ]; then
  fi
+ # What GCC adds to a function's name, any number of times over.
+ SPLIT='(\.(part|isra|constprop|cold|lto_priv)(\.[0-9]+)?)+'
 -LC_ALL=C awk -f "$(dirname "$0")/rejoin-lines.awk" "$1" |
--	LC_ALL=C.UTF-8 grep -Eqf "$2"
+-	LC_ALL=C sed -nE "p; s/<([A-Za-z_][A-Za-z0-9_]*)$SPLIT\+0x/<\1+0x/gp" |
 +# 943-expect-off-the-raw-log: the log as it came, its cut lines left cut
-+LC_ALL=C.UTF-8 grep -Eqf "$2" "$1"
++LC_ALL=C sed -nE "p; s/<([A-Za-z_][A-Za-z0-9_]*)$SPLIT\+0x/<\1+0x/gp" "$1" |
+ 	LC_ALL=C.UTF-8 grep -Eqf "$2"

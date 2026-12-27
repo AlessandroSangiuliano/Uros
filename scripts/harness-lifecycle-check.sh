@@ -70,6 +70,10 @@
 #              Expect lying across a line another writer cut in two, as the
 #              harness's verdict reads it, and not one on no line (#943);
 #              nothing is booted
+#   splitname  the same reading finds a function that an Expect names where the
+#              backtrace has it under the name GCC gave a part or a clone of
+#              it, and not another whose name begins the same (#975); nothing
+#              is booted
 #   runexpect  ablate.sh reads a Run: ablation's Expect in what run-x86_64.sh
 #              printed as well as in the serial log: a probe whose Expect is
 #              the harness's first line, on no line of the log, is CAUGHT --
@@ -340,7 +344,7 @@ BUILD=${UROS_BUILD_DIR:-$REPO/uros/build-x86_64}
 LOCK=/tmp/uros-x86_64-run.lock
 ENTRY=6
 KVM=()
-CHECKS=bystander,signals,lockover,refuse,tools,endstop,orphan,killed,unitstop,mtstop,abstop,jobstop,jobfail,jobnokvm,deafqemu,expectcut,runexpect,klogloss,longline,bundleend,noentry,runend,judgeharness,toolsdisk,refstale,fixedexpect,tries,atline,atlineplan,checkall,suiteruns,i386judge,slots,slotsstop,onecommand,walkreads,stayend,bundlepairs,endwrong,flavourlog,i386flavour,keyedpairs,minors,alonecpus,flagtook,enginestate,judgecounts,gaveup,notstarted,acceltold,notasked,unaskedarm,hostkind,needsbuild,handrun,sweepjobs
+CHECKS=bystander,signals,lockover,refuse,tools,endstop,orphan,killed,unitstop,mtstop,abstop,jobstop,jobfail,jobnokvm,deafqemu,expectcut,splitname,runexpect,klogloss,longline,bundleend,noentry,runend,judgeharness,toolsdisk,refstale,fixedexpect,tries,atline,atlineplan,checkall,suiteruns,i386judge,slots,slotsstop,onecommand,walkreads,stayend,bundlepairs,endwrong,flavourlog,i386flavour,keyedpairs,minors,alonecpus,flagtook,enginestate,judgecounts,gaveup,notstarted,acceltold,notasked,unaskedarm,hostkind,needsbuild,handrun,sweepjobs
 ONLY=$CHECKS
 OUT=$HOME/uros-tests/lifecycle/$(date +%Y%m%d-%H%M%S)
 
@@ -1396,6 +1400,42 @@ if wanted expectcut; then
 		say expectcut "an Expect on no line of the log MATCHED ($cut)" WRONG
 	else
 		say expectcut "an Expect lying across a line another writer cut in two matched, the line rejoined, and one on no line did not" PASS
+	fi
+fi
+
+# ── splitname ──────────────────────────────────────────────────────────
+# #975: GCC splits a function in two, or clones it, in one build and not in the
+# next, and a backtrace then has <thread_doassign.part.0+0x8b> where an Expect
+# asks for <thread_doassign\+0x: 787-doassign-no-recheck read NOT CAUGHT in the
+# sweep of 27/12, under TCG and under KVM, with its panic in both logs.  Asked
+# of ablate-match.sh over a log written here: the plain name found where the
+# line has the compiler's, one with two such names too, the compiler's name
+# itself still found, and not found: a function whose name only begins as the
+# line's does.
+if wanted splitname; then
+	split="$OUT/splitname.log"
+	{
+		echo '  cpu 0 backtrace (addr2line for file and line):'
+		echo '    0xffffffff801e051b <thread_doassign.part.0+0x000000000000008b>'
+		echo '    0xffffffff801722d7 <task_assign.constprop.0.isra.0+0x0000000000000017>'
+	} > "$split"
+	bad=
+	while IFS='|' read -r want ere; do
+		printf '%s\n' "$ere" > "$OUT/splitname.ere"
+		"$REPO/scripts/ablate-match.sh" "$split" "$OUT/splitname.ere"
+		got=$?
+		[ $got = "$want" ] || bad="$bad; $ere answered $got and not $want"
+	done <<-'EOF'
+		0|<thread_doassign\+0x[0-9a-f]+>
+		0|<task_assign\+0x
+		0|<thread_doassign\.part\.0\+0x
+		1|<thread_do\+0x
+		1|<thread_assign\+0x
+	EOF
+	if [ -n "$bad" ]; then
+		say splitname "of a backtrace with <thread_doassign.part.0+0x8b> and <task_assign.constprop.0.isra.0+0x17>${bad} (0 found, 1 not found, $split)" WRONG
+	else
+		say splitname "a function named by an Expect was found where the backtrace has GCC's name for a part or a clone of it, and that name too, and one whose name only begins the same was not" PASS
 	fi
 fi
 

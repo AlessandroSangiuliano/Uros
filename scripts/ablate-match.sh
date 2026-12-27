@@ -19,6 +19,13 @@
 # and a log is not always valid UTF-8.  They are matched in UTF-8, where a
 # pattern's em dash is one character and not three bytes (ablate.sh says why).
 #
+# A function that GCC splits or clones is in a backtrace under a name of the
+# compiler's, <thread_doassign.part.0+0x8b>, in one build and not in the next,
+# whatever the tree changed.  An Expect names the function, <thread_doassign
+# \+0x, and 787-doassign-no-recheck read NOT CAUGHT in the sweep of 27/12 with
+# its panic in the log.  A line with such a name is read twice, as it came and
+# with the name alone (#975).
+#
 # Usage:  ablate-match.sh LOG ERE-FILE
 # Exit:   0 a line of LOG, its cut lines rejoined, matches one of the EREs of
 #         ERE-FILE · 1 none does · 2 LOG or ERE-FILE cannot be read
@@ -32,5 +39,8 @@ if [ ! -r "$1" ] || [ ! -r "$2" ]; then
 	echo "ablate-match: cannot read $1 or $2" >&2
 	exit 2
 fi
+# What GCC adds to a function's name, any number of times over.
+SPLIT='(\.(part|isra|constprop|cold|lto_priv)(\.[0-9]+)?)+'
 LC_ALL=C awk -f "$(dirname "$0")/rejoin-lines.awk" "$1" |
+	LC_ALL=C sed -nE "p; s/<([A-Za-z_][A-Za-z0-9_]*)$SPLIT\+0x/<\1+0x/gp" |
 	LC_ALL=C.UTF-8 grep -Eqf "$2"
