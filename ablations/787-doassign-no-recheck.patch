@@ -5,7 +5,7 @@ Takes out: pset_lock_two()'s care for two sets that are one, after its retry (#7
 Accel: tcg,kvm
 Run: --entry 66 300 -smp 4
 Expect: doassign_test: WRONG .* did not come back
-Expect: <thread_doassign\+0x[0-9a-f]+>
+Expect: <thread_doassign(\.part\.[0-9]+)?\+0x[0-9a-f]+>
 
 diff --git a/uros/src/mach_kernel/kern/processor.c b/uros/src/mach_kernel/kern/processor.c
 --- a/uros/src/mach_kernel/kern/processor.c
