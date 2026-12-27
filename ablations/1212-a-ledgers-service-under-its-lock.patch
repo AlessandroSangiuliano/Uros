@@ -1,0 +1,19 @@
+Kind: ablation
+Issue: #1212
+Takes out: ledger_get_remote() turning the service's port into a ledger with no lock taken -- it does so under the ledger's, as it did, so that a port whose lock is held puts it to sleep with a simple lock taken; the kernel stops where act_test [73] asks a ledger that has one
+Run: --entry 14 600 -smp 4
+Expect: asks for a mutex, which it may sleep on, at preemption level [1-9]
+
+diff --git a/uros/src/mach_kernel/kern/ledger.c b/uros/src/mach_kernel/kern/ledger.c
+--- a/uros/src/mach_kernel/kern/ledger.c
++++ b/uros/src/mach_kernel/kern/ledger.c
+@@ -232,8 +232,8 @@ kern_return_t ledger_get_remote(
+ 	 */
+ 	ledger_lock(ledger);
+ 	port = ledger->ledger_service_port;
+-	ledger_unlock(ledger);
+ 	*service = convert_port_to_ledger(port);
++	ledger_unlock(ledger);
+ 
+ 	return(KERN_SUCCESS);
+ }
