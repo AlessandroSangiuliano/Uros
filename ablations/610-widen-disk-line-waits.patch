@@ -6,7 +6,7 @@ Premise: 610-widen-disk-line-waits: the disk's line [0-9]+ is asked for after th
 Note: on qemu's q35 the card at 00:02.0 and the disk at 00:03.0 raise one line, and a line has one handler: with the disk's driver first [23] is NOT ASKED
 
 diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
-index 133ffafc6..22f43bfaa 100644
+index 4bd5be5ce..d6967df76 100644
 --- a/uros/src/mach_kernel/device/device_master.c
 +++ b/uros/src/mach_kernel/device/device_master.c
 @@ -1373,6 +1373,17 @@ check_irq_owner(unsigned int irq, natural_t *bdf_out)
@@ -20,7 +20,7 @@ index 133ffafc6..22f43bfaa 100644
 +late_line_answered(natural_t bdf)
 +{
 +	if (bdf != DEVICE_DMA_NO_BDF && device_class_of(bdf) == 0x02
-+	    && current_task()->thr_act_count > 1)
++	    && current_task()->thread_count > 1)
 +		late_line_asked = 1;
 +}
 +

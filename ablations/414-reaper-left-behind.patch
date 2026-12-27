@@ -9,42 +9,41 @@ Expect: act_test: \[53\] [0-9]+ tasks of 4 threads faulted together, and the zon
 diff --git a/uros/src/mach_kernel/kern/task.c b/uros/src/mach_kernel/kern/task.c
 --- a/uros/src/mach_kernel/kern/task.c
 +++ b/uros/src/mach_kernel/kern/task.c
-@@ -1468,7 +1468,7 @@ task_wait_locked(
+@@ -1467,7 +1467,7 @@ task_wait_locked(
  	register task_t		task)
  {
  	register queue_head_t	*list;
--	register thread_act_t	thr_act, refd_thr_act, last_thr_act;
-+	register thread_act_t	thr_act, refd_thr_act;
- 	register thread_t	thread, cur_thr;
+-	register thread_t	thread, refd_thread, last_thread;
++	register thread_t	thread, refd_thread;
+ 	register thread_t	cur_thr;
  
  	cur_thr = current_thread();
-@@ -1504,14 +1504,16 @@ task_wait_locked(
+@@ -1503,13 +1503,15 @@ task_wait_locked(
  				break;
  			}
- 			thread = act_lock_thread(thr_act);
-+			if (refd_thr_act != THR_ACT_NULL) {
-+				act_deallocate(refd_thr_act);
-+				refd_thr_act = THR_ACT_NULL;
+ 			thread_mutex_lock(thread);
++			if (refd_thread != THREAD_NULL) {
++				thread_deallocate(refd_thread);
++				refd_thread = THREAD_NULL;
 +			}
- 			if (thread &&
- 				thr_act == thread->top_act && thread != cur_thr) {
--				last_thr_act = refd_thr_act;
- 				refd_thr_act = thr_act;
- 				act_reference(thr_act);
- 				act_unlock_thread(thr_act);
+ 			if (thread != cur_thr) {
+-				last_thread = refd_thread;
+ 				refd_thread = thread;
+ 				thread_reference(thread);
+ 				thread_mutex_unlock(thread);
  				task_unlock(task);
--				act_deallocate(last_thr_act);
+-				thread_deallocate(last_thread);
  				(void)thread_wait(thread);
- 				w414_reaper_first(thr_act);
+ 				w414_reaper_first(thread);
  				task_lock(task);
-@@ -1527,11 +1529,8 @@ task_wait_locked(
- 	    	if (queue_end(list, (queue_entry_t)thr_act))
+@@ -1525,11 +1527,8 @@ task_wait_locked(
+ 	    	if (queue_end(list, (queue_entry_t)thread))
  			break;
  	}
--	if (refd_thr_act != THR_ACT_NULL) {
+-	if (refd_thread != THREAD_NULL) {
 -		task_unlock(task);
-+	if (refd_thr_act != THR_ACT_NULL)
- 		act_deallocate(refd_thr_act);
++	if (refd_thread != THREAD_NULL)
+ 		thread_deallocate(refd_thread);
 -		task_lock(task);
 -	}
  }

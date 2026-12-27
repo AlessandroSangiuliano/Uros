@@ -55,7 +55,7 @@ PLACEHOLDERS = {'not_implemented', 'kern_invalid', 'null_port'}
 # a trap was reported as checking nothing, and each time the trap was fine and
 # the list was short: ipc_object_copyin (syscall_vm_remap),
 # ipc_port_translate_send (syscall_thread_switch), and the raw
-# `current_act()->task->itk_space' of mach_msg_overwrite_trap, which does not
+# `current_thread()->task->itk_space' of mach_msg_overwrite_trap, which does not
 # call a conversion helper because it IS the path that converts.
 #
 # 🔑 So what is looked for is the PROPERTY and not the spelling: does this trap

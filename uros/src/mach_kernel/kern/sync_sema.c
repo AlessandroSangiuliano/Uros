@@ -215,7 +215,7 @@ semaphore_destroy (task_t task, semaphore_t semaphore)
 }
 
 kern_return_t
-semaphore_signal_common (semaphore_t semaphore, thread_act_t thread_act,
+semaphore_signal_common (semaphore_t semaphore, thread_t thread,
 			 boolean_t all);
 /*
  *	Routine:	semaphore_signal_common
@@ -224,7 +224,7 @@ semaphore_signal_common (semaphore_t semaphore, thread_act_t thread_act,
  *	semaphore_signal_thread.
  */
 kern_return_t
-semaphore_signal_common (semaphore_t semaphore, thread_act_t thread_act,
+semaphore_signal_common (semaphore_t semaphore, thread_t target,
 			 boolean_t all)
 {
 	thread_t	thread;
@@ -245,7 +245,7 @@ semaphore_signal_common (semaphore_t semaphore, thread_act_t thread_act,
 	}
 
 	do {
-		if (thread_act != THR_ACT_NULL) {
+		if (target != THREAD_NULL) {
 			thread = (thread_t)
 				 queue_first(&semaphore->blocked_threads);
 			while (1) {
@@ -254,7 +254,7 @@ semaphore_signal_common (semaphore_t semaphore, thread_act_t thread_act,
 					thread = NULL;
 					break;
 				}
-				if (thread == thread_act->thread)
+				if (thread == target)
 					break;
 				thread = (thread_t)
 					 queue_next(&thread->wait_link);
@@ -298,7 +298,7 @@ semaphore_signal_common (semaphore_t semaphore, thread_act_t thread_act,
 kern_return_t
 semaphore_signal (semaphore_t semaphore)
 {
-	return semaphore_signal_common (semaphore, THR_ACT_NULL, FALSE);
+	return semaphore_signal_common (semaphore, THREAD_NULL, FALSE);
 }
 
 /*
@@ -310,20 +310,20 @@ semaphore_signal (semaphore_t semaphore)
 kern_return_t
 semaphore_signal_all (semaphore_t semaphore)
 {
-	return semaphore_signal_common (semaphore, THR_ACT_NULL, TRUE);
+	return semaphore_signal_common (semaphore, THREAD_NULL, TRUE);
 }
 
 /*
  *	Routine:	semaphore_signal_thread
  *
- *	If the specified thread_act is blocked on the semaphore, it is
+ *	If the specified thread is blocked on the semaphore, it is
  *	woken up and the semaphore count is incremented by one.  Otherwise
  *	the caller gets KERN_NOT_WAITING and the semaphore is unchanged.
  */
 kern_return_t
-semaphore_signal_thread (semaphore_t semaphore, thread_act_t thread_act)
+semaphore_signal_thread (semaphore_t semaphore, thread_t thread)
 {
-	return semaphore_signal_common (semaphore, thread_act, FALSE);
+	return semaphore_signal_common (semaphore, thread, FALSE);
 }
 
 kern_return_t semaphore_wait_common (semaphore_t seamphore,

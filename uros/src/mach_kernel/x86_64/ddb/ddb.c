@@ -15,7 +15,7 @@
 #include <ddb/ksym.h>
 #include <kern/cpu_data.h>	/* cpu_data[].active_thread */
 #include <kern/cpu_number.h>
-#include <kern/thread.h>	/* struct thread_shuttle */
+#include <kern/thread.h>	/* struct thread */
 #include <kern/processor.h>	/* default_pset */
 #include <kern/zalloc.h>	/* first_zone */
 #include <kern/queue.h>
@@ -1062,7 +1062,7 @@ static void ddb_release_others(void)
  * cost nothing to match and everything to diverge from.
  *
  * ⚠️ Two differences, and both are stated rather than silent.  The sixth
- * column there is `F', whether the activation has a floating-point state,
+ * column there is `F', whether the thread has a floating-point state,
  * which is asked through db_act_fp_used() and has no answer here yet -- so
  * this prints `I' for the idle thread in a column of its own instead of
  * claiming an answer it has not got.  And `C' means the field is set, which
@@ -1075,7 +1075,7 @@ static void ddb_release_others(void)
  * thread with `H' on a run queue, or running, is one that should not exist
  * any more, and it is the question #749's panics asked.
  */
-static void put_state(const struct thread_shuttle *t)
+static void put_state(const struct thread *t)
 {
 	char	col[9];
 	int	state = t->state;
@@ -1096,14 +1096,14 @@ static void put_state(const struct thread_shuttle *t)
 
 static void describe_thread(uint64_t addr)
 {
-	const struct thread_shuttle *t;
+	const struct thread *t;
 
 	if (!readable(addr, sizeof *t)) {
 		cons_puts("  no thread readable there\r\n");
 		return;
 	}
 
-	t = (const struct thread_shuttle *)(uintptr_t) addr;
+	t = (const struct thread *)(uintptr_t) addr;
 
 	cons_puts("  thread ");
 	cons_puthex64(addr);
@@ -1184,7 +1184,7 @@ static void describe_thread(uint64_t addr)
 	 * register plausibly does, so the check refuses instead of inventing.
 	 */
 	if ((t->state & TH_RUN) == 0 && t->continuation == 0) {
-		uint64_t	sp = t->top_act->mact.xxx_pcb.ctx.rsp;
+		uint64_t	sp = t->mact.xxx_pcb.ctx.rsp;
 		uint64_t	low = (uint64_t)(uintptr_t) t->kernel_stack;
 		uint64_t	high = low + KERNEL_STACK_SIZE;
 		const uint64_t	*saved;
@@ -1231,12 +1231,12 @@ static void describe_thread(uint64_t addr)
 		 * them would produce a confident wrong name.  Resolve it
 		 * outside, against the program's own binary.
 		 */
-		if (t->top_act->mact.xxx_pcb.user != 0
+		if (t->mact.xxx_pcb.user != 0
 		    && readable((uint64_t)(uintptr_t)
-				t->top_act->mact.xxx_pcb.user,
+				t->mact.xxx_pcb.user,
 				sizeof(struct trap_frame))) {
 			cons_puts("    ring 3 was at ");
-			cons_puthex64(t->top_act->mact.xxx_pcb.user->rip);
+			cons_puthex64(t->mact.xxx_pcb.user->rip);
 			cons_puts("  (a USER address — resolve it against "
 				  "the program, not the kernel)\r\n");
 		}
@@ -1255,7 +1255,7 @@ static void describe_thread(uint64_t addr)
  *
  * -- the head and every `next' carry the ELEMENT pointer, and the chaining
  * goes through the element's field.  Reading them as intrusive links and
- * subtracting offsetof(thread_shuttle, pset_threads) landed 0x20 below a real
+ * subtracting offsetof(struct thread, pset_threads) landed 0x20 below a real
  * thread, read `state' and `wait_event' from the wrong place, and wandered
  * off into another queue inside default_pset itself.  The output looked like
  * a thread list -- addresses, flag names, wait events -- and was noise.  It
@@ -1285,7 +1285,7 @@ static void list_threads(void)
 	cons_puts(" threads in the default set\r\n");
 
 	while (e != head) {
-		const struct thread_shuttle *t;
+		const struct thread *t;
 		uint64_t addr = (uint64_t)(uintptr_t) e;
 
 		if (n++ >= DDB_THREADS_MAX) {
@@ -1303,7 +1303,7 @@ static void list_threads(void)
 			return;
 		}
 
-		t = (const struct thread_shuttle *)(uintptr_t) addr;
+		t = (const struct thread *)(uintptr_t) addr;
 
 		cons_puts("  ");
 		cons_puthex64(addr);
@@ -1407,11 +1407,11 @@ static void disassemble(uint64_t addr)
  * So these are not tested by printing something.  They are tested by CROSS-
  * CHECKING TWO INDEPENDENT VIEWS of the same fact:
  *
- *   the zone named "threads" knows how many shuttles are allocated, because
- *   zalloc counts them;
+ *   the zone named "threads" knows how many are allocated, because zalloc
+ *   counts them;
  *   the processor set's list knows how many threads it holds, because the
  *   scheduler links them;
- *   and every task's own activation list knows how many it owns.
+ *   and every task's own list of threads knows how many it owns.
  *
  * Three counters, maintained by three subsystems that do not consult each
  * other.  They have to agree, and a walk that is wrong breaks the agreement
@@ -1446,9 +1446,9 @@ static void list_zones(void)
 }
 
 /*
- * Every task, and how many activations each one owns.
+ * Every task, and how many threads each one owns.
  *
- * ⚠️ The activation list is walked the way the kernel links it, which after
+ * ⚠️ Its list of threads is walked the way the kernel links it, which after
  * this issue's mistake is worth saying once more: queue_enter() stores the
  * ELEMENT, so there is no offset arithmetic here and any that appeared would
  * be the bug coming back.
@@ -1458,7 +1458,7 @@ static void list_tasks(void)
 	const queue_head_t	*q = &default_pset.tasks;
 	const queue_entry_t	head = (const queue_entry_t) q;
 	queue_entry_t		e = (queue_entry_t) q->next;
-	unsigned		n = 0, acts_total = 0;
+	unsigned		n = 0, total = 0;
 
 	cons_puts("  ");
 	cons_putdec((uint64_t) default_pset.task_count);
@@ -1468,7 +1468,7 @@ static void list_tasks(void)
 		const struct task	*t;
 		queue_entry_t		ahead;
 		queue_entry_t		a;
-		unsigned		acts = 0;
+		unsigned		owned = 0;
 		const char		*name = 0;
 
 		if (n++ >= DDB_THREADS_MAX
@@ -1480,17 +1480,16 @@ static void list_tasks(void)
 
 		t = (const struct task *)(uintptr_t) e;
 
-		ahead = (const queue_entry_t) &t->thr_acts;
-		for (a = (queue_entry_t) t->thr_acts.next;
-		     a != ahead && acts < DDB_THREADS_MAX;
-		     a = (queue_entry_t) ((const struct thread_activation *)
-					  (uintptr_t) a)->thr_acts.next) {
-			const struct thread_activation *act;
+		ahead = (const queue_entry_t) &t->threads;
+		for (a = (queue_entry_t) t->threads.next;
+		     a != ahead && owned < DDB_THREADS_MAX;
+		     a = (queue_entry_t) ((const struct thread *)
+					  (uintptr_t) a)->task_threads.next) {
+			const struct thread *th;
 
-			if (!readable((uint64_t)(uintptr_t) a,
-				      sizeof(struct thread_activation)))
+			if (!readable((uint64_t)(uintptr_t) a, sizeof *th))
 				break;
-			acts++;
+			owned++;
 
 			/*
 			 * Which program is this task?  Its own name says so
@@ -1504,20 +1503,17 @@ static void list_tasks(void)
 			 * and its own crt0 has none, and prints unnamed rather
 			 * than wrong.
 			 */
-			act = (const struct thread_activation *)(uintptr_t) a;
-			if (name == 0 && act->thread != 0
-			    && readable((uint64_t)(uintptr_t) act->thread,
-					sizeof(struct thread_shuttle))
-			    && act->thread->name[0] != '\0')
-				name = act->thread->name;
+			th = (const struct thread *)(uintptr_t) a;
+			if (name == 0 && th->name[0] != '\0')
+				name = th->name;
 		}
-		acts_total += acts;
+		total += owned;
 
 		cons_puts("  ");
 		cons_puthex64((uint64_t)(uintptr_t) t);
 		cons_puts("  ");
-		cons_putdec((uint64_t) acts);
-		cons_puts(" activations");
+		cons_putdec((uint64_t) owned);
+		cons_puts(" threads");
 		if (t->name[0] != '\0') {
 			unsigned	i;
 
@@ -1544,8 +1540,8 @@ static void list_tasks(void)
 	}
 
 	cons_puts("  ");
-	cons_putdec((uint64_t) acts_total);
-	cons_puts(" activations in total\r\n");
+	cons_putdec((uint64_t) total);
+	cons_puts(" threads in all the tasks\r\n");
 }
 
 static void show_processors(void)

@@ -5,32 +5,23 @@ Run: --entry 14 600 -smp 4
 Premise: #700 widen: .* [0-9]+ us, thread 0x[0-9a-f]+ being terminated
 
 diff --git a/uros/src/mach_kernel/ipc/ipc_mqueue.c b/uros/src/mach_kernel/ipc/ipc_mqueue.c
-index 97a094539..8aecc572b 100644
+index da8125e6e..23c296103 100644
 --- a/uros/src/mach_kernel/ipc/ipc_mqueue.c
 +++ b/uros/src/mach_kernel/ipc/ipc_mqueue.c
-@@ -191,6 +191,7 @@
- #include <kern/ipc_sched.h>
- #include <kern/ipc_kobject.h>
- #include <kern/misc_protos.h>
-+#include <kern/thread_act.h>	/* #700's widen: top_act->active */
- #include <ipc/ipc_mqueue.h>
- #include <ipc/ipc_thread.h>
- #include <ipc/ipc_kmsg.h>
-@@ -566,6 +567,32 @@ int	ipc_dts_smp __attribute__((section(".data"))) = 0;
+@@ -566,6 +566,31 @@ int	ipc_dts_smp __attribute__((section(".data"))) = 0;
   */
  unsigned int	ipc_dts_declined_swapped;
  
 +/*
-+ * #700's widened window, and not an ablation.  A receiver whose activation
++ * #700's widened window, and not an ablation.  A receiver that
 + * thread_terminate() has disabled comes back for its message
 + * WIDEN_700_RECEIVER_US late, so that a reply sent after the termination finds
 + * it still queued; the reply's deliverer then spins WIDEN_700_DELIVERER_US
 + * between taking it off the queue and waking it.  With the fix in, that spin
 + * runs under imq_lock, where the receiver waits for it; with the fix out, it
 + * runs after imq_unlock(), and the receiver takes the message, halts in
-+ * thread_terminate_self() and is woken out of the reaper's queue.  Only for an
-+ * activation being terminated, so that the rest of the boot runs at its own
-+ * speed.
++ * thread_terminate_self() and is woken out of the reaper's queue.  Only for a
++ * thread being terminated, so that the rest of the boot runs at its own speed.
 + */
 +#define	WIDEN_700_RECEIVER_US	20000
 +#define	WIDEN_700_DELIVERER_US	100000
@@ -38,7 +29,7 @@ index 97a094539..8aecc572b 100644
 +static void
 +widen_700(thread_t th, int us, const char *what)
 +{
-+	if (th->top_act != THR_ACT_NULL && !th->top_act->active) {
++	if (th != THREAD_NULL && !th->active) {
 +		/* said, so that a fixed arm that passes shows the window opened */
 +		printf("#700 widen: %s %d us, thread %p being terminated\n",
 +		       what, us, th);
@@ -49,7 +40,7 @@ index 97a094539..8aecc572b 100644
  mach_msg_return_t
  ipc_mqueue_deliver(
  	register ipc_port_t	port,
-@@ -725,6 +752,8 @@ ipc_mqueue_deliver(
+@@ -725,6 +750,8 @@ ipc_mqueue_deliver(
  		if (!direct)
  			splx(s);
  	}
@@ -58,7 +49,7 @@ index 97a094539..8aecc572b 100644
  	if (!direct) {
  #if	NCPUS > 1
  		/*
-@@ -980,6 +1009,8 @@ ipc_mqueue_receive(
+@@ -980,6 +1007,8 @@ ipc_mqueue_receive(
  		thread_block(continuation);
  		if (option & MACH_RCV_TIMEOUT)
  			thread_timer_cancel(self);
@@ -68,10 +59,10 @@ index 97a094539..8aecc572b 100644
                  /* Save proper wait_result in case we block */
  		save_wait_result = self->wait_result;
 diff --git a/uros/src/mach_kernel/kern/sched_prim.c b/uros/src/mach_kernel/kern/sched_prim.c
-index c3d2bd53d..18211dbed 100644
+index 02bb1ba5d..d6001f788 100644
 --- a/uros/src/mach_kernel/kern/sched_prim.c
 +++ b/uros/src/mach_kernel/kern/sched_prim.c
-@@ -660,6 +660,11 @@ thread_go(thread_t thread)
+@@ -746,6 +746,11 @@ thread_go(thread_t thread)
  	 * under thread_lock too, so the check is race-free.
  	 */
  	if ((thread->state & TH_WAIT) && thread->wait_event == NO_EVENT) {

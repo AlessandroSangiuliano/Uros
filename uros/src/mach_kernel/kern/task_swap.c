@@ -323,7 +323,6 @@ task_swappable(host_t host, task_t task, boolean_t make_swappable)
 kern_return_t
 task_swapout(task_t task)
 {
-	thread_act_t thr_act;
 	thread_t thread;
 	queue_head_t *list;
 	int s;
@@ -349,27 +348,25 @@ task_swapout(task_t task)
 	task->swap_state = TASK_SW_GOING_OUT;
 	task->swap_rss = pmap_resident_count(task->map->pmap);
 	task_swaprss_out += task->swap_rss;
-	task->swap_ast_waiting = task->thr_act_count;
+	task->swap_ast_waiting = task->thread_count;
 
 	/*
 	 * halt all threads in this task:
 	 * We don't need the thread list lock for traversal.
 	 */
-	list = &task->thr_acts;
-	thr_act = (thread_act_t) queue_first(list);
-	while (!queue_end(list, (queue_entry_t) thr_act)) {
-		thread = act_lock_thread(thr_act);
+	list = &task->threads;
+	thread = (thread_t) queue_first(list);
+	while (!queue_end(list, (queue_entry_t) thread)) {
+		thread_mutex_lock(thread);
 		s = splsched();
-		if (thread)
-			thread_lock(thread);
-		if (thr_act->swap_state != TH_SW_UNSWAPPABLE)
-			thread_ast_set(thr_act, AST_SWAPOUT);
-		if (thread)
-			thread_unlock(thread);
+		thread_lock(thread);
+		if (thread->swap_state != TH_SW_UNSWAPPABLE)
+			thread_ast_set(thread, AST_SWAPOUT);
+		thread_unlock(thread);
 		splx(s);
-		assert((thr_act->ast & AST_TERMINATE) == 0);
-		act_unlock_thread(thr_act);
-		thr_act = (thread_act_t) queue_next(&thr_act->thr_acts);
+		assert((thread->ast & AST_TERMINATE) == 0);
+		thread_mutex_unlock(thread);
+		thread = (thread_t) queue_next(&thread->task_threads);
 	}
 
 	task->swap_stamp = sched_tick;
@@ -416,9 +413,9 @@ int	task_sw_act_inactive = 0;
  *	and set the task's swap state to TASK_SW_OUT.
  */
 void
-thread_swapout_enqueue(thread_act_t thr_act)
+thread_swapout_enqueue(thread_t thread)
 {
-	task_t task = thr_act->task;
+	task_t task = thread->task;
 	task_lock(task);
 	/*
 	 * If the swap_state is not TASK_SW_GOING_OUT, then
@@ -440,17 +437,17 @@ thread_swapout_enqueue(thread_act_t thr_act)
 		task_unlock(task);
 
 	task_swapper_lock();
-	act_lock(thr_act);
-	if (! (thr_act->swap_state & TH_SW_TASK_SWAPPING)) {
+	thread_mutex_lock(thread);
+	if (! (thread->swap_state & TH_SW_TASK_SWAPPING)) {
 		/*
 		 * We lost a race with task_swapin(): don't enqueue.
 		 */
 	} else {
-		queue_enter(&swapout_thread_q, thr_act,
-			    thread_act_t, swap_queue);
+		queue_enter(&swapout_thread_q, thread,
+			    thread_t, swap_queue);
 		thread_wakeup((event_t)&swapout_thread_q);
 	}
-	act_unlock(thr_act);
+	thread_mutex_unlock(thread);
 	task_swapper_unlock();
 }
 
@@ -463,13 +460,12 @@ thread_swapout_enqueue(thread_act_t thr_act)
 void
 task_swap_swapout_thread(void)
 {
-	thread_act_t thr_act;
 	thread_t thread;
 	task_t task;
 	boolean_t r;
 	int s;
 
-	thread_swappable(current_act(), FALSE);
+	thread_swappable(current_thread(), FALSE);
 	stack_privilege(current_thread());
 
 	spllo();
@@ -478,8 +474,8 @@ task_swap_swapout_thread(void)
 		task_swapper_lock();
 		while (! queue_empty(&swapout_thread_q)) {
 
-			queue_remove_first(&swapout_thread_q, thr_act,
-					   thread_act_t, swap_queue);
+			queue_remove_first(&swapout_thread_q, thread,
+					   thread_t, swap_queue);
 			/*
 			 * If we're racing with task_swapin, we need
 			 * to make it safe for it to do remque on the
@@ -487,32 +483,32 @@ task_swap_swapout_thread(void)
 			 * Allowing this ugliness is cheaper than 
 			 * making task_swapin search the entire queue.
 			 */
-			act_lock(thr_act);
-			queue_init((queue_t) &thr_act->swap_queue);
-			act_unlock(thr_act);
+			thread_mutex_lock(thread);
+			queue_init((queue_t) &thread->swap_queue);
+			thread_mutex_unlock(thread);
 			/*
 			 * One reference until we are through with it, given
 			 * back with nothing locked (#1073).  The queue has
 			 * none of its own.
 			 */
-			act_reference(thr_act);
+			thread_reference(thread);
 			task_swapper_unlock();
 			/*
 			 * Wait for thread's RUN bit to be deasserted.
 			 */
-			thread = act_lock_thread(thr_act);
-			thread_hold(thr_act);
-			act_unlock_thread(thr_act);
+			thread_mutex_lock(thread);
+			thread_hold(thread);
+			thread_mutex_unlock(thread);
 			r = thread_stop_wait(thread);
-			(void) act_lock_thread(thr_act);
-			thread_release(thr_act);
-			act_unlock_thread(thr_act);
+			thread_mutex_lock(thread);
+			thread_release(thread);
+			thread_mutex_unlock(thread);
 			if (!r) {
-				act_deallocate(thr_act);
+				thread_deallocate(thread);
 				task_swapper_lock();
 				continue;
 			}
-			task = thr_act->task;
+			task = thread->task;
 			task_lock(task);
 			/* 
 			 * we can race with swapin, which would set the
@@ -522,17 +518,17 @@ task_swap_swapout_thread(void)
 			    (task->swap_state != TASK_SW_GOING_OUT)) {
 				task_unlock(task);
 				thread_unstop(thread);
-				act_deallocate(thr_act);
+				thread_deallocate(thread);
 				task_swapper_lock();
 				TASK_STATS_INCR(task_sw_race_in_won);
 				continue;
 			}
-			(void) act_lock_thread(thr_act);
-			if (thr_act->active == FALSE) {
-				act_unlock_thread(thr_act);
+			thread_mutex_lock(thread);
+			if (thread->active == FALSE) {
+				thread_mutex_unlock(thread);
 				task_unlock(task);
 				thread_unstop(thread);
-				act_deallocate(thr_act);
+				thread_deallocate(thread);
 				task_swapper_lock();
 				TASK_STATS_INCR(task_sw_act_inactive);
 				continue;
@@ -549,12 +545,12 @@ task_swap_swapout_thread(void)
 			 * The thread can't be swapped in any other way
 			 * because its task has been swapped.
 			 */
-			assert(thr_act->swap_state & TH_SW_TASK_SWAPPING);
+			assert(thread->swap_state & TH_SW_TASK_SWAPPING);
 			assert(!(thread->state & (TH_SWAPPED_OUT|TH_RUN)));
-			assert((thr_act->swap_state & TH_SW_STATE) == TH_SW_IN);
+			assert((thread->swap_state & TH_SW_STATE) == TH_SW_IN);
 			/* assert(thread->state & TH_HALTED); */
 			/* this also clears TH_SW_TASK_SWAPPING flag */
-			thr_act->swap_state = TH_SW_GOING_OUT;
+			thread->swap_state = TH_SW_GOING_OUT;
 			/*
 			 * Once we unlock the task, things can happen
 			 * to the thread, so make sure it's consistent
@@ -564,12 +560,12 @@ task_swap_swapout_thread(void)
 			thread_unlock(thread);
 			thread_unstop(thread);
 			splx(s);
-			act_unlock_thread(thr_act);
+			thread_mutex_unlock(thread);
 			task_unlock(task);
 
-			thread_swapout(thr_act);	/* do the work */
+			thread_swapout(thread);	/* do the work */
 
-			act_deallocate(thr_act);
+			thread_deallocate(thread);
 			task_swapper_lock();
 		}
 		assert_wait((event_t)&swapout_thread_q, FALSE);
@@ -596,8 +592,7 @@ kern_return_t
 task_swapin(task_t task, boolean_t make_unswappable)
 {
 	register queue_head_t	*list;
-	register thread_act_t	thr_act, next;
-	thread_t		thread;
+	register thread_t	thread, next;
 	int			s;
 	boolean_t		swappable = TRUE;
 
@@ -635,7 +630,7 @@ task_swapin(task_t task, boolean_t make_unswappable)
 			task->swap_state = TASK_SW_COMING_IN;
 			assert(task->swap_ast_waiting > 0 ||
 			       (task->swap_ast_waiting == 0 &&
-				task->thr_act_count == 0));
+				task->thread_count == 0));
 			assert(task->map->res_count > 0);
 			TASK_STATS_INCR(task_sw_race_going_out);
 			break;
@@ -707,25 +702,25 @@ task_swapin(task_t task, boolean_t make_unswappable)
 	 * release them, as required.  They may not have been swapped
 	 * out yet.  The task remains locked throughout.
 	 */
-	list = &task->thr_acts;
-	thr_act = (thread_act_t) queue_first(list);
-	while (!queue_end(list, (queue_entry_t) thr_act)) {
+	list = &task->threads;
+	thread = (thread_t) queue_first(list);
+	while (!queue_end(list, (queue_entry_t) thread)) {
 		boolean_t need_to_release;
-		next = (thread_act_t) queue_next(&thr_act->thr_acts);
+		next = (thread_t) queue_next(&thread->task_threads);
 		/*
 		 * Keep task_swapper_lock across thread handling
 		 * to synchronize with task_swap_swapout_thread
 		 */
 		task_swapper_lock();
-		thread = act_lock_thread(thr_act);
+		thread_mutex_lock(thread);
 		s = splsched();
-		if (thr_act->ast & AST_SWAPOUT) {
+		if (thread->ast & AST_SWAPOUT) {
 			/* thread hasn't gotten the AST yet, just clear it */
-			thread_ast_clear(thr_act, AST_SWAPOUT);
+			thread_ast_clear(thread, AST_SWAPOUT);
 			need_to_release = FALSE;
 			TASK_STATS_INCR(task_sw_before_ast);
 			splx(s);
-			act_unlock_thread(thr_act);
+			thread_mutex_unlock(thread);
 		} else {
 			/*
 			 * If AST_SWAPOUT was cleared, then thread_hold,
@@ -744,19 +739,16 @@ task_swapin(task_t task, boolean_t make_unswappable)
 			 * has made safe, and clear the flag, which is also
 			 * checked by the t_s_s_t before doing the swapout.
 			 */
-			if (thread)
-				thread_lock(thread);
-			if (thr_act->swap_state & TH_SW_TASK_SWAPPING) {
+			thread_lock(thread);
+			if (thread->swap_state & TH_SW_TASK_SWAPPING) {
 				/* 
 				 * hasn't yet been dequeued for swapout,
 				 * so clear flags and dequeue it first.
 				 */
-				thr_act->swap_state &= ~TH_SW_TASK_SWAPPING;
-				assert(thr_act->thread == THREAD_NULL || 
-				       !(thr_act->thread->state &
-					 TH_SWAPPED_OUT));
-				queue_remove(&swapout_thread_q, thr_act,
-					     thread_act_t, swap_queue);
+				thread->swap_state &= ~TH_SW_TASK_SWAPPING;
+				assert(!(thread->state & TH_SWAPPED_OUT));
+				queue_remove(&swapout_thread_q, thread,
+					     thread_t, swap_queue);
 				TASK_STATS_INCR(task_sw_before_swap);
 			} else {
 				TASK_STATS_INCR(task_sw_after_swap);
@@ -765,15 +757,14 @@ task_swapin(task_t task, boolean_t make_unswappable)
 				 * made unswappable before hitting the
 				 * AST, in which case it's still running.
 				 */
-				if (thr_act->swap_state == TH_SW_UNSWAPPABLE) {
+				if (thread->swap_state == TH_SW_UNSWAPPABLE) {
 					need_to_release = FALSE;
 					TASK_STATS_INCR(task_sw_unswappable);
 				}
 			}
-			if (thread)
-				thread_unlock(thread);
+			thread_unlock(thread);
 			splx(s);
-			act_unlock_thread(thr_act);
+			thread_mutex_unlock(thread);
 		}
 		task_swapper_unlock();
 
@@ -782,11 +773,11 @@ task_swapin(task_t task, boolean_t make_unswappable)
 		 * swapped out.
 		 */
 		if (need_to_release) {
-			act_lock_thread(thr_act);
-			thread_release(thr_act);
-			act_unlock_thread(thr_act);
+			thread_mutex_lock(thread);
+			thread_release(thread);
+			thread_mutex_unlock(thread);
 		}
-		thr_act = next;
+		thread = next;
 	}
 
 	if (task->swap_flags & TASK_SW_MAKE_UNSWAPPABLE) {
@@ -963,9 +954,7 @@ pick_outtask(void)
 	task = (task_t)queue_first(&eligible_tasks);
 	while (!queue_end(&eligible_tasks, (queue_entry_t)task)) {
 		int s;
-		register thread_act_t thr_act;
-		thread_t th;
-		
+		register thread_t th;
 
 		task_lock(task);
 	    do {
@@ -984,19 +973,17 @@ pick_outtask(void)
 			TASK_STATS_INCR(inactive_task_count);
 			break;	/* tryagain */
 		}
-		if (task->res_act_count == 0) {
+		if (task->res_thread_count == 0) {
 			TASK_STATS_INCR(empty_task_count);
 			break;	/* tryagain */
 		}
-		assert(!queue_empty(&task->thr_acts));
-		thr_act = (thread_act_t)queue_first(&task->thr_acts);
+		assert(!queue_empty(&task->threads));
+		th = (thread_t)queue_first(&task->threads);
 		active = FALSE;
-		th = act_lock_thread(thr_act);
+		thread_mutex_lock(th);
 		s = splsched();
-		if (th != THREAD_NULL)
-			thread_lock(th);
-		if ((th == THREAD_NULL) ||
-		    (th->state == TH_RUN) ||
+		thread_lock(th);
+		if ((th->state == TH_RUN) ||
 		    (th->state & TH_WAIT)) {
 			/*
 		 	 * thread is "active": either runnable 
@@ -1006,10 +993,9 @@ pick_outtask(void)
 			nactive++;
 			active = TRUE;
 		}
-		if (th != THREAD_NULL)
-			thread_unlock(th);
+		thread_unlock(th);
 		splx(s);
-		act_unlock_thread(thr_act);
+		thread_mutex_unlock(th);
 		if (active &&
 		    (task->swap_state == TASK_SW_IN) &&
 		    ((sched_tick - task->swap_stamp) > min_res_time)) {
@@ -1097,7 +1083,7 @@ task_swapper(void)
 	int local_page_free_avg;
 	extern int hz;
 
-	thread_swappable(current_act(), FALSE);
+	thread_swappable(current_thread(), FALSE);
 	stack_privilege(current_thread());
 
 	spllo();
@@ -1394,10 +1380,9 @@ void
 swapout_ast(void)
 {
 	spl_t		s;
-	thread_act_t	act;
 	thread_t	thread;
 
-	act = current_act();
+	thread = current_thread();
 
 	/*
 	 * Task is being swapped out.  First mark it as suspended
@@ -1408,20 +1393,18 @@ swapout_ast(void)
 	/*
 	 * Don't swap unswappable threads
 	 */
-	thread = act_lock_thread(act);
+	thread_mutex_lock(thread);
 	s = splsched();
-	if (thread)
-		thread_lock(thread);
-	if ((act->ast & AST_SWAPOUT) == 0) {
+	thread_lock(thread);
+	if ((thread->ast & AST_SWAPOUT) == 0) {
 		/*
 		 * Race with task_swapin. Abort swapout.
 		 */
 		task_swap_ast_aborted++;	/* not locked XXX */
-		if (thread)
-			thread_unlock(thread);
+		thread_unlock(thread);
 		splx(s);
-		act_unlock_thread(act);
-	} else if (act->swap_state == TH_SW_IN) {
+		thread_mutex_unlock(thread);
+	} else if (thread->swap_state == TH_SW_IN) {
 		/*
 		 * Mark swap_state as TH_SW_TASK_SWAPPING to avoid
 		 * race with thread swapper, which will only
@@ -1429,33 +1412,31 @@ swapout_ast(void)
 		 * This way, the thread can only be swapped by
 		 * the task swapping mechanism.
 		 */
-		act->swap_state |= TH_SW_TASK_SWAPPING;
-		/* assert(act->suspend_count == 0); XXX ? */
-		if (thread)
-			thread_unlock(thread);
-		if (act->suspend_count++ == 0)	/* inline thread_hold */
-			install_special_handler(act);
+		thread->swap_state |= TH_SW_TASK_SWAPPING;
+		/* assert(thread->suspend_count == 0); XXX ? */
+		thread_unlock(thread);
+		if (thread->suspend_count++ == 0)	/* inline thread_hold */
+			install_special_handler(thread);
 		/* self->state |= TH_HALTED; */
-		thread_ast_clear(act, AST_SWAPOUT);
+		thread_ast_clear(thread, AST_SWAPOUT);
 		/*
 		 * Initialize the swap_queue fields to allow an extra
 		 * queue_remove() in task_swapin if we lose the race
 		 * (task_swapin can be called before we complete
 		 * thread_swapout_enqueue).
 		 */
-		queue_init((queue_t) &act->swap_queue);
+		queue_init((queue_t) &thread->swap_queue);
 		splx(s);
-		act_unlock_thread(act);
+		thread_mutex_unlock(thread);
 		/* this must be called at normal interrupt level */
-		thread_swapout_enqueue(act);
+		thread_swapout_enqueue(thread);
 	} else {
 		/* thread isn't swappable; continue running */
-		assert(act->swap_state == TH_SW_UNSWAPPABLE);
-		if (thread)
-			thread_unlock(thread);
-		thread_ast_clear(act, AST_SWAPOUT);
+		assert(thread->swap_state == TH_SW_UNSWAPPABLE);
+		thread_unlock(thread);
+		thread_ast_clear(thread, AST_SWAPOUT);
 		splx(s);
-		act_unlock_thread(act);
+		thread_mutex_unlock(thread);
 	}
 }
 

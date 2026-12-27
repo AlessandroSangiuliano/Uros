@@ -40,7 +40,7 @@
 #include <kern/thread_swap.h>
 #include <kern/sched_prim.h>
 #include <kern/processor.h>
-#include <kern/thread_act.h>		/* act_deallocate */
+#include <kern/thread_act.h>		/* thread_deallocate */
 #include <kern/task.h>
 #include <kern/cpu_number.h>
 #include <kern/spl.h>
@@ -105,7 +105,7 @@ cdt_thread(void (*body)(void), processor_t where)
 
 	if (thread_create_at(kernel_task, &th, body) != KERN_SUCCESS)
 		return THREAD_NULL;
-	thread_swappable(th->top_act, FALSE);
+	thread_swappable(th, FALSE);
 
 	kernel_thread_start(th, BASEPRI_SYSTEM, where);
 	return th;

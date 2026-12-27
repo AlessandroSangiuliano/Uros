@@ -2069,7 +2069,7 @@ vm_pageout(void)
         thread->vm_privilege = TRUE;
 	vm_page_free_reserve(5);	/* XXX */
         stack_privilege(thread);
-	thread_swappable(current_act(), FALSE);
+	thread_swappable(current_thread(), FALSE);
 
 	/*
 	 * Set thread scheduling priority and policy.
@@ -2079,7 +2079,7 @@ vm_pageout(void)
         limit = (policy_limit_t) &fifo_limit;
         fifo_base.base_priority = BASEPRI_SYSTEM;
         fifo_limit.max_priority = BASEPRI_SYSTEM;
-        ret = thread_set_policy(thread->top_act, pset, POLICY_FIFO, 
+        ret = thread_set_policy(thread, pset, POLICY_FIFO, 
 				base, POLICY_TIMESHARE_BASE_COUNT, 
 				limit, POLICY_TIMESHARE_LIMIT_COUNT);
         if (ret != KERN_SUCCESS)

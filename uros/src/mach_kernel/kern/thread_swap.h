@@ -67,10 +67,10 @@
 extern void	thread_swapper_init(void);
 extern void	swapin_thread(void);
 extern void	swapout_thread(void);
-extern void	thread_doswapin(thread_act_t thr_act);
-extern void	thread_swapin(thread_act_t thr_act,
+extern void	thread_doswapin(thread_t thread);
+extern void	thread_swapin(thread_t thread,
 			      boolean_t make_unswappable);
-extern void	thread_swapout(thread_act_t thr_act);
+extern void	thread_swapout(thread_t thread);
 extern void	swapout_threads(boolean_t now);
 
 /*
@@ -84,16 +84,16 @@ extern int	maxslp;
 /* How many threads this boot swapped out and back in (#607, for -O). */
 extern unsigned int	thread_swapouts;
 extern unsigned int	thread_swapins;
-extern void	thread_swapout_enqueue(thread_act_t thr_act);
-extern void	thread_swap_disable(thread_act_t thr_act);
+extern void	thread_swapout_enqueue(thread_t thread);
+extern void	thread_swap_disable(thread_t thread);
 
 /* Calls of thread_swap_disable() that waited for the swapper (#642, for -Q). */
 extern unsigned int	thread_swap_disable_waits;
 
-extern void	thread_swappable(thread_act_t thr_act, boolean_t swappable);
+extern void	thread_swappable(thread_t thread, boolean_t swappable);
 
 #else	/* THREAD_SWAPPER */
-#define		thread_swappable(thr_act, swappable)
+#define		thread_swappable(thread, swappable)
 #endif	/* THREAD_SWAPPER */
 
 

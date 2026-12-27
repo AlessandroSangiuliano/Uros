@@ -6,15 +6,15 @@ Expect: expected texts are NOT ON THE SCREEN
 Note: 4 of 4 caught and 4 of 4 passed at c460dc21 on victus, TCG and KVM, two boots each: the fixed readback found "WRONG, a kernel stack outlived its thread" on the panel, the ablated one said it was not on the screen
 
 diff --git a/uros/src/mach_kernel/x86_64/cpu/quiet_census.c b/uros/src/mach_kernel/x86_64/cpu/quiet_census.c
-index c798e959..1c88a52a 100644
+index a0613a7e1..885256f51 100644
 --- a/uros/src/mach_kernel/x86_64/cpu/quiet_census.c
 +++ b/uros/src/mach_kernel/x86_64/cpu/quiet_census.c
-@@ -684,7 +684,7 @@ quiet_stacks_so_far(int periodic)
+@@ -769,7 +769,7 @@ quiet_stacks_so_far(int periodic)
  	held = taken - given_back;
- 	held = (uint64_t) shuttles + 1;	/* the widen: a verdict to draw */
+ 	held = (uint64_t) threads + 1;	/* the widen: a verdict to draw */
  
--	printf_log_only_if(periodic && held <= (uint64_t) shuttles,
+-	printf_log_only_if(periodic && held <= (uint64_t) threads,
 +	printf_log_only_if(periodic,
  	       "quiet_census: kernel stacks taken %llu, given back %llu, so "
- 	       "%llu held, by %d thread shuttles and %d threads alive%s "
+ 	       "%llu held, by %d threads, %d of them in the default set%s "
  	       "(#749)\n",

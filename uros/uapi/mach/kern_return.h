@@ -335,7 +335,8 @@
 		 */
 
 #define	KERN_NO_THREAD			46
-		/* Empty thread activation (No thread linked to it)
+		/* Empty thread activation (No thread linked to it).  Not
+		 * answered any more: a thread is one object (#1073).
 		 */
 
 #define	KERN_NODE_DOWN			47

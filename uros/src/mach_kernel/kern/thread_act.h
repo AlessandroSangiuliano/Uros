@@ -84,7 +84,8 @@
  *
  *      File:   thread_act.h
  *
- *      thread activation definitions
+ *      thread control: how a thread is stopped, resumed and ended, and its
+ *      return handlers
  */
 #ifndef	_KERN_THREAD_ACT_H_
 #define _KERN_THREAD_ACT_H_
@@ -111,8 +112,8 @@
 extern unsigned int watchacts;	/* debug printf trigger */
 #define WA_SCHED	0x001	/* kern/sched_prim.c	*/
 #define WA_THR		0x002	/* kern/thread.c	*/
-#define WA_ACT_LNK	0x004	/* kern/thread_act.c act mgmt	*/
-#define WA_ACT_HDLR	0x008	/* kern/thread_act.c act hldrs	*/
+#define WA_ACT_LNK	0x004	/* kern/thread_act.c setup	*/
+#define WA_ACT_HDLR	0x008	/* kern/thread_act.c rtn hdlrs	*/
 #define WA_TASK		0x010	/* kern/task.c		*/
 #define WA_BOOT		0x020	/* bootstrap,startup.c	*/
 #define WA_PCB		0x040	/* machine/pcb.c	*/
@@ -123,235 +124,50 @@ extern unsigned int watchacts;	/* debug printf trigger */
 #define WA_ALL		(~0)
 #endif	/* MACH_ASSERT */
 
-/* Here is a description of the states a thread_activation may be in.
- *
- * An activation always has a valid task pointer, and it is always constant.
- * The activation is only linked onto the task's activation list until
- * the activation is terminated.
- *
- * An activation is a part of its thread: it is inside it (struct
- * thread_shuttle's top_act), made with it by thread_create_in() and freed
- * with it, and a reference to the one is a reference to the other (#1073).
- * It was an object of its own, with a count, a lock and a zone of its own,
- * so that a thread could leave it for another.
- *
- * An activation is active until thread_terminate is called on it;
- * then it is inactive, waiting for all references to be dropped.
- * Future control operations on the terminated activation will fail.
- *
- * An activation is suspended when suspend_count > 0.
- *
- * Locking note:  access to data relevant to scheduling state (user_stop_count,
- * suspend_count, handlers, special_handler) is controlled by the activation's
- * mutex, `lock' below, which is the thread's only one (#1073) and covers the
- * activation's ports as well.  To change these data the thread's thread_lock()
- * must be held too, and splsched().
- */
-
 typedef struct ReturnHandler {
 	struct ReturnHandler *next;
 	void (*handler)(struct ReturnHandler *rh,
-				struct thread_activation *thr_act);
+				struct thread *thread);
 } ReturnHandler;
-
-typedef struct thread_activation {
-
-	/*** task linkage ***/
-
-	/* Links for task's circular list of activations.  The activation
-	 * is only on the task's activation list while active.  Must be
-	 * first.
-	 */
-	queue_chain_t	thr_acts;
-
-	/* Indicators for whether this activation is in the midst of
-	 * resuming or has already been resumed in a kernel-loaded
-	 * task -- these flags are basically for quick access to
-	 * this information.
-	 */
-	boolean_t	kernel_loaded;	/* running in kernel-loaded task */
-	boolean_t	kernel_loading;	/* about to run kernel-loaded */
-
-	/*** Machine-dependent state ***/
-	struct MachineThrAct	mact;
-
-	/*** Consistency ***/
-	decl_mutex_data(,lock)
-
-	/* Reference to the task this activation is in.
-	 * Constant for the life of the activation
-	 */
-	struct task	*task;
-	vm_map_t	map;		/* cached current map */
-
-	/*** Thread linkage ***/
-	/* The thread this activation is a part of: written as the thread is
-	 * made, and the same until it is freed.
-	 */
-	struct thread_shuttle	*thread;
-
-	/*** Control information ***/
-
-	/* Number of outstanding suspensions on this activation.  */
-	int		suspend_count;
-
-	/* User-visible scheduling state */
-	int		user_stop_count;	/* outstanding stops */
-
-	/*
-	 * #603: page faults from ring 3 this activation had resolved, and that
-	 * count when thread_suspend() last set its stop.  The stop path says
-	 * how many it took between the asking and the stopping, which is the
-	 * stop's own latency: a count taken from user space also holds the time
-	 * before the asking, when the thread is entitled to run.
-	 */
-	unsigned int	user_faults;
-	unsigned int	stop_asked_at;
-	boolean_t	stop_asked;
-
-#if	WAKER_TRACK
-	/*
-	 * #925: who last put the special handler on this activation, and who
-	 * last asked it to stop.  apc_from is install_special_handler()'s
-	 * caller, hold_from thread_hold()'s when the handler came that way,
-	 * apc_by and stop_asked_by the thread that called, and the ticks are
-	 * sched_tick then.  An AST_APC or a stop_asked found on a thread that
-	 * nothing in its own task meant to stop says here where it came from.
-	 * Nothing reads these but scripts/x86_64-walk-threads.py.
-	 */
-	void		*apc_from;
-	void		*hold_from;
-	thread_t	apc_by;
-	unsigned int	apc_tick;
-	thread_t	stop_asked_by;
-	unsigned int	stop_asked_tick;
-#endif	/* WAKER_TRACK */
-
-	/* ast is needed - see ast.h */
-	int		ast;
-
-#if	THREAD_SWAPPER
-	/* task swapper */
-      	int		swap_state;	/* swap state (or unswappable flag)*/
-	queue_chain_t	swap_queue;	/* links on swap queues */
-#if	MACH_ASSERT
-	boolean_t	kernel_stack_swapped_in;
-					/* debug for thread swapping */
-#endif	/* MACH_ASSERT */
-#endif	/* THREAD_SWAPPER */
-
-	/* This is normally true, but is set to false when the
-	 * activation is terminated.
-	 */
-	int		active;
-
-	/* Chain of return handlers to be called before the thread is
-	 * allowed to return to this invocation
-	 */
-	ReturnHandler	*handlers;
-
-	/* A special ReturnHandler attached to the above chain to
-	 * handle suspension and such
-	 */
-	ReturnHandler	special_handler;
-
-	/* Special ports attached to this activation */
-	struct ipc_port *ith_self;	/* not a right, doesn't hold ref */
-	struct ipc_port *ith_sself;	/* a send right */
-	struct exception_action exc_actions[EXC_TYPES_COUNT];
-
-	/* A list of ulocks (a lock set element) currently held by the thread
-	 */
-	queue_head_t	held_ulocks;
-
-	/*
-	 * User-space address to zero atomically when this activation
-	 * terminates — the kernel half of Linux CLONE_CHILD_CLEARTID, used
-	 * by libposix-uros pthread support to wake a joiner waiting on
-	 * __thread_list_lock without leaving a race window.  Set via
-	 * urmach_thread_set_cleartid (trap 50); 0 means "no cleartid".
-	 */
-	vm_offset_t	cleartid_addr;
-
-
-#if	MACH_PROF
-	/* Profiling data structures */
-	boolean_t	act_profiled;	/* is activation being profiled? */
-	boolean_t	act_profiled_own;
-					/* is activation being profiled 
-					 * on its own ? */
-	struct prof_data *profil_buffer;/* prof struct if either is so */
-#endif	/* MACH_PROF */
-
-} Thread_Activation;
-
-#define THR_ACT_NULL ((thread_act_t)0)
 
 /* Exported to world */
 
-extern kern_return_t	act_get_state(thread_act_t, int, thread_state_t,
+extern kern_return_t	act_get_state(thread_t, int, thread_state_t,
 				mach_msg_type_number_t *);
-extern kern_return_t	act_set_state(thread_act_t, int, thread_state_t,
+extern kern_return_t	act_set_state(thread_t, int, thread_state_t,
 				mach_msg_type_number_t);
-extern kern_return_t	act_disable_task_locked(thread_act_t);
-extern kern_return_t	thread_abort(thread_act_t);
-extern kern_return_t	thread_abort_safely(thread_act_t);
-extern void		thread_release(thread_act_t);
-extern kern_return_t	thread_resume(thread_act_t);
-extern kern_return_t	thread_suspend(thread_act_t);
-extern kern_return_t	thread_terminate(thread_act_t);
+extern kern_return_t	act_disable_task_locked(thread_t);
+extern kern_return_t	thread_abort(thread_t);
+extern kern_return_t	thread_abort_safely(thread_t);
+extern void		thread_release(thread_t);
+extern kern_return_t	thread_resume(thread_t);
+extern kern_return_t	thread_suspend(thread_t);
+extern kern_return_t	thread_terminate(thread_t);
 
 /* Following are exported only to mach_host code */
-extern kern_return_t	thread_dowait(thread_act_t, boolean_t);
-extern void		thread_hold(thread_act_t);
+extern kern_return_t	thread_dowait(thread_t, boolean_t);
+extern void		thread_hold(thread_t);
 
-#define	act_lock_init(thr_act)	mutex_init(&(thr_act)->lock, ETAP_THREAD_ACT)
-#define	act_lock(thr_act)	mutex_lock(&(thr_act)->lock)
-#define	act_lock_try(thr_act)	mutex_try(&(thr_act)->lock)
-#define	act_unlock(thr_act)	mutex_unlock(&(thr_act)->lock)
-
-/*
- * A reference to an activation is one to its thread, whose count is the only
- * one (kern/thread.c, "A thread's references").  MIG's stubs hand both a null
- * activation, for a port that names none.
- */
-extern void		thread_reference(struct thread_shuttle *);
-extern void		thread_deallocate(struct thread_shuttle *);
-
-static __inline__ void
-act_reference(thread_act_t thr_act)
-{
-	if (thr_act != THR_ACT_NULL)
-		thread_reference(thr_act->thread);
-}
-
-static __inline__ void
-act_deallocate(thread_act_t thr_act)
-{
-	if (thr_act != THR_ACT_NULL)
-		thread_deallocate(thr_act->thread);
-}
-
-extern kern_return_t	thread_get_special_port(thread_act_t, int,
+extern kern_return_t	thread_get_special_port(thread_t, int,
 					ipc_port_t *);
-extern kern_return_t	thread_set_special_port(thread_act_t, int,
+extern kern_return_t	thread_set_special_port(thread_t, int,
 					ipc_port_t);
-extern void		install_special_handler(thread_act_t);
+extern void		install_special_handler(thread_t);
 extern void		act_execute_returnhandlers(void);
-extern void		act_setup(thread_act_t, struct task *);
-extern void		act_teardown(thread_act_t);
+extern void		act_setup(thread_t, struct task *);
+extern void		act_teardown(thread_t);
 
 /* machine-dependent functions */
 extern void		act_machine_init(void);
-extern kern_return_t	act_machine_create(struct task *, thread_act_t);
-extern void		act_machine_destroy(thread_act_t);
-extern kern_return_t	act_machine_set_state(thread_act_t,
+extern kern_return_t	act_machine_create(struct task *, thread_t);
+extern void		act_machine_destroy(thread_t);
+extern kern_return_t	act_machine_set_state(thread_t,
 					thread_flavor_t, thread_state_t,
 					mach_msg_type_number_t );
-extern kern_return_t	act_machine_get_state(thread_act_t,
+extern kern_return_t	act_machine_get_state(thread_t,
 					thread_flavor_t, thread_state_t,
 					mach_msg_type_number_t *);
-extern void		act_machine_switch_pcb(thread_act_t);
-extern int		dump_act(thread_act_t);	/* debugging */
+extern void		act_machine_switch_pcb(thread_t);
+extern int		dump_act(thread_t);	/* debugging */
 
 #endif /* _KERN_THREAD_ACT_H_ */

@@ -2305,7 +2305,7 @@ net_thread(void)
 	sleep_first = FALSE;
 #endif	/* NSCE > 0 */
 #endif	/* AT386 */
-	thread_swappable(current_act(), FALSE);
+	thread_swappable(current_thread(), FALSE);
 
 	/*
 	 *	We should be very high priority.

@@ -5,22 +5,22 @@ Run: --entry 14 600 -smp 4
 Expect: act_test: \[9\] [0-9]+ refused thread_create_running calls: .* still held
 
 diff --git a/uros/src/mach_kernel/kern/thread.c b/uros/src/mach_kernel/kern/thread.c
-index 886daff89..f6ac6d1f1 100644
+index 0c2614106..2f2cf5c5c 100644
 --- a/uros/src/mach_kernel/kern/thread.c
 +++ b/uros/src/mach_kernel/kern/thread.c
-@@ -1609,7 +1609,6 @@ thread_create_running_port(
-         ret = act_set_state(act, flavor, new_state, new_state_count);
+@@ -1520,7 +1520,6 @@ thread_create_running_port(
+         ret = act_set_state(thread, flavor, new_state, new_state_count);
          if (ret != KERN_SUCCESS) {
-                 (void) thread_terminate(act);
--                act_deallocate(act);
+                 (void) thread_terminate(thread);
+-                thread_deallocate(thread);
                  return(ret);
          }
  
-@@ -1631,7 +1630,6 @@ thread_create_running_port(
+@@ -1542,7 +1541,6 @@ thread_create_running_port(
          if (ret != KERN_SUCCESS) {
                  ipc_port_release_send(port);
-                 (void) thread_terminate(act);
--                act_deallocate(act);
+                 (void) thread_terminate(thread);
+-                thread_deallocate(thread);
                  return(ret);
          }
  

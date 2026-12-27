@@ -111,7 +111,7 @@ diff --git a/uros/src/mach_kernel/x86_64/cpu/halt_test.c b/uros/src/mach_kernel/
 +		if (third != PROCESSOR_NULL &&
 +		    thread_create_at(kernel_task, &cth, dp_chatter_body) ==
 +		    KERN_SUCCESS) {
-+			thread_swappable(cth->top_act, FALSE);
++			thread_swappable(cth, FALSE);
 +			kernel_thread_start(cth, BASEPRI_SYSTEM, third);
 +			for (spins = 0; spins < CPU_SPIN_BUDGET &&
 +			     !dp_chatter_running; spins++)

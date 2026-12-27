@@ -217,22 +217,22 @@ MACRO_BEGIN							\
 		{ astoff(mycpu); }				\
 MACRO_END
 
-#define ast_propagate(act, mycpu)    ast_on((mycpu), (act)->ast)
+#define ast_propagate(thread, mycpu)    ast_on((mycpu), (thread)->ast)
 
-#define ast_context(act, mycpu)						\
+#define ast_context(thread, mycpu)					\
 MACRO_BEGIN								\
 	assert(mycpu == cpu_number());					\
 	if ((need_ast[mycpu] =						\
-	     (need_ast[mycpu] &~ AST_PER_THREAD) | (act)->ast)		\
+	     (need_ast[mycpu] &~ AST_PER_THREAD) | (thread)->ast)	\
 					!= AST_NONE)			\
 		{ aston(mycpu);	}					\
 	else								\
 		{ astoff(mycpu); }					\
 MACRO_END
 
-#define thread_ast_set(act, reason)          (act)->ast |= (reason)
-#define thread_ast_clear(act, reason)        (act)->ast &= ~(reason)
-#define thread_ast_clear_all(act)            (act)->ast = AST_NONE
+#define thread_ast_set(thread, reason)       (thread)->ast |= (reason)
+#define thread_ast_clear(thread, reason)     (thread)->ast &= ~(reason)
+#define thread_ast_clear_all(thread)         (thread)->ast = AST_NONE
 
 /*
  *      NOTE: if thread is the current thread, thread_ast_set should

@@ -996,25 +996,19 @@ etap_probe(
 
 kern_return_t
 etap_trace_thread(
-	thread_act_t	thr_act,
+	thread_t	thread,
 	boolean_t	trace_status)
 {
 #if	ETAP_EVENT_MONITOR
 
-	thread_t	thread;
 	boolean_t	old_status;
 	etap_data_t	probe_data;
 	spl_t		s;
 
-	if (thr_act == THR_ACT_NULL)
+	if (thread == THREAD_NULL)
 		return (KERN_INVALID_ARGUMENT);
 
-	thread = act_lock_thread(thr_act);
-
-	if (thread == THREAD_NULL) {
-		act_unlock_thread(thr_act);
-		return (KERN_INVALID_ARGUMENT);
-	}
+	thread_mutex_lock(thread);
 
 	s = splsched();
 	thread_lock(thread);
@@ -1022,14 +1016,14 @@ etap_trace_thread(
 	old_status = thread->etap_trace;
 	thread->etap_trace = trace_status;
 
-	ETAP_DATA_LOAD(probe_data[0],thr_act->task);
-	ETAP_DATA_LOAD(probe_data[1],thr_act);
+	ETAP_DATA_LOAD(probe_data[0],thread->task);
+	ETAP_DATA_LOAD(probe_data[1],thread);
 	ETAP_DATA_LOAD(probe_data[2],thread->priority);
 
 	thread_unlock(thread);
 	splx(s);
 
-	act_unlock_thread(thr_act);
+	thread_mutex_unlock(thread);
 
 	/*
 	 *  Thread creation (ETAP_P_THREAD_LIFE: BEGIN) is ONLY recorded

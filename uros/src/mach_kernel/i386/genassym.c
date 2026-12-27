@@ -190,7 +190,6 @@ main(
 #endif	/* MACH_LDEBUG */
 	DECLARE("TH_RECOVER",		offsetof(thread_t, recover));
 	DECLARE("TH_CONTINUATION",	offsetof(thread_t, continuation));
-	DECLARE("TH_TOP_ACT",		offsetof(thread_t, top_act));
 	DECLARE("TH_KERNEL_STACK",	offsetof(thread_t, kernel_stack));
 
 	DECLARE("TASK_EMUL", 		offsetof(task_t, eml_dispatch));
@@ -198,15 +197,14 @@ main(
 		offsetof(task_t, exc_actions[EXC_MACH_SYSCALL].port));
 
 	/* These fields are being added on demand */
-	DECLARE("ACT_MACH_EXC_PORT",
-		offsetof(thread_act_t, exc_actions[EXC_MACH_SYSCALL].port));
+	DECLARE("TH_MACH_EXC_PORT",
+		offsetof(thread_t, exc_actions[EXC_MACH_SYSCALL].port));
 
-        DECLARE("ACT_THREAD",	offsetof(thread_act_t, thread));
-	DECLARE("ACT_TASK",	offsetof(thread_act_t, task));
-	DECLARE("ACT_PCB",	offsetof(thread_act_t, mact.pcb));
-	DECLARE("ACT_KLOADED",	offsetof(thread_act_t, kernel_loaded));
-	DECLARE("ACT_KLOADING",	offsetof(thread_act_t, kernel_loading));
-	DECLARE("ACT_MAP",	offsetof(thread_act_t, map));
+	DECLARE("TH_TASK",	offsetof(thread_t, task));
+	DECLARE("TH_PCB",	offsetof(thread_t, mact.pcb));
+	DECLARE("TH_KLOADED",	offsetof(thread_t, kernel_loaded));
+	DECLARE("TH_KLOADING",	offsetof(thread_t, kernel_loading));
+	DECLARE("TH_MAP",	offsetof(thread_t, map));
 
 	DECLARE("MAP_PMAP",	offsetof(vm_map_t, pmap));
 

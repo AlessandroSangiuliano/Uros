@@ -45,7 +45,7 @@
  * is the interrupt.  The machine-independent scheduler asks for this when it
  * has queued something for a processor that is running, and what it wants is
  * for that processor to reach a point where it checks.  The handler runs
- * ast_check() (#603), which copies the running activation's ASTs into the
+ * ast_check() (#603), which copies the running thread's ASTs into the
  * processor's word and asks for a switch when one is due, and the return
  * from it is where those are acted on.
  *

@@ -182,7 +182,7 @@ struct processor {
 #endif	/* NCPUS > 1*/
 	queue_chain_t	processor_queue; /* idle/assign/shutdown queue link */
 	int		state;		/* See below */
-	struct thread_shuttle
+	struct thread
 			*next_thread,	/* next thread to run if dispatched */
 			*idle_thread;	/* this processor's idle thread. */
 	int		quantum;	/* quantum for current thread */

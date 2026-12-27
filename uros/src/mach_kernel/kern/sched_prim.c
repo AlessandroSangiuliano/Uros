@@ -996,8 +996,8 @@ __assert_wait(
 	 * preempts in kernel mode an AST there finds a thread that has already
 	 * declared a wait: thread_block_reason() puts it to sleep holding the
 	 * lock, and every later taker waits for ever.  Caught twice in the
-	 * debugger, both times two threads on one activation -- one asleep on
-	 * its lock, the other suspended inside special_handler().
+	 * debugger, both times two threads over the mutex of one of them -- one
+	 * asleep on it, its owner suspended inside special_handler().
 	 *
 	 * 🔑 Raised HERE and not at the 67 callers.  Every existing
 	 * assert_wait/unlock/block sequence becomes safe without being touched,
@@ -1161,7 +1161,7 @@ wake_unlock_two(
  *
  * 	Return FALSE if interrupted.
  *
- * NOTE: thread_hold/thread_suspend should be called on the activation
+ * NOTE: thread_hold/thread_suspend should be called on the thread
  *	before calling thread_stop.  TH_SUSP is only recognized when
  *	a thread blocks and only prevents clear_wait/thread_wakeup
  *	from restarting an interruptible wait.  The wake_active flag is
@@ -1240,7 +1240,7 @@ thread_unstop( thread_t thread )
 			thread->state |= TH_RUN;
 #if	THREAD_SWAPPER
 			if (thread->state & TH_SWAPPED_OUT)
-				thread_swapin(thread->top_act, FALSE);
+				thread_swapin(thread, FALSE);
 			else
 #endif	/* THREAD_SWAPPER */
 				thread_setrun(thread, TRUE, TAIL_Q);
@@ -1348,7 +1348,7 @@ wake_dequeued(
 			thread->at_safe_point = NOT_AT_SAFE_POINT;
 #if	THREAD_SWAPPER
 		if (thread->state & TH_SWAPPED_OUT)
-			thread_swapin(thread->top_act, FALSE);
+			thread_swapin(thread, FALSE);
 		else
 #endif	/* THREAD_SWAPPER */
 			thread_setrun(thread, TRUE, TAIL_Q);
@@ -3353,8 +3353,8 @@ thread_setrun(
 			    TRUE
 #endif	/* MACH_HOST */
 			    ) {
-				boolean_t	same = self->top_act->task ==
-						       th->top_act->task;
+				boolean_t	same = self->task ==
+						       th->task;
 
 				if (same ||
 				    sched_rpc_handoff == SCHED_RPC_HANDOFF_ANY_TASK) {
@@ -4331,7 +4331,7 @@ idle_thread(void)
 	spl_t			s;
 
 	stack_privilege(self);
-	thread_swappable(current_act(), FALSE);
+	thread_swappable(current_thread(), FALSE);
 
 	s = splsched();
 	self->priority = IDLEPRI;
@@ -4369,7 +4369,7 @@ void
 sched_thread(void)
 {
     sched_thread_id = current_thread();
-    thread_swappable(current_act(), FALSE);
+    thread_swappable(current_thread(), FALSE);
 
     /*
      * #486: arm the simple-lock census here rather than in the boot path.  By

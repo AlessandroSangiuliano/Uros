@@ -7,7 +7,7 @@ Expect: name\(s\) left behind after creations whose name could not be copied out
 diff --git a/uros/src/mach_kernel/kern/ipc_mig.c b/uros/src/mach_kernel/kern/ipc_mig.c
 --- a/uros/src/mach_kernel/kern/ipc_mig.c
 +++ b/uros/src/mach_kernel/kern/ipc_mig.c
-@@ -1407,55 +1407,50 @@ syscall_task_create(
+@@ -1403,55 +1403,50 @@ syscall_task_create(
  		/*
  		 * 🔴 convert_task_to_port() CONSUMES THE CREATOR'S REFERENCE,
  		 * WHATEVER IT ANSWERS, and leaves the task only the one it holds
@@ -63,7 +63,7 @@ diff --git a/uros/src/mach_kernel/kern/ipc_mig.c b/uros/src/mach_kernel/kern/ipc
  	mach_port_t 	name;
  	kern_return_t	result;
  
-@@ -1468,55 +1463,50 @@ syscall_kernel_task_create(
+@@ -1464,55 +1459,50 @@ syscall_kernel_task_create(
  	 * the RPC's convert_port_to_host_priv() does; kernel_task_create()
  	 * refuses with KERN_NO_ACCESS when it is HOST_NULL, so the trap and the
  	 * RPC are gated alike (and x86-64 refuses regardless, #453).
@@ -119,7 +119,7 @@ diff --git a/uros/src/mach_kernel/kern/ipc_mig.c b/uros/src/mach_kernel/kern/ipc
  
  	result = task_terminate(t);
  	task_deallocate(t);
-@@ -1568,54 +1558,50 @@ syscall_thread_create_running(
+@@ -1564,54 +1554,50 @@ syscall_thread_create_running(
  	if (copyin((const char *)new_state, (char *)t_state,
  					new_state_count*sizeof(natural_t))) {
  		task_deallocate(task);
@@ -129,14 +129,14 @@ diff --git a/uros/src/mach_kernel/kern/ipc_mig.c b/uros/src/mach_kernel/kern/ipc
  	/*
  	 * 🔴 THE RIGHT WAS MADE BEFORE THE THREAD RAN (#936): the thread may
  	 * have run to its end by now, and the right is then a dead name for the
- 	 * caller, never a refusal.  thr_act is a reference of our own, for the
+ 	 * caller, never a refusal.  `thread' has a reference of ours, for the
  	 * refusal below: by then the thread may have ended and taken every
  	 * other reference with it, and thread_terminate() would run on freed
  	 * memory -- the panic("thread_swapin") of a campaign boot (#919).  It
  	 * goes at the end.
  	 */
  	result = thread_create_running_port(task, flavor, t_state,
- 					    new_state_count, &thr_act, &port);
+ 					    new_state_count, &thread, &port);
  	if (result == KERN_SUCCESS) {
  		/* always returns a name, even for non-success codes */
  		(void) ipc_kmsg_copyout_object(current_space(),
@@ -149,10 +149,10 @@ diff --git a/uros/src/mach_kernel/kern/ipc_mig.c b/uros/src/mach_kernel/kern/ipc
 -			 * cannot release it; take the right back out of its
 -			 * space before terminating. */
 -			(void) mach_port_deallocate(current_space(), name);
- 			(void) thread_terminate(thr_act);
+ 			(void) thread_terminate(thread);
  			result = KERN_INVALID_ADDRESS;
  		}
- 		act_deallocate(thr_act);
+ 		thread_deallocate(thread);
          }
          task_deallocate(task);
  
@@ -174,18 +174,18 @@ diff --git a/uros/src/mach_kernel/kern/ipc_mig.c b/uros/src/mach_kernel/kern/ipc
  		return MACH_SEND_INTERRUPTED;
  
  	if (MACH_PORT_VALID(port_name)) {
-@@ -1956,55 +1942,50 @@ syscall_thread_create(
+@@ -1952,55 +1938,50 @@ syscall_thread_create(
  	t = port_name_to_task(parent_task);
  	if (t == TASK_NULL)
  		return MACH_SEND_INTERRUPTED;
  
  	result = thread_create(t, &c);
  	if (result == KERN_SUCCESS) {
- 		/* Ours, for the refusals: convert_act_to_port() consumes the
+ 		/* Ours, for the refusals: convert_thread_to_port() consumes the
  		 * creator's reference, as in syscall_thread_create_running(),
- 		 * and a task that dies frees the activation under them. */
- 		act_reference(c);
- 		port = (ipc_port_t) convert_act_to_port(c);
+ 		 * and a task that dies frees the thread under them. */
+ 		thread_reference(c);
+ 		port = (ipc_port_t) convert_thread_to_port(c);
  		if (port == IP_NULL) {
  			/* #662: no self-port -- the caller would be told
  			 * MACH_PORT_NULL and the thread would be left with a right
@@ -209,7 +209,7 @@ diff --git a/uros/src/mach_kernel/kern/ipc_mig.c b/uros/src/mach_kernel/kern/ipc
  				result = KERN_INVALID_ADDRESS;
  			}
  		}
- 		act_deallocate(c);
+ 		thread_deallocate(c);
  	}
  	task_deallocate(t);
  
@@ -220,13 +220,13 @@ diff --git a/uros/src/mach_kernel/kern/ipc_mig.c b/uros/src/mach_kernel/kern/ipc
  syscall_thread_terminate(
  	mach_port_t	thread)
  {
- 	thread_act_t	act;
+ 	thread_t	th;
  	kern_return_t	result;
  
- 	act = port_name_to_act(thread);
- 	if (act == THR_ACT_NULL)
+ 	th = port_name_to_thread(thread);
+ 	if (th == THREAD_NULL)
  		return MACH_SEND_INTERRUPTED;
  
- 	result = thread_terminate(act);
- 	act_deallocate(act);
+ 	result = thread_terminate(th);
+ 	thread_deallocate(th);
  

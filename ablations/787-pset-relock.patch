@@ -1,28 +1,27 @@
 Kind: ablation
 Issue: #787
-Takes out: the _locked variants in processor_set_policy_disable() and processor_set_limit() -- each walks the set's threads holding thread_lock_act(thread) and calls thread_policy() and thread_max_priority(), which take act_lock_thread() again, the mutex already held. Since d73bfb33 (#414) a mutex knows the thread that holds it, in every kernel, and the second take panics -- "mutex_lock: thread ... asks for mutex ..., which it took at ... and holds" -- with the backtrace going through thread_max_priority() under processor_set_limit(), the first call. Before, the driver slept for good holding the worker's activation lock and the set's lock, and pset_test's watcher said the first call did not come back: that Expect stays beside the backtrace's (#985).
+Takes out: the _locked variants in processor_set_policy_disable() and processor_set_limit() -- each walks the set's threads holding each one's mutex and calls thread_policy() and thread_max_priority(), which take it again. Since d73bfb33 (#414) a mutex knows the thread that holds it, in every kernel, and the second take panics -- "mutex_lock: thread ... asks for mutex ..., which it took at ... and holds" -- with the backtrace going through thread_max_priority() under processor_set_limit(), the first call. Before, the driver slept for good holding the worker's mutex and the set's lock, and pset_test's watcher said the first call did not come back: that Expect stays beside the backtrace's (#985).
 Accel: tcg,kvm
 Run: --entry 60 300 -smp 4
 Expect: pset_test: WRONG .* did not come back
 Expect: <processor_set_(limit|policy_disable)\+0x[0-9a-f]+>
 
 diff --git a/uros/src/mach_kernel/kern/processor.c b/uros/src/mach_kernel/kern/processor.c
-index 95e3824a..dc725e05 100644
+index f190d9bd5..a4c646421 100644
 --- a/uros/src/mach_kernel/kern/processor.c
 +++ b/uros/src/mach_kernel/kern/processor.c
-@@ -1379,24 +1379,18 @@ processor_set_policy_disable(
+@@ -1436,23 +1436,18 @@ processor_set_policy_disable(
+ 
  	    if (change_threads) {
  		register queue_head_t		*list;
- 		register thread_t		thread;
 +		policy_base_t			base;
 +		policy_timeshare_base_data_t	ts_data;
  
 -		/*
--		 * #787: under thread_lock_act(), the work of a policy change
--		 * and nothing that takes the activation's lock again.
--		 * thread_policy() did, act_lock_thread() on the mutex held
--		 * here, and the caller slept for good holding it and the
--		 * set's lock.  thread_policy_common() takes the thread's lock
+-		 * #787: under the thread's mutex, the work of a policy change
+-		 * and nothing that takes that mutex again.  thread_policy()
+-		 * did, and the caller slept for good holding it and the
+-		 * set's lock.  thread_policy_common() takes thread_lock()
 -		 * alone, and keeps the base priority -- thread_policy() was
 -		 * asked for a base of 0, the highest, which it refuses above
 -		 * the thread's limit, so no thread would have been moved.
@@ -32,30 +31,30 @@ index 95e3824a..dc725e05 100644
  		list = &pset->threads;
  		thread = (thread_t) queue_first(list);
  		while (!queue_end(list, (queue_entry_t) thread)) {
- 		    thr_act = thread_lock_act(thread);
- 		    if (thr_act && thread->policy == policy)
+ 		    thread_mutex_lock(thread);
+ 		    if (thread->policy == policy)
 -			(void) thread_policy_common(thread, POLICY_TIMESHARE,
 -						    0, pset);
-+			thread_policy(thr_act, POLICY_TIMESHARE, base, 
++			thread_policy(thread, POLICY_TIMESHARE, base, 
 +			              POLICY_TIMESHARE_BASE_COUNT, FALSE);
- 		    thread_unlock_act(thread);
+ 		    thread_mutex_unlock(thread);
  		    thread = (thread_t) queue_next(&thread->pset_threads);
  		}
-@@ -1822,15 +1816,9 @@ processor_set_limit(
+@@ -1873,15 +1868,9 @@ processor_set_limit(
              	list = &pset->threads;
              	thread = (thread_t) queue_first(list);
              	while (!queue_end(list, (queue_entry_t) thread)) {
 -			/*
 -			 * #787: the _locked variant, as
--			 * processor_set_max_priority() has -- the activation's
--			 * lock is held here, and thread_max_priority() took it
+-			 * processor_set_max_priority() has -- the thread's
+-			 * mutex is held here, and thread_max_priority() took it
 -			 * again and slept for good.
 -			 */
- 			thr_act = thread_lock_act(thread);
--			if (thr_act && thread->policy == policy)
+ 			thread_mutex_lock(thread);
+-			if (thread->policy == policy)
 -                        	thread_max_priority_locked(thread, pset, max);
-+			if (thr_act && thread->policy == policy) 
-+                        	thread_max_priority(thr_act, pset, max);
- 			thread_unlock_act(thread);
++			if (thread->policy == policy) 
++                      	thread_max_priority(thread, pset, max);
+ 			thread_mutex_unlock(thread);
                  	thread = (thread_t) queue_next(&thread->pset_threads);
              	}

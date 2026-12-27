@@ -527,11 +527,10 @@ struct db_command db_show_all_cmds[] = {
 #if	USLOCK_DEBUG
 	{ "slocks",	(db_func) db_show_all_slocks,		0,	0 },
 #endif	/* USLOCK_DEBUG */
+	{ "threads",	db_show_all_acts,			0,	0 },
 	{ "acts",	db_show_all_acts,			0,	0 },
 	{ "spaces",	db_show_all_spaces, 			0,	0 },
 	{ "tasks",	db_show_all_acts,			0,	0 },
-	/* temporary alias for sanity preservation */
-	{ "threads",	db_show_all_acts,			0,	0 },
 	{ "zones",	db_show_all_zones,			0,	0 },
 	{ "vmtask",	db_show_all_task_vm,			0,	0 },
 	{ (char *)0 }
@@ -550,7 +549,6 @@ struct db_command db_show_cmds[] = {
 	{ "watches",	(db_func) db_listwatch_cmd, 	0,	0 },
 	{ "task",	db_show_one_task,	0,	0 },
 	{ "act",	db_show_one_act,	0,	0 },
-	{ "shuttle",	db_show_shuttle,	0,	0 },
 	{ "thread",	db_show_one_thread,	0,	0 },
 	{ "vmtask",	db_show_one_task_vm,	0,	0 },
 	{ "macro",	(db_func) db_show_macro,	CS_OWN, 0 },

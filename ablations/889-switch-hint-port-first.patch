@@ -1,7 +1,7 @@
 Kind: ablation
 Issue: #889
 Over: 889-widen-switch-hint.patch
-Takes out: the order -- the port stays locked while the activation is locked, as it did, for the 2 ms of the widen, and at the two paths that go the other way act_test [48] stops.
+Takes out: the order -- the port stays locked while the thread's mutex is taken, as it did, for the 2 ms of the widen, and at the two paths that go the other way act_test [48] stops.
 Run: --entry 14 150 -smp 4
 Expect: act_test: \[48\] hint against the lock order stopped
 Premise: act_test: \[48\] [1-9][0-9]* hints against
@@ -10,23 +10,23 @@ diff --git a/uros/src/mach_kernel/kern/syscall_subr.c b/uros/src/mach_kernel/ker
 --- a/uros/src/mach_kernel/kern/syscall_subr.c
 +++ b/uros/src/mach_kernel/kern/syscall_subr.c
 @@ -323,12 +323,15 @@ syscall_thread_switch(
- 	     * asks whether the port is a live thread's, and leaves nothing
- 	     * locked and a reference on the activation.
+ 	     * convert_port_to_thread() asks whether the port is a live
+ 	     * thread's, and leaves nothing locked and a reference on it.
  	     */
 -	    ip_reference(port);
 -	    ip_unlock(port);
--	    thr_act = convert_port_to_act(port);
+-	    thread = convert_port_to_thread(port);
 -	    ipc_port_release(port);
--	    if (thr_act != THR_ACT_NULL)
-+	    thr_act = THR_ACT_NULL;
-+	    if (ip_active(port) && (ip_kotype(port) == IKOT_ACT)) {
-+		    thr_act = (thread_act_t) port->ip_kobject;
+-	    if (thread != THREAD_NULL)
++	    thread = THREAD_NULL;
++	    if (ip_active(port) && (ip_kotype(port) == IKOT_THREAD)) {
++		    thread = (thread_t) port->ip_kobject;
  		    delay(2000);
-+		    act_lock(thr_act);
-+		    act_reference(thr_act);
-+		    act_unlock(thr_act);
++		    thread_mutex_lock(thread);
++		    thread_reference(thread);
++		    thread_mutex_unlock(thread);
 +	    }
 +	    ip_unlock(port);
  
- 	    if (thr_act != THR_ACT_NULL) {
- 			register thread_t thread;
+ 	    if (thread != THREAD_NULL) {
+ 			register int s;

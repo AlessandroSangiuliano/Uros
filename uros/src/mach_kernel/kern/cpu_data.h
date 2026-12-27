@@ -39,7 +39,7 @@
  */
 typedef struct
 {
-	struct thread_shuttle	*active_thread;
+	struct thread	*active_thread;
 #if	MACH_RT
 	int		preemption_level;
 #endif	/* MACH_RT */
@@ -130,7 +130,7 @@ extern cpu_data_t	cpu_data[NCPUS];
 #define extern static
 #endif
 
-static __inline__ struct thread_shuttle *current_thread(void);
+static __inline__ struct thread *current_thread(void);
 static __inline__ int 		current_cpu_id(void);
 #if	!MACHINE_PREEMPTION_LEVEL
 static __inline__ int 		get_preemption_level(void);
@@ -154,12 +154,12 @@ static __inline__ void 		mp_enable_preemption_no_check(void);
  * machine that preempts in kernel mode supplies a single load (#646).
  */
 #if	MACHINE_CURRENT_THREAD
-static __inline__ struct thread_shuttle  *current_thread(void)
+static __inline__ struct thread  *current_thread(void)
 {
 	return (machine_current_thread());
 }
 #else	/* MACHINE_CURRENT_THREAD */
-static __inline__ struct thread_shuttle  *current_thread(void)
+static __inline__ struct thread  *current_thread(void)
 {
 	return (cpu_data[cpu_number()].active_thread);
 }

@@ -716,7 +716,7 @@ cap_probe_start(processor_t p)
 
     if (thread_create_at(kernel_task, &th, cap_probe_body) != KERN_SUCCESS)
         return 0;
-    thread_swappable(th->top_act, FALSE);
+    thread_swappable(th, FALSE);
     kernel_thread_start(th, BASEPRI_SYSTEM, p);
     return 1;
 }

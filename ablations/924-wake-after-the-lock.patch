@@ -10,10 +10,10 @@ Premise: none -- its catch stands on 924-widen-late-wake's window, whose premise
 
 Note: Tries: 4 -- caught in 4 of 6 boots on OMEGA in #986's readings, where a boot whose 60 waits reach the late wake none of the times is not caught: four tries miss it about one ask in 80, a sweep's one boot missed it one time in three (#986)
 diff --git a/uros/src/mach_kernel/kern/sync_sema.c b/uros/src/mach_kernel/kern/sync_sema.c
-index e10986b1..47ea41c1 100644
+index bf306d5f0..7241129fe 100644
 --- a/uros/src/mach_kernel/kern/sync_sema.c
 +++ b/uros/src/mach_kernel/kern/sync_sema.c
-@@ -678,9 +678,13 @@ futexv_init(void)
+@@ -664,9 +664,13 @@ futexv_init(void)
  static void
  futexv_wake_key(event_t key)
  {
@@ -27,7 +27,7 @@ index e10986b1..47ea41c1 100644
  
  	s = splsched();
  	simple_lock(&futexv_lock);
-@@ -691,22 +695,26 @@ futexv_wake_key(event_t key)
+@@ -677,22 +681,26 @@ futexv_wake_key(event_t key)
  			continue;
  		for (k = 0; k < w->nr; k++) {
  			if (w->keys[k] == key) {
@@ -37,13 +37,13 @@ index e10986b1..47ea41c1 100644
  					w->woken_index = (int) k;
 -				/* 924-widen-late-wake: a wake between threads of
 -				 * one task waits 20 ms after its slot is chosen */
--				if (w->thread->top_act != THR_ACT_NULL &&
--				    w->thread->top_act->task == current_task())
+-				if (w->thread != THREAD_NULL &&
+-				    w->thread->task == current_task())
 -					delay(20000);
 -				thread_wakeup_one((event_t) w);
 +				same_task[nwake] =
-+				    w->thread->top_act != THR_ACT_NULL &&
-+				    w->thread->top_act->task == current_task();
++				    w->thread != THREAD_NULL &&
++				    w->thread->task == current_task();
 +				to_wake[nwake++] = (event_t) w;
  				break;
  			}

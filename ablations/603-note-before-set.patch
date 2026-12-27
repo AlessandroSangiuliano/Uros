@@ -3,35 +3,35 @@ Issue: #603
 Takes out: the note taken after the set: it goes back before install_special_handler(), and with 603-asker-late.patch the kernel must then say a stop came late that was not
 Run: --entry 14 600 -smp 4
 Over: 603-asker-late.patch
-Expect: thread_suspend: activation .* resolved [0-9]+ page faults from ring 3 between the stop being asked and the stop -- WRONG \(#603\)
+Expect: thread_suspend: thread .* resolved [0-9]+ page faults from ring 3 between the stop being asked and the stop -- WRONG \(#603\)
 
 diff --git a/uros/src/mach_kernel/kern/thread_act.c b/uros/src/mach_kernel/kern/thread_act.c
-index 230230ee..21eb8854 100644
+index 6e5493662..9fe072899 100644
 --- a/uros/src/mach_kernel/kern/thread_act.c
 +++ b/uros/src/mach_kernel/kern/thread_act.c
-@@ -413,6 +413,12 @@ thread_suspend(
+@@ -355,6 +355,12 @@ thread_suspend(
  	}
- 	if (thr_act->user_stop_count++ == 0 &&
- 		thr_act->suspend_count++ == 0 ) {
-+		thr_act->stop_asked_at = thr_act->user_faults;
-+		thr_act->stop_asked = TRUE;
+ 	if (thread->user_stop_count++ == 0 &&
+ 		thread->suspend_count++ == 0 ) {
++		thread->stop_asked_at = thread->user_faults;
++		thread->stop_asked = TRUE;
 +#if	WAKER_TRACK
-+		thr_act->stop_asked_by = current_thread();	/* #925 */
-+		thr_act->stop_asked_tick = sched_tick;
++		thread->stop_asked_by = current_thread();	/* #925 */
++		thread->stop_asked_tick = sched_tick;
 +#endif
  		delay(20000);	/* #603: the asker held before the set */
- 		install_special_handler(thr_act);
+ 		install_special_handler(thread);
  		/*
-@@ -430,12 +436,6 @@ thread_suspend(
+@@ -372,12 +378,6 @@ thread_suspend(
  		 * thread stops at its next fault.  What the set-then-note order
  		 * can miss is the fault in progress when the set lands.
  		 */
--		thr_act->stop_asked_at = thr_act->user_faults;
--		thr_act->stop_asked = TRUE;
+-		thread->stop_asked_at = thread->user_faults;
+-		thread->stop_asked = TRUE;
 -#if	WAKER_TRACK
--		thr_act->stop_asked_by = current_thread();	/* #925 */
--		thr_act->stop_asked_tick = sched_tick;
+-		thread->stop_asked_by = current_thread();	/* #925 */
+-		thread->stop_asked_tick = sched_tick;
 -#endif
- 		if (thread &&
- 			thr_act == thread->top_act && thread != current_thread()) {
- 			nudge(thr_act);
+ 		if (thread != current_thread()) {
+ 			nudge(thread);
+ 			thread_mutex_unlock(thread);

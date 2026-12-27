@@ -8,13 +8,13 @@ Expect: mutex_unlock: thread .* lets go of mutex
 diff --git a/uros/src/mach_kernel/kern/thread.c b/uros/src/mach_kernel/kern/thread.c
 --- a/uros/src/mach_kernel/kern/thread.c
 +++ b/uros/src/mach_kernel/kern/thread.c
-@@ -2102,7 +2102,9 @@ thread_assign(
- 	act_unlock_thread(thr_act);
+@@ -2066,7 +2066,9 @@ thread_assign(
+ 	thread_mutex_unlock(thread);
  
  	thread_freeze(thread);
 -	return(thread_doassign(thread, new_pset, TRUE));
 +	(void) thread_doassign(thread, new_pset, TRUE);
-+	act_unlock_thread(thr_act);
++	thread_mutex_unlock(thread);
 +	return(KERN_SUCCESS);
  }
  

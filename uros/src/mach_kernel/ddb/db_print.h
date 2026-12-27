@@ -60,12 +60,6 @@ void db_show_one_task(
 	db_expr_t	count,
 	char *		modif);
 
-void db_show_shuttle(
-	db_expr_t	addr,
-	boolean_t	have_addr,
-	db_expr_t	count,
-	char *		modif);
-
 void db_show_port_id(
 	db_expr_t	addr,
 	boolean_t	have_addr,

@@ -11,10 +11,10 @@ Note: under KVM alone: what is asked is gdb's reading of the kernel's symbols, w
 diff --git a/scripts/x86_64-walk-threads.py b/scripts/x86_64-walk-threads.py
 --- a/scripts/x86_64-walk-threads.py
 +++ b/scripts/x86_64-walk-threads.py
-@@ -95,7 +95,7 @@
+@@ -95,7 +95,7 @@ def ran(th):
      # ran by then is what the ticks found, the two halves together.  These were
      # user_timer and system_timer, and reading those once they were gone left
-     # every activation unreadable.
+     # every thread unreadable.
 -    got = int(th["cpu_time"])
 +    got = int(th["user_timer"]["low_bits"])
      user, system = int(th["user_sampled"]), int(th["system_sampled"])

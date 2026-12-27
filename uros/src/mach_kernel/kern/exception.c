@@ -216,7 +216,7 @@ unsigned long c_tsk_exc_raise_state_id = 0;
  */
 static kern_return_t
 urmach_exception_get_state(
-	thread_act_t		act,
+	thread_t		thread,
 	ipc_port_t		exc_port,
 	int			flavor,
 	natural_t		*state,
@@ -225,7 +225,7 @@ urmach_exception_get_state(
 	kern_return_t		kr;
 
 	*state_cnt = urmach_state_count(flavor);
-	kr = thread_getstatus(act, flavor, (thread_state_t) state, state_cnt);
+	kr = thread_getstatus(thread, flavor, (thread_state_t) state, state_cnt);
 	if (kr != KERN_SUCCESS)
 		ipc_port_release_send(exc_port);
 	return kr;
@@ -239,9 +239,9 @@ urmach_exception_get_state(
  *
  *		🔴 A THREAD CAN STILL BE ON ITS WAY THEN.  task_terminate()
  *		shuts the task's IPC down once its loop has terminated every
- *		activation, and thread_terminate() needs a thread only off its
+ *		thread, and thread_terminate() needs a thread only off its
  *		processor: one waiting anywhere between its fault and the
- *		task's ports -- on the activation's lock in exception(), on
+ *		task's ports -- on its own mutex in exception(), on
  *		itk_lock itself -- is taken off the task's list where it waits
  *		and let go on, a mutex's wait not being one act_abort() ends.
  *		By the time it reaches the task's ports they are released, and
@@ -291,15 +291,15 @@ exception_past_teardown(
  */
 static ipc_port_t
 exception_task_identity(
-	thread_act_t		a_self,
+	thread_t		self,
 	ipc_port_t		exc_port,
 	exception_type_t	exception)
 {
 	ipc_port_t		task_port;
 
-	if (!retrieve_task_self_live(a_self->task, &task_port)) {
+	if (!retrieve_task_self_live(self->task, &task_port)) {
 		ipc_port_release_send(exc_port);
-		exception_past_teardown(a_self->task, exception);
+		exception_past_teardown(self->task, exception);
 		/*NOTREACHED*/
 	}
 	return task_port;
@@ -333,10 +333,9 @@ exception(
 	mach_msg_type_number_t  codeCnt)
 {
 	ipc_thread_t		self = current_thread();
-	thread_act_t		a_self = self->top_act;
 	ipc_port_t		exc_port;
 	ipc_port_t		task_port;
-	struct exception_action *excp = &a_self->exc_actions[exception];
+	struct exception_action *excp = &self->exc_actions[exception];
 	int			flavor;
 	kern_return_t		kr;
 
@@ -349,11 +348,11 @@ exception(
 	 *	Optimized version of retrieve_thread_exception.
 	 */
 
-	act_lock(a_self);
-	assert(a_self->ith_self != IP_NULL);
+	thread_mutex_lock(self);
+	assert(self->ith_self != IP_NULL);
 	exc_port = excp->port;
 	if (!IP_VALID(exc_port)) {
-		act_unlock(a_self);
+		thread_mutex_unlock(self);
 		exception_try_task(exception, code, codeCnt);
 		/*NOTREACHED*/
 		return;
@@ -361,7 +360,7 @@ exception(
 	flavor = excp->flavor;
 
 	ip_lock(exc_port);
-	act_unlock(a_self);
+	thread_mutex_unlock(self);
 	if (!ip_active(exc_port)) {
 		ip_unlock(exc_port);
 		exception_try_task(exception, code, codeCnt);
@@ -385,7 +384,7 @@ exception(
 		natural_t state[ THREAD_MACHINE_STATE_MAX ];
 
 		c_thr_exc_raise_state++;
-		kr = urmach_exception_get_state(a_self, exc_port, flavor, state,
+		kr = urmach_exception_get_state(self, exc_port, flavor, state,
 							&state_cnt);
 		if (kr == KERN_SUCCESS) {
 		    kr = exception_raise_state(exc_port, exception,
@@ -394,7 +393,7 @@ exception(
 				state, state_cnt,
 				state, &state_cnt);
 		    if (kr == MACH_MSG_SUCCESS)
-			kr = thread_setstatus(a_self, flavor,
+			kr = thread_setstatus(self, flavor,
 					      (thread_state_t)state,
 					      state_cnt);
 		}
@@ -409,9 +408,9 @@ exception(
 
 	case EXCEPTION_DEFAULT:
 		c_thr_exc_raise++;
-		task_port = exception_task_identity(a_self, exc_port, exception);
+		task_port = exception_task_identity(self, exc_port, exception);
 		kr = exception_raise(exc_port,
-				retrieve_act_self_fast(a_self),
+				retrieve_act_self_fast(self),
 				task_port,
 				exception,
 				code, codeCnt);
@@ -429,13 +428,13 @@ exception(
 		natural_t state[ THREAD_MACHINE_STATE_MAX ];
 
 		c_thr_exc_raise_state_id++;
-		kr = urmach_exception_get_state(a_self, exc_port, flavor, state,
+		kr = urmach_exception_get_state(self, exc_port, flavor, state,
 							&state_cnt);
 		if (kr == KERN_SUCCESS) {
-		    task_port = exception_task_identity(a_self, exc_port,
+		    task_port = exception_task_identity(self, exc_port,
 							exception);
 		    kr = exception_raise_state_identity(exc_port,
-				retrieve_act_self_fast(a_self),
+				retrieve_act_self_fast(self),
 				task_port,
 				exception,
 				code, codeCnt,
@@ -443,7 +442,7 @@ exception(
 				state, state_cnt,
 				state, &state_cnt);
 		    if (kr == MACH_MSG_SUCCESS)
-			kr = thread_setstatus(a_self, flavor,
+			kr = thread_setstatus(self, flavor,
 					      (thread_state_t)state,
 					      state_cnt);
 		}
@@ -495,9 +494,8 @@ exception_try_task(
 	exception_data_t	code,
 	mach_msg_type_number_t  codeCnt)
 {
-	thread_act_t	a_self = current_act();
-	ipc_thread_t 	self = a_self->thread;
-	register task_t task = a_self->task;
+	thread_t	self = current_thread();
+	register task_t task = self->task;
 	register 	ipc_port_t exc_port;
 	ipc_port_t	task_port;
 	int 		flavor;
@@ -561,7 +559,7 @@ exception_try_task(
 		natural_t state[ THREAD_MACHINE_STATE_MAX ];
 
 		c_tsk_exc_raise_state++;
-		kr = urmach_exception_get_state(a_self, exc_port, flavor, state,
+		kr = urmach_exception_get_state(self, exc_port, flavor, state,
 							&state_cnt);
 		if (kr == KERN_SUCCESS) {
 		    kr = exception_raise_state(exc_port, exception,
@@ -570,7 +568,7 @@ exception_try_task(
 				state, state_cnt,
 				state, &state_cnt);
 		    if (kr == KERN_SUCCESS)
-			kr = thread_setstatus(a_self, flavor, state, state_cnt);
+			kr = thread_setstatus(self, flavor, state, state_cnt);
 		}
 
 		if (kr == MACH_MSG_SUCCESS || kr == MACH_RCV_PORT_DIED) {
@@ -582,9 +580,9 @@ exception_try_task(
 
 	case EXCEPTION_DEFAULT:
 		c_tsk_exc_raise++;
-		task_port = exception_task_identity(a_self, exc_port, exception);
+		task_port = exception_task_identity(self, exc_port, exception);
 		kr = exception_raise(exc_port,
-				retrieve_act_self_fast(a_self),
+				retrieve_act_self_fast(self),
 				task_port,
 				exception, code, codeCnt);
 
@@ -601,13 +599,13 @@ exception_try_task(
 		natural_t state[ THREAD_MACHINE_STATE_MAX ];
 
 		c_tsk_exc_raise_state_id++;
-		kr = urmach_exception_get_state(a_self, exc_port, flavor, state,
+		kr = urmach_exception_get_state(self, exc_port, flavor, state,
 							&state_cnt);
 		if (kr == KERN_SUCCESS) {
-		    task_port = exception_task_identity(a_self, exc_port,
+		    task_port = exception_task_identity(self, exc_port,
 							exception);
 		    kr = exception_raise_state_identity(exc_port,
-				retrieve_act_self_fast(a_self),
+				retrieve_act_self_fast(self),
 				task_port,
 				exception,
 				code, codeCnt,
@@ -615,7 +613,7 @@ exception_try_task(
 				state, state_cnt,
 				state, &state_cnt);
 		    if (kr == KERN_SUCCESS)
-			kr = thread_setstatus(a_self, flavor, state, state_cnt);
+			kr = thread_setstatus(self, flavor, state, state_cnt);
 		}
 
 		if (kr == MACH_MSG_SUCCESS || kr == MACH_RCV_PORT_DIED) {
@@ -669,7 +667,7 @@ exception_no_server(
 	}
 
 
-	if (self->top_act->task == kernel_task)
+	if (self->task == kernel_task)
 		panic("kernel task terminating\n");
 
 #if	MACH_KDB
@@ -715,29 +713,29 @@ exception_no_server(
 	{
 		char name[URMACH_TASK_NAME_MAX];
 
-		if (task_name_for_message(self->top_act->task, name))
+		if (task_name_for_message(self->task, name))
 			printf("exception_no_server: task %p is \"%s\"\n",
-			       (void *)self->top_act->task, name);
+			       (void *)self->task, name);
 	}
 	switch (codeCnt) {
 	case 0:
 		printf("exception_no_server: terminating task %p — exception "
-		       "%d\n", (void *)self->top_act->task, (int)exception);
+		       "%d\n", (void *)self->task, (int)exception);
 		break;
 	case 1:
 		printf("exception_no_server: terminating task %p — exception "
-		       "%d, code[0]=0x%lx\n", (void *)self->top_act->task,
+		       "%d, code[0]=0x%lx\n", (void *)self->task,
 		       (int)exception, (unsigned long)code[0]);
 		break;
 	default:
 		printf("exception_no_server: terminating task %p — exception "
 		       "%d, code[0]=0x%lx code[1]=0x%lx%s\n",
-		       (void *)self->top_act->task, (int)exception,
+		       (void *)self->task, (int)exception,
 		       (unsigned long)code[0], (unsigned long)code[1],
 		       codeCnt > 2 ? " (and more)" : "");
 		break;
 	}
-	(void) task_terminate(self->top_act->task);
+	(void) task_terminate(self->task);
 	thread_terminate_self();
 	/*NOTREACHED*/
 	panic("exception_no_server: returning!");

@@ -9,14 +9,14 @@ Premise: none -- what its catch stands on, a reaper later than [53]'s 5 s by the
 diff --git a/uros/src/mach_kernel/kern/thread.c b/uros/src/mach_kernel/kern/thread.c
 --- a/uros/src/mach_kernel/kern/thread.c
 +++ b/uros/src/mach_kernel/kern/thread.c
-@@ -2061,6 +2061,19 @@ reaper_thread(void)
+@@ -2027,6 +2027,19 @@ reaper_thread(void)
  			 * The thread's own reference: with its maker's given
  			 * back and nobody looking at it, the last.
  			 */
 +#ifdef __x86_64__
 +			/* 979-reaper-late: act_test [53]'s threads, stopped at 0x5300000, take 100 ms each */
 +			{
-+				pcb_t	pcb = thread->top_act->mact.pcb;
++				pcb_t	pcb = thread->mact.pcb;
 +
 +				if (pcb != 0 && pcb->user != 0 &&
 +				    pcb->user->rip == 0x5300000) {

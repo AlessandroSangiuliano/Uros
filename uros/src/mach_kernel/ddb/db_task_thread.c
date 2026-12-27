@@ -80,7 +80,7 @@
 #define DB_MAX_PSETS	0x10000		/* max # of processor sets */
 
 task_t		db_default_task;	/* default target task */
-thread_act_t	db_default_act;		/* default target thr_act */
+thread_t	db_default_act;		/* default target thread */
 
 
 
@@ -88,7 +88,7 @@ thread_act_t	db_default_act;		/* default target thr_act */
  */
 task_t db_lookup_task_id(register int task_id);
 
-static thread_act_t db_lookup_act_id(
+static thread_t db_lookup_act_id(
 	task_t	 task,
 	register int thread_id);
 
@@ -129,28 +129,28 @@ db_lookup_task(task_t target_task)
 int
 db_lookup_task_act(
 	task_t		task,
-	thread_act_t	target_act)
+	thread_t	target_thread)
 {
-	register thread_act_t thr_act;
+	register thread_t thread;
 	register int act_id;
 
 	act_id = 0;
-	if (queue_first(&task->thr_acts) == 0)
+	if (queue_first(&task->threads) == 0)
 	    return(-1);
-	queue_iterate(&task->thr_acts, thr_act, thread_act_t, thr_acts) {
+	queue_iterate(&task->threads, thread, thread_t, task_threads) {
 	    /*
-	     * #344: a corrupt thr_acts list (e.g. a task scribbled with user
+	     * #344: a corrupt list of threads (e.g. a task scribbled with user
 	     * values that's being terminated) must not fault the implicit
 	     * queue_next() deref below.  DDB calls this from db_init_default_act
 	     * while reporting a panic; a fault here re-enters kdb_trap and
 	     * recurses the debugger to death, eating the interrupt stack (the
 	     * NMI watchdog caught it: db_lookup_act <- db_task_trap <- kdb_trap
-	     * looping).  Bail if thr_act isn't a pointer-aligned kernel VA.
+	     * looping).  Bail if one isn't at a pointer-aligned kernel VA.
 	     */
-	    if ((vm_offset_t)thr_act < VM_MIN_KERNEL_ADDRESS ||
-		((vm_offset_t)thr_act & (sizeof(vm_offset_t) - 1)))
+	    if ((vm_offset_t)thread < VM_MIN_KERNEL_ADDRESS ||
+		((vm_offset_t)thread & (sizeof(vm_offset_t) - 1)))
 		return(-1);
-	    if (target_act == thr_act)
+	    if (target_thread == thread)
 		return(act_id);
 	    if (act_id++ >= DB_MAX_THREADID)
 		return(-1);
@@ -159,11 +159,11 @@ db_lookup_task_act(
 }
 
 /*
- * search thr_act queue of every valid task, and return the queue position
+ * search the thread queue of every valid task, and return the queue position
  * as the thread id.
  */
 int
-db_lookup_act(thread_act_t target_act)
+db_lookup_act(thread_t target_thread)
 {
 	register int act_id;
 	register task_t task;
@@ -181,9 +181,9 @@ db_lookup_act(thread_act_t target_act)
 	    queue_iterate(&pset->tasks, task, task_t, pset_tasks) {
 		if (ntask++ > DB_MAX_TASKID)
 		    return(-1);
-		if (task->thr_act_count == 0)
+		if (task->thread_count == 0)
 		    continue;
-	        act_id = db_lookup_task_act(task, target_act);
+	        act_id = db_lookup_task_act(task, target_thread);
 		if (act_id >= 0)
 		    return(act_id);
 	    }
@@ -196,10 +196,10 @@ db_lookup_act(thread_act_t target_act)
  */
 int force_act_lookup = 0;
 boolean_t
-db_check_act_address_valid(thread_act_t thr_act)
+db_check_act_address_valid(thread_t thread)
 {
-	if (!force_act_lookup && db_lookup_act(thr_act) < 0) {
-	    db_printf("Bad thr_act address 0x%x\n", thr_act);
+	if (!force_act_lookup && db_lookup_act(thread) < 0) {
+	    db_printf("Bad thread address 0x%x\n", thread);
 	    db_flush_lex();
 	    return(FALSE);
 	} else
@@ -234,25 +234,25 @@ db_lookup_task_id(register int task_id)
 }
 
 /*
- * convert (task_id, act_id) pair to thr_act address
+ * convert (task_id, act_id) pair to thread address
  */
-static thread_act_t
+static thread_t
 db_lookup_act_id(
 	task_t	 task,
 	register int act_id)
 {
-	register thread_act_t thr_act;
+	register thread_t thread;
 
 	
 	if (act_id > DB_MAX_THREADID)
-	    return(THR_ACT_NULL);
-	if (queue_first(&task->thr_acts) == 0)
-	    return(THR_ACT_NULL);
-	queue_iterate(&task->thr_acts, thr_act, thread_act_t, thr_acts) {
+	    return(THREAD_NULL);
+	if (queue_first(&task->threads) == 0)
+	    return(THREAD_NULL);
+	queue_iterate(&task->threads, thread, thread_t, task_threads) {
 	    if (act_id-- <= 0)
-		return(thr_act);
+		return(thread);
 	}
-	return(THR_ACT_NULL);
+	return(THREAD_NULL);
 }
 
 /*
@@ -261,24 +261,24 @@ db_lookup_act_id(
  */
 boolean_t
 db_get_next_act(
-	thread_act_t	*actp,
+	thread_t	*threadp,
 	int		position)
 {
 	db_expr_t	value;
-	thread_act_t	thr_act;
+	thread_t	thread;
 
-	*actp = THR_ACT_NULL;
+	*threadp = THREAD_NULL;
 	if (db_expression(&value)) {
-	    thr_act = (thread_act_t) value;
-	    if (!db_check_act_address_valid(thr_act)) {
+	    thread = (thread_t) value;
+	    if (!db_check_act_address_valid(thread)) {
 		db_flush_lex();
 		return(FALSE);
 	    }
 	} else if (position <= 0) {
-	    thr_act = db_default_act;
+	    thread = db_default_act;
 	} else
 	    return(FALSE);
-	*actp = thr_act;
+	*threadp = thread;
 	return(TRUE);
 }
 
@@ -290,7 +290,7 @@ void
 db_init_default_act(void)
 {
 	if (db_lookup_act(db_default_act) < 0) {
-	    db_default_act = THR_ACT_NULL;
+	    db_default_act = THREAD_NULL;
 	    db_default_task = TASK_NULL;
 	} else
 	    db_default_task = db_default_act->task;
@@ -307,7 +307,7 @@ db_set_default_act(
 	int			flag,
 	db_var_aux_param_t	ap)			/* unused */
 {
-	thread_act_t	thr_act;
+	thread_t	thread;
 	int		task_id;
 	int		act_id;
 
@@ -327,13 +327,13 @@ db_set_default_act(
 	    *valuep = (db_expr_t) db_default_act;
 	    return(0);
 	}
-	thr_act = (thread_act_t) *valuep;
-	if (thr_act != THR_ACT_NULL && !db_check_act_address_valid(thr_act))
+	thread = (thread_t) *valuep;
+	if (thread != THREAD_NULL && !db_check_act_address_valid(thread))
 	    db_error(0);
 	    /* NOTREACHED */
-	db_default_act = thr_act;
-	if (thr_act)
-		db_default_task = thr_act->task;
+	db_default_act = thread;
+	if (thread)
+		db_default_task = thread->task;
 	return(0);
 }
 
@@ -348,7 +348,7 @@ db_get_task_act(
 	db_var_aux_param_t	ap)
 {
 	task_t	 		task;
-	thread_act_t		thr_act;
+	thread_t		thread;
 	int	 		task_id;
 
 	if (flag == DB_VAR_SHOW) {
@@ -372,12 +372,12 @@ db_get_task_act(
 	    *valuep = (db_expr_t) task;
 	    return(0);
 	}
-	if ((thr_act = db_lookup_act_id(task, ap->suffix[1])) == THR_ACT_NULL){
-	    db_printf("no such thr_act($task%d.%d)\n", 
+	if ((thread = db_lookup_act_id(task, ap->suffix[1])) == THREAD_NULL){
+	    db_printf("no such thread($task%d.%d)\n", 
 					ap->suffix[0], ap->suffix[1]);
 	    db_error(0);
 	    /* NOTREACHED */
 	}
-	*valuep = (db_expr_t) thr_act;
+	*valuep = (db_expr_t) thread;
 	return(0);
 }

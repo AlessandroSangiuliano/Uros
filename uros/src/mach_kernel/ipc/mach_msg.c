@@ -1431,7 +1431,7 @@ urmach_msg_overwrite_trap_call(
 		register ipc_thread_t self = current_thread();
 		register mach_msg_format_0_trailer_t *trailer;
 
-		ipc_space_t space = current_act()->task->itk_space;
+		ipc_space_t space = current_thread()->task->itk_space;
 		ipc_kmsg_t kmsg;
 		register ipc_port_t dest_port;
 		ipc_object_t rcv_object;
@@ -2070,9 +2070,6 @@ urmach_msg_overwrite_trap_call(
 		register ipc_mqueue_t dest_mqueue;
 		register ipc_thread_t receiver;
 		spl_t s;
-#if	THREAD_SWAPPER
-		thread_act_t rcv_act;
-#endif
 
 	    {
 		register ipc_pset_t dest_pset;
@@ -2136,8 +2133,7 @@ urmach_msg_overwrite_trap_call(
 		 * Tried, and not waited for, since the queues are locked: it
 		 * was the second of two, and the first was waited for (#1073).
 		 */
-		rcv_act = receiver->top_act;
-		if (!act_lock_try(rcv_act)) {
+		if (!thread_mutex_try(receiver)) {
 			HOT(c_mmot_rcvr_locked++);
 			goto fall_off;
 		}
@@ -2170,12 +2166,12 @@ urmach_msg_overwrite_trap_call(
 		s = splsched();
 		thread_lock(receiver);
 #if	THREAD_SWAPPER
-		if ((rcv_act->swap_state != TH_SW_IN &&
-		     rcv_act->swap_state != TH_SW_UNSWAPPABLE) ||
-		    (rcv_act->ast & AST_SWAPOUT) != 0) {
+		if ((receiver->swap_state != TH_SW_IN &&
+		     receiver->swap_state != TH_SW_UNSWAPPABLE) ||
+		    (receiver->ast & AST_SWAPOUT) != 0) {
 			thread_unlock(receiver);
 			splx(s);
-			act_unlock(rcv_act);
+			thread_mutex_unlock(receiver);
 			HOT(c_mmot_rcvr_swapped++);
 			goto fall_off;
 		}
@@ -2185,10 +2181,10 @@ urmach_msg_overwrite_trap_call(
 			splx(s);
 #if	THREAD_SWAPPER
 			/*
-			 * #383: this bail-out runs AFTER the act_lock_try()
-			 * above took the receiver's act lock, so it must
+			 * #383: this bail-out runs AFTER the thread_mutex_try()
+			 * above took the receiver's mutex, so it must
 			 * release it like the swap-state bail just above does.
-			 * Losing it here leaks the receiver's act lock with
+			 * Losing it here leaks the receiver's mutex with
 			 * the sender alive and gone: the next task_terminate
 			 * of the receiver's task then sleeps forever on the
 			 * orphaned mutex inside task_hold_locked() while
@@ -2200,7 +2196,7 @@ urmach_msg_overwrite_trap_call(
 			 * still queued on dest_mqueue), so every kill that
 			 * raced a pending hand-off left one orphan behind.
 			 */
-			act_unlock(rcv_act);
+			thread_mutex_unlock(receiver);
 #endif	/* THREAD_SWAPPER */
 			HOT(c_mmot_bad_rcvr++);
 			goto fall_off;
@@ -2394,7 +2390,7 @@ urmach_msg_overwrite_trap_call(
 			 */
 			assert( receiver != self );
 #if	THREAD_SWAPPER
-			act_unlock(rcv_act);
+			thread_mutex_unlock(receiver);
 #endif	/* THREAD_SWAPPER */
 
 			/*

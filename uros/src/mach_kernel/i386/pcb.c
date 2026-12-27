@@ -204,7 +204,7 @@ urmach_state_count(int flavor)
 
 /* Forward */
 
-void act_machine_throughcall(thread_act_t thr_act);
+void act_machine_throughcall(thread_t thread);
 extern thread_t		Switch_context(
 				thread_t		old,
 				void			(*cont)(void),
@@ -227,7 +227,7 @@ consider_machine_collect(void)
  *	machine_kernel_stack_init:
  *
  *	Initialize a kernel stack which has already been
- *	attached to its thread_activation.
+ *	attached to its thread.
  */
 
 void
@@ -235,10 +235,9 @@ machine_kernel_stack_init(
 	thread_t	thread,
 	void		(*continuation)(void))
 {
-	thread_act_t	thr_act = thread->top_act;
 	vm_offset_t	stack;
 
-	assert(thr_act);
+	assert(thread);
 	stack = thread->kernel_stack;
 	assert(stack);
 
@@ -266,7 +265,7 @@ machine_kernel_stack_init(
 	/*
 	 *	Point top of kernel stack to user`s registers.
 	 */
-	STACK_IEL(stack)->saved_state = &thr_act->mact.pcb->iss;
+	STACK_IEL(stack)->saved_state = &thread->mact.pcb->iss;
 }
 
 
@@ -282,19 +281,19 @@ machine_kernel_stack_init(
 	((struct real_descriptor *)&curr_gdt(mycpu)[sel_idx(sel)])
 
 void
-act_machine_switch_pcb( thread_act_t new_act )
+act_machine_switch_pcb( thread_t new_thread )
 {
-	pcb_t			pcb = new_act->mact.pcb;
+	pcb_t			pcb = new_thread->mact.pcb;
 	int			mycpu;
     {
 	register iopb_tss_t	tss = pcb->ims.io_tss;
 	vm_offset_t		pcb_stack_top;
 
-        assert(new_act->thread != NULL);
-        assert(new_act->thread->kernel_stack != 0);
+        assert(new_thread != NULL);
+        assert(new_thread->kernel_stack != 0);
 
-        STACK_IEL(new_act->thread->kernel_stack)->saved_state =
-                &new_act->mact.pcb->iss;
+        STACK_IEL(new_thread->kernel_stack)->saved_state =
+                &new_thread->mact.pcb->iss;
 
 	/*
 	 *	Save a pointer to the top of the "kernel" stack -
@@ -366,7 +365,7 @@ act_machine_switch_pcb( thread_act_t new_act )
 	 * hold the thread we came from until something is put over them
 	 * (#560).
 	 */
-	fpu_load_context(new_act);
+	fpu_load_context(new_thread);
 
 }
 
@@ -375,9 +374,9 @@ act_machine_switch_pcb( thread_act_t new_act )
  * owning thread's context, before termination.
  */
 void
-thread_machine_flush( thread_act_t cur_act )
+thread_machine_flush( thread_t cur_thread )
 {
-    fpflush(cur_act);
+    fpflush(cur_thread);
 }
 
 /*
@@ -387,7 +386,7 @@ void
 load_context(
 	thread_t		new)
 {
-	act_machine_switch_pcb(new->top_act);
+	act_machine_switch_pcb(new);
 	Load_context(new);
 }
 
@@ -402,12 +401,9 @@ switch_context(
 	void			(*continuation)(void),
 	thread_t		new)
 {
-	register thread_act_t	old_act = old->top_act,
-				new_act = new->top_act;
-
 #if MACH_RT
-        assert(old_act->kernel_loaded ||
-               active_stacks[cpu_number()] == old_act->thread->kernel_stack);
+        assert(old->kernel_loaded ||
+               active_stacks[cpu_number()] == old->kernel_stack);
         assert (get_preemption_level() == 1);
 #endif
 	check_simple_locks();
@@ -425,18 +421,18 @@ switch_context(
 
 	/*
 	 *	Switch address maps if need be, even if not switching tasks.
-	 *	(A server activation may be "borrowing" a client map.)
+	 *	(A thread may be borrowing another task's: vm_map_switch().)
 	 */
     {
 	int	mycpu = cpu_number();
 
-	PMAP_SWITCH_CONTEXT(old_act, new_act, mycpu)
+	PMAP_SWITCH_CONTEXT(old, new, mycpu)
     }
 
 	/*
 	 *	Load the rest of the user state for the new thread
 	 */
-	act_machine_switch_pcb(new_act);
+	act_machine_switch_pcb(new);
 	return(Switch_context(old, continuation, new));
 }
 
@@ -448,21 +444,21 @@ pcb_module_init(void)
 }
 
 void
-pcb_init( register thread_act_t thr_act )
+pcb_init( register thread_t thread )
 {
 	register pcb_t pcb;
 
-	assert(thr_act->mact.pcb == (pcb_t)0);
-	pcb = thr_act->mact.pcb = &thr_act->mact.xxx_pcb;
+	assert(thread->mact.pcb == (pcb_t)0);
+	pcb = thread->mact.pcb = &thread->mact.xxx_pcb;
 
 #if	MACH_ASSERT
 	if (watchacts & WA_PCB)
-		printf("pcb_init(%p) pcb=%p\n", thr_act, pcb);
+		printf("pcb_init(%p) pcb=%p\n", thread, pcb);
 #endif	/* MACH_ASSERT */
 
 	/*
 	 *	We can't let random values leak out to the user.
-	 * (however, thread_create_in() zeroed the entire thr_act, mact, pcb)
+	 * (however, thread_create_in() zeroed the entire thread, mact, pcb)
 	 * bzero((char *) pcb, sizeof *pcb);
 	 */
 	simple_lock_init(&pcb->lock, ETAP_MISC_PCB);
@@ -502,9 +498,9 @@ pcb_init( register thread_act_t thr_act )
  */
 void
 pcb_user_to_kernel(
-	thread_act_t thr_act)
+	thread_t thread)
 {
-	register pcb_t pcb = thr_act->mact.pcb;
+	register pcb_t pcb = thread->mact.pcb;
 
 	pcb->iss.cs = KERNEL_CS;
 	pcb->iss.ss = KERNEL_DS;
@@ -516,9 +512,9 @@ pcb_user_to_kernel(
 
 void
 pcb_terminate(
-	register thread_act_t thr_act)
+	register thread_t thread)
 {
-	register pcb_t	pcb = thr_act->mact.pcb;
+	register pcb_t	pcb = thread->mact.pcb;
 
 	assert(pcb);
 
@@ -528,7 +524,7 @@ pcb_terminate(
 		fp_free(pcb->ims.ifps);
 	if (pcb->ims.ldt != 0)
 		user_ldt_free(pcb->ims.ldt);
-	thr_act->mact.pcb = (pcb_t)0;
+	thread->mact.pcb = (pcb_t)0;
 }
 
 /*
@@ -539,7 +535,7 @@ pcb_terminate(
 
 void
 pcb_collect(
-	register thread_act_t  thr_act)
+	register thread_t  thread)
 {
 	/* accomplishes very little */
 }
@@ -548,31 +544,31 @@ pcb_collect(
 /*
  *	act_machine_set_state:
  *
- *	Set the status of the specified thread.  Called with its act_lock()
+ *	Set the status of the specified thread.  Called with its thread_mutex_lock()
  *	held.
  */
 
 kern_return_t
 act_machine_set_state(
-	thread_act_t thr_act,
+	thread_t thread,
 	thread_flavor_t flavor,
 	thread_state_t tstate,
 	mach_msg_type_number_t count)
 {
-	int 			kernel_act = thr_act->kernel_loading ||
-					thr_act->kernel_loaded;
+	int 			kernel_act = thread->kernel_loading ||
+					thread->kernel_loaded;
 
 #if	MACH_ASSERT
 	if (watchacts & WA_STATE)
-	    printf("act_%p act_m_set_state(thr_act=%p,flav=%x,st=%p,cnt=%x)\n",
-		    current_act(), thr_act, flavor, tstate, count);
+	    printf("thread %p act_m_set_state(thread=%p,flav=%x,st=%p,cnt=%x)\n",
+		    current_thread(), thread, flavor, tstate, count);
 #endif	/* MACH_ASSERT */
 
 	switch (flavor) {
 	    case THREAD_SYSCALL_STATE:
 	    {
 		register struct thread_syscall_state *state;
-		register struct i386_saved_state *saved_state = USER_REGS(thr_act);
+		register struct i386_saved_state *saved_state = USER_REGS(thread);
 
 		state = (struct thread_syscall_state *) tstate;
 		saved_state->eax = state->eax;
@@ -597,7 +593,7 @@ act_machine_set_state(
 
 		state = (struct i386_saved_state *) tstate;
 
-		saved_state = USER_REGS(thr_act);
+		saved_state = USER_REGS(thread);
 
 		/*
 		 * General registers
@@ -639,11 +635,11 @@ act_machine_set_state(
 		    saved_state->fs = 0;
 		    saved_state->gs = 0;
 
-		    if (thr_act->mact.pcb->ims.v86s.int_table) {
+		    if (thread->mact.pcb->ims.v86s.int_table) {
 			/*
 			 * Hardware assist on.
 			 */
-			thr_act->mact.pcb->ims.v86s.flags =
+			thread->mact.pcb->ims.v86s.flags =
 			    state->efl & (EFL_TF | EFL_IF);
 		    }
 		}
@@ -707,7 +703,7 @@ act_machine_set_state(
 			return KERN_INVALID_ARGUMENT;
 		}
 
-		saved_state = USER_REGS(thr_act);
+		saved_state = USER_REGS(thread);
 
 		/*
 		 * General registers
@@ -749,11 +745,11 @@ act_machine_set_state(
 		    saved_state->fs = 0;
 		    saved_state->gs = 0;
 
-		    if (thr_act->mact.pcb->ims.v86s.int_table) {
+		    if (thread->mact.pcb->ims.v86s.int_table) {
 			/*
 			 * Hardware assist on.
 			 */
-			thr_act->mact.pcb->ims.v86s.flags =
+			thread->mact.pcb->ims.v86s.flags =
 			    state->efl & (EFL_TF | EFL_IF);
 		    }
 		}
@@ -791,7 +787,7 @@ act_machine_set_state(
 		if (count < i386_FLOAT_STATE_COUNT)
 			return(KERN_INVALID_ARGUMENT);
 
-		return fpu_set_state(thr_act,(struct i386_float_state*)tstate);
+		return fpu_set_state(thread,(struct i386_float_state*)tstate);
 	    }
 
 	    /*
@@ -826,11 +822,11 @@ act_machine_set_state(
 			    > VM_MAX_ADDRESS)
 		    return KERN_INVALID_ARGUMENT;
 
-		thr_act->mact.pcb->ims.v86s.int_table = int_table;
-		thr_act->mact.pcb->ims.v86s.int_count = int_count;
+		thread->mact.pcb->ims.v86s.int_table = int_table;
+		thread->mact.pcb->ims.v86s.int_count = int_count;
 
-		thr_act->mact.pcb->ims.v86s.flags =
-			USER_REGS(thr_act)->efl & (EFL_TF | EFL_IF);
+		thread->mact.pcb->ims.v86s.flags =
+			USER_REGS(thread)->efl & (EFL_TF | EFL_IF);
 		break;
 	    }
 
@@ -850,15 +846,15 @@ act_machine_set_state(
 
 kern_return_t
 act_machine_get_state(
-	thread_act_t thr_act,
+	thread_t thread,
 	thread_flavor_t flavor,
 	thread_state_t tstate,
 	mach_msg_type_number_t *count)
 {
 #if	MACH_ASSERT
 	if (watchacts & WA_STATE)
-	    printf("act_%p act_m_get_state(thr_act=%p,flav=%x,st=%p,cnt@%p=%x)\n",
-		current_act(), thr_act, flavor, tstate,
+	    printf("thread %p act_m_get_state(thread=%p,flav=%x,st=%p,cnt@%p=%x)\n",
+		current_thread(), thread, flavor, tstate,
 		count, (count ? *count : 0));
 #endif	/* MACH_ASSERT */
 
@@ -873,7 +869,7 @@ act_machine_get_state(
 		    return(KERN_INVALID_ARGUMENT);
 
 		state = (struct i386_saved_state *) tstate;
-		saved_state = USER_REGS(thr_act);
+		saved_state = USER_REGS(thread);
 
 		/*
 		 * First, copy everything:
@@ -889,11 +885,11 @@ act_machine_get_state(
 		    state->fs = saved_state->v86_segs.v86_fs & 0xffff;
 		    state->gs = saved_state->v86_segs.v86_gs & 0xffff;
 
-		    if (thr_act->mact.pcb->ims.v86s.int_table) {
+		    if (thread->mact.pcb->ims.v86s.int_table) {
 			/*
 			 * Hardware assist on
 			 */
-			if ((thr_act->mact.pcb->ims.v86s.flags &
+			if ((thread->mact.pcb->ims.v86s.flags &
 					(EFL_IF|V86_IF_PENDING)) == 0)
 			    state->efl &= ~EFL_IF;
 		    }
@@ -921,7 +917,7 @@ act_machine_get_state(
 		    return(KERN_INVALID_ARGUMENT);
 
 		state = (struct i386_thread_state *) tstate;
-		saved_state = USER_REGS(thr_act);
+		saved_state = USER_REGS(thread);
 
 		/*
 		 * General registers.
@@ -949,11 +945,11 @@ act_machine_get_state(
 		    state->fs = saved_state->v86_segs.v86_fs & 0xffff;
 		    state->gs = saved_state->v86_segs.v86_gs & 0xffff;
 
-		    if (thr_act->mact.pcb->ims.v86s.int_table) {
+		    if (thread->mact.pcb->ims.v86s.int_table) {
 			/*
 			 * Hardware assist on
 			 */
-			if ((thr_act->mact.pcb->ims.v86s.flags &
+			if ((thread->mact.pcb->ims.v86s.flags &
 					(EFL_IF|V86_IF_PENDING)) == 0)
 			    state->efl &= ~EFL_IF;
 		    }
@@ -974,7 +970,7 @@ act_machine_get_state(
 	    case THREAD_SYSCALL_STATE:
 	    {
 		register struct thread_syscall_state *state;
-		register struct i386_saved_state *saved_state = USER_REGS(thr_act);
+		register struct i386_saved_state *saved_state = USER_REGS(thread);
 
 		state = (struct thread_syscall_state *) tstate;
 		state->eax = saved_state->eax;
@@ -1003,7 +999,7 @@ act_machine_get_state(
 			return(KERN_INVALID_ARGUMENT);
 
 		*count = i386_FLOAT_STATE_COUNT;
-		return fpu_get_state(thr_act,(struct i386_float_state *)tstate);
+		return fpu_get_state(thread,(struct i386_float_state *)tstate);
 	    }
 
 	    /*
@@ -1017,7 +1013,7 @@ act_machine_get_state(
 			return(KERN_INVALID_ARGUMENT);
 
 		state = (struct i386_isa_port_map_state *) tstate;
-		tss = thr_act->mact.pcb->ims.io_tss;
+		tss = thread->mact.pcb->ims.io_tss;
 
 		if (tss == 0) {
 		    int i;
@@ -1050,8 +1046,8 @@ act_machine_get_state(
 		    return KERN_INVALID_ARGUMENT;
 
 		state = (struct i386_v86_assist_state *) tstate;
-		state->int_table = thr_act->mact.pcb->ims.v86s.int_table;
-		state->int_count = thr_act->mact.pcb->ims.v86s.int_count;
+		state->int_table = thread->mact.pcb->ims.v86s.int_table;
+		state->int_count = thread->mact.pcb->ims.v86s.int_count;
 
 		*count = i386_V86_ASSIST_STATE_COUNT;
 		break;
@@ -1073,28 +1069,27 @@ thread_set_syscall_return(
 	thread_t	thread,
 	kern_return_t	retval)
 {
-	thread->top_act->mact.pcb->iss.eax = retval;
+	thread->mact.pcb->iss.eax = retval;
 }
 
 /*
  * Initialize the machine-dependent state for a new thread.
  */
 kern_return_t
-thread_machine_create(thread_t thread, thread_act_t thr_act, void (*start_pos)(void))
+thread_machine_create(thread_t thread, void (*start_pos)(void))
 {
-        MachineThrAct_t mact = &thr_act->mact;
+        MachineThrAct_t mact = &thread->mact;
 
 #if	MACH_ASSERT
 	if (watchacts & WA_PCB)
-		printf("thread_machine_create(thr=%p,thr_act=%p,st=%p)\n",
-			thread, thr_act, start_pos);
+		printf("thread_machine_create(thr=%p,st=%p)\n",
+			thread, start_pos);
 #endif	/* MACH_ASSERT */
 
         assert(thread != NULL);
-        assert(thr_act != NULL);
 
         /*
-         *      Allocate a kernel stack per shuttle
+         *      Allocate a kernel stack per thread
          */
         thread->kernel_stack = (int)stack_alloc();
         assert(thread->kernel_stack != 0);
@@ -1126,7 +1121,7 @@ thread_machine_destroy( thread_t thread )
 }
 
 /*
- * This is used to set the current thr_act/thread
+ * This is used to set the current thread
  * when starting up a new processor
  */
 void
@@ -1139,20 +1134,16 @@ thread_machine_set_current( thread_t thread )
 
         cpu_data[my_cpu].active_thread = thread;
 	active_kloaded[my_cpu] =
-		thread->top_act->kernel_loaded ? thread->top_act : THR_ACT_NULL;
+		thread->kernel_loaded ? thread : THREAD_NULL;
 
 	mp_enable_preemption();
 }
 
 
-/*
- * Pool of kernel activations.
- */
-
 void act_machine_init(void)
 {
 	int i;
-	thread_act_t thr_act;
+	thread_t thread;
 
 #if	MACH_ASSERT
 	if (watchacts & WA_PCB)
@@ -1164,35 +1155,35 @@ void act_machine_init(void)
 }
 
 kern_return_t
-act_machine_create(task_t task, thread_act_t thr_act)
+act_machine_create(task_t task, thread_t thread)
 {
-	MachineThrAct_t mact = &thr_act->mact;
+	MachineThrAct_t mact = &thread->mact;
 	pcb_t pcb;
 
 #if	MACH_ASSERT
 	if (watchacts & WA_PCB)
-		printf("act_machine_create(task=%p,thr_act=%p) pcb=%p\n",
-			task,thr_act, &mact->xxx_pcb);
+		printf("act_machine_create(task=%p,thread=%p) pcb=%p\n",
+			task,thread, &mact->xxx_pcb);
 #endif	/* MACH_ASSERT */
 
 	/*
 	 * Clear & Init the pcb  (sets up user-mode s regs)
 	 */
-	pcb_init(thr_act);
+	pcb_init(thread);
 
 	return KERN_SUCCESS;
 }
 
 void
-act_machine_destroy(thread_act_t thr_act)
+act_machine_destroy(thread_t thread)
 {
 
 #if	MACH_ASSERT
 	if (watchacts & WA_PCB)
-		printf("act_machine_destroy(%p)\n", thr_act);
+		printf("act_machine_destroy(%p)\n", thread);
 #endif	/* MACH_ASSERT */
 
-	pcb_terminate(thr_act);
+	pcb_terminate(thread);
 }
 
 /*
@@ -1205,20 +1196,20 @@ thread_machine_init(void)
 }
 
 /*
- * Some routines for debugging activation code
+ * Some routines for debugging thread code
  */
-static void	dump_handlers(thread_act_t);
-static void	dump_regs(thread_act_t);
+static void	dump_handlers(thread_t);
+static void	dump_regs(thread_t);
 
 static void
-dump_handlers(thread_act_t thr_act)
+dump_handlers(thread_t thread)
 {
-    ReturnHandler *rhp = thr_act->handlers;
+    ReturnHandler *rhp = thread->handlers;
     int	counter = 0;
 
     printf("\t");
     while (rhp) {
-	if (rhp == &thr_act->special_handler){
+	if (rhp == &thread->special_handler){
 	    if (rhp->next)
 		printf("[NON-Zero next ptr(%p)]", rhp->next);
 	    printf("special_handler()->");
@@ -1235,10 +1226,10 @@ dump_handlers(thread_act_t thr_act)
 }
 
 static void
-dump_regs(thread_act_t thr_act)
+dump_regs(thread_t thread)
 {
-	if (thr_act->mact.pcb) {
-		register struct i386_saved_state *ssp = USER_REGS(thr_act);
+	if (thread->mact.pcb) {
+		register struct i386_saved_state *ssp = USER_REGS(thread);
 		/* Print out user register state */
 		printf("\tRegs:\tedi=%x esi=%x ebp=%x ebx=%x edx=%x\n",
 		    ssp->edi, ssp->esi, ssp->ebp, ssp->ebx, ssp->edx);
@@ -1249,31 +1240,30 @@ dump_regs(thread_act_t thr_act)
 }
 
 int
-dump_act(thread_act_t thr_act)
+dump_act(thread_t thread)
 {
-	if (!thr_act)
+	if (!thread)
 		return(0);
 
-	printf("thr_act(%p): thread=%p(%ld) task=%p(%d)\n",
-	       thr_act,
-	       thr_act->thread, thr_act->thread ? thr_act->thread->ref_count:0,
-	       thr_act->task,   thr_act->task   ? thr_act->task->ref_count : 0);
+	printf("thread %p(%ld): task=%p(%d)\n",
+	       thread, thread->ref_count,
+	       thread->task,   thread->task   ? thread->task->ref_count : 0);
 
 	printf("\tsusp=%d user_stop=%d active=%x ast=%x\n",
-		       thr_act->suspend_count, thr_act->user_stop_count,
-		       thr_act->active, thr_act->ast);
-	printf("\tpcb=%p\n", thr_act->mact.pcb);
+		       thread->suspend_count, thread->user_stop_count,
+		       thread->active, thread->ast);
+	printf("\tpcb=%p\n", thread->mact.pcb);
 
-	if (thr_act->thread && thr_act->thread->kernel_stack) {
-	    vm_offset_t stack = thr_act->thread->kernel_stack;
+	if (thread->kernel_stack) {
+	    vm_offset_t stack = thread->kernel_stack;
 
 	    printf("\tk_stk %x  eip %x ebx %x esp %x iss %p\n",
 		stack, STACK_IKS(stack)->k_eip, STACK_IKS(stack)->k_ebx,
 		STACK_IKS(stack)->k_esp, STACK_IEL(stack)->saved_state);
 	}
 
-	dump_handlers(thr_act);
-	dump_regs(thr_act);
-	return((int)thr_act);
+	dump_handlers(thread);
+	dump_regs(thread);
+	return((int)thread);
 }
 

@@ -1,28 +1,27 @@
 Kind: ablation
 Issue: #787
-Takes out: the _locked variant in processor_set_policy_disable() alone -- it walks the set's threads holding thread_lock_act(thread) and calls thread_policy(), which takes act_lock_thread() again, the mutex already held; processor_set_limit() keeps its fix and comes back. Since d73bfb33 (#414) the second take panics -- "mutex_lock: thread ... asks for mutex ..., which it took at ... and holds" -- with the backtrace going through thread_policy() under processor_set_policy_disable(), the second call. Before, pset_test's driver did not come back from it and the watcher named it: that Expect stays beside the backtrace's (#985). 787-pset-relock takes out both halves and is caught at the first.
+Takes out: the _locked variant in processor_set_policy_disable() alone -- it walks the set's threads holding each one's mutex and calls thread_policy(), which takes it again; processor_set_limit() keeps its fix and comes back. Since d73bfb33 (#414) the second take panics -- "mutex_lock: thread ... asks for mutex ..., which it took at ... and holds" -- with the backtrace going through thread_policy() under processor_set_policy_disable(), the second call. Before, pset_test's driver did not come back from it and the watcher named it: that Expect stays beside the backtrace's (#985). 787-pset-relock takes out both halves and is caught at the first.
 Accel: tcg,kvm
 Run: --entry 60 300 -smp 4
 Expect: pset_test: WRONG .*processor_set_policy_disable did not come back
 Expect: <processor_set_policy_disable\+0x[0-9a-f]+>
 
 diff --git a/uros/src/mach_kernel/kern/processor.c b/uros/src/mach_kernel/kern/processor.c
-index 95e3824a..dc725e05 100644
+index f190d9bd5..76fc42bb4 100644
 --- a/uros/src/mach_kernel/kern/processor.c
 +++ b/uros/src/mach_kernel/kern/processor.c
-@@ -1379,24 +1379,18 @@ processor_set_policy_disable(
+@@ -1436,23 +1436,18 @@ processor_set_policy_disable(
+ 
  	    if (change_threads) {
  		register queue_head_t		*list;
- 		register thread_t		thread;
 +		policy_base_t			base;
 +		policy_timeshare_base_data_t	ts_data;
  
 -		/*
--		 * #787: under thread_lock_act(), the work of a policy change
--		 * and nothing that takes the activation's lock again.
--		 * thread_policy() did, act_lock_thread() on the mutex held
--		 * here, and the caller slept for good holding it and the
--		 * set's lock.  thread_policy_common() takes the thread's lock
+-		 * #787: under the thread's mutex, the work of a policy change
+-		 * and nothing that takes that mutex again.  thread_policy()
+-		 * did, and the caller slept for good holding it and the
+-		 * set's lock.  thread_policy_common() takes thread_lock()
 -		 * alone, and keeps the base priority -- thread_policy() was
 -		 * asked for a base of 0, the highest, which it refuses above
 -		 * the thread's limit, so no thread would have been moved.
@@ -32,12 +31,12 @@ index 95e3824a..dc725e05 100644
  		list = &pset->threads;
  		thread = (thread_t) queue_first(list);
  		while (!queue_end(list, (queue_entry_t) thread)) {
- 		    thr_act = thread_lock_act(thread);
- 		    if (thr_act && thread->policy == policy)
+ 		    thread_mutex_lock(thread);
+ 		    if (thread->policy == policy)
 -			(void) thread_policy_common(thread, POLICY_TIMESHARE,
 -						    0, pset);
-+			thread_policy(thr_act, POLICY_TIMESHARE, base, 
++			thread_policy(thread, POLICY_TIMESHARE, base, 
 +			              POLICY_TIMESHARE_BASE_COUNT, FALSE);
- 		    thread_unlock_act(thread);
+ 		    thread_mutex_unlock(thread);
  		    thread = (thread_t) queue_next(&thread->pset_threads);
  		}

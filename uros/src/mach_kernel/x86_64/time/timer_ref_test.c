@@ -68,7 +68,7 @@
 #define	TIMER_REF_TEST_WAIT	200	/* ticks: two seconds at 100 Hz */
 #define	TIMER_REF_TEST_EARLY	4	/* rounds freed as soon as the reaper is done */
 
-extern struct zone	*thread_shuttle_zone;
+extern struct zone	*thread_zone;
 
 static volatile int	timer_ref_test_armed;	/* about to block, this round */
 static volatile int	timer_ref_test_woke;	/* back from its block */
@@ -271,7 +271,7 @@ timer_ref_test(void)
 			timer_ref_test_x = -1;
 	}
 
-	zone_before = thread_shuttle_zone->count;
+	zone_before = thread_zone->count;
 	printf("timer_ref_test: starting: %u sleepers park with a two-tick "
 	       "timeout, and processor %d holds each one's lock until the "
 	       "master's tick has fired the timer, then cancels it and wakes "
@@ -347,7 +347,7 @@ timer_ref_test(void)
 		if (left == 1)
 			destroyed++;	/* the deallocation was its last */
 	}
-	zone_after = thread_shuttle_zone->count;
+	zone_after = thread_zone->count;
 	thread_bind(self, PROCESSOR_NULL);
 
 	/* #1025: what the drain was asked, on a line of its own (#802). */
@@ -370,7 +370,7 @@ timer_ref_test(void)
 		       "while their fired timer was pending kept a reference "
 		       "after the reaper, the count %ld where the test's own is "
 		       "1: the timer's, never released, and the thread never "
-		       "destroyed; %u of %u threads destroyed, the shuttle zone "
+		       "destroyed; %u of %u threads destroyed, the threads' zone "
 		       "%d above where it began (#787)\n", kept, met,
 		       kept_count, destroyed, n, zone_after - zone_before);
 	else if (control_off != 0 || other != 0)
@@ -388,6 +388,6 @@ timer_ref_test(void)
 		       "while their fired timer was pending, %u had theirs "
 		       "handled first; every count came back to the test's 1 "
 		       "reference, and %u of %u threads were destroyed, the "
-		       "shuttle zone %d from where it began (#787)\n", met, n,
+		       "threads' zone %d from where it began (#787)\n", met, n,
 		       before, destroyed, n, zone_after - zone_before);
 }

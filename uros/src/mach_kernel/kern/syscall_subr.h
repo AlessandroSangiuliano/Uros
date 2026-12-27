@@ -110,7 +110,7 @@ extern boolean_t	swtch_pri(
 
 /* Attempt to context switch */
 extern void		thread_depress_timeout( thread_t );
-extern kern_return_t 	thread_depress_abort( thread_act_t );
+extern kern_return_t 	thread_depress_abort( thread_t );
 extern kern_return_t 	thread_depress_abort_fast( thread_t );
 
 /* No-op system call for measuring raw trap cost */

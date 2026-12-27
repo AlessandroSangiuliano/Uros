@@ -109,8 +109,8 @@ Entry(ipi_resched_entry)
  * aims straight at &pcb->iss (kernel entries build their saved-state frame
  * there).  ipi_mp_handler() calls ast_check/hertz_tick/slave_clock and the
  * epilogue may rebuild a full trap frame; running all that on &pcb->iss
- * walks off the saved state into the act/heap and corrupts the preempted
- * thread — its saved %eip comes back garbage and it faults on return.
+ * walks off the saved state into the rest of the thread and corrupts it —
+ * its saved %eip comes back garbage and it faults on return.
  * all_intrs sidesteps this by switching to the per-CPU interrupt stack; do
  * the same.  The lone exception is a nested IPI that landed on top of an
  * in-progress hardware interrupt already running on this CPU's interrupt

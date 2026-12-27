@@ -5,10 +5,10 @@ Run: --entry 5 200 -smp 1
 Expect: (a processor switches from thread 0x[0-9a-f]+ to thread 0x[0-9a-f]+, and the thread that leaves was not being charged|a tick finds thread 0x[0-9a-f]+ running, and it is not being charged): .*\(#788\)
 
 diff --git a/uros/src/mach_kernel/x86_64/thread/machine.c b/uros/src/mach_kernel/x86_64/thread/machine.c
-index 144809191..42253cec3 100644
+index 0ac5ac808..179158655 100644
 --- a/uros/src/mach_kernel/x86_64/thread/machine.c
 +++ b/uros/src/mach_kernel/x86_64/thread/machine.c
-@@ -1381,12 +1381,6 @@ load_context(thread_t thread)
+@@ -1245,12 +1245,6 @@ load_context(thread_t thread)
  		thread_t reporter = preempt_test_run();
  
  		if (reporter != THREAD_NULL) {
@@ -19,5 +19,5 @@ index 144809191..42253cec3 100644
 -			 */
 -			cpu_time_switch(thread, reporter);
  			thread = reporter;
- 			act = thread->top_act;
  			thread_machine_set_current(thread);
+ 			act_machine_switch_pcb(thread);

@@ -784,7 +784,7 @@ vm_msync(
 					msr_unlock(msr);
 					vm_object_unlock(object);
 					thread_block((void (*)(void))0);
-					if (current_act()->handlers)
+					if (current_thread()->handlers)
 						act_execute_returnhandlers();
 					vm_object_lock(object);
 					restart_iterate = 1;
@@ -819,7 +819,7 @@ vm_msync(
 			assert_wait((event_t) msr, TRUE);
 			msr_unlock(msr);
 			thread_block((void (*)(void))0);
-			if (current_act()->handlers)
+			if (current_thread()->handlers)
 				act_execute_returnhandlers();
 			msr_lock(msr);
 		}/* while */

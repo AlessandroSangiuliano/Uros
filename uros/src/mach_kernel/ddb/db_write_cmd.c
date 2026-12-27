@@ -118,7 +118,7 @@ db_write_cmd(
 	register int	size;
 	boolean_t	wrote_one = FALSE;
 	boolean_t	t_opt, u_opt;
-	thread_act_t	thr_act;
+	thread_t	thread;
 	task_t		task;
 
 	addr = (db_addr_t) address;
@@ -127,9 +127,9 @@ db_write_cmd(
 
 	if (t_opt) 
 	  {
-	    if (!db_get_next_act(&thr_act, 0))
+	    if (!db_get_next_act(&thread, 0))
 	      return;
-	    task = thr_act->task;
+	    task = thread->task;
 	  }
 	else
 	  task = db_current_space();

@@ -1,13 +1,13 @@
 Kind: ablation
 Issue: #749
-Takes out: thread_machine_destroy()'s stack_free() -- every thread that ends keeps its kernel stack, as before b5790e3a, and the census finds stacks that no thread shuttle holds
+Takes out: thread_machine_destroy()'s stack_free() -- every thread that ends keeps its kernel stack, as before b5790e3a, and the census finds stacks that no thread holds
 Run: --entry 15 1200 -smp 4
-Expect: quiet_census: kernel stacks taken [0-9]+, given back 0, so [0-9]+ held, by [0-9]+ thread shuttles and [0-9]+ threads alive -- WRONG, a kernel stack outlived its thread \(#749\)
+Expect: quiet_census: kernel stacks taken [0-9]+, given back 0, so [0-9]+ held, by [0-9]+ threads, [0-9]+ of them in the default set -- WRONG, a kernel stack outlived its thread \(#749\)
 
 diff --git a/uros/src/mach_kernel/x86_64/thread/machine.c b/uros/src/mach_kernel/x86_64/thread/machine.c
 --- a/uros/src/mach_kernel/x86_64/thread/machine.c
 +++ b/uros/src/mach_kernel/x86_64/thread/machine.c
-@@ -552,32 +552,6 @@ thread_machine_create(thread_t thread, t
+@@ -544,32 +544,6 @@ thread_machine_create(thread_t thread, void (*start_pos)(void))
  void
  thread_machine_destroy(thread_t thread)
  {
@@ -25,9 +25,9 @@ diff --git a/uros/src/mach_kernel/x86_64/thread/machine.c b/uros/src/mach_kernel
 -	 * stack_free() asks, and the machine-independent side calls this only
 -	 * once the thread is off its processor for good.
 -	 *
--	 * The stack is the shuttle's, and the only thing this frees.  Counted
--	 * before the shuttle goes back to its zone, which is what lets the
--	 * census hold the two side by side.
+-	 * The stack is the only thing this frees.  Counted before the thread
+-	 * goes back to its zone, which is what lets the census hold the two
+-	 * side by side.
 -	 */
 -	if (thread->kernel_stack != 0) {
 -		s = splsched();
@@ -38,5 +38,5 @@ diff --git a/uros/src/mach_kernel/x86_64/thread/machine.c b/uros/src/mach_kernel
 -	}
 -
  	/*
- 	 * And nothing of the activation's: the floating-point area is the
- 	 * pcb's, and act_machine_destroy() has freed it (#749).
+ 	 * And not the floating-point area, which is the pcb's:
+ 	 * act_machine_destroy() has freed it (#749).

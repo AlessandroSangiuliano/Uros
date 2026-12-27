@@ -1706,7 +1706,7 @@ mach_port_set_attributes(
 kern_return_t
 thread_activation_create(task_t task, mach_port_t name,
                          vm_offset_t user_stack, vm_size_t stack_size, 
-			 thread_act_t *new_act)
+			 thread_t *new_thread)
 {
 	/*
 	 * 🔴 REFUSED, ON EVERY TARGET (#783).  An empty activation was the
@@ -1717,16 +1717,16 @@ thread_activation_create(task_t task, mach_port_t name,
 	 * an activation with no thread behind it was read through by
 	 * thread_policy() and by any call written since OSF without the empty
 	 * case in mind, while the user_stack it was given was asked of by an
-	 * assert: a zero stopped the machine.  Since #1073 an activation is a
-	 * part of its thread, and there is no making one without.  The routine
-	 * stays, to say so: a program that calls it is refused by name, and
-	 * its place in the .defs keeps the numbers of those after it.
+	 * assert: a zero stopped the machine.  A thread is one object since
+	 * #1073, and there is no making a part of it.  The routine stays, to
+	 * say so: a program that calls it is refused by name, and its place
+	 * in the .defs keeps the numbers of those after it.
 	 */
 	(void) task;
 	(void) name;
 	(void) user_stack;
 	(void) stack_size;
-	(void) new_act;
+	(void) new_thread;
 	return KERN_NOT_SUPPORTED;
 }
 

@@ -40,7 +40,7 @@
 
 /* Not in a header: the depression arming routine (#787). */
 extern void		thread_depress_priority(thread_t, mach_msg_timeout_t);
-extern kern_return_t	thread_depress_abort(thread_act_t);
+extern kern_return_t	thread_depress_abort(thread_t);
 
 #define	DEPRESS_REF_WAIT	200	/* ticks: two seconds at 100 Hz */
 #define	DEPRESS_REF_LONG	100000	/* ms: longer than the test runs */
@@ -145,7 +145,7 @@ depress_ref_test(void)
 	c1 = depress_ref_count(w);
 
 	/* Abort: no longer pending. */
-	(void) thread_depress_abort(w->top_act);
+	(void) thread_depress_abort(w);
 	p2 = callout_pending(&w->depress_timer) != 0;
 	c2 = depress_ref_count(w);
 

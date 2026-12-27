@@ -92,7 +92,7 @@ doassign_victim_fn(void)
 static void
 doassign_driver_fn(void)
 {
-	doassign_assign_kr = thread_assign(doassign_victim->top_act,
+	doassign_assign_kr = thread_assign(doassign_victim,
 					   doassign_set);
 	doassign_driver_done = 1;
 	thread_terminate_self();

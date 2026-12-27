@@ -187,9 +187,9 @@ void	thread_machine_stack_counts(uint64_t *taken, uint64_t *given_back);
 
 /*
  * And how many floating-point areas thread_machine_create() has given
- * activations and act_machine_destroy() has freed with them (#749), for the
- * census beside the activations the zone counts: an area freed by anything
- * but its own activation's teardown is one this count stops matching.
+ * threads and act_machine_destroy() has freed with them (#749), for the
+ * census beside the threads the zone counts: an area freed by anything
+ * but its own thread's teardown is one this count stops matching.
  */
 void	thread_machine_fpu_area_counts(uint64_t *taken, uint64_t *given_back);
 

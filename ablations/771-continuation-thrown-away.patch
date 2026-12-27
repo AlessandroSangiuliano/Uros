@@ -6,10 +6,10 @@ Run: --entry 25 1200 -smp 1
 Expect: (switch_context: thread [^ ]+ resumes in frames it saved, and its continuation field says|handoff: WRONG — a thread that blocked with a continuation came back from thread_block)
 
 diff --git a/uros/src/mach_kernel/x86_64/thread/machine.c b/uros/src/mach_kernel/x86_64/thread/machine.c
-index 3c6948ac..f03adc85 100644
+index 0ac5ac808..c5535978a 100644
 --- a/uros/src/mach_kernel/x86_64/thread/machine.c
 +++ b/uros/src/mach_kernel/x86_64/thread/machine.c
-@@ -1188,20 +1188,7 @@ switch_context(thread_t old, void (*continuation)(void), thread_t new)
+@@ -1136,20 +1136,7 @@ switch_context(thread_t old, void (*continuation)(void), thread_t new)
  	 */
  	old->continuation = continuation;
  
@@ -22,12 +22,12 @@ index 3c6948ac..f03adc85 100644
 -		 * thread_begin_trampoline ends in thread_continue(), which runs
 -		 * the continuation.
 -		 */
--		context_switch_continuation(&old_act->mact.pcb->ctx,
--					    &new_act->mact.pcb->ctx,
+-		context_switch_continuation(&old->mact.pcb->ctx,
+-					    &new->mact.pcb->ctx,
 -					    thread_begin_trampoline);
 -	} else
--		context_switch(&old_act->mact.pcb->ctx, &new_act->mact.pcb->ctx);
-+	context_switch(&old_act->mact.pcb->ctx, &new_act->mact.pcb->ctx);
+-		context_switch(&old->mact.pcb->ctx, &new->mact.pcb->ctx);
++	context_switch(&old->mact.pcb->ctx, &new->mact.pcb->ctx);
  
  	return (thread_t) percpu()->prev_thread;
  }

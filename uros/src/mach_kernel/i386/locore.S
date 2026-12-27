@@ -444,7 +444,7 @@ Entry(start_timer)
  * Must be called on kernel stack.
  */
 #define FRAME_STACK_TO_PCB(thread, stkp)				;\
-	movl	ACT_PCB(thread),thread	/* get act`s PCB */		;\
+	movl	TH_PCB(thread),thread	/* get its PCB */		;\
 	leal	PCB_ISS(thread),%edi	/* point to PCB`s saved state */;\
 	movl	%edi,thread		/* save for later */		;\
 	movl	stkp,%esi		/* point to start of frame */	;\
@@ -472,10 +472,10 @@ Entry(start_timer)
  * Must be called on kernel stack.
  */
 #define FRAME_PCB_TO_STACK(thread)					;\
-	movl	ACT_PCB(thread),%esi	/* get act`s PCB */		;\
+	movl	TH_PCB(thread),%esi	/* get its PCB */		;\
 	leal	PCB_ISS(%esi),%esi	/* point to PCB`s saved state */;\
 	movl	R_UESP(%esi),%edi	/* point to end of dest frame */;\
-	movl	ACT_MAP(thread),%ecx	/* get act's map */		;\
+	movl	TH_MAP(thread),%ecx	/* get its map */		;\
 	movl	MAP_PMAP(%ecx),%ecx	/* get map's pmap */		;\
 	cmpl	kernel_pmap, %ecx	/* If kernel loaded task */	;\
 	jz	1f			/* use kernel data segment */	;\
@@ -798,12 +798,13 @@ Entry(t_page_fault)
  * then restores and irets.  Short and non-recursive (HW blocks NMI until iret).
  *
  * #344: a user-mode NMI makes the CPU load ktss.esp0, which points into the
- * interrupted thread's INLINE-pcb saved-state area (act+0x58), NOT a real kernel
- * stack -- alltraps switches to thread->kernel_stack but we must not (the AST/
- * preemption path corrupts the NMI latch).  So we build the saved-state on the
- * esp0 area, then switch to this CPU's dedicated NMI stack for the C handler,
- * which would otherwise underflow the saved-state and scribble over the
- * activation.  Per-CPU slot (CPU_NUMBER index) so concurrent NMIs never share.
+ * interrupted thread's INLINE-pcb saved-state area (mact.pcb), NOT a real
+ * kernel stack -- alltraps switches to thread->kernel_stack but we must not
+ * (the AST/preemption path corrupts the NMI latch).  So we build the
+ * saved-state on the esp0 area, then switch to this CPU's dedicated NMI stack
+ * for the C handler, which would otherwise underflow the saved-state and
+ * scribble over the thread.  Per-CPU slot (CPU_NUMBER index) so concurrent
+ * NMIs never share.
  */
 Entry(t_nmi)
 	pushl	$0			/* no error code: push a fake one */
@@ -945,8 +946,7 @@ spl_to_user_said:
 	jnz	EXT(return_xfer_stack)
 	movl	$CPD_ACTIVE_THREAD,%ebx
 	movl	%gs:(%ebx),%ebx			/* get active thread */
-	leal	TH_TOP_ACT(%ebx),%ebx		/* get thread->top_act */
-	cmpl	$0,ACT_KLOADING(%ebx)		/* check if kernel-loading */
+	cmpl	$0,TH_KLOADING(%ebx)		/* check if kernel-loading */
 	jnz	EXT(return_kernel_loading)
 
 #if	MACH_RT
@@ -1051,12 +1051,11 @@ LEXT(return_kernel_loading)
 	movl	CX(EXT(kernel_stack),%eax),%esp
 	movl	$CPD_ACTIVE_THREAD,%ebx
 	movl	%gs:(%ebx),%ebx			/* get active thread */
-	leal	TH_TOP_ACT(%ebx),%ebx		/* get thread->top_act */
 	movl	%ebx,%edx			/* save for later */
-	movl	$0,ACT_KLOADING(%edx)		/* clear kernel-loading bit */
+	movl	$0,TH_KLOADING(%edx)		/* clear kernel-loading bit */
 	FRAME_PCB_TO_STACK(%ebx)
 	movl	%ebx,%esp			/* start running on new stack */
-	movl	$1,ACT_KLOADED(%edx)		/* set kernel-loaded bit */
+	movl	$1,TH_KLOADED(%edx)		/* set kernel-loaded bit */
 	movl	%edx,CX(EXT(active_kloaded),%eax) /* set cached indicator */
 	jmp	EXT(return_from_kernel)
 
@@ -1826,8 +1825,7 @@ syscall_entry_3:
 	movl	$CPD_ACTIVE_THREAD,%edx
 	movl	%gs:(%edx),%edx			/* get active thread */
 					/* point to current thread */
-	leal	TH_TOP_ACT(%edx),%edx	/* get thread->top_act */
-	movl	ACT_TASK(%edx),%edx	/* point to task */
+	movl	TH_TASK(%edx),%edx	/* point to task */
 	movl	TASK_EMUL(%edx),%edx	/* get emulation vector */
 	orl	%edx,%edx		/* if none, */
 	je	syscall_native		/*    do native system call */
@@ -1864,8 +1862,7 @@ syscall_native:
 	movl	$CPD_ACTIVE_THREAD,%edx
 	movl	%gs:(%edx),%edx			/* get active thread */
 					/* point to current thread */
-	leal	TH_TOP_ACT(%edx),%edx	/* get thread->top_act */
-	movl	ACT_TASK(%edx),%edx	/* point to task */
+	movl	TH_TASK(%edx),%edx	/* point to task */
 	movl	TASK_EMUL(%edx),%edx	/* get emulation vector */
 	orl	%edx,%edx		/* if it exists, */
 	jne	mach_syscall_native	/*    do native system call */
@@ -1876,11 +1873,10 @@ mach_syscall_native:
 	movl	$CPD_ACTIVE_THREAD,%edx
 	movl	%gs:(%edx),%edx		/* get active thread */
 
-	leal	TH_TOP_ACT(%edx),%edx	/* get thread->top_act */
-	movl	ACT_MACH_EXC_PORT(%edx),%edx
+	movl	TH_MACH_EXC_PORT(%edx),%edx
 	movl	$EXT(realhost),%ecx
 	movl	HOST_NAME(%ecx),%ecx
-	cmpl	%edx,%ecx		/* act->mach_exc_port = host_name ? */
+	cmpl	%edx,%ecx		/* thread->mach_exc_port = host_name ? */
 	je	do_native_call		/* -> send to kernel, do not collect $200 */
 	cmpl	$0,%edx			/* thread->mach_exc_port = null ? */
 	je	try_task		/* try task */
@@ -1891,8 +1887,7 @@ try_task:
 	movl	$CPD_ACTIVE_THREAD,%edx
 	movl	%gs:(%edx),%edx		/* get active thread */
 
-	leal	TH_TOP_ACT(%edx),%edx	/* get thread->top_act */
-	movl	ACT_TASK(%edx),%edx	/* point to task */
+	movl	TH_TASK(%edx),%edx	/* point to task */
 	movl	TASK_MACH_EXC_PORT(%edx),%edx
 	movl	$EXT(realhost),%ecx
 	movl	HOST_NAME(%ecx),%ecx
@@ -2013,8 +2008,7 @@ mach_call_range:
 	movl	$CPD_ACTIVE_THREAD,%edx
 	movl	%gs:(%edx),%edx		/* get active thread */
 
-	leal	TH_TOP_ACT(%edx),%edx	/* get thread->top_act */
-	movl	ACT_TASK(%edx),%edx	/* point to task */
+	movl	TH_TASK(%edx),%edx	/* point to task */
 	movl	TASK_EMUL(%edx),%edx	/* get emulation vector */
 	orl	%edx,%edx		/* if emulator, */
 	jne	EXT(syscall_failed)	/*    handle as illegal instruction */
@@ -2140,8 +2134,7 @@ ENTRY(copyin)
 
 	movl	$CPD_ACTIVE_THREAD,%ecx
 	movl	%gs:(%ecx),%ecx			/* get active thread */
-	leal	TH_TOP_ACT(%ecx),%ecx		/* get thread->top_act */
-	movl	ACT_MAP(%ecx),%ecx		/* get act->map */
+	movl	TH_MAP(%ecx),%ecx		/* and its map */
 	movl	MAP_PMAP(%ecx),%ecx		/* get map->pmap */
 	cmpl	kernel_pmap, %ecx
 	jz	1f
@@ -2197,8 +2190,7 @@ Entry(copyinstr)
 
 	movl	$CPD_ACTIVE_THREAD,%ecx
 	movl	%gs:(%ecx),%ecx			/* get active thread */
-	leal	TH_TOP_ACT(%ecx),%ecx		/* get thread->top_act */
-	movl	ACT_MAP(%ecx),%ecx		/* get act->map */
+	movl	TH_MAP(%ecx),%ecx		/* and its map */
 	movl	MAP_PMAP(%ecx),%ecx		/* get map->pmap */
 	cmpl	kernel_pmap, %ecx
 	jne	0f
@@ -2273,8 +2265,7 @@ ENTRY(copyout)
 
 	movl	$CPD_ACTIVE_THREAD,%ecx
 	movl	%gs:(%ecx),%ecx			/* get active thread */
-	leal	TH_TOP_ACT(%ecx),%ecx		/* get thread->top_act */
-	movl	ACT_MAP(%ecx),%ecx		/* get act->map */
+	movl	TH_MAP(%ecx),%ecx		/* and its map */
 	movl	MAP_PMAP(%ecx),%ecx		/* get map->pmap */
 	cmpl	kernel_pmap, %ecx
 	jne	0f

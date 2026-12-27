@@ -5,8 +5,8 @@ project(act_test C ASM)
 # Taking a thread out of a call it is not going to finish (#475)
 # ===========================================================================
 #
-# x86-64 only, and that is the point rather than a limitation: i386 has walked
-# its activation chain since before this tree existed, so a copy of this
+# x86-64 only, and that is the point rather than a limitation: i386 has run a
+# thread's return handlers since before this tree existed, so a copy of this
 # program there would test the 1990 kernel rather than the port.
 #
 # ⚠️ Like the name server, it cannot go through scripts/mig -- that wrapper

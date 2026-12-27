@@ -115,7 +115,7 @@ selector_check(
 	struct user_ldt	*ldt;
 	int	access;
 
-	ldt = thread->top_act->mact.pcb->ims.ldt;
+	ldt = thread->mact.pcb->ims.ldt;
 	if (ldt == 0) {
 	    switch (type) {
 		case S_CODE:
@@ -152,7 +152,7 @@ selector_check(
 
 kern_return_t
 i386_set_ldt(
-	thread_act_t		thr_act,
+	thread_t		thread,
 	int			first_selector,
 	descriptor_list_t	desc_list,
 	mach_msg_type_number_t	count)
@@ -165,21 +165,15 @@ i386_set_ldt(
 	vm_size_t	ldt_size_needed;
 	int		first_desc = sel_idx(first_selector);
 	vm_map_copy_t	old_copy_object;
-	thread_t		thread;
 
 	if (first_desc < min_selector || first_desc > 8191)
 	    return KERN_INVALID_ARGUMENT;
 	if (first_desc + count >= 8192)
 	    return KERN_INVALID_ARGUMENT;
-	if (thr_act == THR_ACT_NULL)
+	if (thread == THREAD_NULL)
 	    return KERN_INVALID_ARGUMENT;
-	if ((thread = act_lock_thread(thr_act)) == THREAD_NULL) {
-		act_unlock_thread(thr_act);
-	    return KERN_INVALID_ARGUMENT;
-	}
 	if (thread == current_thread())
 		min_selector = LDTSZ;
-	act_unlock_thread(thr_act);
 
 	/*
 	 * We must copy out desc_list to the kernel map, and wire
@@ -277,7 +271,7 @@ i386_set_ldt(
 	    ldt_size_needed = sizeof(struct real_descriptor) * end;
 	}
 
-	pcb = thr_act->mact.pcb;
+	pcb = thread->mact.pcb;
 	new_ldt = 0;
 	for (;;) {
 	    simple_lock(&pcb->lock);
@@ -313,7 +307,7 @@ i386_set_ldt(
 	    /*
 	     * Have new LDT.  If there was a an old ldt, copy descriptors
 	     * from old to new.  Otherwise copy the default ldt — for any
-	     * target activation, not just current_act().  Skipping this
+	     * target thread, not just current_thread().  Skipping this
 	     * for non-current targets (pthread spawn calling i386_set_ldt
 	     * on a freshly-created suspended thread, #258) leaves entries
 	     * 0..first_desc-1 as kalloc'd garbage; when the kernel then
@@ -389,7 +383,7 @@ i386_set_ldt(
 	 * slot of the new LDT is a valid copy of the kernel default or
 	 * the caller's supplied descriptor, and the reload is safe.
 	 */
-	if (thr_act == current_act()) {
+	if (thread == current_thread()) {
 	    int mycpu;
 	    mp_disable_preemption();
 	    mycpu = cpu_number();
@@ -432,23 +426,23 @@ i386_set_ldt(
 
 kern_return_t
 i386_get_ldt(
-	thread_act_t		thr_act,
+	thread_t		thread,
 	int			first_selector,
 	int			selector_count,	/* number wanted */
 	descriptor_list_t	*desc_list,	/* in/out */
 	mach_msg_type_number_t	*count)		/* in/out */
 {
 	struct user_ldt *user_ldt;
-	pcb_t		pcb = thr_act->mact.pcb;
+	pcb_t		pcb;
 	int		first_desc = sel_idx(first_selector);
 	unsigned int	ldt_count;
 	vm_size_t	ldt_size;
 	vm_size_t	size, size_needed;
 	vm_offset_t	addr;
-	thread_t		thread;
 
-	if (thr_act == THR_ACT_NULL || (thread = thr_act->thread)==THREAD_NULL)
+	if (thread == THREAD_NULL)
 	    return KERN_INVALID_ARGUMENT;
+	pcb = thread->mact.pcb;
 
 	if (first_desc < 0 || first_desc > 8191)
 	    return KERN_INVALID_ARGUMENT;

@@ -48,7 +48,7 @@ struct ifnet	testdev_if;
 void
 testdev_generate_packets(void)
 {
-	thread_act_t			self, caller;
+	thread_t			self, caller;
 	test_device_status_t		*status;
 	ipc_kmsg_t			kmsg;
 	int				i;
@@ -56,17 +56,17 @@ testdev_generate_packets(void)
 	policy_fifo_limit_data_t	fifo_limit;
 	kern_return_t			kr;
 
-	self = current_act();
-	status = (test_device_status_t *) self->thread->ith_other;
+	self = current_thread();
+	status = (test_device_status_t *) self->ith_other;
 
 	/*
 	 * Set caller's priority higher than the net thread,
 	 * or we might lose some packets.
 	 */
-	caller = (thread_act_t) status->reply_thread;
+	caller = (thread_t) status->reply_thread;
 	fifo_base.base_priority = BASEPRI_KERNEL+1;
 	fifo_limit.max_priority = BASEPRI_KERNEL+1;
-	kr = thread_set_policy(caller, caller->thread->processor_set, POLICY_FIFO,
+	kr = thread_set_policy(caller, caller->processor_set, POLICY_FIFO,
 			       (policy_base_t) &fifo_base,
 			       POLICY_FIFO_BASE_COUNT,
 			       (policy_limit_t) &fifo_limit,
@@ -81,7 +81,7 @@ testdev_generate_packets(void)
 	 */
 	fifo_base.base_priority = BASEPRI_KERNEL+3;
 	fifo_limit.max_priority = BASEPRI_KERNEL+3;
-	kr = thread_set_policy(self, self->thread->processor_set, POLICY_FIFO,
+	kr = thread_set_policy(self, self->processor_set, POLICY_FIFO,
 			       (policy_base_t) &fifo_base,
 			       POLICY_FIFO_BASE_COUNT,
 			       (policy_limit_t) &fifo_limit,
@@ -126,15 +126,15 @@ testdev_generate_packets(void)
 void
 testdev_generate_replies(void)
 {
-	thread_act_t		self;
+	thread_t		self;
 	test_device_status_t	*status;
 	int			i;
 	io_req_t		ior;
 	device_t		device;
 	kern_return_t		kr;
 
-	self = current_act();
-	status = (test_device_status_t *) self->thread->ith_other;
+	self = current_thread();
+	status = (test_device_status_t *) self->ith_other;
 
 	if (status->reply_type == DEVICE_TEST_FILTERED_PACKET) {
 		testdev_generate_packets();
@@ -159,7 +159,7 @@ testdev_generate_replies(void)
 		ior->io_mode = D_NOWAIT;
 		ior->io_recnum = 0;
 		ior->io_uaddr = status->reply_uaddr;
-		ior->io_map = ((thread_act_t)status->reply_thread)->task->map;
+		ior->io_map = ((thread_t)status->reply_thread)->task->map;
 		ior->io_count = status->reply_size;
 		ior->io_alloc_size = 0;
 		ior->io_residual = 0;
@@ -399,7 +399,7 @@ testdev_setstat(
 				break;
 			}
 		}
-		status->reply_thread = (mach_port_t) current_act();
+		status->reply_thread = (mach_port_t) current_thread();
 
 		/* launch a new thread to generate the replies */
 		th = kernel_thread(kernel_task,

@@ -7,9 +7,9 @@ Premise: none -- its hold is on the path every time the test drives it, and noth
 diff --git a/uros/src/mach_kernel/kern/thread.c b/uros/src/mach_kernel/kern/thread.c
 --- a/uros/src/mach_kernel/kern/thread.c
 +++ b/uros/src/mach_kernel/kern/thread.c
-@@ -1136,6 +1136,12 @@ thread_create_in(task_t parent_task, voi
- 	thr_act->thread = new_thread;
- 	act_setup(thr_act, parent_task);
+@@ -1119,6 +1119,12 @@ thread_create_in(task_t parent_task, void (*start_pos)(void), boolean_t start,
+ 
+ 	act_setup(new_thread, parent_task);
  
 +	{
 +		extern void delay(int);

@@ -95,15 +95,15 @@ static __inline__ int get_preemption_level(void)
  */
 #define	MACHINE_CURRENT_THREAD	1
 
-struct thread_shuttle;
+struct thread;
 
-static __inline__ struct thread_shuttle *machine_current_thread(void)
+static __inline__ struct thread *machine_current_thread(void)
 {
-	return (struct thread_shuttle *) percpu_active_thread();
+	return (struct thread *) percpu_active_thread();
 }
 
 /* The per-CPU copy, for a machine-independent writer of cpu_data[]. */
-static __inline__ void machine_set_current_thread(struct thread_shuttle *t)
+static __inline__ void machine_set_current_thread(struct thread *t)
 {
 	percpu_set_active_thread((void *) t);
 }

@@ -238,7 +238,7 @@ machine_kernel_ready(void)
 	 * The thread state flavour dispatch, checked here because this is the
 	 * first point at which it can be (#408).
 	 *
-	 * It needs a task to hang a probe activation off and an allocator for
+	 * It needs a task to hang a probe thread off and an allocator for
 	 * a floating-point area, which is task_init() and vm_mem_init(), both
 	 * of which kern/startup.c has run by now.  It needs nothing later — no
 	 * scheduler, no second processor, no user space — so it runs on every
@@ -989,7 +989,7 @@ machine_processors_ready(void)
 		 * -Q: the thread swapper's races.  The futex hand-off and the
 		 * waiters it must not switch onto -- one the thread swapper has
 		 * swapped out, one thread_stop() has stopped (#607); then
-		 * thread_swap_disable() on an activation the swapper is moving
+		 * thread_swap_disable() on a thread the swapper is moving
 		 * (#642).
 		 *
 		 * NOT gated on `want > 1', unlike the two above: the waker and

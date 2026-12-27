@@ -645,10 +645,10 @@ extern	void	simple_unlock_no_trace(simple_lock_t l);
  * inside the interlock-held slow-path window (mutex_lock_wait /
  * mutex_unlock_wakeup).  A deadlocked mutex whose own_thr points at a
  * thread that is alive elsewhere (or recycled) names the leaking call
- * site directly — this is what found the #383 act-lock leak.
+ * site directly — this is what found #383's leak of a thread's mutex.
  *
  * Cost when enabled: 3-4 extra stores per mutex operation on the
- * hottest paths (IPC act/port locks) and 12 bytes per mutex.  The
+ * hottest paths (IPC's thread and port locks) and 12 bytes per mutex.  The
  * switch lives in <kern/mutex_track.h>, shared with i386_lock.S; set
  * it to 0 there for release/benchmark builds.
  */

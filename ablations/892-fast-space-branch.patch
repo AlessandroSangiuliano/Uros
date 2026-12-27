@@ -6,10 +6,10 @@ Run: --entry 14 1200 -smp 4
 Expect: act_test: \[60\] the thread's port was shown flavor 1, [0-9]+ words, rip 0x[0-9a-f]+ and rsp 0x[0-9a-f]+, where the thread faulted at .*\(#892\)
 
 diff --git a/uros/src/mach_kernel/kern/exception.c b/uros/src/mach_kernel/kern/exception.c
-index 8268dc2e3..25224dffe 100644
+index 337bdc770..876cdbca5 100644
 --- a/uros/src/mach_kernel/kern/exception.c
 +++ b/uros/src/mach_kernel/kern/exception.c
-@@ -386,6 +386,29 @@ exception(
+@@ -384,6 +384,29 @@ exception(
  		natural_t state[ THREAD_MACHINE_STATE_MAX ];
  
  		c_thr_exc_raise_state++;
@@ -21,7 +21,7 @@ index 8268dc2e3..25224dffe 100644
 +		if (flavor == MACHINE_THREAD_STATE &&
 +		    exc_port->ip_subsystem != 0) {
 +			thread_state_t	statep =
-+				(thread_state_t) a_self->mact.pcb->user;
++				(thread_state_t) self->mact.pcb->user;
 +
 +			state_cnt = MACHINE_THREAD_STATE_COUNT;
 +			kr = exception_raise_state(exc_port, exception,
@@ -36,10 +36,10 @@ index 8268dc2e3..25224dffe 100644
 +			break;
 +		}
 +#endif	/* __x86_64__ */
- 		kr = urmach_exception_get_state(a_self, exc_port, flavor, state,
+ 		kr = urmach_exception_get_state(self, exc_port, flavor, state,
  							&state_cnt);
  		if (kr == KERN_SUCCESS) {
-@@ -562,6 +585,29 @@ exception_try_task(
+@@ -559,6 +582,29 @@ exception_try_task(
  		natural_t state[ THREAD_MACHINE_STATE_MAX ];
  
  		c_tsk_exc_raise_state++;
@@ -51,7 +51,7 @@ index 8268dc2e3..25224dffe 100644
 +		if (flavor == MACHINE_THREAD_STATE &&
 +		    exc_port->ip_subsystem != 0) {
 +			thread_state_t	statep =
-+				(thread_state_t) a_self->mact.pcb->user;
++				(thread_state_t) self->mact.pcb->user;
 +
 +			state_cnt = MACHINE_THREAD_STATE_COUNT;
 +			kr = exception_raise_state(exc_port, exception,
@@ -66,6 +66,6 @@ index 8268dc2e3..25224dffe 100644
 +			break;
 +		}
 +#endif	/* __x86_64__ */
- 		kr = urmach_exception_get_state(a_self, exc_port, flavor, state,
+ 		kr = urmach_exception_get_state(self, exc_port, flavor, state,
  							&state_cnt);
  		if (kr == KERN_SUCCESS) {

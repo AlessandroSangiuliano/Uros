@@ -8,13 +8,13 @@ Expect: act_test: \[52\] a base in the kernel half answered 0x0
 diff --git a/uros/src/mach_kernel/x86_64/thread/machine.c b/uros/src/mach_kernel/x86_64/thread/machine.c
 --- a/uros/src/mach_kernel/x86_64/thread/machine.c
 +++ b/uros/src/mach_kernel/x86_64/thread/machine.c
-@@ -255,9 +255,6 @@
- {
- 	pcb_t		pcb = current_act()->mact.pcb;
+@@ -252,9 +252,6 @@ urmach_thread_set_fs_base(
+ 	pcb_t		pcb = current_thread()->mact.pcb;
  	spl_t		s;
--
+ 
 -	if (!va_is_canonical(base) || !va_is_user(base))
 -		return KERN_INVALID_ARGUMENT;
- 
+-
  	s = splsched();
  	pcb->fs_base = base;
+ 	fs_base_load(pcb);

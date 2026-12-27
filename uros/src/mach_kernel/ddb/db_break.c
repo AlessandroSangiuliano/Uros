@@ -159,7 +159,7 @@ static int db_delete_thread_breakpoint(
 
 static db_thread_breakpoint_t db_find_thread_breakpoint(
 	db_breakpoint_t	bkpt,
-	thread_act_t	thr_act);
+	thread_t	thread);
 
 static void db_force_delete_breakpoint(
 	db_breakpoint_t	bkpt,
@@ -278,12 +278,12 @@ db_delete_thread_breakpoint(
 static db_thread_breakpoint_t
 db_find_thread_breakpoint(
 	db_breakpoint_t	bkpt,
-	thread_act_t	thr_act)
+	thread_t	thread)
 {
 	register db_thread_breakpoint_t tp;
 	register task_t task =
-			(thr_act == THR_ACT_NULL || thr_act->kernel_loaded)
-					? TASK_NULL : thr_act->task;
+			(thread == THREAD_NULL || thread->kernel_loaded)
+					? TASK_NULL : thread->task;
 
 	for (tp = bkpt->threads; tp; tp = tp->tb_next) {
 	    if (tp->tb_is_task) {
@@ -291,7 +291,7 @@ db_find_thread_breakpoint(
 		    break;
 		continue;
 	    }
-	    if (tp->tb_task_thd == (vm_offset_t)thr_act || tp->tb_task_thd == 0)
+	    if (tp->tb_task_thd == (vm_offset_t)thread || tp->tb_task_thd == 0)
 		break;
 	}
 	return(tp);
@@ -307,7 +307,7 @@ db_find_thread_breakpoint_here(
 	bkpt = db_find_breakpoint(task, (db_addr_t)addr);
 	if (bkpt == 0)
 	    return(0);
-	return(db_find_thread_breakpoint(bkpt, current_act()));
+	return(db_find_thread_breakpoint(bkpt, current_thread()));
 }
 
 db_thread_breakpoint_t
@@ -344,7 +344,7 @@ db_force_delete_breakpoint(
 	if (bkpt->task)
 	   db_printf(" in task %X", bkpt->task);
 	if (task_thd)
-	   db_printf(" for %s %X", (is_task)? "task": "thr_act", task_thd);
+	   db_printf(" for %s %X", (is_task)? "task": "thread", task_thd);
 	db_printf("\n");
 	db_delete_thread_breakpoint(bkpt, task_thd);
 }
@@ -372,7 +372,7 @@ db_check_breakpoint_valid(void)
 		    if ((tbp->tb_is_task && 
 			 db_lookup_task((task_t)(tbp->tb_task_thd)) < 0) ||
 			(!tbp->tb_is_task && 
-			 db_lookup_act((thread_act_t)(tbp->tb_task_thd)) < 0)) {
+			 db_lookup_act((thread_t)(tbp->tb_task_thd)) < 0)) {
 			db_force_delete_breakpoint(bkpt, 
 					tbp->tb_task_thd, tbp->tb_is_task);
 		    }
@@ -394,7 +394,7 @@ db_set_breakpoint(
 	task_t		task,
 	db_addr_t	addr,
 	int		count,
-	thread_act_t	thr_act,
+	thread_t	thread,
 	boolean_t	task_bpt)
 {
 	register db_breakpoint_t bkpt;
@@ -403,8 +403,8 @@ db_set_breakpoint(
 
 	bkpt = db_find_breakpoint(task, addr);
 	if (bkpt) {
-	    if (thr_act == THR_ACT_NULL
-		|| db_find_thread_breakpoint(bkpt, thr_act)) {
+	    if (thread == THREAD_NULL
+		|| db_find_thread_breakpoint(bkpt, thread)) {
 		db_printf("Already set.\n");
 		return;
 	    }
@@ -426,15 +426,15 @@ db_set_breakpoint(
 		return;
 	    }
 	    bkpt->task = task;
-	    bkpt->flags = (task && thr_act == THR_ACT_NULL)?
+	    bkpt->flags = (task && thread == THREAD_NULL)?
 				(BKPT_USR_GLOBAL|BKPT_1ST_SET): 0;
 	    bkpt->address = addr;
 	    bkpt->threads = 0;
 	}
 	if (db_breakpoint_list == 0)
 	    db_breakpoint_number = 0;
-	task_thd = (task_bpt)	? (vm_offset_t)(thr_act->task)
-				: (vm_offset_t)thr_act;
+	task_thd = (task_bpt)	? (vm_offset_t)(thread->task)
+				: (vm_offset_t)thread;
 	if (db_add_thread_breakpoint(bkpt, task_thd, count, task_bpt) < 0) {
 	    if (alloc_bkpt)
 		db_breakpoint_free(alloc_bkpt);
@@ -522,10 +522,10 @@ db_set_breakpoints(void)
 	register db_breakpoint_t bkpt;
 	register task_t	task;
 	db_expr_t	inst;
-	thread_act_t	cur_act = current_act();
+	thread_t	cur_thread = current_thread();
 	task_t		cur_task =
-				(cur_act && !cur_act->kernel_loaded) ?
-					cur_act->task : TASK_NULL;
+				(cur_thread && !cur_thread->kernel_loaded) ?
+					cur_thread->task : TASK_NULL;
 	boolean_t	inserted = TRUE;
 
 	if (!db_breakpoints_inserted) {
@@ -565,9 +565,9 @@ db_clear_breakpoints(void)
 	register db_breakpoint_t bkpt, *bkptp;
 	register task_t	 task;
 	db_expr_t inst;
-	thread_act_t	 cur_act = current_act();
-	task_t	 cur_task = (cur_act && !cur_act->kernel_loaded) ?
-			cur_act->task: TASK_NULL;
+	thread_t	 cur_thread = current_thread();
+	task_t	 cur_task = (cur_thread && !cur_thread->kernel_loaded) ?
+			cur_thread->task: TASK_NULL;
 
 	if (db_breakpoints_inserted) {
 	    bkptp = &db_breakpoint_list;
@@ -661,7 +661,7 @@ db_list_breakpoints(void)
 	    return;
 	}
 
-	db_printf(" No  Space    Task.Act    Cnt  Address(Cond)\n");
+	db_printf(" No  Space    Task.Thd    Cnt  Address(Cond)\n");
 	for (bkpt = db_breakpoint_list;
 	     bkpt != 0;
 	     bkpt = bkpt->link)
@@ -692,7 +692,7 @@ db_list_breakpoints(void)
 			    else
 				db_printf("task%03d     ", task_id);
 			} else {
-			    thread_act_t thd = (thread_act_t)(tp->tb_task_thd);
+			    thread_t thd = (thread_t)(tp->tb_task_thd);
 			    task_id = db_lookup_task(thd->task);
 			    act_id = db_lookup_task_act(thd->task, thd);
 			    if (task_id < 0 || act_id < 0)
@@ -747,7 +747,7 @@ void
 db_delete_cmd(void)
 {
 	register int n;
-	thread_act_t 	 thr_act;
+	thread_t 	 thread;
 	vm_offset_t task_thd;
 	boolean_t user_global = FALSE;
 	boolean_t task_bpt = FALSE;
@@ -809,20 +809,20 @@ db_delete_cmd(void)
 	    db_error(0);
 	}
 	if (thd_bpt || task_bpt) {
-	    for (n = 0; db_get_next_act(&thr_act, n); n++) {
-		if (thr_act == THR_ACT_NULL)
-		    db_error("No active thr_act\n");
+	    for (n = 0; db_get_next_act(&thread, n); n++) {
+		if (thread == THREAD_NULL)
+		    db_error("No active thread\n");
 		if (task_bpt) {
-		    if (thr_act->task == TASK_NULL)
+		    if (thread->task == TASK_NULL)
 			db_error("No task\n");
-		    task_thd = (vm_offset_t) (thr_act->task);
+		    task_thd = (vm_offset_t) (thread->task);
 		} else
-		    task_thd = (user_global)? 0: (vm_offset_t) thr_act;
-		db_delete_breakpoint(db_target_space(thr_act, user_space),
+		    task_thd = (user_global)? 0: (vm_offset_t) thread;
+		db_delete_breakpoint(db_target_space(thread, user_space),
 					(db_addr_t)addr, task_thd);
 	    }
 	} else {
-	    db_delete_breakpoint(db_target_space(THR_ACT_NULL, user_space),
+	    db_delete_breakpoint(db_target_space(THREAD_NULL, user_space),
 					 (db_addr_t)addr, 0);
 	}
 }
@@ -838,7 +838,7 @@ db_breakpoint_cmd(
 	char *		modif)
 {
 	register int n;
-	thread_act_t thr_act;
+	thread_t thread;
 	boolean_t user_global = db_option(modif, 'U');
 	boolean_t task_bpt = db_option(modif, 'T');
 	boolean_t user_space;
@@ -862,23 +862,23 @@ db_breakpoint_cmd(
 	    db_printf("kernel is from %#X to %#x\n", VM_MIN_KERNEL_ADDRESS, VM_MAX_KERNEL_ADDRESS);
 	}
 	if (db_option(modif, 't') || task_bpt) {
-	    for (n = 0; db_get_next_act(&thr_act, n); n++) {
-		if (thr_act == THR_ACT_NULL)
-		    db_error("No active thr_act\n");
-		if (task_bpt && thr_act->task == TASK_NULL)
+	    for (n = 0; db_get_next_act(&thread, n); n++) {
+		if (thread == THREAD_NULL)
+		    db_error("No active thread\n");
+		if (task_bpt && thread->task == TASK_NULL)
 		    db_error("No task\n");
 		if (db_access_level <= DB_ACCESS_CURRENT && user_space
-			 && thr_act->task != db_current_space())
+			 && thread->task != db_current_space())
 		    db_error("Cannot set break point in inactive user space\n");
-		db_set_breakpoint(db_target_space(thr_act, user_space), 
+		db_set_breakpoint(db_target_space(thread, user_space), 
 					(db_addr_t)addr, count,
-					(user_global)? THR_ACT_NULL: thr_act,
+					(user_global)? THREAD_NULL: thread,
 					task_bpt);
 	    }
 	} else {
-	    db_set_breakpoint(db_target_space(THR_ACT_NULL, user_space),
+	    db_set_breakpoint(db_target_space(THREAD_NULL, user_space),
 				 (db_addr_t)addr,
-				 count, THR_ACT_NULL, FALSE);
+				 count, THREAD_NULL, FALSE);
 	}
 }
 

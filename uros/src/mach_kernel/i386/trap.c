@@ -255,9 +255,8 @@ extern boolean_t db_breakpoints_inserted;
 void
 thread_kdb_return(void)
 {
-	register thread_act_t	thr_act = current_act();
 	register thread_t	cur_thr = current_thread();
-	register struct i386_saved_state *regs = USER_REGS(thr_act);
+	register struct i386_saved_state *regs = USER_REGS(cur_thr);
 
 	if (kdb_trap(regs->trapno, regs->err, regs)) {
 #if		MACH_LDEBUG
@@ -280,9 +279,8 @@ void
 user_page_fault_continue(
 	kern_return_t	kr)
 {
-	register thread_act_t	thr_act = current_act();
 	register thread_t	cur_thr = current_thread();
-	register struct i386_saved_state *regs = USER_REGS(thr_act);
+	register struct i386_saved_state *regs = USER_REGS(cur_thr);
 
 	if (kr == KERN_SUCCESS) {
 #if	MACH_KDB
@@ -292,7 +290,7 @@ user_page_fault_continue(
 		if (db_watchpoint_list &&
 		    db_watchpoints_inserted &&
 		    (regs->err & T_PF_WRITE) &&
-		    db_find_watchpoint(thr_act->map,
+		    db_find_watchpoint(cur_thr->map,
 				       (vm_offset_t)regs->cr2,
 				       regs))
 			kdb_trap(T_WATCHPOINT, 0, regs);
@@ -323,7 +321,7 @@ user_page_fault_continue(
 	 * does the thread still own a user LDT? */
 	printf("  segs: cs=0x%x ds=0x%x fs=0x%x gs=0x%x ldt=%p\n",
 	       regs->cs, regs->ds, regs->fs, regs->gs,
-	       (void *)thr_act->mact.pcb->ims.ldt);
+	       (void *)cur_thr->mact.pcb->ims.ldt);
 	/* Walk user EBP frame chain to print backtrace */
 	{
 	    unsigned int frame[2]; /* [0]=saved_ebp [1]=return_addr */
@@ -381,7 +379,6 @@ kernel_trap(
 	vm_map_t	map;
 	kern_return_t	result;
 	register thread_t	thread;
-	thread_act_t		thr_act;
 	etap_data_t		probe_data;
 	pt_entry_t		*pte;
 	extern vm_offset_t	vm_last_phys;
@@ -389,7 +386,6 @@ kernel_trap(
 	type = regs->trapno;
 	code = regs->err;
 	thread = current_thread();
-	thr_act = current_act();
 
 	ETAP_DATA_LOAD(probe_data[0], regs->trapno);
 	ETAP_DATA_LOAD(probe_data[1], MACH_PORT_NULL);
@@ -429,7 +425,7 @@ kernel_trap(
 	     * ⚠️ T_FLOATING_POINT_ERROR used to call fpexterrflt() here, from
 	     * the days when that routine was an AST consumer and this was one
 	     * of the two places the AST could be taken.  It is the #MF handler
-	     * now and raises against current_act(), which in ring 0 is a
+	     * now and raises against current_thread(), which in ring 0 is a
 	     * kernel thread -- so reaching it from here would be a confusing
 	     * way to panic rather than a way not to.
 	     */
@@ -496,10 +492,10 @@ kernel_trap(
 
 		if (subcode >= VM_MIN_KERNEL_ADDRESS) {
 		    map = kernel_map;
-		} else if (thr_act == THR_ACT_NULL || thread == THREAD_NULL)
+		} else if (thread == THREAD_NULL)
 		    map = kernel_map;
 		else {
-		    map = thr_act->map;
+		    map = thread->map;
 		}
 
 #if	MACH_KDB
@@ -665,9 +661,8 @@ user_trap(
 	vm_map_t	map;
 	vm_prot_t	prot;
 	kern_return_t	result;
-	register thread_act_t thr_act = current_act();
-	thread_t thread = (thr_act ? thr_act->thread : THREAD_NULL);
-	boolean_t	kernel_act = thr_act->kernel_loaded;
+	register thread_t thread = current_thread();
+	boolean_t	kernel_act = thread->kernel_loaded;
 	etap_data_t	probe_data;
 
 	if (regs->efl & EFL_VM) {
@@ -704,11 +699,11 @@ user_trap(
 	    case T_INT3:
 #if	MACH_KDB
 	    {
-		thread_act_t	curact = current_act();
+		thread_t	cur_thread = current_thread();
 
 		if (db_find_breakpoint_here(
-			(curact && !curact->kernel_loaded)?
-				curact->task: TASK_NULL,
+			(cur_thread && !cur_thread->kernel_loaded)?
+				cur_thread->task: TASK_NULL,
 			regs->eip - 1)) {
 		    if (kdb_trap(type, regs->err, regs))
 			return;
@@ -782,7 +777,7 @@ user_trap(
 		if (kernel_act == FALSE) {
 			if (!(regs->err & T_PF_WRITE))
 				prot = VM_PROT_READ;
-			(void) user_page_fault_continue(vm_fault(thr_act->map,
+			(void) user_page_fault_continue(vm_fault(thread->map,
 				trunc_page((vm_offset_t)subcode),
 				prot,
 				FALSE));
@@ -792,7 +787,7 @@ user_trap(
 			if (subcode >= VM_MIN_KERNEL_ADDRESS) {
 			  	map = kernel_map;
 			}
-			result = vm_fault(thr_act->map,
+			result = vm_fault(thread->map,
 				trunc_page((vm_offset_t)subcode),
 				prot,
 				FALSE);
@@ -802,7 +797,7 @@ user_trap(
 				 * so that we can ask for read-only access
 				 * but enter a (kernel) writable mapping.
 				 */
-				result = intel_read_fault(thr_act->map,
+				result = intel_read_fault(thread->map,
 					trunc_page((vm_offset_t)subcode));
 			}
 			user_page_fault_continue(result);
@@ -846,9 +841,9 @@ user_trap(
 	if (thread != THREAD_NULL) {
 		ETAP_DATA_LOAD(probe_data[0], regs->trapno);
 		ETAP_DATA_LOAD(probe_data[1],
-			       thr_act->exc_actions[exc].port);
+			       thread->exc_actions[exc].port);
 		ETAP_DATA_LOAD(probe_data[2],
-			       thr_act->task->exc_actions[exc].port);
+			       thread->task->exc_actions[exc].port);
 		ETAP_PROBE_DATA(ETAP_P_EXCEPTION,
 				0,
 				thread,		
@@ -881,7 +876,7 @@ v86_assist(
 	thread_t				thread,
 	register struct i386_saved_state	*regs)
 {
-	register struct v86_assist_state *v86 = &thread->top_act->mact.pcb->ims.v86s;
+	register struct v86_assist_state *v86 = &thread->mact.pcb->ims.v86s;
 
 /*
  * Build an 8086 address.  Use only when off is known to be 16 bits.

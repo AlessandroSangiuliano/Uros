@@ -202,9 +202,6 @@ ipc_space_t port_name_to_space(
 vm_map_t port_name_to_map(
 	mach_port_t	name);
 
-thread_act_t port_name_to_act(
-	mach_port_t	name);
-
 subsystem_t port_name_to_subsystem(
 	mach_port_t	name);
 
@@ -290,7 +287,6 @@ mach_msg_rpc_from_kernel(
 	mach_msg_type_number_t	nports)
 {
 	ipc_thread_t self = current_thread();
-	thread_act_t a_self = self->top_act;
 	ipc_port_t reply;
 	ipc_kmsg_t kmsg;
 	mach_port_seqno_t seqno;
@@ -332,7 +328,7 @@ mach_msg_rpc_from_kernel(
 
 		ip_lock(reply);
 		if ( !ip_active(reply)
-		    || !self->top_act->active) {
+		    || !self->active) {
 			ip_unlock(reply);
 			ipc_port_release(reply);
 			return MACH_RCV_PORT_DIED;
@@ -357,7 +353,7 @@ mach_msg_rpc_from_kernel(
 		       (mr == MACH_RCV_PORT_DIED));
 
 
-		if (self->top_act->handlers) {
+		if (self->handlers) {
 			ipc_port_release(reply);
 			act_execute_returnhandlers();
 			ipc_port_reference(reply);
@@ -651,8 +647,8 @@ MACRO_BEGIN								\
 MACRO_END
 
 
-thread_act_t
-port_name_to_act(
+thread_t
+port_name_to_thread(
 	mach_port_t	name)
 {
 	register ipc_port_t port;
@@ -663,7 +659,7 @@ port_name_to_act(
 	return ref_act_port_locked(port);
 
     abort: {
-	thread_act_t thr_act;
+	thread_t thread;
 	ipc_port_t kern_port;
 	kern_return_t kr;
 
@@ -671,13 +667,13 @@ port_name_to_act(
 			       MACH_MSG_TYPE_COPY_SEND,
 			       (ipc_object_t *) &kern_port);
 	if (kr != KERN_SUCCESS)
-		return THR_ACT_NULL;
+		return THREAD_NULL;
 
-	thr_act = convert_port_to_act((ipc_port_t)kern_port);
+	thread = convert_port_to_thread((ipc_port_t)kern_port);
 	if (IP_VALID(kern_port))
 		ipc_port_release_send(kern_port);
 
-	return thr_act;
+	return thread;
     }
 }
 
@@ -1552,7 +1548,7 @@ syscall_thread_create_running(
 {
 	natural_t	t_state[ THREAD_MACHINE_STATE_MAX ];
 	task_t		task;
-	thread_act_t	thr_act;
+	thread_t	thread;
 	ipc_port_t	port;
 	mach_port_t	name;
 	kern_return_t	result;
@@ -1574,14 +1570,14 @@ syscall_thread_create_running(
 	/*
 	 * 🔴 THE RIGHT WAS MADE BEFORE THE THREAD RAN (#936): the thread may
 	 * have run to its end by now, and the right is then a dead name for the
-	 * caller, never a refusal.  thr_act is a reference of our own, for the
+	 * caller, never a refusal.  `thread' has a reference of ours, for the
 	 * refusal below: by then the thread may have ended and taken every
 	 * other reference with it, and thread_terminate() would run on freed
 	 * memory -- the panic("thread_swapin") of a campaign boot (#919).  It
 	 * goes at the end.
 	 */
 	result = thread_create_running_port(task, flavor, t_state,
-					    new_state_count, &thr_act, &port);
+					    new_state_count, &thread, &port);
 	if (result == KERN_SUCCESS) {
 		/* always returns a name, even for non-success codes */
 		(void) ipc_kmsg_copyout_object(current_space(),
@@ -1594,10 +1590,10 @@ syscall_thread_create_running(
 			 * cannot release it; take the right back out of its
 			 * space before terminating. */
 			(void) mach_port_deallocate(current_space(), name);
-			(void) thread_terminate(thr_act);
+			(void) thread_terminate(thread);
 			result = KERN_INVALID_ADDRESS;
 		}
-		act_deallocate(thr_act);
+		thread_deallocate(thread);
         }
         task_deallocate(task);
 
@@ -1645,12 +1641,12 @@ syscall_thread_set_exception_ports(
 	exception_behavior_t    new_behavior,
 	thread_state_flavor_t   new_flavor)
 {
-	thread_act_t	thr_act;
+	thread_t	th;
 	ipc_port_t	port;
 	kern_return_t	result;
 
-	thr_act = port_name_to_act(thread);
-	if (thr_act == THR_ACT_NULL)
+	th = port_name_to_thread(thread);
+	if (th == THREAD_NULL)
 		return MACH_SEND_INTERRUPTED;
 
 	if (MACH_PORT_VALID(new_port)) {
@@ -1658,18 +1654,18 @@ syscall_thread_set_exception_ports(
 					   MACH_MSG_TYPE_COPY_SEND,
 					   (ipc_object_t *) &port);
 		if (result != KERN_SUCCESS) {
-			act_deallocate(thr_act);
+			thread_deallocate(th);
 			return result;
 		}
 	} else {
 		port = (ipc_port_t) name_sentinel_to_io(new_port);
 	}
 
-	result = thread_set_exception_ports(thr_act, new_mask, port,
+	result = thread_set_exception_ports(th, new_mask, port,
 						new_behavior, new_flavor);
 	if ((result != KERN_SUCCESS) && IP_VALID(port))
 		ipc_port_release_send(port);
-	act_deallocate(thr_act);
+	thread_deallocate(th);
 
 	return(result);
 }
@@ -1884,15 +1880,15 @@ kern_return_t
 syscall_thread_depress_abort(
 	mach_port_t	A)
 {
-	thread_act_t	thr_act;
+	thread_t	thread;
 	kern_return_t	result;
 
-	thr_act = port_name_to_act(A);
-	if (thr_act == THR_ACT_NULL)
+	thread = port_name_to_thread(A);
+	if (thread == THREAD_NULL)
 		return MACH_SEND_INTERRUPTED;
 
-	result = thread_depress_abort(thr_act);
-	act_deallocate(thr_act);
+	result = thread_depress_abort(thread);
+	thread_deallocate(thread);
 
 	return result;
 }
@@ -1905,21 +1901,21 @@ syscall_thread_info(
 	thread_info_t		thread_info_out,	/* ptr to OUT array */
 	mach_msg_type_number_t	*thread_info_cnt)	/* IN/OUT */
 {
-	thread_act_t		act;
+	thread_t		th;
 	mach_msg_type_number_t	cnt;
 	kern_return_t		kr;
 	natural_t		buff[ THREAD_INFO_SMALL ];
 	mach_msg_type_number_t	our_cnt = THREAD_INFO_SMALL;
 
-	act = port_name_to_act(thread);
-	if (act == THR_ACT_NULL) {
+	th = port_name_to_thread(thread);
+	if (th == THREAD_NULL) {
 		return(MACH_SEND_INTERRUPTED);
 	}
 
 	if (copyin((char*)thread_info_cnt, (char*)&cnt, sizeof(mach_msg_type_number_t)))
 		kr = KERN_INVALID_ADDRESS;
 	else
-		kr = thread_info(act, flavor, (thread_info_t)buff, &our_cnt);
+		kr = thread_info(th, flavor, (thread_info_t)buff, &our_cnt);
 	if (kr == KERN_SUCCESS && cnt >= our_cnt) {
 		if (copyout((char *)&our_cnt, (char *)thread_info_cnt,
 					sizeof(mach_msg_type_number_t))
@@ -1937,7 +1933,7 @@ syscall_thread_info(
 	if (kr == KERN_INVALID_ARGUMENT || cnt < our_cnt) {
 		kr = MACH_SEND_INTERRUPTED; 
 	}
-	act_deallocate(act);
+	thread_deallocate(th);
 
 	return(kr);
 }
@@ -1948,7 +1944,7 @@ syscall_thread_create(
 	mach_port_t		*child_thread)		/* OUT */
 {
 	task_t		t;
-	thread_act_t	c;
+	thread_t	c;
 	ipc_port_t	port;
 	mach_port_t 	name;
 	kern_return_t	result;
@@ -1959,11 +1955,11 @@ syscall_thread_create(
 
 	result = thread_create(t, &c);
 	if (result == KERN_SUCCESS) {
-		/* Ours, for the refusals: convert_act_to_port() consumes the
+		/* Ours, for the refusals: convert_thread_to_port() consumes the
 		 * creator's reference, as in syscall_thread_create_running(),
-		 * and a task that dies frees the activation under them. */
-		act_reference(c);
-		port = (ipc_port_t) convert_act_to_port(c);
+		 * and a task that dies frees the thread under them. */
+		thread_reference(c);
+		port = (ipc_port_t) convert_thread_to_port(c);
 		if (port == IP_NULL) {
 			/* #662: no self-port -- the caller would be told
 			 * MACH_PORT_NULL and the thread would be left with a right
@@ -1987,7 +1983,7 @@ syscall_thread_create(
 				result = KERN_INVALID_ADDRESS;
 			}
 		}
-		act_deallocate(c);
+		thread_deallocate(c);
 	}
 	task_deallocate(t);
 
@@ -1998,15 +1994,15 @@ kern_return_t
 syscall_thread_terminate(
 	mach_port_t	thread)
 {
-	thread_act_t	act;
+	thread_t	th;
 	kern_return_t	result;
 
-	act = port_name_to_act(thread);
-	if (act == THR_ACT_NULL)
+	th = port_name_to_thread(thread);
+	if (th == THREAD_NULL)
 		return MACH_SEND_INTERRUPTED;
 
-	result = thread_terminate(act);
-	act_deallocate(act);
+	result = thread_terminate(th);
+	thread_deallocate(th);
 
 	return result;
 }
@@ -2021,7 +2017,7 @@ syscall_thread_terminate(
  *		on __thread_list_lock without leaving a user-space race
  *		window (see issue #257).
  *	Conditions:
- *		Always sets cleartid for the current activation; ignored
+ *		Always sets cleartid for the current thread; ignored
  *		input addresses just disable the mechanism (pass 0).
  *		No copyout happens here — only the address is recorded.
  */
@@ -2029,12 +2025,12 @@ kern_return_t
 urmach_thread_set_cleartid(
 	vm_offset_t	addr)
 {
-	thread_act_t	act = current_act();
+	thread_t	thread = current_thread();
 
-	if (act == THR_ACT_NULL)
+	if (thread == THREAD_NULL)
 		return KERN_INVALID_ARGUMENT;
 
-	act->cleartid_addr = addr;
+	thread->cleartid_addr = addr;
 	return KERN_SUCCESS;
 }
 
@@ -2042,15 +2038,15 @@ kern_return_t
 syscall_thread_abort_safely(
 	mach_port_t	thread)
 {
-	thread_act_t	act;
+	thread_t	th;
 	kern_return_t	result;
 
-	act = port_name_to_act(thread);
-	if (act == THR_ACT_NULL)
+	th = port_name_to_thread(thread);
+	if (th == THREAD_NULL)
 		return MACH_SEND_INTERRUPTED;
 
-	result = thread_abort_safely(act);
-	act_deallocate(act);
+	result = thread_abort_safely(th);
+	thread_deallocate(th);
 
 	return result;
 }
@@ -2059,15 +2055,15 @@ kern_return_t
 syscall_thread_suspend(
 	mach_port_t	thread)
 {
-	thread_act_t	act;
+	thread_t	th;
 	kern_return_t	result;
 
-	act = port_name_to_act(thread);
-	if (act == THR_ACT_NULL)
+	th = port_name_to_thread(thread);
+	if (th == THREAD_NULL)
 		return MACH_SEND_INTERRUPTED;
 
-	result = thread_suspend(act);
-	act_deallocate(act);
+	result = thread_suspend(th);
+	thread_deallocate(th);
 
 	return result;
 }
@@ -2079,27 +2075,27 @@ syscall_thread_set_state(
 	const natural_t		*state,
 	mach_msg_type_number_t	state_count)
 {
-	thread_act_t	act;
+	thread_t	th;
 	kern_return_t	result;
 	natural_t	th_state[ THREAD_MACHINE_STATE_MAX ];
 
-	act = port_name_to_act(thread);
-	if (act == THR_ACT_NULL)
+	th = port_name_to_thread(thread);
+	if (th == THREAD_NULL)
 		return MACH_SEND_INTERRUPTED;
 
 	if (state_count > THREAD_MACHINE_STATE_MAX) {
-		act_deallocate(act);
+		thread_deallocate(th);
 		return(KERN_INVALID_ARGUMENT);
 	}
 	if (copyin((const char *) state, (char *) th_state,
 		   state_count * sizeof (natural_t))) {
-		act_deallocate(act);
+		thread_deallocate(th);
 		return KERN_INVALID_ADDRESS;
 	}
 
-	result = thread_set_state(act, flavor,
+	result = thread_set_state(th, flavor,
 				  (thread_state_t) th_state, state_count);
-	act_deallocate(act);
+	thread_deallocate(th);
 
 	return result;
 }
@@ -2228,7 +2224,7 @@ syscall_device_read_overwrite(
 	if (d == DEVICE_NULL)
 		return MACH_SEND_INTERRUPTED;
 
-	if (current_act()->kernel_loaded)
+	if (current_thread()->kernel_loaded)
 		op = IO_READ | IO_OVERWRITE | IO_SYNC | IO_KERNEL_BUF;
 	else
 		op = IO_READ | IO_OVERWRITE | IO_SYNC;
@@ -2342,7 +2338,7 @@ syscall_device_read_overwrite_request(
 	}
 
 	if (result == KERN_SUCCESS) {
-		if (current_act()->kernel_loaded)
+		if (current_thread()->kernel_loaded)
 			op = IO_READ | IO_OVERWRITE | IO_CALL | IO_KERNEL_BUF;
 		else
 			op = IO_READ | IO_OVERWRITE | IO_CALL;
@@ -2481,7 +2477,7 @@ device_read_overwrite_async(
 		return KERN_INVALID_ARGUMENT;
 	}
 
-	if (current_act()->kernel_loaded)
+	if (current_thread()->kernel_loaded)
 		op = IO_READ | IO_OVERWRITE | IO_QUEUE | IO_KERNEL_BUF;
 	else
 		op = IO_READ | IO_OVERWRITE | IO_QUEUE;
@@ -2521,7 +2517,7 @@ syscall_device_write(
 	if (d == DEVICE_NULL)
 		return MACH_SEND_INTERRUPTED;
 
-	if (current_act()->kernel_loaded) {
+	if (current_thread()->kernel_loaded) {
 		result = ds_device_write_common(d,
 					 IP_NULL, 0,
 					 mode, recnum,
@@ -2593,7 +2589,7 @@ syscall_device_write_request(
 		kern_reply_port = IP_NULL;
 	}
 
-	if (current_act()->kernel_loaded) {
+	if (current_thread()->kernel_loaded) {
 		result = ds_device_write_common(d,
 				kern_reply_port, MACH_MSG_TYPE_MOVE_SEND_ONCE,
 				mode, recnum,
@@ -2664,7 +2660,7 @@ device_write_async(
 	}
 	else	q = IO_DONE_QUEUE_NULL;
 
-	if (current_act()->kernel_loaded) {
+	if (current_thread()->kernel_loaded) {
 		result = ds_device_write_common(d, (ipc_port_t) q,
 				(mach_msg_type_name_t) reply_port,
 				mode, recnum,
@@ -2833,7 +2829,7 @@ syscall_vm_read_overwrite(
 					FALSE,	/* src_destroy */
 					&copy)) == KERN_SUCCESS) {
 			if ((error = vm_map_copy_overwrite(
-					current_act()->map,
+					current_thread()->map,
  					data, 
 					copy,
 					FALSE)) == KERN_SUCCESS) {
@@ -2891,7 +2887,7 @@ syscall_vm_write(
 	}
 	else {
 		if ((error = vm_map_copyin(
-				 	current_act()->map,
+				 	current_thread()->map,
 					data,
 					size,
 					FALSE,	/* src_destroy */
@@ -3554,7 +3550,7 @@ syscall_memory_object_data_supply(
 		reply_to = (ipc_port_t) name_sentinel_to_io(reply_to_name);
 	}
 
-	result = vm_map_copyin_page_list(current_act()->map,
+	result = vm_map_copyin_page_list(current_thread()->map,
 					 data, data_cnt,
 					 VM_MAP_COPYIN_OPT_NO_ZERO_FILL|
 					 VM_MAP_COPYIN_OPT_STEAL_PAGES,

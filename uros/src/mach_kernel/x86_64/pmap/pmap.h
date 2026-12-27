@@ -658,7 +658,7 @@ void pmap_copy_part_rpage(uint64_t src, uint64_t src_offset,
  * wrappers are policy about when to switch, and policy is not ours.  What is
  * ours is what switching means, and here it means one write of CR3.
  */
-#define	PMAP_ACTIVATE(pmap, act, cpu)	pmap_activate(pmap)
+#define	PMAP_ACTIVATE(pmap, thread, cpu)	pmap_activate(pmap)
 
 /*
  * Deactivation records nothing here, and that is a statement rather than a
@@ -673,17 +673,17 @@ void pmap_copy_part_rpage(uint64_t src, uint64_t src_offset,
  * as well would be its second writer, and the first thing to break that order
  * (this said the opposite until the cloud audit of 14/10).
  */
-#define	PMAP_DEACTIVATE(pmap, act, cpu)
+#define	PMAP_DEACTIVATE(pmap, thread, cpu)
 
 /*
  * Move a thread onto another address space.  The order matters and is not
  * arbitrary: the map has to be recorded before CR3 changes, so that a trap
- * taken on the very next instruction finds the activation describing the
+ * taken on the very next instruction finds the thread describing the
  * space the processor is actually in.
  */
-#define	PMAP_SWITCH_USER(act, new_map, cpu)				\
+#define	PMAP_SWITCH_USER(thread, new_map, cpu)				\
 MACRO_BEGIN								\
-	(act)->map = (new_map);						\
+	(thread)->map = (new_map);					\
 	pmap_activate(vm_map_pmap(new_map));				\
 MACRO_END
 

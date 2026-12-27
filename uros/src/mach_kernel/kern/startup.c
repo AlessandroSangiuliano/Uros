@@ -380,7 +380,7 @@ setup_main(void)
 	 * else is running yet.
 	 */
 	startup_thread->state |= TH_RUN;
-	(void) thread_resume(startup_thread->top_act);
+	(void) thread_resume(startup_thread);
 
 	/*
 	 * Start the thread.
@@ -425,7 +425,6 @@ start_kernel_threads(void)
 		thread_lock(th);
 		thread_bind_locked(th, processor);
 		processor->idle_thread = th;
-		/*(void) thread_resume(th->top_act);*/
 		th->state |= TH_RUN;
 		thread_setrun( th, TRUE, TAIL_Q);
 		thread_unlock( th );
@@ -670,7 +669,7 @@ cpu_launch_first_thread(
 	thread_unlock(th);
 	cpu_time_start(th);
 
-	PMAP_ACTIVATE_USER(th->top_act, mycpu);
+	PMAP_ACTIVATE_USER(th, mycpu);
 
 	assert(mycpu == cpu_number());
 

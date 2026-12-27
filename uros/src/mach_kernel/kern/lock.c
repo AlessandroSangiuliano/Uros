@@ -2149,7 +2149,7 @@ etap_mutex_unlock(
  * The macro itself cannot dereference current_thread() because the machine's
  * lock.h is included by <kern/lock.h>, which in turn is included by
  * <kern/thread.h> — making it impossible for that header to see the full
- * struct thread_shuttle definition without an include cycle.  The hook lives
+ * struct thread definition without an include cycle.  The hook lives
  * here so the assert is reachable without forcing every caller of
  * <kern/lock.h> to also pull in <kern/thread.h>.
  *

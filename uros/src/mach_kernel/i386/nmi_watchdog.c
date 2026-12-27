@@ -76,12 +76,12 @@ volatile unsigned int nmi_cpu_tick[NCPUS] = { 0 };
 /*
  * Per-CPU dedicated stacks for the NMI handler (#344).  A user-mode NMI makes
  * the CPU load ktss.esp0, which on this kernel points into the interrupted
- * thread's INLINE-pcb saved-state area (act+0x58, see act_machine_switch_pcb in
+ * thread's INLINE-pcb saved-state area (mact.pcb, see act_machine_switch_pcb in
  * pcb.c) -- NOT a real kernel stack.  alltraps switches to thread->kernel_stack
  * after saving registers; the t_nmi stub (deliberately) does not, so running the
- * C watchdog there underflows the tiny saved-state slot down through act+0
- * (thr_acts.next) and the pcb segment/LDT state, corrupting the current thread's
- * activation -- the deterministic omen task-corruption.  t_nmi switches to this
+ * C watchdog there underflows the tiny saved-state slot down through what the
+ * thread has before it, its links on its task's list with it, corrupting the
+ * thread -- the deterministic omen task-corruption.  t_nmi switches to this
  * CPU's slot (indexed by CPU_NUMBER) before calling nmi_watchdog(): one stack per
  * CPU so concurrent NMIs on an SMP box never share a stack.  HW blocks NMI
  * re-entry on a CPU until iret, so a single slot per CPU suffices.

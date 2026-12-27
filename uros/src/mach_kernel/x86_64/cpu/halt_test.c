@@ -130,7 +130,7 @@ double_panic_test_body(int me)
 		       "panicker's thread (#599)\n");
 		return;
 	}
-	thread_swappable(th->top_act, FALSE);
+	thread_swappable(th, FALSE);
 
 	kernel_thread_start(th, BASEPRI_SYSTEM, target);
 

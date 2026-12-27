@@ -7,10 +7,11 @@ Premise: #414 widen: the reaper gave up a thread's own reference first
 diff --git a/uros/src/mach_kernel/kern/task.c b/uros/src/mach_kernel/kern/task.c
 --- a/uros/src/mach_kernel/kern/task.c
 +++ b/uros/src/mach_kernel/kern/task.c
-@@ -1414,6 +1414,40 @@ task_suspend(
+@@ -1412,6 +1412,40 @@ task_suspend(
+ 	return (KERN_SUCCESS);
  }
  
- /*
++/*
 + * 414-widen-reaper-first: the wait for a thread that died is over, and the
 + * reference to it taken in task_wait_locked() is not given back until the
 + * reaper has given up the thread's own, so that it is the last there is.
@@ -20,14 +21,14 @@ diff --git a/uros/src/mach_kernel/kern/task.c b/uros/src/mach_kernel/kern/task.c
 + */
 +static void
 +w414_reaper_first(
-+	thread_act_t	act)
++	thread_t	thread)
 +{
 +	extern uint64_t	timebase_mono_ns(void);
 +	static int	first, late;
-+	volatile long	*refs = &act->thread->ref_count;
++	volatile long	*refs = &thread->ref_count;
 +	uint64_t	t0 = timebase_mono_ns();
 +
-+	if (act->active || late)
++	if (thread->active || late)
 +		return;
 +	while (*refs > 1 && timebase_mono_ns() - t0 < 1000000000ULL)
 +		mutex_pause();
@@ -44,15 +45,14 @@ diff --git a/uros/src/mach_kernel/kern/task.c b/uros/src/mach_kernel/kern/task.c
 +	}
 +}
 +
-+/*
+ /*
   * Wait for all threads in task to stop.  Called with task locked, and returns
   * so; the lock is let go of and taken again on the way.
-  *
-@@ -1479,6 +1513,7 @@ task_wait_locked(
+@@ -1477,6 +1511,7 @@ task_wait_locked(
  				task_unlock(task);
- 				act_deallocate(last_thr_act);
+ 				thread_deallocate(last_thread);
  				(void)thread_wait(thread);
-+				w414_reaper_first(thr_act);
++				w414_reaper_first(thread);
  				task_lock(task);
- 				thread = act_lock_thread(thr_act);
- 				if (!thr_act->active) {
+ 				thread_mutex_lock(thread);
+ 				if (!thread->active) {

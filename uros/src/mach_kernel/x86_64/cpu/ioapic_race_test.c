@@ -192,7 +192,7 @@ ioapic_window_race_test_body(int me)
 		       "thread (#599)\n");
 		return;
 	}
-	thread_swappable(th->top_act, FALSE);
+	thread_swappable(th, FALSE);
 
 	kernel_thread_start(th, BASEPRI_SYSTEM, target);
 

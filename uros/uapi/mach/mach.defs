@@ -328,14 +328,14 @@ routine thread_terminate(
 
 /*
  * Backward compatible old-style thread routines.
- * These have different semantics than the new activation versions.
+ * These have different semantics than act_get_state() and act_set_state().
  *
  *	Return the selected state information for the target thread,
  *	which is stopped while it is read and then let go.  KERN_ABORTED
  *	when the calling thread was aborted (thread_abort()) before the
  *	target had stopped: nothing was read, and the call can be made
  *	again (#1192).  [Flavor THREAD_STATE_FLAVOR_LIST provides a
- *	list of valid flavors for the target thr_act.]
+ *	list of valid flavors for the target thread.]
  */
 routine thread_get_state(
 		target_act	: thread_act_t;
@@ -640,7 +640,7 @@ skip;   /* obsolete: task_info */
 
 /*
  *	Create a new thread within the target task, returning
- *	the port representing the first thr_act in that new thread.  The
+ *	the port representing that new thread.  The
  *	initial execution state of the thread is undefined.
  */
 routine thread_create(

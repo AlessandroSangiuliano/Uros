@@ -5,15 +5,16 @@ Run: --entry 14 1200 -smp 1
 Premise: act_test: \[8\] a spinner asked to stop while it was off its processor never turned again
 
 diff --git a/uros/src/mach_kernel/kern/ast.h b/uros/src/mach_kernel/kern/ast.h
-index bc061e68e..2720a5796 100644
+index 1d1142ae8..468277b45 100644
 --- a/uros/src/mach_kernel/kern/ast.h
 +++ b/uros/src/mach_kernel/kern/ast.h
-@@ -223,7 +223,7 @@ MACRO_END
+@@ -223,7 +223,8 @@ MACRO_END
  MACRO_BEGIN								\
  	assert(mycpu == cpu_number());					\
  	if ((need_ast[mycpu] =						\
--	     (need_ast[mycpu] &~ AST_PER_THREAD) | (act)->ast)		\
-+	     (need_ast[mycpu] &~ AST_PER_THREAD) | ((act)->ast & ~AST_APC))	\
+-	     (need_ast[mycpu] &~ AST_PER_THREAD) | (thread)->ast)	\
++	     (need_ast[mycpu] &~ AST_PER_THREAD) |			\
++	      ((thread)->ast & ~AST_APC))				\
  					!= AST_NONE)			\
  		{ aston(mycpu);	}					\
  	else								\

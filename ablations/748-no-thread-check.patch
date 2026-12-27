@@ -1,15 +1,15 @@
 Kind: ablation
 Issue: #748
 Over: 748-widen-knock-after-cpu-up.patch
-Takes out: ast_check()'s return for a processor with no thread yet -- over the widen, each knocked processor goes down the RUNNING arm to the null activation and GCC's ud2 stops the machine, as processor 3's did at entry 41
-Run: --entry 0 600 -smp 4
-Expect: trap invalid opcode \(vector
+Takes out: ast_check()'s return for a processor with no thread yet -- over the widen, each knocked processor goes down the RUNNING arm with a null thread, reads its fields out of low memory, which is mapped there (#640), finds a switch to make, and on its way out of the interrupt spins for good on the null thread's lock: processor 0's next cross-call is never answered, which it says after 400 million pauses, six minutes and more of silence under TCG
+Run: --entry 0 1800 -smp 4
+Expect: ipi: [1-3] of 3 processors never answered a cross-call
 
 diff --git a/uros/src/mach_kernel/kern/ast.c b/uros/src/mach_kernel/kern/ast.c
-index 96f4f544..155689bf 100644
+index f7d34677e..8ace67f2e 100644
 --- a/uros/src/mach_kernel/kern/ast.c
 +++ b/uros/src/mach_kernel/kern/ast.c
-@@ -306,25 +306,8 @@ ast_check(void)
+@@ -311,24 +311,8 @@ ast_check(void)
  	register int		mycpu;
  	register processor_t	myprocessor;
  	register thread_t	thread = current_thread();
@@ -23,11 +23,10 @@ index 96f4f544..155689bf 100644
 -	 * cpu_launch_first_thread() gives it a thread, so for a few lines a
 -	 * running processor has none.  An AST interrupt there -- on x86-64 the
 -	 * scheduler gate's knock, which cpu_up()'s splx() lets through -- came
--	 * down the RUNNING arm below to current_act(), dereferenced the null
--	 * activation and stopped the machine.  With no thread there is no
--	 * activation whose ASTs to propagate and no thread to switch away from:
--	 * the first one is about to be loaded, and the check is answered by
--	 * doing nothing.
+-	 * down the RUNNING arm below to current_thread(), dereferenced a null
+-	 * pointer and stopped the machine.  With no thread there is none whose
+-	 * ASTs to propagate and none to switch away from: the first one is
+-	 * about to be loaded, and the check is answered by doing nothing.
 -	 */
 -	if (thread == THREAD_NULL)
 -		return;

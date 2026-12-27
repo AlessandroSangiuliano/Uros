@@ -158,7 +158,7 @@ fpu_stress_run_body(int me)
 		    != KERN_SUCCESS)
 			panic("fpu_stress: could not create a test thread");
 
-		thread_swappable(th->top_act, FALSE);
+		thread_swappable(th, FALSE);
 
 		/*
 		 * 🔴 THIS TEST IS THE EXCEPTION THE RULE IS WRITTEN AROUND
@@ -177,7 +177,7 @@ fpu_stress_run_body(int me)
 		 * it would be reporting that this file did not declare itself,
 		 * not that the switch is broken.
 		 */
-		context_needs_vector_state(&th->top_act->mact.pcb->ctx);
+		context_needs_vector_state(&th->mact.pcb->ctx);
 
 		/*
 		 * Bound BEFORE it can run.  kernel_thread() would have made it

@@ -9,14 +9,14 @@ Expect: mutex_lock: thread 0x[0-9a-f]+ asks for mutex 0x[0-9a-f]+, which it took
 diff --git a/uros/src/mach_kernel/kern/task.c b/uros/src/mach_kernel/kern/task.c
 --- a/uros/src/mach_kernel/kern/task.c
 +++ b/uros/src/mach_kernel/kern/task.c
-@@ -1527,11 +1527,8 @@ task_wait_locked(
- 	    	if (queue_end(list, (queue_entry_t)thr_act))
+@@ -1525,11 +1525,8 @@ task_wait_locked(
+ 	    	if (queue_end(list, (queue_entry_t)thread))
  			break;
  	}
--	if (refd_thr_act != THR_ACT_NULL) {
+-	if (refd_thread != THREAD_NULL) {
 -		task_unlock(task);
-+	if (refd_thr_act != THR_ACT_NULL)
- 		act_deallocate(refd_thr_act);
++	if (refd_thread != THREAD_NULL)
+ 		thread_deallocate(refd_thread);
 -		task_lock(task);
 -	}
  }

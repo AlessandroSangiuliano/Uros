@@ -491,11 +491,11 @@ urmach_rcu_drain_thread(void)
 	 * swap in before handing anything back would be asking for memory
 	 * first.
 	 */
-	thread_swappable(current_act(), FALSE);
+	thread_swappable(current_thread(), FALSE);
 
 	fifo_base.base_priority = BASEPRI_KERNEL + 1;
 	fifo_limit.max_priority = BASEPRI_KERNEL + 1;
-	ret = thread_set_policy(self->top_act, self->processor_set,
+	ret = thread_set_policy(self, self->processor_set,
 				POLICY_FIFO,
 				(policy_base_t) &fifo_base,
 				POLICY_FIFO_BASE_COUNT,

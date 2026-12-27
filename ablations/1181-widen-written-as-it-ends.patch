@@ -14,7 +14,7 @@ index 15d02a2ae..089690df8 100644
  	 */
 +	/* 1181-widen-written-as-it-ends */
 +	if (reg == PCI_COMMAND && (data & PCI_CMD_BUS_MASTER)
-+	    && current_task()->thr_act_count > 1) {
++	    && current_task()->thread_count > 1) {
 +		unsigned int ms;
 +
 +		for (ms = 0; ms < 5000 && claim_still_carries(bdf, ~0u); ms++)

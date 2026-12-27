@@ -1358,7 +1358,7 @@ processor_set_max_priority(
 	int		max_priority,
 	boolean_t	change_threads)
 {
-	thread_act_t	thr_act;
+	thread_t	thread;
 
 	if (pset == PROCESSOR_SET_NULL || invalid_pri(max_priority))
 		return(KERN_INVALID_ARGUMENT);
@@ -1368,15 +1368,14 @@ processor_set_max_priority(
 
 	if (change_threads) {
 	    register queue_head_t *list;
-	    register thread_t	thread;
 
 	    list = &pset->threads;
 	    thread = (thread_t) queue_first(list);
 	    while (!queue_end(list, (queue_entry_t) thread)) {
-		thr_act = thread_lock_act(thread);
+		thread_mutex_lock(thread);
 		if (thread->max_priority < max_priority)
 			thread_max_priority_locked(thread, pset, max_priority);
-		thread_unlock_act(thread);
+		thread_mutex_unlock(thread);
 		thread = (thread_t) queue_next(&thread->pset_threads);
 	    }
 	}
@@ -1420,7 +1419,7 @@ processor_set_policy_disable(
 	int		policy,
 	boolean_t	change_threads)
 {
-	thread_act_t	thr_act;
+	thread_t	thread;
 
 	if ((pset == PROCESSOR_SET_NULL) || policy == POLICY_TIMESHARE ||
 	    invalid_policy(policy))
@@ -1437,14 +1436,12 @@ processor_set_policy_disable(
 
 	    if (change_threads) {
 		register queue_head_t		*list;
-		register thread_t		thread;
 
 		/*
-		 * #787: under thread_lock_act(), the work of a policy change
-		 * and nothing that takes the activation's lock again.
-		 * thread_policy() did, act_lock_thread() on the mutex held
-		 * here, and the caller slept for good holding it and the
-		 * set's lock.  thread_policy_common() takes the thread's lock
+		 * #787: under the thread's mutex, the work of a policy change
+		 * and nothing that takes that mutex again.  thread_policy()
+		 * did, and the caller slept for good holding it and the
+		 * set's lock.  thread_policy_common() takes thread_lock()
 		 * alone, and keeps the base priority -- thread_policy() was
 		 * asked for a base of 0, the highest, which it refuses above
 		 * the thread's limit, so no thread would have been moved.
@@ -1452,11 +1449,11 @@ processor_set_policy_disable(
 		list = &pset->threads;
 		thread = (thread_t) queue_first(list);
 		while (!queue_end(list, (queue_entry_t) thread)) {
-		    thr_act = thread_lock_act(thread);
-		    if (thr_act && thread->policy == policy)
+		    thread_mutex_lock(thread);
+		    if (thread->policy == policy)
 			(void) thread_policy_common(thread, POLICY_TIMESHARE,
 						    0, pset);
-		    thread_unlock_act(thread);
+		    thread_mutex_unlock(thread);
 		    thread = (thread_t) queue_next(&thread->pset_threads);
 		}
 	    }
@@ -1548,7 +1545,7 @@ processor_set_things(
 	    }
 
 	    case THING_THREAD: {
-		thread_act_t *thr_acts = (thread_act_t *) addr;
+		thread_t *threads = (thread_t *) addr;
 		thread_t thread;
 	    	queue_head_t *list;
 
@@ -1556,9 +1553,9 @@ processor_set_things(
 	    	thread = (thread_t) queue_first(list);
 		i = 0;
 	    	while (i < actual && !queue_end(list, (queue_entry_t)thread)) {
-			/* take ref for convert_act_to_port */
+			/* take ref for convert_thread_to_port */
 			if (thread_ref_try(thread))
-				thr_acts[i++] = thread->top_act;
+				threads[i++] = thread;
 			thread = (thread_t) queue_next(&thread->pset_threads);
 		}
 		if (i < actual) {
@@ -1599,11 +1596,11 @@ processor_set_things(
 				    }
 
 				    case THING_THREAD: {
-					thread_act_t *thr_acts =
-					    (thread_act_t *) addr;
+					thread_t *threads =
+					    (thread_t *) addr;
 
 					for (i = 0; i < actual; i++)
-						act_deallocate(thr_acts[i]);
+						thread_deallocate(threads[i]);
 					break;
 				    }
 				}
@@ -1632,11 +1629,11 @@ processor_set_things(
 		    }
 
 		    case THING_THREAD: {
-			thread_act_t *thr_acts = (thread_act_t *) addr;
+			thread_t *threads = (thread_t *) addr;
 
 			for (i = 0; i < actual; i++)
-			  	((ipc_port_t *) thr_acts)[i] =
-				  	convert_act_to_port(thr_acts[i]);
+			  	((ipc_port_t *) threads)[i] =
+				  	convert_thread_to_port(threads[i]);
 			break;
 		    }
 		}
@@ -1800,7 +1797,7 @@ processor_set_limit(
 {
 	int			max;
         kern_return_t		ret = KERN_SUCCESS;
-	thread_act_t		thr_act;
+	thread_t		thread;
 
         if (pset == PROCESSOR_SET_NULL)
                 return(KERN_INVALID_PROCESSOR_SET);
@@ -1860,7 +1857,6 @@ processor_set_limit(
         if (change) {
 		register queue_head_t *list;
 		register task_t task;
-            	register thread_t thread;
 
 		/*
 		 *	Only change the policy limits for those tasks and 
@@ -1879,14 +1875,14 @@ processor_set_limit(
             	while (!queue_end(list, (queue_entry_t) thread)) {
 			/*
 			 * #787: the _locked variant, as
-			 * processor_set_max_priority() has -- the activation's
-			 * lock is held here, and thread_max_priority() took it
+			 * processor_set_max_priority() has -- the thread's
+			 * mutex is held here, and thread_max_priority() took it
 			 * again and slept for good.
 			 */
-			thr_act = thread_lock_act(thread);
-			if (thr_act && thread->policy == policy)
+			thread_mutex_lock(thread);
+			if (thread->policy == policy)
                         	thread_max_priority_locked(thread, pset, max);
-			thread_unlock_act(thread);
+			thread_mutex_unlock(thread);
                 	thread = (thread_t) queue_next(&thread->pset_threads);
             	}
         }

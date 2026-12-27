@@ -910,7 +910,7 @@ pmap_tlb_ack_outstanding(cpu_set wait_set)
 /*
  *	Other useful macros.
  */
-#define current_pmap() (vm_map_pmap(current_act()->map))
+#define current_pmap() (vm_map_pmap(current_thread()->map))
 #define pmap_in_use(pmap, cpu) (((pmap)->cpus_using & (1 << (cpu))) != 0)
 
 struct pmap kernel_pmap_store;
@@ -2483,7 +2483,7 @@ int pmap_enter(
 	int ptl; /* #338: pmap_enter_lock token */
 
 	XPR(0x80000000, "%x/%x: pmap_enter %x/%x/%x\n",
-		current_thread()->top_act,
+		current_thread(),
 		current_thread(),
 		pmap, v, pa);
 
@@ -3893,7 +3893,7 @@ void pmap_update_interrupt(void)
  *	can be stale relative to what the AP is actually running, and the
  *	mid-flight CR3 reload leaves the user thread executing on the kernel
  *	page directory, producing near-NULL dereferences in the scheduler
- *	(act_lock_thread) a few instructions after the iret.
+ *	(thread_mutex_lock) a few instructions after the iret.
  *
  *	For the first correct SMP pass we need neither range precision nor
  *	the dead-pmap CR3 dance.  An unconditional local TLB flush is always

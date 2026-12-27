@@ -467,7 +467,7 @@
  *	Author:	Avadis Tevanian, Jr., Michael Wayne Young, David Golub
  *	Date:	1986
  *
- *	Thread/thread_shuttle management primitives implementation.
+ *	Thread management primitives implementation.
  */
 /*
  * Copyright (c) 1993 The University of Utah and
@@ -547,9 +547,9 @@
  */
 vm_offset_t	active_stacks[NCPUS];	/* per-cpu active stacks	*/
 vm_offset_t	kernel_stack[NCPUS];	/* top of active stacks		*/
-thread_act_t	active_kloaded[NCPUS];	/*  + act if kernel loaded	*/
+thread_t	active_kloaded[NCPUS];	/*  + thread if kernel loaded	*/
 
-struct zone *thread_shuttle_zone;
+struct zone *thread_zone;
 
 queue_head_t		reaper_queue;
 
@@ -562,7 +562,7 @@ extern int		tick;
 extern void		pcb_module_init(void);
 
 /* private */
-static struct thread_shuttle	thr_sh_template;
+static struct thread	thread_template;
 
 #if	MACH_DEBUG
 #if	STACK_USAGE
@@ -605,7 +605,6 @@ static kern_return_t
 static void	thread_free(
 			thread_t thread);
 static void	thread_start_running(
-			thread_act_t thr_act,
 			thread_t thread);
 
 extern void             Load_context(
@@ -663,7 +662,7 @@ unsigned int stack_alloc_max = 0;	/* debugging */
 /*
  *	stack_alloc:
  *
- *	Allocate a kernel stack for an activation.
+ *	Allocate a kernel stack for a thread.
  *	May block.
  */
 vm_offset_t
@@ -862,73 +861,71 @@ void
 thread_init(
 	 void)
 {
-	thread_shuttle_zone = zinit(
-			sizeof(struct thread_shuttle),
-			THREAD_MAX * sizeof(struct thread_shuttle),
-			THREAD_CHUNK * sizeof(struct thread_shuttle),
+	thread_zone = zinit(
+			sizeof(struct thread),
+			THREAD_MAX * sizeof(struct thread),
+			THREAD_CHUNK * sizeof(struct thread),
 			"threads");
 
 	/*
-	 *	Fill in a template thread_shuttle for fast initialization.
+	 *	Fill in a template thread for fast initialization.
 	 *	[Fields that must be (or are typically) reset at
 	 *	time of creation are so noted.]
 	 */
 
-	/* thr_sh_template.links (none) */
-	thr_sh_template.runq = RUN_QUEUE_NULL;
+	/* thread_template.links (none) */
+	thread_template.runq = RUN_QUEUE_NULL;
 
 
-	/* thr_sh_template.task (later) */
-	/* thr_sh_template.thread_list (later) */
-	/* thr_sh_template.pset_threads (later) */
+	/* thread_template.task (later) */
+	/* thread_template.thread_list (later) */
+	/* thread_template.pset_threads (later) */
 
 	/* its own, until the reaper; and its maker's (thread_reference()) */
-	thr_sh_template.ref_count = 2;
+	thread_template.ref_count = 2;
 
-	thr_sh_template.wait_event = NO_EVENT;
-	thr_sh_template.wait_result = KERN_SUCCESS;
-	thr_sh_template.wake_active = FALSE;
-	/*thr_sh_template.state = TH_SUSP;*/
-	thr_sh_template.state = 0;
-	thr_sh_template.continuation = (void (*)(void))thread_bootstrap_return;
-	/* thr_sh_template.top_act is zero, for act_setup() */
+	thread_template.wait_event = NO_EVENT;
+	thread_template.wait_result = KERN_SUCCESS;
+	thread_template.wake_active = FALSE;
+	/*thread_template.state = TH_SUSP;*/
+	thread_template.state = 0;
+	thread_template.continuation = (void (*)(void))thread_bootstrap_return;
+	/* thread_template.task_threads, and all that follows it: act_setup() */
 
-/*	thr_sh_template.priority (later) */
-	thr_sh_template.max_priority = BASEPRI_USER;
-/*	thr_sh_template.sched_pri (later - compute_priority) */
-	thr_sh_template.sched_data = 0;
-	thr_sh_template.policy = POLICY_TIMESHARE;
-	thr_sh_template.depress_priority = -1;
-	thr_sh_template.cpu_usage = 0;
-	thr_sh_template.sched_usage = 0;
-	/* thr_sh_template.sched_stamp (later) */
+/*	thread_template.priority (later) */
+	thread_template.max_priority = BASEPRI_USER;
+/*	thread_template.sched_pri (later - compute_priority) */
+	thread_template.sched_data = 0;
+	thread_template.policy = POLICY_TIMESHARE;
+	thread_template.depress_priority = -1;
+	thread_template.cpu_usage = 0;
+	thread_template.sched_usage = 0;
+	/* thread_template.sched_stamp (later) */
 
-	thr_sh_template.vm_privilege = FALSE;
+	thread_template.vm_privilege = FALSE;
 
-	/* thr_sh_template.<IPC structures> (later) */
+	/* thread_template.<IPC structures> (later) */
 
-	cpu_time_init(&thr_sh_template);
-	thr_sh_template.cpu_delta = 0;
-	thr_sh_template.sched_delta = 0;
-
-	thr_sh_template.active = FALSE; /* reset */
+	cpu_time_init(&thread_template);
+	thread_template.cpu_delta = 0;
+	thread_template.sched_delta = 0;
 
 	/* in none until thread_create_in() is sure of it: thread_free() */
-	thr_sh_template.processor_set = PROCESSOR_SET_NULL;
+	thread_template.processor_set = PROCESSOR_SET_NULL;
 #if	NCPUS > 1
-	thr_sh_template.bound_processor = PROCESSOR_NULL;
-	thr_sh_template.handoff_hint = FALSE;	/* #356 */
-	thr_sh_template.handoff_target = THREAD_NULL;	/* #777 */
-	thr_sh_template.handoff_wakee = THREAD_NULL;	/* #777 */
-	thr_sh_template.handoff_spare = FALSE;		/* #777 */
+	thread_template.bound_processor = PROCESSOR_NULL;
+	thread_template.handoff_hint = FALSE;	/* #356 */
+	thread_template.handoff_target = THREAD_NULL;	/* #777 */
+	thread_template.handoff_wakee = THREAD_NULL;	/* #777 */
+	thread_template.handoff_spare = FALSE;		/* #777 */
 #endif	/*NCPUS > 1*/
 #if	MACH_HOST
-	thr_sh_template.may_assign = TRUE;
-	thr_sh_template.assign_active = FALSE;
+	thread_template.may_assign = TRUE;
+	thread_template.assign_active = FALSE;
 #endif	/* MACH_HOST */
 
 #if	NCPUS > 1
-	/* thr_sh_template.last_processor  (later) */
+	/* thread_template.last_processor  (later) */
 #endif	/* NCPUS > 1 */
 
 	/*
@@ -948,11 +945,11 @@ thread_init(
 #endif	/* MACH_DEBUG */
 
 #if	MACH_LDEBUG
-	thr_sh_template.kthread = FALSE;
-	thr_sh_template.mutex_count = 0;
+	thread_template.kthread = FALSE;
+	thread_template.mutex_count = 0;
 #endif	/* MACH_LDEBUG */
 
-	thr_sh_template.name[0] = '\0';
+	thread_template.name[0] = '\0';
 
 	/*
 	 *	Initialize any machine-dependent
@@ -967,23 +964,19 @@ thread_terminate_self(void)
 {
 	spl_t		s;
 	thread_t	thread;
-	thread_act_t	thr_act;
 	task_t		task;
 	etap_data_t	probe_data;
 
 #if	MACH_ASSERT
 	if (watchacts & WA_EXIT)
-		printf("thread_terminate_self() thr_act=%p thr=%p(%ld)\n",
-			    current_act(),
+		printf("thread_terminate_self() thread=%p(%ld)\n",
 			    current_thread(), current_thread()->ref_count);
 #endif	/* MACH_ASSERT */
 
 	thread = current_thread();
 
-	thr_act = thread->top_act;
-
-	ETAP_DATA_LOAD(probe_data[0], thr_act->task);
-	ETAP_DATA_LOAD(probe_data[1], thr_act);
+	ETAP_DATA_LOAD(probe_data[0], thread->task);
+	ETAP_DATA_LOAD(probe_data[1], thread);
 	ETAP_DATA_LOAD(probe_data[2], thread->priority);
 	ETAP_PROBE_DATA(ETAP_P_THREAD_LIFE,
 			EVENT_END,
@@ -991,29 +984,22 @@ thread_terminate_self(void)
 			&probe_data,
 			ETAP_DATA_ENTRY*3);
 
-	s = splsched();
-	thread_lock(thread);
-	thr_act = thread->top_act;
-	thread->active = FALSE;
-	thread_unlock(thread);
-	splx(s);
-
 	/* flush any lazy HW state while in own context */
-	thread_machine_flush(thr_act);
+	thread_machine_flush(thread);
 
 	/* Reap times from dying threads */
-	ipc_thr_act_disable(thr_act);
-	task = thr_act->task;
+	ipc_thr_act_disable(thread);
+	task = thread->task;
 
 	/*
 	 * 🔴 NOT ONLY IN A LIVE TASK (#414).  This asked task->active first,
-	 * so a thread dying in a task already being terminated left its
-	 * activation on the task's list, active, with its shuttle on the way
-	 * to the reaper.  task_terminate() walks that list, and two threads of
-	 * a task that faulted together were enough: one terminated the task,
-	 * the other came here, and the first found an activation whose thread
-	 * had ended.  Inactive and off the list before the reaper can see it,
-	 * thread_terminate() answers KERN_TERMINATED.
+	 * so a thread dying in a task already being terminated stayed on the
+	 * task's list, active, on its way to the reaper.  task_terminate()
+	 * walks that list, and two threads of a task that faulted together
+	 * were enough: one terminated the task, the other came here, and the
+	 * first found a thread that had ended.  Inactive and off the list
+	 * before the reaper can see it, thread_terminate() answers
+	 * KERN_TERMINATED.
 	 *
 	 * The thread holds a reference to the task, so it cannot be deleted
 	 * out from under it.
@@ -1028,7 +1014,7 @@ thread_terminate_self(void)
 		splx(s);
 
 #if	THREAD_SWAPPER
-		thread_swap_disable(thr_act);
+		thread_swap_disable(thread);
 #endif	/* THREAD_SWAPPER */
 
 		task_lock(task);
@@ -1042,15 +1028,15 @@ thread_terminate_self(void)
 		}
 
 		/*
-		 * Make the activation inactive.
+		 * Make the thread inactive.
 		 *
 		 * #414: with the locks act_disable_task_locked() says it wants,
 		 * which task_terminate() has as it asks whether it is active.
 		 */
-		(void) act_lock_thread(thr_act);
-		if( thr_act->active )
-			act_disable_task_locked( thr_act );
-		act_unlock_thread(thr_act);
+		thread_mutex_lock(thread);
+		if( thread->active )
+			act_disable_task_locked( thread );
+		thread_mutex_unlock(thread);
 		task_unlock( task );
 	}
 
@@ -1085,25 +1071,24 @@ thread_terminate_self(void)
 
 
 /*
- * Make a thread in a task, its activation with it, to begin at `start_pos'.
- * It runs before this returns only if `start' says so.
+ * Make a thread in a task, to begin at `start_pos'.  It runs before this
+ * returns only if `start' says so.
  *
  * What it answers with has two references, its own and its maker's, which goes
  * to the caller (thread_reference(), below).  A thread refused here goes back
  * whole, and was seen by nobody.
  *
- * 🔴 ONE FUNCTION MAKES ALL OF IT (#1073).  An activation was made by
- * act_create() and its thread by this, so each caller had a refusal to undo
- * by terminating an activation that no thread was ever put in: that left it
- * the reference it had for being active, and with it a port, and one each on
- * the task and its map, which were then never freed.
+ * 🔴 ONE FUNCTION MAKES ALL OF IT (#1073).  There were two, each for a part of
+ * the thread, so each caller had the second's refusal to undo, by terminating
+ * what the first had made: that left it the reference it had for being active,
+ * and with it a port, and one each on the task and its map, which were then
+ * never freed.
  */
 static kern_return_t
 thread_create_in(task_t parent_task, void (*start_pos)(void), boolean_t start,
 		 thread_t *child_thread)
 {
 	thread_t		new_thread;
-	thread_act_t		thr_act;
 	thread_t		creator;
 	processor_set_t		pset;
 	int			sc;
@@ -1122,19 +1107,17 @@ thread_create_in(task_t parent_task, void (*start_pos)(void), boolean_t start,
 	 *	Allocate a thread and initialize static fields
 	 */
 
-	new_thread = (thread_t) zalloc(thread_shuttle_zone);
+	new_thread = (thread_t) zalloc(thread_zone);
 	if (new_thread == THREAD_NULL)
 		return(KERN_RESOURCE_SHORTAGE);
 
-	*new_thread = thr_sh_template;
+	*new_thread = thread_template;
 	thread_lock_init(new_thread);
 	wake_lock_init(new_thread);
 	new_thread->sleep_stamp = sched_tick;
 	thread_timeout_setup(new_thread);
 
-	thr_act = new_thread->top_act;
-	thr_act->thread = new_thread;
-	act_setup(thr_act, parent_task);
+	act_setup(new_thread, parent_task);
 
 	/*
 	 * Inherit the creator's name, WITHIN the same task only (#425).
@@ -1159,21 +1142,21 @@ thread_create_in(task_t parent_task, void (*start_pos)(void), boolean_t start,
 	 * so for that window, by design.
 	 */
 	creator = current_thread();
-	if (creator != THREAD_NULL && creator->top_act->task == parent_task)
+	if (creator != THREAD_NULL && creator->task == parent_task)
 		bcopy(creator->name, new_thread->name,
 		      sizeof new_thread->name);
 
 	/*
-	 * No need to lock thr_act, since it can't be known to anyone yet.
+	 * No need to lock the thread, since it can't be known to anyone yet.
 	 * This is the user stop the creator hands back with the thread; the
 	 * task's own holds go on below, under the task lock that also puts
-	 * the activation on the task's list (#935).  task_suspend() and
+	 * the thread on the task's list (#935).  task_suspend() and
 	 * task_resume() count and walk the list under that lock, so a count
 	 * read here, without it, missed a suspend that landed before the
-	 * activation was listed: the thread ran in a suspended task.
+	 * thread was listed: it ran in a suspended task.
 	 */
-	thr_act->user_stop_count = 1;
-	thread_hold(thr_act);
+	new_thread->user_stop_count = 1;
+	thread_hold(new_thread);
 
 #if	MACH_ASSERT
 	if (watchacts & WA_THR)
@@ -1186,9 +1169,9 @@ thread_create_in(task_t parent_task, void (*start_pos)(void), boolean_t start,
 	/*
 	 * Initialize system-dependent part.
 	 */
-	rc = thread_machine_create(new_thread, thr_act, start_pos);
+	rc = thread_machine_create(new_thread, start_pos);
 	if (rc != KERN_SUCCESS) {
-		thr_act->active = 0;
+		new_thread->active = 0;
 		thread_free(new_thread);
 		return rc;
 	}
@@ -1229,7 +1212,7 @@ thread_create_in(task_t parent_task, void (*start_pos)(void), boolean_t start,
 #endif	/* MACH_HOST */
 		task_unlock(parent_task);
 		pset_unlock(pset);
-		thr_act->active = 0;
+		new_thread->active = 0;
 		thread_free(new_thread);
 		return(KERN_FAILURE);
 	}
@@ -1256,8 +1239,6 @@ thread_create_in(task_t parent_task, void (*start_pos)(void), boolean_t start,
 	new_thread->etap_reason = 0;
 	new_thread->etap_trace  = FALSE;
 #endif	/* ETAP_EVENT_MONITOR */
-
-	new_thread->active = TRUE;
 
 	pset_add_thread(pset, new_thread);
 	/* XXXX if (pset->empty) { suspend new thread? } */
@@ -1293,28 +1274,26 @@ thread_create_in(task_t parent_task, void (*start_pos)(void), boolean_t start,
 	/*
 	 * The task's holds, one per task_suspend() in force, read under the
 	 * task lock that task_suspend() and task_resume() take to count and
-	 * to walk the list this activation joins next: every suspend is in
-	 * the count or finds the activation listed, and each resume finds it
+	 * to walk the list this thread joins next: every suspend is in
+	 * the count or finds the thread listed, and each resume finds it
 	 * listed.  Still unlisted, it can't be known to anyone, as above.
 	 */
 	for (sc = parent_task->suspend_count; sc; --sc)
-		thread_hold(thr_act);
+		thread_hold(new_thread);
 
 	/*
 	 * 🔴 CHAIN IT ONTO THE TASK NOW, WHOLE (#935).  A task_info(
-	 * TASK_THREAD_TIMES_INFO) that walked thr_acts asserted on an
-	 * activation listed before its thread was made.  Here there is nothing
-	 * left to set up, and the task is still active (checked above, under
-	 * this same task lock).
+	 * TASK_THREAD_TIMES_INFO) that walked the list asserted on a thread
+	 * that was on it before it was whole.  Here there is nothing left to
+	 * set up, and the task is still active (checked above, under this same
+	 * task lock).
 	 */
-	mutex_lock(&parent_task->act_list_lock);
-	thr_act->thr_acts.next = parent_task->thr_acts.next;
-	thr_act->thr_acts.prev = &parent_task->thr_acts;
-	parent_task->thr_acts.next->prev = &thr_act->thr_acts;
-	parent_task->thr_acts.next = &thr_act->thr_acts;
-	parent_task->thr_act_count++;
-	parent_task->res_act_count++;
-	mutex_unlock(&parent_task->act_list_lock);
+	mutex_lock(&parent_task->thread_list_lock);
+	queue_enter_first(&parent_task->threads, new_thread, thread_t,
+			  task_threads);
+	parent_task->thread_count++;
+	parent_task->res_thread_count++;
+	mutex_unlock(&parent_task->thread_list_lock);
 
 	/*
 	 * 🔴 AND START IT BEFORE THE LOCKS GO, if the caller wants it running
@@ -1326,10 +1305,10 @@ thread_create_in(task_t parent_task, void (*start_pos)(void), boolean_t start,
 	 * and thread_unstop() took exactly TH_SUSP for a stopped runnable
 	 * thread and put it on a run queue.  thread_create() then put it on
 	 * one again -- twice on a queue (thread_setrun()'s runq assertion),
-	 * on two processors at once, or back on a queue after it had
-	 * terminated and given up its activation (switch_context()'s new_act
-	 * assertion): act_test [54], in the campaigns of 0a30077e and
-	 * 36617991.  Started here, it is runnable before anyone can find it,
+	 * on two processors at once, or back on a queue after it had ended
+	 * (an assertion of switch_context()'s): act_test [54], in the
+	 * campaigns of 0a30077e and 36617991.  Started here, it is runnable
+	 * before anyone can find it,
 	 * and every thread_stop() meets a thread that has been started.
 	 *
 	 * Asked for unstarted, the thread is listed and waits for its caller
@@ -1341,7 +1320,7 @@ thread_create_in(task_t parent_task, void (*start_pos)(void), boolean_t start,
 	if (start) {
 		if (parent_task->kernel_loaded)
 			thread_user_to_kernel(new_thread);
-		thread_start_running(thr_act, new_thread);
+		thread_start_running(new_thread);
 	}
 
 #if	MACH_HOST
@@ -1384,18 +1363,18 @@ thread_create_in(task_t parent_task, void (*start_pos)(void), boolean_t start,
  * do not, which is all of them but one.
  */
 static void
-thread_start_running(thread_act_t thr_act, thread_t thread)
+thread_start_running(thread_t thread)
 {
 	spl_t s;
 
 	/* Start the thread running (it will immediately suspend itself).  */
 	s = splsched();
-	thread_ast_set(thr_act, AST_APC);
+	thread_ast_set(thread, AST_APC);
 	thread_lock(thread);
 	thread->state |= TH_RUN;
 #if     (THREAD_SWAPPER && ((NCPUS > 1) || MACH_RT))
 	if (thread->state & TH_SWAPPED_OUT)
-		thread_swapin(thread->top_act, FALSE);
+		thread_swapin(thread, FALSE);
 	else
 #endif  /* (THREAD_SWAPPER && ((NCPUS > 1) || MACH_RT)) */
 		thread_setrun(thread, FALSE, TAIL_Q);
@@ -1412,8 +1391,7 @@ thread_start_running(thread_act_t thr_act, thread_t thread)
  * processor.  Pair the two.
  */
 kern_return_t
-thread_create_unstarted(task_t task, thread_act_t *new_act,
-			thread_t *new_thread)
+thread_create_unstarted(task_t task, thread_t *new_thread)
 {
 	thread_t thread;
 	kern_return_t rc;
@@ -1426,20 +1404,19 @@ thread_create_unstarted(task_t task, thread_act_t *new_act,
 	if (task->kernel_loaded)
 		thread_user_to_kernel(thread);
 
-	*new_act = thread->top_act;
 	*new_thread = thread;
 	return(KERN_SUCCESS);
 }
 
 /* And the other half: let a thread created above onto a run queue. */
 void
-thread_start_created(thread_act_t thr_act, thread_t thread)
+thread_start_created(thread_t thread)
 {
-	thread_start_running(thr_act, thread);
+	thread_start_running(thread);
 }
 
 kern_return_t
-thread_create(task_t task, thread_act_t *new_act)
+thread_create(task_t task, thread_t *new_thread)
 {
 	thread_t thread;
 	kern_return_t rc;
@@ -1447,7 +1424,7 @@ thread_create(task_t task, thread_act_t *new_act)
 
 #if	MACH_ASSERT
 	if (watchacts & WA_THR)
-		printf("thread_create(task=%p,&thr_act=%p)\n",task, new_act);
+		printf("thread_create(task=%p,&thread=%p)\n",task, new_thread);
 #endif	/* MACH_ASSERT */
 
 	/*
@@ -1458,14 +1435,8 @@ thread_create(task_t task, thread_act_t *new_act)
 	if (rc != KERN_SUCCESS)
 		return(rc);
 
-	/*****
-	act_lock_thread(thr_act);
-	thread_dowait( thr_act, FALSE);
-	act_unlock_thread(thr_act);
-	*****/
-
 	/* With its maker's reference */
-	*new_act = thread->top_act;
+	*new_thread = thread;
 	return(KERN_SUCCESS);
 }
 
@@ -1515,8 +1486,8 @@ thread_user_to_kernel(
  * ends after, the right is a dead name in its creator's space, as it would
  * be had the thread ended a moment after the call returned.
  *
- * On success *child_act holds a reference for the caller, who drops it with
- * act_deallocate() -- the trap keeps it for its own refusals (#919) -- and
+ * On success *child_thread holds a reference for the caller, who drops it with
+ * thread_deallocate() -- the trap keeps it for its own refusals (#919) -- and
  * *child_port a naked send right.  On a refusal neither is set.
  */
 kern_return_t
@@ -1525,14 +1496,14 @@ thread_create_running_port(
         int                     flavor,
         thread_state_t          new_state,
         mach_msg_type_number_t  new_state_count,
-        thread_act_t            *child_act,             /* OUT */
+        thread_t                *child_thread,          /* OUT */
         ipc_port_t              *child_port)            /* OUT */
 {
-        thread_act_t    act;
+        thread_t        thread;
         ipc_port_t      port;
         kern_return_t   ret;
 
-        ret = thread_create(parent_task, &act);
+        ret = thread_create(parent_task, &thread);
         if (ret != KERN_SUCCESS)
                 return(ret);
 
@@ -1546,36 +1517,36 @@ thread_create_running_port(
          * both outlived the task's end: 200 threads in every boot's census,
          * one for each refused call in pthread_test's sweep.
          */
-        ret = act_set_state(act, flavor, new_state, new_state_count);
+        ret = act_set_state(thread, flavor, new_state, new_state_count);
         if (ret != KERN_SUCCESS) {
-                (void) thread_terminate(act);
-                act_deallocate(act);
+                (void) thread_terminate(thread);
+                thread_deallocate(thread);
                 return(ret);
         }
 
         /*
-         * convert_act_to_port() consumes a reference whatever it answers,
+         * convert_thread_to_port() consumes a reference whatever it answers,
          * so it is given one of its own.  The thread has not run yet: no
          * port here means it never had one (#662), and there is nothing to
          * answer with.
          */
-        act_reference(act);
-        port = convert_act_to_port(act);
+        thread_reference(thread);
+        port = convert_thread_to_port(thread);
         if (port == IP_NULL) {
-                (void) thread_terminate(act);
-                act_deallocate(act);
+                (void) thread_terminate(thread);
+                thread_deallocate(thread);
                 return(KERN_FAILURE);
         }
 
-        ret = thread_resume(act);
+        ret = thread_resume(thread);
         if (ret != KERN_SUCCESS) {
                 ipc_port_release_send(port);
-                (void) thread_terminate(act);
-                act_deallocate(act);
+                (void) thread_terminate(thread);
+                thread_deallocate(thread);
                 return(ret);
         }
 
-        *child_act = act;
+        *child_thread = thread;
         *child_port = port;
         return(KERN_SUCCESS);
 }
@@ -1584,8 +1555,8 @@ thread_create_running_port(
  * thread_create_running: the routine of mach.defs.  It answers with the right
  * thread_create_running_port() made before the thread ran, which is why its
  * out argument there is an untranslated port: as a thread_act_t, MIG would
- * convert the activation to its port after this returned, when the thread
- * may have ended and taken the port with it (#936).
+ * convert the thread to its port after this returned, when it may have ended
+ * and taken the port with it (#936).
  */
 kern_return_t
 thread_create_running(
@@ -1595,13 +1566,13 @@ thread_create_running(
         mach_msg_type_number_t  new_state_count,
         ipc_port_t              *child_port)            /* OUT */
 {
-        thread_act_t    act;
+        thread_t        thread;
         kern_return_t   ret;
 
         ret = thread_create_running_port(parent_task, flavor, new_state,
-                                         new_state_count, &act, child_port);
+                                         new_state_count, &thread, child_port);
         if (ret == KERN_SUCCESS)
-                act_deallocate(act);
+                thread_deallocate(thread);
         return(ret);
 }
 
@@ -1618,7 +1589,7 @@ thread_create_running(
  *	🔴 THE STOP IT WAS MADE WITH IS UNDONE BEFORE IT CAN RUN (#1073).  Once
  *	it is on a run queue it can run to its end, and the reaper frees what
  *	the last reference lets go of.  kernel_thread(), and twenty tests that
- *	copied it, dropped the creator's reference and resumed the activation
+ *	copied it, dropped the creator's reference and resumed the thread
  *	after: memory freed by then, or given to a thread its own creator had
  *	not started yet.  Here the reference is what is dropped last.
  */
@@ -1630,7 +1601,7 @@ kernel_thread_start(
 {
 	spl_t		s;
 
-	(void) thread_resume(thread->top_act);
+	(void) thread_resume(thread);
 
 	s = splsched();
 	thread_lock(thread);
@@ -1679,7 +1650,7 @@ kernel_thread(task_t task, void (*start)(void), void *arg)
 		printf("\tkernel_thread  thread = %p\n",thread);
 #endif	/* MACH_ASSERT */
 
-	thread_swappable(thread->top_act, FALSE);
+	thread_swappable(thread, FALSE);
 
 	thread->ith_other = arg;
 #if	MACH_LDEBUG
@@ -1694,8 +1665,7 @@ kernel_thread(task_t task, void (*start)(void), void *arg)
 /*
  * ── A thread's references (#1073) ─────────────────────────────────────────
  *
- * A thread and its activation are one object with one count, atomic, and it is
- * made with two references:
+ * A thread has one count of them, atomic, and is made with two:
  *
  *	its own, which the reaper gives back once the thread is off its
  *	processor for good; and
@@ -1707,10 +1677,9 @@ kernel_thread(task_t task, void (*start)(void), void *arg)
  * names -- a thread is off the one and out of the other before the reaper
  * hears of it.
  *
- * There were five, over two counts: the activation's for being active, its
- * maker's and its shuttle's, and the shuttle's for being alive and its maker's
- * again.  Each path that ended a thread had to know which of them were its own
- * to give back (#660, #749, #919, #935).
+ * There were five, over two counts, when a thread was two objects, and each
+ * path that ended one had to know which of them were its own to give back
+ * (#660, #749, #919, #935).
  *
  * 🔴 ZERO IS FINAL.  A processor set's list has no reference to its threads,
  * and has them until they are taken off it, which is after the count has come
@@ -1819,30 +1788,27 @@ thread_free(
 		pset_deallocate(pset);
 	}
 
-	/* what its activation has: registers, ports, task */
-	act_teardown(thread->top_act);
+	/* what act_setup() took, and since: registers, ports, task */
+	act_teardown(thread);
 
 	/* frees kernel stack & other MD resources */
 	thread_machine_destroy(thread);
 
-	zfree(thread_shuttle_zone, (vm_offset_t) thread);
+	zfree(thread_zone, (vm_offset_t) thread);
 }
 
 /*
- * Called with act_lock_thread()'s lock held.
+ * Called with thread_mutex_lock()'s lock held.
  */
 kern_return_t
 Thread_info(
 	register thread_t	thread,
-	register thread_act_t   thr_act,
 	thread_flavor_t		flavor,
 	thread_info_t		thread_info_out,	/* ptr to OUT array */
 	mach_msg_type_number_t	*thread_info_count)	/*IN/OUT*/
 {
 	spl_t	s;
 	int	state, flags;
-
-	assert(thread && thr_act && thread == thr_act->thread);
 
 	if (thread == THREAD_NULL)
 		return(KERN_INVALID_ARGUMENT);
@@ -1913,7 +1879,7 @@ Thread_info(
 
 	    basic_info->run_state = state;
 	    basic_info->flags = flags;
-	    basic_info->suspend_count = thr_act->user_stop_count;
+	    basic_info->suspend_count = thread->user_stop_count;
 	    if (state == TH_STATE_RUNNING)
 		basic_info->sleep_time = 0;
 	    else
@@ -2087,19 +2053,17 @@ reaper_thread(void)
 
 kern_return_t
 thread_assign(
-	thread_act_t	thr_act,
+	thread_t	thread,
 	processor_set_t	new_pset)
 {
-	thread_t	thread;
-
-	if (thr_act == THR_ACT_NULL || new_pset == PROCESSOR_SET_NULL)
+	if (thread == THREAD_NULL || new_pset == PROCESSOR_SET_NULL)
 		return(KERN_INVALID_ARGUMENT);
-	thread = act_lock_thread(thr_act);
-	if (!thr_act->active) {
-		act_unlock_thread(thr_act);
+	thread_mutex_lock(thread);
+	if (!thread->active) {
+		thread_mutex_unlock(thread);
 		return(KERN_TERMINATED);
 	}
-	act_unlock_thread(thr_act);
+	thread_mutex_unlock(thread);
 
 	thread_freeze(thread);
 	return(thread_doassign(thread, new_pset, TRUE));
@@ -2184,11 +2148,11 @@ thread_move(
 	}
 
 	/*
-	 *	The activation's lock too: under it a thread's set stays what
+	 *	The thread's mutex too: under it a thread's set stays what
 	 *	it is, for thread_set_policy() and whoever else looks at what
 	 *	the set allows before it changes the thread (#1073).
 	 */
-	(void) thread_lock_act(thread);
+	thread_mutex_lock(thread);
 	s = splsched();
 	thread_lock(thread);
 
@@ -2235,7 +2199,7 @@ thread_move(
 
 	thread_unlock(thread);
 	splx(s);
-	thread_unlock_act(thread);
+	thread_mutex_unlock(thread);
 
 	holds = (pset->empty ? 1 : 0) + (new_pset->empty ? 0 : 1);
 	pset_unlock_two(pset, new_pset);
@@ -2252,7 +2216,7 @@ thread_move(
  *
  *	🔴 NOTHING IS LOCKED ON THE WAY IN OR OUT (#1073).  This sleeps until
  *	the thread has stopped and for the sets' locks, which come before every
- *	lock of the thread's.  It was entered with the activation locked, and
+ *	lock of the thread's.  It was entered with the thread's mutex held, and
  *	came back so when there was nothing to move and not when there was: one
  *	caller let go of the locks twice, the others not at all.
  *
@@ -2269,7 +2233,6 @@ thread_doassign(
 	register processor_set_t	new_pset,
 	boolean_t			release_freeze)
 {
-	thread_act_t			thr_act = thread->top_act;
 	kern_return_t			kr = KERN_SUCCESS;
 	int				holds = 1;
 	spl_t				s;
@@ -2286,9 +2249,9 @@ thread_doassign(
 	/*
 	 *	Suspend the thread and stop it if it's not the current thread.
 	 */
-	(void) act_lock_thread(thr_act);
-	thread_hold(thr_act);
-	act_unlock_thread(thr_act);
+	thread_mutex_lock(thread);
+	thread_hold(thread);
+	thread_mutex_unlock(thread);
 
 	if (thread == current_thread())
 		holds = thread_move(thread, new_pset);
@@ -2301,10 +2264,10 @@ thread_doassign(
 	if (release_freeze)
 		thread_unfreeze(thread);
 
-	(void) act_lock_thread(thr_act);
+	thread_mutex_lock(thread);
 	while (holds-- > 0)
-		thread_release(thr_act);
-	act_unlock_thread(thr_act);
+		thread_release(thread);
+	thread_mutex_unlock(thread);
 
 	/*
 	 *	If current_thread is assigned, context switch to force
@@ -2325,7 +2288,7 @@ thread_doassign(
 
 kern_return_t
 thread_assign(
-	thread_act_t	thr_act,
+	thread_t	thread,
 	processor_set_t	new_pset)
 {
 #ifdef	lint
@@ -2343,9 +2306,9 @@ thread_assign(
  */
 kern_return_t
 thread_assign_default(
-	thread_act_t	thr_act)
+	thread_t	thread)
 {
-	return (thread_assign(thr_act, &default_pset));
+	return (thread_assign(thread, &default_pset));
 }
 
 /*
@@ -2355,14 +2318,11 @@ thread_assign_default(
  */	    
 kern_return_t
 thread_get_assignment(
-	thread_act_t	thr_act,
+	thread_t	thread,
 	processor_set_t	*pset)
 {
-	thread_t	thread;
-
-	if (thr_act == THR_ACT_NULL)
+	if (thread == THREAD_NULL)
 		return(KERN_INVALID_ARGUMENT);
-	thread = thr_act->thread;
 
 #if	MACH_HOST
 	/* A thread that leaves its set may take its last reference (#1073) */
@@ -2383,22 +2343,21 @@ thread_get_assignment(
  */
 kern_return_t
 thread_priority(
-	thread_act_t	thr_act,
+	thread_t	thread,
 	int		priority,
 	boolean_t	set_max)
 {
     kern_return_t	kr;
-    thread_t		thread;
 
-    if (thr_act == THR_ACT_NULL)
+    if (thread == THREAD_NULL)
 	return (KERN_INVALID_ARGUMENT);
-    thread = act_lock_thread(thr_act);
-    if ((thread = thr_act->thread) == THREAD_NULL || invalid_pri(priority)) {
-	act_unlock_thread(thr_act);
+    thread_mutex_lock(thread);
+    if (invalid_pri(priority)) {
+	thread_mutex_unlock(thread);
 	return (KERN_INVALID_ARGUMENT);
     }
     kr = thread_priority_locked(thread, priority, set_max);
-    act_unlock_thread(thr_act);
+    thread_mutex_unlock(thread);
     return (kr);
 }
 
@@ -2406,7 +2365,7 @@ thread_priority(
  *	thread_priority_locked:
  *
  *	Kernel-internal work function for thread_priority().  Called
- *	with act_lock_thread()'s lock held.
+ *	with thread_mutex_lock()'s lock held.
  */
 kern_return_t
 thread_priority_locked(
@@ -2500,24 +2459,22 @@ thread_set_own_priority(
  */
 kern_return_t
 thread_max_priority(
-	thread_act_t	thr_act,
+	thread_t	thread,
 	processor_set_t	pset,
 	int		max_priority)
 {
     spl_t               s;
     kern_return_t       ret = KERN_SUCCESS;
-    thread_t            thread;
 
-    if (thr_act == THR_ACT_NULL)
+    if (thread == THREAD_NULL)
 	return(KERN_INVALID_ARGUMENT);
-    thread = act_lock_thread(thr_act);
-    if (thread == THREAD_NULL ||
-	(pset == PROCESSOR_SET_NULL) || invalid_pri(max_priority)) {
-	act_unlock_thread(thr_act);
+    thread_mutex_lock(thread);
+    if ((pset == PROCESSOR_SET_NULL) || invalid_pri(max_priority)) {
+	thread_mutex_unlock(thread);
 	return(KERN_INVALID_ARGUMENT);
     }
     ret = thread_max_priority_locked(thread, pset, max_priority);
-    act_unlock_thread(thr_act);
+    thread_mutex_unlock(thread);
     return (ret);
 }
 
@@ -2526,7 +2483,7 @@ thread_max_priority(
  *
  *	Work function for thread_max_priority.
  *
- *	Called with act_lock_thread()'s lock held.
+ *	Called with thread_mutex_lock()'s lock held.
  */
 kern_return_t
 thread_max_priority_locked(
@@ -2657,7 +2614,7 @@ thread_policy_common(
  */
 kern_return_t
 thread_set_policy(
-	thread_act_t			thr_act,
+	thread_t			thread,
 	processor_set_t			pset,
 	policy_t			policy,
 	policy_base_t			base,
@@ -2667,17 +2624,12 @@ thread_set_policy(
 {
 	int 				max, bas, dat;
 	kern_return_t			ret = KERN_SUCCESS;
-	thread_t			thread;
 
-	if (thr_act == THR_ACT_NULL || pset == PROCESSOR_SET_NULL)
+	if (thread == THREAD_NULL || pset == PROCESSOR_SET_NULL)
 		return (KERN_INVALID_ARGUMENT);
-	thread = act_lock_thread(thr_act);
-	if (thread ==THREAD_NULL) {
-		act_unlock_thread(thr_act);
-		return(KERN_INVALID_ARGUMENT);
-	}
+	thread_mutex_lock(thread);
 	if (pset != thread->processor_set) {
-		act_unlock_thread(thr_act);
+		thread_mutex_unlock(thread);
 		return(KERN_FAILURE);
 	}
 
@@ -2750,7 +2702,7 @@ thread_set_policy(
 	}
 
 	if (ret != KERN_SUCCESS) {
-		act_unlock_thread(thr_act);
+		thread_mutex_unlock(thread);
 		return(ret);
 	}
 
@@ -2762,7 +2714,7 @@ thread_set_policy(
 	ret = thread_priority_locked(thread, bas, FALSE);
 	if (ret == KERN_SUCCESS)
 		ret = thread_policy_common(thread, policy, dat, pset);
-	act_unlock_thread(thr_act);
+	thread_mutex_unlock(thread);
 	return(ret);
 }
 
@@ -2776,7 +2728,7 @@ thread_set_policy(
  */
 kern_return_t
 thread_policy(
-	thread_act_t			thr_act,
+	thread_t			thread,
         policy_t			policy,
         policy_base_t			base,
 	mach_msg_type_number_t		count,
@@ -2789,16 +2741,15 @@ thread_policy(
         policy_fifo_limit_data_t	fifo_limit;
         policy_timeshare_limit_data_t	ts_limit;
         kern_return_t			ret = KERN_SUCCESS;
-	thread_t			thread;
 	int				new_max = 0;	/* set_limit's (#786) */
 
-	if (thr_act == THR_ACT_NULL)
+	if (thread == THREAD_NULL)
 		return (KERN_INVALID_ARGUMENT);
-	thread = act_lock_thread(thr_act);
+	thread_mutex_lock(thread);
 	pset = thread->processor_set;
 
 	if (invalid_policy(policy) || (pset->policies & policy) == 0) {
-		act_unlock_thread(thr_act);
+		thread_mutex_unlock(thread);
 		return(KERN_INVALID_POLICY);
 	}
 
@@ -2942,10 +2893,10 @@ thread_policy(
 
 	}
 
-	act_unlock_thread(thr_act);
+	thread_mutex_unlock(thread);
 
 	if (ret == KERN_SUCCESS)
-	    ret = thread_set_policy(thr_act,pset,policy,base,count,limit,lc);
+	    ret = thread_set_policy(thread,pset,policy,base,count,limit,lc);
 
 	return(ret);
 }
@@ -2960,26 +2911,21 @@ thread_policy(
 kern_return_t
 thread_wire(
 	host_t		host,
-	thread_act_t	thr_act,
+	thread_t	thread,
 	boolean_t	wired)
 {
 	spl_t		s;
-	thread_t	thread;
 	extern void vm_page_free_reserve(int pages);
 
-	if (thr_act == THR_ACT_NULL || host == HOST_NULL)
+	if (thread == THREAD_NULL || host == HOST_NULL)
 		return (KERN_INVALID_ARGUMENT);
-	thread = act_lock_thread(thr_act);
-	if (thread ==THREAD_NULL) {
-		act_unlock_thread(thr_act);
-		return(KERN_INVALID_ARGUMENT);
-	}
+	thread_mutex_lock(thread);
 
 	/*
 	 * This implementation only works for the current thread.
 	 * See stack_privilege.
 	 */
-	if (thr_act != current_act())	/* (thread != current_thread()) */
+	if (thread != current_thread())
 	    return KERN_INVALID_ARGUMENT;
 
 	s = splsched();
@@ -2997,12 +2943,12 @@ thread_wire(
 
 	thread_unlock(thread);
 	splx(s);
-	act_unlock_thread(thr_act);
+	thread_mutex_unlock(thread);
 
 	/*
 	 * Make the thread unswappable.
 	 */
-	thread_swappable(thr_act, FALSE);
+	thread_swappable(thread, FALSE);
 
 	return KERN_SUCCESS;
 }

@@ -11,7 +11,7 @@
 #
 #   the zone named "threads", counted by zalloc
 #   the processor set's thread list, linked by the scheduler
-#   every task's own activation list, linked by task_create
+#   every task's own list of threads, linked as each is made
 #
 # -- off a single prompt, and refuses the run if they disagree.  A wrong walk
 # breaks the agreement instead of producing plausible output.
@@ -40,12 +40,12 @@ WALKED=$(sed -n "/threads in the default set/,/ddb> /p" "$LOG" | count_stdin '^ 
 # zalloc's view.
 ZONED=$(grep -aE '^  [0-9]+\s+[0-9]+\s+[0-9]+\s+threads' "$LOG" | head -1 | awk '{print $2}')
 # The tasks' view.
-ACTS=$(grep -a 'activations in total' "$LOG" | head -1 | awk '{print $1}')
+OWNED=$(grep -a 'threads in all the tasks' "$LOG" | head -1 | awk '{print $1}')
 
-echo "pset declares $DECLARED · list walked $WALKED · zone \"threads\" $ZONED · task activations $ACTS"
-[ -n "$DECLARED" ] && [ -n "$WALKED" ] && [ -n "$ZONED" ] && [ -n "$ACTS" ] \
+echo "pset declares $DECLARED · list walked $WALKED · zone \"threads\" $ZONED · owned by the tasks $OWNED"
+[ -n "$DECLARED" ] && [ -n "$WALKED" ] && [ -n "$ZONED" ] && [ -n "$OWNED" ] \
 	|| { echo "FAILED: one of the four numbers was not reported"; exit 1; }
 [ "$DECLARED" = "$WALKED" ] || { echo "FAILED: the set declares $DECLARED threads and the walk found $WALKED"; exit 1; }
-[ "$ZONED" -ge "$WALKED" ] || { echo "FAILED: zalloc has $ZONED shuttles but the list walked $WALKED"; exit 1; }
-[ "$ACTS" = "$WALKED" ] || { echo "FAILED: the tasks own $ACTS activations and the set has $WALKED threads"; exit 1; }
+[ "$ZONED" -ge "$WALKED" ] || { echo "FAILED: zalloc has $ZONED threads but the list walked $WALKED"; exit 1; }
+[ "$OWNED" = "$WALKED" ] || { echo "FAILED: the tasks own $OWNED threads and the set has $WALKED"; exit 1; }
 echo "PASS: three independent counters agree"

@@ -213,16 +213,14 @@ struct trap_frame *
 act_user_frame(void)
 {
 	thread_t	thread = (thread_t) percpu()->active_thread;
-	thread_act_t	act;
 
 	if (thread == THREAD_NULL)
 		panic("act_user_frame: no thread on this processor");
 
-	act = thread->top_act;
-	if (act->mact.pcb == PCB_NULL)
+	if (thread->mact.pcb == PCB_NULL)
 		panic("act_user_frame: thread %p has no pcb", thread);
 
-	if (act->mact.pcb->user == (struct trap_frame *) 0)
+	if (thread->mact.pcb->user == (struct trap_frame *) 0)
 		panic("act_user_frame: thread %p has never been to user mode",
 		      thread);
 
@@ -252,17 +250,17 @@ act_user_frame(void)
 	 * makes "who else writes there" a permanent question rather than a bug
 	 * that gets fixed once.
 	 */
-	if (act->mact.pcb->user->cs != USER_CS_RPL3
-	    || act->mact.pcb->user->ss != USER_DS_RPL3)
+	if (thread->mact.pcb->user->cs != USER_CS_RPL3
+	    || thread->mact.pcb->user->ss != USER_DS_RPL3)
 		panic("act_user_frame: thread %p is about to return to ring 3 "
 		      "with cs 0x%lx ss 0x%lx, not 0x%x/0x%x -- something wrote "
 		      "over its frame (#477)",
 		      thread,
-		      (unsigned long) act->mact.pcb->user->cs,
-		      (unsigned long) act->mact.pcb->user->ss,
+		      (unsigned long) thread->mact.pcb->user->cs,
+		      (unsigned long) thread->mact.pcb->user->ss,
 		      USER_CS_RPL3, USER_DS_RPL3);
 
-	return act->mact.pcb->user;
+	return thread->mact.pcb->user;
 }
 
 /*

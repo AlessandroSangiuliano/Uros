@@ -159,8 +159,8 @@ int db_inst_store(unsigned long);
  * in a kernel-loaded task.  Return true for cases a) and c).
  */
 #define IS_USER_TRAP(regs, etext)	((((regs)->cs & 3) != 0) || \
-	(current_act() && 					\
-		current_act()->kernel_loaded && 		\
+	(current_thread() && 					\
+		current_thread()->kernel_loaded && 		\
 		((char *)(regs)->eip > (etext))))
 
 extern boolean_t	db_check_access(
@@ -209,7 +209,7 @@ extern void		db_task_name(
 
 /* macro for checking if a thread has used floating-point */
 
-#define db_act_fp_used(act)	(act && act->mact.pcb->ims.ifps)
+#define db_act_fp_used(thread)	(thread && thread->mact.pcb->ims.ifps)
 
 extern void		db_tss_to_frame(
 				int			tss_sel,

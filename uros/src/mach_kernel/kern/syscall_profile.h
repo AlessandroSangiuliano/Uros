@@ -916,13 +916,13 @@ extern void	syscall_profile_leave(void);
  * current_thread(), because at that call site the answer would be wrong for
  * one of them and about to be wrong for the other.
  */
-struct thread_shuttle;
-extern void	syscall_profile_blocked(struct thread_shuttle *old,
-					struct thread_shuttle *next,
+struct thread;
+extern void	syscall_profile_blocked(struct thread *old,
+					struct thread *next,
 					int phase);
 extern void	syscall_profile_back(void);
 extern void	syscall_profile_switched_in(void);
-extern void	syscall_profile_runnable(struct thread_shuttle *);
+extern void	syscall_profile_runnable(struct thread *);
 extern void	syscall_profile_took_handoff(void);
 extern void	syscall_profile_phase(int phase);
 

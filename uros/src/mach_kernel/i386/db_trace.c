@@ -150,9 +150,9 @@ extern  char intstack[];
 #endif	/* NCPUS > 1 */
 
 #define	INKERNELSTACK(va, th)					\
-	(th == THR_ACT_NULL ||				\
-	 (((vm_offset_t)(va)) >= th->thread->kernel_stack &&	\
-	  (((vm_offset_t)(va)) < th->thread->kernel_stack +	\
+	(th == THREAD_NULL ||				\
+	 (((vm_offset_t)(va)) >= th->kernel_stack &&	\
+	  (((vm_offset_t)(va)) < th->kernel_stack +	\
 	                         KERNEL_STACK_SIZE)) ||		\
          ININTSTACK(va))
 
@@ -205,7 +205,7 @@ extern void	db_nextframe(
 			struct i386_frame	**fp,
 			db_addr_t		*ip,
 			int			frame_type,
-			thread_act_t		thr_act);
+			thread_t		thread);
 extern int	_setjmp(
 			jmp_buf_t		* jb);
 
@@ -256,49 +256,46 @@ db_i386_reg_value(
 	extern char		etext;
 	int			*dp = 0;
 	db_expr_t		null_reg = 0;
-	register thread_act_t	thr_act = ap->thr_act;
+	register thread_t	thread = ap->thread;
 	extern unsigned		int_stack_high;
 	int			cpu;
 
 	if (db_option(ap->modif, 'u')) {
-	    if (thr_act == THR_ACT_NULL) {
-		if ((thr_act = current_act()) == THR_ACT_NULL)
+	    if (thread == THREAD_NULL) {
+		if ((thread = current_thread()) == THREAD_NULL)
 		    db_error("no user registers\n");
 	    }
-	    if (thr_act == current_act()) {
+	    if (thread == current_thread()) {
 		if (IS_USER_TRAP(&ddb_regs, &etext))
 		    dp = vp->valuep;
 		else if (ddb_regs.ebp < int_stack_high)
 		    db_error("cannot get/set user registers in nested interrupt\n");
 	    }
 	} else {
-	    if (thr_act == THR_ACT_NULL || thr_act == current_act()) {
+	    if (thread == THREAD_NULL || thread == current_thread()) {
 		dp = vp->valuep;
 	    } else {
-	      if (thr_act->thread &&
-			thr_act->thread->kernel_stack) {
+	      if (thread->kernel_stack) {
 		int cpu;
 
 		for (cpu = 0; cpu < NCPUS; cpu++) {
 		    if (machine_slot[cpu].running == TRUE &&
-			cpu_data[cpu].active_thread == thr_act->thread && saved_state[cpu]) {
+			cpu_data[cpu].active_thread == thread && saved_state[cpu]) {
 			dp = (int *) (((int)saved_state[cpu]) +
 				      (((int) vp->valuep) -
 				       (int) &ddb_regs));
 			break;
 		    }
 		}
-		if (dp == 0 && thr_act && thr_act->thread)
+		if (dp == 0)
 		    dp = db_lookup_i386_kreg(vp->name,
-			 (int *)(STACK_IKS(thr_act->thread->kernel_stack)));
+			 (int *)(STACK_IKS(thread->kernel_stack)));
 		if (dp == 0)
 		    dp = &null_reg;
-	      } else if (thr_act->thread &&
-			 thr_act->thread->kernel_stack == 0 &&
-			 thr_act->thread->continuation) {
+	      } else if (thread->continuation) {
 		/* only EIP is valid (returns continuation) */
 		if (vp->valuep == (int *) &ddb_regs.eip) {
-		    dp = (int *)(&thr_act->thread->continuation);
+		    dp = (int *)(&thread->continuation);
 		} else {
 		    dp = &null_reg;
 		}
@@ -311,7 +308,7 @@ db_i386_reg_value(
 	    if (!db_option(ap->modif, 'u')) {
 		for (cpu = 0; cpu < NCPUS; cpu++) {
 		    if (machine_slot[cpu].running == TRUE &&
-		    	cpu_data[cpu].active_thread == thr_act->thread && saved_state[cpu]) {
+		    	cpu_data[cpu].active_thread == thread && saved_state[cpu]) {
 		    	    dp = (int *) (((int)saved_state[cpu]) +
 					  (((int) vp->valuep) -
 					   (int) &ddb_regs));
@@ -320,9 +317,9 @@ db_i386_reg_value(
 		}
 	    }
 	    if (dp == 0) {
-		if (!thr_act || thr_act->mact.pcb == 0)
+		if (!thread || thread->mact.pcb == 0)
 		    db_error("no pcb\n");
-		dp = (int *)((int)(&thr_act->mact.pcb->iss) + 
+		dp = (int *)((int)(&thread->mact.pcb->iss) + 
 			     ((int)vp->valuep - (int)&ddb_regs));
 	    }
 	}
@@ -426,7 +423,7 @@ db_nextframe(
 	struct i386_frame	**fp,		/* in/out */
 	db_addr_t		*ip,		/* out */
 	int			frame_type,	/* in */
-	thread_act_t		thr_act)	/* in */
+	thread_t		thread)	/* in */
 {
 	extern char *	trap_type[];
 	extern int	TRAP_TYPES;
@@ -434,7 +431,7 @@ db_nextframe(
 	struct i386_saved_state *saved_regs;
 	struct interrupt_frame *ifp;
 	struct i386_interrupt_state *isp;
-	task_t task = (thr_act != THR_ACT_NULL)? thr_act->task: TASK_NULL;
+	task_t task = (thread != THREAD_NULL)? thread->task: TASK_NULL;
 
 	switch(frame_type) {
 	case TRAP:
@@ -472,9 +469,9 @@ db_nextframe(
 	    db_printf(" <<<<<\n");
 	    break;
 	case SYSCALL:
-	    if (thr_act != THR_ACT_NULL && thr_act->mact.pcb) {
-		*ip = (db_addr_t) thr_act->mact.pcb->iss.eip;
-		*fp = (struct i386_frame *) thr_act->mact.pcb->iss.ebp;
+	    if (thread != THREAD_NULL && thread->mact.pcb) {
+		*ip = (db_addr_t) thread->mact.pcb->iss.eip;
+		*fp = (struct i386_frame *) thread->mact.pcb->iss.ebp;
 		break;
 	    }
 	    /* falling down for unknown case */
@@ -507,12 +504,12 @@ db_stack_trace_cmd(
 	char		*filename;
 	int		linenum;
 	task_t		task;
-	thread_act_t	th;
+	thread_t	th;
 	int		user_frame;
 	int		frame_count;
 	jmp_buf_t	*prev;
 	jmp_buf_t	db_jmp_buf;
-	queue_entry_t	act_list;
+	queue_entry_t	thread_list;
 
 	if (!db_trace_symbols_found)
 	    db_find_trace_symbols();
@@ -537,31 +534,31 @@ db_stack_trace_cmd(
 	    if (!have_addr && !trace_thread) {
 		have_addr = TRUE;
 		trace_thread = TRUE;
-		act_list = &(current_task()->thr_acts);
-		addr = (db_expr_t) queue_first(act_list);
+		thread_list = &(current_task()->threads);
+		addr = (db_expr_t) queue_first(thread_list);
 	    } else if (trace_thread) {
 		if (have_addr) {
-		    if (!db_check_act_address_valid((thread_act_t)addr)) {
+		    if (!db_check_act_address_valid((thread_t)addr)) {
 			if (db_lookup_task((task_t)addr) == -1)
 			    return;
-			act_list = &(((task_t)addr)->thr_acts);
-			addr = (db_expr_t) queue_first(act_list);
+			thread_list = &(((task_t)addr)->threads);
+			addr = (db_expr_t) queue_first(thread_list);
 		    } else {
-			act_list = &(((thread_act_t)addr)->task->thr_acts);
-			thcount = db_lookup_task_act(((thread_act_t)addr)->task,
-							(thread_act_t)addr);
+			thread_list = &(((thread_t)addr)->task->threads);
+			thcount = db_lookup_task_act(((thread_t)addr)->task,
+							(thread_t)addr);
 		    }
 		} else {
 		    th = db_default_act;
-		    if (th == THR_ACT_NULL)
-			th = current_act();
-		    if (th == THR_ACT_NULL) {
-			db_printf("no active thr_act\n");
+		    if (th == THREAD_NULL)
+			th = current_thread();
+		    if (th == THREAD_NULL) {
+			db_printf("no active thread\n");
 			return;
 		    }
 		    have_addr = TRUE;
-		    act_list = &th->task->thr_acts;
-		    addr = (db_expr_t) queue_first(act_list);
+		    thread_list = &th->task->threads;
+		    addr = (db_expr_t) queue_first(thread_list);
 		}
 	    }
 	}
@@ -576,28 +573,28 @@ db_stack_trace_cmd(
 	if (!have_addr && !trace_thread) {
 	    frame = (struct i386_frame *)ddb_regs.ebp;
 	    callpc = (db_addr_t)ddb_regs.eip;
-	    th = current_act();
-	    task = (th != THR_ACT_NULL)? th->task: TASK_NULL;
+	    th = current_thread();
+	    task = (th != THREAD_NULL)? th->task: TASK_NULL;
 	} else if (trace_thread) {
 	    if (have_addr) {
-		th = (thread_act_t) addr;
+		th = (thread_t) addr;
 		if (!db_check_act_address_valid(th))
 		    return;
 	    } else {
 		th = db_default_act;
-		if (th == THR_ACT_NULL)
-		   th = current_act();
-		if (th == THR_ACT_NULL) {
+		if (th == THREAD_NULL)
+		   th = current_thread();
+		if (th == THREAD_NULL) {
 		   db_printf("no active thread\n");
 		   return;
 		}
 	    }
 	    if (trace_all_threads)
 		db_printf("---------- Thread 0x%x (#%d of %d) ----------\n",
-		      addr, thcount, th->task->thr_act_count);
+		      addr, thcount, th->task->thread_count);
 
 	    task = th->task;
-	    if (th == current_act()) {
+	    if (th == current_thread()) {
 	        frame = (struct i386_frame *)ddb_regs.ebp;
 	        callpc = (db_addr_t)ddb_regs.eip;
 	    } else {
@@ -605,21 +602,9 @@ db_stack_trace_cmd(
 		    db_printf("thread has no pcb\n");
 		    return;
 		}
-		if (!th->thread) {
-		    register struct i386_saved_state *iss =
-						&th->mact.pcb->iss;
-
-		    db_printf("thread has no shuttle\n");
-#if 0
-		    frame = (struct i386_frame *) (iss->ebp);
-		    callpc = (db_addr_t) (iss->eip);
-#else
-		    goto thread_done;
-#endif
-		}
-		else if (th->thread->kernel_stack == 0) {
+		if (th->kernel_stack == 0) {
 		    db_printf("Continuation ");
-		    db_task_printsym((db_expr_t)th->thread->continuation,
+		    db_task_printsym((db_expr_t)th->continuation,
 							DB_STGY_PROC, task);
 		    db_printf("\n");
 		    db_printf(">>>>> userspace state at syscall entry <<<<<\n");
@@ -632,7 +617,7 @@ db_stack_trace_cmd(
 
 		    for (cpu = 0; cpu < NCPUS; cpu++) {
 			if (machine_slot[cpu].running == TRUE &&
-			    cpu_data[cpu].active_thread == th->thread &&
+			    cpu_data[cpu].active_thread == th &&
 			    saved_state[cpu]) {
 			    break;
 			}
@@ -641,7 +626,7 @@ db_stack_trace_cmd(
 			register struct i386_kernel_state *iks;
 			int r;
 
-			iks = STACK_IKS(th->thread->kernel_stack);
+			iks = STACK_IKS(th->kernel_stack);
 			prev = db_recover;
 			if ((r = _setjmp(db_recover = &db_jmp_buf)) == 0) {
 			    frame = (struct i386_frame *) (iks->k_ebp);
@@ -649,7 +634,7 @@ db_stack_trace_cmd(
 			} else {
 			    /*
 			     * The kernel stack has probably been
-			     * paged out (swapped out activation).
+			     * paged out (swapped out thread).
 			     */
 			    db_recover = prev;
 			    if (r == 2)	/* 'q' from db_more() */
@@ -671,8 +656,8 @@ db_stack_trace_cmd(
 	    }
 	} else {
 	    frame = (struct i386_frame *)addr;
-	    th = (db_default_act)? db_default_act: current_act();
-	    task = (th != THR_ACT_NULL)? th->task: TASK_NULL;
+	    th = (db_default_act)? db_default_act: current_thread();
+	    task = (th != THREAD_NULL)? th->task: TASK_NULL;
 	    callpc = (db_addr_t)db_get_task_value((int)&frame->f_retaddr,
 						  4, 
 						  FALSE, 
@@ -800,7 +785,7 @@ db_stack_trace_cmd(
 	next_frame:
 	    lastcallpc = callpc;
 	    db_nextframe(&lastframe, &frame, &callpc, frame_type,
-			 (user_frame) ? th : THR_ACT_NULL);
+			 (user_frame) ? th : THREAD_NULL);
 
 	    if (frame == 0)
 		break;		/* end of chain */
@@ -827,8 +812,8 @@ db_stack_trace_cmd(
 
     thread_done:
 	if (trace_all_threads) {
-	    th = (thread_act_t) queue_next(&th->thr_acts);
-	    if (! queue_end(act_list, (queue_entry_t) th)) {
+	    th = (thread_t) queue_next(&th->task_threads);
+	    if (! queue_end(thread_list, (queue_entry_t) th)) {
 		db_printf("\n");
 		addr = (db_expr_t) th;
 		thcount++;

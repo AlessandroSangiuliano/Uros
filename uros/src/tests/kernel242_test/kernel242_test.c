@@ -657,8 +657,8 @@ test_io_port_list(void)
      * The other two entry points of this subsystem carried the same wrong
      * signature, so cross the MIG boundary into both.  A null device port
      * makes them refuse at the argument check, which is enough
-     * to say the act arrived as an act and the kernel is still standing --
-     * it is not enough to reach thr_act->mact.pcb, which only the list
+     * to say the thread arrived as one and the kernel is still standing --
+     * it is not enough to reach thread->mact.pcb, which only the list
      * call above exercises, because a real device_t here needs a capability
      * and a live driver.
      */

@@ -30,7 +30,7 @@
  * 1 = record own_thr/own_pc/ilk_thr on every mutex operation (3-4 extra
  *     stores on the hottest IPC paths, +12 bytes per mutex).  Invaluable
  *     while hunting kernel hangs: a stuck mutex names its holder and the
- *     acquiring call site (found the #383 act-lock leak).
+ *     acquiring call site (found #383's leak of a thread's mutex).
  * 0 = zero-overhead production/benchmark build.
  */
 #ifndef	_KERN_MUTEX_TRACK_H_

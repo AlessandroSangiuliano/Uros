@@ -324,7 +324,7 @@ MACRO_BEGIN								\
 		/* #344: verify the 0xdeadbeef poison written at free time	\
 		 * is intact.  A clobbered word means something wrote to	\
 		 * this element while it was free (use-after-free / wild	\
-		 * write) -- e.g. a freed task/act whose thr_acts linkage	\
+		 * write) -- e.g. a freed task/thread whose list linkage	\
 		 * was overwritten with a user value.  Report element, zone,	\
 		 * word offset and the bad value, then drop to the debugger. */	\
 		register int _zi;					\

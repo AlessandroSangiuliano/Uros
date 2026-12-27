@@ -5,13 +5,13 @@ Script: scripts/ddb-chora.py
 Expect: ddb-chora: WRONG -- 0 rows of the debugger's task listing name "[^"]*@[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]", where one should
 
 diff --git a/uros/src/mach_kernel/x86_64/ddb/ddb.c b/uros/src/mach_kernel/x86_64/ddb/ddb.c
-index 37143d4e..dba9318e 100644
+index c3b48bf77..1d8d27112 100644
 --- a/uros/src/mach_kernel/x86_64/ddb/ddb.c
 +++ b/uros/src/mach_kernel/x86_64/ddb/ddb.c
-@@ -1519,7 +1519,7 @@ static void list_tasks(void)
+@@ -1514,7 +1514,7 @@ static void list_tasks(void)
  		cons_puts("  ");
- 		cons_putdec((uint64_t) acts);
- 		cons_puts(" activations");
+ 		cons_putdec((uint64_t) owned);
+ 		cons_puts(" threads");
 -		if (t->name[0] != '\0') {
 +		if (0 && t->name[0] != '\0') {	/* 963-ddb-task-name-not-printed */
  			unsigned	i;

@@ -1165,7 +1165,7 @@ reply_refusal_note(
 	r->user = FALSE;
 #if	defined(__x86_64__)
 	{
-		struct trap_frame *tf = current_act()->mact.pcb->user;
+		struct trap_frame *tf = current_thread()->mact.pcb->user;
 
 		if (tf != (struct trap_frame *) 0) {
 			r->user = TRUE;

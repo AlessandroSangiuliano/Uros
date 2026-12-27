@@ -18,7 +18,7 @@
  * is a task's, chosen by the faulting address being in the lower half -- the
  * kernel's own pages do not reach it.  So this makes a task, gives it a data
  * page and a code page and faults them in, and runs the probe on a kernel
- * thread created IN that task, whose current_act()->map is the task's.
+ * thread created IN that task, whose current_thread()->map is the task's.
  *
  * ⚠️ One processor at a time: trap_expect() holds one expectation for the whole
  * machine (as cr_probe_here() in boot_c.c says).  Each processor's probe is a

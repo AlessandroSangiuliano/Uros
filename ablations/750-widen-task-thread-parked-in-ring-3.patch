@@ -4,7 +4,7 @@ Holds open: a processor parked in ring 3, in every boot of entry 55 -- a process
 Premise: none -- a condition it puts in place on every boot it runs in, not a window that a boot may or may not meet
 
 diff --git a/uros/src/mach_kernel/x86_64/ddb/ddb.c b/uros/src/mach_kernel/x86_64/ddb/ddb.c
-index b37db3bb..6956e6da 100644
+index c3b48bf77..563b6a44d 100644
 --- a/uros/src/mach_kernel/x86_64/ddb/ddb.c
 +++ b/uros/src/mach_kernel/x86_64/ddb/ddb.c
 @@ -875,6 +875,7 @@ static volatile long		ddb_owner = DDB_NOBODY;
@@ -21,7 +21,7 @@ index b37db3bb..6956e6da 100644
  {
 -	unsigned me = cpu_number();
 +	unsigned	me = cpu_number();
-+	thread_act_t	act = current_act();
++	thread_t	thread = current_thread();
  
  	ddb_frame[me] = frame;
 +	/*
@@ -31,11 +31,11 @@ index b37db3bb..6956e6da 100644
 +	 * processor inside the tick that landed in its task's code, so every
 +	 * boot of entry 55 has one parked in ring 3.
 +	 */
-+	if ((frame->cs & 3) == 0 && act != THR_ACT_NULL
-+	    && act->task != kernel_task && act->mact.xxx_pcb.user != 0
-+	    && readable((uint64_t)(uintptr_t) act->mact.xxx_pcb.user,
++	if ((frame->cs & 3) == 0 && thread != THREAD_NULL
++	    && thread->task != kernel_task && thread->mact.xxx_pcb.user != 0
++	    && readable((uint64_t)(uintptr_t) thread->mact.xxx_pcb.user,
 +			sizeof(struct trap_frame))) {
-+		widen_user_frame[me] = *act->mact.xxx_pcb.user;
++		widen_user_frame[me] = *thread->mact.xxx_pcb.user;
 +		ddb_frame[me] = &widen_user_frame[me];
 +	}
  	ddb_parked[me] = 1;

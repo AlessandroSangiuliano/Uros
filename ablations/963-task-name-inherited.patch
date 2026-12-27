@@ -5,7 +5,7 @@ Run: --entry 14 600 -smp 4
 Expect: act_test: \[58\] after its birth, a child made after this task was named's name reads "act_test@58", not ""
 
 diff --git a/uros/src/mach_kernel/kern/task.c b/uros/src/mach_kernel/kern/task.c
-index b2361186..a7d003da 100644
+index 9007670b3..6e8f2431f 100644
 --- a/uros/src/mach_kernel/kern/task.c
 +++ b/uros/src/mach_kernel/kern/task.c
 @@ -711,6 +711,8 @@ task_create_local(
@@ -15,5 +15,5 @@ index b2361186..a7d003da 100644
 +	if (parent_task != TASK_NULL)	/* 963-task-name-inherited */
 +		bcopy(parent_task->name, new_task->name, sizeof new_task->name);
  
- 	new_task->res_act_count = 0;	/* used unconditionally */
+ 	new_task->res_thread_count = 0;	/* used unconditionally */
  #if	TASK_SWAPPER

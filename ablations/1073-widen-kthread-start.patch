@@ -7,15 +7,15 @@ Premise: kthread_test: (PASS|WRONG)
 diff --git a/uros/src/mach_kernel/kern/thread.c b/uros/src/mach_kernel/kern/thread.c
 --- a/uros/src/mach_kernel/kern/thread.c
 +++ b/uros/src/mach_kernel/kern/thread.c
-@@ -1647,6 +1647,13 @@ kernel_thread_start(
+@@ -1618,6 +1618,13 @@ kernel_thread_start(
  	splx(s);
  
  	thread_deallocate(thread);
 +#ifdef	__x86_64__
 +	{
-+		extern void kthread_probe(thread_act_t);	/* 1073-widen-kthread-start */
++		extern void kthread_probe(thread_t);	/* 1073-widen-kthread-start */
 +
-+		kthread_probe(thread->top_act);
++		kthread_probe(thread);
 +	}
 +#endif
  }

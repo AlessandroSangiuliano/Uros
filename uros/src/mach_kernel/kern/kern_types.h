@@ -34,7 +34,8 @@
  */
 
 /* Thread and task types */
-typedef struct thread_shuttle		*thread_t;
+typedef struct thread		*thread_t;
+typedef thread_t			thread_act_t;	/* the interface's name for it, for MIG's stubs */
 typedef	mach_port_t			*thread_array_t;
 typedef	mach_port_t			*thread_port_array_t;
 typedef mach_port_t			thread_act_port_t;
@@ -42,7 +43,6 @@ typedef	thread_act_port_t		*thread_act_port_array_t;
 typedef struct task			*task_t;
 typedef struct processor		*processor_t;
 typedef struct processor_set		*processor_set_t;
-typedef struct thread_activation	*thread_act_t;
 typedef struct subsystem		*subsystem_t;
 
 /* VM types - forward declarations to break circular dependencies */

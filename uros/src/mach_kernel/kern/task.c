@@ -432,7 +432,7 @@ kern_return_t	task_release(
 void		task_collect_scan(void);
 void		task_act_iterate(
 			task_t		 task,
-			kern_return_t	(*func)(thread_act_t inc));
+			kern_return_t	(*func)(thread_t inc));
 void		task_free(
 			task_t		task );
 void		task_synchronizer_destroy_all(
@@ -701,10 +701,10 @@ task_create_local(
 
 	mutex_init(&new_task->lock, ETAP_THREAD_TASK_NEW);
 	queue_init(&new_task->subsystem_list);
-	queue_init(&new_task->thr_acts);
-	mutex_init(&new_task->act_list_lock, ETAP_THREAD_ACT_LIST);
+	queue_init(&new_task->threads);
+	mutex_init(&new_task->thread_list_lock, ETAP_THREAD_ACT_LIST);
 	new_task->suspend_count = 0;
-	new_task->thr_act_count = 0;
+	new_task->thread_count = 0;
 	new_task->user_stop_count = 0;
 	new_task->active = TRUE;
 	new_task->kernel_loaded = kernel_loaded;
@@ -712,7 +712,7 @@ task_create_local(
 	/* #963: born with no name -- a fork's child does not take its parent's */
 	bzero(new_task->name, sizeof new_task->name);
 
-	new_task->res_act_count = 0;	/* used unconditionally */
+	new_task->res_thread_count = 0;	/* used unconditionally */
 #if	TASK_SWAPPER
 	new_task->swap_state = TASK_SW_IN;
 	new_task->swap_flags = 0;
@@ -884,21 +884,21 @@ task_free( register task_t	task )
  * Already locked: Task
  */
 void
-task_act_iterate(task_t task, kern_return_t (*func)(thread_act_t inc))
+task_act_iterate(task_t task, kern_return_t (*func)(thread_t inc))
 {
-	thread_act_t inc, ninc;
+	thread_t inc, ninc;
 #if	MACH_ASSERT
-	int c1 = task->thr_act_count, c2 = 0;
+	int c1 = task->thread_count, c2 = 0;
 	if (watchacts & WA_TASK)
 	    printf("\ttask_act_iterate(task=%p, func=%p)\n", task, func);
 #endif	/* MACH_ASSERT */
 
-	/* During iteration, find the next act _before_ calling the function,
-	   because the function might remove the act from the task.  */
-	for (inc  = (thread_act_t)queue_first(&task->thr_acts);
-	     inc != (thread_act_t)&task->thr_acts;
+	/* During iteration, find the next one _before_ calling the function,
+	   because the function might remove the thread from the task.  */
+	for (inc  = (thread_t)queue_first(&task->threads);
+	     inc != (thread_t)&task->threads;
 	     inc  = ninc) {
-		ninc = (thread_act_t)queue_next(&inc->thr_acts);
+		ninc = (thread_t)queue_next(&inc->task_threads);
 #if MACH_ASSERT
 		c2++;
 #endif
@@ -909,13 +909,13 @@ task_act_iterate(task_t task, kern_return_t (*func)(thread_act_t inc))
 	if (c1 != c2) {
 		printf("task_act_iterate: thr_act_count %d not %d\n", c1, c2);
 		/* Recount in case above (*func)() changed list */
-		for (c2 = 0, inc  = (thread_act_t)queue_first(&task->thr_acts);
-			     inc != (thread_act_t)&task->thr_acts; inc  = ninc) {
-		    ninc = (thread_act_t)queue_next(&inc->thr_acts);
+		for (c2 = 0, inc  = (thread_t)queue_first(&task->threads);
+			     inc != (thread_t)&task->threads; inc  = ninc) {
+		    ninc = (thread_t)queue_next(&inc->task_threads);
 		    c2++;
 		}
 		printf("\t reset thr_act_count to %d\n",
-					task->thr_act_count = c2);
+					task->thread_count = c2);
 	}
 #endif
 }
@@ -957,7 +957,6 @@ task_terminate(
 	register thread_t	thread, cur_thread;
 	register queue_head_t	*list;
 	register task_t		cur_task;
-	thread_act_t		thr_act, cur_thr_act;
 	spl_t			s;
 
 	if (task == TASK_NULL)
@@ -965,9 +964,9 @@ task_terminate(
 
 	assert(task != kernel_task);
 
-	list = &task->thr_acts;
+	list = &task->threads;
 	cur_task = current_task();
-	cur_thr_act = current_thread()->top_act;
+	cur_thread = current_thread();
 
 #if	TASK_SWAPPER
 	/*
@@ -1013,30 +1012,30 @@ task_terminate(
 		/*
 		 *	Make sure current thread is not being terminated.
 		 */
-		mutex_lock(&task->act_list_lock);
-		cur_thread = act_lock_thread(cur_thr_act);
-		if (!cur_thr_act->active) {
-			act_unlock_thread(cur_thr_act);
-			mutex_unlock(&task->act_list_lock);
+		mutex_lock(&task->thread_list_lock);
+		thread_mutex_lock(cur_thread);
+		if (!cur_thread->active) {
+			thread_mutex_unlock(cur_thread);
+			mutex_unlock(&task->thread_list_lock);
 			task_unlock(task);
-			thread_terminate(cur_thr_act);
+			thread_terminate(cur_thread);
 			return(KERN_FAILURE);
 		}
 
 		/*
 		 * make sure that this thread is the last one in the list
 		 */
-		queue_remove(list, cur_thr_act, thread_act_t, thr_acts);
-		queue_enter(list, cur_thr_act, thread_act_t, thr_acts);
-		act_unlock_thread(cur_thr_act);
-		mutex_unlock(&task->act_list_lock);
+		queue_remove(list, cur_thread, thread_t, task_threads);
+		queue_enter(list, cur_thread, thread_t, task_threads);
+		thread_mutex_unlock(cur_thread);
+		mutex_unlock(&task->thread_list_lock);
 
 		/*
 		 *	Shut down this thread's ipc now because it must
 		 *	be left alone to terminate the task.
 		 */
-		ipc_thr_act_disable(cur_thr_act);
-		ipc_thr_act_terminate(cur_thr_act);
+		ipc_thr_act_disable(cur_thread);
+		ipc_thr_act_terminate(cur_thread);
 	}
 	else {
 		/*
@@ -1052,10 +1051,10 @@ task_terminate(
 			task_lock(task);
 		}
 		/*
-		 *	Check if current thread_act or task is being terminated.
+		 *	Check if current thread or task is being terminated.
 		 *
-		 *	#380: do NOT act_lock_thread(cur_thr_act) here.  With BOTH
-		 *	task locks held it would nest the current thread's lock under
+		 *	#380: do NOT thread_mutex_lock(cur_thread) here.  With
+		 *	BOTH task locks held it would nest that thread's lock under
 		 *	the victim's task lock; against the concurrent teardown of the
 		 *	victim's own threads that deadlocked intermittently, when a
 		 *	thread had two locks and this tried for the second for ever
@@ -1064,10 +1063,10 @@ task_terminate(
 		 *	to bail if our own task/thread is itself being torn down:
 		 *	cur_task->active is stable under the task_lock(cur_task) we
 		 *	already hold, and the current thread is by definition running,
-		 *	so a plain read of cur_thr_act->active suffices for this
+		 *	so a plain read of cur_thread->active suffices for this
 		 *	best-effort guard -- no lock nesting required.
 		 */
-		if ((!cur_task->active) || (!cur_thr_act->active)) {
+		if ((!cur_task->active) || (!cur_thread->active)) {
 			/*
 			 * Current task or thread is being terminated.
 			 */
@@ -1115,11 +1114,11 @@ task_terminate(
          *      the task's thread list until the last one is gone.
          */
         while (!queue_empty(list)) {
-                thr_act = (thread_act_t) queue_first(list);
-                act_reference(thr_act);
+                thread = (thread_t) queue_first(list);
+                thread_reference(thread);
                 task_unlock(task);
-                thread_terminate(thr_act);
-                act_deallocate(thr_act);
+                thread_terminate(thread);
+                thread_deallocate(thread);
                 task_lock(task);
         }
         task_unlock(task);
@@ -1186,9 +1185,9 @@ task_hold_locked(
 	register task_t	task)
 {
 	register queue_head_t	*list;
-	register thread_act_t	thr_act, cur_thr_act;
+	register thread_t	thread, cur_thread;
 
-	cur_thr_act = current_act();
+	cur_thread = current_thread();
 
 	if (!task->active) {
 		return(KERN_FAILURE);
@@ -1197,33 +1196,34 @@ task_hold_locked(
 	task->suspend_count++;
 
 	/*
-	 *	Iterate through all the thread_act's and hold them.
-	 *	Do not hold the current thread_act if it is within the
+	 *	Iterate through all the threads and hold them.
+	 *	Do not hold the current thread if it is within the
 	 *	task.
 	 */
-	list = &task->thr_acts;
-	thr_act = (thread_act_t) queue_first(list);
-	while (!queue_end(list, (queue_entry_t) thr_act)) {
+	list = &task->threads;
+	thread = (thread_t) queue_first(list);
+	while (!queue_end(list, (queue_entry_t) thread)) {
 		/*
-		 * #344: guard against a corrupted thr_acts list.  Terminating a
-		 * task whose kernel structures were scribbled (e.g. a task that
-		 * crashed with a wild user jump left task->thr_acts.next at a
-		 * near-NULL garbage value) made act_lock_thread() fault on the
-		 * bogus thr_act at IF=0 and panic the kernel -- one bad task must
-		 * not take the whole system down.  A thr_act must be a pointer-
-		 * aligned kernel VA; if it isn't, bail loudly instead of faulting.
+		 * #344: guard against a corrupted list of threads.  Terminating
+		 * a task whose kernel structures were scribbled (e.g. a task
+		 * that crashed with a wild user jump left task->threads.next at
+		 * a near-NULL garbage value) made thread_mutex_lock() fault on
+		 * the bogus thread at IF=0 and panic the kernel -- one bad task
+		 * must not take the whole system down.  A thread must be at a
+		 * pointer-aligned kernel VA; if it isn't, bail loudly instead of
+		 * faulting.
 		 */
-		if ((vm_offset_t) thr_act < VM_MIN_KERNEL_ADDRESS ||
-		    ((vm_offset_t) thr_act & (sizeof(vm_offset_t) - 1))) {
-			printf("task_hold_locked: corrupt thr_acts in task %p "
-			       "(thr_act=%p) -- aborting hold\n",
-			       (void *)task, (void *)thr_act);
+		if ((vm_offset_t) thread < VM_MIN_KERNEL_ADDRESS ||
+		    ((vm_offset_t) thread & (sizeof(vm_offset_t) - 1))) {
+			printf("task_hold_locked: corrupt threads in task %p "
+			       "(thread=%p) -- aborting hold\n",
+			       (void *)task, (void *)thread);
 			break;
 		}
-		(void)act_lock_thread(thr_act);
-		thread_hold(thr_act);
-		act_unlock_thread(thr_act);
-		thr_act = (thread_act_t) queue_next(&thr_act->thr_acts);
+		thread_mutex_lock(thread);
+		thread_hold(thread);
+		thread_mutex_unlock(thread);
+		thread = (thread_t) queue_next(&thread->task_threads);
 	}
 	return(KERN_SUCCESS);
 }
@@ -1234,7 +1234,7 @@ task_release(
 	register task_t	task)
 {
 	register queue_head_t	*list;
-	register thread_act_t	thr_act, next;
+	register thread_t	thread, next;
 
 	task_lock(task);
 	if (!task->active) {
@@ -1245,16 +1245,16 @@ task_release(
 	task->suspend_count--;
 
 	/*
-	 *	Iterate through all the thread_act's and release them.
+	 *	Iterate through all the threads and release them.
 	 */
-	list = &task->thr_acts;
-	thr_act = (thread_act_t) queue_first(list);
-	while (!queue_end(list, (queue_entry_t) thr_act)) {
-		next = (thread_act_t) queue_next(&thr_act->thr_acts);
-		(void)act_lock_thread(thr_act);
-		thread_release(thr_act);
-		act_unlock_thread(thr_act);
-		thr_act = next;
+	list = &task->threads;
+	thread = (thread_t) queue_first(list);
+	while (!queue_end(list, (queue_entry_t) thread)) {
+		next = (thread_t) queue_next(&thread->task_threads);
+		thread_mutex_lock(thread);
+		thread_release(thread);
+		thread_mutex_unlock(thread);
+		thread = next;
 	}
 	task_unlock(task);
 	return(KERN_SUCCESS);
@@ -1263,13 +1263,12 @@ task_release(
 kern_return_t
 task_threads(
 	task_t			task,
-	thread_act_port_array_t	*thr_act_list,
+	thread_act_port_array_t	*thread_list,
 	mach_msg_type_number_t	*count)
 {
-	unsigned int		actual;	/* this many thr_acts */
-	thread_act_t		thr_act;
-	thread_act_t		*thr_acts;
+	unsigned int		actual;	/* this many threads */
 	thread_t		thread;
+	thread_t		*threads;
 	int			i, j;
 	boolean_t rt = FALSE; /* ### This boolean is FALSE, because there
 			       * currently exists no mechanism to determine
@@ -1294,12 +1293,12 @@ task_threads(
 			return KERN_FAILURE;
 		}
 
-		actual = task->thr_act_count;
+		actual = task->thread_count;
 
 		/* do we have the memory we need? */
 		/*
 		 * One POINTER per thread, not one name (#415): the array is
-		 * filled with thread_act_t and then converted in place to
+		 * filled with thread_t and then converted in place to
 		 * ipc_port_t, both of which are wider than a name here.  The
 		 * count is the caller's task's thread count.
 		 */
@@ -1322,24 +1321,24 @@ task_threads(
 	}
 
 	/* OK, have memory and the task is locked & active */
-	thr_acts = (thread_act_t *) addr;
+	threads = (thread_t *) addr;
 
-	for (i = j = 0, thr_act = (thread_act_t) queue_first(&task->thr_acts);
+	for (i = j = 0, thread = (thread_t) queue_first(&task->threads);
 	     i < actual;
-	     i++, thr_act = (thread_act_t) queue_next(&thr_act->thr_acts)) {
-		act_reference(thr_act);
-		thr_acts[j++] = thr_act;
+	     i++, thread = (thread_t) queue_next(&thread->task_threads)) {
+		thread_reference(thread);
+		threads[j++] = thread;
 	}
-	assert(queue_end(&task->thr_acts, (queue_entry_t) thr_act));
+	assert(queue_end(&task->threads, (queue_entry_t) thread));
 	actual = j;
 
-	/* can unlock task now that we've got the thr_act refs */
+	/* can unlock task now that we've got the thread refs */
 	task_unlock(task);
 
 	if (actual == 0) {
-		/* no thr_acts, so return null pointer and deallocate memory */
+		/* no threads, so return null pointer and deallocate memory */
 
-		*thr_act_list = 0;
+		*thread_list = 0;
 		*count = 0;
 
 		if (size != 0)
@@ -1353,24 +1352,24 @@ task_threads(
 			newaddr = KALLOC(size_needed, rt);
 			if (newaddr == 0) {
 				for (i = 0; i < actual; i++)
-					act_deallocate(thr_acts[i]);
+					thread_deallocate(threads[i]);
 				KFREE(addr, size, rt);
 				return KERN_RESOURCE_SHORTAGE;
 			}
 
 			bcopy((char *) addr, (char *) newaddr, size_needed);
 			KFREE(addr, size, rt);
-			thr_acts = (thread_act_t *) newaddr;
+			threads = (thread_t *) newaddr;
 		}
 
-		*thr_act_list = (mach_port_t *) thr_acts;
+		*thread_list = (mach_port_t *) threads;
 		*count = actual;
 
 		/* do the conversion that Mig should handle */
 
 		for (i = 0; i < actual; i++)
-			((ipc_port_t *) thr_acts)[i] =
-				convert_act_to_port(thr_acts[i]);
+			((ipc_port_t *) threads)[i] =
+				convert_thread_to_port(threads[i]);
 	}
 
 	return KERN_SUCCESS;
@@ -1419,10 +1418,10 @@ task_suspend(
  *
  * 🔴 THE REFERENCE TAKEN HERE GOES WITH THE TASK UNLOCKED (#414).
  *
- * It keeps an activation for as long as this waits for it, and it can be the
- * last there is: a thread that dies meanwhile takes its activation off the
- * list, and the reaper, woken by the same switch that wakes this thread, gives
- * up the thread's own.  If the reaper is first, act_deallocate() goes on to
+ * It keeps a thread for as long as this waits for it, and it can be the last
+ * there is: a thread that dies meanwhile takes itself off the list, and the
+ * reaper, woken by the same switch that wakes this thread, gives up the dead
+ * one's own.  If the reaper is first, thread_deallocate() goes on to
  * free the thread, and that to task_deallocate(), which takes the lock this
  * thread has.  It slept on its own mutex for ever, and the reaper slept behind
  * it in the task's next task_deallocate(), so that no thread of any task was
@@ -1434,8 +1433,8 @@ task_wait_locked(
 	register task_t		task)
 {
 	register queue_head_t	*list;
-	register thread_act_t	thr_act, refd_thr_act, last_thr_act;
-	register thread_t	thread, cur_thr;
+	register thread_t	thread, refd_thread, last_thread;
+	register thread_t	cur_thr;
 
 	cur_thr = current_thread();
 	/*
@@ -1443,58 +1442,57 @@ task_wait_locked(
 	 *	stop.  Do not wait for the current thread if it is within
 	 *	the task.
 	 */
-	list = &task->thr_acts;
-	refd_thr_act = THR_ACT_NULL;
+	list = &task->threads;
+	refd_thread = THREAD_NULL;
 	while (1) {
-		thr_act = (thread_act_t) queue_first(list);
-		while (!queue_end(list, (queue_entry_t) thr_act)) {
+		thread = (thread_t) queue_first(list);
+		while (!queue_end(list, (queue_entry_t) thread)) {
 			/*
 			 * #344: same guard as task_hold_locked.  Terminating a task
-			 * whose thr_acts list was scribbled with user-register garbage
-			 * (head = a user VA like 0x080985b4) made act_lock_thread()
+			 * whose threads list was scribbled with user-register garbage
+			 * (head = a user VA like 0x080985b4) made thread_mutex_lock()
 			 * mutex_lock a near-NULL address (cr2=0x1f3) and panic at IF=0.
-			 * A thr_act must be a pointer-aligned kernel VA; bail loudly.
+			 * A thread must be at a pointer-aligned kernel VA; bail loudly.
 			 */
-			if ((vm_offset_t) thr_act < VM_MIN_KERNEL_ADDRESS ||
-			    ((vm_offset_t) thr_act & (sizeof(vm_offset_t) - 1))) {
-				printf("task_wait_locked: corrupt thr_acts in task %p "
-				       "(thr_act=%p) -- aborting wait\n",
-				       (void *)task, (void *)thr_act);
+			if ((vm_offset_t) thread < VM_MIN_KERNEL_ADDRESS ||
+			    ((vm_offset_t) thread & (sizeof(vm_offset_t) - 1))) {
+				printf("task_wait_locked: corrupt threads in task %p "
+				       "(thread=%p) -- aborting wait\n",
+				       (void *)task, (void *)thread);
 				/*
-				 * Point thr_act at the list sentinel so BOTH this inner
+				 * Point thread at the list sentinel so BOTH this inner
 				 * loop and the outer while(1) see queue_end() and stop;
 				 * a bare break would re-enter the outer loop on the same
 				 * corrupt head and spin forever.
 				 */
-				thr_act = (thread_act_t) list;
+				thread = (thread_t) list;
 				break;
 			}
-			thread = act_lock_thread(thr_act);
-			if (thread &&
-				thr_act == thread->top_act && thread != cur_thr) {
-				last_thr_act = refd_thr_act;
-				refd_thr_act = thr_act;
-				act_reference(thr_act);
-				act_unlock_thread(thr_act);
+			thread_mutex_lock(thread);
+			if (thread != cur_thr) {
+				last_thread = refd_thread;
+				refd_thread = thread;
+				thread_reference(thread);
+				thread_mutex_unlock(thread);
 				task_unlock(task);
-				act_deallocate(last_thr_act);
+				thread_deallocate(last_thread);
 				(void)thread_wait(thread);
 				task_lock(task);
-				thread = act_lock_thread(thr_act);
-				if (!thr_act->active) {
-					act_unlock_thread(thr_act);
+				thread_mutex_lock(thread);
+				if (!thread->active) {
+					thread_mutex_unlock(thread);
 					break;
 				}
 			}
-			act_unlock_thread(thr_act);
-			thr_act = (thread_act_t) queue_next(&thr_act->thr_acts);
+			thread_mutex_unlock(thread);
+			thread = (thread_t) queue_next(&thread->task_threads);
 		}
-	    	if (queue_end(list, (queue_entry_t)thr_act))
+	    	if (queue_end(list, (queue_entry_t)thread))
 			break;
 	}
-	if (refd_thr_act != THR_ACT_NULL) {
+	if (refd_thread != THREAD_NULL) {
 		task_unlock(task);
-		act_deallocate(refd_thr_act);
+		thread_deallocate(refd_thread);
 		task_lock(task);
 	}
 }
@@ -1789,8 +1787,6 @@ task_info(
 	    case TASK_THREAD_TIMES_INFO:
 	    {
 		register task_thread_times_info_t times_info;
-		register thread_t	thread;
-		register thread_act_t	thr_act;
 
 		if (*task_info_count < TASK_THREAD_TIMES_INFO_COUNT) {
 		    return (KERN_INVALID_ARGUMENT);
@@ -1803,15 +1799,14 @@ task_info(
 		times_info->system_time.microseconds = 0;
 
 		task_lock(task);
-		queue_iterate(&task->thr_acts, thr_act,
-			      thread_act_t, thr_acts)
+		queue_iterate(&task->threads, thread,
+			      thread_t, task_threads)
 		{
 		    time_value_t user_time, system_time;
 		    spl_t	 s;
 
-		    thread = act_lock_thread(thr_act);
+		    thread_mutex_lock(thread);
 
-		    assert(thread);	/* listed with its thread (#935) */
 		    s = splsched();
 		    thread_lock(thread);
 
@@ -1819,7 +1814,7 @@ task_info(
 
 		    thread_unlock(thread);
 		    splx(s);
-		    act_unlock_thread(thr_act);
+		    thread_mutex_unlock(thread);
 
 		    time_value_add(&times_info->user_time, &user_time);
 		    time_value_add(&times_info->system_time, &system_time);
@@ -1991,7 +1986,6 @@ task_assign(
 {
 	kern_return_t			ret = KERN_SUCCESS, kr;
 	thread_t			thread, *threads = (thread_t *) 0;
-	thread_act_t			thr_act;
 	boolean_t			self = FALSE;	/* our own is there */
 	int				i, n = 0, room = 0;
 
@@ -2011,7 +2005,7 @@ task_assign(
 
 	if (assign_threads) {
 		task_lock(task);
-		room = task->thr_act_count;
+		room = task->thread_count;
 		task_unlock(task);
 	}
 	if (room > 0) {
@@ -2026,8 +2020,7 @@ task_assign(
 
 	if (room > 0) {
 		task_lock(task);
-		queue_iterate(&task->thr_acts, thr_act, thread_act_t, thr_acts) {
-			thread = thr_act->thread;
+		queue_iterate(&task->threads, thread, thread_t, task_threads) {
 			if (thread == current_thread()) {
 				self = TRUE;
 				continue;
@@ -2453,15 +2446,15 @@ task_set_policy(
 	task->policy = policy;
 
         if (change) {
-		register thread_act_t	thr_act;
+		register thread_t	thread;
                 register queue_head_t	*list;
 
-                list = &task->thr_acts;
-		thr_act = (thread_act_t) queue_first(list);
-                while (!queue_end(list, (queue_entry_t) thr_act)) {
-			thread_set_policy(thr_act, pset, policy, 
+                list = &task->threads;
+		thread = (thread_t) queue_first(list);
+                while (!queue_end(list, (queue_entry_t) thread)) {
+			thread_set_policy(thread, pset, policy, 
                                           base, base_count, limit, limit_count);
-                        thr_act = (thread_act_t) queue_next(&thr_act->thr_acts);
+                        thread = (thread_t) queue_next(&thread->task_threads);
                 }
         }
 

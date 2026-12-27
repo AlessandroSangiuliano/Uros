@@ -19,8 +19,8 @@
  * the lock -- and every later taker of that lock waits for ever.
  *
  * 🔴 It was caught in the debugger before it was constructed here: two threads
- * on one activation, one asleep on its lock and the other suspended inside
- * special_handler(), which is that idiom in kern/thread_act.c.
+ * over the mutex of one of them, one asleep on it and its owner suspended
+ * inside special_handler(), which is that idiom in kern/thread_act.c.
  *
  * ── Why this is built rather than waited for ──────────────────────────
  *
@@ -270,7 +270,7 @@ kernel_wait_preempt_test_body(int me)
 		return;
 	}
 
-	thread_swappable(th->top_act, FALSE);
+	thread_swappable(th, FALSE);
 
 	kernel_thread_start(th, BASEPRI_SYSTEM, target);
 

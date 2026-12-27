@@ -14,7 +14,7 @@
 #include <cpu/lapic.h>
 #include <cpu/smp.h>		/* #663: the processor's number */
 #include <kern/ast.h>		/* #459: need_ast, ast_taken */
-#include <kern/thread.h>		/* #467: current_act */
+#include <kern/thread.h>		/* #467: current_thread */
 #include <kern/thread_act.h>
 #include <vm/vm_fault.h>		/* #467: hand a fault to the MI kernel */
 #include <kern/fault_profile.h>	/* #482: open and close the sample     */
@@ -1151,9 +1151,9 @@ void trap_dispatch_paranoid(struct trap_frame *frame, uint64_t gs_on_entry,
  *   says so -- which is the test below.
  *
  *   AST_APC is a RETURN-TO-USER hook, and kern/thread_act.c says so in as
- *   many words: nudge() exists to "ensure that the activation will execute
+ *   many words: nudge() exists to "ensure that the thread will execute
  *   its returnhandlers before it next executes any of its USER-level code".
- *   Its handler, act_execute_returnhandlers(), takes act_lock_thread() -- a
+ *   Its handler, act_execute_returnhandlers(), takes thread_mutex_lock() -- a
  *   mutex -- and special_handler() ends by parking the thread in
  *   assert_wait()/thread_block() when it is suspended.  Neither is safe in
  *   the middle of kernel work.
@@ -1187,13 +1187,13 @@ trap_take_ast(struct trap_frame *frame)
 {
 	unsigned	 cpu = cpu_number();
 	ast_t		 take;
-	thread_act_t	 act;
+	thread_t	 thread;
 
 	/*
-	 * 🔴 AND THE ACTIVATION'S OWN, ON THE WAY BACK TO RING 3 (#603).
+	 * 🔴 AND THE THREAD'S OWN, ON THE WAY BACK TO RING 3 (#603).
 	 *
-	 * act_set_apc() writes a stop into the activation, and copies it into
-	 * need_ast[] only on its caller's own processor.  For an activation
+	 * act_set_apc() writes a stop into the thread, and copies it into
+	 * need_ast[] only on its caller's own processor.  For a thread
 	 * running on another one, the copy waits for that processor's AST
 	 * interrupt, whose handler runs ast_check() -- act_set_apc() sends it
 	 * since #925, thread_wait() before that -- or for its tick.  Under
@@ -1201,12 +1201,12 @@ trap_take_ast(struct trap_frame *frame)
 	 * arm seven touched up to 1645 pages inside thread_suspend(), against
 	 * at most 50 on the other runners: the copy came hundreds of faults
 	 * late there.  A thread that lives in faults is in this kernel at every
-	 * page, so it looks at its own activation here and stops at the next
+	 * page, so it looks at its own work here and stops at the next
 	 * one, whatever the interrupt does.  Ring 3 only: ring 0 runs no
 	 * return handlers.
 	 */
-	if ((frame->cs & 3) == USER_RPL && (act = current_act()) != THR_ACT_NULL)
-		ast_propagate(act, cpu);
+	if ((frame->cs & 3) == USER_RPL && (thread = current_thread()) != THREAD_NULL)
+		ast_propagate(thread, cpu);
 
 	if (need_ast[cpu] == AST_NONE) {
 		/*
@@ -1356,7 +1356,7 @@ trap_take_ast(struct trap_frame *frame)
  * thread.
  *
  * thread_create() makes a new thread runnable with AST_APC pending and its
- * activation's suspend_count at one, and the comment beside it says it "will
+ * suspend_count at one, and the comment beside it says it "will
  * immediately suspend itself".  The suspending is done BY the AST: the handler
  * sees suspend_count and blocks the thread, and it is that block which holds
  * the thread still until its creator has called thread_set_state and
@@ -1422,10 +1422,10 @@ static int			return_ast_read_on, return_ast_left_on;
 
 #if	UROS_DEVELOPMENT
 /*
- * 🔴 AND NO ACTIVATION ASKED TO STOP GOES BACK TO RING 3 (#1069).
+ * 🔴 AND NO THREAD ASKED TO STOP GOES BACK TO RING 3 (#1069).
  *
  * #617's count looks at the processor's word, and a stop lives first in the
- * activation: thread_suspend() puts AST_APC there (install_special_handler()),
+ * thread: thread_suspend() puts AST_APC there (install_special_handler()),
  * and need_ast[] gets it only when something copies it across.  A copy that
  * never came leaves need_ast[] clear, the loop below has nothing to take and
  * #617 nothing to count -- and a thread whose suspend_count says stop goes
@@ -1449,12 +1449,12 @@ return_ast_check(int read_on)
 	int		now = cpu_number();
 	ast_t		left = need_ast[now] & AST_ALL;
 #if	UROS_DEVELOPMENT
-	thread_act_t	act = current_act();
+	thread_t	thread = current_thread();
 
-	if (act != THR_ACT_NULL && act->suspend_count > 0 &&
+	if (thread != THREAD_NULL && thread->suspend_count > 0 &&
 	    atomic_add32(&return_stop_left, 1) == 0) {
 		return_stop_thread = (void *) current_thread();
-		return_stop_count = act->suspend_count;
+		return_stop_count = thread->suspend_count;
 		return_stop_on = now;
 	}
 #endif	/* UROS_DEVELOPMENT */
@@ -1476,13 +1476,13 @@ thread_return_ast_report(void)
 	if (return_stop_left != 0 && !return_stop_said) {
 		return_stop_said = 1;
 		if (machine_info.avail_cpus <= 1)
-			printf("trap: %u return(s) to ring 3 of an activation "
+			printf("trap: %u return(s) to ring 3 of a thread "
 			       "asked to stop -- WRONG; the first, thread %p, "
 			       "suspend_count %d, processor %d (#1069)\n",
 			       (unsigned) return_stop_left, return_stop_thread,
 			       return_stop_count, return_stop_on);
 		else
-			printf("trap: %u return(s) to ring 3 of an activation "
+			printf("trap: %u return(s) to ring 3 of a thread "
 			       "asked to stop, at %d processors, not judged: "
 			       "another's stop can land under the check; the "
 			       "first, thread %p, suspend_count %d, processor %d "
@@ -1506,16 +1506,16 @@ void
 thread_return_ast(void)
 {
 	int		cpu;
-	thread_act_t	act;
+	thread_t	thread;
 
 	for (;;) {
 		interrupts_disable();
 		cpu = cpu_number();
 		/*
-		 * 🔴 THE ACTIVATION'S OWN WORK AT EVERY TURN, NOT ONLY AT A
+		 * 🔴 THE THREAD'S OWN WORK AT EVERY TURN, NOT ONLY AT A
 		 * SWITCH-IN (#1069).
 		 *
-		 * A thread's stop is written into its activation, and this
+		 * A stop is written into the thread it is for, and this
 		 * processor's word gets it when something copies it across: a
 		 * switch-in (ast_context()), act_set_apc() on its own processor,
 		 * ast_check() on an AST interrupt, and trap_take_ast() on a trap's
@@ -1524,16 +1524,16 @@ thread_return_ast(void)
 		 * the processor's word: a copy its switch-in did not make was a
 		 * stop never taken.  act_test [8] once counted a spinner turning
 		 * for a tick inside thread_suspend() with no line of #617's.  So
-		 * the loop reads the activation's work itself, every turn,
+		 * the loop reads the thread's work itself, every turn,
 		 * whichever way the thread came back, as FreeBSD's doreti reads
 		 * td_ast and Linux reads the thread's flags (#1070).
-		 * AST_PER_THREAD only: AST_APC is cleared from the activation as
+		 * AST_PER_THREAD only: AST_APC is cleared from the thread as
 		 * it is taken (act_execute_returnhandlers()) and nothing sets
 		 * AST_HALT or AST_TERMINATE there, so the copy cannot keep the
 		 * loop turning; AST_SWAPOUT is left as it was.
 		 */
-		if ((act = current_act()) != THR_ACT_NULL)
-			ast_on(cpu, act->ast & AST_PER_THREAD);
+		if ((thread = current_thread()) != THREAD_NULL)
+			ast_on(cpu, thread->ast & AST_PER_THREAD);
 		if ((need_ast[cpu] & AST_ALL) == 0)
 			break;
 		interrupts_enable();
@@ -2236,8 +2236,8 @@ void trap_dispatch(struct trap_frame *frame)
 		 * fault it in, and only report a failure when the fault itself
 		 * says no.
 		 */
-		thread_act_t	act = current_act();
-		vm_map_t	map = (act != THR_ACT_NULL) ? act->map : VM_MAP_NULL;
+		thread_t	thread = current_thread();
+		vm_map_t	map = (thread != THREAD_NULL) ? thread->map : VM_MAP_NULL;
 		vm_prot_t	prot = (frame->error & PF_WRITE)
 				     ? (VM_PROT_READ | VM_PROT_WRITE)
 				     : VM_PROT_READ;
@@ -2378,7 +2378,7 @@ void trap_dispatch(struct trap_frame *frame)
 	 */
 	if (frame->vector == T_PAGE_FAULT) {
 		uint64_t	addr = read_cr2();
-		thread_act_t	act = current_act();
+		thread_t	thread = current_thread();
 		vm_map_t	map;
 		vm_prot_t	prot;
 
@@ -2389,7 +2389,7 @@ void trap_dispatch(struct trap_frame *frame)
 		} else if (va_is_kernel(addr))
 			map = kernel_map;
 		else
-			map = (act != THR_ACT_NULL) ? act->map : VM_MAP_NULL;
+			map = (thread != THREAD_NULL) ? thread->map : VM_MAP_NULL;
 
 		prot = (frame->error & PF_WRITE)
 		     ? (VM_PROT_READ | VM_PROT_WRITE) : VM_PROT_READ;
@@ -2434,7 +2434,7 @@ void trap_dispatch(struct trap_frame *frame)
 				 * question, asked with IF known to be on.
 				 */
 				if ((frame->cs & 3) == USER_RPL)
-					act->user_faults++;	/* #603 */
+					thread->user_faults++;	/* #603 */
 				if ((frame->cs & 3) == USER_RPL)
 					trap_take_ast(frame);
 				return;	/* the instruction runs again */
@@ -2454,7 +2454,7 @@ void trap_dispatch(struct trap_frame *frame)
 	 * resolved and the instruction runs again -- and raising first would
 	 * turn every first touch of every page into a message.
 	 */
-	if ((frame->cs & 3) == USER_RPL && current_act() != THR_ACT_NULL) {
+	if ((frame->cs & 3) == USER_RPL && current_thread() != THREAD_NULL) {
 		int	exc, code, subcode;
 
 		if (frame->vector == T_PAGE_FAULT) {

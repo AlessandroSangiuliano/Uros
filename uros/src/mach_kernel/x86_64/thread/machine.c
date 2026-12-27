@@ -2,8 +2,8 @@
  * Copyright (c) 2026 Alessandro Sangiuliano (Slex) <alex22_7@hotmail.com>
  * SPDX-License-Identifier: MIT
  *
- * The thread and activation surface the machine-independent kernel calls
- * (#453, on #408's ground).
+ * The thread surface the machine-independent kernel calls (#453, on #408's
+ * ground).
  *
  * None of the mechanism is here.  x86_64/thread/ already has the switch
  * (context.c), the floating-point state (fpu.c) and the conversions between
@@ -18,10 +18,10 @@
  *
  * ── Where the pcb lives ───────────────────────────────────────────────
  *
- * In the activation, with a pointer beside it, as on i386: `mact.xxx_pcb'
- * is the storage and `mact.pcb' points at it.  The indirection buys nothing
- * on either machine and is kept because the machine-independent tree writes
- * thr_act->mact.pcb and would otherwise need a per-machine spelling.
+ * In the thread, with a pointer beside it, as on i386: `mact.xxx_pcb' is the
+ * storage and `mact.pcb' points at it.  The indirection buys nothing on either
+ * machine and is kept because the machine-independent tree writes
+ * thread->mact.pcb and would otherwise need a per-machine spelling.
  */
 
 #include <string.h>
@@ -53,11 +53,10 @@
 #include <ddb/ksym.h>			/* #771: a continuation that returns, named */
 
 /*
- * Module init.  Both halves exist because the machine-independent tree calls
- * them at different moments -- act_machine_init() before any activation and
- * thread_machine_init() before any thread -- and on this machine there is
- * one thing to do, which is to let the floating-point code work out what the
- * processor supports before anything asks it to save state.
+ * Module init.  The machine-independent tree calls both, before any thread is
+ * made, and on this machine there is one thing to do, which is to let the
+ * floating-point code work out what the processor supports before anything
+ * asks it to save state.
  */
 void
 act_machine_init(void)
@@ -71,15 +70,15 @@ thread_machine_init(void)
 }
 
 kern_return_t
-act_machine_create(struct task *task, thread_act_t thr_act)
+act_machine_create(struct task *task, thread_t thread)
 {
-	pcb_t	pcb = &thr_act->mact.xxx_pcb;
+	pcb_t	pcb = &thread->mact.xxx_pcb;
 
 	(void) task;
 
 	memset(pcb, 0, sizeof *pcb);
 	simple_lock_init(&pcb->lock, ETAP_MISC_PCB);
-	thr_act->mact.pcb = pcb;
+	thread->mact.pcb = pcb;
 
 	/*
 	 * No user frame yet, and that is the honest state: `user' is the
@@ -92,7 +91,7 @@ act_machine_create(struct task *task, thread_act_t thr_act)
 }
 
 /*
- * The floating-point areas thread_machine_create() has given activations and
+ * The floating-point areas thread_machine_create() has given threads and
  * act_machine_destroy() has freed with them, for the census (#749), as the
  * kernel stacks are counted below.
  */
@@ -100,26 +99,25 @@ static volatile uint64_t	machine_fpu_areas_taken;
 static volatile uint64_t	machine_fpu_areas_given_back;
 
 void
-act_machine_destroy(thread_act_t thr_act)
+act_machine_destroy(thread_t thread)
 {
-	pcb_t	pcb = thr_act->mact.pcb;
+	pcb_t	pcb = thread->mact.pcb;
 
 	/*
 	 * 🔴 THE FLOATING-POINT AREA GOES WITH THE PCB THAT HOLDS IT (#749).
 	 *
-	 * It was freed by thread_machine_destroy(), when a thread and its
-	 * activation were two objects, through the one's pointer to the other;
-	 * and when the thread outlived its activation, that pointer named
-	 * whatever the zone had made of the memory, and a live thread lost its
-	 * area.  They are freed together now (#1073), and this is still the
-	 * teardown of what holds it.
+	 * It was freed by thread_machine_destroy(), when the pcb was in an
+	 * object of its own that could go before its thread: the thread's
+	 * pointer to it then named whatever the zone had made of the memory,
+	 * and a live thread lost its area.  The pcb is in the thread since
+	 * #1073, and this is still the teardown of what holds the area.
 	 */
 	if (pcb != PCB_NULL && pcb->ctx.fpu_area != (void *) 0) {
 		fpu_area_free(pcb->ctx.fpu_area);
 		pcb->ctx.fpu_area = (void *) 0;
 		atomic_inc64(&machine_fpu_areas_given_back);
 	}
-	thr_act->mact.pcb = PCB_NULL;
+	thread->mact.pcb = PCB_NULL;
 }
 
 /*
@@ -138,7 +136,7 @@ fs_base_load(pcb_t pcb)
 }
 
 /*
- * Make this activation's state the one the processor will use.
+ * Make this thread's state the one the processor will use.
  *
  * Two things, and neither is the register file: the registers are switched
  * by context_switch() on the way through.  What is left is where an entry
@@ -146,9 +144,9 @@ fs_base_load(pcb_t pcb)
  * restore should read.
  */
 void
-act_machine_switch_pcb(thread_act_t thr_act)
+act_machine_switch_pcb(thread_t thread)
 {
-	pcb_t	pcb = thr_act->mact.pcb;
+	pcb_t	pcb = thread->mact.pcb;
 
 	if (pcb == PCB_NULL)
 		return;
@@ -227,7 +225,7 @@ act_machine_switch_pcb(thread_act_t thr_act)
 	 * that lets ring 3 write its own GS base, which the entry's test of
 	 * who owns GS cannot stand: deny_user_segment_bases() in cpu/percpu.c.
 	 */
-	if (thr_act->task != kernel_task)
+	if (thread->task != kernel_task)
 		fs_base_load(pcb);
 }
 
@@ -251,7 +249,7 @@ kern_return_t
 urmach_thread_set_fs_base(
 	vm_offset_t	base)
 {
-	pcb_t		pcb = current_act()->mact.pcb;
+	pcb_t		pcb = current_thread()->mact.pcb;
 	spl_t		s;
 
 	if (!va_is_canonical(base) || !va_is_user(base))
@@ -371,10 +369,9 @@ static volatile uint64_t	machine_stacks_taken;
 static volatile uint64_t	machine_stacks_given_back;
 
 kern_return_t
-thread_machine_create(thread_t thread, thread_act_t thr_act,
-		      void (*start_pos)(void))
+thread_machine_create(thread_t thread, void (*start_pos)(void))
 {
-	pcb_t	pcb = thr_act->mact.pcb;
+	pcb_t	pcb = thread->mact.pcb;
 	void	*fpu_area;
 
 	if (pcb == PCB_NULL)
@@ -387,7 +384,7 @@ thread_machine_create(thread_t thread, thread_act_t thr_act,
 	 * ⚠️ This used to test `thread->kernel_stack == 0' and answer
 	 * KERN_RESOURCE_SHORTAGE, on the reading that the stack arrives with
 	 * the thread.  It does not: kern/thread.c's thread_create_in() calls
-	 * this before anything has given the shuttle a stack, so the test was
+	 * this before anything has given the thread a stack, so the test was
 	 * true on the very first kernel thread and the boot stopped there --
 	 * with a resource shortage on a machine with 116 MiB free, which is
 	 * the kind of answer that sends you looking in the wrong place.
@@ -473,7 +470,7 @@ thread_machine_create(thread_t thread, thread_act_t thr_act,
 	 * That carving is what makes it hold today, and nothing states it: the
 	 * pcb is inside the thread, at a multiple of sixteen because it is
 	 * aligned, the threads' zone cuts page-aligned chunks into elements of
-	 * sizeof (struct thread_shuttle), a multiple of sixteen for the same
+	 * sizeof (struct thread), a multiple of sixteen for the same
 	 * reason, and zinit() rounds an element only to eight.  An allocator
 	 * that handed out eight-aligned space instead, a zone made
 	 * non-collectable (zget_space()) or one with an eight-byte debug header,
@@ -498,22 +495,17 @@ thread_machine_create(thread_t thread, thread_act_t thr_act,
 	 * compiles with -mgeneral-regs-only, and the binary is checked to
 	 * contain no vector instruction outside the files allowed one.
 	 *
-	 * ⚠️ Asked of the ACTIVATION's task and not of the shuttle's: in this
-	 * kernel a thread_shuttle has no task at all -- the activation owns
-	 * that relation, which is what kern/exception.c asks when it needs the
-	 * same answer.
-	 *
-	 * ⚠️ And of the task rather than of the activation's map.  An
-	 * activation may borrow another task's map -- switch_context() says so
-	 * -- and borrowing an address space changes where copyin() looks, not
-	 * who executes.  The question here is whether ring 3 is ever reached,
-	 * and that is the task's property.
+	 * ⚠️ Asked of the thread's task and not of its map.  A thread may
+	 * borrow another task's map, to copy into it (vm_map_switch()), and
+	 * borrowing an address space changes where copyin() looks, not who
+	 * executes.  The question here is whether ring 3 is ever reached, and
+	 * that is the task's property.
 	 *
 	 * A kernel thread that does want vector registers asks:
 	 * context_needs_vector_state(), which fpu_stress.c calls because it
 	 * holds a pattern in all sixteen of them on purpose.
 	 */
-	if (thr_act->task == kernel_task)
+	if (thread->task == kernel_task)
 		context_exempt_vector_state(&pcb->ctx);
 
 	/*
@@ -521,7 +513,7 @@ thread_machine_create(thread_t thread, thread_act_t thr_act,
 	 * frame's address (#422, #770).
 	 *
 	 * i386 does this in pcb_init(): the frame is embedded in the pcb there,
-	 * so a thread has one from the moment it has an activation.  A thread
+	 * so a thread has one from the moment it has a pcb.  A thread
 	 * on this machine had none until something wrote one, and
 	 * thread_get_state() on a thread that has never run answered
 	 * KERN_INVALID_ARGUMENT -- which the loader does not check, on either
@@ -541,7 +533,7 @@ thread_machine_create(thread_t thread, thread_act_t thr_act,
 	 * from #422 on, and state_test's check on it -- written five days
 	 * before -- failed unseen until #615 ran entry 7.
 	 */
-	if (thr_act->task != kernel_task) {
+	if (thread->task != kernel_task) {
 		pcb->user = (struct trap_frame *)(uintptr_t) pcb->ctx.user_frame;
 		thread_frame_init(pcb->user);
 	}
@@ -566,9 +558,9 @@ thread_machine_destroy(thread_t thread)
 	 * stack_free() asks, and the machine-independent side calls this only
 	 * once the thread is off its processor for good.
 	 *
-	 * The stack is the shuttle's, and the only thing this frees.  Counted
-	 * before the shuttle goes back to its zone, which is what lets the
-	 * census hold the two side by side.
+	 * The stack is the only thing this frees.  Counted before the thread
+	 * goes back to its zone, which is what lets the census hold the two
+	 * side by side.
 	 */
 	if (thread->kernel_stack != 0) {
 		s = splsched();
@@ -579,8 +571,8 @@ thread_machine_destroy(thread_t thread)
 	}
 
 	/*
-	 * And nothing of the activation's: the floating-point area is the
-	 * pcb's, and act_machine_destroy() has freed it (#749).
+	 * And not the floating-point area, which is the pcb's:
+	 * act_machine_destroy() has freed it (#749).
 	 */
 }
 
@@ -599,15 +591,15 @@ thread_machine_fpu_area_counts(uint64_t *taken, uint64_t *given_back)
 }
 
 /*
- * Throw away whatever floating-point state this activation has, without
+ * Throw away whatever floating-point state this thread has, without
  * saving it.  Called when the state is about to be replaced wholesale, so
  * writing it out first would be work whose result is immediately discarded.
  */
 void
-thread_machine_flush(thread_act_t thr_act)
+thread_machine_flush(thread_t thread)
 {
-	if (thr_act != THR_ACT_NULL && thr_act->mact.pcb != PCB_NULL)
-		fpu_area_init(thr_act->mact.pcb->ctx.fpu_area);
+	if (thread != THREAD_NULL && thread->mact.pcb != PCB_NULL)
+		fpu_area_init(thread->mact.pcb->ctx.fpu_area);
 }
 
 /*
@@ -623,11 +615,10 @@ thread_machine_flush(thread_act_t thr_act)
 void
 machine_kernel_stack_init(thread_t thread, void (*continuation)(void))
 {
-	thread_act_t	thr_act = thread->top_act;
 	pcb_t		pcb;
 
-	assert(thr_act != THR_ACT_NULL);
-	pcb = thr_act->mact.pcb;
+	assert(thread != THREAD_NULL);
+	pcb = thread->mact.pcb;
 	assert(pcb != PCB_NULL);
 
 	/*
@@ -685,13 +676,11 @@ machine_kernel_stack_init(thread_t thread, void (*continuation)(void))
 void
 thread_set_syscall_return(thread_t thread, kern_return_t retval)
 {
-	thread_act_t	thr_act = thread->top_act;
+	assert(thread != THREAD_NULL);
+	assert(thread->mact.pcb != PCB_NULL);
+	assert(thread->mact.pcb->user != (struct trap_frame *) 0);
 
-	assert(thr_act != THR_ACT_NULL);
-	assert(thr_act->mact.pcb != PCB_NULL);
-	assert(thr_act->mact.pcb->user != (struct trap_frame *) 0);
-
-	thr_act->mact.pcb->user->rax = (uint64_t) retval;
+	thread->mact.pcb->user->rax = (uint64_t) retval;
 	/*
 	 * #771: and the mark the frame return counts this call by, at the
 	 * instruction that leaves, where it counts the way it left.  Counted
@@ -700,7 +689,7 @@ thread_set_syscall_return(thread_t thread, kern_return_t retval)
 	 * WRONG, none of them left by SYSRET" with that call still on its way to
 	 * its SYSRET, and every census after it found the two counts equal.
 	 */
-	thr_act->mact.pcb->user->vector = TF_VECTOR_SLEPT;
+	thread->mact.pcb->user->vector = TF_VECTOR_SLEPT;
 	/*
 	 * #411/#392: the other way out of a Mach trap.
 	 *
@@ -715,10 +704,10 @@ thread_set_syscall_return(thread_t thread, kern_return_t retval)
 }
 
 kern_return_t
-act_machine_get_state(thread_act_t thr_act, thread_flavor_t flavor,
+act_machine_get_state(thread_t thread, thread_flavor_t flavor,
 		      thread_state_t state, mach_msg_type_number_t *count)
 {
-	pcb_t	pcb = thr_act->mact.pcb;
+	pcb_t	pcb = thread->mact.pcb;
 
 	if (pcb == PCB_NULL || pcb->user == (struct trap_frame *) 0)
 		return KERN_INVALID_ARGUMENT;
@@ -755,10 +744,10 @@ act_machine_get_state(thread_act_t thr_act, thread_flavor_t flavor,
 }
 
 kern_return_t
-act_machine_set_state(thread_act_t thr_act, thread_flavor_t flavor,
+act_machine_set_state(thread_t thread, thread_flavor_t flavor,
 		      thread_state_t state, mach_msg_type_number_t count)
 {
-	pcb_t	pcb = thr_act->mact.pcb;
+	pcb_t	pcb = thread->mact.pcb;
 
 	if (pcb == PCB_NULL)
 		return KERN_INVALID_ARGUMENT;
@@ -836,7 +825,7 @@ act_machine_set_state(thread_act_t thr_act, thread_flavor_t flavor,
 		 * its suspension it goes back to ring 3 with no further switch.
 		 * One forked child in a hundred read %fs:0 at address 0.
 		 */
-		if (thr_act == current_act()) {
+		if (thread == current_thread()) {
 			spl_t	s = splsched();
 
 			fs_base_load(pcb);
@@ -872,9 +861,9 @@ act_machine_set_state(thread_act_t thr_act, thread_flavor_t flavor,
 /*
  * Nothing accumulates that a sweep could return.
  *
- * i386's is empty too, and here the reason is one step stronger: the only
- * per-activation machine resource is the floating-point area, and it is
- * released in thread_machine_destroy() rather than left for a collector.
+ * i386's is empty too, and here the reason is one step stronger: what a thread
+ * has of the machine's is a kernel stack and a floating-point area, and both
+ * are given back as it is destroyed rather than left for a collector.
  * An empty function with a reason is worth more than no function, because
  * the machine-independent side calls this and would otherwise not link.
  */
@@ -884,17 +873,17 @@ consider_machine_collect(void)
 }
 
 int
-dump_act(thread_act_t thr_act)
+dump_act(thread_t thread)
 {
 	pcb_t	pcb;
 
-	if (thr_act == THR_ACT_NULL) {
-		printf("dump_act: THR_ACT_NULL\n");
+	if (thread == THREAD_NULL) {
+		printf("dump_act: THREAD_NULL\n");
 		return 0;
 	}
 
-	pcb = thr_act->mact.pcb;
-	printf("act %p: task %p pcb %p\n", thr_act, thr_act->task, pcb);
+	pcb = thread->mact.pcb;
+	printf("thread %p: task %p pcb %p\n", thread, thread->task, pcb);
 
 	if (pcb == PCB_NULL)
 		return 0;
@@ -922,17 +911,17 @@ dump_act(thread_act_t thr_act)
  *
  * It exists for tasks created by kernel_task_create() -- servers linked into
  * the kernel's own address space.  x86-64 has no collocation (#453), so there
- * is no such task to convert an activation for.
+ * is no such task to convert a thread for.
  *
  * It panics rather than doing nothing.  A silent no-op here would let a
- * caller believe an activation had been converted and continue with one that
+ * caller believe a thread had been converted and continue with one that
  * had not, which is the failure this project refuses on purpose: the
  * plausible return.  If collocation ever arrives, it arrives with this.
  */
 void
-pcb_user_to_kernel(thread_act_t thr_act)
+pcb_user_to_kernel(thread_t thread)
 {
-	(void) thr_act;
+	(void) thread;
 	panic("pcb_user_to_kernel: this machine has no kernel-loaded tasks "
 	      "(#453)");
 }
@@ -1031,11 +1020,8 @@ void fpu_area_free(void *area)
 thread_t
 switch_context(thread_t old, void (*continuation)(void), thread_t new)
 {
-	thread_act_t	old_act = old->top_act;
-	thread_act_t	new_act = new->top_act;
-
-	assert(old_act != THR_ACT_NULL && old_act->mact.pcb != PCB_NULL);
-	assert(new_act != THR_ACT_NULL && new_act->mact.pcb != PCB_NULL);
+	assert(old != THREAD_NULL && old->mact.pcb != PCB_NULL);
+	assert(new != THREAD_NULL && new->mact.pcb != PCB_NULL);
 
 	/*
 	 * 🔴 A THREAD WITH NO FLOATING-POINT AREA IS NAMED BEFORE IT IS
@@ -1044,8 +1030,8 @@ switch_context(thread_t old, void (*continuation)(void), thread_t new)
 	 * context_switch() refuses an incoming context with no floating-point
 	 * area, and that is all it can say: it is handed two contexts, not the
 	 * threads.  Two places write that null: act_machine_destroy(), which
-	 * frees the area with its activation, and act_machine_create(), which
-	 * zeroes a new activation's pcb before thread_machine_create() gives it
+	 * frees the area as its thread goes, and act_machine_create(), which
+	 * zeroes a new thread's pcb before thread_machine_create() gives it
 	 * one.  Neither is a thread that can run.
 	 *
 	 * ⚠️ This said "a thread already destroyed", and #749 was read that way
@@ -1054,21 +1040,18 @@ switch_context(thread_t old, void (*continuation)(void), thread_t new)
 	 * area.  So the panic says what it sees and supposes nothing.
 	 *
 	 * Here the thread is in hand.  Its last waker first: WAKER_TRACK keeps
-	 * it in the thread.  Then what the thread and its activation were.
-	 * Before the address space below, which reads the activation's map.
+	 * it in the thread.  Then what the thread was.  Before the address
+	 * space below, which reads the thread's map.
 	 */
-	if (new_act->mact.pcb->ctx.fpu_area == 0) {
+	if (new->mact.pcb->ctx.fpu_area == 0) {
 #if	WAKER_TRACK
 		waker_say(new);
 #endif	/* WAKER_TRACK */
-		panic("switch_context: thread %p, activation %p, has no "
-		      "floating-point area: "
-		      "state 0x%x%s, ref_count %ld, active %d; the activation's "
-		      "active %d, thread %p (#749)",
-		      new, new_act, new->state,
+		panic("switch_context: thread %p has no floating-point area: "
+		      "state 0x%x%s, ref_count %ld, active %d (#749)",
+		      new, new->state,
 		      (new->state & TH_HALTED) ? " (halted: the reaper's)" : "",
-		      new->ref_count, new->active,
-		      new_act->active, new_act->thread);
+		      new->ref_count, new->active);
 	}
 
 	/*
@@ -1086,23 +1069,23 @@ switch_context(thread_t old, void (*continuation)(void), thread_t new)
 	 */
 #if	MACH_ASSERT
 	if ((new->continuation != 0)
-	    != context_resumes_fresh(&new_act->mact.pcb->ctx))
+	    != context_resumes_fresh(&new->mact.pcb->ctx))
 		panic("switch_context: thread %p resumes %s, and its continuation "
 		      "field says %p -- saved sp %p, entry stack %p (#771)",
-		      new, context_resumes_fresh(&new_act->mact.pcb->ctx)
+		      new, context_resumes_fresh(&new->mact.pcb->ctx)
 		      ? "in a fresh frame" : "in frames it saved",
 		      (void *) new->continuation,
-		      (void *) new_act->mact.pcb->ctx.rsp,
-		      (void *) new_act->mact.pcb->ctx.entry_stack);
+		      (void *) new->mact.pcb->ctx.rsp,
+		      (void *) new->mact.pcb->ctx.entry_stack);
 #endif	/* MACH_ASSERT */
 
 	/*
-	 * The address space, if it is changing.  An activation may be
-	 * borrowing another task's map, so this is asked of the activations
-	 * and not of the tasks.
+	 * The address space, if it is changing.  A thread may be borrowing
+	 * another task's map (vm_map_switch()), so this is asked of the threads
+	 * and not of their tasks.
 	 */
-	if (old_act->map != new_act->map)
-		PMAP_SWITCH_USER(new_act, new_act->map, cpu_number());
+	if (old->map != new->map)
+		PMAP_SWITCH_USER(new, new->map, cpu_number());
 
 	/*
 	 * Who this processor is running, BEFORE the switch (#459).
@@ -1129,7 +1112,7 @@ switch_context(thread_t old, void (*continuation)(void), thread_t new)
 	thread_machine_set_current(new);
 
 	/* Where ring 3 lands now, and whose floating-point area is next. */
-	act_machine_switch_pcb(new_act);
+	act_machine_switch_pcb(new);
 
 	/*
 	 * Leave our identity for whoever we are about to become, then go.
@@ -1162,11 +1145,11 @@ switch_context(thread_t old, void (*continuation)(void), thread_t new)
 		 * thread_begin_trampoline ends in thread_continue(), which runs
 		 * the continuation.
 		 */
-		context_switch_continuation(&old_act->mact.pcb->ctx,
-					    &new_act->mact.pcb->ctx,
+		context_switch_continuation(&old->mact.pcb->ctx,
+					    &new->mact.pcb->ctx,
 					    thread_begin_trampoline);
 	} else
-		context_switch(&old_act->mact.pcb->ctx, &new_act->mact.pcb->ctx);
+		context_switch(&old->mact.pcb->ctx, &new->mact.pcb->ctx);
 
 	return (thread_t) percpu()->prev_thread;
 }
@@ -1182,7 +1165,6 @@ switch_context(thread_t old, void (*continuation)(void), thread_t new)
 void
 load_context(thread_t thread)
 {
-	thread_act_t	act = thread->top_act;
 	/*
 	 * ⚠️ Zeroed, and that is not tidiness.  context_switch() reads
 	 * old->fpu_area to decide whether there is outgoing state to save,
@@ -1192,10 +1174,10 @@ load_context(thread_t thread)
 	 */
 	struct context	discard = { 0 };
 
-	assert(act != THR_ACT_NULL && act->mact.pcb != PCB_NULL);
+	assert(thread != THREAD_NULL && thread->mact.pcb != PCB_NULL);
 
 	thread_machine_set_current(thread);
-	act_machine_switch_pcb(act);
+	act_machine_switch_pcb(thread);
 
 	percpu()->prev_thread = (void *) 0;
 
@@ -1270,13 +1252,12 @@ load_context(thread_t thread)
 			 */
 			cpu_time_switch(thread, reporter);
 			thread = reporter;
-			act = thread->top_act;
 			thread_machine_set_current(thread);
-			act_machine_switch_pcb(act);
+			act_machine_switch_pcb(thread);
 		}
 	}
 
-	context_switch(&discard, &act->mact.pcb->ctx);
+	context_switch(&discard, &thread->mact.pcb->ctx);
 
 	panic("load_context: returned");
 }
