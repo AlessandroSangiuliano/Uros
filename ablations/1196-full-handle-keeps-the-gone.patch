@@ -2,7 +2,7 @@ Kind: ablation
 Issue: #1196
 Takes out: the look, when a handle's four places are taken, for the buffers that their clients have freed -- where an engine isolates the controller nothing else tells the server that they are gone, and the fifth buffer that a client lends is refused
 Run: --iommu intel --entry 14 600 -smp 4
-Expect: cap_test: \[66\] WRONG .* one was not read into \(kr=3\)
+Expect: cap_test: \[69\] WRONG .* one was not read into \(kr=3\)
 
 diff --git a/uros/src/servers/block_device_server/block_device.c b/uros/src/servers/block_device_server/block_device.c
 index e67eae634..bb207d4bd 100644
