@@ -2604,9 +2604,13 @@ dma_region_of(vm_offset_t pa, unsigned int *index)
  * it twice.  It does not go back while a device may reach it: for good where an
  * engine would not let go of it (#610), and where no engine polices a device it
  * was lent to, until that one's driver is done with it (dma_region_going()).
+ *
+ * #1210: `id', when it is not 0, is the region's own, and another that is at
+ * `kva' by now is not it.
  */
 static kern_return_t
-dma_region_drop(vm_offset_t kva, task_t owner, vm_size_t size, natural_t bdf)
+dma_region_drop(vm_offset_t kva, task_t owner, vm_size_t size, natural_t bdf,
+		uint64_t id)
 {
 	unsigned int i, u, still_mapped = 0;
 	struct dma_region snap;
@@ -2632,6 +2636,8 @@ dma_region_drop(vm_offset_t kva, task_t owner, vm_size_t size, natural_t bdf)
 
 		if (r->kva != kva)
 			continue;
+		if (id != 0 && r->id != id)		/* #1210 */
+			break;
 
 		if (owner != TASK_NULL && r->owner != owner) {
 			mutex_unlock(&device_table_lock);
@@ -2755,9 +2761,13 @@ dma_memory_give_back(vm_map_t map, vm_offset_t kva, vm_size_t size,
 	 * buffer that still stands -- the record every revoke looks up, by its
 	 * first frame and size -- is a device that may still reach it.  Said,
 	 * WRONG, and the memory freed as asked, so that the run goes on to the
-	 * next question.
+	 * next question.  #1210: and memory that is not there was given back
+	 * before, by somebody else, and its address can be another's next time.
 	 */
-	if (device_md_dma_still_granted(
+	if (pmap_extract(pmap_kernel(), kva) == 0)
+		printf("device: WRONG, a DMA buffer at 0x%lx is freed a second "
+		       "time (#1210)\n", (unsigned long)kva);
+	else if (device_md_dma_still_granted(
 		(unsigned long)pmap_extract(pmap_kernel(), kva),
 		(unsigned long)round_page(size)))
 		printf("device: WRONG, a DMA buffer at 0x%lx is freed while a "
@@ -2770,11 +2780,16 @@ dma_memory_give_back(vm_map_t map, vm_offset_t kva, vm_size_t size,
 /*
  * #610: the kernel undoing an allocation of its own -- a failure part way, a
  * dead task's reclaim: the record goes, and the memory with it.
+ *
+ * #1210: of the region `id', which no other ever is.  Where it has gone already
+ * nothing is freed, since whoever took its record gave its memory back: an
+ * allocation that fails while its task ends finds that, and by then another
+ * task's buffer can be at that address.
  */
 static void
-dma_region_undo(vm_offset_t kva)
+dma_region_undo(vm_offset_t kva, uint64_t id)
 {
-	(void) dma_region_drop(kva, TASK_NULL, 0, 0);
+	(void) dma_region_drop(kva, TASK_NULL, 0, 0, id);
 }
 
 /*
@@ -3202,9 +3217,13 @@ ds_master_device_dma_alloc(
 	if (device_policed(bdf)) {
 		unsigned long iova = 0;
 
-		/* #610: the claim again, in the hold that grants. */
+		/* #610: the claim again, in the hold that grants.  #1210: and
+		 * the task, whose buffers go before its claims as it ends. */
 		mutex_lock(&device_table_lock);
-		if (!claim_still_carries(bdf, (unsigned int)CAP_OP_PCI_DMA_MAP))
+		if (task_has_ended(current_task()))
+			kr = KERN_TERMINATED;
+		else if (!claim_still_carries(bdf,
+					(unsigned int)CAP_OP_PCI_DMA_MAP))
 			kr = KERN_NO_ACCESS;
 		else if (device_md_dma_grant(bdf, (unsigned long)pa,
 				(unsigned long)size, TRUE, TRUE,
@@ -3213,7 +3232,7 @@ ds_master_device_dma_alloc(
 			kr = KERN_FAILURE;
 		mutex_unlock(&device_table_lock);
 		if (kr != KERN_SUCCESS) {
-			dma_region_undo(kva);
+			dma_region_undo(kva, region_id);
 			return kr;
 		}
 
@@ -3265,7 +3284,7 @@ ds_master_device_dma_free(
 	 * its mapping are -- but its pages go back only when no device can
 	 * reach them any more, which may be later (#1196).
 	 */
-	kr = dma_region_drop((vm_offset_t)vaddr, current_task(), size, bdf);
+	kr = dma_region_drop((vm_offset_t)vaddr, current_task(), size, bdf, 0);
 	if (kr != KERN_SUCCESS)
 		return kr;
 	dma_regions_freed++;
@@ -3278,7 +3297,7 @@ ds_master_device_dma_free(
  * points; declared here because the scatter-gather allocator is the first
  * caller in the file.
  */
-static kern_return_t map_pages_into_task(task_t, vm_offset_t,
+static kern_return_t map_pages_into_task(task_t, uint64_t, vm_offset_t,
 					 const vm_offset_t *, unsigned int,
 					 vm_offset_t *);
 
@@ -3496,10 +3515,10 @@ ds_master_device_dma_alloc_sg(
 	 * into, and before the grant below rewrites the list into IOVAs -- the
 	 * mapping wants the physical frames, like the record does.
 	 */
-	kr = map_pages_into_task(task, 0, (const vm_offset_t *)list, n_pages,
-				 &uva);
+	kr = map_pages_into_task(task, region_id, 0, (const vm_offset_t *)list,
+				 n_pages, &uva);
 	if (kr != KERN_SUCCESS) {
-		dma_region_undo(kva);
+		dma_region_undo(kva, region_id);
 		(void) vm_map_unwire(ipc_kernel_map, list, list + list_size,
 				     FALSE);
 		kmem_free(ipc_kernel_map, list, list_size);
@@ -3511,9 +3530,13 @@ ds_master_device_dma_alloc_sg(
 		unsigned long iova = 0;
 		int identity = 0;
 
-		/* #610: the claim again, in the hold that grants. */
+		/* #610, #1210: the claim and the task again, in the hold that
+		 * grants, as in ds_master_device_dma_alloc(). */
 		mutex_lock(&device_table_lock);
-		if (!claim_still_carries(bdf, (unsigned int)CAP_OP_PCI_DMA_MAP))
+		if (task_has_ended(current_task()))
+			kr = KERN_TERMINATED;
+		else if (!claim_still_carries(bdf,
+					(unsigned int)CAP_OP_PCI_DMA_MAP))
 			kr = KERN_NO_ACCESS;
 		else if (device_md_dma_grant_pages(bdf,
 				(const unsigned long *)list, n_pages, TRUE, TRUE,
@@ -3528,7 +3551,7 @@ ds_master_device_dma_alloc_sg(
 			 * removing the range here as well would be a second
 			 * removal of a range that may since be somebody's.
 			 */
-			dma_region_undo(kva);
+			dma_region_undo(kva, region_id);
 			(void) vm_map_unwire(ipc_kernel_map, list,
 					     list + list_size, FALSE);
 			kmem_free(ipc_kernel_map, list, list_size);
@@ -3556,7 +3579,7 @@ ds_master_device_dma_alloc_sg(
 		kmem_free(ipc_kernel_map, list, list_size);
 		/* The region owns the user mapping now, so it takes it down
 		 * along with itself (#531). */
-		dma_region_undo(kva);
+		dma_region_undo(kva, region_id);
 		return kr;
 	}
 
@@ -3571,7 +3594,7 @@ ds_master_device_dma_alloc_sg(
 		kmem_free(ipc_kernel_map, list, list_size);
 		/* The region owns the user mapping now, so it takes it down
 		 * along with itself (#531). */
-		dma_region_undo(kva);
+		dma_region_undo(kva, region_id);
 		return kr;
 	}
 
@@ -3617,9 +3640,15 @@ ds_master_device_dma_alloc_sg(
  * panic.  Pages belonging to no region at all are a different thing and are
  * allowed: that is device_mmio_map putting a BAR in a driver's map, and there
  * is nothing to record.
+ *
+ * #1210: and `want' says which of the two it is: the id of the region that the
+ * pages are a buffer of, or 0 for a device's.  A buffer whose region had gone,
+ * freed or taken back as its owner ended, was mapped as if it were a BAR, and
+ * its pages were somebody else's by then.
  */
 static kern_return_t
 map_pages_into_task(task_t		task,
+		    uint64_t		want,		/* #1210; 0: a BAR's */
 		    vm_offset_t		phys_base,	/* page-aligned */
 		    const vm_offset_t	*pa_list,	/* null: contiguous */
 		    unsigned int	npages,
@@ -3647,6 +3676,10 @@ map_pages_into_task(task_t		task,
 	 */
 	mutex_lock(&device_table_lock);
 	region = dma_region_of(pa_list ? pa_list[0] : phys_base, &page);
+	if (want != 0 && (region == 0 || region->id != want)) {	/* #1210 */
+		mutex_unlock(&device_table_lock);
+		return KERN_INVALID_ADDRESS;
+	}
 	if (region != 0) {
 		uint64_t	rid = region->id;
 		task_t		rtask = region->task;
@@ -3763,6 +3796,7 @@ ds_master_device_dma_map_user(
 {
 	struct dma_region *region;
 	unsigned int	page;
+	uint64_t	id = 0;
 	task_t		task;
 	vm_offset_t	uva;
 	vm_offset_t	pa;
@@ -3782,21 +3816,24 @@ ds_master_device_dma_map_user(
 	 * task of its choosing -- the same defect as mmio_map's, one argument
 	 * over, and it needs no claim to answer: the kernel made the
 	 * allocation and recorded who asked for it.
+	 *
+	 * #1210: its id is what is mapped below, and not whatever is at this
+	 * address by then.  It is 0 for one that is going at this moment.
 	 */
 	{
 		task_t		me = current_task();
 		unsigned int	i;
-		int		mine = 0;
 
 		urmach_rcu_read_lock();
 		for (i = 0; i < DEVICE_MAX_DMA_REGIONS; i++)
 			if (dma_region[i].kva == kva) {
-				mine = dma_region[i].owner == me;
+				if (dma_region[i].owner == me)
+					id = dma_region[i].id;
 				break;
 			}
 		urmach_rcu_read_unlock();
 
-		if (!mine) {
+		if (id == 0) {
 			printf("device_dma_map_user: 0x%lx is not a region "
 			       "this task allocated\n", (unsigned long)kva);
 			return KERN_NO_ACCESS;
@@ -3870,7 +3907,7 @@ ds_master_device_dma_map_user(
 	 * a range wider than what was mapped -- which on a task's map is not a
 	 * no-op, it is somebody else's mapping.
 	 */
-	kr = map_pages_into_task(task, pa, 0,
+	kr = map_pages_into_task(task, id, pa, 0,
 				 (unsigned int)(round_page(size) / PAGE_SIZE),
 				 &uva);
 	task_deallocate(task);
@@ -4294,7 +4331,7 @@ ds_master_device_mmio_map(
 		return kr;
 	}
 
-	kr = map_pages_into_task(task, phys_base, 0,
+	kr = map_pages_into_task(task, 0, phys_base, 0,
 				 (unsigned int)(round_sz / PAGE_SIZE), &uva);
 	if (kr == KERN_SUCCESS)				/* #745 */
 		kr = mmio_mapping_keep(bdf, task, uva, round_sz, phys_base);
@@ -4391,7 +4428,7 @@ ds_master_device_region_map(
 	page_offset = (unsigned int)(rbase - phys_base);
 	round_sz    = round_page(page_offset + rsize);
 
-	kr = map_pages_into_task(task, phys_base, 0,
+	kr = map_pages_into_task(task, 0, phys_base, 0,
 				 (unsigned int)(round_sz / PAGE_SIZE), &uva);
 	if (kr == KERN_SUCCESS)				/* #745 */
 		kr = mmio_mapping_keep(bdf, task, uva, round_sz, phys_base);
@@ -7309,6 +7346,7 @@ device_master_task_terminating(task_t task)
 		struct dma_region	*r = &dma_region[i];
 		vm_offset_t		kva;
 		vm_size_t		size;
+		uint64_t		id;
 
 		/* Read under the lock; drop() takes it again by itself. */
 		mutex_lock(&device_table_lock);
@@ -7318,6 +7356,7 @@ device_master_task_terminating(task_t task)
 		}
 		kva = r->kva;
 		size = r->size;
+		id = r->id;
 		mutex_unlock(&device_table_lock);
 
 		/*
@@ -7349,7 +7388,7 @@ device_master_task_terminating(task_t task)
 		 * this file's reference is one of the ones keeping it so, and
 		 * that is exactly why the hook cannot live on the free path.
 		 */
-		dma_region_undo(kva);
+		dma_region_undo(kva, id);
 		dma_regions_reclaimed++;
 	}
 
