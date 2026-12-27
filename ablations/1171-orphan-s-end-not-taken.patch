@@ -1,0 +1,19 @@
+Kind: ablation
+Issue: #1171
+Takes out: the freeing of an orphan's entry as it ends -- proc_server is its parent and does not wait for it: musl_test's [84] must find its pid there, and cap_test's [68] too
+Run: --entry 14 600 -smp 4
+Expect: musl_test: \[84\] WRONG -- .*an orphan that ended is there STILL
+Expect: cap_test: \[68\] WRONG .* and 1 once that had ended; its own end is there for good
+
+diff --git a/uros/src/servers/proc_server/proc_main.c b/uros/src/servers/proc_server/proc_main.c
+--- a/uros/src/servers/proc_server/proc_main.c
++++ b/uros/src/servers/proc_server/proc_main.c
+@@ -2731,7 +2731,7 @@ process_ended(proc_pid_t ended)
+          * One that no process waits for is not kept (#1171).  Everything it
+          * held is already snapshotted or cleared.
+          */
+-        if (subscriber != MACH_PORT_NULL || ppid == PROC_PID_INIT)
++        if (subscriber != MACH_PORT_NULL)       /* 1171-orphan-s-end-not-taken */
+             memset(e, 0, sizeof(*e));
+     }
+     pthread_mutex_unlock(&pid_lock);

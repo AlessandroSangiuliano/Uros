@@ -8,13 +8,13 @@ Expect: musl_test: \[78\] WRONG -- .*it is LOST
 diff --git a/uros/src/servers/proc_server/proc_main.c b/uros/src/servers/proc_server/proc_main.c
 --- a/uros/src/servers/proc_server/proc_main.c
 +++ b/uros/src/servers/proc_server/proc_main.c
-@@ -2708,8 +2708,16 @@ process_ended(proc_pid_t ended)
+@@ -2760,8 +2760,16 @@ process_ended(proc_pid_t ended)
  
      /* Its parent's SIGCHLD, as any signal: one that blocks it has it
       * pending, in its execve() too, when it has no port (#1201). */
--    if (ppid != PROC_PID_NONE)
+-    if (ppid != PROC_PID_NONE && ppid != PROC_PID_INIT)
 -        (void)signal_process(ppid, PROC_SIGCHLD, pid);
-+    if (ppid != PROC_PID_NONE) {
++    if (ppid != PROC_PID_NONE && ppid != PROC_PID_INIT) {
 +        int served;                     /* 1201-no-child-signal-early */
 +
 +        pthread_mutex_lock(&pid_lock);

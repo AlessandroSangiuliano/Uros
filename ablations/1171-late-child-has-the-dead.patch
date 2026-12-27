@@ -1,0 +1,19 @@
+Kind: ablation
+Issue: #1171
+Takes out: the look at whether the parent that a registration names has ended -- the child has a pid for its parent that is a zombie's or nobody's, and that had its children adopted before: cap_test's [68] must say so of both
+Run: --entry 14 600 -smp 4
+Expect: cap_test: \[68\] WRONG .* registered by a process that had ended has [0-9]+ as its parent
+Expect: cap_test: \[68\] WRONG .* registered by a process that had ended and been waited for has [0-9]+ as its parent
+
+diff --git a/uros/src/servers/proc_server/proc_main.c b/uros/src/servers/proc_server/proc_main.c
+--- a/uros/src/servers/proc_server/proc_main.c
++++ b/uros/src/servers/proc_server/proc_main.c
+@@ -645,7 +645,7 @@ proc_S_register(
+         }
+         /* #1171: killed as it asked for this, a parent can have ended by now,
+          * and it had its children adopted then. */
+-        if (parent_pid != PROC_PID_NONE &&
++        if (0 && parent_pid != PROC_PID_NONE && /* 1171-late-child-has-the-dead */
+             (parent_entry == NULL ||
+              parent_entry->state == PROC_STATE_ZOMBIE))
+             parent_pid = PROC_PID_INIT;

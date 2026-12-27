@@ -1,0 +1,21 @@
+Kind: ablation
+Issue: #1171
+Takes out: proc_server's adoption of the children of a process that ends, as 1171-orphans-keep-their-parent does, for the shell: a command that leaves a thousand of them must say, typed at ush, that its fork() was refused
+Option: -DOSFMK_BUILD_CHAR_SERVER=ON
+Option: -DUROS_BUNDLE_USH=ON
+Script: scripts/ush-x86_64.py
+Expect: ush-x86_64: .*musl_test \(leave-children\): WRONG -- [0-9]+ processes of 1000 left a child each, and then fork\(\) was REFUSED
+
+diff --git a/uros/src/servers/proc_server/proc_main.c b/uros/src/servers/proc_server/proc_main.c
+--- a/uros/src/servers/proc_server/proc_main.c
++++ b/uros/src/servers/proc_server/proc_main.c
+@@ -2721,7 +2721,8 @@ process_ended(proc_pid_t ended)
+         /* #1058: nor an end, which was said here with pid_lock held, every
+          * request for the table waiting on the console.  proc_list() and
+          * /proc/N/stat say a zombie, and waitpid() its code. */
+-        adopt_children_locked(pid);
++        if (0)                  /* 1171-shell-refused-a-fork */
++            adopt_children_locked(pid);
+         /*
+          * #378: a waiter already blocked on this pid reaps it the moment
+          * we fire_exit_notify below, so release its pid-table slot now —
