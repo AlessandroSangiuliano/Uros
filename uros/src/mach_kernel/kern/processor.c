@@ -1126,6 +1126,9 @@ processor_get_assignment(
 	processor_set_t	ps;
 	spl_t		s;
 
+	if (processor == PROCESSOR_NULL)		/* #1211 */
+		return(KERN_INVALID_ARGUMENT);
+
 	/*
 	 * 🔴 Read under the processor's lock, and the set kept alive while it
 	 * is referenced (#786).  This read both fields with no lock, and a
