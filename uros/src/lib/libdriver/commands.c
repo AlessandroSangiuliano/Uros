@@ -47,6 +47,15 @@ driver_commands_init(struct driver_commands *q, struct driver *d,
 						       : KERN_FAILURE;
 }
 
+void
+driver_commands_depth(struct driver_commands *q, unsigned int n)
+{
+	pthread_mutex_lock(&q->lock);
+	if (n != 0 && n < q->n)
+		q->n = n;
+	pthread_mutex_unlock(&q->lock);
+}
+
 int
 driver_command_begin(struct driver_commands *q)
 {

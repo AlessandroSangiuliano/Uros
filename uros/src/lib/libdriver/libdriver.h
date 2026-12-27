@@ -195,6 +195,12 @@ kern_return_t	driver_commands_init(struct driver_commands *q, struct driver *d,
 				     void *arg, unsigned int n);
 
 /*
+ * It holds `n' from now on, no more than it was said to: a disk says how many it
+ * holds in the answer to a first command.  Called with none under way.
+ */
+void		driver_commands_depth(struct driver_commands *q, unsigned int n);
+
+/*
  * A slot, this thread's until driver_command_end(): slept for while every one is
  * taken, which is how a device's depth holds its callers back.  -1 when none
  * will ever be free, all of them lost to commands that never ended.

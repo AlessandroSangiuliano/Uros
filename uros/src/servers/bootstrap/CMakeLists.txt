@@ -853,15 +853,16 @@ if(NOT UROS_TARGET_ARCH STREQUAL "i386")
   # needs -- cap_server for its port, exec_server to load it and the HAL to
   # start one on each device, with chora's image from this bundle (#964) --
   # then the disk and the root, and chora_test last, so that its last line
-  # ends the run (run-x86_64.sh).  The HAL's line leaves no class to others
-  # here: the card and edu are its choras'.  chora_test's line has -H, the
+  # ends the run (run-x86_64.sh).  The HAL's line leaves the display and the
+  # disk's controller to others here (#970, #914): the card and edu are its
+  # choras'.  chora_test's line has -H, the
   # master host port, for its [10] to find the card's chora among the tasks
   # and kill it, as an administrator would (#964).
   # #973: modload_test before it, waited for (-w): libmodload is how a chora
   # fetches its module, and the test's two pools are in the bundle.
   set(_CHORA_CONF ${CMAKE_CURRENT_BINARY_DIR}/chora.conf)
   file(GENERATE OUTPUT ${_CHORA_CONF}
-       CONTENT "name_server name_server\ncap_server cap_server\nexec_server exec_server\n-D hal_server hal_server --leave 0x03\n-D block_device_server block_device_server\n-D ext_server ext_server\n-w modload_test modload_test\n-H -D chora_test chora_test\n")
+       CONTENT "name_server name_server\ncap_server cap_server\nexec_server exec_server\n-D hal_server hal_server --leave 0x03 --leave 0x010601\n-D block_device_server block_device_server\n-D ext_server ext_server\n-w modload_test modload_test\n-H -D chora_test chora_test\n")
   # #970: bootfb's own list, which the GRUB entry that gives bootstrap
   # `-f bootfb.conf' reads: what a chora needs -- cap_server for its port,
   # exec_server to load it and the HAL to start one on each device -- then
@@ -895,10 +896,18 @@ if(NOT UROS_TARGET_ARCH STREQUAL "i386")
   set(_STOP_CONF ${CMAKE_CURRENT_BINARY_DIR}/stop.conf)
   file(GENERATE OUTPUT ${_STOP_CONF}
        CONTENT "name_server name_server\ncap_server cap_server\nexec_server exec_server\n-D hal_server hal_server --leave 0x020000 --leave 0x01 --leave 0x00ff --leave 0x03\n-D dma_stop_test dma_stop_test driver 1\n-D dma_stop_test dma_stop_test driver 2\n-D dma_stop_test dma_stop_test driver 3\n-D dma_stop_test dma_stop_test driver 4\n-D dma_stop_test dma_stop_test driver 5\n-D dma_stop_test dma_stop_test driver 6\n-D dma_stop_test dma_stop_test driver 7\n-D dma_stop_test dma_stop_test driver 8\n-D dma_stop_test dma_stop_test driver 9\n-D dma_stop_test dma_stop_test lender 1\n-D dma_stop_test dma_stop_test lender 2\n-D dma_stop_test dma_stop_test lender 3\n-D dma_stop_test dma_stop_test check\n")
+  # #914: the probes' list, which GRUB entry 84 reads: the HAL gives every AHCI
+  # controller to a chora with ahci_probe, which touches the disks that carry its
+  # serial numbers (run-x86_64.sh --probe-disks) and no other.  No server drives
+  # a disk here, and no root is mounted.  In the lists above the bundle's
+  # ahci_probe is kept from the disk's controller by --leave 0x010601.
+  set(_DISKS_CONF ${CMAKE_CURRENT_BINARY_DIR}/disks.conf)
+  file(GENERATE OUTPUT ${_DISKS_CONF}
+       CONTENT "name_server name_server\ncap_server cap_server\nexec_server exec_server\n-D hal_server hal_server --leave 0x020000 --leave 0x00ff --leave 0x03\n")
   file(GENERATE OUTPUT ${_FBPANIC_CONF}
-       CONTENT "name_server name_server\ncap_server cap_server\nexec_server exec_server\n-D hal_server hal_server\n-H fbpanic fbpanic\n")
+       CONTENT "name_server name_server\ncap_server cap_server\nexec_server exec_server\n-D hal_server hal_server --leave 0x010601\n-H fbpanic fbpanic\n")
   file(GENERATE OUTPUT ${_BOOTFB_CONF}
-       CONTENT "name_server name_server\ncap_server cap_server\nexec_server exec_server\n-D hal_server hal_server\nbootfb_test bootfb_test\ndisplay_test display_test\n")
+       CONTENT "name_server name_server\ncap_server cap_server\nexec_server exec_server\n-D hal_server hal_server --leave 0x010601\nbootfb_test bootfb_test\ndisplay_test display_test\n")
   set(_CHORA_TEST_CMF
     "${CMAKE_BINARY_DIR}/export/${EXPORT_PLATFORM}/${UROS_TARGET_ARCH}/user/manifests/chora_test.cmf")
   add_custom_command(
@@ -910,6 +919,7 @@ if(NOT UROS_TARGET_ARCH STREQUAL "i386")
             fbpanic.conf:${_FBPANIC_CONF}
             fb.conf:${_FB_CONF}
             stop.conf:${_STOP_CONF}
+            disks.conf:${_DISKS_CONF}
             cap_test.cmf:${_CAPTEST_CMF}
             dma_reclaim_test.cmf:${_DMARECLAIM_CMF}
             block_device_server.cmf:${_BDS_CMF}
@@ -1044,6 +1054,8 @@ if(NOT UROS_TARGET_ARCH STREQUAL "i386")
             # #964: a module that dies at its start every time, on QEMU's
             # pci-testdev, which the HAL starts again up to its limit.
             modules/misc/crash_probe.so:${_MOD}/misc/crash_probe.so
+            # #914: and the probe of an AHCI controller's disks.
+            modules/block/ahci_probe.so:${_MOD}/block/ahci_probe.so
             # #970: chora's module for the framebuffer the loader lit, and
             # bootfb.conf's test, which reads the HAL's answer for it.
             modules/gpu/bootfb.so:${_MOD}/gpu/bootfb.so
@@ -1093,7 +1105,8 @@ if(NOT UROS_TARGET_ARCH STREQUAL "i386")
             chora_probe_module chora_absent_module chora_bin
             modload_test_bin modload_test_twin_a modload_test_twin_b
             modload_test_only_a modload_test_only_b
-            edu_probe_module crash_probe_module edu_next_module
+            edu_probe_module crash_probe_module edu_next_module ahci_probe_module
+            ${_DISKS_CONF}
             host_bridge_one_too_long_module host_bridge_wrong_ops_module
             edu_again_module crash_update_module
             ${_BOOTFB_CONF} ${_FB_CONF} ${_STOP_CONF} bootfb_module bootfb_test_bin display_test_bin
