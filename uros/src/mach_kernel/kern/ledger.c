@@ -114,19 +114,6 @@ ledger_allocate(
 	return(ledger);
 }
 
-/* Utility routine to destroy a ledger */
-static void
-ledger_deallocate(
-		  ledger_t	ledger)
-{
-	/* XXX can be many send rights (copies) of this */
-	ipc_port_dealloc_kernel(ledger->ledger_self);
-
-	/* XXX release send right on service port */
-	kfree((vm_offset_t)ledger, sizeof(*ledger));
-}
-
-
 /*
  * Inititalize the ledger facility
  */
@@ -157,55 +144,21 @@ kern_return_t ledger_create(
 			    ledger_t *new_ledger,
 			    ledger_item_t transfer)
 {
-	if (parent_ledger == LEDGER_NULL)
-		return(KERN_INVALID_ARGUMENT);
-
-	if (ledger_ledger == LEDGER_NULL)
-		return(KERN_INVALID_LEDGER);
-
 	/*
-	 * Allocate a new ledger and change the ledger_ledger for
-	 * its space.
+	 * 🔴 REFUSED (#1212), as thread_activation_create() is (#783).
+	 * Nothing charges a ledger, and nothing counts who has one in hand, so
+	 * that one which was terminated was freed under who was reading it --
+	 * and with its own lock taken, for good.  Made with one ledger for
+	 * both, it waited for that ledger's lock, which it held; and it asked
+	 * for memory under the lock.  Any program could do each, with the
+	 * ledgers that every task has.  There are the kernel's two and no
+	 * other, and the routine stays, to say so.
 	 */
-	ledger_lock(ledger_ledger);
-	if ((ledger_ledger->ledger_limit != LEDGER_ITEM_INFINITY) &&
-	    (ledger_ledger->ledger_balance + sizeof(ledger_data_t) >
-	     ledger_ledger->ledger_limit)) {
-		ledger_unlock(ledger_ledger);
-		return(KERN_RESOURCE_SHORTAGE);
-	}
-
-	*new_ledger = ledger_allocate(LEDGER_ITEM_INFINITY, ledger_ledger, parent_ledger);
-	if (*new_ledger == LEDGER_NULL) {
-		ledger_unlock(ledger_ledger);
-		return(KERN_RESOURCE_SHORTAGE);
-	}
-	
-	/*
-	 * Now transfer the limit for the new ledger from the parent
-	 */
-	ledger_lock(parent_ledger);
-	if (parent_ledger->ledger_limit != LEDGER_ITEM_INFINITY) {
-		/* Would the existing balance exceed the new limit ? */
-		if (parent_ledger->ledger_limit - transfer < parent_ledger->ledger_balance) {
-			ledger_unlock(parent_ledger);
-			ledger_unlock(ledger_ledger);
-			return(KERN_RESOURCE_SHORTAGE);
-		}
-		if (parent_ledger->ledger_limit - transfer > 0)
-			parent_ledger->ledger_limit -= transfer;
-		else
-			parent_ledger->ledger_limit = 0;
-	}
-	(*new_ledger)->ledger_limit = transfer;
-
-	/* Charge the ledger against the ledger_ledger */
-	ledger_ledger->ledger_balance += sizeof(ledger_data_t);
-	ledger_unlock(parent_ledger);
-
-	ledger_unlock(ledger_ledger);
-	
-	return(KERN_SUCCESS);
+	(void) parent_ledger;
+	(void) ledger_ledger;
+	(void) new_ledger;
+	(void) transfer;
+	return(KERN_NOT_SUPPORTED);
 }
 
 /*
@@ -284,50 +237,9 @@ kern_return_t ledger_terminate(
 	if (ledger == LEDGER_NULL)
 		return(KERN_INVALID_ARGUMENT);
 	
-	/* You can't deallocate kernel ledgers */
-	if (ledger == root_wired_ledger ||
-	    ledger == root_paged_ledger)
-		return(KERN_INVALID_LEDGER);
-
-	/* Lock the ledger */
-	ledger_lock(ledger);
-	
-	/* the parent ledger gets back the limit */
-	ledger_lock(ledger->ledger_parent);
-	if (ledger->ledger_parent->ledger_limit != LEDGER_ITEM_INFINITY) {
-		assert((natural_t)(ledger->ledger_parent->ledger_limit +
-				  ledger->ledger_limit) <
-		       LEDGER_ITEM_INFINITY);
-		ledger->ledger_parent->ledger_limit += ledger->ledger_limit;
-	}
-	ledger_unlock(ledger->ledger_parent);
-
-	/*
-	 * XXX The spec says that you have to destroy all objects that
-	 * have been created with this ledger. Nice work eh? For now
-	 * Transfer the balance to the parent and let it worry about
-	 * it.
-	 */
-	/* XXX the parent ledger inherits the debt ?? */
-	(void) ledger_enter(ledger->ledger_parent, ledger->ledger_balance);
-	
-	/*
-	 * Adjust the balance of the creation ledger.
-	 *
-	 * ⚠️ The cast is before the minus, not after.  sizeof yields an
-	 * unsigned type, so `-sizeof(*ledger)' negates unsigned and wraps: on
-	 * this machine it produced 18446744073709551568, which then truncated
-	 * to -48 on the way into ledger_item_t and happened to be the value
-	 * intended.  Right by two's complement and by truncation, twice, at a
-	 * width nobody chose (#453).
-	 */
-	(void) ledger_enter(ledger->ledger_ledger,
-			    -(ledger_item_t) sizeof(*ledger));
-
-	/* delete the ledger */
-	ledger_deallocate(ledger);
-
-	return(KERN_SUCCESS);
+	/* The kernel's are not to be terminated, and there are no others
+	 * (ledger_create()). */
+	return(KERN_INVALID_LEDGER);
 }
 
 /*

@@ -2245,42 +2245,20 @@ ds_io_done_queue_create(
 	host_t		host,
 	io_done_queue_t	*io_done_queue)
 {
-	io_done_queue_t 	queue;
-
-	if (host == HOST_NULL)
-		return(KERN_INVALID_ARGUMENT);
-
 	/*
-	 * Allocate the I/O completion queue header
+	 * 🔴 REFUSED (#1212), as thread_activation_create() is (#783).  It is
+	 * OSF's asynchronous device I/O, which nothing here has ever used, and
+	 * ending a queue stopped the machine: ds_io_done_queue_terminate()
+	 * goes back with the queue's lock taken and interrupts off, for good,
+	 * and frees the queue with its other lock taken too; and of two that
+	 * end one queue, the second reads what the first has freed.  Any
+	 * program could, with the host's name port.  With no queue there is
+	 * nothing to end, to wait on or to hand a request, and the routines and
+	 * the traps that ask for one refuse the port that they are given.
 	 */
-	queue = (io_done_queue_t) kalloc(sizeof(struct io_done_queue));
-	if (queue == IO_DONE_QUEUE_NULL)
-		return(KERN_RESOURCE_SHORTAGE);
-
-	/*
-	 * Allocate the associated kernel port and register the object
-	 */
-	queue->port = ipc_port_alloc_kernel();
-	if (queue->port == IP_NULL) {
-		kfree((vm_offset_t) queue, sizeof(struct io_done_queue));
-		return(KERN_RESOURCE_SHORTAGE);
-	}
-	ipc_kobject_set(queue->port, (ipc_kobject_t) queue, IKOT_IO_DONE_QUEUE);
-
-	/*
-	 * Initialize the remaining header elements
-	 */
-	simple_lock_init(&queue->ref_lock, ETAP_IO_DONE_REF);
-	simple_lock_init(&queue->lock, ETAP_IO_DONE_Q);
-	queue_init(&queue->io_done_list);
-	queue->ref_count = 1;
-	queue->io_in_progress = 0;
-	queue->waiters = 0;
-	queue->handoffs = 0;
-
-	*io_done_queue = queue;
-
-	return(KERN_SUCCESS);
+	(void) host;
+	(void) io_done_queue;
+	return(KERN_NOT_SUPPORTED);
 }
 
 /*
