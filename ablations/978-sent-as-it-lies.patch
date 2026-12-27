@@ -1,0 +1,21 @@
+Kind: ablation
+Issue: #978
+Takes out: the header that goes before a frame sent (§5.1.9) from what the card is told to read -- it takes the frame's first 12 bytes for one, and sends the rest
+Run: --probe-net --entry 85 200 -smp 4
+Expect: virtio_net_probe@[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]: WRONG -- nobody answered, asked who has 10\.0\.2\.2
+
+diff --git a/uros/src/servers/chora/virtio/virtio_net.c b/uros/src/servers/chora/virtio/virtio_net.c
+index b78e9fcce..598bafb89 100644
+--- a/uros/src/servers/chora/virtio/virtio_net.c
++++ b/uros/src/servers/chora/virtio/virtio_net.c
+@@ -98,8 +98,8 @@ virtio_net_send(struct virtio_net *n, const void *frame, unsigned int bytes,
+ 	memset(to, 0, sizeof(struct header));
+ 	memcpy(to + sizeof(struct header), frame, bytes);
+ 	n->sent.q.desc[s] = (struct virtq_desc){
+-		buffer_at(&n->sent, (unsigned int)s),
+-		(uint32_t)sizeof(struct header) + bytes, 0, 0 };
++		buffer_at(&n->sent, (unsigned int)s) + sizeof(struct header),
++		bytes, 0, 0 };
+ 
+ 	driver_command_give(&n->sends, (unsigned int)s);
+ 	kr = driver_command_wait(&n->sends, (unsigned int)s, ms);

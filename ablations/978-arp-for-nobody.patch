@@ -1,0 +1,19 @@
+Kind: ablation
+Issue: #978
+Takes out: the address that is asked for being one that somebody has -- the probe asks for 10.0.2.77, and is not to take silence, or anything else that it hears, for an answer
+Run: --probe-net --entry 85 200 -smp 4
+Expect: virtio_net_probe@[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]: WRONG -- nobody answered, asked who has 10\.0\.2\.2 \(0x0\): 00:00:00:00:00:00, heard by its interrupt after 1[0-9]{4} ms
+
+diff --git a/uros/src/servers/chora/virtio_net_probe/virtio_net_probe.c b/uros/src/servers/chora/virtio_net_probe/virtio_net_probe.c
+index 6fcdf1e19..56166ce43 100644
+--- a/uros/src/servers/chora/virtio_net_probe/virtio_net_probe.c
++++ b/uros/src/servers/chora/virtio_net_probe/virtio_net_probe.c
+@@ -220,7 +220,7 @@ gateway(struct driver *d)
+ 	int		ok;
+ 
+ 	(void)getclock(TIMEOFDAY, &t0);
+-	kr = ask(0, GATEWAY);
++	kr = ask(0, NOBODY);
+ 	ok = kr == KERN_SUCCESS && answered(0, ANSWER_MS);
+ 	driver_log(d, "%sasked who has 10.0.2.2 (0x%x): %02x:%02x:%02x:%02x:%02x:"
+ 		   "%02x, heard by its interrupt after %ld ms (#978)",

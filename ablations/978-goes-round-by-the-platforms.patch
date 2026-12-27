@@ -1,0 +1,23 @@
+Kind: ablation
+Issue: #978
+Takes out: that a virtio device which does not offer ACCESS_PLATFORM is given physical addresses (§6.1) -- it is given those of its domain, and goes round the IOMMU with them
+Run: --probe-net --iommu intel --entry 85 200 -smp 4
+Expect: virtio_net_probe@[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]: WRONG -- 
+Note: what QEMU reads there is no queue, and it stops the card; nothing is refused of its DMA, since no engine sees it.
+
+diff --git a/uros/src/servers/chora/virtio/virtio_pci.c b/uros/src/servers/chora/virtio/virtio_pci.c
+index ebf89078d..e6a1ad6a3 100644
+--- a/uros/src/servers/chora/virtio/virtio_pci.c
++++ b/uros/src/servers/chora/virtio/virtio_pci.c
+@@ -243,11 +243,6 @@ bring_up(struct virtio_pci *v, uint64_t wanted)
+ 	}
+ 	if (!agree(v, wanted))
+ 		return 0;
+-	/* "If VIRTIO_F_ACCESS_PLATFORM is not offered, then a driver MUST pass only
+-	 * physical addresses to the device" (§6.1). */
+-	if (!(v->features & VIRTIO_F_ACCESS_PLATFORM) &&
+-	    driver_dma_physical(d) != KERN_SUCCESS)
+-		return 0;
+ 	kr = driver_interrupt(d, virtio_rang, v);
+ 	if (kr != KERN_SUCCESS) {
+ 		driver_log(d, "no interrupt to take, and no queue is polled: 0x%x",
