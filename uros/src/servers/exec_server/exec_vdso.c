@@ -28,7 +28,6 @@
 #include <mach/elf.h>
 #include <mach/mach_interface.h>
 #include <stddef.h>
-#include <stdio.h>
 #include <string.h>
 
 /* ------------------------------------------------------------------ */
@@ -111,7 +110,7 @@ exec_install_vdso(mach_port_t new_task, vm_address_t *out_base)
 
     kr = vm_allocate(new_task, &va, EXEC_VDSO_SIZE, FALSE);
     if (kr != KERN_SUCCESS) {
-        printf("exec: vdso vm_allocate kr=%d\n", kr);
+        exec_task_refused(new_task, "vdso vm_allocate kr=%d", kr);
         return EXEC_ERR_VM_SETUP;
     }
 
@@ -120,7 +119,7 @@ exec_install_vdso(mach_port_t new_task, vm_address_t *out_base)
     kr = vm_write(new_task, va, (vm_offset_t)blob,
                   (mach_msg_type_number_t)sizeof(blob));
     if (kr != KERN_SUCCESS) {
-        printf("exec: vdso vm_write kr=%d\n", kr);
+        exec_task_refused(new_task, "vdso vm_write kr=%d", kr);
         return EXEC_ERR_VM_SETUP;
     }
 
@@ -130,13 +129,13 @@ exec_install_vdso(mach_port_t new_task, vm_address_t *out_base)
     kr = vm_protect(new_task, va, EXEC_VDSO_SIZE, FALSE,
                     VM_PROT_READ | VM_PROT_EXECUTE);
     if (kr != KERN_SUCCESS) {
-        printf("exec: vdso vm_protect cur kr=%d\n", kr);
+        exec_task_refused(new_task, "vdso vm_protect cur kr=%d", kr);
         return EXEC_ERR_VM_SETUP;
     }
     kr = vm_protect(new_task, va, EXEC_VDSO_SIZE, TRUE,
                     VM_PROT_READ | VM_PROT_EXECUTE);
     if (kr != KERN_SUCCESS) {
-        printf("exec: vdso vm_protect max kr=%d\n", kr);
+        exec_task_refused(new_task, "vdso vm_protect max kr=%d", kr);
         return EXEC_ERR_VM_SETUP;
     }
 
