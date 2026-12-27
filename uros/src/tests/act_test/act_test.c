@@ -2995,6 +2995,8 @@ arm_thirteen_message_to_a_receiver_being_read(void)
 #define	ARM14_ROUNDS		50
 #define	ARM14_STACK		(16 * 1024)
 #define	ARM14_RUN_MS		5
+#define	ARM14_ASK_MS		100	/* the most a round waits for its threads */
+#define	ARM14_BEHIND		2	/* levels: see arm_fourteen_behind_us() */
 #define	ARM14_TASK_INFO_ID	2098	/* task_info()'s msgh_id in mach.defs,
 					   as the generated mach_user.c sends it */
 #define	ARM14_DEPRESS_MS	1000	/* longer than a round: see below */
@@ -3005,8 +3007,7 @@ arm_thirteen_message_to_a_receiver_being_read(void)
 /*
  * Which of the children's threads had had an answer by the time that they were
  * terminated: a page shared with every child, a mark for each thread of each
- * round.  A thread that never ran asked nothing, and at one processor, where
- * they step aside, the boot's other tests may leave them no time at all.
+ * round.  A thread that never ran asked nothing.
  */
 static volatile unsigned char	(*arm14_answered)[ARM14_THREADS];
 static int	arm14_round;	/* the child reads its copy, as the next */
@@ -3014,20 +3015,66 @@ static int	arm14_round;	/* the child reads its copy, as the next */
 static int	arm14_alone;	/* one processor; the child reads its copy */
 
 /*
- * 🔴 AT ONE PROCESSOR A CHILD'S THREAD STEPS ASIDE AS IT STARTS (#941).
+ * 🔴 AT ONE PROCESSOR THE CHILDREN STAND BEHIND THIS THREAD (#941).
  *
- * Just started, it has a better priority than the main thread, which has used
- * the processor.  So thread_resume() handed it the processor at once, and the
- * main thread had it back only when the child's quantum ran out; the end of
- * the main thread's nap did not preempt it either.  At one processor the
- * three starts took 240 ms a round and the 5 ms nap 120 ms, and the arm 19.4
- * to 19.7 s against 1.1 s at four (victus, 12/11).  Depressed, the thread
- * runs while the main thread sleeps and is preempted when it wakes, at the
- * points where its quantum's end would have preempted it.  SWITCH_OPTION_IDLE,
- * whose depression lasts: SWITCH_OPTION_DEPRESS's is given back before
- * thread_switch() returns (#925).  thread_switch() is the trap, like
- * everything the child calls, and the child inherited arm14_alone with this
- * task's memory.
+ * Just started, a child's thread has a better priority than the main thread,
+ * which has used the processor.  So thread_resume() handed it the processor at
+ * once, and the main thread had it back only when the child's quantum ran out;
+ * the end of the main thread's nap did not preempt it either.  At one processor
+ * the three starts took 240 ms a round and the 5 ms nap 120 ms, and the arm 19.4
+ * to 19.7 s against 1.1 s at four (victus, 12/11).
+ *
+ * From then to 27/12 they stepped aside, as arm sixty-four's do below, to the
+ * priority that runs when nothing else would.  In a boot whose other tests hold
+ * the processor that is never: of 50 rounds there was none whose three threads
+ * had asked anything by the time that they were terminated, and the arm passed.
+ *
+ * Two levels worse than the main thread stands as the child is made, they leave
+ * it the processor when they start and when its nap ends, and a test that has
+ * held the processor for long stands behind them.
+ */
+static kern_return_t
+arm_fourteen_behind_us(mach_port_t child)
+{
+	policy_timeshare_info_data_t	now;
+	policy_timeshare_base_data_t	base;
+	mach_msg_type_number_t		n = POLICY_TIMESHARE_INFO_COUNT;
+	mach_port_t			self = mach_thread_self();
+	kern_return_t			kr;
+
+	kr = thread_info(self, THREAD_SCHED_TIMESHARE_INFO,
+			 (thread_info_t) &now, &n);
+	(void) mach_port_deallocate(mach_task_self(), self);
+	if (kr != KERN_SUCCESS)
+		return kr;
+	base.base_priority = now.cur_priority + ARM14_BEHIND;
+	return task_policy(child, POLICY_TIMESHARE, (integer_t *) &base,
+			   POLICY_TIMESHARE_BASE_COUNT, FALSE, FALSE);
+}
+
+/*
+ * A thread of a child has had an answer.  Its first at one processor is where it
+ * lets the other two have theirs: they are its equals, and none would have the
+ * processor from it before the round is over.
+ */
+static void
+arm_fourteen_had_one(long which)
+{
+	volatile unsigned char	*mark = &arm14_answered[arm14_round][which];
+
+	if (*mark)
+		return;
+	*mark = 1;
+	if (arm14_alone)
+		(void) thread_switch(MACH_PORT_NULL, SWITCH_OPTION_NONE, 0);
+}
+
+/*
+ * To the priority that runs when nothing else would, for arm sixty-four's threads,
+ * which have nothing to ask.  SWITCH_OPTION_IDLE, whose depression lasts:
+ * SWITCH_OPTION_DEPRESS's is given back before thread_switch() returns (#925).
+ * thread_switch() is the trap, like everything a child calls, and the child
+ * inherited arm14_alone with this task's memory.
  */
 static void
 arm_fourteen_step_aside(void)
@@ -3058,12 +3105,11 @@ arm_fourteen_trap_loop(long which)
 	struct task_basic_info	info;
 	mach_msg_type_number_t	n;
 
-	arm_fourteen_step_aside();
 	for (;;) {
 		n = TASK_BASIC_INFO_COUNT;
 		(void) syscall_task_info(self, TASK_BASIC_INFO,
 					 (task_info_t) &info, &n);
-		arm14_answered[arm14_round][which] = 1;
+		arm_fourteen_had_one(which);
 	}
 }
 
@@ -3109,28 +3155,32 @@ arm_fourteen_rpc_loop(long which)
 	mach_port_t	reply = mach_reply_port();
 	union arm14_msg	m;
 
-	arm_fourteen_step_aside();
 	for (;;) {
 		(void) arm_fourteen_ask(self, reply, &m);
-		arm14_answered[arm14_round][which] = 1;
+		arm_fourteen_had_one(which);
 	}
 }
 
-/* A thread of the child, started at `fn' on a stack of its own. */
+/*
+ * A thread of the child on a stack of its own, to begin at `fn' with `which' when
+ * it is resumed.  Its port is the caller's to give back, in *th where there is
+ * one, whatever the answer.
+ */
 static kern_return_t
-arm_fourteen_start(mach_port_t child, void (*fn)(long), long which)
+arm_fourteen_make(mach_port_t child, void (*fn)(long), long which,
+		  mach_port_t *th)
 {
 	struct x86_64_thread_state	state;
 	mach_msg_type_number_t		count = x86_64_THREAD_STATE_COUNT;
 	vm_address_t			stack = 0;
-	mach_port_t			th = MACH_PORT_NULL;
 	kern_return_t			kr;
 
+	*th = MACH_PORT_NULL;
 	kr = vm_allocate(child, &stack, ARM14_STACK, TRUE);
 	if (kr == KERN_SUCCESS)
-		kr = thread_create(child, &th);
+		kr = thread_create(child, th);
 	if (kr == KERN_SUCCESS)
-		kr = thread_get_state(th, x86_64_THREAD_STATE,
+		kr = thread_get_state(*th, x86_64_THREAD_STATE,
 				      (thread_state_t) &state, &count);
 	if (kr == KERN_SUCCESS) {
 		/* As a call leaves it: the return address's eight bytes below
@@ -3138,9 +3188,19 @@ arm_fourteen_start(mach_port_t child, void (*fn)(long), long which)
 		state.rip = (uint64_t) (uintptr_t) fn;
 		state.rdi = (uint64_t) which;
 		state.rsp = (uint64_t) (stack + ARM14_STACK - 8);
-		kr = thread_set_state(th, x86_64_THREAD_STATE,
+		kr = thread_set_state(*th, x86_64_THREAD_STATE,
 				      (thread_state_t) &state, count);
 	}
+	return kr;
+}
+
+/* And started. */
+static kern_return_t
+arm_fourteen_start(mach_port_t child, void (*fn)(long), long which)
+{
+	mach_port_t	th;
+	kern_return_t	kr = arm_fourteen_make(child, fn, which, &th);
+
 	if (kr == KERN_SUCCESS)
 		kr = thread_resume(th);
 	if (th != MACH_PORT_NULL)
@@ -3155,7 +3215,8 @@ arm_fourteen_rounds(void)
 	mach_port_t		child;
 	mach_port_type_t	type;
 	kern_return_t		kr;
-	int			round, asked = 0;
+	mach_port_t		th[ARM14_THREADS];
+	int			i, round, ms, all, asked = 0;
 	unsigned		cpus = processors();
 	struct timespec		start, end;
 	long			took, us, ran = 0;
@@ -3194,12 +3255,27 @@ arm_fourteen_rounds(void)
 		child = MACH_PORT_NULL;
 		arm14_round = round;
 		kr = task_create(me, NULL, 0, TRUE, &child);
-		if (kr == KERN_SUCCESS)
-			kr = arm_fourteen_start(child, arm_fourteen_trap_loop, 0);
-		if (kr == KERN_SUCCESS)
-			kr = arm_fourteen_start(child, arm_fourteen_trap_loop, 1);
-		if (kr == KERN_SUCCESS)
-			kr = arm_fourteen_start(child, arm_fourteen_rpc_loop, 2);
+		if (kr == KERN_SUCCESS && arm14_alone)
+			kr = arm_fourteen_behind_us(child);
+		/*
+		 * All three made before one of them runs: thread_get_state()
+		 * waits for the thread that it asks about to stop, and a new one
+		 * takes its turn to do it behind those that run already.
+		 */
+		for (i = 0; i < ARM14_THREADS; i++) {
+			th[i] = MACH_PORT_NULL;
+			if (kr == KERN_SUCCESS)
+				kr = arm_fourteen_make(child, i < 2 ?
+						       arm_fourteen_trap_loop :
+						       arm_fourteen_rpc_loop,
+						       i, &th[i]);
+		}
+		for (i = 0; i < ARM14_THREADS; i++) {
+			if (kr == KERN_SUCCESS)
+				kr = thread_resume(th[i]);
+			if (th[i] != MACH_PORT_NULL)
+				(void) mach_port_deallocate(me, th[i]);
+		}
 		if (kr != KERN_SUCCESS) {
 			printf("act_test: [14] round %d: a child with three "
 			       "threads could not be started (%d) — WRONG\n",
@@ -3211,7 +3287,14 @@ arm_fourteen_rounds(void)
 			return 0;
 		}
 
-		nap(ARM14_RUN_MS);
+		for (ms = 0, all = 0; !all && ms < ARM14_ASK_MS;
+		     ms += ARM14_RUN_MS) {
+			nap(ARM14_RUN_MS);
+			all = arm14_answered[round][0] &&
+			      arm14_answered[round][1] &&
+			      arm14_answered[round][2];
+		}
+		asked += all;
 
 		us = cpus <= 1 ? arm_fourteen_ran(child) : 0;
 		ran += us;
@@ -3252,10 +3335,10 @@ arm_fourteen_rounds(void)
 	 *
 	 * The main thread has the processor back at each start and at its nap's
 	 * end only because thread_setrun() gives it to a woken thread of better
-	 * priority than the children's, depressed as they start.  A change to
-	 * the preemption rule, or a depression that stops holding, meets this
-	 * line first.  Judged by the processors counted, not by arm14_alone,
-	 * which the ablation clears.
+	 * priority than the children's, which stand behind it.  A change to the
+	 * preemption rule, or to what a base priority is worth, meets this line
+	 * first.  Judged by the processors counted, not by arm14_alone, which
+	 * the ablation clears.
 	 *
 	 * And by what the children ran, not by what the rounds took.  Rounds
 	 * that waited for the children took 19.4 to 19.7 s until what a thread
@@ -3270,9 +3353,9 @@ arm_fourteen_rounds(void)
 		       "%ld ms of the rounds' %ld (#941)\n", ran / 1000, took);
 		if (ran / 1000 > ARM14_RAN_MAX_MS) {
 			printf("act_test: [14] the children ran for %ld ms at one "
-			       "processor, more than %d: they step aside as they "
-			       "start, and the main thread is to have it back as "
-			       "its nap ends — WRONG (#941, #1195)\n",
+			       "processor, more than %d: they stand behind the "
+			       "main thread, which is to have it back as its nap "
+			       "ends — WRONG (#941, #1195)\n",
 			       ran / 1000, ARM14_RAN_MAX_MS);
 			return 0;
 		}
@@ -3280,9 +3363,6 @@ arm_fourteen_rounds(void)
 	/* A line of its own: the one below is near the console's 256 (#802). */
 	printf("act_test: [14] the rounds took %ld ms at %u processor(s) "
 	       "(#941)\n", took, cpus);
-	for (round = 0; round < ARM14_ROUNDS; round++)
-		asked += arm14_answered[round][0] && arm14_answered[round][1] &&
-			 arm14_answered[round][2];
 	if (asked < ARM14_ROUNDS / 2) {
 		printf("act_test: [14] NOT ASKED — in %d of %d rounds alone each "
 		       "of the child's three threads had had an answer from the "

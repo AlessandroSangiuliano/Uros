@@ -1,13 +1,13 @@
 Kind: ablation
 Issue: #941
-Takes out: the depression of act_test [14]'s children at one processor -- they keep the priority they start with, better than the main thread's, so each start and the end of each nap wait for a child, until what it has used makes it the worse of the two (#1195), and the children run for seconds where they would for some hundreds of milliseconds, which the bound at one processor is there to call WRONG
+Takes out: the place of act_test [14]'s children at one processor, two levels behind the main thread -- they keep the priority they start with, better than its own, so each start and the end of each nap wait for a child, until what it has used makes it the worse of the two (#1195), and the children run for seconds where they would for some hundreds of milliseconds, which the bound at one processor is there to call WRONG
 Run: --entry 14 300 -smp 1
 Expect: act_test: \[14\] the children ran for [0-9]+ ms at one processor, more than [0-9]+: .* WRONG \(#941, #1195\)
 
 diff --git a/uros/src/tests/act_test/act_test.c b/uros/src/tests/act_test/act_test.c
 --- a/uros/src/tests/act_test/act_test.c
 +++ b/uros/src/tests/act_test/act_test.c
-@@ -3161,7 +3161,7 @@ arm_fourteen_rounds(void)
+@@ -3217,7 +3217,7 @@ arm_fourteen_rounds(void)
  	long			took, us, ran = 0;
  
  	/* Before the first child: each inherits it with this task's memory. */
