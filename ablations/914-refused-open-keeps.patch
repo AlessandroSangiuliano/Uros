@@ -1,0 +1,21 @@
+Kind: ablation
+Issue: #914
+Takes out: the closing of a controller that did not open -- ahci_open() goes out by an error as it did when it was written, and the registers' map, the ports' memory and the interrupt that it had by then are kept
+Run: --probe-disks --entry 84 120 -smp 4
+Expect: ahci_probe@[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]: WRONG -- the controller opened [0-9]+ times, .*; [1-9][0-9]* were kept \(#914\)
+Note: the disks' own four questions pass all the same, a thing that is not given back taking nothing from what they do; the count at the end is 0 for what is kept.
+
+diff --git a/uros/src/servers/chora/ahci/ahci_ports.c b/uros/src/servers/chora/ahci/ahci_ports.c
+index 35e964f20..2cb9c5ad7 100644
+--- a/uros/src/servers/chora/ahci/ahci_ports.c
++++ b/uros/src/servers/chora/ahci/ahci_ports.c
+@@ -614,8 +614,7 @@ ahci_open(struct ahci_hba *h, struct driver *d)
+ 	memset(h, 0, sizeof *h);
+ 	h->d = d;
+ 	disks = bring_up(h);
+-	if (disks < 0)
+-		ahci_close(h);
++	/* ablations/914-refused-open-keeps.patch */
+ 	return disks;
+ }
+ 
