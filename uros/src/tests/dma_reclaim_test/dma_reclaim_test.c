@@ -1511,6 +1511,136 @@ mapped_into_tasks_that_end(void)
 	arm(20, "nothing is mapped into a task that has ended", ok);
 }
 
+/*
+ * ── [21] A buffer freed as it is mapped (#1210) ──────────────────────
+ *
+ * The owner of a buffer has two threads, and one frees it as the other maps it
+ * into a task.  Whichever comes first, the task has nothing of it once both are
+ * done: the mapping goes with the buffer, or is refused because the buffer has
+ * gone.
+ *
+ * 🔴 There were two ways to be left with it.  A mapping looked the buffer up by
+ * its address and then by its first frame, and where that was nobody's by then
+ * the frames were mapped like a device's registers, whoever had them next.  And
+ * a free that came as the pages were being entered in the map gave them back in
+ * the middle of that.
+ *
+ * The task has no thread and nothing in its map, so all that vm_region() can
+ * find there is what this arm is about.
+ *
+ * ⚠️ In most boots the two do not meet.  1210-widen-a-buffer-mapped-late and
+ * 1210-widen-a-buffer-dropped-as-it-is-mapped hold the mapping at each place,
+ * for a task of the name given here.
+ */
+#define FREEING_ROUNDS	8
+#define FREEING_NAME	"freed as it is mapped"
+
+struct freeing {
+	vm_address_t	kva;
+	volatile int	go;
+	kern_return_t	kr;
+};
+
+static void *
+freeing_thread(void *arg)
+{
+	struct freeing	*f = arg;
+
+	while (!f->go)
+		(void) thread_switch(MACH_PORT_NULL, SWITCH_OPTION_NONE, 0);
+	f->kr = device_dma_free(device_port, DEVICE_DMA_NO_BDF, f->kva,
+				REGION_BYTES);
+	return NULL;
+}
+
+/* Is anything mapped in `task'? */
+static int
+something_mapped(mach_port_t task)
+{
+	vm_address_t			at = 0;
+	vm_size_t			size = 0;
+	vm_region_basic_info_data_t	info;
+	mach_msg_type_number_t		cnt = VM_REGION_BASIC_INFO_COUNT;
+	mach_port_t			object = MACH_PORT_NULL;
+	kern_return_t			kr;
+
+	kr = vm_region(task, &at, &size, VM_REGION_BASIC_INFO,
+		       (vm_region_info_t) &info, &cnt, &object);
+	if (object != MACH_PORT_NULL)
+		(void) mach_port_deallocate(mach_task_self(), object);
+	return kr == KERN_SUCCESS;
+}
+
+/* One buffer.  Zero when it was judged wrong, which is said here. */
+static int
+freed_as_it_is_mapped(mach_port_t task, unsigned *mapped, unsigned *refused)
+{
+	struct freeing	f = { 0, 0, KERN_FAILURE };
+	vm_address_t	dma = 0, uva = 0;
+	uint64_t	id = 0;
+	kern_return_t	kr;
+	pthread_t	th;
+	int		left;
+
+	/* The table is full of the others' (#535): nothing asked. */
+	if (device_dma_alloc(device_port, DEVICE_DMA_NO_BDF, REGION_BYTES,
+			     &f.kva, &dma, &id) != KERN_SUCCESS)
+		return 1;
+	if (pthread_create(&th, NULL, freeing_thread, &f) != 0) {
+		(void) device_dma_free(device_port, DEVICE_DMA_NO_BDF, f.kva,
+				       REGION_BYTES);
+		printf("dma_reclaim: [21] no thread to free a buffer with — "
+		       "WRONG\n");
+		return 0;
+	}
+	f.go = 1;
+	kr = device_dma_map_user(device_port, f.kva, REGION_BYTES, task, &uva);
+	(void) pthread_join(th, NULL);
+	left = something_mapped(task);
+
+	if (kr == KERN_SUCCESS)
+		(*mapped)++;
+	else
+		(*refused)++;
+	if (f.kr == KERN_SUCCESS && !left
+	    && (kr == KERN_SUCCESS || kr == KERN_NO_ACCESS
+		|| kr == KERN_INVALID_ADDRESS))
+		return 1;
+	printf("dma_reclaim: [21] a buffer freed (kr=%d) as it was mapped "
+	       "(kr=%d) %s — WRONG (#1210)\n", (int)f.kr, (int)kr,
+	       left ? "is mapped still" : "left nothing behind");
+	return 0;
+}
+
+static void
+buffers_freed_as_they_are_mapped(void)
+{
+	mach_port_t	task = MACH_PORT_NULL;
+	unsigned	mapped = 0, refused = 0;
+	kern_return_t	kr;
+	int		round, ok = 1;
+
+	kr = task_create(mach_task_self(), NULL, 0, FALSE, &task);
+	if (kr == KERN_SUCCESS)
+		kr = urmach_task_set_name(task, (char *)FREEING_NAME,
+					  sizeof(FREEING_NAME));
+	if (kr != KERN_SUCCESS || something_mapped(task)) {
+		printf("dma_reclaim: [21] no task with nothing in its map "
+		       "(kr=%d) — WRONG\n", (int)kr);
+		ok = 0;
+	}
+	for (round = 0; ok && round < FREEING_ROUNDS; round++)
+		ok = freed_as_it_is_mapped(task, &mapped, &refused);
+	if (task != MACH_PORT_NULL) {
+		(void) task_terminate(task);
+		(void) mach_port_deallocate(mach_task_self(), task);
+	}
+	printf("dma_reclaim:     %u buffers were freed as they were mapped: %u "
+	       "after and %u before (#1210)\n", mapped + refused, mapped,
+	       refused);
+	arm(21, "a buffer freed as it is mapped is mapped nowhere", ok);
+}
+
 static void
 while_a_claim_ends(void)
 {
@@ -2245,6 +2375,7 @@ main(int argc, char **argv)
 	}
 	its_own_slots_are_its_own();			/* #610: [19] */
 	mapped_into_tasks_that_end();			/* #1210: [20] */
+	buffers_freed_as_they_are_mapped();		/* #1210: [21] */
 
 	judge_six_and_eight();
 
