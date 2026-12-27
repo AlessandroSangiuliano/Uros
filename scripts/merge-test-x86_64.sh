@@ -261,7 +261,7 @@ LOST=0 UNSEEN=0 LOST_WHERE=""
 #   dmastop   the harness's verdict, with an edu device (--edu): dma_stop_test's
 #             claims ended with the device's transfer under way, revoked and by
 #             their driver's death, and nothing arrived after that -- what
-#             "harness" would pass a test that found no edu.  Two arms more are
+#             "harness" would pass a test that found no edu.  Three arms more are
 #             asked where nothing isolates the device; which were not, an end seen
 #             too late for the device's 100 ms, is the note.  And a driver that
 #             the policy does not trust with a device nothing confines had it
@@ -1489,8 +1489,9 @@ judge() {	# entry verdict log-of-the-harness full-log accelerator -smp
 		[ "$(grep -aoE 'edu_probe@[0-9a-f]{2}:0[12]\.0: edu_probe drives the device' "$f" | sort -u | wc -l)" = 2 ] &&
 		grep -aqE 'device: [0-9a-f]{2}:0[12]\.0 is given beside 1 device\(s\) of other tasks .* \(edu_probe@' "$f" &&
 		[ "$(grep -aoE 'iommu: [0-9a-f]{2}:0[12]\.0 is now in the one domain of its group, and sees its first buffer at 0x10000[01]000 ' "$f" | grep -oE '0x[0-9a-f]+' | sort -u | wc -l)" = 2 ] ;;
-	# #619: [4] and [5] are asked where nothing isolates the device, and the
-	# others on every board.  Those this row is for have to have been asked:
+	# #619: [4], [5] and [16] (#1210) are asked where nothing isolates the
+	# device, and the others on every board.  Those this row is for have to
+	# have been asked:
 	# a NOT ASKED passes the harness.  #1196: [9] and [11] among them, a
 	# page that was lent and freed, and it is nobody's while the device
 	# writes in it, or the device is kept from it.
