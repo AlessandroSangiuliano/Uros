@@ -8,16 +8,16 @@ Expect: lifecycle: fixedexpect: a patch over a widen, whose fixed arm has the wi
 Note: nothing is booted: fixedexpect writes a boot's logs and three patches and asks the merge test's -E of them, so either accelerator reads the same; on victus the fixed tree said PASS and the ablated one WRONG, naming 9999-over-its-widen
 
 diff --git a/scripts/merge-test-x86_64.sh b/scripts/merge-test-x86_64.sh
-index f7760d22a..55f944165 100755
+index 091aefd84..9ba169599 100755
 --- a/scripts/merge-test-x86_64.sh
 +++ b/scripts/merge-test-x86_64.sh
-@@ -656,8 +656,7 @@ fixed_expects() {	# log-directory [ablations-directory]
- 		run=$(sed -n 's/^Run: //p' <<< "$hdr")
- 		read -r -a tok <<< "$run"
- 		if grep -qE '^(Script|Screen|Option|Machine):' <<< "$hdr" ||
--		   [ ${#tok[@]} -ne 5 ] || [ "${tok[0]}" != --entry ] || [ "${tok[3]}" != -smp ] ||
--		   over_widen "$p" "$abl"; then
-+		   [ ${#tok[@]} -ne 5 ] || [ "${tok[0]}" != --entry ] || [ "${tok[3]}" != -smp ]; then
- 			left=$((left + 1))
- 			continue
- 		fi
+@@ -791,8 +791,7 @@ fixed_plan() {	# ablations-directory
+ 				if (kind[p] != "ablation")
+ 					continue
+ 				n = split(run[p], tok, " ")
+-				if (other[p] || n != 5 || tok[1] != "--entry" || tok[4] != "-smp" ||
+-				    over_widen(p)) {
++				if (other[p] || n != 5 || tok[1] != "--entry" || tok[4] != "-smp") {
+ 					print "left", p
+ 				} else if (expects[p]) {
+ 					a = (p in accel) ? accel[p] : "tcg kvm"
