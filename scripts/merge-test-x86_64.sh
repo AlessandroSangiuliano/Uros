@@ -740,55 +740,92 @@ pairs_kept() {
 # Returns 0 if no boot matched, 1 if one did, 2 if the question could not be
 # asked.
 FIXED_SAID=""
-# Whether PATCH has a widen among its bases, through its Over: lines and
-# theirs, each once; a base that is not in DIRECTORY counts as one, since what
-# it would put in the fixed arm cannot be said.
-over_widen() {	# patch directory
-	local b k
-	local -A seen=()
-	local -a todo=()
-	mapfile -t todo < <(sed -n '/^diff --git /q; s/^Over: *//p' "$1")
-	while [ ${#todo[@]} -gt 0 ]; do
-		b=${todo[0]}
-		todo=("${todo[@]:1}")
-		[ -n "${seen[$b]:-}" ] && continue
-		seen[$b]=1
-		[ -f "$2/$b" ] || return 0
-		k=$(sed -n '/^diff --git /q; s/^Kind: //p' "$2/$b" | head -n 1)
-		[ "$k" = widen ] && return 0
-		mapfile -t -O ${#todo[@]} todo < <(sed -n '/^diff --git /q; s/^Over: *//p' "$2/$b")
-	done
-	return 1
+# What each ablation of DIRECTORY asks, a line each and in their order: "read NAME
+# ENTRY COUNT ACCELERATORS" for one that is read against this run's boots, "left
+# NAME" for one whose arms are not they.  One awk reads all their headers (#1206):
+# with a dozen processes a patch, and more for each of its bases, this took half a
+# minute on OMEGA whether or not the run had a boot to read, and a merge test sent
+# SIGTERM, which reads them before it says where it stopped, was taken for one that
+# went on.  A base that is not in DIRECTORY counts as a widen, since what it would
+# put in the fixed arm cannot be said.
+fixed_plan() {	# ablations-directory
+	local patches=("$1"/*.patch)
+	[ -f "${patches[0]}" ] || return 0
+	LC_ALL=C awk '
+		# Whether P has a widen among its bases, through its Over: lines
+		# and theirs, each asked once.
+		function over_widen(p,	todo, seen, n, i, b) {
+			todo[n = 1] = p
+			while (n > 0) {
+				p = todo[n--]
+				for (i = 1; i <= bases[p]; i++) {
+					b = base[p, i]
+					if (b in seen)
+						continue
+					seen[b] = 1
+					if (!(b in kind) || kind[b] == "widen")
+						return 1
+					todo[++n] = b
+				}
+			}
+			return 0
+		}
+		FNR == 1 {
+			p = FILENAME
+			sub(/.*\//, "", p)
+			name[++count] = p
+			kind[p] = ""
+			body = 0
+		}
+		/^diff --git / { body = 1 }
+		body { next }
+		/^Kind: / && kind[p] == "" { kind[p] = substr($0, 7) }
+		/^Run: / && !(p in run) { run[p] = substr($0, 6) }
+		/^Accel: / && !(p in accel) { accel[p] = substr($0, 8) }
+		/^Over:/ { sub(/^Over: */, ""); base[p, ++bases[p]] = $0 }
+		/^(Script|Screen|Option|Machine):/ { other[p] = 1 }
+		/^Expect: / { expects[p] = 1 }
+		END {
+			for (k = 1; k <= count; k++) {
+				p = name[k]
+				if (kind[p] != "ablation")
+					continue
+				n = split(run[p], tok, " ")
+				if (other[p] || n != 5 || tok[1] != "--entry" || tok[4] != "-smp" ||
+				    over_widen(p)) {
+					print "left", p
+				} else if (expects[p]) {
+					a = (p in accel) ? accel[p] : "tcg kvm"
+					gsub(/,/, " ", a)
+					print "read", p, tok[2], tok[5], a
+				}
+			}
+		}' "${patches[@]}"
 }
 fixed_expects() {	# log-directory [ablations-directory]
-	local dir=$1 abl=${2:-$HERE/ablations} p name hdr run e n accs a tag f h exp seen
+	local dir=$1 abl=${2:-$HERE/ablations} what name e n accs a tag f h exp plan seen
 	local nread=0 unbooted=0 left=0 hit=0
-	local -a tok
-	local -A booted=()
+	local -A booted=() tags=()
 	exp=$(mktemp) || { FIXED_SAID="merge-test: ablations: no scratch file to read the Expects in"; return 2; }
-	for p in "$abl"/*.patch; do
-		[ -f "$p" ] || continue
-		name=$(basename "$p" .patch)
-		hdr=$(sed -n '/^diff --git /q; p' "$p")
-		[ "$(sed -n 's/^Kind: //p' <<< "$hdr" | head -n 1)" = ablation ] || continue
-		run=$(sed -n 's/^Run: //p' <<< "$hdr")
-		read -r -a tok <<< "$run"
-		if grep -qE '^(Script|Screen|Option|Machine):' <<< "$hdr" ||
-		   [ ${#tok[@]} -ne 5 ] || [ "${tok[0]}" != --entry ] || [ "${tok[3]}" != -smp ] ||
-		   over_widen "$p" "$abl"; then
-			left=$((left + 1))
-			continue
-		fi
-		e=${tok[1]} n=${tok[4]}
-		accs=$(sed -n 's/^Accel: //p' <<< "$hdr" | head -n 1 | tr ',' ' ')
-		[ -n "$accs" ] || accs="tcg kvm"
-		sed -n 's/^Expect: //p' <<< "$hdr" > "$exp"
-		[ -s "$exp" ] || continue
+	if ! plan=$(fixed_plan "$abl"); then
+		rm -f "$exp"
+		FIXED_SAID="merge-test: ablations: the headers of $abl could not be read, so no Expect was read against a boot -- WRONG (#1094)"
+		return 2
+	fi
+	while read -r what name e n accs; do
+		case $what in
+		read)	;;
+		left)	left=$((left + 1))
+			continue ;;
+		*)	continue ;;
+		esac
+		name=${name%.patch}
 		seen=0
 		for a in $accs; do
-			tag=$(boot_name "$e" "$a" "$n" "")
+			tag=${tags[$e $a $n]:=$(boot_name "$e" "$a" "$n" "")}
 			f="$dir/$tag-full.log" h="$dir/$tag.log"
 			[ -f "$f" ] || continue
+			[ $seen = 1 ] || sed -n '/^diff --git /q; s/^Expect: //p' "$abl/$name.patch" > "$exp"
 			seen=1
 			booted[$tag]=1
 			if "$HERE/scripts/ablate-match.sh" "$f" "$exp" ||
@@ -803,7 +840,7 @@ fixed_expects() {	# log-directory [ablations-directory]
 		else
 			unbooted=$((unbooted + 1))
 		fi
-	done
+	done <<< "$plan"
 	rm -f "$exp"
 	FIXED_SAID="merge-test: ablations: $nread patches' Expects read against the fixed tree's ${#booted[@]} boots of their own entries, $hit matched; $unbooted not read, this run having no boot of their entry at their count under an accelerator they allow; $left not read, their arms not this run's boots (#1094)"
 	[ $hit -eq 0 ]
