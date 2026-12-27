@@ -1544,6 +1544,13 @@ int iommu_translates(uint16_t bdf);
 int iommu_domain_identity(uint16_t bdf);
 
 /*
+ * #1216: whether that has been asked for this device, and stands.  Then its
+ * domain says what it may reach and does not say that it reaches nothing else:
+ * who asks whether something keeps it from a page is not answered by the domain.
+ */
+int iommu_domain_is_identity(uint16_t bdf);
+
+/*
  * #610: this device has been claimed: from here on it reaches its reserved
  * memory and what it is granted, and nothing else.
  *

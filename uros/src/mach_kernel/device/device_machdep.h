@@ -576,6 +576,9 @@ extern unsigned int	device_md_dma_reach(unsigned int bdf);
  */
 extern int		device_md_dma_identity(unsigned int bdf);
 
+/* #1216: whether that was asked for it, and stands. */
+extern int		device_md_dma_is_identity(unsigned int bdf);
+
 /*
  * Take this device out of its domain and leave it reaching nothing.
  *

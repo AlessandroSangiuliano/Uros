@@ -329,11 +329,12 @@ virtqueue_setup(struct virtio_state *st)
 	 * completes.  There is no fault, because the device did exactly what
 	 * it was told.
 	 *
-	 * 🔑 It is NOT an opt-out of isolation: the queue and the buffers are
-	 * still granted, so this controller reaches them and nothing else.
-	 * What it gives up is not knowing where they are.  Closing that gap
-	 * means virtio 1.0, which is a rewrite of this file and not a line of
-	 * it.
+	 * 🔑 The queue and the buffers are still granted, for a device whose
+	 * DMA goes through the engine; this one's does not, and reaches whatever
+	 * it is told.  So the kernel treats it as one that nothing confines: it
+	 * stops it with this task's claim, and asks this server before a buffer
+	 * that it was lent goes back (#1216).  Closing that gap means virtio
+	 * 1.0, which is a rewrite of this file and not a line of it.
 	 */
 	kr = device_dma_identity(st->master_device, VIRTIO_BDF(st));
 	if (kr != KERN_SUCCESS) {

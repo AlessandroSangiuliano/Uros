@@ -661,6 +661,17 @@ themselves, and so they run on every machine as before. A driver from elsewhere 
 none: it is given its device where an engine isolates it, and nowhere else, until
 whoever writes the policy says otherwise.
 
+🔴 **And a device that takes physical addresses counts as one of those (#1216).** A
+virtio device that does not offer `VIRTIO_F_ACCESS_PLATFORM` uses the addresses it is
+told as physical ones, and QEMU's goes round the engine to do it. Its driver says so
+(`device_dma_identity`). The kernel cannot see whether the engine is in the way, so
+it does what either case wants: the device has a domain, each page at its own address,
+and it is stopped by the end of its claim, and a page lent to it waits for its driver,
+as if there were no engine. The call wants the same permission. Before, such a device
+was taken for isolated, and a machine with an IOMMU gave away pages that its disk was
+writing, where one without kept them. A driver that has such a device and does not say
+so is not seen.
+
 🔴 **Blocked, not pass-through.** Restoring the entry the device started in
 would make the revocation *give* it all of memory: a widening dressed as a
 withdrawal, and one somebody trusted.

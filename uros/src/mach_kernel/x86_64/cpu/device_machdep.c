@@ -1538,6 +1538,15 @@ device_md_dma_identity(unsigned int bdf)
 }
 
 int
+device_md_dma_is_identity(unsigned int bdf)
+{
+	if (bdf > 0xFFFFu)
+		return 0;
+
+	return iommu_domain_is_identity((uint16_t)bdf);
+}
+
+int
 device_md_dma_release(unsigned int bdf)
 {
 	if (bdf > 0xFFFFu)
