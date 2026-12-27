@@ -7,17 +7,19 @@ Premise: 610-widen-claim-gone-by-then: device_dma_identity of 00:00\.0 goes on o
 Expect: dma_reclaim: \[11\] physical addresses, the same +FAIL
 
 diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
-index 3ccc6e6f6..2c07ed210 100644
+index b24bd5854..94bdb85bd 100644
 --- a/uros/src/mach_kernel/device/device_master.c
 +++ b/uros/src/mach_kernel/device/device_master.c
-@@ -4535,9 +4535,7 @@ ds_master_device_dma_identity(
- 
- 	/* #610: the claim again, in the hold that opens the domain. */
+@@ -5266,11 +5266,7 @@ ds_master_device_dma_identity(
+ 	 */
  	mutex_lock(&device_table_lock);
+ 	already = device_md_dma_is_identity(bdf);
 -	if (!claim_still_carries(bdf, (unsigned int)CAP_OP_PCI_DMA_MAP))
 -		kr = KERN_NO_ACCESS;
+-	else if (!claim_still_carries(bdf, CLAIM_TRUSTED))
+-		kr = KERN_PROTECTION_FAILURE;
 -	else if (!device_md_dma_identity(bdf))
 +	if (!device_md_dma_identity(bdf))
  		kr = KERN_FAILURE;
  	mutex_unlock(&device_table_lock);
- 	if (kr != KERN_SUCCESS)
+ 	if (kr == KERN_PROTECTION_FAILURE) {

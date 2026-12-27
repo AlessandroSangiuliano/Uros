@@ -7,12 +7,12 @@ Premise: dma_reclaim: \[7\] a claim takes its grants — NOT ASKED, the kernel r
 Note: dma_reclaim_test's [7] lends the page, is refused, and frees it with 0:0.0 still in its domain; the free is what takes the mapping back
 
 diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
-index b9e9b38a4..f2215efd1 100644
+index 7ff7d2837..fbeb3f056 100644
 --- a/uros/src/mach_kernel/device/device_master.c
 +++ b/uros/src/mach_kernel/device/device_master.c
-@@ -5084,6 +5084,14 @@ dma_grant_locked(struct dma_region *r, natural_t bdf,
+@@ -5626,6 +5626,14 @@ dma_grant_locked(struct dma_region *r, natural_t bdf,
  		return kr;
- 	if (r->nusers >= DEVICE_MAX_REGION_USERS)
+ 	if (u == DEVICE_MAX_REGION_USERS)
  		return KERN_RESOURCE_SHORTAGE;
 +	/* 610-widen-lent-grant-fails: the first lent to 0:0.0. */
 +	{
@@ -26,10 +26,10 @@ index b9e9b38a4..f2215efd1 100644
  					 r->npages, reads, writes,
  					 (unsigned long)claim_dma_reach_locked(bdf),
 diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu.c b/uros/src/mach_kernel/x86_64/cpu/iommu.c
-index bbab56538..38e6fcdbf 100644
+index cbf32b2b5..2002a4f2f 100644
 --- a/uros/src/mach_kernel/x86_64/cpu/iommu.c
 +++ b/uros/src/mach_kernel/x86_64/cpu/iommu.c
-@@ -4712,11 +4712,25 @@ static int scratch_flush_answer(void)
+@@ -4813,11 +4813,25 @@ static int scratch_flush_answer(void)
  	return 0;
  }
  
