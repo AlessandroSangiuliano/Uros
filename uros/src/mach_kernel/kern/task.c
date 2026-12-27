@@ -857,6 +857,9 @@ task_create_local(
 	new_task->user_data = 0;
 	/* #963: born with no name -- a fork's child does not take its parent's */
 	bzero(new_task->name, sizeof new_task->name);
+#if	MACH_ASSERT
+	new_task->devices_back = FALSE;		/* #1210 */
+#endif	/* MACH_ASSERT */
 
 	new_task->res_thread_count = 0;	/* used unconditionally */
 #if	TASK_SWAPPER

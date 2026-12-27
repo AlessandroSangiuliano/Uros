@@ -7182,6 +7182,76 @@ device_master_cap_revoked(uint64_t cap_id)
 	}
 }
 
+#if MACH_ASSERT
+/*
+ * #1210: and a development kernel looks for what was left.  As each task ends,
+ * when its things are back: is anything here recorded for one whose things were
+ * back already?  Nobody looks for that again, and the task is kept by it for
+ * good.  The first few are said, since each would be found at every end from
+ * there on.
+ *
+ * The ranges of ports are not asked about: io_claim[] holds no reference on its
+ * task, so there is none to look at.  The next driver that claims the range is
+ * who finds one that stayed, as io_claim_race does.
+ */
+static void
+device_records_left_say(task_t task)
+{
+	static unsigned int	said;
+	const char		*what = 0;
+	task_t			whose = TASK_NULL;
+	unsigned int		i;
+	spl_t			s;
+
+	mutex_lock(&device_table_lock);
+	task->devices_back = TRUE;
+	for (i = 0; what == 0 && i < DEVICE_MAX_DMA_REGIONS; i++) {
+		const struct dma_region *r = &dma_region[i];
+
+		if (r->kva == 0)
+			continue;
+		if (r->owner->devices_back) {
+			what = "a DMA buffer";
+			whose = r->owner;
+		} else if (r->task != TASK_NULL && r->task->devices_back) {
+			what = "the mapping of a DMA buffer";
+			whose = r->task;
+		}
+	}
+	for (i = 0; what == 0 && i < MMIO_MAPPINGS_MAX; i++)
+		if (mmio_mapping[i].bdf != DEVICE_DMA_NO_BDF
+		    && mmio_mapping[i].task->devices_back) {
+			what = "the mapping of a device's registers";
+			whose = mmio_mapping[i].task;
+		}
+	for (i = 0; what == 0 && i < device_nclaims; i++)
+		if (device_claim[i].task != TASK_NULL
+		    && device_claim[i].task->devices_back) {
+			what = "a device";
+			whose = device_claim[i].task;
+		}
+	mutex_unlock(&device_table_lock);
+
+	s = splhigh();
+	simple_lock(&irq_forward_lock);
+	for (i = 0; what == 0 && i < IRQ_FORWARD_MAX; i++)
+		if (irq_forward_table[i].owner != TASK_NULL
+		    && irq_forward_table[i].owner->devices_back) {
+			what = "an interrupt";
+			whose = irq_forward_table[i].owner;
+		}
+	simple_unlock(&irq_forward_lock);
+	splx(s);
+
+	if (what != 0 && said < 4) {
+		said++;
+		printf("device: WRONG, %s is recorded for task 0x%lx, which "
+		       "has ended and given its things back: it stays for good "
+		       "(#1210)\n", what, (unsigned long)whose);
+	}
+}
+#endif	/* MACH_ASSERT */
+
 /*
  * ── A driver that dies gives back what it was holding (#513) ─────────
  *
@@ -7427,6 +7497,10 @@ device_master_task_terminating(task_t task)
 
 		claim_end_finish(i, bdf, task);			/* #610 */
 	}
+
+#if MACH_ASSERT
+	device_records_left_say(task);				/* #1210 */
+#endif
 }
 
 /*
