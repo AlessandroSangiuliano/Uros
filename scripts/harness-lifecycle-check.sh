@@ -3237,7 +3237,12 @@ fi
 # and by --judge, accelkvm's log with a task the kernel killed:
 #   death53     at act_test [53]'s address, as [53] kills them: passed;
 #   deathnear   at 0x53000001, an address [53]'s only begins: FAILED, the
-#               death unexplained -- the exclusion was a substring.
+#               death unexplained -- the exclusion was a substring;
+#   programsaid musl_test [15] and [52] saying that their program ended, and
+#               each program's lines: passed;
+#   execsilent  [15] saying so and not a word of /hello_exec: FAILED, naming
+#               its last line (#1123);
+#   piesilent   [52] and /hello_pie, the same.
 MINOR_S=20
 if wanted minors; then
 	MN=$OUT/minors
@@ -3356,8 +3361,36 @@ if wanted minors; then
 		else
 			say "minors deathnear" "a task killed at 0x53000001: exit $mn_rc_deathnear, $(mn_head "$MN/deathnear.judge") ($MN/deathnear.judge)" WRONG
 		fi
+		mn_programs() {	# NAME PROGRAM...: the judge's exit, those programs having said their lines
+			local n=$1 x="musl_test: started"
+			shift
+			case " $* " in *" exec "*) x+="|hello_exec: hello from exec_server v0.4.0|hello_exec: AUXV AT_PAGESZ (tag=6) = 0x0000000000001000|hello_exec: AUXV end" ;; esac
+			x+="|musl_test: [15] /hello_exec ended by itself, status 0x9; told to wait, it was there 20 ms after its fork and was killed, status 0x9"
+			case " $* " in *" pie "*) x+="|hello_pie: started, its ELF header at 0x0000000056555000|hello_pie: 4 of 4 pointers relocated" ;; esac
+			x+="|musl_test: [52] /hello_pie ended by itself, status 0x9|musl_test: 72 of 72 arms passed"
+			awk -v x="$x" '{ print } /^state_test: / { k = split(x, l, "|"); for (i = 1; i <= k; i++) print l[i] }' \
+				"$MN/accelkvm.log" > "$MN/$n.log"
+			"$REPO/scripts/run-x86_64.sh" --judge "$MN/$n.log" > "$MN/$n.judge" 2>&1
+		}
+		mn_programs programsaid exec pie
+		mn_rc=$?
+		if [ "$mn_rc" = 0 ] && grep -q '^  passed: reached the end, nothing unexplained' "$MN/programsaid.judge"; then
+			say "minors programsaid" "musl_test's two programs ended, and said their last lines: passed" PASS
+		else
+			say "minors programsaid" "musl_test's two programs ended, and said their last lines: exit $mn_rc, $(mn_head "$MN/programsaid.judge") ($MN/programsaid.judge)" WRONG
+		fi
+		for d in execsilent:pie:/hello_exec:'hello_exec: AUXV end' piesilent:exec:/hello_pie:'hello_pie: '; do
+			IFS=: read -r n said p last <<< "$d"
+			mn_programs "$n" "$said"
+			mn_rc=$?
+			if [ "$mn_rc" = 1 ] && grep -qF "$p ended by itself' appeared and '$last" "$MN/$n.judge"; then
+				say "minors $n" "$p ended and never said its last line: FAILED, naming it" PASS
+			else
+				say "minors $n" "$p ended and never said its last line: exit $mn_rc, $(mn_head "$MN/$n.judge") ($MN/$n.judge)" WRONG
+			fi
+		done
 	else
-		say "minors death53 deathnear" "accelkvm's run did not pass, so no log was made from it" "NOT ASKED"
+		say "minors death53 deathnear programsaid execsilent piesilent" "accelkvm's run did not pass, so no log was made from it" "NOT ASKED"
 	fi
 fi
 

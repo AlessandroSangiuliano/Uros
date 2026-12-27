@@ -14,7 +14,8 @@
  *
  * Strategy: greet via mach_print, walk the System V ABI initial
  * stack to enumerate the AUXV entries exec_server set up, then park
- * asleep until the parent tears it down.  The AUXV dump
+ * asleep until the parent tears it down, or do what an argument tells
+ * it to (c_main()).  The AUXV dump
  * doubles as the acceptance check for #236 — a non-empty list with
  * AT_PAGESZ + AT_RANDOM (always) plus AT_SYSINFO_EHDR + AT_ENTRY
  * (when exec_server v0.4.0 is in place) proves the wire is right.
@@ -43,7 +44,9 @@
  */
 #define HE_TRAP_BASE	0x100
 #define HE_TRAP_PRINT	14
+#define HE_TRAP_TASK_SELF	28
 #define HE_TRAP_SWITCH	61
+#define HE_TRAP_TASK_TERMINATE	69
 
 static long
 he_trap(long number, long a1, long a2, long a3)
@@ -71,6 +74,13 @@ static void
 thread_switch_trap(uint32_t thread, int option, int option_time)
 {
     (void)he_trap(HE_TRAP_SWITCH, thread, option, option_time);
+}
+
+static void
+end_itself(void)
+{
+    (void)he_trap(HE_TRAP_TASK_TERMINATE,
+                  he_trap(HE_TRAP_TASK_SELF, 0, 0, 0), 0, 0);
 }
 
 #else	/* i386 */
@@ -281,15 +291,29 @@ __attribute__((noreturn, used))
 c_main(he_word_t *init_sp)
 {
     /*
-     * With any argument it dies instead (#496): a task with no libc and no
-     * exception port, which ends by a fault and says nothing to anybody, is
-     * what its parent's waitpid has to tell from an exit.
+     * What its argument tells it to do, by the first letter:
+     *
+     *   fault  dies at once (#496): a task with no libc and no exception
+     *          port, which ends by a fault and says nothing to anybody, is
+     *          what its parent's waitpid has to tell from an exit;
+     *   wait   says nothing and waits to be killed, as below, so that its
+     *          parent may kill it at any time and cut no line of it (#1123);
+     *   end    says all it says and ends itself, which its parent can wait
+     *          for (#1123).  On x86-64, where musl_test [15] asks for it.
      */
-    if (init_sp[0] > 1)
+    char told = init_sp[0] > 1 ? *(const char *)init_sp[2] : '\0';
+
+    if (told == 'f')
         *(volatile he_word_t *)HE_FAULT_ADDRESS = 1;
 
-    mach_print("hello_exec: hello from exec_server v0.4.0\n");
-    dump_auxv(init_sp);
+    if (told != 'w') {
+        mach_print("hello_exec: hello from exec_server v0.4.0\n");
+        dump_auxv(init_sp);
+    }
+#if defined(__x86_64__)
+    if (told == 'e')
+        end_itself();
+#endif
 
     /*
      * 🔴 WAIT TO BE KILLED ASLEEP (#576).

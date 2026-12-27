@@ -29,7 +29,7 @@
  *
  * No library under it, as under hello_exec, and nothing it does to print
  * takes an address out of its data: it says what it found even when nothing
- * was relocated.  Then it parks, for its parent to kill.
+ * was relocated.  Then it ends itself, which its parent waits for (#1123).
  */
 
 #include <stdint.h>
@@ -44,7 +44,9 @@
 
 #define HP_TRAP_BASE	0x100
 #define HP_TRAP_PRINT	14
+#define HP_TRAP_TASK_SELF	28
 #define HP_TRAP_SWITCH	61
+#define HP_TRAP_TASK_TERMINATE	69
 
 /* SWITCH_OPTION_WAIT, from <mach/thread_switch.h>, which this file cannot
  * include: it has no headers but <stdint.h>. */
@@ -219,7 +221,15 @@ c_main(void)
     *w = '\0';
     mach_print(buf);
 
-    /* Parked asleep, as hello_exec, until the parent kills it (#576). */
+    /*
+     * All is said, and it ends (#1123).  It waited here to be killed, and its
+     * parent killed it a second after it had started it: once, at one
+     * processor, that was after the first line and before the last.
+     */
+    (void)hp_trap(HP_TRAP_TASK_TERMINATE,
+                  hp_trap(HP_TRAP_TASK_SELF, 0, 0, 0), 0, 0);
+
+    /* Not ended: asleep (#576), for its parent to say so. */
     for (;;)
         (void)hp_trap(HP_TRAP_SWITCH, 0, HP_SWITCH_OPTION_WAIT, 1000);
 }

@@ -1,0 +1,21 @@
+Kind: ablation
+Issue: #1123
+Over: 1123-widen-endpoint-full.patch
+Takes out: mount_test [35]'s wait for a place at "/"'s FLIPC endpoint, which takes four clients -- it connects once, as before, and is refused where a child of musl_test's has the last place
+Run: --entry 14 900 -smp 1
+Expect: mount_test: \[35\] WRONG — not asked: the connect -14, the opens of /mach_servers 0 and of /hello_world 0
+
+diff --git a/uros/src/tests/mount_test/mount_test.c b/uros/src/tests/mount_test/mount_test.c
+--- a/uros/src/tests/mount_test/mount_test.c
++++ b/uros/src/tests/mount_test/mount_test.c
+@@ -1378,9 +1378,7 @@ mt_flipc_bounds_arms(mach_port_t root, i
+ 			con = flipc2_endpoint_connect_port(ep, MT715_CHANNEL,
+ 							   MT715_RING, &fwd,
+ 							   &rev);
+-			if (con != FLIPC2_ERR_MAX_CLIENTS)
+-				break;
+-			thread_switch(MACH_PORT_NULL, SWITCH_OPTION_WAIT, 10);
++			break;
+ 		}
+ 		if (full != 0)
+ 			printf("mount_test: [35] \"/\"'s FLIPC endpoint had no "

@@ -1,0 +1,19 @@
+Kind: ablation
+Issue: #1166
+Over: 1166-widen-stopped-in-a-write.patch
+Takes out: the pipe of its own that [37]'s child tells its story on -- step() writes the runner's digits and the child's letters on one, as it did: over the widen killpg() stops the child with that pipe's writers' lock, the runner waits for it as it writes that the stop was reported, and never sends the SIGCONT that would let it go
+Run: --entry 14 600 -smp 1
+Expect: musl_test: \[37\] WRONG -- .*the wait for killpg\(\)'s stop did not end in 60 s, and the child had last gone to wait to be killed
+
+diff --git a/uros/src/tests/musl_test/musl_test.c b/uros/src/tests/musl_test/musl_test.c
+--- a/uros/src/tests/musl_test/musl_test.c
++++ b/uros/src/tests/musl_test/musl_test.c
+@@ -2990,7 +2990,7 @@ static int	child_steps[2] = { -1, -1 };
+ static void
+ step(char c)
+ {
+-	(void)write(c >= 'a' ? child_steps[1] : runner_steps[1], &c, 1);
++	(void)write(runner_steps[1], &c, 1);	/* 1166-one-pipe-for-both */
+ }
+ 
+ /* What was written on `p' goes after the `n' characters of `did', and `p' is

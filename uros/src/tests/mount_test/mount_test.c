@@ -97,15 +97,15 @@
  * took the write's source and the read's cap from memory the client writes:
  * a write's data offset and length, and the forward channel's header.  [34]
  * asks that the name is gone and that "/"'s port hands the endpoint's out.
- * The rest connect on a channel of 4 KiB, the smallest: [35] writes whose
- * data lie past the reverse channel's region, its header saying 0xFFFFFFFF,
- * on a directory so that nothing is written whatever the answer; [36] a read
- * longer than the forward channel's region, its header saying the same, which
- * must answer the region's length and the bytes the Mach path reads; [37] a
- * handle with bit 32 set over this task's own fid, which must be no handle;
- * [38] a read and a write at offset 2^44, past the 4 GiB the backend takes,
- * which both paths must refuse.  Each asks after that ext_server still
- * answers.
+ * The rest connect on a channel of 4 KiB, the smallest, once the endpoint has
+ * a place for one client more: [35] writes whose data lie past the reverse
+ * channel's region, its header saying 0xFFFFFFFF, on a directory so that
+ * nothing is written whatever the answer; [36] a read longer than the forward
+ * channel's region, its header saying the same, which must answer the
+ * region's length and the bytes the Mach path reads; [37] a handle with bit 32
+ * set over this task's own fid, which must be no handle; [38] a read and a
+ * write at offset 2^44, past the 4 GiB the backend takes, which both paths
+ * must refuse.  Each asks after that ext_server still answers.
  *
  * ── What ext_server's Mach path takes from a client (#714) ──
  *
@@ -1237,6 +1237,7 @@ mt_wait_for_arm(mach_port_t root, int have_root)
 #define	MT715_DIR	"/mach_servers"	/* and this, as [31] asks */
 #define	MT715_OLD_NAME	"flipc.ext_server"	/* the name the endpoint had */
 #define	MT715_WAIT	500		/* x 10 ms: an answer's time */
+#define	MT715_PLACE	1000		/* x 10 ms: a place's, at the endpoint */
 #define	MT715_FAR	(1ULL << 44)	/* block 2^32 of 4 KiB: block 0 as an int */
 
 /*
@@ -1303,6 +1304,7 @@ mt_flipc_bounds_arms(mach_port_t root, int have_root)
 	pointer_t		mach = 0;
 	mach_msg_type_number_t	machn = 0;
 	uint32_t		region = 0;
+	unsigned int		full;
 	int			res = -1, ok, got_a, got_b, same = 0, i;
 
 	if (!have_root) {
@@ -1336,8 +1338,24 @@ mt_flipc_bounds_arms(mach_port_t root, int have_root)
 		       MACH_PORT_VALID(ep) ? "a port" : "none", kr, res);
 
 	if (kr == KERN_SUCCESS && MACH_PORT_VALID(ep)) {
-		con = flipc2_endpoint_connect_port(ep, MT715_CHANNEL,
-						   MT715_RING, &fwd, &rev);
+		/*
+		 * The endpoint takes four clients, each for as long as it
+		 * lives.  hal_server, exec_server and musl_test have three of
+		 * the places by now, and a child of musl_test's that reads a
+		 * file has the fourth until it ends: it is waited for (#1123).
+		 */
+		for (full = 0; full < MT715_PLACE; full++) {
+			con = flipc2_endpoint_connect_port(ep, MT715_CHANNEL,
+							   MT715_RING, &fwd,
+							   &rev);
+			if (con != FLIPC2_ERR_MAX_CLIENTS)
+				break;
+			thread_switch(MACH_PORT_NULL, SWITCH_OPTION_WAIT, 10);
+		}
+		if (full != 0)
+			printf("mount_test: [35] \"/\"'s FLIPC endpoint had no "
+			       "place for one more, %u times 10 ms apart, and "
+			       "then answered %d (#1123)\n", full, con);
 		(void)mach_port_deallocate(mach_task_self(), ep);
 	}
 	kr = mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE,

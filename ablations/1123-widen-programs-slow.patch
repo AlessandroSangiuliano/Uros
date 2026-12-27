@@ -1,0 +1,27 @@
+Kind: widen
+Issue: #1123
+Holds open: the time between the first line of /hello_exec and of /hello_pie and the rest of what they say, three seconds asleep -- they are late with it at one processor when others are better than they are, for most of a second, and musl_test [15] and [52] gave them one
+Premise: none -- both sleep there in every boot that runs them
+
+diff --git a/uros/src/tests/hello_exec/hello_exec.c b/uros/src/tests/hello_exec/hello_exec.c
+--- a/uros/src/tests/hello_exec/hello_exec.c
++++ b/uros/src/tests/hello_exec/hello_exec.c
+@@ -308,6 +308,7 @@ c_main(he_word_t *init_sp)
+ 
+     if (told != 'w') {
+         mach_print("hello_exec: hello from exec_server v0.4.0\n");
++        thread_switch_trap(0, HE_SWITCH_OPTION_WAIT, 3000);
+         dump_auxv(init_sp);
+     }
+ #if defined(__x86_64__)
+diff --git a/uros/src/tests/hello_pie/hello_pie.c b/uros/src/tests/hello_pie/hello_pie.c
+--- a/uros/src/tests/hello_pie/hello_pie.c
++++ b/uros/src/tests/hello_pie/hello_pie.c
+@@ -193,6 +193,7 @@ c_main(void)
+     w = write_str(w, "\n");
+     *w = '\0';
+     mach_print(buf);
++    (void)hp_trap(HP_TRAP_SWITCH, 0, HP_SWITCH_OPTION_WAIT, 3000);
+ 
+     for (i = 0; i < 4; i++) {
+         /* Read through volatile: the compiler knows what the linker wrote,
