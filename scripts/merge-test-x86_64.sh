@@ -206,6 +206,9 @@ LOST=0 UNSEEN=0 LOST_WHERE=""
 #             of ahci_probe and virtio_blk_probe by their lines (#914): a chora
 #             whose controller had no disk of a probe's says no WRONG, and
 #             "harness" would pass it
+#   net       the harness's verdict, of entry 85's net.conf, and the questions of
+#             virtio_net_probe by their lines, of both of --probe-net's cards
+#             (#978), for the same reason
 #   fbpanic   entry 75's fbpanic.conf: the console handing the framebuffer to
 #             bootfb, then fbpanic's asking for the debugger and the panic it
 #             gets, in that order -- the panic that the way down draws on a
@@ -508,6 +511,10 @@ ENTRIES="
 84 disks --probe-disks
 84 disks --probe-disks_--iommu_intel
 84 disks --probe-disks_--iommu_amd
+85 net --probe-net
+85 net --probe-net_--q35
+85 net --probe-net_--iommu_intel
+85 net --probe-net_--iommu_amd
 68 chora --testdev_--iommu_intel_--edu
 68 chora --testdev_--iommu_intel_--edu 1
 68 chora --testdev_--edu_--q35
@@ -1274,6 +1281,24 @@ disks_answered() {	# log
 		grep -aqE "${v}3 of 3 questions of its disks passed" "$1"
 }
 
+# #978: virtio_net_probe's questions, each by the line of one that passed, of both
+# cards: the one that goes by physical addresses and the one that goes by the
+# platform's.  And the kernel's word of its DMA, by whether the boot said that it
+# isolates devices.
+net_answered() {	# log
+	local p='virtio_net_probe@[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]: ' kept='nothing confines it, to refuse any' a
+	! grep -aq 'UrMach x86-64: dma isolation IS ON' "$1" || kept='the kernel refused none of it'
+	for a in physical "the platform's"; do
+		grep -aqE "${p}agreed on 0x[0-9a-f]+, .* and to go by $a addresses; its link is up, and queues of [0-9]+ and [0-9]+ entries ring by a message \(#978\)" "$1" || return 1
+	done
+	[ "$(grep -acE "${p}asked who has 10\.0\.2\.2 \(0x0\): [0-9a-f:]{17}, heard by its interrupt after [0-9]+ ms \(#978\)" "$1")" = 2 ] &&
+		[ "$(grep -acE "${p}asked who has 10\.0\.2\.77, whom nobody is \(0x0\): silence for 300 ms \(#978\)" "$1")" = 2 ] &&
+		[ "$(grep -acE "${p}8 threads asked 512 times, .*: 0x0, and 512 answers in [0-9]+ ms; [0-9]+ frames came, 0 of them amiss, and 0 sends waited out their time \(#978\)" "$1")" = 2 ] &&
+		[ "$(grep -acE "${p}its DMA, buffers at 0x[0-9a-f]+ and on: $kept \(#978\)" "$1")" = 2 ] &&
+		[ "$(grep -acE "${p}the controller opened [0-9]+ times, .*; 0 were kept \(#914\)" "$1")" = 2 ] &&
+		[ "$(grep -acE "${p}6 of 6 questions of the card passed" "$1")" = 2 ]
+}
+
 # #914: edu_probe's commands that are slept for: one whose interrupt was held
 # back, the device asked about it once and not in a loop; one that never ends,
 # over by the clock; and many at a time, each told of its own and in time.
@@ -1341,6 +1366,8 @@ judge() {	# entry verdict log-of-the-harness full-log accelerator -smp
 	# And what it asks for is given back on every way out of opening it.
 	disks)	harness_ended "$h" && disks_answered "$f" &&
 		NOTE="ahci_probe and virtio_blk_probe: every question of their disks passed" ;;
+	net)	harness_ended "$h" && net_answered "$f" &&
+		NOTE="virtio_net_probe: every question of both cards passed" ;;
 	bootfb) harness_ended "$h" &&
 		grep -aq 'bootfb_test: 1 of 1 arms passed' "$f" &&
 		grep -aq 'display_test: 10 of 10 arms passed' "$f" &&
