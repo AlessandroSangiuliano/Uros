@@ -246,14 +246,15 @@ set_target_properties(bootfb_module PROPERTIES
 # ahci_probe: a module of the class `block', for an AHCI controller (#914)
 # ===========================================================================
 #
-# What it asks is disk_probe/, which virtio_blk_probe asks as well.  What drives
+# What it asks is disk_probe/, which virtio_blk_probe asks as well, and probe/, which
+# every probe of a driver asks.  What drives
 # the controller is ahci/, which the module that serves disks will be made of too
 # (#966); the registers' names are block_device_server's, for as long
 # as it is there.  Built into modules/block beside that server's own modules,
 # which declare nothing and are started by no HAL.
 
 add_library(ahci_probe_module SHARED ahci_probe/ahci_probe.c ahci/ahci_ports.c
-  disk_probe/disk_probe.c)
+  disk_probe/disk_probe.c probe/gives_back.c)
 
 add_dependencies(ahci_probe_module mig_mach_public_headers)
 
@@ -266,6 +267,7 @@ target_compile_definitions(ahci_probe_module PRIVATE MACH_IPC_COMPAT=0)
 target_include_directories(ahci_probe_module PRIVATE ${CHORA_INCLUDE_DIRS}
   ${CMAKE_CURRENT_SOURCE_DIR}/ahci
   ${CMAKE_CURRENT_SOURCE_DIR}/disk_probe
+  ${CMAKE_CURRENT_SOURCE_DIR}/probe
   ${CMAKE_SOURCE_DIR}/src/servers/block_device_server/ahci)
 
 set_target_properties(ahci_probe_module PROPERTIES
@@ -283,7 +285,8 @@ set_target_properties(ahci_probe_module PROPERTIES
 # and the disk over it.
 
 add_library(virtio_blk_probe_module SHARED virtio_blk_probe/virtio_blk_probe.c
-  virtio/virtio_blk.c virtio/virtio_pci.c disk_probe/disk_probe.c)
+  virtio/virtio_blk.c virtio/virtio_pci.c disk_probe/disk_probe.c
+  probe/gives_back.c)
 
 add_dependencies(virtio_blk_probe_module mig_mach_public_headers)
 
@@ -295,7 +298,8 @@ target_compile_definitions(virtio_blk_probe_module PRIVATE MACH_IPC_COMPAT=0)
 
 target_include_directories(virtio_blk_probe_module PRIVATE ${CHORA_INCLUDE_DIRS}
   ${CMAKE_CURRENT_SOURCE_DIR}/virtio
-  ${CMAKE_CURRENT_SOURCE_DIR}/disk_probe)
+  ${CMAKE_CURRENT_SOURCE_DIR}/disk_probe
+  ${CMAKE_CURRENT_SOURCE_DIR}/probe)
 
 set_target_properties(virtio_blk_probe_module PROPERTIES
   OUTPUT_NAME "virtio_blk_probe"
@@ -303,6 +307,35 @@ set_target_properties(virtio_blk_probe_module PROPERTIES
   SUFFIX ".so"
   LINK_FLAGS "-shared ${UROS_ARCH_FLAGS_STR} -nostdlib -Wl,--build-id=none -Wl,--unresolved-symbols=ignore-all -Wl,--hash-style=sysv"
   LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/export/${EXPORT_PLATFORM}/${UROS_TARGET_ARCH}/user/modules/block")
+
+# ===========================================================================
+# virtio_net_probe: a module of the class `net', for a virtio network card (#978)
+# ===========================================================================
+#
+# As virtio_blk_probe is made, of virtio/: the transport, and the card over it, which
+# the module that serves the network will be made of too (#479).
+
+add_library(virtio_net_probe_module SHARED virtio_net_probe/virtio_net_probe.c
+  virtio/virtio_net.c virtio/virtio_pci.c probe/gives_back.c)
+
+add_dependencies(virtio_net_probe_module mig_mach_public_headers)
+
+target_compile_options(virtio_net_probe_module PRIVATE
+  -std=gnu11 ${UROS_ARCH_FLAGS} -fno-builtin -fPIC -fno-stack-protector
+  -Wall -Wextra -include stdint.h)
+
+target_compile_definitions(virtio_net_probe_module PRIVATE MACH_IPC_COMPAT=0)
+
+target_include_directories(virtio_net_probe_module PRIVATE ${CHORA_INCLUDE_DIRS}
+  ${CMAKE_CURRENT_SOURCE_DIR}/virtio
+  ${CMAKE_CURRENT_SOURCE_DIR}/probe)
+
+set_target_properties(virtio_net_probe_module PROPERTIES
+  OUTPUT_NAME "virtio_net_probe"
+  PREFIX ""
+  SUFFIX ".so"
+  LINK_FLAGS "-shared ${UROS_ARCH_FLAGS_STR} -nostdlib -Wl,--build-id=none -Wl,--unresolved-symbols=ignore-all -Wl,--hash-style=sysv"
+  LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/export/${EXPORT_PLATFORM}/${UROS_TARGET_ARCH}/user/modules/net")
 
 # #964: edu_probe again, named edu_next: the module chora_test hands the HAL to
 # update edu's driver with.  It goes to user/updates, which make-disk-x86_64.sh
