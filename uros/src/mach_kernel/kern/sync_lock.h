@@ -57,7 +57,8 @@ typedef struct ulock *ulock_t;
 typedef struct lock_set {
 	queue_chain_t	task_link;   /* chain of lock sets owned by a task  */
 	decl_mutex_data(,lock)	     /* lock set lock			    */
-	task_t		owner;	     /* task that owns the lock set	    */
+	task_t		owner;	     /* task that owns the lock set, under
+				      * its lock; null once destroyed (#1210) */
 	ipc_port_t	port;	     /* lock set port			    */
 	int		ref_count;   /* reference count			    */
 
@@ -112,6 +113,8 @@ extern	kern_return_t	lock_set_create	     	(task_t task,
 
 extern	kern_return_t	lock_set_destroy     	(task_t task,
 						 lock_set_t lock_set);
+
+extern	void		lock_set_destroy_all	(task_t task);	/* #1210 */
 
 extern	kern_return_t	lock_acquire   	     	(lock_set_t lock_set,
 						 int lock_id);

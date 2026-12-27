@@ -51,15 +51,22 @@ convert_port_to_semaphore (ipc_port_t port)
 	return (semaphore);
 }
 
+/*
+ *	#1210: the answer of semaphore_create(), which made the send right and
+ *	took the reference that this uses up.  The right was made here, of a
+ *	semaphore that the end of its task could have destroyed by then, and
+ *	freed; now it is one to a dead port, as if the task had ended a moment
+ *	later.  convert_lock_set_to_port() is the same.
+ */
 ipc_port_t
 convert_semaphore_to_port (semaphore_t semaphore)
 {
-	ipc_port_t port;
+	ipc_port_t port = IP_NULL;
 
-	if (semaphore != SEMAPHORE_NULL)
-		port = ipc_port_make_send(semaphore->port);
-	else
-		port = IP_NULL;
+	if (semaphore != SEMAPHORE_NULL) {
+		port = semaphore->port;
+		semaphore_dereference(semaphore);
+	}
 
 	return (port);
 }
@@ -84,12 +91,12 @@ convert_port_to_lock_set (ipc_port_t port)
 ipc_port_t
 convert_lock_set_to_port (lock_set_t lock_set)
 {
-	ipc_port_t port;
+	ipc_port_t port = IP_NULL;
 
-	if (lock_set != LOCK_SET_NULL)
-		port = ipc_port_make_send(lock_set->port);
-	else
-		port = IP_NULL;
+	if (lock_set != LOCK_SET_NULL) {
+		port = lock_set->port;
+		lock_set_dereference(lock_set);
+	}
 
 	return (port);
 }

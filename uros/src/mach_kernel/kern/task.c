@@ -2754,26 +2754,17 @@ task_set_ras_pc(
 void
 task_synchronizer_destroy_all(task_t task)
 {
-	semaphore_t	semaphore;
-	lock_set_t	lock_set;
-
 	/*
 	 *  Destroy owned semaphores
 	 */
 
-	while (!queue_empty(&task->semaphore_list)) {
-		semaphore = (semaphore_t) queue_first(&task->semaphore_list);
-		(void) semaphore_destroy(task, semaphore);
-	}
+	semaphore_destroy_all(task);
 
 	/*
 	 *  Destroy owned lock sets
 	 */
 
-	while (!queue_empty(&task->lock_set_list)) {
-		lock_set = (lock_set_t) queue_first(&task->lock_set_list);
-		(void) lock_set_destroy(task, lock_set);
-	}
+	lock_set_destroy_all(task);
 }
 
 

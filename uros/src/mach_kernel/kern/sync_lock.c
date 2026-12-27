@@ -74,30 +74,35 @@
 
 /*
  *	Lock set ownership MACROS
+ *
+ *	#1210: with the task locked.  A lock set goes off the task's list once,
+ *	and who has taken it off is who ends it, as a semaphore
+ *	(semaphore_disown(), sync_sema.c).
  */
 
 #define lock_set_ownership_set(ls, t)				\
 	MACRO_BEGIN						\
-	task_lock((t));						\
 	enqueue_head(&(t)->lock_set_list, (queue_entry_t) (ls));\
 	(t)->lock_sets_owned++;					\
-	task_unlock((t));					\
-	(ls)->owner = (t);					\
 	MACRO_END
 
 #define lock_set_ownership_clear(ls, t)				\
 	MACRO_BEGIN						\
-	task_lock((t));						\
 	remqueue(&(t)->lock_set_list, (queue_entry_t) (ls));	\
 	(t)->lock_sets_owned--;					\
-	task_unlock((t));					\
+	(ls)->owner = TASK_NULL;				\
 	MACRO_END
+
+static void	lock_set_end		(lock_set_t lock_set);
 
 /*
  *	ROUTINE:	lock_set_create		[exported]
  *
  *	Creates a lock set.
  *	The port representing the lock set is returned as a parameter.
+ *
+ *	#1210: the task owns it, and has to be active: KERN_TERMINATED when
+ *	it has ended.
  */      
 kern_return_t
 lock_set_create (
@@ -161,9 +166,28 @@ lock_set_create (
 		queue_init(&ulock->blocked_threads);
 	}
 
-	lock_set_ownership_set(lock_set, task);
+	/*
+	 *  #1210: what the answer uses up, the lock set whole before it is on
+	 *  the list, and the list of a task that is active: as a semaphore's
+	 *  (semaphore_create(), sync_sema.c).
+	 */
 
+	lock_set_reference(lock_set);
+	(void) ipc_port_make_send(lock_set->port);
+
+	lock_set->owner = task;
 	lock_set->active = TRUE;
+
+	task_lock(task);
+	if (!task->active) {
+		task_unlock(task);
+		ipc_port_release_send(convert_lock_set_to_port(lock_set));
+		lock_set_end(lock_set);
+		return KERN_TERMINATED;
+	}
+	lock_set_ownership_set(lock_set, task);
+	task_unlock(task);
+
 	*new_lock_set = lock_set;
 
 	return KERN_SUCCESS;
@@ -183,8 +207,7 @@ lock_set_create (
 kern_return_t
 lock_set_destroy (task_t task, lock_set_t lock_set)
 {
-	thread_t	thread;
-	ulock_t		ulock;
+	task_t	owner;
 
 
 	/*
@@ -199,15 +222,56 @@ lock_set_destroy (task_t task, lock_set_t lock_set)
 	if (task == TASK_NULL || lock_set == LOCK_SET_NULL)
 		return KERN_INVALID_ARGUMENT;
 
-	if (lock_set->owner != task)
-		return KERN_INVALID_RIGHT;
+	task_lock(task);
+	owner = lock_set->owner;
+	if (owner == task)
+		lock_set_ownership_clear(lock_set, task);
+	task_unlock(task);
 
+	if (owner != task)
+		return owner == TASK_NULL ? KERN_LOCK_SET_DESTROYED
+					  : KERN_INVALID_RIGHT;
+
+	lock_set_end(lock_set);
+
+	return KERN_SUCCESS;
+}
+
+/*
+ *	ROUTINE:	lock_set_destroy_all	(#1210)
+ *
+ *	Destroys the lock sets of a task that has ended.
+ */
+void
+lock_set_destroy_all (task_t task)
+{
+	lock_set_t	lock_set;
+
+	task_lock(task);
+	while (!queue_empty(&task->lock_set_list)) {
+		lock_set = (lock_set_t) queue_first(&task->lock_set_list);
+		lock_set_ownership_clear(lock_set, task);
+		task_unlock(task);
+
+		lock_set_end(lock_set);
+
+		task_lock(task);
+	}
+	task_unlock(task);
+}
+
+/*
+ *	ROUTINE:	lock_set_end
+ *
+ *	The end of a lock set that no task's list has, by who took it off.
+ */
+static void
+lock_set_end (lock_set_t lock_set)
+{
+	thread_t	thread;
+	ulock_t		ulock;
 
 	lock_set_lock(lock_set);
-	if (!lock_set->active) {
-		lock_set_unlock(lock_set);
-		return KERN_LOCK_SET_DESTROYED;
-	}
 
 	/*
 	 *  Deactivate lock set
@@ -274,7 +338,6 @@ lock_set_destroy (task_t task, lock_set_t lock_set)
 	}
 
 	lock_set_unlock(lock_set);
-	lock_set_ownership_clear(lock_set, task);
 
 	/*
 	 *  Deallocate	
@@ -285,8 +348,6 @@ lock_set_destroy (task_t task, lock_set_t lock_set)
 
 	ipc_port_dealloc_kernel(lock_set->port);
 	lock_set_dereference(lock_set);
-
-	return KERN_SUCCESS;
 }
 
 kern_return_t
