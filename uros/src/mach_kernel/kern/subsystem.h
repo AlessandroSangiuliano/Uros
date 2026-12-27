@@ -41,13 +41,10 @@
 #define subsystem_lock(subsys)		simple_lock(&(subsys)->lock)
 #define subsystem_unlock(subsys)	simple_unlock(&(subsys)->lock)
 /*
- *	⚠️ Lock order is subsystem_lock() before ip_lock(), and it is not a
- *	preference: subsystem_deallocate() holds the subsystem across
- *	ipc_subsystem_disable(), which locks the port.  Anyone who already
- *	holds a port lock and wants the subsystem is going the wrong way and
- *	must use the try-and-retry form -- see ref_subsystem_port_locked().
+ *	⚠️ Nothing is locked with subsystem_lock() taken: it is a simple lock,
+ *	and a port's and a task's are ones to sleep on (#1212).  It comes after
+ *	either of them.
  */
-#define subsystem_lock_try(subsys)	simple_lock_try(&(subsys)->lock)
 
 /*
  *	A subsystem describes a set of server routines, those that OSF's

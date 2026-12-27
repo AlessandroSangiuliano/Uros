@@ -696,22 +696,14 @@ port_name_to_subsystem(
 	mach_port_t	name)
 {
 	register ipc_port_t port;
-	subsystem_t subsys;		/* not `register': its address is taken */
-	boolean_t r;
 
-	r = FALSE;
-	subsys = SUBSYSTEM_NULL;
-	while (!r) {
-		fast_send_right_lookup(name, port, goto abort);
-		/* port is locked */
+	fast_send_right_lookup(name, port, goto abort);
+	/* port is locked */
 
-		r = ref_subsystem_port_locked(port, &subsys);
-		/* port unlocked */
-	}
-
-	return subsys;
+	return ref_subsystem_port_locked(port);		/* and unlocked */
 
 abort: {
+	subsystem_t subsys = SUBSYSTEM_NULL;
 	ipc_port_t kern_port;
 	kern_return_t kr;
 
