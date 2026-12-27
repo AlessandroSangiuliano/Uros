@@ -1,0 +1,63 @@
+Kind: widen
+Issue: #1210
+Holds open: the time between a DMA buffer being found by its address and its being mapped into a task, until another thread of its owner has freed it; and that between a buffer being recorded by the call that allocates it and its being mapped, until it has gone and another is at its address -- for a task of the name "freed as it is mapped", which dma_reclaim_test [21] and [22] give the one that they map into
+Run: --entry 14 600 -smp 4
+Premise: device: \[widen\] a DMA buffer that has gone is about to be mapped
+Premise: device: \[widen\] another DMA buffer is at the address of one that is about to be mapped
+
+diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
+--- a/uros/src/mach_kernel/device/device_master.c
++++ b/uros/src/mach_kernel/device/device_master.c
+@@ -3560,6 +3560,27 @@ ds_master_device_dma_alloc_sg(
+ 		return kr;
+ 	}
+ 
++	/* 1210-widen-a-buffer-mapped-late: until another buffer is at this
++	 * one's address, which has gone then, or for 300 naps. */
++	if (strcmp(task->name, "freed as it is mapped") == 0) {
++		int	naps, other = 0;
++
++		for (naps = 0; !other && naps < 300; naps++) {
++			assert_wait((event_t) 0, FALSE);
++			thread_set_timeout(hz / 100);
++			thread_block();
++			mutex_lock(&device_table_lock);
++			for (i = 0; i < DEVICE_MAX_DMA_REGIONS; i++)
++				other |= dma_region[i].kva == kva
++					 && dma_region[i].id != region_id;
++			mutex_unlock(&device_table_lock);
++		}
++		if (other)
++			printf("device: [widen] another DMA buffer is at the "
++			       "address of one that is about to be mapped, "
++			       "after %d naps\n", naps);
++	}
++
+ 	/*
+ 	 * ⚠️ After the region exists, so the helper has something to record
+ 	 * into, and before the grant below rewrites the list into IOVAs -- the
+@@ -3911,6 +3932,24 @@ ds_master_device_dma_map_user(
+ 	 * anything (#538).
+ 	 */
+ 
++	/* 1210-widen-a-buffer-mapped-late: until the region has gone, or for
++	 * 300 naps. */
++	if (strcmp(task->name, "freed as it is mapped") == 0) {
++		int	naps, there = 1;
++
++		for (naps = 0; there && naps < 300; naps++) {
++			assert_wait((event_t) 0, FALSE);
++			thread_set_timeout(hz / 100);
++			thread_block();
++			mutex_lock(&device_table_lock);
++			there = dma_region_there_locked(id);
++			mutex_unlock(&device_table_lock);
++		}
++		if (!there)
++			printf("device: [widen] a DMA buffer that has gone is "
++			       "about to be mapped, after %d naps\n", naps);
++	}
++
+ 	/*
+ 	 * ⚠️ ONE SLOT, SO ONE MAPPING, AND THE WHOLE REGION.  Both are checked
+ 	 * rather than assumed: a second mapping would overwrite the first and

@@ -1,0 +1,116 @@
+Kind: widen
+Issue: #1210
+Holds open: the time between a semaphore, a lock set or a subsystem being made for a task and its place on the task's list, until the task has ended and the semaphores and lock sets on its lists have been destroyed -- for tasks of the name "ended as it asks", which act_test [75] ends from one thread as it makes them from another
+Run: --entry 14 600 -smp 4
+Premise: sync: \[widen\] a semaphore for a task that has ended goes on
+Premise: sync: \[widen\] a lock set for a task that has ended goes on
+Premise: sync: \[widen\] a subsystem for a task that has ended goes on
+
+diff --git a/uros/src/mach_kernel/kern/subsystem.c b/uros/src/mach_kernel/kern/subsystem.c
+index 78aebbb08..830b2a46a 100644
+--- a/uros/src/mach_kernel/kern/subsystem.c
++++ b/uros/src/mach_kernel/kern/subsystem.c
+@@ -172,6 +172,11 @@ mach_subsystem_create(
+ 	new_subsystem->user.subsystem = new_subsystem;
+ 
+ 	ipc_subsystem_init(new_subsystem);
++	{
++		extern void w1210_sync_hold(task_t, const char *);
++
++		w1210_sync_hold(parent_task, "a subsystem");
++	}
+ 
+ 	task_lock(parent_task);
+ 	if (parent_task->active) {
+diff --git a/uros/src/mach_kernel/kern/sync_lock.c b/uros/src/mach_kernel/kern/sync_lock.c
+index 7318d5596..91cc5477a 100644
+--- a/uros/src/mach_kernel/kern/sync_lock.c
++++ b/uros/src/mach_kernel/kern/sync_lock.c
+@@ -177,6 +177,11 @@ lock_set_create (
+ 
+ 	lock_set->owner = task;
+ 	lock_set->active = TRUE;
++	{
++		extern void w1210_sync_hold(task_t, const char *);
++
++		w1210_sync_hold(task, "a lock set");
++	}
+ 
+ 	task_lock(task);
+ 	if (!task->active) {
+diff --git a/uros/src/mach_kernel/kern/sync_sema.c b/uros/src/mach_kernel/kern/sync_sema.c
+index 33ccdafba..239c252d2 100644
+--- a/uros/src/mach_kernel/kern/sync_sema.c
++++ b/uros/src/mach_kernel/kern/sync_sema.c
+@@ -38,6 +38,31 @@
+ #include <kern/etap_macros.h>
+ #include <kern/misc_protos.h>
+ #include <kern/sync_sema.h>
++#include <kern/sched_prim.h>
++#include <string.h>
++
++/*
++ * 1210-widen-a-semaphore-made-as-its-task-ends: what is made for a task of the
++ * name that act_test [75] gives waits here, on no list yet and with no lock
++ * held, until the end of the task has destroyed what was on its lists, which it
++ * says in the task, or for 300 naps.
++ */
++void
++w1210_sync_hold(task_t task, const char *what)
++{
++	int	naps;
++
++	if (strcmp(task->name, "ended as it asks") != 0)
++		return;
++	for (naps = 0; naps < 300 && !task->w1210_destroyed; naps++) {
++		assert_wait((event_t) 0, FALSE);
++		thread_set_timeout(hz / 100);
++		thread_block();
++	}
++	if (task->w1210_destroyed)
++		printf("sync: [widen] %s for a task that has ended goes on "
++		       "after %d naps\n", what, naps);
++}
+ #include <kern/sync_policy.h>
+ #include <kern/spl.h>
+ #include <kern/ipc_kobject.h>
+@@ -140,6 +165,7 @@ semaphore_create (
+ 
+ 	s->owner = task;
+ 	s->active = TRUE;
++	w1210_sync_hold(task, "a semaphore");
+ 
+ 	/*
+ 	 *  Associate the new semaphore with the task by adding
+diff --git a/uros/src/mach_kernel/kern/task.c b/uros/src/mach_kernel/kern/task.c
+index b52fe8878..c3a402a6b 100644
+--- a/uros/src/mach_kernel/kern/task.c
++++ b/uros/src/mach_kernel/kern/task.c
+@@ -858,6 +858,7 @@ task_create_local(
+ 	bzero(new_task->name, sizeof new_task->name);
+ #if	MACH_ASSERT
+ 	new_task->devices_back = FALSE;		/* #1210 */
++	new_task->w1210_destroyed = FALSE;
+ #endif	/* MACH_ASSERT */
+ 
+ 	new_task->res_thread_count = 0;	/* used unconditionally */
+@@ -1326,6 +1327,7 @@ task_end_locked(
+ 	 *	Destroy all synchronizers owned by the task.
+ 	 */
+ 	task_synchronizer_destroy_all(task);
++	task->w1210_destroyed = TRUE;
+ 
+ 	/*
+ 	 *	Shut down IPC.
+diff --git a/uros/src/mach_kernel/kern/task.h b/uros/src/mach_kernel/kern/task.h
+index d2b2e513c..7e17dd626 100644
+--- a/uros/src/mach_kernel/kern/task.h
++++ b/uros/src/mach_kernel/kern/task.h
+@@ -324,6 +324,7 @@ typedef struct task {
+ #if	MACH_ASSERT
+ 	boolean_t	devices_back;	/* #1210: it has ended, and what it held
+ 					 * in device/device_master.c is back */
++	boolean_t volatile w1210_destroyed;	/* and its semaphores are */
+ #endif	/* MACH_ASSERT */
+ 	MACHINE_TASK
+ } Task;

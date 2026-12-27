@@ -1,0 +1,23 @@
+Kind: ablation
+Issue: #1210
+Over: 1210-widen-a-semaphore-made-as-its-task-ends.patch
+Takes out: a lock set being refused to a task that has ended -- it goes on the list of a task that nobody looks at again and works for good, as it was
+Run: --entry 14 600 -smp 4
+Expect: act_test: \[75\] a lock set made for a task as it ended works still, with the task gone . WRONG
+
+diff --git a/uros/src/mach_kernel/kern/sync_lock.c b/uros/src/mach_kernel/kern/sync_lock.c
+--- a/uros/src/mach_kernel/kern/sync_lock.c
++++ b/uros/src/mach_kernel/kern/sync_lock.c
+@@ -184,12 +184,6 @@ lock_set_create (
+ 	}
+ 
+ 	task_lock(task);
+-	if (!task->active) {
+-		task_unlock(task);
+-		ipc_port_release_send(convert_lock_set_to_port(lock_set));
+-		lock_set_end(lock_set);
+-		return KERN_TERMINATED;
+-	}
+ 	lock_set_ownership_set(lock_set, task);
+ 	task_unlock(task);
+ 
