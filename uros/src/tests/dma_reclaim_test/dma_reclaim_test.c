@@ -1641,6 +1641,128 @@ buffers_freed_as_they_are_mapped(void)
 	arm(21, "a buffer freed as it is mapped is mapped nowhere", ok);
 }
 
+/*
+ * ── [22] A buffer at the address of one that has gone (#1210) ────────
+ *
+ * A call that allocates a buffer records it before it maps it, and undoes the
+ * record where the mapping is refused.  In between the buffer can go by another
+ * hand: its owner's task ends, or a thread of its owner frees it, by an address
+ * that is not hard to guess.  And the address is given out again, so that what
+ * is there when the call undoes its own can be another's.
+ *
+ * 🔴 The undoing went by the address, and took whatever was there.
+ *
+ * So a second thread allocates a buffer.  This one frees it by the address that
+ * the last one of its size had, and allocates another, which is kept.  Whatever
+ * the call has answered, the one that was kept is there at the end, to be freed
+ * once.
+ *
+ * ⚠️ In most boots the call has mapped its buffer before the free, and undoes
+ * nothing: 1210-widen-a-buffer-mapped-late holds it, for [21]'s task.
+ */
+struct allocating {
+	mach_port_t	task;		/* that it maps the buffer into */
+	volatile int	over;
+	kern_return_t	kr;
+	vm_address_t	kva;
+};
+
+static void *
+allocating_thread(void *arg)
+{
+	struct allocating	*a = arg;
+	vm_address_t		uva = 0, *list = NULL;
+	mach_msg_type_number_t	cnt = 0;
+	uint64_t		id = 0;
+
+	a->kr = device_dma_alloc_sg(device_port, DEVICE_DMA_NO_BDF,
+				    REGION_BYTES / 4096, a->task, &a->kva, &uva,
+				    &list, &cnt, &id);
+	if (list != NULL)
+		(void) vm_deallocate(mach_task_self(), (vm_address_t)list,
+				     cnt * sizeof(*list));
+	a->over = 1;
+	return NULL;
+}
+
+/* One call.  Zero when the buffer that was kept had gone, and that is said. */
+static int
+undone_beside_another(mach_port_t task, unsigned *beside)
+{
+	struct allocating	a = { task, 0, KERN_FAILURE, 0 };
+	vm_address_t		at = 0, kept = 0, dma = 0;
+	uint64_t		id = 0;
+	kern_return_t		kr;
+	pthread_t		th;
+
+	/* The table is full of the others' (#535): nothing asked. */
+	if (device_dma_alloc(device_port, DEVICE_DMA_NO_BDF, REGION_BYTES, &at,
+			     &dma, &id) != KERN_SUCCESS)
+		return 1;
+	(void) device_dma_free(device_port, DEVICE_DMA_NO_BDF, at,
+			       REGION_BYTES);
+	if (pthread_create(&th, NULL, allocating_thread, &a) != 0) {
+		printf("dma_reclaim: [22] no thread to allocate a buffer with "
+		       "— WRONG\n");
+		return 0;
+	}
+	do {
+		(void) thread_switch(MACH_PORT_NULL, SWITCH_OPTION_NONE, 0);
+		kr = device_dma_free(device_port, DEVICE_DMA_NO_BDF, at,
+				     REGION_BYTES);
+	} while (kr != KERN_SUCCESS && !a.over);
+	if (kr == KERN_SUCCESS
+	    && device_dma_alloc(device_port, DEVICE_DMA_NO_BDF, REGION_BYTES,
+				&kept, &dma, &id) != KERN_SUCCESS)
+		kept = 0;
+	(void) pthread_join(th, NULL);
+
+	if (kr != KERN_SUCCESS && a.kr == KERN_SUCCESS)	/* it was elsewhere */
+		(void) device_dma_free(device_port, DEVICE_DMA_NO_BDF, a.kva,
+				       REGION_BYTES);
+	if (kr != KERN_SUCCESS || kept == 0)
+		return 1;
+	*beside += kept == at && a.kr != KERN_SUCCESS;
+	kr = device_dma_free(device_port, DEVICE_DMA_NO_BDF, kept,
+			     REGION_BYTES);
+	if (kr == KERN_SUCCESS)
+		return 1;
+	printf("dma_reclaim: [22] a buffer at the address of one that had gone "
+	       "was not there to be freed (kr=%d) after the call that had made "
+	       "that one (kr=%d) — WRONG (#1210)\n", (int)kr, (int)a.kr);
+	return 0;
+}
+
+static void
+undone_beside_others(void)
+{
+	mach_port_t	task = MACH_PORT_NULL;
+	unsigned	beside = 0;
+	kern_return_t	kr;
+	int		round, ok = 1;
+
+	kr = task_create(mach_task_self(), NULL, 0, FALSE, &task);
+	if (kr == KERN_SUCCESS)
+		kr = urmach_task_set_name(task, (char *)FREEING_NAME,
+					  sizeof(FREEING_NAME));
+	if (kr != KERN_SUCCESS) {
+		printf("dma_reclaim: [22] no task to map a buffer into (kr=%d) "
+		       "— WRONG\n", (int)kr);
+		ok = 0;
+	}
+	for (round = 0; ok && round < FREEING_ROUNDS; round++)
+		ok = undone_beside_another(task, &beside);
+	if (task != MACH_PORT_NULL) {
+		(void) task_terminate(task);
+		(void) mach_port_deallocate(mach_task_self(), task);
+	}
+	printf("dma_reclaim:     %d calls were allocating a buffer as it was "
+	       "freed: %u undid theirs with another at its address (#1210)\n",
+	       round, beside);
+	arm(22, "a call that undoes its buffer leaves the one at its address",
+	    ok);
+}
+
 static void
 while_a_claim_ends(void)
 {
@@ -2376,6 +2498,7 @@ main(int argc, char **argv)
 	its_own_slots_are_its_own();			/* #610: [19] */
 	mapped_into_tasks_that_end();			/* #1210: [20] */
 	buffers_freed_as_they_are_mapped();		/* #1210: [21] */
+	undone_beside_others();				/* #1210: [22] */
 
 	judge_six_and_eight();
 
