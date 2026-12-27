@@ -1,5 +1,6 @@
 Kind: ablation
 Issue: #1201
+Over: 1201-widen-image-asks-late.patch
 Takes out: a SIGCHLD for a parent that takes no signals yet -- proc_server sends one only to a process that has a port, as it did: musl_test's [78] must find it lost
 Run: --entry 14 600 -smp 4
 Expect: musl_test: \[78\] WRONG -- .*it is LOST
@@ -7,14 +8,14 @@ Expect: musl_test: \[78\] WRONG -- .*it is LOST
 diff --git a/uros/src/servers/proc_server/proc_main.c b/uros/src/servers/proc_server/proc_main.c
 --- a/uros/src/servers/proc_server/proc_main.c
 +++ b/uros/src/servers/proc_server/proc_main.c
-@@ -2704,8 +2704,16 @@ process_ended(proc_pid_t ended)
+@@ -2708,8 +2708,16 @@ process_ended(proc_pid_t ended)
  
      /* Its parent's SIGCHLD, as any signal: one that blocks it has it
       * pending, in its execve() too, when it has no port (#1201). */
 -    if (ppid != PROC_PID_NONE)
 -        (void)signal_process(ppid, PROC_SIGCHLD, pid);
-+    if (ppid != PROC_PID_NONE) {        /* 1201-no-child-signal-early */
-+        int served;
++    if (ppid != PROC_PID_NONE) {
++        int served;                     /* 1201-no-child-signal-early */
 +
 +        pthread_mutex_lock(&pid_lock);
 +        e = find_by_pid_locked(ppid);

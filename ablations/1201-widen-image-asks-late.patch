@@ -1,0 +1,60 @@
+Kind: widen
+Issue: #1201
+Holds open: the time between the start of a program that was exec'd or spawned with SIGCHLD blocked and its asking for its signals, until one is pending for it or for 200 naps -- musl_test [78]'s child ends as the old image does, and the new one may have asked by then
+Run: --entry 14 600 -smp 4
+Premise: signals: \[widen\] a program that blocks SIGCHLD asks for its signals after [0-9]+ naps: one is pending
+
+diff --git a/uros/src/lib/libposix-uros/signals.c b/uros/src/lib/libposix-uros/signals.c
+--- a/uros/src/lib/libposix-uros/signals.c
++++ b/uros/src/lib/libposix-uros/signals.c
+@@ -52,6 +52,7 @@
+ #include <stddef.h>
+ #include <stdint.h>
+ #include <string.h>
++#include <stdio.h>      /* 1201-widen-image-asks-late */
+ #include <sys/syscall.h>
+ 
+ #include <mach.h>
+@@ -493,6 +494,33 @@ spawn_handler_thread(void)
+ /* Init                                                               */
+ /* ------------------------------------------------------------------ */
+ 
++/*
++ * 1201-widen-image-asks-late: a new image that starts with SIGCHLD blocked asks
++ * for its signals once one is pending for it, or after 200 naps.
++ */
++static void
++w_asks_late(void)
++{
++    sigset_t      now;
++    proc_sigset_t pending = 0;
++    proc_pid_t    child = 0;
++    int           none = 0, rc = 0, naps;
++
++    if (pthread_sigmask(SIG_BLOCK, NULL, &now) != 0 ||
++        !sigismember(&now, SIGCHLD))
++        return;
++    for (naps = 0; naps < 200; naps++) {
++        (void)proc_take_signal(__uros_proc_port, __uros_my_pid, 0, 0, 0,
++                               MACH_PORT_NULL, &none, &child, &pending, &rc);
++        if (pending & PROC_SIGBIT(PROC_SIGCHLD))
++            break;
++        (void)syscall_thread_switch(MACH_PORT_NULL, SWITCH_OPTION_WAIT, 10);
++    }
++    printf("signals: [widen] a program that blocks SIGCHLD asks for its signals "
++           "after %d naps: %s (#1201)\n", naps,
++           naps < 200 ? "one is pending" : "none came");
++}
++
+ /*
+  * From here on this program takes its own signals: proc_server has a send-once
+  * right for its port, and there is a thread that receives on it.  What waited
+@@ -613,6 +641,8 @@ __uros_signals_init(void)
+      * each signal has its default action, and none waits for a thread that is
+      * not there.
+      */
++    if (!is_post_fork)
++        w_asks_late();                  /* 1201-widen-image-asks-late */
+     if (take_signals_here() != 0)
+         (void)proc_set_signal_port(__uros_proc_port, __uros_my_pid,
+                                    MACH_PORT_NULL, &rc);
