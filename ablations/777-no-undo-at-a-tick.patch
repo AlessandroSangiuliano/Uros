@@ -2,7 +2,7 @@ Kind: ablation
 Issue: #777
 Takes out: the tick's look at a hand-off still pending -- a send alone with MACH_SEND_HANDOFF and then only user code holds the woken thread on the sender's processor, for as long as the sender outranks it, with no call to undo it
 Run: --entry 14 600 -smp 4
-Expect: act_test: \[40\] 20 sends alone, then only user code, and no tick undid one
+Expect: act_test: \[40\] a send alone, then only user code, by try [0-9]+ 3 times over: the woken thread waited behind 30 ms of this one's computing, and no tick undid the bet — WRONG
 
 diff --git a/uros/src/mach_kernel/kern/priority.c b/uros/src/mach_kernel/kern/priority.c
 index fb3235ed..887dfa00 100644
