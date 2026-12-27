@@ -124,7 +124,7 @@ static void	io_slot_retired(struct urmach_rcu_head *h);
 static void	dma_slot_retired(struct urmach_rcu_head *h);
 
 /* #610: how a claim ends, beside device_master_cap_revoked(). */
-static void	claim_wait_locked(natural_t bdf);
+static int	claim_wait_locked(natural_t bdf);
 static int	device_unpoliced(natural_t bdf);
 static int	device_policed(natural_t bdf);
 static int	device_stop(natural_t bdf);
@@ -2192,9 +2192,16 @@ struct dma_region {
 	 *
 	 * So the region remembers the task it was mapped into, holding a
 	 * reference, and the free takes that mapping down first.
+	 *
+	 * #1210: and whether the mapping is made.  With a task and not `mapped'
+	 * its pages are being entered in the task's map at this moment, with
+	 * no lock held, and dma_region_drop() waits.  That was told by a uva of
+	 * 0, which is an address too, and the first that an empty map gives:
+	 * a buffer mapped there was freed with the mapping standing.
 	 */
 	task_t		task;		/* null for a contiguous buffer  */
 	vm_offset_t	uva;
+	int		mapped;
 
 	/* Which devices have been given this region, and where. */
 	unsigned int	nusers;
@@ -2533,6 +2540,7 @@ dma_region_add(vm_offset_t kva, vm_size_t size, const vm_offset_t *pa,
 	r->nusers = 0;
 	r->task = task;
 	r->uva = uva;
+	r->mapped = task != TASK_NULL;
 	r->id = id = dma_region_next_id++;
 	r->owner = me;
 	r->share = me;
@@ -2606,7 +2614,9 @@ dma_region_of(vm_offset_t pa, unsigned int *index)
  * was lent to, until that one's driver is done with it (dma_region_going()).
  *
  * #1210: `id', when it is not 0, is the region's own, and another that is at
- * `kva' by now is not it.
+ * `kva' by now is not it.  And a region that is being mapped is waited for: its
+ * pages, given back in the middle of that, were mapped by one task and belonged
+ * to another.
  */
 static kern_return_t
 dma_region_drop(vm_offset_t kva, task_t owner, vm_size_t size, natural_t bdf,
@@ -2618,18 +2628,36 @@ dma_region_drop(vm_offset_t kva, task_t owner, vm_size_t size, natural_t bdf,
 	mutex_lock(&device_table_lock);
 
 	/*
+	 * Two things can be under way that need its pages, and each is waited
+	 * for with the lock let go.  So both are asked again after either, and
+	 * the region is taken in the hold that finds neither.  It is the one
+	 * seen first (#1210): it can go by another hand meanwhile, and whoever
+	 * is at its address then is not it.
+	 *
+	 * #1210: its mapping into a task, while it is being made.
+	 *
 	 * #619: where no engine polices the device this was allocated for, what
-	 * stops it is the end of its claim, and one that is under way on
-	 * another processor is waited for: until it is over the device may be
-	 * writing here.  The region is looked for again after that, the lock
-	 * having been let go.
+	 * stops it is the end of its claim: until one that is under way on
+	 * another processor is over the device may be writing here.
 	 */
-	for (i = 0; i < DEVICE_MAX_DMA_REGIONS; i++)
-		if (dma_region[i].kva == kva) {
-			if (device_unpoliced(dma_region[i].own_bdf))
-				claim_wait_locked(dma_region[i].own_bdf);
-			break;
+	for (i = 0; i < DEVICE_MAX_DMA_REGIONS; ) {
+		struct dma_region *r = &dma_region[i];
+
+		if (r->kva != kva || (id != 0 && r->id != id)) {
+			i++;
+			continue;
 		}
+		id = r->id;
+		if (owner != TASK_NULL && r->owner != owner)
+			break;			/* and refused, below */
+		if (r->task != TASK_NULL && !r->mapped) {
+			mutex_unlock(&device_table_lock);
+			device_rest();
+			mutex_lock(&device_table_lock);
+		} else if (!device_unpoliced(r->own_bdf)
+			   || !claim_wait_locked(r->own_bdf))
+			break;
+	}
 
 	for (i = 0; i < DEVICE_MAX_DMA_REGIONS; i++) {
 		struct dma_region *r = &dma_region[i];
@@ -2708,20 +2736,15 @@ dma_region_drop(vm_offset_t kva, task_t owner, vm_size_t size, natural_t bdf,
 
 		if (snap.task != TASK_NULL) {
 			/*
-			 * uva == 0 is a reservation whose mapping never
-			 * completed (map_pages_into_task); nothing to unmap.
-			 *
 			 * #599: only the pages that still map this region's
 			 * frames.  This removed [uva, uva + size) by address,
 			 * and the owner may have deallocated the range and
 			 * mapped something else there before freeing -- the
 			 * AHCI driver does exactly that -- which then went.
 			 */
-			if (snap.uva != 0)
-				(void) vm_map_remove_frames(snap.task->map,
-							    snap.uva, snap.pa,
-							    snap.npages,
-							    VM_MAP_NO_FLAGS);
+			(void) vm_map_remove_frames(snap.task->map, snap.uva,
+						    snap.pa, snap.npages,
+						    VM_MAP_NO_FLAGS);
 			task_deallocate(snap.task);
 		}
 		if (snap.owner != TASK_NULL)
@@ -3608,6 +3631,18 @@ ds_master_device_dma_alloc_sg(
 
 /* ---- User-space DMA and MMIO mapping ---- */
 
+/* #1210: a mapping that was not made after all: the region can be mapped again,
+ * or dropped. */
+static void
+dma_region_unreserve(struct dma_region *region, task_t task)
+{
+	mutex_lock(&device_table_lock);
+	assert(region->task == task && !region->mapped);
+	region->task = TASK_NULL;
+	mutex_unlock(&device_table_lock);
+	task_deallocate(task);
+}
+
 /*
  * Put `npages' physical pages into a task's map, and REMEMBER having done it.
  *
@@ -3661,7 +3696,6 @@ map_pages_into_task(task_t		task,
 	unsigned int		page;
 	kern_return_t		kr;
 	unsigned int		i;
-	uint64_t		region_id = 0;
 	int			reserved = 0;
 
 	if (npages == 0)
@@ -3670,9 +3704,8 @@ map_pages_into_task(task_t		task,
 	/*
 	 * Find the region and RESERVE it under the lock (#538): a region
 	 * records one mapping, and two mappers that both found `task' empty
-	 * would both proceed.  The reservation is the task pointer with uva
-	 * still zero -- dma_region_drop() knows that shape and does not
-	 * unmap a range that was never mapped.
+	 * would both proceed.  The reservation is the task without `mapped',
+	 * and while it stands nobody drops the region (#1210).
 	 */
 	mutex_lock(&device_table_lock);
 	region = dma_region_of(pa_list ? pa_list[0] : phys_base, &page);
@@ -3710,8 +3743,7 @@ map_pages_into_task(task_t		task,
 		}
 		task_reference(task);
 		region->task = task;
-		region->uva = 0;
-		region_id = rid;
+		region->mapped = 0;
 		reserved = 1;
 	}
 	mutex_unlock(&device_table_lock);
@@ -3722,16 +3754,8 @@ map_pages_into_task(task_t		task,
 			  VM_PROT_READ | VM_PROT_WRITE,
 			  VM_INHERIT_NONE);
 	if (kr != KERN_SUCCESS) {
-		if (reserved) {
-			mutex_lock(&device_table_lock);
-			if (region->kva != 0 && region->id == region_id
-			    && region->task == task) {
-				region->task = TASK_NULL;
-				mutex_unlock(&device_table_lock);
-				task_deallocate(task);
-			} else
-				mutex_unlock(&device_table_lock);
-		}
+		if (reserved)
+			dma_region_unreserve(region, task);
 		return kr;
 	}
 
@@ -3743,38 +3767,18 @@ map_pages_into_task(task_t		task,
 			       VM_PROT_READ | VM_PROT_WRITE, TRUE) != 0) {
 			(void) vm_map_remove(map, uva, uva + size,
 					     VM_MAP_NO_FLAGS);
-			if (reserved) {
-				mutex_lock(&device_table_lock);
-				if (region->kva != 0 && region->id == region_id
-				    && region->task == task) {
-					region->task = TASK_NULL;
-					mutex_unlock(&device_table_lock);
-					task_deallocate(task);
-				} else
-					mutex_unlock(&device_table_lock);
-			}
+			if (reserved)
+				dma_region_unreserve(region, task);
 			return KERN_RESOURCE_SHORTAGE;
 		}
 	}
 
 	if (reserved) {
-		/*
-		 * Publish the mapping to the SAME region -- by identity, not
-		 * by pointer.  If the owner dropped it meanwhile, drop()
-		 * consumed the reservation's reference and unmapped nothing
-		 * (uva was zero); what this thread mapped is its own to undo.
-		 */
 		mutex_lock(&device_table_lock);
-		if (region->kva != 0 && region->id == region_id
-		    && region->task == task) {
-			region->uva = uva;
-			mutex_unlock(&device_table_lock);
-		} else {
-			mutex_unlock(&device_table_lock);
-			(void) vm_map_remove(map, uva, uva + size,
-					     VM_MAP_NO_FLAGS);
-			return KERN_INVALID_ADDRESS;
-		}
+		assert(region->task == task && !region->mapped);
+		region->uva = uva;
+		region->mapped = 1;
+		mutex_unlock(&device_table_lock);
 	}
 
 	*uva_out = uva;
@@ -6975,12 +6979,14 @@ claim_end_finish(unsigned int i, natural_t bdf, task_t holder)
  * With device_table_lock held, which it lets go while it sleeps: until no
  * claim of `bdf' is ending, nor of a device that nothing keeps apart from it
  * (#1181).  What an end waits for is the kernel's own work, so the wait is
- * short, and nothing this caller holds is part of it.
+ * short, and nothing this caller holds is part of it.  Answers whether it
+ * slept: what the caller had looked at may be otherwise by now (#1210).
  */
-static void
+static int
 claim_wait_locked(natural_t bdf)
 {
 	unsigned int i = 0;
+	int slept = 0;
 
 	while (i < device_nclaims)
 		if (device_claim[i].task == TASK_NULL
@@ -6989,9 +6995,11 @@ claim_wait_locked(natural_t bdf)
 			thread_sleep_mutex((event_t)&device_claim[i],
 					   &device_table_lock, FALSE);
 			mutex_lock(&device_table_lock);
+			slept = 1;
 			i = 0;
 		} else
 			i++;
+	return slept;
 }
 
 /*
