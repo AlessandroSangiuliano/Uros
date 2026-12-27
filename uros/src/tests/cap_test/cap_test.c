@@ -5592,7 +5592,7 @@ a_revoked_translation_is_refused(mach_port_t device_port, mach_port_t part_port,
 }
 
 /*
- * [66] A page that the disk read into comes back when it is freed (#1196).
+ * [69] A page that the disk read into comes back when it is freed (#1196).
  * Where no engine stands between the controller and memory, the kernel keeps a
  * freed page that was lent to the disk until the block server has said that the
  * controller is done with it, and meanwhile it counts among those its owner may
@@ -5624,14 +5624,14 @@ pages_lent_to_the_disk_come_back(mach_port_t device_port, mach_port_t part_port,
     }
     b2_close(h);
     if (kr != KERN_SUCCESS || !given) {
-        printf("cap_test: [66] WRONG — %s: after %u pages lent to it, read into "
+        printf("cap_test: [69] WRONG — %s: after %u pages lent to it, read into "
                "and freed, %s (kr=%d) (#1196)\n", name, n, !given
                ? "no more is given to this task: the block server has not said "
                  "that the disk is done with them" : "one was not read into",
                (int)kr);
         return 0;
     }
-    printf("cap_test: [66] %s: %u pages lent to it, read into and freed one "
+    printf("cap_test: [69] %s: %u pages lent to it, read into and freed one "
            "after another, and none refused to this task, which may have 16 at "
            "once (#1196)\n", name, n);
     return 1;
