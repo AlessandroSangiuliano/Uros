@@ -1,0 +1,21 @@
+Kind: ablation
+Issue: #1213
+Over: 1213-widen-the-console-told-late.patch
+Takes out: the lock that keeps the console's turns, where a task claims a range of ports -- it could be told of the claim before it was told of the return that made it possible, or after the end of the task that made it, as it was
+Run: --entry 76 600 -smp 4
+Expect: io_claim_race: \[7\] WRONG . COM1 was claimed as another task gave it back, and the kernel's console took it after that: two write to it
+Expect: io_claim_race: \[8\] WRONG . a task was ended as it claimed COM1, and the port is nobody's: what the kernel's console said then is in its log alone
+
+diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
+--- a/uros/src/mach_kernel/device/device_master.c
++++ b/uros/src/mach_kernel/device/device_master.c
+@@ -4530,9 +4530,7 @@ ds_master_device_io_port_claim(
+ 		}
+ 	}
+ 
+-	mutex_lock(&io_hand_lock);			/* #1213 */
+ 	kr = io_port_claim_in_turn(port, count, console_released, klog_from);
+-	mutex_unlock(&io_hand_lock);
+ 	return kr;
+ }
+ 
