@@ -1,10 +1,10 @@
 Kind: ablation
 Issue: #683
 Over: 683-widen-later-engine-refuses.patch
-Takes out: a refused -I turning off the engines it reached -- vtd_refuse() turns nothing off, as the enable returned before e16d777b, its engines translating while the kernel counted them off
+Takes out: a refused enable turning off the engines it reached -- vtd_refuse() turns nothing off, as the enable returned before e16d777b, its engines translating while the kernel counted them off
 Run: --iommu intel --entry 16 300 -smp 1
-Expect: -I refused: translation still ON in [0-9]+ engine\(s\) — WRONG
-Note: the fixed arm fails as well, by construction: the widen refuses every -I, so both arms say "-I given: translation COULD NOT BE ENABLED, WRONG" (#1139's shape); what tells them apart is this line, the engines read back after the refusal
+Expect: UrMach x86-64:   refused: translation still ON in [0-9]+ engine\(s\) — WRONG
+Note: the fixed arm fails as well, by construction: the widen refuses every enable, so both arms say "translation COULD NOT BE ENABLED, WRONG" (#1139's shape); what tells them apart is this line, the engines read back after the refusal
 
 diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c b/uros/src/mach_kernel/x86_64/cpu/iommu_vtd.c
 index 9fa37c13e..f79638ad0 100644

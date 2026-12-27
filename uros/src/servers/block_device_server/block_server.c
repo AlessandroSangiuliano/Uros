@@ -571,12 +571,13 @@ pci_probe_module(const struct block_driver_ops *ops,
 		 * 🔑 AND THE DEVICE GOES BACK, which is both the right thing
 		 * and the thing that shows revocation works.  A driver that
 		 * could not bring a controller up is holding a claim it will
-		 * never use, and on this machine a claim is not bookkeeping:
-		 * it is an IOMMU domain the device can still reach memory
-		 * through.  Revoking the capability is what takes that away --
-		 * the kernel tears the domain down inside urmach_cap_revoke,
-		 * and leaves the device reaching NOTHING rather than back on
-		 * pass-through.
+		 * never use, and a claim is not bookkeeping: it is what lets
+		 * the device reach memory.  Revoking the capability is what
+		 * takes that away, inside urmach_cap_revoke -- the kernel
+		 * takes the device out of its IOMMU domain, and it reaches
+		 * NOTHING rather than passing through again; or, where no
+		 * engine polices it, stops it (#619).  Which of the two is the
+		 * kernel's to say, and it does.
 		 *
 		 * ⚠️ The capability is this controller's own.  cap_server mints
 		 * a fresh one per request even for the same class, so this
@@ -617,7 +618,7 @@ pci_probe_module(const struct block_driver_ops *ops,
 				printf("blk: gave %u:%u.%u back — cap_revoke "
 				       "kr=%d, and the kernel now refuses this "
 				       "server a DMA buffer for it (kr=%d): "
-				       "the domain went with the "
+				       "the claim went with the "
 				       "capability\n", bus, slot, func,
 				       (int)rkr, (int)akr);
 			}

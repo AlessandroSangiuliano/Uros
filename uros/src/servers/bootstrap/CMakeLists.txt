@@ -838,6 +838,9 @@ if(NOT UROS_TARGET_ARCH STREQUAL "i386")
   # #1179: and pci_group_test.
   set(_PCIGROUP_CMF
     "${CMAKE_BINARY_DIR}/export/${EXPORT_PLATFORM}/${UROS_TARGET_ARCH}/user/manifests/pci_group_test.cmf")
+  # #619: and dma_stop_test, which lends a buffer as well.
+  set(_DMASTOP_CMF
+    "${CMAKE_BINARY_DIR}/export/${EXPORT_PLATFORM}/${UROS_TARGET_ARCH}/user/manifests/dma_stop_test.cmf")
   # #499: fb_test may claim one function, the display device, and map it.
   set(_FB_TEST_CMF
     "${CMAKE_BINARY_DIR}/export/${EXPORT_PLATFORM}/${UROS_TARGET_ARCH}/user/manifests/fb_test.cmf")
@@ -881,6 +884,16 @@ if(NOT UROS_TARGET_ARCH STREQUAL "i386")
   set(_FB_CONF ${CMAKE_CURRENT_BINARY_DIR}/fb.conf)
   file(GENERATE OUTPUT ${_FB_CONF}
        CONTENT "name_server name_server\ncap_server cap_server\nexec_server exec_server\n-D hal_server hal_server --leave 0x020000 --leave 0x01 --leave 0x00ff --leave 0x03\n-D fb_test fb_test\n")
+  # #619: dma_stop_test's own list, which GRUB entries 82 and 83 read: a
+  # capability is revoked, and drivers die, while QEMU's edu has a transfer
+  # under way, which it begins 100 ms after it is told to -- so nothing else
+  # runs that could keep the processor for that long.  The HAL leaves edu to
+  # them.  Nine drivers, three for each question whose driver dies, since one
+  # whose end was seen too late is asked again of the next; the one that asks is
+  # last, and its last line ends the run.
+  set(_STOP_CONF ${CMAKE_CURRENT_BINARY_DIR}/stop.conf)
+  file(GENERATE OUTPUT ${_STOP_CONF}
+       CONTENT "name_server name_server\ncap_server cap_server\nexec_server exec_server\n-D hal_server hal_server --leave 0x020000 --leave 0x01 --leave 0x00ff --leave 0x03\n-D dma_stop_test dma_stop_test driver 1\n-D dma_stop_test dma_stop_test driver 2\n-D dma_stop_test dma_stop_test driver 3\n-D dma_stop_test dma_stop_test driver 4\n-D dma_stop_test dma_stop_test driver 5\n-D dma_stop_test dma_stop_test driver 6\n-D dma_stop_test dma_stop_test driver 7\n-D dma_stop_test dma_stop_test driver 8\n-D dma_stop_test dma_stop_test driver 9\n-D dma_stop_test dma_stop_test check\n")
   file(GENERATE OUTPUT ${_FBPANIC_CONF}
        CONTENT "name_server name_server\ncap_server cap_server\nexec_server exec_server\n-D hal_server hal_server\n-H fbpanic fbpanic\n")
   file(GENERATE OUTPUT ${_BOOTFB_CONF}
@@ -895,6 +908,7 @@ if(NOT UROS_TARGET_ARCH STREQUAL "i386")
             bootfb.conf:${_BOOTFB_CONF}
             fbpanic.conf:${_FBPANIC_CONF}
             fb.conf:${_FB_CONF}
+            stop.conf:${_STOP_CONF}
             cap_test.cmf:${_CAPTEST_CMF}
             dma_reclaim_test.cmf:${_DMARECLAIM_CMF}
             block_device_server.cmf:${_BDS_CMF}
@@ -908,6 +922,7 @@ if(NOT UROS_TARGET_ARCH STREQUAL "i386")
             pci_function_test.cmf:${_PCIFN_CMF}
             pci_apart_test.cmf:${_PCIAPART_CMF}
             pci_group_test.cmf:${_PCIGROUP_CMF}
+            dma_stop_test.cmf:${_DMASTOP_CMF}
             fb_test.cmf:${_FB_TEST_CMF}
             display_test.cmf:${_DISPLAY_TEST_CMF}
             name_server:${_SBIN}/name_server
@@ -941,6 +956,8 @@ if(NOT UROS_TARGET_ARCH STREQUAL "i386")
             pci_apart_test:${_SBIN}/pci_apart_test
             # #1179: and the same.
             pci_group_test:${_SBIN}/pci_group_test
+            # #619: and one for the ten lines of stop.conf.
+            dma_stop_test:${_SBIN}/dma_stop_test
             # #499: after the HAL too, whose device list names the display.
             fb_test:${_SBIN}/fb_test
             # #964: the driver's port, asked with the master port; after
@@ -1060,6 +1077,7 @@ if(NOT UROS_TARGET_ARCH STREQUAL "i386")
             pci_function_test_bin
             pci_apart_test_bin
             pci_group_test_bin
+            dma_stop_test_bin
             fb_test_bin
             driver_port_test_bin
             ${_IPC_BENCH_DEP}
@@ -1077,7 +1095,7 @@ if(NOT UROS_TARGET_ARCH STREQUAL "i386")
             edu_probe_module crash_probe_module edu_next_module
             host_bridge_one_too_long_module host_bridge_wrong_ops_module
             edu_again_module crash_update_module
-            ${_BOOTFB_CONF} ${_FB_CONF} bootfb_module bootfb_test_bin display_test_bin
+            ${_BOOTFB_CONF} ${_FB_CONF} ${_STOP_CONF} bootfb_module bootfb_test_bin display_test_bin
             ${_FBPANIC_CONF} fbpanic_bin
             ${_GPU_DEP}
     COMMENT "Bundle: bootstrap.conf + 15 tasks + hal_server + block_device_server + ext_server"

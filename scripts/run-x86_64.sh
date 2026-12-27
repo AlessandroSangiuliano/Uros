@@ -7,12 +7,12 @@
 # ISO on -cdrom, with a separate data disk beside it; it is now the disk
 # itself, which is the whole of what QEMU is handed (#520).
 #
-# Usage: run-x86_64.sh [--iommu intel|amd|intel-eim|amd-xt|amd-xt-notrans] [--hpet fsb] [--entry N] [--kvm|--tcg] [--socket1-cpu] [--no-pit] [seconds] [qemu args...]
+# Usage: run-x86_64.sh [--iommu intel|amd|intel-eim|amd-xt|amd-xt-notrans] [--hpet fsb] [--entry N] [--kvm|--tcg] [--socket1-cpu] [--no-pit] [--q35] [seconds] [qemu args...]
 #   run-x86_64.sh
 #   run-x86_64.sh 30 -smp 4
 #   run-x86_64.sh 20 -cpu max -m 2G
-#   run-x86_64.sh --iommu intel --entry 16 200      translation ON
-#   run-x86_64.sh --iommu intel --entry 14 200      the same board, translation off
+#   run-x86_64.sh --iommu intel --entry 14 200      its engine isolating devices
+#   run-x86_64.sh --iommu intel --entry 81 200      the same board, iommu=off
 #
 # Exit status: 0 the run passed · 1 the KERNEL failed · 2 this script refused
 # to start (another run is in flight, a command line it cannot use, a build that
@@ -297,7 +297,7 @@ PANIC_RE='panic\(cpu|cpu [0-9]+ backtrace \(addr2line'
 # as one that answers it, so each arm that can decline names `NOT ASKED' beside
 # its own PASS — and NOT as a bare alternative, which would let the FIRST test
 # to decline, hundreds of lines early, be read as the end of the boot.
-DONE_RE='boot_probe: the 64-bit boot image is running|No bootstrap code loaded with the kernel|no handler|cow_test: [0-9]+ of [0-9]+ arms passed|chora_test: [0-9]+ of [0-9]+ arms passed|fb_test: [0-9]+ of [0-9]+ arms passed|time_test: [0-9]+ of [0-9]+ arms passed|display_test: [0-9]+ of [0-9]+ arms passed|gpu_test: [0-9]+ of [0-9]+ arms passed|gpustat: ended|=== Benchmark complete ===|Assertion failed|panic\(cpu'
+DONE_RE='boot_probe: the 64-bit boot image is running|No bootstrap code loaded with the kernel|no handler|cow_test: [0-9]+ of [0-9]+ arms passed|chora_test: [0-9]+ of [0-9]+ arms passed|fb_test: [0-9]+ of [0-9]+ arms passed|time_test: [0-9]+ of [0-9]+ arms passed|dma_stop_test: [0-9]+ of [0-9]+ arms passed|display_test: [0-9]+ of [0-9]+ arms passed|gpu_test: [0-9]+ of [0-9]+ arms passed|gpustat: ended|=== Benchmark complete ===|Assertion failed|panic\(cpu'
 
 # 🔴 A KERNEL SELF-TEST'S SUMMARY ENDS ONLY A BOOT WHOSE LAST THING IT IS
 # (#1065).
@@ -898,6 +898,68 @@ must_report() {
 	exit 1
 }
 
+# 🔴 #619: A BOOT SAYS WHETHER ITS DEVICES ARE CONFINED, AND IT IS WHAT ITS BOARD
+# AND ITS COMMAND LINE MAKE IT.
+#
+# Isolation is the default, and a boot that lost it passes every test there is:
+# the drivers work as well without it.  The kernel ends its IOMMU part with two
+# lines, one of interrupts and one of DMA, and they are asked here of the run's
+# own conditions: the engine --iommu put on the board, and iommu= on the entry's
+# line of this tree's grub.cfg.  A board with an engine may still say OFF, for a
+# reason of its firmware's or of the engine's that the kernel names -- of DMA
+# the three that decline translation, which QEMU's engines never give; of
+# interrupts any, since under KVM most cannot remap them -- and what may not be
+# is an OFF nobody asked for, or an ON of a boot told not to.  Not asked of a
+# log without conditions, as the bare metal's, nor of an engine the caller put
+# on the board by hand.
+entry_iommu_word() {	# entry
+	awk -v want="$1" '
+		/^menuentry/ { n++ }
+		n - 1 == want && $1 == "multiboot2" {
+			for (i = 2; i <= NF; i++)
+				if ($i ~ /^iommu=/) { print substr($i, 7); exit }
+		}' "$REPO/uros/src/mach_kernel/x86_64/boot/grub.cfg"
+}
+engines_as_asked() {
+	_board=$(sed -n 's/^  iommu:        \([a-z0-9-]*\)$/\1/p' "$LOG" | tail -n 1)
+	[ -n "$_board" ] || return 0
+	grep -aq 'iommu words decoded and encoded' "$LOG" || return 0
+	! grep -a '^  command:      ' "$LOG" | grep -q -- '-device [a-z]*-iommu' || return 0
+	_entry=$(sed -n 's/^  entry:        \([0-9][0-9]*\)$/\1/p' "$LOG" | tail -n 1)
+	_word=$(entry_iommu_word "${_entry:-0}")
+	_dma='IS ON — |is off — (the firmware asking|an engine of a pci segment|engines whose largest)'
+	_irq='IS ON — |is off — '
+	_irq_never='asked for it|no engine remaps here'
+	case $_board in
+	none)		_dma='is off — this machine has no remapping hardware'
+			_irq='is off — no engine remaps here'; _irq_never='' ;;
+	amd-xt-notrans)	_dma='is off — an engine translates nothing' ;;
+	esac
+	case $_board:$_word in
+	none:*)		;;
+	*:off)		_dma='is off — iommu=off asked for it'
+			_irq='is off — iommu= asked for it'; _irq_never='' ;;
+	*:interrupts)	_dma='is off — iommu=interrupts asked for it' ;;
+	*:dma)		_irq='is off — iommu= asked for it'; _irq_never='' ;;
+	esac
+	engine_state_said "dma isolation" "$_dma" ""
+	engine_state_said "interrupt remapping" "$_irq" "$_irq_never"
+}
+engine_state_said() {	# what, the EREs it is to be said by, and one of them never
+	_said=$(grep -a "UrMach x86-64: $1 " "$LOG" | tail -n 1)
+	if printf '%s\n' "$_said" | grep -qE "UrMach x86-64: $1 ($2)" &&
+	   { [ -z "$3" ] || ! printf '%s\n' "$_said" | grep -qE "$3"; }; then
+		echo "  $1: as the board and the command line make it (#619)"
+		return 0
+	fi
+	echo "  FAILED: $1 is not what this board and this command line make it (#619)."
+	echo "          The board's engine: $_board; iommu= on entry ${_entry:-0}'s line: ${_word:-not there}."
+	echo "          The kernel said: $(printf '%s' "${_said:-nothing of it}" | cut -c1-200)"
+	missing_line_context
+	echo "  log: ${RAWLOG:-$LOG}"
+	exit 1
+}
+
 # #1117: must_report of a pair asked of each instance apart --
 # must_report_keyed MODE START END KEY WHY NAME, MODE and KEY as keyed_unended
 # reads them, WHY and NAME as must_report's.
@@ -1211,10 +1273,14 @@ must_report 'pci_group_test: started' 'pci_group_test: [0-9]* of [0-9]* arms pas
 	'It asks the HAL for an edu and an xHCI controller behind one bridge (--bridge), and where there are none it says so at once; with them it waits for the HAL'"'"'s name, for its other task'"'"'s, its answer and, once told to end, its death, and at most ten seconds for each transfer of the device, so silence is a stop inside the HAL, cap_server or the kernel'"'"'s claims and domains (#1179).' \
 	'pci_group_test'
 
-# #1181: under -I, what keeps devices apart is turned on once translation is.
-must_report 'I given: translation IS ON' 'requests between devices: access control turned on in [0-9]* of [0-9]* function' \
+# #1181: what keeps devices apart is turned on once translation is.
+must_report 'UrMach x86-64:   translation IS ON' 'requests between devices: access control turned on in [0-9]* of [0-9]* function' \
 	'Translation was turned on and the boot never said that requests between devices are sent up to the engine: the walk of the ports stopped, or was not made (#1181).' \
 	'access control between devices'
+
+must_report 'dma_stop_test: started' 'dma_stop_test: [0-9]* of [0-9]* arms passed' \
+	'It asks the HAL for QEMU'"'"'s edu (--edu), and where there is not one it says so at once; with it, it waits for the names of its drivers, for the answer of each and for its death, and at most five seconds for each transfer, so silence is a stop inside the HAL, cap_server or the kernel'"'"'s end of a claim (#619).' \
+	'dma_stop_test'
 
 must_report 'fb_test: started' 'fb_test: [0-9]* of [0-9]* arms passed' \
 	'It asks the HAL for the display device, claims it, asks the kernel for the framebuffer and maps it, fills the screen, prints eight lines, waits 300 ms and reads every pixel back, unmaps it and maps it again; it waits for nothing but the HAL'"'"'s name, so silence is a stop inside the HAL, cap_server or the kernel'"'"'s device master and console (#499).  Without a display device, or with gpu_server registered, it says NOT ASKED and counts 0 of 0.'
@@ -1709,6 +1775,8 @@ if grep -aq '=== gpu_server (skeleton' "$LOG" &&
 	exit 1
 fi
 
+engines_as_asked
+
 if [ "$NBAD" -gt 0 ]; then
 	echo "  FAILED: $NBAD unexplained:"
 	printf '%s\n' "$BAD" | sed 's/^/    /'
@@ -1844,18 +1912,18 @@ fi
 #
 # ── --iommu intel|amd: put remapping hardware on the board (#432) ──────────
 #
-# 🔴 IT PUTS THE ENGINE THERE AND DOES NOT TURN TRANSLATION ON.  That is `-I'
-# on the kernel command line, which is menu entry 16 -- and keeping the two
-# separate is the whole point, because #432 asks for the cost of translation
+# 🔴 IT PUTS THE ENGINE THERE, AND THE KERNEL TURNS IT ON (#619) unless iommu= on
+# its command line says otherwise, as menu entry 81's does -- and keeping the
+# two separate is the whole point, because #432 asks for the cost of translation
 # to be measured rather than assumed and a measurement needs two runs that
 # differ in ONE thing.
 #
-#	./scripts/run-x86_64.sh --iommu intel --entry 14 200   translation off
-#	./scripts/run-x86_64.sh --iommu intel --entry 16 200   translation on
+#	./scripts/run-x86_64.sh --iommu intel --entry 81 200   the engine left
+#	off ./scripts/run-x86_64.sh --iommu intel --entry 14 200   the engine on
 #
 # Same board, same devices, same emulated hardware doing the same work per
 # DMA; the only difference is whether the kernel programmed the engine.
-# Comparing entry 16 against a run with NO vIOMMU device would measure the
+# Comparing entry 14 against a run with NO vIOMMU device would measure the
 # emulator's device model as well, and report the sum as the IOMMU's cost.
 #
 # 🔴🔴 AND `amd-iommu' DOES NOT REMAP DMA UNLESS ASKED.  Its `dma-remap'
@@ -1886,8 +1954,9 @@ TESTDEV_ARGS=""
 SWITCH_ARGS=""
 BRIDGE_ARGS=""
 NIC_ARGS=""
-PIT_ARGS=""
+BOARD_ARGS=""
 NO_PIT=0
+Q35=0
 SOCKET1_CPU=0
 
 # Kept before the loop below eats them, so the conditions block can say how the
@@ -1929,8 +1998,9 @@ while :; do
 		# #598: an HPET whose comparators can send an FSB message, the
 		# route -H takes wherever one can.  QEMU's can only with
 		# hpet.msi=on, so without this no run here took that route, or
-		# passed it over under -i.  An option and not a pass-through,
-		# so that the merge test, which gives options, can ask for it.
+		# passed it over with interrupts remapped.  An option and not a
+		# pass-through, so that the merge test, which gives options, can
+		# ask for it.
 		case "${2:-}" in
 		fsb)	HPET_ARGS="-global hpet.msi=on" ;;
 		*)	echo "usage: $0 [--iommu intel|amd] [--hpet fsb] [--entry <n>] [seconds] [qemu args]" >&2
@@ -1945,10 +2015,10 @@ while :; do
 		# ask for a message without a table, which its boot test does.
 		# An option, as --hpet is, so that the merge test can ask.
 		# #978: its DMA reaches all 64 bits, where its default is 28:
-		# under -I the address a device is given is an IOVA, from
-		# 4 GiB up, and edu_probe's round trip gives it one.  edu has
-		# no register that says its mask, so edu_probe's EDU_DMA_REACH
-		# is this line's word.
+		# where DMA is isolated the address a device is given is an
+		# IOVA, from 4 GiB up, and edu_probe's round trip gives it one.
+		# edu has no register that says its mask, so edu_probe's
+		# EDU_DMA_REACH is this line's word.
 		EDU_ARGS="-device edu,dma_mask=0xffffffffffffffff"
 		shift ;;
 	--testdev)
@@ -1977,6 +2047,13 @@ while :; do
 		# not wait, where ten of them said WRONG of empty counts.  An
 		# option, as --e1000e is, so that the merge test can ask.
 		NO_PIT=1
+		shift ;;
+	--q35)
+		# #619: the board that --iommu brings, with no engine on it: its
+		# devices, and nothing that confines them.  An option, as
+		# --no-pit is, so that the merge test can ask: a -machine goes
+		# after the seconds, and its rows' flags go before --entry.
+		Q35=1
 		shift ;;
 	--edu2)
 		# #982: two of them, the same class twice, for
@@ -2503,6 +2580,13 @@ if [ "$NO_PIT" = 1 ]; then
 		exit 2 ;;
 	esac
 fi
+if [ "$Q35" = 1 ]; then
+	case " $* " in
+	*" -machine "*|*" -M "*)
+		echo "run-x86_64: --q35 and a -machine of the caller's: one of the two -- refused (#619)" >&2
+		exit 2 ;;
+	esac
+fi
 if [ -n "$IOMMU_ARGS" ]; then
 	BOARD="q35"
 	case "$IOMMU_NAME:$ACCEL" in
@@ -2514,10 +2598,12 @@ if [ -n "$IOMMU_ARGS" ]; then
 	*" -machine "*|*" -M "*)	: ;;
 	*)				IOMMU_ARGS="-machine $BOARD $IOMMU_ARGS" ;;
 	esac
-elif [ "$NO_PIT" = 1 ]; then
-	# #679: the default board, which no -machine names otherwise.
-	BOARD="pc,pit=off"
-	PIT_ARGS="-machine $BOARD"
+elif [ "$NO_PIT" = 1 ] || [ "$Q35" = 1 ]; then
+	# #679: the default board, which no -machine names otherwise, or #619's.
+	BOARD="pc"
+	[ "$Q35" = 1 ] && BOARD="q35"
+	[ "$NO_PIT" = 1 ] && BOARD="$BOARD,pit=off"
+	BOARD_ARGS="-machine $BOARD"
 fi
 
 # Which board, said apart from the engine on it (#591).  The run's conditions
@@ -2531,8 +2617,8 @@ esac
 
 # 🔑 Said out loud for the same reason the accelerator is (#477): a run whose
 # board is not on the screen is a result somebody will later have to guess the
-# conditions of.  "none" is an answer -- entry 16 on a board with no engine
-# builds tables and enables nothing, which is a real thing to want and a
+# conditions of.  "none" is an answer -- on a board with no engine nothing is
+# isolated, whatever the command line, which is a real thing to want and a
 # terrible thing to mistake for translation being on.
 echo "=== iommu on the board: $IOMMU_NAME ==="
 echo "=== memory: ${MEM_ARGS:-from the command line} ==="
@@ -2710,7 +2796,7 @@ PIN=""
 # APICs of an earlier run under the same name would be read as this one's.
 rm -f "$LOG.walk.txt" "$LOG.lapic.txt"
 # shellcheck disable=SC2086
-$PIN qemu-system-x86_64 $CPU_ARGS $MEM_ARGS $DISK_ARGS $IOMMU_ARGS $PIT_ARGS $HPET_ARGS $EDU_ARGS $TESTDEV_ARGS $SWITCH_ARGS $BRIDGE_ARGS $NIC_ARGS $KVM_ARGS $SOCKET1_ARGS "$@" \
+$PIN qemu-system-x86_64 $CPU_ARGS $MEM_ARGS $DISK_ARGS $IOMMU_ARGS $BOARD_ARGS $HPET_ARGS $EDU_ARGS $TESTDEV_ARGS $SWITCH_ARGS $BRIDGE_ARGS $NIC_ARGS $KVM_ARGS $SOCKET1_ARGS "$@" \
 	-qmp "unix:$QMP_SOCK,server=on,wait=off" \
 	-nographic -serial mon:stdio -no-reboot > "$LOG" 2> "$QERR" &
 QPID=$!
@@ -2962,6 +3048,7 @@ expected_reports() {
 		'pci_function_test: started' 'pci_function_test: [0-9]* of [0-9]* arms passed' \
 		'pci_group_test: started' 'pci_group_test: [0-9]* of [0-9]* arms passed' \
 		'fb_test: started' 'fb_test: [0-9]* of [0-9]* arms passed' \
+		'dma_stop_test: started' 'dma_stop_test: [0-9]* of [0-9]* arms passed' \
 		'driver_port_test: started' 'driver_port_test: [0-9]* of [0-9]* arms passed' \
 		'driver_port_test: child: started' 'driver_port_test: child: [0-9]* of [0-9]* arms passed' \
 		'io_claim_race: started' 'io_claim_race: [0-9]* of [0-9]* arms passed' \

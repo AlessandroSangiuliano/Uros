@@ -1,0 +1,16 @@
+Kind: ablation
+Issue: #619
+Takes out: the permission, from the HAL's line of policy -- what the HAL asks for its drivers is cut to the line, and on a machine without an engine none has its device
+Run: --testdev --edu --q35 --entry 68 400 -smp 4
+Expect: edu_probe@[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]: the claim on .* was refused
+
+diff --git a/uros/src/servers/hal_server/hal_server.manifest b/uros/src/servers/hal_server/hal_server.manifest
+index 3685ec085..7d86268c3 100644
+--- a/uros/src/servers/hal_server/hal_server.manifest
++++ b/uros/src/servers/hal_server/hal_server.manifest
+@@ -43,4 +43,4 @@ required 5 any 0x7
+ # any of a machine without an IOMMU.  Its driver reaches all of memory through
+ # such a device, so this line trusts the drivers with the machine.  ⚠️ With 0xf
+ # here they are not, and none starts where no engine isolates their devices.
+-delegatable 12 any 0x1f
++delegatable 12 any 0x0f

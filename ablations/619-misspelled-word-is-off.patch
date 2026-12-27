@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #619
+Takes out: that a word which is none of the four takes nothing back -- it takes back both halves, so that iommu=of leaves every device of the machine open
+Run: --entry 0 200 -smp 1
+Expect: command lines read for iommu=, 5 wrong — WRONG
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu.c b/uros/src/mach_kernel/x86_64/cpu/iommu.c
+index 362bcaf96..5e1f39180 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/iommu.c
++++ b/uros/src/mach_kernel/x86_64/cpu/iommu.c
+@@ -440,7 +440,8 @@ static unsigned iommu_taken_back(const char *line)
+ 		return TAKES_DMA;
+ 	if (boot_word_in(line, "iommu", "dma") == 1)
+ 		return TAKES_INTERRUPTS;
+-	return boot_word_in(line, "iommu", "on") == -1 ? TAKES_UNKNOWN : 0;
++	return boot_word_in(line, "iommu", "on") == -1
++	       ? TAKES_DMA | TAKES_INTERRUPTS | TAKES_UNKNOWN : 0;
+ }
+ 
+ int iommu_dma_wanted(void)

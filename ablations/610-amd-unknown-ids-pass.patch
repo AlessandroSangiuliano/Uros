@@ -1,6 +1,6 @@
 Kind: ablation
 Issue: #610
-Takes out: the ids nobody sends blocked under -I, on an AMD engine -- all 65536 pass through, and a device that comes to send under one goes round its domain
+Takes out: the ids nobody sends blocked, on an AMD engine -- all 65536 pass through, and a device that comes to send under one goes round its domain
 Run: --iommu amd --entry 16 300 -smp 1
 Expect: ids pass through, each until its device is claimed, and [1-9][0-9]* of them are sent by nothing known, WRONG
 

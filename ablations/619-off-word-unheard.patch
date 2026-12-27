@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #619
+Takes out: iommu=off -- the word is read as if it were not there, and a machine that does not survive its engines cannot be booted to say why
+Run: --iommu intel --edu --entry 83 200 -smp 4
+Expect: FAILED: dma isolation is not what this board and this command line make it
+Expect: command lines read for iommu=, [0-9]+ wrong — WRONG
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu.c b/uros/src/mach_kernel/x86_64/cpu/iommu.c
+index 362bcaf96..1a6181424 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/iommu.c
++++ b/uros/src/mach_kernel/x86_64/cpu/iommu.c
+@@ -435,7 +435,7 @@ static int translation_asked;
+ static unsigned iommu_taken_back(const char *line)
+ {
+ 	if (boot_word_in(line, "iommu", "off") == 1)
+-		return TAKES_DMA | TAKES_INTERRUPTS;
++		return 0;
+ 	if (boot_word_in(line, "iommu", "interrupts") == 1)
+ 		return TAKES_DMA;
+ 	if (boot_word_in(line, "iommu", "dma") == 1)

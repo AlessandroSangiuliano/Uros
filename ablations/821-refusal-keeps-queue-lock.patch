@@ -1,9 +1,8 @@
 Kind: ablation
 Issue: #821
-Takes out: the queue lock's release in cpm_allocate_below()'s refusal when no run lies low enough, as it was before #821: the free lock is given back and the queue lock kept.  On entry 68 edu's buffer within 20 bits is such a refusal, and the system must not go on.
+Takes out: the queue lock's release in cpm_allocate_below()'s refusal when no run lies low enough, as it was before #821: the free lock is given back and the queue lock kept.  On entry 68 without an engine edu's buffer within 20 bits is such a refusal, and the system must not go on.
 Script: scripts/run-x86_64.sh
-Script: --iommu
-Script: intel
+Script: --q35
 Script: --edu
 Script: --entry
 Script: 68

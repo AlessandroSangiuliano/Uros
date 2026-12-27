@@ -250,17 +250,18 @@ int iommu_vtd_unit_cfis(unsigned unit);	/* #684: CFIS read with IRE set */
 unsigned iommu_vtd_ir_found_on(void);
 
 /*
- * #659: and, in a boot without -i, every engine found remapping turned off
- * and counted with those; and how many remap now, read from their status.
+ * #659: and, in a boot that remaps nothing, every engine found remapping turned
+ * off and counted with those; and how many remap now, read from their status.
  */
 void iommu_vtd_ir_off_inherited(void);
 unsigned iommu_vtd_ir_running(void);
 
 /*
  * #683: translation as #659 treats remapping -- how many engines were found
- * translating, left on by whoever ran before and turned off (under -I before
- * the root table was set); in a boot without -I, every such engine turned off
- * and counted with those; and how many translate now, read from their status.
+ * translating, left on by whoever ran before and turned off (before
+ * the root table was set); in a boot that translates nothing, every such engine
+ * turned off and counted with those; and how many translate now, read from
+ * their status.
  */
 unsigned iommu_vtd_te_found_on(void);
 void iommu_vtd_te_off_inherited(void);
@@ -321,9 +322,9 @@ uint64_t iommu_vtd_register_window(uint64_t size, uint64_t cap, uint64_t ecap);
 /*
  * #683: whether engines' largest address widths differ -- each given as the
  * mask of page-table depths it supports, as iommu_vtd_decode() gives it, and
- * an engine with none not compared.  Pure; -I is declined where they differ,
- * one root table being unable to give each engine its own pass-through width
- * (Rev 5.20 §9.3).  iommu_vtd_widths_check() asks it of literal engines.
+ * an engine with none not compared.  Pure; translation is declined where they
+ * differ, one root table being unable to give each engine its own pass-through
+ * width (Rev 5.20 §9.3).  iommu_vtd_widths_check() asks it of literal engines.
  */
 int iommu_vtd_widths_differ(const uint32_t *page_levels, unsigned n);
 
@@ -362,10 +363,10 @@ unsigned iommu_amd_ir_enable(void);
 int iommu_amd_remapping(void);
 
 /*
- * #677: the prepare undone where -i was refused after it, every entry's
+ * #677: the prepare undone where remapping was refused after it, every entry's
  * interrupt half back to the passthrough's and an engine on told to forget;
  * and, as #659's three above for Intel, an engine a predecessor left on in a
- * boot without -i or -I: counted, turned off, and asked again.
+ * boot that turns none on: counted, turned off, and asked again.
  */
 int iommu_amd_ir_unprepare(void);
 unsigned iommu_amd_ir_found_on(void);

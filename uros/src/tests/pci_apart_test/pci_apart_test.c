@@ -43,7 +43,7 @@
  *       A device may answer to all eight numbers; none of QEMU's does, and
  *       ablations/1181-widen-one-function-for-eight.patch has X do it.
  *
- * [1] to [4] and [7] are asked where the kernel isolates devices (-I).
+ * [1] to [4] and [7] are asked where the kernel isolates devices.
  */
 
 #include <pthread.h>			/* [8]'s second thread */
@@ -75,7 +75,7 @@
 #define HOLDER_NAME		"pci_apart_holder"
 #define GO_MSG_ID		1181
 #define OPS			(CAP_OP_PCI_DMA_MAP | CAP_OP_PCI_MMIO_MAP | \
-				 CAP_OP_PCI_IRQ)
+				 CAP_OP_PCI_IRQ | CAP_OP_PCI_UNCONFINED)
 #define LET			(OPS | CAP_OP_PCI_BESIDE)
 #define MAX_KERNELS		16
 
@@ -550,7 +550,7 @@ check(void)
 				 &lost, &undrained);
 	if (confined == DEVICE_DMA_UNCONFINED) {
 		printf("pci_apart_test: [1] to [4] and [7] NOT ASKED -- nothing "
-		       "isolates devices here (-I)\n");
+		       "isolates devices here\n");
 	} else {
 		arm(kr == KERN_SUCCESS);
 		printf("pci_apart_test: [1] %s, which is kept apart, was %s\n", x,

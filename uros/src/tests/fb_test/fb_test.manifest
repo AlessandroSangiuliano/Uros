@@ -3,6 +3,7 @@
 #
 # fb_test (#499): a capability for one PCI function, the display device the HAL
 # names, whose address the test learns at run time -- hence `any'.  It maps the
-# device's regions and nothing else: RESOURCE_PCI_FUNCTION is 12, MMIO is 0x2.
+# device's regions and nothing else: RESOURCE_PCI_FUNCTION is 12, MMIO is 0x2,
+# and 0x10 is leave to have a device that nothing confines (#619).
 name fb_test
-required 12 any 0x2
+required 12 any 0x12

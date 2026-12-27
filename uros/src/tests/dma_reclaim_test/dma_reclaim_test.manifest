@@ -14,7 +14,8 @@ name dma_reclaim_test
 # RESOURCE_DMA_BUFFER (10), any buffer, device READ|WRITE (0x3).
 required 10 any 0x3
 
-# RESOURCE_PCI_DEVICE (5), class 0x060000 -- the HOST BRIDGE -- DMA|MMIO|IRQ.
+# RESOURCE_PCI_DEVICE (5), class 0x060000 -- the HOST BRIDGE -- DMA|MMIO|IRQ,
+# and UNCONFINED (0x10): on a board without an IOMMU nothing confines it (#619).
 #
 # 🔑 The class and not a bus address, which is what makes one manifest work on
 # both boards: this tree's AHCI is 00:04.0 under one QEMU command line and
@@ -26,4 +27,4 @@ required 10 any 0x3
 # the AHCI would take the boot disk with it -- a test that breaks the suite when
 # it fails is one nobody keeps reading.  Nothing drives the host bridge, so a
 # failure here is loud in this program's own arms and nowhere else.
-required 5 0x060000 0x7
+required 5 0x060000 0x17

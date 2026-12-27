@@ -1,10 +1,10 @@
 Kind: ablation
 Issue: #684
 Over: 684-widen-irreq-reported.patch
-Takes out: an engine that requires remapping, said in a boot without -i -- the no -i branch counts no IRREQ again, as before 5881e1fd, and says remapping is off in every engine, as found, before every pin and slot is routed in the old format
-Run: --iommu intel-eim --entry 14 300
-Expect: no -i: interrupt remapping off in every engine, as found \(#659\)
-Note: the fixed arm fails as well, by construction -- it says "off, and REQUIRED by 1 engine(s) ... — WRONG", as it should (#1139's shape) -- and does not print this Expect, which every boot without -i and without IRREQ prints: only over the widen does it tell the arms apart
+Takes out: an engine that requires remapping, said in a boot that remaps nothing -- which counts no IRREQ again, as before 5881e1fd, and says remapping is off in every engine, as found, before every pin and slot is routed in the old format
+Run: --iommu intel-eim --entry 81 300
+Expect: no interrupt is remapped: the engines' remapping off in every engine, as found \(#659\)
+Note: the fixed arm fails as well, by construction -- it says "off, and REQUIRED by 1 engine(s) ... — WRONG", as it should (#1139's shape) -- and does not print this Expect, which every boot that remaps nothing prints without IRREQ: only over the widen does it tell the arms apart
 
 diff --git a/uros/src/mach_kernel/x86_64/boot/boot_c.c b/uros/src/mach_kernel/x86_64/boot/boot_c.c
 index 6222a794b..2fde94e3e 100644

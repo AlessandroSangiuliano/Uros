@@ -1,0 +1,22 @@
+Kind: ablation
+Issue: #619
+Takes out: the harness's own option for the board, from entry 68's row without an engine: qemu's -machine q35 stands in its place, as it first did.  run-x86_64.sh took it for the seconds and did not start, and nothing said so before the merge test came to the row; -L must refuse it and name it
+Accel: tcg
+Script: scripts/merge-test-x86_64.sh
+Script: -L
+Expect: merge-test: lists: entry 68's option -machine is not one of run-x86_64.sh's
+Note: -L boots nothing, so one accelerator says all of it.
+
+diff --git a/scripts/merge-test-x86_64.sh b/scripts/merge-test-x86_64.sh
+index 28e037e51..388e6e42e 100755
+--- a/scripts/merge-test-x86_64.sh
++++ b/scripts/merge-test-x86_64.sh
+@@ -495,7 +495,7 @@ ENTRIES="
+ 83 dmastop --edu_--iommu_amd
+ 68 chora --testdev_--iommu_intel_--edu
+ 68 chora --testdev_--iommu_intel_--edu 1
+-68 chora --testdev_--edu_--q35
++68 chora --testdev_--edu_-machine_q35
+ 70 chora --testdev_--edu_--iommu_intel
+ 70 chora --testdev_--edu_--iommu_amd
+ 70 beside --iommu_intel_--edu-pair

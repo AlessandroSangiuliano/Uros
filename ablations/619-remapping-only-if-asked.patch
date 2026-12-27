@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #619
+Takes out: interrupt remapping as what a boot does by itself -- interrupts are remapped only where iommu= says on or interrupts, as they were only where -i did
+Run: --iommu amd-xt --entry 0 200 -smp 1
+Expect: FAILED: interrupt remapping is not what this board and this command line make it
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu.c b/uros/src/mach_kernel/x86_64/cpu/iommu.c
+index 362bcaf96..bd1d4682b 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/iommu.c
++++ b/uros/src/mach_kernel/x86_64/cpu/iommu.c
+@@ -450,7 +450,8 @@ int iommu_dma_wanted(void)
+ 
+ int iommu_interrupts_wanted(void)
+ {
+-	return (iommu_taken_back(mb2_cmdline()) & TAKES_INTERRUPTS) == 0;
++	return boot_word("iommu", "on") == 1
++	    || boot_word("iommu", "interrupts") == 1;
+ }
+ 
+ int iommu_word_unknown(void)

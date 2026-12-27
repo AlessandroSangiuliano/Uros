@@ -7,12 +7,12 @@ Expect: chora_test: \[2\] WRONG -- the HAL.s chora on the card, and 30 s on the 
 Note: made again over #964, where the HAL starts the chora on the card and writes its manifest; it took chora_test's own line before, when chora_test started it.
 
 diff --git a/uros/src/servers/hal_server/hal_server.manifest b/uros/src/servers/hal_server/hal_server.manifest
-index 13168bc0c..1de643c55 100644
+index 3685ec085..14b7a0d0a 100644
 --- a/uros/src/servers/hal_server/hal_server.manifest
 +++ b/uros/src/servers/hal_server/hal_server.manifest
-@@ -38,4 +38,4 @@ required 5 any 0x7
- # with each other's devices, so that each can have a task of its own.  ⚠️ With
- # 0x7 here they are not trusted so, and such devices have one driver between
- # them: the first, and the rest are refused.
--delegatable 12 any 0xf
+@@ -43,4 +43,4 @@ required 5 any 0x7
+ # any of a machine without an IOMMU.  Its driver reaches all of memory through
+ # such a device, so this line trusts the drivers with the machine.  ⚠️ With 0xf
+ # here they are not, and none starts where no engine isolates their devices.
+-delegatable 12 any 0x1f
 +delegatable 5 0x010601 0x7

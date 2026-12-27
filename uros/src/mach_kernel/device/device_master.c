@@ -125,6 +125,10 @@ static void	dma_slot_retired(struct urmach_rcu_head *h);
 
 /* #610: how a claim ends, beside device_master_cap_revoked(). */
 static void	claim_wait_locked(natural_t bdf);
+static int	device_unpoliced(natural_t bdf);
+static int	device_policed(natural_t bdf);
+static int	device_stop(natural_t bdf);
+static void	regions_keep_locked(natural_t bdf);
 static int	device_leaves_its_domain_locked(natural_t bdf);
 
 /* ================================================================
@@ -1130,17 +1134,136 @@ cfg_function_is_there(natural_t bdf)
 	return first != 0xFFu && (first & PCI_HEADER_MULTIFUNC) != 0;
 }
 
-/* The status half is written zero, which leaves what the device reports. */
-static void
-cfg_bus_master_off(natural_t bdf)
+/* One dword of a function's configuration space. */
+static unsigned int
+cfg_dword(natural_t bdf, unsigned int reg)
 {
-	unsigned int	bus = (unsigned)(bdf >> 8);
-	unsigned int	slot = (unsigned)((bdf >> 3) & 0x1F);
-	unsigned int	func = (unsigned)(bdf & 7);
-	unsigned int	cmd = device_md_pci_read(bus, slot, func, PCI_COMMAND);
+	return device_md_pci_read((unsigned)(bdf >> 8),
+				  (unsigned)((bdf >> 3) & 0x1F),
+				  (unsigned)(bdf & 7), reg);
+}
 
-	device_md_pci_write(bus, slot, func, PCI_COMMAND,
+/*
+ * Where a function's PCI Express capability is, or 0 for a conventional one.
+ * The list has 48 dwords of configuration space to be in, and a list that goes
+ * round is one that a broken device wrote.
+ */
+static unsigned int
+cfg_express_cap(natural_t bdf)
+{
+	unsigned int	at, head, left = 48;
+
+	if (!((cfg_dword(bdf, PCI_COMMAND) >> 16) & PCI_STATUS_CAP_LIST))
+		return 0;
+	at = cfg_dword(bdf, PCI_CAP_POINTER) & 0xFCu;
+	while (at >= 0x40u && left-- != 0) {
+		head = cfg_dword(bdf, at);
+		if ((head & 0xFFu) == PCI_CAP_ID_EXP)
+			return at;
+		at = (head >> 8) & 0xFCu;
+	}
+	return 0;
+}
+
+/* Whether a read of the device's has no answer yet, as far as it can say. */
+static int
+device_reads_pending(natural_t bdf)
+{
+	unsigned int express = cfg_express_cap(bdf);
+
+	return express != 0
+	    && ((cfg_dword(bdf, express + PCI_EXP_DEVICE_CONTROL) >> 16)
+		& PCI_EXP_STATUS_PENDING) != 0;
+}
+
+/*
+ * A millisecond slept.  🔴 NOT mutex_pause() NOR tick_pause(): the thread may be
+ * a dying driver's, whose waits end at once unless nothing may interrupt them,
+ * and fifty of a tick each had gone by in no time.
+ */
+static void
+device_rest(void)
+{
+	static int	nobody;			/* wakes it */
+
+	assert_wait((event_t)&nobody, FALSE);
+	thread_set_timeout_ns(1000000);
+	thread_block((void (*)(void)) 0);
+}
+
+#define	DEVICE_STOP_MS	500	/* for a read's answer */
+
+/*
+ * ── A device goes to memory no more (#1181, #619) ────────────────────
+ *
+ * Its bus mastering off: a function whose bit is clear "is not allowed to issue
+ * any Memory or I/O Requests" (PCI Express Base 2.0, Table 7-3).  What it had
+ * issued by then is on its way, and is waited for:
+ *
+ *	🔴 its writes, by reading the register back.  They are posted, and a
+ *	write of the register overtakes them; its read does not: it "must pull
+ *	out of the bridge any posted writes" that went before its answer (PCI
+ *	Local Bus 3.0, Appendix E, requirement 5).  So once this has read, they
+ *	have landed.
+ *
+ *	its reads, by Transactions Pending, which its PCI Express capability has
+ *	set while one is unanswered (ibid., 7.8.5): "usually clear within a few
+ *	milliseconds" (6.6.2), and given half a second.  A conventional device
+ *	has no such bit, and a read that the bus told it to ask again it may not
+ *	ask any more.
+ *
+ * The status half is written zero, which leaves what the device reports.
+ *
+ * Answers zero for a device that is not stopped: the bit stays set, as in one
+ * whose maker wired it so, or a read has no answer still.  One that answers all
+ * ones is not there to do anything.  With no lock held: it may sleep.
+ */
+static int
+device_stop(natural_t bdf)
+{
+	unsigned int	cmd = cfg_dword(bdf, PCI_COMMAND), waited;
+
+	if (cmd == ~0u)
+		return 1;
+	device_md_pci_write((unsigned)(bdf >> 8), (unsigned)((bdf >> 3) & 0x1F),
+			    (unsigned)(bdf & 7), PCI_COMMAND,
 			    cmd & 0xFFFFu & ~PCI_CMD_BUS_MASTER);
+	cmd = cfg_dword(bdf, PCI_COMMAND);
+	if (cmd == ~0u)
+		return 1;
+	if (cmd & PCI_CMD_BUS_MASTER)
+		return 0;
+
+	for (waited = 0; device_reads_pending(bdf); waited++) {
+		if (waited == DEVICE_STOP_MS)
+			return 0;
+		device_rest();
+	}
+	return 1;
+}
+
+/*
+ * #619: whether nothing here says what this device may reach: no engine does,
+ * or none covers it.  All that stops its DMA is then its bus mastering.
+ */
+static int
+device_unpoliced(natural_t bdf)
+{
+	return bdf != DEVICE_BDF_BUS && bdf != DEVICE_DMA_NO_BDF
+	    && device_md_dma_reach(bdf) == DEVICE_DMA_UNCONFINED;
+}
+
+/*
+ * And whether an engine does: then a buffer of its is granted, and it is told
+ * an address in its domain.  Asked of the device and not of the machine (#619):
+ * where the others are confined, one that is not has its buffers at their own
+ * addresses, as every device of a machine without an engine.
+ */
+static int
+device_policed(natural_t bdf)
+{
+	return bdf != DEVICE_BDF_BUS && bdf != DEVICE_DMA_NO_BDF
+	    && device_md_dma_reach(bdf) != DEVICE_DMA_UNCONFINED;
 }
 
 static int
@@ -2040,6 +2163,12 @@ struct dma_region {
 	 */
 	struct urmach_rcu_head	rcu;
 	volatile int		retiring;
+
+	/*
+	 * #619: the device it was allocated for could not be stopped, and no
+	 * engine polices it: it may be writing here for good.
+	 */
+	unsigned char		reached;
 };
 
 static struct dma_region dma_region[DEVICE_MAX_DMA_REGIONS];
@@ -2325,6 +2454,7 @@ dma_region_add(vm_offset_t kva, vm_size_t size, const vm_offset_t *pa,
 	r->owner = me;
 	r->share = me;
 	r->own_bdf = own_bdf;
+	r->reached = 0;
 	task_reference(me);
 	if (task != TASK_NULL)
 		task_reference(task);
@@ -2396,6 +2526,21 @@ dma_region_drop(vm_offset_t kva, task_t owner, vm_size_t size, natural_t bdf,
 	if (kept != 0)
 		*kept = FALSE;
 	mutex_lock(&device_table_lock);
+
+	/*
+	 * #619: where no engine polices the device this was allocated for, what
+	 * stops it is the end of its claim, and one that is under way on
+	 * another processor is waited for: until it is over the device may be
+	 * writing here.  The region is looked for again after that, the lock
+	 * having been let go.
+	 */
+	for (i = 0; i < DEVICE_MAX_DMA_REGIONS; i++)
+		if (dma_region[i].kva == kva) {
+			if (device_unpoliced(dma_region[i].own_bdf))
+				claim_wait_locked(dma_region[i].own_bdf);
+			break;
+		}
+
 	for (i = 0; i < DEVICE_MAX_DMA_REGIONS; i++) {
 		struct dma_region *r = &dma_region[i];
 
@@ -2458,7 +2603,7 @@ dma_region_drop(vm_offset_t kva, task_t owner, vm_size_t size, natural_t bdf,
 		       == DEVICE_MD_DMA_STILL_MAPPED)
 			still_mapped++;
 		if (kept != 0)
-			*kept = still_mapped != 0;
+			*kept = still_mapped != 0 || snap.reached;
 
 		if (snap.task != TASK_NULL) {
 			/*
@@ -2501,7 +2646,7 @@ dma_memory_give_back(vm_map_t map, vm_offset_t kva, vm_size_t size,
 {
 	if (kept) {
 		printf("device: the %lu page%s of a DMA buffer at 0x%lx %s kept "
-		       "and never freed -- a device's mapping of %s could not "
+		       "and never freed -- a device's hold on %s could not "
 		       "be taken back (#610)\n",
 		       (unsigned long)(round_page(size) / PAGE_SIZE),
 		       round_page(size) == PAGE_SIZE ? "" : "s",
@@ -2576,12 +2721,14 @@ dma_region_undo(vm_offset_t kva, vm_size_t size)
  * not of protocol: the parameter is "the address to program", and it always
  * was, it just used to have only one possible value.
  *
- * ⚠️ A machine with no remapping hardware, or booted without -I, answers no to
- * device_md_dma_isolates() and nothing below happens -- an AMD machine booted
- * with -i alone too, whose engine -i turns on, which until #684 answered yes.
- * That is i386 always,
- * and x86-64 by default: the isolation is opt-in until #432 closes, so a
- * kernel that cannot survive it can still be booted to find out why.
+ * ⚠️ None of it happens for a device that no engine polices (device_policed()):
+ * every one, on a machine with no remapping hardware or booted with iommu=off --
+ * or with iommu=interrupts, on AMD too, whose engine is then on for messages
+ * alone and which until #684 answered that it isolated.  That is i386 always,
+ * and x86-64 where the hardware is missing or its firmware keeps it to itself.
+ * On every other machine it is the one that no engine covers, or whose reserved
+ * memory no domain can hold, and only a driver that the policy trusts with the
+ * whole of memory has it (#619).
  *
  * 🔴 DEVICE_DMA_NO_BDF IS A HOLE, AND IT IS NOW A VISIBLE ONE.  ext_server
  * allocates pages that the BLOCK SERVER's disk will read, and names no device
@@ -2630,7 +2777,7 @@ ds_master_device_dma_alloc(
 	 * within the reach.
 	 */
 	reach = claim_dma_reach(bdf);
-	max_pa = (bdf != DEVICE_DMA_NO_BDF && device_md_dma_translates(bdf))
+	max_pa = (device_policed(bdf) && device_md_dma_translates(bdf))
 		 ? ~(vm_offset_t)0 : (vm_offset_t)reach;
 
 	/*
@@ -2690,7 +2837,7 @@ ds_master_device_dma_alloc(
 		}
 	}
 
-	if (bdf != DEVICE_DMA_NO_BDF && device_md_dma_isolates()) {
+	if (device_policed(bdf)) {
 		unsigned long iova = 0;
 
 		/* #610: the claim again, in the hold that grants. */
@@ -2904,7 +3051,7 @@ ds_master_device_dma_alloc_sg(
 	 * frame refused beyond it.
 	 */
 	reach = claim_dma_reach(bdf);
-	if (!(bdf != DEVICE_DMA_NO_BDF && device_md_dma_isolates()))
+	if (!device_policed(bdf))
 		for (i = 0; i < n_pages; i++)
 			if (!page_within(((vm_address_t *)list)[i], reach)) {
 				printf("device_dma_alloc_sg: %02x:%02x.%u's "
@@ -2992,7 +3139,7 @@ ds_master_device_dma_alloc_sg(
 		return kr;
 	}
 
-	if (bdf != DEVICE_DMA_NO_BDF && device_md_dma_isolates()) {
+	if (device_policed(bdf)) {
 		unsigned long iova = 0;
 		int identity = 0;
 
@@ -4660,8 +4807,9 @@ ds_master_device_dma_identity(
 	 * says: physical addresses are what such a machine hands out anyway,
 	 * so the caller has been given exactly what it asked for.  Failing
 	 * here would make every driver carry a branch for the ordinary case.
+	 * And for a device that nothing polices on one that does (#619).
 	 */
-	if (!device_md_dma_isolates())
+	if (!device_policed(bdf))
 		return KERN_SUCCESS;
 
 	/* #610: the claim again, in the hold that opens the domain. */
@@ -5204,11 +5352,11 @@ dma_map_foreign_pages(
 	writes = (cap.allowed_ops & CAP_OP_DMA_DEVICE_WRITE) != 0;
 
 	/*
-	 * ⚠️ On a machine that polices nothing, the physical address IS the
+	 * ⚠️ Where nothing polices the device, the physical address IS the
 	 * answer and no mapping happens -- after every check above, which is
 	 * what makes it an answer and not a pass-through.
 	 */
-	if (!device_md_dma_isolates()) {
+	if (!device_policed(bdf)) {
 		/*
 		 * #417: and within the device's reach, since the frame is
 		 * what it is given: a lent page beyond is refused, not cut.
@@ -5382,7 +5530,7 @@ ds_master_device_dma_map_foreign_region(
 		return KERN_INVALID_ADDRESS;
 
 	/* Nothing to keep where nothing would refuse a stale translation. */
-	if (!device_md_dma_isolates())
+	if (!device_policed(bdf))
 		return KERN_SUCCESS;
 
 	list_bytes = npages * sizeof(vm_address_t);
@@ -5612,6 +5760,7 @@ ds_master_device_claim(
 	uint32_t		check_type;
 	uint64_t		check_id;
 	int			closed;		/* #610: DEVICE_MD_DMA_* */
+	int			trusted;	/* #619: with what nothing confines */
 	unsigned int		nbeside = 0;	/* #1181 */
 	natural_t		beside = 0;
 	task_t			beside_task = TASK_NULL;	/* a number to say */
@@ -5762,6 +5911,11 @@ ds_master_device_claim(
 	if (cap_check_in_kernel(&cap, check_type, (uint32_t)CAP_OP_PCI_BESIDE,
 				check_id) == KERN_SUCCESS)
 		ops |= CLAIM_BESIDE;
+
+	/* #619: nor is this, asked for below, of a device nothing confines. */
+	trusted = cap_check_in_kernel(&cap, check_type,
+				      (uint32_t)CAP_OP_PCI_UNCONFINED, check_id)
+		  == KERN_SUCCESS;
 
 	/*
 	 * First look, under the lock: a device somebody else holds is refused
@@ -5938,6 +6092,30 @@ ds_master_device_claim(
 	}
 
 	/*
+	 * 🔴 #619: AND ONE THAT NOTHING CONFINES GOES TO WHOM THE POLICY TRUSTS
+	 * WITH THE MACHINE.  Its driver reaches all of memory through it, by
+	 * the addresses it writes in the device's registers, and nothing here
+	 * could take that back: such a device was given to any driver, which
+	 * was refused only its buffers, and an honest one was stopped by that
+	 * and no other.
+	 */
+	if (closed == DEVICE_MD_DMA_LEFT_OPEN && bdf != DEVICE_BDF_BUS
+	    && !trusted) {
+		char me_name[URMACH_TASK_NAME_MAX];
+
+		mutex_unlock(&device_table_lock);
+		task_name_for_message(me, me_name);
+		task_deallocate(me);
+		printf("device: %02x:%02x.%u REFUSED to task 0x%lx (%s) — nothing "
+		       "confines it, so its driver would reach all of memory "
+		       "through it, and this one's capability does not trust it "
+		       "with that (#619)\n",
+		       (unsigned)(bdf >> 8), (unsigned)((bdf >> 3) & 0x1F),
+		       (unsigned)(bdf & 7), (unsigned long)me, me_name);
+		return KERN_NO_ACCESS;
+	}
+
+	/*
 	 * Everything, then the barrier, then the two fields lookups match on
 	 * -- task for check_io_port(), bdf for check_claim() -- and, for a
 	 * slot past the end, the count that brings it into the walk.
@@ -5989,9 +6167,25 @@ ds_master_device_claim(
 	if (closed == DEVICE_MD_DMA_LEFT_OPEN && device_md_dma_isolates())
 		printf("device: %02x:%02x.%u is NOT CONFINED — no domain can be "
 		       "given to it, so its DMA reaches whatever address its "
-		       "driver gives it (#610)\n", (unsigned)(bdf >> 8),
+		       "driver gives it, which its capability allows (#619)\n",
+		       (unsigned)(bdf >> 8),
 		       (unsigned)((bdf >> 3) & 0x1F), (unsigned)(bdf & 7));
 	return KERN_SUCCESS;
+}
+
+/*
+ * #619: with device_table_lock held: a device that could not be stopped goes on
+ * reaching the buffers it was given, which nothing polices, so their pages go
+ * back to nobody (dma_memory_give_back()).
+ */
+static void
+regions_keep_locked(natural_t bdf)
+{
+	unsigned int i;
+
+	for (i = 0; i < DEVICE_MAX_DMA_REGIONS; i++)
+		if (dma_region[i].kva != 0 && dma_region[i].own_bdf == bdf)
+			dma_region[i].reached = 1;
 }
 
 /*
@@ -6081,15 +6275,16 @@ claim_end_begin_locked(unsigned int i)
  * device may be claimed again.  A domain that could not be released is said,
  * and tried again by the next claim, which has the device only if it goes.
  *
- * #610: and how the device is left is said, where the machine confines any: it
- * was said to reach nothing by every end of a claim, before its domain had gone
- * and of a device that no domain can be given to.
+ * #610: and how the device is left is said: it was said to reach nothing by
+ * every end of a claim, before its domain had gone and of a device that no
+ * domain can be given to.  #619: of one that nothing polices, that it was
+ * stopped.
  */
 static void
 claim_end_finish(unsigned int i, natural_t bdf, task_t holder)
 {
 	unsigned int	reach;
-	int		out;
+	int		out, stopped = 1;
 
 	/*
 	 * #1181: a domain does not stop what a device sends to one that nothing
@@ -6098,27 +6293,46 @@ claim_end_finish(unsigned int i, natural_t bdf, task_t holder)
 	 *
 	 * #1179: nor what it sends into the domain itself, where another that
 	 * shares its id has a driver still: that one's buffers stay in it.
+	 *
+	 * 🔴 #619: nor is there a domain at all where no engine polices it, and
+	 * that is every device of a machine without one.  The claim ended
+	 * there, its driver could reach the device no more, and the device went
+	 * on with what it had been told: a disk asked for a megabyte wrote it,
+	 * whoever had been given the memory since.
 	 */
-	if (!device_md_dma_apart(bdf, bdf))
-		cfg_bus_master_off(bdf);
+	if (device_unpoliced(bdf) || !device_md_dma_apart(bdf, bdf))
+		stopped = device_stop(bdf);
 
 	mutex_lock(&device_table_lock);
 	out = device_leaves_its_domain_locked(bdf);
 	reach = device_md_dma_reach(bdf);
+	if (!stopped && reach == DEVICE_DMA_UNCONFINED)
+		regions_keep_locked(bdf);
 	device_claim[i].bdf = DEVICE_DMA_NO_BDF;
 	mutex_unlock(&device_table_lock);
 	thread_wakeup((event_t)&device_claim[i]);
 
-	if (out && bdf != DEVICE_BDF_BUS && device_md_dma_isolates())
+	if (out && bdf != DEVICE_BDF_BUS)
 		printf("device: %02x:%02x.%u is left %s (#610)\n",
 		       (unsigned)(bdf >> 8), (unsigned)((bdf >> 3) & 0x1F),
 		       (unsigned)(bdf & 7), reach == DEVICE_DMA_CLOSED
 		       ? "closed: it reaches no memory it is not granted"
 		       : reach == DEVICE_DMA_IN_DOMAIN
-		       ? "in the domain of one that shares its id, and masters the "
-			 "bus no more"
-		       : "NOT CONFINED, as it was: its DMA reaches whatever "
-			 "address it holds");
+		       ? (stopped ? "in the domain of one that shares its id, and "
+				    "masters the bus no more"
+				  : "in the domain of one that shares its id, "
+				    "still mastering the bus")
+		       : (stopped ? "NOT CONFINED, as it was, and masters the "
+				    "bus no more"
+				  : "NOT CONFINED, as it was, still mastering "
+				    "the bus"));
+	if (!stopped)
+		printf("device: %02x:%02x.%u could not be stopped: its command "
+		       "register keeps the bit, or a read of its has no answer "
+		       "after half a second%s (#619)\n",
+		       (unsigned)(bdf >> 8), (unsigned)((bdf >> 3) & 0x1F),
+		       (unsigned)(bdf & 7), reach == DEVICE_DMA_UNCONFINED
+		       ? " -- the buffers it was given go back to nobody" : "");
 	if (!out)
 		printf("device: %02x:%02x.%u could not be taken out of the "
 		       "domain of the claim that ended -- the next claim tries "
@@ -6455,6 +6669,33 @@ device_master_task_terminating(task_t task)
 
 		if (owner != TASK_NULL)
 			task_deallocate(owner);
+	}
+
+	/*
+	 * ── And its devices, before any of its buffers (#619) ─────────────
+	 *
+	 * 🔴 THE BUFFERS WENT FIRST, AND NOTHING HAD STOPPED THE DEVICE.  With
+	 * an engine that order is right, for the reason above: each buffer
+	 * leaves the device's domain before its pages are freed.  Without one
+	 * there is no domain for it to leave, and a disk whose driver had died
+	 * in the middle of a read went on writing into pages that were somebody
+	 * else's by then.  The claims are still this task's here, and none of
+	 * its threads is left to turn the bus mastering on again.
+	 */
+	for (i = 0; i < device_nclaims; i++) {
+		natural_t	bdf;
+		int		mine;
+
+		mutex_lock(&device_table_lock);
+		mine = device_claim[i].task == task;
+		bdf = device_claim[i].bdf;
+		mutex_unlock(&device_table_lock);
+
+		if (mine && device_unpoliced(bdf) && !device_stop(bdf)) {
+			mutex_lock(&device_table_lock);
+			regions_keep_locked(bdf);
+			mutex_unlock(&device_table_lock);
+		}
 	}
 
 	for (i = 0; i < DEVICE_MAX_DMA_REGIONS; i++) {

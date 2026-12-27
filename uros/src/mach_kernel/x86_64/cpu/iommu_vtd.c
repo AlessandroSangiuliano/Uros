@@ -79,8 +79,8 @@ int iommu_vtd_dmar_opts_out(uint8_t flags)
 /*
  * #683: bit 3, DMA_REMAP_OPT_OUT -- "Platform firmware may Set this field to
  * request system software to opt out of enabling DMA remapping (TE)" (Rev
- * 5.20 §8.1, the revision that adds it).  Read, said, and honoured: -I then
- * leaves translation off, as #659 honours the x2APIC opt-out.
+ * 5.20 §8.1, the revision that adds it).  Read, said, and honoured: translation
+ * is then left off, as #659 honours the x2APIC opt-out.
  */
 int iommu_vtd_dmar_remap_opt_out(uint8_t flags)
 {
@@ -506,7 +506,7 @@ static unsigned deepest_level(void)
  * one root table that every engine is given, at the deepest level they all
  * share: where two engines' largest differ, one of them is given a width that
  * is not its largest, and its untranslated requests above it "are blocked and
- * treated as translation faults".  -I is declined there
+ * treated as translation faults".  Translation is declined there
  * (iommu_translation_declined()).  Where they agree, the deepest shared level
  * is each one's largest.  An engine with no width is not compared: it cannot
  * translate at all, which iommu_vtd_build() refuses on its own.  Pure, over
@@ -691,7 +691,7 @@ static int vtd_te_off(volatile uint8_t *regs)
 static unsigned vtd_te_found_on;	/* #683: engines a predecessor left on */
 
 /*
- * #683: a refused -I turns off every engine it turned on.  The enable returned
+ * #683: a refused enable turns off every engine it turned on.  It returned
  * at the first engine that failed a step with the engines before it
  * translating, while iommu.c's `translating' stayed 0: their refusals were
  * never drained, and the boot said "COULD NOT BE ENABLED" of engines that were
@@ -809,8 +809,8 @@ unsigned iommu_vtd_te_found_on(void)
 }
 
 /*
- * #683: a boot without -I, which programs no engine -- every engine a
- * predecessor left translating turned off, as #659 turns off a remapping, and
+ * #683: a boot that translates nothing, and programs no engine -- every engine
+ * a predecessor left translating turned off, as #659 turns off a remapping, and
  * counted with the enable's finds.  A translation a firmware left on, as
  * pre-boot DMA protection does, keeps every device translating for the whole
  * boot through tables this kernel never read.
@@ -2492,7 +2492,7 @@ static int vtd_queue_start(unsigned unit, volatile uint8_t *regs, unsigned iro)
 }
 
 /*
- * Started by this kernel, by translation (-I) or by remapping (-i), whichever
+ * Started by this kernel, by translation or by remapping, whichever
  * came first: the second must not take over a queue the first is using.
  */
 static int vtd_queue_running(unsigned unit)
@@ -2728,7 +2728,7 @@ int iommu_vtd_remap_msi(unsigned slot, uint16_t source, int buses,
  * The source is matched exactly (SQ 00b), as every entry here is: whether a
  * platform's HPET sends with the function its scope names is for the engine
  * to say, and Linux's answer -- ignore the function -- is taken only if one
- * does not.  Said where it can be: a refused tick stops a -H -i boot before
+ * does not.  Said where it can be: a refused tick stops a -H boot before
  * the fault reporter's thread runs, and -C's burn-in reads the engines out
  * before its panic (iommu_fault_report_now()).
  *
@@ -2967,8 +2967,8 @@ unsigned iommu_vtd_ir_found_on(void)
 }
 
 /*
- * #659: a boot without -i, whose messages are all in the old format: every
- * engine a predecessor left remapping turned off, as Linux turns it off
+ * #659: a boot that remaps nothing, whose messages are all in the old format:
+ * every engine a predecessor left remapping turned off, as Linux turns it off
  * outside kdump, and counted with vtd_ir_on()'s finds.  EIME and CFI are
  * left as found: with IRES clear neither is read (§5.1.4).
  */
@@ -3024,10 +3024,10 @@ unsigned iommu_vtd_ir_running(void)
  *		interrupt message when this field is Set".
  *	FSTS	IQE and ITE stop the queue's fetches until software clears them
  *		(§6.5.2.11), and iommu_vtd_queue_wait() answers -1 while either
- *		is set, so -I and -i failed on whoever ran before.  ICE with
- *		them; all three are cleared by writing them.
+ *		is set, so turning either on failed after whoever ran before.
+ *		ICE with them; all three are cleared by writing them.
  *	records	every fault record a predecessor left, and PFO: the first poll
- *		reported them as this kernel's, under -I as a refusal under
+ *		reported them as this kernel's, as a refusal under
  *		pass-through.  Freed unread, and PFO cleared after them, as the
  *		drain clears it.
  *

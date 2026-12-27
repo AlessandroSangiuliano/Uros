@@ -155,11 +155,21 @@ cap_request_to_drive(uint32_t resource_type,
                      uint64_t ops,
                      struct uros_cap *out)
 {
-    kern_return_t kr = cap_request(resource_type, resource_id,
-                                   ops | CAP_OP_PCI_BESIDE, 0, out);
+    /* What the policy may say of a driver beside its operations, all of it
+     * first and none of it last: each is asked for by itself too, since a
+     * manifest may give either (#1181, #619). */
+    static const uint64_t leave[] = {
+        CAP_OP_PCI_BESIDE | CAP_OP_PCI_UNCONFINED,
+        CAP_OP_PCI_UNCONFINED,
+        CAP_OP_PCI_BESIDE,
+        0
+    };
+    kern_return_t kr = CAP_ERR_NOT_IN_MANIFEST;
+    unsigned      i;
 
-    if (kr == CAP_ERR_NOT_IN_MANIFEST)
-        kr = cap_request(resource_type, resource_id, ops, 0, out);
+    for (i = 0; i < sizeof leave / sizeof leave[0]
+                && kr == CAP_ERR_NOT_IN_MANIFEST; i++)
+        kr = cap_request(resource_type, resource_id, ops | leave[i], 0, out);
     return kr;
 }
 

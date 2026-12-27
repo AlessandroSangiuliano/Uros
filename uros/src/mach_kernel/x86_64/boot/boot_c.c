@@ -7157,14 +7157,69 @@ static void scope_say(const struct iommu_scope *sc)
 }
 
 /*
- * #598: waits sent through each intel queue under -I, one submission each --
- * more than the 256 slots of its ring, so the tail goes round it on the real
+ * #598: waits sent through each intel queue once it is on, one submission each
+ * -- more than the 256 slots of its ring, so the tail goes round it on the real
  * engine at least once.
  */
 #define	QUEUE_TRIP	300u
 
+/*
+ * #619: two lines in every boot, on every board, whatever the command line:
+ * whether a claimed device is confined to what its driver is granted, and
+ * whether its messages are; and where not, why.
+ *
+ * 🔴 A BOOT WHOSE ENGINES WERE LEFT OFF SAID NOTHING OF IT, and one with a word
+ * to turn them off and no engine was not told that the word had done nothing.
+ * Asked last, once everything that could change the answer has run, and of the
+ * same function that answers the DMA path (iommu_open_why()).
+ */
+static void iommu_state_said(unsigned remapping, int asked, const char *why)
+{
+	const char *open = iommu_open_why();
+
+	if (iommu_word_unknown())
+		kputs("UrMach x86-64: iommu= was given a word that is none of on,"
+		      " dma, interrupts and off, WRONG — it takes nothing back"
+		      " (#619)\r\n");
+
+	kputs("UrMach x86-64: interrupt remapping ");
+	if (remapping != 0) {
+		kputs(iommu_vendor() == IOMMU_AMD
+		      ? "IS ON — every pin and message-signalled"
+			" slot through an entry this kernel wrote,"
+			" and a message with no entry refused\r\n"
+		      : "IS ON — every pin and message-signalled"
+			" slot through an entry this kernel wrote\r\n");
+	} else {
+		kputs(asked ? "COULD NOT BE TURNED ON — WRONG, " : "is off — ");
+		kputs(why);
+		kputs("\r\n");
+	}
+
+	kputs("UrMach x86-64: dma isolation ");
+	if (open != 0) {
+		kputs("is off — ");
+		kputs(open);
+		kputs(": a driver can reach ALL of physical memory through its"
+		      " device (#619)\r\n");
+	} else if (iommu_dma_wanted()) {
+		kputs("IS ON — a claimed device reaches what its driver is"
+		      " granted, and nothing else (#619)\r\n");
+	} else {
+		/*
+		 * #684: AMD's engine, on to remap interrupts, made
+		 * iommu_can_isolate() say yes, and every driver's first DMA
+		 * allocation confined its device in a boot that had not asked.
+		 */
+		kputs("IS ON, WRONG — iommu= took it back (#684)\r\n");
+	}
+}
+
 static void iommu_selftest(void)
 {
+	const char		*why = "iommu= asked for it";	/* #619 */
+	int			asked = 0;
+	unsigned		remaps = 0;
 	unsigned		units;
 	unsigned		answered = 0;
 	unsigned		remapping = 0;
@@ -7319,9 +7374,9 @@ static void iommu_selftest(void)
 
 	/*
 	 * #683: and whether engines' largest address widths differ, judged for
-	 * literal sets of engines: -I is declined where they do, the one root
-	 * table carrying one pass-through width, and every machine booted so
-	 * far has had engines of one width.
+	 * literal sets of engines: translation is declined where they do, the
+	 * one root table carrying one pass-through width, and every machine
+	 * booted so far has had engines of one width.
 	 */
 	{
 		unsigned ran = 0, wrong = 0;
@@ -7567,6 +7622,27 @@ static void iommu_selftest(void)
 	}
 
 	/*
+	 * #619: and what iommu= on a command line takes back, on lines written
+	 * in iommu.c: one word each, the first that is there, and nothing for a
+	 * word that is none of the four.
+	 */
+	{
+		unsigned ran = 0, wrong = 0;
+		int ok = iommu_words_check(&ran, &wrong);
+
+		kputs("UrMach x86-64: ");
+		kputdec(ran);
+		kputs(" command lines read for iommu=, ");
+		kputdec(wrong);
+		kputs(" wrong");
+		kputs(ok ? " — off takes both halves back, dma and interrupts"
+			   " leave their own, and a word misspelled takes"
+			   " nothing (#619)\r\n"
+			 : " — WRONG, a boot would leave its devices open, or"
+			   " close them, against its command line (#619)\r\n");
+	}
+
+	/*
 	 * #610: which engine covers a function -- an I/O APIC's, an HPET's or
 	 * a namespace's scope, or a route's first hop, counted as covering.
 	 */
@@ -7590,8 +7666,8 @@ static void iommu_selftest(void)
 	}
 
 	/*
-	 * #610: and which ids pass through under -I before anybody claims their
-	 * device: all of a bus's did, and AMD's 65536.
+	 * #610: and which ids pass through a translating engine before anybody
+	 * claims their device: all of a bus's did, and AMD's 65536.
 	 */
 	{
 		unsigned ran = 0, wrong = 0;
@@ -7840,9 +7916,11 @@ static void iommu_selftest(void)
 	}
 
 	if (iommu_vendor() == IOMMU_NONE) {
-		/* not judged here (#839) */
-		kputs("UrMach x86-64: no dma remapping hardware — a userspace"
-		      " driver here can reach ALL of physical memory (#432)\r\n");
+		iommu_state_said(0, 0, !iommu_dma_wanted()
+				       || !iommu_interrupts_wanted()
+				 ? "no engine remaps here, and iommu= had none to"
+				   " turn off (#619)"
+				 : "no engine remaps here (#619)");
 		return;
 	}
 
@@ -7868,7 +7946,7 @@ static void iommu_selftest(void)
 	if (iommu_x2apic_discouraged())
 		kputs(", firmware asks for no x2apic");
 	if (iommu_dma_remapping_discouraged())		/* #683 */
-		kputs(", firmware asks for no dma remapping, which -I honours");
+		kputs(", firmware asks for no dma remapping, which is honoured");
 	kputs("\r\n");
 
 	for (unsigned i = 0; i < units; i++) {
@@ -7969,7 +8047,8 @@ static void iommu_selftest(void)
 				 * assert -- Table 106's INITPass, EIntPass,
 				 * NMIPass, Lint0Pass and Lint1Pass, bits 0-2,
 				 * 6 and 7 -- which its interrupt word passes
-				 * under -i rather than target-aborting.
+				 * where interrupts are remapped, rather than
+				 * target-aborting.
 				 */
 				if (sc->setting & 0xC7u) {
 					kputs("[passes");
@@ -8122,7 +8201,7 @@ static void iommu_selftest(void)
 		 * #682: what this kernel's IOTLB invalidations ask of the
 		 * engine -- the drains a version-1 engine offers, which it does
 		 * only when asked (iommu_unit_drains()).  Said in every boot:
-		 * under -I every revoke and detach goes through them.
+		 * every revoke and detach goes through them.
 		 */
 		if (iommu_vendor() == IOMMU_INTEL && u->version != 0) {
 			unsigned d = iommu_unit_drains(i);
@@ -8277,14 +8356,14 @@ static void iommu_selftest(void)
 		 * is where the work went.
 		 *
 		 * #598 is the follow-on: the interrupt tables are built below
-		 * on every boot, and -i turns remapping on.  Without it, this
-		 * line is still the whole answer.
+		 * on every boot, and remapping is turned on where every engine
+		 * can (#619).  Where it is not, this line is still the whole
+		 * answer.
 		 */
-		kputs("UrMach x86-64:   interrupt remapping is #598's, and on"
-		      " only with -i — a message-signalled interrupt is a"
-		      " write the hardware exempts from every domain (#432),"
-		      " and without remapping what keeps the table honest is"
-		      " that the kernel writes it (#511, #513)\r\n");
+		kputs("UrMach x86-64:   a message-signalled interrupt is a"
+		      " write the hardware exempts from every domain (#432):"
+		      " where no engine remaps it, what keeps the table honest"
+		      " is that the kernel writes it (#511, #513)\r\n");
 	}
 
 	/*
@@ -8553,10 +8632,11 @@ static void iommu_selftest(void)
 		 * #598: and whether the HPET's FSB message could be remapped --
 		 * only through an entry of its own, which needs a table naming
 		 * the HPET, the DMAR's scope or the IVRS's special entry, for
-		 * the requester id it carries; where none does, -H under -i
-		 * takes the HPET's I/O APIC pin (time/hpet_event.c).  On every
-		 * boot, with how many comparators can send the message at all:
-		 * otherwise only a -H boot would say either.
+		 * the requester id it carries; where none does, -H with
+		 * interrupts remapped takes the HPET's I/O APIC pin
+		 * (time/hpet_event.c).  On every boot, with how many
+		 * comparators can send the message at all: otherwise only a -H
+		 * boot would say either.
 		 */
 		if (iommu_interrupt_tables()->engines != 0 && hpet_present()) {
 			struct hpet_comparator_caps caps;
@@ -8579,10 +8659,11 @@ static void iommu_selftest(void)
 			kputdec(hpet_comparators());
 			kputs(" comparators can send an FSB message");
 			kputs(fsb == 0 ? " — no message to remap (#598)\r\n"
-			      : named ? " — under -H -i, through an entry of its"
-					" own (#598)\r\n"
-			      : " — under -i it could not be remapped, and -H"
-				" takes its I/O APIC pin (#598)\r\n");
+			      : named ? " — with interrupts remapped, -H sends it"
+					" through an entry of its own (#598)\r\n"
+			      : " — with interrupts remapped it could not be"
+				" sent, and -H takes its I/O APIC pin"
+				" (#598)\r\n");
 		}
 
 		/*
@@ -8676,22 +8757,23 @@ static void iommu_selftest(void)
 		 * is nothing.  Whether it worked is asked again by the turning
 		 * on below, which says so.
 		 */
-		if (boot_flag('i'))
+		if (iommu_interrupts_wanted())
 			(void) iommu_prepare_interrupt_remapping();
 
 		/*
-		 * 🔴 AND ONLY NOW, AND ONLY IF ASKED.  `-I' on the boot
-		 * command line is what turns translation on.  A default boot
-		 * builds and enables nothing, so a machine this cannot survive
-		 * can still be booted to find out why — and the same kernel,
-		 * the same image and the same boot run twice is what makes
-		 * #432's "measure the cost rather than assume it" a thing
-		 * anyone can do.
+		 * 🔴 AND ONLY NOW.  Translation was behind `-I' until #619, and
+		 * is on now wherever the tables read back and the firmware does
+		 * not ask otherwise.  iommu=off or iommu=interrupts enables
+		 * nothing here, so a machine this cannot survive can still be
+		 * booted to find out why — and the same kernel, the same image
+		 * and the same boot run twice is what makes #432's "measure the
+		 * cost rather than assume it" a thing anyone can do.
 		 */
-		if (ok && boot_flag('I') && iommu_translation_declined() == 0) {
+		if (ok && iommu_dma_wanted()
+		    && iommu_translation_declined() == 0) {
 			int on = iommu_enable_translation();	/* #684 */
 
-			kputs("UrMach x86-64:   -I given: translation ");
+			kputs("UrMach x86-64:   translation ");
 			kputs(on ? "IS ON — and the hardware says so\r\n"
 				 : "COULD NOT BE ENABLED, WRONG — the engine did not"
 				   " confirm it\r\n");
@@ -8729,7 +8811,7 @@ static void iommu_selftest(void)
 			if (!on && iommu_vendor() == IOMMU_INTEL) {
 				unsigned left = iommu_engines_translating();
 
-				kputs("UrMach x86-64:   -I refused: translation ");
+				kputs("UrMach x86-64:   refused: translation ");
 				if (left != 0) {
 					kputs("still ON in ");
 					kputdec(left);
@@ -8848,22 +8930,10 @@ static void iommu_selftest(void)
 			}
 
 			/*
-			 * 🔴 AND WHETHER A DEVICE COULD BE CONFINED, ASKED OUT
-			 * LOUD.  Everything above says the hardware is there
-			 * and the tables are right; this is the one question a
-			 * driver's DMA path actually asks, and it has five
-			 * separate ways to answer no.  Without it, a machine
-			 * on which no device is ever confined looks exactly
-			 * like one on which none needed to be — which is a
-			 * silence, and it is how the first run of this stage
-			 * was read as working.
+			 * Whether a device could be confined, which is what a
+			 * driver's DMA path asks, is said at the end, with its
+			 * reason (iommu_state_said()).
 			 */
-			kputs("UrMach x86-64:   a device could be confined to"
-			      " what it is granted: ");
-			kputs(iommu_can_isolate()
-			      ? "yes — the next dma allocation moves one\r\n"
-			      : "NO — see the conditions in"
-				" iommu_can_isolate()\r\n");
 		} else {
 			/*
 			 * #683: no engine is programmed here, and one a
@@ -8872,23 +8942,23 @@ static void iommu_selftest(void)
 			 * through tables this kernel never read: turned off, as
 			 * #659 turns off a remapping, and read back.  Before
 			 * any device is programmed, the drivers coming later.
-			 * Also where -I was given and its tables could not be
-			 * built, which leaves the engines to this branch.
+			 * Also where the tables could not be built, which
+			 * leaves the engines to this branch.
 			 */
 			if (iommu_vendor() == IOMMU_INTEL) {
 				unsigned left;
 
 				iommu_turn_off_inherited_translation();
 				left = iommu_engines_translating();
-				if (!boot_flag('I'))
-					kputs("UrMach x86-64:   no -I: translation ");
+				if (!iommu_dma_wanted())
+					kputs("UrMach x86-64:   taken back by iommu=:"
+					      " translation ");
 				else if (ok && iommu_translation_declined() != 0) {
-					kputs("UrMach x86-64:   -I declined, ");
+					kputs("UrMach x86-64:   declined, ");
 					kputs(iommu_translation_declined());
 					kputs(": translation ");
 				} else
-					kputs("UrMach x86-64:   -I not run:"
-					      " translation ");
+					kputs("UrMach x86-64:   not run: translation ");
 				if (left != 0) {
 					kputs("still ON in ");
 					kputdec(left);
@@ -8906,57 +8976,30 @@ static void iommu_selftest(void)
 					      " (#683)\r\n");
 				}
 			}
-			if (ok && boot_flag('I')) {
-				/* not judged here (#839) */
-				kputs("UrMach x86-64:   translation left OFF — -I"
-				      " given and declined, ");
-				kputs(iommu_translation_declined());
-				kputs(" (#683)\r\n");
-			} else if (ok) {
-				/* not judged here (#839) */
-				kputs("UrMach x86-64:   translation left OFF (pass"
-				      " -I to enable it) — nothing programmed\r\n");
-			}
 		}
 
 		/*
-		 * #598 phase 4: interrupt remapping, only if asked, and after
-		 * translation, so that a queue -I started is the one it uses.
+		 * #598 phase 4: interrupt remapping, after translation, so that
+		 * a queue translation started is the one it uses.
 		 * Every source is programmed after this point — the I/O
 		 * APIC's pins, the HPET, each driver's MSI-X — so each one
 		 * goes through an entry from its first message.  The
 		 * controller was masked before it, and turning remapping on
 		 * refuses, WRONG, if it was not or if a pin is routed already.
 		 */
-		if (boot_flag('i')) {
-			const char *why = "";
-			int asked = 0, was_on = iommu_translating();
-			unsigned n = iommu_enable_interrupt_remapping(&why,
-								      &asked);
+		if (iommu_interrupts_wanted()) {
+			int was_on = iommu_translating();
 			const struct acpi_ioapic *io = acpi_ioapic(0);
 			uint16_t sid;
 
-			if (n != 0 && !was_on && iommu_translating()) {
-				kputs("UrMach x86-64:   -i turned the engine on,"
-				      " every device passing through — amd-vi"
-				      " remaps only with it on\r\n");
-				/*
-				 * #684: and that is not -I.  The engine being on
-				 * made iommu_can_isolate() say yes, and every
-				 * driver's first DMA allocation then confined its
-				 * device in a boot that asked only for remapping.
-				 */
-				kputs("UrMach x86-64:   a device could be confined"
-				      " to what it is granted: ");
-				kputs(iommu_can_isolate()
-				      ? "yes — WRONG, isolation is -I's and -I was"
-					" not given (#684)\r\n"
-				      : "no — isolation is -I's, and -I was not"
-					" given (#684)\r\n");
-			}
+			remaps = iommu_enable_interrupt_remapping(&why, &asked);
+			if (remaps != 0 && !was_on && iommu_translating())
+				kputs("UrMach x86-64:   the engine is on to remap"
+				      " interrupts, every device passing through —"
+				      " amd-vi remaps only with it on\r\n");
 
 			/* #659: only a firmware can leave one on; QEMU never does. */
-			if (iommu_remapping_found_on() != 0) {
+			if (remaps != 0 && iommu_remapping_found_on() != 0) {
 				kputs("UrMach x86-64:   remapping was already on in ");
 				kputdec(iommu_remapping_found_on());
 				kputs(" engine(s), left by whoever ran before:"
@@ -8964,43 +9007,29 @@ static void iommu_selftest(void)
 				      " given (#659)\r\n");
 			}
 
-			kputs("UrMach x86-64:   -i given: interrupt remapping ");
-			if (n == 0) {
-				unsigned left;
-
-				kputs(asked ? "COULD NOT BE TURNED ON — WRONG, "
-					    : "NOT ASKED — ");
-				kputs(why);
-				kputs("\r\n");
-
+			if (remaps == 0 && asked) {
 				/*
-				 * #677: and the engines as that left them, read
-				 * from their own registers.  One still on is one
-				 * the line above says is not: an AMD engine a
-				 * refusal left with IommuEn set -- what #659's
-				 * amd_engines_off() prevents -- goes on with the
-				 * entries it cached before the undoing, which
-				 * nothing invalidates while this kernel counts it
-				 * off.  QEMU reads each entry afresh, so there the
-				 * pins arrive all the same and only this says it.
+				 * #677: and the engines as a refusal left them,
+				 * read from their own registers.  One still on
+				 * is one this kernel says is not: an AMD engine
+				 * a refusal left with IommuEn set -- what
+				 * #659's amd_engines_off() prevents -- goes on
+				 * with the entries it cached before the
+				 * undoing, which nothing invalidates while this
+				 * kernel counts it off.  QEMU reads each entry
+				 * afresh, so there the pins arrive all the same
+				 * and only this says it.
 				 */
-				left = iommu_engines_remapping();
+				unsigned left = iommu_engines_remapping();
+
 				if (left != 0) {
-					kputs("UrMach x86-64:   and ON in ");
+					kputs("UrMach x86-64:   refused, and ON in ");
 					kputdec(left);
 					kputs(" engine(s) all the same — WRONG,"
 					      " remapping this kernel says is not on"
 					      " (#677)\r\n");
 				}
-			} else {
-				kputs(iommu_vendor() == IOMMU_AMD
-				      ? "IS ON — every pin and message-signalled"
-					" slot through an entry this kernel wrote,"
-					" and a message with no entry refused"
-					"\r\n"
-				      : "IS ON — every pin and message-signalled"
-					" slot through an entry this kernel wrote"
-					"\r\n");
+			} else if (remaps != 0) {
 				for (unsigned i = 0; i < iommu_unit_count(); i++) {
 					kputs("UrMach x86-64:   unit ");
 					kputdec(i);
@@ -9071,16 +9100,20 @@ static void iommu_selftest(void)
 						    "\r\n");
 				}
 			}
-		} else if (iommu_vendor() == IOMMU_INTEL
-			   || iommu_vendor() == IOMMU_AMD) {
+		}
+
+		if (remaps == 0) {
 			/*
-			 * #659: without -i every pin and MSI-X slot below is
-			 * sent in the old format, and an engine left remapping
-			 * blocks that format when EIME is set or CFIS clear
-			 * (VT-d 5.20 §5.1.4) -- the state a firmware that hands
-			 * over in x2APIC mode leaves, having turned remapping on
-			 * with EIME first (SDM 13.12.7).  Turned off, then read
-			 * from the engines' status, not from this kernel.
+			 * #659: with nothing remapped, whether iommu= took it
+			 * back or no engine could (#619: that second kind of
+			 * boot was not looked at), every pin and MSI-X slot
+			 * below is sent in the old format, and an engine left
+			 * remapping blocks that format when EIME is set or CFIS
+			 * clear (VT-d 5.20 §5.1.4) -- the state a firmware that
+			 * hands over in x2APIC mode leaves, having turned
+			 * remapping on with EIME first (SDM 13.12.7).  Turned
+			 * off, then read from the engines' status, not from
+			 * this kernel.
 			 *
 			 * #677: and an AMD engine a predecessor left on, which
 			 * would remap them through a device table nobody here
@@ -9106,7 +9139,8 @@ static void iommu_selftest(void)
 
 			iommu_turn_off_inherited_remapping();
 			on = iommu_engines_remapping();
-			kputs("UrMach x86-64:   no -i: interrupt remapping ");
+			kputs("UrMach x86-64:   no interrupt is remapped:"
+			      " the engines' remapping ");
 			if (on != 0) {
 				kputs("still ON in ");
 				kputdec(on);
@@ -9135,11 +9169,11 @@ static void iommu_selftest(void)
 	/*
 	 * And the sentence at the top, now that it can be said with evidence.
 	 */
-	kputs("UrMach x86-64:   this machine could enforce driver isolation");
-	kputs(answered == units && units > 0 && iommu_walk_exact()
-	      ? " — #432 stages 2 and 3 have hardware to use\r\n"
-	      /* not judged here (#839) */
-	      : " ONLY IN PART — see the lines above\r\n");
+	if (answered != units || units == 0 || !iommu_walk_exact())
+		/* not judged here (#839) */
+		kputs("UrMach x86-64:   this machine could enforce driver"
+		      " isolation ONLY IN PART — see the lines above\r\n");
+	iommu_state_said(remaps, asked, why);
 }
 
 /*
@@ -12608,10 +12642,10 @@ void x86_64_boot(uint32_t magic, uint32_t info)
 	pci_tree_selftest();		/* #610 */
 	pci_acs_selftest();		/* #1181 */
 	/*
-	 * #598: the I/O APIC is masked before -i can turn remapping on, so
+	 * #598: the I/O APIC is masked before remapping can be turned on, so
 	 * whatever the firmware left routed never reaches an engine that
-	 * remaps, and -i can read every pin and find none routed yet.
-	 * ioapic_selftest() says what was found.
+	 * remaps, and turning it on can read every pin and find none routed
+	 * yet.  ioapic_selftest() says what was found.
 	 */
 	(void) ioapic_init();
 

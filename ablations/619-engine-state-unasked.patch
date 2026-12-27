@@ -1,0 +1,22 @@
+Kind: ablation
+Issue: #619
+Takes out: the harness's question of what isolates a boot's devices -- run-x86_64.sh reads neither of the kernel's two lines, and a boot that lost its isolation passes, as every boot did before
+Script: scripts/harness-lifecycle-check.sh
+Script: --only
+Script: enginestate
+Expect: lifecycle: enginestate lost: exit 0, .* -- WRONG
+Expect: lifecycle: enginestate deaf: exit 0, .* -- WRONG
+
+diff --git a/scripts/run-x86_64.sh b/scripts/run-x86_64.sh
+index 128b6ae9b..ddaf8dad0 100755
+--- a/scripts/run-x86_64.sh
++++ b/scripts/run-x86_64.sh
+@@ -1751,7 +1751,7 @@ if grep -aq '=== gpu_server (skeleton' "$LOG" &&
+ 	exit 1
+ fi
+ 
+-engines_as_asked
++: engines_as_asked
+ 
+ if [ "$NBAD" -gt 0 ]; then
+ 	echo "  FAILED: $NBAD unexplained:"

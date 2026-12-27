@@ -168,9 +168,10 @@ void lapic_init(uint64_t madt_base)
  * architecturally a guest's: "Intel VT-d Interrupt Remapping is a
  * prerequisite for using the x2APIC mode" (SDM 13.12.6), and Linux turns it on
  * without remapping only under a hypervisor.  So on bare metal it is planned
- * only with -i and engines that can carry 32-bit ids, and switched on only
- * once remapping came on with them.  Never turned on where the DMAR opts out;
- * a firmware that opts out and left it on anyway is said, not resolved.
+ * only where interrupts are to be remapped (iommu=, #619) by engines that can
+ * carry 32-bit ids, and switched on only once remapping came on with them.
+ * Never turned on where the DMAR opts out; a firmware that opts out and left it
+ * on anyway is said, not resolved.
  *
  * Made in two steps, because the mode is part of what the remapping engines
  * are given -- EIME on Intel; XTEn, GAEn and the 128-bit entry on AMD -- and
@@ -215,7 +216,7 @@ void lapic_plan_mode(void)
 	else if (iommu_x2apic_discouraged())
 		lapic_mode_reached = LAPIC_MODE_X2APIC_OPTED_OUT;
 	else if (!(c & (1U << 31))
-		 && !(boot_flag('i') && iommu_can_remap_x2apic()))
+		 && !(iommu_interrupts_wanted() && iommu_can_remap_x2apic()))
 		lapic_mode_reached = LAPIC_MODE_X2APIC_NOT_ON_METAL;
 	else
 		x2apic_planned = 1;

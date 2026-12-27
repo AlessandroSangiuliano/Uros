@@ -253,8 +253,8 @@ main(int argc, char **argv)
 		return 0;
 	}
 	memset(&tok, 0, sizeof(tok));
-	kr = cap_request(RESOURCE_PCI_FUNCTION, display, CAP_OP_PCI_MMIO_MAP, 0,
-			 &tok);
+	kr = cap_request(RESOURCE_PCI_FUNCTION, display,
+			 CAP_OP_PCI_MMIO_MAP | CAP_OP_PCI_UNCONFINED, 0, &tok);
 	if (kr == KERN_SUCCESS)
 		kr = device_claim(fb_master, display, (char *)&tok, sizeof(tok));
 	if (kr != KERN_SUCCESS) {

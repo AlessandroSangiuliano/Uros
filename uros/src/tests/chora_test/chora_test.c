@@ -407,7 +407,8 @@ start_chora(mach_port_t image_port, natural_t bdf, const char *class,
 	memset(&want, 0, sizeof want);
 	want.type = RESOURCE_PCI_FUNCTION;
 	want.resource_id = bdf;
-	want.ops = CAP_OP_PCI_DMA_MAP | CAP_OP_PCI_MMIO_MAP | CAP_OP_PCI_IRQ;
+	want.ops = CAP_OP_PCI_DMA_MAP | CAP_OP_PCI_MMIO_MAP | CAP_OP_PCI_IRQ
+		   | CAP_OP_PCI_UNCONFINED;
 	mlen = cap_manifest_build("chora", &want, 1, NULL, 0, manifest,
 				  sizeof manifest);
 	if (mlen == 0)

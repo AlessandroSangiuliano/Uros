@@ -1,6 +1,6 @@
 Kind: ablation
 Issue: #683
-Takes out: telling engines of different largest widths apart -- iommu_vtd_widths_differ() answers that they agree whatever they are, so -I gives every engine the one root table at the deepest width they share, as before 40f6694f; the literal sets of a 4-level engine beside a 4- and 5-level one, and of a 3-level beside a 3- and 4-level one, say so
+Takes out: telling engines of different largest widths apart -- iommu_vtd_widths_differ() answers that they agree whatever they are, so every engine is given the one root table at the deepest width they share, as before 40f6694f; the literal sets of a 4-level engine beside a 4- and 5-level one, and of a 3-level beside a 3- and 4-level one, say so
 Run: --entry 0 300 -smp 1
 Expect: sets of literal engines judged for one pass-through width, 2 wrong — WRONG
 

@@ -194,17 +194,24 @@ Holding the port is not enough to reach a device:
   calls, MMIO for `device_mmio_map()` and `device_region_map()`, IRQ for
   `device_msi_register()` and for `device_intr_register()` on a line the
   device raises. A second claim by the holder only narrows them.
-- Where an IOMMU translates (x86-64 with `-I`), a device is closed by its
+- Where an IOMMU translates (x86-64, unless `iommu=` on the boot's command line
+  says otherwise, #619), a device is closed by its
   claim: from then on it reaches the buffers it is given, the memory firmware
-  reserves for it, and nothing else (#610). A device that no engine can confine
-  is claimed as well, its buffers are refused, and the kernel says that it is
-  NOT CONFINED. `device_dma_faults()` answers which of the three it is.
+  reserves for it, and nothing else (#610). `device_dma_faults()` answers whether
+  it is closed, in a domain or not confined.
+- A device that nothing confines, as any on a machine without an IOMMU, is claimed
+  only with a capability that carries `CAP_OP_PCI_UNCONFINED` (#619): its driver
+  reaches all of memory through it. Its buffers are given at their physical
+  addresses. The drivers of the system have it.
 - Devices that an engine cannot tell apart, as those behind one PCI bridge, have
   one domain: each reaches the buffers given to any of them, and they have one
   holder, or two whose capabilities both allow it (#1179).
 - A claim ends when the capability it rests on is revoked, by hand or by its
   deadline, and when its task dies. Its interrupts, the mappings of its
   registers (#745) and its DMA domain, with every buffer in it, end with it.
+  Where no IOMMU polices the device its bus mastering is turned off, and the
+  device stops, before any buffer of a dead driver goes back (#619): the next
+  driver turns it on, in the command register, as it does its decoding.
   A call that was already in the kernel is given nothing by a claim that has
   ended: it answers `KERN_NO_ACCESS` (#610).
 - The next claim of the device waits for that end, and starts with the device
@@ -214,6 +221,7 @@ Holding the port is not enough to reach a device:
 
 The same calls, with two differences. Configuration space is reached through
 ECAM, the memory-mapped configuration of PCI Express, where the machine has it,
-and through the ports where it does not. And with `-I` the DMA calls work on
+and through the ports where it does not. And where the kernel isolates devices
+(#619) the DMA calls work on
 IOMMU domains, on Intel's engines and on AMD's: `docs/capability_system.md`,
 §6.3, says what a claimed device reaches and what a revocation takes back.

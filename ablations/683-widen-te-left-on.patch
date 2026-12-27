@@ -1,6 +1,6 @@
 Kind: widen
 Issue: #683
-Holds open: an engine a firmware left translating -- the root table set and TE on in every Intel engine through this kernel's own tables, uncounted, just before the boot without -I looks and before -I's enable, as a firmware's would be -- so that both find translation on
+Holds open: an engine a firmware left translating -- the root table set and TE on in every Intel engine through this kernel's own tables, uncounted, just before a boot that is not to translate looks and before the enable of one that is, as a firmware's would be -- so that both find translation on
 Run: --iommu intel --entry 0 300 -smp 1
 Premise: translation was on in [0-9]+ engine\(s\), left by whoever ran before
 Note: QEMU never leaves an engine on; a firmware with pre-boot DMA protection does

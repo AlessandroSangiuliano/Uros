@@ -197,6 +197,24 @@ typedef enum {
 #define CAP_OP_PCI_BESIDE    0x0000000000000008ULL  /* hold it beside another's */
 
 /*
+ * And a second, for a device that nothing confines (#619).
+ *
+ * 🔑 ITS DRIVER REACHES ALL OF MEMORY THROUGH IT, whatever the three operations
+ * are: it tells the device the address, and no engine looks.  That is every
+ * device of a machine without an IOMMU, or with its engines left off, and on
+ * any other the one that no engine covers, or whose reserved memory no domain
+ * can hold.  Refusing it buffers stops nobody -- an address is as good without
+ * one -- so what is asked is whether it may have the device at all.
+ *
+ * It is the policy's word that a driver is trusted with the machine, as the
+ * system's own are, which run on every machine by it.  A driver from elsewhere
+ * is given none, and has its device where an engine confines it and nowhere
+ * else.
+ */
+#define CAP_OP_PCI_UNCONFINED 0x0000000000000010ULL /* drive one nothing
+#confines */
+
+/*
  * RESOURCE_DMA_BUFFER (#432).  What the HOLDER of the capability may ask a
  * device to do with the buffer -- not what the owner may do with it, which is
  * ordinary memory and needs no capability at all.

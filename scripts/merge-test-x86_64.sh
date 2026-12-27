@@ -254,6 +254,14 @@ LOST=0 UNSEEN=0 LOST_WHERE=""
 #             (--bridge edus): the HAL's driver of each drives it, the second is
 #             given beside the first, and both have their buffers in one domain,
 #             the addresses of a domain given to each in turn (#1179)
+#   dmastop   the harness's verdict, with an edu device (--edu): dma_stop_test's
+#             claims ended with the device's transfer under way, revoked and by
+#             their driver's death, and nothing arrived after that -- what
+#             "harness" would pass a test that found no edu.  Two arms more are
+#             asked where nothing isolates the device; which were not, an end seen
+#             too late for the device's 100 ms, is the note.  And a driver that
+#             the policy does not trust with a device nothing confines had it
+#             where an engine isolates it and nowhere else (#619)
 #   msix      the harness's verdict, with the 82574L in place of the default
 #             board's card (--e1000e): irq_claim_test's message-signalled
 #             arms took a slot of 16 and up on the card it owns, gave it
@@ -327,9 +335,9 @@ LOST=0 UNSEEN=0 LOST_WHERE=""
 #             which chora.conf runs first -- and edu_probe's chora, on
 #             QEMU's educational device (--edu): its interrupt taken by
 #             message, the device driven, and a DMA round trip through it at
-#             the address libdriver gave -- an IOVA from 4 GiB up where -I
-#             turned translation on, as entry 70 must, and a physical one
-#             below 4 GiB where it did not, then again within the 28 bits
+#             the address libdriver gave -- an IOVA from 4 GiB up where the
+#             kernel isolates DMA, as entry 70 must, and a physical one
+#             below 4 GiB where it does not, then again within the 28 bits
 #             its reach is declared as, through the low IOVA window or memory
 #             below 256 MiB, and a buffer within 20 bits refused; chora_test's
 #             and modload_test's counts and the address read are the note
@@ -338,12 +346,24 @@ LOST=0 UNSEEN=0 LOST_WHERE=""
 # two processors, APIC ids 0 and 64, in a MADT of 128 entries (#663).
 # Entries 46 and 47 run in x2APIC mode: turned on by the kernel (-2), and left on
 # by GRUB before the kernel, as a firmware that hands over in it does (#659).
-# Entry 48 adds -i with engines that take x2APIC ids (--iommu intel-eim, amd-xt),
+# Entry 48 adds engines that take x2APIC ids (--iommu intel-eim, amd-xt),
 # and 37 runs on processors 0 and 256, x2APIC mode left on by SeaBIOS, so that
 # the interrupts aimed at 256 need all 32 bits; under KVM the harness asks
-# those engines for the split irqchip.  Entry 49 is 47's mode with -i: GRUB
-# leaves x2APIC mode on, the kernel keeps it, and the same two engines remap
-# it through entries for 32-bit ids (#755).
+# those engines for the split irqchip.  Entry 49 is 47's mode with those
+# engines: GRUB leaves x2APIC mode on, the kernel keeps it, and the same two
+# engines remap it through entries for 32-bit ids (#755).
+#
+# #619: what isolates a device, in its three states.  A board with no engine is
+# every row without --iommu; the engines on, which is what a boot that says
+# nothing does, are entry 14 with --iommu intel and amd, and each half by itself
+# is entries 16 and 37; and the engines left off by iommu=off are entry 81.
+# Which of them a boot is in is asked of every one (run-x86_64.sh,
+# engines_as_asked()).
+# Entries 82 and 83, the second with iommu=off, end claims with their device's
+# DMA under way in each of the three.
+# Entry 68 once on a q35 board with no engine: the drivers that the HAL starts
+# have their devices there by its line of policy, whose permission for a device
+# that nothing confines is asked for nowhere an engine isolates.
 ENTRIES="
 0 pcidd
 1 harness
@@ -362,6 +382,10 @@ ENTRIES="
 14 pcifn --edu2
 14 msix --e1000e
 14 nopit --no-pit
+14 harness --iommu_intel
+14 harness --iommu_amd
+81 harness --iommu_intel
+81 harness --iommu_amd
 15 harness
 16 harness --iommu_amd
 16 harness --iommu_intel
@@ -465,8 +489,15 @@ ENTRIES="
 79 tbtick - 1
 80 tbhpet32
 80 tbhpet32 - 1
+82 dmastop --edu
+82 dmastop --edu_--iommu_intel
+82 dmastop --edu_--iommu_amd
+83 dmastop --edu
+83 dmastop --edu_--iommu_intel
+83 dmastop --edu_--iommu_amd
 68 chora --testdev_--iommu_intel_--edu
 68 chora --testdev_--iommu_intel_--edu 1
+68 chora --testdev_--edu_--q35
 70 chora --testdev_--edu_--iommu_intel
 70 chora --testdev_--edu_--iommu_amd
 70 beside --iommu_intel_--edu-pair
@@ -555,7 +586,7 @@ plan_boots() {	# smp entries
 # an entry's number is where it sits in grub.cfg.
 GRUB_CFG=$HERE/uros/src/mach_kernel/x86_64/boot/grub.cfg
 lists_cover() {
-	local n e title run skip bad=0
+	local n e o opt title run skip known bad=0
 	n=$(grep -c '^menuentry ' "$GRUB_CFG")
 	if [ "$n" -eq 0 ]; then
 		echo "merge-test: lists: no menuentry read out of $GRUB_CFG" >&2
@@ -595,6 +626,18 @@ lists_cover() {
 		[[ $e =~ ^[0-9]+$ && $opt == *['()']* ]] || continue
 		echo "merge-test: lists: entry $e's options $opt have a parenthesis, and its verdict lines show them between parentheses, which ci/job.sh reads only up to the first ')' (#957)" >&2
 		bad=1
+	done <<< "$ENTRIES"
+	# #619: and each of a line's options is run-x86_64.sh's own.  One of qemu's
+	# goes after the seconds, and a line's go before --entry, where the harness
+	# takes it for them and does not start: a row on q35 was run by nothing.
+	known=$(sed -nE 's/^\t(--[a-z0-9-]+)\)$/\1/p' "$HERE/scripts/run-x86_64.sh")
+	while read -r e _ opt _; do
+		[[ $e =~ ^[0-9]+$ && $opt == -?* ]] || continue
+		for o in ${opt//_/ }; do
+			[[ $o != -* ]] || grep -qxF -- "$o" <<< "$known" && continue
+			echo "merge-test: lists: entry $e's option $o is not one of run-x86_64.sh's, which would not start with it before --entry (#619)" >&2
+			bad=1
+		done
 	done <<< "$ENTRIES"
 	[ $bad = 0 ] &&
 		echo "merge-test: lists: each of grub.cfg's $n entries is run or said not run: $(wc -w <<< "$run") run, $(wc -w <<< "$skip") not"
@@ -1071,7 +1114,7 @@ FLAG_LINES="
 8	-A	ast_test: (arming AST_APC|NOT ASKED|WRONG — could not create the probe)
 9	-M	pmap_bench: 
 15	-r	UrMach x86-64: the debugger is armed \(-r\)
-16	-I	UrMach x86-64:   (-I given|-I declined|-I not run|translation left OFF — -I)
+16	iommu=dma	UrMach x86-64: interrupt remapping is off — iommu= asked for it
 17	-W	wait_preempt: (arming AST_BLOCK|NOT ASKED|WRONG — could not create the probe)
 20	-C	clock_event: burn-in [a-z-]+ — [0-9]+ ticks in
 20	-H	clock_event: [a-z-]+ (available|unavailable), skipped by -H
@@ -1089,14 +1132,13 @@ FLAG_LINES="
 33	-K	sprintf_test: 
 34	-V	clear_wait_test: 
 35	-c	census_test: 
-36	-I	UrMach x86-64:   (-I given|-I declined|-I not run|translation left OFF — -I)
-36	-i	UrMach x86-64:   -i given: interrupt remapping 
-37	-i	UrMach x86-64:   -i given: interrupt remapping 
+36	iommu=on	UrMach x86-64: dma isolation IS ON
+37	iommu=interrupts	UrMach x86-64: dma isolation is off — iommu=interrupts asked for it
 38	-H	clock_event: [a-z-]+ (available|unavailable), skipped by -H
-38	-i	UrMach x86-64:   -i given: interrupt remapping 
+38	iommu=interrupts	UrMach x86-64: dma isolation is off — iommu=interrupts asked for it
 45	-C	clock_event: burn-in [a-z-]+ — [0-9]+ ticks in
 45	-H	clock_event: [a-z-]+ (available|unavailable), skipped by -H
-45	-i	UrMach x86-64:   -i given: interrupt remapping 
+45	iommu=interrupts	UrMach x86-64: dma isolation is off — iommu=interrupts asked for it
 46	-2	UrMach x86-64: local apic in x2APIC mode, turned on by -2 
 47	x2APIC mode left on by GRUB	UrMach x86-64: local apic in x2APIC mode, kept as the firmware left it
 59	-o	timer_ref_test: 
@@ -1108,6 +1150,7 @@ FLAG_LINES="
 63	-g	passover_test: 
 64	-h	bound_ipi_test: 
 65	-y	depress_ref_test: 
+81	iommu=off	UrMach x86-64: dma isolation is off — iommu=off asked for it
 "
 flag_took() {	# entry full-log
 	local k fl re unsaid=""
@@ -1157,14 +1200,14 @@ alone_ok() {	# -smp log-of-the-harness full-log the-test's-words-on-one-processo
 }
 
 # #978: edu_probe's DMA round trip, and the kind of address it went through,
-# echoed for the note.  Where the kernel says -I turned translation on the
+# echoed for the note.  Where the kernel says that it isolates DMA the
 # address is an IOVA, from 4 GiB up (IOMMU_IOVA_BASE), nine hex digits or
 # more; where it did not, it is physical, below 4 GiB on the harness's
-# 512 MiB.  Entry 70 boots with -I and must say so: a round trip there at a
-# physical address is the -I gone from its line, and not a pass.  The line's
-# end is the kernel's count of the device's refused DMA: none of it refused
-# where it translates, which confines edu, and nothing confining it where it
-# does not -- so the IOVA and the confinement are read apart.
+# 512 MiB.  Entry 70 boots with an engine and must say so: a round trip there at
+# a physical address is isolation gone from its boot, and not a pass.  The
+# line's end is the kernel's count of the device's refused DMA: none of it
+# refused where it translates, which confines edu, and nothing confining it
+# where it does not -- so the IOVA and the confinement are read apart.
 # #417: then edu's reach declared as its default 28 bits, which the kernel
 # says, and the round trip again within them: from the low IOVA window,
 # 1 MiB to 28 bits, where it translates; physical memory below 256 MiB
@@ -1176,7 +1219,7 @@ alone_ok() {	# -smp log-of-the-harness full-log the-test's-words-on-one-processo
 chora_dma() {	# entry full-log
 	local p='edu_probe@[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]: ' kind='0x[0-9a-f]{1,8}'
 	local low='0x[0-9a-f]{1,7}' refused='on a device nothing confines' rt='a DMA round trip of 4096 bytes through the device.s buffer'
-	if grep -aq -- '-I given: translation IS ON' "$2"; then
+	if grep -aq 'UrMach x86-64: dma isolation IS ON' "$2"; then
 		kind='0x[1-9a-f][0-9a-f]{8,}'
 		low='0x(1[0-9a-f]{5}|[1-9a-f][0-9a-f]{6})'
 		refused='and the kernel refused none of it'
@@ -1320,7 +1363,7 @@ judge() {	# entry verdict log-of-the-harness full-log accelerator -smp
 	msirace) { harness_ended "$h" && grep -aq 'msi_race: PASS' "$f"; } ||
 		alone_ok "$n" "$h" "$f" 'msi_race: NOT ASKED — alone' ;;
 	# #977: the boot's plain-MSI test of QEMU's edu device (--edu), on the
-	# default board and on entry 37, whose -i remaps interrupts where the
+	# default board and on entry 37, which remaps interrupts where the
 	# engine can: under TCG, so that the message is the remapped one, and
 	# not under KVM, where QEMU's intel-iommu remaps nothing without
 	# intremap=on.  The harness reads its WRONG lines; these are the four
@@ -1358,6 +1401,15 @@ judge() {	# entry verdict log-of-the-harness full-log accelerator -smp
 		[ "$(grep -aoE 'edu_probe@[0-9a-f]{2}:0[12]\.0: edu_probe drives the device' "$f" | sort -u | wc -l)" = 2 ] &&
 		grep -aqE 'device: [0-9a-f]{2}:0[12]\.0 is given beside 1 device\(s\) of other tasks .* \(edu_probe@' "$f" &&
 		[ "$(grep -aoE 'iommu: [0-9a-f]{2}:0[12]\.0 is now in the one domain of its group, and sees its first buffer at 0x10000[01]000 ' "$f" | grep -oE '0x[0-9a-f]+' | sort -u | wc -l)" = 2 ] ;;
+	# #619: [1], [2], [3], [6] and [7] are asked on every board, and [4] and
+	# [5] where nothing isolates the device.  The two this row is for have
+	# to have been asked: a NOT ASKED passes the harness.
+	dmastop) harness_ended "$h" &&
+		grep -aqE 'dma_stop_test: ([1-7]) of \1 arms passed' "$f" &&
+		grep -aqE "dma_stop_test: \[2\] its driver's capability revoked with a page under way, in [0-9]+ ms \(0x0\): 0 bytes came after that" "$f" &&
+		grep -aqE 'dma_stop_test: \[3\] its driver dead with a page under way into a buffer lent to it, in [0-9]+ ms: 0 bytes came after that' "$f" &&
+		{ unasked=$(grep -aoE 'dma_stop_test: \[[0-9]\] NOT ASKED' "$f" | grep -oE '\[[0-9]\]' | tr '\n' ' ')
+		  [ -z "$unasked" ] || NOTE="NOT ASKED: $unasked"; } ;;
 	# #590: irq_claim_test's message-signalled arms on a card that has a
 	# message to give -- a slot the kernel chose, 16 and up, given back,
 	# and rung by the card.  A NOT ASKED passes the harness and asks

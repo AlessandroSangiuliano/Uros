@@ -2,7 +2,8 @@ Kind: ablation
 Issue: #610
 Takes out: a device closed by its claim -- it passes through until its first grant, and a driver that asks for no buffer has a device that reaches all of memory
 Run: --iommu intel --entry 16 600 -smp 1
-Expect: dma_reclaim: \[18\] a device claimed and given nothing reaches nothing +FAIL
+Expect: device: [0-9a-f]{2}:[0-9a-f]{2}\.[0-7] is NOT CONFINED — no domain can be given to it
+Note: dma_reclaim_test [18] asked it until #619.  A device that its claim leaves open has no domain at its first grant either now, so the arm finds nothing that confines it and does not ask; every device of this board has an engine, and the kernel says of each that it is not confined, which it says of none otherwise.
 
 diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
 index 67932cb82..4e069ba8c 100644

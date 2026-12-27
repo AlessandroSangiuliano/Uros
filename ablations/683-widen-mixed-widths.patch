@@ -1,8 +1,8 @@
 Kind: widen
 Issue: #683
-Holds open: engines whose largest address widths differ -- a second engine, with 5-level tables only, is added to the widths -I's decision compares, beside QEMU's 3- and 4-level one, since QEMU gives one engine
+Holds open: engines whose largest address widths differ -- a second engine, with 5-level tables only, is added to the widths the decision to translate compares, beside QEMU's 3- and 4-level one, since QEMU gives one engine
 Run: --iommu intel --entry 16 300 -smp 1
-Premise: -I declined, engines whose largest address widths differ
+Premise: UrMach x86-64:   declined, engines whose largest address widths differ
 Note: only the decision sees the second engine; nothing is recorded or built for it, and the boot's listing still names one engine
 
 diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu.c b/uros/src/mach_kernel/x86_64/cpu/iommu.c

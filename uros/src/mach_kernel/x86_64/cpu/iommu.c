@@ -15,7 +15,9 @@
 #include <cpu/acpi.h>
 #include <cpu/iommu_backend.h>
 #include <cpu/iommu_group.h>	/* what is one device to an engine, #1179 */
-#include <cpu/ioapic.h>		/* no pin routed before -i, #598 */
+#include <boot/bootarg.h>	/* iommu=, #619 */
+#include <boot/multiboot2.h>	/* mb2_cmdline() */
+#include <cpu/ioapic.h>		/* no pin routed before remapping, #598 */
 #include <cpu/lapic.h>		/* the mode the entries are for, #659 */
 #include <cpu/pci_cfg.h>		/* which of them are there, #610 */
 #include <cpu/pci_tree.h>	/* whose id a request carries, #610 */
@@ -413,14 +415,80 @@ void iommu_record_tables(uint64_t root, uint64_t root_bytes,
 static int translating;
 
 /*
- * #684: whether -I asked for translation.  AMD remaps only with its engine on,
- * so on that vendor -i turns the engine on too, every device passing through
- * (enable_amd()), and translating is set -- and iommu_can_isolate(), which
- * asked translating alone, then promised isolation in a boot that never asked
- * for it: every driver's first DMA allocation confined its device.  Isolation
- * is -I's, whatever -i had to turn on.
+ * #684: whether translation was turned on to confine devices.  AMD remaps only
+ * with its engine on, so on that vendor a boot that remaps interrupts alone
+ * turns the engine on too, every device passing through (enable_amd()), and
+ * translating is set -- and iommu_can_isolate(), which asked translating alone,
+ * then promised isolation in a boot that had not asked for it: every driver's
+ * first DMA allocation confined its device.
  */
 static int translation_asked;
+
+/*
+ * #619: what the command line takes back (<cpu/iommu.h>).  Read where it is
+ * asked, like every word of it (<boot/bootarg.h>).
+ */
+#define	TAKES_DMA		1u
+#define	TAKES_INTERRUPTS	2u
+#define	TAKES_UNKNOWN		4u	/* nothing, and it is said */
+
+static unsigned iommu_taken_back(const char *line)
+{
+	if (boot_word_in(line, "iommu", "off") == 1)
+		return TAKES_DMA | TAKES_INTERRUPTS;
+	if (boot_word_in(line, "iommu", "interrupts") == 1)
+		return TAKES_DMA;
+	if (boot_word_in(line, "iommu", "dma") == 1)
+		return TAKES_INTERRUPTS;
+	return boot_word_in(line, "iommu", "on") == -1 ? TAKES_UNKNOWN : 0;
+}
+
+int iommu_dma_wanted(void)
+{
+	return (iommu_taken_back(mb2_cmdline()) & TAKES_DMA) == 0;
+}
+
+int iommu_interrupts_wanted(void)
+{
+	return (iommu_taken_back(mb2_cmdline()) & TAKES_INTERRUPTS) == 0;
+}
+
+int iommu_word_unknown(void)
+{
+	return (iommu_taken_back(mb2_cmdline()) & TAKES_UNKNOWN) != 0;
+}
+
+int iommu_words_check(unsigned *ran, unsigned *wrong)
+{
+	static const struct {
+		const char	*line;
+		unsigned	takes;
+	} asked[] = {
+		{ "",				0 },
+		{ "-b ramoops=0x1f000000",	0 },
+		{ "iommu=on",			0 },
+		{ "iommu=dma",			TAKES_INTERRUPTS },
+		{ "iommu=interrupts",		TAKES_DMA },
+		{ "iommu=off",			TAKES_DMA | TAKES_INTERRUPTS },
+		{ "-H iommu=off -C",		TAKES_DMA | TAKES_INTERRUPTS },
+		{ "iommu=dma iommu=off",	TAKES_INTERRUPTS },
+		{ "iommu=",			TAKES_UNKNOWN },
+		{ "iommu=of",			TAKES_UNKNOWN },
+		{ "iommu=offf",			TAKES_UNKNOWN },
+		{ "iommu=OFF",			TAKES_UNKNOWN },
+		{ "iommu=dma,interrupts",	TAKES_UNKNOWN },
+		{ "xiommu=off",			0 },
+		{ "iommu",			0 },
+	};
+
+	*ran = *wrong = 0;
+	for (unsigned i = 0; i < sizeof asked / sizeof asked[0]; i++) {
+		(*ran)++;
+		if (iommu_taken_back(asked[i].line) != asked[i].takes)
+			(*wrong)++;
+	}
+	return *wrong == 0;
+}
 
 void iommu_record_registers(unsigned index, uint64_t va)
 {
@@ -539,7 +607,7 @@ unsigned iommu_ids_passing(unsigned *unknown)
 }
 
 /*
- * #684: what -I calls, and the one way isolation can be asked for.  #610: every
+ * #684: the one way isolation is asked for.  #610: every
  * id nobody sends is closed first, with no engine on to have cached its entry;
  * where one could not be, or does not read back, nothing is turned on.
  */
@@ -744,6 +812,18 @@ static uint16_t message_source(const struct pci_above *above, uint16_t bdf,
 	return *buses ? (uint16_t)((as & 0xFF00u) | above[as >> 8].last) : as;
 }
 
+/*
+ * #619: whether this function's messages meet no engine: none covers it, and it
+ * is told to send them in the old format, which the local APICs take as they do
+ * on a machine without one.  A function that an engine covers under an id that
+ * is not known is not one of them.
+ */
+static int messages_unseen(uint16_t bdf)
+{
+	return iommu_unit_for(0, (uint8_t)(bdf >> 8), (uint8_t)((bdf >> 3) & 0x1F),
+			      (uint8_t)(bdf & 7)) < 0;
+}
+
 int iommu_remap_msi(unsigned slot, uint16_t bdf, uint8_t vector,
 		    uint32_t apic_id, uint64_t *address, uint32_t *data)
 {
@@ -759,9 +839,13 @@ int iommu_remap_msi(unsigned slot, uint16_t bdf, uint8_t vector,
 	 * one was given an entry and a remappable-format message that no engine
 	 * decodes, and one that sends as another an entry for an id its message
 	 * does not carry; refused, its caller refuses the message.
+	 *
+	 * #619: but the uncovered one's driver, where its capability trusts it
+	 * with the device, has its messages in the old format, which names a
+	 * processor by eight bits.
 	 */
 	if (policed(&bdf, &ids) == 0)
-		return 0;
+		return messages_unseen(bdf) && apic_id <= 0xFFu;
 
 	if (found_vendor == IOMMU_AMD)
 		return iommu_amd_remap_entry(bdf, vector, apic_id);
@@ -793,7 +877,7 @@ int iommu_remap_hpet(uint8_t number, unsigned comparator, uint8_t vector,
  */
 int iommu_msi_entry_live(unsigned slot, uint16_t bdf, uint8_t vector)
 {
-	if (!iommu_interrupts_remapped())
+	if (!iommu_interrupts_remapped() || messages_unseen(bdf))
 		return 0;
 	if (found_vendor == IOMMU_AMD)
 		return iommu_amd_entry_live(bdf, vector);
@@ -802,7 +886,7 @@ int iommu_msi_entry_live(unsigned slot, uint16_t bdf, uint8_t vector)
 
 int iommu_forget_msi(unsigned slot, uint16_t bdf, uint8_t vector)
 {
-	if (!iommu_interrupts_remapped())
+	if (!iommu_interrupts_remapped() || messages_unseen(bdf))
 		return 1;
 
 	if (found_vendor == IOMMU_AMD)
@@ -859,8 +943,8 @@ int iommu_prepare_interrupt_remapping(void)
  * nothing rewrites them: an Intel engine with CFI clear refuses them, and the
  * I/O APIC's AMD table has no entry for them.  A controller not yet
  * initialised still carries whatever routing the firmware left in it.  The
- * boot masks the controller before -i and routes every pin after it, and this
- * is what makes both facts rather than an order of calls.
+ * boot masks the controller before remapping and routes every pin after it, and
+ * this is what makes both facts rather than an order of calls.
  */
 static const char *pins_not_ready(void)
 {
@@ -874,7 +958,7 @@ static const char *pins_not_ready(void)
 	first = ioapic_first_gsi();
 	for (unsigned p = 0; p < ioapic_pin_count(); p++)
 		if (!ioapic_pin_untouched(first + p))
-			return "a pin was routed before -i, in the old format";
+			return "a pin was routed before remapping, in the old format";
 	return 0;
 }
 
@@ -882,9 +966,9 @@ static const char *pins_not_ready(void)
  * AMD: the IVRS must name the I/O APIC -- QEMU names it only where it can
  * remap (hw/i386/acpi-build.c), so this is also how a board that cannot is
  * told from one that can -- and the entries must have been prepared before
- * the engine was turned on.  The engine is turned on here when -I did not:
- * this vendor remaps only with it on, so asking for remapping is asking for
- * the engine, with every device passing through.
+ * the engine was turned on.  The engine is turned on here when translation did
+ * not: this vendor remaps only with it on, so asking for remapping is asking
+ * for the engine, with every device passing through.
  */
 static unsigned enable_amd(const char **why, int *asked)
 {
@@ -913,10 +997,10 @@ static unsigned enable_amd(const char **why, int *asked)
 
 	/*
 	 * #677: from here every refusal undoes what the boot's prepare wrote
-	 * before -I: the entries' interrupt halves, which a refused -i left
-	 * pointing at tables with no entry in them, so that every pin and slot
-	 * then routed in the old format was refused under -I, and under QEMU
-	 * even with the engine off.
+	 * before translation: the entries' interrupt halves, which a refusal
+	 * left pointing at tables with no entry in them, so that every pin and
+	 * slot then routed in the old format was refused by the engine, and
+	 * under QEMU even with the engine off.
 	 */
 	*asked = 1;
 	if ((pins = pins_not_ready()) != 0) {
@@ -1071,7 +1155,7 @@ unsigned iommu_engines_remapping(void)
 
 /*
  * #683: and Intel's translation, as #659 did its remapping.  AMD's: an engine
- * on is its remapping's as well, a refused -I turns every engine it reached
+ * on is its remapping's as well, a refused enable turns every engine it reached
  * off again (amd_engines_off()), and one a firmware left on is #677's.
  */
 unsigned iommu_translation_found_on(void)
@@ -1119,8 +1203,8 @@ int iommu_dma_remapping_discouraged(void)
 }
 
 /*
- * #683: why -I is declined, or 0.  The DMAR's DMA_REMAP_OPT_OUT asks for it;
- * and an Intel engine of a PCI segment other than 0 would translate its
+ * #683: why translation is declined, or 0.  The DMAR's DMA_REMAP_OPT_OUT asks
+ * for it; and an Intel engine of a PCI segment other than 0 would translate its
  * devices by tables that do not describe them -- iommu_vtd_build() builds one
  * root table from segment 0's configuration space and every engine is given
  * it.  A second segment is refused here and said, rather than honoured.  So
@@ -2175,9 +2259,9 @@ int iommu_vtd_window_check(unsigned *ran, unsigned *wrong, const char **which)
  *
  * Every machine booted so far has had engines of one width -- omen's two
  * 4-level, QEMU's one 3- and 4-level -- so whether two engines' largest widths
- * differ, which declines -I, is asked of sets written here, on every board.  A
- * width is the mask of page-table depths an engine supports, bit L for L
- * levels, as iommu_vtd_decode() gives it.
+ * differ, which declines translation, is asked of sets written here, on every
+ * board.  A width is the mask of page-table depths an engine supports, bit L
+ * for L levels, as iommu_vtd_decode() gives it.
  */
 #define	WIDTH_L3	(1u << 3)
 #define	WIDTH_L4	(1u << 4)
@@ -3910,8 +3994,9 @@ static const struct fault_case fault_cases[] = {
 
 	/*
 	 * 🔴 A WORD AN ENGINE WE RUN DOES PRODUCE: QEMU 11.1.1's amd-iommu
-	 * refusing 00:04.0's DMA with -I -i, read off a boot.  I is set and
-	 * the address is zero, and an interrupt request is a write to an
+	 * refusing 00:04.0's DMA with interrupts remapped too, read off a boot.
+	 *  I is set and the address is zero, and an interrupt request is a
+	 *  write to an
 	 * interrupt address, so this is the memory request it was (#598).
 	 */
 	{ "amd, qemu's refused dma, i set and no address", 1,
@@ -4068,27 +4153,38 @@ void iommu_avoid_window(uint64_t first, uint64_t last)
 static struct device_domain	device_domains[IOMMU_MAX_DEVICE_DOMAINS];
 static unsigned			ndevice_domains;
 
-int iommu_can_isolate(void)
+const char *iommu_open_why(void)
 {
 	/*
-	 * ⚠️ Six separate noes, and the truncation one is the one that would
+	 * ⚠️ Many separate noes, and the truncation one is the one that would
 	 * be missed.  A description that did not fit is a set of engines
 	 * nobody programs, and iommu_truncated() says so -- promising
 	 * isolation on such a machine would be promising it for the devices
-	 * some unrecorded engine covers, which is the promise this whole issue
+	 * some unrecorded engine covers, which is the promise #432
 	 * exists to make true rather than plausible.
 	 */
 	if (found_vendor == IOMMU_NONE || nunits == 0)
-		return 0;
-	if (truncated || !walk_exact)
-		return 0;
+		return "this machine has no remapping hardware, or its firmware"
+		       " does not say so";
 	/*
-	 * #684: and translation asked for, not merely on -- on AMD -i turns the
-	 * engine on with every device passing through, and that is not a
-	 * request to confine anything.
+	 * #684: and translation asked for, not merely on -- on AMD remapping
+	 * interrupts turns the engine on with every device passing through,
+	 * and that is not a request to confine anything.
 	 */
-	if (!translating || !translation_asked)
-		return 0;
+	if (!translating || !translation_asked) {
+		if (!iommu_dma_wanted())
+			return iommu_interrupts_wanted()
+			       ? "iommu=interrupts asked for it"
+			       : "iommu=off asked for it";
+		if (iommu_translation_declined() != 0)
+			return iommu_translation_declined();
+		if (!built.verified)
+			return "this kernel's tables for its engines were not"
+			       " built";
+		return "an engine did not turn on";
+	}
+	if (truncated || !walk_exact)
+		return "the tables that describe its engines were read in part";
 
 	/*
 	 * #684: and every engine translates.  An AMD engine with HATDis
@@ -4097,11 +4193,11 @@ int iommu_can_isolate(void)
 	 */
 	for (unsigned i = 0; i < nunits; i++)
 		if (units[i].page_levels == 0)
-			return 0;
+			return "an engine translates nothing";
 
 	for (unsigned i = 0; i < nunits; i++)
 		if (!units[i].answered || units[i].register_va == 0)
-			return 0;
+			return "an engine did not answer";
 
 	/*
 	 * And on Intel the instruction a present context entry changes with
@@ -4109,9 +4205,14 @@ int iommu_can_isolate(void)
 	 * promise a confinement no device gets.
 	 */
 	if (found_vendor == IOMMU_INTEL && !cpu_has_cmpxchg16b())
-		return 0;
+		return "the processor has no 16-byte compare-and-exchange";
 
-	return 1;
+	return 0;
+}
+
+int iommu_can_isolate(void)
+{
+	return iommu_open_why() == 0;
 }
 
 /* #1179: the domain that `bdf' and all it is one device with are in, whether a

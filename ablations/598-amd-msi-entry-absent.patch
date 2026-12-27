@@ -3,16 +3,16 @@ Issue: #598
 Takes out: a slot's entry written on AMD -- the card keeps its message and its entry in its own table stays empty, which the engine refuses
 Run: --iommu amd --entry 36 400 -smp 1
 Accel: tcg
-Note: under TCG only, until #1133.  Under KVM the plain amd-iommu keeps the host's full irqchip (run-x86_64.sh, #659), and the IVRS there names no I/O APIC: the boot says "-i given: interrupt remapping NOT ASKED — the ivrs names no i/o apic" and writes no entry, so what this takes out is never reached and both arms pass there -- caught under TCG and not under KVM in every giro that asked both
+Note: under TCG only, until #1133.  Under KVM the plain amd-iommu keeps the host's full irqchip (run-x86_64.sh, #659), and the IVRS there names no I/O APIC: the boot says "interrupt remapping is off — the ivrs names no i/o apic" and writes no entry, so what this takes out is never reached and both arms pass there -- caught under TCG and not under KVM in every giro that asked both
 Expect: the card was asked to raise a link change, and slot [0-9]+ ran 0 times
 Expect: irq_claim_test: \[12\] WRONG
 
 diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu.c b/uros/src/mach_kernel/x86_64/cpu/iommu.c
-index 38816f579..daee56e24 100644
+index f0efc8b26..2fdd8fd4a 100644
 --- a/uros/src/mach_kernel/x86_64/cpu/iommu.c
 +++ b/uros/src/mach_kernel/x86_64/cpu/iommu.c
-@@ -764,7 +764,7 @@ int iommu_remap_msi(unsigned slot, uint16_t bdf, uint8_t vector,
- 		return 0;
+@@ -848,7 +848,7 @@ int iommu_remap_msi(unsigned slot, uint16_t bdf, uint8_t vector,
+ 		return messages_unseen(bdf) && apic_id <= 0xFFu;
  
  	if (found_vendor == IOMMU_AMD)
 -		return iommu_amd_remap_entry(bdf, vector, apic_id);

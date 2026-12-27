@@ -1,0 +1,29 @@
+Kind: widen
+Issue: #619
+Holds open: the time between a dead driver's buffers going back and its claims ending, 300 ms where it had a claim -- three times what QEMU's edu waits before it moves a page, and enough for that page to have been given to another task
+Run: --edu --entry 82 200 -smp 4
+Premise: widen 619: a dead driver's buffers have gone back and its claims stand for 300 ms more
+
+diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
+index b086eb4d2..9ce977494 100644
+--- a/uros/src/mach_kernel/device/device_master.c
++++ b/uros/src/mach_kernel/device/device_master.c
+@@ -6704,6 +6704,18 @@ device_master_task_terminating(task_t task)
+ 	 */
+ 	mmio_mappings_task_died(task);
+ 
++	/* ablations/619-widen-claims-end-late.patch */
++	for (i = 0; i < device_nclaims; i++)
++		if (device_claim[i].task == task) {
++			unsigned int	ticks;
++
++			printf("widen 619: a dead driver's buffers have gone back "
++			       "and its claims stand for 300 ms more\n");
++			for (ticks = 0; ticks < 300; ticks++)
++				device_rest();
++			break;
++		}
++
+ 	for (i = 0; i < device_nclaims; i++) {
+ 		natural_t	bdf;
+ 
