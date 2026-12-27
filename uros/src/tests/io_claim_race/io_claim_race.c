@@ -60,6 +60,12 @@
  * Arm [5], also `a' alone: the 8254 and port 0x61, its channel-2 gate, are
  * the kernel's, and a claim that touches them -- whole, one register in, or
  * reaching them from below -- is refused.  See ask_kernel_rulers().
+ *
+ * ── And what an ended task leaves (#1210) ──
+ *
+ * Arm [6], also `a' alone: a task that is ended as it asks for a range of
+ * ports, an interrupt line or a DMA buffer leaves none of them taken.  See
+ * ask_after_the_end().
  */
 
 #include <mach.h>
@@ -77,6 +83,8 @@
 #include <string.h>
 
 #include <sa_mach.h>
+#include <mach_init.h>			/* mach_task_self_init (arm [6]) */
+#include <device/device_types.h>	/* DEVICE_DMA_NO_BDF (arm [6]) */
 #include <servers/netname.h>
 #include <servers/netname_defs.h>
 
@@ -626,6 +634,282 @@ claim_code_name(kern_return_t code)
 	}
 }
 
+/*
+ * ── [6] A call records nothing for a task that has ended (#1210) ──
+ *
+ * What a task holds of the devices is taken back once, as it ends, when its
+ * threads have stopped.  One that is asleep inside a call has stopped too, and
+ * goes on with the call afterwards: what that recorded for the task was there
+ * for good, since nobody looks for it again, and whoever came next was refused
+ * it.
+ *
+ * The task is a child that asks for a thing and gives it back, over and over,
+ * and it is ended as it does: for a range of ports, an interrupt line, a DMA
+ * buffer.  The ports and the line must be there for this program after each
+ * child, and once all of them have gone.  A buffer that stays is refused to
+ * nobody: a development kernel says of it, as the next task ends, that it is
+ * recorded for one that had ended.
+ *
+ * ⚠️ In most boots the end finds no child inside the window, and the arm passes
+ * whichever way the kernel does it.  1210-widen-a-call-outlives-its-task holds
+ * the window open for tasks of the children's name, and what the ablations over
+ * it take out is caught here.
+ *
+ * The second parallel port's range and the floppy controller's line: no driver
+ * here wants either, and both are claimed only, the ports never read or
+ * written.
+ */
+#define	AFTER_ROUNDS	8		/* children for each kind */
+#define	AFTER_NAME	"ended as it asks"
+#define	AFTER_PORT	0x278
+#define	AFTER_COUNT	3
+#define	AFTER_LINE	6
+#define	AFTER_BYTES	4096
+#define	AFTER_STACK	(16 * 1024)
+#define	AFTER_LOOK_MS	1		/* between two looks at a child */
+#define	AFTER_LOOKS	3000		/* and how many there are */
+
+enum after_kind { AFTER_PORTS, AFTER_IRQ, AFTER_BUFFER, AFTER_KINDS };
+
+static const char *const	after_what[AFTER_KINDS] = {
+	"a range of ports", "an interrupt line", "a DMA buffer"
+};
+
+/* The one page a child shares with this program. */
+struct after_page {
+	volatile unsigned	given;		/* asks answered yes */
+};
+
+static struct after_page	*after;
+static mach_port_t		after_device;	/* the same name in a child */
+static int			after_alone;	/* there is one processor */
+
+/* One of the three asked for, and given back at once if it is given. */
+static kern_return_t
+after_ask(enum after_kind kind, mach_port_t port)
+{
+	natural_t	released = 0, klog_from = 0;
+	vm_address_t	kva = 0, dma = 0;
+	uint64_t	id = 0;
+	kern_return_t	kr;
+
+	switch (kind) {
+	case AFTER_PORTS:
+		kr = device_io_port_claim(after_device, AFTER_PORT, AFTER_COUNT,
+					  &released, &klog_from);
+		if (kr == KERN_SUCCESS)
+			(void) device_io_port_unclaim(after_device, AFTER_PORT);
+		break;
+	case AFTER_IRQ:
+		kr = device_intr_register(after_device, AFTER_LINE, port,
+					  MACH_MSG_TYPE_MAKE_SEND);
+		if (kr == KERN_SUCCESS)
+			(void) device_intr_unregister(after_device, AFTER_LINE);
+		break;
+	default:
+		kr = device_dma_alloc(after_device, DEVICE_DMA_NO_BDF,
+				      AFTER_BYTES, &kva, &dma, &id);
+		if (kr == KERN_SUCCESS)
+			(void) device_dma_free(after_device, DEVICE_DMA_NO_BDF,
+					       kva, AFTER_BYTES);
+	}
+	return kr;
+}
+
+/* A child's thread.  It has this program's memory, a copy of its own, and a
+ * right to the device port under the same name. */
+static void
+after_child(enum after_kind kind)
+{
+	mach_port_t	port = MACH_PORT_NULL;
+
+	mach_task_self_init();
+	(void) mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE,
+				  &port);
+	for (;;) {
+		if (after_ask(kind, port) == KERN_SUCCESS)
+			after->given++;
+		if (after_alone)
+			(void) thread_switch(MACH_PORT_NULL, SWITCH_OPTION_WAIT,
+					     1);
+	}
+}
+
+static kern_return_t
+after_start(enum after_kind kind, mach_port_t *childp, mach_port_t *thp)
+{
+	struct x86_64_thread_state	state;
+	mach_msg_type_number_t		count = x86_64_THREAD_STATE_COUNT;
+	vm_address_t			stack = 0;
+	kern_return_t			kr;
+
+	*childp = MACH_PORT_NULL;
+	*thp = MACH_PORT_NULL;
+	kr = task_create(mach_task_self(), (ledger_port_array_t)0, 0, TRUE,
+			 childp);
+	if (kr == KERN_SUCCESS)
+		kr = urmach_task_set_name(*childp, (char *)AFTER_NAME,
+					  sizeof(AFTER_NAME));
+	if (kr == KERN_SUCCESS)
+		kr = mach_port_insert_right(*childp, after_device, after_device,
+					    MACH_MSG_TYPE_COPY_SEND);
+	if (kr == KERN_SUCCESS)
+		kr = vm_allocate(*childp, &stack, AFTER_STACK, TRUE);
+	if (kr == KERN_SUCCESS)
+		kr = thread_create(*childp, thp);
+	if (kr == KERN_SUCCESS)
+		kr = thread_get_state(*thp, x86_64_THREAD_STATE,
+				      (thread_state_t)&state, &count);
+	if (kr == KERN_SUCCESS) {
+		/* As a call leaves it, with its argument in rdi. */
+		state.rip = (uint64_t)(uintptr_t)after_child;
+		state.rsp = (uint64_t)(stack + AFTER_STACK - 8);
+		state.rdi = (uint64_t)kind;
+		kr = thread_set_state(*thp, x86_64_THREAD_STATE,
+				      (thread_state_t)&state, count);
+	}
+	if (kr == KERN_SUCCESS)
+		kr = thread_resume(*thp);
+	return kr;
+}
+
+/* Waited for until a child has been given one, or is blocked inside its first
+ * ask, in two looks running.  Zero when neither came. */
+static int
+after_goes_in(mach_port_t th)
+{
+	unsigned	looks;
+	int		still = 0;
+
+	for (looks = 0; after->given == 0 && still < 2 && looks < AFTER_LOOKS;
+	     looks++) {
+		thread_basic_info_data_t	info;
+		mach_msg_type_number_t		n = THREAD_BASIC_INFO_COUNT;
+
+		if (thread_info(th, THREAD_BASIC_INFO, (thread_info_t)&info, &n)
+		    == KERN_SUCCESS && info.run_state != TH_STATE_RUNNING)
+			still++;
+		else
+			still = 0;
+		(void) thread_switch(MACH_PORT_NULL, SWITCH_OPTION_WAIT,
+				     AFTER_LOOK_MS);
+	}
+	return after->given != 0 || still == 2;
+}
+
+/* A child that asks for one of the three, ended as it does.  `in' counts those
+ * that had come as far as asking. */
+static kern_return_t
+after_one(enum after_kind kind, unsigned round, unsigned *in)
+{
+	mach_port_t	child, th;
+	kern_return_t	kr;
+
+	after->given = 0;
+	kr = after_start(kind, &child, &th);
+	if (kr == KERN_SUCCESS) {
+		*in += after_goes_in(th);
+		(void) thread_switch(MACH_PORT_NULL, SWITCH_OPTION_WAIT,
+				     1 + round % 4);
+	}
+	if (th != MACH_PORT_NULL)
+		(void) mach_port_deallocate(mach_task_self(), th);
+	if (child != MACH_PORT_NULL) {
+		(void) task_terminate(child);
+		(void) mach_port_deallocate(mach_task_self(), child);
+	}
+	return kr;
+}
+
+/* This program is who comes next.  A table of ports full of slots that are
+ * retiring is asked again, as in [3]. */
+static kern_return_t
+after_next(enum after_kind kind, mach_port_t port)
+{
+	struct race_window	rw;
+	kern_return_t		kr;
+
+	if (kind == AFTER_BUFFER)
+		return KERN_SUCCESS;
+	race_window_start(&rw, RETIRE_STEP_MS);
+	while ((kr = after_ask(kind, port)) == KERN_RESOURCE_SHORTAGE
+	       && kind == AFTER_PORTS
+	       && rw.waits < RETIRE_WAIT_MS / RETIRE_STEP_MS)
+		race_window_wait(&rw);
+	return kr;
+}
+
+/* The children of one kind, and this program after each.  Zero when it was
+ * refused, or a child could not be started. */
+static int
+after_all_of(enum after_kind kind, mach_port_t port, unsigned *in)
+{
+	kern_return_t	kr = after_next(kind, port), kr_start = KERN_SUCCESS;
+	unsigned	round;
+
+	for (round = 0; kr == KERN_SUCCESS && round < AFTER_ROUNDS; round++) {
+		kr_start = after_one(kind, round, in);
+		if (kr_start != KERN_SUCCESS)
+			break;
+		kr = after_next(kind, port);
+	}
+	if (kr_start != KERN_SUCCESS)
+		printf("io_claim_race: [6] WRONG — a child to ask for %s could "
+		       "not be started (kr=%d) (#1210)\n", after_what[kind],
+		       (int)kr_start);
+	else if (kr != KERN_SUCCESS)
+		printf("io_claim_race: [6] WRONG — children are ended as they "
+		       "ask for %s, and after %u of them it is refused to who "
+		       "comes next (kr=%d): one that has ended has it "
+		       "(#1210)\n", after_what[kind], round, (int)kr);
+	return kr == KERN_SUCCESS && kr_start == KERN_SUCCESS;
+}
+
+static void
+ask_after_the_end(mach_port_t device, int *passed, int *arms)
+{
+	vm_address_t	page = 0;
+	mach_port_t	port = MACH_PORT_NULL;
+	kern_return_t	kr;
+	unsigned	in = 0;
+
+	(*arms)++;
+
+	after_device = device;
+	after_alone = processors() < 2;
+	kr = vm_allocate(mach_task_self(), &page, vm_page_size, TRUE);
+	if (kr == KERN_SUCCESS)
+		kr = vm_inherit(mach_task_self(), page, vm_page_size,
+				VM_INHERIT_SHARE);
+	if (kr == KERN_SUCCESS)
+		kr = mach_port_allocate(mach_task_self(),
+					MACH_PORT_RIGHT_RECEIVE, &port);
+	if (kr != KERN_SUCCESS) {
+		printf("io_claim_race: [6] WRONG — no page to share with a "
+		       "child, or no port (kr=%d) (#1210)\n", (int)kr);
+		return;
+	}
+	after = (struct after_page *)page;
+
+	if (!after_all_of(AFTER_PORTS, port, &in)
+	    || !after_all_of(AFTER_IRQ, port, &in)
+	    || !after_all_of(AFTER_BUFFER, port, &in))
+		return;
+
+	if (in == 0) {
+		printf("io_claim_race: [6] NOT ASKED — none of %u children "
+		       "came as far as asking (#563)\n",
+		       AFTER_KINDS * AFTER_ROUNDS);
+		(*arms)--;
+		return;
+	}
+	printf("io_claim_race: [6] %u children were ended, %u of them as they "
+	       "asked for ports, a line or a DMA buffer, and the ports and the "
+	       "line were there after each (#1210)\n",
+	       AFTER_KINDS * AFTER_ROUNDS, in);
+	(*passed)++;
+}
+
 int
 main(int argc, char **argv)
 {
@@ -656,7 +940,7 @@ main(int argc, char **argv)
 		if (judge) {
 			printf("io_claim_race: WRONG — no name server port, "
 			       "so the two halves cannot find each other\n");
-			printf("io_claim_race: 0 of 5 arms passed -- WRONG\n");
+			printf("io_claim_race: 0 of 6 arms passed -- WRONG\n");
 		}
 		return 1;
 	}
@@ -672,7 +956,7 @@ main(int argc, char **argv)
 		if (judge) {
 			printf("io_claim_race: WRONG — could not register "
 			       "\"%s\"\n", judge ? NAME_A : NAME_B);
-			printf("io_claim_race: 0 of 5 arms passed -- WRONG\n");
+			printf("io_claim_race: 0 of 6 arms passed -- WRONG\n");
 		}
 		return 1;
 	}
@@ -683,10 +967,11 @@ main(int argc, char **argv)
 			printf("io_claim_race: [1] NOT ASKED — the other half "
 			       "never registered, so the question was never "
 			       "put (#563)\n");
-			/* [4] and [5] need no other half, so they are
+			/* [4], [5] and [6] need no other half, so they are
 			 * still asked. */
 			ask_bar_overlap(device, &passed, &arms);
 			ask_kernel_rulers(device, &passed, &arms);
+			ask_after_the_end(device, &passed, &arms);
 			printf("io_claim_race: %d of %d arms passed%s\n",
 			       passed, arms, passed == arms ? "" : " -- WRONG");
 			return (passed == arms) ? 0 : 1;
@@ -939,6 +1224,7 @@ main(int argc, char **argv)
 
 	ask_bar_overlap(device, &passed, &arms);
 	ask_kernel_rulers(device, &passed, &arms);
+	ask_after_the_end(device, &passed, &arms);
 
 	printf("io_claim_race: %d of %d arms passed%s\n", passed, arms,
 	       passed == arms ? "" : " -- WRONG");
