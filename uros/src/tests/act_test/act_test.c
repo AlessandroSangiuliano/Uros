@@ -2998,7 +2998,18 @@ arm_thirteen_message_to_a_receiver_being_read(void)
 #define	ARM14_TASK_INFO_ID	2098	/* task_info()'s msgh_id in mach.defs,
 					   as the generated mach_user.c sends it */
 #define	ARM14_DEPRESS_MS	1000	/* longer than a round: see below */
-#define	ARM14_RAN_MAX_MS	3000	/* the children, at one processor: see the end */
+#define	ARM14_RAN_MAX_MS	2000	/* the children, at one processor: see the end */
+#define	ARM14_THREADS		3
+#define	ARM14_NOT_ASKED		(-1)
+
+/*
+ * Which of the children's threads had had an answer by the time that they were
+ * terminated: a page shared with every child, a mark for each thread of each
+ * round.  A thread that never ran asked nothing, and at one processor, where
+ * they step aside, the boot's other tests may leave them no time at all.
+ */
+static volatile unsigned char	(*arm14_answered)[ARM14_THREADS];
+static int	arm14_round;	/* the child reads its copy, as the next */
 
 static int	arm14_alone;	/* one processor; the child reads its copy */
 
@@ -3041,7 +3052,7 @@ arm_fourteen_ran(mach_port_t child)
 }
 
 static void
-arm_fourteen_trap_loop(void)
+arm_fourteen_trap_loop(long which)
 {
 	mach_port_t		self = (mach_task_self)();	/* the trap */
 	struct task_basic_info	info;
@@ -3052,6 +3063,7 @@ arm_fourteen_trap_loop(void)
 		n = TASK_BASIC_INFO_COUNT;
 		(void) syscall_task_info(self, TASK_BASIC_INFO,
 					 (task_info_t) &info, &n);
+		arm14_answered[arm14_round][which] = 1;
 	}
 }
 
@@ -3091,20 +3103,22 @@ arm_fourteen_ask(mach_port_t task, mach_port_t reply, union arm14_msg *m)
 }
 
 static void
-arm_fourteen_rpc_loop(void)
+arm_fourteen_rpc_loop(long which)
 {
 	mach_port_t	self = (mach_task_self)();	/* the trap */
 	mach_port_t	reply = mach_reply_port();
 	union arm14_msg	m;
 
 	arm_fourteen_step_aside();
-	for (;;)
+	for (;;) {
 		(void) arm_fourteen_ask(self, reply, &m);
+		arm14_answered[arm14_round][which] = 1;
+	}
 }
 
 /* A thread of the child, started at `fn' on a stack of its own. */
 static kern_return_t
-arm_fourteen_start(mach_port_t child, void (*fn)(void))
+arm_fourteen_start(mach_port_t child, void (*fn)(long), long which)
 {
 	struct x86_64_thread_state	state;
 	mach_msg_type_number_t		count = x86_64_THREAD_STATE_COUNT;
@@ -3122,6 +3136,7 @@ arm_fourteen_start(mach_port_t child, void (*fn)(void))
 		/* As a call leaves it: the return address's eight bytes below
 		 * a 16-byte boundary. */
 		state.rip = (uint64_t) (uintptr_t) fn;
+		state.rdi = (uint64_t) which;
 		state.rsp = (uint64_t) (stack + ARM14_STACK - 8);
 		kr = thread_set_state(th, x86_64_THREAD_STATE,
 				      (thread_state_t) &state, count);
@@ -3134,13 +3149,13 @@ arm_fourteen_start(mach_port_t child, void (*fn)(void))
 }
 
 static int
-arm_fourteen_terminate_inside_traps(void)
+arm_fourteen_rounds(void)
 {
 	mach_port_t		me = mach_task_self();
 	mach_port_t		child;
 	mach_port_type_t	type;
 	kern_return_t		kr;
-	int			round;
+	int			round, asked = 0;
 	unsigned		cpus = processors();
 	struct timespec		start, end;
 	long			took, us, ran = 0;
@@ -3177,13 +3192,14 @@ arm_fourteen_terminate_inside_traps(void)
 	}
 	for (round = 0; round < ARM14_ROUNDS; round++) {
 		child = MACH_PORT_NULL;
+		arm14_round = round;
 		kr = task_create(me, NULL, 0, TRUE, &child);
 		if (kr == KERN_SUCCESS)
-			kr = arm_fourteen_start(child, arm_fourteen_trap_loop);
+			kr = arm_fourteen_start(child, arm_fourteen_trap_loop, 0);
 		if (kr == KERN_SUCCESS)
-			kr = arm_fourteen_start(child, arm_fourteen_trap_loop);
+			kr = arm_fourteen_start(child, arm_fourteen_trap_loop, 1);
 		if (kr == KERN_SUCCESS)
-			kr = arm_fourteen_start(child, arm_fourteen_rpc_loop);
+			kr = arm_fourteen_start(child, arm_fourteen_rpc_loop, 2);
 		if (kr != KERN_SUCCESS) {
 			printf("act_test: [14] round %d: a child with three "
 			       "threads could not be started (%d) — WRONG\n",
@@ -3264,11 +3280,50 @@ arm_fourteen_terminate_inside_traps(void)
 	/* A line of its own: the one below is near the console's 256 (#802). */
 	printf("act_test: [14] the rounds took %ld ms at %u processor(s) "
 	       "(#941)\n", took, cpus);
-	printf("act_test: [14] %d children terminated, each with two threads "
-	       "in syscall_task_info() and one in task_info()'s message on its "
-	       "own task, and the kernel came through: every child's port "
-	       "was a dead name after (#688)\n", ARM14_ROUNDS);
+	for (round = 0; round < ARM14_ROUNDS; round++)
+		asked += arm14_answered[round][0] && arm14_answered[round][1] &&
+			 arm14_answered[round][2];
+	if (asked < ARM14_ROUNDS / 2) {
+		printf("act_test: [14] NOT ASKED — in %d of %d rounds alone each "
+		       "of the child's three threads had had an answer from the "
+		       "kernel when it was terminated: others held the processor "
+		       "(#688)\n", asked, ARM14_ROUNDS);
+		return ARM14_NOT_ASKED;
+	}
+	printf("act_test: [14] %d children terminated, %d of them with two "
+	       "threads asking by syscall_task_info() and one by task_info()'s "
+	       "message, all three answered before, and the kernel came through: "
+	       "every child's port was a dead name after (#688)\n",
+	       ARM14_ROUNDS, asked);
 	return 1;
+}
+
+static int
+arm_fourteen_terminate_inside_traps(void)
+{
+	mach_port_t	me = mach_task_self();
+	vm_address_t	page = 0;
+	kern_return_t	kr;
+	int		r = 0;
+
+	_Static_assert(ARM14_ROUNDS * ARM14_THREADS <= 4096, "a page of marks");
+	kr = vm_allocate(me, &page, vm_page_size, TRUE);
+	if (kr != KERN_SUCCESS) {
+		printf("act_test: [14] no page to share with the children: %d "
+		       "— WRONG\n", kr);
+		return 0;
+	}
+	kr = vm_inherit(me, page, vm_page_size, VM_INHERIT_SHARE);
+	if (kr == KERN_SUCCESS) {
+		arm14_answered =
+		    (volatile unsigned char (*)[ARM14_THREADS]) page;
+		r = arm_fourteen_rounds();
+		arm14_answered = NULL;
+	} else
+		printf("act_test: [14] the page would not be shared with the "
+		       "children: %d — WRONG\n", kr);
+	(void) vm_deallocate(me, page, vm_page_size);
+	return r;
 }
 
 /*
@@ -5223,8 +5278,9 @@ static struct {
 }	arm64;
 
 static void
-arm_sixty_four_spinner(void)
+arm_sixty_four_spinner(long which)
 {
+	(void) which;
 	arm_fourteen_step_aside();
 	for (;;)
 		__asm__ volatile("pause");
@@ -5244,7 +5300,7 @@ arm_sixty_four_ender(void *arg)
 		/* One that an abort kept from starting is ended all the same. */
 		for (i = 0; i < ARM64_THREADS; i++)
 			(void) arm_fourteen_start(child,
-						  arm_sixty_four_spinner);
+						  arm_sixty_four_spinner, i);
 		while (task_terminate(child) == MACH_SEND_INTERRUPTED)
 			;
 		(void) mach_port_deallocate(me, child);
@@ -12441,7 +12497,11 @@ main(int argc, char **argv)
 		arms--;
 	else
 		passed += r;
-	passed += timed(14, arm_fourteen_terminate_inside_traps);
+	r = timed(14, arm_fourteen_terminate_inside_traps);
+	if (r == ARM14_NOT_ASKED)	/* not asked is not passed (arm eight) */
+		arms--;
+	else
+		passed += r;
 	arms++;		/* arm twenty, #783: counted here, beside its call */
 	r = timed(20, arm_twenty_no_empty_activation);
 	if (r < 0)

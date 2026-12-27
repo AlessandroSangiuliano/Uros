@@ -7,7 +7,7 @@ Expect: act_test: \[14\] the children ran for [0-9]+ ms at one processor, more t
 diff --git a/uros/src/tests/act_test/act_test.c b/uros/src/tests/act_test/act_test.c
 --- a/uros/src/tests/act_test/act_test.c
 +++ b/uros/src/tests/act_test/act_test.c
-@@ -3146,7 +3146,7 @@ arm_fourteen_terminate_inside_traps(void)
+@@ -3161,7 +3161,7 @@ arm_fourteen_rounds(void)
  	long			took, us, ran = 0;
  
  	/* Before the first child: each inherits it with this task's memory. */
