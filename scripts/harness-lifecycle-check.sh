@@ -128,7 +128,9 @@
 #   fixedexpect the merge test's -E reads a patch's Expect against the fixed
 #              tree's boot of the patch's own entry: an Expect a boot of entry
 #              14 matches with act_test [53]'s line is said WRONG, one only its
-#              defect prints is not (#1094); nothing is booted
+#              defect prints is not (#1094), and sixty patches that no boot was
+#              made for take no more processes than six (#1206); nothing is
+#              booted
 #   tries      ablate.sh asks a patch with Tries: up to that many boots an ask,
 #              until one is caught (#986): a probe caught on its second run
 #              only, two asks of up to three tries -- the first caught at its
@@ -2024,7 +2026,12 @@ fi
 # ablate.sh's fixed arm takes the widens of a patch's bases, so its fixed boots
 # are not the merge test's, and it must be left unread and counted so: the
 # merge test of the union of #1094 at d25c1b3f said WRONG of 659-optout-ignored,
-# whose fixed arm has 659-dmar-opts-out in it, on every job.  Nothing is booted.
+# whose fixed arm has 659-dmar-opts-out in it, on every job.  And a patch the run
+# has no boot for costs it no process (#1206): a dozen for each took half a minute
+# on OMEGA at the end of every merge test, and mtstop called a stopped one a run
+# that went on.  The time is the machine's, so the processes are counted, by
+# stand-ins in front of PATH's tools: over sixty patches of an entry no boot was
+# made of, as many as over six.  Nothing is booted.
 if wanted fixedexpect; then
 	FE=$OUT/fixedexpect
 	mkdir -p "$FE/logs" "$FE/stale" "$FE/own" "$FE/overwiden"
@@ -2051,6 +2058,22 @@ if wanted fixedexpect; then
 	orc=$?
 	"$REPO/scripts/merge-test-x86_64.sh" -E "$FE/logs" "$FE/overwiden" > "$FE/overwiden.out" 2>&1
 	wrc=$?
+	rm -rf "$FE/bin" "$FE/6" "$FE/60" "$FE/6.ran" "$FE/60.ran"
+	mkdir -p "$FE/bin" "$FE/6" "$FE/60"
+	for t in awk basename cut grep head sed tail tr; do
+		printf '#!/bin/bash\necho %s >> "$UROS_FE_RAN"\nexec %s "$@"\n' "$t" "$(command -v "$t")" > "$FE/bin/$t"
+		chmod +x "$FE/bin/$t"
+	done
+	for n in 6 60; do
+		for ((i = 1; i <= n; i++)); do
+			printf '%s\n' "Kind: ablation" "Issue: #1206" "Takes out: nothing" "Run: --entry 60 600 -smp 4" \
+				"Expect: exception_no_server: terminating task" "" "diff --git a/x b/x" \
+				> "$FE/$n/9999-no-boot-$i.patch"
+		done
+		UROS_FE_RAN="$FE/$n.ran" PATH="$FE/bin:$PATH" \
+			"$REPO/scripts/merge-test-x86_64.sh" -E "$FE/logs" "$FE/$n" > "$FE/$n.out" 2>&1
+	done
+	ran6=$(cat "$FE/6.ran" 2>/dev/null | wc -l) ran60=$(cat "$FE/60.ran" 2>/dev/null | wc -l)
 	if [ $src = 2 ] || [ $orc = 2 ] || [ $wrc = 2 ]; then
 		say fixedexpect "merge-test -E could not read the logs or the patches written here ($src, $orc, $wrc)" "NOT ASKED"
 	elif [ $src != 1 ] || ! grep -q "9999-any-termination's Expect matched the fixed tree's boot of entry 14 tcg -smp 4.* -- WRONG" "$FE/stale.out"; then
@@ -2062,8 +2085,13 @@ if wanted fixedexpect; then
 	elif [ $wrc != 0 ] || grep -q -- "-- WRONG" "$FE/overwiden.out" ||
 	     ! grep -q "ablations: 0 patches' Expects read .*; 1 not read, their arms not this run's boots" "$FE/overwiden.out"; then
 		say fixedexpect "a patch over a widen, whose fixed arm has the widen in it, was read against a boot of the tree without it: exit $wrc, $(head -n 1 "$FE/overwiden.out")" WRONG
+	elif [ "$ran6" = 0 ] || ! grep -q "; 6 not read, this run having no boot" "$FE/6.out" ||
+	     ! grep -q "; 60 not read, this run having no boot" "$FE/60.out"; then
+		say fixedexpect "the processes of the patches no boot was made for could not be counted: $ran6 of six patches and $ran60 of sixty, $(tail -n 1 "$FE/60.out")" "NOT ASKED"
+	elif [ "$ran60" -gt "$ran6" ]; then
+		say fixedexpect "patches that no boot was made for cost the merge test's last step processes of their own: $ran6 over six of them and $ran60 over sixty (#1206)" WRONG
 	else
-		say fixedexpect "an Expect the fixed boot of its entry matches was said WRONG, one only its defect prints was read against it and not, and one over a widen was left unread" PASS
+		say fixedexpect "an Expect the fixed boot of its entry matches was said WRONG, one only its defect prints was read against it and not, one over a widen was left unread, and sixty that no boot was made for took no more processes than six" PASS
 	fi
 fi
 
