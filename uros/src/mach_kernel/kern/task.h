@@ -206,7 +206,6 @@
 #include <kern/kern_types.h>
 #include <kern/lock.h>
 #include <kern/queue.h>
-#include <kern/syscall_emulation.h>
 /* Note: vm_map.h NOT included here to break circular dependency.
  * vm_map_t is forward-declared in kern_types.h */
 #include <machine/task.h>
@@ -304,9 +303,6 @@ typedef struct task {
 	queue_head_t	lock_set_list;		/* list of owned lock sets    */
 	int		semaphores_owned;	/* number of semaphores owned */
 	int 		lock_sets_owned;	/* number of lock sets owned  */
-
-	/* User space system call emulation support */
-	struct 	eml_dispatch	*eml_dispatch;
 
         /* Ledgers */
 	struct ipc_port	*wired_ledger_port;

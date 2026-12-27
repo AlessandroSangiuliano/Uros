@@ -134,7 +134,6 @@
 #include <ipc/ipc_pset.h>
 #include <kern/host.h>
 #include <kern/misc_protos.h>
-#include <kern/syscall_emulation.h>
 #include <i386/thread.h>
 #include <mach/i386/vm_param.h>
 #include <i386/seg.h>
@@ -191,7 +190,6 @@ main(
 	DECLARE("TH_RECOVER",		offsetof(thread_t, recover));
 	DECLARE("TH_KERNEL_STACK",	offsetof(thread_t, kernel_stack));
 
-	DECLARE("TASK_EMUL", 		offsetof(task_t, eml_dispatch));
 	DECLARE("TASK_MACH_EXC_PORT",
 		offsetof(task_t, exc_actions[EXC_MACH_SYSCALL].port));
 
@@ -208,10 +206,6 @@ main(
 	DECLARE("MAP_PMAP",	offsetof(vm_map_t, pmap));
 
 	DECLARE("HOST_NAME",	offsetof(host_t, host_self));
-
-	DECLARE("DISP_MIN",	offsetof(eml_dispatch_t, disp_min));
-	DECLARE("DISP_COUNT",	offsetof(eml_dispatch_t, disp_count));
-	DECLARE("DISP_VECTOR",	offsetof(eml_dispatch_t, disp_vector[0]));
 
 #define IKS ((size_t) (STACK_IKS(0)))
 
