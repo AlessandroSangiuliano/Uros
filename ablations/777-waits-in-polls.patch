@@ -8,25 +8,32 @@ Expect: act_test: \[(39|40)\] .*(never came to wait|never ran)
 diff --git a/uros/src/tests/act_test/act_test.c b/uros/src/tests/act_test/act_test.c
 --- a/uros/src/tests/act_test/act_test.c
 +++ b/uros/src/tests/act_test/act_test.c
-@@ -7508,9 +7508,9 @@ arm_thread_waiting(volatile mach_port_t *thread)
+@@ -8778,11 +8778,14 @@ arm_thread_waiting(volatile mach_port_t *thread)
+ 		if (*thread != MACH_PORT_NULL &&
+ 		    thread_info(*thread, THREAD_BASIC_INFO, (thread_info_t) &info,
  				&n) == KERN_SUCCESS &&
- 		    info.run_state == TH_STATE_WAITING)
+-		    info.run_state == TH_STATE_WAITING)
++		    info.run_state == TH_STATE_WAITING) {
++			arm_polled = 0;
  			return 1;
 -		if (act_window_over(&w, ARM_WAITING_MS))
-+		if (w.waits++ >= 4000)
++		}
++		arm_polled = w.waits++ < 4000;
++		if (!arm_polled)
  			return 0;
 -		act_window_wait(&w);
 +		(void) thread_switch(MACH_PORT_NULL, SWITCH_OPTION_DEPRESS, 1);
  	}
  }
  
-@@ -7627,10 +7627,10 @@ arm_thirty_nine_stop_it(void)
+@@ -8906,10 +8909,11 @@ arm_thirty_nine_stop_it(void)
  		mr = arm_thirty_nine_send(arm_thirty_nine_port, 0, A39_STOP);
  		arm_thirty_nine_stop_tries = w.waits + 1;
  		arm_thirty_nine_stop_ms = act_window_ms(&w);
 -		if (mr == MACH_MSG_SUCCESS ||
 -		    arm_thirty_nine_stop_ms >= ARM39_WAIT_MS)
-+		if (mr == MACH_MSG_SUCCESS || w.waits >= 2000)
++		arm_polled = mr != MACH_MSG_SUCCESS && w.waits < 2000;
++		if (!arm_polled)
  			return mr;
 -		act_window_wait(&w);
 +		w.waits++;
@@ -34,27 +41,29 @@ diff --git a/uros/src/tests/act_test/act_test.c b/uros/src/tests/act_test/act_te
  	}
  }
  
-@@ -7862,9 +7862,9 @@ arm_thirty_nine_break(mach_port_t host, mach_port_t own, int at_receive,
- 				;
+@@ -9142,8 +9146,10 @@ arm_thirty_nine_break(mach_port_t host, mach_port_t own, int at_receive,
  		/* On one processor it can run only now. */
  		act_window_start(&w, 1);
--		while (arm_thirty_nine_got == before &&
+ 		while (arm_thirty_nine_got == before &&
 -		       !act_window_over(&w, ARM39_WAIT_MS))
 -			act_window_wait(&w);
-+		while (arm_thirty_nine_got == before && w.waits++ < 2000)
++		       (arm_polled = w.waits++ < 2000) != 0)
 +			(void) thread_switch(MACH_PORT_NULL,
 +					     SWITCH_OPTION_DEPRESS, 1);
++		arm_polled = 0;
  		took = arm_thirty_nine_tsc() - start;
  		if (arm_thirty_nine_got == before) {
  			printf("act_test: [39] the thread woken before %s "
-@@ -8196,8 +8196,8 @@ arm_forty_ran(unsigned before)
+@@ -9480,8 +9486,10 @@ arm_forty_ran(unsigned before)
  	struct act_window	w;
  
  	act_window_start(&w, 1);
 -	while (arm_forty_got == before && !act_window_over(&w, ARM39_WAIT_MS))
 -		act_window_wait(&w);
-+	while (arm_forty_got == before && w.waits++ < 2000)
++	while (arm_forty_got == before
++	       && (arm_polled = w.waits++ < 2000) != 0)
 +		(void) thread_switch(MACH_PORT_NULL, SWITCH_OPTION_DEPRESS, 1);
++	arm_polled = 0;
  	return arm_forty_got != before;
  }
  
