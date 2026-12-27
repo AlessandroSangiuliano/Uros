@@ -6,15 +6,15 @@ Expect: edu_probe@[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]: WRONG -- a DMA round trip of 4
 Note: on entry 70 only, where the device is confined.  On entry 68 nothing translates, and the task's address would be taken for a physical one: edu would write 4096 bytes there, into someone else's memory.
 
 diff --git a/uros/src/lib/libdriver/libdriver.c b/uros/src/lib/libdriver/libdriver.c
-index 08b30c0a..4c9ac695 100644
+index 0243d5c2d..ac1280f96 100644
 --- a/uros/src/lib/libdriver/libdriver.c
 +++ b/uros/src/lib/libdriver/libdriver.c
-@@ -409,7 +409,7 @@ driver_dma_alloc(struct driver *d, vm_size_t size, uint64_t reach,
+@@ -561,7 +561,7 @@ driver_dma_alloc(struct driver *d, vm_size_t size, struct driver_dma *out)
  	memset((void *)uva, 0, size);
  	out->va = (volatile void *)uva;
  	out->size = size;
 -	out->device_addr = (uint64_t)dma;
 +	out->device_addr = (uint64_t)uva;
  	out->kva = kva;
+ 	had(&d->held.buffers);
  	return KERN_SUCCESS;
- }
