@@ -216,17 +216,25 @@ kern_return_t ledger_get_remote(
 				host_t host,
 				ledger_t *service)
 {
+	ipc_port_t	port;
+
 	if (ledger == LEDGER_NULL)
 		return(KERN_INVALID_ARGUMENT);
 
 	if (host == HOST_NULL)
 		return(KERN_INVALID_ARGUMENT);
 
-	/* XXX if host != this host, call remote host */
+	/*
+	 * XXX if host != this host, call remote host
+	 *
+	 * #1212: the ledger behind the port once this one's lock, a simple
+	 * one, is let go: finding it takes the port's, one to sleep on.
+	 */
 	ledger_lock(ledger);
-	*service = convert_port_to_ledger(ledger->ledger_service_port);
+	port = ledger->ledger_service_port;
 	ledger_unlock(ledger);
-	
+	*service = convert_port_to_ledger(port);
+
 	return(KERN_SUCCESS);
 }
 
