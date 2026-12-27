@@ -998,7 +998,6 @@ if [ -n "$SWEEP" ]; then
 		stoppable "$OUT/sweep/$name.out" quiet ab_line \
 			env UROS_ABLATE_DIR="$OUT/ablate" "$REPO/scripts/ablate.sh" --boots 1 \
 			--accel "$(sweep_accel "$p")" "$p"
-		rc=$RC
 		added=$(($(sweep_rows) - before))
 		if [ -n "$SENT" ]; then
 			sw_stop="$WHY, at patch $k of ${#SWEPT[@]}, $name: ${AB_WHERE:-where ablate.sh did not say}${KILLED:+; ablate.sh $KILLED}"
@@ -1006,34 +1005,19 @@ if [ -n "$SWEEP" ]; then
 			echo "sweep:    $name: stopped $WHY" >> "$OUT/job.txt"
 			break
 		fi
-		case $rc in
-		0)	say=CAUGHT ;;
-		1)	say="NOT CAUGHT" ;;
-		# #1010: a fixed boot without the premise the catch stands on --
-		# a verdict that is no pass, as 1 is, and not a missed defect.
-		# #1018: or a boot not seen whole, the kernel's log having lost
-		# bytes on the way to the wire, or a check of its script's NOT
-		# ASKED (#1010), each of which ablate.sh says on a line.
-		4)	if grep -q 'not seen whole' "$OUT/sweep/$name.out"; then
-				say="not askable: a boot was not seen whole, the kernel's log having lost bytes on the way to the wire (#1018)"
-			elif grep -q '^ablate: .* not askable, a check of the' "$OUT/sweep/$name.out"; then
-				say="not askable: a check of its script said NOT ASKED (#1010)"
-			else
-				say="not askable: the fixed tree did not show the premise its catch stands on"
-			fi
-			rc=1 ;;
-		2)	say="refused: it does not apply, or ablate.sh will not run it" ;;
-		*)	say="not run: the tree did not build, or a boot could not be made (status $rc)"
-			rc=3 ;;
-		esac
+		# #975: read from what ablate.sh printed of each boot too, since its
+		# status is the same for a miss and for a fixed boot that failed, and
+		# for a tree that did not build and a boot that could not be made.
+		say=""
+		read -r rc say < <("$REPO/scripts/ci/sweep-verdict.sh" "$RC" "$OUT/sweep/$name.out")
+		[ -n "$say" ] || { rc=3; say="not read: sweep-verdict.sh said nothing of status $RC"; }
 		# A patch that ran to its end reported every boot its plan counted.
 		case $rc in
 		0|1)	in_plan "$added" ${SW_BOOTS[$p]} ||
 				short+=("$name, $added of $(boots_said ${SW_BOOTS[$p]})") ;;
 		esac
-		got=$(sed -n 's/^ablate: ablated tree caught //p' "$OUT/sweep/$name.out")
-		echo "job: $name: $say${got:+, caught $got}"
-		echo "sweep:    $name: $say${got:+, caught $got}" >> "$OUT/job.txt"
+		echo "job: $name: $say"
+		echo "sweep:    $name: $say" >> "$OUT/job.txt"
 		[ $rc -gt $worst ] && worst=$rc
 	done
 	ab_rows
