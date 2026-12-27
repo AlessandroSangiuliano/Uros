@@ -297,7 +297,7 @@ PANIC_RE='panic\(cpu|cpu [0-9]+ backtrace \(addr2line'
 # as one that answers it, so each arm that can decline names `NOT ASKED' beside
 # its own PASS — and NOT as a bare alternative, which would let the FIRST test
 # to decline, hundreds of lines early, be read as the end of the boot.
-DONE_RE='boot_probe: the 64-bit boot image is running|No bootstrap code loaded with the kernel|no handler|cow_test: [0-9]+ of [0-9]+ arms passed|chora_test: [0-9]+ of [0-9]+ arms passed|fb_test: [0-9]+ of [0-9]+ arms passed|ahci_probe@[0-9a-f:.]+: [0-9]+ of 5 questions of its disks passed|time_test: [0-9]+ of [0-9]+ arms passed|dma_stop_test: [0-9]+ of [0-9]+ arms passed|display_test: [0-9]+ of [0-9]+ arms passed|gpu_test: [0-9]+ of [0-9]+ arms passed|gpustat: ended|=== Benchmark complete ===|Assertion failed|panic\(cpu'
+DONE_RE='boot_probe: the 64-bit boot image is running|No bootstrap code loaded with the kernel|no handler|cow_test: [0-9]+ of [0-9]+ arms passed|chora_test: [0-9]+ of [0-9]+ arms passed|fb_test: [0-9]+ of [0-9]+ arms passed|(ahci|virtio_blk)_probe@[0-9a-f:.]+: [0-9]+ of [0-9]+ questions of its disks passed|time_test: [0-9]+ of [0-9]+ arms passed|dma_stop_test: [0-9]+ of [0-9]+ arms passed|display_test: [0-9]+ of [0-9]+ arms passed|gpu_test: [0-9]+ of [0-9]+ arms passed|gpustat: ended|=== Benchmark complete ===|Assertion failed|panic\(cpu'
 
 # 🔴 A KERNEL SELF-TEST'S SUMMARY ENDS ONLY A BOOT WHOSE LAST THING IT IS
 # (#1065).
@@ -2022,10 +2022,14 @@ while :; do
 		EDU_ARGS="-device edu,dma_mask=0xffffffffffffffff"
 		shift ;;
 	--probe-disks)
-		# #914: an AHCI controller with two disks of its own, for chora's
-		# ahci_probe (entry 84).  It writes on them, and knows them by
-		# their serial numbers; the second carries out a command a second,
-		# as a disk that takes its time.
+		# #914: an AHCI controller with two disks of its own and two
+		# virtio disks, for chora's ahci_probe and virtio_blk_probe
+		# (entry 84).  They write on them, and know them by their
+		# serial numbers; the second of each carries out a command a
+		# second, as a disk that takes its time.  The virtio ones have
+		# the modern interface alone, go by the IOMMU where there is one,
+		# and the slow one has no indirect descriptors, so that a request
+		# is chained both ways.
 		PROBE_DISKS=1
 		shift ;;
 	--testdev)
@@ -2716,8 +2720,10 @@ DISK_ARGS="-drive file=$DISKDIR/disk-x86_64.img,if=none,id=urosdisk,format=raw
 # run had written there.
 PROBE_ARGS=""
 if [ -n "${PROBE_DISKS:-}" ]; then
-	rm -f "$DISKDIR/probe-fast.img" "$DISKDIR/probe-slow.img"
-	truncate -s 32M "$DISKDIR/probe-fast.img" && truncate -s 4M "$DISKDIR/probe-slow.img" || {
+	rm -f "$DISKDIR/probe-fast.img" "$DISKDIR/probe-slow.img" \
+		"$DISKDIR/probe-vfast.img" "$DISKDIR/probe-vslow.img"
+	truncate -s 32M "$DISKDIR/probe-fast.img" "$DISKDIR/probe-vfast.img" &&
+		truncate -s 4M "$DISKDIR/probe-slow.img" "$DISKDIR/probe-vslow.img" || {
 		echo "run-x86_64.sh: the probe's disks could not be made in $DISKDIR (#914)" >&2
 		exit 2
 	}
@@ -2725,7 +2731,11 @@ if [ -n "${PROBE_DISKS:-}" ]; then
 	-drive file=$DISKDIR/probe-fast.img,if=none,id=probefast,format=raw
 	-device ide-hd,drive=probefast,bus=probe0.0,serial=UROS-PROBE-FAST
 	-drive file=$DISKDIR/probe-slow.img,if=none,id=probeslow,format=raw,throttling.iops-total=1
-	-device ide-hd,drive=probeslow,bus=probe0.1,serial=UROS-PROBE-SLOW"
+	-device ide-hd,drive=probeslow,bus=probe0.1,serial=UROS-PROBE-SLOW
+	-drive file=$DISKDIR/probe-vfast.img,if=none,id=probevfast,format=raw
+	-device virtio-blk-pci,drive=probevfast,disable-legacy=on,iommu_platform=on,serial=UROS-PROBE-FAST
+	-drive file=$DISKDIR/probe-vslow.img,if=none,id=probevslow,format=raw,throttling.iops-total=1
+	-device virtio-blk-pci,drive=probevslow,disable-legacy=on,iommu_platform=on,indirect_desc=off,serial=UROS-PROBE-SLOW"
 fi
 
 # 🔴 AND EACH OF THEM MUST ATTACH, which nothing asked (#591): eight boots that
