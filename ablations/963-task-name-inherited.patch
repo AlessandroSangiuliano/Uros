@@ -5,13 +5,13 @@ Run: --entry 14 600 -smp 4
 Expect: act_test: \[58\] after its birth, a child made after this task was named's name reads "act_test@58", not ""
 
 diff --git a/uros/src/mach_kernel/kern/task.c b/uros/src/mach_kernel/kern/task.c
-index 9007670b3..6e8f2431f 100644
+index d62b9235d..62b6ec199 100644
 --- a/uros/src/mach_kernel/kern/task.c
 +++ b/uros/src/mach_kernel/kern/task.c
-@@ -711,6 +711,8 @@ task_create_local(
- 	new_task->user_data = 0;
- 	/* #963: born with no name -- a fork's child does not take its parent's */
- 	bzero(new_task->name, sizeof new_task->name);
+@@ -851,6 +851,8 @@ task_create_local(
+ #if	MACH_ASSERT
+ 	new_task->devices_back = FALSE;		/* #1210 */
+ #endif	/* MACH_ASSERT */
 +	if (parent_task != TASK_NULL)	/* 963-task-name-inherited */
 +		bcopy(parent_task->name, new_task->name, sizeof new_task->name);
  

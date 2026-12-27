@@ -8,10 +8,10 @@ Premise: 610-widen-claim-gone-by-then: device_intr_register of [0-9a-f:.]+ goes 
 Expect: irq_claim_test: \[23\] WRONG — the card's line [0-9]+, asked for as its claim ended, was still this task's
 
 diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
-index 18823c51e..c175bef24 100644
+index d53239b89..9bc664cb3 100644
 --- a/uros/src/mach_kernel/device/device_master.c
 +++ b/uros/src/mach_kernel/device/device_master.c
-@@ -1514,7 +1514,7 @@ ds_master_device_intr_register(
+@@ -1512,7 +1512,7 @@ ds_master_device_intr_register(
  	 * ended since check_irq_owner() has given its interrupts back already,
  	 * and this one would have stayed with a task that lost the device.
  	 */

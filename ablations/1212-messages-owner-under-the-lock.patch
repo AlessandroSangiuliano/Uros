@@ -7,7 +7,7 @@ Expect: asks for a mutex, which it may sleep on, at preemption level [1-9]
 diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
 --- a/uros/src/mach_kernel/device/device_master.c
 +++ b/uros/src/mach_kernel/device/device_master.c
-@@ -1562,9 +1562,9 @@ ds_master_device_msi_register(
+@@ -1593,9 +1593,9 @@ ds_master_device_msi_register(
  	 * processors allocating at once took the same slot.  #1212: and the
  	 * entry's reference before it, as for a line.
  	 */
@@ -16,5 +16,5 @@ diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/
  	simple_lock(&irq_forward_lock);
 +	task_reference(me);
  
- 	/* #610: the claim again, as for a line (ds_master_device_intr_register). */
- 	if (!claim_still_carries((natural_t)((bus << 8) | (dev << 3) | func),
+ 	if (task_has_ended(me)) {			/* #1210 */
+ 		simple_unlock(&irq_forward_lock);

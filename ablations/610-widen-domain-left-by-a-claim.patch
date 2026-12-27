@@ -6,18 +6,18 @@ Premise: device: 00:00\.0 could not be taken out of the domain of the claim that
 Note: in every other end of 0:0.0's claim nobody is waiting, and the domain is released; dma_reclaim_test's [12] is the one that claims it again as it ends
 
 diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
-index 90ee2428b..20b12f731 100644
+index a3137a6dc..a617f9f2e 100644
 --- a/uros/src/mach_kernel/device/device_master.c
 +++ b/uros/src/mach_kernel/device/device_master.c
 @@ -125,6 +125,7 @@ static void	dma_slot_retired(struct urmach_rcu_head *h);
  
  /* #610: how a claim ends, beside device_master_cap_revoked(). */
- static void	claim_wait_locked(natural_t bdf);
+ static int	claim_wait_locked(natural_t bdf);
 +static volatile unsigned int claim_waiters;	/* 610-widen-domain-left-by-a-claim */
  static int	device_unpoliced(natural_t bdf);
  static int	device_policed(natural_t bdf);
  static int	device_stop(natural_t bdf);
-@@ -6671,10 +6672,22 @@ claim_end_finish(unsigned int i, natural_t bdf, task_t holder)
+@@ -6936,10 +6937,22 @@ claim_end_finish(unsigned int i, natural_t bdf, task_t holder)
  	if (device_unpoliced(bdf) || !device_md_dma_apart(bdf, bdf))
  		stopped = device_stop(bdf);
  
@@ -41,7 +41,7 @@ index 90ee2428b..20b12f731 100644
  	reach = device_md_dma_reach(bdf);
  	notify = device_claim[i].lent_notify;
  	device_claim[i].lent_notify = IP_NULL;
-@@ -6732,9 +6745,11 @@ claim_wait_locked(natural_t bdf)
+@@ -6999,9 +7012,11 @@ claim_wait_locked(natural_t bdf)
  		if (device_claim[i].task == TASK_NULL
  		    && (device_claim[i].bdf == bdf
  			|| !device_md_dma_apart(device_claim[i].bdf, bdf))) {
@@ -50,6 +50,6 @@ index 90ee2428b..20b12f731 100644
  					   &device_table_lock, FALSE);
  			mutex_lock(&device_table_lock);
 +			claim_waiters--;
+ 			slept = 1;
  			i = 0;
  		} else
- 			i++;

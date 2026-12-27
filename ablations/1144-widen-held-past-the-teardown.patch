@@ -79,25 +79,25 @@ index 52fc4710b..7ac8ec911 100644
  	/* release the naked send rights */
  
 diff --git a/uros/src/mach_kernel/kern/task.c b/uros/src/mach_kernel/kern/task.c
-index 9d08b265d..429dc0f9e 100644
+index d62b9235d..e41e4f03e 100644
 --- a/uros/src/mach_kernel/kern/task.c
 +++ b/uros/src/mach_kernel/kern/task.c
-@@ -711,6 +711,7 @@ task_create_local(
- 	new_task->user_data = 0;
- 	/* #963: born with no name -- a fork's child does not take its parent's */
- 	bzero(new_task->name, sizeof new_task->name);
+@@ -851,6 +851,7 @@ task_create_local(
+ #if	MACH_ASSERT
+ 	new_task->devices_back = FALSE;		/* #1210 */
+ #endif	/* MACH_ASSERT */
 +	new_task->w1144_faults = 0;	/* 1144-widen */
  
  	new_task->res_thread_count = 0;	/* used unconditionally */
  #if	TASK_SWAPPER
 diff --git a/uros/src/mach_kernel/kern/task.h b/uros/src/mach_kernel/kern/task.h
-index 5c4cccc84..2ec0ec823 100644
+index 716e1b437..644f6443b 100644
 --- a/uros/src/mach_kernel/kern/task.h
 +++ b/uros/src/mach_kernel/kern/task.h
-@@ -315,6 +315,7 @@ typedef struct task {
- 	 * none: task_create_internal empties it, a fork's child included.
- 	 */
- 	char		name[URMACH_TASK_NAME_MAX];
+@@ -329,6 +329,7 @@ typedef struct task {
+ 	boolean_t	devices_back;	/* #1210: it has ended, and what it held
+ 					 * in device/device_master.c is back */
+ #endif	/* MACH_ASSERT */
 +	int		w1144_faults;	/* 1144-widen: its faults at 0x5300000 */
  	MACHINE_TASK
  } Task;
