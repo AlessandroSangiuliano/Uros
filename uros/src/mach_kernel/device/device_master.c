@@ -2594,6 +2594,25 @@ dma_region_of(vm_offset_t pa, unsigned int *index)
  * exists to remove, reached by freeing in the wrong order.
  */
 /*
+ * #1210: with device_table_lock held, is the region `id' there still?  Whoever
+ * grants a new buffer to a device asks, in the hold that grants.  Its record is
+ * made before that, in another hold, and can have gone by then: it goes with
+ * the task that the buffer is mapped into as with its owner, and any thread of
+ * its owner can free it, by an address that is not hard to guess.  The device
+ * was granted the pages all the same, whoever had been given them since.
+ */
+static int
+dma_region_there_locked(uint64_t id)
+{
+	unsigned int i;
+
+	for (i = 0; i < DEVICE_MAX_DMA_REGIONS; i++)
+		if (dma_region[i].kva != 0 && dma_region[i].id == id)
+			return 1;
+	return 0;
+}
+
+/*
  * #599: `owner' is who asks.  TASK_NULL is the kernel itself -- an
  * allocation undoing its own record, a dying task's reclaim -- and nothing
  * is checked.  Any other owner is a device_dma_free on behalf of that task,
@@ -3240,11 +3259,11 @@ ds_master_device_dma_alloc(
 	if (device_policed(bdf)) {
 		unsigned long iova = 0;
 
-		/* #610: the claim again, in the hold that grants.  #1210: and
-		 * the task, whose buffers go before its claims as it ends. */
+		/* #610: the claim again, in the hold that grants, and #1210:
+		 * the buffer. */
 		mutex_lock(&device_table_lock);
-		if (task_has_ended(current_task()))
-			kr = KERN_TERMINATED;
+		if (!dma_region_there_locked(region_id))
+			kr = KERN_INVALID_ADDRESS;
 		else if (!claim_still_carries(bdf,
 					(unsigned int)CAP_OP_PCI_DMA_MAP))
 			kr = KERN_NO_ACCESS;
@@ -3553,11 +3572,11 @@ ds_master_device_dma_alloc_sg(
 		unsigned long iova = 0;
 		int identity = 0;
 
-		/* #610, #1210: the claim and the task again, in the hold that
-		 * grants, as in ds_master_device_dma_alloc(). */
+		/* #610, #1210: the claim and the buffer again, in the hold
+		 * that grants, as in ds_master_device_dma_alloc(). */
 		mutex_lock(&device_table_lock);
-		if (task_has_ended(current_task()))
-			kr = KERN_TERMINATED;
+		if (!dma_region_there_locked(region_id))
+			kr = KERN_INVALID_ADDRESS;
 		else if (!claim_still_carries(bdf,
 					(unsigned int)CAP_OP_PCI_DMA_MAP))
 			kr = KERN_NO_ACCESS;
@@ -3798,12 +3817,10 @@ ds_master_device_dma_map_user(
 	ipc_port_t		task_port,
 	vm_address_t		*uva_out)
 {
-	struct dma_region *region;
-	unsigned int	page;
 	uint64_t	id = 0;
 	task_t		task;
 	vm_offset_t	uva;
-	vm_offset_t	pa;
+	vm_offset_t	pa = 0;
 	kern_return_t	kr;
 
 	kr = check_driver_port(master_port);
@@ -3821,8 +3838,10 @@ ds_master_device_dma_map_user(
 	 * over, and it needs no claim to answer: the kernel made the
 	 * allocation and recorded who asked for it.
 	 *
-	 * #1210: its id is what is mapped below, and not whatever is at this
-	 * address by then.  It is 0 for one that is going at this moment.
+	 * #1210: what is mapped below is the region found here, by its id and
+	 * by its first frame as its record has it, or nothing: this address and
+	 * that frame can be another's by then.  The id is 0 for a region that
+	 * is going at this moment.
 	 */
 	{
 		task_t		me = current_task();
@@ -3831,8 +3850,10 @@ ds_master_device_dma_map_user(
 		urmach_rcu_read_lock();
 		for (i = 0; i < DEVICE_MAX_DMA_REGIONS; i++)
 			if (dma_region[i].kva == kva) {
-				if (dma_region[i].owner == me)
+				if (dma_region[i].owner == me) {
 					id = dma_region[i].id;
+					pa = dma_region[i].pa[0];
+				}
 				break;
 			}
 		urmach_rcu_read_unlock();
@@ -3847,12 +3868,6 @@ ds_master_device_dma_map_user(
 	task = convert_port_to_task(task_port);
 	if (task == TASK_NULL)
 		return KERN_INVALID_ARGUMENT;
-
-	pa = pmap_extract(pmap_kernel(), (vm_offset_t)kva);
-	if (pa == 0) {
-		task_deallocate(task);
-		return KERN_FAILURE;
-	}
 
 	/*
 	 * ── The mapping is RECORDED, and it never was (#531) ─────────────
@@ -3881,28 +3896,12 @@ ds_master_device_dma_map_user(
 	 * ⚠️ A kva that belongs to no region is REFUSED rather than mapped.
 	 * Mapping one would be handing a task an arbitrary piece of kernel
 	 * memory with nothing recording it -- and nothing here can revoke what
-	 * it did not write down.
+	 * it did not write down.  The helper below would map it, because
+	 * device_mmio_map goes through the same code and a BAR is exactly that:
+	 * physical memory with no region behind it.  So it is told which region
+	 * it is to be, and finds it again under the mutex before it writes
+	 * anything (#538).
 	 */
-	/*
-	 * ⚠️ THIS ENTRY POINT'S OWN CONTRACT: it maps a DMA buffer, so a kva
-	 * belonging to no region is refused rather than mapped.  Mapping one
-	 * would hand a task an arbitrary piece of kernel memory, and nothing
-	 * here can revoke what it did not write down.  The helper below allows
-	 * it, because device_mmio_map goes through the same code and a BAR is
-	 * exactly that: physical memory with no region behind it.
-	 */
-	/* Existence only: map_pages_into_task() re-finds it under the mutex
-	 * before it writes anything (#538). */
-	urmach_rcu_read_lock();
-	region = dma_region_of(pa, &page);
-	urmach_rcu_read_unlock();
-	if (region == 0) {
-		printf("device: dma_map_user refuses kva 0x%lx (phys 0x%lx): "
-		       "no DMA region holds that page\n",
-		       (unsigned long)kva, (unsigned long)pa);
-		task_deallocate(task);
-		return KERN_INVALID_ARGUMENT;
-	}
 
 	/*
 	 * ⚠️ ONE SLOT, SO ONE MAPPING, AND THE WHOLE REGION.  Both are checked
