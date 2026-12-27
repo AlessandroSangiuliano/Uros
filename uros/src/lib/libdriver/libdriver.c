@@ -348,6 +348,17 @@ driver_map_region(struct driver *d, unsigned int index, volatile void **va,
 	return KERN_SUCCESS;
 }
 
+kern_return_t
+driver_map_bar(struct driver *d, unsigned int bar, volatile void **va,
+	       vm_size_t *size)
+{
+	natural_t	index = 0;
+	kern_return_t	kr;
+
+	kr = device_region_of_bar(d->master_device, d->bdf, bar, &index);
+	return kr == KERN_SUCCESS ? driver_map_region(d, index, va, size) : kr;
+}
+
 /* The kernel's answer for this device, as it gives it (#499). */
 kern_return_t
 driver_framebuffer(const struct driver *d, struct device_framebuffer *fb)

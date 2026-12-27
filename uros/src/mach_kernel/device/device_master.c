@@ -660,6 +660,7 @@ static struct device_claim_entry {
 		uint64_t	base;
 		uint64_t	size;
 		int		is_io;
+		unsigned int	bar;	/* the slot it was read from (#978) */
 	} region[DEVICE_MAX_REGIONS];
 	unsigned int	nregions;
 
@@ -1526,6 +1527,7 @@ measure_regions(struct device_claim_entry *e, natural_t bdf)
 			e->region[n].base  = base;
 			e->region[n].size  = size;
 			e->region[n].is_io = is_io;
+			e->region[n].bar   = b;
 			n++;
 		}
 
@@ -4338,6 +4340,47 @@ ds_master_device_region_map(
 	*uva_out  = uva + page_offset;
 	*size_out = (vm_size_t)rsize;
 	return KERN_SUCCESS;
+}
+
+/*
+ * Which region the device's BAR slot `bar' is (#978).
+ *
+ * A device says where a structure of its own lies by BAR slot -- a capability of
+ * virtio's, or the MSI-X table's -- and a region is mapped by its place among those
+ * that exist.  Who counts slots that are empty, unassigned or the upper half of
+ * another is the loop that measured them, and nobody has to repeat it.
+ */
+kern_return_t
+ds_master_device_region_of_bar(
+	ipc_port_t		master_port,
+	natural_t		bdf,
+	natural_t		bar,
+	natural_t		*index_out)
+{
+	task_t		me = current_task();
+	kern_return_t	kr;
+	unsigned int	i, n;
+
+	kr = check_driver_port(master_port);
+	if (kr != KERN_SUCCESS)
+		return kr;
+
+	kr = KERN_NO_ACCESS;
+	urmach_rcu_read_lock();
+	for (i = 0; i < device_nclaims; i++)
+		if (device_claim[i].bdf == bdf && device_claim[i].task == me)
+			break;
+	if (i < device_nclaims) {
+		kr = KERN_INVALID_ARGUMENT;
+		for (n = 0; n < device_claim[i].nregions; n++)
+			if (device_claim[i].region[n].bar == bar) {
+				*index_out = n;
+				kr = KERN_SUCCESS;
+				break;
+			}
+	}
+	urmach_rcu_read_unlock();
+	return kr;
 }
 
 /*

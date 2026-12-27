@@ -121,6 +121,13 @@ kern_return_t	driver_unmap_region(struct driver *d, volatile void *va,
 				    vm_size_t size);
 
 /*
+ * The same, by BAR slot, 0 to 5, which is how a specification or the device itself
+ * names a region (#978): the kernel says which one it is.
+ */
+kern_return_t	driver_map_bar(struct driver *d, unsigned int bar,
+			       volatile void **va, vm_size_t *size);
+
+/*
  * The framebuffer the loader lit, if it lies in this device (#499, #970):
  * device_framebuffer() for the device chora claimed.  fb->flags says whether the
  * kernel publishes one and whether it is in this device; when it is,

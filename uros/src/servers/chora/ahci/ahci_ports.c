@@ -30,6 +30,7 @@
 #define READY_MS		10000
 #define IDENTIFY_MS		10000
 
+#define AHCI_ABAR		5	/* the registers' BAR (§2.1.11) */
 #define BOHC_BB			(1u << 4)	/* firmware is busy letting go */
 #define SCTL_DET_MASK		0x0Fu
 #define SCTL_DET_RESET		0x01u
@@ -516,14 +517,11 @@ bring_up(struct ahci_hba *h)
 	struct driver	*d = h->d;
 	volatile void	*va = NULL;
 	uint32_t	pi;
-	kern_return_t	kr = KERN_FAILURE;
+	kern_return_t	kr;
 	unsigned int	i, n = 0;
-	int		region, disks = 0;
+	int		disks = 0;
 
-	/* The registers are BAR 5 (§2.1.11), the last region of the controller's:
-	 * the ones before it are I/O ports, and no map of those is given. */
-	for (region = 5; region >= 0 && kr != KERN_SUCCESS; region--)
-		kr = driver_map_region(d, (unsigned int)region, &va, &h->size);
+	kr = driver_map_bar(d, AHCI_ABAR, &va, &h->size);
 	if (kr != KERN_SUCCESS) {
 		driver_log(d, "no registers to map: 0x%x", kr);
 		return -1;
