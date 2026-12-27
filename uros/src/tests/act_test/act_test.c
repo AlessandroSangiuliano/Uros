@@ -2998,7 +2998,7 @@ arm_thirteen_message_to_a_receiver_being_read(void)
 #define	ARM14_TASK_INFO_ID	2098	/* task_info()'s msgh_id in mach.defs,
 					   as the generated mach_user.c sends it */
 #define	ARM14_DEPRESS_MS	1000	/* longer than a round: see below */
-#define	ARM14_ALONE_MAX_MS	10000	/* the rounds at one processor: see the end */
+#define	ARM14_RAN_MAX_MS	3000	/* the children, at one processor: see the end */
 
 static int	arm14_alone;	/* one processor; the child reads its copy */
 
@@ -3024,6 +3024,20 @@ arm_fourteen_step_aside(void)
 	if (arm14_alone)
 		(void) thread_switch(MACH_PORT_NULL, SWITCH_OPTION_IDLE,
 				     ARM14_DEPRESS_MS);
+}
+
+/* For how long a child's threads have run, in microseconds; -1, no answer. */
+static long
+arm_fourteen_ran(mach_port_t child)
+{
+	task_thread_times_info_data_t	t;
+	mach_msg_type_number_t		n = TASK_THREAD_TIMES_INFO_COUNT;
+
+	if (task_info(child, TASK_THREAD_TIMES_INFO, (task_info_t) &t, &n)
+	    != KERN_SUCCESS)
+		return -1;
+	return ((long) t.user_time.seconds + t.system_time.seconds) * 1000000 +
+	       t.user_time.microseconds + t.system_time.microseconds;
 }
 
 static void
@@ -3129,7 +3143,7 @@ arm_fourteen_terminate_inside_traps(void)
 	int			round;
 	unsigned		cpus = processors();
 	struct timespec		start, end;
-	long			took;
+	long			took, us, ran = 0;
 
 	/* Before the first child: each inherits it with this task's memory. */
 	arm14_alone = cpus <= 1;
@@ -3183,7 +3197,15 @@ arm_fourteen_terminate_inside_traps(void)
 
 		nap(ARM14_RUN_MS);
 
+		us = cpus <= 1 ? arm_fourteen_ran(child) : 0;
+		ran += us;
 		kr = task_terminate(child);
+		if (us < 0) {
+			printf("act_test: [14] round %d: how long the child had "
+			       "run was not answered — WRONG (#941)\n", round);
+			(void) mach_port_deallocate(me, child);
+			return 0;
+		}
 		if (kr == KERN_SUCCESS)
 			kr = mach_port_type(me, child, &type);
 		(void) mach_port_deallocate(me, child);
@@ -3214,18 +3236,30 @@ arm_fourteen_terminate_inside_traps(void)
 	 *
 	 * The main thread has the processor back at each start and at its nap's
 	 * end only because thread_setrun() gives it to a woken thread of better
-	 * priority than the children's, depressed as they start.  Rounds that
-	 * waited for the children's quanta took 19.4 to 19.7 s, where they take
-	 * what they take at four processors.  A change to the preemption rule, or
-	 * a depression that stops holding, meets this line first.  Judged by the
-	 * processors counted, not by arm14_alone, which the ablation clears.
+	 * priority than the children's, depressed as they start.  A change to
+	 * the preemption rule, or a depression that stops holding, meets this
+	 * line first.  Judged by the processors counted, not by arm14_alone,
+	 * which the ablation clears.
+	 *
+	 * And by what the children ran, not by what the rounds took.  Rounds
+	 * that waited for the children took 19.4 to 19.7 s until what a thread
+	 * has used counted in its priority at every tick (#1195), and take 5.3
+	 * to 6.5 s since; rounds that did not, 0.6 s, but up to 5.3 in the 4128
+	 * boots of GitHub's runners that were read on 27/12, where the boot's
+	 * other tests held the processor.  While others hold it the children do
+	 * not run, and while the main thread waits for them they do.
 	 */
-	if (cpus <= 1 && took > ARM14_ALONE_MAX_MS) {
-		printf("act_test: [14] the rounds took %ld ms at one processor, "
-		       "more than %d ms: the children step aside as they start, "
-		       "and rounds that waited for their quanta took 19.4 to "
-		       "19.7 s — WRONG (#941, #785)\n", took, ARM14_ALONE_MAX_MS);
-		return 0;
+	if (cpus <= 1) {
+		printf("act_test: [14] at one processor the children ran for "
+		       "%ld ms of the rounds' %ld (#941)\n", ran / 1000, took);
+		if (ran / 1000 > ARM14_RAN_MAX_MS) {
+			printf("act_test: [14] the children ran for %ld ms at one "
+			       "processor, more than %d: they step aside as they "
+			       "start, and the main thread is to have it back as "
+			       "its nap ends — WRONG (#941, #1195)\n",
+			       ran / 1000, ARM14_RAN_MAX_MS);
+			return 0;
+		}
 	}
 	/* A line of its own: the one below is near the console's 256 (#802). */
 	printf("act_test: [14] the rounds took %ld ms at %u processor(s) "
