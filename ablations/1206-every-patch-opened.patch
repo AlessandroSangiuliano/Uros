@@ -1,0 +1,21 @@
+Kind: ablation
+Issue: #1206
+Takes out: the look for a boot before a patch is opened again -- fixed_expects() reads every patch's Expect lines out of its file whether or not the run made its boot, so each patch costs the merge test's last step a process again, where it took a dozen, and a merge test stopped by SIGTERM goes on for as long as there are patches: harness-lifecycle-check.sh's fixedexpect counts the processes over sixty patches that no boot was made for, more than over six
+Script: scripts/harness-lifecycle-check.sh
+Script: --only
+Script: fixedexpect
+Expect: lifecycle: fixedexpect: patches that no boot was made for cost the merge test's last step processes of their own: [0-9]+ over six of them and [0-9]+ over sixty \(#1206\) -- WRONG
+Note: nothing is booted: fixedexpect writes the patches and the logs, and asks the merge test's -E of them with stand-ins for its tools in front of PATH, so either accelerator reads the same
+
+diff --git a/scripts/merge-test-x86_64.sh b/scripts/merge-test-x86_64.sh
+index 091aefd84..812ab2152 100755
+--- a/scripts/merge-test-x86_64.sh
++++ b/scripts/merge-test-x86_64.sh
+@@ -821,6 +821,7 @@ fixed_expects() {	# log-directory [ablations-directory]
+ 		esac
+ 		name=${name%.patch}
+ 		seen=0
++		sed -n '/^diff --git /q; s/^Expect: //p' "$abl/$name.patch" > "$exp"
+ 		for a in $accs; do
+ 			tag=${tags[$e $a $n]:=$(boot_name "$e" "$a" "$n" "")}
+ 			f="$dir/$tag-full.log" h="$dir/$tag.log"
