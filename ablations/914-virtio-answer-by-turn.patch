@@ -6,13 +6,13 @@ Expect: virtio_blk_probe@[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]: WRONG -- 8 threads gave
 Note: it is the fast disk's eight threads that show it, whose commands of 1 to 16 pages QEMU's own threads end out of their order.  The slow disk's late answer comes while nobody waits, and is dropped all the same.
 
 diff --git a/uros/src/servers/chora/virtio/virtio_blk.c b/uros/src/servers/chora/virtio/virtio_blk.c
-index 2282a735f..e79245427 100644
+index 99c4dbc44..a664243c7 100644
 --- a/uros/src/servers/chora/virtio/virtio_blk.c
 +++ b/uros/src/servers/chora/virtio/virtio_blk.c
-@@ -87,7 +87,9 @@ blk_over(void *arg, uint64_t given, uint64_t *failed)
- 	unsigned int		s;
+@@ -88,7 +88,9 @@ blk_over(void *arg, uint64_t given, uint64_t *failed)
  
- 	while (virtio_queue_done(&b->q, &head)) {
+ 	/* How much it wrote is not asked: the status says whether it did. */
+ 	while (virtio_queue_done(&b->q, &head, &wrote)) {
 -		s = b->indirect ? head : head / CHAIN;
 +		/* ablations/914-virtio-answer-by-turn.patch */
 +		s = given & ~over ? (unsigned int)__builtin_ctzll(given & ~over)
