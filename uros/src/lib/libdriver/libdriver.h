@@ -34,6 +34,7 @@
 #define _LIBDRIVER_H_
 
 #include <mach.h>
+#include <pthread.h>		/* struct driver_commands' lock (#914) */
 #include <stdint.h>
 #include <mach/task_name.h>	/* URMACH_TASK_NAME_MAX */
 #include <mach/cap_types.h>	/* struct uros_cap */
@@ -126,6 +127,92 @@ kern_return_t	driver_framebuffer(const struct driver *d,
 kern_return_t	driver_interrupt(struct driver *d,
 				 void (*handler)(struct driver *, void *),
 				 void *arg);
+
+/*
+ * #914: the commands that a device was given and is not done with.
+ *
+ * A device is given a command and left to it, and raises its interrupt when one
+ * is over; which one is read off the device.  A module keeps them here, each
+ * under the number that the device knows it by: a slot of an AHCI port, a chain
+ * of a virtqueue.  Whoever gives one sleeps until it is over and holds no
+ * processor, and nobody asks the device in a loop: it is asked once for each
+ * interrupt, by the handler.
+ *
+ *	slot = driver_command_begin(q);		(slept for while all are taken)
+ *	  ... the command written where the device reads number `slot' ...
+ *	driver_command_give(q, slot);
+ *	kr = driver_command_wait(q, slot, ms);
+ *	driver_command_end(q, slot);
+ *
+ * and in the handler, the device quieted: driver_commands_look(q).
+ *
+ * 🔑 A COMMAND HAS UNTIL ITS DEADLINE, BY THE CLOCK, and not so many looks.  At
+ * the deadline the device is asked once more, since what was lost may be the
+ * interrupt and not the command: one that is over is carried out all the same,
+ * and that its interrupt never came is said.  One that is not is the device's
+ * still.  It may write in that command's memory whenever it likes, so the slot
+ * is given to nobody again, and the caller keeps the memory.
+ */
+#define DRIVER_COMMANDS_MAX	64
+
+struct driver_commands_ops {
+	/* Tell the device of the command written under `slot'. */
+	void		(*give)(void *arg, unsigned int slot);
+	/*
+	 * Ask the device, once, which of the commands in `given' it is done
+	 * with, a bit each; and of those, in *failed, which it did not carry
+	 * out.  Never called while a command is being given, so that one the
+	 * device has not heard of yet is not taken for one it has finished.
+	 */
+	uint64_t	(*over)(void *arg, uint64_t given, uint64_t *failed);
+};
+
+/* What became of them, for whoever measures a driver; read at rest. */
+struct driver_commands_count {
+	uint32_t	given;
+	uint32_t	looks;		/* times the device was asked */
+	uint32_t	at_deadline;	/* over, and no interrupt had said so */
+	uint32_t	late;		/* not over by their deadline */
+};
+
+struct driver_commands {
+	struct driver				*d;
+	const struct driver_commands_ops	*ops;
+	void					*arg;
+	unsigned int				n;
+	pthread_mutex_t				lock;	/* what follows */
+	uint64_t				given;	/* the device's, a bit each */
+	uint64_t				lost;	/* its for good */
+	unsigned int				taken;	/* slots that are not free */
+	unsigned int				state[DRIVER_COMMANDS_MAX];
+	unsigned int				freed;	/* slept on for a slot */
+	struct driver_commands_count		count;
+};
+
+/* `n' slots, 1 to DRIVER_COMMANDS_MAX, numbered from 0. */
+kern_return_t	driver_commands_init(struct driver_commands *q, struct driver *d,
+				     const struct driver_commands_ops *ops,
+				     void *arg, unsigned int n);
+
+/*
+ * A slot, this thread's until driver_command_end(): slept for while every one is
+ * taken, which is how a device's depth holds its callers back.  -1 when none
+ * will ever be free, all of them lost to commands that never ended.
+ */
+int		driver_command_begin(struct driver_commands *q);
+void		driver_command_give(struct driver_commands *q, unsigned int slot);
+
+/*
+ * Sleep until the command in `slot' is over, `ms' at the most.  KERN_SUCCESS:
+ * carried out.  KERN_FAILURE: over, and the device says that it was not.
+ * KERN_OPERATION_TIMED_OUT: the device is not done with it.
+ */
+kern_return_t	driver_command_wait(struct driver_commands *q, unsigned int slot,
+				    unsigned int ms);
+void		driver_command_end(struct driver_commands *q, unsigned int slot);
+
+/* From the interrupt's handler: whose commands are over are woken. */
+void		driver_commands_look(struct driver_commands *q);
 
 /*
  * A DMA buffer of the device's (#978): physically contiguous, mapped in this
