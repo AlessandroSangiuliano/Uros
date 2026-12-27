@@ -1665,6 +1665,27 @@ proc_S_getpgid(
     return KERN_SUCCESS;
 }
 
+kern_return_t
+proc_S_getppid(
+    mach_port_t                 server_port,
+    proc_pid_t                  pid,
+    proc_pid_t                  *ppid,
+    int                         *result)
+{
+    struct pid_entry *e;
+    (void)server_port;
+    *ppid = 0;
+
+    pthread_mutex_lock(&pid_lock);
+    e = find_by_pid_locked(pid);
+    if (e)
+        *ppid = e->ppid;
+    pthread_mutex_unlock(&pid_lock);
+
+    *result = e ? PROC_OK : PROC_ERR_NOT_FOUND;
+    return KERN_SUCCESS;
+}
+
 /*
  * Send signo to every process of a group, as proc_kill() sends it to one: one
  * that has ended has no more to be told.  The members are listed under the
