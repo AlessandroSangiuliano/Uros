@@ -53,6 +53,10 @@
  * refused -- the system going on after it (#821).  chora said the claim, and
  * this says the rest.
  *
+ * What the device is told to move is a command, and is slept for until its
+ * interrupt (#914).  Last, what becomes of one whose interrupt never comes, of one
+ * that never ends, and of many at a time.
+ *
  * ⚠️ A test module: what it was asked to see and did not is a WRONG.
  */
 
@@ -61,8 +65,11 @@
 
 #include <mach.h>
 #include <mach/thread_switch.h>
+#include <mach/urmach_futex.h>
+#include <pthread.h>
 #include <sys/timers.h>			/* #1009: getclock(), the waits */
 #include <stdio.h>			/* snprintf */
+#include <string.h>
 
 #define EDU_INTR_STATUS		0x24u
 #define EDU_INTR_RAISE		0x60u
@@ -142,6 +149,37 @@ static volatile uint64_t	*regs64;	/* the same, by eight bytes */
 static volatile int		rang;
 static volatile uint32_t	rang_status;
 
+/*
+ * #914: what the device is told to move, one at a time: a queue of one command.
+ * It is over when the device has let go of the bit it was started with.
+ */
+static struct driver_commands	moves;
+static struct {
+	uint64_t	src, dst;
+	uint32_t	cmd;
+} move;
+
+static void
+edu_give(void *arg, unsigned int slot)
+{
+	(void)arg;
+	(void)slot;
+	regs64[EDU_DMA_SRC / 8] = move.src;
+	regs64[EDU_DMA_DST / 8] = move.dst;
+	regs64[EDU_DMA_COUNT / 8] = EDU_BUF_BYTES;
+	regs64[EDU_DMA_CMD / 8] = move.cmd | EDU_DMA_RUN;
+}
+
+static uint64_t
+edu_over(void *arg, uint64_t given, uint64_t *failed)
+{
+	(void)arg;
+	(void)failed;
+	return (regs64[EDU_DMA_CMD / 8] & EDU_DMA_RUN) != 0 ? 0 : given;
+}
+
+static const struct driver_commands_ops edu_moves = { edu_give, edu_over };
+
 /* On the interrupt thread: what was raised, read and acknowledged. */
 static void
 edu_interrupt(struct driver *d, void *arg)
@@ -151,6 +189,8 @@ edu_interrupt(struct driver *d, void *arg)
 	rang_status = regs[EDU_INTR_STATUS / 4];
 	regs[EDU_INTR_ACK / 4] = rang_status;
 	rang++;
+	if (rang_status & EDU_DMA_DONE)
+		driver_commands_look(&moves);
 }
 
 /* Byte `i' of the round trip's pattern: no two blocks of 256 bytes alike. */
@@ -169,36 +209,29 @@ edu_pattern(unsigned int i)
 static int
 edu_dma(struct driver *d, uint64_t src, uint64_t dst, uint32_t cmd)
 {
-	int	before = rang;
-	int	i, clocked;
-	struct timespec	t0;
-	long	took = 0;
+	uint32_t	unsaid = moves.count.at_deadline;
+	kern_return_t	kr;
+	int		slot = driver_command_begin(&moves);
 
-	regs64[EDU_DMA_SRC / 8] = src;
-	regs64[EDU_DMA_DST / 8] = dst;
-	regs64[EDU_DMA_COUNT / 8] = EDU_BUF_BYTES;
-	regs64[EDU_DMA_CMD / 8] = cmd | EDU_DMA_RUN | EDU_DMA_RAISE;
-
-	clocked = getclock(TIMEOFDAY, &t0) == 0;
-	for (i = 0;
-	     rang == before && !probe_over(&t0, &clocked, i, DMA_WAIT_MS, &took);
-	     i++)
-		(void)thread_switch(MACH_PORT_NULL, SWITCH_OPTION_WAIT, 10);
-
-	if (rang == before) {
-		driver_log(d, "WRONG -- told to move %u bytes from 0x%llx to "
-			   "0x%llx, the device raised nothing in %d waits and "
-			   "%ld ms %s", EDU_BUF_BYTES, (unsigned long long)src,
-			   (unsigned long long)dst, i, took, clocked ?
-			   "of the clock" : "counted, the clock refused");
+	if (slot < 0) {
+		driver_log(d, "WRONG -- the device never ended what it was told "
+			   "to move before, and is told nothing more");
 		return -1;
 	}
-	if ((rang_status & EDU_DMA_DONE) == 0) {
+	move.src = src;
+	move.dst = dst;
+	move.cmd = cmd | EDU_DMA_RAISE;
+	driver_command_give(&moves, (unsigned int)slot);
+	kr = driver_command_wait(&moves, (unsigned int)slot, DMA_WAIT_MS);
+	driver_command_end(&moves, (unsigned int)slot);
+
+	if (kr != KERN_SUCCESS || moves.count.at_deadline != unsaid) {
 		driver_log(d, "WRONG -- told to move %u bytes from 0x%llx to "
-			   "0x%llx, the device raised 0x%x, not 0x%x",
+			   "0x%llx, the device raised nothing in %d ms, and %s",
 			   EDU_BUF_BYTES, (unsigned long long)src,
-			   (unsigned long long)dst, (unsigned)rang_status,
-			   EDU_DMA_DONE);
+			   (unsigned long long)dst, DMA_WAIT_MS,
+			   kr == KERN_SUCCESS ? "had moved them"
+			   : "is moving them still");
 		return -1;
 	}
 	return 0;
@@ -495,6 +528,281 @@ edu_reaches(struct driver *d)
 	return 0;
 }
 
+/* ---- a command that is slept for (#914) ---- */
+
+#define HELD_BACK_MS	400	/* four times what a transfer takes */
+#define NEVER_MS	300
+
+static long
+ms_since(const struct timespec *t0)
+{
+	struct timespec	t;
+
+	if (getclock(TIMEOFDAY, &t) != 0)
+		return -1;
+	return (long)(t.tv_sec - t0->tv_sec) * 1000
+	       + (t.tv_nsec - t0->tv_nsec) / 1000000;
+}
+
+/*
+ * The device moves bytes 100 ms after it is told to, and raises nothing unless
+ * it is told that as well.  Not told, its command is slept for until the
+ * deadline; then the device is asked, once, and is done with it.
+ */
+static int
+edu_held_back(struct driver *d)
+{
+	struct driver_commands_count	was = moves.count;
+	struct driver_dma		buf;
+	struct timespec			t0;
+	kern_return_t			kr;
+	uint32_t			looks;
+	long				took;
+	int				slot, ok;
+
+	if (driver_dma_alloc(d, EDU_BUF_BYTES, &buf) != KERN_SUCCESS ||
+	    getclock(TIMEOFDAY, &t0) != 0 ||
+	    (slot = driver_command_begin(&moves)) < 0) {
+		driver_log(d, "WRONG -- no memory, no clock or no command to hold "
+			   "an interrupt back with (#914)");
+		return -1;
+	}
+	move.src = EDU_BUF;
+	move.dst = buf.device_addr;
+	move.cmd = EDU_DMA_TO_RAM;
+	driver_command_give(&moves, (unsigned int)slot);
+	kr = driver_command_wait(&moves, (unsigned int)slot, HELD_BACK_MS);
+	driver_command_end(&moves, (unsigned int)slot);
+	took = ms_since(&t0);
+	looks = moves.count.looks - was.looks;
+	if (kr != KERN_OPERATION_TIMED_OUT)
+		driver_dma_free(d, &buf);
+
+	ok = kr == KERN_SUCCESS && looks == 1 && took >= HELD_BACK_MS &&
+	     moves.count.at_deadline == was.at_deadline + 1;
+	driver_log(d, "%sa command whose interrupt was held back: slept for until "
+		   "its %d ms were up, %ld by the clock, the device asked %u "
+		   "time%s, and %s (#914)", ok ? "" : "WRONG -- ", HELD_BACK_MS,
+		   took, (unsigned)looks, looks == 1 ? "" : "s",
+		   kr == KERN_SUCCESS ? "done with it" : "not done with it");
+	return ok ? 0 : -1;
+}
+
+static void
+never_give(void *arg, unsigned int slot)
+{
+	(void)arg;
+	(void)slot;
+}
+
+static uint64_t
+never_over(void *arg, uint64_t given, uint64_t *failed)
+{
+	(void)arg;
+	(void)given;
+	(void)failed;
+	return 0;
+}
+
+/*
+ * A command that never ends: over when its time is, by the clock.  Its slot is
+ * given to nobody again, and when every one has gone so there is none to sleep
+ * for.
+ */
+static int
+edu_never(struct driver *d)
+{
+	static const struct driver_commands_ops	ops = { never_give, never_over };
+	static struct driver_commands		q;
+	struct timespec				t0;
+	kern_return_t				first, second;
+	int					one, two, none, ok;
+	long					took;
+
+	if (driver_commands_init(&q, d, &ops, NULL, 2) != KERN_SUCCESS ||
+	    getclock(TIMEOFDAY, &t0) != 0) {
+		driver_log(d, "WRONG -- no queue of two commands, or no clock "
+			   "(#914)");
+		return -1;
+	}
+	one = driver_command_begin(&q);
+	driver_command_give(&q, (unsigned int)one);
+	first = driver_command_wait(&q, (unsigned int)one, NEVER_MS);
+	took = ms_since(&t0);
+	driver_command_end(&q, (unsigned int)one);
+
+	two = driver_command_begin(&q);
+	driver_command_give(&q, (unsigned int)two);
+	second = driver_command_wait(&q, (unsigned int)two, 0);
+	driver_command_end(&q, (unsigned int)two);
+	none = driver_command_begin(&q);
+
+	ok = first == KERN_OPERATION_TIMED_OUT && took >= NEVER_MS && one != two &&
+	     second == KERN_OPERATION_TIMED_OUT && none == -1 &&
+	     q.count.looks == 2 && q.count.late == 2;
+	driver_log(d, "%sa command that never ends: 0x%x after %ld ms by the "
+		   "clock, of %d; its slot, %d, given to nobody again, the next "
+		   "had %d and then there was none, %d (#914)",
+		   ok ? "" : "WRONG -- ", first, took, NEVER_MS, one, two, none);
+	return ok ? 0 : -1;
+}
+
+/*
+ * Many at a time, of a device made of memory: a thread that takes what it was
+ * given, all there is, carries it out from the highest slot down, and then raises
+ * its interrupt, once.  It says which commands are running, as an AHCI port does,
+ * and one that it was not told of yet is not running either.  Each command has a
+ * number of its own and its answer is made of that, so that whoever is woken for
+ * another's, or too soon, or finds another in its slot, sees it.  Every seventh is
+ * one that the device does not carry out.
+ */
+#define MEM_SLOTS	4
+#define MEM_THREADS	12
+#define MEM_EACH	100
+
+static struct driver_commands	mem;
+static unsigned int		mem_bell, mem_running, mem_ends;
+static uint32_t			mem_in[MEM_SLOTS], mem_out[MEM_SLOTS];
+static unsigned int		mem_in_use[MEM_SLOTS], mem_wrong, mem_late;
+
+static void
+mem_ring(void)
+{
+	(void)urmach_futex(&mem_bell, URMACH_FUTEX_WAKE | URMACH_FUTEX_PRIVATE, 1,
+			   0, NULL);
+}
+
+static void
+mem_give(void *arg, unsigned int slot)
+{
+	(void)arg;
+	(void)__atomic_fetch_or(&mem_running, 1u << slot, __ATOMIC_RELAXED);
+	(void)__atomic_fetch_or(&mem_bell, 1u << slot, __ATOMIC_RELEASE);
+	mem_ring();
+}
+
+static uint64_t
+mem_over(void *arg, uint64_t given, uint64_t *failed)
+{
+	uint64_t	done = given & ~(uint64_t)__atomic_load_n(&mem_running,
+							  __ATOMIC_ACQUIRE);
+	unsigned int	s;
+
+	(void)arg;
+	for (s = 0; s < MEM_SLOTS; s++)
+		if ((done & (1u << s)) && mem_in[s] % 7 == 0)
+			*failed |= (uint64_t)1 << s;
+	return done;
+}
+
+static void *
+mem_device(void *arg)
+{
+	unsigned int	given;
+	int		s;
+
+	(void)arg;
+	while (!__atomic_load_n(&mem_ends, __ATOMIC_ACQUIRE)) {
+		given = __atomic_exchange_n(&mem_bell, 0, __ATOMIC_ACQUIRE);
+		if (given == 0) {
+			(void)urmach_futex(&mem_bell, URMACH_FUTEX_WAIT
+					   | URMACH_FUTEX_PRIVATE, 0, 100, NULL);
+			continue;
+		}
+		for (s = MEM_SLOTS - 1; s >= 0; s--)
+			if (given & (1u << s))
+				mem_out[s] = mem_in[s] * 3 + 1;
+		(void)__atomic_fetch_and(&mem_running, ~given, __ATOMIC_RELEASE);
+		driver_commands_look(&mem);
+	}
+	return NULL;
+}
+
+static void *
+mem_gives(void *arg)
+{
+	uint32_t	number = (uint32_t)(uintptr_t)arg * MEM_EACH;
+	uint32_t	last = number + MEM_EACH;
+	struct timespec	t0;
+	kern_return_t	kr;
+	int		s;
+
+	for (; number < last && mem_late == 0; number++) {
+		s = driver_command_begin(&mem);
+		if (s < 0 || __atomic_exchange_n(&mem_in_use[s], 1,
+						 __ATOMIC_ACQ_REL) != 0) {
+			(void)__atomic_fetch_add(&mem_wrong, 1, __ATOMIC_RELAXED);
+			return NULL;
+		}
+		mem_in[s] = number;
+		mem_out[s] = 0;
+		(void)getclock(TIMEOFDAY, &t0);
+		driver_command_give(&mem, (unsigned int)s);
+		kr = driver_command_wait(&mem, (unsigned int)s, DMA_WAIT_MS);
+		if (ms_since(&t0) >= DMA_WAIT_MS)
+			(void)__atomic_fetch_add(&mem_late, 1, __ATOMIC_RELAXED);
+		if (mem_out[s] != number * 3 + 1 ||
+		    kr != (number % 7 == 0 ? KERN_FAILURE : KERN_SUCCESS))
+			(void)__atomic_fetch_add(&mem_wrong, 1, __ATOMIC_RELAXED);
+		__atomic_store_n(&mem_in_use[s], 0, __ATOMIC_RELEASE);
+		driver_command_end(&mem, (unsigned int)s);
+	}
+	return NULL;
+}
+
+static int
+edu_many(struct driver *d)
+{
+	static const struct driver_commands_ops	ops = { mem_give, mem_over };
+	pthread_t				device, gives[MEM_THREADS];
+	unsigned int				i, n = 0;
+	int					ok;
+
+	if (driver_commands_init(&mem, d, &ops, NULL, MEM_SLOTS) != KERN_SUCCESS ||
+	    pthread_create(&device, NULL, mem_device, NULL) != 0) {
+		driver_log(d, "WRONG -- no device made of memory (#914)");
+		return -1;
+	}
+	for (i = 0; i < MEM_THREADS; i++)
+		if (pthread_create(&gives[n], NULL, mem_gives,
+				   (void *)(uintptr_t)i) == 0)
+			n++;
+	for (i = 0; i < n; i++)
+		(void)pthread_join(gives[i], NULL);
+	__atomic_store_n(&mem_ends, 1, __ATOMIC_RELEASE);
+	mem_ring();
+	(void)pthread_join(device, NULL);
+
+	ok = n == MEM_THREADS && mem_wrong == 0 && mem_late == 0 &&
+	     mem.count.given == MEM_THREADS * MEM_EACH &&
+	     mem.count.looks <= mem.count.given;
+	driver_log(d, "%s%u threads gave %u commands to a device of %u slots, "
+		   "ended out of order and every seventh failed: %u had another "
+		   "answer than their own, %u were told %d ms later or never, the "
+		   "device was asked %u times (#914)", ok ? "" : "WRONG -- ", n,
+		   (unsigned)mem.count.given,
+		   MEM_SLOTS, mem_wrong, mem_late, DMA_WAIT_MS,
+		   (unsigned)mem.count.looks);
+	return ok ? 0 : -1;
+}
+
+static int
+edu_commands(struct driver *d)
+{
+	return edu_held_back(d) != 0 || edu_never(d) != 0 || edu_many(d) != 0
+	       ? -1 : 0;
+}
+
+/* ---- */
+
+#ifndef EDU_MODULE
+#define EDU_MODULE	edu_probe
+#endif
+#define EDU_NAME_(m)	#m
+#define EDU_NAME(m)	EDU_NAME_(m)
+#define EDU_OPS_(m)	m##_chora_ops
+#define EDU_OPS(m)	EDU_OPS_(m)
+
 static int
 edu_attach(struct driver *d)
 {
@@ -518,7 +826,9 @@ edu_attach(struct driver *d)
 	driver_log(d, "mapped region 0, %lu bytes at 0x%lx", (unsigned long)size,
 		   (unsigned long)(vm_address_t)va);
 
-	kr = driver_interrupt(d, edu_interrupt, NULL);
+	kr = driver_commands_init(&moves, d, &edu_moves, NULL, 1);
+	if (kr == KERN_SUCCESS)
+		kr = driver_interrupt(d, edu_interrupt, NULL);
 	if (kr != KERN_SUCCESS) {
 		driver_log(d, "WRONG -- no interrupt to take: 0x%x", kr);
 		return -1;
@@ -553,7 +863,11 @@ edu_attach(struct driver *d)
 		return -1;
 	if (edu_was_closed(d, early, came) != 0)
 		return -1;
-	return edu_reaches(d);
+	if (edu_reaches(d) != 0)
+		return -1;
+	/* Once is enough: the others below are here to take its place. */
+	return strcmp(EDU_NAME(EDU_MODULE), "edu_probe") == 0 ? edu_commands(d)
+							      : 0;
 }
 
 /* edu, vendor 1234h and device 11e8h, and nothing else (#964). */
@@ -566,14 +880,6 @@ CHORA_DRIVES(CHORA_DRIVES_PCI_ID(0x1234, 0x11e8));
  * no pool, which chora_test hands the HAL to update edu's driver with -- a
  * module of another name, for the same device.
  */
-#ifndef EDU_MODULE
-#define EDU_MODULE	edu_probe
-#endif
-#define EDU_NAME_(m)	#m
-#define EDU_NAME(m)	EDU_NAME_(m)
-#define EDU_OPS_(m)	m##_chora_ops
-#define EDU_OPS(m)	EDU_OPS_(m)
-
 const struct chora_module_ops EDU_OPS(EDU_MODULE) = {
 	.name	= EDU_NAME(EDU_MODULE),
 	.attach	= edu_attach,

@@ -1201,6 +1201,16 @@ alone_ok() {	# -smp log-of-the-harness full-log the-test's-words-on-one-processo
 	NOTE="NOT ASKED: one processor"
 }
 
+# #914: edu_probe's commands that are slept for: one whose interrupt was held
+# back, the device asked about it once and not in a loop; one that never ends,
+# over by the clock; and many at a time, each told of its own and in time.
+chora_commands() {	# log
+	local p='edu_probe@[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]: '
+	grep -aqE "${p}a command whose interrupt was held back: .* the device asked 1 time, and done with it \(#914\)" "$1" &&
+		grep -aqE "${p}a command that never ends: 0x31 after [0-9]+ ms by the clock, " "$1" &&
+		grep -aqE "${p}[0-9]+ threads gave [0-9]+ commands .*: 0 had another answer than their own, 0 were told " "$1"
+}
+
 # #978: edu_probe's DMA round trip, and the kind of address it went through,
 # echoed for the note.  Where the kernel says that it isolates DMA the
 # address is an IOVA, from 4 GiB up (IOMMU_IOVA_BASE), nine hex digits or
@@ -1659,6 +1669,7 @@ judge() {	# entry verdict log-of-the-harness full-log accelerator -smp
 	# #978: after a DMA round trip through it, at an address of the kind
 	# the boot's translation says; #417: and again within the 28 bits its
 	# reach is then declared as, and a buffer within 20 refused (chora_dma).
+	# #914: and edu_probe's commands that are slept for (chora_commands).
 	# #964: and --testdev, QEMU's pci-testdev, whose module crash_probe dies
 	# at its start every time: chora_test's [9] counts the HAL's starts of
 	# it up to its limit, and is in chora_test's count.  And no arm of
@@ -1676,6 +1687,7 @@ judge() {	# entry verdict log-of-the-harness full-log accelerator -smp
 		grep -aqE 'REFUSED to task 0x[0-9a-f]+ \(chora_probe@[^)]*\) .*claimed by task 0x[0-9a-f]+ \(chora_probe@' "$f" &&
 		grep -aqE 'edu_probe@[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]: took an interrupt, message slot [0-9]+, status 0x977' "$f" &&
 		grep -aqE 'edu_probe@[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]: edu_probe drives the device' "$f" &&
+		chora_commands "$f" &&
 		dma=$(chora_dma "$e" "$f") &&
 		out=$(grep -aoE 'chora_test: [0-9]+ of [0-9]+ arms passed' "$f" | tail -n 1) &&
 		mod=$(grep -aoE 'modload_test: [0-9]+ of [0-9]+ arms passed' "$f" | tail -n 1) &&
