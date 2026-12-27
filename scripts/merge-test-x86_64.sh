@@ -1218,7 +1218,7 @@ disks_answered() {	# log
 			grep -aqE "${p}8 threads gave the disk 512 commands, [0-9]+ at a time at the most, in [0-9]+ ms: 0x0, 0 words read back wrong, 0 waited out, " "$1" &&
 			grep -aqE "${p}a read whose interrupt was held back: 0x0 after [0-9]+ ms, of 300, the disk asked 1 time \(#914\)" "$1" &&
 			grep -aqE "${p}a read past the end of the disk: 0x5, .* and the one after it 0x0 \(#914\)" "$1" &&
-			grep -aqE "${p}3 reads of a disk that takes its time: 0x0 in [0-9]+ ms, " "$1" &&
+			grep -aqE "${p}[0-9]+ reads of a disk that takes its time: 0x0 in [0-9]+ ms, " "$1" &&
 			grep -aqE "${p}a read given 200 ms of a disk that takes a second: 0x31 after [0-9]+ ms by the clock, 1 slot lost, and the one after it 0x0 " "$1" || return 1
 	done
 	grep -aqE "${a}6 of 6 questions of its disks passed" "$1" &&

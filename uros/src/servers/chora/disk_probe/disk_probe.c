@@ -20,8 +20,10 @@
 #define MOST_PAGES	16		/* of a command here */
 #define COMMAND_MS	30000
 #define HELD_MS		300
-#define SLOW_READS	3
+#define SLOW_MS		1500		/* of a slow disk, to judge by, */
+#define SLOW_READS	20		/* and the reads to find them in */
 #define SHORT_MS	200		/* of the slow disk's second */
+#define SHORT_READS	8
 
 static long
 ms_since(const struct timespec *t0)
@@ -144,6 +146,8 @@ writes_and_reads(void *arg)
 		}
 	if (w->kr != KERN_OPERATION_TIMED_OUT)
 		driver_dma_free(d, &buf);
+	else
+		driver_dma_leave(d, &buf);
 	return NULL;
 }
 
@@ -230,8 +234,11 @@ probe_refused(const struct probed_disk *k, const uint64_t *page)
 }
 
 /*
- * The harness holds this disk to a command a second, so all but the first of
- * these last about one.  What is judged is what the thread did meanwhile.
+ * The harness holds this disk to a command a second, so a few of these last as many
+ * seconds, and what is judged is what the thread did meanwhile.  That it is slow is
+ * the harness's word and not the driver's: QEMU lets its limits go for a moment as
+ * another disk of its is reset, and the reads go on until there has been time
+ * enough to judge by.
  */
 int
 probe_slow(const struct probed_disk *k, const uint64_t *pages)
@@ -240,19 +247,25 @@ probe_slow(const struct probed_disk *k, const uint64_t *pages)
 	struct timespec			t0;
 	kern_return_t			kr = KERN_SUCCESS;
 	unsigned int			i, looks;
-	long				took, ran;
+	long				took = 0, ran;
 	int				ok;
 
 	ran = ran_us();
 	(void)getclock(TIMEOFDAY, &t0);
-	for (i = 0; i < SLOW_READS && kr == KERN_SUCCESS; i++)
+	for (i = 0; i < SLOW_READS && took < SLOW_MS && kr == KERN_SUCCESS; i++) {
 		kr = k->move(k->disk, i * 64, PROBE_PAGE / k->sector_bytes, pages,
 			     0, COMMAND_MS);
-	took = ms_since(&t0);
+		took = ms_since(&t0);
+	}
 	ran = ran_us() - ran;
 	looks = k->commands->count.looks - was.looks;
-	ok = kr == KERN_SUCCESS && took >= 1000 && looks <= SLOW_READS &&
-	     ran >= 0 && ran < took * 1000 / 20;
+	if (kr == KERN_SUCCESS && took < SLOW_MS) {
+		driver_log(k->d, "NOT ASKED -- %u reads of the slow disk took %ld "
+			   "ms, and none of them its second (#914)", i, took);
+		return 0;
+	}
+	ok = kr == KERN_SUCCESS && looks <= i && ran >= 0 &&
+	     ran < took * 1000 / 20;
 	driver_log(k->d, "%s%u reads of a disk that takes its time: 0x%x in %ld ms, "
 		   "of which this thread ran for %ld us, and the disk was asked %u "
 		   "times (#914)", ok ? "" : "WRONG -- ", i, kr, took, ran, looks);
@@ -264,14 +277,23 @@ probe_late(const struct probed_disk *k, const uint64_t *pages)
 {
 	uint32_t	was = k->commands->count.late;
 	struct timespec	t0;
-	kern_return_t	brief, next;
-	long		waited;
+	kern_return_t	brief = KERN_SUCCESS, next;
+	unsigned int	i;
+	long		waited = 0;
 	int		ok;
 
-	(void)getclock(TIMEOFDAY, &t0);
-	brief = k->move(k->disk, 640, PROBE_PAGE / k->sector_bytes, pages, 0,
-			SHORT_MS);
-	waited = ms_since(&t0);
+	/* Until one is not done in its time, as probe_slow() says. */
+	for (i = 0; i < SHORT_READS && brief == KERN_SUCCESS; i++) {
+		(void)getclock(TIMEOFDAY, &t0);
+		brief = k->move(k->disk, 640, PROBE_PAGE / k->sector_bytes, pages,
+				0, SHORT_MS);
+		waited = ms_since(&t0);
+	}
+	if (brief == KERN_SUCCESS) {
+		driver_log(k->d, "NOT ASKED -- %u reads of the slow disk were each "
+			   "done in %d ms (#914)", i, SHORT_MS);
+		return 0;
+	}
 	/* It ends all the same, and its interrupt finds nobody: then another. */
 	(void)thread_switch(MACH_PORT_NULL, SWITCH_OPTION_WAIT, 2000);
 	next = k->move(k->disk, 0, PROBE_PAGE / k->sector_bytes, pages + 1, 0,
