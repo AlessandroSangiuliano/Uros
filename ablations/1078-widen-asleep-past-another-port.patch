@@ -1,0 +1,84 @@
+Kind: widen
+Issue: #1078
+Holds open: the moment in which a thread is asleep in the hot path's slow receive on a port that is not the one of its receive before -- act_test, before its first arm, has a thread receive from one port, call a second that nobody receives from and sleep for good on a third, where harness-lifecycle-check.sh's walkreads walks the kernel once and a healthy boot has such a thread there or not as it comes; and walkreads prints what act_test says of it, as the boot's log is its own
+Premise: act_test: widen: a thread sleeps in a receive from port 0x[0-9a-f]+, after one from 0x[0-9a-f]+
+
+diff --git a/scripts/harness-lifecycle-check.sh b/scripts/harness-lifecycle-check.sh
+--- a/scripts/harness-lifecycle-check.sh
++++ b/scripts/harness-lifecycle-check.sh
+@@ -1868,6 +1868,7 @@ if wanted walkreads; then
+ 				say walkreads "a live kernel walked: $told threads told, and $lost lines short of a field, the first: $(grep -m1 -o 'unreadable: .*\|There is no member named.*' "$WR.walk.txt" | cut -c1-100) ($WR.walk.txt)" WRONG
+ 			fi
+ 		fi
++		grep -a '^act_test: widen: ' "$WR.log"	# the widen's premise
+ 		kill -s TERM "$RUN" 2>/dev/null
+ 		wait "$RUN" 2>/dev/null
+ 	fi
+diff --git a/uros/src/tests/act_test/act_test.c b/uros/src/tests/act_test/act_test.c
+--- a/uros/src/tests/act_test/act_test.c
++++ b/uros/src/tests/act_test/act_test.c
+@@ -15006,6 +15006,52 @@ arm_seventy_eight_nothing_is_emulated(void)
+ 	return 0;
+ }
+ 
++/*
++ * 1078-widen-asleep-past-another-port: a thread that sleeps for good in the hot
++ * path's slow receive, on one port, after a receive from another.  A healthy
++ * boot has one for moments only, and a walk of the kernel sees one moment.
++ */
++static mach_port_t		w78_port[3];	/* received, called, asleep */
++static volatile mach_port_t	w78_thread;
++
++static void *
++w78_sleeper(void *arg)
++{
++	struct roomy_msg	msg;
++	mach_port_t		self = mach_thread_self();
++
++	(void) arg;
++	(void) mach_msg(&msg.h, MACH_RCV_MSG | MACH_RCV_TIMEOUT, 0, sizeof msg,
++			w78_port[0], 1, MACH_PORT_NULL);
++	msg.h.msgh_bits = MACH_MSGH_BITS(MACH_MSG_TYPE_MAKE_SEND,
++					 MACH_MSG_TYPE_MAKE_SEND_ONCE);
++	msg.h.msgh_size = sizeof msg.h;
++	msg.h.msgh_remote_port = w78_port[1];
++	msg.h.msgh_local_port = w78_port[2];
++	msg.h.msgh_id = 1078;
++	w78_thread = self;
++	(void) mach_msg(&msg.h, MACH_SEND_MSG | MACH_RCV_MSG, sizeof msg.h,
++			sizeof msg, w78_port[2], MACH_MSG_TIMEOUT_NONE,
++			MACH_PORT_NULL);
++	return 0;
++}
++
++/* 1 once the thread is asleep there. */
++static int
++w78_asleep(void)
++{
++	pthread_t	sleeper;
++	int		i;
++
++	for (i = 0; i < 3; i++)
++		if (mach_port_allocate(mach_task_self(),
++				       MACH_PORT_RIGHT_RECEIVE,
++				       &w78_port[i]) != KERN_SUCCESS)
++			return 0;
++	return pthread_create(&sleeper, NULL, w78_sleeper, NULL) == 0 &&
++	    arm_thread_waiting(&w78_thread);
++}
++
+ int
+ main(int argc, char **argv)
+ {
+@@ -15024,6 +15070,11 @@ main(int argc, char **argv)
+ 		return 1;
+ 	}
+ 
++	r = w78_asleep();
++	printf("act_test: widen: a thread %s in a receive from port 0x%x, "
++	       "after one from 0x%x\n", r ? "sleeps" : "is NOT asleep",
++	       w78_port[2], w78_port[0]);
++
+ 	arm_one_passed = timed(1, arm_one_terminate_in_exception);
+ 	passed += arm_one_passed;
+ 	passed += timed(2, arm_two_abort_in_mach_msg);
