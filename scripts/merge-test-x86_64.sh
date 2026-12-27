@@ -201,6 +201,10 @@ LOST=0 UNSEEN=0 LOST_WHERE=""
 #             and bootfb's own line that the screen is its -- what "harness"
 #             would pass a bootfb that stayed without drawing -- and
 #             display_test's ten, the session bootfb serves (#970)
+#   disks     the harness's verdict, of entry 84's disks.conf, and ahci_probe's
+#             four questions by their lines (#914): a chora whose controller
+#             had no disk of the probe's says no WRONG, and "harness" would
+#             pass it
 #   fbpanic   entry 75's fbpanic.conf: the console handing the framebuffer to
 #             bootfb, then fbpanic's asking for the debugger and the panic it
 #             gets, in that order -- the panic that the way down draws on a
@@ -497,6 +501,9 @@ ENTRIES="
 83 dmastop --edu
 83 dmastop --edu_--iommu_intel
 83 dmastop --edu_--iommu_amd
+84 disks --probe-disks
+84 disks --probe-disks_--iommu_intel
+84 disks --probe-disks_--iommu_amd
 68 chora --testdev_--iommu_intel_--edu
 68 chora --testdev_--iommu_intel_--edu 1
 68 chora --testdev_--edu_--q35
@@ -1201,6 +1208,16 @@ alone_ok() {	# -smp log-of-the-harness full-log the-test's-words-on-one-processo
 	NOTE="NOT ASKED: one processor"
 }
 
+# #914: ahci_probe's four questions, each by the line of one that passed.
+disks_answered() {	# log
+	local p='ahci_probe@[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]: '
+	grep -aqE "${p}8 threads gave the disk 512 commands, [0-9]+ at a time at the most, in [0-9]+ ms: 0x0, 0 words read back wrong, 0 waited out, " "$1" &&
+		grep -aqE "${p}a read whose interrupt was held back: 0x0 after [0-9]+ ms, of 300, the disk asked 1 time \(#914\)" "$1" &&
+		grep -aqE "${p}a read past the end of the disk: 0x5, .* and the one after it 0x0 \(#914\)" "$1" &&
+		grep -aqE "${p}3 reads of a disk that takes its time: 0x0 in [0-9]+ ms, " "$1" &&
+		grep -aqE "${p}a read given 200 ms of a disk that takes a second: 0x31 after [0-9]+ ms by the clock, 1 slot lost, and the one after it 0x0 " "$1"
+}
+
 # #914: edu_probe's commands that are slept for: one whose interrupt was held
 # back, the device asked about it once and not in a loop; one that never ends,
 # over by the clock; and many at a time, each told of its own and in time.
@@ -1262,6 +1279,11 @@ judge() {	# entry verdict log-of-the-harness full-log accelerator -smp
 	# which a bootfb that found nothing to draw on does too, so the
 	# console's handing the framebuffer over and bootfb's own line are
 	# asked for as well.
+	# #914: chora's AHCI driver on two disks of its own.  Its commands are
+	# slept for: as many as eight threads give, one whose interrupt is held
+	# back, one that the disk refuses, and one of a disk that takes a second.
+	disks)	harness_ended "$h" && disks_answered "$f" &&
+		NOTE=$(grep -aoE "ahci_probe@[0-9a-f:.]+: 4 of 4 questions of its disks passed" "$f" | head -n 1) ;;
 	bootfb) harness_ended "$h" &&
 		grep -aq 'bootfb_test: 1 of 1 arms passed' "$f" &&
 		grep -aq 'display_test: 10 of 10 arms passed' "$f" &&
