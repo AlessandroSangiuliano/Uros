@@ -1497,11 +1497,15 @@ arm_ten_a_deadline_takes_back_what_the_claim_made(void)
  * with no claim left whose end would ever give it back.
  *
  * So a second thread registers the card's interrupt while this one revokes the
- * capability the claim rests on, and when both are done the slot it was last
- * given is given back once more, as in [19]: nobody's, or another task's by
- * now, is what the end of the claim leaves, and this task's own is what it
- * missed.  A message-signalled slot, in [22], is taken and given back over and
- * over until the claim is gone; the card's line, in [23], is taken once.
+ * capability the claim rests on, and when both are done what it was given is
+ * given back once more, as in [19]: nobody's, or another task's by now, is what
+ * the end of the claim leaves, and this task's own is what it missed.
+ *
+ * ⚠️ It asks once, for a message-signalled slot in [22] as for the card's line
+ * in [23].  A slot was taken and given back over and over until the claim was
+ * gone, and the machine has sixteen, each given once (#1183): they were gone
+ * first, so the arm asked nothing as the claim ended, and no other driver had
+ * one for as long as the machine was up.
  *
  * ⚠️ [23] only of a card with message-signalled interrupts.  One without is
  * qemu's 82540EM on the i440FX, whose line is the virtio-blk disk's too
@@ -1522,7 +1526,7 @@ arm_ten_a_deadline_takes_back_what_the_claim_made(void)
  * The second thread, waited for until it is inside its call, for a patience of
  * five seconds: its word that it is asking, its port, and then the kernel's
  * word that it is blocked, or gone, in two looks running -- or, of one that
- * asks over and over, a slot it was given.
+ * asks over and over, a first thing that it was given.
  *
  * 🔴 ITS WORD WAS NOT ENOUGH.  Beside the other tests, at one processor, it
  * lost the processor between saying so and making the call, for longer than the
@@ -1557,12 +1561,10 @@ struct late_irq {
 	unsigned int	line;		/* zero for a message-signalled slot */
 	mach_port_t	port;
 	volatile mach_port_t thread;	/* itself, once it is asking */
-	volatile int	stop;		/* the revocation failed: give up */
-	kern_return_t	kr;		/* the answer that ended the asking */
-	int		left;		/* one was given, and not given back */
+	kern_return_t	kr;		/* the answer */
+	int		left;		/* it was given one */
 	int		stood;		/* refused, and the claim still there */
 	natural_t	slot;		/* which */
-	volatile unsigned int given;
 };
 
 static void *
@@ -1576,31 +1578,16 @@ late_irq_thread(void *arg)
 	if (l->line != 0) {
 		l->kr = device_intr_register(master_device, l->line, l->port,
 					     MACH_MSG_TYPE_MAKE_SEND);
-		l->slot = l->line;
-		l->left = l->kr == KERN_SUCCESS;
-		l->stood = l->kr == KERN_NO_ACCESS
-			   && device_pci_config_read(master_device, bus, dev,
-						     fn, 0x00, &cfg)
-			      == KERN_SUCCESS;
-		return NULL;
-	}
-	while (!l->stop) {
+		slot = l->line;
+	} else
 		l->kr = device_msi_register(master_device, bus, dev, fn, 0,
 					    l->port, MACH_MSG_TYPE_MAKE_SEND,
 					    &slot);
-		if (l->kr != KERN_SUCCESS)
-			break;
-		l->given++;
-		/* The claim gone since, or the slot: left to be asked about. */
-		if (device_pci_config_read(master_device, bus, dev, fn, 0x00,
-					   &cfg) != KERN_SUCCESS
-		    || device_intr_unregister(master_device, slot)
-		       != KERN_SUCCESS) {
-			l->slot = slot;
-			l->left = 1;
-			break;
-		}
-	}
+	l->slot = slot;
+	l->left = l->kr == KERN_SUCCESS;
+	l->stood = l->kr == KERN_NO_ACCESS
+		   && device_pci_config_read(master_device, bus, dev, fn, 0x00,
+					     &cfg) == KERN_SUCCESS;
 	return NULL;
 }
 
@@ -1636,10 +1623,8 @@ late_irq_arm(int n, unsigned int line)
 			(void) cap_revoke(tok.cap_id);
 		return 0;
 	}
-	late_goes_in(&l.thread, &l.given);
+	late_goes_in(&l.thread, NULL);
 	k_rev = cap_revoke(tok.cap_id);
-	if (k_rev != KERN_SUCCESS)
-		l.stop = 1;
 	(void) pthread_join(th, NULL);
 	if (l.thread != MACH_PORT_NULL)
 		(void) mach_port_deallocate(mach_task_self(), l.thread);
@@ -1652,7 +1637,7 @@ late_irq_arm(int n, unsigned int line)
 		       "capability answered %d (#610)\n", n, (int)k_rev);
 		return 0;
 	}
-	if (!l.left && l.given == 0 && l.kr != KERN_NO_ACCESS) {
+	if (!l.left && l.kr != KERN_NO_ACCESS) {
 		printf("irq_claim_test: [%d] NOT ASKED — the card's %s was refused "
 		       "with %d before its claim ended (#610)\n", n, kind,
 		       (int)l.kr);
@@ -1952,36 +1937,36 @@ arm_thirteen_registers_for_a_task_that_ends(void)
 
 /*
  * And the program ends as two of its threads ask (#1210): one for the card's
- * message-signalled interrupt and one for a buffer for it, each given back and
- * asked for again.  The end takes back what they have, and nothing is given
- * after it has looked: a slot would have been the card's for good, and a buffer
- * this task's, and both kept the task.  A development kernel says so of either,
- * as the next task ends -- and of a buffer that the end took and the call that
- * had asked for it freed again.
+ * message-signalled interrupt, once ([22]), and one for a buffer for it, given
+ * back and asked for again.  The end takes back what they have, and nothing is
+ * given after it has looked: a slot would have been the card's for good, and a
+ * buffer this task's, and both kept the task.  A development kernel says so of
+ * either, as the next task ends -- and of a buffer that the end took and the
+ * call that had asked for it freed again.
  */
-static struct late_irq	last_irq;	/* they outlive main() */
-static struct late_irq	last_buffer;
+static struct late_irq		last_irq;	/* they outlive main() */
+static volatile mach_port_t	last_buffer;	/* the thread, once it asks */
+static volatile unsigned int	last_buffers;	/* that it was given */
 
 static void *
 last_buffer_thread(void *arg)
 {
-	struct late_irq	*l = arg;
 	vm_address_t	kva, dma;
 	uint64_t	id;
 
-	l->thread = mach_thread_self();
+	(void) arg;
+	last_buffer = mach_thread_self();
 	for (;;) {
 		kva = dma = 0;
 		id = 0;
-		l->kr = device_dma_alloc(master_device, nic_bdf, IQ_PAGE, &kva,
-					 &dma, &id);
-		if (l->kr != KERN_SUCCESS) {
+		if (device_dma_alloc(master_device, nic_bdf, IQ_PAGE, &kva,
+				     &dma, &id) != KERN_SUCCESS) {
 			/* A table full of the others', as in [13]. */
 			(void) thread_switch(MACH_PORT_NULL, SWITCH_OPTION_WAIT,
 					     1);
 			continue;
 		}
-		l->given++;
+		last_buffers++;
 		(void) device_dma_free(master_device, nic_bdf, kva, IQ_PAGE);
 	}
 	return NULL;
@@ -2001,14 +1986,13 @@ end_as_it_asks(void)
 	    || mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE,
 				  &last_irq.port) != KERN_SUCCESS
 	    || pthread_create(&th, NULL, late_irq_thread, &last_irq) != 0
-	    || pthread_create(&th, NULL, last_buffer_thread, &last_buffer)
-	       != 0) {
+	    || pthread_create(&th, NULL, last_buffer_thread, NULL) != 0) {
 		printf("irq_claim_test: WRONG — no claim on the card to end "
 		       "with, or no thread to ask as this ends (#1210)\n");
 		return;
 	}
-	late_goes_in(&last_irq.thread, &last_irq.given);
-	late_goes_in(&last_buffer.thread, &last_buffer.given);
+	late_goes_in(&last_irq.thread, NULL);
+	late_goes_in(&last_buffer, &last_buffers);
 }
 
 int
