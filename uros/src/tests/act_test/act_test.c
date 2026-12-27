@@ -1909,32 +1909,43 @@ arm_nine_thread_count(mach_port_t pset, int *count)
 	return kr;
 }
 
+/* The default processor set's control port, which its counts are asked of. */
+static kern_return_t
+default_pset(mach_port_t *psetp)
+{
+	mach_port_t	me = mach_task_self();
+	mach_port_t	ports[5] = { 0, 0, 0, 0, 0 };	/* the first the host's */
+	mach_port_t	name = MACH_PORT_NULL;
+	kern_return_t	kr;
+	unsigned	i;
+
+	kr = bootstrap_ports(bootstrap_port, &ports[0], &ports[1], &ports[2],
+			     &ports[3], &ports[4]);
+	if (kr != KERN_SUCCESS)
+		return kr;
+	kr = processor_set_default(ports[0], &name);
+	if (kr == KERN_SUCCESS) {
+		kr = host_processor_set_priv(ports[0], name, psetp);
+		(void) mach_port_deallocate(me, name);
+	}
+	for (i = 0; i < 5; i++)
+		if (ports[i] != MACH_PORT_NULL)
+			(void) mach_port_deallocate(me, ports[i]);
+	return kr;
+}
+
 static int
 arm_nine_refused_create_running(void)
 {
 	mach_port_t	me = mach_task_self();
-	mach_port_t	host = MACH_PORT_NULL, host_priv = MACH_PORT_NULL;
-	mach_port_t	device = MACH_PORT_NULL, lw = MACH_PORT_NULL;
-	mach_port_t	lp = MACH_PORT_NULL, sec = MACH_PORT_NULL;
-	mach_port_t	name = MACH_PORT_NULL, pset = MACH_PORT_NULL;
-	mach_port_t	child = MACH_PORT_NULL;
+	mach_port_t	pset = MACH_PORT_NULL, child = MACH_PORT_NULL;
 	natural_t	st[4] = { 0, 0, 0, 0 };
 	int		before = 0, after = 0, refused = 0, waited = 0, i;
 	int		passed = 0;
 	struct act_window w;
 	kern_return_t	kr;
 
-	kr = bootstrap_ports(bootstrap_port, &host_priv, &device, &lw, &lp,
-			     &sec);
-	if (kr != KERN_SUCCESS) {
-		printf("act_test: [9] no privileged host port from bootstrap "
-		       "(%d) — WRONG\n", kr);
-		return 0;
-	}
-	host = mach_host_self();
-	kr = processor_set_default(host, &name);
-	if (kr == KERN_SUCCESS)
-		kr = host_processor_set_priv(host_priv, name, &pset);
+	kr = default_pset(&pset);
 	if (kr == KERN_SUCCESS)
 		kr = task_create(me, NULL, 0, FALSE, &child);
 	if (kr == KERN_SUCCESS)
@@ -2002,20 +2013,6 @@ arm_nine_refused_create_running(void)
 	}
 	if (pset != MACH_PORT_NULL)
 		(void) mach_port_deallocate(me, pset);
-	if (name != MACH_PORT_NULL)
-		(void) mach_port_deallocate(me, name);
-	if (host != MACH_PORT_NULL)
-		(void) mach_port_deallocate(me, host);
-	if (host_priv != MACH_PORT_NULL)
-		(void) mach_port_deallocate(me, host_priv);
-	if (device != MACH_PORT_NULL)
-		(void) mach_port_deallocate(me, device);
-	if (lw != MACH_PORT_NULL)
-		(void) mach_port_deallocate(me, lw);
-	if (lp != MACH_PORT_NULL)
-		(void) mach_port_deallocate(me, lp);
-	if (sec != MACH_PORT_NULL)
-		(void) mach_port_deallocate(me, sec);
 	return passed;
 }
 
@@ -13493,6 +13490,413 @@ arm_seventy_one_stops_itself(void)
 	return ok;
 }
 
+/*
+ * ── Arm seventy-two: a task that nobody has started ends with the task that
+ *    made it (#1205) ──
+ *
+ * A fork, a spawn and an exec make the new task first and let its thread go
+ * last.  A maker that ended in between left it there for good: no thread of it
+ * would ever run, and nobody else answered for it.  Once a thread of it has
+ * been let go a task is on its own, whatever becomes of that thread.
+ *
+ * The maker is a child with this program's memory and a page shared with it,
+ * and it calls traps only, as [14]'s threads do.  It makes a task of each kind
+ * and tells their names, and this program puts each in its state, by a right
+ * of its own.  Then the maker ends, by this program's hand or by itself, and
+ * when its port says so the first three must be gone; the threads of the other
+ * two run when they are let.
+ */
+#define	A72_EMPTY	0	/* it has no thread */
+#define	A72_HELD	1	/* a thread that nobody has let go */
+#define	A72_ENDED	2	/* the same, ended from here before its maker */
+#define	A72_RAN		3	/* a thread that has run, and is suspended */
+#define	A72_STOPPED	4	/* a thread let go in a task that is suspended:
+				   it has run nothing yet */
+#define	A72_KINDS	5
+#define	A72_STAYS(k)	((k) >= A72_RAN)
+#define	A72_STACK	(4 * 4096)
+#define	A72_BACK_MS	10000	/* the most a wait here may take */
+
+/*
+ * And makers that do nothing else are ended as they make tasks, the first after
+ * one of them and each next one after one more.  The processor set's tasks are
+ * counted before and after.  Of A72_MAKERS of them each would leave one at
+ * least, and the rest of the system makes and ends tasks too, so a few are
+ * allowed for, as [53] does.
+ */
+#define	A72_MAKERS	24
+#define	A72_MOST	100	/* a maker makes no more than these */
+#define	A72_POLLS	10000	/* looks at one, before the first nap */
+#define	A72_SLACK	4
+
+static struct a72_page {
+	volatile int		most;		/* tasks to make, */
+	volatile int		made;		/* made so far, */
+	volatile kern_return_t	kr;		/* what a refused one answered, */
+	volatile mach_port_t	name[A72_KINDS]; /* the maker's names for them */
+	volatile int		end;		/* the maker is to end itself */
+	volatile unsigned	turns[A72_KINDS]; /* what a kind's thread ran */
+}	*a72;			/* the page all of them share */
+
+static const char *const	a72_kind[A72_KINDS] = {
+	"one with no thread", "one whose thread nobody had let go",
+	"one ended before its maker", "one whose thread had run and was "
+	"suspended", "one that was suspended as its thread was let go"
+};
+
+/* The maker's thread. */
+static void
+a72_maker(mach_port_t unused)
+{
+	mach_port_t	me = (mach_task_self)();
+	mach_port_t	task;
+	kern_return_t	kr;
+	int		i;
+
+	(void) unused;
+	for (i = 0; i < a72->most; i++) {
+		kr = syscall_task_create(me, 0, 0, a72->most == A72_KINDS,
+					 &task);
+		if (kr != KERN_SUCCESS) {
+			a72->kr = kr;
+			break;
+		}
+		if (i < A72_KINDS)
+			a72->name[i] = task;
+		a72->made = i + 1;
+	}
+	for (;;) {
+		if (a72->end)
+			(void) syscall_task_terminate(me);
+		(void) thread_switch(MACH_PORT_NULL, SWITCH_OPTION_WAIT, 1);
+	}
+}
+
+/* The thread of a task that the maker made, once it is let go. */
+static void
+a72_turner(mach_port_t kind)
+{
+	for (;;) {
+		a72->turns[kind]++;
+		(void) thread_switch(MACH_PORT_NULL, SWITCH_OPTION_WAIT, 1);
+	}
+}
+
+/* A thread of `task' set to begin at a72_turner(), and not let go. */
+static kern_return_t
+a72_thread(mach_port_t task, int kind, mach_port_t *thp)
+{
+	struct x86_64_thread_state	state;
+	mach_msg_type_number_t		count = x86_64_THREAD_STATE_COUNT;
+	vm_address_t			stack = 0;
+	kern_return_t			kr;
+
+	kr = vm_allocate(task, &stack, A72_STACK, TRUE);
+	if (kr == KERN_SUCCESS)
+		kr = thread_create(task, thp);
+	if (kr == KERN_SUCCESS)
+		kr = thread_get_state(*thp, x86_64_THREAD_STATE,
+				      (thread_state_t) &state, &count);
+	if (kr != KERN_SUCCESS)
+		return kr;
+	state.rip = (uint64_t) (uintptr_t) a72_turner;
+	state.rsp = (uint64_t) (stack + A72_STACK - 8);
+	state.rdi = (uint64_t) kind;
+	return thread_set_state(*thp, x86_64_THREAD_STATE,
+				(thread_state_t) &state, count);
+}
+
+/* Has `kind's thread run since it had run `turns'?  In A72_BACK_MS at most. */
+static int
+a72_runs(int kind, unsigned turns)
+{
+	struct act_window	w;
+
+	act_window_start(&w, 1);
+	while (a72->turns[kind] == turns) {
+		if (act_window_spent(&w, A72_BACK_MS))
+			return 0;
+		(void) act_window_nap(&w);
+	}
+	return 1;
+}
+
+static int
+a72_gone(mach_port_t port)
+{
+	mach_port_type_t	type = 0;
+
+	return mach_port_type(mach_task_self(), port, &type) == KERN_SUCCESS
+	       && (type & MACH_PORT_TYPE_DEAD_NAME) != 0;
+}
+
+/* A child that makes `most' tasks. */
+static kern_return_t
+a72_start(int most, mach_port_t *childp)
+{
+	kern_return_t	kr;
+
+	memset((void *) a72, 0, sizeof *a72);
+	a72->most = most;
+	*childp = MACH_PORT_NULL;
+	kr = task_create(mach_task_self(), NULL, 0, TRUE, childp);
+	if (kr == KERN_SUCCESS)
+		kr = arm_fifty_seven_start(*childp, a72_maker, MACH_PORT_NULL);
+	return kr;
+}
+
+/* Waits for the maker to have made `made', and is back as it makes the next. */
+static int
+a72_has_made(int made)
+{
+	struct act_window	w;
+	int			polls;
+
+	act_window_start(&w, 1);
+	for (polls = 0; a72->made < made; polls++) {
+		if (a72->kr != KERN_SUCCESS || act_window_spent(&w, A72_BACK_MS))
+			return 0;
+		if (polls < A72_POLLS)
+			(void) thread_switch(MACH_PORT_NULL,
+					     SWITCH_OPTION_NONE, 0);
+		else
+			(void) act_window_nap(&w);
+	}
+	return 1;
+}
+
+/* Each task in the state of its kind; `ran' is what A72_RAN's thread had run. */
+static kern_return_t
+a72_set_up(mach_port_t *task, mach_port_t *th, unsigned *ran)
+{
+	kern_return_t	kr = KERN_SUCCESS;
+	int		k;
+
+	for (k = A72_HELD; k < A72_KINDS && kr == KERN_SUCCESS; k++)
+		kr = a72_thread(task[k], k, &th[k]);
+	if (kr == KERN_SUCCESS)
+		kr = task_terminate(task[A72_ENDED]);
+	if (kr == KERN_SUCCESS)
+		kr = task_suspend(task[A72_STOPPED]);
+	if (kr == KERN_SUCCESS)
+		kr = thread_resume(th[A72_STOPPED]);
+	if (kr == KERN_SUCCESS)
+		kr = thread_resume(th[A72_RAN]);
+	if (kr == KERN_SUCCESS && !a72_runs(A72_RAN, 0))
+		kr = KERN_OPERATION_TIMED_OUT;
+	if (kr == KERN_SUCCESS)
+		kr = thread_suspend(th[A72_RAN]);
+	*ran = a72->turns[A72_RAN];
+	return kr;
+}
+
+/* One maker and a task of each kind; 1 when what stays is what should. */
+static int
+a72_kinds(int by_itself)
+{
+	mach_port_t		me = mach_task_self();
+	mach_port_t		maker, task[A72_KINDS], th[A72_KINDS];
+	mach_msg_type_name_t	type;
+	const char		*how = by_itself ? "ended itself" : "was ended";
+	struct act_window	w;
+	kern_return_t		kr;
+	unsigned		ran = 0;
+	int			k, there, ok = 1;
+
+	memset(task, 0, sizeof task);
+	memset(th, 0, sizeof th);
+	kr = a72_start(A72_KINDS, &maker);
+	if (kr == KERN_SUCCESS && !a72_has_made(A72_KINDS))
+		kr = a72->kr != KERN_SUCCESS ? a72->kr
+					     : KERN_OPERATION_TIMED_OUT;
+	for (k = 0; k < A72_KINDS && kr == KERN_SUCCESS; k++)
+		kr = mach_port_extract_right(maker, a72->name[k],
+					     MACH_MSG_TYPE_COPY_SEND, &task[k],
+					     &type);
+	if (kr == KERN_SUCCESS)
+		kr = a72_set_up(task, th, &ran);
+	if (kr != KERN_SUCCESS) {
+		printf("act_test: [72] a child that makes %d tasks, and the "
+		       "threads of these, could not be made ready (0x%x) — "
+		       "WRONG\n", A72_KINDS, kr);
+		ok = 0;
+	}
+
+	if (ok && by_itself) {
+		a72->end = 1;
+		act_window_start(&w, 1);
+		while (!a72_gone(maker) && !act_window_spent(&w, A72_BACK_MS))
+			(void) act_window_nap(&w);
+	} else if (maker != MACH_PORT_NULL)
+		(void) task_terminate(maker);
+	if (ok && !a72_gone(maker)) {
+		printf("act_test: [72] the maker %s, and its port is no dead "
+		       "name — WRONG\n", how);
+		ok = 0;
+	}
+	for (k = 0; ok && k < A72_KINDS; k++) {
+		there = !a72_gone(task[k]);
+		if (there == A72_STAYS(k))
+			continue;
+		printf("act_test: [72] the maker %s, and of the tasks it had "
+		       "made %s %s — WRONG (#1205)\n", how, a72_kind[k],
+		       there ? "is still there" : "went with it");
+		ok = 0;
+	}
+	if (ok && (thread_resume(th[A72_RAN]) != KERN_SUCCESS ||
+		   task_resume(task[A72_STOPPED]) != KERN_SUCCESS ||
+		   !a72_runs(A72_RAN, ran) || !a72_runs(A72_STOPPED, 0))) {
+		printf("act_test: [72] the maker %s, and a task of its that "
+		       "stayed does not run: %u turns of its thread and %u, "
+		       "%u before — WRONG (#1205)\n", how, a72->turns[A72_RAN],
+		       a72->turns[A72_STOPPED], ran);
+		ok = 0;
+	}
+
+	for (k = 0; k < A72_KINDS; k++) {
+		if (task[k] != MACH_PORT_NULL) {
+			if (!a72_gone(task[k]))
+				(void) task_terminate(task[k]);
+			(void) mach_port_deallocate(me, task[k]);
+		}
+		if (th[k] != MACH_PORT_NULL)
+			(void) mach_port_deallocate(me, th[k]);
+	}
+	if (maker != MACH_PORT_NULL)
+		(void) mach_port_deallocate(me, maker);
+	return ok;
+}
+
+/* The tasks of the default processor set, or 0: there is one at least. */
+static int
+a72_tasks(mach_port_t pset)
+{
+	struct processor_set_load_info	li;
+	mach_msg_type_number_t		n = PROCESSOR_SET_LOAD_INFO_COUNT;
+
+	if (processor_set_statistics(pset, PROCESSOR_SET_LOAD_INFO,
+				     (processor_set_info_t) &li, &n)
+	    != KERN_SUCCESS)
+		return 0;
+	return li.task_count;
+}
+
+/*
+ * The tasks there are, once they are no more than there were, or after
+ * A72_BACK_MS: each has its memory to give back, and the reaper its threads.
+ */
+static int
+a72_tasks_then(mach_port_t pset, int before)
+{
+	struct act_window	w;
+	int			now;
+
+	act_window_start(&w, 1);
+	while ((now = a72_tasks(pset)) > before + A72_SLACK
+	       && !act_window_spent(&w, A72_BACK_MS))
+		(void) act_window_nap(&w);
+	return now;
+}
+
+/* The makers that are ended as they make tasks, `*tasks' of them in all. */
+static kern_return_t
+a72_ended_at_it(int *tasks)
+{
+	mach_port_t	me = mach_task_self();
+	mach_port_t	maker;
+	kern_return_t	kr = KERN_SUCCESS;
+	int		i;
+
+	for (i = 0; i < A72_MAKERS && kr == KERN_SUCCESS; i++) {
+		kr = a72_start(A72_MOST, &maker);
+		if (kr == KERN_SUCCESS && !a72_has_made(i + 1))
+			kr = a72->kr != KERN_SUCCESS ? a72->kr
+						     : KERN_OPERATION_TIMED_OUT;
+		if (maker != MACH_PORT_NULL) {
+			(void) task_terminate(maker);
+			(void) mach_port_deallocate(me, maker);
+		}
+		*tasks += a72->made;
+	}
+	return kr;
+}
+
+/* As many tasks of this program's, which goes on, ended as nobody had started
+ * them: it is not to keep them until its own end. */
+static kern_return_t
+a72_ends_its_own(void)
+{
+	mach_port_t	me = mach_task_self();
+	mach_port_t	task;
+	kern_return_t	kr = KERN_SUCCESS;
+	int		i;
+
+	for (i = 0; i < A72_MAKERS && kr == KERN_SUCCESS; i++) {
+		kr = task_create(me, NULL, 0, FALSE, &task);
+		if (kr != KERN_SUCCESS)
+			break;
+		kr = task_terminate(task);
+		(void) mach_port_deallocate(me, task);
+	}
+	return kr;
+}
+
+static int
+arm_seventy_two_ends_with_its_maker(void)
+{
+	mach_port_t	me = mach_task_self();
+	mach_port_t	pset = MACH_PORT_NULL;
+	vm_address_t	page = 0;
+	kern_return_t	kr;
+	int		before = 0, after = 0, kept = 0, tasks = 0, ok;
+
+	kr = vm_allocate(me, &page, vm_page_size, TRUE);
+	if (kr == KERN_SUCCESS)
+		kr = vm_inherit(me, page, vm_page_size, VM_INHERIT_SHARE);
+	if (kr == KERN_SUCCESS)
+		kr = default_pset(&pset);
+	if (kr != KERN_SUCCESS) {
+		printf("act_test: [72] no page to share with a child, or no "
+		       "processor set to count tasks in (0x%x) — WRONG\n", kr);
+		return 0;
+	}
+	a72 = (struct a72_page *) page;
+
+	ok = a72_kinds(0) & a72_kinds(1);
+	before = a72_tasks(pset);
+	kr = a72_ended_at_it(&tasks);
+	after = a72_tasks_then(pset, before);
+	if (kr == KERN_SUCCESS)
+		kr = a72_ends_its_own();
+	kept = a72_tasks_then(pset, after > before ? after : before);
+	if (kr != KERN_SUCCESS || before == 0 || after == 0 || kept == 0) {
+		printf("act_test: [72] the tasks to end could not be made "
+		       "(0x%x), or counted: %d, %d and %d — WRONG\n", kr,
+		       before, after, kept);
+		ok = 0;
+	} else if (after > before + A72_SLACK) {
+		printf("act_test: [72] %d tasks were ended as they made "
+		       "others, %d in all, and there are %d tasks where there "
+		       "were %d — WRONG (#1205)\n", A72_MAKERS, tasks, after,
+		       before);
+		ok = 0;
+	} else if (kept > after + A72_SLACK) {
+		printf("act_test: [72] this program made and ended %d tasks "
+		       "that nobody had started, and there are %d where there "
+		       "were %d — WRONG (#1205)\n", A72_MAKERS, kept, after);
+		ok = 0;
+	}
+	(void) mach_port_deallocate(me, pset);
+	(void) vm_deallocate(me, page, vm_page_size);
+	a72 = NULL;
+	if (ok)
+		printf("act_test: [72] what nobody had started of a task's ends "
+		       "with it, by another's hand and by its own, and what "
+		       "had a thread let go stays and runs; %d makers left "
+		       "none of %d (#1205)\n", A72_MAKERS, tasks);
+	return ok;
+}
+
 int
 main(int argc, char **argv)
 {
@@ -13691,6 +14095,8 @@ main(int argc, char **argv)
 	passed += timed(69, arm_sixty_nine_a_notice_refused);
 	arms++;		/* arm seventy, #1199 */
 	passed += timed(70, arm_seventy_a_pagers_call_fails);
+	arms++;		/* arm seventy-two, #1205 */
+	passed += timed(72, arm_seventy_two_ends_with_its_maker);
 
 	/*
 	 * Before arm six, and after everything above has printed: on a healthy
