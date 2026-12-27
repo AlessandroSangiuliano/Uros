@@ -16,7 +16,7 @@ One row per micro-optimization of a hot path: what it took out, where it is, and
 
 | Change | Commit | Issue | Takes out | Saved per round trip | Status |
 | --- | --- | --- | --- | --- | --- |
-| A thread that blocks with a continuation is switched as i386's `Switch_context` does it: nothing saved for it, and its restart reached by a jump | `16fe677b` | #777 | The registers saved for a thread whose frames are abandoned, the frame written for it to resume through, and a `ret` into that frame that the processor had seen no call for | **inter: 30-47 ns (85-131 cycles) at every size of the sweep, median 36 ns (100 cycles); intra: 17-42 ns; comb: none (it does not block)** | On the branch |
+| A thread that blocks with a continuation is switched as i386's `Switch_context` does it: nothing saved for it, and its restart reached by a jump | `16fe677b` | #777 | The registers saved for a thread whose frames are abandoned, the frame written for it to resume through, and a `ret` into that frame that the processor had seen no call for | **inter: 30-47 ns (85-131 cycles) at every size of the sweep, median 36 ns (100 cycles); intra: 17-42 ns; comb: none (it does not block)** | Merged on 6 November (`4e8560c5`), and gone with the continuations it was for (#1078) |
 | A thread resumed in its continuation starts with `sti`, and `clac` where SMAP is on, instead of `popfq` | `3528f7b6` | #777 | `popfq` at the fresh start | None measurable: +2 to +12 ns on the sweep, median +5 | Taken out: `popfq` again |
 | A thread resumed from frames it saved gets its interrupt flag back by `sti` or `cli`, and `clac`, instead of `popfq` | `e8046d11` | #777 | `popfq` on every resume of saved frames, which includes the mach_msg hot path's direct switch | None measurable: comb -15 to +8 ns on four samples, sweep +3 to +11 ns | Taken out: `popfq` again |
 | The per-thread port cache of mach_msg's hot path is gone: what it skipped, the space's lock, the lock-free resolve has skipped since #331 | `8f20cd51` | #868 | Four entries a thread, their lookup and two fills | Nothing measurable, by taking it out: +0.7 ns on `comb`'s null row, at most +8 ns on any row, none significant | Removed |
@@ -28,6 +28,27 @@ These rows were read from `inter` and its sweep, and until #777 those rows recei
 ### What the first row recovered
 
 The continuations of #771 cost inter 50 ns at f6bd4a24. The switch was 31 of them: 40-47 TSC cycles more for every receive that blocks. The rest is the way out through the frame of a call that slept, which this ledger leaves as it is. The first row recovers more than the switch's share, because it also drops the registers that were saved for a thread blocking with a continuation, which every such switch paid before #771 as well.
+
+### What became of the first row
+
+Since #1078 no thread sleeps on a continuation: a receive that waits keeps its frames and wakes up in them, as before #771, and the switch that saved nothing has nobody to use it. Measured on OMEGA (i9-13900K, on its fast cores), release kernels under KVM, `ipc_bench` alone on the machine, eight boots an arm, the arms alternated and the kernel of before booted twice as often.
+
+| ns, median of the boots | Before | Since #1078 | Difference |
+| --- | --- | --- | --- |
+| `intra`, null RPC | 1145 | 1094 | -52 |
+| `intra`, 128 B | 1152 | 1101 | -52 |
+| `intra`, 1024 B | 1178 | 1125 | -54 |
+| `intra`, 4096 B | 1207 | 1155 | -53 |
+| `inter`, null RPC | 1212 | 1176 | -36 |
+| `inter`, 128 B | 1219 | 1178 | -41 |
+| `inter`, 1024 B | 1248 | 1208 | -39 |
+| `inter`, 4096 B | 1280 | 1230 | -50 |
+| `comb`, null RPC | 630 | 628 | -2 |
+| a null system call | 35 | 35 | 0 |
+
+That is at one processor. At four `intra` takes 51 to 55 ns less and `inter` 31 to 46. Over the suite's 20 tests the median difference is -3.2% at one processor and -3.0% at four, where the kernel of before, booted again among the others, is 0.0% and 0.1% from itself. Of what the continuations had cost, the section above left the way out through the frame of a call that slept; that is gone with them, as such a call returns by SYSRET. `comb`, whose receives do not block, takes what it took.
+
+The entry of a system call goes on storing the six callee-saved registers in its frame, as it has since #771: the way back does not need them any more, but whoever stops a thread that is asleep in a call reads them there. A fourth arm was the same kernel without those six stores: `intra` takes 2 ns less and `inter` 8 to 12 less at one processor, and at four there is nothing that chance does not make.
 
 ### The port cache
 
