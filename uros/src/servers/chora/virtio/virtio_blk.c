@@ -83,10 +83,11 @@ blk_over(void *arg, uint64_t given, uint64_t *failed)
 {
 	struct virtio_blk	*b = arg;
 	uint64_t		over = 0;
-	uint32_t		head;
+	uint32_t		head, wrote;
 	unsigned int		s;
 
-	while (virtio_queue_done(&b->q, &head)) {
+	/* How much it wrote is not asked: the status says whether it did. */
+	while (virtio_queue_done(&b->q, &head, &wrote)) {
 		s = b->indirect ? head : head / CHAIN;
 		if (s >= DRIVER_COMMANDS_MAX || !(given & ((uint64_t)1 << s)))
 			continue;
@@ -224,9 +225,8 @@ identify(struct virtio_blk *b)
 static int
 bring_up(struct virtio_blk *b)
 {
-	struct driver			*d = b->v.d;
-	struct driver_dma_faults	now;
-	unsigned int			most, size, slots;
+	struct driver	*d = b->v.d;
+	unsigned int	most, size, slots;
 
 	most = virtio_queue_most(&b->v, 0);
 	b->indirect = (b->v.features & VIRTIO_F_INDIRECT_DESC) != 0;
@@ -258,15 +258,6 @@ bring_up(struct virtio_blk *b)
 	if (driver_dma_alloc(d, b->slots_at + (slots + 1) * sizeof(struct slot),
 			     &b->memory) != KERN_SUCCESS) {
 		driver_log(d, "no memory for %u requests", slots);
-		return 0;
-	}
-	/* "If VIRTIO_F_ACCESS_PLATFORM is not offered the driver MUST pass physical
-	 * addresses" (§6.1), and where an engine isolates the device those that
-	 * libdriver has are not. */
-	if (!(b->v.features & VIRTIO_F_ACCESS_PLATFORM) &&
-	    (driver_dma_faults(d, &now) != KERN_SUCCESS || now.confined)) {
-		driver_log(d, "it goes round the IOMMU, by physical addresses, and "
-			   "this machine gives it others: not driven");
 		return 0;
 	}
 	if (driver_commands_init(&b->commands, d, &blk_commands, b, slots)

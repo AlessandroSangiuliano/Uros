@@ -545,6 +545,17 @@ driver_dma_reach(struct driver *d, uint64_t reach)
 }
 
 kern_return_t
+driver_dma_physical(struct driver *d)
+{
+	kern_return_t	kr = device_dma_identity(d->master_device, d->bdf);
+
+	if (kr != KERN_SUCCESS)
+		driver_log(d, "the device takes physical addresses, and the kernel "
+			   "gives it others: 0x%x", kr);
+	return kr;
+}
+
+kern_return_t
 driver_dma_alloc(struct driver *d, vm_size_t size, struct driver_dma *out)
 {
 	vm_address_t	kva = 0, uva = 0, dma = 0;
