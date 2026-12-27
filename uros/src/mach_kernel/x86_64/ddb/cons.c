@@ -1226,8 +1226,8 @@ unsigned int cons_port_release(void)
 	 * since the first one a moment ago, and the bounded wait for the
 	 * transmitter -- not the whole ring.  Lock order: this is a spin lock,
 	 * the table mutex is not held (device_master.c calls this hook after
-	 * unlocking), and the ring locks nest inside it as they do under every
-	 * printf().
+	 * unlocking, with the mutex that keeps the hand-overs in order, #1213),
+	 * and the ring locks nest inside it as they do under every printf().
 	 */
 	simple_lock(&printf_lock);
 	cons_flush();
