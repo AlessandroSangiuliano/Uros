@@ -7421,11 +7421,19 @@ device_master_task_terminating(task_t task)
 
 	for (i = 0; i < DEVICE_MAX_DMA_REGIONS; i++) {
 		struct dma_region	*r = &dma_region[i];
-		vm_offset_t		kva;
+		vm_offset_t		kva, uva;
 		vm_size_t		size;
 		uint64_t		id;
+		unsigned int		nusers;
+		task_t			owner, into;
+		void			*pmap;
 
-		/* Read under the lock; drop() takes it again by itself. */
+		/*
+		 * Read under the lock, what is said below too (#1210): a free
+		 * by the owner can take the region meanwhile, and with it the
+		 * reference on the task that it is mapped into.  drop() takes
+		 * the lock again by itself.
+		 */
 		mutex_lock(&device_table_lock);
 		if (r->kva == 0 || (r->owner != task && r->task != task)) {
 			mutex_unlock(&device_table_lock);
@@ -7434,6 +7442,12 @@ device_master_task_terminating(task_t task)
 		kva = r->kva;
 		size = r->size;
 		id = r->id;
+		nusers = r->nusers;
+		owner = r->owner;
+		into = r->task;
+		uva = r->uva;
+		pmap = into != TASK_NULL && into->map != VM_MAP_NULL
+		       ? (void *)into->map->pmap : (void *)0;
 		mutex_unlock(&device_table_lock);
 
 		/*
@@ -7450,14 +7464,10 @@ device_master_task_terminating(task_t task)
 		printf("device: task 0x%lx died holding DMA region %llu (%lu "
 		       "bytes, lent to %u device%s, owner 0x%lx, mapped for "
 		       "task 0x%lx at uva 0x%lx pmap %p) — taking it back\n",
-		       (unsigned long)task, (unsigned long long)r->id,
-		       (unsigned long)size, r->nusers,
-		       r->nusers == 1 ? "" : "s",
-		       (unsigned long)r->owner,
-		       (unsigned long)r->task,
-		       (unsigned long)r->uva,
-		       r->task != TASK_NULL && r->task->map != VM_MAP_NULL
-		       ? (void *)r->task->map->pmap : (void *)0);
+		       (unsigned long)task, (unsigned long long)id,
+		       (unsigned long)size, nusers, nusers == 1 ? "" : "s",
+		       (unsigned long)owner, (unsigned long)into,
+		       (unsigned long)uva, pmap);
 
 		/*
 		 * ⚠️ The mapping in the dying task's own address space goes
