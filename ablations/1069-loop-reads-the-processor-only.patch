@@ -4,6 +4,8 @@ Over: 1069-widen-switch-in-drops-the-stop.patch
 Takes out: the return loop's read of the thread's own work -- it reads only the processor's word again, so a stop the switch-in did not copy is never taken there, and the thread goes back to ring 3 with its suspend_count raised
 Run: --entry 14 1200 -smp 1
 Expect: trap: [0-9]+ return\(s\) to ring 3 of a thread asked to stop -- WRONG
+Expect: bootstrap: task 0x[0-9a-f]+ exception 1 codes 2 0
+Note: the second line is the same thread of another boot: one that bootstrap had just made, with no registers yet, went to ring 3 at address 0, and the boot ended with bootstrap's fault before the count was said -- in the sweep of 13/12 and once of four boots on OMEGA on 27/12, both under TCG and both read NOT CAUGHT (#975)
 
 diff --git a/uros/src/mach_kernel/x86_64/trap/trap.c b/uros/src/mach_kernel/x86_64/trap/trap.c
 index 52e39063b..0ac4119c0 100644
