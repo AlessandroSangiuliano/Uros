@@ -897,10 +897,11 @@ if(NOT UROS_TARGET_ARCH STREQUAL "i386")
   file(GENERATE OUTPUT ${_STOP_CONF}
        CONTENT "name_server name_server\ncap_server cap_server\nexec_server exec_server\n-D hal_server hal_server --leave 0x020000 --leave 0x01 --leave 0x00ff --leave 0x03\n-D dma_stop_test dma_stop_test driver 1\n-D dma_stop_test dma_stop_test driver 2\n-D dma_stop_test dma_stop_test driver 3\n-D dma_stop_test dma_stop_test driver 4\n-D dma_stop_test dma_stop_test driver 5\n-D dma_stop_test dma_stop_test driver 6\n-D dma_stop_test dma_stop_test driver 7\n-D dma_stop_test dma_stop_test driver 8\n-D dma_stop_test dma_stop_test driver 9\n-D dma_stop_test dma_stop_test lender 1\n-D dma_stop_test dma_stop_test lender 2\n-D dma_stop_test dma_stop_test lender 3\n-D dma_stop_test dma_stop_test check\n")
   # #914: the probes' list, which GRUB entry 84 reads: the HAL gives every AHCI
-  # controller to a chora with ahci_probe, which touches the disks that carry its
-  # serial numbers (run-x86_64.sh --probe-disks) and no other.  No server drives
-  # a disk here, and no root is mounted.  In the lists above the bundle's
-  # ahci_probe is kept from the disk's controller by --leave 0x010601.
+  # controller to a chora with ahci_probe, and every virtio disk of the modern
+  # interface alone to one with virtio_blk_probe, and they touch the disks that
+  # carry their serial numbers (run-x86_64.sh --probe-disks) and no other.  No
+  # server drives a disk here, and no root is mounted.  In the lists above the
+  # bundle's ahci_probe is kept from the disk's controller by --leave 0x010601.
   set(_DISKS_CONF ${CMAKE_CURRENT_BINARY_DIR}/disks.conf)
   file(GENERATE OUTPUT ${_DISKS_CONF}
        CONTENT "name_server name_server\ncap_server cap_server\nexec_server exec_server\n-D hal_server hal_server --leave 0x020000 --leave 0x00ff --leave 0x03\n")
@@ -1054,8 +1055,9 @@ if(NOT UROS_TARGET_ARCH STREQUAL "i386")
             # #964: a module that dies at its start every time, on QEMU's
             # pci-testdev, which the HAL starts again up to its limit.
             modules/misc/crash_probe.so:${_MOD}/misc/crash_probe.so
-            # #914: and the probe of an AHCI controller's disks.
+            # #914: and the probes of an AHCI controller's disks and a virtio one.
             modules/block/ahci_probe.so:${_MOD}/block/ahci_probe.so
+            modules/block/virtio_blk_probe.so:${_MOD}/block/virtio_blk_probe.so
             # #970: chora's module for the framebuffer the loader lit, and
             # bootfb.conf's test, which reads the HAL's answer for it.
             modules/gpu/bootfb.so:${_MOD}/gpu/bootfb.so
@@ -1106,6 +1108,7 @@ if(NOT UROS_TARGET_ARCH STREQUAL "i386")
             modload_test_bin modload_test_twin_a modload_test_twin_b
             modload_test_only_a modload_test_only_b
             edu_probe_module crash_probe_module edu_next_module ahci_probe_module
+            virtio_blk_probe_module
             ${_DISKS_CONF}
             host_bridge_one_too_long_module host_bridge_wrong_ops_module
             edu_again_module crash_update_module
