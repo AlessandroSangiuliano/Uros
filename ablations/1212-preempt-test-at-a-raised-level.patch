@@ -1,0 +1,19 @@
+Kind: ablation
+Issue: #1212
+Takes out: the preemption level of the one-processor form of -P's test, which makes its threads from one -- raised to 1, as it is in load_context(), which made them until #1212: a thread's making asks for its task's mutex
+Run: --entry 5 200 -smp 1
+Expect: mutex_lock_assert_safe: thread .* asks for a mutex, which it may sleep on, at preemption level 1 with interrupts on
+
+diff --git a/uros/src/mach_kernel/x86_64/time/preempt_test.c b/uros/src/mach_kernel/x86_64/time/preempt_test.c
+index 84b535731..c0b51dbe3 100644
+--- a/uros/src/mach_kernel/x86_64/time/preempt_test.c
++++ b/uros/src/mach_kernel/x86_64/time/preempt_test.c
+@@ -450,6 +450,8 @@ preempt_test_run(void)
+ 
+ 	preempt_slot_want = here->slot_num;
+ 
++	/* #1212 ablation: at the level load_context() runs at. */
++	disable_preemption();
+ 	if (preempt_thread_bound(preempt_reporter_here, here) == THREAD_NULL)
+ 		panic("preempt_test: could not create the test threads");
+ 
