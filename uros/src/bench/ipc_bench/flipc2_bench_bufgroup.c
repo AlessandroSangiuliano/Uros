@@ -83,7 +83,7 @@ bench_flipc2_bufgroup_alloc_free(void)
     flipc2_bufgroup_t   bg;
     flipc2_return_t     ret;
     tvalspec_t          t0, t1;
-    int                 iters = 50000;
+    int                 iters = 500000;
     int                 i;
     uint64_t            offset;
 
@@ -95,8 +95,9 @@ bench_flipc2_bufgroup_alloc_free(void)
         return;
     }
 
-    /* Warmup */
-    for (i = 0; i < 1000; i++) {
+    /* Warmup: 10 ms and more, as what ran before this slept, and a processor
+     * takes some to be at its speed again (#430). */
+    for (i = 0; i < iters; i++) {
         offset = flipc2_bufgroup_alloc(bg);
         if (offset == (uint64_t)-1) {
             printf("  bufgroup alloc+free: warmup alloc failed\n");

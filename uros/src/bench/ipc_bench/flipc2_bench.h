@@ -152,6 +152,7 @@ void flipc2_inter_cleanup(mach_port_t child_task, mach_port_t child_thread,
 /* Throughput (flipc2_bench_throughput.c) */
 void bench_flipc2_throughput(const char *label, int batch_size, int iters);
 void bench_flipc2_data_throughput(const char *label, int data_size, int iters);
+void bench_flipc2_stream(const char *label, uint32_t flags, int iters);
 
 /* Intra-task RPC (flipc2_bench_rpc.c) */
 void bench_flipc2_rpc(const char *label, int data_size, int iters);
