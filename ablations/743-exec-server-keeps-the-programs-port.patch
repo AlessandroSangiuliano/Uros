@@ -1,8 +1,8 @@
 Kind: ablation
 Issue: #743
-Takes out: exec_server giving back the port it derived for a program (c0b1a6b5, 2d9ca190) -- it keeps a copy of every one
+Takes out: exec_server giving back the port it derived for a program (c0b1a6b5, 2d9ca190) -- it keeps a copy of every one.  Since #983 the slot of a program comes back when the program ends, whoever has a right to its port, so cap_test [42] asks exec_server for its rights to it while the program is there (#1020)
 Run: --entry 14 600 -smp 4
-Expect: cap_test: \[42\] WRONG — the slots were [0-9]+ before the exec and [0-9]+ after both ports were given back and [0-9]+ ms
+Expect: cap_test: \[42\] WRONG — once exec_load had answered, exec_server held [1-9][0-9]* send right\(s\) to the program's port
 
 diff --git a/uros/src/servers/exec_server/exec_load.c b/uros/src/servers/exec_server/exec_load.c
 index e6f56de3..121da86f 100644
