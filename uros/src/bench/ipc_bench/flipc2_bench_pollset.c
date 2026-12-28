@@ -29,10 +29,9 @@
 static int
 make_channel(flipc2_channel_t *out)
 {
-	mach_port_t sem;
 	if (flipc2_channel_create(POLLSET_CHANNEL_SIZE,
 				  POLLSET_RING_ENTRIES,
-				  out, &sem) != FLIPC2_SUCCESS)
+				  out) != FLIPC2_SUCCESS)
 		return -1;
 	return 0;
 }

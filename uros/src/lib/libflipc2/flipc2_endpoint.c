@@ -341,7 +341,6 @@ ds_flipc2_endpoint_connect_rpc(
     flipc2_return_t     ret;
     flipc2_channel_t    fwd_ch = (flipc2_channel_t)0;
     flipc2_channel_t    rev_ch = (flipc2_channel_t)0;
-    mach_port_t         fwd_sem_port, rev_sem_port;
     mach_port_t         fwd_e = MACH_PORT_NULL;
     mach_port_t         rev_e = MACH_PORT_NULL;
     kern_return_t       kr;
@@ -385,12 +384,12 @@ ds_flipc2_endpoint_connect_rpc(
         return KERN_RESOURCE_SHORTAGE;
 
     /* Create forward channel (server→client) */
-    ret = flipc2_channel_create_ex(cs, re, ep->flags, &fwd_ch, &fwd_sem_port);
+    ret = flipc2_channel_create_ex(cs, re, ep->flags, &fwd_ch);
     if (ret != FLIPC2_SUCCESS)
         return KERN_RESOURCE_SHORTAGE;
 
     /* Create reverse channel (client→server) */
-    ret = flipc2_channel_create_ex(cs, re, ep->flags, &rev_ch, &rev_sem_port);
+    ret = flipc2_channel_create_ex(cs, re, ep->flags, &rev_ch);
     if (ret != FLIPC2_SUCCESS) {
         flipc2_channel_destroy(fwd_ch);
         return KERN_RESOURCE_SHORTAGE;
@@ -848,13 +847,6 @@ flipc2_endpoint_connect_port(
         return ret;
     }
 
-    /* No semaphores travel since #324, and the handle must not take the
-     * names attach() read from the header: the server writes the header,
-     * and flipc2_endpoint_disconnect() deallocates these names in this
-     * task's space.  The reply used to overwrite them; nothing does now. */
-    flipc2_channel_set_semaphores(fwd_ch, MACH_PORT_NULL, MACH_PORT_NULL);
-    flipc2_channel_set_semaphores(rev_ch, MACH_PORT_NULL, MACH_PORT_NULL);
-
     fwd_ch->conn_token = token;
     *fwd_ch_out = fwd_ch;
     *rev_ch_out = rev_ch;
@@ -899,16 +891,6 @@ flipc2_endpoint_disconnect(
 
     if (!fwd_ch || !rev_ch)
         return FLIPC2_ERR_INVALID_ARGUMENT;
-
-    /* Deallocate semaphore send rights before detaching */
-    if (fwd_ch->sem_port != MACH_PORT_NULL)
-        mach_port_deallocate(mach_task_self(), fwd_ch->sem_port);
-    if (fwd_ch->sem_port_prod != MACH_PORT_NULL)
-        mach_port_deallocate(mach_task_self(), fwd_ch->sem_port_prod);
-    if (rev_ch->sem_port != MACH_PORT_NULL)
-        mach_port_deallocate(mach_task_self(), rev_ch->sem_port);
-    if (rev_ch->sem_port_prod != MACH_PORT_NULL)
-        mach_port_deallocate(mach_task_self(), rev_ch->sem_port_prod);
 
     /* The token's dead name is how the server learns the connection is
      * over (#911): it was never told before, and kept the slot until the

@@ -19,7 +19,6 @@ bench_flipc2_throughput(const char *label, int batch_size, int iters)
 {
     flipc2_channel_t    ch;
     flipc2_channel_t    consumer;
-    mach_port_t         sem;
     flipc2_return_t     ret;
     struct flipc2_desc  *d;
     tvalspec_t          t0, t1;
@@ -27,7 +26,7 @@ bench_flipc2_throughput(const char *label, int batch_size, int iters)
 
     ret = flipc2_channel_create(FLIPC2_BENCH_CHAN_SIZE,
                                 FLIPC2_BENCH_RING_ENTRIES,
-                                &ch, &sem);
+                                &ch);
     if (ret != FLIPC2_SUCCESS) {
         printf("  %s: create failed %d\n", label, ret);
         return;
@@ -86,7 +85,6 @@ bench_flipc2_data_throughput(const char *label, int data_size, int iters)
 {
     flipc2_channel_t    ch;
     flipc2_channel_t    consumer;
-    mach_port_t         sem;
     flipc2_return_t     ret;
     struct flipc2_desc  *d;
     tvalspec_t          t0, t1;
@@ -95,7 +93,7 @@ bench_flipc2_data_throughput(const char *label, int data_size, int iters)
 
     ret = flipc2_channel_create(FLIPC2_BENCH_CHAN_SIZE,
                                 FLIPC2_BENCH_RING_ENTRIES,
-                                &ch, &sem);
+                                &ch);
     if (ret != FLIPC2_SUCCESS) {
         printf("  %s: create failed %d\n", label, ret);
         return;

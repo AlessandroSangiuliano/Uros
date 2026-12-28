@@ -37,14 +37,65 @@
 #include <mach/mach_host.h>
 #include <string.h>
 
-static void
-flipc2_bufgroup_init_handle(struct flipc2_bufgroup *bg,
-                            struct flipc2_bufgroup_header *hdr)
+/* Slots start on 8 bytes. */
+static uint32_t
+flipc2_bufgroup_stride(uint32_t slot_size)
 {
-    bg->hdr  = hdr;
-    bg->next = (uint32_t *)((uint8_t *)hdr + hdr->next_offset);
-    bg->data = (uint8_t *)hdr + hdr->data_offset;
+    return (slot_size + 7) & ~7u;
+}
+
+/* And the data region after the next[] array, on 8 bytes too. */
+static uint32_t
+flipc2_bufgroup_data_offset(uint32_t slot_count)
+{
+    return (FLIPC2_BUFGROUP_HEADER_SIZE +
+            slot_count * (uint32_t)sizeof(uint32_t) + 7) & ~7u;
+}
+
+/*
+ * Whether a header, read into this task's own memory, says a pool that can be
+ * (#430).  `mapped' is how much of it is mapped, or 0 where the caller cannot say.
+ */
+static flipc2_return_t
+flipc2_bufgroup_check(const struct flipc2_bufgroup_header *h, uint32_t mapped)
+{
+    if (h->magic != FLIPC2_BUFGROUP_MAGIC ||
+        h->version != FLIPC2_BUFGROUP_VERSION)
+        return FLIPC2_ERR_NOT_CONNECTED;
+    if (h->slot_size < FLIPC2_BUFGROUP_SLOT_SIZE_MIN ||
+        h->slot_size > FLIPC2_BUFGROUP_SLOT_SIZE_MAX ||
+        h->slot_stride != flipc2_bufgroup_stride(h->slot_size) ||
+        h->slot_count == 0 ||
+        h->slot_count > FLIPC2_BUFGROUP_POOL_SIZE_MAX / h->slot_stride)
+        return FLIPC2_ERR_INVALID_ARGUMENT;
+    if (h->next_offset != FLIPC2_BUFGROUP_HEADER_SIZE ||
+        h->data_offset != flipc2_bufgroup_data_offset(h->slot_count) ||
+        h->pool_size != h->data_offset + h->slot_count * h->slot_stride ||
+        (mapped != 0 && h->pool_size > mapped))
+        return FLIPC2_ERR_INVALID_ARGUMENT;
+    return FLIPC2_SUCCESS;
+}
+
+/* A handle for the pool at `base', whose header `h' is, read and checked.  NULL for
+ * no memory. */
+static struct flipc2_bufgroup *
+flipc2_bufgroup_handle(uint8_t *base, const struct flipc2_bufgroup_header *h)
+{
+    struct flipc2_bufgroup *bg;
+
+    if (vm_allocate(mach_task_self(), (vm_address_t *)&bg,
+                    sizeof(struct flipc2_bufgroup), TRUE) != KERN_SUCCESS)
+        return (struct flipc2_bufgroup *)0;
+    bg->hdr  = (struct flipc2_bufgroup_header *)base;
+    bg->next = (uint32_t *)(base + h->next_offset);
+    bg->data = base + h->data_offset;
+    bg->pool_size   = h->pool_size;
+    bg->slot_size   = h->slot_size;
+    bg->slot_stride = h->slot_stride;
+    bg->slot_count  = h->slot_count;
+    bg->data_size   = h->slot_count * h->slot_stride;
     bg->mapped_size = 0;
+    return bg;
 }
 
 /*
@@ -66,12 +117,7 @@ flipc2_bufgroup_create(
     kern_return_t       kr;
     vm_address_t        addr;
     struct flipc2_bufgroup *bg;
-    struct flipc2_bufgroup_header *hdr;
-    uint32_t            slot_stride;
-    uint32_t            next_offset, next_size;
-    uint32_t            data_offset;
-    uint32_t            slot_count;
-    uint32_t            total_size;
+    struct flipc2_bufgroup_header h;
     uint32_t            i;
 
     if (!bg_out)
@@ -85,22 +131,23 @@ flipc2_bufgroup_create(
         pool_size > FLIPC2_BUFGROUP_POOL_SIZE_MAX)
         return FLIPC2_ERR_INVALID_ARGUMENT;
 
-    /* Align slot size to 8 bytes */
-    slot_stride = (slot_size + 7) & ~7u;
-
-    /* Compute layout */
-    next_offset = FLIPC2_BUFGROUP_HEADER_SIZE;
-    slot_count  = pool_size / slot_stride;
-    if (slot_count == 0)
+    memset(&h, 0, sizeof h);
+    h.magic       = FLIPC2_BUFGROUP_MAGIC;
+    h.version     = FLIPC2_BUFGROUP_VERSION;
+    h.slot_size   = slot_size;
+    h.slot_stride = flipc2_bufgroup_stride(slot_size);
+    h.slot_count  = pool_size / h.slot_stride;
+    if (h.slot_count == 0)
         return FLIPC2_ERR_INVALID_ARGUMENT;
+    h.next_offset = FLIPC2_BUFGROUP_HEADER_SIZE;
+    h.data_offset = flipc2_bufgroup_data_offset(h.slot_count);
+    h.pool_size   = h.data_offset + h.slot_count * h.slot_stride;
+    /* Slot 0 first, version 0 */
+    h.free_head   = flipc2_bufgroup_make_head(0, 0);
 
-    next_size   = slot_count * sizeof(uint32_t);
-    data_offset = (next_offset + next_size + 7) & ~7u;
-    total_size  = data_offset + slot_count * slot_stride;
-
-    /* Allocate shared memory region */
+    /* Allocate shared memory region, which comes zeroed */
     addr = 0;
-    kr = vm_allocate(mach_task_self(), &addr, total_size, TRUE);
+    kr = vm_allocate(mach_task_self(), &addr, h.pool_size, TRUE);
     if (kr != KERN_SUCCESS)
         return FLIPC2_ERR_RESOURCE_SHORTAGE;
 
@@ -114,50 +161,24 @@ flipc2_bufgroup_create(
      * intention; the behaviour was "never".
      */
     if (host_priv != MACH_PORT_NULL) {
-        kr = vm_wire(host_priv, mach_task_self(), addr, total_size,
+        kr = vm_wire(host_priv, mach_task_self(), addr, h.pool_size,
                      VM_PROT_READ | VM_PROT_WRITE);
         if (kr != KERN_SUCCESS) {
-            vm_deallocate(mach_task_self(), addr, total_size);
+            vm_deallocate(mach_task_self(), addr, h.pool_size);
             return FLIPC2_ERR_RESOURCE_SHORTAGE;
         }
     }
 
-    /* Initialize header */
-    hdr = (struct flipc2_bufgroup_header *)addr;
-    memset(hdr, 0, total_size);
-
-    hdr->magic       = FLIPC2_BUFGROUP_MAGIC;
-    hdr->version     = FLIPC2_BUFGROUP_VERSION;
-    hdr->pool_size   = total_size;
-    hdr->slot_size   = slot_size;
-    hdr->slot_count  = slot_count;
-    hdr->next_offset = next_offset;
-    hdr->data_offset = data_offset;
-    hdr->slot_stride = slot_stride;
-
-    /* Build initial free list chain: 0→1→2→...→(n-1)→NONE */
-    {
-        uint32_t *next_arr = (uint32_t *)((uint8_t *)hdr + next_offset);
-
-        for (i = 0; i < slot_count - 1; i++)
-            next_arr[i] = i + 1;
-        next_arr[slot_count - 1] = FLIPC2_BUFGROUP_SLOT_NONE;
-    }
-
-    /* Head points to slot 0, version 0 */
-    hdr->free_head   = flipc2_bufgroup_make_head(0, 0);
-    hdr->alloc_total = 0;
-    hdr->free_total  = 0;
-
-    /* Allocate the handle */
-    kr = vm_allocate(mach_task_self(), (vm_address_t *)&bg,
-                     sizeof(struct flipc2_bufgroup), TRUE);
-    if (kr != KERN_SUCCESS) {
-        vm_deallocate(mach_task_self(), addr, total_size);
+    bg = flipc2_bufgroup_handle((uint8_t *)addr, &h);
+    if (!bg) {
+        vm_deallocate(mach_task_self(), addr, h.pool_size);
         return FLIPC2_ERR_RESOURCE_SHORTAGE;
     }
-
-    flipc2_bufgroup_init_handle(bg, hdr);
+    /* The free list: 0→1→2→...→(n-1)→NONE */
+    for (i = 0; i < h.slot_count - 1; i++)
+        bg->next[i] = i + 1;
+    bg->next[i] = FLIPC2_BUFGROUP_SLOT_NONE;
+    *bg->hdr = h;
 
     *bg_out = bg;
     return FLIPC2_SUCCESS;
@@ -170,24 +191,49 @@ flipc2_return_t
 flipc2_bufgroup_destroy(
     flipc2_bufgroup_t   bg)
 {
-    uint32_t size;
-
     if (!bg || !bg->hdr)
         return FLIPC2_ERR_INVALID_ARGUMENT;
 
-    size = bg->hdr->pool_size;
+    /* Invalidate magic so that nobody attaches to a dead pool */
+    __atomic_store_n(&bg->hdr->magic, 0, __ATOMIC_RELEASE);
 
-    /* Invalidate magic */
-    bg->hdr->magic = 0;
-    FLIPC2_WRITE_FENCE();
-
-    /* Free shared memory region */
-    vm_deallocate(mach_task_self(), (vm_address_t)bg->hdr, size);
+    /* As much as was made, by this handle and not by the header (#430) */
+    vm_deallocate(mach_task_self(), (vm_address_t)bg->hdr, bg->pool_size);
 
     /* Free the handle */
     vm_deallocate(mach_task_self(), (vm_address_t)bg,
                   sizeof(struct flipc2_bufgroup));
 
+    return FLIPC2_SUCCESS;
+}
+
+/* The header at `base' read once, checked as it was read, and made a handle of. */
+static flipc2_return_t
+flipc2_bufgroup_attach_mapped(
+    vm_address_t        base,
+    uint32_t            mapped,
+    flipc2_bufgroup_t  *bg_out)
+{
+    struct flipc2_bufgroup_header h;
+    const volatile uint32_t *from = (const volatile uint32_t *)base;
+    uint32_t            words[sizeof h / sizeof(uint32_t)];
+    flipc2_return_t     ret;
+    unsigned int        i;
+
+    if (!base || !bg_out)
+        return FLIPC2_ERR_INVALID_ARGUMENT;
+
+    for (i = 0; i < sizeof words / sizeof words[0]; i++)
+        words[i] = from[i];
+    memcpy(&h, words, sizeof h);
+    ret = flipc2_bufgroup_check(&h, mapped);
+    if (ret != FLIPC2_SUCCESS)
+        return ret;
+
+    *bg_out = flipc2_bufgroup_handle((uint8_t *)base, &h);
+    if (!*bg_out)
+        return FLIPC2_ERR_RESOURCE_SHORTAGE;
+    (*bg_out)->mapped_size = mapped;
     return FLIPC2_SUCCESS;
 }
 
@@ -199,36 +245,7 @@ flipc2_bufgroup_attach(
     vm_address_t        base_addr,
     flipc2_bufgroup_t  *bg_out)
 {
-    kern_return_t       kr;
-    struct flipc2_bufgroup *bg;
-    struct flipc2_bufgroup_header *hdr;
-
-    if (!base_addr || !bg_out)
-        return FLIPC2_ERR_INVALID_ARGUMENT;
-
-    hdr = (struct flipc2_bufgroup_header *)base_addr;
-
-    /* Validate header */
-    if (hdr->magic != FLIPC2_BUFGROUP_MAGIC ||
-        hdr->version != FLIPC2_BUFGROUP_VERSION)
-        return FLIPC2_ERR_NOT_CONNECTED;
-
-    if (hdr->slot_count == 0 || hdr->slot_stride == 0)
-        return FLIPC2_ERR_INVALID_ARGUMENT;
-
-    if (hdr->next_offset != FLIPC2_BUFGROUP_HEADER_SIZE)
-        return FLIPC2_ERR_INVALID_ARGUMENT;
-
-    /* Allocate handle */
-    kr = vm_allocate(mach_task_self(), (vm_address_t *)&bg,
-                     sizeof(struct flipc2_bufgroup), TRUE);
-    if (kr != KERN_SUCCESS)
-        return FLIPC2_ERR_RESOURCE_SHORTAGE;
-
-    flipc2_bufgroup_init_handle(bg, hdr);
-
-    *bg_out = bg;
-    return FLIPC2_SUCCESS;
+    return flipc2_bufgroup_attach_mapped(base_addr, 0, bg_out);
 }
 
 /*
@@ -240,14 +257,9 @@ flipc2_bufgroup_attach_remote(
     uint32_t            mapped_size,
     flipc2_bufgroup_t  *bg_out)
 {
-    flipc2_return_t ret;
-
-    ret = flipc2_bufgroup_attach(base_addr, bg_out);
-    if (ret != FLIPC2_SUCCESS)
-        return ret;
-
-    (*bg_out)->mapped_size = mapped_size;
-    return FLIPC2_SUCCESS;
+    if (mapped_size == 0)
+        return FLIPC2_ERR_INVALID_ARGUMENT;
+    return flipc2_bufgroup_attach_mapped(base_addr, mapped_size, bg_out);
 }
 
 /*
@@ -295,7 +307,7 @@ flipc2_bufgroup_share(
     target_addr = 0;
     kr = vm_remap(target_task,
                   &target_addr,
-                  bg->hdr->pool_size,
+                  bg->pool_size,
                   0,
                   TRUE,
                   mach_task_self(),
@@ -308,7 +320,7 @@ flipc2_bufgroup_share(
         return FLIPC2_ERR_MAP_FAILED;
 
     if (!(cur_prot & VM_PROT_READ) || !(cur_prot & VM_PROT_WRITE)) {
-        vm_deallocate(target_task, target_addr, bg->hdr->pool_size);
+        vm_deallocate(target_task, target_addr, bg->pool_size);
         return FLIPC2_ERR_MAP_FAILED;
     }
 

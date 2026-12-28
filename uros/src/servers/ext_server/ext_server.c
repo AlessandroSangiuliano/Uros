@@ -2644,8 +2644,8 @@ flipc_reactor(void *arg)
 		int n = 0;
 		int i, j;
 
-		/* Data plane.  flipc2_poll arms cons_sleeping and blocks with
-		 * urmach_futex_waitv on every channel's prod_tail (#325), so a
+		/* Data plane.  flipc2_poll says that it sleeps and blocks with
+		 * urmach_futex_waitv on every channel's tail (#325), so a
 		 * client's request wakes it within microseconds; the timeout
 		 * only bounds how long an idle reactor waits before it
 		 * re-checks the control port.  When no clients are connected,

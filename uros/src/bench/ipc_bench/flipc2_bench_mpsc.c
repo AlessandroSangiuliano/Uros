@@ -11,7 +11,7 @@
  *   - exactly N*M descriptors are delivered
  *   - every (producer_id, seq) pair appears exactly once
  *
- * This validates the two-counter discipline (prod_reserved + prod_tail)
+ * This validates the two-counter discipline (reserved + tail)
  * under genuine concurrent producers.
  */
 
@@ -58,7 +58,6 @@ void
 bench_flipc2_mpsc(void)
 {
 	flipc2_channel_t ch = (flipc2_channel_t)0;
-	mach_port_t sem;
 	pthread_t producers[MPSC_PRODUCERS];
 	struct mpsc_arg args[MPSC_PRODUCERS];
 	/* Bit i in seen[p] tracks whether (p, i) was received. */
@@ -71,7 +70,7 @@ bench_flipc2_mpsc(void)
 	printf("\n--- FLIPC2 MPSC smoke test (#126) ---\n");
 
 	if (flipc2_channel_create_ex(MPSC_CHANNEL_SIZE, MPSC_RING,
-				     FLIPC2_CREATE_MPSC, &ch, &sem)
+				     FLIPC2_CREATE_MPSC, &ch)
 	    != FLIPC2_SUCCESS) {
 		printf("  mpsc: channel_create_ex(MPSC) failed\n");
 		return;

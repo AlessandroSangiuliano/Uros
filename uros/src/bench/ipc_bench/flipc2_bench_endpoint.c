@@ -85,7 +85,6 @@ void
 bench_flipc2_endpoint_rpc(const char *label, int data_size, int iters)
 {
     flipc2_channel_t    fwd_ch, rev_ch;
-    mach_port_t         fwd_sem, rev_sem;
     mach_port_t         child_task, child_thread;
     flipc2_return_t     ret;
     struct flipc2_desc  *d;
@@ -95,7 +94,7 @@ bench_flipc2_endpoint_rpc(const char *label, int data_size, int iters)
 
     ret = flipc2_channel_create(FLIPC2_BENCH_CHAN_SIZE,
                                 FLIPC2_BENCH_RING_ENTRIES,
-                                &fwd_ch, &fwd_sem);
+                                &fwd_ch);
     if (ret != FLIPC2_SUCCESS) {
         printf("  %s: fwd create failed %d\n", label, ret);
         return;
@@ -103,14 +102,14 @@ bench_flipc2_endpoint_rpc(const char *label, int data_size, int iters)
 
     ret = flipc2_channel_create(FLIPC2_BENCH_CHAN_SIZE,
                                 FLIPC2_BENCH_RING_ENTRIES,
-                                &rev_ch, &rev_sem);
+                                &rev_ch);
     if (ret != FLIPC2_SUCCESS) {
         printf("  %s: rev create failed %d\n", label, ret);
         flipc2_channel_destroy(fwd_ch);
         return;
     }
 
-    if (flipc2_inter_setup(fwd_ch, rev_ch, fwd_sem, rev_sem,
+    if (flipc2_inter_setup(fwd_ch, rev_ch, (flipc2_bufgroup_t)0, 0,
                            data_size, flipc2_child_echo_entry,
                            label,
                            &child_task, &child_thread) != 0) {

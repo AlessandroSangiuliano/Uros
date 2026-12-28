@@ -14,6 +14,8 @@
 #include <mach/clock.h>
 #include <mach/thread_switch.h>
 #include <mach/urmach_futex.h>		/* #324 futex microbench */
+#include <mach/sync.h>			/* bench_futex_pingpong()'s semaphores */
+#include <mach/sync_policy.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -93,14 +95,14 @@ flipc2_pair_create_ex(struct flipc2_pair *p, uint32_t flags, const char *label)
              ? FLIPC2_CHANNEL_SIZE_MIN_ISOLATED : cs;
 
     ret = flipc2_channel_create_ex(cs, FLIPC2_BENCH_RING_ENTRIES,
-                                   flags, &p->fwd_ch, &p->fwd_sem);
+                                   flags, &p->fwd_ch);
     if (ret != FLIPC2_SUCCESS) {
         printf("  %s: fwd create failed %d\n", label, ret);
         return -1;
     }
 
     ret = flipc2_channel_create_ex(cs, FLIPC2_BENCH_RING_ENTRIES,
-                                   flags, &p->rev_ch, &p->rev_sem);
+                                   flags, &p->rev_ch);
     if (ret != FLIPC2_SUCCESS) {
         printf("  %s: rev create failed %d\n", label, ret);
         flipc2_channel_destroy(p->fwd_ch);
@@ -177,7 +179,7 @@ flipc2_echo_thread(void *arg)
 }
 
 /*
- * Stop echo thread cleanly: set flag, send dummy + signal semaphore, join.
+ * Stop echo thread cleanly: set flag, send a dummy that wakes it, join.
  */
 void
 flipc2_stop_echo(struct flipc2_echo_args *args, flipc2_channel_t fwd_ch,
@@ -185,8 +187,7 @@ flipc2_stop_echo(struct flipc2_echo_args *args, flipc2_channel_t fwd_ch,
 {
     struct flipc2_desc *d;
 
-    args->running = 0;
-    FLIPC2_WRITE_FENCE();
+    __atomic_store_n(&args->running, 0, __ATOMIC_RELEASE);
 
     d = flipc2_produce_reserve(fwd_ch);
     if (d) {
@@ -197,9 +198,6 @@ flipc2_stop_echo(struct flipc2_echo_args *args, flipc2_channel_t fwd_ch,
         d->status = 0;
         flipc2_produce_commit(fwd_ch);
     }
-    /* #324: belt-and-suspenders wake on the prod_tail futex (the commit
-     * above already wakes a sleeping consumer). */
-    FLIPC2_FUTEX_WAKE(fwd_ch->prod_tail, 1);
 
     pthread_join(ct, NULL);
 }
@@ -221,8 +219,8 @@ fx_futex_peer(void *arg)
 {
     (void)arg;
     while (fx_running) {
-        fx_turn = 0;			/* hand the turn to main */
-        FLIPC2_WRITE_FENCE();
+        /* hand the turn to main */
+        __atomic_store_n(&fx_turn, 0, __ATOMIC_RELEASE);
         /* wake main + block (with direct hand-off) while it stays main's turn */
         while (fx_turn == 0 && fx_running)
             urmach_futex((unsigned int *)&fx_turn,
@@ -265,8 +263,8 @@ bench_futex_pingpong(void)
     }
     flipc2_get_time(&t0);
     for (i = 0; i < fx_iters; i++) {
-        fx_turn = 1;			/* hand the turn to the peer */
-        FLIPC2_WRITE_FENCE();
+        /* hand the turn to the peer */
+        __atomic_store_n(&fx_turn, 1, __ATOMIC_RELEASE);
         /* wake peer + block (with direct hand-off) while it stays peer's turn */
         while (fx_turn == 1)
             urmach_futex((unsigned int *)&fx_turn,
@@ -276,8 +274,8 @@ bench_futex_pingpong(void)
     flipc2_get_time(&t1);
     /* stop the peer: clear the flag, then unstick it from any park */
     fx_running = 0;
-    fx_turn = 1;			/* peer's while(turn==0) condition goes false */
-    FLIPC2_WRITE_FENCE();
+    /* peer's while(turn==0) condition goes false */
+    __atomic_store_n(&fx_turn, 1, __ATOMIC_RELEASE);
     urmach_futex((unsigned int *)&fx_turn,
                  URMACH_FUTEX_WAKE | URMACH_FUTEX_PRIVATE, 8, 0,
                  (unsigned int *)0);

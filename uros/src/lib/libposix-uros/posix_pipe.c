@@ -48,16 +48,7 @@
 #include "mach.h"               /* MIG: vm_inherit */
 #include "pipe.h"               /* MIG: pipe.defs, pipe_server (#904) */
 
-/*
- * flipc2.h's flipc2_ring_count() never reads its `hdr', and this library is
- * built with -Wextra -Werror where FLIPC's users are not.  Off for that header
- * alone; flipc2.h is #911's to change now, and the parameter goes with the
- * part of #904 that is in libflipc2.
- */
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wunused-parameter"
 #include <flipc2.h>
-#pragma GCC diagnostic pop
 
 #include "posix_pipe.h"
 #include "pipe_types.h"		/* the layout pipe_server shares (#904) */
@@ -68,7 +59,7 @@ extern unsigned int __uros_my_pid;	/* signals.c */
  * The channel.  A flat one: every holder reads and writes all of it, as
  * every holder may hold both ends.
  *
- *   FLIPC header           256 bytes
+ *   FLIPC header           384 bytes, FLIPC2_HEADER_SIZE
  *   descriptor ring        PIPE_SLOTS descriptors, one per write in the pipe
  *   data region:
  *     struct uros_pipe_shared   PIPE_SHARED bytes, at data offset 0
@@ -164,13 +155,13 @@ pipe_unlock(volatile uint32_t *w)
 /* ------------------------------------------------------------------ */
 
 /* Where the next write goes: just past the last descriptor written.  The
- * writers' lock keeps prod_tail still.  A ring never written reads its last
+ * writers' lock keeps the tail still.  A ring never written reads its last
  * slot zeroed, which is position 0. */
 static uint32_t
 tail_pos(flipc2_channel_t ch)
 {
 	const struct flipc2_desc *d =
-		&ch->ring[(*ch->prod_tail - 1) & ch->ring_mask];
+		flipc2_slot(ch, ch->prod->tail - 1);
 
 	return (uint32_t)d->param[0] + (uint32_t)d->data_length;
 }
@@ -181,20 +172,20 @@ tail_pos(flipc2_channel_t ch)
 static uint32_t
 head_pos(flipc2_channel_t ch, uint32_t tail)
 {
-	uint32_t	head = *ch->cons_head;
+	uint32_t	head = flipc2_seen(&ch->cons->head);
 
-	if (head == *ch->prod_tail)
+	if (head == ch->prod->tail)
 		return tail;
-	return (uint32_t)ch->ring[head & ch->ring_mask].param[0];
+	return (uint32_t)flipc2_slot(ch, head)->param[0];
 }
 
 /*
  * The waits sleep on the event counts of pipe_types.h, not on FLIPC's
- * cons_head and prod_tail, for one reason: a wait must also end when the
+ * head and tail, for one reason: a wait must also end when the
  * other end goes, and that is pipe_server's flag, in another word.  Slept on
- * cons_head, a writer that looked at readers_gone just before pipe_server set
+ * the head, a writer that looked at readers_gone just before pipe_server set
  * it would sleep for good, since the kernel compares only the word it sleeps
- * on, and nothing would move cons_head again.
+ * on, and nothing would move the head again.
  *
  * The count is read at the top of the caller's loop, before it looks at the
  * ring, and passed here.  Whatever ends the wait -- a release, a commit, the
@@ -323,17 +314,17 @@ __uros_pipe_write(struct uros_pipe *p, const struct uros_pipe_iov *iov,
 		return 0;
 
 	pipe_lock(&sh->wlock);
-	/* Another task's writer moved cons_head on since this handle looked. */
-	ch->cached_cons_head = *ch->cons_head;
+	/* Another task's writer moved the head on since this handle looked. */
+	ch->cached_cons_head = flipc2_seen(&ch->cons->head);
 	while (done < total) {
 		/* Before the look at the ring: see wait_for_room(). */
 		uint32_t		ev = __atomic_load_n(&sh->ev_room,
 							     __ATOMIC_ACQUIRE);
-		uint32_t		tail = *ch->prod_tail;
+		uint32_t		tail = ch->prod->tail;
 		uint32_t		tpos = tail_pos(ch);
 		uint32_t		used = tpos - head_pos(ch, tpos);
 		uint32_t		slots = ch->ring_entries -
-					(tail - *ch->cons_head);
+					(tail - flipc2_seen(&ch->cons->head));
 		uint32_t		off = tpos & (PIPE_RING - 1);
 		size_t			left = total - done, chunk;
 		size_t			need_bytes = 1;
@@ -408,8 +399,8 @@ __uros_pipe_read(struct uros_pipe *p, const struct uros_pipe_iov *iov,
 		return 0;
 
 	pipe_lock(&sh->rlock);
-	/* Another task's reader moved prod_tail's view on since this one. */
-	ch->cached_prod_tail = *ch->prod_tail;
+	/* Another task's reader moved its view of the tail on since this one. */
+	ch->cached_prod_tail = flipc2_seen(&ch->prod->tail);
 	for (;;) {
 		/* Before the look at the ring: see wait_for_room(). */
 		uint32_t		ev = __atomic_load_n(&sh->ev_data,
@@ -433,8 +424,8 @@ __uros_pipe_read(struct uros_pipe *p, const struct uros_pipe_iov *iov,
 		 * A descriptor is written by whoever holds the write end, and
 		 * the pipe's state by any holder: each is read once, and taken
 		 * from within the ring or not at all.  The check is against
-		 * this file's constants, not flipc2_data_ptr_safe(), which
-		 * bounds by the header's data_size, in the same memory.
+		 * this file's constants, not flipc2_data_ptr_safe(): the ring
+		 * is a part of the data region, after the pipe's own state.
 		 */
 		off = d->data_offset;
 		len = d->data_length;
@@ -761,13 +752,12 @@ int
 __uros_pipe_new(struct uros_pipe **out)
 {
 	flipc2_channel_t	ch = NULL;
-	mach_port_t		sem = MACH_PORT_NULL;
 	struct uros_pipe	*p = NULL;
 	struct uros_pipe_shared	*sh;
 	int			i, rc;
 
 	if (flipc2_channel_create_ex(PIPE_CHANNEL_SIZE, PIPE_SLOTS,
-				     FLIPC2_CREATE_FLAT, &ch, &sem)
+				     FLIPC2_CREATE_FLAT, &ch)
 	    != FLIPC2_SUCCESS)
 		return -ENOMEM;
 	/*
@@ -779,7 +769,7 @@ __uros_pipe_new(struct uros_pipe **out)
 	/* What fork() shares instead of copying (task_create's inherit). */
 	if (vm_inherit(mach_task_self(), (vm_address_t)ch->hdr,
 		       PIPE_CHANNEL_SIZE, VM_INHERIT_SHARE) != KERN_SUCCESS ||
-	    ch->hdr->data_size < PIPE_SHARED + PIPE_RING) {
+	    ch->data_size < PIPE_SHARED + PIPE_RING) {
 		(void)flipc2_channel_detach(ch);
 		return -ENOMEM;
 	}

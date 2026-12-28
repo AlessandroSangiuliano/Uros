@@ -28,7 +28,7 @@
 
 /* A flat channel's layout (flipc2_channel_create_ex): the header, then the
  * descriptor ring, then the data region. */
-#define PIPE_HEADER_BYTES	256u	/* FLIPC2_HEADER_SIZE */
+#define PIPE_HEADER_BYTES	384u	/* FLIPC2_HEADER_SIZE */
 #define PIPE_DESC_BYTES		64u	/* FLIPC2_DESC_SIZE */
 #define PIPE_DATA_OFFSET	(PIPE_HEADER_BYTES + PIPE_SLOTS * PIPE_DESC_BYTES)
 #define PIPE_CHANNEL_SIZE						\

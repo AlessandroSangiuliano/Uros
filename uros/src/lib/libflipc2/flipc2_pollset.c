@@ -9,18 +9,16 @@
  * A pollset waits on N channels at once and returns whichever have ready
  * descriptors when it wakes.  Since #325 it blocks with urmach_futex_waitv
  * (Linux futex_waitv style): the consumer parks on every channel's
- * `prod_tail` word, and any producer's ordinary FUTEX_WAKE (already issued
- * by produce_commit when cons_sleeping is armed, since #324) wakes it in
+ * tail, and any producer's ordinary FUTEX_WAKE (already issued
+ * by produce_commit when the consumer says that it sleeps, since #324) wakes it in
  * microseconds — no shared Mach doorbell semaphore, no per-pollset cross-task
  * contended state.  Before #325 the per-channel Mach semaphores were already
  * dead (producers wake via futex), so the pollset had degraded to a 10ms
  * idle-poll; waitv restores immediate wakeups, purely in userspace memory.
  *
- * Constraints:
- *   - Intra-task: add channels any time before flipc2_poll.
- *   - Inter-task: add channels BEFORE the remote peer attaches; the shared
- *     prod_tail word lives in the vm_remap'd ring, so the producer and this
- *     consumer resolve it to the same SHARED futex key automatically.
+ * Channels may be added at any time, but not while flipc2_poll() runs: a tail
+ * lives in the channel's shared memory, so the producer and this consumer
+ * resolve it to the same SHARED futex key, whichever came first.
  *
  * Spurious wakeups: a producer may wake us for a channel that was drained
  * concurrently, or the lost-wakeup recheck may return early.  flipc2_poll
@@ -116,12 +114,8 @@ flipc2_pollset_scan(flipc2_pollset_t ps,
 
 	for (i = 0; i < ps->n_channels && n < max_events; i++) {
 		flipc2_channel_t ch = ps->channels[i];
-		uint32_t head = *ch->cons_head;
-		uint32_t tail;
 
-		FLIPC2_READ_FENCE();
-		tail = *ch->prod_tail;
-		if (tail != head) {
+		if (flipc2_seen(&ch->prod->tail) != ch->cons->head) {
 			events[n].channel = ch;
 			n++;
 		}
@@ -137,7 +131,7 @@ flipc2_poll(flipc2_pollset_t ps,
 	struct urmach_futexv waiters[FLIPC2_POLLSET_MAX_CHANNELS];
 	unsigned int woken_index;
 	uint32_t i;
-	int n;
+	int n, ready = 0;
 
 	if (ps == NULL || events == NULL || max_events <= 0)
 		return FLIPC2_ERR_INVALID_ARGUMENT;
@@ -150,39 +144,38 @@ flipc2_poll(flipc2_pollset_t ps,
 	if (timeout_ms == 0 || ps->n_channels == 0)
 		return 0;	/* non-blocking, or nothing to wait on */
 
-	/* Slow path: arm all channels for wakeup, then re-scan so we don't
-	 * lose a producer that committed between the fast scan and the
-	 * cons_sleeping store. */
-	for (i = 0; i < ps->n_channels; i++)
-		*ps->channels[i]->cons_sleeping = 1;
-	FLIPC2_FULL_FENCE();	/* #299: store(sleeping)->load(prod_tail in scan)
-				 * store-load handshake needs mfence, not the
-				 * store-store WRITE_FENCE */
-
-	n = flipc2_pollset_scan(ps, events, max_events);
-	if (n > 0) {
-		for (i = 0; i < ps->n_channels; i++)
-			*ps->channels[i]->cons_sleeping = 0;
-		return n;
-	}
-
-	/* Block on every channel's prod_tail at once.  val = the value we
-	 * just saw armed (nothing ready, so prod_tail == cons_head); a
-	 * producer that advances any prod_tail wakes us — and the kernel's
-	 * per-word recheck catches one that advanced during arming. */
+	/*
+	 * Slow path: say on every channel that this side is about to sleep, and
+	 * look at its tail once more, so that a producer that commits meanwhile
+	 * is either seen here or sees that it has somebody to wake.
+	 */
 	for (i = 0; i < ps->n_channels; i++) {
-		waiters[i].uaddr = (unsigned int *)ps->channels[i]->prod_tail;
-		waiters[i].val   = *ps->channels[i]->prod_tail;
+		flipc2_channel_t ch = ps->channels[i];
+
+		/*
+		 * 🔴 #430: the value slept on is this side's own index, which is
+		 * where the tail of a channel with nothing in it stands.  The
+		 * tail was read again for it after the look: a producer that had
+		 * committed in between had its new tail slept on, and its wake
+		 * had been and gone, so the descriptor waited for the next one.
+		 */
+		waiters[i].uaddr = (unsigned int *)(uintptr_t)&ch->prod->tail;
+		waiters[i].val   = ch->cons->head;
+		if (flipc2_about_to_sleep(&ch->cons->sleepers, &ch->prod->tail)
+		    != ch->cons->head)
+			ready = 1;
 	}
 
-	/* timeout_ms == (uint32_t)-1 means "forever"; the futex trap encodes
+	/* timeout_ms == FLIPC2_FOREVER means "forever"; the futex trap encodes
 	 * forever as 0. */
-	(void) urmach_futex_waitv(waiters, ps->n_channels,
-				  timeout_ms == (uint32_t)-1 ? 0 : timeout_ms,
-				  &woken_index);
+	if (!ready)
+		(void) urmach_futex_waitv(waiters, ps->n_channels,
+					  timeout_ms == FLIPC2_FOREVER ? 0
+								: timeout_ms,
+					  &woken_index);
 
 	for (i = 0; i < ps->n_channels; i++)
-		*ps->channels[i]->cons_sleeping = 0;
+		flipc2_awake(&ps->channels[i]->cons->sleepers);
 
 	/* Final scan: who fired?  (Any return — woken, timeout, or early
 	 * recheck — funnels here; the caller polls again if nothing's ready.) */

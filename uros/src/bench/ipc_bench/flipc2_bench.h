@@ -36,10 +36,13 @@
 #define FLIPC2_WARMUP_ITERS     100
 #define FLIPC2_BENCH_ITERS      10000
 /*
- * Spin count before the adaptive wait falls back to the Mach semaphore.
+ * Spin count before the adaptive wait sleeps on the futex.
+ *
+ * ⚠️ The figures below are i386's, and of when the sleep was on a Mach
+ * semaphore, before #324: #125 has them measured again.
  *
  * Kept at 0 so the RPC benchmarks deterministically exercise the kernel's
- * semaphore sleep/wakeup + context-switch path (~8 us/wakeup on the SMP
+ * sleep/wakeup + context-switch path (~8 us/wakeup on the SMP
  * build) — the worst case.  (The old "cthreads are cooperative: spin is
  * useless" rationale is stale: userland has run preemptive 1:1 pthreads
  * since #82, so spinning is no longer inherently pointless.)
@@ -57,23 +60,6 @@
 #define FLIPC2_BENCH_CHAN_SIZE  (64 * 1024)
 #define FLIPC2_BENCH_RING_ENTRIES 256
 #define FLIPC2_CHILD_STACK_SIZE (64 * 1024)
-
-/* Well-known child port names (must not collide with ipc_bench's) */
-/*
- * 🔴 Same defect as ipc_bench.c's pair, same fix (#552): 0x2503 and 0x2603 are
- * indices 37 and 38 where the generation is eight bits wide and index 9 TWICE
- * where it is ten.  Built from indices, and the assertion is what keeps it
- * true on a target whose field is a third width.
- */
-#define FLIPC2_CHILD_SEM_FWD_INDEX  0x25
-#define FLIPC2_CHILD_SEM_REV_INDEX  0x26
-#define FLIPC2_CHILD_SEM_FWD   ((mach_port_t) MACH_PORT_MAKE(FLIPC2_CHILD_SEM_FWD_INDEX, 0))
-#define FLIPC2_CHILD_SEM_REV   ((mach_port_t) MACH_PORT_MAKE(FLIPC2_CHILD_SEM_REV_INDEX, 0))
-
-_Static_assert(MACH_PORT_INDEX(FLIPC2_CHILD_SEM_FWD)
-	    != MACH_PORT_INDEX(FLIPC2_CHILD_SEM_REV),
-	"the two child semaphore names land on one entry: this target's "
-	"generation field swallows the difference between the indices");
 
 /* Game simulation constants */
 #define GAME_DRAW_CMDS_PER_FRAME  60
@@ -112,8 +98,6 @@ struct flipc2_pair {
     flipc2_channel_t    rev_ch;
     flipc2_channel_t    fwd_peer;
     flipc2_channel_t    rev_peer;
-    mach_port_t         fwd_sem;
-    mach_port_t         rev_sem;
 };
 
 int  flipc2_pair_create(struct flipc2_pair *p, const char *label);
@@ -137,26 +121,12 @@ void  flipc2_stop_echo(struct flipc2_echo_args *args, flipc2_channel_t fwd_ch,
 /*  Inter-task helpers (flipc2_bench_inter.c)                          */
 /* ------------------------------------------------------------------ */
 
-/* Args struct for child echo task (shared via inherited memory) */
+/* What a child echo task is told: where it has the channels, and the pool. */
 struct flipc2_child_args {
     vm_address_t    fwd_base;
     vm_address_t    rev_base;
-    uint32_t        ring_offset;
-    uint32_t        ring_mask;
-    uint32_t        data_offset;
-    uint32_t        ring_entries;
-    mach_port_t     fwd_sem;
-    mach_port_t     rev_sem;
+    vm_address_t    bg_base;            /* flipc2_child_bg_echo_entry's */
     int             data_size;
-    /* Volatile field offsets (flat vs isolated layout) */
-    uint32_t        prod_tail_off;      /* offset from base to prod_tail */
-    uint32_t        cons_head_off;      /* offset from base to cons_head */
-    /* Buffer group fields (used by flipc2_child_bg_echo_entry) */
-    vm_address_t    bg_base;
-    uint32_t        bg_data_offset;
-    uint32_t        bg_slot_stride;
-    uint32_t        bg_slot_count;
-    uint32_t        bg_next_offset;
 };
 
 extern volatile struct flipc2_child_args flipc2_child_args_storage;
@@ -168,7 +138,7 @@ void flipc2_child_batch_echo_entry(void);
 void flipc2_child_bg_echo_entry(void);
 
 int  flipc2_inter_setup(flipc2_channel_t fwd_ch, flipc2_channel_t rev_ch,
-                         mach_port_t fwd_sem, mach_port_t rev_sem,
+                         flipc2_bufgroup_t bg, int by_role,
                          int data_size, void (*child_entry)(void),
                          const char *label,
                          mach_port_t *out_task, mach_port_t *out_thread);

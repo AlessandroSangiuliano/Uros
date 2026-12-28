@@ -28,7 +28,6 @@ bench_game_draw_commands(void)
 {
     flipc2_channel_t    ch;
     flipc2_channel_t    consumer;
-    mach_port_t         sem;
     flipc2_return_t     ret;
     struct flipc2_desc  *d;
     tvalspec_t          t0, t1;
@@ -36,7 +35,7 @@ bench_game_draw_commands(void)
 
     ret = flipc2_channel_create(FLIPC2_BENCH_CHAN_SIZE,
                                 FLIPC2_BENCH_RING_ENTRIES,
-                                &ch, &sem);
+                                &ch);
     if (ret != FLIPC2_SUCCESS) {
         printf("  game draw: create failed %d\n", ret);
         return;
@@ -120,7 +119,6 @@ bench_game_texture_stream(void)
 {
     flipc2_channel_t    ch;
     flipc2_channel_t    consumer;
-    mach_port_t         sem;
     flipc2_return_t     ret;
     struct flipc2_desc  *d;
     tvalspec_t          t0, t1;
@@ -129,7 +127,7 @@ bench_game_texture_stream(void)
 
     ret = flipc2_channel_create(FLIPC2_BENCH_CHAN_SIZE,
                                 FLIPC2_BENCH_RING_ENTRIES,
-                                &ch, &sem);
+                                &ch);
     if (ret != FLIPC2_SUCCESS) {
         printf("  game texture: create failed %d\n", ret);
         return;
@@ -186,7 +184,6 @@ bench_game_audio_buffer(void)
 {
     flipc2_channel_t    ch;
     flipc2_channel_t    consumer;
-    mach_port_t         sem;
     flipc2_return_t     ret;
     struct flipc2_desc  *d;
     tvalspec_t          t0, t1;
@@ -195,7 +192,7 @@ bench_game_audio_buffer(void)
 
     ret = flipc2_channel_create(FLIPC2_BENCH_CHAN_SIZE,
                                 FLIPC2_BENCH_RING_ENTRIES,
-                                &ch, &sem);
+                                &ch);
     if (ret != FLIPC2_SUCCESS) {
         printf("  game audio: create failed %d\n", ret);
         return;
@@ -252,7 +249,6 @@ bench_game_mixed_frame(void)
 {
     flipc2_channel_t    ch;
     flipc2_channel_t    consumer;
-    mach_port_t         sem;
     flipc2_return_t     ret;
     struct flipc2_desc  *d;
     tvalspec_t          t0, t1;
@@ -263,7 +259,7 @@ bench_game_mixed_frame(void)
 
     ret = flipc2_channel_create(FLIPC2_BENCH_CHAN_SIZE,
                                 FLIPC2_BENCH_RING_ENTRIES,
-                                &ch, &sem);
+                                &ch);
     if (ret != FLIPC2_SUCCESS) {
         printf("  game mixed: create failed %d\n", ret);
         return;
@@ -381,7 +377,6 @@ void
 bench_game_mixed_frame_inter(void)
 {
     flipc2_channel_t    fwd_ch, rev_ch;
-    mach_port_t         fwd_sem, rev_sem;
     mach_port_t         child_task, child_thread;
     flipc2_return_t     ret;
     struct flipc2_desc  *d;
@@ -393,7 +388,7 @@ bench_game_mixed_frame_inter(void)
 
     ret = flipc2_channel_create(FLIPC2_BENCH_CHAN_SIZE,
                                 FLIPC2_BENCH_RING_ENTRIES,
-                                &fwd_ch, &fwd_sem);
+                                &fwd_ch);
     if (ret != FLIPC2_SUCCESS) {
         printf("  game inter: fwd create failed %d\n", ret);
         return;
@@ -401,14 +396,14 @@ bench_game_mixed_frame_inter(void)
 
     ret = flipc2_channel_create(FLIPC2_BENCH_CHAN_SIZE,
                                 FLIPC2_BENCH_RING_ENTRIES,
-                                &rev_ch, &rev_sem);
+                                &rev_ch);
     if (ret != FLIPC2_SUCCESS) {
         printf("  game inter: rev create failed %d\n", ret);
         flipc2_channel_destroy(fwd_ch);
         return;
     }
 
-    if (flipc2_inter_setup(fwd_ch, rev_ch, fwd_sem, rev_sem,
+    if (flipc2_inter_setup(fwd_ch, rev_ch, (flipc2_bufgroup_t)0, 0,
                            0, flipc2_child_batch_echo_entry,
                            "game inter",
                            &child_task, &child_thread) != 0) {
