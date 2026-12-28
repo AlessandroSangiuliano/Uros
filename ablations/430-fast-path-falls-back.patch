@@ -1,0 +1,19 @@
+Kind: ablation
+Issue: #430
+Takes out: that a channel may be as large as what is mapped of it -- the attach refuses the one that ext_server made, and libvfs, which finds no channel, goes by Mach and does not say so: every byte is right, and not one of them went by FLIPC
+Run: --entry 86 300 -smp 4
+Expect: written by FLIPC, 0 requests, and read by Mach, 0: 2097152 of 2097152 bytes right -- WRONG
+
+diff --git a/uros/src/lib/libflipc2/flipc2_channel.c b/uros/src/lib/libflipc2/flipc2_channel.c
+index 2ae659a36..a8234943f 100644
+--- a/uros/src/lib/libflipc2/flipc2_channel.c
++++ b/uros/src/lib/libflipc2/flipc2_channel.c
+@@ -78,7 +78,7 @@ flipc2_header_check(const struct flipc2_channel_header *h, uint32_t mapped)
+         return FLIPC2_ERR_INVALID_ARGUMENT;
+     if (h->channel_size < FLIPC2_CHANNEL_SIZE_MIN ||
+         h->channel_size > FLIPC2_CHANNEL_SIZE_MAX ||
+-        (mapped != 0 && h->channel_size > mapped))
++        (mapped != 0 && h->channel_size >= mapped))
+         return FLIPC2_ERR_INVALID_ARGUMENT;
+     if (h->ring_offset != flipc2_ring_offset(h->layout_flags) ||
+         h->data_offset != h->ring_offset + h->ring_entries * FLIPC2_DESC_SIZE ||

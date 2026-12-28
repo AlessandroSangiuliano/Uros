@@ -1,0 +1,19 @@
+Kind: ablation
+Issue: #430
+Takes out: the place of a descriptor in the batch that it is of -- each is written where the first is, as flipc2_produce_reserve() called once for each does, and the batch is committed whole
+Run: --entry 86 200 -smp 4
+Expect: flipc_test: \[6\] 100000 of 100000 descriptors .* [1-9][0-9]* of them not the next; .* -- WRONG
+
+diff --git a/uros/src/mach_services/include/flipc2.h b/uros/src/mach_services/include/flipc2.h
+index 86869850c..9becafcad 100644
+--- a/uros/src/mach_services/include/flipc2.h
++++ b/uros/src/mach_services/include/flipc2.h
+@@ -449,7 +449,7 @@ flipc2_produce_reserve_at(flipc2_channel_t ch, uint32_t ahead)
+         if (index - ch->cached_cons_head >= ch->ring_entries)
+             return (struct flipc2_desc *)0;
+     }
+-    return flipc2_slot(ch, index);
++    return flipc2_slot(ch, ch->prod->tail);
+ }
+ 
+ /*

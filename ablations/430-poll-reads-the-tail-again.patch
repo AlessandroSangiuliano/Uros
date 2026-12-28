@@ -1,0 +1,19 @@
+Kind: ablation
+Issue: #430
+Takes out: that flipc2_poll() sleeps on the index that it found -- it reads the tail once more for the futex, as it did, and one that has moved since is slept on, with its descriptor there
+Run: --entry 86 200 -smp 4
+Expect: flipc_test: \[8\] .*: [1-9][0-9]* found only when the wait's 500 ms were up.* \(#430\) -- WRONG
+
+diff --git a/uros/src/lib/libflipc2/flipc2_pollset.c b/uros/src/lib/libflipc2/flipc2_pollset.c
+index 4593c385b..193f5efa7 100644
+--- a/uros/src/lib/libflipc2/flipc2_pollset.c
++++ b/uros/src/lib/libflipc2/flipc2_pollset.c
+@@ -168,6 +168,8 @@ flipc2_poll(flipc2_pollset_t ps,
+ 
+ 	/* timeout_ms == FLIPC2_FOREVER means "forever"; the futex trap encodes
+ 	 * forever as 0. */
++	for (i = 0; i < ps->n_channels; i++)
++		waiters[i].val = ps->channels[i]->prod->tail;
+ 	if (!ready)
+ 		(void) urmach_futex_waitv(waiters, ps->n_channels,
+ 					  timeout_ms == FLIPC2_FOREVER ? 0

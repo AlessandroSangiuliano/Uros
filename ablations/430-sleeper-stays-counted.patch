@@ -1,0 +1,19 @@
+Kind: ablation
+Issue: #430
+Takes out: that whoever has slept says that it is awake -- many producers left the word that says it as it was, and every release after the first wait made a trap to wake nobody
+Run: --entry 86 200 -smp 4
+Expect: flipc_test: \[7\] .*; at rest [1-9][0-9]* are said to sleep, and a release woke nobody, by a trap \(#126, #430\) -- WRONG
+
+diff --git a/uros/src/mach_services/include/flipc2.h b/uros/src/mach_services/include/flipc2.h
+index 86869850c..3270ba447 100644
+--- a/uros/src/mach_services/include/flipc2.h
++++ b/uros/src/mach_services/include/flipc2.h
+@@ -381,7 +381,7 @@ flipc2_about_to_sleep(volatile uint32_t *sleepers,
+ static inline void
+ flipc2_awake(volatile uint32_t *sleepers)
+ {
+-    (void)__atomic_sub_fetch(sleepers, 1, __ATOMIC_RELAXED);
++    (void)sleepers;
+ }
+ 
+ /*

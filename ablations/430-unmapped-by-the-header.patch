@@ -1,0 +1,19 @@
+Kind: ablation
+Issue: #430
+Takes out: that a channel is unmapped by the size it was made with -- the header says it, which the peer of a flat channel writes, and the page after the channel goes with it
+Run: --entry 86 200 -smp 4
+Expect: flipc_test: \[3\] .* and the page after the channel was unmapped with it \(#430, #928\) -- WRONG
+
+diff --git a/uros/src/lib/libflipc2/flipc2_channel.c b/uros/src/lib/libflipc2/flipc2_channel.c
+index 2ae659a36..be629e7b2 100644
+--- a/uros/src/lib/libflipc2/flipc2_channel.c
++++ b/uros/src/lib/libflipc2/flipc2_channel.c
+@@ -302,7 +302,7 @@ flipc2_channel_destroy(
+      * from the header, which the peer of a flat channel writes: it could have
+      * this task unmap what lies past the channel. */
+     vm_deallocate(mach_task_self(), (vm_address_t)channel->hdr,
+-                  channel->channel_size);
++                  channel->hdr->channel_size);
+ 
+     /* Free the handle */
+     vm_deallocate(mach_task_self(), (vm_address_t)channel,

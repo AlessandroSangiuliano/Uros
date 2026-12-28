@@ -1,0 +1,21 @@
+Kind: ablation
+Issue: #430
+Takes out: that a handle made on a channel in use looks at its indices before it says anything -- it remembers both as 0, and where they are about to come round 2^32, or just have, descriptors are read that nobody wrote and more are given than there is room for
+Run: --entry 86 200 -smp 4
+Expect: flipc_test: \[12\] handles made as the indices come round 2\^32: .* -- WRONG
+
+diff --git a/uros/src/lib/libflipc2/flipc2_channel.c b/uros/src/lib/libflipc2/flipc2_channel.c
+index 2ae659a36..00c2ccf94 100644
+--- a/uros/src/lib/libflipc2/flipc2_channel.c
++++ b/uros/src/lib/libflipc2/flipc2_channel.c
+@@ -143,8 +143,8 @@ flipc2_handle(uint8_t *base, const struct flipc2_channel_header *h)
+      * is for, so that it looks before it says anything (#430).  They began at 0,
+      * and where the channel's indices had just come round 2^32, or were about to,
+      * there was room that was not and descriptors that nobody had written. */
+-    ch->cached_cons_head = ch->prod->tail - h->ring_entries;
+-    ch->cached_prod_tail = ch->cons->head;
++    ch->cached_cons_head = 0;
++    ch->cached_prod_tail = 0;
+     ch->spurious_wakeups = 0;
+     ch->most_looks  = flipc2_most_looks();
+     ch->mapped_size = 0;

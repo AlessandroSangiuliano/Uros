@@ -1,0 +1,19 @@
+Kind: ablation
+Issue: #430
+Takes out: that a producer whose turn to publish has not come sleeps after a few looks -- it looks until it has, as it did, and at one processor the one before it cannot run until its time slice is over
+Run: --entry 86 300 -smp 1
+Expect: flipc_test: \[7\] [0-9]+ of 60000 descriptors of 3 producers at once in 6[0-9]{4} ms .* -- WRONG
+
+diff --git a/uros/src/mach_services/include/flipc2.h b/uros/src/mach_services/include/flipc2.h
+index 86869850c..00c39143d 100644
+--- a/uros/src/mach_services/include/flipc2.h
++++ b/uros/src/mach_services/include/flipc2.h
+@@ -621,7 +621,7 @@ flipc2_produce_wait_mpsc(flipc2_channel_t ch, uint32_t spin_count,
+ static inline void
+ flipc2_produce_commit_mpsc(flipc2_channel_t ch, uint32_t my_idx)
+ {
+-    const uint32_t looks = flipc2_looks(ch, FLIPC2_LINE_SPIN);
++    const uint32_t looks = 0xffffffffu;
+     uint32_t tail, i;
+ 
+     for (i = 0; (tail = flipc2_seen(&ch->prod->tail)) != my_idx; i++) {

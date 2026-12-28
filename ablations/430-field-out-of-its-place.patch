@@ -1,0 +1,31 @@
+Kind: ablation
+Issue: #430
+Takes out: that the producer's tail is where the format has it -- it changes places with the count beside it, and flipc2.h's own checks with the two, so that every program built with that header goes on and one that has the documented offsets reads the wrong field
+Run: --entry 86 200 -smp 4
+Expect: flipc_test: \[1\] a peer with the table of offsets alone .*: not in a flat channel, not in an isolated one \(#430\) -- WRONG
+
+diff --git a/uros/src/mach_services/include/flipc2.h b/uros/src/mach_services/include/flipc2.h
+index 86869850c..e63aab000 100644
+--- a/uros/src/mach_services/include/flipc2.h
++++ b/uros/src/mach_services/include/flipc2.h
+@@ -178,8 +178,8 @@ struct flipc2_channel_header {
+ /* What the producer writes and the consumer reads. */
+ struct flipc2_producer {
+     /* With every descriptor. */
+-    volatile uint32_t   tail;       /* next ring slot to write           */
+     volatile uint32_t   wakeups;    /* wakes on the tail, a statistic    */
++    volatile uint32_t   tail;       /* next ring slot to write           */
+     uint8_t             _pad_tail[FLIPC2_LINE - 8];
+ 
+     /* As it goes to sleep and wakes, and read with every descriptor that the
+@@ -248,8 +248,8 @@ FLIPC2_AT(flipc2_channel_header, data_offset, 24);
+ FLIPC2_AT(flipc2_channel_header, data_size, 28);
+ FLIPC2_AT(flipc2_channel_header, desc_size, 32);
+ FLIPC2_AT(flipc2_channel_header, layout_flags, 36);
+-FLIPC2_AT(flipc2_producer, tail, 0);
+-FLIPC2_AT(flipc2_producer, wakeups, 4);
++FLIPC2_AT(flipc2_producer, tail, 4);
++FLIPC2_AT(flipc2_producer, wakeups, 0);
+ FLIPC2_AT(flipc2_producer, sleepers, FLIPC2_LINE);
+ FLIPC2_AT(flipc2_producer, reserved, 2 * FLIPC2_LINE);
+ FLIPC2_AT(flipc2_producer, in_line, 2 * FLIPC2_LINE + 4);

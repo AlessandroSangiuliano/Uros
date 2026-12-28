@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #430
+Takes out: that where there is one processor a wait does not look at the ring before it sleeps -- it makes the looks that it is given, 4096 of them for libvfs, 60 to 210 us in which whoever is to answer waits for that processor
+Run: --entry 86 300 -smp 1
+Expect: flipc_test: \[10\] at 1 processor a wait given 4096 looks makes 0 of them at the most: it says that nothing is there in [0-9]{5,} ns, .* -- WRONG
+
+diff --git a/uros/src/mach_services/include/flipc2.h b/uros/src/mach_services/include/flipc2.h
+index 86869850c..e00f170ff 100644
+--- a/uros/src/mach_services/include/flipc2.h
++++ b/uros/src/mach_services/include/flipc2.h
+@@ -395,7 +395,8 @@ flipc2_awake(volatile uint32_t *sleepers)
+ static inline uint32_t
+ flipc2_looks(flipc2_channel_t ch, uint32_t asked)
+ {
+-    return asked < ch->most_looks ? asked : ch->most_looks;
++    (void)ch;
++    return asked;
+ }
+ 
+ /*
