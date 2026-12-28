@@ -2755,7 +2755,7 @@ as_leaver(void)
 	printf("musl_test (leave-children): WRONG -- %d processes of %d left a "
 	       "child each, and then %s\n", left, LEAVERS,
 	       p < 0 || (WIFEXITED(st) && WEXITSTATUS(st) == 1) ?
-	       "fork() was REFUSED" : "a wait FAILED");
+	       "fork() was refused" : "a wait failed");
 	return 1;
 }
 

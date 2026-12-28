@@ -4,7 +4,7 @@ Takes out: proc_server's adoption of the children of a process that ends, as 117
 Option: -DOSFMK_BUILD_CHAR_SERVER=ON
 Option: -DUROS_BUNDLE_USH=ON
 Script: scripts/ush-x86_64.py
-Expect: ush-x86_64: .*musl_test \(leave-children\): WRONG -- [0-9]+ processes of 1000 left a child each, and then fork\(\) was REFUSED
+Expect: ush-x86_64: .*musl_test \(leave-children\): WRONG -- [0-9]+ processes of 1000 left a child each, and then fork\(\) was refused
 
 diff --git a/uros/src/servers/proc_server/proc_main.c b/uros/src/servers/proc_server/proc_main.c
 --- a/uros/src/servers/proc_server/proc_main.c
