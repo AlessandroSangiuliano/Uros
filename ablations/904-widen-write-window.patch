@@ -4,19 +4,19 @@ Holds open: the window between a writer taking the slot at prod_tail and publish
 Run: --entry 14 600 -smp 4
 
 diff --git a/uros/src/lib/libposix-uros/posix_pipe.c b/uros/src/lib/libposix-uros/posix_pipe.c
-index fc47e263..08e180a0 100644
+index 2c42a407b..3f0323eaa 100644
 --- a/uros/src/lib/libposix-uros/posix_pipe.c
 +++ b/uros/src/lib/libposix-uros/posix_pipe.c
-@@ -42,6 +42,8 @@
+@@ -47,6 +47,8 @@
  #include <servers/netname.h>    /* netname_look_up: pipe_server's port */
  #include "mach.h"               /* MIG: vm_inherit */
  #include "pipe.h"               /* MIG: pipe.defs, pipe_server (#904) */
 +#include <mach/thread_switch.h>	/* 904-widen-write-window */
 +#include <mach/mach_syscalls.h>	/* 904-widen-write-window */
  
- /*
-  * flipc2.h's flipc2_ring_count() never reads its `hdr', and this library is
-@@ -378,6 +380,8 @@ __uros_pipe_write(struct uros_pipe *p, const struct uros_pipe_iov *iov,
+ #include <flipc2.h>
+ 
+@@ -374,6 +376,8 @@ __uros_pipe_write(struct uros_pipe *p, const struct uros_pipe_iov *iov,
  		d->param[1] = 0;
  		d->param[2] = 0;
  		d->status = 0;

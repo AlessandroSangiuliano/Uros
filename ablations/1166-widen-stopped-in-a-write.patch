@@ -5,6 +5,7 @@ Run: --entry 14 600 -smp 1
 Premise: none -- nothing outside the library sees the lock, and the arm of 1166-one-pipe-for-both hangs only if the stop came while it was held
 
 diff --git a/uros/src/lib/libposix-uros/posix_pipe.c b/uros/src/lib/libposix-uros/posix_pipe.c
+index 2c42a407b..02820c3f2 100644
 --- a/uros/src/lib/libposix-uros/posix_pipe.c
 +++ b/uros/src/lib/libposix-uros/posix_pipe.c
 @@ -43,6 +43,8 @@
@@ -16,7 +17,7 @@ diff --git a/uros/src/lib/libposix-uros/posix_pipe.c b/uros/src/lib/libposix-uro
  #include <mach/vm_inherit.h>
  #include <servers/netname.h>    /* netname_look_up: pipe_server's port */
  #include "mach.h"               /* MIG: vm_inherit */
-@@ -306,6 +308,13 @@ iov_total(const struct uros_pipe_iov *iov, int iovcnt, size_t *out)
+@@ -297,6 +299,13 @@ iov_total(const struct uros_pipe_iov *iov, int iovcnt, size_t *out)
  /*  The two ends                                                       */
  /* ------------------------------------------------------------------ */
  
@@ -30,7 +31,7 @@ diff --git a/uros/src/lib/libposix-uros/posix_pipe.c b/uros/src/lib/libposix-uro
  long
  __uros_pipe_write(struct uros_pipe *p, const struct uros_pipe_iov *iov,
  		  int iovcnt, int nonblock)
-@@ -316,11 +325,15 @@ __uros_pipe_write(struct uros_pipe *p, const struct uros_pipe_iov *iov,
+@@ -307,11 +316,15 @@ __uros_pipe_write(struct uros_pipe *p, const struct uros_pipe_iov *iov,
  	size_t			total, done = 0, koff = 0;
  	int			k = 0;
  	long			stopped = 0;	/* why it stopped short */
@@ -45,8 +46,8 @@ diff --git a/uros/src/lib/libposix-uros/posix_pipe.c b/uros/src/lib/libposix-uro
 +		widen_1166(100);
  
  	pipe_lock(&sh->wlock);
- 	/* Another task's writer moved cons_head on since this handle looked. */
-@@ -387,7 +400,11 @@ __uros_pipe_write(struct uros_pipe *p, const struct uros_pipe_iov *iov,
+ 	/* Another task's writer moved the head on since this handle looked. */
+@@ -378,7 +391,11 @@ __uros_pipe_write(struct uros_pipe *p, const struct uros_pipe_iov *iov,
  		data_made(sh);
  		done += chunk;
  	}
