@@ -7221,11 +7221,15 @@ device_master_cap_revoked(uint64_t cap_id)
 			 * off the list.  Its next ask is refused, and what it
 			 * was told before it knows still: the free asks its
 			 * driver, whatever has become of the capability.
+			 * #1216: and by another it may be granted anew, one
+			 * whose grant had failed too: nothing of it is mapped.
 			 */
 			if (device_unpoliced(r->user[u].bdf)) {
-				torn += r->user[u].reads || r->user[u].writes;
+				torn += r->user[u].reads || r->user[u].writes
+					|| !r->user[u].identity;
 				r->user[u].reads = 0;
 				r->user[u].writes = 0;
+				r->user[u].identity = 1;
 				u++;
 				continue;
 			}
