@@ -50,7 +50,7 @@ bench_game_draw_commands(void)
     /* Warmup */
     for (frame = 0; frame < 10; frame++) {
         for (cmd = 0; cmd < GAME_DRAW_CMDS_PER_FRAME; cmd++) {
-            d = flipc2_produce_reserve(ch);
+            d = flipc2_produce_reserve_at(ch, cmd);
             d->opcode = 0x10;  /* DRAW_TRIANGLES */
             d->cookie = cmd;
             d->param[0] = 1000 + cmd;  /* vertex count */
@@ -63,17 +63,16 @@ bench_game_draw_commands(void)
         }
         flipc2_produce_commit_n(ch, GAME_DRAW_CMDS_PER_FRAME);
 
-        for (cmd = 0; cmd < GAME_DRAW_CMDS_PER_FRAME; cmd++) {
-            flipc2_consume_peek(consumer);
-            flipc2_consume_release(consumer);
-        }
+        for (cmd = 0; cmd < GAME_DRAW_CMDS_PER_FRAME; cmd++)
+            flipc2_consume_peek_at(consumer, cmd);
+        flipc2_consume_release_n(consumer, GAME_DRAW_CMDS_PER_FRAME);
     }
 
     /* Timed run */
     flipc2_get_time(&t0);
     for (frame = 0; frame < GAME_FRAMES; frame++) {
         for (cmd = 0; cmd < GAME_DRAW_CMDS_PER_FRAME; cmd++) {
-            d = flipc2_produce_reserve(ch);
+            d = flipc2_produce_reserve_at(ch, cmd);
             d->opcode = 0x10;
             d->cookie = cmd;
             d->param[0] = 1000 + cmd;
@@ -86,10 +85,9 @@ bench_game_draw_commands(void)
         }
         flipc2_produce_commit_n(ch, GAME_DRAW_CMDS_PER_FRAME);
 
-        for (cmd = 0; cmd < GAME_DRAW_CMDS_PER_FRAME; cmd++) {
-            flipc2_consume_peek(consumer);
-            flipc2_consume_release(consumer);
-        }
+        for (cmd = 0; cmd < GAME_DRAW_CMDS_PER_FRAME; cmd++)
+            flipc2_consume_peek_at(consumer, cmd);
+        flipc2_consume_release_n(consumer, GAME_DRAW_CMDS_PER_FRAME);
     }
     flipc2_get_time(&t1);
 
@@ -275,7 +273,7 @@ bench_game_mixed_frame(void)
     for (frame = 0; frame < 10; frame++) {
         /* 60 draw commands */
         for (cmd = 0; cmd < GAME_DRAW_CMDS_PER_FRAME; cmd++) {
-            d = flipc2_produce_reserve(ch);
+            d = flipc2_produce_reserve_at(ch, cmd);
             d->opcode = 0x10;
             d->cookie = cmd;
             d->param[0] = 1000 + cmd;
@@ -285,7 +283,8 @@ bench_game_mixed_frame(void)
             d->status = 0;
         }
         /* texture upload */
-        d = flipc2_produce_reserve(ch);
+        d = flipc2_produce_reserve_at(ch,
+                                       GAME_DRAW_CMDS_PER_FRAME);
         d->opcode = 0x20;
         d->flags = FLIPC2_FLAG_DATA_INLINE | FLIPC2_FLAG_BATCH;
         d->data_offset = tex_off;
@@ -293,7 +292,8 @@ bench_game_mixed_frame(void)
         d->status = 0;
         memset(flipc2_data_ptr(ch, tex_off), 0xDD, GAME_TEXTURE_CHUNK_SIZE);
         /* audio buffer */
-        d = flipc2_produce_reserve(ch);
+        d = flipc2_produce_reserve_at(ch,
+                                       GAME_DRAW_CMDS_PER_FRAME + 1);
         d->opcode = 0x30;
         d->flags = FLIPC2_FLAG_DATA_INLINE;
         d->data_offset = audio_off;
@@ -303,17 +303,16 @@ bench_game_mixed_frame(void)
 
         flipc2_produce_commit_n(ch, total_descs);
 
-        for (cmd = 0; cmd < total_descs; cmd++) {
-            flipc2_consume_peek(consumer);
-            flipc2_consume_release(consumer);
-        }
+        for (cmd = 0; cmd < total_descs; cmd++)
+            flipc2_consume_peek_at(consumer, cmd);
+        flipc2_consume_release_n(consumer, total_descs);
     }
 
     /* Timed run */
     flipc2_get_time(&t0);
     for (frame = 0; frame < GAME_FRAMES; frame++) {
         for (cmd = 0; cmd < GAME_DRAW_CMDS_PER_FRAME; cmd++) {
-            d = flipc2_produce_reserve(ch);
+            d = flipc2_produce_reserve_at(ch, cmd);
             d->opcode = 0x10;
             d->cookie = cmd;
             d->param[0] = 1000 + cmd;
@@ -323,14 +322,16 @@ bench_game_mixed_frame(void)
             d->flags = FLIPC2_FLAG_BATCH;
             d->status = 0;
         }
-        d = flipc2_produce_reserve(ch);
+        d = flipc2_produce_reserve_at(ch,
+                                       GAME_DRAW_CMDS_PER_FRAME);
         d->opcode = 0x20;
         d->flags = FLIPC2_FLAG_DATA_INLINE | FLIPC2_FLAG_BATCH;
         d->data_offset = tex_off;
         d->data_length = GAME_TEXTURE_CHUNK_SIZE;
         d->status = 0;
         memset(flipc2_data_ptr(ch, tex_off), 0xDD, GAME_TEXTURE_CHUNK_SIZE);
-        d = flipc2_produce_reserve(ch);
+        d = flipc2_produce_reserve_at(ch,
+                                       GAME_DRAW_CMDS_PER_FRAME + 1);
         d->opcode = 0x30;
         d->flags = FLIPC2_FLAG_DATA_INLINE;
         d->data_offset = audio_off;
@@ -340,10 +341,9 @@ bench_game_mixed_frame(void)
 
         flipc2_produce_commit_n(ch, total_descs);
 
-        for (cmd = 0; cmd < total_descs; cmd++) {
-            flipc2_consume_peek(consumer);
-            flipc2_consume_release(consumer);
-        }
+        for (cmd = 0; cmd < total_descs; cmd++)
+            flipc2_consume_peek_at(consumer, cmd);
+        flipc2_consume_release_n(consumer, total_descs);
     }
     flipc2_get_time(&t1);
 
@@ -415,7 +415,7 @@ bench_game_mixed_frame_inter(void)
     /* Warmup */
     for (frame = 0; frame < 10; frame++) {
         for (cmd = 0; cmd < GAME_DRAW_CMDS_PER_FRAME; cmd++) {
-            d = flipc2_produce_reserve(fwd_ch);
+            d = flipc2_produce_reserve_at(fwd_ch, cmd);
             d->opcode = 0x10;
             d->cookie = cmd;
             d->param[0] = 1000 + cmd;
@@ -424,7 +424,8 @@ bench_game_mixed_frame_inter(void)
             d->flags = FLIPC2_FLAG_BATCH;
             d->status = 0;
         }
-        d = flipc2_produce_reserve(fwd_ch);
+        d = flipc2_produce_reserve_at(fwd_ch,
+                                       GAME_DRAW_CMDS_PER_FRAME);
         d->opcode = 0x20;
         d->flags = FLIPC2_FLAG_DATA_INLINE | FLIPC2_FLAG_BATCH;
         d->data_offset = tex_off;
@@ -432,7 +433,8 @@ bench_game_mixed_frame_inter(void)
         d->status = 0;
         memset(flipc2_data_ptr(fwd_ch, tex_off), 0xDD,
                GAME_TEXTURE_CHUNK_SIZE);
-        d = flipc2_produce_reserve(fwd_ch);
+        d = flipc2_produce_reserve_at(fwd_ch,
+                                       GAME_DRAW_CMDS_PER_FRAME + 1);
         d->opcode = 0x30;
         d->flags = FLIPC2_FLAG_DATA_INLINE;
         d->data_offset = audio_off;
@@ -454,7 +456,7 @@ bench_game_mixed_frame_inter(void)
     flipc2_get_time(&t0);
     for (frame = 0; frame < GAME_FRAMES; frame++) {
         for (cmd = 0; cmd < GAME_DRAW_CMDS_PER_FRAME; cmd++) {
-            d = flipc2_produce_reserve(fwd_ch);
+            d = flipc2_produce_reserve_at(fwd_ch, cmd);
             d->opcode = 0x10;
             d->cookie = cmd;
             d->param[0] = 1000 + cmd;
@@ -464,7 +466,8 @@ bench_game_mixed_frame_inter(void)
             d->flags = FLIPC2_FLAG_BATCH;
             d->status = 0;
         }
-        d = flipc2_produce_reserve(fwd_ch);
+        d = flipc2_produce_reserve_at(fwd_ch,
+                                       GAME_DRAW_CMDS_PER_FRAME);
         d->opcode = 0x20;
         d->flags = FLIPC2_FLAG_DATA_INLINE | FLIPC2_FLAG_BATCH;
         d->data_offset = tex_off;
@@ -472,7 +475,8 @@ bench_game_mixed_frame_inter(void)
         d->status = 0;
         memset(flipc2_data_ptr(fwd_ch, tex_off), 0xDD,
                GAME_TEXTURE_CHUNK_SIZE);
-        d = flipc2_produce_reserve(fwd_ch);
+        d = flipc2_produce_reserve_at(fwd_ch,
+                                       GAME_DRAW_CMDS_PER_FRAME + 1);
         d->opcode = 0x30;
         d->flags = FLIPC2_FLAG_DATA_INLINE;
         d->data_offset = audio_off;

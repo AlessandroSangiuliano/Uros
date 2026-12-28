@@ -496,7 +496,7 @@ bench_flipc2_inter_batch(const char *label, int batch_size, int iters)
     /* Warmup */
     for (i = 0; i < FLIPC2_WARMUP_ITERS; i++) {
         for (j = 0; j < batch_size; j++) {
-            d = flipc2_produce_reserve(fwd_ch);
+            d = flipc2_produce_reserve_at(fwd_ch, j);
             d->opcode = 1;
             d->cookie = j;
             d->data_offset = 0;
@@ -516,7 +516,7 @@ bench_flipc2_inter_batch(const char *label, int batch_size, int iters)
     flipc2_get_time(&t0);
     for (i = 0; i < iters; i++) {
         for (j = 0; j < batch_size; j++) {
-            d = flipc2_produce_reserve(fwd_ch);
+            d = flipc2_produce_reserve_at(fwd_ch, j);
             d->opcode = 1;
             d->cookie = j;
             d->data_offset = 0;

@@ -415,21 +415,33 @@ flipc2_slot(flipc2_channel_t ch, uint32_t index)
 /* ------------------------------------------------------------------ */
 
 /*
- * Reserve the next ring slot for writing.
- * Returns pointer to the descriptor, or NULL if ring is full or corrupt.
+ * Reserve a ring slot for writing, `ahead' of the next one: 0 for that, 1 for the
+ * one after it, as many as flipc2_produce_commit_n() is to commit at once.
+ * Returns pointer to the descriptor, or NULL if the ring has no room for it or is
+ * corrupt.
+ */
+static inline struct flipc2_desc *
+flipc2_produce_reserve_at(flipc2_channel_t ch, uint32_t ahead)
+{
+    uint32_t index = ch->prod->tail + ahead;
+
+    if (index - ch->cached_cons_head >= ch->ring_entries) {
+        ch->cached_cons_head = flipc2_seen(&ch->cons->head);
+        /* Full; or, past that, a head that was put beyond the tail. */
+        if (index - ch->cached_cons_head >= ch->ring_entries)
+            return (struct flipc2_desc *)0;
+    }
+    return flipc2_slot(ch, index);
+}
+
+/*
+ * Reserve the next ring slot for writing.  It is the same one until it is
+ * committed (#430): for a batch, flipc2_produce_reserve_at().
  */
 static inline struct flipc2_desc *
 flipc2_produce_reserve(flipc2_channel_t ch)
 {
-    uint32_t tail = ch->prod->tail;
-
-    if (tail - ch->cached_cons_head >= ch->ring_entries) {
-        ch->cached_cons_head = flipc2_seen(&ch->cons->head);
-        /* Full; or, past that, a head that was put beyond the tail. */
-        if (tail - ch->cached_cons_head >= ch->ring_entries)
-            return (struct flipc2_desc *)0;
-    }
-    return flipc2_slot(ch, tail);
+    return flipc2_produce_reserve_at(ch, 0);
 }
 
 /* As many descriptors as the consumer wants to be woken for (#124). */
@@ -612,23 +624,32 @@ flipc2_produce_commit_mpsc(flipc2_channel_t ch, uint32_t my_idx)
 /* ------------------------------------------------------------------ */
 
 /*
- * Peek at the next available descriptor.
- * Returns pointer to the descriptor, or NULL if ring is empty or corrupt.
+ * Peek at an available descriptor, `ahead' of the next one, of a batch that
+ * flipc2_consume_release_n() is to let go of at once.
+ * Returns pointer to the descriptor, or NULL if there is none so far ahead, or the
+ * ring is corrupt.
  */
 static inline struct flipc2_desc *
-flipc2_consume_peek(flipc2_channel_t ch)
+flipc2_consume_peek_at(flipc2_channel_t ch, uint32_t ahead)
 {
     uint32_t head = ch->cons->head;
     uint32_t avail = ch->cached_prod_tail - head;
 
-    if (avail == 0 || avail > ch->ring_entries) {
+    if (avail <= ahead || avail > ch->ring_entries) {
         ch->cached_prod_tail = flipc2_seen(&ch->prod->tail);
         avail = ch->cached_prod_tail - head;
-        /* Empty; or a tail that was put past the ring's capacity. */
-        if (avail == 0 || avail > ch->ring_entries)
+        /* Not there; or a tail that was put past the ring's capacity. */
+        if (avail <= ahead || avail > ch->ring_entries)
             return (struct flipc2_desc *)0;
     }
-    return flipc2_slot(ch, head);
+    return flipc2_slot(ch, head + ahead);
+}
+
+/* The next available descriptor, or NULL if the ring is empty or corrupt. */
+static inline struct flipc2_desc *
+flipc2_consume_peek(flipc2_channel_t ch)
+{
+    return flipc2_consume_peek_at(ch, 0);
 }
 
 /*

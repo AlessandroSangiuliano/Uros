@@ -57,7 +57,7 @@ bench_flipc2_throughput(const char *label, int batch_size, int iters)
     flipc2_get_time(&t0);
     for (i = 0; i < iters; i++) {
         for (j = 0; j < batch_size; j++) {
-            d = flipc2_produce_reserve(ch);
+            d = flipc2_produce_reserve_at(ch, j);
             d->opcode = 0;
             d->cookie = j;
             d->data_offset = 0;
@@ -67,10 +67,9 @@ bench_flipc2_throughput(const char *label, int batch_size, int iters)
         }
         flipc2_produce_commit_n(ch, batch_size);
 
-        for (j = 0; j < batch_size; j++) {
-            flipc2_consume_peek(consumer);
-            flipc2_consume_release(consumer);
-        }
+        for (j = 0; j < batch_size; j++)
+            flipc2_consume_peek_at(consumer, j);
+        flipc2_consume_release_n(consumer, batch_size);
     }
     flipc2_get_time(&t1);
 
