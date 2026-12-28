@@ -683,17 +683,7 @@ if grep -aq "$MI_ENTRY" "$LOG"; then
 		echo "  log: ${RAWLOG:-$LOG}"
 		exit 1
 	fi
-	# ⚠️ Unless this boot IS the preemption test, on a machine with one
-	# processor (#461).
-	#
-	# There the test is started from load_context() and takes the place of
-	# the first thread -- deliberately, because the ordinary first thread
-	# reaches bootstrap_create and panics there in less time than the test
-	# needs -- so `startup: first thread running' never prints and cannot.
-	# Demanding it of that boot is demanding the one thing it was arranged
-	# not to do, and the test's own verdict below is its contract instead.
-	if ! grep -aq 'startup: first thread' "$LOG" \
-	   && ! grep -aq 'preempt_test: starting' "$LOG"; then
+	if ! grep -aq 'startup: first thread' "$LOG"; then
 		echo "  FAILED: entered setup_main and neither reached the first"
 		echo "          thread nor trapped -- it is wedged, which is the case"
 		echo "          #428 exists for"

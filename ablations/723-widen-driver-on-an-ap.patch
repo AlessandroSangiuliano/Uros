@@ -6,7 +6,7 @@ Run: --entry 5 300 -smp 2
 Premise: 723-widen: the driver stands on processor [1-9][0-9]*
 
 diff --git a/uros/src/mach_kernel/x86_64/cpu/startup.c b/uros/src/mach_kernel/x86_64/cpu/startup.c
-index 4bc5e5a1b..3157f6b20 100644
+index 6e92c3959..413aa381f 100644
 --- a/uros/src/mach_kernel/x86_64/cpu/startup.c
 +++ b/uros/src/mach_kernel/x86_64/cpu/startup.c
 @@ -19,6 +19,7 @@
@@ -17,9 +17,9 @@ index 4bc5e5a1b..3157f6b20 100644
  #include <kern/startup.h>	/* #448: the interface, so it is checked */
  #include <kern/clock.h>		/* #425: clock_config, the clock devices */
  #include <mach/machine/vm_param.h>
-@@ -887,8 +888,26 @@ machine_processors_ready(void)
- 		 * a processor that is already in the scheduler, and this is the
- 		 * first instant at which one is.  Does not return.
+@@ -911,9 +912,26 @@ machine_processors_ready(void)
+ 		 * instant at which an application processor is; and because
+ 		 * whoever makes them must be a thread (#1212).  Does not return.
  		 */
 -		if (boot_flag('P') && want > 1)
 +		if (boot_flag('P') && want > 1) {
@@ -41,7 +41,8 @@ index 4bc5e5a1b..3157f6b20 100644
 +				       "%d\n", cpu_number());
 +			}
  			preempt_test_run_remote();
-+		}
+-		else if (boot_flag('P'))
++		} else if (boot_flag('P'))
+ 			preempt_test_run();
  
  		/*
- 		 * -G: thread_get_state() and thread_set_state() themselves,
