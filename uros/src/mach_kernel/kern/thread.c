@@ -836,6 +836,44 @@ stack_statistics(
 
 
 /*
+ *	thread_stack_lock_try:
+ *
+ *	Lock a thread, at splsched, if its kernel stack is wired, so that who
+ *	must not take a fault can read it, until thread_unlock() (#1078).
+ *
+ *	The swappers unwire the stack of a thread that has slept for long, and
+ *	swapin_thread() wires it again before the thread runs.  From the one to
+ *	the other its pages are the VM's, and as each comes back it is busy, and
+ *	for a moment not mapped: a read then faults, and the fault waits.  The
+ *	idle thread, whose census reads the stacks of others, must never wait
+ *	(#1114).
+ *
+ *	Both swappers mark a thread under this lock before they touch its
+ *	stack, and swapin_thread() takes the mark away under it once the stack
+ *	is wired.  The processor set's lock is not enough: the task swapper
+ *	marks a thread without it.
+ *
+ *	FALSE, with nothing locked, when the stack is not wired, and when the
+ *	lock is taken: who must not wait does not wait for it either.
+ */
+
+boolean_t
+thread_stack_lock_try(
+	thread_t	thread)
+{
+	if (!simple_lock_try(&thread->lock))
+		return FALSE;
+#if	THREAD_SWAPPER
+	if ((thread->swap_state & TH_SW_STATE) != TH_SW_IN &&
+	    (thread->swap_state & TH_SW_STATE) != TH_SW_UNSWAPPABLE) {
+		thread_unlock(thread);
+		return FALSE;
+	}
+#endif	/* THREAD_SWAPPER */
+	return TRUE;
+}
+
+/*
  *	stack_privilege:
  *
  *	Records the thread's kernel stack as reserved for it.  A thread keeps
@@ -3037,8 +3075,9 @@ stack_finalize(
  *	The most of its kernel stack that any thread has used since boot, in
  *	bytes; in *userp the same without the kernel task's threads, as the one
  *	that starts the machine goes deeper than any system call does, and
- *	would hide them; and in *stacksp how many stacks were looked at now
- *	(#1078).
+ *	would hide them; in *stacksp how many stacks were looked at now, and
+ *	in *unreadp how many threads' were not, because thread_stack_lock_try()
+ *	said no (#1078).
  *
  *	A stack is marked when it comes from the map, and not when it goes from
  *	one thread to the next, so what a thread that has ended wrote is still
@@ -3052,9 +3091,10 @@ vm_size_t
 stack_deepest(
 	processor_set_t	pset,
 	vm_size_t	*userp,
-	unsigned int	*stacksp)
+	unsigned int	*stacksp,
+	unsigned int	*unreadp)
 {
-	unsigned int	stacks;
+	unsigned int	stacks, unread = 0;
 	vm_size_t	deepest, user = 0;
 	thread_t	thread;
 
@@ -3062,17 +3102,27 @@ stack_deepest(
 	deepest = user;
 	queue_iterate(&pset->threads, thread, thread_t, pset_threads) {
 		vm_size_t	used;
+		spl_t		s;
 
 		if (thread->kernel_stack == 0)
 			continue;
-		stacks++;
+		s = splsched();
+		if (!thread_stack_lock_try(thread)) {
+			splx(s);
+			unread++;
+			continue;
+		}
 		used = stack_usage(thread->kernel_stack);
+		thread_unlock(thread);
+		splx(s);
+		stacks++;
 		if (used > deepest)
 			deepest = used;
 		if (used > user && thread->task != kernel_task)
 			user = used;
 	}
 	*stacksp = stacks;
+	*unreadp = unread;
 
 	simple_lock(&stack_usage_lock);
 	if (deepest > stack_max_usage)

@@ -284,11 +284,18 @@ census_state(int state)
  *
  * The debugger's `T' reads the same frame through the same CTX_ indices.
  *
- * Every read stays inside the thread's own kernel stack and is asked of the
+ * Every read stays inside the thread's own kernel stack, which is wired, and
+ * stays so while the thread is locked: each frame used to be asked of the
  * kernel pmap first, as x86_64_backtrace() does.  ⚠️ The machine has been
  * idle for QUIET_PASSES when this runs, but another processor can still wake
  * a sleeper during the walk.  That gives a wrong chain, never a fault -- so a
  * chain is evidence when it agrees with the from= on the line above it.
+ *
+ * 🔴 The pmap's answer did not hold (#1078): swapin_thread(), on another
+ * processor, maps each page of a stack anew, and for a moment it is not mapped.
+ * A read then faults, in the idle thread, which must not wait for the page
+ * (thread_stack_lock_try()).  So the addresses are copied with the thread
+ * locked, and looked up after.
  */
 #define	CENSUS_STACK_MAX	16
 
@@ -347,58 +354,63 @@ _Static_assert(sizeof (void *) == sizeof (uint64_t),
 static void
 census_stack(thread_t th)
 {
-	pmap_t		 kernel = pmap_kernel();
-	uint64_t	 low = (uint64_t) CENSUS_LOAD(th->kernel_stack);
-	uint64_t	 high = low + KERNEL_STACK_SIZE;
-	uint64_t	 sp, rbp;
-	const uint64_t	*saved;
-	unsigned	 depth;
+	uint64_t	 ret[CENSUS_STACK_MAX];
+	uint64_t	 low, high, sp, rbp;
+	unsigned	 depth, frames = 0;
+	boolean_t	 inside, ran = FALSE;
+	spl_t		 s;
 
-	if ((th->state & TH_RUN) != 0 || low == 0)
+	if ((th->state & TH_RUN) != 0 || th->kernel_stack == 0)
 		return;
 
+	s = splsched();
+	if (!thread_stack_lock_try(th)) {
+		splx(s);
+		printf("quiet_census:     stack th=%p: swapped out, or its "
+		       "thread is locked, not walked\n", th);
+		return;
+	}
+	low = (uint64_t) th->kernel_stack;
+	high = low + KERNEL_STACK_SIZE;
 	sp = th->mact.xxx_pcb.ctx.rsp;
-	if (sp < low || sp + (CTX_RETURN + 1) * 8 > high ||
-	    pmap_extract(kernel, sp) == 0 ||
-	    pmap_extract(kernel, sp + CTX_RETURN * 8) == 0) {
+	inside = sp >= low && sp + (CTX_RETURN + 1) * 8 <= high;
+	if (inside && !context_never_ran(&th->mact.xxx_pcb.ctx)) {
+		ran = TRUE;
+		rbp = ((const uint64_t *) sp)[CTX_RBP];
+		while (frames < CENSUS_STACK_MAX && (rbp & 7) == 0 &&
+		       rbp >= low && rbp + 16 <= high) {
+			const uint64_t *frame = (const uint64_t *) rbp;
+
+			if (frame[1] == 0)
+				break;
+			ret[frames++] = frame[1];
+			if (frame[0] <= rbp)
+				break;
+			rbp = frame[0];
+		}
+	}
+	thread_unlock(th);
+	splx(s);
+
+	if (!inside) {
 		printf("quiet_census:     stack th=%p: its saved sp %p is not "
 		       "inside its own stack, not walked\n", th, (void *) sp);
 		return;
 	}
-	if (context_never_ran(&th->mact.xxx_pcb.ctx))
+	if (!ran)
 		return;			/* no frames, and nothing it holds */
-	saved = (const uint64_t *) sp;
-	rbp = saved[CTX_RBP];
 
 	census_add("quiet_census:     stack th=%p:", th);
-	for (depth = 0; depth < CENSUS_STACK_MAX; depth++) {
-		const uint64_t *frame;
-		uint64_t	next, ret;
+	for (depth = 0; depth < frames; depth++) {
 		uint64_t	off = 0;
 		const char     *nm;
 
-		if ((rbp & 7) != 0 || rbp < low || rbp + 16 > high)
-			break;
-		if (pmap_extract(kernel, rbp) == 0 ||
-		    pmap_extract(kernel, rbp + 8) == 0)
-			break;
-
-		frame = (const uint64_t *) rbp;
-		next = frame[0];
-		ret = frame[1];
-		if (ret == 0)
-			break;
-
 		/* the lookup on its own line: see report_symbol() in trap.c */
-		nm = ksym_lookup_call(ret, &off);
+		nm = ksym_lookup_call(ret[depth], &off);
 		if (nm != 0)
 			census_add(" %s+0x%lx", nm, (unsigned long) off);
 		else
-			census_add(" %p", (void *) ret);
-
-		if (next <= rbp)
-			break;
-		rbp = next;
+			census_add(" %p", (void *) ret[depth]);
 	}
 	census_said();
 }
@@ -790,7 +802,10 @@ quiet_stacks_so_far(int periodic)
  * The threads are walked under their processor set's lock, which the idle
  * thread must not sleep for: with a periodic report it is tried, and when it
  * is busy the line says so, and has no number.  The census below holds it.
- * With each report as the machine goes idle, for the reason
+ * 🔴 And each stack is read with its thread locked and the stack wired, for a
+ * page of one that a swapper has faults, and the idle thread must not sleep for
+ * that either (thread_stack_lock_try()): the line says how many it did not
+ * read.  With each report as the machine goes idle, for the reason
  * quiet_stacks_so_far() gives.
  */
 #if	STACK_USAGE
@@ -798,7 +813,7 @@ static void
 quiet_deepest_stack_so_far(int periodic)
 {
 	vm_size_t	used, user;
-	unsigned int	stacks;
+	unsigned int	stacks, unread;
 
 	if (periodic && !pset_lock_try(&default_pset)) {
 		printf_log_only("quiet_census: the deepest kernel stack so far: "
@@ -806,16 +821,16 @@ quiet_deepest_stack_so_far(int periodic)
 		       "(#1078)\n");
 		return;
 	}
-	used = stack_deepest(&default_pset, &user, &stacks);
+	used = stack_deepest(&default_pset, &user, &stacks, &unread);
 	if (periodic)
 		pset_unlock(&default_pset);
 
 	printf_log_only_if(periodic && used <= stack_max_use,
 	       "quiet_census: the deepest kernel stack so far: %lu bytes of %u, "
-	       "and %lu without the kernel task's threads, in %u stacks%s "
-	       "(#1078)\n",
+	       "and %lu without the kernel task's threads, in %u stacks; %u "
+	       "not read, swapped out or locked%s (#1078)\n",
 	       (unsigned long) used, (unsigned int) KERNEL_STACK_SIZE,
-	       (unsigned long) user, stacks,
+	       (unsigned long) user, stacks, unread,
 	       used > stack_max_use ?
 	       " -- WRONG, it was used to its end" : "");
 }

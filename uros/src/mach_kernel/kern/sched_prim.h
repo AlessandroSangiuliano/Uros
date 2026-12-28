@@ -564,11 +564,16 @@ extern void	stack_free(
 /* Collect excess kernel stacks */
 extern void	stack_collect(void);
 
+/* Lock a thread whose kernel stack is wired, to read it: or answer FALSE */
+extern boolean_t thread_stack_lock_try(
+			thread_t	thread);
+
 /* The most of its kernel stack that any thread has used (STACK_USAGE) */
 extern vm_size_t stack_deepest(
 			processor_set_t	pset,
 			vm_size_t	*userp,
-			unsigned int	*stacksp);
+			unsigned int	*stacksp,
+			unsigned int	*unreadp);
 extern vm_size_t stack_max_use;		/* a stack used more has overflowed */
 
 #endif	/* _KERN_SCHED_PRIM_H_ */
