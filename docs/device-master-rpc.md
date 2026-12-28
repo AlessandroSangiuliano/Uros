@@ -216,8 +216,10 @@ Holding the port is not enough to reach a device:
   deadline, and when its task dies. Its interrupts, the mappings of its
   registers (#745) and its DMA domain, with every buffer in it, end with it.
   Where no IOMMU polices the device its bus mastering is turned off, and the
-  device stops, before any buffer of a dead driver goes back (#619): the next
-  driver turns it on, in the command register, as it does its decoding.
+  device stops, before any buffer of a dead driver goes back (#619). The device has
+  that driver's addresses still, so the next one resets it before it turns the bus
+  mastering on, in the command register, or has the kernel do it with
+  `device_msi_register()` (#1216).
   A call that was already in the kernel is given nothing by a claim that has
   ended: it answers `KERN_NO_ACCESS` (#610).
 - The next claim of the device waits for that end, and starts with the device

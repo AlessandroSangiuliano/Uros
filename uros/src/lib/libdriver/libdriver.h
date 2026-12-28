@@ -110,6 +110,17 @@ kern_return_t	driver_config_write(const struct driver *d, unsigned int reg,
 				    uint32_t value);
 
 /*
+ * The device's registers decoded, and its bus mastering off, or on.  A refusal is
+ * said.
+ *
+ * 🔴 OFF, THE DEVICE RESET, AND ONLY THEN ON (#1216).  One that was stopped with its
+ * last driver's claim has that one's addresses still, and goes on with them once it is
+ * let at memory again: what is there by now is somebody else's.  driver_interrupt()
+ * turns it on as well, where the device has a message.
+ */
+kern_return_t	driver_bus_master(const struct driver *d, int on);
+
+/*
  * Map the device's region `index' -- its position among the regions the
  * device decodes, not a BAR slot -- into this task.  The kernel says where
  * and how wide; an I/O region is refused, since it is not memory.  *va is the
@@ -265,7 +276,7 @@ void		driver_commands_look(struct driver_commands *q);
  * ⚠️ The device reaches it only as a bus master, bit 2 of its command
  * register: the kernel sets it where it arms the device's MSI or MSI-X
  * (pci_msi.c, pci_msix.c), and a module on an INTx line sets it itself, with
- * driver_config_write().
+ * driver_bus_master().
  */
 struct driver_dma {
 	volatile void	*va;		/* this task's mapping */

@@ -1469,7 +1469,11 @@ ahci_probe(unsigned int bus, unsigned int slot, unsigned int func,
 	st->abar_size = (vm_size_t)abar_region->size;
 
 	/*
-	 * Enable PCI bus master + memory space.
+	 * Enable PCI memory space, and the bus master once it has been reset.
+	 *
+	 * 🔴 NOT BEFORE (#1216): a controller that was stopped with its last
+	 * driver's claim has that one's addresses still, whose memory is
+	 * somebody else's by now, and would go on with them.
 	 *
 	 * ⚠️ Both halves checked, as virtio_blk's are since #570 (#577).  The
 	 * write discarded its answer, and a refused read skipped it without a
@@ -1485,7 +1489,7 @@ ahci_probe(unsigned int bus, unsigned int slot, unsigned int func,
 	kr = device_pci_config_read(master_dev, bus, slot, func,
 				    PCI_COMMAND, &cmd_reg);
 	if (kr == KERN_SUCCESS) {
-		cmd_reg |= PCI_CMD_MEM_ENABLE | PCI_CMD_BUS_MASTER;
+		cmd_reg = (cmd_reg & ~PCI_CMD_BUS_MASTER) | PCI_CMD_MEM_ENABLE;
 		kr = device_pci_config_write(master_dev, bus, slot, func,
 					     PCI_COMMAND, cmd_reg);
 	}
@@ -1629,6 +1633,14 @@ ahci_probe(unsigned int bus, unsigned int slot, unsigned int func,
 	/* HBA reset + AHCI enable */
 	if (ahci_hba_reset(st) < 0)
 		return ahci_probe_fail(st);
+	kr = device_pci_config_write(master_dev, bus, slot, func, PCI_COMMAND,
+				     cmd_reg | PCI_CMD_BUS_MASTER);
+	if (kr != KERN_SUCCESS) {
+		printf("ahci %u:%u.%u: the kernel refused the command register "
+		       "(kr=%d) — bus mastering cannot be turned on; not "
+		       "probing (#1216)\n", bus, slot, func, (int)kr);
+		return ahci_probe_fail(st);
+	}
 
 	/* Find and init ports */
 	if (ahci_port_scan(st) < 0)

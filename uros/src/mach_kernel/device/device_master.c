@@ -7010,7 +7010,8 @@ claim_end_finish(unsigned int i, natural_t bdf, task_t holder)
 	/*
 	 * #1181: a domain does not stop what a device sends to one that nothing
 	 * keeps apart from it, and the next to claim that one may be another
-	 * task.  So it sends nothing: whoever claims it next turns that on.
+	 * task.  So it sends nothing: whoever claims it next turns that on,
+	 * the device reset first (#1216).
 	 *
 	 * #1179: nor what it sends into the domain itself, where another that
 	 * shares its id has a driver still: that one's buffers stay in it.

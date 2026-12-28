@@ -229,19 +229,18 @@ bring_up(struct virtio_pci *v, uint64_t wanted)
 
 	v->commanded = driver_config_read(d, PCI_COMMAND, &v->command)
 		       == KERN_SUCCESS &&
-		       driver_config_write(d, PCI_COMMAND, (v->command & 0xFFFFu)
-					   | PCI_CMD_MEM_ENABLE
-					   | PCI_CMD_BUS_MASTER) == KERN_SUCCESS;
-	if (!v->commanded) {
-		driver_log(d, "its command register would not be written");
+		       driver_bus_master(d, 0) == KERN_SUCCESS;
+	if (!v->commanded)
 		return 0;
-	}
 	if (!find_structures(v)) {
 		driver_log(d, "no virtio structures to be found: a legacy device, or "
 			   "one whose registers were not mapped");
 		return 0;
 	}
 	if (!agree(v, wanted))
+		return 0;
+	/* Reset, so that it has nobody's addresses any more. */
+	if (driver_bus_master(d, 1) != KERN_SUCCESS)
 		return 0;
 	kr = driver_interrupt(d, virtio_rang, v);
 	if (kr != KERN_SUCCESS) {

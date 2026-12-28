@@ -610,6 +610,12 @@ skip;	/* was device_dma_map_foreign */
  * and starts with the device in no domain: what the last holder was granted is
  * nothing of the new one's.
  *
+ * 🔴 BUT THE DEVICE ITSELF HAS IT STILL (#1216): whatever addresses the last driver
+ * gave it, and in a domain of physical ones, or in none, they are memory that is
+ * somebody else's by now.  So a driver resets its device before it turns the bus
+ * mastering on, in PCI_COMMAND or by device_msi_register, which does it too; a
+ * device that has no reset is waited for, until it is at rest.
+ *
  * 🔑 DEVICES THAT NOTHING KEEPS APART HAVE ONE HOLDER (#1181).  A domain is what
  * a device reaches of memory.  Another device's registers it may reach without
  * any engine seeing it: through a switch that sends the request across, or

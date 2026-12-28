@@ -25,6 +25,7 @@
 #include <mach.h>
 #include <mach/bootstrap.h>		/* bootstrap_ports() */
 #include <device/device.h>		/* device_open(), the check (#964) */
+#include <device/pci.h>
 #include <mach/mach_interface.h>	/* urmach_task_set_name() */
 #include <mach/message.h>
 #include <mach/mach_traps.h>		/* urmach_cap_verify() (#970) */
@@ -326,6 +327,25 @@ driver_config_write(const struct driver *d, unsigned int reg, uint32_t value)
 {
 	return device_pci_config_write(d->master_device, d->bus, d->slot,
 				       d->func, reg, value);
+}
+
+/* The status half is written zero, which leaves what the device reports. */
+kern_return_t
+driver_bus_master(const struct driver *d, int on)
+{
+	uint32_t	command = 0;
+	kern_return_t	kr;
+
+	kr = driver_config_read(d, PCI_COMMAND, &command);
+	command = (command & 0xFFFFu & ~PCI_CMD_BUS_MASTER) | PCI_CMD_MEM_ENABLE;
+	if (on)
+		command |= PCI_CMD_BUS_MASTER;
+	if (kr == KERN_SUCCESS)
+		kr = driver_config_write(d, PCI_COMMAND, command);
+	if (kr != KERN_SUCCESS)
+		driver_log(d, "its command register would not be written: 0x%x",
+			   kr);
+	return kr;
 }
 
 kern_return_t

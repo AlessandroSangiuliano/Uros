@@ -620,7 +620,15 @@ mastering, a bit of the device's configuration space which its driver can no
 longer write, reads it back, which brings home what the device had already sent,
 and waits for the reads it has under way. For a driver that dies this comes before
 any of its buffers goes back. The pages of a device that could not be stopped go
-back to nobody. Whoever claims the device next turns its bus mastering on.
+back to nobody.
+
+🔴 **Whoever claims the device next resets it, and turns its bus mastering on after
+that (#1216).** It is stopped, and it has forgotten nothing: the addresses that its
+last driver gave it are in it still, a network card's for every frame that comes, and
+the memory there is somebody else's by now. The kernel cannot reset a device whose
+registers it does not know, and arming its messages turns the bit on as well
+(`device_msi_register`). So a driver has the device's registers decoded, resets it,
+or waits for one that has no reset to be at rest, and only then lets it at memory.
 
 🔴 **And a buffer lent to it goes back when its driver is done with it (#1196).** A
 task lends its buffers to another task's device: ext_server its page cache, to the
