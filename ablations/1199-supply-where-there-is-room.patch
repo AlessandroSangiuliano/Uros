@@ -1,0 +1,29 @@
+Kind: ablation
+Issue: #1199
+Over: 1199-widen-memory-asked-beside-a-hole.patch
+Takes out: the place of its own of a supply's memory in act_test [70] -- it is where the kernel has room, a page that somebody else asks for goes in the hole of the supply that is to have no last page, and the supply succeeds
+Run: --entry 14 600 -smp 4
+Expect: act_test: \[70\] pages, the last not there, by trap, answered 0x0: 1 replies, the last 2207 with 0x0, .* WRONG \(#1199\)
+
+diff --git a/uros/src/tests/act_test/act_test.c b/uros/src/tests/act_test/act_test.c
+index e0377ef92..b1204e923 100644
+--- a/uros/src/tests/act_test/act_test.c
++++ b/uros/src/tests/act_test/act_test.c
+@@ -11739,7 +11739,7 @@ a70_call(enum a70_step step, unsigned turn, int by_message,
+ 	 mach_port_t control, mach_port_t reply, kern_return_t *krp)
+ {
+ 	vm_size_t	page = vm_page_size;
+-	vm_offset_t	data = A70_MEMORY, at = turn * page;
++	vm_offset_t	data = 0, at = turn * page;	/* 1199-supply-where-there-is-room */
+ 	unsigned	pages = 1;
+ 	vm_prot_t	lock = VM_PROT_NONE;
+ 
+@@ -11755,7 +11755,7 @@ a70_call(enum a70_step step, unsigned turn, int by_message,
+ 		pages = A70_MANY;
+ 		at = (4 + turn * A70_MANY) * page;
+ 	}
+-	if (vm_allocate(mach_task_self(), &data, pages * page, FALSE)
++	if (vm_allocate(mach_task_self(), &data, pages * page, TRUE)
+ 	    != KERN_SUCCESS)
+ 		return 0;
+ 	memset((void *) data, 70, pages * page);

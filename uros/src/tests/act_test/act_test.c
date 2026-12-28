@@ -11612,6 +11612,19 @@ arm_sixty_nine_a_notice_refused(void)
  * when the rest of them are looked for, and by the message it gives its memory
  * away: the kernel read the copy that was not made.
  */
+/*
+ * Where a supply's memory is: 🔴 a place of its own, far above what the kernel
+ * gives to who asks for memory anywhere, for somebody always asks.  A thread
+ * that has ended and that nobody has joined asks for the task's threads every
+ * two seconds, and their names come in a page of this program's
+ * (_pthread_only_thread_left()); the thread that maps the object goes on when
+ * the object's attributes have come.  The hole of a supply with no last page
+ * was among theirs, and the names were that page: the supply succeeded, and
+ * took them from under the thread that read them, and the program died.  And
+ * where a supply's memory had been, they were taken for memory that it had
+ * kept.  Five boots of the 7904 of a merge test ended so.
+ */
+#define	A70_MEMORY	((vm_offset_t) 0x0000600000000000ULL)
 #define	A70_MANY	24	/* pages: a list of a copy's has 20 */
 #define	A70_SIZE	(4 * (A70_MANY + 1))	/* the object's, in pages */
 #define	A70_INIT	2200	/* memory_object_init()'s, in memory_object.defs */
@@ -11688,7 +11701,7 @@ a70_call(enum a70_step step, unsigned turn, int by_message,
 	 mach_port_t control, mach_port_t reply, kern_return_t *krp)
 {
 	vm_size_t	page = vm_page_size;
-	vm_offset_t	data = 0, rest, at = turn * page;
+	vm_offset_t	data = A70_MEMORY, at = turn * page;
 	unsigned	pages = 1;
 	vm_prot_t	lock = VM_PROT_NONE;
 
@@ -11704,7 +11717,7 @@ a70_call(enum a70_step step, unsigned turn, int by_message,
 		pages = A70_MANY;
 		at = (4 + turn * A70_MANY) * page;
 	}
-	if (vm_allocate(mach_task_self(), &data, pages * page, TRUE)
+	if (vm_allocate(mach_task_self(), &data, pages * page, FALSE)
 	    != KERN_SUCCESS)
 		return 0;
 	memset((void *) data, 70, pages * page);
@@ -11723,11 +11736,10 @@ a70_call(enum a70_step step, unsigned turn, int by_message,
 		return 1;
 	}
 	/* Taken, its memory is not here any more: all of it can be had again. */
-	rest = data;
-	if (vm_allocate(mach_task_self(), &rest, pages * page, FALSE)
+	if (vm_allocate(mach_task_self(), &data, pages * page, FALSE)
 	    != KERN_SUCCESS)
 		return 0;
-	(void) vm_deallocate(mach_task_self(), rest, pages * page);
+	(void) vm_deallocate(mach_task_self(), data, pages * page);
 	return 1;
 }
 
@@ -11806,12 +11818,6 @@ a70_mapper(void *v)
 	return 0;
 }
 
-/*
- * The first attributes let the mapper go, and then its mapping goes where there
- * is room.  The hole of a supply with no last page was room enough, and the
- * object's first page was that supply's last: so nothing is supplied before the
- * mapper has ended.
- */
 static int
 a70_mapped(pthread_t mapper, const struct a70_mapping *map)
 {
@@ -11863,10 +11869,10 @@ arm_seventy_a_pagers_call_fails(void)
 		for (by_message = 0; by_message < 2; by_message++, turn++)
 			for (step = 0; step < A70_STEPS; step++, calls++)
 				if (!a70_step((enum a70_step) step, turn,
-					      by_message, held, control) ||
-				    (calls == A70_ATTRIBUTES &&
-				     !a70_mapped(mapper, &map)))
+					      by_message, held, control))
 					return 0;
+	if (!a70_mapped(mapper, &map))
+		return 0;
 
 	/*
 	 * And the object goes as its attributes are changed: it is mapped

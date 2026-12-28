@@ -1,0 +1,71 @@
+Kind: widen
+Issue: #1199
+Holds open: the time in which the last page of a supply of act_test [70]'s is not there -- pages are asked for anywhere until one is where it was or above, 512 at most, as a thread that nobody has joined asks for one every two seconds, and are given back when the supply is over
+Run: --entry 14 600 -smp 4
+Premise: act_test: \[70\] widen: [0-9]+ pages asked for anywhere while a supply's last, 0x6[0-9a-f]+, was not there: .* a hole still
+
+diff --git a/uros/src/tests/act_test/act_test.c b/uros/src/tests/act_test/act_test.c
+index 81cb14440..e0377ef92 100644
+--- a/uros/src/tests/act_test/act_test.c
++++ b/uros/src/tests/act_test/act_test.c
+@@ -11695,6 +11695,44 @@ a70_attributes(mach_port_t control, int strategy, int cached, int by_message,
+ 				MEMORY_OBJECT_ATTR_INFO_COUNT, reply);
+ }
+ 
++/*
++ * ablations/1199-widen-memory-asked-beside-a-hole.patch: while the last page of a
++ * supply is not there, pages are asked for anywhere until one is where it was or
++ * above, W70_PAGES at most; and they are given back when the supply is over.
++ */
++#define	W70_PAGES	512
++static vm_offset_t	w70_page[W70_PAGES];
++static unsigned		w70_pages;
++
++static void
++w70_ask(vm_offset_t hole)
++{
++	static int	said;
++	vm_offset_t	at = 0;
++
++	while (w70_pages < W70_PAGES && at < hole) {
++		at = 0;
++		if (vm_allocate(mach_task_self(), &at, vm_page_size, TRUE)
++		    != KERN_SUCCESS)
++			break;
++		w70_page[w70_pages++] = at;
++	}
++	if (!said++)
++		printf("act_test: [70] widen: %u pages asked for anywhere while a "
++		       "supply's last, 0x%lx, was not there: the last of them at "
++		       "0x%lx, and it is %s\n", w70_pages, (unsigned long) hole,
++		       (unsigned long) at, at == hole ? "there now" :
++		       "a hole still");
++}
++
++static void
++w70_give(void)
++{
++	while (w70_pages != 0)
++		(void) vm_deallocate(mach_task_self(), w70_page[--w70_pages],
++				     vm_page_size);
++}
++
+ /* The call of `step', `turn' the pages of its own; 0 if it could not be made. */
+ static int
+ a70_call(enum a70_step step, unsigned turn, int by_message,
+@@ -11725,12 +11763,15 @@ a70_call(enum a70_step step, unsigned turn, int by_message,
+ 				       data + (pages - 1) * page, page)
+ 	    != KERN_SUCCESS)
+ 		return 0;
++	if (pages > 1)		/* 1199-widen-memory-asked-beside-a-hole */
++		w70_ask(data + (pages - 1) * page);
+ 	*krp = by_message ?
+ 		memory_object_data_supply(control, at, data, pages * page,
+ 					  TRUE, lock, FALSE, reply) :
+ 		syscall_memory_object_data_supply(control, at, data,
+ 						  pages * page, TRUE, lock,
+ 						  FALSE, reply);
++	w70_give();
+ 	if (*krp != KERN_SUCCESS) {
+ 		(void) vm_deallocate(mach_task_self(), data, pages * page);
+ 		return 1;
