@@ -3817,7 +3817,11 @@ arm_wait_tty_stops(void)
  * is; [37] asks killpg(), musl's kill(-group), of a group with one process in
  * it.  Here three children make a group and a fourth stays out of it:
  * kill(-group, SIGTERM) must end the three and not the fourth, which is
- * asked how it ended: an exit 9 is its own 10 s run out, no kill.  Then a
+ * asked how it ended: an exit 9 is its own 10 s run out, no kill.  A process
+ * takes its signals itself, some time after proc_server has them (#1172), so
+ * that the fourth is there still, once the three have ended, says nothing: it
+ * is sent a SIGURG, which it takes after a SIGTERM, whose number is the lower,
+ * and says on a pipe that it has.  Then a
  * child leads a group of its own with SIGTERM ignored and makes two more in
  * it, which put SIGTERM back to SIG_DFL: its kill(0, SIGTERM) must end the
  * two and not itself.
@@ -3828,6 +3832,15 @@ arm_wait_tty_stops(void)
 #define WK_SELF		8	/* kill(0)'s caller did not come back from it */
 #define WK_LOST		16	/* the child outside: its wait did not say how */
 #define WK_SETUP	32	/* kill(0)'s group not made: a pipe or fork refused */
+
+static int	wk_fds[2];	/* the fourth child's word */
+
+static void
+wk_is_there(int sig)
+{
+	(void)sig;
+	(void)write(wk_fds[1], "x", 1);
+}
 
 /* [47]'s second group, led by the caller of kill(0): 0 if its two ended by
  * SIGTERM and it did not, 2 if its pipe or a fork was refused. */
@@ -3873,6 +3886,7 @@ kill_groups_run(void)
 {
 	pid_t	c[3], out, z, got, alive;
 	int	st, i, ended = 0, rk, ost = 0, zst = 0, wrong = 0;
+	char	b;
 
 	for (i = 0; i < 3; i++) {
 		c[i] = fork();
@@ -3884,11 +3898,19 @@ kill_groups_run(void)
 		}
 		(void)setpgid(c[i], c[0]);	/* as a shell does */
 	}
+	if (pipe(wk_fds) != 0)
+		return WK_LOST;
 	out = fork();
 	if (out < 0)
 		return fork_refused_status();
-	if (out == 0)
+	if (out == 0) {
+		(void)close(wk_fds[0]);
+		(void)signal(SIGURG, wk_is_there);
+		(void)write(wk_fds[1], "x", 1);		/* it can be asked now */
 		wait_to_be_killed();
+	}
+	(void)close(wk_fds[1]);
+	(void)read(wk_fds[0], &b, 1);
 	rk = kill(-c[0], SIGTERM);
 	for (i = 0; i < 3; i++) {
 		st = 0;
@@ -3898,9 +3920,12 @@ kill_groups_run(void)
 	}
 	if (rk != 0 || ended != 3)
 		wrong |= WK_GROUP;
-	/* 0: still there.  When the group's kill went nowhere, the waits for
-	 * the three outlast its 10 s too, and it is gone with its exit 9. */
-	alive = waitpid(out, &ost, WNOHANG);
+	/* 0: still there, by its own word.  When the group's kill went nowhere,
+	 * the waits for the three outlast its 10 s too, and it is gone with its
+	 * exit 9.  The pipe ends with it. */
+	(void)kill(out, SIGURG);
+	alive = read(wk_fds[0], &b, 1) == 1 ? 0 : waitpid(out, &ost, 0);
+	(void)close(wk_fds[0]);
 	if (alive == out && WIFSIGNALED(ost))
 		wrong |= WK_OUT;
 	else if (alive != 0 &&
@@ -3923,7 +3948,7 @@ kill_groups_run(void)
 	else if (WEXITSTATUS(zst) != 0)
 		wrong |= WK_ZERO;
 	printf("musl_test (group kills): kill(-%d, SIGTERM) answered %d and ended "
-	       "%d of 3; the one outside, %d, WNOHANG %d status %#x; kill(0)'s "
+	       "%d of 3; the one outside, %d, wait %d status %#x; kill(0)'s "
 	       "caller %d status %#x\n", (int)c[0], rk, ended, (int)out,
 	       (int)alive, (unsigned)ost, (int)got, (unsigned)zst);
 	return wrong;
