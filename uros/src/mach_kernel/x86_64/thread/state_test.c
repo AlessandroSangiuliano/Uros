@@ -392,6 +392,7 @@ test_exception_state(void)
 	mach_msg_type_number_t		count;
 
 	probe_act.mact.pcb->user = &probe_frame;
+	probe_act.mact.pcb->fault_addr = USER_BASE_PROBE + 0x678;
 	probe_frame.vector = T_PAGE_FAULT;
 	probe_frame.error = 0x7;
 
@@ -408,6 +409,9 @@ test_exception_state(void)
 	es = (struct x86_64_exception_state *) buf;
 	claim(es->trapno == T_PAGE_FAULT && es->err == 0x7,
 	      "the exception state does not report the frame it was read from");
+	claim(es->faultvaddr == USER_BASE_PROBE + 0x678,
+	      "the exception state's address is not the thread's own fault's "
+	      "(#1198)");
 
 	frame_snapshot();
 	claim(act_machine_set_state(&probe_act, x86_64_EXCEPTION_STATE,
@@ -416,6 +420,86 @@ test_exception_state(void)
 	      != KERN_SUCCESS,
 	      "the reason a thread faulted was accepted as something to set");
 	claim(frame_unchanged(), "setting the exception state changed the frame");
+}
+
+/*
+ * ── D2: a thread that is in a system call (#1198) ─────────────────────
+ *
+ * Its frame is the entry's, which writes seven of the fifteen registers and
+ * says so in the vector's word.  The other eight are an earlier trap's, and so
+ * is the error code: neither is answered.  A state that is set makes the whole
+ * frame the thread's, and is read back as it was set; and where a trap wrote the
+ * frame, setting it leaves the trap that did.
+ */
+static void
+test_call_frame(void)
+{
+	struct x86_64_thread_state	*out = (struct x86_64_thread_state *) buf;
+	struct x86_64_exception_state	*es;
+	struct x86_64_thread_state	given;
+	mach_msg_type_number_t		count;
+
+	frame_fabricate(0x5400000000000000ULL);
+	probe_act.mact.pcb->user = &probe_frame;
+	probe_frame.vector = TF_CALL;
+	probe_frame.rip = USER_BASE_PROBE + 0x9ab;	/* SYSCALL gave it one */
+
+	buf_fill();
+	count = x86_64_THREAD_STATE_COUNT;
+	claim(act_machine_get_state(&probe_act, x86_64_THREAD_STATE,
+				    (thread_state_t) buf, &count)
+	      == KERN_SUCCESS, "a thread in a system call could not be read");
+	claim(out->rcx == probe_frame.rip && out->r11 == probe_frame.rflags
+	      && (out->rdi | out->rsi | out->rdx | out->r8 | out->r9
+		  | out->r10) == 0,
+	      "a thread in a system call was read with an earlier trap's "
+	      "registers (#1198)");
+	claim(out->rax == probe_frame.rax && out->rbx == probe_frame.rbx
+	      && out->rbp == probe_frame.rbp && out->rsp == probe_frame.rsp
+	      && out->r12 == probe_frame.r12 && out->r13 == probe_frame.r13
+	      && out->r14 == probe_frame.r14 && out->r15 == probe_frame.r15,
+	      "a thread in a system call was not read with the registers that "
+	      "the call keeps (#1198)");
+
+	/* Any it is given, the eight too. */
+	given = *out;
+	given.rcx = given.rdx = given.rdi = given.rsi = 0x5401000000000001ULL;
+	given.r8 = given.r9 = given.r10 = given.r11 = 0x5402000000000002ULL;
+	given.fs_base = given.gs_base = USER_BASE_PROBE;
+
+	buf_fill();
+	count = x86_64_EXCEPTION_STATE_COUNT;
+	claim(act_machine_get_state(&probe_act, x86_64_EXCEPTION_STATE,
+				    (thread_state_t) buf, &count)
+	      == KERN_SUCCESS,
+	      "a thread in a system call could not be asked why it stopped");
+	es = (struct x86_64_exception_state *) buf;
+	claim(es->trapno == x86_64_TRAP_NONE && es->err == 0
+	      && es->faultvaddr == 0,
+	      "a thread in a system call has a trap for the reason it stopped "
+	      "(#1198)");
+
+	claim(act_machine_set_state(&probe_act, x86_64_THREAD_STATE,
+				    (thread_state_t) &given,
+				    x86_64_THREAD_STATE_COUNT)
+	      == KERN_SUCCESS && probe_frame.vector == TF_WHOLE,
+	      "a thread in a system call was given its registers, and its frame "
+	      "does not say so (#1198)");
+	buf_fill();
+	count = x86_64_THREAD_STATE_COUNT;
+	claim(act_machine_get_state(&probe_act, x86_64_THREAD_STATE,
+				    (thread_state_t) buf, &count)
+	      == KERN_SUCCESS && regs_equal(out, &given),
+	      "a thread in a system call was not read with the registers it had "
+	      "been given (#1198)");
+
+	probe_frame.vector = T_PAGE_FAULT;
+	claim(act_machine_set_state(&probe_act, x86_64_THREAD_STATE,
+				    (thread_state_t) &given,
+				    x86_64_THREAD_STATE_COUNT)
+	      == KERN_SUCCESS && probe_frame.vector == T_PAGE_FAULT,
+	      "a thread that a trap stopped was given its registers, and lost "
+	      "the reason it stopped (#1198)");
 }
 
 /*
@@ -616,6 +700,7 @@ thread_state_dispatch_test(void)
 	test_round_trip();
 	test_counts();
 	test_exception_state();
+	test_call_frame();
 	test_unknown_flavors();
 	test_table_agrees();
 	test_float_state();

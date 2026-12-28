@@ -108,6 +108,13 @@ typedef struct pcb {
 	uint64_t		fs_base;
 	uint64_t		gs_base;
 
+	/*
+	 * The address of this thread's last page fault from ring 3: CR2, which
+	 * is the processor's, as the handler read it (#1198).  It goes with a
+	 * vector of T_PAGE_FAULT in the frame above and means nothing without.
+	 */
+	uint64_t		fault_addr;
+
 	decl_simple_lock_data(,lock)
 } *pcb_t;
 

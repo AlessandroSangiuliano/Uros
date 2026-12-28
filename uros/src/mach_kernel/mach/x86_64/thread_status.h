@@ -107,12 +107,20 @@ struct x86_64_float_state {
  * Why a thread stopped, for the handler that has to decide what to do about
  * it.  Separate from the registers because it is not a register: it does not
  * round-trip, and setting it would mean nothing.
+ *
+ * trapno is the vector that took the thread into the kernel, err the error code
+ * the processor gave with it, and faultvaddr the address of a page fault, whole,
+ * where an exception's codes have room for 32 bits of it.  A thread that no trap
+ * took there, because it is in a system call or because it has not run yet, has
+ * x86_64_TRAP_NONE for trapno and zero for the others (#1198).
  */
 struct x86_64_exception_state {
 	uint64_t trapno;
 	uint64_t err;
 	uint64_t faultvaddr;
 };
+
+#define x86_64_TRAP_NONE		256	/* one past the last vector */
 
 #define x86_64_EXCEPTION_STATE_COUNT \
 	(sizeof(struct x86_64_exception_state) / sizeof(state_word_t))

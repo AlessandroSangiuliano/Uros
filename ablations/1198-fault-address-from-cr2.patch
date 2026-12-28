@@ -1,0 +1,19 @@
+Kind: ablation
+Issue: #1198
+Takes out: the page fault's address kept with the thread that took it -- x86_64_EXCEPTION_STATE reads CR2 as it is asked, and answers the last fault of the processor it is asked on, the asker's or another thread's
+Accel: tcg,kvm
+Run: --entry 14 600 -smp 4
+Expect: act_test: \[68\] a thread that faulted at 0x500012345678 was asked .* answers were of another fault, .* WRONG
+
+diff --git a/uros/src/mach_kernel/x86_64/thread/state.c b/uros/src/mach_kernel/x86_64/thread/state.c
+--- a/uros/src/mach_kernel/x86_64/thread/state.c
++++ b/uros/src/mach_kernel/x86_64/thread/state.c
+@@ -274,7 +274,7 @@ void exception_state_from_frame(const struct trap_frame *frame,
+ 	 * stopped, and whoever asks has run since, on this processor or on
+ 	 * another, so the address was another thread's more often than not.
+ 	 */
+-	state->faultvaddr = frame->vector == T_PAGE_FAULT ? fault_addr : 0;
++	state->faultvaddr = frame->vector == T_PAGE_FAULT ? read_cr2() : 0;
+ }
+ 
+ /*

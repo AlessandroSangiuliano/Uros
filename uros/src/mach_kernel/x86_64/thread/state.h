@@ -223,8 +223,13 @@ int thread_state_bases_ok(const struct x86_64_thread_state *state);
 void float_state_from_area(const void *area, struct x86_64_float_state *state);
 int float_state_to_area(const struct x86_64_float_state *state, void *area);
 
-/* Why it stopped, out of the frame that says so. */
+/*
+ * Why it stopped, out of the frame that says so.  `fault_addr' is the address
+ * of the thread's last page fault, which the frame has no room for and the
+ * thread's pcb keeps (#1198).
+ */
 void exception_state_from_frame(const struct trap_frame *frame,
+				uint64_t fault_addr,
 				struct x86_64_exception_state *state);
 
 #endif	/* _X86_64_THREAD_STATE_H_ */

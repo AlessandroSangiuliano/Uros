@@ -1,0 +1,40 @@
+Kind: ablation
+Issue: #1198
+Takes out: what thread_get_state() answers for a thread that is in a system call, in the place of what the frame has there from the thread's last trap: the eight registers that the call destroys, and the trap that did not bring it there
+Accel: tcg,kvm
+Run: --entry 14 600 -smp 1
+Expect: act_test: \[67\] read asleep in a call, r(cx|dx|di|si|8|9|1[01]) is 0x[0-9a-f]+ and not .* WRONG
+
+diff --git a/uros/src/mach_kernel/x86_64/thread/state.c b/uros/src/mach_kernel/x86_64/thread/state.c
+--- a/uros/src/mach_kernel/x86_64/thread/state.c
++++ b/uros/src/mach_kernel/x86_64/thread/state.c
+@@ -54,16 +54,6 @@ void thread_state_from_frame(const struct trap_frame *frame,
+ 	 * (CLEAR_CLOBBERED, syscall/entry.S).  So that is the answer, and a state
+ 	 * that is read and written back unchanged is one the thread would have had.
+ 	 */
+-	if (frame->vector == TF_CALL) {
+-		state->rcx = frame->rip;
+-		state->r11 = frame->rflags;
+-		state->rdi = 0;
+-		state->rsi = 0;
+-		state->rdx = 0;
+-		state->r8  = 0;
+-		state->r9  = 0;
+-		state->r10 = 0;
+-	}
+ 
+ 	/*
+ 	 * The bases are the CALLER's to supply, because the frame has nowhere
+@@ -255,12 +245,6 @@ void exception_state_from_frame(const struct trap_frame *frame,
+ 	 * yet.  The words of the last one are still in the frame, and are not an
+ 	 * answer (#1198).
+ 	 */
+-	if (frame->vector >= IDT_VECTORS) {
+-		state->trapno = x86_64_TRAP_NONE;
+-		state->err = 0;
+-		state->faultvaddr = 0;
+-		return;
+-	}
+ 
+ 	state->trapno = frame->vector;
+ 	state->err = frame->error;

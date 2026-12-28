@@ -1,0 +1,19 @@
+Kind: ablation
+Issue: #1198
+Takes out: the look that a system call's way out has at whose its thread's frame is -- every call goes back by SYSRET, which takes rip, rflags and rsp from the frame, and a thread that was given its registers while it was in a call comes back with the ones it had, after thread_set_state() answered KERN_SUCCESS
+Accel: tcg,kvm
+Run: --entry 14 600 -smp 1
+Expect: act_test: \[67\] back from the call it was given them (in|on its way out of), r(ax|bx|cx|dx|di|si|bp|8|9|1[0-5]) is .* WRONG
+
+diff --git a/uros/src/mach_kernel/x86_64/syscall/entry.S b/uros/src/mach_kernel/x86_64/syscall/entry.S
+--- a/uros/src/mach_kernel/x86_64/syscall/entry.S
++++ b/uros/src/mach_kernel/x86_64/syscall/entry.S
+@@ -570,8 +570,6 @@ syscall_entry:
+ 	 * them all.  Interrupts are off since thread_return_ast(), so nobody
+ 	 * stops the thread, to give it any, after this look.
+ 	 */
+-	cmpq	$TF_CALL, TF_VECTOR(%rdx)
+-	jne	.Lreturn_whole
+ 	movq	TF_RAX(%rdx), %rax	/* the answer */
+ 	movq	TF_RFLAGS(%rdx), %r11	/* flags */
+ 	movq	TF_RIP(%rdx), %rcx	/* resume address */

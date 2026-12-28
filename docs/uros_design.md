@@ -931,7 +931,9 @@ and those are the ones that get discovered late:
 - **Unwinding is unaffected.** The registers a backtrace needs — the
   callee-saved set, the stack and instruction pointers — survive *for free*,
   since the C ABI already preserves them and the dispatcher's own compiled
-  code does the work. No entry-path stores are involved.
+  code does the work. The entry stores the callee-saved set in the thread's
+  frame all the same, for whoever stops the thread in the call and reads it
+  (#771): a server spends its life asleep in one.
 - **Signal delivery is unaffected.** A handler returns to the instruction
   after `SYSCALL`, where the destroyed registers are dead by this contract.
 - **What is lost** is reading or altering a call's *arguments* after it has
@@ -946,6 +948,17 @@ the entry. The reverse is the one-way door, and that asymmetry is the whole
 reason this contract was chosen now rather than deferred: preserving first
 and stopping later would break every userland wrapper that had come to rely
 on it.
+
+**A thread in a call can be read and given its registers as any other**
+(#1198). `SYSRET` takes three words from the thread's frame, so the frame
+says what it has in it: the entry writes, in the word where a trap has its
+vector, that a call wrote it. `thread_get_state()` then answers what the
+thread goes back with, and not what its last trap had left there for the
+registers that the call destroys. `thread_set_state()`, which writes the
+whole frame, changes that word, and the way out, which looks at it, leaves by
+`IRETQ` and loads every register. That is two stores and a compare on every
+call. Without them a thread that was given eighteen registers took three, and
+whoever gave them was told that it had worked.
 
 **Two things the hardware layout forces, recorded so they are not rearranged
 by a later tidy-up.** `SYSCALL` and `SYSRET` take no selectors — they take

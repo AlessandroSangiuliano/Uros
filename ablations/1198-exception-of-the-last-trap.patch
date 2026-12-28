@@ -1,0 +1,24 @@
+Kind: ablation
+Issue: #1198
+Takes out: the look, in exception_state_from_frame(), at whether a trap brought the thread into the kernel -- of a thread in a system call x86_64_EXCEPTION_STATE answers the word that the call's entry wrote as if it were a vector, with the error code that the thread's last trap had
+Accel: tcg,kvm
+Run: --entry 14 600 -smp 1
+Expect: act_test: \[67\] asleep in a call, thread_get_state\(\) answered 0x0, that trap 256 brought it there, with error 0x[1-9a-f][0-9a-f]* at 0x0
+
+diff --git a/uros/src/mach_kernel/x86_64/thread/state.c b/uros/src/mach_kernel/x86_64/thread/state.c
+--- a/uros/src/mach_kernel/x86_64/thread/state.c
++++ b/uros/src/mach_kernel/x86_64/thread/state.c
+@@ -255,13 +255,6 @@ void exception_state_from_frame(const struct trap_frame *frame,
+ 	 * yet.  The words of the last one are still in the frame, and are not an
+ 	 * answer (#1198).
+ 	 */
+-	if (frame->vector >= IDT_VECTORS) {
+-		state->trapno = x86_64_TRAP_NONE;
+-		state->err = 0;
+-		state->faultvaddr = 0;
+-		return;
+-	}
+-
+ 	state->trapno = frame->vector;
+ 	state->err = frame->error;
+ 

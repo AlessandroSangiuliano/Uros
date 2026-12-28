@@ -1,0 +1,18 @@
+Kind: ablation
+Issue: #1198
+Takes out: the word by which the entry of a system call says that the frame is a call's -- it keeps what was there, every call goes back by the tail that loads a thread's whole frame, and the first of all, which the kernel makes at boot before there is a thread, stops there
+Accel: tcg,kvm
+Run: --entry 14 600 -smp 1
+Expect: panic\(cpu 0\): act_user_frame: no thread on this processor
+
+diff --git a/uros/src/mach_kernel/x86_64/syscall/entry.S b/uros/src/mach_kernel/x86_64/syscall/entry.S
+--- a/uros/src/mach_kernel/x86_64/syscall/entry.S
++++ b/uros/src/mach_kernel/x86_64/syscall/entry.S
+@@ -243,7 +243,6 @@ syscall_entry:
+ 	 * see .Lreturn.
+ 	 */
+ 	movq	%rax, TF_RAX(%rsp)
+-	movq	$TF_CALL, TF_VECTOR(%rsp)
+ 
+ 	/*
+ 	 * And off the frame, onto the thread's stack, before anything is pushed

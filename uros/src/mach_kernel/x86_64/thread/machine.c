@@ -616,7 +616,7 @@ act_machine_get_state(thread_t thread, thread_flavor_t flavor,
 	case x86_64_EXCEPTION_STATE:
 		if (*count < x86_64_EXCEPTION_STATE_COUNT)
 			return KERN_INVALID_ARGUMENT;
-		exception_state_from_frame(pcb->user,
+		exception_state_from_frame(pcb->user, pcb->fault_addr,
 					   (struct x86_64_exception_state *) state);
 		*count = x86_64_EXCEPTION_STATE_COUNT;
 		return KERN_SUCCESS;

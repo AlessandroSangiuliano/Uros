@@ -96,6 +96,22 @@
  * ptrace-style syscall interception needs at the exit stop.  At the entry
  * stop they are still live; it is on the way out that they are gone.
  *
+ * ══ What a thread in a call is read as, and what it takes (#1198) ═════
+ *
+ * thread_get_state() of a thread in a call answers the registers it goes back
+ * to ring 3 with, as the table above has them: the preserved ones, rip, rflags
+ * and rsp as it had them, rcx and r11 with what SYSRET puts there, and zero for
+ * the six that the way out clears.  rax is the call's number until the call has
+ * its answer, and the answer from then on.
+ *
+ * And thread_set_state() gives it all of what it is given, as it does a thread
+ * that a trap stopped.  Two more stores on every call and a compare on its way
+ * out are what that costs, the word that says whose the frame is and rax
+ * (<trap/frame.h>): a call that nobody touched goes back by SYSRET, and one
+ * whose thread was given its registers by IRETQ.  An answer that the call has
+ * still to give goes over the rax it was given: whoever wants to choose that
+ * too suspends the thread, aborts it, and finds it with its answer.
+ *
  * ══ How to get it back, when something needs it ═══════════════════════
  *
  * By saving the full register image on the way in when, and only when,

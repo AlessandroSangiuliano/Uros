@@ -1,0 +1,18 @@
+Kind: widen
+Issue: #1198
+Holds open: the way by which a return address that the processor will not resume at comes to SYSRET -- thread_set_state() of a thread in a system call does not say that it wrote the frame when the rip it wrote is not canonical, so that the thread goes back as from any call.  On a tree with nothing else changed no such address comes there: the check before SYSRET is for a way to write rip that nobody has yet, and 411-canonical takes it out over this
+Run: --entry 14 600 -smp 4
+Premise: act_test: \[6\] a thread told to resume at 0x800000000000 raised EXC_BAD_INSTRUCTION
+
+diff --git a/uros/src/mach_kernel/x86_64/thread/state.c b/uros/src/mach_kernel/x86_64/thread/state.c
+--- a/uros/src/mach_kernel/x86_64/thread/state.c
++++ b/uros/src/mach_kernel/x86_64/thread/state.c
+@@ -204,7 +204,7 @@ int thread_state_to_frame(const struct x86_64_thread_state *state,
+ 	 * wrote keeps its vector: it goes back by IRETQ whatever is here, and the
+ 	 * vector is why the thread stopped (exception_state_from_frame()).
+ 	 */
+-	if (frame->vector == TF_CALL)
++	if (frame->vector == TF_CALL && va_is_canonical(frame->rip))
+ 		frame->vector = TF_WHOLE;
+ 
+ 	/*
