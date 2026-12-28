@@ -2,7 +2,7 @@ Kind: ablation
 Issue: #1201
 Takes out: a signal dropped for a program that will ignore it once it runs -- proc_server takes its default action while the program has no port, as it did: musl_test's [74] must have a child that ignores SIGUSR2 ended by it, or [75] a new image, or [77] a spawned program, whichever is sent it that early
 Run: --entry 14 600 -smp 4
-Expect: musl_test: \[7[457]\] WRONG -- .*SIGUSR2, ignored, KILLED it
+Expect: musl_test: \[7[457]\] WRONG -- .*SIGUSR2, ignored, killed it
 
 diff --git a/uros/src/servers/proc_server/proc_main.c b/uros/src/servers/proc_server/proc_main.c
 --- a/uros/src/servers/proc_server/proc_main.c

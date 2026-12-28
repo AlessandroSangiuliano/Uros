@@ -2,7 +2,7 @@ Kind: ablation
 Issue: #1201
 Takes out: what an execve() tells proc_server of the signals that its new image starts with blocked and ignored: musl_test's [75] must have the one that is ignored end the process between the hand-off and the image's port
 Run: --entry 14 600 -smp 4
-Expect: musl_test: \[75\] WRONG -- .*(SIGUSR2, ignored|SIGALRM, blocked), KILLED it
+Expect: musl_test: \[75\] WRONG -- .*(SIGUSR2, ignored|SIGALRM, blocked), killed it
 
 diff --git a/uros/src/lib/libposix-uros/posix_exec.c b/uros/src/lib/libposix-uros/posix_exec.c
 --- a/uros/src/lib/libposix-uros/posix_exec.c

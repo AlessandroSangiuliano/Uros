@@ -2,8 +2,8 @@ Kind: ablation
 Issue: #1201
 Takes out: a posix_spawn()'s own word for the signals that its child starts with -- proc_server is told what the caller ignores and blocks, POSIX_SPAWN_SETSIGDEF and POSIX_SPAWN_SETSIGMASK or not: musl_test's [77] must have the SIGALRM that its program is to start with blocked end it, or, if none came that early, a SIGUSR1 that is back at its default dropped
 Run: --entry 14 600 -smp 4
-Expect: musl_test: \[77\] WRONG -- .*SIGALRM, blocked, KILLED it
-Expect: musl_test: \[77\] WRONG -- .*SIGUSR1, at its default, did NOT end it
+Expect: musl_test: \[77\] WRONG -- .*SIGALRM, blocked, killed it
+Expect: musl_test: \[77\] WRONG -- .*SIGUSR1, at its default, did not end it
 
 diff --git a/uros/src/lib/libposix-uros/posix_exec.c b/uros/src/lib/libposix-uros/posix_exec.c
 --- a/uros/src/lib/libposix-uros/posix_exec.c

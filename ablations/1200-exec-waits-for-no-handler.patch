@@ -3,7 +3,7 @@ Issue: #1200
 Over: 1200-widen-taken-not-run.patch
 Takes out: an execve()'s wait for the handler of the signal that the signal thread has taken -- it stops that thread with the signal in its hands, and neither image has it
 Run: --entry 14 600 -smp 4
-Expect: musl_test: \[82\] .* answered [67]: (no handler ran and the new image outlived it: it is LOST|its handler began, and was CUT short)
+Expect: musl_test: \[82\] .* answered [67]: (no handler ran and the new image outlived it: it is lost|its handler began, and was cut short)
 
 diff --git a/uros/src/lib/libposix-uros/signals.c b/uros/src/lib/libposix-uros/signals.c
 --- a/uros/src/lib/libposix-uros/signals.c

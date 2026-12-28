@@ -6017,14 +6017,14 @@ fe_says(int r)
 {
 	switch (r) {
 	case 0:				return "";
-	case FE_KILLED + SIGUSR1:	return ": SIGUSR1, caught, KILLED it";
-	case FE_KILLED + SIGUSR2:	return ": SIGUSR2, ignored, KILLED it";
-	case FE_KILLED + SIGALRM:	return ": SIGALRM, blocked, KILLED it";
-	case FE_CAUGHT:			return ": SIGUSR1's handler did NOT run";
-	case FE_PENDING:		return ": SIGALRM, blocked, is LOST";
-	case FE_OUTLIVED:		return ": SIGTERM did NOT end _Fork()'s";
+	case FE_KILLED + SIGUSR1:	return ": SIGUSR1, caught, killed it";
+	case FE_KILLED + SIGUSR2:	return ": SIGUSR2, ignored, killed it";
+	case FE_KILLED + SIGALRM:	return ": SIGALRM, blocked, killed it";
+	case FE_CAUGHT:			return ": SIGUSR1's handler did not run";
+	case FE_PENDING:		return ": SIGALRM, blocked, is lost";
+	case FE_OUTLIVED:		return ": SIGTERM did not end _Fork()'s";
 	}
-	return r < 0 ? ": it did not end in 30 s" : ": it could NOT be asked";
+	return r < 0 ? ": it did not end in 30 s" : ": it could not be asked";
 }
 
 static void
@@ -6363,11 +6363,11 @@ arm_exec_caught(void)
 		"exec, %d times, answered %d%s", 2 * XC_TIMES, r,
 		r == 0 ? ": its handler ran to its end, or it ended the new "
 		"image" :
-		r == XC_CUT ? ": its handler began, and was CUT short" :
+		r == XC_CUT ? ": its handler began, and was cut short" :
 		r == XC_LOST ? ": no handler ran and the new image outlived "
-		"it: it is LOST" :
-		r == XC_TWICE ? ": both images had it, TWICE" :
-		r < 0 ? ": it did not end in 60 s" : ": it could NOT be asked");
+		"it: it is lost" :
+		r == XC_TWICE ? ": both images had it, twice" :
+		r < 0 ? ": it did not end in 60 s" : ": it could not be asked");
 }
 
 /*
@@ -7177,7 +7177,7 @@ arm_spawn_early(void)
 	verdict(77, r == 0, "a program sent signals as posix_spawn() returned "
 		"answered %d%s%s", r, r == 0 ? ": one ignored did nothing, one "
 		"blocked waited, and one at its default ended it" :
-		r == SE_OUTLIVED ? ": SIGUSR1, at its default, did NOT end it" :
+		r == SE_OUTLIVED ? ": SIGUSR1, at its default, did not end it" :
 		"", r == SE_OUTLIVED ? "" : fe_says(r));
 }
 
@@ -7418,7 +7418,7 @@ arm_handler_change(void)
 		"another as it was sent it answered %d%s%s", r,
 		r == 0 ? ": one of the two ran each time" :
 		r < 0 ? ": it did not end in 60 s" : "",
-		r == FE_KILLED + SIGUSR1 ? ": it was ENDED by it" : "");
+		r == FE_KILLED + SIGUSR1 ? ": it was ended by it" : "");
 }
 
 /*

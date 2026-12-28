@@ -2,7 +2,7 @@ Kind: ablation
 Issue: #1172
 Takes out: the one store of a signal's handler -- __uros_sigaction() empties the slot and then fills it, as it did, and a signal caught before the call and after it finds its default action between: musl_test's [80] must have its child ended by it
 Run: --entry 14 600 -smp 4
-Expect: musl_test: \[80\] WRONG -- .*it was ENDED by it
+Expect: musl_test: \[80\] WRONG -- .*it was ended by it
 
 diff --git a/uros/src/lib/libposix-uros/signals.c b/uros/src/lib/libposix-uros/signals.c
 --- a/uros/src/lib/libposix-uros/signals.c
