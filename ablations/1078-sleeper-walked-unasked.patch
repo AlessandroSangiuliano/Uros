@@ -1,0 +1,36 @@
+Kind: ablation
+Issue: #1078
+Over: 1078-widen-stack-comes-back-slowly.patch
+Takes out: thread_stack_lock_try() from the census's walk of a sleeper's calls -- it reads the frames of one whose stack is being brought back, and the idle thread takes a fault that waits for the page
+Run: --entry 28 600 -smp 4
+Expect: panic\(cpu 0\): assert_wait: processor 0's idle thread declares a wait on
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/quiet_census.c b/uros/src/mach_kernel/x86_64/cpu/quiet_census.c
+index 78e51837b..fac96c8f0 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/quiet_census.c
++++ b/uros/src/mach_kernel/x86_64/cpu/quiet_census.c
+@@ -363,13 +363,7 @@ census_stack(thread_t th)
+ 	if ((th->state & TH_RUN) != 0 || th->kernel_stack == 0)
+ 		return;
+ 
+-	s = splsched();
+-	if (!thread_stack_lock_try(th)) {
+-		splx(s);
+-		printf("quiet_census:     stack th=%p: swapped out, or its "
+-		       "thread is locked, not walked\n", th);
+-		return;
+-	}
++	/* ablations/1078-sleeper-walked-unasked.patch: read whatever is there */
+ 	low = (uint64_t) th->kernel_stack;
+ 	high = low + KERNEL_STACK_SIZE;
+ 	sp = th->mact.xxx_pcb.ctx.rsp;
+@@ -389,8 +383,7 @@ census_stack(thread_t th)
+ 			rbp = frame[0];
+ 		}
+ 	}
+-	thread_unlock(th);
+-	splx(s);
++	(void) s;
+ 
+ 	if (!inside) {
+ 		printf("quiet_census:     stack th=%p: its saved sp %p is not "

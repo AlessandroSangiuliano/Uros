@@ -1,0 +1,115 @@
+Kind: widen
+Issue: #1078
+Holds open: the moment in which a page of a kernel stack is not mapped, and busy, as swapin_thread() wires again the stack of a thread that the swapper had taken -- for the first thread that comes back to run and for the first that comes back asleep, the page its sleep's frames are in, until the boot processor's idle thread has measured the stacks and walked that thread's calls; ten seconds at most, and then it is said NOT ASKED
+Run: --entry 28 600 -smp 4
+Premise: quiet_census: \[widen\] a page of the stack of th=0x[0-9a-f]+, woken, was not mapped, and busy: [0-9]+ stacks measured, [1-9][0-9]* not
+Premise: quiet_census: +stack th=0x[0-9a-f]+: swapped out, or its thread is locked, not walked
+Premise: quiet_census: \[widen\] a page of the stack of th=0x[0-9a-f]+, asleep, was not mapped, and busy: [0-9]+ stacks measured, [1-9][0-9]* not
+
+diff --git a/uros/src/mach_kernel/kern/thread_swap.c b/uros/src/mach_kernel/kern/thread_swap.c
+index 7f3140260..cf2cf511a 100644
+--- a/uros/src/mach_kernel/kern/thread_swap.c
++++ b/uros/src/mach_kernel/kern/thread_swap.c
+@@ -327,4 +327,10 @@ void thread_swapin(
+  *	likely that this routine will sleep (waiting for page faults).
+  */
++#ifdef	__x86_64__	/* ablations/1078-widen-stack-comes-back-slowly.patch */
++thread_t		widen_1078_thread;
++static char		widen_1078_kept[2];	/* one asleep, one woken */
++extern uint64_t		widen_1078_page;
++#endif
++
+ void thread_doswapin(
+ 	thread_t	thread)
+@@ -341,4 +347,13 @@ void thread_doswapin(
+ 		assert(KERNEL_STACK_SIZE % page_size == 0);
+ 		addr = thread->kernel_stack;
++#ifdef	__x86_64__	/* 1078-widen-stack-comes-back-slowly: its top page */
++		s = (thread->state & TH_RUN) != 0;
++		if (!widen_1078_kept[s]) {
++			widen_1078_kept[s] = 1;
++			widen_1078_thread = thread;
++			widen_1078_page = trunc_page(addr) +
++					  KERNEL_STACK_SIZE - page_size;
++		}
++#endif
+ 		/*
+ 		 * This pagein can never fail
+diff --git a/uros/src/mach_kernel/x86_64/cpu/quiet_census.c b/uros/src/mach_kernel/x86_64/cpu/quiet_census.c
+index 8dcce534e..78e51837b 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/quiet_census.c
++++ b/uros/src/mach_kernel/x86_64/cpu/quiet_census.c
+@@ -1085,4 +1085,29 @@ census_release_asked(void)
+ #endif	/* !UROS_DEVELOPMENT */
+ 
++/*
++ * ablations/1078-widen-stack-comes-back-slowly.patch: while a page of a stack
++ * that comes back is kept out, the two readings of others' stacks.
++ */
++extern volatile int	widen_1078_out;
++extern thread_t		widen_1078_thread;
++
++static void
++widen_1078_read(void)
++{
++	vm_size_t	user;
++	unsigned int	stacks, unread;
++
++	if (!widen_1078_out || !pset_lock_try(&default_pset))
++		return;
++	(void) stack_deepest(&default_pset, &user, &stacks, &unread);
++	census_stack(widen_1078_thread);
++	pset_unlock(&default_pset);
++	printf("quiet_census: [widen] a page of the stack of th=%p, %s, was not "
++	       "mapped, and busy: %u stacks measured, %u not (#1078)\n",
++	       widen_1078_thread, (widen_1078_thread->state & TH_RUN) != 0 ?
++	       "woken" : "asleep", stacks, unread);
++	__atomic_store_n(&widen_1078_out, 0, __ATOMIC_SEQ_CST);
++}
++
+ void
+ quiet_census_pass(int mycpu)
+@@ -1094,4 +1119,5 @@ quiet_census_pass(int mycpu)
+ 		return;
+ #endif
++	widen_1078_read();
+ 	if (quiet_said)
+ 		return;
+diff --git a/uros/src/mach_kernel/x86_64/pmap/pmap.c b/uros/src/mach_kernel/x86_64/pmap/pmap.c
+index dac53e38c..986bd0c8c 100644
+--- a/uros/src/mach_kernel/x86_64/pmap/pmap.c
++++ b/uros/src/mach_kernel/x86_64/pmap/pmap.c
+@@ -1015,4 +1015,26 @@ static uint64_t pmap_leaf_size(pmap_t pmap, uint64_t va)
+ }
+ 
++/*
++ * ablations/1078-widen-stack-comes-back-slowly.patch: the page of a stack that
++ * swapin_thread() is wiring again, busy, is kept unmapped until the boot
++ * processor's idle thread has read what stacks it reads.
++ */
++uint64_t	widen_1078_page;	/* the page to keep, once */
++volatile int	widen_1078_out;		/* it is not mapped now */
++
++static void
++widen_1078_hold(void)
++{
++	int	ticks;
++
++	widen_1078_page = 0;
++	__atomic_store_n(&widen_1078_out, 1, __ATOMIC_SEQ_CST);
++	for (ticks = 0; ticks < 1000 && widen_1078_out; ticks++)
++		tick_pause();
++	if (__atomic_exchange_n(&widen_1078_out, 0, __ATOMIC_SEQ_CST))
++		printf("swapin: [widen] a stack was kept out for ten seconds and "
++		       "no census came: NOT ASKED (#1078)\n");
++}
++
+ int pmap_enter(pmap_t pmap, uint64_t va, uint64_t pa, vm_prot_t prot,
+ 	       int wired)
+@@ -1050,4 +1072,6 @@ int pmap_enter(pmap_t pmap, uint64_t va, uint64_t pa, vm_prot_t prot,
+ 	 */
+ 	pmap_forget(pmap, va);
++	if (widen_1078_page != 0 && va == widen_1078_page)
++		widen_1078_hold();	/* 1078-widen-stack-comes-back-slowly */
+ 
+ 	flags = pmap_flags_for_prot(prot);

@@ -1,0 +1,28 @@
+Kind: ablation
+Issue: #1078
+Over: 1078-widen-stack-comes-back-slowly.patch
+Takes out: thread_stack_lock_try() from the measure of the kernel stacks -- stack_deepest() reads the stack of a thread that is being brought back, and the idle thread takes a fault that waits for the page, as in two boots of the merge test of 28/12
+Run: --entry 28 600 -smp 4
+Expect: panic\(cpu 0\): assert_wait: processor 0's idle thread declares a wait on
+
+diff --git a/uros/src/mach_kernel/kern/thread.c b/uros/src/mach_kernel/kern/thread.c
+index 49476ea07..8761c1095 100644
+--- a/uros/src/mach_kernel/kern/thread.c
++++ b/uros/src/mach_kernel/kern/thread.c
+@@ -3106,15 +3106,8 @@ stack_deepest(
+ 
+ 		if (thread->kernel_stack == 0)
+ 			continue;
+-		s = splsched();
+-		if (!thread_stack_lock_try(thread)) {
+-			splx(s);
+-			unread++;
+-			continue;
+-		}
++		(void) s;	/* 1078-stacks-measured-unasked */
+ 		used = stack_usage(thread->kernel_stack);
+-		thread_unlock(thread);
+-		splx(s);
+ 		stacks++;
+ 		if (used > deepest)
+ 			deepest = used;
