@@ -1,6 +1,7 @@
 # Memory-ordering litmus tests (herd7 / x86-TSO)
 
-Formal validation of the kernel's hand-placed memory barriers, checked against the
+Formal validation of the kernel's hand-placed memory barriers, and of FLIPC's in
+memory that two programs share, checked against the
 formal **x86-TSO** model with [`herd7`](https://github.com/herd/herdtools7).
 
 The bare-metal fault-stress (omen, 2–8 CPU, ~4.2M concurrent faults, all `ok`) is
@@ -9,7 +10,7 @@ reorder that can survive millions of runs and still be wrong. A litmus test sett
 it — it asks the formal model whether the bad outcome is reachable *at all*.
 
 First subject: **#350** — the **#338** `pmap_enter` ↔ `set_dirbase` TLB-shootdown
-barrier.
+barrier.  Second: **#933** — [the wake of a FLIPC ring](#the-wake-of-a-flipc-ring-933).
 
 ## The interaction (#338, a Dekker mutual exclusion)
 
@@ -67,6 +68,42 @@ more-ordered real code is too.
 | `sb-pmap-noB.litmus`  | yes     | no      | B's serializer removed      | `Sometimes` |
 | `sb-pmap-none.litmus` | no      | no      | baseline / harness liveness | `Sometimes` |
 
+## The wake of a FLIPC ring (#933)
+
+The same shape, between two programs. One side of a ring moves its index and looks
+whether the other sleeps; the other says that it is about to sleep, looks at the index
+once more, and calls the futex, which compares it again in the kernel under a lock.
+
+```
+  P0 = who moves its index               P1 = who is about to sleep
+  ------------------------------         -----------------------------------------
+  store index = new                      store sleepers = 1
+  <order?>                               <order?>
+  load  sleepers                         load  index        (its own look)
+    0: wakes nobody                      futex: take a lock, load index, compare
+                                           the old one: sleeps
+```
+
+The bad outcome is `0:EBX=0 /\ 1:EDX=0`: P0 wakes nobody and P1 sleeps, on a slot that
+is free or a descriptor that is there. Both loads that count are modeled, so what the
+futex does by itself is in it.
+
+| file                       | P0's store | P1's store | represents                     | expected    |
+| -------------------------- | ---------- | ---------- | ------------------------------ | ----------- |
+| `sb-flipc-both.litmus`      | `XCHG`     | `XCHG`     | the shipped state              | `Never`     |
+| `sb-flipc-nomover.litmus`   | `MOV`      | `XCHG`     | P0 as the release was          | `Sometimes` |
+| `sb-flipc-nosleeper.litmus` | `XCHG`     | `MOV`      | P1 as `flipc2_produce_wait` was | `Never`     |
+| `sb-flipc-none.litmus`      | `MOV`      | `MOV`      | both, as they were             | `Sometimes` |
+
+So the order on P0 is necessary and nothing on P1 replaces it, the futex included. On
+P1 the lock that the futex takes comes between its store and the compare, and is enough
+on x86; `flipc2.h` orders that side as well, since it is about to make a trap anyway and
+the header should not have to know what the kernel does. A sequentially consistent store
+is an `XCHG` on x86, by gcc's choice.
+
+Source: `flipc2_moved()` and `flipc2_about_to_sleep()` in
+`uros/src/mach_services/include/flipc2.h`. `flipc_test` [5] asks the same of a processor.
+
 ## Running
 
 ```sh
@@ -81,7 +118,7 @@ is needed.
 
 ## Results
 
-herd7 **7.58**, model **x86tso**. All four verdicts match expectation (`./run.sh`
+herd7 **7.58**, model **x86tso**. Every verdict matches expectation (`./run.sh`
 exits 0):
 
 | file           | verdict     | expected    | states | witnesses     |
@@ -90,6 +127,10 @@ exits 0):
 | `sb-pmap-noA`  | `Sometimes` | `Sometimes` | 4      | Positive: `1` |
 | `sb-pmap-noB`  | `Sometimes` | `Sometimes` | 4      | Positive: `1` |
 | `sb-pmap-none` | `Sometimes` | `Sometimes` | 4      | Positive: `1` |
+| `sb-flipc-both` | `Never` | `Never` | 3      | Positive: `0` |
+| `sb-flipc-nomover` | `Sometimes` | `Sometimes` | 4      | Positive: `1` |
+| `sb-flipc-nosleeper` | `Never` | `Never` | 3      | Positive: `0` |
+| `sb-flipc-none` | `Sometimes` | `Sometimes` | 4      | Positive: `1` |
 
 The whole argument is visible in the state counts. With both barriers the model
 admits **3** reachable states and the catastrophe is not among them. Remove either
@@ -97,7 +138,7 @@ barrier and a **4th** state appears — `0:EAX=0; 1:EAX=0`, the stale-and-unflus
 outcome, with a concrete witness. The difference between pre-#338 and post-#338 is
 exactly that one state.
 
-## Conclusion
+## Conclusion for #338
 
 Under x86-TSO the #338 barrier pair is **necessary and sufficient** for the
 `pmap_enter` ↔ `set_dirbase` mutual exclusion:
