@@ -300,6 +300,10 @@ typedef struct flipc2_channel {
     /* The consumer's: waits in a row that a wake ended with nothing there. */
     uint32_t    spurious_wakeups;
 
+    /* The most looks that a wait makes before it sleeps, however many it is
+     * given: none where this task has one processor (flipc2_looks()). */
+    uint32_t    most_looks;
+
     /*
      * mapped_size > 0: this handle owns a mapping of this size, which
      * flipc2_channel_detach() deallocates.  Set by
@@ -378,6 +382,20 @@ static inline void
 flipc2_awake(volatile uint32_t *sleepers)
 {
     (void)__atomic_sub_fetch(sleepers, 1, __ATOMIC_RELAXED);
+}
+
+/*
+ * How often a wait that was given `asked' looks at the peer's index before it says
+ * that it sleeps.  Each look is a PAUSE, 15 to 50 ns by the processor, so that
+ * FLIPC2_SPIN_DEFAULT's 4096 are 60 to 210 us on the metal, where to sleep and be
+ * woken is 2.  They pay when the peer is running and answers in a moment; where
+ * there is one processor it is not running, and they are taken out of its time
+ * (#430, #125).
+ */
+static inline uint32_t
+flipc2_looks(flipc2_channel_t ch, uint32_t asked)
+{
+    return asked < ch->most_looks ? asked : ch->most_looks;
 }
 
 /*
@@ -515,13 +533,14 @@ flipc2_produce_flush(flipc2_channel_t ch)
 static inline struct flipc2_desc *
 flipc2_produce_wait(flipc2_channel_t ch, uint32_t spin_count)
 {
+    const uint32_t looks = flipc2_looks(ch, spin_count);
     struct flipc2_desc *d;
     uint32_t i, head;
 
     for (i = 0; (d = flipc2_produce_reserve(ch)) == 0; i++) {
         if (ch->prod->tail - ch->cached_cons_head > ch->ring_entries)
             return (struct flipc2_desc *)0;
-        if (i < spin_count) {
+        if (i < looks) {
             FLIPC2_PAUSE();
             continue;
         }
@@ -560,6 +579,7 @@ static inline struct flipc2_desc *
 flipc2_produce_wait_mpsc(flipc2_channel_t ch, uint32_t spin_count,
                          uint32_t *out_idx)
 {
+    const uint32_t looks = flipc2_looks(ch, spin_count);
     const int32_t re = (int32_t)ch->ring_entries;
     uint32_t mine, head, i;
 
@@ -570,7 +590,7 @@ flipc2_produce_wait_mpsc(flipc2_channel_t ch, uint32_t spin_count,
     /* The slot is free once the consumer has let go of whoever had it one ring
      * before. */
     for (i = 0; (int32_t)(mine - flipc2_seen(&ch->cons->head)) >= re; i++) {
-        if (i < spin_count) {
+        if (i < looks) {
             FLIPC2_PAUSE();
             continue;
         }
@@ -601,10 +621,11 @@ flipc2_produce_wait_mpsc(flipc2_channel_t ch, uint32_t spin_count,
 static inline void
 flipc2_produce_commit_mpsc(flipc2_channel_t ch, uint32_t my_idx)
 {
+    const uint32_t looks = flipc2_looks(ch, FLIPC2_LINE_SPIN);
     uint32_t tail, i;
 
     for (i = 0; (tail = flipc2_seen(&ch->prod->tail)) != my_idx; i++) {
-        if (i < FLIPC2_LINE_SPIN) {
+        if (i < looks) {
             FLIPC2_PAUSE();
             continue;
         }
@@ -710,6 +731,7 @@ flipc2_consume_wait_timed(flipc2_channel_t ch, uint32_t spin_count,
                           uint32_t timeout_ms,
                           struct flipc2_desc **out_desc)
 {
+    const uint32_t looks = flipc2_looks(ch, spin_count);
     const uint32_t head = ch->cons->head;
     kern_return_t kr = KERN_SUCCESS;
     uint32_t i;
@@ -717,7 +739,7 @@ flipc2_consume_wait_timed(flipc2_channel_t ch, uint32_t spin_count,
     for (i = 0; (*out_desc = flipc2_consume_peek(ch)) == 0; i++) {
         if (ch->cached_prod_tail != head)
             return FLIPC2_ERR_RING_CORRUPT;
-        if (i >= spin_count)
+        if (i >= looks)
             break;
         FLIPC2_PAUSE();
     }

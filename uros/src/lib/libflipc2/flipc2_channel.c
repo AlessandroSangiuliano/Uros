@@ -40,6 +40,7 @@
 #include <mach/mach_traps.h>
 #include <mach/mach_port.h>
 #include <mach/mach_host.h>	/* urmach_make_memory_entry() (#911) */
+#include <mach/host_info.h>
 #include <mach_init.h>		/* vm_page_size (#911) */
 #include <string.h>
 
@@ -90,6 +91,28 @@ flipc2_header_check(const struct flipc2_channel_header *h, uint32_t mapped)
 }
 
 /*
+ * What flipc2_looks() holds a wait to: as many looks as it is given, or none where
+ * there is one processor, as libpthreads' locks do.  Asked of the kernel once; two
+ * threads that ask at once hear the same.
+ */
+static uint32_t
+flipc2_most_looks(void)
+{
+    static uint32_t processors;
+    host_basic_info_data_t hi;
+    mach_msg_type_number_t count = HOST_BASIC_INFO_COUNT;
+    mach_port_t host;
+
+    if (processors == 0) {
+        host = mach_host_self();
+        processors = host_info(host, HOST_BASIC_INFO, (host_info_t)&hi, &count)
+                     == KERN_SUCCESS && hi.avail_cpus > 1 ? 2 : 1;
+        (void)mach_port_deallocate(mach_task_self(), host);
+    }
+    return processors > 1 ? (uint32_t)-1 : 0;
+}
+
+/*
  * A handle for the channel at `base', whose header `h' is, read and checked.  NULL
  * for no memory.
  */
@@ -123,6 +146,7 @@ flipc2_handle(uint8_t *base, const struct flipc2_channel_header *h)
     ch->cached_cons_head = ch->prod->tail - h->ring_entries;
     ch->cached_prod_tail = ch->cons->head;
     ch->spurious_wakeups = 0;
+    ch->most_looks  = flipc2_most_looks();
     ch->mapped_size = 0;
     ch->conn_token  = MACH_PORT_NULL;
     ch->bufgroup    = (struct flipc2_bufgroup *)0;

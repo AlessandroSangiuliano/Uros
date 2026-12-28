@@ -36,25 +36,15 @@
 #define FLIPC2_WARMUP_ITERS     100
 #define FLIPC2_BENCH_ITERS      10000
 /*
- * Spin count before the adaptive wait sleeps on the futex.
- *
- * ⚠️ The figures below are i386's, and of when the sleep was on a Mach
- * semaphore, before #324: #125 has them measured again.
- *
- * Kept at 0 so the RPC benchmarks deterministically exercise the kernel's
- * sleep/wakeup + context-switch path (~8 us/wakeup on the SMP
- * build) — the worst case.  (The old "cthreads are cooperative: spin is
- * useless" rationale is stale: userland has run preemptive 1:1 pthreads
- * since #82, so spinning is no longer inherently pointless.)
- *
- * Real drivers use FLIPC2_SPIN_DEFAULT: when both peers spin AND the
- * scheduler places them on separate CPUs, the reply is caught in userspace
- * with no trap (measured ~216 ns for 128B intra RPC — FLIPC's hand-rolled
- * futex fast-path).  But a blanket spin here is net-negative: on a single
- * CPU, and against the non-spinning inter-task child echo, it only burns
- * cycles before the inevitable sleep (UP intra-null jumps to ~100 us).  So
- * the spin-vs-sleep recovery is a scheduler/placement matter (#319), not a
- * benchmark knob — the floor itself lives in the kernel semaphore path.
+ * How many looks a wait makes at the ring before it sleeps on the futex: none, so
+ * that the RPC benchmarks measure a sleep, a wake and the switch between them, the
+ * worst case, and the same one every time.  Drivers and libvfs give
+ * FLIPC2_SPIN_DEFAULT, and catch the answer of a peer that runs on another
+ * processor with no trap; what those 4096 looks are when it does not come is 72 us
+ * on a Ryzen 5 4600H, 133 and 62 on the P and the E cores of an i9-13900K and 210 on
+ * an i7-7700HQ, on the metal, and 37 in a KVM guest of the last (#430), against 2 for
+ * the sleep.  On one processor a wait makes none (flipc2_looks()); on more, how many
+ * is #125's.
  */
 #define FLIPC2_BENCH_SPIN       0
 #define FLIPC2_BENCH_CHAN_SIZE  (64 * 1024)
