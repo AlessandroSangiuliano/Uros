@@ -8110,9 +8110,9 @@ arm_killed_makers(void)
 		"tasks before %d, after %d%s%s%s%s", MK_WAYS * MK_EACH, t.left,
 		t.left > 0 ? " that never ended" : "", t.before, t.after,
 		t.after > t.before + MK_SLACK ? ": those they made are there "
-		"STILL" : "",
+		"still" : "",
 		t.unended > 0 ? "; an image exec'd as a thread forked has a "
-		"child that did NOT end" : "",
+		"child that did not end" : "",
 		t.refused > 0 ? "; a call FAILED" : "",
 		r != 0 ? "; it did not end in 60 s" : "");
 }

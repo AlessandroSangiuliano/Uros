@@ -5,7 +5,7 @@ Run: --entry 14 600 -smp 4
 Expect: act_test: \[72\] the maker was ended, and of the tasks it had made one with no thread is still there
 Expect: act_test: \[72\] the maker ended itself, and of the tasks it had made one with no thread is still there
 Expect: act_test: \[72\] 24 tasks were ended as they made others, [0-9]+ in all, and there are [0-9]+ tasks where there were
-Expect: musl_test: \[85\] WRONG -- 36 processes killed as they made another left [1-9][0-9]* that never ended;.* those they made are there STILL
+Expect: musl_test: \[85\] WRONG -- 36 processes killed as they made another left [1-9][0-9]* that never ended;.* those they made are there still
 
 diff --git a/uros/src/mach_kernel/kern/task.c b/uros/src/mach_kernel/kern/task.c
 --- a/uros/src/mach_kernel/kern/task.c
