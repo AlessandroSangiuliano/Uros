@@ -1,0 +1,30 @@
+Kind: ablation
+Issue: #1203
+Over: 1203-widen-asker-sleeps-in-the-stop.patch
+Takes out: the AST before the count in thread_suspend() -- the count is raised first, as it was, and a thread that has the processor in between goes back to ring 3 with nothing to stop it: act_test's spinners must be counted so
+Run: --entry 14 600 -smp 1
+Expect: trap: [0-9]+ return\(s\) to ring 3 of a thread asked to stop -- WRONG
+
+diff --git a/uros/src/mach_kernel/kern/thread_act.c b/uros/src/mach_kernel/kern/thread_act.c
+--- a/uros/src/mach_kernel/kern/thread_act.c
++++ b/uros/src/mach_kernel/kern/thread_act.c
+@@ -426,15 +426,15 @@ thread_suspend(
+ 		return(KERN_TERMINATED);
+ 	}
+ 	first = thread->user_stop_count == 0 && thread->suspend_count == 0;
+-	if (first)
+-		install_special_handler(thread);	/* as thread_hold() */
++	if (thread->user_stop_count++ == 0)	/* 1203-suspend-counts-first */
++		thread->suspend_count++;
+ 	if (first) {
+ 		static int	left = 40;	/* 1203-widen */
+ 
+ 		w1203_between(thread, "thread_suspend", &left);
+ 	}
+-	if (thread->user_stop_count++ == 0)
+-		thread->suspend_count++;
++	if (first)
++		install_special_handler(thread);	/* as thread_hold() */
+ 	if (first) {
+ 		/*
+ 		 * #603: the faults it has resolved so far, noted once the stop
