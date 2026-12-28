@@ -297,7 +297,7 @@ PANIC_RE='panic\(cpu|cpu [0-9]+ backtrace \(addr2line'
 # as one that answers it, so each arm that can decline names `NOT ASKED' beside
 # its own PASS — and NOT as a bare alternative, which would let the FIRST test
 # to decline, hundreds of lines early, be read as the end of the boot.
-DONE_RE='boot_probe: the 64-bit boot image is running|No bootstrap code loaded with the kernel|no handler|cow_test: [0-9]+ of [0-9]+ arms passed|chora_test: [0-9]+ of [0-9]+ arms passed|fb_test: [0-9]+ of [0-9]+ arms passed|(ahci|virtio_blk)_probe@[0-9a-f:.]+: [0-9]+ of [0-9]+ questions of its disks passed|virtio_net_probe@[0-9a-f:.]+: [0-9]+ of [0-9]+ questions of the card passed|time_test: [0-9]+ of [0-9]+ arms passed|dma_stop_test: [0-9]+ of [0-9]+ arms passed|display_test: [0-9]+ of [0-9]+ arms passed|gpu_test: [0-9]+ of [0-9]+ arms passed|gpustat: ended|=== Benchmark complete ===|Assertion failed|panic\(cpu'
+DONE_RE='boot_probe: the 64-bit boot image is running|No bootstrap code loaded with the kernel|no handler|cow_test: [0-9]+ of [0-9]+ arms passed|chora_test: [0-9]+ of [0-9]+ arms passed|fb_test: [0-9]+ of [0-9]+ arms passed|(ahci|virtio_blk)_probe@[0-9a-f:.]+: [0-9]+ of [0-9]+ questions of its disks passed|virtio_net_probe@[0-9a-f:.]+: [0-9]+ of [0-9]+ questions of the card passed|time_test: [0-9]+ of [0-9]+ arms passed|flipc_test: [0-9]+ of [0-9]+ arms passed|dma_stop_test: [0-9]+ of [0-9]+ arms passed|display_test: [0-9]+ of [0-9]+ arms passed|gpu_test: [0-9]+ of [0-9]+ arms passed|gpustat: ended|=== Benchmark complete ===|Assertion failed|panic\(cpu'
 
 # 🔴 A KERNEL SELF-TEST'S SUMMARY ENDS ONLY A BOOT WHOSE LAST THING IT IS
 # (#1065).
@@ -1251,6 +1251,9 @@ must_report 'chora_test: \[17\] .*under names no driver' 'hal: a name of 64 byte
 
 must_report 'notify_forge_test: started' 'notify_forge_test: [0-9]* of [0-9]* arms passed' \
 	'It sends the HAL, a token of pipe_server'"'"'s and an endpoint of its own a message with a notification'"'"'s id, and every wait in it is bounded -- two seconds for each answer and for each thing the endpoint says -- so silence is a stop inside one of those servers, or inside the endpoint'"'"'s thread (#981).'
+
+must_report 'flipc_test: started' 'flipc_test: [0-9]* of [0-9]* arms passed' \
+	'It asks FLIPC'"'"'s rings by itself, and every wait that could be for good has a deadline, the longest a minute -- but for a thread that it makes and joins, so silence is one that the ring never woke, or a wait on a futex that does not end (#430).'
 
 must_report 'pci_function_test: started' 'pci_function_test: [0-9]* of [0-9]* arms passed' \
 	'It asks the HAL for two edu devices, claims one, derives a child it never starts and asks its port, and nothing in it waits but for the HAL'"'"'s name, so silence is a stop inside the HAL, cap_server or the kernel'"'"'s claim (#982).  Without two edu devices it says NOT ASKED and counts 0 of 0.'
@@ -3088,6 +3091,7 @@ expected_reports() {
 		'pci_group_test: started' 'pci_group_test: [0-9]* of [0-9]* arms passed' \
 		'fb_test: started' 'fb_test: [0-9]* of [0-9]* arms passed' \
 		'dma_stop_test: started' 'dma_stop_test: [0-9]* of [0-9]* arms passed' \
+		'flipc_test: started'   'flipc_test: [0-9]* of [0-9]* arms passed' \
 		'driver_port_test: started' 'driver_port_test: [0-9]* of [0-9]* arms passed' \
 		'driver_port_test: child: started' 'driver_port_test: child: [0-9]* of [0-9]* arms passed' \
 		'io_claim_race: started' 'io_claim_race: [0-9]* of [0-9]* arms passed' \

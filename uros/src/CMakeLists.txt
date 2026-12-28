@@ -594,6 +594,11 @@ if(OSFMK_BUILD_KERNEL AND NOT UROS_USERLAND_ARCH_OK)
   add_subdirectory(tests/notify_forge_test)
 endif()
 
+# FLIPC v2's rings: the format, the order, and that whoever sleeps is woken (#430).
+if(OSFMK_BUILD_KERNEL AND NOT UROS_USERLAND_ARCH_OK)
+  add_subdirectory(tests/flipc_test)
+endif()
+
 # A capability for one PCI function claims it and no other of its class, and
 # is derived for a child with the address its parent names (#982).
 if(OSFMK_BUILD_KERNEL AND NOT UROS_USERLAND_ARCH_OK)
