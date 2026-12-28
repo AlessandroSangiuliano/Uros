@@ -28,8 +28,11 @@
 
 /*
  * A frame received: `bytes' at `frame', until this returns, for they are the card's
- * again then.  On the interrupt's thread, one at a time.  The card can write there
- * until it is reset: what is judged is to be copied first.
+ * again then.  On the interrupt's thread, one at a time, and from before
+ * virtio_net_open() is back.  The card can write there until it is reset: what is
+ * judged is to be copied first.
+ *
+ * ⚠️ Nothing is sent from here: virtio_net_send() sleeps until this very thread looks.
  */
 typedef void	virtio_net_got_t(void *arg, const volatile uint8_t *frame,
 				 unsigned int bytes);

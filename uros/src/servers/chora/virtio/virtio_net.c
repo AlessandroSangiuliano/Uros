@@ -117,16 +117,19 @@ lend_buffer(struct virtio_net *n, unsigned int i)
 }
 
 /*
- * What the card is done with, each handed over and its buffer lent again.  The card
- * is told of them once, at the end: it looks by itself while it has any left.
+ * What the card is done with, each handed over and its buffer lent again; no more
+ * at a time than it has buffers, and 1 when there were as many.  The card is told of
+ * them once, at the end: it looks by itself while it has any left.
  */
-static void
+static int
 take_received(struct virtio_net *n)
 {
-	uint32_t	i, wrote;
-	int		lent = 0;
+	const unsigned int	most = n->received.q.size;
+	unsigned int		taken;
+	uint32_t		i, wrote;
 
-	while (virtio_queue_done(&n->received.q, &i, &wrote)) {
+	for (taken = 0; taken < most &&
+	     virtio_queue_done(&n->received.q, &i, &wrote); taken++) {
 		if (i >= n->received.q.size || !n->cards[i]) {
 			n->amiss++;	/* its word: a buffer that it has not */
 			continue;
@@ -142,19 +145,22 @@ take_received(struct virtio_net *n)
 			       wrote - (uint32_t)sizeof(struct header));
 		}
 		lend_buffer(n, i);
-		lent = 1;
 	}
-	if (lent)
+	if (taken != 0)
 		virtio_queue_tell(&n->received.q);
+	return taken != 0 && taken == most;
 }
 
+/* Frames can come for as long as others send them: whoever sent one from here is
+ * woken in between. */
 static void
 net_rang(void *arg)
 {
 	struct virtio_net	*n = arg;
 
-	driver_commands_look(&n->sends);
-	take_received(n);
+	do
+		driver_commands_look(&n->sends);
+	while (take_received(n));
 }
 
 /* ---- the card ---- */
