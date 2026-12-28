@@ -42,6 +42,7 @@
  * =================================================================== */
 
 volatile struct flipc2_child_args flipc2_child_args_storage;
+uint32_t flipc2_child_looks = FLIPC2_BENCH_SPIN;
 
 /* ===================================================================
  * The children: each attaches to the two channels through the library, as any
@@ -88,7 +89,7 @@ flipc2_child_echo_entry(void)
 
     flipc2_child_attach(&fwd, &rev);
     for (;;) {
-        d = flipc2_consume_wait(fwd, FLIPC2_BENCH_SPIN);
+        d = flipc2_consume_wait(fwd, flipc2_child_args_storage.looks);
         flipc2_child_answer(fwd, rev, d, flipc2_produce_reserve(rev));
         flipc2_consume_release(fwd);
         flipc2_produce_commit(rev);
@@ -211,6 +212,7 @@ flipc2_inter_setup(flipc2_channel_t fwd_ch, flipc2_channel_t rev_ch,
 
     memset(&args, 0, sizeof args);
     args.data_size = data_size;
+    args.looks = flipc2_child_looks;
 
     kr = task_create(mach_task_self(),
                      (ledger_port_array_t)0, 0,
@@ -636,4 +638,73 @@ bench_flipc2_isolated_inter_rpc(const char *label, int data_size, int iters)
     flipc2_print_result(label, flipc2_elapsed_ns(&t0, &t1), iters);
 
     flipc2_inter_cleanup(child_task, child_thread, fwd_ch, rev_ch);
+}
+
+/* ===================================================================
+ * A client that asks again as soon as it is answered, and a server that does
+ * nothing but answer, each given so many looks at its ring before it sleeps for
+ * the other: what a round trip is, and how many ended in a wake.  With none,
+ * whether the server gets to sleep between two requests is a matter of a hundred
+ * nanoseconds, and so is the figure (#125, #430).
+ * =================================================================== */
+
+void
+bench_flipc2_looks(int iters)
+{
+    static const uint32_t looks[] = { 0, 16, 64, 256, 1024, FLIPC2_SPIN_DEFAULT };
+    flipc2_channel_t    fwd_ch, rev_ch;
+    mach_port_t         child_task, child_thread;
+    struct flipc2_desc  *d;
+    tvalspec_t          t0, t1;
+    uint32_t            to, back;
+    char                label[40];
+    unsigned int        k;
+    int                 i;
+
+    for (k = 0; k < sizeof looks / sizeof looks[0]; k++) {
+        (void)snprintf(label, sizeof label, "null RPC, %u looks at most", looks[k]);
+        if (flipc2_channel_create(FLIPC2_BENCH_CHAN_SIZE,
+                                  FLIPC2_BENCH_RING_ENTRIES, &fwd_ch)
+            != FLIPC2_SUCCESS)
+            return;
+        if (flipc2_channel_create(FLIPC2_BENCH_CHAN_SIZE,
+                                  FLIPC2_BENCH_RING_ENTRIES, &rev_ch)
+            != FLIPC2_SUCCESS) {
+            flipc2_channel_destroy(fwd_ch);
+            return;
+        }
+        flipc2_child_looks = looks[k];
+        i = flipc2_inter_setup(fwd_ch, rev_ch, (flipc2_bufgroup_t)0, 0, 0,
+                               flipc2_child_echo_entry, label, &child_task,
+                               &child_thread);
+        flipc2_child_looks = FLIPC2_BENCH_SPIN;
+        if (i != 0) {
+            flipc2_channel_destroy(fwd_ch);
+            flipc2_channel_destroy(rev_ch);
+            return;
+        }
+        to = back = 0;
+        for (i = -FLIPC2_WARMUP_ITERS; i < iters; i++) {
+            if (i == 0) {
+                to = fwd_ch->prod->wakeups;
+                back = rev_ch->prod->wakeups;
+                flipc2_get_time(&t0);
+            }
+            d = flipc2_produce_reserve(fwd_ch);
+            d->opcode = 1;
+            d->cookie = (uint64_t)i;
+            d->flags = 0;
+            d->status = 0;
+            d->data_offset = 0;
+            d->data_length = 0;
+            flipc2_produce_commit(fwd_ch);
+            (void)flipc2_consume_wait(rev_ch, looks[k]);
+            flipc2_consume_release(rev_ch);
+        }
+        flipc2_get_time(&t1);
+        flipc2_print_result(label, flipc2_elapsed_ns(&t0, &t1), iters);
+        printf("  %-36s the server was woken %u times and the client %u\n", "",
+               fwd_ch->prod->wakeups - to, rev_ch->prod->wakeups - back);
+        flipc2_inter_cleanup(child_task, child_thread, fwd_ch, rev_ch);
+    }
 }

@@ -117,6 +117,10 @@ bench_flipc2_run(mach_port_t clock_port, mach_port_t host_priv)
     bench_flipc2_endpoint_rpc("null RPC (endpoint)",    0, FLIPC2_BENCH_ITERS);
     bench_flipc2_endpoint_rpc("128B RPC (endpoint)",  128, FLIPC2_BENCH_ITERS);
 
+    /* --- The looks before a sleep (#125) --- */
+    printf("\n--- FLIPC2 inter-task RPC, by the looks before a sleep ---\n");
+    bench_flipc2_looks(FLIPC2_BENCH_ITERS);
+
     /* --- Buffer group benchmarks --- */
     printf("\n--- FLIPC2 buffer group benchmarks ---\n");
     bench_flipc2_bufgroup_alloc_free();

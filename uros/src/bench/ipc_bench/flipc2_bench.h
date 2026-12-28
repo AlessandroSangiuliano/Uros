@@ -117,9 +117,14 @@ struct flipc2_child_args {
     vm_address_t    rev_base;
     vm_address_t    bg_base;            /* flipc2_child_bg_echo_entry's */
     int             data_size;
+    uint32_t        looks;              /* before it sleeps for a request */
 };
 
 extern volatile struct flipc2_child_args flipc2_child_args_storage;
+
+/* The looks that the next child made is given: FLIPC2_BENCH_SPIN, but for
+ * bench_flipc2_looks(). */
+extern uint32_t flipc2_child_looks;
 
 /* Child entry points (noreturn, used from inter-task setup) */
 void flipc2_child_echo_entry(void);
@@ -138,6 +143,9 @@ void flipc2_inter_cleanup(mach_port_t child_task, mach_port_t child_thread,
 /* ------------------------------------------------------------------ */
 /*  Benchmark functions                                                */
 /* ------------------------------------------------------------------ */
+
+/* What the looks before a sleep are worth (flipc2_bench_inter.c, #125, #430) */
+void bench_flipc2_looks(int iters);
 
 /* Throughput (flipc2_bench_throughput.c) */
 void bench_flipc2_throughput(const char *label, int batch_size, int iters);
