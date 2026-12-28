@@ -145,9 +145,15 @@ a6_soil(void)
  * from there, a buffer at a time; a cursor the ring has already overwritten
  * is moved by the kernel to the oldest byte it still has.  So reading from 0
  * until nothing comes back is always allowed, and stops at the end.
+ *
+ * There is room for all that the ring can have, 128 KB, as the others print
+ * while this task waits for a processor.  There was for 16, and in a boot at
+ * one processor in which -t had held this task for 0.3 s (#688) its line came
+ * 20 KB after the point it reads from: it found the refusal of another of
+ * this test's lines, and not its own.
  */
 static klog_data_t	klog_buf;
-static char		klog_since[4 * KLOG_DATA_MAX];
+static char		klog_since[33 * KLOG_DATA_MAX];
 
 static natural_t
 klog_end(mach_port_t host)
@@ -382,7 +388,8 @@ main(int argc, char **argv)
 		int			ret, bytes = -1, want, delivered;
 
 		(void) snprintf(text, sizeof (text), "boot_ports_test: [5] this "
-				"line was refused by the console (%s)", line);
+				"line was refused by the console (%s)%s", line,
+				strcmp(line, "both") == 0 ? "." : "");
 		want = (int)strlen(text) + 2;
 
 		from = klog_end(khost);
@@ -396,7 +403,8 @@ main(int argc, char **argv)
 		 * Every refusal from `from' on, and the one of this line's size
 		 * if there is one: the three lines of this test can run at once,
 		 * and another's refusal may come first -- "device" is longer than
-		 * the other two.  The line itself is this one's own by its name.
+		 * the other two, and "both" has a full stop that "none" has not.
+		 * The line itself is this one's own by its name.
 		 */
 		for (p = find(klog_since, have, mark); p != NULL;
 		     p = find(p, (size_t)(klog_since + have - p), mark)) {
