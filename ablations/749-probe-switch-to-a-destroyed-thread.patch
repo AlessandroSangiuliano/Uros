@@ -4,7 +4,7 @@ Takes out: nothing -- a probe: a fresh kernel thread's context loses its floatin
 Run: --entry 0 300 -smp 4
 Expect: switch_context: thread 0x[0-9a-f]+ has no floating-point area: state 0x[0-9a-f]+, ref_count [0-9]+, active [0-9]+ \(#749\)
 diff --git a/uros/src/mach_kernel/x86_64/cpu/startup.c b/uros/src/mach_kernel/x86_64/cpu/startup.c
-index 6a8ec513f..f188882a8 100644
+index 4bc5e5a1b..a0c4efb91 100644
 --- a/uros/src/mach_kernel/x86_64/cpu/startup.c
 +++ b/uros/src/mach_kernel/x86_64/cpu/startup.c
 @@ -41,6 +41,9 @@
@@ -30,7 +30,7 @@ index 6a8ec513f..f188882a8 100644
 +probe749_body(void)
 +{
 +	for (;;)
-+		thread_block((void (*)(void)) 0);
++		thread_block();
 +}
 +
 +static void

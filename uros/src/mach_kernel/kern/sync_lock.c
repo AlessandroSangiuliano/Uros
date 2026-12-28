@@ -334,7 +334,7 @@ lock_acquire (lock_set_t lock_set, int lock_id)
 
 		assert_wait((event_t)0, TRUE);
  		ETAP_SET_REASON(thread, BLOCKED_ON_LOCK);
-		thread_block((void (*)(void)) SAFE_MISCELLANEOUS);
+		thread_block_at(SAFE_MISCELLANEOUS);
 
 		/*
 		 *  Operation abort check
@@ -727,7 +727,7 @@ lock_handoff (lock_set_t lock_set, int lock_id)
 
 	assert_wait((event_t)0, TRUE);
  	ETAP_SET_REASON(ho_thread, BLOCKED_ON_LOCK_HANDOFF);
-	thread_block((void (*)(void)) SAFE_MISCELLANEOUS);
+	thread_block_at(SAFE_MISCELLANEOUS);
 
 	/*
 	 *  Operation abort check
@@ -861,7 +861,7 @@ lock_handoff_accept (lock_set_t lock_set, int lock_id)
 
 	assert_wait((event_t)0, TRUE);
  	ETAP_SET_REASON(ac_thread, BLOCKED_ON_LOCK_HANDOFF);
-	thread_block((void (*)(void)) SAFE_MISCELLANEOUS);
+	thread_block_at(SAFE_MISCELLANEOUS);
 
 	/*
 	 *  Operation abort check

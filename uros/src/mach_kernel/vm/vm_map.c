@@ -1810,7 +1810,7 @@ vm_map_enter(
 						     map->min_offset)) {
 						assert_wait((event_t)map,TRUE);
 						vm_map_unlock(map);
-						thread_block((void (*)(void))0);
+						thread_block();
 						goto StartAgain;
 					}
 				}
@@ -4602,7 +4602,7 @@ vm_map_copyout(
 				if (size <= (dst_map->max_offset - dst_map->min_offset)) {
 					assert_wait((event_t) dst_map, TRUE);
 					vm_map_unlock(dst_map);
-					thread_block((void (*)(void))0);
+					thread_block();
 					goto StartAgain;
 				}
 			}
@@ -4910,7 +4910,7 @@ StartAgain:
 					     dst_map->min_offset)) {
 					assert_wait((event_t) dst_map, TRUE);
 					vm_map_unlock(dst_map);
-					thread_block((void (*)(void))0);
+					thread_block();
 					goto StartAgain;
 				}
 			}
@@ -5682,9 +5682,6 @@ vm_map_copyin_object(
  *	(abort arg to this routine is TRUE).  To avoid deadlocks, the
  *	pages are discarded from the initial page list before invoking
  *	the continuation.
- *
- *	NOTE: This is not the same sort of continuation used by
- *	the scheduler.
  */
 
 kern_return_t
@@ -8131,7 +8128,7 @@ vm_remap_range_allocate(
 				 map->min_offset)) {
 			assert_wait((event_t) map, TRUE);
 			vm_map_unlock(map);
-			thread_block((void (*)(void))0);
+			thread_block();
 			vm_map_lock(map);
 			goto StartAgain;
 		    }

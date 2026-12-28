@@ -116,7 +116,7 @@ driver_lock(
 	    dl->dl_pending |= (1 << DRIVER_OP_WAIT);
 	    assert_wait((event_t)&dl->dl_count, FALSE);
 	    simple_unlock(&dl->dl_lock);
-	    thread_block((void (*)(void))0);
+	    thread_block();
 	    simple_lock(&dl->dl_lock);
 	}
 	assert(dl->dl_pending == 0);
@@ -233,7 +233,7 @@ funnel_enter(
 		if (current_processor() != bound_processor) {
 			/* block until we get the CPU we want */
 			mp_enable_preemption();
-			thread_block((void (*)(void)) 0);
+			thread_block();
 		} else {
 			mp_enable_preemption();
 		}
@@ -316,7 +316,7 @@ funnel_exit(
 		if (saved_processor != PROCESSOR_NULL &&
 		    saved_processor != current_processor()) {
 			mp_enable_preemption();
-			thread_block((void (*)(void)) 0);
+			thread_block();
 		} else {
 			mp_enable_preemption();
 		}

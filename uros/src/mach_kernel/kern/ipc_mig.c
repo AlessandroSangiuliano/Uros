@@ -318,6 +318,11 @@ mach_msg_rpc_from_kernel(
 		MACH_MSGH_BITS(0, MACH_MSG_TYPE_MAKE_SEND_ONCE);
 
 	ipc_port_reference(reply);
+#if	WAKER_TRACK
+	/* For the walk, as mach_msg_receive() (#940). */
+	self->ith_object = (void *) reply;
+	self->ith_slow_why = (const char *) 0;
+#endif	/* WAKER_TRACK */
 
 	ipc_kmsg_copyin_from_kernel(kmsg, ports, nports);
 
@@ -342,8 +347,7 @@ mach_msg_rpc_from_kernel(
 		mr = ipc_mqueue_receive(mqueue, MACH_MSG_OPTION_NONE,
 					MACH_MSG_SIZE_MAX,
 					MACH_MSG_TIMEOUT_NONE,
-					FALSE,
-					(void(*)(void))SAFE_INTERNAL_RECEIVE,
+					SAFE_INTERNAL_RECEIVE,
 					&kmsg, &seqno);
 		/* mqueue is unlocked */
 		if (mr == MACH_MSG_SUCCESS)
@@ -469,12 +473,16 @@ mach_msg_overwrite(
 			if (mr != MACH_MSG_SUCCESS)
 				return mr;
 			/* hold ref for object; mqueue is locked */
+#if	WAKER_TRACK
+			/* For the walk, as mach_msg_receive() (#940). */
+			self->ith_object = (void *) object;
+			self->ith_slow_why = (const char *) 0;
+#endif	/* WAKER_TRACK */
 
 			mr = ipc_mqueue_receive(mqueue, MACH_MSG_OPTION_NONE,
 						MACH_MSG_SIZE_MAX,
 						MACH_MSG_TIMEOUT_NONE,
-						FALSE,
-					(void(*)(void))SAFE_EXTERNAL_RECEIVE,
+						SAFE_EXTERNAL_RECEIVE,
 						&kmsg, &seqno);
 			/* mqueue is unlocked */
 			ipc_object_release(object);

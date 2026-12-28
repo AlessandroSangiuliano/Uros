@@ -7,15 +7,15 @@ Run: --entry 5 300 -smp 2
 Expect: preempt_test: NOT ASKED .*alone
 
 diff --git a/uros/src/mach_kernel/x86_64/time/preempt_test.c b/uros/src/mach_kernel/x86_64/time/preempt_test.c
-index 4e57366b..f5fcaf1a 100644
+index 8a8a72057..f6e2361d4 100644
 --- a/uros/src/mach_kernel/x86_64/time/preempt_test.c
 +++ b/uros/src/mach_kernel/x86_64/time/preempt_test.c
-@@ -502,14 +502,7 @@ preempt_test_run_remote(void)
+@@ -483,14 +483,7 @@ preempt_test_run_remote(void)
  	processor_t	was = current_thread()->bound_processor;
  	int		me;
  
 -	thread_bind(current_thread(), master_processor);
--	thread_block((void (*)(void)) 0);	/* runs next where it is bound */
+-	thread_block();	/* runs next where it is bound */
 -	me = cpu_number();			/* bound: it stays */
 -	if (me != master_cpu)
 -		printf("preempt_test: WRONG — the driver was bound to the boot "

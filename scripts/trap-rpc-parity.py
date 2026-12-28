@@ -77,12 +77,11 @@ PORTISH = re.compile(r'\b(mach_port_t|ipc_port_t|task_port_t|thread_port_t|'
 def trap_names(root: Path):
     text = (root / TRAP_TABLE).read_text(errors='replace')
     names = []
-    # ⚠️ MACH_TRAP_STACK TOO, and missing it was not cosmetic: clock_sleep_trap
-    # is one of the seven, and it is the one entry in the table that
-    # dereferences a converted port without checking it first.  A matcher that
-    # cannot see a form proves nothing about that form, and the seven it could
-    # not see included mach_msg_overwrite_trap and urmach_msg.
-    for m in re.finditer(r'MACH_TRAP(?:_STACK)?\(\s*([A-Za-z_]\w*)', text):
+    # ⚠️ Every form the table has, and it has one.  Until #1078 seven of its
+    # traps were a MACH_TRAP_STACK(), and a matcher that did not know it missed
+    # them: clock_sleep_trap, the one that dereferences a converted port without
+    # checking it first, mach_msg_overwrite_trap and urmach_msg among them.
+    for m in re.finditer(r'MACH_TRAP\(\s*([A-Za-z_]\w*)', text):
         n = m.group(1)
         if n not in PLACEHOLDERS and n not in names:
             names.append(n)
@@ -202,7 +201,7 @@ def routine_port_types(root: Path):
                 # translates those with outtran, in the other direction.
                 if re.search(r'\b(out|inout)\b', lhs):
                     continue
-                ty = re.split(r'[,\s]', ty.strip(), 1)[0]
+                ty = re.split(r'[,\s]', ty.strip(), maxsplit=1)[0]
                 args.append(ty)
             out.setdefault(m.group(1), args)
     return out

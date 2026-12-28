@@ -197,7 +197,7 @@ tick_hold_test(void)
 		return;
 	}
 	thread_bind(current_thread(), master_processor);
-	thread_block((void (*)(void)) 0);	/* runs next on the master */
+	thread_block();	/* runs next on the master */
 	th_one(0, rate);
 	th_one(1, rate);
 	thread_bind(current_thread(), PROCESSOR_NULL);

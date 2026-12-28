@@ -1636,18 +1636,15 @@ bench_forkrace(void)
 /* ===================================================================
  * Slow-path receive benchmark
  *
- * Guarantees the continuation path is exercised on every iteration.
+ * The receiver is asleep in its receive at every iteration.
  *
  * On NCPUS=1, a thread_switch(YIELD) before each send forces the echo
  * thread to run first, call mach_msg_receive, and block (no message
  * pending).  When the sender then sends, the kernel must wake up the
- * blocked receiver — this is the exact path where mach_msg_receive_
- * continue fires instead of restoring callee-saved registers.
+ * blocked receiver.
  *
  * Comparing this number against bench_intra_rpc (where the receiver
  * may find the message already queued) isolates the slow-path cost.
- * The difference between builds with and without continuations shows
- * the continuation benefit directly.
  * =================================================================== */
 
 /*
@@ -1709,21 +1706,13 @@ slow_echo_thread_func(void *arg)
  *
  * Measures wakeup-from-blocked latency.  Before each send, yields the
  * CPU so the echo thread runs and enters mach_msg_receive (blocking).
- * The measured time is: yield + send + wakeup-via-continuation +
+ * The measured time is: yield + send + wakeup of the sleeping receiver +
  * echo-reply + receive-reply.
  *
  * The yield overhead is small (~0.1 us) and constant across builds.
- * The wakeup cost is what changes.  This said that with continuations
- * the receiver "resumes without restoring callee-saved registers (~50-100
- * cycles faster than without)", and nothing measured it.  Measured when
- * x86-64 first honoured them (#771; omen, KVM, release, phase table and
- * fifteen boots per arm): the receive's time on the processor did not
- * move (+5 to +14 cycles in about 2750), and the whole null RPC got
- * slower, 1.669 us to 1.863, until the return through the frame took
- * SYSRET instead of iretq (1.700).  A continuation by itself saves
- * nothing here; what it makes possible -- no kernel stack for a parked
- * thread, and the stack handed to the receiver instead of a full switch
- * -- is #772's to measure.
+ * The wakeup cost is what changes.  From #771 to #1078 the receiver slept
+ * with a continuation, which was to save it some 50-100 cycles as it woke,
+ * and did not: docs/bench/micro-optimizations.md has what it cost.
  */
 static void
 bench_slow_receive(const char *label, int send_size, int iters)
@@ -1779,7 +1768,7 @@ bench_slow_receive(const char *label, int send_size, int iters)
 	send_buf.head.msgh_local_port  = reply_port;
 	send_buf.head.msgh_id	      = 1;
 
-	/* Send wakes the blocked echo thread — continuation fires here */
+	/* Send wakes the blocked echo thread */
 	BENCH_CALL(mach_msg(&send_buf.head, MACH_SEND_MSG | MACH_SEND_HANDOFF, send_size, 0,
 		 MACH_PORT_NULL, MACH_MSG_TIMEOUT_NONE, MACH_PORT_NULL));
 
@@ -2986,7 +2975,7 @@ bench_cap_verify(int iters)
  * Valid suite names (argv):
  *   syscall  — mach_null / mach_print trap
  *   intra    — intra-task Mach IPC RPC
- *   slow     — slow-path receive (continuation)
+ *   slow     — slow-path receive (the receiver asleep)
  *   inter    — inter-task Mach IPC RPC
  *   isweep   — inter-task RPC swept by size, repeated within one boot (#446)
  *   icc      — concurrent inter-task RPC, 1, 2 and 4 pairs, repeated (#446)
@@ -4587,7 +4576,7 @@ main(int argc, char **argv)
      * Slow-path receive: receiver always blocked before send.
      * --------------------------------------------------------- */
     if (suites & SUITE_SLOW) {
-	printf("--- Slow-path receive (continuation path) ---\n");
+	printf("--- Slow-path receive (receiver asleep) ---\n");
 
 	bench_slow_receive("null RPC (receiver blocked)",
 			   (int)sizeof(bench_null_msg_t), BENCH_ITERS);

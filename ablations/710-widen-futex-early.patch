@@ -5,10 +5,10 @@ Run: i386 -- scripts/suite-i386.sh -r bundle-kvm-4
 Premise: none -- booted by hand on i386, where ablate.sh boots nothing and reads no premise
 
 diff --git a/uros/src/mach_kernel/kern/sync_sema.c b/uros/src/mach_kernel/kern/sync_sema.c
-index c6301e2d..b21ef537 100644
+index 645d85c25..06e642c2e 100644
 --- a/uros/src/mach_kernel/kern/sync_sema.c
 +++ b/uros/src/mach_kernel/kern/sync_sema.c
-@@ -750,6 +750,58 @@ futex_pass_on_wake(event_t key)
+@@ -775,6 +775,58 @@ futex_pass_on_wake(event_t key)
  	thread_wakeup_one(key);
  }
  
@@ -60,14 +60,14 @@ index c6301e2d..b21ef537 100644
 +		return;
 +	assert_wait((event_t) &widen_710e_left, TRUE);
 +	thread_set_timeout(WIDEN_710E_MS * hz / 1000);
-+	thread_block((void (*)(void)) 0);
++	thread_block();
 +	(void) widen_710e_mapped(uaddr, "sleep");
 +}
 +
  static kern_return_t
  futex_wait(unsigned int *uaddr, unsigned int val, unsigned int timeout_ms,
  	   boolean_t is_private)
-@@ -785,6 +837,7 @@ futex_wait(unsigned int *uaddr, unsigned int val, unsigned int timeout_ms,
+@@ -809,6 +861,7 @@ futex_wait(unsigned int *uaddr, unsigned int val, unsigned int timeout_ms,
  	 */
  	if (copyin((const char *) uaddr, (char *) &cur, sizeof(cur)) != 0)
  		return KERN_INVALID_ADDRESS;

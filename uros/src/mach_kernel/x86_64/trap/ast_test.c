@@ -147,7 +147,7 @@ ast_probe_body(void)
 
 		ast_probe_window_done++;
 
-		thread_block((void (*)(void)) 0);
+		thread_block();
 
 		ast_probe_rounds++;
 	}

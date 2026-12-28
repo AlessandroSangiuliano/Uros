@@ -6,7 +6,7 @@ Run: --entry 25 600 -smp 4
 Expect: <thread_doswapin\+0x
 
 diff --git a/uros/src/mach_kernel/kern/thread_swap.c b/uros/src/mach_kernel/kern/thread_swap.c
-index 2b6444ed2..a2ca7fbab 100644
+index 4d1918c65..4ed89d37d 100644
 --- a/uros/src/mach_kernel/kern/thread_swap.c
 +++ b/uros/src/mach_kernel/kern/thread_swap.c
 @@ -874,15 +874,13 @@ thread_swap_disable(
@@ -19,7 +19,7 @@ index 2b6444ed2..a2ca7fbab 100644
  			thread_unlock(thread);
  			splx(s);
  			thread_mutex_unlock(thread);
--			thread_block((void (*)(void)) 0);
+-			thread_block();
 -			thread_mutex_lock(thread);
 -			s = splsched();
 -			thread_lock(thread);

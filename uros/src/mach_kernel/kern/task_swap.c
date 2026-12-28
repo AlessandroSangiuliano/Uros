@@ -570,7 +570,7 @@ task_swap_swapout_thread(void)
 		}
 		assert_wait((event_t)&swapout_thread_q, FALSE);
 		task_swapper_unlock();
-		thread_block((void (*)(void)) 0);
+		thread_block();
 	}
 }
 
@@ -668,7 +668,7 @@ task_swapin(task_t task, boolean_t make_unswappable)
 			task->swap_flags |= TASK_SW_WANT_IN;
 			assert_wait((event_t)&task->swap_state, FALSE);
 			task_unlock(task);
-			thread_block((void (*)(void)) 0);
+			thread_block();
 			TASK_STATS_INCR(task_sw_race_coming_in);
 			return(KERN_SUCCESS);
 	    case TASK_SW_UNSWAPPABLE:
@@ -1190,7 +1190,7 @@ task_swapper(void)
 		}
 		if (task_swap_debug)
 			printf("task_swapper: blocking\n");
-		thread_block((void (*)(void)) 0);
+		thread_block();
 		if (timeout) {
 			thread_timer_cancel(current_thread());
 		}

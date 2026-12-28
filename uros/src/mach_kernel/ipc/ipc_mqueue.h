@@ -110,8 +110,6 @@ typedef struct ipc_mqueue {
 #define	imq_unlock(mq)		mutex_unlock(&(mq)->imq_lock_data)
 #define	imq_lock_addr(mq)	(mutex_lock_addr((mq)->imq_lock_data))
 
-#define	IMQ_NULL_CONTINUE	((void (*)(void)) 0)
-
 /*
  * Exported interfaces
  */
@@ -162,8 +160,7 @@ extern mach_msg_return_t ipc_mqueue_receive(
 	mach_msg_option_t	option,
 	mach_msg_size_t		max_size,
 	mach_msg_timeout_t	timeout,
-	boolean_t		resume,
-	void			(*continuation)(void),
+	int			safe_point,
 	ipc_kmsg_t		*kmsgp,
 	mach_port_seqno_t	*seqnop);
 

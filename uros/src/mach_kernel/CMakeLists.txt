@@ -156,7 +156,7 @@ if(UROS_TARGET_ARCH STREQUAL "x86_64")
     # The console kept in RAM for Linux's ramoops after a reset (#373).
     ${CMAKE_CURRENT_SOURCE_DIR}/x86_64/ddb/ramoops.c
     ${CMAKE_CURRENT_SOURCE_DIR}/x86_64/ddb/ddb.c
-    ${CMAKE_CURRENT_SOURCE_DIR}/x86_64/ddb/cont_probe.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/x86_64/ddb/thread_probe.c
     ${CMAKE_CURRENT_SOURCE_DIR}/x86_64/ddb/disasm.c
     ${CMAKE_CURRENT_SOURCE_DIR}/x86_64/ddb/ksym.c
     ${CMAKE_CURRENT_SOURCE_DIR}/x86_64/cpu/desc.c

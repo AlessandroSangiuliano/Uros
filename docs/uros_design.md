@@ -83,7 +83,8 @@ Standard Mach IPC with ports, rights, and messages. Used for:
 
 **Optimizations implemented**:
 - Per-CPU kmsg pool (#52) — O(1) lockless alloc for msg <= 256 bytes
-- IPC continuations (#53) — zero kernel stack consumption while waiting
+- A receive that sleeps keeps its frames and wakes up in them (#1078): the
+  continuations of #53 and #771 saved no stack here, and made an RPC slower
 - Direct Thread Switch (#54) — `thread_run(receiver)` in mqueue deliver
 - Lock-free name resolution (#331) — a fast RPC resolves its two names with no
   space lock and confirms the rights with the ports locked (#868); the

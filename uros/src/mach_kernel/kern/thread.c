@@ -590,6 +590,10 @@ boolean_t		stack_check_usage = FALSE;
 #endif	/* STACK_USAGE */
 decl_simple_lock_data(,stack_usage_lock)
 vm_size_t		stack_max_usage = 0;
+#if	STACK_USAGE
+static vm_size_t	stack_max_user_usage;	/* the same, but for the
+						   kernel task's threads */
+#endif	/* STACK_USAGE */
 vm_size_t		stack_max_use = KERNEL_STACK_SIZE - 64;
 #endif	/* MACH_DEBUG */
 
@@ -633,8 +637,6 @@ extern void             Load_context(
 #else	/* MACHINE_STACK */
 /*
  *	We allocate stacks from generic kernel VM.
- *	Machine-dependent code must define:
- *		machine_kernel_stack_init
  *
  *	The stack_free_list can only be accessed at splsched,
  *	because stack_alloc_try/thread_invoke operate at splsched.
@@ -834,6 +836,44 @@ stack_statistics(
 
 
 /*
+ *	thread_stack_lock_try:
+ *
+ *	Lock a thread, at splsched, if its kernel stack is wired, so that who
+ *	must not take a fault can read it, until thread_unlock() (#1078).
+ *
+ *	The swappers unwire the stack of a thread that has slept for long, and
+ *	swapin_thread() wires it again before the thread runs.  From the one to
+ *	the other its pages are the VM's, and as each comes back it is busy, and
+ *	for a moment not mapped: a read then faults, and the fault waits.  The
+ *	idle thread, whose census reads the stacks of others, must never wait
+ *	(#1114).
+ *
+ *	Both swappers mark a thread under this lock before they touch its
+ *	stack, and swapin_thread() takes the mark away under it once the stack
+ *	is wired.  The processor set's lock is not enough: the task swapper
+ *	marks a thread without it.
+ *
+ *	FALSE, with nothing locked, when the stack is not wired, and when the
+ *	lock is taken: who must not wait does not wait for it either.
+ */
+
+boolean_t
+thread_stack_lock_try(
+	thread_t	thread)
+{
+	if (!simple_lock_try(&thread->lock))
+		return FALSE;
+#if	THREAD_SWAPPER
+	if ((thread->swap_state & TH_SW_STATE) != TH_SW_IN &&
+	    (thread->swap_state & TH_SW_STATE) != TH_SW_UNSWAPPABLE) {
+		thread_unlock(thread);
+		return FALSE;
+	}
+#endif	/* THREAD_SWAPPER */
+	return TRUE;
+}
+
+/*
  *	stack_privilege:
  *
  *	Records the thread's kernel stack as reserved for it.  A thread keeps
@@ -889,7 +929,6 @@ thread_init(
 	thread_template.wake_active = FALSE;
 	/*thread_template.state = TH_SUSP;*/
 	thread_template.state = 0;
-	thread_template.continuation = (void (*)(void))thread_bootstrap_return;
 	/* thread_template.task_threads, and all that follows it: act_setup() */
 
 /*	thread_template.priority (later) */
@@ -1064,7 +1103,7 @@ thread_terminate_self(void)
 	assert_wait( NO_EVENT, FALSE);
 	thread_wakeup((event_t)&reaper_queue);
 	ETAP_SET_REASON(thread, BLOCKED_ON_TERMINATION);
-	thread_block((void (*)(void)) 0);
+	thread_block();
 	panic("the zombie walks!");
 	/*NOTREACHED*/
 }
@@ -1167,7 +1206,8 @@ thread_create_in(task_t parent_task, void (*start_pos)(void), boolean_t start,
 	simple_lock_init(&new_thread->lock, ETAP_THREAD_NEW);
 
 	/*
-	 * Initialize system-dependent part.
+	 * Initialize system-dependent part: its stack, and on it the frame that
+	 * the first switch to it comes back through, into start_pos.
 	 */
 	rc = thread_machine_create(new_thread, start_pos);
 	if (rc != KERN_SUCCESS) {
@@ -1181,9 +1221,7 @@ thread_create_in(task_t parent_task, void (*start_pos)(void), boolean_t start,
 	 */
 	new_thread->sched_stamp = sched_tick;
 
-	machine_kernel_stack_init(new_thread, (void (*)(void))thread_continue);
 	ipc_thread_init(new_thread);
-	thread_start(new_thread, start_pos);
 
 #if	MACH_HOST
 	/*
@@ -1313,9 +1351,9 @@ thread_create_in(task_t parent_task, void (*start_pos)(void), boolean_t start,
 	 *
 	 * Asked for unstarted, the thread is listed and waits for its caller
 	 * to start it.  The callers that ask make it where no user task can
-	 * reach it in between: thread_create_unstarted() in the bootstrap's
-	 * first task, before any port to it is out; thread_create_at() in the
-	 * kernel task, or in a task a kernel test has made for itself.
+	 * reach it in between: in the bootstrap's first task, before any port
+	 * to it is out, in the kernel task, or in a task a kernel test has made
+	 * for itself.
 	 */
 	if (start) {
 		if (parent_task->kernel_loaded)
@@ -1337,24 +1375,26 @@ thread_create_in(task_t parent_task, void (*start_pos)(void), boolean_t start,
  * ── Why creating and starting are two calls (#422) ────────────────────
  *
  * thread_create() below makes the thread RUNNABLE before it returns, with the
- * comment "it will immediately suspend itself", and leaves its caller to
- * replace the placeholder continuation thread_create_in() gave it and to fill
+ * comment "it will immediately suspend itself", and leaves its caller to fill
  * in whatever the thread is supposed to read on its way up.
  *
  * 🔥 That is safe exactly while nothing else can pick the thread up in
  * between, and on a machine with idle processors nothing else is exactly what
  * does happen.  thread_setrun() puts it on a queue, an idle processor is told,
- * and it starts running the PLACEHOLDER -- while the creator is still two
- * statements away from saying what it should have run.
+ * and it starts running while the creator is still two statements away from
+ * having filled it in.
  *
- * Measured rather than argued: the bootstrap task starts correctly on every
- * uniprocessor boot and on none with four processors.  What it runs instead is
- * thread_bootstrap_return, straight into a thread with no user frame, and the
- * machine stops on a message about thread state -- three layers from a
- * continuation that was set two microseconds too late.
+ * Measured rather than argued: the bootstrap task started correctly on every
+ * uniprocessor boot and on none with four processors.  The function it was to
+ * run was one of the things said in between, so what it ran was the one it had
+ * been made with, thread_bootstrap_return, straight into a thread with no user
+ * frame, and the machine stopped on a message about thread state -- three
+ * layers from a function named two microseconds too late.  A thread's first
+ * function is given as the thread is made now, and nothing changes it (#1078);
+ * what it is to read out of `saved' is still put there in between.
  *
- * The synchronisation this needs was written and then commented out: there is
- * a `thread_dowait()' block sitting disabled in thread_create() below, whose
+ * The synchronisation this needs was written and then commented out: in the
+ * sources this kernel comes from, thread_create() had a disabled block whose
  * whole job was to wait for the new thread to park before returning.
  *
  * Rather than re-enable a wait on every thread creation in the system, the
@@ -1382,33 +1422,7 @@ thread_start_running(thread_t thread)
 	splx(s);
 }
 
-/*
- * Create a thread in `task' and DO NOT let it run yet.
- *
- * For a caller that has to configure the thread first -- a continuation of its
- * own, something for it to read out of `saved' -- because after
- * thread_start_running() below it may already be executing on another
- * processor.  Pair the two.
- */
-kern_return_t
-thread_create_unstarted(task_t task, thread_t *new_thread)
-{
-	thread_t thread;
-	kern_return_t rc;
-	extern void thread_bootstrap_return(void);
-
-	rc = thread_create_in(task, thread_bootstrap_return, FALSE, &thread);
-	if (rc != KERN_SUCCESS)
-		return(rc);
-
-	if (task->kernel_loaded)
-		thread_user_to_kernel(thread);
-
-	*new_thread = thread;
-	return(KERN_SUCCESS);
-}
-
-/* And the other half: let a thread created above onto a run queue. */
+/* Let a thread that thread_create_at() made onto a run queue. */
 void
 thread_start_created(thread_t thread)
 {
@@ -1441,9 +1455,11 @@ thread_create(task_t task, thread_t *new_thread)
 }
 
 /*
- *	Create a kernel thread in the specified task,
- *	but don't start it running.
- *	Caller must thread_setrun the thread to start it.
+ *	Create a thread in the specified task that begins in start_pos,
+ *	and DO NOT let it run yet: whatever it is to read on its way up has
+ *	to be in it before thread_start_created() lets it, or
+ *	kernel_thread_start() for a thread of the kernel, since after that it
+ *	may already be running on another processor.
  */
 kern_return_t
 thread_create_at(task_t parent_task, thread_t *child_thread,
@@ -2037,7 +2053,7 @@ reaper_thread(void)
 		simple_unlock(&reaper_lock);
 		splx(s);
 		counter(c_reaper_thread_block++);
-		thread_block((void (*)(void)) 0);
+		thread_block();
 	}
 }
 
@@ -3043,12 +3059,80 @@ stack_finalize(
 	    simple_lock(&stack_usage_lock);
 	    if (used > stack_max_usage)
 		stack_max_usage = used;
+	    if (used > stack_max_user_usage)
+		stack_max_user_usage = used;
 	    simple_unlock(&stack_usage_lock);
 	    if (used > stack_max_use) {
-		printf("stack usage = %x\n", used);
+		printf("stack usage = %lx\n", (unsigned long) used);
 		panic("stack overflow");
 	    }
 	}
+}
+
+/*
+ *	stack_deepest:
+ *
+ *	The most of its kernel stack that any thread has used since boot, in
+ *	bytes; in *userp the same without the kernel task's threads, as the one
+ *	that starts the machine goes deeper than any system call does, and
+ *	would hide them; in *stacksp how many stacks were looked at now, and
+ *	in *unreadp how many threads' were not, because thread_stack_lock_try()
+ *	said no (#1078).
+ *
+ *	A stack is marked when it comes from the map, and not when it goes from
+ *	one thread to the next, so what a thread that has ended wrote is still
+ *	in it.  The stacks are those of the set's threads and those on the free
+ *	list, which nobody can say the last thread of, so that they are in both
+ *	numbers; of one given back to the map stack_finalize() has kept what it
+ *	was, as this does.  The caller holds the processor set's lock, and with
+ *	it no thread of the list gives its stack back.
+ */
+vm_size_t
+stack_deepest(
+	processor_set_t	pset,
+	vm_size_t	*userp,
+	unsigned int	*stacksp,
+	unsigned int	*unreadp)
+{
+	unsigned int	stacks, unread = 0;
+	vm_size_t	deepest, user = 0;
+	thread_t	thread;
+
+	stack_statistics(&stacks, &user);
+	deepest = user;
+	queue_iterate(&pset->threads, thread, thread_t, pset_threads) {
+		vm_size_t	used;
+		spl_t		s;
+
+		if (thread->kernel_stack == 0)
+			continue;
+		s = splsched();
+		if (!thread_stack_lock_try(thread)) {
+			splx(s);
+			unread++;
+			continue;
+		}
+		used = stack_usage(thread->kernel_stack);
+		thread_unlock(thread);
+		splx(s);
+		stacks++;
+		if (used > deepest)
+			deepest = used;
+		if (used > user && thread->task != kernel_task)
+			user = used;
+	}
+	*stacksp = stacks;
+	*unreadp = unread;
+
+	simple_lock(&stack_usage_lock);
+	if (deepest > stack_max_usage)
+		stack_max_usage = deepest;
+	if (user > stack_max_user_usage)
+		stack_max_user_usage = user;
+	deepest = stack_max_usage;
+	*userp = stack_max_user_usage;
+	simple_unlock(&stack_usage_lock);
+	return deepest;
 }
 
 #endif	/*STACK_USAGE*/

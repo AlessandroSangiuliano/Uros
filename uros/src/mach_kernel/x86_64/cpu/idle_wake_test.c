@@ -210,7 +210,7 @@ iw_x_main(void)
 	uint64_t	asts, replays;
 
 	thread_bind(current_thread(), iw_p);
-	thread_block((void (*)(void)) 0);	/* runs next where it is bound */
+	thread_block();	/* runs next where it is bound */
 	iw_x = current_thread();
 	iw_ready = 1;
 	for (;;) {
@@ -219,7 +219,7 @@ iw_x_main(void)
 			clear_wait(current_thread(), THREAD_AWAKENED, FALSE);
 			break;
 		}
-		thread_block((void (*)(void)) 0);
+		thread_block();
 		iw_x_tick = clock_event_ticks(iw_cpu);
 		ipi_ast_counts(iw_cpu, &asts, &replays);
 		iw_x_asts = asts;
@@ -754,7 +754,7 @@ idle_wake_test(void)
 	}
 	iw_p = cpu_to_processor(iw_cpu);
 	thread_bind(self, master_processor);
-	thread_block((void (*)(void)) 0);
+	thread_block();
 
 	iw_stop = 0;
 	iw_ready = 0;

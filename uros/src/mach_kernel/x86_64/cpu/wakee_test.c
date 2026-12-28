@@ -86,7 +86,7 @@ wakee_test_wakee(void)
 {
 	thread_set_own_priority(WAKEE_TEST_LOW);
 	assert_wait((event_t) &wakee_test_wakee_event, FALSE);
-	thread_block((void (*)(void)) 0);
+	thread_block();
 	mp_disable_preemption();
 	wakee_test_wakee_on = cpu_number();
 	mp_enable_preemption();
@@ -98,7 +98,7 @@ static void
 wakee_test_other(void)
 {
 	assert_wait((event_t) &wakee_test_other_event, FALSE);
-	thread_block((void (*)(void)) 0);
+	thread_block();
 	wakee_test_other_ran = 1;
 	thread_terminate_self();
 }
@@ -140,10 +140,10 @@ wakee_test_high(void)
 	uint64_t	hz = tsc_hz(), t0;
 
 	thread_bind(current_thread(), cpu_to_processor(wakee_test_cpu));
-	thread_block((void (*)(void)) 0);	/* runs next where it is bound */
+	thread_block();	/* runs next where it is bound */
 	thread_set_own_priority(WAKEE_TEST_HIGH);
 	assert_wait((event_t) &wakee_test_high_event, FALSE);
-	thread_block((void (*)(void)) 0);
+	thread_block();
 
 	wakee_test_left_here = wakee_test_queued_here();
 	t0 = rdtsc();
@@ -274,7 +274,7 @@ wakee_test(void)
 	assert_wait((event_t) &wakee_test_done_event, FALSE);
 	if (wakee_test_high_done)
 		clear_wait(self, THREAD_AWAKENED, FALSE);
-	thread_block((void (*)(void)) 0);
+	thread_block();
 
 	(void) wakee_test_wait(&wakee_test_high_done, hz);
 	(void) wakee_test_wait(&wakee_test_wakee_ran, hz);

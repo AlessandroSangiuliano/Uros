@@ -203,9 +203,6 @@
 #define	dstat_decl(foo)
 #define	dstat(foo)
 
-/* Forward declaration: continuation used by mach_msg_receive (mach_msg.c) */
-extern void mach_msg_receive_continue(void);
-
 /*
  *	Routine:	ipc_mqueue_init
  *	Purpose:
@@ -432,7 +429,7 @@ ipc_mqueue_send(
 
 	 	ip_unlock(port);
 		counter(c_ipc_mqueue_send_block++);
-		thread_block((void (*)(void)) 0);
+		thread_block();
 
                 /* Save proper wait_result in case we block */
                 save_wait_result = self->wait_result;
@@ -457,9 +454,9 @@ ipc_mqueue_send(
 		 * still queued becomes a time bomb — when the port later
 		 * drains, the flow-control wakeup thread_go()s this thread
 		 * long after it has moved on (typically re-blocked in
-		 * mach_msg receive, or its memory another thread's), firing
-		 * the receive continuation with ith_state == MACH_MSG_SUCCESS
-		 * (== 0) and no kmsg: NULL deref at mach_msg_receive_continue.
+		 * mach_msg receive, or its memory another thread's), ending
+		 * the receive's wait with ith_state == MACH_MSG_SUCCESS (== 0)
+		 * and no kmsg: a null pointer read as the message.
 		 * The timed-out path had the same latent leak (and could
 		 * even re-enqueue itself while already queued).
 		 */
@@ -655,9 +652,8 @@ ipc_mqueue_deliver(
 	 *
 	 * Under the lock that cannot happen: a receiver this wakeup has not
 	 * reached yet takes the lock before it believes ith_state, on each of
-	 * its three ways back -- ipc_mqueue_receive() and
-	 * mach_msg_receive_continue() always, and the hot path in
-	 * mach_msg_overwrite_trap() whenever an abort ended its wait, which
+	 * its two ways back -- ipc_mqueue_receive() always, and the hot path
+	 * in mach_msg_overwrite_trap() whenever an abort ended its wait, which
 	 * it read without the lock until #687.  Every other caller of
 	 * thread_go() already wakes under the lock of the queue it took the
 	 * thread off, and the direct switch below claims its receiver here for
@@ -667,17 +663,14 @@ ipc_mqueue_deliver(
 
 	/*
 	 * Direct Thread Switch (DTS): if we are in thread context and the
-	 * receiver blocked with mach_msg_receive_continue as its continuation,
-	 * switch to it immediately instead of putting it on the run queue.
-	 * The sender's kernel state is saved normally (continuation = NULL)
-	 * and it will be rescheduled by thread_dispatch when the receiver
-	 * runs via Thread_continue -> thread_continue.
+	 * receiver sleeps in a user's receive, switch to it immediately
+	 * instead of putting it on the run queue.  The sender is rescheduled
+	 * by thread_dispatch when the receiver comes back from its own switch.
 	 *
 	 * On single-core i386 we skip the SMP checks (always TRUE).
 	 */
 	if (thread_context &&
-	    receiver->continuation ==
-		    (void (*)(void)) mach_msg_receive_continue) {
+	    receiver->at_safe_point == SAFE_EXTERNAL_RECEIVE) {
 		boolean_t dts;
 
 		s = splsched();
@@ -716,6 +709,7 @@ ipc_mqueue_deliver(
 			receiver->state =
 				(receiver->state & ~TH_WAIT) | TH_RUN;
 			receiver->wait_result = THREAD_AWAKENED;
+			receiver->at_safe_point = NOT_AT_SAFE_POINT;
 			WAKER_NOTE(receiver, THREAD_AWAKENED, NO_EVENT,
 				   WAKER_FROM_DTS);
 			direct = TRUE;
@@ -756,7 +750,7 @@ ipc_mqueue_deliver(
 	enable_preemption();
 	if (direct) {
 		counter(c_ipc_mqueue_deliver_direct++);
-		thread_run((void (*)(void)) 0, receiver, 0);
+		thread_run(NOT_AT_SAFE_POINT, receiver, 0);
 		/* Sender resumes here when rescheduled */
 		splx(s);
 	}
@@ -874,12 +868,10 @@ ipc_mqueue_copyin(
  *	Purpose:
  *		Receive a message from a message queue.
  *
- *		If continuation is non-zero, then we might discard
- *		our kernel stack when we block.  We will continue
- *		after unblocking by executing continuation.
- *
- *		If resume is true, then we are resuming a receive
- *		operation after a blocked receive discarded our stack.
+ *		safe_point says whose receive it is, and with that whether
+ *		thread_abort_safely() may end its wait: a user's,
+ *		SAFE_EXTERNAL_RECEIVE, or one the kernel makes for itself,
+ *		SAFE_INTERNAL_RECEIVE (<kern/thread.h>).
  *	Conditions:
  *		The message queue is locked; it will be returned unlocked.
  *
@@ -912,8 +904,7 @@ ipc_mqueue_receive(
 	mach_msg_option_t	option,
 	mach_msg_size_t		max_size,
 	mach_msg_timeout_t	timeout,
-	boolean_t		resume,
-	void			(*continuation)(void),
+	int			safe_point,
 	ipc_kmsg_t		*kmsgp,
 	mach_port_seqno_t	*seqnop)
 {
@@ -925,7 +916,6 @@ ipc_mqueue_receive(
 	ipc_thread_t self = current_thread();
 	kern_return_t	save_wait_result;
 
-	assert( !resume );
 	dstat(++c_imr_calls);
 
 	for (;;) {
@@ -964,20 +954,14 @@ ipc_mqueue_receive(
 		}
 
 		imq_unlock(mqueue);
-		if (continuation != (void (*)(void)) 0) {
+#if	WAKER_TRACK
+		self->ith_mqueue = (void *) mqueue;	/* for the walk (#925) */
+#endif	/* WAKER_TRACK */
+		if (safe_point == SAFE_EXTERNAL_RECEIVE)
 			counter(c_ipc_mqueue_receive_block_user++);
-			self->ith_mqueue = (void *) mqueue;
-			{
-				spl_t _s = splsched();
-				thread_lock(self);
-				self->at_safe_point = SAFE_EXTERNAL_RECEIVE;
-				thread_unlock(self);
-				splx(_s);
-			}
-		} else {
+		else
 			counter(c_ipc_mqueue_receive_block_kernel++);
-		}
-		thread_block(continuation);
+		thread_block_at(safe_point);
 		if (option & MACH_RCV_TIMEOUT)
 			thread_timer_cancel(self);
 

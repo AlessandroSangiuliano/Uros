@@ -73,7 +73,7 @@ dp_probe_body(void)
 
 		assert_wait((event_t) &dp_parked, FALSE);
 		splx(s);
-		thread_block((void (*)(void)) 0);
+		thread_block();
 	}
 }
 

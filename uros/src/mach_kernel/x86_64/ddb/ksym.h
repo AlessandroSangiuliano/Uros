@@ -63,8 +63,8 @@ const char *ksym_lookup(uint64_t addr, uint64_t *offset);
  *
  * Everything a backtrace reads off a stack is one of these, and the case where
  * it matters is the common one rather than an exotic one: a function whose last
- * instruction is a call — every continuation in the scheduler — returns to the
- * first byte of the next function.  Use this for a frame's saved address and
+ * instruction is a call — one that does not come back, as panic() — returns to
+ * the first byte of the next function.  Use this for a frame's saved address and
  * ksym_lookup() for an instruction pointer; the difference between them is one
  * byte and an entirely different name.
  */

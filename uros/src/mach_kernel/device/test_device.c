@@ -105,14 +105,14 @@ testdev_generate_packets(void)
 			if (status->reply_synchronous) {
 				return;
 			}
-			thread_block((void (*)(void)) 0);
+			thread_block();
 			i--;
 			continue;
 		}
 		net_packet(&testdev_if, kmsg,
 			status->reply_size, TRUE, (io_req_t)0);
 		if (! status->reply_synchronous) {
-			thread_block((void (*)(void)) 0);
+			thread_block();
 		}
 	}
 
@@ -182,7 +182,7 @@ testdev_generate_replies(void)
 				if (status->reply_synchronous) {
 					goto done;
 				}
-				thread_block((void (*)(void)) 0);
+				thread_block();
 				i--;
 				continue;
 			}
@@ -199,7 +199,7 @@ testdev_generate_replies(void)
 				if (status->reply_synchronous) {
 					goto done;
 				}
-				thread_block((void (*)(void)) 0);
+				thread_block();
 				i--;
 				continue;
 			}
@@ -216,7 +216,7 @@ testdev_generate_replies(void)
 				if (status->reply_synchronous) {
 					goto done;
 				}
-				thread_block((void (*)(void)) 0);
+				thread_block();
 				i--;
 				continue;
 			}
@@ -236,7 +236,7 @@ testdev_generate_replies(void)
 			printf("*");
 		iodone(ior);
 		if (! status->reply_synchronous) {
-			thread_block((void (*)(void)) 0);
+			thread_block();
 		}
 	}
 
@@ -412,7 +412,7 @@ testdev_setstat(
 		if (synchronous) {
 			/* wait until the replies have been generated */
 			while (status->reply_synchronous) {
-				thread_block((void (*)(void)) 0);
+				thread_block();
 			}
 			kfree((vm_offset_t) status, sizeof (*status));
 		}

@@ -975,7 +975,7 @@ vm_object_deallocate(
 					      FALSE);
 			vm_object_unlock(object);
 			vm_object_cache_unlock();
-			thread_block((void (*)(void))0);
+			thread_block();
 			continue;
 		}
 
@@ -2789,7 +2789,7 @@ restart:
 			pager->ip_kobject = (ipc_kobject_t) pager;
 			assert_wait((event_t) pager, FALSE);
 			vm_object_cache_unlock();
-			thread_block((void (*)(void))0);
+			thread_block();
 			goto restart;
 		}
 

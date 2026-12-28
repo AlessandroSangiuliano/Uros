@@ -205,39 +205,23 @@ syscall_entry:
 	movq	%rcx, TF_RIP(%rsp)		/* where ring 3 resumes    */
 	movq	%r11, TF_RFLAGS(%rsp)		/* the flags it resumes on */
 
-	/*
-	 * 🔥 And rcx and r11 as SYSCALL left them, which are those two again
-	 * (#771).  Not for the caller, which the contract tells not to read
-	 * them: for the way back.  A call that sleeps with a continuation
-	 * leaves through thread_user_frame_return, and that tail returns by
-	 * SYSRET only when SYSRET would leave ring 3 exactly as iretq would --
-	 * which it can see from the frame only if rcx and r11 in it equal rip
-	 * and rflags.  Without these two stores every such return was an
-	 * iretq, and a blocked null RPC cost 1.863 us instead of 1.700 (omen,
-	 * KVM, release kernels, median of fifteen boots each; before #771,
-	 * returning through SYSRET from the C chain, 1.669).
-	 */
-	movq	%rcx, TF_RCX(%rsp)
-	movq	%r11, TF_R11(%rsp)
 	movq	%gs:PERCPU_USER_RSP, %rcx
 	movq	%rcx, TF_RSP(%rsp)		/* the stack it came in on */
 	movq	$USER_CS_RPL3, TF_CS(%rsp)
 	movq	$USER_DS_RPL3, TF_SS(%rsp)
 
 	/*
-	 * 🔴 AND THE SIX THE CONTRACT PRESERVES, BECAUSE NOT EVERY CALL GOES
-	 * BACK THE WAY IT CAME IN (#771).
+	 * 🔴 AND THE SIX THE CONTRACT PRESERVES, FOR WHOEVER READS THE THREAD
+	 * (#771, #1078).
 	 *
 	 * rbx, rbp and r12-r15 reach the caller unchanged, <syscall/syscall.h>
-	 * says.  Through SYSRET that is free: they are callee-saved in the C
-	 * ABI, and the dispatcher's compiled code has kept them.  A call that
-	 * blocks with a continuation is kept by nothing: it gives up the frames
-	 * it was called through and returns through this one, in
-	 * thread_user_frame_return, whose RESTORE_REGS loads all fifteen from
-	 * here.  With these six unwritten, a receive that slept came back with
-	 * all six as the thread's last trap had left them, or as
-	 * thread_frame_init() zeroed them -- of which libmach's stub hides three
-	 * for mach_msg, keeping rbx, r12 and r13 around the arguments it carries.
+	 * says, and the way back needs nothing from here for it: they are
+	 * callee-saved in the C ABI, and the dispatcher's compiled code has kept
+	 * them.  But a server's thread spends its life asleep in a receive, and
+	 * that is where it is stopped and read: with these six unwritten
+	 * thread_get_state() answers with the ones of the thread's last trap, or
+	 * with the zeros its frame began with, says that it succeeded, and what
+	 * unwinds from the rbp it gave goes wrong.
 	 */
 	movq	%r15, TF_R15(%rsp)
 	movq	%r14, TF_R14(%rsp)
@@ -267,17 +251,15 @@ syscall_entry:
 	 * weigh the two message copies against, and a floor measured from its
 	 * own far end reads as zero and flatters every conclusion drawn from it.
 	 *
-	 * ⚠️ EIGHTEEN INSTRUCTIONS ARE OUTSIDE IT, named rather than glossed:
+	 * ⚠️ SIXTEEN INSTRUCTIONS ARE OUTSIDE IT, named rather than glossed:
 	 * the swapgs, the three moves of %rsp, the load of the caller's stack
-	 * pointer for the frame, and the frame's thirteen writes above -- five
-	 * since #770, and since #771 rcx and r11 and the six callee-saved
-	 * registers.  The
+	 * pointer for the frame, and the frame's eleven writes above -- five
+	 * since #770, and since #771 the six callee-saved registers.  The
 	 * reading needs a stack to save two registers on, and the frame's
 	 * stack is not one any more -- the frame is the thread's and C runs on
 	 * kernel_stack -- so the phase begins once that stack is in %rsp, and
 	 * the reader is owed the fact that it does.  Before #770 the five
-	 * writes were inside it.  (This said nine: one short from #770, which
-	 * left the load out, and eight short once #771 added its writes.)
+	 * writes were inside it.
 	 *
 	 * rdtsc lands in edx:eax, both of which are live (%rax is the trap
 	 * number), so they are saved.  The pushes go below the top of

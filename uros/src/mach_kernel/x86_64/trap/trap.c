@@ -1312,8 +1312,7 @@ trap_take_ast(struct trap_frame *frame)
 		 * return_from_trap jumps back into its own check, and
 		 * thread_return_ast() below loops, for the reason it gives.  This
 		 * took one pass -- and a thread preempted here blocks inside
-		 * ast_taken(), whose SAFE_EXCEPTION_RETURN is a sentinel and not
-		 * a continuation, so it resumes right here.  An AST_APC raised
+		 * ast_taken(), and resumes right here.  An AST_APC raised
 		 * while it was off the processor was set on its processor at
 		 * dispatch and never looked at: act_test's arm eight, at one
 		 * processor, counted a spinner asked to stop running up to 1.9
@@ -1376,9 +1375,8 @@ trap_take_ast(struct trap_frame *frame)
  *
  * ⚠️ A loop, as i386's `jmp return_from_trap' is a loop: taking one AST can
  * raise another, and the thread must not reach ring 3 with one outstanding.
- * If the handler blocks instead of returning, this stack is discarded and the
- * thread resumes at its continuation -- thread_bootstrap_return, which arrives
- * back here.  Either road ends with nothing pending.
+ * One whose handler blocks goes on from there when it runs again, and comes
+ * round to look once more.
  *
  * 🔴 THE LAST LOOK IS TAKEN WITH INTERRUPTS OFF, AND THEY STAY OFF (#617).
  *

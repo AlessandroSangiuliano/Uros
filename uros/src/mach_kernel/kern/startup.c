@@ -544,7 +544,7 @@ start_kernel_threads(void)
 			start_kernel_threads_blocked = TRUE;
 			simple_unlock(&kernel_test_lock);
 			splx(s);
-			thread_block((void (*)(void)) 0);
+			thread_block();
 			s = splsched();
 			simple_lock(&kernel_test_lock);
 			start_kernel_threads_blocked = FALSE;

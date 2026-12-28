@@ -111,7 +111,7 @@ static void
 sprintf_test_other(void)
 {
 	thread_bind(current_thread(), cpu_to_processor(sprintf_test_cpu));
-	thread_block((void (*)(void)) 0);	/* runs next where it is bound */
+	thread_block();	/* runs next where it is bound */
 	sprintf_test_bound = 1;
 	while (!sprintf_test_go)
 		cpu_pause();

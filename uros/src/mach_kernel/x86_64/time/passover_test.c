@@ -44,7 +44,7 @@ static void
 passover_l(void)
 {
 	thread_bind(current_thread(), passover_cpu);
-	thread_block((void (*)(void)) 0);	/* runs next where it is bound */
+	thread_block();	/* runs next where it is bound */
 	thread_set_own_priority(passover_l_pri);
 	passover_l_ready = 1;
 	while (!passover_stop) {
@@ -78,7 +78,7 @@ passover_test(void)
 		return;
 	}
 	thread_bind(self, passover_cpu);
-	thread_block((void (*)(void)) 0);
+	thread_block();
 
 	passover_l_count = 0;
 	passover_l_ready = 0;
@@ -110,7 +110,7 @@ passover_test(void)
 		t0 = timeout_ticks;
 		assert_wait((event_t) &passover_event, FALSE);
 		thread_wakeup((event_t) &passover_event);	/* before blocking */
-		thread_block((void (*)(void)) 0);
+		thread_block();
 		if (passover_l_count != c0) {
 			passed++;
 			waited = timeout_ticks - t0;

@@ -83,12 +83,10 @@
  * The registers a debugger needs in order to unwind — the callee-saved set,
  * and the stack and instruction pointers — are preserved.  Through SYSRET
  * that is free: they are callee-saved in the C ABI, so the dispatcher's own
- * compiled code keeps them.  A call that blocks with a continuation does not
- * come back that way — it gives up its kernel frames and returns through the
- * thread's frame — so the entry path stores the six callee-saved registers
- * in that frame as well, and rcx and r11 as SYSCALL left them, so that the
- * way back through the frame can still be SYSRET rather than iretq: eight
- * stores on every call (#771).  Backtraces
+ * compiled code keeps them.  The entry path stores the six callee-saved
+ * registers in the thread's frame as well, for whoever reads the thread while
+ * it is in the call, which for a server is most of its life: six stores on
+ * every call (#771, #1078).  Backtraces
  * across a syscall are unaffected.  So is signal delivery: the frame a
  * handler returns through resumes at the instruction after SYSCALL, where
  * the destroyed registers are already dead by this contract.

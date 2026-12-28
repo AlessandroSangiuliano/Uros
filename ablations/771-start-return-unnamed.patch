@@ -1,0 +1,32 @@
+Kind: ablation
+Issue: #771
+Takes out: thread_begin_trampoline's panic that names a thread's first function that returns -- falling out, the thread reaches context_thread_start's own panic, which says only that "a thread function" returned, and start-return-check.sh reads that as WRONG
+Accel: tcg,kvm
+Script: scripts/start-return-boot.sh
+Expect: start-return-check: WRONG
+
+diff --git a/uros/src/mach_kernel/x86_64/thread/machine.c b/uros/src/mach_kernel/x86_64/thread/machine.c
+--- a/uros/src/mach_kernel/x86_64/thread/machine.c
++++ b/uros/src/mach_kernel/x86_64/thread/machine.c
+@@ -324,19 +324,8 @@ thread_begin_trampoline(void *start)
+ 	 */
+ 	thread_begin(THREAD_NULL, (void (*)(void)) start);
+ 
+-	/*
+-	 * 🔴 A FIRST FUNCTION THAT RETURNS IS NAMED HERE (#771).
+-	 *
+-	 * There is nothing under it but this trampoline, and falling out of
+-	 * here would reach context_thread_start's own panic, which can say only
+-	 * that "a thread function" returned, so the one that did is named
+-	 * first.
+-	 */
+-	name = ksym_lookup((uint64_t) (uintptr_t) start, &offset);
+-	panic("thread %p: its first function, %p <%s+0x%lx>, returned, and "
+-	      "there is nothing under it to return to (#771)",
+-	      current_thread(), start,
+-	      name != 0 ? name : "no symbol", (unsigned long) offset);
++	(void) name;
++	(void) offset;
+ }
+ 
+ /*

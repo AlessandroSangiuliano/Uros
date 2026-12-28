@@ -7,16 +7,16 @@ Premise: none -- its hold is on the path every time the test drives it, and noth
 diff --git a/uros/src/mach_kernel/kern/thread.c b/uros/src/mach_kernel/kern/thread.c
 --- a/uros/src/mach_kernel/kern/thread.c
 +++ b/uros/src/mach_kernel/kern/thread.c
-@@ -1192,6 +1192,12 @@
- 	machine_kernel_stack_init(new_thread, (void (*)(void))thread_continue);
+@@ -1185,6 +1185,12 @@ thread_create_in(task_t parent_task, void (*start_pos)(void), boolean_t start,
+ 
  	ipc_thread_init(new_thread);
- 	thread_start(new_thread, start_pos);
-+
+ 
 +	{
 +		extern void delay(int);
 +
 +		delay(2000);	/* 935-widen-create-terminate: let task_terminate() clear active first */
 +	}
- 
++
  #if	MACH_HOST
  	/*
+ 	 * The task stays in its set until the thread is in it too and on the

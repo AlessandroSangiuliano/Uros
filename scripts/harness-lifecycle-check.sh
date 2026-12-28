@@ -183,7 +183,9 @@
 #              each alone; nothing is built or booted
 #   walkreads  the walk of a live kernel, x86_64-walk-threads.py, reads every
 #              field it asks for by name: entry 14, walked once its tests are
-#              under way, has its threads told and no "no member named" (#788)
+#              under way, has its threads told and no "no member named" (#788),
+#              and each thread asleep in a receive with the port or the set it
+#              receives from, whose own queue is the one it sleeps on (#1078)
 #   stayend    a boot that stays up on request ends at its quiet budget once it
 #              has said so (#1117): entry 12 quiet after startup's "staying up
 #              on request (-S)" passes; quiet with no such line, or entry 43
@@ -1786,6 +1788,12 @@ fi
 # clocks of #788, after which a walk told no thread at all.  So a healthy boot
 # is walked here: entry 14's, once act_test has begun, with thirty threads and
 # more, asleep in every way the walk knows how to read.
+#
+# #1078: and what a thread asleep in a receive waits on is a record that its
+# park leaves, the queue and the port or set.  The walk went by the name of a
+# continuation, and no receive has one: a park that wrote half of the record is
+# seen here, by an object whose own queue is not the one the thread sleeps on.
+# The servers of a healthy boot sleep in ten receives and more.
 if wanted walkreads; then
 	WR=$OUT/walkreads
 	if ! command -v gdb > /dev/null; then
@@ -1804,8 +1812,12 @@ if wanted walkreads; then
 				"$BUILD/export/uros/boot/mach_kernel" > "$WR.walk.txt" 2>&1
 			told=$(grep -c '^  th 0x[0-9a-f]* .* ran=' "$WR.walk.txt")
 			lost=$(grep -c 'no member named' "$WR.walk.txt")
-			if [ "$told" -ge 30 ] && [ "$lost" = 0 ]; then
-				say walkreads "a live kernel walked: $told threads told, every field there" PASS
+			from=$(grep -cE '^      port (set )?0x[0-9a-f]+ active=1 ' "$WR.walk.txt")
+			odd=$(grep -cE '^      port .* -- its own queue is |^      receive (on object|queue) ' "$WR.walk.txt")
+			if [ "$told" -ge 30 ] && [ "$lost" = 0 ] && [ "$from" -ge 10 ] && [ "$odd" = 0 ]; then
+				say walkreads "a live kernel walked: $told threads told, every field there, $from of them asleep in a receive from a port or a set the walk names" PASS
+			elif [ "$told" -ge 30 ] && [ "$lost" = 0 ]; then
+				say walkreads "a live kernel walked: $told threads told, every field there, but $from receives named by their port or set, for ten and more, and $odd with a record that is not theirs ($WR.walk.txt)" WRONG
 			elif [ "$told" = 0 ] && [ "$lost" = 0 ]; then
 				say walkreads "gdb told no thread and missed no field: $(tail -n 1 "$WR.walk.txt" | cut -c1-120) ($WR.walk.txt)" "NOT ASKED"
 			else

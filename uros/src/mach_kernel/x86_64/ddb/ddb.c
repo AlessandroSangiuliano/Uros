@@ -1020,64 +1020,47 @@ static void ddb_release_others(void)
 }
 
 /*
- * ── What a thread is doing, and the one case that must not be walked ──
+ * ── What a thread is doing ────────────────────────────────────────────
  *
  * "Which thread is on which processor and what is it waiting for" is the
  * question this port has asked most often, and it has been answered with
  * print statements every time.
  *
- * ⚠️ A THREAD BLOCKED WITH A CONTINUATION HAS NO STACK TO WALK, and that is
- * the whole reason this prints rather than traces.  A continuation is the
- * thread declaring it does not need its stack kept, and the switch saves
- * nothing for it (#771, #777): there is no frame to start a walk from.  What
- * its last call left on the stack is still mapped, which is what would make a
- * walk from anywhere else dangerous: it would not come back empty, it would
- * come back confident, well-formed, and silent about why the thread blocked.
- * The same failure as a disassembler that guesses, one level up.
- *
- * What is left instead is better than a stack, and is what the operator
- * actually wants: where it will RESUME (a function pointer, so a symbol) and
- * what it is waiting ON.
- *
- * ⚠️ The `continuation' field alone does not mean "blocked with one" -- every
- * thread that has never run carries one too, because thread_start() sets it.
- * The state flags are what separate them, and they are printed rather than
- * interpreted so the reader can disagree.
+ * A thread that is not running keeps every frame it stopped in (#1078), and
+ * `T' walks them from the registers that the switch left on its stack.  One
+ * that has never run has a frame that nobody ran, written by context_init():
+ * walking it would find nothing, and what it is to begin in is said instead.
  *
  * Every pointer followed out of a thread is asked of readable() first, above.
  */
 
 /*
- * A thread's state in the seven columns the machine-independent debugger has
- * always used, in its order, with its letters (ddb/db_print.c:328).
+ * A thread's state in the columns the machine-independent debugger has
+ * always used, in its order, with its letters (db_act_stat(), ddb/db_print.c).
  *
  *	R  running or on a run queue	O  swapped out
  *	W  waiting			N  waiting uninterruptibly
- *	S  asked to stop		C  has a continuation
- *	I  the idle thread
+ *	S  asked to stop		I  the idle thread
  *
  * Deliberately not a set of words of our own.  An operator who knows the
  * 32-bit debugger must be able to read this one without relearning it, and
  * the letters are the part of DDB that is worth keeping unchanged -- they
  * cost nothing to match and everything to diverge from.
  *
- * ⚠️ Two differences, and both are stated rather than silent.  The sixth
+ * ⚠️ One difference, and it is stated rather than silent.  The last
  * column there is `F', whether the thread has a floating-point state,
  * which is asked through db_act_fp_used() and has no answer here yet -- so
  * this prints `I' for the idle thread in a column of its own instead of
- * claiming an answer it has not got.  And `C' means the field is set, which
- * is not the same as "blocked with one": a thread that has never run carries
- * a continuation too, because thread_start() sets it.  The line below the
- * list says which case it is.
+ * claiming an answer it has not got.
  *
- * ⚠️ And an eighth column, `H', which that debugger never had (#749): the
+ * ⚠️ And one more column, `H', which that debugger never had (#749): the
  * thread is halted, handed to the reaper by thread_terminate_self().  A
  * thread with `H' on a run queue, or running, is one that should not exist
  * any more, and it is the question #749's panics asked.
  */
 static void put_state(const struct thread *t)
 {
-	char	col[9];
+	char	col[8];
 	int	state = t->state;
 
 	col[0] = (state & TH_RUN)   ? 'R' : '.';
@@ -1086,12 +1069,26 @@ static void put_state(const struct thread *t)
 	col[3] = (state & TH_SWAPPED_OUT) ? 'O' : '.';
 	col[4] = (state & TH_UNINT) ? 'N' : '.';
 	col[5] = (state & TH_IDLE)  ? 'I' : '.';
-	col[6] = t->continuation    ? 'C' : '.';
-	col[7] = (state & TH_HALTED) ? 'H' : '.';
-	col[8] = 0;
+	col[6] = (state & TH_HALTED) ? 'H' : '.';
+	col[7] = 0;
 
 	cons_puts(" ");
 	cons_puts(col);
+}
+
+/*
+ * The function a thread of the kernel began in, which is what says which one
+ * it is: it has no program to have a name from (#1078).  Asked of the kernel's
+ * threads only, for the reason context_first_argument() gives.
+ */
+static void put_first_function(const struct thread *t)
+{
+	const struct context	*ctx = &t->mact.xxx_pcb.ctx;
+
+	if (t->task != kernel_task || !readable(ctx->entry_stack - 8, 8))
+		return;
+	cons_puts("  began in");
+	put_symbol(context_first_argument(ctx));
 }
 
 static void describe_thread(uint64_t addr)
@@ -1135,35 +1132,13 @@ static void describe_thread(uint64_t addr)
 		cons_puts("  (a USER address)\r\n");
 	}
 
-	cons_puts("    resumes at ");
-	if (t->continuation == 0) {
-		cons_puts("nowhere — it keeps its stack, so `t' on it is real");
-	} else {
-		cons_puthex64((uint64_t)(uintptr_t) t->continuation);
-		put_symbol((uint64_t)(uintptr_t) t->continuation);
-	}
-	cons_puts("\r\n");
-
 	/*
-	 * Said out loud rather than left for the operator to remember.  A
-	 * thread that is not running and has a continuation gave up its stack
-	 * contents, and walking it would produce a plausible answer about
-	 * nothing.
-	 */
-	if ((t->state & TH_RUN) == 0 && t->continuation != 0)
-		cons_puts("    it saved no frames when it blocked: its "
-			  "continuation is all there is to say why it "
-			  "stopped\r\n");
-
-	/*
-	 * And for a thread that KEPT its stack, walk it (#425).
-	 *
-	 * Until this existed the report said "it keeps its stack, so `t' on it
-	 * is real" and then offered no way to do so: `t' takes a frame pointer
-	 * and the operator had no way to find a blocked thread's.  So a machine
-	 * with five threads asleep on five different futex words could be
-	 * described exactly and still not say which line of the thread library
-	 * each was waiting in -- which is the only question being asked.
+	 * And for a thread that is not running, its frames (#425): `t' takes a
+	 * frame pointer, and an operator has no other way to find a blocked
+	 * thread's.  Five threads asleep on five different futex words can be
+	 * described exactly by the lines above without saying which line of the
+	 * thread library each is waiting in, which is the only question being
+	 * asked.
 	 *
 	 * The frame pointer comes from the switch's own save area.  context.S
 	 * pushes RFLAGS, rbp, rbx, r12, r13, r14, r15 in that order and leaves
@@ -1183,7 +1158,7 @@ static void describe_thread(uint64_t addr)
 	 * must lie inside that thread's OWN kernel stack, which no unrelated
 	 * register plausibly does, so the check refuses instead of inventing.
 	 */
-	if ((t->state & TH_RUN) == 0 && t->continuation == 0) {
+	if ((t->state & TH_RUN) == 0) {
 		uint64_t	sp = t->mact.xxx_pcb.ctx.rsp;
 		uint64_t	low = (uint64_t)(uintptr_t) t->kernel_stack;
 		uint64_t	high = low + KERNEL_STACK_SIZE;
@@ -1193,6 +1168,13 @@ static void describe_thread(uint64_t addr)
 		if (sp == 0 || !readable(sp, 64)) {
 			cons_puts("    its saved stack pointer is not "
 				  "readable — no backtrace\r\n");
+			return;
+		}
+
+		if (context_never_ran(&t->mact.xxx_pcb.ctx)) {
+			cons_puts("    it has never run: it is to begin in");
+			put_symbol(context_first_argument(&t->mact.xxx_pcb.ctx));
+			cons_puts("\r\n");
 			return;
 		}
 
@@ -1322,14 +1304,12 @@ static void list_threads(void)
 			cons_puts("\"");
 		}
 		put_state(t);
-		if (t->continuation != 0 && (t->state & TH_RUN) == 0) {
-			cons_puts("  no stack, resumes at ");
-			put_symbol((uint64_t)(uintptr_t) t->continuation);
-		} else if (t->wait_event != (event_t) 0) {
+		if (t->wait_event != (event_t) 0) {
 			cons_puts("  waiting on ");
 			cons_puthex64((uint64_t)(uintptr_t) t->wait_event);
 			put_symbol((uint64_t)(uintptr_t) t->wait_event);
 		}
+		put_first_function(t);
 		cons_puts("\r\n");
 
 		e = (queue_entry_t) t->pset_threads.next;

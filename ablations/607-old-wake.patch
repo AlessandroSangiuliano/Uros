@@ -6,10 +6,10 @@ Expect: handoff: WRONG
 Expect: panic\(cpu
 
 diff --git a/uros/src/mach_kernel/kern/sched_prim.c b/uros/src/mach_kernel/kern/sched_prim.c
-index 4892ac32..52ac90e4 100644
+index 5fb9d0d00..b633932cc 100644
 --- a/uros/src/mach_kernel/kern/sched_prim.c
 +++ b/uros/src/mach_kernel/kern/sched_prim.c
-@@ -1518,9 +1518,11 @@ thread_handoff_to_parked_waiter(
+@@ -1734,9 +1734,11 @@ thread_handoff_to_parked_waiter(
  		 * that is running -- #360's futex ping-pong ran one waiter on up
  		 * to six processors at once.
  		 */

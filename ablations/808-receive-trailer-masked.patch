@@ -9,12 +9,12 @@ Note: Judged under QEMU (TCG and KVM), act_test's arm 29, on victus 02/11/2026 a
 diff --git a/uros/src/mach_kernel/ipc/mach_msg.c b/uros/src/mach_kernel/ipc/mach_msg.c
 --- a/uros/src/mach_kernel/ipc/mach_msg.c
 +++ b/uros/src/mach_kernel/ipc/mach_msg.c
-@@ -486,7 +486,7 @@
+@@ -615,7 +615,7 @@ mach_msg_receive(
  	 * rcv_size, into the receiver's own memory.
  	 */
  	mr = ipc_mqueue_receive(mqueue,
 -				option & (MACH_RCV_TIMEOUT | MACH_RCV_TRAILER_MASK),
 +				option & MACH_RCV_TIMEOUT,
- 				rcv_size, timeout, FALSE,
- 				mach_msg_receive_continue,
+ 				rcv_size, timeout, SAFE_EXTERNAL_RECEIVE,
  				&kmsg, &seqno);
+ 	/*

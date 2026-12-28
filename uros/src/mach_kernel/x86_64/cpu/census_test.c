@@ -89,7 +89,7 @@ census_test_victim(void)
 {
 	assert_wait((event_t) &census_test_event, FALSE);
 	(void) atomic_add32(&census_test_waiting, 1);
-	thread_block((void (*)(void)) 0);
+	thread_block();
 	(void) atomic_add32(&census_test_ending, 1);
 	thread_terminate_self();
 }
@@ -291,7 +291,7 @@ census_test_worker(void)
 	uint64_t	t0;
 
 	thread_bind(current_thread(), master_processor);
-	thread_block((void (*)(void)) 0);
+	thread_block();
 	while ((census_storm_asker->state & (TH_RUN | TH_WAIT)) != TH_WAIT)
 		tick_pause();
 	(void) quiet_census_said(&asleep);
@@ -331,7 +331,7 @@ census_test_caller(void)
 		assert_wait((event_t) &census_storm_event, FALSE);
 		if (__atomic_load_n(&census_storm_state, __ATOMIC_SEQ_CST) != 0)
 			clear_wait(current_thread(), THREAD_AWAKENED, FALSE);
-		thread_block((void (*)(void)) 0);
+		thread_block();
 	}
 	(void) quiet_census_said(&first);
 	t0 = rdtsc();
@@ -390,7 +390,7 @@ census_test_storm(void)
 	thread_set_timeout((int) (CENSUS_TEST_LONGER_S + CENSUS_TEST_WAIT_S) * hz);
 	if (__atomic_load_n(&census_storm_state, __ATOMIC_SEQ_CST) == 2)
 		clear_wait(self, THREAD_AWAKENED, FALSE);
-	thread_block((void (*)(void)) 0);
+	thread_block();
 	thread_timer_cancel(self);
 
 	if (quiet_census_said(&passes))
@@ -444,7 +444,7 @@ census_test_hold(void)
 	quiet_census_hold();
 	assert_wait((event_t) &census_hold_event, FALSE);
 	thread_set_timeout((int) CENSUS_TEST_LONGER_S * hz);
-	thread_block((void (*)(void)) 0);
+	thread_block();
 	thread_timer_cancel(self);
 	quiet_census_release();
 	printf("census_test: [hold] %s — one sleep of %u ms was %s (#805)\n",

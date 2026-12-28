@@ -793,7 +793,7 @@ comwaitforempty(
 		simple_unlock(&tp->t_lock);
 		/* if we are holding the io_lock release it before blocking */
 		at386_io_unlock();
-		thread_block((void (*)(void)) 0);
+		thread_block();
 		thread_timer_cancel(current_thread());
 		/* If we held the io_lock on entry, grab it back */
 		at386_io_lock(MP_DEV_WAIT);

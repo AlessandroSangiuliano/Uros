@@ -12,14 +12,16 @@ Note: run-x86_64.sh is run as a Script, made so before #1102, when a Run: boot's
 Expect: still waiting for: act_test: \[0-9\]\* of \[0-9\]\* arms passed
 
 diff --git a/uros/src/mach_kernel/kern/syscall_subr.c b/uros/src/mach_kernel/kern/syscall_subr.c
-index 4a03abbbd..929f375fc 100644
+index 394829e64..1639c5423 100644
 --- a/uros/src/mach_kernel/kern/syscall_subr.c
 +++ b/uros/src/mach_kernel/kern/syscall_subr.c
-@@ -396,7 +396,7 @@ syscall_thread_switch(
+@@ -395,8 +395,8 @@ syscall_thread_switch(
+ 				 * spinner, stopped a boot of entry 37 at
  				 * -smp 1 under TCG for 20 minutes.
  				 */
- 				thread_run((void(*)(void))SAFE_THR_DEPRESS,
--					   thread, AST_QUANTUM);
+-				thread_run(SAFE_THR_DEPRESS, thread,
+-					   AST_QUANTUM);
++				thread_run(SAFE_THR_DEPRESS,
 +					   thread, 0);	/* 889-hint-handoff-to-the-head */
  
  				did_handoff = 1;

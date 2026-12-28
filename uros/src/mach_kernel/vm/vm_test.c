@@ -351,7 +351,7 @@ vm_test_continue(void)
 		assert_wait((event_t)&vmt_thr_control, FALSE);
 		simple_unlock(&vmt_lock);
 		splx(s);
-		thread_block(vm_test_continue);
+		thread_block();
 	}
 }
 
@@ -435,7 +435,7 @@ vm_test_init(boolean_t startup)
 		kernel_test_thread_blocked = TRUE;
 		simple_unlock(&kernel_test_lock);
 		splx(s);
-		thread_block((void (*)(void)) 0);
+		thread_block();
 		s = splsched();
 		simple_lock(&kernel_test_lock);
 		kernel_test_thread_blocked = FALSE;

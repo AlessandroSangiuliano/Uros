@@ -153,17 +153,15 @@
 #include <mach_assert.h>
 
 /*
- *	mach_trap_stack indicates the trap may discard
- *	its kernel stack.  Some architectures may need
- *	to save more state in the pcb for these traps.
+ *	i386's entry goes from a trap's number to its line by a shift of four
+ *	(locore.S), so a line is sixteen bytes there: hence the unused ones.
  */
-
 typedef struct {
 	int		mach_trap_arg_count;
 	int		(*mach_trap_function)(void);
-	boolean_t	mach_trap_stack;
-#if	!MACH_ASSERT
 	int		mach_trap_unused;
+#if	!MACH_ASSERT
+	int		mach_trap_unused_name;
 #else
 	char*		mach_trap_name;
 #endif /* !MACH_ASSERT */
@@ -175,12 +173,10 @@ extern kern_return_t	kern_invalid(void);
 
 #if	!MACH_ASSERT
 #define	MACH_TRAP(name, arg_count)		\
-		{ (arg_count), (int (*)(void)) (name), FALSE, 0 }
+		{ (arg_count), (int (*)(void)) (name), 0, 0 }
 #else
 #define MACH_TRAP(name, arg_count)		\
-		{ (arg_count), (int (*)(void)) (name), FALSE, #name }
+		{ (arg_count), (int (*)(void)) (name), 0, #name }
 #endif /* !MACH_ASSERT */
-
-#define	MACH_TRAP_STACK(name, arg_count)	MACH_TRAP(name, arg_count)
 
 #endif	/* _KERN_SYSCALL_SW_H_ */

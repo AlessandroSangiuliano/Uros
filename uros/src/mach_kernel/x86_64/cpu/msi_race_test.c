@@ -144,7 +144,7 @@ race_probe_body(void)
 
 		assert_wait((event_t) &race_parked, FALSE);
 		splx(s);
-		thread_block((void (*)(void)) 0);
+		thread_block();
 	}
 }
 

@@ -62,7 +62,7 @@ static void
 bound_ipi_to_p(void)
 {
 	thread_bind(current_thread(), bound_ipi_cpu_p);
-	thread_block((void (*)(void)) 0);	/* runs next where it is bound */
+	thread_block();	/* runs next where it is bound */
 }
 
 static void
@@ -103,7 +103,7 @@ bound_ipi_x_main(void)
 			clear_wait(current_thread(), THREAD_AWAKENED, FALSE);
 			break;
 		}
-		thread_block((void (*)(void)) 0);
+		thread_block();
 		bound_ipi_x_tick = clock_event_ticks(bound_ipi_cpu);
 		ipi_ast_counts(bound_ipi_cpu, &asts, &replays);
 		bound_ipi_x_asts = asts;
@@ -168,7 +168,7 @@ bound_ipi_test(void)
 	}
 	bound_ipi_cpu_p = cpu_to_processor(bound_ipi_cpu);
 	thread_bind(self, master_processor);
-	thread_block((void (*)(void)) 0);
+	thread_block();
 
 	bound_ipi_stop = 0;
 	bound_ipi_ran = 0;

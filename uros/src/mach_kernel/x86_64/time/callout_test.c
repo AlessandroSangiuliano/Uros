@@ -329,7 +329,7 @@ ct_direct(int *ok2, int *ok3)
 	for (i = 0; i < CT_SLEEPS; i++) {
 		assert_wait((event_t) &ct_sleep_event, FALSE);
 		thread_set_timeout_ns(1000000);
-		thread_block((void (*)(void)) 0);
+		thread_block();
 	}
 	q = ct_queue_interrupts() - q0;
 	d = thread_timeouts_direct - d0;
@@ -373,7 +373,7 @@ ct_phased(int *ok4, int *ok5)
 		return (0);
 	}
 	thread_bind(current_thread(), cpu_to_processor(master_cpu));
-	thread_block((void (*)(void)) 0);	/* runs next where it is bound */
+	thread_block();	/* runs next where it is bound */
 	for (i = 0; i < CT_PHASED; i++) {
 		/* The moment the master counts a tick, */
 		tb = timebase_mono_ns();
@@ -387,7 +387,7 @@ ct_phased(int *ok4, int *ok5)
 		t0 = rdtsc();
 		assert_wait((event_t) &ct_sleep_event, FALSE);
 		thread_set_timeout_ns(CT_PHASED_NS);
-		thread_block((void (*)(void)) 0);
+		thread_block();
 		d[i] = (rdtsc() - t0) * CT_NS_PER_SEC / rate;
 	}
 	thread_bind(current_thread(), PROCESSOR_NULL);
@@ -470,7 +470,7 @@ ct_extremes(int *ok)
 	       timeout_ticks - t0 < CT_X_BEGIN) {
 		assert_wait((event_t) &ct_sleep_event, FALSE);
 		thread_set_timeout_ns(1000000);
-		thread_block((void (*)(void)) 0);
+		thread_block();
 	}
 
 	put = machine_callout_now();
@@ -484,7 +484,7 @@ ct_extremes(int *ok)
 	/* CT_X_MS asleep: long past is due at once, never and far not. */
 	assert_wait((event_t) &ct_sleep_event, FALSE);
 	thread_set_timeout_ns((uint64_t) CT_X_MS * 1000000);
-	thread_block((void (*)(void)) 0);
+	thread_block();
 
 	never_ran = ct_x_ran[0];
 	far_ran = ct_x_ran[2];
@@ -504,7 +504,7 @@ ct_extremes(int *ok)
 			thread_wakeup((event_t) &ct_xw_self->timer);
 			assert_wait((event_t) &ct_sleep_event, FALSE);
 			thread_set_timeout_ns(1000000);
-			thread_block((void (*)(void)) 0);
+			thread_block();
 		}
 		woke = ct_xw_done && ct_xw_kr == KERN_ABORTED;
 	}
@@ -570,7 +570,7 @@ ct_lose_on(int x, uint64_t rate)
 	int		lost = 0;
 
 	thread_bind(current_thread(), cpu_to_processor(x));
-	thread_block((void (*)(void)) 0);	/* runs next where it is bound */
+	thread_block();	/* runs next where it is bound */
 	for (tries = 0; tries < CT_LOST_TRIES && !lost; tries++) {
 		ticks = clock_event_ticks((unsigned) x);
 		t0 = rdtsc();
@@ -655,7 +655,7 @@ ct_lost_backstop(int *ok)
 	t0 = rdtsc();
 	assert_wait((event_t) &ct_sleep_event, FALSE);
 	thread_set_timeout_ns(CT_LOST_NAP_NS);
-	thread_block((void (*)(void)) 0);
+	thread_block();
 	slept = rdtsc() - t0;
 	found = clock_event_lose_found((unsigned) master_cpu);
 	if (found == 0) {

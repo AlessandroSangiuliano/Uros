@@ -425,10 +425,6 @@ struct thread {
 #endif	/* ETAP_EVENT_MONITOR */
 
 
-	/* Stack handoff information */
-	void		(*continuation)(/* start here next time runnable */
-				void);
-
 	/* Scheduling information */
 	int		priority;	/* thread's priority */
 	int		max_priority;	/* maximum priority */
@@ -493,10 +489,14 @@ struct thread {
 			mach_msg_option_t option;
 			mach_msg_body_t *scatter_list;
 			mach_msg_size_t scatter_list_size;
-			void *mqueue;		/* saved ipc_mqueue_t */
-			void *msg;		/* saved user msg buffer */
-			void *object;		/* saved ipc_object_t */
-			mach_port_t notify;	/* saved notify port */
+#if	WAKER_TRACK
+			/*
+			 * What it receives from, for whoever looks at a
+			 * thread asleep: scripts/x86_64-walk-threads.py.
+			 */
+			void *mqueue;		/* ipc_mqueue_t */
+			void *object;		/* ipc_object_t */
+#endif	/* WAKER_TRACK */
 		} receive;
 		char *other;		/* catch-all for other state */
 	} saved;
@@ -760,41 +760,23 @@ struct thread {
 #define	ith_option		saved.receive.option
 #define ith_scatter_list	saved.receive.scatter_list
 #define ith_scatter_list_size	saved.receive.scatter_list_size
+#if	WAKER_TRACK
 #define	ith_mqueue		saved.receive.mqueue
-#define	ith_msg			saved.receive.msg
 #define	ith_object		saved.receive.object
-#define	ith_notify		saved.receive.notify
+#endif	/* WAKER_TRACK */
 
 #define ith_other		saved.other
 
 /*
- * thread_t->at_safe_point values
+ * thread_t->at_safe_point values: what a thread that blocks says of its wait
+ * (thread_block_at()), and thread_abort_safely() reads.
  */
 #define NOT_AT_SAFE_POINT		 0
-#define SAFE_EXCEPTION_RETURN		-1
-#define SAFE_BOOTSTRAP_RETURN		-2
 #define SAFE_EXTERNAL_RECEIVE		-3
 #define SAFE_THR_DEPRESS		-4
 #define SAFE_SUSPENDED			-5
 #define SAFE_MISCELLANEOUS		-6
 #define SAFE_INTERNAL_RECEIVE		-7
-
-/*
- * The most negative sentinel above.
- *
- * thread_block() is handed either a real continuation -- a function pointer --
- * or one of these sentinels smuggled through the same argument, and has to
- * tell them apart.  It does so by address: a sentinel sits in the last
- * SAFE_POINT_SENTINEL_MAX addresses of the address space, where no function
- * can be.
- *
- * ⚠️ Update this when a sentinel is added.  It used to be spelled out at the
- * test site as the literal 0xFFFFFFF9 -- which is (unsigned int)-7, correct
- * only for a 32-bit machine and only for as long as the list ended at -7.
- * Two facts that had to agree, written down in two places, in two forms, one
- * of which did not mention the other (#453).
- */
-#define SAFE_POINT_SENTINEL_MAX		7
 
 extern thread_t active_kloaded[NCPUS];	/* active kernel-loaded threads */
 extern vm_offset_t active_stacks[NCPUS];	/* active kernel stacks */
@@ -875,9 +857,6 @@ extern kern_return_t	thread_priority_locked(
 				thread_t	thread,
 				int		priority,
 				boolean_t	set_max);
-
-/* Start a thread at specified routine */
-#define thread_start(thread, start) (thread)->continuation = (start)
 
 /* Create Kernel mode thread */
 extern thread_t		kernel_thread(
@@ -1055,36 +1034,30 @@ extern kern_return_t	thread_create_running_port(
 				thread_t		*child_thread,
 				struct ipc_port		**child_port);
 /*
- * Create a thread and let it run as two steps (#422).
+ * Make a thread that begins in `start_pos', and let it run, as two steps
+ * (#422).
  *
  * thread_create() does both and returns a thread that may ALREADY be running
- * on another processor -- so a caller with something to configure first (a
- * continuation of its own, something for the thread to read out of `saved')
- * has no window in which to do it.  These two give it one.
+ * on another processor, so a caller with something for the thread to read out
+ * of `saved' has no window in which to put it there.  These two give it one.
  */
-extern kern_return_t	thread_create_unstarted(
-				task_t		task,
-				thread_t	*new_thread);
-
-extern void		thread_start_created(
-				thread_t	thread);
-
 extern kern_return_t	thread_create_at(
 				task_t			parent_task,
 				thread_t		*child_thread,
 				void			(*start_pos)(void));
+
+extern void		thread_start_created(
+				thread_t	thread);
+
 extern void		thread_terminate_self(void);
 
 /* Machine-dependent routines */
 extern void thread_machine_init(void);
 extern void thread_machine_set_current(
 				thread_t		thread );
-extern kern_return_t	thread_machine_create(
+extern kern_return_t	thread_machine_create(	/* with its first frame */
 				thread_t thread,
 				void (*start_pos)(void));
-extern void		thread_set_syscall_return(
-				thread_t		thread,
-				kern_return_t		retval);
 extern void		thread_machine_destroy(
 				thread_t thread );
 extern void		thread_machine_flush(

@@ -92,7 +92,6 @@ int	CheckTime(
 		tvalspec_t	*clock_time);
 
 void	alarm_thread(void);
-void	alarm_thread_continue(void);
 
 /*
  *	Macros to lock/unlock clock system.
@@ -591,7 +590,7 @@ clock_sleep(
 		if (lock)
 			simple_unlock(lock);
 		/* should we force spl(0) at this point? */
-		thread_block((void (*)(void)) 0);
+		thread_block();
 		/* we should return here at ipl0 */
 
 		/*
@@ -755,9 +754,8 @@ alarm_thread(void)
 	/*
 	 * Run actual alarm_thread() code
 	 *
-	 * Alarm servicing thread continuation routine. Used to service
-	 * the alarm done list and deliver messages to ports for expired
-	 * clock_alarm() calls.
+	 * It services the alarm done list and delivers messages to
+	 * ports for expired clock_alarm() calls.
 	 */
     {
 	register alarm_t	alrm;
@@ -790,7 +788,7 @@ alarm_thread(void)
 	    }
 	    assert_wait((event_t)&alrmdone, FALSE);
 	    UNLOCK_CLOCK(s);
-	    thread_block((void (*)(void)) 0);
+	    thread_block();
 	}
     }
 }

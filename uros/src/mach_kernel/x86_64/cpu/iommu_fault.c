@@ -944,7 +944,7 @@ static void iommu_fault_reporter(void)
 		}
 		assert_wait((event_t)&iommu_fault_wakeup, FALSE);
 		thread_set_timeout(period);
-		thread_block((void (*)(void)) 0);
+		thread_block();
 		thread_timer_cancel(current_thread());
 	}
 }

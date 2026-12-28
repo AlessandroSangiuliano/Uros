@@ -283,25 +283,20 @@ extern void	log_thread_action(thread_t, char *);
 	 *	have woken a high-priority thread, so we also use
 	 *	csw_needed check.
 	 */
-	{   void (*safept)(void) = (void (*)(void))SAFE_EXCEPTION_RETURN;
-
-	    if (reasons &= AST_PREEMPT) {
-		    if (preemption)
-			    safept = (void (*)(void)) 0;
-	    } else {
-		    mp_disable_preemption();
-		    mypr = current_processor();
-		    if (csw_needed(self, mypr)) {
-			    reasons = (mypr->first_quantum
-				       ? AST_BLOCK
-				       : AST_QUANTUM);
-		    }
-		    mp_enable_preemption();
-	    }
-	    if (reasons) {
-		    counter(c_ast_taken_block++);
-		    thread_block_reason(safept, reasons);
-	    }
+	reasons &= AST_PREEMPT;
+	if (reasons == 0) {
+		mp_disable_preemption();
+		mypr = current_processor();
+		if (csw_needed(self, mypr)) {
+			reasons = (mypr->first_quantum
+				   ? AST_BLOCK
+				   : AST_QUANTUM);
+		}
+		mp_enable_preemption();
+	}
+	if (reasons) {
+		counter(c_ast_taken_block++);
+		thread_block_reason(NOT_AT_SAFE_POINT, reasons);
 	}
 }
 

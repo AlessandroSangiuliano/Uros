@@ -191,7 +191,7 @@ swtch(void)
 #endif	/* NCPUS > 1 */
 
 	counter(c_swtch_block++);
-	thread_block((void (*)(void))0);
+	thread_block();
 	mp_disable_preemption();
 	myprocessor = current_processor();
 	retval = (
@@ -236,7 +236,7 @@ swtch_pri(
 	thread_depress_priority(thread, min_quantum * 1000 / hz);
 
 	counter(c_swtch_pri_block++);
-	thread_block((void (*)(void))0);
+	thread_block();
 
 	if (thread->depress_priority != -1)
 		(void) thread_depress_abort(thread);
@@ -395,8 +395,8 @@ syscall_thread_switch(
 				 * spinner, stopped a boot of entry 37 at
 				 * -smp 1 under TCG for 20 minutes.
 				 */
-				thread_run((void(*)(void))SAFE_THR_DEPRESS,
-					   thread, AST_QUANTUM);
+				thread_run(SAFE_THR_DEPRESS, thread,
+					   AST_QUANTUM);
 
 				did_handoff = 1;
 			} else {
@@ -435,8 +435,7 @@ syscall_thread_switch(
      * that was the only thing left to wake it.  The thread keeps running,
      * marked asleep, until the first AST after that: i386_astintr ->
      * ast_taken -> thread_block_reason then parks it for good, with
-     * wait_event == NO_EVENT and no continuation, so nothing can ever wake
-     * it again.
+     * wait_event == NO_EVENT, so nothing can ever wake it again.
      *
      * That is the late wedge of #460.  It struck at a different test every
      * time because the park happens wherever the next AST lands, not where
@@ -454,7 +453,7 @@ syscall_thread_switch(
 	counter(c_thread_switch_block++);
 	myprocessor->first_quantum = FALSE;
 	mp_enable_preemption();
-	thread_block_reason((void (*)(void))SAFE_THR_DEPRESS, AST_QUANTUM);
+	thread_block_reason(SAFE_THR_DEPRESS, AST_QUANTUM);
     }
 #if	NCPUS > 1
     else {

@@ -290,10 +290,11 @@ LOST=0 UNSEEN=0 LOST_WHERE=""
 #   earlypanic  -p panics on purpose before the boot processor has its page:
 #             its message and the backtrace after it, and no protection fault
 #             in their place (#665)
-#   contret   -l: a continuation that returns stops the machine NAMING it --
-#             thread_begin_trampoline's panic with cont_return_resume, and not
-#             context_thread_start's, which knows only that "a thread
-#             function" returned; scripts/cont-return-check.sh judges it (#771)
+#   startret  -l: a thread whose first function returns stops the machine
+#             NAMING it -- thread_begin_trampoline's panic with
+#             start_return_body, and not context_thread_start's, which knows
+#             only that "a thread function" returned;
+#             scripts/start-return-check.sh judges it (#771)
 #   pcidx     the harness's verdict and, where the processor offers PCID, -x's
 #             mode (PCID without INVPCID) with pcid_test's [1] and [2] lines;
 #             a pass on a question not asked says NOT ASKED in its verdict (#412)
@@ -414,7 +415,7 @@ ENTRIES="
 39 msirace --iommu_intel
 24 panic2
 40 earlypanic
-58 contret
+58 startret
 53 taskpanic
 55 ddbreport
 25 harness
@@ -508,7 +509,7 @@ ENTRIES="
 SKIPPED="
 2: the double-fault self-test ends in 'no handler -- halted' on purpose; it needs a verdict of its own
 10: -rB opens the debugger's prompt and waits for someone to type
-11: -rL opens the debugger's prompt on a thread with a continuation and waits
+11: -rL opens the debugger's prompt on a thread asleep and waits; scripts/ddb-sleeper.sh drives it
 12: -rS stays up for the console door and never ends
 18: the same boot as entry 14 since the hand-off went on by default (#777); it stays so that the numbers after it do
 19: -B panics on purpose; it needs a verdict of its own
@@ -1527,10 +1528,10 @@ judge() {	# entry verdict log-of-the-harness full-log accelerator -smp
 	earlypanic) grep -aq 'panic(cpu 0): early_panic: asked for with -p' "$f" &&
 		grep -aq '<x86_64_boot+0x' "$f" &&
 		! grep -aq 'trap general protection' "$f" ;;
-	# #771: its verdict line, as panic2's -- the panic names the
-	# continuation that returned, and context_thread_start's nameless one,
+	# #771: its verdict line, as panic2's -- the panic names the first
+	# function that returned, and context_thread_start's nameless one,
 	# which a fall-through would have reached, is not in the log.
-	contret) "$HERE/scripts/cont-return-check.sh" "$f" | grep -q '^cont-return-check: PASS' ;;
+	startret) "$HERE/scripts/start-return-check.sh" "$f" | grep -q '^start-return-check: PASS' ;;
 	# #373: -b restarted the machine for the reason the entry gives it --
 	# its deadline, the quiet census, a panic -- and the zone Linux reads
 	# back after the restart read back first as ramoops would read it.

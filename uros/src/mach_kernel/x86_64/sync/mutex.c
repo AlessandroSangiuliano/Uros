@@ -220,7 +220,7 @@ _mutex_lock(mutex_t *m)
 		}
 		MUTEX_NOTE_BLOCKING(m);
 		MUTEX_TRACE(m, MTR_SLEEP, state);
-		thread_block((void (*)(void)) 0);
+		thread_block();
 		MUTEX_TRACE(m, MTR_WOKE, 0);
 	}
 }

@@ -749,14 +749,12 @@ syscall_profile_switch_out(struct syscall_profile_thread *p,
 /*
  * And the other end of it, on the thread that has just come back.
  *
- * ⚠️ TWO call sites, because Mach has two ways to resume: a thread with no
- * continuation returns from switch_context(), and a thread with one appears
- * in thread_continue() having never returned from anywhere.  Hooking only the
- * first is the mistake that leaves a server thread's whole sleep charged to
- * whatever phase was open -- and a server thread is the one that always has a
- * continuation.  #392 adds a third: the mmot hand-off calls switch_context()
- * itself, inline, and returns from it inside ipc/mach_msg.c without passing
- * through either of the other two.
+ * ⚠️ TWO call sites, because a thread can come back in two places: it returns
+ * from switch_context() in thread_invoke(), or, when it left by the mmot
+ * hand-off, which calls switch_context() itself, inline, inside
+ * ipc/mach_msg.c, without passing through the first (#392).  Hooking only one
+ * is the mistake that leaves a thread's whole sleep charged to whatever phase
+ * was open.
  *
  * 🔴 The sleep is closed AT the stamp the other thread took, so everything
  * after that stamp is still open and belongs to the switch.  Closing it at
@@ -965,8 +963,6 @@ extern uint64_t	syscall_profile_entry_tsc(void);
  * only the per-processor block can hold — see the note above SP_PHASES.
  */
 extern void	syscall_profile_return_cycles(uint64_t *cycles, uint64_t *count);
-extern void	syscall_profile_frame_return_cycles(uint64_t *cycles,
-						    uint64_t *count);
 
 #define	SP_ENTER(n)	syscall_profile_enter(n)
 #define	SP_LEAVE()	syscall_profile_leave()

@@ -65,7 +65,7 @@ rr_resume_spin(int me)
 {
 	assert_wait((event_t) &rr_go_event[me], FALSE);
 	rr_parked[me] = 1;
-	thread_block((void (*)(void)) 0);	/* until its policy is set */
+	thread_block();	/* until its policy is set */
 
 	while (!rr_stop) {
 		if (rr_last != me) {
@@ -99,7 +99,7 @@ rr_resume_h(void)
 	thread_t	self = current_thread();
 
 	thread_will_wait_with_timeout(self, RR_RESUME_H_MS);
-	thread_block((void (*)(void)) 0);
+	thread_block();
 
 	rr_before_h = rr_last;
 	rr_last = RR_H;

@@ -1,0 +1,24 @@
+Kind: ablation
+Issue: #1078
+Takes out: the object that mach_msg's hot path records before its slow receive -- the park has the queue it sleeps on and the port of an earlier receive, and the walk of a live kernel names a port that the thread does not wait on
+Script: scripts/harness-lifecycle-check.sh
+Script: --only
+Script: walkreads
+Accel: kvm
+Expect: lifecycle: walkreads: a live kernel walked: [0-9]+ threads told, every field there, but [0-9]+ receives named by their port or set, for ten and more, and [1-9][0-9]* with a record that is not theirs .* -- WRONG
+Note: under KVM alone, as 788-walk-reads-the-old-timers: entry 14 comes to its tests in seconds there, and what is asked is a record that no accelerator changes.
+
+diff --git a/uros/src/mach_kernel/ipc/mach_msg.c b/uros/src/mach_kernel/ipc/mach_msg.c
+--- a/uros/src/mach_kernel/ipc/mach_msg.c
++++ b/uros/src/mach_kernel/ipc/mach_msg.c
+@@ -3009,10 +3009,6 @@ urmach_msg_overwrite_trap_call(
+ 		 * halves of one record, for the walk alone, under the switch of
+ 		 * the other records of IPC waits (<kern/waker_track.h>).
+ 		 */
+-#if	WAKER_TRACK
+-		self->ith_object = (void *) rcv_object;
+-#endif	/* WAKER_TRACK */
+-
+ 		mr = ipc_mqueue_receive(rcv_mqueue,
+ 					MACH_MSG_OPTION_NONE,
+ 					MACH_MSG_SIZE_MAX,

@@ -136,7 +136,6 @@
 #define THREAD_RESTART		3		/* restart operation entirely */
 
 typedef	void	*event_t;			/* wait event */
-typedef	void	(*continuation_t)(void);	/* continuation */
 typedef void (*unlock_fcn_t)(void * lock);
 
 /*
@@ -379,18 +378,34 @@ extern void		thread_invoke(
 				thread_t	new_thread,
 				int		reason);
 
-/* Called when current thread is given new stack */
-extern void		thread_continue(
-				thread_t	old_thread);
+/*
+ * Where a thread that has never run begins, on its own stack: it lets go of the
+ * thread it took the processor from, and calls `start'.
+ */
+extern void		thread_begin(
+				thread_t	old_thread,
+				void		(*start)(void));
 
-/* Block current thread, indicating reason (Block or Quantum expiration) */
+/*
+ * Give the processor to another thread, and come back when this one runs
+ * again: once its wait has ended, if it declared one.
+ */
+extern void		thread_block(void);
+
+/*
+ * The same at a safe point, SAFE_* of <kern/thread.h>: a wait that
+ * thread_abort_safely() may end, as whoever waits begins again.
+ */
+extern void		thread_block_at(
+				int		safe_point);
+
+/*
+ * The same, saying what the thread is put back on a run queue for if it can
+ * still run: thread_invoke()'s reason, below.
+ */
 extern void		thread_block_reason(
-				void	(*continuation)(void),
-				int	reason);
-
-/* Block current thread (Block reason) */
-extern void		thread_block(
-				void	(*continuation)(void));
+				int		safe_point,
+				int		reason);
 
 /*
  * Switch directly to a particular thread.  `reason' is what the current
@@ -399,7 +414,7 @@ extern void		thread_block(
  * stepping aside, to the head (#889).
  */
 extern void		thread_run(
-				void	(*continuation)(void),
+				int		safe_point,
 				thread_t	new_thread,
 				int		reason);
 
@@ -412,10 +427,6 @@ extern void		thread_setrun(
 				thread_t	th,
 				boolean_t	may_preempt,
 				boolean_t	tail);
-
-/* Invoke continuation */
-extern void		call_continuation(
-				void		(*continuation)(void));
 
 /* Compute effective priority of the specified thread */
 extern void		compute_priority(
@@ -486,7 +497,7 @@ extern void		sched_thread(void);
 	MACRO_BEGIN							\
 	assert_wait(event, interruptible);	/* assert event */	\
 	mutex_unlock(lock);			/* release the lock */	\
-	thread_block((void (*)(void)) 0);	/* block ourselves */	\
+	thread_block();	/* block ourselves */	\
 	MACRO_END
 
 /*
@@ -502,7 +513,7 @@ extern void		sched_thread(void);
 	MACRO_BEGIN							\
 	assert_wait(event, interruptible);	/* assert event */	\
 	simple_unlock(lock);			/* release the lock */	\
-	thread_block((void (*)(void)) 0);	/* block ourselves */	\
+	thread_block();	/* block ourselves */	\
 	MACRO_END
 
 /*
@@ -518,7 +529,7 @@ extern void		sched_thread(void);
 	MACRO_BEGIN							\
 	assert_wait(event, interruptible);	/* assert event */	\
 	interlock_unlock(lock);			/* release the lock */	\
-	thread_block((void (*)(void)) 0);	/* block ourselves */	\
+	thread_block();	/* block ourselves */	\
 	MACRO_END
 
 /*
@@ -533,13 +544,7 @@ extern void	thread_exception_return(void);
 
 extern thread_t	switch_context(
 			thread_t	old_thread,
-			void		(*continuation)(void),
 			thread_t	new_thread);
-
-/* Attach stack to thread */
-extern void	machine_kernel_stack_init(
-			thread_t	thread,
-			void		(*continuation)(void));
 
 extern void	load_context(
 			thread_t	thread);
@@ -558,5 +563,17 @@ extern void	stack_free(
 
 /* Collect excess kernel stacks */
 extern void	stack_collect(void);
+
+/* Lock a thread whose kernel stack is wired, to read it: or answer FALSE */
+extern boolean_t thread_stack_lock_try(
+			thread_t	thread);
+
+/* The most of its kernel stack that any thread has used (STACK_USAGE) */
+extern vm_size_t stack_deepest(
+			processor_set_t	pset,
+			vm_size_t	*userp,
+			unsigned int	*stacksp,
+			unsigned int	*unreadp);
+extern vm_size_t stack_max_use;		/* a stack used more has overflowed */
 
 #endif	/* _KERN_SCHED_PRIM_H_ */

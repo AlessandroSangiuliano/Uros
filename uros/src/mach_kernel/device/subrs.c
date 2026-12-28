@@ -463,7 +463,7 @@ sleep(
 	int		priority)
 {
 	assert_wait(channel, FALSE);	/* not interruptible XXX */
-	thread_block((void (*)(void)) 0);
+	thread_block();
 }
 
 void

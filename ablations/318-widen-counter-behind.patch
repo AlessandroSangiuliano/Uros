@@ -5,7 +5,7 @@ Run: --entry 0 300 -smp 4
 Premise: tsc_agree: \[widen\] the other processor's counter read 100 us behind
 
 diff --git a/uros/src/mach_kernel/x86_64/time/tsc_agree.c b/uros/src/mach_kernel/x86_64/time/tsc_agree.c
-index ad7617c43..fbdd83b54 100644
+index 171f95767..a031e36b2 100644
 --- a/uros/src/mach_kernel/x86_64/time/tsc_agree.c
 +++ b/uros/src/mach_kernel/x86_64/time/tsc_agree.c
 @@ -62,6 +62,8 @@ ta_read(int side)
@@ -25,4 +25,4 @@ index ad7617c43..fbdd83b54 100644
 +	       "behind (#318)\n");
  	hw_lock_init(&ta_lock);
  	thread_bind(current_thread(), master_processor);
- 	thread_block((void (*)(void)) 0);
+ 	thread_block();

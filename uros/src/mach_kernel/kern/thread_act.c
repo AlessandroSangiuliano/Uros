@@ -536,8 +536,6 @@ thread_abort_safely(
 			if (!mach_msg_interruptible(thread))
 			    break;
 			/* fall through if interruptible */
-		    case SAFE_EXCEPTION_RETURN:
-		    case SAFE_BOOTSTRAP_RETURN:
 		    case SAFE_SUSPENDED:
 		    case SAFE_THR_DEPRESS:
 		    case SAFE_MISCELLANEOUS:
@@ -1210,7 +1208,7 @@ special_handler(
 		if( thread->handlers == NULL ) {
 			assert_wait((event_t)&thread->suspend_count, TRUE);
 			thread_mutex_unlock(thread);
-			thread_block((void (*)(void)) SAFE_SUSPENDED);
+			thread_block_at(SAFE_SUSPENDED);
 			thread_mutex_lock(thread);
 		}
 
@@ -1442,7 +1440,7 @@ get_set_state(thread_t thread, int flavor, thread_state_t state, int *pcount,
 		 */
 		assert_wait((event_t)&gss, TRUE);
 		thread_mutex_unlock(thread);
-		thread_block((void(*)(void))0);	/* block self */
+		thread_block();	/* block self */
 		if (gss.result != KERN_ABORTED)
 			break;
 		if (current_thread()->handlers)

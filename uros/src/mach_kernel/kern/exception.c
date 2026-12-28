@@ -307,9 +307,9 @@ exception_task_identity(
 
 
 /*
- *	If continuations are not used/supported, the NOTREACHED comments
- *	below are incorrect.  The exception function is expected to return.
- *	So the return statements along the slow paths are important.
+ *	exception() returns to who called it, also where a comment below says
+ *	NOTREACHED: those are from when it left by a continuation.  So the
+ *	return statements along the slow paths are important.
  */
 
 /*

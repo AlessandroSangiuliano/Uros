@@ -312,7 +312,6 @@ db_act_stat(
 		*p++ = 'n',
 		*p++ = 'g';
 		*p++ = ' ';
-		*p++ = ' ';
 	} else {
 
 		*p++ = (thread->state & TH_RUN)  ? 'R' : '.';
@@ -321,7 +320,6 @@ db_act_stat(
 		*p++ = (thread->state & TH_SWAPPED_OUT) ? 'O' : '.';
 		*p++ = (thread->state & TH_UNINT) ? 'N' : '.';
 		*p++ = db_act_fp_used(thread) ? 'F' : '.';
-		*p++ = thread->continuation ? 'C' : '.';
 	}
 	*p++ = 0;
 	return(status);
@@ -387,7 +385,7 @@ db_print_act(
 		if (flag & OPTION_INDENT)
 		    indent = "    ";
 		if (flag & OPTION_THREAD_TITLE) {
-		    db_printf("%s ID:   THREAD  STAT   SW STACK   ", indent);
+		    db_printf("%s ID:   THREAD  STAT  SW STACK   ", indent);
 		    db_printf("  SUS  PRI  WAIT_FUNC\n");
 		}
 		policy = thread->policy;
@@ -404,12 +402,6 @@ db_print_act(
 		if (thread->state & TH_WAIT) {
 		    db_task_printsym((db_addr_t)thread->wait_event,
 					DB_STGY_ANY, kernel_task);
-		    if (thread->continuation) {
-			db_printf(" C=");
-			db_task_printsym(
-			    (db_addr_t)thread->continuation,
-			    DB_STGY_PROC, kernel_task);
-		    }
 		}
 		if (thread->name[0] != '\0')
 		    db_printf(" [%s]", thread->name);
@@ -740,8 +732,7 @@ db_task_from_space(
 }
 
 /*
- * Where a thread resumes, if that is a continuation, and what `show act' says
- * of it.
+ * A thread, as `show act' says it, and its task.
  */
 void
 db_show_one_thread(
@@ -775,12 +766,6 @@ db_show_one_thread(
 	    /*NOTREACHED*/
 	}
 
-	if (thread->continuation) {
-	    db_printf("continuation=");
-	    db_task_printsym((db_addr_t)thread->continuation,
-			     DB_STGY_PROC, kernel_task);
-	    db_printf("\n");
-	}
 	db_printf("task %d(%0*X): ",
 		      db_lookup_task(thread->task),
 		      2*sizeof(vm_offset_t), thread->task);
@@ -830,12 +815,6 @@ db_show_one_act(
 	    if (thread->kernel_stack == 0)
 		db_printf("\nWait State: option 0x%x",
 		    thread->ith_option);
-	    if (thread->continuation) {
-		db_printf("\ncontinuation=");
-		db_task_printsym(
-		    (db_addr_t)thread->continuation,
-		    DB_STGY_PROC, thread->task);
-	    }
 	}
 	if (flag & OPTION_LONG)
 		db_printf("\n");

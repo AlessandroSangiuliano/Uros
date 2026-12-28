@@ -10,10 +10,10 @@ Expect: syscall_profile: thread 0x[0-9a-f]+ entered trap [0-9]+ with a reading [
 Note: profile_entry judges only what crosses its window, and a crossing trap is sampled now and then; syscall_profile says each one itself, whenever it comes.  On OMEGA (30/10, the union with #770 and #783 on 7e5ff3e4), under TCG both came after the window had closed: the judge said PASS for its own and the harness failed the boot on syscall_profile's lines, which the Expect did not know.
 
 diff --git a/uros/src/mach_kernel/kern/syscall_profile.c b/uros/src/mach_kernel/kern/syscall_profile.c
-index e3201b04..e92736dd 100644
+index 9af44530f..25e1f9dc4 100644
 --- a/uros/src/mach_kernel/kern/syscall_profile.c
 +++ b/uros/src/mach_kernel/kern/syscall_profile.c
-@@ -752,7 +752,7 @@ syscall_profile_enter(int trap_number)
+@@ -738,7 +738,7 @@ syscall_profile_enter(int trap_number)
  	 * 0 is a stub that takes no reading (i386, #554): the sample opens from
  	 * the clock instead, and its entry column says unknown.
  	 */
@@ -23,10 +23,10 @@ index e3201b04..e92736dd 100644
  		return;
  	}
 diff --git a/uros/src/mach_kernel/x86_64/cpu/percpu.c b/uros/src/mach_kernel/x86_64/cpu/percpu.c
-index 98a848f1..86539653 100644
+index 95edeefcf..8b83f84fd 100644
 --- a/uros/src/mach_kernel/x86_64/cpu/percpu.c
 +++ b/uros/src/mach_kernel/x86_64/cpu/percpu.c
-@@ -311,8 +311,14 @@ void percpu_activate(uint32_t cpu_id)
+@@ -298,8 +298,14 @@ void percpu_activate(uint32_t cpu_id)
  uint64_t
  syscall_profile_entry_tsc(void)
  {
@@ -44,19 +44,19 @@ index 98a848f1..86539653 100644
  #endif	/* SYSCALL_PROFILE */
  
 diff --git a/uros/src/mach_kernel/x86_64/cpu/percpu.h b/uros/src/mach_kernel/x86_64/cpu/percpu.h
-index f36ac8ca..586993ed 100644
+index bc689360d..a029914da 100644
 --- a/uros/src/mach_kernel/x86_64/cpu/percpu.h
 +++ b/uros/src/mach_kernel/x86_64/cpu/percpu.h
-@@ -44,6 +44,8 @@
- #define PERCPU_FRAME_RET_CYC	216
- #define PERCPU_FRAME_RET_CNT	224
- #define PERCPU_FRAME_RET_MARK	232
-+#define PERCPU_SYSCALL_TSC	392
-+#define PERCPU_SYSCALL_TSC_THREAD	400
+@@ -38,6 +38,8 @@
+ #define PERCPU_INTR_SAVED_IF	172
+ #define PERCPU_USER_RETURNS	176
+ #define PERCPU_KERNEL_STACK	184
++#define PERCPU_SYSCALL_TSC	344
++#define PERCPU_SYSCALL_TSC_THREAD	352
  
  #ifndef __ASSEMBLER__
  
-@@ -387,6 +389,8 @@ struct percpu {
+@@ -347,6 +349,8 @@ struct percpu {
  		uint64_t gen;
  	} pcid_slot[PCID_SLOTS];
  	uint32_t pcid_victim;		/* the slot the next miss takes */
@@ -65,10 +65,10 @@ index f36ac8ca..586993ed 100644
  
  	/*
  	 * #414: what MSR_FS_BASE holds on this processor, so that a switch can
-@@ -453,6 +457,10 @@ _Static_assert(__builtin_offsetof(struct percpu, frame_ret_count)
- 	       == PERCPU_FRAME_RET_CNT, "percpu frame_ret_count moved");
- _Static_assert(__builtin_offsetof(struct percpu, frame_ret_mark)
- 	       == PERCPU_FRAME_RET_MARK, "percpu frame_ret_mark moved");
+@@ -408,6 +412,10 @@ _Static_assert(__builtin_offsetof(struct percpu, user_returns)
+ 	       == PERCPU_USER_RETURNS, "percpu user_returns moved");
+ _Static_assert(__builtin_offsetof(struct percpu, kernel_stack)
+ 	       == PERCPU_KERNEL_STACK, "percpu kernel_stack moved");
 +_Static_assert(__builtin_offsetof(struct percpu, syscall_tsc)
 +	       == PERCPU_SYSCALL_TSC, "percpu syscall_tsc moved");
 +_Static_assert(__builtin_offsetof(struct percpu, syscall_tsc_thread)
@@ -77,10 +77,10 @@ index f36ac8ca..586993ed 100644
  /*
   * Two halves, and the split is not tidiness.
 diff --git a/uros/src/mach_kernel/x86_64/syscall/entry.S b/uros/src/mach_kernel/x86_64/syscall/entry.S
-index 7de9410e..9036ca9f 100644
+index 34028a439..934bcc711 100644
 --- a/uros/src/mach_kernel/x86_64/syscall/entry.S
 +++ b/uros/src/mach_kernel/x86_64/syscall/entry.S
-@@ -297,19 +297,17 @@ syscall_entry:
+@@ -279,19 +279,17 @@ syscall_entry:
  	 * inside SYSCALL_ENTRY_RESERVE, below which %rsp stays.
  	 */
  #if	SYSCALL_PROFILE

@@ -83,7 +83,7 @@ doassign_victim_fn(void)
 			break;
 		}
 		doassign_parked = 1;
-		thread_block((void (*)(void)) 0);
+		thread_block();
 	}
 	doassign_gone = 1;
 	thread_terminate_self();

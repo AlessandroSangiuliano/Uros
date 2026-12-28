@@ -311,7 +311,7 @@ irq_forward_thread(void)
 			}
 			if (empty) {
 				splx(s);
-				thread_block((void(*)(void))0);
+				thread_block();
 			} else {
 				clear_wait(current_thread(),
 					   THREAD_AWAKENED, FALSE);
@@ -1188,7 +1188,7 @@ device_rest(void)
 
 	assert_wait((event_t)&nobody, FALSE);
 	thread_set_timeout_ns(1000000);
-	thread_block((void (*)(void)) 0);
+	thread_block();
 }
 
 #define	DEVICE_STOP_MS	500	/* for a read's answer */

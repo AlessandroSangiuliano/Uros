@@ -83,7 +83,7 @@ pset_test_worker_fn(void)
 			clear_wait(self, THREAD_AWAKENED, FALSE);
 			break;
 		}
-		thread_block((void (*)(void)) 0);
+		thread_block();
 	}
 	pset_test_worker_gone = 1;
 	thread_terminate_self();
