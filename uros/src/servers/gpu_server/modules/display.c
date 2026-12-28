@@ -494,12 +494,13 @@ open_session(struct display_priv *p)
 		return attach_failed(p);
 	}
 
-	/* #970: word when the driver dies, so that a new one is drawn on. */
+	/* #970: word when the driver dies, so that a new one is drawn on;
+	 * at once, if it is dead by now (#1199). */
 	if (MACH_PORT_VALID(gpu_notify_port)) {
 		kr = mach_port_request_notification(mach_task_self(),
 						    p->session,
-						    MACH_NOTIFY_DEAD_NAME, 0,
-						    gpu_notify_port,
+						    MACH_NOTIFY_DEAD_NAME,
+						    TRUE, gpu_notify_port,
 						    MACH_MSG_TYPE_MAKE_SEND_ONCE,
 						    &prev);
 		if (kr == KERN_SUCCESS && MACH_PORT_VALID(prev))

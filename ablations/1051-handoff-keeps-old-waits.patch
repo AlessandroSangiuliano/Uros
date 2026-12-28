@@ -6,10 +6,9 @@ Run: --entry 14 900 -smp 4
 Expect: musl_test: \[40\] WRONG -- a waiting thread gone with an exec, and the new image's wait answered
 
 diff --git a/uros/src/servers/proc_server/proc_main.c b/uros/src/servers/proc_server/proc_main.c
-index b04618680..e12d24fc1 100644
 --- a/uros/src/servers/proc_server/proc_main.c
 +++ b/uros/src/servers/proc_server/proc_main.c
-@@ -689,18 +689,6 @@ proc_S_exec_handoff(
+@@ -716,18 +716,6 @@ proc_S_exec_handoff(
      if (old_sigport != MACH_PORT_NULL)
          (void)mach_port_deallocate(mach_task_self(), old_sigport);
  
@@ -26,5 +25,5 @@ index b04618680..e12d24fc1 100644
 -    wait_drop_parent(old_pid);
 -
      /* Watch the new task for death so waitpid still reaps old_pid. */
-     kr = mach_port_request_notification(mach_task_self(), new_task,
-                                         MACH_NOTIFY_DEAD_NAME, 0,
+     watch_task(old_pid, new_task);
+ 

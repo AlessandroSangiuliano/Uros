@@ -75,6 +75,8 @@
 #include <mach/mach_port.h>	/* #662: mach_port_names(), to count the space */
 #include <mach/notify.h>	/* #843: arm thirty-five's no-senders */
 #include <mach/rpc.h>		/* #869: struct rpc_subsystem */
+#include <mach/memory_object.h>	/* #1199: a pager's attributes */
+#include <mach/mig_errors.h>	/* #1199: MIG_TYPE_ERROR */
 
 #include <stdio.h>
 #include <pthread.h>
@@ -11485,6 +11487,566 @@ arm_sixty_eight_the_address_of_its_own_fault(void)
 }
 
 /*
+ * ── Arm sixty-nine: a notice asked for and refused (#1199) ──
+ *
+ * mach_port_request_notification() takes a send-once right for the notice, and
+ * when the request is refused the right goes as any send-once right does that is
+ * not used: its port is told so, by MACH_NOTIFY_SEND_ONCE.  The trap gave it
+ * back as a send right.  A port with a sender was left without one, and with a
+ * send-once right nobody had; a port with none stopped a development kernel.  So
+ * each request is made with a sender on the notice's port first, which the old
+ * trap answers with wrong counts, and with none after.
+ *
+ * Nor was it looked at which right was given for the notice.  The trap took any,
+ * and so did the message, whose stub looks at the type of a right that its
+ * server is not told of, and did not at one that its client had to name.  So a
+ * send right and a receive right are given too, and are left where they were.
+ */
+struct a69_way {
+	const char		*what;
+	mach_port_t		name;
+	mach_msg_id_t		id;
+	mach_port_mscount_t	sync;
+	kern_return_t		answer;
+};
+
+static int
+a69_status(mach_port_t port, mach_port_status_t *st)
+{
+	mach_msg_type_number_t	n = MACH_PORT_RECEIVE_STATUS_COUNT;
+
+	return mach_port_get_attributes(mach_task_self(), port,
+					MACH_PORT_RECEIVE_STATUS,
+					(mach_port_info_t) st, &n)
+	       == KERN_SUCCESS;
+}
+
+/* The request by its message, which libmach sends only where the trap cannot. */
+#define	A69_REQUEST_ID	3214	/* mach_port_request_notification()'s */
+
+static kern_return_t
+a69_by_message(mach_port_t name, mach_msg_id_t id, mach_port_mscount_t sync,
+	       mach_port_t notify, mach_msg_type_name_t type)
+{
+	static mach_port_t	reply;
+	union {
+		struct {
+			mach_msg_header_t		h;
+			mach_msg_body_t			b;
+			mach_msg_port_descriptor_t	notify;
+			NDR_record_t			ndr;
+			mach_port_t			name;
+			mach_msg_id_t			id;
+			mach_port_mscount_t		sync;
+		}	in;
+		struct {
+			mach_msg_header_t		h;
+			NDR_record_t			ndr;
+			kern_return_t			ret;
+		}	refused;
+		unsigned char			bytes[256];
+	}	m;
+	mach_msg_return_t	mr;
+
+	if (reply == MACH_PORT_NULL)
+		reply = mach_reply_port();
+	memset((void *) &m, 0, sizeof m);
+	m.in.h.msgh_bits = MACH_MSGH_BITS_COMPLEX |
+			   MACH_MSGH_BITS(MACH_MSG_TYPE_COPY_SEND,
+					  MACH_MSG_TYPE_MAKE_SEND_ONCE);
+	m.in.h.msgh_remote_port = mach_task_self();
+	m.in.h.msgh_local_port = reply;
+	m.in.h.msgh_id = A69_REQUEST_ID;
+	m.in.b.msgh_descriptor_count = 1;
+	m.in.notify.name = notify;
+	m.in.notify.disposition = type;
+	m.in.notify.type = MACH_MSG_PORT_DESCRIPTOR;
+	m.in.ndr = NDR_record;
+	m.in.name = name;
+	m.in.id = id;
+	m.in.sync = sync;
+	/* As far as its last field, as MIG counts it: not the padding after. */
+	mr = mach_msg(&m.in.h, MACH_SEND_MSG | MACH_RCV_MSG,
+		      (char *) (&m.in.sync + 1) - (char *) &m, sizeof m, reply,
+		      MACH_MSG_TIMEOUT_NONE, MACH_PORT_NULL);
+	if (mr != MACH_MSG_SUCCESS)
+		return mr;
+	/* One that is taken answers with the right there was, and no code. */
+	return m.in.h.msgh_bits & MACH_MSGH_BITS_COMPLEX ? KERN_SUCCESS :
+							   m.refused.ret;
+}
+
+/* A port to be told on, with a sender or with none. */
+static mach_port_t
+a69_port(int arm, int held)
+{
+	mach_port_t	port = MACH_PORT_NULL;
+
+	if (held)
+		return arm_own_port(arm);
+	if (mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE,
+			       &port) != KERN_SUCCESS)
+		return MACH_PORT_NULL;
+	return port;
+}
+
+/* One request, refused as `w' says, and its port as it was, told once. */
+static int
+a69_refused(const struct a69_way *w, int by_message, int held)
+{
+	union {
+		mach_msg_header_t	h;
+		unsigned char		bytes[256];
+	}	m;
+	mach_port_status_t	at, after;
+	mach_port_t		notify, prev = MACH_PORT_NULL;
+	mach_msg_return_t	mr;
+	kern_return_t		kr;
+	int			read;
+
+	notify = a69_port(69, held);
+	if (notify == MACH_PORT_NULL) {
+		printf("act_test: [69] no port to be told on — WRONG\n");
+		return 0;
+	}
+	memset((void *) &m, 0, sizeof m);
+	memset((void *) &at, 0, sizeof at);
+	memset((void *) &after, 0, sizeof after);
+	kr = by_message ?
+		a69_by_message(w->name, w->id, w->sync, notify,
+			       MACH_MSG_TYPE_MAKE_SEND_ONCE) :
+		syscall_mach_port_request_notification(mach_task_self(),
+				w->name, w->id, w->sync, notify,
+				MACH_MSG_TYPE_MAKE_SEND_ONCE, &prev);
+	read = a69_status(notify, &at);
+	mr = mach_msg(&m.h, MACH_RCV_MSG | MACH_RCV_TIMEOUT, 0, sizeof m,
+		      notify, 0, MACH_PORT_NULL);
+	read = a69_status(notify, &after) && read;
+	if (!read || kr != w->answer || at.mps_msgcount != 1 ||
+	    mr != MACH_MSG_SUCCESS || m.h.msgh_id != MACH_NOTIFY_SEND_ONCE ||
+	    after.mps_sorights != 0 || !after.mps_srights != !held) {
+		/* Its rights stay as they are: a count is wrong by now. */
+		printf("act_test: [69] %s, by %s, answered 0x%x: %u told, 0x%x "
+		       "with id %d, then %u send-once rights and %s where %s "
+		       "— WRONG (#1199)\n", w->what,
+		       by_message ? "message" : "trap", kr, at.mps_msgcount,
+		       mr, m.h.msgh_id, after.mps_sorights,
+		       after.mps_srights ? "a sender" : "none",
+		       held ? "one is held" : "nobody is");
+		return 0;
+	}
+	(void) mach_port_destroy(mach_task_self(), notify);
+	return 1;
+}
+
+/* One right that is no send-once right, not taken and left where it was. */
+static int
+a69_no_notice(const char *what, mach_msg_type_name_t type, int by_message,
+	      mach_port_t name)
+{
+	mach_port_status_t	st;
+	mach_port_type_t	has = 0;
+	mach_port_t		notify, prev = MACH_PORT_NULL;
+	kern_return_t		kr, answer;
+
+	notify = arm_own_port(69);
+	if (notify == MACH_PORT_NULL)
+		return 0;
+	answer = by_message ? MIG_TYPE_ERROR : KERN_INVALID_VALUE;
+	kr = by_message ?
+		a69_by_message(name, MACH_NOTIFY_DEAD_NAME, 0, notify, type) :
+		syscall_mach_port_request_notification(mach_task_self(), name,
+				MACH_NOTIFY_DEAD_NAME, 0, notify, type, &prev);
+	memset((void *) &st, 0, sizeof st);
+	if (kr != answer ||
+	    mach_port_type(mach_task_self(), notify, &has) != KERN_SUCCESS ||
+	    (has & MACH_PORT_TYPE_SEND_RECEIVE) != MACH_PORT_TYPE_SEND_RECEIVE ||
+	    !a69_status(notify, &st) || !st.mps_srights ||
+	    st.mps_sorights != 0 || st.mps_msgcount != 0) {
+		printf("act_test: [69] %s for a notice, by %s, answered 0x%x: "
+		       "the port is left as 0x%x, %u send-once rights, %u "
+		       "messages — WRONG (#1199)\n", what,
+		       by_message ? "message" : "trap", kr, has,
+		       st.mps_sorights, st.mps_msgcount);
+		return 0;
+	}
+	(void) mach_port_destroy(mach_task_self(), notify);
+	return 1;
+}
+
+static int
+arm_sixty_nine_a_notice_refused(void)
+{
+	mach_port_t	me = mach_task_self(), own, dead, gone;
+	unsigned	asked = 0, i;
+	int		held, by_message;
+
+	own = arm_own_port(69);
+	dead = arm_own_port(69);
+	gone = arm_own_port(69);
+	if (own == MACH_PORT_NULL || dead == MACH_PORT_NULL ||
+	    gone == MACH_PORT_NULL ||
+	    mach_port_mod_refs(me, dead, MACH_PORT_RIGHT_RECEIVE, -1)
+	    != KERN_SUCCESS || mach_port_destroy(me, gone) != KERN_SUCCESS) {
+		printf("act_test: [69] no names to ask about — WRONG\n");
+		return 0;
+	}
+	{
+		const struct a69_way	ways[] = {
+			{ "a port dead by then, with no sync", dead,
+			  MACH_NOTIFY_DEAD_NAME, 0, KERN_INVALID_ARGUMENT },
+			{ "a name that is not there", gone,
+			  MACH_NOTIFY_DEAD_NAME, 1, KERN_INVALID_NAME },
+			{ "an id that is no notice's", own,
+			  1, 0, KERN_INVALID_VALUE },
+			{ "a port's destruction, with a sync", own,
+			  MACH_NOTIFY_PORT_DESTROYED, 1, KERN_INVALID_VALUE },
+			{ "no senders, of a send right", me,
+			  MACH_NOTIFY_NO_SENDERS, 0, KERN_INVALID_RIGHT },
+		};
+
+		for (held = 1; held >= 0; held--)
+			for (by_message = 0; by_message < 2; by_message++)
+				for (i = 0; i < sizeof ways / sizeof ways[0];
+				     i++, asked++)
+					if (!a69_refused(&ways[i], by_message,
+							 held))
+						return 0;
+	}
+	if (!a69_no_notice("a send right", MACH_MSG_TYPE_COPY_SEND, 0, own) ||
+	    !a69_no_notice("a send right made there", MACH_MSG_TYPE_MAKE_SEND,
+			   0, own) ||
+	    !a69_no_notice("a receive right", MACH_MSG_TYPE_MOVE_RECEIVE, 0,
+			   own) ||
+	    !a69_no_notice("a send right", MACH_MSG_TYPE_COPY_SEND, 1, own))
+		return 0;
+	(void) mach_port_deallocate(me, dead);
+	(void) mach_port_destroy(me, own);
+	printf("act_test: [69] %u requests for a notice refused, by the trap "
+	       "and by the message, on a port with a sender and with none: "
+	       "each told the port once and left its rights alone, and no "
+	       "other right was taken for a notice (#1199)\n", asked);
+	return 1;
+}
+
+/*
+ * ── Arm seventy: a pager's call that fails, and its reply (#1199) ──
+ *
+ * memory_object_data_supply() and memory_object_change_attributes() take a port
+ * to say on that they are done, and whoever calls them gives the right to it
+ * back when they fail.  A supply refused for its arguments gave it back never,
+ * by the trap.  Attributes refused were said to be changed, and a supply that
+ * failed halfway said so, each with an error after: the right used by the reply
+ * was given back again.  Here a pager of this program's own makes each call fail
+ * the ways it can, by the trap and by the message, and reads its port after.
+ *
+ * The supply with no last page comes to its end past the first list of pages,
+ * when the rest of them are looked for, and by the message it gives its memory
+ * away: the kernel read the copy that was not made.
+ */
+/*
+ * Where a supply's memory is: 🔴 a place of its own, far above what the kernel
+ * gives to who asks for memory anywhere, for somebody always asks.  A thread
+ * that has ended and that nobody has joined asks for the task's threads every
+ * two seconds, and their names come in a page of this program's
+ * (_pthread_only_thread_left()); the thread that maps the object goes on when
+ * the object's attributes have come.  The hole of a supply with no last page
+ * was among theirs, and the names were that page: the supply succeeded, and
+ * took them from under the thread that read them, and the program died.  And
+ * where a supply's memory had been, they were taken for memory that it had
+ * kept.  Five boots of the 7904 of a merge test ended so.
+ */
+#define	A70_MEMORY	((vm_offset_t) 0x0000600000000000ULL)
+#define	A70_MANY	24	/* pages: a list of a copy's has 20 */
+#define	A70_SIZE	(4 * (A70_MANY + 1))	/* the object's, in pages */
+#define	A70_INIT	2200	/* memory_object_init()'s, in memory_object.defs */
+#define	A70_TERMINATED	2201
+#define	A70_SUPPLIED	2207
+#define	A70_CHANGED	2213
+
+union a70_message {
+	mach_msg_header_t	h;
+	struct {	/* the supply's; the others are shorter */
+		mach_msg_header_t		h;
+		mach_msg_body_t			b;
+		mach_msg_port_descriptor_t	control;
+		NDR_record_t			ndr;
+		vm_offset_t			offset;
+		vm_size_t			length;
+		kern_return_t			result;
+		vm_offset_t			error_offset;
+	}	in;
+	unsigned char		bytes[512];
+};
+
+enum a70_step {
+	A70_BAD_ATTRIBUTES, A70_ATTRIBUTES, A70_BAD_LOCK, A70_PAGE,
+	A70_PAGE_AGAIN, A70_NO_LAST_PAGE, A70_STEPS
+};
+
+static const struct {
+	const char	*what;
+	kern_return_t	answer;		/* the trap's; the message has none */
+	mach_msg_id_t	reply;		/* 0, if there is to be none */
+	kern_return_t	result;		/* what a supply's reply says */
+}	a70_steps[A70_STEPS] = {
+	[A70_BAD_ATTRIBUTES] =	{ "attributes nobody has",
+				  KERN_INVALID_ARGUMENT, 0, 0 },
+	[A70_ATTRIBUTES] =	{ "attributes",
+				  KERN_SUCCESS, A70_CHANGED, 0 },
+	[A70_BAD_LOCK] =	{ "a page with a lock that is none",
+				  KERN_INVALID_ARGUMENT, 0, 0 },
+	[A70_PAGE] =		{ "a page",
+				  KERN_SUCCESS, A70_SUPPLIED, KERN_SUCCESS },
+	[A70_PAGE_AGAIN] =	{ "the same page again",
+				  KERN_SUCCESS, A70_SUPPLIED,
+				  KERN_MEMORY_PRESENT },
+	[A70_NO_LAST_PAGE] =	{ "pages, the last not there",
+				  KERN_SUCCESS, A70_SUPPLIED,
+				  KERN_INVALID_ADDRESS },
+};
+
+static kern_return_t
+a70_attributes(mach_port_t control, int strategy, int cached, int by_message,
+	       mach_port_t reply)
+{
+	memory_object_attr_info_data_t	to;
+
+	memset((void *) &to, 0, sizeof to);
+	to.copy_strategy = strategy;
+	to.cluster_size = vm_page_size;
+	to.may_cache_object = cached;
+	return by_message ?
+		memory_object_change_attributes(control,
+				MEMORY_OBJECT_ATTRIBUTE_INFO,
+				(memory_object_info_t) &to,
+				MEMORY_OBJECT_ATTR_INFO_COUNT, reply) :
+		syscall_memory_object_change_attributes(control,
+				MEMORY_OBJECT_ATTRIBUTE_INFO,
+				(memory_object_info_t) &to,
+				MEMORY_OBJECT_ATTR_INFO_COUNT, reply);
+}
+
+/* The call of `step', `turn' the pages of its own; 0 if it could not be made. */
+static int
+a70_call(enum a70_step step, unsigned turn, int by_message,
+	 mach_port_t control, mach_port_t reply, kern_return_t *krp)
+{
+	vm_size_t	page = vm_page_size;
+	vm_offset_t	data = A70_MEMORY, at = turn * page;
+	unsigned	pages = 1;
+	vm_prot_t	lock = VM_PROT_NONE;
+
+	if (step == A70_BAD_ATTRIBUTES || step == A70_ATTRIBUTES) {
+		*krp = a70_attributes(control, step == A70_ATTRIBUTES ?
+				      MEMORY_OBJECT_COPY_DELAY : 99, FALSE,
+				      by_message, reply);
+		return 1;
+	}
+	if (step == A70_BAD_LOCK)
+		lock = VM_PROT_ALL + 1;
+	if (step == A70_NO_LAST_PAGE) {
+		pages = A70_MANY;
+		at = (4 + turn * A70_MANY) * page;
+	}
+	if (vm_allocate(mach_task_self(), &data, pages * page, FALSE)
+	    != KERN_SUCCESS)
+		return 0;
+	memset((void *) data, 70, pages * page);
+	if (pages > 1 && vm_deallocate(mach_task_self(),
+				       data + (pages - 1) * page, page)
+	    != KERN_SUCCESS)
+		return 0;
+	*krp = by_message ?
+		memory_object_data_supply(control, at, data, pages * page,
+					  TRUE, lock, FALSE, reply) :
+		syscall_memory_object_data_supply(control, at, data,
+						  pages * page, TRUE, lock,
+						  FALSE, reply);
+	if (*krp != KERN_SUCCESS) {
+		(void) vm_deallocate(mach_task_self(), data, pages * page);
+		return 1;
+	}
+	/* Taken, its memory is not here any more: all of it can be had again. */
+	if (vm_allocate(mach_task_self(), &data, pages * page, FALSE)
+	    != KERN_SUCCESS)
+		return 0;
+	(void) vm_deallocate(mach_task_self(), data, pages * page);
+	return 1;
+}
+
+/* One step, its reply if it has one, and the port's rights as they were. */
+static int
+a70_step(enum a70_step step, unsigned turn, int by_message, int held,
+	 mach_port_t control)
+{
+	union a70_message	m;
+	mach_port_status_t	st;
+	mach_port_t		reply;
+	mach_msg_return_t	mr;
+	kern_return_t		kr = KERN_FAILURE, answer;
+	unsigned		replies = 0;
+	mach_msg_id_t		id = 0;
+	kern_return_t		result = 0;
+	int			read;
+
+	reply = a69_port(70, held);
+	if (reply == MACH_PORT_NULL)
+		return 0;
+	if (!a70_call(step, turn, by_message, control, reply, &kr)) {
+		printf("act_test: [70] %s, by %s: its memory could not be made, "
+		       "or was kept (0x%x) — WRONG (#1199)\n",
+		       a70_steps[step].what, by_message ? "message" : "trap",
+		       kr);
+		return 0;
+	}
+	for (;;) {
+		memset((void *) &m, 0, sizeof m);
+		mr = mach_msg(&m.h, MACH_RCV_MSG | MACH_RCV_TIMEOUT, 0,
+			      sizeof m, reply, 0, MACH_PORT_NULL);
+		if (mr != MACH_MSG_SUCCESS)
+			break;
+		replies++;
+		id = m.h.msgh_id;
+		if (id == A70_SUPPLIED)
+			result = m.in.result;
+		mach_msg_destroy(&m.h);
+	}
+	/* A message to the kernel is answered for by the reply alone. */
+	answer = by_message ? KERN_SUCCESS : a70_steps[step].answer;
+	memset((void *) &st, 0, sizeof st);
+	read = a69_status(reply, &st);
+	if (!read || kr != answer || replies != (a70_steps[step].reply != 0) ||
+	    id != a70_steps[step].reply || result != a70_steps[step].result ||
+	    st.mps_sorights != 0 || !st.mps_srights != !held) {
+		printf("act_test: [70] %s, by %s, answered 0x%x: %u replies, "
+		       "the last %d with 0x%x, and %s of the port where %s — "
+		       "WRONG (#1199)\n", a70_steps[step].what,
+		       by_message ? "message" : "trap", kr, replies, id,
+		       result, !read ? "no status" :
+		       st.mps_srights ? "a sender" : "none",
+		       held ? "one is held" : "nobody is");
+		return 0;
+	}
+	(void) mach_port_destroy(mach_task_self(), reply);
+	return 1;
+}
+
+/* vm_map() comes back when the pager has said its object's attributes. */
+struct a70_mapping {
+	mach_port_t	pager;
+	vm_offset_t	where;
+	kern_return_t	kr;
+};
+
+static void *
+a70_mapper(void *v)
+{
+	struct a70_mapping	*p = v;
+
+	p->kr = vm_map(mach_task_self(), &p->where, A70_SIZE * vm_page_size, 0,
+		       TRUE, p->pager, 0, FALSE, VM_PROT_READ | VM_PROT_WRITE,
+		       VM_PROT_READ | VM_PROT_WRITE, VM_INHERIT_NONE);
+	return 0;
+}
+
+static int
+a70_mapped(pthread_t mapper, const struct a70_mapping *map)
+{
+	(void) pthread_join(mapper, 0);
+	if (map->kr == KERN_SUCCESS)
+		return 1;
+	printf("act_test: [70] vm_map() of its own object answered 0x%x — "
+	       "WRONG\n", map->kr);
+	return 0;
+}
+
+static int
+arm_seventy_a_pagers_call_fails(void)
+{
+	union a70_message	m;
+	struct a70_mapping	map;
+	pthread_t		mapper;
+	mach_port_t		pager, control, reply;
+	mach_msg_return_t	mr;
+	mach_msg_id_t		first = 0;
+	kern_return_t		kr;
+	unsigned		turn = 0, calls = 0;
+	int			held, by_message, step;
+
+	pager = arm_own_port(70);
+	reply = arm_own_port(70);
+	if (pager == MACH_PORT_NULL || reply == MACH_PORT_NULL)
+		return 0;
+	map.pager = pager;
+	map.where = 0;
+	map.kr = KERN_FAILURE;
+	if (pthread_create(&mapper, 0, a70_mapper, &map) != 0) {
+		printf("act_test: [70] no thread to map the object — WRONG\n");
+		return 0;
+	}
+	memset((void *) &m, 0, sizeof m);
+	mr = mach_msg(&m.h, MACH_RCV_MSG | MACH_RCV_TIMEOUT, 0, sizeof m, pager,
+		      ARM_WAITING_MS, MACH_PORT_NULL);
+	if (mr != MACH_MSG_SUCCESS || m.h.msgh_id != A70_INIT ||
+	    !MACH_PORT_VALID(m.in.control.name)) {
+		printf("act_test: [70] an object of this program's own: its "
+		       "pager was told 0x%x with id %d — WRONG\n", mr,
+		       m.h.msgh_id);
+		return 0;
+	}
+	control = m.in.control.name;
+
+	for (held = 1; held >= 0; held--)
+		for (by_message = 0; by_message < 2; by_message++, turn++)
+			for (step = 0; step < A70_STEPS; step++, calls++)
+				if (!a70_step((enum a70_step) step, turn,
+					      by_message, held, control))
+					return 0;
+	if (!a70_mapped(mapper, &map))
+		return 0;
+
+	/*
+	 * And the object goes as its attributes are changed: it is mapped
+	 * nowhere, kept only because it may be, and then may not.  Its end is
+	 * said to the pager, and the reply, after it, names no object.
+	 */
+	kr = a70_attributes(control, MEMORY_OBJECT_COPY_DELAY, TRUE, 0,
+			    MACH_PORT_NULL);
+	(void) vm_deallocate(mach_task_self(), map.where,
+			     A70_SIZE * vm_page_size);
+	if (kr == KERN_SUCCESS)
+		kr = a70_attributes(control, MEMORY_OBJECT_COPY_DELAY, FALSE,
+				    0, reply);
+	memset((void *) &m, 0, sizeof m);
+	mr = mach_msg(&m.h, MACH_RCV_MSG | MACH_RCV_TIMEOUT, 0, sizeof m, pager,
+		      0, MACH_PORT_NULL);
+	first = m.h.msgh_id;
+	mach_msg_destroy(&m.h);
+	memset((void *) &m, 0, sizeof m);
+	if (mr == MACH_MSG_SUCCESS)
+		mr = mach_msg(&m.h, MACH_RCV_MSG | MACH_RCV_TIMEOUT, 0,
+			      sizeof m, reply, 0, MACH_PORT_NULL);
+	if (kr != KERN_SUCCESS || mr != MACH_MSG_SUCCESS ||
+	    first != A70_TERMINATED || m.h.msgh_id != A70_CHANGED ||
+	    m.in.control.name != MACH_PORT_NULL) {
+		printf("act_test: [70] an object let go as it may not be kept: "
+		       "0x%x, 0x%x, its pager told %d and the reply %d with "
+		       "control 0x%x — WRONG (#1199)\n", kr, mr, first,
+		       m.h.msgh_id, m.in.control.name);
+		return 0;
+	}
+	(void) mach_port_deallocate(mach_task_self(), control);
+	(void) mach_port_destroy(mach_task_self(), pager);
+	(void) mach_port_destroy(mach_task_self(), reply);
+	printf("act_test: [70] %u calls of a pager's, by the trap and by the "
+	       "message, half of them to fail: each with the reply it should "
+	       "have and its port's rights as they were, and a last one whose "
+	       "object went with it (#1199)\n", calls);
+	return 1;
+}
+
+/*
  * Arm fifty (#851): the holes in two structures any task can ask for about
  * itself.  They are filled field by field, and the holes used to bring back what
  * was on the kernel's stack.  The buffer starts as anything but zero, so a zero
@@ -13152,6 +13714,10 @@ main(int argc, char **argv)
 	passed += timed(67, arm_sixty_seven_registers_given_in_a_call);
 	arms++;		/* arm sixty-eight, #1198 */
 	passed += timed(68, arm_sixty_eight_the_address_of_its_own_fault);
+	arms++;		/* arm sixty-nine, #1199 */
+	passed += timed(69, arm_sixty_nine_a_notice_refused);
+	arms++;		/* arm seventy, #1199 */
+	passed += timed(70, arm_seventy_a_pagers_call_fails);
 
 	/*
 	 * Before arm six, and after everything above has printed: on a healthy

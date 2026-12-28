@@ -103,6 +103,11 @@ hal_register_driver(mach_port_t hal_port,
 
 	(void)hal_port;
 
+	/* #1199: a port that died while the call waited here has no name left,
+	 * and nobody behind it to be told of a device. */
+	if (!MACH_PORT_VALID(driver_port))
+		return KERN_INVALID_ARGUMENT;
+
 	slot = hal_driver_reg_add(class_mask, class_match, driver_port);
 	if (slot < 0)
 		return KERN_RESOURCE_SHORTAGE;
@@ -111,14 +116,16 @@ hal_register_driver(mach_port_t hal_port,
 	 * Ask the kernel to tell us when driver_port becomes a dead
 	 * name (driver task exits or drops its receive right); the
 	 * handler in hal_driver_reg_handle_dead_name will release the
-	 * subscription slot so we stop sending notifications to it.
+	 * subscription slot so we stop sending notifications to it.  With
+	 * sync TRUE it is told at once of a port dead by now (#1199), whose
+	 * request was refused and whose slot stayed for good.
 	 */
 	{
 		mach_port_t prev = MACH_PORT_NULL;
 		kern_return_t kr;
 
 		kr = mach_port_request_notification(mach_task_self(),
-			driver_port, MACH_NOTIFY_DEAD_NAME, 0,
+			driver_port, MACH_NOTIFY_DEAD_NAME, TRUE,
 			hal_service_port, MACH_MSG_TYPE_MAKE_SEND_ONCE,
 			&prev);
 		if (kr != KERN_SUCCESS)

@@ -278,7 +278,16 @@ routine mach_port_move_member(
  *	Requests a notification from the kernel.  The request
  *	must supply the send-once right which is used for
  *	the notification.  If a send-once right was previously
- *	registered, it is returned.  The msg_id must be one of
+ *	registered, it is returned.
+ *
+ *	When the request is refused, the right it supplied is
+ *	destroyed as any send-once right is, and its port gets
+ *	MACH_NOTIFY_SEND_ONCE, by the trap as by the message.  A
+ *	right that is not a send-once right is refused by both:
+ *	the trap does not take it, and the message's is destroyed
+ *	(#1199).
+ *
+ *	The msg_id must be one of
  *		MACH_NOTIFY_PORT_DESTROYED (receive rights)
  *		MACH_NOTIFY_DEAD_NAME (send/receive/send-once rights)
  *		MACH_NOTIFY_NO_SENDERS (receive rights)

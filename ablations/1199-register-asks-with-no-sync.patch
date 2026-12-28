@@ -1,0 +1,19 @@
+Kind: ablation
+Issue: #1199
+Over: 1199-widen-register-waits.patch
+Takes out: the sync of proc_server's request for a task's death -- for a task that has died by then the kernel refuses it, and the pid stays in the table as alive for good
+Run: --entry 14 600 -smp 4
+Expect: cap_test: \[66\] WRONG — a child that ended as proc_server registered it
+
+diff --git a/uros/src/servers/proc_server/proc_main.c b/uros/src/servers/proc_server/proc_main.c
+--- a/uros/src/servers/proc_server/proc_main.c
++++ b/uros/src/servers/proc_server/proc_main.c
+@@ -523,7 +523,7 @@ watch_task(proc_pid_t pid, mach_port_t task)
+         return;
+     }
+     kr = mach_port_request_notification(mach_task_self(), task,
+-                                        MACH_NOTIFY_DEAD_NAME, TRUE,
++                                        MACH_NOTIFY_DEAD_NAME, FALSE,
+                                         notify_port,
+                                         MACH_MSG_TYPE_MAKE_SEND_ONCE,
+                                         &prev);

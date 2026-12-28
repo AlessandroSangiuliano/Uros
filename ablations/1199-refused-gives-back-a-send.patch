@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #1199
+Takes out: the trap's destroying the send-once right of a refused request for a notice -- it is given back as a send right, so the port has one send right less than it should and one send-once right more, and is not told; a port with no sender stops a development kernel
+Run: --entry 14 600 -smp 4
+Expect: act_test: \[69\] .*, by trap, answered 0x[0-9a-f]+: .* WRONG \(#1199\)
+Expect: Assertion .*ip_srights > 0
+
+diff --git a/uros/src/mach_kernel/kern/ipc_mig.c b/uros/src/mach_kernel/kern/ipc_mig.c
+--- a/uros/src/mach_kernel/kern/ipc_mig.c
++++ b/uros/src/mach_kernel/kern/ipc_mig.c
+@@ -3334,8 +3334,7 @@ syscall_mach_port_request_notification(
+ 		 * when the request is refused, and its port is told.  It was
+ 		 * given back as a send right, which it never was.
+ 		 */
+-		ipc_object_destroy((ipc_object_t) notify_port,
+-				   MACH_MSG_TYPE_PORT_SEND_ONCE);
++		ipc_port_release_send(notify_port);
+ 	}
+ 
+ 	is_release(space);

@@ -1,0 +1,18 @@
+Kind: ablation
+Issue: #1199
+Takes out: migcom's check of a port right whose server is not told which it is -- a server's stub takes any right for the one its interface names, mach_port_request_notification()'s a send right for the notice
+Run: --entry 14 600 -smp 4
+Expect: act_test: \[69\] a send right for a notice, by message, answered 0x0: .* WRONG \(#1199\)
+
+diff --git a/uros/src/lib/migcom/server.c b/uros/src/lib/migcom/server.c
+--- a/uros/src/lib/migcom/server.c
++++ b/uros/src/lib/migcom/server.c
+@@ -1802,7 +1802,7 @@ WriteTCheckKPD_port(FILE *file, register argument_t *arg)
+ 
+     fprintf(file, "\t%sif (%stype != MACH_MSG_PORT_DESCRIPTOR",
+ 	tab, string);
+-    if (!ServerIsToldTheRight(arg) && !it->itVarArray)
++    if (arg->argPoly == argNULL && !it->itVarArray)
+ 	/* we can't check disposition when poly or VarArray,
+ 	   (because some of the entries could be empty) */
+ 	fprintf(file, " ||\n\t%s    %sdisposition != %s",

@@ -1,0 +1,19 @@
+Kind: ablation
+Issue: #1199
+Takes out: the trap's taking a send-once right only for a notice -- any port right goes, and is used up as a send-once right when the notice is sent
+Run: --entry 14 600 -smp 4
+Expect: act_test: \[69\] a send right for a notice, by trap, answered 0x0: .* WRONG \(#1199\)
+
+diff --git a/uros/src/mach_kernel/kern/ipc_mig.c b/uros/src/mach_kernel/kern/ipc_mig.c
+--- a/uros/src/mach_kernel/kern/ipc_mig.c
++++ b/uros/src/mach_kernel/kern/ipc_mig.c
+@@ -3293,8 +3293,7 @@ syscall_mach_port_request_notification(
+ 	 * (mach_port_send_once_t in mach_port.defs): what is kept for the
+ 	 * notice is used up as one, whatever it was taken as.
+ 	 */
+-	if (notify_type != MACH_MSG_TYPE_MOVE_SEND_ONCE &&
+-	    notify_type != MACH_MSG_TYPE_MAKE_SEND_ONCE) {
++	if (!MACH_MSG_TYPE_PORT_ANY(notify_type)) {
+ 		is_release(space);
+ 		return KERN_INVALID_VALUE;
+ 	}

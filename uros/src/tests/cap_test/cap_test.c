@@ -4079,6 +4079,222 @@ proc_server_holds_only_a_reduced_port(mach_port_t host_priv)
 }
 
 /*
+ * Test [66]: a child that has ended by the time proc_server asks the kernel
+ * about it (#1199).
+ *
+ * proc_server learns of an end from a dead-name notification it asks for as it
+ * registers the process.  With no sync that request was refused for a port
+ * dead by then, and the pid stayed in the table as alive for good, with nobody
+ * to end it and its parent waiting.  A child can go at two moments: before the
+ * server has the message, which brings it no name then but MACH_PORT_DEAD, and
+ * after, when the name it was given dies in its hands.  For the second a thread
+ * registers the child and this one ends it once proc_server holds the right:
+ * under 1199-widen-register-waits it is in the call until the name is dead, and
+ * without it the word comes as any child's does.
+ *
+ * Both are killed children to whoever waits, 128 and SIGKILL, and each has a
+ * pid of its own: the two that came as MACH_PORT_DEAD were one.
+ *
+ * And the names: proc_server had one reference to a process's port of its own,
+ * and the notice brought another, and it gave back one.  It is asked how many
+ * dead names it has before and after CT66_CHILDREN processes.
+ */
+#define CT66_CHILDREN   24
+#define CT66_STEP_MS    20
+#define CT66_LIMIT_MS   10000
+
+struct ct66_call {
+    mach_port_t   proc, port;
+    char          *name;
+    proc_pid_t    pid;
+    int           rc;
+    kern_return_t kr;
+};
+
+static void *
+ct66_register(void *v)
+{
+    struct ct66_call *c = v;
+
+    c->kr = proc_register(c->proc, PROC_PID_NONE, c->port, c->name, &c->pid,
+                          &c->rc);
+    return NULL;
+}
+
+/* A child that never runs, and its reduced port, as proc_server is given. */
+static int
+ct66_child(mach_port_t *child, mach_port_t *port)
+{
+    kern_return_t kr;
+
+    *child = *port = MACH_PORT_NULL;
+    kr = task_create(mach_task_self(), NULL, 0, FALSE, child);
+    if (kr == KERN_SUCCESS)
+        kr = urmach_task_rights_port(*child, URMACH_TASK_RIGHTS_PROCESS, port);
+    if (kr != KERN_SUCCESS)
+        printf("cap_test: [66] WRONG — a child to register: 0x%x (#1199)\n",
+               (unsigned)kr);
+    return kr == KERN_SUCCESS;
+}
+
+/* The child ended, and its port here a dead name: 0 if it did not become one. */
+static int
+ct66_end(mach_port_t child, mach_port_t port)
+{
+    mach_port_type_t type = 0;
+    struct ct_window w;
+
+    (void)task_terminate(child);
+    (void)mach_port_deallocate(mach_task_self(), child);
+    ct_window_start(&w, CT66_STEP_MS);
+    while (mach_port_type(mach_task_self(), port, &type) == KERN_SUCCESS &&
+           !(type & MACH_PORT_TYPE_DEAD_NAME)) {
+        if (ct_window_spent(&w, CT66_LIMIT_MS))
+            return 0;
+        ct_window_wait(&w);
+    }
+    return 1;
+}
+
+/* proc_server's word that `pid' has ended, waited for 10 s: its code, or -1. */
+static int
+ct66_told(mach_port_t proc, proc_pid_t pid)
+{
+    mach_port_t     me = mach_task_self(), port = MACH_PORT_NULL;
+    proc_exit_msg_t m;
+    int             rc = -1, code = -1;
+
+    if (mach_port_allocate(me, MACH_PORT_RIGHT_RECEIVE, &port) != KERN_SUCCESS)
+        return -1;
+    memset(&m, 0, sizeof(m));
+    if (proc_subscribe_exit(proc, pid, port, &rc) == KERN_SUCCESS &&
+        rc == PROC_OK &&
+        mach_msg(&m.head, MACH_RCV_MSG | MACH_RCV_TIMEOUT, 0, sizeof(m), port,
+                 CT66_LIMIT_MS, MACH_PORT_NULL) == MACH_MSG_SUCCESS &&
+        m.head.msgh_id == PROC_EXIT_MSGID && m.pid == pid)
+        code = m.exit_code;
+    (void)mach_port_destroy(me, port);
+    return code;
+}
+
+static int
+proc_server_knows_a_child_that_has_ended(mach_port_t host_priv)
+{
+    static char      name[] = "cap_test_66", held_name[] = "cap_test_66_held";
+    mach_port_t      me = mach_task_self();
+    mach_port_t      proc = MACH_PORT_NULL, proc_task = MACH_PORT_NULL;
+    mach_port_t      child, port;
+    struct ct66_call c[3];
+    struct ct_window w;
+    pthread_t        th;
+    int              code[3], before, after = -1, i, ok;
+
+    /* [45] has waited for the name. */
+    if (netname_look_up(name_server_port, "", (char *)"proc_server",
+                        &proc) != KERN_SUCCESS ||
+        the_task_receiving_on(host_priv, proc, &proc_task) != KERN_SUCCESS) {
+        printf("cap_test: [66] no proc_server to ask — NOT ASKED (#1199)\n");
+        return 1;
+    }
+
+    /* Two that had ended before proc_server was told of them. */
+    for (i = 0; i < 2; i++) {
+        memset(&c[i], 0, sizeof(c[i]));
+        if (!ct66_child(&child, &port))
+            return 0;
+        if (!ct66_end(child, port)) {
+            printf("cap_test: [66] WRONG — a child was ended and its port is "
+                   "alive (#1199)\n");
+            return 0;
+        }
+        c[i].proc = proc;
+        c[i].port = port;
+        c[i].name = name;
+        (void)ct66_register(&c[i]);
+        (void)mach_port_deallocate(me, port);
+    }
+    /* And one that ends with its registration in proc_server's hands. */
+    memset(&c[2], 0, sizeof(c[2]));
+    if (!ct66_child(&child, &port))
+        return 0;
+    c[2].proc = proc;
+    c[2].port = port;
+    c[2].name = held_name;
+    if (pthread_create(&th, NULL, ct66_register, &c[2]) != 0) {
+        printf("cap_test: [66] WRONG — no thread to register with (#1199)\n");
+        return 0;
+    }
+    ct_window_start(&w, CT66_STEP_MS);
+    while (rights_to(proc_task, port, MACH_PORT_TYPE_SEND) == 0 &&
+           !ct_window_spent(&w, CT66_LIMIT_MS))
+        ct_window_wait(&w);
+    ok = ct66_end(child, port);
+    (void)pthread_join(th, NULL);
+    (void)mach_port_deallocate(me, port);
+
+    for (i = 0; i < 3; i++) {
+        code[i] = -1;
+        if (c[i].kr == KERN_SUCCESS && c[i].rc == PROC_OK && c[i].pid != 0)
+            code[i] = ct66_told(proc, c[i].pid);
+        if (code[i] != 128 + PROC_SIGKILL) {
+            printf("cap_test: [66] WRONG — a child that ended %s was given "
+                   "pid %u (0x%x, %d), and its end %s (#1199)\n",
+                   i < 2 ? "before proc_server had its registration" :
+                           "as proc_server registered it",
+                   (unsigned)c[i].pid, (unsigned)c[i].kr, c[i].rc,
+                   code[i] < 0 ? "was not said in 10 s" : "was said wrong");
+            ok = 0;
+        }
+    }
+    if (ok && c[0].pid == c[1].pid) {
+        printf("cap_test: [66] WRONG — two children have the one pid %u "
+               "(#1199)\n", (unsigned)c[0].pid);
+        ok = 0;
+    }
+
+    before = dead_names(proc_task);
+    for (i = 0; ok && i < CT66_CHILDREN; i++) {
+        memset(&c[0], 0, sizeof(c[0]));
+        if (!ct66_child(&child, &port))
+            return 0;
+        c[0].proc = proc;
+        c[0].port = port;
+        c[0].name = name;
+        (void)ct66_register(&c[0]);
+        ok = ct66_end(child, port) && c[0].kr == KERN_SUCCESS &&
+             c[0].rc == PROC_OK &&
+             ct66_told(proc, c[0].pid) == 128 + PROC_SIGKILL;
+        (void)mach_port_deallocate(me, port);
+        if (!ok)
+            printf("cap_test: [66] WRONG — child %d of %d: 0x%x, %d, pid %u, "
+                   "or its end not said (#1199)\n", i, CT66_CHILDREN,
+                   (unsigned)c[0].kr, c[0].rc, (unsigned)c[0].pid);
+    }
+    /* Others' processes end meanwhile, and have a name until it is taken. */
+    ct_window_start(&w, CT66_STEP_MS);
+    while (ok) {
+        after = dead_names(proc_task);
+        if (after - before < CT66_CHILDREN / 2)
+            break;
+        if (ct_window_spent(&w, CT66_LIMIT_MS)) {
+            printf("cap_test: [66] WRONG — proc_server had %d dead names, and "
+                   "%d after %d processes more (#1199)\n", before, after,
+                   CT66_CHILDREN);
+            ok = 0;
+        }
+        ct_window_wait(&w);
+    }
+    (void)mach_port_deallocate(me, proc_task);
+    (void)mach_port_deallocate(me, proc);
+    if (ok)
+        printf("cap_test: [66] three children that ended before proc_server "
+               "could ask of them were each told as killed, with a pid each; "
+               "it had %d dead names before %d processes more and %d after "
+               "(#1199)\n", before, CT66_CHILDREN, after);
+    return ok;
+}
+
+/*
  * Test [47]: cap_server keeps a task's identity, and not the task (#938).
  *
  * cap_server kept the full port of every task it made a per-task port for --
@@ -8736,6 +8952,8 @@ main(int argc, char **argv)
         pass = 0;		/* #926 */
     if (!proc_server_holds_only_a_reduced_port(host_port))
         pass = 0;		/* #927 */
+    if (!proc_server_knows_a_child_that_has_ended(host_port))
+        pass = 0;		/* #1199 */
     if (!cap_server_keeps_identities(host_port, device_port))
         pass = 0;		/* #938 */
     if (ct_window_refused)

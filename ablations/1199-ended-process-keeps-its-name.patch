@@ -1,0 +1,19 @@
+Kind: ablation
+Issue: #1199
+Takes out: the end of a process giving back proc_server's own reference to its port -- only the notice's goes, and a dead name stays for each process that ran
+Run: --entry 14 600 -smp 4
+Expect: cap_test: \[66\] WRONG — proc_server had [0-9]+ dead names, and [0-9]+ after 24 processes more
+
+diff --git a/uros/src/servers/proc_server/proc_main.c b/uros/src/servers/proc_server/proc_main.c
+--- a/uros/src/servers/proc_server/proc_main.c
++++ b/uros/src/servers/proc_server/proc_main.c
+@@ -2545,8 +2545,7 @@ process_ended(proc_pid_t ended)
+     }
+     pthread_mutex_unlock(&pid_lock);
+ 
+-    if (MACH_PORT_VALID(task))
+-        (void)mach_port_deallocate(mach_task_self(), task);
++    (void)task;
+     if (dead_sigport != MACH_PORT_NULL)
+         (void)mach_port_deallocate(mach_task_self(), dead_sigport);
+ 

@@ -501,6 +501,40 @@ is_a_full_task_port(mach_port_t port)
     return kr == KERN_SUCCESS && rights == URMACH_TASK_RIGHTS_FULL;
 }
 
+static void process_ended(proc_pid_t ended);
+
+/*
+ * Ask the kernel to say when `task', the process `pid's, dies.  One that died
+ * already ends its process at once: the pid is its parent's to wait for, as any
+ * child's that was killed.  With no sync a task dead by now had the request
+ * refused, and its pid stayed in the table as alive for good (#1199).  One that
+ * died while the call waited to be served comes here as no name at all, and
+ * there is nothing to ask of the kernel then.
+ */
+static void
+watch_task(proc_pid_t pid, mach_port_t task)
+{
+    mach_port_t prev = MACH_PORT_NULL;
+    kern_return_t kr;
+
+    if (task == MACH_PORT_DEAD) {
+        process_ended(pid);
+        return;
+    }
+    kr = mach_port_request_notification(mach_task_self(), task,
+                                        MACH_NOTIFY_DEAD_NAME, TRUE,
+                                        notify_port,
+                                        MACH_MSG_TYPE_MAKE_SEND_ONCE,
+                                        &prev);
+    if (prev != MACH_PORT_NULL)
+        (void)mach_port_deallocate(mach_task_self(), prev);
+    if (kr != KERN_SUCCESS) {
+        printf("proc: dead-name request kr=%d (pid=%u)\n", kr, pid);
+        /* Not fatal — pid stays alive in the table, just no automatic
+         * zombie marking: the kernel had no memory for the request. */
+    }
+}
+
 kern_return_t
 proc_S_register(
     mach_port_t                 server_port,
@@ -512,12 +546,15 @@ proc_S_register(
 {
     int i;
     struct pid_entry *e = NULL;
-    mach_port_t prev = MACH_PORT_NULL;
-    kern_return_t kr;
     proc_pid_t pid;
 
     (void)server_port;
 
+    if (task_port == MACH_PORT_NULL) {      /* no task's: nobody's pid */
+        *new_pid = 0;
+        *result  = PROC_ERR_INVAL;
+        return KERN_SUCCESS;
+    }
     if (is_a_full_task_port(task_port)) {
         (void)mach_port_deallocate(mach_task_self(), task_port);
         *new_pid = 0;
@@ -583,7 +620,9 @@ proc_S_register(
             e->sid     = pid;
         }
     }
-    e->task_port  = task_port;
+    /* Tasks that have died all have the one name here, MACH_PORT_DEAD, which
+     * is none of theirs: kept, it gave the next of them this pid (#1199). */
+    e->task_port  = MACH_PORT_VALID(task_port) ? task_port : MACH_PORT_NULL;
     e->state      = PROC_STATE_RUNNING;
     e->exit_code  = 0;
     e->exit_declared = 0;
@@ -595,23 +634,9 @@ proc_S_register(
     e->cmdline[sizeof(e->cmdline) - 1] = '\0';
     pthread_mutex_unlock(&pid_lock);
 
-    /* Subscribe to DEAD_NAME on the task port — fires when the task
-     * is destroyed, lets us mark zombie + fire notifications.
-     * The notify request returns the previous notification port for
-     * this name; v0.1.0 doesn't track it. */
-    kr = mach_port_request_notification(mach_task_self(), task_port,
-                                        MACH_NOTIFY_DEAD_NAME, 0,
-                                        notify_port,
-                                        MACH_MSG_TYPE_MAKE_SEND_ONCE,
-                                        &prev);
-    if (prev != MACH_PORT_NULL)
-        (void)mach_port_deallocate(mach_task_self(), prev);
-    if (kr != KERN_SUCCESS) {
-        printf("proc: dead-name request kr=%d (pid=%u)\n", kr, pid);
-        /* Not fatal — pid stays alive in the table, just no automatic
-         * zombie marking.  Tests that race here will see the pid
-         * stuck at RUNNING. */
-    }
+    /* Told when the task is destroyed, which marks the pid a zombie and
+     * fires its notifications. */
+    watch_task(pid, task_port);
 
     /*
      * #1058: a registration is not said.  A line for each was 292 of the
@@ -646,11 +671,13 @@ proc_S_exec_handoff(
     struct pid_entry *e;
     mach_port_t old_port = MACH_PORT_NULL;
     mach_port_t old_sigport = MACH_PORT_NULL;
-    mach_port_t prev = MACH_PORT_NULL;
-    kern_return_t kr;
 
     (void)server_port;
 
+    if (new_task == MACH_PORT_NULL) {       /* as proc_S_register() */
+        *result = PROC_ERR_INVAL;
+        return KERN_SUCCESS;
+    }
     if (is_a_full_task_port(new_task)) {          /* #927 */
         (void)mach_port_deallocate(mach_task_self(), new_task);
         *result = PROC_ERR_FULL_TASK;
@@ -667,7 +694,7 @@ proc_S_exec_handoff(
         return KERN_SUCCESS;
     }
     old_port      = e->task_port;
-    e->task_port  = new_task;
+    e->task_port  = MACH_PORT_VALID(new_task) ? new_task : MACH_PORT_NULL;
     e->state      = PROC_STATE_RUNNING;
     /*
      * POSIX: execve resets every caught signal to its default disposition,
@@ -702,16 +729,7 @@ proc_S_exec_handoff(
     wait_drop_parent(old_pid);
 
     /* Watch the new task for death so waitpid still reaps old_pid. */
-    kr = mach_port_request_notification(mach_task_self(), new_task,
-                                        MACH_NOTIFY_DEAD_NAME, 0,
-                                        notify_port,
-                                        MACH_MSG_TYPE_MAKE_SEND_ONCE,
-                                        &prev);
-    if (prev != MACH_PORT_NULL)
-        (void)mach_port_deallocate(mach_task_self(), prev);
-    if (kr != KERN_SUCCESS)
-        printf("proc: exec_handoff dead-name request kr=%d (pid=%u)\n",
-               kr, old_pid);
+    watch_task(old_pid, new_task);
 
     /* Drop our ref to the old (about-to-suicide) task port.  Its pending
      * dead-name notification, when it fires, won't match any entry. */
@@ -2445,24 +2463,34 @@ vfs_flipc_endpoint(mach_port_t fp, mach_port_t *endpoint, int *result)
 /*  notify.defs handler — DEAD_NAME on a registered task               */
 /* ------------------------------------------------------------------ */
 
-kern_return_t
-do_mach_notify_dead_name(mach_port_t notify, mach_port_t name)
+/*
+ * The task of the process `ended' has ended: the pid is a zombie from here on,
+ * or free if somebody waited for it, and whoever is to know is told.  Called
+ * when the kernel says the task died, and by watch_task() for one that had
+ * died before it could be asked about (#1199).
+ */
+static void
+process_ended(proc_pid_t ended)
 {
     struct pid_entry *e, *parent;
     mach_port_t subscriber = MACH_PORT_NULL;
     mach_port_t parent_sigport = MACH_PORT_NULL;
     mach_port_t ctty = MACH_PORT_NULL;
     mach_port_t dead_sigport = MACH_PORT_NULL;
+    mach_port_t task = MACH_PORT_NULL;
     proc_pid_t pid = 0;
     proc_pid_t ppid = 0;
     int32_t code = 0;
 
-    (void)notify;
-
     pthread_mutex_lock(&pid_lock);
-    e = find_by_task_locked(name);
+    e = find_by_pid_locked(ended);
     if (e) {
         e->state      = PROC_STATE_ZOMBIE;
+        /* #1199: the pid's own reference to the port, a dead name now.  The
+         * notice brings one more, and only that was given back: a name was
+         * left here for each process that ever ran. */
+        task          = e->task_port;
+        e->task_port  = MACH_PORT_NULL;
         /* exit_code was set by proc_S_set_exit_code (#255 / Phase 5b)
          * just before the dying task issued task_terminate; leave it
          * alone here — overwriting with 0 throws away the value
@@ -2517,8 +2545,8 @@ do_mach_notify_dead_name(mach_port_t notify, mach_port_t name)
     }
     pthread_mutex_unlock(&pid_lock);
 
-    /* Drop the dead-name reference the kernel handed us. */
-    (void)mach_port_deallocate(mach_task_self(), name);
+    if (MACH_PORT_VALID(task))
+        (void)mach_port_deallocate(mach_task_self(), task);
     if (dead_sigport != MACH_PORT_NULL)
         (void)mach_port_deallocate(mach_task_self(), dead_sigport);
 
@@ -2544,7 +2572,26 @@ do_mach_notify_dead_name(mach_port_t notify, mach_port_t name)
      * is dead, proc_kill will clean it up the next time it's used. */
     if (parent_sigport != MACH_PORT_NULL)
         (void)send_signal_msg(parent_sigport, PROC_SIGCHLD, pid);
+}
 
+kern_return_t
+do_mach_notify_dead_name(mach_port_t notify, mach_port_t name)
+{
+    struct pid_entry *e;
+    proc_pid_t pid = PROC_PID_NONE;
+
+    (void)notify;
+
+    pthread_mutex_lock(&pid_lock);
+    e = find_by_task_locked(name);
+    if (e)
+        pid = e->pid;
+    pthread_mutex_unlock(&pid_lock);
+    if (pid != PROC_PID_NONE)
+        process_ended(pid);
+
+    /* Drop the dead-name reference the kernel handed us. */
+    (void)mach_port_deallocate(mach_task_self(), name);
     return KERN_SUCCESS;
 }
 

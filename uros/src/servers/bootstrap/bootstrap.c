@@ -1550,11 +1550,14 @@ main(int argc, char **argv)
 
 	    /*
 	     *  TODO: implement automatic service restart on MACH_NOTIFY_DEAD_NAME.
+	     *
+	     * #1199: with sync TRUE, so that a server whose task has ended by
+	     * now is one that died, said and waited for as any other.
 	     */
 	    kr = mach_port_request_notification(bootstrap_self,
 						sp->task_port,
 						MACH_NOTIFY_DEAD_NAME,
-						0,
+						TRUE,
 						bootstrap_notification_port,
 						MACH_MSG_TYPE_MAKE_SEND_ONCE,
 						&prev_port);
@@ -1565,8 +1568,14 @@ main(int argc, char **argv)
 	     * Start up the thread
 	     */
 	    kr = thread_resume(user_thread);
-	    if (kr != KERN_SUCCESS)
-		panic("thread_resume 0x%x", kr);
+	    if (kr != KERN_SUCCESS) {
+		/* Its death notice comes, and ends the wait below (#1199). */
+		BOOTSTRAP_IO_LOCK();
+		printf("%s: '%s' not started (0x%x): ended\n",
+		       program_name, sp->server_name, kr);
+		BOOTSTRAP_IO_UNLOCK();
+		(void) task_terminate(sp->task_port);
+	    }
 
 	    /*
 	     * If we are supposed to wait for this server to start up, wait
