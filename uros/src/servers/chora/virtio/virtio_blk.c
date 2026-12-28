@@ -260,9 +260,7 @@ bring_up(struct virtio_blk *b)
 		driver_log(d, "no memory for %u requests", slots);
 		return 0;
 	}
-	if (driver_commands_init(&b->commands, d, &blk_commands, b, slots)
-	    != KERN_SUCCESS)
-		return 0;
+	driver_commands_depth(&b->commands, slots);
 	if (!virtio_queue_start(&b->v, &b->q, 0, size,
 				(void *)(uintptr_t)b->memory.va,
 				b->memory.device_addr))
@@ -275,10 +273,13 @@ int
 virtio_blk_open(struct virtio_blk *b, struct driver *d)
 {
 	memset(b, 0, sizeof *b);
-	if (virtio_open(&b->v, d, VIRTIO_F_INDIRECT_DESC | F_SEG_MAX | F_RO
-			| F_BLK_SIZE, blk_rang, b) < 0)
+	/* Before the interrupt, which looks at them, and which others can ring where
+	 * it is a line that the disk shares. */
+	if (driver_commands_init(&b->commands, d, &blk_commands, b,
+				 DRIVER_COMMANDS_MAX) != KERN_SUCCESS)
 		return -1;
-	if (bring_up(b))
+	if (virtio_open(&b->v, d, VIRTIO_F_INDIRECT_DESC | F_SEG_MAX | F_RO
+			| F_BLK_SIZE, blk_rang, b) > 0 && bring_up(b))
 		return 1;
 	virtio_blk_close(b);
 	return -1;

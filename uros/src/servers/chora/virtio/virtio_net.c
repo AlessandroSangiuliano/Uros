@@ -220,10 +220,9 @@ bring_up(struct virtio_net *n)
 	virtio_config_read(&n->v, CONFIG_MAC, n->mac, sizeof n->mac);
 
 	if (!start(n, &n->received, RECEIVEQ1, VIRTIO_NET_BUFFERS) ||
-	    !start(n, &n->sent, TRANSMITQ1, DRIVER_COMMANDS_MAX) ||
-	    driver_commands_init(&n->sends, d, &net_sends, n, n->sent.q.size)
-	    != KERN_SUCCESS)
+	    !start(n, &n->sent, TRANSMITQ1, DRIVER_COMMANDS_MAX))
 		return 0;
+	driver_commands_depth(&n->sends, n->sent.q.size);
 	/* Lent before the card is at work, and told of after (§3.1.1). */
 	for (i = 0; i < n->received.q.size; i++) {
 		n->received.q.desc[i] = (struct virtq_desc){
@@ -250,9 +249,12 @@ virtio_net_open(struct virtio_net *n, struct driver *d, virtio_net_got_t *got,
 	memset(n, 0, sizeof *n);
 	n->got = got;
 	n->arg = arg;
-	if (virtio_open(&n->v, d, F_MAC | F_STATUS, net_rang, n) < 0)
+	/* Before the interrupt, which looks at them, and which others can ring where
+	 * it is a line that the card shares. */
+	if (driver_commands_init(&n->sends, d, &net_sends, n, DRIVER_COMMANDS_MAX)
+	    != KERN_SUCCESS)
 		return -1;
-	if (bring_up(n))
+	if (virtio_open(&n->v, d, F_MAC | F_STATUS, net_rang, n) > 0 && bring_up(n))
 		return 1;
 	virtio_net_close(n);
 	return -1;
