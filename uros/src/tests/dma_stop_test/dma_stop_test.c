@@ -1484,7 +1484,9 @@ lent_by_another(void)
 	       "and %u bytes came (0x%x)%s\n", (unsigned long long)page.at, again,
 	       users[0], users[1], users[2], came, kr, ok ? "" : " -- WRONG");
 	let_go_of_it(&tok, &b);
-	(void) cap_revoke(cap[1].cap_id);
+	for (i = 0; i < 2; i++)			/* the first, once more or not yet */
+		if (cap[i].cap_id != 0)
+			(void) cap_revoke(cap[i].cap_id);
 	(void) give_back(&page);
 }
 
