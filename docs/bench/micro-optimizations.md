@@ -48,6 +48,8 @@ Since #1078 no thread sleeps on a continuation: a receive that waits keeps its f
 
 That is at one processor. At four `intra` takes 51 to 55 ns less and `inter` 31 to 46. Over the suite's 20 tests the median difference is -3.2% at one processor and -3.0% at four, where the kernel of before, booted again among the others, is 0.0% and 0.1% from itself. Of what the continuations had cost, the section above left the way out through the frame of a call that slept; that is gone with them, as such a call returns by SYSRET. `comb`, whose receives do not block, takes what it took.
 
+On the metal, the machine at the top of this page with its eight processors, four boots an arm, the arms alternated: `intra`'s null RPC takes 1812 ns where it took 1899, and `inter`'s 1904 where it took 1977. From one size to the next `intra` takes 75 to 87 ns less and `inter` 61 to 74, `comb` is within 9 ns of what it was, a null system call takes 38 ns as before, and the median over the 20 tests is -3.6%.
+
 The entry of a system call goes on storing the six callee-saved registers in its frame, as it has since #771: the way back does not need them any more, but whoever stops a thread that is asleep in a call reads them there. A fourth arm was the same kernel without those six stores: `intra` takes 2 ns less and `inter` 8 to 12 less at one processor, and at four there is nothing that chance does not make.
 
 ### The port cache
