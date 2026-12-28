@@ -1,0 +1,18 @@
+Kind: ablation
+Issue: #1017
+Takes out: the call to thread_return_ast() in thread_exception_return(), trap/entry.S's way back to ring 3 of a thread whose exception has been handled -- one that was stopped, aborted or ended as it waited for its handler goes on in ring 3 with the AST that says so still pending, until an interrupt finds it there.  Nothing counted such a return: thread_return_ast() takes its counts at its own end.  Where 475-ast takes the call out of the way back that ends in SYSRET, this takes it out of one that ends in iretq
+Accel: tcg,kvm
+Run: --entry 14 600 -smp 4
+Expect: trap: [0-9]+ return\(s\) to ring 3 with an AST still pending -- WRONG; the first by IRETQ
+
+diff --git a/uros/src/mach_kernel/x86_64/trap/entry.S b/uros/src/mach_kernel/x86_64/trap/entry.S
+--- a/uros/src/mach_kernel/x86_64/trap/entry.S
++++ b/uros/src/mach_kernel/x86_64/trap/entry.S
+@@ -632,7 +632,6 @@ isr_table:
+ thread_exception_return:
+ 	movq	%gs:PERCPU_KERNEL_STACK, %rsp	/* nothing below is live (#780) */
+ 	xorl	%ebp, %ebp			/* and no frame above it */
+-	callq	thread_return_ast	/* AST_APC first: see trap.c */
+ 	jmp	thread_user_frame_return
+ 
+ /*

@@ -589,6 +589,13 @@ const struct trap_paranoid_record *trap_last_paranoid(void);
  */
 void thread_return_ast_report(void);
 
+/*
+ * #1017: counts a way back to ring 3 that leaves with an AST pending, asked by
+ * each at its end; `by' is BACK_BY_SYSRET or BACK_BY_IRETQ (<trap/frame.h>).  A
+ * development kernel's.  It returns with interrupts off.
+ */
+void trap_left_unasked(int by);
+
 /* Forget the last one, so that "it happened" can be distinguished from "it
  * happened earlier".  A test that only checks the contents of this record
  * would pass on a stale one from a previous experiment. */

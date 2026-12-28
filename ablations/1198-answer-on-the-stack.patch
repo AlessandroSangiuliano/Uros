@@ -9,7 +9,7 @@ Expect: act_test: \[67\] back from the call it was given them in, rax is .* WRON
 diff --git a/uros/src/mach_kernel/x86_64/syscall/entry.S b/uros/src/mach_kernel/x86_64/syscall/entry.S
 --- a/uros/src/mach_kernel/x86_64/syscall/entry.S
 +++ b/uros/src/mach_kernel/x86_64/syscall/entry.S
-@@ -523,9 +523,11 @@ syscall_entry:
+@@ -523,8 +523,8 @@ syscall_entry:
  	 * put another in its place.  It was kept on the stack, where neither saw
  	 * it.
  	 */
@@ -18,12 +18,18 @@ diff --git a/uros/src/mach_kernel/x86_64/syscall/entry.S b/uros/src/mach_kernel/
 +	subq	$16, %rsp
 +	movq	%rax, (%rsp)
  	callq	thread_return_ast
+ 
+ #if	UROS_DEVELOPMENT
+@@ -532,6 +532,8 @@ syscall_entry:
+ 	movl	$BACK_BY_SYSRET, %edi
+ 	callq	trap_left_unasked
+ #endif	/* UROS_DEVELOPMENT */
 +	movq	(%rsp), %rax
 +	addq	$16, %rsp
  
  	/*
  	 * Read back out of the frame the entry filled (#474), rather than
-@@ -572,7 +574,6 @@ syscall_entry:
+@@ -578,7 +580,6 @@ syscall_entry:
  	 */
  	cmpq	$TF_CALL, TF_VECTOR(%rdx)
  	jne	.Lreturn_whole
