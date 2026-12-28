@@ -169,6 +169,13 @@ int             vfs_copy(const char *src, const char *dst);
 void            vfs_flipc_set_enabled(int on);
 
 /*
+ * How many requests went by a channel so far, on every mount (#430).  The
+ * fast path falls back to Mach without a word, so whoever measures one
+ * against the other asks this to know which of the two it had.
+ */
+unsigned long long vfs_flipc_requests(void);
+
+/*
  * Flush every fd's pending write-behind buffer to its fs_server (#232).
  * libposix-uros calls this before execve hands the fd table to a new
  * image, since the buffers live in this task's heap and would otherwise

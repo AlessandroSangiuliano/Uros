@@ -1255,6 +1255,10 @@ must_report 'notify_forge_test: started' 'notify_forge_test: [0-9]* of [0-9]* ar
 must_report 'flipc_test: started' 'flipc_test: [0-9]* of [0-9]* arms passed' \
 	'It asks FLIPC'"'"'s rings by itself, and every wait that could be for good has a deadline, the longest a minute -- but for a thread that it makes and joins, so silence is one that the ring never woke, or a wait on a futex that does not end (#430).'
 
+must_report 'bootstrap: loading .*/flipc_bench' 'flipc_bench: [0-9]* of [0-9]* ways with the data that was written' \
+	'It writes a file and reads it by FLIPC'"'"'s fast path and by Mach, and its wait for the root has a deadline of two minutes, so silence is a request that ext_server never answered, or a ring that woke nobody (#430).' \
+	flipc_bench
+
 must_report 'pci_function_test: started' 'pci_function_test: [0-9]* of [0-9]* arms passed' \
 	'It asks the HAL for two edu devices, claims one, derives a child it never starts and asks its port, and nothing in it waits but for the HAL'"'"'s name, so silence is a stop inside the HAL, cap_server or the kernel'"'"'s claim (#982).  Without two edu devices it says NOT ASKED and counts 0 of 0.'
 
@@ -3092,6 +3096,7 @@ expected_reports() {
 		'fb_test: started' 'fb_test: [0-9]* of [0-9]* arms passed' \
 		'dma_stop_test: started' 'dma_stop_test: [0-9]* of [0-9]* arms passed' \
 		'flipc_test: started'   'flipc_test: [0-9]* of [0-9]* arms passed' \
+		'bootstrap: loading .*/flipc_bench' 'flipc_bench: [0-9]* of [0-9]* ways with the data that was written' \
 		'driver_port_test: started' 'driver_port_test: [0-9]* of [0-9]* arms passed' \
 		'driver_port_test: child: started' 'driver_port_test: child: [0-9]* of [0-9]* arms passed' \
 		'io_claim_race: started' 'io_claim_race: [0-9]* of [0-9]* arms passed' \

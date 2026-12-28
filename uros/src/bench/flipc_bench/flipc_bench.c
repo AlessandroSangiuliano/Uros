@@ -12,13 +12,20 @@
  * stable.  Chunk set, run count, file path and which directions to
  * measure are all command-line controllable.
  *
- *   flipc_bench [-n RUNS] [-c K1,K2,...] [-f PATH] [-r] [-w]
+ *   flipc_bench [-n RUNS] [-c K1,K2,...] [-f PATH] [-r] [-w] [-k]
  *     -n RUNS   timed runs per A/B point, median reported (default 5)
  *     -c LIST   comma-separated chunk sizes in KiB (default 4,16,64,1024)
  *     -f PATH   read benchmark file (default /bench_large.dat)
  *     -r        read A/B only
  *     -w        write A/B only
- *   (no -r/-w runs both)
+ *     -k        the data only, nothing timed (#430)
+ *   (none of them runs both, and the data)
+ *
+ * And the data (#430): a file written by either path and read by either, each
+ * word of it said by where it is, at every chunk size, the largest of several
+ * requests.  Each path is seen to be the one that was asked for, by the requests
+ * that libvfs counts: a fast path that does not connect falls back to Mach and
+ * says nothing.
  *
  * Scope (#272): warm read/write only.  Cold (page-cache miss) needs a
  * drop-cache RPC in ext_server and is tracked separately.
@@ -59,6 +66,8 @@ extern mach_port_t mach_host_self(void);
 #define FB_WRITE_TOTAL   (4UL * 1024 * 1024)   /* 4 MiB write workload */
 #define FB_BUF_BYTES     (1024 * 1024)         /* 1 MiB == largest chunk */
 #define FB_WRITE_PATH    "/flipc_wtest.dat"
+#define FB_CHECK_TOTAL   (2UL * 1024 * 1024)   /* written and read each way */
+#define FB_ROOT_MS       120000                /* for "/" to be mounted */
 
 static char fb_buf[FB_BUF_BYTES];
 
@@ -227,7 +236,6 @@ static void
 bench_write(const unsigned int *chunks, int nch, int runs, mach_port_t clock)
 {
 	const unsigned long total = FB_WRITE_TOTAL;
-	vfs_fd_t fd;
 
 	printf("\n--- libvfs FLIPC v2 write A/B (warm, median of %d) ---\n", runs);
 
@@ -250,29 +258,113 @@ bench_write(const unsigned int *chunks, int nch, int runs, mach_port_t clock)
 		report_row(chunk, total, mach_ns, flipc_ns);
 	}
 
-	/* Correctness: the buffer pattern is buf[j]=j&0xff and FB_BUF_BYTES
-	 * is a multiple of 256, so byte at absolute offset X is X&0xff. */
-	fd = vfs_open(FB_WRITE_PATH, VFS_O_RDONLY, 0);
-	if (fd != VFS_FD_INVALID) {
-		int ok = 1;
-		unsigned long off = 0;
-		while (off < total && ok) {
-			ssize_t r = vfs_read(fd, fb_buf, FB_BUF_BYTES);
-			if (r <= 0) { ok = 0; break; }
-			for (unsigned i = 0; i < (unsigned)r; i++)
-				if (fb_buf[i] != (char)((off + i) & 0xff)) {
-					ok = 0;
-					break;
-				}
-			off += r;
-		}
-		printf("  write A/B readback: %s (%lu bytes)\n",
-		       ok ? "OK" : "MISMATCH", off);
-		vfs_close(fd);
-	}
-
 	vfs_unlink(FB_WRITE_PATH);
 	vfs_flipc_set_enabled(1);
+}
+
+/* ------------------------------------------------------------------ */
+/* The data (#430)                                                     */
+/* ------------------------------------------------------------------ */
+
+/* What is at byte `off' of a file of `seed', eight bytes at a time: a block that
+ * is another's, or of the file before, has none of it.  (SplitMix64's finalizer.) */
+static unsigned long long
+word_at(unsigned long off, unsigned int seed)
+{
+	unsigned long long z = (off + 1) * 0x9e3779b97f4a7c15ULL
+			       ^ ((unsigned long long)seed << 40);
+
+	z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ULL;
+	z = (z ^ (z >> 27)) * 0x94d049bb133111ebULL;
+	return z ^ (z >> 31);
+}
+
+/* `total' bytes of the file, `chunk' at a time: written, or read and held to what
+ * they should be.  How many were right from the first on. */
+static unsigned long
+go_through(int writes, unsigned int chunk, unsigned long total, unsigned int seed)
+{
+	unsigned long long *w = (unsigned long long *)fb_buf;
+	unsigned long off = 0, i;
+	ssize_t n = 0;
+	vfs_fd_t fd = vfs_open(FB_WRITE_PATH, writes ? VFS_O_RDWR | VFS_O_CREAT |
+			       VFS_O_TRUNC : VFS_O_RDONLY, 0644);
+
+	if (fd == VFS_FD_INVALID)
+		return 0;
+	while (off < total) {
+		if (writes) {
+			for (i = 0; i < chunk / 8; i++)
+				w[i] = word_at(off + 8 * i, seed);
+			n = vfs_write(fd, fb_buf, chunk);
+		} else {
+			memset(fb_buf, 0, chunk);
+			n = vfs_read(fd, fb_buf, chunk);
+		}
+		if (n <= 0 || n % 8 != 0)
+			break;
+		for (i = 0; !writes && i < (unsigned long)n / 8; i++)
+			if (w[i] != word_at(off + 8 * i, seed))
+				break;
+		if (!writes && i < (unsigned long)n / 8) {
+			off += 8 * i;
+			break;
+		}
+		off += n;
+	}
+	if (writes)
+		vfs_sync(fd);
+	vfs_close(fd);
+	return off;
+}
+
+/* Written by one path and read by one, for all four, at each chunk.  0 when every
+ * one of them had its data. */
+static int
+check_data(const unsigned int *chunks, int nch)
+{
+	static const char *const by[] = { "Mach", "FLIPC" };
+	unsigned long long asked[2];
+	unsigned long wrote, read;
+	int ways = 0, right = 0;
+
+	/* A list of bootstrap's starts this beside the servers that it asks. */
+	if (vfs_wait_root(FB_ROOT_MS) != 0) {
+		printf("flipc_bench: 0 of %d ways with the data that was written -- "
+		       "WRONG: no \"/\" in %d s\n", 4 * nch, FB_ROOT_MS / 1000);
+		return 1;
+	}
+	printf("\n--- libvfs data, by FLIPC v2 and by Mach (#430) ---\n");
+	for (int ci = 0; ci < nch; ci++)
+		for (int way = 0; way < 4; way++) {
+			unsigned int chunk = chunks[ci] & ~7u;
+			unsigned long total = FB_CHECK_TOTAL / chunk * chunk;
+			unsigned int seed = 1 + 4 * ci + way;
+			int w = way >> 1, r = way & 1, ok;
+
+			vfs_flipc_set_enabled(w);
+			asked[0] = vfs_flipc_requests();
+			wrote = go_through(1, chunk, total, seed);
+			asked[0] = vfs_flipc_requests() - asked[0];
+			vfs_flipc_set_enabled(r);
+			asked[1] = vfs_flipc_requests();
+			read = go_through(0, chunk, total, seed);
+			asked[1] = vfs_flipc_requests() - asked[1];
+
+			ok = wrote == total && read == total &&
+			     (asked[0] != 0) == w && (asked[1] != 0) == r;
+			ways++;
+			right += ok;
+			printf("  %5uK written by %s, %llu requests, and read by %s, "
+			       "%llu: %lu of %lu bytes right%s\n", chunk / 1024,
+			       by[w], asked[0], by[r], asked[1], read, total,
+			       ok ? "" : " -- WRONG");
+		}
+	vfs_unlink(FB_WRITE_PATH);
+	vfs_flipc_set_enabled(1);
+	printf("flipc_bench: %d of %d ways with the data that was written%s\n", right,
+	       ways, right == ways ? "" : " -- WRONG");
+	return right == ways ? 0 : 1;
 }
 
 /* ------------------------------------------------------------------ */
@@ -392,7 +484,7 @@ main(int argc, char **argv)
 	unsigned int chunks[FB_MAX_CHUNKS] = { 4096, 16384, 65536, 1048576 };
 	int nch = 4;
 	int runs = FB_DEFAULT_RUNS;
-	int do_read = 0, do_write = 0;
+	int do_read = 0, do_write = 0, do_check = 0, bad = 0;
 	int diag_oc = 0;
 	int diag_orc = 0;
 	int diag_clk = 0;
@@ -424,9 +516,11 @@ main(int argc, char **argv)
 			do_read = 1;
 		} else if (!strcmp(a, "-w")) {
 			do_write = 1;
+		} else if (!strcmp(a, "-k")) {
+			do_check = 1;
 		} else {
 			printf("flipc_bench: usage: %s [-n runs] [-c k1,k2,...] "
-			       "[-f path] [-r] [-w]\n", argv[0]);
+			       "[-f path] [-r] [-w] [-k]\n", argv[0]);
 			printf("  diagnostics: -O N (open/close) | -R N (open+read+"
 			       "close, FLIPC) | -M N (same, Mach OOL) |\n"
 			       "               -C N (clock only) | -X N (read_once)\n");
@@ -435,8 +529,8 @@ main(int argc, char **argv)
 	}
 	if (runs < 1)  runs = 1;
 	if (runs > FB_MAX_RUNS) runs = FB_MAX_RUNS;
-	if (!do_read && !do_write)
-		do_read = do_write = 1;
+	if (!do_read && !do_write && !do_check)
+		do_read = do_write = do_check = 1;
 
 	mach_port_t host = mach_host_self();
 	mach_port_t clock = MACH_PORT_NULL;
@@ -482,7 +576,9 @@ main(int argc, char **argv)
 		bench_read(path, chunks, nch, runs, clock);
 	if (do_write)
 		bench_write(chunks, nch, runs, clock);
+	if (do_check)
+		bad = check_data(chunks, nch);
 
 	printf("flipc_bench: done\n");
-	return 0;
+	return bad;
 }

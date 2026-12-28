@@ -739,6 +739,8 @@ if(OSFMK_BUILD_KERNEL AND NOT UROS_USERLAND_ARCH_OK AND UROS_BUILD_MUSL)
   add_subdirectory(tests/fork_cap_test)
   # #948: a forked child's write on the terminal it inherited; typed at ush.
   add_subdirectory(tests/fork_tty_test)
+  # #430: a file by FLIPC's fast path and by Mach, in flipc.conf.
+  add_subdirectory(bench/flipc_bench)
   add_subdirectory(cmds/ush)
 endif()
 
