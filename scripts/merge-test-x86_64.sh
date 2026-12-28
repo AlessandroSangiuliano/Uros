@@ -588,7 +588,7 @@ plan_boots() {	# smp entries
 # an entry's number is where it sits in grub.cfg.
 GRUB_CFG=$HERE/uros/src/mach_kernel/x86_64/boot/grub.cfg
 lists_cover() {
-	local n e o opt title run skip known bad=0
+	local n e o opt title run skip known at asks bad=0
 	n=$(grep -c '^menuentry ' "$GRUB_CFG")
 	if [ "$n" -eq 0 ]; then
 		echo "merge-test: lists: no menuentry read out of $GRUB_CFG" >&2
@@ -641,6 +641,13 @@ lists_cover() {
 			bad=1
 		done
 	done <<< "$ENTRIES"
+	# #417: and no verdict asks a boot's log for the end of a line with `$'.  The
+	# console ends its lines in a carriage return, which `$' does not pass over:
+	# the line is found in no boot, and every boot of the entry is said WRONG.
+	while IFS=: read -r at asks; do
+		echo "merge-test: lists: line $at asks a boot's log for the end of a line with \$, which is found in none, the console ending its lines in a carriage return (#417):${asks//[$'\t']/ }" >&2
+		bad=1
+	done < <(grep -nE "^[^#]*grep -[a-zA-Z]*[qco][a-zA-Z]* [^|]*[^\\\\]\\\$['\"] \"\\\$[f12]\"" "$HERE/scripts/merge-test-x86_64.sh")
 	[ $bad = 0 ] &&
 		echo "merge-test: lists: each of grub.cfg's $n entries is run or said not run: $(wc -w <<< "$run") run, $(wc -w <<< "$skip") not"
 	return $bad
@@ -1413,7 +1420,7 @@ judge() {	# entry verdict log-of-the-harness full-log accelerator -smp
 		grep -aqE "dma_stop_test: \[9\] a page lent to the device, freed by its owner .*(nobody's until this task had said that the device was done with it, and then this task's|: 0 bytes of what it wrote there changed)" "$f" &&
 		grep -aqE 'dma_stop_test: \[11\] [0-9]+ pages lent to the device and let go of, ' "$f" &&
 		grep -aqE 'dma_stop_test: \[14\] a list of [0-9]+ pages for a device that reaches 0x[0-9a-f]+: 0x0, and 0 of them lie past it' "$f" &&
-		grep -aqE 'dma_stop_test: \[15\] a page lent to a device that reaches 0x[0-9a-f]+, past it: carried for the device both ways, and ([0-9]+) of \1 asks answered as they should be$' "$f" &&
+		grep -aqE 'dma_stop_test: \[15\] a page lent to a device that reaches 0x[0-9a-f]+, past it: carried for the device both ways, and ([0-9]+) of \1 asks answered as they should be' "$f" &&
 		grep -aqE "dma_stop_test: \[2\] its driver's capability revoked with a page under way, in [0-9]+ ms \(0x0\): 0 bytes came after that" "$f" &&
 		grep -aqE 'dma_stop_test: \[3\] its driver dead with a page under way into a buffer lent to it, in [0-9]+ ms: 0 bytes came after that' "$f" &&
 		{ unasked=$(grep -aoE 'dma_stop_test: \[[0-9]+\] NOT ASKED' "$f" | grep -oE '\[[0-9]+\]' | tr '\n' ' ')
