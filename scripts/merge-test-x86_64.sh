@@ -209,6 +209,12 @@ LOST=0 UNSEEN=0 LOST_WHERE=""
 #   net       the harness's verdict, of entry 85's net.conf, and the questions of
 #             virtio_net_probe by their lines, of both of --probe-net's cards
 #             (#978), for the same reason
+#   flipc     the harness's verdict, of entry 86's flipc.conf: every arm of
+#             flipc_test passed, and where the board has two processors none was
+#             NOT ASKED -- the order between the two sides, and a poll beside a
+#             commit, are asked of two at once, and "harness" would pass a boot
+#             that asked neither -- and flipc_bench's file came back as it was
+#             written, by FLIPC's fast path and by Mach, each way (#430)
 #   fbpanic   entry 75's fbpanic.conf: the console handing the framebuffer to
 #             bootfb, then fbpanic's asking for the debugger and the panic it
 #             gets, in that order -- the panic that the way down draws on a
@@ -522,6 +528,8 @@ ENTRIES="
 70 chora --testdev_--edu_--iommu_amd
 70 beside --iommu_intel_--edu-pair
 70 edus --iommu_intel_--bridge_edus
+86 flipc
+86 flipc - 1
 "
 
 # Not run, and why -- said on every run so the list cannot shrink in silence.
@@ -1368,6 +1376,13 @@ judge() {	# entry verdict log-of-the-harness full-log accelerator -smp
 		NOTE="ahci_probe and virtio_blk_probe: every question of their disks passed" ;;
 	net)	harness_ended "$h" && net_answered "$f" &&
 		NOTE="virtio_net_probe: every question of both cards passed" ;;
+	# #430: flipc_test counts what it asked and no more, so on two processors
+	# what wants two is asked for by its being NOT ASKED nowhere.
+	flipc)	harness_ended "$h" &&
+		grep -aqE 'flipc_test: ([0-9]+) of \1 arms passed' "$f" &&
+		grep -aqE 'flipc_bench: ([0-9]+) of \1 ways with the data that was written' "$f" &&
+		{ [ "$(board_cpus "$n" "$f")" = 1 ] || ! grep -aqE 'flipc_test: \[[0-9]+\] NOT ASKED' "$f"; } &&
+		NOTE="$(grep -aoE 'flipc_test: [0-9]+ of [0-9]+ arms passed' "$f" | tail -n 1); $(grep -aoE 'flipc_bench: [0-9]+ of [0-9]+ ways' "$f" | tail -n 1) with their data" ;;
 	bootfb) harness_ended "$h" &&
 		grep -aq 'bootfb_test: 1 of 1 arms passed' "$f" &&
 		grep -aq 'display_test: 10 of 10 arms passed' "$f" &&
