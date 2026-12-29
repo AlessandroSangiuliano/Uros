@@ -1,0 +1,19 @@
+Kind: ablation
+Issue: #914
+Takes out: the question put to the device when a command's time is up -- one whose interrupt was lost or held back is taken for one that never ended, though the device was done with it long before
+Run: --iommu intel --testdev --edu --entry 68 300 -smp 4
+Expect: edu_probe@[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]: WRONG -- a command whose interrupt was held back: .* the device asked 0 times, and not done with it \(#914\)
+
+diff --git a/uros/src/lib/libdriver/commands.c b/uros/src/lib/libdriver/commands.c
+index ac38324f8..35e1e23a1 100644
+--- a/uros/src/lib/libdriver/commands.c
++++ b/uros/src/lib/libdriver/commands.c
+@@ -178,7 +178,7 @@ driver_command_wait(struct driver_commands *q, unsigned int slot,
+ 
+ 		pthread_mutex_lock(&q->lock);
+ 		found = q->state[slot] == GIVEN;	/* or since then */
+-		over = found ? ask(q) : 0;
++		over = 0;	/* ablations/914-deadline-does-not-ask.patch */
+ 		late = q->state[slot] == GIVEN;
+ 		if (late) {
+ 			q->state[slot] = LOST;

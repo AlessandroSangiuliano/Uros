@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #914
+Takes out: the reading of a request's status -- the device is done with it, and that is taken for carried out: a read past the end of the disk succeeds, and whoever gave it reads what its page had before
+Run: --probe-disks --entry 84 120 -smp 4
+Expect: virtio_blk_probe@[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]: WRONG -- a read past the end of the disk: 0x0, 
+
+diff --git a/uros/src/servers/chora/virtio/virtio_blk.c b/uros/src/servers/chora/virtio/virtio_blk.c
+index 2282a735f..2773b92f7 100644
+--- a/uros/src/servers/chora/virtio/virtio_blk.c
++++ b/uros/src/servers/chora/virtio/virtio_blk.c
+@@ -91,7 +91,8 @@ blk_over(void *arg, uint64_t given, uint64_t *failed)
+ 		if (s >= DRIVER_COMMANDS_MAX || !(given & ((uint64_t)1 << s)))
+ 			continue;
+ 		over |= (uint64_t)1 << s;
+-		if (*(volatile uint8_t *)&slot_of(b, s)->status != STATUS_OK) {
++		/* ablations/914-virtio-status-not-read.patch */
++		if (*(volatile uint8_t *)&slot_of(b, s)->status == STATUS_NONE) {
+ 			b->status = slot_of(b, s)->status;
+ 			*failed |= (uint64_t)1 << s;
+ 		}

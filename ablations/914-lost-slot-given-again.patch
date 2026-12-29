@@ -1,0 +1,19 @@
+Kind: ablation
+Issue: #914
+Takes out: the slot kept from everybody after a command that the device was not done with -- it is given to the next one, whose command is written over the first while the device may be carrying that out
+Run: --iommu intel --testdev --edu --entry 68 300 -smp 4
+Expect: edu_probe@[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]: WRONG -- a command that never ends: .* its slot, 0, given to nobody again, the next had 0 
+
+diff --git a/uros/src/lib/libdriver/commands.c b/uros/src/lib/libdriver/commands.c
+index ac38324f8..73a7541a3 100644
+--- a/uros/src/lib/libdriver/commands.c
++++ b/uros/src/lib/libdriver/commands.c
+@@ -213,7 +213,7 @@ driver_command_end(struct driver_commands *q, unsigned int slot)
+ 
+ 	pthread_mutex_lock(&q->lock);
+ 	given = q->state[slot] == GIVEN;
+-	mine = q->state[slot] != LOST && !given;
++	mine = !given;	/* ablations/914-lost-slot-given-again.patch */
+ 	if (mine) {
+ 		q->state[slot] = FREE;
+ 		q->taken--;

@@ -297,7 +297,7 @@ PANIC_RE='panic\(cpu|cpu [0-9]+ backtrace \(addr2line'
 # as one that answers it, so each arm that can decline names `NOT ASKED' beside
 # its own PASS — and NOT as a bare alternative, which would let the FIRST test
 # to decline, hundreds of lines early, be read as the end of the boot.
-DONE_RE='boot_probe: the 64-bit boot image is running|No bootstrap code loaded with the kernel|no handler|cow_test: [0-9]+ of [0-9]+ arms passed|chora_test: [0-9]+ of [0-9]+ arms passed|fb_test: [0-9]+ of [0-9]+ arms passed|time_test: [0-9]+ of [0-9]+ arms passed|dma_stop_test: [0-9]+ of [0-9]+ arms passed|display_test: [0-9]+ of [0-9]+ arms passed|gpu_test: [0-9]+ of [0-9]+ arms passed|gpustat: ended|=== Benchmark complete ===|Assertion failed|panic\(cpu'
+DONE_RE='boot_probe: the 64-bit boot image is running|No bootstrap code loaded with the kernel|no handler|cow_test: [0-9]+ of [0-9]+ arms passed|chora_test: [0-9]+ of [0-9]+ arms passed|fb_test: [0-9]+ of [0-9]+ arms passed|(ahci|virtio_blk)_probe@[0-9a-f:.]+: [0-9]+ of [0-9]+ questions of its disks passed|time_test: [0-9]+ of [0-9]+ arms passed|dma_stop_test: [0-9]+ of [0-9]+ arms passed|display_test: [0-9]+ of [0-9]+ arms passed|gpu_test: [0-9]+ of [0-9]+ arms passed|gpustat: ended|=== Benchmark complete ===|Assertion failed|panic\(cpu'
 
 # 🔴 A KERNEL SELF-TEST'S SUMMARY ENDS ONLY A BOOT WHOSE LAST THING IT IS
 # (#1065).
@@ -2021,6 +2021,17 @@ while :; do
 		# EDU_DMA_REACH is this line's word.
 		EDU_ARGS="-device edu,dma_mask=0xffffffffffffffff"
 		shift ;;
+	--probe-disks)
+		# #914: an AHCI controller with two disks of its own and two
+		# virtio disks, for chora's ahci_probe and virtio_blk_probe
+		# (entry 84).  They write on them, and know them by their
+		# serial numbers; the second of each carries out a command a
+		# second, as a disk that takes its time.  The virtio ones have
+		# the modern interface alone, go by the IOMMU where there is one,
+		# and the slow one has no indirect descriptors, so that a request
+		# is chained both ways.
+		PROBE_DISKS=1
+		shift ;;
 	--testdev)
 		# #964: QEMU's pci-testdev, vendor 1b36h and device 0005h, which
 		# crash_probe declares: a module that dies at its start every
@@ -2705,6 +2716,28 @@ DISK_ARGS="-drive file=$DISKDIR/disk-x86_64.img,if=none,id=urosdisk,format=raw
 	-device ide-hd,drive=ahcidisk1,bus=ahci0.1,bootindex=2
 	-device ide-cd,bus=ahci0.2"
 
+# #914: --probe-disks.  Empty every run, so that nothing read back is what another
+# run had written there.
+PROBE_ARGS=""
+if [ -n "${PROBE_DISKS:-}" ]; then
+	rm -f "$DISKDIR/probe-fast.img" "$DISKDIR/probe-slow.img" \
+		"$DISKDIR/probe-vfast.img" "$DISKDIR/probe-vslow.img"
+	truncate -s 32M "$DISKDIR/probe-fast.img" "$DISKDIR/probe-vfast.img" &&
+		truncate -s 4M "$DISKDIR/probe-slow.img" "$DISKDIR/probe-vslow.img" || {
+		echo "run-x86_64.sh: the probe's disks could not be made in $DISKDIR (#914)" >&2
+		exit 2
+	}
+	PROBE_ARGS="-device ich9-ahci,id=probe0
+	-drive file=$DISKDIR/probe-fast.img,if=none,id=probefast,format=raw
+	-device ide-hd,drive=probefast,bus=probe0.0,serial=UROS-PROBE-FAST
+	-drive file=$DISKDIR/probe-slow.img,if=none,id=probeslow,format=raw,throttling.iops-total=1
+	-device ide-hd,drive=probeslow,bus=probe0.1,serial=UROS-PROBE-SLOW
+	-drive file=$DISKDIR/probe-vfast.img,if=none,id=probevfast,format=raw
+	-device virtio-blk-pci,drive=probevfast,disable-legacy=on,iommu_platform=on,serial=UROS-PROBE-FAST
+	-drive file=$DISKDIR/probe-vslow.img,if=none,id=probevslow,format=raw,throttling.iops-total=1
+	-device virtio-blk-pci,drive=probevslow,disable-legacy=on,iommu_platform=on,indirect_desc=off,serial=UROS-PROBE-SLOW"
+fi
+
 # 🔴 AND EACH OF THEM MUST ATTACH, which nothing asked (#591): eight boots that
 # lost the AHCI controller were passed.  What this command line puts on the
 # board goes into the run's conditions, read off the arguments qemu is given
@@ -2796,7 +2829,7 @@ PIN=""
 # APICs of an earlier run under the same name would be read as this one's.
 rm -f "$LOG.walk.txt" "$LOG.lapic.txt"
 # shellcheck disable=SC2086
-$PIN qemu-system-x86_64 $CPU_ARGS $MEM_ARGS $DISK_ARGS $IOMMU_ARGS $BOARD_ARGS $HPET_ARGS $EDU_ARGS $TESTDEV_ARGS $SWITCH_ARGS $BRIDGE_ARGS $NIC_ARGS $KVM_ARGS $SOCKET1_ARGS "$@" \
+$PIN qemu-system-x86_64 $CPU_ARGS $MEM_ARGS $DISK_ARGS $PROBE_ARGS $IOMMU_ARGS $BOARD_ARGS $HPET_ARGS $EDU_ARGS $TESTDEV_ARGS $SWITCH_ARGS $BRIDGE_ARGS $NIC_ARGS $KVM_ARGS $SOCKET1_ARGS "$@" \
 	-qmp "unix:$QMP_SOCK,server=on,wait=off" \
 	-nographic -serial mon:stdio -no-reboot > "$LOG" 2> "$QERR" &
 QPID=$!

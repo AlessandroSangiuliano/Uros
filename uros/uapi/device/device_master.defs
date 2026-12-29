@@ -1188,3 +1188,25 @@ routine device_dma_copy_lent(
 	in	buffer		: vm_address_t;
 	in	bytes		: vm_size_t
 	);
+
+/*
+ * Which of a claimed device's regions its BAR slot `bar' is: the `index' that
+ * device_region_map takes (#978).
+ *
+ * A device names a structure of its own by the BAR it is in, as virtio's
+ * capabilities do and an AHCI controller's specification does, and a slot is not a
+ * region: some are empty, and a 64-bit BAR takes two.  The kernel counted them as
+ * the device was handed over, and answers from that count.
+ *
+ * KERN_NO_ACCESS for a device that is not the caller's; KERN_INVALID_ARGUMENT for a
+ * slot with no region of its own, the upper half of a 64-bit one included.  An I/O
+ * region has an index too, and device_region_map refuses it.
+ *
+ * ⚠️ IN THE TAIL OF THIS FILE: MIG numbers a subsystem's routines by position.
+ */
+routine device_region_of_bar(
+		master_port	: mach_port_t;
+	in	bdf		: natural_t;
+	in	bar		: natural_t;
+	out	index		: natural_t
+	);

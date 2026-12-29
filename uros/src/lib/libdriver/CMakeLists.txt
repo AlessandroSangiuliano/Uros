@@ -44,7 +44,7 @@ add_mig_userland_client(${CMAKE_SOURCE_DIR}/src/servers/hal_server/hal.defs
                         ${_DRV_OUT} DRV_HAL)
 list(APPEND DRV_MIG_GENERATED ${DRV_HAL_GENERATED})
 
-add_library(libdriver STATIC libdriver.c ${DRV_MIG_GENERATED})
+add_library(libdriver STATIC libdriver.c commands.c ${DRV_MIG_GENERATED})
 
 add_dependencies(libdriver mig_mach_public_headers)
 

@@ -85,6 +85,7 @@ probe_over(const struct timespec *t0, int *clocked, int waits, int ms,
 }
 
 static volatile uint32_t	*regs;
+static vm_size_t			regs_size;
 static volatile int		rang;
 static volatile uint32_t	rang_icr;
 
@@ -120,7 +121,7 @@ quiet(void)
 }
 
 static int
-probe_attach(struct driver *d)
+probe_rings(struct driver *d)
 {
 	volatile void	*va = NULL;
 	vm_size_t	size = 0;
@@ -136,6 +137,7 @@ probe_attach(struct driver *d)
 		return -1;
 	}
 	regs = (volatile uint32_t *)va;
+	regs_size = size;
 	driver_log(d, "mapped region 0, %lu bytes at 0x%lx", (unsigned long)size,
 		   (unsigned long)(vm_address_t)va);
 
@@ -172,6 +174,19 @@ probe_attach(struct driver *d)
 		   d->irq_message ? "message slot" : "INTx line",
 		   (unsigned)d->irq_slot, (unsigned)rang_icr);
 	return 0;
+}
+
+/* And on whichever way out, a card that is refused is given back whole (#914). */
+static int
+probe_attach(struct driver *d)
+{
+	if (probe_rings(d) == 0)
+		return 0;
+	driver_interrupt_end(d);
+	if (regs != NULL)
+		(void)driver_unmap_region(d, regs, regs_size);
+	regs = NULL;
+	return -1;
 }
 
 /*

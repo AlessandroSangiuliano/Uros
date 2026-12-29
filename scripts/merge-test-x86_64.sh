@@ -201,6 +201,10 @@ LOST=0 UNSEEN=0 LOST_WHERE=""
 #             and bootfb's own line that the screen is its -- what "harness"
 #             would pass a bootfb that stayed without drawing -- and
 #             display_test's ten, the session bootfb serves (#970)
+#   disks     the harness's verdict, of entry 84's disks.conf, and the questions
+#             of ahci_probe and virtio_blk_probe by their lines (#914): a chora
+#             whose controller had no disk of a probe's says no WRONG, and
+#             "harness" would pass it
 #   fbpanic   entry 75's fbpanic.conf: the console handing the framebuffer to
 #             bootfb, then fbpanic's asking for the debugger and the panic it
 #             gets, in that order -- the panic that the way down draws on a
@@ -498,6 +502,9 @@ ENTRIES="
 83 dmastop --edu
 83 dmastop --edu_--iommu_intel
 83 dmastop --edu_--iommu_amd
+84 disks --probe-disks
+84 disks --probe-disks_--iommu_intel
+84 disks --probe-disks_--iommu_amd
 68 chora --testdev_--iommu_intel_--edu
 68 chora --testdev_--iommu_intel_--edu 1
 68 chora --testdev_--edu_--q35
@@ -1246,6 +1253,34 @@ alone_ok() {	# -smp log-of-the-harness full-log the-test's-words-on-one-processo
 	NOTE="NOT ASKED: one processor"
 }
 
+# #914: the disk probes' questions, each by the line of one that passed: all six
+# of ahci_probe, and of the two of virtio_blk_probe, the fast disk's four and the
+# slow one's three.
+disks_answered() {	# log
+	local p a='ahci_probe@[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]: ' v='virtio_blk_probe@[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]: '
+	for p in "$a" "$v"; do
+		grep -aqE "${p}the controller opened [0-9]+ times, each time with the next thing it asks for refused: .*; 0 were kept \(#914\)" "$1" &&
+			grep -aqE "${p}8 threads gave the disk 512 commands, [0-9]+ at a time at the most, in [0-9]+ ms: 0x0, 0 words read back wrong, 0 waited out, " "$1" &&
+			grep -aqE "${p}a read whose interrupt was held back: 0x0 after [0-9]+ ms, of 300, the disk asked 1 time \(#914\)" "$1" &&
+			grep -aqE "${p}a read past the end of the disk: 0x5, .* and the one after it 0x0 \(#914\)" "$1" &&
+			grep -aqE "${p}[0-9]+ reads of a disk that takes its time: 0x0 in [0-9]+ ms, " "$1" &&
+			grep -aqE "${p}a read given 200 ms of a disk that takes a second: 0x31 after [0-9]+ ms by the clock, 1 slot lost, and the one after it 0x0 " "$1" || return 1
+	done
+	grep -aqE "${a}6 of 6 questions of its disks passed" "$1" &&
+		grep -aqE "${v}4 of 4 questions of its disks passed" "$1" &&
+		grep -aqE "${v}3 of 3 questions of its disks passed" "$1"
+}
+
+# #914: edu_probe's commands that are slept for: one whose interrupt was held
+# back, the device asked about it once and not in a loop; one that never ends,
+# over by the clock; and many at a time, each told of its own and in time.
+chora_commands() {	# log
+	local p='edu_probe@[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]: '
+	grep -aqE "${p}a command whose interrupt was held back: .* the device asked 1 time, and done with it \(#914\)" "$1" &&
+		grep -aqE "${p}a command that never ends: 0x31 after [0-9]+ ms by the clock, " "$1" &&
+		grep -aqE "${p}[0-9]+ threads gave [0-9]+ commands .*: 0 had another answer than their own, 0 were told " "$1"
+}
+
 # #978: edu_probe's DMA round trip, and the kind of address it went through,
 # echoed for the note.  Where the kernel says that it isolates DMA the
 # address is an IOVA, from 4 GiB up (IOMMU_IOVA_BASE), nine hex digits or
@@ -1297,6 +1332,12 @@ judge() {	# entry verdict log-of-the-harness full-log accelerator -smp
 	# which a bootfb that found nothing to draw on does too, so the
 	# console's handing the framebuffer over and bootfb's own line are
 	# asked for as well.
+	# #914: chora's AHCI and virtio drivers on disks of their own.  Commands are
+	# slept for: as many as eight threads give, one whose interrupt is held
+	# back, one that the disk refuses, and one of a disk that takes a second.
+	# And what it asks for is given back on every way out of opening it.
+	disks)	harness_ended "$h" && disks_answered "$f" &&
+		NOTE="ahci_probe and virtio_blk_probe: every question of their disks passed" ;;
 	bootfb) harness_ended "$h" &&
 		grep -aq 'bootfb_test: 1 of 1 arms passed' "$f" &&
 		grep -aq 'display_test: 10 of 10 arms passed' "$f" &&
@@ -1704,6 +1745,7 @@ judge() {	# entry verdict log-of-the-harness full-log accelerator -smp
 	# #978: after a DMA round trip through it, at an address of the kind
 	# the boot's translation says; #417: and again within the 28 bits its
 	# reach is then declared as, and a buffer within 20 refused (chora_dma).
+	# #914: and edu_probe's commands that are slept for (chora_commands).
 	# #964: and --testdev, QEMU's pci-testdev, whose module crash_probe dies
 	# at its start every time: chora_test's [9] counts the HAL's starts of
 	# it up to its limit, and is in chora_test's count.  And no arm of
@@ -1721,6 +1763,7 @@ judge() {	# entry verdict log-of-the-harness full-log accelerator -smp
 		grep -aqE 'REFUSED to task 0x[0-9a-f]+ \(chora_probe@[^)]*\) .*claimed by task 0x[0-9a-f]+ \(chora_probe@' "$f" &&
 		grep -aqE 'edu_probe@[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]: took an interrupt, message slot [0-9]+, status 0x977' "$f" &&
 		grep -aqE 'edu_probe@[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]: edu_probe drives the device' "$f" &&
+		chora_commands "$f" &&
 		dma=$(chora_dma "$e" "$f") &&
 		out=$(grep -aoE 'chora_test: [0-9]+ of [0-9]+ arms passed' "$f" | tail -n 1) &&
 		mod=$(grep -aoE 'modload_test: [0-9]+ of [0-9]+ arms passed' "$f" | tail -n 1) &&

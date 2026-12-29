@@ -307,6 +307,14 @@ main(int argc, char **argv)
 		return 1;
 	}
 	if (ops->attach(&the_device) != 0) {
+		const struct driver_held	*h = &the_device.held;
+
+		/* #914: before the task ends, and the kernel hides it. */
+		if (h->regions + h->buffers + h->interrupts != 0)
+			driver_log(&the_device, "WRONG -- %s refuses the device "
+				   "and keeps what it asked for: %u regions, %u "
+				   "DMA buffers, %u interrupts (#914)", ops->name,
+				   h->regions, h->buffers, h->interrupts);
 		driver_log(&the_device, "%s did not take the device", ops->name);
 		return 1;
 	}

@@ -1,0 +1,22 @@
+Kind: ablation
+Issue: #914
+Takes out: the chain by which the device says which request it is done with -- the oldest that it was given is taken for the one that it answers, as block_device_server's driver does (#730): requests that come back in another order wake each other's givers, before their own has been carried out
+Run: --probe-disks --entry 84 120 -smp 4
+Expect: virtio_blk_probe@[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]: WRONG -- 8 threads gave the disk [0-9]+ commands, 
+Note: it is the fast disk's eight threads that show it, whose commands of 1 to 16 pages QEMU's own threads end out of their order.  The slow disk's late answer comes while nobody waits, and is dropped all the same.
+
+diff --git a/uros/src/servers/chora/virtio/virtio_blk.c b/uros/src/servers/chora/virtio/virtio_blk.c
+index 2282a735f..e79245427 100644
+--- a/uros/src/servers/chora/virtio/virtio_blk.c
++++ b/uros/src/servers/chora/virtio/virtio_blk.c
+@@ -87,7 +87,9 @@ blk_over(void *arg, uint64_t given, uint64_t *failed)
+ 	unsigned int		s;
+ 
+ 	while (virtio_queue_done(&b->q, &head)) {
+-		s = b->indirect ? head : head / CHAIN;
++		/* ablations/914-virtio-answer-by-turn.patch */
++		s = given & ~over ? (unsigned int)__builtin_ctzll(given & ~over)
++				  : DRIVER_COMMANDS_MAX;
+ 		if (s >= DRIVER_COMMANDS_MAX || !(given & ((uint64_t)1 << s)))
+ 			continue;
+ 		over |= (uint64_t)1 << s;
