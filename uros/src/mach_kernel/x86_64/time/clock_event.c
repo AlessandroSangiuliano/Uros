@@ -2491,6 +2491,12 @@ clock_event_queue_at_the_tick(void)
 	       timebase_resolution_ns() >= tick_ns;
 }
 
+boolean_t
+machine_callout_at_the_tick(void)
+{
+	return clock_event_queue_at_the_tick();
+}
+
 void
 machine_callout_new(int cpu, uint64_t latest, uint64_t earliest)
 {

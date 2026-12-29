@@ -251,6 +251,12 @@ machine_callout_resolution(void)
 	return (uint64_t) (1000000000 / hz);
 }
 
+boolean_t
+machine_callout_at_the_tick(void)
+{
+	return TRUE;
+}
+
 /*
  * Nothing to arm: every processor's tick runs its queue from hertz_tick(), so
  * a callout runs at its processor's first tick at or past its deadline --

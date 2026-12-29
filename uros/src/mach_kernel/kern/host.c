@@ -140,6 +140,7 @@
 #include <mach/kern_return.h>
 #include <mach/machine.h>
 #include <mach/port.h>
+#include <kern/callout.h>		/* #1027: machine_callout_at_the_tick */
 #include <kern/processor.h>
 #include <kern/sched_prim.h>		/* #446: sched_rpc_handoff_counts */
 #include <ipc/ipc_mqueue.h>		/* ipc_dts_smp */
@@ -301,7 +302,12 @@ host_info(
 
 		sched_info = (host_sched_info_t) info;
 
-		sched_info->min_timeout = tick / 1000; /* XXX */
+		/*
+		 * A tick only where nothing but the tick ends a wait; else the
+		 * unit that a timeout is asked in (#1027).
+		 */
+		sched_info->min_timeout = machine_callout_at_the_tick() ?
+					  tick / 1000 : 1;
 		sched_info->min_quantum = tick / 1000; /* XXX */
 
 		*count = HOST_SCHED_INFO_COUNT;
