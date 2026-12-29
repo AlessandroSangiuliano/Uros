@@ -8,15 +8,15 @@ Expect: idle_tick_test: \[back\] cpu [0-9]+ took no tick and skipped none while 
 Expect: clock_event: cpu [0-9]+ took 0 ticks in window 1, and skipped [0-9]+ with nothing to run, .* -- WRONG: fewer than half the ticks the window holds, the clock stopped \(#593\)
 
 diff --git a/uros/src/mach_kernel/x86_64/time/clock_event.c b/uros/src/mach_kernel/x86_64/time/clock_event.c
-index 8d068a2ec..ccbe99795 100644
+index d9d8618d3..a7c0e0bed 100644
 --- a/uros/src/mach_kernel/x86_64/time/clock_event.c
 +++ b/uros/src/mach_kernel/x86_64/time/clock_event.c
-@@ -1994,9 +1994,7 @@ tick_restart(unsigned cpu)
+@@ -2258,9 +2258,7 @@ tick_restart(unsigned cpu)
  	}
  	tick_idle_set(cpu, 0, due, n);
  	tick_idle[cpu].longer = n != 0;
 -	if ((armed_tsc[cpu] == 0 || due < armed_tsc[cpu]) &&
--	    !timer_arm_until(cpu, due, 0))
+-	    !timer_arm_until(cpu, due, TIMER_FOR_TICK))
 -		(void) clock_event_arm_tick();
 +	/* 1026-tick-not-armed-at-the-return */
  }

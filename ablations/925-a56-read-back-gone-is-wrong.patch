@@ -7,7 +7,7 @@ Expect: act_test: \[56\] round [0-9]+: at one processor the victim read itself n
 diff --git a/uros/src/tests/act_test/act_test.c b/uros/src/tests/act_test/act_test.c
 --- a/uros/src/tests/act_test/act_test.c
 +++ b/uros/src/tests/act_test/act_test.c
-@@ -3861,9 +3861,7 @@ a56_load_read(struct a56_load *l)
+@@ -4062,9 +4062,7 @@ a56_load_read(struct a56_load *l)
  static int
  a56_depression_ran_out(void)
  {

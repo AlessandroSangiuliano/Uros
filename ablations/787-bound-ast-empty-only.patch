@@ -6,14 +6,16 @@ Run: --entry 64 300 -smp 2
 Expect: bound_ipi_test: WRONG .* waited for its timer
 
 diff --git a/uros/src/mach_kernel/kern/sched_prim.c b/uros/src/mach_kernel/kern/sched_prim.c
-index de12a511..4b4f5cf3 100644
+index 6084bdb3c..5b2526590 100644
 --- a/uros/src/mach_kernel/kern/sched_prim.c
 +++ b/uros/src/mach_kernel/kern/sched_prim.c
-@@ -3153,7 +3153,7 @@ thread_setrun(
+@@ -3721,9 +3721,7 @@ thread_setrun(
  		    (active = cpu_data[processor->slot_num].active_thread)
  							!= THREAD_NULL &&
  		    ((was_empty && active->bound_processor != processor) ||
--		     active->sched_pri > th->sched_pri)) {
+-		     active->sched_pri > th->sched_pri ||
+-		     (active->sched_pri == th->sched_pri &&
+-		      !processor->first_quantum))) {	/* #1027 */
 +		     FALSE)) {	/* 787-bound-ast-empty-only: the queue empty, nothing else */
  #if 0
  		    /*

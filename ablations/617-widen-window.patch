@@ -5,10 +5,10 @@ Run: --entry 14 1200 -smp 4
 Premise: none -- its window opens at every thread's first return to ring 3, which every boot makes; a preemption landing in it is what the ablated boot meets, and the fixed tree, with interrupts off across it, can show none
 
 diff --git a/uros/src/mach_kernel/x86_64/trap/trap.c b/uros/src/mach_kernel/x86_64/trap/trap.c
-index 52e39063b..7ce998783 100644
+index 08aff5396..cec71cf29 100644
 --- a/uros/src/mach_kernel/x86_64/trap/trap.c
 +++ b/uros/src/mach_kernel/x86_64/trap/trap.c
-@@ -1502,6 +1502,39 @@ thread_return_ast_report(void)
+@@ -1558,6 +1558,39 @@ thread_return_ast_report(void)
  	       return_ast_read_on);
  }
  
@@ -48,11 +48,11 @@ index 52e39063b..7ce998783 100644
  void
  thread_return_ast(void)
  {
-@@ -1534,6 +1567,7 @@ thread_return_ast(void)
+@@ -1590,6 +1623,7 @@ thread_return_ast(void)
  		 */
  		if ((thread = current_thread()) != THREAD_NULL)
  			ast_on(cpu, thread->ast & AST_PER_THREAD);
 +		return_ast_widen();
  		if ((need_ast[cpu] & AST_ALL) == 0)
  			break;
- 		interrupts_enable();
+ 		/*

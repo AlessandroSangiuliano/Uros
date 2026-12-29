@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #723
+Takes out: nothing -- a probe: a slice lasts a quarter of what sched_slice_us says, so preempt_test's three threads, bound to one processor, change hands four times as often as it promises. Before #723 the test counted nothing, and passed it.
+Accel: tcg,kvm
+Run: --entry 5 300 -smp 1
+Expect: preempt_test: WRONG .* changed hands [0-9]+ times in [0-9]+ ticks
+Note: entry 5 is -P; at one processor the test is the form load_context() starts. Not entry 21, whose clock is the HPET's broadcast: a slice ends at a tick there, a quarter of one like a whole one.
+
+diff --git a/uros/src/mach_kernel/kern/sched_prim.c b/uros/src/mach_kernel/kern/sched_prim.c
+index 6084bdb3c..1e813e176 100644
+--- a/uros/src/mach_kernel/kern/sched_prim.c
++++ b/uros/src/mach_kernel/kern/sched_prim.c
+@@ -1923,6 +1923,7 @@ slice_begin(
+ 	whole = machine_slice_counts(thread->policy == POLICY_RR ?
+ 				     (unsigned) thread->sched_data :
+ 				     sched_slice_us);
++	whole /= 4;	/* 723-slice-cut-in-four */
+ 	end = now + (left != 0 && left < whole ? left : whole);
+ 	return end != 0 ? end : 1;
+ }

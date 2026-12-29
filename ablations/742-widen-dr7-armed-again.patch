@@ -4,7 +4,7 @@ Holds open: what a GitHub runner did once in 1776 boots, a DR7 armed again after
 Run: --entry 14 1200 -smp 1
 Premise: 742-widen: dr7 armed again on the boot processor, at each of its ticks
 diff --git a/uros/src/mach_kernel/x86_64/time/clock_event.c b/uros/src/mach_kernel/x86_64/time/clock_event.c
-index f93fd27ea..af7ed8073 100644
+index d9d8618d3..7eb6ffa21 100644
 --- a/uros/src/mach_kernel/x86_64/time/clock_event.c
 +++ b/uros/src/mach_kernel/x86_64/time/clock_event.c
 @@ -136,6 +136,7 @@ static int		task_panic_armed;
@@ -15,7 +15,7 @@ index f93fd27ea..af7ed8073 100644
  static uint8_t		event_vector;
  
  /* ------------------------------------------------------ tsc-deadline ---- */
-@@ -1264,6 +1265,13 @@ clock_event_drain_reports(void)
+@@ -1546,6 +1547,13 @@ clock_event_drain_reports(void)
  {
  	unsigned	cpu;
  
@@ -29,9 +29,9 @@ index f93fd27ea..af7ed8073 100644
  	/*
  	 * ⚠️ Thread context only.  This prints, and printing is exactly what the
  	 * handler may not do -- calling this from an interrupt would put the
-@@ -1385,6 +1393,15 @@ clock_event_tick(struct trap_frame *frame)
- 	boolean_t	usermode;
+@@ -1668,6 +1676,15 @@ clock_event_tick(struct trap_frame *frame)
  	vm_offset_t	pc;
+ 	uint64_t	by = 0;
  
 +	/* 742-widen: DR7 armed again on the boot processor at each of its
 +	 * ticks once a thread runs, after #440's window test, as one runner

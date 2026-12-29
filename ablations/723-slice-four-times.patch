@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #723
+Takes out: nothing -- a probe: a slice lasts four times as long as sched_slice_us says, so preempt_test's three threads, bound to one processor, change hands a quarter as often as it promises. Before #723 the test counted nothing, and passed it.
+Accel: tcg,kvm
+Run: --entry 5 300 -smp 4
+Expect: preempt_test: WRONG .* changed hands [0-9]+ times in [0-9]+ ticks
+Note: entry 5 is -P at four processors, the form whose three threads run on an application processor, watched from the boot processor. 723-slice-cut-in-four asks the other side, at one processor. The two were 723-quantum-four-times and 723-quantum-every-tick while a slice was counted in ticks (#1027).
+
+diff --git a/uros/src/mach_kernel/kern/sched_prim.c b/uros/src/mach_kernel/kern/sched_prim.c
+index 6084bdb3c..1f6f2ad19 100644
+--- a/uros/src/mach_kernel/kern/sched_prim.c
++++ b/uros/src/mach_kernel/kern/sched_prim.c
+@@ -1923,6 +1923,7 @@ slice_begin(
+ 	whole = machine_slice_counts(thread->policy == POLICY_RR ?
+ 				     (unsigned) thread->sched_data :
+ 				     sched_slice_us);
++	whole *= 4;	/* 723-slice-four-times */
+ 	end = now + (left != 0 && left < whole ? left : whole);
+ 	return end != 0 ? end : 1;
+ }

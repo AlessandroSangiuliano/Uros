@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #1027
+Takes out: the slice of a thread that an idle processor is given -- it goes on with the idle thread's, which has none, and the first tick finds it over
+Accel: tcg,kvm
+Run: --entry 61 300 -smp 1
+Expect: slice_test: \[idle\] .* -- WRONG, not where its deadline is
+
+diff --git a/uros/src/mach_kernel/kern/sched_prim.c b/uros/src/mach_kernel/kern/sched_prim.c
+index 6084bdb3c..61ae79c27 100644
+--- a/uros/src/mach_kernel/kern/sched_prim.c
++++ b/uros/src/mach_kernel/kern/sched_prim.c
+@@ -4340,7 +4340,7 @@ idle_thread_continue(void)
+ 			/*
+ 			 *	The new thread's slice, from the switch.
+ 			 */
+-			myprocessor->slice_fresh = TRUE;
++			/* 1027-idle-gives-no-slice */
+ 			myprocessor->first_quantum = TRUE;
+ #if	FAST_IDLE
+ 			if (idle_thread_type == FAKE_IDLE_THREAD) {

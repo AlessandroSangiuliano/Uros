@@ -6,15 +6,15 @@ Run: --entry 41 120 -smp 4
 Expect: the TSC checked against the .* — WRONG, the rate in use is not the exact source's
 
 diff --git a/uros/src/mach_kernel/x86_64/time/tsc.c b/uros/src/mach_kernel/x86_64/time/tsc.c
-index 0a6866b0..73dfdd3a 100644
+index 496c5df73..2fd2c15e0 100644
 --- a/uros/src/mach_kernel/x86_64/time/tsc.c
 +++ b/uros/src/mach_kernel/x86_64/time/tsc.c
-@@ -54,7 +54,7 @@ static void exact_decide(void)
+@@ -55,7 +55,7 @@ static void exact_decide(void)
  	adopted = exact_choose(e.tsc_hz, tsc_rate, rulers_bracket_ppm(),
  			       &source);
  	if (adopted != 0)
--		tsc_rate = adopted;
-+		tsc_rate = adopted - adopted / 32;
+-		rate_is(adopted);
++		rate_is(adopted - adopted / 32);
  }
  
  const struct exact_choice *tsc_source(void)

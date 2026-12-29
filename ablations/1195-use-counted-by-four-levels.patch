@@ -5,19 +5,21 @@ Run: --entry 61 300 -smp 1
 Expect: turn_test: \[5\] V, a level worse than two threads that give each other the processor, ran when they had used .* -- WRONG
 
 diff --git a/uros/src/mach_kernel/kern/priority.c b/uros/src/mach_kernel/kern/priority.c
+index 29551b92b..b403abbe2 100644
 --- a/uros/src/mach_kernel/kern/priority.c
 +++ b/uros/src/mach_kernel/kern/priority.c
-@@ -269,10 +269,13 @@ thread_quantum_update(
- 			else if (thread->policy == POLICY_TIMESHARE &&
- 				 thread->depress_priority < 0) {
- 				thread_timer_delta(thread);
-+				if (myprocessor->quantum <= 0 ||
-+				    thread->sched_delta >= 1U << (PRI_SHIFT + 2 + SCHED_SHIFT)) {
- 				thread->sched_usage = sched_usage_sum(
- 				    thread->sched_usage, thread->sched_delta);
- 				thread->sched_delta = 0;
- 				compute_my_priority(thread);
-+				}
- 			}
- 			thread_unlock(thread);
+@@ -205,10 +205,14 @@ thread_slice_update(
+ 		else if (thread->policy == POLICY_TIMESHARE &&
+ 			 thread->depress_priority < 0) {
+ 			thread_timer_delta(thread);
++			if (myprocessor->slice_end == 0 ||
++			    thread->sched_delta >=
++			    1U << (PRI_SHIFT + 2 + SCHED_SHIFT)) {
+ 			thread->sched_usage = sched_usage_sum(
+ 			    thread->sched_usage, thread->sched_delta);
+ 			thread->sched_delta = 0;
+ 			compute_my_priority(thread);
++			}
  		}
+ 		thread_unlock(thread);
+ 	}

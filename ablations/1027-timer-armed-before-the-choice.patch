@@ -1,0 +1,23 @@
+Kind: ablation
+Issue: #1027
+Takes out: the wait for the next thread -- the clock's interrupt arms its processor's timer itself, before the thread that runs next is chosen, and where that one's slice ends sooner the timer is armed again for it
+Accel: tcg,kvm
+Run: --entry 61 300 -smp 1
+Expect: slice_test: \[once\] .* -- WRONG, more than once for one
+
+diff --git a/uros/src/mach_kernel/x86_64/time/clock_event.c b/uros/src/mach_kernel/x86_64/time/clock_event.c
+index 467210c9d..e3da2fbc4 100644
+--- a/uros/src/mach_kernel/x86_64/time/clock_event.c
++++ b/uros/src/mach_kernel/x86_64/time/clock_event.c
+@@ -2057,10 +2057,7 @@ timer_settle(unsigned cpu)
+ static void
+ timer_owe(unsigned cpu)
+ {
+-	if (trap_in_replay())
+-		timer_settle(cpu);
+-	else
+-		timer_owed[cpu] = 1;
++	timer_settle(cpu);	/* 1027-timer-armed-before-the-choice */
+ }
+ 
+ void

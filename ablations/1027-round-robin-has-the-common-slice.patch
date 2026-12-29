@@ -1,0 +1,23 @@
+Kind: ablation
+Issue: #1027
+Takes out: a round-robin thread's own quantum -- it has every other thread's slice, whatever thread_policy() was asked for
+Accel: tcg,kvm
+Run: --entry 61 300 -smp 1
+Expect: slice_test: \[short\] .* -- WRONG, not where its deadline is
+
+diff --git a/uros/src/mach_kernel/kern/sched_prim.c b/uros/src/mach_kernel/kern/sched_prim.c
+index 6084bdb3c..e90d18120 100644
+--- a/uros/src/mach_kernel/kern/sched_prim.c
++++ b/uros/src/mach_kernel/kern/sched_prim.c
+@@ -1920,9 +1920,8 @@ slice_begin(
+ 	thread->unconsumed_quantum = 0;
+ 	if (thread->policy == POLICY_FIFO || (thread->state & TH_IDLE))
+ 		return 0;
+-	whole = machine_slice_counts(thread->policy == POLICY_RR ?
+-				     (unsigned) thread->sched_data :
+-				     sched_slice_us);
++	/* 1027-round-robin-has-the-common-slice */
++	whole = machine_slice_counts(sched_slice_us);
+ 	end = now + (left != 0 && left < whole ? left : whole);
+ 	return end != 0 ? end : 1;
+ }

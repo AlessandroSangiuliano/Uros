@@ -8,7 +8,7 @@ Expect: act_test: \[56\] round [0-9]+: at one processor the victim's depression 
 diff --git a/uros/src/tests/act_test/act_test.c b/uros/src/tests/act_test/act_test.c
 --- a/uros/src/tests/act_test/act_test.c
 +++ b/uros/src/tests/act_test/act_test.c
-@@ -4140,9 +4140,7 @@ arm_fifty_six_abort_reaches_user_mode(void)
+@@ -4348,9 +4348,7 @@ arm_fifty_six_abort_reaches_user_mode(void)
  		 * the processor taken by others, and the round went on with the
  		 * victim at its own priority (see a56_victim()).
  		 */

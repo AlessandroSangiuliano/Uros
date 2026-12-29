@@ -9,7 +9,9 @@ Script: 300
 Script: -smp
 Script: 1
 Note: run-x86_64.sh is run as a Script, made so before #1102, when a Run: boot's Expect was read in the console log alone and "still waiting for:", the harness's line for a boot that stopped gaining lines, is only in what it printed: the first version of this patch had Run: and could never have been caught. Since #1102 a Run: boot's Expect is read there as well. ablate.sh puts --kvm in front under KVM
+Note: with a slice that ends at its deadline (#1027) the boot does not stop under TCG: the arm's main thread comes to the end of its waits after some 200 s, with one thread_terminate() of 32 made, and the arm says WRONG itself (two boots of two). Under KVM the boot stops, as it did under both before
 Expect: still waiting for: act_test: \[0-9\]\* of \[0-9\]\* arms passed
+Expect: act_test: \[48\] hint against the lock order stopped: .* WRONG \(#889\)
 
 diff --git a/uros/src/mach_kernel/kern/syscall_subr.c b/uros/src/mach_kernel/kern/syscall_subr.c
 index 394829e64..1639c5423 100644

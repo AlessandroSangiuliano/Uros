@@ -5,11 +5,11 @@ Run: --entry 0 300 -smp 1
 Expect: tick_hold: the master held at SPLHI for [0-9]+ ms: 0 tick\(s\) since boot more at its end, .* -- WRONG, it is the master's tick that counts them
 
 diff --git a/uros/src/mach_kernel/kern/mach_clock.c b/uros/src/mach_kernel/kern/mach_clock.c
-index 627334774..a863ff567 100644
+index 79e44a6f8..8ad7e45ea 100644
 --- a/uros/src/mach_kernel/kern/mach_clock.c
 +++ b/uros/src/mach_kernel/kern/mach_clock.c
 @@ -416,6 +416,8 @@ hertz_tick(
- 	thread_quantum_update(my_cpu, thread, 1,
+ 	thread_quantum_update(my_cpu, thread,
  			      overide_idle?CPU_STATE_SYSTEM:state);
  
 +	if (my_cpu == master_cpu)	/* 1026-ticks-counted-by-the-master */

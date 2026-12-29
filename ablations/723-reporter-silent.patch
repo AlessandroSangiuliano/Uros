@@ -10,7 +10,7 @@ Note: the fixed arm takes only widens, so it boots the tree as it is, with its T
 diff --git a/uros/src/mach_kernel/x86_64/time/preempt_test.c b/uros/src/mach_kernel/x86_64/time/preempt_test.c
 --- a/uros/src/mach_kernel/x86_64/time/preempt_test.c
 +++ b/uros/src/mach_kernel/x86_64/time/preempt_test.c
-@@ -294,6 +294,9 @@ preempt_reporter(void)
+@@ -296,6 +296,9 @@ preempt_reporter(void)
  	uint64_t	t0, deadline;
  	unsigned long	a, b, turns0, ticks0, turns, ticks, promised;
  
@@ -18,5 +18,5 @@ diff --git a/uros/src/mach_kernel/x86_64/time/preempt_test.c b/uros/src/mach_ker
 +		cpu_pause();
 +
  	/*
- 	 * Two seconds, measured against the TSC.  Long enough for about twenty
- 	 * hand-overs at 100 Hz, one a quantum (#723), so a single unlucky
+ 	 * Two seconds, measured against the TSC: hand-overs enough, one a
+ 	 * slice (#723), so a single unlucky handover cannot be mistaken for the

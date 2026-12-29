@@ -6,11 +6,11 @@ Expect: tick_hold: the master held at SPLHI for [0-9]+ ms: .* -- WRONG, it is th
 Note: made again on 28/12 for #1026: the time of day is read from the timebase when it is asked for, so the master's hertz_tick() calls utime_tick() again, and utime_get() reads what it makes
 
 diff --git a/uros/src/mach_kernel/kern/mach_clock.c b/uros/src/mach_kernel/kern/mach_clock.c
-index 627334774..6c536ec33 100644
+index 79e44a6f8..1aa583839 100644
 --- a/uros/src/mach_kernel/kern/mach_clock.c
 +++ b/uros/src/mach_kernel/kern/mach_clock.c
 @@ -416,6 +416,11 @@ hertz_tick(
- 	thread_quantum_update(my_cpu, thread, 1,
+ 	thread_quantum_update(my_cpu, thread,
  			      overide_idle?CPU_STATE_SYSTEM:state);
  
 +	if (my_cpu == master_cpu) {	/* 318-kept-time-counted-in-ticks */

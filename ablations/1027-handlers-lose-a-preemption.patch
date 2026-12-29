@@ -1,0 +1,21 @@
+Kind: ablation
+Issue: #1027
+Takes out: a preemption's staying pending past a thread's return handlers -- ast_taken() takes it from the processor's word with the handlers, runs these and leaves, and it is found again at the next tick
+Accel: tcg,kvm
+Run: --entry 61 300 -smp 1
+Expect: slice_test: \[kept\] .* -- WRONG, lost until the next tick
+
+diff --git a/uros/src/mach_kernel/kern/ast.c b/uros/src/mach_kernel/kern/ast.c
+index 3e2185b3c..c8e1f524e 100644
+--- a/uros/src/mach_kernel/kern/ast.c
++++ b/uros/src/mach_kernel/kern/ast.c
+@@ -211,8 +211,7 @@ extern void	log_thread_action(thread_t, char *);
+ 	 * was over, or a better thread, waited for the next tick to be found
+ 	 * again.  It stays pending, and the caller's loop comes back for it.
+ 	 */
+-	if (reasons & AST_APC)
+-		reasons &= ~AST_PREEMPT;
++	/* 1027-handlers-lose-a-preemption */
+ 	need_ast[mycpu] &= ~reasons;
+ 	mp_enable_preemption();
+ 

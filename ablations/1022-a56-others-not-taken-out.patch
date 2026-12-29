@@ -8,7 +8,7 @@ Expect: act_test: \[56\] the rounds took [0-9]+ ms at one processor, more than
 diff --git a/uros/src/tests/act_test/act_test.c b/uros/src/tests/act_test/act_test.c
 --- a/uros/src/tests/act_test/act_test.c
 +++ b/uros/src/tests/act_test/act_test.c
-@@ -4346,7 +4346,8 @@ arm_fifty_six_abort_reaches_user_mode(void)
+@@ -4580,7 +4580,8 @@ arm_fifty_six_abort_reaches_user_mode(void)
  			long long	busy_ms = ticks ?
  					  (long long) took * busy / ticks : 0;
  
@@ -17,4 +17,4 @@ diff --git a/uros/src/tests/act_test/act_test.c b/uros/src/tests/act_test/act_te
 +			others = 0;	/* busy_ms - ours, taken out */
  			printf("act_test: [56] at one processor others held it "
  			       "%ld ms of the rounds' %ld: %u of its %u ticks "
- 			       "were busy, %lld ms of them this task's "
+ 			       "were busy, %lld ms of them this task's; the "
