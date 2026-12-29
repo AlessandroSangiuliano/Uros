@@ -1,0 +1,100 @@
+Kind: widen
+Issue: #1026
+Holds open: a reader of the time of day between the pair and the count, while adjtime() begins a slew -- clock_walk asks for one of its readers of the time of day to be held (one of the monotonic clock takes the same pair, and the slew is not in what it gives), begins the slew when one is, and the reader goes on 150 ms after the pair has changed: what it makes of the pair it has is 75 us above what the next reading gives, several times what lies between two readings under TCG
+Run: --entry 0 300 -smp 4
+Premise: clock_walk: \[widen\] a reader had the pair of before the slew until 150 ms after it began
+
+diff --git a/uros/src/mach_kernel/x86_64/time/clock_walk_test.c b/uros/src/mach_kernel/x86_64/time/clock_walk_test.c
+index c7fc9682f..6ff1c6309 100644
+--- a/uros/src/mach_kernel/x86_64/time/clock_walk_test.c
++++ b/uros/src/mach_kernel/x86_64/time/clock_walk_test.c
+@@ -162,7 +162,13 @@ cw_step(int clock, int slot)
+ 
+ 	hw_lock_lock(&cw_lock);
+ 	before = rdtsc_ordered();
+-	now = cw_read(clock);
++	{
++		extern volatile thread_t tb_hold_who;	/* 1026-widen */
++
++		tb_hold_who = clock == 0 ? current_thread() : THREAD_NULL;
++		now = cw_read(clock);
++		tb_hold_who = THREAD_NULL;
++	}
+ 	after = rdtsc_ordered();
+ 	first = cw_first_clock[slot][clock];
+ 	if (first == 0) {
+@@ -386,8 +392,14 @@ clock_walk_test(void)
+ 	cw_go = 1;
+ 	t0 = rdtsc();
+ 	while ((ms = (rdtsc() - t0) / (rate / 1000)) < CW_MS) {
+-		if (!slew.begun && ms >= CW_SLEW_AT)
++		if (!slew.begun && ms >= CW_SLEW_AT) {
++			extern volatile int tb_hold;	/* 1026-widen */
++
++			tb_hold = 1;
++			while (tb_hold == 1)
++				cpu_pause();
+ 			cw_slew_begin(&slew);
++		}
+ 		cw_step(0, master_cpu);
+ 		cw_step(1, master_cpu);
+ 	}
+@@ -396,6 +408,14 @@ clock_walk_test(void)
+ 	if (wrap)
+ 		count1 = timebase_count();
+ 	thread_bind(current_thread(), PROCESSOR_NULL);
++	{
++		extern volatile int tb_hold;	/* 1026-widen */
++
++		printf("clock_walk: [widen] %s (#1026)\n", tb_hold == 3 ?
++		       "a reader had the pair of before the slew until 150 "
++		       "ms after it began" : "no reader was held over the "
++		       "beginning of the slew");
++	}
+ 	if (slew.begun)
+ 		cw_slew_end(&slew);
+ 	else
+diff --git a/uros/src/mach_kernel/x86_64/time/timebase.c b/uros/src/mach_kernel/x86_64/time/timebase.c
+index a8eba759a..2979f995a 100644
+--- a/uros/src/mach_kernel/x86_64/time/timebase.c
++++ b/uros/src/mach_kernel/x86_64/time/timebase.c
+@@ -593,6 +593,31 @@ timebase_floor(uint64_t m)
+  * would give out one from the old slew, late in it, and the next reading,
+  * from the new one, could be below it.
+  */
++volatile int	tb_hold;	/* 1026-widen: 1 asked, 2 held, 3 let go, 4 late */
++volatile thread_t tb_hold_who;	/* clock_walk's, as it reads the time of day */
++
++static void
++tb_widen_hold(uint32_t seq)
++{
++	uint64_t	ms = tsc_hz() / 1000, t0;
++
++	if (tb_hold != 1 || tb_hold_who != current_thread() ||
++	    !__sync_bool_compare_and_swap(&tb_hold, 1, 2))
++		return;
++	t0 = rdtsc_ordered();
++	while (tb_seq == seq) {
++		__asm__ __volatile__("pause");
++		if (rdtsc_ordered() - t0 > 500 * ms) {
++			tb_hold = 4;
++			return;
++		}
++	}
++	t0 = rdtsc_ordered();
++	while (rdtsc_ordered() - t0 < 150 * ms)
++		__asm__ __volatile__("pause");
++	tb_hold = 3;
++}
++
+ void
+ timebase_both_ns(uint64_t *mono, uint64_t *real)
+ {
+@@ -607,6 +632,7 @@ timebase_both_ns(uint64_t *mono, uint64_t *real)
+ 			*real = 0;
+ 			return;
+ 		}
++		tb_widen_hold(seq);	/* 1026-widen */
+ 		m = timebase_floor(tb_at(&p, tb_count(&p)));
+ 		*mono = m;
+ 		*real = (uint64_t) ((int64_t) m + p.wall.off

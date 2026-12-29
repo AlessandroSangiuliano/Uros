@@ -1,20 +1,34 @@
 Kind: ablation
 Issue: #318
-Takes out: the kept time read from the timebase -- utime_tick() advances `time' by a tick a tick, as before #318, and a tick held back costs it the hold's other ticks for good (#717): after each of tick_hold's holds the kept time must be found more than a tick behind the TSC
+Takes out: the kept time read from the timebase -- utime_tick() advances `time' by a tick a tick, as before #318, and a tick held back costs it the hold's other ticks for good (#717): read while tick_hold holds the master, the kept time must be found not to have moved
 Run: --entry 0 300 -smp 1
-Expect: tick_hold: the master held at SPLHI for [0-9]+ ms: .* -- WRONG, more than a tick apart
+Expect: tick_hold: the master held at SPLHI for [0-9]+ ms: .* -- WRONG, it is the tick that keeps it
+Note: made again on 28/12 for #1026: the time of day is read from the timebase when it is asked for, so both hooks go, the tick's and utime_get()'s
 
-diff --git a/uros/src/mach_kernel/x86_64/time/timebase.c b/uros/src/mach_kernel/x86_64/time/timebase.c
-index f4db78e30..2a82a229b 100644
---- a/uros/src/mach_kernel/x86_64/time/timebase.c
-+++ b/uros/src/mach_kernel/x86_64/time/timebase.c
-@@ -651,7 +651,8 @@ machine_timebase_tick(volatile time_value_t *t, integer_t *timedelta,
+diff --git a/uros/src/mach_kernel/x86_64/time/clock_dev.c b/uros/src/mach_kernel/x86_64/time/clock_dev.c
+index 33c164669..6ddbfa3f0 100644
+--- a/uros/src/mach_kernel/x86_64/time/clock_dev.c
++++ b/uros/src/mach_kernel/x86_64/time/clock_dev.c
+@@ -126,7 +126,8 @@ machine_timebase_get(time_value_t *t)
  {
- 	uint64_t	real;
+ 	uint64_t	mono, real;
  
 -	if (!timebase_ready())
-+	/* 318-kept-time-counted-in-ticks: `time' advanced a tick a tick */
++	/* 318-kept-time-counted-in-ticks: what the tick last made of it */
 +	if (timebase_ready() || !timebase_ready())
  		return 0;
- 	tb_keep();
- 	/* adjtime()'s slew, a tickdelta a tick, as utime_tick() made it */
+ 	timebase_both_ns(&mono, &real);
+ 	t->seconds = (integer_t) (real / NSEC_PER_SEC);
+diff --git a/uros/src/mach_kernel/x86_64/time/timebase.c b/uros/src/mach_kernel/x86_64/time/timebase.c
+index f8310059f..1dfe20c3e 100644
+--- a/uros/src/mach_kernel/x86_64/time/timebase.c
++++ b/uros/src/mach_kernel/x86_64/time/timebase.c
+@@ -765,7 +765,7 @@ timebase_count(void)
+ int
+ machine_timebase_keeps(void)
+ {
+-	return timebase_ready();
++	return 0;	/* 318-kept-time-counted-in-ticks: a tick a tick */
+ }
+ 
+ /*

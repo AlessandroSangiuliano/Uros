@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #1026
+Over: 1026-widen-reader-held-over-the-slew.patch
+Takes out: the pair asked for again once the time of day is made of it -- a reader held there while a slew begins gives out the time of day without it, and the next reading is below that
+Run: --entry 0 300 -smp 4
+Expect: clock_walk: REALTIME_CLOCK read [0-9]+ times .* WRONG -- [1-9][0-9]* step\(s\) back
+
+diff --git a/uros/src/mach_kernel/x86_64/time/timebase.c b/uros/src/mach_kernel/x86_64/time/timebase.c
+index d04d252ad..e068c31fc 100644
+--- a/uros/src/mach_kernel/x86_64/time/timebase.c
++++ b/uros/src/mach_kernel/x86_64/time/timebase.c
+@@ -636,7 +636,7 @@ timebase_both_ns(uint64_t *mono, uint64_t *real)
+ 		*real = (uint64_t) ((int64_t) m + p.wall.off
+ 				    + tb_slewed(&p.wall, m));
+ 		__asm__ __volatile__("" ::: "memory");
+-	} while (tb_seq != seq);
++	} while (0);	/* 1026-pair-not-asked-again */
+ }
+ 
+ /*
