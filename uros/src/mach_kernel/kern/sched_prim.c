@@ -2911,6 +2911,50 @@ update_priority(
 }
 
 /*
+ * Put a thread on a run queue whose lock is held, at its priority, and take
+ * it off one -- all but the count, which is the caller's, because the idle
+ * loop reads it without the lock (#1026, run_queue_requeue()).
+ */
+static __inline__ void
+run_queue_link(
+	register run_queue_t	rq,
+	register thread_t	th,
+	boolean_t		tail)
+{
+	register int	whichq = th->sched_pri;
+
+	if ( tail ) {
+		enqueue_tail(&(rq)->runq[whichq], (queue_entry_t) (th));
+	} else {
+		enqueue_head(&(rq)->runq[whichq], (queue_entry_t) (th));
+	}
+	setbit(whichq, (rq)->bitmap);
+	if (whichq < (rq)->low) {
+		(rq)->low = whichq;
+	}
+	if (whichq == DEPRESSPRI)
+		(rq)->depress_count++;
+	(th)->runq = (rq);
+	(th)->whichq = whichq;
+}
+
+static __inline__ void
+run_queue_unlink(
+	register run_queue_t	rq,
+	register thread_t	th)
+{
+	remqueue(&rq->runq[0], (queue_entry_t) th);
+	if (th->whichq == DEPRESSPRI)
+		rq->depress_count--;
+	if (queue_empty(rq->runq + th->sched_pri)) {
+		/* update run queue status */
+		clrbit(th->sched_pri, rq->bitmap);
+		rq->low = ffsbit(rq->bitmap);
+	}
+	th->runq = RUN_QUEUE_NULL;
+}
+
+/*
  * Enqueue thread on run_queue.
  */
 int
@@ -2948,20 +2992,8 @@ run_queue_enqueue(
 	 * that the lock is held, which is what the protocol asks.
 	 */
 	assert(hw_lock_held(&th->lock.interlock));
-	if ( tail ) {
-		enqueue_tail(&(rq)->runq[whichq], (queue_entry_t) (th));
-	} else {
-		enqueue_head(&(rq)->runq[whichq], (queue_entry_t) (th));
-	}
-	setbit(whichq, (rq)->bitmap);
-	if (whichq < (rq)->low) {
-		(rq)->low = whichq;
-	}
+	run_queue_link(rq, th, tail);
 	oldrqcount = (rq)->count++;
-	if (whichq == DEPRESSPRI)
-	    (rq)->depress_count++;
-	(th)->runq = (rq);
-	(th)->whichq = whichq;
 #if	DEBUG
 	thread_check((th), (rq));
 	checkrq((rq), "run_queue_enqueue: after adding thread");
@@ -3193,6 +3225,79 @@ urmach_processor_dispatched_thread(
 	return (th);
 }
 
+#if	NCPUS > 1
+/*
+ *	pset_idle_dispatch:
+ *
+ *	Gives th, locked and on no run queue, to the first of the set's idle
+ *	processors; FALSE when there is none.  Preemption is off.
+ */
+static boolean_t
+pset_idle_dispatch(
+	processor_set_t	pset,
+	thread_t	th)
+{
+	processor_t	processor;
+
+	simple_lock(&pset->idle_lock);
+	if (pset->idle_count == 0) {
+		simple_unlock(&pset->idle_lock);
+		return FALSE;
+	}
+	processor = (processor_t) queue_first(&pset->idle_queue);
+	queue_remove(&pset->idle_queue, processor, processor_t,
+		processor_queue);
+	pset->idle_count--;
+	urmach_processor_dispatch(processor, th);
+	simple_unlock(&pset->idle_lock);
+#if	POWER_SAVE
+	machine_idle_wake(processor->slot_num);
+#endif	/* POWER_SAVE */
+	return TRUE;
+}
+
+/*
+ *	pset_second_look:
+ *
+ *	th has just gone on the set's run queue because the count of the
+ *	set's idle processors said none, and one may have gone idle since
+ *	(#1026): it looked at the queue before th was on it, and counted
+ *	itself after the count was read.  Nobody told it, and it waits with a
+ *	thread to run on its queue.  Its tick ended that wait, up to ten
+ *	milliseconds late; without one, th waits for as long as the other
+ *	processors have something else.
+ *
+ *	🔑 So the count is read again now that th is on the queue.  A
+ *	processor that goes idle counts itself, and looks at the queue once
+ *	more before it waits (machine_idle()).  Each side writes its own word
+ *	and then reads the other's -- Dekker's pair, the shape of
+ *	tools/litmus -- and with a full fence between the two on both sides,
+ *	at least one sees the other.  The idle side's is the one that goes
+ *	with saying it waits; this side's is here.
+ *
+ *	The processor found is given th, taken back off the queue, rather than
+ *	woken to look there: by the time it is woken it may have been given
+ *	another thread, and a second idle one would not be told.  th is locked,
+ *	so when it is not on the queue any more, a processor has taken it to
+ *	run it.
+ */
+static void
+pset_second_look(
+	processor_set_t	pset,
+	thread_t	th,
+	boolean_t	tail)
+{
+	for (;;) {
+		smp_mb();
+		if (pset->idle_count == 0 || rem_runq(th) == RUN_QUEUE_NULL)
+			return;
+		if (pset_idle_dispatch(pset, th))
+			return;
+		(void) run_queue_enqueue(&pset->runq, th, tail);
+	}
+}
+#endif	/* NCPUS > 1 */
+
 /*
  *	thread_setrun:
  *
@@ -3365,22 +3470,9 @@ thread_setrun(
 	    }
 #endif	/* HW_FOOTPRINT */
 
-	    if (pset->idle_count > 0) {
-		simple_lock(&pset->idle_lock);
-		if (pset->idle_count > 0) {
-		    processor = (processor_t) queue_first(&pset->idle_queue);
-		    queue_remove(&(pset->idle_queue), processor, processor_t,
-				processor_queue);
-		    pset->idle_count--;
-		    urmach_processor_dispatch(processor, th);
-		    simple_unlock(&pset->idle_lock);
-#if	POWER_SAVE
-		    machine_idle_wake(processor->slot_num);
-#endif	/* POWER_SAVE */
-		    mp_enable_preemption();
-		    return;
-		}
-		simple_unlock(&pset->idle_lock);
+	    if (pset->idle_count > 0 && pset_idle_dispatch(pset, th)) {
+		mp_enable_preemption();
+		return;
 	    }
 	    rq = &(pset->runq);
 
@@ -3464,6 +3556,8 @@ thread_setrun(
 		s319[cpu_number()].psetenq++;
 #endif
 	    (void)run_queue_enqueue(rq, th, tail);
+	    if (rq == &pset->runq)
+		pset_second_look(pset, th, tail);	/* #1026 */
 	    if (displaced)
 		thread_unlock(th);	/* #1158: cur_th's, taken to queue it */
 	}
@@ -3539,6 +3633,14 @@ thread_setrun(
 		boolean_t	was_empty = (run_queue_enqueue(rq, th, tail) == 0);
 		thread_t	active;
 
+		/*
+		 * #1026: th on the queue, then the look at what runs there.
+		 * That processor may have found its queue empty before, and be
+		 * on its way to its idle thread: either the idle thread is seen
+		 * here, and it is sent the AST, or it sees th when it looks
+		 * again before it waits, as in pset_second_look().
+		 */
+		smp_mb();
 		if (processor->state != PROCESSOR_OFF_LINE &&
 		    (active = cpu_data[processor->slot_num].active_thread)
 							!= THREAD_NULL &&
@@ -3600,6 +3702,45 @@ thread_setrun(
 }
 
 /*
+ *	run_queue_requeue:
+ *
+ *	Gives a thread, which is locked, its new priority, and the place that
+ *	goes with it in the run queue it is on, if it is on one.
+ *
+ *	In one hold of the queue's lock, and with the count as it was, which the
+ *	idle loop reads without the lock (#1026).  The thread was taken off the
+ *	queue and put on it again, and a processor that looked in between, with
+ *	nothing else to run, found the queue empty and went to wait: nobody was
+ *	to tell it that the thread was back.
+ */
+static void
+run_queue_requeue(
+	thread_t	th,
+	int		pri)
+{
+	run_queue_t	rq = th->runq;
+
+	if (pri < 0 || pri > MINPRI)
+		panic("run_queue_requeue: bad pri (%d)\n", pri);
+	if (rq != RUN_QUEUE_NULL) {
+		simple_lock(&rq->lock);
+		if (th->runq == rq) {
+			run_queue_unlink(rq, th);
+			th->sched_pri = pri;
+			run_queue_link(rq, th, TAIL_Q);
+#if	DEBUG
+			checkrq(rq, "run_queue_requeue: after moving thread");
+#endif	/* DEBUG */
+			simple_unlock(&rq->lock);
+			return;
+		}
+		simple_unlock(&rq->lock);	/* a processor took it */
+	}
+	assert(th->runq == RUN_QUEUE_NULL);
+	th->sched_pri = pri;
+}
+
+/*
  *	set_pri:
  *
  *	Set the priority of the specified thread to the specified
@@ -3616,15 +3757,15 @@ set_pri(
 {
 	register struct run_queue	*rq;
 
+	if (!resched) {
+	    run_queue_requeue(th, pri);
+	    return;
+	}
 	rq = rem_runq(th);
 	assert(th->runq == RUN_QUEUE_NULL);
 	th->sched_pri = pri;
-	if (rq != RUN_QUEUE_NULL) {
-	    if (resched)
-		thread_setrun(th, TRUE, TAIL_Q);
-	    else
-		(void)run_queue_enqueue(rq, th, TAIL_Q);
-	}
+	if (rq != RUN_QUEUE_NULL)
+	    thread_setrun(th, TRUE, TAIL_Q);
 }
 
 /*
@@ -3667,7 +3808,7 @@ rem_runq(
 			checkrq(rq, "rem_runq: before removing thread");
 			thread_check(th, rq);
 #endif	/* DEBUG */
-			remqueue(&rq->runq[0], (queue_entry_t) th);
+			run_queue_unlink(rq, th);
 			rq->count--;
 #if	DEBUG
 			/* find in which queue the thread was */
@@ -3680,19 +3821,8 @@ rem_runq(
 				panic("rem_runq: whichq %d != sched_pri %d\n",
 				      whichq, th->sched_pri);
 			}
-#endif	/* DEBUG */
-			if (th->whichq == DEPRESSPRI)
-			    rq->depress_count--;
-
-			if (queue_empty(rq->runq + th->sched_pri)) {
-				/* update run queue status */
-				clrbit(th->sched_pri, rq->bitmap);
-				rq->low = ffsbit(rq->bitmap);
-			}
-#if	DEBUG
 			checkrq(rq, "rem_runq: after removing thread");
 #endif	/* DEBUG */
-			th->runq = RUN_QUEUE_NULL;
 			simple_unlock(&rq->lock);
 		}
 		else {

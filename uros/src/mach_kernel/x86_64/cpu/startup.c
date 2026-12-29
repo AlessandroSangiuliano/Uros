@@ -51,6 +51,7 @@
 #include <mach/machine.h>	/* #461: machine_slot[], who is up */
 #include <ddb/ksym.h>		/* #461: what a busy processor runs */
 #include <cpu/idle_wake_test.h>	/* #738: -s */
+#include <cpu/idle_queue_test.h>	/* #1026: -s */
 #include <time/timer_ref_test.h>	/* #787: -o */
 #include <cpu/pset_test.h>	/* #787: -q */
 #include <cpu/doassign_test.h>	/* #787: -z */
@@ -1236,10 +1237,13 @@ machine_processors_ready(void)
 		 * tick, in MWAIT or in HLT, and in the window between its last
 		 * read and its wait when the widen holds it there (#738).  It
 		 * binds a thread to another processor; returns, so the boot goes
-		 * on.
+		 * on.  And a thread that goes on the set's run queue as a
+		 * processor goes idle is not left there (#1026).
 		 */
-		if (boot_flag('s'))
+		if (boot_flag('s')) {
 			idle_wake_test();
+			idle_queue_test();
+		}
 
 #if	PROBE_606_PAGEOUT
 		(void) kernel_thread(kernel_task, pageout_probe, (char *) 0);

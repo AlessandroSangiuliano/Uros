@@ -67,8 +67,15 @@
  * check whether anyone is waiting" — including the pmap shootdown, where
  * the entry must be written before the responses are read, and where #350
  * showed that without this the reader can see neither.
+ *
+ * A locked no-op and not mfence (#1026): no load and no store passes a locked
+ * instruction either (SDM vol. 3A, 253668-093US, 11.2.2; AMD vol. 2, 24593
+ * Rev. 3.42, 7.1.3), and mfence took ten times as long on a Zen 3, 54 cycles
+ * of the TSC to 5.  On the word below the stack pointer, which nothing reads:
+ * the kernel is built without a red zone.
  */
-#define smp_mb()	__asm__ volatile("mfence" ::: "memory")
+#define smp_mb()	__asm__ volatile("lock; addl $0,-4(%%rsp)"	\
+					 ::: "memory", "cc")
 
 /*
  * A locked read-modify-write is already a full barrier, so code that has
