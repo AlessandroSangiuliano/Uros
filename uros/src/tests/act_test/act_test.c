@@ -13285,8 +13285,7 @@ a53_round(mach_port_t me)
 	mach_port_t			child = MACH_PORT_NULL;
 	mach_port_t			th[A53_THREADS];
 	struct x86_64_thread_state	state;
-	task_basic_info_data_t		info;
-	mach_msg_type_number_t		n;
+	mach_port_type_t		type;
 	kern_return_t			kr;
 	unsigned			i, made = 0;
 	int				gone = 0;
@@ -13323,12 +13322,16 @@ a53_round(mach_port_t me)
 	/*
 	 * #1009: A53_WAIT_MS by the clock.  It was 5000 waits of 1 ms, which
 	 * lasted a tick each, 50 s, and since 963ca2cc two.
+	 *
+	 * #975: its port's death, read off this task's name for it.  It was
+	 * task_info(), which waits for the task's lock: asked just before the
+	 * port was disabled, it slept behind a thread asleep on that lock for
+	 * good, and a boot of 414-reaper-left-behind stopped with nothing said.
 	 */
 	act_window_start(&w, 1);
 	while (!act_window_over(&w, A53_WAIT_MS)) {
-		n = TASK_BASIC_INFO_COUNT;
-		if (task_info(child, TASK_BASIC_INFO, (task_info_t) &info, &n)
-		    != KERN_SUCCESS) {
+		if (mach_port_type(me, child, &type) == KERN_SUCCESS &&
+		    (type & MACH_PORT_TYPE_DEAD_NAME) != 0) {
 			gone = 1;
 			break;
 		}
@@ -13336,11 +13339,10 @@ a53_round(mach_port_t me)
 	}
 	for (i = 0; i < made; i++)
 		(void) mach_port_deallocate(me, th[i]);
-	if (!gone) {
+	/* Left as it is: task_terminate() would wait for the same lock. */
+	if (!gone)
 		printf("act_test: [53] a task whose threads all faulted was "
 		       "still there after %ld ms — WRONG\n", act_window_ms(&w));
-		(void) task_terminate(child);
-	}
 	(void) mach_port_deallocate(me, child);
 	return gone;
 }

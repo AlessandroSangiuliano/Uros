@@ -1,0 +1,21 @@
+Kind: ablation
+Issue: #975
+Takes out: ablate.sh's own last line from what a sweep says of a run that ended with 3 -- a tree that did not build and a boot that the harness could not run read the same again, as 661-a-glyph-per-byte's did on 27/12
+Script: scripts/harness-lifecycle-check.sh
+Script: --only
+Script: sweepsays
+Expect: lifecycle: sweepsays norun: .*"3 not run to its end, after 1 boot.s.: ablate.sh did not say why .* -- WRONG
+Note: nothing is booted, so either accelerator reads the same.
+
+diff --git a/scripts/ci/sweep-verdict.sh b/scripts/ci/sweep-verdict.sh
+--- a/scripts/ci/sweep-verdict.sh
++++ b/scripts/ci/sweep-verdict.sh
+@@ -38,7 +38,7 @@ missed=1
+ [[ $got =~ ^caught\ ([0-9]+)\ of\ ([0-9]+)$ && ${BASH_REMATCH[1]} = "${BASH_REMATCH[2]}" && ${BASH_REMATCH[1]} != 0 ]] && missed=0
+ failed=$(grep -c '^ablate: fixed, .*: FAILED (' "$out")
+ judged=$(grep -cE '^ablate: (fixed|ablated), [^:]*: [A-Z][A-Z ]+ \(' "$out")
+-last=$(sed -n 's/^ablate: //p' "$out" | tail -n 1)
++last=""	# 975-sweep-does-not-say-which
+ 
+ case $status in
+ 0)	say="CAUGHT${got:+, $got}" ;;

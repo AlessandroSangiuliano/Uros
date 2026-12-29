@@ -1,0 +1,19 @@
+Kind: ablation
+Issue: #975
+Takes out: the second reading of a backtrace's line in scripts/ablate-match.sh, with the function's own name where GCC gave a part or a clone of it another -- an Expect that names the function reads NOT CAUGHT whenever the compiler split it, as 787-doassign-no-recheck did in the sweep of 27/12 with its panic in the log
+Script: scripts/harness-lifecycle-check.sh
+Script: --only
+Script: splitname
+Accel: tcg
+Expect: lifecycle: splitname: .* <thread_doassign\\\+0x\[0-9a-f\]\+> answered 1 and not 0.* -- WRONG
+Note: nothing is booted: splitname writes a backtrace and asks ablate-match.sh of it, so one accelerator asks it whole
+
+diff --git a/scripts/ablate-match.sh b/scripts/ablate-match.sh
+--- a/scripts/ablate-match.sh
++++ b/scripts/ablate-match.sh
+@@ -42,5 +42,4 @@
+ # What GCC adds to a function's name, any number of times over.
+ SPLIT='(\.(part|isra|constprop|cold|lto_priv)(\.[0-9]+)?)+'
+ LC_ALL=C awk -f "$(dirname "$0")/rejoin-lines.awk" "$1" |
+-	LC_ALL=C sed -nE "p; s/<([A-Za-z_][A-Za-z0-9_]*)$SPLIT\+0x/<\1+0x/gp" |
+ 	LC_ALL=C.UTF-8 grep -Eqf "$2"

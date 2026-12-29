@@ -1,14 +1,14 @@
 Kind: widen
 Issue: #1025
-Holds open: another task's ports taken while act_test [43] reads the zone -- from its first round, a thread of act_test takes receive rights, 8 every 10 ms by the clock for 1.2 s, about 960, and gives them back at 2.2 s, as pthread_test's trap sweep took its 200 tasks' ports and they came back 1 to 3 s later.  On a good tree [43]'s second try comes 2.5 s after its first, past the burst, and reads the zone come back
+Holds open: another task's ports taken while act_test [43] reads the zone -- from its first round, a thread of act_test takes receive rights, 12 every 10 ms by the clock for 1.2 s, about 1440, and gives them back at 2.2 s, as pthread_test's trap sweep took its 200 tasks' ports and they came back 1 to 3 s later.  It begins once the zone has moved by 40 at the most for 3 s, the programs beside act_test having taken and given back theirs: a round that pthread_test's own sweep ended in read the zone fall by 80 to 760, and the ablation over this was missed in a boot under KVM on OMEGA and in the sweep, both on 27/12 (#975).  On a good tree [43]'s second try comes 2.5 s after its first, past the burst, and reads the zone come back
 Run: --entry 14 600 -smp 4
+Premise: act_test: \[43\] widen: the others' ports were still
 Premise: act_test: \[43\] widen: [0-9]+ ports taken over [0-9]+ ms from the first round
 
 diff --git a/uros/src/tests/act_test/act_test.c b/uros/src/tests/act_test/act_test.c
-index c0cb60c20..75b20a07a 100644
 --- a/uros/src/tests/act_test/act_test.c
 +++ b/uros/src/tests/act_test/act_test.c
-@@ -9186,6 +9186,40 @@ a43_asked(mach_port_t host, const char *zone, int what, const char *how)
+@@ -10233,6 +10233,79 @@ a43_asked(mach_port_t host, const char *zone, int what, const char *how)
  	return 0;
  }
  
@@ -17,8 +17,8 @@ index c0cb60c20..75b20a07a 100644
 + * from the first round and given back at 2.2 s, as pthread_test's trap sweep
 + * takes its tasks' ports and they come back later.
 + */
-+#define	W43_PORTS	960
-+#define	W43_STEP	8
++#define	W43_PORTS	1440
++#define	W43_STEP	12
 +static mach_port_t	w43_ports[W43_PORTS];
 +
 +static void *
@@ -46,10 +46,49 @@ index c0cb60c20..75b20a07a 100644
 +	return NULL;
 +}
 +
++/*
++ * The programs beside this one take ports and give them back too: a round that
++ * pthread_test's own sweep ended in read the zone fall by up to 760, with the
++ * burst on.  So the burst waits until the zone has moved by W43_NOISE at the
++ * most for W43_STILL_MS.
++ */
++#define	W43_NOISE	40
++#define	W43_STILL_MS	3000
++#define	W43_PATIENCE_MS	60000
++
++static void
++w43_wait_for_the_others(mach_port_t host)
++{
++	struct act_window	all, still;
++	int			now = 0, low, high;
++
++	(void) a43_zone(host, "ipc ports", &now);
++	low = high = now;
++	act_window_start(&all, 100);
++	act_window_start(&still, 100);
++	while (!act_window_over(&still, W43_STILL_MS) &&
++	       !act_window_over(&all, W43_PATIENCE_MS) &&
++	       a43_zone(host, "ipc ports", &now)) {
++		low = now < low ? now : low;
++		high = now > high ? now : high;
++		if (high - low > W43_NOISE) {
++			low = high = now;
++			act_window_start(&still, 100);
++		}
++		all.waits++;
++		act_window_wait(&still);
++	}
++	printf("act_test: [43] widen: the others' ports %s: the zone moved by "
++	       "%d in the last %ld ms, %ld ms on\n",
++	       act_window_over(&still, W43_STILL_MS) ? "were still" :
++	       "were NOT still", high - low, act_window_ms(&still),
++	       act_window_ms(&all));
++}
++
  static int
  arm_forty_three_receive_gives_back(void)
  {
-@@ -9207,8 +9241,16 @@ arm_forty_three_receive_gives_back(void)
+@@ -10254,8 +10327,17 @@ arm_forty_three_receive_gives_back(void)
  		(void) mach_port_deallocate(mach_task_self(), host);
  		return 0;
  	}
@@ -58,6 +97,7 @@ index c0cb60c20..75b20a07a 100644
 +	{
 +		pthread_t	burst;
 +
++		w43_wait_for_the_others(host);
 +		if (pthread_create(&burst, NULL, w43_burst, NULL) == 0) {
 +			if (!a43_asked(host, "ipc ports", 0, "timed out"))
 +				ok = 0;

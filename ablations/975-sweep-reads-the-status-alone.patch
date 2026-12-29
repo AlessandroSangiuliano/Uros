@@ -1,0 +1,21 @@
+Kind: ablation
+Issue: #975
+Takes out: ci/sweep-verdict.sh's look at the fixed boots -- a run that ended with 1 because a boot of the fixed tree failed is said NOT CAUGHT, as the sweep of 27/12 said of four patches that had been caught
+Script: scripts/harness-lifecycle-check.sh
+Script: --only
+Script: sweepsays
+Expect: lifecycle: sweepsays fixed: .*"1 NOT CAUGHT, caught 1 of 1" .* -- WRONG
+Note: nothing is booted, so either accelerator reads the same.
+
+diff --git a/scripts/ci/sweep-verdict.sh b/scripts/ci/sweep-verdict.sh
+--- a/scripts/ci/sweep-verdict.sh
++++ b/scripts/ci/sweep-verdict.sh
+@@ -36,7 +36,7 @@ out=$2
+ got=$(sed -n 's/^ablate: ablated tree \(caught [0-9]* of [0-9]*\)$/\1/p' "$out" | tail -n 1)
+ missed=1
+ [[ $got =~ ^caught\ ([0-9]+)\ of\ ([0-9]+)$ && ${BASH_REMATCH[1]} = "${BASH_REMATCH[2]}" && ${BASH_REMATCH[1]} != 0 ]] && missed=0
+-failed=$(grep -c '^ablate: fixed, .*: FAILED (' "$out")
++failed=0	# 975-sweep-reads-the-status-alone
+ judged=$(grep -cE '^ablate: (fixed|ablated), [^:]*: [A-Z][A-Z ]+ \(' "$out")
+ last=$(sed -n 's/^ablate: //p' "$out" | tail -n 1)
+ 
