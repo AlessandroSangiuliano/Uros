@@ -18,20 +18,26 @@
  * every processor at once is found too.
  *
  * ── WHICH DEVICE ─────────────────────────────────────────────────────
- * The 8254's channel 0 in mode 2, the rate generator: it reloads itself and
- * pulses its output once a period, so that an interrupt of its own lost costs
- * one period and no more.  At 19 Hz, about as slow as its 16-bit count goes.
- * Where the 8254 does not count -- QEMU's pit=off, a chipset whose firmware
- * gates it (#679) -- or its interrupt does not come, the RTC's periodic
- * interrupt at 2 Hz.  Its flags stay set, and IRQ 8 high, until its register
- * C is read, so one edge of its own lost would leave it silent for good: the
- * boot processor's tick reads register C again when the RTC has been silent a
- * second it watched (backstop_tick()), and for the 8254 starts its channel 0
- * again.  Not the HPET: QEMU's sends no FSB message unless asked to, on its pc
- * board reaches I/O APIC input 2 alone, the 8254's, and choosing an input for
- * a comparator is not written (#593).
+ * The RTC's periodic interrupt at 2 Hz, the slowest it has.  A boot processor
+ * with nothing to run stops its tick (#1026), and is woken by the backstop as
+ * often as it beats: twice a second by this one, and nineteen times by the
+ * 8254, whose 16-bit count goes no slower.  Its flags stay set, and IRQ 8
+ * high, until its register C is read, so one edge of its own lost would leave
+ * it silent for good: the boot processor looks whether it beats, and reads
+ * register C again when it has been silent a second past the beat that was due
+ * (backstop_tick()).
  *
- * Each is proved at the start, two of its interrupts waited for, or it is not
+ * Where its interrupt does not come, the 8254's channel 0 in mode 2, the rate
+ * generator: it reloads itself and pulses its output once a period, so that an
+ * interrupt of its own lost costs one period and no more; silent, it is
+ * started again.  It was the first of the two until #1026, and backstop=pit
+ * on the command line asks for it first, so that its way is run by some boot.
+ * Not the HPET: QEMU's sends no FSB message unless asked to, on its pc board
+ * reaches I/O APIC input 2 alone, the 8254's, and choosing an input for a
+ * comparator is not written (#593).
+ *
+ * Each is proved at the start, two of its interrupts waited for -- the RTC's
+ * at 64 Hz, so that the boot does not wait a second for them -- or it is not
  * the backstop.  None is needed where the HPET's broadcast is the clock, whose
  * deadline is no processor's own, or with no TSC rate, by which a deadline is
  * armed and a loss measured; where one is needed and none came, that is said
@@ -59,11 +65,12 @@
 #include <time/pit.h>
 #include <time/rtc.h>
 #include <time/tsc.h>
+#include <x86_64/boot/bootarg.h>	/* backstop=pit (#1026) */
 
 #define	BACKSTOP_PIT_HZ		19	/* about the slowest its count gives */
-#define	BACKSTOP_PIT_WAIT_MS	500	/* for two interrupts: ten periods */
-#define	BACKSTOP_RTC_WAIT_MS	2500	/* for two interrupts: five periods */
-#define	BACKSTOP_SILENT_MS	1000	/* silent this long, and mended */
+#define	BACKSTOP_RTC_HZ		2	/* the slowest it has */
+#define	BACKSTOP_WAIT_MS	500	/* for two, to prove it */
+#define	BACKSTOP_SILENT_MS	1000	/* past a beat due, and mended */
 #define	BACKSTOP_LOOK_GAP_MS	100	/* the master away this long: no judgement */
 #define	BACKSTOP_SAID		4	/* the first mendings said, the rest counted */
 
@@ -86,6 +93,7 @@ static volatile int		skip_ack;
 static const char		*why_none = "not started";
 static const char		*why_pit = "not tried";	/* why the 8254 is not it */
 static const char		*why_rtc = "not tried";	/* why the RTC is not it */
+static int			pit_asked;	/* backstop=pit (#1026) */
 
 /*
  * The interrupt, on the boot processor.  The RTC's register C read first,
@@ -156,13 +164,14 @@ backstop_try(unsigned src, const char **why)
 			return (0);
 		}
 	} else
-		rtc_periodic_start();
-	budget = (src == BACKSTOP_PIT ? BACKSTOP_PIT_WAIT_MS
-				      : BACKSTOP_RTC_WAIT_MS) * rate / 1000;
+		rtc_periodic_start(1);
+	budget = BACKSTOP_WAIT_MS * rate / 1000;
 	t0 = rdtsc();
 	while (beats - b0 < 2 && rdtsc() - t0 < budget)
 		cpu_pause();
 	if (beats - b0 >= 2) {
+		if (src == BACKSTOP_RTC)
+			rtc_periodic_start(0);	/* and now its 2 Hz */
 		gsi = g;
 		seen_tsc = rdtsc();
 		silence_from = seen_tsc;
@@ -177,9 +186,37 @@ backstop_try(unsigned src, const char **why)
 		rtc_periodic_stop();
 	ioapic_release(g, IOAPIC_OWNER_CLOCK);
 	source = BACKSTOP_NONE;
-	*why = src == BACKSTOP_PIT ? "its interrupts did not come in 500 ms"
-				   : "its interrupts did not come in 2500 ms";
+	*why = "its interrupts did not come in 500 ms";
 	return (0);
+}
+
+/* One of the two, tried, and said if it is the backstop. */
+static int
+backstop_is(unsigned src)
+{
+	if (src == BACKSTOP_PIT) {
+		if (pit_refusal() != 0) {
+			why_pit = pit_refusal();
+			return (0);
+		}
+		if (!backstop_try(BACKSTOP_PIT, &why_pit))
+			return (0);
+		printf("clock_event: the backstop: the 8254's channel 0 at %u "
+		       "Hz, on GSI %u to cpu %d%s%s: a timer interrupt lost is "
+		       "found a second after its deadline (#1061)\n",
+		       BACKSTOP_PIT_HZ, gsi, master_cpu,
+		       pit_asked ? ", as backstop=pit asks" : ", the RTC not: ",
+		       pit_asked ? "" : why_rtc);
+		return (1);
+	}
+	if (!backstop_try(BACKSTOP_RTC, &why_rtc))
+		return (0);
+	printf("clock_event: the backstop: the RTC's periodic interrupt at 2 "
+	       "Hz, on GSI %u to cpu %d%s%s: a timer interrupt lost is found a "
+	       "second after its deadline, or a beat later (#1061)\n", gsi,
+	       master_cpu, pit_asked ? ", the 8254 not: " : "",
+	       pit_asked ? why_pit : "");
+	return (1);
 }
 
 void
@@ -209,31 +246,20 @@ backstop_start(void)
 		       "(#1061)\n", why_none);
 		return;
 	}
-	if (pit_refusal() != 0)
-		why_pit = pit_refusal();
-	else if (backstop_try(BACKSTOP_PIT, &why_pit)) {
-		printf("clock_event: the backstop: the 8254's channel 0 at %u "
-		       "Hz, on GSI %u to cpu %d: a timer interrupt lost is found "
-		       "a second after its deadline (#1061)\n", BACKSTOP_PIT_HZ,
-		       gsi, master_cpu);
+	pit_asked = boot_word("backstop", "pit") == 1;
+	if (backstop_is(pit_asked ? BACKSTOP_PIT : BACKSTOP_RTC) ||
+	    backstop_is(pit_asked ? BACKSTOP_RTC : BACKSTOP_PIT))
 		return;
-	}
-	if (backstop_try(BACKSTOP_RTC, &why_rtc)) {
-		printf("clock_event: the backstop: the RTC's periodic interrupt "
-		       "at 2 Hz, on GSI %u to cpu %d, the 8254 not: %s (#1061)\n",
-		       gsi, master_cpu, why_pit);
-		return;
-	}
-	why_none = "neither the 8254 nor the RTC";
-	printf("clock_event: no backstop: the 8254 not, %s; the RTC not, %s: a "
+	why_none = "neither the RTC nor the 8254";
+	printf("clock_event: no backstop: the RTC not, %s; the 8254 not, %s: a "
 	       "timer interrupt lost by a processor alone is found by nothing "
-	       "-- WRONG (#1061)\n", why_pit, why_rtc);
+	       "-- WRONG (#1061)\n", why_rtc, why_pit);
 }
 
 void
 backstop_tick(void)
 {
-	uint64_t	rate = tsc_hz(), now, b, gap;
+	uint64_t	rate = tsc_hz(), now, b, gap, silent;
 	uint32_t	k;
 
 	/*
@@ -270,7 +296,14 @@ backstop_tick(void)
 		look_gap_max = 0;
 		return;
 	}
-	if (now - seen_tsc < BACKSTOP_SILENT_MS * rate / 1000)
+	/*
+	 * A second past the beat that was due: of the RTC's two in a second one
+	 * that comes late, or one that its host never gave, is no silence, as
+	 * none of the 8254's nineteen was.
+	 */
+	silent = (BACKSTOP_SILENT_MS + 1000 / (source == BACKSTOP_RTC ?
+		  BACKSTOP_RTC_HZ : BACKSTOP_PIT_HZ)) * rate / 1000;
+	if (now - seen_tsc < silent)
 		return;
 	if (source == BACKSTOP_RTC)
 		(void) rtc_periodic_ack();
