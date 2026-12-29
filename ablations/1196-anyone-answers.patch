@@ -1,0 +1,21 @@
+Kind: ablation
+Issue: #1196
+Takes out: that the answer is the driver's to give -- a task that does not have the device says that it is done, and the memory goes back with the device at work in it
+Run: --edu --entry 82 200 -smp 4
+Expect: dma_stop_test: \[9\] a page lent to the device, freed by its owner .* -- WRONG, its owner answered for a device that it does not hold
+
+diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
+index 90ee2428b..552d067f4 100644
+--- a/uros/src/mach_kernel/device/device_master.c
++++ b/uros/src/mach_kernel/device/device_master.c
+@@ -2972,10 +2972,6 @@ ds_master_device_dma_lent_done(
+ 	kr = check_driver_port(master_port);
+ 	if (kr != KERN_SUCCESS)
+ 		return kr;
+-	kr = check_claim(bdf);
+-	if (kr != KERN_SUCCESS)
+-		return kr;
+-
+ 	mutex_lock(&device_table_lock);
+ 	for (i = 0; i < DEVICE_MAX_DMA_REGIONS; i++)
+ 		if (dma_region[i].going_id == region && region != 0)

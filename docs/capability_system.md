@@ -181,7 +181,7 @@ ones that pass. Afterwards every operation asks for its own:
 
 | operation | the routines |
 |---|---|
-| DMA | `device_dma_alloc`, `device_dma_alloc_sg`, `device_dma_identity`, the `device_dma_map_foreign` routines |
+| DMA | `device_dma_alloc`, `device_dma_alloc_sg`, `device_dma_identity`, the `device_dma_map_foreign` routines; the `device_dma_lent` ones ask for the claim alone |
 | MMIO | `device_mmio_map`, `device_region_map` |
 | IRQ | `device_msi_register`, and `device_intr_register` on a line the device raises |
 
@@ -617,6 +617,22 @@ longer write, reads it back, which brings home what the device had already sent,
 and waits for the reads it has under way. For a driver that dies this comes before
 any of its buffers goes back. The pages of a device that could not be stopped go
 back to nobody. Whoever claims the device next turns its bus mastering on.
+
+🔴 **And a buffer lent to it goes back when its driver is done with it (#1196).** A
+task lends its buffers to another task's device: ext_server its page cache, to the
+block server's disk. When the owner frees one, or dies, an engine takes it out of
+the device's reach. Without an engine nothing does, and the device cannot be
+stopped for it, since its driver is alive and has other transfers to do: the pages
+went to whoever asked next, with the disk still writing in them. So the kernel
+writes down which devices were given an address in a buffer, and keeps the memory
+of one that is freed until each of their drivers has said that no transfer of its
+device's is under way there. It asks each of them once, when the buffer is freed,
+and nothing before that. The end of a driver's claim answers for it, once the
+device is stopped. A driver that cannot tell, as after a request that it gave up
+on, does not answer, and the memory stays with nobody; so does what waits for a
+driver that gave no port to be asked at. Withdrawing the buffer's capability
+changes none of this, for the device knows what it was told. What a driver owes is
+in `<device/device_master.defs>`, at `device_dma_lent_notify`.
 
 🔴 **So a device that nothing confines goes to a driver the policy trusts
 (`CAP_OP_PCI_UNCONFINED`, #619).** Its driver writes the addresses into the device
@@ -1306,6 +1322,8 @@ this is where to look, and what to break to confirm it still works.
 | a device that nothing confines is claimed only on a capability that trusts its driver with that, and one that an engine isolates on any | `dma_stop_test [7]`; the HAL's drivers on a board without an engine, entry 68 | `ablations/619-unconfined-to-anyone`, `619-trust-asked-of-all`, `619-hal-trusts-none` |
 | and has its buffers and its messages where others are isolated | `dma_stop_test [1]`; the boot's `plain MSI` | `ablations/619-unconfined-given-no-buffer`, `619-unconfined-given-no-message`, over `619-widen-edu-uncovered` |
 | a device that nothing polices is stopped by the end of its claim, before its buffers go to anybody | `dma_stop_test [2]` to `[6]` | `ablations/619-goes-on-without-its-claim`; `619-stopped-after-its-buffers`, over `619-widen-claims-end-late`; `619-given-back-as-the-claim-ends`, over `619-widen-stopped-late`; `619-unstopped-pages-given-out`, over `619-widen-bus-master-sticks`; `619-dying-thread-does-not-wait`, over `619-widen-read-unanswered` |
+| a buffer lent to a device that nothing polices is nobody's, once freed, until that device's driver is done with it, or has no claim | `dma_stop_test [3]`, `[8]` to `[13]` | `ablations/1196-lent-not-written-down`, `1196-free-does-not-wait`, `1196-driver-not-told`, `1196-port-given-late-not-rung`, `1196-anyone-answers`, `1196-answer-gives-nothing-back`, `1196-revocation-forgets-the-device`, `1196-claims-end-forgets-who-waits`, `1196-claims-end-looks-for-none`, `1196-waiting-in-no-share`; `1196-unstopped-keeps-only-its-own`, over `1196-widen-lent-not-stopped` |
+| and the block server answers for its controllers | `cap_test [69]` | `ablations/1196-disk-server-does-not-answer`, `1196-full-handle-keeps-the-gone` |
 | a request between devices goes up to the engine | the boot's `pci access control`, `pci_apart_test [2]`, `[3]` | `ablations/1181-nothing-turned-on`, `1181-forwarding-left-off`, `1181-egress-left-on`, `1181-control-where-the-ecn-has-it`, `1181-control-taken-at-its-word` |
 | devices that nothing keeps apart have one holder | `pci_apart_test [2]`, `[3]`, `[7]` | `ablations/1181-beside-another-tasks`, `1181-master-left-on` |
 | nor are the functions of one device of the root complex, where the engine's manual does not say so | the boot's `pci access control`, and its list on a board with AMD's engine | `ablations/1181-root-device-taken-at-its-word` |

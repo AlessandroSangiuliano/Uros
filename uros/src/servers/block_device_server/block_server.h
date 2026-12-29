@@ -180,6 +180,15 @@ struct block_driver_ops {
 			    uint32_t *lbas, unsigned int *sizes,
 			    unsigned int n,
 			    vm_offset_t buf, unsigned int buf_size);
+
+	/*
+	 * #1196: whether the device has a request in its hands still, read off
+	 * the device or what it writes.  Asked between two requests, when it
+	 * has one only if the module gave up on it, after an error or a wait
+	 * too long: then it may be moving bytes yet, whatever the caller was
+	 * told.  NULL for a module that cannot tell, which is taken for yes.
+	 */
+	int  (*busy)(void *priv);
 };
 
 /* ================================================================
@@ -409,7 +418,8 @@ struct blk_handle {
 	 * nobody else's.  They were kept per controller and tried for any
 	 * client, so once one client handed its buffer over, every task with
 	 * a handle on that controller could have the disk read and write it.
-	 * A full handle refuses a new one; it never evicts.  Let go in
+	 * A full handle refuses a new one; it evicts none whose buffer
+	 * is there (#1196: and lets go of the others first).  Let go in
 	 * blk_handle_destroy.  Single-threaded server (the one
 	 * mach_msg_server in block_server.c): no lock.
 	 */

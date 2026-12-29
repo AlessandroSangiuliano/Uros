@@ -216,6 +216,12 @@ Holding the port is not enough to reach a device:
   ended: it answers `KERN_NO_ACCESS` (#610).
 - The next claim of the device waits for that end, and starts with the device
   in no domain (#610).
+- A driver whose device is lent other tasks' buffers, with
+  `device_dma_map_foreign_op()` and its two companions, gives a port with
+  `device_dma_lent_notify()`. Where no IOMMU polices the device it is asked there,
+  when such a buffer is freed, whether the device is done with it: which one,
+  `device_dma_lent_going()` says, and `device_dma_lent_done()` is the answer. The
+  memory goes back with it, or with the end of the claim (#1196).
 
 ## On x86-64
 

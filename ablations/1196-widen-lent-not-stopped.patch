@@ -1,0 +1,54 @@
+Kind: widen
+Issue: #1196
+Holds open: nothing, but has the kernel take the device of a dead driver, where a buffer of another task's was lent to it, for one that could not be stopped -- it is stopped all the same, so that dma_stop_test's [3] passes, and what is asked is what becomes of the buffer
+Run: --edu --entry 82 200 -smp 4
+Premise: dma_stop_test: \[3\] freed after that, the page is given out to nobody
+
+diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
+index 90ee2428b..c365086d6 100644
+--- a/uros/src/mach_kernel/device/device_master.c
++++ b/uros/src/mach_kernel/device/device_master.c
+@@ -1228,6 +1228,9 @@ device_rest(void)
+  * whose maker wired it so, or a read has no answer still.  One that answers all
+  * ones is not there to do anything.  With no lock held: it may sleep.
+  */
++static int	widen_1196_lent;	/* ablations/1196-widen-lent-not-stopped */
++static int	widen_1196_says_no;
++
+ static int
+ device_stop(natural_t bdf)
+ {
+@@ -1249,7 +1252,7 @@ device_stop(natural_t bdf)
+ 			return 0;
+ 		device_rest();
+ 	}
+-	return 1;
++	return !widen_1196_says_no;
+ }
+ 
+ /*
+@@ -5620,6 +5623,7 @@ dma_lent_note(struct dma_region *r, uint64_t rid, natural_t bdf,
+ 		r->user[u].cap_id = cap_id;
+ 		publish_barrier();
+ 		r->nusers++;
++		widen_1196_lent = 1;
+ 	}
+ 	mutex_unlock(&device_table_lock);
+ 	return kr;
+@@ -7074,6 +7078,8 @@ device_master_task_terminating(task_t task)
+ 		bdf = device_claim[i].bdf;
+ 		mutex_unlock(&device_table_lock);
+ 
++		if (mine && device_unpoliced(bdf))
++			widen_1196_says_no = widen_1196_lent;
+ 		if (mine && device_unpoliced(bdf) && !device_stop(bdf)) {
+ 			mutex_lock(&device_table_lock);
+ 			regions_keep_locked(bdf);
+@@ -7163,6 +7169,7 @@ device_master_task_terminating(task_t task)
+ 		(void) mmio_mappings_withdraw(bdf, task);
+ 
+ 		claim_end_finish(i, bdf, task);			/* #610 */
++		widen_1196_says_no = widen_1196_lent = 0;
+ 	}
+ }
+ 

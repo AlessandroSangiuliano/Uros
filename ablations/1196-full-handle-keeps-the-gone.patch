@@ -1,0 +1,19 @@
+Kind: ablation
+Issue: #1196
+Takes out: the look, when a handle's four places are taken, for the buffers that their clients have freed -- where an engine isolates the controller nothing else tells the server that they are gone, and the fifth buffer that a client lends is refused
+Run: --iommu intel --entry 14 600 -smp 4
+Expect: cap_test: \[69\] WRONG .* one was not read into \(kr=3\)
+
+diff --git a/uros/src/servers/block_device_server/block_device.c b/uros/src/servers/block_device_server/block_device.c
+index e67eae634..bb207d4bd 100644
+--- a/uros/src/servers/block_device_server/block_device.c
++++ b/uros/src/servers/block_device_server/block_device.c
+@@ -1064,7 +1064,7 @@ ds_device_register_dma(mach_port_t device, mach_port_t reply,
+ 		if (h->dma_cap[i].cap_id == t.cap_id)
+ 			break;
+ 	if (i == h->n_dma_caps) {
+-		if (h->n_dma_caps == BLK_HANDLE_DMA_CAPS)
++		if (h->n_dma_caps > BLK_HANDLE_DMA_CAPS)
+ 			i = blk_caps_weed(h);		/* #1196 */
+ 		if (h->n_dma_caps == BLK_HANDLE_DMA_CAPS)
+ 			return KERN_NO_SPACE;

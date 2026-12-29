@@ -1007,7 +1007,8 @@ routine device_dma_map_foreign_ops(
  * Without isolation -- no IOMMU, or a device it passes through in an identity
  * domain -- the answer is isolated = 0 and no pages, and the server must keep
  * asking: the pages a freed buffer gave back may be another task's by the next
- * transfer, and nothing would stop the device from writing them.
+ * transfer, and nothing would stop the device from writing them.  Of the
+ * transfer under way when the buffer is freed, device_dma_lent_notify() below.
  *
  * ⚠️ The caller must vm_deallocate the pages it gets back.
  */
@@ -1056,7 +1057,8 @@ routine device_dma_reach(
  * caller's claim: device_claim, device_pci_config_read and _write,
  * device_region_map, device_mmio_unmap, device_intr_register, _enable and
  * _unregister, device_msi_register, device_dma_alloc, _free, _map_user,
- * _reach and _faults.  On it, device_intr_register takes only a line the
+ * _reach and _faults, and the three device_dma_lent_* (#1196).  On it,
+ * device_intr_register takes only a line the
  * caller's device raises, and device_dma_faults answers only for the caller's
  * device.  Every other routine of this file, and device_open, take the master
  * port alone.
@@ -1089,4 +1091,65 @@ routine device_framebuffer(
 		master_port	: mach_port_t;
 	in	bdf		: natural_t;
 	out	fb		: device_framebuffer_t
+	);
+
+/*
+ * ── A buffer lent to your device is going (#1196) ────────────────────
+ *
+ * Where no engine polices a device, the free of a buffer takes nothing from it.
+ * So the memory of one that was lent to it goes back only when the device's
+ * driver has said that it is done with it: that no transfer of the device's is
+ * under way there, and none will start.  What such a driver does:
+ *
+ *  - it gives a port with device_dma_lent_notify(), once, when it has the
+ *    claim.  A message comes there when a buffer lent to the device has been
+ *    freed, or its owner has died: DEVICE_DMA_LENT_MSGH_ID, a header and no
+ *    more (<device/device_types.h>);
+ *  - it asks which one with device_dma_lent_going(): the buffer with the lowest
+ *    id above `after', and 0 for none.  A message may stand for several
+ *    buffers, or for one that has been answered for;
+ *  - it says device_dma_lent_done() of each, once that is true.
+ *
+ * 🔴 WHEN IT IS TRUE IS THE DRIVER'S TO KNOW, and two things are easily missed.
+ * A transfer counts from BEFORE its addresses are asked for
+ * (device_dma_map_foreign_op) until the device is seen to have ended it: with
+ * one thread asking and another answering, a buffer whose address has just been
+ * given would be answered for, unless the ask is counted.  And a transfer that
+ * the driver has given up on, after an error or too long a wait, is not over:
+ * the device may be at work on it still, and there is no saying done until it
+ * has been made to drop it.
+ *
+ * A driver that gives no port is not asked.  For its buffers, and for any that
+ * is not answered for, the end of its claim answers, when the kernel has
+ * stopped the device (#619).  Until then the memory is nobody's, and the
+ * buffer counts in the share of the task that owned it.
+ *
+ * Where an engine polices the device nothing of this happens: the free takes
+ * the buffer out of its reach by itself, and no message comes.  A driver need
+ * not know which of the two it is on.
+ *
+ * All three are bound to the caller's claim, with KERN_NO_ACCESS for a device
+ * that is not its own, and may be called on the driver's port (#964).
+ * device_dma_lent_done() answers KERN_INVALID_ADDRESS for a buffer that does
+ * not wait for this device.
+ *
+ * ⚠️ IN THE TAIL OF THIS FILE: MIG numbers a subsystem's routines by position.
+ */
+routine device_dma_lent_notify(
+		master_port	: mach_port_t;
+	in	bdf		: natural_t;
+	in	notify		: mach_port_send_t
+	);
+
+routine device_dma_lent_going(
+		master_port	: mach_port_t;
+	in	bdf		: natural_t;
+	in	after		: dma_region_id_t;
+	out	region		: dma_region_id_t
+	);
+
+routine device_dma_lent_done(
+		master_port	: mach_port_t;
+	in	bdf		: natural_t;
+	in	region		: dma_region_id_t
 	);

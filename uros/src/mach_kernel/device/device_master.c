@@ -131,6 +131,10 @@ static int	device_stop(natural_t bdf);
 static void	regions_keep_locked(natural_t bdf);
 static int	device_leaves_its_domain_locked(natural_t bdf);
 
+/* #1196: a lent buffer that is going, beside dma_region_drop(). */
+struct dma_region;
+static void	dma_region_going(struct dma_region *r, int stuck);
+
 /* ================================================================
  * Interrupt forwarding
  * ================================================================ */
@@ -644,6 +648,12 @@ static struct device_claim_entry {
 	 * them until it does.  A word, read and written like `ops'.
 	 */
 	vm_address_t	dma_reach;
+
+	/*
+	 * #1196: where the claimant hears that a buffer lent to the device is
+	 * going, a send right, or IP_NULL (device_dma_lent_notify()).
+	 */
+	ipc_port_t	lent_notify;
 
 	/* Measured once, when the device was handed over. */
 	struct {
@@ -2166,9 +2176,23 @@ struct dma_region {
 
 	/*
 	 * #619: the device it was allocated for could not be stopped, and no
-	 * engine polices it: it may be writing here for good.
+	 * engine polices it: it may be writing here for good.  #1196: or one
+	 * it was lent to.
 	 */
 	unsigned char		reached;
+
+	/*
+	 * #1196: the region is GOING.  Its owner freed it, or died, and a
+	 * device it was lent to may be writing in it still, with no engine to
+	 * stop it: the memory stays where it was, at `going', and its slot in
+	 * its owner's share.  No lookup finds it, `kva' and `id' being zero;
+	 * its name is `going_id' now, and what is left in user[] is who is
+	 * waited for.  `going_hold' is set while the free is still at its own
+	 * part of the work.
+	 */
+	vm_offset_t		going;
+	uint64_t		going_id;
+	unsigned char		going_hold;
 };
 
 static struct dma_region dma_region[DEVICE_MAX_DMA_REGIONS];
@@ -2356,6 +2380,9 @@ dma_ix_selftest(void)
  * the lock, and dma_slot_retired() clears the other two without it.  A slot
  * that comes back while this counts is counted resting, and looked at again
  * a tick later; it is never counted as held.
+ *
+ * #1196: one that waits for a driver is held.  How long that takes is the
+ * driver's to say, and nobody is made to wait for it here.
  */
 static kern_return_t
 dma_share_locked(task_t me)
@@ -2367,7 +2394,7 @@ dma_share_locked(task_t me)
 		for (i = 0; i < DEVICE_MAX_DMA_REGIONS; i++) {
 			if (dma_region[i].share != me)
 				continue;
-			if (dma_region[i].kva != 0)
+			if (dma_region[i].kva != 0 || dma_region[i].going_id != 0)
 				held++;
 			else
 				resting++;
@@ -2455,6 +2482,9 @@ dma_region_add(vm_offset_t kva, vm_size_t size, const vm_offset_t *pa,
 	r->share = me;
 	r->own_bdf = own_bdf;
 	r->reached = 0;
+	r->going = 0;
+	r->going_id = 0;
+	r->going_hold = 0;
 	task_reference(me);
 	if (task != TASK_NULL)
 		task_reference(task);
@@ -2512,19 +2542,19 @@ dma_region_of(vm_offset_t pa, unsigned int *index)
  * the master port freed whatever kernel memory it named, and could free a
  * buffer twice.
  *
- * #610: `kept', when given, is set when a device may still reach the
- * region's pages -- a revoke answered DEVICE_MD_DMA_STILL_MAPPED -- and the
- * caller must then not free them (dma_memory_give_back()).
+ * #1196: and the memory goes with the record, so whoever unlinks the one is who
+ * gives the other back.  Each caller freed it after this, and two that dropped
+ * one region -- its owner, and the task it was mapped for as it died -- freed
+ * it twice.  It does not go back while a device may reach it: for good where an
+ * engine would not let go of it (#610), and where no engine polices a device it
+ * was lent to, until that one's driver is done with it (dma_region_going()).
  */
 static kern_return_t
-dma_region_drop(vm_offset_t kva, task_t owner, vm_size_t size, natural_t bdf,
-		boolean_t *kept)
+dma_region_drop(vm_offset_t kva, task_t owner, vm_size_t size, natural_t bdf)
 {
 	unsigned int i, u, still_mapped = 0;
 	struct dma_region snap;
 
-	if (kept != 0)
-		*kept = FALSE;
 	mutex_lock(&device_table_lock);
 
 	/*
@@ -2568,7 +2598,18 @@ dma_region_drop(vm_offset_t kva, task_t owner, vm_size_t size, natural_t bdf,
 		r->kva = 0;			/* the field every lookup tests */
 		publish_barrier();
 		r->id = 0;
+		/*
+		 * #1196: of the devices it was lent to, those that no engine
+		 * polices stay: nothing can be taken back from them, and their
+		 * drivers are waited for.
+		 */
 		r->nusers = 0;
+		for (u = 0; u < snap.nusers; u++)
+			if (device_unpoliced(snap.user[u].bdf))
+				r->user[r->nusers++] = snap.user[u];
+		r->going = kva;
+		r->going_id = snap.id;
+		r->going_hold = 1;
 		r->task = TASK_NULL;
 		r->owner = TASK_NULL;
 		/* pa and npages stay: dma_region_of() reads them after the
@@ -2602,8 +2643,6 @@ dma_region_drop(vm_offset_t kva, task_t owner, vm_size_t size, natural_t bdf,
 					    (unsigned long)snap.size)
 		       == DEVICE_MD_DMA_STILL_MAPPED)
 			still_mapped++;
-		if (kept != 0)
-			*kept = still_mapped != 0 || snap.reached;
 
 		if (snap.task != TASK_NULL) {
 			/*
@@ -2626,7 +2665,7 @@ dma_region_drop(vm_offset_t kva, task_t owner, vm_size_t size, natural_t bdf,
 		if (snap.owner != TASK_NULL)
 			task_deallocate(snap.owner);
 
-		urmach_call_rcu(&r->rcu, dma_slot_retired);
+		dma_region_going(r, still_mapped != 0);
 		return KERN_SUCCESS;
 	}
 	mutex_unlock(&device_table_lock);
@@ -2635,10 +2674,9 @@ dma_region_drop(vm_offset_t kva, task_t owner, vm_size_t size, natural_t bdf,
 
 /*
  * #610: a DMA buffer's memory goes back to the kernel -- unless a device may
- * still reach it, as dma_region_drop() says through `kept'.  Then it goes back
- * to nobody, for good, and the console says so: a page a device can still
- * write is a page nobody else may be given.  Every caller freed it whatever the
- * revokes had answered.
+ * reach it for good, as `kept' says.  Then it goes back to nobody, and the
+ * console says so: a page a device can still write is a page nobody else may be
+ * given.  Every caller freed it whatever the revokes had answered.
  */
 static void
 dma_memory_give_back(vm_map_t map, vm_offset_t kva, vm_size_t size,
@@ -2675,16 +2713,284 @@ dma_memory_give_back(vm_map_t map, vm_offset_t kva, vm_size_t size,
 
 /*
  * #610: the kernel undoing an allocation of its own -- a failure part way, a
- * dead task's reclaim: the record goes, and the memory too unless a device may
- * still reach it.
+ * dead task's reclaim: the record goes, and the memory with it.
  */
 static void
-dma_region_undo(vm_offset_t kva, vm_size_t size)
+dma_region_undo(vm_offset_t kva)
 {
-	boolean_t kept;
+	(void) dma_region_drop(kva, TASK_NULL, 0, 0);
+}
 
-	(void) dma_region_drop(kva, TASK_NULL, 0, 0, &kept);
-	dma_memory_give_back(kernel_map, kva, size, kept);
+/*
+ * ── A lent buffer waits for the device (#1196) ───────────────────────
+ *
+ * 🔴 WHERE NO ENGINE POLICES A DEVICE, A FREE TAKES NOTHING FROM IT.  A task
+ * lends its buffer to another task's device, as ext_server its page cache to
+ * the block server's disk, and the kernel answered with the physical address
+ * and wrote nothing down: freed with a transfer under way, or left by an owner
+ * that died, the pages went to whoever asked next, and the device wrote in
+ * them.  The device cannot be stopped for it, as the end of a claim stops one
+ * (#619): its driver is alive, and it has other transfers to do.
+ *
+ * 🔑 ONLY THE DRIVER KNOWS WHEN A TRANSFER IS OVER, so it is asked, once, and
+ * nothing is asked of it before.  The device is written down with the buffer
+ * the first time it is given an address in it (dma_lent_note()).  A free
+ * leaves such a region GOING: out of every lookup, its memory in place.  The
+ * driver is sent a message, which says that there is something to ask about and
+ * no more, so that one lost, late or sent twice changes nothing; it asks which
+ * (device_dma_lent_going()) and answers for each that it has done
+ * (device_dma_lent_done()).  The memory goes back with the last answer.
+ *
+ * ⚠️ WHAT A DRIVER OWES is in <device/device_master.defs>, and one that gives
+ * no port to be asked at owes nothing: the end of its claim answers for it,
+ * when the device has been stopped.  So a driver that knows nothing of this
+ * holds a buffer too long, and never too short.
+ */
+
+/*
+ * With device_table_lock held: whether a region that is going has gone, the
+ * free having done its part, and nobody waited for -- or its memory not to go
+ * back at all.  Nobody finds it after a yes, and dma_region_gone() is for who
+ * was told so to call, once the lock is let go.
+ */
+static int
+going_over_locked(struct dma_region *r)
+{
+	if (r->going_id == 0 || r->going_hold
+	    || (r->nusers != 0 && !r->reached))
+		return 0;
+	r->going_id = 0;
+	r->nusers = 0;
+	return 1;
+}
+
+static void
+dma_region_gone(struct dma_region *r)
+{
+	dma_memory_give_back(kernel_map, r->going, r->size,
+			     (boolean_t)(r->reached != 0));
+	r->going = 0;
+	urmach_call_rcu(&r->rcu, dma_slot_retired);
+}
+
+/* With device_table_lock held: a send right, the caller's to use up, to where
+ * the driver of `bdf' is asked; or none that can be sent to. */
+static ipc_port_t
+lent_port_locked(natural_t bdf)
+{
+	unsigned int i;
+
+	for (i = 0; i < device_nclaims; i++)
+		if (device_claim[i].bdf == bdf
+		    && device_claim[i].task != TASK_NULL)
+			return ipc_port_copy_send(device_claim[i].lent_notify);
+	return IP_NULL;
+}
+
+/* With no lock held.  Uses up the send right. */
+static void
+lent_ring(ipc_port_t notify)
+{
+	mach_msg_header_t msg;
+
+	msg.msgh_bits = MACH_MSGH_BITS(MACH_MSG_TYPE_MOVE_SEND, 0);
+	msg.msgh_size = sizeof(msg);
+	msg.msgh_remote_port = MACH_PORT_NULL;
+	msg.msgh_local_port = MACH_PORT_NULL;
+	msg.msgh_id = DEVICE_DMA_LENT_MSGH_ID;
+	(void) mach_msg_send_from_kernel(notify, &msg, sizeof(msg),
+					 (ipc_port_t *) 0, 0);
+}
+
+/*
+ * The free is done with its own part of `r': what engines hold is taken back,
+ * or `stuck' for good, and the owner's mapping is down.  An answer may have
+ * come before this, while the free held the region (`going_hold').
+ */
+static void
+dma_region_going(struct dma_region *r, int stuck)
+{
+	ipc_port_t	at[DEVICE_MAX_REGION_USERS];
+	natural_t	of[DEVICE_MAX_REGION_USERS];
+	unsigned int	u, n = 0;
+	unsigned long	bytes = (unsigned long)r->size;
+	int		gone;
+
+	mutex_lock(&device_table_lock);
+	r->going_hold = 0;
+	if (stuck)
+		r->reached = 1;
+	gone = going_over_locked(r);
+	for (u = 0; u < r->nusers; u++) {
+		of[n] = r->user[u].bdf;
+		at[n++] = lent_port_locked(r->user[u].bdf);
+	}
+	mutex_unlock(&device_table_lock);
+
+	if (gone)
+		dma_region_gone(r);
+	for (u = 0; u < n; u++)
+		if (IP_VALID(at[u]))
+			lent_ring(at[u]);
+		else
+			printf("device: a buffer of %lu bytes that was lent to "
+			       "%02x:%02x.%u is freed, and its driver cannot be "
+			       "asked whether it is done with it: the memory "
+			       "goes back when that claim ends (#1196)\n", bytes,
+			       (unsigned)(of[u] >> 8),
+			       (unsigned)((of[u] >> 3) & 0x1F),
+			       (unsigned)(of[u] & 7));
+}
+
+/* With no lock held: the regions that waited for a claim that has ended. */
+static void
+going_sweep(void)
+{
+	unsigned int	i;
+	int		gone;
+
+	for (i = 0; i < DEVICE_MAX_DMA_REGIONS; i++) {
+		mutex_lock(&device_table_lock);
+		gone = going_over_locked(&dma_region[i]);
+		mutex_unlock(&device_table_lock);
+		if (gone)
+			dma_region_gone(&dma_region[i]);
+	}
+}
+
+/* With device_table_lock held: `bdf' out of the devices `r' was given to. */
+static int
+region_forget_user_locked(struct dma_region *r, natural_t bdf)
+{
+	unsigned int u;
+
+	for (u = 0; u < r->nusers; u++)
+		if (r->user[u].bdf == bdf) {
+			r->user[u] = r->user[--r->nusers];
+			return 1;
+		}
+	return 0;
+}
+
+/*
+ * A driver says where it is asked: `notify', in place of what it gave before.
+ * It is rung at once when a buffer waits for it already.
+ */
+kern_return_t
+ds_master_device_dma_lent_notify(
+	ipc_port_t		master_port,
+	natural_t		bdf,
+	ipc_port_t		notify)
+{
+	kern_return_t	kr;
+	ipc_port_t	was = IP_NULL, now = IP_NULL;
+	unsigned int	i, u;
+
+	kr = check_driver_port(master_port);
+	if (kr != KERN_SUCCESS)
+		return kr;
+	kr = check_claim(bdf);
+	if (kr != KERN_SUCCESS)
+		return kr;
+	if (!IP_VALID(notify))
+		return KERN_INVALID_ARGUMENT;
+
+	kr = KERN_NO_ACCESS;		/* the claim ended in between */
+	mutex_lock(&device_table_lock);
+	for (i = 0; i < device_nclaims; i++)
+		if (device_claim[i].bdf == bdf
+		    && device_claim[i].task == current_task()) {
+			was = device_claim[i].lent_notify;
+			device_claim[i].lent_notify = notify;
+			kr = KERN_SUCCESS;
+			break;
+		}
+	for (i = 0; kr == KERN_SUCCESS && now == IP_NULL
+		    && i < DEVICE_MAX_DMA_REGIONS; i++)
+		for (u = 0; dma_region[i].going_id != 0
+			    && u < dma_region[i].nusers; u++)
+			if (dma_region[i].user[u].bdf == bdf) {
+				now = lent_port_locked(bdf);
+				break;
+			}
+	mutex_unlock(&device_table_lock);
+
+	if (IP_VALID(was))
+		ipc_port_release_send(was);
+	if (IP_VALID(now))
+		lent_ring(now);
+	return kr;
+}
+
+/* The buffer, of those that wait for this driver, whose id is the lowest above
+ * `after'; 0 for none. */
+kern_return_t
+ds_master_device_dma_lent_going(
+	ipc_port_t		master_port,
+	natural_t		bdf,
+	cap_u64_t		after,
+	cap_u64_t		*region)
+{
+	kern_return_t	kr;
+	unsigned int	i, u;
+	uint64_t	next = 0;
+
+	kr = check_driver_port(master_port);
+	if (kr != KERN_SUCCESS)
+		return kr;
+	kr = check_claim(bdf);
+	if (kr != KERN_SUCCESS)
+		return kr;
+
+	mutex_lock(&device_table_lock);
+	for (i = 0; i < DEVICE_MAX_DMA_REGIONS; i++) {
+		const struct dma_region *r = &dma_region[i];
+
+		if (r->going_id <= after || (next != 0 && r->going_id > next))
+			continue;
+		for (u = 0; u < r->nusers; u++)
+			if (r->user[u].bdf == bdf)
+				next = r->going_id;
+	}
+	mutex_unlock(&device_table_lock);
+
+	*region = next;
+	return KERN_SUCCESS;
+}
+
+/* The driver has no transfer under way in `region', and will start none. */
+kern_return_t
+ds_master_device_dma_lent_done(
+	ipc_port_t		master_port,
+	natural_t		bdf,
+	cap_u64_t		region)
+{
+	kern_return_t	kr;
+	unsigned int	i;
+	int		gone;
+
+	kr = check_driver_port(master_port);
+	if (kr != KERN_SUCCESS)
+		return kr;
+	kr = check_claim(bdf);
+	if (kr != KERN_SUCCESS)
+		return kr;
+
+	mutex_lock(&device_table_lock);
+	for (i = 0; i < DEVICE_MAX_DMA_REGIONS; i++)
+		if (dma_region[i].going_id == region && region != 0)
+			break;
+	if (i == DEVICE_MAX_DMA_REGIONS
+	    || !region_forget_user_locked(&dma_region[i], bdf)) {
+		mutex_unlock(&device_table_lock);
+		return KERN_INVALID_ADDRESS;
+	}
+	gone = going_over_locked(&dma_region[i]);
+	mutex_unlock(&device_table_lock);
+
+	if (gone)
+		dma_region_gone(&dma_region[i]);
+	return KERN_SUCCESS;
 }
 
 
@@ -2851,7 +3157,7 @@ ds_master_device_dma_alloc(
 			kr = KERN_FAILURE;
 		mutex_unlock(&device_table_lock);
 		if (kr != KERN_SUCCESS) {
-			dma_region_undo(kva, size);
+			dma_region_undo(kva);
 			return kr;
 		}
 
@@ -2872,7 +3178,6 @@ ds_master_device_dma_free(
 	vm_size_t		size)
 {
 	kern_return_t kr;
-	boolean_t kept;
 
 	kr = check_driver_port(master_port);
 	if (kr != KERN_SUCCESS)
@@ -2899,18 +3204,15 @@ ds_master_device_dma_free(
 	 * #599: and only a live region this task owns, whole, for the device
 	 * it was allocated for, once -- the drop says which it is not, and
 	 * nothing is freed then.  This freed whatever it was handed.
+	 *
+	 * #610: the buffer is gone for its owner either way -- its record and
+	 * its mapping are -- but its pages go back only when no device can
+	 * reach them any more, which may be later (#1196).
 	 */
-	kr = dma_region_drop((vm_offset_t)vaddr, current_task(), size, bdf,
-			     &kept);
+	kr = dma_region_drop((vm_offset_t)vaddr, current_task(), size, bdf);
 	if (kr != KERN_SUCCESS)
 		return kr;
 	dma_regions_freed++;
-
-	/*
-	 * #610: gone for the driver either way -- its record and its mapping
-	 * are -- but its pages go back only if no device can still reach them.
-	 */
-	dma_memory_give_back(kernel_map, (vm_offset_t)vaddr, size, kept);
 	return KERN_SUCCESS;
 }
 
@@ -3131,7 +3433,7 @@ ds_master_device_dma_alloc_sg(
 	kr = map_pages_into_task(task, 0, (const vm_offset_t *)list, n_pages,
 				 &uva);
 	if (kr != KERN_SUCCESS) {
-		dma_region_undo(kva, size);
+		dma_region_undo(kva);
 		(void) vm_map_unwire(ipc_kernel_map, list, list + list_size,
 				     FALSE);
 		kmem_free(ipc_kernel_map, list, list_size);
@@ -3160,7 +3462,7 @@ ds_master_device_dma_alloc_sg(
 			 * removing the range here as well would be a second
 			 * removal of a range that may since be somebody's.
 			 */
-			dma_region_undo(kva, size);
+			dma_region_undo(kva);
 			(void) vm_map_unwire(ipc_kernel_map, list,
 					     list + list_size, FALSE);
 			kmem_free(ipc_kernel_map, list, list_size);
@@ -3188,7 +3490,7 @@ ds_master_device_dma_alloc_sg(
 		kmem_free(ipc_kernel_map, list, list_size);
 		/* The region owns the user mapping now, so it takes it down
 		 * along with itself (#531). */
-		dma_region_undo(kva, size);
+		dma_region_undo(kva);
 		return kr;
 	}
 
@@ -3203,7 +3505,7 @@ ds_master_device_dma_alloc_sg(
 		kmem_free(ipc_kernel_map, list, list_size);
 		/* The region owns the user mapping now, so it takes it down
 		 * along with itself (#531). */
-		dma_region_undo(kva, size);
+		dma_region_undo(kva);
 		return kr;
 	}
 
@@ -4941,7 +5243,7 @@ ds_master_device_dma_table(
 
 	urmach_rcu_read_lock();
 	for (i = 0; i < DEVICE_MAX_DMA_REGIONS; i++)
-		if (dma_region[i].kva != 0)
+		if (dma_region[i].kva != 0 || dma_region[i].going_id != 0)
 			used++;
 	urmach_rcu_read_unlock();
 
@@ -5269,6 +5571,60 @@ dma_grant_locked(struct dma_region *r, natural_t bdf,
 
 #define	DMA_MAP_PAGES_MAX	32	/* dma_page_list_t's bound */
 
+/*
+ * #1196: the device of `bdf' is given an address in `r', the region `rid', and
+ * no engine polices it: it is written down with the region, so that the free
+ * asks its driver.  Asked for every request, so a look tells a device that is
+ * written down already, and the lock is taken the first time.
+ *
+ * ⚠️ The look reads the list and then the id: a free that began before it had
+ * finished has zeroed the id, and is refused below.  One that begins after it
+ * finds the device in the list, and its driver, who counted the transfer before
+ * it asked, does not answer until the transfer is over.
+ */
+static kern_return_t
+dma_lent_note(struct dma_region *r, uint64_t rid, natural_t bdf,
+	      uint64_t cap_id)
+{
+	kern_return_t	kr = KERN_SUCCESS;
+	unsigned int	u, n;
+	int		known = 0;
+
+	urmach_rcu_read_lock();
+	n = r->nusers;
+	for (u = 0; u < n && u < DEVICE_MAX_REGION_USERS; u++)
+		if (r->user[u].bdf == bdf)
+			known = 1;
+	publish_barrier();
+	known = known && r->id == rid;
+	urmach_rcu_read_unlock();
+	if (known)
+		return KERN_SUCCESS;
+
+	mutex_lock(&device_table_lock);
+	for (u = 0; u < r->nusers; u++)
+		if (r->user[u].bdf == bdf)
+			break;
+	if (r->kva == 0 || r->id != rid)
+		kr = KERN_INVALID_ADDRESS;
+	else if (!claim_still_carries(bdf, (unsigned int)CAP_OP_PCI_DMA_MAP))
+		kr = KERN_NO_ACCESS;
+	else if (u == DEVICE_MAX_REGION_USERS)
+		kr = KERN_RESOURCE_SHORTAGE;
+	else if (u == r->nusers) {
+		r->user[u].bdf = bdf;
+		r->user[u].dma = 0;		/* each page at its own */
+		r->user[u].identity = 1;
+		r->user[u].reads = 0;		/* and nothing mapped */
+		r->user[u].writes = 0;
+		r->user[u].cap_id = cap_id;
+		publish_barrier();
+		r->nusers++;
+	}
+	mutex_unlock(&device_table_lock);
+	return kr;
+}
+
 static kern_return_t
 dma_map_foreign_pages(
 	ipc_port_t		master_port,
@@ -5367,6 +5723,9 @@ dma_map_foreign_pages(
 			if (!page_within(paddr[k] & ~(vm_address_t)PAGE_MASK,
 					 reach))
 				return KERN_RESOURCE_SHORTAGE;
+		kr = dma_lent_note(r, rid, bdf, cap.cap_id);	/* #1196 */
+		if (kr != KERN_SUCCESS)
+			return kr;
 		for (k = 0; k < n; k++)
 			dma_addr[k] = paddr[k];
 		dma_ask_account(t0, t1, t2, t3, 0, n);
@@ -5610,7 +5969,8 @@ ds_master_device_dma_map_foreign_region(
 }
 
 /*
- * How many devices this buffer is mapped for, asked by its owner (#599).
+ * How many devices this buffer is mapped for, asked by its owner (#599).  One
+ * that no engine polices is written down with it, and has no mapping (#1196).
  */
 kern_return_t
 ds_master_device_dma_region_users(
@@ -5619,7 +5979,7 @@ ds_master_device_dma_region_users(
 	natural_t		*users)
 {
 	kern_return_t	kr;
-	unsigned int	i;
+	unsigned int	i, u, n = 0;
 
 	kr = check_master_port(master_port);
 	if (kr != KERN_SUCCESS)
@@ -5637,7 +5997,10 @@ ds_master_device_dma_region_users(
 		mutex_unlock(&device_table_lock);
 		return KERN_NO_ACCESS;
 	}
-	*users = dma_region[i].nusers;
+	for (u = 0; u < dma_region[i].nusers; u++)
+		if (!device_unpoliced(dma_region[i].user[u].bdf))
+			n++;
+	*users = n;
 	mutex_unlock(&device_table_lock);
 	return KERN_SUCCESS;
 }
@@ -6123,6 +6486,7 @@ ds_master_device_claim(
 	device_claim[i].cap_id = cap.cap_id;
 	device_claim[i].ops = ops;
 	device_claim[i].dma_reach = ~(vm_address_t)0;
+	device_claim[i].lent_notify = IP_NULL;			/* #1196 */
 	for (b = 0; b < fresh.nregions; b++)
 		device_claim[i].region[b] = fresh.region[b];
 	device_claim[i].nregions = fresh.nregions;
@@ -6176,16 +6540,25 @@ ds_master_device_claim(
 /*
  * #619: with device_table_lock held: a device that could not be stopped goes on
  * reaching the buffers it was given, which nothing polices, so their pages go
- * back to nobody (dma_memory_give_back()).
+ * back to nobody (dma_memory_give_back()).  #1196: the ones it was lent too,
+ * and the ones that were waiting for its driver.
  */
 static void
 regions_keep_locked(natural_t bdf)
 {
-	unsigned int i;
+	unsigned int i, u;
 
-	for (i = 0; i < DEVICE_MAX_DMA_REGIONS; i++)
-		if (dma_region[i].kva != 0 && dma_region[i].own_bdf == bdf)
-			dma_region[i].reached = 1;
+	for (i = 0; i < DEVICE_MAX_DMA_REGIONS; i++) {
+		struct dma_region *r = &dma_region[i];
+
+		if (r->kva == 0 && r->going_id == 0)
+			continue;
+		if (r->own_bdf == bdf)
+			r->reached = 1;
+		for (u = 0; u < r->nusers; u++)
+			if (r->user[u].bdf == bdf)
+				r->reached = 1;
+	}
 }
 
 /*
@@ -6199,27 +6572,21 @@ regions_keep_locked(natural_t bdf)
  * is no domain left: a release that failed leaves the device's grants in a
  * domain an engine may still read, and each region has to go on naming the
  * device, so that its free takes the grant back or keeps the pages.
+ *
+ * #1196: and out of those that wait for its driver, which are asked of no more:
+ * the device has been stopped, or what it reaches is kept
+ * (regions_keep_locked()).  Who calls this looks for the ones that are over
+ * now, the lock let go (going_sweep()).
  */
 static unsigned int
 purge_grants_for_locked(natural_t bdf)
 {
-	unsigned int i, u, n = 0;
+	unsigned int i, n = 0;
 
-	for (i = 0; i < DEVICE_MAX_DMA_REGIONS; i++) {
-		struct dma_region *r = &dma_region[i];
-
-		if (r->kva == 0)
-			continue;
-		for (u = 0; u < r->nusers; ) {
-			if (r->user[u].bdf != bdf) {
-				u++;
-				continue;
-			}
-			r->user[u] = r->user[r->nusers - 1];
-			r->nusers--;
-			n++;
-		}
-	}
+	for (i = 0; i < DEVICE_MAX_DMA_REGIONS; i++)
+		if (dma_region[i].kva != 0 || dma_region[i].going_id != 0)
+			n += (unsigned int)region_forget_user_locked(
+						&dma_region[i], bdf);
 	return n;
 }
 
@@ -6285,6 +6652,7 @@ claim_end_finish(unsigned int i, natural_t bdf, task_t holder)
 {
 	unsigned int	reach;
 	int		out, stopped = 1;
+	ipc_port_t	notify;				/* #1196 */
 
 	/*
 	 * #1181: a domain does not stop what a device sends to one that nothing
@@ -6304,13 +6672,18 @@ claim_end_finish(unsigned int i, natural_t bdf, task_t holder)
 		stopped = device_stop(bdf);
 
 	mutex_lock(&device_table_lock);
+	if (!stopped && device_unpoliced(bdf))
+		regions_keep_locked(bdf);	/* while they name it (#1196) */
 	out = device_leaves_its_domain_locked(bdf);
 	reach = device_md_dma_reach(bdf);
-	if (!stopped && reach == DEVICE_DMA_UNCONFINED)
-		regions_keep_locked(bdf);
+	notify = device_claim[i].lent_notify;
+	device_claim[i].lent_notify = IP_NULL;
 	device_claim[i].bdf = DEVICE_DMA_NO_BDF;
 	mutex_unlock(&device_table_lock);
 	thread_wakeup((event_t)&device_claim[i]);
+	if (IP_VALID(notify))
+		ipc_port_release_send(notify);
+	going_sweep();
 
 	if (out && bdf != DEVICE_BDF_BUS)
 		printf("device: %02x:%02x.%u is left %s (#610)\n",
@@ -6461,6 +6834,16 @@ device_master_cap_revoked(uint64_t cap_id)
 			continue;
 		for (u = 0; u < r->nusers; ) {
 			if (r->user[u].cap_id != cap_id || cap_id == 0) {
+				u++;
+				continue;
+			}
+			/*
+			 * 🔴 #1196: nor is one that no engine polices taken
+			 * off the list.  Its next ask is refused, and what it
+			 * was told before it knows still: the free asks its
+			 * driver, whatever has become of the capability.
+			 */
+			if (device_unpoliced(r->user[u].bdf)) {
 				u++;
 				continue;
 			}
@@ -6742,7 +7125,7 @@ device_master_task_terminating(task_t task)
 		 * this file's reference is one of the ones keeping it so, and
 		 * that is exactly why the hook cannot live on the free path.
 		 */
-		dma_region_undo(kva, size);
+		dma_region_undo(kva);
 		dma_regions_reclaimed++;
 	}
 
