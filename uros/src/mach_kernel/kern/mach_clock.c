@@ -412,7 +412,7 @@ hertz_tick(
 		}
 #endif
 	}
-	machine_slot[my_cpu].cpu_ticks[state]++;
+	cpu_load_sample(my_cpu, state);
 	thread_quantum_update(my_cpu, thread, 1,
 			      overide_idle?CPU_STATE_SYSTEM:state);
 

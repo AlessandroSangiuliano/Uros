@@ -17,9 +17,10 @@
  * control ports and asks for the privileged host port, a shell tool's to have
  * neither (#786).  The share spent in each state is that state's tick delta
  * over the total delta, so no wall-clock is needed — the sample interval
- * only sets how long a window each line averages over.  The host feeds
- * these counters from machine_slot[cpu].cpu_ticks[], bumped per-CPU by the
- * timer interrupt (kern/mach_clock.c), so each row is that core's own time.
+ * only sets how long a window each line averages over.  Each row is that
+ * core's own time: what its idle thread ran and the rest, which the timer
+ * interrupts that find it busy divide (kern/cpu_time.h); on i386 the timer
+ * interrupt counts them all.
  *
  *   cpustat [interval]
  *     interval   seconds between refreshes; when given, cpustat loops like

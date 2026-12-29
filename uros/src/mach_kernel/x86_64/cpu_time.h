@@ -23,7 +23,16 @@
  *
  * The time of an interrupt is the interrupted thread's.
  *
- * ── And its two halves are sampled ─────────────────────────────────────
+ * ── A processor's time, by what it did (#1026) ─────────────────────────
+ *
+ * The ticks counted it, one each, and a processor with nothing to run has none.
+ * But its idle thread has an account like any other, so how long it has been
+ * idle is known, and how long it has been busy is the rest of the time since it
+ * started.  What it was busy with is asked of the ticks, as for a thread: each
+ * that finds it so gives the state that it finds, CPU_STATE_*, what the
+ * processor has been busy since one did last (cpu_load_sample()).
+ *
+ * ── And a thread's two halves are sampled ──────────────────────────────
  *
  * How much a thread ran is measured.  How much of it was in ring 3 and how
  * much in the kernel is asked of the ticks: each gives the half it finds the
@@ -97,11 +106,21 @@ cpu_time_check_tick(thread_t thread, int64_t now)
 #define	cpu_time_check_tick(thread, now)	((void) 0)
 #endif	/* UROS_DEVELOPMENT */
 
-/* The first thread of a processor, which nobody switches to. */
+extern void	cpu_load_start(uint64_t now);
+extern void	cpu_load_sample(int cpu, int state);
+extern unsigned	cpu_load_said_wrong(unsigned *cases);	/* time_baseline's */
+
+/*
+ * The first thread of a processor, which nobody switches to; and the
+ * processor's own time is counted from here.
+ */
 static __inline__ void
 cpu_time_start(thread_t thread)
 {
-	thread->cpu_time -= (int64_t) rdtsc();
+	uint64_t	now = rdtsc();
+
+	thread->cpu_time -= (int64_t) now;
+	cpu_load_start(now);
 }
 
 /* One reading for the two: no time is charged twice, and none is lost. */

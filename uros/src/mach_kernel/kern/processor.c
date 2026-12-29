@@ -175,6 +175,7 @@
 #include <mach/processor_info.h>
 #include <mach/vm_param.h>
 #include <kern/cpu_number.h>
+#include <kern/cpu_time.h>		/* cpu_load_read */
 #include <kern/host.h>
 #include <kern/machine.h>
 #include <kern/misc_protos.h>
@@ -830,22 +831,16 @@ processor_info(
 	case PROCESSOR_CPU_LOAD_INFO:
 	{
 		register processor_cpu_load_info_t	cpu_load_info;
-		unsigned long				ticks1, ticks2;
+		natural_t				ticks[CPU_STATE_MAX];
 		int					i;
 
 		if (*count < PROCESSOR_CPU_LOAD_INFO_COUNT)
 			return(KERN_FAILURE);
 
 		cpu_load_info = (processor_cpu_load_info_t) info;
-		for (i = 0; i < CPU_STATE_MAX; i++) {
-			do {
-				ticks1 = *(volatile integer_t *)
-					&machine_slot[slot_num].cpu_ticks[i];
-				ticks2 = *(volatile integer_t *)
-					&machine_slot[slot_num].cpu_ticks[i];
-			} while (ticks1 != ticks2);
-			cpu_load_info->cpu_ticks[i] = ticks1;
-		}
+		cpu_load_read(slot_num, ticks);
+		for (i = 0; i < CPU_STATE_MAX; i++)
+			cpu_load_info->cpu_ticks[i] = ticks[i];
 
 		*count = PROCESSOR_CPU_LOAD_INFO_COUNT;
 		*host = &realhost;

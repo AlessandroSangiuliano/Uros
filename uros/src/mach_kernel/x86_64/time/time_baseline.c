@@ -29,6 +29,16 @@
  * any ring 3, is not one that stopped, and under -b the census restarted
  * omen's metal in the middle of the window.
  *
+ * And what host_processor_info() says of the same window (#1026): each
+ * processor's time by what it did, idle or not, in ticks, which has to be the
+ * window's length whether its ticks came or not.  Off it by TB_LOAD_OFF at most,
+ * either way: what no tick had found yet as the window opened, given inside it,
+ * or as it closes (CPU_LOAD_UNFOUND), and three for the fractions.
+ *
+ * All of it is read at the window's end and only then written: a line takes a
+ * tick on a serial port, and the last of many processors would have been
+ * counted for all the lines of the others besides.
+ *
  * The arm: clock_event_arm_cost(), TB_ARMS times on this processor with
  * interrupts off -- the backend's own arm, as the end of every tick calls it
  * -- and its median, minimum and maximum, in cycles and in nanoseconds at the
@@ -43,6 +53,7 @@
 
 #include <cpus.h>			/* NCPUS */
 #include <kern/cpu_number.h>
+#include <kern/cpu_time.h>		/* cpu_load_read */
 #include <kern/misc_protos.h>		/* printf */
 #include <kern/sched_prim.h>		/* assert_wait, thread_block */
 #include <kern/thread.h>		/* current_thread */
@@ -61,8 +72,12 @@
 #define	TB_ARMS		1000	/* arms timed, as the issue's 100 waits */
 #define	TB_SHOWN	3	/* vectors named beside the tick, the most first */
 #define	TB_IDLE_MAX	600	/* time_idle=N is taken up to ten minutes */
+#define	TB_LOAD_OFF	11	/* ticks the load may be off the window */
 
-static uint32_t	tb_before[NCPUS][TB_VECTORS];
+/* Each processor's counts where the window begins, and at its end how many of
+ * them came in it. */
+static uint32_t	tb_woken[NCPUS][TB_VECTORS];
+static natural_t tb_load[NCPUS][CPU_STATE_MAX];
 static uint64_t	tb_cycles[TB_ARMS];
 static int	tb_event;		/* nobody signals it: the wait's end is */
 
@@ -115,6 +130,46 @@ tb_up(unsigned cpu)
 }
 
 /*
+ * Every count of processor `cpu', less what it was at the last call: called as
+ * the window begins, with the counts at zero, and as it ends.
+ */
+static void
+tb_count(unsigned cpu)
+{
+	natural_t	load[CPU_STATE_MAX];
+	unsigned	i;
+
+	cpu_load_read((int) cpu, load);
+	for (i = 0; i < CPU_STATE_MAX; i++)
+		tb_load[cpu][i] = load[i] - tb_load[cpu][i];
+	for (i = 0; i < TB_VECTORS; i++)
+		tb_woken[cpu][i] = trap_vector_deliveries(cpu,
+		    i + T_EXTERNAL_FIRST) - tb_woken[cpu][i];
+}
+
+/*
+ * What the load says of the window, in ticks.  In the log alone, where it says
+ * nothing is wrong (#920).
+ */
+static void
+tb_load_say(unsigned cpu, uint64_t ticks)
+{
+	natural_t	idle = tb_load[cpu][CPU_STATE_IDLE], busy = 0;
+	int		state, wrong;
+
+	for (state = 0; state < CPU_STATE_MAX; state++)
+		if (state != CPU_STATE_IDLE)
+			busy += tb_load[cpu][state];
+	wrong = idle + busy + TB_LOAD_OFF < ticks ||
+		idle + busy > ticks + TB_LOAD_OFF;
+	printf_log_only_if(!wrong, "time: cpu %u, the window by "
+			   "host_processor_info(): %u ticks idle and %u not, "
+			   "of its %llu%s (#1026)\n", cpu, idle, busy,
+			   (unsigned long long) ticks, wrong ?
+			   " -- WRONG, they are not the time that passed" : "");
+}
+
+/*
  * The idle window: what woke each processor while none had anything to run.
  */
 static void
@@ -134,9 +189,7 @@ tb_idle_window(uint64_t rate)
 
 	for (cpu = 0; cpu < NCPUS; cpu++)
 		if (tb_up(cpu))
-			for (vec = 0; vec < TB_VECTORS; vec++)
-				tb_before[cpu][vec] = trap_vector_deliveries(cpu,
-				    vec + T_EXTERNAL_FIRST);
+			tb_count(cpu);
 	quiet_census_hold();		/* a wait on purpose, not a stop */
 	t0 = rdtsc_ordered();
 	assert_wait((event_t) &tb_event, FALSE);
@@ -144,18 +197,23 @@ tb_idle_window(uint64_t rate)
 	thread_block();
 	thread_timer_cancel(current_thread());
 	t1 = rdtsc_ordered();
+	for (cpu = 0; cpu < NCPUS; cpu++)
+		if (tb_up(cpu))
+			tb_count(cpu);
 	quiet_census_release();
 	cycles = t1 - t0;
+	for (cpu = 0; cpu < NCPUS; cpu++)
+		if (tb_up(cpu))
+			tb_load_say(cpu, cycles * (uint64_t) hz / rate);
 
 	for (cpu = 0; cpu < NCPUS; cpu++) {
-		uint32_t	d[TB_VECTORS], total = 0, at_tick;
+		const uint32_t	*d = tb_woken[cpu];
+		uint32_t	total = 0, at_tick;
 		int		done[TB_VECTORS];
 
 		if (!tb_up(cpu))
 			continue;
 		for (vec = 0; vec < TB_VECTORS; vec++) {
-			d[vec] = trap_vector_deliveries(cpu, vec + T_EXTERNAL_FIRST)
-			    - tb_before[cpu][vec];
 			done[vec] = 0;
 			total += d[vec];
 		}
@@ -257,11 +315,23 @@ tb_arm_cost(uint64_t rate)
 	printf("%s\n", l.b);
 }
 
+/* The rule that the window's load is read by, on cases of its own (#1026). */
+static void
+tb_load_cases(void)
+{
+	unsigned	cases, wrong = cpu_load_said_wrong(&cases);
+
+	printf("time: a processor's load is never said to be less than it was "
+	       "said before: %u cases, %u wrong%s (#1026)\n", cases, wrong,
+	       wrong == 0 ? "" : " -- WRONG");
+}
+
 void
 time_baseline_report(void)
 {
 	uint64_t	rate = tsc_hz();
 
 	tb_arm_cost(rate);
+	tb_load_cases();
 	tb_idle_window(rate);
 }
