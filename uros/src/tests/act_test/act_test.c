@@ -1813,6 +1813,24 @@ processors(void)
 	return hi.avail_cpus > 0 ? (unsigned) hi.avail_cpus : 0;
 }
 
+/*
+ * The shortest timeout there is, in milliseconds, as the kernel says (#1027):
+ * a tick where the clock is the HPET's broadcast (-H), which has no timer to
+ * give to a deadline, and one where it is a processor's own.
+ */
+static int
+least_timeout_ms(void)
+{
+	mach_port_t		host = mach_host_self();
+	host_sched_info_data_t	si;
+	mach_msg_type_number_t	c = HOST_SCHED_INFO_COUNT;
+	kern_return_t		kr;
+
+	kr = host_info(host, HOST_SCHED_INFO, (host_info_t) &si, &c);
+	(void) mach_port_deallocate(mach_task_self(), host);
+	return kr == KERN_SUCCESS && si.min_timeout > 1 ? si.min_timeout : 1;
+}
+
 static int
 arm_eight_suspend_a_spinner(void)
 {
@@ -15382,6 +15400,270 @@ arm_seventy_eight_nothing_is_emulated(void)
 	return 0;
 }
 
+/*
+ * Arm seventy-nine (#1027): TWO THREADS THAT TALK HAVE ONE SLICE BETWEEN THEM.
+ *
+ * An RPC hands the processor to the server, and its reply hands it back, and
+ * neither goes through the run queues: whoever has it goes on with the slice of
+ * the one that gave it.  With one of its own each time the two would never come
+ * to the end of one, and a thread as good as they are would wait for as long as
+ * they talk.  And a slice that is over as a message is on its way is over: the
+ * hand-over put out what the clock had asked for, and the two went on until the
+ * next tick.
+ *
+ * C and S talk, on the one processor, beside E, which spins; round robin all
+ * three, at one priority, with a quantum of A79_QUANTUM_MS -- which is no
+ * number of ticks, so that a slice's end and the next tick are apart.  A turn
+ * of the two is over when E has run, and what it lasted is what C adds up from
+ * one answer to the next, so that a thread better than the three, which comes
+ * in between, adds nothing.  One turn in eight or more that is A79_LATE_US
+ * longer than the quantum is WRONG, and so are fewer turns than A79_TURNS in
+ * A79_LIMIT_MS.
+ *
+ * Where nothing ends but at a tick, a turn has until the tick after its
+ * quantum.  The kernel says so in its shortest timeout, and is held to it:
+ * where most of A79_NAPS naps of a millisecond last less than two, it is WRONG.
+ */
+#define	A79_NOT_ASKED	(-1)
+#define	A79_QUANTUM_MS	7
+#define	A79_WORSE	4		/* than this thread, which ends it */
+#define	A79_TURNS	100
+#define	A79_LIMIT_MS	20000
+#define	A79_LATE_US	1000
+#define	A79_STEP_US	500		/* a longer one was somebody else's */
+#define	A79_NAPS	9
+#define	A79_CALL	7901
+#define	A79_LAST	7902
+
+union a79_msg {
+	mach_msg_header_t	h;
+	unsigned char		b[256];
+};
+
+static mach_port_t		a79_pset, a79_service;
+static int			a79_pri, a79_max;
+static volatile int		a79_ready, a79_refused, a79_stop, a79_gone;
+static volatile int		a79_owner;	/* 1 C and S, 2 E */
+static volatile unsigned	a79_turns, a79_calls;
+static unsigned long long	a79_us;		/* TSC counts in one */
+static unsigned long long	a79_ran[A79_TURNS + 1];
+
+/* This thread round robin, or as it was. */
+static void
+a79_policy(int rr)
+{
+	policy_timeshare_base_data_t	base;
+	policy_timeshare_limit_data_t	limit;
+	policy_rr_base_data_t		rr_base;
+	policy_rr_limit_data_t		rr_limit;
+	mach_port_t			self = mach_thread_self();
+	kern_return_t			kr;
+
+	if (rr) {
+		rr_base.quantum = A79_QUANTUM_MS;
+		rr_base.base_priority = a79_pri + A79_WORSE;
+		rr_limit.max_priority = a79_pri + A79_WORSE;
+		kr = thread_set_policy(self, a79_pset, POLICY_RR,
+				       (integer_t *) &rr_base,
+				       POLICY_RR_BASE_COUNT,
+				       (integer_t *) &rr_limit,
+				       POLICY_RR_LIMIT_COUNT);
+	} else {
+		base.base_priority = a79_pri;
+		limit.max_priority = a79_max;
+		kr = thread_set_policy(self, a79_pset, POLICY_TIMESHARE,
+				       (integer_t *) &base,
+				       POLICY_TIMESHARE_BASE_COUNT,
+				       (integer_t *) &limit,
+				       POLICY_TIMESHARE_LIMIT_COUNT);
+	}
+	if (kr != KERN_SUCCESS)
+		(void) __sync_fetch_and_add(&a79_refused, 1);
+	(void) mach_port_deallocate(mach_task_self(), self);
+}
+
+static void
+a79_begin(void)
+{
+	a79_policy(1);
+	(void) __sync_fetch_and_add(&a79_ready, 1);
+	while (a79_ready < 3)
+		(void) thread_switch(MACH_PORT_NULL, SWITCH_OPTION_WAIT, 1);
+}
+
+static void *
+a79_end(void)
+{
+	a79_policy(0);
+	(void) __sync_fetch_and_add(&a79_gone, 1);
+	return NULL;
+}
+
+static void *
+a79_server(void *arg)
+{
+	union a79_msg		m;
+	mach_msg_option_t	opt = MACH_RCV_MSG;
+	int			last = 0;
+
+	(void) arg;
+	a79_begin();
+	while (mach_msg(&m.h, opt, opt & MACH_SEND_MSG ? sizeof m.h : 0,
+			last ? 0 : sizeof m,
+			last ? MACH_PORT_NULL : a79_service,
+			MACH_MSG_TIMEOUT_NONE, MACH_PORT_NULL) ==
+	       MACH_MSG_SUCCESS && !last) {
+		last = m.h.msgh_id == A79_LAST;
+		m.h.msgh_bits = MACH_MSGH_BITS(MACH_MSG_TYPE_MOVE_SEND_ONCE, 0);
+		m.h.msgh_size = sizeof m.h;
+		m.h.msgh_local_port = MACH_PORT_NULL;
+		opt = last ? MACH_SEND_MSG : MACH_SEND_MSG | MACH_RCV_MSG;
+	}
+	return a79_end();
+}
+
+static void *
+a79_client(void *arg)
+{
+	union a79_msg		m;
+	mach_port_t		reply = *(mach_port_t *) arg;
+	unsigned long long	last, now, ran = 0;
+	int			turn = -1, id;
+
+	a79_begin();
+	last = __builtin_ia32_rdtsc();
+	do {
+		id = a79_stop ? A79_LAST : A79_CALL;
+		m.h.msgh_bits = MACH_MSGH_BITS(MACH_MSG_TYPE_COPY_SEND,
+					       MACH_MSG_TYPE_MAKE_SEND_ONCE);
+		m.h.msgh_size = sizeof m.h;
+		m.h.msgh_remote_port = a79_service;
+		m.h.msgh_local_port = reply;
+		m.h.msgh_id = id;
+		if (mach_msg(&m.h, MACH_SEND_MSG | MACH_RCV_MSG, sizeof m.h,
+			     sizeof m, reply, MACH_MSG_TIMEOUT_NONE,
+			     MACH_PORT_NULL) != MACH_MSG_SUCCESS)
+			break;
+		now = __builtin_ia32_rdtsc();
+		if (a79_owner != 1) {		/* E has run since */
+			a79_owner = 1;
+			if (turn >= 0 && turn < A79_TURNS)
+				a79_ran[turn] = ran;
+			a79_turns = (unsigned) ++turn;
+			ran = 0;
+		} else if (now - last < A79_STEP_US * a79_us)
+			ran += now - last;
+		last = now;
+		a79_calls++;
+	} while (id != A79_LAST);
+	return a79_end();
+}
+
+static void *
+a79_equal(void *arg)
+{
+	(void) arg;
+	a79_begin();
+	while (!a79_stop) {
+		a79_owner = 2;
+		__asm__ volatile ("pause");
+	}
+	return a79_end();
+}
+
+static int
+arm_seventy_nine_one_slice(void)
+{
+	mach_port_t			host, reply, self;
+	struct policy_timeshare_info	ts;
+	mach_msg_type_number_t		n = POLICY_TIMESHARE_INFO_COUNT;
+	pthread_t			th[3];
+	unsigned			i, ms, turns, late = 0, soon = 0;
+	unsigned			over = A79_LATE_US;
+	unsigned long long		us, most = 0, sum = 0, t0;
+	kern_return_t			kr;
+	int				ok, least = least_timeout_ms();
+
+	if (processors() != 1) {
+		printf("act_test: [79] two threads that talk and one beside "
+		       "them — NOT ASKED, with more than one processor each "
+		       "has its own (#1027)\n");
+		return A79_NOT_ASKED;
+	}
+	self = mach_thread_self();
+	kr = thread_info(self, THREAD_SCHED_TIMESHARE_INFO, (thread_info_t) &ts,
+			 &n);
+	(void) mach_port_deallocate(mach_task_self(), self);
+	if (kr != KERN_SUCCESS || default_pset(&a79_pset) != KERN_SUCCESS) {
+		printf("act_test: [79] NOT ASKED — no processor set to give a "
+		       "thread a policy by\n");
+		return A79_NOT_ASKED;
+	}
+	a79_pri = ts.base_priority;
+	a79_max = ts.max_priority;
+	host = mach_host_self();
+	a79_us = arm_tsc_a_ms(host) / 1000;
+	(void) mach_port_deallocate(mach_task_self(), host);
+	if (least > 1) {
+		for (i = 0; i < A79_NAPS; i++) {
+			t0 = a56_rdtsc();
+			(void) nap(1);
+			soon += a56_rdtsc() - t0 < 2000 * a79_us;
+		}
+		if (soon > A79_NAPS / 2) {
+			printf("act_test: [79] %u of %u naps of a millisecond "
+			       "took less than two, where no timeout is under "
+			       "%d as the kernel says — WRONG (#1027)\n", soon,
+			       A79_NAPS, least);
+			(void) mach_port_deallocate(mach_task_self(), a79_pset);
+			return 0;
+		}
+		over += (unsigned) least * 1000;
+	}
+	a79_service = arm_own_port(79);
+	reply = arm_own_port(79);
+	if (a79_service == MACH_PORT_NULL || reply == MACH_PORT_NULL)
+		return 0;
+	if (pthread_create(&th[0], NULL, a79_server, NULL) != 0 ||
+	    pthread_create(&th[1], NULL, a79_client, &reply) != 0 ||
+	    pthread_create(&th[2], NULL, a79_equal, NULL) != 0) {
+		printf("act_test: [79] pthread_create failed — WRONG\n");
+		return 0;
+	}
+	for (ms = 0; ms < A79_LIMIT_MS && a79_turns < A79_TURNS; ms += 50)
+		(void) nap(50);
+	turns = a79_turns < A79_TURNS ? a79_turns : A79_TURNS;
+	a79_stop = 1;
+	for (i = 0; i < 3; i++)
+		(void) pthread_join(th[i], NULL);
+	(void) mach_port_destroy(mach_task_self(), a79_service);
+	(void) mach_port_destroy(mach_task_self(), reply);
+	(void) mach_port_deallocate(mach_task_self(), a79_pset);
+
+	if (a79_refused) {
+		printf("act_test: [79] NOT ASKED — %d changes of policy were "
+		       "refused (#1027)\n", a79_refused);
+		return A79_NOT_ASKED;
+	}
+	/* The first began before E did. */
+	for (i = 1; i < turns; i++) {
+		us = a79_ran[i] / a79_us;
+		sum += us;
+		if (us > most)
+			most = us;
+		late += us > A79_QUANTUM_MS * 1000 + over;
+	}
+	ok = turns == A79_TURNS && late * 8 < turns;
+	printf("act_test: [79] two threads that talk, %u calls in all, had %u "
+	       "turns of %u beside one as good as they are: %llu us each, "
+	       "%llu at most, %u over their one quantum of %u by %u or more%s "
+	       "(#1027)\n",
+	       a79_calls, turns, A79_TURNS, turns > 1 ? sum / (turns - 1) : 0,
+	       most, late, A79_QUANTUM_MS * 1000, over,
+	       ok ? "" : " — WRONG");
+	return ok;
+}
+
 int
 main(int argc, char **argv)
 {
@@ -15614,6 +15896,12 @@ main(int argc, char **argv)
 	passed += timed(77, arm_seventy_seven_special_ports);
 	arms++;		/* arm seventy-eight, #1219 */
 	passed += timed(78, arm_seventy_eight_nothing_is_emulated);
+	arms++;		/* arm seventy-nine, #1027 */
+	r = timed(79, arm_seventy_nine_one_slice);
+	if (r == A79_NOT_ASKED)		/* not asked is not passed */
+		arms--;
+	else
+		passed += r;
 
 	/*
 	 * Before arm six, and after everything above has printed: on a healthy
