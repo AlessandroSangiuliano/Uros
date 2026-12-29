@@ -75,6 +75,12 @@ COMMANDS = (
     ("/musl_test pipe-yes | /musl_test pipe-head",
      "musl_test (pipe-head): one line read, and gone",
      "musl_test (pipe-yes): write answered EPIPE once the reader had gone"),
+    # #1171: a thousand processes, one after another, that each leave a child
+    # behind, a command that took every entry of proc_server's table with it:
+    # the shell had no fork() then, for the command below or any other.
+    ("/musl_test leave-children",
+     "musl_test (leave-children): 1000 processes left a child each, and "
+     "fork() answers"),
     # #1165: a foreground job's first command asks, at its start, whether its
     # group is its terminal's foreground one.  ush starts it with
     # posix_spawn(), and the child's tcsetpgrp action has made it so before

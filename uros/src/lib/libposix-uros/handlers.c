@@ -544,6 +544,9 @@ extern __uros_kern_return_t proc_setpgid(__uros_port_t proc_port,
 extern __uros_kern_return_t proc_getpgid(__uros_port_t proc_port,
                                          unsigned int pid,
                                          unsigned int *pgrp, int *result);
+extern __uros_kern_return_t proc_getppid(__uros_port_t proc_port,
+                                         unsigned int pid,
+                                         unsigned int *ppid, int *result);
 
 /* proc.h PROC_OK / PROC_ERR_NO_CTTY mapped here to keep handlers.c
  * independent of proc_types.h. */
@@ -737,6 +740,23 @@ static long h_getpgrp(long a1, long a2, long a3,
      * Equivalent to getpgid(0). */
     (void)a1;(void)a2;(void)a3;(void)a4;(void)a5;(void)a6;
     return h_getpgid(0, 0, 0, 0, 0, 0);
+}
+
+/*
+ * getppid() (#1171), asked each time: the answer changes when the parent ends.
+ * POSIX has it always succeed: 0 where there is no process server to ask.
+ */
+static long h_getppid(long a1, long a2, long a3,
+                      long a4, long a5, long a6)
+{
+    unsigned int ppid = 0;
+    int rc = 0;
+    (void)a1;(void)a2;(void)a3;(void)a4;(void)a5;(void)a6;
+    if (__uros_proc_port == 0 ||
+        proc_getppid(__uros_proc_port, __uros_my_pid, &ppid, &rc) != 0 ||
+        rc != UROS_PROC_OK)
+        return 0;
+    return (long)ppid;
 }
 
 STUB(h_getuid,          0)
@@ -1031,6 +1051,7 @@ static const struct entry table[] = {
     { SYS_setpgid,          h_setpgid         },
     { SYS_getpgid,          h_getpgid         },
     { SYS_getpgrp,          h_getpgrp         },
+    { SYS_getppid,          h_getppid         },	/* #1171 */
 };
 
 __uros_handler_t __uros_lookup(long n)

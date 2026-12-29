@@ -3952,7 +3952,7 @@ proc_server_holds_only_a_reduced_port(mach_port_t host_priv)
     if (kr == KERN_SUCCESS)
         kr = urmach_task_rights_port(child, URMACH_TASK_RIGHTS_PROCESS, &pp);
     if (kr == KERN_SUCCESS)
-        kr = proc_register(proc, PROC_PID_NONE, pp, (char *)"cap_test_45", 0, 0,
+        kr = proc_register(proc, PROC_PID_INIT, pp, (char *)"cap_test_45", 0, 0,
                            &pid, &rc);
     if (kr != KERN_SUCCESS || rc != PROC_OK || pid == 0) {
         printf("cap_test: [45] WRONG — a child registered by its reduced "
@@ -4461,6 +4461,170 @@ proc_server_knows_a_child_that_has_ended(mach_port_t host_priv)
                "could ask of them were each told as killed, with a pid each; "
                "it had %d dead names before %d processes more and %d after "
                "(#1199)\n", before, CT66_CHILDREN, after);
+    return ok;
+}
+
+/*
+ * Test [68]: the children that a process leaves as it ends (#1171).
+ *
+ * Nobody but their parent waits for them, and from then on proc_server has them,
+ * as PROC_PID_INIT: it frees one that has ended already, and each other as it
+ * ends.  They kept their parent's pid, and an entry each for good once they had
+ * ended, until the table was full and fork() was refused to everybody.
+ *
+ * A parent can also have ended by the time its child is registered, killed as it
+ * asked for that.  Its pid is a zombie's then, or nobody's, and the child has
+ * PROC_PID_INIT from the start.
+ *
+ * The processes are ports here, as sig_test's are: to proc_server one ends as
+ * its port dies.  CT68_PARENTS of them, one after another, each leave a child,
+ * and every second child has ended before its parent.
+ */
+#define CT68_PARENTS    1000
+#define CT68_NO_PROCESS ((proc_pid_t)~0)    /* the parent of a pid that is gone */
+
+struct ct68_process {
+    mach_port_t port;
+    proc_pid_t  pid;
+};
+
+/* Registers `p', with a port of its own, as a child of `parent': what
+ * proc_server answers.  A full table is asked again, for the ends it has yet to
+ * be told of. */
+static int
+ct68_start(mach_port_t proc, proc_pid_t parent, struct ct68_process *p)
+{
+    static char      name[] = "cap_test_68";
+    mach_port_t      me = mach_task_self();
+    struct ct_window w;
+    int              rc = PROC_ERR_KERNEL;
+
+    p->pid = 0;
+    if (mach_port_allocate(me, MACH_PORT_RIGHT_RECEIVE, &p->port)
+            != KERN_SUCCESS ||
+        mach_port_insert_right(me, p->port, p->port, MACH_MSG_TYPE_MAKE_SEND)
+            != KERN_SUCCESS)
+        return rc;
+    ct_window_start(&w, CT66_STEP_MS);
+    while (proc_register(proc, parent, p->port, name, 0, 0, &p->pid, &rc)
+               == KERN_SUCCESS && rc == PROC_ERR_NO_SLOT &&
+           !ct_window_spent(&w, CT66_LIMIT_MS))
+        ct_window_wait(&w);
+    return rc;
+}
+
+static void
+ct68_end(struct ct68_process *p)
+{
+    (void)mach_port_destroy(mach_task_self(), p->port);
+}
+
+static proc_pid_t
+ct68_parent(mach_port_t proc, proc_pid_t pid)
+{
+    proc_pid_t ppid = 0;
+    int        rc = PROC_ERR_KERNEL;
+
+    if (proc_getppid(proc, pid, &ppid, &rc) == KERN_SUCCESS && rc == PROC_OK)
+        return ppid;
+    return rc == PROC_ERR_NOT_FOUND ? CT68_NO_PROCESS : PROC_PID_NONE;
+}
+
+/* The parent of `pid', once it is `want' or has had 10 s to be. */
+static proc_pid_t
+ct68_parent_in_time(mach_port_t proc, proc_pid_t pid, proc_pid_t want)
+{
+    struct ct_window w;
+    proc_pid_t       ppid;
+
+    ct_window_start(&w, CT66_STEP_MS);
+    while ((ppid = ct68_parent(proc, pid)) != want &&
+           !ct_window_spent(&w, CT66_LIMIT_MS))
+        ct_window_wait(&w);
+    return ppid;
+}
+
+static int
+proc_server_has_the_children_a_process_leaves(void)
+{
+    mach_port_t         me = mach_task_self(), proc = MACH_PORT_NULL;
+    struct ct68_process parent, child, late[2];
+    struct ct66_call    ended;
+    proc_pid_t          before, after, left;
+    int                 i, r[2], ok = 1;
+
+    /* [45] has waited for the name. */
+    if (netname_look_up(name_server_port, "", (char *)"proc_server",
+                        &proc) != KERN_SUCCESS) {
+        printf("cap_test: [68] no proc_server to ask — NOT ASKED (#1171)\n");
+        return 1;
+    }
+
+    r[0] = ct68_start(proc, PROC_PID_INIT, &parent);
+    r[1] = ct68_start(proc, parent.pid, &child);
+    before = ct68_parent(proc, child.pid);
+    ct68_end(&parent);
+    after = ct68_parent_in_time(proc, child.pid, PROC_PID_INIT);
+    ct68_end(&child);
+    left = ct68_parent_in_time(proc, child.pid, CT68_NO_PROCESS);
+    if (r[0] != PROC_OK || r[1] != PROC_OK || before != parent.pid ||
+        after != PROC_PID_INIT || left != CT68_NO_PROCESS) {
+        printf("cap_test: [68] WRONG — a child (%d, %d) had %d as its parent, "
+               "%u, and %d once that had ended; its own end %s (#1171)\n",
+               r[0], r[1], (int)before, (unsigned)parent.pid, (int)after,
+               left == CT68_NO_PROCESS ? "was taken" : "is there for good");
+        ok = 0;
+    }
+
+    /* A process that has ended by its registration, and so by its child's. */
+    memset(&ended, 0, sizeof(ended));
+    ended.proc = proc;
+    ended.name = (char *)"cap_test_68_ended";
+    (void)mach_port_allocate(me, MACH_PORT_RIGHT_RECEIVE, &ended.port);
+    (void)mach_port_insert_right(me, ended.port, ended.port,
+                                 MACH_MSG_TYPE_MAKE_SEND);
+    (void)mach_port_mod_refs(me, ended.port, MACH_PORT_RIGHT_RECEIVE, -1);
+    (void)ct66_register(&ended);
+    (void)mach_port_deallocate(me, ended.port);
+    for (i = 0; i < 2; i++) {
+        r[i] = ct68_start(proc, ended.pid, &late[i]);
+        after = ct68_parent(proc, late[i].pid);
+        ct68_end(&late[i]);
+        left = ct68_parent_in_time(proc, late[i].pid, CT68_NO_PROCESS);
+        if (ended.rc != PROC_OK || r[i] != PROC_OK || after != PROC_PID_INIT ||
+            left != CT68_NO_PROCESS) {
+            printf("cap_test: [68] WRONG — a child (%d, %d) registered by a "
+                   "process that had ended%s has %d as its parent, and its end "
+                   "%s (#1171)\n", ended.rc, r[i], i == 0 ? "" :
+                   " and been waited for", (int)after,
+                   left == CT68_NO_PROCESS ? "was taken" : "is there for good");
+            ok = 0;
+        }
+        if (i == 0 && ct66_told(proc, ended.pid) != 128 + PROC_SIGKILL) {
+            printf("cap_test: [68] WRONG — the end of the process that had "
+                   "ended was not said (#1171)\n");
+            ok = 0;
+        }
+    }
+
+    for (i = 0; ok && i < CT68_PARENTS; i++) {
+        r[0] = ct68_start(proc, PROC_PID_INIT, &parent);
+        r[1] = r[0] == PROC_OK ? ct68_start(proc, parent.pid, &child) : r[0];
+        if (r[1] != PROC_OK) {
+            printf("cap_test: [68] WRONG — %d processes of %d left a child "
+                   "each, and then one was refused, %d (#1171)\n", i,
+                   CT68_PARENTS, r[1]);
+            ok = 0;
+            break;
+        }
+        ct68_end(i & 1 ? &child : &parent);
+        ct68_end(i & 1 ? &parent : &child);
+    }
+    (void)mach_port_deallocate(me, proc);
+    if (ok)
+        printf("cap_test: [68] a child had proc_server as its parent once its "
+               "own had ended, or from the start; %d processes left one each, "
+               "and none is refused (#1171)\n", CT68_PARENTS);
     return ok;
 }
 
@@ -9197,6 +9361,8 @@ main(int argc, char **argv)
         pass = 0;		/* #1199 */
     if (!a_signal_reaches_a_process_in_its_execve())
         pass = 0;		/* #1200 */
+    if (!proc_server_has_the_children_a_process_leaves())
+        pass = 0;		/* #1171 */
     if (!cap_server_keeps_identities(host_port, device_port))
         pass = 0;		/* #938 */
     if (ct_window_refused)

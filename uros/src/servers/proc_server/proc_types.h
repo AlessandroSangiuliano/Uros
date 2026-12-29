@@ -30,8 +30,9 @@
 /*  Constants                                                          */
 /* ------------------------------------------------------------------ */
 
-#define PROC_PID_NONE        0       /* no-parent / sentinel */
-#define PROC_PID_INIT        1       /* reserved for future init */
+#define PROC_PID_NONE        0       /* no parent, and no process */
+#define PROC_PID_INIT        1       /* proc_server, as the parent of those that
+                                        no process waits for (#1171) */
 #define PROC_MAX_TASKS      256      /* v0.1.0 fixed table size */
 #define PROC_CMDLINE_MAX    128      /* truncated command name */
 
@@ -56,7 +57,7 @@ typedef pointer_t           proc_entry_array;
  * a fixed-size struct so the array marshalling stays simple.
  *
  *   pid       — server-assigned PID
- *   ppid      — parent PID, 0 if none
+ *   ppid      — parent PID, PROC_PID_INIT if that has ended, 0 if none
  *   state     — 'R' (running) or 'Z' (zombie)
  *   exit_code — meaningful only when state == 'Z'
  *   cmdline   — NUL-terminated command name

@@ -52,7 +52,11 @@ type proc_rusage_t    = struct[10] of unsigned32      /* 40 bytes  */
  * to the new task's port; proc_server installs a DEAD_NAME notify on
  * it so it can detect termination and mark the pid zombie.
  *
- *   parent_pid — 0 (PROC_PID_NONE) for no parent
+ *   parent_pid — the pid of its parent, which is to wait for it.  With
+ *                PROC_PID_INIT, 1, or a parent that has ended by now, nobody
+ *                does, and its pid goes as it ends (#1171).  With
+ *                PROC_PID_NONE, 0, it has no parent, and its end is kept for
+ *                whoever asks for it (proc_subscribe_exit())
  *   task_port  — task to track
  *   cmdline    — command name (truncated to PROC_CMDLINE_MAX)
  *
@@ -426,4 +430,15 @@ routine proc_take_signal(
 	out	signo		: int;
 	out	child		: proc_pid_t;
 	out	pending		: proc_sigset_t;
+	out	result		: int);
+
+/*
+ * proc_getppid(pid) -- the parent of `pid' (#1171): the process that it was
+ * registered by, PROC_PID_INIT once that one has ended, or PROC_PID_NONE for
+ * one that has none.  ppid is 0 on PROC_ERR_NOT_FOUND.
+ */
+routine proc_getppid(
+		proc_port	: mach_port_t;
+	in	pid		: proc_pid_t;
+	out	ppid		: proc_pid_t;
 	out	result		: int);

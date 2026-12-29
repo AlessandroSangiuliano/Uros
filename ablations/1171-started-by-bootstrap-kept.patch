@@ -1,0 +1,18 @@
+Kind: ablation
+Issue: #1171
+Takes out: proc_server as the parent of a program that no process made -- it registers itself with no parent, and its end waits for somebody to ask for it, whom there is not: musl_test, which bootstrap starts, must say in [84] that its own parent is 0
+Run: --entry 14 600 -smp 4
+Expect: musl_test: \[84\] WRONG -- .*musl_test's own parent is 0
+
+diff --git a/uros/src/lib/libposix-uros/signals.c b/uros/src/lib/libposix-uros/signals.c
+--- a/uros/src/lib/libposix-uros/signals.c
++++ b/uros/src/lib/libposix-uros/signals.c
+@@ -586,7 +586,7 @@ __uros_signals_init(void)
+              * every signal at its default, and nobody waits for its end
+              * (#1171).  One that was exec'd or spawned has a pid, and what
+              * its maker said stands. */
+-            (void)proc_register(__uros_proc_port, PROC_PID_INIT,
++            (void)proc_register(__uros_proc_port, PROC_PID_NONE, /* 1171-started-by-bootstrap-kept */
+                                 me, cmd_name, 0, 0, &__uros_my_pid, &rc);
+             (void)mach_port_deallocate(mach_task_self(), me);
+         }
