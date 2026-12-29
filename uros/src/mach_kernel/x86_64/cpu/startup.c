@@ -152,6 +152,9 @@ machine_init(void)
 	 */
 	pmap_enable_wc();
 	fbcons_init();
+#if	UROS_DEVELOPMENT
+	fbcons_dark_selftest();
+#endif	/* UROS_DEVELOPMENT */
 
 	/*
 	 * #356/#446/#777: the synchronous-RPC hand-off on block, and the ONE
