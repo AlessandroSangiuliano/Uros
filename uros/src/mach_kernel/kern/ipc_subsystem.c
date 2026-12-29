@@ -91,6 +91,21 @@ ipc_subsystem_disable(
 
 
 /*
+ *	Routine:	ipc_subsystem_terminate
+ *	Purpose:
+ *		Give back the port of a subsystem that nobody can find by it.
+ *	Conditions:
+ *		Nothing locked.
+ */
+void
+ipc_subsystem_terminate(
+	subsystem_t		subsystem)
+{
+	ipc_port_dealloc_kernel(subsystem->ipc_self);
+}
+
+
+/*
  *	Routine:	convert_port_to_subsystem
  *	Purpose:
  *		Convert from a port to a subsystem.

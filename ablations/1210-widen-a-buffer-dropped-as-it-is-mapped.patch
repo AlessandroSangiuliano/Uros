@@ -1,0 +1,53 @@
+Kind: widen
+Issue: #1210
+Holds open: the time between the pages of a DMA buffer being entered in a task's map and its record saying so, until the buffer is asked back -- by its owner, for a task of the name "freed as it is mapped", which dma_reclaim_test [21] gives the one that it maps into, and by the end of the task, for one of the name "ended as it asks", which [20] gives those that it ends
+Run: --entry 14 600 -smp 4
+Premise: device: \[widen\] a DMA buffer is asked back as it is being mapped into a task that is freed as it is mapped
+Premise: device: \[widen\] a DMA buffer is asked back as it is being mapped into a task that is ended as it asks
+
+diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
+--- a/uros/src/mach_kernel/device/device_master.c
++++ b/uros/src/mach_kernel/device/device_master.c
+@@ -2571,6 +2571,9 @@ dma_region_of(vm_offset_t pa, unsigned int *index)
+  * stack while a disk can still write it -- which is the exact reach #432
+  * exists to remove, reached by freeing in the wrong order.
+  */
++/* 1210-widen-a-buffer-dropped-as-it-is-mapped: the last asked back. */
++static volatile uint64_t	w1210_asked;
++
+ /*
+  * #1210: with device_table_lock held, is the region `id' there still?  Whoever
+  * grants a new buffer to a device asks, in the hold that grants.  Its record is
+@@ -2646,6 +2649,7 @@ dma_region_drop(vm_offset_t kva, task_t owner, vm_size_t size, natural_t bdf,
+ 		id = r->id;
+ 		if (owner != TASK_NULL && r->owner != owner)
+ 			break;			/* and refused, below */
++		w1210_asked = r->id;
+ 		if (r->task != TASK_NULL && !r->mapped) {
+ 			mutex_unlock(&device_table_lock);
+ 			device_rest();
+@@ -3487,6 +3491,24 @@ map_pages_into_task(task_t		task,
+ 		}
+ 	}
+ 
++	/* Until the buffer is asked back and three naps more, or for 300. */
++	if (reserved && (strcmp(task->name, "freed as it is mapped") == 0
++			 || strcmp(task->name, "ended as it asks") == 0)) {
++		uint64_t	mine = region->id;
++		int		naps, more = 3;
++
++		for (naps = 0; naps < 300 && more > 0; naps++) {
++			assert_wait((event_t) 0, FALSE);
++			thread_set_timeout(hz / 100);
++			thread_block();
++			if (w1210_asked == mine)
++				more--;
++		}
++		if (w1210_asked == mine)
++			printf("device: [widen] a DMA buffer is asked back as "
++			       "it is being mapped into a task that is %s, "
++			       "%d naps\n", task->name, naps);
++	}
+ 	if (reserved) {
+ 		mutex_lock(&device_table_lock);
+ 		assert(region->task == task && !region->mapped);

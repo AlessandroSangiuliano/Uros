@@ -1,0 +1,19 @@
+Kind: ablation
+Issue: #1210
+Over: 1210-widen-a-buffer-mapped-late.patch
+Takes out: the DMA buffer that a call undoes being the one that it made -- it goes by the address, as it did, and takes whichever buffer is there by then, another's too
+Run: --entry 14 600 -smp 4
+Expect: dma_reclaim: \[22\] a buffer at the address of one that had gone was not there to be freed
+
+diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
+--- a/uros/src/mach_kernel/device/device_master.c
++++ b/uros/src/mach_kernel/device/device_master.c
+@@ -2839,7 +2839,7 @@ dma_memory_give_back(vm_map_t map, vm_offset_t kva, vm_size_t size,
+ static void
+ dma_region_undo(vm_offset_t kva, uint64_t id)
+ {
+-	(void) dma_region_drop(kva, TASK_NULL, 0, 0, id);
++	(void) dma_region_drop(kva, TASK_NULL, 0, 0, 0);
+ }
+ 
+ /*

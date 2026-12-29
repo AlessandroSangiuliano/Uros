@@ -1,0 +1,23 @@
+Kind: ablation
+Issue: #1210
+Over: 1210-widen-a-semaphore-made-as-its-task-ends.patch
+Takes out: a semaphore being refused to a task that has ended -- it goes on the list of a task that nobody looks at again and works for good, as it was
+Run: --entry 14 600 -smp 4
+Expect: act_test: \[75\] a semaphore made for a task as it ended works still, with the task gone . WRONG
+
+diff --git a/uros/src/mach_kernel/kern/sync_sema.c b/uros/src/mach_kernel/kern/sync_sema.c
+--- a/uros/src/mach_kernel/kern/sync_sema.c
++++ b/uros/src/mach_kernel/kern/sync_sema.c
+@@ -180,12 +180,6 @@ semaphore_create (
+ 	 */
+ 
+ 	task_lock(task);
+-	if (!task->active) {
+-		task_unlock(task);
+-		ipc_port_release_send(convert_semaphore_to_port(s));
+-		semaphore_end(s);
+-		return KERN_TERMINATED;
+-	}
+ 	enqueue_head(&task->semaphore_list, (queue_entry_t) s);
+ 	task->semaphores_owned++;
+ 	task_unlock(task);

@@ -8,15 +8,15 @@ Expect: UrMach x86-64: trap (general protection|page fault|invalid opcode) \(vec
 Note: the page goes to whoever asks next, and that may be the kernel before the test: then the device writes in the kernel's own memory, and the machine dies of it before the arm can speak. It did in two boots of the run that judged these, a message queue's pointer in one and a page table's entry in the other holding the device's bytes.
 
 diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
-index 13bfdb665..683e09a07 100644
+index 07e018ca0..42e112991 100644
 --- a/uros/src/mach_kernel/device/device_master.c
 +++ b/uros/src/mach_kernel/device/device_master.c
-@@ -2522,7 +2522,7 @@ dma_region_drop(vm_offset_t kva, task_t owner, vm_size_t size, natural_t bdf,
- 	 */
- 	for (i = 0; i < DEVICE_MAX_DMA_REGIONS; i++)
- 		if (dma_region[i].kva == kva) {
--			if (device_unpoliced(dma_region[i].own_bdf))
-+			if (0 && device_unpoliced(dma_region[i].own_bdf))
- 				claim_wait_locked(dma_region[i].own_bdf);
+@@ -2650,7 +2650,7 @@ dma_region_drop(vm_offset_t kva, task_t owner, vm_size_t size, natural_t bdf,
+ 			mutex_unlock(&device_table_lock);
+ 			device_rest();
+ 			mutex_lock(&device_table_lock);
+-		} else if (!device_unpoliced(r->own_bdf)
++		} else if (1 || !device_unpoliced(r->own_bdf)
+ 			   || !claim_wait_locked(r->own_bdf))
  			break;
- 		}
+ 	}

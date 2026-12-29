@@ -1,0 +1,21 @@
+Kind: ablation
+Issue: #1210
+Over: 1210-widen-turned-on-after-the-stop.patch
+Takes out: the refusal of a write of configuration space by a task that has ended -- a call of a driver's that slept as the driver died turns its device on after the kernel has stopped it, and where no engine polices it the device writes in pages that are another task's by then
+Run: --edu --entry 82 200 -smp 4
+Expect: dma_stop_test: \[16\] its driver dead, turning it on again, with a page of its own under way, at 0x[0-9a-f]+, and the page this task's after [0-9]+ ms: 4096 bytes of what it wrote there changed -- WRONG
+Expect: UrMach x86-64: trap (general protection|page fault|invalid opcode) \(vector 0x[0-9a-f]+
+Note: the page goes to whoever asks next, and that may be the kernel before the test: then the device writes in the kernel's own memory, and the machine dies of it before the arm can speak, as with 619-stopped-after-its-buffers
+
+diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
+--- a/uros/src/mach_kernel/device/device_master.c
++++ b/uros/src/mach_kernel/device/device_master.c
+@@ -1445,7 +1445,7 @@ ds_master_device_pci_config_write(
+ 	if (reg == PCI_COMMAND && (data & PCI_CMD_BUS_MASTER))
+ 		w1210s_hold();
+ 	mutex_lock(&device_table_lock);
+-	if (task_has_ended(current_task())) {
++	if (0 && task_has_ended(current_task())) {
+ 		mutex_unlock(&device_table_lock);
+ 		return KERN_TERMINATED;
+ 	}

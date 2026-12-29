@@ -37,7 +37,8 @@
 typedef struct semaphore {
 	queue_chain_t	task_link;   /* chain of semaphores owned by a task */
 	decl_simple_lock_data(,lock) /* semaphore lock			    */	
-	task_t		owner;	     /* task that owns semaphore            */
+	task_t		owner;	     /* task that owns semaphore, under its
+				      * lock; null once destroyed (#1210)   */
 	ipc_port_t	port;	     /* semaphore port			    */
 	int		ref_count;   /* reference count			    */
 	int		count;	     /* current count value	            */
@@ -75,6 +76,7 @@ extern	kern_return_t	semaphore_create	(task_t task,
 
 extern	kern_return_t	semaphore_destroy	(task_t task,
 						 semaphore_t semaphore);
+extern	void		semaphore_destroy_all	(task_t task);	/* #1210 */
 
 extern	void		semaphore_reference	(semaphore_t semaphore);
 extern	void		semaphore_dereference	(semaphore_t semaphore);

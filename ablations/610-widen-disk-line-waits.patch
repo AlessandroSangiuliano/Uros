@@ -6,10 +6,10 @@ Premise: 610-widen-disk-line-waits: the disk's line [0-9]+ is asked for after th
 Note: on qemu's q35 the card at 00:02.0 and the disk at 00:03.0 raise one line, and a line has one handler: with the disk's driver first [23] is NOT ASKED
 
 diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
-index f4dc2d27b..abac5ba05 100644
+index 657198c8c..d53239b89 100644
 --- a/uros/src/mach_kernel/device/device_master.c
 +++ b/uros/src/mach_kernel/device/device_master.c
-@@ -1373,6 +1373,17 @@ check_irq_owner(unsigned int irq, natural_t *bdf_out)
+@@ -1398,6 +1398,17 @@ check_irq_owner(unsigned int irq, natural_t *bdf_out)
  	return KERN_NO_ACCESS;
  }
  
@@ -27,7 +27,7 @@ index f4dc2d27b..abac5ba05 100644
  kern_return_t
  ds_master_device_intr_register(
  	ipc_port_t		master_port,
-@@ -1421,6 +1432,24 @@ ds_master_device_intr_register(
+@@ -1446,6 +1457,24 @@ ds_master_device_intr_register(
  	if (notify_port == IP_NULL)
  		return KERN_INVALID_ARGUMENT;
  
@@ -52,7 +52,7 @@ index f4dc2d27b..abac5ba05 100644
  
  	/* Spawn the bottom-half kthread on first registration. */
  	irq_forward_thread_start();
-@@ -1457,6 +1486,7 @@ ds_master_device_intr_register(
+@@ -1488,6 +1517,7 @@ ds_master_device_intr_register(
  		simple_unlock(&irq_forward_lock);
  		splx(s);
  		task_deallocate(me);
@@ -60,7 +60,7 @@ index f4dc2d27b..abac5ba05 100644
  		return KERN_NO_ACCESS;
  	}
  
-@@ -1490,6 +1520,7 @@ ds_master_device_intr_register(
+@@ -1521,6 +1551,7 @@ ds_master_device_intr_register(
  
  	simple_unlock(&irq_forward_lock);
  	splx(s);

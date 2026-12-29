@@ -1,0 +1,102 @@
+Kind: widen
+Issue: #1210
+Holds open: the time between a driver's call that turns its device on being asked for and its write, until the driver has ended and the kernel has stopped the device; and that between the driver's buffers going back and its claims ending, 300 ms -- three times what QEMU's edu waits before it moves a page, and enough for that page to have been given to another task.  For a task of the name "ended as it asks", which dma_stop_test gives the drivers of its [8].  The call is asleep there, as in a wait for the table's lock, and so its thread counts as stopped; the end waits for it to come out
+Run: --edu --entry 82 200 -smp 4
+Premise: widen 1210: a call that turns a device on went on after its task has ended and the device was stopped
+Premise: widen 1210: that task's buffers have gone back, and its claims stand for 300 ms more
+
+diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
+--- a/uros/src/mach_kernel/device/device_master.c
++++ b/uros/src/mach_kernel/device/device_master.c
+@@ -1346,6 +1346,66 @@ ds_master_device_pci_config_read(
+ #endif
+ }
+ 
++/*
++ * 1210-widen-turned-on-after-the-stop: a call that turns a device on, of a task
++ * of the name that dma_stop_test [16]'s driver takes, waits with no lock held
++ * until the task has ended and its device was stopped, three seconds at most.
++ * The end then waits for that call to come out, which its thread's end says,
++ * before it looks at the task's buffers, and leaves the task's claims for 300 ms
++ * after they have gone back: three times what QEMU's edu waits before it moves a
++ * page.
++ */
++static thread_t		w1210s_in;		/* with a reference */
++static volatile int	w1210s_stopped, w1210s_late;
++
++static void
++w1210s_hold(void)
++{
++	unsigned int	ms;
++
++	if (strcmp(current_task()->name, "ended as it asks") != 0
++	    || w1210s_in != THREAD_NULL)
++		return;
++	thread_reference(current_thread());
++	w1210s_in = current_thread();
++	for (ms = 0; ms < 3000 && !w1210s_stopped; ms++)
++		device_rest();
++}
++
++static void
++w1210s_let_go(task_t task)
++{
++	thread_t	thread = w1210s_in;
++	unsigned int	ms;
++
++	if (thread == THREAD_NULL || thread->task != task)
++		return;
++	w1210s_stopped = 1;
++	for (ms = 0; ms < 3000 && !(thread->state & TH_HALTED); ms++)
++		device_rest();
++	printf("widen 1210: a call that turns a device on %s after its task has "
++	       "ended and the device was stopped\n", ms < 3000 ? "went on"
++	       : "is still under way");
++	w1210s_in = THREAD_NULL;
++	w1210s_stopped = 0;
++	w1210s_late = 1;
++	thread_deallocate(thread);
++}
++
++static void
++w1210s_claims_late(void)
++{
++	unsigned int	ms;
++
++	if (!w1210s_late)
++		return;
++	w1210s_late = 0;
++	printf("widen 1210: that task's buffers have gone back, and its claims "
++	       "stand for 300 ms more\n");
++	for (ms = 0; ms < 300; ms++)
++		device_rest();
++}
++
+ kern_return_t
+ ds_master_device_pci_config_write(
+ 	ipc_port_t		master_port,
+@@ -1382,6 +1442,8 @@ ds_master_device_pci_config_write(
+ 	 * buffers are back.  Its device is stopped before that (#619), and
+ 	 * would have gone on, in pages that were nobody's by then.
+ 	 */
++	if (reg == PCI_COMMAND && (data & PCI_CMD_BUS_MASTER))
++		w1210s_hold();
+ 	mutex_lock(&device_table_lock);
+ 	if (task_has_ended(current_task())) {
+ 		mutex_unlock(&device_table_lock);
+@@ -6944,6 +7006,7 @@ device_master_task_terminating(task_t task)
+ 		}
+ 	}
+ 
++	w1210s_let_go(task);
+ 	for (i = 0; i < DEVICE_MAX_DMA_REGIONS; i++) {
+ 		struct dma_region	*r = &dma_region[i];
+ 		vm_offset_t		kva, uva;
+@@ -7010,6 +7073,7 @@ device_master_task_terminating(task_t task)
+ 	 */
+ 	mmio_mappings_task_died(task);
+ 
++	w1210s_claims_late();
+ 	for (i = 0; i < device_nclaims; i++) {
+ 		natural_t	bdf;
+ 

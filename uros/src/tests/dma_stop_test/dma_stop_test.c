@@ -65,6 +65,13 @@
  *       capability allows, within the page, and no more once the capability is
  *       revoked or the page freed.
  *
+ * And of a driver that dies in the middle of a call (#1210):
+ *
+ *  [16] one as [4]'s has a thread that turns the device's bus mastering on,
+ *       again and again, and dies: a call of that thread's which goes on after
+ *       the kernel has stopped the device does not turn it on.  Asked where
+ *       [4] is.
+ *
  * But for [11] this task looks for the page among those the kernel gives out,
  * while the device writes in it and again when it may be had, and it has to be
  * had then: what is never found shows nothing by not being found.  Where an
@@ -77,6 +84,10 @@
  * -- the revocation answered, the driver's name dead, the page given to another
  * -- and asked again when that took too long, by another driver where the first
  * has died; after the last one it says NOT ASKED.
+ *
+ * ⚠️ And in most boots [16]'s call is over before the device is stopped, having
+ * changed nothing: 1210-widen-turned-on-after-the-stop holds it, for a task of
+ * the name that the driver takes.
  */
 
 #include <mach.h>
@@ -108,7 +119,7 @@
 #include "device_master.h"
 
 #define EDU_VENDOR_DEVICE	0x11E81234u
-#define DRIVERS_AN_ARM		3		/* stop.conf's, 1 to 9 */
+#define DRIVERS_AN_ARM		3		/* stop.conf's, 1 to 12 */
 #define DRIVER_NAME		"dma_stop_driver_%d"
 #define LENDER_NAME		"dma_stop_lender_%d"
 #define ORDER_MSG_ID		619
@@ -141,8 +152,11 @@ enum { DEVICES = 0x5A, MINE = 0xC3, AGAIN = 0x17 };
 
 /* What a driver is told to do before it dies: `tok' in the order is its leave to
  * write the lent page, or the capability it claims the device with. */
-enum { INTO_A_LENT_PAGE = 1, INTO_ITS_OWN = 2, AS_IT_IS_REVOKED = 3 };
-#define DIES_AFTER_MS		30	/* the last: the revocation has begun */
+enum { INTO_A_LENT_PAGE = 1, INTO_ITS_OWN = 2, AS_IT_IS_REVOKED = 3,
+       AS_IT_TURNS_IT_ON = 8 };
+#define DIES_AFTER_MS		30	/* the third: the revocation has begun */
+#define ENDING_NAME		"ended as it asks"	/* the last's */
+#define TURN_LOOKS		200	/* 10 ms apart, for its thread to ask */
 
 /* And what a lender is: to lend a page of its own, and what is to become of it. */
 enum { LEND = 4, FREE = 5, WITHDRAW_AND_FREE = 6, DIE = 7 };
@@ -507,6 +521,50 @@ lend(int number)
 
 /* ---- a driver that dies ---- */
 
+static volatile mach_port_t	turner;		/* the thread below, once it runs */
+static volatile unsigned int	turned;		/* how many times it has */
+
+static void *
+turn_it_on(void *was)
+{
+	turner = mach_thread_self();
+	while (device_pci_config_write(master, edu >> 8, (edu >> 3) & 0x1F,
+				       edu & 7, PCI_COMMAND, *(natural_t *)was
+				       | PCI_CMD_MEM_ENABLE
+				       | PCI_CMD_BUS_MASTER) == KERN_SUCCESS)
+		turned++;
+	return NULL;
+}
+
+/* That thread has turned the device on once, or is blocked inside its first call
+ * in two looks running.  Zero when neither came. */
+static int
+is_being_turned_on(natural_t *was)
+{
+	pthread_t	other;
+	int		looks, still = 0;
+
+	if (urmach_task_set_name(mach_task_self(), (char *)ENDING_NAME,
+				 sizeof(ENDING_NAME)) != KERN_SUCCESS
+	    || pthread_create(&other, NULL, turn_it_on, was) != 0)
+		return 0;
+	for (looks = 0; turned == 0 && still < 2 && looks < TURN_LOOKS;
+	     looks++) {
+		thread_basic_info_data_t	info;
+		mach_msg_type_number_t		n = THREAD_BASIC_INFO_COUNT;
+
+		if (turner != MACH_PORT_NULL
+		    && thread_info(turner, THREAD_BASIC_INFO,
+				   (thread_info_t)&info, &n) == KERN_SUCCESS
+		    && info.run_state != TH_STATE_RUNNING)
+			still++;
+		else
+			still = 0;
+		rest(10);
+	}
+	return turned != 0 || still == 2;
+}
+
 static int
 drive(int number)
 {
@@ -542,6 +600,11 @@ drive(int number)
 					       CAP_OP_DMA_DEVICE_WRITE,
 					       (char *)&o.tok, sizeof(o.tok),
 					       &target);
+	}
+	if (kr == KERN_SUCCESS && o.what == AS_IT_TURNS_IT_ON) {
+		t.step = 4;
+		kr = is_being_turned_on(&was) ? KERN_SUCCESS
+					      : KERN_OPERATION_TIMED_OUT;
 	}
 	t.kr = kr;
 	t.own = own.at;
@@ -632,7 +695,8 @@ order(mach_port_t driver, uint32_t what, const struct buffer *lent,
 	} else if (what == AS_IT_IS_REVOKED) {
 		kr = cap_request(RESOURCE_PCI_FUNCTION, edu, OPS, 0, mine);
 	}
-	if (kr == KERN_SUCCESS && what != INTO_ITS_OWN)
+	if (kr == KERN_SUCCESS && what != INTO_ITS_OWN
+	    && what != AS_IT_TURNS_IT_ON)
 		kr = cap_derive_for(mine, what == INTO_A_LENT_PAGE
 				    ? CAP_OP_DMA_DEVICE_WRITE : OPS, 0, driver,
 				    &o.tok);
@@ -891,9 +955,9 @@ revoke_it(void *cap_id)
 }
 
 /*
- * [4], and [5] with `what' AS_IT_IS_REVOKED: the capability is revoked by another
- * thread of this task, since the answer may be long in coming and the page is
- * looked for meanwhile.
+ * [4], [16] with `what' AS_IT_TURNS_IT_ON, and [5] with AS_IT_IS_REVOKED: the
+ * capability is revoked by another thread of this task, since the answer may be
+ * long in coming and the page is looked for meanwhile.
  */
 static void
 died_with_its_own(int arm_n, uint32_t what)
@@ -940,7 +1004,8 @@ died_with_its_own(int arm_n, uint32_t what)
 	printf("dma_stop_test: [%d] its driver dead%s with a page of its own under "
 	       "way, at 0x%llx, and the page this task's after %lld ms: %u bytes of "
 	       "what it wrote there changed%s\n", arm_n,
-	       what == AS_IT_IS_REVOKED ? ", its capability being revoked," : "",
+	       what == AS_IT_IS_REVOKED ? ", its capability being revoked,"
+	       : what == AS_IT_TURNS_IT_ON ? ", turning it on again," : "",
 	       (unsigned long long)t.own, (long long)over, came,
 	       came == 0 ? "" : " -- WRONG, the device writes in another's memory");
 }
@@ -1531,11 +1596,15 @@ check(void)
 		had = names();
 		died_lent_under_way();
 		if (confined != DEVICE_DMA_UNCONFINED)
-			printf("dma_stop_test: [4] and [5] NOT ASKED -- an engine "
-			       "isolates devices here, and an address a driver is "
-			       "given does not say where the page is\n");
+			printf("dma_stop_test: [4], [5] and [16] NOT ASKED -- an "
+			       "engine isolates devices here, and an address a "
+			       "driver is given does not say where the page is\n");
 		else {
 			died_with_its_own(4, INTO_ITS_OWN);
+			died_with_its_own(16, AS_IT_TURNS_IT_ON);
+			/* The last: [6] wants the device found stopped, and
+			 * a revocation stops it where the death of a driver
+			 * does not (619-widen-bus-master-sticks). */
 			died_with_its_own(5, AS_IT_IS_REVOKED);
 		}
 		had_again(confined, &last);
@@ -1557,6 +1626,8 @@ main(int argc, char **argv)
 	mach_port_t	paged = MACH_PORT_NULL, security = MACH_PORT_NULL;
 	int		drives = argc > 2 && strcmp(argv[1], "driver") == 0;
 	int		lends = argc > 2 && strcmp(argv[1], "lender") == 0;
+	int		number = 0;
+	const char	*digit;
 
 	if (!drives && !lends)
 		printf("dma_stop_test: started\n");
@@ -1565,9 +1636,10 @@ main(int argc, char **argv)
 	    || master == MACH_PORT_NULL) {
 		printf("dma_stop_test: no master device port -- WRONG\n");
 		if (!drives && !lends)
-			printf("dma_stop_test: 0 of 13 arms passed -- WRONG\n");
+			printf("dma_stop_test: 0 of 16 arms passed -- WRONG\n");
 		return 0;
 	}
-	return drives ? drive(argv[2][0] - '0')
-	     : lends ? lend(argv[2][0] - '0') : check();
+	for (digit = drives || lends ? argv[2] : ""; *digit != '\0'; digit++)
+		number = number * 10 + *digit - '0';
+	return drives ? drive(number) : lends ? lend(number) : check();
 }

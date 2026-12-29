@@ -124,7 +124,7 @@ static void	io_slot_retired(struct urmach_rcu_head *h);
 static void	dma_slot_retired(struct urmach_rcu_head *h);
 
 /* #610: how a claim ends, beside device_master_cap_revoked(). */
-static void	claim_wait_locked(natural_t bdf);
+static int	claim_wait_locked(natural_t bdf);
 static int	device_unpoliced(natural_t bdf);
 static int	device_policed(natural_t bdf);
 static int	device_stop(natural_t bdf);
@@ -474,6 +474,31 @@ check_driver_port(ipc_port_t port)
 	if (port != master_device_port && port != driver_device_port)
 		return KERN_INVALID_ARGUMENT;
 	return KERN_SUCCESS;
+}
+
+/*
+ * ── Nothing is recorded for a task that has ended (#1210) ─────────────
+ *
+ * 🔴 A CALL CAN OUTLIVE ITS TASK.  What a task holds here is given back once,
+ * as it ends (device_master_task_terminating()), when its threads have left
+ * their processors -- and one that sleeps inside a call has left its own.  It
+ * wakes up later and goes on with the call, and what the call recorded then
+ * stayed for good: a device, a line or a range of ports that no driver could
+ * have any more, a buffer's memory, and the task itself, by the reference that
+ * a record holds.
+ *
+ * 🔑 So whoever is about to record something for a task asks this first, UNDER
+ * THE LOCK THAT IT RECORDS UNDER, and refuses with KERN_TERMINATED.  The task
+ * has stopped being active before its things are looked for, and every table is
+ * looked through under its lock: what was recorded before is found there, and
+ * what would come after is refused here.  Of the task that the record is for,
+ * which is not always the one that calls: a buffer or a device's registers can
+ * be mapped into another.
+ */
+static int
+task_has_ended(task_t task)
+{
+	return !task->active;
 }
 
 static boolean_t
@@ -1361,8 +1386,16 @@ ds_master_device_pci_config_write(
 	 * #1181: and asked again in the hold that writes, as a grant asks
 	 * (#610): a claim that ended after the look above would have had its
 	 * device's command register written by a task that no longer has it.
+	 *
+	 * #1210: nor by one that has ended, whose claim stands until its
+	 * buffers are back.  Its device is stopped before that (#619), and
+	 * would have gone on, in pages that were nobody's by then.
 	 */
 	mutex_lock(&device_table_lock);
+	if (task_has_ended(current_task())) {
+		mutex_unlock(&device_table_lock);
+		return KERN_TERMINATED;
+	}
 	rights = cfg_rights_locked(bdf);
 	open = rights != 0 && cfg_register_open(bdf, reg, rights);
 	if (open)
@@ -1719,6 +1752,12 @@ ds_master_device_intr_register(
 		task_deallocate(me);
 		return KERN_RESOURCE_SHORTAGE;	/* already registered */
 	}
+	if (task_has_ended(me)) {			/* #1210 */
+		simple_unlock(&irq_forward_lock);
+		splx(s);
+		task_deallocate(me);
+		return KERN_TERMINATED;
+	}
 	/*
 	 * #610: and the claim again, for a claimed device's line: one that
 	 * ended since check_irq_owner() has given its interrupts back already,
@@ -1837,6 +1876,13 @@ ds_master_device_msi_register(
 	task_reference(me);
 	s = splhigh();
 	simple_lock(&irq_forward_lock);
+
+	if (task_has_ended(me)) {			/* #1210 */
+		simple_unlock(&irq_forward_lock);
+		splx(s);
+		task_deallocate(me);
+		return KERN_TERMINATED;
+	}
 
 	/* #610: the claim again, as for a line (ds_master_device_intr_register). */
 	if (!claim_still_carries((natural_t)((bus << 8) | (dev << 3) | func),
@@ -2154,9 +2200,16 @@ struct dma_region {
 	 *
 	 * So the region remembers the task it was mapped into, holding a
 	 * reference, and the free takes that mapping down first.
+	 *
+	 * #1210: and whether the mapping is made.  With a task and not `mapped'
+	 * its pages are being entered in the task's map at this moment, with
+	 * no lock held, and dma_region_drop() waits.  That was told by a uva of
+	 * 0, which is an address too, and the first that an empty map gives:
+	 * a buffer mapped there was freed with the mapping standing.
 	 */
 	task_t		task;		/* null for a contiguous buffer  */
 	vm_offset_t	uva;
+	int		mapped;
 
 	/* Which devices have been given this region, and where. */
 	unsigned int	nusers;
@@ -2460,9 +2513,11 @@ dma_region_add(vm_offset_t kva, vm_size_t size, const vm_offset_t *pa,
 	 * table from every other one -- counted under the lock, because the
 	 * count is what the lock exists to make true.  And the lock is let go
 	 * if this has to wait for its own slots, before a free one is looked
-	 * for (#610).
+	 * for (#610) -- and before the task is asked about (#1210).
 	 */
 	kr = dma_share_locked(me);
+	if (kr == KERN_SUCCESS && task_has_ended(me))
+		kr = KERN_TERMINATED;
 	if (kr != KERN_SUCCESS) {
 		mutex_unlock(&device_table_lock);
 		kfree((vm_offset_t)pa_copy, npages * sizeof(vm_offset_t));
@@ -2493,6 +2548,7 @@ dma_region_add(vm_offset_t kva, vm_size_t size, const vm_offset_t *pa,
 	r->nusers = 0;
 	r->task = task;
 	r->uva = uva;
+	r->mapped = task != TASK_NULL;
 	r->id = id = dma_region_next_id++;
 	r->owner = me;
 	r->share = me;
@@ -2546,6 +2602,25 @@ dma_region_of(vm_offset_t pa, unsigned int *index)
  * exists to remove, reached by freeing in the wrong order.
  */
 /*
+ * #1210: with device_table_lock held, is the region `id' there still?  Whoever
+ * grants a new buffer to a device asks, in the hold that grants.  Its record is
+ * made before that, in another hold, and can have gone by then: it goes with
+ * the task that the buffer is mapped into as with its owner, and any thread of
+ * its owner can free it, by an address that is not hard to guess.  The device
+ * was granted the pages all the same, whoever had been given them since.
+ */
+static int
+dma_region_there_locked(uint64_t id)
+{
+	unsigned int i;
+
+	for (i = 0; i < DEVICE_MAX_DMA_REGIONS; i++)
+		if (dma_region[i].kva != 0 && dma_region[i].id == id)
+			return 1;
+	return 0;
+}
+
+/*
  * #599: `owner' is who asks.  TASK_NULL is the kernel itself -- an
  * allocation undoing its own record, a dying task's reclaim -- and nothing
  * is checked.  Any other owner is a device_dma_free on behalf of that task,
@@ -2564,9 +2639,15 @@ dma_region_of(vm_offset_t pa, unsigned int *index)
  * it twice.  It does not go back while a device may reach it: for good where an
  * engine would not let go of it (#610), and where no engine polices a device it
  * was lent to, until that one's driver is done with it (dma_region_going()).
+ *
+ * #1210: `id', when it is not 0, is the region's own, and another that is at
+ * `kva' by now is not it.  And a region that is being mapped is waited for: its
+ * pages, given back in the middle of that, were mapped by one task and belonged
+ * to another.
  */
 static kern_return_t
-dma_region_drop(vm_offset_t kva, task_t owner, vm_size_t size, natural_t bdf)
+dma_region_drop(vm_offset_t kva, task_t owner, vm_size_t size, natural_t bdf,
+		uint64_t id)
 {
 	unsigned int i, u, still_mapped = 0;
 	struct dma_region snap;
@@ -2574,24 +2655,44 @@ dma_region_drop(vm_offset_t kva, task_t owner, vm_size_t size, natural_t bdf)
 	mutex_lock(&device_table_lock);
 
 	/*
+	 * Two things can be under way that need its pages, and each is waited
+	 * for with the lock let go.  So both are asked again after either, and
+	 * the region is taken in the hold that finds neither.  It is the one
+	 * seen first (#1210): it can go by another hand meanwhile, and whoever
+	 * is at its address then is not it.
+	 *
+	 * #1210: its mapping into a task, while it is being made.
+	 *
 	 * #619: where no engine polices the device this was allocated for, what
-	 * stops it is the end of its claim, and one that is under way on
-	 * another processor is waited for: until it is over the device may be
-	 * writing here.  The region is looked for again after that, the lock
-	 * having been let go.
+	 * stops it is the end of its claim: until one that is under way on
+	 * another processor is over the device may be writing here.
 	 */
-	for (i = 0; i < DEVICE_MAX_DMA_REGIONS; i++)
-		if (dma_region[i].kva == kva) {
-			if (device_unpoliced(dma_region[i].own_bdf))
-				claim_wait_locked(dma_region[i].own_bdf);
-			break;
+	for (i = 0; i < DEVICE_MAX_DMA_REGIONS; ) {
+		struct dma_region *r = &dma_region[i];
+
+		if (r->kva != kva || (id != 0 && r->id != id)) {
+			i++;
+			continue;
 		}
+		id = r->id;
+		if (owner != TASK_NULL && r->owner != owner)
+			break;			/* and refused, below */
+		if (r->task != TASK_NULL && !r->mapped) {
+			mutex_unlock(&device_table_lock);
+			device_rest();
+			mutex_lock(&device_table_lock);
+		} else if (!device_unpoliced(r->own_bdf)
+			   || !claim_wait_locked(r->own_bdf))
+			break;
+	}
 
 	for (i = 0; i < DEVICE_MAX_DMA_REGIONS; i++) {
 		struct dma_region *r = &dma_region[i];
 
 		if (r->kva != kva)
 			continue;
+		if (id != 0 && r->id != id)		/* #1210 */
+			break;
 
 		if (owner != TASK_NULL && r->owner != owner) {
 			mutex_unlock(&device_table_lock);
@@ -2662,20 +2763,15 @@ dma_region_drop(vm_offset_t kva, task_t owner, vm_size_t size, natural_t bdf)
 
 		if (snap.task != TASK_NULL) {
 			/*
-			 * uva == 0 is a reservation whose mapping never
-			 * completed (map_pages_into_task); nothing to unmap.
-			 *
 			 * #599: only the pages that still map this region's
 			 * frames.  This removed [uva, uva + size) by address,
 			 * and the owner may have deallocated the range and
 			 * mapped something else there before freeing -- the
 			 * AHCI driver does exactly that -- which then went.
 			 */
-			if (snap.uva != 0)
-				(void) vm_map_remove_frames(snap.task->map,
-							    snap.uva, snap.pa,
-							    snap.npages,
-							    VM_MAP_NO_FLAGS);
+			(void) vm_map_remove_frames(snap.task->map, snap.uva,
+						    snap.pa, snap.npages,
+						    VM_MAP_NO_FLAGS);
 			task_deallocate(snap.task);
 		}
 		if (snap.owner != TASK_NULL)
@@ -2715,9 +2811,13 @@ dma_memory_give_back(vm_map_t map, vm_offset_t kva, vm_size_t size,
 	 * buffer that still stands -- the record every revoke looks up, by its
 	 * first frame and size -- is a device that may still reach it.  Said,
 	 * WRONG, and the memory freed as asked, so that the run goes on to the
-	 * next question.
+	 * next question.  #1210: and memory that is not there was given back
+	 * before, by somebody else, and its address can be another's next time.
 	 */
-	if (device_md_dma_still_granted(
+	if (pmap_extract(pmap_kernel(), kva) == 0)
+		printf("device: WRONG, a DMA buffer at 0x%lx is freed a second "
+		       "time (#1210)\n", (unsigned long)kva);
+	else if (device_md_dma_still_granted(
 		(unsigned long)pmap_extract(pmap_kernel(), kva),
 		(unsigned long)round_page(size)))
 		printf("device: WRONG, a DMA buffer at 0x%lx is freed while a "
@@ -2730,11 +2830,16 @@ dma_memory_give_back(vm_map_t map, vm_offset_t kva, vm_size_t size,
 /*
  * #610: the kernel undoing an allocation of its own -- a failure part way, a
  * dead task's reclaim: the record goes, and the memory with it.
+ *
+ * #1210: of the region `id', which no other ever is.  Where it has gone already
+ * nothing is freed, since whoever took its record gave its memory back: an
+ * allocation that fails while its task ends finds that, and by then another
+ * task's buffer can be at that address.
  */
 static void
-dma_region_undo(vm_offset_t kva)
+dma_region_undo(vm_offset_t kva, uint64_t id)
 {
-	(void) dma_region_drop(kva, TASK_NULL, 0, 0);
+	(void) dma_region_drop(kva, TASK_NULL, 0, 0, id);
 }
 
 /*
@@ -3162,9 +3267,13 @@ ds_master_device_dma_alloc(
 	if (device_policed(bdf)) {
 		unsigned long iova = 0;
 
-		/* #610: the claim again, in the hold that grants. */
+		/* #610: the claim again, in the hold that grants, and #1210:
+		 * the buffer. */
 		mutex_lock(&device_table_lock);
-		if (!claim_still_carries(bdf, (unsigned int)CAP_OP_PCI_DMA_MAP))
+		if (!dma_region_there_locked(region_id))
+			kr = KERN_INVALID_ADDRESS;
+		else if (!claim_still_carries(bdf,
+					(unsigned int)CAP_OP_PCI_DMA_MAP))
 			kr = KERN_NO_ACCESS;
 		else if (device_md_dma_grant(bdf, (unsigned long)pa,
 				(unsigned long)size, TRUE, TRUE,
@@ -3173,7 +3282,7 @@ ds_master_device_dma_alloc(
 			kr = KERN_FAILURE;
 		mutex_unlock(&device_table_lock);
 		if (kr != KERN_SUCCESS) {
-			dma_region_undo(kva);
+			dma_region_undo(kva, region_id);
 			return kr;
 		}
 
@@ -3225,7 +3334,7 @@ ds_master_device_dma_free(
 	 * its mapping are -- but its pages go back only when no device can
 	 * reach them any more, which may be later (#1196).
 	 */
-	kr = dma_region_drop((vm_offset_t)vaddr, current_task(), size, bdf);
+	kr = dma_region_drop((vm_offset_t)vaddr, current_task(), size, bdf, 0);
 	if (kr != KERN_SUCCESS)
 		return kr;
 	dma_regions_freed++;
@@ -3238,7 +3347,7 @@ ds_master_device_dma_free(
  * points; declared here because the scatter-gather allocator is the first
  * caller in the file.
  */
-static kern_return_t map_pages_into_task(task_t, vm_offset_t,
+static kern_return_t map_pages_into_task(task_t, uint64_t, vm_offset_t,
 					 const vm_offset_t *, unsigned int,
 					 vm_offset_t *);
 
@@ -3456,10 +3565,10 @@ ds_master_device_dma_alloc_sg(
 	 * into, and before the grant below rewrites the list into IOVAs -- the
 	 * mapping wants the physical frames, like the record does.
 	 */
-	kr = map_pages_into_task(task, 0, (const vm_offset_t *)list, n_pages,
-				 &uva);
+	kr = map_pages_into_task(task, region_id, 0, (const vm_offset_t *)list,
+				 n_pages, &uva);
 	if (kr != KERN_SUCCESS) {
-		dma_region_undo(kva);
+		dma_region_undo(kva, region_id);
 		(void) vm_map_unwire(ipc_kernel_map, list, list + list_size,
 				     FALSE);
 		kmem_free(ipc_kernel_map, list, list_size);
@@ -3471,9 +3580,13 @@ ds_master_device_dma_alloc_sg(
 		unsigned long iova = 0;
 		int identity = 0;
 
-		/* #610: the claim again, in the hold that grants. */
+		/* #610, #1210: the claim and the buffer again, in the hold
+		 * that grants, as in ds_master_device_dma_alloc(). */
 		mutex_lock(&device_table_lock);
-		if (!claim_still_carries(bdf, (unsigned int)CAP_OP_PCI_DMA_MAP))
+		if (!dma_region_there_locked(region_id))
+			kr = KERN_INVALID_ADDRESS;
+		else if (!claim_still_carries(bdf,
+					(unsigned int)CAP_OP_PCI_DMA_MAP))
 			kr = KERN_NO_ACCESS;
 		else if (device_md_dma_grant_pages(bdf,
 				(const unsigned long *)list, n_pages, TRUE, TRUE,
@@ -3488,7 +3601,7 @@ ds_master_device_dma_alloc_sg(
 			 * removing the range here as well would be a second
 			 * removal of a range that may since be somebody's.
 			 */
-			dma_region_undo(kva);
+			dma_region_undo(kva, region_id);
 			(void) vm_map_unwire(ipc_kernel_map, list,
 					     list + list_size, FALSE);
 			kmem_free(ipc_kernel_map, list, list_size);
@@ -3516,7 +3629,7 @@ ds_master_device_dma_alloc_sg(
 		kmem_free(ipc_kernel_map, list, list_size);
 		/* The region owns the user mapping now, so it takes it down
 		 * along with itself (#531). */
-		dma_region_undo(kva);
+		dma_region_undo(kva, region_id);
 		return kr;
 	}
 
@@ -3531,7 +3644,7 @@ ds_master_device_dma_alloc_sg(
 		kmem_free(ipc_kernel_map, list, list_size);
 		/* The region owns the user mapping now, so it takes it down
 		 * along with itself (#531). */
-		dma_region_undo(kva);
+		dma_region_undo(kva, region_id);
 		return kr;
 	}
 
@@ -3544,6 +3657,18 @@ ds_master_device_dma_alloc_sg(
 }
 
 /* ---- User-space DMA and MMIO mapping ---- */
+
+/* #1210: a mapping that was not made after all: the region can be mapped again,
+ * or dropped. */
+static void
+dma_region_unreserve(struct dma_region *region, task_t task)
+{
+	mutex_lock(&device_table_lock);
+	assert(region->task == task && !region->mapped);
+	region->task = TASK_NULL;
+	mutex_unlock(&device_table_lock);
+	task_deallocate(task);
+}
 
 /*
  * Put `npages' physical pages into a task's map, and REMEMBER having done it.
@@ -3577,9 +3702,15 @@ ds_master_device_dma_alloc_sg(
  * panic.  Pages belonging to no region at all are a different thing and are
  * allowed: that is device_mmio_map putting a BAR in a driver's map, and there
  * is nothing to record.
+ *
+ * #1210: and `want' says which of the two it is: the id of the region that the
+ * pages are a buffer of, or 0 for a device's.  A buffer whose region had gone,
+ * freed or taken back as its owner ended, was mapped as if it were a BAR, and
+ * its pages were somebody else's by then.
  */
 static kern_return_t
 map_pages_into_task(task_t		task,
+		    uint64_t		want,		/* #1210; 0: a BAR's */
 		    vm_offset_t		phys_base,	/* page-aligned */
 		    const vm_offset_t	*pa_list,	/* null: contiguous */
 		    unsigned int	npages,
@@ -3592,7 +3723,6 @@ map_pages_into_task(task_t		task,
 	unsigned int		page;
 	kern_return_t		kr;
 	unsigned int		i;
-	uint64_t		region_id = 0;
 	int			reserved = 0;
 
 	if (npages == 0)
@@ -3601,12 +3731,15 @@ map_pages_into_task(task_t		task,
 	/*
 	 * Find the region and RESERVE it under the lock (#538): a region
 	 * records one mapping, and two mappers that both found `task' empty
-	 * would both proceed.  The reservation is the task pointer with uva
-	 * still zero -- dma_region_drop() knows that shape and does not
-	 * unmap a range that was never mapped.
+	 * would both proceed.  The reservation is the task without `mapped',
+	 * and while it stands nobody drops the region (#1210).
 	 */
 	mutex_lock(&device_table_lock);
 	region = dma_region_of(pa_list ? pa_list[0] : phys_base, &page);
+	if (want != 0 && (region == 0 || region->id != want)) {	/* #1210 */
+		mutex_unlock(&device_table_lock);
+		return KERN_INVALID_ADDRESS;
+	}
 	if (region != 0) {
 		uint64_t	rid = region->id;
 		task_t		rtask = region->task;
@@ -3631,10 +3764,13 @@ map_pages_into_task(task_t		task,
 			       (unsigned long)rsize);
 			return KERN_INVALID_ARGUMENT;
 		}
+		if (task_has_ended(task)) {		/* #1210 */
+			mutex_unlock(&device_table_lock);
+			return KERN_TERMINATED;
+		}
 		task_reference(task);
 		region->task = task;
-		region->uva = 0;
-		region_id = rid;
+		region->mapped = 0;
 		reserved = 1;
 	}
 	mutex_unlock(&device_table_lock);
@@ -3645,16 +3781,8 @@ map_pages_into_task(task_t		task,
 			  VM_PROT_READ | VM_PROT_WRITE,
 			  VM_INHERIT_NONE);
 	if (kr != KERN_SUCCESS) {
-		if (reserved) {
-			mutex_lock(&device_table_lock);
-			if (region->kva != 0 && region->id == region_id
-			    && region->task == task) {
-				region->task = TASK_NULL;
-				mutex_unlock(&device_table_lock);
-				task_deallocate(task);
-			} else
-				mutex_unlock(&device_table_lock);
-		}
+		if (reserved)
+			dma_region_unreserve(region, task);
 		return kr;
 	}
 
@@ -3666,38 +3794,18 @@ map_pages_into_task(task_t		task,
 			       VM_PROT_READ | VM_PROT_WRITE, TRUE) != 0) {
 			(void) vm_map_remove(map, uva, uva + size,
 					     VM_MAP_NO_FLAGS);
-			if (reserved) {
-				mutex_lock(&device_table_lock);
-				if (region->kva != 0 && region->id == region_id
-				    && region->task == task) {
-					region->task = TASK_NULL;
-					mutex_unlock(&device_table_lock);
-					task_deallocate(task);
-				} else
-					mutex_unlock(&device_table_lock);
-			}
+			if (reserved)
+				dma_region_unreserve(region, task);
 			return KERN_RESOURCE_SHORTAGE;
 		}
 	}
 
 	if (reserved) {
-		/*
-		 * Publish the mapping to the SAME region -- by identity, not
-		 * by pointer.  If the owner dropped it meanwhile, drop()
-		 * consumed the reservation's reference and unmapped nothing
-		 * (uva was zero); what this thread mapped is its own to undo.
-		 */
 		mutex_lock(&device_table_lock);
-		if (region->kva != 0 && region->id == region_id
-		    && region->task == task) {
-			region->uva = uva;
-			mutex_unlock(&device_table_lock);
-		} else {
-			mutex_unlock(&device_table_lock);
-			(void) vm_map_remove(map, uva, uva + size,
-					     VM_MAP_NO_FLAGS);
-			return KERN_INVALID_ADDRESS;
-		}
+		assert(region->task == task && !region->mapped);
+		region->uva = uva;
+		region->mapped = 1;
+		mutex_unlock(&device_table_lock);
 	}
 
 	*uva_out = uva;
@@ -3717,11 +3825,10 @@ ds_master_device_dma_map_user(
 	ipc_port_t		task_port,
 	vm_address_t		*uva_out)
 {
-	struct dma_region *region;
-	unsigned int	page;
+	uint64_t	id = 0;
 	task_t		task;
 	vm_offset_t	uva;
-	vm_offset_t	pa;
+	vm_offset_t	pa = 0;
 	kern_return_t	kr;
 
 	kr = check_driver_port(master_port);
@@ -3738,21 +3845,28 @@ ds_master_device_dma_map_user(
 	 * task of its choosing -- the same defect as mmio_map's, one argument
 	 * over, and it needs no claim to answer: the kernel made the
 	 * allocation and recorded who asked for it.
+	 *
+	 * #1210: what is mapped below is the region found here, by its id and
+	 * by its first frame as its record has it, or nothing: this address and
+	 * that frame can be another's by then.  The id is 0 for a region that
+	 * is going at this moment.
 	 */
 	{
 		task_t		me = current_task();
 		unsigned int	i;
-		int		mine = 0;
 
 		urmach_rcu_read_lock();
 		for (i = 0; i < DEVICE_MAX_DMA_REGIONS; i++)
 			if (dma_region[i].kva == kva) {
-				mine = dma_region[i].owner == me;
+				if (dma_region[i].owner == me) {
+					id = dma_region[i].id;
+					pa = dma_region[i].pa[0];
+				}
 				break;
 			}
 		urmach_rcu_read_unlock();
 
-		if (!mine) {
+		if (id == 0) {
 			printf("device_dma_map_user: 0x%lx is not a region "
 			       "this task allocated\n", (unsigned long)kva);
 			return KERN_NO_ACCESS;
@@ -3762,12 +3876,6 @@ ds_master_device_dma_map_user(
 	task = convert_port_to_task(task_port);
 	if (task == TASK_NULL)
 		return KERN_INVALID_ARGUMENT;
-
-	pa = pmap_extract(pmap_kernel(), (vm_offset_t)kva);
-	if (pa == 0) {
-		task_deallocate(task);
-		return KERN_FAILURE;
-	}
 
 	/*
 	 * ── The mapping is RECORDED, and it never was (#531) ─────────────
@@ -3796,28 +3904,12 @@ ds_master_device_dma_map_user(
 	 * ⚠️ A kva that belongs to no region is REFUSED rather than mapped.
 	 * Mapping one would be handing a task an arbitrary piece of kernel
 	 * memory with nothing recording it -- and nothing here can revoke what
-	 * it did not write down.
+	 * it did not write down.  The helper below would map it, because
+	 * device_mmio_map goes through the same code and a BAR is exactly that:
+	 * physical memory with no region behind it.  So it is told which region
+	 * it is to be, and finds it again under the mutex before it writes
+	 * anything (#538).
 	 */
-	/*
-	 * ⚠️ THIS ENTRY POINT'S OWN CONTRACT: it maps a DMA buffer, so a kva
-	 * belonging to no region is refused rather than mapped.  Mapping one
-	 * would hand a task an arbitrary piece of kernel memory, and nothing
-	 * here can revoke what it did not write down.  The helper below allows
-	 * it, because device_mmio_map goes through the same code and a BAR is
-	 * exactly that: physical memory with no region behind it.
-	 */
-	/* Existence only: map_pages_into_task() re-finds it under the mutex
-	 * before it writes anything (#538). */
-	urmach_rcu_read_lock();
-	region = dma_region_of(pa, &page);
-	urmach_rcu_read_unlock();
-	if (region == 0) {
-		printf("device: dma_map_user refuses kva 0x%lx (phys 0x%lx): "
-		       "no DMA region holds that page\n",
-		       (unsigned long)kva, (unsigned long)pa);
-		task_deallocate(task);
-		return KERN_INVALID_ARGUMENT;
-	}
 
 	/*
 	 * ⚠️ ONE SLOT, SO ONE MAPPING, AND THE WHOLE REGION.  Both are checked
@@ -3826,7 +3918,7 @@ ds_master_device_dma_map_user(
 	 * a range wider than what was mapped -- which on a task's map is not a
 	 * no-op, it is somebody else's mapping.
 	 */
-	kr = map_pages_into_task(task, pa, 0,
+	kr = map_pages_into_task(task, id, pa, 0,
 				 (unsigned int)(round_page(size) / PAGE_SIZE),
 				 &uva);
 	task_deallocate(task);
@@ -3953,8 +4045,8 @@ mmio_mapping_take_back(task_t task, vm_offset_t uva, vm_size_t size,
 
 /*
  * Write down a mapping just made of claimed device `bdf' in `task', for the
- * caller's claim.  If the claim is gone or the table is full, the mapping is
- * taken back and the answer says why.
+ * caller's claim.  If the claim is gone, the table is full or `task' has ended
+ * (#1210), the mapping is taken back and the answer says why.
  */
 static kern_return_t
 mmio_mapping_keep(natural_t bdf, task_t task, vm_offset_t uva, vm_size_t size,
@@ -3969,6 +4061,8 @@ mmio_mapping_keep(natural_t bdf, task_t task, vm_offset_t uva, vm_size_t size,
 	mutex_lock(&device_table_lock);
 	if (!claim_still_carries(bdf, (unsigned int)CAP_OP_PCI_MMIO_MAP)) {
 		kr = KERN_NO_ACCESS;
+	} else if (task_has_ended(task)) {		/* #1210 */
+		kr = KERN_TERMINATED;
 	} else {
 		for (i = 0; i < MMIO_MAPPINGS_MAX; i++)
 			if (mmio_mapping[i].bdf == DEVICE_DMA_NO_BDF)
@@ -4002,6 +4096,8 @@ mmio_mapping_keep(natural_t bdf, task_t task, vm_offset_t uva, vm_size_t size,
 		       (unsigned)((bdf >> 3) & 0x1F), (unsigned)(bdf & 7),
 		       kr == KERN_NO_ACCESS ? "its claim ended, or gave the "
 		       "registers up, while it was made"
+		       : kr == KERN_TERMINATED ? "the task it was made in has "
+		       "ended"
 		       : "the kernel has no room to record it, so it could "
 		       "not be taken back");
 		mmio_mapping_take_back(task, uva, size, phys);
@@ -4246,7 +4342,7 @@ ds_master_device_mmio_map(
 		return kr;
 	}
 
-	kr = map_pages_into_task(task, phys_base, 0,
+	kr = map_pages_into_task(task, 0, phys_base, 0,
 				 (unsigned int)(round_sz / PAGE_SIZE), &uva);
 	if (kr == KERN_SUCCESS)				/* #745 */
 		kr = mmio_mapping_keep(bdf, task, uva, round_sz, phys_base);
@@ -4343,7 +4439,7 @@ ds_master_device_region_map(
 	page_offset = (unsigned int)(rbase - phys_base);
 	round_sz    = round_page(page_offset + rsize);
 
-	kr = map_pages_into_task(task, phys_base, 0,
+	kr = map_pages_into_task(task, 0, phys_base, 0,
 				 (unsigned int)(round_sz / PAGE_SIZE), &uva);
 	if (kr == KERN_SUCCESS)				/* #745 */
 		kr = mmio_mapping_keep(bdf, task, uva, round_sz, phys_base);
@@ -4975,6 +5071,10 @@ ds_master_device_io_port_claim(
 	if (free_slot == IO_CLAIM_MAX) {
 		mutex_unlock(&device_table_lock);
 		return KERN_RESOURCE_SHORTAGE;
+	}
+	if (task_has_ended(me)) {			/* #1210 */
+		mutex_unlock(&device_table_lock);
+		return KERN_TERMINATED;
 	}
 
 	/* The range, then the barrier, then the owner every lookup tests. */
@@ -6541,6 +6641,18 @@ ds_master_device_claim(
 	}
 
 	/*
+	 * #1210: and the task, which may have ended while this slept: for the
+	 * claim before it to end, above all, as a driver does that is started
+	 * again.  Before the device is touched, since it can be another's from
+	 * the moment this lets the lock go.
+	 */
+	if (task_has_ended(me)) {
+		mutex_unlock(&device_table_lock);
+		task_deallocate(me);
+		return KERN_TERMINATED;
+	}
+
+	/*
 	 * #610: and the capability again, whole, under the lock that a
 	 * revocation walks this table under.  It was checked before the device
 	 * was measured, which takes six BAR probes, and one revoked in between
@@ -6874,12 +6986,14 @@ claim_end_finish(unsigned int i, natural_t bdf, task_t holder)
  * With device_table_lock held, which it lets go while it sleeps: until no
  * claim of `bdf' is ending, nor of a device that nothing keeps apart from it
  * (#1181).  What an end waits for is the kernel's own work, so the wait is
- * short, and nothing this caller holds is part of it.
+ * short, and nothing this caller holds is part of it.  Answers whether it
+ * slept: what the caller had looked at may be otherwise by now (#1210).
  */
-static void
+static int
 claim_wait_locked(natural_t bdf)
 {
 	unsigned int i = 0;
+	int slept = 0;
 
 	while (i < device_nclaims)
 		if (device_claim[i].task == TASK_NULL
@@ -6888,9 +7002,11 @@ claim_wait_locked(natural_t bdf)
 			thread_sleep_mutex((event_t)&device_claim[i],
 					   &device_table_lock, FALSE);
 			mutex_lock(&device_table_lock);
+			slept = 1;
 			i = 0;
 		} else
 			i++;
+	return slept;
 }
 
 /*
@@ -7081,6 +7197,76 @@ device_master_cap_revoked(uint64_t cap_id)
 	}
 }
 
+#if MACH_ASSERT
+/*
+ * #1210: and a development kernel looks for what was left.  As each task ends,
+ * when its things are back: is anything here recorded for one whose things were
+ * back already?  Nobody looks for that again, and the task is kept by it for
+ * good.  The first few are said, since each would be found at every end from
+ * there on.
+ *
+ * The ranges of ports are not asked about: io_claim[] holds no reference on its
+ * task, so there is none to look at.  The next driver that claims the range is
+ * who finds one that stayed, as io_claim_race does.
+ */
+static void
+device_records_left_say(task_t task)
+{
+	static unsigned int	said;
+	const char		*what = 0;
+	task_t			whose = TASK_NULL;
+	unsigned int		i;
+	spl_t			s;
+
+	mutex_lock(&device_table_lock);
+	task->devices_back = TRUE;
+	for (i = 0; what == 0 && i < DEVICE_MAX_DMA_REGIONS; i++) {
+		const struct dma_region *r = &dma_region[i];
+
+		if (r->kva == 0)
+			continue;
+		if (r->owner->devices_back) {
+			what = "a DMA buffer";
+			whose = r->owner;
+		} else if (r->task != TASK_NULL && r->task->devices_back) {
+			what = "the mapping of a DMA buffer";
+			whose = r->task;
+		}
+	}
+	for (i = 0; what == 0 && i < MMIO_MAPPINGS_MAX; i++)
+		if (mmio_mapping[i].bdf != DEVICE_DMA_NO_BDF
+		    && mmio_mapping[i].task->devices_back) {
+			what = "the mapping of a device's registers";
+			whose = mmio_mapping[i].task;
+		}
+	for (i = 0; what == 0 && i < device_nclaims; i++)
+		if (device_claim[i].task != TASK_NULL
+		    && device_claim[i].task->devices_back) {
+			what = "a device";
+			whose = device_claim[i].task;
+		}
+	mutex_unlock(&device_table_lock);
+
+	s = splhigh();
+	simple_lock(&irq_forward_lock);
+	for (i = 0; what == 0 && i < IRQ_FORWARD_MAX; i++)
+		if (irq_forward_table[i].owner != TASK_NULL
+		    && irq_forward_table[i].owner->devices_back) {
+			what = "an interrupt";
+			whose = irq_forward_table[i].owner;
+		}
+	simple_unlock(&irq_forward_lock);
+	splx(s);
+
+	if (what != 0 && said < 4) {
+		said++;
+		printf("device: WRONG, %s is recorded for task 0x%lx, which "
+		       "has ended and given its things back: it stays for good "
+		       "(#1210)\n", what, (unsigned long)whose);
+	}
+}
+#endif	/* MACH_ASSERT */
+
 /*
  * ── A driver that dies gives back what it was holding (#513) ─────────
  *
@@ -7110,6 +7296,13 @@ device_master_cap_revoked(uint64_t cap_id)
  * reason iommu_domain_release() gives: a teardown that put the device back
  * where it started would have widened its reach at the moment its driver died.
  * A new driver that claims it builds a fresh domain.
+ *
+ * #1210: once for each task, when it is not active any more: what a call that
+ * is still under way would record for it after this is refused where it would
+ * be recorded (task_has_ended()).  A call can be, on another processor and at
+ * the same time as this: a thread that slept in one when its task ended goes
+ * on with it, and one that was ended by itself before that is on none of the
+ * task's lists, so that nobody waited for it to get out.
  */
 void
 device_master_task_terminating(task_t task)
@@ -7174,18 +7367,18 @@ device_master_task_terminating(task_t task)
 	 * ⚠️ Before the buffers, because a device whose driver is gone should
 	 * stop being able to raise an interrupt before its memory is taken
 	 * out from under it.
+	 *
+	 * #1210: every slot is looked at under the lock, as at the end of a
+	 * claim (#610): a look before it passed one that a registration, which
+	 * had found the task active, was filling.
 	 */
 	for (i = 0; i < IRQ_FORWARD_MAX; i++) {
 		spl_t	s;
 		task_t	owner;
 
-		if (irq_forward_table[i].owner != task)
-			continue;
-
 		s = splhigh();
 		simple_lock(&irq_forward_lock);
 		if (irq_forward_table[i].owner != task) {
-			/* given back on another processor since the look above */
 			simple_unlock(&irq_forward_lock);
 			splx(s);
 			continue;
@@ -7215,8 +7408,9 @@ device_master_task_terminating(task_t task)
 	 * leaves the device's domain before its pages are freed.  Without one
 	 * there is no domain for it to leave, and a disk whose driver had died
 	 * in the middle of a read went on writing into pages that were somebody
-	 * else's by then.  The claims are still this task's here, and none of
-	 * its threads is left to turn the bus mastering on again.
+	 * else's by then.  The claims are still this task's here, and a call of
+	 * its that goes on after this does not turn the bus mastering on again:
+	 * it finds that the task has ended (#1210).
 	 */
 	for (i = 0; i < device_nclaims; i++) {
 		natural_t	bdf;
@@ -7236,10 +7430,19 @@ device_master_task_terminating(task_t task)
 
 	for (i = 0; i < DEVICE_MAX_DMA_REGIONS; i++) {
 		struct dma_region	*r = &dma_region[i];
-		vm_offset_t		kva;
+		vm_offset_t		kva, uva;
 		vm_size_t		size;
+		uint64_t		id;
+		unsigned int		nusers;
+		task_t			owner, into;
+		void			*pmap;
 
-		/* Read under the lock; drop() takes it again by itself. */
+		/*
+		 * Read under the lock, what is said below too (#1210): a free
+		 * by the owner can take the region meanwhile, and with it the
+		 * reference on the task that it is mapped into.  drop() takes
+		 * the lock again by itself.
+		 */
 		mutex_lock(&device_table_lock);
 		if (r->kva == 0 || (r->owner != task && r->task != task)) {
 			mutex_unlock(&device_table_lock);
@@ -7247,6 +7450,13 @@ device_master_task_terminating(task_t task)
 		}
 		kva = r->kva;
 		size = r->size;
+		id = r->id;
+		nusers = r->nusers;
+		owner = r->owner;
+		into = r->task;
+		uva = r->uva;
+		pmap = into != TASK_NULL && into->map != VM_MAP_NULL
+		       ? (void *)into->map->pmap : (void *)0;
 		mutex_unlock(&device_table_lock);
 
 		/*
@@ -7263,14 +7473,10 @@ device_master_task_terminating(task_t task)
 		printf("device: task 0x%lx died holding DMA region %llu (%lu "
 		       "bytes, lent to %u device%s, owner 0x%lx, mapped for "
 		       "task 0x%lx at uva 0x%lx pmap %p) — taking it back\n",
-		       (unsigned long)task, (unsigned long long)r->id,
-		       (unsigned long)size, r->nusers,
-		       r->nusers == 1 ? "" : "s",
-		       (unsigned long)r->owner,
-		       (unsigned long)r->task,
-		       (unsigned long)r->uva,
-		       r->task != TASK_NULL && r->task->map != VM_MAP_NULL
-		       ? (void *)r->task->map->pmap : (void *)0);
+		       (unsigned long)task, (unsigned long long)id,
+		       (unsigned long)size, nusers, nusers == 1 ? "" : "s",
+		       (unsigned long)owner, (unsigned long)into,
+		       (unsigned long)uva, pmap);
 
 		/*
 		 * ⚠️ The mapping in the dying task's own address space goes
@@ -7278,7 +7484,7 @@ device_master_task_terminating(task_t task)
 		 * this file's reference is one of the ones keeping it so, and
 		 * that is exactly why the hook cannot live on the free path.
 		 */
-		dma_region_undo(kva);
+		dma_region_undo(kva, id);
 		dma_regions_reclaimed++;
 	}
 
@@ -7317,6 +7523,10 @@ device_master_task_terminating(task_t task)
 
 		claim_end_finish(i, bdf, task);			/* #610 */
 	}
+
+#if MACH_ASSERT
+	device_records_left_say(task);				/* #1210 */
+#endif
 }
 
 /*

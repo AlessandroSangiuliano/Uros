@@ -1,0 +1,162 @@
+Kind: widen
+Issue: #1210
+Holds open: the time between a device call being asked for and its record, until the task that the record is for has ended and what it held has been given back -- for tasks of the name "ended as it asks", which io_claim_race [6] gives its children, dma_reclaim_test its holder as it dies and the task of its [20], and irq_claim_test the task of its [25].  A range of ports, an interrupt line, a DMA buffer and a claim of a device are recorded for the task that asks; a buffer and a device's registers for the task they are mapped into.  The call is asleep there, as in a wait for the table's lock, and so its thread counts as stopped.  The end of a task waits for a call of its own to come out, so that whoever learns of the end looks after it
+Run: --entry 14 600 -smp 4
+Premise: device: \[widen\] a range of ports asked for by a task that has ended goes on
+Premise: device: \[widen\] an interrupt line asked for by a task that has ended goes on
+Premise: device: \[widen\] a DMA buffer asked for by a task that has ended goes on
+Premise: device: \[widen\] a device asked for by a task that has ended goes on
+Premise: device: \[widen\] the mapping of a DMA buffer into a task that has ended goes on
+Premise: device: \[widen\] the mapping of a device's registers into a task that has ended goes on
+
+diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
+--- a/uros/src/mach_kernel/device/device_master.c
++++ b/uros/src/mach_kernel/device/device_master.c
+@@ -492,6 +492,89 @@ task_has_ended(task_t task)
+ 	return !task->active;
+ }
+ 
++/*
++ * 1210-widen-a-call-outlives-its-task:
++ * what is about to be recorded for a task of the name that the tests give to
++ * one that ends as it asks waits here, with no lock held, for 300 naps or until
++ * that task has ended and its things are back.
++ * The end of the task waits for a call of its own to come out, which its
++ * thread's end says.
++ */
++#define	W1210_CALLS	8
++static thread_t		w1210_in[W1210_CALLS];	/* each with a reference */
++
++static void
++w1210_nap(void)
++{
++	assert_wait((event_t) 0, FALSE);
++	thread_set_timeout(hz / 100);
++	thread_block();
++}
++
++static void
++w1210_hold(task_t whose, const char *what)
++{
++	thread_t	self = current_thread();
++	int		i = W1210_CALLS, naps;
++
++	if (strcmp(whose->name, "ended as it asks") != 0 || whose->devices_back)
++		return;
++	if (whose == current_task()) {
++		mutex_lock(&device_table_lock);
++		for (i = 0; i < W1210_CALLS && w1210_in[i] != THREAD_NULL; i++)
++			;
++		if (i < W1210_CALLS) {
++			thread_reference(self);
++			w1210_in[i] = self;
++		}
++		mutex_unlock(&device_table_lock);
++	}
++	for (naps = 0; naps < 300 && !(whose->devices_back); naps++)
++		w1210_nap();
++	if (whose->devices_back) {
++		printf("device: [widen] %s %s a task that has ended goes on "
++		       "after %d naps\n", what, whose == current_task()
++		       ? "asked for by" : "into", naps);
++		return;
++	}
++	mutex_lock(&device_table_lock);
++	if (i < W1210_CALLS && w1210_in[i] == self)
++		w1210_in[i] = THREAD_NULL;
++	else
++		i = W1210_CALLS;
++	mutex_unlock(&device_table_lock);
++	if (i < W1210_CALLS)
++		thread_deallocate(self);
++}
++
++/* The calls of `task' that are held go on, and are waited for. */
++static void
++w1210_let_go(task_t task)
++{
++	thread_t	thread;
++	int		i, naps;
++
++	task->devices_back = TRUE;
++	for (i = 0; i < W1210_CALLS; i++) {
++		mutex_lock(&device_table_lock);
++		thread = w1210_in[i];
++		if (thread != THREAD_NULL && thread->task == task)
++			w1210_in[i] = THREAD_NULL;
++		else
++			thread = THREAD_NULL;
++		mutex_unlock(&device_table_lock);
++		if (thread == THREAD_NULL)
++			continue;
++		for (naps = 0; naps < 300 && !(thread->state & TH_HALTED);
++		     naps++)
++			w1210_nap();
++		if (naps == 300)
++			printf("device: [widen] a call of an ended task is "
++			       "still under way\n");
++		thread_deallocate(thread);
++	}
++}
++
+ static boolean_t
+ port_is_driver(ipc_port_t port)
+ {
+@@ -1457,6 +1540,7 @@ ds_master_device_intr_register(
+ 	 * irq_forward_lock taken and interrupts off, and on the processor that
+ 	 * it woke up on it gave back what it had taken on this one.
+ 	 */
++	w1210_hold(me, "an interrupt line");
+ 	task_reference(me);
+ 
+ 	s = splhigh();
+@@ -2203,6 +2287,7 @@ dma_region_add(vm_offset_t kva, vm_size_t size, const vm_offset_t *pa,
+ 		pa_copy[i] = pa[i];
+ 	dma_ix_build(ix, pa_copy, npages);
+ 
++	w1210_hold(me, "a DMA buffer");
+ 	mutex_lock(&device_table_lock);
+ 
+ 	/*
+@@ -3126,6 +3211,8 @@ map_pages_into_task(task_t		task,
+ 	 * would both proceed.  The reservation is the task without `mapped',
+ 	 * and while it stands nobody drops the region (#1210).
+ 	 */
++	if (task != current_task() && want != 0)
++		w1210_hold(task, "the mapping of a DMA buffer");
+ 	mutex_lock(&device_table_lock);
+ 	region = dma_region_of(pa_list ? pa_list[0] : phys_base, &page);
+ 	if (want != 0 && (region == 0 || region->id != want)) {	/* #1210 */
+@@ -3449,6 +3536,8 @@ mmio_mapping_keep(natural_t bdf, task_t task, vm_offset_t uva, vm_size_t size,
+ 	int		fb = mmio_covers_framebuffer(phys, size);	/* #499 */
+ 	int		handed = 0;
+ 
++	if (task != current_task())
++		w1210_hold(task, "the mapping of a device's registers");
+ 	mutex_lock(&fb_hand_lock);			/* #1101 */
+ 	mutex_lock(&device_table_lock);
+ 	if (!claim_still_carries(bdf, (unsigned int)CAP_OP_PCI_MMIO_MAP)) {
+@@ -4364,6 +4453,7 @@ ds_master_device_io_port_claim(
+ 		}
+ 	}
+ 
++	w1210_hold(me, "a range of ports");
+ 	mutex_lock(&device_table_lock);
+ 	/*
+ 	 * 🔴 AND AGAINST THE I/O REGIONS OF THE PCI CLAIMS (#577).  This asked
+@@ -5639,6 +5729,7 @@ ds_master_device_claim(
+ 	 * #610: and a device whose last claim is ending is waited for, here
+ 	 * and at the second look, until what that claim gave is back.
+ 	 */
++	w1210_hold(me, "a device");
+ 	mutex_lock(&device_table_lock);
+ 	claim_wait_locked(bdf);
+ 	for (i = 0; i < device_nclaims; i++)
+@@ -6462,6 +6553,7 @@ device_master_task_terminating(task_t task)
+ 	}
+ 
+ #if MACH_ASSERT
++	w1210_let_go(task);
+ 	device_records_left_say(task);				/* #1210 */
+ #endif
+ }

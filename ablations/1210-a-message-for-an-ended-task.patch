@@ -1,0 +1,24 @@
+Kind: ablation
+Issue: #1210
+Over: 1210-widen-a-driver-asks-as-its-claims-end.patch
+Takes out: a message-signalled interrupt being refused to a task that has ended -- it is recorded for it and its slot is taken for good, as it was
+Run: --iommu intel --entry 16 600 -smp 4
+Expect: device: WRONG, an interrupt is recorded for task 0x[0-9a-f]+, which has ended
+
+diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
+--- a/uros/src/mach_kernel/device/device_master.c
++++ b/uros/src/mach_kernel/device/device_master.c
+@@ -1683,13 +1683,6 @@ ds_master_device_msi_register(
+ 	s = splhigh();
+ 	simple_lock(&irq_forward_lock);
+ 
+-	if (task_has_ended(me)) {			/* #1210 */
+-		simple_unlock(&irq_forward_lock);
+-		splx(s);
+-		task_deallocate(me);
+-		return KERN_TERMINATED;
+-	}
+-
+ 	/* #610: the claim again, as for a line (ds_master_device_intr_register). */
+ 	if (!claim_still_carries((natural_t)((bus << 8) | (dev << 3) | func),
+ 				 (unsigned int)CAP_OP_PCI_IRQ)) {
