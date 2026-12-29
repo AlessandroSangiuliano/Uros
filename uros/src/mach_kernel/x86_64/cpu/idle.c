@@ -18,7 +18,8 @@
  * wake and the wait there is a window: the idle loop finds nothing to run, the
  * dispatcher publishes a thread and wakes it, and only then does the processor
  * wait -- for a wake that has already come and gone.  It sleeps until
- * something else happens to it: its next tick, on an otherwise idle machine.
+ * something else happens to it.  On an otherwise idle machine that was its next
+ * tick, and since #1026 it has none: nothing has to come.
  *
  * ── THE WORD (#738) ─────────────────────────────────────────────────
  *
@@ -219,6 +220,9 @@ _Static_assert(sizeof(struct idle_wakes) == 128,
 	       "struct idle_wakes is two cache lines");
 
 static struct idle_wakes idle_wakes[NCPUS];
+
+static volatile uint32_t	idle_noted;	/* machine_idle_note()'s */
+static volatile uint32_t	idle_poked;	/* machine_idle_poke()'s wakes */
 
 /*
  * 🔴 An idle processor whose level was above zero (#526).
@@ -531,7 +535,7 @@ idle_wait_mwait(int mycpu, struct idle_state *st, processor_t me)
  *     X86_BUG_CLFLUSH_MONITOR does.
  *   - Not an AMD K8 or family 10h processor, whose local APIC timer can stop
  *     in C1E (erratum 400, X86_BUG_AMD_E400 in arch/x86/kernel/cpu/amd.c):
- *     the tick of an idle processor would stop with it.
+ *     an idle processor's next deadline would stop with it.
  */
 enum {
 	IDLE_WHY_MWAIT,
@@ -726,6 +730,11 @@ machine_idle(int mycpu)
 
 	st = &idle_state[mycpu];
 
+	/* #1026: before the notes are read, so that one left later is asked
+	 * for again. */
+	if (idle_noted)
+		(void) atomic_swap32(&idle_noted, 0);
+
 	/*
 	 * A processor with nothing to do is the right place to say what its
 	 * clock has been recording (#461).  Thread context, interrupts on, and
@@ -763,8 +772,10 @@ machine_idle(int mycpu)
 	 * a wedged one look identical from outside.  The same gate the
 	 * scheduler's own hand-off uses.
 	 */
-	if (machine_info.avail_cpus < real_ncpus)
+	if (machine_info.avail_cpus < real_ncpus) {
+		clock_event_idle_exit((unsigned) mycpu);  /* #1026: no wait */
 		return;
+	}
 
 	me = current_processor();
 
@@ -789,6 +800,7 @@ machine_idle(int mycpu)
 	 * and ends the wait itself rather than being consumed before it.
 	 */
 	interrupts_disable();
+	clock_event_idle((unsigned) mycpu);	/* #1026: with no tick */
 	if (st->kind == IDLE_KIND_HLT)
 		idle_wait_hlt(mycpu, st, me);
 	else
@@ -814,6 +826,54 @@ machine_idle_exit(int mycpu)
 	 * #599: the quiet census no longer counts this as work -- it asks
 	 * whether a user task's thread ran (cpu/quiet_census.c).
 	 */
+
+	/* #1026: and the thread finds its processor's tick on. */
+	clock_event_idle_exit((unsigned) mycpu);
+}
+
+/* #1026: something noted for the next idle pass to say (<power_save.h>). */
+void
+machine_idle_note(void)
+{
+	idle_noted = 1;
+}
+
+int
+machine_idle_noted(void)
+{
+	return idle_noted != 0;
+}
+
+/*
+ * #1026: at every tick, a load where nothing is noted.  One that polls, or
+ * this one if it is the idle one, passes by itself; of those that wait, the
+ * first is woken, and with none waiting every processor has a thread to run
+ * and the note stays, for the first that has not.
+ */
+void
+machine_idle_poke(void)
+{
+	int		cpu;
+
+	if (!idle_noted)
+		return;
+	for (cpu = 0; cpu < NCPUS; cpu++) {
+		uint32_t	shown = idle_state[cpu].shown;
+
+		if (shown == IDLE_RUNNING)
+			continue;
+		if (shown != IDLE_POLLING) {
+			machine_idle_wake(cpu);
+			(void) atomic_add32(&idle_poked, 1);
+		}
+		return;
+	}
+}
+
+uint32_t
+machine_idle_pokes(void)
+{
+	return idle_poked;
 }
 
 void

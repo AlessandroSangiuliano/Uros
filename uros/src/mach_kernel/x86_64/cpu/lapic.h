@@ -366,6 +366,7 @@ void lapic_timer_oneshot_setup(uint8_t vector);
  */
 void lapic_timer_deadline_setup(uint8_t vector);
 int  lapic_timer_oneshot_arm(uint32_t count);
+void lapic_timer_oneshot_disarm(void);	/* #1026: the LVT left as it is */
 
 /* #1061: this processor's LVT timer, and what its countdown has left. */
 uint32_t lapic_timer_lvt(void);

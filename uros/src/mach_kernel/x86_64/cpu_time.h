@@ -64,7 +64,9 @@
 #include <stdint.h>
 
 #include <uros_development.h>
+#include <kern/cpu_number.h>
 #include <kern/thread.h>
+#include <time/clock_event.h>		/* clock_event_tick_off */
 #include <time/tsc.h>
 
 /* thread->cpu_usage counts microseconds (thread_info(), kern/thread.c). */
@@ -81,17 +83,25 @@ extern void	cpu_time_wrong(thread_t old, thread_t fresh, int64_t now)
 			__attribute__((__cold__));
 extern void	cpu_time_tick_wrong(thread_t thread, int64_t now)
 			__attribute__((__cold__));
+extern void	cpu_time_no_tick(thread_t old, thread_t fresh)
+			__attribute__((__cold__));
 
 /*
  * What each switch finds if every start had its stop: the thread that leaves
  * is being charged, and the one that comes is not.  An account left the other
  * way would be off by the whole TSC from here on.
+ *
+ * And that the one that comes will be found by ticks (#1026): a processor's
+ * tick is stopped while it runs its idle thread and nothing else, and a thread
+ * that found it stopped would run for as long as it liked.
  */
 static __inline__ void
 cpu_time_check(thread_t old, thread_t fresh, int64_t now)
 {
 	if (old->cpu_time >= 0 || fresh->cpu_time < 0)
 		cpu_time_wrong(old, fresh, now);
+	if (clock_event_tick_off((unsigned) cpu_number()))
+		cpu_time_no_tick(old, fresh);
 }
 
 /* And each tick: the thread it finds is the one being charged. */

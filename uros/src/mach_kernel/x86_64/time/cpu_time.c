@@ -334,6 +334,18 @@ cpu_time_wrong(
 	      (long long) now);
 }
 
+/* From the idle thread or to it: to it alone is with nothing else to run. */
+void
+cpu_time_no_tick(
+	thread_t	old,
+	thread_t	fresh)
+{
+	if (fresh != current_processor()->idle_thread)
+		panic("cpu %d switches from thread %p to thread %p with its "
+		      "tick stopped: nothing would end that one's turn (#1026)",
+		      cpu_number(), old, fresh);
+}
+
 void
 cpu_time_tick_wrong(
 	thread_t	thread,

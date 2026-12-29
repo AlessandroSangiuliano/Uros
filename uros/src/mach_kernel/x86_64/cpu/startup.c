@@ -827,26 +827,14 @@ machine_processors_ready(void)
 		 */
 		console_marks_test();
 
-#if	UROS_DEVELOPMENT
-		/*
-		 * #1024: the time before #1023 changes it -- what woke each
-		 * processor while none had anything to run, over a second
-		 * (time_idle=N for N), and what one arm of this processor's
-		 * timer costs.  Every boot of a development kernel, here for
-		 * cons_cost_report()'s reason: the scheduler is up, the TSC
-		 * calibrated and every other processor idle.
-		 */
-		time_baseline_report();
-#endif	/* UROS_DEVELOPMENT: a release kernel measures nothing */
-
 		/*
 		 * #318: whether every processor's counter agrees with the
 		 * master's, which the timebase reads the time from: where one
 		 * does not, it leaves the TSC.  Every boot, release kernels too,
-		 * since it decides what the time is read from; here for the
-		 * reason of the line above, every other processor idle in the
-		 * scheduler, and before clock_walk, which then asks the clocks
-		 * of the source it decided.
+		 * since it decides what the time is read from; here for
+		 * cons_cost_report()'s reason, every other processor idle in
+		 * the scheduler, and before clock_walk, which then asks the
+		 * clocks of the source it decided.
 		 */
 		tsc_agree_check();
 
@@ -892,8 +880,18 @@ machine_processors_ready(void)
 		 * windows, and before callout_test, which asks it.
 		 */
 		backstop_start();
+		clock_event_say_idle();		/* #1026 */
 
 #if	UROS_DEVELOPMENT
+		/*
+		 * #1024: what wakes each processor while none has anything to
+		 * run, over a second (time_idle=N for N), and what one arm of
+		 * this processor's timer costs.  Every boot of a development
+		 * kernel, here for cons_cost_report()'s reason, and once the
+		 * backstop beats: it wakes this processor too (#1026).
+		 */
+		time_baseline_report();
+
 		/*
 		 * #1025: a callout put on another processor's queue runs there
 		 * at its deadline, a wait timer's wakeup runs in the clock's

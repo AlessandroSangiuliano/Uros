@@ -50,6 +50,7 @@
 #include <kern/time_out.h>		/* timeout_ticks */
 
 #include <cpu/regs.h>			/* cpu_pause */
+#include <time/clock_event.h>		/* the master's tick held on (#1026) */
 #include <time/tsc.h>			/* [4]'s hold, by the TSC */
 #include <time/dispatch_test.h>
 
@@ -318,8 +319,8 @@ dispatch_test_displace(int arm, int bind)
 		       "(#1158)\n", arm, how);
 }
 
-void
-dispatch_test(void)
+static void
+dispatch_test_run(void)
 {
 	thread_t	self = current_thread();
 	int		i, ncpu = 0, other = -1, queued, before, r;
@@ -435,4 +436,16 @@ dispatch_test(void)
 	else
 		printf("dispatch_test: PASS — the master was idle, its tick "
 		       "woke H and then L, and H ran first (#787)\n");
+}
+
+/*
+ * #1026: what wakes H and L is the tick of a master with nothing to run, which
+ * has none unless it is asked for.
+ */
+void
+dispatch_test(void)
+{
+	clock_event_tick_hold();
+	dispatch_test_run();
+	clock_event_tick_release();
 }

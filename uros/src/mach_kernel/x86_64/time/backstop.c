@@ -48,6 +48,7 @@
 #include <stdint.h>
 
 #include <kern/cpu_number.h>		/* master_cpu */
+#include <power_save.h>			/* machine_idle_note */
 #include <kern/misc_protos.h>		/* printf */
 #include <mach/host_info.h>		/* HOST_TIME_BACKEND_* */
 #include <machine_time.h>		/* machine_time_info */
@@ -81,6 +82,7 @@ static volatile uint64_t	beats;		/* its interrupts, on the boot processor */
 static uint64_t			seen_beats;	/* backstop_tick()'s last look */
 static uint64_t			seen_tsc;
 static uint64_t			silence_from;	/* seen_tsc, until a mending */
+static uint64_t			beat_tsc;	/* the look that saw it beat */
 static uint64_t			last_look;	/* backstop_tick()'s last */
 static uint64_t			look_gap_max;	/* the longest gap in the silence */
 static volatile uint32_t	mended;		/* silences mended, the machine's */
@@ -88,6 +90,7 @@ static volatile uint32_t	mended_said;
 static uint32_t			mended_ms[BACKSTOP_SAID];	/* how long silent */
 static uint32_t			mended_gap_ms[BACKSTOP_SAID];	/* looked every */
 static volatile uint32_t	mended_asked;	/* callout_test [9]'s */
+static volatile uint32_t	mended_unseen;	/* with the master asleep */
 static volatile int		silence_asked;
 static volatile int		skip_ack;
 static const char		*why_none = "not started";
@@ -104,7 +107,6 @@ static int			pit_asked;	/* backstop=pit (#1026) */
 static void
 backstop_intr(struct trap_frame *frame)
 {
-	(void) frame;
 	if (source == BACKSTOP_RTC) {
 		if (skip_ack)
 			skip_ack = 0;
@@ -114,7 +116,7 @@ backstop_intr(struct trap_frame *frame)
 	if (!trap_in_replay())
 		lapic_eoi();
 	beats++;
-	clock_event_backstop_check();
+	clock_event_backstop_check(frame);
 }
 
 void
@@ -174,6 +176,7 @@ backstop_try(unsigned src, const char **why)
 			rtc_periodic_start(0);	/* and now its 2 Hz */
 		gsi = g;
 		seen_tsc = rdtsc();
+		beat_tsc = seen_tsc;
 		silence_from = seen_tsc;
 		seen_beats = beats;
 		smp_wmb();		/* the look's start before the look */
@@ -261,6 +264,7 @@ backstop_tick(void)
 {
 	uint64_t	rate = tsc_hz(), now, b, gap, silent;
 	uint32_t	k;
+	int		beat, away;
 
 	/*
 	 * Not before it was proved: while a device is tried its interrupts are
@@ -287,14 +291,25 @@ backstop_tick(void)
 	 * from this look, and a silence said is one the master watched, looking
 	 * every BACKSTOP_LOOK_GAP_MS at least -- the line says how long, and how
 	 * often it looked.
+	 *
+	 * 🔑 AND IS MENDED ALL THE SAME (#1026).  With its tick stopped the
+	 * master looks when an interrupt of its queue's brings it here, some
+	 * times a second, so that every look is a long time after the one
+	 * before, and a backstop that had gone silent stayed so for as long as
+	 * the master slept -- when its timer has nothing but the backstop.  So
+	 * where the same has gone by since the look that saw it beat last, it
+	 * is started again and nothing is said: counted for the census, and no
+	 * harm to one that was about to beat.
 	 */
-	if (b != seen_beats || now < seen_tsc ||
-	    gap >= BACKSTOP_LOOK_GAP_MS * rate / 1000) {
+	beat = b != seen_beats || now < seen_tsc;
+	away = gap >= BACKSTOP_LOOK_GAP_MS * rate / 1000;
+	if (beat)
+		beat_tsc = now;
+	if (beat || away) {
 		seen_beats = b;
 		seen_tsc = now;
 		silence_from = now;
 		look_gap_max = 0;
-		return;
 	}
 	/*
 	 * A second past the beat that was due: of the RTC's two in a second one
@@ -303,16 +318,19 @@ backstop_tick(void)
 	 */
 	silent = (BACKSTOP_SILENT_MS + 1000 / (source == BACKSTOP_RTC ?
 		  BACKSTOP_RTC_HZ : BACKSTOP_PIT_HZ)) * rate / 1000;
-	if (now - seen_tsc < silent)
+	if (now - (away ? beat_tsc : seen_tsc) < silent)
 		return;
 	if (source == BACKSTOP_RTC)
 		(void) rtc_periodic_ack();
 	else
 		(void) pit_periodic_start(BACKSTOP_PIT_HZ);
 	seen_tsc = now;
+	beat_tsc = now;
 	if (silence_asked) {
 		silence_asked = 0;
 		mended_asked++;
+	} else if (away) {
+		mended_unseen++;
 	} else {
 		k = mended;
 		if (k < BACKSTOP_SAID) {
@@ -323,6 +341,7 @@ backstop_tick(void)
 		}
 		smp_wmb();		/* the figures before the count */
 		mended = k + 1;
+		machine_idle_note();
 	}
 	silence_from = now;
 	look_gap_max = 0;
@@ -372,6 +391,12 @@ uint32_t
 backstop_mended_asked(void)
 {
 	return (mended_asked);
+}
+
+uint32_t
+backstop_mended_unseen(void)
+{
+	return (mended_unseen);
 }
 
 const char *

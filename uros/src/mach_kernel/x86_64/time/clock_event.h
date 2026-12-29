@@ -58,10 +58,9 @@
  * event than periodic does.  It is still right, because the win is not cycles
  * per tick: it is the ticks that will not happen.  An idle processor under
  * periodic wakes a hundred times a second to learn there is nothing to do,
- * which is exactly what the #357 idle HLT went to the trouble of avoiding.
- * ⚠️ Not yet: every arm is still one tick, and #1024 measured an idle
- * processor woken a hundred times a second by it on omen's and OMEGA's
- * metal.  Arming an idle processor for its next deadline is #1026's.
+ * which is exactly what the #357 idle HLT went to the trouble of avoiding --
+ * and #1024 measured it on omen's and OMEGA's metal.  Since #1026 it is armed
+ * for its callout queue's next event, or for nothing.
  */
 
 #ifndef	_X86_64_TIME_CLOCK_EVENT_H_
@@ -105,8 +104,13 @@ struct clock_event_ops {
 	 * the tick's own schedule (due_tsc[], #593) as it is: for a callout
 	 * due before the next tick, and for the tick again after it.  Null
 	 * for a backend whose deadline is not this processor's own, the
-	 * HPET's broadcast: there a callout runs at the tick. */
-	int		(*arm_until)(uint64_t tsc);
+	 * HPET's broadcast: there a callout runs at the tick.
+	 * #1026: answers the TSC count it is armed for, `tsc' or before it
+	 * where the timer does not count as far, and 0 if it refused. */
+	uint64_t	(*arm_until)(uint64_t tsc);
+	/* #1026: armed for nothing, set up as it was and the tick's schedule
+	 * where it was, unlike stop.  Null where arm_until is. */
+	void		(*disarm)(void);
 };
 
 /*
@@ -134,6 +138,13 @@ void		clock_event_stop(void);
  */
 unsigned	clock_event_arm_cost(uint64_t *cycles, unsigned n, unsigned *on_cpu);
 
+/*
+ * #1026: and `n' stops of this processor's tick, each with its return.  0
+ * where every processor keeps its tick (clock_event_tick_kept()).
+ */
+unsigned	clock_event_idle_cost(uint64_t *cycles, unsigned n,
+				      unsigned *on_cpu);
+
 /* #1024: the vector every processor's tick arrives on. */
 unsigned	clock_event_vector(void);
 
@@ -160,6 +171,42 @@ int		clock_event_leave_hpet(void);
 /* #594: how many ticks this processor has taken since boot. */
 unsigned long	clock_event_ticks(unsigned cpu);
 
+/*
+ * #1026: a processor with nothing to run has no tick.  clock_event.c says when
+ * it is stopped, what still wants it, and when it comes back.
+ *
+ * clock_event_idle()		the processor is about to wait: interrupts
+ *				off, from machine_idle() alone.
+ * clock_event_idle_exit()	it has something to run: before any other
+ *				thread, from machine_idle_exit() alone.
+ * clock_event_tick_off()	whether `cpu''s tick is stopped now.
+ * clock_event_ticks_skipped()	the ticks that `cpu' has not taken so far,
+ *				having nothing to run: with
+ *				clock_event_ticks(), all that time held.
+ * clock_event_tick_kept()	why no processor of this machine stops its
+ *				tick, or null where an idle one does.
+ * clock_event_first_ticks()	whether `cpu' is in the first tenth of a second
+ *				of its ticks, which it takes idle or not.
+ * clock_event_tick_hold()	every processor's tick kept on, idle or not,
+ * clock_event_tick_release()	until released: for a check that counts ticks
+ *				or waits for one.  Thread context.
+ * clock_event_rate_moved()	the TSC's rate or the timebase changed: the
+ *				processors with no tick look at their queues
+ *				by the new one, or take their tick back where
+ *				it now counts the time.  Thread context.
+ * clock_event_say_idle()	which it is, said once in a boot.
+ */
+void		clock_event_idle(unsigned cpu);
+void		clock_event_idle_exit(unsigned cpu);
+int		clock_event_tick_off(unsigned cpu);
+uint64_t	clock_event_ticks_skipped(unsigned cpu);
+const char	*clock_event_tick_kept(void);
+int		clock_event_first_ticks(unsigned cpu);
+void		clock_event_tick_hold(void);
+void		clock_event_tick_release(void);
+void		clock_event_rate_moved(void);
+void		clock_event_say_idle(void);
+
 /* The scheduler tick rate, in Hz, and its period in nanoseconds. */
 unsigned	clock_event_hz(void);
 
@@ -181,10 +228,14 @@ uint64_t	clock_event_tick_ns(void);
  */
 uint64_t	clock_event_callout_interrupts(unsigned cpu);
 
+/* #1026: and those of them that found no callout due: a wakeup for nothing. */
+uint64_t	clock_event_callouts_for_nothing(unsigned cpu);
+
 /*
  * #1025: the TSC count `cpu''s timer is armed for, its tick's deadline or its
- * queue's next event, 0 where it is armed for neither: what callout_test [1]
- * waits on before it puts a callout on that processor's queue.
+ * queue's next event, 0 where it is armed for neither -- its tick stopped and
+ * its queue empty (#1026): what callout_test [1] waits on before it puts a
+ * callout on that processor's queue.
  */
 uint64_t	clock_event_armed_tsc(unsigned cpu);
 
@@ -194,9 +245,11 @@ uint64_t	clock_event_armed_tsc(unsigned cpu);
  * second gone, none held back, waiting or in service; noted, to be said WRONG
  * by clock_event_drain_reports(), and the timer armed again -- and every other
  * processor whose deadline went by a second ago sent a message for its queue,
- * whose handler looks at its own.
+ * whose handler looks at its own.  And with this processor's tick stopped, what
+ * that tick does for the whole machine (#1026).
  */
-void		clock_event_backstop_check(void);
+struct trap_frame;
+void		clock_event_backstop_check(struct trap_frame *frame);
 
 /*
  * #1061: the timer interrupts `cpu' lost so far, and how long after its
@@ -223,6 +276,13 @@ uint64_t	clock_event_latest_us(unsigned cpu);
 int		clock_event_lose(void);
 unsigned	clock_event_lose_found(unsigned cpu);
 void		clock_event_lose_undo(void);
+
+/*
+ * #1026, callout_test [8]: the same loss, of the interrupt that this
+ * processor's timer is next armed for with its tick stopped.  Interrupts off,
+ * on that processor; clock_event_lose_undo() takes it back.
+ */
+void		clock_event_lose_when_stopped(void);
 
 /*
  * The tick handler itself: hertz_tick(), the EOI, and the re-arm.

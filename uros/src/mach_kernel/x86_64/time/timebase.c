@@ -671,7 +671,10 @@ timebase_rate(uint64_t rate)
 /*
  * The TSC taken away -- a processor's counter behind the master's, or the
  * watchdog's verdict: the line goes on from the source the rule names
- * without it, from where the TSC's line is now.
+ * without it, from where the TSC's line is now.  And the processors that wait
+ * with no tick look again (#1026): their timers are armed by the line that was,
+ * and where the tick is the source now each takes its own.  Thread context,
+ * for that: so the HPET's, below.
  */
 void
 timebase_withdraw_tsc(void)
@@ -683,6 +686,7 @@ timebase_withdraw_tsc(void)
 		return;
 	tb_choose(&source, &width);
 	tb_switch(source, width);
+	clock_event_rate_moved();
 }
 
 /*
@@ -697,8 +701,10 @@ timebase_withdraw_hpet(void)
 	if (tb.source != TB_HPET)
 		return;
 	tb_choose(&source, &width);
-	if (source != TB_HPET)
-		tb_switch(source, width);
+	if (source == TB_HPET)
+		return;
+	tb_switch(source, width);
+	clock_event_rate_moved();
 }
 
 /*

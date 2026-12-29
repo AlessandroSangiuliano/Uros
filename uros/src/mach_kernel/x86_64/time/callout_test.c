@@ -8,7 +8,8 @@
  *     This thread, bound to one processor, puts a callout 2 ms ahead on the
  *     queue of another, CT_ROUNDS times, each processor in turn -- each time
  *     once that processor's timer is armed CT_LEAD_NS ahead or more, for its
- *     tick or its queue's next event, so that only the message
+ *     tick or its queue's next event, or for nothing, its tick stopped and
+ *     its queue empty (#1026), so that only the message
  *     machine_callout_new() sends it (IPI_VECTOR_CALLOUT) can bring the
  *     callout in on time: without the message the callout waits for that
  *     interrupt, 4 ms late or more.  Put at any moment, it came in on time
@@ -78,25 +79,34 @@
  *
  * [8] A timer that lost its interrupt on the boot processor, which waits, is
  *     found by the backstop (#1061), at one processor as at more.  This
- *     thread, bound to the master, has its timer lose the interrupt it is
- *     armed for just after a tick, and sleeps CT_LOST_NAP_NS on that timer:
- *     the processor halts before the deadline goes by, and no interrupt of its
- *     timer will end the halt.  The backstop's must (time/backstop.c), finding
- *     the loss a second on and arming the timer again, the sleep's callout
- *     long due and so run at once, within CT_LOST_SECS.  Not found, the sleep
- *     never ends, and neither does callout_test.  NOT ASKED as [7] is, but
+ *     thread, bound to the master, sleeps CT_LOST_NAP_NS, and the master, with
+ *     nothing to run, stops its tick meanwhile and arms its timer for its
+ *     queue alone: that is the interrupt it loses
+ *     (clock_event_lose_when_stopped(), #1026).  No interrupt of its timer
+ *     will end the wait.  The backstop's must (time/backstop.c), finding the
+ *     loss a second on and arming the timer again, the sleep's callout long
+ *     due and so run at once, within CT_LOST_SECS.  Not found, the sleep
+ *     never ends, and neither does callout_test.  Where every processor keeps
+ *     its tick the one lost is the tick, just after another, as in [7].  A
+ *     sleep that ends on time, the loss not found, is one that some other
+ *     thread's run on the master mended, whose tick armed the timer again: it
+ *     is asked again, CT_LOST_TRIES times at most.  NOT ASKED as [7] is, but
  *     for one processor; where there is no backstop, its start said WRONG.
  *
- * [9] The backstop, silent, is mended by the master's tick (#1061): the RTC's
+ * [9] The backstop, silent, is mended by the master's tick (#1061), or with
+ *     that stopped by an interrupt of its queue's (#1026): the RTC's
  *     register C left unread once, as a lost edge leaves IRQ 8 high, or the
  *     8254's channel 0 stopped (backstop_silence()).  Within CT_SILENCE_SECS
- *     the tick must have read register C again or started the channel again,
+ *     the master must have read register C again or started the channel again,
  *     and two of the backstop's interrupts have come after.  The silence is
- *     the test's, not said WRONG.  NOT ASKED where there is no backstop, and
- *     where the RTC gives CT_NOT_SILENT interrupts with register C unread:
- *     an I/O APIC that takes each raise of a line still high as an edge, as
- *     QEMU's own does under TCG and with kernel-irqchip=split, leaves it no
- *     silence to make -- and no edge of its own to lose.
+ *     the test's, not said WRONG.  This thread waits for it on another
+ *     processor, the master idle, whose looks are then few (#1026); with one
+ *     processor it keeps the master busy, whose tick looks a hundred times a
+ *     second.  NOT ASKED where there is no backstop, and where the RTC gives
+ *     CT_NOT_SILENT interrupts with register C unread: an I/O APIC that takes
+ *     each raise of a line still high as an edge, as QEMU's own does under TCG
+ *     and with kernel-irqchip=split, leaves it no silence to make -- and no
+ *     edge of its own to lose.
  *
  * Every development boot, after tick_hold, from machine_processors_ready().
  */
@@ -132,7 +142,7 @@
 #define	CT_X_FAR	(UINT64_MAX - 1000)	/* [6]: from now, past 64 bits */
 #define	CT_LOST_SECS	3		/* [7]: how long the spin waits */
 #define	CT_LOST_TRIES	8		/* [7]: ticks to make the loss at */
-#define	CT_LOST_NAP_NS	10000000ULL	/* [8]: the sleep on the lost timer */
+#define	CT_LOST_NAP_NS	30000000ULL	/* [8]: the sleep on the lost timer */
 #define	CT_SILENCE_SECS	5		/* [9]: the backstop's mending */
 #define	CT_NOT_SILENT	6		/* [9]: its interrupts, unsilenced */
 #define	CT_NS_PER_SEC	1000000000ULL
@@ -212,9 +222,10 @@ ct_other(int from, int self)
 }
 
 /*
- * [1]: whether `cpu''s timer is armed `lead' TSC counts past now or more.  Its
- * count and this processor's are taken as one TSC, as the timebase takes them
- * where it is on the TSC (#318): nanoseconds apart, against milliseconds.
+ * [1]: whether `cpu''s timer is armed `lead' TSC counts past now or more, or
+ * for nothing.  Its count and this processor's are taken as one TSC, as the
+ * timebase takes them where it is on the TSC (#318): nanoseconds apart,
+ * against milliseconds.
  */
 static int
 ct_led(int cpu, uint64_t lead)
@@ -222,6 +233,8 @@ ct_led(int cpu, uint64_t lead)
 	uint64_t	armed = clock_event_armed_tsc((unsigned) cpu);
 	uint64_t	now = rdtsc();
 
+	if (armed == 0)
+		return (clock_event_tick_off((unsigned) cpu));
 	return (armed > now && armed - now >= lead);
 }
 
@@ -231,7 +244,7 @@ ct_remote(int *ok)
 {
 	uint64_t	late[CT_ROUNDS], x, deadline, lead;
 	unsigned	r, i, j, done = 0, early = 0, elsewhere = 0, missing = 0;
-	unsigned	unput = 0;
+	unsigned	unput = 0, stopped = 0;
 	int		self, b;
 	natural_t	t0;
 	const char	*why = ct_at_the_tick();
@@ -264,6 +277,7 @@ ct_remote(int *ok)
 			unput++;
 			continue;
 		}
+		stopped += clock_event_tick_off((unsigned) b);
 		ct_fired = 0;
 		deadline = machine_callout_now() + CT_AHEAD_NS;
 		(void) callout_reset_on(&ct_co, deadline, 0, ct_fire,
@@ -303,9 +317,10 @@ ct_remote(int *ok)
 	*ok = missing == 0 && early == 0 && elsewhere == 0 &&
 	      late[done / 2] < CT_LATE_NS;
 	printf("callout_test: [1] %u callouts put 2 ms ahead on another "
-	       "processor's queue, its timer armed 6 ms ahead or more: median "
-	       "%llu ns late, the most %llu; %u early, %u elsewhere, %u never "
-	       "ran, %u not put%s (#1025)\n", CT_ROUNDS - unput,
+	       "processor's queue, its timer armed 6 ms ahead or more, its "
+	       "tick stopped in %u: median %llu ns late, the most %llu; %u "
+	       "early, %u elsewhere, %u never ran, %u not put%s (#1025)\n",
+	       CT_ROUNDS - unput, stopped,
 	       done ? (unsigned long long) late[done / 2] : 0ULL,
 	       done ? (unsigned long long) late[done - 1] : 0ULL, early,
 	       elsewhere, missing, unput, *ok ? "" : " -- WRONG");
@@ -634,41 +649,66 @@ ct_lost(int *ok)
 	return (1);
 }
 
+/* [8]'s sleep on a timer that loses its interrupt: how long it was, TSC. */
+static uint64_t
+ct_lost_nap(unsigned *found)
+{
+	uint64_t	t0 = rdtsc(), slept;
+
+	assert_wait((event_t) &ct_sleep_event, FALSE);
+	thread_set_timeout_ns(CT_LOST_NAP_NS);
+	thread_block();
+	slept = rdtsc() - t0;
+	*found = clock_event_lose_found((unsigned) master_cpu);
+	if (*found == 0) {
+		interrupts_disable();
+		clock_event_lose_undo();
+		interrupts_enable();
+	}
+	return (slept);
+}
+
 /* [8]: true when it was asked; *ok whether it passed. */
 static int
 ct_lost_backstop(int *ok)
 {
-	uint64_t	rate, t0, slept;
-	unsigned	found;
+	uint64_t	rate, slept = 0;
+	unsigned	found = 0, tries;
 	const char	*why = ct_lost_why(&rate);
 
 	if (why == 0 && backstop_source() == BACKSTOP_NONE)
 		why = "no backstop, as its start said";
-	if (why == 0 && !ct_lose_on(master_cpu, rate))
-		why = CT_LOST_NOT_MADE;
+	if (why == 0 && clock_event_tick_kept() != 0) {
+		if (ct_lose_on(master_cpu, rate))
+			slept = ct_lost_nap(&found);
+		else
+			why = CT_LOST_NOT_MADE;
+	} else if (why == 0) {
+		thread_bind(current_thread(), cpu_to_processor(master_cpu));
+		thread_block();		/* runs next where it is bound */
+		for (tries = 0; tries < CT_LOST_TRIES && found == 0 &&
+		     slept < rate / 2; tries++) {
+			interrupts_disable();
+			clock_event_lose_when_stopped();
+			interrupts_enable();
+			slept = ct_lost_nap(&found);
+		}
+		if (found == 0 && slept < rate / 2)
+			why = "the master ran something else in every sleep, "
+			      "and its timer was armed again for it";
+	}
+	thread_bind(current_thread(), PROCESSOR_NULL);
 	if (why != 0) {
 		printf("callout_test: [8] a timer's lost interrupt on the boot "
 		       "processor, waiting, found by the backstop: NOT ASKED -- %s "
 		       "(#1061)\n", why);
 		return (0);
 	}
-	t0 = rdtsc();
-	assert_wait((event_t) &ct_sleep_event, FALSE);
-	thread_set_timeout_ns(CT_LOST_NAP_NS);
-	thread_block();
-	slept = rdtsc() - t0;
-	found = clock_event_lose_found((unsigned) master_cpu);
-	if (found == 0) {
-		interrupts_disable();
-		clock_event_lose_undo();
-		interrupts_enable();
-	}
-	thread_bind(current_thread(), PROCESSOR_NULL);
 
 	*ok = found == CLOCK_EVENT_LOST_BY_BACKSTOP + 1 &&
 	      slept < CT_LOST_SECS * rate;
 	printf("callout_test: [8] the boot processor's timer lost the interrupt "
-	       "it was armed for, its thread asleep for 10 ms: %s%s, the sleep "
+	       "it was armed for, its thread asleep for 30 ms: %s%s, the sleep "
 	       "%llu ms%s (#1061)\n",
 	       found == 0 ? "not found" :
 	       found == CLOCK_EVENT_LOST_BY_BACKSTOP + 1 ?
@@ -685,14 +725,18 @@ ct_backstop_silence(int *ok)
 {
 	uint64_t	rate = tsc_hz(), t0, b0 = 0, bs, waited;
 	uint32_t	m0 = backstop_mended_asked();
-	int		mended = 0;
+	int		mended = 0, x;
 
 	if (backstop_source() == BACKSTOP_NONE || rate == 0) {
 		printf("callout_test: [9] the backstop, silent, mended by the "
-		       "master's tick: NOT ASKED -- %s (#1061)\n",
+		       "master: NOT ASKED -- %s (#1061)\n",
 		       rate == 0 ? "no TSC rate" : backstop_why_none());
 		return (0);
 	}
+	x = ct_other(master_cpu, master_cpu);
+	thread_bind(current_thread(),
+		    cpu_to_processor(x < 0 ? master_cpu : x));
+	thread_block();			/* runs next where it is bound */
 	(void) backstop_silence();
 	bs = backstop_interrupts();
 	t0 = rdtsc();
@@ -708,10 +752,11 @@ ct_backstop_silence(int *ok)
 		cpu_pause();
 	}
 	waited = rdtsc() - t0;
+	thread_bind(current_thread(), PROCESSOR_NULL);
 	if (!mended && backstop_interrupts() - bs >= CT_NOT_SILENT) {
 		backstop_silence_cancel();
 		printf("callout_test: [9] the backstop, silent, mended by the "
-		       "master's tick: NOT ASKED -- %s gave %u interrupts with "
+		       "master: NOT ASKED -- %s gave %u interrupts with "
 		       "register C unread: an I/O APIC taking each raise of a "
 		       "line still high as an edge, as QEMU's does, leaves it no "
 		       "silence (#1061)\n", backstop_name(),
@@ -719,15 +764,15 @@ ct_backstop_silence(int *ok)
 		return (0);
 	}
 	*ok = mended && backstop_interrupts() - b0 >= 2;
-	printf("callout_test: [9] the backstop, %s, %s: %s %llu ms on%s "
-	       "(#1061)\n", backstop_name(),
+	printf("callout_test: [9] the backstop, %s, %s: %s %llu ms on, the "
+	       "master %s%s (#1061)\n", backstop_name(),
 	       backstop_source() == BACKSTOP_RTC ?
 	       "its register C left unread once" : "its channel 0 stopped",
 	       !mended ? "not mended" : *ok ?
-	       "mended by the master's tick, and beating again," :
-	       "mended by the master's tick, and not beating again,",
+	       "mended by the master, and beating again," :
+	       "mended by the master, and not beating again,",
 	       (unsigned long long) (waited * 1000 / rate),
-	       *ok ? "" : " -- WRONG");
+	       x < 0 ? "busy" : "idle", *ok ? "" : " -- WRONG");
 	return (1);
 }
 

@@ -108,6 +108,28 @@
 
 
 
+#if	NCPUS > 1
+/*
+ *	The quantum of a processor set, by how many threads wait on its run
+ *	queue: at every tick of its processors, and as one that has nothing to
+ *	run stops its tick (#1026) -- so that the next thread is not given the
+ *	quantum of the load that the last tick saw.
+ */
+void
+pset_quantum_update(
+	processor_set_t	pset)
+{
+	int	waiting = pset->runq.count;	/* once: it moves meanwhile */
+	int	quantum;
+
+	if (waiting > pset->processor_count)
+		waiting = pset->processor_count;
+	quantum = pset->machine_quantum[waiting];
+	if (pset->set_quantum != quantum)
+		pset->set_quantum = quantum;
+}
+#endif	/* NCPUS > 1 */
+
 /*
  *	thread_quantum_update:
  *
@@ -160,9 +182,7 @@ thread_quantum_update(
 	 *	Update set_quantum and calculate the current quantum.
 	 */
 #if	NCPUS > 1
-	pset->set_quantum = pset->machine_quantum[
-		((pset->runq.count > pset->processor_count) ?
-		  pset->processor_count : pset->runq.count)];
+	pset_quantum_update(pset);
 
 	if (myprocessor->runq.count != 0)
 		quantum = min_quantum;
