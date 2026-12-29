@@ -311,7 +311,36 @@ urmach_call_rcu(struct urmach_rcu_head *h, void (*f)(struct urmach_rcu_head *))
 	h->next = rcu_cb_list;
 	rcu_cb_list = h;
 	urmach_rcu_queued++;
+	/* #1026: the last one's is the furthest, and this CPU ticks until it */
+	me = cpu_number();
+	cpu_data[me].rcu_cb_gp = h->gp;
+	cpu_data[me].rcu_cb_waits = 1;
 	hw_lock_unlock(&rcu_cb_lock);
+}
+
+/*
+ * #1026: whether this processor, with nothing to run, has to go on taking its
+ * tick for a callback that was queued on it.  A grace period moves a step at a
+ * tick (urmach_rcu_advance()), and a processor that stopped its own takes none:
+ * with every processor idle the callback would wait for whatever wakes one.  So
+ * the processor that queued it goes on until the grace period that it was
+ * stamped with is over -- each callback has one that ticks for it, and the
+ * others sleep, which the grace period takes for quiescent
+ * (rcu_holds_up()).
+ *
+ * Asked by the processor of itself, with interrupts off.
+ */
+boolean_t
+urmach_rcu_needs_tick(void)
+{
+	cpu_data_t	*me = &cpu_data[cpu_number()];
+
+	if (!me->rcu_cb_waits)
+		return FALSE;
+	if ((int) (me->rcu_cb_gp - rcu_gp) > 0)
+		return TRUE;
+	me->rcu_cb_waits = 0;
+	return FALSE;
 }
 
 /*

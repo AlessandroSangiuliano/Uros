@@ -75,6 +75,13 @@ typedef struct
 	 * long time).  Read cross-CPU; written only by the owning CPU.
 	 */
 	volatile int		rcu_cpu_idle;
+	/*
+	 * #1026: whether a callback queued on this CPU still waits for its
+	 * grace period, and which: urmach_rcu_needs_tick()'s.  Written by the
+	 * owning CPU alone.
+	 */
+	unsigned int		rcu_cb_waits;
+	unsigned int		rcu_cb_gp;
 } __attribute__((aligned(64))) cpu_data_t;
 
 _Static_assert(sizeof(cpu_data_t) == 64,

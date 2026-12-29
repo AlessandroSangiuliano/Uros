@@ -255,6 +255,9 @@ extern void	urmach_call_rcu(struct urmach_rcu_head *h,
  */
 extern void	urmach_rcu_advance(void);
 
+/* #1026: whether this processor, idle, ticks on for a callback of its own. */
+extern boolean_t	urmach_rcu_needs_tick(void);
+
 /*
  *	The drain's own thread, started with the kernel's threads (#608), and
  *	the one place callbacks run: the tick wakes it whenever it completes a
