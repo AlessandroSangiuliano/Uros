@@ -172,6 +172,14 @@ int		clock_event_leave_hpet(void);
 unsigned long	clock_event_ticks(unsigned cpu);
 
 /*
+ * #1027: how many interrupts `cpu''s timer has given, for whatever it was
+ * armed, and how many times it was programmed: one for each, and those that a
+ * deadline sooner than the one it was armed for asked for in between.
+ */
+uint64_t	clock_event_interrupts(unsigned cpu);
+uint64_t	clock_event_programs(unsigned cpu);
+
+/*
  * #1026: a processor with nothing to run has no tick.  clock_event.c says when
  * it is stopped, what still wants it, and when it comes back.
  *

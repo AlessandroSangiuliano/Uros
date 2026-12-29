@@ -339,6 +339,21 @@ static int	clock_event_lost(unsigned cpu, unsigned by);
 static void	clock_event_lost_knock(unsigned me);
 static void	clock_event_lost_say(unsigned cpu, uint32_t i);
 
+/*
+ * #1027: the interrupts each processor's timer gave, and the times that it was
+ * programmed, a stop too.  Its own processor's, with interrupts off.
+ */
+static uint64_t		timer_interrupts[NCPUS];
+static uint64_t		timer_programs[NCPUS];
+
+static void timer_programmed(void)
+{
+	unsigned cpu = cpu_number();
+
+	if (cpu < NCPUS)
+		timer_programs[cpu]++;
+}
+
 static uint64_t next_due_tsc(uint64_t now, uint64_t ticks)
 {
 	unsigned cpu = cpu_number();
@@ -396,6 +411,7 @@ static int tscdl_arm(uint64_t ns)
 		ticks = 1;		/* never arm for "now or earlier" */
 
 	now = rdtsc();
+	timer_programmed();
 	wrmsr(MSR_IA32_TSC_DEADLINE, next_due_tsc(now, ticks));
 	return 1;
 }
@@ -404,6 +420,7 @@ static void tscdl_stop(void)
 {
 	/* Zero disarms the deadline: architecturally defined, unlike the APIC
 	 * countdown where zero also means stopped but by a different route. */
+	timer_programmed();
 	wrmsr(MSR_IA32_TSC_DEADLINE, 0);
 	forget_due_tsc();
 }
@@ -416,6 +433,7 @@ static uint64_t tscdl_arm_until(uint64_t tsc)
 {
 	if (tsc == 0)
 		tsc = 1;
+	timer_programmed();
 	wrmsr(MSR_IA32_TSC_DEADLINE, tsc);
 	return tsc;
 }
@@ -423,6 +441,7 @@ static uint64_t tscdl_arm_until(uint64_t tsc)
 /* #1026: zero is "no deadline", and the LVT is left as it was set up. */
 static void tscdl_disarm(void)
 {
+	timer_programmed();
 	wrmsr(MSR_IA32_TSC_DEADLINE, 0);
 }
 
@@ -482,11 +501,13 @@ static int lapic_arm(uint64_t ns)
 	if (count > 0xFFFFFFFFULL)
 		count = 0xFFFFFFFFULL;
 
+	timer_programmed();
 	return lapic_timer_oneshot_arm((uint32_t)count);
 }
 
 static void lapic_stop_ev(void)
 {
+	timer_programmed();
 	lapic_timer_stop();
 	forget_due_tsc();
 }
@@ -517,12 +538,20 @@ static uint64_t lapic_arm_until(uint64_t tsc)
 		count = 0xFFFFFFFFULL;
 		d = (count / hz) * rate + ((count % hz) * rate) / hz;
 	}
+	timer_programmed();
 	return lapic_timer_oneshot_arm((uint32_t)count) ? now + d : 0;
+}
+
+/* #1026: the countdown at zero, and the LVT as it was set up. */
+static void lapic_disarm(void)
+{
+	timer_programmed();
+	lapic_timer_oneshot_disarm();
 }
 
 static const struct clock_event_ops lapic_ops = {
 	"lapic-oneshot", lapic_probe_ev, lapic_setup_ev, lapic_arm,
-	lapic_stop_ev, 0, lapic_arm_until, lapic_timer_oneshot_disarm
+	lapic_stop_ev, 0, lapic_arm_until, lapic_disarm
 };
 
 /* --------------------------------------------------------- selection ---- */
@@ -908,6 +937,18 @@ uint64_t
 clock_event_tick_ns(void)
 {
 	return tick_ns;
+}
+
+uint64_t
+clock_event_interrupts(unsigned cpu)
+{
+	return cpu < NCPUS ? timer_interrupts[cpu] : 0;
+}
+
+uint64_t
+clock_event_programs(unsigned cpu)
+{
+	return cpu < NCPUS ? timer_programs[cpu] : 0;
 }
 
 uint64_t
@@ -1583,6 +1624,8 @@ clock_event_tick(struct trap_frame *frame)
 		if (now > armed && now - armed > lost_latest[cpu])
 			lost_latest[cpu] = now - armed;
 	}
+	if (cpu < NCPUS)
+		timer_interrupts[cpu]++;		/* #1027 */
 
 	/*
 	 * #1025: armed for this processor's callout queue, before its tick --
