@@ -6,7 +6,7 @@ Run: --entry 78 600 -smp 4
 Expect: time_test: \[[0-9]\] WRONG -- [1-9][0-9]* of 100 ended early
 
 diff --git a/uros/src/mach_kernel/kern/callout.c b/uros/src/mach_kernel/kern/callout.c
-index 7aba9519b..de2401fb2 100644
+index 2c240ab46..451a78c1b 100644
 --- a/uros/src/mach_kernel/kern/callout.c
 +++ b/uros/src/mach_kernel/kern/callout.c
 @@ -345,7 +345,7 @@ callout_process(uint64_t now)
@@ -15,6 +15,6 @@ index 7aba9519b..de2401fb2 100644
  			/* Run the callout if present time within allowed. */
 -			if (c->c_time <= now) {
 +			if (c->c_time <= now + 2000000) {
+ 				due++;
  				/*
  				 * Consumer told us the callout may be run
- 				 * directly from hardware interrupt context.

@@ -6,10 +6,10 @@ Run: --entry 0 300 -smp 4
 Expect: clock_walk: REALTIME_CLOCK read [0-9]+ times .* WRONG -- [1-9][0-9]* step\(s\) back
 
 diff --git a/uros/src/mach_kernel/x86_64/time/timebase.c b/uros/src/mach_kernel/x86_64/time/timebase.c
-index d04d252ad..e068c31fc 100644
+index 2979f995a..5907956d1 100644
 --- a/uros/src/mach_kernel/x86_64/time/timebase.c
 +++ b/uros/src/mach_kernel/x86_64/time/timebase.c
-@@ -636,7 +636,7 @@ timebase_both_ns(uint64_t *mono, uint64_t *real)
+@@ -638,7 +638,7 @@ timebase_both_ns(uint64_t *mono, uint64_t *real)
  		*real = (uint64_t) ((int64_t) m + p.wall.off
  				    + tb_slewed(&p.wall, m));
  		__asm__ __volatile__("" ::: "memory");

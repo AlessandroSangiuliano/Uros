@@ -1,0 +1,49 @@
+Kind: widen
+Issue: #1026
+Holds open: a processor whose counter does not agree with the master's, found while every other one sleeps with its tick stopped -- in tsc_agree's turns the other processor's readings are taken 100 us behind, as in 318-widen-counter-behind, and before the TSC is left this thread sleeps until none of the others has its tick.  On a board with no HPET the timebase goes to the tick from there, and each of them has to take its own back
+Accel: kvm
+Run: --entry 0 300 -smp 4 -machine pc,hpet=off
+Premise: tsc_agree: \[widen\] the other processor's counter read 100 us behind, and [1-9][0-9]* of the others asleep with their tick stopped
+Premise: tsc_agree: every processor is to tick from here, as the timebase counts the ticks: 0 with its tick still stopped
+Note: under KVM alone, where the timebase is on the TSC to be left; under TCG it reads the HPET's counter or the tick from the start
+
+diff --git a/uros/src/mach_kernel/x86_64/time/tsc_agree.c b/uros/src/mach_kernel/x86_64/time/tsc_agree.c
+index fd2ba3150..b76e41b9f 100644
+--- a/uros/src/mach_kernel/x86_64/time/tsc_agree.c
++++ b/uros/src/mach_kernel/x86_64/time/tsc_agree.c
+@@ -66,6 +66,8 @@ ta_read(int side)
+ 
+ 	hw_lock_lock(&ta_lock);
+ 	t = rdtsc_ordered();
++	if (side == 1)
++		t -= tsc_hz() / 10000;	/* 1026-widen: 100 us behind */
+ 	if (t < ta_last) {
+ 		ta_backs++;
+ 		if (ta_last - t > ta_back)
+@@ -205,6 +207,26 @@ tsc_agree_check(void)
+ 	 * the rule's, which timebase_wrong() states apart from the code that
+ 	 * chooses.
+ 	 */
++	{	/* 1026-widen-counter-behind-as-they-sleep */
++		int	n, up = 0, off = 0;
++
++		for (n = 0; n < 100 && (up == 0 || off < up); n++) {
++			assert_wait((event_t) &ta_backs, FALSE);
++			thread_set_timeout_ns(10000000ULL);
++			thread_block();
++			up = off = 0;
++			for (cpu = 0; cpu < NCPUS; cpu++)
++				if (cpu != master_cpu && machine_slot[cpu].is_cpu
++				    && machine_slot[cpu].running) {
++					up++;
++					off += clock_event_tick_off(
++						(unsigned) cpu);
++				}
++		}
++		printf("tsc_agree: [widen] the other processor's counter read "
++		       "100 us behind, and %d of the others asleep with their "
++		       "tick stopped (#1026)\n", off);
++	}
+ 	timebase_withdraw_tsc();
+ 	wrong = timebase_on_tsc() ? (const char *) 0 : timebase_wrong();
+ 	printf("tsc_agree: %d of %d processor(s) read a counter behind the "

@@ -1,0 +1,107 @@
+Kind: widen
+Issue: #1026
+Holds open: the move of every processor's tick from the TSC's deadline to the HPET's broadcast, which arms no deadline of a processor's own, while those with nothing to run have theirs stopped -- the watchdog's move for a TSC that it has named, made once idle_tick_test has ended and the three others' ticks are stopped, with nothing said against the TSC, and the LAPIC's countdown answers that it cannot be used
+Accel: kvm
+Run: --entry 0 300 -smp 4
+Premise: \[widen\] the tick leaves the TSC, the ticks of [1-3] processors stopped
+Premise: UrMach x86-64: the tick after the TSC was named, on the hpet: 4 processors took [0-9]+\.\.[0-9]+ ticks each
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/startup.c b/uros/src/mach_kernel/x86_64/cpu/startup.c
+index 2e205996c..7c6391567 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/startup.c
++++ b/uros/src/mach_kernel/x86_64/cpu/startup.c
+@@ -910,6 +910,11 @@ machine_processors_ready(void)
+ 		 * armed for the queue's own next deadline.
+ 		 */
+ 		idle_tick_test();
++		{
++			extern void widen_tick_leaves(void);
++
++			widen_tick_leaves();
++		}
+ #endif	/* UROS_DEVELOPMENT */
+ 
+ 		/*
+diff --git a/uros/src/mach_kernel/x86_64/time/clock_event.c b/uros/src/mach_kernel/x86_64/time/clock_event.c
+index 8d068a2ec..c474c31dd 100644
+--- a/uros/src/mach_kernel/x86_64/time/clock_event.c
++++ b/uros/src/mach_kernel/x86_64/time/clock_event.c
+@@ -435,7 +435,7 @@ static const struct clock_event_ops tscdl_ops = {
+ 
+ static int lapic_probe_ev(void)
+ {
+-	return lapic_present() && lapic_timer_hz() != 0;
++	return 0;	/* 1026-widen-tick-leaves-for-the-hpet */
+ }
+ 
+ static void lapic_setup_ev(uint8_t vector)
+diff --git a/uros/src/mach_kernel/x86_64/time/tsc_watch.c b/uros/src/mach_kernel/x86_64/time/tsc_watch.c
+index eee2bed8b..7b647fead 100644
+--- a/uros/src/mach_kernel/x86_64/time/tsc_watch.c
++++ b/uros/src/mach_kernel/x86_64/time/tsc_watch.c
+@@ -137,6 +137,12 @@ static uint64_t subject_tsc(void)
+ 	return rdtsc_ordered();
+ }
+ 
++/*
++ * 1026-widen-tick-leaves-for-the-hpet: 1 when the move is asked for, 2 when it
++ * is made.
++ */
++static volatile int widen_leave;
++
+ static void watch_sleep(void)
+ {
+ 	assert_wait((event_t) &watch_wakeup, FALSE);
+@@ -215,6 +221,40 @@ static void tick_after_move(const char *named)
+ 		       clock_event_hz());
+ }
+ 
++/* 1026-widen-tick-leaves-for-the-hpet: asked of the watchdog, and waited for. */
++void widen_tick_leaves(void);
++
++void widen_tick_leaves(void)
++{
++	int	i;
++
++	widen_leave = 1;
++	for (i = 0; i < 10 && widen_leave != 2; i++)
++		watch_sleep();
++}
++
++/*
++ * And made as it makes it for a TSC that it has named, once the three others
++ * have nothing to run and no tick, for a second at most.
++ */
++static void widen_tick_moves(void)
++{
++	uint64_t	t0 = rdtsc();
++	unsigned	c, off;
++
++	do {
++		for (c = 0, off = 0; c < NCPUS; c++)
++			off += clock_event_tick_off(c) != 0;
++	} while (off < 3 && rdtsc() - t0 < tsc_hz());
++	printf("[widen] the tick leaves the TSC, the ticks of %u processors "
++	       "stopped\n", off);
++	if (clock_event_leave_tsc() == CLOCK_EVENT_LEFT) {
++		tsc_distrust();
++		tick_after_move("TSC");
++	}
++	widen_leave = 2;
++}
++
+ static uint64_t ppm_apart(uint64_t a, uint64_t b)
+ {
+ 	uint64_t spread = a > b ? a - b : b - a;
+@@ -437,6 +477,11 @@ void tsc_watch(void)
+ 		 */
+ 		clock_event_drain_reports();
+ 
++		if (widen_leave == 1) {
++			widen_tick_moves();
++			return;
++		}
++
+ 		live = 0;
+ 		for (i = 0; i < n; i++) {
+ 			if (!w[i].live)

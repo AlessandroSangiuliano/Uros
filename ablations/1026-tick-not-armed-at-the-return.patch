@@ -1,0 +1,24 @@
+Kind: ablation
+Issue: #1026
+Takes out: the timer's arm as a processor's tick comes back -- counted as back and armed for nothing, so that a thread which begins to run there is found by no tick until a callout of that processor's own arms one
+Accel: tcg,kvm
+Run: --entry 0 300 -smp 4
+Expect: idle_tick_test: \[back\] cpu [0-9]+ skipped [0-9]+ ticks while this thread slept [0-9]+ ms, and gave it 0 in the [0-9]+ us it then ran -- WRONG, a turn on it has no end \(#1026\)
+Expect: idle_tick_test: \[back\] cpu [0-9]+ took no tick and skipped none while this thread slept [0-9]+ ms -- WRONG, its clock has stopped \(#1026\)
+Expect: clock_event: cpu [0-9]+ took 0 ticks in window 1, and skipped [0-9]+ with nothing to run, .* -- WRONG: fewer than half the ticks the window holds, the clock stopped \(#593\)
+
+diff --git a/uros/src/mach_kernel/x86_64/time/clock_event.c b/uros/src/mach_kernel/x86_64/time/clock_event.c
+index 8d068a2ec..ccbe99795 100644
+--- a/uros/src/mach_kernel/x86_64/time/clock_event.c
++++ b/uros/src/mach_kernel/x86_64/time/clock_event.c
+@@ -1994,9 +1994,7 @@ tick_restart(unsigned cpu)
+ 	}
+ 	tick_idle_set(cpu, 0, due, n);
+ 	tick_idle[cpu].longer = n != 0;
+-	if ((armed_tsc[cpu] == 0 || due < armed_tsc[cpu]) &&
+-	    !timer_arm_until(cpu, due, 0))
+-		(void) clock_event_arm_tick();
++	/* 1026-tick-not-armed-at-the-return */
+ }
+ 
+ void

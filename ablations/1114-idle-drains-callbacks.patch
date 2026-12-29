@@ -6,7 +6,7 @@ Run: --entry 14 600 -smp 4
 Expect: assert_wait: processor [0-9]+'s idle thread declares a wait on 0x[0-9a-f]+, and an idle thread must never wait
 
 diff --git a/uros/src/mach_kernel/kern/rcu.c b/uros/src/mach_kernel/kern/rcu.c
-index 22a7ed472..5c4ba4a2b 100644
+index 3c258df00..d14f47d8e 100644
 --- a/uros/src/mach_kernel/kern/rcu.c
 +++ b/uros/src/mach_kernel/kern/rcu.c
 @@ -87,8 +87,7 @@ static int			 rcu_active;
@@ -19,7 +19,7 @@ index 22a7ed472..5c4ba4a2b 100644
   */
  static unsigned int		 rcu_drained_gp;
  
-@@ -399,10 +398,11 @@ rcu_drain_due(void)
+@@ -429,10 +428,11 @@ rcu_drain_due(void)
  }
  
  /*
@@ -34,7 +34,7 @@ index 22a7ed472..5c4ba4a2b 100644
  unsigned int	urmach_rcu_retired_thread;
  
  static void
-@@ -448,6 +448,12 @@ rcu_drain_into(unsigned int *by)
+@@ -478,6 +478,12 @@ rcu_drain_into(unsigned int *by)
  	}
  }
  
@@ -47,7 +47,7 @@ index 22a7ed472..5c4ba4a2b 100644
  /*
   * 🔴 THE DRAIN'S OWN THREAD (#608).  urmach_rcu_drain() had one caller, the
   * idle loop, while rcu.h said a writer about to block in a grace period
-@@ -463,15 +469,8 @@ rcu_drain_into(unsigned int *by)
+@@ -493,15 +499,8 @@ rcu_drain_into(unsigned int *by)
   * completes one with callbacks queued, and the thread runs what is ready:
   * thread context, which a callback needs, on a busy machine too, within a
   * tick or so of the grace period.  It runs at the timeout thread's priority,
@@ -66,11 +66,11 @@ index 22a7ed472..5c4ba4a2b 100644
   * ⚠️ The wait is asserted BEFORE the last look.  A wakeup that arrives
   * after assert_wait() makes thread_block() return; one that arrived before
 diff --git a/uros/src/mach_kernel/kern/rcu.h b/uros/src/mach_kernel/kern/rcu.h
-index d884b445a..398d67b68 100644
+index 8a0a9a75f..143d2c7df 100644
 --- a/uros/src/mach_kernel/kern/rcu.h
 +++ b/uros/src/mach_kernel/kern/rcu.h
-@@ -256,19 +256,26 @@ extern void	urmach_call_rcu(struct urmach_rcu_head *h,
- extern void	urmach_rcu_advance(void);
+@@ -259,19 +259,26 @@ extern void	urmach_rcu_advance(void);
+ extern boolean_t	urmach_rcu_needs_tick(void);
  
  /*
 - *	The drain's own thread, started with the kernel's threads (#608), and
@@ -105,10 +105,10 @@ index d884b445a..398d67b68 100644
  
  /* One-time init (counters live in BSS-zeroed cpu_data[], so this is a stub). */
 diff --git a/uros/src/mach_kernel/kern/sched_prim.c b/uros/src/mach_kernel/kern/sched_prim.c
-index 2664fe3a4..47c093110 100644
+index aaa934d7a..58a4a591b 100644
 --- a/uros/src/mach_kernel/kern/sched_prim.c
 +++ b/uros/src/mach_kernel/kern/sched_prim.c
-@@ -3772,15 +3772,12 @@ idle_thread_continue(void)
+@@ -4101,15 +4101,12 @@ idle_thread_continue(void)
  		urmach_rcu_quiescent_state();
  
  		/*
@@ -130,10 +130,10 @@ index 2664fe3a4..47c093110 100644
  		/*
  		 * And whatever the console has queued and nobody has handed to
 diff --git a/uros/src/mach_kernel/x86_64/pmap/rcu_bench.c b/uros/src/mach_kernel/x86_64/pmap/rcu_bench.c
-index 2d6fd6340..5cafada26 100644
+index 7daedda0f..e89fd053b 100644
 --- a/uros/src/mach_kernel/x86_64/pmap/rcu_bench.c
 +++ b/uros/src/mach_kernel/x86_64/pmap/rcu_bench.c
-@@ -154,7 +154,7 @@ rcu_busy_bench(void)
+@@ -136,7 +136,7 @@ rcu_busy_bench(void)
  {
  	uint64_t	hz = tsc_hz(), t0, ms;
  	uint32_t	want = 0, made = 0, most = 0, waiting = 0, tick, k;
@@ -142,7 +142,7 @@ index 2d6fd6340..5cafada26 100644
  	boolean_t	limit_hit = FALSE, create_failed = FALSE;
  	int		i;
  
-@@ -198,6 +198,7 @@ rcu_busy_bench(void)
+@@ -180,6 +180,7 @@ rcu_busy_bench(void)
  	}
  
  	q0 = urmach_rcu_queued;
@@ -150,7 +150,7 @@ index 2d6fd6340..5cafada26 100644
  	rt0 = urmach_rcu_retired_thread;
  
  	t0 = rdtsc();
-@@ -227,6 +228,7 @@ rcu_busy_bench(void)
+@@ -209,6 +210,7 @@ rcu_busy_bench(void)
  
  	q1 = urmach_rcu_queued;
  	r1 = urmach_rcu_retired;
@@ -158,7 +158,7 @@ index 2d6fd6340..5cafada26 100644
  	rt1 = urmach_rcu_retired_thread;
  	waiting = q1 - r1;
  
-@@ -238,14 +240,18 @@ rcu_busy_bench(void)
+@@ -220,14 +222,18 @@ rcu_busy_bench(void)
  	printf("rcu_bench: %u spaces created and destroyed in %u ms with "
  	       "every one of %u processors busy\n", (unsigned) made,
  	       (unsigned) ms, (unsigned) want);

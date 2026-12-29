@@ -6,15 +6,15 @@ Run: --entry 14 300 -smp 4
 Expect: callout_test: \[7\] cpu [0-9]+'s timer lost the interrupt it was armed for, .* not found [0-9]+ ms on -- WRONG
 
 diff --git a/uros/src/mach_kernel/x86_64/time/clock_event.c b/uros/src/mach_kernel/x86_64/time/clock_event.c
-index a8c1f35d8..5572a440c 100644
+index 0e09a9bf9..6e17bea28 100644
 --- a/uros/src/mach_kernel/x86_64/time/clock_event.c
 +++ b/uros/src/mach_kernel/x86_64/time/clock_event.c
-@@ -1820,7 +1820,7 @@ clock_event_backstop_check(void)
+@@ -2266,7 +2266,7 @@ clock_event_backstop_check(struct trap_frame *frame)
  	if (cpu >= NCPUS)
  		return;
  	(void) clock_event_lost(cpu, CLOCK_EVENT_LOST_BY_BACKSTOP);
 -	clock_event_lost_knock(cpu);
 +	/* 1061-no-knock: no message to another processor that lost one */
+ 	if (tick_idle[cpu].off)
+ 		clock_event_master_looks(frame);	/* #1026 */
  }
- 
- /*

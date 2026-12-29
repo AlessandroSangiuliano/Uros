@@ -3,17 +3,18 @@ Issue: #748
 Takes out: the tick's trap_in_replay() question -- a tick held at SPLHI is acknowledged when held and again when replayed, and replay_ack_check() says the replay added an acknowledgement
 Run: --entry 0 600 -smp 4
 Expect: WRONG, a replayed handler acknowledged again
+
 diff --git a/uros/src/mach_kernel/x86_64/time/clock_event.c b/uros/src/mach_kernel/x86_64/time/clock_event.c
-index a8c1f35d8..b44f0f07d 100644
+index 0e09a9bf9..2dfd7060c 100644
 --- a/uros/src/mach_kernel/x86_64/time/clock_event.c
 +++ b/uros/src/mach_kernel/x86_64/time/clock_event.c
-@@ -1590,8 +1590,7 @@ clock_event_tick(struct trap_frame *frame)
+@@ -1759,8 +1759,7 @@ clock_event_tick(struct trap_frame *frame)
  	 * second acknowledgement there dismissed whatever the processor had in
  	 * service by then, which <trap/trap.h> says of trap_in_replay().
  	 */
 -	if (!trap_in_replay())
 -		lapic_eoi();
 +	lapic_eoi();
- 	(void) clock_event_arm_tick();
- 	clock_event_callout_arm(cpu);	/* #1025: the queue's, if sooner */
- 	if (cpu == (unsigned) master_cpu)
+ 	if (cpu < NCPUS && tick_finds_idle() && !tick_wanted(cpu)) {
+ 		(void) next_due_tsc(rdtsc(), tick_counts());
+ 		tick_stop(cpu);			/* #1026 */

@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #1026
+Takes out: the busy processor's wake of an idle one for what a handler noted (machine_idle_poke()) -- the note stays unread while those with nothing to run sleep, and what it says of a clock that lost an interrupt comes out when one of them wakes for itself
+Accel: tcg,kvm
+Run: --entry 0 300 -smp 4
+Expect: idle_tick_test: \[note\] what cpu [0-9]+ left for an idle processor to say, the others asleep: (not )?read [0-9]+ us on, asked [0-9]+ time\(s\) -- WRONG, no tick wakes one for it \(#1026\)
+
+diff --git a/uros/src/mach_kernel/x86_64/time/clock_event.c b/uros/src/mach_kernel/x86_64/time/clock_event.c
+index 0e09a9bf9..8cd2e514c 100644
+--- a/uros/src/mach_kernel/x86_64/time/clock_event.c
++++ b/uros/src/mach_kernel/x86_64/time/clock_event.c
+@@ -1770,7 +1770,7 @@ clock_event_tick(struct trap_frame *frame)
+ 	}
+ 	if (cpu == (unsigned) master_cpu)
+ 		backstop_tick();	/* #1061: is the backstop beating */
+-	machine_idle_poke();		/* #1026: what was noted for one idle */
++	/* 1026-note-wakes-nobody */
+ 
+ 	/*
+ 	 * And the other half of the pair above (#461).

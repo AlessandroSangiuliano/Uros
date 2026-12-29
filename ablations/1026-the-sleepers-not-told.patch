@@ -1,0 +1,21 @@
+Kind: ablation
+Issue: #1026
+Over: 1026-widen-counter-behind-as-they-sleep.patch
+Takes out: the cross-call as the TSC is left (timebase_withdraw_tsc()) -- the timebase goes on from the tick, every processor is to take its own again, and those that sleep with it stopped have not been told: they stay so until something else wakes them, and a wait of theirs ends then
+Accel: kvm
+Run: --entry 0 300 -smp 4 -machine pc,hpet=off
+Expect: tsc_agree: every processor is to tick from here, as the timebase counts the ticks: [1-9][0-9]* with its tick still stopped -- WRONG \(#1026\)
+
+diff --git a/uros/src/mach_kernel/x86_64/time/timebase.c b/uros/src/mach_kernel/x86_64/time/timebase.c
+index a8eba759a..585711333 100644
+--- a/uros/src/mach_kernel/x86_64/time/timebase.c
++++ b/uros/src/mach_kernel/x86_64/time/timebase.c
+@@ -686,7 +686,7 @@ timebase_withdraw_tsc(void)
+ 		return;
+ 	tb_choose(&source, &width);
+ 	tb_switch(source, width);
+-	clock_event_rate_moved();
++	/* 1026-the-sleepers-not-told */
+ }
+ 
+ /*

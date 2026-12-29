@@ -1,0 +1,46 @@
+Kind: widen
+Issue: #1026
+Holds open: a processor that passes through its idle loop between the note that idle_tick_test [note] leaves and the tick that is to wake one for it -- a callout is put on the queue of another one as the note is left, and the message that brings it ends that one's wait, as omen's firmware ends each wait in MWAIT with an SMI, sixty times a second (#1188).  It reads the note as it passes, each of the five times, and whether a tick would have woken one is not known: the arm says that it was not asked
+Run: --entry 0 300 -smp 4
+Premise: idle_tick_test: \[widen\] a callout on cpu [0-9]+'s queue as the note is left: it passes, 5 time\(s\)
+Premise: idle_tick_test: \[note\] NOT ASKED — what cpu [0-9]+ left was read 5 time\(s\) of 5 by a processor that woke for itself, before a tick woke one for it
+
+diff --git a/uros/src/mach_kernel/x86_64/time/idle_tick_test.c b/uros/src/mach_kernel/x86_64/time/idle_tick_test.c
+index 5b035c531..19605164e 100644
+--- a/uros/src/mach_kernel/x86_64/time/idle_tick_test.c
++++ b/uros/src/mach_kernel/x86_64/time/idle_tick_test.c
+@@ -340,8 +340,8 @@ it_note(uint64_t rate, int *ok)
+ {
+ 	uint64_t	t0, us = 0;
+ 	uint32_t	pokes;
+-	unsigned	try, asked = 0;
+-	int		read = 1;
++	unsigned	try, asked = 0, wn = 0;
++	int		read = 1, wc = -1;
+ 
+ 	for (try = 0; try < IT_NOTE_TRIES && read && !*ok; try++) {
+ 		it_nap();
+@@ -351,6 +351,12 @@ it_note(uint64_t rate, int *ok)
+ 		asked++;
+ 		pokes = machine_idle_pokes();
+ 		machine_idle_note();
++		for (wc = 0; !it_up(wc) || wc == cpu_number(); wc++)
++			;
++		callout_init(&it_far);
++		callout_reset_on(&it_far, 1000ULL, 0, it_far_fire, (void *) 0,
++				 wc, C_DIRECT_EXEC);
++		wn++;
+ 		t0 = rdtsc();
+ 		while (machine_idle_noted() &&
+ 		       rdtsc() - t0 < IT_NOTE_MS * (rate / 1000))
+@@ -358,7 +364,10 @@ it_note(uint64_t rate, int *ok)
+ 		us = (rdtsc() - t0) / (rate / 1000000);
+ 		read = !machine_idle_noted();
+ 		*ok = read && machine_idle_pokes() != pokes;
++		(void) callout_drain(&it_far);
+ 	}
++	printf("idle_tick_test: [widen] a callout on cpu %d's queue as the note "
++	       "is left: it passes, %u time(s) (#1026)\n", wc, wn);
+ 	if (asked == 0) {
+ 		printf("idle_tick_test: [note] NOT ASKED — no other processor, "
+ 		       "or not all of them waiting at once (#1026)\n");
