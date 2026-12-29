@@ -1,0 +1,22 @@
+Kind: ablation
+Issue: #1171
+Takes out: the freeing, as a process ends, of the children that had ended before it and that it had not waited for -- each keeps its entry with proc_server for its parent: musl_test's [84] must find one there, and cap_test's [68] the table full after some 500 processes
+Run: --entry 14 600 -smp 4
+Expect: musl_test: \[84\] WRONG -- .*one that ended before its parent is there STILL
+Expect: cap_test: \[68\] WRONG .* [0-9]+ processes of 1000 left a child each, and then one was refused
+
+diff --git a/uros/src/servers/proc_server/proc_main.c b/uros/src/servers/proc_server/proc_main.c
+--- a/uros/src/servers/proc_server/proc_main.c
++++ b/uros/src/servers/proc_server/proc_main.c
+@@ -2653,10 +2653,7 @@ adopt_children_locked(proc_pid_t gone)
+ 
+         if (!e->in_use || e->ppid != gone)
+             continue;
+-        if (e->state == PROC_STATE_ZOMBIE)
+-            memset(e, 0, sizeof(*e));   /* its rights went as it ended */
+-        else
+-            e->ppid = PROC_PID_INIT;
++        e->ppid = PROC_PID_INIT;                /* 1171-ended-child-kept */
+     }
+ }
+ 

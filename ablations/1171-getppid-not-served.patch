@@ -1,0 +1,18 @@
+Kind: ablation
+Issue: #1171
+Takes out: getppid()'s answer -- ENOSYS, as when SYS_getppid had no handler, which musl hands to its caller as the pid -38: musl_test's [84] must say so
+Run: --entry 14 600 -smp 4
+Expect: musl_test: \[84\] WRONG -- .*musl_test's own parent is -38; a child did NOT read its parent's pid
+
+diff --git a/uros/src/lib/libposix-uros/handlers.c b/uros/src/lib/libposix-uros/handlers.c
+--- a/uros/src/lib/libposix-uros/handlers.c
++++ b/uros/src/lib/libposix-uros/handlers.c
+@@ -756,7 +756,7 @@ static long h_getppid(long a1, long a2, long a3,
+         proc_getppid(__uros_proc_port, __uros_my_pid, &ppid, &rc) != 0 ||
+         rc != UROS_PROC_OK)
+         return 0;
+-    return (long)ppid;
++    return -ENOSYS;                      /* 1171-getppid-not-served */
+ }
+ 
+ STUB(h_getuid,          0)

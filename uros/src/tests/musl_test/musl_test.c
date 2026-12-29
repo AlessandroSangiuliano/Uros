@@ -2718,6 +2718,54 @@ as_fg_probe(void)
 	return 1;
 }
 
+/*
+ * #1171: typed at ush (scripts/ush-x86_64.py), LEAVERS processes, one after
+ * another, that each leave a child behind.  proc_server has an entry for each
+ * process whose end nobody has taken, and refuses fork() to everybody once its
+ * table is full.  An orphan's stayed for good: some 240 of these filled it, and
+ * the shell had no next command.  EAGAIN is asked again, for those that are
+ * ending as it comes.
+ */
+#define LEAVERS		1000
+
+static pid_t
+fork_again(void)
+{
+	struct mt_window	w;
+	pid_t			p;
+
+	mt_window_start(&w, 10);
+	while ((p = fork()) < 0 && errno == EAGAIN &&
+	       !mt_window_spent(&w, WAIT_MS))
+		mt_window_pause(&w);
+	return p;
+}
+
+static int
+as_leaver(void)
+{
+	int	left, st = 0;
+	pid_t	p = 0;
+
+	for (left = 0; left < LEAVERS; left++) {
+		p = fork_again();
+		if (p == 0)
+			_exit(fork_again() < 0);
+		if (p < 0 || waitpid(p, &st, 0) != p || st != 0)
+			break;
+	}
+	if (left == LEAVERS) {
+		printf("musl_test (leave-children): %d processes left a child "
+		       "each, and fork() answers\n", left);
+		return 0;
+	}
+	printf("musl_test (leave-children): WRONG -- %d processes of %d left a "
+	       "child each, and then %s\n", left, LEAVERS,
+	       p < 0 || (WIFEXITED(st) && WEXITSTATUS(st) == 1) ?
+	       "fork() was refused" : "a wait failed");
+	return 1;
+}
+
 static void
 arm_pipe_exec(void)
 {
@@ -6921,14 +6969,11 @@ process_signal_run(void)
 	sigset_t		s1, p;
 	pthread_t		th;
 	void			*back = NULL;
-	pid_t			sender, self = getpid();
+	pid_t			sender;
 	int			wrong = 0, go[2], sent[2];
 	char			b;
 
-	/*
-	 * The other process, which sends SIGUSR1 once it reads a byte -- to the
-	 * pid it was given: getppid() is not served, and answers -1 (#1171).
-	 */
+	/* The other process, which sends SIGUSR1 once it reads a byte. */
 	if (pipe(go) != 0 || pipe(sent) != 0)
 		return PT_SETUP;
 	sender = fork();
@@ -6936,7 +6981,7 @@ process_signal_run(void)
 		return fork_refused_status();
 	if (sender == 0) {
 		(void)close(go[1]);
-		if (read(go[0], &b, 1) == 1 && kill(self, SIGUSR1) == 0)
+		if (read(go[0], &b, 1) == 1 && kill(getppid(), SIGUSR1) == 0)
 			(void)write(sent[1], &b, 1);
 		_exit(0);
 	}
@@ -7659,6 +7704,144 @@ arm_unblock_beside(void)
 		r > 0 && (r & US_SETUP) ? ": a call FAILED" : "");
 }
 
+/*
+ * ── [84] A child's parent, and an orphan's (#1171) ─────────────────────────
+ *
+ * getppid() answers the pid of the process that made the caller, and 1 once
+ * that one has ended.  The end of an orphan is taken for its parent, and so is
+ * the end of a child that its parent did not wait for: neither pid is
+ * anybody's then, and kill() says so.
+ *
+ * A parent leaves two children, one that it knows has ended and one that has
+ * read its parent's pid, and which reads it again once the runner has had the
+ * parent's end.
+ */
+#define OR_PARENT	1	/* a child did not read its parent's pid */
+#define OR_ADOPTED	2	/* nor an orphan 1 */
+#define OR_ENDED	4	/* a child that ended before its parent is there */
+#define OR_LEFT		8	/* an orphan that has ended is there */
+#define OR_SETUP	16	/* a call refused */
+
+struct orphans_told {
+	pid_t	ended;		/* the child that has ended */
+	pid_t	orphan;		/* the other one, */
+	pid_t	parent;		/* what it reads as its parent's pid, */
+	pid_t	after;		/* and once that one has ended */
+};
+
+/* The orphan: its parent goes once this has said so on `ready'. */
+static int
+the_orphan(struct orphans_told *t, int ready, int go, int told)
+{
+	char	b = 'r';
+
+	t->orphan = getpid();
+	t->parent = getppid();
+	if (write(ready, &b, 1) != 1 || read(go, &b, 1) != 1)
+		return OR_SETUP;
+	t->after = getppid();
+	return write(told, t, sizeof *t) == (ssize_t)sizeof *t ? 0 : OR_SETUP;
+}
+
+/* Their parent, which `maker' made. */
+static int
+leaves_two(pid_t maker, int go[2], int told)
+{
+	struct orphans_told	t;
+	siginfo_t		si;
+	int			ready[2];
+	pid_t			c;
+	char			b;
+
+	memset(&t, 0, sizeof t);
+	if (pipe(ready) != 0)
+		return OR_SETUP;
+	t.ended = fork();
+	if (t.ended < 0)
+		return fork_refused_status();
+	if (t.ended == 0)
+		_exit(0);
+	if (waitid(P_PID, (id_t)t.ended, &si, WEXITED | WNOWAIT) != 0)
+		return OR_SETUP;
+	c = fork();
+	if (c < 0)
+		return fork_refused_status();
+	if (c == 0) {
+		(void)close(go[1]);
+		_exit(the_orphan(&t, ready[1], go[0], told));
+	}
+	if (read(ready[0], &b, 1) != 1)
+		return OR_SETUP;
+	return getppid() == maker ? 0 : OR_PARENT;
+}
+
+static int
+orphans_run(void)
+{
+	struct orphans_told	t;
+	struct mt_window	w;
+	int			go[2], told[2], st = 0, wrong;
+	pid_t			p, self = getpid();
+	char			b;
+
+	if (pipe(go) != 0 || pipe(told) != 0)
+		return OR_SETUP;
+	p = fork();
+	if (p < 0)
+		return fork_refused_status();
+	if (p == 0)
+		_exit(leaves_two(self, go, told[1]));
+	(void)close(told[1]);
+	if (waitpid(p, &st, 0) != p || !WIFEXITED(st))
+		return OR_SETUP;
+	wrong = WEXITSTATUS(st);
+	if (wrong & ~OR_PARENT)
+		return wrong;
+	if (write(go[1], "g", 1) != 1 ||
+	    read(told[0], &t, sizeof t) != (ssize_t)sizeof t)
+		return wrong | OR_SETUP;
+	if (t.parent != p)
+		wrong |= OR_PARENT;
+	if (t.after != 1)
+		wrong |= OR_ADOPTED;
+	if (kill(t.ended, 0) == 0 || errno != ESRCH)
+		wrong |= OR_ENDED;
+	/* The orphan has the last end of this pipe, until it is gone. */
+	if (read(told[0], &b, 1) != 0)
+		return wrong | OR_SETUP;
+	mt_window_start(&w, 10);
+	while (kill(t.orphan, 0) == 0 && !mt_window_spent(&w, WAIT_MS))
+		mt_window_pause(&w);
+	if (kill(t.orphan, 0) == 0 || errno != ESRCH)
+		wrong |= OR_LEFT;
+	return wrong;
+}
+
+static void
+arm_orphans(void)
+{
+	int	r = run_bounded(orphans_run, 60);
+	pid_t	mine = getppid();
+
+	if (bounded_fork_refused(84, r))
+		return;
+	verdict(84, r == 0 && mine > 0, "a process that left two children "
+		"answered %d, and musl_test's own parent is %d%s%s%s%s%s%s%s",
+		r, (int)mine,
+		/* not judged here (#839) */
+		r == 0 ? ": a child read its parent's pid, and 1 once that had "
+		"ended, and neither is there any more" : "",
+		r < 0 ? ": it did not end in 60 s" : "",
+		r > 0 && (r & OR_PARENT) ? "; a child did NOT read its "
+		"parent's pid" : "",
+		r > 0 && (r & OR_ADOPTED) ? "; an orphan did NOT read 1" : "",
+		r > 0 && (r & OR_ENDED) ? "; one that ended before its parent "
+		"is there STILL" : "",
+		r > 0 && (r & OR_LEFT) ? "; an orphan that ended is there "
+		"STILL" : "",
+		r > 0 && (r & OR_SETUP) ? "; a call FAILED" : "");
+}
+
 int
 main(int argc, char **argv)
 {
@@ -7677,6 +7860,9 @@ main(int argc, char **argv)
 	/* #1165: a foreground job's first command, typed at ush. */
 	if (argc > 1 && strcmp(argv[1], "fg-probe") == 0)
 		return as_fg_probe();
+	/* #1171: a command that leaves a thousand children, typed at ush. */
+	if (argc > 1 && strcmp(argv[1], "leave-children") == 0)
+		return as_leaver();
 	if (argc > 1 && strcmp(argv[1], "child") == 0)
 		return as_exec_child();
 	if (argc > 1 && strcmp(argv[1], "env") == 0)
@@ -7817,6 +8003,8 @@ main(int argc, char **argv)
 	arm_spawn_early();
 	/* #1192: pthread_create(), in a thread that others abort. */
 	arm_aborted_maker();
+	/* #1171: a parent's pid, and the children that one leaves. */
+	arm_orphans();
 
 	printf("musl_test: %d of %d arms passed%s\n", arms_passed, arms_run,
 	       arms_passed == arms_run ? "" : " -- WRONG");

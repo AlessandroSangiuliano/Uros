@@ -13,7 +13,7 @@
  *
  *     1. Look up the "proc_server" port via netname (with retry —
  *        stage-1 servers race against proc_server starting up).
- *     2. proc_register(PROC_PID_NONE, mach_task_self(), name) to
+ *     2. proc_register(PROC_PID_INIT, mach_task_self(), name) to
  *        obtain our pid.
  *     3. Take the mask and the ignored signals that the maker of this
  *        image left it (posix_exec_fds.c), if it was exec'd or spawned.
@@ -583,9 +583,10 @@ __uros_signals_init(void)
         /* #927: by this task's reduced port, never its task port. */
         if (__uros_process_port(mach_task_self(), &me) == KERN_SUCCESS) {
             /* Nothing waits for one that is nobody's child: it starts with
-             * every signal at its default.  One that was exec'd or spawned
-             * has a pid, and what its maker said stands. */
-            (void)proc_register(__uros_proc_port, PROC_PID_NONE,
+             * every signal at its default, and nobody waits for its end
+             * (#1171).  One that was exec'd or spawned has a pid, and what
+             * its maker said stands. */
+            (void)proc_register(__uros_proc_port, PROC_PID_INIT,
                                 me, cmd_name, 0, 0, &__uros_my_pid, &rc);
             (void)mach_port_deallocate(mach_task_self(), me);
         }

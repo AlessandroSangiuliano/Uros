@@ -217,9 +217,9 @@ setup_self(void)
 
     BEGIN_TEST("setup: self-register + signal_port");
 
-    /* Register ourselves with proc_server.  parent_pid=0 so we don't
-     * receive SIGCHLD for our own death. */
-    kr = register_task(PROC_PID_NONE, mach_task_self(),
+    /* Register ourselves with proc_server, as a program that no process
+     * waits for (#1171). */
+    kr = register_task(PROC_PID_INIT, mach_task_self(),
                        (char *)"sig_test", &my_pid, &rc);
     EXPECT_KR(kr, KERN_SUCCESS, "proc_register");
     EXPECT_RC(rc, PROC_OK, "proc_register rc");

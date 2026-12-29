@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #1171
+Takes out: proc_server's adoption of the children of a process that ends -- each keeps the pid of its parent, and once it has ended an entry for good, as nobody else waits for it: musl_test's [84] and cap_test's [68] must each say so
+Run: --entry 14 600 -smp 4
+Expect: musl_test: \[84\] WRONG -- .*an orphan did NOT read 1
+Expect: cap_test: \[68\] WRONG .* a child \(0, 0\) had [0-9]+ as its parent, .*its own end is there for good
+
+diff --git a/uros/src/servers/proc_server/proc_main.c b/uros/src/servers/proc_server/proc_main.c
+--- a/uros/src/servers/proc_server/proc_main.c
++++ b/uros/src/servers/proc_server/proc_main.c
+@@ -2721,7 +2721,8 @@ process_ended(proc_pid_t ended)
+         /* #1058: nor an end, which was said here with pid_lock held, every
+          * request for the table waiting on the console.  proc_list() and
+          * /proc/N/stat say a zombie, and waitpid() its code. */
+-        adopt_children_locked(pid);
++        if (0)                  /* 1171-orphans-keep-their-parent */
++            adopt_children_locked(pid);
+         /*
+          * #378: a waiter already blocked on this pid reaps it the moment
+          * we fire_exit_notify below, so release its pid-table slot now —
