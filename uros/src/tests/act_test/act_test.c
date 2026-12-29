@@ -3007,6 +3007,7 @@ arm_thirteen_message_to_a_receiver_being_read(void)
 #define	ARM14_RUN_MS		5
 #define	ARM14_ASK_MS		100	/* the most a round waits for its threads */
 #define	ARM14_BEHIND		2	/* levels: see arm_fourteen_behind_us() */
+#define	ARM14_WORST		29	/* and usage makes no thread's worse */
 #define	ARM14_TASK_INFO_ID	2098	/* task_info()'s msgh_id in mach.defs,
 					   as the generated mach_user.c sends it */
 #define	ARM14_DEPRESS_MS	1000	/* longer than a round: see below */
@@ -3058,6 +3059,8 @@ arm_fourteen_behind_us(mach_port_t child)
 	if (kr != KERN_SUCCESS)
 		return kr;
 	base.base_priority = now.cur_priority + ARM14_BEHIND;
+	if (base.base_priority > ARM14_WORST)
+		base.base_priority = ARM14_WORST;
 	return task_policy(child, POLICY_TIMESHARE, (integer_t *) &base,
 			   POLICY_TIMESHARE_BASE_COUNT, FALSE, FALSE);
 }
@@ -4916,8 +4919,6 @@ arm_fifty_eight_task_name(void)
 				   as the generated mach_user.c sends it */
 #define	RING_FRAME	4096	/* more than ring_asker() and what it calls take
 				   of a stack */
-#define	RING_PRIORITY	28	/* the base: a user program's is 12, and usage
-				   makes no thread's worse than 29 */
 
 struct ring_thread {
 	volatile mach_port_t	port;	/* the child's name for it */
@@ -5012,14 +5013,15 @@ ring_asker(mach_port_t place)
 }
 
 /*
- * A child with `of' threads in a ring, at a worse priority than this program's:
- * at one processor it would have the processor back only at the end of their
- * quanta, and [62] took 7 to 11 s there (victus, 25/12).
+ * A child with `of' threads in a ring, which stand behind this thread as
+ * [14]'s do: at one processor it would have the processor back only at the end
+ * of their quanta, and [62] took 7 to 11 s there (victus, 25/12).  They stood
+ * behind everybody, at 28, and beside others that never sleep they could do
+ * nothing for as long as the arms wait (#1223).
  */
 static kern_return_t
 ring_start(int of, mach_port_t *childp)
 {
-	policy_timeshare_base_data_t	base = { RING_PRIORITY };
 	mach_port_t	me = mach_task_self();
 	vm_address_t	page = (vm_address_t) ring;
 	kern_return_t	kr;
@@ -5039,8 +5041,7 @@ ring_start(int of, mach_port_t *childp)
 	ring->of = of;
 	kr = task_create(me, NULL, 0, TRUE, childp);
 	if (kr == KERN_SUCCESS)
-		kr = task_policy(*childp, POLICY_TIMESHARE, (integer_t *) &base,
-				 POLICY_TIMESHARE_BASE_COUNT, FALSE, FALSE);
+		kr = arm_fourteen_behind_us(*childp);
 	for (i = 0; kr == KERN_SUCCESS && i < of; i++)
 		kr = arm_fifty_seven_start(*childp, ring_asker,
 					   (mach_port_t) i);
