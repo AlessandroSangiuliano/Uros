@@ -1,0 +1,19 @@
+Kind: ablation
+Issue: #1211
+Takes out: semaphore_dereference() seeing that there is none -- MIG's stub lets go of what a port of another kind gave it, as it did, and the kernel writes near address 0 where act_test [73] calls
+Run: --entry 14 600 -smp 4
+Expect: faulting address 0x0000000000000[0-9a-f]{3}
+
+diff --git a/uros/src/mach_kernel/kern/sync_sema.c b/uros/src/mach_kernel/kern/sync_sema.c
+--- a/uros/src/mach_kernel/kern/sync_sema.c
++++ b/uros/src/mach_kernel/kern/sync_sema.c
+@@ -498,9 +498,6 @@ semaphore_dereference(semaphore_t semaphore)
+ 	int	ref_count;
+ 
+ 	/* #1211: what MIG's stubs let go of, found or not. */
+-	if (semaphore == SEMAPHORE_NULL)
+-		return;
+-
+ 	spl_level = splsched();
+ 	semaphore_lock(semaphore);
+ 	ref_count = --(semaphore->ref_count);

@@ -922,6 +922,10 @@ lock_set_dereference(lock_set_t lock_set)
 	int	ref_count;
 	int 	size;
 
+	/* #1211: as semaphore_dereference(). */
+	if (lock_set == LOCK_SET_NULL)
+		return;
+
 	lock_set_lock(lock_set);
 	ref_count = --(lock_set->ref_count);
 	lock_set_unlock(lock_set);

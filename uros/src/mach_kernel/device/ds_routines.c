@@ -2317,6 +2317,9 @@ ds_io_done_queue_terminate(
 	spl_t		s;
 	io_req_t	ior;
 
+	if (queue == IO_DONE_QUEUE_NULL)		/* #1211 */
+		return(KERN_INVALID_ARGUMENT);
+
 	/*
 	 * Remove port-to-queue mapping, preventing any additional
 	 * asynchronous requests on this queue.

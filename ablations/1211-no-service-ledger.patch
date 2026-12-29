@@ -1,0 +1,18 @@
+Kind: ablation
+Issue: #1211
+Takes out: ledger_set_remote() seeing that it was given none -- it reads through it, as it did, where act_test [73] names a port of another kind
+Run: --entry 14 600 -smp 4
+Expect: faulting address 0x0000000000000[0-9a-f]{3}
+
+diff --git a/uros/src/mach_kernel/kern/ledger.c b/uros/src/mach_kernel/kern/ledger.c
+--- a/uros/src/mach_kernel/kern/ledger.c
++++ b/uros/src/mach_kernel/kern/ledger.c
+@@ -257,7 +257,7 @@ kern_return_t ledger_set_remote(
+ 				ledger_t  service)
+ {
+ 	/* #1211: and a service that is no ledger. */
+-	if (ledger == LEDGER_NULL || service == LEDGER_NULL)
++	if (ledger == LEDGER_NULL)
+ 		return(KERN_INVALID_ARGUMENT);
+ 
+ 	ledger_lock(ledger);

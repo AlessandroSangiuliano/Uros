@@ -1,0 +1,18 @@
+Kind: ablation
+Issue: #1211
+Takes out: convert_ledger_to_port() seeing that there is none -- it reads through it, as it did, where act_test [73] asks a ledger that has no service for its service
+Run: --entry 14 600 -smp 4
+Expect: faulting address 0x0000000000000[0-9a-f]{3}
+
+diff --git a/uros/src/mach_kernel/kern/ledger.c b/uros/src/mach_kernel/kern/ledger.c
+--- a/uros/src/mach_kernel/kern/ledger.c
++++ b/uros/src/mach_kernel/kern/ledger.c
+@@ -437,8 +437,6 @@ convert_ledger_to_port(
+ 	ipc_port_t port;
+ 
+ 	/* #1211: ledger_get_remote() of one that has no service. */
+-	if (ledger == LEDGER_NULL)
+-		return IP_NULL;
+ 	port = ipc_port_make_send(ledger->ledger_self);
+ 
+ 	return port;
