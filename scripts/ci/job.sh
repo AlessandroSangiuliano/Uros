@@ -868,6 +868,14 @@ if [ $FRESH = 1 ]; then
 	grep -q '^\[[0-9]*/[0-9]*\] ' "$OUT/build.log" ||
 		die 3 "a fresh build and no line of ninja's in $OUT/build.log: the warning count cannot be trusted"
 	echo "job: build: 0 warnings"
+	# #1142: and nobody included a header that the build makes without waiting
+	# for it, which this build did not fail by, and another may.
+	step python3 "$REPO/scripts/generated-headers-check.py" "$BUILD" > "$OUT/generated-headers.txt" 2>&1 || {
+		stopped_before "asking the build for its headers"
+		cat "$OUT/generated-headers.txt"
+		die 3 "an object does not wait for a header that it includes, or the build could not be asked: $OUT/generated-headers.txt"
+	}
+	cat "$OUT/generated-headers.txt"
 else
 	echo "job: build: $BUILD was already configured, so this build was incremental and its 0 warnings cover only what it recompiled"
 fi
