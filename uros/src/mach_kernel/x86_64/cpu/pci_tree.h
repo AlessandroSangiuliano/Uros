@@ -99,6 +99,26 @@ int pci_window(uint16_t bridge, int prefetched, uint64_t *first,
 	       uint64_t *last);
 
 /*
+ * #1109: the functions that what the processors write at `addr' passes, from
+ * the root bus down: the bridges that have it in a window, and last the device
+ * that has it in a region.  Each of them decodes memory now, and one that has
+ * its decoding switched off takes the address off the bus.  How many they are,
+ * or zero when no device that answers has it in a region.
+ *
+ * ⚠️ A region says where it begins and not where it ends, which is measured
+ * with the decoding switched off.  But it begins at a multiple of its size, so
+ * it is no longer than the lowest bit set in its base; and regions do not
+ * overlap, so of two that may have the address on one bus, the one that begins
+ * nearer below it does.
+ */
+#define	PCI_PATH_MAX	32u
+unsigned pci_tree_path(pci_tree_read_fn read, void *arg, uint64_t addr,
+		       uint16_t path[PCI_PATH_MAX]);
+
+/* The same on this machine. */
+unsigned pci_path(uint64_t addr, uint16_t path[PCI_PATH_MAX]);
+
+/*
  * Whether `bdf' shares its requester id: PCI_ABOVE_NONE when what it sends
  * carries its own numbers and nothing else's does, or else the kind of the
  * bridge that makes it not so, and in *as the id its transactions may carry.
@@ -110,8 +130,8 @@ enum pci_above_kind pci_tree_shares_id(const struct pci_above above[PCI_TREE_BUS
 /*
  * The walk, the two answers and the windows, on a literal configuration space:
  * ports, a switch, a PCI Express to PCI bridge with a conventional one behind
- * it, a conventional one on the root bus, one nobody numbered.  Non-zero when
- * every case is right.
+ * it, a conventional one on the root bus, one nobody numbered.  And the ways to
+ * an address, on another (#1109).  Non-zero when every case is right.
  */
 int pci_tree_check(unsigned *ran, unsigned *wrong);
 
