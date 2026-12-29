@@ -426,13 +426,17 @@ static void tscdl_stop(void)
 }
 
 /*
- * #1025: fire at `tsc', absolute as the register is.  Zero would disarm it
- * (tscdl_stop()); one count has gone by as surely.
+ * #1025: fire at `tsc', absolute as the register is, and at once where that has
+ * gone by.  #1027: it is now, then, that the interrupt is late from, as a
+ * countdown's is: a timer armed a moment ago has lost nothing yet
+ * (clock_event_lost()).  Nor is it zero, which would disarm it (tscdl_stop()).
  */
 static uint64_t tscdl_arm_until(uint64_t tsc)
 {
-	if (tsc == 0)
-		tsc = 1;
+	uint64_t	now = rdtsc();
+
+	if (tsc < now)
+		tsc = now;
 	timer_programmed();
 	wrmsr(MSR_IA32_TSC_DEADLINE, tsc);
 	return tsc;
@@ -2270,7 +2274,7 @@ clock_event_lost(unsigned cpu, unsigned by)
 {
 	struct percpu		*p;
 	struct lost_note	*n;
-	uint64_t		armed, now, c, rate = tsc_hz();
+	uint64_t		armed, now, rate = tsc_hz();
 	uint32_t		k;
 	uint8_t			v = event_vector;
 
@@ -2313,9 +2317,7 @@ clock_event_lost(unsigned cpu, unsigned by)
 		armed_tsc[cpu] = 0;
 	else
 		(void) clock_event_arm_tick();
-	c = callout_due_tsc[cpu];
-	if (c != 0 && (armed_tsc[cpu] == 0 || c < armed_tsc[cpu]))
-		(void) timer_arm_until(cpu, c < now ? now : c, 1);
+	clock_event_callout_arm(cpu);
 	return 1;
 }
 
