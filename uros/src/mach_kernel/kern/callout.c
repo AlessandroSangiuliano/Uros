@@ -292,7 +292,7 @@ callout_of(queue_entry_t e)
 	return ((struct callout *) e);
 }
 
-void
+int
 callout_process(uint64_t now)
 {
 	struct callout *c, *next;
@@ -301,7 +301,7 @@ callout_process(uint64_t now)
 	uint64_t first, last, lookahead, max, tmp_max;
 	unsigned firstb, lastb, nowb;
 	boolean_t wake;
-	int cpu;
+	int cpu, due = 0;
 	spl_t s;
 
 	s = splsched();
@@ -346,6 +346,7 @@ callout_process(uint64_t now)
 			next = callout_of(queue_next(&c->c_links));
 			/* Run the callout if present time within allowed. */
 			if (c->c_time <= now) {
+				due++;
 				/*
 				 * Consumer told us the callout may be run
 				 * directly from hardware interrupt context.
@@ -402,6 +403,79 @@ callout_process(uint64_t now)
 	if (wake)
 		thread_wakeup((event_t) &cc->cc_expireq);
 	splx(s);
+	return (due);
+}
+
+/*
+ * #1026: this processor's next event, for one with nothing to run that stops
+ * its tick and sleeps until then.  callout_process() looks a second ahead at
+ * most, and with nothing in what it looked at has the machine's clock come by
+ * at its end, to look on: on FreeBSD an idle processor wakes for that once a
+ * second.  Here the whole wheel is looked at, once, and the clock is told the
+ * moment by which the first of the callouts must have run, or UINT64_MAX,
+ * never, where none waits.  One put on the queue later is told as ever, if it
+ * comes sooner (callout_cc_add()).
+ *
+ * From the bucket of the last scan, before which nothing waits, up to the one
+ * that begins past the moment found: nothing in a bucket is due before the
+ * bucket begins.
+ */
+void
+callout_next_event(void)
+{
+	struct callout *c;
+	struct callout_cpu *cc;
+	queue_t sc;
+	uint64_t bucket, first, last, when;
+	int cpu, i;
+	spl_t s;
+
+	s = splsched();
+	cpu = cpu_number();
+	cc = CC_CPU(cpu);
+	CC_LOCK(cc);
+	first = last = UINT64_MAX;
+	bucket = cc->cc_lastscan >> CC_HASH_SHIFT;
+	for (i = 0; i < CALLWHEELSIZE && (bucket << CC_HASH_SHIFT) < last;
+	     i++, bucket++) {
+		sc = &cc->cc_callwheel[bucket & CALLWHEELMASK];
+		for (c = callout_of(queue_first(sc));
+		     !queue_end(sc, (queue_entry_t) c);
+		     c = callout_of(queue_next(&c->c_links))) {
+			if (c->c_time < first)
+				first = c->c_time;
+			/* No overflow: callout_cc_add() saw to it. */
+			when = c->c_time + c->c_precision;
+			if (when < last)
+				last = when;
+		}
+	}
+	cc->cc_firstevent = last;
+	machine_callout_new(cpu, last, first);
+	CC_UNLOCK(cc);
+	splx(s);
+}
+
+/*
+ * #1026: whether nothing waits on `cpu''s queue, which then has no deadline of
+ * its own.  idle_tick_test's.
+ */
+boolean_t
+callout_queue_empty(int cpu)
+{
+	struct callout_cpu *cc = CC_CPU(cpu);
+	boolean_t empty;
+	int i;
+	spl_t s;
+
+	s = splsched();
+	CC_LOCK(cc);
+	empty = queue_empty(&cc->cc_expireq);
+	for (i = 0; empty && i < CALLWHEELSIZE; i++)
+		empty = queue_empty(&cc->cc_callwheel[i]);
+	CC_UNLOCK(cc);
+	splx(s);
+	return (empty);
 }
 
 static struct callout_cpu *
@@ -634,6 +708,12 @@ callout_softclock_thread(int cpu)
  * tick, i386's or x86-64's with timebase=tick; under a nanosecond on the
  * TSC.  FreeBSD's TIMESEL() adds its tick where it reads the time kept at
  * the tick, and only there.
+ *
+ * And a precision that nobody said is CALLOUT_PRECMAX at most (#1026).  While
+ * every processor had its tick no callout was more than a tick late, whatever
+ * its precision, because the tick runs what is due; a processor that sleeps
+ * until the end of the precision would have made a minute's wait one of 63.75
+ * seconds.
  */
 void
 callout_when(uint64_t when, uint64_t precision, int flags,
@@ -652,8 +732,10 @@ callout_when(uint64_t when, uint64_t precision, int flags,
 	else
 		to += when;
 	*res = to;
-	to_pr = ((C_PRELGET(flags) < 0) ? when >> CALLOUT_PRECEXP :
-	    when >> C_PRELGET(flags));
+	if (C_PRELGET(flags) >= 0)
+		to_pr = when >> C_PRELGET(flags);
+	else if ((to_pr = when >> CALLOUT_PRECEXP) > CALLOUT_PRECMAX)
+		to_pr = CALLOUT_PRECMAX;
 	*prec_res = to_pr > precision ? to_pr : precision;
 }
 
