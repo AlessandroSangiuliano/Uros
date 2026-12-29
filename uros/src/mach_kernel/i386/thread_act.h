@@ -184,8 +184,6 @@ extern unsigned int urmach_state_count(int flavor);
 #define	user_pc(ThrAct)		(USER_REGS(ThrAct)->eip)
 #define	user_sp(ThrAct)		(USER_REGS(ThrAct)->uesp)
 
-#define syscall_emulation_sync(task)	/* do nothing */
-
 typedef struct MachineThrAct {
 	/*
 	 * pointer to process control block

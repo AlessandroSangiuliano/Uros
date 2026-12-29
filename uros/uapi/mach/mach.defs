@@ -267,7 +267,8 @@ routine task_terminate(
 
 /*
  *	Get user-level handler entry points for all
- *	emulated system calls.
+ *	emulated system calls.  There are none: KERN_NOT_SUPPORTED, from
+ *	this and from the two that establish some (#1219).
  */
 routine task_get_emulation_vector(
 		task		: task_t;

@@ -481,7 +481,6 @@ task_init(void)
 	ipc_task_rights_init();		/* #927: before the first task */
 	simple_lock_init(&task_identity_lock, ETAP_NO_TRACE);	/* #747 */
 	simple_lock_init(&task_unstarted_lock, ETAP_NO_TRACE);	/* #1205 */
-	eml_init();
 
 	/*
 	 * Create the kernel task as the first task.
@@ -880,7 +879,6 @@ task_create_local(
 	new_task->may_assign = TRUE;
 	new_task->assign_active = FALSE;
 #endif	/* MACH_HOST */
-	eml_task_reference(new_task, parent_task);
 
 	new_task->total_user_time.seconds = 0;
 	new_task->total_user_time.microseconds = 0;
@@ -973,8 +971,6 @@ task_free( register task_t	task )
 	/* task_terminate guarantees that this task is off the list */
 	assert((task->swap_state & TASK_SW_ELIGIBLE) == 0);
 #endif	/* TASK_SWAPPER */
-
-	eml_task_deallocate(task);
 
 	/*
 	 * Temporarily restore the reference we dropped above, then
