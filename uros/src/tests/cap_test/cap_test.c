@@ -1751,7 +1751,8 @@ ct_line(const char *fmt, ...)
  * 🔑 The kernel gives no entry to a revocation whose deadline has come, on a
  * clock that is never set (URMACH_CAP_CLOCK_NEVER_SET).  i386's can be set,
  * and keeps every one: there the kernel must have grown by all of them, and
- * that is what is asked.
+ * that is what is asked, within the slack: a task that dies meanwhile takes
+ * its own revocations out of the kernel's table (#1007).
  *
  * ⚠️ A first form of this arm waited until half of them had left, and passed
  * a boot in which cap_server's table still held 251 more than at the start --
@@ -1805,7 +1806,7 @@ ct55_settled(const struct ct_census *c0, const struct ct_census *c, long put)
 
     return CT_GREW(c0->server, c->server) <= CT55_SLACK &&
            (URMACH_CAP_CLOCK_NEVER_SET ? kernel_grew <= CT55_SLACK
-                                       : kernel_grew >= put);
+                                       : kernel_grew >= put - CT55_SLACK);
 }
 
 /*
@@ -1986,6 +1987,12 @@ a_deadline_leaves_both_tables(void)
  * that one, dated.  Others revoke meanwhile, which CT56_SLACK is for.  i386
  * keeps every revocation, and must have kept these.
  *
+ * ⚠️ Others die meanwhile too, and a task's death takes its revocations out of
+ * the kernel's table (#1007), which i386 was asked for all of these without a
+ * slack: dma_reclaim_test, three arms longer since #1210, ended as this one
+ * waited for the deadline, and the kernel held 62 more than at the start where
+ * 64 were asked for, in every boot of i386's suite on OMEGA (29/12).
+ *
  * ⚠️ Every revocation frees the entries whose deadlines have come, these
  * arm's own among them: a first form of this arm counted all CT56_CAPS when it
  * had asked for them with 300 ms, and in a boot under KVM that took longer the
@@ -2151,7 +2158,8 @@ ct56_round(mach_port_t clk, unsigned int ms, struct ct56_round *r)
           ? (slow || (kept >= r->due - CT56_SLACK &&
                       dated >= r->due - CT56_SLACK))
             && left <= CT56_SLACK
-          : kept >= (long)r->revoked && left >= (long)r->revoked);
+          : kept >= (long)r->revoked - CT56_SLACK &&
+            left >= (long)r->revoked - CT56_SLACK);
     if (ok && slow)
         return -1;
     if (ok) {
