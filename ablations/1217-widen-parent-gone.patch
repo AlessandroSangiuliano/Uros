@@ -1,0 +1,51 @@
+Kind: widen
+Issue: #1217
+Holds open: the time between the naming of a parent by who makes a task and the copy of the parent's rights, until these have been given back or for 200 naps -- for a parent that is not the maker's own task, as act_test [76] alone has, and for a maker whose own task is being ended
+Run: --entry 14 600 -smp 4
+Premise: ipc_task_init: \[widen\] a task was made from another's, and in [0-9]+ naps that one had given its rights back
+
+diff --git a/uros/src/mach_kernel/kern/ipc_tt.c b/uros/src/mach_kernel/kern/ipc_tt.c
+--- a/uros/src/mach_kernel/kern/ipc_tt.c
++++ b/uros/src/mach_kernel/kern/ipc_tt.c
+@@ -160,6 +160,32 @@ ipc_task_rights_init(void)
+ 	zone_change(task_rights_zone, Z_EXHAUST, TRUE);
+ }
+ 
++/*
++ * 1217-widen-parent-gone: a task that is made from another than its maker's, as
++ * act_test [76] alone makes some, or by a thread whose own task is being ended,
++ * takes its parent's rights once that one has given them back, or after 200
++ * naps.
++ */
++static void
++w_parent_gone(
++	task_t	parent)
++{
++	int	naps;
++
++	if (parent == kernel_task
++	    || (parent == current_task() && parent->active))
++		return;
++	for (naps = 0; naps < 200 && parent->itk_self != IP_NULL; naps++) {
++		assert_wait((event_t) 0, FALSE);
++		thread_set_timeout(hz / 100);
++		thread_block();
++	}
++	printf("ipc_task_init: [widen] a task was made from %s, and in %d naps "
++	       "that one %s (#1217)\n", parent == current_task() ?
++	       "its maker's own" : "another's", naps, naps < 200 ?
++	       "had given its rights back" : "did not end");
++}
++
+ /*
+  *	Routine:	ipc_task_init
+  *	Purpose:
+@@ -194,6 +220,8 @@ ipc_task_init(
+ 	kern_return_t kr;
+ 	int i;
+ 
++	if (parent != TASK_NULL)
++		w_parent_gone(parent);	/* 1217-widen-parent-gone */
+ 	if (parent == TASK_NULL) {
+ 		for (i = FIRST_EXCEPTION; i < EXC_TYPES_COUNT; i++) {
+ 			task->exc_actions[i].port = IP_NULL;

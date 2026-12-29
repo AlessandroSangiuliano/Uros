@@ -824,6 +824,16 @@ task_create_local(
 		return(KERN_RESOURCE_SHORTAGE);
 	}
 
+	/*
+	 * Its rights before anything else is made: those of its parent, which
+	 * can be ending, are all that this can be refused (#1217).
+	 */
+	new_task->kernel_loaded = kernel_loaded;	/* its space is told */
+	if (!ipc_task_init(new_task, parent_task)) {
+		zfree(task_zone, (vm_offset_t) new_task);
+		return(KERN_TERMINATED);
+	}
+
 	/* one ref for just being alive; one for our caller */
 	new_task->ref_count = 2;
 
@@ -844,7 +854,6 @@ task_create_local(
 	new_task->maker = TASK_NULL;		/* task_create() has one (#1205) */
 	queue_init(&new_task->unstarted);
 	new_task->active = TRUE;
-	new_task->kernel_loaded = kernel_loaded;
 	new_task->user_data = 0;
 	/* #963: born with no name -- a fork's child does not take its parent's */
 	bzero(new_task->name, sizeof new_task->name);
@@ -869,8 +878,6 @@ task_create_local(
 	new_task->assign_active = FALSE;
 #endif	/* MACH_HOST */
 	eml_task_reference(new_task, parent_task);
-
-	ipc_task_init(new_task, parent_task);
 
 	new_task->total_user_time.seconds = 0;
 	new_task->total_user_time.microseconds = 0;

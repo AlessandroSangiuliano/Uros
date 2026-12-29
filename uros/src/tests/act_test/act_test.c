@@ -14205,6 +14205,301 @@ arm_seventy_two_ends_with_its_maker(void)
 	return ok;
 }
 
+/*
+ * ── Arm seventy-six: what ends is not asked for the rights that it has given
+ *    back (#1217) ──
+ *
+ * A call that names a task or a thread has a reference to it and no more, and
+ * that one can be ended as the call is on its way.  A task that was made from
+ * one that ended took the bootstrap port, the exception ports and the
+ * registered ones that its parent had given back; and the exception ports of a
+ * thread that ends its own task were read, and changed, after it had given back
+ * those.
+ *
+ * So a task is ended as others are made from it, until one is refused; and a
+ * thread ends its task as its exception ports are asked for, set or swapped,
+ * until that is refused.  Nobody else has a right to send to the port that it
+ * has, and none is left to either port once it has ended.
+ */
+#define	A76_PARENTS	16	/* tasks ended as others are made from them */
+#define	A76_THREADS	12	/* threads that end their task, asked */
+#define	A76_LOOKS	4000	/* before the end, more at each round */
+#define	A76_BACK_MS	10000	/* the most a wait here may take */
+#define	A76_MASK	EXC_MASK_BREAKPOINT
+
+#define	A76_GET		0
+#define	A76_SET		1
+#define	A76_SWAP	2
+#define	A76_KINDS	3
+
+static struct {
+	mach_port_t		parent;	/* the task that others are made from */
+	mach_port_t		boot;	/* the bootstrap port they get */
+	volatile unsigned	asked;	/* tasks asked for, */
+	unsigned		made;	/* made, */
+	unsigned		wrong;	/* and made without it, or not whole */
+	kern_return_t		kr;	/* what the refused one answered */
+} a76;
+
+/*
+ * Does this answer say that the task or the thread has ended?  `late' is what
+ * the kernel says when it had it already; the others are a port with nothing
+ * behind it, one that is dead, and one that died with the request on its way.
+ */
+static int
+a76_ended(kern_return_t kr, kern_return_t late)
+{
+	return kr == late || kr == KERN_INVALID_ARGUMENT
+	       || kr == MACH_SEND_INVALID_DEST || kr == MIG_SERVER_DIED;
+}
+
+static void *
+a76_maker(void *arg)
+{
+	mach_port_t	me = mach_task_self();
+	mach_port_t	task, boot;
+
+	(void) arg;
+	for (;;) {
+		a76.asked++;
+		a76.kr = task_create(a76.parent, NULL, 0, FALSE, &task);
+		if (a76.kr != KERN_SUCCESS)
+			return NULL;
+		boot = MACH_PORT_DEAD;
+		if (task_get_special_port(task, TASK_BOOTSTRAP_PORT, &boot)
+		    != KERN_SUCCESS || boot != a76.boot
+		    || task_terminate(task) != KERN_SUCCESS)
+			a76.wrong++;
+		a76.made++;
+		if (MACH_PORT_VALID(boot))
+			(void) mach_port_deallocate(me, boot);
+		(void) mach_port_deallocate(me, task);
+		(void) thread_switch(MACH_PORT_NULL, SWITCH_OPTION_NONE, 0);
+	}
+}
+
+/* A task ended as others are made from it. */
+static int
+a76_parent(int round, unsigned *made, unsigned *refused)
+{
+	mach_port_t		me = mach_task_self();
+	struct act_window	w;
+	pthread_t		maker;
+	kern_return_t		kr;
+	int			polls;
+
+	a76.asked = a76.made = a76.wrong = 0;
+	kr = task_create(me, NULL, 0, FALSE, &a76.parent);
+	if (kr != KERN_SUCCESS
+	    || pthread_create(&maker, NULL, a76_maker, NULL) != 0) {
+		printf("act_test: [76] no task to end, or no thread to make "
+		       "others from it (0x%x) — WRONG\n", kr);
+		return 0;
+	}
+	act_window_start(&w, 1);
+	for (polls = 0; a76.asked == 0 && !act_window_spent(&w, A76_BACK_MS);
+	     polls++)
+		if (polls < A72_POLLS)
+			(void) thread_switch(MACH_PORT_NULL,
+					     SWITCH_OPTION_NONE, 0);
+		else
+			(void) act_window_nap(&w);
+	for (polls = round * A76_LOOKS; polls > 0; polls--)
+		(void) a76.asked;
+	kr = task_terminate(a76.parent);
+	(void) pthread_join(maker, NULL);
+	(void) mach_port_deallocate(me, a76.parent);
+	*made += a76.made;
+	*refused += a76.kr == KERN_TERMINATED;
+	if (kr == KERN_SUCCESS && a76.wrong == 0
+	    && a76_ended(a76.kr, KERN_TERMINATED))
+		return 1;
+	printf("act_test: [76] a task was ended (0x%x) as others were made "
+	       "from it: %u made, %u of them not as they should be, and the "
+	       "next refused with 0x%x — WRONG (#1217)\n", kr, a76.made,
+	       a76.wrong, a76.kr);
+	return 0;
+}
+
+/* A port to have as an exception port, with no right to send to it. */
+static kern_return_t
+a76_ports(mach_port_t *port)
+{
+	kern_return_t	kr;
+
+	kr = mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE,
+				&port[0]);
+	if (kr == KERN_SUCCESS)
+		kr = mach_port_allocate(mach_task_self(),
+					MACH_PORT_RIGHT_RECEIVE, &port[1]);
+	return kr;
+}
+
+/*
+ * One call on the exception ports of `th', which has `had' and is to have
+ * `next'.  Neither has a right to send to it here once this returns, and *wrong
+ * counts an answer with another port than the one it had.
+ */
+static kern_return_t
+a76_ask(int kind, mach_port_t th, mach_port_t had, mach_port_t next,
+	unsigned *wrong)
+{
+	exception_mask_t	masks[EXC_TYPES_COUNT];
+	mach_port_t		ports[EXC_TYPES_COUNT];
+	exception_behavior_t	behaviors[EXC_TYPES_COUNT];
+	thread_state_flavor_t	flavors[EXC_TYPES_COUNT];
+	mach_msg_type_number_t	n = EXC_TYPES_COUNT, i;
+	mach_port_t		me = mach_task_self();
+	kern_return_t		kr;
+
+	if (kind != A76_GET
+	    && mach_port_insert_right(me, next, next, MACH_MSG_TYPE_MAKE_SEND)
+	       != KERN_SUCCESS)
+		(*wrong)++;
+	switch (kind) {
+	case A76_GET:
+		kr = thread_get_exception_ports(th, A76_MASK, masks, &n, ports,
+						behaviors, flavors);
+		break;
+	case A76_SET:
+		kr = thread_set_exception_ports(th, A76_MASK, next,
+						EXCEPTION_DEFAULT, 0);
+		break;
+	default:
+		kr = thread_swap_exception_ports(th, A76_MASK, next,
+						 EXCEPTION_DEFAULT, 0, masks,
+						 &n, ports, behaviors, flavors);
+		break;
+	}
+	if (kind != A76_GET)
+		(void) mach_port_deallocate(me, next);
+	if (kr != KERN_SUCCESS || kind == A76_SET)
+		return kr;
+	if (n != 1 || ports[0] != had)
+		(*wrong)++;
+	for (i = 0; i < n; i++)
+		if (MACH_PORT_VALID(ports[i]))
+			(void) mach_port_deallocate(me, ports[i]);
+	return kr;
+}
+
+/* A child whose thread ends it when it is told, and that thread's port. */
+static kern_return_t
+a76_child(mach_port_t *childp, mach_port_t *thp)
+{
+	thread_port_array_t	list;
+	mach_msg_type_number_t	n = 0;
+	kern_return_t		kr;
+
+	kr = a72_start(0, childp);
+	if (kr == KERN_SUCCESS)
+		kr = task_threads(*childp, &list, &n);
+	if (kr != KERN_SUCCESS)
+		return kr;
+	*thp = n == 1 ? list[0] : MACH_PORT_NULL;
+	(void) vm_deallocate(mach_task_self(), (vm_address_t) list,
+			     n * sizeof *list);
+	return n == 1 ? KERN_SUCCESS : KERN_FAILURE;
+}
+
+/* A thread that ends its own task as its exception ports are asked for. */
+static int
+a76_thread(int round, unsigned *asked, unsigned *refused)
+{
+	static const char *const	what[A76_KINDS] = {
+		"asked for", "set", "swapped"
+	};
+	mach_port_t		me = mach_task_self();
+	mach_port_t		child = MACH_PORT_NULL, th = MACH_PORT_NULL;
+	mach_port_t		port[2] = { MACH_PORT_NULL, MACH_PORT_NULL };
+	mach_port_status_t	st[2];
+	struct act_window	w;
+	kern_return_t		kr;
+	unsigned		calls = 0, wrong = 0;
+	int			kind = round % A76_KINDS, has = 0, left, i;
+
+	memset(st, 0, sizeof st);
+	kr = a76_child(&child, &th);
+	if (kr == KERN_SUCCESS)
+		kr = a76_ports(port);
+	if (kr == KERN_SUCCESS)
+		kr = a76_ask(A76_SET, th, MACH_PORT_NULL, port[0], &wrong);
+	if (kr != KERN_SUCCESS || wrong != 0) {
+		printf("act_test: [76] no child to end itself, or no port for "
+		       "its thread's exceptions (0x%x) — WRONG\n", kr);
+		return 0;
+	}
+
+	a72->end = 1;
+	act_window_start(&w, 1);
+	do {
+		kr = a76_ask(kind, th, port[has], port[!has], &wrong);
+		if (kr == KERN_SUCCESS && kind != A76_GET)
+			has = !has;
+		calls++;
+	} while (kr == KERN_SUCCESS
+		 && (calls % 256 != 0 || !act_window_over(&w, A76_BACK_MS)));
+
+	act_window_start(&w, 1);
+	while (!a72_gone(child) && !act_window_spent(&w, A76_BACK_MS))
+		(void) act_window_nap(&w);
+	left = !a69_status(port[0], &st[0]) || !a69_status(port[1], &st[1])
+	       || st[0].mps_srights || st[1].mps_srights;
+	*asked += calls;
+	*refused += kr == KERN_FAILURE;
+	i = a72_gone(child) && !left && wrong == 0
+	    && a76_ended(kr, KERN_FAILURE);
+	if (!i)
+		printf("act_test: [76] a thread ended its task as its "
+		       "exception port was %s: %u times, %u of them wrong, and "
+		       "then 0x%x; the task %s, and %s right to send to its "
+		       "ports is left — WRONG (#1217)\n", what[kind], calls,
+		       wrong, kr, a72_gone(child) ? "is gone" : "is there",
+		       left ? "a" : "no");
+	(void) mach_port_deallocate(me, th);
+	(void) mach_port_deallocate(me, child);
+	(void) mach_port_destroy(me, port[0]);
+	(void) mach_port_destroy(me, port[1]);
+	return i;
+}
+
+static int
+arm_seventy_six_rights_given_back(void)
+{
+	mach_port_t	me = mach_task_self();
+	vm_address_t	page = 0;
+	kern_return_t	kr;
+	unsigned	made = 0, late = 0, asked = 0, later = 0;
+	int		round, ok = 1;
+
+	kr = vm_allocate(me, &page, vm_page_size, TRUE);
+	if (kr == KERN_SUCCESS)
+		kr = vm_inherit(me, page, vm_page_size, VM_INHERIT_SHARE);
+	if (kr == KERN_SUCCESS)
+		kr = task_get_special_port(me, TASK_BOOTSTRAP_PORT, &a76.boot);
+	if (kr != KERN_SUCCESS) {
+		printf("act_test: [76] no page to share with a child, or no "
+		       "bootstrap port (0x%x) — WRONG\n", kr);
+		return 0;
+	}
+	for (round = 0; round < A76_PARENTS && ok; round++)
+		ok = a76_parent(round, &made, &late);
+	a72 = (struct a72_page *) page;
+	for (round = 0; round < A76_THREADS && ok; round++)
+		ok = a76_thread(round, &asked, &later);
+	a72 = NULL;
+	(void) vm_deallocate(me, page, vm_page_size);
+	if (MACH_PORT_VALID(a76.boot))
+		(void) mach_port_deallocate(me, a76.boot);
+	if (ok)
+		printf("act_test: [76] %d tasks ended as %u were made from "
+		       "them, and %u were refused as the rights had gone; %d "
+		       "threads ended their task as their exception ports were "
+		       "asked for %u times, and %u were refused so (#1217)\n",
+		       A76_PARENTS, made, late, A76_THREADS, asked, later);
+	return ok;
+}
+
 int
 main(int argc, char **argv)
 {
@@ -14417,6 +14712,8 @@ main(int argc, char **argv)
 	passed += timed(70, arm_seventy_a_pagers_call_fails);
 	arms++;		/* arm seventy-two, #1205 */
 	passed += timed(72, arm_seventy_two_ends_with_its_maker);
+	arms++;		/* arm seventy-six, #1217 */
+	passed += timed(76, arm_seventy_six_rights_given_back);
 
 	/*
 	 * Before arm six, and after everything above has printed: on a healthy
