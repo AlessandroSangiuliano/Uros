@@ -3984,6 +3984,7 @@ arm_fifty_five_created_while_suspended(void)
 #define	A56_NAP_MS	1	/* two ticks until #1025, a millisecond since */
 #define	A56_DEPRESS_MS	100	/* longer than any nap: see a56_victim() */
 #define	A56_DEPRESS_TRIES 10	/* depressions run out in a row: a56_victim() */
+#define	A56_LATE_MS	5	/* half a slice: see the end (#1027) */
 #define	A56_ALONE_MAX_MS 8000	/* the rounds at one processor: see the end */
 #define	ARM56_NOT_ASKED	(-1)	/* others held the processor: see the end */
 
@@ -4000,6 +4001,7 @@ static volatile kern_return_t	a56_kr[2];
 static volatile unsigned long long a56_tsc[2];	/* each wait, by the TSC */
 static long			a56_ms[2];	/* the same, by the gap's rate */
 static int			a56_alone;	/* one processor */
+static volatile unsigned long long a56_there;	/* the TSC, its loop begun */
 static volatile kern_return_t	a56_depressed;
 static volatile long		a56_switch_ms;	/* that call's, -1 unread */
 static volatile int		a56_ran_out;	/* this round's, asked again */
@@ -4227,6 +4229,7 @@ a56_victim(void *arg)
 				break;
 		}
 	}
+	a56_there = a56_rdtsc();
 	a56_spinning = 1;
 	while (!a56_go)
 		__asm__ __volatile__("pause");
@@ -4260,14 +4263,16 @@ arm_fifty_six_abort_reaches_user_mode(void)
 	mach_port_t	me = mach_task_self();
 	unsigned	cpus = processors();
 	int		round, i, early[2] = { 0, 0 }, depressed = 0, ran_out = 0;
-	int		held = 0;
+	int		held = 0, late = 0;
 	long		gap, shortest_gap = 0, worst[2] = { 0, 0 }, took;
 	unsigned long long gap_tsc = 0;	/* the TSC over the gap (#986) */
+	unsigned long long seen;	/* and as the victim was seen (#1027) */
 	kern_return_t	kr, worst_kr[2] = { KERN_OPERATION_TIMED_OUT,
 					    KERN_OPERATION_TIMED_OUT };
 	struct timespec	start, end;
 	struct a56_load	before, after;
 	int		loaded;
+	int		least = least_timeout_ms();
 	long		others = 0;	/* ms others held the processor */
 
 	/*
@@ -4310,6 +4315,7 @@ arm_fifty_six_abort_reaches_user_mode(void)
 		 */
 		while (!a56_spinning && napped == MACH_RCV_TIMED_OUT)
 			napped = nap(A56_NAP_MS);
+		seen = a56_rdtsc();
 		if (napped != MACH_RCV_TIMED_OUT) {
 			a56_go = 1;
 			(void) pthread_join(victim, NULL);
@@ -4329,6 +4335,10 @@ arm_fifty_six_abort_reaches_user_mode(void)
 			       "%d — WRONG\n", round, kr);
 			return 0;
 		}
+		/* Late: see the end.  A round held is not the scheduler's. */
+		if (cpus <= 1 && a56_ran_out < A56_DEPRESS_TRIES &&
+		    a56_tsc_ms(seen - a56_there, gap, gap_tsc) >= A56_LATE_MS)
+			late++;
 		/*
 		 * Held: the depression ran out A56_DEPRESS_TRIES times in a row,
 		 * the processor taken by others, and the round went on with the
@@ -4451,12 +4461,19 @@ arm_fifty_six_abort_reaches_user_mode(void)
 	 * first.  The victim's depression is judged in every round above, so
 	 * this one is about what the scheduler makes of it.
 	 *
-	 * The bound was 30 s, seven times what they take, until #1189: a thread
-	 * that is preempted goes on with what is left of its quantum, where it
-	 * was given a whole one each time, and the same two spins take 12 to
-	 * 24 s.  It stands now between that and the 5.2 s the rounds took at the
-	 * most, besides the time others held, in the 4470 boots of GitHub's
-	 * runners where others held no more than half (24/12).
+	 * That was with quanta of 100 ms.  A slice is 10 (#1027), the same two
+	 * spins cost a second in the fifty rounds, and the time that these take
+	 * tells nothing of it.  So each round says how long the victim had been
+	 * in its loop when the main thread ran: for what was left of a nap, or
+	 * of its slice where the nap's end does not preempt it.  More than half
+	 * of the rounds late by half a slice is WRONG -- but where the tick
+	 * alone ends a nap: it ends a slice as well, and which of the two let
+	 * the main thread run cannot be told.
+	 *
+	 * The rounds' time keeps the bound that it had, 30 s until #1189 and 8
+	 * since, between what the spins cost then and the 5.2 s that the rounds
+	 * took at the most, besides the time others held, in the 4470 boots of
+	 * GitHub's runners where others held no more than half (24/12).
 	 *
 	 * 🔴 AND ONLY OF IT: THE TIME OTHERS HELD THE PROCESSOR IS TAKEN OUT
 	 * (#1022).
@@ -4489,8 +4506,10 @@ arm_fifty_six_abort_reaches_user_mode(void)
 			others = busy_ms > ours ? (long) (busy_ms - ours) : 0;
 			printf("act_test: [56] at one processor others held it "
 			       "%ld ms of the rounds' %ld: %u of its %u ticks "
-			       "were busy, %lld ms of them this task's "
-			       "(#1022)\n", others, took, busy, ticks, ours);
+			       "were busy, %lld ms of them this task's; the "
+			       "main thread ran late in %d rounds of %d "
+			       "(#1022)\n", others, took, busy, ticks, ours,
+			       late, A56_ROUNDS);
 		} else
 			printf("act_test: [56] at one processor the time others "
 			       "held it could not be read, and the rounds are "
@@ -4514,6 +4533,19 @@ arm_fifty_six_abort_reaches_user_mode(void)
 		       "left cannot tell whether the end of the main thread's "
 		       "nap preempts the victim at once (#1022)\n", others, took);
 		return ARM56_NOT_ASKED;
+	}
+	if (cpus <= 1 && least > A56_NAP_MS)
+		printf("act_test: [56] at one processor not judged by how late "
+		       "the main thread ran: no timeout is under %d ms here, "
+		       "as the kernel says, where its nap is of %d (#1027)\n",
+		       least, A56_NAP_MS);
+	else if (cpus <= 1 && late > A56_ROUNDS / 2) {
+		printf("act_test: [56] in %d of %d rounds at one processor the "
+		       "main thread ran %d ms or more after the victim was in "
+		       "its loop, where its nap is of %d: the nap's end is to "
+		       "preempt the victim at once — WRONG (#1027, #925)\n",
+		       late, A56_ROUNDS, A56_LATE_MS, A56_NAP_MS);
+		return 0;
 	}
 	if (cpus <= 1 && took - others > A56_ALONE_MAX_MS) {
 		printf("act_test: [56] the rounds took %ld ms at one processor, "
