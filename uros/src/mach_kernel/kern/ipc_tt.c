@@ -167,11 +167,24 @@ ipc_task_rights_init(void)
  *
  *		If non-null, some state will be inherited from the parent.
  *		The parent must be appropriately initialized.
+ *
+ *		🔴 THE PARENT'S IPC CAN BE GONE BY THE TIME OF THIS (#1217).
+ *		Who makes a task has a reference to the parent and no more, and
+ *		the parent can be ended meanwhile -- the maker's own task too,
+ *		of which a thread goes on with the call that it was in (#688).
+ *		This asserted itk_self, and copied rights that
+ *		ipc_task_terminate() had given back.  itk_self, under the lock,
+ *		is asked here as retrieve_task_self_live() asks it (#1144), and
+ *		first, when there is nothing yet to undo.
  *	Conditions:
  *		Nothing locked.
+ *	Returns:
+ *		TRUE		The task has its IPC state.
+ *		FALSE		The parent's has been shut down: nothing of it
+ *				was read, and nothing made for the task.
  */
 
-void
+boolean_t
 ipc_task_init(
 	task_t		task,
 	task_t		parent)
@@ -180,23 +193,6 @@ ipc_task_init(
 	ipc_port_t kport;
 	kern_return_t kr;
 	int i;
-
-
-	kr = ipc_space_create(&ipc_table_entries[0], &space);
-	if (kr != KERN_SUCCESS)
-		panic("ipc_task_init");
-
-
-	kport = ipc_port_alloc_kernel();
-	if (kport == IP_NULL)
-		panic("ipc_task_init");
-
-	itk_lock_init(task);
-	queue_init(&task->itk_rights);		/* #927 */
-	task->itk_self = kport;
-	task->itk_sself = ipc_port_make_send(kport);
-	task->itk_space = space;
-	space->is_fast = task->kernel_loaded;
 
 	if (parent == TASK_NULL) {
 		for (i = FIRST_EXCEPTION; i < EXC_TYPES_COUNT; i++) {
@@ -210,7 +206,10 @@ ipc_task_init(
 			task->itk_registered[i] = IP_NULL;
 	} else {
 		itk_lock(parent);
-		assert(parent->itk_self != IP_NULL);
+		if (parent->itk_self == IP_NULL) {
+			itk_unlock(parent);
+			return FALSE;
+		}
 
 		/* inherit registered ports */
 
@@ -236,6 +235,23 @@ ipc_task_init(
 
 		itk_unlock(parent);
 	}
+
+	kr = ipc_space_create(&ipc_table_entries[0], &space);
+	if (kr != KERN_SUCCESS)
+		panic("ipc_task_init");
+
+
+	kport = ipc_port_alloc_kernel();
+	if (kport == IP_NULL)
+		panic("ipc_task_init");
+
+	itk_lock_init(task);
+	queue_init(&task->itk_rights);		/* #927 */
+	task->itk_self = kport;
+	task->itk_sself = ipc_port_make_send(kport);
+	task->itk_space = space;
+	space->is_fast = task->kernel_loaded;
+	return TRUE;
 }
 
 /*
@@ -1571,6 +1587,27 @@ urmach_exception_action_valid(
 }
 
 /*
+ *	Routine:	thread_has_its_rights
+ *	Purpose:
+ *		Are a thread's exception ports there to be read or changed?
+ *
+ *		Being active does not say it (#1217).  A thread that ends its
+ *		own task gives its rights back first of all (task_terminate()),
+ *		and is active until the task's others have stopped:
+ *		ipc_thr_act_terminate() empties ith_self under this lock, and
+ *		then releases the ports without clearing their fields.
+ *	Conditions:
+ *		The thread's mutex is held.
+ */
+
+static boolean_t
+thread_has_its_rights(
+	thread_t	thread)
+{
+	return thread->active && thread->ith_self != IP_NULL;
+}
+
+/*
  *	Routine:	thread/task_set_exception_ports [kernel call]
  *	Purpose:
  *			Sets the thread/task exception port, flavor and
@@ -1611,7 +1648,7 @@ thread_set_exception_ports(
 		return KERN_INVALID_ARGUMENT;
 
 	thread_mutex_lock(thread);
-	if (!thread->active) {
+	if (!thread_has_its_rights(thread)) {
 		thread_mutex_unlock(thread);
 		return KERN_FAILURE;
 	}
@@ -1747,7 +1784,7 @@ thread_swap_exception_ports(
 		return KERN_INVALID_ARGUMENT;
 
 	thread_mutex_lock(thread);
-	if (!thread->active) {
+	if (!thread_has_its_rights(thread)) {
 		thread_mutex_unlock(thread);
 		return KERN_FAILURE;
 	}
@@ -1931,7 +1968,7 @@ thread_get_exception_ports(
 	}
 
 	thread_mutex_lock(thread);
-	if (!thread->active) {
+	if (!thread_has_its_rights(thread)) {
 		thread_mutex_unlock(thread);
 		return KERN_FAILURE;
 	}

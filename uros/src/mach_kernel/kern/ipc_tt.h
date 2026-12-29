@@ -101,8 +101,8 @@
 #include <kern/host.h>
 
 
-/* Initialize a task's IPC state */
-extern void ipc_task_init(
+/* Initialize a task's IPC state; FALSE when the parent's has been shut down */
+extern boolean_t ipc_task_init(
 	task_t		task,
 	task_t		parent);
 
