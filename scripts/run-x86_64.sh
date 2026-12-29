@@ -1060,6 +1060,8 @@ must_report 'rr_resume_test: starting' 'rr_resume_test: \(PASS\|WRONG\|NOT ASKED
 	'Every wait is bounded by the clock'"'"'s ticks and the threads stop on a flag this one sets, so the verdict is printed either way; a run that stops after the start line has two round-robin threads that never let this one run again (#787).'
 must_report 'turn_test: starting' 'turn_test: \(PASS\|WRONG\|NOT ASKED\)' \
 	'Every wait is bounded by the clock'"'"'s ticks and the threads leave on a flag this one sets, so the verdict is printed either way; a run that stops after the start line has a spinner that this thread never runs beside, or the scan of the run queues looping on one (#1189).'
+must_report 'slice_test: starting' 'slice_test: \(PASS\|WRONG\|NOT ASKED\)' \
+	'Every wait is bounded by the clock'"'"'s ticks and the two threads leave on a flag this one sets, so the verdict is printed either way; a run that stops after the start line has a spinner whose slice never ends, and this thread asleep for a callout that the clock no longer brings (#1027).'
 must_report 'dispatch_test: starting' 'dispatch_test: \(PASS\|WRONG\|NOT ASKED\)' \
 	'Every wait is bounded by the clock'"'"'s ticks and the verdict is printed either way; a run that stops after the start line has H or L woken and never run (#787).'
 must_report 'passover_test: starting' 'passover_test: \(PASS\|WRONG\|NOT ASKED\)' \

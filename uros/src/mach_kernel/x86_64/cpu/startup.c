@@ -59,6 +59,7 @@
 #include <thread/kthread_test.h>	/* #1073: -q */
 #include <time/rr_resume_test.h>	/* #787: -k */
 #include <time/turn_test.h>		/* #1189: -k */
+#include <time/slice_test.h>		/* #1027: -k */
 #include <time/dispatch_test.h>	/* #787: -d */
 #include <time/passover_test.h>	/* #787: -g */
 #include <time/bound_ipi_test.h>	/* #787: -h */
@@ -1190,12 +1191,14 @@ machine_processors_ready(void)
 		 * -k: a round-robin thread preempted by a wakeup resumes before
 		 * its peer (#787), one processor only, NOT ASKED on more; and
 		 * a timesharing thread has its turn, and its priority brought
-		 * up to date, whoever keeps the processor (#1189).  Both
-		 * return, so the boot goes on.
+		 * up to date, whoever keeps the processor (#1189); and a turn
+		 * ends at its deadline (#1027).  All return, so the boot goes
+		 * on.
 		 */
 		if (boot_flag('k')) {
 			rr_resume_test();
 			turn_test();
+			slice_test();
 		}
 
 		/*
