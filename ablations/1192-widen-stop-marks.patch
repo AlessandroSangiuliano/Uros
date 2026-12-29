@@ -1,23 +1,69 @@
 Kind: widen
 Issue: #1192
-Holds open: what lies between thread_stop()'s look at the marks of the two threads, its own and its target's, and the mark it sets, until some processor is there to stop this thread in its turn, 500 naps of 1 us at most, and 5 us more -- with the wake locks of both held, so that on a good tree neither mark can come between.  It held 20 us before, and one boot of two under KVM on a machine's slower cores went by without two threads meeting: one that has just been let go takes longer than that to run again
+Holds open: the three moments that two threads which stop each other have to share.  thread_get_state() waits, before it asks its target to stop, for some processor that asks for this thread's state or stops it: a thread asked to stop before it has come so far sleeps on its way out of the kernel, and does not come.  thread_stop() waits, between its look at the marks of the two threads, its own and its target's, and the mark it sets, for some processor that is there to stop this thread in its turn, and 5 us more -- with the wake locks of both held, so that on a good tree neither mark can come between.  And a thread that has left its processor wakes who waited for that once that one has left its own.  500 naps of 1 us at most each.  With the second alone two threads that marked each other were lost only where they left their processors within the same instant, about once in 300 times, and in one boot of fourteen under KVM they never met: 916 and 106 answers in half a second (#1223)
 Run: --entry 14 600 -smp 4
 Premise: none -- its hold is on the path of every stop, and act_test's own lines say that threads were stopped
 
 diff --git a/uros/src/mach_kernel/kern/sched_prim.c b/uros/src/mach_kernel/kern/sched_prim.c
+index aaa934d7a..dcf743f07 100644
 --- a/uros/src/mach_kernel/kern/sched_prim.c
 +++ b/uros/src/mach_kernel/kern/sched_prim.c
-@@ -1129,6 +1129,9 @@ assert_wait_first(
+@@ -1128,6 +1128,54 @@ assert_wait_first(
  	__assert_wait(event, interruptible, TRUE);
  }
  
 +/* 1192-widen-stop-marks: whom each processor is in thread_stop() for */
 +static thread_t volatile	stops[NCPUS];
++/* and whose state it is about to ask for */
++static thread_t volatile	asks[NCPUS];
++
++/* and, by its address, who waits for a thread to leave its processor */
++static struct {
++	thread_t volatile	of, by;
++}	waits[64];
++#define	WAITS(thread)	(&waits[((vm_offset_t) (thread) >> 6) % 64])
++
++/* `thread' has left its processor: until who waits for that has left its own. */
++static void
++waiter_leaves(
++	thread_t	thread)
++{
++	thread_t	by = WAITS(thread)->by;
++	int		naps;
++
++	if (WAITS(thread)->of == thread)
++		for (naps = 0; naps < 500 && (by->state & TH_RUN); naps++)
++			delay(1);
++}
++
++/* Until some processor has come for this thread, as this one for `thread'. */
++extern void	stops_meet(thread_t);
++
++void
++stops_meet(
++	thread_t	thread)
++{
++	thread_t	self = current_thread();
++	int		cpu, naps;
++
++	mp_disable_preemption();
++	asks[cpu_number()] = thread;
++	for (naps = 0; naps < 500; naps++) {
++		for (cpu = 0; cpu < NCPUS && asks[cpu] != self &&
++		     stops[cpu] != self; cpu++)
++			continue;
++		if (cpu < NCPUS)
++			break;
++		delay(1);
++	}
++	asks[cpu_number()] = THREAD_NULL;
++	mp_enable_preemption();
++}
 +
  /*
   * The wake locks of two threads, the one at the lower address first.
   */
-@@ -1138,6 +1141,7 @@ wake_lock_two(
+@@ -1137,6 +1185,7 @@ wake_lock_two(
  	thread_t	b)
  {
  	assert(a != b);
@@ -25,7 +71,7 @@ diff --git a/uros/src/mach_kernel/kern/sched_prim.c b/uros/src/mach_kernel/kern/
  	wake_lock(a < b ? a : b);
  	wake_lock(a < b ? b : a);
  }
-@@ -1147,6 +1151,7 @@ wake_unlock_two(
+@@ -1146,6 +1195,7 @@ wake_unlock_two(
  	thread_t	a,
  	thread_t	b)
  {
@@ -33,7 +79,7 @@ diff --git a/uros/src/mach_kernel/kern/sched_prim.c b/uros/src/mach_kernel/kern/
  	wake_unlock(a);
  	wake_unlock(b);
  }
-@@ -1193,6 +1198,7 @@ thread_stop( thread_t thread )
+@@ -1192,6 +1242,7 @@ thread_stop( thread_t thread )
  {
  	thread_t	self = current_thread();
  	spl_t		s = splsched();
@@ -41,7 +87,7 @@ diff --git a/uros/src/mach_kernel/kern/sched_prim.c b/uros/src/mach_kernel/kern/
  
  	wake_lock_two(self, thread);
  
-@@ -1211,6 +1217,20 @@ thread_stop( thread_t thread )
+@@ -1210,6 +1261,23 @@ thread_stop( thread_t thread )
  		s = splsched();
  		wake_lock_two(self, thread);
  	}
@@ -49,16 +95,55 @@ diff --git a/uros/src/mach_kernel/kern/sched_prim.c b/uros/src/mach_kernel/kern/
 +	 * 1192-widen-stop-marks: both looked at, none marked yet.  Go on when
 +	 * some processor is here to stop this thread in its turn, and a little
 +	 * after: if it has no lock of this one's to wait for, it has looked by
-+	 * then too, and marks as this one does.
++	 * then too, and marks as this one does.  A thread that is marked itself,
++	 * as none is here on a good tree, goes on at once, while who marked it
++	 * is on its processor still.
 +	 */
-+	for (naps = 0; naps < 500; naps++) {
++	for (naps = 0; naps < 500 && !(self->state & TH_SUSP); naps++) {
 +		for (cpu = 0; cpu < NCPUS && stops[cpu] != self; cpu++)
 +			continue;
 +		if (cpu < NCPUS)
 +			break;
 +		delay(1);
 +	}
-+	delay(5);
++	if (!(self->state & TH_SUSP))
++		delay(5);
  	thread_lock(thread);
  	thread->state |= TH_SUSP;
  	thread_unlock(thread);
+@@ -1280,6 +1348,8 @@ thread_wait( thread_t thread )
+ #endif	/* NCPUS > 1 */
+ 		thread->wake_active = TRUE;
+ 		assert_wait((event_t)&thread->wake_active, TRUE);
++		WAITS(thread)->by = current_thread();
++		WAITS(thread)->of = thread;	/* 1192-widen-stop-marks */
+ 		wake_unlock(thread);
+ 		splx(s);
+ 		thread_block();
+@@ -2670,6 +2740,7 @@ thread_dispatch(
+ 		    thread->wake_active = FALSE;
+ 			thread_unlock(thread);
+ 		    wake_unlock(thread);
++		    waiter_leaves(thread);	/* 1192-widen-stop-marks */
+ 		    thread_wakeup((event_t)&thread->wake_active);
+ 		    return;
+ 		}
+diff --git a/uros/src/mach_kernel/kern/thread_act.c b/uros/src/mach_kernel/kern/thread_act.c
+index 40d39eb0a..d316d8c7d 100644
+--- a/uros/src/mach_kernel/kern/thread_act.c
++++ b/uros/src/mach_kernel/kern/thread_act.c
+@@ -754,12 +754,14 @@ thread_get_state(
+ 	thread_state_t		state,	/* pointer to OUT array */
+ 	mach_msg_type_number_t	*state_count)	/*IN/OUT*/
+ {
++	extern void		stops_meet(thread_t);
+ 	kern_return_t		ret;
+ 	boolean_t		stopped;
+ 
+ 	if (thread == THREAD_NULL || thread == current_thread())
+ 		return (KERN_INVALID_ARGUMENT);
+ 
++	stops_meet(thread);	/* 1192-widen-stop-marks */
+ 	thread_mutex_lock(thread);
+ 	if (!thread->active) {
+ 		thread_mutex_unlock(thread);
