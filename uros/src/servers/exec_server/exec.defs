@@ -55,7 +55,8 @@ type exec_blob_t = pointer_t;
  *                 exec_server holds it for the length of the call and
  *                 gives its right back before it answers (#926).  On a
  *                 failure the task may be half loaded: the caller
- *                 terminates it.
+ *                 terminates it.  It ends with a caller that ends as it
+ *                 waits, and the load stops there (#1205).
  *   parent_caps — the caller's per-task cap port (its TASK_CAP_PORT,
  *                 libmach's mach_cap_port), or MACH_PORT_NULL (#743).
  *                 The new program's port is derived from it: what the

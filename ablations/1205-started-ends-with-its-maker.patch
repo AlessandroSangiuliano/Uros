@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #1205
+Takes out: a task's leave of its maker's list as its first thread is let go -- it ends with its maker whatever it is doing, so that no program outlives the one that started it, and an exec'd one ends with the image that made it: musl_test's [14] must say so of the first, act_test's [72] of the one whose thread had run, and musl_test's [84] of its orphan
+Run: --entry 14 600 -smp 4
+Expect: musl_test: \[14\] WRONG -- /hello_world ended with status 0x9
+Expect: act_test: \[72\] the maker (was ended|ended itself), and of the tasks it had made one whose thread had run and was suspended went with it
+Expect: musl_test: \[84\] WRONG
+
+diff --git a/uros/src/mach_kernel/kern/thread_act.c b/uros/src/mach_kernel/kern/thread_act.c
+--- a/uros/src/mach_kernel/kern/thread_act.c
++++ b/uros/src/mach_kernel/kern/thread_act.c
+@@ -435,7 +435,7 @@ thread_resume(
+ 			 * #1205: the first thread of its task to be let go, and
+ 			 * before it is: the task ends with its maker no more.
+ 			 */
+-			if (thread->user_stop_count == 1)
++			if (0 && thread->user_stop_count == 1)	/* 1205-started-ends-with-its-maker */
+ 				started = task_leave_maker(thread->task);
+ 		    	if( --thread->user_stop_count == 0 ) {
+ 				--thread->suspend_count;

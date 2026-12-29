@@ -73,4 +73,12 @@ int exec_build_stack(mach_port_t new_task,
  */
 int exec_install_vdso(mach_port_t new_task, vm_address_t *out_base);
 
+/*
+ * Says what call on `new_task' failed, on a line of its own, unless the task has
+ * ended: a program that is ended as it waits for a load takes the task with it
+ * (#1205), and that is said once, when the load gives up.
+ */
+void exec_task_refused(mach_port_t new_task, const char *fmt, ...)
+    __attribute__((format(printf, 2, 3)));
+
 #endif /* _EXEC_INTERNAL_H_ */

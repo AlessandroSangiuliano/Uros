@@ -56,6 +56,7 @@
  * that rather than grow this conditional.
  */
 #include <mach/machine/thread_status.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
@@ -346,6 +347,34 @@ relocate_pie(void *file_buf, const elf_image_t *img, vm_address_t bias,
 #endif	/* ELF_RELA_HAS_ADDEND */
 
 /* ------------------------------------------------------------------ */
+/*  A call on the new task that failed                                 */
+/* ------------------------------------------------------------------ */
+
+/* #1205: the caller, ended as it waited for its load, took its task along. */
+static int
+task_has_ended(mach_port_t task)
+{
+    mach_port_type_t type = 0;
+
+    return mach_port_type(mach_task_self(), task, &type) == KERN_SUCCESS &&
+           (type & MACH_PORT_TYPE_DEAD_NAME) != 0;
+}
+
+void
+exec_task_refused(mach_port_t new_task, const char *fmt, ...)
+{
+    char    said[160];
+    va_list ap;
+
+    if (task_has_ended(new_task))       /* fail_after_task() says that */
+        return;
+    va_start(ap, fmt);
+    (void)vsnprintf(said, sizeof said, fmt, ap);
+    va_end(ap);
+    printf("exec: %s\n", said);
+}
+
+/* ------------------------------------------------------------------ */
 /*  Segment installation in the new task                               */
 /* ------------------------------------------------------------------ */
 
@@ -395,8 +424,9 @@ install_segments(mach_port_t new_task, const elf_image_t *img,
                                          & ~(vm_address_t)0xFFFu) - addr;
             kr = vm_allocate(new_task, &addr, size, FALSE);
             if (kr != KERN_SUCCESS) {
-                printf("exec: vm_allocate(0x%x, 0x%x) failed kr=%d\n",
-                       (unsigned)addr, (unsigned)size, kr);
+                exec_task_refused(new_task,
+                                  "vm_allocate(0x%x, 0x%x) failed kr=%d",
+                                  (unsigned)addr, (unsigned)size, kr);
                 return EXEC_ERR_VM_SETUP;
             }
         }
@@ -408,8 +438,8 @@ install_segments(mach_port_t new_task, const elf_image_t *img,
                           (vm_offset_t)ph.data,
                           (mach_msg_type_number_t)ph.filesz);
             if (kr != KERN_SUCCESS) {
-                printf("exec: vm_write(0x%x, %u) failed kr=%d\n",
-                       (unsigned)seg_va, (unsigned)ph.filesz, kr);
+                exec_task_refused(new_task, "vm_write(0x%x, %u) failed kr=%d",
+                                  (unsigned)seg_va, (unsigned)ph.filesz, kr);
                 return EXEC_ERR_VM_SETUP;
             }
         }
@@ -424,8 +454,8 @@ install_segments(mach_port_t new_task, const elf_image_t *img,
                                     & ~(vm_address_t)0xFFFu) - addr,
                         FALSE, prot);
         if (kr != KERN_SUCCESS) {
-            printf("exec: vm_protect(0x%x) failed kr=%d\n",
-                   (unsigned)addr, kr);
+            exec_task_refused(new_task, "vm_protect(0x%x) failed kr=%d",
+                              (unsigned)addr, kr);
             return EXEC_ERR_VM_SETUP;
         }
     }
@@ -508,7 +538,7 @@ start_thread(mach_port_t new_task, uintptr_t entry, vm_address_t stack_top,
 
     kr = thread_create(new_task, &th);
     if (kr != KERN_SUCCESS) {
-        printf("exec: thread_create kr=%d\n", kr);
+        exec_task_refused(new_task, "thread_create kr=%d", kr);
         return EXEC_ERR_THREAD_CREATE;
     }
 
@@ -524,7 +554,7 @@ start_thread(mach_port_t new_task, uintptr_t entry, vm_address_t stack_top,
                           (thread_state_t)&regs, &reg_count);
 #endif
     if (kr != KERN_SUCCESS) {
-        printf("exec: thread_get_state kr=%d\n", kr);
+        exec_task_refused(new_task, "thread_get_state kr=%d", kr);
         return EXEC_ERR_THREAD_CREATE;
     }
 
@@ -552,7 +582,7 @@ start_thread(mach_port_t new_task, uintptr_t entry, vm_address_t stack_top,
                           (thread_state_t)&regs, reg_count);
 #endif
     if (kr != KERN_SUCCESS) {
-        printf("exec: thread_set_state kr=%d\n", kr);
+        exec_task_refused(new_task, "thread_set_state kr=%d", kr);
         return EXEC_ERR_THREAD_CREATE;
     }
 
@@ -577,8 +607,12 @@ start_thread(mach_port_t new_task, uintptr_t entry, vm_address_t stack_top,
  * this server does not end a task it was only lent.
  */
 static int
-fail_after_task(elf_image_t *img, int rc)
+fail_after_task(mach_port_t new_task, const char *path, elf_image_t *img,
+                int rc)
 {
+    if (task_has_ended(new_task))
+        printf("exec: %s: the task that it was being loaded into has ended "
+               "(#1205)\n", path);
     elf_close(img);
     return rc;
 }
@@ -706,15 +740,16 @@ derive_cap_port(mach_port_t new_task, const elf_image_t *img,
         return 0;
     }
     if (kr != KERN_SUCCESS || cap_port == MACH_PORT_NULL) {
-        printf("exec: cap_derive_child(%s) failed kr=%d — it runs without a "
-               "TASK_CAP_PORT (#743)\n", path ? path : "(?)", kr);
+        exec_task_refused(new_task, "cap_derive_child(%s) failed kr=%d — it "
+                          "runs without a TASK_CAP_PORT (#743)",
+                          path ? path : "(?)", kr);
         return 0;
     }
 
     kr = task_set_special_port(new_task, TASK_CAP_PORT, cap_port);
     if (kr != KERN_SUCCESS) {
-        printf("exec: task_set_special_port(TASK_CAP_PORT) failed kr=%d\n",
-               kr);
+        exec_task_refused(new_task, "task_set_special_port(TASK_CAP_PORT) "
+                          "failed kr=%d", kr);
         (void)mach_port_deallocate(mach_task_self(), cap_port);
         return 0;
     }
@@ -812,8 +847,8 @@ load_image(mach_port_t new_task, mach_port_t parent_caps,
                     MEMORY_OBJECT_NULL, 0, TRUE,
                     VM_PROT_NONE, VM_PROT_NONE, VM_INHERIT_COPY);
         if (kr != KERN_SUCCESS) {
-            printf("exec: reserving page zero kr=%d\n", kr);
-            return fail_after_task(&img, EXEC_ERR_VM_SETUP);
+            exec_task_refused(new_task, "reserving page zero kr=%d", kr);
+            return fail_after_task(new_task, path, &img, EXEC_ERR_VM_SETUP);
         }
     }
 
@@ -828,13 +863,13 @@ load_image(mach_port_t new_task, mach_port_t parent_caps,
     if (elf_type(&img) == ET_DYN && elf_interp(&img) == NULL) {
         rc = relocate_pie(file_buf, &img, main_bias, path);
         if (rc != EXEC_OK)
-            return fail_after_task(&img, rc);
+            return fail_after_task(new_task, path, &img, rc);
     }
 
     /* 4. Map every PT_LOAD into the child. */
     rc = install_segments(new_task, &img, main_bias);
     if (rc != EXEC_OK)
-        return fail_after_task(&img, rc);
+        return fail_after_task(new_task, path, &img, rc);
 
     /* 4.1. If the image names a dynamic linker (PT_INTERP), load it and
      *      hand control to its entry instead of the app's e_entry; the
@@ -843,7 +878,7 @@ load_image(mach_port_t new_task, mach_port_t parent_caps,
     if (interp != NULL) {
         rc = load_interp(new_task, interp, &interp_base, &start_entry);
         if (rc != EXEC_OK)
-            return fail_after_task(&img, rc);
+            return fail_after_task(new_task, path, &img, rc);
     } else {
         start_entry = (uintptr_t)(elf_entry(&img) + main_bias);
     }
@@ -864,7 +899,8 @@ load_image(mach_port_t new_task, mach_port_t parent_caps,
         struct exec_auxv_hints hints;
         int vrc = exec_install_vdso(new_task, &vdso_base);
         if (vrc != EXEC_OK) {
-            printf("exec: vdso install failed rc=%d (non-fatal)\n", vrc);
+            exec_task_refused(new_task, "vdso install failed rc=%d "
+                              "(non-fatal)", vrc);
             vdso_base = 0;
         }
 
@@ -910,13 +946,13 @@ load_image(mach_port_t new_task, mach_port_t parent_caps,
                               envp_blob, envp_len, &hints, &stack_top);
     }
     if (rc != EXEC_OK)
-        return fail_after_task(&img, rc);
+        return fail_after_task(new_task, path, &img, rc);
 
     /* 6. Bring up the entry thread — at the interpreter's entry when a
      *    PT_INTERP was present, otherwise at the app's (biased) entry. */
     rc = start_thread(new_task, start_entry, stack_top, &new_thread);
     if (rc != EXEC_OK)
-        return fail_after_task(&img, rc);
+        return fail_after_task(new_task, path, &img, rc);
 
     elf_close(&img);
 

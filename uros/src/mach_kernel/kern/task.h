@@ -241,6 +241,15 @@ typedef struct task {
 	int		res_thread_count;
 	mutex_t		thread_list_lock;	/* the list's and the counts' */
 
+	/*
+	 * #1205: the task that made this one, until a thread of this one is let
+	 * go, and this one's place among those that one has made and nobody has
+	 * started; and this one's own.  Under task_unstarted_lock (kern/task.c).
+	 */
+	struct task	*maker;
+	queue_chain_t	maker_tasks;
+	queue_head_t	unstarted;
+
 	processor_set_t	processor_set;	/* processor set for new threads */
 #if	MACH_HOST
 	boolean_t	may_assign;	/* can assigned pset be changed? */
@@ -345,6 +354,11 @@ extern kern_return_t	task_create_local(
 				boolean_t	inherit_memory,
 				boolean_t	kernel_loaded,
 				task_t		*child_task);	/* OUT */
+
+/* A thread of the task is about to be let go: it ends with its maker no more.
+ * Answers the reference that it had for that, to give back (#1205). */
+extern task_t		task_leave_maker(
+				task_t		task);
 
 /* Take reference on task (make sure it doesn't go away) */
 extern void		task_reference(

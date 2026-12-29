@@ -421,8 +421,40 @@ task_identity_new(void)
 	return t;
 }
 
+/*
+ * ── A task that nobody has started ends with the one that made it (#1205) ──
+ *
+ * 🔴 IT STAYED FOR GOOD.  A program makes a task first and lets a thread of it
+ * go last, with calls of its own, and until then nobody but the maker answers
+ * for it: it has no pid yet, or it has one and will never run.  A maker that
+ * ended in between -- a SIGKILL is enough, or an execve() in another thread of
+ * a process that forks -- left it, with its memory, until the machine went
+ * down.
+ *
+ * So a task that a program makes (task_create()) is on a list of its maker's
+ * until a thread of it is let go (thread_resume()), and task_terminate() ends
+ * what is on the list of the task that it ends.  The maker is the task whose
+ * thread asked, and not the one that it asked to have the new one made after.
+ *
+ * task_unstarted_lock is for the lists and for `maker', which goes from a task
+ * to null once and never back: found null without the lock, it is null.  A task
+ * on a list has a reference for it, which goes to whoever takes it off, and a
+ * task that is no longer active gets none: one that was being made meanwhile
+ * is refused there (task_made_by()).
+ */
+decl_simple_lock_data(static, task_unstarted_lock)
+
 /* Forwards */
 
+static boolean_t task_made_by(
+			task_t		task,
+			task_t		maker);
+static void	task_end_unstarted(
+			task_t		task);
+static void	task_end_made_by(
+			task_t		maker);
+static void	task_end_locked(
+			task_t		task);
 kern_return_t	task_hold_locked(
 			task_t		task);
 void		task_wait_locked(
@@ -454,6 +486,7 @@ task_init(void)
 
 	ipc_task_rights_init();		/* #927: before the first task */
 	simple_lock_init(&task_identity_lock, ETAP_NO_TRACE);	/* #747 */
+	simple_lock_init(&task_unstarted_lock, ETAP_NO_TRACE);	/* #1205 */
 	eml_init();
 
 	/*
@@ -644,8 +677,110 @@ task_create(
 		return(KERN_INVALID_ARGUMENT);
 
 	sts = task_create_local(parent_task, inherit_memory, FALSE, child_task);
+	if (sts == KERN_SUCCESS && !task_made_by(*child_task, current_task())) {
+		/* The caller is being ended: nobody is there to be told of it. */
+		task_end_unstarted(*child_task);
+		task_deallocate(*child_task);
+		*child_task = TASK_NULL;
+		sts = KERN_TERMINATED;
+	}
 
         return(sts);
+}
+
+/*
+ * `task' goes on the list of `maker', which has just made it.  FALSE if that one
+ * is no longer active: its list has been emptied, or will be, and this one is
+ * the caller's to end.
+ */
+static boolean_t
+task_made_by(
+	task_t	task,
+	task_t	maker)
+{
+	boolean_t	made;
+
+	task_reference(task);			/* the list's */
+	simple_lock(&task_unstarted_lock);
+	made = maker->active;
+	if (made) {
+		task->maker = maker;
+		queue_enter(&maker->unstarted, task, task_t, maker_tasks);
+	}
+	simple_unlock(&task_unstarted_lock);
+	if (!made)
+		task_deallocate(task);
+	return made;
+}
+
+/*
+ * The task leaves its maker's list, if it is still on it: a thread of it is
+ * about to be let go, or it ends.  Answers the task, with the list's reference
+ * to it for the caller to give back with nothing locked, or TASK_NULL.
+ */
+task_t
+task_leave_maker(
+	task_t	task)
+{
+	task_t	maker;
+
+	if (task->maker == TASK_NULL)
+		return TASK_NULL;
+	simple_lock(&task_unstarted_lock);
+	maker = task->maker;
+	if (maker != TASK_NULL) {
+		queue_remove(&maker->unstarted, task, task_t, maker_tasks);
+		task->maker = TASK_NULL;
+	}
+	simple_unlock(&task_unstarted_lock);
+	return maker != TASK_NULL ? task : TASK_NULL;
+}
+
+/* The end of what `maker', which is no longer active, had made and nobody had
+ * started.  Nothing locked. */
+static void
+task_end_made_by(
+	task_t	maker)
+{
+	task_t	task;
+
+	for (;;) {
+		simple_lock(&task_unstarted_lock);
+		if (queue_empty(&maker->unstarted)) {
+			simple_unlock(&task_unstarted_lock);
+			return;
+		}
+		queue_remove_first(&maker->unstarted, task, task_t,
+				   maker_tasks);
+		task->maker = TASK_NULL;
+		simple_unlock(&task_unstarted_lock);
+		task_end_unstarted(task);
+		task_deallocate(task);
+	}
+}
+
+/*
+ * The end of a task that nobody has started, as its maker ends.  Not by
+ * task_terminate(), which refuses a thread whose own task is being ended, as
+ * that of a maker that ends itself is: two tasks that end each other would wait
+ * for each other's threads.  No thread of this one has run a program, so none
+ * can be ending the maker, and it has made no task of its own.
+ */
+static void
+task_end_unstarted(
+	task_t	task)
+{
+#if	TASK_SWAPPER
+	task_swapin(task, TRUE);	/* as task_terminate() does */
+#endif	/* TASK_SWAPPER */
+	task_lock(task);
+	if (!task->active) {
+		task_unlock(task);	/* another is ending it */
+		return;
+	}
+	task_hold_locked(task);
+	task->active = FALSE;
+	task_end_locked(task);
 }
 
 
@@ -706,6 +841,8 @@ task_create_local(
 	new_task->suspend_count = 0;
 	new_task->thread_count = 0;
 	new_task->user_stop_count = 0;
+	new_task->maker = TASK_NULL;		/* task_create() has one (#1205) */
+	queue_init(&new_task->unstarted);
 	new_task->active = TRUE;
 	new_task->kernel_loaded = kernel_loaded;
 	new_task->user_data = 0;
@@ -822,6 +959,7 @@ task_free( register task_t	task )
 
 #if	MACH_ASSERT
 	assert(task != 0);
+	assert(task->maker == TASK_NULL && queue_empty(&task->unstarted));
 	if (watchacts & (WA_EXIT|WA_TASK))
 	    printf("task_free(%p(%d)) map ref %d\n", task, task->ref_count,
 			task->map->ref_count);
@@ -954,10 +1092,9 @@ kern_return_t
 task_terminate(
 	register task_t	task)
 {
-	register thread_t	thread, cur_thread;
+	register thread_t	cur_thread;
 	register queue_head_t	*list;
 	register task_t		cur_task;
-	spl_t			s;
 
 	if (task == TASK_NULL)
 		return(KERN_INVALID_ARGUMENT);
@@ -1087,6 +1224,22 @@ task_terminate(
 		task_hold_locked(task);
 		task->active = FALSE;
 	}
+	task_end_locked(task);
+
+	return(KERN_SUCCESS);
+}
+
+/*
+ *	The end of a task that is locked, held (task_hold_locked()) and no
+ *	longer active.  It is not locked any more when this returns, and the
+ *	reference that it had for being active is gone.
+ */
+static void
+task_end_locked(
+	task_t	task)
+{
+	register queue_head_t	*list = &task->threads;
+	register thread_t	thread;
 
 	/*
 	 *	Prevent further execution of the task.  ipc_task_disable
@@ -1096,6 +1249,20 @@ task_terminate(
 	 */
 	ipc_task_disable(task);
 	task_wait_locked(task);
+
+	/*
+	 *	#1205: off its maker's list, if nobody has started it; and what
+	 *	it had made itself and nobody has started ends here, before the
+	 *	task's port becomes a dead name (ipc_task_terminate(), below):
+	 *	who learns of the maker's end by that has had the ends of these.
+	 *
+	 *	Before the threads go, because one that ends its own task is
+	 *	aborted in the loop, and after that no wait of its lasts.
+	 */
+	task_unlock(task);
+	task_deallocate(task_leave_maker(task));
+	task_end_made_by(task);
+	task_lock(task);
 
 	/*
 	 *	Terminate each thread in the task.  Depending on the
@@ -1167,8 +1334,6 @@ task_terminate(
 	 *	Deallocate the task's reference to itself.
 	 */
 	task_deallocate(task);
-
-	return(KERN_SUCCESS);
 }
 
 /*

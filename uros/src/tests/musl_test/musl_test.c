@@ -7842,6 +7842,313 @@ arm_orphans(void)
 		r > 0 && (r & OR_SETUP) ? "; a call FAILED" : "");
 }
 
+/*
+ * ── [85] A process killed as it makes another (#1205) ──────────────────────
+ *
+ * fork(), posix_spawn() and execve() make the new task first and let its thread
+ * go last.  A SIGKILL in between left that task for good, with a pid and never
+ * run, or before any server had heard of it.  So did an execve() that stopped
+ * another thread of its process in the middle of a fork().  Now what a task had
+ * made and nobody had started ends with it.
+ *
+ * MK_EACH processes do each of the three over and over, each in a group of its
+ * own, and have their SIGKILL a little after they have begun, each a little
+ * later than the one before.  Nobody may be left in the group, and in the end
+ * there must be as many tasks as there were, but for a few that the rest of the
+ * system makes and ends.  exec_server was loading a program into most of those
+ * tasks, so another one is spawned then, and must end as it always does.
+ *
+ * Between the two, MK_EXECS processes call execve() while a thread of theirs
+ * forks.  The new image has that thread's children, and waits for all of them:
+ * the end of one that was never started is told it as any other.
+ *
+ * The tasks are counted by the kernel's zone of them.  The calls are libmach's
+ * (see [83]), and the record is zone_info_t's of mach_debug/zone_info.h.
+ */
+extern unsigned	mach_host_self(void);
+extern int	vm_deallocate(unsigned task, unsigned long addr,
+			      unsigned long size);
+
+struct mk_zone {
+	int		count;
+	unsigned long	cur_size, max_size, elem_size, alloc_size;
+	int		pageable, sleepable, exhaustible, collectable;
+};
+extern int	host_zone_info(unsigned host, char (**names)[80], unsigned *n,
+			       struct mk_zone **info, unsigned *m);
+
+#define MK_FORK		0	/* what a process does over and over */
+#define MK_SPAWN	1
+#define MK_EXEC		2
+#define MK_WAYS		3
+#define MK_EACH		12
+#define MK_FIRST_US	200	/* the first one's time before its SIGKILL, */
+#define MK_STEP_US	400	/* and how much longer each next one has */
+#define MK_EXECS	8
+#define MK_SLACK	6	/* tasks of the rest of the system */
+#define MK_SELF		"/musl_test"
+
+struct makers_told {
+	int	left;		/* processes left in the groups of the killed */
+	int	unended;	/* images that had a child that did not end */
+	int	before, after;	/* the tasks there were, and are */
+	int	refused;	/* a call that the arm needs failed */
+};
+
+static int	makers_told[2];
+
+static void
+mk_leave_told(void)
+{
+	(void)close(makers_told[0]);
+	(void)close(makers_told[1]);
+}
+
+/* /musl_test itself, told `what', in the place of this program. */
+static void
+mk_exec(const char *what)
+{
+	char	*argv[] = { (char *)MK_SELF, (char *)what, NULL };
+	char	*envp[] = { NULL };
+
+	(void)execve(MK_SELF, argv, envp);
+}
+
+static int
+mk_spawn(pid_t *p)
+{
+	char	*argv[] = { (char *)MK_SELF, (char *)"end-at-once", NULL };
+	char	*envp[] = { NULL };
+
+	return posix_spawn(p, MK_SELF, NULL, NULL, argv, envp);
+}
+
+static void
+mk_sleep_us(int us)
+{
+	struct timespec	ts = { us / 1000000, (long)(us % 1000000) * 1000 };
+
+	(void)nanosleep(&ts, NULL);
+}
+
+/*
+ * What one does until it is killed, once it has said so on `begun'.  It has let
+ * go of the arm's pipes by then: pipe_server is asked by each fork() of a
+ * process that has some, and reads a notification for each end that one had as
+ * it was killed.  With 300 ms spent on each (904-widen-late-notice) the arm did
+ * not end in its 60 s.
+ */
+static void mk_worker(int way, const int begun[2]) __attribute__((noreturn));
+static void
+mk_worker(int way, const int begun[2])
+{
+	pid_t	p;
+
+	(void)close(begun[0]);
+	mk_leave_told();
+	if (setpgid(0, 0) != 0 || write(begun[1], "b", 1) != 1)
+		_exit(1);
+	(void)close(begun[1]);
+	if (way == MK_EXEC) {
+		mk_exec("exec-over");
+		_exit(1);
+	}
+	for (;;) {
+		if (way == MK_FORK)
+			p = fork();
+		else if (mk_spawn(&p) != 0)
+			p = -1;
+		if (p == 0)
+			_exit(0);
+		if (p > 0)
+			(void)waitpid(p, NULL, 0);
+	}
+}
+
+/* The end of all this image's children, which a thread of the one before made. */
+static int
+as_reaps_all(void)
+{
+	struct mt_window	w;
+	pid_t			p;
+
+	mt_window_start(&w, 5);
+	while ((p = waitpid(-1, NULL, WNOHANG)) >= 0) {
+		if (p > 0)
+			continue;
+		if (mt_window_spent(&w, WAIT_MS))
+			return 1;
+		mt_window_pause(&w);
+	}
+	return errno == ECHILD ? 0 : 2;
+}
+
+static void *
+mk_forks(void *begun)
+{
+	pid_t	p;
+
+	for (;;) {
+		p = fork();
+		if (p == 0)
+			_exit(0);
+		*(volatile int *)begun = 1;
+		if (p > 0)
+			(void)waitpid(p, NULL, 0);
+	}
+	return NULL;
+}
+
+/* The tasks there are, or 0 if the kernel does not say. */
+static int
+mk_tasks(void)
+{
+	char		(*names)[80] = NULL;
+	struct mk_zone	*info = NULL;
+	unsigned	n = 0, m = 0, i, host = mach_host_self();
+	int		tasks = 0;
+
+	if (host_zone_info(host, &names, &n, &info, &m) == 0) {
+		for (i = 0; i < n && i < m; i++)
+			if (strcmp(names[i], "tasks") == 0 &&
+			    info[i].count > 0 && info[i].elem_size > 0 &&
+			    info[i].count * info[i].elem_size <=
+			    info[i].cur_size)
+				tasks = info[i].count;
+		(void)vm_deallocate(mach_task_self(), (unsigned long)names,
+				    n * sizeof *names);
+		(void)vm_deallocate(mach_task_self(), (unsigned long)info,
+				    m * sizeof *info);
+	}
+	(void)mach_port_deallocate(mach_task_self(), host);
+	return tasks;
+}
+
+/* One process that is killed as it does `way', `us' after it has begun. */
+static void
+mk_kill_one(int way, int us, struct makers_told *t)
+{
+	struct mt_window	w;
+	int			begun[2];
+	pid_t			p;
+	char			b;
+
+	if (pipe(begun) != 0) {
+		t->refused++;
+		return;
+	}
+	p = fork();
+	if (p == 0)
+		mk_worker(way, begun);
+	(void)close(begun[1]);
+	if (p < 0 || read(begun[0], &b, 1) != 1)
+		t->refused++;
+	(void)close(begun[0]);
+	if (p < 0)
+		return;
+	mk_sleep_us(us);
+	(void)kill(p, SIGKILL);
+	(void)waitpid(p, NULL, 0);
+	/* The one that it had started ends by itself; the first that does not
+	 * has had the patience of all. */
+	mt_window_start(&w, 2);
+	while (kill(-p, 0) == 0 && t->left == 0 &&
+	       !mt_window_spent(&w, WAIT_MS))
+		mt_window_pause(&w);
+	if (kill(-p, SIGKILL) == 0)
+		t->left++;
+}
+
+/* A process that calls execve() as its thread forks, `us' after it began to. */
+static void
+mk_exec_one(int us, struct makers_told *t)
+{
+	volatile int	begun = 0;
+	pthread_t	th;
+	pid_t		p;
+	int		st = 0;
+
+	p = fork();
+	if (p == 0) {
+		mk_leave_told();
+		if (pthread_create(&th, NULL, mk_forks, (void *)&begun) != 0)
+			_exit(2);
+		while (!begun)
+			mk_sleep_us(100);
+		mk_sleep_us(us);
+		mk_exec("reaps-all");
+		_exit(2);
+	}
+	if (p < 0 || waitpid(p, &st, 0) != p || !WIFEXITED(st) ||
+	    WEXITSTATUS(st) > 1)
+		t->refused++;
+	else if (WEXITSTATUS(st) == 1)
+		t->unended++;
+}
+
+static int
+makers_run(void)
+{
+	struct makers_told	t;
+	struct mt_window	w;
+	int			way, i, now, st = 1;
+	pid_t			p;
+
+	memset(&t, 0, sizeof t);
+	/* The least of a few: the rest of the system's come and go. */
+	for (i = 0; i < 10; i++) {
+		now = mk_tasks();
+		if (i == 0 || now < t.before)
+			t.before = now;
+		nap_ms(5);
+	}
+	for (way = 0; way < MK_WAYS; way++)
+		for (i = 0; i < MK_EACH; i++)
+			mk_kill_one(way, MK_FIRST_US + i * MK_STEP_US, &t);
+	for (i = 0; i < MK_EXECS && t.unended == 0; i++)
+		mk_exec_one(i * MK_STEP_US, &t);
+	if (mk_spawn(&p) != 0 || waitpid(p, &st, 0) != p || st != 0)
+		t.refused++;
+	mt_window_start(&w, 10);
+	while ((t.after = mk_tasks()) > t.before + MK_SLACK &&
+	       !mt_window_spent(&w, WAIT_MS))
+		mt_window_pause(&w);
+	return write(makers_told[1], &t, sizeof t) == (ssize_t)sizeof t ? 0 : 1;
+}
+
+static void
+arm_killed_makers(void)
+{
+	struct makers_told	t;
+	int			r, ok;
+
+	if (!program_is_there(85, MK_SELF))
+		return;
+	memset(&t, 0, sizeof t);
+	if (pipe(makers_told) != 0) {
+		verdict(85, 0, "pipe failed, errno %d", errno);
+		return;
+	}
+	r = run_bounded(makers_run, 60);
+	if (r == 0 && read(makers_told[0], &t, sizeof t) != (ssize_t)sizeof t)
+		r = 1;
+	(void)close(makers_told[0]);
+	(void)close(makers_told[1]);
+	if (bounded_fork_refused(85, r))
+		return;
+	ok = r == 0 && t.refused == 0 && t.left == 0 && t.unended == 0 &&
+	     t.before > 0 && t.after > 0 && t.after <= t.before + MK_SLACK;
+	verdict(85, ok, "%d processes killed as they made another left %d%s; "
+		"tasks before %d, after %d%s%s%s%s", MK_WAYS * MK_EACH, t.left,
+		t.left > 0 ? " that never ended" : "", t.before, t.after,
+		t.after > t.before + MK_SLACK ? ": those they made are there "
+		"still" : "",
+		t.unended > 0 ? "; an image exec'd as a thread forked has a "
+		"child that did not end" : "",
+		t.refused > 0 ? "; a call FAILED" : "",
+		r != 0 ? "; it did not end in 60 s" : "");
+}
+
 int
 main(int argc, char **argv)
 {
@@ -7892,6 +8199,16 @@ main(int argc, char **argv)
 	/* #1165: what [57]-[61] spawn. */
 	if (argc > 2 && strcmp(argv[1], "spawn-child") == 0)
 		return as_spawn_child(argv[2]);
+	/* #1205, [85]: what is spawned, and what execs itself until it is
+	 * killed, and an image exec'd as a thread forked. */
+	if (argc > 1 && strcmp(argv[1], "end-at-once") == 0)
+		return 0;
+	if (argc > 1 && strcmp(argv[1], "exec-over") == 0) {
+		mk_exec("exec-over");
+		return 1;
+	}
+	if (argc > 1 && strcmp(argv[1], "reaps-all") == 0)
+		return as_reaps_all();
 
 	printf("musl_test: started -- a static C program, on %zu-bit "
 	       "pointers (#414)\n", sizeof(void *) * 8);
@@ -8005,6 +8322,8 @@ main(int argc, char **argv)
 	arm_aborted_maker();
 	/* #1171: a parent's pid, and the children that one leaves. */
 	arm_orphans();
+	/* #1205: processes killed as they make others. */
+	arm_killed_makers();
 
 	printf("musl_test: %d of %d arms passed%s\n", arms_passed, arms_run,
 	       arms_passed == arms_run ? "" : " -- WRONG");
