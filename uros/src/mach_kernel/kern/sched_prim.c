@@ -3353,6 +3353,28 @@ pset_second_look(
 #endif	/* NCPUS > 1 */
 
 /*
+ *	Whether `th', made ready on this processor, takes it from the thread
+ *	that runs here: better, or as good as one whose slice is over -- which
+ *	waited for the next tick to find it (#1027).  That one goes behind its
+ *	equals then, and one that a better thread preempts before them.
+ */
+static __inline__ boolean_t
+setrun_preempts(
+	processor_t	processor,
+	thread_t	th,
+	ast_t		*ast_flags)
+{
+	int	pri = current_thread()->sched_pri;
+
+	if (pri == th->sched_pri && !processor->first_quantum &&
+	    processor->state == PROCESSOR_RUNNING) {
+		*ast_flags = AST_QUANTUM;
+		return TRUE;
+	}
+	return pri > th->sched_pri;
+}
+
+/*
  *	thread_setrun:
  *
  *	Make thread runnable; dispatch directly onto an idle processor
@@ -3545,7 +3567,7 @@ thread_setrun(
 		 * old unconditional deref read NULL+0x58 (sched_pri): the cr2=0x58
 		 * early-AP page fault caught on OMEGA E-cores (cpu 25).  Skip it. */
 		current_thread() != THREAD_NULL &&
-		(current_thread()->sched_pri > th->sched_pri)) {
+		setrun_preempts(processor, th, &ast_flags)) {
 
 		    /*
 		     * XXX if we have a non-empty local runq or are
@@ -3658,8 +3680,8 @@ thread_setrun(
 		/* #370: same early-AP guard as the unbound path -- no current
 		 * thread means nothing to preempt (bound-thread case). */
 		if (current_thread() != THREAD_NULL &&
-		    (current_thread()->bound_processor == PROCESSOR_NULL ||
-		     current_thread()->sched_pri > th->sched_pri)) {
+		    (setrun_preempts(processor, th, &ast_flags) ||
+		     current_thread()->bound_processor == PROCESSOR_NULL)) {
 		    if (processor->state == PROCESSOR_DISPATCHING) {
 			/* #787: as in the unbound branch, only if better */
 			cur_th = urmach_processor_dispatched_thread(processor);
@@ -3699,7 +3721,9 @@ thread_setrun(
 		    (active = cpu_data[processor->slot_num].active_thread)
 							!= THREAD_NULL &&
 		    ((was_empty && active->bound_processor != processor) ||
-		     active->sched_pri > th->sched_pri)) {
+		     active->sched_pri > th->sched_pri ||
+		     (active->sched_pri == th->sched_pri &&
+		      !processor->first_quantum))) {	/* #1027 */
 #if 0
 		    /*
 		     * Using ast_on() for another processor is illegal.
@@ -3742,7 +3766,7 @@ thread_setrun(
 		    processor->next_thread = th;
 		    th = cur_th;
 		}
-	    } else if (current_thread()->sched_pri > th->sched_pri) {
+	    } else if (setrun_preempts(processor, th, &ast_flags)) {
 		/*
 		 *	Turn off first_quantum to allow context switch.
 		 */
