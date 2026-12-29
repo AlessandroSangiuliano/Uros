@@ -15,15 +15,16 @@
  * taken in 128 bits, so that no interval the counter holds overflows it.  The
  * base keeps its fraction of a nanosecond, so that a line taken again from
  * any of its points goes on exactly as the old one would have: taking the
- * base again never moves the time.  The time of day is that plus an offset:
- * real = mono + wall_off.  They are one pair, published under a sequence that
- * a writer makes odd while it writes, under a hw_lock that masks the
- * writer's interrupts for the while (#528), so that no tick on the writer's
- * processor reads the pair half written: a reader takes the pair whole or
- * takes it again, and no reading pairs one base with another's offset.  The
- * pair changes when the rate does (the refinement, a second after the
- * scheduler starts), when the source does, when the time of day is set or
- * slewed, and, for a 32-bit count, every few seconds -- not at every tick.
+ * base again never moves the time.  The time of day is that plus an offset,
+ * and what adjtime() has slewed it by so far (struct tb_wall).  They are one
+ * pair, published under a sequence that a writer makes odd while it writes,
+ * under a hw_lock that masks the writer's interrupts for the while (#528), so
+ * that no tick on the writer's processor reads the pair half written: a reader
+ * takes the pair whole or takes it again, and no reading pairs one base with
+ * another's offset.  The pair changes when the rate does (the refinement, a
+ * second after the scheduler starts), when the source does, when the time of
+ * day is set or its slew is, and, for a 32-bit count, every few seconds -- not
+ * at every tick.
  *
  * Of the clock before it, which interpolated from an anchor the master's
  * tick stamped and added it to `time', the time the tick counted: that
@@ -33,8 +34,14 @@
  * and its delta, rdtsc() - anchor taken unsigned, made a counter a little
  * behind the anchor a whole tick ahead.  Here there is no anchor per tick,
  * and a count behind the base is refused -- the reading is the base -- and
- * not wrapped.  `time' itself is now set from here at every tick
- * (machine_timebase_tick()), so a tick held back costs `time' no time (#717).
+ * not wrapped.
+ *
+ * 🔑 And the tick keeps none of it (#1026).  #318 still set `time' from here at
+ * every tick of the master, made adjtime()'s slew there a step at a time, and
+ * took a 32-bit count's base again there; a master with nothing to run has no
+ * tick.  utime_get() reads the timebase when it is asked, the slew is a
+ * function of the time, and the base is taken again by a callout, armed only
+ * while the count is a 32-bit one.
  *
  * ── The source, from what the machine declares ──────────────────────────
  *
@@ -63,10 +70,12 @@
 
 #include <stdint.h>
 
+#include <kern/callout.h>		/* a 32-bit count's base */
 #include <kern/lock.h>			/* hw_lock */
 #include <kern/time_out.h>		/* hz */
 #include <kern/cpu_number.h>		/* master_cpu */
 #include <boot/bootarg.h>		/* timebase= */
+#include <sync/atomic.h>		/* atomic_cmpxchg64: the floor */
 #include <time/clock_event.h>		/* clock_event_ticks, clock_event_hz */
 #include <time/freq_source.h>		/* freq_hypervisor_tsc_stable */
 #include <time/hpet.h>
@@ -79,19 +88,33 @@
 
 /*
  * A 32-bit count is told from its last wrap only within 2^31 counts of its
- * base -- 21 s at 100 MHz, two and a half minutes at 14.318 MHz -- so the
- * master's tick takes the base again past a quarter of that.
+ * base -- 21 s at 100 MHz, two and a half minutes at 14.318 MHz -- so a
+ * callout of the master's queue takes the base again once a quarter of that.
  */
 #define	TB_KEEP32	(1LL << 29)
 
 enum tb_source { TB_NONE = 0, TB_TSC, TB_HPET, TB_TICK };
+
+/*
+ * The time of day from the time since the start (#1026): an offset, and the
+ * slew adjtime() last asked for, slew_ns in all, a nanosecond of it for every
+ * slew_per of the time from slew_from on.  A function of the time, not a step
+ * at a tick: slewed back, the time of day goes a little slower and never back,
+ * and a processor that sleeps through a hundred ticks owes it nothing.
+ */
+struct tb_wall {
+	int64_t		off;		/* time of day - time, less the slew */
+	int64_t		slew_ns;	/* 0: none was asked for */
+	uint64_t	slew_from;
+	uint32_t	slew_per;
+};
 
 struct tb_pair {
 	uint64_t	base_ns;	/* time since start at the base */
 	uint64_t	base_frac;	/* and its fraction of a ns, in 2^-32 */
 	uint64_t	base_count;	/* the source's count at the base */
 	uint64_t	mult;		/* ns per count, 32.32 */
-	int64_t		wall_off;	/* time of day = mono + wall_off */
+	struct tb_wall	wall;		/* the time of day from that time */
 	unsigned	source;		/* enum tb_source */
 	unsigned	width;		/* the count's bits: 64, or 32 */
 	uint32_t	count_off;	/* added to a 32-bit count (clock_walk) */
@@ -196,7 +219,23 @@ tb_at(const struct tb_pair *p, uint64_t count)
 	return ns;
 }
 
-static void
+/* What is done of the slew at `mono'. */
+static int64_t
+tb_slewed(const struct tb_wall *w, uint64_t mono)
+{
+	uint64_t	all, done;
+
+	if (w->slew_ns == 0 || mono <= w->slew_from)
+		return 0;
+	all = (uint64_t) (w->slew_ns < 0 ? -w->slew_ns : w->slew_ns);
+	done = (mono - w->slew_from) / w->slew_per;
+	if (done >= all)
+		return w->slew_ns;
+	return w->slew_ns < 0 ? -(int64_t) done : (int64_t) done;
+}
+
+/* The pair whole; answers its sequence, for a reader that asks it again. */
+static uint32_t
 tb_read(struct tb_pair *p)
 {
 	uint32_t	seq;
@@ -208,6 +247,7 @@ tb_read(struct tb_pair *p)
 		*p = tb;
 		__asm__ __volatile__("" ::: "memory");
 	} while (tb_seq != seq);
+	return seq;
 }
 
 static void
@@ -328,6 +368,49 @@ tb_choose(unsigned *source, unsigned *width)
 }
 
 /*
+ * A 32-bit count's base, taken again before the count can no longer be told
+ * from its wrap: by a callout of the master's queue, in its clock's interrupt,
+ * armed for as long as the count is a 32-bit one.  An eighth of the way late is
+ * soon enough, and lets the callout share another's interrupt.
+ */
+static struct callout	tb_keep_callout;
+static int		tb_keep_started;
+
+static void	tb_keep_arm(void);
+
+static void
+tb_keep(void *arg)
+{
+	(void) arg;
+	tb_write_begin();
+	if (tb.width == 32)
+		tb_rebase(tb_count(&tb));
+	tb_write_end();
+	tb_keep_arm();
+}
+
+static void
+tb_keep_arm(void)
+{
+	uint64_t	rate = tb_source_hz(tb.source), ns;
+
+	if (!tb_keep_started || tb.width != 32 || rate == 0)
+		return;
+	ns = (uint64_t) TB_KEEP32 * NS_PER_SEC / rate;
+	(void) callout_reset_on(&tb_keep_callout, ns, ns / 8, tb_keep,
+				(void *) 0, master_cpu, C_DIRECT_EXEC);
+}
+
+/* From machine_init(): the callout queues are up, and no time has been lost. */
+void
+timebase_keep_start(void)
+{
+	callout_init(&tb_keep_callout);
+	tb_keep_started = 1;
+	tb_keep_arm();
+}
+
+/*
  * To `source' read at `width', the line going on from where it is.  The new
  * source's count is read before the old one's, so that the time between the
  * two reads is a step forward, never one back.
@@ -347,7 +430,8 @@ tb_switch(unsigned source, unsigned width)
 	if (tb.source == TB_NONE) {
 		n.base_ns = 0;
 		n.base_frac = 0;
-		n.wall_off = tb_wall_early_set ? tb_wall_early : 0;
+		n.wall.off = tb_wall_early_set ? tb_wall_early : 0;
+		n.wall.slew_ns = 0;
 	} else {
 		tb_at_fp(&tb, tb_count(&tb), &ns, &frac);
 		n.base_ns = ns;
@@ -357,6 +441,7 @@ tb_switch(unsigned source, unsigned width)
 	n.mult = tb_mult(tb_source_hz(source));
 	tb = n;
 	tb_write_end();
+	tb_keep_arm();
 }
 
 /*
@@ -470,31 +555,64 @@ timebase_mono_ns(void)
 	return tb_at(&p, tb_count(&p));
 }
 
-uint64_t
-timebase_real_ns(void)
-{
-	struct tb_pair	p;
+/*
+ * #318: what no clock may give out -- a reading below one already given, on
+ * any processor.  Both clocks are read from the timebase, whose pair is one
+ * value under its sequence; a processor whose counter is a little behind the
+ * one that gave the last reading would still read a little less, and this is
+ * the floor that keeps it from showing: every reading of the monotonic time is
+ * compared with the largest given so far, and a smaller one is answered with
+ * that.
+ */
+static volatile uint64_t	tb_given;	/* the largest given out */
 
-	tb_read(&p);
-	if (p.source == TB_NONE)
-		return 0;
-	return (uint64_t) ((int64_t) tb_at(&p, tb_count(&p)) + p.wall_off);
+/* A reading of the monotonic time, through the floor: `m' or the largest. */
+uint64_t
+timebase_floor(uint64_t m)
+{
+	uint64_t	given, seen;
+
+	given = tb_given;
+	while (m > given) {
+		seen = atomic_cmpxchg64(&tb_given, given, m);
+		if (seen == given)
+			return m;
+		given = seen;
+	}
+	return given;
 }
 
 /*
- * Both from one pair and one count, for a caller that needs them to agree:
- * the time of day is the monotonic time plus the offset of the same pair.
+ * What the clocks give out: the monotonic time through the floor, and the time
+ * of day that the same pair makes of it, so that it never steps back either but
+ * where it is set.
+ *
+ * And the pair is still the one there is when both are done (#1026).  The time
+ * itself is on one line whichever pair it was read from, but the time of day is
+ * not when a slew has begun or ended meanwhile: a reader held in here past that
+ * would give out one from the old slew, late in it, and the next reading,
+ * from the new one, could be below it.
  */
 void
 timebase_both_ns(uint64_t *mono, uint64_t *real)
 {
 	struct tb_pair	p;
+	uint32_t	seq;
 	uint64_t	m;
 
-	tb_read(&p);
-	m = p.source == TB_NONE ? 0 : tb_at(&p, tb_count(&p));
-	*mono = m;
-	*real = p.source == TB_NONE ? 0 : (uint64_t) ((int64_t) m + p.wall_off);
+	do {
+		seq = tb_read(&p);
+		if (p.source == TB_NONE) {
+			*mono = 0;
+			*real = 0;
+			return;
+		}
+		m = timebase_floor(tb_at(&p, tb_count(&p)));
+		*mono = m;
+		*real = (uint64_t) ((int64_t) m + p.wall.off
+				    + tb_slewed(&p.wall, m));
+		__asm__ __volatile__("" ::: "memory");
+	} while (tb_seq != seq);
 }
 
 /*
@@ -583,46 +701,24 @@ timebase_withdraw_hpet(void)
 		tb_switch(source, width);
 }
 
-/* The time of day set: the offset that makes it so, from now on. */
+/*
+ * The time of day set: the offset that makes it so, from now on.  A slew goes
+ * on from there with what is left of it.
+ */
 void
 timebase_set_real(uint64_t real_ns)
 {
+	uint64_t	now;
+
 	if (tb.source == TB_NONE) {
 		tb_wall_early = (int64_t) real_ns;
 		tb_wall_early_set = 1;
 		return;
 	}
 	tb_write_begin();
-	tb.wall_off = (int64_t) real_ns - (int64_t) tb_at(&tb, tb_count(&tb));
-	tb_write_end();
-}
-
-/* The time of day moved by `delta_ns', as adjtime() slews it. */
-void
-timebase_slew(int64_t delta_ns)
-{
-	if (tb.source == TB_NONE)
-		return;
-	tb_write_begin();
-	tb.wall_off += delta_ns;
-	tb_write_end();
-}
-
-/*
- * A 32-bit count's base taken again before the count can no longer be told
- * from its wrap: from the master's tick (machine_timebase_tick()).
- */
-static void
-tb_keep(void)
-{
-	struct tb_pair	p;
-
-	tb_read(&p);
-	if (p.width != 32 || tb_delta(&p, tb_count(&p)) < TB_KEEP32)
-		return;
-	tb_write_begin();
-	if (tb.width == 32)
-		tb_rebase(tb_count(&tb));
+	now = tb_at(&tb, tb_count(&tb));
+	tb.wall.off = (int64_t) real_ns - (int64_t) now
+		      - tb_slewed(&tb.wall, now);
 	tb_write_end();
 }
 
@@ -667,25 +763,35 @@ timebase_count(void)
  */
 
 int
-machine_timebase_tick(volatile time_value_t *t, integer_t *timedelta,
-		      integer_t tickdelta)
+machine_timebase_keeps(void)
 {
-	uint64_t	real;
+	return timebase_ready();
+}
 
-	if (!timebase_ready())
+/*
+ * What is done of the slew that was under way joins the offset, and the new one
+ * starts from there.  From the floor's time, the largest any clock has given
+ * out, and not from this processor's: a reading already given may be a little
+ * past this one, with a little more of the old slew in it.
+ */
+int
+machine_timebase_adjust(int64_t new_us, unsigned ppm, int64_t *old_us)
+{
+	struct tb_wall		*w = &tb.wall;
+	uint64_t		now;
+	int64_t			done;
+
+	if (!timebase_ready() || ppm == 0)
 		return 0;
-	tb_keep();
-	/* adjtime()'s slew, a tickdelta a tick, as utime_tick() made it */
-	if (*timedelta < 0) {
-		timebase_slew(-(int64_t) tickdelta * 1000);
-		*timedelta += tickdelta;
-	} else if (*timedelta > 0) {
-		timebase_slew((int64_t) tickdelta * 1000);
-		*timedelta -= tickdelta;
-	}
-	real = timebase_real_ns();
-	t->seconds = (integer_t) (real / NS_PER_SEC);
-	t->microseconds = (integer_t) ((real % NS_PER_SEC) / 1000);
+	tb_write_begin();
+	now = timebase_floor(tb_at(&tb, tb_count(&tb)));
+	done = tb_slewed(w, now);
+	*old_us = (w->slew_ns - done) / 1000;
+	w->off += done;
+	w->slew_ns = new_us * 1000;
+	w->slew_from = now;
+	w->slew_per = 1000000 / ppm;
+	tb_write_end();
 	return 1;
 }
 

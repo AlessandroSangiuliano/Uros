@@ -14,14 +14,15 @@
 int		timebase_ready(void);		/* started, from some source */
 int		timebase_on_tsc(void);		/* and the source is the TSC */
 uint64_t	timebase_mono_ns(void);		/* since the start; 0 before */
-uint64_t	timebase_real_ns(void);		/* the time of day; 0 before */
+uint64_t	timebase_floor(uint64_t mono);	/* nor below one given out */
+/* what the clocks give out: that time, by the floor, and the time of day */
 void		timebase_both_ns(uint64_t *mono, uint64_t *real);
 void		timebase_start(uint64_t rate);	/* the boot's calibration */
 void		timebase_rate(uint64_t rate);	/* the refinement */
 void		timebase_withdraw_tsc(void);	/* tsc_agree's or the watchdog's */
 void		timebase_withdraw_hpet(void);	/* the watchdog named the HPET */
 void		timebase_set_real(uint64_t real_ns);
-void		timebase_slew(int64_t delta_ns);
+void		timebase_keep_start(void);	/* the callout queues are up */
 const char	*timebase_source_name(void);
 uint64_t	timebase_hz(void);		/* the source's counts a second */
 unsigned	timebase_width(void);		/* its count's bits, 64 or 32 */

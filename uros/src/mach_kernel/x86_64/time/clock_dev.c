@@ -55,8 +55,8 @@
 #include <kern/posixtime.h>		/* bbc_gettime, utime_get, utime_set */
 #include <kern/time_out.h>		/* tick -- microseconds per tick */
 #include <x86_64/time/tsc.h>
-#include <x86_64/sync/atomic.h>		/* atomic_cmpxchg64 -- the monotonic clock's floor */
 #include <x86_64/time/timebase.h>	/* #318: both clocks read from it */
+#include <machine_timebase.h>		/* #1026: utime_get()'s hook */
 #include <kern/callout.h>		/* #1025: the alarms */
 #include <kern/cpu_number.h>		/* #1025: the asking processor's queue */
 
@@ -77,8 +77,8 @@
  * The time of day, read from the timebase (#318, x86_64/time/timebase.c):
  * the monotonic time plus an offset, from one pair, seeded from the
  * battery-backed clock by utime_init() and moved by utime_set() and adjtime()
- * through kern/posixtime.c's hooks (<machine_timebase.h>).  `time', the kept
- * time, is set from the same timebase at every tick, so the two agree.
+ * through kern/posixtime.c's hooks (<machine_timebase.h>).  The time of day
+ * that kern/posixtime.c gives out is this clock's reading too.
  *
  * ⚠️ This differs from i386 on purpose.  There, REALTIME_CLOCK is time since
  * boot with a sub-tick interpolation read from the 8254 or the TSC; the zero
@@ -117,42 +117,21 @@ wall_init(void)
 }
 
 /*
- * #318: what no clock may give out -- a reading below one already given, on
- * any processor.  Both clocks are read from the timebase, whose pair is one
- * value under its sequence; a processor whose counter is a little behind the
- * one that gave the last reading would still read a little less, and this is
- * the floor that keeps it from showing: every reading of the monotonic time is
- * compared with the largest given so far, and a smaller one is answered with
- * that.  The time of day moves with it by the same amount, from the same pair,
- * so that it never steps back either but where it is set.
+ * #1026: kern/posixtime.c's utime_get(), which host_get_time() answers with:
+ * the time of day as REALTIME_CLOCK reads it.  It was the time of the master's
+ * last tick.
  */
-static volatile uint64_t	mono_given;	/* the largest reading given out */
-
-/* A reading of the monotonic time, through the floor: `m' or the largest. */
-static uint64_t
-mono_floor(uint64_t m)
+int
+machine_timebase_get(time_value_t *t)
 {
-	uint64_t	given, seen;
+	uint64_t	mono, real;
 
-	given = mono_given;
-	while (m > given) {
-		seen = atomic_cmpxchg64(&mono_given, given, m);
-		if (seen == given)
-			return m;
-		given = seen;
-	}
-	return given;
-}
-
-static void
-clocks_read(uint64_t *mono, uint64_t *real)
-{
-	uint64_t	m, r, f;
-
-	timebase_both_ns(&m, &r);
-	f = mono_floor(m);
-	*mono = f;
-	*real = r + (f - m);
+	if (!timebase_ready())
+		return 0;
+	timebase_both_ns(&mono, &real);
+	t->seconds = (integer_t) (real / NSEC_PER_SEC);
+	t->microseconds = (integer_t) (real % NSEC_PER_SEC / NSEC_PER_USEC);
+	return 1;
 }
 
 /*
@@ -172,7 +151,7 @@ clocks_read(uint64_t *mono, uint64_t *real)
 uint64_t
 urmach_monotonic_ns(void)
 {
-	return mono_floor(timebase_mono_ns());
+	return timebase_floor(timebase_mono_ns());
 }
 
 static kern_return_t
@@ -189,7 +168,7 @@ wall_gettime(tvalspec_t *cur_time)
 	 * found no rate, `time' at the tick's resolution.
 	 */
 	if (timebase_ready()) {
-		clocks_read(&mono, &real);
+		timebase_both_ns(&mono, &real);
 		cur_time->tv_sec  = (unsigned int) (real / NSEC_PER_SEC);
 		cur_time->tv_nsec = (clock_res_t) (real % NSEC_PER_SEC);
 		return (KERN_SUCCESS);
@@ -410,7 +389,7 @@ mono_gettime(tvalspec_t *cur_time)
 	uint64_t	ns, real;
 
 	if (timebase_ready())
-		clocks_read(&ns, &real);
+		timebase_both_ns(&ns, &real);
 	else
 		ns = mono_ticked;
 
@@ -493,7 +472,7 @@ wall_setalrm(tvalspec_t *alarm_time)
 	uint64_t	mono = 0, real = 0, at;
 
 	if (timebase_ready())
-		clocks_read(&mono, &real);
+		timebase_both_ns(&mono, &real);
 	at = (uint64_t) alarm_time->tv_sec * NSEC_PER_SEC
 	   + (unsigned int) alarm_time->tv_nsec;
 	alarm_arm(&wall_alarm, wall_alarm_fire, timebase_ready(),

@@ -7,7 +7,7 @@
  * This is the only source of wall-clock time the machine has at boot: the
  * TSC counts since power-on and knows nothing about what year it is, and no
  * network is up yet.  kern/posixtime.c reads it once, in utime_init(), and
- * from there the kernel keeps its own time from the timer interrupt.
+ * from there the kernel's time of day goes by its timebase (#318).
  *
  * The device is the MC146818-compatible CMOS RTC, still at ports 0x70/0x71 on
  * every x86-64 machine that boots without UEFI runtime services.  That part

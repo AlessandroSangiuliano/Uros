@@ -200,9 +200,9 @@ static void tscdl_setup(uint8_t vector)
  *
  * Counted from now, every period is the interval plus however long the tick
  * took to be delivered and handled, so the tick runs slow by exactly that,
- * every period -- and the kernel's time of day with it: utime_tick() advances
- * `time' by one tick per tick of the boot processor, and REALTIME_CLOCK is
- * `time' (clock_dev.c).  Measured on one binary at four processors, ten-second
+ * every period -- and the kernel's time of day with it, which the boot
+ * processor's ticks kept until #318 and it is read from the timebase, tick or
+ * no tick, since #1026.  Measured on one binary at four processors, ten-second
  * windows against the TSC and the PM timer: the TSC deadline delivered 985 to
  * 991 ticks per thousand under KVM and the LAPIC countdown 951 to 970 under
  * TCG -- a clock 1.5% and 3.5% slow -- while the HPET's broadcast, which
@@ -1067,18 +1067,24 @@ clock_selftest(unsigned cpu)
  * time, because at 24 bits it wraps every 4.7 s; a gap between two ticks
  * longer than four seconds by the TSC makes that total no longer a time, and
  * the line says so.
+ *
+ * #1026: and the timebase, which every wait and every clock is read from, over
+ * the same window: within a tenth of the TSC, or it stood still -- a 32-bit
+ * count whose base nobody took again does, for half of the time, and so does
+ * everybody who would say so.  Not judged on the tick, which is what the
+ * window counts.
  */
 static struct {
 	int		open;
 	unsigned	index;
-	uint64_t	tsc0, tsc_last;
+	uint64_t	tsc0, tsc_last, tb0;
 	struct pm_total	pm;
 	unsigned long	ticks0[NCPUS];
 } tw;
 
 static struct {
 	unsigned	index;
-	uint64_t	tsc, pm;
+	uint64_t	tsc, pm, tb;
 	int		pm_valid;
 	unsigned long	ticks[NCPUS];
 } tw_report;
@@ -1094,6 +1100,7 @@ tick_window_open(uint64_t now)
 	for (c = 0; c < NCPUS; c++)
 		tw.ticks0[c] = tick_count[c];
 	tw.tsc0 = tw.tsc_last = now;
+	tw.tb0 = timebase_mono_ns();
 	pm_total_open(&tw.pm);
 	tw.open = 1;
 }
@@ -1127,6 +1134,7 @@ tick_window_account(void)
 	} else {
 		tw_report.index = tw.index;
 		tw_report.tsc = now - tw.tsc0;
+		tw_report.tb = timebase_mono_ns() - tw.tb0;
 		tw_report.pm = tw.pm.sum;
 		tw_report.pm_valid = pm_total_valid(&tw.pm);
 		for (c = 0; c < NCPUS; c++)
@@ -1140,8 +1148,9 @@ tick_window_account(void)
 static void
 tick_window_print(void)
 {
-	uint64_t	rate = tsc_hz();
+	uint64_t	rate = tsc_hz(), ms, by_tsc;
 	unsigned	c;
+	int		still = 0, back;
 	struct line	l;
 
 	if (!handoff_claim(&tw_pending))
@@ -1178,12 +1187,25 @@ tick_window_print(void)
 			put_s(&l, ", which without a TSC rate cannot be "
 				  "checked for a gap longer than its wrap");
 	}
+	back = (int64_t) tw_report.tb < 0;
+	ms = (back ? 0 - tw_report.tb : tw_report.tb) / 1000000;
+	put_s(&l, back ? ", -" : ", ");
+	put_u(&l, ms);
+	put_s(&l, " by the timebase");
 	if (tw_dropped != 0)
 		put_s(&l, "; windows were dropped while one waited to be "
 			  "printed");
 	put_s(&l, " (#593)");
-	/* #920: for the log, not the screen: no verdict in this line */
-	printf_log_only("%s\n", l.b);
+	if (rate != 0 && timebase_resolution_ns() < tick_ns) {
+		by_tsc = tw_report.tsc * 1000 / rate;
+		still = back || ms < by_tsc - by_tsc / 10 ||
+			ms > by_tsc + by_tsc / 10;
+	}
+	if (still)
+		put_s(&l, " -- WRONG: every wait goes by the timebase, and it "
+			  "did not go with the TSC (#1026)");
+	/* #920: for the log, not the screen, but where there is a verdict */
+	printf_log_only_if(!still, "%s\n", l.b);
 
 	for (c = 0; c < NCPUS; c++) {
 		uint64_t	t = tw_report.ticks[c];
@@ -1486,9 +1508,9 @@ clock_event_tick(struct trap_frame *frame)
 	/*
 	 * #318: the anchor the wall clock interpolated from, stamped here before
 	 * hertz_tick() advanced the kept time, is gone with the interpolation:
-	 * both clocks read the timebase (x86_64/time/timebase.c), and utime_tick()
-	 * sets `time' from it.  What is left is the monotonic clock's count for a
-	 * machine with no timebase, a tick at a time, on the master processor.
+	 * both clocks, and utime_get(), read the timebase (#1026,
+	 * x86_64/time/timebase.c).  What is left is the monotonic clock's count
+	 * for a machine with no timebase, a tick at a time, on the master.
 	 */
 	if (cpu == (unsigned) master_cpu)
 		urmach_monotonic_tick();

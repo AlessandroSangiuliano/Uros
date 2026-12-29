@@ -117,7 +117,7 @@
 #endif	/* PTIME_MACH_RT */
 
 #include <mach/mach_host_server.h>
-#include <machine_timebase.h>	/* #318: `time' from the machine's timebase */
+#include <machine_timebase.h>	/* #318: the machine's timebase, if any */
  
 /* bbc_gettime / bbc_settime are declared in <kern/posixtime.h> (#453). */
 
@@ -128,7 +128,13 @@ int		tickadj = 500 / HZ;	/* can adjust 500 usecs per second */
 #endif
 int		bigadj = 1000000;	/* adjust 10*tickadj if adj>bigadj */
 
-/* module declared variables */
+/*
+ * module declared variables
+ *
+ * Where the machine keeps a timebase, the time of day is read from it when it
+ * is asked for (#1026), and `time' and the mapped copy are only what it was
+ * last set to: they are what the tick keeps on a machine without one.
+ */
 volatile time_value_t          time = { 0, 0 };
 integer_t                      timedelta = 0;
 integer_t                      tickdelta = 0;
@@ -209,14 +215,13 @@ utime_tick(void)
 
 #ifdef	MACHINE_TIMEBASE
 	/*
-	 * #318: where the machine keeps a timebase, `time' is read from it
-	 * rather than advanced by a tick, so that a tick held back or lost
-	 * costs it no time (#717); adjtime()'s slew goes to the timebase.
+	 * #1026: where the machine keeps a timebase, the time of day is read
+	 * from it when it is asked for, adjtime()'s slew with it, and the tick
+	 * does nothing for it: the processor that would does not tick while it
+	 * is idle.
 	 */
-	if (machine_timebase_tick(&time, &timedelta, tickdelta)) {
-		update_mapped_time(&time);
+	if (machine_timebase_keeps())
 		return;
-	}
 #endif	/* MACHINE_TIMEBASE */
 	delta = tick;
 	if (timedelta < 0) {
@@ -269,10 +274,7 @@ host_get_time(
 	    time_value_add_usec(current_time, now_tick.tv_nsec/NSEC_PER_USEC);
 	} while ( last_tick.tv_nsec != last_utime_tick.tv_nsec );
 #else	/* PTIME_MACH_RT */
-	do {
-	    current_time->seconds = mtime->seconds;
-	    current_time->microseconds = mtime->microseconds;
-	} while (current_time->seconds != mtime->check_seconds);
+	utime_get(current_time);
 #endif	/* PTIME_MACH_RT */
 
 	return (KERN_SUCCESS);
@@ -292,6 +294,10 @@ host_get_time(
 void
 utime_get(time_value_t *current_time)
 {
+#ifdef	MACHINE_TIMEBASE
+	if (machine_timebase_get(current_time))
+		return;
+#endif	/* MACHINE_TIMEBASE */
 	do {
 	    current_time->seconds = mtime->seconds;
 	    current_time->microseconds = mtime->microseconds;
@@ -373,6 +379,26 @@ host_adjust_time(
 
 	if (host == HOST_NULL)
 		return (KERN_INVALID_HOST);
+
+#ifdef	MACHINE_TIMEBASE
+	/*
+	 * #1026: at the same rates, 500 us a second or ten times that past
+	 * bigadj, but not in steps at the master's ticks: the timebase slews
+	 * the time of day as it is read, on whichever processor.
+	 */
+	{
+		int64_t	us = (int64_t) newadj.seconds * 1000000 +
+			     newadj.microseconds, left;
+
+		if (machine_timebase_adjust(us, (us > bigadj || us < -bigadj ?
+						 10 : 1) * tickadj * hz,
+					    &left)) {
+			oldadj->seconds = (integer_t) (left / 1000000);
+			oldadj->microseconds = (integer_t) (left % 1000000);
+			return (KERN_SUCCESS);
+		}
+	}
+#endif	/* MACHINE_TIMEBASE */
 
 	ndelta = (newadj.seconds * 1000000) + newadj.microseconds;
 

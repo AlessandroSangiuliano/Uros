@@ -68,6 +68,7 @@
 #include <time/callout_test.h>		/* #1025: two of the callout queue's promises */
 #include <time/tsc_agree.h>	/* #318: the counters against the master's */
 #include <time/time_baseline.h>	/* #1024: the time before the change */
+#include <time/timebase.h>	/* #1026: a 32-bit count's base */
 #include <cpu/census_test.h>	/* #657: -c */
 #include <cpu/quiet_census.h>	/* #805: this thread's running is work */
 #include <uros_development.h>	/* #1067: -c is a development kernel's */
@@ -124,6 +125,7 @@ machine_init(void)
 	 */
 	trap_set_handler(LAPIC_TIMER_VECTOR, clock_event_tick);
 	clock_event_init(LAPIC_TIMER_VECTOR);
+	timebase_keep_start();		/* #1026: a 32-bit count's base */
 
 	/*
 	 * #600: with the tick on the HPET's LegacyReplacement, no ISA line may
@@ -860,8 +862,8 @@ machine_processors_ready(void)
 		/*
 		 * #318, #717: the kept time holds through a tick held back on
 		 * the master, at SPLHI and with interrupts off -- at one
-		 * processor as at more, since it is the master's tick that
-		 * keeps the time.
+		 * processor as at more, since it was the master's tick that
+		 * kept the time (#1026).
 		 */
 		tick_hold_test();
 
