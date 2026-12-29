@@ -1,0 +1,101 @@
+Kind: widen
+Issue: #1109
+Holds open: a glyph being drawn on another processor as the display is about to stop decoding -- whoever switches the decoding off waits for one to begin, for 5 s at most, and the glyph takes until the decoding is off, or 20 ms; and says how many ended with it off
+Run: --entry 14 600 -smp 4
+Premise: fbcons: \[widen\] [1-9][0-9]* glyph\(s\) in flight as the display was about to stop decoding
+Note: whether the display decodes is read in the command registers of the functions it is behind, by the processor that draws, and asks nothing of what the console was told
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/pci_screen.c b/uros/src/mach_kernel/x86_64/cpu/pci_screen.c
+index 29f6b0bcc..d62e27920 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/pci_screen.c
++++ b/uros/src/mach_kernel/x86_64/cpu/pci_screen.c
+@@ -32,6 +32,52 @@ static volatile uint32_t screen_steps;
+ static volatile uint8_t	 screen_lock;
+ static uint64_t		 screen_flags;
+ 
++/* 1109-widen-glyph-in-flight: 1, one is wanted; 2, it is being drawn */
++#include <cpu/pci_cfg.h>
++#include <time/tsc.h>
++static volatile uint32_t x1109_wanted;
++static volatile unsigned x1109_flown, x1109_ended_off;
++
++static int
++x1109_decodes(void)
++{
++	unsigned i;
++
++	for (i = 0; i < screen_steps; i++)
++		if (!(pci_cfg_read(0, (uint8_t)(screen_path[i] >> 8),
++				   (uint8_t)((screen_path[i] >> 3) & 0x1F),
++				   (uint8_t)(screen_path[i] & 7), PCI_COMMAND)
++		      & PCI_CMD_MEM_ENABLE))
++			return 0;
++	return 1;
++}
++
++void x1109_in_flight(void);
++void
++x1109_in_flight(void)
++{
++	uint64_t t0 = rdtsc_ordered();
++
++	if (atomic_cmpxchg32(&x1109_wanted, 1, 2) != 1)
++		return;
++	while (x1109_decodes() && rdtsc_ordered() - t0 < tsc_hz() / 50)
++		cpu_pause();
++	x1109_flown++;
++	if (!x1109_decodes())
++		x1109_ended_off++;
++}
++
++static void
++x1109_want(void)
++{
++	uint64_t t0 = rdtsc_ordered();
++
++	x1109_wanted = 1;
++	while (x1109_wanted == 1 && rdtsc_ordered() - t0 < 5 * tsc_hz())
++		cpu_pause();
++	(void) atomic_cmpxchg32(&x1109_wanted, 1, 0);
++}
++
+ int
+ pci_screen_before(uint8_t bus, uint8_t dev, uint8_t func, uint32_t value)
+ {
+@@ -44,6 +90,8 @@ pci_screen_before(uint8_t bus, uint8_t dev, uint8_t func, uint32_t value)
+ 			break;
+ 	if (i == n)
+ 		return -1;
++	if (!(value & PCI_CMD_MEM_ENABLE))
++		x1109_want();		/* 1109-widen-glyph-in-flight */
+ 
+ 	flags = read_rflags();
+ 	interrupts_disable();
+@@ -66,6 +114,11 @@ pci_screen_after(int which, uint32_t value)
+ 	(void) atomic_swap8(&screen_lock, 0);
+ 	if (flags & RFLAGS_IF)
+ 		interrupts_enable();
++	if (value & PCI_CMD_MEM_ENABLE)
++		printf("fbcons: [widen] %u glyph(s) in flight as the display "
++		       "was about to stop decoding, %u of them ended with it "
++		       "off (1109-widen-glyph-in-flight)\n", x1109_flown,
++		       x1109_ended_off);
+ }
+ 
+ void
+diff --git a/uros/src/mach_kernel/x86_64/ddb/fbcons.c b/uros/src/mach_kernel/x86_64/ddb/fbcons.c
+index 65f366291..8ee715758 100644
+--- a/uros/src/mach_kernel/x86_64/ddb/fbcons.c
++++ b/uros/src/mach_kernel/x86_64/ddb/fbcons.c
+@@ -410,8 +410,11 @@ static int paint_cell(uint8_t c, unsigned col, unsigned row)
+ 	(void) atomic_add32(&fb_drawing, 1);
+ 	dark = fb_dark != 0;
+ 	if (!dark && !fb_given) {
++		extern void x1109_in_flight(void);
++
+ 		t0 = rdtsc_ordered();
+ 		render_glyph(c, col, row);
++		x1109_in_flight();	/* 1109-widen-glyph-in-flight */
+ 		fb_cycles += rdtsc_ordered() - t0;
+ 		fb_glyphs++;
+ 		if (fb_off != 0)

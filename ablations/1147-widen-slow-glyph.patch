@@ -6,23 +6,23 @@ Premise: clock_event: \[widen\] [1-9][0-9]* glyphs held 3 ms each in windows 0 a
 Note: the time is waited out by the TSC inside paint_cell(), where it is counted as the glyph's, and only once a window is open, so that fbcons_init()'s clear, before the first tick, is not held: 8000 glyphs at 3 ms would be 24 s of a boot with nothing to ask
 
 diff --git a/uros/src/mach_kernel/x86_64/ddb/fbcons.c b/uros/src/mach_kernel/x86_64/ddb/fbcons.c
-index a27ed061d..4056584ee 100644
+index 65f366291..bada5c90e 100644
 --- a/uros/src/mach_kernel/x86_64/ddb/fbcons.c
 +++ b/uros/src/mach_kernel/x86_64/ddb/fbcons.c
-@@ -364,6 +364,10 @@ static void grid_cell(uint8_t c, unsigned col, unsigned row)
-  * A cell of the panel -- unless a task maps the framebuffer, when the panel is
-  * the task's and nothing is drawn on it (#499).
-  */
+@@ -391,6 +391,10 @@ static void grid_cell(uint8_t c, unsigned col, unsigned row)
+ 	(void) atomic_test_and_set_bit(&fb_dirty[row / 64], row % 64);
+ }
+ 
 +/* 1147-widen-slow-glyph: the glyphs held 3 ms, and when */
 +uint64_t fb_widen_slowed;
 +extern int tick_window_first_two(void);
 +
- static void paint_cell(uint8_t c, unsigned col, unsigned row)
- {
- 	uint64_t t0;
-@@ -376,6 +380,12 @@ static void paint_cell(uint8_t c, unsigned col, unsigned row)
- 	(void) atomic_add32(&fb_drawing, 1);
- 	if (!fb_given) {
+ /*
+  * A cell of the panel -- unless a task maps the framebuffer, when the panel is
+  * the task's and nothing is drawn on it (#499).  Zero when the display does not
+@@ -411,6 +415,12 @@ static int paint_cell(uint8_t c, unsigned col, unsigned row)
+ 	dark = fb_dark != 0;
+ 	if (!dark && !fb_given) {
  		t0 = rdtsc_ordered();
 +		/* 1147-widen-slow-glyph: 3 ms a glyph in the tick's first two windows */
 +		if (tsc_hz() != 0 && tick_window_first_two()) {
@@ -34,10 +34,10 @@ index a27ed061d..4056584ee 100644
  		fb_cycles += rdtsc_ordered() - t0;
  		fb_glyphs++;
 diff --git a/uros/src/mach_kernel/x86_64/time/clock_event.c b/uros/src/mach_kernel/x86_64/time/clock_event.c
-index f93fd27ea..a424e91ea 100644
+index cf74c1f2a..6e2598899 100644
 --- a/uros/src/mach_kernel/x86_64/time/clock_event.c
 +++ b/uros/src/mach_kernel/x86_64/time/clock_event.c
-@@ -1098,6 +1098,34 @@ tick_window_open(uint64_t now)
+@@ -1359,6 +1359,34 @@ tick_window_open(uint64_t now)
  	tw.open = 1;
  }
  
@@ -72,7 +72,7 @@ index f93fd27ea..a424e91ea 100644
  static void
  tick_window_account(void)
  {
-@@ -1329,6 +1357,7 @@ clock_event_drain_reports(void)
+@@ -1616,6 +1644,7 @@ clock_event_drain_reports(void)
  
  	/* Every processor's ticks, whatever the backend (#593). */
  	tick_window_print();

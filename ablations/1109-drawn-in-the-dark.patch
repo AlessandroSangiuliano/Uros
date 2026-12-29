@@ -1,0 +1,19 @@
+Kind: ablation
+Issue: #1109
+Takes out: the look a glyph takes at whether the display decodes memory, once it has counted itself in -- a painter that had begun a row when the display stopped decoding draws the rest of it, and of the rows after it, where nothing answers
+Run: --entry 14 600 -smp 1
+Expect: fbcons: a line said while the display is dark: [1-9][0-9]* glyphs drawn then, .* -- WRONG
+
+diff --git a/uros/src/mach_kernel/x86_64/ddb/fbcons.c b/uros/src/mach_kernel/x86_64/ddb/fbcons.c
+index 65f366291..69fe2edf4 100644
+--- a/uros/src/mach_kernel/x86_64/ddb/fbcons.c
++++ b/uros/src/mach_kernel/x86_64/ddb/fbcons.c
+@@ -408,7 +408,7 @@ static int paint_cell(uint8_t c, unsigned col, unsigned row)
+ 	 * by this glyph.
+ 	 */
+ 	(void) atomic_add32(&fb_drawing, 1);
+-	dark = fb_dark != 0;
++	dark = 0;		/* 1109-drawn-in-the-dark */
+ 	if (!dark && !fb_given) {
+ 		t0 = rdtsc_ordered();
+ 		render_glyph(c, col, row);
