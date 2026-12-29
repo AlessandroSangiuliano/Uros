@@ -352,25 +352,10 @@ struct clock_ops bbc_ops = {
  * a line through the TSC whose pair changes only with the rate or the source,
  * and the floor above, so that no processor is given a reading below one
  * already given on another.  The clock pauses then, and never goes back.
- * Before the timebase starts, or on a machine whose calibration found no rate,
- * the master's tick counts it, a tick at a time, as it did.
  *
  * It has no c_settime: a monotonic clock that could be set would be
  * REALTIME_CLOCK again.
  */
-static volatile uint64_t	mono_ticked;	/* the tick's count, as a fallback */
-
-/*
- * The tick's half, on the master processor: the count a machine without a
- * timebase reads.  One writer, and a reader of a 64-bit aligned word sees it
- * whole.
- */
-void
-urmach_monotonic_tick(void)
-{
-	mono_ticked += (uint64_t) tick * NSEC_PER_USEC;
-}
-
 static int
 mono_config(void)
 {
@@ -388,11 +373,7 @@ mono_gettime(tvalspec_t *cur_time)
 {
 	uint64_t	ns, real;
 
-	if (timebase_ready())
-		timebase_both_ns(&ns, &real);
-	else
-		ns = mono_ticked;
-
+	timebase_both_ns(&ns, &real);
 	cur_time->tv_sec  = (unsigned int) (ns / NSEC_PER_SEC);
 	cur_time->tv_nsec = (clock_res_t) (ns % NSEC_PER_SEC);
 	return (KERN_SUCCESS);

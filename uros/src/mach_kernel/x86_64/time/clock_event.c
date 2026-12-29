@@ -47,9 +47,6 @@
 #include <x86_64/cpu/iommu.h>		/* #598: the refusals, before the panic */
 #include <x86_64/time/backstop.h>	/* #1061: a second interrupt */
 
-/* Stamped here, read by x86_64/time/clock_dev.c's wall_gettime (#318). */
-/* And the monotonic clock advanced with the same stamp (#923). */
-extern void			urmach_monotonic_tick(void);
 /* The monotonic time through clock_dev.c's floor: the queues' clock (#1025). */
 extern uint64_t			urmach_monotonic_ns(void);
 #include <cpus.h>			/* NCPUS */
@@ -1504,16 +1501,6 @@ clock_event_tick(struct trap_frame *frame)
 		ddb_poll_console(frame);
 
 	disable_preemption();
-
-	/*
-	 * #318: the anchor the wall clock interpolated from, stamped here before
-	 * hertz_tick() advanced the kept time, is gone with the interpolation:
-	 * both clocks, and utime_get(), read the timebase (#1026,
-	 * x86_64/time/timebase.c).  What is left is the monotonic clock's count
-	 * for a machine with no timebase, a tick at a time, on the master.
-	 */
-	if (cpu == (unsigned) master_cpu)
-		urmach_monotonic_tick();
 
 	/*
 	 * ⚠️ The full rip, not its low half.  #453 widened this argument to

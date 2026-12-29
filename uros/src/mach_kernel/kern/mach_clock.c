@@ -416,16 +416,20 @@ hertz_tick(
 	thread_quantum_update(my_cpu, thread, 1,
 			      overide_idle?CPU_STATE_SYSTEM:state);
 
+#ifndef	MACHINE_TIMEBASE
 	/*
 	 * Hertz processing performed by the master-cpu
 	 * exclusively.
+	 *
+	 * #1026: where the machine keeps a timebase there is none.  The time
+	 * of day and the ticks since boot are read from it, whoever ticks and
+	 * whoever does not.
 	 */
 	if (my_cpu == master_cpu) {
 		timeout_ticks++;	/* the ticks since boot (#1025) */
 		utime_tick();		/* update Unix (universal) time */
 	}
 
-#ifndef	MACHINE_TIMEBASE
 	/*
 	 * #1025: where the machine keeps no timebase, every processor's tick
 	 * runs its own callout queue, at the time the master's ticks count.
@@ -527,11 +531,15 @@ hertz_tick(
  * Kernel timeout services.
  */
 
+#ifndef	MACHINE_TIMEBASE
 natural_t timeout_ticks = 0;	/* ticks elapsed since bootup */
+#endif	/* MACHINE_TIMEBASE */
 void
 timeout_init(void)
 {
+#ifndef	MACHINE_TIMEBASE
 	timeout_ticks = 0;
+#endif	/* MACHINE_TIMEBASE */
 	timeout_callouts_init();		/* #1025 */
 }
 

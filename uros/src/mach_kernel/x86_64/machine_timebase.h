@@ -18,20 +18,19 @@
 #define	MACHINE_TIMEBASE	1
 
 /*
- * Whether the timebase keeps the time of day, so that utime_tick() has none of
- * it to do; 0 before it starts, and `time' is the tick's until then.
+ * utime_get()'s: the time of day, as REALTIME_CLOCK gives it.  0 before the
+ * timebase starts.
  */
-int	machine_timebase_keeps(void);
-
-/* utime_get()'s: the time of day, as REALTIME_CLOCK gives it.  0 before. */
 int	machine_timebase_get(time_value_t *t);
 
+/* kern/time_out.h's timeout_ticks (#1026): the ticks since the start. */
+natural_t	machine_timeout_ticks(void);
+
 /*
- * host_adjust_time()'s: the time of day is to move by `new_us' microseconds, at
- * `ppm' of them a second; `*old_us' is what was left of the slew before.  0
- * before the timebase starts.
+ * host_adjust_time()'s: the time of day is to move by `us' microseconds, at
+ * `ppm' of them a second.  Answers what was left of the slew before.
  */
-int	machine_timebase_adjust(int64_t new_us, unsigned ppm, int64_t *old_us);
+int64_t	machine_timebase_adjust(int64_t us, unsigned ppm);
 
 /* utime_set()'s and utime_init()'s: the time of day, to the timebase. */
 void	machine_timebase_set(time_value_t t);

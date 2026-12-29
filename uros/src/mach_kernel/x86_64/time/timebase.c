@@ -762,10 +762,16 @@ timebase_count(void)
  * ── kern/posixtime.c's hooks (<machine_timebase.h>) ───────────────────────
  */
 
-int
-machine_timebase_keeps(void)
+/*
+ * Through the floor: a reader that has moved to a processor whose counter is
+ * behind must not find fewer ticks than it had, and take the difference for
+ * four thousand million of them.
+ */
+natural_t
+machine_timeout_ticks(void)
 {
-	return timebase_ready();
+	return (natural_t) (timebase_floor(timebase_mono_ns())
+			    / (NS_PER_SEC / (uint64_t) hz));
 }
 
 /*
@@ -774,25 +780,23 @@ machine_timebase_keeps(void)
  * out, and not from this processor's: a reading already given may be a little
  * past this one, with a little more of the old slew in it.
  */
-int
-machine_timebase_adjust(int64_t new_us, unsigned ppm, int64_t *old_us)
+int64_t
+machine_timebase_adjust(int64_t us, unsigned ppm)
 {
-	struct tb_wall		*w = &tb.wall;
-	uint64_t		now;
-	int64_t			done;
+	struct tb_wall	*w = &tb.wall;
+	uint64_t	now;
+	int64_t		done, left;
 
-	if (!timebase_ready() || ppm == 0)
-		return 0;
 	tb_write_begin();
 	now = timebase_floor(tb_at(&tb, tb_count(&tb)));
 	done = tb_slewed(w, now);
-	*old_us = (w->slew_ns - done) / 1000;
+	left = (w->slew_ns - done) / 1000;
 	w->off += done;
-	w->slew_ns = new_us * 1000;
+	w->slew_ns = us * 1000;
 	w->slew_from = now;
 	w->slew_per = 1000000 / ppm;
 	tb_write_end();
-	return 1;
+	return left;
 }
 
 void

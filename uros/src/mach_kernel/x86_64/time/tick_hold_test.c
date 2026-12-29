@@ -18,7 +18,8 @@
  * This holds the master for TH_MS, five ticks and a half, at SPLHI and then
  * with interrupts off, and reads the kept time before the hold and at its end,
  * still held: it must have moved by what the TSC did.  Kept by the tick,
- * however the tick sets it, it has not moved.
+ * however the tick sets it, it has not moved.  And so for timeout_ticks, the
+ * ticks since boot, which the master's tick counted (#1026).
  *
  * And a timeout due inside each hold, TH_DUE_MS in, must fire when the hold
  * ends, within a tick and a millisecond of it (#717): the timeouts are
@@ -73,9 +74,13 @@ th_usec(const time_value_t *t)
 	return (uint64_t) t->seconds * 1000000ULL + (uint64_t) t->microseconds;
 }
 
-/* The kept time, in microseconds, and the TSC on both sides of the reading. */
+/*
+ * The kept time, in microseconds, and the ticks since boot, with the TSC on
+ * both sides of the reading.
+ */
 struct th_reading {
 	uint64_t	before, kept, after;
+	natural_t	ticks;
 };
 
 static void
@@ -85,6 +90,7 @@ th_read(struct th_reading *r)
 
 	r->before = rdtsc_ordered();
 	utime_get(&t);
+	r->ticks = timeout_ticks;
 	r->after = rdtsc_ordered();
 	r->kept = th_usec(&t);
 }
@@ -105,6 +111,7 @@ th_one(int intr_off, uint64_t rate)
 	const char	*how = intr_off ? "with interrupts off" : "at SPLHI";
 	struct th_reading	r0, r1;
 	uint64_t	kept, least, most, slack, allowed, c_end, w, late;
+	unsigned	ticks;
 	spl_t		s = 0;
 
 	/* #717: a timeout due TH_DUE_MS into the hold, on the master's queue. */
@@ -167,6 +174,12 @@ th_one(int intr_off, uint64_t rate)
 	       (unsigned long long) least, (unsigned long long) most,
 	       kept + slack >= least && kept <= most + slack ? ""
 	       : " -- WRONG, it is the tick that keeps it");
+	ticks = (unsigned) (r1.ticks - r0.ticks);
+	printf("tick_hold: the master held %s for %u ms: %u tick(s) since boot "
+	       "more at its end, of %d us each%s (#1026)\n", how, TH_MS, ticks,
+	       tick, ticks >= (unsigned) (least / (unsigned) tick) &&
+	       ticks <= (unsigned) (most / (unsigned) tick) + 1 ? ""
+	       : " -- WRONG, it is the master's tick that counts them");
 }
 
 void
