@@ -14,6 +14,7 @@
 
 #include <cpu/acpi.h>
 #include <cpu/pci_cfg.h>
+#include <cpu/pci_screen.h>	/* #1109: whom a command register concerns */
 #include <cpu/regs.h>	/* inb/outl and the other widths */
 #include <pmap/pmap.h>
 #include <kern/misc_protos.h>
@@ -239,9 +240,10 @@ pci_cfg_read(uint16_t segment, uint8_t bus, uint8_t dev, uint8_t func,
 	}
 }
 
-void
-pci_cfg_write(uint16_t segment, uint8_t bus, uint8_t dev, uint8_t func,
-	      uint16_t reg, uint32_t value)
+/* The write itself, by whichever mechanism the machine has. */
+static void
+cfg_put(uint16_t segment, uint8_t bus, uint8_t dev, uint8_t func, uint16_t reg,
+	uint32_t value)
 {
 	if (reg >= pci_cfg_bytes()) {		/* #1181 */
 		printf("pci: write to %04x:%02x:%02x.%u reg 0x%x is past the "
@@ -290,6 +292,23 @@ pci_cfg_write(uint16_t segment, uint8_t bus, uint8_t dev, uint8_t func,
 
 		pci_cfg_port_leave(flags);
 	}
+}
+
+/*
+ * #1109: and the console told, before and after, when the function is one its
+ * screen is behind and the register the one that switches memory decoding.
+ */
+void
+pci_cfg_write(uint16_t segment, uint8_t bus, uint8_t dev, uint8_t func,
+	      uint16_t reg, uint32_t value)
+{
+	int screen = -1;
+
+	if (segment == 0 && reg == PCI_COMMAND)
+		screen = pci_screen_before(bus, dev, func, value);
+	cfg_put(segment, bus, dev, func, reg, value);
+	if (screen >= 0)
+		pci_screen_after(screen, value);
 }
 
 /*

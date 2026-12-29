@@ -96,6 +96,7 @@
 #include <pmap/pmap.h>		/* #455: -C, the pmap under concurrency */
 #include <trap/trap.h>		/* trap_set_handler */
 #include <ddb/fbcons.h>	/* #568: the other output, mapped once the pmap is up */
+#include <cpu/pci_screen.h>	/* #1109: and the functions it is behind */
 
 /*
  * Machine initialisation, called once the machine-independent kernel is far
@@ -152,6 +153,8 @@ machine_init(void)
 	 */
 	pmap_enable_wc();
 	fbcons_init();
+	/* #1109: and what it is behind, which may stop it answering. */
+	pci_screen_init();
 #if	UROS_DEVELOPMENT
 	fbcons_dark_selftest();
 #endif	/* UROS_DEVELOPMENT */
