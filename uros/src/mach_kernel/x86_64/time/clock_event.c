@@ -46,8 +46,9 @@
 #include <x86_64/time/window.h>		/* #593: what both windows share */
 #include <x86_64/cpu/iommu.h>		/* #598: the refusals, before the panic */
 #include <x86_64/time/backstop.h>	/* #1061: a second interrupt */
+#include <kern/assert.h>
 #include <kern/processor.h>		/* #1026: is this processor idle */
-#include <kern/sched.h>			/* #1027: sched_slice_us */
+#include <kern/sched.h>			/* #1027: thread_slice_update */
 #include <machine/slice.h>
 #include <x86_64/power_save.h>		/* #1026: machine_idle_note, _poke */
 
@@ -82,8 +83,9 @@ extern uint64_t			urmach_monotonic_ns(void);
  * own timer, and a rate ten times higher is ten times as many processors woken
  * out of HLT (#357) to be told there is nothing to do.
  *
- * Why not slower.  10 ms is already a coarse quantum; below that the tick
- * stops being able to express the scheduler's own accounting.
+ * Why not slower.  What a thread has used goes into its priority at the tick,
+ * and 10 ms is coarse for that already.  Its slice no longer waits for one: it
+ * ends at a deadline of its own (#1027).
  *
  * And only a processor that has a thread to run pays it (#1026).  Until then
  * every arm was one tick, busy or idle, and #1024 measured what that cost on
@@ -226,16 +228,20 @@ static void tscdl_setup(uint8_t vector)
 static uint64_t	due_tsc[NCPUS];
 
 /*
- * #1025: where each processor's timer is armed now, in TSC counts, and
- * whether for its callout queue's next event rather than its tick (due_tsc[]);
- * the queue's next event, as machine_callout_new() gave it, 0 for none; and
- * whether the processor is inside its clock's handler, which arms the timer
- * itself once it is done.  Each processor's own, except that callout_due_tsc[]
- * of another one is written by whoever put a callout on its queue, under that
- * queue's lock.
+ * #1025: where each processor's timer is armed now, in TSC counts, and for
+ * what: its tick (due_tsc[]), its callout queue's next event, or the end of the
+ * running thread's slice (#1027, processor->slice_end); the queue's next event,
+ * as machine_callout_new() gave it, 0 for none; and whether the processor is
+ * inside its clock's handler, which arms the timer itself once it is done.
+ * Each processor's own, except that callout_due_tsc[] of another one is written
+ * by whoever put a callout on its queue, under that queue's lock.
  */
+#define TIMER_FOR_TICK		0
+#define TIMER_FOR_CALLOUT	1
+#define TIMER_FOR_SLICE		2
+
 static uint64_t		armed_tsc[NCPUS];
-static unsigned char	armed_for_callout[NCPUS];
+static unsigned char	armed_for[NCPUS];
 static volatile uint64_t	callout_due_tsc[NCPUS];
 static unsigned char	in_clock_handler[NCPUS];
 static uint64_t		callout_interrupts[NCPUS];
@@ -243,14 +249,40 @@ static uint64_t		callout_for_nothing[NCPUS];	/* none was due */
 static uint64_t		callout_messages[NCPUS];
 
 /*
+ * 🔑 ONE INTERRUPT, ONE ARM (#1027).
+ *
+ * The clock's interrupt knows the tick's next deadline and the queue's, and not
+ * the third that its processor may have: the end of the next slice, which
+ * begins once the next thread is chosen, and that is done as the trap leaves
+ * (trap_take_ast()).  Armed in the handler, the timer was to be armed again
+ * there; and each arm leaves the guest under a hypervisor.
+ *
+ * So the handler leaves it owed, the deadline that has come still in
+ * armed_tsc[], and it is armed for whichever comes first (timer_settle()):
+ *
+ *   by machine_slice_set(), as the next thread's slice begins, or as the same
+ *   thread is chosen again;
+ *   by clock_event_settle(), as the trap leaves with no other chosen, and
+ *   before it runs anything else than that choice -- a thread's return
+ *   handlers may sleep, or run for long.
+ *
+ * Interrupts are off from the handler to one of the two, but for what
+ * ast_taken() and thread_block_reason() do on their way to the choice: an
+ * interrupt that lands there settles it as it leaves, and a callout put on the
+ * queue there finds a deadline gone by and arms nothing.  An arm that nobody
+ * made is a deadline gone by like a lost interrupt's, and what looks for these
+ * finds it (clock_event_lost()).
+ */
+static unsigned char	timer_owed[NCPUS];
+
+/*
  * 🔑 A PROCESSOR WITH NOTHING TO RUN HAS NO TICK (#1026).
  *
- * What the tick does, it does for the thread it finds: its quantum, its
- * priority that goes down with use, which half of its time it is in, and the
- * quiescent state of one that neither switches nor waits.  A processor with
- * nothing to run has none of these, and since #318, #1025 and #788 the clocks,
- * the waits and the processors' times are read from the timebase and the TSC
- * and count no ticks.
+ * What the tick does, it does for the thread it finds: its priority that goes
+ * down with use, which half of its time it is in, and the quiescent state of
+ * one that neither switches nor waits.  A processor with nothing to run has
+ * none of these, and since #318, #1025 and #788 the clocks, the waits and the
+ * processors' times are read from the timebase and the TSC and count no ticks.
  *
  *   IT STOPS at the tick that finds the processor idle, in place of the arm
  *   for the next one: the timer is armed for the processor's callout queue
@@ -294,9 +326,15 @@ static void	tick_restart(unsigned cpu);
 static int	clock_event_queue_at_the_tick(void);
 static void	clock_event_master_looks(struct trap_frame *frame);
 
+static int	timer_by_deadline(void);
+static int	timer_tick_is_due(unsigned cpu, uint64_t *by);
+static void	timer_sooner(unsigned cpu);
+static void	timer_owe(unsigned cpu);
+static void	timer_for_queue(unsigned cpu);
 static void	clock_event_callout_arm(unsigned cpu);
-static void	clock_event_callout_interrupt(unsigned cpu,
-					      struct trap_frame *frame);
+static void	clock_event_between_ticks(unsigned cpu,
+					  struct trap_frame *frame,
+					  uint64_t by);
 static void	clock_event_callout_message(struct trap_frame *frame);
 
 /*
@@ -318,7 +356,7 @@ struct lost_note {
 	uint32_t	lvt;		/* the LVT timer */
 	uint32_t	level;
 	unsigned char	deadline;	/* reg is IA32_TSC_DEADLINE */
-	unsigned char	for_callout;
+	unsigned char	armed_for;
 	unsigned char	by;
 };
 
@@ -355,6 +393,7 @@ static void timer_programmed(void)
 		timer_programs[cpu]++;
 }
 
+/* The tick's next deadline, by the schedule it keeps. */
 static uint64_t next_due_tsc(uint64_t now, uint64_t ticks)
 {
 	unsigned cpu = cpu_number();
@@ -365,11 +404,16 @@ static uint64_t next_due_tsc(uint64_t now, uint64_t ticks)
 		next = last + ticks;
 	if (cpu < NCPUS)
 		due_tsc[cpu] = next;
-	if (cpu < NCPUS) {
-		armed_tsc[cpu] = next;		/* #1025 */
-		armed_for_callout[cpu] = 0;
-	}
 	return next;
+}
+
+/* Where the timer is armed, written by whoever arms it (#1025). */
+static void timer_is_armed(unsigned cpu, uint64_t tsc, unsigned char what)
+{
+	if (cpu < NCPUS) {
+		armed_tsc[cpu] = tsc;
+		armed_for[cpu] = what;
+	}
 }
 
 static void forget_due_tsc(void)
@@ -378,15 +422,12 @@ static void forget_due_tsc(void)
 
 	if (cpu < NCPUS)
 		due_tsc[cpu] = 0;
-	if (cpu < NCPUS) {
-		armed_tsc[cpu] = 0;		/* #1025 */
-		armed_for_callout[cpu] = 0;
-	}
+	timer_is_armed(cpu, 0, TIMER_FOR_TICK);
 }
 
 static int tscdl_arm(uint64_t ns)
 {
-	uint64_t ticks, now, rate = tsc_hz();
+	uint64_t ticks, now, next, rate = tsc_hz();
 
 	/*
 	 * Read at every arm rather than copied at probe (#508): the refinement
@@ -412,8 +453,10 @@ static int tscdl_arm(uint64_t ns)
 		ticks = 1;		/* never arm for "now or earlier" */
 
 	now = rdtsc();
+	next = next_due_tsc(now, ticks);
+	timer_is_armed(cpu_number(), next, TIMER_FOR_TICK);
 	timer_programmed();
-	wrmsr(MSR_IA32_TSC_DEADLINE, next_due_tsc(now, ticks));
+	wrmsr(MSR_IA32_TSC_DEADLINE, next);
 	return 1;
 }
 
@@ -487,8 +530,10 @@ static int lapic_arm(uint64_t ns)
 		uint64_t ticks = (ns / NS_PER_SEC) * rate
 			       + ((ns % NS_PER_SEC) * rate) / NS_PER_SEC;
 		uint64_t now = rdtsc();
-		uint64_t d = next_due_tsc(now, ticks ? ticks : 1) - now;
+		uint64_t next = next_due_tsc(now, ticks ? ticks : 1);
+		uint64_t d = next - now;
 
+		timer_is_armed(cpu_number(), next, TIMER_FOR_TICK);
 		ns = (d / rate) * NS_PER_SEC + ((d % rate) * NS_PER_SEC) / rate;
 	} else {
 		forget_due_tsc();
@@ -565,13 +610,13 @@ static const struct clock_event_ops *ops;
 
 /*
  * The timer armed for `tsc', or for as near it as it can count, and where that
- * is kept: for the callout queue's next event, or for the tick's.  0 where the
- * backend refused, and nothing is changed; and where it arms no such deadline,
- * which one that has the tick stopped finds when the tick is leaving for the
- * HPET (clock_event_leave(), #1026).
+ * is kept, with what it is for, TIMER_FOR_*.  0 where the backend refused, and
+ * nothing is changed; and where it arms no such deadline, which one that has
+ * the tick stopped finds when the tick is leaving for the HPET
+ * (clock_event_leave(), #1026).
  */
 static int
-timer_arm_until(unsigned cpu, uint64_t tsc, int for_callout)
+timer_arm_until(unsigned cpu, uint64_t tsc, unsigned char what)
 {
 	const struct clock_event_ops	*to = ops;	/* once: it changes */
 	uint64_t			at;
@@ -579,8 +624,7 @@ timer_arm_until(unsigned cpu, uint64_t tsc, int for_callout)
 	at = to->arm_until != 0 ? to->arm_until(tsc) : 0;
 	if (at == 0)
 		return 0;
-	armed_tsc[cpu] = at;
-	armed_for_callout[cpu] = (unsigned char) for_callout;
+	timer_is_armed(cpu, at, what);
 	return 1;
 }
 
@@ -806,7 +850,7 @@ clock_event_arm_cost(uint64_t *cycles, unsigned n, unsigned *on_cpu)
 			: (left / rate) * NS_PER_SEC
 			  + ((left % rate) * NS_PER_SEC) / rate);
 	due_tsc[cpu] = saved;
-	clock_event_callout_arm(cpu);	/* #1025: and the queue's, if sooner */
+	timer_sooner(cpu);	/* #1025: and the queue's or a slice's end */
 	percpu_intr_enable();
 	return n;
 }
@@ -888,7 +932,7 @@ clock_event_resetup(void *arg)
 	leaving->stop();
 	ops->setup(event_vector);
 	(void) ops->arm(tick_ns);
-	clock_event_callout_arm(cpu);	/* #1025 */
+	timer_sooner(cpu);		/* #1025, #1027 */
 }
 
 static int
@@ -1627,6 +1671,7 @@ clock_event_tick(struct trap_frame *frame)
 	unsigned	cpu = cpu_number();
 	boolean_t	usermode;
 	vm_offset_t	pc;
+	uint64_t	by = 0;
 
 	/*
 	 * #1061: how long after its deadline this interrupt came, the latest of
@@ -1644,12 +1689,12 @@ clock_event_tick(struct trap_frame *frame)
 		timer_interrupts[cpu]++;		/* #1027 */
 
 	/*
-	 * #1025: armed for this processor's callout queue, before its tick --
-	 * the callouts due, and the timer armed for whichever comes first,
-	 * and none of the tick's work, which waits for the tick's own deadline.
+	 * #1025: before this processor's tick -- the callouts due, and the end
+	 * of a slice (#1027), and none of the tick's work, which waits for the
+	 * tick's own deadline.
 	 */
-	if (cpu < NCPUS && armed_for_callout[cpu]) {
-		clock_event_callout_interrupt(cpu, frame);
+	if (cpu < NCPUS && !timer_tick_is_due(cpu, &by)) {
+		clock_event_between_ticks(cpu, frame, by);
 		return;
 	}
 
@@ -1832,15 +1877,20 @@ clock_event_tick(struct trap_frame *frame)
 	 * handler runs again for it from spl_replay() when the level drops; a
 	 * second acknowledgement there dismissed whatever the processor had in
 	 * service by then, which <trap/trap.h> says of trap_in_replay().
+	 *
+	 * #1027: and armed as the trap leaves, once the next thread is chosen,
+	 * where the timer is armed by a deadline.
 	 */
 	if (!trap_in_replay())
 		lapic_eoi();
-	if (cpu < NCPUS && tick_finds_idle() && !tick_wanted(cpu)) {
-		(void) next_due_tsc(rdtsc(), tick_counts());
-		tick_stop(cpu);			/* #1026 */
-	} else {
+	if (cpu >= NCPUS || !timer_by_deadline())
 		(void) clock_event_arm_tick();
-		clock_event_callout_arm(cpu);	/* #1025: if sooner */
+	else {
+		(void) next_due_tsc(rdtsc(), tick_counts());
+		if (tick_finds_idle() && !tick_wanted(cpu))
+			tick_stop(cpu);			/* #1026 */
+		else
+			timer_owe(cpu);
 	}
 	if (cpu == (unsigned) master_cpu)
 		backstop_tick();	/* #1061: is the backstop beating */
@@ -1900,9 +1950,8 @@ callout_ns_to_tsc(uint64_t when)
 
 /*
  * Arm this processor's timer for its queue's next event if that comes before
- * what it is armed for: outside the clock's handler, as a callout is put on
- * the queue, and inside it, after the tick's own arm.  Interrupts held off or
- * deferred by the caller.
+ * what it is armed for, outside the clock's handler, as a callout is put on the
+ * queue.  Interrupts held off or deferred by the caller.
  */
 static void
 clock_event_callout_arm(unsigned cpu)
@@ -1913,16 +1962,168 @@ clock_event_callout_arm(unsigned cpu)
 		return;
 	c = callout_due_tsc[cpu];
 	if (c != 0 && (armed_tsc[cpu] == 0 || c < armed_tsc[cpu]))
-		(void) timer_arm_until(cpu, c, 1);
+		(void) timer_arm_until(cpu, c, TIMER_FOR_CALLOUT);
 }
 
 /* ------------------------------------------- the end of a slice ------- */
 
-/* A tick takes for over a slice that ends less than half a tick past it. */
+/* Whether the timer is armed for a deadline, and not for a tick at a time. */
+static int
+timer_by_deadline(void)
+{
+	return ops != 0 && ops->arm_until != 0 && tsc_hz() != 0;
+}
+
+int
+clock_event_by_deadline(void)
+{
+	return timer_by_deadline();
+}
+
+/*
+ * How far ahead an interrupt of the clock's looks for the end of a slice.  A
+ * little: an end so near is worth no interrupt of its own, and a slice as long
+ * as a tick, begun as one ends the slice before, would have it each time.  Half
+ * a tick where the tick alone ends a slice, which is at the nearest one then.
+ */
+#define SLICE_SLACK_US	50
+
+static uint64_t
+slice_slack(void)
+{
+	return machine_slice_counts(timer_by_deadline() ? SLICE_SLACK_US :
+				    (unsigned) (tick_ns / 2000));
+}
+
 unsigned long
 machine_slice_due(void)
 {
-	return rdtsc() + machine_slice_counts((unsigned) (tick_ns / 2000));
+	return rdtsc() + slice_slack();
+}
+
+/*
+ * Whether the interrupt that has come is the tick's, by the deadline of the
+ * tick and not by what the timer was armed for: a timer armed again for
+ * something sooner may have fired already for what it was armed for before.
+ * And by when a deadline has come, for the two others: now, or the timer's own
+ * deadline where its clock is a little ahead of the TSC.  With the tick
+ * stopped, an interrupt that comes with the timer armed for nothing is the tick
+ * that was stopped too late.
+ */
+static int
+timer_tick_is_due(unsigned cpu, uint64_t *by)
+{
+	uint64_t	now, armed = armed_tsc[cpu];
+
+	if (!timer_by_deadline())
+		return 1;
+	now = rdtsc();
+	if (armed > now && armed - now < tick_counts() / 16)
+		now = armed;
+	*by = now;
+	if (tick_idle[cpu].off)
+		return armed_for[cpu] == TIMER_FOR_TICK;
+	return due_tsc[cpu] <= now;
+}
+
+/*
+ * The timer armed for what comes first (#1027): the tick's deadline, the
+ * queue's next event, or the end of the running thread's slice.  Interrupts
+ * off.
+ */
+static void
+timer_settle(unsigned cpu)
+{
+	uint64_t	first = due_tsc[cpu], c = callout_due_tsc[cpu];
+	uint64_t	end = cpu_to_processor(cpu)->slice_end;
+	unsigned char	what = TIMER_FOR_TICK;
+
+	timer_owed[cpu] = 0;
+	if (tick_idle[cpu].off) {
+		timer_for_queue(cpu);
+		return;
+	}
+	if (c != 0 && c < first) {
+		first = c;
+		what = TIMER_FOR_CALLOUT;
+	}
+	if (end != 0 && end < first) {
+		first = end;
+		what = TIMER_FOR_SLICE;
+	}
+	if (first == 0 || !timer_arm_until(cpu, first, what)) {
+		(void) clock_event_arm_tick();
+		timer_sooner(cpu);
+	}
+}
+
+/*
+ * The clock's interrupt is done, and its timer is to be armed: as the trap
+ * leaves, or here from a replay, which leaves none.
+ */
+static void
+timer_owe(unsigned cpu)
+{
+	if (trap_in_replay())
+		timer_settle(cpu);
+	else
+		timer_owed[cpu] = 1;
+}
+
+void
+clock_event_settle(void)
+{
+	unsigned	cpu = cpu_number();
+
+	assert(!interrupts_enabled());
+	if (cpu < NCPUS && timer_owed[cpu])
+		timer_settle(cpu);
+}
+
+/*
+ * The timer has just been armed for the tick, or for nothing: and for what
+ * comes before, if anything does.  Interrupts off.
+ */
+static void
+timer_sooner(unsigned cpu)
+{
+	uint64_t	end;
+
+	if (cpu >= NCPUS)
+		return;
+	clock_event_callout_arm(cpu);
+	end = cpu_to_processor(cpu)->slice_end;
+	if (end != 0 && end < armed_tsc[cpu])
+		(void) timer_arm_until(cpu, end, TIMER_FOR_SLICE);
+}
+
+/*
+ * <machine/slice.h>: the slice of the thread that this processor runs, or is
+ * about to switch to, ends somewhere else than it did.  At splsched.  The timer
+ * is armed for that if it is armed for something later; and if the interrupt
+ * that brought this processor here left it to be armed, it is armed for
+ * whatever comes first.
+ */
+void
+machine_slice_set(void)
+{
+	unsigned	cpu = cpu_number();
+	uint64_t	end;
+	int		enabled;
+
+	if (cpu >= NCPUS)
+		return;
+	end = current_processor()->slice_end;
+	if (!timer_owed[cpu] && (end == 0 || end >= armed_tsc[cpu]))
+		return;
+	enabled = interrupts_enabled();
+	interrupts_disable();
+	if (timer_owed[cpu])
+		timer_settle(cpu);
+	else if (end < armed_tsc[cpu])
+		(void) timer_arm_until(cpu, end, TIMER_FOR_SLICE);
+	if (enabled)
+		interrupts_enable();
 }
 
 /* ----------------------------------- a processor with nothing to run ---- */
@@ -2018,12 +2219,11 @@ timer_for_queue(unsigned cpu)
 	callout_next_event();
 	in_clock_handler[cpu] = 0;
 	c = callout_due_tsc[cpu];
-	if (c == 0 || !timer_arm_until(cpu, c, 1)) {
+	if (c == 0 || !timer_arm_until(cpu, c, TIMER_FOR_CALLOUT)) {
 		to = ops;
 		if (to->disarm != 0)
 			to->disarm();
-		armed_tsc[cpu] = 0;
-		armed_for_callout[cpu] = 0;
+		timer_is_armed(cpu, 0, TIMER_FOR_TICK);
 	}
 	if (lose_when_stopped[cpu] && clock_event_lose())
 		lose_when_stopped[cpu] = 0;	/* callout_test [8]'s */
@@ -2070,7 +2270,7 @@ tick_restart(unsigned cpu)
 	tick_idle_set(cpu, 0, due, n);
 	tick_idle[cpu].longer = n != 0;
 	if ((armed_tsc[cpu] == 0 || due < armed_tsc[cpu]) &&
-	    !timer_arm_until(cpu, due, 0))
+	    !timer_arm_until(cpu, due, TIMER_FOR_TICK))
 		(void) clock_event_arm_tick();
 }
 
@@ -2203,36 +2403,41 @@ clock_event_master_looks(struct trap_frame *frame)
 }
 
 /*
- * The interrupt the timer gave for the queue: its callouts due run, the ones
- * that only make a thread runnable here; then the timer is armed for the
- * tick's deadline, or the queue's next event if that is sooner.  Preemption
- * held off across it, for clock_event_tick()'s reason, and acknowledged
- * before the arm, for its other one.
+ * An interrupt of the timer's that is not the tick's.  The callouts due by `by'
+ * run, the ones that only make a thread runnable here; then the running
+ * thread's slice, if it is over by then, which looks for who is ready (#1027).
+ * Then the timer is armed, for the queue alone with the tick stopped.
+ * Preemption held off across it, for clock_event_tick()'s reason, and
+ * acknowledged before the arm, for its other one.
  */
 static void
-clock_event_callout_interrupt(unsigned cpu, struct trap_frame *frame)
+clock_event_between_ticks(unsigned cpu, struct trap_frame *frame, uint64_t by)
 {
-	uint64_t	tick, c;
+	processor_t	me = cpu_to_processor(cpu);
+	uint64_t	c = callout_due_tsc[cpu];
+	int		queues = armed_for[cpu] == TIMER_FOR_CALLOUT &&
+				 armed_tsc[cpu] <= by;
 
-	callout_interrupts[cpu]++;
+	if (queues)
+		callout_interrupts[cpu]++;
 	if (cpu == (unsigned) master_cpu && tick_idle[cpu].off)
 		clock_event_master_looks(frame);	/* #1026 */
 	disable_preemption();
-	in_clock_handler[cpu] = 1;
-	if (callout_process(machine_callout_now()) == 0)
-		callout_for_nothing[cpu]++;
-	in_clock_handler[cpu] = 0;
+	if (queues || (c != 0 && c <= by)) {
+		in_clock_handler[cpu] = 1;
+		if (callout_process(machine_callout_now()) == 0 && queues)
+			callout_for_nothing[cpu]++;
+		in_clock_handler[cpu] = 0;
+	}
+	by += slice_slack();
+	if (me->slice_end != 0 && me->slice_end <= by)
+		thread_slice_update(me, current_thread(), by);
 	if (!trap_in_replay())
 		lapic_eoi();
-	tick = due_tsc[cpu];
-	c = callout_due_tsc[cpu];
 	if (tick_idle[cpu].off)
 		timer_for_queue(cpu);			/* #1026: no tick */
-	else if (c == 0 || (tick != 0 && tick <= c) ||
-		 !timer_arm_until(cpu, c, 1)) {
-		if (tick == 0 || !timer_arm_until(cpu, tick, 0))
-			(void) clock_event_arm_tick();
-	}
+	else
+		timer_owe(cpu);
 	enable_preemption_no_check();
 }
 
@@ -2278,14 +2483,14 @@ clock_event_callout_message(struct trap_frame *frame)
  * and says WRONG of a boot with nothing wrong.  How late one has come is kept
  * (lost_latest[]) and said, so that the second is measured against a number.
  *
- * Armed again for the next tick, and for the queue's next event if that comes
- * first -- long due by now, and so at once.  With the tick stopped (#1026) for
- * the queue alone; and a timer armed for nothing has lost nothing.  The note
- * keeps what the timer's own register read: IA32_TSC_DEADLINE, which the timer
- * clears as it fires (SDM Vol. 3A 253668-093US 13.5.4.1), so that 0 says a
- * timer that fired and an interrupt that never reached its handler, and the
- * deadline still there a timer that never fired; or the countdown, which reads
- * 0 once it has run out.
+ * Armed again for the next tick, and for the queue's next event or the end of a
+ * slice if that comes first -- long due by now, and so at once.  With the tick
+ * stopped (#1026) for the queue alone; and a timer armed for nothing has lost
+ * nothing.  The note keeps what the timer's own register read:
+ * IA32_TSC_DEADLINE, which the timer clears as it fires (SDM Vol. 3A
+ * 253668-093US 13.5.4.1), so that 0 says a timer that fired and an interrupt
+ * that never reached its handler, and the deadline still there a timer that
+ * never fired; or the countdown, which reads 0 once it has run out.
  */
 static int
 clock_event_lost(unsigned cpu, unsigned by)
@@ -2323,7 +2528,7 @@ clock_event_lost(unsigned cpu, unsigned by)
 					     : lapic_timer_count();
 			n->lvt = lapic_timer_lvt();
 			n->level = p->ipl;
-			n->for_callout = armed_for_callout[cpu];
+			n->armed_for = armed_for[cpu];
 			n->by = (unsigned char) by;
 		}
 		smp_wmb();
@@ -2331,11 +2536,12 @@ clock_event_lost(unsigned cpu, unsigned by)
 		machine_idle_note();
 	}
 
+	timer_owed[cpu] = 0;		/* an arm nobody made is made here */
 	if (tick_idle[cpu].off)
 		armed_tsc[cpu] = 0;
 	else
 		(void) clock_event_arm_tick();
-	clock_event_callout_arm(cpu);
+	timer_sooner(cpu);
 	return 1;
 }
 
@@ -2411,11 +2617,12 @@ clock_event_lost_say(unsigned cpu, uint32_t i)
 	struct lost_note	*n = &lost_note[cpu][i];
 	uint64_t		khz = tsc_hz() / 1000;
 	static const char * const nth[LOST_SAID] = { "st", "nd", "rd", "th" };
+	static const char * const what[] = { "tick", "callouts", "slice" };
 
 	printf("clock_event: cpu %u's timer interrupt for its %s never came, "
 	       "found %llu ms after its deadline %s; the %s %#llx%s; LVT %#x, "
 	       "level %u; armed again, the %u%s time -- WRONG (#1061)\n", cpu,
-	       n->for_callout ? "callouts" : "tick",
+	       what[n->armed_for],
 	       (unsigned long long) (khz != 0 ? n->late / khz : 0),
 	       n->by == CLOCK_EVENT_LOST_BY_MESSAGE ? "at a message" :
 	       backstop_source() == BACKSTOP_RTC ? "by the RTC" : "by the 8254",

@@ -42,6 +42,7 @@
 #include <trap/trap.h>
 #include <power_save.h>		/* #1026: machine_idle_note */
 #include <time/tsc.h>		/* #617: the widened window's clock */
+#include <time/clock_event.h>	/* #1027: clock_event_settle */
 #include <cpus.h>		/* #1024: NCPUS, the deliveries' rows */
 
 /*
@@ -1119,7 +1120,7 @@ void trap_dispatch_paranoid(struct trap_frame *frame, uint64_t gs_on_entry,
  * Turn a pending AST into a context switch, on the way out of an interrupt
  * (#459).
  *
- * hertz_tick() decrementing a quantum and raising AST_QUANTUM is only half of
+ * The clock finding a quantum over and raising AST_QUANTUM is only half of
  * preemption: something has to look at what was raised.  Nothing did -- the
  * word `need_ast' did not appear in this file or in entry.S -- so the clock
  * ticked, the quantum expired, and the processor carried on running the same
@@ -1591,6 +1592,13 @@ thread_return_ast(void)
 			ast_on(cpu, thread->ast & AST_PER_THREAD);
 		if ((need_ast[cpu] & AST_ALL) == 0)
 			break;
+		/*
+		 * #1027: the clock's interrupt leaves its timer to be armed as
+		 * the next thread is chosen.  What is done here before that,
+		 * and may take long or sleep, is done with the timer armed.
+		 */
+		if (need_ast[cpu] & ~AST_PREEMPT)
+			clock_event_settle();
 		interrupts_enable();
 		ast_taken(FALSE, AST_ALL, splsched());
 	}
@@ -2187,6 +2195,13 @@ void trap_dispatch(struct trap_frame *frame)
 			h(frame);
 			cpu_data[cpu_number()].interrupt_level--;
 			trap_take_ast(frame);
+			/*
+			 * #1027: and the clock's timer armed, where no thread
+			 * was chosen.  With interrupts off, as the gate left
+			 * them: a thread preempted in there comes back with its
+			 * own flags, which the switch keeps.
+			 */
+			clock_event_settle();
 			return;
 		}
 		/* Nobody claimed it — fall through and say so. */

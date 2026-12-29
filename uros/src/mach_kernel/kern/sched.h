@@ -226,8 +226,8 @@ decl_simple_lock_data(extern,action_lock)	/* #300: real definition lives in kern
  *
  * What a thread may have of its processor before one as good as it takes over.
  * It is a time, and it ends at a deadline: processor->slice_end, by a clock of
- * the machine's (<machine/slice.h>), which the tick looks at.  It was a count of
- * the ticks that found the thread.
+ * the machine's (<machine/slice.h>), whose timer is armed for it on x86-64.  It
+ * was a count of the ticks that found the thread, and ended at one of them.
  *
  * It begins as the thread is switched to.  A thread that a better one preempts
  * keeps the rest of it (thread->unconsumed_quantum), and one that gives its

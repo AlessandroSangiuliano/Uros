@@ -338,7 +338,8 @@ for i in range(int(nslots) if nslots is not None else 0):
     vecs = [k * 64 + b for k in range(4) if pend[k] for b in range(64) if (pend[k] >> b) & 1]
     ticks = num(cev("tick_count[%d]" % i))
     armed = num(cev("armed_tsc[%d]" % i))
-    for_callout = num(cev("armed_for_callout[%d]" % i))
+    armed_for = num(cev("armed_for[%d]" % i))
+    owed = num(cev("timer_owed[%d]" % i))
     clocks.append((i, ticks, armed))
     # #1061: and the interrupts its timer lost, found and armed again, and how
     # long after its deadline, at the latest, one has come, in TSC counts.
@@ -348,7 +349,9 @@ for i in range(int(nslots) if nslots is not None else 0):
               i, ev("%s->ipl" % pc), ",".join("%#x" % v for v in vecs) or "none",
               ev("%s->deferred" % pc), ev("%s->replayed" % pc), ev("%s->in_replay" % pc),
               ev("%s->pending_ticks" % pc), ticks, armed,
-              " (for its callouts)" if for_callout else "",
+              ("" if not armed_for else " (for its callouts)" if armed_for == 1
+               else " (for the end of a slice)") +
+              (" (gone by, and to be armed as a trap leaves)" if owed else ""),
               num(cev("due_tsc[%d]" % i)), num(cev("callout_due_tsc[%d]" % i)),
               num(cev("in_clock_handler[%d]" % i)), num(cev("lost_count[%d]" % i)),
               num(cev("lost_latest[%d]" % i))))

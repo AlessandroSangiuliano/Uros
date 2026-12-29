@@ -9,14 +9,18 @@
  *	machine_slice_due()		the one that a tick looks at an end by,
  *					which it takes for come if it is near
  *	machine_slice_counts(us)	that many microseconds of it
- *	machine_slice_set()		processor->slice_end is another one
+ *	machine_slice_set()		processor->slice_end is another one:
+ *					the processor's timer is to know
  *
- * The TSC, and the tick that looks at it (time/clock_event.c).  Every reading
+ * The TSC, and the timer armed for it (time/clock_event.c).  Every reading
  * that one slice is told by is of one processor: what is left of a slice goes
  * to another processor as a length, so nothing here asks the TSCs to agree.
  * The rate is the last that the TSC was given, withdrawn or not
- * (time/tsc.h): a slice wants a clock that goes on.  It ends at the tick that is
- * nearest to its own end.
+ * (time/tsc.h): a slice wants a clock that goes on, and the tick looks at its
+ * end too.
+ *
+ * With no timer to arm for a deadline -- the HPET's broadcast -- a slice ends
+ * at the tick that is nearest to its own end.
  */
 
 #ifndef _X86_64_SLICE_H_
@@ -37,6 +41,6 @@ machine_slice_counts(unsigned us)
 }
 
 extern unsigned long	machine_slice_due(void);
-#define	machine_slice_set()	((void) 0)
+extern void		machine_slice_set(void);
 
 #endif	/* _X86_64_SLICE_H_ */
