@@ -163,7 +163,7 @@ add_library(hal_pci_scan_module SHARED
   ssp_module_stub.c
   ${DM_USER_C}
 )
-add_dependencies(hal_pci_scan_module mig_mach_public_headers)
+add_dependencies(hal_pci_scan_module mig_device_header mig_mach_public_headers)	# #1142
 target_compile_options(hal_pci_scan_module PRIVATE ${HAL_COMPILE_OPTIONS} -fPIC)
 target_compile_definitions(hal_pci_scan_module PRIVATE MACH_IPC_COMPAT=0)
 target_include_directories(hal_pci_scan_module PRIVATE ${HAL_INCLUDE_DIRS})
