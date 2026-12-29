@@ -5258,6 +5258,121 @@ arm_spawn_pipe(void)
 }
 
 /*
+ * ── [83] A close-on-exec pipe's end reaches a spawned child by a dup2() ────
+ *
+ * That is how popen() hands the shell its pipe (#1204), and any program that
+ * reads what its child writes and keeps the pipe from its other children.  The
+ * end was not among what the child was handed, its dup2() failed, and it ended
+ * with 127 before its main().  The disk has no /bin/sh for popen() itself to
+ * run, so the arm takes its steps: a child writes on a pipe that is its stdout
+ * by a dup2() from a close-on-exec end, and the caller reads that to its end;
+ * another reads on its stdin what the caller writes, to its end; and each finds
+ * closed the end that it was given by, and the other one.  And two
+ * close-on-exec descriptors of one file, each dup2()'d in a third child, come
+ * to one offset there, as [57]'s.
+ */
+#define SPN_POPEN_LINE	"musl_test (spawn child 83r): 0\n"
+
+/* One child of `mode', its stdout or its stdin, `to', the pipe's end 1 or 0. */
+static int
+spawn_popen_one(const char *mode, int to)
+{
+	posix_spawn_file_actions_t fa;
+	char	line[2 * sizeof SPN_POPEN_LINE], *argv[4], *envp[1];
+	size_t	n = 0;
+	ssize_t	k;
+	pid_t	pid = 0;
+	int	p[2], st = 0, wrong = 0, r;
+
+	if (pipe2(p, O_CLOEXEC) != 0 ||
+	    dup3(p[to], SPN_CLOEXEC_FD, O_CLOEXEC) != SPN_CLOEXEC_FD ||
+	    dup3(p[!to], SPN_UNNAMED_FD, O_CLOEXEC) != SPN_UNNAMED_FD)
+		return SPN_SETUP;
+	(void)close(p[0]);
+	(void)close(p[1]);
+	(void)posix_spawn_file_actions_init(&fa);
+	(void)posix_spawn_file_actions_adddup2(&fa, SPN_CLOEXEC_FD, to);
+	argv[0] = (char *)SPN_PROG;
+	argv[1] = (char *)"spawn-child";
+	argv[2] = (char *)mode;
+	argv[3] = NULL;
+	envp[0] = NULL;
+	r = posix_spawn(&pid, SPN_PROG, &fa, NULL, argv, envp);
+	(void)posix_spawn_file_actions_destroy(&fa);
+	if (r != 0)
+		return SPN_CALL_FAILED;
+	(void)close(SPN_CLOEXEC_FD);
+	if (to == 1) {
+		while (n < sizeof line &&
+		       (k = read(SPN_UNNAMED_FD, line + n, sizeof line - n)) > 0)
+			n += (size_t)k;
+		if (n != sizeof SPN_POPEN_LINE - 1 ||
+		    memcmp(line, SPN_POPEN_LINE, n) != 0)
+			wrong = SPN_A;
+	} else {
+		k = write(SPN_UNNAMED_FD, SPN_PIPE_LINE,
+			  sizeof SPN_PIPE_LINE - 1);
+		if (k != (ssize_t)(sizeof SPN_PIPE_LINE - 1))
+			wrong = SPN_C;
+	}
+	(void)close(SPN_UNNAMED_FD);
+	if (waitpid(pid, &st, 0) != pid || !WIFEXITED(st))
+		return SPN_NOT_WAITED;
+	r = WEXITSTATUS(st);
+	return r >= SPN_CALL_FAILED ? r : wrong | r;
+}
+
+static int
+spawn_probe_popen(void)
+{
+	posix_spawn_file_actions_t fa;
+	int	f, r;
+
+	if (signal(SIGPIPE, SIG_IGN) == SIG_ERR ||
+	    !spn_closed(SPN_CLOEXEC_FD) || !spn_closed(SPN_UNNAMED_FD) ||
+	    !spn_closed(SPN_SELF_FD))
+		return SPN_SETUP;
+	r = spawn_popen_one("83r", 1);
+	if (r == 0)
+		r = spawn_popen_one("83w", 0);
+	if (r != 0)
+		return r;
+	f = open(F_PATH, O_RDONLY);
+	if (f < 0 || dup3(f, SPN_CLOEXEC_FD, O_CLOEXEC) != SPN_CLOEXEC_FD ||
+	    dup3(f, SPN_SELF_FD, O_CLOEXEC) != SPN_SELF_FD)
+		return SPN_SETUP;
+	(void)close(f);
+	(void)posix_spawn_file_actions_init(&fa);
+	(void)posix_spawn_file_actions_adddup2(&fa, SPN_CLOEXEC_FD, SPN_OPEN_FD);
+	(void)posix_spawn_file_actions_adddup2(&fa, SPN_SELF_FD, SPN_DUP_FD);
+	r = spn_run("57", &fa, NULL);
+	(void)posix_spawn_file_actions_destroy(&fa);
+	return r != 0 && r < SPN_CALL_FAILED ? SPN_D : r;
+}
+
+static void
+arm_spawn_popen(void)
+{
+	static const char *const bits[] = {
+		"what the child wrote on its stdout did not come to the caller",
+		"an end marked close-on-exec was open in a child",
+		"what the caller wrote did not come to the child's stdin",
+		"two close-on-exec descriptors of one file came to two offsets "
+		"in the child",
+	};
+
+	if (!program_is_there(83, SPN_PROG) || !program_is_there(83, F_PATH))
+		return;
+	spn_verdict(83, run_bounded(spawn_probe_popen, 20),
+		    "a spawned child wrote to its caller, and another read from "
+		    "it, by a pipe that is close-on-exec, dup2()'d onto its "
+		    "stdout or its stdin and closed there, and two close-on-exec "
+		    "descriptors of one file came to one offset",
+		    "popen()'s steps, posix_spawn() of a dup2() from a "
+		    "close-on-exec pipe", bits, 4);
+}
+
+/*
  * ── [70] What a spawn cannot honour is refused, RESETIDS honoured (#1165) ─
  *
  * Uros has no current directory and no scheduling attributes a spawn could
@@ -5593,7 +5708,7 @@ as_spawn_child(const char *mode)
 		if (sigaction(SIGTERM, NULL, &sa) != 0 ||
 		    sa.sa_handler != SIG_DFL)
 			wrong |= SPN_C;
-	} else if (strcmp(mode, "69") == 0) {
+	} else if (strcmp(mode, "69") == 0 || strcmp(mode, "83w") == 0) {
 		char	line[sizeof SPN_PIPE_LINE];
 		size_t	n = 0;
 		ssize_t	k;
@@ -5603,7 +5718,16 @@ as_spawn_child(const char *mode)
 			n += (size_t)k;
 		line[n] = '\0';
 		if (strcmp(line, SPN_PIPE_LINE) != 0)
-			wrong |= SPN_A;
+			wrong |= mode[0] == '6' ? SPN_A : SPN_C;
+		/* [83]: to its end, which comes if no end is left open here */
+		if (mode[0] == '8' && read(0, line, 1) != 0)
+			wrong |= SPN_C;
+		if (mode[0] == '8' && (!spn_closed(SPN_CLOEXEC_FD) ||
+				       !spn_closed(SPN_UNNAMED_FD)))
+			wrong |= SPN_B;
+	} else if (strcmp(mode, "83r") == 0) {
+		if (!spn_closed(SPN_CLOEXEC_FD) || !spn_closed(SPN_UNNAMED_FD))
+			wrong |= SPN_B;
 	} else if (strcmp(mode, "70") == 0) {
 		if (getuid() != geteuid() || getgid() != getegid())
 			wrong |= SPN_A;
@@ -7687,6 +7811,7 @@ main(int argc, char **argv)
 	arm_spawn_group();
 	arm_spawn_refusals();
 	arm_spawn_pipe();
+	arm_spawn_popen();
 	arm_spawn_unhonoured();
 	arm_spawn_enoexec();
 	arm_spawn_early();

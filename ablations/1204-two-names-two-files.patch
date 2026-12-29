@@ -1,0 +1,19 @@
+Kind: ablation
+Issue: #1204
+Takes out: the second name of a description among the close-on-exec descriptors that a posix_spawn() hands its child -- each is handed as an open of its own, as it was: musl_test's [83] must find two offsets where its caller had one
+Run: --entry 14 600 -smp 4
+Expect: musl_test: \[83\] WRONG -- .*came to two offsets in the child
+
+diff --git a/uros/src/lib/libposix-uros/posix_exec_fds.c b/uros/src/lib/libposix-uros/posix_exec_fds.c
+--- a/uros/src/lib/libposix-uros/posix_exec_fds.c
++++ b/uros/src/lib/libposix-uros/posix_exec_fds.c
+@@ -212,8 +212,7 @@ __uros_serialize_fds_lent(struct uros_fd_handoff *blob, const int *src,
+             continue;
+         vfd = __uros_pfd_cloexec_file(src[i]);
+         if (vfd != VFS_FD_INVALID) {
+-            if (!second_name(blob, of, out, vfd, src[i]) &&
+-                !file_record(blob, of, out, vfd, src[i]))
++            if (!file_record(blob, of, out, vfd, src[i]))  /* 1204-two-names */
+                 continue;
+             blob->recs[out].share = UROS_FD_HANDOFF_LENT;
+         } else if (__uros_pfd_cloexec_pipe(src[i], &p, &end, &nonblock,

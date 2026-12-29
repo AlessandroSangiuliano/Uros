@@ -39,6 +39,8 @@ extern void _exit(int status) __attribute__((noreturn));
 extern int  __uros_pfd_install_alias(int posix_fd, int of_fd);
 extern int  __uros_pfd_enum_pipes(int *posix_fds, struct uros_pipe **pipes,
                                   int *ends, int *nonblock, int *desc, int max);
+extern int  __uros_pfd_cloexec_pipe(int fd, struct uros_pipe **pipe, int *end,
+                                    int *nonblock, int *desc);	/* #1204 */
 extern int  __uros_pfd_install_pipe(int posix_fd, struct uros_pipe *p, int end,
                                     int nonblock);
 
@@ -49,17 +51,86 @@ extern vfs_fd_t vfs_import_fd(mach_port_t port, uint64_t handle, uint64_t offset
                               int flags, uint8_t type);
 
 /*
- * Parent side: fill 'blob' with every surviving (non-CLOEXEC) open fd.
- * Returns the record count.  The caller (posix_exec.c) then inserts each
- * rec.fs_port send right into the new task and vm_write's the blob.
+ * The description that a record stands for in this task, by which a second
+ * descriptor of it is told from another open of the same file (#897): a file's
+ * libvfs fd, and for a pipe's end, below them, its description's index.
  */
-int
-__uros_serialize_fds(struct uros_fd_handoff *blob)
+#define DESC_OF_PIPE(desc)  (VFS_FD_INVALID - 1 - (desc))
+
+/*
+ * Record `posix_fd' as record `out', a second name of an earlier record with
+ * description `what', if there is one: the new image gives both one offset;
+ * exported twice, they came out two opens of the file, each writing over what
+ * the other wrote (#897).  Returns 1, or 0.
+ */
+static int
+second_name(struct uros_fd_handoff *blob, int *of, int out, int what,
+            int posix_fd)
+{
+    for (int j = 0; j < out; j++)
+        if (of[j] == what && blob->recs[j].same_as == 0) {
+            blob->recs[out] = blob->recs[j];
+            blob->recs[out].posix_fd = posix_fd;
+            blob->recs[out].same_as  = (uint8_t)(j + 1);
+            of[out] = what;
+            return 1;
+        }
+    return 0;
+}
+
+/* And as a file's own record, with libvfs fd `vfd'.  Returns 1, or 0. */
+static int
+file_record(struct uros_fd_handoff *blob, int *of, int out, vfs_fd_t vfd,
+            int posix_fd)
+{
+    struct uros_fd_handoff_rec *r = &blob->recs[out];
+    mach_port_t port = MACH_PORT_NULL;
+    uint64_t    handle = 0, offset = 0;
+    int         flags = 0;
+    uint8_t     type = 0;
+
+    if (vfs_export_fd(vfd, &port, &handle, &offset, &flags, &type) != 0 ||
+        port == MACH_PORT_NULL)
+        return 0;
+    memset(r, 0, sizeof *r);
+    r->posix_fd = posix_fd;
+    r->fs_port  = (uint32_t)port;
+    r->handle   = handle;
+    r->offset   = offset;
+    r->flags    = flags;
+    r->type     = type;
+    of[out] = vfd;
+    return 1;
+}
+
+/* And as a pipe's end's (#904). */
+static void
+pipe_record(struct uros_fd_handoff *blob, int *of, int out,
+            const struct uros_pipe *p, int end, int nonblock, int desc,
+            int posix_fd)
+{
+    struct uros_fd_handoff_rec *r = &blob->recs[out];
+
+    memset(r, 0, sizeof *r);
+    r->posix_fd = posix_fd;
+    r->fs_port  = p->port;
+    r->handle   = p->token[end];
+    r->flags    = (end == PIPE_END_WRITE ? UROS_FD_HANDOFF_PIPE_WRITE : 0) |
+                  (nonblock ? UROS_FD_HANDOFF_PIPE_NONBLOCK : 0);
+    r->type     = UROS_FD_HANDOFF_FIFO;
+    of[out] = DESC_OF_PIPE(desc);
+}
+
+/*
+ * Parent side: fill 'blob' with every surviving (non-CLOEXEC) open fd, and `of'
+ * with the description of each.  Returns the record count.
+ */
+static int
+serialize_fds(struct uros_fd_handoff *blob, int *of)
 {
     int posix_fds[UROS_FD_HANDOFF_MAX];
     vfs_fd_t vfds[UROS_FD_HANDOFF_MAX];
-    vfs_fd_t rec_vfd[UROS_FD_HANDOFF_MAX];  /* the libvfs fd behind recs[k] */
-    int n, i, j, out = 0;
+    int n, i, out = 0;
 
     /* #232: push any buffered writes to the fs_servers before execve —
      * the write-behind buffers live in this (about-to-be-replaced) task's
@@ -70,137 +141,89 @@ __uros_serialize_fds(struct uros_fd_handoff *blob)
     blob->magic = UROS_FD_HANDOFF_MAGIC;
 
     n = __uros_pfd_enum_inheritable(posix_fds, vfds, UROS_FD_HANDOFF_MAX);
-    for (i = 0; i < n; i++) {
-        mach_port_t port = MACH_PORT_NULL;
-        uint64_t    handle = 0, offset = 0;
-        int         flags = 0;
-        uint8_t     type = 0;
-        int         first = -1;
-
-        /*
-         * #897: two descriptors with one libvfs fd are one description, a
-         * dup() of each other.  The second is the first's record again,
-         * marked as a second name of it, so that the new image gives both
-         * one offset; exported twice, they came out two opens of the file,
-         * each writing over what the other wrote.
-         */
-        for (j = 0; j < out; j++)
-            if (rec_vfd[j] == vfds[i] && blob->recs[j].same_as == 0) {
-                first = j;
-                break;
-            }
-        if (first >= 0) {
-            blob->recs[out] = blob->recs[first];
-            blob->recs[out].posix_fd = posix_fds[i];
-            blob->recs[out].same_as  = (uint8_t)(first + 1);
-            rec_vfd[out] = vfds[i];
+    for (i = 0; i < n; i++)
+        if (second_name(blob, of, out, vfds[i], posix_fds[i]) ||
+            file_record(blob, of, out, vfds[i], posix_fds[i]))
             out++;
-            continue;
-        }
-        if (vfs_export_fd(vfds[i], &port, &handle, &offset, &flags, &type) != 0)
-            continue;
-        if (port == MACH_PORT_NULL)
-            continue;
-        blob->recs[out].posix_fd = posix_fds[i];
-        blob->recs[out].fs_port  = (uint32_t)port;
-        blob->recs[out].handle   = handle;
-        blob->recs[out].offset   = offset;
-        blob->recs[out].flags    = flags;
-        blob->recs[out].type     = type;
-        blob->recs[out].same_as  = 0;
-        rec_vfd[out] = vfds[i];
-        out++;
-    }
 
     /*
-     * #904: the pipe ends, after the files, from fd 0 up.  Two descriptors
-     * of one description are its record and a second name of it, as for a
-     * file; same_as is the earlier record's index in the whole blob.
+     * #904: the pipe ends, after the files, from fd 0 up; same_as is the
+     * earlier record's index in the whole blob.
      */
     {
         int               pfd[UROS_FD_HANDOFF_MAX], ends[UROS_FD_HANDOFF_MAX];
         int               nb[UROS_FD_HANDOFF_MAX], desc[UROS_FD_HANDOFF_MAX];
-        int               rec_of[UROS_FD_HANDOFF_MAX];
         struct uros_pipe *pp[UROS_FD_HANDOFF_MAX];
         int               k = __uros_pfd_enum_pipes(pfd, pp, ends, nb, desc,
                                                     UROS_FD_HANDOFF_MAX - out);
 
-        for (i = 0; i < k && out < UROS_FD_HANDOFF_MAX; i++) {
-            struct uros_fd_handoff_rec *r = &blob->recs[out];
-            int first = -1;
-
-            for (j = 0; j < i; j++)
-                if (desc[j] == desc[i]) {
-                    first = rec_of[j];
-                    break;
-                }
-            rec_of[i] = out;
-            if (first >= 0) {
-                *r = blob->recs[first];
-                r->posix_fd = pfd[i];
-                r->same_as  = (uint8_t)(first + 1);
-                out++;
-                continue;
-            }
-            r->posix_fd = pfd[i];
-            r->fs_port  = pp[i]->port;
-            r->handle   = pp[i]->token[ends[i]];
-            r->offset   = 0;
-            r->flags    = (ends[i] == PIPE_END_WRITE ?
-                           UROS_FD_HANDOFF_PIPE_WRITE : 0) |
-                          (nb[i] ? UROS_FD_HANDOFF_PIPE_NONBLOCK : 0);
-            r->type     = UROS_FD_HANDOFF_FIFO;
-            r->same_as  = 0;
-            out++;
-        }
+        for (i = 0; i < k; i++, out++)
+            if (!second_name(blob, of, out, DESC_OF_PIPE(desc[i]), pfd[i]))
+                pipe_record(blob, of, out, pp[i], ends[i], nb[i], desc[i],
+                            pfd[i]);
     }
     blob->count = (uint32_t)out;
     return out;
 }
 
 /*
+ * An execve's descriptors.  Returns the record count; the caller (posix_exec.c)
+ * then inserts each rec.fs_port send right into the new task and vm_write's the
+ * blob.
+ */
+int
+__uros_serialize_fds(struct uros_fd_handoff *blob)
+{
+    int of[UROS_FD_HANDOFF_MAX];
+
+    return serialize_fds(blob, of);
+}
+
+/*
  * #1165: a posix_spawn()'s descriptors.  Those an execve would hand over, each
  * marked lent: the parent goes on holding them, and the child's last close of
  * one must not close it at its server (#932).  And then each of `src', the
- * sources of the file actions' dup2()s, that is a file this task marked
- * close-on-exec and so is not among them: handed over too, marked to be
- * closed once the child's actions have run.  A source that is neither is
- * not handed over, and the child's dup2() from it answers EBADF, as it
- * would after a fork.  Returns the record count.
+ * sources of the file actions' dup2()s, that this task marked close-on-exec and
+ * so is not among them: handed over too, marked to be closed once the child's
+ * actions have run.  Such a pipe's end was left out until #1204, and popen(),
+ * whose pipe is one, had a child that ended with 127.  A source that this task
+ * does not hold is not handed over, and the child's dup2() from it answers
+ * EBADF, as it would after a fork.  Returns the record count.
  */
 int
 __uros_serialize_fds_lent(struct uros_fd_handoff *blob, const int *src,
                           int nsrc)
 {
-    int out = __uros_serialize_fds(blob), i, j;
+    int of[UROS_FD_HANDOFF_MAX];
+    int out = serialize_fds(blob, of), i, j;
 
     for (i = 0; i < out; i++)
         if (blob->recs[i].type != UROS_FD_HANDOFF_FIFO)
             blob->recs[i].share = UROS_FD_HANDOFF_LENT;
     for (i = 0; i < nsrc && out < UROS_FD_HANDOFF_MAX; i++) {
-        struct uros_fd_handoff_rec *r = &blob->recs[out];
-        mach_port_t port = MACH_PORT_NULL;
-        uint64_t    handle = 0, offset = 0;
-        int         flags = 0, have = 0;
-        uint8_t     type = 0;
-        vfs_fd_t    vfd;
+        struct uros_pipe *p;
+        int      have = 0, end, nonblock, desc;
+        vfs_fd_t vfd;
 
         for (j = 0; j < out; j++)
             if (blob->recs[j].posix_fd == src[i])
                 have = 1;
-        vfd = have ? VFS_FD_INVALID : __uros_pfd_cloexec_file(src[i]);
-        if (vfd == VFS_FD_INVALID ||
-            vfs_export_fd(vfd, &port, &handle, &offset, &flags, &type) != 0 ||
-            port == MACH_PORT_NULL)
+        if (have)
             continue;
-        memset(r, 0, sizeof *r);
-        r->posix_fd = src[i];
-        r->fs_port  = (uint32_t)port;
-        r->handle   = handle;
-        r->offset   = offset;
-        r->flags    = flags;
-        r->type     = type;
-        r->share    = UROS_FD_HANDOFF_LENT | UROS_FD_HANDOFF_CLOSE_AFTER;
+        vfd = __uros_pfd_cloexec_file(src[i]);
+        if (vfd != VFS_FD_INVALID) {
+            if (!second_name(blob, of, out, vfd, src[i]) &&
+                !file_record(blob, of, out, vfd, src[i]))
+                continue;
+            blob->recs[out].share = UROS_FD_HANDOFF_LENT;
+        } else if (__uros_pfd_cloexec_pipe(src[i], &p, &end, &nonblock,
+                                           &desc)) {
+            if (!second_name(blob, of, out, DESC_OF_PIPE(desc), src[i]))
+                pipe_record(blob, of, out, p, end, nonblock, desc, src[i]);
+        } else {
+            continue;
+        }
+        blob->recs[out].share |= UROS_FD_HANDOFF_CLOSE_AFTER;
         out++;
     }
     blob->count = (uint32_t)out;

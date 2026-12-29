@@ -1436,6 +1436,34 @@ int __uros_pfd_enum_pipes(int *posix_fds, struct uros_pipe **pipes, int *ends,
 }
 
 /*
+ * #1204: and descriptor `fd' alone, when it is an end of a pipe marked
+ * close-on-exec: what a posix_spawn() hands its child for a dup2() from it, as
+ * __uros_pfd_cloexec_file() is asked of a file.  Returns 1, or 0.
+ */
+int __uros_pfd_cloexec_pipe(int fd, struct uros_pipe **pipe, int *end,
+                            int *nonblock, int *desc)
+{
+    struct posix_ofd *o;
+    int r = 0;
+
+    if (fd < 0 || fd >= POSIX_OPEN_MAX)
+        return 0;
+    pthread_mutex_lock(&pfd_lock);
+    pfd_init_locked();
+    o = pfds[fd].ofd;
+    if (o != NULL && OFD_IS_PIPE(o->kind) && pfds[fd].cloexec &&
+        o->pipe->port != 0 && o->pipe->token[OFD_PIPE_END(o->kind)] != 0) {
+        *pipe     = o->pipe;
+        *end      = OFD_PIPE_END(o->kind);
+        *nonblock = o->nonblock;
+        *desc     = (int)(o - ofds);
+        r = 1;
+    }
+    pthread_mutex_unlock(&pfd_lock);
+    return r;
+}
+
+/*
  * #904: bind POSIX fd 'posix_fd' in the freshly-execed task to a new
  * description of end 'end' of pipe 'p', which __uros_pipe_adopt() mapped.
  * From fd 0 up: a pipe on stdin or stdout takes the console's place.

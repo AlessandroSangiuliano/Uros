@@ -1,0 +1,19 @@
+Kind: ablation
+Issue: #1204
+Takes out: the closing, in a spawned child, of a close-on-exec pipe's end that it was handed for a dup2() -- it keeps it: musl_test's [83] must find it open there
+Run: --entry 14 600 -smp 4
+Expect: musl_test: \[83\] WRONG -- .*an end marked close-on-exec was open in a child
+
+diff --git a/uros/src/lib/libposix-uros/posix_exec_fds.c b/uros/src/lib/libposix-uros/posix_exec_fds.c
+--- a/uros/src/lib/libposix-uros/posix_exec_fds.c
++++ b/uros/src/lib/libposix-uros/posix_exec_fds.c
+@@ -223,7 +223,8 @@ __uros_serialize_fds_lent(struct uros_fd_handoff *blob, const int *src,
+         } else {
+             continue;
+         }
+-        blob->recs[out].share |= UROS_FD_HANDOFF_CLOSE_AFTER;
++        if (blob->recs[out].type != UROS_FD_HANDOFF_FIFO) /* 1204-end-left-open */
++            blob->recs[out].share |= UROS_FD_HANDOFF_CLOSE_AFTER;
+         out++;
+     }
+     blob->count = (uint32_t)out;
