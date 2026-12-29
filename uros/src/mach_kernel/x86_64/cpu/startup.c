@@ -66,6 +66,7 @@
 #include <time/clock_walk_test.h>	/* #318: the clocks from every processor */
 #include <time/tick_hold_test.h>	/* #318, #717: the kept time through a hold */
 #include <time/callout_test.h>		/* #1025: two of the callout queue's promises */
+#include <time/idle_tick_test.h>	/* #1026: a processor with no tick */
 #include <time/tsc_agree.h>	/* #318: the counters against the master's */
 #include <time/time_baseline.h>	/* #1024: the time before the change */
 #include <time/timebase.h>	/* #1026: a 32-bit count's base */
@@ -899,6 +900,13 @@ machine_processors_ready(void)
 		 * armed for them.
 		 */
 		callout_test();
+
+		/*
+		 * #1026: with their ticks stopped, a grace period still ends, a
+		 * thread that runs is found by ticks again, and the timer is
+		 * armed for the queue's own next deadline.
+		 */
+		idle_tick_test();
 #endif	/* UROS_DEVELOPMENT */
 
 		/*
