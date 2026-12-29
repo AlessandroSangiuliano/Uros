@@ -66,6 +66,12 @@
  * Arm [6], also `a' alone: a task that is ended as it asks for a range of
  * ports, an interrupt line or a DMA buffer leaves none of them taken.  See
  * ask_after_the_end().
+ *
+ * ── And a third role, `console' (#1213) ──
+ *
+ * `io_claim_race console', in a list where nobody speaks beside it (fb.conf):
+ * arms [7] and [8], what the kernel's console does with COM1 after two tasks
+ * have claimed it and given it back at one moment.  See ask_console().
  */
 
 #include <mach.h>
@@ -76,6 +82,7 @@
 #include <mach/bootstrap.h>
 #include <mach/mach_host.h>
 #include <mach/host_info.h>
+#include <mach/mach_klog.h>		/* host_get_log (arm [8]) */
 #include <mach/clock.h>
 #include <mach/clock_types.h>
 
@@ -719,7 +726,7 @@ after_ask(enum after_kind kind, mach_port_t port)
 /* A child's thread.  It has this program's memory, a copy of its own, and a
  * right to the device port under the same name. */
 static void
-after_child(enum after_kind kind)
+after_child(int kind)
 {
 	mach_port_t	port = MACH_PORT_NULL;
 
@@ -727,7 +734,7 @@ after_child(enum after_kind kind)
 	(void) mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE,
 				  &port);
 	for (;;) {
-		if (after_ask(kind, port) == KERN_SUCCESS)
+		if (after_ask((enum after_kind)kind, port) == KERN_SUCCESS)
 			after->given++;
 		if (after_alone)
 			(void) thread_switch(MACH_PORT_NULL, SWITCH_OPTION_WAIT,
@@ -735,8 +742,9 @@ after_child(enum after_kind kind)
 	}
 }
 
+/* A child of this program, whose one thread begins at from(arg). */
 static kern_return_t
-after_start(enum after_kind kind, mach_port_t *childp, mach_port_t *thp)
+child_start(void (*from)(int), int arg, mach_port_t *childp, mach_port_t *thp)
 {
 	struct x86_64_thread_state	state;
 	mach_msg_type_number_t		count = x86_64_THREAD_STATE_COUNT;
@@ -762,9 +770,9 @@ after_start(enum after_kind kind, mach_port_t *childp, mach_port_t *thp)
 				      (thread_state_t)&state, &count);
 	if (kr == KERN_SUCCESS) {
 		/* As a call leaves it, with its argument in rdi. */
-		state.rip = (uint64_t)(uintptr_t)after_child;
+		state.rip = (uint64_t)(uintptr_t)from;
 		state.rsp = (uint64_t)(stack + AFTER_STACK - 8);
-		state.rdi = (uint64_t)kind;
+		state.rdi = (uint64_t)arg;
 		kr = thread_set_state(*thp, x86_64_THREAD_STATE,
 				      (thread_state_t)&state, count);
 	}
@@ -773,15 +781,16 @@ after_start(enum after_kind kind, mach_port_t *childp, mach_port_t *thp)
 	return kr;
 }
 
-/* Waited for until a child has been given one, or is blocked inside its first
- * ask, in two looks running.  Zero when neither came. */
+/* Waited for until a child has been given one, which `given' says, or is
+ * blocked inside its first ask, in two looks running.  Zero when neither
+ * came. */
 static int
-after_goes_in(mach_port_t th)
+goes_in(mach_port_t th, const volatile unsigned *given)
 {
 	unsigned	looks;
 	int		still = 0;
 
-	for (looks = 0; after->given == 0 && still < 2 && looks < AFTER_LOOKS;
+	for (looks = 0; *given == 0 && still < 2 && looks < AFTER_LOOKS;
 	     looks++) {
 		thread_basic_info_data_t	info;
 		mach_msg_type_number_t		n = THREAD_BASIC_INFO_COUNT;
@@ -794,7 +803,33 @@ after_goes_in(mach_port_t th)
 		(void) thread_switch(MACH_PORT_NULL, SWITCH_OPTION_WAIT,
 				     AFTER_LOOK_MS);
 	}
-	return after->given != 0 || still == 2;
+	return *given != 0 || still == 2;
+}
+
+/* A child ended, and its rights given up. */
+static void
+child_end(mach_port_t child, mach_port_t th)
+{
+	if (th != MACH_PORT_NULL)
+		(void) mach_port_deallocate(mach_task_self(), th);
+	if (child != MACH_PORT_NULL) {
+		(void) task_terminate(child);
+		(void) mach_port_deallocate(mach_task_self(), child);
+	}
+}
+
+/* A page that this program's children share with it, or null. */
+static void *
+shared_page(void)
+{
+	vm_address_t	page = 0;
+
+	if (vm_allocate(mach_task_self(), &page, vm_page_size, TRUE)
+	    != KERN_SUCCESS
+	    || vm_inherit(mach_task_self(), page, vm_page_size,
+			  VM_INHERIT_SHARE) != KERN_SUCCESS)
+		return 0;
+	return (void *)page;
 }
 
 /* A child that asks for one of the three, ended as it does.  `in' counts those
@@ -806,18 +841,13 @@ after_one(enum after_kind kind, unsigned round, unsigned *in)
 	kern_return_t	kr;
 
 	after->given = 0;
-	kr = after_start(kind, &child, &th);
+	kr = child_start(after_child, (int)kind, &child, &th);
 	if (kr == KERN_SUCCESS) {
-		*in += after_goes_in(th);
+		*in += goes_in(th, &after->given);
 		(void) thread_switch(MACH_PORT_NULL, SWITCH_OPTION_WAIT,
 				     1 + round % 4);
 	}
-	if (th != MACH_PORT_NULL)
-		(void) mach_port_deallocate(mach_task_self(), th);
-	if (child != MACH_PORT_NULL) {
-		(void) task_terminate(child);
-		(void) mach_port_deallocate(mach_task_self(), child);
-	}
+	child_end(child, th);
 	return kr;
 }
 
@@ -868,28 +898,21 @@ after_all_of(enum after_kind kind, mach_port_t port, unsigned *in)
 static void
 ask_after_the_end(mach_port_t device, int *passed, int *arms)
 {
-	vm_address_t	page = 0;
 	mach_port_t	port = MACH_PORT_NULL;
-	kern_return_t	kr;
 	unsigned	in = 0;
 
 	(*arms)++;
 
 	after_device = device;
 	after_alone = processors() < 2;
-	kr = vm_allocate(mach_task_self(), &page, vm_page_size, TRUE);
-	if (kr == KERN_SUCCESS)
-		kr = vm_inherit(mach_task_self(), page, vm_page_size,
-				VM_INHERIT_SHARE);
-	if (kr == KERN_SUCCESS)
-		kr = mach_port_allocate(mach_task_self(),
-					MACH_PORT_RIGHT_RECEIVE, &port);
-	if (kr != KERN_SUCCESS) {
+	after = shared_page();
+	if (after == 0
+	    || mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE,
+				  &port) != KERN_SUCCESS) {
 		printf("io_claim_race: [6] WRONG — no page to share with a "
-		       "child, or no port (kr=%d) (#1210)\n", (int)kr);
+		       "child, or no port (#1210)\n");
 		return;
 	}
-	after = (struct after_page *)page;
 
 	if (!after_all_of(AFTER_PORTS, port, &in)
 	    || !after_all_of(AFTER_IRQ, port, &in)
@@ -908,6 +931,286 @@ ask_after_the_end(mach_port_t device, int *passed, int *arms)
 	       "line were there after each (#1210)\n",
 	       AFTER_KINDS * AFTER_ROUNDS, in);
 	(*passed)++;
+}
+
+/*
+ * ── [7], [8] COM1 and the kernel's console (#1213) ──
+ *
+ * The console writes to COM1 until a task claims it, and takes it back when
+ * the task gives it back or ends.  It is told of each after the table of claims
+ * has changed, and of two changes at one moment it could be told in the other
+ * order.
+ *
+ *   [7] a child gives the port back as this program claims it: the port is this
+ *       program's, and the console must have stepped back from it;
+ *   [8] a child is ended as it claims the port: it is nobody's, and the console
+ *       must write to it.
+ *
+ * What the console does is read in what a claim is answered, the place in the
+ * kernel's log where the console stepped back.  An identical claim made again
+ * is answered the same place, and a later one if the console has had the port
+ * meanwhile ([7]).  And what is said while the port is nobody's comes before
+ * the place that the next claim is answered, unless the console had stepped
+ * back already, for nobody ([8]).
+ *
+ * ⚠️ While a task has the port what the kernel's console is given to say goes
+ * to its log alone, and these arms do not bring it to the wire: they are for a
+ * list where nobody speaks beside them, and say nothing themselves but with
+ * the port given back.
+ *
+ * In most boots [8]'s child is out of the window when it is ended, since it
+ * does not sleep there, and the arm passes whichever way the kernel does it.
+ * 1213-widen-the-console-told-late holds the window open.
+ */
+#define	COM1_PORT	0x3F8
+#define	COM1_COUNT	8
+#define	CONS_ROUNDS	4		/* of each arm */
+#define	CONS_SPINS	2000		/* looks before the first nap */
+#define	CONS_NAPS	3000		/* and naps, of a millisecond */
+#define	CONS_LATE_MS	100		/* for a call that is still under way */
+
+/* What [7]'s child is asked, in turns of two: the odd to claim the port, the
+ * even to give it back. */
+struct cons_page {
+	volatile unsigned	asked;	/* the turn that is asked */
+	volatile unsigned	done;	/* the last that the child has done */
+	volatile unsigned	refused;	/* one that it could not do */
+};
+
+static struct cons_page	*cons;
+
+/* One look more: the first ones without giving the processor away, where the
+ * other party has one of its own.  Zero when they are over. */
+static int
+cons_breath(unsigned *looks)
+{
+	if (after_alone || *looks >= CONS_SPINS)
+		(void) thread_switch(MACH_PORT_NULL, SWITCH_OPTION_WAIT, 1);
+	return (*looks)++ < CONS_SPINS + CONS_NAPS;
+}
+
+/* COM1 claimed, asked again while another has it or while the table is full of
+ * slots that are retiring. */
+static kern_return_t
+cons_claim(natural_t *released, natural_t *klog_from)
+{
+	unsigned	looks = 0;
+	kern_return_t	kr;
+
+	do {
+		kr = device_io_port_claim(after_device, COM1_PORT, COM1_COUNT,
+					  released, klog_from);
+	} while ((kr == KERN_NO_ACCESS || kr == KERN_RESOURCE_SHORTAGE)
+		 && cons_breath(&looks));
+	return kr;
+}
+
+/* [7]'s child. */
+static void
+cons_giver(int unused)
+{
+	natural_t	released, klog_from;
+	unsigned	turn, looks;
+	kern_return_t	kr;
+
+	(void) unused;
+	mach_task_self_init();
+	for (turn = 1; ; turn++) {
+		for (looks = 0; cons->asked < turn; )
+			(void) cons_breath(&looks);
+		if (turn % 2 != 0)
+			kr = cons_claim(&released, &klog_from);
+		else
+			kr = device_io_port_unclaim(after_device, COM1_PORT);
+		if (kr != KERN_SUCCESS)
+			cons->refused = turn;
+		cons->done = turn;
+	}
+}
+
+/* [8]'s child. */
+static void
+cons_taker(int unused)
+{
+	natural_t	released, klog_from;
+
+	(void) unused;
+	mach_task_self_init();
+	(void) cons_claim(&released, &klog_from);
+	cons->done = 1;
+	for (;;)
+		(void) thread_switch(MACH_PORT_NULL, SWITCH_OPTION_WAIT, 1000);
+}
+
+/* The child has done what turn `turn' asks.  Zero if it could not. */
+static int
+cons_done(unsigned turn)
+{
+	unsigned	looks = 0;
+
+	while (cons->done < turn)
+		if (!cons_breath(&looks))
+			return 0;
+	return cons->refused == 0;
+}
+
+/* Is `said' in the kernel's log from `from' on? */
+static int
+cons_log_has(natural_t from, const char *said)
+{
+	static klog_data_t	buf;
+	mach_msg_type_number_t	cnt = sizeof (buf);
+	natural_t		next;
+	size_t			n = strlen(said), i;
+
+	if (host_get_log(mach_host_self(), from, buf, &cnt, &next)
+	    != KERN_SUCCESS)
+		return 0;
+	for (i = 0; i + n <= cnt; i++)
+		if (memcmp(&buf[i], said, n) == 0)
+			return 1;
+	return 0;
+}
+
+static void
+ask_console_claimed(int *passed, int *arms)
+{
+	mach_port_t	child, th;
+	natural_t	released = 0, first = 0, again = 0;
+	unsigned	round;
+	int		ok = 1, taken = 0;
+
+	(*arms)++;
+	memset(cons, 0, sizeof (*cons));
+	if (child_start(cons_giver, 0, &child, &th) != KERN_SUCCESS)
+		ok = 0;
+	for (round = 1; ok && !taken && round <= CONS_ROUNDS; round++) {
+		cons->asked = 2 * round - 1;
+		ok = cons_done(2 * round - 1);
+		if (!ok)
+			break;
+		cons->asked = 2 * round;
+		ok = cons_claim(&released, &first) == KERN_SUCCESS;
+		if (!ok)
+			break;
+		ok = cons_done(2 * round)
+		  && cons_claim(&released, &again) == KERN_SUCCESS;
+		taken = ok && again != first;
+		(void) device_io_port_unclaim(after_device, COM1_PORT);
+	}
+	child_end(child, th);
+
+	if (taken)
+		printf("io_claim_race: [7] WRONG — COM1 was claimed as another "
+		       "task gave it back, and the kernel's console took it "
+		       "after that: two write to it (round %u of %u) (#1213)\n",
+		       round - 1, CONS_ROUNDS);
+	else if (!ok)
+		printf("io_claim_race: [7] WRONG — the task that is to give "
+		       "COM1 back did not, or the port was not to be had "
+		       "after it (round %u of %u) (#1213)\n", round,
+		       CONS_ROUNDS);
+	else {
+		printf("io_claim_race: [7] COM1 was claimed as another task "
+		       "gave it back, %u times, and the kernel's console did "
+		       "not touch it after that (#1213)\n", CONS_ROUNDS);
+		(*passed)++;
+	}
+}
+
+static void
+ask_console_ended(int *passed, int *arms)
+{
+	mach_port_t	child, th;
+	natural_t	released = 0, from = 0;
+	unsigned	round, in = 0;
+	char		said[64];
+	int		ok = 1, silent = 0;
+
+	(*arms)++;
+	for (round = 1; ok && !silent && round <= CONS_ROUNDS; round++) {
+		memset(cons, 0, sizeof (*cons));
+		ok = child_start(cons_taker, 0, &child, &th) == KERN_SUCCESS;
+		if (ok)
+			in += goes_in(th, &cons->done);
+		child_end(child, th);
+		if (!ok)
+			break;
+		(void) thread_switch(MACH_PORT_NULL, SWITCH_OPTION_WAIT,
+				     CONS_LATE_MS);
+		(void) snprintf(said, sizeof (said), "io_claim_race: COM1 is "
+				"nobody's, %u of %u", round, CONS_ROUNDS);
+		printf("%s\n", said);
+		ok = cons_claim(&released, &from) == KERN_SUCCESS;
+		silent = ok && cons_log_has(from, said);
+		(void) device_io_port_unclaim(after_device, COM1_PORT);
+	}
+
+	if (silent)
+		printf("io_claim_race: [8] WRONG — a task was ended as it "
+		       "claimed COM1, and the port is nobody's: what the "
+		       "kernel's console said then is in its log alone (task "
+		       "%u of %u) (#1213)\n", round - 1, CONS_ROUNDS);
+	else if (!ok)
+		printf("io_claim_race: [8] WRONG — a task to claim COM1 could "
+		       "not be started, or the port was not to be had after "
+		       "it (task %u of %u) (#1213)\n", round, CONS_ROUNDS);
+	else if (in == 0) {
+		printf("io_claim_race: [8] NOT ASKED — none of %u tasks came "
+		       "as far as claiming COM1 (#563)\n", CONS_ROUNDS);
+		(*arms)--;
+	} else {
+		printf("io_claim_race: [8] %u tasks were ended as they claimed "
+		       "COM1, and after each the kernel's console writes to it "
+		       "(#1213)\n", in);
+		(*passed)++;
+	}
+}
+
+/* The third role: see above, and fb.conf. */
+static int
+ask_console(mach_port_t device)
+{
+	natural_t	released = 0, klog_from = 0;
+	mach_port_t	nobody;
+	int		passed = 0, arms = 0, i;
+	kern_return_t	kr;
+
+	/*
+	 * Who has spoken until now is the name server, which makes notices for
+	 * itself as it starts and says each as it takes it.  It takes what
+	 * comes to it in order, so it has said those once it has answered a
+	 * question, and those that they brought once it has answered another.
+	 */
+	for (i = 0; i < 2; i++)
+		(void) netname_look_up(name_server_port, "",
+				       "io_claim_race console", &nobody);
+
+	printf("io_claim_race: started, for the console's port (#1213)\n");
+	after_device = device;
+	after_alone = processors() < 2;
+	cons = shared_page();
+	if (cons == 0) {
+		printf("io_claim_race: [7] WRONG — no page to share with a "
+		       "child (#1213)\n");
+		printf("io_claim_race: 0 of 2 arms passed -- WRONG\n");
+		return 1;
+	}
+
+	kr = cons_claim(&released, &klog_from);
+	if (kr == KERN_SUCCESS)
+		(void) device_io_port_unclaim(device, COM1_PORT);
+	if (kr != KERN_SUCCESS || released == 0) {
+		printf("io_claim_race: [7], [8] NOT ASKED — %s (kr=%d) (#563)"
+		       "\n", kr != KERN_SUCCESS ? "COM1 is another task's" :
+		       "the kernel's console is not on COM1", (int)kr);
+	} else {
+		ask_console_claimed(&passed, &arms);
+		ask_console_ended(&passed, &arms);
+	}
+	printf("io_claim_race: %d of %d arms passed%s\n", passed, arms,
+	       passed == arms ? "" : " -- WRONG");
+	return passed == arms ? 0 : 1;
 }
 
 int
@@ -933,6 +1236,8 @@ main(int argc, char **argv)
 		_exit(1);
 	printf_init(device);
 
+	if (strcmp(role, "console") == 0)
+		return ask_console(device);
 	if (judge)
 		printf("io_claim_race: started (#538)\n");
 

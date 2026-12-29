@@ -12,7 +12,7 @@ Premise: device: \[widen\] the mapping of a device's registers into a task that 
 diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
 --- a/uros/src/mach_kernel/device/device_master.c
 +++ b/uros/src/mach_kernel/device/device_master.c
-@@ -492,6 +492,89 @@ task_has_ended(task_t task)
+@@ -494,6 +494,89 @@ task_has_ended(task_t task)
  	return !task->active;
  }
  
@@ -102,7 +102,7 @@ diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/
  static boolean_t
  port_is_driver(ipc_port_t port)
  {
-@@ -1457,6 +1540,7 @@ ds_master_device_intr_register(
+@@ -1459,6 +1542,7 @@ ds_master_device_intr_register(
  	 * irq_forward_lock taken and interrupts off, and on the processor that
  	 * it woke up on it gave back what it had taken on this one.
  	 */
@@ -110,7 +110,7 @@ diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/
  	task_reference(me);
  
  	s = splhigh();
-@@ -2203,6 +2287,7 @@ dma_region_add(vm_offset_t kva, vm_size_t size, const vm_offset_t *pa,
+@@ -2205,6 +2289,7 @@ dma_region_add(vm_offset_t kva, vm_size_t size, const vm_offset_t *pa,
  		pa_copy[i] = pa[i];
  	dma_ix_build(ix, pa_copy, npages);
  
@@ -118,7 +118,7 @@ diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/
  	mutex_lock(&device_table_lock);
  
  	/*
-@@ -3126,6 +3211,8 @@ map_pages_into_task(task_t		task,
+@@ -3128,6 +3213,8 @@ map_pages_into_task(task_t		task,
  	 * would both proceed.  The reservation is the task without `mapped',
  	 * and while it stands nobody drops the region (#1210).
  	 */
@@ -127,7 +127,7 @@ diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/
  	mutex_lock(&device_table_lock);
  	region = dma_region_of(pa_list ? pa_list[0] : phys_base, &page);
  	if (want != 0 && (region == 0 || region->id != want)) {	/* #1210 */
-@@ -3449,6 +3536,8 @@ mmio_mapping_keep(natural_t bdf, task_t task, vm_offset_t uva, vm_size_t size,
+@@ -3451,6 +3538,8 @@ mmio_mapping_keep(natural_t bdf, task_t task, vm_offset_t uva, vm_size_t size,
  	int		fb = mmio_covers_framebuffer(phys, size);	/* #499 */
  	int		handed = 0;
  
@@ -136,15 +136,15 @@ diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/
  	mutex_lock(&fb_hand_lock);			/* #1101 */
  	mutex_lock(&device_table_lock);
  	if (!claim_still_carries(bdf, (unsigned int)CAP_OP_PCI_MMIO_MAP)) {
-@@ -4364,6 +4453,7 @@ ds_master_device_io_port_claim(
+@@ -4478,6 +4567,7 @@ ds_master_device_io_port_claim(
  		}
  	}
  
 +	w1210_hold(me, "a range of ports");
- 	mutex_lock(&device_table_lock);
- 	/*
- 	 * 🔴 AND AGAINST THE I/O REGIONS OF THE PCI CLAIMS (#577).  This asked
-@@ -5639,6 +5729,7 @@ ds_master_device_claim(
+ 	mutex_lock(&io_hand_lock);			/* #1213 */
+ 	kr = io_port_claim_in_turn(port, count, console_released, klog_from);
+ 	mutex_unlock(&io_hand_lock);
+@@ -5676,6 +5766,7 @@ ds_master_device_claim(
  	 * #610: and a device whose last claim is ending is waited for, here
  	 * and at the second look, until what that claim gave is back.
  	 */
@@ -152,7 +152,7 @@ diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/
  	mutex_lock(&device_table_lock);
  	claim_wait_locked(bdf);
  	for (i = 0; i < device_nclaims; i++)
-@@ -6462,6 +6553,7 @@ device_master_task_terminating(task_t task)
+@@ -6504,6 +6595,7 @@ device_master_task_terminating(task_t task)
  	}
  
  #if MACH_ASSERT

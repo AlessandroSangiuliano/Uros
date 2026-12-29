@@ -195,7 +195,8 @@ LOST=0 UNSEEN=0 LOST_WHERE=""
 #   fb        the harness's verdict, of entry 76's fb.conf, and fb_test's eight arms passed with the
 #             console's two lines, the framebuffer handed to the task and
 #             taken back -- what "harness" would pass a boot whose fb_test
-#             said NOT ASKED, since no WRONG says so (#499)
+#             said NOT ASKED, since no WRONG says so (#499) -- and the two
+#             arms that io_claim_race asks of COM1 there (#1213)
 #   bootfb    the harness's verdict, of entry 73's bootfb.conf: bootfb_test's
 #             one arm passed, the console handing the framebuffer to a task,
 #             and bootfb's own line that the screen is its -- what "harness"
@@ -1399,7 +1400,8 @@ judge() {	# entry verdict log-of-the-harness full-log accelerator -smp
 		grep -aq 'fb_test: 8 of 8 arms passed' "$f" &&
 		grep -aq 'console: the framebuffer is handed to task' "$f" &&
 		grep -aq "console: the framebuffer is this kernel's again" "$f" &&
-		NOTE='fb_test: 8 of 8 arms passed' ;;
+		grep -aq 'io_claim_race: 2 of 2 arms passed' "$f" &&
+		NOTE='fb_test: 8 of 8 arms passed; io_claim_race: 2 of 2 arms passed' ;;
 	# #765: the char build -- char_server in the bundle.  Its three lines are
 	# asked for because nothing else does: a bundle without char_server
 	# passes "harness", and run-x86_64.sh's pair for char_test opens only on

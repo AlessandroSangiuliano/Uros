@@ -8,7 +8,7 @@ Expect: io_claim_race: \[6\] WRONG . children are ended as they ask for a range 
 diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
 --- a/uros/src/mach_kernel/device/device_master.c
 +++ b/uros/src/mach_kernel/device/device_master.c
-@@ -4513,10 +4513,6 @@ ds_master_device_io_port_claim(
+@@ -4491,10 +4491,6 @@ io_port_claim_in_turn(
  		mutex_unlock(&device_table_lock);
  		return KERN_RESOURCE_SHORTAGE;
  	}
