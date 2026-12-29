@@ -11,18 +11,19 @@
  * benchmark — same pattern as kernel242_test (#242).  Exercises every
  * proc_kill dispatch class:
  *
- *   - catchable signal (SIGUSR1, SIGTERM)   → mach_msg on signal_port
+ *   - catchable signal (SIGUSR1, SIGTERM)   → a message on signal_port,
+ *                                             and proc_take_signal()
  *   - PROC_ERR_BAD_SIGNO / PROC_ERR_NOT_FOUND error paths
  *   - SIGSTOP / SIGCONT                     → task_suspend / task_resume
  *   - SIGKILL                               → task_terminate + SIGCHLD
  *
  * SIGCHLD wiring is validated by spawning a bare child task, marking
- * it as our child via proc_register, then sending SIGKILL — the dead
- * child's pid must appear on OUR signal_port as PROC_SIGCHLD.
+ * it as our child via proc_register, then sending SIGKILL — a PROC_SIGCHLD
+ * must come to US, with the dead child's pid.
  *
  * sigaction / sigmask / hardware-trap exception ports are out of
- * scope: those live in libposix-uros (#218).  Here we receive the
- * raw proc_signal_msg_t directly.
+ * scope: those live in libposix-uros (#218).  Here we take each signal
+ * from proc_server ourselves, as its signal thread does (#1172).
  */
 
 #include <mach.h>
@@ -116,7 +117,8 @@ register_task(proc_pid_t parent, mach_port_t task, char *cmd,
     mach_port_t   p = process_port(task);
     kern_return_t kr;
 
-    kr = proc_register(proc_port, parent, p, cmd, pid, rc);
+    /* Nothing waits for a bare task: each signal has its default action. */
+    kr = proc_register(proc_port, parent, p, cmd, 0, 0, pid, rc);
     if (MACH_PORT_VALID(p))
         (void)mach_port_deallocate(mach_task_self(), p);
     return kr;
@@ -147,32 +149,61 @@ st_now_ms(void)
 }
 
 /*
- * Receive one proc_signal_msg_t with a millisecond timeout.
- * On success returns 0 and fills *out_signo / *out_sender; on
- * timeout or unexpected msg returns negative.
+ * proc_server's message that a signal waits, received on `port', a port or a
+ * set of them, within `timeout_ms' milliseconds.  *on says which port it came
+ * on.  Returns 0, or negative on timeout or for another message.
  */
 static int
-recv_signal(int timeout_ms, int *out_signo, proc_pid_t *out_sender)
+hear_signal(mach_port_t port, int timeout_ms, mach_port_t *on)
 {
     proc_signal_msg_t msg;
     kern_return_t kr;
 
     memset(&msg, 0, sizeof(msg));
     msg.head.msgh_size       = sizeof(msg);
-    msg.head.msgh_local_port = my_sig_recv;
+    msg.head.msgh_local_port = port;
 
     kr = mach_msg(&msg.head,
                   MACH_RCV_MSG | MACH_RCV_TIMEOUT,
                   0, sizeof(msg),
-                  my_sig_recv,
+                  port,
                   (mach_msg_timeout_t)timeout_ms,
                   MACH_PORT_NULL);
     if (kr != KERN_SUCCESS)
         return -1;
     if (msg.head.msgh_id != PROC_SIGNAL_MSGID)
         return -2;
-    if (out_signo)  *out_signo  = msg.signo;
-    if (out_sender) *out_sender = msg.sender_pid;
+    if (on) *on = msg.head.msgh_local_port;
+    return 0;
+}
+
+/*
+ * Take one signal sent to us, within `timeout_ms' milliseconds, as a program
+ * that catches every one does (#1172): the message says that one waits, and
+ * proc_take_signal() which, given a send-once right for the next message.
+ * On success returns 0 and fills *out_signo / *out_child, for a SIGCHLD the
+ * child that ended; on timeout or an unexpected answer returns negative.
+ */
+static int
+recv_signal(int timeout_ms, int *out_signo, proc_pid_t *out_child)
+{
+    static proc_sigset_t waiting;       /* what the last answer left */
+    mach_port_t bell = MACH_PORT_NULL;
+    proc_pid_t child = PROC_PID_NONE;
+    int signo = 0, rc = PROC_ERR_INVAL;
+
+    if (waiting == 0) {
+        if (hear_signal(my_sig_recv, timeout_ms, NULL) != 0)
+            return -1;
+        bell = my_sig_recv;
+    }
+    if (proc_take_signal(proc_port, my_pid, ~(proc_sigset_t)0,
+                         ~(proc_sigset_t)0, 0, bell, &signo, &child,
+                         &waiting, &rc) != KERN_SUCCESS || rc != PROC_OK ||
+        signo == 0)
+        return -2;
+    if (out_signo) *out_signo = signo;
+    if (out_child) *out_child = child;
     return 0;
 }
 
@@ -181,7 +212,6 @@ recv_signal(int timeout_ms, int *out_signo, proc_pid_t *out_sender)
 static void
 setup_self(void)
 {
-    mach_port_t sig_send;
     int rc = 0;
     kern_return_t kr;
 
@@ -195,17 +225,13 @@ setup_self(void)
     EXPECT_RC(rc, PROC_OK, "proc_register rc");
     EXPECT(my_pid != 0, "pid != 0");
 
-    /* Allocate signal_port; pass a send right to proc_server. */
+    /* Allocate signal_port; proc_server has a send-once right for it. */
     kr = mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE,
                             &my_sig_recv);
     EXPECT_KR(kr, KERN_SUCCESS, "port_allocate sig_recv");
-    kr = mach_port_insert_right(mach_task_self(), my_sig_recv, my_sig_recv,
-                                MACH_MSG_TYPE_MAKE_SEND);
-    EXPECT_KR(kr, KERN_SUCCESS, "insert_right sig_send");
-    sig_send = my_sig_recv;     /* same name, send right now held */
 
     rc = 0;
-    kr = proc_set_signal_port(proc_port, my_pid, sig_send, &rc);
+    kr = proc_set_signal_port(proc_port, my_pid, my_sig_recv, &rc);
     EXPECT_KR(kr, KERN_SUCCESS, "proc_set_signal_port");
     EXPECT_RC(rc, PROC_OK, "proc_set_signal_port rc");
 
@@ -321,7 +347,7 @@ test_child_stop_cont(void)
                "SIGCHLD for stopchild never arrived");
         EXPECT(signo == PROC_SIGCHLD, "stopchild SIGCHLD wrong signo");
         EXPECT(sender == child_pid,
-               "stopchild SIGCHLD.sender_pid mismatch");
+               "stopchild SIGCHLD's child mismatch");
     }
     PASS();
 }
@@ -363,7 +389,7 @@ test_child_kill_sigchld(void)
            "no SIGCHLD arrived");
     EXPECT(signo == PROC_SIGCHLD, "wrong signo (want SIGCHLD)");
     EXPECT(sender == child_pid,
-           "SIGCHLD.sender_pid should be the dead child");
+           "SIGCHLD's child should be the dead one");
 
     /* Re-killing the zombie must report NOT_FOUND. */
     rc = 0;
@@ -445,7 +471,7 @@ test_default_on_bare_child(void)
                got == 0 ? "its SIGCHLD came" : "no SIGCHLD");
     EXPECT(got == 0, "SIGXCPU did not end a task with no signal port");
     EXPECT(signo == PROC_SIGCHLD, "after SIGXCPU, wrong signo (want SIGCHLD)");
-    EXPECT(sender == child_pid, "after SIGXCPU, SIGCHLD.sender_pid mismatch");
+    EXPECT(sender == child_pid, "after SIGXCPU, SIGCHLD's child mismatch");
     PASS();
 }
 
@@ -645,6 +671,7 @@ test_killpg_catchable(void)
     unsigned    n_sent = 0;
     int         rc = 0;
     int         got_A = 0, got_B = 0;
+    proc_sigset_t pending = 0;
     kern_return_t kr;
     int i;
 
@@ -665,10 +692,10 @@ test_killpg_catchable(void)
                                  MACH_MSG_TYPE_MAKE_SEND);
 
     kr = proc_register(proc_port, my_pid, fake_taskA, (char *)"kpgA",
-                       &pidA, &rc);
+                       0, 0, &pidA, &rc);
     EXPECT_KR(kr, KERN_SUCCESS, "register A");
     kr = proc_register(proc_port, my_pid, fake_taskB, (char *)"kpgB",
-                       &pidB, &rc);
+                       0, 0, &pidB, &rc);
     EXPECT_KR(kr, KERN_SUCCESS, "register B");
 
     /* Per-child signal ports + put them in a port_set so we can
@@ -684,10 +711,6 @@ test_killpg_catchable(void)
     EXPECT_KR(kr, KERN_SUCCESS, "alloc port_set");
     (void)mach_port_move_member(mach_task_self(), sigA_recv, pgrp_set);
     (void)mach_port_move_member(mach_task_self(), sigB_recv, pgrp_set);
-    (void)mach_port_insert_right(mach_task_self(), sigA_recv, sigA_recv,
-                                 MACH_MSG_TYPE_MAKE_SEND);
-    (void)mach_port_insert_right(mach_task_self(), sigB_recv, sigB_recv,
-                                 MACH_MSG_TYPE_MAKE_SEND);
 
     rc = 0;
     kr = proc_set_signal_port(proc_port, pidA, sigA_recv, &rc);
@@ -712,29 +735,30 @@ test_killpg_catchable(void)
     EXPECT(n_sent == 2, "killpg should reach both A and B");
 
     /* Drain two messages from the port_set — order is unspecified, so
-     * track each receipt by msgh_local_port. */
+     * the port each came on says whose it is. */
     for (i = 0; i < 2; i++) {
-        proc_signal_msg_t msg;
-        memset(&msg, 0, sizeof(msg));
-        msg.head.msgh_size       = sizeof(msg);
-        msg.head.msgh_local_port = pgrp_set;
-        kr = mach_msg(&msg.head, MACH_RCV_MSG | MACH_RCV_TIMEOUT,
-                      0, sizeof(msg), pgrp_set, 2000, MACH_PORT_NULL);
-        EXPECT_KR(kr, KERN_SUCCESS, "recv killpg sig");
-        EXPECT(msg.head.msgh_id == PROC_SIGNAL_MSGID, "wrong msgid");
-        EXPECT(msg.signo == PROC_SIGUSR1, "wrong signo");
-        if (msg.head.msgh_local_port == sigA_recv) got_A = 1;
-        if (msg.head.msgh_local_port == sigB_recv) got_B = 1;
+        mach_port_t on = MACH_PORT_NULL;
+        proc_pid_t child = 0;
+        int signo = 0;
+
+        EXPECT(hear_signal(pgrp_set, 2000, &on) == 0, "recv killpg sig");
+        rc = 0;
+        kr = proc_take_signal(proc_port, on == sigA_recv ? pidA : pidB,
+                              ~(proc_sigset_t)0, ~(proc_sigset_t)0, 0, on,
+                              &signo, &child, &pending, &rc);
+        EXPECT_KR(kr, KERN_SUCCESS, "take killpg sig");
+        EXPECT_RC(rc, PROC_OK, "take killpg sig rc");
+        EXPECT(signo == PROC_SIGUSR1, "wrong signo");
+        if (on == sigA_recv) got_A = 1;
+        if (on == sigB_recv) got_B = 1;
     }
     EXPECT(got_A && got_B, "both children should have received");
 
-    /* Cleanup: terminate fakes to drain dead-name + SIGCHLDs. */
+    /* Cleanup: terminate fakes to drain dead-name + SIGCHLDs, which are one
+     * for the two of them if the second ends before the first is taken. */
     (void)mach_port_destroy(mach_task_self(), fake_taskA);
     (void)mach_port_destroy(mach_task_self(), fake_taskB);
-    for (i = 0; i < 2; i++) {
-        int s = 0; proc_pid_t sender = 0;
-        (void)recv_signal(2000, &s, &sender);
-    }
+    (void)recv_signal(2000, NULL, NULL);
     PASS();
 }
 

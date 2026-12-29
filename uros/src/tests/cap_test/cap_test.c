@@ -3952,7 +3952,7 @@ proc_server_holds_only_a_reduced_port(mach_port_t host_priv)
     if (kr == KERN_SUCCESS)
         kr = urmach_task_rights_port(child, URMACH_TASK_RIGHTS_PROCESS, &pp);
     if (kr == KERN_SUCCESS)
-        kr = proc_register(proc, PROC_PID_NONE, pp, (char *)"cap_test_45",
+        kr = proc_register(proc, PROC_PID_NONE, pp, (char *)"cap_test_45", 0, 0,
                            &pid, &rc);
     if (kr != KERN_SUCCESS || rc != PROC_OK || pid == 0) {
         printf("cap_test: [45] WRONG — a child registered by its reduced "
@@ -4003,7 +4003,7 @@ proc_server_holds_only_a_reduced_port(mach_port_t host_priv)
                                          &amp);
     kr_odd = urmach_task_rights_port(child, 0x80000000U, &odd);
 
-    (void)proc_register(proc, PROC_PID_NONE, child, (char *)"cap_test_45f",
+    (void)proc_register(proc, PROC_PID_NONE, child, (char *)"cap_test_45f", 0, 0,
                         &fpid, &frc);
     if (MACH_PORT_VALID(proc_task))
         full_after = rights_to(proc_task, child, MACH_PORT_TYPE_SEND);
@@ -4139,8 +4139,8 @@ ct66_register(void *v)
 {
     struct ct66_call *c = v;
 
-    c->kr = proc_register(c->proc, PROC_PID_NONE, c->port, c->name, &c->pid,
-                          &c->rc);
+    c->kr = proc_register(c->proc, PROC_PID_NONE, c->port, c->name, 0, 0,
+                          &c->pid, &c->rc);
     return NULL;
 }
 
@@ -4198,6 +4198,153 @@ ct66_told(mach_port_t proc, proc_pid_t pid)
         code = m.exit_code;
     (void)mach_port_destroy(me, port);
     return code;
+}
+
+/*
+ * Test [67]: a signal to a process whose execve is asking for its pid (#1200).
+ *
+ * An execve makes a new task, asks proc_server to have the pid name it
+ * (proc_exec_handoff), and starts it when that answers.  What proc_server takes
+ * before that request goes to the old task, the one that the pid names yet.  A
+ * kill ended it, and the pid went to the new task then, with nobody left to
+ * start it: alive for good and its parent waiting, after a kill that had said
+ * that it was done.  A stop suspended it, and the continue that came after
+ * resumed the new task, which nobody had suspended: the old one never went on to
+ * start it.  Here the calls are made in that order, for children that never run.
+ */
+struct ct67_child {
+    mach_port_t task, port;
+};
+
+/* `c' takes `pid' over, as its execve asks: proc_server's answer, or -1. */
+static int
+ct67_handoff(mach_port_t proc, proc_pid_t pid, const struct ct67_child *c)
+{
+    static char name[] = "cap_test_67";
+    int         rc = -1;
+
+    return proc_exec_handoff(proc, pid, c->port, name, 0, 0, &rc)
+           == KERN_SUCCESS ? rc : -1;
+}
+
+/* How many times `c' is suspended, or -1 when it has ended. */
+static int
+ct67_suspended(const struct ct67_child *c)
+{
+    struct task_basic_info info;
+    mach_msg_type_number_t n = TASK_BASIC_INFO_COUNT;
+
+    return task_info(c->task, TASK_BASIC_INFO, (task_info_t)&info, &n)
+           == KERN_SUCCESS ? (int)info.suspend_count : -1;
+}
+
+static int
+ct67_signal(mach_port_t proc, proc_pid_t pid, int signo)
+{
+    int rc = -1;
+
+    return proc_kill(proc, pid, signo, &rc) == KERN_SUCCESS ? rc : -1;
+}
+
+static int
+a_signal_reaches_a_process_in_its_execve(void)
+{
+    static char       name[] = "cap_test_67";
+    /* a process and its image, an image too late, one for no pid; another. */
+    enum { KILLED, IMAGE, LATE, NOBODY, STOPPED, NEXT, CHILDREN };
+    struct ct67_child c[CHILDREN];
+    struct ct66_call  reg[2];
+    mach_port_t       me = mach_task_self(), proc = MACH_PORT_NULL;
+    int               i, ok = 1, r[4], n[4], code;
+
+    /* [45] has waited for the name. */
+    if (netname_look_up(name_server_port, "", (char *)"proc_server",
+                        &proc) != KERN_SUCCESS) {
+        printf("cap_test: [67] no proc_server to ask — NOT ASKED (#1200)\n");
+        return 1;
+    }
+    for (i = 0; i < CHILDREN; i++)
+        if (!ct66_child(&c[i].task, &c[i].port))
+            return 0;
+    memset(reg, 0, sizeof(reg));
+    for (i = 0; i < 2; i++) {
+        reg[i].proc = proc;
+        reg[i].port = c[i == 0 ? KILLED : STOPPED].port;
+        reg[i].name = name;
+        (void)ct66_register(&reg[i]);
+        if (reg[i].kr != KERN_SUCCESS || reg[i].rc != PROC_OK ||
+            reg[i].pid == 0) {
+            printf("cap_test: [67] WRONG — a child to signal: 0x%x, %d "
+                   "(#1200)\n", (unsigned)reg[i].kr, reg[i].rc);
+            return 0;
+        }
+    }
+
+    r[0] = ct67_signal(proc, reg[0].pid, PROC_SIGKILL);
+    r[1] = ct67_handoff(proc, reg[0].pid, &c[IMAGE]);
+    n[0] = ct67_suspended(&c[IMAGE]);
+    if (n[0] >= 0)              /* nobody else would */
+        (void)task_terminate(c[IMAGE].task);
+    code = ct66_told(proc, reg[0].pid);
+    if (r[0] != PROC_OK || r[1] != PROC_ERR_NOT_FOUND || n[0] != -1 ||
+        code != 128 + PROC_SIGKILL) {
+        printf("cap_test: [67] WRONG — killed (%d) as its execve asked for its "
+               "pid (%d), a process's new image %s, and the process ended with "
+               "%d (#1200)\n", r[0], r[1],
+               n[0] < 0 ? "had ended" : "has the pid and nobody to start it",
+               code);
+        ok = 0;
+    }
+
+    /* The process's end has been taken by now, and its pid is nobody's. */
+    r[0] = ct67_handoff(proc, reg[0].pid, &c[LATE]);
+    r[1] = ct67_handoff(proc, PROC_PID_NONE, &c[NOBODY]);
+    n[0] = ct67_suspended(&c[LATE]);
+    n[1] = ct67_suspended(&c[NOBODY]);
+    if (r[0] != PROC_ERR_NOT_FOUND || r[1] != PROC_ERR_NOT_FOUND ||
+        n[0] != -1 || n[1] != 0) {
+        printf("cap_test: [67] WRONG — an image for a process that was reaped "
+               "(%d) %s, and one for no pid (%d) %s (#1200)\n", r[0],
+               n[0] < 0 ? "had ended" : "is there for good", r[1],
+               n[1] < 0 ? "had ended" : "was left");
+        ok = 0;
+    }
+
+    r[0] = ct67_signal(proc, reg[1].pid, PROC_SIGSTOP);
+    n[0] = ct67_suspended(&c[STOPPED]);
+    r[1] = ct67_handoff(proc, reg[1].pid, &c[NEXT]);
+    n[1] = ct67_suspended(&c[STOPPED]);
+    n[2] = ct67_suspended(&c[NEXT]);
+    r[2] = ct67_signal(proc, reg[1].pid, PROC_SIGCONT);
+    n[3] = ct67_suspended(&c[NEXT]);
+    r[3] = ct67_suspended(&c[STOPPED]);
+    if (r[0] != PROC_OK || r[1] != PROC_OK || r[2] != PROC_OK || n[0] != 1 ||
+        n[1] != 0 || n[2] != 1 || n[3] != 0 || r[3] != 0) {
+        printf("cap_test: [67] WRONG — stopped (%d) as its execve asked for its "
+               "pid (%d), a process was suspended %d times and then %d, and "
+               "its new image %d; continued (%d), %d and %d (#1200)\n", r[0],
+               r[1], n[0], n[1], n[2], r[2], r[3], n[3]);
+        ok = 0;
+    }
+    (void)ct67_signal(proc, reg[1].pid, PROC_SIGKILL);
+    code = ct66_told(proc, reg[1].pid);
+    if (code != 128 + PROC_SIGKILL || ct67_suspended(&c[NEXT]) != -1) {
+        printf("cap_test: [67] WRONG — a kill after the hand-off left the new "
+               "image there, %d (#1200)\n", code);
+        ok = 0;
+    }
+
+    for (i = 0; i < CHILDREN; i++) {
+        (void)task_terminate(c[i].task);
+        (void)mach_port_deallocate(me, c[i].task);
+        (void)mach_port_deallocate(me, c[i].port);
+    }
+    (void)mach_port_deallocate(me, proc);
+    if (ok)
+        printf("cap_test: [67] a process killed as its execve asked for its pid "
+               "was told as killed, and its new image ended; one that was "
+               "stopped was continued as its new image (#1200)\n");
+    return ok;
 }
 
 static int
@@ -9048,6 +9195,8 @@ main(int argc, char **argv)
         pass = 0;		/* #927 */
     if (!proc_server_knows_a_child_that_has_ended(host_port))
         pass = 0;		/* #1199 */
+    if (!a_signal_reaches_a_process_in_its_execve())
+        pass = 0;		/* #1200 */
     if (!cap_server_keeps_identities(host_port, device_port))
         pass = 0;		/* #938 */
     if (ct_window_refused)

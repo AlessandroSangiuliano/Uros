@@ -5,11 +5,10 @@ Run: --entry 14 300
 Expect: musl_test: \[64\] WRONG -- .*answered 32; SIGURG NOT pending
 
 diff --git a/uros/src/lib/libposix-uros/signals.c b/uros/src/lib/libposix-uros/signals.c
-index 06fdc4430..7e63d916a 100644
 --- a/uros/src/lib/libposix-uros/signals.c
 +++ b/uros/src/lib/libposix-uros/signals.c
-@@ -771,12 +771,9 @@ __uros_sig_inherit(int has_mask, uint64_t mask, uint64_t ignored,
-     uint64_t       now = 0;
+@@ -869,12 +869,9 @@ __uros_sig_inherit(int has_mask, uint64_
+                            (1ULL << (PROC_SIGSTOP - 1));
  
      if (has_mask) {
 -        /* #1169: through __uros_sigprocmask(), which counts the change */

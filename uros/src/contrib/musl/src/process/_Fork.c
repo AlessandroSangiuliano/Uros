@@ -10,6 +10,11 @@
 static void dummy(int x) { }
 weak_alias(dummy, __aio_atfork);
 
+/* Uros (#1201): the fork itself, libposix-uros's, which is told the mask that
+ * the child's thread has once _Fork() has put it back: what a signal sent to
+ * the child before then comes to is its mask's to say. */
+int __uros_fork(const void *mask);
+
 void __post_Fork(int ret)
 {
 	if (!ret) {
@@ -32,11 +37,7 @@ pid_t _Fork(void)
 	sigset_t set;
 	__block_all_sigs(&set);
 	LOCK(__abort_lock);
-#ifdef SYS_fork
-	ret = __syscall(SYS_fork);
-#else
-	ret = __syscall(SYS_clone, SIGCHLD, 0);
-#endif
+	ret = __uros_fork(&set);
 	__post_Fork(ret);
 	__restore_sigs(&set);
 	return __syscall_ret(ret);

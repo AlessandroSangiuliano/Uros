@@ -1,0 +1,18 @@
+Kind: ablation
+Issue: #1172
+Takes out: SIGCONT's own delivery -- proc_kill() resumes the process, as it did, and says nothing to its program, whose handler for it never runs: musl_test's [76] must miss it
+Run: --entry 14 600 -smp 4
+Expect: musl_test: \[76\] WRONG -- .*SIGCONT's handler did NOT run
+
+diff --git a/uros/src/servers/proc_server/proc_main.c b/uros/src/servers/proc_server/proc_main.c
+--- a/uros/src/servers/proc_server/proc_main.c
++++ b/uros/src/servers/proc_server/proc_main.c
+@@ -1488,7 +1488,7 @@ proc_S_kill(
+             (void)task_resume(cont_tasks[j]);
+             wait_poke(cont_pids[j]);    /* #934: for a WCONTINUED */
+         }
+-        *result = signal_process(pid, signo, PROC_PID_NONE);
++        *result = PROC_OK;              /* 1172-cont-tells-nobody */
+         return KERN_SUCCESS;
+     }
+ 

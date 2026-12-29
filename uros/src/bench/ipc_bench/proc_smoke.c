@@ -97,7 +97,7 @@ bench_proc_smoke(void)
                                 &new_proc_port) != KERN_SUCCESS)
         new_proc_port = MACH_PORT_NULL;
     kr = proc_register(proc_port, /*parent*/ 0, new_proc_port,
-                       (char *)"hello_exec", &pid, &rc);
+                       (char *)"hello_exec", 0, 0, &pid, &rc);
     if (MACH_PORT_VALID(new_proc_port))
         (void)mach_port_deallocate(mach_task_self(), new_proc_port);
     if (kr != KERN_SUCCESS || rc != 0 || pid == 0) {

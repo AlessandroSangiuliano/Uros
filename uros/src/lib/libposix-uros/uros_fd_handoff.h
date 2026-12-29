@@ -84,14 +84,13 @@ struct uros_fd_handoff {
  * ── #1165: what a posix_spawn() asks of its child ──────────────────────────
  *
  * In the same page, at UROS_SPAWN_HANDOFF_OFFSET, after the descriptors: the
- * child's signal mask, the signals it keeps ignored and, from an exec, the
- * signals pending (#1169), and its file actions in the order they were added,
- * which the child runs before main() as POSIX has a child run them before its
- * exec.  An execve writes its signal state
- * and no actions (#1169), and an image built before this reads only the
- * descriptors.
+ * child's signal mask and the signals it keeps ignored, and its file actions
+ * in the order they were added, which the child runs before main() as POSIX
+ * has a child run them before its exec.  An execve writes its signal state and
+ * no actions (#1169); the signals pending for it are proc_server's to keep
+ * (#1200).  An image built before this reads only the descriptors.
  */
-#define UROS_SPAWN_HANDOFF_MAGIC   0x31575053u    /* "SPW1" */
+#define UROS_SPAWN_HANDOFF_MAGIC   0x32575053u    /* "SPW2" */
 #define UROS_SPAWN_HANDOFF_OFFSET  2048u
 #define UROS_SPAWN_HANDOFF_ROOM    2048u          /* the page's second half */
 
@@ -107,7 +106,6 @@ struct uros_spawn_handoff {
     uint32_t  flags;        /* UROS_SPAWN_HAS_MASK */
     uint64_t  sigmask;      /* bit n - 1 for signal n */
     uint64_t  ignored;      /* signals the child keeps at SIG_IGN */
-    uint64_t  pending;      /* signals pending for it: an exec's (#1169) */
     uint32_t  nactions;
     uint32_t  bytes;        /* of actions[] in use */
     /* the actions, each a struct uros_spawn_action and its path, 8-aligned */
@@ -127,7 +125,7 @@ struct uros_spawn_action {
 _Static_assert(sizeof(struct uros_fd_handoff) <= UROS_SPAWN_HANDOFF_OFFSET,
                "the descriptors' records reach into the spawn's half of "
                "the handoff page");
-_Static_assert(sizeof(struct uros_spawn_handoff) == 40 &&
+_Static_assert(sizeof(struct uros_spawn_handoff) == 32 &&
                sizeof(struct uros_spawn_action) == 24,
                "a spawn handoff changed size: images of two builds would "
                "read each other's actions at different strides");

@@ -1,0 +1,18 @@
+Kind: ablation
+Issue: #1201
+Takes out: the caller's mask handed to __uros_fork() by _Fork(), which blocks every signal as it makes the child -- proc_server is told the mask of that moment, and keeps every signal for a child that may never take one: musl_test's [74] must see a child of _Fork()'s go on after a SIGTERM
+Run: --entry 14 600 -smp 4
+Expect: musl_test: \[74\] WRONG -- .*SIGTERM did not end _Fork\(\)'s
+
+diff --git a/uros/src/contrib/musl/src/process/_Fork.c b/uros/src/contrib/musl/src/process/_Fork.c
+--- a/uros/src/contrib/musl/src/process/_Fork.c
++++ b/uros/src/contrib/musl/src/process/_Fork.c
+@@ -37,7 +37,7 @@ pid_t _Fork(void)
+ 	sigset_t set;
+ 	__block_all_sigs(&set);
+ 	LOCK(__abort_lock);
+-	ret = __uros_fork(&set);
++	ret = __uros_fork(0);
+ 	__post_Fork(ret);
+ 	__restore_sigs(&set);
+ 	return __syscall_ret(ret);

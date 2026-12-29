@@ -1,19 +1,23 @@
 Kind: ablation
 Issue: #1169
-Takes out: a fork child's empty pending set -- __uros_sig_fork_child() no longer clears it in the child, which keeps its parent's, so musl_test [66]'s fork child, whose parent has SIGUSR1 pending, must find it pending too
+Takes out: a fork child's empty pending set -- proc_server registers it with its parent's, so musl_test [66]'s fork child, whose parent has SIGUSR1 pending, must find it pending too
 Run: --entry 14 300
 Expect: musl_test: \[66\] WRONG -- .*a fork child had it PENDING
 
-diff --git a/uros/src/lib/libposix-uros/signals.c b/uros/src/lib/libposix-uros/signals.c
-index fc2d943a9..3ded8901c 100644
---- a/uros/src/lib/libposix-uros/signals.c
-+++ b/uros/src/lib/libposix-uros/signals.c
-@@ -829,7 +829,7 @@ __uros_sig_fork_child(void)
- {
-     unsigned mine = ~(unsigned)__uros_thread_sigmask()[0] & SIG_SENT;
- 
--    __atomic_store_n(&__sig_pending, 0, __ATOMIC_SEQ_CST);
-+    /* 1169-fork-child-keeps-pending: the parent's pending kept */
-     for (int s = 1; s < PROC_NSIG; s++)
-         __atomic_store_n(&__sig_unblocked_by[s], (int)((mine >> (s - 1)) & 1),
-                          __ATOMIC_SEQ_CST);
+diff --git a/uros/src/servers/proc_server/proc_main.c b/uros/src/servers/proc_server/proc_main.c
+--- a/uros/src/servers/proc_server/proc_main.c
++++ b/uros/src/servers/proc_server/proc_main.c
+@@ -651,7 +651,12 @@ proc_S_register(
+     e->exit_code  = 0;
+     e->exit_declared = 0;
+     e->exit_notify = MACH_PORT_NULL;
+-    e->sig_pending = 0;
++    {
++        /* 1169-fork-child-keeps-pending: its parent's */
++        struct pid_entry *maker = find_by_pid_locked(parent_pid);
++
++        e->sig_pending = maker != NULL && maker != e ? maker->sig_pending : 0;
++    }
+     e->sig_held    = held;
+     e->sig_ignored = ignored;
+     e->sig_served  = 0;

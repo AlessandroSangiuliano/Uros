@@ -76,6 +76,10 @@ UROS_SYS_STUB void __uros_unmapself(void *base, unsigned long size)
 UROS_SYS_STUB void __uros_start_personality(void)
 { }
 
+/* _Fork() reaches for this one (#1201): libposix-uros's fork. */
+UROS_SYS_STUB int __uros_fork(const void *mask)
+{ (void)mask; return -ENOSYS; }
+
 /*
  * posix_spawn() reaches for this one (#1165): libposix-uros's spawn of a new
  * task.  Here only so that musl's own libc.so links under --no-undefined, as

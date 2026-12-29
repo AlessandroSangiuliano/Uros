@@ -5,12 +5,11 @@ Run: --entry 14 600 -smp 4
 Expect: musl_test: \[47\] WRONG -- .*the child outside it WAS reached
 
 diff --git a/uros/src/servers/proc_server/proc_main.c b/uros/src/servers/proc_server/proc_main.c
-index e0f08e1d..556e03d8 100644
 --- a/uros/src/servers/proc_server/proc_main.c
 +++ b/uros/src/servers/proc_server/proc_main.c
-@@ -1487,11 +1487,20 @@ proc_S_killpg(
-     is_uncatch = (signo == PROC_SIGKILL || signo == PROC_SIGSTOP ||
-                   signo == PROC_SIGCONT);
+@@ -1697,11 +1697,20 @@ proc_S_killpg(
+         return KERN_SUCCESS;
+     }
  
 +    /* 934-probe-group-kill-reaches-out: SIGTERM to a group reaches the
 +     * other children of its leader's parent too, in the group or not. */
@@ -27,6 +26,6 @@ index e0f08e1d..556e03d8 100644
 -        if (pid_table[i].pgrp_id != pgrp) continue;
 +        if (pid_table[i].pgrp_id != pgrp &&
 +            (probe_ppid <= 1 || pid_table[i].ppid != probe_ppid)) continue;
-         if (is_uncatch) {
-             uncatch[n_uncatch].port = pid_table[i].task_port;
-             uncatch[n_uncatch].pid  = pid_table[i].pid;
+         member[n].task = pid_table[i].task_port;
+         member[n].pid  = pid_table[i].pid;
+         n++;

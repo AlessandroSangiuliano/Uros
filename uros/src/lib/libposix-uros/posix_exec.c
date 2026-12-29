@@ -49,7 +49,8 @@
 extern int __uros_serialize_fds(struct uros_fd_handoff *blob);
 extern int __uros_waitpid(int pid, int *status, int options);
 extern void __uros_sig_snapshot(uint64_t *mask, uint64_t *ignored);  /* #1169 */
-extern uint64_t __uros_sig_pending_set(void);                       /* #1169 */
+extern int  __uros_sig_exec_begin(void);                            /* #1200 */
+extern void __uros_sig_exec_failed(void);                           /* #1200 */
 extern int __uros_pipe_spawn_token(unsigned int child, unsigned int child_pid,
                                    unsigned int port, unsigned int name,
                                    int write_end);                  /* #1165 */
@@ -212,6 +213,21 @@ __uros_spawn_ext(const char *path,
 
     mach_port_t new_task = MACH_PORT_NULL;
     mach_port_t new_thread = MACH_PORT_NULL;
+
+    /*
+     * What the new image starts with blocked and ignored, for proc_server,
+     * which has a signal that comes before it takes its own wait for it, or
+     * drops it, as they say (#1200, #1201).
+     */
+    proc_sigset_t held = 0, ignored = 0;
+
+    if (spawn_bytes >= sizeof(struct uros_spawn_handoff)) {
+        const struct uros_spawn_handoff *h = spawn;
+
+        if (h->flags & UROS_SPAWN_HAS_MASK)
+            held = (proc_sigset_t)h->sigmask;
+        ignored = (proc_sigset_t)h->ignored;
+    }
 
     /*
      * #1165: the pipe ends a spawned child is handed, as their records name
@@ -410,11 +426,11 @@ __uros_spawn_ext(const char *path,
              * Hand off our pid to new_task instead of minting a new one. */
             if (MACH_PORT_VALID(proc_task))
                 (void)proc_exec_handoff(__uros_proc_port, __uros_my_pid,
-                                        proc_task, cmd, &prc);
+                                        proc_task, cmd, held, ignored, &prc);
             new_pid = __uros_my_pid;
         } else if (MACH_PORT_VALID(proc_task)) {
             (void)proc_register(__uros_proc_port, __uros_my_pid,
-                                proc_task, cmd, &new_pid, &prc);
+                                proc_task, cmd, held, ignored, &new_pid, &prc);
         }
         if (MACH_PORT_VALID(proc_task))
             (void)mach_port_deallocate(mach_task_self(), proc_task);
@@ -503,15 +519,18 @@ __uros_execve(const char *path, char *const argv[], char *const envp[])
 {
     /*
      * #1169: and the signal state an exec keeps -- the calling thread's mask,
-     * each signal ignored, ignored still, and the signals pending; a caught
-     * one goes back to its default, where the new image starts.  The spawn's
-     * half of the handoff page carries them, with no actions
-     * (uros_fd_handoff.h), and the image takes them before its main() as a
-     * posix_spawn()'s child does.  It started from the defaults, every signal
-     * at SIG_DFL, nothing blocked and nothing pending.
+     * and each signal ignored, ignored still; a caught one goes back to its
+     * default, where the new image starts.  The spawn's half of the handoff
+     * page carries them, with no actions (uros_fd_handoff.h), and the image
+     * takes them before its main() as a posix_spawn()'s child does.  It
+     * started from the defaults, every signal at SIG_DFL and nothing blocked.
+     * The signals pending are not among them: they are the pid's, and wait
+     * for the new image where they waited for this one, in proc_server, with
+     * those that come until it takes them (#1200).
      */
     struct uros_spawn_handoff h;
     uint64_t mask, ignored;
+    int signals_held = __uros_sig_exec_begin();
 
     __uros_sig_snapshot(&mask, &ignored);
     memset(&h, 0, sizeof h);
@@ -519,12 +538,14 @@ __uros_execve(const char *path, char *const argv[], char *const envp[])
     h.flags   = UROS_SPAWN_HAS_MASK;
     h.sigmask = mask;
     h.ignored = ignored;
-    h.pending = __uros_sig_pending_set();
     int r = __uros_spawn_ext(path, argv, envp, NULL, NULL, NULL,
                              1 /* replace_self: hand our pid to the new task */,
                              NULL, &h, sizeof h, 0, 0, 0);
-    if (r != 0)
+    if (r != 0) {
+        if (signals_held)
+            __uros_sig_exec_failed();
         return r;
+    }
     /* New task is alive — politely vanish.  task_terminate doesn't
      * return; the for(;;) is just to satisfy non-void return type. */
     (void)task_terminate(mach_task_self());

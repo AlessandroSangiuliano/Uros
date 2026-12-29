@@ -1,13 +1,12 @@
 /*
  * libposix-uros — POSIX signal personality (#252 / Phase 4).
  *
- * proc_server (v0.2.0, #238) owns the kernel-side bookkeeping: a
- * registry of (pid → signal_port) send rights and the proc_kill
- * dispatcher that fans out uncatchable signals to task_terminate /
- * task_suspend / task_resume and catchable signals to a mach_msg on
- * the registered signal_port.  Everything POSIX-visible — the
- * sigaction table, sigprocmask state, the SA_HANDLER invocation — is
- * the client's responsibility, and this is that client.
+ * proc_server (v0.2.0, #238) owns the bookkeeping: proc_kill carries out
+ * the uncatchable signals with task_terminate / task_suspend / task_resume,
+ * and keeps the catchable ones, one bit each, until their process's program
+ * takes them (#1172).  Everything POSIX-visible — the sigaction table,
+ * sigprocmask state, the SA_HANDLER invocation — is the client's
+ * responsibility, and this is that client.
  *
  * Flow at task startup (__uros_signals_init, called from
  * __uros_libc_init):
@@ -16,21 +15,25 @@
  *        stage-1 servers race against proc_server starting up).
  *     2. proc_register(PROC_PID_NONE, mach_task_self(), name) to
  *        obtain our pid.
- *     3. Allocate a Mach receive right (signal_port).
- *     4. Insert a MAKE_SEND right and hand it to proc_server via
- *        proc_set_signal_port — once registered, every proc_kill
- *        targeting us posts a proc_signal_msg_t to this port.
+ *     3. Take the mask and the ignored signals that the maker of this
+ *        image left it (posix_exec_fds.c), if it was exec'd or spawned.
+ *     4. Allocate a Mach receive right (signal_port), and give
+ *        proc_server a send-once right for it via proc_set_signal_port:
+ *        from there on every signal sent to us waits for us to take it,
+ *        and a proc_signal_msg_t on this port says that one has come.
  *     5. pthread_create a detached handler thread running
  *        __uros_sig_loop (so it gets a real musl TCB / valid %gs).
  *
  * Flow on every catchable signal:
  *
- *     signal handler thread loops on mach_msg(signal_port),
- *     validates signo, looks up sa_handler, and calls it.  SIG_DFL
- *     turns into the POSIX default action (terminate/ignore/stop —
- *     the table at the bottom of this file).  SIG_IGN drops on the
- *     floor.  A signal every thread of the program blocks waits in
- *     __sig_pending until one unblocks it (#1169).
+ *     signal handler thread loops on mach_msg(signal_port), and at that
+ *     message asks proc_server for the signals, one after the other
+ *     (proc_take_signal), saying which some thread has unblocked, which
+ *     have a handler and which are ignored.  proc_server drops the ignored
+ *     ones and carries out the default actions; for a caught one this thread
+ *     calls sa_handler, and gives a send-once right for the next message.
+ *     A signal every thread of the program blocks waits in proc_server
+ *     until one unblocks it (#1169).
  *
  * Out of scope (Phase 4b+):
  *   - Hardware traps via Mach exception ports (SIGSEGV/SIGFPE/SIGBUS)
@@ -97,23 +100,15 @@ static int               __sig_initialised;
  */
 extern unsigned long *__uros_thread_sigmask(void);
 
-/*
- * #1169: the signals sent to the process that wait for one of its threads to
- * have them unblocked, bit n - 1 for signal n, one bit however often it was
- * sent.  POSIX delivers a signal sent to a process to a thread that has it
- * unblocked, and keeps it pending while every thread blocks it.  The signal
- * thread adds to it and takes from it; a thread that unblocks a signal looks
- * at it, and asks the signal thread for what it finds (__uros_sigprocmask()).
- */
-static unsigned          __sig_pending;
-
-#define SIG_BIT(signo)   (1u << ((signo) - 1))
+#define SIG_BIT(signo)   PROC_SIGBIT(signo)
 #define SIG_SENT         (SIG_BIT(PROC_NSIG) - 1)   /* 1 to PROC_NSIG - 1 */
 
 /*
  * #1169: for each signal, how many threads of the program have it unblocked
  * -- which the signal thread asks before it delivers a signal sent to the
- * process.  Each change of a mask counts as it is made (__uros_sigprocmask()),
+ * process: POSIX keeps one pending while every thread blocks it, which
+ * proc_server does (#1172), and nothing here has a copy of what it keeps.
+ * Each change of a mask counts as it is made (__uros_sigprocmask()),
  * and nothing else needs to: a thread is made with every application signal
  * blocked, its maker's mask as musl's pthread_create() blocks them all
  * (pthread_create.c, Uros), and it ends with them all blocked, by musl's
@@ -128,16 +123,22 @@ static unsigned          __sig_pending;
 static int               __sig_unblocked_by[PROC_NSIG] =
     { [1 ... PROC_NSIG - 1] = 1 };
 
-/* `bits', bit n - 1 for signal n, changed in one thread's mask: by +1 or -1 */
-static void
-sig_count(unsigned bits, int by)
+/* `bits', bit n - 1 for signal n, changed in one thread's mask: by +1 or -1.
+ * Answers the ones that no thread had unblocked before. */
+static proc_sigset_t
+sig_count(proc_sigset_t bits, int by)
 {
+    proc_sigset_t from_none = 0;
+
     while (bits) {
         int s = __builtin_ctz(bits) + 1;
 
         bits &= bits - 1;
-        __atomic_fetch_add(&__sig_unblocked_by[s], by, __ATOMIC_SEQ_CST);
+        if (__atomic_fetch_add(&__sig_unblocked_by[s], by,
+                               __ATOMIC_SEQ_CST) == 0)
+            from_none |= SIG_BIT(s);
     }
+    return from_none;
 }
 
 /* Has some thread of the program `signo' unblocked? */
@@ -147,7 +148,7 @@ sig_unblocked_anywhere(int signo)
     return __atomic_load_n(&__sig_unblocked_by[signo], __ATOMIC_SEQ_CST) > 0;
 }
 
-static void sig_wait_delivered(void);
+static void sig_wait_delivered(int look);
 static void sig_block_all_here(void);
 
 /* proc_server handle + our own pid + signal_port we own. */
@@ -156,14 +157,26 @@ proc_pid_t               __uros_my_pid       = 0;
 static mach_port_t       __sig_port          = MACH_PORT_NULL;
 
 /*
+ * The signal that the signal thread has taken from proc_server and not finished
+ * with, or 0, for a thread that has just unblocked it (sig_unblocked()) and for
+ * one that execs (__uros_sig_exec_begin()).  The lock is held as proc_server is
+ * asked, never as a handler runs.
+ */
+static pthread_mutex_t   __sig_take_lock     = PTHREAD_MUTEX_INITIALIZER;
+static int               __sig_taken;
+
+/*
  * #1044: how far the signal thread has got, by marks.  A thread that has sent
  * its own process a signal takes the next mark, __sig_mark_next, and queues
  * it on __sig_port behind the signal: a message of its own, SIG_MARK_MSGID.
- * A port's queue keeps the order messages came in, and proc_server queued the
- * signal before it answered, so when the signal thread passes the mark into
- * __sig_mark_done, every message queued before it, the signal among them, has
- * been finished with -- its handler run, its default action taken, or
- * dropped.  A higher mark passed says the same of a lower one: it was taken
+ * A port's queue keeps the order messages came in, and proc_server had the
+ * signal, and had sent its message if none was on its way, before it
+ * answered.  The signal thread, at that message, takes every signal that
+ * proc_server has, so when it passes the mark into __sig_mark_done the signal
+ * has been finished with -- its handler run, its default action taken, or
+ * dropped.  A thread that has unblocked a signal that waited does the same,
+ * and asks with its mark that they be looked for: no message comes for that
+ * one (#1172).  A higher mark passed says the same of a lower one: it was taken
  * later, and queued after the lower one's signal.  The port's own counts
  * cannot say it: a message handed to a receiver that has not yet run is
  * counted both as taken and as still on the port (urmach_port_message_taken,
@@ -182,6 +195,7 @@ static mach_port_t       __sig_port          = MACH_PORT_NULL;
 typedef struct {
     mach_msg_header_t    head;
     natural_t            mark;
+    natural_t            look;      /* for signals that no message says */
 } sig_mark_msg_t;
 
 static pthread_mutex_t   __sig_done_lock     = PTHREAD_MUTEX_INITIALIZER;
@@ -224,16 +238,26 @@ lookup_proc_server(mach_port_t *out)
 /* Handler thread bottom — invoked from sig_thread_main (pthread)     */
 /* ------------------------------------------------------------------ */
 
-/* A signal's action, taken: its handler, its default action, or nothing. */
+/* A signal's handler, as it stands (__uros_sigaction()). */
+static void (*sig_handler(int signo))(int)
+{
+    return __atomic_load_n(&__sig_actions[signo].sa_handler, __ATOMIC_SEQ_CST);
+}
+
+/*
+ * The handler of a signal that proc_server gave this program as caught, run
+ * -- or what its action is by now: another thread may have changed it since
+ * proc_server was told.
+ */
 static void
 sig_act(int signo)
 {
-    void (*h)(int) = __sig_actions[signo].sa_handler;
+    void (*h)(int) = sig_handler(signo);
     if (h == SIG_IGN)
         return;
     if (h == SIG_DFL) {
         /*
-         * #953: proc_server's answer for a task with no signal port too
+         * #953: proc_server's answer for the ones it acts on, too
          * (proc_types.h).  This thread had a list of its own, and
          * dropped the eight signals it left out, whose default ends the
          * process: a program of musl went on through SIGXCPU or SIGSYS.
@@ -269,67 +293,85 @@ sig_act(int signo)
     sig_block_all_here();
 }
 
+/* #1169: the signals that some thread of the program has unblocked. */
+static proc_sigset_t
+sig_ready(void)
+{
+    proc_sigset_t ready = 0;
+
+    for (int s = 1; s < PROC_NSIG; s++)
+        if (sig_unblocked_anywhere(s))
+            ready |= SIG_BIT(s);
+    return ready;
+}
+
+/* The signals that have a handler, and the ones at SIG_IGN. */
+static void
+sig_actions_now(proc_sigset_t *caught, proc_sigset_t *ignored)
+{
+    *caught = 0;
+    *ignored = 0;
+    for (int s = 1; s < PROC_NSIG; s++) {
+        void (*h)(int) = sig_handler(s);
+
+        if (h == SIG_IGN)
+            *ignored |= SIG_BIT(s);
+        else if (h != SIG_DFL)
+            *caught |= SIG_BIT(s);
+    }
+}
+
+/* proc_server has recorded a signal as the process's end (#1172): it ends. */
+static void
+sig_end_task(void)
+{
+    (void)task_terminate(mach_task_self());
+    for (;;)
+        ;
+}
+
 /*
- * #1169: a signal sent to the process, delivered while some thread has it
- * unblocked, and kept pending while every thread blocks it.  A thread that
- * unblocks it between the first look at the counts and its adding to the set
- * looks at the set before it is there, and asks for nothing: the second look
- * sees that thread's count.  The set's change here and the count's change and
- * look there are each sequentially consistent, so of the two, at least one
- * sees what the other did; when both do, the bit taken back once is taken
- * once.
+ * #1172: the signals sent to the process, taken from proc_server one after the
+ * other, until none is left that some thread has unblocked; the others stay
+ * pending there (#1169).  `rung' at proc_server's message, for which it used
+ * the right that it had: it is given another.  One at a time, so that a
+ * handler that execs leaves the ones after it to its new image, and a second
+ * of one whose handler runs is a new one.
+ *
+ * #1169: a thread that unblocks a signal once the counts have been looked at
+ * here asks for it itself (sig_unblocked()).
  */
 static void
-sig_take(int signo)
+sig_take_all(int rung)
 {
-    if (sig_unblocked_anywhere(signo)) {
-        sig_act(signo);
-        return;
-    }
-    __atomic_fetch_or(&__sig_pending, SIG_BIT(signo), __ATOMIC_SEQ_CST);
-    if (sig_unblocked_anywhere(signo) &&
-        (__atomic_fetch_and(&__sig_pending, ~SIG_BIT(signo), __ATOMIC_SEQ_CST)
-         & SIG_BIT(signo)))
-        sig_act(signo);
-}
+    mach_port_t   bell = rung ? __sig_port : MACH_PORT_NULL;
+    proc_sigset_t ready, caught, ignored, pending;
+    int           signo;
 
-/* #1169: every pending signal some thread has unblocked now, delivered. */
-static void
-sig_deliver_pending(void)
-{
-    unsigned pending, ready;
+    do {
+        proc_pid_t child = PROC_PID_NONE;       /* for a siginfo_t (#1170) */
+        int        rc = PROC_ERR_INVAL;
 
-    while ((pending = __atomic_load_n(&__sig_pending, __ATOMIC_SEQ_CST)) != 0) {
-        int signo;
+        signo = 0;
+        pending = 0;
+        pthread_mutex_lock(&__sig_take_lock);
+        ready = sig_ready();
+        sig_actions_now(&caught, &ignored);
+        (void)proc_take_signal(__uros_proc_port, __uros_my_pid, ready, caught,
+                               ignored, bell, &signo, &child, &pending, &rc);
+        __sig_taken = signo;
+        pthread_mutex_unlock(&__sig_take_lock);
+        bell = MACH_PORT_NULL;
 
-        ready = 0;
-        for (unsigned left = pending; left != 0; left &= left - 1) {
-            int s = __builtin_ctz(left) + 1;
-
-            if (sig_unblocked_anywhere(s))
-                ready |= SIG_BIT(s);
-        }
-        if (ready == 0)
-            return;
-        signo = __builtin_ctz(ready) + 1;
-
-        if (__atomic_fetch_and(&__sig_pending, ~SIG_BIT(signo),
-                               __ATOMIC_SEQ_CST) & SIG_BIT(signo))
+        if (rc == PROC_SIGNAL_ENDS)
+            sig_end_task();
+        if (signo != 0) {
             sig_act(signo);
-    }
-}
-
-/* One message off __sig_port: a signal sent to the process. */
-static void
-sig_take_msg(const proc_signal_msg_t *m)
-{
-    if (m->head.msgh_id != PROC_SIGNAL_MSGID)
-        return;
-
-    int signo = m->signo;
-    if (signo <= 0 || signo >= PROC_NSIG)
-        return;
-    sig_take(signo);
+            pthread_mutex_lock(&__sig_take_lock);
+            __sig_taken = 0;
+            pthread_mutex_unlock(&__sig_take_lock);
+        }
+    } while ((pending & ready) != 0);           /* a stop came first, too */
 }
 
 /* #1044: a mark has come through: every message queued before it is done. */
@@ -348,9 +390,9 @@ __uros_sig_loop(void)
 {
     struct {
         union {
-            mach_msg_header_t  head;
             proc_signal_msg_t  sig;
             sig_mark_msg_t     mark;            /* #1044 */
+            mach_msg_header_t  head;
         }                  m;
         char               pad[64];     /* room for full trailer */
     } buf;
@@ -371,11 +413,11 @@ __uros_sig_loop(void)
         if (kr != KERN_SUCCESS)
             continue;
         if (buf.m.head.msgh_id == SIG_MARK_MSGID) {
-            /* #1169: what a thread that unblocked a signal pending asked */
-            sig_deliver_pending();
+            if (buf.m.mark.look)
+                sig_take_all(0);
             sig_mark_passed(buf.m.mark.mark);
-        } else {
-            sig_take_msg(&buf.m.sig);
+        } else if (buf.m.head.msgh_id == PROC_SIGNAL_MSGID) {
+            sig_take_all(1);
         }
     }
 }
@@ -451,6 +493,35 @@ spawn_handler_thread(void)
 /* Init                                                               */
 /* ------------------------------------------------------------------ */
 
+/*
+ * From here on this program takes its own signals: proc_server has a send-once
+ * right for its port, and there is a thread that receives on it.  What waited
+ * for it is pending from now, before its first line runs: the ones that it was
+ * exec'd or spawned with blocked, or that came to a fork child as it started
+ * (#1200, #1201).  Answers 0, or -1 if there is no port or no thread.
+ */
+static int
+take_signals_here(void)
+{
+    int rc = PROC_ERR_INVAL;
+
+    /* A fresh receive right.  In a forked child, the parent's __sig_port name
+     * was CoW'd but refers to nothing in the child's IPC space — overwrite
+     * it. */
+    __sig_port = MACH_PORT_NULL;
+    if (mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE,
+                           &__sig_port) != KERN_SUCCESS)
+        return -1;
+    if (proc_set_signal_port(__uros_proc_port, __uros_my_pid, __sig_port,
+                             &rc) == KERN_SUCCESS && rc == PROC_OK &&
+        spawn_handler_thread() == KERN_SUCCESS)
+        return 0;
+    (void)mach_port_mod_refs(mach_task_self(), __sig_port,
+                             MACH_PORT_RIGHT_RECEIVE, -1);
+    __sig_port = MACH_PORT_NULL;
+    return -1;
+}
+
 void
 __uros_signals_init(void)
 {
@@ -488,6 +559,15 @@ __uros_signals_init(void)
         for (int i = 0; i < PROC_NSIG; i++)
             __sig_actions[i].sa_handler = SIG_DFL;
 
+        /*
+         * And the mask and the signals to ignore that an exec or a
+         * posix_spawn() left this image, before it takes a signal: it took
+         * them once it had its port, and one that came between found a
+         * program that blocked and ignored nothing (#1201).
+         */
+        extern void __uros_absorb_signal_state(void);
+        __uros_absorb_signal_state();
+
         /* 1. Resolve proc_server. */
         kr = lookup_proc_server(&__uros_proc_port);
         if (kr != KERN_SUCCESS)
@@ -502,8 +582,11 @@ __uros_signals_init(void)
         rc = PROC_ERR_INVAL;
         /* #927: by this task's reduced port, never its task port. */
         if (__uros_process_port(mach_task_self(), &me) == KERN_SUCCESS) {
+            /* Nothing waits for one that is nobody's child: it starts with
+             * every signal at its default.  One that was exec'd or spawned
+             * has a pid, and what its maker said stands. */
             (void)proc_register(__uros_proc_port, PROC_PID_NONE,
-                                me, cmd_name, &__uros_my_pid, &rc);
+                                me, cmd_name, 0, 0, &__uros_my_pid, &rc);
             (void)mach_port_deallocate(mach_task_self(), me);
         }
         if (rc != PROC_OK)
@@ -525,28 +608,14 @@ __uros_signals_init(void)
         (void)pthread_atfork(NULL, NULL, __uros_post_fork_init);
     }
 
-    /* 3. Allocate a fresh receive right our signals arrive on.  In a
-     * forked child, the parent's __sig_port name was CoW'd but refers
-     * to nothing in the child's IPC space — overwrite it. */
-    __sig_port = MACH_PORT_NULL;
-    kr = mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE,
-                            &__sig_port);
-    if (kr != KERN_SUCCESS)
-        return;
-    (void)mach_port_insert_right(mach_task_self(), __sig_port, __sig_port,
-                                 MACH_MSG_TYPE_MAKE_SEND);
-
-    /* 4. Register with proc_server. */
-    rc = PROC_ERR_INVAL;
-    (void)proc_set_signal_port(__uros_proc_port, __uros_my_pid,
-                               __sig_port, &rc);
-    if (rc != PROC_OK)
-        return;
-
-    /* 5. Spawn the handler thread.  We do this last so a failure in
-     * any earlier step leaves us with no thread spinning on a port
-     * proc_server doesn't know about. */
-    (void)spawn_handler_thread();
+    /*
+     * 3 to 5.  A program that cannot take its own leaves them to proc_server:
+     * each signal has its default action, and none waits for a thread that is
+     * not there.
+     */
+    if (take_signals_here() != 0)
+        (void)proc_set_signal_port(__uros_proc_port, __uros_my_pid,
+                                   MACH_PORT_NULL, &rc);
 
     /* 6. Hardware exception path (#253 / Phase 4b). */
     extern void __uros_exceptions_init(void);
@@ -570,15 +639,13 @@ __uros_post_fork_init(void)
     mach_task_self_init();
 
     /*
-     * #1044: the child has no signal thread until init spawns one, and a
-     * new port that no mark has been queued on.  The lock may have been the
-     * parent's signal thread's when the parent forked: made again.
+     * #1044: a new port, that no mark has been queued on.  The lock may have
+     * been the parent's signal thread's when the parent forked: made again.
      */
     (void)pthread_mutex_init(&__sig_done_lock, NULL);
     (void)pthread_cond_init(&__sig_done_cond, NULL);
     __sig_mark_next = 0;
     __sig_mark_done = 0;
-    __sig_thread_up = 0;
 
     __sig_initialised = 0;
     __uros_signals_init();
@@ -660,6 +727,23 @@ struct uros_k_sigaction {
     unsigned      mask[2];
 };
 
+/*
+ * #1169: a pending signal that is set to be ignored is dropped, where it is
+ * kept (#1172): one that this program has yet to be told of, too.
+ */
+static void
+sig_discard(int signo)
+{
+    const proc_sigset_t bit = SIG_BIT(signo);
+    proc_sigset_t       pending = 0;
+    proc_pid_t          child = PROC_PID_NONE;
+    int                 none = 0, rc = PROC_ERR_INVAL;
+
+    if (__uros_proc_port != MACH_PORT_NULL && __uros_my_pid != 0)
+        (void)proc_take_signal(__uros_proc_port, __uros_my_pid, bit, 0, bit,
+                               MACH_PORT_NULL, &none, &child, &pending, &rc);
+}
+
 int
 __uros_sigaction(int signo, const void *act_, void *old_)
 {
@@ -681,20 +765,24 @@ __uros_sigaction(int signo, const void *act_, void *old_)
         memcpy(old->mask, &slot->sa_mask, sizeof old->mask);
     }
     if (act) {
-        memset(slot, 0, sizeof *slot);
-        slot->sa_handler = act->handler;
-        slot->sa_flags   = (int)act->flags;
+        void (*h)(int) = act->handler;
+
+        /*
+         * The handler last, and in one store: the signal thread reads it at
+         * any moment.  The whole slot was cleared first, and a signal that a
+         * program caught before and after found it at SIG_DFL between.
+         */
+        slot->sa_flags = (int)act->flags;
         memcpy(&slot->sa_mask, act->mask, sizeof act->mask);
+        __atomic_store_n(&slot->sa_handler, h, __ATOMIC_SEQ_CST);
         /*
          * #1169: a pending signal set to SIG_IGN, or to SIG_DFL when its
          * default is to ignore it, is dropped, blocked or not (POSIX's
          * sigaction()).
          */
-        if (slot->sa_handler == SIG_IGN ||
-            (slot->sa_handler == SIG_DFL &&
-             proc_sig_default(signo) == PROC_SIG_DFL_IGN))
-            __atomic_fetch_and(&__sig_pending, ~SIG_BIT(signo),
-                               __ATOMIC_SEQ_CST);
+        if (h == SIG_IGN || (h == SIG_DFL &&
+                             proc_sig_default(signo) == PROC_SIG_DFL_IGN))
+            sig_discard(signo);
     }
     return 0;
 }
@@ -737,7 +825,8 @@ k_sigset_del(unsigned long *words, int signo)
  * that __uros_sigprocmask() below reads and changes (#1169): the spawning
  * thread's, and in the child its first thread's.  SIGKILL and SIGSTOP are
  * never taken.  An exec keeps the signals pending, too, which a spawn, a fork
- * and an exec in one, starts without (#1169).
+ * and an exec in one, starts without (#1169): proc_server has them, and they
+ * are its pid's (#1200).
  */
 void
 __uros_sig_snapshot(uint64_t *mask, uint64_t *ignored)
@@ -752,23 +841,33 @@ __uros_sig_snapshot(uint64_t *mask, uint64_t *ignored)
     *ignored = ig;
 }
 
-/* #1169: the signals pending for the process, what an exec hands on. */
-uint64_t
-__uros_sig_pending_set(void)
+/*
+ * #1201: what a fork child does with a signal, for proc_server, which keeps
+ * the ones sent to it until it takes its own: it catches and blocks what its
+ * parent does, and ignores what that ignores.  `mask' is the one its thread
+ * has as _Fork() returns there, the caller's (src/process/_Fork.c), or NULL
+ * for the mask that this thread has now.
+ */
+void
+__uros_sig_fork_sets(const void *mask, unsigned *held, unsigned *ignored)
 {
-    return __atomic_load_n(&__sig_pending, __ATOMIC_SEQ_CST);
+    proc_sigset_t caught, ign, blocked;
+
+    memcpy(&blocked, mask != NULL ? mask : (const void *)__uros_thread_sigmask(),
+           sizeof blocked);
+    sig_actions_now(&caught, &ign);
+    *held    = blocked | caught;
+    *ignored = ign;
 }
 
 int __uros_sigprocmask(int how, const void *set_, void *old_,
                        unsigned setsize);
 
 void
-__uros_sig_inherit(int has_mask, uint64_t mask, uint64_t ignored,
-                   uint64_t pending)
+__uros_sig_inherit(int has_mask, uint64_t mask, uint64_t ignored)
 {
     const uint64_t never = (1ULL << (PROC_SIGKILL - 1)) |
                            (1ULL << (PROC_SIGSTOP - 1));
-    uint64_t       now = 0;
 
     if (has_mask) {
         /* #1169: through __uros_sigprocmask(), which counts the change */
@@ -784,17 +883,50 @@ __uros_sig_inherit(int has_mask, uint64_t mask, uint64_t ignored,
             memset(&__sig_actions[s], 0, sizeof __sig_actions[s]);
             __sig_actions[s].sa_handler = SIG_IGN;
         }
-    /*
-     * #1169: the pending signals, which the exec's caller blocked as every
-     * thread did, and this thread blocks still; one it does not, it has
-     * delivered before its main(), as an unblocking would.  An ignored one
-     * was dropped where it was ignored.
-     */
-    pending &= (uint64_t)(SIG_BIT(PROC_NSIG) - 1) & ~never & ~ignored;
-    __atomic_store_n(&__sig_pending, (unsigned)pending, __ATOMIC_SEQ_CST);
-    memcpy(&now, __uros_thread_sigmask(), sizeof now);
-    if (pending & ~now)
-        sig_wait_delivered();
+}
+
+/* The signals pending for this process, asked of proc_server, which has them
+ * (#1172). */
+static proc_sigset_t
+sig_pending_now(void)
+{
+    proc_sigset_t pending = 0;
+    proc_pid_t    child = PROC_PID_NONE;
+    int           none = 0, rc = PROC_ERR_INVAL;
+
+    if (__uros_proc_port != MACH_PORT_NULL && __uros_my_pid != 0)
+        (void)proc_take_signal(__uros_proc_port, __uros_my_pid, 0, 0, 0,
+                               MACH_PORT_NULL, &none, &child, &pending, &rc);
+    return pending;
+}
+
+/*
+ * #1169: this thread has unblocked `freed', which every thread of the program
+ * blocked.  One of them that was pending is delivered before its call returns,
+ * as POSIX has it: the signal thread delivers it at the mark that is queued
+ * here, and passes the mark once it has.  It may have found it by itself, at
+ * another signal's message, as this thread's count was up by then: it has taken
+ * it, and the mark waits for it to finish.  proc_server is asked each time: a
+ * copy of what was pending as the signal thread last asked said nothing of one
+ * that another process had sent since, which came after the call.
+ *
+ * The signal thread itself, in a handler, does not wait, for itself: its own
+ * mask blocks every signal but there, where it is put back at the end.
+ */
+static void
+sig_unblocked(proc_sigset_t freed)
+{
+    int look, taken;
+
+    if (!__atomic_load_n(&__sig_thread_up, __ATOMIC_SEQ_CST) ||
+        pthread_equal(pthread_self(), __sig_thread))
+        return;
+    pthread_mutex_lock(&__sig_take_lock);
+    look  = (sig_pending_now() & freed) != 0;
+    taken = __sig_taken != 0 && (SIG_BIT(__sig_taken) & freed) != 0;
+    pthread_mutex_unlock(&__sig_take_lock);
+    if (look || taken)
+        sig_wait_delivered(look);
 }
 
 int
@@ -804,7 +936,7 @@ __uros_sigprocmask(int how, const void *set_, void *old_, unsigned setsize)
     unsigned long       *old = old_;
     unsigned long       *cur = __uros_thread_sigmask();     /* #1169 */
     unsigned long        next[UROS_K_SIGSET_WORDS];
-    unsigned             was, now, freed;
+    proc_sigset_t        was, now, freed;
 
     if (setsize != UROS_K_SIGSET_BYTES)
         return -EINVAL;
@@ -831,24 +963,14 @@ __uros_sigprocmask(int how, const void *set_, void *old_, unsigned setsize)
      * blocks and unblocks, counted: a block before the mask changes, an
      * unblock after it.
      */
-    was   = ~(unsigned)cur[0] & SIG_SENT;
-    now   = ~(unsigned)next[0] & SIG_SENT;
-    freed = now & ~was;
-    sig_count(was & ~now, -1);
+    was = ~(unsigned)cur[0] & SIG_SENT;
+    now = ~(unsigned)next[0] & SIG_SENT;
+    (void)sig_count(was & ~now, -1);
     for (unsigned i = 0; i < UROS_K_SIGSET_WORDS; i++)
         cur[i] = next[i];
-    sig_count(freed, +1);
-    /*
-     * #1169: and one of them pending is delivered before this returns, as
-     * POSIX has it: the signal thread delivers it at the mark that
-     * sig_wait_delivered() queues, and passes the mark once it has.  The
-     * count's change comes before the look at the pending set, against the
-     * signal thread's adding to the set before its second look at the counts
-     * (sig_take()).  A call from the signal thread does not wait, for itself:
-     * its own mask blocks every signal but in a handler, which it puts back.
-     */
-    if (freed && (__atomic_load_n(&__sig_pending, __ATOMIC_SEQ_CST) & freed))
-        sig_wait_delivered();
+    freed = sig_count(now & ~was, +1);
+    if (freed != 0)
+        sig_unblocked(freed);
     return 0;
 }
 
@@ -868,8 +990,7 @@ __uros_sigpending(void *set_, unsigned setsize)
         return -EINVAL;
     for (unsigned i = 0; i < UROS_K_SIGSET_WORDS; i++)
         set[i] = 0;
-    set[0] = (unsigned long)__atomic_load_n(&__sig_pending, __ATOMIC_SEQ_CST)
-             & cur[0];
+    set[0] = (unsigned long)sig_pending_now() & cur[0];
     return 0;
 }
 
@@ -888,19 +1009,21 @@ sig_block_all_here(void)
 }
 
 /*
- * #1169: a fork child starts with no signal pending, as POSIX has it, and one
- * thread, the copy of the one that forked, whose mask is all the counts
- * hold.  __uros_fork() calls this in the child as it starts, before musl's
- * fork() gives the child back its caller's mask: an unblocking there that
- * found the parent's pending would wait for a signal thread the child has
- * yet to make.
+ * #1169: a fork child starts with one thread, the copy of the one that forked,
+ * whose mask is all the counts hold, and no signal thread.  __uros_fork()
+ * calls this in the child as it starts, before musl's fork() gives the child
+ * back its caller's mask: an unblocking there would wait for a signal thread
+ * the child has yet to make.  The lock may have been the parent's signal
+ * thread's when the parent forked: made again.
  */
 void
 __uros_sig_fork_child(void)
 {
     unsigned mine = ~(unsigned)__uros_thread_sigmask()[0] & SIG_SENT;
 
-    __atomic_store_n(&__sig_pending, 0, __ATOMIC_SEQ_CST);
+    __atomic_store_n(&__sig_thread_up, 0, __ATOMIC_SEQ_CST);
+    (void)pthread_mutex_init(&__sig_take_lock, NULL);
+    __sig_taken = 0;
     for (int s = 1; s < PROC_NSIG; s++)
         __atomic_store_n(&__sig_unblocked_by[s], (int)((mine >> (s - 1)) & 1),
                          __ATOMIC_SEQ_CST);
@@ -909,18 +1032,20 @@ __uros_sig_fork_child(void)
 /*
  * #1044: a signal this process has sent itself is delivered before the kill()
  * that sent it returns, as POSIX has it -- its handler run, or its default
- * action taken.  kill() returned once proc_server had queued it, and the
+ * action taken.  kill() returned once proc_server had it, and the
  * signal thread took it when it next ran: a child's raise(SIGTSTP) went on
  * past the call, and its stop came after the SIGSTOP it sent itself 200 ms
- * later.  proc_server queues the signal on __sig_port before it answers, so
- * the caller queues a mark behind it and waits until the signal thread has
- * passed it (sig_mark_passed()).  A stop's default action returns once the
+ * later.  proc_server's message that a signal has come is on __sig_port, or
+ * has been taken, before it answers, so the caller queues a mark behind it
+ * and waits until the signal thread has passed it (sig_mark_passed()).  With
+ * `look', the signal thread first takes what waits in proc_server
+ * (sig_unblocked()).  A stop's default action returns once the
  * process is continued, the caller stopped with it.  Not on the signal
  * thread, which would wait for itself: a signal a handler sends its own
  * process is taken once the handler has returned.
  */
 static void
-sig_wait_delivered(void)
+sig_wait_delivered(int look)
 {
     sig_mark_msg_t m;
     natural_t      mark;
@@ -940,6 +1065,7 @@ sig_wait_delivered(void)
     m.head.msgh_local_port  = MACH_PORT_NULL;
     m.head.msgh_id          = SIG_MARK_MSGID;
     m.mark                  = mark;
+    m.look                  = look != 0;
     if (mach_msg(&m.head, MACH_SEND_MSG, sizeof m, 0, MACH_PORT_NULL,
                  MACH_MSG_TIMEOUT_NONE, MACH_PORT_NULL) != MACH_MSG_SUCCESS)
         return;
@@ -948,6 +1074,40 @@ sig_wait_delivered(void)
     while (__sig_thread_up && (int)(__sig_mark_done - mark) < 0)
         pthread_cond_wait(&__sig_done_cond, &__sig_done_lock);
     pthread_mutex_unlock(&__sig_done_lock);
+}
+
+/*
+ * #1200: the calling thread execs.  From here on no signal is taken for this
+ * image, and the handler of the last one that was has returned: one that comes
+ * meanwhile waits in proc_server, for the new image, or for this one if the
+ * execve() fails.  The exec stops the signal thread wherever that is, and
+ * stopped with a signal in its hands it took it along: its handler never ran,
+ * or not to its end, and the new image knew nothing of it.  Answers whether the
+ * signals are held, for __uros_sig_exec_failed().
+ *
+ * A handler that execs is on the signal thread, which takes none meanwhile; and
+ * a program without one has none to stop.
+ */
+int
+__uros_sig_exec_begin(void)
+{
+    if (!__atomic_load_n(&__sig_thread_up, __ATOMIC_SEQ_CST) ||
+        pthread_equal(pthread_self(), __sig_thread))
+        return 0;
+    pthread_mutex_lock(&__sig_take_lock);
+    while (__sig_taken != 0) {
+        pthread_mutex_unlock(&__sig_take_lock);
+        sig_wait_delivered(0);
+        pthread_mutex_lock(&__sig_take_lock);
+    }
+    return 1;
+}
+
+/* The execve() failed: what has come since is this image's to take. */
+void
+__uros_sig_exec_failed(void)
+{
+    pthread_mutex_unlock(&__sig_take_lock);
 }
 
 /*
@@ -987,7 +1147,7 @@ __uros_kill_group(int pid, int signo)
                 || (proc_getpgid(__uros_proc_port, __uros_my_pid, &mine,
                                  &rc_mine) == KERN_SUCCESS
                     && rc_mine == PROC_OK && mine == group)))
-            sig_wait_delivered();
+            sig_wait_delivered(0);
         return 0;
     case PROC_ERR_BAD_SIGNO:    return -EINVAL;
     default:                    return -ESRCH;
@@ -1009,7 +1169,7 @@ __uros_kill(proc_pid_t pid, int signo)
     switch (rc) {
     case PROC_OK:
         if (signo != 0 && pid == __uros_my_pid)     /* #1044 */
-            sig_wait_delivered();
+            sig_wait_delivered(0);
         return 0;
     case PROC_ERR_NOT_FOUND:    return -ESRCH;
     case PROC_ERR_BAD_SIGNO:    return -EINVAL;

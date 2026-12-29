@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #1200
+Over: 1200-widen-taken-not-run.patch
+Takes out: an execve()'s holding of the signals from its beginning -- it waits for the handler of the last one taken and lets the next be taken, and stops the signal thread with it in its hands
+Run: --entry 14 600 -smp 4
+Expect: musl_test: \[82\] .* answered [67]: (no handler ran and the new image outlived it: it is lost|its handler began, and was cut short)
+
+diff --git a/uros/src/lib/libposix-uros/signals.c b/uros/src/lib/libposix-uros/signals.c
+--- a/uros/src/lib/libposix-uros/signals.c
++++ b/uros/src/lib/libposix-uros/signals.c
+@@ -1110,7 +1110,8 @@ __uros_sig_exec_begin(void)
+         sig_wait_delivered(0);
+         pthread_mutex_lock(&__sig_take_lock);
+     }
+-    return 1;
++    pthread_mutex_unlock(&__sig_take_lock);	/* 1200-exec-holds-no-signals */
++    return 0;
+ }
+ 
+ /* The execve() failed: what has come since is this image's to take. */

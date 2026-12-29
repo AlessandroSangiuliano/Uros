@@ -1,0 +1,18 @@
+Kind: ablation
+Issue: #1201
+Takes out: what an execve() tells proc_server of the signals that its new image starts with blocked and ignored: musl_test's [75] must have the one that is ignored end the process between the hand-off and the image's port
+Run: --entry 14 600 -smp 4
+Expect: musl_test: \[75\] WRONG -- .*(SIGUSR2, ignored|SIGALRM, blocked), killed it
+
+diff --git a/uros/src/lib/libposix-uros/posix_exec.c b/uros/src/lib/libposix-uros/posix_exec.c
+--- a/uros/src/lib/libposix-uros/posix_exec.c
++++ b/uros/src/lib/libposix-uros/posix_exec.c
+@@ -424,7 +424,7 @@ __uros_spawn_ext(const char *path,
+              * Hand off our pid to new_task instead of minting a new one. */
+             if (MACH_PORT_VALID(proc_task))
+                 (void)proc_exec_handoff(__uros_proc_port, __uros_my_pid,
+-                                        proc_task, cmd, held, ignored, &prc);
++                                        proc_task, cmd, 0, 0, &prc);
+             new_pid = __uros_my_pid;
+         } else if (MACH_PORT_VALID(proc_task)) {
+             (void)proc_register(__uros_proc_port, __uros_my_pid,

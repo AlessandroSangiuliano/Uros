@@ -1,0 +1,19 @@
+Kind: ablation
+Issue: #1201
+Takes out: a signal's wait for the program to take its own -- proc_server takes its default action while the program has no port, as it did, whatever its maker said that it would block or catch: musl_test's [74] must have a child that catches SIGUSR1 ended by it
+Run: --entry 14 600 -smp 4
+Expect: musl_test: \[74\] WRONG -- .*(SIGUSR1, caught|SIGALRM, blocked), killed it
+Expect: musl_test: \[7[57]\] WRONG -- .*SIGALRM, blocked, killed it
+
+diff --git a/uros/src/servers/proc_server/proc_main.c b/uros/src/servers/proc_server/proc_main.c
+--- a/uros/src/servers/proc_server/proc_main.c
++++ b/uros/src/servers/proc_server/proc_main.c
+@@ -1283,7 +1283,7 @@ signal_process(proc_pid_t pid, int signo, proc_pid_t child)
+         e->sig_pending &= ~PROC_SIGBIT(PROC_SIGCONT);
+     else if (signo == PROC_SIGCONT)
+         e->sig_pending &= ~SIGS_STOP;
+-    if (!e->sig_served && !(e->sig_held & bit)) {
++    if (!e->sig_served) {               /* 1201-early-signal-not-held */
+         ignored = (e->sig_ignored & bit) != 0;
+         pthread_mutex_unlock(&pid_lock);
+         return ignored ? PROC_OK : apply_default_disposition(pid, signo, task);

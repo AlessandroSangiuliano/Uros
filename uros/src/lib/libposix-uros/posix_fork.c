@@ -94,6 +94,8 @@ extern mach_port_t  __uros_exec_port;     /* defined as static — fwd here via 
 extern unsigned int __uros_my_pid;
 extern __uros_port_t __cached_task_self;  /* in handlers.c */
 extern void __uros_sig_fork_child(void);   /* signals.c (#1169) */
+extern void __uros_sig_fork_sets(const void *mask, unsigned *held,
+                                 unsigned *ignored);          /* #1201 */
 extern void          __uros_post_fork_init(void);
 
 /* posix_exec.c keeps __uros_exec_port file-static for lookup caching.
@@ -206,8 +208,13 @@ inherit_send_right(mach_port_t parent, mach_port_t child, mach_port_t name)
 
 extern mach_port_t bootstrap_port;        /* libmach_core */
 
+/*
+ * `mask' is the signal mask that the child's thread has as _Fork() returns
+ * there, the caller's, for proc_server (#1201); NULL, from the system call
+ * itself, for the one this thread has.
+ */
 int
-__uros_fork(void)
+__uros_fork(const void *mask)
 {
     uros_fork_state_t state = {0};
     kern_return_t kr;
@@ -361,6 +368,11 @@ __uros_fork(void)
     int         prc     = PROC_ERR_INVAL;
     char        cmd[128] = "forked";
     mach_port_t proc_task = MACH_PORT_NULL;
+    unsigned    held = 0, ignored = 0;
+
+    /* #1201: a signal sent to the child from its registration on, and until
+     * it takes its own, waits for it if it catches or blocks it. */
+    __uros_sig_fork_sets(mask, &held, &ignored);
     /* #927: by the child's reduced port, never its task port. */
     kr = __uros_process_port(child_task, &proc_task);
     if (kr != KERN_SUCCESS) {
@@ -373,7 +385,7 @@ __uros_fork(void)
          * proc_server may have registered the child all the same.
          */
         kr = proc_register(__uros_proc_port, __uros_my_pid,
-                           proc_task, cmd, &new_pid, &prc);
+                           proc_task, cmd, held, ignored, &new_pid, &prc);
         (void)mach_port_deallocate(mach_task_self(), proc_task);
         if (kr != KERN_SUCCESS) {
             fork_refused("proc_register() answered %s (0x%08x)",

@@ -15,7 +15,7 @@ diff --git a/uros/src/servers/proc_server/proc_main.c b/uros/src/servers/proc_se
  #include <sa_mach.h>
  #include <pthread.h>
  #include <servers/netname.h>
-@@ -2481,6 +2482,7 @@ process_ended(proc_pid_t ended)
+@@ -2621,6 +2622,7 @@ process_ended(proc_pid_t ended)
      proc_pid_t pid = 0;
      proc_pid_t ppid = 0;
      int32_t code = 0;
@@ -23,17 +23,17 @@ diff --git a/uros/src/servers/proc_server/proc_main.c b/uros/src/servers/proc_se
  
      pthread_mutex_lock(&pid_lock);
      e = find_by_pid_locked(ended);
-@@ -2520,6 +2522,9 @@ process_ended(proc_pid_t ended)
-         /* #1058: nor an end, which was said here with pid_lock held, every
-          * request for the table waiting on the console.  proc_list() and
-          * /proc/N/stat say a zombie, and waitpid() its code. */
+@@ -2650,6 +2652,9 @@ process_ended(proc_pid_t ended)
+         pid           = e->pid;
+         ppid          = e->ppid;
+         code          = e->exit_code;
 +        /* The widen (#1043): sig_test's bare child, ended by SIGXCPU. */
 +        w_held = e->end_signal == PROC_SIGXCPU &&
 +                 strcmp(e->cmdline, "dflchild") == 0;
-         /* SIGCHLD wiring (v0.2.0 / #238): if the parent has a signal
-          * port registered, snapshot it under the lock — the COPY_SEND
-          * happens later, after we drop the lock. */
-@@ -2567,6 +2572,13 @@ process_ended(proc_pid_t ended)
+         /* It takes no more signals: its bell, a dead name now, goes. */
+         bell          = e->sig_bell;
+         e->sig_bell   = MACH_PORT_NULL;
+@@ -2702,6 +2707,13 @@ process_ended(proc_pid_t ended)
      if (pid != 0)
          wait_drop_parent(pid);
  
@@ -44,6 +44,6 @@ diff --git a/uros/src/servers/proc_server/proc_main.c b/uros/src/servers/proc_se
 +        (void)thread_switch(MACH_PORT_NULL, SWITCH_OPTION_WAIT, 3000);
 +    }
 +
-     /* Deliver SIGCHLD to parent.  sender_pid carries the dead child's
-      * pid so the parent can waitpid() it.  Best-effort — if the port
-      * is dead, proc_kill will clean it up the next time it's used. */
+     /* Its parent's SIGCHLD, as any signal: one that blocks it has it
+      * pending, in its execve() too, when it has no port (#1201). */
+     if (ppid != PROC_PID_NONE)

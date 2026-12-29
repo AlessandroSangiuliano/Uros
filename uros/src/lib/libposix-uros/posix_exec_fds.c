@@ -34,8 +34,7 @@ extern long __uros_close(int fd);
 extern long __uros_dup2(int oldfd, int newfd);
 extern long __uros_open(const char *path, int flags, int mode);
 extern long __uros_tcsetpgrp_own_group(int fd);			/* #1165 */
-extern void __uros_sig_inherit(int has_mask, uint64_t mask, uint64_t ignored,
-                               uint64_t pending);
+extern void __uros_sig_inherit(int has_mask, uint64_t mask, uint64_t ignored);
 extern void _exit(int status) __attribute__((noreturn));
 extern int  __uros_pfd_install_alias(int posix_fd, int of_fd);
 extern int  __uros_pfd_enum_pipes(int *posix_fds, struct uros_pipe **pipes,
@@ -209,6 +208,63 @@ __uros_serialize_fds_lent(struct uros_fd_handoff *blob, const int *src,
 }
 
 /*
+ * The page this image's maker left it, a copy, read the first time it is asked
+ * for: what it says of signals is taken before the program has its signal port
+ * (__uros_absorb_signal_state()), and the descriptors after.  NULL when there
+ * is none, as for what bootstrap loads: vm_read() of a page that is not there
+ * is refused, and does not fault.
+ */
+static const unsigned char *
+handoff_page(void)
+{
+    static const unsigned char *page;
+    pointer_t data = 0;
+    mach_msg_type_number_t cnt = 0;
+
+    if (page != NULL)
+        return page;
+    if (vm_read(mach_task_self(), (vm_address_t)EXEC_FD_HANDOFF_VA,
+                EXEC_FD_HANDOFF_SIZE, &data, &cnt) != KERN_SUCCESS)
+        return NULL;
+    if (cnt < EXEC_FD_HANDOFF_SIZE ||
+        ((const struct uros_fd_handoff *)data)->magic != UROS_FD_HANDOFF_MAGIC) {
+        (void)vm_deallocate(mach_task_self(), (vm_address_t)data, cnt);
+        return NULL;
+    }
+    page = (const unsigned char *)data;
+    return page;
+}
+
+/* The page's second half, a posix_spawn()'s or an execve's; NULL without. */
+static const struct uros_spawn_handoff *
+spawn_half(const unsigned char *page)
+{
+    const struct uros_spawn_handoff *h =
+        (const void *)(page + UROS_SPAWN_HANDOFF_OFFSET);
+
+    if (h->magic != UROS_SPAWN_HANDOFF_MAGIC ||
+        h->bytes > UROS_SPAWN_HANDOFF_ROOM - sizeof *h)
+        return NULL;
+    return h;
+}
+
+/*
+ * The signal mask and the signals to ignore that this image starts with, taken
+ * (#1165, #1169).  __uros_signals_init() calls this before the program has its
+ * signal port: a signal that waited for it is acted on as they say (#1201).
+ */
+void
+__uros_absorb_signal_state(void)
+{
+    const unsigned char *page = handoff_page();
+    const struct uros_spawn_handoff *h = page != NULL ? spawn_half(page) : NULL;
+
+    if (h != NULL)
+        __uros_sig_inherit((h->flags & UROS_SPAWN_HAS_MASK) != 0, h->sigmask,
+                           h->ignored);
+}
+
+/*
  * #1165: the file actions a posix_spawn() handed its child, run in the order
  * they were added, as POSIX has a child run them before its exec: close,
  * dup2, open, and glibc's tcsetpgrp, which makes the child's group its
@@ -233,18 +289,14 @@ drop_after(int *after, int nafter, int fd)
 static void
 run_spawn_actions(const unsigned char *page, int *after, int nafter)
 {
-    const struct uros_spawn_handoff *h =
-        (const void *)(page + UROS_SPAWN_HANDOFF_OFFSET);
-    const unsigned char *p = (const unsigned char *)(h + 1);
-    const unsigned char *end;
+    const struct uros_spawn_handoff *h = spawn_half(page);
+    const unsigned char *p, *end;
     uint32_t i;
     long r, t;
 
-    if (h->magic != UROS_SPAWN_HANDOFF_MAGIC ||
-        h->bytes > UROS_SPAWN_HANDOFF_ROOM - sizeof *h)
+    if (h == NULL)
         return;
-    __uros_sig_inherit((h->flags & UROS_SPAWN_HAS_MASK) != 0, h->sigmask,
-                       h->ignored, h->pending);
+    p = (const unsigned char *)(h + 1);
     end = p + h->bytes;
     for (i = 0; i < h->nactions; i++) {
         const struct uros_spawn_action *a = (const void *)p;
@@ -291,37 +343,20 @@ run_spawn_actions(const unsigned char *page, int *after, int nafter)
 
 /*
  * New-image side: rebuild the fd tables from the handoff page, if one
- * was planted.  Probe with vm_read (no fault if the VA is unmapped, as
- * for every bootstrap-launched task) and bail unless the magic matches.
- * Called from musl's __uros_libc_init before main runs.
+ * was planted.  Called from musl's __uros_libc_init before main runs.
  */
 void
 __uros_absorb_inherited_fds(void)
 {
-    pointer_t data = 0;
-    mach_msg_type_number_t cnt = 0;
-    kern_return_t kr;
-    const struct uros_fd_handoff *h;
+    const unsigned char *page = handoff_page();
+    const struct uros_fd_handoff *h = (const void *)page;
     uint32_t i;
 
     int after[UROS_FD_HANDOFF_MAX];
     int nafter = 0;
 
-    /* #1165: the whole page, whose second half a posix_spawn() writes. */
-    kr = vm_read(mach_task_self(), (vm_address_t)EXEC_FD_HANDOFF_VA,
-                 EXEC_FD_HANDOFF_SIZE, &data, &cnt);
-    if (kr != KERN_SUCCESS)
+    if (page == NULL)
         return;                     /* no handoff page — normal startup */
-
-    if (cnt < EXEC_FD_HANDOFF_SIZE) {
-        (void)vm_deallocate(mach_task_self(), (vm_address_t)data, cnt);
-        return;
-    }
-    h = (const struct uros_fd_handoff *)data;
-    if (h->magic != UROS_FD_HANDOFF_MAGIC) {
-        (void)vm_deallocate(mach_task_self(), (vm_address_t)data, cnt);
-        return;
-    }
 
     for (i = 0; i < h->count && i < UROS_FD_HANDOFF_MAX; i++) {
         const struct uros_fd_handoff_rec *r = &h->recs[i];
@@ -361,7 +396,8 @@ __uros_absorb_inherited_fds(void)
     }
 
     /* #1165: what a posix_spawn() asked of this child, after its descriptors. */
-    run_spawn_actions((const unsigned char *)data, after, nafter);
+    run_spawn_actions(page, after, nafter);
 
-    (void)vm_deallocate(mach_task_self(), (vm_address_t)data, cnt);
+    (void)vm_deallocate(mach_task_self(), (vm_address_t)page,
+                        EXEC_FD_HANDOFF_SIZE);
 }
