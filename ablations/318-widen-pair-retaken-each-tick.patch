@@ -4,10 +4,26 @@ Holds open: the three windows the timebase closes -- the pair taken again at eve
 Run: --entry 0 300 -smp 4
 Premise: timebase: \[widen\] the pair taken again at every tick, held 30 us between its halves
 Note: made again on 12/12 for the timebase that chooses its source: the count held behind is whichever the timebase reads, the TSC under KVM where KVM declares it stable and the HPET's counter under TCG, so that the ablations over it are asked under both accelerators; the first version held the TSC alone
-Note: made again on 28/12 for #1026: the master's tick takes the pair again from machine_timebase_keeps(), the one hook it still has
+Note: made again on 28/12 for #1026: the master's tick takes the pair again in clock_event_tick(), since the timebase has no hook in the tick any more
 
+diff --git a/uros/src/mach_kernel/x86_64/time/clock_event.c b/uros/src/mach_kernel/x86_64/time/clock_event.c
+index 073044ec0..a578cec57 100644
+--- a/uros/src/mach_kernel/x86_64/time/clock_event.c
++++ b/uros/src/mach_kernel/x86_64/time/clock_event.c
+@@ -1479,6 +1479,11 @@ clock_event_tick(struct trap_frame *frame)
+ 		ddb_poll_console(frame);
+ 
+ 	disable_preemption();
++	if (cpu == (unsigned) master_cpu) {
++		extern void tb_widen_retake(void);
++
++		tb_widen_retake();	/* 318-widen: the pair, every tick */
++	}
+ 
+ 	/*
+ 	 * ⚠️ The full rip, not its low half.  #453 widened this argument to
 diff --git a/uros/src/mach_kernel/x86_64/time/timebase.c b/uros/src/mach_kernel/x86_64/time/timebase.c
-index f8310059f..d07ace148 100644
+index 83ba0bdc8..6bb484c1c 100644
 --- a/uros/src/mach_kernel/x86_64/time/timebase.c
 +++ b/uros/src/mach_kernel/x86_64/time/timebase.c
 @@ -82,6 +82,8 @@
@@ -69,7 +85,7 @@ index f8310059f..d07ace148 100644
 + * 318-widen: the pair taken again, with 30 us between its two halves -- the
 + * time on the line, and then the count it is at.
 + */
-+static void
++void
 +tb_widen_retake(void)
 +{
 +	uint64_t	count, ns, frac, t0, hold = tsc_hz() / 33333;
@@ -84,18 +100,6 @@ index f8310059f..d07ace148 100644
 +		__asm__ __volatile__("pause");
 +	tb.base_count = count;
 +	tb_write_end();
- }
- 
- /*
-@@ -765,7 +807,10 @@ timebase_count(void)
- int
- machine_timebase_keeps(void)
- {
--	return timebase_ready();
-+	if (!timebase_ready())
-+		return 0;
-+	tb_widen_retake();	/* 318-widen: the pair again, every tick */
-+	return 1;
  }
  
  /*

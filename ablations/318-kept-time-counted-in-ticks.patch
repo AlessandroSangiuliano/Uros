@@ -3,32 +3,46 @@ Issue: #318
 Takes out: the kept time read from the timebase -- utime_tick() advances `time' by a tick a tick, as before #318, and a tick held back costs it the hold's other ticks for good (#717): read while tick_hold holds the master, the kept time must be found not to have moved
 Run: --entry 0 300 -smp 1
 Expect: tick_hold: the master held at SPLHI for [0-9]+ ms: .* -- WRONG, it is the tick that keeps it
-Note: made again on 28/12 for #1026: the time of day is read from the timebase when it is asked for, so both hooks go, the tick's and utime_get()'s
+Note: made again on 28/12 for #1026: the time of day is read from the timebase when it is asked for, so the master's hertz_tick() calls utime_tick() again, and utime_get() reads what it makes
 
-diff --git a/uros/src/mach_kernel/x86_64/time/clock_dev.c b/uros/src/mach_kernel/x86_64/time/clock_dev.c
-index 33c164669..6ddbfa3f0 100644
---- a/uros/src/mach_kernel/x86_64/time/clock_dev.c
-+++ b/uros/src/mach_kernel/x86_64/time/clock_dev.c
-@@ -126,7 +126,8 @@ machine_timebase_get(time_value_t *t)
- {
- 	uint64_t	mono, real;
+diff --git a/uros/src/mach_kernel/kern/mach_clock.c b/uros/src/mach_kernel/kern/mach_clock.c
+index 627334774..6c536ec33 100644
+--- a/uros/src/mach_kernel/kern/mach_clock.c
++++ b/uros/src/mach_kernel/kern/mach_clock.c
+@@ -416,6 +416,11 @@ hertz_tick(
+ 	thread_quantum_update(my_cpu, thread, 1,
+ 			      overide_idle?CPU_STATE_SYSTEM:state);
  
--	if (!timebase_ready())
-+	/* 318-kept-time-counted-in-ticks: what the tick last made of it */
-+	if (timebase_ready() || !timebase_ready())
- 		return 0;
- 	timebase_both_ns(&mono, &real);
- 	t->seconds = (integer_t) (real / NSEC_PER_SEC);
-diff --git a/uros/src/mach_kernel/x86_64/time/timebase.c b/uros/src/mach_kernel/x86_64/time/timebase.c
-index f8310059f..1dfe20c3e 100644
---- a/uros/src/mach_kernel/x86_64/time/timebase.c
-+++ b/uros/src/mach_kernel/x86_64/time/timebase.c
-@@ -765,7 +765,7 @@ timebase_count(void)
- int
- machine_timebase_keeps(void)
- {
--	return timebase_ready();
-+	return 0;	/* 318-kept-time-counted-in-ticks: a tick a tick */
++	if (my_cpu == master_cpu) {	/* 318-kept-time-counted-in-ticks */
++		extern void utime_tick(void);
++
++		utime_tick();
++	}
+ #ifndef	MACHINE_TIMEBASE
+ 	/*
+ 	 * Hertz processing performed by the master-cpu
+diff --git a/uros/src/mach_kernel/kern/posixtime.c b/uros/src/mach_kernel/kern/posixtime.c
+index 61b4d7c39..8d2b9e0a0 100644
+--- a/uros/src/mach_kernel/kern/posixtime.c
++++ b/uros/src/mach_kernel/kern/posixtime.c
+@@ -204,7 +204,7 @@ utime_init(void)
+ 	}
  }
  
+-#ifndef	MACHINE_TIMEBASE
++#if	1	/* 318-kept-time-counted-in-ticks */
  /*
+  * Universal (Posix) time tick. This is called from the clock
+  * interrupt path at splclock() interrupt level.
+@@ -290,10 +290,7 @@ host_get_time(
+ void
+ utime_get(time_value_t *current_time)
+ {
+-#ifdef	MACHINE_TIMEBASE
+-	if (machine_timebase_get(current_time))
+-		return;
+-#endif	/* MACHINE_TIMEBASE */
++	/* 318-kept-time-counted-in-ticks: what the tick last made of it */
+ 	do {
+ 	    current_time->seconds = mtime->seconds;
+ 	    current_time->microseconds = mtime->microseconds;
