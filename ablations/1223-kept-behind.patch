@@ -1,0 +1,42 @@
+Kind: ablation
+Issue: #1223
+Takes out: what act_test [66] and musl_test [72] do when their patience is spent -- once nobody has aborted the maker for half a second its threads are not given the priority they would have had, nor the maker the time to make the rest: what has not been done by then is WRONG, as before #1223
+Over: 1223-widen-others-that-never-sleep.patch
+Run: --entry 14 900 -smp 1
+Expect: act_test: \[66\] a thread aborted [0-9]+ times had made [0-9]+ of 100 threads after [0-9]+ ms, and [0-9]+ when it had been left alone for [0-9]+ — WRONG \(#1192\)
+Expect: musl_test: \[72\] WRONG -- a thread aborted [0-9]+ times had made [0-9]+ of 64 threads, and [0-9]+ when it had been left alone for [0-9]+ ms
+
+diff --git a/uros/src/tests/act_test/act_test.c b/uros/src/tests/act_test/act_test.c
+index 49b1bfad1..3fa2ac634 100644
+--- a/uros/src/tests/act_test/act_test.c
++++ b/uros/src/tests/act_test/act_test.c
+@@ -5890,10 +5890,8 @@ arm_sixty_six_aborted_as_it_makes_threads(void)
+ 	 * the pool with the priority it has.
+ 	 */
+ 	krb = task_policy(mach_task_self(), POLICY_TIMESHARE, (integer_t *) &was,
+-			  POLICY_TIMESHARE_BASE_COUNT, FALSE, TRUE);
+-	act_window_start(&w, 10);
+-	while (!arm66.done && !act_window_spent(&w, RING_BACK_MS))
+-		(void) act_window_nap(&w);
++			  POLICY_TIMESHARE_BASE_COUNT, FALSE, FALSE);
++	act_window_start(&w, 10);	/* 1223-kept-behind */
+ 	arm66.go = 1;
+ 	if (!arm66.done) {
+ 		printf("act_test: [66] a thread aborted %u times had made %d of "
+diff --git a/uros/src/tests/musl_test/musl_test.c b/uros/src/tests/musl_test/musl_test.c
+index ea0fbed56..4dc4fc20f 100644
+--- a/uros/src/tests/musl_test/musl_test.c
++++ b/uros/src/tests/musl_test/musl_test.c
+@@ -5747,10 +5747,8 @@ arm_aborted_maker(void)
+ 	am_ticks_read(&after);
+ 	idle = am_idle_ms(&before, &after, &of);
+ 	/* Of those it has made as well: each is waited for below. */
+-	rc = task_policy(mach_task_self(), AM_TIMESHARE, &was, 1, 0, 1);
+-	mt_window_start(&w, 10);
+-	while (!am_done && !mt_window_spent(&w, AM_ALONE_MS))
+-		mt_window_pause(&w);
++	rc = task_policy(mach_task_self(), AM_TIMESHARE, &was, 1, 0, 0);
++	mt_window_start(&w, 10);	/* 1223-kept-behind */
+ 	am_go = 1;
+ 	if (!am_done) {
+ 		verdict(72, 0, "a thread aborted %u times had made %d of %d "

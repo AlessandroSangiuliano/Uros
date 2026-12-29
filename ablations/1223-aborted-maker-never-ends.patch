@@ -1,0 +1,41 @@
+Kind: ablation
+Issue: #1223
+Takes out: the end of a pthread_create() whose thread was aborted (thread_abort()) as it waited for the one it was making, in libpthreads and in musl's clone(), on x86-64 -- where #1192 asks the kernel again, it waits for good.  Left alone the maker does not make the rest, and the arms that found their patience spent must say so
+Run: --entry 14 600 -smp 1
+Expect: act_test: \[66\] a thread aborted [0-9]+ times had made [0-9]+ of 100 threads after [0-9]+ ms, and [0-9]+ when it had been left alone for [0-9]+ — WRONG \(#1192\)
+Expect: musl_test: \[72\] WRONG -- a thread aborted [0-9]+ times had made [0-9]+ of 64 threads, and [0-9]+ when it had been left alone for [0-9]+ ms
+
+diff --git a/uros/src/lib/libposix-uros/posix_clone.c b/uros/src/lib/libposix-uros/posix_clone.c
+index af324a773..e168b52c5 100644
+--- a/uros/src/lib/libposix-uros/posix_clone.c
++++ b/uros/src/lib/libposix-uros/posix_clone.c
+@@ -240,7 +240,11 @@ __uros_clone(int (*fn)(void *),
+         kr = thread_set_state(new_thread, x86_64_THREAD_STATE,
+                               (thread_state_t)&state,
+                               x86_64_THREAD_STATE_COUNT);
+-    while (kr == KERN_ABORTED);
++    while (0);
++    /* 1223-aborted-maker-never-ends */
++    while (kr == KERN_ABORTED)
++        (void)syscall_thread_switch(MACH_PORT_NULL, 2 /* SWITCH_OPTION_WAIT */,
++                                    1000);
+ #else
+     /*
+      * 2. Install per-thread TLS BEFORE thread_resume.  This is the
+diff --git a/uros/src/lib/libpthreads/x86_64/x86_64_thread.c b/uros/src/lib/libpthreads/x86_64/x86_64_thread.c
+index f5c3a97ce..336c3efdf 100644
+--- a/uros/src/lib/libpthreads/x86_64/x86_64_thread.c
++++ b/uros/src/lib/libpthreads/x86_64/x86_64_thread.c
+@@ -64,7 +64,11 @@ _pthread_setup(pthread_t thread,
+ 					   (thread_state_t) &state,
+ 					   &count),
+ 			  r);
+-	} while (r == KERN_ABORTED);
++		/* 1223-aborted-maker-never-ends */
++		while (r == KERN_ABORTED)
++			(void) thread_switch(MACH_PORT_NULL,
++					     SWITCH_OPTION_WAIT, 1000);
++	} while (0);
+ 	/*
+ 	 * 🔴 CHECKED, WHICH IT WAS NOT (#569).  MACH_CALL is `(ret) = (expr)'
+ 	 * and nothing more, so the answer was stored in a variable nobody read
