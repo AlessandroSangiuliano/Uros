@@ -21,23 +21,24 @@
  *
  * ── What the answer would mean ──
  *
- * The hazard is not general re-entrancy.  It is one lock, enumerated from the
+ * The hazard is not general re-entrancy.  It was one lock, enumerated from the
  * source rather than feared in the abstract:
  *
  *   - ast_check() takes no simple lock at all.  It raises spl, reads
  *     need_ast[] and csw_needed(), and returns.  The MP_AST branch is safe.
- *   - hertz_tick() -> thread_quantum_update() takes thread->lock in two
- *     places, and both are simple_lock_try() since #317 -- which is the
- *     same hazard, found and closed once already, on the other lock.
- *   - It also takes pset->quantum_adj_lock (kern/priority.c) with a BLOCKING
- *     simple_lock(), outside any spl raise, and that lock has exactly one
- *     acquirer in the whole kernel: that line.
+ *   - hertz_tick() -> thread_quantum_update() takes thread->lock with a
+ *     simple_lock_try() since #317 -- which is the same hazard, found and
+ *     closed once already, on the other lock.
+ *   - It also took pset->quantum_adj_lock with a BLOCKING simple_lock(),
+ *     outside any spl raise, and that lock had exactly one acquirer in the
+ *     whole kernel: that line.
  *
- * So the deadlock this can produce is a processor spinning on a lock it holds
+ * So the deadlock this could produce was a processor spinning on a lock it held
  * itself: inside thread_quantum_update() from its own LAPIC timer, holding
  * quantum_adj_lock, when the MP IPI arrives -- vector 0xF1, above splsched's
- * TPR class, therefore not masked -- and re-enters hertz_tick().  Cross-CPU
- * contention on that lock is ordinary and resolves; self-re-entry does not.
+ * TPR class, therefore not masked -- and re-enters hertz_tick().  It was tried
+ * and not waited for from #486 on, and is no more since the slices are the same
+ * for every load (#1027).
  *
  * ── Why a depth and a PC, and not the lock address ──
  *
@@ -104,26 +105,16 @@ struct uslock_census_cpu {
 	 * boot, and every sample it takes says 100%.  A running counter over
 	 * arbitrary code cannot be made immune to that.
 	 *
-	 * These two can.  Both bracket straight-line spans inside one function
-	 * on one processor with no blocking point in them, so they are
-	 * balanced by construction rather than by everyone remembering.
+	 * This one can.  It brackets a straight-line span inside one function
+	 * on one processor with no blocking point in it, so it is balanced by
+	 * construction rather than by everyone remembering.
 	 */
 	int		in_tick;	/* inside thread_quantum_update()    */
-	int		in_qadj;	/* holding pset->quantum_adj_lock    */
 
 	/* What ipi_mp_handler() saw when it was entered. */
 	unsigned int	entries;	/* IPI handler entries observed	     */
 	unsigned int	unsafe;		/* ...of which with a lock held	     */
 	unsigned int	tick_hits;	/* ...of which inside the tick	     */
-	unsigned int	qadj_hits;	/* ...of which on the deadlock	     */
-
-	/*
-	 * What the try-lock that replaced the blocking one actually caught.
-	 * qadj_averted is the one that matters: a failed acquisition on a
-	 * processor already inside the span is the self-deadlock not happening.
-	 */
-	unsigned int	qadj_miss;	/* try failed (some processor held)  */
-	unsigned int	qadj_averted;	/* ...and it was THIS one, nested    */
 	unsigned int	max_depth;	/* deepest ever seen at entry	     */
 	unsigned long	site_pc[USLOCK_CENSUS_SITES];
 	unsigned int	site_count[USLOCK_CENSUS_SITES];
@@ -187,12 +178,8 @@ uslock_census_released(void)
 }
 
 /*
- * The two narrow spans.  thread_quantum_update() is what the MP_CLOCK branch
- * of ipi_mp_handler() re-enters, and pset->quantum_adj_lock is the one lock in
- * it that is still taken with a BLOCKING simple_lock() -- thread->lock has been
- * simple_lock_try() since #317, which is this same hazard found and closed once
- * already.  quantum_adj_lock has exactly one acquirer in the whole kernel, so a
- * processor that meets it while already holding it is spinning on itself.
+ * The narrow span: thread_quantum_update() is what the MP_CLOCK branch of
+ * ipi_mp_handler() re-enters.
  */
 static __inline__ void
 uslock_census_tick_enter(void)
@@ -212,45 +199,10 @@ uslock_census_tick_leave(void)
 		c->in_tick--;
 }
 
-static __inline__ void
-uslock_census_qadj_enter(void)
-{
-	struct uslock_census_cpu	*c = uslock_census_slot();
-
-	if (c != (struct uslock_census_cpu *) 0)
-		c->in_qadj++;
-}
-
-static __inline__ void
-uslock_census_qadj_missed(void)
-{
-	struct uslock_census_cpu	*c = uslock_census_slot();
-
-	if (c == (struct uslock_census_cpu *) 0)
-		return;
-	c->qadj_miss++;
-	/*
-	 * qadj_enter() has already counted this attempt, so a nesting depth
-	 * above one means the interrupted code on this very processor is
-	 * inside the span too.  Before the try-lock, that is where it stopped.
-	 */
-	if (c->in_qadj > 1)
-		c->qadj_averted++;
-}
-
-static __inline__ void
-uslock_census_qadj_leave(void)
-{
-	struct uslock_census_cpu	*c = uslock_census_slot();
-
-	if (c != (struct uslock_census_cpu *) 0 && c->in_qadj > 0)
-		c->in_qadj--;
-}
-
 #else	/* USLOCK_CENSUS */
 
 /*
- * All six compile to nothing, including the report.  A disabled facility that
+ * They all compile to nothing, including the report.  A disabled facility that
  * still leaves a function in the kernel for nobody to call is the shape of
  * defect this very issue is about (kernel_preempt_check), so it does not get
  * introduced here in the same breath: with the census off, the kernel's .text
@@ -263,9 +215,6 @@ uslock_census_qadj_leave(void)
 #define	uslock_census_report()
 #define	uslock_census_tick_enter()
 #define	uslock_census_tick_leave()
-#define	uslock_census_qadj_enter()
-#define	uslock_census_qadj_leave()
-#define	uslock_census_qadj_missed()
 
 #endif	/* USLOCK_CENSUS */
 

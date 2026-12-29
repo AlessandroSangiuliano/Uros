@@ -308,7 +308,7 @@ host_info(
 		 */
 		sched_info->min_timeout = machine_callout_at_the_tick() ?
 					  tick / 1000 : 1;
-		sched_info->min_quantum = tick / 1000; /* XXX */
+		sched_info->min_quantum = (sched_slice_us + 999) / 1000;
 
 		*count = HOST_SCHED_INFO_COUNT;
 		return(KERN_SUCCESS);

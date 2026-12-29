@@ -2194,7 +2194,7 @@ urmach_msg_overwrite_trap_call(
 			 * Inlined: thread_invoke(self, receiver, 0);
 			 */
 			{   thread_t old_thread;
-			    thread_switch_prepare(self, receiver);
+			    (void) thread_switch_prepare(self, receiver);
 			    disable_preemption();
 
 			    /*

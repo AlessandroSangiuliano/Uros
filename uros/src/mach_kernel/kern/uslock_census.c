@@ -44,13 +44,11 @@ uslock_census_sample(void)
 	c->entries++;
 
 	/*
-	 * The narrow counts first, because they are the ones the deadlock is
-	 * about and they do not depend on the depth being trustworthy.
+	 * The narrow count first, because it is the one the deadlock is about
+	 * and it does not depend on the depth being trustworthy.
 	 */
 	if (c->in_tick != 0)
 		c->tick_hits++;
-	if (c->in_qadj != 0)
-		c->qadj_hits++;
 
 	if (c->depth <= 0)
 		return;
@@ -111,14 +109,8 @@ uslock_census_report(void)
 		printf("uslock_census[%d]: %u mp-ipi entries, %u with a simple "
 		       "lock held, deepest %u\n",
 		       cpu, c->entries, c->unsafe, c->max_depth);
-		printf("uslock_census[%d]   %u inside the quantum tick, "
-		       "%u holding quantum_adj_lock\n",
-		       cpu, c->tick_hits, c->qadj_hits);
-		if (c->qadj_miss != 0 || c->qadj_averted != 0)
-			printf("uslock_census[%d]   quantum_adj try failed "
-			       "%u times, %u of them nested on this cpu "
-			       "(self-deadlock averted)\n",
-			       cpu, c->qadj_miss, c->qadj_averted);
+		printf("uslock_census[%d]   %u inside the quantum tick\n",
+		       cpu, c->tick_hits);
 
 		for (i = 0; i < USLOCK_CENSUS_SITES; i++) {
 			if (c->site_count[i] == 0)

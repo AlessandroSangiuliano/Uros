@@ -153,11 +153,10 @@
 #define invalid_pri(pri) (((pri) < 0) || ((pri) > MINPRI))
 
 /*
- * An RR quantum, in milliseconds as policy.h's structures carry it (#787):
- * one that is a quantum at all, and that the conversion to ticks -- ms * 1000
- * plus a tick, in an int -- can hold.  Zero or negative made a quantum of a
- * tick at most, and above the bound the multiplication overflowed.  1000 s
- * keeps ms * 1000 + tick under 2^31 for a tick of up to a second.
+ * An RR quantum, in milliseconds as policy.h's structures carry it (#787): one
+ * that is a quantum at all, and whose microseconds, which the kernel keeps
+ * (#1027), an int can hold.  Zero or negative made a quantum of a tick at most,
+ * and above the bound the multiplication overflowed.
  */
 #define	POLICY_RR_QUANTUM_MAX	1000000		/* ms */
 #define	invalid_rr_quantum(ms)	(((ms) <= 0) || ((ms) > POLICY_RR_QUANTUM_MAX))
@@ -206,22 +205,45 @@ extern run_queue_t	rem_runq(
 /* Mach factor computation (in mach_factor.c) */
 extern void		compute_mach_factor(void);
 
-/* The set's quantum, by its load (in priority.c) */
-extern void		pset_quantum_update(
-				processor_set_t	pset);
-
-/* Update threads quantum (in priority.c) */
+/* What a tick asks of the thread that it finds (in priority.c) */
 extern void		thread_quantum_update(
 				int		mycpu,
 				thread_t	thread,
-				int		nticks,
 				int		state);
+
+/* And what the end of a slice does, between two ticks too (#1027) */
+extern void		thread_slice_update(
+				processor_t	myprocessor,
+				thread_t	thread,
+				unsigned long	now);
 
 extern queue_head_t	action_queue;	/* assign/shutdown queue */
 
 decl_simple_lock_data(extern,action_lock)	/* #300: real definition lives in kern/machine.c */
 
-extern int		min_quantum;	/* defines max context switch rate */
+/*
+ * ── A thread's slice (#1027) ───────────────────────────────────────────
+ *
+ * What a thread may have of its processor before one as good as it takes over.
+ * It is a time, and it ends at a deadline: processor->slice_end, by a clock of
+ * the machine's (<machine/slice.h>), which the tick looks at.  It was a count of
+ * the ticks that found the thread.
+ *
+ * It begins as the thread is switched to.  A thread that a better one preempts
+ * keeps the rest of it (thread->unconsumed_quantum), and one that gives its
+ * processor to another by name -- the receiver of an RPC, a futex's waiter,
+ * the hint of a thread_switch() -- gives it the rest too: two that hand it to
+ * each other have one between them, and not a whole one each time.  A thread
+ * whose slice is over runs on, until one as good as it is ready
+ * (first_quantum, csw_needed()).
+ *
+ * A timesharing thread has sched_slice_us, whatever the load.  An RR thread has
+ * its own, thread->sched_data, in microseconds as well; a FIFO thread none.
+ */
+#define	SCHED_SLICE_US	10000
+#define	SCHED_SLICE_US_LEAST	100	/* what a command line may ask for */
+#define	SCHED_SLICE_US_MOST	1000000
+extern unsigned		sched_slice_us;
 
 /*
  *	Macro to check for invalid priorities.

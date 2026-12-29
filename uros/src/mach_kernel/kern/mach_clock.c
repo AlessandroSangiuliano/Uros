@@ -419,7 +419,7 @@ hertz_tick(
 #endif
 	}
 	cpu_load_sample(my_cpu, state);
-	thread_quantum_update(my_cpu, thread, 1,
+	thread_quantum_update(my_cpu, thread,
 			      overide_idle?CPU_STATE_SYSTEM:state);
 
 #ifndef	MACHINE_TIMEBASE

@@ -31,7 +31,16 @@
  * again.
  */
 static uint64_t tsc_rate;	/* not `hz': that is the kernel's ticks per second */
+uint64_t	tsc_per_us = 1000;	/* #1027: what a slice is timed by */
 static struct exact_choice source = { .adopted = -1 };
+
+/* The rate, wherever it comes from: 0 leaves the slices the one they had. */
+static void rate_is(uint64_t hz)
+{
+	tsc_rate = hz;
+	if (hz >= 1000000)
+		tsc_per_us = hz / 1000000;
+}
 
 /*
  * The exact sources, checked against the rulers by the rule time/exact.c
@@ -46,7 +55,7 @@ static void exact_decide(void)
 	adopted = exact_choose(e.tsc_hz, tsc_rate, rulers_bracket_ppm(),
 			       &source);
 	if (adopted != 0)
-		tsc_rate = adopted;
+		rate_is(adopted);
 }
 
 const struct exact_choice *tsc_source(void)
@@ -92,7 +101,7 @@ int tsc_calibrate(void)
 	}
 
 	rulers_vote(&v);
-	tsc_rate = v.hz;
+	rate_is(v.hz);
 	exact_decide();
 	return tsc_rate != 0;
 }
@@ -129,7 +138,7 @@ void tsc_distrust(void)
  */
 void tsc_refined(uint64_t rate)
 {
-	tsc_rate = rate;
+	rate_is(rate);
 	timebase_rate(rate);		/* #318: its line goes on at the new rate */
 	clock_event_rate_moved();	/* #1026: and the sleepers' deadlines */
 }

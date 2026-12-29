@@ -9,13 +9,14 @@
  * good as it, which held a lock everybody waited for, stayed on the run queue.
  * Two things give such a thread its turn, and neither did.
  *
- * [1] THE QUANTUM.  H and V, equals, at the worst priority a timesharing thread
+ * [1] THE SLICE.  H and V, equals, at the worst priority a timesharing thread
  *     has, where usage no longer tells them apart; H runs.  W, better than
- *     both, sleeps and wakes every TURN_W_MS, several times a quantum.  H was
- *     put back at the head of its queue each time with a whole new quantum, so
- *     V never ran.  It must run when H has had one quantum, whatever the
- *     wakeups in it: H counts the ticks it sees go by while it runs, so a host
- *     that keeps the processor away adds none, and V has two quanta of them.
+ *     both, sleeps and wakes TURN_W_WAKES times a slice.  H was put back at the
+ *     head of its queue each time with a whole new slice, so V never ran.  It
+ *     must run when H has had one, whatever the wakeups in it: H adds up the
+ *     time that it sees go by while it runs, so a host that keeps the processor
+ *     away adds none, and V has two slices of it.  It is asked again, up to
+ *     TURN_TRIES times, where W did not come twice while V waited.
  * [2] THE AGEING.  sched_thread brings the priority of a thread that waits too
  *     long up to date, every two seconds.  It took two mutexes on the way, and
  *     whoever holds a mutex may be the thread that waits.  K holds one and then
@@ -24,7 +25,8 @@
  * [3] WHOM IT REACHES.  A thread that has waited five seconds on the queue of a
  *     processor of its own, not the master's where there is another: a scan
  *     must bring it up to date.  It is queued behind H, and its stamp is set
- *     back, not waited for.
+ *     back, not waited for.  It is asked again where H's slice was over by the
+ *     time that V was ready, which then runs at once (#1027).
  * [4] THE USAGE.  G spins with a processor to itself and a load of twenty
  *     threads there: its usage goes past 32 bits, at a tick or when a second
  *     ages it, and must stop at the most they hold.  It wrapped, and G had the
@@ -33,7 +35,7 @@
  * [5] THE LEVEL.  P and Q give the processor to each other over and over, and
  *     V, a level of priority worse, is ready: it must run when each of them has
  *     used a level, and is no better than it any more.  What a thread uses came
- *     into its priority when its quantum ended, and one that gives way has a
+ *     into its priority when its slice ended, and one that gives way has a
  *     whole one each time; at a second's end; or when it made four levels: V
  *     waited for eight, in all.  A round in which a second ends is asked again,
  *     and the load is written as in [4] (#1195).
@@ -55,11 +57,14 @@
 #include <kern/time_out.h>		/* timeout_ticks */
 
 #include <cpu/regs.h>			/* cpu_pause */
+#include <slice.h>			/* machine_slice_counts */
 #include <time/tsc.h>
 #include <time/turn_test.h>
 
 #define	TURN_WAIT	1000		/* ticks: ten seconds, for what comes */
-#define	TURN_W_MS	15		/* W's sleep, against a quantum of 100 */
+#define	TURN_W_WAKES	4		/* of W's, in a slice of H's */
+#define	TURN_TRIES	10
+#define	TURN_STEP_US	20		/* a longer one was another's */
 #define	TURN_AGE	5		/* seconds [3]'s thread has waited */
 #define	TURN_LOAD	20		/* threads runnable per processor, [4] */
 #define	TURN_G_TICKS	250		/* [4]: two seconds' ends at least */
@@ -91,7 +96,7 @@ static volatile int	turn_parked[TURN_N];
 static volatile int	turn_gone[TURN_N];
 static volatile int	turn_stop;		/* H and W leave */
 static volatile int	turn_h_runs;
-static volatile unsigned turn_h_ticks;		/* seen go by by H, running */
+static volatile uint64_t turn_h_ran;		/* TSC counts, H running */
 static volatile int	turn_w_woke;
 static volatile uint64_t turn_v_ran;		/* the TSC when V first ran */
 static volatile int	turn_k_set;		/* K's mutex: the set's, or theirs all */
@@ -133,16 +138,16 @@ turn_leave(int me)
 static void
 turn_h(void)
 {
-	natural_t	seen;
+	uint64_t	last, now;
 
 	turn_sit(TURN_H, LPRI);
-	seen = timeout_ticks;
+	last = rdtsc();
 	while (!turn_stop) {
 		turn_h_runs = 1;
-		if (timeout_ticks != seen) {
-			seen = timeout_ticks;
-			turn_h_ticks++;
-		}
+		now = rdtsc();
+		if (now - last < machine_slice_counts(TURN_STEP_US))
+			turn_h_ran += now - last;
+		last = now;
 		cpu_pause();
 	}
 	turn_leave(TURN_H);
@@ -162,7 +167,8 @@ turn_w(void)
 {
 	turn_sit(TURN_W, BASEPRI_SYSTEM);
 	while (!turn_stop) {
-		thread_will_wait_with_timeout(current_thread(), TURN_W_MS);
+		assert_wait((event_t) &turn_event[TURN_W], FALSE);
+		thread_set_timeout_ns(sched_slice_us * 1000ULL / TURN_W_WAKES);
 		thread_block();
 		turn_w_woke++;
 	}
@@ -239,17 +245,15 @@ turn_not_asked(int arm, const char *why)
 static void
 turn_equals(void)
 {
-	uint64_t	t0, hz = tsc_hz();
+	uint64_t	two = 2 * machine_slice_counts(sched_slice_us);
+	uint64_t	t0 = 0, ran = 0;
 	natural_t	from;
-	unsigned	ticks, two = 2 * (unsigned) min_quantum;
-	int		woke;
+	unsigned	us = machine_slice_counts(1), try;
+	int		woke = 0;
 
 	turn_stop = turn_h_runs = turn_w_woke = 0;
-	turn_v_ran = 0;
-	if (hz == 0 || !turn_make(TURN_H, turn_h) ||
-	    !turn_make(TURN_W, turn_w) || !turn_make(TURN_V, turn_v)) {
-		turn_not_asked(1, hz == 0 ? "no TSC rate to time a turn by" :
-			       "H, V and W did not all park");
+	if (!turn_make(TURN_H, turn_h) || !turn_make(TURN_W, turn_w)) {
+		turn_not_asked(1, "H and W did not both park");
 		return;
 	}
 	turn_go(TURN_H);
@@ -261,36 +265,48 @@ turn_equals(void)
 	from = timeout_ticks;
 	while (turn_w_woke < 2 && timeout_ticks - from < TURN_WAIT)
 		mutex_pause();
-	woke = turn_w_woke;
-	ticks = turn_h_ticks;
-	t0 = rdtsc();
-	turn_go(TURN_V);
-	from = timeout_ticks;
-	while (turn_v_ran == 0 && turn_h_ticks - ticks < two &&
-	       timeout_ticks - from < TURN_WAIT)
-		mutex_pause();
-	woke = turn_w_woke - woke;
-	ticks = turn_h_ticks - ticks;
+	for (try = 0; try < TURN_TRIES && woke < 2; try++) {
+		turn_v_ran = 0;
+		if (!turn_make(TURN_V, turn_v)) {
+			turn_not_asked(1, "V did not park");
+			return;
+		}
+		woke = turn_w_woke;
+		ran = turn_h_ran;
+		t0 = rdtsc();
+		turn_go(TURN_V);
+		from = timeout_ticks;
+		while (turn_v_ran == 0 && turn_h_ran - ran < two &&
+		       timeout_ticks - from < TURN_WAIT)
+			mutex_pause();
+		ran = turn_h_ran - ran;
+		woke = turn_w_woke - woke;
+		if (turn_v_ran == 0)
+			break;
+		(void) turn_wait(&turn_gone[TURN_V], TURN_WAIT);
+	}
 	if (woke < 2) {
 		turn_not_asked(1, "W did not preempt H twice while V waited");
 		return;
 	}
-	if (turn_v_ran == 0 && ticks < two) {
-		turn_not_asked(1, "H did not have two quanta in ten seconds");
+	if (turn_v_ran == 0 && ran < two) {
+		turn_not_asked(1, "H did not have two slices in ten seconds");
 		return;
 	}
 	turn_stop = 1;
 	if (turn_v_ran == 0) {
 		turn_wrong++;
 		printf("turn_test: [1] V, as good as H, did not run while H "
-		       "had %u ticks, preempted %d times: a quantum is %d -- "
-		       "WRONG (#1189)\n", ticks, woke, min_quantum);
+		       "had %llu us, preempted %d times: a slice is of %u -- "
+		       "WRONG (#1189)\n", (unsigned long long) (ran / us),
+		       woke, sched_slice_us);
 	} else
-		printf("turn_test: [1] V, as good as H, ran %u ms after it was "
-		       "ready, H having had %u ticks and been preempted %d "
-		       "times: a quantum is %d (#1189)\n",
-		       (unsigned) ((turn_v_ran - t0) * 1000 / hz), ticks, woke,
-		       min_quantum);
+		printf("turn_test: [1] V, as good as H, ran %llu us after it "
+		       "was ready, H having had %llu and been preempted %d "
+		       "times: a slice is of %u, asked %u time(s) (#1189)\n",
+		       (unsigned long long) ((turn_v_ran - t0) / us),
+		       (unsigned long long) (ran / us), woke, sched_slice_us,
+		       try);
 	(void) turn_wait(&turn_gone[TURN_H], TURN_WAIT);
 	(void) turn_wait(&turn_gone[TURN_V], TURN_WAIT);
 	(void) turn_wait(&turn_gone[TURN_W], TURN_WAIT);
@@ -343,9 +359,9 @@ turn_beat(int set)
 	(void) turn_wait(&turn_gone[TURN_B], TURN_WAIT);
 }
 
-/* [3] */
-static void
-turn_scan(void)
+/* [3]: a round of it, 0 where V was on no queue of its processor's own. */
+static int
+turn_scan_once(void)
 {
 	thread_t	v;
 	run_queue_t	was;
@@ -356,7 +372,7 @@ turn_scan(void)
 	turn_v_ran = 0;
 	if (!turn_make(TURN_H, turn_h) || !turn_make(TURN_V, turn_v)) {
 		turn_not_asked(3, "H and V did not both park");
-		return;
+		return 1;
 	}
 	v = turn_v_thread;
 	turn_go(TURN_H);
@@ -391,9 +407,11 @@ turn_scan(void)
 	splx(s);
 
 	turn_stop = 1;
+	(void) turn_wait(&turn_gone[TURN_H], TURN_WAIT);
+	(void) turn_wait(&turn_gone[TURN_V], TURN_WAIT);
 	if (was != &turn_on->runq)
-		turn_not_asked(3, "V was not on its processor's own queue");
-	else if (stamp > 1 || after >= before) {
+		return 0;
+	if (stamp > 1 || after >= before) {
 		turn_wrong++;
 		printf("turn_test: [3] a thread %d seconds on processor %d's own "
 		       "queue, a scan done: its priority is %d, and it was %d, "
@@ -403,8 +421,18 @@ turn_scan(void)
 		printf("turn_test: [3] a thread %d seconds on processor %d's own "
 		       "queue, a scan done: its priority went from %d to %d "
 		       "(#1189)\n", TURN_AGE, turn_on->slot_num, before, after);
-	(void) turn_wait(&turn_gone[TURN_H], TURN_WAIT);
-	(void) turn_wait(&turn_gone[TURN_V], TURN_WAIT);
+	return 1;
+}
+
+static void
+turn_scan(void)
+{
+	int	try;
+
+	for (try = 0; try < TURN_TRIES; try++)
+		if (turn_scan_once())
+			return;
+	turn_not_asked(3, "V was not on its processor's own queue");
 }
 
 /* [4]: spins, and says the best priority its usage gave it meanwhile. */

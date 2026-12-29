@@ -213,7 +213,7 @@ MACRO_BEGIN							\
 MACRO_END
 
 #define cpu_time_start(thread)			((void) 0)
-#define cpu_time_switch(old, fresh)		((void) 0)
+#define cpu_time_switch(old, fresh)		machine_slice_now()
 #define cpu_time_sample(thread, usermode)	((void) 0)	/* TICKBUMP */
 #define cpu_load_sample(cpu, state)				\
 	((void) (machine_slot[(cpu)].cpu_ticks[(state)]++))

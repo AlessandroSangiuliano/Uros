@@ -47,7 +47,8 @@
 #include <x86_64/cpu/iommu.h>		/* #598: the refusals, before the panic */
 #include <x86_64/time/backstop.h>	/* #1061: a second interrupt */
 #include <kern/processor.h>		/* #1026: is this processor idle */
-#include <kern/sched.h>			/* #1026: pset_quantum_update */
+#include <kern/sched.h>			/* #1027: sched_slice_us */
+#include <machine/slice.h>
 #include <x86_64/power_save.h>		/* #1026: machine_idle_note, _poke */
 
 /* The monotonic time through clock_dev.c's floor: the queues' clock (#1025). */
@@ -635,6 +636,17 @@ clock_event_init(uint8_t vector)
 		/* #1026: every processor's tick kept on, for an A/B on one
 		 * binary. */
 		tick_idle_asked = boot_value("idle_tick", &v) == 1 && v != 0;
+
+		/* #1027: a thread's slice, for a comparison of lengths. */
+		if (boot_value("slice_us", &v) == 1) {
+			if (v >= SCHED_SLICE_US_LEAST &&
+			    v <= SCHED_SLICE_US_MOST)
+				sched_slice_us = (unsigned) v;
+			printf("clock_event: a thread's slice is of %u us%s "
+			       "(slice_us, #1027)\n", sched_slice_us,
+			       sched_slice_us == v ? "" :
+			       ", what was asked for being out of bounds");
+		}
 	}
 
 	ops = (const struct clock_event_ops *) 0;
@@ -1904,6 +1916,15 @@ clock_event_callout_arm(unsigned cpu)
 		(void) timer_arm_until(cpu, c, 1);
 }
 
+/* ------------------------------------------- the end of a slice ------- */
+
+/* A tick takes for over a slice that ends less than half a tick past it. */
+unsigned long
+machine_slice_due(void)
+{
+	return rdtsc() + machine_slice_counts((unsigned) (tick_ns / 2000));
+}
+
 /* ----------------------------------- a processor with nothing to run ---- */
 
 /* The tick's interval in TSC counts, as the backends' arm computes it. */
@@ -2061,11 +2082,8 @@ clock_event_idle(unsigned cpu)
 	if (tick_idle[cpu].off) {
 		if (tick_wanted(cpu))
 			tick_restart(cpu);
-	} else if (tick_idle[cpu].longer && !tick_wanted(cpu)) {
-		/* the last tick's look at the load, which this one has not */
-		pset_quantum_update(current_processor()->processor_set);
+	} else if (tick_idle[cpu].longer && !tick_wanted(cpu))
 		tick_stop(cpu);
-	}
 }
 
 void
