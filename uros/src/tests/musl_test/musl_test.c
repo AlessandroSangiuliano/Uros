@@ -942,11 +942,16 @@ ended_by_itself(pid_t pid, int *status)
 	return 1;
 }
 
-/* 1 when /proc/N/stat says that a child is `name' now, and has not ended. */
+/*
+ * What /proc/N/stat says of a child: 1 when it is `name' now and has not ended,
+ * -1 when it has ended, 0 while it is neither.  waitpid() with WNOHANG would say
+ * the second too, but that it does not wait is [35]'s to judge (#934): where it
+ * did, this test stopped here, at a program that is told to wait (#985).
+ */
 static int
 has_become(pid_t pid, const char *name)
 {
-	char	path[32], want[64], buf[256];
+	char	path[32], want[64], buf[256], *state;
 	int	fd;
 	ssize_t	n;
 
@@ -958,7 +963,10 @@ has_become(pid_t pid, const char *name)
 	n = read(fd, buf, sizeof buf - 1);
 	(void)close(fd);
 	buf[n > 0 ? n : 0] = '\0';
-	return strncmp(buf, want, strlen(want)) == 0;
+	if (strncmp(buf, want, strlen(want)) == 0)
+		return 1;
+	state = strrchr(buf, ')');
+	return state != NULL && strncmp(state, ") Z", 3) == 0 ? -1 : 0;
 }
 
 /* A program with no library, that says all it says and ends itself. */
@@ -986,7 +994,7 @@ arm_hello_exec(void)
 {
 	const char	*path = "/hello_exec";
 	struct mt_window w;
-	pid_t	pid, got = -1;
+	pid_t	pid, got;
 	int	status = 0, killed = 0, ended, there, ms;
 
 	if (!program_is_there(15, path))
@@ -1005,8 +1013,7 @@ arm_hello_exec(void)
 	}
 	mt_window_start(&w, 10);
 	for (;;) {
-		there = waitpid(pid, &killed, WNOHANG) != 0 ? -1 :
-			has_become(pid, "hello_exec");
+		there = has_become(pid, "hello_exec");
 		if (there != 0 || mt_window_over(&w, PROGRAM_MS))
 			break;
 		mt_window_pause(&w);
@@ -1015,8 +1022,8 @@ arm_hello_exec(void)
 	if (there >= 0) {
 		pause_a_little();	/* it is mostly asleep by then */
 		(void)kill(pid, SIGKILL);
-		got = waitpid(pid, &killed, 0);
 	}
+	got = waitpid(pid, &killed, 0);
 	verdict(15, ended && WIFSIGNALED(status) && there == 1 && got == pid
 		&& WIFSIGNALED(killed) && WTERMSIG(killed) == SIGKILL,
 		"%s %s, status %#x; told to wait, it %s %d ms after its "
