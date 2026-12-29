@@ -282,6 +282,10 @@ the caller ── exec_load(…, that task, its per-task port, path, …) ──
    └─ gives both ports and the task back (#926)
 ```
 
+Until the caller lets the program's thread go, that task ends with the caller
+(#1205): one that is killed as it waits for the load leaves no task behind, and
+exec_server stops there.
+
 The program's file says what it **asks** for; what it **gets** is its caller's
 to give. An entry survives for the types, the instances and the operations the
 caller's `delegatable[]` names, and its own `delegatable[]` is cut the same

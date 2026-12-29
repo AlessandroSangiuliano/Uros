@@ -7,10 +7,10 @@ Premise: #414 widen: the reaper had nothing left to free
 diff --git a/uros/src/mach_kernel/kern/task.c b/uros/src/mach_kernel/kern/task.c
 --- a/uros/src/mach_kernel/kern/task.c
 +++ b/uros/src/mach_kernel/kern/task.c
-@@ -1097,6 +1097,26 @@ task_terminate(
- 	 */
- 	ipc_task_disable(task);
- 	task_wait_locked(task);
+@@ -1263,6 +1263,26 @@ task_end_locked(
+ 	task_deallocate(task_leave_maker(task));
+ 	task_end_made_by(task);
+ 	task_lock(task);
 +	{
 +		/* 414-widen-reaper: what ended by itself is freed, and then
 +		 * the list is walked. */
@@ -37,7 +37,7 @@ diff --git a/uros/src/mach_kernel/kern/task.c b/uros/src/mach_kernel/kern/task.c
 diff --git a/uros/src/mach_kernel/kern/thread.c b/uros/src/mach_kernel/kern/thread.c
 --- a/uros/src/mach_kernel/kern/thread.c
 +++ b/uros/src/mach_kernel/kern/thread.c
-@@ -2031,6 +2031,15 @@ Thread_info(
+@@ -1975,6 +1975,15 @@ Thread_info(
   *	The reaper thread will disappear in the next revision of thread
   *	control when it's function will be moved into thread_dispatch.
   */
@@ -53,7 +53,7 @@ diff --git a/uros/src/mach_kernel/kern/thread.c b/uros/src/mach_kernel/kern/thre
  void
  reaper_thread(void)
  {
-@@ -2043,6 +2052,7 @@ reaper_thread(void)
+@@ -1987,6 +1996,7 @@ reaper_thread(void)
  
  		while ((thread = (thread_t) dequeue_head(&reaper_queue))
  							!= THREAD_NULL) {
@@ -61,7 +61,7 @@ diff --git a/uros/src/mach_kernel/kern/thread.c b/uros/src/mach_kernel/kern/thre
  			simple_unlock(&reaper_lock);
  			splx(s);
  
-@@ -2065,6 +2075,7 @@ reaper_thread(void)
+@@ -2009,6 +2019,7 @@ reaper_thread(void)
  
  			s = splsched();
  			simple_lock(&reaper_lock);

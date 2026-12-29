@@ -1,0 +1,18 @@
+Kind: ablation
+Issue: #1205
+Takes out: the end of an unstarted task by a function that asks nothing of its caller -- task_terminate() refuses a thread whose own task is being ended, and so what a maker had made stays when it ends itself: act_test's [72] must say so of that end, and not of the other
+Run: --entry 14 600 -smp 4
+Expect: act_test: \[72\] the maker ended itself, and of the tasks it had made one with no thread is still there
+
+diff --git a/uros/src/mach_kernel/kern/task.c b/uros/src/mach_kernel/kern/task.c
+--- a/uros/src/mach_kernel/kern/task.c
++++ b/uros/src/mach_kernel/kern/task.c
+@@ -754,7 +754,7 @@ task_end_made_by(
+ 				   maker_tasks);
+ 		task->maker = TASK_NULL;
+ 		simple_unlock(&task_unstarted_lock);
+-		task_end_unstarted(task);
++		(void) task_terminate(task);	/* 1205-ended-by-terminate */
+ 		task_deallocate(task);
+ 	}
+ }

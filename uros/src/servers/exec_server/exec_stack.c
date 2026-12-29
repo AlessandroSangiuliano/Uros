@@ -28,7 +28,6 @@
 #include "exec_internal.h"
 
 #include <mach.h>
-#include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
 
@@ -139,7 +138,7 @@ exec_build_stack(mach_port_t new_task,
     base_va = EXEC_STACK_VA;
     kr = vm_allocate(new_task, &base_va, EXEC_STACK_SIZE, FALSE);
     if (kr != KERN_SUCCESS) {
-        printf("exec: stack vm_allocate kr=%d\n", kr);
+        exec_task_refused(new_task, "stack vm_allocate kr=%d", kr);
         return EXEC_ERR_VM_SETUP;
     }
 
@@ -266,7 +265,7 @@ exec_build_stack(mach_port_t new_task,
                   (mach_msg_type_number_t)total_bytes);
     free(buf);
     if (kr != KERN_SUCCESS) {
-        printf("exec: stack vm_write kr=%d\n", kr);
+        exec_task_refused(new_task, "stack vm_write kr=%d", kr);
         return EXEC_ERR_VM_SETUP;
     }
 
