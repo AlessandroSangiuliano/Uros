@@ -7,10 +7,10 @@ Premise: 610-widen-claim-gone-by-then: device_msi_register of [0-9a-f:.]+ goes o
 Expect: irq_claim_test: \[22\] WRONG — the card's message-signalled slot [0-9]+, asked for as its claim ended, was still this task's
 
 diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
-index 3ccc6e6f6..0759b3e7e 100644
+index e1504b7a4..e1950234f 100644
 --- a/uros/src/mach_kernel/device/device_master.c
 +++ b/uros/src/mach_kernel/device/device_master.c
-@@ -1599,12 +1599,6 @@ ds_master_device_msi_register(
+@@ -1617,13 +1617,6 @@ ds_master_device_msi_register(
  	simple_lock(&irq_forward_lock);
  
  	/* #610: the claim again, as for a line (ds_master_device_intr_register). */
@@ -18,6 +18,7 @@ index 3ccc6e6f6..0759b3e7e 100644
 -				 (unsigned int)CAP_OP_PCI_IRQ)) {
 -		simple_unlock(&irq_forward_lock);
 -		splx(s);
+-		task_deallocate(me);
 -		return KERN_NO_ACCESS;
 -	}
  

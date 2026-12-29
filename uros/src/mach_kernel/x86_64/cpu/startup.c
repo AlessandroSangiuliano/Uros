@@ -901,17 +901,20 @@ machine_processors_ready(void)
 #endif	/* UROS_DEVELOPMENT */
 
 		/*
-		 * -P on a machine with more than one processor: prove that an
-		 * APPLICATION processor preempts, which is the claim #461 makes
-		 * and the one the uniprocessor form of this test cannot reach.
+		 * -P: prove that a thread that never yields is taken off its
+		 * processor (#459).  On a machine with more than one, off an
+		 * APPLICATION processor, which is the claim #461 makes and the
+		 * one the uniprocessor form cannot reach.
 		 *
-		 * Here rather than in load_context(), which is where the
-		 * uniprocessor form runs: the three threads have to be bound to
-		 * a processor that is already in the scheduler, and this is the
-		 * first instant at which one is.  Does not return.
+		 * Here because the three threads have to be bound to a processor
+		 * that is already in the scheduler, and this is the first
+		 * instant at which an application processor is; and because
+		 * whoever makes them must be a thread (#1212).  Does not return.
 		 */
 		if (boot_flag('P') && want > 1)
 			preempt_test_run_remote();
+		else if (boot_flag('P'))
+			preempt_test_run();
 
 		/*
 		 * -G: thread_get_state() and thread_set_state() themselves,

@@ -1,0 +1,30 @@
+Kind: ablation
+Issue: #1212
+Takes out: convert_processor_to_port() making the send right with no lock taken -- it takes the processor's first, as it did, so that a host_processors() that finds the port's lock held sleeps with a simple lock taken; the kernel stops where the processors are listed
+Run: --entry 14 600 -smp 4
+Expect: asks for a mutex, which it may sleep on, at preemption level [1-9]
+
+diff --git a/uros/src/mach_kernel/kern/ipc_host.c b/uros/src/mach_kernel/kern/ipc_host.c
+--- a/uros/src/mach_kernel/kern/ipc_host.c
++++ b/uros/src/mach_kernel/kern/ipc_host.c
+@@ -595,9 +595,17 @@ convert_processor_to_port(
+ 	 * nothing: a processor has its port from ipc_processor_init() on, for
+ 	 * as long as the machine is up.
+ 	 */
+-	if (processor->processor_self == IP_NULL)
+-		return IP_NULL;
+-	return ipc_port_make_send(processor->processor_self);
++	ipc_port_t	port;
++	spl_t		s;
++
++	s = splsched();
++	processor_lock(processor);
++	port = processor->processor_self;
++	if (port != IP_NULL)
++		port = ipc_port_make_send(port);
++	processor_unlock(processor);
++	splx(s);
++	return port;
+ }
+ 
+ /*

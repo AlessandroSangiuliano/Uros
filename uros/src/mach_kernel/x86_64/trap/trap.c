@@ -1596,11 +1596,12 @@ thread_return_ast(void)
 
 
 /*
- * Whether a fault from ring 0 on a present user page is the processor's
- * protection refusing it (#750): SMEP for a fetch, SMAP for a data access
- * outside a copy, AC clear in the interrupted code's flags.  CR4 is read on
- * the processor that faulted, which every processor shares with the boot one
- * (#639); without either bit the access is allowed and never faults here.
+ * Whether the processor's protection refuses a fault from ring 0 on a user
+ * page, or would with the page there (#750): SMEP for a fetch, SMAP for a data
+ * access outside a copy, AC clear in the interrupted code's flags.  CR4 is read
+ * on the processor that faulted, which every processor shares with the boot one
+ * (#639); without either bit the access is allowed, and faults for a page that
+ * is missing alone.
  */
 static int refused_by_protection(const struct trap_frame *frame)
 {
@@ -1673,9 +1674,15 @@ fault_in(vm_map_t map, uint64_t addr, vm_prot_t prot,
 	 * x86_64/lib/copy.c tells of the copies (#468), which lift SMAP
 	 * around themselves and so never meet this.  Refused here, it goes on
 	 * to the exception table, an expectation, or the report.
+	 *
+	 * And not only once the page is there (#1212).  What the processor
+	 * would refuse with it present is not cured by bringing it in, and to
+	 * bring it in vm_fault() asks for the map's lock: a pointer to nothing
+	 * followed with a simple lock taken stopped a development kernel in
+	 * mutex_lock_assert_safe(), with not a word of the address.
 	 */
 	if ((frame->cs & 3) == 0 && map != kernel_map
-	    && (frame->error & PF_PRESENT) != 0 && refused_by_protection(frame))
+	    && refused_by_protection(frame))
 		return KERN_PROTECTION_FAILURE;
 
 	if (had)

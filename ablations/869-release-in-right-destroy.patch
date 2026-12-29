@@ -5,11 +5,11 @@ Run: --entry 14 600 -smp 4
 Expect: act_test: \[49\] (a port gone to its backup: the count answered|the creator can no longer allocate)
 
 diff --git a/uros/src/mach_kernel/ipc/ipc_port.c b/uros/src/mach_kernel/ipc/ipc_port.c
-index 0b8b86cf..1049ba2c 100644
+index 102276d98..a50cb6186 100644
 --- a/uros/src/mach_kernel/ipc/ipc_port.c
 +++ b/uros/src/mach_kernel/ipc/ipc_port.c
-@@ -901,7 +901,6 @@ ipc_port_destroy(
- 	 * port's.
+@@ -897,7 +897,6 @@ ipc_port_destroy(
+ 	 * subsystem's own port.
  	 */
  	if (port->ip_subsystem != RPC_SUBSYSTEM_NULL) {
 -		subsystem = port->ip_subsystem->subsystem;
@@ -17,10 +17,10 @@ index 0b8b86cf..1049ba2c 100644
  	}
  	ip_unlock(port);
 diff --git a/uros/src/mach_kernel/ipc/ipc_right.c b/uros/src/mach_kernel/ipc/ipc_right.c
-index 8138b905..89889716 100644
+index 64086bd8e..21160e0e7 100644
 --- a/uros/src/mach_kernel/ipc/ipc_right.c
 +++ b/uros/src/mach_kernel/ipc/ipc_right.c
-@@ -670,6 +670,9 @@ ipc_right_destroy(
+@@ -687,6 +687,9 @@ ipc_right_destroy(
  			assert(ip_active(port));
  			assert(port->ip_receiver == space);
  

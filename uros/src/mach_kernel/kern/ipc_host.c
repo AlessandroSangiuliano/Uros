@@ -589,21 +589,15 @@ ipc_port_t
 convert_processor_to_port(
 	processor_t		processor)
 {
-	ipc_port_t port;
-	spl_t	s;
-
-	s = splsched();
-	processor_lock(processor);
-
-	if (processor->processor_self != IP_NULL)
-		port = ipc_port_make_send(processor->processor_self);
-	else
-		port = IP_NULL;
-
-	processor_unlock(processor);
-	splx(s);
-
-	return port;
+	/*
+	 * #1212: without the processor's lock, a simple one that was held as
+	 * the right was made, which takes the port's, one to sleep on.  It kept
+	 * nothing: a processor has its port from ipc_processor_init() on, for
+	 * as long as the machine is up.
+	 */
+	if (processor->processor_self == IP_NULL)
+		return IP_NULL;
+	return ipc_port_make_send(processor->processor_self);
 }
 
 /*

@@ -14349,6 +14349,54 @@ arm_seventy_three_names_another_port(void)
 }
 
 /*
+ * ── Arm seventy-four: no I/O completion queue and no ledger is made
+ *    (#1212) ──
+ *
+ * OSF's asynchronous device I/O has a queue that a program makes with the
+ * host's name port, and its accounting of resources a ledger that one makes
+ * of the two that every task has.  Nothing here uses either.  Ending one of
+ * them left the kernel with a lock taken and interrupts off, a ledger made
+ * with one ledger for both had its maker wait for a lock of its own, and any
+ * program could do each.  So neither is made, and the two ledgers that there
+ * are do not end.
+ */
+static int
+arm_seventy_four_neither_is_made(void)
+{
+	mach_port_t	host = mach_host_self(), made[2];
+	mach_port_t	wired = MACH_PORT_NULL, paged = MACH_PORT_NULL;
+	kern_return_t	queue, ledger, ended;
+	int		i, ok;
+
+	made[0] = made[1] = MACH_PORT_NULL;
+	(void) task_get_special_port(mach_task_self(), TASK_WIRED_LEDGER_PORT,
+				     &wired);
+	(void) task_get_special_port(mach_task_self(), TASK_PAGED_LEDGER_PORT,
+				     &paged);
+	queue = io_done_queue_create(host, &made[0]);
+	ledger = ledger_create(wired, paged, &made[1], 0);
+	ended = ledger_terminate(wired);
+	ok = queue == KERN_NOT_SUPPORTED && ledger == KERN_NOT_SUPPORTED
+	     && ended == KERN_INVALID_LEDGER;
+	if (ok)
+		printf("act_test: [74] no I/O completion queue is made and no "
+		       "ledger, and the task's own does not end (#1212)\n");
+	else
+		printf("act_test: [74] a queue 0x%x, a ledger 0x%x and the end "
+		       "of the task's own 0x%x — WRONG (#1212)\n", queue,
+		       ledger, ended);
+	for (i = 0; i < 2; i++)
+		if (made[i] != MACH_PORT_NULL)
+			(void) mach_port_deallocate(mach_task_self(), made[i]);
+	if (wired != MACH_PORT_NULL)
+		(void) mach_port_deallocate(mach_task_self(), wired);
+	if (paged != MACH_PORT_NULL)
+		(void) mach_port_deallocate(mach_task_self(), paged);
+	(void) mach_port_deallocate(mach_task_self(), host);
+	return ok;
+}
+
+/*
  * ── Arm seventy-six: what ends is not asked for the rights that it has given
  *    back (#1217) ──
  *
@@ -14857,6 +14905,8 @@ main(int argc, char **argv)
 	passed += timed(72, arm_seventy_two_ends_with_its_maker);
 	arms++;		/* arm seventy-three, #1211 */
 	passed += timed(73, arm_seventy_three_names_another_port);
+	arms++;		/* arm seventy-four, #1212 */
+	passed += timed(74, arm_seventy_four_neither_is_made);
 	arms++;		/* arm seventy-six, #1217 */
 	passed += timed(76, arm_seventy_six_rights_given_back);
 

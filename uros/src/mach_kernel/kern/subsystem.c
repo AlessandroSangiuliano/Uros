@@ -199,7 +199,8 @@ mach_subsystem_create(
  *	Purpose:
  *		Increments the reference count on a subsystem.
  *	Conditions:
- *		Nothing is locked.
+ *		The subsystem is not locked.  A port may be: whoever finds
+ *		the subsystem by it asks for this with the port's lock taken.
  */
 void
 subsystem_reference(
@@ -238,60 +239,66 @@ subsystem_deallocate(
 	subsystem_t	subsystem)
 {
 	task_t		task;
-        spl_t           s;
+	spl_t		s;
 
-        if (subsystem == SUBSYSTEM_NULL)
-                return;
+	if (subsystem == SUBSYSTEM_NULL)
+		return;
 
-        s = splsched();
-        subsystem_lock(subsystem);
-        if (--subsystem->ref_count > 0) {
-                subsystem_unlock(subsystem);
-                splx(s);
-                return;
-        }
+	for (;;) {
+		s = splsched();
+		subsystem_lock(subsystem);
+		if (subsystem->ref_count > 1) {
+			subsystem->ref_count--;
+			subsystem_unlock(subsystem);
+			splx(s);
+			return;
+		}
+		subsystem_unlock(subsystem);
+		splx(s);
 
-	/*
-	 * Count is 0, so destroy the subsystem.  Need to restore the
-	 * reference temporarily, and lock the task first:
-	 */
-	ipc_subsystem_disable(subsystem);
-
-	subsystem->ref_count = 1;
-	subsystem_unlock(subsystem);
-	splx(s);
-
-	task = subsystem->task;
-	task_lock(task);
-        s = splsched();
-        subsystem_lock(subsystem);
-
-	/* Check again, since we temporarily unlocked the subsystem: */
-	if (--subsystem->ref_count == 0) {
-		vm_size_t	size = subsystem->size;
-
-		task->subsystem_count--;
-		queue_remove(&task->subsystem_list, subsystem, subsystem_t,
-							subsystem_list);
 		/*
-		 * #599: the lock and the level go back before the memory does.
-		 * This used to free the subsystem with its own lock held and
-		 * return at splsched -- to user mode, where nothing lowers the
-		 * level, so every device interrupt on this processor, the tick
-		 * included, stayed deferred until it next entered the kernel.
+		 * Ours is the last, and stays until the port names nothing.
+		 * #1212: with no lock of the subsystem's taken, which are
+		 * simple ones, as the port's is one to sleep on; and the
+		 * task's, which is another, before the subsystem's.
 		 */
+		ipc_subsystem_disable(subsystem);
+
+		task = subsystem->task;
+		task_lock(task);
+		s = splsched();
+		subsystem_lock(subsystem);
+		if (subsystem->ref_count == 1) {
+			vm_size_t	size = subsystem->size;
+
+			task->subsystem_count--;
+			queue_remove(&task->subsystem_list, subsystem,
+				     subsystem_t, subsystem_list);
+			/*
+			 * #599: the lock and the level go back before the
+			 * memory does.  This used to free the subsystem with
+			 * its own lock held and return at splsched -- to user
+			 * mode, where nothing lowers the level, so every
+			 * device interrupt on this processor, the tick
+			 * included, stayed deferred until it next entered the
+			 * kernel.
+			 */
+			subsystem_unlock(subsystem);
+			splx(s);
+			task_unlock(task);
+			kfree((vm_offset_t) subsystem, size);
+			return;
+		}
 		subsystem_unlock(subsystem);
 		splx(s);
 		task_unlock(task);
-		kfree((vm_offset_t) subsystem, size);
-		return;
+
+		/*
+		 * Somebody found it by its port before that, and has it.  The
+		 * port names it again, and ours goes as any other would.
+		 */
+		ipc_subsystem_enable(subsystem);
 	}
-
-	ipc_subsystem_enable(subsystem);
-
-	subsystem_unlock(subsystem);
-	splx(s);
-	task_unlock(task);
 }
 
 

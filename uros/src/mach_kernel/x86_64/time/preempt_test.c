@@ -46,6 +46,8 @@
  * first thread scheduled runs forever and nothing is printed at all -- the
  * harness times out and the run fails.  A test that could only report success
  * would be no test; this one cannot report anything unless the property holds.
+ * On a machine with one processor the first is the reporter, which says that
+ * the others never ran.
  */
 
 #include <x86_64/time/clock_event.h>
@@ -401,58 +403,61 @@ preempt_reporter(void)
 }
 
 /*
- * Start the three and hand the processor to the reporter.
+ * The reporter of the uniprocessor form, which makes the two it shares the
+ * processor with.
  *
- * Called from load_context() under -P, in place of starting the first thread:
- * this is a boot of its own, like -D and -C, because a test that shares a
- * boot with setup_main() would be racing the panic at bootstrap_create (#422)
- * rather than measuring the scheduler.
+ * It has the processor first.  On a kernel that takes it from nobody it runs
+ * to its end, and says that neither of the others ever ran.
  */
-thread_t
+static void
+preempt_reporter_here(void)
+{
+	processor_t	here = current_processor();
+
+	/*
+	 * All three on this processor, so that two counters advancing can
+	 * only mean the processor changed hands.
+	 */
+	if (preempt_thread_bound(preempt_worker_a, here) == THREAD_NULL ||
+	    preempt_thread_bound(preempt_worker_b, here) == THREAD_NULL)
+		panic("preempt_test: could not create the test threads");
+
+	preempt_reporter();
+}
+
+/*
+ * The three on this processor, on a machine that has no other.
+ *
+ * Called by the first thread, where a machine with more processors has the
+ * form below (#1212).  Until then load_context() called it, in place of
+ * starting that thread, which went on to bootstrap_create() and panicked there
+ * (#422) in less time than the test needs.  But a thread's making asks for
+ * mutexes, its task's among them, and load_context() has no thread to put to
+ * sleep on one: it runs at a raised preemption level.
+ *
+ * The first thread starts the reporter alone.  It is of a worse priority than
+ * the three, and a worker it had started would have had the processor for
+ * good, before the next was made.
+ */
+void
 preempt_test_run(void)
 {
-	thread_t	a, b, r;
-	processor_t	here = current_processor();
+	processor_t	here = master_processor;	/* there is no other */
 
 	printf("preempt_test: starting — three threads bound to processor %d, "
 	       "clock %s at %u Hz\n",
 	       here->slot_num, clock_event_name(), clock_event_hz());
 
-	/*
-	 * All three on this processor, so that two counters advancing can
-	 * only mean the processor changed hands.  On four processors they
-	 * would run side by side and prove nothing -- which is why they are
-	 * bound before they are runnable and not after.
-	 */
 	preempt_slot_want = here->slot_num;
 
-	a = preempt_thread_bound(preempt_worker_a, here);
-	b = preempt_thread_bound(preempt_worker_b, here);
-	r = preempt_thread_bound(preempt_reporter, here);
-
-	if (a == THREAD_NULL || b == THREAD_NULL || r == THREAD_NULL)
+	if (preempt_thread_bound(preempt_reporter_here, here) == THREAD_NULL)
 		panic("preempt_test: could not create the test threads");
 
-	/*
-	 * The reporter is handed back to load_context() to be started IN PLACE
-	 * OF the first thread, and taken off the run queue first so it is not
-	 * both dispatched and switched to -- one thread running on two paths
-	 * at once.
-	 *
-	 * In place of, and not alongside, because the first thread goes
-	 * straight to bootstrap_create() and panics there within a few
-	 * milliseconds (#422).  A test needing two seconds of wall clock cannot
-	 * win that race, and the two workers would be measured over a window
-	 * that ends before it starts.
-	 */
-	{
-		spl_t s = splsched();
-		thread_lock(r);
-		(void) rem_runq(r);
-		thread_unlock(r);
-		splx(s);
+	/* The reporter ends the run (preempt_end()), and nothing wakes this. */
+	for (;;) {
+		assert_wait((event_t) &preempt_slot_want, FALSE);
+		thread_block();
 	}
-	return r;
 }
 
 /*
@@ -598,11 +603,9 @@ preempt_test_run_remote_body(int me)
 		panic("preempt_test: could not create the test threads");
 
 	/*
-	 * Nothing is taken off a run queue here, unlike the uniprocessor form.
-	 * There the reporter had to displace the first thread because it was to
-	 * run on THIS processor; here all three simply become runnable on a
-	 * processor that is sitting in its idle thread, and the scheduler
-	 * dispatching them to it is part of what is being tested.
+	 * All three become runnable on a processor that is sitting in its idle
+	 * thread, and the scheduler dispatching them to it is part of what is
+	 * being tested.
 	 */
 
 	/*

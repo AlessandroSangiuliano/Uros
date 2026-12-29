@@ -1,0 +1,25 @@
+Kind: ablation
+Issue: #1212
+Takes out: boot_script_exec_cmd() taking its lock where it waits -- it takes it before it makes the first task's thread, as it did, and holds it over calls that sleep; the kernel stops there, before ring 3
+Run: --entry 14 600 -smp 4
+Expect: asks for a mutex, which it may sleep on, at preemption level [1-9]
+
+diff --git a/uros/src/mach_kernel/kern/bootstrap.c b/uros/src/mach_kernel/kern/bootstrap.c
+--- a/uros/src/mach_kernel/kern/bootstrap.c
++++ b/uros/src/mach_kernel/kern/bootstrap.c
+@@ -1919,6 +1919,7 @@ boot_script_exec_cmd (vm_offset_t start, vm_size_t size, task_t task, char *path
+   if (task != NULL)
+     {
+         simple_lock_init (&info.lock, ETAP_NO_TRACE);
++        simple_lock(&info.lock);
+ 
+       master_bootstrap_port = ipc_port_alloc_kernel();
+       if (master_bootstrap_port == IP_NULL)
+@@ -1974,7 +1975,6 @@ boot_script_exec_cmd (vm_offset_t start, vm_size_t size, task_t task, char *path
+        * not do.  Looking at `done' under it is all that the wait asks for:
+        * the waker sets it and wakes under the same lock.
+        */
+-      simple_lock(&info.lock);
+       while (! info.done)
+ 	{
+ 	  thread_sleep_simple_lock((event_t) &info, simple_lock_addr(info.lock), FALSE);

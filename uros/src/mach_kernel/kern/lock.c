@@ -126,6 +126,10 @@
 #include <kern/time_out.h>		/* hz: tick_pause() */
 #include <kern/xpr.h>
 #include <kern/uslock_census.h>	/* #486: who holds a lock when the IPI lands */
+#ifdef	__x86_64__
+#include <cpu/percpu.h>		/* #1212: may its taker sleep here? */
+#include <cpu/regs.h>
+#endif	/* __x86_64__ */
 
 /*
  * #599: a machine may watch its spins (i386's clock watch, <i386/lock.h>);
@@ -2173,6 +2177,16 @@ etap_mutex_unlock(
  * and a different answer means the first read named another processor's
  * thread, as the two loads of #646 could.  The passing path reads the thread,
  * its event and its state once each.
+ *
+ * 🔴 AND A PLACE TO SLEEP IN (#1212).  Who asks for a mutex with a simple
+ * lock taken or with interrupts off sleeps like that when another thread holds
+ * it, and gives them back on the processor that it wakes up on: that one's
+ * preemption level goes below zero, and the one that it left keeps what it
+ * had, for good.  Nothing said so there.  The kernel stopped later and
+ * elsewhere, at a cross-call for one, and only if the mutex was held at that
+ * very moment.  So this too is asked of every mutex, held or not, on x86-64,
+ * which is the machine that counts the level (kern/cpu_data.h).  The spl is
+ * not asked: thread_block() gives a thread its own back.
  */
 void
 mutex_lock_assert_safe(void)
@@ -2187,8 +2201,17 @@ mutex_lock_assert_safe(void)
 		return;
 	event = self->wait_event;
 	state = self->state;
-	if (!WAIT_DECLARED(event, state))
+	if (!WAIT_DECLARED(event, state)) {
+#ifdef	__x86_64__
+		if (percpu_preempt_level() != 0 || !interrupts_enabled())
+			panic("mutex_lock_assert_safe: thread %p asks for a "
+			      "mutex, which it may sleep on, at preemption "
+			      "level %u with interrupts %s (#1212)", self,
+			      percpu_preempt_level(),
+			      interrupts_enabled() ? "on" : "off");
+#endif	/* __x86_64__ */
 		return;
+	}
 	again = current_thread();
 	panic("mutex_lock_assert_safe: thread %p takes a mutex with wait_event "
 	      "%p, %s, state 0x%x, wait_result %d; current_thread() read again "

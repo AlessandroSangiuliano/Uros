@@ -2,23 +2,31 @@ Kind: ablation
 Issue: #478
 Takes out: the reference port_name_to_subsystem() takes -- it returns the borrowed pointer again, the trap that released nothing releases nothing, and one failed allocation from ring 3 destroys the subsystem
 Run: --entry 14 600 -smp 4
-Expect: cap_test: \[10\] .*WRONG
-Expect: cap_test: \[10\] the subsystem is GONE
+Expect: cap_test: \[10\] WRONG . the subsystem is GONE
 
 diff --git a/uros/src/mach_kernel/kern/ipc_mig.c b/uros/src/mach_kernel/kern/ipc_mig.c
-index 2a336bfa..0567f8fd 100644
 --- a/uros/src/mach_kernel/kern/ipc_mig.c
 +++ b/uros/src/mach_kernel/kern/ipc_mig.c
-@@ -760,6 +760,8 @@ port_name_to_subsystem(
- 		/* port unlocked */
- 	}
+@@ -696,14 +696,16 @@ port_name_to_subsystem(
+ 	mach_port_t	name)
+ {
+ 	register ipc_port_t port;
++	subsystem_t subsys = SUBSYSTEM_NULL;
  
+ 	fast_send_right_lookup(name, port, goto abort);
+ 	/* port is locked */
+ 
+-	return ref_subsystem_port_locked(port);		/* and unlocked */
++	subsys = ref_subsystem_port_locked(port);	/* and unlocked */
 +	subsystem_deallocate(subsys);
-+
- 	return subsys;
++	return subsys;
  
  abort: {
-@@ -774,6 +776,7 @@ abort: {
+-	subsystem_t subsys = SUBSYSTEM_NULL;
+ 	ipc_port_t kern_port;
+ 	kern_return_t kr;
+ 
+@@ -715,6 +717,7 @@ abort: {
  		if (IP_VALID(kern_port))
  			ipc_port_release_send(kern_port);
  	}
@@ -26,7 +34,7 @@ index 2a336bfa..0567f8fd 100644
  	return subsys;
  	}
  }
-@@ -3043,7 +3046,6 @@ syscall_mach_port_allocate_subsystem(
+@@ -3116,7 +3119,6 @@ syscall_mach_port_allocate_subsystem(
  	 * for the condition and the value to stop agreeing.  What is being
  	 * released is `subsys', so `subsys' is what the line names.
  	 */
