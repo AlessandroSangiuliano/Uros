@@ -5,10 +5,9 @@ Run: --entry 14 300
 Expect: musl_test: \[64\] WRONG -- .*SIGALRM NOT kept blocked
 
 diff --git a/uros/src/lib/libposix-uros/posix_exec.c b/uros/src/lib/libposix-uros/posix_exec.c
-index 77c58b0cc..38a3d7322 100644
 --- a/uros/src/lib/libposix-uros/posix_exec.c
 +++ b/uros/src/lib/libposix-uros/posix_exec.c
-@@ -479,7 +479,7 @@ __uros_execve(const char *path, char *const argv[], char *const envp[])
+@@ -532,7 +532,7 @@ __uros_execve(const char *path, char *co
      __uros_sig_snapshot(&mask, &ignored);
      memset(&h, 0, sizeof h);
      h.magic   = UROS_SPAWN_HANDOFF_MAGIC;
@@ -16,4 +15,4 @@ index 77c58b0cc..38a3d7322 100644
 +    h.flags   = 0;      /* 1169-exec-keeps-no-mask: the image's own, empty */
      h.sigmask = mask;
      h.ignored = ignored;
-     h.pending = __uros_sig_pending_set();
+     int r = __uros_spawn_ext(path, argv, envp, NULL, NULL, NULL,

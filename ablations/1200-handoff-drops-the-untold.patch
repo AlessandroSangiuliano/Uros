@@ -1,0 +1,19 @@
+Kind: ablation
+Issue: #1200
+Over: 1200-widen-exec-stopped.patch
+Takes out: a signal of the old image's that its signal thread, stopped by the exec, never heard of -- it goes at the hand-off, as when it was a message on that image's port: musl_test's [73] must find the ones that came then lost
+Run: --entry 14 600 -smp 4
+Expect: musl_test: \[73\] WRONG -- .*so many of them are LOST
+
+diff --git a/uros/src/servers/proc_server/proc_main.c b/uros/src/servers/proc_server/proc_main.c
+--- a/uros/src/servers/proc_server/proc_main.c
++++ b/uros/src/servers/proc_server/proc_main.c
+@@ -747,6 +747,8 @@ proc_S_exec_handoff(
+      * the new image, which has yet to run, would act on it.
+      */
+     old_bell       = e->sig_bell;
++    if (old_bell == MACH_PORT_NULL)     /* 1200-handoff-drops-the-untold */
++        e->sig_pending = 0;
+     e->sig_bell    = MACH_PORT_NULL;
+     e->sig_served  = 0;
+     e->sig_held    = held;

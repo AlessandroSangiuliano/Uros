@@ -1,0 +1,18 @@
+Kind: ablation
+Issue: #1172
+Takes out: a thread's look at what the signal thread has taken -- one that unblocks a signal asks proc_server alone, which has given it to the signal thread a moment before, as that came for another signal and found this one unblocked: musl_test's [81] must see the call return before the handler has ended
+Run: --entry 14 600 -smp 4
+Expect: musl_test: \[81\] WRONG -- .*its handler had NOT ended once
+
+diff --git a/uros/src/lib/libposix-uros/signals.c b/uros/src/lib/libposix-uros/signals.c
+--- a/uros/src/lib/libposix-uros/signals.c
++++ b/uros/src/lib/libposix-uros/signals.c
+@@ -922,7 +922,7 @@ sig_unblocked(proc_sigset_t freed)
+         return;
+     pthread_mutex_lock(&__sig_take_lock);
+     look  = (sig_pending_now() & freed) != 0;
+-    taken = __sig_taken != 0 && (SIG_BIT(__sig_taken) & freed) != 0;
++    taken = 0;                          /* 1172-taken-not-waited-for */
+     pthread_mutex_unlock(&__sig_take_lock);
+     if (look || taken)
+         sig_wait_delivered(look);

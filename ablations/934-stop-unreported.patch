@@ -5,12 +5,11 @@ Run: --entry 14 600 -smp 4
 Expect: musl_test: \[37\] WRONG -- .*the wait for SIGTSTP's stop did not end in 60 s
 
 diff --git a/uros/src/servers/proc_server/proc_main.c b/uros/src/servers/proc_server/proc_main.c
-index 321b3d9c..63601419 100644
 --- a/uros/src/servers/proc_server/proc_main.c
 +++ b/uros/src/servers/proc_server/proc_main.c
-@@ -447,8 +447,7 @@ stop_task(proc_pid_t pid, int signo)
-     if (e != NULL && e->task_port == task) {
+@@ -464,8 +464,7 @@ stop_task(proc_pid_t pid, int signo)
          e->stopped = 1;
+         e->sig_pending &= ~PROC_SIGBIT(PROC_SIGCONT);
          e->stop_signal = (uint8_t)signo;
 -        e->stop_unreported = 1;
 -        e->cont_unreported = 0;

@@ -612,8 +612,8 @@ main(int argc, char **argv)
      * Step 4.5 (Phase 4 / #252): exercise the new POSIX signal path.
      * sigaction() registers the handler in libposix-uros's table, then
      * raise() takes the long way round — musl raise → SYS_tkill →
-     * __uros_kill → proc_kill RPC → proc_server posts proc_signal_msg
-     * on our signal_port → libposix-uros's handler thread receives it
+     * __uros_kill → proc_kill RPC → proc_server says on our signal port
+     * that a signal waits → libposix-uros's handler thread takes it
      * and calls hello_sigusr1.  Anything visible on the console proves
      * the full client+server signal loop works end-to-end.
      */

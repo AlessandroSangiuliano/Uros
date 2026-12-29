@@ -1,0 +1,35 @@
+Kind: ablation
+Issue: #1172
+Over: 1172-widen-signal-thread-asks-late.patch
+Takes out: a thread's asking proc_server what is pending as it unblocks a signal -- it looks at what the signal thread was last told, a copy, which says nothing of one that has been sent since: musl_test's [67] must have its last unblocking return before the handler has run
+Run: --entry 14 600 -smp 4
+Expect: musl_test: \[67\] WRONG -- .*an unblocking returned BEFORE it
+
+diff --git a/uros/src/lib/libposix-uros/signals.c b/uros/src/lib/libposix-uros/signals.c
+--- a/uros/src/lib/libposix-uros/signals.c
++++ b/uros/src/lib/libposix-uros/signals.c
+@@ -164,6 +164,7 @@ static mach_port_t       __sig_port          = MACH_PORT_NULL;
+  */
+ static pthread_mutex_t   __sig_take_lock     = PTHREAD_MUTEX_INITIALIZER;
+ static int               __sig_taken;
++static proc_sigset_t     __sig_copy;    /* 1172-unblock-trusts-a-copy */
+ 
+ /*
+  * #1044: how far the signal thread has got, by marks.  A thread that has sent
+@@ -360,6 +361,7 @@ sig_take_all(int rung)
+         (void)proc_take_signal(__uros_proc_port, __uros_my_pid, ready, caught,
+                                ignored, bell, &signo, &child, &pending, &rc);
+         __sig_taken = signo;
++        __sig_copy = pending;           /* 1172-unblock-trusts-a-copy */
+         pthread_mutex_unlock(&__sig_take_lock);
+         bell = MACH_PORT_NULL;
+ 
+@@ -931,7 +933,7 @@ sig_unblocked(proc_sigset_t freed)
+         pthread_equal(pthread_self(), __sig_thread))
+         return;
+     pthread_mutex_lock(&__sig_take_lock);
+-    look  = (sig_pending_now() & freed) != 0;
++    look  = (__sig_copy & freed) != 0;  /* 1172-unblock-trusts-a-copy */
+     taken = __sig_taken != 0 && (SIG_BIT(__sig_taken) & freed) != 0;
+     pthread_mutex_unlock(&__sig_take_lock);
+     if (look || taken)

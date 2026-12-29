@@ -5,11 +5,10 @@ Run: --entry 14 600 -smp 4
 Expect: musl_test: \[37\] WRONG -- .*a continue NOT reported
 
 diff --git a/uros/src/servers/proc_server/proc_main.c b/uros/src/servers/proc_server/proc_main.c
-index 321b3d9c..ec80d068 100644
 --- a/uros/src/servers/proc_server/proc_main.c
 +++ b/uros/src/servers/proc_server/proc_main.c
-@@ -466,8 +466,7 @@ mark_continued_locked(struct pid_entry *e)
-         return 0;
+@@ -489,8 +489,7 @@ mark_continued_locked(struct pid_entry *
+     e->sig_pending &= ~SIGS_STOP;
      e->stopped = 0;
      e->stop_unreported = 0;
 -    e->cont_unreported = 1;

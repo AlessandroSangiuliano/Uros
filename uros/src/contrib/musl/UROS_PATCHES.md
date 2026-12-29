@@ -50,6 +50,8 @@ each entry by hand.
 | 2026-12-20 | `include/spawn.h`                    | #1165 | Declares `posix_spawn_file_actions_addtcsetpgrp_np()`, glibc's since 2.35, beside the other `_np` actions. |
 | 2026-12-20 | `src/process/fdop.h`                 | #1165 | `FDOP_TCSETPGRP`, that action's command, which posix_spawn.c hands libposix-uros in its order with the others. |
 | 2026-12-20 | `src/process/posix_spawn_file_actions_addtcsetpgrp_np.c` | #1165 | NEW file.  The action: the child makes its own process group the foreground one of the terminal `fd` is, as `tcsetpgrp(fd, getpgrp())` would, in its order among the actions and before any code of the program's own runs (libposix-uros's posix_exec_fds.c runs it).  ush needs it to start a foreground job's first command with `posix_spawn()`: a spawned child would otherwise read its terminal from the background until the shell gave it the terminal. |
+| 2026-12-26 | `src/process/_Fork.c`                | #1201 | `_Fork()` calls libposix-uros's `__uros_fork()` itself, in place of `SYS_fork`, and hands it the mask that it puts back in the child: proc_server is told with it which of the signals sent to the child wait until that takes its own.  A system call's number carries no such argument. |
+| 2026-12-26 | `src/internal/uros_syscall_stub.c`   | #1201 | WEAK `__uros_fork`, so that musl's own libc.so links standalone. |
 
 ## Planned future patches (Phase 3+)
 

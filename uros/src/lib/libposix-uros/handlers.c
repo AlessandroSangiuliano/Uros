@@ -840,13 +840,13 @@ extern int __uros_waitpid(int pid, int *status, int options);
 extern int __uros_wait4(int pid, int *status, int options, void *rusage);	/* #934 */
 extern int __uros_waitid(int idtype, unsigned long id, void *info,
                          int options, void *rusage);			/* #934 */
-extern int __uros_fork(void);
+extern int __uros_fork(const void *mask);
 
 static long h_fork(long a1, long a2, long a3,
                    long a4, long a5, long a6)
 {
     (void)a1; (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
-    return __uros_fork();
+    return __uros_fork(NULL);
 }
 
 static long h_execve(long path, long argv, long envp,

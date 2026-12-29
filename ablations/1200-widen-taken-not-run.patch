@@ -1,0 +1,34 @@
+Kind: widen
+Issue: #1200
+Holds open: the time between the signal thread's taking a signal from proc_server and its handler -- 100 ms, for the first two SIGUSR1s of a process, so that an execve() begins, or comes to stop that thread, with a signal in its hands: musl_test [82]
+Run: --entry 14 600 -smp 4
+Premise: signals: \[widen\] a signal taken waits 100 ms for its handler
+Premise: musl_test: \[82\] a process sent a signal that it catches about its exec, [0-9]+ times, answered 0
+
+diff --git a/uros/src/lib/libposix-uros/signals.c b/uros/src/lib/libposix-uros/signals.c
+--- a/uros/src/lib/libposix-uros/signals.c
++++ b/uros/src/lib/libposix-uros/signals.c
+@@ -52,6 +52,7 @@
+ #include <stddef.h>
+ #include <stdint.h>
+ #include <string.h>
++#include <stdio.h>      /* 1200-widen */
+ #include <sys/syscall.h>
+ 
+ #include <mach.h>
+@@ -366,6 +367,15 @@ sig_take_all(int rung)
+         if (rc == PROC_SIGNAL_ENDS)
+             sig_end_task();
+         if (signo != 0) {
++            static int kept;            /* 1200-widen: a process's first two */
++
++            if (signo == SIGUSR1 && kept < 2) {
++                if (kept++ == 0)
++                    printf("signals: [widen] a signal taken waits 100 ms for "
++                           "its handler (#1200)\n");
++                (void)syscall_thread_switch(MACH_PORT_NULL, SWITCH_OPTION_WAIT,
++                                            100);
++            }
+             sig_act(signo);
+             pthread_mutex_lock(&__sig_take_lock);
+             __sig_taken = 0;
