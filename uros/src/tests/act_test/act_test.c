@@ -52,6 +52,7 @@
 #include <mach/message.h>
 #include <mach/exception.h>
 #include <mach/task_special_ports.h>
+#include <mach/thread_special_ports.h>
 #include <mach/vm_prot.h>
 #include <mach/thread_status.h>	/* #474: x86_64_THREAD_STATE */
 #include <machine/syscall/syscall.h>	/* #1198: SYSCALL_MACH_BASE */
@@ -14568,12 +14569,13 @@ arm_seventy_five_made_as_its_task_ends(void)
  * those.
  *
  * So a task is ended as others are made from it, until one is refused; and a
- * thread ends its task as its exception ports are asked for, set or swapped,
- * until that is refused.  Nobody else has a right to send to the port that it
- * has, and none is left to either port once it has ended.
+ * thread ends its task as its exception ports are asked for, set or swapped, or
+ * the port that it is told is its own is (#1218), until that is refused.
+ * Nobody else has a right to send to the port that it has, and none is left to
+ * either port once it has ended.
  */
 #define	A76_PARENTS	16	/* tasks ended as others are made from them */
-#define	A76_THREADS	12	/* threads that end their task, asked */
+#define	A76_THREADS	15	/* threads that end their task, asked */
 #define	A76_LOOKS	4000	/* before the end, more at each round */
 #define	A76_BACK_MS	10000	/* the most a wait here may take */
 #define	A76_MASK	EXC_MASK_BREAKPOINT
@@ -14581,7 +14583,9 @@ arm_seventy_five_made_as_its_task_ends(void)
 #define	A76_GET		0
 #define	A76_SET		1
 #define	A76_SWAP	2
-#define	A76_KINDS	3
+#define	A76_GET_OWN	3
+#define	A76_SET_OWN	4
+#define	A76_KINDS	5
 
 static struct {
 	mach_port_t		parent;	/* the task that others are made from */
@@ -14687,9 +14691,9 @@ a76_ports(mach_port_t *port)
 }
 
 /*
- * One call on the exception ports of `th', which has `had' and is to have
- * `next'.  Neither has a right to send to it here once this returns, and *wrong
- * counts an answer with another port than the one it had.
+ * One call on the exception ports of `th', or on its own port, which is `had'
+ * and is to be `next'.  Neither has a right to send to it here once this
+ * returns, and *wrong counts an answer with another port than the one it had.
  */
 static kern_return_t
 a76_ask(int kind, mach_port_t th, mach_port_t had, mach_port_t next,
@@ -14701,13 +14705,21 @@ a76_ask(int kind, mach_port_t th, mach_port_t had, mach_port_t next,
 	thread_state_flavor_t	flavors[EXC_TYPES_COUNT];
 	mach_msg_type_number_t	n = EXC_TYPES_COUNT, i;
 	mach_port_t		me = mach_task_self();
+	int			puts = kind != A76_GET && kind != A76_GET_OWN;
 	kern_return_t		kr;
 
-	if (kind != A76_GET
+	if (puts
 	    && mach_port_insert_right(me, next, next, MACH_MSG_TYPE_MAKE_SEND)
 	       != KERN_SUCCESS)
 		(*wrong)++;
 	switch (kind) {
+	case A76_GET_OWN:
+		n = 1;
+		kr = thread_get_special_port(th, THREAD_KERNEL_PORT, ports);
+		break;
+	case A76_SET_OWN:
+		kr = thread_set_special_port(th, THREAD_KERNEL_PORT, next);
+		break;
 	case A76_GET:
 		kr = thread_get_exception_ports(th, A76_MASK, masks, &n, ports,
 						behaviors, flavors);
@@ -14722,9 +14734,9 @@ a76_ask(int kind, mach_port_t th, mach_port_t had, mach_port_t next,
 						 &n, ports, behaviors, flavors);
 		break;
 	}
-	if (kind != A76_GET)
+	if (puts)
 		(void) mach_port_deallocate(me, next);
-	if (kr != KERN_SUCCESS || kind == A76_SET)
+	if (kr != KERN_SUCCESS || kind == A76_SET || kind == A76_SET_OWN)
 		return kr;
 	if (n != 1 || ports[0] != had)
 		(*wrong)++;
@@ -14758,7 +14770,9 @@ static int
 a76_thread(int round, unsigned *asked, unsigned *refused)
 {
 	static const char *const	what[A76_KINDS] = {
-		"asked for", "set", "swapped"
+		"exception port was asked for", "exception port was set",
+		"exception port was swapped", "own port was asked for",
+		"own port was set"
 	};
 	mach_port_t		me = mach_task_self();
 	mach_port_t		child = MACH_PORT_NULL, th = MACH_PORT_NULL;
@@ -14775,6 +14789,8 @@ a76_thread(int round, unsigned *asked, unsigned *refused)
 		kr = a76_ports(port);
 	if (kr == KERN_SUCCESS)
 		kr = a76_ask(A76_SET, th, MACH_PORT_NULL, port[0], &wrong);
+	if (kr == KERN_SUCCESS && kind >= A76_GET_OWN)
+		kr = a76_ask(A76_SET_OWN, th, MACH_PORT_NULL, port[0], &wrong);
 	if (kr != KERN_SUCCESS || wrong != 0) {
 		printf("act_test: [76] no child to end itself, or no port for "
 		       "its thread's exceptions (0x%x) — WRONG\n", kr);
@@ -14785,7 +14801,8 @@ a76_thread(int round, unsigned *asked, unsigned *refused)
 	act_window_start(&w, 1);
 	do {
 		kr = a76_ask(kind, th, port[has], port[!has], &wrong);
-		if (kr == KERN_SUCCESS && kind != A76_GET)
+		if (kr == KERN_SUCCESS && kind != A76_GET
+		    && kind != A76_GET_OWN)
 			has = !has;
 		calls++;
 	} while (kr == KERN_SUCCESS
@@ -14801,10 +14818,10 @@ a76_thread(int round, unsigned *asked, unsigned *refused)
 	i = a72_gone(child) && !left && wrong == 0
 	    && a76_ended(kr, KERN_FAILURE);
 	if (!i)
-		printf("act_test: [76] a thread ended its task as its "
-		       "exception port was %s: %u times, %u of them wrong, and "
-		       "then 0x%x; the task %s, and %s right to send to its "
-		       "ports is left — WRONG (#1217)\n", what[kind], calls,
+		printf("act_test: [76] a thread ended its task as its %s: %u "
+		       "times, %u of them wrong, and then 0x%x; the task %s, "
+		       "and %s right to send to its ports is left — WRONG "
+		       "(#1217)\n", what[kind], calls,
 		       wrong, kr, a72_gone(child) ? "is gone" : "is there",
 		       left ? "a" : "no");
 	(void) mach_port_deallocate(me, th);
@@ -14845,9 +14862,284 @@ arm_seventy_six_rights_given_back(void)
 	if (ok)
 		printf("act_test: [76] %d tasks ended as %u were made from "
 		       "them, and %u were refused as the rights had gone; %d "
-		       "threads ended their task as their exception ports were "
-		       "asked for %u times, and %u were refused so (#1217)\n",
+		       "threads ended their task as their ports were asked for "
+		       "%u times, and %u were refused so (#1217)\n",
 		       A76_PARENTS, made, late, A76_THREADS, asked, later);
+	return ok;
+}
+
+/*
+ * ── Arm seventy-seven: what a program puts as a special port is a right, and
+ *    no more (#1218) ──
+ *
+ * A thread can be told that another port is its own, and a task's ledgers are
+ * among its special ports.  A port that was put in the first place took that of
+ * the kernel's own pointer to the thread's, and was disabled and destroyed at
+ * the thread's end in place of that one, whoever received from it.  What was
+ * put in the others was taken for a ledger, as another task was made from that
+ * one and as the task ended, and any port can be put there, or none.  And the
+ * ledgers that task_create() was given were neither taken nor given back.
+ *
+ * So each gets a port of this program's to which nobody else has a right, or no
+ * port at all.  Whoever asks is told of it, the kernel's own work goes on
+ * without it, and once the thread and the tasks have ended the port is here as
+ * it was, with no right to send to it left.
+ */
+#define	A77_BACK_MS	10000	/* the most a wait here may take */
+
+/* The port is here, and the kernel has `had' rights to send to it. */
+static int
+a77_senders(mach_port_t port, unsigned had, const char *when)
+{
+	mach_port_status_t	st;
+
+	memset(&st, 0, sizeof st);
+	if (!a69_status(port, &st)) {
+		printf("act_test: [77] %s the port that was put there is gone "
+		       "— WRONG (#1218)\n", when);
+		return 0;
+	}
+	if (st.mps_srights == (had != 0))
+		return 1;
+	printf("act_test: [77] %s there is %s right to send to the port that "
+	       "was put there — WRONG (#1218)\n", when,
+	       st.mps_srights ? "a" : "no");
+	return 0;
+}
+
+/* `port' put as a special port of a thread's or a task's, and no right to send
+ * to it left here. */
+static kern_return_t
+a77_put(int of_a_thread, mach_port_t whose, int which, mach_port_t port)
+{
+	mach_port_t	me = mach_task_self();
+	kern_return_t	kr;
+
+	kr = mach_port_insert_right(me, port, port, MACH_MSG_TYPE_MAKE_SEND);
+	if (kr != KERN_SUCCESS)
+		return kr;
+	kr = of_a_thread ? thread_set_special_port(whose, which, port)
+			 : task_set_special_port(whose, which, port);
+	(void) mach_port_deallocate(me, port);
+	return kr;
+}
+
+/* A thread that is made and never let go, told of `port'; and it ends. */
+static int
+a77_thread(mach_port_t port)
+{
+	mach_port_t		me = mach_task_self(), th = MACH_PORT_NULL;
+	mach_port_t		told = MACH_PORT_DEAD;
+	struct act_window	w;
+	kern_return_t		kr, named;
+
+	kr = thread_create(me, &th);
+	if (kr == KERN_SUCCESS)
+		kr = a77_put(1, th, THREAD_KERNEL_PORT, port);
+	if (kr == KERN_SUCCESS)
+		kr = thread_get_special_port(th, THREAD_KERNEL_PORT, &told);
+	named = thread_suspend(th);
+	if (MACH_PORT_VALID(told))
+		(void) mach_port_deallocate(me, told);
+	if (kr != KERN_SUCCESS || told != port || named != KERN_SUCCESS) {
+		printf("act_test: [77] a thread's own port was put (0x%x), it "
+		       "is told of %s, and by its first one it answers 0x%x — "
+		       "WRONG (#1218)\n", kr,
+		       told == port ? "it" : "another", named);
+		return 0;
+	}
+	if (!a77_senders(port, 1, "with a thread told that it is its own"))
+		return 0;
+	kr = thread_terminate(th);
+	act_window_start(&w, 1);
+	while (!a72_gone(th) && !act_window_spent(&w, A77_BACK_MS))
+		(void) act_window_nap(&w);
+	if (kr != KERN_SUCCESS || !a72_gone(th)) {
+		printf("act_test: [77] the thread was ended (0x%x) and is %s "
+		       "there — WRONG (#1218)\n", kr,
+		       a72_gone(th) ? "not" : "still");
+		return 0;
+	}
+	(void) mach_port_deallocate(me, th);
+	return a77_senders(port, 0, "after the end of that thread");
+}
+
+/* This thread told of `port' by the trap that says which is its own, and then
+ * of its first one again. */
+static int
+a77_this_thread(mach_port_t port)
+{
+	mach_port_t	me = mach_task_self(), first = mach_thread_self();
+	mach_port_t	told = MACH_PORT_NULL, again;
+	kern_return_t	kr, back;
+
+	kr = a77_put(1, first, THREAD_KERNEL_PORT, port);
+	if (kr == KERN_SUCCESS)
+		told = mach_thread_self();
+	back = thread_set_special_port(first, THREAD_KERNEL_PORT, first);
+	again = mach_thread_self();
+	if (MACH_PORT_VALID(told))
+		(void) mach_port_deallocate(me, told);
+	if (kr != KERN_SUCCESS || told != port || back != KERN_SUCCESS
+	    || again != first) {
+		printf("act_test: [77] this thread's own port was put (0x%x) "
+		       "and put back (0x%x), and it was told of %s and then "
+		       "of %s — WRONG (#1218)\n", kr, back,
+		       told == port ? "it" : "another",
+		       again == first ? "its first one" : "another");
+		return 0;
+	}
+	(void) mach_port_deallocate(me, again);
+	(void) mach_port_deallocate(me, first);
+	return a77_senders(port, 0, "once this thread has its own again");
+}
+
+/* A task with no ledger of one kind, and `port' for the other, and one that is
+ * made from it; and both end. */
+static int
+a77_ledgers(mach_port_t port)
+{
+	mach_port_t	me = mach_task_self(), task = MACH_PORT_NULL;
+	mach_port_t	made = MACH_PORT_NULL;
+	mach_port_t	wired = MACH_PORT_DEAD, paged = MACH_PORT_DEAD;
+	kern_return_t	kr, ended;
+
+	kr = task_create(me, NULL, 0, FALSE, &task);
+	if (kr == KERN_SUCCESS)
+		kr = task_set_special_port(task, TASK_WIRED_LEDGER_PORT,
+					   MACH_PORT_NULL);
+	if (kr == KERN_SUCCESS)
+		kr = a77_put(0, task, TASK_PAGED_LEDGER_PORT, port);
+	if (kr == KERN_SUCCESS)
+		kr = task_create(task, NULL, 0, FALSE, &made);
+	if (kr == KERN_SUCCESS)
+		kr = task_get_special_port(made, TASK_WIRED_LEDGER_PORT,
+					   &wired);
+	if (kr == KERN_SUCCESS)
+		kr = task_get_special_port(made, TASK_PAGED_LEDGER_PORT,
+					   &paged);
+	if (MACH_PORT_VALID(paged))
+		(void) mach_port_deallocate(me, paged);
+	ended = task_terminate(made);
+	if (ended == KERN_SUCCESS)
+		ended = task_terminate(task);
+	(void) mach_port_deallocate(me, made);
+	(void) mach_port_deallocate(me, task);
+	if (kr != KERN_SUCCESS || wired != MACH_PORT_NULL || paged != port
+	    || ended != KERN_SUCCESS) {
+		printf("act_test: [77] a task was made from one with no ledger "
+		       "and with a port that is none (0x%x), it has %s and "
+		       "%s, and both ended (0x%x) — WRONG (#1218)\n", kr,
+		       wired == MACH_PORT_NULL ? "none" : "one",
+		       paged == port ? "that port" : "another", ended);
+		return 0;
+	}
+	return a77_senders(port, 0, "after the end of the tasks that had it");
+}
+
+/* A task asked for with a ledger, by the message, which libmach sends only
+ * where the trap cannot: the trap moves no right. */
+#define	A77_REQUEST_ID	2001		/* task_create()'s */
+
+static kern_return_t
+a77_by_message(mach_port_t *ledger, mach_port_t *made)
+{
+	static mach_port_t	reply;
+	union {
+		struct {
+			mach_msg_header_t		h;
+			mach_msg_body_t			b;
+			mach_msg_ool_ports_descriptor_t	ledgers;
+			NDR_record_t			ndr;
+			mach_msg_type_number_t		n;
+			boolean_t			inherit;
+		}	in;
+		struct {
+			mach_msg_header_t		h;
+			mach_msg_body_t			b;
+			mach_msg_port_descriptor_t	task;
+		}	out;
+		struct {
+			mach_msg_header_t		h;
+			NDR_record_t			ndr;
+			kern_return_t			ret;
+		}	refused;
+		unsigned char			bytes[256];
+	}	m;
+	mach_msg_return_t	mr;
+
+	if (reply == MACH_PORT_NULL)
+		reply = mach_reply_port();
+	memset((void *) &m, 0, sizeof m);
+	m.in.h.msgh_bits = MACH_MSGH_BITS_COMPLEX |
+			   MACH_MSGH_BITS(MACH_MSG_TYPE_COPY_SEND,
+					  MACH_MSG_TYPE_MAKE_SEND_ONCE);
+	m.in.h.msgh_remote_port = mach_task_self();
+	m.in.h.msgh_local_port = reply;
+	m.in.h.msgh_id = A77_REQUEST_ID;
+	m.in.b.msgh_descriptor_count = 1;
+	m.in.ledgers.address = ledger;
+	m.in.ledgers.count = 1;
+	m.in.ledgers.disposition = MACH_MSG_TYPE_COPY_SEND;
+	m.in.ledgers.type = MACH_MSG_OOL_PORTS_DESCRIPTOR;
+	m.in.ndr = NDR_record;
+	m.in.n = 1;
+	mr = mach_msg(&m.in.h, MACH_SEND_MSG | MACH_RCV_MSG, sizeof m.in,
+		      sizeof m, reply, MACH_MSG_TIMEOUT_NONE, MACH_PORT_NULL);
+	if (mr != MACH_MSG_SUCCESS)
+		return mr;
+	if (!(m.in.h.msgh_bits & MACH_MSGH_BITS_COMPLEX))
+		return m.refused.ret;
+	*made = m.out.task.name;
+	return KERN_SUCCESS;
+}
+
+static int
+a77_given(mach_port_t port)
+{
+	mach_port_t	me = mach_task_self(), made = MACH_PORT_NULL;
+	mach_port_t	ledger[1];
+	kern_return_t	kr;
+
+	ledger[0] = port;
+	kr = mach_port_insert_right(me, port, port, MACH_MSG_TYPE_MAKE_SEND);
+	if (kr == KERN_SUCCESS) {
+		kr = a77_by_message(ledger, &made);
+		(void) mach_port_deallocate(me, port);
+	}
+	if (MACH_PORT_VALID(made)) {
+		(void) task_terminate(made);
+		(void) mach_port_deallocate(me, made);
+	}
+	if (kr != KERN_NOT_SUPPORTED) {
+		printf("act_test: [77] task_create() was given a ledger and "
+		       "answered 0x%x — WRONG (#1218)\n", kr);
+		return 0;
+	}
+	return a77_senders(port, 0, "after task_create() refused it");
+}
+
+static int
+arm_seventy_seven_special_ports(void)
+{
+	mach_port_t	port;
+	kern_return_t	kr;
+	int		ok;
+
+	kr = mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE,
+				&port);
+	if (kr != KERN_SUCCESS) {
+		printf("act_test: [77] no port to put anywhere (0x%x) — "
+		       "WRONG\n", kr);
+		return 0;
+	}
+	ok = a77_thread(port) && a77_this_thread(port) && a77_ledgers(port)
+	     && a77_given(port);
+	(void) mach_port_destroy(mach_task_self(), port);
+	if (ok)
+		printf("act_test: [77] a thread and a task have as a special "
+		       "port what was put there, a ledger or not, and it comes "
+		       "to no harm as they end (#1218)\n");
 	return ok;
 }
 
@@ -15071,6 +15363,8 @@ main(int argc, char **argv)
 	passed += timed(75, arm_seventy_five_made_as_its_task_ends);
 	arms++;		/* arm seventy-six, #1217 */
 	passed += timed(76, arm_seventy_six_rights_given_back);
+	arms++;		/* arm seventy-seven, #1218 */
+	passed += timed(77, arm_seventy_seven_special_ports);
 
 	/*
 	 * Before arm six, and after everything above has printed: on a healthy

@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #1218
+Takes out: the place where a thread is told which port is its own: what a program puts goes in the kernel's pointer to the thread's port, as it did, and the thread is told of its first one still
+Run: --entry 14 600 -smp 4
+Expect: Assertion failed: file "src/mach_kernel/ipc/ipc_port\.c", line [0-9]+: port->ip_receiver == space
+Expect: act_test: \[76\] a thread ended its task as its own port was (asked for|put): .* WRONG
+Expect: act_test: \[77\] a thread's own port was put \(0x0\), it is told of another
+
+diff --git a/uros/src/mach_kernel/kern/thread_act.c b/uros/src/mach_kernel/kern/thread_act.c
+--- a/uros/src/mach_kernel/kern/thread_act.c
++++ b/uros/src/mach_kernel/kern/thread_act.c
+@@ -719,7 +719,7 @@ thread_set_special_port(
+ 	thread_mutex_lock(thread);
+ 	switch (which) {
+ 		case THREAD_KERNEL_PORT:
+-			whichp = &thread->ith_sself;
++			whichp = &thread->ith_self;
+ 			break;
+ 
+ 		default:

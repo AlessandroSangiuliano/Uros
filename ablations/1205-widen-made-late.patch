@@ -7,7 +7,7 @@ Premise: task_create: \[widen\] a task that had made [0-9]+ and started none mad
 diff --git a/uros/src/mach_kernel/kern/task.c b/uros/src/mach_kernel/kern/task.c
 --- a/uros/src/mach_kernel/kern/task.c
 +++ b/uros/src/mach_kernel/kern/task.c
-@@ -658,6 +658,40 @@ kernel_task_create(
+@@ -652,6 +652,40 @@ kernel_task_create(
  #endif	/* __x86_64__ */
  }
  
@@ -49,7 +49,7 @@ diff --git a/uros/src/mach_kernel/kern/task.c b/uros/src/mach_kernel/kern/task.c
  task_create(
  	task_t			parent_task,
 @@ -677,6 +711,8 @@ task_create(
- 		return(KERN_INVALID_ARGUMENT);
+ 		return(KERN_NOT_SUPPORTED);
  
  	sts = task_create_local(parent_task, inherit_memory, FALSE, child_task);
 +	if (sts == KERN_SUCCESS)

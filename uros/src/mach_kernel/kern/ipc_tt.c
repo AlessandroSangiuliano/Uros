@@ -118,6 +118,7 @@
 #include <mach/mach_server.h>
 #include <mach/mach_host_server.h>
 #include <kern/ipc_tt.h>
+#include <kern/ledger.h>
 #include <mach/urmach_identity.h>	/* #747: URMACH_IDENTITY_TASK_BIT */
 #include <kern/thread_act.h>
 #include <kern/misc_protos.h>
@@ -204,6 +205,8 @@ ipc_task_init(
 		task->itk_cap = IP_NULL;	/* #216 v2.1 */
 		for (i = 0; i < TASK_PORT_REGISTER_MAX; i++)
 			task->itk_registered[i] = IP_NULL;
+		task->wired_ledger_port = ledger_copy(root_wired_ledger);
+		task->paged_ledger_port = ledger_copy(root_paged_ledger);
 	} else {
 		itk_lock(parent);
 		if (parent->itk_self == IP_NULL) {
@@ -232,6 +235,16 @@ ipc_task_init(
 		/* #216 v2.1 — itk_cap is per-task identity, NOT inherited.
 		 * bootstrap re-provisions per child after task_create. */
 		task->itk_cap = IP_NULL;
+
+		/*
+		 *	And its ledgers: rights like the others, that its owner
+		 *	can have put there, so not always a ledger's, nor a
+		 *	port's (#1218).
+		 */
+		task->wired_ledger_port =
+			ipc_port_copy_send(parent->wired_ledger_port);
+		task->paged_ledger_port =
+			ipc_port_copy_send(parent->paged_ledger_port);
 
 		itk_unlock(parent);
 	}
@@ -351,6 +364,10 @@ ipc_task_terminate(
 		ipc_port_release_send(task->itk_bootstrap);
 	if (IP_VALID(task->itk_cap))		/* #216 v2.1 */
 		ipc_port_release_send(task->itk_cap);
+	if (IP_VALID(task->wired_ledger_port))
+		ipc_port_release_send(task->wired_ledger_port);
+	if (IP_VALID(task->paged_ledger_port))
+		ipc_port_release_send(task->paged_ledger_port);
 
 	for (i = 0; i < TASK_PORT_REGISTER_MAX; i++)
 		if (IP_VALID(task->itk_registered[i]))
@@ -1589,7 +1606,8 @@ urmach_exception_action_valid(
 /*
  *	Routine:	thread_has_its_rights
  *	Purpose:
- *		Are a thread's exception ports there to be read or changed?
+ *		Are a thread's exception ports, and the port that it is told is
+ *		its own, there to be read or changed?
  *
  *		Being active does not say it (#1217).  A thread that ends its
  *		own task gives its rights back first of all (task_terminate()),
@@ -1600,7 +1618,7 @@ urmach_exception_action_valid(
  *		The thread's mutex is held.
  */
 
-static boolean_t
+boolean_t
 thread_has_its_rights(
 	thread_t	thread)
 {

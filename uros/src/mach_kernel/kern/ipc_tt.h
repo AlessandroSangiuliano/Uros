@@ -139,6 +139,10 @@ extern boolean_t retrieve_task_self_live(
 extern ipc_port_t retrieve_act_self_fast(
 	thread_t);
 
+/* Has the thread its rights still?  Its mutex held (#1217) */
+extern boolean_t thread_has_its_rights(
+	thread_t	thread);
+
 /* Convert from a port to a task */
 extern task_t convert_port_to_task(
 	ipc_port_t	port);
