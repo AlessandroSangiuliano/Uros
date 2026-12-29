@@ -2160,12 +2160,16 @@ urmach_msg_overwrite_trap_call(
 			 * above -- do NOT splsched() again here, and do not
 			 * lower it until after switch_context().  's' already
 			 * holds the caller's spl from that earlier splsched().
+			 *
+			 * #1027: a preemption that is pending stays so, and
+			 * the receiver takes it on its way back to user mode.
+			 * It was put out here, as thread_block_reason() does,
+			 * which then chooses the best thread there is.  Nobody
+			 * is chosen here: the receiver has the processor and
+			 * what is left of this thread's slice, and where that
+			 * was over, or a better thread ready, it was found
+			 * again at the next tick.
 			 */
-			mp_disable_preemption();
-			/* from thread_block_reason() */
-			ast_off(cpu_number(),
-				(AST_QUANTUM|AST_BLOCK|AST_URGENT));
-			mp_enable_preemption();
 
 			/*
 			 * The receiver was already claimed (TH_RUN set,
