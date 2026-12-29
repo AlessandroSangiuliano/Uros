@@ -1,0 +1,17 @@
+Kind: widen
+Issue: #417
+Holds open: a disk's controller that reaches none of the pages it is lent, as one without CAP.S64A does where every page lies past 4 GiB -- its own buffers are placed, and then its reach is said to be 1 MiB, where the kernel gives out no memory
+
+diff --git a/uros/src/servers/block_device_server/ahci/ahci_module.c b/uros/src/servers/block_device_server/ahci/ahci_module.c
+index fb0679397..2451625d1 100644
+--- a/uros/src/servers/block_device_server/ahci/ahci_module.c
++++ b/uros/src/servers/block_device_server/ahci/ahci_module.c
+@@ -1743,6 +1743,8 @@ ahci_probe(unsigned int bus, unsigned int slot, unsigned int func,
+ 		st->ra_sectors = AHCI_PROBE_SECTORS;
+ 		st->data_n_pages = 1;
+ 	}
++	/* widen: the buffers are placed, and what is lent from now on is past it */
++	(void) device_dma_reach(st->master_device, AHCI_BDF(st), 0xFFFFF);
+ 	/* #921: the sizes the buffers have, said after they have them */
+ 	printf("ahci: batch_slots=%u  data=%u KB  readahead=%u sectors\n",
+ 	       st->batch_slots, st->batch_data_size / 1024, st->ra_sectors);

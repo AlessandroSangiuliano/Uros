@@ -66,6 +66,7 @@
 #define CAP_NCS_SHIFT		8		/* Number of Command Slots - 1 */
 #define CAP_NCS_MASK		0x1F
 #define CAP_S64A		(1u << 31)	/* 64-bit Addressing */
+#define AHCI_REACH_32		0xFFFFFFFFu	/* without it: the last byte it reaches */
 #define CAP_SSS			(1u << 27)	/* Supports Staggered Spin-up */
 
 /* CAP2 bits */

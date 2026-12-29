@@ -222,6 +222,11 @@ Holding the port is not enough to reach a device:
   when such a buffer is freed, whether the device is done with it: which one,
   `device_dma_lent_going()` says, and `device_dma_lent_done()` is the answer. The
   memory goes back with it, or with the end of the claim (#1196).
+- A driver whose device does not reach all of memory says so first, with
+  `device_dma_reach()`, before it asks for a buffer. Where nothing translates, a page
+  lent to it from past that is refused with `KERN_RESOURCE_SHORTAGE`
+  (`device_dma_map_foreign_op`): it has the transfer done into a buffer of its own,
+  and `device_dma_copy_lent()` carries the bytes (#417).
 
 ## On x86-64
 

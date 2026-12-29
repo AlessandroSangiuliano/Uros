@@ -3321,8 +3321,18 @@ ds_master_device_dma_alloc_sg(
 	 * Allocate wired kernel pages.  kmem_alloc_wired gives us
 	 * contiguous kernel VA but physical pages are allocated
 	 * individually — no contiguity requirement.
+	 *
+	 * #417: but from anywhere.  A device that reaches less, and that will
+	 * be given the frames' own addresses, has them from one run below its
+	 * reach: a run is a list too, and the lowest there is.
 	 */
-	kr = kmem_alloc_wired(kernel_map, &kva, size);
+	reach = claim_dma_reach(bdf);
+	if (reach == ~(vm_address_t)0
+	    || (device_policed(bdf) && device_md_dma_translates(bdf)))
+		kr = kmem_alloc_wired(kernel_map, &kva, size);
+	else
+		kr = kmem_alloc_contig_below(kernel_map, &kva, size, PAGE_MASK,
+					     0, (vm_offset_t)reach);
 	if (kr != KERN_SUCCESS) {
 		(void) vm_map_unwire(ipc_kernel_map, list, list + list_size,
 				     FALSE);
@@ -3346,11 +3356,11 @@ ds_master_device_dma_alloc_sg(
 
 	/*
 	 * #417: where nothing will be granted, these frames are the addresses
-	 * the device is given, so each must lie within its reach -- and taken
-	 * one by one, anywhere, one may not.  Refused and said, rather than
-	 * handed to a device that would cut its address.  A grant below holds
-	 * them to the reach itself: an IOVA placed under it, or an identity
-	 * frame refused beyond it.
+	 * the device is given, so each must lie within its reach -- and one
+	 * may not, where the reach was declared since they were taken.  Refused
+	 * and said, rather than handed to a device that would cut its address.
+	 * A grant below holds them to the reach itself: an IOVA placed under
+	 * it, or an identity frame refused beyond it.
 	 */
 	reach = claim_dma_reach(bdf);
 	if (!device_policed(bdf))
@@ -5778,6 +5788,92 @@ dma_map_foreign_pages(
 	}
 	dma_ask_account(t0, t1, t2, t3, granted, n);
 	return KERN_SUCCESS;
+}
+
+/*
+ * #417: `bytes' of one lent page, carried for a device that does not reach it
+ * (device_master.defs).
+ *
+ * Through a page of the kernel's own, because the caller's memory may fault and
+ * the table's lock may not be held across that; and with every question asked
+ * under the lock, the capability's too, as dma_grant_locked() asks it.
+ */
+kern_return_t
+ds_master_device_dma_copy_lent(
+	ipc_port_t		master_port,
+	natural_t		bdf,
+	vm_address_t		paddr,
+	natural_t		op,
+	cap_token_t		token,
+	mach_msg_type_number_t	tokenCnt,
+	vm_address_t		buffer,
+	vm_size_t		bytes)
+{
+	const vm_offset_t	in = paddr & (vm_address_t)PAGE_MASK;
+	struct dma_region	*r = 0;
+	struct uros_cap		cap;
+	kern_return_t		kr;
+	vm_offset_t		tmp;
+	unsigned int		i, page;
+
+	kr = check_driver_port(master_port);
+	if (kr != KERN_SUCCESS)
+		return kr;
+	if (bdf == DEVICE_DMA_NO_BDF || tokenCnt != sizeof(struct uros_cap)
+	    || (op != CAP_OP_DMA_DEVICE_READ && op != CAP_OP_DMA_DEVICE_WRITE)
+	    || bytes > PAGE_SIZE - in)
+		return KERN_INVALID_ARGUMENT;
+	kr = check_claim_op(bdf, (unsigned int)CAP_OP_PCI_DMA_MAP,
+			    "device_dma_copy_lent");
+	if (kr != KERN_SUCCESS)
+		return kr;
+	memcpy(&cap, token, sizeof(cap));
+
+	tmp = (vm_offset_t)kalloc(PAGE_SIZE);
+	if (tmp == 0)
+		return KERN_RESOURCE_SHORTAGE;
+	if (op == CAP_OP_DMA_DEVICE_WRITE && bytes != 0
+	    && copyin((const char *)buffer, (char *)tmp, bytes) != 0) {
+		kfree(tmp, PAGE_SIZE);
+		return KERN_INVALID_ARGUMENT;
+	}
+
+	mutex_lock(&device_table_lock);
+	kr = cap_check_in_kernel(&cap, RESOURCE_DMA_BUFFER, 0, cap.resource_id);
+	if (kr == KERN_SUCCESS
+	    && !claim_still_carries(bdf, (unsigned int)CAP_OP_PCI_DMA_MAP))
+		kr = KERN_NO_ACCESS;
+	if (kr == KERN_SUCCESS) {
+		for (i = 0; i < DEVICE_MAX_DMA_REGIONS; i++)
+			if (dma_region[i].kva != 0
+			    && dma_region[i].id == cap.resource_id) {
+				r = &dma_region[i];
+				break;
+			}
+		if (r == 0)
+			kr = KERN_INVALID_ADDRESS;
+	}
+	if (kr == KERN_SUCCESS) {
+		page = dma_region_page(r, paddr - in);
+		if (page == r->npages)
+			kr = KERN_NO_ACCESS;
+		else if ((cap.allowed_ops & (uint64_t)op) == 0)
+			kr = KERN_PROTECTION_FAILURE;
+		else if (op == CAP_OP_DMA_DEVICE_WRITE)
+			memcpy((char *)r->kva + page * PAGE_SIZE + in,
+			       (const char *)tmp, bytes);
+		else
+			memcpy((char *)tmp,
+			       (const char *)r->kva + page * PAGE_SIZE + in,
+			       bytes);
+	}
+	mutex_unlock(&device_table_lock);
+
+	if (kr == KERN_SUCCESS && op == CAP_OP_DMA_DEVICE_READ && bytes != 0
+	    && copyout((const char *)tmp, (char *)buffer, bytes) != 0)
+		kr = KERN_INVALID_ARGUMENT;
+	kfree(tmp, PAGE_SIZE);
+	return kr;
 }
 
 kern_return_t

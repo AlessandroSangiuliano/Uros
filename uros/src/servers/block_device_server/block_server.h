@@ -449,6 +449,7 @@ struct blk_handle {
 	 */
 	uint64_t		phys_req, phys_pages, xlate_cyc, xfer_cyc;
 	uint64_t		phys_said_pages;
+	uint64_t		carried_pages;	/* #417: past the device's reach */
 
 	/*
 	 * #537: the checks after transfers on kept translations -- how many

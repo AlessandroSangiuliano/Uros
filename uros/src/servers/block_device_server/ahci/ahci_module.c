@@ -327,6 +327,34 @@ ahci_dma_reachable(struct ahci_state *st, vm_address_t pa, vm_size_t len)
 	return (uint64_t)pa + (uint64_t)len <= 0x100000000ull;
 }
 
+/*
+ * #417: and the kernel is told, before it gives this controller an address:
+ * where an engine translates, every address began at 4 GiB, and such a
+ * controller had no buffer it could use on a machine of any size.  The check
+ * above stays, on what the kernel answers.
+ *
+ * GHC.AE first: "software shall set this bit to '1' before accessing other AHCI
+ * registers" (AHCI 1.3.1, §3.1.2), and firmware may have left it clear.
+ */
+static int
+ahci_declare_reach(struct ahci_state *st)
+{
+	kern_return_t	kr;
+
+	ahci_write(st, AHCI_GHC, ahci_read(st, AHCI_GHC) | GHC_AE);
+	if (ahci_read(st, AHCI_CAP) & CAP_S64A)
+		return 0;
+
+	kr = device_dma_reach(st->master_device, AHCI_BDF(st), AHCI_REACH_32);
+	if (kr != KERN_SUCCESS) {
+		printf("ahci: this controller addresses 4 GiB (no CAP.S64A), "
+		       "and the kernel would not record it: 0x%x -- not driving "
+		       "it (#417)\n", (unsigned)kr);
+		return -1;
+	}
+	return 0;
+}
+
 /* ================================================================
  * Port discovery
  * ================================================================ */
@@ -1533,6 +1561,9 @@ ahci_probe(unsigned int bus, unsigned int slot, unsigned int func,
 	 * line somebody reads while looking for why a mapping is wrong.
 	 */
 	printf("ahci: ABAR mapped at uva=%p\n", (void *)st->abar);
+
+	if (ahci_declare_reach(st) < 0)
+		return -1;
 
 	/*
 	 * ⚠️ These four say what was asked for and what came back.  They used
