@@ -6,7 +6,7 @@ Premise: clock_event: \[widen\] the master held [0-9]+ ms in its tick with the 8
 Note: one processor, so that no other waits 1.2 s on the master for an interprocessor interrupt; the hold is in the master's tick, interrupts off, as a held processor or a host that does not run it leaves the look
 
 diff --git a/uros/src/mach_kernel/x86_64/time/backstop.c b/uros/src/mach_kernel/x86_64/time/backstop.c
-index b3d566ef1..9ceeddadd 100644
+index 278d60df0..5d2195b1e 100644
 --- a/uros/src/mach_kernel/x86_64/time/backstop.c
 +++ b/uros/src/mach_kernel/x86_64/time/backstop.c
 @@ -89,6 +89,21 @@ static volatile uint32_t	mended;		/* silences mended, the machine's */
@@ -54,7 +54,7 @@ index b3d566ef1..9ceeddadd 100644
  	b = beats;
  	now = rdtsc();
  	gap = last_look != 0 && now > last_look ? now - last_look : 0;
-@@ -473,6 +504,12 @@ backstop_drain_report(void)
+@@ -474,6 +505,12 @@ backstop_report_piece(void)
  {
  	uint32_t	k = mended, s;
  
@@ -66,4 +66,4 @@ index b3d566ef1..9ceeddadd 100644
 +		       (unsigned long long) widen_held_ms);
  	smp_rmb();
  	while ((s = mended_said) < k && s < BACKSTOP_SAID)
- 		if (__sync_bool_compare_and_swap(&mended_said, s, s + 1))
+ 		if (__sync_bool_compare_and_swap(&mended_said, s, s + 1)) {

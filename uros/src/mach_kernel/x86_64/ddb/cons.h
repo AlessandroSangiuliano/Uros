@@ -56,6 +56,7 @@
  * The number itself lives in cons_bound.h, where boot.S can read it too.
  */
 #include <ddb/cons_bound.h>
+#include <uros_development.h>	/* #849: cons_queue_text() */
 
 void cons_putc(char c);
 void cons_puts(const char *s);
@@ -109,14 +110,40 @@ void cons_tx_spins_reset(void);
  * halt_all_cpus(), which are the named ways down.
  */
 void cons_async_set(int on);
+int  cons_async(void);		/* whether it is armed (#849) */
 
 /*
  * Push what the port will take right now, painting the screen after each
- * byte, and return; never waits.  The idle loop calls this, which is what gets
- * out the bytes queued with no flush after them, and paints the rows a writer
- * with interrupts masked left.  Not the clock tick, since #1147: see cons.c.
+ * byte, and return; never waits.  The idle loop's turn calls this, which is
+ * what gets out the bytes queued with no flush after them, and paints the rows
+ * a writer with interrupts masked left.  Not the clock tick, since #1147: see
+ * cons.c.  #849: and it ends as soon as the processor has a thread to run.
  */
 void cons_drain(void);
+
+/*
+ * #849: the idle loop's turn at the console, at every pass: what is queued
+ * handed over, and the rows left painted, by one idle processor at a time.
+ * Nonzero when the loop should pass again before it says or waits for anything:
+ * there is more, or no room for what it would say, or its processor has a
+ * thread to run.
+ *
+ * cons_idle_leave(), as that processor goes to run it: nonzero when something
+ * is left that nobody is at, for another idle one to go on with.
+ */
+int cons_idle(int mycpu);
+int cons_idle_leave(int mycpu);
+
+#if	UROS_DEVELOPMENT
+/* The idle processor that is at it, or -1 (#849): idle_print_test's. */
+int cons_idle_who(void);
+
+/*
+ * #849: text put in the ring by a thread that does not hand it over, for the
+ * idle loop to; whole lines, for the log alone.  idle_print_test's.
+ */
+void cons_queue_text(const char *text);
+#endif
 
 /*
  * Push everything that is queued, waiting for the transmitter within the

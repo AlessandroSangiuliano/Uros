@@ -1,0 +1,57 @@
+Kind: widen
+Issue: #849
+Holds open: a glyph half drawn -- the painter stops for 300 ms with the upper half of a glyph on the panel, the last of a line that the console says once, as the screen has opened; a time and not a fact, since the kernel cannot see that it was stopped: the tool asks the wire every 20 ms and stops the machine as it finds the line there
+Premise: none -- the line is said once in every boot, and the hold is in the drawing of its last glyph; how many looks met it is said by the tool that takes them, which the ablation over this one asks for
+
+diff --git a/uros/src/mach_kernel/x86_64/ddb/fbcons.c b/uros/src/mach_kernel/x86_64/ddb/fbcons.c
+index dda1ae5e7..5de9c64ba 100644
+--- a/uros/src/mach_kernel/x86_64/ddb/fbcons.c
++++ b/uros/src/mach_kernel/x86_64/ddb/fbcons.c
+@@ -338,6 +338,30 @@ uint32_t fbcons_not_utf8(void)
+  * does not use the colour layout the boot reads from the tag for gpu_server
+  * (#499).
+  */
++/*
++ * 849-widen-glyph-half-drawn: the last glyph of the line below has its upper
++ * half alone on the panel for 300 ms.
++ */
++#define X849_LINE	"UrMach x86-64: fbcons: [widen] this line is on the " \
++			"wire before the screen has the end of it"
++
++static void x849_hold(unsigned col, unsigned row)
++{
++	static int	held;
++	uint64_t	t0;
++	unsigned	i;
++
++	if (held || col != sizeof(X849_LINE) - 2)
++		return;
++	for (i = 0; i <= col; i++)
++		if (fb_cell[row * FB_MAX_COLS + i] != (uint8_t)X849_LINE[i])
++			return;
++	held = 1;
++	t0 = rdtsc_ordered();
++	while (rdtsc_ordered() - t0 < tsc_hz() / 10 * 3)
++		cpu_pause();
++}
++
+ static void render_glyph(uint8_t c, unsigned col, unsigned row)
+ {
+ 	const unsigned char	*g = fbcons_font8x16[c];
+@@ -350,6 +374,8 @@ static void render_glyph(uint8_t c, unsigned col, unsigned row)
+ 			unsigned char	 bits = g[gy];
+ 			uint32_t	*p;
+ 
++			if (gy == FONT_H / 2)
++				x849_hold(col, row);
+ 			p = (uint32_t *)(fb_base + (uint64_t)(y0 + gy) *
+ 					 fbcons_fb.pitch + (uint64_t)x0 * 4);
+ 
+@@ -822,6 +848,7 @@ void fbcons_dark_selftest(void)
+ 		    then == 0 && waiting != 0 && marked && after >= fb_cols &&
+ 		    left == 0 && !fbcons_marked() ? "" :
+ 		    " -- WRONG, none, some, as many and none are due");
++	cons_printf("%s\n", X849_LINE);
+ }
+ #endif	/* UROS_DEVELOPMENT */
+ 

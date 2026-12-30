@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #849
+Takes out: the look that a painter takes before each glyph -- a thread handed to an idle processor that paints waits for the rows to end, the 1.6 to 3.1 ms of a scroll on omen's metal
+Run: --entry 43 300 -smp 1
+Expect: idle_print_test: \[glyph\] cpu 0's idle loop was painting .* -- WRONG, it waited for them
+Expect: quiet_census: a thread handed to an idle processor waited .* -- WRONG, a thread waits for its printing
+
+diff --git a/uros/src/mach_kernel/x86_64/ddb/fbcons.c b/uros/src/mach_kernel/x86_64/ddb/fbcons.c
+index dda1ae5e7..29e6027a5 100644
+--- a/uros/src/mach_kernel/x86_64/ddb/fbcons.c
++++ b/uros/src/mach_kernel/x86_64/ddb/fbcons.c
+@@ -516,7 +516,7 @@ static int fbcons_paint_row(unsigned r)
+ 		want = grid[i];
+ 		if (!all && want == fb_shown[i])
+ 			continue;
+-		if (machine_idle_wanted() || !paint_cell(want, c, r)) {
++		if (!paint_cell(want, c, r)) {	/* 849-paint-without-a-look */
+ 			if (all)
+ 				(void) atomic_test_and_set_bit(&fb_stale[r / 64],
+ 							       r % 64);

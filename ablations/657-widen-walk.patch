@@ -40,10 +40,10 @@ index b8ebcb66c..c606e9e69 100644
  	census_test_release();
  
 diff --git a/uros/src/mach_kernel/x86_64/cpu/quiet_census.c b/uros/src/mach_kernel/x86_64/cpu/quiet_census.c
-index 59e170606..8b1b88525 100644
+index c97020b62..d7a819ea9 100644
 --- a/uros/src/mach_kernel/x86_64/cpu/quiet_census.c
 +++ b/uros/src/mach_kernel/x86_64/cpu/quiet_census.c
-@@ -420,6 +420,8 @@ census_state(int state)
+@@ -425,6 +425,8 @@ census_state(int state)
   */
  static unsigned int	census_unreadable;	/* pointers skipped, since boot */
  
@@ -52,10 +52,10 @@ index 59e170606..8b1b88525 100644
  static boolean_t
  census_readable(const void *p, size_t len)
  {
-@@ -569,6 +571,13 @@ census_threads(void)
- 		pcb_t		pcb;
- 		event_t		ev;
+@@ -584,6 +586,13 @@ census_threads(int next)
  
+ 		if (next && th->census_listed)
+ 			continue;
 +		/*
 +		 * ablations/657-widen-walk.patch: each thread held between
 +		 * taking it off the list and reading it, so that threads ending

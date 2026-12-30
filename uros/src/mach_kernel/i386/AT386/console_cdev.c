@@ -69,7 +69,7 @@ cnputc(char c)
 }
 
 /*
- * Nothing buffered, so nothing to arm, flush or drain (#567).
+ * Nothing buffered, so nothing to arm or flush (#567).
  *
  * This target's console is synchronous: com_putc() waits for the transmitter
  * and hands the byte over in the caller's thread, which is what x86-64 stopped
@@ -88,11 +88,6 @@ cnasync(boolean_t on)
 
 void
 cnflush(void)
-{
-}
-
-void
-cndrain(void)
 {
 }
 

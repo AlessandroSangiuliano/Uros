@@ -1,0 +1,27 @@
+Kind: ablation
+Issue: #849
+Takes out: --all-lines' other looks after the one that found its text on the wire -- one is taken, as before, and a line still to draw by then is read as one that was never on the screen
+Over: 849-widen-line-still-to-draw.patch
+Screen: --entry=14
+Screen: --smp=4
+Screen: --all-lines
+Screen: --wait-for=this line is on the wire before any of it is on the screen
+Screen: --budget=300
+Premise: was on the screen ([2-9]|[1-9][0-9]+) looks after it was on the wire
+Expect: only on the wire \| .*this line is on the wire before any of it is on the screen
+Accel: tcg
+Note: under TCG only, as 661-boot-lines-wire-only: the tool refuses --all-lines with --kvm (#679)
+
+diff --git a/scripts/fbcons-readback.py b/scripts/fbcons-readback.py
+index 750e0d685..1b77de987 100755
+--- a/scripts/fbcons-readback.py
++++ b/scripts/fbcons-readback.py
+@@ -923,7 +923,7 @@ def main():
+                 wire = pump()
+                 now = look()
+                 if text in wire:
+-                    for n in range(LOOKS + 1):
++                    for n in range(2):
+                         if n > 0:
+                             hmp(m, "cont")
+                             time.sleep(runs_on(n + 1, a.poll))

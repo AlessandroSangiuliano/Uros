@@ -105,10 +105,10 @@ index 8a0a9a75f..143d2c7df 100644
  
  /* One-time init (counters live in BSS-zeroed cpu_data[], so this is a stub). */
 diff --git a/uros/src/mach_kernel/kern/sched_prim.c b/uros/src/mach_kernel/kern/sched_prim.c
-index 6084bdb3c..3b46a8237 100644
+index 83cb229c0..38b966334 100644
 --- a/uros/src/mach_kernel/kern/sched_prim.c
 +++ b/uros/src/mach_kernel/kern/sched_prim.c
-@@ -4179,15 +4179,12 @@ idle_thread_continue(void)
+@@ -4182,15 +4182,12 @@ idle_thread_continue(void)
  		urmach_rcu_quiescent_state();
  
  		/*
@@ -127,8 +127,8 @@ index 6084bdb3c..3b46a8237 100644
  		 */
 +		urmach_rcu_drain();
  
- 		/*
- 		 * And whatever the console has queued and nobody has handed to
+ #ifdef	MARK_CPU_IDLE
+ 		MARK_CPU_IDLE(mycpu);
 diff --git a/uros/src/mach_kernel/x86_64/pmap/rcu_bench.c b/uros/src/mach_kernel/x86_64/pmap/rcu_bench.c
 index 7daedda0f..e89fd053b 100644
 --- a/uros/src/mach_kernel/x86_64/pmap/rcu_bench.c

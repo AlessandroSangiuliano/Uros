@@ -367,11 +367,11 @@ cnputc(char c)
 }
 
 /*
- * And the three that go with it once the wire is written outside the caller's
+ * And the two that go with it once the wire is written outside the caller's
  * critical section (#567).  Thin forwarders for the same reason as cnputc:
- * cons_async_set()/cons_flush()/cons_drain() are this target's own interface
- * and are called directly by code that runs before there is a kernel to have a
- * printf() in.
+ * cons_async_set() and cons_flush() are this target's own interface and are
+ * called directly by code that runs before there is a kernel to have a printf()
+ * in.
  */
 void
 cnasync(boolean_t on)
@@ -383,12 +383,6 @@ void
 cnflush(void)
 {
 	cons_flush();
-}
-
-void
-cndrain(void)
-{
-	cons_drain();
 }
 
 /*

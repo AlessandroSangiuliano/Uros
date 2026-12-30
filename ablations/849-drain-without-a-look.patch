@@ -1,0 +1,21 @@
+Kind: ablation
+Issue: #849
+Takes out: the look that an idle processor's hand-over of the console's ring takes before each byte -- a thread handed to that processor meanwhile waits for all that was queued, as it did in the merge test of 30/12, where the one that gives the devices' slots back waited 68 ms for the census's report
+Run: --entry 43 300 -smp 1
+Expect: idle_print_test: \[byte\] cpu 0's idle loop was handing over .* -- WRONG, it waited for them
+Expect: quiet_census: a thread handed to an idle processor waited .* -- WRONG, a thread waits for its printing
+
+diff --git a/uros/src/mach_kernel/x86_64/ddb/cons.c b/uros/src/mach_kernel/x86_64/ddb/cons.c
+index 0c1081a5f..f9cd276a4 100644
+--- a/uros/src/mach_kernel/x86_64/ddb/cons.c
++++ b/uros/src/mach_kernel/x86_64/ddb/cons.c
+@@ -1056,8 +1056,7 @@ static unsigned cons_drain_run(int may_wait, unsigned site)
+ 	p0 = fbcons_paint_cycles();
+ 	t0 = rdtsc_ordered();
+ 	for (sent = 0; sent < owed; sent++) {
+-		if (site == CONS_DRAIN_DEFERRED && machine_idle_wanted())
+-			break;
++		/* 849-drain-without-a-look */
+ 		if (!cons_tx_one(may_wait))
+ 			break;
+ 		if (idle)

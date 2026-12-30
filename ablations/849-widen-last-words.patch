@@ -1,0 +1,45 @@
+Kind: widen
+Issue: #849
+Holds open: an idle loop on its way down with a thread waiting for its processor -- once, as one leaves the console for a thread, it turns the ring off, as panic() does, says a line, asks whether the screen has it, and turns the ring on again
+Run: --entry 43 300 -smp 1
+Premise: machine_idle: \[widen\] the last words of an idle loop with a thread waiting: on the screen
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/idle.c b/uros/src/mach_kernel/x86_64/cpu/idle.c
+index c254c9d4e..cf84871c0 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/idle.c
++++ b/uros/src/mach_kernel/x86_64/cpu/idle.c
+@@ -82,6 +82,7 @@
+ #include <cpu/percpu.h>		/* #526: raised_by, raised_on */
+ #include <kern/cpu_data.h>		/* #849: interrupt_level */
+ #include <ddb/cons.h>			/* #849: cons_idle */
++#include <ddb/fbcons.h>			/* 849-widen-last-words */
+ #include <cpu/spl.h>			/* #526: splget */
+ #include <ddb/ksym.h>			/* #526: the raise, by name */
+ #include <kern/misc_protos.h>		/* printf */
+@@ -926,8 +927,25 @@ machine_idle(int mycpu)
+ 	 * says ever waits for room.  When there is more, the loop looks for a
+ 	 * thread and passes again.
+ 	 */
+-	if (cons_idle(mycpu))
++	if (cons_idle(mycpu)) {
++		static volatile uint32_t	once;	/* 849-widen-last-words */
++
++		if (fbcons_present() && machine_idle_wanted() &&
++		    atomic_swap32(&once, 1) == 0) {
++			int	left;
++
++			cons_async_set(0);
++			printf("machine_idle: [widen] these are the last words "
++			       "of an idle loop (#849)\n");
++			left = fbcons_owes();
++			cons_async_set(1);
++			printf("machine_idle: [widen] the last words of an idle "
++			       "loop with a thread waiting: %s (#849)\n",
++			       left ? "WRONG, not all drawn" :
++			       "on the screen");
++		}
+ 		return;
++	}
+ 
+ 	/*
+ 	 * A processor with nothing to do is the right place to say what its

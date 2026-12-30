@@ -158,6 +158,13 @@ void fbcons_putc(char c);
 
 void fbcons_paint(int how);
 
+/* #849: whether rows are marked, with a display that decodes and no painter. */
+int fbcons_owes(void);
+
+/* #849: the first `rows' rows, to be painted every cell of them: what is on the
+ * panel forgotten, and nothing painted here.  idle_print_test's. */
+void fbcons_forget_rows(unsigned rows);
+
 /*
  * #1147: how many looks painted the panel, and how many of them with
  * interrupts masked once a thread had run, the way down's apart -- none, on a

@@ -23,7 +23,7 @@
  * accumulate at all -- and the failure was silence, which is what an absence
  * always looks like.
  */
-extern void	quiet_census_pass(int mycpu);
+extern int	quiet_census_pass(int mycpu);
 
 /* How long the boot processor is idle, with nothing at work, before it speaks. */
 #define	QUIET_CENSUS_SECS	5ULL

@@ -13,18 +13,18 @@ Expect: idle_wake_test: \[wait\] WRONG
 
 
 diff --git a/uros/src/mach_kernel/x86_64/cpu/idle.c b/uros/src/mach_kernel/x86_64/cpu/idle.c
-index 0b43c4121..06e103564 100644
+index 7b4c06fd7..7bc9ba668 100644
 --- a/uros/src/mach_kernel/x86_64/cpu/idle.c
 +++ b/uros/src/mach_kernel/x86_64/cpu/idle.c
-@@ -222,6 +222,7 @@ _Static_assert(sizeof(struct idle_wakes) == 128,
- static struct idle_wakes idle_wakes[NCPUS];
+@@ -247,6 +247,7 @@ static struct idle_look	idle_look[NCPUS];
+ #endif
  
  static volatile uint32_t	idle_noted;	/* machine_idle_note()'s */
 +extern int			iw_own_wake;	/* 738-wake-without-the-store */
  static volatile uint32_t	idle_poked;	/* machine_idle_poke()'s wakes */
  
  /*
-@@ -906,7 +907,8 @@ machine_idle_wake(int cpu)
+@@ -1098,7 +1099,8 @@ machine_idle_wake(int cpu)
  	 * otherwise sleep on work already given to it.  And it reads and
  	 * writes in one step, so that what it found is what it answers.
  	 */

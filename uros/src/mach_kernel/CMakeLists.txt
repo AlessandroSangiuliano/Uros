@@ -238,6 +238,7 @@ if(UROS_TARGET_ARCH STREQUAL "x86_64")
     ${CMAKE_CURRENT_SOURCE_DIR}/x86_64/time/tick_hold_test.c
     ${CMAKE_CURRENT_SOURCE_DIR}/x86_64/time/callout_test.c
     ${CMAKE_CURRENT_SOURCE_DIR}/x86_64/time/idle_tick_test.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/x86_64/ddb/idle_print_test.c
     ${CMAKE_CURRENT_SOURCE_DIR}/x86_64/time/backstop.c
     ${CMAKE_CURRENT_SOURCE_DIR}/x86_64/time/time_baseline.c
     ${CMAKE_CURRENT_SOURCE_DIR}/x86_64/cpu/pset_test.c

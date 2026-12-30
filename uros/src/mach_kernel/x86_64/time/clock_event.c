@@ -1343,6 +1343,7 @@ static struct {
 
 static volatile int	tw_pending;
 static unsigned		tw_dropped;
+static unsigned		tw_next;	/* 0 its own line, c + 1 cpu c's */
 
 static void
 tick_window_open(uint64_t now)
@@ -1403,16 +1404,13 @@ tick_window_account(void)
 	tick_window_open(now);
 }
 
+/* The window's own line. */
 static void
-tick_window_print(void)
+tick_window_say(void)
 {
 	uint64_t	rate = tsc_hz(), ms, by_tsc;
-	unsigned	c;
 	int		still = 0, back;
 	struct line	l;
-
-	if (!handoff_claim(&tw_pending))
-		return;
 
 	/*
 	 * Three states of the PM timer, and they are said apart: absent; a
@@ -1464,90 +1462,118 @@ tick_window_print(void)
 			  "did not go with the TSC (#1026)");
 	/* #920: for the log, not the screen, but where there is a verdict */
 	printf_log_only_if(!still, "%s\n", l.b);
-
-	for (c = 0; c < NCPUS; c++) {
-		uint64_t	t = tw_report.ticks[c];
-		uint64_t	skipped = tw_report.skipped[c];
-		int		judged = 0;
-		int		wrong = 1;
-		uint64_t	permille = 0;
-
-		/*
-		 * Every processor that is up, and only those -- NOT "every
-		 * processor that has ticked".  That was the test here, and
-		 * it left out exactly the processor whose clock never started:
-		 * under ablations/593-never-ticks.patch the lines named the
-		 * other three and the run passed.  Up the way the debugger asks
-		 * it (ddb.c): the slot is a processor and it is running.
-		 */
-		if (!machine_slot[c].is_cpu || !machine_slot[c].running)
-			continue;
-		line_start(&l);
-		put_s(&l, "clock_event: cpu ");
-		put_u(&l, c);
-		put_s(&l, " took ");
-		put_u(&l, t);
-		put_s(&l, " ticks in window ");
-		put_u(&l, tw_report.index);
-		if (skipped != 0) {
-			put_s(&l, ", and skipped ");
-			put_u(&l, skipped);
-			put_s(&l, " with nothing to run");
-			t += skipped;
-		}
-		if (rate != 0 && tw_report.tsc != 0) {
-			permille = t * 1000 * rate
-				   / ((uint64_t) event_hz * tw_report.tsc);
-			judged = 1;
-			put_s(&l, ", ");
-			put_u(&l, permille);
-			put_s(&l, " per mille of nominal by the TSC");
-		}
-		if (pmtimer_present() && tw_report.pm_valid
-		    && tw_report.pm != 0) {
-			uint64_t by_pm = t * 1000 * PMTIMER_HZ
-					 / ((uint64_t) event_hz * tw_report.pm);
-
-			if (!judged) {
-				permille = by_pm;
-				judged = 1;
-			}
-			put_s(&l, ", ");
-			put_u(&l, by_pm);
-			put_s(&l, rate != 0 ? " by the PM timer"
-					    : " per mille of nominal by the PM "
-					      "timer");
-		}
-
-		/*
-		 * A verdict, and only for a clock that STOPPED.  The numbers
-		 * above are read rather than judged: a tick lost to a
-		 * processor held past its deadline is a fact of emulation and
-		 * of hardware alike.  But fewer than half the ticks a window
-		 * holds is not a rate that is off, it is a clock that did not
-		 * run -- ablations/593-unchecked.patch took every processor to
-		 * 6 per mille for 43 s at a time, and the run was reported as
-		 * passed, because nothing here said so.  Window 0 is not
-		 * judged: it opens before every processor has started to tick.
-		 */
-		if (judged && tw_report.index > 0 && tick_count[c] == 0)
-			put_s(&l, " -- WRONG: this processor is up and has "
-				  "never ticked, its clock never started "
-				  "(#593)");
-		else if (judged && tw_report.index > 0 && permille < 500)
-			put_s(&l, " -- WRONG: fewer than half the ticks the "
-				  "window holds, the clock stopped (#593)");
-		else
-			wrong = 0;
-		/* #920: a verdict is drawn, a count is for the log */
-		printf_log_only_if(!wrong, "%s\n", l.b);
-	}
-
-	handoff_release(&tw_pending);
 }
 
-void
-clock_event_drain_reports(void)
+/* And processor c's ticks in it. */
+static void
+tick_window_say_cpu(unsigned c)
+{
+	uint64_t	rate = tsc_hz();
+	uint64_t	t = tw_report.ticks[c];
+	uint64_t	skipped = tw_report.skipped[c];
+	int		judged = 0;
+	int		wrong = 1;
+	uint64_t	permille = 0;
+	struct line	l;
+
+	line_start(&l);
+	put_s(&l, "clock_event: cpu ");
+	put_u(&l, c);
+	put_s(&l, " took ");
+	put_u(&l, t);
+	put_s(&l, " ticks in window ");
+	put_u(&l, tw_report.index);
+	if (skipped != 0) {
+		put_s(&l, ", and skipped ");
+		put_u(&l, skipped);
+		put_s(&l, " with nothing to run");
+		t += skipped;
+	}
+	if (rate != 0 && tw_report.tsc != 0) {
+		permille = t * 1000 * rate
+			   / ((uint64_t) event_hz * tw_report.tsc);
+		judged = 1;
+		put_s(&l, ", ");
+		put_u(&l, permille);
+		put_s(&l, " per mille of nominal by the TSC");
+	}
+	if (pmtimer_present() && tw_report.pm_valid && tw_report.pm != 0) {
+		uint64_t by_pm = t * 1000 * PMTIMER_HZ
+				 / ((uint64_t) event_hz * tw_report.pm);
+
+		if (!judged) {
+			permille = by_pm;
+			judged = 1;
+		}
+		put_s(&l, ", ");
+		put_u(&l, by_pm);
+		put_s(&l, rate != 0 ? " by the PM timer"
+				    : " per mille of nominal by the PM timer");
+	}
+
+	/*
+	 * A verdict, and only for a clock that STOPPED.  The numbers above are
+	 * read rather than judged: a tick lost to a processor held past its
+	 * deadline is a fact of emulation and of hardware alike.  But fewer
+	 * than half the ticks a window holds is not a rate that is off, it is a
+	 * clock that did not run -- ablations/593-unchecked.patch took every
+	 * processor to 6 per mille for 43 s at a time, and the run was reported
+	 * as passed, because nothing here said so.  Window 0 is not judged: it
+	 * opens before every processor has started to tick.
+	 */
+	if (judged && tw_report.index > 0 && tick_count[c] == 0)
+		put_s(&l, " -- WRONG: this processor is up and has never "
+			  "ticked, its clock never started (#593)");
+	else if (judged && tw_report.index > 0 && permille < 500)
+		put_s(&l, " -- WRONG: fewer than half the ticks the window "
+			  "holds, the clock stopped (#593)");
+	else
+		wrong = 0;
+	/* #920: a verdict is drawn, a count is for the log */
+	printf_log_only_if(!wrong, "%s\n", l.b);
+}
+
+/*
+ * The report a line at a time, and the next for whoever claims it next (#849):
+ * the idle loop says one a pass, looking for a thread between two, and those of
+ * all the processors that this kernel is built for are more than the console's
+ * ring holds.  Nonzero when it has said one.
+ */
+static int
+tick_window_piece(void)
+{
+	unsigned	c;
+
+	if (!handoff_claim(&tw_pending))
+		return 0;
+	if (tw_next == 0)
+		tick_window_say();
+	else
+		tick_window_say_cpu(tw_next - 1);
+
+	/*
+	 * Every processor that is up, and only those -- NOT "every processor
+	 * that has ticked".  That was the test here, and it left out exactly
+	 * the processor whose clock never started: under
+	 * ablations/593-never-ticks.patch the lines named the other three and
+	 * the run passed.  Up the way the debugger asks it (ddb.c): the slot is
+	 * a processor and it is running.
+	 */
+	for (c = tw_next; c < NCPUS; c++)
+		if (machine_slot[c].is_cpu && machine_slot[c].running)
+			break;
+	if (c == NCPUS) {
+		tw_next = 0;
+		handoff_release(&tw_pending);
+	} else {
+		tw_next = c + 1;
+		handoff_publish(&tw_pending);
+	}
+	return 1;
+}
+
+int
+clock_event_report_piece(void)
 {
 	unsigned	cpu;
 
@@ -1576,7 +1602,7 @@ clock_event_drain_reports(void)
 			       cpu, clock_event_name());
 
 		if ((bits & CLOCK_REPORT_RATE) == 0)
-			continue;
+			return 1;
 
 		elapsed = clock_report[cpu].elapsed;
 		expect = tsc_hz() / 10;		/* a tenth of a second of it */
@@ -1595,6 +1621,7 @@ clock_event_drain_reports(void)
 		       (unsigned long long) (expect ? (elapsed * 1000ULL) / expect
 						   : 0),
 		       clock_event_name());
+		return 1;
 	}
 
 	/*
@@ -1607,18 +1634,27 @@ clock_event_drain_reports(void)
 
 		smp_rmb();
 		while ((s = lost_said[cpu]) < k && s < LOST_SAID)
-			if (__sync_bool_compare_and_swap(&lost_said[cpu], s, s + 1))
+			if (__sync_bool_compare_and_swap(&lost_said[cpu], s,
+							 s + 1)) {
 				clock_event_lost_say(cpu, s);
+				return 1;
+			}
 	}
 
-	/* #1061: and the backstop's silences mended. */
-	backstop_drain_report();
+	/*
+	 * #1061: and the backstop's silences mended.  Every processor's ticks,
+	 * whatever the backend (#593).  And the HPET broadcast's own
+	 * accounting, when it is the clock.
+	 */
+	return backstop_report_piece() || tick_window_piece() ||
+	       hpet_event_report_piece();
+}
 
-	/* Every processor's ticks, whatever the backend (#593). */
-	tick_window_print();
-
-	/* And the HPET broadcast's own accounting, when it is the clock. */
-	hpet_event_drain_report();
+void
+clock_event_drain_reports(void)
+{
+	while (clock_event_report_piece())
+		;
 }
 
 /*
@@ -1826,7 +1862,7 @@ clock_event_tick(struct trap_frame *frame)
 	urmach_rcu_advance();
 
 	/*
-	 * 🔴 AND NOTHING FOR THE CONSOLE (#1147).  This called cndrain() here,
+	 * 🔴 AND NOTHING FOR THE CONSOLE (#1147).  This drained the ring here,
 	 * before the next tick is armed, since #567, on the word that it
 	 * never waits for the transmitter and so cannot lengthen a tick by a
 	 * device.  The device was the screen: each byte handed to the port was

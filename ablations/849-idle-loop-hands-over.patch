@@ -1,0 +1,21 @@
+Kind: ablation
+Issue: #849
+Takes out: the idle loop's printf() that only queues -- it hands its line over as any thread's does, to the end and waiting for the port, with its processor one that threads are handed to
+Run: --entry 43 300 -smp 1
+Expect: quiet_census: a thread handed to an idle processor waited .* -- WRONG, a thread waits for its printing
+
+diff --git a/uros/src/mach_kernel/x86_64/ddb/cons.c b/uros/src/mach_kernel/x86_64/ddb/cons.c
+index 118c77e23..8ae2396b6 100644
+--- a/uros/src/mach_kernel/x86_64/ddb/cons.c
++++ b/uros/src/mach_kernel/x86_64/ddb/cons.c
+@@ -1258,9 +1258,7 @@ static void cons_flush_now(void)
+ 
+ void cons_flush(void)
+ {
+-	if (machine_idle_loop())
+-		return;
+-	cons_flush_now();
++	cons_flush_now();	/* 849-idle-loop-hands-over */
+ }
+ 
+ #if	UROS_DEVELOPMENT

@@ -1,0 +1,23 @@
+Kind: ablation
+Issue: #849
+Over: 849-widen-last-words.patch
+Takes out: that the idle loop is itself no more on its way down -- its painter leaves what it said for the thread that waits, and no processor comes back to draw it
+Run: --entry 43 300 -smp 1
+Expect: machine_idle: \[widen\] the last words of an idle loop with a thread waiting: WRONG, not all drawn
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/idle.c b/uros/src/mach_kernel/x86_64/cpu/idle.c
+index cf84871c0..47e30a7f7 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/idle.c
++++ b/uros/src/mach_kernel/x86_64/cpu/idle.c
+@@ -379,9 +379,8 @@ idle_loop_of(void)
+ 	thread_t	self = (thread_t) percpu_active_thread();
+ 	processor_t	me;
+ 
+-	if (self == THREAD_NULL || (self->state & TH_IDLE) == 0 ||
+-	    !cons_async())
+-		return PROCESSOR_NULL;
++	if (self == THREAD_NULL || (self->state & TH_IDLE) == 0)
++		return PROCESSOR_NULL;	/* 849-last-words */
+ 	me = self->bound_processor;
+ 	return cpu_data[me->slot_num].interrupt_level == 0 ? me :
+ 							     PROCESSOR_NULL;

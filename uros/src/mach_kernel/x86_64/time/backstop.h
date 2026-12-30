@@ -50,7 +50,7 @@ uint32_t	backstop_mended_asked(void);	/* callout_test [9]'s */
 uint32_t	backstop_mended_unseen(void);	/* the master asleep (#1026) */
 uint32_t	backstop_still(void);		/* the RTC's own (#1026) */
 const char	*backstop_why_none(void);
-void		backstop_drain_report(void);	/* thread context */
+int		backstop_report_piece(void);	/* thread context */
 
 /*
  * callout_test [9]: a silence asked for, for the boot processor's tick to

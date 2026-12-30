@@ -6,13 +6,13 @@ Run: --entry 14 600 -smp 4
 Expect: is DISPATCHING with no next_thread
 
 diff --git a/uros/src/mach_kernel/kern/sched_prim.c b/uros/src/mach_kernel/kern/sched_prim.c
-index 5a02d55e..add7a8ec 100644
+index 05d8e245c..a9eeeea21 100644
 --- a/uros/src/mach_kernel/kern/sched_prim.c
 +++ b/uros/src/mach_kernel/kern/sched_prim.c
-@@ -2982,10 +2982,10 @@ urmach_processor_dispatch(
- 	processor_t	processor,
- 	thread_t	th)
- {
+@@ -3253,10 +3253,10 @@ urmach_processor_dispatch(
+ #ifdef	MACHINE_IDLE_GIVEN
+ 	MACHINE_IDLE_GIVEN(processor->slot_num);	/* #849 */
+ #endif
 -	processor->next_thread = th;
 +	processor->state = PROCESSOR_DISPATCHING;
  	urmach_rcu_barrier();

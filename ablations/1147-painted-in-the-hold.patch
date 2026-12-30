@@ -7,10 +7,10 @@ Expect: quiet_census: the panel painted [0-9]+ times so far, [0-9]+ with interru
 Expect: fewer than half the ticks the window holds, the clock stopped
 
 diff --git a/uros/src/mach_kernel/x86_64/ddb/cons.c b/uros/src/mach_kernel/x86_64/ddb/cons.c
-index 88607cf26..fbc16dc7b 100644
+index cd5163c35..02a02f861 100644
 --- a/uros/src/mach_kernel/x86_64/ddb/cons.c
 +++ b/uros/src/mach_kernel/x86_64/ddb/cons.c
-@@ -1001,6 +1001,7 @@ static int cons_tx_one(int may_wait)
+@@ -1003,6 +1003,7 @@ static int cons_tx_one(int may_wait)
  		 * #373); the panel is painted after this hold (#1147).
  		 */
  		cons_said_but(c, log_only);
@@ -18,11 +18,11 @@ index 88607cf26..fbc16dc7b 100644
  		/* And not to the port, if it is no longer ours (#497). */
  		if (!cons_port_given_away) {
  			outb(COM1 + UART_DATA, (uint8_t)c);
-@@ -1051,7 +1052,6 @@ static unsigned cons_drain_run(int may_wait, unsigned site)
- 	for (sent = 0; sent < owed; sent++) {
- 		if (!cons_tx_one(may_wait))
+@@ -1062,7 +1063,6 @@ static unsigned cons_drain_run(int may_wait, unsigned site)
  			break;
+ 		if (idle)
+ 			machine_idle_piece();
 -		cons_paint_after(site);
  	}
- 	t = rdtsc_ordered() - t0;
- 	p = fbcons_paint_cycles() - p0;
+ 	if (sent != 0)
+ 		cons_drain_counts[site]++;	/* not one that moved none */

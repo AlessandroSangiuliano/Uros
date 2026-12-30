@@ -6,11 +6,11 @@ Expect: act_test: [0-9]+ of [0-9]+ arms passed
 Premise: none -- its hold is on the path every time the test drives it, and nothing a boot does can skip it: the test's own lines, which the harness asks for, say the path was driven
 
 diff --git a/uros/src/mach_kernel/kern/sched_prim.c b/uros/src/mach_kernel/kern/sched_prim.c
-index c7fba8f2..5a02d55e 100644
+index eff50d4d1..05d8e245c 100644
 --- a/uros/src/mach_kernel/kern/sched_prim.c
 +++ b/uros/src/mach_kernel/kern/sched_prim.c
-@@ -2984,6 +2984,7 @@ urmach_processor_dispatch(
- {
+@@ -3255,6 +3255,7 @@ urmach_processor_dispatch(
+ #endif
  	processor->next_thread = th;
  	urmach_rcu_barrier();
 +	delay(200);
