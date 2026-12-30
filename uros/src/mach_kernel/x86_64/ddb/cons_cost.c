@@ -332,6 +332,10 @@ cons_ring_report(void)
 		      cons_drains(CONS_DRAIN_DEFERRED),
 		      cons_drains(CONS_DRAIN_DOWN), cons_backpressure(),
 		      cons_queued());
+	if (cons_ahead() != 0)
+		report_printf("UrMach x86-64: console: %u bytes went to the "
+			      "wire ahead of some that were queued -- WRONG, "
+			      "two lines are mixed (#849)\n", cons_ahead());
 	cons_report_end();
 }
 
