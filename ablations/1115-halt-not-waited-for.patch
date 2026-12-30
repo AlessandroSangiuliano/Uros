@@ -1,0 +1,31 @@
+Kind: ablation
+Issue: #1115
+Takes out: the harness's wait for the console's last figures in a boot that a test of the kernel's halts, and its question of them -- the run ends a second after the line that says the halt, and bytes that went to the wire ahead of the ring's (#849), which those figures alone say, are read by nobody if they had not come by then
+Script: scripts/harness-lifecycle-check.sh
+Script: --only
+Script: censussaid
+Expect: lifecycle: censussaid (halting|cut): .* -- WRONG
+Note: a stand-in is the guest, so nothing is built and nothing boots, and either accelerator reads the same.  The run of the fixed arm says "lifecycle: 5 PASS, 0 WRONG, 0 NOT ASKED".
+
+diff --git a/scripts/run-x86_64.sh b/scripts/run-x86_64.sh
+index 8516085cd..e57ef2f92 100755
+--- a/scripts/run-x86_64.sh
++++ b/scripts/run-x86_64.sh
+@@ -1465,9 +1465,6 @@ must_report "$CENSUS_OPENS" "$CENSUS_SAID" \
+ # after the line that such a run ends at, and they are where two lines mixed as
+ # the ring was turned off are said (#849); the run ended a second after that
+ # line, whatever was still to come.
+-must_report 'halting the machine' 'console: over this boot the ring was handed over' \
+-	'The machine was to halt and its console never said its last figures: it did not get there, or the run ended first (#1115, #849).' \
+-	'the halt'"'"'s last figures'
+ must_report 'idle_queue_test: starting' 'idle_queue_test: \[requeue\] ' \
+ 	'idle_queue_test started and never said its [requeue]: a thread that it queued beside a processor going idle did not run (#1026).' \
+ 	idle_queue_test
+@@ -3135,7 +3132,6 @@ expected_reports() {
+ 		'idle_print_test: starting' 'idle_print_test: [0-9]* of [0-9]* arms passed' \
+ 		'cpm_test: starting' 'cpm_test: [0-9]* of [0-9]* arms passed' \
+ 		"$CENSUS_OPENS" "$CENSUS_SAID" \
+-		'halting the machine' 'console: over this boot the ring was handed over' \
+ 		'netname_test: started' 'netname_test: [0-9]* of [0-9]* arms passed' \
+ 		'boot_ports_test: asking bootstrap (none)' 'boot_ports_test: [0-9]* of [0-9]* arms passed (none)' \
+ 		'boot_ports_test: asking bootstrap (device)' 'boot_ports_test: [0-9]* of [0-9]* arms passed (device)' \

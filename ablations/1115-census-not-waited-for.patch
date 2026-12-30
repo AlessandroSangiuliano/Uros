@@ -1,0 +1,31 @@
+Kind: ablation
+Issue: #1115
+Takes out: the harness's wait for the quiet census's first report, and its question of it -- a boot whose tests end before the report ends there and passes, and what the census alone says of it, WRONG or not, is asked by nobody, as in entry 41 on 06/12
+Script: scripts/harness-lifecycle-check.sh
+Script: --only
+Script: censussaid
+Expect: lifecycle: censussaid (waits|unsaid): .* -- WRONG
+Note: a stand-in is the guest, so nothing is built and nothing boots, and either accelerator reads the same.  The run of the fixed arm says "lifecycle: 5 PASS, 0 WRONG, 0 NOT ASKED".
+
+diff --git a/scripts/run-x86_64.sh b/scripts/run-x86_64.sh
+index 8516085cd..ae6a6909a 100755
+--- a/scripts/run-x86_64.sh
++++ b/scripts/run-x86_64.sh
+@@ -1458,9 +1458,6 @@ must_report 'cpm_test: starting' 'cpm_test: [0-9]* of [0-9]* arms passed' \
+ 	'cpm_test started and never said its count of arms: a request for pages that lie side by side did not end (#821).' \
+ 	cpm_test
+ # #1115: and the quiet census, its counts once (CENSUS_SAID, above).
+-must_report "$CENSUS_OPENS" "$CENSUS_SAID" \
+-	'The boot ended before the quiet census had said its counts once: what it counts was asked by nobody (#1115).' \
+-	'the census'"'"'s first report'
+ # And a boot that a kernel test halts, its console's last figures.  They come
+ # after the line that such a run ends at, and they are where two lines mixed as
+ # the ring was turned off are said (#849); the run ended a second after that
+@@ -3134,7 +3131,6 @@ expected_reports() {
+ 		'idle_tick_test: starting' 'idle_tick_test: [0-9]* of [0-9]* arms passed' \
+ 		'idle_print_test: starting' 'idle_print_test: [0-9]* of [0-9]* arms passed' \
+ 		'cpm_test: starting' 'cpm_test: [0-9]* of [0-9]* arms passed' \
+-		"$CENSUS_OPENS" "$CENSUS_SAID" \
+ 		'halting the machine' 'console: over this boot the ring was handed over' \
+ 		'netname_test: started' 'netname_test: [0-9]* of [0-9]* arms passed' \
+ 		'boot_ports_test: asking bootstrap (none)' 'boot_ports_test: [0-9]* of [0-9]* arms passed (none)' \
