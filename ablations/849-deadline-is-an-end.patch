@@ -1,0 +1,24 @@
+Kind: ablation
+Issue: #849
+Takes out: the kernel's word that a boot "has not ended" as a failure of the run -- a boot that -b's own deadline restarts ends at its restart, as one that the census restarts does, and is said passed, whatever kept it from its end
+Script: scripts/harness-lifecycle-check.sh
+Script: --only
+Script: deadline
+Expect: lifecycle: deadline late: entry 43 restarted by the kernel's own deadline, .*: exit 0, +passed: reached the end, nothing unexplained .* -- WRONG
+Premise: lifecycle: deadline late: entry 43 restarted by the kernel's own deadline, .*: FAILED, by the kernel's line -- PASS
+Note: the check boots nothing: a stand-in in front of qemu on PATH prints a guest's lines, and each arm's build is asked only for run-x86_64.sh to make its disk
+
+diff --git a/scripts/run-x86_64.sh b/scripts/run-x86_64.sh
+index e164b23c0..b569422aa 100755
+--- a/scripts/run-x86_64.sh
++++ b/scripts/run-x86_64.sh
+@@ -570,8 +570,7 @@ fi
+ DEADLINE=$(sed -n 's/^#define[[:space:]]*RESET_AFTER_DEFAULT[[:space:]]*\([0-9]*\)[^0-9]*.*/\1/p' \
+ 	"$REPO/uros/src/mach_kernel/x86_64/cpu/reset.c" 2>/dev/null | head -n 1)
+ LATE=$(grep -a "^reset: -b: ${DEADLINE:-[0-9]*} seconds since the scheduler started and the boot has not ended" "$LOG" | head -n 1 || true)
+-[ -n "$LATE" ] && BAD=$(printf '%s\n%s' "$BAD" \
+-	"NOT ENDED (#849), -b's deadline restarted it: $LATE" | sed '/^$/d')
++: "$LATE"	# 849-deadline-is-an-end
+ # #661: a line with a character the screen draws as the replacement, because
+ # its font has no glyph for it.  That line does not read on the screen as on
+ # the wire, and on a machine with no serial port the screen is all there is.
