@@ -195,6 +195,8 @@
 #              on request (-S)" passes; quiet with no such line, or entry 43
 #              (-b with -S) quiet after it with no restart, FAILS, cut short;
 #              and the first's log with its end written as before passes too
+#   deadline   a boot that -b's own deadline ended has not passed, and one that
+#              reset_after= asked a deadline for has (#849)
 #   bundlepairs scripts/bundle-pairs.py, which ci/job.sh and the merge test
 #              ask before they boot (#1117): on the tree, 0, every program of
 #              every bundle a server, a test its session tool judges or one
@@ -348,7 +350,7 @@ BUILD=${UROS_BUILD_DIR:-$REPO/uros/build-x86_64}
 LOCK=/tmp/uros-x86_64-run.lock
 ENTRY=6
 KVM=()
-CHECKS=bystander,signals,lockover,refuse,tools,endstop,orphan,killed,unitstop,mtstop,abstop,jobstop,jobfail,jobnokvm,deafqemu,expectcut,splitname,runexpect,klogloss,longline,bundleend,noentry,runend,judgeharness,toolsdisk,refstale,fixedexpect,tries,atline,atlineplan,checkall,suiteruns,i386judge,slots,slotsstop,onecommand,walkreads,stayend,bundlepairs,endwrong,flavourlog,i386flavour,keyedpairs,minors,alonecpus,flagtook,enginestate,judgecounts,gaveup,notstarted,acceltold,notasked,unaskedarm,hostkind,needsbuild,handrun,sweepjobs,sweepsays
+CHECKS=bystander,signals,lockover,refuse,tools,endstop,orphan,killed,unitstop,mtstop,abstop,jobstop,jobfail,jobnokvm,deafqemu,expectcut,splitname,runexpect,klogloss,longline,bundleend,noentry,runend,judgeharness,toolsdisk,refstale,fixedexpect,tries,atline,atlineplan,checkall,suiteruns,i386judge,slots,slotsstop,onecommand,walkreads,stayend,deadline,bundlepairs,endwrong,flavourlog,i386flavour,keyedpairs,minors,alonecpus,flagtook,enginestate,judgecounts,gaveup,notstarted,acceltold,notasked,unaskedarm,hostkind,needsbuild,handrun,sweepjobs,sweepsays
 ONLY=$CHECKS
 OUT=$HOME/uros-tests/lifecycle/$(date +%Y%m%d-%H%M%S)
 
@@ -1970,6 +1972,73 @@ if wanted stayend; then
 		fi
 	else
 		say "stayend stayold" "stay's log had no stay end to write as before ($OUT/stayend-stay.log)" "NOT ASKED"
+	fi
+fi
+
+# ── deadline ──────────────────────────────────────────────────────────
+# #849: a boot that -b's own deadline ended has not passed, though its restart
+# ends the run as the one after the census does.  A stand-in in front of the
+# real qemu prints a boot to its restart and leaves, as qemu does with
+# -no-reboot:
+#   census   entry 43, and the census's word that the boot is over: passed;
+#   late     entry 43, and the kernel's own deadline, its seconds read off
+#            reset.c, with "the boot has not ended": FAILED, by that line;
+#   asked    entry 42, and the seconds that reset_after= asks for there, with
+#            the same words: passed.
+if wanted deadline; then
+	DB=$OUT/deadline-bin
+	dl_own=$(sed -n 's/^#define[[:space:]]*RESET_AFTER_DEFAULT[[:space:]]*\([0-9]*\)[^0-9]*.*/\1/p' \
+		"$REPO/uros/src/mach_kernel/x86_64/cpu/reset.c" | head -n 1)
+	dl_asked=$(sed -n 's/^[[:space:]]*multiboot2 .* -b reset_after=\([0-9]*\) .*/\1/p' \
+		"$REPO/uros/src/mach_kernel/x86_64/boot/grub.cfg" | head -n 1)
+	for c in census late asked; do
+		mkdir -p "$DB/$c"
+		s=$dl_own
+		e=43
+		[ $c = asked ] && s=$dl_asked && e=42
+		{
+			echo '#!/bin/bash'
+			echo "# A guest whose run is the deadline check's $c (#849)."
+			echo 'echo "UrMach x86-64: reached 32-bit multiboot entry"'
+			echo 'echo "UrMach x86-64: entering setup_main"'
+			echo "echo \"reset: -b: the machine restarts after the quiet census, five seconds after a panic, or in $s seconds (#373)\""
+			echo 'echo "state_test: PASS — 54 checks on the flavour dispatch: the stand-in of the deadline check"'
+			echo 'echo "startup: first thread"'
+			if [ $c = census ]; then
+				echo 'echo "quiet_census: -b: the boot is over; restarting the machine (#373)"'
+			else
+				echo "echo \"reset: -b: $s seconds since the scheduler started and the boot has not ended; restarting the machine (#373)\""
+			fi
+			echo 'sleep 1'
+		} > "$DB/$c/qemu-system-x86_64"
+		chmod +x "$DB/$c/qemu-system-x86_64"
+		KEPT_PATH=$PATH
+		PATH=$DB/$c:$PATH
+		UROS_X86_64_LOG="$OUT/deadline-$c.log" "$REPO/scripts/run-x86_64.sh" "${KVM[@]}" \
+			--entry $e 20 > "$OUT/deadline-$c.out" 2>&1
+		eval "deadline_rc_$c=\$?"
+		PATH=$KEPT_PATH
+	done
+	dl_head() {	# FILE: the verdict's first line
+		grep -m1 -E '^  (passed|FAILED|NOT SEEN WHOLE)' "$1" || echo "no verdict"
+	}
+	if [ -z "$dl_own" ] || [ -z "$dl_asked" ] || [ "$dl_own" = "$dl_asked" ]; then
+		say deadline "the kernel's own deadline (${dl_own:-not read}) and the one that entry 42 asks for (${dl_asked:-not read}) are not two numbers, so nothing tells them apart" WRONG
+	fi
+	for c in census asked; do
+		w="entry 43 to the census's own restart"
+		[ $c = asked ] && w="entry 42 to the deadline that it asks for, $dl_asked s"
+		eval "r=\$deadline_rc_$c"
+		if [ "$r" = 0 ] && grep -q '^  passed: reached the end' "$OUT/deadline-$c.out"; then
+			say "deadline $c" "$w: passed" PASS
+		else
+			say "deadline $c" "$w: exit $r, $(dl_head "$OUT/deadline-$c.out") ($OUT/deadline-$c.out)" WRONG
+		fi
+	done
+	if [ "$deadline_rc_late" = 1 ] && grep -q "^    NOT ENDED (#849), -b's deadline restarted it: " "$OUT/deadline-late.out"; then
+		say "deadline late" "entry 43 restarted by the kernel's own deadline, $dl_own s: FAILED, by the kernel's line" PASS
+	else
+		say "deadline late" "entry 43 restarted by the kernel's own deadline, $dl_own s: exit $deadline_rc_late, $(dl_head "$OUT/deadline-late.out") ($OUT/deadline-late.out)" WRONG
 	fi
 fi
 
