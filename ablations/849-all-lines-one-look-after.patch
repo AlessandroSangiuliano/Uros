@@ -13,12 +13,12 @@ Accel: tcg
 Note: under TCG only, as 661-boot-lines-wire-only: the tool refuses --all-lines with --kvm (#679)
 
 diff --git a/scripts/fbcons-readback.py b/scripts/fbcons-readback.py
-index 750e0d685..1b77de987 100755
+index 91eae7075..ba3c0933a 100755
 --- a/scripts/fbcons-readback.py
 +++ b/scripts/fbcons-readback.py
-@@ -923,7 +923,7 @@ def main():
+@@ -969,7 +969,7 @@ def main():
                  wire = pump()
-                 now = look()
+                 on = look()
                  if text in wire:
 -                    for n in range(LOOKS + 1):
 +                    for n in range(2):
