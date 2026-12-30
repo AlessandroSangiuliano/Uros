@@ -1,0 +1,22 @@
+Kind: ablation
+Issue: #1120
+Takes out: --then-wait-for's looking only at what came after the typing -- it takes a line that was on the wire before it for the answer, and a machine that never answered passes.
+Script: scripts/harness-lifecycle-check.sh
+Script: --only
+Script: screensays
+Expect: lifecycle: screensays stale: .* -- WRONG
+Note: nothing is booted: the wire is a stand-in's, so either accelerator reads the same.
+
+diff --git a/scripts/fbcons-readback.py b/scripts/fbcons-readback.py
+index 91eae7075..c293b7e1a 100755
+--- a/scripts/fbcons-readback.py
++++ b/scripts/fbcons-readback.py
+@@ -1196,7 +1196,7 @@ def main():
+             os.write(fd_in, a.send.encode().decode("unicode_escape")
+                      .encode("latin-1"))
+             if a.then_wait_for is not None and not wait_for(
+-                    a.then_wait_for, min(30.0, a.budget), since=typed_at):
++                    a.then_wait_for, min(30.0, a.budget)):
+                 print(f"fbcons-readback: typed {a.send!r} and never saw "
+                       f"{a.then_wait_for!r} — the machine did not answer, "
+                       f"which says nothing about the framebuffer"

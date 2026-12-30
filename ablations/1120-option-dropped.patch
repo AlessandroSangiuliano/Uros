@@ -1,0 +1,34 @@
+Kind: ablation
+Issue: #1120
+Takes out: fbcons-readback.py's refusal of an option that the run would not look at -- --then-wait-for without --send, --expect with --all-lines, --settle or --send where the machine is stopped -- which it takes in silence again, and gives a verdict on what is left.
+Script: scripts/harness-lifecycle-check.sh
+Script: --only
+Script: screensays
+Expect: lifecycle: screensays dropped-[a-z]+: .* -- WRONG
+Note: nothing is booted: the machine is a stand-in, so either accelerator reads the same.
+
+diff --git a/scripts/fbcons-readback.py b/scripts/fbcons-readback.py
+index 91eae7075..1ccc3afdc 100755
+--- a/scripts/fbcons-readback.py
++++ b/scripts/fbcons-readback.py
+@@ -586,20 +586,8 @@ def main():
+     # its caller reads a verdict on what was not asked.
+     if a.no_uart and a.send is not None:
+         ap.error("--send types at the serial line, and --no-uart has none")
+-    if a.then_wait_for is not None and a.send is None:
+-        ap.error("--then-wait-for waits for the answer to what --send types, "
+-                 "and there is no --send")
+-    if a.freeze and a.send is not None:
+-        ap.error("--send types at a machine that runs, and --freeze has "
+-                 "stopped it by then")
+     if a.settle is None:
+         a.settle = 1.5
+-    elif a.freeze or a.no_uart or a.all_lines:
+-        ap.error("--settle lets the machine run on before the one look, and "
+-                 "--freeze, --no-uart and --all-lines stop it")
+-    if a.expect and a.all_lines:
+-        ap.error("--expect asks one look at the screen, and is not given with "
+-                 "--all-lines, which compares every line of the boot")
+     if a.absent and (a.no_uart or a.all_lines):
+         ap.error("--absent asks the wire for a line before the screen, and "
+                  "is not given with --no-uart, which has no wire, or with "

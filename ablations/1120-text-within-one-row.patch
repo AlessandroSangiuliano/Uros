@@ -1,0 +1,27 @@
+Kind: ablation
+Issue: #1120
+Takes out: fbcons-readback.py's looking for a text from one row of the screen to the next -- each row is looked at by itself again, and a text that the screen wraps is on none: --expect and --once do not find it, and --absent says that it is not there.
+Script: scripts/harness-lifecycle-check.sh
+Script: --only
+Script: screensays
+Expect: lifecycle: screensays (wraps|hidden): .* -- WRONG
+Note: nothing is booted: the screen is a stand-in's, so either accelerator reads the same.
+
+diff --git a/scripts/fbcons-readback.py b/scripts/fbcons-readback.py
+index 91eae7075..5fc73ce88 100755
+--- a/scripts/fbcons-readback.py
++++ b/scripts/fbcons-readback.py
+@@ -189,12 +189,7 @@ def rows_with(text, lines, cols):
+     the census's WRONG, of 162 characters, is on two rows of a screen of 160.
+     Each row is taken with its blanks up to the width, so that a text goes on
+     only from a row that is full."""
+-    screen = "".join(l.ljust(cols) for l in lines)
+-    on, at = set(), screen.find(text)
+-    while at >= 0:
+-        on.add(at // cols)
+-        at = screen.find(text, at + 1)
+-    return len(on)
++    return sum(1 for l in lines if text in l)
+ 
+ 
+ # A kernel whose screen never opened says so, in one of these (#568, #567):
