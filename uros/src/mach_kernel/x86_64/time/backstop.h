@@ -34,7 +34,7 @@ void		backstop_start(void);
  * (#1026): whether the backstop still beats, and if it has been silent a
  * second past the beat that was due, the RTC's register C read again, or the
  * 8254 started again -- counted, and said WRONG where the processor watched
- * all of it.  Interrupts off.
+ * all of it, but for an RTC that had not beaten.  Interrupts off.
  */
 void		backstop_tick(void);
 
@@ -48,6 +48,7 @@ uint64_t	backstop_interrupts(void);
 uint32_t	backstop_mended(void);		/* the machine's silences */
 uint32_t	backstop_mended_asked(void);	/* callout_test [9]'s */
 uint32_t	backstop_mended_unseen(void);	/* the master asleep (#1026) */
+uint32_t	backstop_still(void);		/* the RTC's own (#1026) */
 const char	*backstop_why_none(void);
 void		backstop_drain_report(void);	/* thread context */
 

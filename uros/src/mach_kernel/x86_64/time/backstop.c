@@ -91,6 +91,12 @@ static uint32_t			mended_ms[BACKSTOP_SAID];	/* how long silent */
 static uint32_t			mended_gap_ms[BACKSTOP_SAID];	/* looked every */
 static volatile uint32_t	mended_asked;	/* callout_test [9]'s */
 static volatile uint32_t	mended_unseen;	/* with the master asleep */
+static volatile uint32_t	still;		/* the RTC's own silences */
+static volatile uint32_t	still_said;
+static uint32_t			still_ms[BACKSTOP_SAID];
+static int			still_came[BACKSTOP_SAID];
+static unsigned			mended_row;	/* since it beat last */
+static volatile int		gone;		/* 1 to be said, 2 said */
 static volatile int		silence_asked;
 static volatile int		skip_ack;
 static const char		*why_none = "not started";
@@ -264,7 +270,8 @@ backstop_tick(void)
 {
 	uint64_t	rate = tsc_hz(), now, b, gap, silent;
 	uint32_t	k;
-	int		beat, away;
+	int		beat, away, beaten = 1, coming = 0;
+	uint8_t		flags;
 
 	/*
 	 * Not before it was proved: while a device is tried its interrupts are
@@ -303,8 +310,10 @@ backstop_tick(void)
 	 */
 	beat = b != seen_beats || now < seen_tsc;
 	away = gap >= BACKSTOP_LOOK_GAP_MS * rate / 1000;
-	if (beat)
+	if (beat) {
 		beat_tsc = now;
+		mended_row = 0;
+	}
 	if (beat || away) {
 		seen_beats = b;
 		seen_tsc = now;
@@ -320,17 +329,50 @@ backstop_tick(void)
 		  BACKSTOP_RTC_HZ : BACKSTOP_PIT_HZ)) * rate / 1000;
 	if (now - (away ? beat_tsc : seen_tsc) < silent)
 		return;
-	if (source == BACKSTOP_RTC)
-		(void) rtc_periodic_ack();
-	else
+	/*
+	 * 🔴 AN RTC THAT HAS NOT BEATEN HAS LOST NO INTERRUPT (#1026).  Its
+	 * register C has the flag of every beat since it was read last: with
+	 * none there the clock itself stood still.  A guest's does while its
+	 * host does not run what emulates it, and the processors run on: a
+	 * boot on OMEGA, whose disk kept every guest waiting, said WRONG so of
+	 * 1509 ms, and so did one whose QEMU had its main thread alone stopped
+	 * for 2.5 s.  The 8254, the backstop until then, is KVM's own, and no
+	 * thread of QEMU's keeps it.  Nor is an interrupt lost that is at this
+	 * processor's APIC as it looks: the clock beat late, and this handler
+	 * holds it up.  Those are said as what they are, and counted apart.
+	 *
+	 * Where the flag has not raised the line, the clock is started again:
+	 * somebody else's write to its registers stops it as well.
+	 */
+	if (source == BACKSTOP_RTC) {
+		flags = rtc_periodic_ack();
+		beaten = (flags & RTC_C_PERIODIC) != 0;
+		coming = lapic_requested(BACKSTOP_VECTOR);
+		if (!(flags & RTC_C_RAISED))
+			rtc_periodic_start(0);
+	} else
 		(void) pit_periodic_start(BACKSTOP_PIT_HZ);
 	seen_tsc = now;
 	beat_tsc = now;
+	if (++mended_row == BACKSTOP_SAID && gone == 0) {
+		gone = 1;
+		machine_idle_note();
+	}
 	if (silence_asked) {
 		silence_asked = 0;
 		mended_asked++;
 	} else if (away) {
 		mended_unseen++;
+	} else if (!beaten || coming) {
+		k = still;
+		if (k < BACKSTOP_SAID) {
+			still_ms[k] = (uint32_t)
+			    ((now - silence_from) / (rate / 1000));
+			still_came[k] = coming;
+		}
+		smp_wmb();		/* the figures before the count */
+		still = k + 1;
+		machine_idle_note();
 	} else {
 		k = mended;
 		if (k < BACKSTOP_SAID) {
@@ -399,6 +441,12 @@ backstop_mended_unseen(void)
 	return (mended_unseen);
 }
 
+uint32_t
+backstop_still(void)
+{
+	return (still);
+}
+
 const char *
 backstop_why_none(void)
 {
@@ -409,8 +457,17 @@ backstop_why_none(void)
  * The silences the boot processor's tick mended, the machine's own and not a
  * test's: each of the first BACKSTOP_SAID said once, WRONG -- a device's
  * interrupt that stopped coming is what #1061 is about -- by whoever moves
- * mended_said past it.  Thread context, from clock_event_drain_reports().
+ * mended_said past it.  The RTC's own, which had not beaten, are said as well,
+ * and are not WRONG (#1026) -- but for a backstop that has not beaten once in
+ * all of BACKSTOP_SAID of them, whoever's: a loss is found by nothing then.
+ * Thread context, from clock_event_drain_reports().
  */
+static const char *
+backstop_nth(uint32_t s)
+{
+	return (s == 0 ? "st" : s == 1 ? "nd" : s == 2 ? "rd" : "th");
+}
+
 void
 backstop_drain_report(void)
 {
@@ -426,8 +483,23 @@ backstop_drain_report(void)
 			       source == BACKSTOP_RTC ?
 			       "its register C read again" :
 			       "its channel 0 started again", s + 1,
-			       s == 0 ? "st" : s == 1 ? "nd" : s == 2 ? "rd"
-			       : "th");
+			       backstop_nth(s));
+	k = still;
+	smp_rmb();
+	while ((s = still_said) < k && s < BACKSTOP_SAID)
+		if (__sync_bool_compare_and_swap(&still_said, s, s + 1))
+			printf("clock_event: the backstop, the RTC, did not "
+			       "beat for %u ms, and none of its interrupts "
+			       "was lost: %s, the %u%s time (#1026)\n",
+			       still_ms[s], still_came[s] ?
+			       "its next one came as the master looked" :
+			       "its register C had no flag, and it was started "
+			       "again", s + 1, backstop_nth(s));
+	if (gone == 1 && __sync_bool_compare_and_swap(&gone, 1, 2))
+		printf("clock_event: the backstop, %s, has not beaten since it "
+		       "was mended %u times: a timer interrupt lost by a "
+		       "processor alone is found by nothing -- WRONG (#1026)\n",
+		       backstop_name(), BACKSTOP_SAID);
 }
 
 /*

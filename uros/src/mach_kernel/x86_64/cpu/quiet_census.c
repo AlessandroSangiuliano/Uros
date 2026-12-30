@@ -1064,9 +1064,9 @@ quiet_deferrals_so_far(int periodic)
 
 /*
  * #1061: the backstop -- which device, its interrupts so far and the silences
- * the master's tick mended, the machine's and callout_test [9]'s, and those it
- * mended with its tick stopped, having seen no end of them (#1026) -- or why
- * there is none.
+ * the master's tick mended, the machine's and callout_test [9]'s, those it
+ * mended with its tick stopped, having seen no end of them, and the RTC's own,
+ * which had not beaten (#1026) -- or why there is none.
  */
 static void
 quiet_backstop_so_far(int periodic)
@@ -1078,11 +1078,12 @@ quiet_backstop_so_far(int periodic)
 	}
 	printf_log_only_if(periodic, "quiet_census: the backstop, %s: %llu "
 			   "interrupts, %u silences mended, %u asked by "
-			   "callout_test and %u with the master asleep "
-			   "(#1061)\n", backstop_name(),
+			   "callout_test, %u with the master asleep and %u "
+			   "of a clock that had not beaten (#1061)\n",
+			   backstop_name(),
 			   (unsigned long long) backstop_interrupts(),
 			   backstop_mended(), backstop_mended_asked(),
-			   backstop_mended_unseen());
+			   backstop_mended_unseen(), backstop_still());
 }
 
 /*
