@@ -1,30 +1,35 @@
 Kind: widen
 Issue: #777
-Holds open: the woken threads of act_test's arms 39 and 40 for 20 ms or so, running, before their first receive and before they count a wakeup -- what a virtual processor that is slow to wake looks like to these arms, on any host: a spin, because a thread asleep in a wait would read as one that has come to wait.  The arms' waits sleep and sit it out
+Holds open: the woken threads of act_test's arms 39 and 40 for 200 ms or so, running, before their first receive and before they count a wakeup -- what a virtual processor that is slow to wake looks like to these arms, on any host: a spin, because a thread asleep in a wait would read as one that has come to wait.  The arms' waits sleep and sit it out.  A wait of 777-waits-in-polls has them slow until its polls are over: how long 4000 of them last is the host's to say, a millisecond or two with nothing else to run and more than 200 ms beside other programs under TCG, where that ablation was missed in the sweep of 27/12 and on victus the same day (#975)
 Run: --entry 14 300 -smp 4
 Premise: none -- its hold is on the path every time the test drives it, and nothing a boot does can skip it: the test's own lines, which the harness asks for, say the path was driven
 
 diff --git a/uros/src/tests/act_test/act_test.c b/uros/src/tests/act_test/act_test.c
 --- a/uros/src/tests/act_test/act_test.c
 +++ b/uros/src/tests/act_test/act_test.c
-@@ -7514,6 +7514,16 @@ arm_thread_waiting(volatile mach_port_t *thread)
- 	}
- }
+@@ -8750,6 +8750,21 @@ static pthread_t volatile arm_thirty_nine_noise_self;
+  */
+ #define	ARM_WAITING_MS	40000
  
-+/* 777-widen-slow-thread: about 20 ms at 3 GHz, running */
++/*
++ * 777-widen-slow-thread: about 200 ms at 3 GHz, running, and for as long as a
++ * wait that is made of polls goes on: 777-waits-in-polls says when.
++ */
++static volatile int	arm_polled;
++
 +static void
 +arm_slow_thread(void)
 +{
 +	unsigned long long	t = __builtin_ia32_rdtsc();
 +
-+	while (__builtin_ia32_rdtsc() - t < 60000000ULL)
++	while (arm_polled || __builtin_ia32_rdtsc() - t < 600000000ULL)
 +		;
 +}
 +
- /* -N, as the kernel says it.  arm 39 and arm 40. */
  static int
- arm_direct_switch(mach_port_t host)
-@@ -7559,6 +7569,7 @@ arm_thirty_nine_receiver(void *arg)
+ arm_thread_waiting(volatile mach_port_t *thread)
+ {
+@@ -8833,6 +8848,7 @@ arm_thirty_nine_receiver(void *arg)
  
  	(void) arg;
  	arm_thirty_nine_thread = mach_thread_self();
@@ -32,7 +37,7 @@ diff --git a/uros/src/tests/act_test/act_test.c b/uros/src/tests/act_test/act_te
  	for (;;) {
  		mr = mach_msg(&m.h, MACH_RCV_MSG, 0, sizeof m,
  			      arm_thirty_nine_port, MACH_MSG_TIMEOUT_NONE,
-@@ -7571,6 +7582,7 @@ arm_thirty_nine_receiver(void *arg)
+@@ -8845,6 +8861,7 @@ arm_thirty_nine_receiver(void *arg)
  			arm_thirty_nine_returned = 1;
  			return NULL;
  		}
@@ -40,7 +45,7 @@ diff --git a/uros/src/tests/act_test/act_test.c b/uros/src/tests/act_test/act_te
  		arm_thirty_nine_got++;
  	}
  }
-@@ -8118,11 +8130,13 @@ arm_forty_receiver(void *arg)
+@@ -9397,11 +9414,13 @@ arm_forty_receiver(void *arg)
  
  	(void) arg;
  	arm_forty_thread = mach_thread_self();

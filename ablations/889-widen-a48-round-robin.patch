@@ -1,14 +1,15 @@
 Kind: widen
 Issue: #889
-Holds open: the order of the run queue in act_test [48] at one processor -- every thread of the arm at POLICY_RR, quantum 50 ms, and one priority, so that where a thread goes back on the queue decides who runs next and nothing else does: the hint thread hands off to the thread it names in a loop, and with the fix it goes to the tail and the arm's main thread and its killer get their turns; under timesharing the priorities moved enough that the stop came only now and then (3 boots in about 45 of the merge tests' IOMMU entries under TCG at -smp 1, on omen).  Its first version asked for a quantum of 0, which thread_set_policy() refuses (#787), and threw the answer away: in force nowhere, its A/B tested timesharing.  Each answer is counted now, the first refusal is said, and the arm's first line says whether its own thread's was taken
+Holds open: the order of the run queue in act_test [48] at one processor -- every thread of the arm at POLICY_RR, quantum 50 ms, and one priority, so that where a thread goes back on the queue decides who runs next and nothing else does: the hint thread hands off to the thread it names in a loop, and with the fix it goes to the tail and the arm's main thread and its killer get their turns; under timesharing the priorities moved enough that the stop came only now and then (3 boots in about 45 of the merge tests' IOMMU entries under TCG at -smp 1, on omen).  Its first version asked for a quantum of 0, which thread_set_policy() refuses (#787), and threw the answer away: in force nowhere, its A/B tested timesharing.  Each answer is counted now, the first refusal is said, and the arm's first line says whether its own thread's was taken.  And that thread has its own policy back after the race: it kept this one for every arm that came after, and act_test [75], which spins until another thread has begun to end a task, never ended at one processor
 Run: --entry 14 300 -smp 1
 Premise: act_test: \[48\] 889-widen-a48-round-robin: the arm's threads at POLICY_RR, quantum 50 ms, priority [0-9]+ -- this thread's set taken
+Premise: act_test: \[48\] 889-widen-a48-round-robin: [0-9]+ thread\(s\) set to POLICY_RR, 0 refused, and this one's own policy given back
 
 diff --git a/uros/src/tests/act_test/act_test.c b/uros/src/tests/act_test/act_test.c
-index a63625f11..0839516b6 100644
+index 50076aad3..e984380e4 100644
 --- a/uros/src/tests/act_test/act_test.c
 +++ b/uros/src/tests/act_test/act_test.c
-@@ -11018,6 +11018,44 @@ static volatile int		a48_go, a48_kill_go, a48_stop;
+@@ -12179,6 +12179,64 @@ static volatile int		a48_go, a48_kill_go, a48_stop;
  static volatile int		a48_self_done, a48_switch_done, a48_kill_done;
  static volatile unsigned	a48_selfs, a48_switches, a48_kills;
  
@@ -18,7 +19,7 @@ index a63625f11..0839516b6 100644
 + * next, and nothing else does.
 + */
 +static mach_port_t		a48_pset = MACH_PORT_NULL;
-+static int			a48_pri = -1;
++static int			a48_pri = -1, a48_max;
 +static volatile unsigned	a48_rr_set, a48_rr_refused;
 +
 +/*
@@ -50,10 +51,30 @@ index a63625f11..0839516b6 100644
 +		       "force\n", kr);
 +}
 +
++/*
++ * And the arm's own thread has its policy back once the race is over: the arms
++ * after this one are asked under it, and one that spins at a fixed priority
++ * keeps whoever it waits for from running, at one processor.
++ */
++static int
++a48_policy_back(void)
++{
++	policy_timeshare_base_data_t	base;
++	policy_timeshare_limit_data_t	limit;
++
++	base.base_priority = a48_pri;
++	limit.max_priority = a48_max;
++	return thread_set_policy(mach_thread_self(), a48_pset, POLICY_TIMESHARE,
++				 (integer_t *) &base,
++				 POLICY_TIMESHARE_BASE_COUNT,
++				 (integer_t *) &limit,
++				 POLICY_TIMESHARE_LIMIT_COUNT) == KERN_SUCCESS;
++}
++
  static void
  a48_wait_for(volatile int *flag)
  {
-@@ -11031,6 +11069,7 @@ a48_self_loop(void *arg)
+@@ -12192,6 +12250,7 @@ a48_self_loop(void *arg)
  	mach_port_t	t;
  
  	(void) arg;
@@ -61,7 +82,7 @@ index a63625f11..0839516b6 100644
  	a48_hint = mach_thread_self();
  	a48_wait_for(&a48_go);
  	while (!a48_stop) {
-@@ -11047,6 +11086,7 @@ static void *
+@@ -12208,6 +12267,7 @@ static void *
  a48_switch_loop(void *arg)
  {
  	(void) arg;
@@ -69,7 +90,7 @@ index a63625f11..0839516b6 100644
  	a48_wait_for(&a48_go);
  	while (!a48_stop) {
  		(void) thread_switch(a48_hint, SWITCH_OPTION_NONE, 0);
-@@ -11073,6 +11113,7 @@ a48_kill_loop(void *arg)
+@@ -12234,6 +12294,7 @@ a48_kill_loop(void *arg)
  	unsigned			i, round;
  
  	(void) arg;
@@ -77,7 +98,7 @@ index a63625f11..0839516b6 100644
  	a48_wait_for(&a48_kill_go);
  	if (vm_allocate(mach_task_self(), &stack, vm_page_size, TRUE)
  	    != KERN_SUCCESS)
-@@ -11085,6 +11126,7 @@ a48_kill_loop(void *arg)
+@@ -12246,6 +12307,7 @@ a48_kill_loop(void *arg)
  	for (round = 0; round < A48_KILLS; round++) {
  		if (thread_create(mach_task_self(), &t) != KERN_SUCCESS)
  			break;
@@ -85,7 +106,7 @@ index a63625f11..0839516b6 100644
  		if (thread_set_state(t, x86_64_THREAD_STATE,
  				     (thread_state_t) &state,
  				     x86_64_THREAD_STATE_COUNT) != KERN_SUCCESS ||
-@@ -11153,6 +11195,28 @@ arm_forty_eight_hint_and_lock_order(void)
+@@ -12314,6 +12376,30 @@ arm_forty_eight_hint_and_lock_order(void)
  	    KERN_SUCCESS && n >= HOST_TIME_INFO_COUNT)
  		a48_tsc_hz = (uint64_t) ti.tsc_hz_high << 32 | ti.tsc_hz_low;
  	(void) mach_port_deallocate(mach_task_self(), host);
@@ -102,8 +123,10 @@ index a63625f11..0839516b6 100644
 +		    host_processor_set_priv(hp, name, &a48_pset)
 +		    == KERN_SUCCESS &&
 +		    thread_info(mach_thread_self(), THREAD_SCHED_TIMESHARE_INFO,
-+				(thread_info_t) &ts, &tn) == KERN_SUCCESS)
++				(thread_info_t) &ts, &tn) == KERN_SUCCESS) {
 +			a48_pri = ts.base_priority;
++			a48_max = ts.max_priority;
++		}
 +		a48_rr(mach_thread_self());
 +		printf("act_test: [48] 889-widen-a48-round-robin: the arm's "
 +		       "threads at POLICY_RR, quantum 50 ms, priority %d -- this "
@@ -114,14 +137,16 @@ index a63625f11..0839516b6 100644
  	if (pthread_create(&self, NULL, a48_self_loop, NULL) != 0) {
  		printf("act_test: [48] pthread_create failed — WRONG\n");
  		return 0;
-@@ -11173,6 +11237,11 @@ arm_forty_eight_hint_and_lock_order(void)
+@@ -12334,6 +12420,13 @@ arm_forty_eight_hint_and_lock_order(void)
  	a48_stop = 1;
  	a48_wait(&a48_switch_done, A48_MS_LIMIT / 4);
  	a48_wait(&a48_self_done, A48_MS_LIMIT / 4);
 +	/* 889-widen-a48-round-robin, after the race: through no port (#1148). */
 +	(void) snprintf(line, sizeof line, "act_test: [48] "
 +			"889-widen-a48-round-robin: %u thread(s) set to "
-+			"POLICY_RR, %u refused\n", a48_rr_set, a48_rr_refused);
++			"POLICY_RR, %u refused, and this one's own policy %s\n",
++			a48_rr_set, a48_rr_refused,
++			a48_policy_back() ? "given back" : "NOT given back");
 +	mach_print(line);
  	if (a48_tsc_hz == 0)
  		mach_print("act_test: [48] the host gave no TSC rate: the waits "

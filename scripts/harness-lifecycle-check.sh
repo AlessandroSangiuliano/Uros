@@ -70,6 +70,10 @@
 #              Expect lying across a line another writer cut in two, as the
 #              harness's verdict reads it, and not one on no line (#943);
 #              nothing is booted
+#   splitname  the same reading finds a function that an Expect names where the
+#              backtrace has it under the name GCC gave a part or a clone of
+#              it, and not another whose name begins the same (#975); nothing
+#              is booted
 #   runexpect  ablate.sh reads a Run: ablation's Expect in what run-x86_64.sh
 #              printed as well as in the serial log: a probe whose Expect is
 #              the harness's first line, on no line of the log, is CAUGHT --
@@ -303,6 +307,10 @@
 #   sweepjobs  campaign.yml's Plan step, taken from it as it is, gives a sweep
 #              the jobs its patches ask for when it was dispatched with fewer,
 #              and leaves it more than they ask for (#975); nothing is booted
+#   sweepsays  what a sweep says of a patch, ci/sweep-verdict.sh's: a miss and
+#              a fixed tree that failed told apart, and a tree that did not
+#              build from a boot that could not be made (#975); nothing is
+#              booted
 #
 # Each line ends PASS or WRONG; a check that could not be posed says NOT
 # ASKED.  The boots are entry 6's, which ends as soon as ring 3 has answered --
@@ -340,7 +348,7 @@ BUILD=${UROS_BUILD_DIR:-$REPO/uros/build-x86_64}
 LOCK=/tmp/uros-x86_64-run.lock
 ENTRY=6
 KVM=()
-CHECKS=bystander,signals,lockover,refuse,tools,endstop,orphan,killed,unitstop,mtstop,abstop,jobstop,jobfail,jobnokvm,deafqemu,expectcut,runexpect,klogloss,longline,bundleend,noentry,runend,judgeharness,toolsdisk,refstale,fixedexpect,tries,atline,atlineplan,checkall,suiteruns,i386judge,slots,slotsstop,onecommand,walkreads,stayend,bundlepairs,endwrong,flavourlog,i386flavour,keyedpairs,minors,alonecpus,flagtook,enginestate,judgecounts,gaveup,notstarted,acceltold,notasked,unaskedarm,hostkind,needsbuild,handrun,sweepjobs
+CHECKS=bystander,signals,lockover,refuse,tools,endstop,orphan,killed,unitstop,mtstop,abstop,jobstop,jobfail,jobnokvm,deafqemu,expectcut,splitname,runexpect,klogloss,longline,bundleend,noentry,runend,judgeharness,toolsdisk,refstale,fixedexpect,tries,atline,atlineplan,checkall,suiteruns,i386judge,slots,slotsstop,onecommand,walkreads,stayend,bundlepairs,endwrong,flavourlog,i386flavour,keyedpairs,minors,alonecpus,flagtook,enginestate,judgecounts,gaveup,notstarted,acceltold,notasked,unaskedarm,hostkind,needsbuild,handrun,sweepjobs,sweepsays
 ONLY=$CHECKS
 OUT=$HOME/uros-tests/lifecycle/$(date +%Y%m%d-%H%M%S)
 
@@ -1396,6 +1404,42 @@ if wanted expectcut; then
 		say expectcut "an Expect on no line of the log MATCHED ($cut)" WRONG
 	else
 		say expectcut "an Expect lying across a line another writer cut in two matched, the line rejoined, and one on no line did not" PASS
+	fi
+fi
+
+# ── splitname ──────────────────────────────────────────────────────────
+# #975: GCC splits a function in two, or clones it, in one build and not in the
+# next, and a backtrace then has <thread_doassign.part.0+0x8b> where an Expect
+# asks for <thread_doassign\+0x: 787-doassign-no-recheck read NOT CAUGHT in the
+# sweep of 27/12, under TCG and under KVM, with its panic in both logs.  Asked
+# of ablate-match.sh over a log written here: the plain name found where the
+# line has the compiler's, one with two such names too, the compiler's name
+# itself still found, and not found: a function whose name only begins as the
+# line's does.
+if wanted splitname; then
+	split="$OUT/splitname.log"
+	{
+		echo '  cpu 0 backtrace (addr2line for file and line):'
+		echo '    0xffffffff801e051b <thread_doassign.part.0+0x000000000000008b>'
+		echo '    0xffffffff801722d7 <task_assign.constprop.0.isra.0+0x0000000000000017>'
+	} > "$split"
+	bad=
+	while IFS='|' read -r want ere; do
+		printf '%s\n' "$ere" > "$OUT/splitname.ere"
+		"$REPO/scripts/ablate-match.sh" "$split" "$OUT/splitname.ere"
+		got=$?
+		[ $got = "$want" ] || bad="$bad; $ere answered $got and not $want"
+	done <<-'EOF'
+		0|<thread_doassign\+0x[0-9a-f]+>
+		0|<task_assign\+0x
+		0|<thread_doassign\.part\.0\+0x
+		1|<thread_do\+0x
+		1|<thread_assign\+0x
+	EOF
+	if [ -n "$bad" ]; then
+		say splitname "of a backtrace with <thread_doassign.part.0+0x8b> and <task_assign.constprop.0.isra.0+0x17>${bad} (0 found, 1 not found, $split)" WRONG
+	else
+		say splitname "a function named by an Expect was found where the backtrace has GCC's name for a part or a clone of it, and that name too, and one whose name only begins the same was not" PASS
 	fi
 fi
 
@@ -3973,8 +4017,9 @@ fi
 #   premise  two checks, the one the ablation breaks and another NOT ASKED, and
 #            a Premise: naming the first's PASS: the fixed boot PASSED, the
 #            ablated one CAUGHT, exit 0;
-#   job      the line ci/job.sh's sweep looks for, to say that reason and not a
-#            premise's, is in what arms and alone printed and not in premise's.
+#   job      what ci/job.sh's sweep says of each, ci/sweep-verdict.sh's: that
+#            reason, and not a premise's, of arms and of alone, and of premise
+#            that it was caught.
 if wanted unaskedarm; then
 	UA=$OUT/unaskedarm
 	rm -rf "$UA"
@@ -4042,13 +4087,17 @@ if wanted unaskedarm; then
 	alone|4|ablated=NOT ASKED|a check NOT ASKED in the ablated arm, run alone
 	premise|0|fixed=PASSED;ablated=CAUGHT|a check NOT ASKED beside the one its Premise: names
 	EOF
-	line=$(sed -n "s/^[[:space:]]*elif grep -q '\(\^ablate: [^']*\)' .*/\1/p" "$REPO/scripts/ci/job.sh")
-	if [ -z "$(ua_rows alone)" ] || [ -z "$(ua_rows arms)" ]; then
-		say "unaskedarm job" "arms or alone has no row, so ci/job.sh's line could not be looked for" "NOT ASKED"
-	elif [ -n "$line" ] && grep -q "$line" "$UA/alone.out" && grep -q "$line" "$UA/arms.out" && ! grep -q "$line" "$UA/premise.out"; then
-		say "unaskedarm job" "the line ci/job.sh's sweep looks for is in both runs that were not asked, and not in the one that was" PASS
+	ua_said() {	# NAME: what a sweep says of that run
+		"$REPO/scripts/ci/sweep-verdict.sh" "$(cat "$UA/$1.rc")" "$UA/$1.out"
+	}
+	if [ -z "$(ua_rows alone)" ] || [ -z "$(ua_rows arms)" ] || [ -z "$(ua_rows premise)" ]; then
+		say "unaskedarm job" "a run has no row, so what a sweep says of it could not be looked at" "NOT ASKED"
+	elif [[ $(ua_said alone) == "1 not askable: a check of its script said NOT ASKED "* ]] &&
+	     [[ $(ua_said arms) == "1 not askable: a check of its script said NOT ASKED "* ]] &&
+	     [ "$(ua_said premise)" = "0 CAUGHT, caught 1 of 1" ]; then
+		say "unaskedarm job" "a sweep says of both runs that were not asked that a check of theirs was NOT ASKED, and of the one that was that it was caught" PASS
 	else
-		say "unaskedarm job" "the line ci/job.sh's sweep looks for, \"${line:-none}\", is not in the two runs that were not asked alone ($UA)" WRONG
+		say "unaskedarm job" "a sweep says \"$(ua_said alone)\" and \"$(ua_said arms)\" of the runs that were not asked, and \"$(ua_said premise)\" of the one that was ($UA)" WRONG
 	fi
 fi
 
@@ -4222,6 +4271,81 @@ if wanted sweepjobs; then
 			say "sweepjobs $k" "the Plan step could not be run: exit $jrc, $(tail -n 1 "$SJ/$k.out" | cut -c1-150) ($SJ/$k.out)" "NOT ASKED"
 		fi
 	done
+fi
+
+# ── sweepsays ─────────────────────────────────────────────────────────
+# #975: what a sweep says of a patch, ci/sweep-verdict.sh's, from ablate.sh's
+# exit status and its lines.  Nothing is booted or built: the lines are made
+# by ablate.sh's own commands, taken from it as they are, so that one that is
+# written another way there is not read here in its old words:
+#   caught     the ablated boot CAUGHT beside a fixed one that PASSED, exit 0;
+#   missed     the ablated one NOT CAUGHT beside the same, exit 1;
+#   fixed      the ablated one CAUGHT and the fixed one FAILED, exit 1, which
+#              read "NOT CAUGHT, caught 1 of 1" of four patches on 27/12;
+#   both       NOT CAUGHT and FAILED, exit 1: the two are said;
+#   nopremise  CAUGHT beside a fixed one with NO PREMISE, exit 4;
+#   nobuild    a tree that did not build, exit 3;
+#   norun      a boot that the harness could not run, exit 3 too: the sweep
+#              said of either "the tree did not build, or a boot could not be
+#              made".
+if wanted sweepsays; then
+	SS=$OUT/sweepsays
+	mkdir -p "$SS"
+	ss_take() {	# WORDS: ablate.sh's line, or the die in it, with those words
+		grep -F -m1 -- "$1" "$REPO/scripts/ablate.sh" | sed 's/^.*; \(die 3 "[^"]*"\);.*$/\1/; s/ ;;$//'
+	}
+	ss_boot=$(ss_take 'echo "ablate: $arm, $acc, $bsaid: $verdict (')
+	ss_caught=$(ss_take 'echo "ablate: ablated tree caught $caught of')
+	ss_passed=$(ss_take 'echo "ablate: fixed tree passed $passed of')
+	ss_premise=$(ss_take 'echo "ablate: the premise was missing in')
+	ss_nobuild=$(ss_take 'die 3 "$arm: the tree does not build, ')
+	ss_norun=$(ss_take 'die 3 "$arm, $acc, $bsaid: the harness could not run it')
+	ss_lines() (	# ABLATED FIXED: a run of one boot an arm, with those verdicts
+		# shellcheck disable=SC2034
+		AB=1 acc=tcg b=1 bsaid="boot 1" ended="harness status 0" clock="" power="" rc=2 RUNDIR=$SS
+		caught=0 missed=0 passed=0 failed=0 unpremised=0 unasked_fixed=0
+		die() { echo "ablate: $2"; }
+		case $2 in
+		PASSED)	passed=1 ;;
+		FAILED)	failed=1 ;;
+		"NO PREMISE")	unpremised=1 ;;
+		esac
+		arm=ablated verdict=$1
+		[ "$1" != nobuild ] || { eval "$ss_nobuild"; return; }
+		arm=fixed verdict=$2
+		eval "$ss_boot"
+		arm=ablated verdict=$1
+		case $1 in
+		norun)		eval "$ss_norun"; return ;;
+		CAUGHT)		caught=1 ;;
+		*)		missed=1 ;;
+		esac
+		eval "$ss_boot"
+		eval "$ss_caught"
+		eval "$ss_passed"
+		eval "$ss_premise"
+	)
+	while IFS='|' read -r n ablated fixed status want; do
+		ss_lines "$ablated" "$fixed" > "$SS/$n.out" 2>&1
+		said=$("$REPO/scripts/ci/sweep-verdict.sh" "$status" "$SS/$n.out" 2>&1)
+		# shellcheck disable=SC2053
+		if [ -z "$ss_boot" ] || [ -z "$ss_caught" ] || [ -z "$ss_passed" ] || [ -z "$ss_premise" ] ||
+		   [ -z "$ss_nobuild" ] || [ -z "$ss_norun" ]; then
+			say "sweepsays $n" "a line of ablate.sh's that a sweep reads is no longer there as this check looks for it" "NOT ASKED"
+		elif [[ $said == $want ]]; then
+			say "sweepsays $n" "the ablated boot $ablated, the fixed one $fixed, exit $status: \"$said\"" PASS
+		else
+			say "sweepsays $n" "the ablated boot $ablated, the fixed one $fixed, exit $status: \"$said\" ($SS/$n.out)" WRONG
+		fi
+	done <<-'EOF'
+	caught|CAUGHT|PASSED|0|0 CAUGHT, caught 1 of 1
+	missed|NOT CAUGHT|PASSED|1|1 NOT CAUGHT, caught 0 of 1
+	fixed|CAUGHT|FAILED|1|1 FIXED TREE FAILED, in 1 boot(s), the ablated one caught 1 of 1
+	both|NOT CAUGHT|FAILED|1|1 NOT CAUGHT, caught 0 of 1, and the FIXED TREE FAILED, in 1 boot(s)
+	nopremise|CAUGHT|NO PREMISE|4|1 CAUGHT, caught 1 of 1, beside a boot that could not be asked: the fixed tree did not show the premise *
+	nobuild|nobuild|not booted|3|3 not run: ablated: the tree does not build, see * (status 3)
+	norun|norun|PASSED|3|3 not run to its end, after 1 boot(s): ablated, tcg, boot 1: the harness could not run it (status 2), see * (status 3)
+	EOF
 fi
 
 echo "lifecycle: $pass PASS, $wrong WRONG, $unasked NOT ASKED -- $OUT"
