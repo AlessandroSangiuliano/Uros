@@ -1,0 +1,86 @@
+Kind: widen
+Issue: #849
+Holds open: the moment between the console's ring being turned off, by a processor that halts the machine, and its being handed over -- four lines are queued just before it, an idle processor says one of its own once the ring is off, and the one that halts goes on when that line is out, whole
+Run: --entry 6 300 -smp 4
+Premise: #849 widen: cpu [0-9]+'s idle loop says this line with the ring off and [1-9][0-9]* bytes in it
+Note: who halts waits for the line, for 8e9 of the counter's cycles at most.  It used to wait for the ring to be empty, or for a byte gone ahead of it: the line's first byte empties the ring in the fixed tree, and on omen the processor that was saying it was stopped in the middle, or had looked before the ring was off and gone back to sleep -- 2 boots of 2 without the premise.
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/idle.c b/uros/src/mach_kernel/x86_64/cpu/idle.c
+index e9c732f30..6fccea8bb 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/idle.c
++++ b/uros/src/mach_kernel/x86_64/cpu/idle.c
+@@ -922,6 +922,17 @@ machine_idle(int mycpu)
+ 
+ 	st = &idle_state[mycpu];
+ 	idle_looked(mycpu);		/* the loop has, before this pass */
++	{	/* 849-widen-a-line-as-the-ring-goes-off */
++		extern volatile uint32_t	widen_849_off;
++
++		if (widen_849_off == 2 &&
++		    atomic_cmpxchg32(&widen_849_off, 2, 3) == 2) {
++			printf("#849 widen: cpu %d's idle loop says this line "
++			       "with the ring off and %u bytes in it\n", mycpu,
++			       cons_queued());
++			widen_849_off = 4;
++		}
++	}
+ 
+ 	/* #1026: before the notes are read, so that one left later is asked
+ 	 * for again. */
+diff --git a/uros/src/mach_kernel/x86_64/cpu/model.c b/uros/src/mach_kernel/x86_64/cpu/model.c
+index eeb534f82..e6953812b 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/model.c
++++ b/uros/src/mach_kernel/x86_64/cpu/model.c
+@@ -284,6 +284,11 @@ halt_all_cpus(boolean_t reboot)
+ 	 * ring anyway -- doing it here means the bytes leave while there is
+ 	 * still a whole machine to do it with.
+ 	 */
++	{	/* 849-widen-a-line-as-the-ring-goes-off */
++		extern volatile uint32_t	widen_849_off;
++
++		widen_849_off = 1;
++	}
+ 	cons_async_set(0);
+ 
+ 	/*
+diff --git a/uros/src/mach_kernel/x86_64/ddb/cons.c b/uros/src/mach_kernel/x86_64/ddb/cons.c
+index 51e49353b..029401003 100644
+--- a/uros/src/mach_kernel/x86_64/ddb/cons.c
++++ b/uros/src/mach_kernel/x86_64/ddb/cons.c
+@@ -1663,6 +1663,8 @@ static void cons_queue(char c, int log_only)
+  * synchronous path this file had before -- the other arm of the measurement,
+  * in a binary that differs in nothing else.
+  */
++volatile uint32_t	widen_849_off;	/* 849-widen-a-line-as-the-ring-goes-off */
++
+ void cons_async_set(int on)
+ {
+ 	if (!on) {
+@@ -1696,7 +1698,27 @@ void cons_async_set(int on)
+ 		 */
+ 		fbcons_way_down();
+ 
++		if (widen_849_off == 1) {
++			unsigned	i;
++
++			for (i = 0; i < 4; i++)
++				cons_queue_text("#849 widen: a line that is "
++						"queued as the machine is "
++						"halted\n");
++		}
+ 		cons_async_on = 0;
++		if (widen_849_off == 1) {
++			uint64_t	t0 = rdtsc();
++
++			disable_preemption();
++			widen_849_off = 2;
++			machine_idle_note();
++			machine_idle_poke();
++			enable_preemption();
++			while (widen_849_off != 4 &&
++			       rdtsc() - t0 < 8000000000ULL)
++				cpu_pause();
++		}
+ 		/* #1147: rows a masked writer left, before the drain paints */
+ 		fbcons_paint(FBCONS_PAINT_NOW);
+ 		while (cons_drain_run(1, CONS_DRAIN_DOWN) != 0)

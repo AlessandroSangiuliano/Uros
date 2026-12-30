@@ -1,0 +1,21 @@
+Kind: ablation
+Issue: #849
+Takes out: what a processor prints with the ring off going after what is queued -- it goes straight to the port, ahead of the bytes that the one that takes the machine down has still to hand over, and is counted
+Over: 849-widen-a-line-as-the-ring-goes-off.patch
+Run: --entry 6 300 -smp 4
+Expect: console: [1-9][0-9]* bytes went to the wire ahead of some that were queued -- WRONG
+
+diff --git a/uros/src/mach_kernel/x86_64/ddb/cons.c b/uros/src/mach_kernel/x86_64/ddb/cons.c
+index 029401003..2e3345bca 100644
+--- a/uros/src/mach_kernel/x86_64/ddb/cons.c
++++ b/uros/src/mach_kernel/x86_64/ddb/cons.c
+@@ -1278,6 +1278,9 @@ static void cons_queued_first(void)
+ 	unsigned	tail = cons_ring_tail;
+ 	uint64_t	t0 = 0;
+ 
++	if (cons_ring_head != cons_ring_tail)
++		cons_ahead_count++;
++	return;			/* 849-a-line-ahead-of-the-ring */
+ 	while (cons_ring_head != cons_ring_tail) {
+ 		if (cons_ring_tail == cons_queued_left) {
+ 			cons_ahead_count++;
