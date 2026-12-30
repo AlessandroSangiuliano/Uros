@@ -126,7 +126,7 @@ targets; the two static assertions in `cap_types.h` name the versions.
 |---|---|---|
 | `RESOURCE_FILE`, `DIRECTORY` | reserved | a filesystem server |
 | `RESOURCE_MOUNT_POINT` (3) | `cap_name_hash()` of the prefix, exactly as it is checked in | the name server, at `netname_check_in_mount` |
-| `RESOURCE_BLK_DEVICE` (4) | the partition | block_device_server |
+| `RESOURCE_BLK_DEVICE` (4) | `cap_name_hash()` of the name: a partition's, or that of a disk of chora's | block_device_server, or the disk's driver, at the open (#965) |
 | `RESOURCE_PCI_DEVICE` (5) | **the device CLASS**, not the bus address | the device master |
 | `RESOURCE_DMA_BUFFER` (10) | the kernel's region id | the device master |
 | `RESOURCE_REVOKE_NOTICES` (11) | — a permission, not a capability: no token is issued | cap_server, at `cap_subscribe_revoke` |
@@ -1133,40 +1133,50 @@ in this path — it was only in the path once, at issue time.
 ### 8.3 The disk writes, which are constant
 
 The browser writes through the filesystem server, which writes through the
-block device server, which programs the disk. Three tasks, and the interesting
+disk's driver. Three tasks, and the interesting
 part is that **the browser's pages are not the disk's to reach**.
 
 ```
-browser        fs server              block server            kernel/IOMMU
+browser        fs server              disk's driver           kernel/IOMMU
+   │               │                       │                       │
+   │               │ blkq_open(disk, token_disk) ──[trap]─────────▶│  once
+   │               │◀── a window, a port ──│                       │
+   │               │                       │                       │
+   │               │ device_dma_alloc_sg(NO_BDF) ──────────────────▶│  once
+   │               │◀── pages + region_id ─────────────────────────│
+   │               │ cap_request(DMA_BUFFER, region_id, R|W)       │
+   │               │        ──▶ cap_server ──[trap]──▶ owner? ─────▶│
+   │               │◀── token_buf, derived for the driver ─────────│
+   │               │ blkq_lend(window, token_buf)                  │
+   │               │ ─────────────────────▶│ map_foreign_region(bdf,
+   │               │                       │            token_buf) ─▶
+   │               │◀── "buffer 0" ────────│◀── where it is ────────│
    │               │                       │                       │
    │  write(...)   │                       │                       │
-   ├──────────────▶│                       │                       │
-   │               │ device_dma_alloc_sg(NO_BDF) ──────────────────▶│
-   │               │◀── pages + region_id ─────────────────────────│
-   │               │                       │                       │
-   │               │ cap_acquire(DMA_BUFFER, region_id, R|W)       │
-   │               │        ──▶ cap_server ──[trap]──▶ owner? ─────▶│
-   │               │◀── token_buf ─────────────────────────────────│
-   │               │                       │                       │
-   │               │ device_register_dma(disk, token_buf) ─────────▶│
-   │               │                       │                       │
-   │               │ device_write_phys(disk, lba, [phys addrs]) ───▶│
-   │               │                       │ map_foreign(bdf, pa,   │
-   │               │                       │             token_buf)─▶
-   │               │                       │◀── IOVA ───────────────│
+   ├──────────────▶│ the ring: write, block n, buffer 0, from byte m
+   │               │ ─────────────────────▶│ within the window?     │
    │               │                       │ programs the PRDT      │
    │               │                       │ ═══ DMA ══════════════▶ disk
+   │               │◀── the ring: done ────│                       │
 ```
 
-🔑 **Four separate authorities, and none of them is "holds a port".**
+🔑 **Five separate authorities.** Four are a token's or the kernel's word, and
+one is a port that was made for it (`disk_queues.md`).
 
 1. The filesystem server may hold DMA buffers — its *manifest* says so.
 2. *This* buffer is its to give away — the *kernel* says so, because it made
    the allocation.
-3. The block server may drive that disk controller — its *device capability*
-   names the class, and the kernel read the class off the hardware.
+3. The driver may drive that disk controller — its *device capability*
+   names the function.
 4. The controller may touch those pages — only because the filesystem server
    **handed over** `token_buf`, and only for the pages in that region.
+5. The filesystem server may write *those blocks* — the window that it holds
+   says so, and the driver sets every request against it (#965).
+
+The boot's disks are `block_device_server`'s still, and i386's always: there
+steps 1 to 4 are the same, by messages. The filesystem server hands the
+capability over with `device_register_dma()` and then names each page by its
+physical address in `device_write_phys()`, which `libblk` does for it.
 
 ⚠️ Note what step 4 replaces. Before it, the block server presented a physical
 address and the kernel checked only that the kernel had allocated it for DMA —
@@ -1359,6 +1369,9 @@ this is where to look, and what to break to confirm it still works.
 | a device that nothing polices is stopped by the end of its claim, before its buffers go to anybody | `dma_stop_test [2]` to `[6]` | `ablations/619-goes-on-without-its-claim`; `619-stopped-after-its-buffers`, over `619-widen-claims-end-late`; `619-given-back-as-the-claim-ends`, over `619-widen-stopped-late`; `619-unstopped-pages-given-out`, over `619-widen-bus-master-sticks`; `619-dying-thread-does-not-wait`, over `619-widen-read-unanswered` |
 | a buffer lent to a device that nothing polices is nobody's, once freed, until that device's driver is done with it, or has no claim | `dma_stop_test [3]`, `[8]` to `[13]` | `ablations/1196-lent-not-written-down`, `1196-free-does-not-wait`, `1196-driver-not-told`, `1196-port-given-late-not-rung`, `1196-anyone-answers`, `1196-answer-gives-nothing-back`, `1196-revocation-forgets-the-device`, `1196-claims-end-forgets-who-waits`, `1196-claims-end-looks-for-none`, `1196-waiting-in-no-share`; `1196-unstopped-keeps-only-its-own`, over `1196-widen-lent-not-stopped` |
 | and the block server answers for its controllers | `cap_test [69]` | `ablations/1196-disk-server-does-not-answer`, `1196-full-handle-keeps-the-gone` |
+| and so is one of chora's disks, a buffer at a time, with another client's requests still going | `dma_stop_test [23]` to `[25]`, `blkq_test [11]` | `ablations/965-whole-loan-not-written-down`, `965-freed-buffer-kept` |
+| who holds a part of a disk has that part, for what it was given it for, and can give out no more | `blkq_test [1]`, `[3]`, `[4]` | `ablations/965-disk-opened-by-anyone`, `965-request-past-the-window`, `965-request-that-wraps`, `965-window-written-for-reading`, `965-window-wider-than-its-own`, `965-window-for-more-than-its-own`, `965-withdrawn-alone` |
+| a buffer that is lent to a disk is reached as it was lent, for as long as it is | `blkq_test [10]` | `ablations/965-lent-to-read-written-into`, `965-withdrawn-buffer-used` |
 | a device is given nothing past its reach, and a lent page that lies there is carried for it, as far as the capability allows and no longer than it stands | `dma_stop_test [14]`, `[15]` | `ablations/417-list-taken-anywhere`, `417-copy-asks-no-direction`, `417-copy-asks-no-capability`; `417-ahci-reach-undeclared`, over `417-widen-ahci-without-s64a`; `417-page-past-reach-not-carried`, `417-carried-read-stays-here`, over `417-widen-lent-past-the-disks-reach` |
 | a request between devices goes up to the engine | the boot's `pci access control`, `pci_apart_test [2]`, `[3]` | `ablations/1181-nothing-turned-on`, `1181-forwarding-left-off`, `1181-egress-left-on`, `1181-control-where-the-ecn-has-it`, `1181-control-taken-at-its-word` |
 | devices that nothing keeps apart have one holder | `pci_apart_test [2]`, `[3]`, `[7]` | `ablations/1181-beside-another-tasks`, `1181-master-left-on` |

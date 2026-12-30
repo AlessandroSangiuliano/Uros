@@ -540,6 +540,7 @@ scripts/
 docs/
 ├── uros_design.md             # Full system design (HAL, drivers, caps, IPC, boot)
 ├── flipc2.md / flipc_v2_design.md
+├── disk_queues.md             # Disks by queues: windows, rings, lent memory
 ├── gpu_server_design.md
 └── bench/                     # Benchmark results
 ```
