@@ -105,6 +105,13 @@ add_custom_command(TARGET chora_bin POST_BUILD
   COMMENT "embed .uros_manifest into chora"
   VERBATIM)
 
+# 🔴 WHAT EVERY MODULE IS ORDERED AFTER, SAID ONCE (#1142), as char_server's are
+# (#1014).  A module includes libdriver.h, and that <pthread.h>, whose
+# <machine/pthread_impl.h> libpthreads publishes at build time; and it links
+# neither, since chora has both.  A module compiled first in a build from
+# scratch did not find it, or did, as ninja went.
+set(CHORA_MODULE_DEPS mig_mach_public_headers pthread_impl_published)
+
 # ===========================================================================
 # chora_probe: the test module for the network card, in the class `net'
 # ===========================================================================
@@ -114,7 +121,7 @@ add_custom_command(TARGET chora_bin POST_BUILD
 
 add_library(chora_probe_module SHARED chora_probe/chora_probe.c)
 
-add_dependencies(chora_probe_module mig_mach_public_headers)
+add_dependencies(chora_probe_module ${CHORA_MODULE_DEPS})
 
 target_compile_options(chora_probe_module PRIVATE
   -std=gnu11 ${UROS_ARCH_FLAGS} -fno-builtin -fPIC -fno-stack-protector
@@ -142,7 +149,7 @@ set_target_properties(chora_probe_module PROPERTIES
 
 add_library(chora_absent_module SHARED chora_absent/chora_absent.c)
 
-add_dependencies(chora_absent_module mig_mach_public_headers)
+add_dependencies(chora_absent_module ${CHORA_MODULE_DEPS})
 
 target_compile_options(chora_absent_module PRIVATE
   -std=gnu11 ${UROS_ARCH_FLAGS} -fno-builtin -fPIC -fno-stack-protector
@@ -172,7 +179,7 @@ set_target_properties(chora_absent_module PROPERTIES
 # chora_test counts the starts.
 add_library(crash_probe_module SHARED crash_probe/crash_probe.c)
 
-add_dependencies(crash_probe_module mig_mach_public_headers)
+add_dependencies(crash_probe_module ${CHORA_MODULE_DEPS})
 
 target_compile_options(crash_probe_module PRIVATE
   -std=gnu11 ${UROS_ARCH_FLAGS} -fno-builtin -fPIC -fno-stack-protector
@@ -191,7 +198,7 @@ set_target_properties(crash_probe_module PROPERTIES
 
 add_library(edu_probe_module SHARED edu_probe/edu_probe.c)
 
-add_dependencies(edu_probe_module mig_mach_public_headers)
+add_dependencies(edu_probe_module ${CHORA_MODULE_DEPS})
 
 target_compile_options(edu_probe_module PRIVATE
   -std=gnu11 ${UROS_ARCH_FLAGS} -fno-builtin -fPIC -fno-stack-protector
@@ -225,7 +232,7 @@ add_mig_userland_server(${CMAKE_CURRENT_SOURCE_DIR}/display.defs ${_BOOTFB_OUT}
 
 add_library(bootfb_module SHARED bootfb/bootfb.c ${BOOTFB_MIG_GENERATED})
 
-add_dependencies(bootfb_module mig_mach_public_headers)
+add_dependencies(bootfb_module ${CHORA_MODULE_DEPS})
 
 target_compile_options(bootfb_module PRIVATE
   -std=gnu11 ${UROS_ARCH_FLAGS} -fno-builtin -fPIC -fno-stack-protector
@@ -256,7 +263,7 @@ set_target_properties(bootfb_module PROPERTIES
 add_library(ahci_probe_module SHARED ahci_probe/ahci_probe.c ahci/ahci_ports.c
   disk_probe/disk_probe.c probe/gives_back.c)
 
-add_dependencies(ahci_probe_module mig_mach_public_headers)
+add_dependencies(ahci_probe_module ${CHORA_MODULE_DEPS})
 
 target_compile_options(ahci_probe_module PRIVATE
   -std=gnu11 ${UROS_ARCH_FLAGS} -fno-builtin -fPIC -fno-stack-protector
@@ -288,7 +295,7 @@ add_library(virtio_blk_probe_module SHARED virtio_blk_probe/virtio_blk_probe.c
   virtio/virtio_blk.c virtio/virtio_pci.c disk_probe/disk_probe.c
   probe/gives_back.c)
 
-add_dependencies(virtio_blk_probe_module mig_mach_public_headers)
+add_dependencies(virtio_blk_probe_module ${CHORA_MODULE_DEPS})
 
 target_compile_options(virtio_blk_probe_module PRIVATE
   -std=gnu11 ${UROS_ARCH_FLAGS} -fno-builtin -fPIC -fno-stack-protector
@@ -318,7 +325,7 @@ set_target_properties(virtio_blk_probe_module PROPERTIES
 add_library(virtio_net_probe_module SHARED virtio_net_probe/virtio_net_probe.c
   virtio/virtio_net.c virtio/virtio_pci.c probe/gives_back.c)
 
-add_dependencies(virtio_net_probe_module mig_mach_public_headers)
+add_dependencies(virtio_net_probe_module ${CHORA_MODULE_DEPS})
 
 target_compile_options(virtio_net_probe_module PRIVATE
   -std=gnu11 ${UROS_ARCH_FLAGS} -fno-builtin -fPIC -fno-stack-protector
@@ -344,7 +351,7 @@ set_target_properties(virtio_net_probe_module PROPERTIES
 # tie the HAL does not break, and edu would get no driver.
 add_library(edu_next_module SHARED edu_probe/edu_probe.c)
 
-add_dependencies(edu_next_module mig_mach_public_headers)
+add_dependencies(edu_next_module ${CHORA_MODULE_DEPS})
 
 target_compile_options(edu_next_module PRIVATE
   -std=gnu11 ${UROS_ARCH_FLAGS} -fno-builtin -fPIC -fno-stack-protector
@@ -370,7 +377,7 @@ set_target_properties(edu_next_module PROPERTIES
 add_library(host_bridge_one_too_long_module SHARED
   host_bridge_one_too_long/host_bridge_one_too_long.c)
 
-add_dependencies(host_bridge_one_too_long_module mig_mach_public_headers)
+add_dependencies(host_bridge_one_too_long_module ${CHORA_MODULE_DEPS})
 
 target_compile_options(host_bridge_one_too_long_module PRIVATE
   -std=gnu11 ${UROS_ARCH_FLAGS} -fno-builtin -fPIC -fno-stack-protector
@@ -396,7 +403,7 @@ set_target_properties(host_bridge_one_too_long_module PROPERTIES
 add_library(host_bridge_wrong_ops_module SHARED
   host_bridge_wrong_ops/host_bridge_wrong_ops.c)
 
-add_dependencies(host_bridge_wrong_ops_module mig_mach_public_headers)
+add_dependencies(host_bridge_wrong_ops_module ${CHORA_MODULE_DEPS})
 
 target_compile_options(host_bridge_wrong_ops_module PRIVATE
   -std=gnu11 ${UROS_ARCH_FLAGS} -fno-builtin -fPIC -fno-stack-protector
@@ -421,7 +428,7 @@ set_target_properties(host_bridge_wrong_ops_module PROPERTIES
 # module, where edu_probe would also be the pools' choice for edu.
 add_library(edu_again_module SHARED edu_probe/edu_probe.c)
 
-add_dependencies(edu_again_module mig_mach_public_headers)
+add_dependencies(edu_again_module ${CHORA_MODULE_DEPS})
 
 target_compile_options(edu_again_module PRIVATE
   -std=gnu11 ${UROS_ARCH_FLAGS} -fno-builtin -fPIC -fno-stack-protector
@@ -447,7 +454,7 @@ set_target_properties(edu_again_module PROPERTIES
 # pool's would be the module the driver had.
 add_library(crash_update_module SHARED crash_probe/crash_probe.c)
 
-add_dependencies(crash_update_module mig_mach_public_headers)
+add_dependencies(crash_update_module ${CHORA_MODULE_DEPS})
 
 target_compile_options(crash_update_module PRIVATE
   -std=gnu11 ${UROS_ARCH_FLAGS} -fno-builtin -fPIC -fno-stack-protector

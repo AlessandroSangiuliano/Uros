@@ -46,7 +46,9 @@ list(APPEND DRV_MIG_GENERATED ${DRV_HAL_GENERATED})
 
 add_library(libdriver STATIC libdriver.c commands.c ${DRV_MIG_GENERATED})
 
-add_dependencies(libdriver mig_mach_public_headers)
+# libdriver.h includes <pthread.h>, whose <machine/pthread_impl.h> the build
+# makes, and a static library links nothing that would order it after (#1142).
+add_dependencies(libdriver mig_mach_public_headers pthread_impl_published)
 
 target_compile_options(libdriver PRIVATE
   ${UROS_ARCH_FLAGS} -std=gnu11 -fno-builtin -fPIC

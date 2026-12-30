@@ -1,0 +1,21 @@
+Kind: ablation
+Issue: #1142
+Takes out: that the modules of chora are made after machine/pthread_impl.h, which each includes through libdriver.h -- a build from scratch fails by it once in some hundreds, and the one that this is asked of did not
+Accel: tcg
+Script: scripts/generated-headers-check.py
+Expect: generated-headers: generated/include/machine/pthread_impl\.h is included by [0-9]+ object\(s\) that do not wait for it -- WRONG
+Note: nothing is booted: the build of each arm is asked, so one accelerator says all of it.
+
+diff --git a/uros/src/servers/chora/CMakeLists.txt b/uros/src/servers/chora/CMakeLists.txt
+index 810d129c1..5958748a3 100644
+--- a/uros/src/servers/chora/CMakeLists.txt
++++ b/uros/src/servers/chora/CMakeLists.txt
+@@ -110,7 +110,7 @@ add_custom_command(TARGET chora_bin POST_BUILD
+ # <machine/pthread_impl.h> libpthreads publishes at build time; and it links
+ # neither, since chora has both.  A module compiled first in a build from
+ # scratch did not find it, or did, as ninja went.
+-set(CHORA_MODULE_DEPS mig_mach_public_headers pthread_impl_published)
++set(CHORA_MODULE_DEPS mig_mach_public_headers)
+ 
+ # ===========================================================================
+ # chora_probe: the test module for the network card, in the class `net'
