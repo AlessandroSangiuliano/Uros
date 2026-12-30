@@ -10208,6 +10208,7 @@ arm_forty_two_simple_message_scattered(void)
  */
 #define	A43_ROUNDS	128
 #define	A43_TRIES	3
+#define	A43_GRACE_MS	1000	/* a grace period, many times over (#1026) */
 #define	A43_SPACE_MS	2500	/* between two tries, by the clock (#1025) */
 #define	A43_LIST	3000	/* kalloc.4096 */
 #define	A43_POLLS	2000	/* depressed: a millisecond at most */
@@ -10216,6 +10217,8 @@ arm_forty_two_simple_message_scattered(void)
 static volatile mach_port_t	a43_thread, a43_port;
 static volatile unsigned	a43_ended;
 static volatile int		a43_stop;
+static int			a43_first;	/* the first look at the zone */
+static long			a43_waited;	/* and ms from it to the last */
 
 static int
 a43_same(const char *a, const char *b)
@@ -10349,8 +10352,28 @@ a43_round(mach_port_t host, const char *zone, int what, int *grew)
 		}
 		(void) mach_port_destroy(mach_task_self(), port);
 	}
+	/*
+	 * #1026: looked at until it has come back, for A43_GRACE_MS at most.  A
+	 * dead port's memory goes back to its zone after a grace period (#940),
+	 * of 20 to 30 ms, and a round can be over before that.  It takes 140 ms
+	 * where arm_thread_waiting()'s first look finds the thread on its way,
+	 * and waits a millisecond, and 30 where the clock is so long to read,
+	 * on the HPET under KVM, that it finds it waiting.  The round's own
+	 * ports were in the count then, and this said that they were lost, in
+	 * one boot of three of entry 80 on OMEGA.  One that is lost stays gone
+	 * however long.
+	 */
 	if (!a43_zone(host, zone, &after))
 		return 0;
+	a43_first = after - before;
+	act_window_start(&w, 10);
+	while (after - before >= A43_ROUNDS / 2 &&
+	       !act_window_over(&w, A43_GRACE_MS)) {
+		act_window_wait(&w);
+		if (!a43_zone(host, zone, &after))
+			return 0;
+	}
+	a43_waited = act_window_ms(&w);
 	*grew = after - before;
 	return 1;
 }
@@ -10393,14 +10416,22 @@ a43_asked(mach_port_t host, const char *zone, int what, const char *how)
 			return 0;
 		}
 		if (grew < A43_ROUNDS / 2) {
-			printf("act_test: [43] %d receive(s) %s moved %s by %d\n",
-			       A43_ROUNDS, how, zone, grew);
+			if (a43_first >= A43_ROUNDS / 2)
+				printf("act_test: [43] %d receive(s) %s moved "
+				       "%s by %d, %ld ms after a first look "
+				       "that read %d\n", A43_ROUNDS, how, zone,
+				       grew, a43_waited, a43_first);
+			else
+				printf("act_test: [43] %d receive(s) %s moved "
+				       "%s by %d\n", A43_ROUNDS, how, zone,
+				       grew);
 			return 1;
 		}
 	}
 	printf("act_test: [43] %d receive(s) %s grew %s by %d, %u time(s) out of "
-	       "%u, %u ms apart — WRONG (#871)\n", A43_ROUNDS, how, zone, grew,
-	       A43_TRIES, A43_TRIES, A43_SPACE_MS);
+	       "%u, %u ms apart, and %ld ms after each — WRONG (#871)\n",
+	       A43_ROUNDS, how, zone, grew, A43_TRIES, A43_TRIES, A43_SPACE_MS,
+	       a43_waited);
 	return 0;
 }
 
