@@ -487,11 +487,10 @@ static void unmount_fs(
 static int write_super(
 		struct ext2fs_file *);
 
-static int ext2_fill(
+static void ext2_fill(
 		void *,
-		daddr_t,
-		vm_offset_t,
-		vm_size_t);
+		struct page_cache_move *,
+		unsigned int);
 
 /*
  * Per-mount filesystem state.
@@ -932,13 +931,13 @@ struct itable_fill_ctx {
 	int			 filled;
 };
 
-static int
-itable_fill(void *ctx, daddr_t block, vm_offset_t data, vm_size_t size)
+static void
+itable_fill(void *ctx, struct page_cache_move *m, unsigned int n)
 {
 	struct itable_fill_ctx *c = (struct itable_fill_ctx *)ctx;
 
 	c->filled = 1;
-	return ext2_fill(c->fp, block, data, size);
+	ext2_fill(c->fp, m, n);
 }
 
 /*
@@ -1396,102 +1395,67 @@ block_map(
 }
 
 /*
- * Readahead: on sequential cache miss, prefetch up to RA_BLOCKS
- * contiguous disk blocks in a single device_read IPC and offer
- * them all to the page cache.
- *
- * #599: through a ticket taken before anything is read, and
- * page_cache_install, which takes only free or clean room, never a
- * block already held, and never bytes the disk may have changed since
- * the ticket (page_cache.h).  The old insert could publish a block's
- * pre-writeback bytes over the copy the writeback had just evicted.
+ * Blocks of a file system moved between its disk and the page cache's slots: all together
+ * as far as the block layer can (blk_move(), #965), and by the disk itself where the
+ * cache's memory was lent to it (blk_lend()).  Each whole, or an error of its own.  No
+ * fallback on a refusal: the driver's is the answer (#599).
  */
-#define EXT2_RA_BLOCKS	32
+#define EXT2_MOVED_AT_ONCE	64
 
+void
+ext2fs_move_blocks(struct device *dev, int write, struct page_cache_move *m,
+		   unsigned int n)
+{
+	struct blk_piece	p[EXT2_MOVED_AT_ONCE];
+	unsigned int		i, k;
+
+	for (; n > 0; m += k, n -= k) {
+		k = n < EXT2_MOVED_AT_ONCE ? n : EXT2_MOVED_AT_ONCE;
+		for (i = 0; i < k; i++)
+			p[i] = (struct blk_piece){
+				(recnum_t)(m[i].block * (m[i].size / dev->rec_size)),
+				m[i].data, m[i].size, KERN_FAILURE };
+		/* With no block layer it is the self-test's device, which answers
+		 * nothing. */
+		if (dev->blk != NULL)
+			(void)blk_move(dev->blk, write, p, k);
+		for (i = 0; i < k; i++)
+			m[i].rc = p[i].kr;
+	}
+}
+
+/* #599: the page cache's fill for this handle's device, run with no lock held. */
+static void
+ext2_fill(void *ctx, struct page_cache_move *m, unsigned int n)
+{
+	ext2fs_move_blocks(&((struct ext2fs_file *)ctx)->f_dev, 0, m, n);
+}
+
+/*
+ * Readahead: on a sequential cache miss, the blocks of the file from this one on are read
+ * into the page cache together (page_cache_read_ahead()), wherever on the disk they lie
+ * (#113): it used to stop at the first that did not follow the one before it.  A hole is
+ * passed over.  The vnode lock, which block_map takes, is let go of before anything is
+ * read: a fill must never be inside it.
+ */
 static void
 ext2_readahead(struct ext2fs_file *fp, daddr_t file_block,
 	       daddr_t disk_block)
 {
-	struct ext2_super_block *fs = fp->f_fs;
-	int block_size = EXT2_BLOCK_SIZE(fs);
-	daddr_t max_file_block;
-	int n_contig;
-	int i, rc;
-	vm_offset_t ra_buf;
-	vm_size_t ra_buf_size;
-	uint64_t ticket;
+	const int	block_size = EXT2_BLOCK_SIZE(fp->f_fs);
+	const daddr_t	end = (fp->f_ic->i_size + block_size - 1) / block_size;
+	daddr_t		blocks[PAGE_CACHE_AHEAD], db;
+	unsigned int	i, n = 0;
 
-	if (!fp->f_dev.cache)
-		return;
-	ticket = page_cache_ticket(fp->f_dev.cache);
-
-	max_file_block = (fp->f_ic->i_size + block_size - 1) / block_size;
-
-	/*
-	 * Find the longest run of physically contiguous blocks
-	 * starting from disk_block+1 that are not yet cached.
-	 */
-	n_contig = 1;  /* include current block */
-	for (i = 1; i < EXT2_RA_BLOCKS; i++) {
-		daddr_t fb = file_block + i;
-		daddr_t db;
-
-		if (fb >= max_file_block)
+	blocks[n++] = disk_block;
+	for (i = 1; i < PAGE_CACHE_AHEAD && file_block + i < end; i++) {
+		if (block_map(fp, file_block + i, &db) != 0)
 			break;
-
-		rc = block_map(fp, fb, &db);
-		if (rc != 0 || db == 0)
-			break;
-
-		/* Must be physically contiguous */
-		if (db != disk_block + i)
-			break;
-
-		/* Stop at a block already held (#599: a hint, no hit) */
-		if (page_cache_contains(fp->f_dev.cache, db))
-			break;
-
-		n_contig++;
+		if (db != 0)
+			blocks[n++] = db;
 	}
-
-	if (n_contig <= 1)
-		return;
-
-	/* Single large device_read for the whole run */
-	rc = ext2_dev_read(&fp->f_dev,
-			 (recnum_t) dbtorec(&fp->f_dev,
-					    ext2_fsbtodb(fs, disk_block)),
-			 n_contig * block_size,
-			 (char **)&ra_buf, &ra_buf_size);
-	if (rc != 0)
-		return;
-
-	/* Offer each block; caching a clean block is optional */
-	for (i = 0; i < n_contig; i++)
-		(void) page_cache_install(fp->f_dev.cache, disk_block + i,
-					  ra_buf + i * block_size,
-					  (vm_size_t)block_size, ticket);
-
-	(void)vm_deallocate(mach_task_self(), ra_buf, ra_buf_size);
-}
-
-/*
- * #599: the page cache's fill for this handle's device -- page_cache_get runs
- * it, with no lock held, on a slot it has keyed FILLING.  All `size' bytes of
- * `block', or an error: into the slot by the disk itself where the cache's
- * memory was lent to it, which is the block layer's to know (blk_lend(), #965).
- * No fallback on a refusal: the driver's is the answer.
- */
-static int
-ext2_fill(void *ctx, daddr_t block, vm_offset_t data, vm_size_t size)
-{
-	struct ext2fs_file	*fp = (struct ext2fs_file *)ctx;
-	vm_size_t		 got = 0;
-
-	return ext2_dev_read_overwrite(&fp->f_dev,
-				       (recnum_t)dbtorec(&fp->f_dev,
-						ext2_fsbtodb(fp->f_fs, block)),
-				       (io_buf_len_t)size, data, &got);
+	if (n > 1)
+		page_cache_read_ahead(fp->f_dev.cache, blocks, n, ext2_fill, fp);
 }
 
 /*
@@ -1798,15 +1762,22 @@ ext2_dirent_selftest(unsigned int *ran, unsigned int *wrong)
  * *wrong the wrong answers.
  */
 /* The self-test's caches never hold a dirty block; a writeback is wrong. */
-static int
-ext2_selftest_writeback(void *ctx, daddr_t block, vm_offset_t data,
-			vm_size_t size)
+static void
+ext2_selftest_writeback(void *ctx, struct page_cache_move *m, unsigned int n)
 {
 	(void)ctx;
-	(void)block;
-	(void)data;
-	(void)size;
-	return KERN_FAILURE;
+	for (; n > 0; m++, n--)
+		m->rc = KERN_FAILURE;
+}
+
+/* And what they hold is put there by a fill that has it already, at `ctx'. */
+static void
+ext2_selftest_fill(void *ctx, struct page_cache_move *m, unsigned int n)
+{
+	for (; n > 0; m++, n--) {
+		memcpy((void *)m->data, ctx, m->size);
+		m->rc = 0;
+	}
 }
 
 /*
@@ -1823,6 +1794,7 @@ ext2_selftest_bref(struct ext2fs_file *f, struct ext2_bref *br,
 		   unsigned int *wrong)
 {
 	unsigned char			 blk[1024];
+	const daddr_t			 held = 20;
 	struct page_cache_entry		*e;
 	vm_offset_t			 buf = 0;
 	vm_size_t			 size = 0;
@@ -1830,8 +1802,7 @@ ext2_selftest_bref(struct ext2fs_file *f, struct ext2_bref *br,
 	int				 rc;
 
 	memset(blk, 0x5a, sizeof(blk));
-	(void) page_cache_install(pc, 20, (vm_offset_t)blk, sizeof(blk),
-				  page_cache_ticket(pc));
+	page_cache_read_ahead(pc, &held, 1, ext2_selftest_fill, blk);
 	f->f_ra_last_block = (daddr_t)-2;
 	rc = buf_read_file(f, br, 1024 + 5, &buf, &size);
 	e = br->br_entry;
@@ -3420,7 +3391,7 @@ write_data_block(struct ext2fs_file *fp, daddr_t dblk, vm_offset_t data,
 /*
  * #912: an inode-table block the disk has just taken, given to the page
  * cache, which read_inode reads those blocks through.  A copy held takes the
- * bytes; with none, pc_forget rises past any readahead ticket taken before.
+ * bytes, and one being read takes them after the read.
  * Every writer of an inode-table block calls it once the write has landed --
  * write_inode, write_new_inode and the batched flush -- with ext2_itable_lock
  * still held: the cache must take the writes of one block in the order the
@@ -3738,6 +3709,7 @@ ext2_selftest_dir(struct ext2fs_file *f, struct page_cache *pc,
 		  unsigned int *ran, unsigned int *wrong)
 {
 	unsigned char		 blk[1024];
+	const daddr_t		 held = 23;
 	struct ext2_dir_entry	*dp = (struct ext2_dir_entry *)blk;
 	struct page_cache_entry	*e = NULL;
 	unsigned short		 mode = f->f_ic->i_mode;
@@ -3750,8 +3722,7 @@ ext2_selftest_dir(struct ext2fs_file *f, struct page_cache *pc,
 	dp->name_len = 1;
 	dp->file_type = EXT2_FT_DIR;
 	dp->name[0] = '.';
-	(void) page_cache_install(pc, 23, (vm_offset_t)blk, sizeof(blk),
-				  page_cache_ticket(pc));
+	page_cache_read_ahead(pc, &held, 1, ext2_selftest_fill, blk);
 	f->f_ic->i_mode = IFDIR | 0755;
 	f->f_ic->i_size = sizeof(blk);
 	f->f_ic->i_block[0] = 23;

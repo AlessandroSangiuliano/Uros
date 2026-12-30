@@ -132,14 +132,6 @@ struct open_file {
 };
 
 /*
- * Context for the page cache writeback callback.
- */
-struct writeback_ctx {
-	struct device	*dev;		/* device with blk handle */
-	unsigned int	blk_to_sec;	/* EXT2_BLOCK_SIZE / DEV_BSIZE */
-};
-
-/*
  * Mount context: all per-partition state.
  * Protected payload on each mount port points here, so MIG handlers
  * receive it as fs_port_arg and can access the right partition.
@@ -147,7 +139,6 @@ struct writeback_ctx {
 struct mount_context {
 	int		active;			/* non-zero if mounted */
 	struct device	dev;			/* block device */
-	struct writeback_ctx wb;		/* writeback context */
 	struct open_file open_files[MAX_OPEN_FILES];
 	/*
 	 * #385: serializes the fid table — the open_files[] pool slot
@@ -300,32 +291,16 @@ of_op_end(struct mount_context *mnt, int idx)
  * ================================================================ */
 
 /*
- * Flush a dirty page cache block to disk via libblk, from where it lies: the
- * cache's memory is the disk's to read where it was lent, and libblk's to copy
- * where it was not.  Returns the device's answer (#599).
+ * The page cache's dirty blocks written to the disk of a mount, from where they lie.
+ *
+ * #599: nothing is printed here -- the page cache says once of a block that it could not
+ * be written, and not at every retry of every sync.  What each is answered is the
+ * device's, so that whoever reports it names the cause.
  */
-static int
-ext2_writeback(void *ctx, daddr_t block, vm_offset_t data, vm_size_t size)
+static void
+ext2_writeback(void *ctx, struct page_cache_move *m, unsigned int n)
 {
-	struct writeback_ctx *wb = (struct writeback_ctx *)ctx;
-	io_buf_len_t bytes_written = 0;
-	recnum_t recnum = (recnum_t)(block * wb->blk_to_sec *
-				     DEV_BSIZE / wb->dev->rec_size);
-	kern_return_t rc;
-
-	rc = blk_write(wb->dev->blk, recnum, (io_buf_ptr_t)data,
-		       (mach_msg_type_number_t)size, &bytes_written);
-	/* #599: a short write is not a write. */
-	if (rc == KERN_SUCCESS && bytes_written != (io_buf_len_t)size)
-		rc = D_IO_ERROR;
-	/*
-	 * #599: not printed here -- the page cache says a block it could not
-	 * write once, not at every retry of every sync.
-	 *
-	 * The device's answer, not -1: the page cache keeps the block dirty
-	 * on any non-zero, and a caller that reports it names the cause.
-	 */
-	return (int)rc;
+	ext2fs_move_blocks((struct device *)ctx, 1, m, n);
 }
 
 /* ================================================================
@@ -2113,9 +2088,6 @@ mount_partition(struct mount_context *mnt, const char *driver_name,
 		ext2fs_close_file(priv);
 		free(priv);
 
-		mnt->wb.dev = &mnt->dev;
-		mnt->wb.blk_to_sec = blksz / DEV_BSIZE;
-
 		/* A DMA-backed cache first, with the write-back. */
 		{
 			/*
@@ -2155,24 +2127,27 @@ mount_partition(struct mount_context *mnt, const char *driver_name,
 			       (unsigned long)uva, n_pages, pa_cnt);
 			if (kr == KERN_SUCCESS) {
 				/*
-				 * #599: the cache is built on the buffer
-				 * only once it is lent to the disk;
-				 * otherwise the buffer goes back
+				 * The cache first, and then its buffer lent
+				 * (#965): a loan lasts until the device is
+				 * closed, so there is none that no cache
+				 * uses.  Where there is no cache, or no
+				 * loan, the buffer goes back (#599)
 				 * whole, through device_dma_free alone -- the
 				 * kernel takes its mapping down, and a
 				 * vm_deallocate here first used to leave the
 				 * region itself in the kernel for good.
 				 */
-				dma_pc = NULL;
-				if (ext2_lend_buffer(mnt, uva, region_id,
-						     pa_list, pa_cnt) ==
-				    KERN_SUCCESS)
-					dma_pc = page_cache_create_dma(
-						n_entries,
-						(vm_size_t)blksz,
-						(vm_offset_t)uva, pa_cnt,
-						ext2_writeback,
-						&mnt->wb);
+				dma_pc = page_cache_create_dma(
+					n_entries, (vm_size_t)blksz,
+					(vm_offset_t)uva, pa_cnt,
+					ext2_writeback, &mnt->dev);
+				if (dma_pc != NULL &&
+				    ext2_lend_buffer(mnt, uva, region_id,
+						     pa_list, pa_cnt) !=
+				    KERN_SUCCESS) {
+					(void) page_cache_destroy(dma_pc);
+					dma_pc = NULL;
+				}
 				if (dma_pc) {
 					mnt->dev.cache = dma_pc;
 					printf("ext2: DMA page "
@@ -2218,7 +2193,7 @@ mount_partition(struct mount_context *mnt, const char *driver_name,
 			mnt->dev.cache = page_cache_create(8192,
 							   (vm_size_t)blksz,
 							   ext2_writeback,
-							   &mnt->wb);
+							   &mnt->dev);
 		if (mnt->dev.cache == NULL)
 			printf("ext2: no page cache -- every block goes to the "
 			       "device as it is written\n");

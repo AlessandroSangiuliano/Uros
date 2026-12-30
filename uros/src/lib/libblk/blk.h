@@ -133,7 +133,7 @@ kern_return_t blk_write(struct blk_dev *dev,
  * blk_move — pieces of the device and of this task's memory, read or written, and what
  * became of each in its `kr'.  How many failed.  Where the device has a queue they are
  * under way together, as many as it takes, and are carried out in any order; by messages,
- * one after the other.
+ * one after the other, those that follow one another on the disk in one message.
  */
 struct blk_piece {
 	recnum_t	recnum;

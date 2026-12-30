@@ -266,99 +266,200 @@ blk_lent_at(const struct blk_dev *dev, vm_address_t at, vm_size_t bytes)
 	return NULL;
 }
 
-/* The pages that one message of ahci_batch.defs carries, dma_sg_addr_t's bound. */
+/* ================================================================
+ * By the block server's messages
+ * ================================================================ */
+
+/* The pages that one message of ahci_batch.defs carries, dma_sg_addr_t's bound, and what
+ * goes in one message however it goes. */
 #define PHYS_PAGES	32
 #define BLK_PAGE	4096u
+#define MESSAGE_MOST	(PHYS_PAGES * BLK_PAGE)
 
 /*
- * By a copy, in memory that is nobody's but this call's: what a message may carry out of
- * line, as a page of the DMA pool may not (#599).
+ * Where the pages of a piece lie, if a message can name them: lent, and whole ones from
+ * their start (#712).  What begins inside one -- a block of a file system whose blocks are
+ * smaller -- goes by a copy: it was refused, and three such blocks of every four were read
+ * by nobody.
  */
-static kern_return_t
-move_by_copy(struct blk_dev *dev, int write, recnum_t recnum, vm_address_t at,
-	     vm_size_t bytes)
+static const vm_address_t *
+named(const struct blk_dev *dev, const struct blk_piece *p)
 {
-	vm_address_t		copy = 0;
-	mach_msg_type_number_t	got = 0;
-	io_buf_ptr_t		data = 0;
-	int			wrote = 0;
-	kern_return_t		kr;
+	const struct blk_lent	*l = dev->bd_has_phys
+				     ? blk_lent_at(dev, p->at, p->bytes) : NULL;
 
-	if (!write) {
-		kr = device_read(dev->bd_port, 0, recnum, (int)bytes, &data, &got);
-		if (kr != KERN_SUCCESS)
-			return kr;
-		if (got >= bytes)
-			memcpy((void *)at, (void *)data, bytes);
-		if (got != 0)
-			(void) vm_deallocate(mach_task_self(), (vm_address_t)data,
-					     got);
-		return got >= bytes ? KERN_SUCCESS : D_IO_ERROR;
-	}
-	kr = vm_allocate(mach_task_self(), &copy, bytes, TRUE);
-	if (kr != KERN_SUCCESS)
-		return kr;
-	memcpy((void *)copy, (const void *)at, bytes);
-	kr = device_write(dev->bd_port, 0, recnum, (io_buf_ptr_t)copy,
-			  (mach_msg_type_number_t)bytes, &wrote);
-	(void) vm_deallocate(mach_task_self(), copy, bytes);
-	return kr != KERN_SUCCESS || (vm_size_t)wrote == bytes ? kr : D_IO_ERROR;
+	return l != NULL && (p->at - l->va) % BLK_PAGE == 0
+	       ? l->pages + (p->at - l->va) / BLK_PAGE : NULL;
+}
+
+/* #599: every byte asked for, or an error. */
+static kern_return_t
+all_of_it(kern_return_t kr, vm_size_t moved, vm_size_t bytes)
+{
+	return kr == KERN_SUCCESS && moved != bytes ? D_IO_ERROR : kr;
 }
 
 /*
- * Lent memory, by the block server's messages: it is told where each page lies.  It takes
- * whole pages, from their start (#712), and what begins inside one -- a block of a file
- * system whose blocks are smaller -- goes by a copy: it was refused, and three such blocks
- * of every four were read by nobody.
+ * `n' pieces, one after the other on the disk, whose pages a message can name: PHYS_PAGES
+ * at a time.  #599: a refusal is the answer.  The block server refuses a page that no
+ * capability covers, and moving it another way would be around that, not through it.
  */
 static kern_return_t
-move_lent(struct blk_dev *dev, const struct blk_lent *l, int write, recnum_t recnum,
-	  vm_address_t at, vm_size_t bytes)
+move_named(struct blk_dev *dev, int write, const struct blk_piece *p, unsigned int n)
 {
-	if ((at - l->va) % BLK_PAGE != 0 || !dev->bd_has_phys)
-		return move_by_copy(dev, write, recnum, at, bytes);
-	while (bytes != 0) {
-		const vm_size_t	page = (at - l->va) / BLK_PAGE;
-		const vm_size_t	now = bytes < PHYS_PAGES * BLK_PAGE
-				      ? bytes : PHYS_PAGES * BLK_PAGE;
-		const unsigned int n = (unsigned int)((now + BLK_PAGE - 1) / BLK_PAGE);
+	vm_address_t	pages[PHYS_PAGES];
+	recnum_t	recnum = p->recnum;
+	vm_size_t	bytes = 0, done = 0;
+	unsigned int	k = 0;
+
+	while (n > 0) {
+		const vm_size_t	left = p->bytes - done;
 		io_buf_len_t	moved = 0;
 		kern_return_t	kr;
 
+		pages[k++] = named(dev, p)[done / BLK_PAGE];
+		bytes += left < BLK_PAGE ? left : BLK_PAGE;
+		done += BLK_PAGE;
+		if (done >= p->bytes) {
+			p++;
+			n--;
+			done = 0;
+		}
+		if (k < PHYS_PAGES && n > 0)
+			continue;
 		kr = write ? device_write_phys(dev->bd_port, 0, recnum,
-					       (io_buf_len_t)now, l->pages + page, n,
-					       &moved)
+					       (io_buf_len_t)bytes, pages, k, &moved)
 			   : device_read_phys(dev->bd_port, 0, recnum,
-					      (io_buf_len_t)now, l->pages + page, n,
-					      &moved);
-		/*
-		 * #599: every byte asked for, or an error; and a refusal is the
-		 * answer.  The block server refuses a page that no capability covers,
-		 * and moving it another way would be around that, not through it.
-		 */
-		if (kr == KERN_SUCCESS && moved != (io_buf_len_t)now)
-			kr = D_IO_ERROR;
+					      (io_buf_len_t)bytes, pages, k, &moved);
+		kr = all_of_it(kr, (vm_size_t)moved, bytes);
 		if (kr != KERN_SUCCESS)
 			return kr;
-		recnum += now / dev->bd_rec_size;
-		at += now;
-		bytes -= now;
+		recnum += bytes / dev->bd_rec_size;
+		bytes = 0;
+		k = 0;
 	}
 	return KERN_SUCCESS;
 }
 
+/*
+ * `n' pieces, one after the other on the disk, by a copy of all their `bytes', in memory
+ * that is nobody's but this call's: what a message may carry out of line, as a page of the
+ * DMA pool may not (#599).
+ */
+static kern_return_t
+move_copied(struct blk_dev *dev, int write, const struct blk_piece *p, unsigned int n,
+	    vm_size_t bytes)
+{
+	vm_address_t		copy = 0, at;
+	mach_msg_type_number_t	got = 0;
+	unsigned int		i;
+	int			wrote = 0;
+	kern_return_t		kr;
+
+	if (write) {
+		kr = vm_allocate(mach_task_self(), &copy, bytes, TRUE);
+		if (kr != KERN_SUCCESS)
+			return kr;
+		for (i = 0, at = copy; i < n; at += p[i++].bytes)
+			memcpy((void *)at, (const void *)p[i].at, p[i].bytes);
+		kr = device_write(dev->bd_port, 0, p->recnum, (io_buf_ptr_t)copy,
+				  (mach_msg_type_number_t)bytes, &wrote);
+		(void) vm_deallocate(mach_task_self(), copy, bytes);
+		return all_of_it(kr, (vm_size_t)wrote, bytes);
+	}
+	kr = device_read(dev->bd_port, 0, p->recnum, (int)bytes, (io_buf_ptr_t *)&copy,
+			 &got);
+	if (kr != KERN_SUCCESS)
+		return kr;
+	for (i = 0, at = copy; got >= bytes && i < n; at += p[i++].bytes)
+		memcpy((void *)p[i].at, (const void *)at, p[i].bytes);
+	if (got != 0)
+		(void) vm_deallocate(mach_task_self(), copy, got);
+	return got >= bytes ? KERN_SUCCESS : D_IO_ERROR;
+}
+
+/* One piece, by whichever message suits its memory: any that is not lent may be carried by
+ * one as it is. */
+static kern_return_t
+move_alone(struct blk_dev *dev, int write, const struct blk_piece *p)
+{
+	mach_msg_type_number_t	got = 0;
+	int			wrote = 0;
+	kern_return_t		kr;
+
+	if (named(dev, p) != NULL)
+		return move_named(dev, write, p, 1);
+	if (blk_lent_at(dev, p->at, p->bytes) != NULL
+	    || (!write && !dev->bd_has_overwrite))
+		return move_copied(dev, write, p, 1, p->bytes);
+	if (write) {
+		kr = device_write(dev->bd_port, 0, p->recnum, (io_buf_ptr_t)p->at,
+				  (mach_msg_type_number_t)p->bytes, &wrote);
+		return all_of_it(kr, (vm_size_t)wrote, p->bytes);
+	}
+	kr = device_read_overwrite(dev->bd_port, 0, p->recnum, (io_buf_len_t)p->bytes,
+				   p->at, &got);
+	return all_of_it(kr, got, p->bytes);
+}
+
+/*
+ * The pieces one message after the other, those in a row on the disk together: a message
+ * costs what it costs whatever it carries.  A row that failed is asked again piece by
+ * piece, for what is wrong with one is not wrong with the others.
+ */
+static void
+move_by_messages(struct blk_dev *dev, int write, struct blk_piece *p, unsigned int count)
+{
+	unsigned int	i, n;
+
+	for (; count > 0; p += n, count -= n) {
+		vm_size_t	bytes = p->bytes;
+		int		by_name = named(dev, p) != NULL;
+		kern_return_t	kr = KERN_FAILURE;
+
+		for (n = 1; n < count; bytes += p[n++].bytes) {
+			if (p[n].recnum != p[n - 1].recnum
+					   + p[n - 1].bytes / dev->bd_rec_size
+			    || bytes + p[n].bytes > MESSAGE_MOST)
+				break;
+			/* Whole pages, but for the last. */
+			by_name = by_name && named(dev, &p[n]) != NULL
+				  && p[n - 1].bytes % BLK_PAGE == 0;
+		}
+		if (n > 1)
+			kr = by_name ? move_named(dev, write, p, n)
+				     : move_copied(dev, write, p, n, bytes);
+		for (i = 0; i < n; i++)
+			p[i].kr = kr == KERN_SUCCESS ? kr
+						     : move_alone(dev, write, &p[i]);
+	}
+}
+
 /* ================================================================
- * Basic I/O
+ * By either
  * ================================================================ */
 
-/* One piece, by the queue. */
+unsigned int
+blk_move(struct blk_dev *dev, int write, struct blk_piece *p, unsigned int count)
+{
+	unsigned int	i, failed = 0;
+
+	if (dev->bd_way != NULL)
+		dev->bd_way->move(dev, write, p, count);
+	else
+		move_by_messages(dev, write, p, count);
+	for (i = 0; i < count; i++)
+		failed += p[i].kr != KERN_SUCCESS;
+	return failed;
+}
+
 static kern_return_t
 move_one(struct blk_dev *dev, int write, recnum_t recnum, vm_address_t at,
 	 vm_size_t bytes)
 {
-	struct blk_piece	p = { recnum, at, bytes, KERN_SUCCESS };
+	struct blk_piece	p = { recnum, at, bytes, KERN_FAILURE };
 
-	dev->bd_way->move(dev, write, &p, 1);
+	(void)blk_move(dev, write, &p, 1);
 	return p.kr;
 }
 
@@ -397,16 +498,9 @@ blk_write(struct blk_dev *dev,
 	  mach_msg_type_number_t data_count,
 	  io_buf_len_t *bytes_written)
 {
-	const struct blk_lent	*l;
-	kern_return_t		kr;
+	const kern_return_t	kr = move_one(dev, 1, recnum, (vm_address_t)data,
+					      data_count);
 
-	if (dev->bd_way != NULL)
-		kr = move_one(dev, 1, recnum, (vm_address_t)data, data_count);
-	else if ((l = blk_lent_at(dev, (vm_address_t)data, data_count)) != NULL)
-		kr = move_lent(dev, l, 1, recnum, (vm_address_t)data, data_count);
-	else
-		return device_write(dev->bd_port, 0, recnum,
-				    data, data_count, (int *)bytes_written);
 	*bytes_written = kr == KERN_SUCCESS ? (io_buf_len_t)data_count : 0;
 	return kr;
 }
@@ -418,52 +512,10 @@ blk_read_overwrite(struct blk_dev *dev,
 		   vm_offset_t buffer,
 		   mach_msg_type_number_t *bytes_read)
 {
-	const struct blk_lent	*l = NULL;
-	kern_return_t		kr;
+	const kern_return_t	kr = move_one(dev, 0, recnum, buffer, bytes_wanted);
 
-	if (dev->bd_way != NULL ||
-	    (l = blk_lent_at(dev, buffer, bytes_wanted)) != NULL) {
-		kr = l == NULL ? move_one(dev, 0, recnum, buffer, bytes_wanted)
-			       : move_lent(dev, l, 0, recnum, buffer, bytes_wanted);
-		*bytes_read = kr == KERN_SUCCESS
-			      ? (mach_msg_type_number_t)bytes_wanted : 0;
-		return kr;
-	}
-	if (dev->bd_has_overwrite) {
-		return device_read_overwrite(dev->bd_port, 0, recnum,
-					     bytes_wanted, buffer,
-					     bytes_read);
-	}
-	kr = move_by_copy(dev, 0, recnum, buffer, bytes_wanted);
 	*bytes_read = kr == KERN_SUCCESS ? (mach_msg_type_number_t)bytes_wanted : 0;
 	return kr;
-}
-
-unsigned int
-blk_move(struct blk_dev *dev, int write, struct blk_piece *p, unsigned int count)
-{
-	unsigned int	i, failed = 0;
-
-	if (dev->bd_way != NULL)
-		dev->bd_way->move(dev, write, p, count);
-	for (i = 0; i < count; i++) {
-		mach_msg_type_number_t	got = 0;
-		io_buf_len_t		put = 0;
-
-		if (dev->bd_way == NULL) {
-			p[i].kr = write
-				? blk_write(dev, p[i].recnum, (io_buf_ptr_t)p[i].at,
-					    (mach_msg_type_number_t)p[i].bytes, &put)
-				: blk_read_overwrite(dev, p[i].recnum,
-						     (io_buf_len_t)p[i].bytes, p[i].at,
-						     &got);
-			if (p[i].kr == KERN_SUCCESS
-			    && (write ? (vm_size_t)put : got) != p[i].bytes)
-				p[i].kr = D_IO_ERROR;	/* #599 */
-		}
-		failed += p[i].kr != KERN_SUCCESS;
-	}
-	return failed;
 }
 
 kern_return_t

@@ -160,6 +160,12 @@ extern int ext2fs_write_file(fs_private_t, vm_offset_t, vm_offset_t, vm_size_t);
 extern int ext2fs_sync(fs_private_t);
 extern int ext2fs_flush_metadata(fs_private_t);
 
+/* #965: blocks between the disk and the page cache's slots, many at a time
+ * (page_cache.h): what the cache's fills do, and ext_server's writeback. */
+struct page_cache_move;
+extern void ext2fs_move_blocks(struct device *, int write,
+			       struct page_cache_move *, unsigned int);
+
 /* #912: the inode cache of the mount of a device -- its counts, and one
  * inode read on a handle of its own, for ext_server's check of it. */
 extern int ext2fs_icache_counts(struct device *, unsigned long *hits,
