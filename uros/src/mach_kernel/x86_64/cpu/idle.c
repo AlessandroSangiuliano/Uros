@@ -724,6 +724,7 @@ machine_idle(int mycpu)
 {
 	struct idle_state	*st;
 	processor_t		me;
+	int			more;
 
 	if (mycpu < 0 || mycpu >= NCPUS)
 		return;
@@ -739,17 +740,17 @@ machine_idle(int mycpu)
 	 * A processor with nothing to do is the right place to say what its
 	 * clock has been recording (#461).  Thread context, interrupts on, and
 	 * every processor passes through here -- which is exactly what the tick
-	 * handler is not and cannot do.
+	 * handler is not and cannot do.  #849: a line a pass.
 	 */
-	clock_event_drain_reports();
+	more = clock_event_report_piece();
 
 	/*
 	 * And, for the same reason, what every thread in the system is doing
 	 * once nothing is doing anything (#476).  Prints once, after a long
 	 * stretch of quiet; see kern/quiet_census.c for why this is not a gdb
-	 * script.
+	 * script.  #849: a piece a pass, and it says when it has more.
 	 */
-	quiet_census_pass(mycpu);
+	more |= quiet_census_pass(mycpu);
 
 	/* #526: and whether the idle loop found this processor's level raised. */
 	idle_say_level(mycpu, st);
@@ -764,6 +765,10 @@ machine_idle(int mycpu)
 	 * uniprocessor it could wait for ever; the fault log has a thread of
 	 * its own (x86_64/cpu/iommu_fault.c).
 	 */
+
+	/* #849: and back to the loop, which looks for a thread, for the rest. */
+	if (more)
+		return;
 
 	/*
 	 * Never while processors are still arriving.  Bring-up runs with

@@ -575,6 +575,7 @@ struct thread {
 #endif	/* MACH_LDEBUG */
 
 	char		name[16];	/* User-visible thread name (NUL-terminated) */
+	boolean_t	census_listed;	/* #849: x86-64's quiet census has */
 
 	/*
 	 * The futex word this thread is asleep on, or 0.

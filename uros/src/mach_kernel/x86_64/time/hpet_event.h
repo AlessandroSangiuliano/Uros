@@ -60,10 +60,10 @@ extern const struct clock_event_ops hpet_event_ops;
 /*
  * What the broadcast has recorded and not yet said: the comparator's
  * lateness, the deadlines found already passed, and each processor's ticks
- * against the TSC and the PM timer.  Thread context only, for
- * clock_event_drain_reports()'s reason.
+ * against the TSC and the PM timer.  A line a call, nonzero when it has said
+ * one.  Thread context only, for clock_event_drain_reports()'s reason.
  */
-void hpet_event_drain_report(void);
+int hpet_event_report_piece(void);
 
 /*
  * Once the tick has left the HPET: whether the comparator is silent, read

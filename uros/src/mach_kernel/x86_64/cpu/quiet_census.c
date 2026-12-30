@@ -140,6 +140,11 @@ static uint64_t		quiet_idle;	/* the idle time at the last pass */
 static unsigned long	quiet_all_passes;		/* #599: never reset */
 static uint64_t		quiet_all_us;			/* nor this */
 static uint64_t		quiet_next_report = QUIET_US / 5;
+
+/* #849: the periodic report's next piece, or as many when none is under way. */
+#define	QUIET_REPORT_PIECES	10
+
+static unsigned int	quiet_report_piece = QUIET_REPORT_PIECES;
 static unsigned long	quiet_resets;
 static uint64_t		quiet_peak_us;
 static int		quiet_said;
@@ -540,12 +545,21 @@ static unsigned int	 census_watched;
  * thread on the list from being freed under the walk.  quiet_census_pass()
  * tries it from the idle thread; quiet_census_walk() waits for it, and -c
  * walks through it while other processors end threads.
+ *
+ * #849: with `next' it lists the first thread that it has not listed yet, and
+ * answers 1, or 0 when it has listed them all.  The idle loop's census asks for
+ * one a pass and lets the lock go: it held it while it printed them all, two
+ * seconds on a wire for a hundred and thirty threads.  A thread's line is what
+ * it was when it was said, as it was then too, since the lock keeps the list
+ * and stops nobody.
  */
+static void census_processor(int i);
+
 static int
-census_threads(void)
+census_threads(int next)
 {
 	thread_t	th;
-	int		n = 0;
+	int		n = 0, i;
 
 	/*
 	 * ⚠️ The NAME as well as the pointer (#425).
@@ -569,6 +583,8 @@ census_threads(void)
 		pcb_t		pcb;
 		event_t		ev;
 
+		if (next && th->census_listed)
+			continue;
 		census_add("quiet_census:   th=%p state=%#x", th, th->state);
 		census_state(th->state);
 		/*
@@ -781,47 +797,50 @@ census_threads(void)
 		if (walk)
 			census_stack(th);
 		n++;
-	}
-
-	printf("quiet_census: %d threads listed\n", n);
-
-	/*
-	 * 🔥 AND WHO IS ON EACH PROCESSOR, WITHOUT WHICH "IDLE" IS HALF A WORD
-	 * (#558).
-	 *
-	 * The count above is of cpu 0's idle passes, and since #599 it is reset
-	 * only by a return to ring 3 on ANY processor -- a thread running or
-	 * spinning in kernel mode, user task's or kernel's, resets nothing, so
-	 * either can be the one found RUNNING below.  A thread listed as TH_RUN on no run queue then
-	 * has two readings that the list cannot tell apart: lost between a
-	 * wakeup that claimed it and a dispatch that never came, or RUNNING on
-	 * another processor all along, spinning somewhere.
-	 *
-	 * The active thread per processor decides it, and it is the same field
-	 * the debugger reads to answer "which thread is this".
-	 */
-	{
-		int i;
-
-		for (i = 0; i < NCPUS; i++) {
-			thread_t active;
-
-			if (!machine_slot[i].is_cpu || !machine_slot[i].running)
-				continue;
-
-			active = CENSUS_LOAD(cpu_data[i].active_thread);
-			census_add("quiet_census: cpu %d active=%p", i, active);
-			if (active != THREAD_NULL &&
-			    census_readable(active, sizeof *active)) {
-				census_add(" state=%#x", active->state);
-				census_state(active->state);
-				if (active->name[0] != '\0')
-					census_add(" name=\"%s\"", active->name);
-			}
-			census_said();
+		if (next) {
+			th->census_listed = TRUE;
+			return n;
 		}
 	}
+	if (next)
+		return 0;
+
+	printf("quiet_census: %d threads listed\n", n);
+	for (i = 0; i < NCPUS; i++)
+		census_processor(i);
 	return n;
+}
+
+/*
+ * 🔥 AND WHO IS ON EACH PROCESSOR, WITHOUT WHICH "IDLE" IS HALF A WORD (#558).
+ *
+ * The census's count is of cpu 0's idle passes, and since #599 it is reset only
+ * by a return to ring 3 on ANY processor -- a thread running or spinning in
+ * kernel mode, user task's or kernel's, resets nothing, so either can be the
+ * one found RUNNING here.  A thread listed as TH_RUN on no run queue then has
+ * two readings that the list cannot tell apart: lost between a wakeup that
+ * claimed it and a dispatch that never came, or RUNNING on another processor
+ * all along, spinning somewhere.
+ *
+ * The active thread per processor decides it, and it is the same field the
+ * debugger reads to answer "which thread is this".
+ */
+static void
+census_processor(int i)
+{
+	thread_t	active;
+
+	if (!machine_slot[i].is_cpu || !machine_slot[i].running)
+		return;
+	active = CENSUS_LOAD(cpu_data[i].active_thread);
+	census_add("quiet_census: cpu %d active=%p", i, active);
+	if (active != THREAD_NULL && census_readable(active, sizeof *active)) {
+		census_add(" state=%#x", active->state);
+		census_state(active->state);
+		if (active->name[0] != '\0')
+			census_add(" name=\"%s\"", active->name);
+	}
+	census_said();
 }
 
 /*
@@ -844,7 +863,7 @@ quiet_census_walk(int *had, unsigned int *unreadable, const mutex_t *watch,
 	before = census_unreadable;
 	census_watch = watch;
 	census_watched = 0;
-	n = census_threads();
+	n = census_threads(0);
 	*watched = census_watched;
 	census_watch = 0;
 	*unreadable = census_unreadable - before;
@@ -1194,68 +1213,17 @@ census_release_asked(void)
 }
 #endif	/* !UROS_DEVELOPMENT */
 
-void
-quiet_census_pass(int mycpu)
+/*
+ * What the idle loop says of all this it says a piece a pass (#849), a line or
+ * a few of them, and comes back for the next: its processor may be handed a
+ * thread meanwhile.  All fourteen lines of a periodic report were said in one
+ * pass, and all the census in another.
+ */
+static void
+quiet_report(void)
 {
-	uint64_t	step;
-
-	if (mycpu != QUIET_CPU)
-		return;
-#if	!UROS_DEVELOPMENT
-	if (!census_release_asked())
-		return;
-#endif
-	if (quiet_said)
-		return;
-
-	step = quiet_step();
-	if (__atomic_load_n(&quiet_held, __ATOMIC_SEQ_CST) != 0) {
-		quiet_passes = 0;	/* #1024: a wait on purpose */
-		quiet_us = 0;
-		return;
-	}
-
-	if (quiet_worked())
-		quiet_work();
-	else
-		quiet_us += step;
-
-	/*
-	 * ⚠️ A word about itself, rarely, because the first versions of this
-	 * reported NOTHING and an absence cannot say which cause it had: cpu 0
-	 * not reaching the threshold, or the count being reset by work.  The
-	 * peak and the reset count separate those -- but only if the line is
-	 * printed whatever the count does.  #599: it was printed when the count
-	 * reached a hundred, so a count that work kept resetting (a user poller
-	 * that returns to ring 3 every 10 ms: char_server's klog forwarder)
-	 * silenced the one line meant to explain a silent census (found in
-	 * review).  So it is driven by all the idle time since boot, which work
-	 * does not reset, a line per doubling: a long idle run costs a handful.
-	 *
-	 * ⚠️ And the first of them comes at a fifth of the threshold, written in
-	 * terms of it.  quiet_all_us is never below quiet_us, so the first line
-	 * always comes before the census can fire.  The first version
-	 * of this started at a thousand, above the threshold of five hundred: a
-	 * boot quiet from the start (-S, or a wedge early in the boot) fired the
-	 * census first, and quiet_said then kept this line from ever being
-	 * printed (found in review).  The same happened once before, when the
-	 * threshold came down from three thousand under an interval of a
-	 * thousand.
-	 *
-	 * With it, the console's counts so far (#567, #568), one line: the
-	 * kernel cannot tell which moment ends an ordinary run -- the harness
-	 * stops a kernel that has nothing left to do rather than waiting for it
-	 * to halt -- so each report carries them, and what came after the last
-	 * report is in none.  It begins with this line's word, so the harness
-	 * reads it as idle chatter: a line it counted as progress would put
-	 * off, at every doubling, its verdict on a boot that has stopped.
-	 * halt_cpu() says the final copy (cons_ring_report).
-	 */
-	quiet_passes++;
-	quiet_all_passes++;
-	quiet_all_us += step;
-	if (quiet_all_us >= quiet_next_report) {
-		quiet_next_report *= 2;
+	switch (quiet_report_piece++) {
+	case 0:
 		printf_log_only("quiet_census: passes=%lu in %llu ms, "
 		       "peak=%llu ms, resets=%lu (after %lu idle passes of cpu "
 		       "0, %llu ms)\n", quiet_passes,
@@ -1263,77 +1231,136 @@ quiet_census_pass(int mycpu)
 		       (unsigned long long) quiet_peak_us / 1000, quiet_resets,
 		       quiet_all_passes,
 		       (unsigned long long) quiet_all_us / 1000);
+		break;
+	case 1:
 		cons_ring_so_far("quiet_census: ", 1);
+		break;
+	case 2:
 		quiet_stacks_so_far(1);
+		break;
+	case 3:
 		quiet_deepest_stack_so_far(1);
+		break;
+	case 4:
 		quiet_fpu_areas_so_far(1);
+		break;
+	case 5:
 		quiet_handoff_so_far(1);
+		break;
+	case 6:
 		quiet_idle_wakes_so_far(1);
+		break;
+	case 7:
 		quiet_deferrals_so_far(1);
+		break;
+	case 8:
 		quiet_timer_losses_so_far(1);
+		break;
+	case 9:
 		quiet_backstop_so_far(1);
+		break;
 	}
+}
 
-	if (quiet_us < QUIET_US)
-		return;
+/* And the census's, in their order; the first ones under the set's lock. */
+enum {
+	CENSUS_BEGINS,
+	CENSUS_STACKS,
+	CENSUS_DEEPEST,
+	CENSUS_FPU_AREAS,
+	CENSUS_HANDOFF,
+	CENSUS_DEFERRALS,
+	CENSUS_LOSSES,
+	CENSUS_BACKSTOP,
+	CENSUS_THREADS,
+	CENSUS_LISTED,
+	CENSUS_PROCESSORS,
+	CENSUS_LOCKS,		/* from here without it */
+	CENSUS_RESET,
+	CENSUS_OVER
+};
 
-	/*
-	 * 🔴 THE THREADS ARE WALKED UNDER THEIR PROCESSOR SET'S LOCK (#657).
-	 *
-	 * thread_deallocate() takes a thread off default_pset.threads under this
-	 * lock and frees it after; the walk below took no lock, and on the
-	 * campaign it read a thread freed under it -- a pointer in it of
-	 * 0xf000ff53f000ff53, the real-mode vector table's bytes, and a general
-	 * protection fault in the census of a boot that had nothing wrong in it
-	 * (run 37601446776, entry 22, forty threads dying after act_test).  The
-	 * lock is a mutex and this is the idle thread, which must not sleep: so
-	 * it is tried, and a busy lock puts the census off to the next idle
-	 * pass, counted and said in the census's first line.
-	 */
-	if (!pset_lock_try(&default_pset)) {
-		quiet_lock_busy++;
-		return;
+static unsigned int	quiet_piece = CENSUS_BEGINS;
+static unsigned int	quiet_listed;		/* threads, so far */
+static int		quiet_processor;	/* the next one to say */
+
+static void
+quiet_census_locked_piece(void)
+{
+	switch (quiet_piece++) {
+	case CENSUS_BEGINS:
+		quiet_said = 1;
+
+		/*
+		 * The console's counts first (#567): the census below is what a
+		 * reader of a stopped boot looks at, and the bytes still queued
+		 * are part of it.
+		 */
+		cons_ring_so_far("quiet_census: ", 0);
+
+		printf("quiet_census (#476): the machine has been idle for "
+		       "%llu ms, %lu idle passes; %d tasks and %d threads, "
+		       "walked under the processor set's lock, found busy %u "
+		       "times (#657)\n", (unsigned long long) quiet_us / 1000,
+		       quiet_passes, default_pset.task_count,
+		       default_pset.thread_count, quiet_lock_busy);
+		break;
+	case CENSUS_STACKS:
+		quiet_stacks_so_far(0);
+		break;
+	case CENSUS_DEEPEST:
+		quiet_deepest_stack_so_far(0);
+		break;
+	case CENSUS_FPU_AREAS:
+		quiet_fpu_areas_so_far(0);
+		break;
+	case CENSUS_HANDOFF:
+		/*
+		 * #615: whether the scheduler ever queued a bound thread on a
+		 * run queue not its own processor's, where another processor
+		 * may take it -- said by every boot that reaches the census,
+		 * not only by the bench whose worker caught it.  Silent at
+		 * zero; ablations/615-displaced-to-set.patch is how it is seen
+		 * to speak.
+		 */
+		if (sched_bound_displaced != 0)
+			printf("quiet_census: the scheduler queued %u bound "
+			       "thread(s) on a run queue not their "
+			       "processor's, the last bound to processor %d -- "
+			       "WRONG (#615)\n",
+			       sched_bound_displaced,
+			       sched_bound_displaced_slot);
+		quiet_handoff_so_far(0);
+		break;
+	case CENSUS_DEFERRALS:
+		quiet_deferrals_so_far(0);
+		break;
+	case CENSUS_LOSSES:
+		quiet_timer_losses_so_far(0);
+		break;
+	case CENSUS_BACKSTOP:
+		quiet_backstop_so_far(0);
+		break;
+	case CENSUS_THREADS:
+		if (census_threads(1) != 0) {
+			quiet_listed++;
+			quiet_piece = CENSUS_THREADS;	/* and the next */
+		}
+		break;
+	case CENSUS_LISTED:
+		printf("quiet_census: %u threads listed\n", quiet_listed);
+		break;
+	case CENSUS_PROCESSORS:
+		census_processor(quiet_processor++);
+		if (quiet_processor < NCPUS)
+			quiet_piece = CENSUS_PROCESSORS;
+		break;
 	}
-	quiet_said = 1;
+}
 
-	/*
-	 * The console's counts first (#567): the census below is what a reader
-	 * of a stopped boot looks at, and the bytes still queued are part of it.
-	 */
-	cons_ring_so_far("quiet_census: ", 0);
-
-	printf("quiet_census (#476): the machine has been idle for %llu ms, %lu "
-	       "idle passes; %d tasks and %d threads, walked under the "
-	       "processor set's lock, found busy %u times (#657)\n",
-	       (unsigned long long) quiet_us / 1000,
-	       quiet_passes, default_pset.task_count, default_pset.thread_count,
-	       quiet_lock_busy);
-
-	quiet_stacks_so_far(0);
-	quiet_deepest_stack_so_far(0);
-	quiet_fpu_areas_so_far(0);
-
-	/*
-	 * #615: whether the scheduler ever queued a bound thread on a run queue
-	 * not its own processor's, where another processor may take it -- said
-	 * by every boot that reaches the census, not only by the bench whose
-	 * worker caught it.  Silent at zero; ablations/615-displaced-to-set.patch
-	 * is how it is seen to speak.
-	 */
-	if (sched_bound_displaced != 0)
-		printf("quiet_census: the scheduler queued %u bound thread(s) "
-		       "on a run queue not their processor's, the last bound "
-		       "to processor %d -- WRONG (#615)\n",
-		       sched_bound_displaced, sched_bound_displaced_slot);
-
-	quiet_handoff_so_far(0);
-	quiet_deferrals_so_far(0);
-	quiet_timer_losses_so_far(0);
-	quiet_backstop_so_far(0);
-
-	(void) census_threads();
-	pset_unlock(&default_pset);
-
+static void
+quiet_census_locks(void)
+{
 	/*
 	 * And who is holding the one that everything piles up behind (#476).
 	 *
@@ -1403,20 +1430,137 @@ quiet_census_pass(int mycpu)
 	       (void *) vm_page_queue_lock.own_thr,
 	       (void *) vm_page_queue_lock.own_pc);
 #endif	/* MUTEX_OWNER_TRACK */
+}
+
+/*
+ * The next piece of the census; nonzero while there are more, and the loop is
+ * to come back before it waits.
+ */
+static int
+quiet_census_piece(void)
+{
+	if (quiet_piece < CENSUS_LOCKS) {
+		/*
+		 * 🔴 THE THREADS ARE WALKED UNDER THEIR PROCESSOR SET'S LOCK
+		 * (#657).
+		 *
+		 * thread_deallocate() takes a thread off default_pset.threads
+		 * under this lock and frees it after; the walk took no lock,
+		 * and on the campaign it read a thread freed under it -- a
+		 * pointer in it of 0xf000ff53f000ff53, the real-mode vector
+		 * table's bytes, and a general protection fault in the census
+		 * of a boot that had nothing wrong in it (run 37601446776,
+		 * entry 22, forty threads dying after act_test).  The lock is a
+		 * mutex and this is the idle thread, which must not sleep: so
+		 * it is tried, and a busy lock puts the census off to the next
+		 * idle pass, counted and said in the census's first line.
+		 */
+		if (!pset_lock_try(&default_pset)) {
+			quiet_lock_busy++;
+			return 0;
+		}
+		quiet_census_locked_piece();
+		pset_unlock(&default_pset);
+		return 1;
+	}
+	if (quiet_piece == CENSUS_LOCKS)
+		quiet_census_locks();
+	else if (quiet_piece == CENSUS_RESET && boot_flag('b')) {
+		/*
+		 * -b: the census is the kernel's own word that the boot has
+		 * finished, or has stopped making progress, and either way
+		 * there is nothing more to wait for: the machine restarts
+		 * (#373).  On the bare metal of #595 that is a machine nobody
+		 * has to go and reset, and with #373's zone a log that survives
+		 * it.
+		 *
+		 * Here, after the processor set's lock was let go and the last
+		 * line handed over: this processor holds nothing, and
+		 * halt_all_cpus() stops the others only where they hold nothing
+		 * either.  The idle thread must not sleep, and nothing on the
+		 * way down does -- the console's waits spin within #551's
+		 * bound.
+		 */
+		quiet_piece = CENSUS_OVER;
+		reset_census_over();	/* now, or reset_hold= later (#595) */
+	}
+	if (quiet_piece < CENSUS_OVER)
+		quiet_piece++;
+	return quiet_piece < CENSUS_OVER;
+}
+
+/* #849: nonzero when there is more to say, and the loop should not wait. */
+int
+quiet_census_pass(int mycpu)
+{
+	uint64_t	step;
+
+	if (mycpu != QUIET_CPU)
+		return 0;
+#if	!UROS_DEVELOPMENT
+	if (!census_release_asked())
+		return 0;
+#endif
+	if (quiet_said)
+		return quiet_census_piece();
+
+	step = quiet_step();
+	if (__atomic_load_n(&quiet_held, __ATOMIC_SEQ_CST) != 0) {
+		quiet_passes = 0;	/* #1024: a wait on purpose */
+		quiet_us = 0;
+		return 0;
+	}
+
+	if (quiet_worked())
+		quiet_work();
+	else
+		quiet_us += step;
 
 	/*
-	 * -b: the census is the kernel's own word that the boot has finished,
-	 * or has stopped making progress, and either way there is nothing more
-	 * to wait for: the machine restarts (#373).  On the bare metal of #595
-	 * that is a machine nobody has to go and reset, and with #373's zone a
-	 * log that survives it.
+	 * ⚠️ A word about itself, rarely, because the first versions of this
+	 * reported NOTHING and an absence cannot say which cause it had: cpu 0
+	 * not reaching the threshold, or the count being reset by work.  The
+	 * peak and the reset count separate those -- but only if the line is
+	 * printed whatever the count does.  #599: it was printed when the count
+	 * reached a hundred, so a count that work kept resetting (a user poller
+	 * that returns to ring 3 every 10 ms: char_server's klog forwarder)
+	 * silenced the one line meant to explain a silent census (found in
+	 * review).  So it is driven by all the idle time since boot, which work
+	 * does not reset, a line per doubling: a long idle run costs a handful.
 	 *
-	 * Here, after the processor set's lock was let go and the last line
-	 * printed: this processor holds nothing, and halt_all_cpus() stops the
-	 * others only where they hold nothing either.  The idle thread must not
-	 * sleep, and nothing on the way down does -- the console's waits spin
-	 * within #551's bound.
+	 * ⚠️ And the first of them comes at a fifth of the threshold, written in
+	 * terms of it.  quiet_all_us is never below quiet_us, so the first line
+	 * always comes before the census can fire.  The first version
+	 * of this started at a thousand, above the threshold of five hundred: a
+	 * boot quiet from the start (-S, or a wedge early in the boot) fired the
+	 * census first, and quiet_said then kept this line from ever being
+	 * printed (found in review).  The same happened once before, when the
+	 * threshold came down from three thousand under an interval of a
+	 * thousand.
+	 *
+	 * With it, the console's counts so far (#567, #568), one line: the
+	 * kernel cannot tell which moment ends an ordinary run -- the harness
+	 * stops a kernel that has nothing left to do rather than waiting for it
+	 * to halt -- so each report carries them, and what came after the last
+	 * report is in none.  It begins with this line's word, so the harness
+	 * reads it as idle chatter: a line it counted as progress would put
+	 * off, at every doubling, its verdict on a boot that has stopped.
+	 * halt_cpu() says the final copy (cons_ring_report).
 	 */
-	if (boot_flag('b'))
-		reset_census_over();	/* now, or reset_hold= later (#595) */
+	quiet_passes++;
+	quiet_all_passes++;
+	quiet_all_us += step;
+	if (quiet_report_piece == QUIET_REPORT_PIECES &&
+	    quiet_all_us >= quiet_next_report) {
+		quiet_next_report *= 2;
+		quiet_report_piece = 0;
+	}
+	if (quiet_report_piece < QUIET_REPORT_PIECES) {
+		quiet_report();
+		return 1;
+	}
+
+	if (quiet_us < QUIET_US)
+		return 0;
+	return quiet_census_piece();
 }

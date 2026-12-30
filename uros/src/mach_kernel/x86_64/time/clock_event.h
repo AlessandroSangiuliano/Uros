@@ -239,8 +239,13 @@ unsigned	clock_event_hz(void);
  * processor may already hold -- and the handler, reached through a gate that
  * clears IF, would wait for it forever.  Calling this from an interrupt puts
  * that deadlock straight back.
+ *
+ * clock_event_report_piece()	a line of it, or the few of one report: nonzero
+ *				when it has said something, and there may be
+ *				more.  The idle loop's (#849).
  */
 void	clock_event_drain_reports(void);
+int	clock_event_report_piece(void);
 uint64_t	clock_event_tick_ns(void);
 
 /*
