@@ -1,0 +1,150 @@
+Kind: widen
+Issue: #1109
+Holds open: the display's memory decoding switched off, as its regions are measured by the HAL's scan and by the kernel at a driver's claim -- until the console's grid has scrolled, half a screen of what others say meanwhile, or for 5 s; and says how many glyphs were drawn on it then, for how long the painter had the processor, and what is still to be drawn once it is over
+Run: --entry 14 600 -smp 1
+Premise: fbcons: \[widen\] the display did not decode for [0-9]+ us, .* the grid scrolled [1-9][0-9]* time\(s\)
+Note: the counts are this widen's own, taken at the two writes of the display's command register, and ask nothing of what the console was told
+
+diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
+index d1bb95346..2437cb9c8 100644
+--- a/uros/src/mach_kernel/device/device_master.c
++++ b/uros/src/mach_kernel/device/device_master.c
+@@ -1304,6 +1304,24 @@ device_policed(natural_t bdf)
+ 	    && device_md_dma_reach(bdf) != DEVICE_DMA_UNCONFINED;
+ }
+ 
++/* 1109-widen-dark-screen-held: until the grid has scrolled, or for 5 s */
++extern void	x1109_report(void);
++
++static void
++x1109_hold(void)
++{
++	extern int	x1109_open;
++	extern uint64_t	x1109_scrolls, fbcons_scrolls(void);
++	unsigned int	ms;
++
++	for (ms = 0; ms < 5000 && x1109_open
++		     && fbcons_scrolls() == x1109_scrolls; ms++) {
++		assert_wait((event_t) 0, FALSE);
++		thread_set_timeout_ns(1000000);
++		thread_block();
++	}
++}
++
+ static int
+ cfg_register_open(natural_t bdf, unsigned int reg, unsigned int rights)
+ {
+@@ -1403,12 +1421,15 @@ ds_master_device_pci_config_write(
+ 	if (open)
+ 		device_md_pci_write(bus, slot, func, reg, data);
+ 	mutex_unlock(&device_table_lock);
++	if (open)
++		x1109_hold();	/* 1109-widen-dark-screen-held */
+ 	/*
+ 	 * #1109: what was said while this one kept the screen from answering is
+ 	 * drawn now, and not when somebody next says something.
+ 	 */
+ 	if (open && reg == PCI_COMMAND)
+ 		cnflush();
++	x1109_report();		/* 1109-widen-dark-screen-held */
+ 	if (open)
+ 		return KERN_SUCCESS;
+ 
+@@ -1522,6 +1543,7 @@ measure_regions(struct device_claim_entry *e, natural_t bdf)
+ 	cmd = device_md_pci_read(bus, slot, func, PCI_COMMAND) & 0xFFFFu;
+ 	device_md_pci_write(bus, slot, func, PCI_COMMAND,
+ 			    cmd & ~(PCI_CMD_IO_ENABLE | PCI_CMD_MEM_ENABLE));
++	x1109_hold();		/* 1109-widen-dark-screen-held */
+ 
+ 	for (b = 0; b < nslots && n < DEVICE_MAX_REGIONS; b++) {
+ 		unsigned int	reg = 0x10 + b * 4;
+@@ -1582,6 +1604,7 @@ measure_regions(struct device_claim_entry *e, natural_t bdf)
+ 	/* #1109: and what others said meanwhile, if this was the screen. */
+ 	printf("device: %u:%u.%u handed over with %u region(s) measured\n",
+ 	       bus, slot, func, n);
++	x1109_report();		/* 1109-widen-dark-screen-held */
+ }
+ 
+ /*
+diff --git a/uros/src/mach_kernel/x86_64/cpu/device_machdep.c b/uros/src/mach_kernel/x86_64/cpu/device_machdep.c
+index d1a8f00eb..08c2b3fcf 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/device_machdep.c
++++ b/uros/src/mach_kernel/x86_64/cpu/device_machdep.c
+@@ -56,10 +56,55 @@ device_md_pci_read(unsigned int bus, unsigned int slot, unsigned int func,
+ 			    (uint16_t)reg);
+ }
+ 
++/* 1109-widen-dark-screen-held: between the two writes of the display's */
++#include <time/tsc.h>
++extern unsigned	x1109_rows(void);
++extern void	x1109_report(void);
++int		x1109_open;
++uint64_t	x1109_scrolls;
++static int	x1109_due;
++static uint64_t	x1109_glyphs, x1109_painted, x1109_time;
++
++void
++x1109_report(void)
++{
++	uint64_t us = tsc_hz() / 1000000;
++	unsigned rows = x1109_rows();
++
++	if (!x1109_due)
++		return;
++	x1109_due = 0;
++	printf("fbcons: [widen] the display did not decode for %llu us, of "
++	       "which the painter's %llu; the grid scrolled %llu time(s), "
++	       "%llu glyph(s) were drawn on it, and %u row(s) are to be drawn "
++	       "after it (1109-widen-dark-screen-held)\n",
++	       (unsigned long long) (x1109_time / us),
++	       (unsigned long long) (x1109_painted / us),
++	       (unsigned long long) x1109_scrolls,
++	       (unsigned long long) x1109_glyphs, rows);
++}
++
+ void
+ device_md_pci_write(unsigned int bus, unsigned int slot, unsigned int func,
+ 		    unsigned int reg, unsigned int value)
+ {
++	int display = reg == 0x04 && (device_md_pci_read(bus, slot, func, 0x08)
++				      >> 24) == 0x03;
++
++	if (display && !(value & 2) && !x1109_open) {
++		x1109_glyphs = fbcons_glyphs();
++		x1109_scrolls = fbcons_scrolls();
++		x1109_painted = fbcons_paint_cycles();
++		x1109_time = rdtsc_ordered();
++		x1109_open = 1;
++	} else if (display && (value & 2) && x1109_open) {
++		x1109_open = 0;
++		x1109_glyphs = fbcons_glyphs() - x1109_glyphs;
++		x1109_scrolls = fbcons_scrolls() - x1109_scrolls;
++		x1109_painted = fbcons_paint_cycles() - x1109_painted;
++		x1109_time = rdtsc_ordered() - x1109_time;
++		x1109_due = 1;
++	}
+ 	pci_cfg_write(0, (uint8_t)bus, (uint8_t)slot, (uint8_t)func,
+ 		      (uint16_t)reg, (uint32_t)value);
+ }
+diff --git a/uros/src/mach_kernel/x86_64/ddb/fbcons.c b/uros/src/mach_kernel/x86_64/ddb/fbcons.c
+index 65f366291..4f90dd3e6 100644
+--- a/uros/src/mach_kernel/x86_64/ddb/fbcons.c
++++ b/uros/src/mach_kernel/x86_64/ddb/fbcons.c
+@@ -482,6 +482,17 @@ static int fbcons_marked(void)
+ 	return 0;
+ }
+ 
++/* 1109-widen-dark-screen-held: the rows still to be drawn */
++unsigned x1109_rows(void);
++unsigned x1109_rows(void)
++{
++	unsigned r, n = 0;
++
++	for (r = 0; r < fb_rows; r++)
++		n += (fb_dirty[r / 64] >> (r % 64)) & 1;
++	return n;
++}
++
+ /* And whether it can be painted: not while the display is dark (#1109). */
+ static int fbcons_to_paint(void)
+ {

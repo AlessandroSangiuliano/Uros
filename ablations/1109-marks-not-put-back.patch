@@ -1,0 +1,21 @@
+Kind: ablation
+Issue: #1109
+Takes out: the marks that a painter which finds the display dark puts back -- the rows it had taken are drawn no more until something writes on them again
+Run: --entry 14 600 -smp 1
+Expect: fbcons: a line said while the display is dark: .* cells left to draw in no row that is marked; .* -- WRONG
+
+diff --git a/uros/src/mach_kernel/x86_64/ddb/fbcons.c b/uros/src/mach_kernel/x86_64/ddb/fbcons.c
+index 65f366291..efa453cb4 100644
+--- a/uros/src/mach_kernel/x86_64/ddb/fbcons.c
++++ b/uros/src/mach_kernel/x86_64/ddb/fbcons.c
+@@ -543,9 +543,7 @@ static void fbcons_paint_rows(void)
+ 			if (!fbcons_paint_row(w * 64 + b))
+ 				break;
+ 		}
+-		for (; rows != 0; b++, rows >>= 1)
+-			if ((rows & 1) != 0)
+-				(void) atomic_test_and_set_bit(&fb_dirty[w], b);
++		/* 1109-marks-not-put-back: the rows left are nobody's */
+ 	}
+ 	__asm__ volatile("sfence" : : : "memory");
+ }

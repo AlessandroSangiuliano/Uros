@@ -13,6 +13,7 @@
 #include <cpu/pci_cfg.h>
 #include <cpu/pci_tree.h>
 #include <device/pci.h>
+#include <pci_bar.h>		/* #1109: a device's registers to its regions */
 
 /* As pci_cfg_find_cap() bounds the same walk, for the same reason. */
 #define	TREE_CAP_HOPS		48u
@@ -177,6 +178,116 @@ pci_tree_window(pci_tree_read_fn read, void *arg, uint16_t bridge,
 	return *first <= *last;
 }
 
+/* Where a device's region that may have `addr' begins, or zero (#1109). */
+static uint64_t
+region_with(pci_tree_read_fn read, void *arg, uint8_t bus, uint8_t dev,
+	    uint8_t func, uint64_t addr)
+{
+	struct pci_bar_region	r[PCI_NUM_BAR_SLOTS];
+	uint32_t		slots[PCI_NUM_BAR_SLOTS];
+	uint64_t		at = 0;
+	unsigned		n, i;
+
+	for (i = 0; i < PCI_NUM_BAR_SLOTS; i++)
+		slots[i] = read(bus, dev, func, (uint16_t)PCI_BAR(i), arg);
+	n = pci_bars_decode(slots, PCI_NUM_BAR_SLOTS, r, PCI_NUM_BAR_SLOTS);
+	for (i = 0; i < n; i++)
+		if (!(r[i].flags & PCI_REGION_IO) && r[i].base <= addr
+		    && addr - r[i].base < (r[i].base & (~r[i].base + 1))
+		    && r[i].base > at)
+			at = r[i].base;
+	return at;
+}
+
+/*
+ * One bus's part of the way to `addr' (#1109): the bridge that passes it down,
+ * with the bus behind it in *below, or else the device whose region has it,
+ * with zero there.  Zero when nothing on this bus does either.
+ *
+ * A window's end is written down where a region's is not, so a bridge that has
+ * the address in one is believed before any region.  And a function that does
+ * not decode memory passes nothing down and answers for no region of its own,
+ * wherever they say that they are.
+ */
+static int
+way_on_bus(pci_tree_read_fn read, void *arg, uint8_t bus, uint64_t addr,
+	   uint16_t *bdf, uint8_t *below)
+{
+	uint64_t nearest = 0;
+
+	*below = 0;
+	for (unsigned fn = 0; fn < 256; fn++) {
+		uint8_t dev = (uint8_t)(fn >> 3), func = (uint8_t)(fn & 7);
+		uint64_t first, last;
+		unsigned type, behind;
+
+		if ((read(bus, dev, func, PCI_VENDOR_ID, arg) & 0xFFFFu)
+		    == 0xFFFFu) {
+			if (func == 0)
+				fn |= 7;	/* and no other of its eight */
+			continue;
+		}
+		if (!(read(bus, dev, func, PCI_COMMAND, arg)
+		      & PCI_CMD_MEM_ENABLE))
+			continue;
+		type = PCI_HEADER_TYPE_OF(read(bus, dev, func, PCI_HDR_DWORD,
+					       arg)) & PCI_HEADER_TYPE_MASK;
+		if (type == PCI_HEADER_TYPE_NORMAL) {
+			first = region_with(read, arg, bus, dev, func, addr);
+			if (first > nearest) {
+				nearest = first;
+				*bdf = (uint16_t)((bus << 8) | fn);
+			}
+			continue;
+		}
+		if (type != PCI_HEADER_TYPE_BRIDGE)
+			continue;
+		behind = PCI_SECONDARY_OF(read(bus, dev, func, PCI_BUS_NUMBERS,
+					       arg));
+		if (behind <= bus)	/* no tree: see note_bridge() */
+			continue;
+		for (int prefetched = 0; prefetched < 2; prefetched++)
+			if (pci_tree_window(read, arg,
+					    (uint16_t)((bus << 8) | fn),
+					    prefetched, &first, &last)
+			    && addr >= first && addr <= last) {
+				*bdf = (uint16_t)((bus << 8) | fn);
+				*below = (uint8_t)behind;
+				return 1;
+			}
+	}
+	return nearest != 0;
+}
+
+unsigned
+pci_tree_path(pci_tree_read_fn read, void *arg, uint64_t addr,
+	      uint16_t path[PCI_PATH_MAX])
+{
+	/*
+	 * From bus 0, where a machine with one root has everything; and then
+	 * from each other bus, for a second root or a bridge that passes down
+	 * what is in no window of its own.
+	 */
+	for (unsigned root = 0; root < PCI_TREE_BUSES; root++) {
+		uint8_t bus = (uint8_t)root, below;
+
+		for (unsigned n = 0; n < PCI_PATH_MAX; n++) {
+			if (!way_on_bus(read, arg, bus, addr, &path[n], &below))
+				break;
+			if (below == 0)
+				return n + 1;
+			bus = below;
+		}
+	}
+	return 0;
+}
+
+unsigned
+pci_path(uint64_t addr, uint16_t path[PCI_PATH_MAX])
+{
+	return pci_tree_path(machine_read, 0, addr, path);
+}
+
 enum pci_above_kind
 pci_tree_shares_id(const struct pci_above above[PCI_TREE_BUSES], uint16_t bdf,
 		   uint16_t *as)
@@ -301,21 +412,101 @@ static const struct tree_dword tree_space[] = {
 	TREE_ID(8, 0x03, 0),
 };
 
+/*
+ * And one for the ways to an address (#1109), whose devices have regions, and
+ * decode memory but for one:
+ *
+ *	bus 0	00.0	the host bridge, with none
+ *		02.0	a display: one region above 4 GiB, another nearer the
+ *			top for its registers
+ *		03.0	a device whose region begins past the display's, and
+ *			before where the display's may end by its base alone
+ *		04.0	one whose region may have, by its base alone, all that
+ *			the two bridges' windows below 4 GiB have
+ *		05.0	and one that does not decode, its region written where
+ *			the display's is
+ *		1c.0	a root port, to buses 1 and 2
+ *		1e.0	a conventional bridge, to bus 5
+ *		1f.0	a bridge nobody numbered, its window open
+ *	bus 1	00.0	a switch's port, to bus 2: its window ends before the
+ *			root port's
+ *	bus 2	00.0	a display, and ports of its own for registers
+ *		00.1	its sound
+ *	bus 5	03.0	a device, 32 bits of address
+ *		04.0	and one whose region begins past it
+ *	bus 64	00.0	a display, under a root complex of its own
+ */
+#define	TREE_ON(b, d, f)						\
+	{ TREE_FN(b, d, f), PCI_COMMAND, PCI_CMD_MEM_ENABLE }
+#define	TREE_BAR(b, d, f, n, value)	{ TREE_FN(b, d, f), PCI_BAR(n), (value) }
+#define	TREE_BAR_64(b, d, f, n, lo, hi)					\
+	TREE_BAR(b, d, f, n, (lo) | PCI_BAR_MEM_TYPE_64 | PCI_BAR_MEM_PREFETCH),\
+	TREE_BAR(b, d, f, (n) + 1, hi)
+
+static const struct tree_dword way_space[] = {
+	TREE_ID(0, 0x00, 0), TREE_ON(0, 0x00, 0),
+	TREE_ID(0, 0x02, 0), TREE_ON(0, 0x02, 0),
+	TREE_BAR_64(0, 0x02, 0, 0, 0x12000000u, 0x60u),
+	TREE_BAR_64(0, 0x02, 0, 2, 0x00000000u, 0x40u),
+	TREE_ID(0, 0x03, 0), TREE_ON(0, 0x03, 0),
+	TREE_BAR_64(0, 0x03, 0, 0, 0x10000000u, 0x40u),
+	TREE_ID(0, 0x04, 0), TREE_ON(0, 0x04, 0),
+	TREE_BAR(0, 0x04, 0, 0, 0x80000000u),
+	TREE_ID(0, 0x05, 0),
+	TREE_BAR_64(0, 0x05, 0, 0, 0x08000000u, 0x40u),
+	TREE_BRIDGE(0, 0x1c, 0, 1, 2), TREE_ON(0, 0x1c, 0),
+	TREE_WINDOWS(0, 0x1c, 0, 0xFE90FE60u, 0xFFF10001u, 0x50u, 0x51u),
+	TREE_BRIDGE(0, 0x1e, 0, 5, 5), TREE_ON(0, 0x1e, 0),
+	TREE_WINDOWS(0, 0x1e, 0, 0x0000FFF0u, 0xD1F0C000u, 0, 0),
+	TREE_BRIDGE(0, 0x1f, 0, 0, 0), TREE_ON(0, 0x1f, 0),
+	TREE_WINDOWS(0, 0x1f, 0, 0x7FF07000u, 0x0000FFF0u, 0, 0),
+	TREE_BRIDGE(1, 0x00, 0, 2, 2), TREE_ON(1, 0x00, 0),
+	TREE_WINDOWS(1, 0x00, 0, 0xFE90FE60u, 0xFFF10001u, 0x50u, 0x50u),
+	TREE_ID(2, 0x00, 0), TREE_ON(2, 0x00, 0),
+	TREE_BAR(2, 0x00, 0, 0, 0xFE800000u),
+	TREE_BAR_64(2, 0x00, 0, 1, 0x00000000u, 0x50u),
+	TREE_BAR(2, 0x00, 0, 3, 0x0000E000u | PCI_BAR_SPACE_IO),
+	TREE_ID(2, 0x00, 1), TREE_ON(2, 0x00, 1),
+	TREE_BAR(2, 0x00, 1, 0, 0xFE9FC000u),
+	TREE_ID(5, 0x03, 0), TREE_ON(5, 0x03, 0),
+	TREE_BAR(5, 0x03, 0, 0, 0xC0000000u | PCI_BAR_MEM_PREFETCH),
+	TREE_ID(5, 0x04, 0), TREE_ON(5, 0x04, 0),
+	TREE_BAR(5, 0x04, 0, 0, 0xD0000000u | PCI_BAR_MEM_PREFETCH),
+	TREE_ID(64, 0x00, 0), TREE_ON(64, 0x00, 0),
+	TREE_BAR_64(64, 0x00, 0, 0, 0x00000000u, 0x07u),
+};
+
 /* Zero for a register of a function that is there, all ones for no function. */
 static uint32_t
-literal_read(uint8_t bus, uint8_t dev, uint8_t func, uint16_t reg, void *arg)
+space_read(const struct tree_dword *space, unsigned n, uint16_t bdf,
+	   uint16_t reg)
 {
 	uint32_t answer = 0xFFFFFFFFu;
 
-	(void)arg;
-	for (unsigned i = 0; i < sizeof(tree_space) / sizeof(tree_space[0]); i++) {
-		if (tree_space[i].bdf != TREE_FN(bus, dev, func))
+	for (unsigned i = 0; i < n; i++) {
+		if (space[i].bdf != bdf)
 			continue;
-		if (tree_space[i].reg == reg)
-			return tree_space[i].value;
+		if (space[i].reg == reg)
+			return space[i].value;
 		answer = 0;
 	}
 	return answer;
+}
+
+static uint32_t
+literal_read(uint8_t bus, uint8_t dev, uint8_t func, uint16_t reg, void *arg)
+{
+	(void)arg;
+	return space_read(tree_space, sizeof(tree_space) / sizeof(tree_space[0]),
+			  TREE_FN(bus, dev, func), reg);
+}
+
+static uint32_t
+way_read(uint8_t bus, uint8_t dev, uint8_t func, uint16_t reg, void *arg)
+{
+	(void)arg;
+	return space_read(way_space, sizeof(way_space) / sizeof(way_space[0]),
+			  TREE_FN(bus, dev, func), reg);
 }
 
 pci_tree_read_fn
@@ -365,7 +556,28 @@ pci_tree_check(unsigned *ran, unsigned *wrong)
 		{ TREE_FN(0, 0x02, 0), 1, 0, 0x6120000000ULL, 0x60200FFFFFULL },
 		{ TREE_FN(0, 0x1e, 0), 1, 1, 0xC0000000ULL, 0xD1FFFFFFULL },
 	};
+	static const struct {
+		uint64_t	addr;
+		unsigned	steps;
+		uint16_t	path[3];
+	} ways[] = {
+		{ 0x4000000000ULL, 1, { TREE_FN(0, 0x02, 0) } },
+		{ 0x400FFFFFFFULL, 1, { TREE_FN(0, 0x02, 0) } },
+		{ 0x4010000000ULL, 1, { TREE_FN(0, 0x03, 0) } },
+		{ 0x4020000000ULL, 1, { TREE_FN(0, 0x02, 0) } },
+		{ 0x5000300000ULL, 3, { TREE_FN(0, 0x1c, 0), TREE_FN(1, 0, 0),
+					TREE_FN(2, 0, 0) } },
+		{ 0xFE9FC010ULL, 3, { TREE_FN(0, 0x1c, 0), TREE_FN(1, 0, 0),
+				      TREE_FN(2, 0, 1) } },
+		{ 0xC0100000ULL, 2, { TREE_FN(0, 0x1e, 0), TREE_FN(5, 0x03, 0) } },
+		{ 0xD0100000ULL, 2, { TREE_FN(0, 0x1e, 0), TREE_FN(5, 0x04, 0) } },
+		{ 0x700100000ULL, 1, { TREE_FN(64, 0, 0) } },
+		{ 0x8000000000ULL, 0, { 0 } },	/* past where any may end */
+		{ 0x70100000ULL, 0, { 0 } },	/* past a bridge with no bus */
+		{ 0xE010ULL, 0, { 0 } },	/* ports, and no memory */
+	};
 	static struct pci_above	above[PCI_TREE_BUSES];
+	static uint16_t		path[PCI_PATH_MAX];
 	unsigned n = 0, bad = 0;
 
 	(void) pci_tree_literal(above);
@@ -395,6 +607,16 @@ pci_tree_check(unsigned *ran, unsigned *wrong)
 				    windows[i].prefetched, &first, &last)
 		    != windows[i].open
 		    || first != windows[i].first || last != windows[i].last)
+			bad++;
+	}
+	for (unsigned i = 0; i < sizeof(ways) / sizeof(ways[0]); i++) {
+		unsigned steps = pci_tree_path(way_read, 0, ways[i].addr, path);
+		int right = steps == ways[i].steps;
+
+		n++;
+		for (unsigned s = 0; right && s < steps; s++)
+			right = path[s] == ways[i].path[s];
+		if (!right)
 			bad++;
 	}
 

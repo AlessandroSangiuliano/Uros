@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #1109
+Takes out: that a bridge's window, whose end is written down, is believed before a region, whose end is not -- a device on the root bus that begins below the window is taken for the one that has the address
+Run: --entry 14 600 -smp 1
+Expect: UrMach x86-64: pci tree: [0-9]+ questions of a literal configuration space, [1-9][0-9]* wrong
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/pci_tree.c b/uros/src/mach_kernel/x86_64/cpu/pci_tree.c
+index ceab5ac48..0012f5d80 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/pci_tree.c
++++ b/uros/src/mach_kernel/x86_64/cpu/pci_tree.c
+@@ -250,7 +250,8 @@ way_on_bus(pci_tree_read_fn read, void *arg, uint8_t bus, uint64_t addr,
+ 			if (pci_tree_window(read, arg,
+ 					    (uint16_t)((bus << 8) | fn),
+ 					    prefetched, &first, &last)
+-			    && addr >= first && addr <= last) {
++			    && addr >= first && addr <= last
++			    && nearest == 0) {	/* 1109-region-before-a-window */
+ 				*bdf = (uint16_t)((bus << 8) | fn);
+ 				*below = (uint8_t)behind;
+ 				return 1;

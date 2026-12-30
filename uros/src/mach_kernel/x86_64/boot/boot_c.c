@@ -6692,11 +6692,12 @@ static void pci_tree_selftest(void)
 	kputdec(wrong);
 	kputs(" wrong");
 	kputs(ok ? " — the buses behind each bridge, the id a function's"
-		   " requests carry past it (#610), and the windows it does not"
-		   " send up (#1181)\r\n"
+		   " requests carry past it (#610), the windows it does not"
+		   " send up (#1181), and the way to an address (#1109)\r\n"
 		 : " — WRONG, a function whose requests carry another's id would"
-		   " be given a domain its DMA does not go through (#610), or a"
-		   " buffer an address its bridge does not send up (#1181)\r\n");
+		   " be given a domain its DMA does not go through (#610), a"
+		   " buffer an address its bridge does not send up (#1181), or"
+		   " the screen the wrong functions (#1109)\r\n");
 }
 
 /*

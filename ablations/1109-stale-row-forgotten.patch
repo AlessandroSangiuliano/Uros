@@ -1,0 +1,25 @@
+Kind: ablation
+Issue: #1109
+Takes out: that a row to be drawn whole, since a task drew over it, is one still when the display stops decoding before its end -- the cells the grid has not changed keep what the task drew
+Run: --entry 14 600 -smp 1
+Expect: fbcons: a line said while the display is dark: .* once it is not, [0-9]+ drawn of the [0-9]+ of a row to be drawn whole, and 0 left -- WRONG
+
+diff --git a/uros/src/mach_kernel/x86_64/ddb/fbcons.c b/uros/src/mach_kernel/x86_64/ddb/fbcons.c
+index 65f366291..77e045a8d 100644
+--- a/uros/src/mach_kernel/x86_64/ddb/fbcons.c
++++ b/uros/src/mach_kernel/x86_64/ddb/fbcons.c
+@@ -507,12 +507,8 @@ static int fbcons_paint_row(unsigned r)
+ 		want = grid[i];
+ 		if (!all && want == fb_shown[i])
+ 			continue;
+-		if (!paint_cell(want, c, r)) {
+-			if (all)
+-				(void) atomic_test_and_set_bit(&fb_stale[r / 64],
+-							       r % 64);
+-			return 0;
+-		}
++		if (!paint_cell(want, c, r))
++			return 0;	/* 1109-stale-row-forgotten */
+ 		fb_shown[i] = want;
+ 	}
+ 	return 1;

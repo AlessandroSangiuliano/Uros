@@ -21,6 +21,7 @@
 #include <kern/cpu_data.h>	/* #1147: a painter is not preempted */
 #include <kern/cpu_number.h>	/* #1147: and is this processor */
 #include <kern/misc_protos.h>	/* #666: delay() */
+#include <uros_development.h>	/* #1109: UROS_DEVELOPMENT, or it reads as 0 */
 
 #define FONT_W		8
 #define FONT_H		16
@@ -109,6 +110,33 @@ static volatile uint32_t fb_given;
 static volatile uint32_t fb_drawing;
 
 /*
+ * #1109: the display while it does not decode memory.
+ *
+ * 🔴 WHAT IS DRAWN THEN IS LOST, AND IN A VIRTUAL MACHINE IT IS NOT CHEAP.  The
+ * display's regions are measured with its decoding switched off, by the HAL's
+ * scan and again by the kernel as a driver claims it, and whoever printed
+ * meanwhile drew on a device that did not answer: 128 stores a glyph, each an
+ * exit to the emulator, and one scroll's five thousand glyphs held the
+ * processor for 7 s on victus.  On a machine with one processor the thread that
+ * was to switch the decoding on again waited for all of them.  And no glyph of
+ * them was ever on the panel, while fb_shown[] said that it was.
+ *
+ *   fb_dark     what keeps the display from decoding, a bit for each function
+ *               the framebuffer is behind (cpu/pci_screen.c): while any is
+ *               set nobody draws, and a painter leaves its rows marked;
+ *   fb_off      the same, once the glyph in flight when the bit was set is on
+ *               the panel: only now may the decoding go;
+ *   fb_lost     glyphs drawn with a bit of fb_off set, which is none unless one
+ *               of the two above is not kept.
+ */
+static volatile uint64_t fb_dark;
+static volatile uint64_t fb_off;
+static uint64_t		 fb_lost;
+static uint64_t		 fb_dark_times;
+static uint64_t		 fb_dark_since;		/* cycles, as is the next */
+static uint64_t		 fb_dark_longest;
+
+/*
  * What is ON SCREEN right now, one byte a cell.
  *
  * Not "what has been printed": the difference is what makes the scroll cheap
@@ -148,7 +176,10 @@ static uint8_t		 fb_cell[FB_MAX_ROWS * FB_MAX_COLS];
  * does not name, and that cell would never be drawn again.  A writer that
  * finds a painter at work may leave its rows to it, because a painter that
  * lets go looks at the marks once more: a row marked while it held the flag
- * is painted by it, or by whoever took the flag after it.
+ * is painted by it, or by whoever took the flag after it.  While the display
+ * does not decode (#1109) nobody paints, and the marks wait for it: a painter
+ * that finds it dark puts back the marks of what it has not drawn, and whoever
+ * prints next, or a processor with nothing to do, paints once it answers.
  *
  * ⚠️ WHAT THIS GIVES UP: a line that scrolls away before anybody paints is
  * never on the panel.  A drainer paints after each byte, so it takes one that
@@ -362,25 +393,32 @@ static void grid_cell(uint8_t c, unsigned col, unsigned row)
 
 /*
  * A cell of the panel -- unless a task maps the framebuffer, when the panel is
- * the task's and nothing is drawn on it (#499).
+ * the task's and nothing is drawn on it (#499).  Zero when the display does not
+ * decode, and the cell is still to be drawn (#1109).
  */
-static void paint_cell(uint8_t c, unsigned col, unsigned row)
+static int paint_cell(uint8_t c, unsigned col, unsigned row)
 {
 	uint64_t t0;
+	int	 dark;
 
 	/*
-	 * #499: counted in before the flag is read, by a locked instruction,
-	 * so a handover that raised the flag and then found no draw in flight
-	 * cannot be followed by this glyph.
+	 * #499: counted in before the flags are read, by a locked instruction,
+	 * so a handover, or a display about to stop decoding (#1109), that
+	 * raised its flag and then found no draw in flight cannot be followed
+	 * by this glyph.
 	 */
 	(void) atomic_add32(&fb_drawing, 1);
-	if (!fb_given) {
+	dark = fb_dark != 0;
+	if (!dark && !fb_given) {
 		t0 = rdtsc_ordered();
 		render_glyph(c, col, row);
 		fb_cycles += rdtsc_ordered() - t0;
 		fb_glyphs++;
+		if (fb_off != 0)
+			fb_lost++;
 	}
 	(void) atomic_add32(&fb_drawing, (uint32_t)-1);
+	return !dark;
 }
 
 /*
@@ -444,44 +482,70 @@ static int fbcons_marked(void)
 	return 0;
 }
 
+/* And whether it can be painted: not while the display is dark (#1109). */
+static int fbcons_to_paint(void)
+{
+	return fb_dark == 0 && fbcons_marked();
+}
+
 /*
- * Every marked row, drawn where the panel differs from the grid (#1147), by
- * the painter.  The fence at the end puts it on the panel: once a look and
- * not once a glyph, as it was once a line (#568).
+ * One row, drawn where the panel differs from the grid (#1147).  Zero when the
+ * display stopped decoding before its end (#1109): the cells drawn are, and the
+ * others are as they were -- a stale row stale again, every cell of it.
+ */
+static int fbcons_paint_row(unsigned r)
+{
+	const volatile uint8_t	*grid = fb_cell;
+	int			 all;
+	unsigned		 c, i;
+
+	all = atomic_test_and_clear_bit(&fb_stale[r / 64], r % 64);
+	for (c = 0; c < fb_cols; c++) {
+		uint8_t want;
+
+		i = r * FB_MAX_COLS + c;
+		want = grid[i];
+		if (!all && want == fb_shown[i])
+			continue;
+		if (!paint_cell(want, c, r)) {
+			if (all)
+				(void) atomic_test_and_set_bit(&fb_stale[r / 64],
+							       r % 64);
+			return 0;
+		}
+		fb_shown[i] = want;
+	}
+	return 1;
+}
+
+/*
+ * Every marked row (#1147), by the painter.  The fence at the end puts it on
+ * the panel: once a look and not once a glyph, as it was once a line (#568).
  *
  * ⚠️ The mark is cleared BEFORE the row is read, so a byte that writes a cell
  * after the read marks the row again (grid_cell()) and the next look draws
  * it.  A row read in the middle of a scroll's copy is drawn as it was read,
  * and the scroll's own marks draw it again.
+ *
+ * #1109: a row the display stopped decoding in, and those after it, are marked
+ * again as they were found, before the painter lets go of the flag.
  */
 static void fbcons_paint_rows(void)
 {
-	const volatile uint8_t	*grid = fb_cell;
-	unsigned		 w, b, r, c, i;
+	unsigned w, b;
 
 	for (w = 0; w < FB_ROW_WORDS; w++) {
 		uint64_t rows = atomic_swap64(&fb_dirty[w], 0);
 
 		for (b = 0; rows != 0; b++, rows >>= 1) {
-			int all;
-
-			if ((rows & 1) == 0)
+			if ((rows & 1) == 0 || w * 64 + b >= fb_rows)
 				continue;
-			r = w * 64 + b;
-			if (r >= fb_rows)
-				continue;
-			all = atomic_test_and_clear_bit(&fb_stale[w], b);
-			for (c = 0; c < fb_cols; c++) {
-				uint8_t want;
-
-				i = r * FB_MAX_COLS + c;
-				want = grid[i];
-				if (!all && want == fb_shown[i])
-					continue;
-				fb_shown[i] = want;
-				paint_cell(want, c, r);
-			}
+			if (!fbcons_paint_row(w * 64 + b))
+				break;
 		}
+		for (; rows != 0; b++, rows >>= 1)
+			if ((rows & 1) != 0)
+				(void) atomic_test_and_set_bit(&fb_dirty[w], b);
 	}
 	__asm__ volatile("sfence" : : : "memory");
 }
@@ -536,6 +600,10 @@ static int fbcons_painter_take(uint32_t me, int how)
  * last look, the look after letting go finds them, and takes the flag again
  * -- or finds it taken by another, who will paint them.  The exchange that
  * lets go is a locked instruction, so the look is not made before it.
+ *
+ * #1109: and so is the one that says that the display decodes again, so of a
+ * painter that lets go because it was dark, and somebody who asks to paint
+ * once it is not, one sees the other's.
  */
 static void fbcons_paint_as(int how)
 {
@@ -543,7 +611,7 @@ static void fbcons_paint_as(int how)
 	int		held, masked;
 	uint64_t	t0;
 
-	if (!fbcons_marked())
+	if (!fbcons_to_paint())
 		return;
 	t0 = rdtsc_ordered();
 	/*
@@ -574,7 +642,7 @@ static void fbcons_paint_as(int how)
 		if (held < 0)
 			break;
 		(void) atomic_swap32(&fb_painter, 0);
-		if (!fbcons_marked())
+		if (!fbcons_to_paint())
 			break;
 		how = FBCONS_PAINT_TRY;
 	}
@@ -621,6 +689,118 @@ static void fbcons_stop_drawing(void)
 		__asm__ volatile("pause" : : : "memory");
 	fbcons_flush();
 }
+
+/*
+ * The display is about to stop decoding, for the reason numbered `why', and
+ * decodes again (#1109).  See fbcons.h.
+ *
+ * ⚠️ The bit in fb_dark first and the wait after it, as fbcons_stop_drawing()
+ * has them: a painter counts itself in and then reads the flag, so once the
+ * count has been seen at zero no glyph goes on.  The wait is for one glyph of
+ * a painter on another processor; one on this processor has ended, since a
+ * painter keeps its processor.
+ */
+void fbcons_dark(unsigned why)
+{
+	if (atomic_test_and_set_bit(&fb_dark, why))
+		return;
+	while (fb_drawing != 0)
+		cpu_pause();
+	if (fb_off == 0) {
+		fb_dark_times++;
+		fb_dark_since = rdtsc_ordered();
+	}
+	(void) atomic_test_and_set_bit(&fb_off, why);
+}
+
+void fbcons_lit(unsigned why)
+{
+	if (!atomic_test_and_clear_bit(&fb_off, why))
+		return;
+	if (fb_off == 0) {
+		uint64_t t = rdtsc_ordered() - fb_dark_since;
+
+		if (t > fb_dark_longest)
+			fb_dark_longest = t;
+	}
+	(void) atomic_test_and_clear_bit(&fb_dark, why);
+}
+
+int fbcons_dark_counts(uint64_t *times, uint64_t *longest, uint64_t *lost)
+{
+	*times = fb_dark_times;
+	*longest = fb_dark_longest;
+	*lost = fb_lost;
+	return fb_dark != 0;
+}
+
+#if	UROS_DEVELOPMENT
+/* The cells the panel is not known to show as the grid has them. */
+static unsigned fbcons_behind(void)
+{
+	unsigned r, c, n = 0;
+
+	for (r = 0; r < fb_rows; r++)
+		for (c = 0; c < fb_cols; c++)
+			if (fb_shown[r * FB_MAX_COLS + c] !=
+			    fb_cell[r * FB_MAX_COLS + c])
+				n++;
+	return n;
+}
+
+#define FB_DARK_SELFTEST	63u	/* no function's: they count from 0 */
+
+/*
+ * The row the line is said on is stale as well, as every row is that a task
+ * drew over (#499): all its cells are due, and not those of the line alone.
+ * And the rows are gone through while the display is dark as a painter does
+ * that had begun before it was, which takes their marks and has to put them
+ * back.
+ */
+void fbcons_dark_selftest(void)
+{
+	uint64_t	then, after;
+	unsigned	waiting, left, row;
+	int		marked;
+
+	if (!fb_ready)
+		return;
+	cons_flush();
+
+	row = fb_row;
+	then = fb_glyphs;
+	fbcons_dark(FB_DARK_SELFTEST);
+	(void) atomic_test_and_set_bit(&fb_stale[row / 64], row % 64);
+	cons_printf("UrMach x86-64: fbcons: this line is said while nothing "
+		    "may be drawn (#1109)\n");
+	cons_flush();
+	fbcons_paint_rows();
+	then = fb_glyphs - then;
+	waiting = fbcons_behind();
+	marked = fbcons_marked();
+
+	fbcons_lit(FB_DARK_SELFTEST);
+	after = fb_glyphs;
+	cons_flush();
+	after = fb_glyphs - after;
+	left = fbcons_behind();
+
+	/* Not one of the times this boot's display stopped decoding. */
+	fb_dark_times = 0;
+	fb_dark_longest = 0;
+
+	cons_printf("UrMach x86-64: fbcons: a line said while the display is "
+		    "dark: %llu glyphs drawn then, and %u cells left to draw%s; "
+		    "once it is not, %llu drawn of the %u of a row to be drawn "
+		    "whole, and %u left%s (#1109)\n",
+		    (unsigned long long) then, waiting,
+		    marked ? "" : " in no row that is marked",
+		    (unsigned long long) after, fb_cols, left,
+		    then == 0 && waiting != 0 && marked && after >= fb_cols &&
+		    left == 0 && !fbcons_marked() ? "" :
+		    " -- WRONG, none, some, as many and none are due");
+}
+#endif	/* UROS_DEVELOPMENT */
 
 void fbcons_hand_over(void)
 {
