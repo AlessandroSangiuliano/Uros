@@ -755,6 +755,24 @@ it does not or has taken the word, left at zero. `libdriver`'s windows are serve
 (`disk_queues.md`).
 
 ```c
+static inline int
+flipc2_produce_commit_owing(flipc2_channel_t ch, uint32_t n);
+static inline void
+flipc2_produce_wake(flipc2_channel_t ch);
+static inline flipc2_return_t
+flipc2_consume_wait_waking(flipc2_channel_t ch, uint32_t timeout_ms,
+                           flipc2_channel_t asked, struct flipc2_desc **out_desc);
+```
+
+**(#965)** For who asks on one channel, is answered on another, and has nothing to do until
+then. `flipc2_produce_commit_owing()` commits N and answers 1 where the consumer sleeps:
+the wake is the caller's to give. `flipc2_consume_wait_waking()` gives it as this thread goes
+to sleep on the answers, in one call of the futex, and the processor goes from one thread to
+the other (the hand-off of the null RPC below). With a commit and a wait, another processor is
+woken for the consumer while this one is left idle. `flipc2_produce_wake()` is for who owes a
+wake and does not wait after all.
+
+```c
 static inline uint32_t
 flipc2_available(flipc2_channel_t ch);
 ```

@@ -511,6 +511,29 @@ flipc2_produce_commit(flipc2_channel_t ch)
 }
 
 /*
+ * The same with the wake left to the caller (#965), who owes it where this answers 1:
+ * by flipc2_consume_wait_waking(), or by flipc2_produce_wake() where it has something
+ * else to do than to wait.
+ */
+static inline int
+flipc2_produce_commit_owing(flipc2_channel_t ch, uint32_t n)
+{
+    uint32_t tail = ch->prod->tail + n;
+
+    if (flipc2_moved(&ch->prod->tail, tail, &ch->cons->sleepers) == 0 ||
+        !flipc2_enough(ch, tail))
+        return 0;
+    ch->prod->wakeups++;
+    return 1;
+}
+
+static inline void
+flipc2_produce_wake(flipc2_channel_t ch)
+{
+    (void)FLIPC2_FUTEX_WAKE(&ch->prod->tail, 1);
+}
+
+/*
  * #124 — force the consumer wakeup regardless of the coalescing
  * threshold.  Use this when the producer knows it has just commit-
  * ted the last descriptor of a logical batch and wants the consumer
@@ -776,6 +799,33 @@ flipc2_consume_wait_timed(flipc2_channel_t ch, uint32_t spin_count,
                           struct flipc2_desc **out_desc)
 {
     return flipc2_consume_wait_unless(ch, spin_count, timeout_ms, 0, out_desc);
+}
+
+/*
+ * And for whoever owes the consumer of `asked' a wake (#965), which will answer on this
+ * ring: that one is woken and this thread sleeps in one call, and the processor goes from
+ * one to the other.  Two calls would have another processor woken for it, while this one
+ * is left with nothing to do.
+ */
+static inline flipc2_return_t
+flipc2_consume_wait_waking(flipc2_channel_t ch, uint32_t timeout_ms,
+                           flipc2_channel_t asked, struct flipc2_desc **out_desc)
+{
+    const uint32_t head = ch->cons->head;
+    kern_return_t kr = KERN_NOT_WAITING;
+
+    if (flipc2_about_to_sleep(&ch->cons->sleepers, &ch->prod->tail) == head)
+        kr = urmach_futex((unsigned int *)(uintptr_t)&ch->prod->tail,
+                          URMACH_FUTEX_WAKE_WAIT, head,
+                          timeout_ms == FLIPC2_FOREVER ? 0 : timeout_ms,
+                          (unsigned int *)(uintptr_t)&asked->prod->tail);
+    else
+        flipc2_produce_wake(asked);
+    flipc2_awake(&ch->cons->sleepers);
+    if ((*out_desc = flipc2_consume_peek(ch)) == 0)
+        return flipc2_nothing_came(ch, kr);
+    ch->spurious_wakeups = 0;
+    return FLIPC2_SUCCESS;
 }
 
 /*
