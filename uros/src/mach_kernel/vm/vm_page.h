@@ -209,7 +209,6 @@ struct vm_page {
 			laundry:1,	/* page is being cleaned now (P)*/
 			free:1,		/* page is on free list (P) */
 			reference:1,	/* page has been used (P) */
-			limbo:1,	/* page prepped then stolen (P) */
 			pageout:1,	/* page wired & busy for pageout (P) */
 			gobbled:1,      /* page used internally (P) */
 			highmem:1,	/* page is above LOWMEM_LIMIT (P) */
@@ -403,13 +402,6 @@ extern vm_page_t	vm_page_grab_any(void);
 extern void		vm_page_release(
 					vm_page_t	page);
 
-extern void		vm_page_release_limbo(
-					vm_page_t	page);
-
-extern void		vm_page_limbo_exchange(
-					vm_page_t	limbo_m,
-					vm_page_t	new_m);
-
 extern void		vm_page_wait( void );
 
 extern vm_page_t	vm_page_alloc(
@@ -488,8 +480,6 @@ extern kern_return_t	vm_page_unprep(
 
 extern kern_return_t	vm_page_unpin(
 					vm_page_t	m);
-
-extern void		cleanup_limbo_queue(void);
 
 /*
  *	Functions implemented as macros. m->wanted and m->busy are

@@ -423,9 +423,6 @@ unsigned int vm_pageout_inactive_clean = 0;	/* debugging */
 unsigned int vm_pageout_inactive_dirty = 0;	/* debugging */
 unsigned int vm_pageout_dirty_no_pager = 0;	/* debugging */
 unsigned int vm_pageout_inactive_pinned = 0;	/* debugging */
-unsigned int vm_pageout_inactive_limbo = 0;	/* debugging */
-unsigned int vm_pageout_setup_limbo = 0;	/* debugging */
-unsigned int vm_pageout_setup_unprepped = 0;	/* debugging */
 unsigned int vm_stat_discard = 0;		/* debugging */
 unsigned int vm_stat_discard_sent = 0;		/* debugging */
 unsigned int vm_stat_discard_failure = 0;	/* debugging */
@@ -503,7 +500,6 @@ unsigned long vm_pageout_target_collisions = 0;
 unsigned long vm_pageout_target_page_dirtied = 0;
 unsigned long vm_pageout_target_page_freed = 0;
 unsigned long vm_pageout_target_page_pinned = 0;
-unsigned long vm_pageout_target_page_limbo = 0;
 #define CLUSTER_STAT(clause)	clause
 #else	/* MACH_CLUSTER_STATS */
 #define CLUSTER_STAT(clause)
@@ -614,33 +610,11 @@ vm_pageout_object_terminate(
 				VM_STAT(reactivations++);
 				PAGE_WAKEUP_DONE(m);
 			} else if (m->prep_pin_count != 0) {
-				int s;
-
-				s = splvm();
-				vm_page_pin_lock();
-				if (m->pin_count != 0) {
-					/* page is pinned; reactivate */
-					CLUSTER_STAT(
-					    vm_pageout_target_page_pinned++;)
-					vm_page_unwire(m);/* reactivates */
-					VM_STAT(reactivations++);
-					PAGE_WAKEUP_DONE(m);
-				} else {
-					/*
-					 * page is prepped but not pinned; send
-					 * it into limbo.  Note that
-					 * vm_page_free (which will be called
-					 * after releasing the pin lock) knows
-					 * how to handle a page with limbo set.
-					 */
-					m->limbo = TRUE;
-					CLUSTER_STAT(
-					    vm_pageout_target_page_limbo++;)
-				}
-				vm_page_pin_unlock();
-				splx(s);
-				if (m->limbo)
-					vm_page_free(m);
+				/* page is in use; reactivate */
+				CLUSTER_STAT(vm_pageout_target_page_pinned++;)
+				vm_page_unwire(m);/* reactivates */
+				VM_STAT(reactivations++);
+				PAGE_WAKEUP_DONE(m);
 			} else {
 				CLUSTER_STAT(vm_pageout_target_page_freed++;)
 				vm_page_free(m);/* clears busy, etc. */
@@ -735,7 +709,6 @@ vm_pageout_setup(
 	vm_offset_t		offset;
 	register vm_page_t	holding_page;
 	register vm_page_t	new_m;
-	register vm_page_t	new_page = VM_PAGE_NULL;
 	boolean_t		need_to_wire = FALSE;
 
 
@@ -752,14 +725,8 @@ vm_pageout_setup(
 	/*
 	 *	Create a place-holder page where the old one was, to prevent
 	 *	attempted pageins of this page while we're unlocked.
-	 *	If the pageout daemon put this page in limbo and we're not
-	 *	going to clean in place, get another fictitious page to
-	 *	exchange for it now.
 	 */
 	VM_PAGE_GRAB_FICTITIOUS(holding_page);
-
-	if (m->limbo)
-		VM_PAGE_GRAB_FICTITIOUS(new_page);
 
 	vm_object_lock(old_object);
 
@@ -774,33 +741,6 @@ vm_pageout_setup(
 		 */
 		new_m = holding_page;
 		holding_page = VM_PAGE_NULL;
-
-		/*
-		 * If the pageout daemon put this page in limbo, exchange the
-		 * identities of the limbo page and the new fictitious page,
-		 * and continue with the new page, unless the prep count has
-		 * gone to zero in the meantime (which means no one is
-		 * interested in the page any more).  In that case, just clear
-		 * the limbo bit and free the extra fictitious page.
-		 */
-		if (m->limbo) {
-			if (m->prep_pin_count == 0) {
-				/* page doesn't have to be in limbo any more */
-				m->limbo = FALSE;
-				vm_page_free(new_page);
-				vm_pageout_setup_unprepped++;
-			} else {
-				vm_page_lock_queues();
-				VM_PAGE_QUEUES_REMOVE(m);
-				vm_page_remove(m);
-				vm_page_limbo_exchange(m, new_page);
-				vm_pageout_setup_limbo++;
-				vm_page_release_limbo(m);
-				m = new_page;
-				vm_page_insert(m, old_object, offset);
-				vm_page_unlock_queues();
-			}
-		}
 
 		/*
 		 * Set up new page to be private shadow of real page.
@@ -841,28 +781,6 @@ vm_pageout_setup(
 		VM_PAGE_QUEUES_REMOVE(m);
 		vm_page_remove(m);
 
-		/*
-		 * If the pageout daemon put this page in limbo, exchange the
-		 * identities of the limbo page and the new fictitious page,
-		 * and continue with the new page, unless the prep count has
-		 * gone to zero in the meantime (which means no one is
-		 * interested in the page any more).  In that case, just clear
-		 * the limbo bit and free the extra fictitious page.
-		 */
-		if (m->limbo) {
-			if (m->prep_pin_count == 0) {
-				/* page doesn't have to be in limbo any more */
-				m->limbo = FALSE;
-				vm_page_free(new_page);
-				vm_pageout_setup_unprepped++;
-			} else {
-				vm_page_limbo_exchange(m, new_page);
-				vm_pageout_setup_limbo++;
-				vm_page_release_limbo(m);
-				m = new_page;
-			}
-		}
-		
 		vm_page_insert(holding_page, old_object, offset);
 		vm_page_unlock_queues();
 
@@ -1199,7 +1117,7 @@ vm_pageout_cluster(
 
 	holding_page = vm_pageout_setup(m, new_object, cluster_offset);
 
-	assert(holding_page || (m->object == object) || (m->limbo));
+	assert(holding_page || (m->object == object));
 	assert(object->pager_trusted || holding_page);
 	assert(!(object->pager_trusted && holding_page));
 
@@ -1489,7 +1407,6 @@ vm_pageout_scan(void)
 #endif
 	consider_task_collect();
 	consider_thread_collect();
-	cleanup_limbo_queue();
 	consider_zone_gc();
 	consider_machine_collect();
 
@@ -1826,24 +1743,9 @@ vm_pageout_scan(void)
 		}
 
 		if (m->prep_pin_count != 0) {
-			int s;
-			boolean_t pinned = FALSE;
-
-			s = splvm();
-			vm_page_pin_lock();
-			if (m->pin_count != 0) {
-				/* skip and reactivate pinned page */
-				pinned = TRUE;
-				vm_pageout_inactive_pinned++;
-			} else {
-				/* page is prepped; send it into limbo */
-				m->limbo = TRUE;
-				vm_pageout_inactive_limbo++;
-			}
-			vm_page_pin_unlock();
-			splx(s);
-			if (pinned)
-				goto reactivate_page;
+			/* skip and reactivate a page that is in use */
+			vm_pageout_inactive_pinned++;
+			goto reactivate_page;
 		}
 
 #if	ADVISORY_PAGEOUT
@@ -2163,7 +2065,6 @@ void
 db_vm(void)
 {
 	extern int vm_page_gobble_count;
-	extern int vm_page_limbo_count, vm_page_limbo_real_count;
 	extern int vm_page_pin_count;
 
 	iprintf("VM Statistics:\n");
@@ -2175,9 +2076,8 @@ db_vm(void)
 		vm_page_free_count);
 	printf("   wire  %5d  gobbl %5d\n",
 	       vm_page_wire_count, vm_page_gobble_count);
-	iprintf("laund %5d  limbo %5d  lim_r %5d   pin   %5d\n",
-		vm_page_laundry_count, vm_page_limbo_count,
-		vm_page_limbo_real_count, vm_page_pin_count);
+	iprintf("laund %5d  pin   %5d\n",
+		vm_page_laundry_count, vm_page_pin_count);
 	indent -= 2;
 	iprintf("target:\n");
 	indent += 2;
@@ -2208,8 +2108,6 @@ db_vm(void)
 void
 db_pageout(void)
 {
-	extern int c_limbo_page_free;
-	extern int c_limbo_convert;
 #if	MACH_COUNTERS
 	extern int c_laundry_pages_freed;
 #endif	/* MACH_COUNTERS */
@@ -2224,11 +2122,7 @@ db_pageout(void)
 	iprintf("used   %5d  clean  %5d  dirty  %5d\n",
 		vm_pageout_inactive_used, vm_pageout_inactive_clean,
 		vm_pageout_inactive_dirty);
-	iprintf("pinned %5d  limbo  %5d  setup_limbo %5d  setup_unprep %5d\n",
-		vm_pageout_inactive_pinned, vm_pageout_inactive_limbo,
-		vm_pageout_setup_limbo, vm_pageout_setup_unprepped);
-	iprintf("limbo_page_free  %5d   limbo_convert  %5d\n",
-		c_limbo_page_free, c_limbo_convert);
+	iprintf("pinned %5d\n", vm_pageout_inactive_pinned);
 #if	MACH_COUNTERS
 	iprintf("laundry_pages_freed %d\n", c_laundry_pages_freed);
 #endif	/* MACH_COUNTERS */
@@ -2246,8 +2140,7 @@ db_pageout(void)
 	iprintf("collisions   %5d   page_dirtied  %5d   page_freed  %5d\n",
 		vm_pageout_target_collisions, vm_pageout_target_page_dirtied,
 		vm_pageout_target_page_freed);
-	iprintf("page_pinned  %5d   page_limbo    %5d\n",
-		vm_pageout_target_page_pinned, vm_pageout_target_page_limbo);
+	iprintf("page_pinned  %5d\n", vm_pageout_target_page_pinned);
 	indent -= 2;
 #endif	/* MACH_CLUSTER_STATS */
 	indent -= 2;
@@ -2263,7 +2156,6 @@ unsigned long vm_pageout_target_collisions = 0;
 unsigned long vm_pageout_target_page_dirtied = 0;
 unsigned long vm_pageout_target_page_freed = 0;
 unsigned long vm_pageout_target_page_pinned = 0;
-unsigned long vm_pageout_target_page_limbo = 0;
 #define CLUSTER_STAT(clause)	clause
 #else	/* MACH_CLUSTER_STATS */
 #define CLUSTER_STAT(clause)
