@@ -915,9 +915,9 @@ stop_before_boots() {	# what it was doing
 	kill -s "$STOP" "$$"
 }
 
-# The build is configured with every OSFMK_* and UROS_* option of the main
-# build, because this tree's configuration cannot be reproduced from the
-# defaults.
+# The build is configured with every OSFMK_* and UROS_* option of the reference
+# build, which may have some that the preset does not name, and none that it
+# names otherwise (ref_disagrees, above).
 configure() {
 	local wt=$1 cache="$REF/CMakeCache.txt" gen bt l n rest t v opts=()
 
