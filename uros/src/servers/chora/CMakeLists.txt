@@ -257,8 +257,10 @@ set_target_properties(bootfb_module PROPERTIES
 # every probe of a driver asks.  What drives
 # the controller is ahci/, which the module that serves disks will be made of too
 # (#966); the registers' names are block_device_server's, for as long
-# as it is there.  Built into modules/block beside that server's own modules,
-# which declare nothing and are started by no HAL.
+# as it is there.  Built into modules/probe, a pool that no class of devices has by itself
+# (#965): the module that serves the same disks is in modules/disk, and of two that
+# declare a device alike the HAL starts neither.  A list that wants the probes says so on
+# the HAL's line, --pool 0x01=probe.
 
 add_library(ahci_probe_module SHARED ahci_probe/ahci_probe.c ahci/ahci_ports.c
   disk_probe/disk_probe.c probe/gives_back.c)
@@ -282,7 +284,7 @@ set_target_properties(ahci_probe_module PROPERTIES
   PREFIX ""
   SUFFIX ".so"
   LINK_FLAGS "-shared ${UROS_ARCH_FLAGS_STR} -nostdlib -Wl,--build-id=none -Wl,--unresolved-symbols=ignore-all -Wl,--hash-style=sysv"
-  LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/export/${EXPORT_PLATFORM}/${UROS_TARGET_ARCH}/user/modules/block")
+  LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/export/${EXPORT_PLATFORM}/${UROS_TARGET_ARCH}/user/modules/probe")
 
 # ===========================================================================
 # virtio_blk_probe: a module of the class `block', for a virtio disk (#914)
@@ -313,7 +315,7 @@ set_target_properties(virtio_blk_probe_module PROPERTIES
   PREFIX ""
   SUFFIX ".so"
   LINK_FLAGS "-shared ${UROS_ARCH_FLAGS_STR} -nostdlib -Wl,--build-id=none -Wl,--unresolved-symbols=ignore-all -Wl,--hash-style=sysv"
-  LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/export/${EXPORT_PLATFORM}/${UROS_TARGET_ARCH}/user/modules/block")
+  LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/export/${EXPORT_PLATFORM}/${UROS_TARGET_ARCH}/user/modules/probe")
 
 # ===========================================================================
 # virtio_net_probe: a module of the class `net', for a virtio network card (#978)

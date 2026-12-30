@@ -6,13 +6,13 @@ Expect: hal: [0-9a-f]{2}:[0-9a-f]{2}\.[0-7] 8086:(100e|10d3) class 0200[0-9a-f]{
 Note: edu is misc's in any case, and its line does not change.
 
 diff --git a/uros/src/servers/hal_server/hal_modules.c b/uros/src/servers/hal_server/hal_modules.c
-index e7327b5a..a8f2d0a6 100644
+index 6715ce4ed..f55989e32 100644
 --- a/uros/src/servers/hal_server/hal_modules.c
 +++ b/uros/src/servers/hal_server/hal_modules.c
-@@ -86,9 +86,9 @@ pool_of_class(uint32_t class_rev)
- 	unsigned int	i;
- 	uint8_t		base = (uint8_t)(class_rev >> 24);
- 
+@@ -1128,9 +1128,9 @@ pool_of_class(uint32_t class_rev)
+ 	for (o = 0; o < n_other_pools; o++)
+ 		if ((class_rev >> 8 & other_pools[o].mask) == other_pools[o].code)
+ 			return other_pools[o].pool;
 -	for (i = 0; i < sizeof class_pools / sizeof class_pools[0]; i++)
 -		if (class_pools[i].base == base)
 -			return class_pools[i].pool;

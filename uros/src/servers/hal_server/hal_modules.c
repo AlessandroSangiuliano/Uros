@@ -20,7 +20,7 @@
  * hal_modules.c -- which module of its pool drives a device (#964).
  *
  * A device's class names its pool, as #163 laid the pools out: a network
- * card's modules are in modules/net, a disk controller's in modules/block.
+ * card's modules are in modules/net, a disk controller's in modules/disk.
  * The HAL fetches each module of the pool from bootstrap as bytes, and reads
  * what the module says it drives, its .uros_drives section (chora_drives.h),
  * with libelf.
@@ -82,7 +82,7 @@ static const struct {
 	uint8_t		base;
 	const char	*pool;
 } class_pools[] = {
-	{ 0x01, "block" },	/* mass storage */
+	{ 0x01, "disk" },	/* mass storage: the block server has its own, block */
 	{ 0x02, "net" },	/* network */
 	{ 0x03, "gpu" },	/* display */
 };
@@ -1027,8 +1027,10 @@ static struct {
 } leaves[HAL_MAX_LEAVES];
 static int		n_leaves;
 
-int
-hal_modules_leave(const char *arg)
+/* A class code as the HAL's line says one, "0x" and two, four or six digits, up to `end',
+ * the character after it: what it is compared by, or -1. */
+static int
+class_code(const char *arg, char end, uint32_t *code, uint32_t *mask)
 {
 	const char	*p;
 	uint32_t	v = 0;
@@ -1036,7 +1038,7 @@ hal_modules_leave(const char *arg)
 
 	if (arg == NULL || arg[0] != '0' || (arg[1] != 'x' && arg[1] != 'X'))
 		return -1;
-	for (p = arg + 2; *p != '\0'; p++) {
+	for (p = arg + 2; *p != end; p++) {
 		int d;
 
 		if (*p >= '0' && *p <= '9')
@@ -1050,12 +1052,56 @@ hal_modules_leave(const char *arg)
 		v = v << 4 | (uint32_t)d;
 		digits++;
 	}
-	if ((digits != 2 && digits != 4 && digits != 6) ||
-	    n_leaves >= HAL_MAX_LEAVES)
+	if (digits != 2 && digits != 4 && digits != 6)
 		return -1;
-	leaves[n_leaves].code = v << (24 - 4 * digits);
-	leaves[n_leaves].mask = 0xffffffu & ~((1u << (24 - 4 * digits)) - 1u);
+	*code = v << (24 - 4 * digits);
+	*mask = 0xffffffu & ~((1u << (24 - 4 * digits)) - 1u);
+	return 0;
+}
+
+int
+hal_modules_leave(const char *arg)
+{
+	if (n_leaves >= HAL_MAX_LEAVES ||
+	    class_code(arg, '\0', &leaves[n_leaves].code, &leaves[n_leaves].mask) != 0)
+		return -1;
 	n_leaves++;
+	return 0;
+}
+
+/*
+ * The classes whose module is looked for in another pool than their own, by the HAL's
+ * line, "--pool CODE=NAME" (#965): a probe declares the devices that the module which
+ * serves them declares, and of two that declare a device alike neither is started.  So
+ * the probes have a pool to themselves, and a list that is about them says so.
+ */
+#define HAL_MAX_OTHER_POOLS	4
+
+static struct {
+	uint32_t	code;
+	uint32_t	mask;
+	char		pool[MODULE_NAME_MAX];
+} other_pools[HAL_MAX_OTHER_POOLS];
+static int		n_other_pools;
+
+int
+hal_modules_pool(const char *arg)
+{
+	const char	*name = arg != NULL ? strchr(arg, '=') : NULL;
+	const char	*p;
+
+	if (name == NULL || n_other_pools >= HAL_MAX_OTHER_POOLS ||
+	    class_code(arg, '=', &other_pools[n_other_pools].code,
+		       &other_pools[n_other_pools].mask) != 0)
+		return -1;
+	name++;
+	for (p = name; *p != '\0'; p++)
+		if ((*p < 'a' || *p > 'z') && (*p < '0' || *p > '9') && *p != '_')
+			return -1;
+	if (p == name ||
+	    (size_t)(p - name) >= sizeof other_pools[n_other_pools].pool)
+		return -1;
+	strcpy(other_pools[n_other_pools++].pool, name);
 	return 0;
 }
 
@@ -1077,7 +1123,11 @@ pool_of_class(uint32_t class_rev)
 {
 	unsigned int	i;
 	uint8_t		base = (uint8_t)(class_rev >> 24);
+	int		o;
 
+	for (o = 0; o < n_other_pools; o++)
+		if ((class_rev >> 8 & other_pools[o].mask) == other_pools[o].code)
+			return other_pools[o].pool;
 	for (i = 0; i < sizeof class_pools / sizeof class_pools[0]; i++)
 		if (class_pools[i].base == base)
 			return class_pools[i].pool;

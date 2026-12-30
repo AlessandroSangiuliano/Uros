@@ -903,11 +903,12 @@ if(NOT UROS_TARGET_ARCH STREQUAL "i386")
   # controller to a chora with ahci_probe, and every virtio disk of the modern
   # interface alone to one with virtio_blk_probe, and they touch the disks that
   # carry their serial numbers (run-x86_64.sh --probe-disks) and no other.  No
-  # server drives a disk here, and no root is mounted.  In the lists above the
-  # bundle's ahci_probe is kept from the disk's controller by --leave 0x010601.
+  # server drives a disk here, and no root is mounted.  The probes are in a pool of
+  # their own, which the HAL's line has it look in (#965).  In the lists above the
+  # bundle's ahci_disks is kept from the disk's controller by --leave 0x010601.
   set(_DISKS_CONF ${CMAKE_CURRENT_BINARY_DIR}/disks.conf)
   file(GENERATE OUTPUT ${_DISKS_CONF}
-       CONTENT "name_server name_server\ncap_server cap_server\nexec_server exec_server\n-D hal_server hal_server --leave 0x020000 --leave 0x00ff --leave 0x03\n")
+       CONTENT "name_server name_server\ncap_server cap_server\nexec_server exec_server\n-D hal_server hal_server --leave 0x020000 --leave 0x00ff --leave 0x03 --pool 0x01=probe\n")
   # #978: the network probe's, which GRUB entry 85 reads: the HAL gives each virtio
   # network card to a chora with virtio_net_probe, and it speaks by the two that have
   # its addresses (run-x86_64.sh --probe-net) and by no other.
@@ -1086,8 +1087,8 @@ if(NOT UROS_TARGET_ARCH STREQUAL "i386")
             # pci-testdev, which the HAL starts again up to its limit.
             modules/misc/crash_probe.so:${_MOD}/misc/crash_probe.so
             # #914: and the probes of an AHCI controller's disks and a virtio one.
-            modules/block/ahci_probe.so:${_MOD}/block/ahci_probe.so
-            modules/block/virtio_blk_probe.so:${_MOD}/block/virtio_blk_probe.so
+            modules/probe/ahci_probe.so:${_MOD}/probe/ahci_probe.so
+            modules/probe/virtio_blk_probe.so:${_MOD}/probe/virtio_blk_probe.so
             # #978: and of a virtio network card.
             modules/net/virtio_net_probe.so:${_MOD}/net/virtio_net_probe.so
             # #970: chora's module for the framebuffer the loader lit, and
