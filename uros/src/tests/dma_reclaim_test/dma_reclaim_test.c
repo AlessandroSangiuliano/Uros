@@ -1312,7 +1312,9 @@ claimed_again_without_dma(void)
  *
  * So this asks for twice the table, a buffer at a time, and gives each back at
  * once.  The kernel makes it wait for its own slots, and it is never refused.
- * Counted in nobody's share, they fill the table and refuse this task too.
+ * After each it asks how many are in its share, the resting ones too.  Counted
+ * in nobody's they fill the table, which refused this task as well until a
+ * table full of slots at rest came to be waited for (#1105).
  * Scatter-gather ones, which are the quick ones: a contiguous buffer is looked
  * for, and by the time it is found the last slot may be free.
  *
@@ -1325,6 +1327,7 @@ its_own_slots_are_its_own(void)
 	static const char	what[] =
 		"a task that gives back takes no more than its share";
 	unsigned		total = 0, in_use = 0, ignore = 0, asked = 0;
+	unsigned		may = 0, held = 0, resting = 0, most = 0;
 	struct reclaim_wait	w;
 	kern_return_t		kr;
 
@@ -1353,12 +1356,18 @@ its_own_slots_are_its_own(void)
 		asked++;
 		kr = device_dma_free(device_port, DEVICE_DMA_NO_BDF, kva,
 				     REGION_BYTES);
+		if (kr == KERN_SUCCESS)
+			kr = device_dma_share(device_port, &may, &held,
+					      &resting);
+		if (kr == KERN_SUCCESS && held + resting > most)
+			most = held + resting;
 	}
 	printf("dma_reclaim:     %u buffers asked for one at a time and each "
 	       "given back at once, in %u ms, then kr=%d, in a table of %u "
-	       "slots with %u held before (#610)\n", asked,
-	       reclaim_wait_ms(&w), (int)kr, total, in_use);
-	arm(19, what, kr == KERN_SUCCESS);
+	       "slots with %u held before; at the most %u in this task's "
+	       "share, of the %u it may have (#610)\n", asked,
+	       reclaim_wait_ms(&w), (int)kr, total, in_use, most, may);
+	arm(19, what, kr == KERN_SUCCESS && most <= may);
 }
 
 /*

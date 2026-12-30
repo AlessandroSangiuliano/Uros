@@ -2460,6 +2460,34 @@ dma_ix_selftest(void)
 }
 
 /*
+ * With device_table_lock held: how many slots of the table are in `me's share,
+ * the regions it holds and the slots it has given back that rest (#610).
+ *
+ * ⚠️ `kva' tells held from resting, and not `retiring': `kva' changes under
+ * the lock, and dma_slot_retired() clears the other two without it.  A slot
+ * that comes back while this counts is counted resting, and is gone from the
+ * next count; it is never counted as held.
+ *
+ * #1196: one that waits for a driver is held.  How long that takes is the
+ * driver's to say, and nobody is made to wait for it.
+ */
+static void
+dma_share_count_locked(task_t me, unsigned int *held, unsigned int *resting)
+{
+	unsigned int	i;
+
+	*held = *resting = 0;
+	for (i = 0; i < DEVICE_MAX_DMA_REGIONS; i++) {
+		if (dma_region[i].share != me)
+			continue;
+		if (dma_region[i].kva != 0 || dma_region[i].going_id != 0)
+			(*held)++;
+		else
+			(*resting)++;
+	}
+}
+
+/*
  * With device_table_lock held, which it lets go while it waits: whether `me'
  * may have one more slot of the table.  KERN_NO_ACCESS when it holds as many
  * regions as it may, which no waiting mends.
@@ -2468,30 +2496,14 @@ dma_ix_selftest(void)
  * rest until no reader can be in them (#538), a tick or two, and the task that
  * gave them back waits for them here rather than take the others' -- or be
  * refused, holding next to nothing.
- *
- * ⚠️ `kva' tells held from resting, and not `retiring': `kva' changes under
- * the lock, and dma_slot_retired() clears the other two without it.  A slot
- * that comes back while this counts is counted resting, and looked at again
- * a tick later; it is never counted as held.
- *
- * #1196: one that waits for a driver is held.  How long that takes is the
- * driver's to say, and nobody is made to wait for it here.
  */
 static kern_return_t
 dma_share_locked(task_t me)
 {
-	unsigned int	i, held, resting;
+	unsigned int	held, resting;
 
 	for (;;) {
-		held = resting = 0;
-		for (i = 0; i < DEVICE_MAX_DMA_REGIONS; i++) {
-			if (dma_region[i].share != me)
-				continue;
-			if (dma_region[i].kva != 0 || dma_region[i].going_id != 0)
-				held++;
-			else
-				resting++;
-		}
+		dma_share_count_locked(me, &held, &resting);
 		if (held >= DEVICE_MAX_REGIONS_PER_TASK)
 			return KERN_NO_ACCESS;
 		if (held + resting < DEVICE_MAX_REGIONS_PER_TASK)
@@ -5547,6 +5559,38 @@ ds_master_device_dma_table(
 	*in_use = (natural_t) used;
 	*reclaimed = (natural_t) dma_regions_reclaimed;
 	*freed = (natural_t) dma_regions_freed;
+	return KERN_SUCCESS;
+}
+
+/*
+ * How much of the region table is in the caller's share, and how much of it may
+ * be (#610): what dma_share_locked() counts, said to the task it counts for.
+ *
+ * A share that is not kept could be told by who was refused, until a table with
+ * nothing free but slots at rest was made to be waited for (#1105).  Now it
+ * only makes the others wait, and the count is what there is to ask.
+ */
+kern_return_t
+ds_master_device_dma_share(
+	ipc_port_t		master_port,
+	natural_t		*most,
+	natural_t		*held,
+	natural_t		*resting)
+{
+	kern_return_t	kr;
+	unsigned int	in_hand, at_rest;
+
+	kr = check_driver_port(master_port);
+	if (kr != KERN_SUCCESS)
+		return kr;
+
+	mutex_lock(&device_table_lock);
+	dma_share_count_locked(current_task(), &in_hand, &at_rest);
+	mutex_unlock(&device_table_lock);
+
+	*most = (natural_t) DEVICE_MAX_REGIONS_PER_TASK;
+	*held = (natural_t) in_hand;
+	*resting = (natural_t) at_rest;
 	return KERN_SUCCESS;
 }
 
