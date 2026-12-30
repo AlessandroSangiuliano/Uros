@@ -34,6 +34,17 @@
 #   - text that IS in the log        -> the byte the kernel emitted reached
 #                                       the panel, pixel for pixel
 #
+# 🔑 THE SCREEN COMES AFTER THE WIRE (#1147).  The console puts a byte on the
+# wire and marks the cell that it changed; the marked cells are drawn after
+# that, a glyph at a time and outside the port's hold, and an idle processor
+# that is handed a thread leaves them for another (#849).  So a machine stopped
+# as a line reaches the wire can have that line still to draw, and a glyph half
+# drawn.  A look with a cell that is no glyph is not the last one, then, and
+# neither is one at a stopped machine that lacks what was asked for: it runs
+# on for a millisecond, twice as long each time up to --poll seconds, and is
+# looked at again, LOOKS times in all.  What the last of them does not show was
+# not drawn.
+#
 # ⚠️ -vga std, explicitly.  QEMU's -nographic hides the display without
 # removing the device, so the ordinary dev loop already has a framebuffer; but
 # a test whose subject is the framebuffer must say which one it asked for.
@@ -174,6 +185,20 @@ def as_drawn(line, cols=0):
 # framebuffer was drawn on this boot": a kernel that dies before the screen
 # exists says that too, and that is a boot that did not get there, not a
 # screen that failed (#661's review, five rounds).
+# How many looks at a screen that is not all drawn yet (#849): with --poll's
+# 0.05 s, seven tenths of a second of the machine's time.
+LOOKS = 20
+
+
+def runs_on(look, poll):
+    """How long the machine runs before that look, the second or a later one: a
+    millisecond, in which a glyph is whole and some more are drawn, and twice as
+    long each time, up to --poll.  In --poll a boot under KVM says more than the
+    screen holds: what the first look had found half drawn was off it by the
+    second, in two boots of two on omen (#849)."""
+    return min(poll, 0.001 * 2 ** (look - 2))
+
+
 NEVER_OPENED = re.compile(r"[^\n]*(NO usable framebuffer from the loader|"
                           r"screen output is off|; no framebuffer \(#567\))"
                           r"[^\n]*")
@@ -492,7 +517,9 @@ def main():
                     help="stop the machine as soon as --wait-for is seen, so "
                          "the screen is dumped as it was then: a screen that "
                          "goes on scrolling loses what it drew a moment ago "
-                         "(#666)")
+                         "(#666).  It is let go for --poll seconds at a time "
+                         "while a glyph is half drawn, or what is asked for "
+                         "is not on the screen yet (#849)")
     ap.add_argument("--expect", action="append", default=[],
                     help="text that must be ON THE SCREEN; may be given more "
                          "than once.  Matching the serial log says the panel "
@@ -516,8 +543,9 @@ def main():
                          "for on the screen, with the machine paused while "
                          "each dump is read (#670)")
     ap.add_argument("--poll", type=float, default=0.05,
-                    help="with --no-uart or --all-lines, the seconds the "
-                         "machine runs between two looks at its screen")
+                    help="the seconds the machine runs between two looks at "
+                         "its screen: with --no-uart and --all-lines, and "
+                         "wherever the first look finds it half drawn")
     ap.add_argument("--all-lines", action="store_true",
                     help="look at the screen through the whole boot, until "
                          "--wait-for is on the wire, and require every row "
@@ -827,8 +855,7 @@ def main():
     def watch(text, budget):
         """--all-lines: run, pause, look, keeping every row seen, until
         text is on the wire (#661).  The wire is read while the machine is
-        paused, before its screen is, so the look that finds the text has
-        drawn it too: both are written at one place.
+        paused, before its screen is.
 
         🔑 Only once the wire has the kernel's first line.  Before it the
         panel is the firmware's and the loader's -- SeaBIOS's text mode,
@@ -848,8 +875,9 @@ def main():
         🔑 And a row is judged only when two looks in a row show it.  A pause
         can fall inside a scroll, which rewrites the screen row by row, or
         inside a glyph: what that look shows is half of two lines, true for
-        a moment and in no log.  So one look more is taken after the one
-        that found the text, --poll later.
+        a moment and in no log.  So more looks are taken after the one that
+        found the text, further and further apart: LOOKS of them, since what
+        the wire had by then is drawn after it (#849).
 
         🔴 The lines a look must have seen are the wire's up to that look,
         and no further: those after it were printed while nothing looked.
@@ -857,7 +885,7 @@ def main():
         looked once, and with the text in the middle of a boot it asked for
         a second and a half of lines that one look could not hold."""
         seen, stable, prev = {}, set(), set()
-        looks, skipped, cols = 0, 0, None
+        looks, skipped, cols, late = 0, 0, None, None
         end = time.time() + budget
         m = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         m.settimeout(30.0)
@@ -868,7 +896,7 @@ def main():
             except (FileNotFoundError, ConnectionRefusedError):
                 if time.time() > end or q.poll() is not None:
                     stop_if_asked()
-                    return False, seen, stable, looks, skipped, cols, 0
+                    return False, seen, stable, looks, skipped, cols, 0, late
                 time.sleep(0.05)
                 stop_if_asked()
 
@@ -893,19 +921,66 @@ def main():
                     continue
                 hmp(m, "stop")
                 wire = pump()
-                look()
+                now = look()
                 if text in wire:
-                    hmp(m, "cont")
-                    time.sleep(a.poll)
-                    stop_if_asked()
-                    hmp(m, "stop")
-                    look()
-                    return True, seen, stable, looks, skipped, cols, len(wire)
+                    for n in range(LOOKS + 1):
+                        if n > 0:
+                            hmp(m, "cont")
+                            time.sleep(runs_on(n + 1, a.poll))
+                            stop_if_asked()
+                            hmp(m, "stop")
+                            now = look()
+                        if late is None and any(fold(text) in l for l in now):
+                            late = n
+                    return (True, seen, stable, looks, skipped, cols,
+                            len(wire), late)
                 hmp(m, "cont")
             stop_if_asked()
-            return False, seen, stable, looks, skipped, cols, 0
+            return False, seen, stable, looks, skipped, cols, 0, late
         finally:
             m.close()
+
+    def says_enough(lines):
+        """Whether a look at a stopped machine can be judged: what must be on
+        the screen is, or what must not be is.  With nothing but texts that
+        must not be there, their absence is said after the last look."""
+        on = lambda t: sum(1 for l in lines if fold(t) in l)
+        if any(on(t) for t in a.absent) or any(on(t) > 1 for t in a.once):
+            return True
+        if a.expect:
+            return all(on(t) for t in a.expect)
+        return not a.absent and not a.once
+
+    def last_look():
+        """The look that is judged -- its rows, how many of its cells are no
+        glyph, its size -- how many were taken, and how many of those found a
+        glyph half drawn (#849, the header)."""
+        paused = a.freeze or a.no_uart
+        whole, half = None, 0
+        m = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        m.settimeout(10.0)
+        m.connect(mon)
+        try:
+            hmp(m)				# the banner, up to the first prompt
+            for n in range(1, LOOKS + 1):
+                if n > 1:
+                    if paused:
+                        hmp(m, "cont")
+                    time.sleep(runs_on(n, a.poll))
+                    stop_if_asked()
+                    if paused:
+                        hmp(m, "stop")
+                hmp(m, f"screendump {ppm}")
+                look = screen_lines(ppm, by_bitmap)
+                if look[1] != 0:
+                    half += 1
+                    continue
+                whole = look
+                if not paused or says_enough(look[0]):
+                    break
+        finally:
+            m.close()
+        return *(whole or look), n, half
 
     def every_line():
         """--all-lines' verdict: every row two looks agreed on is in the
@@ -914,8 +989,8 @@ def main():
         # that closed or timed out, or a screendump cut short, is a run that
         # could not be made (#661's review).
         try:
-            found, seen, stable, looks, skipped, cols, upto = watch(a.wait_for,
-                                                                    a.budget)
+            found, seen, stable, looks, skipped, cols, upto, late = watch(
+                a.wait_for, a.budget)
         except (OSError, SystemExit, ValueError) as e:
             print(f"fbcons-readback: the looks could not go on: "
                   f"{stopped_or(e)}", file=sys.stderr)
@@ -996,6 +1071,9 @@ def main():
               f"rows seen, {len(stable)} of them in two looks in a row, "
               f"{len(seen) - len(stable)} caught once (a scroll or a line "
               f"under way, or gone by the next look)")
+        print(f"fbcons-readback: --all-lines: {a.wait_for!r} was "
+              + ("on no row of the screen by the last look" if late is None
+                 else f"on the screen {late} looks after it was on the wire"))
         if unknown:
             print(f"fbcons-readback: {len(unknown)} rows two looks agreed on "
                   f"hold cells that are not a glyph of this font:")
@@ -1082,28 +1160,19 @@ def main():
             stop_if_asked()
         open(log, "w").write(pump())
 
-        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        s.settimeout(10.0)
-        s.connect(mon)
-        s.recv(65536)
-        s.sendall(f"screendump {ppm}\n".encode())
-        time.sleep(1.5)
+        lines, unknown, cols, rows, looks, half = last_look()
         stop_if_asked()
-        s.close()
-
-        if not os.path.exists(ppm):
-            print("fbcons-readback: the monitor produced no screendump",
-                  file=sys.stderr)
-            return 2
-
-        lines, unknown, cols, rows = screen_lines(ppm, by_bitmap)
+        open(log, "w").write(pump())
         wire = fold(pump())
         serial = "\n".join(r for l in wire.split("\n")
                            for r in as_drawn(l, cols))
         drawn = [l for l in lines if l.strip()]
 
         print(f"fbcons-readback: {cols}x{rows} cells, {len(drawn)} non-blank "
-              f"rows, {unknown} cells matched no glyph")
+              f"rows, {unknown} cells matched no glyph"
+              + (f", after {looks} looks: {half} at a glyph half drawn, "
+                 f"{max(looks - half - 1, 0)} too soon to say"
+                 if looks > 1 else ""))
         for l in drawn[-6:]:
             print(f"  screen | {l}")
 
@@ -1114,8 +1183,9 @@ def main():
             return 1
         if unknown:
             print(f"fbcons-readback: {unknown} cells hold something that is "
-                  f"not a glyph of this font — the blitter draws, but not "
-                  f"what the font says")
+                  f"not a glyph of this font, and so did some at each of "
+                  f"{looks} looks — the blitter draws, but not what the font "
+                  f"says")
             return 1
 
         absent = [t for t in a.expect if not any(fold(t) in l for l in lines)]
