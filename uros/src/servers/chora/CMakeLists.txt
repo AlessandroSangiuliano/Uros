@@ -474,3 +474,56 @@ set_target_properties(crash_update_module PROPERTIES
   SUFFIX ".so"
   LINK_FLAGS "-shared ${UROS_ARCH_FLAGS_STR} -nostdlib -Wl,--build-id=none -Wl,--unresolved-symbols=ignore-all -Wl,--hash-style=sysv"
   LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/export/${EXPORT_PLATFORM}/${UROS_TARGET_ARCH}/user/updates")
+
+# ===========================================================================
+# ahci_disks: a module of the class `disk', an AHCI controller's disks served (#965)
+# ===========================================================================
+#
+# ahci/ drives the controller, as it does for ahci_probe, and libdriver serves the disks, by
+# the queue that blkq.defs and <blkq_types.h> describe.
+add_library(ahci_disks_module SHARED ahci_disks/ahci_disks.c ahci/ahci_ports.c)
+
+add_dependencies(ahci_disks_module ${CHORA_MODULE_DEPS})
+
+target_compile_options(ahci_disks_module PRIVATE
+  -std=gnu11 ${UROS_ARCH_FLAGS} -fno-builtin -fPIC -fno-stack-protector
+  -Wall -Wextra -include stdint.h)
+
+target_compile_definitions(ahci_disks_module PRIVATE MACH_IPC_COMPAT=0)
+
+target_include_directories(ahci_disks_module PRIVATE ${CHORA_INCLUDE_DIRS}
+  ${CMAKE_CURRENT_SOURCE_DIR}/ahci
+  ${CMAKE_SOURCE_DIR}/src/servers/block_device_server/ahci)
+
+set_target_properties(ahci_disks_module PROPERTIES
+  OUTPUT_NAME "ahci_disks"
+  PREFIX ""
+  SUFFIX ".so"
+  LINK_FLAGS "-shared ${UROS_ARCH_FLAGS_STR} -nostdlib -Wl,--build-id=none -Wl,--unresolved-symbols=ignore-all -Wl,--hash-style=sysv"
+  LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/export/${EXPORT_PLATFORM}/${UROS_TARGET_ARCH}/user/modules/disk")
+
+# ===========================================================================
+# virtio_disk: a module of the class `disk', a virtio disk served (#965)
+# ===========================================================================
+#
+# As ahci_disks is made, of virtio/.
+add_library(virtio_disk_module SHARED virtio_disk/virtio_disk.c virtio/virtio_blk.c
+  virtio/virtio_pci.c)
+
+add_dependencies(virtio_disk_module ${CHORA_MODULE_DEPS})
+
+target_compile_options(virtio_disk_module PRIVATE
+  -std=gnu11 ${UROS_ARCH_FLAGS} -fno-builtin -fPIC -fno-stack-protector
+  -Wall -Wextra -include stdint.h)
+
+target_compile_definitions(virtio_disk_module PRIVATE MACH_IPC_COMPAT=0)
+
+target_include_directories(virtio_disk_module PRIVATE ${CHORA_INCLUDE_DIRS}
+  ${CMAKE_CURRENT_SOURCE_DIR}/virtio)
+
+set_target_properties(virtio_disk_module PROPERTIES
+  OUTPUT_NAME "virtio_disk"
+  PREFIX ""
+  SUFFIX ".so"
+  LINK_FLAGS "-shared ${UROS_ARCH_FLAGS_STR} -nostdlib -Wl,--build-id=none -Wl,--unresolved-symbols=ignore-all -Wl,--hash-style=sysv"
+  LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/export/${EXPORT_PLATFORM}/${UROS_TARGET_ARCH}/user/modules/disk")

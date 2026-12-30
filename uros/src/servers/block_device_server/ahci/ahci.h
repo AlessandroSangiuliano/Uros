@@ -245,6 +245,7 @@ struct ata_fis_h2d {
 #define ATA_CMD_WRITE_DMA_EXT	  0x35		/* WRITE DMA EXT (LBA48) */
 #define ATA_CMD_READ_FPDMA_QUEUED 0x60		/* READ FPDMA QUEUED (NCQ) */
 #define ATA_CMD_WRITE_FPDMA_QUEUED 0x61		/* WRITE FPDMA QUEUED (NCQ) */
+#define ATA_CMD_FLUSH_CACHE_EXT	  0xEA		/* FLUSH CACHE EXT (LBA48) */
 
 /* IDENTIFY DEVICE words for NCQ */
 #define ATA_ID_SATA_CAP		76		/* SATA Capabilities */

@@ -1089,6 +1089,9 @@ if(NOT UROS_TARGET_ARCH STREQUAL "i386")
             # #914: and the probes of an AHCI controller's disks and a virtio one.
             modules/probe/ahci_probe.so:${_MOD}/probe/ahci_probe.so
             modules/probe/virtio_blk_probe.so:${_MOD}/probe/virtio_blk_probe.so
+            # #965: and what serves the disks of either to others.
+            modules/disk/ahci_disks.so:${_MOD}/disk/ahci_disks.so
+            modules/disk/virtio_disk.so:${_MOD}/disk/virtio_disk.so
             # #978: and of a virtio network card.
             modules/net/virtio_net_probe.so:${_MOD}/net/virtio_net_probe.so
             # #970: chora's module for the framebuffer the loader lit, and
@@ -1142,6 +1145,7 @@ if(NOT UROS_TARGET_ARCH STREQUAL "i386")
             modload_test_only_a modload_test_only_b
             edu_probe_module crash_probe_module edu_next_module ahci_probe_module
             virtio_blk_probe_module virtio_net_probe_module
+            ahci_disks_module virtio_disk_module
             ${_DISKS_CONF} ${_NET_CONF} ${_FLIPC_CONF}
             host_bridge_one_too_long_module host_bridge_wrong_ops_module
             edu_again_module crash_update_module

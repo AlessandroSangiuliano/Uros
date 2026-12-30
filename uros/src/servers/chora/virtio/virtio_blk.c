@@ -16,6 +16,7 @@
 #define F_SEG_MAX		((uint64_t)1 << 2)
 #define F_RO			((uint64_t)1 << 5)
 #define F_BLK_SIZE		((uint64_t)1 << 6)
+#define F_FLUSH			((uint64_t)1 << 9)
 
 /* struct virtio_blk_config (§5.2.4). */
 #define CONFIG_CAPACITY		0u	/* 64 bits, in sectors of 512 */
@@ -108,29 +109,33 @@ blk_rang(void *arg)
 	driver_commands_look(&((struct virtio_blk *)arg)->commands);
 }
 
-/* The request, its data and its status tied in a chain: what the device reads
- * first, and then what it writes (§2.7.4.2). */
+/* A request of `type': its data and its status tied to it in a chain, what the device
+ * reads first, and then what it writes (§2.7.4.2). */
 static void
-write_chain(struct virtio_blk *b, unsigned int s, const uint64_t *pages,
-	    unsigned int bytes, int device_writes)
+write_request(struct virtio_blk *b, unsigned int s, uint32_t type, uint64_t sector,
+	      const struct driver_segment *seg, unsigned int segments)
 {
-	struct virtq_desc	*c = b->indirect ? slot_of(b, s)->chain
+	struct slot		*slot = slot_of(b, s);
+	struct virtq_desc	*c = b->indirect ? slot->chain
 						 : b->q.desc + head_of(b, s);
-	unsigned int		base = b->indirect ? 0 : head_of(b, s);
-	unsigned int		i = 0, n;
+	const unsigned int	base = b->indirect ? 0 : head_of(b, s);
+	const uint16_t		ways = type != VIRTIO_BLK_T_OUT
+				       ? VIRTQ_DESC_F_NEXT | VIRTQ_DESC_F_WRITE
+				       : VIRTQ_DESC_F_NEXT;
+	unsigned int		i;
 
-	c[i] = (struct virtq_desc){
+	slot->request.type = type;
+	slot->request.reserved = 0;
+	slot->request.sector = sector;
+	slot->status = STATUS_NONE;
+
+	c[0] = (struct virtq_desc){
 		slot_at(b, s, offsetof(struct slot, request)),
-		sizeof slot_of(b, s)->request, VIRTQ_DESC_F_NEXT, 0 };
-	for (; bytes != 0; bytes -= n, pages++) {
-		n = bytes < VIRTIO_BLK_PAGE ? bytes : VIRTIO_BLK_PAGE;
-		c[i].next = (uint16_t)(base + i + 1);
-		c[++i] = (struct virtq_desc){ *pages, n,
-			(uint16_t)(VIRTQ_DESC_F_NEXT
-				   | (device_writes ? VIRTQ_DESC_F_WRITE : 0)), 0 };
-	}
-	c[i].next = (uint16_t)(base + i + 1);
-	c[++i] = (struct virtq_desc){
+		sizeof slot->request, VIRTQ_DESC_F_NEXT, (uint16_t)(base + 1) };
+	for (i = 1; i <= segments; i++)
+		c[i] = (struct virtq_desc){ seg[i - 1].at, seg[i - 1].bytes, ways,
+					    (uint16_t)(base + i + 1) };
+	c[i] = (struct virtq_desc){
 		slot_at(b, s, offsetof(struct slot, status)), 1,
 		VIRTQ_DESC_F_WRITE, 0 };
 	if (b->indirect)
@@ -144,26 +149,40 @@ kern_return_t
 virtio_blk_request(struct virtio_blk *b, uint32_t type, uint64_t sector,
 		   const uint64_t *pages, unsigned int bytes, unsigned int ms)
 {
-	struct slot	*slot;
-	kern_return_t	kr;
-	int		s;
+	struct driver_segment	seg[VIRTIO_BLK_PAGES];
+	unsigned int		i, left = bytes;
+	kern_return_t		kr;
+	int			s;
 
 	if (bytes > b->pages * VIRTIO_BLK_PAGE)
 		return KERN_INVALID_ARGUMENT;
+	for (i = 0; left != 0; i++) {
+		seg[i] = (struct driver_segment){ pages[i], left < VIRTIO_BLK_PAGE
+						  ? left : VIRTIO_BLK_PAGE, 0 };
+		left -= seg[i].bytes;
+	}
 	s = driver_command_begin(&b->commands);
 	if (s < 0)
 		return KERN_RESOURCE_SHORTAGE;
-	slot = slot_of(b, (unsigned int)s);
-	slot->request.type = type;
-	slot->request.reserved = 0;
-	slot->request.sector = sector;
-	slot->status = STATUS_NONE;
-	write_chain(b, (unsigned int)s, pages, bytes, type != VIRTIO_BLK_T_OUT);
-
+	write_request(b, (unsigned int)s, type, sector, seg, i);
 	driver_command_give(&b->commands, (unsigned int)s);
 	kr = driver_command_wait(&b->commands, (unsigned int)s, ms);
 	driver_command_end(&b->commands, (unsigned int)s);
 	return kr;
+}
+
+int
+virtio_blk_write_command(void *arg, unsigned int slot,
+			 const struct driver_disk_command *c)
+{
+	struct virtio_blk	*b = arg;
+
+	write_request(b, slot, c->what == DRIVER_DISK_READ ? VIRTIO_BLK_T_IN
+		      : c->what == DRIVER_DISK_WRITE ? VIRTIO_BLK_T_OUT
+		      : VIRTIO_BLK_T_FLUSH,
+		      c->block * (b->sector_bytes / VIRTIO_BLK_SECTOR), c->segment,
+		      c->segments);
+	return 1;
 }
 
 kern_return_t
@@ -190,6 +209,9 @@ identify(struct virtio_blk *b)
 	kern_return_t	kr;
 
 	b->read_only = (b->v.features & F_RO) != 0;
+	/* One that was not agreed with on flushes has a write down when it says that it
+	 * is done (§5.2.6.2). */
+	b->keeps_writes = (b->v.features & F_FLUSH) != 0;
 	b->sector_bytes = b->v.features & F_BLK_SIZE
 			  ? virtio_config32(&b->v, CONFIG_BLK_SIZE)
 			  : VIRTIO_BLK_SECTOR;
@@ -279,7 +301,7 @@ virtio_blk_open(struct virtio_blk *b, struct driver *d)
 				 DRIVER_COMMANDS_MAX) != KERN_SUCCESS)
 		return -1;
 	if (virtio_open(&b->v, d, VIRTIO_F_INDIRECT_DESC | F_SEG_MAX | F_RO
-			| F_BLK_SIZE, blk_rang, b) > 0 && bring_up(b))
+			| F_BLK_SIZE | F_FLUSH, blk_rang, b) > 0 && bring_up(b))
 		return 1;
 	virtio_blk_close(b);
 	return -1;
