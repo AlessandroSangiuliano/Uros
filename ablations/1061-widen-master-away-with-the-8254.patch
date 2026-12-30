@@ -6,10 +6,10 @@ Premise: clock_event: \[widen\] the master held [0-9]+ ms in its tick with the 8
 Note: one processor, so that no other waits 1.2 s on the master for an interprocessor interrupt; the hold is in the master's tick, interrupts off, as a held processor or a host that does not run it leaves the look
 
 diff --git a/uros/src/mach_kernel/x86_64/time/backstop.c b/uros/src/mach_kernel/x86_64/time/backstop.c
-index 0843b5cdc..0ec0e15d6 100644
+index b3d566ef1..9ceeddadd 100644
 --- a/uros/src/mach_kernel/x86_64/time/backstop.c
 +++ b/uros/src/mach_kernel/x86_64/time/backstop.c
-@@ -87,6 +87,21 @@ static volatile uint32_t	mended;		/* silences mended, the machine's */
+@@ -89,6 +89,21 @@ static volatile uint32_t	mended;		/* silences mended, the machine's */
  static volatile uint32_t	mended_said;
  static uint32_t			mended_ms[BACKSTOP_SAID];	/* how long silent */
  static uint32_t			mended_gap_ms[BACKSTOP_SAID];	/* looked every */
@@ -30,8 +30,8 @@ index 0843b5cdc..0ec0e15d6 100644
 +static volatile int		widen_said;
  static volatile uint32_t	mended_asked;	/* callout_test [9]'s */
  static volatile uint32_t	mended_unseen;	/* with the master asleep */
- static volatile int		silence_asked;
-@@ -270,6 +285,22 @@ backstop_tick(void)
+ static volatile uint32_t	still;		/* the RTC's own silences */
+@@ -279,6 +294,22 @@ backstop_tick(void)
  	 */
  	if (!proved || rate == 0)
  		return;
@@ -54,7 +54,7 @@ index 0843b5cdc..0ec0e15d6 100644
  	b = beats;
  	now = rdtsc();
  	gap = last_look != 0 && now > last_look ? now - last_look : 0;
-@@ -408,6 +439,12 @@ backstop_drain_report(void)
+@@ -473,6 +504,12 @@ backstop_drain_report(void)
  {
  	uint32_t	k = mended, s;
  

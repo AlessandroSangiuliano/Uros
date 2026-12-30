@@ -7,10 +7,10 @@ Expect: callout_test: \[9\] the backstop, the RTC, its register C left unread on
 Note: under KVM alone, for 1061-rtc-silence-not-mended's reason: QEMU's own I/O APIC leaves the RTC no silence to make
 
 diff --git a/uros/src/mach_kernel/x86_64/time/backstop.c b/uros/src/mach_kernel/x86_64/time/backstop.c
-index 04a4981f7..d64b98d7a 100644
+index 278d60df0..c6392eb44 100644
 --- a/uros/src/mach_kernel/x86_64/time/backstop.c
 +++ b/uros/src/mach_kernel/x86_64/time/backstop.c
-@@ -318,7 +318,8 @@ backstop_tick(void)
+@@ -327,7 +327,8 @@ backstop_tick(void)
  	 */
  	silent = (BACKSTOP_SILENT_MS + 1000 / (source == BACKSTOP_RTC ?
  		  BACKSTOP_RTC_HZ : BACKSTOP_PIT_HZ)) * rate / 1000;
@@ -18,5 +18,5 @@ index 04a4981f7..d64b98d7a 100644
 +	/* 1026-silence-unseen-not-mended: nothing after an absence */
 +	if (away || now - seen_tsc < silent)
  		return;
- 	if (source == BACKSTOP_RTC)
- 		(void) rtc_periodic_ack();
+ 	/*
+ 	 * 🔴 AN RTC THAT HAS NOT BEATEN HAS LOST NO INTERRUPT (#1026).  Its

@@ -3,8 +3,9 @@ Issue: #318
 Over: 318-widen-pair-retaken-each-tick.patch
 Takes out: the sequence the pair is read under -- a reader takes base_ns and base_count as they are, and one that meets the writer between the two pairs a new base with the old count, and runs a tick ahead of its own counter
 Run: --entry 0 300 -smp 4
-Expect: clock_walk: [A-Z_]+ against each reader.s own counter: WRONG -- [1-9][0-9]* run\(s\) past the counter
+Expect: clock_walk: [A-Z_]+ against each reader.s own counter: WRONG -- ([1-9][0-9]* run\(s\) past the counter|0 run\(s\) past the counter and [1-9][0-9]* fall\(s\) behind it)
 Note: 12/12, the Expect follows clock_walk's line for the readers' counters, which is a line of its own since the walk also counts falls behind the counter
+Note: a reader whose first reading is the torn one starts a tick ahead, and its others fall behind the counter by one: a boot under TCG on OMEGA, 30/12, said 29882 falls behind it of 10.0 ms and no run past
 Note: made again on 28/12 for #1026: timebase_both_ns() asks the sequence again after the count, and that goes too
 
 diff --git a/uros/src/mach_kernel/x86_64/time/timebase.c b/uros/src/mach_kernel/x86_64/time/timebase.c

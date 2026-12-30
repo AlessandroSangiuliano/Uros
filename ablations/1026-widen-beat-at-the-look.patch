@@ -1,0 +1,93 @@
+Kind: widen
+Issue: #1026
+Holds open: an interrupt of the RTC's that is at the boot processor's APIC as that finds the RTC silent, as one that its host gives late -- once, from a look that finds a task's thread running, its rate is taken away; the look that finds it silent, having looked all the time, sends itself the interrupt, waits until its APIC has it, and reads the flags that the RTC leaves with one
+Run: --entry 14 300 -smp 1
+Premise: clock_event: the backstop, the RTC, did not beat for [0-9]+ ms, and none of its interrupts was lost: its next one came as the master looked
+Note: one processor, for 1026-widen-rtc-stands-still's reason
+
+diff --git a/uros/src/mach_kernel/x86_64/time/backstop.c b/uros/src/mach_kernel/x86_64/time/backstop.c
+index 278d60df0..7f33c6f52 100644
+--- a/uros/src/mach_kernel/x86_64/time/backstop.c
++++ b/uros/src/mach_kernel/x86_64/time/backstop.c
+@@ -61,6 +61,8 @@
+ #include <cpu/regs.h>			/* cpu_pause */
+ #include <cpu/smp.h>			/* cpu_to_apic */
+ #include <trap/trap.h>
++#include <kern/task.h>			/* the widen */
++#include <kern/thread.h>
+ #include <time/backstop.h>
+ #include <time/clock_event.h>
+ #include <time/pit.h>
+@@ -103,6 +105,8 @@ static const char		*why_none = "not started";
+ static const char		*why_pit = "not tried";	/* why the 8254 is not it */
+ static const char		*why_rtc = "not tried";	/* why the RTC is not it */
+ static int			pit_asked;	/* backstop=pit (#1026) */
++static int			widen_state;	/* 1: standing still */
++static uint32_t			widen_unseen;
+ 
+ /*
+  * The interrupt, on the boot processor.  The RTC's register C read first,
+@@ -279,6 +283,17 @@ backstop_tick(void)
+ 	 */
+ 	if (!proved || rate == 0)
+ 		return;
++	/*
++	 * 1026-widen-beat-at-the-look: once a task's thread runs, and again where the
++	 * master slept in it.
++	 */
++	if (widen_state == 0 && source == BACKSTOP_RTC && !silence_asked &&
++	    current_task() != kernel_task) {
++		widen_state = 1;
++		widen_unseen = mended_unseen;
++		rtc_widen_stand_still();
++	} else if (widen_state == 1 && mended_unseen != widen_unseen)
++		widen_state = 0;
+ 	b = beats;
+ 	now = rdtsc();
+ 	gap = last_look != 0 && now > last_look ? now - last_look : 0;
+@@ -346,6 +361,15 @@ backstop_tick(void)
+ 	 */
+ 	if (source == BACKSTOP_RTC) {
+ 		flags = rtc_periodic_ack();
++		if (widen_state == 1 && !away) {
++			widen_state = 2;
++			lapic_send_self(BACKSTOP_VECTOR);
++			while (!lapic_requested(BACKSTOP_VECTOR) &&
++			       rdtsc() - now < rate / 1000)
++				cpu_pause();
++			rtc_periodic_start(0);
++			flags = RTC_C_RAISED | RTC_C_PERIODIC;
++		}
+ 		beaten = (flags & RTC_C_PERIODIC) != 0;
+ 		coming = lapic_requested(BACKSTOP_VECTOR);
+ 		if (!(flags & RTC_C_RAISED))
+diff --git a/uros/src/mach_kernel/x86_64/time/rtc.c b/uros/src/mach_kernel/x86_64/time/rtc.c
+index 47fa08d1e..362d2abac 100644
+--- a/uros/src/mach_kernel/x86_64/time/rtc.c
++++ b/uros/src/mach_kernel/x86_64/time/rtc.c
+@@ -189,6 +189,14 @@ rtc_periodic_ack(void)
+ 	return cmos_read(RTC_REG_C);
+ }
+ 
++/* the widen: no rate, so that the clock does not beat, and its flags read */
++void
++rtc_widen_stand_still(void)
++{
++	cmos_write(RTC_REG_A, (uint8_t) (cmos_read(RTC_REG_A) & REG_A_DIVIDER));
++	(void) cmos_read(RTC_REG_C);
++}
++
+ void
+ rtc_periodic_stop(void)
+ {
+diff --git a/uros/src/mach_kernel/x86_64/time/rtc.h b/uros/src/mach_kernel/x86_64/time/rtc.h
+index 25eca1d88..aba407723 100644
+--- a/uros/src/mach_kernel/x86_64/time/rtc.h
++++ b/uros/src/mach_kernel/x86_64/time/rtc.h
+@@ -25,5 +25,6 @@
+ void	rtc_periodic_start(int fast);
+ uint8_t	rtc_periodic_ack(void);
+ void	rtc_periodic_stop(void);
++void	rtc_widen_stand_still(void);
+ 
+ #endif	/* _X86_64_TIME_RTC_H_ */

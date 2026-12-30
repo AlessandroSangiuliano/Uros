@@ -7,16 +7,16 @@ Run: --entry 80 300
 Expect: clock_event: the backstop, the 8254, was silent [0-9]+ ms while the master looked every [0-9]+ ms at most: its channel 0 started again, the 1st time -- WRONG \(#1061\)
 
 diff --git a/uros/src/mach_kernel/x86_64/time/backstop.c b/uros/src/mach_kernel/x86_64/time/backstop.c
-index 75a006152..cbc808758 100644
+index 5d2195b1e..cd059526f 100644
 --- a/uros/src/mach_kernel/x86_64/time/backstop.c
 +++ b/uros/src/mach_kernel/x86_64/time/backstop.c
-@@ -333,7 +333,8 @@ backstop_tick(void)
+@@ -340,7 +340,8 @@ backstop_tick(void)
  	 * harm to one that was about to beat.
  	 */
  	beat = b != seen_beats || now < seen_tsc;
 -	away = gap >= BACKSTOP_LOOK_GAP_MS * rate / 1000;
 +	/* 1061-look-after-a-gap-judges: a look after the master's absence judges */
 +	away = 0;
- 	if (beat)
+ 	if (beat) {
  		beat_tsc = now;
- 	if (beat || away) {
+ 		mended_row = 0;

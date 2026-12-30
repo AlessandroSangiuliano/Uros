@@ -7,16 +7,16 @@ Expect: callout_test: \[9\] the backstop, the 8254, its channel 0 stopped: mende
 Note: entry 80 asks for the 8254 with backstop=pit, which is the RTC's second everywhere else (#1026)
 
 diff --git a/uros/src/mach_kernel/x86_64/time/backstop.c b/uros/src/mach_kernel/x86_64/time/backstop.c
-index 0843b5cdc..835b482d8 100644
+index 278d60df0..fcf8aab25 100644
 --- a/uros/src/mach_kernel/x86_64/time/backstop.c
 +++ b/uros/src/mach_kernel/x86_64/time/backstop.c
-@@ -314,8 +314,7 @@ backstop_tick(void)
- 		return;
- 	if (source == BACKSTOP_RTC)
- 		(void) rtc_periodic_ack();
--	else
+@@ -350,8 +350,7 @@ backstop_tick(void)
+ 		coming = lapic_requested(BACKSTOP_VECTOR);
+ 		if (!(flags & RTC_C_RAISED))
+ 			rtc_periodic_start(0);
+-	} else
 -		(void) pit_periodic_start(BACKSTOP_PIT_HZ);
-+	/* 1061-pit-silence-not-mended: the 8254 not started again */
++	}	/* 1061-pit-silence-not-mended: the 8254 not started again */
  	seen_tsc = now;
  	beat_tsc = now;
- 	if (silence_asked) {
+ 	if (++mended_row == BACKSTOP_SAID && gone == 0) {

@@ -7,18 +7,16 @@ Expect: callout_test: \[9\] the backstop, the RTC, its register C left unread on
 Note: under KVM alone: QEMU's own I/O APIC, under TCG and with kernel-irqchip=split, takes each raise of the RTC's line, still high, as a new edge, so that register C left unread silences nothing there and callout_test [9] says NOT ASKED
 
 diff --git a/uros/src/mach_kernel/x86_64/time/backstop.c b/uros/src/mach_kernel/x86_64/time/backstop.c
-index 04a4981f7..b93efca99 100644
+index 278d60df0..836b92c0a 100644
 --- a/uros/src/mach_kernel/x86_64/time/backstop.c
 +++ b/uros/src/mach_kernel/x86_64/time/backstop.c
-@@ -320,9 +320,8 @@ backstop_tick(void)
- 		  BACKSTOP_RTC_HZ : BACKSTOP_PIT_HZ)) * rate / 1000;
- 	if (now - (away ? beat_tsc : seen_tsc) < silent)
- 		return;
--	if (source == BACKSTOP_RTC)
--		(void) rtc_periodic_ack();
--	else
-+	/* 1061-rtc-silence-not-mended: the RTC's register C not read again */
-+	if (source == BACKSTOP_PIT)
- 		(void) pit_periodic_start(BACKSTOP_PIT_HZ);
- 	seen_tsc = now;
- 	beat_tsc = now;
+@@ -345,7 +345,8 @@ backstop_tick(void)
+ 	 * somebody else's write to its registers stops it as well.
+ 	 */
+ 	if (source == BACKSTOP_RTC) {
+-		flags = rtc_periodic_ack();
++		/* 1061-rtc-silence-not-mended: register C not read again */
++		flags = RTC_C_RAISED | RTC_C_PERIODIC;
+ 		beaten = (flags & RTC_C_PERIODIC) != 0;
+ 		coming = lapic_requested(BACKSTOP_VECTOR);
+ 		if (!(flags & RTC_C_RAISED))
