@@ -141,6 +141,10 @@ extern void		device_md_io_write(unsigned int port, unsigned int size,
  * that gets KERN_SUCCESS knows the kernel has already stopped writing.  The
  * other order would hand a driver a chip the kernel was still using for as
  * long as the reply took.
+ *
+ * #1213: one at a time, and in the order in which the ranges were claimed and
+ * given back: device_master.c holds a lock of its own from the change of its
+ * table until these have returned.  With that mutex held and no other lock.
  */
 extern int		device_md_io_claimed(unsigned int base,
 					     unsigned int count,

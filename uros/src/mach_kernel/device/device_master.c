@@ -101,6 +101,7 @@
 
 decl_mutex_data(static, device_table_lock)
 decl_mutex_data(static, fb_hand_lock)	/* #1101: see fb_mappings */
+decl_mutex_data(static, io_hand_lock)	/* #1213: see io_claim[] */
 
 /*
  * #599: irq_forward_table's check-then-act sections -- register, the
@@ -366,6 +367,7 @@ device_master_init(void)
 
 	mutex_init(&device_table_lock, ETAP_NO_TRACE);
 	mutex_init(&fb_hand_lock, ETAP_NO_TRACE);		/* #1101 */
+	mutex_init(&io_hand_lock, ETAP_NO_TRACE);		/* #1213 */
 	simple_lock_init(&irq_forward_lock, ETAP_NO_TRACE);
 	dma_ix_selftest();			/* #537 */
 
@@ -4585,6 +4587,19 @@ struct io_claim {
 static struct io_claim	io_claim[IO_CLAIM_MAX];
 
 /*
+ * io_hand_lock, #1213: a change of io_claim[] and its application, in one
+ * order, as fb_hand_lock has it for the framebuffer (#1101).  The kernel's own
+ * user of a range -- the console, of COM1 on x86-64 -- steps back from it when
+ * it is claimed and takes it again when it is given back, and it is told once
+ * device_table_lock has been let go.  Told with nothing held, it heard of two
+ * changes in the other order: a port that a driver had just claimed was
+ * written by the console too, and one that was nobody's by nobody, for the
+ * rest of the boot.  Held from before the change until the console has been
+ * told, by a claim, the range given back and the end of the task that has it.
+ * Taken before device_table_lock.  Declared at the top, with it.
+ */
+
+/*
  * ── Retiring a slot (#538) ─────────────────────────────────────────────
  *
  * An entry is UNLINKED under the mutex -- the field every lookup matches on
@@ -4964,54 +4979,18 @@ io_range_in_other_bar(unsigned int port, unsigned int count, task_t me)
 }
 
 /*
- * Claim a range of legacy I/O ports, and give it back (#497).
- *
- * See the comment beside these routines in device_master.defs for the hole
- * they close and the one they deliberately leave open.
+ * The claim of a range, once the range is one that a task may have: recorded,
+ * and the kernel's own user of it told.  With io_hand_lock held (#1213).
  */
-kern_return_t
-ds_master_device_io_port_claim(
-	ipc_port_t		master_port,
+static kern_return_t
+io_port_claim_in_turn(
 	unsigned int		port,
 	unsigned int		count,
 	unsigned int		*console_released,
 	unsigned int		*klog_from)
 {
 	task_t		me = current_task();
-	kern_return_t	kr;
 	unsigned int	i, other, free_slot = IO_CLAIM_MAX;
-
-	*console_released = 0;
-	*klog_from = 0;
-
-	kr = check_master_port(master_port);
-	if (kr != KERN_SUCCESS)
-		return kr;
-
-	/*
-	 * ⚠️ A range that wraps, or an empty one, is refused rather than
-	 * clamped.  `base + count' is the comparison every check below makes,
-	 * and a caller that could make it wrap would own every port by owning
-	 * none.
-	 */
-	if (count == 0 || port + count < port || port + count > 0x10000u)
-		return KERN_INVALID_ARGUMENT;
-
-	/*
-	 * #508: a range the kernel keeps is refused before anything is
-	 * recorded.  Asked outside the lock because the answer is the
-	 * machine's, not the table's.
-	 */
-	{
-		const char *owner = device_md_io_reserved(port, count);
-
-		if (owner != 0) {
-			printf("device_io_port_claim: 0x%x..0x%x REFUSED to task "
-			       "%p — it covers %s (#508, #597)\n", port,
-			       port + count - 1, (void *)me, owner);
-			return KERN_NO_ACCESS;
-		}
-	}
 
 	mutex_lock(&device_table_lock);
 	/*
@@ -5099,6 +5078,61 @@ ds_master_device_io_port_claim(
 	return KERN_SUCCESS;
 }
 
+/*
+ * Claim a range of legacy I/O ports, and give it back (#497).
+ *
+ * See the comment beside these routines in device_master.defs for the hole
+ * they close and the one they deliberately leave open.
+ */
+kern_return_t
+ds_master_device_io_port_claim(
+	ipc_port_t		master_port,
+	unsigned int		port,
+	unsigned int		count,
+	unsigned int		*console_released,
+	unsigned int		*klog_from)
+{
+	task_t		me = current_task();
+	kern_return_t	kr;
+
+	*console_released = 0;
+	*klog_from = 0;
+
+	kr = check_master_port(master_port);
+	if (kr != KERN_SUCCESS)
+		return kr;
+
+	/*
+	 * ⚠️ A range that wraps, or an empty one, is refused rather than
+	 * clamped.  `base + count' is the comparison every check below makes,
+	 * and a caller that could make it wrap would own every port by owning
+	 * none.
+	 */
+	if (count == 0 || port + count < port || port + count > 0x10000u)
+		return KERN_INVALID_ARGUMENT;
+
+	/*
+	 * #508: a range the kernel keeps is refused before anything is
+	 * recorded.  Asked outside the lock because the answer is the
+	 * machine's, not the table's.
+	 */
+	{
+		const char *owner = device_md_io_reserved(port, count);
+
+		if (owner != 0) {
+			printf("device_io_port_claim: 0x%x..0x%x REFUSED to task "
+			       "%p — it covers %s (#508, #597)\n", port,
+			       port + count - 1, (void *)me, owner);
+			return KERN_NO_ACCESS;
+		}
+	}
+
+	mutex_lock(&io_hand_lock);			/* #1213 */
+	kr = io_port_claim_in_turn(port, count, console_released, klog_from);
+	mutex_unlock(&io_hand_lock);
+	return kr;
+}
+
 kern_return_t
 ds_master_device_io_port_unclaim(
 	ipc_port_t		master_port,
@@ -5112,6 +5146,7 @@ ds_master_device_io_port_unclaim(
 	if (kr != KERN_SUCCESS)
 		return kr;
 
+	mutex_lock(&io_hand_lock);			/* #1213 */
 	mutex_lock(&device_table_lock);
 	for (i = 0; i < IO_CLAIM_MAX; i++) {
 		if (io_claim[i].task != me || io_claim[i].base != port)
@@ -5123,10 +5158,12 @@ ds_master_device_io_port_unclaim(
 		io_claim[i].retiring = 1;
 		mutex_unlock(&device_table_lock);
 		device_md_io_unclaimed(port, count);
+		mutex_unlock(&io_hand_lock);
 		urmach_call_rcu(&io_claim[i].rcu, io_slot_retired);
 		return KERN_SUCCESS;
 	}
 	mutex_unlock(&device_table_lock);
+	mutex_unlock(&io_hand_lock);
 
 	/*
 	 * ⚠️ Not found is KERN_INVALID_ARGUMENT and not success.  A driver
@@ -7326,6 +7363,7 @@ device_master_task_terminating(task_t task)
 	 * ⚠️ device_md_io_unclaimed() is what puts the console back, so the
 	 * range has to be handed to it before the slot is forgotten.
 	 */
+	mutex_lock(&io_hand_lock);			/* #1213 */
 	for (i = 0; i < IO_CLAIM_MAX; i++) {
 		unsigned int base, count;
 
@@ -7347,6 +7385,7 @@ device_master_task_terminating(task_t task)
 		       base + count - 1);
 		device_md_io_unclaimed(base, count);
 	}
+	mutex_unlock(&io_hand_lock);
 
 	/*
 	 * ── The interrupt lines first (#511) ──────────────────────────────

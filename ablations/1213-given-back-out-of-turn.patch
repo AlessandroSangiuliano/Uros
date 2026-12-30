@@ -1,0 +1,31 @@
+Kind: ablation
+Issue: #1213
+Over: 1213-widen-the-console-told-late.patch
+Takes out: the lock that keeps the console's turns, where a task gives a range of ports back -- the console could take COM1 again after another task had claimed it, as it did
+Run: --entry 76 600 -smp 4
+Expect: io_claim_race: \[7\] WRONG . COM1 was claimed as another task gave it back, and the kernel's console took it after that: two write to it
+
+diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
+--- a/uros/src/mach_kernel/device/device_master.c
++++ b/uros/src/mach_kernel/device/device_master.c
+@@ -4549,7 +4549,6 @@ ds_master_device_io_port_unclaim(
+ 	if (kr != KERN_SUCCESS)
+ 		return kr;
+ 
+-	mutex_lock(&io_hand_lock);			/* #1213 */
+ 	mutex_lock(&device_table_lock);
+ 	for (i = 0; i < IO_CLAIM_MAX; i++) {
+ 		if (io_claim[i].task != me || io_claim[i].base != port)
+@@ -4566,12 +4565,10 @@ ds_master_device_io_port_unclaim(
+ 		if (mine != 0)
+ 			printf("device: [widen] COM1 was given back, and the "
+ 			       "console told %d naps later\n", w1213_naps);
+-		mutex_unlock(&io_hand_lock);
+ 		urmach_call_rcu(&io_claim[i].rcu, io_slot_retired);
+ 		return KERN_SUCCESS;
+ 	}
+ 	mutex_unlock(&device_table_lock);
+-	mutex_unlock(&io_hand_lock);
+ 
+ 	/*
+ 	 * ⚠️ Not found is KERN_INVALID_ARGUMENT and not success.  A driver

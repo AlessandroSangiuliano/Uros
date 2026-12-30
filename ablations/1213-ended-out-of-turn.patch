@@ -1,0 +1,26 @@
+Kind: ablation
+Issue: #1213
+Over: 1213-widen-the-console-told-late.patch
+Takes out: the lock that keeps the console's turns, at the end of a task -- the console could step back from COM1, for a claim that was under way, after the end had given the port back: nobody's, and written by nobody for the rest of the boot, as it was
+Run: --entry 76 600 -smp 4
+Expect: io_claim_race: \[8\] WRONG . a task was ended as it claimed COM1, and the port is nobody's: what the kernel's console said then is in its log alone
+
+diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
+--- a/uros/src/mach_kernel/device/device_master.c
++++ b/uros/src/mach_kernel/device/device_master.c
+@@ -6388,7 +6388,6 @@ device_master_task_terminating(task_t task)
+ 	 * ⚠️ device_md_io_unclaimed() is what puts the console back, so the
+ 	 * range has to be handed to it before the slot is forgotten.
+ 	 */
+-	mutex_lock(&io_hand_lock);			/* #1213 */
+ 	for (i = 0; i < IO_CLAIM_MAX; i++) {
+ 		unsigned int base, count, mine;
+ 
+@@ -6416,7 +6415,6 @@ device_master_task_terminating(task_t task)
+ 			       "and the console was told %d naps later\n",
+ 			       w1213_naps);
+ 	}
+-	mutex_unlock(&io_hand_lock);
+ 
+ 	/*
+ 	 * ── The interrupt lines first (#511) ──────────────────────────────

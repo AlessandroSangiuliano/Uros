@@ -882,9 +882,12 @@ if(NOT UROS_TARGET_ARCH STREQUAL "i386")
   # in the default one: the HAL leaving the display class, as the default list
   # did, and fb_test claiming it, mapping the framebuffer and reading the
   # console step back and come back (#499, #1101).
+  # #1213: and before all of it, waited for (-w), the console's other output:
+  # io_claim_race's third role, whose two arms claim COM1, so that what is said
+  # beside them would not reach the wire: only the name server runs by then.
   set(_FB_CONF ${CMAKE_CURRENT_BINARY_DIR}/fb.conf)
   file(GENERATE OUTPUT ${_FB_CONF}
-       CONTENT "name_server name_server\ncap_server cap_server\nexec_server exec_server\n-D hal_server hal_server --leave 0x020000 --leave 0x01 --leave 0x00ff --leave 0x03\n-D fb_test fb_test\n")
+       CONTENT "name_server name_server\n-w -D io_claim_race io_claim_race console\ncap_server cap_server\nexec_server exec_server\n-D hal_server hal_server --leave 0x020000 --leave 0x01 --leave 0x00ff --leave 0x03\n-D fb_test fb_test\n")
   # #619: dma_stop_test's own list, which GRUB entries 82 and 83 read: a
   # capability is revoked, and drivers die, while QEMU's edu has a transfer
   # under way, which it begins 100 ms after it is told to -- so nothing else
