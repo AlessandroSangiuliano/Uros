@@ -3078,13 +3078,19 @@ stack_finalize(
  *	numbers; of one given back to the map stack_finalize() has kept what it
  *	was, as this does.  The caller holds the processor set's lock, and with
  *	it no thread of the list gives its stack back.
+ *
+ *	A hundred stacks take a third of a millisecond, and the caller may be a
+ *	processor's idle thread, which another may be handed to meanwhile: so it
+ *	is asked between two of them whether to stop (#849), and *stacksp is 0
+ *	when it did.  What was seen until then is kept.
  */
 vm_size_t
 stack_deepest(
 	processor_set_t	pset,
 	vm_size_t	*userp,
 	unsigned int	*stacksp,
-	unsigned int	*unreadp)
+	unsigned int	*unreadp,
+	int		(*stop)(void))
 {
 	unsigned int	stacks, unread = 0;
 	vm_size_t	deepest, user = 0;
@@ -3098,6 +3104,10 @@ stack_deepest(
 
 		if (thread->kernel_stack == 0)
 			continue;
+		if ((*stop)()) {
+			stacks = 0;
+			break;
+		}
 		s = splsched();
 		if (!thread_stack_lock_try(thread)) {
 			splx(s);

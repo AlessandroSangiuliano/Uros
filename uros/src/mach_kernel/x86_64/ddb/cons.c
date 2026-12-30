@@ -18,6 +18,8 @@
 #include <kern/lock.h>
 #include <kern/klog.h>	/* #497: the cursor the forwarder starts from */
 #include <kern/misc_protos.h>	/* #920: printf_log_only_here() */
+#include <power_save.h>		/* #849: whether the idle loop has a thread */
+#include <sync/atomic.h>
 #include <time/tsc.h>
 
 /*
@@ -1024,6 +1026,10 @@ static int cons_tx_one(int may_wait)
  * #551 rebuilt out of other people's lines.  The snapshot is taken unlocked,
  * which is right: it is a budget and not an invariant.
  *
+ * 🔴 AND THE IDLE LOOP'S OWES NOTHING ONCE ITS PROCESSOR HAS A THREAD (#849).
+ * It was handed one meanwhile, and that one waited for the rest of the ring:
+ * up to 4096 bytes, 139 ms on a GitHub runner.  It looks before each byte.
+ *
  * #1147: and the panel after every byte, once the port's lock is let go, as
  * cons_paint_after() says for the site -- so that the screen keeps step with
  * the wire, at most a glyph behind it.  The wire's cycles are the drain's
@@ -1037,22 +1043,29 @@ static int cons_tx_one(int may_wait)
 static unsigned cons_drain_run(int may_wait, unsigned site)
 {
 	unsigned	owed, sent;
+	int		idle;
 	uint64_t	t0, p0, t, p;
 
 	owed = cons_ring_head - cons_ring_tail;
 	if (owed == 0)
 		return 0;
 
-	cons_drain_counts[site]++;
-	if (site == CONS_DRAIN_DEFERRED && get_interrupt_level() > 0)
+	idle = machine_idle_loop();
+	if (site == CONS_DRAIN_DEFERRED && !idle)
 		cons_drains_in_interrupt_count++;
 	p0 = fbcons_paint_cycles();
 	t0 = rdtsc_ordered();
 	for (sent = 0; sent < owed; sent++) {
+		if (site == CONS_DRAIN_DEFERRED && machine_idle_wanted())
+			break;
 		if (!cons_tx_one(may_wait))
 			break;
+		if (idle)
+			machine_idle_piece();
 		cons_paint_after(site);
 	}
+	if (sent != 0)
+		cons_drain_counts[site]++;	/* not one that moved none */
 	t = rdtsc_ordered() - t0;
 	p = fbcons_paint_cycles() - p0;
 	cons_wire_cycles_count += t - (p < t ? p : t);
@@ -1092,6 +1105,135 @@ void cons_drain(void)
 }
 
 /*
+ * ── The idle loop's turn (#849) ───────────────────────────────────────
+ *
+ * What the idle loop prints is queued and no more (cons_flush()), and this is
+ * what hands it over: a byte at a time, for as long as the processor has
+ * nothing to run, and before it waits.  Until #849 its printf() handed over
+ * the whole line as any thread's does, waiting for the port.
+ *
+ *   cons_writers	the threads handing over what they printed, and what
+ *			they found.  While one is at it the loop leaves it the
+ *			ring, and may wait, unless some of what is there is a
+ *			loop's own, which that one may not have found.
+ *   cons_idle_upto	where a loop's own end, in the ring's count of bytes.
+ *   cons_idle_drainer	the idle processor at it, its number + 1, or zero.
+ *			One at a time: the port takes a byte at a time, and
+ *			the others would do no more than contend for its lock.
+ *   cons_idle_tail	how far the ring had been handed over when that one
+ *   cons_idle_since	last saw it move, and when that was.
+ *
+ * 🔑 NOTHING QUEUED WITH NOBODY TO HAND IT OVER.  A processor that finds
+ * another at it leaves its lines to that one, which looks at the ring once more
+ * after it has let go: each of the two writes and then reads with a locked
+ * instruction between, so one of them sees the other.  And who goes while there
+ * is something left that nobody is at -- a processor that has a thread to run,
+ * or the last of the writers, which hands over what it found and no more --
+ * notes it, for the next one that is idle (machine_idle_note()).
+ *
+ * 🔴 AND WHAT THE LOOP SAYS FINDS ROOM.  A full ring makes whoever prints wait
+ * for the port (cons_queue()), and the loop would, with its processor handed a
+ * thread: it says a line or a few of them a pass, and not before the ring has
+ * CONS_IDLE_ROOM free for them and for what others print meanwhile.
+ *
+ * It does not contend for the port with a thread, whose bytes come first, until
+ * nothing has moved for CONS_IDLE_WRITER_US: that thread was taken off its
+ * processor.  And where nothing moves with the port asked, for want of room or
+ * for another processor's report (#659), it gives up after CONS_IDLE_STALL_US
+ * and waits: what is queued is then the next writer's, who waits within #551's
+ * bound, and its own next pass's.  Sixteen bytes, a whole FIFO, take 1.4 ms on
+ * a wire at 115200 baud.
+ */
+#define	CONS_IDLE_ROOM		(CONS_RING_SIZE - 1024)
+#define	CONS_IDLE_WRITER_US	5000
+#define	CONS_IDLE_STALL_US	20000
+
+static volatile uint32_t cons_writers;
+static volatile unsigned cons_idle_upto;	/* under cons_ring_lock */
+static volatile uint32_t cons_idle_drainer;
+static unsigned		cons_idle_tail;		/* these two the drainer's */
+static uint64_t		cons_idle_since;
+
+static int cons_idle_owes(void)
+{
+	return cons_ring_head != cons_ring_tail || fbcons_owes();
+}
+
+/* Whether nothing has moved for so long. */
+static int cons_idle_still_for(uint64_t us)
+{
+	uint64_t	rate = tsc_hz();
+
+	return rate == 0 || rdtsc() - cons_idle_since > us * (rate / 1000000);
+}
+
+/*
+ * This processor is the one at it, or has become it.  The exchange is not
+ * spared where the word already names another: it is a locked instruction, and
+ * what this processor queued is seen by that one after it.
+ */
+static int cons_idle_take(uint32_t me)
+{
+	if (cons_idle_drainer != me) {
+		if (atomic_cmpxchg32(&cons_idle_drainer, 0, me) != 0)
+			return 0;
+		cons_idle_since = 0;
+	}
+	if (cons_idle_since == 0 || cons_idle_tail != cons_ring_tail) {
+		cons_idle_tail = cons_ring_tail;
+		cons_idle_since = rdtsc() | 1;
+	}
+	return 1;
+}
+
+int cons_idle(int mycpu)
+{
+	uint32_t	me = (uint32_t) mycpu + 1;
+	int		stuck = 0;
+
+	if (!cons_async_on)
+		return 0;
+	while (cons_idle_owes() && !stuck) {
+		if (cons_writers != 0 &&
+		    (int) (cons_idle_upto - cons_ring_tail) <= 0)
+			break;			/* a thread is at it */
+		if (!cons_idle_take(me))
+			break;			/* another processor is */
+		if (cons_writers != 0 &&
+		    !cons_idle_still_for(CONS_IDLE_WRITER_US))
+			return 1;
+
+		cons_drain();
+		if (machine_idle_wanted())
+			return 1;		/* cons_idle_leave() lets go */
+		if (cons_idle_owes()) {
+			if (cons_ring_tail != cons_idle_tail ||
+			    !cons_idle_still_for(CONS_IDLE_STALL_US))
+				return 1;
+			stuck = 1;
+		}
+		(void) atomic_swap32(&cons_idle_drainer, 0);
+	}
+	if (cons_idle_drainer == me)
+		(void) atomic_swap32(&cons_idle_drainer, 0);
+	return !stuck && CONS_RING_SIZE - cons_queued() < CONS_IDLE_ROOM;
+}
+
+int cons_idle_leave(int mycpu)
+{
+	if (cons_idle_drainer == (uint32_t) mycpu + 1)
+		(void) atomic_swap32(&cons_idle_drainer, 0);
+	return cons_idle_drainer == 0 && cons_writers == 0 && cons_idle_owes();
+}
+
+#if	UROS_DEVELOPMENT
+int cons_idle_who(void)
+{
+	return (int) cons_idle_drainer - 1;
+}
+#endif
+
+/*
  * Get what is queued onto the wire, waiting for the transmitter within the
  * bound of #551, and onto the panel a byte at a time (cons_drain_run()) --
  * and then the rows a writer with interrupts masked left (cons_paint(),
@@ -1100,12 +1242,36 @@ void cons_drain(void)
  * This is what printf() calls once it has let printf_lock go, so the device
  * time is paid by the thread that printed -- as it always was -- but outside
  * the window where that thread cannot be rescheduled and takes no interrupt.
+ *
+ * #849: but for the idle loop, whose processor may be handed a thread while it
+ * prints, and which hands its lines over by itself (cons_idle()).
  */
-void cons_flush(void)
+static void cons_flush_now(void)
 {
+	(void) atomic_add32(&cons_writers, 1);
 	(void) cons_drain_run(1, CONS_DRAIN_WRITER);
 	cons_paint();
+	if (atomic_add32(&cons_writers, (uint32_t) -1) == 1 && cons_async_on &&
+	    cons_idle_owes())
+		machine_idle_note();
 }
+
+void cons_flush(void)
+{
+	if (machine_idle_loop())
+		return;
+	cons_flush_now();
+}
+
+#if	UROS_DEVELOPMENT
+void cons_queue_text(const char *text)
+{
+	simple_lock(&printf_lock);
+	for (; *text; text++)
+		cons_queue(*text, 1);
+	simple_unlock(&printf_lock);
+}
+#endif
 
 /*
  * The framebuffer, handed to the task that maps it and taken back when the
@@ -1393,6 +1559,8 @@ static void cons_queue(char c, int log_only)
 				cons_ring_log_only[i / 8] |= bit;
 			else
 				cons_ring_log_only[i / 8] &= (uint8_t) ~bit;
+			if (machine_idle_loop())
+				cons_idle_upto = cons_ring_head; /* #849 */
 			hw_lock_unlock(&cons_ring_lock);
 			return;
 		}
@@ -1403,7 +1571,7 @@ static void cons_queue(char c, int log_only)
 			return;
 		}
 		cons_backpressure_count++;
-		cons_flush();
+		cons_flush_now();	/* whoever asks: it is out of room */
 	}
 }
 
@@ -1466,6 +1634,11 @@ void cons_async_set(int on)
 		return;
 	}
 	cons_async_on = 1;
+}
+
+int cons_async(void)
+{
+	return cons_async_on;
 }
 
 void cons_puts(const char *s)

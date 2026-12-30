@@ -34,6 +34,7 @@
 
 #include <stdint.h>
 #include <cpu/spl.h>		/* #526: SPL0 */
+#include <uros_development.h>	/* #849: MACHINE_IDLE_GIVEN() */
 
 /*
  * #526: the level the idle loop waits at, whatever level it found.  The idle
@@ -68,6 +69,49 @@ void		machine_idle_note(void);
 void		machine_idle_poke(void);
 int		machine_idle_noted(void);	/* left, and not read yet */
 uint32_t	machine_idle_pokes(void);	/* woken for one, so far */
+
+/*
+ * #849: the idle loop does more than wait: it hands the console's bytes to the
+ * port, paints its rows, and says what the clocks and the census have for it.
+ * Its processor is one that the scheduler hands threads to all the while.  So
+ * it does all of it a piece at a time, a byte or a glyph, and looks for a
+ * thread between two.
+ *
+ * machine_idle_loop() is whether the caller is that loop: the idle thread, no
+ * interrupt's handler, and not one on its way down.  machine_idle_wanted() is
+ * the look, FALSE for any other caller; machine_idle_piece() says that a piece
+ * has been done, and the pieces between two looks are counted, for the census.
+ */
+int		machine_idle_loop(void);
+int		machine_idle_wanted(void);
+void		machine_idle_piece(void);
+
+/* The most pieces that a processor has done between two looks, and the longest
+ * that one has gone without one. */
+struct machine_idle_looks {
+	uint32_t	pieces;
+	uint64_t	cycles;
+	int		cpu;		/* whose the longest is */
+	uint64_t	wait_cycles;	/* a thread handed to one, for it */
+	int		wait_cpu;
+};
+void		machine_idle_looks(struct machine_idle_looks *l);
+
+/*
+ * A thread has been handed to processor `cpu', which was idle, and that one has
+ * taken it: from urmach_processor_dispatch(), before the thread is there to be
+ * seen, and from the idle loop.  Development kernels' alone, as the first is on
+ * the way of every wakeup that crosses processors.
+ */
+#if	UROS_DEVELOPMENT
+void		machine_idle_given(int cpu);
+void		machine_idle_taken(int cpu);
+#define	MACHINE_IDLE_GIVEN(cpu)	machine_idle_given(cpu)
+#define	MACHINE_IDLE_TAKEN(cpu)	machine_idle_taken(cpu)
+
+/* The pieces that processor `cpu's loop has done: idle_print_test's. */
+uint32_t	machine_idle_pieces(int cpu);
+#endif
 
 /*
  * Wake the target, which may be waiting.  Called by thread_setrun() at

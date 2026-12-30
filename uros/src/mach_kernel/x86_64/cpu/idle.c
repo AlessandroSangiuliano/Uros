@@ -80,6 +80,8 @@
 #include <power_save.h>
 #include <sync/atomic.h>		/* #738: the word's exchange */
 #include <cpu/percpu.h>		/* #526: raised_by, raised_on */
+#include <kern/cpu_data.h>		/* #849: interrupt_level */
+#include <ddb/cons.h>			/* #849: cons_idle */
 #include <cpu/spl.h>			/* #526: splget */
 #include <ddb/ksym.h>			/* #526: the raise, by name */
 #include <kern/misc_protos.h>		/* printf */
@@ -221,6 +223,30 @@ _Static_assert(sizeof(struct idle_wakes) == 128,
 
 static struct idle_wakes idle_wakes[NCPUS];
 
+/*
+ * #849: how a processor's idle loop looks for a thread to run while it does
+ * something else: when it last looked, what it has done since, and the most and
+ * the longest that it ever went without a look.  Written by that processor, but
+ * for `given', which is whoever hands it a thread.
+ */
+struct idle_look {
+	uint64_t		at;		/* 0: it runs a thread */
+	uint64_t		longest;	/* cycles between two looks */
+	uint32_t		pieces;		/* since the last look */
+	uint32_t		most;		/* between two */
+	volatile uint64_t	given;		/* the thread it was handed */
+	uint64_t		waited;		/* the longest that it did */
+	uint32_t		done;		/* pieces, since boot */
+	uint8_t			pad[64 - 52];
+} __attribute__((aligned(64)));
+
+_Static_assert(sizeof(struct idle_look) == 64,
+	       "struct idle_look is one cache line");
+
+#if	UROS_DEVELOPMENT
+static struct idle_look	idle_look[NCPUS];
+#endif
+
 static volatile uint32_t	idle_noted;	/* machine_idle_note()'s */
 static volatile uint32_t	idle_poked;	/* machine_idle_poke()'s wakes */
 
@@ -322,6 +348,162 @@ idle_poll_nothing(int mycpu, processor_t me, uint32_t n)
 }
 
 /*
+ * 🔴 THE IDLE LOOP PRINTED, AND A THREAD HANDED TO ITS PROCESSOR WAITED (#849).
+ *
+ * A processor with nothing to run says what its clock and the census have for
+ * it, hands over the console's bytes and paints the screen, and while it does
+ * it is PROCESSOR_IDLE: thread_setrun() hands it whatever wakes up, and that
+ * waited for all of it, as nobody preempts an idle thread.  A scroll was 1.6 to
+ * 3.1 ms on omen's metal, the census's report 68 ms on a GitHub runner -- where
+ * the thread that gives the devices' slots back waited for it, and cap_test
+ * found a table full (#1105).
+ *
+ * So the loop does all that a byte or a glyph at a time and looks here between
+ * two (cons_idle(), fbcons_paint_row()); its own printf() only queues
+ * (cons_flush()), a line or a few a pass (clock_event_report_piece(),
+ * quiet_census_pass()).  What is left when a thread comes is for the next
+ * processor that has nothing to run.
+ *
+ * ⚠️ AND NOT ON THE WAY DOWN.  A loop that panics does not come back to what it
+ * leaves, and no other processor will: it says it all, and draws it, whoever
+ * waits for its processor (cons_async_set(0)).
+ *
+ * The thread's own binding says which processor it is, and not cpu_number():
+ * the loop has its interrupts on, where that is asked of a pinned thread alone
+ * (#626).
+ */
+static processor_t
+idle_loop_of(void)
+{
+	thread_t	self = (thread_t) percpu_active_thread();
+	processor_t	me;
+
+	if (self == THREAD_NULL || (self->state & TH_IDLE) == 0 ||
+	    !cons_async())
+		return PROCESSOR_NULL;
+	me = self->bound_processor;
+	return cpu_data[me->slot_num].interrupt_level == 0 ? me :
+							     PROCESSOR_NULL;
+}
+
+int
+machine_idle_loop(void)
+{
+	return idle_loop_of() != PROCESSOR_NULL;
+}
+
+/* The loop has looked, just now. */
+static inline void
+idle_looked(int cpu)
+{
+#if	UROS_DEVELOPMENT
+	struct idle_look	*l = &idle_look[cpu];
+	uint64_t		now = rdtsc();
+
+	if (l->pieces > l->most)
+		l->most = l->pieces;
+	l->pieces = 0;
+	if (l->at != 0 && (int64_t) (now - l->at) > (int64_t) l->longest)
+		l->longest = now - l->at;
+	l->at = now;
+#endif
+}
+
+/* It leaves for a thread, and has looked: the next look is a first one. */
+static inline void
+idle_looks_no_more(int cpu)
+{
+#if	UROS_DEVELOPMENT
+	idle_looked(cpu);
+	idle_look[cpu].at = 0;
+#endif
+}
+
+/* The poll and the wait look all the time: the time starts as they end. */
+static inline void
+idle_look_begins(int cpu)
+{
+#if	UROS_DEVELOPMENT
+	idle_look[cpu].at = rdtsc();
+#endif
+}
+
+int
+machine_idle_wanted(void)
+{
+	processor_t	me = idle_loop_of();
+
+	if (me == PROCESSOR_NULL)
+		return 0;
+	idle_looked(me->slot_num);
+	return me->next_thread != THREAD_NULL || me->runq.count != 0 ||
+	       me->processor_set->runq.count != 0 ||
+	       (need_ast[me->slot_num] & ~AST_SCHEDULING) != 0;
+}
+
+void
+machine_idle_piece(void)
+{
+#if	UROS_DEVELOPMENT
+	processor_t	me = idle_loop_of();
+
+	if (me != PROCESSOR_NULL) {
+		idle_look[me->slot_num].pieces++;
+		idle_look[me->slot_num].done++;
+	}
+#endif
+}
+
+#if	UROS_DEVELOPMENT
+uint32_t
+machine_idle_pieces(int cpu)
+{
+	return *(volatile uint32_t *) &idle_look[cpu].done;
+}
+
+void
+machine_idle_given(int cpu)
+{
+	idle_look[cpu].given = rdtsc();
+}
+
+void
+machine_idle_taken(int cpu)
+{
+	struct idle_look	*l = &idle_look[cpu];
+	uint64_t		waited = rdtsc() - l->given;
+
+	if (l->given != 0 && (int64_t) waited > (int64_t) l->waited)
+		l->waited = waited;
+	l->given = 0;
+}
+
+void
+machine_idle_looks(struct machine_idle_looks *all)
+{
+	int	c;
+
+	all->pieces = 0;
+	all->cycles = all->wait_cycles = 0;
+	all->cpu = all->wait_cpu = 0;
+	for (c = 0; c < NCPUS; c++) {
+		if (idle_look[c].most > all->pieces)
+			all->pieces = idle_look[c].most;
+		if (idle_look[c].pieces > all->pieces)	/* with no look since */
+			all->pieces = idle_look[c].pieces;
+		if (idle_look[c].longest > all->cycles) {
+			all->cycles = idle_look[c].longest;
+			all->cpu = c;
+		}
+		if (idle_look[c].waited > all->wait_cycles) {
+			all->wait_cycles = idle_look[c].waited;
+			all->wait_cpu = c;
+		}
+	}
+}
+#endif	/* UROS_DEVELOPMENT */
+
+/*
  * 🔑 OUT OF THE POLL AND OUT OF THE WAIT (#738): RUNNING back into the word, by
  * the exchange that is this side's fence.  So the word says POLLING or MWAIT
  * only while the processor reads it -- in the poll's loop, or with its line
@@ -341,6 +523,7 @@ idle_leave(int mycpu)
 {
 	(void) atomic_swap32(&idle_word[mycpu].state, IDLE_RUNNING);
 	idle_state[mycpu].shown = IDLE_RUNNING;
+	idle_look_begins(mycpu);			/* #849 */
 	ipi_call_answer_here();
 }
 
@@ -730,11 +913,21 @@ machine_idle(int mycpu)
 		return;
 
 	st = &idle_state[mycpu];
+	idle_looked(mycpu);		/* the loop has, before this pass */
 
 	/* #1026: before the notes are read, so that one left later is asked
 	 * for again. */
 	if (idle_noted)
 		(void) atomic_swap32(&idle_noted, 0);
+
+	/*
+	 * #849: what the console has queued goes first, and what this pass says
+	 * after it is queued too, for the call below: so nothing that this loop
+	 * says ever waits for room.  When there is more, the loop looks for a
+	 * thread and passes again.
+	 */
+	if (cons_idle(mycpu))
+		return;
 
 	/*
 	 * A processor with nothing to do is the right place to say what its
@@ -766,8 +959,9 @@ machine_idle(int mycpu)
 	 * its own (x86_64/cpu/iommu_fault.c).
 	 */
 
-	/* #849: and back to the loop, which looks for a thread, for the rest. */
-	if (more)
+	/* #849: what this pass has said, before it waits. */
+	(void) idle_poll_length(mycpu);
+	if (cons_idle(mycpu) || more)
 		return;
 
 	/*
@@ -797,8 +991,10 @@ machine_idle(int mycpu)
 	}
 
 	/* #738: how this processor waits, asked of it on its first wait. */
-	if (st->kind == IDLE_KIND_UNCHOSEN)
+	if (st->kind == IDLE_KIND_UNCHOSEN) {
 		st->kind = idle_choose(mycpu);
+		return;			/* #849: which says it */
+	}
 
 	/*
 	 * From here to the wait, closed.  Anything that arrives is held pending
@@ -831,6 +1027,16 @@ machine_idle_exit(int mycpu)
 	 * #599: the quiet census no longer counts this as work -- it asks
 	 * whether a user task's thread ran (cpu/quiet_census.c).
 	 */
+
+	/*
+	 * #849: and what this processor was handing over is for another to go
+	 * on with: one that has nothing to run, or the first that has not.  The
+	 * lines of a report that it has not said yet are the next one's that
+	 * comes by, or the TSC's watchdog's, which looks once a second.
+	 */
+	idle_looks_no_more(mycpu);
+	if (cons_idle_leave(mycpu))
+		machine_idle_note();
 
 	/* #1026: and the thread finds its processor's tick on. */
 	clock_event_idle_exit((unsigned) mycpu);

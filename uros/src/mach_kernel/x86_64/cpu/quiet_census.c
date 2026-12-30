@@ -142,7 +142,7 @@ static uint64_t		quiet_all_us;			/* nor this */
 static uint64_t		quiet_next_report = QUIET_US / 5;
 
 /* #849: the periodic report's next piece, or as many when none is under way. */
-#define	QUIET_REPORT_PIECES	10
+#define	QUIET_REPORT_PIECES	11
 
 static unsigned int	quiet_report_piece = QUIET_REPORT_PIECES;
 static unsigned long	quiet_resets;
@@ -931,10 +931,11 @@ quiet_stacks_so_far(int periodic)
  * page of one that a swapper has faults, and the idle thread must not sleep for
  * that either (thread_stack_lock_try()): the line says how many it did not
  * read.  With each report as the machine goes idle, for the reason
- * quiet_stacks_so_far() gives.
+ * quiet_stacks_so_far() gives.  FALSE, and nothing said, when this processor
+ * was given a thread to run meanwhile: to be asked again (#849).
  */
 #if	STACK_USAGE
-static void
+static boolean_t
 quiet_deepest_stack_so_far(int periodic)
 {
 	vm_size_t	used, user;
@@ -944,11 +945,14 @@ quiet_deepest_stack_so_far(int periodic)
 		printf_log_only("quiet_census: the deepest kernel stack so far: "
 		       "not looked for, the processor set's lock was busy "
 		       "(#1078)\n");
-		return;
+		return TRUE;
 	}
-	used = stack_deepest(&default_pset, &user, &stacks, &unread);
+	used = stack_deepest(&default_pset, &user, &stacks, &unread,
+			     machine_idle_wanted);
 	if (periodic)
 		pset_unlock(&default_pset);
+	if (stacks == 0)
+		return FALSE;
 
 	printf_log_only_if(periodic && used <= stack_max_use,
 	       "quiet_census: the deepest kernel stack so far: %lu bytes of %u, "
@@ -958,9 +962,10 @@ quiet_deepest_stack_so_far(int periodic)
 	       (unsigned long) user, stacks, unread,
 	       used > stack_max_use ?
 	       " -- WRONG, it was used to its end" : "");
+	return TRUE;
 }
 #else	/* STACK_USAGE */
-#define	quiet_deepest_stack_so_far(periodic)
+#define	quiet_deepest_stack_so_far(periodic)	TRUE
 #endif	/* STACK_USAGE */
 
 /*
@@ -1214,6 +1219,37 @@ census_release_asked(void)
 #endif	/* !UROS_DEVELOPMENT */
 
 /*
+ * #849: how a processor's idle loop looked for a thread to run while it printed
+ * and painted: the longest that one handed to it waited, whatever for -- the
+ * wakeup from the wait is in it, and under an accelerator the host -- and the
+ * most that a loop did between two looks, which is one byte or one glyph.  More
+ * is the loop that prints to the end before it looks, whatever the host does.
+ */
+#if	UROS_DEVELOPMENT
+static void
+quiet_looks_so_far(int periodic)
+{
+	struct machine_idle_looks	l;
+	uint64_t			rate = tsc_hz() / 1000000;
+
+	machine_idle_looks(&l);
+	if (rate == 0)
+		rate = 1;
+	printf_log_only_if(periodic && l.pieces <= 1,
+	       "quiet_census: a thread handed to an idle processor waited %llu "
+	       "us for it at the most, cpu %d; one that prints looked for a "
+	       "thread every %u byte(s) or glyph(s), and every %llu us, at the "
+	       "worst%s (#849)\n",
+	       (unsigned long long) (l.wait_cycles / rate), l.wait_cpu,
+	       l.pieces, (unsigned long long) (l.cycles / rate),
+	       l.pieces > 1 ? " -- WRONG, a thread waits for its printing" :
+	       "");
+}
+#else
+#define	quiet_looks_so_far(periodic)
+#endif
+
+/*
  * What the idle loop says of all this it says a piece a pass (#849), a line or
  * a few of them, and comes back for the next: its processor may be handed a
  * thread meanwhile.  All fourteen lines of a periodic report were said in one
@@ -1239,7 +1275,8 @@ quiet_report(void)
 		quiet_stacks_so_far(1);
 		break;
 	case 3:
-		quiet_deepest_stack_so_far(1);
+		if (!quiet_deepest_stack_so_far(1))
+			quiet_report_piece--;
 		break;
 	case 4:
 		quiet_fpu_areas_so_far(1);
@@ -1251,12 +1288,15 @@ quiet_report(void)
 		quiet_idle_wakes_so_far(1);
 		break;
 	case 7:
-		quiet_deferrals_so_far(1);
+		quiet_looks_so_far(1);
 		break;
 	case 8:
-		quiet_timer_losses_so_far(1);
+		quiet_deferrals_so_far(1);
 		break;
 	case 9:
+		quiet_timer_losses_so_far(1);
+		break;
+	case 10:
 		quiet_backstop_so_far(1);
 		break;
 	}
@@ -1276,6 +1316,7 @@ enum {
 	CENSUS_LISTED,
 	CENSUS_PROCESSORS,
 	CENSUS_LOCKS,		/* from here without it */
+	CENSUS_LOOKS,		/* the last, with the census itself in it */
 	CENSUS_RESET,
 	CENSUS_OVER
 };
@@ -1309,7 +1350,8 @@ quiet_census_locked_piece(void)
 		quiet_stacks_so_far(0);
 		break;
 	case CENSUS_DEEPEST:
-		quiet_deepest_stack_so_far(0);
+		if (!quiet_deepest_stack_so_far(0))
+			quiet_piece = CENSUS_DEEPEST;
 		break;
 	case CENSUS_FPU_AREAS:
 		quiet_fpu_areas_so_far(0);
@@ -1465,6 +1507,8 @@ quiet_census_piece(void)
 	}
 	if (quiet_piece == CENSUS_LOCKS)
 		quiet_census_locks();
+	else if (quiet_piece == CENSUS_LOOKS)
+		quiet_looks_so_far(0);
 	else if (quiet_piece == CENSUS_RESET && boot_flag('b')) {
 		/*
 		 * -b: the census is the kernel's own word that the boot has

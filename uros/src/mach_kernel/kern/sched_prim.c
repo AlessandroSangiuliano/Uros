@@ -3250,6 +3250,9 @@ urmach_processor_dispatch(
 	processor_t	processor,
 	thread_t	th)
 {
+#ifdef	MACHINE_IDLE_GIVEN
+	MACHINE_IDLE_GIVEN(processor->slot_num);	/* #849 */
+#endif
 	processor->next_thread = th;
 	urmach_rcu_barrier();
 	processor->state = PROCESSOR_DISPATCHING;
@@ -4189,15 +4192,6 @@ idle_thread_continue(void)
 		 * can wait.
 		 */
 
-		/*
-		 * And whatever the console has queued and nobody has handed to
-		 * the port yet (#567).  Here for the same reason: an idle
-		 * processor is exactly when there is time, and this never
-		 * waits for the transmitter -- what will not fit right now
-		 * stays in the ring for the next pass.
-		 */
-		cndrain();
-
 #ifdef	MARK_CPU_IDLE
 		MARK_CPU_IDLE(mycpu);
 #endif	/* MARK_CPU_IDLE */
@@ -4337,6 +4331,9 @@ idle_thread_continue(void)
 			    urmach_processor_dispatched_thread(myprocessor);
 			*threadp = (volatile thread_t) THREAD_NULL;
 			myprocessor->state = PROCESSOR_RUNNING;
+#ifdef	MACHINE_IDLE_TAKEN
+			MACHINE_IDLE_TAKEN(mycpu);	/* #849 */
+#endif
 			/*
 			 *	The new thread's slice, from the switch.
 			 */
