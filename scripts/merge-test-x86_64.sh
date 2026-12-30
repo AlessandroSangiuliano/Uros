@@ -215,6 +215,9 @@ LOST=0 UNSEEN=0 LOST_WHERE=""
 #             commit, are asked of two at once, and "harness" would pass a boot
 #             that asked neither -- and flipc_bench's file came back as it was
 #             written, by FLIPC's fast path and by Mach, each way (#430)
+#   blkq      the harness's verdict, of entry 87's blkq.conf, and blkq_test's fifteen
+#             questions of the queues that chora serves disks by, asked of an AHCI
+#             controller's and of virtio's and passed, all thirty (#965)
 #   fbpanic   entry 75's fbpanic.conf: the console handing the framebuffer to
 #             bootfb, then fbpanic's asking for the debugger and the panic it
 #             gets, in that order -- the panic that the way down draws on a
@@ -523,6 +526,10 @@ ENTRIES="
 85 net --probe-net_--q35
 85 net --probe-net_--iommu_intel
 85 net --probe-net_--iommu_amd
+87 blkq --queue-disks
+87 blkq --queue-disks 1
+87 blkq --queue-disks_--iommu_intel
+87 blkq --queue-disks_--iommu_amd
 68 chora --testdev_--iommu_intel_--edu
 68 chora --testdev_--iommu_intel_--edu 1
 68 chora --testdev_--edu_--q35
@@ -1386,6 +1393,10 @@ judge() {	# entry verdict log-of-the-harness full-log accelerator -smp
 		grep -aqE 'flipc_bench: ([0-9]+) of \1 ways with the data that was written' "$f" &&
 		{ [ "$(board_cpus "$n" "$f")" = 1 ] || ! grep -aqE 'flipc_test: \[[0-9]+\] NOT ASKED' "$f"; } &&
 		NOTE="$(grep -aoE 'flipc_test: [0-9]+ of [0-9]+ arms passed' "$f" | tail -n 1); $(grep -aoE 'flipc_bench: [0-9]+ of [0-9]+ ways' "$f" | tail -n 1) with their data" ;;
+	# #965: a question that was not asked has the count say so.
+	blkq)	harness_ended "$h" &&
+		grep -aq 'blkq_test: 30 of 30 arms passed' "$f" &&
+		NOTE="blkq_test: 30 of 30 arms passed" ;;
 	bootfb) harness_ended "$h" &&
 		grep -aq 'bootfb_test: 1 of 1 arms passed' "$f" &&
 		grep -aq 'display_test: 10 of 10 arms passed' "$f" &&

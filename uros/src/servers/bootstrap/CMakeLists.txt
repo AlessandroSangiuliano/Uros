@@ -931,6 +931,13 @@ if(NOT UROS_TARGET_ARCH STREQUAL "i386")
   set(_FLIPC_CONF ${CMAKE_CURRENT_BINARY_DIR}/flipc.conf)
   file(GENERATE OUTPUT ${_FLIPC_CONF}
        CONTENT "name_server name_server\n${_FLIPC_BENCH_LINES}flipc_test flipc_test\n")
+  # #965: the queues of chora's disks, which GRUB entry 87 reads: the HAL gives every AHCI
+  # controller to a chora with ahci_disks, and every virtio disk of the modern interface
+  # alone to one with virtio_disk, and blkq_test asks the disks of --queue-disks, by the
+  # queue that they serve.  Two tasks lend it a hand: they have windows of their own, and die.
+  set(_BLKQ_CONF ${CMAKE_CURRENT_BINARY_DIR}/blkq.conf)
+  file(GENERATE OUTPUT ${_BLKQ_CONF}
+       CONTENT "name_server name_server\ncap_server cap_server\nexec_server exec_server\n-D hal_server hal_server --leave 0x020000 --leave 0x00ff --leave 0x03\n-D blkq_test blkq_test client 1\n-D blkq_test blkq_test client 2\n-D blkq_test blkq_test\n")
   file(GENERATE OUTPUT ${_FBPANIC_CONF}
        CONTENT "name_server name_server\ncap_server cap_server\nexec_server exec_server\n-D hal_server hal_server --leave 0x010601\n-H fbpanic fbpanic\n")
   file(GENERATE OUTPUT ${_BOOTFB_CONF}
@@ -949,6 +956,7 @@ if(NOT UROS_TARGET_ARCH STREQUAL "i386")
             disks.conf:${_DISKS_CONF}
             net.conf:${_NET_CONF}
             flipc.conf:${_FLIPC_CONF}
+            blkq.conf:${_BLKQ_CONF}
             cap_test.cmf:${_CAPTEST_CMF}
             dma_reclaim_test.cmf:${_DMARECLAIM_CMF}
             block_device_server.cmf:${_BDS_CMF}
@@ -1037,6 +1045,8 @@ if(NOT UROS_TARGET_ARCH STREQUAL "i386")
             notify_forge_test:${_SBIN}/notify_forge_test
             # #430: in a list of its own.
             flipc_test:${_SBIN}/flipc_test
+            blkq_test:${_SBIN}/blkq_test
+            blkq_test.cmf:${CMAKE_BINARY_DIR}/export/uros/${UROS_TARGET_ARCH}/user/manifests/blkq_test.cmf
             ${_FLIPC_BENCH_FILE}
             taskpanic_load:${_SBIN}/taskpanic_load
             # ⚠️ BOTH drivers now, and ahci.so is here for #432 rather than
@@ -1125,6 +1135,7 @@ if(NOT UROS_TARGET_ARCH STREQUAL "i386")
             ${_MUSL_DEP}
             exec_server_bin proc_server_bin pipe_server_bin sig_test_bin
             notify_forge_test_bin flipc_test_bin ${_FLIPC_BENCH_DEP}
+            blkq_test_bin
             pci_function_test_bin
             pci_apart_test_bin
             pci_group_test_bin
@@ -1146,7 +1157,7 @@ if(NOT UROS_TARGET_ARCH STREQUAL "i386")
             edu_probe_module crash_probe_module edu_next_module ahci_probe_module
             virtio_blk_probe_module virtio_net_probe_module
             ahci_disks_module virtio_disk_module
-            ${_DISKS_CONF} ${_NET_CONF} ${_FLIPC_CONF}
+            ${_DISKS_CONF} ${_NET_CONF} ${_FLIPC_CONF} ${_BLKQ_CONF}
             host_bridge_one_too_long_module host_bridge_wrong_ops_module
             edu_again_module crash_update_module
             ${_BOOTFB_CONF} ${_FB_CONF} ${_STOP_CONF} bootfb_module bootfb_test_bin display_test_bin

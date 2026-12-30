@@ -1,0 +1,10 @@
+# Copyright (c) 2026 Alessandro Sangiuliano (Slex) <alex22_7@hotmail.com>
+# SPDX-License-Identifier: MIT
+#
+# blkq_test (#965): capabilities for the disks that chora serves, whose names the test
+# knows -- RESOURCE_BLK_DEVICE is 4, to be read and written, 0x3 -- and for DMA buffers of
+# its own, RESOURCE_DMA_BUFFER, 10, to be read and written by a device, which it lends to
+# a disk's window.
+name blkq_test
+required 4 any 0x3
+required 10 any 0x3

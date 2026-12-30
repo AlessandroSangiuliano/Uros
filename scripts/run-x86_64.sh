@@ -297,7 +297,7 @@ PANIC_RE='panic\(cpu|cpu [0-9]+ backtrace \(addr2line'
 # as one that answers it, so each arm that can decline names `NOT ASKED' beside
 # its own PASS — and NOT as a bare alternative, which would let the FIRST test
 # to decline, hundreds of lines early, be read as the end of the boot.
-DONE_RE='boot_probe: the 64-bit boot image is running|No bootstrap code loaded with the kernel|no handler|cow_test: [0-9]+ of [0-9]+ arms passed|chora_test: [0-9]+ of [0-9]+ arms passed|fb_test: [0-9]+ of [0-9]+ arms passed|(ahci|virtio_blk)_probe@[0-9a-f:.]+: [0-9]+ of [0-9]+ questions of its disks passed|virtio_net_probe@[0-9a-f:.]+: [0-9]+ of [0-9]+ questions of the card passed|time_test: [0-9]+ of [0-9]+ arms passed|flipc_test: [0-9]+ of [0-9]+ arms passed|dma_stop_test: [0-9]+ of [0-9]+ arms passed|display_test: [0-9]+ of [0-9]+ arms passed|gpu_test: [0-9]+ of [0-9]+ arms passed|gpustat: ended|=== Benchmark complete ===|Assertion failed|panic\(cpu'
+DONE_RE='boot_probe: the 64-bit boot image is running|No bootstrap code loaded with the kernel|no handler|cow_test: [0-9]+ of [0-9]+ arms passed|chora_test: [0-9]+ of [0-9]+ arms passed|fb_test: [0-9]+ of [0-9]+ arms passed|(ahci|virtio_blk)_probe@[0-9a-f:.]+: [0-9]+ of [0-9]+ questions of its disks passed|virtio_net_probe@[0-9a-f:.]+: [0-9]+ of [0-9]+ questions of the card passed|time_test: [0-9]+ of [0-9]+ arms passed|flipc_test: [0-9]+ of [0-9]+ arms passed|blkq_test: [0-9]+ of [0-9]+ arms passed|dma_stop_test: [0-9]+ of [0-9]+ arms passed|display_test: [0-9]+ of [0-9]+ arms passed|gpu_test: [0-9]+ of [0-9]+ arms passed|gpustat: ended|=== Benchmark complete ===|Assertion failed|panic\(cpu'
 
 # 🔴 A KERNEL SELF-TEST'S SUMMARY ENDS ONLY A BOOT WHOSE LAST THING IT IS
 # (#1065).
@@ -1257,6 +1257,9 @@ must_report 'notify_forge_test: started' 'notify_forge_test: [0-9]* of [0-9]* ar
 must_report 'flipc_test: started' 'flipc_test: [0-9]* of [0-9]* arms passed' \
 	'It asks FLIPC'"'"'s rings by itself, and every wait that could be for good has a deadline, the longest a minute -- but for a thread that it makes and joins, so silence is one that the ring never woke, or a wait on a futex that does not end (#430).'
 
+must_report 'blkq_test: started' 'blkq_test: [0-9]* of [0-9]* arms passed' \
+	'It asks chora'"'"'s disks by their queues, and a disk that does not answer is given up on after thirty seconds, so silence is a request that nobody answered, or an answer that woke nobody (#965).'
+
 must_report 'bootstrap: loading .*/flipc_bench' 'flipc_bench: [0-9]* of [0-9]* ways with the data that was written' \
 	'It writes a file and reads it by FLIPC'"'"'s fast path and by Mach, and its wait for the root has a deadline of two minutes, so silence is a request that ext_server never answered, or a ring that woke nobody (#430).' \
 	flipc_bench
@@ -2046,6 +2049,17 @@ while :; do
 		# that a request is chained both ways.
 		PROBE_DISKS=1
 		shift ;;
+	--queue-disks)
+		# #965: an AHCI controller with three disks of its own and three
+		# virtio disks, for the queues that chora serves them by (entry
+		# 87).  blkq_test writes on them, and finds each by its serial
+		# number: UROS-QA- for the controller's and UROS-QV- for virtio's,
+		# and then what it is.  FAST is a disk; SLOW carries out a command a
+		# second; and BAD has one block, at 4 MiB, that it neither reads nor
+		# writes, and a cache that it does not empty.  Of virtio's the slow one goes
+		# by physical addresses, and has no indirect descriptors.
+		QUEUE_DISKS=1
+		shift ;;
 	--probe-net)
 		# #978: two virtio network cards, for chora's virtio_net_probe
 		# (entry 85), which knows them by these addresses.  Each is on a
@@ -2766,6 +2780,44 @@ if [ -n "${PROBE_DISKS:-}" ]; then
 	-device virtio-blk-pci,drive=probevslow,disable-legacy=on,indirect_desc=off,serial=UROS-PROBE-SLOW"
 fi
 
+# #965: --queue-disks.  Empty every run, for the same reason.
+if [ -n "${QUEUE_DISKS:-}" ]; then
+	printf '[inject-error]\nevent = "%s"\nerrno = "5"\nsector = "8192"\nonce = "off"\n\n' \
+		read_aio write_aio > "$DISKDIR/queue-bad.conf" &&
+	printf '[inject-error]\nevent = "flush_to_disk"\nerrno = "5"\nonce = "off"\n' \
+		>> "$DISKDIR/queue-bad.conf" || exit 2
+	n=0
+	for bus in a v; do
+		for kind in fast:32M slow:4M bad:8M; do
+			img=$DISKDIR/queue-$bus${kind%:*}.img
+			rm -f "$img" && truncate -s "${kind#*:}" "$img" || {
+				echo "run-x86_64.sh: the queue's disks could not be made in $DISKDIR (#965)" >&2
+				exit 2
+			}
+			id=queue$bus${kind%:*}
+			serial=UROS-Q$(echo "$bus-${kind%:*}" | tr a-z A-Z)
+			opts=
+			case $kind in
+			slow*)	opts=,throttling.iops-total=1 ;;
+			bad*)	img=blkdebug:$DISKDIR/queue-bad.conf:$img ;;
+			esac
+			[ $n -eq 0 ] && PROBE_ARGS="$PROBE_ARGS
+	-device ich9-ahci,id=queue0"
+			PROBE_ARGS="$PROBE_ARGS
+	-drive file=$img,if=none,id=$id,format=raw$opts"
+			case $bus$kind in
+			a*)	PROBE_ARGS="$PROBE_ARGS
+	-device ide-hd,drive=$id,bus=queue0.$n,serial=$serial,rerror=report,werror=report" ;;
+			vslow*)	PROBE_ARGS="$PROBE_ARGS
+	-device virtio-blk-pci,drive=$id,disable-legacy=on,indirect_desc=off,serial=$serial" ;;
+			v*)	PROBE_ARGS="$PROBE_ARGS
+	-device virtio-blk-pci,drive=$id,disable-legacy=on,iommu_platform=on,serial=$serial,rerror=report,werror=report" ;;
+			esac
+			n=$((n + 1))
+		done
+	done
+fi
+
 # 🔴 AND EACH OF THEM MUST ATTACH, which nothing asked (#591): eight boots that
 # lost the AHCI controller were passed.  What this command line puts on the
 # board goes into the run's conditions, read off the arguments qemu is given
@@ -3114,6 +3166,7 @@ expected_reports() {
 		'fb_test: started' 'fb_test: [0-9]* of [0-9]* arms passed' \
 		'dma_stop_test: started' 'dma_stop_test: [0-9]* of [0-9]* arms passed' \
 		'flipc_test: started'   'flipc_test: [0-9]* of [0-9]* arms passed' \
+		'blkq_test: started'    'blkq_test: [0-9]* of [0-9]* arms passed' \
 		'bootstrap: loading .*/flipc_bench' 'flipc_bench: [0-9]* of [0-9]* ways with the data that was written' \
 		'driver_port_test: started' 'driver_port_test: [0-9]* of [0-9]* arms passed' \
 		'driver_port_test: child: started' 'driver_port_test: child: [0-9]* of [0-9]* arms passed' \
