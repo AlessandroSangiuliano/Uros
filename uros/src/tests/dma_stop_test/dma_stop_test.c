@@ -1578,11 +1578,46 @@ nothing_kept(int had)
 }
 
 /*
+ * #1229: what a driver says of its device's reach goes with its claim.  The device
+ * is claimed and said to reach one page, which nobody is ever given, and let go of;
+ * then a list is asked for for no device.  The kernel marks the slot that a claim had
+ * as no device's, and found it, reach and all: the list was refused.
+ *
+ * It is the first slot of those let go of that was found, and the one that a claim
+ * takes, unless it was let go of just before: so this rests first, and asks more than
+ * once.  What the last ask was answered.
+ */
+static kern_return_t
+after_its_reach(void)
+{
+	struct uros_cap	tok;
+	struct buffer	b;
+	natural_t	was;
+	kern_return_t	kr = KERN_SUCCESS;
+	int		n;
+
+	for (n = 0; n < 3 && kr == KERN_SUCCESS; n++) {
+		rest(50);
+		memset(&tok, 0, sizeof(tok));
+		kr = take_the_edu(&tok, &was);
+		if (kr == KERN_SUCCESS)
+			kr = device_dma_reach(master, edu, (vm_address_t)PAGE - 1);
+		(void) cap_revoke(tok.cap_id);
+		if (kr == KERN_SUCCESS)
+			kr = pages_for(DEVICE_DMA_NO_BDF, LIST_PAGES, &b, NULL);
+		if (kr == KERN_SUCCESS)
+			(void) give_back(&b);
+	}
+	return kr;
+}
+
+/*
  * [14].  The pages that the kernel gives out next are the ones it was given back
  * last, so where a list lies is this arm's to choose.  Of two runs, each the
  * lowest there was, the lower goes back first and the other after it, and the
  * device is said to reach the end of the lower.  A list taken from what is free
- * next has the other's pages, past it.
+ * next has the other's pages, past it.  And a claim that is over holds nobody to
+ * what was said in it.
  */
 static void
 list_within_its_reach(void)
@@ -1592,7 +1627,7 @@ list_within_its_reach(void)
 	struct uros_cap	tok;
 	struct buffer	run[2], b;
 	natural_t	was;
-	kern_return_t	kr = KERN_SUCCESS;
+	kern_return_t	kr = KERN_SUCCESS, after;
 	unsigned int	i, past = 0;
 
 	memset(run, 0, sizeof(run));
@@ -1622,14 +1657,17 @@ list_within_its_reach(void)
 		kr = pages_for(edu, LIST_PAGES, &b, to);
 	for (i = 0; i < LIST_PAGES && kr == KERN_SUCCESS; i++)
 		past += to[i] + PAGE - 1 > reach;
-	arm(kr == KERN_SUCCESS && past == 0);
-	printf("dma_stop_test: [14] a list of %u pages for a device that reaches "
-	       "0x%llx: 0x%x, and %u of them lie past it%s\n", LIST_PAGES,
-	       (unsigned long long)reach, kr, past,
-	       kr == KERN_SUCCESS && past == 0 ? "" : " -- WRONG");
 	if (kr == KERN_SUCCESS)
 		(void) give_back(&b);
 	(void) cap_revoke(tok.cap_id);
+	after = after_its_reach();
+	arm(kr == KERN_SUCCESS && past == 0 && after == KERN_SUCCESS);
+	printf("dma_stop_test: [14] a list of %u pages for a device that reaches "
+	       "0x%llx: 0x%x, and %u of them lie past it; and one for no device, "
+	       "after a claim that said one page: 0x%x%s\n", LIST_PAGES,
+	       (unsigned long long)reach, kr, past, after,
+	       kr == KERN_SUCCESS && past == 0 && after == KERN_SUCCESS
+	       ? "" : " -- WRONG");
 }
 
 /*
