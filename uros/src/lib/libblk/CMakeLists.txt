@@ -32,3 +32,48 @@ set_target_properties(libblk PROPERTIES
   OUTPUT_NAME "blk"
   ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/export/${EXPORT_PLATFORM}/${UROS_TARGET_ARCH}/user/lib"
 )
+
+# ===========================================================================
+# libblkq: a disk's queue, from the side that asks (#965)
+# ===========================================================================
+#
+# chora serves disks by it, and there is no chora on i386, so neither is this.  A library
+# of its own: whoever uses it links FLIPC's, libcap and libpthreads besides.
+
+if(UROS_TARGET_ARCH STREQUAL "x86_64")
+  set(UROS_MIG_USERLAND_INCLUDES
+      -I${UROS_ARCH_INCLUDE}
+      -I${CMAKE_SOURCE_DIR}/src/mach_kernel)
+  set(_BLKQ_OUT ${CMAKE_CURRENT_BINARY_DIR}/mig)
+  add_mig_userland_client(${CMAKE_CURRENT_SOURCE_DIR}/blkq.defs ${_BLKQ_OUT} BLKQ)
+
+  add_library(libblkq STATIC blk_queue.c ${BLKQ_GENERATED})
+
+  add_dependencies(libblkq mig_device_header mig_mach_public_headers
+                   pthread_impl_published)
+
+  target_compile_options(libblkq PRIVATE
+    -std=gnu11 ${UROS_ARCH_FLAGS} -msse -msse2 -fno-builtin -fPIC -Wall -Wextra
+    -mstack-protector-guard=global -include stdint.h)
+
+  target_compile_definitions(libblkq PRIVATE MACH_IPC_COMPAT=0)
+
+  target_include_directories(libblkq PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+  target_include_directories(libblkq PRIVATE
+    ${_BLKQ_OUT}
+    ${CMAKE_SOURCE_DIR}/src/mach_services/include/sa_mach
+    ${CMAKE_SOURCE_DIR}/src/lib/libmach
+    ${CMAKE_SOURCE_DIR}/src/lib/libpthreads
+    ${UROS_LIBPTHREADS_MD}
+    ${CMAKE_BINARY_DIR}/generated/include
+    ${CMAKE_SOURCE_DIR}/src/mach_services/include
+    ${CMAKE_SOURCE_DIR}/uapi
+    ${UROS_ARCH_INCLUDE}
+    ${CMAKE_SOURCE_DIR}/src/mach_kernel
+    ${CMAKE_SOURCE_DIR}/src/lib/libcap
+    ${CMAKE_SOURCE_DIR}/include)
+
+  set_target_properties(libblkq PROPERTIES
+    OUTPUT_NAME "blkq"
+    ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/export/${EXPORT_PLATFORM}/${UROS_TARGET_ARCH}/user/lib")
+endif()
