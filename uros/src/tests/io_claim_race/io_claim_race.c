@@ -67,6 +67,14 @@
  * ports, an interrupt line or a DMA buffer leaves none of them taken.  See
  * ask_after_the_end().
  *
+ * ── And what has been given back (#1105) ──
+ *
+ * A slot of the kernel's tables rests for a grace period once what was in it
+ * is given back (#538), and whoever finds a table with no other waits for it:
+ * nobody is refused for want of a slot that nobody has.  The rounds of [1] go
+ * by without a pause, and there are three slots for them where uart.so has one,
+ * so most of them find the table at rest.
+ *
  * ── And a third role, `console' (#1213) ──
  *
  * `io_claim_race console', in a list where nobody speaks beside it (fb.conf):
@@ -137,29 +145,6 @@ extern mach_port_t	bootstrap_port;
 #define	FIND_MS		20000		/* the peer has 20 s to appear */
 #define	FIND_WAIT_MS	50
 #define	RCV_TIMEOUT_MS	5000
-
-/*
- * A breath between rounds, and why it is not a courtesy.  A released slot
- * is RETIRING until a grace period has passed (#538), and a round here is
- * a few messages -- shorter than a grace period on a busy machine.  Four
- * slots, one of them uart.so's, hammered without a pause would run the
- * table out of reusable slots, and both claimants would be told
- * KERN_RESOURCE_SHORTAGE: not a torn table, a full one.  A tick lets every
- * processor report a quiescent state between rounds, at its own tick: it was
- * a millisecond, which lasted a tick until #1025 counted timeouts in
- * nanoseconds, and a millisecond is less than a grace period.  Rounds where
- * it still happens are counted apart, so that a starved table cannot be
- * mistaken for a torn one in either direction.
- */
-#define	BREATH_MS	10
-
-/*
- * [3]'s wait for a table full of retiring slots (#602).  A grace period is a
- * few ticks; two seconds is many of them on any machine this runs on, so a
- * slot still retiring at the end is one that never comes back.
- */
-#define	RETIRE_STEP_MS	10
-#define	RETIRE_WAIT_MS	2000
 
 struct race_msg {
 	mach_msg_header_t	head;
@@ -851,22 +836,11 @@ after_one(enum after_kind kind, unsigned round, unsigned *in)
 	return kr;
 }
 
-/* This program is who comes next.  A table of ports full of slots that are
- * retiring is asked again, as in [3]. */
+/* This program is who comes next. */
 static kern_return_t
 after_next(enum after_kind kind, mach_port_t port)
 {
-	struct race_window	rw;
-	kern_return_t		kr;
-
-	if (kind == AFTER_BUFFER)
-		return KERN_SUCCESS;
-	race_window_start(&rw, RETIRE_STEP_MS);
-	while ((kr = after_ask(kind, port)) == KERN_RESOURCE_SHORTAGE
-	       && kind == AFTER_PORTS
-	       && rw.waits < RETIRE_WAIT_MS / RETIRE_STEP_MS)
-		race_window_wait(&rw);
-	return kr;
+	return kind == AFTER_BUFFER ? KERN_SUCCESS : after_ask(kind, port);
 }
 
 /* The children of one kind, and this program after each.  Zero when it was
@@ -989,8 +963,7 @@ cons_breath(unsigned *looks)
 	return (*looks)++ < CONS_SPINS + CONS_NAPS;
 }
 
-/* COM1 claimed, asked again while another has it or while the table is full of
- * slots that are retiring. */
+/* COM1 claimed, asked again while another has it. */
 static kern_return_t
 cons_claim(natural_t *released, natural_t *klog_from)
 {
@@ -1000,8 +973,7 @@ cons_claim(natural_t *released, natural_t *klog_from)
 	do {
 		kr = device_io_port_claim(after_device, COM1_PORT, COM1_COUNT,
 					  released, klog_from);
-	} while ((kr == KERN_NO_ACCESS || kr == KERN_RESOURCE_SHORTAGE)
-		 && cons_breath(&looks));
+	} while (kr == KERN_NO_ACCESS && cons_breath(&looks));
 	return kr;
 }
 
@@ -1224,8 +1196,9 @@ main(int argc, char **argv)
 	mach_port_t	sig = MACH_PORT_NULL;
 	kern_return_t	kr;
 	unsigned	round, ncpu;
-	unsigned	torn = 0, empty = 0, starved = 0, half_starved = 0, odd_refusal = 0;
+	unsigned	torn = 0, empty = 0, odd_refusal = 0;
 	struct odd_loser odd[ODD_NAMED];
+	kern_return_t	empty_kr[2] = { 0, 0 };	/* the first round's */
 	unsigned	behaved = 0;
 	unsigned	my_wins = 0;
 	unsigned	t0, elapsed = 0;
@@ -1337,9 +1310,6 @@ main(int argc, char **argv)
 		if (kr == KERN_SUCCESS)
 			(void) device_io_port_unclaim(device, RACE_PORT);
 
-		(void) thread_switch(MACH_PORT_NULL, SWITCH_OPTION_WAIT,
-				     BREATH_MS);
-
 		if (!judge)
 			continue;
 
@@ -1352,9 +1322,7 @@ main(int argc, char **argv)
 					? (kern_return_t)peer_kr : kr;
 
 				behaved++;
-				if (loser == KERN_RESOURCE_SHORTAGE)
-					half_starved++;
-				else if (loser != KERN_NO_ACCESS) {
+				if (loser != KERN_NO_ACCESS) {
 					if (odd_refusal < ODD_NAMED) {
 						odd[odd_refusal].round = round;
 						odd[odd_refusal].who =
@@ -1365,12 +1333,12 @@ main(int argc, char **argv)
 				}
 			} else if (wins == 2)
 				torn++;
-			else if (kr == KERN_RESOURCE_SHORTAGE
-				 && (kern_return_t)peer_kr
-				    == KERN_RESOURCE_SHORTAGE)
-				starved++;
-			else
-				empty++;
+			else {
+				if (empty++ == 0) {
+					empty_kr[0] = kr;
+					empty_kr[1] = (kern_return_t)peer_kr;
+				}
+			}
 		}
 	}
 
@@ -1395,14 +1363,17 @@ main(int argc, char **argv)
 		arms--;
 	} else if (torn != 0 || empty != 0) {
 		printf("io_claim_race: [1] WRONG — in %u rounds the table was "
-		       "torn %u time%s (two winners) and empty %u time%s "
-		       "(no winner, neither for want of a slot)\n", round,
-		       torn, torn == 1 ? "" : "s", empty, empty == 1 ? "" : "s");
+		       "torn %u time%s (two winners) and empty %u time%s (no "
+		       "winner)\n", round, torn, torn == 1 ? "" : "s", empty,
+		       empty == 1 ? "" : "s");
+		if (empty != 0)
+			printf("io_claim_race:     the first with no winner: a "
+			       "was refused with %s and b with %s (#1105)\n",
+			       claim_code_name(empty_kr[0]),
+			       claim_code_name(empty_kr[1]));
 	} else if (behaved == 0) {
-		printf("io_claim_race: [1] NOT ASKED — every one of %u rounds "
-		       "found the table full of retiring slots; no round could "
-		       "have two winners because none had one (#563)\n",
-		       round);
+		printf("io_claim_race: [1] NOT ASKED — no round was played in "
+		       "%u s (#563)\n", elapsed);
 		arms--;
 	} else if (ncpu < 2) {
 		printf("io_claim_race: [1] NOT ASKED — %u rounds, one winner "
@@ -1414,11 +1385,9 @@ main(int argc, char **argv)
 		printf("io_claim_race: [1] %u rounds on %u processors, one "
 		       "winner each — two writers never took one slot\n",
 		       round, ncpu);
-		printf("io_claim_race:     a won %u, b won %u, %u rounds found "
-		       "the table full of retiring slots, and in %u more the "
-		       "loser found it full and the winner a slot that had just "
-		       "retired\n", my_wins, behaved - my_wins, starved,
-		       half_starved);
+		printf("io_claim_race:     a won %u, b won %u, with no pause "
+		       "between two rounds (#1105)\n", my_wins,
+		       behaved - my_wins);
 		passed++;
 	}
 
@@ -1427,26 +1396,16 @@ main(int argc, char **argv)
 	 * KERN_NO_ACCESS -- "another task holds it".  Any other code would
 	 * mean a bad argument or a defect wearing the same outcome.
 	 *
-	 * Except one, and it is not a refusal of this round's claim: the
-	 * table full, KERN_RESOURCE_SHORTAGE, beside a winner (#602).  The
-	 * two claims are scanned one after the other under device_table_lock.
-	 * The first found no claim to overlap and every free slot still
-	 * retiring, and was told so; a slot finished retiring before the
-	 * second scanned, and the second won.  Counted apart, like the rounds
-	 * where both found the table full, and said beside them in [1].
+	 * KERN_RESOURCE_SHORTAGE is such a one: the loser had come first,
+	 * found every free slot at rest, and was told that the table was full
+	 * while the winner, a moment later, found one back (#602).  It waits
+	 * for the slot now, and then finds the winner's claim (#1105).
 	 */
 	if (!peer_gone) {
 		arms++;
-		if (odd_refusal == 0 && half_starved == 0) {
+		if (odd_refusal == 0) {
 			printf("io_claim_race: [2] every loser was refused "
 			       "with KERN_NO_ACCESS and nothing else\n");
-			passed++;
-		} else if (odd_refusal == 0) {
-			printf("io_claim_race: [2] every loser was refused "
-			       "with KERN_NO_ACCESS, or found the table full "
-			       "before the winner found a slot that had just "
-			       "retired (%u round%s, #602)\n", half_starved,
-			       half_starved == 1 ? "" : "s");
 			passed++;
 		} else {
 			unsigned i;
@@ -1468,65 +1427,23 @@ main(int argc, char **argv)
 	 * a claim that succeeds now, and a release that finds it, say that
 	 * every winner's release was honoured and no retired slot is still
 	 * answering.  Asked whether the peer stayed or not, but one that was not
-	 * heard from may be slow, and not gone, and hold the range still.
-	 *
-	 * 🔴 A FULL TABLE IS NOT A LEAK (#602).  The last round's release left
-	 * its slot RETIRING until a grace period passes (#538), and on a busy
-	 * machine the other free slots may be retiring too: the control claim
-	 * is then told KERN_RESOURCE_SHORTAGE -- the table full, not the range
-	 * held -- which is the answer [2] already counts apart beside a
-	 * winner.  Judged as a leak, it said WRONG once in 70,888 boots (run
-	 * 39908257267, entry 50, TCG at four processors).  So a full table is
-	 * asked again across the grace period, and only a range still refused
-	 * at the end of it, or refused for any other reason, is a leak:
-	 * KERN_NO_ACCESS is a claim still holding it.
+	 * heard from may be slow, and not gone, and hold the range still.  The
+	 * slots of the last rounds may all be at rest, and the kernel waits for
+	 * one (#1105): KERN_NO_ACCESS is a claim still holding the range.
 	 */
 	arms++;
 	{
-		natural_t		released = 0, klog_from = 0;
-		unsigned		waited = 0;
-		struct race_window	rw;
+		natural_t	released = 0, klog_from = 0;
 
 		kr = device_io_port_claim(device, RACE_PORT, RACE_COUNT,
 					  &released, &klog_from);
-		/*
-		 * #1009: a patience, counted: the grace periods are the
-		 * kernel's to run, a number of chances given it and not a
-		 * time; the clock only says how long they took.  Bounded by a
-		 * second of the clock, act_test's rpc_pair_start() lost its
-		 * thread at one processor under TCG (27/11).
-		 */
-		race_window_start(&rw, RETIRE_STEP_MS);
-		while (kr == KERN_RESOURCE_SHORTAGE
-		       && rw.waits < RETIRE_WAIT_MS / RETIRE_STEP_MS) {
-			race_window_wait(&rw);
-			kr = device_io_port_claim(device, RACE_PORT,
-						  RACE_COUNT, &released,
-						  &klog_from);
-		}
-		if (rw.waits != 0)
-			waited = race_window_ms(&rw);
 		if (kr == KERN_SUCCESS
 		    && device_io_port_unclaim(device, RACE_PORT)
 		       == KERN_SUCCESS) {
-			if (waited == 0)
-				printf("io_claim_race: [3] the range is free "
-				       "after the last round — no claim "
-				       "leaked\n");
-			else
-				printf("io_claim_race: [3] the range is free "
-				       "after the last round — no claim "
-				       "leaked; the table was full of retiring "
-				       "slots for %u ms first (#602)\n", waited);
+			printf("io_claim_race: [3] the range is free after the "
+			       "last round — no claim leaked\n");
 			passed++;
-		} else if (kr == KERN_RESOURCE_SHORTAGE)
-			printf("io_claim_race: [3] WRONG — the table was still "
-			       "full after %u of the %u waits of %u ms the test "
-			       "gives it, %u ms, many grace periods: a retired "
-			       "slot never came back (#602)\n", rw.waits,
-			       (unsigned)(RETIRE_WAIT_MS / RETIRE_STEP_MS),
-			       (unsigned)RETIRE_STEP_MS, waited);
-		else if (peer_gone && kr == KERN_NO_ACCESS) {
+		} else if (peer_gone && kr == KERN_NO_ACCESS) {
 			printf("io_claim_race: [3] NOT ASKED — the other half "
 			       "went quiet, and may hold the range still "
 			       "(#1160)\n");

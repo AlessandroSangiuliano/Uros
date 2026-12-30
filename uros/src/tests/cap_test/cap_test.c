@@ -5332,22 +5332,17 @@ a_disk_reads_into_a_foreign_page(mach_port_t device_port, mach_port_t handle,
                              &region_id);
     if (kr != KERN_SUCCESS || pa_cnt != 1) {
         /*
-         * #839: a table full while dma_reclaim_test's holder holds it is a
-         * normal answer (KERN_NO_SPACE, device_master.c), and the question
-         * was not asked; any other refusal is the path failing (#591).
+         * KERN_NO_SPACE too, the table full: a task may hold a quarter of it
+         * (#535), and the slots that somebody gave back are waited for
+         * (#1105), so no boot fills it.
          */
-        if (kr == KERN_NO_SPACE)
-            printf("cap_test: [12] NOT ASKED — the region table was full "
-                   "(kr=%d), so a disk reads into a foreign page did not "
-                   "run\n", (int)kr);
-        else
-            printf("cap_test: [12] WRONG — no scatter-gather page (kr=%d), "
-                   "so the arm did not run: a disk reads into a foreign "
-                   "page\n", (int)kr);
+        printf("cap_test: [12] WRONG — no scatter-gather page (kr=%d), so "
+               "the arm did not run: a disk reads into a foreign page\n",
+               (int)kr);
         if (pa_list != NULL)
             (void)vm_deallocate(mach_task_self(), (vm_address_t)pa_list,
                                 pa_cnt * sizeof(vm_address_t));
-        return kr == KERN_NO_SPACE;
+        return 0;
     }
 
     /*
@@ -7392,44 +7387,18 @@ the_pci_config_ports_are_the_kernels(mach_port_t device_port)
  *
  * Then the claim is given back.
  *
- * ⚠️ The claim takes one of the kernel's four legacy slots, and a released
- * slot is retiring until a grace period has passed (#538): beside
- * io_claim_race's rounds the table can be full for a moment.  That is waited
- * out for a second, and if it lasts, the arm says NOT ASKED -- unless the
- * read without a claim was served, which is the defect whatever the table.
+ * The claim takes one of the kernel's four legacy slots: beside io_claim_race's
+ * rounds it waits for one that they gave back (#1105).
  */
 static int
 a_port_no_claim_covers_is_refused(mach_port_t device_port)
 {
     const unsigned int port = 0x2EF;
     unsigned int data = 0, released = 0, klog_from = 0;
-    kern_return_t bare, claim = KERN_RESOURCE_SHORTAGE, claimed, wide;
-    struct ct_window w;
+    kern_return_t bare, claim, claimed, wide;
 
     bare = device_io_port_read(device_port, port, 1, &data);
-    /* #1009: 50 waits of 20 ms, a patience; the clock says how long. */
-    ct_window_start(&w, 20);
-    for (;;) {
-        claim = device_io_port_claim(device_port, port, 1, &released,
-                                     &klog_from);
-        if (claim != KERN_RESOURCE_SHORTAGE || ct_window_spent(&w, 1000))
-            break;
-        ct_window_wait(&w);
-    }
-    if (claim == KERN_RESOURCE_SHORTAGE) {
-        if (bare != KERN_NO_ACCESS) {
-            printf("cap_test: [28] WRONG — 0x%x read without a claim kr=%d "
-                   "(want %d); no claim slot came free in %u waits, %ld ms, "
-                   "to ask the rest (#620)\n", port, (int)bare,
-                   (int)KERN_NO_ACCESS, w.waits, ct_window_ms(&w));
-            return 0;
-        }
-        printf("cap_test: [28] NOT ASKED — 0x%x was refused without a "
-               "claim, but every legacy claim slot stayed taken or retiring "
-               "for %u waits, %ld ms, so the claim that is the way in could "
-               "not be made (#620)\n", port, w.waits, ct_window_ms(&w));
-        return 1;
-    }
+    claim = device_io_port_claim(device_port, port, 1, &released, &klog_from);
     if (claim != KERN_SUCCESS) {
         printf("cap_test: [28] WRONG — a claim of 0x%x alone was refused "
                "with kr=%d, so the way in cannot be shown (#620)\n", port,
@@ -7484,13 +7453,6 @@ a_buffer_is_freed_whole_and_once(mach_port_t device_port)
         (void)vm_deallocate(mach_task_self(), (vm_address_t)pa_list,
                             pa_cnt * sizeof(vm_address_t));
     if (kr != KERN_SUCCESS) {
-        /* #839: a full table is a normal answer, as for [12]. */
-        if (kr == KERN_NO_SPACE) {
-            printf("cap_test: [22] NOT ASKED — the region table was full "
-                   "(kr=%d), so a buffer is freed whole and once did not "
-                   "run\n", (int)kr);
-            return 1;
-        }
         printf("cap_test: [22] WRONG — no two-page buffer (kr=%d), so the "
                "arm did not run: a buffer is freed whole and once\n",
                (int)kr);

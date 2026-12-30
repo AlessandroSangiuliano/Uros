@@ -1961,7 +1961,7 @@ last_buffer_thread(void *arg)
 		id = 0;
 		if (device_dma_alloc(master_device, nic_bdf, IQ_PAGE, &kva,
 				     &dma, &id) != KERN_SUCCESS) {
-			/* A table full of the others', as in [13]. */
+			/* Short of memory: asked again. */
 			(void) thread_switch(MACH_PORT_NULL, SWITCH_OPTION_WAIT,
 					     1);
 			continue;
