@@ -109,8 +109,10 @@ void		machine_idle_taken(int cpu);
 #define	MACHINE_IDLE_GIVEN(cpu)	machine_idle_given(cpu)
 #define	MACHINE_IDLE_TAKEN(cpu)	machine_idle_taken(cpu)
 
-/* The pieces that processor `cpu's loop has done: idle_print_test's. */
+/* The pieces that processor `cpu's loop has done, and the notes left on that
+ * processor (machine_idle_note()): idle_print_test's. */
 uint32_t	machine_idle_pieces(int cpu);
+uint32_t	machine_idle_notes(int cpu);
 #endif
 
 /*
