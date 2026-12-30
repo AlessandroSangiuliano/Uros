@@ -68,6 +68,7 @@
 #include <time/tick_hold_test.h>	/* #318, #717: the kept time through a hold */
 #include <time/callout_test.h>		/* #1025: two of the callout queue's promises */
 #include <time/idle_tick_test.h>	/* #1026: a processor with no tick */
+#include <ddb/idle_print_test.h>	/* #849: an idle one that prints */
 #include <time/tsc_agree.h>	/* #318: the counters against the master's */
 #include <time/time_baseline.h>	/* #1024: the time before the change */
 #include <time/timebase.h>	/* #1026: a 32-bit count's base */
@@ -915,6 +916,12 @@ machine_processors_ready(void)
 		 * armed for the queue's own next deadline.
 		 */
 		idle_tick_test();
+
+		/*
+		 * #849: and a thread handed to a processor whose idle loop is
+		 * printing, or painting, does not wait for it to end.
+		 */
+		idle_print_test();
 #endif	/* UROS_DEVELOPMENT */
 
 		/*

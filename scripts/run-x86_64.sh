@@ -1424,6 +1424,10 @@ must_report 'callout_test: starting' 'callout_test: [0-9]* of [0-9]* arms passed
 must_report 'idle_tick_test: starting' 'idle_tick_test: [0-9]* of [0-9]* arms passed' \
 	'idle_tick_test started and never said its count of arms: a sleep did not end, or its callback never ran (#1026).' \
 	idle_tick_test
+# #849: and idle_print_test, a thread handed to an idle processor that prints.
+must_report 'idle_print_test: starting' 'idle_print_test: [0-9]* of [0-9]* arms passed' \
+	'idle_print_test started and never said its count of arms: a thread that it handed to an idle processor did not run (#849).' \
+	idle_print_test
 must_report 'idle_queue_test: starting' 'idle_queue_test: \[requeue\] ' \
 	'idle_queue_test started and never said its [requeue]: a thread that it queued beside a processor going idle did not run (#1026).' \
 	idle_queue_test
@@ -3088,6 +3092,7 @@ expected_reports() {
 		"bootstrap: stage-2: waiting for 'disk0a'" "bootstrap: stage-2: 'disk0a' acquired" \
 		'callout_test: starting' 'callout_test: [0-9]* of [0-9]* arms passed' \
 		'idle_tick_test: starting' 'idle_tick_test: [0-9]* of [0-9]* arms passed' \
+		'idle_print_test: starting' 'idle_print_test: [0-9]* of [0-9]* arms passed' \
 		'netname_test: started' 'netname_test: [0-9]* of [0-9]* arms passed' \
 		'boot_ports_test: asking bootstrap (none)' 'boot_ports_test: [0-9]* of [0-9]* arms passed (none)' \
 		'boot_ports_test: asking bootstrap (device)' 'boot_ports_test: [0-9]* of [0-9]* arms passed (device)' \
