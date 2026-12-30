@@ -3850,7 +3850,7 @@ if wanted gaveup; then
 	stalled() {	# [LINE]: the boot that gave up, LINE after the load's own end
 		echo "startup: 1 processors in the scheduler"
 		echo "clock_event: -t holds cpu 0 in a task's code, $held"
-		echo "taskpanic_load: 30 s of load and -t did not ask (#705)"
+		echo "taskpanic_load: 30 s of load and -t did not ask: NOT ASKED, on one processor no other comes inside the kernel while it is held (#705)"
 		echo "taskpanic_load: no load"
 		[ $# = 0 ] || echo "$1"
 		echo "panic(cpu 0): task_panic: asked for with -t, in a task's code on cpu 0, and no other processor came inside the kernel on a task's thread while one was held: the stop's way is not asked (#688)"
