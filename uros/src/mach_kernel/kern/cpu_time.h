@@ -22,12 +22,19 @@
  *
  * The last two with the thread locked, at splsched; the thread may be
  * running, on any processor.
+ *
+ * And the time of a processor, by what it did with it, CPU_STATE_* (#1026):
+ *
+ *	cpu_load_sample(cpu, state)
+ *					every tick, on that processor
+ *	cpu_load_read(cpu, ticks)	since it started, in ticks
  */
 
 #ifndef	_KERN_CPU_TIME_H_
 #define	_KERN_CPU_TIME_H_
 
 #include <stat_time.h>
+#include <mach/machine.h>		/* CPU_STATE_MAX */
 #include <mach/time_value.h>
 #include <kern/kern_types.h>
 
@@ -38,6 +45,10 @@ extern void	thread_read_times(
 
 extern unsigned	cpu_time_delta(
 			thread_t	thread);
+
+extern void	cpu_load_read(
+			int		cpu,
+			natural_t	ticks[CPU_STATE_MAX]);
 
 #if	STAT_TIME
 #include <kern/timer.h>

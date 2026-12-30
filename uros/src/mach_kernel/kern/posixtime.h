@@ -58,7 +58,8 @@ extern void	utime_init(void);
 
 /*
  * Universal (Posix) time tick. This is called from the clock
- * interrupt path at splclock() interrupt level.
+ * interrupt path at splclock() interrupt level.  None where the
+ * machine keeps a timebase (#1026).
  */
 extern void	utime_tick(void);
 

@@ -5,7 +5,7 @@ Run: --entry 43 400 -smp 1
 Expect: reset: -b: 40 seconds since the scheduler started and the boot has not ended; restarting the machine
 
 diff --git a/uros/src/mach_kernel/x86_64/boot/grub.cfg b/uros/src/mach_kernel/x86_64/boot/grub.cfg
-index 216f4d27c..5e3969c11 100644
+index 1d31b2a59..7019c79f8 100644
 --- a/uros/src/mach_kernel/x86_64/boot/grub.cfg
 +++ b/uros/src/mach_kernel/x86_64/boot/grub.cfg
 @@ -641,7 +641,7 @@ menuentry "UrMach x86-64 (-b: the machine restarts on its deadline)" {
@@ -18,25 +18,26 @@ index 216f4d27c..5e3969c11 100644
  	boot
  }
 diff --git a/uros/src/mach_kernel/x86_64/cpu/quiet_census.c b/uros/src/mach_kernel/x86_64/cpu/quiet_census.c
-index d684ea382..1bcb221ee 100644
+index 59e170606..1bacf308f 100644
 --- a/uros/src/mach_kernel/x86_64/cpu/quiet_census.c
 +++ b/uros/src/mach_kernel/x86_64/cpu/quiet_census.c
-@@ -1177,7 +1177,17 @@ quiet_census_pass(int mycpu)
- 	 * #805: how long this processor has had nothing to run, in all: what
- 	 * its idle thread, which runs this, has been charged so far (#788).
- 	 */
--	idle = (uint64_t) (current_thread()->cpu_time + (int64_t) rdtsc());
-+	{
-+		static int64_t	charged;	/* changes when it is switched out */
-+		static uint64_t	sum, last;
-+		uint64_t	now = rdtsc();
-+
-+		if (current_thread()->cpu_time == charged)
-+			sum += now - last;
-+		charged = current_thread()->cpu_time;
-+		last = now;
-+		idle = sum;
-+	}
+@@ -258,9 +258,16 @@ quiet_step(void)
  
- 	if (__atomic_load_n(&quiet_held, __ATOMIC_SEQ_CST) != 0) {
- 		quiet_passes = 0;	/* #1024: a wait on purpose */
+ 	if (rate == 0)
+ 		return QUIET_PASS_US;
+-	idle = (uint64_t) (current_thread()->cpu_time + (int64_t) rdtsc());
+-	step = idle - quiet_idle;
+-	quiet_idle = idle;
++	{
++		/* 805-wait-lost-at-a-wakeup: from one pass to the next */
++		static int64_t	charged;	/* changes when it is switched out */
++
++		idle = rdtsc();
++		step = current_thread()->cpu_time == charged ?
++		       idle - quiet_idle : 0;
++		charged = current_thread()->cpu_time;
++		quiet_idle = idle;
++	}
+ 	if (step > QUIET_STEP_SECS * rate)
+ 		step = QUIET_STEP_SECS * rate;
+ 	return step / (rate / 1000000);

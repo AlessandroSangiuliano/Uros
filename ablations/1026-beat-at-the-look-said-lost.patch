@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #1026
+Over: 1026-widen-beat-at-the-look.patch
+Takes out: the look at the boot processor's APIC as it finds the RTC silent -- an interrupt that is there, and that the look itself holds up, is said to be lost
+Run: --entry 14 300 -smp 1
+Expect: clock_event: the backstop, the RTC, was silent [0-9]+ ms while the master looked every [0-9]+ ms at most: its register C read again, the 1st time -- WRONG \(#1061\)
+
+diff --git a/uros/src/mach_kernel/x86_64/time/backstop.c b/uros/src/mach_kernel/x86_64/time/backstop.c
+index 7f33c6f52..7de786cf1 100644
+--- a/uros/src/mach_kernel/x86_64/time/backstop.c
++++ b/uros/src/mach_kernel/x86_64/time/backstop.c
+@@ -387,7 +387,7 @@ backstop_tick(void)
+ 		mended_asked++;
+ 	} else if (away) {
+ 		mended_unseen++;
+-	} else if (!beaten || coming) {
++	} else if (!beaten) {	/* 1026-beat-at-the-look-said-lost */
+ 		k = still;
+ 		if (k < BACKSTOP_SAID) {
+ 			still_ms[k] = (uint32_t)

@@ -345,7 +345,9 @@ LOST=0 UNSEEN=0 LOST_WHERE=""
 #             its next tick, in HLT under KVM without cpu-pm=on and under TCG,
 #             in MWAIT where CPUID offers one; a cross-call to it was answered
 #             in time while it waited, and while it ran a thread, each call
-#             once; NOT ASKED on one processor (#738)
+#             once; NOT ASKED on one processor (#738).  And idle_queue_test's
+#             [queue] and [requeue] PASS: a thread queued beside a processor
+#             that goes idle meanwhile is not left there (#1026)
 #   chora     the harness's verdict, of entry 68, where bootstrap reads
 #             chora.conf: bootstrap's line that -f chose it, the first chora's
 #             three lines -- the claim, its registers mapped, an interrupt
@@ -1763,15 +1765,19 @@ judge() {	# entry verdict log-of-the-harness full-log accelerator -smp
 	# says NOT ASKED and asks nothing.  The note is the verdict's word, not
 	# its line.
 	idlewake) out=$(grep -a 'idle_wake_test: \(\[wait\] \)\?\(PASS\|WRONG\|NOT ASKED\)' "$f" | head -n 1)
-		bad=$(grep -a -o 'idle_wake_test: \[[a-z ]*\] WRONG' "$f" | head -n 1)
+		bad=$(grep -a -o 'idle_\(wake\|queue\)_test: \[[a-z ]*\] WRONG' "$f" | head -n 1)
 		case $out in
 		*"idle_wake_test: [wait] PASS"*)
 			if [ -n "$bad" ]; then
-				NOTE="idle_wake_test said ${bad#idle_wake_test: }"; false
+				NOTE="${bad%%: *} said ${bad#*: }"; false
 			elif ! grep -a -q 'idle_wake_test: \[call\] PASS' "$f"; then
 				NOTE="idle_wake_test said no [call] PASS"; false
 			elif ! grep -a -q 'idle_wake_test: \[call busy\] PASS' "$f"; then
 				NOTE="idle_wake_test said no [call busy] PASS"; false
+			elif ! grep -a -q 'idle_queue_test: \[queue\] PASS' "$f"; then
+				NOTE="idle_queue_test said no [queue] PASS"; false
+			elif ! grep -a -q 'idle_queue_test: \[requeue\] PASS' "$f"; then
+				NOTE="idle_queue_test said no [requeue] PASS"; false
 			else
 				harness_ended "$h"
 			fi ;;

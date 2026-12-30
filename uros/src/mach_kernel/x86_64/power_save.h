@@ -57,6 +57,19 @@ void		machine_idle(int mycpu);
 void		machine_idle_exit(int mycpu);
 
 /*
+ * #1026: a handler cannot print, and leaves what it found for an idle
+ * processor to say as it passes (machine_idle()).  While every processor had
+ * its tick one passed within ten milliseconds; now those with nothing to run
+ * sleep, and a busy one may leave a note that nobody reads.  So whoever leaves
+ * one says so, and the next tick of a processor with a thread to run wakes one
+ * that waits.  From an interrupt handler, both.
+ */
+void		machine_idle_note(void);
+void		machine_idle_poke(void);
+int		machine_idle_noted(void);	/* left, and not read yet */
+uint32_t	machine_idle_pokes(void);	/* woken for one, so far */
+
+/*
  * Wake the target, which may be waiting.  Called by thread_setrun() at
  * splsched, immediately after publishing next_thread and the DISPATCHING
  * state -- the ordering matters and is explained in x86_64/cpu/idle.c.

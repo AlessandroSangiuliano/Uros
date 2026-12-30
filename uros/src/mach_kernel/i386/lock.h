@@ -310,6 +310,19 @@ static __inline__ long	atomic_add_fetchl(long * p, long delta)
 #endif /* NEED_ATOMIC */
 }
 
+/*
+ * A store before this is visible to the other processors before a load after
+ * it is satisfied (#1026), under x86-64's name for it (x86_64/sync/barrier.h),
+ * for the code that both compile.  The locked no-op on the stack that #338 and
+ * the idle halt use, since an i686 has no mfence.
+ */
+#if NEED_ATOMIC
+#define	smp_mb()	__asm__ volatile("lock; addl $0,0(%%esp)"	\
+					 ::: "memory", "cc")
+#else /* NEED_ATOMIC */
+#define	smp_mb()	__asm__ volatile("" ::: "memory")
+#endif /* NEED_ATOMIC */
+
 
 #if	0
 /*

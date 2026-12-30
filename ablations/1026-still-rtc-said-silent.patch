@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #1026
+Over: 1026-widen-rtc-stands-still.patch
+Takes out: what the RTC's register C says of a silence -- a clock that has not beaten is said to have lost an interrupt, as one whose host did not run what emulates it was
+Run: --entry 14 300 -smp 1
+Expect: clock_event: the backstop, the RTC, was silent [0-9]+ ms while the master looked every [0-9]+ ms at most: its register C read again, the 1st time -- WRONG \(#1061\)
+
+diff --git a/uros/src/mach_kernel/x86_64/time/backstop.c b/uros/src/mach_kernel/x86_64/time/backstop.c
+index 5867729ea..6663b995f 100644
+--- a/uros/src/mach_kernel/x86_64/time/backstop.c
++++ b/uros/src/mach_kernel/x86_64/time/backstop.c
+@@ -378,7 +378,7 @@ backstop_tick(void)
+ 		mended_asked++;
+ 	} else if (away) {
+ 		mended_unseen++;
+-	} else if (!beaten || coming) {
++	} else if (coming) {	/* 1026-still-rtc-said-silent */
+ 		k = still;
+ 		if (k < BACKSTOP_SAID) {
+ 			still_ms[k] = (uint32_t)

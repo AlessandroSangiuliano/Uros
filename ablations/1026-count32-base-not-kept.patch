@@ -1,0 +1,19 @@
+Kind: ablation
+Issue: #1026
+Takes out: the callout that takes a 32-bit count's base again -- 2^31 counts after it, 21 s at 100 MHz, the count can no longer be told from one behind the base, and the time stands still until it has gone round
+Run: --entry 80 600 -smp 4
+Expect: clock_event: window [0-9]+ on .*, -?[0-9]+ by the timebase \(#593\) -- WRONG: every wait goes by the timebase, and it did not go with the TSC \(#1026\)
+
+diff --git a/uros/src/mach_kernel/x86_64/time/timebase.c b/uros/src/mach_kernel/x86_64/time/timebase.c
+index f8310059f..8cda42d25 100644
+--- a/uros/src/mach_kernel/x86_64/time/timebase.c
++++ b/uros/src/mach_kernel/x86_64/time/timebase.c
+@@ -406,7 +406,7 @@ void
+ timebase_keep_start(void)
+ {
+ 	callout_init(&tb_keep_callout);
+-	tb_keep_started = 1;
++	tb_keep_started = 0;	/* 1026-count32-base-not-kept */
+ 	tb_keep_arm();
+ }
+ 

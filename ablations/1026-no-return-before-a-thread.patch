@@ -1,0 +1,21 @@
+Kind: ablation
+Issue: #1026
+Takes out: the tick's return as an idle processor has a thread to run (machine_idle_exit()) -- the thread runs with its processor's tick stopped, and nothing ends its turn: the check that every switch of a development kernel makes stops the machine at the first
+Accel: tcg,kvm
+Run: --entry 0 300 -smp 4
+Expect: cpu [0-9]+ switches from thread 0x[0-9a-f]+ to thread 0x[0-9a-f]+ with its tick stopped: nothing would end that one's turn \(#1026\)
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/idle.c b/uros/src/mach_kernel/x86_64/cpu/idle.c
+index 21577d15e..382d453ba 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/idle.c
++++ b/uros/src/mach_kernel/x86_64/cpu/idle.c
+@@ -825,8 +825,7 @@ machine_idle_exit(int mycpu)
+ 	 * whether a user task's thread ran (cpu/quiet_census.c).
+ 	 */
+ 
+-	/* #1026: and the thread finds its processor's tick on. */
+-	clock_event_idle_exit((unsigned) mycpu);
++	/* 1026-no-return-before-a-thread: its processor's tick left as it is */
+ }
+ 
+ /* #1026: something noted for the next idle pass to say (<power_save.h>). */

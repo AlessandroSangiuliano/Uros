@@ -8,23 +8,20 @@ Expect: clock_event: cpu 0's timer interrupt for its [a-z]+ never came, .*the 2n
 Note: without -s, which ablations-in-slots cannot give two boots side by side, one gdb stub's port each: the timer left armed for the deadline gone by, the backstop's next interrupt finds the same loss again, a second note the fixed tree over the widen never says
 
 diff --git a/uros/src/mach_kernel/x86_64/time/clock_event.c b/uros/src/mach_kernel/x86_64/time/clock_event.c
-index 540fb0dcd..33acf7ce4 100644
+index f19159117..689906cc7 100644
 --- a/uros/src/mach_kernel/x86_64/time/clock_event.c
 +++ b/uros/src/mach_kernel/x86_64/time/clock_event.c
-@@ -1786,16 +1786,8 @@ clock_event_lost(unsigned cpu, unsigned by)
- 		lost_count[cpu] = k + 1;
+@@ -2268,13 +2268,8 @@ clock_event_lost(unsigned cpu, unsigned by)
+ 		machine_idle_note();
  	}
  
--	(void) clock_event_arm_tick();
+-	if (tick_idle[cpu].off)
+-		armed_tsc[cpu] = 0;
+-	else
+-		(void) clock_event_arm_tick();
 -	c = callout_due_tsc[cpu];
--	if (c != 0 && c < armed_tsc[cpu]) {
--		if (c < now)
--			c = now;
--		if (ops->arm_until(c)) {
--			armed_tsc[cpu] = c;
--			armed_for_callout[cpu] = 1;
--		}
--	}
+-	if (c != 0 && (armed_tsc[cpu] == 0 || c < armed_tsc[cpu]))
+-		(void) timer_arm_until(cpu, c < now ? now : c, 1);
 +	/* 1061-lost-timer-not-armed-again: the loss noted, the timer left */
 +	(void) c;
  	return 1;

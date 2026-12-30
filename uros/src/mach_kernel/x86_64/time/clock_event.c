@@ -46,10 +46,10 @@
 #include <x86_64/time/window.h>		/* #593: what both windows share */
 #include <x86_64/cpu/iommu.h>		/* #598: the refusals, before the panic */
 #include <x86_64/time/backstop.h>	/* #1061: a second interrupt */
+#include <kern/processor.h>		/* #1026: is this processor idle */
+#include <kern/sched.h>			/* #1026: pset_quantum_update */
+#include <x86_64/power_save.h>		/* #1026: machine_idle_note, _poke */
 
-/* Stamped here, read by x86_64/time/clock_dev.c's wall_gettime (#318). */
-/* And the monotonic clock advanced with the same stamp (#923). */
-extern void			urmach_monotonic_tick(void);
 /* The monotonic time through clock_dev.c's floor: the queues' clock (#1025). */
 extern uint64_t			urmach_monotonic_ns(void);
 #include <cpus.h>			/* NCPUS */
@@ -84,12 +84,10 @@ extern uint64_t			urmach_monotonic_ns(void);
  * Why not slower.  10 ms is already a coarse quantum; below that the tick
  * stops being able to express the scheduler's own accounting.
  *
- * ⚠️ And today the rate is what an idle processor costs as well: every arm is
- * one tick, busy or idle.  #1024 measured it on omen's and OMEGA's metal: a
- * processor with nothing to run for ten seconds was woken a hundred times a
- * second, every time by its own tick.  An idle processor that arms for its
- * next deadline instead, which would make the tick a fallback and not the
- * heartbeat, is #1026's (#318 found this comment saying it already did).
+ * And only a processor that has a thread to run pays it (#1026).  Until then
+ * every arm was one tick, busy or idle, and #1024 measured what that cost on
+ * omen's and OMEGA's metal: a processor with nothing to run for ten seconds
+ * was woken a hundred times a second, every time by its own tick.
  */
 #define	CLOCK_EVENT_HZ		100u
 #define	NS_PER_SEC		1000000000ULL
@@ -200,9 +198,9 @@ static void tscdl_setup(uint8_t vector)
  *
  * Counted from now, every period is the interval plus however long the tick
  * took to be delivered and handled, so the tick runs slow by exactly that,
- * every period -- and the kernel's time of day with it: utime_tick() advances
- * `time' by one tick per tick of the boot processor, and REALTIME_CLOCK is
- * `time' (clock_dev.c).  Measured on one binary at four processors, ten-second
+ * every period -- and the kernel's time of day with it, which the boot
+ * processor's ticks kept until #318: since #1026 it is read from the timebase,
+ * tick or no tick.  Measured on one binary at four processors, ten-second
  * windows against the TSC and the PM timer: the TSC deadline delivered 985 to
  * 991 ticks per thousand under KVM and the LAPIC countdown 951 to 970 under
  * TCG -- a clock 1.5% and 3.5% slow -- while the HPET's broadcast, which
@@ -240,10 +238,64 @@ static unsigned char	armed_for_callout[NCPUS];
 static volatile uint64_t	callout_due_tsc[NCPUS];
 static unsigned char	in_clock_handler[NCPUS];
 static uint64_t		callout_interrupts[NCPUS];
+static uint64_t		callout_for_nothing[NCPUS];	/* none was due */
 static uint64_t		callout_messages[NCPUS];
 
+/*
+ * 🔑 A PROCESSOR WITH NOTHING TO RUN HAS NO TICK (#1026).
+ *
+ * What the tick does, it does for the thread it finds: its quantum, its
+ * priority that goes down with use, which half of its time it is in, and the
+ * quiescent state of one that neither switches nor waits.  A processor with
+ * nothing to run has none of these, and since #318, #1025 and #788 the clocks,
+ * the waits and the processors' times are read from the timebase and the TSC
+ * and count no ticks.
+ *
+ *   IT STOPS at the tick that finds the processor idle, in place of the arm
+ *   for the next one: the timer is armed for the processor's callout queue
+ *   alone, or for nothing.  And as the processor goes to wait, if the last
+ *   time it was stopped for a tick or more (`longer').  So one that waits for
+ *   microseconds at a time, as between two halves of an RPC, never stops it
+ *   and pays nothing; one with a little work every fifty milliseconds takes no
+ *   tick for it.
+ *
+ *   IT COMES BACK before the processor runs a thread (clock_event_idle_exit()),
+ *   at the next point of the schedule it had: due_tsc[] stays where that is
+ *   counted from, and the ticks that went by are counted as skipped.
+ *
+ *   IT IS KEPT while tick_wanted() finds a reason, and comes back to an idle
+ *   processor that finds one as it goes to wait -- there alone, so that
+ *   whoever gives a reason to a processor that sleeps has only to wake it.
+ *
+ * `off' and what is counted with it are the processor's own, written with
+ * interrupts off.  `seq' is odd while they change, due_tsc[] with them, for
+ * whoever reads them from another processor (clock_event_ticks_skipped()).
+ */
+struct tick_idle {
+	volatile uint32_t	seq;
+	volatile uint32_t	off;		/* stopped now */
+	uint32_t		longer;	/* the last time, a tick or more */
+	volatile uint64_t	skipped; /* ticks, up to the last return */
+	uint64_t		stops;
+} __attribute__((aligned(64)));
+
+static struct tick_idle	tick_idle[NCPUS];
+static volatile int	tick_held;	/* clock_event_tick_hold()'s */
+static int		tick_idle_asked;	/* idle_tick=1 */
+
+static uint64_t	tick_counts(void);
+static void	tick_idle_set(unsigned cpu, uint32_t off, uint64_t due,
+			      uint64_t skipped);
+static int	tick_finds_idle(void);
+static int	tick_wanted(unsigned cpu);
+static void	tick_stop(unsigned cpu);
+static void	tick_restart(unsigned cpu);
+static int	clock_event_queue_at_the_tick(void);
+static void	clock_event_master_looks(struct trap_frame *frame);
+
 static void	clock_event_callout_arm(unsigned cpu);
-static void	clock_event_callout_interrupt(unsigned cpu);
+static void	clock_event_callout_interrupt(unsigned cpu,
+					      struct trap_frame *frame);
 static void	clock_event_callout_message(struct trap_frame *frame);
 
 /*
@@ -281,6 +333,7 @@ static uint64_t			lost_latest[NCPUS];
  */
 static volatile unsigned char	lost_asked[NCPUS];
 static volatile unsigned char	lost_asked_by[NCPUS];
+static unsigned char		lose_when_stopped[NCPUS];	/* [8]'s */
 
 static int	clock_event_lost(unsigned cpu, unsigned by);
 static void	clock_event_lost_knock(unsigned me);
@@ -359,15 +412,23 @@ static void tscdl_stop(void)
  * #1025: fire at `tsc', absolute as the register is.  Zero would disarm it
  * (tscdl_stop()); one count has gone by as surely.
  */
-static int tscdl_arm_until(uint64_t tsc)
+static uint64_t tscdl_arm_until(uint64_t tsc)
 {
-	wrmsr(MSR_IA32_TSC_DEADLINE, tsc != 0 ? tsc : 1);
-	return 1;
+	if (tsc == 0)
+		tsc = 1;
+	wrmsr(MSR_IA32_TSC_DEADLINE, tsc);
+	return tsc;
+}
+
+/* #1026: zero is "no deadline", and the LVT is left as it was set up. */
+static void tscdl_disarm(void)
+{
+	wrmsr(MSR_IA32_TSC_DEADLINE, 0);
 }
 
 static const struct clock_event_ops tscdl_ops = {
 	"tsc-deadline", tscdl_probe, tscdl_setup, tscdl_arm, tscdl_stop, 0,
-	tscdl_arm_until
+	tscdl_arm_until, tscdl_disarm
 };
 
 /* ----------------------------------------------------- lapic one-shot --- */
@@ -435,8 +496,12 @@ static void lapic_stop_ev(void)
  * the countdown does not end before the TSC reaches it: a callout's interrupt
  * a little early finds nothing due and costs a second one.  With no TSC rate
  * there is no `tsc' to count to, and machine_callout_new() asks for none.
+ *
+ * #1026: and as far as its 32 bits go, 68 seconds at QEMU's 62.5 MHz: answered
+ * is where the countdown ends, which is where the interrupt is late from
+ * (clock_event_lost()).
  */
-static int lapic_arm_until(uint64_t tsc)
+static uint64_t lapic_arm_until(uint64_t tsc)
 {
 	uint64_t hz = lapic_timer_hz(), rate = tsc_hz(), now, d, count;
 
@@ -448,19 +513,42 @@ static int lapic_arm_until(uint64_t tsc)
 	count = (d / rate) * hz + ((d % rate) * hz + rate - 1) / rate;
 	if (count == 0)
 		count = 1;
-	if (count > 0xFFFFFFFFULL)
+	if (count > 0xFFFFFFFFULL) {
 		count = 0xFFFFFFFFULL;
-	return lapic_timer_oneshot_arm((uint32_t)count);
+		d = (count / hz) * rate + ((count % hz) * rate) / hz;
+	}
+	return lapic_timer_oneshot_arm((uint32_t)count) ? now + d : 0;
 }
 
 static const struct clock_event_ops lapic_ops = {
 	"lapic-oneshot", lapic_probe_ev, lapic_setup_ev, lapic_arm,
-	lapic_stop_ev, 0, lapic_arm_until
+	lapic_stop_ev, 0, lapic_arm_until, lapic_timer_oneshot_disarm
 };
 
 /* --------------------------------------------------------- selection ---- */
 
 static const struct clock_event_ops *ops;
+
+/*
+ * The timer armed for `tsc', or for as near it as it can count, and where that
+ * is kept: for the callout queue's next event, or for the tick's.  0 where the
+ * backend refused, and nothing is changed; and where it arms no such deadline,
+ * which one that has the tick stopped finds when the tick is leaving for the
+ * HPET (clock_event_leave(), #1026).
+ */
+static int
+timer_arm_until(unsigned cpu, uint64_t tsc, int for_callout)
+{
+	const struct clock_event_ops	*to = ops;	/* once: it changes */
+	uint64_t			at;
+
+	at = to->arm_until != 0 ? to->arm_until(tsc) : 0;
+	if (at == 0)
+		return 0;
+	armed_tsc[cpu] = at;
+	armed_for_callout[cpu] = (unsigned char) for_callout;
+	return 1;
+}
 
 /*
  * Preference order, best first.  Kept as a table so that adding a backend is
@@ -508,6 +596,13 @@ clock_event_init(uint8_t vector)
 	forced_lapic = boot_flag('T');
 	forced_hpet = boot_flag('H');
 	task_panic_armed = boot_flag('t');
+	{
+		uint64_t	v;
+
+		/* #1026: every processor's tick kept on, for an A/B on one
+		 * binary. */
+		tick_idle_asked = boot_value("idle_tick", &v) == 1 && v != 0;
+	}
 
 	ops = (const struct clock_event_ops *) 0;
 	for (i = 0; i < sizeof(backends) / sizeof(backends[0]); i++) {
@@ -672,6 +767,40 @@ clock_event_arm_cost(uint64_t *cycles, unsigned n, unsigned *on_cpu)
 }
 
 /*
+ * #1026: and what one stop of this processor's tick and its return cost, timed
+ * the same way: tick_stop() and tick_restart(), as an idle stretch of a tick
+ * or more calls them, the queue's look and the timer's arms in them.  Each
+ * with interrupts off, and on again between one and the next, for the tick
+ * that falls due there; one that falls due between a stop and its return is
+ * skipped, as any that an idle processor sleeps through.  0 where no processor
+ * stops its tick.
+ */
+unsigned
+clock_event_idle_cost(uint64_t *cycles, unsigned n, unsigned *on_cpu)
+{
+	unsigned	cpu, i;
+	uint64_t	t0;
+
+	if (clock_event_tick_kept() != 0)
+		return 0;
+	for (i = 0; i < n; i++) {
+		percpu_intr_disable();
+		cpu = cpu_number();
+		if (cpu >= NCPUS) {
+			percpu_intr_enable();
+			return 0;
+		}
+		*on_cpu = cpu;
+		t0 = rdtsc_ordered();
+		tick_stop(cpu);
+		tick_restart(cpu);
+		cycles[i] = rdtsc_ordered() - t0;
+		percpu_intr_enable();
+	}
+	return n;
+}
+
+/*
  * #594, #593: the tick leaves a clock the watchdog has named -- the TSC, or
  * the HPET's counter.
  *
@@ -704,11 +833,17 @@ static const struct clock_event_ops *leaving;
 static void
 clock_event_resetup(void *arg)
 {
+	unsigned	cpu = cpu_number();
+
 	(void) arg;
+	/* #1026: the tick back first, its skipped ones counted by the clock
+	 * that it had; an idle processor stops the new one if it can. */
+	if (cpu < NCPUS && tick_idle[cpu].off)
+		tick_restart(cpu);
 	leaving->stop();
 	ops->setup(event_vector);
 	(void) ops->arm(tick_ns);
-	clock_event_callout_arm(cpu_number());	/* #1025 */
+	clock_event_callout_arm(cpu);	/* #1025 */
 }
 
 static int
@@ -779,6 +914,12 @@ uint64_t
 clock_event_callout_interrupts(unsigned cpu)
 {
 	return cpu < NCPUS ? callout_interrupts[cpu] : 0;
+}
+
+uint64_t
+clock_event_callouts_for_nothing(unsigned cpu)
+{
+	return cpu < NCPUS ? callout_for_nothing[cpu] : 0;
 }
 
 /*
@@ -1036,6 +1177,7 @@ clock_selftest(unsigned cpu)
 		 */
 		smp_wmb();
 		clock_report[cpu].pending |= CLOCK_REPORT_FIRST;
+		machine_idle_note();
 		return;
 	}
 	/*
@@ -1050,6 +1192,7 @@ clock_selftest(unsigned cpu)
 	clock_report[cpu].elapsed = rdtsc() - selftest_tsc0[cpu];
 	smp_wmb();
 	clock_report[cpu].pending |= CLOCK_REPORT_RATE;
+	machine_idle_note();
 }
 
 /* ---------------------------------------------- the tick's windows ---- */
@@ -1066,21 +1209,35 @@ clock_selftest(unsigned cpu)
  * clock_event_drain_reports().  The PM timer's total is added up a tick at a
  * time, because at 24 bits it wraps every 4.7 s; a gap between two ticks
  * longer than four seconds by the TSC makes that total no longer a time, and
- * the line says so.
+ * the line says so.  With its tick stopped, by the interrupts that the boot
+ * processor goes on taking (clock_event_master_looks()).
+ *
+ * #1026: what a processor is owed is a tick for each point of its schedule,
+ * and it does not take those that come while it has nothing to run.  The line
+ * says how many it took and how many it skipped, and judges the two together:
+ * a clock that stopped under a thread takes none and skips none.
+ *
+ * #1026: and the timebase, which every wait and every clock is read from, over
+ * the same window: within a tenth of the TSC, or it stood still -- a 32-bit
+ * count whose base nobody took again does, for half of the time, and so does
+ * everybody who would say so.  Not judged on the tick, which is what the
+ * window counts.
  */
 static struct {
 	int		open;
 	unsigned	index;
-	uint64_t	tsc0, tsc_last;
+	uint64_t	tsc0, tsc_last, tb0;
 	struct pm_total	pm;
 	unsigned long	ticks0[NCPUS];
+	uint64_t	skipped0[NCPUS];
 } tw;
 
 static struct {
 	unsigned	index;
-	uint64_t	tsc, pm;
+	uint64_t	tsc, pm, tb;
 	int		pm_valid;
 	unsigned long	ticks[NCPUS];
+	uint64_t	skipped[NCPUS];
 } tw_report;
 
 static volatile int	tw_pending;
@@ -1091,9 +1248,12 @@ tick_window_open(uint64_t now)
 {
 	unsigned c;
 
-	for (c = 0; c < NCPUS; c++)
+	for (c = 0; c < NCPUS; c++) {
 		tw.ticks0[c] = tick_count[c];
+		tw.skipped0[c] = clock_event_ticks_skipped(c);
+	}
 	tw.tsc0 = tw.tsc_last = now;
+	tw.tb0 = timebase_mono_ns();
 	pm_total_open(&tw.pm);
 	tw.open = 1;
 }
@@ -1127,11 +1287,16 @@ tick_window_account(void)
 	} else {
 		tw_report.index = tw.index;
 		tw_report.tsc = now - tw.tsc0;
+		tw_report.tb = timebase_mono_ns() - tw.tb0;
 		tw_report.pm = tw.pm.sum;
 		tw_report.pm_valid = pm_total_valid(&tw.pm);
-		for (c = 0; c < NCPUS; c++)
+		for (c = 0; c < NCPUS; c++) {
 			tw_report.ticks[c] = tick_count[c] - tw.ticks0[c];
+			tw_report.skipped[c] = clock_event_ticks_skipped(c) -
+					       tw.skipped0[c];
+		}
 		handoff_publish(&tw_pending);
+		machine_idle_note();
 	}
 	tw.index++;
 	tick_window_open(now);
@@ -1140,8 +1305,9 @@ tick_window_account(void)
 static void
 tick_window_print(void)
 {
-	uint64_t	rate = tsc_hz();
+	uint64_t	rate = tsc_hz(), ms, by_tsc;
 	unsigned	c;
+	int		still = 0, back;
 	struct line	l;
 
 	if (!handoff_claim(&tw_pending))
@@ -1178,15 +1344,29 @@ tick_window_print(void)
 			put_s(&l, ", which without a TSC rate cannot be "
 				  "checked for a gap longer than its wrap");
 	}
+	back = (int64_t) tw_report.tb < 0;
+	ms = (back ? 0 - tw_report.tb : tw_report.tb) / 1000000;
+	put_s(&l, back ? ", -" : ", ");
+	put_u(&l, ms);
+	put_s(&l, " by the timebase");
 	if (tw_dropped != 0)
 		put_s(&l, "; windows were dropped while one waited to be "
 			  "printed");
 	put_s(&l, " (#593)");
-	/* #920: for the log, not the screen: no verdict in this line */
-	printf_log_only("%s\n", l.b);
+	if (rate != 0 && timebase_resolution_ns() < tick_ns) {
+		by_tsc = tw_report.tsc * 1000 / rate;
+		still = back || ms < by_tsc - by_tsc / 10 ||
+			ms > by_tsc + by_tsc / 10;
+	}
+	if (still)
+		put_s(&l, " -- WRONG: every wait goes by the timebase, and it "
+			  "did not go with the TSC (#1026)");
+	/* #920: for the log, not the screen, but where there is a verdict */
+	printf_log_only_if(!still, "%s\n", l.b);
 
 	for (c = 0; c < NCPUS; c++) {
 		uint64_t	t = tw_report.ticks[c];
+		uint64_t	skipped = tw_report.skipped[c];
 		int		judged = 0;
 		int		wrong = 1;
 		uint64_t	permille = 0;
@@ -1208,6 +1388,12 @@ tick_window_print(void)
 		put_u(&l, t);
 		put_s(&l, " ticks in window ");
 		put_u(&l, tw_report.index);
+		if (skipped != 0) {
+			put_s(&l, ", and skipped ");
+			put_u(&l, skipped);
+			put_s(&l, " with nothing to run");
+			t += skipped;
+		}
 		if (rate != 0 && tw_report.tsc != 0) {
 			permille = t * 1000 * rate
 				   / ((uint64_t) event_hz * tw_report.tsc);
@@ -1404,9 +1590,17 @@ clock_event_tick(struct trap_frame *frame)
 	 * and none of the tick's work, which waits for the tick's own deadline.
 	 */
 	if (cpu < NCPUS && armed_for_callout[cpu]) {
-		clock_event_callout_interrupt(cpu);
+		clock_event_callout_interrupt(cpu, frame);
 		return;
 	}
+
+	/*
+	 * #1026: a tick that had fired already as its processor stopped it, and
+	 * was waiting for its interrupts to be on.  It was not stopped in time,
+	 * and this is a tick like any other.
+	 */
+	if (cpu < NCPUS && tick_idle[cpu].off)
+		tick_idle_set(cpu, 0, due_tsc[cpu], 0);
 
 	/*
 	 * A real frame always has a code segment with the selector's index
@@ -1482,16 +1676,6 @@ clock_event_tick(struct trap_frame *frame)
 		ddb_poll_console(frame);
 
 	disable_preemption();
-
-	/*
-	 * #318: the anchor the wall clock interpolated from, stamped here before
-	 * hertz_tick() advanced the kept time, is gone with the interpolation:
-	 * both clocks read the timebase (x86_64/time/timebase.c), and utime_tick()
-	 * sets `time' from it.  What is left is the monotonic clock's count for a
-	 * machine with no timebase, a tick at a time, on the master processor.
-	 */
-	if (cpu == (unsigned) master_cpu)
-		urmach_monotonic_tick();
 
 	/*
 	 * ⚠️ The full rip, not its low half.  #453 widened this argument to
@@ -1592,10 +1776,16 @@ clock_event_tick(struct trap_frame *frame)
 	 */
 	if (!trap_in_replay())
 		lapic_eoi();
-	(void) clock_event_arm_tick();
-	clock_event_callout_arm(cpu);	/* #1025: the queue's, if sooner */
+	if (cpu < NCPUS && tick_finds_idle() && !tick_wanted(cpu)) {
+		(void) next_due_tsc(rdtsc(), tick_counts());
+		tick_stop(cpu);			/* #1026 */
+	} else {
+		(void) clock_event_arm_tick();
+		clock_event_callout_arm(cpu);	/* #1025: if sooner */
+	}
 	if (cpu == (unsigned) master_cpu)
 		backstop_tick();	/* #1061: is the backstop beating */
+	machine_idle_poke();		/* #1026: what was noted for one idle */
 
 	/*
 	 * And the other half of the pair above (#461).
@@ -1625,13 +1815,15 @@ clock_event_tick(struct trap_frame *frame)
  * read now: what a backend arms by.  Off by the difference of the two clocks'
  * rates over the wait where the timebase is not on the TSC -- a callout's
  * interrupt that comes a little early finds it not due and is armed again.
- * Four seconds at most, past which the tick comes first anyway.  0 with no
- * TSC rate.
+ * And one that comes late is late by as much, which the next tick put an end
+ * to until an idle processor had none (#1026): so four seconds at most there,
+ * and the queue is looked at again.  An hour at most where the two are one
+ * clock, so that nothing here can overflow.  0 with no TSC rate.
  */
 static uint64_t
 callout_ns_to_tsc(uint64_t when)
 {
-	uint64_t	rate = tsc_hz(), now_tsc, now_ns, d;
+	uint64_t	rate = tsc_hz(), now_tsc, now_ns, d, most;
 
 	if (rate == 0)
 		return 0;
@@ -1640,8 +1832,9 @@ callout_ns_to_tsc(uint64_t when)
 	if (when <= now_ns)
 		return now_tsc;
 	d = when - now_ns;
-	if (d > 4 * NS_PER_SEC)
-		d = 4 * NS_PER_SEC;
+	most = (timebase_on_tsc() ? 3600 : 4) * NS_PER_SEC;
+	if (d > most)
+		d = most;
 	return now_tsc + (d / NS_PER_SEC) * rate
 	       + ((d % NS_PER_SEC) * rate + NS_PER_SEC - 1) / NS_PER_SEC;
 }
@@ -1660,11 +1853,288 @@ clock_event_callout_arm(unsigned cpu)
 	if (cpu >= NCPUS || ops == 0 || ops->arm_until == 0)
 		return;
 	c = callout_due_tsc[cpu];
-	if (c != 0 && (armed_tsc[cpu] == 0 || c < armed_tsc[cpu]) &&
-	    ops->arm_until(c)) {
-		armed_tsc[cpu] = c;
-		armed_for_callout[cpu] = 1;
+	if (c != 0 && (armed_tsc[cpu] == 0 || c < armed_tsc[cpu]))
+		(void) timer_arm_until(cpu, c, 1);
+}
+
+/* ----------------------------------- a processor with nothing to run ---- */
+
+/* The tick's interval in TSC counts, as the backends' arm computes it. */
+static uint64_t
+tick_counts(void)
+{
+	uint64_t	rate = tsc_hz();
+
+	return (tick_ns / NS_PER_SEC) * rate
+	     + ((tick_ns % NS_PER_SEC) * rate) / NS_PER_SEC;
+}
+
+/* tick_idle[] and the schedule it is counted from, for a reader elsewhere. */
+static void
+tick_idle_set(unsigned cpu, uint32_t off, uint64_t due, uint64_t skipped)
+{
+	struct tick_idle	*t = &tick_idle[cpu];
+
+	t->seq++;
+	smp_wmb();
+	due_tsc[cpu] = due;
+	t->skipped += skipped;
+	t->off = off;
+	smp_wmb();
+	t->seq++;
+}
+
+/* Whether the tick found its processor with nothing to run. */
+static int
+tick_finds_idle(void)
+{
+	processor_t	me = current_processor();
+
+	return me->state == PROCESSOR_IDLE &&
+	       current_thread() == me->idle_thread;
+}
+
+/*
+ * Why no processor of this machine stops its tick, or null where one with
+ * nothing to run does.  With the callout queues run at the tick
+ * (clock_event_queue_at_the_tick()) the tick is what ends every wait.
+ */
+const char *
+clock_event_tick_kept(void)
+{
+	return tick_idle_asked ? "idle_tick=1 on the command line"
+	     : ops == 0 || ops->arm_until == 0
+	     ? "the clock is the HPET's broadcast, which no processor arms"
+	     : tsc_hz() == 0 ? "the TSC has no rate to arm a deadline by"
+	     : clock_event_queue_at_the_tick() ? "the timebase counts the ticks"
+	     : (const char *) 0;
+}
+
+int
+clock_event_first_ticks(unsigned cpu)
+{
+	return cpu < NCPUS && selftest_ticks[cpu] <= event_hz / 10;
+}
+
+/*
+ * What an idle processor still ticks for: asked at its tick, and each time it
+ * goes to wait.
+ *
+ *   - no processor of the machine stops its tick (clock_event_tick_kept());
+ *   - a test counts ticks, or waits for one (clock_event_tick_hold());
+ *   - the first tenth of a second of them, which every processor takes: did a
+ *     tick arrive, and is its rate right (clock_selftest());
+ *   - a grace period that a callback queued here waits for, which moves a step
+ *     at a tick (urmach_rcu_needs_tick()).
+ */
+static int
+tick_wanted(unsigned cpu)
+{
+	return clock_event_tick_kept() != 0 || tick_held != 0 ||
+	       clock_event_first_ticks(cpu) || urmach_rcu_needs_tick();
+}
+
+/*
+ * With the tick stopped: the timer armed for this processor's queue alone, the
+ * whole of it looked at (callout_next_event()), or for nothing where nothing
+ * waits.  Interrupts off.
+ */
+static void
+timer_for_queue(unsigned cpu)
+{
+	const struct clock_event_ops	*to;
+	uint64_t			c;
+
+	disable_preemption();
+	in_clock_handler[cpu] = 1;
+	callout_next_event();
+	in_clock_handler[cpu] = 0;
+	c = callout_due_tsc[cpu];
+	if (c == 0 || !timer_arm_until(cpu, c, 1)) {
+		to = ops;
+		if (to->disarm != 0)
+			to->disarm();
+		armed_tsc[cpu] = 0;
+		armed_for_callout[cpu] = 0;
 	}
+	if (lose_when_stopped[cpu] && clock_event_lose())
+		lose_when_stopped[cpu] = 0;	/* callout_test [8]'s */
+	enable_preemption_no_check();
+}
+
+/*
+ * 🔑 THE TICK STOPPED, on a processor with nothing to run, its next deadline
+ * in due_tsc[].  Interrupts off.  A callout that another processor puts on
+ * this one's queue from here on brings its message, as ever, if it comes
+ * before what the queue's look found.
+ */
+static void
+tick_stop(unsigned cpu)
+{
+	tick_idle_set(cpu, 1, due_tsc[cpu], 0);
+	tick_idle[cpu].stops++;
+	timer_for_queue(cpu);
+}
+
+/*
+ * 🔑 AND BACK, at the next point of the schedule it had: due_tsc[] was the
+ * deadline of the first tick skipped, and each interval gone by since is
+ * another.  The timer stays armed for the queue if that comes first.
+ * Interrupts off.
+ */
+static void
+tick_restart(unsigned cpu)
+{
+	uint64_t	p = tick_counts(), due = due_tsc[cpu], now, n = 0;
+
+	if (p == 0 || due == 0) {
+		/* no rate, or no schedule, to go on by: from now */
+		tick_idle_set(cpu, 0, 0, 0);
+		(void) clock_event_arm_tick();
+		clock_event_callout_arm(cpu);
+		return;
+	}
+	now = rdtsc();
+	if (now >= due) {
+		n = (now - due) / p + 1;
+		due += n * p;
+	}
+	tick_idle_set(cpu, 0, due, n);
+	tick_idle[cpu].longer = n != 0;
+	if ((armed_tsc[cpu] == 0 || due < armed_tsc[cpu]) &&
+	    !timer_arm_until(cpu, due, 0))
+		(void) clock_event_arm_tick();
+}
+
+void
+clock_event_idle(unsigned cpu)
+{
+	if (cpu >= NCPUS)
+		return;
+	if (tick_idle[cpu].off) {
+		if (tick_wanted(cpu))
+			tick_restart(cpu);
+	} else if (tick_idle[cpu].longer && !tick_wanted(cpu)) {
+		/* the last tick's look at the load, which this one has not */
+		pset_quantum_update(current_processor()->processor_set);
+		tick_stop(cpu);
+	}
+}
+
+void
+clock_event_idle_exit(unsigned cpu)
+{
+	if (cpu >= NCPUS || !tick_idle[cpu].off)
+		return;
+	percpu_intr_disable();
+	if (tick_idle[cpu].off)
+		tick_restart(cpu);
+	percpu_intr_enable();
+}
+
+int
+clock_event_tick_off(unsigned cpu)
+{
+	return cpu < NCPUS && tick_idle[cpu].off != 0;
+}
+
+/*
+ * Up to now: with the tick stopped, a tick for each point of the schedule that
+ * has gone by since.
+ */
+uint64_t
+clock_event_ticks_skipped(unsigned cpu)
+{
+	uint64_t		p = tick_counts(), n, due, now;
+	uint32_t		seq, off;
+	struct tick_idle	*t;
+
+	if (cpu >= NCPUS)
+		return 0;
+	t = &tick_idle[cpu];
+	do {
+		while ((seq = t->seq) & 1)
+			cpu_pause();
+		smp_rmb();
+		n = t->skipped;
+		off = t->off;
+		due = *(volatile uint64_t *) &due_tsc[cpu];
+		smp_rmb();
+	} while (t->seq != seq);
+	if (off && p != 0 && due != 0) {
+		now = rdtsc();
+		if (now >= due)
+			n += (now - due) / p + 1;
+	}
+	return n;
+}
+
+/*
+ * A cross-call to every other processor.  A reason to tick that comes from
+ * elsewhere (tick_wanted()) finds an idle one asleep, and the call sends it
+ * round its idle loop, which asks as it goes to wait again.  And one whose
+ * timer is armed for its queue by a rate or a timebase that has changed since
+ * is armed by the new one.
+ */
+static void
+clock_event_look_again(void *arg)
+{
+	unsigned	cpu = cpu_number();
+
+	(void) arg;
+	if (cpu < NCPUS && tick_idle[cpu].off)
+		timer_for_queue(cpu);
+}
+
+void
+clock_event_rate_moved(void)
+{
+	disable_preemption();
+	ipi_call_others(clock_event_look_again, (void *) 0);
+	enable_preemption();
+}
+
+void
+clock_event_tick_hold(void)
+{
+	(void) __sync_add_and_fetch(&tick_held, 1);
+	clock_event_rate_moved();
+}
+
+void
+clock_event_tick_release(void)
+{
+	(void) __sync_sub_and_fetch(&tick_held, 1);
+}
+
+/* Said once in a boot, with the other lines of its clock. */
+void
+clock_event_say_idle(void)
+{
+	const char	*why = clock_event_tick_kept();
+
+	if (why != 0)
+		printf("clock_event: every processor keeps its tick, with "
+		       "nothing to run too: %s (#1026)\n", why);
+	else
+		printf("clock_event: a processor with nothing to run stops its "
+		       "tick and wakes for its own next deadline (#1026)\n");
+}
+
+/*
+ * What the boot processor's tick does for the whole machine, done with its
+ * tick stopped by the interrupts that it goes on taking: its callouts', at
+ * least two each second (recompute_priorities(), the TSC's watchdog), and the
+ * backstop's.  The debugger's way in from the console; the window over every
+ * processor's ticks, whose PM timer wraps every 4.7 s; and whether the
+ * backstop beats.
+ */
+static void
+clock_event_master_looks(struct trap_frame *frame)
+{
+	ddb_poll_console(frame);
+	tick_window_account();
+	backstop_tick();
 }
 
 /*
@@ -1675,27 +2145,28 @@ clock_event_callout_arm(unsigned cpu)
  * before the arm, for its other one.
  */
 static void
-clock_event_callout_interrupt(unsigned cpu)
+clock_event_callout_interrupt(unsigned cpu, struct trap_frame *frame)
 {
 	uint64_t	tick, c;
 
 	callout_interrupts[cpu]++;
+	if (cpu == (unsigned) master_cpu && tick_idle[cpu].off)
+		clock_event_master_looks(frame);	/* #1026 */
 	disable_preemption();
 	in_clock_handler[cpu] = 1;
-	callout_process(machine_callout_now());
+	if (callout_process(machine_callout_now()) == 0)
+		callout_for_nothing[cpu]++;
 	in_clock_handler[cpu] = 0;
 	if (!trap_in_replay())
 		lapic_eoi();
 	tick = due_tsc[cpu];
 	c = callout_due_tsc[cpu];
-	if (c != 0 && (tick == 0 || c < tick) && ops->arm_until(c)) {
-		armed_tsc[cpu] = c;
-		armed_for_callout[cpu] = 1;
-	} else if (tick != 0 && ops->arm_until(tick)) {
-		armed_tsc[cpu] = tick;
-		armed_for_callout[cpu] = 0;
-	} else {
-		(void) clock_event_arm_tick();
+	if (tick_idle[cpu].off)
+		timer_for_queue(cpu);			/* #1026: no tick */
+	else if (c == 0 || (tick != 0 && tick <= c) ||
+		 !timer_arm_until(cpu, c, 1)) {
+		if (tick == 0 || !timer_arm_until(cpu, tick, 0))
+			(void) clock_event_arm_tick();
 	}
 	enable_preemption_no_check();
 }
@@ -1743,11 +2214,13 @@ clock_event_callout_message(struct trap_frame *frame)
  * (lost_latest[]) and said, so that the second is measured against a number.
  *
  * Armed again for the next tick, and for the queue's next event if that comes
- * first -- long due by now, and so at once.  The note keeps what the timer's
- * own register read: IA32_TSC_DEADLINE, which the timer clears as it fires
- * (SDM Vol. 3A 253668-093US 13.5.4.1), so that 0 says a timer that fired and
- * an interrupt that never reached its handler, and the deadline still there a
- * timer that never fired; or the countdown, which reads 0 once it has run out.
+ * first -- long due by now, and so at once.  With the tick stopped (#1026) for
+ * the queue alone; and a timer armed for nothing has lost nothing.  The note
+ * keeps what the timer's own register read: IA32_TSC_DEADLINE, which the timer
+ * clears as it fires (SDM Vol. 3A 253668-093US 13.5.4.1), so that 0 says a
+ * timer that fired and an interrupt that never reached its handler, and the
+ * deadline still there a timer that never fired; or the countdown, which reads
+ * 0 once it has run out.
  */
 static int
 clock_event_lost(unsigned cpu, unsigned by)
@@ -1790,18 +2263,16 @@ clock_event_lost(unsigned cpu, unsigned by)
 		}
 		smp_wmb();
 		lost_count[cpu] = k + 1;
+		machine_idle_note();
 	}
 
-	(void) clock_event_arm_tick();
+	if (tick_idle[cpu].off)
+		armed_tsc[cpu] = 0;
+	else
+		(void) clock_event_arm_tick();
 	c = callout_due_tsc[cpu];
-	if (c != 0 && c < armed_tsc[cpu]) {
-		if (c < now)
-			c = now;
-		if (ops->arm_until(c)) {
-			armed_tsc[cpu] = c;
-			armed_for_callout[cpu] = 1;
-		}
-	}
+	if (c != 0 && (armed_tsc[cpu] == 0 || c < armed_tsc[cpu]))
+		(void) timer_arm_until(cpu, c < now ? now : c, 1);
 	return 1;
 }
 
@@ -1813,7 +2284,7 @@ clock_event_lost(unsigned cpu, unsigned by)
  * one, is found too.  Its handler's context: interrupts off.
  */
 void
-clock_event_backstop_check(void)
+clock_event_backstop_check(struct trap_frame *frame)
 {
 	unsigned	cpu = cpu_number();
 
@@ -1821,6 +2292,8 @@ clock_event_backstop_check(void)
 		return;
 	(void) clock_event_lost(cpu, CLOCK_EVENT_LOST_BY_BACKSTOP);
 	clock_event_lost_knock(cpu);
+	if (tick_idle[cpu].off)
+		clock_event_master_looks(frame);	/* #1026 */
 }
 
 /*
@@ -1923,11 +2396,25 @@ clock_event_lose_found(unsigned cpu)
 }
 
 void
+clock_event_lose_when_stopped(void)
+{
+	unsigned	cpu = cpu_number();
+
+	if (cpu >= NCPUS)
+		return;
+	lost_asked_by[cpu] = 0;
+	lose_when_stopped[cpu] = 1;
+}
+
+void
 clock_event_lose_undo(void)
 {
 	unsigned	cpu = cpu_number();
 
-	if (cpu >= NCPUS || !lost_asked[cpu])
+	if (cpu >= NCPUS)
+		return;
+	lose_when_stopped[cpu] = 0;
+	if (!lost_asked[cpu])
 		return;
 	lost_asked[cpu] = 0;
 	/* for the deadline it was armed for: gone by, it fires at once */
@@ -1979,9 +2466,9 @@ machine_callout_resolution(void)
  * under that queue's lock: its timer armed for it now if this is `cpu' and
  * not inside its clock's handler, which arms it when it is done; told by
  * IPI_VECTOR_CALLOUT if it is another processor.  At FreeBSD's end of the
- * window, `latest': the deadlines and precisions callout_process() joined
- * end there, and `earliest' is for the day an idle processor waits for the
- * first (#1026).
+ * window, `latest', where the deadlines and the precisions that the queue's
+ * look joined end; UINT64_MAX is never, nothing waits (#1026).  `earliest' is
+ * asked by no timer here: FreeBSD's gives it to the hardware that can choose.
  *
  * ⚠️ On the HPET's broadcast, or with no TSC rate, nothing is armed: the
  * queue runs at its processor's tick, as on a machine with no timebase.
@@ -2014,6 +2501,10 @@ machine_callout_new(int cpu, uint64_t latest, uint64_t earliest)
 		return;
 	if (clock_event_queue_at_the_tick()) {
 		callout_due_tsc[cpu] = 0;	/* nor a message to arm one */
+		return;
+	}
+	if (latest == UINT64_MAX) {
+		callout_due_tsc[cpu] = 0;
 		return;
 	}
 	t = callout_ns_to_tsc(latest);

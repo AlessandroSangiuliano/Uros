@@ -3,15 +3,17 @@ Issue: #318
 Over: 318-widen-pair-retaken-each-tick.patch
 Takes out: the sequence the pair is read under -- a reader takes base_ns and base_count as they are, and one that meets the writer between the two pairs a new base with the old count, and runs a tick ahead of its own counter
 Run: --entry 0 300 -smp 4
-Expect: clock_walk: [A-Z_]+ against each reader.s own counter: WRONG -- [1-9][0-9]* run\(s\) past the counter
+Expect: clock_walk: [A-Z_]+ against each reader.s own counter: WRONG -- ([1-9][0-9]* run\(s\) past the counter|0 run\(s\) past the counter and [1-9][0-9]* fall\(s\) behind it)
 Note: 12/12, the Expect follows clock_walk's line for the readers' counters, which is a line of its own since the walk also counts falls behind the counter
+Note: a reader whose first reading is the torn one starts a tick ahead, and its others fall behind the counter by one: a boot under TCG on OMEGA, 30/12, said 29882 falls behind it of 10.0 ms and no run past
+Note: made again on 28/12 for #1026: timebase_both_ns() asks the sequence again after the count, and that goes too
 
 diff --git a/uros/src/mach_kernel/x86_64/time/timebase.c b/uros/src/mach_kernel/x86_64/time/timebase.c
-index f4db78e30..814808ad1 100644
+index d07ace148..45591509e 100644
 --- a/uros/src/mach_kernel/x86_64/time/timebase.c
 +++ b/uros/src/mach_kernel/x86_64/time/timebase.c
-@@ -198,15 +198,7 @@ tb_at(const struct tb_pair *p, uint64_t count)
- static void
+@@ -256,16 +256,8 @@ tb_slewed(const struct tb_wall *w, uint64_t mono)
+ static uint32_t
  tb_read(struct tb_pair *p)
  {
 -	uint32_t	seq;
@@ -23,7 +25,18 @@ index f4db78e30..814808ad1 100644
 -		*p = tb;
 -		__asm__ __volatile__("" ::: "memory");
 -	} while (tb_seq != seq);
-+	*p = tb;
+-	return seq;
++	*p = tb;	/* 318-pair-read-torn: under no sequence */
++	return 0;
  }
  
  static void
+@@ -630,7 +622,7 @@ timebase_both_ns(uint64_t *mono, uint64_t *real)
+ 		*real = (uint64_t) ((int64_t) m + p.wall.off
+ 				    + tb_slewed(&p.wall, m));
+ 		__asm__ __volatile__("" ::: "memory");
+-	} while (tb_seq != seq);
++	} while (seq != 0);
+ }
+ 
+ /*

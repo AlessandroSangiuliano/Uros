@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #1026
+Takes out: a processor telling its set how many threads wait, as it stops its tick on the way to its wait -- it was the tick's to say, and none comes after the threads have ended: the next thread is given a turn by the load that was
+Run: --entry 0 300 -smp 4
+Expect: idle_tick_test: \[quantum\] [0-9]+ threads spinning for [0-9]+ ms on [0-9]+ processor\(s\) had turns of [0-9]+ ticks, and [0-9]+ us after the last of them, no tick having come, a turn is of [0-9]+ -- WRONG, by a load that has ended \(#1026\)
+
+diff --git a/uros/src/mach_kernel/x86_64/time/clock_event.c b/uros/src/mach_kernel/x86_64/time/clock_event.c
+index c19d101c6..a9b8d318e 100644
+--- a/uros/src/mach_kernel/x86_64/time/clock_event.c
++++ b/uros/src/mach_kernel/x86_64/time/clock_event.c
+@@ -2015,8 +2015,7 @@ clock_event_idle(unsigned cpu)
+ 		if (tick_wanted(cpu))
+ 			tick_restart(cpu);
+ 	} else if (tick_idle[cpu].longer && !tick_wanted(cpu)) {
+-		/* the last tick's look at the load, which this one has not */
+-		pset_quantum_update(current_processor()->processor_set);
++		/* 1026-the-quantum-of-a-load-that-ended */
+ 		tick_stop(cpu);
+ 	}
+ }

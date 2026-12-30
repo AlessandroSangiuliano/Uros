@@ -1,0 +1,41 @@
+Kind: ablation
+Issue: #1026
+Takes out: timeout_ticks read from the timebase -- the master's hertz_tick() counts it, as it did, and a master that has no tick stops the count for every thread that bounds a wait by it: read while tick_hold holds the master, it must be found not to have moved
+Run: --entry 0 300 -smp 1
+Expect: tick_hold: the master held at SPLHI for [0-9]+ ms: 0 tick\(s\) since boot more at its end, .* -- WRONG, it is the master's tick that counts them
+
+diff --git a/uros/src/mach_kernel/kern/mach_clock.c b/uros/src/mach_kernel/kern/mach_clock.c
+index 627334774..a863ff567 100644
+--- a/uros/src/mach_kernel/kern/mach_clock.c
++++ b/uros/src/mach_kernel/kern/mach_clock.c
+@@ -416,6 +416,8 @@ hertz_tick(
+ 	thread_quantum_update(my_cpu, thread, 1,
+ 			      overide_idle?CPU_STATE_SYSTEM:state);
+ 
++	if (my_cpu == master_cpu)	/* 1026-ticks-counted-by-the-master */
++		timeout_ticks++;
+ #ifndef	MACHINE_TIMEBASE
+ 	/*
+ 	 * Hertz processing performed by the master-cpu
+@@ -531,7 +533,7 @@ hertz_tick(
+  * Kernel timeout services.
+  */
+ 
+-#ifndef	MACHINE_TIMEBASE
++#if	1	/* 1026-ticks-counted-by-the-master */
+ natural_t timeout_ticks = 0;	/* ticks elapsed since bootup */
+ #endif	/* MACHINE_TIMEBASE */
+ void
+diff --git a/uros/src/mach_kernel/kern/time_out.h b/uros/src/mach_kernel/kern/time_out.h
+index aad9729a7..2fa0996cd 100644
+--- a/uros/src/mach_kernel/kern/time_out.h
++++ b/uros/src/mach_kernel/kern/time_out.h
+@@ -121,7 +121,7 @@ extern void	hertz_tick(
+    in ticks, and nobody counts: the master has no tick while it has nothing to
+    run, and a wait on another processor bounded by its count had no end.  It
+    never steps back, on whichever processor it is read. */
+-#ifdef	MACHINE_TIMEBASE
++#if	0	/* 1026-ticks-counted-by-the-master */
+ #define	timeout_ticks	machine_timeout_ticks()
+ #else	/* MACHINE_TIMEBASE */
+ extern	natural_t	timeout_ticks;

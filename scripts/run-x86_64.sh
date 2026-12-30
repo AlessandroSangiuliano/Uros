@@ -1416,6 +1416,15 @@ must_report 'startup: [0-9]* processors in the scheduler' 'tick_hold: \(the mast
 must_report 'callout_test: starting' 'callout_test: [0-9]* of [0-9]* arms passed' \
 	'callout_test started and never said its count of arms: the callout of a round did not run, or a sleep did not end (#1025).' \
 	callout_test
+# #1026: and idle_tick_test, what a processor with its tick stopped still
+# answers for, ends in its count too; and under -s idle_queue_test, a thread
+# queued beside a processor that goes idle, says its second half.
+must_report 'idle_tick_test: starting' 'idle_tick_test: [0-9]* of [0-9]* arms passed' \
+	'idle_tick_test started and never said its count of arms: a sleep did not end, or its callback never ran (#1026).' \
+	idle_tick_test
+must_report 'idle_queue_test: starting' 'idle_queue_test: \[requeue\] ' \
+	'idle_queue_test started and never said its [requeue]: a thread that it queued beside a processor going idle did not run (#1026).' \
+	idle_queue_test
 fi
 if [ "$VFLAVOR" != release ]; then
 must_report 'bootstrap: loading [^0-9]' 'bootstrap: [0-9]* bootstrap_environment requests to itself' \
@@ -3070,11 +3079,13 @@ missing_keyed_reports() {
 # processor's timer made to lose its interrupt: with nothing to find the loss
 # the sleep never ends, the log stops, and the watchdog's list named only the
 # user tests still going -- must_report, which names callout_test, is asked
-# after the run and never after the watchdog.
+# after the run and never after the watchdog.  And idle_tick_test (#1026),
+# whose [grace] ends only when its callback has run.
 expected_reports() {
 	"$@" \
 		"bootstrap: stage-2: waiting for 'disk0a'" "bootstrap: stage-2: 'disk0a' acquired" \
 		'callout_test: starting' 'callout_test: [0-9]* of [0-9]* arms passed' \
+		'idle_tick_test: starting' 'idle_tick_test: [0-9]* of [0-9]* arms passed' \
 		'netname_test: started' 'netname_test: [0-9]* of [0-9]* arms passed' \
 		'boot_ports_test: asking bootstrap (none)' 'boot_ports_test: [0-9]* of [0-9]* arms passed (none)' \
 		'boot_ports_test: asking bootstrap (device)' 'boot_ports_test: [0-9]* of [0-9]* arms passed (device)' \

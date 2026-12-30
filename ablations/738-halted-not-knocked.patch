@@ -1,19 +1,59 @@
 Kind: ablation
 Issue: #738
-Takes out: the IPI to a halted processor -- the waker finds HALTED in the word, counts the knock and sends nothing, so the processor sleeps until its tick: on victus under KVM 20 rounds of 20, the longest wake 10545 us
+Takes out: the IPI to a halted processor, for the wakes that idle_wake_test [wait] makes -- the waker finds HALTED in the word, counts the knock and sends nothing, so the processor sleeps on: since #1026 it has no tick to wake it, and the thread does not run
 Run: --entry 72 600 -smp 2
 Expect: idle_wake_test: \[wait\] WRONG
+Note: for that test's own wakes and no other's.  It was taken out for every wake while an idle processor had its tick, which woke it within ten milliseconds; without one the first thread sent to a processor that waits is lost, in the checks that come before this one, and the boot stops there with nothing that says why but the quiet census (#1026).  The processor is knocked once the half is over, so that the boot goes on
 
 diff --git a/uros/src/mach_kernel/x86_64/cpu/idle.c b/uros/src/mach_kernel/x86_64/cpu/idle.c
-index d1fe27de0..5ca2fcd9a 100644
+index 0b43c4121..3219de028 100644
 --- a/uros/src/mach_kernel/x86_64/cpu/idle.c
 +++ b/uros/src/mach_kernel/x86_64/cpu/idle.c
-@@ -644,7 +644,7 @@ machine_idle_wake(int cpu)
+@@ -222,6 +222,7 @@ _Static_assert(sizeof(struct idle_wakes) == 128,
+ static struct idle_wakes idle_wakes[NCPUS];
+ 
+ static volatile uint32_t	idle_noted;	/* machine_idle_note()'s */
++extern int			iw_own_wake;	/* 738-halted-not-knocked */
+ static volatile uint32_t	idle_poked;	/* machine_idle_poke()'s wakes */
+ 
+ /*
+@@ -915,6 +916,8 @@ machine_idle_wake(int cpu)
  		return;
  	case IDLE_HALTED:
  		wk->knocks++;
--		break;
-+		return;
++		if (iw_own_wake)		/* 738-halted-not-knocked */
++			return;
+ 		break;
  	default:
  		wk->running++;		/* it reads next_thread before it waits */
- 		return;
+diff --git a/uros/src/mach_kernel/x86_64/cpu/idle_wake_test.c b/uros/src/mach_kernel/x86_64/cpu/idle_wake_test.c
+index 8cad80a27..85096853b 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/idle_wake_test.c
++++ b/uros/src/mach_kernel/x86_64/cpu/idle_wake_test.c
+@@ -111,6 +111,7 @@
+ static processor_t		iw_p;
+ static int			iw_cpu = -1;
+ static int			iw_event;
++int				iw_own_wake;	/* 738-halted-not-knocked */
+ static thread_t			iw_x;
+ static volatile int		iw_ready;
+ static volatile int		iw_ran;
+@@ -372,7 +373,9 @@ iw_round(int window, struct iw_tally *t, const char **stopped)
+ 	machine_idle_wake_counts_cpu(master_cpu, &b);
+ 	c0 = clock_event_ticks(iw_cpu);
+ 	t0 = rdtsc();
++	iw_own_wake = !window;			/* 738-halted-not-knocked */
+ 	thread_wakeup((event_t) &iw_event);
++	iw_own_wake = 0;
+ 	if (window) {
+ 		held = iw_in_window;	/* still held, so the wake went inside */
+ 		iw_release = 1;
+@@ -499,6 +502,8 @@ iw_half(int window)
+ 			break;		/* no probe: one try says it */
+ 		mutex_pause();		/* a different phase of P's tick */
+ 	}
++	if (!window)
++		ipi_ast_check((unsigned) iw_cpu);	/* 738-halted-not-knocked: and P goes on */
+ 	iw_say(window ? "window" : "wait", &t, stopped, tries);
+ }
+ 

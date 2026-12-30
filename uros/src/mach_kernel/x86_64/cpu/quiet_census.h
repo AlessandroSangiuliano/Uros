@@ -51,8 +51,8 @@ extern int	quiet_census_walk(int *had, unsigned int *unreadable,
 
 /*
  * #1024: a wait the kernel makes on purpose, every processor idle, is not a
- * stopped machine: between hold and release the census counts no pass, and
- * after it counts from zero.  For one wait of more than QUIET_CENSUS_SECS.
+ * stopped machine: between hold and release the census adds up no time, and
+ * after it begins from zero.  For one wait of more than QUIET_CENSUS_SECS.
  */
 extern void	quiet_census_hold(void);
 extern void	quiet_census_release(void);

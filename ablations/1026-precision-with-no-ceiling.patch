@@ -1,0 +1,22 @@
+Kind: ablation
+Issue: #1026
+Takes out: the most that a precision nobody stated may be (CALLOUT_PRECMAX) -- a sixteenth of the wait, whatever its length, which no tick of a processor asleep cuts short any more
+Accel: tcg,kvm
+Run: --entry 0 300 -smp 4
+Expect: idle_tick_test: \[far\] a callout [0-9]+ ms ahead on the queue of cpu [0-9]+, asleep with nothing else on it: its timer armed [0-9]+ us past that -- WRONG, more than a tick late \(#1026\)
+
+diff --git a/uros/src/mach_kernel/kern/callout.c b/uros/src/mach_kernel/kern/callout.c
+index ea8e4ed6c..2780fbe97 100644
+--- a/uros/src/mach_kernel/kern/callout.c
++++ b/uros/src/mach_kernel/kern/callout.c
+@@ -710,8 +710,8 @@ callout_when(uint64_t when, uint64_t precision, int flags,
+ 	*res = to;
+ 	if (C_PRELGET(flags) >= 0)
+ 		to_pr = when >> C_PRELGET(flags);
+-	else if ((to_pr = when >> CALLOUT_PRECEXP) > CALLOUT_PRECMAX)
+-		to_pr = CALLOUT_PRECMAX;
++	else				/* 1026-precision-with-no-ceiling */
++		to_pr = when >> CALLOUT_PRECEXP;
+ 	*prec_res = to_pr > precision ? to_pr : precision;
+ }
+ 

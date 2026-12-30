@@ -7,7 +7,7 @@
  * This is the only source of wall-clock time the machine has at boot: the
  * TSC counts since power-on and knows nothing about what year it is, and no
  * network is up yet.  kern/posixtime.c reads it once, in utime_init(), and
- * from there the kernel keeps its own time from the timer interrupt.
+ * from there the kernel's time of day goes by its timebase (#318).
  *
  * The device is the MC146818-compatible CMOS RTC, still at ports 0x70/0x71 on
  * every x86-64 machine that boots without UEFI runtime services.  That part
@@ -139,18 +139,20 @@ cmos_write(uint8_t index, uint8_t value)
 }
 
 /*
- * #1061: the periodic interrupt, the timer interrupts' backstop where the 8254
- * does not count (time/backstop.c).  Register A's rate select, its bits 3:0,
- * at 1111b: 2 Hz from the 32.768 kHz time base its divider bits keep; register
- * B's periodic-interrupt enable, bit 6; and register C, whose read says what
- * raised the line and lowers it.  Its flags stay set, and IRQ 8 with them,
- * until register C is read: a periodic interrupt whose register C nobody read
- * is the last one there is.  Register A's bit 7 reads the update in progress
- * and takes no write.
+ * #1061: the periodic interrupt, the timer interrupts' backstop
+ * (time/backstop.c).  Register A's rate select, its bits 3:0, from the 32.768
+ * kHz time base its divider bits keep: 1111b for 2 Hz, the slowest, and 1010b
+ * for 64 Hz, at which two of them come in 31 ms and not in a second (#1026);
+ * register B's periodic-interrupt enable, bit 6; and register C, whose read
+ * says what raised the line and lowers it.  Its flags stay set, and IRQ 8 with
+ * them, until register C is read: a periodic interrupt whose register C nobody
+ * read is the last one there is.  Register A's bit 7 reads the update in
+ * progress and takes no write.
  */
 #define	RTC_REG_C	0x0c
 #define	REG_A_DIVIDER	0x70		/* the time base, bits 6:4 */
 #define	REG_A_RATE_2HZ	0x0f		/* rate select, bits 3:0 */
+#define	REG_A_RATE_64HZ	0x0a
 #define	REG_B_PIE	0x40
 
 /*
@@ -163,7 +165,7 @@ static uint8_t	found_a, found_b;
 static int	found;
 
 void
-rtc_periodic_start(void)
+rtc_periodic_start(int fast)
 {
 	uint8_t	a, b;
 
@@ -175,7 +177,9 @@ rtc_periodic_start(void)
 		found_b = b;
 		found = 1;
 	}
-	cmos_write(RTC_REG_A, (uint8_t) ((a & REG_A_DIVIDER) | REG_A_RATE_2HZ));
+	cmos_write(RTC_REG_A, (uint8_t) ((a & REG_A_DIVIDER) |
+					 (fast ? REG_A_RATE_64HZ :
+						 REG_A_RATE_2HZ)));
 	cmos_write(RTC_REG_B, (uint8_t) (b | REG_B_PIE));
 }
 

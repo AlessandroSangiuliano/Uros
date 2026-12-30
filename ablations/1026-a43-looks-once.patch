@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #1026
+Over: 1026-widen-ports-given-back-last.patch
+Takes out: act_test [43]'s looks at the zone after the first: the ports that the round itself gave back are in the count until their grace period is over, and the arm says that they are lost
+Run: --entry 14 600 -smp 4
+Expect: act_test: \[43\] [0-9]+ receive\(s\) (timed out|ended by their port's death) grew ipc ports by [0-9]+
+
+diff --git a/uros/src/tests/act_test/act_test.c b/uros/src/tests/act_test/act_test.c
+index 331e60fee..eca3d4289 100644
+--- a/uros/src/tests/act_test/act_test.c
++++ b/uros/src/tests/act_test/act_test.c
+@@ -10594,7 +10594,7 @@ a43_round(mach_port_t host, const char *zone, int what, int *grew)
+ 		return 0;
+ 	a43_first = after - before;
+ 	act_window_start(&w, 10);
+-	while (after - before >= A43_ROUNDS / 2 &&
++	while (0 && after - before >= A43_ROUNDS / 2 &&
+ 	       !act_window_over(&w, A43_GRACE_MS)) {
+ 		act_window_wait(&w);
+ 		if (!a43_zone(host, zone, &after))

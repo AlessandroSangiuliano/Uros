@@ -40,6 +40,7 @@
 #include <uros_development.h>	/* #1069: the stop's check is a development kernel's */
 #include <trap/extable.h>
 #include <trap/trap.h>
+#include <power_save.h>		/* #1026: machine_idle_note */
 #include <time/tsc.h>		/* #617: the widened window's clock */
 #include <cpus.h>		/* #1024: NCPUS, the deliveries' rows */
 
@@ -1481,6 +1482,7 @@ trap_left_unasked(int by)
 		return_unasked_bits = (uint32_t) left;
 		return_unasked_on = cpu;
 		return_unasked_by = by;
+		machine_idle_note();		/* #1026 */
 	}
 }
 #endif	/* UROS_DEVELOPMENT */
@@ -1498,6 +1500,7 @@ return_ast_check(int read_on)
 		return_stop_thread = (void *) current_thread();
 		return_stop_count = thread->suspend_count;
 		return_stop_on = now;
+		machine_idle_note();		/* #1026 */
 	}
 #endif	/* UROS_DEVELOPMENT */
 
@@ -1508,6 +1511,7 @@ return_ast_check(int read_on)
 		return_ast_bits = (uint32_t) left;
 		return_ast_read_on = read_on;
 		return_ast_left_on = now;
+		machine_idle_note();		/* #1026 */
 	}
 }
 

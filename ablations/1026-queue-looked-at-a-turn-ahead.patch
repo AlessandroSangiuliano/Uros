@@ -1,0 +1,21 @@
+Kind: ablation
+Issue: #1026
+Takes out: the look at the whole queue as a processor's tick stops (callout_next_event()) -- its timer is armed for as far as the clock's interrupt looks, so that a deadline further on than that costs a wakeup for nothing
+Accel: tcg,kvm
+Run: --entry 0 300 -smp 4
+Expect: idle_tick_test: \[far\] a callout [0-9]+ ms ahead on the queue of cpu [0-9]+, asleep with nothing else on it: its timer armed [0-9]+ us before that -- WRONG, it wakes for nothing \(#1026\)
+Expect: time: cpu [0-9]+, [0-9.]+ s with nothing to run: woken [0-9]+ times, .* -- WRONG, its timer comes with nothing due \(#1026\)
+
+diff --git a/uros/src/mach_kernel/x86_64/time/clock_event.c b/uros/src/mach_kernel/x86_64/time/clock_event.c
+index 0e09a9bf9..703a69bea 100644
+--- a/uros/src/mach_kernel/x86_64/time/clock_event.c
++++ b/uros/src/mach_kernel/x86_64/time/clock_event.c
+@@ -1926,7 +1926,7 @@ timer_for_queue(unsigned cpu)
+ 
+ 	disable_preemption();
+ 	in_clock_handler[cpu] = 1;
+-	callout_next_event();
++	callout_process(machine_callout_now());	/* 1026-queue-looked-at-a-turn-ahead */
+ 	in_clock_handler[cpu] = 0;
+ 	c = callout_due_tsc[cpu];
+ 	if (c == 0 || !timer_arm_until(cpu, c, 1)) {

@@ -1,0 +1,21 @@
+Kind: ablation
+Issue: #1026
+Over: 1026-widen-rtc-stands-still.patch
+Takes out: the writing again of the registers of an RTC that has not beaten -- what has stopped it leaves it so for good, and a timer interrupt lost by a processor alone is found by nothing
+Run: --entry 14 300 -smp 1
+Expect: clock_event: the backstop, the RTC, has not beaten since it was mended 4 times: .* -- WRONG \(#1026\)
+
+diff --git a/uros/src/mach_kernel/x86_64/time/backstop.c b/uros/src/mach_kernel/x86_64/time/backstop.c
+index 5867729ea..b16b3cc1f 100644
+--- a/uros/src/mach_kernel/x86_64/time/backstop.c
++++ b/uros/src/mach_kernel/x86_64/time/backstop.c
+@@ -363,8 +363,7 @@ backstop_tick(void)
+ 		flags = rtc_periodic_ack();
+ 		beaten = (flags & RTC_C_PERIODIC) != 0;
+ 		coming = lapic_requested(BACKSTOP_VECTOR);
+-		if (!(flags & RTC_C_RAISED))
+-			rtc_periodic_start(0);
++		/* 1026-still-rtc-not-started-again */
+ 	} else
+ 		(void) pit_periodic_start(BACKSTOP_PIT_HZ);
+ 	seen_tsc = now;

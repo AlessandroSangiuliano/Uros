@@ -1,0 +1,35 @@
+Kind: widen
+Issue: #1026
+Holds open: the two windows in which a processor that goes idle finds the set's run queue without a thread that is about to be there -- in thread_setrun(), between the read of the count of idle processors and the queue, and in run_queue_requeue(), between the thread's old place and its new one.  For the thread that idle_queue_test has armed, the probe lets the test's processor P go idle and holds the thread back until P waits, or a count of pauses is up; every other thread goes straight through.  The second is inside the queue's lock, so in the fixed tree P stops at that lock and does not wait: the count of pauses ends the hold, some 26 ms a round
+Run: --entry 72 600 -smp 2
+Premise: idle_queue_test: \[(queue|requeue)\] (PASS|WRONG)
+
+diff --git a/uros/src/mach_kernel/kern/sched_prim.c b/uros/src/mach_kernel/kern/sched_prim.c
+index aaa934d7a..e61d02ac6 100644
+--- a/uros/src/mach_kernel/kern/sched_prim.c
++++ b/uros/src/mach_kernel/kern/sched_prim.c
+@@ -307,6 +307,7 @@
+ #include <hw_footprint.h>
+ #include <fast_tas.h>
+ #include <power_save.h>
++#include <cpu/idle_queue_test.h>	/* 1026-widen-thread-off-the-queue */
+ #include <fast_idle.h>
+ #include <task_swapper.h>
+ 
+@@ -3555,6 +3556,7 @@ thread_setrun(
+ 	    if (rq == &pset->runq)
+ 		s319[cpu_number()].psetenq++;
+ #endif
++	    idle_queue_probe(th);	/* 1026-widen-thread-off-the-queue */
+ 	    (void)run_queue_enqueue(rq, th, tail);
+ 	    if (rq == &pset->runq)
+ 		pset_second_look(pset, th, tail);	/* #1026 */
+@@ -3727,6 +3729,8 @@ run_queue_requeue(
+ 		if (th->runq == rq) {
+ 			run_queue_unlink(rq, th);
+ 			th->sched_pri = pri;
++			/* 1026-widen-thread-off-the-queue */
++			idle_queue_probe(th);
+ 			run_queue_link(rq, th, TAIL_Q);
+ #if	DEBUG
+ 			checkrq(rq, "run_queue_requeue: after moving thread");
