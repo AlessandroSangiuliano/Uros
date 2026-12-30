@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #1124
+Takes out: dma_reclaim_test's holder's claim of the bridge -- it dies with its buffers alone, and the bridge was nobody's all the while: [4] and [5] passed, which read a device that is unclaimed and may be claimed
+Run: --entry 14 600 -smp 4
+Expect: dma_reclaim: \[4\] the HAL released the dead driver's device +FAIL
+Expect: dma_reclaim: \[5\] the kernel let go, and this task had not inherited it +FAIL
+
+diff --git a/uros/src/tests/dma_reclaim_test/dma_reclaim_test.c b/uros/src/tests/dma_reclaim_test/dma_reclaim_test.c
+index dd38cd41d..312a8a6ea 100644
+--- a/uros/src/tests/dma_reclaim_test/dma_reclaim_test.c
++++ b/uros/src/tests/dma_reclaim_test/dma_reclaim_test.c
+@@ -2165,7 +2165,7 @@ main(int argc, char **argv)
+ 		 * program carries on: the buffer arms below do not depend on
+ 		 * it, and half a fixture is better than a boot that stops.
+ 		 */
+-		claimed = become_a_driver() && claim_the_bridge();
++		claimed = become_a_driver() && 0;
+ 		if (claimed) {
+ 			unsigned int	state = (unsigned int)-1;
+ 			kern_return_t	rkr;

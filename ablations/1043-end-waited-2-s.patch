@@ -6,15 +6,15 @@ Run: --entry 14 600 -smp 1
 Expect: FAIL: SIGXCPU did not end a task with no signal port
 
 diff --git a/uros/src/tests/sig_test/sig_test.c b/uros/src/tests/sig_test/sig_test.c
-index 0dde4ee7d..93f814c49 100644
+index 20a83ddb8..1a5e679db 100644
 --- a/uros/src/tests/sig_test/sig_test.c
 +++ b/uros/src/tests/sig_test/sig_test.c
-@@ -390,7 +390,7 @@ test_child_kill_sigchld(void)
-  * after them: the child was zombied two lines after the FAIL.  The 2 s of
-  * SIGURG and SIGWINCH stay: what they wait for is that nothing comes.
-  */
--#define ST_END_WAIT_MS  20000
-+#define ST_END_WAIT_MS  2000    /* 1043-end-waited-2-s: the old wait */
- 
- static void
- test_default_on_bare_child(void)
+@@ -485,7 +485,7 @@ test_default_on_bare_child(void)
+     EXPECT_KR(kr, KERN_SUCCESS, "proc_kill SIGXCPU kr");
+     EXPECT_RC(rc, PROC_OK, "SIGXCPU rc (the child was gone before it)");
+     t0 = st_now_ms();
+-    got = recv_signal(ST_END_WAIT_MS, &signo, &sender);
++    got = recv_signal(2000, &signo, &sender);	/* 1043-end-waited-2-s */
+     t1 = st_now_ms();
+     if (t0 != 0 && t1 != 0)
+         printf("  SIGXCPU's end: %s after %llu ms, of the %d waited for "

@@ -1,0 +1,22 @@
+Kind: widen
+Issue: #1124
+Over: 787-widen-doassign-window.patch
+Holds open: the test itself, in the window that 787-widen-doassign-window holds -- it destroys the set only once the probe has given up, as on a host that does not run it for three seconds, and the thread has been moved to a set that was still alive.  It waits for the probe's giving up, and no time of its own.
+Run: --entry 66 300 -smp 1
+Premise: \[widen\] doassign_test: the probe gave up before the set was destroyed \(#1124\)
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/doassign_test.c b/uros/src/mach_kernel/x86_64/cpu/doassign_test.c
+index 8dfe1a34d..7a07ceca9 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/doassign_test.c
++++ b/uros/src/mach_kernel/x86_64/cpu/doassign_test.c
+@@ -181,6 +181,10 @@ doassign_test(void)
+ 		 * reference keeps the set's memory alive, inactive, for
+ 		 * thread_doassign() to lock and reject.
+ 		 */
++		while (!doassign_gave_up)
++			mutex_pause();
++		printf("[widen] doassign_test: the probe gave up before the "
++		       "set was destroyed (#1124)\n");
+ 		(void) processor_set_destroy(doassign_set);
+ 		doassign_release = 1;
+ 

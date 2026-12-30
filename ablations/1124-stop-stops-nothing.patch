@@ -1,0 +1,19 @@
+Kind: ablation
+Issue: #1124
+Takes out: the stop of a task that SIGSTOP is sent to -- proc_server writes down that it is stopped, answers that all is well, and the task goes on: sig_test's arm read the answer alone
+Run: --entry 14 600 -smp 4
+Expect: FAIL: times stopped after SIGSTOP rc=0 want=1
+
+diff --git a/uros/src/servers/proc_server/proc_main.c b/uros/src/servers/proc_server/proc_main.c
+index efa35942f..3c7ae58c8 100644
+--- a/uros/src/servers/proc_server/proc_main.c
++++ b/uros/src/servers/proc_server/proc_main.c
+@@ -455,7 +455,7 @@ stop_task(proc_pid_t pid, int signo)
+     task = e->task_port;
+     pthread_mutex_unlock(&pid_lock);
+ 
+-    kr = task_suspend(task);
++    kr = KERN_SUCCESS;		/* 1124-stop-stops-nothing */
+     if (kr != KERN_SUCCESS)
+         return PROC_ERR_KERNEL;
+ 

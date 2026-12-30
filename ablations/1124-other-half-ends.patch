@@ -1,0 +1,19 @@
+Kind: ablation
+Issue: #1124
+Takes out: io_claim_race's other half, after a hundred rounds of its four hundred -- it ends without a word: [1] was NOT ASKED when nothing had come for five seconds, and the program's arms all passed
+Run: --entry 14 600 -smp 4
+Expect: io_claim_race: \[1\] WRONG . the other half ended, or answered another round than it was asked, after 100 rounds
+
+diff --git a/uros/src/tests/io_claim_race/io_claim_race.c b/uros/src/tests/io_claim_race/io_claim_race.c
+index 6ca3ccedc..3f88f5782 100644
+--- a/uros/src/tests/io_claim_race/io_claim_race.c
++++ b/uros/src/tests/io_claim_race/io_claim_race.c
+@@ -1467,6 +1467,8 @@ main(int argc, char **argv)
+ 		natural_t	released = 0, klog_from = 0;
+ 		kern_return_t	peer_kr;
+ 
++		if (!judge && round == 100)
++			return 0;	/* 1124-other-half-ends */
+ 		elapsed = race_window_ms(&played) / 1000;
+ 		last = round == ROUNDS || elapsed >= BUDGET_S;
+ 

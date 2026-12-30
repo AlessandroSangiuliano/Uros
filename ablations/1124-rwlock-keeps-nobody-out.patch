@@ -1,0 +1,38 @@
+Kind: ablation
+Issue: #1124
+Takes out: the read-write lock's look at whether a writer has it -- a reader and a second writer go in beside one; pthread_test's arm had one writer, and counted 500 all the same
+Run: --entry 14 600 -smp 4
+Expect: \] rwlock: FAIL
+
+diff --git a/uros/src/lib/libpthreads/pthread_rwlock.c b/uros/src/lib/libpthreads/pthread_rwlock.c
+index 45a33ffec..21f89e35a 100644
+--- a/uros/src/lib/libpthreads/pthread_rwlock.c
++++ b/uros/src/lib/libpthreads/pthread_rwlock.c
+@@ -85,6 +85,9 @@ pthread_rwlockattr_setpshared(pthread_rwlockattr_t *attr, int pshared)
+ 	return (EINVAL);
+ }
+ 
++/* 1124-rwlock-keeps-nobody-out */
++#define	writer_in(l)	0
++
+ int
+ pthread_rwlock_init(pthread_rwlock_t *rwlock,
+ 		    const pthread_rwlockattr_t *attr)
+@@ -127,7 +130,7 @@ pthread_rwlock_rdlock(pthread_rwlock_t *rwlock)
+ 	 * Block while a writer holds the lock or writers are waiting
+ 	 * (writer-preference to prevent starvation).
+ 	 */
+-	while (rwlock->writer || rwlock->blocked_writers > 0) {
++	while (writer_in(rwlock) || rwlock->blocked_writers > 0) {
+ 		int s = *RWL_RSEQ(rwlock);
+ 		UNLOCK(rwlock->lock);
+ 		(void) _pthread_futex_wait(RWL_RSEQ(rwlock), s, 0);
+@@ -247,7 +250,7 @@ pthread_rwlock_wrlock(pthread_rwlock_t *rwlock)
+ 
+ 	LOCK(rwlock->lock);
+ 	rwlock->blocked_writers++;
+-	while (rwlock->writer || rwlock->readers > 0) {
++	while (writer_in(rwlock) || rwlock->readers > 0) {
+ 		int s = *RWL_WSEQ(rwlock);
+ 		UNLOCK(rwlock->lock);
+ 		(void) _pthread_futex_wait(RWL_WSEQ(rwlock), s, 0);

@@ -1,0 +1,22 @@
+Kind: ablation
+Issue: #1124
+Over: 1124-widen-set-destroyed-late.patch
+Takes out: doassign_test's look at whether its window closed by itself -- the set was destroyed after the thread had been moved to it, nothing was asked of the retry, and the test says PASS, as it did
+Run: --entry 66 300 -smp 1
+Expect: doassign_test: PASS . the assignment came back
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/doassign_test.c b/uros/src/mach_kernel/x86_64/cpu/doassign_test.c
+index 7a07ceca9..d6d59efe5 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/doassign_test.c
++++ b/uros/src/mach_kernel/x86_64/cpu/doassign_test.c
+@@ -193,10 +193,6 @@ doassign_test(void)
+ 			       "not come back in %u ticks: the retry locked the "
+ 			       "default set's mutex a second time and slept "
+ 			       "holding it (#787)\n", DOASSIGN_WAIT);
+-		else if (doassign_gave_up)
+-			printf("doassign_test: NOT ASKED — the window closed "
+-			       "by itself after %u ticks, before the set was "
+-			       "destroyed in it (#1124)\n", DOASSIGN_WAIT);
+ 		else
+ 			printf("doassign_test: PASS — the assignment came back "
+ 			       "(0x%x), the retry found the thread already in "

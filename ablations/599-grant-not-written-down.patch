@@ -1,0 +1,22 @@
+Kind: ablation
+Issue: #599
+Takes out: a grant's record with its buffer -- the engine maps the page for the device, and the buffer counts no device that has it: neither the claim's end nor the buffer's free takes the mapping back.  dma_reclaim_test [7] read that count to say that nothing confines the bridge, and said NOT ASKED
+Run: --iommu intel --entry 16 600 -smp 4
+Expect: dma_reclaim: \[7\] a claim that ends takes its device's grants +FAIL
+Expect: device: WRONG, a DMA buffer at 0x[0-9a-f]+ is freed while a device's grant of it stands
+Note: where nothing confines the bridge [7] is NOT ASKED, and this is not asked there.
+
+diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
+index 87bbcfc9c..b6244d5e9 100644
+--- a/uros/src/mach_kernel/device/device_master.c
++++ b/uros/src/mach_kernel/device/device_master.c
+@@ -5903,8 +5903,7 @@ dma_grant_locked(struct dma_region *r, natural_t bdf,
+ 	r->user[u].writes = (unsigned char)writes;
+ 	r->user[u].cap_id = cap->cap_id;
+ 	publish_barrier();
+-	if (u == r->nusers)
+-		r->nusers++;
++	/* 599-grant-not-written-down: r->nusers is left as it was */
+ 	if (made != DEVICE_MD_DMA_GRANTED)
+ 		return KERN_FAILURE;
+ 	*granted = 1;
