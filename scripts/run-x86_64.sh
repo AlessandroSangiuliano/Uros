@@ -561,6 +561,17 @@ if grep -aq '^syscall_profile trap ' "$LOG"; then
 	DUMPS=$(awk -f "$REPO/scripts/profile-dumps-check.awk" "$LOG" | grep -a 'WRONG' || true)
 	[ -n "$DUMPS" ] && BAD=$(printf '%s\n%s' "$BAD" "$DUMPS" | sed '/^$/d')
 fi
+# #849: a boot that -b's own deadline ended.  The kernel says that it "has not
+# ended", and the restart after it ends this run as the one after the census
+# does: a boot of entry 43 whose idle loop went round inside the census for
+# 295 seconds was said passed.  reset_after= asks for a deadline, and there it
+# is the end that the boot is for (entry 42): the number tells the two apart,
+# and the kernel's own is read off its source.
+DEADLINE=$(sed -n 's/^#define[[:space:]]*RESET_AFTER_DEFAULT[[:space:]]*\([0-9]*\)[^0-9]*.*/\1/p' \
+	"$REPO/uros/src/mach_kernel/x86_64/cpu/reset.c" 2>/dev/null | head -n 1)
+LATE=$(grep -a "^reset: -b: ${DEADLINE:-[0-9]*} seconds since the scheduler started and the boot has not ended" "$LOG" | head -n 1 || true)
+[ -n "$LATE" ] && BAD=$(printf '%s\n%s' "$BAD" \
+	"NOT ENDED (#849), -b's deadline restarted it: $LATE" | sed '/^$/d')
 # #661: a line with a character the screen draws as the replacement, because
 # its font has no glyph for it.  That line does not read on the screen as on
 # the wire, and on a machine with no serial port the screen is all there is.
